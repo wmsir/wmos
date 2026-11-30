@@ -9,6 +9,7 @@ use crate::fs;
 use crate::gfx::apps::{FilesAction, FilesApp, IotApp, NotepadApp, PaintApp};
 use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
+use crate::gfx::kiosk;
 use crate::gfx::ui::{
     draw_progress_bar, BORDER_W, CURSOR_H, CURSOR_W, CursorLayer, StackBuf, TITLE_BAR_H, Window,
     WindowButton,
@@ -27,8 +28,8 @@ const START_PILL_X: usize = 8;
 const START_PILL_W: usize = 64;
 const START_MENU_X: usize = 8;
 const START_MENU_W: usize = 184;
-const START_MENU_ITEM_H: usize = 22;
-const START_MENU_COUNT: usize = 9;
+const START_MENU_ITEM_H: usize = 20;
+const START_MENU_COUNT: usize = 10;
 
 const WIN_COUNT: usize = 6;
 const TAB_LABELS: [&str; WIN_COUNT] = ["Info", "Term", "Paint", "Note", "Files", "IoT"];
@@ -62,6 +63,7 @@ pub struct DesktopState {
     notepad: NotepadApp,
     files: FilesApp,
     iot: IotApp,
+    kiosk_active: bool,
     start_menu_open: bool,
     drag: Option<DragState>,
     prev_buttons: u8,
@@ -112,6 +114,7 @@ impl DesktopState {
             notepad: NotepadApp::new(),
             files: FilesApp::new(),
             iot: IotApp::new(),
+            kiosk_active: false,
             start_menu_open: false,
             drag: None,
             prev_buttons: 0,
@@ -129,8 +132,34 @@ impl DesktopState {
         desktop
     }
 
+    pub fn set_kiosk(&mut self, on: bool) {
+        self.kiosk_active = on;
+        crate::serial_println!("[wmos] kiosk mode={}", if on { "on" } else { "off" });
+        if self.summary.fb.addr.is_null() || self.fb.width() == 0 || self.fb.height() == 0 {
+            return;
+        }
+        let (mx, my) = self.cursor.position();
+        self.cursor.restore(&mut self.fb);
+        if on {
+            self.start_menu_open = false;
+            self.drag = None;
+            kiosk::render(&mut self.fb, &self.summary);
+            self.fb.present_all();
+        } else {
+            self.redraw_scene_to_backbuffer();
+            self.cursor.save_and_draw(&mut self.fb, mx, my);
+            self.fb.present_all();
+        }
+    }
+
     pub fn handle_key(&mut self, ev: KeyEvent) {
         if self.summary.fb.addr.is_null() || self.fb.width() == 0 || self.fb.height() == 0 {
+            return;
+        }
+        if self.kiosk_active {
+            if ev == KeyEvent::Escape {
+                self.set_kiosk(false);
+            }
             return;
         }
         let (mx, my) = self.cursor.position();
@@ -190,6 +219,10 @@ impl DesktopState {
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
                 self.fb.present_all();
             }
+            ShellAction::SetKiosk(on) => {
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.set_kiosk(on);
+            }
             _ if need_open_or_focus || (ev == KeyEvent::Enter && self.vis[4] == WindowVis::Open) => {
                 self.redraw_scene_to_backbuffer();
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
@@ -233,6 +266,12 @@ impl DesktopState {
             crate::serial_println!("[wmos] mouse active ({}, {})", mx, my);
         }
 
+        if self.kiosk_active {
+            self.prev_buttons = ms.buttons;
+            self.last_mouse_pos = (mx, my);
+            return;
+        }
+
         let left = (ms.buttons & 1) != 0;
         let right = (ms.buttons & 2) != 0;
         let prev_left = (self.prev_buttons & 1) != 0;
@@ -267,13 +306,18 @@ impl DesktopState {
                             self.open_and_focus(item_idx);
                         }
                         6 => {
-                            self.theme = self.theme.next();
+                            self.start_menu_open = false;
+                            self.set_kiosk(true);
+                            return;
                         }
                         7 => {
+                            self.theme = self.theme.next();
+                        }
+                        8 => {
                             crate::serial_println!("[wmos] reboot requested");
                             cpu::reboot();
                         }
-                        8 => {
+                        9 => {
                             crate::serial_println!("[wmos] poweroff requested");
                             cpu::shutdown();
                         }
@@ -448,6 +492,11 @@ impl DesktopState {
 
     pub fn handle_tick(&mut self, ticks: u64) {
         if self.summary.fb.addr.is_null() || self.fb.width() == 0 || self.fb.height() == 0 {
+            return;
+        }
+        if self.kiosk_active {
+            kiosk::render(&mut self.fb, &self.summary);
+            self.fb.present_all();
             return;
         }
         let w = self.fb.width();
@@ -680,6 +729,7 @@ impl DesktopState {
             "WMOS Notepad",
             "WMOS Files",
             "WMOS IoT Hub",
+            "Kiosk Signage",
             theme_buf.as_str(),
             "Reboot System",
             "Shutdown",
@@ -687,20 +737,22 @@ impl DesktopState {
 
         for (i, &label) in labels.iter().enumerate() {
             let iy = sy + 4 + i * START_MENU_ITEM_H;
-            if i == 6 || i == 7 {
+            if i == 6 || i == 7 || i == 8 {
                 self.fb
                     .draw_hline(sx + 6, iy, sw - 12, color::WIN_BORDER);
             }
-            let fg = if i >= 7 {
+            let fg = if i >= 8 {
                 color::TERM_AMBER
-            } else if i == 6 {
+            } else if i == 7 {
                 pal.accent_bright
+            } else if i == 6 {
+                color::TERM_GREEN
             } else if i < WIN_COUNT && self.vis[i] == WindowVis::Open {
                 color::TERM_CYAN
             } else {
                 color::TEXT_PRIMARY
             };
-            self.fb.draw_str(sx + 12, iy + 7, label, fg, None);
+            self.fb.draw_str(sx + 12, iy + 6, label, fg, None);
         }
     }
 
@@ -938,7 +990,7 @@ fn render_desktop_header(fb: &mut Framebuffer, w: usize, work_h: usize) {
         fb.draw_str(
             24,
             14,
-            "WMOS v5.0.0 // x86_64 FAT32 + e1000 TCP/HTTP/MQTT + IoT Hub",
+            "WMOS v6.0.0 // x86_64 RTOS + Modbus/OTA + Kiosk Signage",
             color::TEXT_MUTED,
             None,
         );
@@ -1119,7 +1171,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v5.0.0 (x86_64 no_std)",
+        "OS      : wmos v6.0.0 (x86_64 no_std)",
         color::TEXT_PRIMARY,
     );
     y += line_step;
@@ -1285,6 +1337,27 @@ fn render_system_info_content(
     line.clear();
     let _ = write!(line, "IoT     : {} devices (HTTP/MQTT/UDP/UART)", iot::list().len());
     draw_clipped_line(fb, x, y, max_w, max_y, line.as_str(), color::TERM_CYAN);
+    y += line_step;
+
+    let wdt = task::wdt_stats();
+    let disk_mode = if fs::is_disk_readonly() { "RO" } else { "RW" };
+    line.clear();
+    let _ = write!(
+        line,
+        "WDT/Disk: {} ({}k) | Disk: {}",
+        if wdt.healthy { "OK" } else { "WARN" },
+        wdt.kicks,
+        disk_mode
+    );
+    draw_clipped_line(
+        fb,
+        x,
+        y,
+        max_w,
+        max_y,
+        line.as_str(),
+        if wdt.healthy { color::TERM_GREEN } else { color::TERM_AMBER },
+    );
     y += line_step + 2;
 
     if y + 4 <= max_y {
@@ -1293,10 +1366,10 @@ fn render_system_info_content(
     }
 
     let checklist: [(&str, Color); 4] = [
-        ("[OK] Kernel : GDT/IDT/PIC/PMM/VMM/Heap", color::TERM_GREEN),
+        ("[OK] Kernel : GDT/IDT/PMM/VMM/Heap/WDT", color::TERM_GREEN),
         ("[OK] Drivers: PCI/AHCI/e1000/COM2/PS2", color::TERM_GREEN),
-        ("[OK] Net/IoT: DHCP/TCP/HTTP/MQTT/UART", color::TERM_GREEN),
-        ("[OK] User   : Ring-3 Syscall + ELF64", color::TERM_GREEN),
+        ("[OK] Net/IoT: Modbus/MQTT/OTA/Fleet", color::TERM_GREEN),
+        ("[OK] User   : Ring-3 ELF64 + Kiosk", color::TERM_GREEN),
     ];
     for &(item, col) in &checklist {
         if y + 8 > max_y {

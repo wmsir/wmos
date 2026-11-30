@@ -13,9 +13,10 @@ const TCP_SYN: u8 = 0x02;
 const TCP_RST: u8 = 0x04;
 const TCP_PSH: u8 = 0x08;
 const TCP_ACK: u8 = 0x10;
-const MAX_HTTP_BYTES: usize = 4096;
+const MAX_HTTP_BYTES: usize = 128 * 1024;
 
 static EPHEMERAL_TCP: AtomicU16 = AtomicU16::new(0);
+static MODBUS_TX_ID: AtomicU16 = AtomicU16::new(1);
 
 struct TcpSegment {
     flags: u8,
@@ -49,7 +50,7 @@ impl TcpStream {
         buf[2..4].copy_from_slice(&self.dst_port.to_be_bytes());
         buf[4..8].copy_from_slice(&seq.to_be_bytes());
         buf[8..12].copy_from_slice(&ack.to_be_bytes());
-        buf[12] = 0x50; // Data offset = 5 (20 bytes)
+        buf[12] = 0x50;
         buf[13] = flags;
         buf[14..16].copy_from_slice(&8192u16.to_be_bytes());
         buf[16..18].copy_from_slice(&[0, 0]);
@@ -219,7 +220,9 @@ impl TcpStream {
             loop {
                 let mut acked = false;
                 while let Some(seg) = self.poll_rx_frame(&mut rx_frame) {
-                    if (seg.flags & TCP_ACK) != 0 && seg.ack.wrapping_sub(expected_ack) < 0x8000_0000 {
+                    if (seg.flags & TCP_ACK) != 0
+                        && seg.ack.wrapping_sub(expected_ack) < 0x8000_0000
+                    {
                         acked = true;
                     }
                     self.ingest_segment(&seg, &rx_frame);
@@ -310,19 +313,21 @@ impl TcpStream {
     }
 }
 
-/// Performs a synchronous HTTP/1.0 GET request over TCP and returns the response text.
-pub fn http_get(dst_ip: [u8; 4], port: u16, path: &str) -> Result<String, &'static str> {
+fn format_http_request(dst_ip: [u8; 4], path: &str) -> String {
     let clean_path = if path.starts_with('/') {
         String::from(path)
     } else {
         format!("/{}", path)
     };
-
-    let req = format!(
+    format!(
         "GET {} HTTP/1.0\r\nHost: {}.{}.{}.{}\r\nConnection: close\r\n\r\n",
         clean_path, dst_ip[0], dst_ip[1], dst_ip[2], dst_ip[3]
-    );
+    )
+}
 
+/// Performs a synchronous HTTP/1.0 GET request over TCP and returns the full response text.
+pub fn http_get(dst_ip: [u8; 4], port: u16, path: &str) -> Result<String, &'static str> {
+    let req = format_http_request(dst_ip, path);
     let mut stream = TcpStream::connect(dst_ip, port)?;
     stream.send_all(req.as_bytes())?;
     let body = stream.recv_until_close(200);
@@ -333,6 +338,30 @@ pub fn http_get(dst_ip: [u8; 4], port: u16, path: &str) -> Result<String, &'stat
     }
 
     Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
+/// Performs a synchronous HTTP/1.0 GET request, verifies HTTP 200 status, and returns raw body bytes.
+pub fn http_get_body(dst_ip: [u8; 4], port: u16, path: &str) -> Result<Vec<u8>, &'static str> {
+    let req = format_http_request(dst_ip, path);
+    let mut stream = TcpStream::connect(dst_ip, port)?;
+    stream.send_all(req.as_bytes())?;
+    let raw = stream.recv_until_close(300);
+    stream.close();
+
+    let sep = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or("Malformed HTTP response headers")?;
+
+    let hdr = String::from_utf8_lossy(&raw[..sep]);
+    let status_line = hdr.lines().next().unwrap_or("");
+    let is_http_200 = status_line.starts_with("HTTP/1.")
+        && status_line.split_whitespace().nth(1) == Some("200");
+    if !is_http_200 {
+        return Err("HTTP server returned non-200 status");
+    }
+
+    Ok(raw[sep + 4..].to_vec())
 }
 
 fn push_varint(buf: &mut Vec<u8>, mut len: usize) {
@@ -358,11 +387,11 @@ pub fn mqtt_publish(
 ) -> Result<(), &'static str> {
     let mut stream = TcpStream::connect(broker_ip, port)?;
 
-    let client_id = b"wmos-v5";
+    let client_id = b"wmos-v6";
     let mut connect_body = Vec::with_capacity(12 + client_id.len());
     connect_body.extend_from_slice(&[0x00, 0x04, b'M', b'Q', b'T', b'T']);
-    connect_body.push(4); // MQTT 3.1.1
-    connect_body.push(0x02); // Clean Session
+    connect_body.push(4);
+    connect_body.push(0x02);
     connect_body.extend_from_slice(&60u16.to_be_bytes());
     connect_body.extend_from_slice(&(client_id.len() as u16).to_be_bytes());
     connect_body.extend_from_slice(client_id);
@@ -384,7 +413,7 @@ pub fn mqtt_publish(
     let rem_len = 2 + topic_bytes.len() + payload_bytes.len();
 
     let mut pub_pkt = Vec::with_capacity(5 + rem_len);
-    pub_pkt.push(0x30); // PUBLISH QoS 0
+    pub_pkt.push(0x30);
     push_varint(&mut pub_pkt, rem_len);
     pub_pkt.extend_from_slice(&(topic_bytes.len() as u16).to_be_bytes());
     pub_pkt.extend_from_slice(topic_bytes);
@@ -393,6 +422,102 @@ pub fn mqtt_publish(
     stream.send_all(&pub_pkt)?;
     let _ = stream.send_all(&[0xE0, 0x00]);
     stream.close();
+
+    Ok(())
+}
+
+/// Reads `count` (`1..=32`) Modbus/TCP holding registers (FC `0x03`) from `dst_ip:port`.
+pub fn modbus_read_holding(
+    dst_ip: [u8; 4],
+    port: u16,
+    unit: u8,
+    start_addr: u16,
+    count: u16,
+) -> Result<Vec<u16>, &'static str> {
+    if !(1..=32).contains(&count) {
+        return Err("Modbus read count must be 1..=32");
+    }
+
+    let tx_id = MODBUS_TX_ID.fetch_add(1, Ordering::Relaxed);
+    let tx_bytes = tx_id.to_be_bytes();
+    let addr_bytes = start_addr.to_be_bytes();
+    let cnt_bytes = count.to_be_bytes();
+
+    let req = [
+        tx_bytes[0],
+        tx_bytes[1],
+        0x00,
+        0x00,
+        0x00,
+        0x06,
+        unit,
+        0x03,
+        addr_bytes[0],
+        addr_bytes[1],
+        cnt_bytes[0],
+        cnt_bytes[1],
+    ];
+
+    let expected_data_bytes = (count as usize) * 2;
+    let mut stream = TcpStream::connect(dst_ip, port)?;
+    stream.send_all(&req)?;
+    let resp = stream.recv_some(9 + expected_data_bytes, 150)?;
+    stream.close();
+
+    if resp.len() < 9 + expected_data_bytes {
+        return Err("Modbus FC03 response truncated");
+    }
+    if resp[0..2] != tx_bytes || resp[2..4] != [0, 0] || resp[6] != unit || resp[7] != 0x03 {
+        return Err("Invalid Modbus FC03 response header");
+    }
+    if resp[8] as usize != expected_data_bytes {
+        return Err("Unexpected Modbus FC03 byte count");
+    }
+
+    let mut regs = Vec::with_capacity(count as usize);
+    for i in 0..count as usize {
+        let off = 9 + i * 2;
+        regs.push(u16::from_be_bytes([resp[off], resp[off + 1]]));
+    }
+    Ok(regs)
+}
+
+/// Writes a single Modbus/TCP holding register (FC `0x06`) at `dst_ip:port`.
+pub fn modbus_write_single(
+    dst_ip: [u8; 4],
+    port: u16,
+    unit: u8,
+    reg_addr: u16,
+    value: u16,
+) -> Result<(), &'static str> {
+    let tx_id = MODBUS_TX_ID.fetch_add(1, Ordering::Relaxed);
+    let tx_bytes = tx_id.to_be_bytes();
+    let addr_bytes = reg_addr.to_be_bytes();
+    let val_bytes = value.to_be_bytes();
+
+    let req = [
+        tx_bytes[0],
+        tx_bytes[1],
+        0x00,
+        0x00,
+        0x00,
+        0x06,
+        unit,
+        0x06,
+        addr_bytes[0],
+        addr_bytes[1],
+        val_bytes[0],
+        val_bytes[1],
+    ];
+
+    let mut stream = TcpStream::connect(dst_ip, port)?;
+    stream.send_all(&req)?;
+    let resp = stream.recv_some(12, 150)?;
+    stream.close();
+
+    if resp.len() < 12 || resp[0..12] != req[0..12] {
+        return Err("Modbus FC06 echo verification failed");
+    }
 
     Ok(())
 }

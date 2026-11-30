@@ -1,4 +1,4 @@
-# WMOS (`v5.0.0`) 系统设计与架构文档
+# WMOS (`v6.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,18 +6,18 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v5.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 微内核桌面操作系统。
+**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v6.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 微内核实时桌面与物联网操作系统。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
   - 编译参数通过 [kernel/.cargo/config.toml](../kernel/.cargo/config.toml) 指定 `"-C", "relocation-model=static", "-C", "code-model=kernel"`；必须在 `kernel/` 目录内执行 `cargo build` 以确保 Cargo 加载该配置。
   - `panic = "abort"`，Release 配置 `opt-level = 2`、`lto = false`（见 [kernel/Cargo.toml](../kernel/Cargo.toml)）。
-  - **纯整数无浮点**：内核及图形子系统严禁使用 `f32` / `f64`，渐变插值、进度条比例、Bresenham 光栅化与坐标布局全部采用整数运算（含 `u128` 乘法避免溢出）。
+  - **纯整数无浮点**：内核及图形子系统严禁使用 `f32` / `f64`，渐变插值、进度条比例、Bresenham 光栅化、字体缩放与坐标布局全部采用整数运算（含 `u128` 乘法避免溢出）。
   - **动态堆分配 (`extern crate alloc`)**：通过 [kernel/src/mem/heap.rs](../kernel/src/mem/heap.rs) 提供 IRQ 安全合并式自由链表全局分配器，支撑 `Box`、`Vec`、`String`、`BTreeMap`、RAM 双缓冲帧缓存、FAT32 索引、任务内核栈与 RAMFS。
   - **禁用 nightly 特性**：中断入口（[kernel/src/arch/idt.rs](../kernel/src/arch/idt.rs)）与协作式上下文切换（[kernel/src/task/mod.rs](../kernel/src/task/mod.rs)）均采用 `core::arch::global_asm!` 实现，不使用 `extern "x86-interrupt"` 或 `#[alloc_error_handler]`。
 - **研发与验证模式**：
-  - 本地负责内核与脚本编写及 `cargo build --release` 静态编译与 ELF64 校验；
-  - 完整系统镜像打包（ISO/IMG/QCOW2/VMDK/VHD）与虚拟化启动交互验证由 **GitHub Actions**（`ubuntu-latest`）中的 QEMU Legacy BIOS 与 UEFI (OVMF) 无头自动化流水线完成。
+  - 本地负责内核、ESP32 固件与 10 章实战课程编写及 `cargo build --release` 静态编译与 ELF64 校验；
+  - 完整系统镜像打包（ISO/IMG/QCOW2/VMDK/VHD）与虚拟化启动交互验证（含 SATA 持久化、Modbus/TCP、SHA-256 验签 OTA、Fleet 同步、Kiosk 只读锁与看板截屏）由 **GitHub Actions**（`ubuntu-latest`）中的 QEMU Legacy BIOS 与 UEFI (OVMF) 无头自动化流水线完成。
 
 ---
 
@@ -29,18 +29,23 @@ flowchart TD
     Entry --> BootInfo["BootSummary / FramebufferInfo\nkernel/src/boot_info.rs"]
     Entry --> Arch["Arch Layer\ngdt / idt / syscall / serial(COM1+COM2) / pic / pit / rtc"]
     Entry --> Mem["Memory Layer\npmm / vmm (UserAddressSpace) / heap"]
+    Entry --> Crypto["Crypto Layer\nSHA-256 (kernel/src/crypto/sha256.rs)"]
     Entry --> Drivers["Drivers Layer\npci / ahci (SATA RW) / e1000 (NIC DMA) / ps2 / kbd / mouse"]
-    Entry --> FS["Storage Layer\nRAMFS + FAT32 RW /disk/ (kernel/src/fs/{mod,fat32}.rs)"]
-    Entry --> Task["Cooperative Scheduler\nkernel/src/task/mod.rs (3 Tasks)"]
-    Entry --> Net["Network Layer\nARP / DHCP / ICMP / UDP / TCP+HTTP+MQTT"]
-    Entry --> IoT["IoT Hub Layer\nHTTP / MQTT / UDP / COM2 UART (kernel/src/iot/mod.rs)"]
+    Entry --> FS["Storage Layer\nRAMFS + FAT32 RW/RO /disk/ (kernel/src/fs/{mod,fat32}.rs)"]
+    Entry --> Task["RTOS Scheduler & WDT\nkernel/src/task/mod.rs (Priority + Watchdog)"]
+    Entry --> Net["Network Layer\nARP / DHCP / ICMP / UDP / TCP+HTTP+MQTT+Modbus"]
+    Entry --> IoT["IoT & Fleet Layer\nIoT Bus + Fleet Signage (kernel/src/iot/{mod,fleet}.rs)"]
+    Entry --> OTA["OTA Engine\nHTTP + SHA-256 Verified (kernel/src/ota/mod.rs)"]
     Entry --> User["Ring-3 Userland\nELF64 Loader + user/hello.S (kernel/src/user/elf.rs)"]
-    Entry --> Loop["Low-Power Event Loop\nnet::poll() + yield_now() + sti_and_hlt()"]
+    Entry --> Loop["Low-Power Event Loop\nnet::poll() + wdt_kick() + yield_now() + sti_and_hlt()"]
 
     Drivers --> FS
     Drivers --> Net
     Drivers --> Loop
     Net --> IoT
+    Net --> OTA
+    Crypto --> OTA
+    FS --> OTA
     Arch --> IoT
     Net --> Loop
     Arch --> User
@@ -49,15 +54,19 @@ flowchart TD
     Task --> Loop
     Loop --> Desktop["DesktopState\nkernel/src/gfx/desktop.rs"]
     Desktop --> FB["Double-Buffered Framebuffer & Themes\nkernel/src/gfx/{fb,color}.rs"]
+    Desktop --> Kiosk["Full-Screen Kiosk Signage\nkernel/src/gfx/kiosk.rs"]
     Desktop --> Apps["GUI Apps & Widgets\napps.rs (Paint / Notepad / Files / IoT) & ui.rs"]
-    Desktop --> Shell["TerminalState\nkernel/src/shell.rs"]
-    Desktop --> Net
-    Desktop --> IoT
+    Desktop --> Shell["TerminalState (38 cmds)\nkernel/src/shell.rs"]
+    Kiosk --> IoT
+    Kiosk --> Task
+    Kiosk --> FS
+    Shell --> Crypto
     Shell --> FS
     Shell --> Mem
     Shell --> Drivers
     Shell --> Net
     Shell --> IoT
+    Shell --> OTA
     Shell --> User
     Shell --> Task
     Shell --> Arch
@@ -71,31 +80,39 @@ flowchart TD
 | 路径 | 职责说明 |
 | :--- | :--- |
 | [AGENTS.md](../AGENTS.md) | 仓库强制工程规范与代码-文档同步规则 |
-| [README.md](../README.md) | 项目总览、产物下载及 QEMU/VirtualBox/VMware 运行指南 |
+| [README.md](../README.md) | 项目总览、产物下载、10 章课程入口及 QEMU/VirtualBox/VMware/ESP32 运行指南 |
 | [rust-toolchain.toml](../rust-toolchain.toml) | 锁定 Rust `stable` 工具链与 `x86_64-unknown-none` 目标 |
 | [.gitignore](../.gitignore) | 忽略 `/kernel/target/`、`/dist/`、`/limine/`、`/iso_root/` 及镜像产物 |
 | [.gitattributes](../.gitattributes) | 强制 `*.sh` 脚本在 Git 检出/提交时保持 LF (`\n`) |
-| [.github/workflows/build.yml](../.github/workflows/build.yml) | GitHub Actions 自动编译、打包、QEMU 双模式验证、产物上传与 `v*` 标签 Release 自动发布 |
+| [.github/workflows/build.yml](../.github/workflows/build.yml) | GitHub Actions 自动编译、打包、QEMU 双模式验证、8 项产物上传与 `v*` 标签 Release 自动发布 |
 | [boot/limine.conf](../boot/limine.conf) | Limine v10 引导配置（`timeout: 1`，`protocol: limine`，`boot():/boot/wmos-kernel`） |
 | [docs/DESIGN.md](DESIGN.md) | 系统架构与核心子系统设计文档（本文档） |
 | [docs/CHANGELOG.md](CHANGELOG.md) | 版本里程碑与变更追踪日志 |
+| [docs/COMMERCIAL.md](COMMERCIAL.md) | 工业边缘控制器、智能物联网网关与数字标牌产品化方案说明 |
+| [docs/HARDWARE_KIT.md](HARDWARE_KIT.md) | ESP32-S3 实机硬件实验套件 BOM 清单与 COM2/Wi-Fi 接线指南 |
+| [docs/book/README.md](book/README.md) | 10 章内核实战课程目录（对应 `docs/book/01-boot-and-ci.md` 至 `docs/book/10-iot-ota-kiosk.md`） |
+| [firmware/esp32_wmos_node/esp32_wmos_node.ino](../firmware/esp32_wmos_node/esp32_wmos_node.ino) | ESP32-S3 实机配套节点固件（COM2 UART 行协议 + Wi-Fi HTTP/MQTT/Modbus 联动） |
 | [scripts/build-images.sh](../scripts/build-images.sh) | 编译链接 `user/hello.S` 为 `dist/hello.elf` 并构建 `wmos.iso`、`wmos.img`、`wmos.qcow2`、`wmos.vmdk`、`wmos.vhd` 与 `SHA256SUMS.txt` |
-| [scripts/verify-qemu.sh](../scripts/verify-qemu.sh) | 无头 QEMU BIOS/UEFI（含 SATA 持久化、冷重启、e1000/DHCP/HTTP/MQTT/UDP/COM2 MCU 与 Ring-3 `exec`）断言与 `boot-preview.png` 导出 |
+| [scripts/verify-qemu.sh](../scripts/verify-qemu.sh) | 无头 QEMU BIOS/UEFI（含 SATA、Modbus/TCP、SHA-256 OTA、Fleet、Kiosk 只读与双截图导出）断言脚本 |
 | [user/hello.S](../user/hello.S) | 独立 Ring-3 x86_64 AT&T 汇编用户程序（链接至 `0x400000` 并打包为 `/bin/hello.elf`） |
 | [kernel/Cargo.toml](../kernel/Cargo.toml) | `wmos-kernel` crate 元数据与 `limine = "0.5"` 依赖 |
 | [kernel/.cargo/config.toml](../kernel/.cargo/config.toml) | 裸机目标与 `relocation-model=static`、`code-model=kernel` 编译参数 |
 | [kernel/build.rs](../kernel/build.rs) | 传入 `-T kernel/linker-x86_64.ld` 链接参数并监听脚本变更 |
 | [kernel/linker-x86_64.ld](../kernel/linker-x86_64.ld) | 高半核 ELF64 链接脚本（基址 `0xffffffff80000000`） |
-| [kernel/src/main.rs](../kernel/src/main.rs) | `kmain` 初始化序列（含 `com2_init` / `iot::init`）、`net::poll()`、`task::yield_now()` + `sti_and_hlt()` 主循环与 `panic_handler` |
+| [kernel/src/main.rs](../kernel/src/main.rs) | `kmain` 初始化序列（含 `sha256::self_test`、`fleet::init`、`wdt_kick`）、`net::poll()`、`yield_now()` + `sti_and_hlt()` 主循环 |
 | [kernel/src/boot_info.rs](../kernel/src/boot_info.rs) | `BootSummary` 与 `FramebufferInfo` 引导信息契约 |
-| [kernel/src/shell.rs](../kernel/src/shell.rs) | `TerminalState`、64 条命令历史、Tab 补全、`ShellAction` 与 32 条内置命令（含 `dhcp`/`ipset`/`http`/`mqtt`/`mcu`/`iot`/`exec`） |
-| [kernel/src/task/mod.rs](../kernel/src/task/mod.rs) | 3 任务协作式调度器、`global_asm!` 上下文切换与 `TaskInfo` |
+| [kernel/src/crypto/mod.rs](../kernel/src/crypto/mod.rs) | 密码学子系统导出：`sha256` |
+| [kernel/src/crypto/sha256.rs](../kernel/src/crypto/sha256.rs) | 纯 Rust `#![no_std]` FIPS 180-4 SHA-256 摘要实现（`Sha256`、`digest`、`hex`、`self_test`） |
+| [kernel/src/ota/mod.rs](../kernel/src/ota/mod.rs) | 自验签 HTTP OTA 下载引擎（`OtaResult`、`pull_verified`） |
+| [kernel/src/shell.rs](../kernel/src/shell.rs) | `TerminalState`、64 条命令历史、Tab 补全、`ShellAction`（含 `SetKiosk`）与 38 条内置命令 |
+| [kernel/src/task/mod.rs](../kernel/src/task/mod.rs) | 3 任务 RTOS 优先级调度器（`TaskPriority`）、`global_asm!` 上下文切换与软件看门狗（`WdtStats`、`wdt_kick`） |
 | [kernel/src/user/mod.rs](../kernel/src/user/mod.rs) | 用户态子系统导出：`elf` |
 | [kernel/src/user/elf.rs](../kernel/src/user/elf.rs) | ELF64 `ET_EXEC` 加载器、`UserAddressSpace` 隔离、16 KiB 用户栈与 `ExecOutput` / `run_elf` |
 | [kernel/src/net/mod.rs](../kernel/src/net/mod.rs) | `NetConfig`、IPv4/ARP/DHCPv4/ICMP/UDP 协议栈与 `dhcp_acquire` / `udp_exchange` / `ping` |
-| [kernel/src/net/tcp.rs](../kernel/src/net/tcp.rs) | 同步 `TcpStream` 状态机、RFC 1071 TCP 伪首部校验和、`http_get` 与 MQTT 3.1.1 `mqtt_publish` |
+| [kernel/src/net/tcp.rs](../kernel/src/net/tcp.rs) | 同步 `TcpStream` 状态机、`http_get`、`http_get_body`（`128 KiB` 上限）、MQTT 3.1.1 与 Modbus/TCP（FC `0x03`/`0x06`） |
 | [kernel/src/iot/mod.rs](../kernel/src/iot/mod.rs) | IoT 设备注册表与统一控制总线（`DeviceKind`、`SmartDevice`、`toggle`、`mcu_send`、`set_endpoint`） |
-| [kernel/src/fs/mod.rs](../kernel/src/fs/mod.rs) | 统一文件系统层：可读写 RAMFS 与根目录 `/disk/<8.3>` FAT32 持久化挂载（子目录写保护） |
+| [kernel/src/iot/fleet.rs](../kernel/src/iot/fleet.rs) | `FleetSignage` 远程数字标牌公告存储与 HTTP 同步（`init`、`snapshot`、`sync`） |
+| [kernel/src/fs/mod.rs](../kernel/src/fs/mod.rs) | 统一文件系统层：RAMFS、根目录 `/disk/<8.3>` FAT32 挂载、子目录写保护与 Kiosk 只读锁（`DISK_READONLY`） |
 | [kernel/src/fs/fat32.rs](../kernel/src/fs/fat32.rs) | GPT (`EFI PART`, `ef00`) 与 FAT32 BPB/簇链/LFN+8.3 读写及根目录文件增删驱动 |
 | [kernel/src/arch/mod.rs](../kernel/src/arch/mod.rs) | 架构层导出：`cpu`、`gdt`、`idt`、`io`、`pic`、`pit`、`rtc`、`serial`、`syscall` |
 | [kernel/src/arch/io.rs](../kernel/src/arch/io.rs) | 端口 I/O：`inb`、`outb`、`inw`、`outw`、`inl`、`outl` 与 `io_wait` |
@@ -118,13 +135,14 @@ flowchart TD
 | [kernel/src/drivers/ps2.rs](../kernel/src/drivers/ps2.rs) | 8042 PS/2 双端口控制器与鼠标流模式安全初始化 |
 | [kernel/src/drivers/keyboard.rs](../kernel/src/drivers/keyboard.rs) | Set 1 + `0xE0` 键盘扫描码解码与 128 槽无锁 SPSC 队列 |
 | [kernel/src/drivers/mouse.rs](../kernel/src/drivers/mouse.rs) | IRQ12 3 字节 PS/2 鼠标包同步解码与原子坐标状态 |
-| [kernel/src/gfx/mod.rs](../kernel/src/gfx/mod.rs) | 图形层导出：`apps`、`color`、`desktop`、`fb`、`font`、`ui` 及 `DesktopState` |
+| [kernel/src/gfx/mod.rs](../kernel/src/gfx/mod.rs) | 图形层导出：`apps`、`color`、`desktop`、`fb`、`font`、`kiosk`、`ui` 及 `DesktopState` |
 | [kernel/src/gfx/color.rs](../kernel/src/gfx/color.rs) | RGBX/BGRX 掩码打包、调色板常数与 `Theme::{Dark, Ocean, Amber}` |
-| [kernel/src/gfx/fb.rs](../kernel/src/gfx/fb.rs) | 双缓冲 RAM 帧缓存、`present_rect`/`present_all` MMIO 刷新与 Bresenham `draw_line` |
+| [kernel/src/gfx/fb.rs](../kernel/src/gfx/fb.rs) | 双缓冲 RAM 帧缓存、`present_rect`/`present_all` MMIO 刷新与 Bresenham `draw_line` / `draw_str_scaled` |
 | [kernel/src/gfx/font.rs](../kernel/src/gfx/font.rs) | 95 字符 `0x20..=0x7E` 的 `8x8` 点阵字库 |
+| [kernel/src/gfx/kiosk.rs](../kernel/src/gfx/kiosk.rs) | 全屏 Kiosk 数字标牌看板视图（`DISK RO`/`DISK RW` 徽章、2x 时钟、Fleet 公告卡与底部状态栏） |
 | [kernel/src/gfx/ui.rs](../kernel/src/gfx/ui.rs) | `StackBuf<N>`、`Window`、`WindowButton`、`draw_progress_bar` 与 `CursorLayer` |
 | [kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs) | `PaintApp` 画板、`NotepadApp` 编辑器、`FilesApp` 文件管理器与 `IotApp` 智能家居控制台 |
-| [kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs) | `DesktopState` 6 窗口管理、9 项 Start 菜单、主题切换、动态任务栏与实时监控 |
+| [kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs) | `DesktopState` 6 窗口管理、10 项 Start 菜单（含 `Kiosk Signage`）、主题切换、动态任务栏与实时监控 |
 
 ---
 
@@ -164,35 +182,34 @@ sequenceDiagram
     participant Limine as "Limine v10"
     participant KMain as "kmain (main.rs)"
     participant Arch as "GDT/PIC/IDT/PIT/RTC"
-    participant Mem as "PMM / VMM / Heap"
+    participant Mem as "PMM / VMM / Heap / SHA256"
     participant Bus as "PCI / AHCI / e1000"
     participant FS as "RAMFS & FAT32"
-    participant Task as "Task Scheduler"
-    participant Net as "Net (DHCP/TCP/HTTP/MQTT)"
-    participant IoT as "IoT Hub (iot/mod.rs)"
-    participant UI as "DesktopState"
+    participant Task as "Scheduler & WDT"
+    participant Net as "Net (DHCP/TCP/HTTP/MQTT/Modbus)"
+    participant IoT as "IoT & Fleet Signage"
+    participant UI as "Desktop & Kiosk"
 
     Limine->>KMain: "Enter kmain() with HHDM, MemMap, FB"
     KMain->>KMain: "cli() + serial::init() -> [wmos] boot ok"
     KMain->>Arch: "gdt::init() + pic::init() + idt::init() + syscall::init()"
     KMain->>Arch: "com2_init() -> [wmos] com2 mcu uart ok"
-    KMain->>Mem: "pmm::init() -> vmm::self_test() -> heap::init() + self_test()"
+    KMain->>Mem: "pmm/vmm/heap init + sha256::self_test() -> [wmos] sha256 self-test ok"
     KMain->>Arch: "rtc::read() -> [wmos] rtc ok"
     KMain->>FS: "fs::init() + self_test() -> [wmos] fs ok"
-    KMain->>Bus: "pci::init() -> [wmos] pci ok"
-    KMain->>Bus: "ahci::init() -> [wmos] ahci ok disks=0|1"
+    KMain->>Bus: "pci::init() + ahci::init() -> [wmos] ahci ok disks=0|1"
     KMain->>FS: "fs::mount_fat32_disk() -> [wmos] disk fat32 ok|skipped"
     KMain->>Task: "task::init() (2 initial yields) -> [wmos] sched ok"
     KMain->>Bus: "e1000::init() -> [wmos] e1000 ok|skipped"
     KMain->>Net: "net::init() -> [wmos] net ok ip=10.0.2.15"
-    KMain->>IoT: "iot::init() -> [wmos] iot hub ok devices=4"
+    KMain->>IoT: "iot::init() + fleet::init() -> [wmos] iot hub ok devices=4"
     KMain->>Arch: "pit::init() + mouse::set_bounds + ps2::init() -> [wmos] pit+ps2 ok"
     KMain->>UI: "DesktopState::new() -> [wmos] fb double-buffer ok + desktop rendered"
-    KMain->>KMain: "sti() -> [wmos] ready"
-    loop "Cooperative Multitask + Net + IRQ Event Loop"
+    KMain->>Task: "task::wdt_kick() + sti() -> [wmos] ready"
+    loop "RTOS Priority/WDT + Net + IRQ Event Loop"
         KMain->>Net: "net::poll() (if net::is_up())"
         KMain->>UI: "handle_key / handle_mouse / handle_tick(>=20)"
-        KMain->>Task: "task::yield_now()"
+        KMain->>Task: "wdt_kick() (every UI tick) + task::yield_now()"
         KMain->>KMain: "cli() + check empty + sti_and_hlt()"
     end
 ```
@@ -212,36 +229,44 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 | `[wmos] vmm self-test ok` | `main.rs` | VMM 4 级页表自检通过（BIOS/UEFI 必检） |
 | `[wmos] heap ok size=<kib> KiB` | `main.rs` | 内核堆映射与自由链表初始化完成（BIOS/UEFI 必检前缀 `[wmos] heap ok`） |
 | `[wmos] heap self-test ok` | `main.rs` | `Box`/`Vec`/`String` 分配与合并释放自检通过（BIOS/UEFI 必检） |
+| `[wmos] sha256 self-test ok` | `main.rs` | 纯 Rust FIPS 180-4 SHA-256 标准向量 `"abc"` 摘要自检通过（BIOS/UEFI 必检） |
 | `[wmos] rtc ok YYYY-MM-DD HH:MM:SS` | `main.rs` | CMOS RTC 首次一致读取成功（BIOS/UEFI 必检前缀 `[wmos] rtc ok`） |
 | `[wmos] fs ok files=<n> bytes=<b>` | `main.rs` | RAMFS 预置文件加载及自检通过（BIOS/UEFI 必检前缀 `[wmos] fs ok`） |
 | `[wmos] pci ok devices=<n>` | `main.rs` | PCI 总线 `0..=7` 枚举完成（BIOS/UEFI 必检前缀 `[wmos] pci ok`） |
 | `[wmos] ahci ok disks=<0\|1> model=<m> sectors=<s>` | `main.rs` | AHCI 探测与 `IDENTIFY` 完成（BIOS/UEFI 必检前缀 `[wmos] ahci ok`；UEFI 挂载磁盘必检 `[wmos] ahci ok disks=1`） |
 | `[wmos] disk fat32 ok files=<n>` / `[wmos] disk fat32 skipped` | `main.rs` | 挂盘时索引 `/disk/` 文件数（UEFI 必检 `[wmos] disk fat32 ok`）；无盘时打印 `skipped` |
-| `[wmos] sched ok tasks=<n>` | `main.rs` | 3 任务协作调度器初始化且至少完成 2 次上下文切换（BIOS/UEFI 必检前缀 `[wmos] sched ok`） |
+| `[wmos] sched ok tasks=<n>` | `main.rs` | 3 任务 RTOS 调度器初始化且至少完成 2 次上下文切换（BIOS/UEFI 必检前缀 `[wmos] sched ok`） |
 | `[wmos] e1000 ok mac=<mac>` / `[wmos] e1000 skipped` | `main.rs` | 检测到 Intel e1000/e1000e 并完成 MMIO 与收发环初始化（UEFI Boot #1 必检前缀 `[wmos] e1000 ok mac=`） |
 | `[wmos] net ok ip=<ip> gw=<gw>` | `main.rs` | IPv4/ARP/ICMP/UDP/TCP 协议栈启动（UEFI Boot #1 必检前缀 `[wmos] net ok ip=10.0.2.15`） |
-| `[wmos] iot hub ok devices=<n>` | `main.rs` | IoT 智能家居设备中心初始化完成（预置 4 台设备，BIOS/UEFI 必检前缀 `[wmos] iot hub ok`） |
+| `[wmos] iot hub ok devices=<n>` | `main.rs` | IoT 设备中心初始化完成（预置 4 台设备，BIOS/UEFI 必检前缀 `[wmos] iot hub ok`） |
 | `[wmos] pit+ps2 ok` | `main.rs` | 100 Hz PIT 与 8042 PS/2 初始化完成（BIOS/UEFI 必检） |
 | `[wmos] limine rev=<r> hhdm=<hex>` | `main.rs` | 打印 Limine 协议版本号与 HHDM 基址 |
 | `[wmos] memmap entries=<n> usable=<m> MiB total=<m> MiB` | `main.rs` | 打印物理内存表项数及可用/总内存 MiB |
 | `[wmos] fb=<w>x<h> bpp=<b> pitch=<p>` | `main.rs` | 打印帧缓冲分辨率、位深与行距（BIOS/UEFI 必检前缀 `[wmos] fb=`） |
 | `[wmos] fb double-buffer ok (<w>x<h>, <kib> KiB)` | `desktop.rs` | RAM 双缓冲分配成功（BIOS/UEFI 必检前缀 `[wmos] fb double-buffer ok`） |
 | `[wmos] desktop rendered` | `main.rs` | 初始桌面、窗口、任务栏与光标渲染完成（BIOS/UEFI 必检） |
-| `[wmos] ready` | `main.rs` | 已执行 `sti()` 开启中断并进入主循环（BIOS/UEFI 必检） |
+| `[wmos] ready` | `main.rs` | 已执行 `wdt_kick()` 与 `sti()` 开启中断并进入主循环（BIOS/UEFI 必检） |
 | `[wmos] mouse active (<x>, <y>)` | `desktop.rs` | 首次收到鼠标有效数据包（UEFI 交互必检前缀 `[wmos] mouse active`） |
-| `[wmos] cmd: <cmd>` | `shell.rs` | 终端执行命令（UEFI Boot #1 必检 `lspci`、`ps`、`disks`、`cat /disk/boot/limine/limine.conf`、`write demo.txt hello`、`write /disk/persist.txt hello-v4`、`ifconfig`、`dhcp`、`ping 10.0.2.2`、`exec /disk/bin/hello.elf`、`open iot`；Boot #2 冷重启必检 `cat /disk/persist.txt`） |
-| `[wmos] fs cat <name> ok` | `shell.rs` | `cat` 成功读取 RAMFS 或 FAT32 磁盘文件（UEFI Boot #1 必检 `disk/boot/limine/limine.conf` 与 `demo.txt`；Boot #2 冷重启必检 `disk/persist.txt`） |
-| `[wmos] fs disk write <norm> ok (<B> B)` | `fs/mod.rs` | `write`/`append`/`touch` 成功写入根目录 `/disk/<8.3>` FAT32 文件并刷盘（UEFI Boot #1 必检前缀 `[wmos] fs disk write disk/persist.txt ok`） |
+| `[wmos] cmd: <cmd>` | `shell.rs` | 终端执行命令（UEFI Boot #1 覆盖 `lspci`/`ps`/`disks`/`modbus`/`ota`/`fleet`/`kiosk` 及网络/磁盘/ELF64 指令；Boot #2 冷重启必检 `cat /disk/persist.txt`） |
+| `[wmos] fs cat <name> ok` | `shell.rs` | `cat` 成功读取 RAMFS 或 FAT32 磁盘文件（UEFI Boot #1 与 Boot #2 必检） |
+| `[wmos] fs disk write <norm> ok (<B> B)` | `fs/mod.rs` | `write`/`append`/`touch` 成功写入根目录 `/disk/<8.3>` FAT32 文件并刷盘 |
+| `[wmos] fs write blocked (ro)` | `fs/mod.rs` | Kiosk 只读锁（`DISK_READONLY = true`）启用期间拦截 `/disk/` 写/删请求（UEFI Boot #1 必检） |
 | `[wmos] fs disk rm <norm> ok` | `fs/mod.rs` | `rm` 或 `FilesApp` 成功删除根目录 `/disk/<8.3>` FAT32 文件并释放簇链 |
-| `[wmos] dhcp ok ip=<ip> gw=<gw>` | `shell.rs` | `dhcp` 成功完成 `DHCPDISCOVER`/`DHCPOFFER`/`DHCPREQUEST`/`DHCPACK` 租约获取（UEFI Boot #1 必检前缀 `[wmos] dhcp ok ip=10.0.2.15`） |
-| `[wmos] http ok <ip>:<port><path>` | `shell.rs` | `http` 成功经 TCP/IPv4 发送 `HTTP/1.0 GET` 并收到响应（UEFI Boot #1 必检 `[wmos] http ok 10.0.2.2:18080/iot/lamp/on`） |
-| `[wmos] mqtt ok <topic>=<msg>` | `shell.rs` | `mqtt` 成功完成 MQTT 3.1.1 `CONNECT`/`CONNACK`/QoS-0 `PUBLISH`/`DISCONNECT`（UEFI Boot #1 必检 `[wmos] mqtt ok home/lamp=on`） |
-| `[wmos] iot toggle <id> ok state=<on\|off>` | `iot/mod.rs` | IoT 设备成功通过对应传输通道切换状态（UEFI Boot #1 必检前缀 `[wmos] iot toggle plug ok`） |
-| `[wmos] mcu ok <reply>` | `iot/mod.rs` | COM2 UART MCU 成功返回一行应答（UEFI Boot #1 必检前缀 `[wmos] mcu ok TEMP=24C`） |
-| `[wmos] ping <ip> ok rtt=<ms>ms` | `shell.rs` | `ping` 收到首个匹配 ICMP Echo Reply 并输出往返时间（UEFI Boot #1 必检前缀 `[wmos] ping 10.0.2.2 ok`） |
+| `[wmos] dhcp ok ip=<ip> gw=<gw>` | `shell.rs` | `dhcp` 成功完成 `DHCPDISCOVER`/`DHCPOFFER`/`DHCPREQUEST`/`DHCPACK` 租约获取 |
+| `[wmos] http ok <ip>:<port><path>` | `shell.rs` | `http` 成功经 TCP/IPv4 发送 `HTTP/1.0 GET` 并收到响应 |
+| `[wmos] mqtt ok <topic>=<msg>` | `shell.rs` | `mqtt` 成功完成 MQTT 3.1.1 `CONNECT`/`CONNACK`/QoS-0 `PUBLISH`/`DISCONNECT` |
+| `[wmos] modbus read ok` | `shell.rs` | `modbus read` 成功完成 FC `0x03` 读保持寄存器（UEFI Boot #1 必检） |
+| `[wmos] modbus write ok reg<addr>=<val>` | `shell.rs` | `modbus write` 成功完成 FC `0x06` 写单寄存器与回显校验（UEFI Boot #1 必检） |
+| `[wmos] ota verified sha256=<hex> dest=<path> bytes=<n>` | `ota/mod.rs` | OTA 拉取 `<path>` 与 `<path>.sha256` 并通过 64 位 SHA-256 验签落盘（UEFI Boot #1 必检前缀） |
+| `[wmos] fleet sync ok` | `iot/fleet.rs` | `fleet sync` 成功经 HTTP 更新 `FleetSignage` 公告内容（UEFI Boot #1 必检） |
+| `[wmos] kiosk ro=on` / `[wmos] kiosk ro=off` | `shell.rs` | 终端开启或关闭 FAT32 磁盘只读保护（UEFI Boot #1 必检 `[wmos] kiosk ro=on`） |
+| `[wmos] kiosk mode=on` / `[wmos] kiosk mode=off` | `desktop.rs` | 进入或退出全屏 Kiosk 数字标牌看板视图（UEFI Boot #1 必检 `[wmos] kiosk mode=on`） |
+| `[wmos] iot toggle <id> ok state=<on\|off>` | `iot/mod.rs` | IoT 设备成功通过对应传输通道切换状态 |
+| `[wmos] mcu ok <reply>` | `iot/mod.rs` | COM2 UART MCU 成功返回一行应答 |
+| `[wmos] ping <ip> ok rtt=<ms>ms` | `shell.rs` | `ping` 收到首个匹配 ICMP Echo Reply 并输出往返时间 |
 | `[wmos] udp sent <ip>:<port>` | `shell.rs` | `udp` 命令成功通过 `net::send_udp` 发送 UDP/IPv4 数据报 |
-| `[wmos] user: <line>` | `syscall.rs` | Ring-3 用户程序通过 `SYS_WRITE` 输出的一行标准输出（UEFI Boot #1 必检 `Hello from WMOS Ring-3 ELF64 userland!` 与 `Syscall ABI verified (CPL=3 -> Ring 0 -> CPL=3).`） |
-| `[wmos] user elf exit=<code>` | `elf.rs` | Ring-3 ELF64 进程退出并回收地址空间（UEFI Boot #1 必检 `[wmos] user elf exit=0`） |
+| `[wmos] user: <line>` | `syscall.rs` | Ring-3 用户程序通过 `SYS_WRITE` 输出的一行标准输出（UEFI Boot #1 必检） |
+| `[wmos] user elf exit=<code>` | `elf.rs` | Ring-3 ELF64 进程退出并回收地址空间（UEFI Boot #1 必检经 OTA 下载验证后的 `exec /disk/otaapp.elf` 输出 `[wmos] user elf exit=0`） |
 | `[wmos] user fault vec=<v> err=<e> rip=<r>` | `idt.rs` | 捕获 CPL=3 用户态异常并隔离中止进程，不触发内核停机 |
 | `[wmos] notepad saved <name> (<n> B)` | `apps.rs` | `Notepad` 保存文件到 RAMFS 或根目录 `/disk/<8.3>` FAT32 磁盘 |
 | `[wmos] reboot requested` / `[wmos] poweroff requested` | `shell.rs` / `desktop.rs` | 触发重启或 ACPI 关机 |
@@ -310,29 +335,31 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
     - `alloc_chain` 扫描空闲簇（表项值为 `0`）并依次写入链接及末尾 `FAT_EOC (0x0FFF_FFFF)`（写入失败时回滚已分配簇）；`free_chain` 遍历旧簇链逐一清零；
     - `write_root_file(vol, name, data)` 通过 `scan_root_dir` 查找既有条目或首个 `0x00`/`0xE5` 空目录槽（若根目录当前簇已满则分配并清零新簇链至目录末尾），写入新数据簇链后更新 32 字节短目录项（属性 `0x20`、`nt_flags`、首簇高低 16 位及文件长度），随后释放旧簇链并执行 `refresh_index`；
     - `delete_root_file(vol, name)` 校验目标非目录后将 32 字节目录项首字节写入 `0xE5` 释放、调用 `free_chain` 回收簇链并刷新索引。
-- **RAMFS + `/disk/` 透明整合与子目录保护（[mod.rs](../kernel/src/fs/mod.rs)）**：
-  - `mount_fat32_disk()` 扫描并缓存 `Fat32Volume` 到 `DISKFS`；`list_disk()` 返回全部 `disk/<path>` 文件条目；预置 RAMFS 文件（`readme.txt`、`motd.txt`、`notes.txt`）已更新至 `WMOS v4.0.0`。
+- **RAMFS + `/disk/` 透明整合、子目录保护与 Kiosk 只读锁（[mod.rs](../kernel/src/fs/mod.rs)）**：
+  - `mount_fat32_disk()` 扫描并缓存 `Fat32Volume` 到 `DISKFS`；`list_disk()` 返回全部 `disk/<path>` 文件条目；预置 RAMFS 文件（`readme.txt`、`motd.txt`、`notes.txt`）。
   - `read` / `read_to_string` 识别 `disk/` 前缀后自动经 `fat32::read_file` + `ahci::read_sectors` 读取真实扇区数据。
   - `split_disk_root(path)` 严格限定仅根目录 `/disk/<8.3>` 文件可写可删；对 `"disk"` 本身或含子目录 `/` 的路径（如 `/disk/boot/`、`/disk/EFI/` 引导文件）统一拒绝并返回 `Err("Protected disk subdirectory (root /disk/<8.3> only)")`。
-  - `write`、`append`、`touch` 与 `remove` 均已打通根目录 `/disk/<8.3>` 持久化，成功后分别输出 `[wmos] fs disk write <norm> ok (<B> B)` 与 `[wmos] fs disk rm <norm> ok`。
+  - **Kiosk 只读锁**：维护原子标志 `DISK_READONLY: AtomicBool` 与 `set_disk_readonly(ro)` / `is_disk_readonly()`；当处于只读状态时，`write`、`append`、`touch` 与 `remove` 对 `/disk/` 的任何写入/删除请求均立即打印 `[wmos] fs write blocked (ro)` 并返回 `Err("Read-only kiosk mode")`。
+  - 正常读写状态下，根目录 `/disk/<8.3>` 持久化成功后分别输出 `[wmos] fs disk write <norm> ok (<B> B)` 与 `[wmos] fs disk rm <norm> ok`。
 
-### 5.5 协作式多任务调度器（[kernel/src/task/mod.rs](../kernel/src/task/mod.rs)）
+### 5.5 RTOS 任务优先级调度与软件看门狗（[kernel/src/task/mod.rs](../kernel/src/task/mod.rs)）
 
-- **任务结构与汇编上下文切换**：
-  - 维护 `3` 个内核任务：`id=0 "desktop-ui"`（主事件循环）、`id=1 "sys-monitor"`、`id=2 "idle-worker"`；后两者分别在堆上分配 `TASK_STACK_SIZE = 16 * 1024` 字节对齐栈，并在栈顶预埋 `task_trampoline` 返回地址与初始 `r12 = entry` 指针。
+- **优先级模型与汇编上下文切换**：
+  - 定义 `TaskPriority::{Critical, Normal, Idle}`，维护 `3` 个内核任务：`id=0 "desktop-ui"`（`Critical`，主事件循环）、`id=1 "sys-monitor"`（`Normal`）、`id=2 "idle-worker"`（`Idle`）；后两者分别在堆上分配 `TASK_STACK_SIZE = 16 * 1024` 字节对齐栈，并在栈顶预埋 `task_trampoline` 返回地址与初始 `r12 = entry` 指针。
   - `global_asm!` 中的 `switch_context(old_rsp: *mut u64, new_rsp: u64)` 按 System V AMD64 ABI 保存/恢复被调用者保存寄存器（`rbp`, `rbx`, `r12`, `r13`, `r14`, `r15`），更新 `old_rsp` 并切至 `new_rsp` 后 `ret` 恢复执行流。
-  - `init()` 预先执行 `2` 次 `yield_now()` 完成 3 任务首次轮转；主事件循环每轮调用 `task::yield_now()` 并通过 `TOTAL_SWITCHES` 与每任务 `switches`/`ticks` 统计供 `ps` 与 `System Info` 查询。
+  - **软件看门狗（Watchdog）**：提供 `WdtStats { kicks, last_tick, healthy }`、`wdt_kick()` 与 `wdt_stats()`；当 `kicks > 0 && pit::ticks().wrapping_sub(last_tick) < 500`（5 秒内有过喂狗）时判定 `healthy = true`。`kmain` 在 `sti()` 前及主循环每次 UI tick（`>= 20` PIT ticks）调用 `task::wdt_kick()`，并可通过 `ps`、`wdt`、`System Info` 与 Kiosk 底部状态栏监控。
 
-### 5.6 网络协议栈：ARP / DHCP / ICMP / UDP / TCP / HTTP / MQTT（[kernel/src/net/mod.rs](../kernel/src/net/mod.rs) & [tcp.rs](../kernel/src/net/tcp.rs)）
+### 5.6 网络协议栈：ARP / DHCP / ICMP / UDP / TCP / HTTP / MQTT / Modbus-TCP（[kernel/src/net/mod.rs](../kernel/src/net/mod.rs) & [tcp.rs](../kernel/src/net/tcp.rs)）
 
 - **IPv4 基础、DHCPv4 与 UDP 交换（[net/mod.rs](../kernel/src/net/mod.rs)）**：
   - 默认 `NetConfig` 为 `10.0.2.15/24`、网关 `10.0.2.2`；`set_config(ip, netmask, gateway)` 动态更新配置并清空 `ARP_CACHE_SIZE = 16` 缓存；`poll()` 每轮排空最多 `16` 个以太网帧并自动响应入站 ARP/ICMP Echo。
   - `dhcp_acquire()` 经 UDP `68 -> 67` 广播（`0.0.0.0 -> 255.255.255.255`，`DHCP_XID = 0x574D_5635`，BOOTP Cookie `[99, 130, 83, 99]`）发送 `DHCPDISCOVER`（Option 53=`1`、Option 55=`[1, 3, 6]`），在 `200` PIT ticks 内接收 `DHCPOFFER`（解析 `yiaddr` 及 Option `1`/`3`/`54`），再发送 `DHCPREQUEST` 并等待 `DHCPACK`（Option 53=`5`）后自动应用 `set_config`；支持通配接收发往端口 `68` 的 UDP 广播/单播响应。
   - `ping(target_ip, seq)` 构造 `ICMP_ECHO_ID = 0x574D` 请求并返回 RTT（毫秒）；`send_udp` 与 `udp_exchange(dst_ip, dst_port, payload, timeout_ticks)` 支持单向发送以及基于 `40000..=49999` 临时端口的请求-应答交换。
-- **同步 TCP 状态机、HTTP/1.0 与 MQTT 3.1.1（[net/tcp.rs](../kernel/src/net/tcp.rs)）**：
+- **同步 TCP 状态机、HTTP/1.0、MQTT 3.1.1 与 Modbus/TCP（[net/tcp.rs](../kernel/src/net/tcp.rs)）**：
   - `TcpStream` 基于 `pseudo_header_checksum` 与 `send_ipv4_packet` 实现 `connect()`（`SYN` -> `SYN|ACK` -> `ACK`）、`send_all()`（`PSH|ACK` 分片与 `ACK` 确认）、`recv_until_close()` / `recv_some()` 与 `close()`（`FIN|ACK`），在等待报文期间转发非 TCP 帧至 `handle_non_tcp_frame` 以保持 ARP/ICMP 响应。
-  - `http_get(dst_ip, port, path)` 发送 `HTTP/1.0 GET`（`Connection: close`）并读取最多 `MAX_HTTP_BYTES = 4096` 字节响应文本。
-  - `mqtt_publish(broker_ip, port, topic, payload)` 构造 MQTT 3.1.1 `CONNECT`（`0x10`、协议级别 `4`、Clean Session `0x02`、保活 `60`、`clientId = "wmos-v5"`），校验 `CONNACK`（`0x20` 返回码 `0x00`），随后发送 QoS-0 `PUBLISH`（`0x30` + varint 剩余长度）及 `DISCONNECT`（`0xE0 0x00`）。
+  - `http_get(dst_ip, port, path)` 与 `http_get_body(dst_ip, port, path)` 均发送 `HTTP/1.0 GET`（`Connection: close`），`MAX_HTTP_BYTES = 128 * 1024`（`128 KiB`，支持拉取 OTA ELF64 二进制载荷）；其中 `http_get_body` 额外校验 `HTTP/1.x 200` 状态行并返回原始 `Vec<u8>` 正文。
+  - `mqtt_publish(broker_ip, port, topic, payload)` 构造 MQTT 3.1.1 `CONNECT`（`0x10`、协议级别 `4`、Clean Session `0x02`、保活 `60`、`clientId = "wmos-v6"`），校验 `CONNACK`（`0x20` 返回码 `0x00`），随后发送 QoS-0 `PUBLISH`（`0x30` + varint 剩余长度）及 `DISCONNECT`（`0xE0 0x00`）。
+  - **工业 Modbus/TCP 客户端**：使用 `MODBUS_TX_ID` 自增 16 位事务号、MBAP Protocol ID `0x0000` 与 6 字节 PDU 长度封装标准帧：`modbus_read_holding(dst_ip, port, unit, start_addr, count)` 支持 `1..=32` 路功能码 `0x03`（读保持寄存器）并校验事务号/功能码/字节数后返回 `Vec<u16>`；`modbus_write_single(dst_ip, port, unit, reg_addr, value)` 发送功能码 `0x06`（写单保持寄存器）并严格校验 12 字节回显。
 
 ### 5.7 Ring-3 ELF64 加载器与用户态示例（[kernel/src/user/elf.rs](../kernel/src/user/elf.rs) & [user/hello.S](../user/hello.S)）
 
@@ -342,23 +369,26 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - 同步调用 `syscall::enter_user_mode`，执行结束后释放 `user_space`、打印 `[wmos] user elf exit=<code>` 并返回 `ExecOutput { exit_code, stdout }`。
 - **用户态汇编示例（[user/hello.S](../user/hello.S)）**：使用 freestanding x86_64 AT&T 汇编依次发起 `SYS_WRITE (1)`、`SYS_GETPID (20)`、`SYS_UPTIME (96)`、`SYS_WRITE (1)` 与 `SYS_EXIT (60)`，经 `gcc -nostdlib -static -no-pie -Wl,-Ttext=0x400000 -Wl,--build-id=none` 链接为 `dist/hello.elf` 并预装至光盘与 FAT32 磁盘 `/bin/hello.elf`。
 
-### 5.8 IoT 智能家居设备中心（[kernel/src/iot/mod.rs](../kernel/src/iot/mod.rs)）
+### 5.8 SHA-256 密码校验、OTA 引擎、IoT 总线与 Fleet 标牌（`crypto/`, `ota/`, `iot/`）
 
-- **异构设备抽象**：`DeviceKind::{WifiHttp, WifiMqtt, WifiUdp, UartMcu}` 与 `SmartDevice` 维护设备 `id`、`name`、传输端点（`ip`/`port`/`target`）、开关状态 `on` 及最近一次回执 `last_reply`。
-- **预置设备与控制总线**：`init()` 注册 `4` 台默认设备：`lamp`（`Desk Lamp (HTTP)` -> `10.0.2.2:18080` `/iot/lamp`）、`ac`（`Living AC (MQTT)` -> `10.0.2.2:11883` `home/ac/power`）、`plug`（`Smart Plug (UDP)` -> `10.0.2.2:18888` `TOGGLE`）与 `mcu`（`ESP32 MCU (COM2)` -> `0x2F8` `LED`）。
-- **核心操作**：`list()` 返回快照、`set_endpoint(id, ip, port)` 动态改绑端点、`toggle(id)` 经实际协议执行开/关切换并打印 `[wmos] iot toggle <id> ok state=<on|off>`、`mcu_send(cmd)` 经 `serial::com2_exchange_line(cmd, 80)` 发送串口指令并打印 `[wmos] mcu ok <reply>`。
+- **纯 Rust FIPS 180-4 SHA-256（[crypto/sha256.rs](../kernel/src/crypto/sha256.rs)）**：无堆依赖核心状态机 `Sha256::new()` / `update(&[u8])` / `finalize() -> [u8; 32]`，同时导出便捷函数 `digest`、`hex` 与 `self_test()`（核对 `"abc"` 标准摘要 `"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"`，在 `kmain` 打印 `[wmos] sha256 self-test ok`）。
+- **自验签 HTTP OTA 引擎（[ota/mod.rs](../kernel/src/ota/mod.rs)）**：`pull_verified(ip, port, path, dest_name)` 先通过 `tcp::http_get_body` 下载二进制载荷（如 `/ota/app.elf`），再下载 `<path>.sha256` 校验文件提取 64 位小写十六进制预期摘要并与 `crypto::sha256::hex(&payload)` 逐字符比对；校验一致后写入 `/disk/<dest_name>`（若未挂载 FAT32 则自动回退至 RAMFS）并打印 `[wmos] ota verified sha256=<hex> dest=<path> bytes=<n>`，返回 `OtaResult`。
+- **IoT 智能家居设备中心（[iot/mod.rs](../kernel/src/iot/mod.rs)）**：`DeviceKind::{WifiHttp, WifiMqtt, WifiUdp, UartMcu}` 注册 `4` 台默认设备（`lamp` -> `10.0.2.2:18080` `/iot/lamp`、`ac` -> `10.0.2.2:11883` `home/ac/power`、`plug` -> `10.0.2.2:18888` `TOGGLE`、`mcu` -> `0x2F8` `LED`），提供 `list()`、`set_endpoint`、`toggle(id)`（打印 `[wmos] iot toggle <id> ok state=<on|off>`）与 `mcu_send(cmd)`（打印 `[wmos] mcu ok <reply>`）。
+- **Fleet 数字标牌远程同步（[iot/fleet.rs](../kernel/src/iot/fleet.rs)）**：`FleetSignage { title, body, sync_count, last_sync_secs }` 启动时由 `fleet::init()` 设为默认看板提示；`fleet::sync(ip, port, path)` 通过 `tcp::http_get_body` 获取文本（首行作为 `title`，后续正文作为 `body`），递增 `sync_count` 并更新同步时间戳 `last_sync_secs`，打印 `[wmos] fleet sync ok`。
 
-### 5.9 主题系统、6 窗口桌面、Apps 与升级版 Shell（`kernel/src/gfx/` & `kernel/src/shell.rs`）
+### 5.9 主题系统、6 窗口桌面、全屏 Kiosk 看板与 38 命令终端（`kernel/src/gfx/` & `kernel/src/shell.rs`）
 
 - **主题切换（[color.rs](../kernel/src/gfx/color.rs)）**：定义 `Theme::{Dark, Ocean, Amber}` 与 `ThemePalette`（控制壁纸上下渐变、任务栏 Accent 按钮与活跃窗口标题栏/高亮边框）。
-- **6 窗口桌面与 9 项 Start 菜单（[desktop.rs](../kernel/src/gfx/desktop.rs), [apps.rs](../kernel/src/gfx/apps.rs), [ui.rs](../kernel/src/gfx/ui.rs)）**：
+- **6 窗口桌面与 10 项 Start 菜单（[desktop.rs](../kernel/src/gfx/desktop.rs), [apps.rs](../kernel/src/gfx/apps.rs), [ui.rs](../kernel/src/gfx/ui.rs)）**：
   - 6 个窗口：`0: System Info`、`1: WMOS Terminal`、`2: WMOS Paint`、`3: WMOS Notepad`、`4: WMOS Files`、`5: WMOS IoT Hub`；任务栏动态水平排布所有非 `Closed` 标签（`Info`、`Term`、`Paint`、`Note`、`Files`、`IoT`）以免与右侧托盘重叠。
-  - `WMOS` Start 菜单扩展至 `9` 项：6 个应用入口、`Theme: <name>`（点击实时循环切换主题）、`Reboot System`、`Shutdown`。
-  - `WMOS IoT Hub`（`IotApp`）顶部工具栏展示动态 `net::config()` IP 与可点击 `[DHCP]`/`[Refresh]` 按钮；设备列表显示 `[ON ]`/`[OFF]` 状态徽章、协议端点、最近回复以及行内 `[Toggle]`（MCU 行额外提供 `[Temp]` 按钮发送 `"temp"`）。
-  - `WMOS Files`（`FilesApp`）同时列出 `[RAM ]` 与 `[DISK]` 文件，区分 `FAT32 RW`、`Protected` 与 `RAMFS`；`WMOS Notepad` 支持根目录 `/disk/<8.3>` 保存并保留子目录写保护。
-  - `System Info` 与桌面顶栏实时展示 `WMOS v5.0.0 // x86_64 FAT32 + e1000 TCP/HTTP/MQTT + IoT Hub`、`wmos v5.0.0`、动态 `Net` IPv4 与 TX/RX 包统计、`Ring-3  : Syscall + ELF64 READY` 与 `IoT     : 4 devices (HTTP/MQTT/UDP/UART)`。
-- **32 命令终端（[shell.rs](../kernel/src/shell.rs)）**：
-  - 在 `v4.2.0` 26 条命令基础上新增 `dhcp`、`ipset <ip> <gw>`、`http <ip> <port> <path>`、`mqtt <ip> <port> <topic> <msg>`、`mcu <cmd>`、`iot list|toggle <id>|set <id> <ip> <port>` 及 `open iot`（返回 `ShellAction::OpenApp(5)`），同步更新 `COMMANDS` Tab 补全、`help`、`info` 与 `about` 至 `wmos v5.0.0`。
+  - `WMOS` Start 菜单扩展至 `10` 项（`START_MENU_COUNT = 10`）：6 个应用入口、`Kiosk Signage`（索引 6，直接调用 `set_kiosk(true)`）、`Theme: <name>`、`Reboot System`、`Shutdown`。
+  - `WMOS IoT Hub`（`IotApp`）顶部工具栏展示动态 `net::config()` IP 与可点击 `[DHCP]`/`[Refresh]` 按钮；设备列表显示 `[ON ]`/`[OFF]` 状态徽章、协议端点、最近回复以及行内 `[Toggle]`（MCU 行额外提供 `[Temp]` 按钮）。
+  - `System Info` 与桌面顶栏展示 `WMOS v6.0.0 // x86_64 RTOS + Modbus/OTA + Kiosk Signage`、`wmos v6.0.0`、动态 `Net` 统计、`WDT/Disk: OK|WARN (<n>k) | Disk: RO|RW` 与 4 项绿色运行清单。
+- **全屏 Kiosk 数字标牌看板（[kiosk.rs](../kernel/src/gfx/kiosk.rs)）**：
+  - 通过 Start 菜单 `Kiosk Signage` 或终端 `kiosk start` 切换 `DesktopState.kiosk_active` 并打印 `[wmos] kiosk mode=on`；按 `ESC` 或执行 `kiosk stop` 退出回桌面并打印 `[wmos] kiosk mode=off`。
+  - 全屏界面包含顶部栏（`"WMOS KIOSK // INDUSTRIAL SIGNAGE v6.0.0"` 与 `DISK RO`/`DISK RW` 徽章）、2x 放大 RTC 时钟与分辨率/Uptime 卡片、`FLEET SIGNAGE` 远程公告卡及底部 `NET / WDT / IOT` 实时状态栏。
+- **38 命令终端（[shell.rs](../kernel/src/shell.rs)）**：
+  - 在 `v5.0.0` 32 条命令基础上新增 `sha256 <file>`、`wdt`、`modbus <read|write>`、`ota pull <ip> <port> <path> <dest>`、`fleet sync <ip> <port> <path>` 与 `kiosk <start|stop|ro on|ro off>`（通过 `ShellAction::SetKiosk(bool)` 控制看板模式），同步更新 `COMMANDS: [&str; 38]` Tab 补全、`help`、`info` 与 `about` 至 `wmos v6.0.0`。
 
 ---
 
@@ -366,28 +396,28 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 
 - **CI 与自动发布工作流（[.github/workflows/build.yml](../.github/workflows/build.yml)）**：
   - 触发器涵盖 `push`（`branches: ["**"]` 与 `tags: ["v*"]`）、`pull_request` 及 `workflow_dispatch`，作业 `build-and-verify` 运行于 `ubuntu-latest` 并声明 `permissions: contents: write`。
-  - 在构建内核、打包镜像并完整通过 `./scripts/verify-qemu.sh` 验证后，分别上传 `wmos-images` 与 `wmos-ci-logs-and-preview` 两个 Actions 产物；当触发源为 `v*` 标签（`startsWith(github.ref, 'refs/tags/v')`）时，自动执行 `Publish GitHub Release`（`softprops/action-gh-release@v2`，启用 `generate_release_notes: true` 与 `fail_on_unmatched_files: true`），向 `WMOS ${{ github.ref_name }}` 发布 `dist/wmos.iso`、`dist/wmos.img`、`dist/wmos.qcow2`、`dist/wmos.vmdk`、`dist/wmos.vhd`、`dist/SHA256SUMS.txt` 与 `dist/boot-preview.png` 共 7 项 Release 资产。
+  - 在构建内核、打包镜像并完整通过 `./scripts/verify-qemu.sh` 验证后，分别上传 `wmos-images` 与 `wmos-ci-logs-and-preview`（含 `qemu-bios.log`、`qemu-uefi.log`、`boot-preview.png`、`kiosk-preview.png`）两个 Actions 产物；当触发源为 `v*` 标签（`startsWith(github.ref, 'refs/tags/v')`）时，自动执行 `Publish GitHub Release`（`softprops/action-gh-release@v2`，启用 `generate_release_notes: true` 与 `fail_on_unmatched_files: true`），向 `WMOS ${{ github.ref_name }}` 发布全部 `8` 项 Release 资产（6 项镜像校验文件 + `boot-preview.png` + `kiosk-preview.png`）。
 - **镜像打包（[scripts/build-images.sh](../scripts/build-images.sh)）**：先将 `user/hello.S` 静态汇编链接为 `dist/hello.elf` 并拷贝至 `iso_root/bin/hello.elf` 与 `::/bin/hello.elf`，随后生成 Hybrid BIOS+UEFI `dist/wmos.iso`、64 MiB GPT（`ef02` 分区 1 `2048:4095` + `ef00` FAT32 分区 2 `4096:+60M`）`dist/wmos.img`、`wmos.qcow2`、`wmos.vmdk`、`wmos.vhd` 与 `SHA256SUMS.txt`。
-- **QEMU 双模式、IoT Mock Hub、COM2 Virtual MCU、冷重启与 Ring-3 校验（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
-  - **`[1/3]` Legacy BIOS**：`dist/wmos.iso` 校验全部 20 项启动/初始化标记（含 `[wmos] syscall+ring3 ok`、`[wmos] com2 mcu uart ok`、`[wmos] iot hub ok`）且无 `PANIC`/`EXCEPTION`。
-  - **`[2/3]` UEFI (OVMF) Boot #1 + Mock IoT Hub + COM2 MCU + FAT32 + Ring-3 ELF64**：在启动 QEMU 前拉起后台 Python Mock IoT Hub（TCP `127.0.0.1:18080` HTTP、TCP `127.0.0.1:11883` MQTT 3.1.1、UDP `127.0.0.1:18888` 智能插座及连接 `/tmp/wmos-mcu.sock` 的虚拟 COM2 MCU，日志写入 `dist/iot-mock.log`）；QEMU 挂载 `dist/wmos-persist-test.img`、`-netdev user,id=net0 -device e1000,netdev=net0` 及双串口（`-serial file:dist/qemu-uefi.log -serial unix:/tmp/wmos-mcu.sock,server,nowait`），注入 `lspci`、`ps`、`disks`、`cat /disk/boot/limine/limine.conf`、`write demo.txt hello`、`cat demo.txt`、`write /disk/persist.txt hello-v4`、`ifconfig`、`dhcp`、`http 10.0.2.2 18080 /iot/lamp/on`、`mqtt 10.0.2.2 11883 home/lamp on`、`iot toggle plug`、`mcu temp`、`ping 10.0.2.2`、`exec /disk/bin/hello.elf`、`open iot` 等命令；同时断言 `dist/qemu-uefi.log`（全部 20 项启动标记 + DHCP/HTTP/MQTT/UDP/COM2/FAT32/e1000/Ring-3 交互标记）与 `dist/iot-mock.log`（`HTTP GET /iot/lamp/on`、`MQTT home/lamp=on`、`UDP ON`、`MCU temp`），导出 `dist/boot-preview.png` 并经 `mtype -i dist/wmos-persist-test.img@@2M ::/PERSIST.TXT` 校验 `hello-v4`。
-  - **`[3/3]` UEFI (OVMF) Boot #2 冷重启持久化验证**：关停首个 QEMU 实例与 Mock 服务后再次冷启动 QEMU（日志输出至 `dist/qemu-uefi-reboot.log`），继续挂载同一 `dist/wmos-persist-test.img`，注入 `cat /disk/persist.txt`，断言全部 20 项基础启动标记与 `[wmos] fs cat disk/persist.txt ok` 均存在且无 `PANIC`/`EXCEPTION`，并在退出前清理临时镜像 `dist/wmos-persist-test.img`。
+- **QEMU 双模式、Mock IoT/Modbus/OTA/Fleet Hub、COM2 Virtual MCU、冷重启与 Kiosk 校验（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
+  - **`[1/3]` Legacy BIOS**：`dist/wmos.iso` 校验全部 `21` 项基础启动/初始化标记（含 `[wmos] sha256 self-test ok`、`[wmos] syscall+ring3 ok`、`[wmos] com2 mcu uart ok`、`[wmos] iot hub ok`）且无 `PANIC`/`EXCEPTION`。
+  - **`[2/3]` UEFI (OVMF) Boot #1 + Mock Hub + COM2 MCU + OTA + Kiosk**：在启动 QEMU 前拉起后台 Python Mock IoT Hub（HTTP/OTA/Fleet `127.0.0.1:18080`、Modbus/TCP PLC `127.0.0.1:15020` 支持 FC03/FC06、MQTT `127.0.0.1:11883`、UDP `127.0.0.1:18888`，待 `[wmos] ready` 后连接 `/tmp/wmos-mcu.sock` 虚拟 COM2 MCU）；先后注入 `lspci`、`ps`、`disks`、`cat /disk/boot/limine/limine.conf`、`write demo.txt hello`、`cat demo.txt`、`ifconfig`、`dhcp`、`http 10.0.2.2 18080 /iot/lamp/on`、`mqtt 10.0.2.2 11883 home/lamp on`、`iot toggle plug`、`mcu temp`、`ping 10.0.2.2`、`modbus read 10.0.2.2 15020 1 0 2`、`modbus write 10.0.2.2 15020 1 0 42`、`ota pull 10.0.2.2 18080 /ota/app.elf otaapp.elf`、`exec /disk/otaapp.elf`、`fleet sync 10.0.2.2 18080 /fleet/signage.txt`、`write /disk/persist.txt hello-v4` 与 `open iot`，先通过 QMP/Monitor 截屏导出 `dist/boot-preview.png`，再注入 `kiosk ro on`、`write /disk/blocked.txt x`（必检拦截标记 `[wmos] fs write blocked (ro)`）与 `kiosk start` 后导出全屏看板截图 `dist/kiosk-preview.png`；同时严格校验 `dist/qemu-uefi.log`、`dist/iot-mock.log`（`HTTP GET /iot/lamp/on`、`MQTT home/lamp=on`、`UDP ON`、`MCU temp`、`MODBUS FC03`、`MODBUS FC06 reg0=42`、`HTTP GET /ota/app.elf`、`HTTP GET /fleet/signage.txt`）及 `mtype -i dist/wmos-persist-test.img@@2M ::/PERSIST.TXT`。
+  - **`[3/3]` UEFI (OVMF) Boot #2 冷重启持久化验证**：关停首个 QEMU 实例与 Mock 服务后再次冷启动 QEMU（日志输出至 `dist/qemu-uefi-reboot.log`），挂载同一 `dist/wmos-persist-test.img` 注入 `cat /disk/persist.txt`，断言全部 `21` 项基础启动标记与 `[wmos] fs cat disk/persist.txt ok` 均存在且无 `PANIC`/`EXCEPTION`，并在退出前清理临时镜像 `dist/wmos-persist-test.img`。
 
 ---
 
 ## 7. 已知边界与后续演进路线
 
-### 当前已知边界（`v5.0.0`）
+### 当前已知边界（`v6.0.0`）
 
-- **IoT 传输层协议边界**：TCP 栈为同步单连接停等状态机，HTTP 仅支持明文 `HTTP/1.0 GET`（上限 4 KiB 响应，无 HTTPS/TLS 与 DNS 域名解析），MQTT 仅支持明文 QoS-0 `PUBLISH`（无双向订阅推送）；COM2 串口通信采用 PIT 轮询而非 IRQ3 中断驱动。
-- **用户态同步执行与系统调用集**：`exec <path>` 仍为同步阻塞执行静态 `ET_EXEC` ELF64（提供 `SYS_WRITE`、`SYS_GETPID`、`SYS_UPTIME`、`SYS_EXIT` 4 个系统调用）。
-- **FAT32 写入范围与单核调度**：FAT32 写入/删除限定为根目录 `/disk/<8.3>` 文件（`/disk/boot/` 与 `/disk/EFI/` 保持写保护）；内核仅运行于 BSP 单核协作式调度且 PMM 位图固定覆盖最高 `4 GiB`。
+- **IoT 与 OTA 传输层边界**：TCP 栈为同步单连接停等状态机，HTTP 仅支持明文 `HTTP/1.0 GET`（上限 `128 KiB`，无 HTTPS/TLS 与 DNS 域名解析，OTA 依赖 SHA-256 摘要比对而未引入非对称签名）；MQTT 仅支持明文 QoS-0 `PUBLISH`（无双向订阅推送）；COM2 串口通信采用 PIT 轮询而非 IRQ3 中断驱动。
+- **调度与用户态系统调用边界**：虽然引入了任务优先级字段与看门狗喂狗统计，但内核仍运行于 BSP 单核协作式轮转调度（`yield_now()`）；`exec <path>` 仍为同步阻塞执行静态 `ET_EXEC` ELF64（提供 `SYS_WRITE`、`SYS_GETPID`、`SYS_UPTIME`、`SYS_EXIT` 4 个系统调用）。
+- **FAT32 写入范围与物理内存覆盖**：FAT32 写入/删除限定为根目录 `/disk/<8.3>` 文件（`/disk/boot/` 与 `/disk/EFI/` 子目录保持写保护，`kiosk ro on` 可进一步启用运行期全盘只读锁）；PMM 位图固定覆盖最高 `4 GiB`。
 
 ### 后续演进路线
 
-- **第 1 梯队（抢占调度与多核 SMP）**：接入 Local APIC / IOAPIC 与 ACPI MADT 解析，开启 AP 多核及定时器驱动的抢占式线程/用户进程调度。
+- **第 1 梯队（抢占调度与多核 SMP）**：接入 Local APIC / IOAPIC 与 ACPI MADT 解析，基于既有 `TaskPriority` 开启 AP 多核及硬件定时器抢占式调度，并支持看门狗超时自动恢复/重启。
 - **第 2 梯队（扩展用户态 POSIX ABI 与进程管理）**：增加 `read` / `open` / `close` / `socket` / `connect` / `spawn` / `waitpid` 系统调用及用户态网络/IoT 工具集。
-- **第 3 梯队（DNS/TLS、MQTT 订阅与完整 FAT32 目录树）**：补充 UDP DNS 解析、轻量 TLS、非阻塞多连接 TCP/MQTT 订阅推送与 FAT32 LFN 长文件名写入及子目录创建。
+- **第 3 梯队（DNS/TLS、非对称固件签名与完整 FAT32 目录树）**：补充 UDP DNS 解析、轻量 TLS、Ed25519 OTA 签名验真、MQTT 订阅推送与 FAT32 LFN 长文件名写入及子目录创建。
 
 ---
 

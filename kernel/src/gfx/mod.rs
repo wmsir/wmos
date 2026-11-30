@@ -3,6 +3,7 @@ pub mod color;
 pub mod desktop;
 pub mod fb;
 pub mod font;
+pub mod kiosk;
 pub mod ui;
 
 pub use desktop::DesktopState;

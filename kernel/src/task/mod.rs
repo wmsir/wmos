@@ -5,9 +5,17 @@ use core::arch::{asm, global_asm};
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use crate::arch::cpu;
+use crate::arch::{cpu, pit};
 
 const TASK_STACK_SIZE: usize = 16 * 1024;
+
+/// Priority class assigned to a kernel task.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TaskPriority {
+    Critical,
+    Normal,
+    Idle,
+}
 
 /// Scheduling state of a cooperative kernel task.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -21,14 +29,24 @@ pub enum TaskState {
 pub struct TaskInfo {
     pub id: usize,
     pub name: &'static str,
+    pub priority: TaskPriority,
     pub state: TaskState,
     pub switches: u64,
     pub ticks: u64,
 }
 
+/// Software watchdog health counters updated by the main desktop loop.
+#[derive(Clone, Copy)]
+pub struct WdtStats {
+    pub kicks: u64,
+    pub last_tick: u64,
+    pub healthy: bool,
+}
+
 struct TaskControlBlock {
     id: usize,
     name: &'static str,
+    priority: TaskPriority,
     state: TaskState,
     rsp: u64,
     switches: u64,
@@ -54,6 +72,8 @@ static SCHED: SchedLock = SchedLock {
 };
 
 static TOTAL_SWITCHES: AtomicU64 = AtomicU64::new(0);
+static WDT_KICKS: AtomicU64 = AtomicU64::new(0);
+static WDT_LAST_TICK: AtomicU64 = AtomicU64::new(0);
 
 global_asm!(
     r#"
@@ -117,26 +137,31 @@ fn release_raw() {
     SCHED.locked.store(false, Ordering::Release);
 }
 
-fn spawn_task(id: usize, name: &'static str, entry: extern "C" fn() -> !) -> TaskControlBlock {
+fn spawn_task(
+    id: usize,
+    name: &'static str,
+    priority: TaskPriority,
+    entry: extern "C" fn() -> !,
+) -> TaskControlBlock {
     let mut stack = vec![0u8; TASK_STACK_SIZE].into_boxed_slice();
     let base = stack.as_mut_ptr() as usize;
     let top = (base + TASK_STACK_SIZE) & !0xF;
 
     unsafe {
         let top_ptr = top as *mut u64;
-        // Return address popped by `switch_context` -> enters `task_trampoline` with 16-byte aligned RSP
         top_ptr.sub(1).write(task_trampoline as *const () as usize as u64);
-        top_ptr.sub(2).write(0); // rbp
-        top_ptr.sub(3).write(0); // rbx
-        top_ptr.sub(4).write(entry as *const () as usize as u64); // r12 -> entry point
-        top_ptr.sub(5).write(0); // r13
-        top_ptr.sub(6).write(0); // r14
-        top_ptr.sub(7).write(0); // r15
+        top_ptr.sub(2).write(0);
+        top_ptr.sub(3).write(0);
+        top_ptr.sub(4).write(entry as *const () as usize as u64);
+        top_ptr.sub(5).write(0);
+        top_ptr.sub(6).write(0);
+        top_ptr.sub(7).write(0);
     }
 
     TaskControlBlock {
         id,
         name,
+        priority,
         state: TaskState::Ready,
         rsp: (top - 7 * 8) as u64,
         switches: 0,
@@ -166,14 +191,15 @@ pub fn init() {
         TaskControlBlock {
             id: 0,
             name: "desktop-ui",
+            priority: TaskPriority::Critical,
             state: TaskState::Running,
             rsp: 0,
             switches: 0,
             ticks: 0,
             _stack: None,
         },
-        spawn_task(1, "sys-monitor", sys_monitor_task),
-        spawn_task(2, "idle-worker", idle_worker_task),
+        spawn_task(1, "sys-monitor", TaskPriority::Normal, sys_monitor_task),
+        spawn_task(2, "idle-worker", TaskPriority::Idle, idle_worker_task),
     ];
 
     unsafe {
@@ -243,6 +269,7 @@ pub fn list() -> Vec<TaskInfo> {
                 .map(|t| TaskInfo {
                     id: t.id,
                     name: t.name,
+                    priority: t.priority,
                     state: t.state,
                     switches: t.switches,
                     ticks: t.ticks,
@@ -263,4 +290,24 @@ pub fn list() -> Vec<TaskInfo> {
 #[inline]
 pub fn total_switches() -> u64 {
     TOTAL_SWITCHES.load(Ordering::Acquire)
+}
+
+/// Kicks the software watchdog timer from the active event loop.
+#[inline]
+pub fn wdt_kick() {
+    WDT_LAST_TICK.store(pit::ticks(), Ordering::Release);
+    WDT_KICKS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Returns the current software watchdog health status.
+#[inline]
+pub fn wdt_stats() -> WdtStats {
+    let kicks = WDT_KICKS.load(Ordering::Acquire);
+    let last_tick = WDT_LAST_TICK.load(Ordering::Acquire);
+    let healthy = kicks > 0 && pit::ticks().wrapping_sub(last_tick) < 500;
+    WdtStats {
+        kicks,
+        last_tick,
+        healthy,
+    }
 }

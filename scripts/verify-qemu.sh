@@ -10,7 +10,7 @@ if [[ ! -f "dist/wmos.iso" || ! -f "dist/wmos.img" ]]; then
     exit 1
 fi
 
-rm -f dist/qemu-bios.log dist/qemu-uefi.log dist/qemu-uefi-reboot.log dist/iot-mock.log dist/wmos-persist-test.img dist/boot-preview.ppm dist/boot-preview.png /tmp/wmos-mon.sock /tmp/wmos-mcu.sock /tmp/wmos-mcu.ready
+rm -f dist/qemu-bios.log dist/qemu-uefi.log dist/qemu-uefi-reboot.log dist/iot-mock.log dist/wmos-persist-test.img dist/boot-preview.ppm dist/boot-preview.png dist/kiosk-preview.ppm dist/kiosk-preview.png /tmp/wmos-mon.sock /tmp/wmos-mcu.sock /tmp/wmos-mcu.ready
 
 echo "=== [1/3] Verifying dist/wmos.iso in QEMU Legacy BIOS mode ==="
 set +e
@@ -84,13 +84,17 @@ cleanup_all() {
 trap cleanup_all EXIT
 
 python3 - <<'PY' &
+import hashlib
 import os
 import socket
+import struct
 import threading
 import time
 
 log_path = "dist/iot-mock.log"
 log_lock = threading.Lock()
+modbus_lock = threading.Lock()
+modbus_regs = [100, 200, 300, 400]
 
 def log_event(msg: str) -> None:
     with log_lock:
@@ -106,7 +110,7 @@ def run_http_server() -> None:
     while True:
         conn, _ = srv.accept()
         with conn:
-            conn.settimeout(1.5)
+            conn.settimeout(2.0)
             data = b""
             try:
                 while b"\r\n\r\n" not in data and len(data) < 4096:
@@ -119,13 +123,110 @@ def run_http_server() -> None:
             first_line = data.split(b"\r\n", 1)[0].decode("utf-8", errors="replace").strip()
             if first_line:
                 log_event(f"HTTP {first_line}")
-            resp = (
-                b"HTTP/1.0 200 OK\r\n"
-                b"Content-Type: application/json\r\n\r\n"
-                b'{"lamp":"on","temp":24}\n'
-            )
+            parts = first_line.split()
+            req_path = parts[1] if len(parts) >= 2 else "/"
+
+            if req_path == "/ota/app.elf":
+                with open("dist/hello.elf", "rb") as ef:
+                    body = ef.read()
+                hdr = (
+                    f"HTTP/1.0 200 OK\r\n"
+                    f"Content-Type: application/octet-stream\r\n"
+                    f"Content-Length: {len(body)}\r\n\r\n"
+                ).encode("ascii")
+                resp = hdr + body
+            elif req_path == "/ota/app.elf.sha256":
+                with open("dist/hello.elf", "rb") as ef:
+                    digest = hashlib.sha256(ef.read()).hexdigest().lower()
+                body = (digest + "\n").encode("ascii")
+                hdr = (
+                    f"HTTP/1.0 200 OK\r\n"
+                    f"Content-Type: text/plain\r\n"
+                    f"Content-Length: {len(body)}\r\n\r\n"
+                ).encode("ascii")
+                resp = hdr + body
+            elif req_path == "/fleet/signage.txt":
+                body = (
+                    b"WMOS Smart Kiosk Display\n"
+                    b"Welcome to WMOS v6.0.0 Commercial Signage!\n"
+                    b"All Modbus, MQTT, HTTP and OTA nodes online.\n"
+                )
+                hdr = (
+                    f"HTTP/1.0 200 OK\r\n"
+                    f"Content-Type: text/plain\r\n"
+                    f"Content-Length: {len(body)}\r\n\r\n"
+                ).encode("ascii")
+                resp = hdr + body
+            else:
+                resp = (
+                    b"HTTP/1.0 200 OK\r\n"
+                    b"Content-Type: application/json\r\n\r\n"
+                    b'{"lamp":"on","temp":24}\n'
+                )
             try:
                 conn.sendall(resp)
+            except OSError:
+                pass
+
+def recv_exact(conn: socket.socket, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = conn.recv(n - len(buf))
+        if not chunk:
+            return bytes(buf)
+        buf.extend(chunk)
+    return bytes(buf)
+
+def run_modbus_server() -> None:
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 15020))
+    srv.listen(8)
+    while True:
+        conn, _ = srv.accept()
+        with conn:
+            conn.settimeout(2.0)
+            try:
+                while True:
+                    mbap = recv_exact(conn, 7)
+                    if len(mbap) < 7:
+                        break
+                    tx_id, proto, mbap_len = struct.unpack(">HHH", mbap[:6])
+                    unit = mbap[6]
+                    if proto != 0 or mbap_len < 2 or mbap_len > 256:
+                        break
+                    pdu = recv_exact(conn, mbap_len - 1)
+                    if len(pdu) < mbap_len - 1:
+                        break
+                    fc = pdu[0]
+                    if fc == 0x03 and len(pdu) >= 5:
+                        start_addr, count = struct.unpack(">HH", pdu[1:5])
+                        log_event("MODBUS FC03")
+                        with modbus_lock:
+                            vals = [
+                                modbus_regs[start_addr + i]
+                                if start_addr + i < len(modbus_regs)
+                                else 0
+                                for i in range(count)
+                            ]
+                        resp_pdu = bytes([0x03, count * 2]) + b"".join(
+                            struct.pack(">H", v) for v in vals
+                        )
+                        resp_hdr = struct.pack(">HHHB", tx_id, 0, 1 + len(resp_pdu), unit)
+                        conn.sendall(resp_hdr + resp_pdu)
+                    elif fc == 0x06 and len(pdu) >= 5:
+                        reg_addr, reg_val = struct.unpack(">HH", pdu[1:5])
+                        with modbus_lock:
+                            if reg_addr < len(modbus_regs):
+                                modbus_regs[reg_addr] = reg_val
+                        log_event(f"MODBUS FC06 reg{reg_addr}={reg_val}")
+                        resp_pdu = struct.pack(">BHH", 0x06, reg_addr, reg_val)
+                        resp_hdr = struct.pack(">HHHB", tx_id, 0, 1 + len(resp_pdu), unit)
+                        conn.sendall(resp_hdr + resp_pdu)
+                    else:
+                        err_pdu = bytes([fc | 0x80, 0x01])
+                        resp_hdr = struct.pack(">HHHB", tx_id, 0, 1 + len(err_pdu), unit)
+                        conn.sendall(resp_hdr + err_pdu)
             except OSError:
                 pass
 
@@ -240,7 +341,7 @@ def run_mcu_client() -> None:
     except OSError:
         pass
 
-for fn in (run_http_server, run_mqtt_server, run_udp_server, run_mcu_client):
+for fn in (run_http_server, run_modbus_server, run_mqtt_server, run_udp_server, run_mcu_client):
     t = threading.Thread(target=fn, daemon=True)
     t.start()
 
@@ -318,6 +419,8 @@ def map_key(ch: str) -> bytes:
         return b"slash"
     if ch == "-":
         return b"minus"
+    if ch == "_":
+        return b"shift-minus"
     raise ValueError(f"Unsupported key character: {ch!r}")
 
 def send_command(sock: socket.socket, text: str) -> None:
@@ -348,7 +451,6 @@ if os.path.exists(sock_path):
             "cat /disk/boot/limine/limine.conf",
             "write demo.txt hello",
             "cat demo.txt",
-            "write /disk/persist.txt hello-v4",
             "ifconfig",
             "dhcp",
             "http 10.0.2.2 18080 /iot/lamp/on",
@@ -356,12 +458,17 @@ if os.path.exists(sock_path):
             "iot toggle plug",
             "mcu temp",
             "ping 10.0.2.2",
-            "exec /disk/bin/hello.elf",
+            "modbus read 10.0.2.2 15020 1 0 2",
+            "modbus write 10.0.2.2 15020 1 0 42",
+            "ota pull 10.0.2.2 18080 /ota/app.elf otaapp.elf",
+            "exec /disk/otaapp.elf",
+            "fleet sync 10.0.2.2 18080 /fleet/signage.txt",
+            "write /disk/persist.txt hello-v4",
             "open iot",
         ):
             send_command(s, cmd)
 
-        deadline = time.monotonic() + 12.0
+        deadline = time.monotonic() + 15.0
         while time.monotonic() < deadline:
             if os.path.exists(uefi_log_path):
                 with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
@@ -374,75 +481,51 @@ if os.path.exists(sock_path):
                         and "[wmos] iot toggle plug ok" in content
                         and "[wmos] mcu ok TEMP=24C" in content
                         and "[wmos] ping 10.0.2.2 ok" in content
+                        and "[wmos] modbus read ok" in content
+                        and "[wmos] modbus write ok reg0=42" in content
+                        and "[wmos] ota verified sha256=" in content
                         and "[wmos] user elf exit=0" in content
+                        and "[wmos] fleet sync ok" in content
                         and "[wmos] cmd: open iot" in content
                     ):
                         break
             time.sleep(0.1)
 
-        time.sleep(0.25)
+        time.sleep(0.3)
         send_mon(s, b"screendump dist/boot-preview.ppm")
+
+        for cmd in (
+            "kiosk ro on",
+            "write /disk/blocked.txt x",
+            "kiosk start",
+        ):
+            send_command(s, cmd)
+
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            if os.path.exists(uefi_log_path):
+                with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
+                    content = lf.read()
+                    if (
+                        "[wmos] kiosk ro=on" in content
+                        and "[wmos] fs write blocked (ro)" in content
+                        and "[wmos] kiosk mode=on" in content
+                    ):
+                        break
+            time.sleep(0.1)
+
+        time.sleep(0.5)
+        send_mon(s, b"screendump dist/kiosk-preview.ppm")
 PY
 fi
 
 stop_qemu
 stop_mock
 
-if [[ -f dist/boot-preview.ppm ]]; then
-    python3 - <<'PY' || true
+python3 - <<'PY' || true
+import os
 import struct
 import zlib
-
-ppm_path = "dist/boot-preview.ppm"
-png_path = "dist/boot-preview.png"
-
-with open(ppm_path, "rb") as f:
-    data = f.read()
-
-pos = 0
-n = len(data)
-
-def next_token():
-    global pos
-    while pos < n:
-        b = data[pos:pos + 1]
-        if b in (b" ", b"\t", b"\r", b"\n"):
-            pos += 1
-        elif b == b"#":
-            while pos < n and data[pos:pos + 1] != b"\n":
-                pos += 1
-        else:
-            break
-    start = pos
-    while pos < n and data[pos:pos + 1] not in (b" ", b"\t", b"\r", b"\n", b"#"):
-        pos += 1
-    return data[start:pos].decode("ascii")
-
-magic = next_token()
-if magic != "P6":
-    raise ValueError(f"Unsupported PPM format: {magic}")
-
-width = int(next_token())
-height = int(next_token())
-maxval = int(next_token())
-if pos < n and data[pos:pos + 1] in (b" ", b"\t", b"\r", b"\n"):
-    pos += 1
-
-rgb = data[pos:]
-expected_len = width * height * 3
-if len(rgb) < expected_len:
-    raise ValueError(f"Truncated PPM payload: got {len(rgb)}, expected {expected_len}")
-rgb = rgb[:expected_len]
-
-if maxval != 255:
-    rgb = bytes((b * 255) // maxval for b in rgb)
-
-row_stride = width * 3
-scanlines = bytearray()
-for y in range(height):
-    scanlines.append(0)
-    start = y * row_stride
-    scanlines.extend(rgb[start:start + row_stride])
 
 def png_chunk(chunk_type: bytes, payload: bytes) -> bytes:
     return (
@@ -452,18 +535,71 @@ def png_chunk(chunk_type: bytes, payload: bytes) -> bytes:
         + struct.pack(">I", zlib.crc32(chunk_type + payload) & 0xFFFFFFFF)
     )
 
-ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-idat = zlib.compress(bytes(scanlines), level=6)
+def convert_ppm_to_png(ppm_path: str, png_path: str) -> None:
+    if not os.path.exists(ppm_path):
+        return
+    with open(ppm_path, "rb") as f:
+        data = f.read()
 
-with open(png_path, "wb") as out:
-    out.write(b"\x89PNG\r\n\x1a\n")
-    out.write(png_chunk(b"IHDR", ihdr))
-    out.write(png_chunk(b"IDAT", idat))
-    out.write(png_chunk(b"IEND", b""))
+    pos = 0
+    n = len(data)
 
-print(f"Converted {ppm_path} ({width}x{height}) -> {png_path}")
+    def next_token() -> str:
+        nonlocal pos
+        while pos < n:
+            b = data[pos:pos + 1]
+            if b in (b" ", b"\t", b"\r", b"\n"):
+                pos += 1
+            elif b == b"#":
+                while pos < n and data[pos:pos + 1] != b"\n":
+                    pos += 1
+            else:
+                break
+        start = pos
+        while pos < n and data[pos:pos + 1] not in (b" ", b"\t", b"\r", b"\n", b"#"):
+            pos += 1
+        return data[start:pos].decode("ascii")
+
+    magic = next_token()
+    if magic != "P6":
+        raise ValueError(f"Unsupported PPM format: {magic}")
+
+    width = int(next_token())
+    height = int(next_token())
+    maxval = int(next_token())
+    if pos < n and data[pos:pos + 1] in (b" ", b"\t", b"\r", b"\n"):
+        pos += 1
+
+    rgb = data[pos:]
+    expected_len = width * height * 3
+    if len(rgb) < expected_len:
+        raise ValueError(f"Truncated PPM payload: got {len(rgb)}, expected {expected_len}")
+    rgb = rgb[:expected_len]
+
+    if maxval != 255:
+        rgb = bytes((b * 255) // maxval for b in rgb)
+
+    row_stride = width * 3
+    scanlines = bytearray()
+    for y in range(height):
+        scanlines.append(0)
+        start = y * row_stride
+        scanlines.extend(rgb[start:start + row_stride])
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    idat = zlib.compress(bytes(scanlines), level=6)
+
+    with open(png_path, "wb") as out:
+        out.write(b"\x89PNG\r\n\x1a\n")
+        out.write(png_chunk(b"IHDR", ihdr))
+        out.write(png_chunk(b"IDAT", idat))
+        out.write(png_chunk(b"IEND", b""))
+
+    print(f"Converted {ppm_path} ({width}x{height}) -> {png_path}")
+
+convert_ppm_to_png("dist/boot-preview.ppm", "dist/boot-preview.png")
+convert_ppm_to_png("dist/kiosk-preview.ppm", "dist/kiosk-preview.png")
 PY
-fi
 
 assert_log() {
     local log_file="$1"
@@ -496,6 +632,7 @@ assert_log() {
         "[wmos] vmm self-test ok"
         "[wmos] heap ok"
         "[wmos] heap self-test ok"
+        "[wmos] sha256 self-test ok"
         "[wmos] rtc ok"
         "[wmos] fs ok"
         "[wmos] pci ok"
@@ -544,11 +681,18 @@ for uefi_marker in \
     "[wmos] mcu ok TEMP=24C" \
     "[wmos] cmd: ping 10.0.2.2" \
     "[wmos] ping 10.0.2.2 ok" \
-    "[wmos] cmd: exec /disk/bin/hello.elf" \
+    "[wmos] modbus read ok" \
+    "[wmos] modbus write ok reg0=42" \
+    "[wmos] ota verified sha256=" \
+    "[wmos] cmd: exec /disk/otaapp.elf" \
     "[wmos] user: Hello from WMOS Ring-3 ELF64 userland!" \
     "[wmos] user: Syscall ABI verified (CPL=3 -> Ring 0 -> CPL=3)." \
     "[wmos] user elf exit=0" \
-    "[wmos] cmd: open iot"
+    "[wmos] fleet sync ok" \
+    "[wmos] cmd: open iot" \
+    "[wmos] kiosk ro=on" \
+    "[wmos] fs write blocked (ro)" \
+    "[wmos] kiosk mode=on"
 do
     if ! grep -qF "${uefi_marker}" "dist/qemu-uefi.log"; then
         echo "ERROR: UEFI log missing interactive marker: ${uefi_marker}" >&2
@@ -568,7 +712,11 @@ for iot_marker in \
     "HTTP GET /iot/lamp/on" \
     "MQTT home/lamp=on" \
     "UDP ON" \
-    "MCU temp"
+    "MCU temp" \
+    "MODBUS FC03" \
+    "MODBUS FC06 reg0=42" \
+    "HTTP GET /ota/app.elf" \
+    "HTTP GET /fleet/signage.txt"
 do
     if ! grep -qF "${iot_marker}" "dist/iot-mock.log"; then
         echo "ERROR: dist/iot-mock.log missing marker: ${iot_marker}" >&2
@@ -650,6 +798,8 @@ def map_key(ch: str) -> bytes:
         return b"slash"
     if ch == "-":
         return b"minus"
+    if ch == "_":
+        return b"shift-minus"
     raise ValueError(f"Unsupported key character: {ch!r}")
 
 if os.path.exists(sock_path):
@@ -685,13 +835,13 @@ if ! grep -qF "[wmos] fs cat disk/persist.txt ok" "dist/qemu-uefi-reboot.log"; t
 fi
 
 echo "=== Verification Summary ==="
-echo "BIOS log: PASSED (all 20 required markers present, no PANIC/EXCEPTION)"
-echo "UEFI Boot #1 log: PASSED (all 20 + FAT32 + e1000/DHCP/HTTP/MQTT/UDP/COM2 MCU + Ring-3 ELF64 markers present)"
-echo "Mock IoT Hub log: PASSED (HTTP GET, MQTT PUBLISH, UDP ON, MCU temp verified)"
+echo "BIOS log: PASSED (all 21 required markers present, no PANIC/EXCEPTION)"
+echo "UEFI Boot #1 log: PASSED (all 21 + FAT32 + e1000/DHCP/HTTP/MQTT/Modbus/OTA/Fleet/Kiosk + Ring-3 ELF64 markers present)"
+echo "Mock IoT Hub log: PASSED (HTTP, MQTT, UDP, MCU, Modbus FC03/FC06, OTA ELF, Fleet signage verified)"
 echo "mtools check: PASSED (::/PERSIST.TXT contains 'hello-v4')"
 echo "UEFI Boot #2 (cold reboot): PASSED ('[wmos] fs cat disk/persist.txt ok', no PANIC/EXCEPTION)"
-if [[ -f dist/boot-preview.png ]]; then
-    echo "Preview PNG: dist/boot-preview.png generated"
-else
-    echo "Preview PNG: not generated (screendump optional)"
+if [[ ! -f dist/boot-preview.png || ! -f dist/kiosk-preview.png ]]; then
+    echo "ERROR: Expected dist/boot-preview.png and dist/kiosk-preview.png to be generated" >&2
+    exit 1
 fi
+echo "Preview PNGs: dist/boot-preview.png & dist/kiosk-preview.png generated"

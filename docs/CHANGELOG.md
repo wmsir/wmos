@@ -1,6 +1,6 @@
 # WMOS 变更日志 (CHANGELOG)
 
-记录 WMOS 从初始引导原型到 `v5.0.0` 及后续演进的全部里程碑与代码级变更。
+记录 WMOS 从初始引导原型到 `v6.0.0` 及后续演进的全部里程碑与代码级变更。
 
 ---
 
@@ -18,7 +18,32 @@
 
 ---
 
+## [v6.0.0] - 2026-11-30
+
+- **变更类型**：`feat` / `ci` / `docs`
+- **改动文件**：
+  - 安全校验与 OTA 升级：`kernel/src/crypto/mod.rs`、`kernel/src/crypto/sha256.rs`、`kernel/src/ota/mod.rs`
+  - 网络与工业协议：`kernel/src/net/tcp.rs`（`MAX_HTTP_BYTES = 128 * 1024`、`http_get_body`、Modbus/TCP FC03/FC06）
+  - 调度、看门狗与磁盘只读保护：`kernel/src/task/mod.rs`、`kernel/src/fs/mod.rs`、`kernel/src/main.rs`
+  - Fleet 标牌、Kiosk 全屏看板与 38 命令终端：`kernel/src/iot/fleet.rs`、`kernel/src/gfx/{mod.rs,kiosk.rs,desktop.rs}`、`kernel/src/shell.rs`
+  - CI 验证与 Release 工作流：`scripts/verify-qemu.sh`、`.github/workflows/build.yml`
+  - 10 章教材、硬件实验室与商业化文档：`docs/book/README.md`、`docs/book/01-boot-and-ci.md` 至 `docs/book/10-iot-ota-kiosk.md`、`docs/HARDWARE_KIT.md`、`docs/COMMERCIAL.md`、`firmware/esp32_wmos_node/esp32_wmos_node.ino`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **纯 Rust SHA-256 与自验签 OTA（`crypto/sha256.rs` & `ota/mod.rs`）**：实现 `#![no_std]` FIPS 180-4 `Sha256`（`digest`/`hex`/`self_test`），开机输出 `[wmos] sha256 self-test ok`；`ota::pull_verified(ip, port, path, dest_name)` 通过 `tcp::http_get_body` 拉取二进制载荷与 `<path>.sha256`，比对 64 位小写十六进制摘要后写入 `/disk/<dest>`（无盘回退 RAMFS）并输出 `[wmos] ota verified sha256=<hex> dest=<path> bytes=<n>`。
+  - **Modbus/TCP 工业 PLC 客户端（`net/tcp.rs`）**：将 `MAX_HTTP_BYTES` 提升至 `128 * 1024`（`128 KiB`）、升级 MQTT `clientId` 为 `"wmos-v6"` 并新增 `modbus_read_holding`（FC `0x03`，`1..=32` 寄存器）与 `modbus_write_single`（FC `0x06`，回显校验）。
+  - **任务优先级、看门狗与 Kiosk 只读锁（`task/mod.rs`、`fs/mod.rs` & `main.rs`）**：为任务引入 `TaskPriority::{Critical, Normal, Idle}` 与 `WdtStats`（`wdt_kick()`/`wdt_stats()`，判断 `kicks > 0 && pit::ticks().wrapping_sub(last_tick) < 500`）；`fs::mod` 新增 `DISK_READONLY: AtomicBool` 与 `set_disk_readonly` / `is_disk_readonly`，只读开启时拦截 `/disk/` 的 `write`/`append`/`touch`/`remove`，输出 `[wmos] fs write blocked (ro)` 并返回 `Err("Read-only kiosk mode")`。
+  - **Fleet 标牌、Kiosk 全屏看板与 38 命令终端（`iot/fleet.rs`、`gfx/{kiosk,desktop}.rs` & `shell.rs`）**：新增 `FleetSignage` 远程标牌同步（`fleet::sync` 输出 `[wmos] fleet sync ok`）与全屏 Kiosk 看板（顶部 `DISK RO`/`DISK RW` 徽章、2x RTC 时钟、Fleet 卡片及底部状态栏，`ESC` 退出并输出 `[wmos] kiosk mode=on|off`）；Start 菜单扩至 10 项（新增 `Kiosk Signage`），`System Info` 升级至 `v6.0.0` 并展示 `WDT/Disk`；`COMMANDS` 扩至 38 条，新增 `sha256`、`wdt`、`modbus`、`ota`、`fleet`、`kiosk`。
+  - **教材与 ESP32 硬件套件（`docs/book/` & `firmware/`）**：新增 `firmware/esp32_wmos_node/esp32_wmos_node.ino`、`docs/HARDWARE_KIT.md`、`docs/COMMERCIAL.md` 与 10 章实战课程手册（`docs/book/README.md` 及 `01..10` 章）。
+  - **QEMU 闭环扩展与 8 资产 Release（`scripts/verify-qemu.sh` & `.github/workflows/build.yml`）**：`verify-qemu.sh` 将必检基础串口标记扩至 21 项（新增 `[wmos] sha256 self-test ok`），在 Mock IoT Hub 新增 Modbus/TCP `15020`（FC03/FC06）与 HTTP `/ota/app.elf`、`/ota/app.elf.sha256`、`/fleet/signage.txt` 路由，实测 `modbus read/write`、`ota pull` + `exec /disk/otaapp.elf`、`fleet sync`、`kiosk ro on` + 拦截写盘验证及 `kiosk start`，同时导出 `dist/boot-preview.png` 与 `dist/kiosk-preview.png`；工作流上传并随 `v*` 标签自动发布全部 8 项 Release 资产。
+- **验证结果**：
+  - 本地 `cargo build --release`（inside `kernel/`）：0 errors, 0 warnings（ELF64 `498416` B，`e_entry=0xffffffff80029f10`，`PT_LOAD=3`）；全部脚本 LF、Markdown 链接、Mermaid 语法与零禁用标记检查通过。
+  - 待提交推送及打标 `v6.0.0` 后由 GitHub Actions `Build and Verify WMOS` 执行云端全量验证与自动发布 Release。
+
+---
+
 ## [v5.0.0] - 2026-11-27
+
+### `655a2f5` & `de69bfb` — DHCP、TCP/HTTP/MQTT、COM2 MCU UART、`WMOS IoT Hub` 与正式发版
 
 - **变更类型**：`feat` / `ci` / `docs`
 - **改动文件**：
@@ -33,8 +58,8 @@
   - **6 窗口桌面 `WMOS IoT Hub` 与 32 命令终端 (`gfx/{apps,desktop}.rs` & `shell.rs`)**：新增 `IotApp`（`[DHCP]`/`[Refresh]`、设备 `[ON ]`/`[OFF]` 状态、行内 `[Toggle]` 与 MCU `[Temp]` 按钮）；桌面扩展至 6 窗口、6 动态任务栏标签与 9 项 Start 菜单；`System Info` 升级至 `wmos v5.0.0` 并展示动态 IP 与 IoT 设备概览；终端新增 `dhcp`、`ipset`、`http`、`mqtt`、`mcu`、`iot list|toggle|set` 与 `open iot`（输出 `[wmos] dhcp ok`、`[wmos] http ok`、`[wmos] mqtt ok`）。
   - **CI Mock IoT Hub + Virtual MCU 闭环验证 (`scripts/verify-qemu.sh`)**：UEFI Boot #1 启动后台 Python Mock IoT Hub（HTTP `18080`、MQTT `11883`、UDP `18888`）与 `/tmp/wmos-mcu.sock` COM2 虚拟 MCU（等待 `[wmos] ready` 后连接，避免 OVMF 引导阶段回显干扰 Limine 超时），注入全套 IoT/DHCP/HTTP/MQTT/UDP/MCU/FAT32/e1000/Ring-3 命令并校验 `dist/qemu-uefi.log`、`dist/iot-mock.log`、`mtype` 及 Boot #2 冷重启。
 - **验证结果**：
-  - 本地 `cargo +stable-x86_64-pc-windows-gnu clean && cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings（ELF64 `481864` B，`e_entry=0xffffffff80021f60`）；`scripts/*.sh` 纯 LF 与零禁用标记检查通过。
-  - 待提交推送及打标 `v5.0.0` 后由 GitHub Actions `Build and Verify WMOS` 执行云端全量验证与自动发布 Release。
+  - GitHub Actions `main` Run [`46030526010`](https://github.com/wmsir/wmos/actions/runs/46030526010) 全绿通过（`wmos-images` `3705937` B、`wmos-ci-logs-and-preview` `18509` B）。
+  - GitHub Actions Tag Run [`46031016285`](https://github.com/wmsir/wmos/actions/runs/46031016285) 全绿通过，正式发布 [`WMOS v5.0.0`](https://github.com/wmsir/wmos/releases/tag/v5.0.0)（7/7 资产：`wmos.iso` `4755456` B、`wmos.img` `67108864` B、`wmos.qcow2` `2031616` B、`wmos.vmdk` `1769472` B、`wmos.vhd` `67125760` B、`SHA256SUMS.txt` `378` B、`boot-preview.png` `21785` B）。
 
 ---
 

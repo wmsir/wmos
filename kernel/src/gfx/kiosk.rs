@@ -1,0 +1,193 @@
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::arch::{pit, rtc};
+use crate::boot_info::BootSummary;
+use crate::fs;
+use crate::gfx::color::{self, Color};
+use crate::gfx::fb::Framebuffer;
+use crate::iot::{self, fleet};
+use crate::net;
+use crate::task;
+
+const TOP_BAR_H: usize = 42;
+const BOTTOM_BAR_H: usize = 36;
+
+/// Renders the full-screen Kiosk / Digital Signage display into the double-buffered framebuffer.
+pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
+    let w = fb.width();
+    let h = fb.height();
+    if w < 160 || h < 160 {
+        return;
+    }
+
+    fb.fill_gradient_v(0, 0, w, h, Color::rgb(10, 16, 32), Color::rgb(22, 36, 68));
+
+    // Top accent bar
+    fb.fill_rect(0, 0, w, TOP_BAR_H, color::WIN_TITLE_ACTIVE);
+    fb.draw_hline(0, TOP_BAR_H, w, color::ACCENT_BRIGHT);
+    fb.draw_hline(0, TOP_BAR_H + 1, w, color::ACCENT);
+
+    let title_str = if w >= 600 {
+        "WMOS KIOSK // INDUSTRIAL SIGNAGE v6.0.0"
+    } else {
+        "WMOS KIOSK v6.0.0"
+    };
+    fb.draw_str(18, 17, title_str, color::TEXT_PRIMARY, None);
+
+    let ro = fs::is_disk_readonly();
+    let (badge_txt, badge_bg) = if ro {
+        ("DISK RO", color::TERM_AMBER)
+    } else {
+        ("DISK RW", color::TERM_GREEN)
+    };
+    let badge_w = 74usize;
+    let badge_x = w.saturating_sub(badge_w + 16);
+    fb.fill_rect(badge_x, 10, badge_w, 22, badge_bg);
+    fb.draw_str(badge_x + 9, 17, badge_txt, color::TERM_BG, None);
+
+    // Live Clock & Date card
+    let pad_x = 28usize.min(w / 16);
+    let card_w = w.saturating_sub(pad_x * 2);
+    let clock_y = TOP_BAR_H + 18;
+    let clock_h = 84usize;
+    fb.fill_rect(pad_x, clock_y, card_w, clock_h, color::WIN_BG);
+    fb.draw_rect_outline(pad_x, clock_y, card_w, clock_h, 1, color::WIN_BORDER_ACTIVE);
+
+    let dt = rtc::read();
+    let clock_str = format!("{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second);
+    let clock_scale = if w >= 640 { 2 } else { 1 };
+    fb.draw_str_scaled(
+        pad_x + 22,
+        clock_y + 20,
+        clock_str.as_str(),
+        color::TERM_CYAN,
+        None,
+        clock_scale,
+    );
+
+    let date_str = format!("{:04}-{:02}-{:02} UTC/HW", dt.year, dt.month, dt.day);
+    fb.draw_str(pad_x + 22, clock_y + 58, date_str.as_str(), color::TEXT_MUTED, None);
+
+    let secs = pit::uptime_secs();
+    let res_str = format!(
+        "Display: {}x{} {}bpp | UP {:02}:{:02}:{:02}",
+        summary.fb.width,
+        summary.fb.height,
+        summary.fb.bpp,
+        secs / 3600,
+        (secs % 3600) / 60,
+        secs % 60
+    );
+    let res_w = res_str.len() * 8;
+    if card_w > res_w + 220 {
+        fb.draw_str(
+            pad_x + card_w - res_w - 20,
+            clock_y + 38,
+            res_str.as_str(),
+            color::TEXT_PRIMARY,
+            None,
+        );
+    }
+
+    // Fleet Announcement card
+    let fleet_y = clock_y + clock_h + 16;
+    let bottom_y = h.saturating_sub(BOTTOM_BAR_H);
+    let fleet_h = bottom_y.saturating_sub(fleet_y + 16);
+    if fleet_h >= 64 {
+        fb.fill_rect(pad_x, fleet_y, card_w, fleet_h, color::TERM_BG);
+        fb.draw_rect_outline(pad_x, fleet_y, card_w, fleet_h, 1, color::ACCENT_BRIGHT);
+
+        fb.fill_rect(pad_x + 1, fleet_y + 1, card_w.saturating_sub(2), 30, color::WIN_TITLE_INACTIVE);
+        fb.draw_hline(pad_x + 1, fleet_y + 31, card_w.saturating_sub(2), color::WIN_BORDER);
+        fb.draw_str(pad_x + 14, fleet_y + 12, "FLEET SIGNAGE", color::ACCENT_BRIGHT, None);
+
+        let snap = fleet::snapshot();
+        let sync_info = format!(
+            "Syncs: {} | Last: {}s",
+            snap.sync_count, snap.last_sync_secs
+        );
+        let sw = sync_info.len() * 8;
+        if card_w > sw + 160 {
+            fb.draw_str(
+                pad_x + card_w - sw - 14,
+                fleet_y + 12,
+                sync_info.as_str(),
+                color::TEXT_MUTED,
+                None,
+            );
+        }
+
+        let inner_x = pad_x + 20;
+        let inner_w = card_w.saturating_sub(40);
+        let mut cy = fleet_y + 48;
+        let max_y = fleet_y + fleet_h.saturating_sub(12);
+
+        let title_scale = if w >= 780 && snap.title.len() * 16 <= inner_w {
+            2
+        } else {
+            1
+        };
+        let max_title_chars = inner_w / (8 * title_scale);
+        let clipped_title: String = snap.title.chars().take(max_title_chars).collect();
+        fb.draw_str_scaled(
+            inner_x,
+            cy,
+            clipped_title.as_str(),
+            color::TERM_GREEN,
+            None,
+            title_scale,
+        );
+        cy += 8 * title_scale + 16;
+
+        let max_cols = inner_w / 8;
+        if max_cols > 0 {
+            let mut wrapped: Vec<String> = Vec::new();
+            for raw_line in snap.body.lines() {
+                if raw_line.is_empty() {
+                    wrapped.push(String::new());
+                    continue;
+                }
+                let mut cur = String::new();
+                for ch_val in raw_line.chars() {
+                    if cur.len() >= max_cols {
+                        wrapped.push(cur);
+                        cur = String::new();
+                    }
+                    cur.push(ch_val);
+                }
+                wrapped.push(cur);
+            }
+            for line in &wrapped {
+                if cy + 8 > max_y {
+                    break;
+                }
+                fb.draw_str(inner_x, cy, line.as_str(), color::TEXT_PRIMARY, None);
+                cy += 18;
+            }
+        }
+    }
+
+    // Bottom status bar
+    fb.fill_rect(0, bottom_y, w, BOTTOM_BAR_H, color::TASKBAR_BG);
+    fb.draw_hline(0, bottom_y, w, color::TASKBAR_BORDER);
+
+    let net_str = if net::is_up() {
+        let cfg = net::config();
+        format!("{}.{}.{}.{}", cfg.ip[0], cfg.ip[1], cfg.ip[2], cfg.ip[3])
+    } else {
+        String::from("OFFLINE")
+    };
+    let wdt = task::wdt_stats();
+    let wdt_str = if wdt.healthy { "OK" } else { "WARN" };
+    let dev_cnt = iot::list().len();
+
+    let status = format!(
+        "NET {} | WDT {} ({}) | IOT {} DEVS | ESC to exit Kiosk",
+        net_str, wdt_str, wdt.kicks, dev_cnt
+    );
+    let max_status_chars = w.saturating_sub(24) / 8;
+    let clipped_status: String = status.chars().take(max_status_chars).collect();
+    fb.draw_str(12, bottom_y + 14, clipped_status.as_str(), color::TERM_CYAN, None);
+}

@@ -5,12 +5,14 @@ extern crate alloc;
 
 mod arch;
 mod boot_info;
+mod crypto;
 mod drivers;
 mod fs;
 mod gfx;
 mod iot;
 mod mem;
 mod net;
+mod ota;
 mod shell;
 mod task;
 mod user;
@@ -110,6 +112,9 @@ pub extern "C" fn kmain() -> ! {
     assert!(mem::heap::self_test(), "Heap self-test failed");
     serial_println!("[wmos] heap self-test ok");
 
+    assert!(crypto::sha256::self_test(), "SHA-256 self-test failed");
+    serial_println!("[wmos] sha256 self-test ok");
+
     let rtc_now = arch::rtc::read();
     serial_println!(
         "[wmos] rtc ok {:04}-{:02}-{:02} {:02}:{:02}:{:02}",
@@ -171,6 +176,7 @@ pub extern "C" fn kmain() -> ! {
     }
 
     iot::init();
+    iot::fleet::init();
     serial_println!("[wmos] iot hub ok devices={}", iot::list().len());
 
     arch::pit::init();
@@ -200,6 +206,7 @@ pub extern "C" fn kmain() -> ! {
     let mut desktop = gfx::DesktopState::new(summary, vmm_ok);
     serial_println!("[wmos] desktop rendered");
 
+    task::wdt_kick();
     arch::cpu::sti();
     serial_println!("[wmos] ready");
 
@@ -218,6 +225,7 @@ pub extern "C" fn kmain() -> ! {
         let now = arch::pit::ticks();
         if now.wrapping_sub(last_ui_tick) >= 20 {
             last_ui_tick = now;
+            task::wdt_kick();
             desktop.handle_tick(now);
         }
         task::yield_now();

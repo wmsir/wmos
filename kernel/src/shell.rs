@@ -4,14 +4,16 @@ use alloc::vec::Vec;
 
 use crate::arch::{cpu, pit, rtc};
 use crate::boot_info::BootSummary;
+use crate::crypto::sha256;
 use crate::drivers::keyboard::{self, KeyEvent};
 use crate::drivers::{ahci, e1000, mouse, pci};
 use crate::fs;
 use crate::gfx::color::{self, Color, Theme};
-use crate::iot;
+use crate::iot::{self, fleet};
 use crate::mem::{heap, pmm, vmm};
 use crate::net::{self, tcp};
-use crate::task::{self, TaskState};
+use crate::ota;
+use crate::task::{self, TaskPriority, TaskState};
 use crate::user::elf;
 
 const MAX_LINES: usize = 64;
@@ -20,10 +22,11 @@ const MAX_INPUT_LEN: usize = 96;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 32] = [
+const COMMANDS: [&str; 38] = [
     "help", "info", "mem", "date", "uptime", "ls", "cat", "write", "append", "touch", "rm",
-    "stat", "open", "exec", "lspci", "ps", "disks", "ifconfig", "ping", "udp", "dhcp", "ipset",
-    "http", "mqtt", "mcu", "iot", "theme", "echo", "clear", "about", "reboot", "poweroff",
+    "stat", "sha256", "open", "exec", "lspci", "ps", "wdt", "disks", "ifconfig", "ping", "udp",
+    "dhcp", "ipset", "http", "mqtt", "modbus", "mcu", "iot", "ota", "fleet", "kiosk", "theme",
+    "echo", "clear", "about", "reboot", "poweroff",
 ];
 
 const APP_NAMES: [&str; 6] = ["info", "term", "paint", "notepad", "files", "iot"];
@@ -35,6 +38,7 @@ pub enum ShellAction {
     OpenApp(usize),
     OpenInNotepad(String),
     SetTheme(Theme),
+    SetKiosk(bool),
 }
 
 struct TermLine {
@@ -292,24 +296,24 @@ impl TerminalState {
     fn execute_command(&mut self, cmd: &str, summary: &BootSummary) -> ShellAction {
         if cmd == "help" {
             self.push_line(
-                "Sys : help, info, mem, date, uptime, lspci, ps, disks, theme, reboot, poweroff",
+                "Sys : help, info, mem, date, uptime, lspci, ps, wdt, disks, theme, reboot, poweroff",
                 color::TERM_CYAN,
             );
             self.push_line(
-                "Net : ifconfig, dhcp, ipset, ping, udp, http, mqtt, mcu, iot",
+                "Net : ifconfig, dhcp, ipset, ping, udp, http, mqtt, modbus, mcu, iot, ota, fleet",
                 color::TERM_CYAN,
             );
             self.push_line(
-                "FS  : ls [/disk], cat/write/append/touch/rm/stat <f> (/disk/<8.3> RW)",
+                "FS  : ls [/disk], cat/write/append/touch/rm/stat/sha256 <f> (/disk/<8.3> RW)",
                 color::TERM_GREEN,
             );
             self.push_line(
-                "Apps: open <info|term|paint|notepad|files|iot>, exec <path>, echo, clear, about",
+                "Apps: open <info|term|paint|notepad|files|iot>, exec <p>, kiosk <start|stop|ro>",
                 color::TEXT_MUTED,
             );
         } else if cmd == "info" {
             self.push_line(
-                "OS: wmos v5.0.0 | Arch: x86_64 (Rust no_std)",
+                "OS: wmos v6.0.0 | Arch: x86_64 (Rust no_std)",
                 color::TEXT_PRIMARY,
             );
             self.push_line(
@@ -411,16 +415,24 @@ impl TerminalState {
             }
         } else if cmd == "ps" {
             let tasks = task::list();
-            self.push_line("ID | STATE   | SWITCHES | TICKS    | NAME", color::TERM_CYAN);
+            self.push_line(
+                "ID | PRI  | STATE   | SWITCHES | TICKS    | NAME",
+                color::TERM_CYAN,
+            );
             for t in &tasks {
+                let pri = match t.priority {
+                    TaskPriority::Critical => "CRIT",
+                    TaskPriority::Normal => "NORM",
+                    TaskPriority::Idle => "IDLE",
+                };
                 let st = match t.state {
                     TaskState::Running => "Running",
                     TaskState::Ready => "Ready  ",
                 };
                 self.push_line(
                     &format!(
-                        "{:<2} | {} | {:<8} | {:<8} | {}",
-                        t.id, st, t.switches, t.ticks, t.name
+                        "{:<2} | {} | {} | {:<8} | {:<8} | {}",
+                        t.id, pri, st, t.switches, t.ticks, t.name
                     ),
                     color::TEXT_PRIMARY,
                 );
@@ -428,6 +440,21 @@ impl TerminalState {
             self.push_line(
                 &format!("Total context switches: {}", task::total_switches()),
                 color::TERM_GREEN,
+            );
+        } else if cmd == "wdt" {
+            let w = task::wdt_stats();
+            let st = if w.healthy { "HEALTHY" } else { "STALE" };
+            let col = if w.healthy {
+                color::TERM_GREEN
+            } else {
+                color::TERM_AMBER
+            };
+            self.push_line(
+                &format!(
+                    "Watchdog: {} | kicks={} | last_tick={}",
+                    st, w.kicks, w.last_tick
+                ),
+                col,
             );
         } else if cmd == "disks" {
             match ahci::disk_info() {
@@ -924,6 +951,181 @@ impl TerminalState {
             } else {
                 self.push_line("Usage: iot <list|toggle <id>|set <id> <ip> <port>>", color::TERM_AMBER);
             }
+        } else if cmd == "sha256" {
+            self.push_line("Usage: sha256 <file>", color::TERM_AMBER);
+        } else if let Some(arg) = cmd.strip_prefix("sha256 ") {
+            let path = arg.trim();
+            match fs::read(path) {
+                Some(bytes) => {
+                    let digest = sha256::hex(&bytes);
+                    self.push_line(&format!("{}  {}", digest, path), color::TERM_GREEN);
+                }
+                None => self.push_line(&format!("File not found: '{}'", path), color::DOT_RED),
+            }
+        } else if cmd == "modbus" {
+            self.push_line(
+                "Usage: modbus <read <ip> <port> <unit> <addr> <cnt>|write <ip> <port> <unit> <addr> <val>>",
+                color::TERM_AMBER,
+            );
+        } else if let Some(rest) = cmd.strip_prefix("modbus ") {
+            if !net::is_up() {
+                self.push_line("Network interface is down", color::DOT_RED);
+            } else {
+                let mut parts = rest.split_whitespace();
+                let sub = parts.next().unwrap_or("");
+                let ip_opt = parts.next().and_then(net::parse_ipv4);
+                let port_opt = parts.next().and_then(|s| s.parse::<u16>().ok());
+                let unit_opt = parts.next().and_then(|s| s.parse::<u8>().ok());
+                let addr_opt = parts.next().and_then(|s| s.parse::<u16>().ok());
+                let val_opt = parts.next().and_then(|s| s.parse::<u16>().ok());
+                if sub == "read" {
+                    if let (Some(ip), Some(port), Some(unit), Some(addr), Some(cnt)) =
+                        (ip_opt, port_opt, unit_opt, addr_opt, val_opt)
+                    {
+                        match tcp::modbus_read_holding(ip, port, unit, addr, cnt) {
+                            Ok(regs) => {
+                                crate::serial_println!("[wmos] modbus read ok");
+                                let mut out = String::new();
+                                for (idx, &val) in regs.iter().enumerate() {
+                                    if idx > 0 {
+                                        out.push(' ');
+                                    }
+                                    out.push_str(&format!("[{}]={}", addr as usize + idx, val));
+                                }
+                                self.push_line(&out, color::TERM_GREEN);
+                            }
+                            Err(e) => self.push_line(e, color::DOT_RED),
+                        }
+                    } else {
+                        self.push_line(
+                            "Usage: modbus read <ip> <port> <unit> <addr> <count>",
+                            color::TERM_AMBER,
+                        );
+                    }
+                } else if sub == "write" {
+                    if let (Some(ip), Some(port), Some(unit), Some(addr), Some(val)) =
+                        (ip_opt, port_opt, unit_opt, addr_opt, val_opt)
+                    {
+                        match tcp::modbus_write_single(ip, port, unit, addr, val) {
+                            Ok(()) => {
+                                crate::serial_println!(
+                                    "[wmos] modbus write ok reg{}={}",
+                                    addr,
+                                    val
+                                );
+                                self.push_line(
+                                    &format!("Modbus wrote reg {} = {}", addr, val),
+                                    color::TERM_GREEN,
+                                );
+                            }
+                            Err(e) => self.push_line(e, color::DOT_RED),
+                        }
+                    } else {
+                        self.push_line(
+                            "Usage: modbus write <ip> <port> <unit> <addr> <val>",
+                            color::TERM_AMBER,
+                        );
+                    }
+                } else {
+                    self.push_line(
+                        "Usage: modbus <read|write> <ip> <port> <unit> <addr> <cnt|val>",
+                        color::TERM_AMBER,
+                    );
+                }
+            }
+        } else if cmd == "ota" {
+            self.push_line("Usage: ota pull <ip> <port> <path> <dest>", color::TERM_AMBER);
+        } else if let Some(rest) = cmd.strip_prefix("ota ") {
+            if !net::is_up() {
+                self.push_line("Network interface is down", color::DOT_RED);
+            } else {
+                let mut parts = rest.split_whitespace();
+                let sub = parts.next().unwrap_or("");
+                let ip_opt = parts.next().and_then(net::parse_ipv4);
+                let port_opt = parts.next().and_then(|s| s.parse::<u16>().ok());
+                let path_opt = parts.next();
+                let dest_opt = parts.next();
+                if sub == "pull" {
+                    if let (Some(ip), Some(port), Some(path), Some(dest)) =
+                        (ip_opt, port_opt, path_opt, dest_opt)
+                    {
+                        match ota::pull_verified(ip, port, path, dest) {
+                            Ok(res) => {
+                                self.push_line(
+                                    &format!("OTA ok: {} ({} B)", res.dest_path, res.bytes),
+                                    color::TERM_GREEN,
+                                );
+                                self.push_line(
+                                    &format!("SHA256: {}", res.sha256),
+                                    color::TERM_CYAN,
+                                );
+                            }
+                            Err(e) => self.push_line(e, color::DOT_RED),
+                        }
+                    } else {
+                        self.push_line(
+                            "Usage: ota pull <ip> <port> <path> <dest>",
+                            color::TERM_AMBER,
+                        );
+                    }
+                } else {
+                    self.push_line("Usage: ota pull <ip> <port> <path> <dest>", color::TERM_AMBER);
+                }
+            }
+        } else if cmd == "fleet" {
+            self.push_line("Usage: fleet sync <ip> <port> <path>", color::TERM_AMBER);
+        } else if let Some(rest) = cmd.strip_prefix("fleet ") {
+            if !net::is_up() {
+                self.push_line("Network interface is down", color::DOT_RED);
+            } else {
+                let mut parts = rest.split_whitespace();
+                let sub = parts.next().unwrap_or("");
+                let ip_opt = parts.next().and_then(net::parse_ipv4);
+                let port_opt = parts.next().and_then(|s| s.parse::<u16>().ok());
+                let path_opt = parts.next();
+                if sub == "sync" {
+                    if let (Some(ip), Some(port), Some(path)) = (ip_opt, port_opt, path_opt) {
+                        match fleet::sync(ip, port, path) {
+                            Ok(snap) => {
+                                let lines = snap.body.lines().count();
+                                self.push_line(
+                                    &format!("Fleet synced '{}': {} lines", snap.title, lines),
+                                    color::TERM_GREEN,
+                                );
+                            }
+                            Err(e) => self.push_line(e, color::DOT_RED),
+                        }
+                    } else {
+                        self.push_line(
+                            "Usage: fleet sync <ip> <port> <path>",
+                            color::TERM_AMBER,
+                        );
+                    }
+                } else {
+                    self.push_line("Usage: fleet sync <ip> <port> <path>", color::TERM_AMBER);
+                }
+            }
+        } else if cmd == "kiosk" {
+            self.push_line("Usage: kiosk <start|stop|ro on|ro off>", color::TERM_AMBER);
+        } else if let Some(rest) = cmd.strip_prefix("kiosk ") {
+            let sub = rest.trim();
+            if sub == "start" {
+                self.push_line("Entering Kiosk Signage mode", color::TERM_GREEN);
+                return ShellAction::SetKiosk(true);
+            } else if sub == "stop" {
+                self.push_line("Exiting Kiosk Signage mode", color::TERM_GREEN);
+                return ShellAction::SetKiosk(false);
+            } else if sub == "ro on" {
+                fs::set_disk_readonly(true);
+                crate::serial_println!("[wmos] kiosk ro=on");
+                self.push_line("Disk write protection: ON (read-only)", color::TERM_AMBER);
+            } else if sub == "ro off" {
+                fs::set_disk_readonly(false);
+                crate::serial_println!("[wmos] kiosk ro=off");
+                self.push_line("Disk write protection: OFF (read-write)", color::TERM_GREEN);
+            } else {
+                self.push_line("Usage: kiosk <start|stop|ro on|ro off>", color::TERM_AMBER);
+            }
         } else if cmd == "exec" {
             self.push_line("Usage: exec <path>", color::TERM_AMBER);
         } else if let Some(arg) = cmd.strip_prefix("exec ") {
@@ -955,11 +1157,11 @@ impl TerminalState {
             self.lines.clear();
         } else if cmd == "about" {
             self.push_line(
-                "wmos v5.0.0 - Minimal x86_64 Rust no_std OS",
+                "wmos v6.0.0 - Minimal x86_64 Rust no_std OS",
                 color::TERM_CYAN,
             );
             self.push_line(
-                "FAT32 RW + e1000 DHCP/TCP/HTTP/MQTT + COM2 MCU + Ring-3 ELF64",
+                "RTOS Priority/WDT + FAT32 RW + Modbus/MQTT/OTA + Kiosk + Ring-3",
                 color::TEXT_MUTED,
             );
         } else if cmd == "reboot" {

@@ -66,6 +66,7 @@ jobs:
             dist/qemu-bios.log
             dist/qemu-uefi.log
             dist/boot-preview.png
+            dist/kiosk-preview.png
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -82,3 +83,4 @@ jobs:
             dist/wmos.vhd
             dist/SHA256SUMS.txt
             dist/boot-preview.png
+            dist/kiosk-preview.png

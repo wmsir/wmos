@@ -40,6 +40,8 @@ static DISKFS: FsLock<Option<Fat32Volume>> = FsLock {
     inner: UnsafeCell::new(None),
 };
 
+static DISK_READONLY: AtomicBool = AtomicBool::new(false);
+
 struct IrqGuard<'a, T> {
     lock: &'a FsLock<T>,
     saved_if: bool,
@@ -101,6 +103,18 @@ fn split_disk_root(norm: &str) -> Result<&str, &'static str> {
     Ok(rest)
 }
 
+/// Enables or disables Kiosk read-only lock on the `/disk/` FAT32 mount.
+#[inline]
+pub fn set_disk_readonly(ro: bool) {
+    DISK_READONLY.store(ro, Ordering::Release);
+}
+
+/// Returns `true` when Kiosk read-only mode locks `/disk/` writes and deletes.
+#[inline]
+pub fn is_disk_readonly() -> bool {
+    DISK_READONLY.load(Ordering::Acquire)
+}
+
 /// Initializes the RAMFS and seeds default files (`readme.txt`, `motd.txt`, `notes.txt`).
 pub fn init() {
     let mut guard = IrqGuard::acquire(&RAMFS);
@@ -110,16 +124,16 @@ pub fn init() {
     map.insert(
         String::from("readme.txt"),
         Vec::from(
-            &b"WMOS v4.0.0 In-Memory RAMFS + Writable FAT32 Disk\n\
-               Commands: ls, cat, write, append, touch, rm, stat, disks, lspci, ps, open <app>\n\
-               Root /disk/<8.3> files persist across reboots; /disk/boot and /disk/EFI are protected.\n"[..],
+            &b"WMOS v6.0.0 In-Memory RAMFS + Writable FAT32 Disk\n\
+               Commands: ls, cat, write, append, touch, rm, stat, disks, lspci, ps, wdt, sha256, modbus, ota, fleet, kiosk\n\
+               Root /disk/<8.3> files persist across reboots unless Kiosk RO lock is enabled.\n"[..],
         ),
     );
     map.insert(
         String::from("motd.txt"),
         Vec::from(
-            &b"Welcome to WMOS v4.0.0 (x86_64 Rust no_std Micro-OS)!\n\
-               AHCI DMA write, writable FAT32 /disk/, PCI, Scheduler, Heap, RTC, and RAMFS are online.\n"[..],
+            &b"Welcome to WMOS v6.0.0 (RTOS + IoT + Kiosk + Course)!\n\
+               Modbus/TCP, SHA-256 OTA, Fleet Signage, WDT, DHCP/HTTP/MQTT, and Ring-3 ELF64 are online.\n"[..],
         ),
     );
     map.insert(
@@ -206,6 +220,10 @@ pub fn read_to_string(name: &str) -> Option<String> {
 pub fn write(name: &str, data: &[u8]) -> Result<usize, &'static str> {
     let norm = normalize_name(name)?;
     if is_disk_path(&norm) {
+        if is_disk_readonly() {
+            crate::serial_println!("[wmos] fs write blocked (ro)");
+            return Err("Read-only kiosk mode");
+        }
         let rest = split_disk_root(&norm)?;
         let written = {
             let mut guard = IrqGuard::acquire(&DISKFS);
@@ -226,6 +244,10 @@ pub fn write(name: &str, data: &[u8]) -> Result<usize, &'static str> {
 pub fn append(name: &str, data: &[u8]) -> Result<usize, &'static str> {
     let norm = normalize_name(name)?;
     if is_disk_path(&norm) {
+        if is_disk_readonly() {
+            crate::serial_println!("[wmos] fs write blocked (ro)");
+            return Err("Read-only kiosk mode");
+        }
         let rest = split_disk_root(&norm)?;
         let total = {
             let mut guard = IrqGuard::acquire(&DISKFS);
@@ -255,6 +277,10 @@ pub fn append(name: &str, data: &[u8]) -> Result<usize, &'static str> {
 pub fn touch(name: &str) -> Result<(), &'static str> {
     let norm = normalize_name(name)?;
     if is_disk_path(&norm) {
+        if is_disk_readonly() {
+            crate::serial_println!("[wmos] fs write blocked (ro)");
+            return Err("Read-only kiosk mode");
+        }
         let rest = split_disk_root(&norm)?;
         let mut created = false;
         {
@@ -285,6 +311,10 @@ pub fn touch(name: &str) -> Result<(), &'static str> {
 pub fn remove(name: &str) -> Result<(), &'static str> {
     let norm = normalize_name(name)?;
     if is_disk_path(&norm) {
+        if is_disk_readonly() {
+            crate::serial_println!("[wmos] fs write blocked (ro)");
+            return Err("Read-only kiosk mode");
+        }
         let rest = split_disk_root(&norm)?;
         {
             let mut guard = IrqGuard::acquire(&DISKFS);
