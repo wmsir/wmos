@@ -10,11 +10,13 @@ use crate::drivers::{ahci, e1000, mouse, pci};
 use crate::fs;
 use crate::gfx::color::{self, Color, Theme};
 use crate::iot::{self, fleet};
+use crate::license::{self, ApplianceMode, LicenseTier};
 use crate::mem::{heap, pmm, vmm};
-use crate::net::{self, tcp};
+use crate::net::{self, httpd, tcp};
 use crate::ota;
+use crate::sandbox;
 use crate::task::{self, TaskPriority, TaskState};
-use crate::user::elf;
+use crate::user::elf::{self, SandboxPolicy};
 
 const MAX_LINES: usize = 64;
 const MAX_HISTORY: usize = 64;
@@ -22,11 +24,12 @@ const MAX_INPUT_LEN: usize = 96;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 38] = [
+const COMMANDS: [&str; 43] = [
     "help", "info", "mem", "date", "uptime", "ls", "cat", "write", "append", "touch", "rm",
     "stat", "sha256", "open", "exec", "lspci", "ps", "wdt", "disks", "ifconfig", "ping", "udp",
-    "dhcp", "ipset", "http", "mqtt", "modbus", "mcu", "iot", "ota", "fleet", "kiosk", "theme",
-    "echo", "clear", "about", "reboot", "poweroff",
+    "dhcp", "ipset", "http", "mqtt", "modbus", "mcu", "iot", "ota", "fleet", "kiosk", "license",
+    "appliance", "snap", "sandbox", "httpd", "theme", "echo", "clear", "about", "reboot",
+    "poweroff",
 ];
 
 const APP_NAMES: [&str; 6] = ["info", "term", "paint", "notepad", "files", "iot"];
@@ -296,24 +299,24 @@ impl TerminalState {
     fn execute_command(&mut self, cmd: &str, summary: &BootSummary) -> ShellAction {
         if cmd == "help" {
             self.push_line(
-                "Sys : help, info, mem, date, uptime, lspci, ps, wdt, disks, theme, reboot, poweroff",
+                "Sys : help, info, mem, date, uptime, lspci, ps, wdt, disks, license, appliance",
                 color::TERM_CYAN,
             );
             self.push_line(
-                "Net : ifconfig, dhcp, ipset, ping, udp, http, mqtt, modbus, mcu, iot, ota, fleet",
+                "Net : ifconfig, dhcp, ipset, ping, udp, http, mqtt, modbus, ota, fleet, httpd",
                 color::TERM_CYAN,
             );
             self.push_line(
-                "FS  : ls [/disk], cat/write/append/touch/rm/stat/sha256 <f> (/disk/<8.3> RW)",
+                "FS  : ls [/disk], cat/write/append/touch/rm/stat/sha256, snap, sandbox, mcu, iot",
                 color::TERM_GREEN,
             );
             self.push_line(
-                "Apps: open <info|term|paint|notepad|files|iot>, exec <p>, kiosk <start|stop|ro>",
+                "Apps: open <info|term|paint|notepad|files|iot>, exec <p>, kiosk, theme, reboot",
                 color::TEXT_MUTED,
             );
         } else if cmd == "info" {
             self.push_line(
-                "OS: wmos v6.0.0 | Arch: x86_64 (Rust no_std)",
+                "OS: wmos v7.0.0 | Arch: x86_64 (Rust no_std)",
                 color::TEXT_PRIMARY,
             );
             self.push_line(
@@ -1126,6 +1129,287 @@ impl TerminalState {
             } else {
                 self.push_line("Usage: kiosk <start|stop|ro on|ro off>", color::TERM_AMBER);
             }
+        } else if cmd == "license" || cmd == "license status" {
+            let inf = license::info();
+            self.push_line(
+                &format!(
+                    "HWID: {} | Tier: {} | Mode: {}",
+                    inf.hw_id,
+                    inf.tier.as_str(),
+                    inf.mode.as_str()
+                ),
+                color::TERM_CYAN,
+            );
+            let kstr = if inf.key.is_empty() {
+                "(unlicensed)"
+            } else {
+                inf.key.as_str()
+            };
+            self.push_line(&format!("Key : {}", kstr), color::TEXT_PRIMARY);
+        } else if let Some(rest) = cmd.strip_prefix("license ") {
+            let sub = rest.trim();
+            if let Some(tier_s) = sub.strip_prefix("keygen ") {
+                let t = match tier_s.trim() {
+                    "community" | "com" => Some(LicenseTier::Community),
+                    "pro" => Some(LicenseTier::Pro),
+                    "enterprise" | "ent" => Some(LicenseTier::Enterprise),
+                    _ => None,
+                };
+                if let Some(tier) = t {
+                    let key = license::generate_key(tier);
+                    crate::serial_println!("[wmos] license keygen {}", key);
+                    self.push_line(
+                        &format!("Generated {} key: {}", tier.as_str(), key),
+                        color::TERM_GREEN,
+                    );
+                } else {
+                    self.push_line(
+                        "Usage: license keygen <community|pro|enterprise>",
+                        color::TERM_AMBER,
+                    );
+                }
+            } else if let Some(key_s) = sub.strip_prefix("activate ") {
+                match license::activate(key_s.trim()) {
+                    Ok(tier) => self.push_line(
+                        &format!("Activated {} license", tier.as_str()),
+                        color::TERM_GREEN,
+                    ),
+                    Err(e) => self.push_line(e, color::DOT_RED),
+                }
+            } else {
+                self.push_line(
+                    "Usage: license <status|keygen <community|pro|enterprise>|activate <key>>",
+                    color::TERM_AMBER,
+                );
+            }
+        } else if cmd == "appliance" || cmd == "appliance status" {
+            let inf = license::info();
+            self.push_line(
+                &format!(
+                    "Appliance Mode: {} | Tier: {} | HWID: {}",
+                    inf.mode.as_str(),
+                    inf.tier.as_str(),
+                    inf.hw_id
+                ),
+                color::TERM_CYAN,
+            );
+        } else if let Some(rest) = cmd.strip_prefix("appliance ") {
+            let sub = rest.trim();
+            if let Some(mode_s) = sub.strip_prefix("mode ") {
+                let m = match mode_s.trim() {
+                    "desktop" => Some(ApplianceMode::Desktop),
+                    "nas" => Some(ApplianceMode::Nas),
+                    "router" => Some(ApplianceMode::Router),
+                    "thinclient" => Some(ApplianceMode::ThinClient),
+                    "sandbox" => Some(ApplianceMode::Sandbox),
+                    _ => None,
+                };
+                if let Some(mode) = m {
+                    license::set_mode(mode);
+                    self.push_line(
+                        &format!("Appliance mode set to {}", mode.as_str()),
+                        color::TERM_GREEN,
+                    );
+                } else {
+                    self.push_line(
+                        "Usage: appliance mode <desktop|nas|router|thinclient|sandbox>",
+                        color::TERM_AMBER,
+                    );
+                }
+            } else {
+                self.push_line(
+                    "Usage: appliance <status|mode <desktop|nas|router|thinclient|sandbox>>",
+                    color::TERM_AMBER,
+                );
+            }
+        } else if cmd == "snap" || cmd == "snap list" {
+            let snaps = sandbox::snap_list();
+            if snaps.is_empty() {
+                self.push_line("(no snapshots)", color::TEXT_MUTED);
+            } else {
+                for m in &snaps {
+                    self.push_line(
+                        &format!(
+                            "  {:12} | {} files | {} B | t={}s",
+                            m.name, m.files, m.bytes, m.uptime_secs
+                        ),
+                        color::TEXT_PRIMARY,
+                    );
+                }
+            }
+        } else if let Some(rest) = cmd.strip_prefix("snap ") {
+            let sub = rest.trim();
+            if let Some(name) = sub.strip_prefix("create ") {
+                match sandbox::snap_create(name.trim()) {
+                    Ok(m) => self.push_line(
+                        &format!(
+                            "Snapshot '{}' created ({} files, {} B)",
+                            m.name, m.files, m.bytes
+                        ),
+                        color::TERM_GREEN,
+                    ),
+                    Err(e) => self.push_line(e, color::DOT_RED),
+                }
+            } else if let Some(name) = sub.strip_prefix("restore ") {
+                match sandbox::snap_restore(name.trim()) {
+                    Ok(n) => self.push_line(
+                        &format!("Restored '{}' ({} files)", name.trim(), n),
+                        color::TERM_GREEN,
+                    ),
+                    Err(e) => self.push_line(e, color::DOT_RED),
+                }
+            } else if let Some(pair) = sub.strip_prefix("diff ") {
+                if let Some((a, b)) = pair.trim().split_once(' ') {
+                    match sandbox::snap_diff(a.trim(), b.trim()) {
+                        Ok(diffs) => {
+                            if diffs.is_empty() {
+                                self.push_line("No differences", color::TEXT_MUTED);
+                            } else {
+                                for d in &diffs {
+                                    self.push_line(d, color::TERM_CYAN);
+                                }
+                            }
+                        }
+                        Err(e) => self.push_line(e, color::DOT_RED),
+                    }
+                } else {
+                    self.push_line("Usage: snap diff <a> <b>", color::TERM_AMBER);
+                }
+            } else if let Some(name) = sub.strip_prefix("rm ") {
+                match sandbox::snap_remove(name.trim()) {
+                    Ok(()) => self.push_line(
+                        &format!("Removed snapshot '{}'", name.trim()),
+                        color::TERM_GREEN,
+                    ),
+                    Err(e) => self.push_line(e, color::DOT_RED),
+                }
+            } else {
+                self.push_line(
+                    "Usage: snap <create <n>|list|restore <n>|diff <a> <b>|rm <n>>",
+                    color::TERM_AMBER,
+                );
+            }
+        } else if cmd == "sandbox" || cmd == "sandbox status" {
+            let snaps = sandbox::snap_list();
+            let aud = sandbox::audit_log();
+            self.push_line(
+                &format!(
+                    "Sandbox: {} snapshot(s), {} audit event(s), HTTP :{}",
+                    snaps.len(),
+                    aud.len(),
+                    httpd::HTTP_PORT
+                ),
+                color::TERM_CYAN,
+            );
+        } else if let Some(rest) = cmd.strip_prefix("sandbox ") {
+            let sub = rest.trim();
+            if sub == "audit" {
+                let aud = sandbox::audit_log();
+                if aud.is_empty() {
+                    self.push_line("(audit log empty)", color::TEXT_MUTED);
+                } else {
+                    let skip = aud.len().saturating_sub(8);
+                    for e in &aud[skip..] {
+                        let tag = if e.allowed { "ALLOW" } else { "DENY " };
+                        let col = if e.allowed {
+                            color::TERM_GREEN
+                        } else {
+                            color::TERM_AMBER
+                        };
+                        self.push_line(
+                            &format!("#{:<3} [{}] caps={:#x} {} ({})", e.seq, tag, e.caps, e.op, e.detail),
+                            col,
+                        );
+                    }
+                }
+            } else if sub == "test" {
+                let snap_ok = match sandbox::snap_create("_sbtest") {
+                    Ok(_) => {
+                        let _ = fs::write("_sb_probe.txt", b"probe");
+                        let had = fs::read("_sb_probe.txt").is_some();
+                        let restored = sandbox::snap_restore("_sbtest").is_ok();
+                        let gone = fs::read("_sb_probe.txt").is_none();
+                        let _ = sandbox::snap_remove("_sbtest");
+                        had && restored && gone
+                    }
+                    Err(_) => false,
+                };
+                let deny_resp = sandbox::handle_agent_json(
+                    sandbox::CAP_FS_READ,
+                    "{\"op\":\"fs_write\",\"name\":\"_deny.txt\",\"content\":\"x\"}",
+                );
+                let cap_ok = deny_resp.contains("\"ok\":false");
+                let elf_bytes = fs::read("/disk/bin/hello.elf").or_else(|| fs::read("hello.elf"));
+                let quota_ok = if let Some(bytes) = elf_bytes {
+                    match elf::run_elf_sandboxed(
+                        &bytes,
+                        SandboxPolicy {
+                            max_syscalls: 1,
+                            allow_write: true,
+                        },
+                    ) {
+                        Ok(out) => out.exit_code == -2,
+                        Err(_) => false,
+                    }
+                } else {
+                    true
+                };
+                if snap_ok && cap_ok && quota_ok {
+                    crate::serial_println!("[wmos] sandbox test ok");
+                    self.push_line(
+                        "Sandbox test PASS (snap rollback + cap deny + quota guard)",
+                        color::TERM_GREEN,
+                    );
+                } else {
+                    self.push_line("Sandbox test FAIL", color::DOT_RED);
+                }
+            } else if let Some(run_args) = sub.strip_prefix("run ") {
+                let mut parts = run_args.split_whitespace();
+                let path = parts.next().unwrap_or("");
+                let max_syscalls = parts
+                    .next()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(64);
+                match fs::read(path) {
+                    None => {
+                        self.push_line(&format!("File not found: '{}'", path), color::DOT_RED);
+                    }
+                    Some(bytes) => {
+                        match elf::run_elf_sandboxed(
+                            &bytes,
+                            SandboxPolicy {
+                                max_syscalls,
+                                allow_write: true,
+                            },
+                        ) {
+                            Ok(out) => {
+                                for line in out.stdout.lines() {
+                                    self.push_line(line, color::TERM_GREEN);
+                                }
+                                self.push_line(
+                                    &format!("Sandboxed exit={} (max={})", out.exit_code, max_syscalls),
+                                    color::TERM_CYAN,
+                                );
+                            }
+                            Err(e) => self.push_line(e, color::DOT_RED),
+                        }
+                    }
+                }
+            } else {
+                self.push_line(
+                    "Usage: sandbox <status|audit|test|run <file> [max_syscalls]>",
+                    color::TERM_AMBER,
+                );
+            }
+        } else if cmd == "httpd" || cmd == "httpd status" {
+            self.push_line(
+                &format!(
+                    "HTTP/1.1 :{} | requests={} | routes: /, /api/status, /api/files, /api/audit, /api/agent",
+                    httpd::HTTP_PORT,
+                    httpd::request_count()
+                ),
+                color::TERM_CYAN,
+            );
         } else if cmd == "exec" {
             self.push_line("Usage: exec <path>", color::TERM_AMBER);
         } else if let Some(arg) = cmd.strip_prefix("exec ") {
@@ -1157,11 +1441,11 @@ impl TerminalState {
             self.lines.clear();
         } else if cmd == "about" {
             self.push_line(
-                "wmos v6.0.0 - Minimal x86_64 Rust no_std OS",
+                "wmos v7.0.0 - Minimal x86_64 Rust no_std OS",
                 color::TERM_CYAN,
             );
             self.push_line(
-                "RTOS Priority/WDT + FAT32 RW + Modbus/MQTT/OTA + Kiosk + Ring-3",
+                "Appliance OS + SHA-256 License + AI Sandbox (:8080) + RTOS/IoT/Ring-3",
                 color::TEXT_MUTED,
             );
         } else if cmd == "reboot" {

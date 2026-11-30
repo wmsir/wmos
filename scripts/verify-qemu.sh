@@ -411,6 +411,8 @@ def send_mon(sock: socket.socket, cmd: bytes) -> None:
 def map_key(ch: str) -> bytes:
     if "a" <= ch <= "z" or "0" <= ch <= "9":
         return ch.encode("ascii")
+    if "A" <= ch <= "Z":
+        return b"shift-" + ch.lower().encode("ascii")
     if ch == " ":
         return b"spc"
     if ch == ".":
@@ -421,6 +423,12 @@ def map_key(ch: str) -> bytes:
         return b"minus"
     if ch == "_":
         return b"shift-minus"
+    if ch == ":":
+        return b"shift-semicolon"
+    if ch == ";":
+        return b"semicolon"
+    if ch == ",":
+        return b"comma"
     raise ValueError(f"Unsupported key character: {ch!r}")
 
 def send_command(sock: socket.socket, text: str) -> None:
@@ -464,6 +472,33 @@ if os.path.exists(sock_path):
             "exec /disk/otaapp.elf",
             "fleet sync 10.0.2.2 18080 /fleet/signage.txt",
             "write /disk/persist.txt hello-v4",
+            "license status",
+            "license keygen pro",
+        ):
+            send_command(s, cmd)
+
+        import re
+        pro_key = None
+        key_deadline = time.monotonic() + 8.0
+        while time.monotonic() < key_deadline:
+            if os.path.exists(uefi_log_path):
+                with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
+                    m = re.search(r"\[wmos\] license keygen (WMOS-PRO-[0-9A-Za-z]+)", lf.read())
+                    if m:
+                        pro_key = m.group(1)
+                        break
+            time.sleep(0.1)
+
+        if not pro_key:
+            raise RuntimeError("Failed to capture generated WMOS-PRO key from serial log")
+
+        for cmd in (
+            f"license activate {pro_key}",
+            "appliance mode sandbox",
+            "snap create ci0",
+            "snap restore ci0",
+            "sandbox test",
+            "httpd status",
             "open iot",
         ):
             send_command(s, cmd)
@@ -486,6 +521,10 @@ if os.path.exists(sock_path):
                         and "[wmos] ota verified sha256=" in content
                         and "[wmos] user elf exit=0" in content
                         and "[wmos] fleet sync ok" in content
+                        and "[wmos] license activated tier=PRO" in content
+                        and "[wmos] appliance mode=sandbox" in content
+                        and "[wmos] sandbox test ok" in content
+                        and "[wmos] cmd: httpd status" in content
                         and "[wmos] cmd: open iot" in content
                     ):
                         break
@@ -638,6 +677,9 @@ assert_log() {
         "[wmos] pci ok"
         "[wmos] ahci ok"
         "[wmos] sched ok"
+        "[wmos] license ok"
+        "[wmos] sandbox ok"
+        "[wmos] httpd ok port=8080"
         "[wmos] com2 mcu uart ok"
         "[wmos] iot hub ok"
         "[wmos] pit+ps2 ok"
@@ -689,6 +731,17 @@ for uefi_marker in \
     "[wmos] user: Syscall ABI verified (CPL=3 -> Ring 0 -> CPL=3)." \
     "[wmos] user elf exit=0" \
     "[wmos] fleet sync ok" \
+    "[wmos] cmd: license status" \
+    "[wmos] cmd: license keygen pro" \
+    "[wmos] license keygen WMOS-PRO-" \
+    "[wmos] license activated tier=PRO" \
+    "[wmos] appliance mode=sandbox" \
+    "[wmos] cmd: snap create ci0" \
+    "[wmos] cmd: snap restore ci0" \
+    "[wmos] cmd: sandbox test" \
+    "[wmos] sandbox quota exceeded" \
+    "[wmos] sandbox test ok" \
+    "[wmos] cmd: httpd status" \
     "[wmos] cmd: open iot" \
     "[wmos] kiosk ro=on" \
     "[wmos] fs write blocked (ro)" \
@@ -732,13 +785,15 @@ if ! echo "${mtype_out}" | grep -qF "hello-v4"; then
     exit 1
 fi
 
-echo "=== [3/3] Verifying cold reboot persistence in QEMU UEFI (OVMF) Boot #2 ==="
+echo "=== [3/3] Verifying cold reboot persistence + live HTTP :8080 + Python Agent SDK in QEMU UEFI (OVMF) Boot #2 ==="
 qemu-system-x86_64 \
     -M q35 \
     -m 256M \
     -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}" \
     -cdrom dist/wmos.iso \
     -drive "file=dist/wmos-persist-test.img,format=raw" \
+    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:18080-:8080 \
+    -device e1000,netdev=n0 \
     -vga std \
     -display none \
     -serial file:dist/qemu-uefi-reboot.log \
@@ -790,6 +845,8 @@ def send_mon(sock: socket.socket, cmd: bytes) -> None:
 def map_key(ch: str) -> bytes:
     if "a" <= ch <= "z" or "0" <= ch <= "9":
         return ch.encode("ascii")
+    if "A" <= ch <= "Z":
+        return b"shift-" + ch.lower().encode("ascii")
     if ch == " ":
         return b"spc"
     if ch == ".":
@@ -822,6 +879,13 @@ if os.path.exists(sock_path):
                         break
             time.sleep(0.1)
 PY
+
+    echo "=== Running live Python Agent SDK smoke test against http://127.0.0.1:18080 ==="
+    if ! python3 tools/wmos_agent_sdk.py --url http://127.0.0.1:18080 --smoke-test; then
+        echo "ERROR: wmos_agent_sdk.py --smoke-test failed against live QEMU VM" >&2
+        cat dist/qemu-uefi-reboot.log >&2 || true
+        exit 1
+    fi
 fi
 
 stop_qemu
@@ -829,17 +893,30 @@ rm -f dist/wmos-persist-test.img
 trap - EXIT
 
 assert_log "dist/qemu-uefi-reboot.log" "UEFI-Reboot"
-if ! grep -qF "[wmos] fs cat disk/persist.txt ok" "dist/qemu-uefi-reboot.log"; then
-    echo "ERROR: Cold reboot log missing '[wmos] fs cat disk/persist.txt ok'" >&2
-    exit 1
-fi
+for reboot_marker in \
+    "[wmos] fs cat disk/persist.txt ok" \
+    "tier=PRO" \
+    "[wmos] agent allow status" \
+    "[wmos] agent allow snap_create" \
+    "[wmos] agent allow fs_write" \
+    "[wmos] agent allow snap_restore" \
+    "[wmos] agent deny fs_write" \
+    "[wmos] agent allow exec" \
+    "[wmos] sandbox quota exceeded" \
+    "[wmos] agent allow audit"
+do
+    if ! grep -qF "${reboot_marker}" "dist/qemu-uefi-reboot.log"; then
+        echo "ERROR: Cold reboot log missing marker: ${reboot_marker}" >&2
+        exit 1
+    fi
+done
 
 echo "=== Verification Summary ==="
-echo "BIOS log: PASSED (all 21 required markers present, no PANIC/EXCEPTION)"
-echo "UEFI Boot #1 log: PASSED (all 21 + FAT32 + e1000/DHCP/HTTP/MQTT/Modbus/OTA/Fleet/Kiosk + Ring-3 ELF64 markers present)"
+echo "BIOS log: PASSED (all 24 required markers present, no PANIC/EXCEPTION)"
+echo "UEFI Boot #1 log: PASSED (all 24 + FAT32 + e1000/IoT/Modbus/OTA/Fleet/License/Sandbox/Kiosk markers present)"
 echo "Mock IoT Hub log: PASSED (HTTP, MQTT, UDP, MCU, Modbus FC03/FC06, OTA ELF, Fleet signage verified)"
 echo "mtools check: PASSED (::/PERSIST.TXT contains 'hello-v4')"
-echo "UEFI Boot #2 (cold reboot): PASSED ('[wmos] fs cat disk/persist.txt ok', no PANIC/EXCEPTION)"
+echo "UEFI Boot #2 (cold reboot + hostfwd :18080 -> :8080 + Python Agent SDK): PASSED (tier=PRO persisted, all SDK smoke tests PASSED)"
 if [[ ! -f dist/boot-preview.png || ! -f dist/kiosk-preview.png ]]; then
     echo "ERROR: Expected dist/boot-preview.png and dist/kiosk-preview.png to be generated" >&2
     exit 1

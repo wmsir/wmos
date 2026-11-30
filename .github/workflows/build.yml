@@ -41,6 +41,11 @@ jobs:
           chmod +x scripts/build-images.sh scripts/verify-qemu.sh
           ./scripts/build-images.sh
 
+      - name: Verify Python tooling and SDK syntax
+        run: |
+          python3 --version
+          python3 -m py_compile tools/wmos_agent_sdk.py
+
       - name: Verify images in QEMU (BIOS and UEFI)
         run: ./scripts/verify-qemu.sh
 

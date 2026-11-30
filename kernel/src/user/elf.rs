@@ -1,6 +1,7 @@
 use alloc::string::String;
 use core::ptr::copy_nonoverlapping;
 
+pub use crate::arch::syscall::SandboxPolicy;
 use crate::arch::syscall;
 use crate::mem::vmm::{self, UserAddressSpace};
 use crate::serial_println;
@@ -43,8 +44,8 @@ fn read_u64(bytes: &[u8], off: usize) -> u64 {
     ])
 }
 
-/// Validates and executes a static x86_64 `ET_EXEC` ELF64 binary in isolated Ring-3 user mode.
-pub fn run_elf(bytes: &[u8]) -> Result<ExecOutput, &'static str> {
+/// Validates and executes a static x86_64 `ET_EXEC` ELF64 binary under `policy` in Ring-3 user mode.
+pub fn run_elf_sandboxed(bytes: &[u8], policy: SandboxPolicy) -> Result<ExecOutput, &'static str> {
     if bytes.len() < 64 {
         return Err("ELF header truncated");
     }
@@ -152,10 +153,19 @@ pub fn run_elf(bytes: &[u8]) -> Result<ExecOutput, &'static str> {
         user_space.ensure_user_page(USER_STACK_BASE + page_idx * PAGE_SIZE, true)?;
     }
 
-    let (exit_code, stdout) =
-        syscall::enter_user_mode(e_entry, USER_RSP_INIT, user_space.pml4_phys());
+    let (exit_code, stdout) = syscall::enter_user_mode_with_policy(
+        e_entry,
+        USER_RSP_INIT,
+        user_space.pml4_phys(),
+        policy,
+    );
     drop(user_space);
 
     serial_println!("[wmos] user elf exit={}", exit_code);
     Ok(ExecOutput { exit_code, stdout })
+}
+
+/// Validates and executes a static x86_64 `ET_EXEC` ELF64 binary with unrestricted syscall policy.
+pub fn run_elf(bytes: &[u8]) -> Result<ExecOutput, &'static str> {
+    run_elf_sandboxed(bytes, SandboxPolicy::default_unrestricted())
 }

@@ -2,6 +2,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::arch::{asm, global_asm};
 use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::arch::{cpu, pit};
 use crate::mem::vmm;
@@ -20,6 +21,23 @@ const SYS_UPTIME: u64 = 96;
 const USER_ADDR_LIMIT: u64 = 0x0000_7FFF_FFFF_0000;
 const SYSCALL_STACK_SIZE: usize = 16 * 1024;
 
+/// Per-execution Ring-3 syscall quota and write policy.
+#[derive(Clone, Copy, Debug)]
+pub struct SandboxPolicy {
+    pub max_syscalls: u64,
+    pub allow_write: bool,
+}
+
+impl SandboxPolicy {
+    /// Returns an unrestricted policy matching standard Ring-3 ELF execution.
+    pub const fn default_unrestricted() -> Self {
+        Self {
+            max_syscalls: u64::MAX,
+            allow_write: true,
+        }
+    }
+}
+
 #[repr(C, align(16))]
 struct SyscallStack([u8; SYSCALL_STACK_SIZE]);
 
@@ -30,6 +48,9 @@ static SYSCALL_STACK: SyncCell<SyscallStack> =
     SyncCell(UnsafeCell::new(SyscallStack([0; SYSCALL_STACK_SIZE])));
 
 static USER_CAPTURE: SyncCell<Option<UserCapture>> = SyncCell(UnsafeCell::new(None));
+static ACTIVE_POLICY: SyncCell<SandboxPolicy> =
+    SyncCell(UnsafeCell::new(SandboxPolicy::default_unrestricted()));
+static SYSCALL_COUNT: AtomicU64 = AtomicU64::new(0);
 
 struct UserCapture {
     stdout: Vec<u8>,
@@ -218,9 +239,22 @@ fn handle_sys_write(fd: u64, ptr: u64, len: u64) -> i64 {
     len as i64
 }
 
-/// Dispatches Ring-3 `syscall` requests (`SYS_WRITE`, `SYS_GETPID`, `SYS_EXIT`, `SYS_UPTIME`).
+/// Dispatches Ring-3 `syscall` requests under the active [`SandboxPolicy`].
 #[no_mangle]
 pub extern "C" fn syscall_dispatch(num: u64, a1: u64, a2: u64, a3: u64) -> i64 {
+    let policy = unsafe { *ACTIVE_POLICY.0.get() };
+    let count = SYSCALL_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+
+    if count > policy.max_syscalls {
+        serial_println!("[wmos] sandbox quota exceeded");
+        unsafe { syscall_return_to_kernel(-2) }
+    }
+
+    if num == SYS_WRITE && !policy.allow_write {
+        serial_println!("[wmos] sandbox quota exceeded");
+        unsafe { syscall_return_to_kernel(-2) }
+    }
+
     match num {
         SYS_WRITE => handle_sys_write(a1, a2, a3),
         SYS_GETPID => 1,
@@ -248,8 +282,13 @@ pub fn init() {
     }
 }
 
-/// Enters CPL=3 user mode in `user_cr3` at `entry_rip`/`user_rsp` and returns `(exit_code, stdout)`.
-pub fn enter_user_mode(entry_rip: u64, user_rsp: u64, user_cr3: u64) -> (i64, String) {
+/// Enters CPL=3 user mode under `policy` and returns `(exit_code, stdout)`.
+pub fn enter_user_mode_with_policy(
+    entry_rip: u64,
+    user_rsp: u64,
+    user_cr3: u64,
+    policy: SandboxPolicy,
+) -> (i64, String) {
     let rflags: u64;
     unsafe {
         asm!("pushfq", "pop {}", out(reg) rflags, options(nomem, preserves_flags));
@@ -259,6 +298,8 @@ pub fn enter_user_mode(entry_rip: u64, user_rsp: u64, user_cr3: u64) -> (i64, St
     cpu::cli();
     unsafe {
         KERNEL_CR3_VAL = vmm::kernel_cr3();
+        *ACTIVE_POLICY.0.get() = policy;
+        SYSCALL_COUNT.store(0, Ordering::Release);
         *USER_CAPTURE.0.get() = Some(UserCapture {
             stdout: Vec::new(),
             line_buf: Vec::new(),
@@ -268,6 +309,7 @@ pub fn enter_user_mode(entry_rip: u64, user_rsp: u64, user_cr3: u64) -> (i64, St
     let exit_code = unsafe { enter_user_trampoline(entry_rip, user_rsp, user_cr3) };
 
     let stdout_bytes = unsafe {
+        *ACTIVE_POLICY.0.get() = SandboxPolicy::default_unrestricted();
         match (*USER_CAPTURE.0.get()).take() {
             Some(mut cap) => {
                 if !cap.line_buf.is_empty() {
@@ -291,6 +333,17 @@ pub fn enter_user_mode(entry_rip: u64, user_rsp: u64, user_cr3: u64) -> (i64, St
     };
 
     (exit_code, stdout)
+}
+
+/// Enters CPL=3 user mode with unrestricted syscall quota and returns `(exit_code, stdout)`.
+#[allow(dead_code)]
+pub fn enter_user_mode(entry_rip: u64, user_rsp: u64, user_cr3: u64) -> (i64, String) {
+    enter_user_mode_with_policy(
+        entry_rip,
+        user_rsp,
+        user_cr3,
+        SandboxPolicy::default_unrestricted(),
+    )
 }
 
 /// Aborts the active Ring-3 process after a CPL=3 CPU fault and returns to the kernel caller.

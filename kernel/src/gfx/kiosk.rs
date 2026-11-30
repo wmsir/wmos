@@ -8,7 +8,9 @@ use crate::fs;
 use crate::gfx::color::{self, Color};
 use crate::gfx::fb::Framebuffer;
 use crate::iot::{self, fleet};
-use crate::net;
+use crate::license::{self, ApplianceMode};
+use crate::net::{self, httpd};
+use crate::sandbox;
 use crate::task;
 
 const TOP_BAR_H: usize = 42;
@@ -24,15 +26,17 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
 
     fb.fill_gradient_v(0, 0, w, h, Color::rgb(10, 16, 32), Color::rgb(22, 36, 68));
 
+    let lic = license::info();
+
     // Top accent bar
     fb.fill_rect(0, 0, w, TOP_BAR_H, color::WIN_TITLE_ACTIVE);
     fb.draw_hline(0, TOP_BAR_H, w, color::ACCENT_BRIGHT);
     fb.draw_hline(0, TOP_BAR_H + 1, w, color::ACCENT);
 
     let title_str = if w >= 600 {
-        "WMOS KIOSK // INDUSTRIAL SIGNAGE v6.0.0"
+        "WMOS v7.0.0 // APPLIANCE & AI SANDBOX KIOSK"
     } else {
-        "WMOS KIOSK v6.0.0"
+        "WMOS KIOSK v7.0.0"
     };
     fb.draw_str(18, 17, title_str, color::TEXT_PRIMARY, None);
 
@@ -67,15 +71,29 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
         clock_scale,
     );
 
-    let date_str = format!("{:04}-{:02}-{:02} UTC/HW", dt.year, dt.month, dt.day);
+    let date_str = format!(
+        "{:04}-{:02}-{:02} | MODE: {} | LIC: {}",
+        dt.year,
+        dt.month,
+        dt.day,
+        lic.mode.as_str(),
+        lic.tier.code()
+    );
     fb.draw_str(pad_x + 22, clock_y + 58, date_str.as_str(), color::TEXT_MUTED, None);
 
     let secs = pit::uptime_secs();
+    let mode_desc = match lic.mode {
+        ApplianceMode::Desktop => "Full GUI",
+        ApplianceMode::Nas => "FAT32 NAS",
+        ApplianceMode::Router => "Net Router",
+        ApplianceMode::ThinClient => "Ring-3 Thin",
+        ApplianceMode::Sandbox => "AI Sandbox",
+    };
     let res_str = format!(
-        "Display: {}x{} {}bpp | UP {:02}:{:02}:{:02}",
+        "{} | {}x{} | UP {:02}:{:02}:{:02}",
+        mode_desc,
         summary.fb.width,
         summary.fb.height,
-        summary.fb.bpp,
         secs / 3600,
         (secs % 3600) / 60,
         secs % 60
@@ -182,10 +200,18 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
     let wdt = task::wdt_stats();
     let wdt_str = if wdt.healthy { "OK" } else { "WARN" };
     let dev_cnt = iot::list().len();
+    let snap_cnt = sandbox::snap_list().len();
+    let aud_cnt = sandbox::audit_log().len();
 
     let status = format!(
-        "NET {} | WDT {} ({}) | IOT {} DEVS | ESC to exit Kiosk",
-        net_str, wdt_str, wdt.kicks, dev_cnt
+        "NET {} | HTTP :{} ({}) | SB {}/{} | WDT {} | IOT {} | ESC",
+        net_str,
+        httpd::HTTP_PORT,
+        httpd::request_count(),
+        snap_cnt,
+        aud_cnt,
+        wdt_str,
+        dev_cnt
     );
     let max_status_chars = w.saturating_sub(24) / 8;
     let clipped_status: String = status.chars().take(max_status_chars).collect();

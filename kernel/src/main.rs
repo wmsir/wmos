@@ -10,9 +10,11 @@ mod drivers;
 mod fs;
 mod gfx;
 mod iot;
+pub mod license;
 mod mem;
 mod net;
 mod ota;
+pub mod sandbox;
 mod shell;
 mod task;
 mod user;
@@ -54,7 +56,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok");
+    serial_println!("[wmos] boot ok (v7.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -174,6 +176,15 @@ pub extern "C" fn kmain() -> ! {
     } else {
         serial_println!("[wmos] e1000 skipped");
     }
+
+    license::init();
+    assert!(license::self_test(), "License self-test failed");
+
+    sandbox::init();
+    serial_println!("[wmos] sandbox ok");
+
+    net::httpd::init();
+    serial_println!("[wmos] httpd ok port={}", net::httpd::HTTP_PORT);
 
     iot::init();
     iot::fleet::init();

@@ -15,8 +15,10 @@ use crate::gfx::ui::{
     WindowButton,
 };
 use crate::iot;
+use crate::license;
 use crate::mem::{heap, pmm};
-use crate::net;
+use crate::net::{self, httpd};
+use crate::sandbox;
 use crate::shell::{ShellAction, TerminalState};
 use crate::task;
 
@@ -990,7 +992,7 @@ fn render_desktop_header(fb: &mut Framebuffer, w: usize, work_h: usize) {
         fb.draw_str(
             24,
             14,
-            "WMOS v6.0.0 // x86_64 RTOS + Modbus/OTA + Kiosk Signage",
+            "WMOS v7.0.0 // Turnkey Appliance OS + AI Sandbox Runtime",
             color::TEXT_MUTED,
             None,
         );
@@ -1019,7 +1021,7 @@ fn compute_initial_windows(
         let start_x = w.saturating_sub(total_pair_w) / 2;
 
         let top_min = if work_h >= 460 { 40 } else { 16 };
-        let win_h = work_h.saturating_sub(top_min + 20).clamp(240, 430);
+        let win_h = work_h.saturating_sub(top_min + 20).clamp(240, 456);
         let win_y = top_min + work_h.saturating_sub(top_min + win_h) / 3;
 
         let pw = 400usize.min(w.saturating_sub(40));
@@ -1155,12 +1157,12 @@ fn render_system_info_content(
 ) {
     let (ox, oy) = win.client_origin();
     let pad_x = 12usize;
-    let pad_y = 10usize;
+    let pad_y = 8usize;
     let x = ox + pad_x;
     let mut y = oy + pad_y;
     let max_w = win.w.saturating_sub(pad_x * 2 + 2);
     let max_y = win.y + win.h.saturating_sub(6);
-    let line_step = if win.h >= 380 { 16usize } else { 13usize };
+    let line_step = if win.h >= 380 { 15usize } else { 13usize };
     let pal = theme.palette();
 
     let mut line = StackBuf::<96>::new();
@@ -1171,10 +1173,22 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v6.0.0 (x86_64 no_std)",
+        "OS      : wmos v7.0.0 (x86_64 no_std)",
         color::TEXT_PRIMARY,
     );
     y += line_step;
+
+    let lic = license::info();
+    let _ = write!(
+        line,
+        "App/Lic : {} | {} ({})",
+        lic.mode.as_str(),
+        lic.tier.as_str(),
+        lic.hw_id
+    );
+    draw_clipped_line(fb, x, y, max_w, max_y, line.as_str(), color::TERM_GREEN);
+    y += line_step;
+    line.clear();
 
     let dt = rtc::read();
     let _ = write!(
@@ -1339,6 +1353,18 @@ fn render_system_info_content(
     draw_clipped_line(fb, x, y, max_w, max_y, line.as_str(), color::TERM_CYAN);
     y += line_step;
 
+    line.clear();
+    let _ = write!(
+        line,
+        "HTTP/SB : :{} ({} req) | {} snaps, {} aud",
+        httpd::HTTP_PORT,
+        httpd::request_count(),
+        sandbox::snap_list().len(),
+        sandbox::audit_log().len()
+    );
+    draw_clipped_line(fb, x, y, max_w, max_y, line.as_str(), color::TERM_CYAN);
+    y += line_step;
+
     let wdt = task::wdt_stats();
     let disk_mode = if fs::is_disk_readonly() { "RO" } else { "RW" };
     line.clear();
@@ -1368,8 +1394,8 @@ fn render_system_info_content(
     let checklist: [(&str, Color); 4] = [
         ("[OK] Kernel : GDT/IDT/PMM/VMM/Heap/WDT", color::TERM_GREEN),
         ("[OK] Drivers: PCI/AHCI/e1000/COM2/PS2", color::TERM_GREEN),
-        ("[OK] Net/IoT: Modbus/MQTT/OTA/Fleet", color::TERM_GREEN),
-        ("[OK] User   : Ring-3 ELF64 + Kiosk", color::TERM_GREEN),
+        ("[OK] Net/IoT: Modbus/MQTT/OTA/HTTP :8080", color::TERM_GREEN),
+        ("[OK] Agent  : Ring-3 Sandbox + License", color::TERM_GREEN),
     ];
     for &(item, col) in &checklist {
         if y + 8 > max_y {

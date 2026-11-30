@@ -115,6 +115,18 @@ pub fn is_disk_readonly() -> bool {
     DISK_READONLY.load(Ordering::Acquire)
 }
 
+/// Exports an isolated deep-copy snapshot of the entire in-memory RAMFS.
+pub fn export_ramfs_snapshot() -> BTreeMap<String, Vec<u8>> {
+    let mut guard = IrqGuard::acquire(&RAMFS);
+    guard.inner_mut().get_or_insert_with(BTreeMap::new).clone()
+}
+
+/// Restores the in-memory RAMFS from a previously captured snapshot.
+pub fn restore_ramfs_snapshot(snap: BTreeMap<String, Vec<u8>>) {
+    let mut guard = IrqGuard::acquire(&RAMFS);
+    *guard.inner_mut() = Some(snap);
+}
+
 /// Initializes the RAMFS and seeds default files (`readme.txt`, `motd.txt`, `notes.txt`).
 pub fn init() {
     let mut guard = IrqGuard::acquire(&RAMFS);
@@ -124,16 +136,16 @@ pub fn init() {
     map.insert(
         String::from("readme.txt"),
         Vec::from(
-            &b"WMOS v6.0.0 In-Memory RAMFS + Writable FAT32 Disk\n\
-               Commands: ls, cat, write, append, touch, rm, stat, disks, lspci, ps, wdt, sha256, modbus, ota, fleet, kiosk\n\
-               Root /disk/<8.3> files persist across reboots unless Kiosk RO lock is enabled.\n"[..],
+            &b"WMOS v7.0.0 Appliance OS + AI Agent Sandbox Runtime\n\
+               Commands: ls, cat, write, append, touch, rm, stat, license, appliance, snap, sandbox, httpd\n\
+               Root /disk/<8.3> files persist across reboots; RAMFS supports millisecond snapshots.\n"[..],
         ),
     );
     map.insert(
         String::from("motd.txt"),
         Vec::from(
-            &b"Welcome to WMOS v6.0.0 (RTOS + IoT + Kiosk + Course)!\n\
-               Modbus/TCP, SHA-256 OTA, Fleet Signage, WDT, DHCP/HTTP/MQTT, and Ring-3 ELF64 are online.\n"[..],
+            &b"Welcome to WMOS v7.0.0 (Vertical Appliance + AI Sandbox Runtime)!\n\
+               Hardware License, RAMFS Snapshots, Ring-3 Quotas, HTTP :8080 API, Modbus/MQTT/OTA online.\n"[..],
         ),
     );
     map.insert(

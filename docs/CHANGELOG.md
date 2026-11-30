@@ -1,6 +1,6 @@
 # WMOS 变更日志 (CHANGELOG)
 
-记录 WMOS 从初始引导原型到 `v6.0.0` 及后续演进的全部里程碑与代码级变更。
+记录 WMOS 从初始引导原型到 `v7.0.0` 及后续演进的全部里程碑与代码级变更。
 
 ---
 
@@ -18,7 +18,32 @@
 
 ---
 
+## [v7.0.0] - 2026-11-30
+
+- **变更类型**：`feat` / `ci` / `docs`
+- **改动文件**：
+  - 硬件授权与垂直设备引擎：`kernel/src/license/mod.rs`、`kernel/src/main.rs`
+  - AI Agent 安全沙箱、快照与系统调用配额：`kernel/src/fs/mod.rs`、`kernel/src/sandbox/mod.rs`、`kernel/src/arch/syscall.rs`、`kernel/src/user/elf.rs`
+  - 嵌入式 HTTP/1.1 API 服务：`kernel/src/net/httpd.rs`、`kernel/src/net/mod.rs`
+  - 43 命令终端与桌面/看板界面：`kernel/src/shell.rs`、`kernel/src/gfx/desktop.rs`、`kernel/src/gfx/kiosk.rs`
+  - Python Agent SDK 与第 11 章教材：`tools/wmos_agent_sdk.py`、`docs/APPLIANCE_AND_SANDBOX.md`、`docs/book/11-appliance-license-and-ai-sandbox.md`、`docs/book/README.md`
+  - CI 验证、工作流与文档同步：`scripts/verify-qemu.sh`、`.github/workflows/build.yml`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **硬件绑定 SHA-256 离线授权与行业设备模式（`kernel/src/license/mod.rs`）**：实现基于 CPUID 与 e1000 MAC 派生的 12 位十六进制硬件指纹 `hw_id`，结合 `sha256::hex("WMOS-V7-LIC|<hw_id>|<tier>")` 签发与大小写不敏感校验 `WMOS-<COM|PRO|ENT>-<12HEX>` 密钥；支持 `LicenseTier::{Community, Pro, Enterprise}` 与 `ApplianceMode::{Desktop, Nas, Router, ThinClient, Sandbox}`，激活后可持久化写入 `/disk/license.key` 并在冷重启自动恢复；开机输出 `[wmos] boot ok (v7.0.0)` 与 `[wmos] license ok hw=<12HEX> tier=<COM|PRO|ENT>`。
+  - **毫秒级 RAMFS 快照、能力位掩码与 Ring-3 配额沙箱（`fs/mod.rs`、`sandbox/mod.rs`、`arch/syscall.rs`、`user/elf.rs`）**：在 `fs/mod.rs` 新增 `export_ramfs_snapshot()` / `restore_ramfs_snapshot()`；`sandbox/mod.rs` 实现 5 项能力位掩码（`CAP_FS_READ = 1 << 0`、`CAP_FS_WRITE = 1 << 1`、`CAP_NET = 1 << 2`、`CAP_EXEC = 1 << 3`、`CAP_SNAP = 1 << 4`、`CAP_ALL = 0x1F`）、最多 `MAX_SNAPS = 16` 个 RAMFS 快照（默认初始化 `"base"`）、最多 `MAX_AUDIT = 64` 条不可变审计日志与 JSON-RPC 调度器 `handle_agent_json(caps, body)`；`syscall.rs` 与 `elf.rs` 新增 `SandboxPolicy { max_syscalls, allow_write }` 与 `run_elf_sandboxed`，超限或禁写时打印 `[wmos] sandbox quota exceeded` 并通过 `syscall_return_to_kernel(-2)` 安全终止 Ring-3 进程。
+  - **无依赖 `#![no_std]` HTTP/1.1 `:8080` API 服务器（`net/httpd.rs` & `net/mod.rs`）**：在 `net::poll()` 挂载 `HTTP_PORT = 8080` 多连接状态机（`MAX_CONNS = 8`），提供 `GET /`、`GET /api/status`、`GET /api/files`、`GET /api/audit` 与带 `X-Sandbox-Caps` 头部及 `Content-Length` 解析的 `POST /api/agent`，在调用 `sandbox::handle_agent_json` 前释放 `HTTPD` 自旋锁以防止与 Ring-3 `exec` 或文件系统死锁。
+  - **43 命令终端与 `System Info` / Kiosk 看板升级（`shell.rs` & `gfx/{desktop,kiosk}.rs`）**：新增 `license`、`appliance`、`snap`、`sandbox`、`httpd` 共 5 组命令（`COMMANDS: [&str; 43]`），`System Info` 面板新增 `App/Lic` 与 `HTTP/SB` 行，Kiosk 看板升级为 `WMOS v7.0.0 // APPLIANCE & AI SANDBOX KIOSK` 并实时显示 `MODE`/`LIC`/`HTTP :8080` 与 `SB <snaps>/<audit>`。
+  - **纯标准库 Python Agent SDK 与第 11 章课程（`tools/wmos_agent_sdk.py`、`docs/APPLIANCE_AND_SANDBOX.md`、`docs/book/11-appliance-license-and-ai-sandbox.md`）**：提供 `WmosSandboxClient`、`rollback_guard` 上下文管理器与 `--smoke-test` 自检入口，配套垂直设备商业化手册及第 11 章源码剖析教程。
+  - **QEMU `hostfwd` 闭环联调与 CI 校验（`scripts/verify-qemu.sh` & `.github/workflows/build.yml`）**：工作流新增 `python3 --version` 与 `python3 -m py_compile tools/wmos_agent_sdk.py` 检查；`verify-qemu.sh` 扩展至 24 项基础串口标记（新增 `[wmos] license ok`、`[wmos] sandbox ok`、`[wmos] httpd ok port=8080`），Boot #1 动态生成并激活 `WMOS-PRO-` 密钥、切换 `appliance mode sandbox` 并实测 `snap`/`sandbox test`/`httpd status`；Boot #2 通过 `-netdev user,id=n0,hostfwd=tcp:127.0.0.1:18080-:8080 -device e1000,netdev=n0` 验证 `tier=PRO` 冷重启持久化并对 live QEMU 虚拟机执行 `python3 tools/wmos_agent_sdk.py --url http://127.0.0.1:18080 --smoke-test`。
+- **验证结果**：
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu clean && cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings（ELF64 `560360` B，`e_entry=0xffffffff8003cd60`，`PT_LOAD=3`）；`tools/wmos_agent_sdk.py` `py_compile` clean，`scripts/*.sh` 纯 LF（0 `\r`），全部 Markdown 链接与 Mermaid 校验通过。
+  - 待提交推送及打标 `v7.0.0` 后由 GitHub Actions `Build and Verify WMOS` 执行云端全量验证与自动发布 Release。
+
+---
+
 ## [v6.0.0] - 2026-11-30
+
+### `06da2ea` — RTOS 优先级/看门狗、Modbus/TCP、SHA-256 OTA、Kiosk/Fleet 标牌、10 章课程与正式发版
 
 - **变更类型**：`feat` / `ci` / `docs`
 - **改动文件**：
@@ -36,8 +61,8 @@
   - **教材与 ESP32 硬件套件（`docs/book/` & `firmware/`）**：新增 `firmware/esp32_wmos_node/esp32_wmos_node.ino`、`docs/HARDWARE_KIT.md`、`docs/COMMERCIAL.md` 与 10 章实战课程手册（`docs/book/README.md` 及 `01..10` 章）。
   - **QEMU 闭环扩展与 8 资产 Release（`scripts/verify-qemu.sh` & `.github/workflows/build.yml`）**：`verify-qemu.sh` 将必检基础串口标记扩至 21 项（新增 `[wmos] sha256 self-test ok`），在 Mock IoT Hub 新增 Modbus/TCP `15020`（FC03/FC06）与 HTTP `/ota/app.elf`、`/ota/app.elf.sha256`、`/fleet/signage.txt` 路由，实测 `modbus read/write`、`ota pull` + `exec /disk/otaapp.elf`、`fleet sync`、`kiosk ro on` + 拦截写盘验证及 `kiosk start`，同时导出 `dist/boot-preview.png` 与 `dist/kiosk-preview.png`；工作流上传并随 `v*` 标签自动发布全部 8 项 Release 资产。
 - **验证结果**：
-  - 本地 `cargo build --release`（inside `kernel/`）：0 errors, 0 warnings（ELF64 `498416` B，`e_entry=0xffffffff80029f10`，`PT_LOAD=3`）；全部脚本 LF、Markdown 链接、Mermaid 语法与零禁用标记检查通过。
-  - 待提交推送及打标 `v6.0.0` 后由 GitHub Actions `Build and Verify WMOS` 执行云端全量验证与自动发布 Release。
+  - GitHub Actions `main` Run [`46442633897`](https://github.com/wmsir/wmos/actions/runs/46442633897) 全绿通过。
+  - GitHub Actions Tag Run [`46443089743`](https://github.com/wmsir/wmos/actions/runs/46443089743) 全绿通过（`wmos-images` `3747640` B、`wmos-ci-logs-and-preview` `25282` B），正式发布 [`WMOS v6.0.0`](https://github.com/wmsir/wmos/releases/tag/v6.0.0)（8/8 资产：`wmos.iso` `4771840` B、`wmos.img` `67108864` B、`wmos.qcow2` `2097152` B、`wmos.vmdk` `1835008` B、`wmos.vhd` `67125760` B、`SHA256SUMS.txt` `378` B、`boot-preview.png` `23224` B、`kiosk-preview.png` `8984` B）。
 
 ---
 
