@@ -896,7 +896,7 @@ assert_log "dist/qemu-uefi-reboot.log" "UEFI-Reboot"
 for reboot_marker in \
     "[wmos] fs cat disk/persist.txt ok" \
     "tier=PRO" \
-    "[wmos] agent allow status" \
+    "[wmos] agent allow snap_list" \
     "[wmos] agent allow snap_create" \
     "[wmos] agent allow fs_write" \
     "[wmos] agent allow snap_restore" \
