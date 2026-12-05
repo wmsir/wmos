@@ -90,6 +90,7 @@ pub struct DesktopState {
     menu_open: Option<usize>,
     spotlight_open: bool,
     spotlight_query: String,
+    calc_kbd_focused: bool,
     drag: Option<DragState>,
     prev_buttons: u8,
     mouse_logged: bool,
@@ -155,6 +156,7 @@ impl DesktopState {
             menu_open: None,
             spotlight_open: false,
             spotlight_query: String::new(),
+            calc_kbd_focused: false,
             drag: None,
             prev_buttons: 0,
             mouse_logged: false,
@@ -334,7 +336,7 @@ impl DesktopState {
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
                 return;
             }
-            if self.vis[4] == WindowVis::Open && self.wins[4].active {
+            if self.vis[4] == WindowVis::Open && self.wins[4].active && self.calc_kbd_focused {
                 if self.calc.handle_key(ev) {
                     let pal = self.theme.palette();
                     self.calc.render(&mut self.fb, &self.wins[4], pal);
@@ -570,6 +572,7 @@ impl DesktopState {
                                             }
                                         }
                                         4 => {
+                                            self.calc_kbd_focused = true;
                                             if self.calc.handle_mouse(&self.wins[4], mx, my, true) {
                                                 dirty_win = Some(4);
                                             }
@@ -915,6 +918,9 @@ impl DesktopState {
     }
 
     fn focus_window(&mut self, target: usize) -> bool {
+        if target != 4 {
+            self.calc_kbd_focused = false;
+        }
         if self.z_order[WIN_COUNT - 1] == target && self.wins[target].active {
             return false;
         }

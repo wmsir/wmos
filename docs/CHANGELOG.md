@@ -31,7 +31,7 @@
   - **可插拔 UI 桌面框架与 macOS 风格个人界面（`gfx/plugin.rs`、`gfx/{color,fb,ui,apps,desktop,kiosk}.rs`）**：
     - 抽象 `UiShellPlugin` trait 与 `UiPluginId::{MacOs, Classic, Terminal, Kiosk}` 四套热插拔桌面外壳，支持通过 `ui use <id>`、`defaults write ui <id>`、顶部菜单栏 `UI` 下拉菜单、`System Settings` 或快捷键 `F2` 无重启热切换（输出 `[wmos] ui plugin=<id>`）。
     - 默认 `MacOsPlugin` 提供 24px 顶部菜单栏（可点击 `WM`/当前应用/`File`/`View`/`UI` 下拉菜单与右侧 `Find` 按钮）、底部居中悬浮 Dock（8 应用彩色图标与运行指示圆点）、纯整数 `fill_rounded_rect` / `draw_rounded_rect_outline` 圆角窗口、居中标题及红黄绿交通灯按钮（`WindowButton::{Close, Minimize, Zoom}` 支持最大/还原），并内置 `F1` 全局 `Spotlight` 聚焦搜索浮层与 `Theme::Light`（Sequoia 浅色）/ `Theme::Dark`（Sonoma 深色）/ `Ocean` / `Amber` 四套主题（`F3` 切换并输出 `[wmos] ui theme=<name>`）。
-    - 应用扩展至 `8` 个（`Activity Monitor`、`Terminal`、`Finder`、`TextEdit`、`Calculator`、`Paint`、`System Settings`、`IoT Hub`）：`FilesApp` 升级为 `Finder`（支持 `All`/`Home`/`Disk` 过滤与 `[DIR ]` 目录项）、新增纯整数 64 位 `CalculatorApp` 与可交互切换 UI/主题/HTTP 开关的 `SettingsApp`。
+    - 应用扩展至 `8` 个（`Activity Monitor`、`Terminal`、`Finder`、`TextEdit`、`Calculator`、`Paint`、`System Settings`、`IoT Hub`）：`FilesApp` 升级为 `Finder`（支持 `All`/`Home`/`Disk` 过滤与 `[DIR ]` 目录项）、新增纯整数 64 位 `CalculatorApp`（仅在点击计算器窗口内容区时设置 `calc_kbd_focused = true` 捕获键盘，避免终端 `open calc` 后吞掉后续命令）与可交互切换 UI/主题/HTTP 开关的 `SettingsApp`。
   - **树形目录 RAMFS 与 Mac/Linux POSIX 兼容 Shell（`fs/mod.rs`、`shell.rs`、`drivers/keyboard.rs`）**：
     - `drivers/keyboard.rs` 扩展 `F1`/`F2`/`F3`/`Home`/`End`/`Delete` 与 `LEFT_CTRL` 组合键 `Ctrl(u8)`（`Ctrl+A/E/C/U/L`）。
     - `fs/mod.rs` 新增 `RAMDIRS` 虚拟目录树与 `mkdir`/`rmdir`/`is_dir`/`list_dirs`/`copy`/`rename`，预置 `/home/wmos`、`Desktop`、`Documents`、`tmp`、`etc/{hostname,os-release}`、`bin` 及多级目录自动创建。
