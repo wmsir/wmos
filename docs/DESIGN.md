@@ -1,12 +1,23 @@
-# WMOS (`v9.0.0`) 系统设计与架构文档
+# WMOS (`v10.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
+
+### 5.12 图片壁纸引擎、可交互桌面图标与软件快捷方式（`wallpaper.rs`, `shortcuts.rs`, `fb.rs`）
+
+- **纯整数图片壁纸管线（[wallpaper.rs](../kernel/src/gfx/wallpaper.rs) & [fb.rs](../kernel/src/gfx/fb.rs)）**：
+  - 内置无浮点 `decode_bmp`（支持未压缩 `24/32-bit` 正反向扫描行 BMP，超限自动整数降采样至 `<= 512x384`）、`decode_ppm`（二进制 `P6`）及 `encode_bmp_24`（支持 `PaintApp` 直接保存创作并一键 `[SetBG]`）。
+  - `wallpaper::init()` 在 `/home/wmos/Pictures/` 预生成 4 张 macOS 风格渐变山脊/极光 `.bmp` 壁纸（`sequoia.bmp`、`sonoma.bmp`、`aurora.bmp`、`ocean.bmp`），读取 `/disk/wall.cfg` 恢复壁纸源与 `WallpaperFit::{Cover, Stretch, Tile}` 缩放模式并输出 `[wmos] wallpaper ok`。
+  - `fb::blit_rgb_image` 通过 `u64` 整数居中裁剪、X 查找表与行级预打包仅在 `sy` 变化时执行色彩掩码转换，支持全屏无浮空壁纸绘制与 `40x28` Quick Look 缩略图。
+- **桌面图标网格、右键菜单与软件快捷方式（[shortcuts.rs](../kernel/src/gfx/shortcuts.rs) & [desktop.rs](../kernel/src/gfx/desktop.rs)）**：
+  - 启动默认挂载 4 个内置系统桌面图标（`WMOS Disk`、`Pictures`、`App Store`、`Trash`）；首屏布局保留左侧图标栏，开机即可直观点击或预览壁纸。
+  - 安装 `.app` 后可通过 `App Store` 的 `[+DT]`/`[AutoDT]`、`Finder` 预览栏 `[+DT]` 或终端 `brew install <id> --desktop` / `shortcut add <target>` 创建快捷方式，同步生成 `/home/wmos/Desktop/<id>.lnk` 并写入 `/disk/desk.cfg` 持久化；在 `pkg::remove` 卸载软件时自动移除对应桌面快捷方式，防止孤立图标。
+  - 桌面交互支持：单击选中、500ms 内双击启动、左键拖拽落入新网格格点、`topmost_open_hit == None` 处右键打开上下文菜单（新建桌面文件夹/笔记、切换壁纸、清理图标、移除快捷方式），以及 `F4` / 顶栏 `[DT]` 一键切换显示桌面。
 
 ---
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v9.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 微内核**个人桌面操作系统**（兼顾 macOS Sequoia 可视化 Finder/App Store 体验、Mac / Linux POSIX 命令行兼容、可插拔图形外壳与按需启停的可选设备/沙箱子系统）。
+**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v10.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 微内核**个人桌面操作系统**（兼顾图片壁纸与桌面图标快捷方式、macOS Sequoia 可视化 Finder/App Store 体验、Mac / Linux POSIX 命令行兼容、可插拔图形外壳与按需启停的可选设备/沙箱子系统）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -18,6 +29,17 @@
 - **研发与验证模式**：
   - 本地负责内核、Python Agent SDK、ESP32 固件与 11 章实战课程编写及 `cargo build --release` 静态编译与 ELF64 校验；
   - 完整系统镜像打包（ISO/IMG/QCOW2/VMDK/VHD）与虚拟化双阶段验证（Boot #1 覆盖硬件授权/沙箱/SATA/Modbus/OTA/Fleet/Kiosk，Boot #2 通过 `-netdev user,id=n0,hostfwd=tcp:127.0.0.1:18080-:8080` 运行 `tools/wmos_agent_sdk.py --smoke-test`）由 **GitHub Actions**（`ubuntu-latest`）中的 QEMU Legacy BIOS 与 UEFI (OVMF) 无头自动化流水线完成。
+
+### 5.12 图片壁纸引擎、可交互桌面图标与软件快捷方式（`wallpaper.rs`, `shortcuts.rs`, `fb.rs`）
+
+- **纯整数图片壁纸管线（[wallpaper.rs](../kernel/src/gfx/wallpaper.rs) & [fb.rs](../kernel/src/gfx/fb.rs)）**：
+  - 内置无浮点 `decode_bmp`（支持未压缩 `24/32-bit` 正反向扫描行 BMP，超限自动整数降采样至 `<= 512x384`）、`decode_ppm`（二进制 `P6`）及 `encode_bmp_24`（支持 `PaintApp` 直接保存创作并一键 `[SetBG]`）。
+  - `wallpaper::init()` 在 `/home/wmos/Pictures/` 预生成 4 张 macOS 风格渐变山脊/极光 `.bmp` 壁纸（`sequoia.bmp`、`sonoma.bmp`、`aurora.bmp`、`ocean.bmp`），读取 `/disk/wall.cfg` 恢复壁纸源与 `WallpaperFit::{Cover, Stretch, Tile}` 缩放模式并输出 `[wmos] wallpaper ok`。
+  - `fb::blit_rgb_image` 通过 `u64` 整数居中裁剪、X 查找表与行级预打包仅在 `sy` 变化时执行色彩掩码转换，支持全屏无浮空壁纸绘制与 `40x28` Quick Look 缩略图。
+- **桌面图标网格、右键菜单与软件快捷方式（[shortcuts.rs](../kernel/src/gfx/shortcuts.rs) & [desktop.rs](../kernel/src/gfx/desktop.rs)）**：
+  - 启动默认挂载 4 个内置系统桌面图标（`WMOS Disk`、`Pictures`、`App Store`、`Trash`）；首屏布局保留左侧图标栏，开机即可直观点击或预览壁纸。
+  - 安装 `.app` 后可通过 `App Store` 的 `[+DT]`/`[AutoDT]`、`Finder` 预览栏 `[+DT]` 或终端 `brew install <id> --desktop` / `shortcut add <target>` 创建快捷方式，同步生成 `/home/wmos/Desktop/<id>.lnk` 并写入 `/disk/desk.cfg` 持久化；在 `pkg::remove` 卸载软件时自动移除对应桌面快捷方式，防止孤立图标。
+  - 桌面交互支持：单击选中、500ms 内双击启动、左键拖拽落入新网格格点、`topmost_open_hit == None` 处右键打开上下文菜单（新建桌面文件夹/笔记、切换壁纸、清理图标、移除快捷方式），以及 `F4` / 顶栏 `[DT]` 一键切换显示桌面。
 
 ---
 
@@ -63,11 +85,13 @@ flowchart TD
     Arch --> Loop
     Task --> Loop
     Loop --> Desktop["DesktopState\nkernel/src/gfx/desktop.rs"]
-    Desktop --> FB["Double-Buffered Framebuffer & Rounded Primitives\nkernel/src/gfx/{fb,color}.rs"]
+    Desktop --> FB["Double-Buffered Framebuffer & Image Blitter\nkernel/src/gfx/{fb,color}.rs (BMP/PPM Cover/Stretch/Tile)"]
+    Desktop --> Wallpaper["Image Wallpaper Engine\nkernel/src/gfx/wallpaper.rs (/home/wmos/Pictures + /disk/wall.cfg)"]
+    Desktop --> Shortcuts["Desktop Icons & .lnk Shortcuts\nkernel/src/gfx/shortcuts.rs (/home/wmos/Desktop + /disk/desk.cfg)"]
     Desktop --> Plugin["Pluggable UI Shell Plugins\nkernel/src/gfx/plugin.rs (macOS/Classic/Terminal/Kiosk)"]
     Desktop --> Kiosk["Full-Screen Kiosk View\nkernel/src/gfx/kiosk.rs"]
     Desktop --> Apps["9 GUI Apps & Spotlight\napps.rs (Finder / TextEdit / Calc / Paint / AppStore / Settings / IoT) & ui.rs"]
-    Desktop --> Shell["Mac/Linux POSIX TerminalState\nkernel/src/shell.rs (Pipes / Redir / Brew / Pkg / Trash)"]
+    Desktop --> Shell["Mac/Linux POSIX TerminalState\nkernel/src/shell.rs (94 cmds: Wallpaper/Shortcut/Brew/Pkg/Trash)"]
     Kiosk --> IoT
     Kiosk --> Task
     Kiosk --> FS
@@ -88,6 +112,15 @@ flowchart TD
     Shell --> Sandbox
     Apps --> FS
     Apps --> Pkg
+    Apps --> Wallpaper
+    Apps --> Shortcuts
+    Wallpaper --> FS
+    Wallpaper --> Net
+    Shortcuts --> FS
+    Shortcuts --> Pkg
+    Pkg --> Shortcuts
+    Shell --> Wallpaper
+    Shell --> Shortcuts
     Apps --> Net
     Apps --> IoT
     Shell --> Pkg
@@ -99,7 +132,29 @@ flowchart TD
 ### 仓库目录与模块职责对照表
 
 | 路径 | 职责说明 |
-| :--- | :--- |
+| :### 5.12 图片壁纸引擎、可交互桌面图标与软件快捷方式（`wallpaper.rs`, `shortcuts.rs`, `fb.rs`）
+
+- **纯整数图片壁纸管线（[wallpaper.rs](../kernel/src/gfx/wallpaper.rs) & [fb.rs](../kernel/src/gfx/fb.rs)）**：
+  - 内置无浮点 `decode_bmp`（支持未压缩 `24/32-bit` 正反向扫描行 BMP，超限自动整数降采样至 `<= 512x384`）、`decode_ppm`（二进制 `P6`）及 `encode_bmp_24`（支持 `PaintApp` 直接保存创作并一键 `[SetBG]`）。
+  - `wallpaper::init()` 在 `/home/wmos/Pictures/` 预生成 4 张 macOS 风格渐变山脊/极光 `.bmp` 壁纸（`sequoia.bmp`、`sonoma.bmp`、`aurora.bmp`、`ocean.bmp`），读取 `/disk/wall.cfg` 恢复壁纸源与 `WallpaperFit::{Cover, Stretch, Tile}` 缩放模式并输出 `[wmos] wallpaper ok`。
+  - `fb::blit_rgb_image` 通过 `u64` 整数居中裁剪、X 查找表与行级预打包仅在 `sy` 变化时执行色彩掩码转换，支持全屏无浮空壁纸绘制与 `40x28` Quick Look 缩略图。
+- **桌面图标网格、右键菜单与软件快捷方式（[shortcuts.rs](../kernel/src/gfx/shortcuts.rs) & [desktop.rs](../kernel/src/gfx/desktop.rs)）**：
+  - 启动默认挂载 4 个内置系统桌面图标（`WMOS Disk`、`Pictures`、`App Store`、`Trash`）；首屏布局保留左侧图标栏，开机即可直观点击或预览壁纸。
+  - 安装 `.app` 后可通过 `App Store` 的 `[+DT]`/`[AutoDT]`、`Finder` 预览栏 `[+DT]` 或终端 `brew install <id> --desktop` / `shortcut add <target>` 创建快捷方式，同步生成 `/home/wmos/Desktop/<id>.lnk` 并写入 `/disk/desk.cfg` 持久化；在 `pkg::remove` 卸载软件时自动移除对应桌面快捷方式，防止孤立图标。
+  - 桌面交互支持：单击选中、500ms 内双击启动、左键拖拽落入新网格格点、`topmost_open_hit == None` 处右键打开上下文菜单（新建桌面文件夹/笔记、切换壁纸、清理图标、移除快捷方式），以及 `F4` / 顶栏 `[DT]` 一键切换显示桌面。
+
+--- | :### 5.12 图片壁纸引擎、可交互桌面图标与软件快捷方式（`wallpaper.rs`, `shortcuts.rs`, `fb.rs`）
+
+- **纯整数图片壁纸管线（[wallpaper.rs](../kernel/src/gfx/wallpaper.rs) & [fb.rs](../kernel/src/gfx/fb.rs)）**：
+  - 内置无浮点 `decode_bmp`（支持未压缩 `24/32-bit` 正反向扫描行 BMP，超限自动整数降采样至 `<= 512x384`）、`decode_ppm`（二进制 `P6`）及 `encode_bmp_24`（支持 `PaintApp` 直接保存创作并一键 `[SetBG]`）。
+  - `wallpaper::init()` 在 `/home/wmos/Pictures/` 预生成 4 张 macOS 风格渐变山脊/极光 `.bmp` 壁纸（`sequoia.bmp`、`sonoma.bmp`、`aurora.bmp`、`ocean.bmp`），读取 `/disk/wall.cfg` 恢复壁纸源与 `WallpaperFit::{Cover, Stretch, Tile}` 缩放模式并输出 `[wmos] wallpaper ok`。
+  - `fb::blit_rgb_image` 通过 `u64` 整数居中裁剪、X 查找表与行级预打包仅在 `sy` 变化时执行色彩掩码转换，支持全屏无浮空壁纸绘制与 `40x28` Quick Look 缩略图。
+- **桌面图标网格、右键菜单与软件快捷方式（[shortcuts.rs](../kernel/src/gfx/shortcuts.rs) & [desktop.rs](../kernel/src/gfx/desktop.rs)）**：
+  - 启动默认挂载 4 个内置系统桌面图标（`WMOS Disk`、`Pictures`、`App Store`、`Trash`）；首屏布局保留左侧图标栏，开机即可直观点击或预览壁纸。
+  - 安装 `.app` 后可通过 `App Store` 的 `[+DT]`/`[AutoDT]`、`Finder` 预览栏 `[+DT]` 或终端 `brew install <id> --desktop` / `shortcut add <target>` 创建快捷方式，同步生成 `/home/wmos/Desktop/<id>.lnk` 并写入 `/disk/desk.cfg` 持久化；在 `pkg::remove` 卸载软件时自动移除对应桌面快捷方式，防止孤立图标。
+  - 桌面交互支持：单击选中、500ms 内双击启动、左键拖拽落入新网格格点、`topmost_open_hit == None` 处右键打开上下文菜单（新建桌面文件夹/笔记、切换壁纸、清理图标、移除快捷方式），以及 `F4` / 顶栏 `[DT]` 一键切换显示桌面。
+
+--- |
 | [AGENTS.md](../AGENTS.md) | 仓库强制工程规范与代码-文档同步规则 |
 | [README.md](../README.md) | 项目总览、产物下载、11 章课程入口及 QEMU/VirtualBox/VMware/ESP32/SDK 运行指南 |
 | [rust-toolchain.toml](../rust-toolchain.toml) | 锁定 Rust `stable` 工具链与 `x86_64-unknown-none` 目标 |
@@ -122,15 +177,15 @@ flowchart TD
 | [kernel/.cargo/config.toml](../kernel/.cargo/config.toml) | 裸机目标与 `relocation-model=static`、`code-model=kernel` 编译参数 |
 | [kernel/build.rs](../kernel/build.rs) | 传入 `-T kernel/linker-x86_64.ld` 链接参数并监听脚本变更 |
 | [kernel/linker-x86_64.ld](../kernel/linker-x86_64.ld) | 高半核 ELF64 链接脚本（基址 `0xffffffff80000000`） |
-| [kernel/src/main.rs](../kernel/src/main.rs) | `kmain` 初始化序列（`license::init`、`pkg::init`、`sandbox::init`、`httpd::init`、`sha256::self_test`、`wdt_kick`）与事件主循环 |
+| [kernel/src/main.rs](../kernel/src/main.rs) | `kmain` 初始化序列（`license::init`、`pkg::init`、`wallpaper::init`、`shortcuts::init`、`sandbox::init`、`httpd::init`、`sha256::self_test`、`wdt_kick`）与事件主循环 |
 | [kernel/src/boot_info.rs](../kernel/src/boot_info.rs) | `BootSummary` 与 `FramebufferInfo` 引导信息契约 |
 | [kernel/src/license/mod.rs](../kernel/src/license/mod.rs) | 硬件绑定 SHA-256 离线授权（`LicenseTier`、`ApplianceMode`、`generate_key`、`activate`、`/disk/license.key`） |
 | [kernel/src/sandbox/mod.rs](../kernel/src/sandbox/mod.rs) | `CAP_*` 能力位掩码、RAMFS 快照（`snap_*`）、不可变审计日志与 JSON-RPC 调度 `handle_agent_json` |
 | [kernel/src/crypto/mod.rs](../kernel/src/crypto/mod.rs) | 密码学子系统导出：`sha256` |
 | [kernel/src/crypto/sha256.rs](../kernel/src/crypto/sha256.rs) | 纯 Rust `#![no_std]` FIPS 180-4 SHA-256 摘要实现（`Sha256`、`digest`、`hex`、`self_test`） |
 | [kernel/src/ota/mod.rs](../kernel/src/ota/mod.rs) | 自验签 HTTP OTA 下载引擎（`OtaResult`、`pull_verified`） |
-| [kernel/src/pkg/mod.rs](../kernel/src/pkg/mod.rs) | macOS `.app` 包管理器（6 款 `CATALOG` 应用、`/Applications/<Name>.app/Info.plist` 生成、`/disk/apps.cfg` 持久化与 `install`/`remove`/`launch`） |
-| [kernel/src/shell.rs](../kernel/src/shell.rs) | Mac/Linux POSIX `TerminalState`（管道/重定向/链式执行/目录/`brew`/`pkg`/`installer`/`trash`/91 条命令、Tab 补全与 `ShellAction`） |
+| [kernel/src/pkg/mod.rs](../kernel/src/pkg/mod.rs) | macOS `.app` 包管理器（6 款 `CATALOG` 应用、`/Applications/<Name>.app/Info.plist` 生成、`/disk/apps.cfg` 持久化、卸载清理快捷方式与 `install`/`remove`/`launch`） |
+| [kernel/src/shell.rs](../kernel/src/shell.rs) | Mac/Linux POSIX `TerminalState`（管道/重定向/链式执行/目录/`brew --desktop`/`pkg`/`installer`/`trash`/`wallpaper`/`shortcut`/`desktop`/94 条命令、Tab 补全与 `ShellAction`） |
 | [kernel/src/task/mod.rs](../kernel/src/task/mod.rs) | 3 任务 RTOS 优先级调度器（`TaskPriority`）、`global_asm!` 上下文切换与软件看门狗（`WdtStats`、`wdt_kick`） |
 | [kernel/src/user/mod.rs](../kernel/src/user/mod.rs) | 用户态子系统导出：`elf` |
 | [kernel/src/user/elf.rs](../kernel/src/user/elf.rs) | ELF64 `ET_EXEC` 加载器、`UserAddressSpace` 隔离、16 KiB 用户栈与 `run_elf_sandboxed` / `SandboxPolicy` |
@@ -160,17 +215,30 @@ flowchart TD
 | [kernel/src/drivers/ahci.rs](../kernel/src/drivers/ahci.rs) | AHCI SATA 控制器 DMA 读写驱动（`IDENTIFY 0xEC`、`READ_DMA_EXT 0x25`、`WRITE_DMA_EXT 0x35`、`FLUSH_CACHE_EXT 0xEA`） |
 | [kernel/src/drivers/e1000.rs](../kernel/src/drivers/e1000.rs) | Intel e1000/e1000e NIC DMA 驱动（MMIO 128 KiB、16 槽 RX/TX 环与 `NicInfo`） |
 | [kernel/src/drivers/ps2.rs](../kernel/src/drivers/ps2.rs) | 8042 PS/2 双端口控制器与鼠标流模式安全初始化 |
-| [kernel/src/drivers/keyboard.rs](../kernel/src/drivers/keyboard.rs) | Set 1 + `0xE0` + `LEFT_CTRL` 键盘扫描码解码（含 `F1`/`F2`/`F3`/`Home`/`End`/`Delete`/`Ctrl(u8)`）与 128 槽 SPSC 队列 |
+| [kernel/src/drivers/keyboard.rs](../kernel/src/drivers/keyboard.rs) | Set 1 + `0xE0` + `LEFT_CTRL` 键盘扫描码解码（含 `F1`/`F2`/`F3`/`F4`/`Home`/`End`/`Delete`/`Ctrl(u8)`）与 128 槽 SPSC 队列 |
 | [kernel/src/drivers/mouse.rs](../kernel/src/drivers/mouse.rs) | IRQ12 3 字节 PS/2 鼠标包同步解码与原子坐标状态 |
-| [kernel/src/gfx/mod.rs](../kernel/src/gfx/mod.rs) | 图形层导出：`apps`、`color`、`desktop`、`fb`、`font`、`kiosk`、`plugin`、`ui` 及 `DesktopState` |
+| [kernel/src/gfx/mod.rs](../kernel/src/gfx/mod.rs) | 图形层导出：`apps`、`color`、`desktop`、`fb`、`font`、`kiosk`、`plugin`、`shortcuts`、`ui`、`wallpaper` 及 `DesktopState` |
 | [kernel/src/gfx/color.rs](../kernel/src/gfx/color.rs) | RGBX/BGRX 掩码打包与 4 套主题（`Theme::{Dark, Light, Ocean, Amber}` + `ThemePalette`） |
-| [kernel/src/gfx/fb.rs](../kernel/src/gfx/fb.rs) | 双缓冲 RAM 帧缓存、整数圆角矩形（`fill_rounded_rect`/`draw_rounded_rect_outline`）与 MMIO 局部刷新 |
+| [kernel/src/gfx/fb.rs](../kernel/src/gfx/fb.rs) | 双缓冲 RAM 帧缓存、整数圆角矩形、BMP/PPM 整数自适应像素块传输（`blit_rgb_image`/`blit_rgb_thumbnail`）与 MMIO 局部刷新 |
 | [kernel/src/gfx/font.rs](../kernel/src/gfx/font.rs) | 95 字符 `0x20..=0x7E` 的 `8x8` 点阵字库 |
-| [kernel/src/gfx/plugin.rs](../kernel/src/gfx/plugin.rs) | 可插拔 UI 外壳注册表（`UiShellPlugin`、`UiPluginId::{MacOs, Classic, Terminal, Kiosk}`、Top Menu Bar 与 Dock） |
+| [kernel/src/gfx/wallpaper.rs](../kernel/src/gfx/wallpaper.rs) | 24/32-bit BMP 与 P6 PPM 解码器、24-bit BMP 编码器、4 张内置 Sequoia/Sonoma/Aurora/Ocean `.bmp` 壁纸、`Cover/Stretch/Tile` 适配、HTTP 拉取与 `/disk/wall.cfg` 持久化 |
+| [kernel/src/gfx/shortcuts.rs](../kernel/src/gfx/shortcuts.rs) | 4 个内置系统桌面图标 + 用户与软件快捷方式（`.lnk` 描述文件、安装联动与 `/disk/desk.cfg` 持久化） |
+| [kernel/src/gfx/plugin.rs](../kernel/src/gfx/plugin.rs) | 可插拔 UI 外壳注册表（`UiShellPlugin`、`UiPluginId::{MacOs, Classic, Terminal, Kiosk}`、Top Menu Bar 含 `[DT]`/`[Find]` 与 9 图标 Dock） |
 | [kernel/src/gfx/kiosk.rs](../kernel/src/gfx/kiosk.rs) | 全屏 Kiosk 数字标牌看板视图（`DISK RO`/`DISK RW` 徽章、2x 时钟、Fleet 公告卡与底部状态栏） |
 | [kernel/src/gfx/ui.rs](../kernel/src/gfx/ui.rs) | `StackBuf<N>`、`Window::draw_themed`（macOS 居中标题与交通灯 `Close`/`Minimize`/`Zoom`）与 `CursorLayer` |
-| [kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs) | 桌面应用：Sequoia `Finder`（`FilesApp`）、`TextEdit`（`NotepadApp`）、`CalculatorApp`、`PaintApp`、`AppStoreApp`、`SettingsApp` 与 `IotApp` |
-| [kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs) | `DesktopState` 8 窗口合成器、`UiPluginId` 热切换、`F1` Spotlight 搜索、菜单栏下拉、Dock 与任务栏控制 |
+| [kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs) | 桌面应用：Sequoia `Finder`（含图片缩略图、`[Set BG]`/`[+DT]`）、`TextEdit`、`CalculatorApp`、`PaintApp`（`Save`/`SetBG`）、`AppStoreApp`（`[AutoDT]`/`[+DT]`）、`SettingsApp`（壁纸选单/适配切换）与 `IotApp` |
+| [kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs) | `DesktopState` 9 窗口合成器、桌面图标网格/双击/拖放、桌面右键上下文菜单、`F4` 显示桌面、`F1` Spotlight 与 Dock 控制 |
+
+### 5.12 图片壁纸引擎、可交互桌面图标与软件快捷方式（`wallpaper.rs`, `shortcuts.rs`, `fb.rs`）
+
+- **纯整数图片壁纸管线（[wallpaper.rs](../kernel/src/gfx/wallpaper.rs) & [fb.rs](../kernel/src/gfx/fb.rs)）**：
+  - 内置无浮点 `decode_bmp`（支持未压缩 `24/32-bit` 正反向扫描行 BMP，超限自动整数降采样至 `<= 512x384`）、`decode_ppm`（二进制 `P6`）及 `encode_bmp_24`（支持 `PaintApp` 直接保存创作并一键 `[SetBG]`）。
+  - `wallpaper::init()` 在 `/home/wmos/Pictures/` 预生成 4 张 macOS 风格渐变山脊/极光 `.bmp` 壁纸（`sequoia.bmp`、`sonoma.bmp`、`aurora.bmp`、`ocean.bmp`），读取 `/disk/wall.cfg` 恢复壁纸源与 `WallpaperFit::{Cover, Stretch, Tile}` 缩放模式并输出 `[wmos] wallpaper ok`。
+  - `fb::blit_rgb_image` 通过 `u64` 整数居中裁剪、X 查找表与行级预打包仅在 `sy` 变化时执行色彩掩码转换，支持全屏无浮空壁纸绘制与 `40x28` Quick Look 缩略图。
+- **桌面图标网格、右键菜单与软件快捷方式（[shortcuts.rs](../kernel/src/gfx/shortcuts.rs) & [desktop.rs](../kernel/src/gfx/desktop.rs)）**：
+  - 启动默认挂载 4 个内置系统桌面图标（`WMOS Disk`、`Pictures`、`App Store`、`Trash`）；首屏布局保留左侧图标栏，开机即可直观点击或预览壁纸。
+  - 安装 `.app` 后可通过 `App Store` 的 `[+DT]`/`[AutoDT]`、`Finder` 预览栏 `[+DT]` 或终端 `brew install <id> --desktop` / `shortcut add <target>` 创建快捷方式，同步生成 `/home/wmos/Desktop/<id>.lnk` 并写入 `/disk/desk.cfg` 持久化；在 `pkg::remove` 卸载软件时自动移除对应桌面快捷方式，防止孤立图标。
+  - 桌面交互支持：单击选中、500ms 内双击启动、左键拖拽落入新网格格点、`topmost_open_hit == None` 处右键打开上下文菜单（新建桌面文件夹/笔记、切换壁纸、清理图标、移除快捷方式），以及 `F4` / 顶栏 `[DT]` 一键切换显示桌面。
 
 ---
 
@@ -188,7 +256,40 @@ flowchart TD
 [kernel/src/main.rs](../kernel/src/main.rs) 注册 4 项 Limine 请求（`BASE_REVISION`、`FRAMEBUFFER_REQUEST`、`MEMORY_MAP_REQUEST`、`HHDM_REQUEST`），`BootSummary::from_limine` 统计 `usable_ram_bytes` 与 `total_ram_bytes`。
 
 | 虚拟/物理地址空间 | 用途与容量参数 | 定义位置 |
-| :--- | :--- | :--- |
+| :### 5.12 图片壁纸引擎、可交互桌面图标与软件快捷方式（`wallpaper.rs`, `shortcuts.rs`, `fb.rs`）
+
+- **纯整数图片壁纸管线（[wallpaper.rs](../kernel/src/gfx/wallpaper.rs) & [fb.rs](../kernel/src/gfx/fb.rs)）**：
+  - 内置无浮点 `decode_bmp`（支持未压缩 `24/32-bit` 正反向扫描行 BMP，超限自动整数降采样至 `<= 512x384`）、`decode_ppm`（二进制 `P6`）及 `encode_bmp_24`（支持 `PaintApp` 直接保存创作并一键 `[SetBG]`）。
+  - `wallpaper::init()` 在 `/home/wmos/Pictures/` 预生成 4 张 macOS 风格渐变山脊/极光 `.bmp` 壁纸（`sequoia.bmp`、`sonoma.bmp`、`aurora.bmp`、`ocean.bmp`），读取 `/disk/wall.cfg` 恢复壁纸源与 `WallpaperFit::{Cover, Stretch, Tile}` 缩放模式并输出 `[wmos] wallpaper ok`。
+  - `fb::blit_rgb_image` 通过 `u64` 整数居中裁剪、X 查找表与行级预打包仅在 `sy` 变化时执行色彩掩码转换，支持全屏无浮空壁纸绘制与 `40x28` Quick Look 缩略图。
+- **桌面图标网格、右键菜单与软件快捷方式（[shortcuts.rs](../kernel/src/gfx/shortcuts.rs) & [desktop.rs](../kernel/src/gfx/desktop.rs)）**：
+  - 启动默认挂载 4 个内置系统桌面图标（`WMOS Disk`、`Pictures`、`App Store`、`Trash`）；首屏布局保留左侧图标栏，开机即可直观点击或预览壁纸。
+  - 安装 `.app` 后可通过 `App Store` 的 `[+DT]`/`[AutoDT]`、`Finder` 预览栏 `[+DT]` 或终端 `brew install <id> --desktop` / `shortcut add <target>` 创建快捷方式，同步生成 `/home/wmos/Desktop/<id>.lnk` 并写入 `/disk/desk.cfg` 持久化；在 `pkg::remove` 卸载软件时自动移除对应桌面快捷方式，防止孤立图标。
+  - 桌面交互支持：单击选中、500ms 内双击启动、左键拖拽落入新网格格点、`topmost_open_hit == None` 处右键打开上下文菜单（新建桌面文件夹/笔记、切换壁纸、清理图标、移除快捷方式），以及 `F4` / 顶栏 `[DT]` 一键切换显示桌面。
+
+--- | :### 5.12 图片壁纸引擎、可交互桌面图标与软件快捷方式（`wallpaper.rs`, `shortcuts.rs`, `fb.rs`）
+
+- **纯整数图片壁纸管线（[wallpaper.rs](../kernel/src/gfx/wallpaper.rs) & [fb.rs](../kernel/src/gfx/fb.rs)）**：
+  - 内置无浮点 `decode_bmp`（支持未压缩 `24/32-bit` 正反向扫描行 BMP，超限自动整数降采样至 `<= 512x384`）、`decode_ppm`（二进制 `P6`）及 `encode_bmp_24`（支持 `PaintApp` 直接保存创作并一键 `[SetBG]`）。
+  - `wallpaper::init()` 在 `/home/wmos/Pictures/` 预生成 4 张 macOS 风格渐变山脊/极光 `.bmp` 壁纸（`sequoia.bmp`、`sonoma.bmp`、`aurora.bmp`、`ocean.bmp`），读取 `/disk/wall.cfg` 恢复壁纸源与 `WallpaperFit::{Cover, Stretch, Tile}` 缩放模式并输出 `[wmos] wallpaper ok`。
+  - `fb::blit_rgb_image` 通过 `u64` 整数居中裁剪、X 查找表与行级预打包仅在 `sy` 变化时执行色彩掩码转换，支持全屏无浮空壁纸绘制与 `40x28` Quick Look 缩略图。
+- **桌面图标网格、右键菜单与软件快捷方式（[shortcuts.rs](../kernel/src/gfx/shortcuts.rs) & [desktop.rs](../kernel/src/gfx/desktop.rs)）**：
+  - 启动默认挂载 4 个内置系统桌面图标（`WMOS Disk`、`Pictures`、`App Store`、`Trash`）；首屏布局保留左侧图标栏，开机即可直观点击或预览壁纸。
+  - 安装 `.app` 后可通过 `App Store` 的 `[+DT]`/`[AutoDT]`、`Finder` 预览栏 `[+DT]` 或终端 `brew install <id> --desktop` / `shortcut add <target>` 创建快捷方式，同步生成 `/home/wmos/Desktop/<id>.lnk` 并写入 `/disk/desk.cfg` 持久化；在 `pkg::remove` 卸载软件时自动移除对应桌面快捷方式，防止孤立图标。
+  - 桌面交互支持：单击选中、500ms 内双击启动、左键拖拽落入新网格格点、`topmost_open_hit == None` 处右键打开上下文菜单（新建桌面文件夹/笔记、切换壁纸、清理图标、移除快捷方式），以及 `F4` / 顶栏 `[DT]` 一键切换显示桌面。
+
+--- | :### 5.12 图片壁纸引擎、可交互桌面图标与软件快捷方式（`wallpaper.rs`, `shortcuts.rs`, `fb.rs`）
+
+- **纯整数图片壁纸管线（[wallpaper.rs](../kernel/src/gfx/wallpaper.rs) & [fb.rs](../kernel/src/gfx/fb.rs)）**：
+  - 内置无浮点 `decode_bmp`（支持未压缩 `24/32-bit` 正反向扫描行 BMP，超限自动整数降采样至 `<= 512x384`）、`decode_ppm`（二进制 `P6`）及 `encode_bmp_24`（支持 `PaintApp` 直接保存创作并一键 `[SetBG]`）。
+  - `wallpaper::init()` 在 `/home/wmos/Pictures/` 预生成 4 张 macOS 风格渐变山脊/极光 `.bmp` 壁纸（`sequoia.bmp`、`sonoma.bmp`、`aurora.bmp`、`ocean.bmp`），读取 `/disk/wall.cfg` 恢复壁纸源与 `WallpaperFit::{Cover, Stretch, Tile}` 缩放模式并输出 `[wmos] wallpaper ok`。
+  - `fb::blit_rgb_image` 通过 `u64` 整数居中裁剪、X 查找表与行级预打包仅在 `sy` 变化时执行色彩掩码转换，支持全屏无浮空壁纸绘制与 `40x28` Quick Look 缩略图。
+- **桌面图标网格、右键菜单与软件快捷方式（[shortcuts.rs](../kernel/src/gfx/shortcuts.rs) & [desktop.rs](../kernel/src/gfx/desktop.rs)）**：
+  - 启动默认挂载 4 个内置系统桌面图标（`WMOS Disk`、`Pictures`、`App Store`、`Trash`）；首屏布局保留左侧图标栏，开机即可直观点击或预览壁纸。
+  - 安装 `.app` 后可通过 `App Store` 的 `[+DT]`/`[AutoDT]`、`Finder` 预览栏 `[+DT]` 或终端 `brew install <id> --desktop` / `shortcut add <target>` 创建快捷方式，同步生成 `/home/wmos/Desktop/<id>.lnk` 并写入 `/disk/desk.cfg` 持久化；在 `pkg::remove` 卸载软件时自动移除对应桌面快捷方式，防止孤立图标。
+  - 桌面交互支持：单击选中、500ms 内双击启动、左键拖拽落入新网格格点、`topmost_open_hit == None` 处右键打开上下文菜单（新建桌面文件夹/笔记、切换壁纸、清理图标、移除快捷方式），以及 `F4` / 顶栏 `[DT]` 一键切换显示桌面。
+
+--- |
 | `0x0000_0000_0040_0000` .. `< 0x0000_7000_0000_0000` (`USER_ADDR_CEIL`) | Ring-3 用户态 ELF64 `PT_LOAD` 隔离映射区（低半部每进程独立 PML4 + `USER_ACCESSIBLE`） | [kernel/src/user/elf.rs](../kernel/src/user/elf.rs) |
 | `0x0000_7FFF_F000_0000` .. `0x0000_7FFF_F000_4000` (`USER_STACK_BASE`, 4 页 = 16 KiB) | Ring-3 用户态隔离栈区（初始 `USER_RSP_INIT = 0x0000_7FFF_F000_3FF0`，16 字节对齐） | [kernel/src/user/elf.rs](../kernel/src/user/elf.rs) |
 | `0x0000_0000_0010_0000` (`MIN_USABLE_PHYS`) .. `4 GiB` (`MAX_PHYS`) | PMM 4 KiB 页帧位图管理区（`[u64; 16384]` = 128 KiB，最多 `1_048_576` 帧，1 MiB 以下保留） | [kernel/src/mem/pmm.rs](../kernel/src/mem/pmm.rs) |
@@ -198,6 +299,17 @@ flowchart TD
 | `0xffff_b000_0000_0000` (`AHCI_MMIO_VIRT`, 2 页 = 8 KiB) | AHCI HBA BAR5 寄存器映射区（`PRESENT \| WRITABLE \| WRITE_THROUGH \| CACHE_DISABLE`） | [kernel/src/drivers/ahci.rs](../kernel/src/drivers/ahci.rs) |
 | `0xffff_b001_0000_0000` (`E1000_MMIO_VIRT`, 32 页 = 128 KiB) | Intel e1000 NIC BAR0 寄存器映射区（`PRESENT \| WRITABLE \| WRITE_THROUGH \| CACHE_DISABLE`） | [kernel/src/drivers/e1000.rs](../kernel/src/drivers/e1000.rs) |
 | `0xffff_ffff_8000_0000` | 内核 ELF64 高半核代码/只读数据/数据/BSS 映射基址 | [kernel/linker-x86_64.ld](../kernel/linker-x86_64.ld) |
+
+### 5.12 图片壁纸引擎、可交互桌面图标与软件快捷方式（`wallpaper.rs`, `shortcuts.rs`, `fb.rs`）
+
+- **纯整数图片壁纸管线（[wallpaper.rs](../kernel/src/gfx/wallpaper.rs) & [fb.rs](../kernel/src/gfx/fb.rs)）**：
+  - 内置无浮点 `decode_bmp`（支持未压缩 `24/32-bit` 正反向扫描行 BMP，超限自动整数降采样至 `<= 512x384`）、`decode_ppm`（二进制 `P6`）及 `encode_bmp_24`（支持 `PaintApp` 直接保存创作并一键 `[SetBG]`）。
+  - `wallpaper::init()` 在 `/home/wmos/Pictures/` 预生成 4 张 macOS 风格渐变山脊/极光 `.bmp` 壁纸（`sequoia.bmp`、`sonoma.bmp`、`aurora.bmp`、`ocean.bmp`），读取 `/disk/wall.cfg` 恢复壁纸源与 `WallpaperFit::{Cover, Stretch, Tile}` 缩放模式并输出 `[wmos] wallpaper ok`。
+  - `fb::blit_rgb_image` 通过 `u64` 整数居中裁剪、X 查找表与行级预打包仅在 `sy` 变化时执行色彩掩码转换，支持全屏无浮空壁纸绘制与 `40x28` Quick Look 缩略图。
+- **桌面图标网格、右键菜单与软件快捷方式（[shortcuts.rs](../kernel/src/gfx/shortcuts.rs) & [desktop.rs](../kernel/src/gfx/desktop.rs)）**：
+  - 启动默认挂载 4 个内置系统桌面图标（`WMOS Disk`、`Pictures`、`App Store`、`Trash`）；首屏布局保留左侧图标栏，开机即可直观点击或预览壁纸。
+  - 安装 `.app` 后可通过 `App Store` 的 `[+DT]`/`[AutoDT]`、`Finder` 预览栏 `[+DT]` 或终端 `brew install <id> --desktop` / `shortcut add <target>` 创建快捷方式，同步生成 `/home/wmos/Desktop/<id>.lnk` 并写入 `/disk/desk.cfg` 持久化；在 `pkg::remove` 卸载软件时自动移除对应桌面快捷方式，防止孤立图标。
+  - 桌面交互支持：单击选中、500ms 内双击启动、左键拖拽落入新网格格点、`topmost_open_hit == None` 处右键打开上下文菜单（新建桌面文件夹/笔记、切换壁纸、清理图标、移除快捷方式），以及 `F4` / 顶栏 `[DT]` 一键切换显示桌面。
 
 ---
 
@@ -233,6 +345,7 @@ sequenceDiagram
     KMain->>Net: "net::init() -> [wmos] net ok ip=10.0.2.15"
     KMain->>Sec: "license::init() + self_test() -> [wmos] license ok hw=12HEX tier=COM|PRO|ENT"
     KMain->>FS: "pkg::init() -> [wmos] pkg ok catalog=6 installed=<n>"
+    KMain->>UI: "wallpaper::init() + shortcuts::init() -> [wmos] wallpaper ok + shortcuts ok"
     KMain->>Sec: "sandbox::init() -> [wmos] sandbox ok"
     KMain->>Net: "net::httpd::init() -> [wmos] httpd standby (personal mode)"
     KMain->>IoT: "iot::init() + fleet::init() -> [wmos] iot hub ok devices=4"
@@ -252,8 +365,41 @@ sequenceDiagram
 COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs)）初始化为 `115200` 波特率、`8N1`、14 字节 FIFO（`0xC7`），执行环回自检后恢复 `MCR = 0x0F`。
 
 | 串口标记 | 输出位置 | 含义与验证要求 |
-| :--- | :--- | :--- |
-| `[wmos] boot ok (v9.0.0)` | `main.rs` | COM1 初始化完成（BIOS/UEFI 必检前缀 `[wmos] boot ok`） |
+| :### 5.12 图片壁纸引擎、可交互桌面图标与软件快捷方式（`wallpaper.rs`, `shortcuts.rs`, `fb.rs`）
+
+- **纯整数图片壁纸管线（[wallpaper.rs](../kernel/src/gfx/wallpaper.rs) & [fb.rs](../kernel/src/gfx/fb.rs)）**：
+  - 内置无浮点 `decode_bmp`（支持未压缩 `24/32-bit` 正反向扫描行 BMP，超限自动整数降采样至 `<= 512x384`）、`decode_ppm`（二进制 `P6`）及 `encode_bmp_24`（支持 `PaintApp` 直接保存创作并一键 `[SetBG]`）。
+  - `wallpaper::init()` 在 `/home/wmos/Pictures/` 预生成 4 张 macOS 风格渐变山脊/极光 `.bmp` 壁纸（`sequoia.bmp`、`sonoma.bmp`、`aurora.bmp`、`ocean.bmp`），读取 `/disk/wall.cfg` 恢复壁纸源与 `WallpaperFit::{Cover, Stretch, Tile}` 缩放模式并输出 `[wmos] wallpaper ok`。
+  - `fb::blit_rgb_image` 通过 `u64` 整数居中裁剪、X 查找表与行级预打包仅在 `sy` 变化时执行色彩掩码转换，支持全屏无浮空壁纸绘制与 `40x28` Quick Look 缩略图。
+- **桌面图标网格、右键菜单与软件快捷方式（[shortcuts.rs](../kernel/src/gfx/shortcuts.rs) & [desktop.rs](../kernel/src/gfx/desktop.rs)）**：
+  - 启动默认挂载 4 个内置系统桌面图标（`WMOS Disk`、`Pictures`、`App Store`、`Trash`）；首屏布局保留左侧图标栏，开机即可直观点击或预览壁纸。
+  - 安装 `.app` 后可通过 `App Store` 的 `[+DT]`/`[AutoDT]`、`Finder` 预览栏 `[+DT]` 或终端 `brew install <id> --desktop` / `shortcut add <target>` 创建快捷方式，同步生成 `/home/wmos/Desktop/<id>.lnk` 并写入 `/disk/desk.cfg` 持久化；在 `pkg::remove` 卸载软件时自动移除对应桌面快捷方式，防止孤立图标。
+  - 桌面交互支持：单击选中、500ms 内双击启动、左键拖拽落入新网格格点、`topmost_open_hit == None` 处右键打开上下文菜单（新建桌面文件夹/笔记、切换壁纸、清理图标、移除快捷方式），以及 `F4` / 顶栏 `[DT]` 一键切换显示桌面。
+
+--- | :### 5.12 图片壁纸引擎、可交互桌面图标与软件快捷方式（`wallpaper.rs`, `shortcuts.rs`, `fb.rs`）
+
+- **纯整数图片壁纸管线（[wallpaper.rs](../kernel/src/gfx/wallpaper.rs) & [fb.rs](../kernel/src/gfx/fb.rs)）**：
+  - 内置无浮点 `decode_bmp`（支持未压缩 `24/32-bit` 正反向扫描行 BMP，超限自动整数降采样至 `<= 512x384`）、`decode_ppm`（二进制 `P6`）及 `encode_bmp_24`（支持 `PaintApp` 直接保存创作并一键 `[SetBG]`）。
+  - `wallpaper::init()` 在 `/home/wmos/Pictures/` 预生成 4 张 macOS 风格渐变山脊/极光 `.bmp` 壁纸（`sequoia.bmp`、`sonoma.bmp`、`aurora.bmp`、`ocean.bmp`），读取 `/disk/wall.cfg` 恢复壁纸源与 `WallpaperFit::{Cover, Stretch, Tile}` 缩放模式并输出 `[wmos] wallpaper ok`。
+  - `fb::blit_rgb_image` 通过 `u64` 整数居中裁剪、X 查找表与行级预打包仅在 `sy` 变化时执行色彩掩码转换，支持全屏无浮空壁纸绘制与 `40x28` Quick Look 缩略图。
+- **桌面图标网格、右键菜单与软件快捷方式（[shortcuts.rs](../kernel/src/gfx/shortcuts.rs) & [desktop.rs](../kernel/src/gfx/desktop.rs)）**：
+  - 启动默认挂载 4 个内置系统桌面图标（`WMOS Disk`、`Pictures`、`App Store`、`Trash`）；首屏布局保留左侧图标栏，开机即可直观点击或预览壁纸。
+  - 安装 `.app` 后可通过 `App Store` 的 `[+DT]`/`[AutoDT]`、`Finder` 预览栏 `[+DT]` 或终端 `brew install <id> --desktop` / `shortcut add <target>` 创建快捷方式，同步生成 `/home/wmos/Desktop/<id>.lnk` 并写入 `/disk/desk.cfg` 持久化；在 `pkg::remove` 卸载软件时自动移除对应桌面快捷方式，防止孤立图标。
+  - 桌面交互支持：单击选中、500ms 内双击启动、左键拖拽落入新网格格点、`topmost_open_hit == None` 处右键打开上下文菜单（新建桌面文件夹/笔记、切换壁纸、清理图标、移除快捷方式），以及 `F4` / 顶栏 `[DT]` 一键切换显示桌面。
+
+--- | :### 5.12 图片壁纸引擎、可交互桌面图标与软件快捷方式（`wallpaper.rs`, `shortcuts.rs`, `fb.rs`）
+
+- **纯整数图片壁纸管线（[wallpaper.rs](../kernel/src/gfx/wallpaper.rs) & [fb.rs](../kernel/src/gfx/fb.rs)）**：
+  - 内置无浮点 `decode_bmp`（支持未压缩 `24/32-bit` 正反向扫描行 BMP，超限自动整数降采样至 `<= 512x384`）、`decode_ppm`（二进制 `P6`）及 `encode_bmp_24`（支持 `PaintApp` 直接保存创作并一键 `[SetBG]`）。
+  - `wallpaper::init()` 在 `/home/wmos/Pictures/` 预生成 4 张 macOS 风格渐变山脊/极光 `.bmp` 壁纸（`sequoia.bmp`、`sonoma.bmp`、`aurora.bmp`、`ocean.bmp`），读取 `/disk/wall.cfg` 恢复壁纸源与 `WallpaperFit::{Cover, Stretch, Tile}` 缩放模式并输出 `[wmos] wallpaper ok`。
+  - `fb::blit_rgb_image` 通过 `u64` 整数居中裁剪、X 查找表与行级预打包仅在 `sy` 变化时执行色彩掩码转换，支持全屏无浮空壁纸绘制与 `40x28` Quick Look 缩略图。
+- **桌面图标网格、右键菜单与软件快捷方式（[shortcuts.rs](../kernel/src/gfx/shortcuts.rs) & [desktop.rs](../kernel/src/gfx/desktop.rs)）**：
+  - 启动默认挂载 4 个内置系统桌面图标（`WMOS Disk`、`Pictures`、`App Store`、`Trash`）；首屏布局保留左侧图标栏，开机即可直观点击或预览壁纸。
+  - 安装 `.app` 后可通过 `App Store` 的 `[+DT]`/`[AutoDT]`、`Finder` 预览栏 `[+DT]` 或终端 `brew install <id> --desktop` / `shortcut add <target>` 创建快捷方式，同步生成 `/home/wmos/Desktop/<id>.lnk` 并写入 `/disk/desk.cfg` 持久化；在 `pkg::remove` 卸载软件时自动移除对应桌面快捷方式，防止孤立图标。
+  - 桌面交互支持：单击选中、500ms 内双击启动、左键拖拽落入新网格格点、`topmost_open_hit == None` 处右键打开上下文菜单（新建桌面文件夹/笔记、切换壁纸、清理图标、移除快捷方式），以及 `F4` / 顶栏 `[DT]` 一键切换显示桌面。
+
+--- |
+| `[wmos] boot ok (v10.0.0)` | `main.rs` | COM1 初始化完成（BIOS/UEFI 必检前缀 `[wmos] boot ok`） |
 | `[wmos] gdt+tss ok` | `main.rs` | 64 位 GDT、TSS 与 IST1 双重错误栈加载完成（BIOS/UEFI 必检） |
 | `[wmos] idt+pic ok` | `main.rs` | 双 8259 PIC 重映射与 256 项 IDT 加载完成（BIOS/UEFI 必检） |
 | `[wmos] syscall+ring3 ok` | `main.rs` | 7 项 GDT（含 Ring-3 段）及 `SYSCALL`/`SYSRET` MSR 配置完成（BIOS/UEFI 必检） |
@@ -303,6 +449,12 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 | `[wmos] trash move <src> -> <dst>` | `fs/mod.rs` | 文件或 `.app` 移入 `.Trash` 废纸篓完成 |
 | `[wmos] trash restore <base>` | `fs/mod.rs` | 从 `.Trash` 还原文件至原始位置成功 |
 | `[wmos] trash empty count=<n>` | `fs/mod.rs` | 清空 `.Trash` 并释放 `<n>` 条项目 |
+| `[wmos] wallpaper ok source=<src> (<w>x<h>)` | `wallpaper.rs` | 预置 `.bmp` 壁纸与 `/disk/wall.cfg` 持久化恢复完成（BIOS/UEFI 必检前缀 `[wmos] wallpaper ok`；Boot #2 必检 `source=home/wmos/Pictures/sequoia.bmp`） |
+| `[wmos] wallpaper set <src> (<w>x<h>)` / `gradient` | `wallpaper.rs` | 运行期设置图片壁纸或渐变壁纸并持久化 `/disk/wall.cfg` |
+| `[wmos] wallpaper fit=<cover\|stretch\|tile>` | `wallpaper.rs` | 切换壁纸适配缩放模式并持久化 `/disk/wall.cfg` |
+| `[wmos] shortcuts ok built_in=4 user=<n>` | `shortcuts.rs` | 桌面图标与 `/disk/desk.cfg` 用户快捷方式恢复完成（BIOS/UEFI 必检前缀 `[wmos] shortcuts ok`；Boot #2 必检 `built_in=4 user=2`） |
+| `[wmos] shortcut add <id> -> <label>` / `remove <id>` | `shortcuts.rs` | 创建或移除桌面快捷方式（同步 `/home/wmos/Desktop/<id>.lnk` 与 `/disk/desk.cfg`） |
+| `[wmos] desktop show` / `[wmos] desktop restore` | `desktop.rs` | `F4`、顶栏 `[DT]` 或 `desktop show` 最小化窗口显示桌面/恢复窗口 |
 | `[wmos] fs disk rm <norm> ok` | `fs/mod.rs` | `rm` 或 `FilesApp` 成功删除根目录 `/disk/<8.3>` FAT32 文件并释放簇链 |
 | `[wmos] dhcp ok ip=<ip> gw=<gw>` | `shell.rs` | `dhcp` 成功完成 `DHCPDISCOVER`/`DHCPOFFER`/`DHCPREQUEST`/`DHCPACK` 租约获取 |
 | `[wmos] http ok <ip>:<port><path>` | `shell.rs` | `http` 成功经 TCP/IPv4 发送 `HTTP/1.0 GET` 并收到响应 |
@@ -324,6 +476,17 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 | `[wmos] reboot requested` / `[wmos] poweroff requested` | `shell.rs` / `desktop.rs` | 触发重启或 ACPI 关机 |
 | `[wmos] EXCEPTION vec=<v> err=<e> rip=<r> rsp=<s>` | `idt.rs` | 捕获 CPU 异常 `0..=31` 并停机（BIOS/UEFI 严禁出现） |
 | `[wmos] PANIC: <info>` | `main.rs` | 内核发生 Rust Panic 并停机（BIOS/UEFI 严禁出现） |
+
+### 5.12 图片壁纸引擎、可交互桌面图标与软件快捷方式（`wallpaper.rs`, `shortcuts.rs`, `fb.rs`）
+
+- **纯整数图片壁纸管线（[wallpaper.rs](../kernel/src/gfx/wallpaper.rs) & [fb.rs](../kernel/src/gfx/fb.rs)）**：
+  - 内置无浮点 `decode_bmp`（支持未压缩 `24/32-bit` 正反向扫描行 BMP，超限自动整数降采样至 `<= 512x384`）、`decode_ppm`（二进制 `P6`）及 `encode_bmp_24`（支持 `PaintApp` 直接保存创作并一键 `[SetBG]`）。
+  - `wallpaper::init()` 在 `/home/wmos/Pictures/` 预生成 4 张 macOS 风格渐变山脊/极光 `.bmp` 壁纸（`sequoia.bmp`、`sonoma.bmp`、`aurora.bmp`、`ocean.bmp`），读取 `/disk/wall.cfg` 恢复壁纸源与 `WallpaperFit::{Cover, Stretch, Tile}` 缩放模式并输出 `[wmos] wallpaper ok`。
+  - `fb::blit_rgb_image` 通过 `u64` 整数居中裁剪、X 查找表与行级预打包仅在 `sy` 变化时执行色彩掩码转换，支持全屏无浮空壁纸绘制与 `40x28` Quick Look 缩略图。
+- **桌面图标网格、右键菜单与软件快捷方式（[shortcuts.rs](../kernel/src/gfx/shortcuts.rs) & [desktop.rs](../kernel/src/gfx/desktop.rs)）**：
+  - 启动默认挂载 4 个内置系统桌面图标（`WMOS Disk`、`Pictures`、`App Store`、`Trash`）；首屏布局保留左侧图标栏，开机即可直观点击或预览壁纸。
+  - 安装 `.app` 后可通过 `App Store` 的 `[+DT]`/`[AutoDT]`、`Finder` 预览栏 `[+DT]` 或终端 `brew install <id> --desktop` / `shortcut add <target>` 创建快捷方式，同步生成 `/home/wmos/Desktop/<id>.lnk` 并写入 `/disk/desk.cfg` 持久化；在 `pkg::remove` 卸载软件时自动移除对应桌面快捷方式，防止孤立图标。
+  - 桌面交互支持：单击选中、500ms 内双击启动、左键拖拽落入新网格格点、`topmost_open_hit == None` 处右键打开上下文菜单（新建桌面文件夹/笔记、切换壁纸、清理图标、移除快捷方式），以及 `F4` / 顶栏 `[DT]` 一键切换显示桌面。
 
 ---
 
@@ -438,14 +601,14 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 
 - **4 套主题与纯整数圆角图形（[color.rs](../kernel/src/gfx/color.rs), [fb.rs](../kernel/src/gfx/fb.rs), [ui.rs](../kernel/src/gfx/ui.rs)）**：定义 `Theme::{Dark, Light, Ocean, Amber}` 与全量 `ThemePalette`；`fb.rs` 新增纯整数四分之一圆遮罩算法 `fill_rounded_rect` / `draw_rounded_rect_outline`；`Window::draw_themed` 在 macOS 模式下绘制 7px 圆角阴影/窗口、居中标题及红黄绿交通灯按钮（`Close` / `Minimize` / `Zoom` 最大化切换）。
 - **可插拔 UI 外壳与 9 窗口布局（[plugin.rs](../kernel/src/gfx/plugin.rs), [desktop.rs](../kernel/src/gfx/desktop.rs), [apps.rs](../kernel/src/gfx/apps.rs)）**：
-  - `UiShellPlugin` trait 统一规范 `work_area`、`draw_background`、`draw_chrome` 与 `hit_test_chrome`，内置 `MacOsPlugin`（24px 顶栏 + 下拉菜单 + `Find` + 底部居中 `APP_COUNT = 9` 图标悬浮 Dock）、`ClassicPlugin`（36px 底部任务栏 + `CLASSIC_ITEM_COUNT = 13` Start 菜单）、`TerminalPlugin`（全屏 POSIX TTY + 底部快捷切换条）与 `KioskPlugin`（[kiosk.rs](../kernel/src/gfx/kiosk.rs)，`v9.0.0` 全屏看板）。
-  - 集成 `WIN_COUNT = 9` 个个人桌面应用：`0 Monitor`、`1 Terminal`、`2 Finder`（`540x360`）、`3 TextEdit`、`4 Calculator`、`5 Paint`、`6 App Store`（`500x360`）、`7 Settings` 与 `8 IoT Hub`；支持 `F1` Spotlight 搜索（覆盖应用、文件与软件目录 `SpotlightTarget::Pkg`）、`F2` 热切 UI、`F3` 热切主题。
+  - `UiShellPlugin` trait 统一规范 `work_area`、`draw_background`、`draw_chrome` 与 `hit_test_chrome`，内置 `MacOsPlugin`（24px 顶栏 + 下拉菜单 + `[DT]` 显示桌面按钮 + `[Find]` + 底部居中 `APP_COUNT = 9` 图标悬浮 Dock）、`ClassicPlugin`（36px 底部任务栏 + `CLASSIC_ITEM_COUNT = 13` Start 菜单）、`TerminalPlugin`（全屏 POSIX TTY + 底部快捷切换条）与 `KioskPlugin`（[kiosk.rs](../kernel/src/gfx/kiosk.rs)，`v10.0.0` 全屏看板）。
+  - 集成 `WIN_COUNT = 9` 个个人桌面应用：`0 Monitor`、`1 Terminal`、`2 Finder`（`540x360`）、`3 TextEdit`、`4 Calculator`、`5 Paint`（新增 `Save` 与 `SetBG` 导出 BMP 并设为壁纸）、`6 App Store`（`500x360`，新增 `[AutoDT]` 与 `[+DT]`/`[ON DT]` 快捷方式开关）、`7 Settings`（`460x330`，集成 5 项壁纸与 `Fit` 选择器）与 `8 IoT Hub`；支持 `F1` Spotlight 搜索（含 `SpotlightTarget::Wallpaper`）、`F2` 热切 UI、`F3` 热切主题、`F4` 显示桌面。
 - **macOS Sequoia 视觉 Finder 与废纸篓交互（[apps.rs](../kernel/src/gfx/apps.rs)）**：
-  - `FilesApp` 左侧集成 7 项 `FINDER_SIDEBAR_ITEMS`（`All` / `Home` / `Docs` / `Dloads` / `Apps` / `Disk` / `Trash`），顶部提供 `<` 返回、面包屑路径栏与 `Open`、`+Dir`、`+New`、`Copy`、`Paste|Empty`、`Ren`、`Trash|Rest`、`Grid|List` 操作按钮；底部内置 Quick Look 文本预览条。
-  - 点击 `Ren` 进入行内重命名模式（`is_renaming() == true` 时桌面键盘焦点短暂路由至 Finder 处理字符/退格/`Enter` 提交/`Esc` 取消）；双击或在 `/Applications/` 下点击 `Open` 可直接触发 `FilesAction::LaunchPkg` 启动 `.app` 应用。
+  - `FilesApp` 左侧集成 9 项 `FINDER_SIDEBAR_ITEMS`（`All Root` / `Desktop` / `Home` / `Documents` / `Pictures` / `Downloads` / `Apps` / `Disk` / `Trash`），顶部提供 `<` 返回、面包屑路径栏与 `Open`、`+Dir`、`+New`、`Copy`、`Paste|Empty`、`Ren`、`Trash|Rest`、`Grid|List` 操作按钮；底部内置 Quick Look 实时预览条（选中 `.bmp`/`.ppm` 显示 `40x28` 缩略图与 `[Set BG]` 按钮，其它文件/目录/应用提供 `[+DT]` 固定到桌面）。
+  - 点击 `Ren` 进入行内重命名模式（`is_renaming() == true` 时桌面键盘焦点短暂路由至 Finder 处理字符/退格/`Enter` 提交/`Esc` 取消）；双击或在 `/Applications/` 下点击 `Open` 可直接触发 `FilesAction::LaunchPkg` 启动 `.app` 应用，打开 `.lnk` 触发 `FilesAction::OpenShortcut`。
 - **Mac & Linux POSIX 兼容终端（[shell.rs](../kernel/src/shell.rs) & [fs/mod.rs](../kernel/src/fs/mod.rs)）**：
-  - `fs/mod.rs` 维护 `RAMDIRS` 与目录/废纸篓操作，开机预置 `/home/wmos`（`~`）、`Desktop`、`Documents`、`Downloads`、`Applications`、`.Trash`、`/tmp`、`/etc/{hostname,os-release}`、`/bin`。
-  - `shell.rs` 支持 `COMMANDS` 全部 `91` 条指令（含 `;` / `&&`、`|` 管道、`>` / `>>` 重定向、`$VAR`/`$?`/`~`、`alias`、`pbcopy`/`pbpaste`），兼容 Mac（`sw_vers` `9.0.0`/`26M900`、`open`、`.app` 启动、`defaults`、`spotlight`、`ui`、`brew`、`pkg`、`installer`、`trash`）与 Linux/POSIX 命令集及全部既有 IoT/沙箱命令。
+  - `fs/mod.rs` 维护 `RAMDIRS` 与目录/废纸篓操作，开机预置 `/home/wmos`（`~`）、`Desktop`、`Documents`、`Downloads`、`Pictures`、`Applications`、`.Trash`、`/tmp`、`/etc/{hostname,os-release}`、`/bin`。
+  - `shell.rs` 支持 `COMMANDS` 全部 `94` 条指令（含 `;` / `&&`、`|` 管道、`>` / `>>` 重定向、`$VAR`/`$?`/`~`、`alias`、`pbcopy`/`pbpaste`），兼容 Mac（`sw_vers` `10.0.0`/`26M1000`、`open`、`.app` 启动、`defaults`、`spotlight`、`ui`、`brew [--desktop]`、`pkg`、`installer`、`trash`、`wallpaper`、`shortcut`、`desktop`）与 Linux/POSIX 命令集及全部既有 IoT/沙箱命令。
 
 ### 5.10 硬件绑定授权、垂直设备模式与 AI Agent 安全沙箱（`license/`, `sandbox/`, `tools/wmos_agent_sdk.py`）
 
@@ -470,6 +633,17 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - 桌面 `AppStoreApp`（`apps.rs`）提供 `Discover`（浏览 6 款软件、`[GET]` 安装、`[OPEN]` 启动、`[DEL]` 卸载）与 `Installed` 标签页及底部实时运行输出栏；
   - 终端支持 `brew` / `pkg`（`list`/`search`/`install`/`install-url`/`remove`/`uninstall`/`info`/`run`/`launch`）、`installer -pkg <file>` 与 `open <Name>.app` 直接启动。
 
+### 5.12 图片壁纸引擎、可交互桌面图标与软件快捷方式（`wallpaper.rs`, `shortcuts.rs`, `fb.rs`）
+
+- **纯整数图片壁纸管线（[wallpaper.rs](../kernel/src/gfx/wallpaper.rs) & [fb.rs](../kernel/src/gfx/fb.rs)）**：
+  - 内置无浮点 `decode_bmp`（支持未压缩 `24/32-bit` 正反向扫描行 BMP，超限自动整数降采样至 `<= 512x384`）、`decode_ppm`（二进制 `P6`）及 `encode_bmp_24`（支持 `PaintApp` 直接保存创作并一键 `[SetBG]`）。
+  - `wallpaper::init()` 在 `/home/wmos/Pictures/` 预生成 4 张 macOS 风格渐变山脊/极光 `.bmp` 壁纸（`sequoia.bmp`、`sonoma.bmp`、`aurora.bmp`、`ocean.bmp`），读取 `/disk/wall.cfg` 恢复壁纸源与 `WallpaperFit::{Cover, Stretch, Tile}` 缩放模式并输出 `[wmos] wallpaper ok`。
+  - `fb::blit_rgb_image` 通过 `u64` 整数居中裁剪、X 查找表与行级预打包仅在 `sy` 变化时执行色彩掩码转换，支持全屏无浮空壁纸绘制与 `40x28` Quick Look 缩略图。
+- **桌面图标网格、右键菜单与软件快捷方式（[shortcuts.rs](../kernel/src/gfx/shortcuts.rs) & [desktop.rs](../kernel/src/gfx/desktop.rs)）**：
+  - 启动默认挂载 4 个内置系统桌面图标（`WMOS Disk`、`Pictures`、`App Store`、`Trash`）；首屏布局保留左侧图标栏，开机即可直观点击或预览壁纸。
+  - 安装 `.app` 后可通过 `App Store` 的 `[+DT]`/`[AutoDT]`、`Finder` 预览栏 `[+DT]` 或终端 `brew install <id> --desktop` / `shortcut add <target>` 创建快捷方式，同步生成 `/home/wmos/Desktop/<id>.lnk` 并写入 `/disk/desk.cfg` 持久化；在 `pkg::remove` 卸载软件时自动移除对应桌面快捷方式，防止孤立图标。
+  - 桌面交互支持：单击选中、500ms 内双击启动、左键拖拽落入新网格格点、`topmost_open_hit == None` 处右键打开上下文菜单（新建桌面文件夹/笔记、切换壁纸、清理图标、移除快捷方式），以及 `F4` / 顶栏 `[DT]` 一键切换显示桌面。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
@@ -479,15 +653,26 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - 在编译内核、打包镜像前增加 `python3 --version` 与 `python3 -m py_compile tools/wmos_agent_sdk.py` 检查，完整通过 `./scripts/verify-qemu.sh` 后上传 `wmos-images` 与 `wmos-ci-logs-and-preview`（含 `qemu-bios.log`、`qemu-uefi.log`、`boot-preview.png`、`kiosk-preview.png`）；当触发源为 `v*` 标签（`startsWith(github.ref, 'refs/tags/v')`）时，自动执行 `Publish GitHub Release`（`softprops/action-gh-release@v2`，启用 `generate_release_notes: true` 与 `fail_on_unmatched_files: true`），向 `WMOS ${{ github.ref_name }}` 发布全部 `8` 项 Release 资产。
 - **镜像打包（[scripts/build-images.sh](../scripts/build-images.sh)）**：先将 `user/hello.S` 静态汇编链接为 `dist/hello.elf` 并拷贝至 `iso_root/bin/hello.elf` 与 `::/bin/hello.elf`，随后生成 Hybrid BIOS+UEFI `dist/wmos.iso`、64 MiB GPT（`ef02` 分区 1 `2048:4095` + `ef00` FAT32 分区 2 `4096:+60M`）`dist/wmos.img`、`wmos.qcow2`、`wmos.vmdk`、`wmos.vhd` 与 `SHA256SUMS.txt`。
 - **QEMU 双模式、Mock Hub、授权/沙箱交互与 `hostfwd` Python SDK 闭环（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
-  - **`[1/3]` Legacy BIOS**：`dist/wmos.iso` 校验全部 `26` 项基础启动/初始化标记（包含 `[wmos] pkg ok`、`[wmos] httpd standby (personal mode)` 与 `[wmos] ui plugin=macos`）且无 `PANIC`/`EXCEPTION`。
-  - **`[2/3]` UEFI (OVMF) Boot #1 + Mock Hub + POSIX/macOS Shell + Pluggable UI + Finder/AppStore/Pkg + Kiosk**：保留全部网络/IoT/Modbus/OTA/Fleet/FAT32/License/Sandbox 验证，检验 `uname -a`、`sw_vers`、`pwd`、`mkdir -p /tmp/work`、`echo hello-posix > greet.txt`、`cat greet.txt | grep posix | wc -l`、`cp`、`neofetch`、`ui list`、`ui use classic|terminal|macos`、`defaults write theme light|dark`、`brew search`、`brew install sysbench|worldclock|hello-cli`、`pkg run ...`、`brew list`、`trash put|list|restore demo.txt`、`open finder|store|calc|settings|iot` 并导出 `dist/boot-preview.png`（macOS 桌面截图），再执行 `kiosk` 只读与标牌验证导出 `dist/kiosk-preview.png`。
-  - **`[3/3]` UEFI (OVMF) Boot #2 冷重启持久化 + `/disk/apps.cfg` 恢复 + 按需 `httpd start` + `hostfwd` + Python SDK 冒烟**：验证冷重启自动恢复 `[wmos] pkg ok catalog=6 installed=3` 与默认 `[wmos] httpd standby (personal mode)`，通过串口/键盘注入 `cat /disk/persist.txt` 与 `httpd start`（确认 `[wmos] httpd started port=8080`），随后执行 `python3 tools/wmos_agent_sdk.py --url http://127.0.0.1:18080 --smoke-test` 联调实机 `:8080` 端点并清理临时磁盘。
+  - **`[1/3]` Legacy BIOS**：`dist/wmos.iso` 校验全部 `28` 项基础启动/初始化标记（包含 `[wmos] pkg ok`、`[wmos] wallpaper ok`、`[wmos] shortcuts ok`、`[wmos] httpd standby (personal mode)` 与 `[wmos] ui plugin=macos`）且无 `PANIC`/`EXCEPTION`。
+  - **`[2/3]` UEFI (OVMF) Boot #1 + Mock Hub + POSIX/macOS Shell + Pluggable UI + Wallpaper/Shortcuts/Finder/AppStore + Kiosk**：保留全部网络/IoT/Modbus/OTA/Fleet/FAT32/License/Sandbox 验证，检验 `uname -a`、`sw_vers`、`pwd`、`mkdir -p /tmp/work`、`echo hello-posix > greet.txt`、`cat greet.txt | grep posix | wc -l`、`cp`、`neofetch`、`ui list`、`ui use classic|terminal|macos`、`defaults write theme light|dark`、`brew search`、`brew install sysbench`、`brew install worldclock --desktop`、`brew install hello-cli`、`pkg run ...`、`brew list`、`wallpaper list`、`wallpaper set aurora|sequoia`、`shortcut add sysbench`、`shortcut list`、`desktop icons`、`trash put|list|restore demo.txt`、`open finder|store|calc|settings|iot` 并导出 `dist/boot-preview.png`（macOS 桌面截图），再执行 `kiosk` 只读与标牌验证导出 `dist/kiosk-preview.png`。
+  - **`[3/3]` UEFI (OVMF) Boot #2 冷重启持久化 + `/disk/{apps,wall,desk}.cfg` 恢复 + 按需 `httpd start` + `hostfwd` + Python SDK 冒烟**：验证冷重启自动恢复 `[wmos] pkg ok catalog=6 installed=3`、`[wmos] wallpaper ok source=home/wmos/Pictures/sequoia.bmp`、`[wmos] shortcuts ok built_in=4 user=2` 与默认 `[wmos] httpd standby (personal mode)`，通过串口/键盘注入 `cat /disk/persist.txt` 与 `httpd start`（确认 `[wmos] httpd started port=8080`），随后执行 `python3 tools/wmos_agent_sdk.py --url http://127.0.0.1:18080 --smoke-test` 联调实机 `:8080` 端点并清理临时磁盘。
+
+### 5.12 图片壁纸引擎、可交互桌面图标与软件快捷方式（`wallpaper.rs`, `shortcuts.rs`, `fb.rs`）
+
+- **纯整数图片壁纸管线（[wallpaper.rs](../kernel/src/gfx/wallpaper.rs) & [fb.rs](../kernel/src/gfx/fb.rs)）**：
+  - 内置无浮点 `decode_bmp`（支持未压缩 `24/32-bit` 正反向扫描行 BMP，超限自动整数降采样至 `<= 512x384`）、`decode_ppm`（二进制 `P6`）及 `encode_bmp_24`（支持 `PaintApp` 直接保存创作并一键 `[SetBG]`）。
+  - `wallpaper::init()` 在 `/home/wmos/Pictures/` 预生成 4 张 macOS 风格渐变山脊/极光 `.bmp` 壁纸（`sequoia.bmp`、`sonoma.bmp`、`aurora.bmp`、`ocean.bmp`），读取 `/disk/wall.cfg` 恢复壁纸源与 `WallpaperFit::{Cover, Stretch, Tile}` 缩放模式并输出 `[wmos] wallpaper ok`。
+  - `fb::blit_rgb_image` 通过 `u64` 整数居中裁剪、X 查找表与行级预打包仅在 `sy` 变化时执行色彩掩码转换，支持全屏无浮空壁纸绘制与 `40x28` Quick Look 缩略图。
+- **桌面图标网格、右键菜单与软件快捷方式（[shortcuts.rs](../kernel/src/gfx/shortcuts.rs) & [desktop.rs](../kernel/src/gfx/desktop.rs)）**：
+  - 启动默认挂载 4 个内置系统桌面图标（`WMOS Disk`、`Pictures`、`App Store`、`Trash`）；首屏布局保留左侧图标栏，开机即可直观点击或预览壁纸。
+  - 安装 `.app` 后可通过 `App Store` 的 `[+DT]`/`[AutoDT]`、`Finder` 预览栏 `[+DT]` 或终端 `brew install <id> --desktop` / `shortcut add <target>` 创建快捷方式，同步生成 `/home/wmos/Desktop/<id>.lnk` 并写入 `/disk/desk.cfg` 持久化；在 `pkg::remove` 卸载软件时自动移除对应桌面快捷方式，防止孤立图标。
+  - 桌面交互支持：单击选中、500ms 内双击启动、左键拖拽落入新网格格点、`topmost_open_hit == None` 处右键打开上下文菜单（新建桌面文件夹/笔记、切换壁纸、清理图标、移除快捷方式），以及 `F4` / 顶栏 `[DT]` 一键切换显示桌面。
 
 ---
 
 ## 7. 已知边界与后续演进路线
 
-### 当前已知边界（`v9.0.0`）
+### 当前已知边界（`v10.0.0`）
 
 - **HTTP API 与传输安全边界**：嵌入式 `httpd`（端口 `8080`）提供明文 `HTTP/1.1`（`MAX_CONNS = 8`，请求缓冲上限 `8192 B`）与静态能力头鉴权，尚未内置 TLS 或非对称令牌；物联网主动出站客户端仍保持同步单连接停等状态机且 COM2 采用 PIT 轮询。
 - **沙箱隔离与快照介质边界**：`snap_*` 快照针对 RAMFS 内存文件树（最多 `16` 份，审计日志最多 `64` 条），不自动快照物理 FAT32 `/disk/` 扇区；Ring-3 系统调用继续保持同步执行与 `4` 个基础调用（`SYS_WRITE`/`SYS_GETPID`/`SYS_UPTIME`/`SYS_EXIT`），`SandboxPolicy` 目前限定总系统调用配额与写权限。
@@ -498,6 +683,17 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **第 1 梯队（抢占调度与多核 SMP）**：接入 Local APIC / IOAPIC 与 ACPI MADT 解析，基于既有 `TaskPriority` 开启 AP 多核及硬件定时器抢占式调度，并支持看门狗超时自动恢复与隔离沙箱异步进程池。
 - **第 2 梯队（扩展 POSIX ABI 与磁盘 COW 沙箱）**：增加 `read` / `open` / `close` / `socket` / `connect` / `spawn` / `waitpid` 系统调用及基于 FAT32 写时复制（Copy-on-Write）层的持久化沙箱工作区。
 - **第 3 梯队（mTLS/Ed25519 签名与多节点编排）**：为 `:8080` 控制面与 OTA 升级引入 Ed25519 非对称签验与轻量 TLS，对接集群化 Fleet 标牌与多 Agent 并发工作台。
+
+### 5.12 图片壁纸引擎、可交互桌面图标与软件快捷方式（`wallpaper.rs`, `shortcuts.rs`, `fb.rs`）
+
+- **纯整数图片壁纸管线（[wallpaper.rs](../kernel/src/gfx/wallpaper.rs) & [fb.rs](../kernel/src/gfx/fb.rs)）**：
+  - 内置无浮点 `decode_bmp`（支持未压缩 `24/32-bit` 正反向扫描行 BMP，超限自动整数降采样至 `<= 512x384`）、`decode_ppm`（二进制 `P6`）及 `encode_bmp_24`（支持 `PaintApp` 直接保存创作并一键 `[SetBG]`）。
+  - `wallpaper::init()` 在 `/home/wmos/Pictures/` 预生成 4 张 macOS 风格渐变山脊/极光 `.bmp` 壁纸（`sequoia.bmp`、`sonoma.bmp`、`aurora.bmp`、`ocean.bmp`），读取 `/disk/wall.cfg` 恢复壁纸源与 `WallpaperFit::{Cover, Stretch, Tile}` 缩放模式并输出 `[wmos] wallpaper ok`。
+  - `fb::blit_rgb_image` 通过 `u64` 整数居中裁剪、X 查找表与行级预打包仅在 `sy` 变化时执行色彩掩码转换，支持全屏无浮空壁纸绘制与 `40x28` Quick Look 缩略图。
+- **桌面图标网格、右键菜单与软件快捷方式（[shortcuts.rs](../kernel/src/gfx/shortcuts.rs) & [desktop.rs](../kernel/src/gfx/desktop.rs)）**：
+  - 启动默认挂载 4 个内置系统桌面图标（`WMOS Disk`、`Pictures`、`App Store`、`Trash`）；首屏布局保留左侧图标栏，开机即可直观点击或预览壁纸。
+  - 安装 `.app` 后可通过 `App Store` 的 `[+DT]`/`[AutoDT]`、`Finder` 预览栏 `[+DT]` 或终端 `brew install <id> --desktop` / `shortcut add <target>` 创建快捷方式，同步生成 `/home/wmos/Desktop/<id>.lnk` 并写入 `/disk/desk.cfg` 持久化；在 `pkg::remove` 卸载软件时自动移除对应桌面快捷方式，防止孤立图标。
+  - 桌面交互支持：单击选中、500ms 内双击启动、左键拖拽落入新网格格点、`topmost_open_hit == None` 处右键打开上下文菜单（新建桌面文件夹/笔记、切换壁纸、清理图标、移除快捷方式），以及 `F4` / 顶栏 `[DT]` 一键切换显示桌面。
 
 ---
 

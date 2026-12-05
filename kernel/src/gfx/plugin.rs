@@ -4,6 +4,7 @@ use crate::arch::rtc;
 use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
 use crate::gfx::ui::StackBuf;
+use crate::gfx::wallpaper;
 use crate::net::{self, httpd};
 
 pub const APP_COUNT: usize = 9;
@@ -93,6 +94,7 @@ pub enum ChromeHit {
     None,
     MenuToggle(usize),
     SpotlightToggle,
+    ShowDesktop,
     ThemeCycle,
     UiCycle,
     DockOrTab(usize),
@@ -171,16 +173,20 @@ impl UiShellPlugin for MacOsPlugin {
     }
 
     fn draw_background(&self, fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) {
+        let bg_h = ctx.screen_h.saturating_sub(MACOS_MENU_BAR_H);
+        if wallpaper::render_to(fb, 0, MACOS_MENU_BAR_H, ctx.screen_w, bg_h) {
+            return;
+        }
         fb.fill_gradient_v(
             0,
             MACOS_MENU_BAR_H,
             ctx.screen_w,
-            ctx.screen_h.saturating_sub(MACOS_MENU_BAR_H),
+            bg_h,
             ctx.pal.desktop_top,
             ctx.pal.desktop_bottom,
         );
         if ctx.screen_w >= 640 && ctx.screen_h >= 460 {
-            let brand = "WMOS v9.0.0 Sequoia Personal Desktop // F1 Find | F2 UI | F3 Theme";
+            let brand = "WMOS v10.0.0 Sequoia Desktop // F1 Find | F2 UI | F3 Theme | F4 Desktop";
             let bw = brand.len() * 8;
             let bx = ctx.screen_w.saturating_sub(bw) / 2;
             fb.draw_str(bx, MACOS_MENU_BAR_H + 8, brand, ctx.pal.text_muted, None);
@@ -223,15 +229,21 @@ impl UiShellPlugin for MacOsPlugin {
             }
         }
 
-        // Right-side status tray: [Find] + [macOS] + Clock
+        // Right-side status tray: [DT] + [Find] + Clock
         let find_w = 50usize;
         let find_x = w.saturating_sub(find_w + 8);
+        let dt_w = 30usize;
+        let dt_x = find_x.saturating_sub(dt_w + 6);
         let find_bg = if ctx.spotlight_open {
             pal.accent
         } else {
             pal.surface_alt
         };
-        if find_x > 330 {
+        if dt_x > 330 {
+            fb.fill_rounded_rect(dt_x, 3, dt_w, MACOS_MENU_BAR_H - 7, 4, pal.surface_alt);
+            fb.draw_rounded_rect_outline(dt_x, 3, dt_w, MACOS_MENU_BAR_H - 7, 4, pal.bar_border);
+            fb.draw_str(dt_x + 7, 8, "DT", pal.text_primary, None);
+
             fb.fill_rounded_rect(find_x, 3, find_w, MACOS_MENU_BAR_H - 7, 4, find_bg);
             fb.draw_rounded_rect_outline(find_x, 3, find_w, MACOS_MENU_BAR_H - 7, 4, pal.bar_border);
             let fg = if ctx.spotlight_open { color::WHITE } else { pal.text_primary };
@@ -261,7 +273,7 @@ impl UiShellPlugin for MacOsPlugin {
             let _ = write!(tray, "{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second);
         }
         let tray_w = tray.as_str().len() * 8;
-        let tray_x = find_x.saturating_sub(tray_w + 12);
+        let tray_x = dt_x.saturating_sub(tray_w + 10);
         if tray_x > 332 {
             fb.draw_str(tray_x, 8, tray.as_str(), pal.text_muted, None);
         }
@@ -318,7 +330,12 @@ impl UiShellPlugin for MacOsPlugin {
         if my < MACOS_MENU_BAR_H {
             let find_w = 50usize;
             let find_x = w.saturating_sub(find_w + 8);
-            if find_x > 330 && mx >= find_x && mx < find_x + find_w {
+            let dt_w = 30usize;
+            let dt_x = find_x.saturating_sub(dt_w + 6);
+            if dt_x > 330 && mx >= dt_x && mx < dt_x + dt_w {
+                return ChromeHit::ShowDesktop;
+            }
+            if dt_x > 330 && mx >= find_x && mx < find_x + find_w {
                 return ChromeHit::SpotlightToggle;
             }
             let menus: [(usize, usize, usize); 5] = [
@@ -373,6 +390,9 @@ impl UiShellPlugin for ClassicPlugin {
 
     fn draw_background(&self, fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) {
         let work_h = ctx.screen_h.saturating_sub(CLASSIC_TASKBAR_H);
+        if wallpaper::render_to(fb, 0, 0, ctx.screen_w, work_h) {
+            return;
+        }
         fb.fill_gradient_v(
             0,
             0,
@@ -385,7 +405,7 @@ impl UiShellPlugin for ClassicPlugin {
             fb.draw_str(
                 24,
                 14,
-                "WMOS v9.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight",
+                "WMOS v10.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop",
                 ctx.pal.text_muted,
                 None,
             );
@@ -549,7 +569,7 @@ impl UiShellPlugin for TerminalPlugin {
         fb.draw_str(
             10,
             by + 7,
-            "WMOS v9.0.0 TTY | F2: Switch UI (macOS/Classic) | cmd: ui use macos",
+            "WMOS v10.0.0 TTY | F2: Switch UI (macOS/Classic) | cmd: ui use macos",
             ctx.pal.text_muted,
             None,
         );

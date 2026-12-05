@@ -21,6 +21,7 @@ pub enum KeyEvent {
     F1,
     F2,
     F3,
+    F4,
     Ctrl(u8),
 }
 
@@ -158,6 +159,7 @@ pub fn on_irq() {
         0x3B => push_event(KeyEvent::F1),
         0x3C => push_event(KeyEvent::F2),
         0x3D => push_event(KeyEvent::F3),
+        0x3E => push_event(KeyEvent::F4),
         code => {
             let idx = code as usize;
             if idx < NORMAL_MAP.len() {

@@ -11,6 +11,8 @@ use crate::drivers::{ahci, e1000, mouse, pci};
 use crate::fs;
 use crate::gfx::color::{self, Color, Theme};
 use crate::gfx::plugin::UiPluginId;
+use crate::gfx::shortcuts;
+use crate::gfx::wallpaper::{self, WallpaperFit};
 use crate::iot::{self, fleet};
 use crate::license::{self, ApplianceMode, LicenseTier};
 use crate::mem::{heap, pmm, vmm};
@@ -27,7 +29,7 @@ const MAX_INPUT_LEN: usize = 160;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 91] = [
+const COMMANDS: [&str; 94] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "sleep", "true", "false", "seq", "expr",
     "pwd", "cd", "ls", "ll", "mkdir", "rmdir", "cp", "mv", "rm", "touch", "cat", "write", "append",
@@ -36,7 +38,7 @@ const COMMANDS: [&str; 91] = [
     "pbpaste", "open", "exec", "lspci", "ps", "top", "wdt", "disks", "lsblk", "ifconfig", "ip",
     "ping", "udp", "dhcp", "ipset", "http", "mqtt", "modbus", "mcu", "iot", "ota", "fleet",
     "kiosk", "license", "appliance", "snap", "sandbox", "httpd", "ui", "defaults", "theme",
-    "brew", "pkg", "installer", "trash",
+    "brew", "pkg", "installer", "trash", "wallpaper", "shortcut", "desktop",
 ];
 
 const EXTRA_BUILTINS: [&str; 5] = ["spotlight", "echo", "clear", "reboot", "poweroff"];
@@ -53,6 +55,8 @@ pub enum ShellAction {
     SetKiosk(bool),
     SetUiPlugin(UiPluginId),
     ToggleSpotlight,
+    ShowDesktop,
+    RefreshDesktop,
 }
 
 struct TermLine {
@@ -110,7 +114,7 @@ impl TerminalState {
             last_exit_ok: true,
         };
 
-        term.push_line("[wmos] boot ok (v9.0.0 Personal Desktop)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v10.0.0 Personal Desktop)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -261,7 +265,9 @@ impl TerminalState {
                 self.lines.clear();
                 ShellAction::None
             }
-            KeyEvent::Ctrl(_) | KeyEvent::F1 | KeyEvent::F2 | KeyEvent::F3 => ShellAction::None,
+            KeyEvent::Ctrl(_) | KeyEvent::F1 | KeyEvent::F2 | KeyEvent::F3 | KeyEvent::F4 => {
+                ShellAction::None
+            }
             KeyEvent::Up => {
                 if !self.history.is_empty() {
                     let next_idx = match self.history_idx {
@@ -595,7 +601,7 @@ impl TerminalState {
                     color::TERM_CYAN,
                 ));
                 out.push((
-                    String::from("macOS : sw_vers, uname, neofetch, open <app|file>, brew, pkg, installer, trash, ui, defaults, spotlight"),
+                    String::from("macOS : sw_vers, uname, neofetch, open, brew, pkg, installer, trash, wallpaper, shortcut, desktop, ui, defaults"),
                     color::TERM_GREEN,
                 ));
                 out.push((
@@ -1298,13 +1304,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 9.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 10.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("9.0.0"), color::TERM_GREEN));
+                    out.push((String::from("10.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1315,8 +1321,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Personal Desktop"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 9.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M900"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 10.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M1000"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{}",
@@ -1409,7 +1415,10 @@ impl TerminalState {
                 let topic = args.first().map(|s| s.as_str()).unwrap_or("wmos");
                 let desc = match topic {
                     "ui" => "ui [list|info|use <macos|classic|terminal|kiosk>] - hot-swap pluggable UI shell",
-                    "defaults" => "defaults <read|write <ui|theme> <val>> - macOS user preferences",
+                    "defaults" => "defaults <read|write <ui|theme|wallpaper> <val>> - macOS user preferences",
+                    "wallpaper" => "wallpaper <status|list|set <preset|path>|fit <cover|stretch|tile>|pull ...> - set desktop BG",
+                    "shortcut" => "shortcut <list|add <target> [label]|rm <id>|open <id>> - manage Desktop icons",
+                    "desktop" => "desktop <show|icons|cleanup> - toggle Show Desktop (F4) or clean icon grid",
                     "sw_vers" => "sw_vers - print macOS-compatible WMOS version metadata",
                     "grep" => "grep [-i|-n] <pattern> [file] - filter matching lines (supports pipelines)",
                     "httpd" => "httpd [status|start|stop] - opt-in port 8080 web/API server (default OFF)",
@@ -1425,7 +1434,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v9.0.0 x86_64 (Sequoia)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v10.0.0 x86_64 (Sequoia)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -1543,8 +1552,10 @@ impl TerminalState {
             "defaults" => {
                 let sub = args.first().map(|s| s.as_str()).unwrap_or("read");
                 if sub == "read" {
+                    let wp = wallpaper::info();
                     out.push((format!("ui = {}", self.active_ui.id()), color::TERM_CYAN));
                     out.push((format!("theme = {}", self.active_theme.name()), color::TERM_CYAN));
+                    out.push((format!("wallpaper = {} ({})", wp.source, wp.fit.as_str()), color::TERM_CYAN));
                 } else if sub == "write" && args.len() >= 3 {
                     let key = args[1].as_str();
                     let val = args[2].as_str();
@@ -1558,18 +1569,29 @@ impl TerminalState {
                             out.push((format!("defaults: theme = {}", th.name()), color::TERM_GREEN));
                             return (out, true, ShellAction::SetTheme(th));
                         }
+                    } else if key == "wallpaper" {
+                        match wallpaper::set_from_path(val) {
+                            Ok(info) => {
+                                out.push((format!("defaults: wallpaper = {}", info.source), color::TERM_GREEN));
+                                return (out, true, ShellAction::RefreshDesktop);
+                            }
+                            Err(e) => {
+                                out.push((format!("defaults: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
                     }
-                    out.push((String::from("defaults: invalid domain/value (use ui|theme)"), color::DOT_RED));
+                    out.push((String::from("defaults: invalid domain/value (use ui|theme|wallpaper)"), color::DOT_RED));
                     return (out, false, ShellAction::None);
                 } else {
-                    out.push((String::from("Usage: defaults <read | write <ui|theme> <val>>"), color::TERM_AMBER));
+                    out.push((String::from("Usage: defaults <read | write <ui|theme|wallpaper> <val>>"), color::TERM_AMBER));
                 }
             }
             "spotlight" => {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v9.0.0 | Arch: x86_64 (Rust no_std Sequoia Personal)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v10.0.0 | Arch: x86_64 (Rust no_std Sequoia Personal)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -1757,11 +1779,20 @@ impl TerminalState {
                     }
                     "install" => {
                         let Some(id) = args.get(1) else {
-                            out.push((String::from("Usage: brew install <id>"), color::TERM_AMBER));
+                            out.push((String::from("Usage: brew install <id> [--desktop]"), color::TERM_AMBER));
                             return (out, false, ShellAction::None);
                         };
+                        let make_shortcut = args.iter().any(|a| a == "--desktop" || a == "-d");
                         match pkg::install(id) {
-                            Ok(p) => out.push((format!("Installed {} -> /{}", p.bundle_name, p.bundle_path), color::TERM_GREEN)),
+                            Ok(p) => {
+                                out.push((format!("Installed {} -> /{}", p.bundle_name, p.bundle_path), color::TERM_GREEN));
+                                if make_shortcut {
+                                    if let Ok(sc) = shortcuts::add_package(&p.id, None) {
+                                        out.push((format!("Created Desktop shortcut '{}' (grid {},{})", sc.label, sc.col, sc.row), color::TERM_CYAN));
+                                        return (out, true, ShellAction::RefreshDesktop);
+                                    }
+                                }
+                            }
                             Err(e) => {
                                 out.push((String::from(e), color::DOT_RED));
                                 return (out, false, ShellAction::None);
@@ -1902,6 +1933,203 @@ impl TerminalState {
                         out.push((format!("Emptied Trash ({} item(s))", n), color::TERM_GREEN));
                     }
                     _ => out.push((String::from("Usage: trash <list|put <file>|restore <name> [dir]|empty>"), color::TERM_AMBER)),
+                }
+            }
+            "wallpaper" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+                match sub {
+                    "status" | "info" => {
+                        let wp = wallpaper::info();
+                        if wp.is_image {
+                            out.push((
+                                format!("Wallpaper: /{} ({}x{}) | fit={}", wp.source, wp.width, wp.height, wp.fit.as_str()),
+                                color::TERM_GREEN,
+                            ));
+                        } else {
+                            out.push((format!("Wallpaper: gradient | fit={}", wp.fit.as_str()), color::TERM_CYAN));
+                        }
+                    }
+                    "list" => {
+                        out.push((String::from("Presets: sequoia, sonoma, aurora, ocean, gradient"), color::TERM_CYAN));
+                        for p in wallpaper::list_available() {
+                            out.push((format!("  /{}", p), color::TEXT_PRIMARY));
+                        }
+                    }
+                    "set" => {
+                        let Some(raw) = args.get(1) else {
+                            out.push((String::from("Usage: wallpaper set <sequoia|sonoma|aurora|ocean|gradient|path.bmp>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        let resolved = if wallpaper::PRESETS.contains(&raw.as_str()) || raw == "paint" || raw == "none" || raw == "off" {
+                            raw.clone()
+                        } else {
+                            let abs = self.resolve_path(raw);
+                            String::from(self.to_fs_path(&abs))
+                        };
+                        match wallpaper::set_from_path(&resolved) {
+                            Ok(wp) => {
+                                if wp.is_image {
+                                    out.push((format!("Wallpaper set -> /{} ({}x{})", wp.source, wp.width, wp.height), color::TERM_GREEN));
+                                } else {
+                                    out.push((String::from("Wallpaper set -> theme gradient"), color::TERM_GREEN));
+                                }
+                                return (out, true, ShellAction::RefreshDesktop);
+                            }
+                            Err(e) => {
+                                out.push((format!("wallpaper: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "fit" => {
+                        let Some(mode_str) = args.get(1) else {
+                            out.push((String::from("Usage: wallpaper fit <cover|stretch|tile>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        if let Some(fit) = WallpaperFit::from_str(mode_str) {
+                            wallpaper::set_fit(fit);
+                            out.push((format!("Wallpaper fit -> {}", fit.as_str()), color::TERM_GREEN));
+                            return (out, true, ShellAction::RefreshDesktop);
+                        } else {
+                            out.push((String::from("Unknown fit mode (use cover, stretch, tile)"), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                    "pull" if args.len() >= 4 => {
+                        if let (Some(ip), Ok(port)) = (net::parse_ipv4(&args[1]), args[2].parse::<u16>()) {
+                            let dest_opt = args.get(4).map(|s| s.as_str());
+                            match wallpaper::set_from_http(ip, port, &args[3], dest_opt) {
+                                Ok(wp) => {
+                                    out.push((format!("Downloaded wallpaper -> /{} ({}x{})", wp.source, wp.width, wp.height), color::TERM_GREEN));
+                                    return (out, true, ShellAction::RefreshDesktop);
+                                }
+                                Err(e) => {
+                                    out.push((format!("wallpaper pull: {}", e), color::DOT_RED));
+                                    return (out, false, ShellAction::None);
+                                }
+                            }
+                        } else {
+                            out.push((String::from("Usage: wallpaper pull <ip> <port> <url_path> [dest.bmp]"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                    _ => out.push((
+                        String::from("Usage: wallpaper <status|list|set <preset|path>|fit <cover|stretch|tile>|pull <ip> <port> <path>>"),
+                        color::TERM_AMBER,
+                    )),
+                }
+            }
+            "shortcut" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("list");
+                match sub {
+                    "list" | "ls" => {
+                        for sc in shortcuts::list() {
+                            let tag = if sc.is_builtin { "[SYS]" } else { "[LNK]" };
+                            out.push((
+                                format!("{} {:10} '{}' -> {}:{} @({},{})", tag, sc.id, sc.label, sc.target.kind_code(), sc.target.value_str(), sc.col, sc.row),
+                                if sc.is_builtin { color::TEXT_MUTED } else { color::TERM_GREEN },
+                            ));
+                        }
+                    }
+                    "add" | "pin" => {
+                        let Some(target_raw) = args.get(1) else {
+                            out.push((String::from("Usage: shortcut add <pkg|app|file|dir> [label]"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        let resolved = if target_raw.starts_with('/') || target_raw.contains('/') {
+                            let abs = self.resolve_path(target_raw);
+                            String::from(self.to_fs_path(&abs))
+                        } else {
+                            target_raw.clone()
+                        };
+                        let lbl = args.get(2).map(|s| s.as_str());
+                        match shortcuts::add_target(&resolved, lbl) {
+                            Ok(sc) => {
+                                out.push((format!("Added shortcut '{}' ({}) at ({},{})", sc.label, sc.id, sc.col, sc.row), color::TERM_GREEN));
+                                return (out, true, ShellAction::RefreshDesktop);
+                            }
+                            Err(e) => {
+                                out.push((format!("shortcut: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "rm" | "remove" | "del" => {
+                        let Some(id) = args.get(1) else {
+                            out.push((String::from("Usage: shortcut rm <id|label>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        match shortcuts::remove(id) {
+                            Ok(()) => {
+                                out.push((format!("Removed shortcut '{}'", id), color::TERM_AMBER));
+                                return (out, true, ShellAction::RefreshDesktop);
+                            }
+                            Err(e) => {
+                                out.push((format!("shortcut: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "open" => {
+                        let Some(id) = args.get(1) else {
+                            out.push((String::from("Usage: shortcut open <id|label>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        if let Some(sc) = shortcuts::list().into_iter().find(|s| s.id.eq_ignore_ascii_case(id) || s.label.eq_ignore_ascii_case(id)) {
+                            match sc.target {
+                                shortcuts::ShortcutTarget::BuiltinApp(idx) => {
+                                    return (out, true, ShellAction::OpenApp(idx));
+                                }
+                                shortcuts::ShortcutTarget::Package(ref pid) => {
+                                    match pkg::launch(pid) {
+                                        Ok(LaunchResult::Output(txt)) => {
+                                            for l in txt.lines() {
+                                                out.push((String::from(l), color::TERM_GREEN));
+                                            }
+                                            return (out, true, ShellAction::None);
+                                        }
+                                        Ok(LaunchResult::OpenApp(app_idx)) => return (out, true, ShellAction::OpenApp(app_idx)),
+                                        Ok(LaunchResult::OpenFile(f)) => return (out, true, ShellAction::OpenInNotepad(f)),
+                                        Err(e) => {
+                                            out.push((String::from(e), color::DOT_RED));
+                                            return (out, false, ShellAction::None);
+                                        }
+                                    }
+                                }
+                                shortcuts::ShortcutTarget::File(ref f) => {
+                                    return (out, true, ShellAction::OpenInNotepad(f.clone()));
+                                }
+                                shortcuts::ShortcutTarget::Dir(_) => {
+                                    return (out, true, ShellAction::OpenApp(2));
+                                }
+                            }
+                        } else {
+                            out.push((format!("Shortcut '{}' not found", id), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                    _ => out.push((String::from("Usage: shortcut <list|add <target> [label]|rm <id>|open <id>>"), color::TERM_AMBER)),
+                }
+            }
+            "desktop" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("icons");
+                match sub {
+                    "show" | "toggle" => {
+                        return (out, true, ShellAction::ShowDesktop);
+                    }
+                    "icons" | "list" => {
+                        let list = shortcuts::list();
+                        out.push((format!("Desktop icons: {} total", list.len()), color::TERM_CYAN));
+                        for sc in &list {
+                            out.push((format!("  {} [{}] @({},{})", sc.label, sc.glyph, sc.col, sc.row), color::TEXT_PRIMARY));
+                        }
+                    }
+                    "cleanup" => {
+                        shortcuts::clean_up_grid(8);
+                        out.push((String::from("Cleaned up Desktop icon grid"), color::TERM_GREEN));
+                        return (out, true, ShellAction::RefreshDesktop);
+                    }
+                    _ => out.push((String::from("Usage: desktop <show|icons|cleanup>"), color::TERM_AMBER)),
                 }
             }
             "theme" => {
@@ -2370,8 +2598,8 @@ impl TerminalState {
                 out.push((msg, color::TEXT_PRIMARY));
             }
             "about" => {
-                out.push((String::from("wmos v9.0.0 - macOS Sequoia Personal Desktop OS"), color::TERM_CYAN));
-                out.push((String::from("Finder + App Store (.app) + Mac/Linux POSIX Shell + Optional Services"), color::TEXT_MUTED));
+                out.push((String::from("wmos v10.0.0 - macOS Sequoia Personal Desktop OS"), color::TERM_CYAN));
+                out.push((String::from("Wallpapers + Desktop Shortcuts + Finder + App Store (.app) + POSIX Shell"), color::TEXT_MUTED));
             }
             "reboot" => {
                 self.push_line("Rebooting system", color::TERM_AMBER);

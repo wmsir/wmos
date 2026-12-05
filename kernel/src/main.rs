@@ -57,7 +57,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v9.0.0)");
+    serial_println!("[wmos] boot ok (v10.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -185,6 +185,8 @@ pub extern "C" fn kmain() -> ! {
     serial_println!("[wmos] sandbox ok");
 
     pkg::init();
+    gfx::wallpaper::init();
+    gfx::shortcuts::init();
 
     net::httpd::init();
     serial_println!("[wmos] httpd standby (personal mode)");

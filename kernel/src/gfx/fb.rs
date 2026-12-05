@@ -356,6 +356,111 @@ impl Framebuffer {
         self.fill_gradient_rows(rx, ry, rw, clamped_end - ry, 0, total_h, top, bottom);
     }
 
+    /// Blits a decoded RGB image (`img_w x img_h`) into `(dx, dy, dw, dh)` using pure integer math.
+    /// `fit`: `0 = Cover`, `1 = Stretch`, `2 = Tile`.
+    pub fn blit_rgb_image(
+        &mut self,
+        dx: usize,
+        dy: usize,
+        dw: usize,
+        dh: usize,
+        img_w: usize,
+        img_h: usize,
+        pixels: &[Color],
+        fit: u8,
+    ) {
+        if dw == 0
+            || dh == 0
+            || img_w == 0
+            || img_h == 0
+            || pixels.len() < img_w.saturating_mul(img_h)
+        {
+            return;
+        }
+        let x_end = dx.saturating_add(dw).min(self.info.width);
+        let y_end = dy.saturating_add(dh).min(self.info.height);
+        if dx >= x_end || dy >= y_end {
+            return;
+        }
+        let draw_w = x_end - dx;
+        let draw_h = y_end - dy;
+
+        let (crop_x, crop_y, crop_w, crop_h) = if fit == 0 {
+            let lhs = (img_w as u64).saturating_mul(dh as u64);
+            let rhs = (dw as u64).saturating_mul(img_h as u64);
+            if lhs > rhs {
+                let cw = (((dw as u64) * (img_h as u64)) / (dh as u64))
+                    .max(1)
+                    .min(img_w as u64) as usize;
+                ((img_w - cw) / 2, 0usize, cw, img_h)
+            } else {
+                let ch = (((dh as u64) * (img_w as u64)) / (dw as u64))
+                    .max(1)
+                    .min(img_h as u64) as usize;
+                (0usize, (img_h - ch) / 2, img_w, ch)
+            }
+        } else {
+            (0usize, 0usize, img_w, img_h)
+        };
+
+        let mut src_x_lut = Vec::with_capacity(draw_w);
+        for px in 0..draw_w {
+            let sx = match fit {
+                0 => crop_x + (((px as u64) * (crop_w as u64)) / (dw as u64)) as usize,
+                1 => (((px as u64) * (img_w as u64)) / (dw as u64)) as usize,
+                _ => px % img_w,
+            };
+            src_x_lut.push(sx.min(img_w - 1));
+        }
+
+        let mut row_packed = alloc::vec![0u32; img_w];
+        let mut last_sy: Option<usize> = None;
+
+        for py in 0..draw_h {
+            let sy = match fit {
+                0 => crop_y + (((py as u64) * (crop_h as u64)) / (dh as u64)) as usize,
+                1 => (((py as u64) * (img_h as u64)) / (dh as u64)) as usize,
+                _ => py % img_h,
+            }
+            .min(img_h - 1);
+
+            if last_sy != Some(sy) {
+                let row_off = sy * img_w;
+                for i in 0..img_w {
+                    row_packed[i] = pixels[row_off + i].pack(&self.info);
+                }
+                last_sy = Some(sy);
+            }
+
+            let dst_y = dy + py;
+            if let Some(ref mut bb) = self.backbuffer {
+                let dst_start = dst_y * self.info.width + dx;
+                let dst_slice = &mut bb[dst_start..dst_start + draw_w];
+                for (px, &sx) in src_x_lut.iter().enumerate() {
+                    dst_slice[px] = row_packed[sx];
+                }
+            } else {
+                for (px, &sx) in src_x_lut.iter().enumerate() {
+                    self.put_pixel_raw(dx + px, dst_y, row_packed[sx]);
+                }
+            }
+        }
+    }
+
+    /// Blits a scaled cover-fit thumbnail of `pixels` into `(dx, dy, dw, dh)`.
+    pub fn blit_rgb_thumbnail(
+        &mut self,
+        dx: usize,
+        dy: usize,
+        dw: usize,
+        dh: usize,
+        img_w: usize,
+        img_h: usize,
+        pixels: &[Color],
+    ) {
+        self.blit_rgb_image(dx, dy, dw, dh, img_w, img_h, pixels, 0);
+    }
+
     pub fn draw_hline(&mut self, x: usize, y: usize, w: usize, color: Color) {
         self.fill_rect(x, y, w, 1, color);
     }

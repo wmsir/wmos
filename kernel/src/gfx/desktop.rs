@@ -11,7 +11,7 @@ use crate::drivers::{e1000, mouse, pci};
 use crate::fs;
 use crate::gfx::apps::{
     AppStoreAction, AppStoreApp, CalculatorApp, FilesAction, FilesApp, IotApp, NotepadApp,
-    PaintApp, SettingsAction, SettingsApp,
+    PaintAction, PaintApp, SettingsAction, SettingsApp,
 };
 use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
@@ -19,9 +19,11 @@ use crate::gfx::kiosk;
 use crate::gfx::plugin::{
     self, APP_COUNT, ChromeHit, MACOS_MENU_BAR_H, TAB_LABELS, UiChromeContext, UiPluginId,
 };
+use crate::gfx::shortcuts::{self, DesktopShortcut, ShortcutTarget};
 use crate::gfx::ui::{
     BORDER_W, CURSOR_H, CURSOR_W, CursorLayer, StackBuf, Window, WindowButton, draw_progress_bar,
 };
+use crate::gfx::wallpaper;
 use crate::iot;
 use crate::license;
 use crate::mem::{heap, pmm};
@@ -40,6 +42,8 @@ const CLASSIC_START_X: usize = 8;
 const CLASSIC_START_W: usize = 196;
 const CLASSIC_ITEM_H: usize = 20;
 const CLASSIC_ITEM_COUNT: usize = 13;
+const ICON_CELL_W: usize = 78;
+const ICON_CELL_H: usize = 72;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WindowVis {
@@ -56,11 +60,24 @@ struct DragState {
 }
 
 #[derive(Clone)]
+struct DesktopContextMenu {
+    x: usize,
+    y: usize,
+    icon_id: Option<String>,
+}
+
+#[derive(Clone)]
+struct IconDragState {
+    id: String,
+}
+
+#[derive(Clone)]
 enum SpotlightTarget {
     App(usize),
     Pkg(String),
     Ui(UiPluginId),
     Theme(Theme),
+    Wallpaper(String),
     File(String),
 }
 
@@ -96,6 +113,14 @@ pub struct DesktopState {
     spotlight_open: bool,
     spotlight_query: String,
     calc_kbd_focused: bool,
+    selected_icon: Option<String>,
+    last_icon_click: Option<(String, u64)>,
+    icon_drag: Option<IconDragState>,
+    ctx_menu: Option<DesktopContextMenu>,
+    desktop_revealed: bool,
+    pre_reveal_vis: [WindowVis; WIN_COUNT],
+    next_desk_dir_id: usize,
+    next_desk_note_id: usize,
     drag: Option<DragState>,
     prev_buttons: u8,
     mouse_logged: bool,
@@ -128,6 +153,17 @@ impl DesktopState {
         terminal.set_active_ui(initial_plugin);
         terminal.set_active_theme(Theme::Dark);
 
+        let init_vis = [
+            WindowVis::Open,
+            WindowVis::Open,
+            WindowVis::Closed,
+            WindowVis::Closed,
+            WindowVis::Closed,
+            WindowVis::Closed,
+            WindowVis::Closed,
+            WindowVis::Closed,
+            WindowVis::Closed,
+        ];
         let mut desktop = Self {
             fb,
             summary,
@@ -136,17 +172,7 @@ impl DesktopState {
             ui_plugin: initial_plugin,
             prev_non_kiosk_plugin: initial_plugin,
             wins,
-            vis: [
-                WindowVis::Open,
-                WindowVis::Open,
-                WindowVis::Closed,
-                WindowVis::Closed,
-                WindowVis::Closed,
-                WindowVis::Closed,
-                WindowVis::Closed,
-                WindowVis::Closed,
-                WindowVis::Closed,
-            ],
+            vis: init_vis,
             maximized: [false; WIN_COUNT],
             saved_rects: default_rects,
             default_rects,
@@ -164,6 +190,14 @@ impl DesktopState {
             spotlight_open: false,
             spotlight_query: String::new(),
             calc_kbd_focused: false,
+            selected_icon: None,
+            last_icon_click: None,
+            icon_drag: None,
+            ctx_menu: None,
+            desktop_revealed: false,
+            pre_reveal_vis: init_vis,
+            next_desk_dir_id: 1,
+            next_desk_note_id: 1,
             drag: None,
             prev_buttons: 0,
             mouse_logged: false,
@@ -282,6 +316,10 @@ impl DesktopState {
         if ev == KeyEvent::F3 {
             let next_th = self.theme.next();
             self.set_theme(next_th);
+            return;
+        }
+        if ev == KeyEvent::F4 && self.ui_plugin != UiPluginId::Kiosk {
+            self.toggle_show_desktop();
             return;
         }
         if self.ui_plugin == UiPluginId::Kiosk {
@@ -424,6 +462,16 @@ impl DesktopState {
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
                 self.fb.present_all();
             }
+            ShellAction::ShowDesktop => {
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.toggle_show_desktop();
+            }
+            ShellAction::RefreshDesktop => {
+                self.finder.refresh();
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+            }
             _ if need_open_or_focus || (ev == KeyEvent::Enter && self.vis[2] == WindowVis::Open) => {
                 self.redraw_scene_to_backbuffer();
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
@@ -485,6 +533,10 @@ impl DesktopState {
             if self.spotlight_open {
                 self.spotlight_open = false;
                 need_full_redraw = true;
+            } else if self.ctx_menu.is_some() && self.handle_ctx_menu_click(mx, my) {
+                self.redraw_full_with_cursor();
+                self.last_mouse_pos = (mx, my);
+                return;
             } else if self.menu_open.is_some() && self.handle_menu_click(mx, my) {
                 self.cursor.restore(&mut self.fb);
                 self.redraw_scene_to_backbuffer();
@@ -493,6 +545,7 @@ impl DesktopState {
                 self.fb.present_all();
                 return;
             } else {
+                self.ctx_menu = None;
                 let hit = {
                     let ctx = build_chrome_ctx(
                         w,
@@ -521,6 +574,12 @@ impl DesktopState {
                         self.spotlight_open = !self.spotlight_open;
                         self.spotlight_query.clear();
                         need_full_redraw = true;
+                    }
+                    ChromeHit::ShowDesktop => {
+                        self.menu_open = None;
+                        self.toggle_show_desktop();
+                        self.last_mouse_pos = (mx, my);
+                        return;
                     }
                     ChromeHit::ThemeCycle => {
                         self.set_theme(self.theme.next());
@@ -613,6 +672,21 @@ impl DesktopState {
                                                         need_full_redraw = true;
                                                     }
                                                 }
+                                                Some(FilesAction::SetWallpaper(path)) => {
+                                                    let _ = wallpaper::set_from_path(&path);
+                                                    need_full_redraw = true;
+                                                }
+                                                Some(FilesAction::PinShortcut(spec)) => {
+                                                    let _ = shortcuts::add_target(&spec, None);
+                                                    self.finder.refresh();
+                                                    need_full_redraw = true;
+                                                }
+                                                Some(FilesAction::OpenShortcut(path)) => {
+                                                    if let Some(target) = shortcuts::parse_lnk_file(&path) {
+                                                        self.activate_shortcut_target(&target);
+                                                        need_full_redraw = true;
+                                                    }
+                                                }
                                                 None if changed => {
                                                     dirty_win = Some(2);
                                                 }
@@ -631,7 +705,13 @@ impl DesktopState {
                                             }
                                         }
                                         5 => {
-                                            if self.paint.handle_mouse(&self.wins[5], mx, my, true, right, true) {
+                                            let (changed, pact) =
+                                                self.paint.handle_mouse(&self.wins[5], mx, my, true, right, true);
+                                            if let Some(PaintAction::SetWallpaper(path)) = pact {
+                                                let _ = wallpaper::set_from_path(&path);
+                                                self.finder.refresh();
+                                                need_full_redraw = true;
+                                            } else if changed {
                                                 dirty_win = Some(5);
                                             }
                                         }
@@ -648,7 +728,7 @@ impl DesktopState {
                                                     self.open_and_focus(3);
                                                     need_full_redraw = true;
                                                 }
-                                                Some(AppStoreAction::RefreshFinder) => {
+                                                Some(AppStoreAction::RefreshDesktop) => {
                                                     self.finder.refresh();
                                                     need_full_redraw = true;
                                                 }
@@ -669,6 +749,15 @@ impl DesktopState {
                                                         self.set_theme(th);
                                                         return;
                                                     }
+                                                    SettingsAction::SetWallpaper(preset) => {
+                                                        let _ = wallpaper::set_from_path(preset);
+                                                        need_full_redraw = true;
+                                                    }
+                                                    SettingsAction::CycleWallpaperFit => {
+                                                        let cur = wallpaper::info();
+                                                        wallpaper::set_fit(cur.fit.next());
+                                                        need_full_redraw = true;
+                                                    }
                                                     SettingsAction::ToggleHttpd => {
                                                         httpd::set_enabled(!httpd::is_enabled());
                                                         need_full_redraw = true;
@@ -684,13 +773,79 @@ impl DesktopState {
                                         _ => {}
                                     }
                                 }
+                            } else {
+                                // Click landed on Desktop icon or bare Wallpaper area
+                                self.calc_kbd_focused = false;
+                                if let Some(sc) = self.hit_test_desktop_icon(mx, my) {
+                                    let now = pit::ticks();
+                                    let is_dbl = self.last_icon_click.as_ref().map_or(false, |(prev_id, pt)| {
+                                        prev_id == &sc.id && now.wrapping_sub(*pt) <= 50
+                                    });
+                                    self.selected_icon = Some(sc.id.clone());
+                                    if is_dbl {
+                                        self.last_icon_click = None;
+                                        self.icon_drag = None;
+                                        self.activate_shortcut_target(&sc.target);
+                                    } else {
+                                        self.last_icon_click = Some((sc.id.clone(), now));
+                                        self.icon_drag = Some(IconDragState { id: sc.id });
+                                    }
+                                    need_full_redraw = true;
+                                } else {
+                                    if self.selected_icon.take().is_some() {
+                                        need_full_redraw = true;
+                                    }
+                                    self.last_icon_click = None;
+                                }
                             }
+                        } else if self.ui_plugin == UiPluginId::Terminal {
+                            self.selected_icon = None;
                         }
                     }
                 }
             }
         } else if !left {
             self.drag = None;
+            if let Some(idrag) = self.icon_drag.take() {
+                if self.ui_plugin != UiPluginId::Terminal {
+                    let work = plugin::get_plugin(self.ui_plugin).work_area(w, h);
+                    let max_rows = (work.3.saturating_sub(16) / ICON_CELL_H).max(1);
+                    let max_cols = (work.2.saturating_sub(20) / ICON_CELL_W).max(1);
+                    let col = mx.saturating_sub(work.0 + 10) / ICON_CELL_W;
+                    let row = my.saturating_sub(work.1 + 8) / ICON_CELL_H;
+                    shortcuts::move_icon(
+                        &idrag.id,
+                        col.min(max_cols.saturating_sub(1)),
+                        row.min(max_rows.saturating_sub(1)),
+                    );
+                    need_full_redraw = true;
+                }
+            }
+        }
+
+        if right_just && self.ui_plugin != UiPluginId::Terminal && !self.spotlight_open {
+            if let Some(top_idx) = self.topmost_open_hit(mx, my) {
+                if top_idx == 5 && !self.wins[5].title_bar_hit_test(mx, my) {
+                    if self.focus_window(5) {
+                        need_full_redraw = true;
+                    }
+                    let (changed, _) =
+                        self.paint.handle_mouse(&self.wins[5], mx, my, false, true, true);
+                    if changed {
+                        dirty_win = Some(5);
+                    }
+                }
+            } else {
+                self.menu_open = None;
+                let hit_icon = self.hit_test_desktop_icon(mx, my);
+                self.selected_icon = hit_icon.as_ref().map(|s| s.id.clone());
+                self.ctx_menu = Some(DesktopContextMenu {
+                    x: mx,
+                    y: my,
+                    icon_id: hit_icon.map(|s| s.id),
+                });
+                need_full_redraw = true;
+            }
         }
 
         if left {
@@ -717,13 +872,13 @@ impl DesktopState {
                 if let Some(top_idx) = self.topmost_open_hit(mx, my) {
                     if top_idx == 5
                         && !self.wins[5].title_bar_hit_test(mx, my)
-                        && self.paint.handle_mouse(&self.wins[5], mx, my, true, right, false)
+                        && self.paint.handle_mouse(&self.wins[5], mx, my, true, right, false).0
                     {
                         dirty_win = Some(5);
                     }
                 }
             }
-        } else if right && self.vis[5] == WindowVis::Open {
+        } else if right && !right_just && self.vis[5] == WindowVis::Open {
             if let Some(top_idx) = self.topmost_open_hit(mx, my) {
                 if top_idx == 5 && !self.wins[5].title_bar_hit_test(mx, my) {
                     if self.focus_window(5) {
@@ -731,7 +886,8 @@ impl DesktopState {
                     }
                     if self
                         .paint
-                        .handle_mouse(&self.wins[5], mx, my, false, true, right_just)
+                        .handle_mouse(&self.wins[5], mx, my, false, true, false)
+                        .0
                     {
                         dirty_win = Some(5);
                     }
@@ -1072,6 +1228,7 @@ impl DesktopState {
                 pal,
             );
         } else {
+            self.draw_desktop_icons();
             let macos_style = plug.is_macos_style();
             for i in 0..WIN_COUNT {
                 let idx = self.z_order[i];
@@ -1099,6 +1256,9 @@ impl DesktopState {
 
         if self.menu_open.is_some() {
             self.draw_open_menu();
+        }
+        if self.ctx_menu.is_some() {
+            self.draw_ctx_menu();
         }
         if self.spotlight_open {
             self.draw_spotlight_overlay();
@@ -1145,7 +1305,7 @@ impl DesktopState {
             0 => (8usize, 6usize),
             1 => (48usize, 3usize),
             2 => (196usize, 6usize),
-            3 => (244usize, 5usize),
+            3 => (244usize, 6usize),
             _ => (292usize, 4usize),
         };
         let mw = 178usize;
@@ -1244,8 +1404,8 @@ impl DesktopState {
                 "Theme: Sequoia Light",
                 "Theme: Ocean",
                 "Theme: Amber",
-                "Cycle Theme (F3)",
-                "",
+                "Next Wallpaper",
+                "Show Desktop (F4)",
             ],
             _ => [
                 "UI: macOS Desktop",
@@ -1347,7 +1507,10 @@ impl DesktopState {
             (3, 1) => self.set_theme(Theme::Light),
             (3, 2) => self.set_theme(Theme::Ocean),
             (3, 3) => self.set_theme(Theme::Amber),
-            (3, 4) => self.set_theme(self.theme.next()),
+            (3, 4) => {
+                let _ = wallpaper::cycle_preset();
+            }
+            (3, 5) => self.toggle_show_desktop(),
             (4, 0) => self.set_ui_plugin(UiPluginId::MacOs),
             (4, 1) => self.set_ui_plugin(UiPluginId::Classic),
             (4, 2) => self.set_ui_plugin(UiPluginId::Terminal),
@@ -1400,6 +1563,18 @@ impl DesktopState {
                 });
             }
         }
+        if !q.is_empty() {
+            for &preset in &wallpaper::PRESETS {
+                let full = format!("Wallpaper: {}", preset);
+                if full.to_ascii_lowercase().contains(&q) || "wallpaper".contains(&q) {
+                    list.push(SpotlightMatch {
+                        label: full,
+                        kind: "BG ",
+                        target: SpotlightTarget::Wallpaper(String::from(preset)),
+                    });
+                }
+            }
+        }
         for f in fs::list() {
             if !q.is_empty() && f.name.to_ascii_lowercase().contains(&q) {
                 list.push(SpotlightMatch {
@@ -1441,6 +1616,11 @@ impl DesktopState {
                 }
                 SpotlightTarget::Theme(th) => {
                     self.set_theme(th);
+                    return;
+                }
+                SpotlightTarget::Wallpaper(preset) => {
+                    let _ = wallpaper::set_from_path(&preset);
+                    self.redraw_full_with_cursor();
                     return;
                 }
                 SpotlightTarget::File(name) => {
@@ -1496,8 +1676,277 @@ impl DesktopState {
             }
             let fg = if i == 0 { color::WHITE } else { pal.text_primary };
             let line = format!("[{}] {}", m.kind, m.label);
-            draw_clipped_line(&mut self.fb, sx + 18, ry + 3, sw - 36, ry + 16, &line, fg);
+        draw_clipped_line(&mut self.fb, sx + 18, ry + 3, sw - 36, ry + 16, &line, fg);
         }
+    }
+
+    fn toggle_show_desktop(&mut self) {
+        if self.ui_plugin == UiPluginId::Kiosk || self.ui_plugin == UiPluginId::Terminal {
+            return;
+        }
+        let any_open = self.vis.iter().any(|&v| v == WindowVis::Open);
+        if any_open {
+            self.pre_reveal_vis = self.vis;
+            for i in 0..WIN_COUNT {
+                if self.vis[i] == WindowVis::Open {
+                    self.vis[i] = WindowVis::Minimized;
+                    self.wins[i].active = false;
+                }
+            }
+            self.desktop_revealed = true;
+            crate::serial_println!("[wmos] desktop show");
+        } else if self.desktop_revealed {
+            self.vis = self.pre_reveal_vis;
+            self.desktop_revealed = false;
+            self.focus_next_open();
+            crate::serial_println!("[wmos] desktop restore");
+        }
+        self.redraw_full_with_cursor();
+    }
+
+    fn activate_shortcut_target(&mut self, target: &ShortcutTarget) {
+        if self.ui_plugin == UiPluginId::Terminal {
+            self.set_ui_plugin(UiPluginId::MacOs);
+        }
+        match target {
+            ShortcutTarget::BuiltinApp(idx) if *idx < WIN_COUNT => {
+                if *idx == 2 {
+                    self.finder.refresh();
+                }
+                self.open_and_focus(*idx);
+            }
+            ShortcutTarget::Package(id) => {
+                if let Ok(res) = pkg::launch(id) {
+                    self.apply_launch_result(res);
+                }
+            }
+            ShortcutTarget::Dir(dir) => {
+                self.finder.navigate_to(dir);
+                self.open_and_focus(2);
+            }
+            ShortcutTarget::File(path) => {
+                if path.ends_with(".lnk") {
+                    if let Some(sub) = shortcuts::parse_lnk_file(path) {
+                        self.activate_shortcut_target(&sub);
+                    }
+                } else if wallpaper::is_image_path(path) {
+                    let parent = path.rsplit_once('/').map(|p| p.0).unwrap_or("");
+                    self.finder.navigate_to(parent);
+                    self.open_and_focus(2);
+                } else if path.ends_with(".elf") {
+                    if let Some(bytes) = fs::read(path) {
+                        match elf::run_elf(&bytes) {
+                            Ok(out) => {
+                                for line in out.stdout.lines() {
+                                    self.terminal.push_line(line, color::TERM_GREEN);
+                                }
+                                self.terminal.push_line(
+                                    &format!("ELF exit={}", out.exit_code),
+                                    color::TERM_CYAN,
+                                );
+                            }
+                            Err(e) => self.terminal.push_line(e, color::DOT_RED),
+                        }
+                        self.open_and_focus(1);
+                    }
+                } else {
+                    self.notepad.open_file(path);
+                    self.open_and_focus(3);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn icon_rect(&self, sc: &DesktopShortcut) -> (usize, usize, usize, usize) {
+        let work = plugin::get_plugin(self.ui_plugin).work_area(self.fb.width(), self.fb.height());
+        let max_rows = (work.3.saturating_sub(16) / ICON_CELL_H).max(1);
+        let x = work.0 + 10 + sc.col * ICON_CELL_W;
+        let y = work.1 + 8 + (sc.row % max_rows) * ICON_CELL_H;
+        (x, y, ICON_CELL_W - 4, ICON_CELL_H - 4)
+    }
+
+    fn hit_test_desktop_icon(&self, mx: usize, my: usize) -> Option<DesktopShortcut> {
+        for sc in shortcuts::list() {
+            let (ix, iy, iw, ih) = self.icon_rect(&sc);
+            if mx >= ix && mx < ix + iw && my >= iy && my < iy + ih {
+                return Some(sc);
+            }
+        }
+        None
+    }
+
+    fn draw_desktop_icons(&mut self) {
+        if self.ui_plugin == UiPluginId::Terminal || self.ui_plugin == UiPluginId::Kiosk {
+            return;
+        }
+        let pal = self.theme.palette();
+        let icons = shortcuts::list();
+        for sc in icons.iter() {
+            let (cx, cy, cw, ch) = self.icon_rect(sc);
+            let sel = self.selected_icon.as_deref() == Some(sc.id.as_str());
+            if sel {
+                self.fb.fill_rounded_rect(cx, cy, cw, ch, 7, pal.surface_alt);
+                self.fb.draw_rounded_rect_outline(cx, cy, cw, ch, 7, pal.accent_bright);
+            }
+
+            let tile_w = 40usize;
+            let tile_h = 34usize;
+            let tx = cx + cw.saturating_sub(tile_w) / 2;
+            let ty = cy + 4;
+            self.fb.fill_rounded_rect(tx + 2, ty + 2, tile_w, tile_h, 7, pal.shadow);
+            self.fb.fill_rounded_rect(tx, ty, tile_w, tile_h, 7, sc.color);
+            self.fb.draw_rounded_rect_outline(
+                tx,
+                ty,
+                tile_w,
+                tile_h,
+                7,
+                if sel { color::WHITE } else { pal.dock_border },
+            );
+
+            let gw = sc.glyph.len() * 8;
+            let gx = tx + tile_w.saturating_sub(gw) / 2;
+            self.fb.draw_str(gx, ty + 13, sc.glyph.as_str(), color::WHITE, None);
+
+            if !sc.is_builtin {
+                self.fb.fill_rounded_rect(tx.saturating_sub(1), ty + tile_h - 10, 11, 11, 2, color::WHITE);
+                self.fb.draw_char(tx + 1, ty + tile_h - 9, '^', Color::rgb(18, 24, 38), None);
+            }
+
+            let shown = sc.label.len().min(9);
+            let lw = shown * 8;
+            let pill_w = lw + 8;
+            let px = cx + cw.saturating_sub(pill_w) / 2;
+            let py = ty + tile_h + 6;
+            let pill_bg = if sel { pal.accent } else { Color::rgb(12, 16, 28) };
+            self.fb.fill_rounded_rect(px, py, pill_w, 13, 4, pill_bg);
+            for (ci, ch_val) in sc.label.chars().take(shown).enumerate() {
+                self.fb.draw_char(px + 4 + ci * 8, py + 3, ch_val, color::WHITE, None);
+            }
+        }
+    }
+
+    fn ctx_menu_entries(icon_id: Option<&str>) -> Vec<(&'static str, usize)> {
+        let mut items = Vec::new();
+        if let Some(iid) = icon_id {
+            items.push(("Open", 10));
+            if let Some(sc) = shortcuts::list().into_iter().find(|s| s.id == iid) {
+                if let ShortcutTarget::File(ref p) = sc.target {
+                    if wallpaper::is_image_path(p) {
+                        items.push(("Set as Wallpaper", 11));
+                    }
+                }
+                if !sc.is_builtin {
+                    items.push(("Remove Shortcut", 12));
+                }
+            }
+            items.push(("Clean Up Icons", 6));
+        } else {
+            items.push(("New Desktop Folder", 1));
+            items.push(("New Desktop Note", 2));
+            items.push(("Next Wallpaper", 3));
+            items.push(("Wallpaper Settings", 4));
+            items.push(("Open App Store", 5));
+            items.push(("Show Desktop (F4)", 7));
+            items.push(("Clean Up Icons", 6));
+        }
+        items
+    }
+
+    fn ctx_menu_geom(&self, menu: &DesktopContextMenu) -> (usize, usize, usize, usize, Vec<(&'static str, usize)>) {
+        let entries = Self::ctx_menu_entries(menu.icon_id.as_deref());
+        let mw = 164usize;
+        let mh = entries.len() * 20 + 8;
+        let mx = menu.x.min(self.fb.width().saturating_sub(mw + 8));
+        let my = menu.y.min(self.fb.height().saturating_sub(mh + 8));
+        (mx, my, mw, mh, entries)
+    }
+
+    fn draw_ctx_menu(&mut self) {
+        let Some(ref menu) = self.ctx_menu else {
+            return;
+        };
+        let (mx, my, mw, mh, entries) = self.ctx_menu_geom(menu);
+        let pal = self.theme.palette();
+        self.fb.fill_rounded_rect(mx + 3, my + 3, mw, mh, 6, pal.shadow);
+        self.fb.fill_rounded_rect(mx, my, mw, mh, 6, pal.dock_bg);
+        self.fb.draw_rounded_rect_outline(mx, my, mw, mh, 6, pal.accent_bright);
+        for (i, (lbl, act)) in entries.iter().enumerate() {
+            let iy = my + 4 + i * 20;
+            let fg = if *act == 12 { color::TERM_AMBER } else { pal.text_primary };
+            self.fb.draw_str(mx + 10, iy + 6, lbl, fg, None);
+        }
+    }
+
+    fn handle_ctx_menu_click(&mut self, mx: usize, my: usize) -> bool {
+        let Some(menu) = self.ctx_menu.take() else {
+            return false;
+        };
+        let (gx, gy, gw, gh, entries) = self.ctx_menu_geom(&menu);
+        if mx < gx || mx >= gx + gw || my < gy + 4 || my >= gy + gh - 4 {
+            return true;
+        }
+        let idx = (my - (gy + 4)) / 20;
+        let Some((_, act)) = entries.get(idx).copied() else {
+            return true;
+        };
+        match act {
+            1 => {
+                let path = format!("home/wmos/Desktop/Folder_{}", self.next_desk_dir_id);
+                self.next_desk_dir_id += 1;
+                let _ = fs::mkdir(&path);
+                let _ = shortcuts::add_target(&path, None);
+                self.finder.refresh();
+            }
+            2 => {
+                let path = format!("home/wmos/Desktop/Note_{}.txt", self.next_desk_note_id);
+                self.next_desk_note_id += 1;
+                let _ = fs::write(&path, b"Desktop note\n");
+                let _ = shortcuts::add_target(&path, None);
+                self.finder.refresh();
+            }
+            3 => {
+                let _ = wallpaper::cycle_preset();
+            }
+            4 => self.open_and_focus(7),
+            5 => self.open_and_focus(6),
+            6 => {
+                let work = plugin::get_plugin(self.ui_plugin).work_area(self.fb.width(), self.fb.height());
+                let max_rows = (work.3.saturating_sub(16) / ICON_CELL_H).max(1);
+                shortcuts::clean_up_grid(max_rows);
+            }
+            7 => {
+                self.toggle_show_desktop();
+            }
+            10 => {
+                if let Some(ref iid) = menu.icon_id {
+                    if let Some(sc) = shortcuts::list().into_iter().find(|s| &s.id == iid) {
+                        self.activate_shortcut_target(&sc.target);
+                    }
+                }
+            }
+            11 => {
+                if let Some(ref iid) = menu.icon_id {
+                    if let Some(sc) = shortcuts::list().into_iter().find(|s| &s.id == iid) {
+                        if let ShortcutTarget::File(ref p) = sc.target {
+                            let _ = wallpaper::set_from_path(p);
+                        }
+                    }
+                }
+            }
+            12 => {
+                if let Some(ref iid) = menu.icon_id {
+                    let _ = shortcuts::remove(iid);
+                    if self.selected_icon.as_deref() == Some(iid.as_str()) {
+                        self.selected_icon = None;
+                    }
+                    self.finder.refresh();
+                }
+            }
+            _ => {}
+        }
+        true
     }
 }
 
@@ -1547,15 +1996,16 @@ fn compute_initial_windows(
 ) -> ([Window; WIN_COUNT], [(usize, usize, usize, usize); WIN_COUNT]) {
     let (wx, wy, ww, wh) = work;
     let gap = if ww >= 1000 { 22 } else { 14 };
-    let side = if ww >= 1000 { 28 } else { 14 };
+    let left_strip = if ww >= 860 { 92usize } else { 0usize };
+    let side = if ww >= 1000 { 22 } else { 14 };
 
     let (r0, r1) = if ww >= 740 {
-        let usable_w = ww.saturating_sub(side * 2 + gap);
-        let left_w = ((usable_w * 45) / 100).clamp(310, 470);
-        let right_w = usable_w.saturating_sub(left_w).clamp(320, 580);
-        let start_x = wx + ww.saturating_sub(left_w + gap + right_w) / 2;
-        let top_off = if wh >= 440 { 26 } else { 8 };
-        let win_h = wh.saturating_sub(top_off + 10).clamp(240, 456);
+        let avail_w = ww.saturating_sub(left_strip + side * 2 + gap);
+        let left_w = ((avail_w * 43) / 100).clamp(290, 440);
+        let right_w = avail_w.saturating_sub(left_w).clamp(320, 560);
+        let start_x = wx + left_strip + (ww.saturating_sub(left_strip + left_w + gap + right_w)) / 2;
+        let top_off = if wh >= 440 { 22 } else { 8 };
+        let win_h = wh.saturating_sub(top_off + 10).clamp(240, 446);
         let win_y = wy + top_off + wh.saturating_sub(top_off + win_h) / 3;
         (
             (start_x, win_y, left_w, win_h),
@@ -1571,13 +2021,13 @@ fn compute_initial_windows(
         )
     };
 
-    let fw = 540usize.min(ww.saturating_sub(24));
+    let fw = 540usize.min(ww.saturating_sub(left_strip + 24));
     let fh = 360usize.min(wh.saturating_sub(20));
-    let r2 = (wx + 36, wy + 22, fw, fh);
+    let r2 = (wx + left_strip + 24, wy + 22, fw, fh);
 
     let nw = 430usize.min(ww.saturating_sub(32));
     let nh = 310usize.min(wh.saturating_sub(24));
-    let r3 = (wx + 96, wy + 36, nw, nh);
+    let r3 = (wx + left_strip + 48, wy + 36, nw, nh);
 
     let cw = 260usize.min(ww.saturating_sub(32));
     let ch = 300usize.min(wh.saturating_sub(24));
@@ -1585,14 +2035,14 @@ fn compute_initial_windows(
 
     let pw = 400usize.min(ww.saturating_sub(32));
     let ph = 300usize.min(wh.saturating_sub(24));
-    let r5 = (wx + 72, wy + 28, pw, ph);
+    let r5 = (wx + left_strip + 36, wy + 28, pw, ph);
 
     let sw = 500usize.min(ww.saturating_sub(24));
     let sh = 360usize.min(wh.saturating_sub(20));
     let r6 = (wx + ww.saturating_sub(sw) / 2, wy + wh.saturating_sub(sh) / 2, sw, sh);
 
-    let cfgw = 440usize.min(ww.saturating_sub(32));
-    let cfgh = 290usize.min(wh.saturating_sub(24));
+    let cfgw = 460usize.min(ww.saturating_sub(32));
+    let cfgh = 330usize.min(wh.saturating_sub(20));
     let r7 = (wx + ww.saturating_sub(cfgw) / 2, wy + wh.saturating_sub(cfgh) / 2, cfgw, cfgh);
 
     let iw = 470usize.min(ww.saturating_sub(32));
@@ -1660,7 +2110,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v9.0.0 (x86_64 Personal)",
+        "OS      : wmos v10.0.0 (x86_64 Personal)",
         pal.text_primary,
     );
     y += line_step;

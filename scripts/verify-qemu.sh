@@ -534,12 +534,18 @@ if os.path.exists(sock_path):
             "open iot",
             "brew search",
             "brew install sysbench",
-            "brew install worldclock",
+            "brew install worldclock --desktop",
             "brew install hello-cli",
             "pkg run sysbench",
             "pkg run worldclock",
             "pkg run hello-cli",
             "brew list",
+            "wallpaper list",
+            "wallpaper set aurora",
+            "wallpaper set sequoia",
+            "shortcut add sysbench",
+            "shortcut list",
+            "desktop icons",
             "trash put demo.txt",
             "trash list",
             "trash restore demo.txt",
@@ -578,6 +584,10 @@ if os.path.exists(sock_path):
                         and "[wmos] pkg install worldclock ok" in content
                         and "[wmos] pkg install hello-cli ok" in content
                         and "[wmos] pkg launch hello-cli ok" in content
+                        and "[wmos] wallpaper set home/wmos/Pictures/aurora.bmp" in content
+                        and "[wmos] wallpaper set home/wmos/Pictures/sequoia.bmp" in content
+                        and "[wmos] shortcut add worldclock" in content
+                        and "[wmos] shortcut add sysbench" in content
                         and "[wmos] trash restore demo.txt" in content
                         and "[wmos] cmd: open store" in content
                     ):
@@ -734,6 +744,8 @@ assert_log() {
         "[wmos] license ok"
         "[wmos] sandbox ok"
         "[wmos] pkg ok"
+        "[wmos] wallpaper ok"
+        "[wmos] shortcuts ok"
         "[wmos] httpd standby (personal mode)"
         "[wmos] ui plugin=macos"
         "[wmos] com2 mcu uart ok"
@@ -817,6 +829,10 @@ for uefi_marker in \
     "[wmos] pkg launch sysbench ok" \
     "[wmos] pkg launch worldclock ok" \
     "[wmos] pkg launch hello-cli ok" \
+    "[wmos] wallpaper set home/wmos/Pictures/aurora.bmp" \
+    "[wmos] wallpaper set home/wmos/Pictures/sequoia.bmp" \
+    "[wmos] shortcut add worldclock" \
+    "[wmos] shortcut add sysbench" \
     "[wmos] trash move demo.txt -> .Trash/demo.txt" \
     "[wmos] trash restore demo.txt" \
     "[wmos] cmd: open finder" \
@@ -980,6 +996,8 @@ assert_log "dist/qemu-uefi-reboot.log" "UEFI-Reboot"
 for reboot_marker in \
     "[wmos] fs cat disk/persist.txt ok" \
     "[wmos] pkg ok catalog=6 installed=3" \
+    "[wmos] wallpaper ok source=home/wmos/Pictures/sequoia.bmp" \
+    "[wmos] shortcuts ok built_in=4 user=2" \
     "[wmos] httpd started port=8080" \
     "tier=PRO" \
     "[wmos] agent allow snap_list" \
@@ -998,8 +1016,8 @@ do
 done
 
 echo "=== Verification Summary ==="
-echo "BIOS log: PASSED (all 24 required markers present, no PANIC/EXCEPTION)"
-echo "UEFI Boot #1 log: PASSED (all 24 + FAT32 + e1000/IoT/Modbus/OTA/Fleet/License/Sandbox/Kiosk markers present)"
+echo "BIOS log: PASSED (all 28 required markers present, no PANIC/EXCEPTION)"
+echo "UEFI Boot #1 log: PASSED (all 28 + FAT32 + e1000/IoT/Modbus/OTA/Fleet/License/Sandbox/Wallpaper/Shortcuts/Kiosk markers present)"
 echo "Mock IoT Hub log: PASSED (HTTP, MQTT, UDP, MCU, Modbus FC03/FC06, OTA ELF, Fleet signage verified)"
 echo "mtools check: PASSED (::/PERSIST.TXT contains 'hello-v4')"
 echo "UEFI Boot #2 (cold reboot + hostfwd :18080 -> :8080 + Python Agent SDK): PASSED (tier=PRO persisted, all SDK smoke tests PASSED)"

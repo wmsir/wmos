@@ -7,7 +7,9 @@ use crate::fs;
 use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
 use crate::gfx::plugin::UiPluginId;
+use crate::gfx::shortcuts;
 use crate::gfx::ui::{BORDER_W, Window};
+use crate::gfx::wallpaper::{self, WallpaperImage};
 use crate::iot::{self, DeviceKind};
 use crate::license;
 use crate::net::{self, httpd};
@@ -38,6 +40,10 @@ fn is_disk_readonly_path(name: &str) -> bool {
     } else {
         false
     }
+}
+
+pub enum PaintAction {
+    SetWallpaper(String),
 }
 
 pub struct PaintApp {
@@ -164,6 +170,16 @@ impl PaintApp {
             draw_button(fb, clr_x, size_y, 52, 18, "Clear", color::TASKBAR_TAB_INACTIVE);
         }
 
+        let save_x = ox + 256;
+        if save_x + 44 < ox + cw {
+            draw_button(fb, save_x, size_y, 42, 18, "Save", color::ACCENT);
+        }
+
+        let bg_x = ox + 302;
+        if bg_x + 54 < ox + cw {
+            draw_button(fb, bg_x, size_y, 52, 18, "SetBG", color::DOT_GREEN);
+        }
+
         if let Some((cx, cy, vw, vh)) = Self::canvas_viewport(win) {
             fb.draw_rect_outline(cx - 1, cy - 1, vw + 2, vh + 2, 1, color::WIN_BORDER);
             for py in 0..vh {
@@ -183,10 +199,10 @@ impl PaintApp {
         left: bool,
         right: bool,
         just_pressed: bool,
-    ) -> bool {
+    ) -> (bool, Option<PaintAction>) {
         if !left && !right {
             self.last_pt = None;
-            return false;
+            return (false, None);
         }
 
         let (ox, oy) = win.client_origin();
@@ -196,19 +212,42 @@ impl PaintApp {
                 let sy = oy + 5;
                 if mx >= sx && mx < sx + 18 && my >= sy && my < sy + 18 {
                     self.active_swatch = i;
-                    return true;
+                    return (true, None);
                 }
             }
             let size_x = ox + 158;
             let size_y = oy + 5;
             if mx >= size_x && mx < size_x + 32 && my >= size_y && my < size_y + 18 {
                 self.brush_radius = if self.brush_radius <= 1 { 3 } else { 1 };
-                return true;
+                return (true, None);
             }
             let clr_x = ox + 198;
             if mx >= clr_x && mx < clr_x + 52 && my >= size_y && my < size_y + 18 {
                 self.clear_canvas();
-                return true;
+                return (true, None);
+            }
+            let save_x = ox + 256;
+            if mx >= save_x && mx < save_x + 42 && my >= size_y && my < size_y + 18 {
+                let bmp = wallpaper::encode_bmp_24(PAINT_CANVAS_W, PAINT_CANVAS_H, &self.canvas);
+                let _ = fs::write("home/wmos/Pictures/paint.bmp", &bmp);
+                if fs::is_disk_mounted() && !fs::is_disk_readonly() {
+                    let _ = fs::write("/disk/paint.bmp", &bmp);
+                }
+                return (true, None);
+            }
+            let bg_x = ox + 302;
+            if mx >= bg_x && mx < bg_x + 52 && my >= size_y && my < size_y + 18 {
+                let bmp = wallpaper::encode_bmp_24(PAINT_CANVAS_W, PAINT_CANVAS_H, &self.canvas);
+                let _ = fs::write("home/wmos/Pictures/paint.bmp", &bmp);
+                if fs::is_disk_mounted() && !fs::is_disk_readonly() {
+                    let _ = fs::write("/disk/paint.bmp", &bmp);
+                }
+                return (
+                    true,
+                    Some(PaintAction::SetWallpaper(String::from(
+                        "home/wmos/Pictures/paint.bmp",
+                    ))),
+                );
             }
         }
 
@@ -225,12 +264,12 @@ impl PaintApp {
                 let (px0, py0) = self.last_pt.unwrap_or((lx, ly));
                 self.stroke_canvas(px0, py0, lx, ly, rad, col);
                 self.last_pt = Some((lx, ly));
-                return true;
+                return (true, None);
             }
         }
 
         self.last_pt = None;
-        false
+        (false, None)
     }
 }
 
@@ -444,6 +483,9 @@ pub enum FilesAction {
     OpenFile(String),
     LaunchPkg(String),
     ExecElf(String),
+    SetWallpaper(String),
+    PinShortcut(String),
+    OpenShortcut(String),
 }
 
 #[derive(Clone)]
@@ -453,17 +495,21 @@ struct FinderItem {
     is_disk: bool,
     is_dir: bool,
     is_app: bool,
+    is_img: bool,
+    is_lnk: bool,
     size: usize,
 }
 
 const FINDER_SIDEBAR_W: usize = 96;
 const FINDER_PREVIEW_H: usize = 46;
-const FINDER_SIDEBAR_ITEMS: [(&str, &str); 7] = [
-    ("Desktop", "home/wmos/Desktop"),
-    ("Documents", "home/wmos/Documents"),
-    ("Apps", "Applications"),
-    ("Home", "home/wmos"),
+const FINDER_SIDEBAR_ITEMS: [(&str, &str); 9] = [
     ("All Root", ""),
+    ("Desktop", "home/wmos/Desktop"),
+    ("Home", "home/wmos"),
+    ("Documents", "home/wmos/Documents"),
+    ("Pictures", "home/wmos/Pictures"),
+    ("Downloads", "home/wmos/Downloads"),
+    ("Apps", "Applications"),
     ("Disk", "disk"),
     ("Trash", ".Trash"),
 ];
@@ -477,6 +523,7 @@ pub struct FilesApp {
     clipboard_src: Option<String>,
     renaming: bool,
     rename_buf: String,
+    thumb_cache: Option<(String, WallpaperImage)>,
     next_note_id: usize,
     next_dir_id: usize,
     status: String,
@@ -493,6 +540,7 @@ impl FilesApp {
             clipboard_src: None,
             renaming: false,
             rename_buf: String::new(),
+            thumb_cache: None,
             next_note_id: 1,
             next_dir_id: 1,
             status: String::from("Ready"),
@@ -506,17 +554,52 @@ impl FilesApp {
         self.renaming
     }
 
+    pub fn navigate_to(&mut self, dir: &str) {
+        self.cwd = String::from(dir.trim().trim_matches('/'));
+        self.selected = None;
+        self.renaming = false;
+        self.refresh();
+    }
+
+    fn update_thumb_cache(&mut self) {
+        let Some(item) = self.selected.and_then(|i| self.entries.get(i)) else {
+            self.thumb_cache = None;
+            return;
+        };
+        if !item.is_img {
+            self.thumb_cache = None;
+            return;
+        }
+        if self
+            .thumb_cache
+            .as_ref()
+            .map_or(false, |(p, _)| p == &item.full_path)
+        {
+            return;
+        }
+        if let Some(bytes) = fs::read(&item.full_path) {
+            if let Ok(img) = wallpaper::decode_image(&bytes) {
+                self.thumb_cache = Some((item.full_path.clone(), img));
+                return;
+            }
+        }
+        self.thumb_cache = None;
+    }
+
     pub fn refresh(&mut self) {
         self.entries.clear();
         if self.cwd == "disk" {
             for entry in fs::list_disk() {
                 let short = entry.name.strip_prefix("disk/").unwrap_or(&entry.name);
+                let is_img = wallpaper::is_image_path(short);
                 self.entries.push(FinderItem {
                     name: String::from(short),
                     full_path: entry.name,
                     is_disk: true,
                     is_dir: false,
                     is_app: false,
+                    is_img,
+                    is_lnk: false,
                     size: entry.size,
                 });
             }
@@ -528,6 +611,8 @@ impl FilesApp {
                     is_disk: false,
                     is_dir: false,
                     is_app: false,
+                    is_img: wallpaper::is_image_path(&entry.name),
+                    is_lnk: false,
                     size: entry.size,
                 });
             }
@@ -544,6 +629,8 @@ impl FilesApp {
                     is_disk: true,
                     is_dir: true,
                     is_app: false,
+                    is_img: false,
+                    is_lnk: false,
                     size: 0,
                 });
             }
@@ -556,6 +643,8 @@ impl FilesApp {
                             is_disk: false,
                             is_dir: true,
                             is_app: rest.ends_with(".app"),
+                            is_img: false,
+                            is_lnk: false,
                             size: 0,
                         });
                     }
@@ -564,12 +653,16 @@ impl FilesApp {
             for entry in fs::list() {
                 if let Some(rest) = entry.name.strip_prefix(&prefix) {
                     if !rest.contains('/') && !(self.cwd.is_empty() && rest.starts_with(".Trash")) {
+                        let is_img = wallpaper::is_image_path(rest);
+                        let is_lnk = rest.ends_with(".lnk");
                         self.entries.push(FinderItem {
                             name: String::from(rest),
                             full_path: entry.name,
                             is_disk: false,
                             is_dir: false,
                             is_app: false,
+                            is_img,
+                            is_lnk,
                             size: entry.size,
                         });
                     }
@@ -592,6 +685,7 @@ impl FilesApp {
                 self.scroll = 0;
             }
         }
+        self.update_thumb_cache();
     }
 
     pub fn handle_key(&mut self, ev: KeyEvent) -> bool {
@@ -687,6 +781,10 @@ impl FilesApp {
                             self.refresh();
                             self.status = String::from("Opened dir");
                             return (true, None);
+                        }
+                        if item.is_lnk {
+                            self.status = format!("Open {}", item.name);
+                            return (true, Some(FilesAction::OpenShortcut(item.full_path)));
                         }
                         if item.name.ends_with(".elf") {
                             self.status = format!("Exec {}", item.name);
@@ -866,11 +964,32 @@ impl FilesApp {
             }
         }
 
-        // Main file area hit test
+        // Quick Look bottom bar action button ([Set BG] / [+DT])
         let ex = ox + FINDER_SIDEBAR_W + 6;
         let ey = oy + TOOLBAR_H + 6;
         let ew = cw.saturating_sub(FINDER_SIDEBAR_W + 12);
         let eh = ch.saturating_sub(TOOLBAR_H + FINDER_PREVIEW_H + 14);
+        let py = ey + eh + 4;
+        let ph = ch.saturating_sub(TOOLBAR_H + eh + 14);
+        if ph >= 28 && !self.renaming && my >= py + 4 && my < py + ph - 4 {
+            if let Some(item) = self.selected.and_then(|i| self.entries.get(i)).cloned() {
+                if item.is_img && mx >= ex + ew.saturating_sub(66) && mx < ex + ew - 6 {
+                    self.status = format!("BG -> {}", item.name);
+                    return (true, Some(FilesAction::SetWallpaper(item.full_path)));
+                }
+                if !item.is_img && self.cwd != ".Trash" && mx >= ex + ew.saturating_sub(56) && mx < ex + ew - 6 {
+                    let target_spec = if item.is_app {
+                        item.name
+                    } else {
+                        item.full_path
+                    };
+                    self.status = String::from("Pinned to Desktop");
+                    return (true, Some(FilesAction::PinShortcut(target_spec)));
+                }
+            }
+        }
+
+        // Main file area hit test
         if mx >= ex && mx < ex + ew && my >= ey + 4 && my < ey + eh {
             if self.view_grid {
                 let cols = 3usize;
@@ -881,6 +1000,7 @@ impl FilesApp {
                 let idx = self.scroll + row * cols + col.min(cols - 1);
                 if idx < self.entries.len() {
                     self.selected = Some(idx);
+                    self.update_thumb_cache();
                     self.status = self.entries[idx].name.clone();
                     return (true, None);
                 }
@@ -889,9 +1009,14 @@ impl FilesApp {
                 let idx = self.scroll + row;
                 if idx < self.entries.len() {
                     self.selected = Some(idx);
+                    self.update_thumb_cache();
                     let item = &self.entries[idx];
                     self.status = if item.is_app {
                         String::from("macOS App Bundle")
+                    } else if item.is_img {
+                        String::from("Bitmap Image")
+                    } else if item.is_lnk {
+                        String::from("Desktop Shortcut")
                     } else if item.is_dir {
                         String::from("Folder")
                     } else if item.is_disk {
@@ -1014,6 +1139,10 @@ impl FilesApp {
                 let iy = cy + 6;
                 let icon_col = if item.is_app {
                     pal.accent
+                } else if item.is_img {
+                    Color::rgb(236, 72, 153)
+                } else if item.is_lnk {
+                    color::TERM_CYAN
                 } else if item.is_dir {
                     color::TERM_AMBER
                 } else if item.is_disk {
@@ -1027,7 +1156,17 @@ impl FilesApp {
                 } else {
                     fb.fill_rounded_rect(ix, iy, icon_w, 22, 4, icon_col);
                 }
-                let glyph = if item.is_app { "APP" } else if item.is_dir { "DIR" } else { "DOC" };
+                let glyph = if item.is_app {
+                    "APP"
+                } else if item.is_img {
+                    "IMG"
+                } else if item.is_lnk {
+                    "LNK"
+                } else if item.is_dir {
+                    "DIR"
+                } else {
+                    "DOC"
+                };
                 fb.draw_str(ix + 2, iy + 8, glyph, color::WHITE, None);
                 let max_c = cell_w.saturating_sub(6) / 8;
                 let shown = item.name.len().min(max_c);
@@ -1054,6 +1193,10 @@ impl FilesApp {
                 }
                 let (tag, tag_col) = if item.is_app {
                     ("[APP ]", pal.accent_bright)
+                } else if item.is_img {
+                    ("[IMG ]", Color::rgb(236, 72, 153))
+                } else if item.is_lnk {
+                    ("[LNK ]", color::TERM_CYAN)
                 } else if item.is_dir {
                     ("[DIR ]", color::TERM_AMBER)
                 } else if item.is_disk {
@@ -1094,27 +1237,62 @@ impl FilesApp {
         if ph >= 28 {
             fb.fill_rect(ex, py, ew, ph, pal.surface_alt);
             fb.draw_rect_outline(ex, py, ew, ph, 1, pal.win_border);
-            let max_c = ew.saturating_sub(14) / 8;
             if self.renaming {
+                let max_c = ew.saturating_sub(14) / 8;
                 let msg = format!("Rename: {}_  (Enter=Save, Esc=Cancel)", self.rename_buf);
                 for (ci, ch_val) in msg.chars().take(max_c).enumerate() {
                     fb.draw_char(ex + 6 + ci * 8, py + 8, ch_val, color::TERM_AMBER, None);
                 }
             } else if let Some(item) = self.selected.and_then(|i| self.entries.get(i)) {
-                let hdr = format!("/{} | {} | {}", item.full_path, self.status, self.entries.len());
+                let mut text_x = ex + 6;
+                if item.is_img {
+                    if let Some((ref cpath, ref img)) = self.thumb_cache {
+                        if cpath == &item.full_path && ph >= 34 {
+                            fb.blit_rgb_thumbnail(ex + 4, py + 6, 40, 28, img.width, img.height, &img.pixels);
+                            fb.draw_rect_outline(ex + 4, py + 6, 40, 28, 1, pal.win_border);
+                            text_x = ex + 50;
+                        }
+                    }
+                }
+                let btn_reserve = if item.is_img {
+                    70
+                } else if self.cwd != ".Trash" {
+                    60
+                } else {
+                    8
+                };
+                let avail_w = (ex + ew).saturating_sub(text_x + btn_reserve);
+                let max_c = avail_w / 8;
+                let hdr = format!("/{} | {}", item.full_path, self.status);
                 for (ci, ch_val) in hdr.chars().take(max_c).enumerate() {
-                    fb.draw_char(ex + 6 + ci * 8, py + 6, ch_val, pal.accent_bright, None);
+                    fb.draw_char(text_x + ci * 8, py + 6, ch_val, pal.accent_bright, None);
                 }
                 let preview = if item.is_app {
                     pkg::bundle_info(&item.name).unwrap_or_else(|| String::from("macOS .app bundle"))
+                } else if item.is_img {
+                    if let Some((ref cpath, ref img)) = self.thumb_cache {
+                        if cpath == &item.full_path {
+                            format!("Image {}x{} px ({} B) - [Set BG]", img.width, img.height, item.size)
+                        } else {
+                            format!("Image ({} B)", item.size)
+                        }
+                    } else {
+                        format!("Image ({} B)", item.size)
+                    }
                 } else if !item.is_dir {
                     fs::read_to_string(&item.full_path).unwrap_or_else(|| String::from("(binary)"))
                 } else {
-                    String::from("(Directory - click [Open] to browse)")
+                    String::from("(Directory - [Open] or [+DT])")
                 };
                 let first_line = preview.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
                 for (ci, ch_val) in first_line.chars().take(max_c).enumerate() {
-                    fb.draw_char(ex + 6 + ci * 8, py + 22, ch_val, pal.text_muted, None);
+                    fb.draw_char(text_x + ci * 8, py + 22, ch_val, pal.text_muted, None);
+                }
+
+                if item.is_img && ew >= 120 {
+                    draw_button(fb, ex + ew - 64, py + 9, 58, 22, "Set BG", pal.accent);
+                } else if !item.is_img && self.cwd != ".Trash" && ew >= 120 {
+                    draw_button(fb, ex + ew - 54, py + 9, 48, 22, "+DT", pal.accent);
                 }
             } else {
                 fb.draw_str(ex + 6, py + 12, "Empty folder", pal.text_muted, None);
@@ -1126,12 +1304,13 @@ impl FilesApp {
 pub enum AppStoreAction {
     OpenApp(usize),
     OpenFile(String),
-    RefreshFinder,
+    RefreshDesktop,
 }
 
 /// Visual macOS App Store & `.app` bundle installer UI.
 pub struct AppStoreApp {
     show_installed_only: bool,
+    auto_shortcut: bool,
     status_line: String,
 }
 
@@ -1139,7 +1318,8 @@ impl AppStoreApp {
     pub fn new() -> Self {
         Self {
             show_installed_only: false,
-            status_line: String::from("Select an app -> [GET] to install into /Applications"),
+            auto_shortcut: false,
+            status_line: String::from("GET installs .app | [+DT] pins Desktop shortcut"),
         }
     }
 
@@ -1157,14 +1337,23 @@ impl AppStoreApp {
         let cw = win.w.saturating_sub(BORDER_W * 2);
         let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
 
-        // Tabs row: [Discover] [Installed]
+        // Tabs row: [Discover] [Installed] [Auto DT: OFF/ON]
         if my >= oy + 5 && my < oy + 23 {
-            if mx >= ox + 8 && mx < ox + 84 {
+            if mx >= ox + 8 && mx < ox + 80 {
                 self.show_installed_only = false;
                 return (true, None);
             }
-            if mx >= ox + 90 && mx < ox + 172 {
+            if mx >= ox + 84 && mx < ox + 162 {
                 self.show_installed_only = true;
+                return (true, None);
+            }
+            if mx >= ox + 166 && mx < ox + 266 {
+                self.auto_shortcut = !self.auto_shortcut;
+                self.status_line = String::from(if self.auto_shortcut {
+                    "Auto-create Desktop shortcut on GET: ON"
+                } else {
+                    "Auto-create Desktop shortcut on GET: OFF"
+                });
                 return (true, None);
             }
         }
@@ -1187,15 +1376,18 @@ impl AppStoreApp {
             }
             let cy = card_y0 + shown_idx * card_h;
             shown_idx += 1;
-            let btn_y = cy + 11;
+            let btn_y = cy + 10;
             if my >= btn_y && my < btn_y + 20 {
                 if !inst {
-                    let gx = card_x + card_w - 62;
-                    if mx >= gx && mx < gx + 54 {
+                    let gx = card_x + card_w - 60;
+                    if mx >= gx && mx < gx + 52 {
                         match pkg::install(spec.id) {
                             Ok(p) => {
+                                if self.auto_shortcut {
+                                    let _ = shortcuts::add_package(spec.id, None);
+                                }
                                 self.status_line = format!("Installed /{}", p.bundle_path);
-                                return (true, Some(AppStoreAction::RefreshFinder));
+                                return (true, Some(AppStoreAction::RefreshDesktop));
                             }
                             Err(e) => {
                                 self.status_line = String::from(e);
@@ -1204,9 +1396,10 @@ impl AppStoreApp {
                         }
                     }
                 } else {
-                    let ox_open = card_x + card_w - 108;
-                    let ox_del = card_x + card_w - 48;
-                    if mx >= ox_open && mx < ox_open + 54 {
+                    let ox_open = card_x + card_w - 146;
+                    let ox_dt = card_x + card_w - 94;
+                    let ox_del = card_x + card_w - 42;
+                    if mx >= ox_open && mx < ox_open + 46 {
                         match pkg::launch(spec.id) {
                             Ok(LaunchResult::Output(txt)) => {
                                 let first = txt.lines().next().unwrap_or("Launched");
@@ -1227,11 +1420,36 @@ impl AppStoreApp {
                             }
                         }
                     }
-                    if mx >= ox_del && mx < ox_del + 42 {
+                    if mx >= ox_dt && mx < ox_dt + 46 {
+                        if shortcuts::has_package_shortcut(spec.id) {
+                            match shortcuts::remove(spec.id) {
+                                Ok(()) => {
+                                    self.status_line = format!("Unpinned {} from Desktop", spec.id);
+                                    return (true, Some(AppStoreAction::RefreshDesktop));
+                                }
+                                Err(e) => {
+                                    self.status_line = String::from(e);
+                                    return (true, None);
+                                }
+                            }
+                        } else {
+                            match shortcuts::add_package(spec.id, None) {
+                                Ok(_) => {
+                                    self.status_line = format!("Pinned {} -> Desktop", spec.display_name);
+                                    return (true, Some(AppStoreAction::RefreshDesktop));
+                                }
+                                Err(e) => {
+                                    self.status_line = String::from(e);
+                                    return (true, None);
+                                }
+                            }
+                        }
+                    }
+                    if mx >= ox_del && mx < ox_del + 36 {
                         match pkg::remove(spec.id) {
                             Ok(()) => {
                                 self.status_line = format!("Removed {}", spec.bundle_name);
-                                return (true, Some(AppStoreAction::RefreshFinder));
+                                return (true, Some(AppStoreAction::RefreshDesktop));
                             }
                             Err(e) => {
                                 self.status_line = String::from(e);
@@ -1261,24 +1479,35 @@ impl AppStoreApp {
             fb,
             ox + 8,
             oy + 5,
-            76,
+            72,
             18,
             "Discover",
             if !self.show_installed_only { pal.accent } else { pal.surface_alt },
         );
         draw_button(
             fb,
-            ox + 90,
+            ox + 84,
             oy + 5,
-            82,
+            78,
             18,
             "Installed",
             if self.show_installed_only { pal.accent } else { pal.surface_alt },
         );
+        if cw >= 290 {
+            draw_button(
+                fb,
+                ox + 166,
+                oy + 5,
+                100,
+                18,
+                if self.auto_shortcut { "AutoDT: ON" } else { "AutoDT: OFF" },
+                if self.auto_shortcut { color::DOT_GREEN } else { pal.surface_alt },
+            );
+        }
 
-        let badge = format!("{}/{} apps", pkg::installed().len(), pkg::catalog().len());
+        let badge = format!("{}/{}", pkg::installed().len(), pkg::catalog().len());
         let bw = badge.len() * 8;
-        if cw > 184 + bw {
+        if cw > 276 + bw {
             fb.draw_str(ox + cw - bw - 8, oy + 10, &badge, pal.accent_bright, None);
         }
 
@@ -1309,7 +1538,7 @@ impl AppStoreApp {
             fb.draw_str(card_x + 9, cy + 16, glyphs[i % glyphs.len()], color::WHITE, None);
 
             let title = format!("{} v{} [{}]", spec.display_name, spec.version, spec.category);
-            let max_title_c = card_w.saturating_sub(162) / 8;
+            let max_title_c = card_w.saturating_sub(196) / 8;
             for (ci, ch_val) in title.chars().take(max_title_c).enumerate() {
                 fb.draw_char(card_x + 42 + ci * 8, cy + 7, ch_val, pal.text_primary, None);
             }
@@ -1318,10 +1547,20 @@ impl AppStoreApp {
             }
 
             if !inst {
-                draw_button(fb, card_x + card_w - 62, cy + 10, 54, 20, "GET", pal.accent);
+                draw_button(fb, card_x + card_w - 60, cy + 10, 52, 20, "GET", pal.accent);
             } else {
-                draw_button(fb, card_x + card_w - 108, cy + 10, 54, 20, "OPEN", color::DOT_GREEN);
-                draw_button(fb, card_x + card_w - 48, cy + 10, 42, 20, "DEL", color::DOT_RED);
+                let pinned = shortcuts::has_package_shortcut(spec.id);
+                draw_button(fb, card_x + card_w - 146, cy + 10, 46, 20, "OPEN", color::DOT_GREEN);
+                draw_button(
+                    fb,
+                    card_x + card_w - 94,
+                    cy + 10,
+                    46,
+                    20,
+                    if pinned { "ON DT" } else { "+DT" },
+                    if pinned { color::TERM_AMBER } else { pal.accent },
+                );
+                draw_button(fb, card_x + card_w - 42, cy + 10, 36, 20, "DEL", color::DOT_RED);
             }
         }
 
@@ -1827,10 +2066,12 @@ impl CalculatorApp {
 pub enum SettingsAction {
     SetUiPlugin(UiPluginId),
     SetTheme(Theme),
+    SetWallpaper(&'static str),
+    CycleWallpaperFit,
     ToggleHttpd,
 }
 
-/// Interactive macOS-style System Settings panel for Pluggable UI, Appearance, and Optional Services.
+/// Interactive macOS-style System Settings panel for Pluggable UI, Appearance, Wallpaper, and Services.
 pub struct SettingsApp;
 
 impl SettingsApp {
@@ -1853,9 +2094,8 @@ impl SettingsApp {
         let pill_w = 88usize;
         let gap = 8usize;
 
-        // Row 1: UI Shell Plugin (y = oy + 32 .. oy + 54)
-        let r1_y = oy + 32;
-        if my >= r1_y && my < r1_y + 22 {
+        // Row 1: UI Shell Plugin (y = oy + 28 .. oy + 50)
+        if my >= oy + 28 && my < oy + 50 {
             for (idx, &plugin_id) in UiPluginId::ALL.iter().enumerate() {
                 let px = x0 + idx * (pill_w + gap);
                 if mx >= px && mx < px + pill_w {
@@ -1864,10 +2104,9 @@ impl SettingsApp {
             }
         }
 
-        // Row 2: Appearance Theme (y = oy + 92 .. oy + 114)
-        let r2_y = oy + 92;
+        // Row 2: Appearance Theme (y = oy + 80 .. oy + 102)
         let themes = [Theme::Dark, Theme::Light, Theme::Ocean, Theme::Amber];
-        if my >= r2_y && my < r2_y + 22 {
+        if my >= oy + 80 && my < oy + 102 {
             for (idx, &th) in themes.iter().enumerate() {
                 let px = x0 + idx * (pill_w + gap);
                 if mx >= px && mx < px + pill_w {
@@ -1876,9 +2115,25 @@ impl SettingsApp {
             }
         }
 
-        // Row 3: Optional HTTP Backend toggle (y = oy + 152 .. oy + 174)
-        let r3_y = oy + 152;
-        if my >= r3_y && my < r3_y + 22 && mx >= x0 && mx < x0 + 220 {
+        // Row 3: Wallpaper Presets (y = oy + 132 .. oy + 154)
+        let wp_w = 72usize;
+        let wp_gap = 6usize;
+        if my >= oy + 132 && my < oy + 154 {
+            for (idx, &preset) in wallpaper::PRESETS.iter().enumerate() {
+                let px = x0 + idx * (wp_w + wp_gap);
+                if mx >= px && mx < px + wp_w {
+                    return Some(SettingsAction::SetWallpaper(preset));
+                }
+            }
+        }
+
+        // Row 3b: Wallpaper Fit mode pill (y = oy + 160 .. oy + 182)
+        if my >= oy + 160 && my < oy + 182 && mx >= x0 && mx < x0 + 116 {
+            return Some(SettingsAction::CycleWallpaperFit);
+        }
+
+        // Row 4: Optional HTTP Backend toggle (y = oy + 214 .. oy + 236)
+        if my >= oy + 214 && my < oy + 236 && mx >= x0 && mx < x0 + 220 {
             return Some(SettingsAction::ToggleHttpd);
         }
 
@@ -1905,7 +2160,7 @@ impl SettingsApp {
         let pill_w = 88usize;
         let gap = 8usize;
 
-        fb.draw_str(x0, oy + 12, "1. Pluggable Desktop UI Shell (F2):", pal.text_primary, None);
+        fb.draw_str(x0, oy + 10, "1. Pluggable Desktop UI Shell (F2):", pal.text_primary, None);
         let ui_labels = ["macOS", "Classic", "Terminal", "Kiosk"];
         for (idx, &pid) in UiPluginId::ALL.iter().enumerate() {
             let px = x0 + idx * (pill_w + gap);
@@ -1915,13 +2170,13 @@ impl SettingsApp {
             let sel = pid == active_ui;
             let bg = if sel { pal.accent } else { pal.surface_alt };
             let fg = if sel { color::WHITE } else { pal.text_primary };
-            fb.fill_rounded_rect(px, oy + 32, pill_w, 22, 5, bg);
-            fb.draw_rounded_rect_outline(px, oy + 32, pill_w, 22, 5, pal.win_border);
+            fb.fill_rounded_rect(px, oy + 28, pill_w, 22, 5, bg);
+            fb.draw_rounded_rect_outline(px, oy + 28, pill_w, 22, 5, pal.win_border);
             let tx = px + pill_w.saturating_sub(ui_labels[idx].len() * 8) / 2;
-            fb.draw_str(tx, oy + 39, ui_labels[idx], fg, None);
+            fb.draw_str(tx, oy + 35, ui_labels[idx], fg, None);
         }
 
-        fb.draw_str(x0, oy + 72, "2. Appearance Theme (F3):", pal.text_primary, None);
+        fb.draw_str(x0, oy + 62, "2. Appearance Theme (F3):", pal.text_primary, None);
         let themes = [Theme::Dark, Theme::Light, Theme::Ocean, Theme::Amber];
         for (idx, &th) in themes.iter().enumerate() {
             let px = x0 + idx * (pill_w + gap);
@@ -1931,13 +2186,50 @@ impl SettingsApp {
             let sel = th == active_theme;
             let bg = if sel { pal.accent } else { pal.surface_alt };
             let fg = if sel { color::WHITE } else { pal.text_primary };
-            fb.fill_rounded_rect(px, oy + 92, pill_w, 22, 5, bg);
-            fb.draw_rounded_rect_outline(px, oy + 92, pill_w, 22, 5, pal.win_border);
+            fb.fill_rounded_rect(px, oy + 80, pill_w, 22, 5, bg);
+            fb.draw_rounded_rect_outline(px, oy + 80, pill_w, 22, 5, pal.win_border);
             let tx = px + pill_w.saturating_sub(th.name().len() * 8) / 2;
-            fb.draw_str(tx, oy + 99, th.name(), fg, None);
+            fb.draw_str(tx, oy + 87, th.name(), fg, None);
         }
 
-        fb.draw_str(x0, oy + 132, "3. Optional Backend Service (Personal Mode = OFF):", pal.text_primary, None);
+        fb.draw_str(x0, oy + 114, "3. Desktop Wallpaper (.bmp / .ppm):", pal.text_primary, None);
+        let wp_info = wallpaper::info();
+        let wp_w = 72usize;
+        let wp_gap = 6usize;
+        let wp_labels = ["Sequoia", "Sonoma", "Aurora", "Ocean", "Grad"];
+        for (idx, &preset) in wallpaper::PRESETS.iter().enumerate() {
+            let px = x0 + idx * (wp_w + wp_gap);
+            if px + wp_w > ox + cw - 8 {
+                break;
+            }
+            let sel = if preset == "gradient" {
+                !wp_info.is_image
+            } else {
+                wp_info.source.ends_with(&format!("{}.bmp", preset))
+            };
+            let bg = if sel { pal.accent } else { pal.surface_alt };
+            let fg = if sel { color::WHITE } else { pal.text_primary };
+            fb.fill_rounded_rect(px, oy + 132, wp_w, 22, 5, bg);
+            fb.draw_rounded_rect_outline(px, oy + 132, wp_w, 22, 5, pal.win_border);
+            let tx = px + wp_w.saturating_sub(wp_labels[idx].len() * 8) / 2;
+            fb.draw_str(tx, oy + 139, wp_labels[idx], fg, None);
+        }
+
+        let fit_lbl = format!("Fit: {}", wp_info.fit.label());
+        fb.fill_rounded_rect(x0, oy + 160, 116, 22, 5, pal.surface_alt);
+        fb.draw_rounded_rect_outline(x0, oy + 160, 116, 22, 5, pal.win_border);
+        fb.draw_str(x0 + 8, oy + 167, fit_lbl.as_str(), pal.text_primary, None);
+        let wp_desc = if wp_info.is_image {
+            format!("{} ({}x{})", wp_info.source, wp_info.width, wp_info.height)
+        } else {
+            String::from("Theme Gradient")
+        };
+        let max_wp_c = cw.saturating_sub(148) / 8;
+        for (ci, ch_val) in wp_desc.chars().take(max_wp_c).enumerate() {
+            fb.draw_char(x0 + 124 + ci * 8, oy + 167, ch_val, pal.accent_bright, None);
+        }
+
+        fb.draw_str(x0, oy + 196, "4. Optional HTTP Backend (Personal = OFF):", pal.text_primary, None);
         let httpd_on = httpd::is_enabled();
         let (btn_lbl, btn_bg) = if httpd_on {
             ("HTTP :8080 [ON] - Click Stop", color::DOT_GREEN)
@@ -1945,18 +2237,18 @@ impl SettingsApp {
             ("HTTP :8080 [OFF] - Click Start", pal.surface_alt)
         };
         let btn_w = 220usize.min(cw.saturating_sub(28));
-        fb.fill_rounded_rect(x0, oy + 152, btn_w, 22, 5, btn_bg);
-        fb.draw_rounded_rect_outline(x0, oy + 152, btn_w, 22, 5, pal.win_border);
+        fb.fill_rounded_rect(x0, oy + 214, btn_w, 22, 5, btn_bg);
+        fb.draw_rounded_rect_outline(x0, oy + 214, btn_w, 22, 5, pal.win_border);
         let fg = if httpd_on { color::WHITE } else { pal.text_primary };
-        fb.draw_str(x0 + 8, oy + 159, btn_lbl, fg, None);
+        fb.draw_str(x0 + 8, oy + 221, btn_lbl, fg, None);
 
-        if ch >= 245 {
-            fb.draw_hline(x0, oy + 190, cw.saturating_sub(28), pal.win_border);
+        if ch >= 285 {
+            fb.draw_hline(x0, oy + 248, cw.saturating_sub(28), pal.win_border);
             let lic = license::info();
-            let line1 = format!("About: WMOS v9.0.0 x86_64 | Tier: {}", lic.tier.as_str());
+            let line1 = format!("About: WMOS v10.0.0 x86_64 | Tier: {}", lic.tier.as_str());
             let line2 = format!("HWID : {} | Mode: {}", lic.hw_id, lic.mode.as_str());
-            fb.draw_str(x0, oy + 202, line1.as_str(), pal.accent_bright, None);
-            fb.draw_str(x0, oy + 220, line2.as_str(), pal.text_muted, None);
+            fb.draw_str(x0, oy + 258, line1.as_str(), pal.accent_bright, None);
+            fb.draw_str(x0, oy + 276, line2.as_str(), pal.text_muted, None);
         }
     }
 }

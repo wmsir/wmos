@@ -400,6 +400,7 @@ pub fn init() {
             "home/wmos/Desktop",
             "home/wmos/Documents",
             "home/wmos/Downloads",
+            "home/wmos/Pictures",
             "tmp",
         ] {
             dirs.insert(String::from(d));
@@ -413,16 +414,16 @@ pub fn init() {
     map.insert(
         String::from("readme.txt"),
         Vec::from(
-            &b"WMOS v9.0.0 Sequoia Personal Desktop (Visual Finder + App Store + Mac/Linux POSIX)\n\
-               Shortcuts: F1 Spotlight | F2 Switch UI (macos/classic/terminal/kiosk) | F3 Theme\n\
-               Apps: brew search | brew install <id> | pkg run <id> | trash put|restore|empty.\n"[..],
+            &b"WMOS v10.0.0 Sequoia Personal Desktop (Wallpaper + Shortcuts + Finder + App Store)\n\
+               Shortcuts: F1 Spotlight | F2 UI | F3 Theme | F4 Show Desktop\n\
+               Apps: wallpaper set <preset|path> | shortcut add <app> | brew install --desktop <id>.\n"[..],
         ),
     );
     map.insert(
         String::from("motd.txt"),
         Vec::from(
-            &b"Welcome to WMOS v9.0.0 Sequoia Personal Desktop!\n\
-               Try: sw_vers, brew search, brew install sysbench, open finder, open store, neofetch.\n"[..],
+            &b"Welcome to WMOS v10.0.0 Sequoia Personal Desktop!\n\
+               Try: wallpaper list, wallpaper set aurora, shortcut list, brew install --desktop sysbench.\n"[..],
         ),
     );
     map.insert(
@@ -438,7 +439,7 @@ pub fn init() {
     );
     map.insert(
         String::from("etc/os-release"),
-        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"8.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v8.0.0 Personal Desktop\"\n"[..]),
+        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"10.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v10.0.0 Personal Desktop\"\n"[..]),
     );
     map.insert(
         String::from("home/wmos/welcome.txt"),

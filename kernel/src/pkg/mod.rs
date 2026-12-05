@@ -428,6 +428,7 @@ pub fn remove(id: &str) -> Result<(), &'static str> {
     };
 
     let _ = fs::remove_tree(&removed.bundle_path);
+    crate::gfx::shortcuts::remove_for_package(&removed.id);
     save_installed_cfg();
     serial_println!("[wmos] pkg remove {} ok", removed.id);
     Ok(())

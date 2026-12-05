@@ -1,6 +1,6 @@
 # WMOS 变更日志 (CHANGELOG)
 
-记录 WMOS 从初始引导原型到 `v9.0.0` 及后续演进的全部里程碑与代码级变更。
+记录 WMOS 从初始引导原型到 `v10.0.0` 及后续演进的全部里程碑与代码级变更。
 
 ---
 
@@ -15,6 +15,31 @@
 - **变更摘要**：简述实现逻辑或接口/契约变更（含新增串口标记、命令或配置）
 - **验证结果**：记录本地编译/静态检查及 GitHub Actions 运行结果
 ```
+
+---
+
+## [v10.0.0] - 2026-12-05
+
+- **变更类型**：`feat` / `ci` / `docs`
+- **改动文件**：
+  - 帧缓冲像素块传输与 F4 按键支持：`kernel/src/gfx/fb.rs`、`kernel/src/drivers/keyboard.rs`
+  - 图片壁纸解码/编码器与桌面快捷方式子系统：`kernel/src/gfx/wallpaper.rs`、`kernel/src/gfx/shortcuts.rs`、`kernel/src/gfx/mod.rs`、`kernel/src/fs/mod.rs`、`kernel/src/pkg/mod.rs`、`kernel/src/main.rs`
+  - 桌面图标网格/右键菜单/显示桌面与视觉打磨：`kernel/src/gfx/desktop.rs`、`kernel/src/gfx/plugin.rs`、`kernel/src/gfx/apps.rs`、`kernel/src/gfx/kiosk.rs`
+  - 终端命令与 `--desktop` 快捷方式参数：`kernel/src/shell.rs`
+  - CI 验证与文档同步：`scripts/verify-qemu.sh`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **真图片壁纸引擎（`gfx/wallpaper.rs` & `gfx/fb.rs`）**：
+    - 实现纯整数 `#![no_std]` `decode_bmp`（24/32-bit RGB）、`decode_ppm`（`P6`）与 `encode_bmp_24`，支持 `Cover`/`Stretch`/`Tile` 适配；开机在 `/home/wmos/Pictures/` 预生成 4 张 macOS 风格 `.bmp` 壁纸（`sequoia.bmp`、`sonoma.bmp`、`aurora.bmp`、`ocean.bmp`），持久化保存于 `/disk/wall.cfg`。
+    - `PaintApp` 新增 `Save` 与 `SetBG` 按钮可直接将手绘导出为 `paint.bmp` 并设成桌面壁纸；`Finder` 选中图片显示 `40x28` Quick Look 缩略图与 `[Set BG]` 按钮；`SettingsApp` 新增 5 项壁纸选择与 `[Fit]` 切换。
+  - **可交互桌面、软件快捷方式与右键菜单（`gfx/shortcuts.rs` & `gfx/desktop.rs`）**：
+    - 启动默认展示 `4` 个内置系统图标（`WMOS Disk`、`Pictures`、`App Store`、`Trash`），预留左侧图标展示带，支持双击打开、左键网格拖放、空白处/图标处右键上下文菜单、顶部 `[DT]` 按钮与 `F4` 显示桌面。
+    - 安装应用后可通过 `App Store`（`[+DT]`/`[AutoDT]`）、`Finder`（`[+DT]`）或 `brew install <id> --desktop` / `shortcut add` 创建快捷方式，同步生成 `/home/wmos/Desktop/<id>.lnk` 并写入 `/disk/desk.cfg` 跨冷重启恢复；卸载应用自动清理关联快捷方式。
+  - **CLI 与 QEMU 双阶段校验（`shell.rs` & `scripts/verify-qemu.sh`）**：
+    - `COMMANDS` 扩充至 `94` 条，新增 `wallpaper`、`shortcut`、`desktop` 与 `defaults write wallpaper`，`sw_vers` 升级至 `10.0.0`（`26M1000`）。
+    - `scripts/verify-qemu.sh` 扩展至 `28` 项必检标记（含 `[wmos] wallpaper ok`、`[wmos] shortcuts ok`），Boot #1 测试 `brew install worldclock --desktop`、`wallpaper set aurora|sequoia`、`shortcut add sysbench`，Boot #2 冷重启断言 `[wmos] wallpaper ok source=home/wmos/Pictures/sequoia.bmp` 与 `[wmos] shortcuts ok built_in=4 user=2`。
+- **验证结果**：
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu clean && cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`kernel/src/**` 无 `f32`/`f64`/`TODO`/`FIXME`；`scripts/*.sh` 纯 LF（0 `\r`）。
+  - 待提交推送及打标 `v10.0.0` 后由 GitHub Actions `Build and Verify WMOS` 执行云端全量验证与自动发布 Release。
 
 ---
 
@@ -39,7 +64,7 @@
     - `scripts/verify-qemu.sh` 新增 `[wmos] pkg ok` 必检，Boot #1 测试 `brew search`、`brew install sysbench|worldclock|hello-cli`、`pkg run ...`、`trash put|list|restore demo.txt`、`open finder|store`，Boot #2 冷重启校验 `[wmos] pkg ok catalog=6 installed=3`。
 - **验证结果**：
   - 本地 `cargo +stable-x86_64-pc-windows-gnu clean && cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`kernel/src/**` 无 `f32`/`f64`/`TODO`/`FIXME`；`scripts/*.sh` 纯 LF（0 `\r`）。
-  - 待提交推送及打标 `v9.0.0` 后由 GitHub Actions `Build and Verify WMOS` 执行云端全量验证与自动发布 Release。
+  - 提交 `e1b83097bc2d8548de997d3b1779930ee28c0501`：`main` CI（Run [`47505469996`](https://github.com/wmsir/wmos/actions/runs/47505469996)）与 `v9.0.0` 标签 CI（Run [`47505726763`](https://github.com/wmsir/wmos/actions/runs/47505726763)）双阶段 BIOS/UEFI + `tools/wmos_agent_sdk.py --smoke-test` 全部通过；GitHub Release [`v9.0.0`](https://github.com/wmsir/wmos/releases/tag/v9.0.0) 已正式发布（含 8 项验证产物）。
 
 ---
 
