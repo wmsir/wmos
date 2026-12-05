@@ -1,6 +1,6 @@
-# WMOS (`v8.0.0`) — x86_64 Rust Personal Desktop OS
+# WMOS (`v9.0.0`) — x86_64 Rust Personal Desktop OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 微内核**个人桌面操作系统**（兼顾 Mac / Linux POSIX 命令行兼容与可插拔桌面外壳架构），开机直接进入 **macOS 风格个人桌面**（顶部菜单栏 + 悬浮 Dock + 圆角交通灯窗口 + Spotlight 全局搜索 + Sonoma Dark / Sequoia Light 主题），支持通过 `UiShellPlugin` 在 **macOS Desktop / Classic Taskbar / TTY Terminal / Kiosk Signage** 间热切换；后端 HTTP `:8080` 服务器**默认处于个人待机关闭状态**（`httpd standby`），个人使用无需启动任何后台服务，仅在需要时通过 `httpd start` 或 `System Settings` 一键开启；同时兼容树形虚拟目录与 Mac/Linux 常用命令（`pwd`/`cd`/`mkdir`/`cp`/`mv`/`grep`/`head`/`tail`/`wc`/`find`/`diff`/`sort`/`tree`/`sw_vers`/`uname`/`neofetch`/`defaults`/`pbcopy`/`|` 管道与 `>`/`>>` 重定向），并保留 PCI/AHCI SATA FAT32 `/disk/<8.3>` 持久化、Intel e1000 网络栈、Modbus/MQTT/OTA、RTOS 看门狗、Ring-3 ELF64 及硬件授权/AI 沙箱能力。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 微内核**个人桌面操作系统**（兼顾 Mac / Linux POSIX 命令行兼容、macOS Sequoia 可视化 Finder/App Store 体验与可插拔桌面外壳架构），开机直接进入 **macOS Sequoia 风格个人桌面**（顶部菜单栏 + 悬浮 9 图标 Dock + 圆角交通灯窗口 + Spotlight 全局搜索 + Sonoma Dark / Sequoia Light 主题），支持通过 `UiShellPlugin` 在 **macOS Desktop / Classic Taskbar / TTY Terminal / Kiosk Signage** 间热切换；后端 HTTP `:8080` 服务器**默认处于个人待机关闭状态**（`httpd standby`），个人使用无需启动任何后台服务，仅在需要时通过 `httpd start` 或 `Settings` 一键开启；同时提供图形化 `Finder`（收藏边栏/`+Dir`/`+New`/`Copy`/`Paste`/行内重命名/`Grid|List`/Quick Look/`.Trash`）、桌面 `App Store`（一键 `[GET]`/`[OPEN]`/`[DEL]` 与 `/Applications/*.app/Info.plist` 包管理器）、Mac/Linux 常用命令与 `brew`/`pkg`/`installer`/`trash`（`91` 条命令，支持 `;`/`&&`/`|` 管道与 `>`/`>>` 重定向），并保留 PCI/AHCI SATA FAT32 `/disk/<8.3>` 持久化、Intel e1000 网络栈、Modbus/MQTT/OTA、RTOS 看门狗、Ring-3 ELF64 及硬件授权/AI 沙箱能力。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -20,20 +20,23 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v8.0.0`）
+## 核心特性（`v9.0.0`）
 
+- **macOS Sequoia 视觉文件操作与软件商店（`Finder`、`App Store` & `pkg/mod.rs`）**：
+  - **Sequoia `Finder`（`FilesApp`）**：左侧集成 7 项收藏边栏（`All` / `Home` / `Docs` / `Dloads` / `Apps` / `Disk` / `Trash`），工具栏支持 `<` 返回、`Open`、`+Dir`、`+New`、`Copy`、`Paste|Empty`、`Ren`（键盘行内重命名）、`Trash|Rest`（移入/还原废纸篓）、`Grid|List`（网格/列表切换）及底部 Quick Look 预览栏，双击 `.app` 直接启动应用。
+  - **可视化 `App Store` 与 `/Applications/<Name>.app` 包管理器**：预置 `6` 款开箱即用软件（`HelloApp.app`/`hello-cli`、`SysBench.app`/`sysbench`、`WorldClock.app`/`worldclock`、`MarkNote.app`/`marknote`、`DevTools.app`/`devtools`、`HomeDash.app`/`homedash`），支持图形商店一键 `[GET]`/`[OPEN]`/`[DEL]` 及终端 `brew`/`pkg`/`installer -pkg` 安装，自动写入 `Info.plist` 并持久化至 `/disk/apps.cfg` 跨冷重启自动恢复。
 - **macOS 风格个人桌面与可插拔 UI 外壳框架（`kernel/src/gfx/plugin.rs` & `desktop.rs`）**：
-  - **开箱即用个人模式（无强制后端服务）**：系统启动后不再强制监听端口 `8080`，串口输出 `[wmos] httpd standby (personal mode)` 与 `[wmos] ui plugin=macos`；如需开放 HTTP/API 服务，可在终端执行 `httpd start` 或在 `System Settings` 中开启（支持随时 `httpd stop`）。
-  - **4 套热插拔 `UiShellPlugin` 界面外壳**：支持通过 `ui use <macos|classic|terminal|kiosk>`、`defaults write ui <id>`、顶部菜单栏 `UI` 菜单、`System Settings` 或快捷键 `F2` 无重启切换：
-    - **`macos`（默认）**：24px 顶部菜单栏（`WM`/当前应用/`File`/`View`/`UI` 可点击下拉菜单 + 右侧 `Find` 按钮）、底部居中悬浮 Dock（8 应用图标与活跃圆点）、纯整数圆角窗口（`fill_rounded_rect`）、居中标题与红黄绿交通灯（支持关闭/最小化/最大化缩放），配套 `F1` 全局 `Spotlight` 搜索浮层。
-    - **`classic`**：经典底部 36px 任务栏、`WMOS` 开始菜单与窗口标签栏。
+  - **开箱即用个人模式（无强制后端服务）**：系统启动后不再强制监听端口 `8080`，串口输出 `[wmos] httpd standby (personal mode)`、`[wmos] pkg ok` 与 `[wmos] ui plugin=macos`；如需开放 HTTP/API 服务，可在终端执行 `httpd start` 或在 `Settings` 中开启（支持随时 `httpd stop`）。
+  - **4 套热插拔 `UiShellPlugin` 界面外壳**：支持通过 `ui use <macos|classic|terminal|kiosk>`、`defaults write ui <id>`、顶部菜单栏 `UI` 菜单、`Settings` 或快捷键 `F2` 无重启切换：
+    - **`macos`（默认）**：24px 顶部菜单栏（`WM`/当前应用/`File`/`View`/`UI` 可点击下拉菜单 + 右侧 `Find` 按钮）、底部居中悬浮 Dock（`9` 应用图标与活跃圆点）、纯整数圆角窗口（`fill_rounded_rect`）、居中标题与红黄绿交通灯（支持关闭/最小化/最大化缩放），配套 `F1` 全局 `Spotlight` 搜索浮层（含 `.app` 软件包检索）。
+    - **`classic`**：经典底部 36px 任务栏、`WMOS` `13` 项开始菜单与窗口标签栏。
     - **`terminal`**：全屏无干扰 POSIX 控制台界面（底部状态提示条可点击或按 `F2` 一键切回桌面）。
     - **`kiosk`**：全屏数字标牌与设备信息看板（`ESC` 返回桌面）。
-  - **8 款原生桌面应用与 4 套主题**：内置 `Activity Monitor`、`Terminal`、`Finder`（支持 `All`/`Home`/`Disk` 过滤与 `[DIR ]` 目录视图）、`TextEdit`、`Calculator`（64 位纯整数 macOS 风格计算器）、`Paint`、`System Settings`（可视化切换 UI 插件/主题/HTTP 开关）、`IoT Hub`；支持 `Dark`（Sonoma 深色）、`Light`（Sequoia 浅色）、`Ocean`、`Amber` 四套主题（`F3` 循环切换）。
+  - **9 款原生桌面应用与 4 套主题**：内置 `Activity Monitor`、`Terminal`、`Finder`、`TextEdit`、`Calculator`（64 位纯整数 macOS 风格计算器）、`Paint`、`App Store`、`Settings`（可视化切换 UI 插件/主题/HTTP 开关）、`IoT Hub`；支持 `Dark`（Sonoma 深色）、`Light`（Sequoia 浅色）、`Ocean`、`Amber` 四套主题（`F3` 循环切换）。
 - **Mac & Linux 兼容 POSIX Shell 与树形目录（`kernel/src/shell.rs` & `fs/mod.rs`）**：
-  - **树形目录层次与环境变量**：RAMFS 支持 `mkdir`/`rmdir`/`cp`/`mv`/`is_dir`，预置 `/home/wmos`（`~`）、`~/Desktop`、`~/Documents`、`/tmp`、`/etc/{hostname,os-release}`、`/bin` 与 `/disk`，支持 `$VAR`/`$?`/`~` 展开及别名（`ll`/`la`/`cls`/`md`/`del`）。
+  - **树形目录层次与废纸篓**：RAMFS 支持 `mkdir`/`rmdir`/`remove_tree`/`cp`/`mv`/`is_dir` 与 `.Trash` 移入/还原/清空，预置 `/home/wmos`（`~`）、`~/Desktop`、`~/Documents`、`~/Downloads`、`/Applications`、`/.Trash`、`/tmp`、`/etc/{hostname,os-release}`、`/bin` 与 `/disk`，支持 `$VAR`/`$?`/`~` 展开及别名（`ll`/`la`/`cls`/`md`/`del`）。
   - **管道、重定向与组合执行**：支持 `;` / `&&` 链式执行、`|` 多级管道、`>` / `>>` 输出重定向与 `Ctrl+A/E/C/U/L`/`Home`/`End`/`Delete` 行编辑。
-  - **Mac / Linux 常用命令兼容**：内置 `sw_vers`、`uname [-a]`、`neofetch`、`open <app|file>`、`defaults [read|write]`、`pbcopy`/`pbpaste`、`spotlight`、`pwd`、`cd`、`ls [-la]`、`head`、`tail`、`wc`、`grep [-i|-n]`、`find`、`diff`、`sort`、`uniq`、`tee`、`hexdump`/`xxd`、`tree`、`df`、`whoami`、`hostname`、`id`、`env`/`export`/`unset`、`alias`/`unalias`、`history`、`which`、`man`、`free`、`top`、`cal`、`seq`、`expr`、`sleep`、`true`/`false`、`lsblk`、`ip`、`shutdown`。
+  - **Mac / Linux 常用命令兼容（`91` 条指令）**：内置 `brew`、`pkg`、`installer`、`trash`、`sw_vers`、`uname [-a]`、`neofetch`、`open <app|file|.app>`、`defaults [read|write]`、`pbcopy`/`pbpaste`、`spotlight`、`pwd`、`cd`、`ls [-la]`、`head`、`tail`、`wc`、`grep [-i|-n]`、`find`、`diff`、`sort`、`uniq`、`tee`、`hexdump`/`xxd`、`tree`、`df`、`whoami`、`hostname`、`id`、`env`/`export`/`unset`、`alias`/`unalias`、`history`、`which`、`man`、`free`、`top`、`cal`、`seq`、`expr`、`sleep`、`true`/`false`、`lsblk`、`ip`、`shutdown`。
 - **硬件绑定授权、可选 AI Sandbox 与工业物联网底座**：
   - 保留硬件绑定 SHA-256 离线授权（`license` / `appliance`）、毫秒级 RAMFS 快照（`snap`）、能力位掩码沙箱与 Ring-3 配额熔断（`sandbox` / `SandboxPolicy`）及可选 `HTTP/1.1 :8080` API 端点（`tools/wmos_agent_sdk.py`）。
 - **引导、架构与 Ring-3 用户态隔离**：
@@ -48,11 +51,11 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
   - **纯 Rust SHA-256 & HTTP OTA 验签引擎（`crypto/sha256.rs` & `ota/mod.rs`）**：提供 `#![no_std]` FIPS 180-4 SHA-256 与 `ota pull <ip> <port> <path> <dest>` 自动验签落盘。
   - **Intel e1000 NIC + IPv4/ARP/DHCP/ICMP/UDP/TCP/HTTP/MQTT/Modbus-TCP**：支持 e1000 DMA 收发环、`DHCP` 租约、`http_get_body`（`128 KiB` 上限）、MQTT 3.1.1 QoS-0 `PUBLISH` 以及 **Modbus/TCP FC `0x03` / FC `0x06`**。
   - **IoT 设备中心与 Fleet 数字标牌（`iot/mod.rs` & `iot/fleet.rs`）**：内置 4 类设备链路（`lamp` HTTP、`ac` MQTT、`plug` UDP、`mcu` COM2 UART）与远程标牌同步 `fleet sync`。
-- **双缓冲 8 窗口个人桌面与 Mac/Linux POSIX 兼容终端**：
+- **双缓冲 9 窗口个人桌面与 Mac/Linux POSIX 兼容终端**：
   - **可插拔 UI 外壳与多主题**：默认加载 `macOS Desktop`（`Dark`/`Light`/`Ocean`/`Amber`），支持 `ui use <macos|classic|terminal|kiosk>`、菜单栏 `UI` 菜单、`Settings` 应用或 `F2` 一键切换，全屏 Kiosk 按 `ESC` 返回。
-  - **`Terminal`（兼容 Mac / Linux 常用命令 + 管道/重定向 + Tab 补全）**：
-    - POSIX 文件与目录：`pwd`、`cd`、`ls [-l|-a|-la] [path]`、`mkdir [-p]`、`rmdir`、`cp`、`mv`、`rm [-r]`、`touch`、`cat`、`write`、`append`、`head`、`tail`、`wc`、`grep [-i|-n]`、`find`、`diff`、`sort`、`uniq`、`tee`、`hexdump`/`xxd`、`tree`、`stat`、`sha256`、`df`
-    - macOS 与桌面集成：`sw_vers`、`uname [-a]`、`neofetch`、`ui [list|info|use <id>]`、`defaults [read|write]`、`theme <dark|light|ocean|amber>`、`spotlight`、`open <monitor|term|finder|notes|calc|paint|settings|iot|file>`、`pbcopy`、`pbpaste`、`kiosk <start|stop|ro on|ro off>`
+  - **`Terminal`（兼容 Mac / Linux 常用命令 + 包管理 + 管道/重定向 + Tab 补全，共 `91` 条命令）**：
+    - POSIX 文件、目录与废纸篓：`pwd`、`cd`、`ls [-l|-a|-la] [path]`、`mkdir [-p]`、`rmdir`、`cp`、`mv`、`rm [-r]`、`trash <list|put|move|restore|empty>`、`touch`、`cat`、`write`、`append`、`head`、`tail`、`wc`、`grep [-i|-n]`、`find`、`diff`、`sort`、`uniq`、`tee`、`hexdump`/`xxd`、`tree`、`stat`、`sha256`、`df`
+    - macOS 应用、软件包与桌面集成：`brew`、`pkg`、`installer`、`sw_vers`、`uname [-a]`、`neofetch`、`ui [list|info|use <id>]`、`defaults [read|write]`、`theme <dark|light|ocean|amber>`、`spotlight`、`open <monitor|term|finder|notes|calc|paint|store|settings|iot|.app|file>`、`pbcopy`、`pbpaste`、`kiosk <start|stop|ro on|ro off>`
     - 系统与环境：`help`、`man`、`which`、`info`、`about`、`whoami`、`hostname`、`id`、`env`、`export`、`unset`、`alias`、`unalias`、`history`、`mem`、`free`、`date`、`uptime`、`cal`、`ps`、`top`、`wdt`、`lspci`、`disks`、`lsblk`、`sleep`、`true`、`false`、`seq`、`expr`、`echo`、`clear`、`reboot`、`poweroff`/`shutdown`
     - 可选网络、IoT 与沙箱服务：`httpd [status|start|stop]`、`ifconfig`、`ip`、`dhcp`、`ipset`、`ping`、`udp`、`http`、`mqtt`、`modbus`、`mcu`、`iot`、`ota`、`fleet`、`license`、`appliance`、`snap`、`sandbox`、`exec`
 
@@ -93,13 +96,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
     ├── build.rs                  # 传入 linker-x86_64.ld 链接脚本
     ├── linker-x86_64.ld          # 高半核 (0xffffffff80000000) ELF64 链接脚本
     └── src/
-        ├── main.rs               # kmain 初始化（license/sandbox/httpd/sha256/fleet）、wdt_kick 与主循环
+        ├── main.rs               # kmain 初始化（pkg/license/sandbox/httpd/sha256/fleet）、wdt_kick 与主循环
         ├── boot_info.rs          # BootSummary / FramebufferInfo 引导信息抽象
         ├── license/mod.rs        # 硬件绑定 SHA-256 离线授权与 ApplianceMode 状态机
         ├── sandbox/mod.rs        # RAMFS 快照、能力位掩码、不可变审计与 JSON-RPC 调度
         ├── crypto/               # FIPS 180-4 SHA-256 实现（mod.rs、sha256.rs）
         ├── ota/mod.rs            # HTTP + SHA-256 自验签 OTA 下载与落盘引擎
-        ├── shell.rs              # Mac/Linux POSIX 终端（管道/重定向/目录/环境变量/别名/Tab 补全）
+        ├── pkg/mod.rs            # macOS .app 捆绑包（Info.plist）软件商店目录、install/remove/launch 与 /disk/apps.cfg 持久化
+        ├── shell.rs              # Mac/Linux POSIX 终端（管道/重定向/目录/brew/pkg/installer/trash/91 条命令与 9 应用）
         ├── task/mod.rs           # 3 任务优先级调度器、global_asm! 上下文切换与软件看门狗
         ├── user/                 # Ring-3 ELF64 校验与 SandboxPolicy 隔离执行器（mod.rs、elf.rs）
         ├── net/                  # IPv4/ARP/DHCP/ICMP/UDP/TCP/HTTP/MQTT/Modbus + 按需启停 httpd :8080
@@ -108,7 +112,7 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
         ├── arch/                 # x86_64 架构支持（cpu、io、serial COM1+COM2、gdt、pic、pit、rtc、idt、syscall 配额）
         ├── mem/                  # 内存管理（pmm 位图、vmm 4 级页表/用户空间、heap 全局分配器）
         ├── drivers/              # 设备驱动（pci、ahci SATA DMA、e1000 NIC DMA、ps2、keyboard、mouse）
-        └── gfx/                  # 可插拔 UI 外壳（plugin.rs: macOS/Classic/Terminal/Kiosk）、主题色板、8 应用与双缓冲桌面
+        └── gfx/                  # 可插拔 UI 外壳（plugin.rs: macOS/Classic/Terminal/Kiosk）、主题色板、9 应用与双缓冲桌面
 ```
 
 ---

@@ -10,7 +10,8 @@ use crate::drivers::mouse::MouseState;
 use crate::drivers::{e1000, mouse, pci};
 use crate::fs;
 use crate::gfx::apps::{
-    CalculatorApp, FilesAction, FilesApp, IotApp, NotepadApp, PaintApp, SettingsAction, SettingsApp,
+    AppStoreAction, AppStoreApp, CalculatorApp, FilesAction, FilesApp, IotApp, NotepadApp,
+    PaintApp, SettingsAction, SettingsApp,
 };
 use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
@@ -25,9 +26,11 @@ use crate::iot;
 use crate::license;
 use crate::mem::{heap, pmm};
 use crate::net::{self, httpd};
+use crate::pkg::{self, LaunchResult};
 use crate::sandbox;
 use crate::shell::{ShellAction, TerminalState};
 use crate::task;
+use crate::user::elf;
 
 const WIN_COUNT: usize = APP_COUNT;
 const MIB: u64 = 1024 * 1024;
@@ -36,7 +39,7 @@ const PAGE_SIZE: u64 = 4096;
 const CLASSIC_START_X: usize = 8;
 const CLASSIC_START_W: usize = 196;
 const CLASSIC_ITEM_H: usize = 20;
-const CLASSIC_ITEM_COUNT: usize = 12;
+const CLASSIC_ITEM_COUNT: usize = 13;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WindowVis {
@@ -55,6 +58,7 @@ struct DragState {
 #[derive(Clone)]
 enum SpotlightTarget {
     App(usize),
+    Pkg(String),
     Ui(UiPluginId),
     Theme(Theme),
     File(String),
@@ -85,6 +89,7 @@ pub struct DesktopState {
     notepad: NotepadApp,
     calc: CalculatorApp,
     paint: PaintApp,
+    store: AppStoreApp,
     settings: SettingsApp,
     iot: IotApp,
     menu_open: Option<usize>,
@@ -140,17 +145,19 @@ impl DesktopState {
                 WindowVis::Closed,
                 WindowVis::Closed,
                 WindowVis::Closed,
+                WindowVis::Closed,
             ],
             maximized: [false; WIN_COUNT],
             saved_rects: default_rects,
             default_rects,
-            z_order: [2, 3, 4, 5, 6, 7, 0, 1],
+            z_order: [2, 3, 4, 5, 6, 7, 8, 0, 1],
             cursor: CursorLayer::new(),
             terminal,
             finder: FilesApp::new(),
             notepad: NotepadApp::new(),
             calc: CalculatorApp::new(),
             paint: PaintApp::new(),
+            store: AppStoreApp::new(),
             settings: SettingsApp::new(),
             iot: IotApp::new(),
             menu_open: None,
@@ -326,6 +333,14 @@ impl DesktopState {
         self.cursor.restore(&mut self.fb);
 
         if self.ui_plugin != UiPluginId::Terminal {
+            if self.vis[2] == WindowVis::Open && self.wins[2].active && self.finder.is_renaming() {
+                if self.finder.handle_key(ev) {
+                    let pal = self.theme.palette();
+                    self.finder.render(&mut self.fb, &self.wins[2], pal);
+                    self.present_window_dirty(2, mx, my);
+                    return;
+                }
+            }
             if self.vis[3] == WindowVis::Open && self.wins[3].active {
                 if self.notepad.handle_key(ev) {
                     self.notepad
@@ -479,7 +494,17 @@ impl DesktopState {
                 return;
             } else {
                 let hit = {
-                    let ctx = self.chrome_ctx();
+                    let ctx = build_chrome_ctx(
+                        w,
+                        h,
+                        self.theme,
+                        &self.wins,
+                        &self.vis,
+                        &self.z_order,
+                        self.menu_open,
+                        self.spotlight_open,
+                        self.last_mouse_pos,
+                    );
                     plugin::get_plugin(self.ui_plugin).hit_test_chrome(mx, my, &ctx)
                 };
                 match hit {
@@ -558,12 +583,40 @@ impl DesktopState {
                                         2 => {
                                             let (changed, action) =
                                                 self.finder.handle_mouse(&self.wins[2], mx, my, true);
-                                            if let Some(FilesAction::OpenFile(name)) = action {
-                                                self.notepad.open_file(name.as_str());
-                                                self.open_and_focus(3);
-                                                need_full_redraw = true;
-                                            } else if changed {
-                                                dirty_win = Some(2);
+                                            match action {
+                                                Some(FilesAction::OpenFile(name)) => {
+                                                    self.notepad.open_file(name.as_str());
+                                                    self.open_and_focus(3);
+                                                    need_full_redraw = true;
+                                                }
+                                                Some(FilesAction::LaunchPkg(bundle)) => {
+                                                    if let Ok(res) = pkg::launch(&bundle) {
+                                                        self.apply_launch_result(res);
+                                                        need_full_redraw = true;
+                                                    }
+                                                }
+                                                Some(FilesAction::ExecElf(path)) => {
+                                                    if let Some(bytes) = fs::read(&path) {
+                                                        match elf::run_elf(&bytes) {
+                                                            Ok(out) => {
+                                                                for line in out.stdout.lines() {
+                                                                    self.terminal.push_line(line, color::TERM_GREEN);
+                                                                }
+                                                                self.terminal.push_line(
+                                                                    &format!("ELF exit={}", out.exit_code),
+                                                                    color::TERM_CYAN,
+                                                                );
+                                                            }
+                                                            Err(e) => self.terminal.push_line(e, color::DOT_RED),
+                                                        }
+                                                        self.open_and_focus(1);
+                                                        need_full_redraw = true;
+                                                    }
+                                                }
+                                                None if changed => {
+                                                    dirty_win = Some(2);
+                                                }
+                                                None => {}
                                             }
                                         }
                                         3 => {
@@ -583,7 +636,30 @@ impl DesktopState {
                                             }
                                         }
                                         6 => {
-                                            if let Some(act) = self.settings.handle_mouse(&self.wins[6], mx, my, true) {
+                                            let (changed, act) =
+                                                self.store.handle_mouse(&self.wins[6], mx, my, true);
+                                            match act {
+                                                Some(AppStoreAction::OpenApp(app_idx)) if app_idx < WIN_COUNT => {
+                                                    self.open_and_focus(app_idx);
+                                                    need_full_redraw = true;
+                                                }
+                                                Some(AppStoreAction::OpenFile(name)) => {
+                                                    self.notepad.open_file(&name);
+                                                    self.open_and_focus(3);
+                                                    need_full_redraw = true;
+                                                }
+                                                Some(AppStoreAction::RefreshFinder) => {
+                                                    self.finder.refresh();
+                                                    need_full_redraw = true;
+                                                }
+                                                _ if changed => {
+                                                    dirty_win = Some(6);
+                                                }
+                                                _ => {}
+                                            }
+                                        }
+                                        7 => {
+                                            if let Some(act) = self.settings.handle_mouse(&self.wins[7], mx, my, true) {
                                                 match act {
                                                     SettingsAction::SetUiPlugin(pid) => {
                                                         self.set_ui_plugin(pid);
@@ -600,9 +676,9 @@ impl DesktopState {
                                                 }
                                             }
                                         }
-                                        7 => {
-                                            if self.iot.handle_mouse(&self.wins[7], mx, my, true) {
-                                                dirty_win = Some(7);
+                                        8 => {
+                                            if self.iot.handle_mouse(&self.wins[8], mx, my, true) {
+                                                dirty_win = Some(8);
                                             }
                                         }
                                         _ => {}
@@ -710,6 +786,28 @@ impl DesktopState {
         self.cursor.save_and_draw(&mut self.fb, mx, my);
         self.fb.present_rect(old_mx, old_my, CURSOR_W, CURSOR_H);
         self.fb.present_rect(mx, my, CURSOR_W, CURSOR_H);
+    }
+
+    fn apply_launch_result(&mut self, res: LaunchResult) {
+        match res {
+            LaunchResult::Output(txt) => {
+                for line in txt.lines() {
+                    self.terminal.push_line(line, color::TERM_GREEN);
+                }
+                self.open_and_focus(1);
+            }
+            LaunchResult::OpenApp(idx) if idx < WIN_COUNT => {
+                if idx == 2 {
+                    self.finder.refresh();
+                }
+                self.open_and_focus(idx);
+            }
+            LaunchResult::OpenFile(name) => {
+                self.notepad.open_file(&name);
+                self.open_and_focus(3);
+            }
+            _ => {}
+        }
     }
 
     pub fn handle_tick(&mut self, ticks: u64) {
@@ -850,29 +948,6 @@ impl DesktopState {
             }
         } else {
             self.wins[idx]
-        }
-    }
-
-    fn chrome_ctx(&self) -> UiChromeContext<'_> {
-        let mut open_mask = [false; WIN_COUNT];
-        let mut min_mask = [false; WIN_COUNT];
-        for i in 0..WIN_COUNT {
-            open_mask[i] = self.vis[i] == WindowVis::Open;
-            min_mask[i] = self.vis[i] == WindowVis::Minimized;
-        }
-        let active_idx = self.z_order[WIN_COUNT - 1];
-        UiChromeContext {
-            screen_w: self.fb.width(),
-            screen_h: self.fb.height(),
-            theme: self.theme,
-            pal: self.theme.palette(),
-            active_app_title: self.wins[active_idx].title,
-            active_idx,
-            open_mask,
-            min_mask,
-            menu_open: self.menu_open,
-            spotlight_open: self.spotlight_open,
-            mouse_pos: self.last_mouse_pos,
         }
     }
 
@@ -1050,16 +1125,17 @@ impl DesktopState {
                 self.last_cursor_blink,
                 pal,
             ),
-            2 => self.finder.render(&mut self.fb, &self.wins[2]),
+            2 => self.finder.render(&mut self.fb, &self.wins[2], pal),
             3 => self
                 .notepad
                 .render(&mut self.fb, &self.wins[3], self.last_cursor_blink),
             4 => self.calc.render(&mut self.fb, &self.wins[4], pal),
             5 => self.paint.render(&mut self.fb, &self.wins[5]),
-            6 => self
+            6 => self.store.render(&mut self.fb, &self.wins[6], pal),
+            7 => self
                 .settings
-                .render(&mut self.fb, &self.wins[6], self.ui_plugin, self.theme, pal),
-            7 => self.iot.render(&mut self.fb, &self.wins[7]),
+                .render(&mut self.fb, &self.wins[7], self.ui_plugin, self.theme, pal),
+            8 => self.iot.render(&mut self.fb, &self.wins[8]),
             _ => {}
         }
     }
@@ -1068,7 +1144,7 @@ impl DesktopState {
         let (x0, count) = match mid {
             0 => (8usize, 6usize),
             1 => (48usize, 3usize),
-            2 => (196usize, 5usize),
+            2 => (196usize, 6usize),
             3 => (244usize, 5usize),
             _ => (292usize, 4usize),
         };
@@ -1106,6 +1182,7 @@ impl DesktopState {
                 "TextEdit",
                 "Calculator",
                 "Paint",
+                "App Store",
                 "System Settings",
                 "IoT Hub",
                 "UI: macOS Desktop",
@@ -1115,12 +1192,12 @@ impl DesktopState {
             ];
             for (i, &label) in labels.iter().enumerate() {
                 let iy = sy + 4 + i * CLASSIC_ITEM_H;
-                if i == 8 || i == 10 {
+                if i == 9 || i == 11 {
                     self.fb.draw_hline(sx + 6, iy, sw - 12, pal.win_border);
                 }
-                let fg = if i >= 10 {
+                let fg = if i >= 11 {
                     color::TERM_AMBER
-                } else if i == 8 || i == 9 {
+                } else if i == 9 || i == 10 {
                     pal.accent_bright
                 } else if i < WIN_COUNT && self.vis[i] == WindowVis::Open {
                     color::TERM_CYAN
@@ -1132,7 +1209,6 @@ impl DesktopState {
             return;
         }
 
-        // macOS dropdown menus
         let (sx, sy, sw, sh, count) = self.macos_menu_rect(mid);
         self.fb.fill_rounded_rect(sx + 3, sy + 3, sw, sh, 6, pal.shadow);
         self.fb.fill_rounded_rect(sx, sy, sw, sh, 6, pal.dock_bg);
@@ -1141,9 +1217,9 @@ impl DesktopState {
         let items: [&str; 6] = match mid {
             0 => [
                 "About This WMOS",
+                "App Store...",
                 "System Settings...",
                 "Spotlight (F1)",
-                "Kiosk Mode",
                 "Restart...",
                 "Shut Down...",
             ],
@@ -1160,8 +1236,8 @@ impl DesktopState {
                 "Open Finder",
                 "Open TextEdit",
                 "Open Calculator",
+                "Open App Store",
                 "Open Paint",
-                "",
             ],
             3 => [
                 "Theme: Sonoma Dark",
@@ -1206,19 +1282,19 @@ impl DesktopState {
             let idx = (my - (sy + 4)) / CLASSIC_ITEM_H;
             self.menu_open = None;
             match idx {
-                0..=7 => {
+                0..=8 => {
                     if idx == 2 {
                         self.finder.refresh();
                     }
                     self.open_and_focus(idx);
                 }
-                8 => self.set_ui_plugin(UiPluginId::MacOs),
-                9 => self.set_theme(self.theme.next()),
-                10 => {
+                9 => self.set_ui_plugin(UiPluginId::MacOs),
+                10 => self.set_theme(self.theme.next()),
+                11 => {
                     crate::serial_println!("[wmos] reboot requested");
                     cpu::reboot();
                 }
-                11 => {
+                12 => {
                     crate::serial_println!("[wmos] poweroff requested");
                     cpu::shutdown();
                 }
@@ -1242,11 +1318,11 @@ impl DesktopState {
         match (mid, idx) {
             (0, 0) => self.open_and_focus(0),
             (0, 1) => self.open_and_focus(6),
-            (0, 2) => {
+            (0, 2) => self.open_and_focus(7),
+            (0, 3) => {
                 self.spotlight_open = true;
                 self.spotlight_query.clear();
             }
-            (0, 3) => self.set_ui_plugin(UiPluginId::Kiosk),
             (0, 4) => {
                 crate::serial_println!("[wmos] reboot requested");
                 cpu::reboot();
@@ -1265,7 +1341,8 @@ impl DesktopState {
             }
             (2, 2) => self.open_and_focus(3),
             (2, 3) => self.open_and_focus(4),
-            (2, 4) => self.open_and_focus(5),
+            (2, 4) => self.open_and_focus(6),
+            (2, 5) => self.open_and_focus(5),
             (3, 0) => self.set_theme(Theme::Dark),
             (3, 1) => self.set_theme(Theme::Light),
             (3, 2) => self.set_theme(Theme::Ocean),
@@ -1290,6 +1367,16 @@ impl DesktopState {
                     label: full,
                     kind: "App",
                     target: SpotlightTarget::App(idx),
+                });
+            }
+        }
+        for p in pkg::installed() {
+            let full = format!("{} ({})", p.display_name, p.bundle_name);
+            if q.is_empty() || full.to_ascii_lowercase().contains(&q) || p.id.contains(&q) {
+                list.push(SpotlightMatch {
+                    label: full,
+                    kind: "Pkg",
+                    target: SpotlightTarget::Pkg(p.id),
                 });
             }
         }
@@ -1340,6 +1427,14 @@ impl DesktopState {
                     }
                     self.open_and_focus(idx);
                 }
+                SpotlightTarget::Pkg(id) => {
+                    if self.ui_plugin == UiPluginId::Terminal {
+                        self.set_ui_plugin(UiPluginId::MacOs);
+                    }
+                    if let Ok(res) = pkg::launch(&id) {
+                        self.apply_launch_result(res);
+                    }
+                }
                 SpotlightTarget::Ui(pid) => {
                     self.set_ui_plugin(pid);
                     return;
@@ -1379,7 +1474,7 @@ impl DesktopState {
         self.fb.fill_rounded_rect(sx + 12, sy + 12, sw - 24, 26, 6, pal.term_bg);
         self.fb.draw_rounded_rect_outline(sx + 12, sy + 12, sw - 24, 26, 6, pal.win_border);
         let prompt = if self.spotlight_query.is_empty() {
-            String::from("Spotlight Search (type app/ui/theme/file)...")
+            String::from("Spotlight Search (app/pkg/ui/theme/file)...")
         } else {
             format!("> {}_", self.spotlight_query)
         };
@@ -1476,9 +1571,9 @@ fn compute_initial_windows(
         )
     };
 
-    let fw = 450usize.min(ww.saturating_sub(32));
-    let fh = 320usize.min(wh.saturating_sub(24));
-    let r2 = (wx + 52, wy + 24, fw, fh);
+    let fw = 540usize.min(ww.saturating_sub(24));
+    let fh = 360usize.min(wh.saturating_sub(20));
+    let r2 = (wx + 36, wy + 22, fw, fh);
 
     let nw = 430usize.min(ww.saturating_sub(32));
     let nh = 310usize.min(wh.saturating_sub(24));
@@ -1492,13 +1587,17 @@ fn compute_initial_windows(
     let ph = 300usize.min(wh.saturating_sub(24));
     let r5 = (wx + 72, wy + 28, pw, ph);
 
-    let sw = 440usize.min(ww.saturating_sub(32));
-    let sh = 290usize.min(wh.saturating_sub(24));
+    let sw = 500usize.min(ww.saturating_sub(24));
+    let sh = 360usize.min(wh.saturating_sub(20));
     let r6 = (wx + ww.saturating_sub(sw) / 2, wy + wh.saturating_sub(sh) / 2, sw, sh);
+
+    let cfgw = 440usize.min(ww.saturating_sub(32));
+    let cfgh = 290usize.min(wh.saturating_sub(24));
+    let r7 = (wx + ww.saturating_sub(cfgw) / 2, wy + wh.saturating_sub(cfgh) / 2, cfgw, cfgh);
 
     let iw = 470usize.min(ww.saturating_sub(32));
     let ih = 320usize.min(wh.saturating_sub(24));
-    let r7 = (wx + 84, wy + 30, iw, ih);
+    let r8 = (wx + 84, wy + 30, iw, ih);
 
     let wins = [
         Window { x: r0.0, y: r0.1, w: r0.2, h: r0.3, title: "Activity Monitor", active: false },
@@ -1507,11 +1606,12 @@ fn compute_initial_windows(
         Window { x: r3.0, y: r3.1, w: r3.2, h: r3.3, title: "TextEdit", active: false },
         Window { x: r4.0, y: r4.1, w: r4.2, h: r4.3, title: "Calculator", active: false },
         Window { x: r5.0, y: r5.1, w: r5.2, h: r5.3, title: "Paint", active: false },
-        Window { x: r6.0, y: r6.1, w: r6.2, h: r6.3, title: "System Settings", active: false },
-        Window { x: r7.0, y: r7.1, w: r7.2, h: r7.3, title: "IoT Hub", active: false },
+        Window { x: r6.0, y: r6.1, w: r6.2, h: r6.3, title: "App Store", active: false },
+        Window { x: r7.0, y: r7.1, w: r7.2, h: r7.3, title: "System Settings", active: false },
+        Window { x: r8.0, y: r8.1, w: r8.2, h: r8.3, title: "IoT Hub", active: false },
     ];
 
-    (wins, [r0, r1, r2, r3, r4, r5, r6, r7])
+    (wins, [r0, r1, r2, r3, r4, r5, r6, r7, r8])
 }
 
 fn draw_clipped_line(
@@ -1560,7 +1660,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v8.0.0 (x86_64 Personal)",
+        "OS      : wmos v9.0.0 (x86_64 Personal)",
         pal.text_primary,
     );
     y += line_step;
@@ -1580,10 +1680,11 @@ fn render_system_info_content(
     let lic = license::info();
     let _ = write!(
         line,
-        "Mode/Lic: {} | {} ({})",
+        "Mode/Lic: {} | {} | Apps {}/{}",
         lic.mode.as_str(),
-        lic.tier.as_str(),
-        lic.hw_id
+        lic.tier.code(),
+        pkg::installed().len(),
+        pkg::catalog().len()
     );
     draw_clipped_line(fb, x, y, max_w, max_y, line.as_str(), color::TERM_GREEN);
     y += line_step;
@@ -1747,10 +1848,11 @@ fn render_system_info_content(
     line.clear();
     let _ = write!(
         line,
-        "WDT/Disk: {} ({}k) | Disk: {} | POSIX Shell",
+        "WDT/Disk: {} ({}k) | Disk: {} | Trash {}",
         if wdt.healthy { "OK" } else { "WARN" },
         wdt.kicks,
-        disk_mode
+        disk_mode,
+        fs::list_trash().len()
     );
     draw_clipped_line(
         fb,
@@ -1770,8 +1872,8 @@ fn render_system_info_content(
 
     let checklist: [(&str, Color); 3] = [
         ("[OK] Kernel : GDT/IDT/PMM/VMM/Heap/WDT", color::TERM_GREEN),
-        ("[OK] Drivers: PCI/AHCI/e1000/COM2/PS2", color::TERM_GREEN),
-        ("[OK] Desktop: macOS Pluggable UI + POSIX", color::TERM_GREEN),
+        ("[OK] Sequoia: Finder/Trash + App Store (.app)", color::TERM_GREEN),
+        ("[OK] Shell  : POSIX + macOS + brew/pkg/installer", color::TERM_GREEN),
     ];
     for &(item, col) in &checklist {
         if y + 8 > max_y {

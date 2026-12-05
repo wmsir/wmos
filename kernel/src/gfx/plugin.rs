@@ -6,9 +6,9 @@ use crate::gfx::fb::Framebuffer;
 use crate::gfx::ui::StackBuf;
 use crate::net::{self, httpd};
 
-pub const APP_COUNT: usize = 8;
+pub const APP_COUNT: usize = 9;
 pub const TAB_LABELS: [&str; APP_COUNT] = [
-    "Monitor", "Term", "Finder", "Notes", "Calc", "Paint", "Settings", "IoT",
+    "Monitor", "Term", "Finder", "Notes", "Calc", "Paint", "Store", "Settings", "IoT",
 ];
 
 pub const MACOS_MENU_BAR_H: usize = 24;
@@ -135,12 +135,13 @@ const DOCK_TILE_COLORS: [Color; APP_COUNT] = [
     Color::rgb(234, 179, 8),  // Notes
     Color::rgb(249, 115, 22), // Calc
     Color::rgb(236, 72, 153), // Paint
+    Color::rgb(37, 99, 235),  // Store
     Color::rgb(100, 116, 139),// Settings
     Color::rgb(14, 165, 233), // IoT
 ];
 
 const DOCK_GLYPHS: [&str; APP_COUNT] = [
-    "MON", ">_", "DIR", "TXT", "+-=", "ART", "CFG", "IOT",
+    "MON", ">_", "DIR", "TXT", "+-=", "ART", "APP", "CFG", "IOT",
 ];
 
 fn macos_dock_geom(w: usize, h: usize) -> (usize, usize, usize, usize, usize, usize) {
@@ -179,7 +180,7 @@ impl UiShellPlugin for MacOsPlugin {
             ctx.pal.desktop_bottom,
         );
         if ctx.screen_w >= 640 && ctx.screen_h >= 460 {
-            let brand = "WMOS v8.0.0 Sonoma/Sequoia Personal Desktop // F1 Find | F2 UI | F3 Theme";
+            let brand = "WMOS v9.0.0 Sequoia Personal Desktop // F1 Find | F2 UI | F3 Theme";
             let bw = brand.len() * 8;
             let bx = ctx.screen_w.saturating_sub(bw) / 2;
             fb.draw_str(bx, MACOS_MENU_BAR_H + 8, brand, ctx.pal.text_muted, None);
@@ -384,7 +385,7 @@ impl UiShellPlugin for ClassicPlugin {
             fb.draw_str(
                 24,
                 14,
-                "WMOS v8.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight",
+                "WMOS v9.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight",
                 ctx.pal.text_muted,
                 None,
             );
@@ -548,7 +549,7 @@ impl UiShellPlugin for TerminalPlugin {
         fb.draw_str(
             10,
             by + 7,
-            "WMOS v8.0.0 TTY | F2: Switch UI (macOS/Classic) | cmd: ui use macos",
+            "WMOS v9.0.0 TTY | F2: Switch UI (macOS/Classic) | cmd: ui use macos",
             ctx.pal.text_muted,
             None,
         );

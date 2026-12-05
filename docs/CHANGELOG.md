@@ -1,6 +1,6 @@
 # WMOS 变更日志 (CHANGELOG)
 
-记录 WMOS 从初始引导原型到 `v8.0.0` 及后续演进的全部里程碑与代码级变更。
+记录 WMOS 从初始引导原型到 `v9.0.0` 及后续演进的全部里程碑与代码级变更。
 
 ---
 
@@ -15,6 +15,31 @@
 - **变更摘要**：简述实现逻辑或接口/契约变更（含新增串口标记、命令或配置）
 - **验证结果**：记录本地编译/静态检查及 GitHub Actions 运行结果
 ```
+
+---
+
+## [v9.0.0] - 2026-12-05
+
+- **变更类型**：`feat` / `ci` / `docs`
+- **改动文件**：
+  - macOS 废纸篓与可视化文件系统底座：`kernel/src/fs/mod.rs`
+  - macOS `.app` 包管理器与冷重启持久化：`kernel/src/pkg/mod.rs`、`kernel/src/main.rs`
+  - macOS Sequoia 风格 Finder、App Store 与 9 窗口桌面：`kernel/src/gfx/apps.rs`、`kernel/src/gfx/plugin.rs`、`kernel/src/gfx/desktop.rs`、`kernel/src/gfx/kiosk.rs`
+  - `brew`/`pkg`/`installer`/`trash` Shell 与 Spotlight 联动：`kernel/src/shell.rs`
+  - CI 验证与文档同步：`scripts/verify-qemu.sh`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **macOS Sequoia 视觉文件操作（`fs/mod.rs` & `gfx/apps.rs`）**：
+    - `fs/mod.rs` 开机预置 `home/wmos/Downloads`、`Applications` 与 `.Trash` 目录，新增 `remove_tree`、`move_to_trash`（记录 `.orig` 源路径并打印 `[wmos] trash move <src> -> <dst>`）、`restore_from_trash`（`[wmos] trash restore <base>`）、`empty_trash`（`[wmos] trash empty count=<n>`）与 `list_trash`。
+    - `FilesApp` 升级为 Sequoia `Finder`：左侧集成 7 项 `FINDER_SIDEBAR_ITEMS`（`All` / `Home` / `Docs` / `Dloads` / `Apps` / `Disk` / `Trash`），工具栏支持 `<`、`Open`、`+Dir`、`+New`、`Copy`、`Paste|Empty`、`Ren`（行内重命名 `is_renaming()`）、`Trash|Rest`、`Grid|List` 视图切换及底部 Quick Look 实时预览栏，支持双击 `.app` 直接拉起 `FilesAction::LaunchPkg`。
+  - **可视化软件商店与 `.app` 捆绑包管理（`pkg/mod.rs` & `AppStoreApp`）**：
+    - 新增 `CATALOG` 6 款内置软件（`hello-cli`/`HelloApp.app`、`sysbench`/`SysBench.app`、`worldclock`/`WorldClock.app`、`marknote`/`MarkNote.app`、`devtools`/`DevTools.app`、`homedash`/`HomeDash.app`）；安装后自动创建 `/Applications/<Name>.app/Info.plist` 并将已安装列表持久化至 `/disk/apps.cfg`。
+    - 新增 `AppStoreApp`（桌面 9 窗口/9 图标 Dock 第 `6` 项，`Settings` 至第 `7` 项、`IoT Hub` 至第 `8` 项），提供 `Discover`/`Installed` 标签页、`[GET]`/`[OPEN]`/`[DEL]` 按钮与底部实时运行输出条；`F1` Spotlight 新增 `SpotlightTarget::Pkg` 支持按软件名搜索启动。
+  - **Shell 包管理与 CI 双阶段冷重启校验（`shell.rs` & `scripts/verify-qemu.sh`）**：
+    - `COMMANDS` 扩充至 `91` 条，`APP_NAMES` 扩充至 `9` 项；新增 `brew`/`pkg`（`list`/`search`/`install`/`install-url`/`remove`/`uninstall`/`info`/`run`/`launch`）、`installer -pkg` 与 `trash`，`open` 支持 `.app`/包名，`sw_vers` 升级至 `9.0.0`（`26M900`）。
+    - `scripts/verify-qemu.sh` 新增 `[wmos] pkg ok` 必检，Boot #1 测试 `brew search`、`brew install sysbench|worldclock|hello-cli`、`pkg run ...`、`trash put|list|restore demo.txt`、`open finder|store`，Boot #2 冷重启校验 `[wmos] pkg ok catalog=6 installed=3`。
+- **验证结果**：
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu clean && cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`kernel/src/**` 无 `f32`/`f64`/`TODO`/`FIXME`；`scripts/*.sh` 纯 LF（0 `\r`）。
+  - 待提交推送及打标 `v9.0.0` 后由 GitHub Actions `Build and Verify WMOS` 执行云端全量验证与自动发布 Release。
 
 ---
 
@@ -39,7 +64,7 @@
   - **QEMU 双阶段验证扩展（`scripts/verify-qemu.sh`）**：基础必检扩展至 25 项（含 `[wmos] httpd standby (personal mode)` 与 `[wmos] ui plugin=macos`）；Boot #1 覆盖 `uname -a`/`sw_vers`/`mkdir`/`cd`/`echo >`/`cat | grep | wc -l`/`cp`/`neofetch`/`ui use classic|terminal|macos`/`defaults write theme light|dark`/`open calc|settings` 与全部旧有测项；Boot #2 验证默认 standby 并在 `httpd start` 后实时运行 `tools/wmos_agent_sdk.py --smoke-test`。
 - **验证结果**：
   - 本地 `cargo +stable-x86_64-pc-windows-gnu clean && cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`kernel/src/**` 无 `f32`/`f64`/`TODO`/`FIXME`；`scripts/*.sh` 纯 LF（0 `\r`）。
-  - 待提交推送及打标 `v8.0.0` 后由 GitHub Actions `Build and Verify WMOS` 执行云端全量验证与自动发布 Release。
+  - 提交 `968ba2c0f5161d64ae7411b66f431ff1c216fa32`：`main` CI（Run [`47501867180`](https://github.com/wmsir/wmos/actions/runs/47501867180)）与 `v8.0.0` 标签 CI（Run [`47502226968`](https://github.com/wmsir/wmos/actions/runs/47502226968)）双阶段 BIOS/UEFI + `tools/wmos_agent_sdk.py --smoke-test` 全部通过；GitHub Release [`v8.0.0`](https://github.com/wmsir/wmos/releases/tag/v8.0.0) 已正式发布（含 8 项验证产物）。
 
 ---
 

@@ -532,10 +532,23 @@ if os.path.exists(sock_path):
             "open calc",
             "open settings",
             "open iot",
+            "brew search",
+            "brew install sysbench",
+            "brew install worldclock",
+            "brew install hello-cli",
+            "pkg run sysbench",
+            "pkg run worldclock",
+            "pkg run hello-cli",
+            "brew list",
+            "trash put demo.txt",
+            "trash list",
+            "trash restore demo.txt",
+            "open finder",
+            "open store",
         ):
             send_command(s, cmd)
 
-        deadline = time.monotonic() + 20.0
+        deadline = time.monotonic() + 25.0
         while time.monotonic() < deadline:
             if os.path.exists(uefi_log_path):
                 with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
@@ -561,7 +574,12 @@ if os.path.exists(sock_path):
                         and "[wmos] ui plugin=macos" in content
                         and "[wmos] ui theme=Light" in content
                         and "[wmos] ui theme=Dark" in content
-                        and "[wmos] cmd: open iot" in content
+                        and "[wmos] pkg install sysbench ok" in content
+                        and "[wmos] pkg install worldclock ok" in content
+                        and "[wmos] pkg install hello-cli ok" in content
+                        and "[wmos] pkg launch hello-cli ok" in content
+                        and "[wmos] trash restore demo.txt" in content
+                        and "[wmos] cmd: open store" in content
                     ):
                         break
             time.sleep(0.1)
@@ -715,6 +733,7 @@ assert_log() {
         "[wmos] sched ok"
         "[wmos] license ok"
         "[wmos] sandbox ok"
+        "[wmos] pkg ok"
         "[wmos] httpd standby (personal mode)"
         "[wmos] ui plugin=macos"
         "[wmos] com2 mcu uart ok"
@@ -792,6 +811,16 @@ for uefi_marker in \
     "[wmos] cmd: open calc" \
     "[wmos] cmd: open settings" \
     "[wmos] cmd: open iot" \
+    "[wmos] pkg install sysbench ok" \
+    "[wmos] pkg install worldclock ok" \
+    "[wmos] pkg install hello-cli ok" \
+    "[wmos] pkg launch sysbench ok" \
+    "[wmos] pkg launch worldclock ok" \
+    "[wmos] pkg launch hello-cli ok" \
+    "[wmos] trash move demo.txt -> .Trash/demo.txt" \
+    "[wmos] trash restore demo.txt" \
+    "[wmos] cmd: open finder" \
+    "[wmos] cmd: open store" \
     "[wmos] kiosk ro=on" \
     "[wmos] fs write blocked (ro)" \
     "[wmos] kiosk mode=on"
@@ -950,6 +979,7 @@ trap - EXIT
 assert_log "dist/qemu-uefi-reboot.log" "UEFI-Reboot"
 for reboot_marker in \
     "[wmos] fs cat disk/persist.txt ok" \
+    "[wmos] pkg ok catalog=6 installed=3" \
     "[wmos] httpd started port=8080" \
     "tier=PRO" \
     "[wmos] agent allow snap_list" \

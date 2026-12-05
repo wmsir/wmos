@@ -16,6 +16,7 @@ use crate::license::{self, ApplianceMode, LicenseTier};
 use crate::mem::{heap, pmm, vmm};
 use crate::net::{self, httpd, tcp};
 use crate::ota;
+use crate::pkg::{self, LaunchResult};
 use crate::sandbox;
 use crate::task::{self, TaskPriority, TaskState};
 use crate::user::elf::{self, SandboxPolicy};
@@ -26,7 +27,7 @@ const MAX_INPUT_LEN: usize = 160;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 87] = [
+const COMMANDS: [&str; 91] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "sleep", "true", "false", "seq", "expr",
     "pwd", "cd", "ls", "ll", "mkdir", "rmdir", "cp", "mv", "rm", "touch", "cat", "write", "append",
@@ -35,11 +36,11 @@ const COMMANDS: [&str; 87] = [
     "pbpaste", "open", "exec", "lspci", "ps", "top", "wdt", "disks", "lsblk", "ifconfig", "ip",
     "ping", "udp", "dhcp", "ipset", "http", "mqtt", "modbus", "mcu", "iot", "ota", "fleet",
     "kiosk", "license", "appliance", "snap", "sandbox", "httpd", "ui", "defaults", "theme",
-    // Note: keep trailing commands accessible below if needed
+    "brew", "pkg", "installer", "trash",
 ];
 
 const EXTRA_BUILTINS: [&str; 5] = ["spotlight", "echo", "clear", "reboot", "poweroff"];
-const APP_NAMES: [&str; 8] = ["monitor", "term", "finder", "notes", "calc", "paint", "settings", "iot"];
+const APP_NAMES: [&str; 9] = ["monitor", "term", "finder", "notes", "calc", "paint", "store", "settings", "iot"];
 const THEME_NAMES: [&str; 4] = ["dark", "light", "ocean", "amber"];
 const UI_NAMES: [&str; 4] = ["macos", "classic", "terminal", "kiosk"];
 
@@ -109,7 +110,7 @@ impl TerminalState {
             last_exit_ok: true,
         };
 
-        term.push_line("[wmos] boot ok (v8.0.0 Personal Desktop)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v9.0.0 Personal Desktop)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -594,7 +595,7 @@ impl TerminalState {
                     color::TERM_CYAN,
                 ));
                 out.push((
-                    String::from("macOS : sw_vers, uname, neofetch, open <app|file>, defaults, ui [use <macos|classic|terminal|kiosk>], pbcopy, pbpaste, spotlight"),
+                    String::from("macOS : sw_vers, uname, neofetch, open <app|file>, brew, pkg, installer, trash, ui, defaults, spotlight"),
                     color::TERM_GREEN,
                 ));
                 out.push((
@@ -1297,13 +1298,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 8.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 9.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("8.0.0"), color::TERM_GREEN));
+                    out.push((String::from("9.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1313,11 +1314,17 @@ impl TerminalState {
                 }
             }
             "sw_vers" => {
-                out.push((String::from("ProductName:    WMOS Personal Desktop"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 8.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26L800"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductName:    WMOS Sequoia Personal Desktop"), color::TERM_CYAN));
+                out.push((String::from("ProductVersion: 9.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M900"), color::TEXT_PRIMARY));
                 out.push((
-                    format!("UiShellPlugin:  {} ({})", self.active_ui.id(), self.active_theme.name()),
+                    format!(
+                        "UiShellPlugin:  {} ({}) | Apps: {}/{}",
+                        self.active_ui.id(),
+                        self.active_theme.name(),
+                        pkg::installed().len(),
+                        pkg::catalog().len()
+                    ),
                     color::TERM_GREEN,
                 ));
             }
@@ -1418,11 +1425,11 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v8.0.0 x86_64"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v9.0.0 x86_64 (Sequoia)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
-                    format!("   \\ V  V /| |\\/| | (_) \\__ \\  | UI: {} / {}", self.active_ui.name(), self.active_theme.name()),
+                    format!("   \\ V  V /| |\\/| | (_) \\__ \\  | UI: {} / {} | Apps: {}", self.active_ui.name(), self.active_theme.name(), pkg::installed().len()),
                     color::TERM_GREEN,
                 ));
                 out.push((
@@ -1562,7 +1569,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v8.0.0 | Arch: x86_64 (Rust no_std Personal Desktop)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v9.0.0 | Arch: x86_64 (Rust no_std Sequoia Personal)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -1667,7 +1674,7 @@ impl TerminalState {
             }
             "open" => {
                 if args.is_empty() {
-                    out.push((String::from("Usage: open <monitor|term|finder|notes|calc|paint|settings|iot|file>"), color::TERM_AMBER));
+                    out.push((String::from("Usage: open <monitor|term|finder|notes|calc|paint|store|settings|iot|file|app>"), color::TERM_AMBER));
                     return (out, false, ShellAction::None);
                 }
                 if args[0] == "notepad" && args.len() >= 2 {
@@ -1682,13 +1689,34 @@ impl TerminalState {
                     "notepad" | "note" | "notes" | "textedit" => Some(3),
                     "calc" | "calculator" => Some(4),
                     "paint" => Some(5),
-                    "settings" | "prefs" | "preferences" => Some(6),
-                    "iot" | "iothub" => Some(7),
+                    "store" | "appstore" => Some(6),
+                    "settings" | "prefs" | "preferences" => Some(7),
+                    "iot" | "iothub" => Some(8),
                     _ => None,
                 };
                 if let Some(app_idx) = idx {
                     out.push((format!("Opening {}", args[0]), color::TERM_GREEN));
                     return (out, true, ShellAction::OpenApp(app_idx));
+                }
+                if pkg::is_installed(&args[0]) {
+                    match pkg::launch(&args[0]) {
+                        Ok(LaunchResult::Output(txt)) => {
+                            for l in txt.lines() {
+                                out.push((String::from(l), color::TERM_GREEN));
+                            }
+                            return (out, true, ShellAction::None);
+                        }
+                        Ok(LaunchResult::OpenApp(app_idx)) => {
+                            return (out, true, ShellAction::OpenApp(app_idx));
+                        }
+                        Ok(LaunchResult::OpenFile(f)) => {
+                            return (out, true, ShellAction::OpenInNotepad(f));
+                        }
+                        Err(e) => {
+                            out.push((String::from(e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
                 }
                 let abs = self.resolve_path(&args[0]);
                 let fs_p = self.to_fs_path(&abs);
@@ -1696,8 +1724,185 @@ impl TerminalState {
                     out.push((format!("Opening {} in TextEdit", abs), color::TERM_GREEN));
                     return (out, true, ShellAction::OpenInNotepad(String::from(fs_p)));
                 }
-                out.push((String::from("Unknown app/file. Use: open <monitor|term|finder|notes|calc|paint|settings|iot|file>"), color::TERM_AMBER));
+                out.push((String::from("Unknown app/file. Use: open <monitor|term|finder|notes|calc|paint|store|settings|iot|file>"), color::TERM_AMBER));
                 return (out, false, ShellAction::None);
+            }
+            "brew" | "pkg" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("list");
+                match sub {
+                    "list" => {
+                        let list = pkg::installed();
+                        if list.is_empty() {
+                            out.push((String::from("(no packages installed; try 'brew search' or App Store)"), color::TEXT_MUTED));
+                        } else {
+                            for p in &list {
+                                out.push((
+                                    format!("{:12} {:16} v{} [/{}]", p.id, p.bundle_name, p.version, p.bundle_path),
+                                    color::TERM_GREEN,
+                                ));
+                            }
+                        }
+                    }
+                    "search" => {
+                        let q = args.get(1).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+                        for s in pkg::catalog() {
+                            if q.is_empty() || s.id.contains(&q) || s.display_name.to_ascii_lowercase().contains(&q) {
+                                let badge = if pkg::is_installed(s.id) { "[installed]" } else { "           " };
+                                out.push((
+                                    format!("{} {:11} {:15} v{} - {}", badge, s.id, s.bundle_name, s.version, s.description),
+                                    if pkg::is_installed(s.id) { color::TERM_GREEN } else { color::TEXT_PRIMARY },
+                                ));
+                            }
+                        }
+                    }
+                    "install" => {
+                        let Some(id) = args.get(1) else {
+                            out.push((String::from("Usage: brew install <id>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        match pkg::install(id) {
+                            Ok(p) => out.push((format!("Installed {} -> /{}", p.bundle_name, p.bundle_path), color::TERM_GREEN)),
+                            Err(e) => {
+                                out.push((String::from(e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "install-url" if args.len() >= 5 => {
+                        if let (Some(ip), Ok(port)) = (net::parse_ipv4(&args[1]), args[2].parse::<u16>()) {
+                            match pkg::install_from_http(ip, port, &args[3], &args[4]) {
+                                Ok(p) => out.push((format!("Installed HTTP app -> /{}", p.bundle_path), color::TERM_GREEN)),
+                                Err(e) => {
+                                    out.push((String::from(e), color::DOT_RED));
+                                    return (out, false, ShellAction::None);
+                                }
+                            }
+                        } else {
+                            out.push((String::from("Usage: pkg install-url <ip> <port> <path> <app_name>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                    "remove" | "uninstall" => {
+                        let Some(id) = args.get(1) else {
+                            out.push((String::from("Usage: brew uninstall <id>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        match pkg::remove(id) {
+                            Ok(()) => out.push((format!("Uninstalled {}", id), color::TERM_AMBER)),
+                            Err(e) => {
+                                out.push((String::from(e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "info" => {
+                        let Some(id) = args.get(1) else {
+                            out.push((String::from("Usage: pkg info <id>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        if let Some(plist) = pkg::bundle_info(id) {
+                            for l in plist.lines() {
+                                out.push((String::from(l), color::TERM_CYAN));
+                            }
+                        } else {
+                            out.push((format!("Package '{}' not installed", id), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                    "run" | "launch" => {
+                        let Some(id) = args.get(1) else {
+                            out.push((String::from("Usage: pkg run <id>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        match pkg::launch(id) {
+                            Ok(LaunchResult::Output(txt)) => {
+                                for l in txt.lines() {
+                                    out.push((String::from(l), color::TERM_GREEN));
+                                }
+                            }
+                            Ok(LaunchResult::OpenApp(app_idx)) => {
+                                return (out, true, ShellAction::OpenApp(app_idx));
+                            }
+                            Ok(LaunchResult::OpenFile(f)) => {
+                                return (out, true, ShellAction::OpenInNotepad(f));
+                            }
+                            Err(e) => {
+                                out.push((String::from(e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    _ => out.push((
+                        String::from("Usage: brew|pkg <list|search [q]|install <id>|uninstall <id>|info <id>|run <id>|install-url ...>"),
+                        color::TERM_AMBER,
+                    )),
+                }
+            }
+            "installer" => {
+                if args.len() >= 2 && args[0] == "-pkg" {
+                    let abs = self.resolve_path(&args[1]);
+                    let fs_p = self.to_fs_path(&abs);
+                    let name_opt = args.get(2).map(|s| s.as_str());
+                    match pkg::install_from_file(fs_p, name_opt) {
+                        Ok(p) => out.push((format!("installer: installed {} into /{}", p.bundle_name, p.bundle_path), color::TERM_GREEN)),
+                        Err(e) => {
+                            out.push((format!("installer: {}", e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                } else {
+                    out.push((String::from("Usage: installer -pkg <path.elf|path.wpkg> [AppName]"), color::TERM_AMBER));
+                    return (out, false, ShellAction::None);
+                }
+            }
+            "trash" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("list");
+                match sub {
+                    "list" => {
+                        let items = fs::list_trash();
+                        if items.is_empty() {
+                            out.push((String::from("Trash is empty"), color::TEXT_MUTED));
+                        } else {
+                            for e in &items {
+                                out.push((format!("  {:24} {} B", e.name, e.size), color::TERM_AMBER));
+                            }
+                        }
+                    }
+                    "put" | "move" => {
+                        let Some(target) = args.get(1) else {
+                            out.push((String::from("Usage: trash put <file>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        let abs = self.resolve_path(target);
+                        match fs::move_to_trash(self.to_fs_path(&abs)) {
+                            Ok(dest) => out.push((format!("Moved to /{}", dest), color::TERM_AMBER)),
+                            Err(e) => {
+                                out.push((format!("trash: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "restore" => {
+                        let Some(name) = args.get(1) else {
+                            out.push((String::from("Usage: trash restore <name> [dest_dir]"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        let dest_raw = args.get(2).map(|s| s.as_str()).unwrap_or("/");
+                        let dest_abs = self.resolve_path(dest_raw);
+                        match fs::restore_from_trash(name, self.to_fs_path(&dest_abs)) {
+                            Ok(restored) => out.push((format!("Restored -> /{}", restored), color::TERM_GREEN)),
+                            Err(e) => {
+                                out.push((format!("trash: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "empty" => {
+                        let n = fs::empty_trash();
+                        out.push((format!("Emptied Trash ({} item(s))", n), color::TERM_GREEN));
+                    }
+                    _ => out.push((String::from("Usage: trash <list|put <file>|restore <name> [dir]|empty>"), color::TERM_AMBER)),
+                }
             }
             "theme" => {
                 let Some(arg) = args.first() else {
@@ -2165,8 +2370,8 @@ impl TerminalState {
                 out.push((msg, color::TEXT_PRIMARY));
             }
             "about" => {
-                out.push((String::from("wmos v8.0.0 - macOS-Style Pluggable Personal Desktop OS"), color::TERM_CYAN));
-                out.push((String::from("Mac/Linux POSIX Shell + Pluggable UI + FAT32 + Optional IoT/Sandbox"), color::TEXT_MUTED));
+                out.push((String::from("wmos v9.0.0 - macOS Sequoia Personal Desktop OS"), color::TERM_CYAN));
+                out.push((String::from("Finder + App Store (.app) + Mac/Linux POSIX Shell + Optional Services"), color::TEXT_MUTED));
             }
             "reboot" => {
                 self.push_line("Rebooting system", color::TERM_AMBER);

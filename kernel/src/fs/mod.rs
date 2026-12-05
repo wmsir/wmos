@@ -217,6 +217,134 @@ pub fn rename(src: &str, dst: &str) -> Result<(), &'static str> {
     remove(src)
 }
 
+/// Recursively deletes a RAMFS directory tree (files and subdirectories).
+pub fn remove_tree(dir_path: &str) -> Result<usize, &'static str> {
+    let norm = normalize_name(dir_path)?;
+    if is_disk_path(&norm) {
+        return Err("Cannot recursively delete FAT32 /disk");
+    }
+    let prefix = format!("{}/", norm);
+    let mut removed_files = 0usize;
+    {
+        let mut fs_guard = IrqGuard::acquire(&RAMFS);
+        let map = fs_guard.inner_mut().get_or_insert_with(BTreeMap::new);
+        let keys: Vec<String> = map
+            .keys()
+            .filter(|k| *k == &norm || k.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for k in keys {
+            map.remove(&k);
+            removed_files += 1;
+        }
+    }
+    {
+        let mut dir_guard = IrqGuard::acquire(&RAMDIRS);
+        let dirs = dir_guard.inner_mut().get_or_insert_with(BTreeSet::new);
+        let dkeys: Vec<String> = dirs
+            .iter()
+            .filter(|d| *d == &norm || d.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for d in dkeys {
+            dirs.remove(&d);
+        }
+    }
+    Ok(removed_files)
+}
+
+/// Moves a file into `.Trash/<basename>` and removes the original source.
+pub fn move_to_trash(path: &str) -> Result<String, &'static str> {
+    let norm = normalize_name(path)?;
+    if norm.starts_with(".Trash/") || norm == ".Trash" {
+        return Err("Already in Trash");
+    }
+    if is_dir(&norm) {
+        return Err("Cannot trash directory directly");
+    }
+    let bytes = read(&norm).ok_or("File not found")?;
+    let base = norm.rsplit('/').next().unwrap_or(norm.as_str());
+    let mut candidate = format!(".Trash/{}", base);
+    if read(&candidate).is_some() {
+        let mut n = 1usize;
+        loop {
+            let try_path = format!(".Trash/{}_{}", n, base);
+            if read(&try_path).is_none() {
+                candidate = try_path;
+                break;
+            }
+            n += 1;
+        }
+    }
+    write(&candidate, &bytes)?;
+    if let Err(e) = remove(&norm) {
+        let _ = remove(&candidate);
+        return Err(e);
+    }
+    crate::serial_println!("[wmos] trash move {} -> {}", norm, candidate);
+    Ok(candidate)
+}
+
+/// Restores a trashed file from `.Trash/<name>` into `dest_dir`.
+pub fn restore_from_trash(name: &str, dest_dir: &str) -> Result<String, &'static str> {
+    let base = name
+        .trim()
+        .trim_start_matches('/')
+        .strip_prefix(".Trash/")
+        .unwrap_or_else(|| name.trim().trim_start_matches('/'));
+    if base.is_empty() || base.contains('/') || base.contains("..") {
+        return Err("Invalid trash item name");
+    }
+    let trash_path = format!(".Trash/{}", base);
+    let bytes = read(&trash_path).ok_or("Item not found in Trash")?;
+    let clean_dest = dest_dir.trim().trim_matches('/');
+    let target = if clean_dest.is_empty() {
+        String::from(base)
+    } else {
+        format!("{}/{}", clean_dest, base)
+    };
+    write(&target, &bytes)?;
+    let _ = remove(&trash_path);
+    crate::serial_println!("[wmos] trash restore {}", base);
+    Ok(target)
+}
+
+/// Permanently deletes all items currently in `.Trash/`.
+pub fn empty_trash() -> usize {
+    let keys: Vec<String> = {
+        let mut guard = IrqGuard::acquire(&RAMFS);
+        let map = guard.inner_mut().get_or_insert_with(BTreeMap::new);
+        map.keys()
+            .filter(|k| k.starts_with(".Trash/"))
+            .cloned()
+            .collect()
+    };
+    let count = keys.len();
+    if count > 0 {
+        let mut guard = IrqGuard::acquire(&RAMFS);
+        let map = guard.inner_mut().get_or_insert_with(BTreeMap::new);
+        for k in keys {
+            map.remove(&k);
+        }
+    }
+    crate::serial_println!("[wmos] trash empty count={}", count);
+    count
+}
+
+/// Lists all files currently stored inside `.Trash/`.
+pub fn list_trash() -> Vec<FileEntry> {
+    let mut guard = IrqGuard::acquire(&RAMFS);
+    let map = guard.inner_mut().get_or_insert_with(BTreeMap::new);
+    map.iter()
+        .filter_map(|(k, v)| {
+            k.strip_prefix(".Trash/").map(|base| FileEntry {
+                name: String::from(base),
+                size: v.len(),
+            })
+        })
+        .collect()
+}
+
 #[inline]
 fn is_disk_path(norm: &str) -> bool {
     norm == "disk" || norm.starts_with("disk/")
@@ -263,12 +391,15 @@ pub fn init() {
         let dirs = dir_guard.inner_mut().get_or_insert_with(BTreeSet::new);
         dirs.clear();
         for &d in &[
+            ".Trash",
+            "Applications",
             "bin",
             "etc",
             "home",
             "home/wmos",
             "home/wmos/Desktop",
             "home/wmos/Documents",
+            "home/wmos/Downloads",
             "tmp",
         ] {
             dirs.insert(String::from(d));
@@ -282,16 +413,16 @@ pub fn init() {
     map.insert(
         String::from("readme.txt"),
         Vec::from(
-            &b"WMOS v8.0.0 Personal Desktop OS (macOS-style Pluggable UI + Mac/Linux POSIX Shell)\n\
+            &b"WMOS v9.0.0 Sequoia Personal Desktop (Visual Finder + App Store + Mac/Linux POSIX)\n\
                Shortcuts: F1 Spotlight | F2 Switch UI (macos/classic/terminal/kiosk) | F3 Theme\n\
-               Root /disk/<8.3> persists across reboots; backend HTTP :8080 starts only on demand ('httpd start').\n"[..],
+               Apps: brew search | brew install <id> | pkg run <id> | trash put|restore|empty.\n"[..],
         ),
     );
     map.insert(
         String::from("motd.txt"),
         Vec::from(
-            &b"Welcome to WMOS v8.0.0 Personal Desktop!\n\
-               Try: sw_vers, uname -a, neofetch, ls -la, cat readme.txt | grep POSIX, ui list, open calc.\n"[..],
+            &b"Welcome to WMOS v9.0.0 Sequoia Personal Desktop!\n\
+               Try: sw_vers, brew search, brew install sysbench, open finder, open store, neofetch.\n"[..],
         ),
     );
     map.insert(

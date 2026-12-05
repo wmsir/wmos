@@ -11,6 +11,7 @@ use crate::gfx::ui::{BORDER_W, Window};
 use crate::iot::{self, DeviceKind};
 use crate::license;
 use crate::net::{self, httpd};
+use crate::pkg::{self, LaunchResult};
 
 const TOOLBAR_H: usize = 28;
 
@@ -441,58 +442,141 @@ impl NotepadApp {
 
 pub enum FilesAction {
     OpenFile(String),
+    LaunchPkg(String),
+    ExecElf(String),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FilesFilter {
-    All,
-    Home,
-    Disk,
+#[derive(Clone)]
+struct FinderItem {
+    name: String,
+    full_path: String,
+    is_disk: bool,
+    is_dir: bool,
+    is_app: bool,
+    size: usize,
 }
+
+const FINDER_SIDEBAR_W: usize = 96;
+const FINDER_PREVIEW_H: usize = 46;
+const FINDER_SIDEBAR_ITEMS: [(&str, &str); 7] = [
+    ("Desktop", "home/wmos/Desktop"),
+    ("Documents", "home/wmos/Documents"),
+    ("Apps", "Applications"),
+    ("Home", "home/wmos"),
+    ("All Root", ""),
+    ("Disk", "disk"),
+    ("Trash", ".Trash"),
+];
 
 pub struct FilesApp {
-    entries: Vec<(String, bool, bool, usize)>,
-    filter: FilesFilter,
+    cwd: String,
+    entries: Vec<FinderItem>,
     selected: Option<usize>,
     scroll: usize,
+    view_grid: bool,
+    clipboard_src: Option<String>,
+    renaming: bool,
+    rename_buf: String,
     next_note_id: usize,
-    status: &'static str,
+    next_dir_id: usize,
+    status: String,
 }
 
 impl FilesApp {
     pub fn new() -> Self {
         let mut app = Self {
+            cwd: String::new(),
             entries: Vec::new(),
-            filter: FilesFilter::All,
             selected: None,
             scroll: 0,
+            view_grid: false,
+            clipboard_src: None,
+            renaming: false,
+            rename_buf: String::new(),
             next_note_id: 1,
-            status: "Ready",
+            next_dir_id: 1,
+            status: String::from("Ready"),
         };
         app.refresh();
         app
     }
 
+    #[inline]
+    pub fn is_renaming(&self) -> bool {
+        self.renaming
+    }
+
     pub fn refresh(&mut self) {
         self.entries.clear();
-        if self.filter == FilesFilter::All {
-            for dir in fs::list_dirs() {
-                self.entries.push((dir, false, true, 0));
-            }
-        }
-        if self.filter != FilesFilter::Disk {
-            for entry in fs::list() {
-                if self.filter == FilesFilter::Home && !entry.name.starts_with("home/") {
-                    continue;
-                }
-                self.entries.push((entry.name, false, false, entry.size));
-            }
-        }
-        if self.filter != FilesFilter::Home {
+        if self.cwd == "disk" {
             for entry in fs::list_disk() {
-                self.entries.push((entry.name, true, false, entry.size));
+                let short = entry.name.strip_prefix("disk/").unwrap_or(&entry.name);
+                self.entries.push(FinderItem {
+                    name: String::from(short),
+                    full_path: entry.name,
+                    is_disk: true,
+                    is_dir: false,
+                    is_app: false,
+                    size: entry.size,
+                });
+            }
+        } else if self.cwd == ".Trash" {
+            for entry in fs::list_trash() {
+                self.entries.push(FinderItem {
+                    name: entry.name.clone(),
+                    full_path: format!(".Trash/{}", entry.name),
+                    is_disk: false,
+                    is_dir: false,
+                    is_app: false,
+                    size: entry.size,
+                });
+            }
+        } else {
+            let prefix = if self.cwd.is_empty() {
+                String::new()
+            } else {
+                format!("{}/", self.cwd)
+            };
+            if self.cwd.is_empty() {
+                self.entries.push(FinderItem {
+                    name: String::from("disk"),
+                    full_path: String::from("disk"),
+                    is_disk: true,
+                    is_dir: true,
+                    is_app: false,
+                    size: 0,
+                });
+            }
+            for dir in fs::list_dirs() {
+                if let Some(rest) = dir.strip_prefix(&prefix) {
+                    if !rest.is_empty() && !rest.contains('/') && !(self.cwd.is_empty() && rest == ".Trash") {
+                        self.entries.push(FinderItem {
+                            name: String::from(rest),
+                            full_path: dir.clone(),
+                            is_disk: false,
+                            is_dir: true,
+                            is_app: rest.ends_with(".app"),
+                            size: 0,
+                        });
+                    }
+                }
+            }
+            for entry in fs::list() {
+                if let Some(rest) = entry.name.strip_prefix(&prefix) {
+                    if !rest.contains('/') && !(self.cwd.is_empty() && rest.starts_with(".Trash")) {
+                        self.entries.push(FinderItem {
+                            name: String::from(rest),
+                            full_path: entry.name,
+                            is_disk: false,
+                            is_dir: false,
+                            is_app: false,
+                            size: entry.size,
+                        });
+                    }
+                }
             }
         }
+
         if self.entries.is_empty() {
             self.selected = None;
             self.scroll = 0;
@@ -510,6 +594,55 @@ impl FilesApp {
         }
     }
 
+    pub fn handle_key(&mut self, ev: KeyEvent) -> bool {
+        if !self.renaming {
+            return false;
+        }
+        match ev {
+            KeyEvent::Escape => {
+                self.renaming = false;
+                self.rename_buf.clear();
+                self.status = String::from("Rename cancelled");
+                true
+            }
+            KeyEvent::Backspace => {
+                self.rename_buf.pop();
+                true
+            }
+            KeyEvent::Enter => {
+                let new_leaf = self.rename_buf.trim();
+                if let Some(idx) = self.selected {
+                    if let Some(item) = self.entries.get(idx).cloned() {
+                        if !new_leaf.is_empty() && !new_leaf.contains('/') && !item.is_dir && !item.is_disk {
+                            let dst = if self.cwd.is_empty() {
+                                String::from(new_leaf)
+                            } else {
+                                format!("{}/{}", self.cwd, new_leaf)
+                            };
+                            match fs::rename(&item.full_path, &dst) {
+                                Ok(()) => {
+                                    self.status = format!("Renamed -> {}", new_leaf);
+                                    self.refresh();
+                                }
+                                Err(e) => {
+                                    self.status = String::from(e);
+                                }
+                            }
+                        }
+                    }
+                }
+                self.renaming = false;
+                self.rename_buf.clear();
+                true
+            }
+            KeyEvent::Char(b) if (0x20..=0x7E).contains(&b) && b != b'/' && self.rename_buf.len() < 32 => {
+                self.rename_buf.push(b as char);
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn handle_mouse(
         &mut self,
         win: &Window,
@@ -524,209 +657,681 @@ impl FilesApp {
         let cw = win.w.saturating_sub(BORDER_W * 2);
         let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
 
+        // Top toolbar
         let by = oy + 5;
         if my >= by && my < by + 18 {
-            if mx >= ox + 8 && mx < ox + 52 {
-                if let Some(idx) = self.selected {
-                    if let Some((name, _, is_dir, _)) = self.entries.get(idx) {
-                        if *is_dir {
-                            self.status = "Directory";
-                            return (true, None);
-                        }
-                        self.status = "Opened";
-                        return (true, Some(FilesAction::OpenFile(name.clone())));
-                    }
+            // [<] Up dir
+            if mx >= ox + 6 && mx < ox + 28 {
+                self.renaming = false;
+                if let Some((parent, _)) = self.cwd.rsplit_once('/') {
+                    self.cwd = String::from(parent);
+                } else {
+                    self.cwd.clear();
                 }
-                return (false, None);
-            }
-            if mx >= ox + 58 && mx < ox + 98 {
-                loop {
-                    let candidate = format!("note_{}.txt", self.next_note_id);
-                    self.next_note_id += 1;
-                    if fs::read(candidate.as_str()).is_none() {
-                        let _ = fs::write(candidate.as_str(), b"New note\n");
-                        self.refresh();
-                        self.selected = self
-                            .entries
-                            .iter()
-                            .position(|(n, is_disk, is_dir, _)| !*is_disk && !*is_dir && n == &candidate);
-                        self.status = "Created";
-                        return (true, None);
-                    }
-                }
-            }
-            if mx >= ox + 104 && mx < ox + 144 {
-                if let Some(idx) = self.selected {
-                    if let Some((name, is_disk, is_dir, _)) = self.entries.get(idx).cloned() {
-                        if is_dir {
-                            match fs::rmdir(name.as_str()) {
-                                Ok(()) => {
-                                    self.refresh();
-                                    self.status = "Removed dir";
-                                }
-                                Err(_) => {
-                                    self.status = "Non-empty";
-                                }
-                            }
-                            return (true, None);
-                        }
-                        if is_disk && is_disk_readonly_path(name.as_str()) {
-                            self.status = "Protected";
-                            return (true, None);
-                        }
-                        match fs::remove(name.as_str()) {
-                            Ok(()) => {
-                                self.refresh();
-                                self.status = "Deleted";
-                            }
-                            Err(_) => {
-                                self.status = "Protected";
-                            }
-                        }
-                        return (true, None);
-                    }
-                }
-                return (false, None);
-            }
-            if mx >= ox + 150 && mx < ox + 214 {
+                self.selected = None;
                 self.refresh();
-                self.status = "Refreshed";
+                self.status = String::from("Up");
                 return (true, None);
             }
-            if mx >= ox + 220 && mx < ox + 266 {
-                self.filter = match self.filter {
-                    FilesFilter::All => FilesFilter::Home,
-                    FilesFilter::Home => FilesFilter::Disk,
-                    FilesFilter::Disk => FilesFilter::All,
-                };
-                self.refresh();
-                self.status = match self.filter {
-                    FilesFilter::All => "All",
-                    FilesFilter::Home => "Home",
-                    FilesFilter::Disk => "Disk",
-                };
+            // [Open]
+            if mx >= ox + 32 && mx < ox + 70 {
+                if let Some(idx) = self.selected {
+                    if let Some(item) = self.entries.get(idx).cloned() {
+                        if item.is_app {
+                            self.status = format!("Launch {}", item.name);
+                            return (true, Some(FilesAction::LaunchPkg(item.name)));
+                        }
+                        if item.is_dir {
+                            self.cwd = item.full_path;
+                            self.selected = None;
+                            self.refresh();
+                            self.status = String::from("Opened dir");
+                            return (true, None);
+                        }
+                        if item.name.ends_with(".elf") {
+                            self.status = format!("Exec {}", item.name);
+                            return (true, Some(FilesAction::ExecElf(item.full_path)));
+                        }
+                        self.status = String::from("Opened");
+                        return (true, Some(FilesAction::OpenFile(item.full_path)));
+                    }
+                }
+                return (false, None);
+            }
+            // [+Dir]
+            if mx >= ox + 74 && mx < ox + 112 {
+                if self.cwd != "disk" && self.cwd != ".Trash" {
+                    loop {
+                        let cand = if self.cwd.is_empty() {
+                            format!("folder_{}", self.next_dir_id)
+                        } else {
+                            format!("{}/folder_{}", self.cwd, self.next_dir_id)
+                        };
+                        self.next_dir_id += 1;
+                        if !fs::is_dir(&cand) {
+                            let _ = fs::mkdir(&cand);
+                            self.refresh();
+                            self.status = String::from("Dir created");
+                            return (true, None);
+                        }
+                    }
+                }
+                return (false, None);
+            }
+            // [+New]
+            if mx >= ox + 116 && mx < ox + 154 {
+                if self.cwd != "disk" && self.cwd != ".Trash" {
+                    loop {
+                        let cand = if self.cwd.is_empty() {
+                            format!("note_{}.txt", self.next_note_id)
+                        } else {
+                            format!("{}/note_{}.txt", self.cwd, self.next_note_id)
+                        };
+                        self.next_note_id += 1;
+                        if fs::read(&cand).is_none() {
+                            let _ = fs::write(&cand, b"New note\n");
+                            self.refresh();
+                            self.status = String::from("Created");
+                            return (true, None);
+                        }
+                    }
+                }
+                return (false, None);
+            }
+            // [Copy]
+            if mx >= ox + 158 && mx < ox + 196 {
+                if let Some(idx) = self.selected {
+                    if let Some(item) = self.entries.get(idx) {
+                        if !item.is_dir {
+                            self.clipboard_src = Some(item.full_path.clone());
+                            self.status = format!("Copied {}", item.name);
+                            return (true, None);
+                        }
+                    }
+                }
+                return (false, None);
+            }
+            // [Paste] or [Empty] in Trash
+            if mx >= ox + 200 && mx < ox + 244 {
+                if self.cwd == ".Trash" {
+                    let n = fs::empty_trash();
+                    self.refresh();
+                    self.status = format!("Emptied {}", n);
+                    return (true, None);
+                } else if let Some(ref src) = self.clipboard_src.clone() {
+                    let base = src.rsplit('/').next().unwrap_or("copy.txt");
+                    let mut dst = if self.cwd.is_empty() {
+                        String::from(base)
+                    } else {
+                        format!("{}/{}", self.cwd, base)
+                    };
+                    if &dst == src {
+                        dst = if self.cwd.is_empty() {
+                            format!("copy_{}", base)
+                        } else {
+                            format!("{}/copy_{}", self.cwd, base)
+                        };
+                    }
+                    match fs::copy(src, &dst) {
+                        Ok(_) => {
+                            self.refresh();
+                            self.status = format!("Pasted {}", base);
+                        }
+                        Err(e) => self.status = String::from(e),
+                    }
+                    return (true, None);
+                }
+                return (false, None);
+            }
+            // [Ren]
+            if mx >= ox + 248 && mx < ox + 282 {
+                if let Some(idx) = self.selected {
+                    if let Some(item) = self.entries.get(idx) {
+                        if !item.is_dir && !item.is_disk && self.cwd != ".Trash" {
+                            self.renaming = true;
+                            self.rename_buf = item.name.clone();
+                            self.status = String::from("Renaming...");
+                            return (true, None);
+                        }
+                    }
+                }
+                return (false, None);
+            }
+            // [Trash] or [Rest]
+            if mx >= ox + 286 && mx < ox + 332 {
+                if let Some(idx) = self.selected {
+                    if let Some(item) = self.entries.get(idx).cloned() {
+                        if self.cwd == ".Trash" {
+                            match fs::restore_from_trash(&item.name, "") {
+                                Ok(dest) => {
+                                    self.refresh();
+                                    self.status = format!("Restored {}", dest);
+                                }
+                                Err(e) => self.status = String::from(e),
+                            }
+                            return (true, None);
+                        }
+                        if item.is_app {
+                            let _ = pkg::remove(&item.name);
+                            self.refresh();
+                            self.status = format!("Removed {}", item.name);
+                            return (true, None);
+                        }
+                        if item.is_dir {
+                            match fs::rmdir(&item.full_path) {
+                                Ok(()) => {
+                                    self.refresh();
+                                    self.status = String::from("Removed dir");
+                                }
+                                Err(_) => self.status = String::from("Non-empty"),
+                            }
+                            return (true, None);
+                        }
+                        if item.is_disk && is_disk_readonly_path(&item.full_path) {
+                            self.status = String::from("Protected");
+                            return (true, None);
+                        }
+                        match fs::move_to_trash(&item.full_path) {
+                            Ok(_) => {
+                                self.refresh();
+                                self.status = String::from("Moved to Trash");
+                            }
+                            Err(e) => self.status = String::from(e),
+                        }
+                        return (true, None);
+                    }
+                }
+                return (false, None);
+            }
+            // [Grid/List]
+            let view_x = ox + cw.saturating_sub(50);
+            if mx >= view_x && mx < view_x + 44 {
+                self.view_grid = !self.view_grid;
+                self.status = String::from(if self.view_grid { "Grid view" } else { "List view" });
                 return (true, None);
             }
         }
 
-        let ex = ox + 6;
-        let ey = oy + TOOLBAR_H + 6;
-        let ew = cw.saturating_sub(12);
-        let eh = ch.saturating_sub(TOOLBAR_H + 12);
-        if mx >= ex && mx < ex + ew && my >= ey + 4 && my < ey + eh {
-            let row = (my - (ey + 4)) / 16;
-            let idx = self.scroll + row;
-            if idx < self.entries.len() {
-                self.selected = Some(idx);
-                self.status = if self.entries[idx].2 {
-                    "Directory"
-                } else if self.entries[idx].1 {
-                    if is_disk_readonly_path(self.entries[idx].0.as_str()) {
-                        "Protected"
-                    } else {
-                        "FAT32 RW"
-                    }
-                } else {
-                    "RAMFS"
-                };
+        // Left Sidebar hit test
+        let sb_top = oy + TOOLBAR_H + 1;
+        if mx >= ox && mx < ox + FINDER_SIDEBAR_W && my >= sb_top {
+            let row = (my - (sb_top + 18)) / 20;
+            if my >= sb_top + 18 && row < FINDER_SIDEBAR_ITEMS.len() {
+                self.cwd = String::from(FINDER_SIDEBAR_ITEMS[row].1);
+                self.selected = None;
+                self.renaming = false;
+                self.refresh();
+                self.status = format!("{}", FINDER_SIDEBAR_ITEMS[row].0);
                 return (true, None);
+            }
+        }
+
+        // Main file area hit test
+        let ex = ox + FINDER_SIDEBAR_W + 6;
+        let ey = oy + TOOLBAR_H + 6;
+        let ew = cw.saturating_sub(FINDER_SIDEBAR_W + 12);
+        let eh = ch.saturating_sub(TOOLBAR_H + FINDER_PREVIEW_H + 14);
+        if mx >= ex && mx < ex + ew && my >= ey + 4 && my < ey + eh {
+            if self.view_grid {
+                let cols = 3usize;
+                let cell_w = (ew.saturating_sub(8) / cols).max(1);
+                let cell_h = 54usize;
+                let col = (mx - ex - 4) / cell_w;
+                let row = (my - ey - 4) / cell_h;
+                let idx = self.scroll + row * cols + col.min(cols - 1);
+                if idx < self.entries.len() {
+                    self.selected = Some(idx);
+                    self.status = self.entries[idx].name.clone();
+                    return (true, None);
+                }
+            } else {
+                let row = (my - (ey + 4)) / 16;
+                let idx = self.scroll + row;
+                if idx < self.entries.len() {
+                    self.selected = Some(idx);
+                    let item = &self.entries[idx];
+                    self.status = if item.is_app {
+                        String::from("macOS App Bundle")
+                    } else if item.is_dir {
+                        String::from("Folder")
+                    } else if item.is_disk {
+                        String::from("FAT32 Disk")
+                    } else {
+                        String::from("RAMFS File")
+                    };
+                    return (true, None);
+                }
             }
         }
 
         (false, None)
     }
 
-    pub fn render(&self, fb: &mut Framebuffer, win: &Window) {
+    pub fn render(&self, fb: &mut Framebuffer, win: &Window, pal: ThemePalette) {
         let (ox, oy) = win.client_origin();
         let cw = win.w.saturating_sub(BORDER_W * 2);
         let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
-        if cw < 64 || ch < TOOLBAR_H + 24 {
+        if cw < 180 || ch < 120 {
             return;
         }
 
-        fb.fill_rect(ox, oy, cw, ch, color::WIN_BG);
-        fb.fill_rect(ox, oy, cw, TOOLBAR_H, color::WIN_TITLE_INACTIVE);
-        fb.draw_hline(ox, oy + TOOLBAR_H, cw, color::WIN_BORDER);
+        fb.fill_rect(ox, oy, cw, ch, pal.win_bg);
+        fb.fill_rect(ox, oy, cw, TOOLBAR_H, pal.title_inactive);
+        fb.draw_hline(ox, oy + TOOLBAR_H, cw, pal.win_border);
 
         let by = oy + 5;
-        let scope_lbl = match self.filter {
-            FilesFilter::All => "All",
-            FilesFilter::Home => "Home",
-            FilesFilter::Disk => "Disk",
-        };
-        if ox + 270 < ox + cw {
-            draw_button(fb, ox + 8, by, 44, 18, "Open", color::TASKBAR_TAB_ACTIVE);
-            draw_button(fb, ox + 58, by, 40, 18, "New", color::TASKBAR_TAB_INACTIVE);
-            draw_button(fb, ox + 104, by, 40, 18, "Del", color::TASKBAR_TAB_INACTIVE);
-            draw_button(fb, ox + 150, by, 64, 18, "Refresh", color::TASKBAR_TAB_INACTIVE);
-            draw_button(fb, ox + 220, by, 46, 18, scope_lbl, color::ACCENT);
+        let in_trash = self.cwd == ".Trash";
+        draw_button(fb, ox + 6, by, 22, 18, "<", pal.surface_alt);
+        draw_button(fb, ox + 32, by, 38, 18, "Open", pal.accent);
+        draw_button(fb, ox + 74, by, 38, 18, "+Dir", pal.surface_alt);
+        draw_button(fb, ox + 116, by, 38, 18, "+New", pal.surface_alt);
+        draw_button(fb, ox + 158, by, 38, 18, "Copy", pal.surface_alt);
+        draw_button(
+            fb,
+            ox + 200,
+            by,
+            44,
+            18,
+            if in_trash { "Empty" } else { "Paste" },
+            pal.surface_alt,
+        );
+        draw_button(fb, ox + 248, by, 34, 18, "Ren", pal.surface_alt);
+        draw_button(
+            fb,
+            ox + 286,
+            by,
+            46,
+            18,
+            if in_trash { "Rest" } else { "Trash" },
+            if in_trash { color::DOT_GREEN } else { pal.surface_alt },
+        );
+        if cw >= 390 {
+            let view_x = ox + cw.saturating_sub(50);
+            draw_button(
+                fb,
+                view_x,
+                by,
+                44,
+                18,
+                if self.view_grid { "List" } else { "Grid" },
+                pal.accent,
+            );
         }
 
-        let badge = format!("{} | {}", self.entries.len(), self.status);
-        let bw = badge.len() * 8;
-        if cw > 274 + bw {
-            let bcol = if self.status == "Protected" || self.status == "Non-empty" {
-                color::TERM_AMBER
-            } else {
-                color::TERM_CYAN
-            };
-            fb.draw_str(ox + cw - bw - 8, oy + 10, badge.as_str(), bcol, None);
+        // Sidebar
+        let sb_y = oy + TOOLBAR_H + 1;
+        let sb_h = ch.saturating_sub(TOOLBAR_H + 1);
+        fb.fill_rect(ox, sb_y, FINDER_SIDEBAR_W, sb_h, pal.surface_alt);
+        fb.draw_vline(ox + FINDER_SIDEBAR_W, sb_y, sb_h, pal.win_border);
+        fb.draw_str(ox + 8, sb_y + 4, "Favorites", pal.text_muted, None);
+        for (i, &(label, target)) in FINDER_SIDEBAR_ITEMS.iter().enumerate() {
+            let iy = sb_y + 18 + i * 20;
+            if iy + 18 > oy + ch {
+                break;
+            }
+            let active = self.cwd == target;
+            if active {
+                fb.fill_rounded_rect(ox + 4, iy, FINDER_SIDEBAR_W - 8, 18, 4, pal.accent);
+            }
+            let fg = if active { color::WHITE } else { pal.text_primary };
+            fb.draw_str(ox + 10, iy + 5, label, fg, None);
         }
 
-        let ex = ox + 6;
+        // Main file area
+        let ex = ox + FINDER_SIDEBAR_W + 6;
         let ey = oy + TOOLBAR_H + 6;
-        let ew = cw.saturating_sub(12);
-        let eh = ch.saturating_sub(TOOLBAR_H + 12);
-        if ew < 32 || eh < 24 {
+        let ew = cw.saturating_sub(FINDER_SIDEBAR_W + 12);
+        let eh = ch.saturating_sub(TOOLBAR_H + FINDER_PREVIEW_H + 14);
+        if ew < 48 || eh < 32 {
+            return;
+        }
+        fb.fill_rect(ex, ey, ew, eh, pal.term_bg);
+        fb.draw_rect_outline(ex, ey, ew, eh, 1, pal.win_border);
+
+        if self.view_grid {
+            let cols = 3usize;
+            let cell_w = (ew.saturating_sub(8) / cols).max(32);
+            let cell_h = 54usize;
+            let max_rows = eh.saturating_sub(8) / cell_h;
+            for (r_idx, item) in self
+                .entries
+                .iter()
+                .skip(self.scroll)
+                .take(cols * max_rows)
+                .enumerate()
+            {
+                let idx = self.scroll + r_idx;
+                let col = r_idx % cols;
+                let row = r_idx / cols;
+                let cx = ex + 4 + col * cell_w;
+                let cy = ey + 4 + row * cell_h;
+                if self.selected == Some(idx) {
+                    fb.fill_rounded_rect(cx + 2, cy + 2, cell_w - 4, cell_h - 4, 5, pal.surface_alt);
+                    fb.draw_rounded_rect_outline(cx + 2, cy + 2, cell_w - 4, cell_h - 4, 5, pal.accent_bright);
+                }
+                let icon_w = 28usize;
+                let ix = cx + cell_w.saturating_sub(icon_w) / 2;
+                let iy = cy + 6;
+                let icon_col = if item.is_app {
+                    pal.accent
+                } else if item.is_dir {
+                    color::TERM_AMBER
+                } else if item.is_disk {
+                    color::TERM_CYAN
+                } else {
+                    color::TERM_GREEN
+                };
+                if item.is_dir && !item.is_app {
+                    fb.fill_rect(ix, iy, 12, 4, icon_col);
+                    fb.fill_rounded_rect(ix, iy + 3, icon_w, 19, 3, icon_col);
+                } else {
+                    fb.fill_rounded_rect(ix, iy, icon_w, 22, 4, icon_col);
+                }
+                let glyph = if item.is_app { "APP" } else if item.is_dir { "DIR" } else { "DOC" };
+                fb.draw_str(ix + 2, iy + 8, glyph, color::WHITE, None);
+                let max_c = cell_w.saturating_sub(6) / 8;
+                let shown = item.name.len().min(max_c);
+                let lx = cx + cell_w.saturating_sub(shown * 8) / 2;
+                for (ci, ch_val) in item.name.chars().take(max_c).enumerate() {
+                    fb.draw_char(lx + ci * 8, cy + 34, ch_val, color::TEXT_PRIMARY, None);
+                }
+            }
+        } else {
+            let row_h = 16usize;
+            let max_rows = eh.saturating_sub(8) / row_h;
+            let max_cols = ew.saturating_sub(16) / 8;
+            for (r, item) in self
+                .entries
+                .iter()
+                .skip(self.scroll)
+                .take(max_rows)
+                .enumerate()
+            {
+                let idx = self.scroll + r;
+                let ry = ey + 4 + r * row_h;
+                if self.selected == Some(idx) {
+                    fb.fill_rect(ex + 2, ry, ew.saturating_sub(4), row_h, color::TASKBAR_TAB_ACTIVE);
+                }
+                let (tag, tag_col) = if item.is_app {
+                    ("[APP ]", pal.accent_bright)
+                } else if item.is_dir {
+                    ("[DIR ]", color::TERM_AMBER)
+                } else if item.is_disk {
+                    ("[DISK]", color::TERM_CYAN)
+                } else {
+                    ("[RAM ]", color::TERM_GREEN)
+                };
+                fb.draw_str(ex + 6, ry + 4, tag, tag_col, None);
+                let size_str = if item.is_app {
+                    String::from("<app>")
+                } else if item.is_dir {
+                    String::from("<dir>")
+                } else if item.size >= 1024 {
+                    format!("{}K", item.size / 1024)
+                } else {
+                    format!("{}B", item.size)
+                };
+                let size_cols = size_str.len();
+                let name_cols = max_cols.saturating_sub(8 + size_cols);
+                for (ci, ch_val) in item.name.chars().take(name_cols).enumerate() {
+                    fb.draw_char(ex + 6 + (7 + ci) * 8, ry + 4, ch_val, color::TEXT_PRIMARY, None);
+                }
+                if ew > (size_cols + 2) * 8 {
+                    fb.draw_str(
+                        ex + ew - (size_cols + 1) * 8,
+                        ry + 4,
+                        size_str.as_str(),
+                        color::TEXT_MUTED,
+                        None,
+                    );
+                }
+            }
+        }
+
+        // Bottom Quick Look Preview Bar
+        let py = ey + eh + 4;
+        let ph = ch.saturating_sub(TOOLBAR_H + eh + 14);
+        if ph >= 28 {
+            fb.fill_rect(ex, py, ew, ph, pal.surface_alt);
+            fb.draw_rect_outline(ex, py, ew, ph, 1, pal.win_border);
+            let max_c = ew.saturating_sub(14) / 8;
+            if self.renaming {
+                let msg = format!("Rename: {}_  (Enter=Save, Esc=Cancel)", self.rename_buf);
+                for (ci, ch_val) in msg.chars().take(max_c).enumerate() {
+                    fb.draw_char(ex + 6 + ci * 8, py + 8, ch_val, color::TERM_AMBER, None);
+                }
+            } else if let Some(item) = self.selected.and_then(|i| self.entries.get(i)) {
+                let hdr = format!("/{} | {} | {}", item.full_path, self.status, self.entries.len());
+                for (ci, ch_val) in hdr.chars().take(max_c).enumerate() {
+                    fb.draw_char(ex + 6 + ci * 8, py + 6, ch_val, pal.accent_bright, None);
+                }
+                let preview = if item.is_app {
+                    pkg::bundle_info(&item.name).unwrap_or_else(|| String::from("macOS .app bundle"))
+                } else if !item.is_dir {
+                    fs::read_to_string(&item.full_path).unwrap_or_else(|| String::from("(binary)"))
+                } else {
+                    String::from("(Directory - click [Open] to browse)")
+                };
+                let first_line = preview.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+                for (ci, ch_val) in first_line.chars().take(max_c).enumerate() {
+                    fb.draw_char(ex + 6 + ci * 8, py + 22, ch_val, pal.text_muted, None);
+                }
+            } else {
+                fb.draw_str(ex + 6, py + 12, "Empty folder", pal.text_muted, None);
+            }
+        }
+    }
+}
+
+pub enum AppStoreAction {
+    OpenApp(usize),
+    OpenFile(String),
+    RefreshFinder,
+}
+
+/// Visual macOS App Store & `.app` bundle installer UI.
+pub struct AppStoreApp {
+    show_installed_only: bool,
+    status_line: String,
+}
+
+impl AppStoreApp {
+    pub fn new() -> Self {
+        Self {
+            show_installed_only: false,
+            status_line: String::from("Select an app -> [GET] to install into /Applications"),
+        }
+    }
+
+    pub fn handle_mouse(
+        &mut self,
+        win: &Window,
+        mx: usize,
+        my: usize,
+        just_pressed: bool,
+    ) -> (bool, Option<AppStoreAction>) {
+        if !just_pressed {
+            return (false, None);
+        }
+        let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+
+        // Tabs row: [Discover] [Installed]
+        if my >= oy + 5 && my < oy + 23 {
+            if mx >= ox + 8 && mx < ox + 84 {
+                self.show_installed_only = false;
+                return (true, None);
+            }
+            if mx >= ox + 90 && mx < ox + 172 {
+                self.show_installed_only = true;
+                return (true, None);
+            }
+        }
+
+        let card_x = ox + 8;
+        let card_w = cw.saturating_sub(16);
+        let card_y0 = oy + TOOLBAR_H + 6;
+        let card_h = 44usize;
+        let max_cards = ch.saturating_sub(TOOLBAR_H + 46) / card_h;
+
+        let catalog = pkg::catalog();
+        let mut shown_idx = 0usize;
+        for spec in catalog.iter() {
+            let inst = pkg::is_installed(spec.id);
+            if self.show_installed_only && !inst {
+                continue;
+            }
+            if shown_idx >= max_cards {
+                break;
+            }
+            let cy = card_y0 + shown_idx * card_h;
+            shown_idx += 1;
+            let btn_y = cy + 11;
+            if my >= btn_y && my < btn_y + 20 {
+                if !inst {
+                    let gx = card_x + card_w - 62;
+                    if mx >= gx && mx < gx + 54 {
+                        match pkg::install(spec.id) {
+                            Ok(p) => {
+                                self.status_line = format!("Installed /{}", p.bundle_path);
+                                return (true, Some(AppStoreAction::RefreshFinder));
+                            }
+                            Err(e) => {
+                                self.status_line = String::from(e);
+                                return (true, None);
+                            }
+                        }
+                    }
+                } else {
+                    let ox_open = card_x + card_w - 108;
+                    let ox_del = card_x + card_w - 48;
+                    if mx >= ox_open && mx < ox_open + 54 {
+                        match pkg::launch(spec.id) {
+                            Ok(LaunchResult::Output(txt)) => {
+                                let first = txt.lines().next().unwrap_or("Launched");
+                                self.status_line = String::from(first);
+                                return (true, None);
+                            }
+                            Ok(LaunchResult::OpenApp(app_idx)) => {
+                                self.status_line = format!("Opened {}", spec.display_name);
+                                return (true, Some(AppStoreAction::OpenApp(app_idx)));
+                            }
+                            Ok(LaunchResult::OpenFile(f)) => {
+                                self.status_line = format!("Opening {}", f);
+                                return (true, Some(AppStoreAction::OpenFile(f)));
+                            }
+                            Err(e) => {
+                                self.status_line = String::from(e);
+                                return (true, None);
+                            }
+                        }
+                    }
+                    if mx >= ox_del && mx < ox_del + 42 {
+                        match pkg::remove(spec.id) {
+                            Ok(()) => {
+                                self.status_line = format!("Removed {}", spec.bundle_name);
+                                return (true, Some(AppStoreAction::RefreshFinder));
+                            }
+                            Err(e) => {
+                                self.status_line = String::from(e);
+                                return (true, None);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (false, None)
+    }
+
+    pub fn render(&self, fb: &mut Framebuffer, win: &Window, pal: ThemePalette) {
+        let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        if cw < 200 || ch < 140 {
             return;
         }
 
-        fb.fill_rect(ex, ey, ew, eh, color::TERM_BG);
-        fb.draw_rect_outline(ex, ey, ew, eh, 1, color::WIN_BORDER);
+        fb.fill_rect(ox, oy, cw, ch, pal.win_bg);
+        fb.fill_rect(ox, oy, cw, TOOLBAR_H, pal.title_inactive);
+        fb.draw_hline(ox, oy + TOOLBAR_H, cw, pal.win_border);
 
-        let row_h = 16usize;
-        let max_rows = eh.saturating_sub(8) / row_h;
-        let max_cols = ew.saturating_sub(16) / 8;
+        draw_button(
+            fb,
+            ox + 8,
+            oy + 5,
+            76,
+            18,
+            "Discover",
+            if !self.show_installed_only { pal.accent } else { pal.surface_alt },
+        );
+        draw_button(
+            fb,
+            ox + 90,
+            oy + 5,
+            82,
+            18,
+            "Installed",
+            if self.show_installed_only { pal.accent } else { pal.surface_alt },
+        );
 
-        for (r, (name, is_disk, is_dir, size)) in
-            self.entries.iter().skip(self.scroll).take(max_rows).enumerate()
-        {
-            let idx = self.scroll + r;
-            let ry = ey + 4 + r * row_h;
-            if self.selected == Some(idx) {
-                fb.fill_rect(ex + 2, ry, ew.saturating_sub(4), row_h, color::TASKBAR_TAB_ACTIVE);
+        let badge = format!("{}/{} apps", pkg::installed().len(), pkg::catalog().len());
+        let bw = badge.len() * 8;
+        if cw > 184 + bw {
+            fb.draw_str(ox + cw - bw - 8, oy + 10, &badge, pal.accent_bright, None);
+        }
+
+        let card_x = ox + 8;
+        let card_w = cw.saturating_sub(16);
+        let card_y0 = oy + TOOLBAR_H + 6;
+        let card_h = 44usize;
+        let max_cards = ch.saturating_sub(TOOLBAR_H + 46) / card_h;
+
+        let glyphs = ["ELF", "BEN", "CLK", "DOC", "DEV", "IOT"];
+        let mut shown = 0usize;
+        for (i, spec) in pkg::catalog().iter().enumerate() {
+            let inst = pkg::is_installed(spec.id);
+            if self.show_installed_only && !inst {
+                continue;
+            }
+            if shown >= max_cards {
+                break;
+            }
+            let cy = card_y0 + shown * card_h;
+            shown += 1;
+
+            fb.fill_rounded_rect(card_x, cy, card_w, card_h - 4, 6, pal.surface_alt);
+            fb.draw_rounded_rect_outline(card_x, cy, card_w, card_h - 4, 6, pal.win_border);
+
+            let icon_col = if inst { color::DOT_GREEN } else { pal.accent };
+            fb.fill_rounded_rect(card_x + 6, cy + 5, 30, 30, 6, icon_col);
+            fb.draw_str(card_x + 9, cy + 16, glyphs[i % glyphs.len()], color::WHITE, None);
+
+            let title = format!("{} v{} [{}]", spec.display_name, spec.version, spec.category);
+            let max_title_c = card_w.saturating_sub(162) / 8;
+            for (ci, ch_val) in title.chars().take(max_title_c).enumerate() {
+                fb.draw_char(card_x + 42 + ci * 8, cy + 7, ch_val, pal.text_primary, None);
+            }
+            for (ci, ch_val) in spec.description.chars().take(max_title_c).enumerate() {
+                fb.draw_char(card_x + 42 + ci * 8, cy + 22, ch_val, pal.text_muted, None);
             }
 
-            let (tag, tag_col) = if *is_dir {
-                ("[DIR ]", color::TERM_AMBER)
-            } else if *is_disk {
-                ("[DISK]", color::TERM_CYAN)
+            if !inst {
+                draw_button(fb, card_x + card_w - 62, cy + 10, 54, 20, "GET", pal.accent);
             } else {
-                ("[RAM ]", color::TERM_GREEN)
-            };
-            fb.draw_str(ex + 6, ry + 4, tag, tag_col, None);
+                draw_button(fb, card_x + card_w - 108, cy + 10, 54, 20, "OPEN", color::DOT_GREEN);
+                draw_button(fb, card_x + card_w - 48, cy + 10, 42, 20, "DEL", color::DOT_RED);
+            }
+        }
 
-            let size_str = if *is_dir {
-                String::from("<dir>")
-            } else if *size >= 1024 {
-                format!("{}K", size / 1024)
-            } else {
-                format!("{}B", size)
-            };
-            let size_cols = size_str.len();
-            let name_cols = max_cols.saturating_sub(8 + size_cols);
-            for (ci, ch_val) in name.chars().take(name_cols).enumerate() {
-                fb.draw_char(ex + 6 + (7 + ci) * 8, ry + 4, ch_val, color::TEXT_PRIMARY, None);
-            }
-            if ew > (size_cols + 2) * 8 {
-                fb.draw_str(
-                    ex + ew - (size_cols + 1) * 8,
-                    ry + 4,
-                    size_str.as_str(),
-                    color::TEXT_MUTED,
-                    None,
-                );
-            }
+        // Live output strip
+        let fy = oy + ch.saturating_sub(32);
+        fb.fill_rect(ox + 8, fy, cw.saturating_sub(16), 24, pal.term_bg);
+        fb.draw_rect_outline(ox + 8, fy, cw.saturating_sub(16), 24, 1, pal.win_border);
+        let max_c = cw.saturating_sub(28) / 8;
+        for (ci, ch_val) in self.status_line.chars().take(max_c).enumerate() {
+            fb.draw_char(ox + 14 + ci * 8, fy + 8, ch_val, color::TERM_CYAN, None);
         }
     }
 }
@@ -1348,7 +1953,7 @@ impl SettingsApp {
         if ch >= 245 {
             fb.draw_hline(x0, oy + 190, cw.saturating_sub(28), pal.win_border);
             let lic = license::info();
-            let line1 = format!("About: WMOS v8.0.0 x86_64 | Tier: {}", lic.tier.as_str());
+            let line1 = format!("About: WMOS v9.0.0 x86_64 | Tier: {}", lic.tier.as_str());
             let line2 = format!("HWID : {} | Mode: {}", lic.hw_id, lic.mode.as_str());
             fb.draw_str(x0, oy + 202, line1.as_str(), pal.accent_bright, None);
             fb.draw_str(x0, oy + 220, line2.as_str(), pal.text_muted, None);
