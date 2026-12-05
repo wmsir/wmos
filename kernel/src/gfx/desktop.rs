@@ -59,6 +59,15 @@ struct DragState {
     off_y: usize,
 }
 
+#[derive(Clone, Copy)]
+struct ResizeState {
+    win_idx: usize,
+    start_mx: usize,
+    start_my: usize,
+    orig_w: usize,
+    orig_h: usize,
+}
+
 #[derive(Clone)]
 struct DesktopContextMenu {
     x: usize,
@@ -122,6 +131,7 @@ pub struct DesktopState {
     next_desk_dir_id: usize,
     next_desk_note_id: usize,
     drag: Option<DragState>,
+    resize: Option<ResizeState>,
     prev_buttons: u8,
     mouse_logged: bool,
     last_cursor_blink: bool,
@@ -199,6 +209,7 @@ impl DesktopState {
             next_desk_dir_id: 1,
             next_desk_note_id: 1,
             drag: None,
+            resize: None,
             prev_buttons: 0,
             mouse_logged: false,
             last_cursor_blink: true,
@@ -320,6 +331,10 @@ impl DesktopState {
         }
         if ev == KeyEvent::F4 && self.ui_plugin != UiPluginId::Kiosk {
             self.toggle_show_desktop();
+            return;
+        }
+        if ev == KeyEvent::AltTab && self.ui_plugin != UiPluginId::Kiosk && self.ui_plugin != UiPluginId::Terminal {
+            self.switch_next_window();
             return;
         }
         if self.ui_plugin == UiPluginId::Kiosk {
@@ -521,6 +536,7 @@ impl DesktopState {
         let right = (ms.buttons & 2) != 0;
         let prev_left = (self.prev_buttons & 1) != 0;
         let prev_right = (self.prev_buttons & 2) != 0;
+        let wheel = mouse::take_wheel();
         let left_just = left && !prev_left;
         let right_just = right && !prev_right;
         self.prev_buttons = ms.buttons;
@@ -528,6 +544,28 @@ impl DesktopState {
         let (old_mx, old_my) = self.cursor.position();
         let mut need_full_redraw = false;
         let mut dirty_win: Option<usize> = None;
+
+        if wheel != 0 && !self.spotlight_open && self.menu_open.is_none() {
+            if self.ui_plugin == UiPluginId::Terminal {
+                if self.terminal.scroll_by(wheel) {
+                    need_full_redraw = true;
+                }
+            } else if let Some(top_idx) = self.topmost_open_hit(mx, my) {
+                match top_idx {
+                    1 => {
+                        if self.terminal.scroll_by(wheel) {
+                            dirty_win = Some(1);
+                        }
+                    }
+                    2 => {
+                        if self.finder.scroll_by(wheel) {
+                            dirty_win = Some(2);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
 
         if left_just {
             if self.spotlight_open {
@@ -634,6 +672,17 @@ impl DesktopState {
                                             }
                                         }
                                     }
+                                } else if !self.maximized[idx] && self.wins[idx].resize_handle_hit_test(mx, my) {
+                                    if self.focus_window(idx) {
+                                        need_full_redraw = true;
+                                    }
+                                    self.resize = Some(ResizeState {
+                                        win_idx: idx,
+                                        start_mx: mx,
+                                        start_my: my,
+                                        orig_w: self.wins[idx].w,
+                                        orig_h: self.wins[idx].h,
+                                    });
                                 } else {
                                     if self.focus_window(idx) {
                                         need_full_redraw = true;
@@ -806,18 +855,37 @@ impl DesktopState {
             }
         } else if !left {
             self.drag = None;
+            self.resize = None;
             if let Some(idrag) = self.icon_drag.take() {
                 if self.ui_plugin != UiPluginId::Terminal {
                     let work = plugin::get_plugin(self.ui_plugin).work_area(w, h);
                     let max_rows = (work.3.saturating_sub(16) / ICON_CELL_H).max(1);
                     let max_cols = (work.2.saturating_sub(20) / ICON_CELL_W).max(1);
-                    let col = mx.saturating_sub(work.0 + 10) / ICON_CELL_W;
-                    let row = my.saturating_sub(work.1 + 8) / ICON_CELL_H;
-                    shortcuts::move_icon(
-                        &idrag.id,
-                        col.min(max_cols.saturating_sub(1)),
-                        row.min(max_rows.saturating_sub(1)),
-                    );
+                    let drop_col = (mx.saturating_sub(work.0 + 10) / ICON_CELL_W).min(max_cols.saturating_sub(1));
+                    let drop_row = (my.saturating_sub(work.1 + 8) / ICON_CELL_H).min(max_rows.saturating_sub(1));
+
+                    let icons_now = shortcuts::list();
+                    let drop_on_trash = icons_now
+                        .iter()
+                        .find(|s| s.id == "trash")
+                        .map_or(false, |tr| tr.col == drop_col && tr.row == drop_row);
+                    let dragged = icons_now.into_iter().find(|s| s.id == idrag.id);
+
+                    if drop_on_trash && dragged.as_ref().map_or(false, |s| !s.is_builtin) {
+                        if let Some(sc) = dragged {
+                            if let ShortcutTarget::File(ref path) = sc.target {
+                                let _ = fs::move_to_trash(path);
+                            } else if let ShortcutTarget::Dir(ref dir) = sc.target {
+                                let _ = fs::move_to_trash(dir);
+                            }
+                            let _ = shortcuts::remove(&sc.id);
+                            self.selected_icon = None;
+                            self.finder.refresh();
+                            crate::serial_println!("[wmos] desktop drop -> trash ({})", sc.id);
+                        }
+                    } else {
+                        shortcuts::move_icon(&idrag.id, drop_col, drop_row);
+                    }
                     need_full_redraw = true;
                 }
             }
@@ -849,7 +917,27 @@ impl DesktopState {
         }
 
         if left {
-            if let Some(drag) = self.drag {
+            if let Some(rs) = self.resize {
+                let (wx, wy, ww, wh) = plugin::get_plugin(self.ui_plugin).work_area(w, h);
+                let win_x = self.wins[rs.win_idx].x;
+                let win_y = self.wins[rs.win_idx].y;
+                let max_w = (wx + ww).saturating_sub(win_x).max(240);
+                let max_h = (wy + wh).saturating_sub(win_y).max(180);
+                let nw = (rs.orig_w as isize + (mx as isize - rs.start_mx as isize))
+                    .clamp(240, max_w as isize) as usize;
+                let nh = (rs.orig_h as isize + (my as isize - rs.start_my as isize))
+                    .clamp(180, max_h as isize) as usize;
+                if nw != self.wins[rs.win_idx].w || nh != self.wins[rs.win_idx].h {
+                    self.cursor.restore(&mut self.fb);
+                    self.wins[rs.win_idx].w = nw;
+                    self.wins[rs.win_idx].h = nh;
+                    self.redraw_scene_to_backbuffer();
+                    self.cursor.save_and_draw(&mut self.fb, mx, my);
+                    self.last_mouse_pos = (mx, my);
+                    self.fb.present_all();
+                    return;
+                }
+            } else if let Some(drag) = self.drag {
                 let (wx, wy, ww, wh) = plugin::get_plugin(self.ui_plugin).work_area(w, h);
                 let win_w = self.wins[drag.win_idx].w;
                 let win_h = self.wins[drag.win_idx].h;
@@ -1704,6 +1792,28 @@ impl DesktopState {
         self.redraw_full_with_cursor();
     }
 
+    fn switch_next_window(&mut self) {
+        let cur = self.z_order[WIN_COUNT - 1];
+        for step in 1..=WIN_COUNT {
+            let cand = (cur + step) % WIN_COUNT;
+            if self.vis[cand] == WindowVis::Open && cand != cur {
+                self.focus_window(cand);
+                crate::serial_println!("[wmos] window switch -> {}", self.wins[cand].title);
+                self.redraw_full_with_cursor();
+                return;
+            }
+        }
+        for step in 1..=WIN_COUNT {
+            let cand = (cur + step) % WIN_COUNT;
+            if self.vis[cand] == WindowVis::Minimized {
+                self.open_and_focus(cand);
+                crate::serial_println!("[wmos] window switch -> {}", self.wins[cand].title);
+                self.redraw_full_with_cursor();
+                return;
+            }
+        }
+    }
+
     fn activate_shortcut_target(&mut self, target: &ShortcutTarget) {
         if self.ui_plugin == UiPluginId::Terminal {
             self.set_ui_plugin(UiPluginId::MacOs);
@@ -1782,6 +1892,7 @@ impl DesktopState {
         }
         let pal = self.theme.palette();
         let icons = shortcuts::list();
+        let trash_cnt = fs::trash_count();
         for sc in icons.iter() {
             let (cx, cy, cw, ch) = self.icon_rect(sc);
             let sel = self.selected_icon.as_deref() == Some(sc.id.as_str());
@@ -1794,8 +1905,13 @@ impl DesktopState {
             let tile_h = 34usize;
             let tx = cx + cw.saturating_sub(tile_w) / 2;
             let ty = cy + 4;
+            let tile_col = if sc.id == "trash" && trash_cnt > 0 {
+                Color::rgb(217, 119, 6)
+            } else {
+                sc.color
+            };
             self.fb.fill_rounded_rect(tx + 2, ty + 2, tile_w, tile_h, 7, pal.shadow);
-            self.fb.fill_rounded_rect(tx, ty, tile_w, tile_h, 7, sc.color);
+            self.fb.fill_rounded_rect(tx, ty, tile_w, tile_h, 7, tile_col);
             self.fb.draw_rounded_rect_outline(
                 tx,
                 ty,
@@ -1809,7 +1925,14 @@ impl DesktopState {
             let gx = tx + tile_w.saturating_sub(gw) / 2;
             self.fb.draw_str(gx, ty + 13, sc.glyph.as_str(), color::WHITE, None);
 
-            if !sc.is_builtin {
+            if sc.id == "trash" && trash_cnt > 0 {
+                let badge = format!("{}", trash_cnt.min(99));
+                let bw = (badge.len() * 8 + 4).max(12);
+                let bx = tx + tile_w.saturating_sub(bw - 3);
+                let by = ty.saturating_sub(2);
+                self.fb.fill_rounded_rect(bx, by, bw, 12, 4, color::DOT_RED);
+                self.fb.draw_str(bx + 2, by + 2, &badge, color::WHITE, None);
+            } else if !sc.is_builtin {
                 self.fb.fill_rounded_rect(tx.saturating_sub(1), ty + tile_h - 10, 11, 11, 2, color::WHITE);
                 self.fb.draw_char(tx + 1, ty + tile_h - 9, '^', Color::rgb(18, 24, 38), None);
             }
@@ -1836,6 +1959,9 @@ impl DesktopState {
                     if wallpaper::is_image_path(p) {
                         items.push(("Set as Wallpaper", 11));
                     }
+                }
+                if iid == "trash" {
+                    items.push(("Empty Trash", 13));
                 }
                 if !sc.is_builtin {
                     items.push(("Remove Shortcut", 12));
@@ -1943,6 +2069,10 @@ impl DesktopState {
                     }
                     self.finder.refresh();
                 }
+            }
+            13 => {
+                let _ = fs::empty_trash();
+                self.finder.refresh();
             }
             _ => {}
         }
@@ -2110,7 +2240,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v10.0.0 (x86_64 Personal)",
+        "OS      : wmos v11.0.0 (x86_64 Personal)",
         pal.text_primary,
     );
     y += line_step;
@@ -2405,10 +2535,11 @@ fn render_terminal_content(
     let total_rows_avail = max_y.saturating_sub(y0) / line_step;
     let max_history_rows = total_rows_avail.saturating_sub(1);
     let line_count = term.line_count();
-    let skip = line_count.saturating_sub(max_history_rows);
+    let end = line_count.saturating_sub(term.scroll_back());
+    let skip = end.saturating_sub(max_history_rows);
 
     let mut y = y0;
-    for idx in skip..line_count {
+    for idx in skip..end {
         if let Some((text, col)) = term.line(idx) {
             draw_clipped_line(fb, x, y, max_w, max_y, text, col);
             y += line_step;
@@ -2436,7 +2567,8 @@ fn render_terminal_prompt_only(
 
     let total_rows_avail = max_y.saturating_sub(y0) / line_step;
     let max_history_rows = total_rows_avail.saturating_sub(1);
-    let shown = term.line_count().min(max_history_rows);
+    let end = term.line_count().saturating_sub(term.scroll_back());
+    let shown = end.min(max_history_rows);
     let y = y0 + shown * line_step;
 
     if y + 10 > max_y || max_w < 8 {

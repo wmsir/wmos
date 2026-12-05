@@ -1,6 +1,6 @@
-# WMOS (`v10.0.0`) — x86_64 Rust Personal Desktop OS
+# WMOS (`v11.0.0`) — x86_64 Rust Personal Desktop OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 微内核**个人桌面操作系统**（兼顾自定义图片壁纸、桌面图标快捷方式、Mac / Linux POSIX 命令行兼容、macOS Sequoia 可视化 Finder/App Store 体验与可插拔桌面外壳架构），开机直接进入 **macOS Sequoia 风格个人桌面**（自定义 BMP/PPM 壁纸 + 桌面快捷方式网格 + 顶部菜单栏含 `[DT]`/`[Find]` + 悬浮 9 图标 Dock + 圆角交通灯窗口 + Spotlight 全局搜索 + Sonoma Dark / Sequoia Light 主题），支持通过 `UiShellPlugin` 在 **macOS Desktop / Classic Taskbar / TTY Terminal / Kiosk Signage** 间热切换；后端 HTTP `:8080` 服务器**默认处于个人待机关闭状态**（`httpd standby`），个人使用无需启动任何后台服务，仅在需要时通过 `httpd start` 或 `Settings` 一键开启；同时提供图形化 `Finder`（9 项边栏/`[Set BG]` 图片预览/`[+DT]` 固定到桌面/行内重命名/`.Trash`）、桌面 `App Store`（`[GET]`/`[OPEN]`/`[+DT]`/`[AutoDT]`/`[DEL]` 与 `/Applications/*.app/Info.plist` 包管理器）、`Paint` 绘完直设壁纸、Mac/Linux 常用命令与 `wallpaper`/`shortcut`/`desktop`/`brew --desktop`/`pkg`/`installer`/`trash`（`94` 条命令），并保留 PCI/AHCI SATA FAT32 `/disk/<8.3>` 持久化、Intel e1000 网络栈、Modbus/MQTT/OTA、RTOS 看门狗、Ring-3 ELF64 及硬件授权/AI 沙箱能力。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 微内核**个人桌面操作系统**（支持 PS/2 IntelliMouse 滚轮与角部缩放、智能原位还原回收站与拖入删除、`Alt+Tab` 窗口切换、跨应用剪贴板、自定义图片壁纸、桌面图标快捷方式、Mac / Linux POSIX 命令行兼容、macOS Sequoia 可视化 Finder/App Store 体验与可插拔桌面外壳架构），开机直接进入 **macOS Sequoia 风格个人桌面**（自定义 BMP/PPM 壁纸 + 桌面快捷方式网格含非空状态实时计数 `Trash` 图标 + 顶部菜单栏含 `[DT]`/`[Find]` + 悬浮 9 图标 Dock + 圆角交通灯可缩放窗口 + Spotlight 全局搜索 + Sonoma Dark / Sequoia Light 主题），支持通过 `UiShellPlugin` 在 **macOS Desktop / Classic Taskbar / TTY Terminal / Kiosk Signage** 间热切换；后端 HTTP `:8080` 服务器**默认处于个人待机关闭状态**（`httpd standby`），个人使用无需启动任何后台服务，仅在需要时通过 `httpd start` 或 `Settings` 一键开启；同时提供图形化 `Finder`（9 项边栏/双击打开/滚轮滚动/`[Set BG]` 图片预览/`[+DT]` 固定到桌面/行内重命名/`.Trash` 原位还原）、桌面 `App Store`（`[GET]`/`[OPEN]`/`[+DT]`/`[AutoDT]`/`[DEL]` 与 `/Applications/*.app/Info.plist` 包管理器）、`Paint` 绘完直设壁纸、Mac/Linux 常用命令与 `wallpaper`/`shortcut`/`desktop`/`brew --desktop`/`pkg`/`installer`/`trash`（`94` 条命令），并保留 PCI/AHCI SATA FAT32 `/disk/<8.3>` 持久化、Intel e1000 网络栈、Modbus/MQTT/OTA、RTOS 看门狗、Ring-3 ELF64 及硬件授权/AI 沙箱能力。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -20,7 +20,12 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v10.0.0`）
+## 核心特性（`v11.0.0`）
+
+- **完整鼠标交互、窗口缩放、智能回收站与 `Alt+Tab`（`v11.0.0` 新增）**：
+  - **PS/2 IntelliMouse 滚轮与 `Alt+Tab`**：启动自动探测 4 字节滚轮协议（`[wmos] mouse wheel=on|off`），支持 `Terminal` 历史回看与 `Finder` 列表/网格滚轮滚动；`Alt+Tab` 快速循环前置活动或最小化窗口。
+  - **窗口角部缩放与双击启动**：所有活动窗口右下角提供 3 点缩放抓手支持拖拽调整大小；`Finder` 支持 500ms 内双击直接打开文件夹、文本、图片或 `.app`。
+  - **智能回收站与跨应用剪贴板**：支持非系统目录移入/还原 `.Trash` 并按原始父路径自动还原；桌面 `Trash` 图标在非空时显示橙色桶身与红色计数角标，右键支持 `Empty Trash`，拖拽桌面快捷方式/文件图标落入 `Trash` 即可移除；新增 `gfx/clipboard.rs` 打通 `TextEdit`（`Ctrl+C`/`Ctrl+V`）与 `pbcopy`/`pbpaste`。
 
 - **真图片壁纸引擎与 `Paint -> 壁纸` 工作流（`wallpaper.rs` & `fb.rs`）**：
   - 纯整数 `#![no_std]` 支持未压缩 `24/32-bit BMP` 与二进制 `P6 PPM` 图像解析及 `Cover` / `Stretch` / `Tile` 三种适配，在 `/home/wmos/Pictures/` 预置 `sequoia.bmp`、`sonoma.bmp`、`aurora.bmp`、`ocean.bmp`。
@@ -110,8 +115,8 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
         ├── fs/                   # 统一文件系统（RAMFS 树形目录/Pictures/Desktop + fat32.rs 读写与只读锁）
         ├── arch/                 # x86_64 架构支持（cpu、io、serial COM1+COM2、gdt、pic、pit、rtc、idt、syscall 配额）
         ├── mem/                  # 内存管理（pmm 位图、vmm 4 级页表/用户空间、heap 全局分配器）
-        ├── drivers/              # 设备驱动（pci、ahci SATA DMA、e1000 NIC DMA、ps2、keyboard F1-F4、mouse）
-        └── gfx/                  # 可插拔 UI、BMP/PPM 图片壁纸引擎（wallpaper.rs）、桌面快捷方式（shortcuts.rs）与 9 大应用
+        ├── drivers/              # 设备驱动（pci、ahci SATA DMA、e1000 NIC DMA、ps2 IntelliMouse、keyboard Alt+Tab/F1-F4、mouse 3/4B wheel）
+        └── gfx/                  # 可插拔 UI、共享剪贴板（clipboard.rs）、BMP/PPM 壁纸（wallpaper.rs）、桌面快捷方式与 Trash 徽章（shortcuts.rs）及 9 大应用
 ```
 
 ---

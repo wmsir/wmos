@@ -46,6 +46,11 @@ static DISKFS: FsLock<Option<Fat32Volume>> = FsLock {
     inner: UnsafeCell::new(None),
 };
 
+static TRASH_ORIG: FsLock<Option<BTreeMap<String, String>>> = FsLock {
+    locked: AtomicBool::new(false),
+    inner: UnsafeCell::new(None),
+};
+
 static DISK_READONLY: AtomicBool = AtomicBool::new(false);
 
 struct IrqGuard<'a, T> {
@@ -253,96 +258,241 @@ pub fn remove_tree(dir_path: &str) -> Result<usize, &'static str> {
     Ok(removed_files)
 }
 
-/// Moves a file into `.Trash/<basename>` and removes the original source.
+fn trash_slot_occupied(cand_leaf: &str) -> bool {
+    let fpath = format!(".Trash/{}", cand_leaf);
+    if read(&fpath).is_some() || is_dir(&fpath) {
+        return true;
+    }
+    let prefix = format!("{}/", fpath);
+    let mut g = IrqGuard::acquire(&RAMFS);
+    let map = g.inner_mut().get_or_insert_with(BTreeMap::new);
+    map.keys().any(|k| k.starts_with(&prefix))
+}
+
+fn alloc_trash_leaf(base: &str) -> String {
+    if !trash_slot_occupied(base) {
+        return String::from(base);
+    }
+    let mut n = 1usize;
+    loop {
+        let cand = format!("{}_{}", n, base);
+        if !trash_slot_occupied(&cand) {
+            return cand;
+        }
+        n += 1;
+    }
+}
+
+/// Moves a file or non-system directory into `.Trash/<leaf>` and records its original parent.
 pub fn move_to_trash(path: &str) -> Result<String, &'static str> {
     let norm = normalize_name(path)?;
     if norm.starts_with(".Trash/") || norm == ".Trash" {
         return Err("Already in Trash");
     }
-    if is_dir(&norm) {
-        return Err("Cannot trash directory directly");
+    if is_disk_path(&norm) && norm == "disk" {
+        return Err("Cannot trash /disk mount");
     }
-    let bytes = read(&norm).ok_or("File not found")?;
-    let base = norm.rsplit('/').next().unwrap_or(norm.as_str());
-    let mut candidate = format!(".Trash/{}", base);
-    if read(&candidate).is_some() {
-        let mut n = 1usize;
-        loop {
-            let try_path = format!(".Trash/{}_{}", n, base);
-            if read(&try_path).is_none() {
-                candidate = try_path;
-                break;
-            }
-            n += 1;
+    if matches!(
+        norm.as_str(),
+        "Applications" | "home" | "home/wmos" | "bin" | "etc" | "tmp"
+    ) {
+        return Err("Cannot trash system directory");
+    }
+
+    let (orig_parent, base) = norm.rsplit_once('/').unwrap_or(("", norm.as_str()));
+    let trash_leaf = alloc_trash_leaf(base);
+    let trash_path = format!(".Trash/{}", trash_leaf);
+
+    if is_dir(&norm) {
+        let src_prefix = format!("{}/", norm);
+        let child_files: Vec<(String, Vec<u8>)> = {
+            let mut g = IrqGuard::acquire(&RAMFS);
+            let map = g.inner_mut().get_or_insert_with(BTreeMap::new);
+            map.iter()
+                .filter_map(|(k, v)| {
+                    k.strip_prefix(&src_prefix)
+                        .map(|rel| (String::from(rel), v.clone()))
+                })
+                .collect()
+        };
+        let child_dirs: Vec<String> = {
+            let mut g = IrqGuard::acquire(&RAMDIRS);
+            let dirs = g.inner_mut().get_or_insert_with(BTreeSet::new);
+            dirs.iter()
+                .filter_map(|d| d.strip_prefix(&src_prefix).map(String::from))
+                .collect()
+        };
+        mkdir(&trash_path)?;
+        for d in child_dirs {
+            let _ = mkdir(&format!("{}/{}", trash_path, d));
+        }
+        for (rel, data) in child_files {
+            write(&format!("{}/{}", trash_path, rel), &data)?;
+        }
+        remove_tree(&norm)?;
+    } else {
+        let bytes = read(&norm).ok_or("File not found")?;
+        write(&trash_path, &bytes)?;
+        if let Err(e) = remove(&norm) {
+            let _ = remove(&trash_path);
+            return Err(e);
         }
     }
-    write(&candidate, &bytes)?;
-    if let Err(e) = remove(&norm) {
-        let _ = remove(&candidate);
-        return Err(e);
+
+    {
+        let mut g = IrqGuard::acquire(&TRASH_ORIG);
+        let origs = g.inner_mut().get_or_insert_with(BTreeMap::new);
+        origs.insert(trash_leaf, String::from(orig_parent));
     }
-    crate::serial_println!("[wmos] trash move {} -> {}", norm, candidate);
-    Ok(candidate)
+    crate::serial_println!("[wmos] trash move {} -> {}", norm, trash_path);
+    Ok(trash_path)
 }
 
-/// Restores a trashed file from `.Trash/<name>` into `dest_dir`.
+/// Restores a trashed item from `.Trash/<name>` into `dest_dir` (or its recorded original directory if empty).
 pub fn restore_from_trash(name: &str, dest_dir: &str) -> Result<String, &'static str> {
     let base = name
         .trim()
         .trim_start_matches('/')
         .strip_prefix(".Trash/")
-        .unwrap_or_else(|| name.trim().trim_start_matches('/'));
+        .unwrap_or_else(|| name.trim().trim_start_matches('/'))
+        .trim_end_matches('/');
     if base.is_empty() || base.contains('/') || base.contains("..") {
         return Err("Invalid trash item name");
     }
     let trash_path = format!(".Trash/{}", base);
-    let bytes = read(&trash_path).ok_or("Item not found in Trash")?;
-    let clean_dest = dest_dir.trim().trim_matches('/');
-    let target = if clean_dest.is_empty() {
+    let recorded_parent = {
+        let mut g = IrqGuard::acquire(&TRASH_ORIG);
+        let origs = g.inner_mut().get_or_insert_with(BTreeMap::new);
+        origs.get(base).cloned()
+    };
+    let eff_dir = if dest_dir.trim().is_empty() {
+        recorded_parent.unwrap_or_default()
+    } else {
+        String::from(dest_dir.trim().trim_matches('/'))
+    };
+    let target = if eff_dir.is_empty() {
         String::from(base)
     } else {
-        format!("{}/{}", clean_dest, base)
+        format!("{}/{}", eff_dir, base)
     };
-    write(&target, &bytes)?;
-    let _ = remove(&trash_path);
-    crate::serial_println!("[wmos] trash restore {}", base);
+
+    if is_dir(&trash_path) {
+        let prefix = format!("{}/", trash_path);
+        let child_files: Vec<(String, Vec<u8>)> = {
+            let mut g = IrqGuard::acquire(&RAMFS);
+            let map = g.inner_mut().get_or_insert_with(BTreeMap::new);
+            map.iter()
+                .filter_map(|(k, v)| {
+                    k.strip_prefix(&prefix)
+                        .map(|rel| (String::from(rel), v.clone()))
+                })
+                .collect()
+        };
+        let child_dirs: Vec<String> = {
+            let mut g = IrqGuard::acquire(&RAMDIRS);
+            let dirs = g.inner_mut().get_or_insert_with(BTreeSet::new);
+            dirs.iter()
+                .filter_map(|d| d.strip_prefix(&prefix).map(String::from))
+                .collect()
+        };
+        mkdir(&target)?;
+        for d in child_dirs {
+            let _ = mkdir(&format!("{}/{}", target, d));
+        }
+        for (rel, data) in child_files {
+            write(&format!("{}/{}", target, rel), &data)?;
+        }
+        let _ = remove_tree(&trash_path);
+    } else {
+        let bytes = read(&trash_path).ok_or("Item not found in Trash")?;
+        write(&target, &bytes)?;
+        let _ = remove(&trash_path);
+    }
+
+    {
+        let mut g = IrqGuard::acquire(&TRASH_ORIG);
+        if let Some(origs) = g.inner_mut().as_mut() {
+            origs.remove(base);
+        }
+    }
+    crate::serial_println!("[wmos] trash restore {} -> {}", base, target);
     Ok(target)
 }
 
 /// Permanently deletes all items currently in `.Trash/`.
 pub fn empty_trash() -> usize {
-    let keys: Vec<String> = {
+    let count = trash_count();
+    {
         let mut guard = IrqGuard::acquire(&RAMFS);
         let map = guard.inner_mut().get_or_insert_with(BTreeMap::new);
-        map.keys()
+        let keys: Vec<String> = map
+            .keys()
             .filter(|k| k.starts_with(".Trash/"))
             .cloned()
-            .collect()
-    };
-    let count = keys.len();
-    if count > 0 {
-        let mut guard = IrqGuard::acquire(&RAMFS);
-        let map = guard.inner_mut().get_or_insert_with(BTreeMap::new);
+            .collect();
         for k in keys {
             map.remove(&k);
+        }
+    }
+    {
+        let mut guard = IrqGuard::acquire(&RAMDIRS);
+        let dirs = guard.inner_mut().get_or_insert_with(BTreeSet::new);
+        let dkeys: Vec<String> = dirs
+            .iter()
+            .filter(|d| d.starts_with(".Trash/"))
+            .cloned()
+            .collect();
+        for d in dkeys {
+            dirs.remove(&d);
+        }
+    }
+    {
+        let mut guard = IrqGuard::acquire(&TRASH_ORIG);
+        if let Some(origs) = guard.inner_mut().as_mut() {
+            origs.clear();
         }
     }
     crate::serial_println!("[wmos] trash empty count={}", count);
     count
 }
 
-/// Lists all files currently stored inside `.Trash/`.
+/// Lists top-level files and directories currently stored inside `.Trash/`.
 pub fn list_trash() -> Vec<FileEntry> {
-    let mut guard = IrqGuard::acquire(&RAMFS);
-    let map = guard.inner_mut().get_or_insert_with(BTreeMap::new);
-    map.iter()
-        .filter_map(|(k, v)| {
-            k.strip_prefix(".Trash/").map(|base| FileEntry {
-                name: String::from(base),
-                size: v.len(),
-            })
-        })
-        .collect()
+    let mut entries = Vec::new();
+    {
+        let mut dir_guard = IrqGuard::acquire(&RAMDIRS);
+        let dirs = dir_guard.inner_mut().get_or_insert_with(BTreeSet::new);
+        for d in dirs.iter() {
+            if let Some(rest) = d.strip_prefix(".Trash/") {
+                if !rest.is_empty() && !rest.contains('/') {
+                    entries.push(FileEntry {
+                        name: String::from(rest),
+                        size: 0,
+                    });
+                }
+            }
+        }
+    }
+    {
+        let mut guard = IrqGuard::acquire(&RAMFS);
+        let map = guard.inner_mut().get_or_insert_with(BTreeMap::new);
+        for (k, v) in map.iter() {
+            if let Some(rest) = k.strip_prefix(".Trash/") {
+                if !rest.contains('/') {
+                    entries.push(FileEntry {
+                        name: String::from(rest),
+                        size: v.len(),
+                    });
+                }
+            }
+        }
+    }
+    entries
+}
+
+/// Returns the number of top-level items currently in `.Trash/`.
+pub fn trash_count() -> usize {
+    list_trash().len()
 }
 
 #[inline]
@@ -407,6 +557,11 @@ pub fn init() {
         }
     }
 
+    {
+        let mut orig_guard = IrqGuard::acquire(&TRASH_ORIG);
+        *orig_guard.inner_mut() = Some(BTreeMap::new());
+    }
+
     let mut guard = IrqGuard::acquire(&RAMFS);
     let map = guard.inner_mut().get_or_insert_with(BTreeMap::new);
     map.clear();
@@ -414,15 +569,15 @@ pub fn init() {
     map.insert(
         String::from("readme.txt"),
         Vec::from(
-            &b"WMOS v10.0.0 Sequoia Personal Desktop (Wallpaper + Shortcuts + Finder + App Store)\n\
-               Shortcuts: F1 Spotlight | F2 UI | F3 Theme | F4 Show Desktop\n\
-               Apps: wallpaper set <preset|path> | shortcut add <app> | brew install --desktop <id>.\n"[..],
+            &b"WMOS v11.0.0 Sequoia Personal Desktop (Wheel + Resize + Smart Trash + Shortcuts)\n\
+               Shortcuts: F1 Spotlight | F2 UI | F3 Theme | F4 Show Desktop | Alt+Tab Switch\n\
+               Apps: wallpaper set <preset|path> | shortcut add <app> | trash put|restore|empty.\n"[..],
         ),
     );
     map.insert(
         String::from("motd.txt"),
         Vec::from(
-            &b"Welcome to WMOS v10.0.0 Sequoia Personal Desktop!\n\
+            &b"Welcome to WMOS v11.0.0 Sequoia Personal Desktop!\n\
                Try: wallpaper list, wallpaper set aurora, shortcut list, brew install --desktop sysbench.\n"[..],
         ),
     );
@@ -430,7 +585,7 @@ pub fn init() {
         String::from("notes.txt"),
         Vec::from(
             &b"WMOS TextEdit\n\
-               Edit this note and click [Save] to store it in RAMFS or /disk/<8.3>.\n"[..],
+               Edit this note (Ctrl+C / Ctrl+V supported) and click [Save] to store it.\n"[..],
         ),
     );
     map.insert(
@@ -439,7 +594,7 @@ pub fn init() {
     );
     map.insert(
         String::from("etc/os-release"),
-        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"10.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v10.0.0 Personal Desktop\"\n"[..]),
+        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"11.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v11.0.0 Personal Desktop\"\n"[..]),
     );
     map.insert(
         String::from("home/wmos/welcome.txt"),

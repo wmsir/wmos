@@ -1,6 +1,6 @@
 # WMOS 变更日志 (CHANGELOG)
 
-记录 WMOS 从初始引导原型到 `v10.0.0` 及后续演进的全部里程碑与代码级变更。
+记录 WMOS 从初始引导原型到 `v11.0.0` 及后续演进的全部里程碑与代码级变更。
 
 ---
 
@@ -15,6 +15,28 @@
 - **变更摘要**：简述实现逻辑或接口/契约变更（含新增串口标记、命令或配置）
 - **验证结果**：记录本地编译/静态检查及 GitHub Actions 运行结果
 ```
+
+---
+
+## [v11.0.0] - 2026-12-06
+
+- **变更类型**：`feat` / `ci` / `docs`
+- **改动文件**：
+  - PS/2 滚轮探测与 Alt+Tab 快捷键：`kernel/src/drivers/ps2.rs`、`kernel/src/drivers/mouse.rs`、`kernel/src/drivers/keyboard.rs`、`kernel/src/main.rs`
+  - 智能回收站原位还原与目录回收：`kernel/src/fs/mod.rs`
+  - 全局共享剪贴板、窗口角部缩放手柄、桌面拖入回收站/徽章与终端回滚：`kernel/src/gfx/clipboard.rs`（新增）、`kernel/src/gfx/mod.rs`、`kernel/src/gfx/ui.rs`、`kernel/src/gfx/apps.rs`、`kernel/src/gfx/desktop.rs`、`kernel/src/gfx/kiosk.rs`、`kernel/src/gfx/plugin.rs`、`kernel/src/shell.rs`
+  - CI 验证与文档同步：`scripts/verify-qemu.sh`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **PS/2 IntelliMouse 滚轮与 `Alt+Tab` 窗口切换（`ps2.rs`、`mouse.rs`、`keyboard.rs`）**：
+    - `ps2::init()` 通过 `0xF3` + `200/100/80` + `0xF2` 探测 4 字节滚轮协议并在 `main.rs` 打印 `[wmos] mouse wheel=on|off`；`mouse.rs` 扩展 `WHEEL_DELTA` 与 `take_wheel()`；`keyboard.rs` 跟踪 `LEFT_ALT` 并新增 `KeyEvent::AltTab` 触发 `[wmos] window switch -> <title>`。
+  - **窗口角部缩放、双击打开、滚轮滚动与全局剪贴板（`ui.rs`、`apps.rs`、`clipboard.rs`、`shell.rs`）**：
+    - `Window::draw_themed` 绘制活动窗口右下角 3 点缩放抓手，`DesktopState` 支持 `ResizeState` 拖拽缩放及 `TerminalState::scroll_by` / `Finder::scroll_by` 滚轮滚动；`Finder` 支持 500ms 内双击条目直接打开。
+    - 新增 IRQ 安全 `gfx/clipboard.rs`，联动 `TextEdit`（`Ctrl+C`/`Ctrl+V`）与终端 `pbcopy`/`pbpaste`；`sw_vers` 升级至 `11.0.0`（`26M1100`）。
+  - **智能回收站、拖入删除与实时计数徽章（`fs/mod.rs`、`desktop.rs`、`verify-qemu.sh`）**：
+    - `fs/mod.rs` 新增 `TRASH_ORIG` 映射与 `trash_count()`，支持非空子目录整体移入/还原 `.Trash` 并按原始父路径自动还原（`[wmos] trash restore <base> -> <target>`）；桌面 `Trash` 在非空时切换为橙色桶体与红色计数角标，右键菜单新增 `Empty Trash`，左键拖拽用户图标至 `Trash` 触发 `[wmos] desktop drop -> trash (<id>)`。
+    - `scripts/verify-qemu.sh` 扩展至 `29` 项必检标记（新增 `[wmos] mouse wheel=`），并在 Boot #1 增测嵌套目录 `doc1.txt` 原位还原及保留 `old.tmp` 展示非空 `Trash` 徽章效果。
+- **验证结果**：
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；待 `main` 与 `v11.0.0` GitHub Actions 全量 QEMU 验证并发布截图与 Release 资产。
 
 ---
 
@@ -39,7 +61,7 @@
     - `scripts/verify-qemu.sh` 扩展至 `28` 项必检标记（含 `[wmos] wallpaper ok`、`[wmos] shortcuts ok`），Boot #1 测试 `brew install worldclock --desktop`、`wallpaper set aurora|sequoia`、`shortcut add sysbench`，Boot #2 冷重启断言 `[wmos] wallpaper ok source=home/wmos/Pictures/sequoia.bmp` 与 `[wmos] shortcuts ok built_in=4 user=2`。
 - **验证结果**：
   - 本地 `cargo +stable-x86_64-pc-windows-gnu clean && cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`kernel/src/**` 无 `f32`/`f64`/`TODO`/`FIXME`；`scripts/*.sh` 纯 LF（0 `\r`）。
-  - 待提交推送及打标 `v10.0.0` 后由 GitHub Actions `Build and Verify WMOS` 执行云端全量验证与自动发布 Release。
+  - GitHub Actions `main` 分支 CI（[Run #47521230206](https://github.com/wmsir/wmos/actions/runs/47521230206)）与 `v10.0.0` 标签 CI（[Run #47521554129](https://github.com/wmsir/wmos/actions/runs/47521554129)）全部通过，`WMOS v10.0.0` Release（`draft=False`，8 项资产）已自动发布。
 
 ---
 

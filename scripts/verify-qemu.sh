@@ -549,6 +549,11 @@ if os.path.exists(sock_path):
             "trash put demo.txt",
             "trash list",
             "trash restore demo.txt",
+            "write /home/wmos/Documents/doc1.txt hi",
+            "trash put /home/wmos/Documents/doc1.txt",
+            "trash restore doc1.txt",
+            "write old.tmp cleanup",
+            "trash put old.tmp",
             "open finder",
             "open store",
         ):
@@ -589,6 +594,8 @@ if os.path.exists(sock_path):
                         and "[wmos] shortcut add worldclock" in content
                         and "[wmos] shortcut add sysbench" in content
                         and "[wmos] trash restore demo.txt" in content
+                        and "[wmos] trash restore doc1.txt -> home/wmos/Documents/doc1.txt" in content
+                        and "[wmos] trash move old.tmp -> .Trash/old.tmp" in content
                         and "[wmos] cmd: open store" in content
                     ):
                         break
@@ -751,6 +758,7 @@ assert_log() {
         "[wmos] com2 mcu uart ok"
         "[wmos] iot hub ok"
         "[wmos] pit+ps2 ok"
+        "[wmos] mouse wheel="
         "[wmos] fb="
         "[wmos] fb double-buffer ok"
         "[wmos] desktop rendered"
@@ -835,6 +843,8 @@ for uefi_marker in \
     "[wmos] shortcut add sysbench" \
     "[wmos] trash move demo.txt -> .Trash/demo.txt" \
     "[wmos] trash restore demo.txt" \
+    "[wmos] trash restore doc1.txt -> home/wmos/Documents/doc1.txt" \
+    "[wmos] trash move old.tmp -> .Trash/old.tmp" \
     "[wmos] cmd: open finder" \
     "[wmos] cmd: open store" \
     "[wmos] kiosk ro=on" \
@@ -1016,8 +1026,8 @@ do
 done
 
 echo "=== Verification Summary ==="
-echo "BIOS log: PASSED (all 28 required markers present, no PANIC/EXCEPTION)"
-echo "UEFI Boot #1 log: PASSED (all 28 + FAT32 + e1000/IoT/Modbus/OTA/Fleet/License/Sandbox/Wallpaper/Shortcuts/Kiosk markers present)"
+echo "BIOS log: PASSED (all 29 required markers present, no PANIC/EXCEPTION)"
+echo "UEFI Boot #1 log: PASSED (all 29 + FAT32 + e1000/IoT/Modbus/OTA/Fleet/License/Sandbox/Wallpaper/Shortcuts/Kiosk markers present)"
 echo "Mock IoT Hub log: PASSED (HTTP, MQTT, UDP, MCU, Modbus FC03/FC06, OTA ELF, Fleet signage verified)"
 echo "mtools check: PASSED (::/PERSIST.TXT contains 'hello-v4')"
 echo "UEFI Boot #2 (cold reboot + hostfwd :18080 -> :8080 + Python Agent SDK): PASSED (tier=PRO persisted, all SDK smoke tests PASSED)"

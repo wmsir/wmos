@@ -9,6 +9,7 @@ use crate::crypto::sha256;
 use crate::drivers::keyboard::{self, KeyEvent};
 use crate::drivers::{ahci, e1000, mouse, pci};
 use crate::fs;
+use crate::gfx::clipboard;
 use crate::gfx::color::{self, Color, Theme};
 use crate::gfx::plugin::UiPluginId;
 use crate::gfx::shortcuts;
@@ -74,7 +75,7 @@ pub struct TerminalState {
     cwd: String,
     env: BTreeMap<String, String>,
     aliases: BTreeMap<String, String>,
-    clipboard: String,
+    scroll_back: usize,
     active_ui: UiPluginId,
     active_theme: Theme,
     last_exit_ok: bool,
@@ -108,13 +109,13 @@ impl TerminalState {
             cwd: String::from("/"),
             env,
             aliases,
-            clipboard: String::new(),
+            scroll_back: 0,
             active_ui: UiPluginId::MacOs,
             active_theme: Theme::Dark,
             last_exit_ok: true,
         };
 
-        term.push_line("[wmos] boot ok (v10.0.0 Personal Desktop)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v11.0.0 Personal Desktop)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -196,12 +197,38 @@ impl TerminalState {
         self.cursor_pos
     }
 
+    pub fn scroll_back(&self) -> usize {
+        self.scroll_back
+    }
+
+    /// Scrolls terminal history back (`delta > 0` up into history, `delta < 0` toward prompt).
+    pub fn scroll_by(&mut self, delta: i32) -> bool {
+        if delta == 0 || self.lines.is_empty() {
+            return false;
+        }
+        let max_back = self.lines.len().saturating_sub(1);
+        let next = if delta > 0 {
+            self.scroll_back.saturating_add(delta as usize).min(max_back)
+        } else {
+            self.scroll_back.saturating_sub((-delta) as usize)
+        };
+        if next != self.scroll_back {
+            self.scroll_back = next;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn handle_key(
         &mut self,
         ev: KeyEvent,
         summary: &BootSummary,
         _vmm_ok: bool,
     ) -> ShellAction {
+        if !matches!(ev, KeyEvent::AltTab) {
+            self.scroll_back = 0;
+        }
         match ev {
             KeyEvent::Char(b) => {
                 if (0x20..=0x7E).contains(&b) && self.input.len() < MAX_INPUT_LEN {
@@ -265,7 +292,7 @@ impl TerminalState {
                 self.lines.clear();
                 ShellAction::None
             }
-            KeyEvent::Ctrl(_) | KeyEvent::F1 | KeyEvent::F2 | KeyEvent::F3 | KeyEvent::F4 => {
+            KeyEvent::Ctrl(_) | KeyEvent::F1 | KeyEvent::F2 | KeyEvent::F3 | KeyEvent::F4 | KeyEvent::AltTab => {
                 ShellAction::None
             }
             KeyEvent::Up => {
@@ -1304,13 +1331,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 10.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 11.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("10.0.0"), color::TERM_GREEN));
+                    out.push((String::from("11.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1321,8 +1348,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Personal Desktop"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 10.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M1000"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 11.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M1100"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{}",
@@ -1434,7 +1461,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v10.0.0 x86_64 (Sequoia)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v11.0.0 x86_64 (Sequoia)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -1510,12 +1537,14 @@ impl TerminalState {
                 } else {
                     String::from(stdin.unwrap_or(""))
                 };
-                self.clipboard = content;
-                out.push((format!("Copied {} B to clipboard", self.clipboard.len()), color::TERM_GREEN));
+                let n = content.len();
+                clipboard::set(&content);
+                out.push((format!("Copied {} B to clipboard", n), color::TERM_GREEN));
             }
             "pbpaste" => {
-                if !self.clipboard.is_empty() {
-                    for l in self.clipboard.lines() {
+                let clip = clipboard::get();
+                if !clip.is_empty() {
+                    for l in clip.lines() {
                         out.push((String::from(l), color::TEXT_PRIMARY));
                     }
                 }
@@ -1591,7 +1620,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v10.0.0 | Arch: x86_64 (Rust no_std Sequoia Personal)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v11.0.0 | Arch: x86_64 (Rust no_std Sequoia Personal)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -1918,9 +1947,13 @@ impl TerminalState {
                             out.push((String::from("Usage: trash restore <name> [dest_dir]"), color::TERM_AMBER));
                             return (out, false, ShellAction::None);
                         };
-                        let dest_raw = args.get(2).map(|s| s.as_str()).unwrap_or("/");
-                        let dest_abs = self.resolve_path(dest_raw);
-                        match fs::restore_from_trash(name, self.to_fs_path(&dest_abs)) {
+                        let dest_arg = if let Some(dest_raw) = args.get(2) {
+                            let dest_abs = self.resolve_path(dest_raw);
+                            String::from(self.to_fs_path(&dest_abs))
+                        } else {
+                            String::new()
+                        };
+                        match fs::restore_from_trash(name, &dest_arg) {
                             Ok(restored) => out.push((format!("Restored -> /{}", restored), color::TERM_GREEN)),
                             Err(e) => {
                                 out.push((format!("trash: {}", e), color::DOT_RED));
@@ -2598,8 +2631,8 @@ impl TerminalState {
                 out.push((msg, color::TEXT_PRIMARY));
             }
             "about" => {
-                out.push((String::from("wmos v10.0.0 - macOS Sequoia Personal Desktop OS"), color::TERM_CYAN));
-                out.push((String::from("Wallpapers + Desktop Shortcuts + Finder + App Store (.app) + POSIX Shell"), color::TEXT_MUTED));
+                out.push((String::from("wmos v11.0.0 - macOS Sequoia Personal Desktop OS"), color::TERM_CYAN));
+                out.push((String::from("Wheel + Resize + Smart Trash + Wallpapers + Desktop Shortcuts + POSIX Shell"), color::TEXT_MUTED));
             }
             "reboot" => {
                 self.push_line("Rebooting system", color::TERM_AMBER);

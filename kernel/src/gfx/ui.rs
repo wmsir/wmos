@@ -165,6 +165,14 @@ impl Window {
         for (idx, ch) in self.title.chars().take(max_chars).enumerate() {
             fb.draw_char(title_x + idx * 8, title_y, ch, title_fg, None);
         }
+
+        if self.active && self.w >= 48 && self.h >= TITLE_BAR_H + 24 {
+            let rx = self.x + self.w;
+            let ry = self.y + self.h;
+            fb.fill_rect(rx - 5, ry - 5, 2, 2, pal.text_muted);
+            fb.fill_rect(rx - 9, ry - 5, 2, 2, pal.text_muted);
+            fb.fill_rect(rx - 5, ry - 9, 2, 2, pal.text_muted);
+        }
     }
 
     pub fn client_origin(&self) -> (usize, usize) {
@@ -183,6 +191,16 @@ impl Window {
             && px < self.x.saturating_add(self.w)
             && py >= self.y
             && py < self.y.saturating_add(TITLE_BAR_H)
+    }
+
+    pub fn resize_handle_hit_test(&self, px: usize, py: usize) -> bool {
+        if self.w < 32 || self.h < TITLE_BAR_H + 20 {
+            return false;
+        }
+        px >= self.x + self.w.saturating_sub(14)
+            && px < self.x.saturating_add(self.w)
+            && py >= self.y + self.h.saturating_sub(14)
+            && py < self.y.saturating_add(self.h)
     }
 
     pub fn button_hit_test(&self, px: usize, py: usize) -> Option<WindowButton> {

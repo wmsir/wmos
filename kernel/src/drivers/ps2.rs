@@ -63,6 +63,19 @@ fn send_mouse_cmd(cmd: u8) {
     }
 }
 
+fn read_mouse_byte() -> Option<u8> {
+    if wait_output_full() {
+        Some(unsafe { inb(PS2_DATA) })
+    } else {
+        None
+    }
+}
+
+fn set_mouse_sample_rate(rate: u8) {
+    send_mouse_cmd(0xF3);
+    send_mouse_cmd(rate);
+}
+
 /// Initializes the 8042 PS/2 controller, enabling keyboard (IRQ1) and mouse streaming (IRQ12).
 pub fn init() {
     flush();
@@ -94,8 +107,15 @@ pub fn init() {
     send_cmd(0xAE);
     send_cmd(0xA8);
 
-    // Configure mouse defaults and enable packet streaming while IRQs are masked
+    // Configure mouse defaults, probe IntelliMouse scroll wheel (ID 3/4), then enable streaming
     send_mouse_cmd(0xF6);
+    set_mouse_sample_rate(200);
+    set_mouse_sample_rate(100);
+    set_mouse_sample_rate(80);
+    send_mouse_cmd(0xF2);
+    let dev_id = read_mouse_byte();
+    crate::drivers::mouse::set_wheel_enabled(matches!(dev_id, Some(3 | 4)));
+    flush();
     send_mouse_cmd(0xF4);
     flush();
 

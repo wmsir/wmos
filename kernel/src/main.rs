@@ -57,7 +57,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v10.0.0)");
+    serial_println!("[wmos] boot ok (v11.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -199,6 +199,10 @@ pub extern "C" fn kmain() -> ! {
     drivers::mouse::set_bounds(summary.fb.width, summary.fb.height);
     drivers::ps2::init();
     serial_println!("[wmos] pit+ps2 ok");
+    serial_println!(
+        "[wmos] mouse wheel={}",
+        if drivers::mouse::has_wheel() { "on" } else { "off" }
+    );
 
     serial_println!(
         "[wmos] limine rev={} hhdm={:#x}",

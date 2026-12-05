@@ -22,6 +22,7 @@ pub enum KeyEvent {
     F2,
     F3,
     F4,
+    AltTab,
     Ctrl(u8),
 }
 
@@ -47,6 +48,7 @@ static KEY_IRQ_COUNT: AtomicU64 = AtomicU64::new(0);
 static LEFT_SHIFT: AtomicBool = AtomicBool::new(false);
 static RIGHT_SHIFT: AtomicBool = AtomicBool::new(false);
 static LEFT_CTRL: AtomicBool = AtomicBool::new(false);
+static LEFT_ALT: AtomicBool = AtomicBool::new(false);
 static CAPS_LOCK: AtomicBool = AtomicBool::new(false);
 static EXTENDED_E0: AtomicBool = AtomicBool::new(false);
 
@@ -139,6 +141,14 @@ pub fn on_irq() {
             RIGHT_SHIFT.store(false, Ordering::Relaxed);
             return;
         }
+        0x38 => {
+            LEFT_ALT.store(true, Ordering::Relaxed);
+            return;
+        }
+        0xB8 => {
+            LEFT_ALT.store(false, Ordering::Relaxed);
+            return;
+        }
         0x3A => {
             let prev = CAPS_LOCK.load(Ordering::Relaxed);
             CAPS_LOCK.store(!prev, Ordering::Relaxed);
@@ -154,7 +164,13 @@ pub fn on_irq() {
     match scancode {
         0x01 => push_event(KeyEvent::Escape),
         0x0E => push_event(KeyEvent::Backspace),
-        0x0F => push_event(KeyEvent::Tab),
+        0x0F => {
+            if LEFT_ALT.load(Ordering::Relaxed) {
+                push_event(KeyEvent::AltTab);
+            } else {
+                push_event(KeyEvent::Tab);
+            }
+        }
         0x1C => push_event(KeyEvent::Enter),
         0x3B => push_event(KeyEvent::F1),
         0x3C => push_event(KeyEvent::F2),

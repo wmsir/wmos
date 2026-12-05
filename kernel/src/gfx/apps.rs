@@ -2,8 +2,10 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::arch::pit;
 use crate::drivers::keyboard::KeyEvent;
 use crate::fs;
+use crate::gfx::clipboard;
 use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
 use crate::gfx::plugin::UiPluginId;
@@ -327,6 +329,21 @@ impl NotepadApp {
                 self.status = "Modified";
                 true
             }
+            KeyEvent::Ctrl(b'c') => {
+                clipboard::set(&self.text);
+                self.status = "Copied";
+                true
+            }
+            KeyEvent::Ctrl(b'v') => {
+                let clip = clipboard::get();
+                if clip.is_empty() {
+                    false
+                } else {
+                    self.text.push_str(&clip);
+                    self.status = "Pasted";
+                    true
+                }
+            }
             _ => false,
         }
     }
@@ -524,6 +541,7 @@ pub struct FilesApp {
     renaming: bool,
     rename_buf: String,
     thumb_cache: Option<(String, WallpaperImage)>,
+    last_click: Option<(usize, u64)>,
     next_note_id: usize,
     next_dir_id: usize,
     status: String,
@@ -541,6 +559,7 @@ impl FilesApp {
             renaming: false,
             rename_buf: String::new(),
             thumb_cache: None,
+            last_click: None,
             next_note_id: 1,
             next_dir_id: 1,
             status: String::from("Ready"),
@@ -557,8 +576,62 @@ impl FilesApp {
     pub fn navigate_to(&mut self, dir: &str) {
         self.cwd = String::from(dir.trim().trim_matches('/'));
         self.selected = None;
+        self.last_click = None;
         self.renaming = false;
         self.refresh();
+    }
+
+    /// Scrolls the Finder item list/grid in response to mouse-wheel delta (`+` up, `-` down).
+    pub fn scroll_by(&mut self, delta: i32) -> bool {
+        if delta == 0 || self.entries.is_empty() {
+            return false;
+        }
+        let step: usize = if self.view_grid { 3 } else { 1 };
+        let max_s = self.entries.len().saturating_sub(1);
+        let new_scroll = if delta < 0 {
+            self.scroll
+                .saturating_add(step.saturating_mul((-delta) as usize))
+                .min(max_s)
+        } else {
+            self.scroll
+                .saturating_sub(step.saturating_mul(delta as usize))
+        };
+        if new_scroll != self.scroll {
+            self.scroll = new_scroll;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn open_selected(&mut self) -> (bool, Option<FilesAction>) {
+        if let Some(idx) = self.selected {
+            if let Some(item) = self.entries.get(idx).cloned() {
+                if item.is_app {
+                    self.status = format!("Launch {}", item.name);
+                    return (true, Some(FilesAction::LaunchPkg(item.name)));
+                }
+                if item.is_dir {
+                    self.cwd = item.full_path;
+                    self.selected = None;
+                    self.last_click = None;
+                    self.refresh();
+                    self.status = String::from("Opened dir");
+                    return (true, None);
+                }
+                if item.is_lnk {
+                    self.status = format!("Open {}", item.name);
+                    return (true, Some(FilesAction::OpenShortcut(item.full_path)));
+                }
+                if item.name.ends_with(".elf") {
+                    self.status = format!("Exec {}", item.name);
+                    return (true, Some(FilesAction::ExecElf(item.full_path)));
+                }
+                self.status = String::from("Opened");
+                return (true, Some(FilesAction::OpenFile(item.full_path)));
+            }
+        }
+        (false, None)
     }
 
     fn update_thumb_cache(&mut self) {
@@ -605,13 +678,15 @@ impl FilesApp {
             }
         } else if self.cwd == ".Trash" {
             for entry in fs::list_trash() {
+                let fp = format!(".Trash/{}", entry.name);
+                let is_dir = fs::is_dir(&fp);
                 self.entries.push(FinderItem {
                     name: entry.name.clone(),
-                    full_path: format!(".Trash/{}", entry.name),
+                    full_path: fp,
                     is_disk: false,
-                    is_dir: false,
+                    is_dir,
                     is_app: false,
-                    is_img: wallpaper::is_image_path(&entry.name),
+                    is_img: !is_dir && wallpaper::is_image_path(&entry.name),
                     is_lnk: false,
                     size: entry.size,
                 });
@@ -769,32 +844,7 @@ impl FilesApp {
             }
             // [Open]
             if mx >= ox + 32 && mx < ox + 70 {
-                if let Some(idx) = self.selected {
-                    if let Some(item) = self.entries.get(idx).cloned() {
-                        if item.is_app {
-                            self.status = format!("Launch {}", item.name);
-                            return (true, Some(FilesAction::LaunchPkg(item.name)));
-                        }
-                        if item.is_dir {
-                            self.cwd = item.full_path;
-                            self.selected = None;
-                            self.refresh();
-                            self.status = String::from("Opened dir");
-                            return (true, None);
-                        }
-                        if item.is_lnk {
-                            self.status = format!("Open {}", item.name);
-                            return (true, Some(FilesAction::OpenShortcut(item.full_path)));
-                        }
-                        if item.name.ends_with(".elf") {
-                            self.status = format!("Exec {}", item.name);
-                            return (true, Some(FilesAction::ExecElf(item.full_path)));
-                        }
-                        self.status = String::from("Opened");
-                        return (true, Some(FilesAction::OpenFile(item.full_path)));
-                    }
-                }
-                return (false, None);
+                return self.open_selected();
             }
             // [+Dir]
             if mx >= ox + 74 && mx < ox + 112 {
@@ -999,17 +1049,35 @@ impl FilesApp {
                 let row = (my - ey - 4) / cell_h;
                 let idx = self.scroll + row * cols + col.min(cols - 1);
                 if idx < self.entries.len() {
+                    let now = pit::ticks();
+                    let is_dbl = self
+                        .last_click
+                        .map_or(false, |(pi, pt)| pi == idx && now.wrapping_sub(pt) <= 50);
                     self.selected = Some(idx);
                     self.update_thumb_cache();
                     self.status = self.entries[idx].name.clone();
+                    if is_dbl {
+                        self.last_click = None;
+                        return self.open_selected();
+                    }
+                    self.last_click = Some((idx, now));
                     return (true, None);
                 }
             } else {
                 let row = (my - (ey + 4)) / 16;
                 let idx = self.scroll + row;
                 if idx < self.entries.len() {
+                    let now = pit::ticks();
+                    let is_dbl = self
+                        .last_click
+                        .map_or(false, |(pi, pt)| pi == idx && now.wrapping_sub(pt) <= 50);
                     self.selected = Some(idx);
                     self.update_thumb_cache();
+                    if is_dbl {
+                        self.last_click = None;
+                        return self.open_selected();
+                    }
+                    self.last_click = Some((idx, now));
                     let item = &self.entries[idx];
                     self.status = if item.is_app {
                         String::from("macOS App Bundle")
@@ -2245,7 +2313,7 @@ impl SettingsApp {
         if ch >= 285 {
             fb.draw_hline(x0, oy + 248, cw.saturating_sub(28), pal.win_border);
             let lic = license::info();
-            let line1 = format!("About: WMOS v10.0.0 x86_64 | Tier: {}", lic.tier.as_str());
+            let line1 = format!("About: WMOS v11.0.0 x86_64 | Tier: {}", lic.tier.as_str());
             let line2 = format!("HWID : {} | Mode: {}", lic.hw_id, lic.mode.as_str());
             fb.draw_str(x0, oy + 258, line1.as_str(), pal.accent_bright, None);
             fb.draw_str(x0, oy + 276, line2.as_str(), pal.text_muted, None);

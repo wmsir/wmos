@@ -1,4 +1,5 @@
 pub mod apps;
+pub mod clipboard;
 pub mod color;
 pub mod desktop;
 pub mod fb;

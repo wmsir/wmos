@@ -1,4 +1,4 @@
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 use crate::arch::io::inb;
 
@@ -19,6 +19,9 @@ static MOUSE_IRQ_COUNT: AtomicU64 = AtomicU64::new(0);
 static PACKET_CYCLE: AtomicU8 = AtomicU8::new(0);
 static PACKET_BYTE0: AtomicU8 = AtomicU8::new(0);
 static PACKET_BYTE1: AtomicU8 = AtomicU8::new(0);
+static PACKET_BYTE2: AtomicU8 = AtomicU8::new(0);
+static WHEEL_ENABLED: AtomicBool = AtomicBool::new(false);
+static WHEEL_DELTA: AtomicI32 = AtomicI32::new(0);
 
 #[inline]
 fn pack_state(x: usize, y: usize, buttons: u8) -> u64 {
@@ -47,7 +50,23 @@ pub fn set_bounds(width: usize, height: usize) {
     let init_y = (h * 45 / 100).min(h - 1);
     PACKED_STATE.store(pack_state(init_x, init_y, 0), Ordering::Release);
     PACKET_CYCLE.store(0, Ordering::Relaxed);
+    WHEEL_DELTA.store(0, Ordering::Relaxed);
     MOUSE_DIRTY.store(false, Ordering::Release);
+}
+
+#[inline]
+pub fn set_wheel_enabled(enabled: bool) {
+    WHEEL_ENABLED.store(enabled, Ordering::Release);
+}
+
+#[inline]
+pub fn has_wheel() -> bool {
+    WHEEL_ENABLED.load(Ordering::Acquire)
+}
+
+#[inline]
+pub fn take_wheel() -> i32 {
+    WHEEL_DELTA.swap(0, Ordering::AcqRel)
 }
 
 /// Handles PS/2 mouse IRQ12 by decoding 3-byte packets and updating clamped cursor coordinates.
@@ -74,31 +93,54 @@ pub fn on_irq() {
             PACKET_BYTE1.store(byte, Ordering::Relaxed);
             PACKET_CYCLE.store(2, Ordering::Relaxed);
         }
+        2 => {
+            if WHEEL_ENABLED.load(Ordering::Relaxed) {
+                PACKET_BYTE2.store(byte, Ordering::Relaxed);
+                PACKET_CYCLE.store(3, Ordering::Relaxed);
+            } else {
+                PACKET_CYCLE.store(0, Ordering::Relaxed);
+                commit_packet(
+                    PACKET_BYTE0.load(Ordering::Relaxed),
+                    PACKET_BYTE1.load(Ordering::Relaxed),
+                    byte,
+                    0,
+                );
+            }
+        }
         _ => {
             PACKET_CYCLE.store(0, Ordering::Relaxed);
-            let b0 = PACKET_BYTE0.load(Ordering::Relaxed);
-            let b1 = PACKET_BYTE1.load(Ordering::Relaxed);
-            let b2 = byte;
-
-            if (b0 & 0xC0) != 0 {
-                return;
-            }
-
-            let dx = (b1 as i32) - (((b0 as i32) & 0x10) << 4);
-            let dy = (b2 as i32) - (((b0 as i32) & 0x20) << 3);
-
-            let cur = unpack_state(PACKED_STATE.load(Ordering::Acquire));
-            let max_x = WIDTH.load(Ordering::Relaxed).saturating_sub(1) as i32;
-            let max_y = HEIGHT.load(Ordering::Relaxed).saturating_sub(1) as i32;
-
-            let nx = (cur.x as i32 + dx).clamp(0, max_x) as usize;
-            let ny = (cur.y as i32 - dy).clamp(0, max_y) as usize;
-            let buttons = b0 & 0x07;
-
-            PACKED_STATE.store(pack_state(nx, ny, buttons), Ordering::Release);
-            MOUSE_DIRTY.store(true, Ordering::Release);
+            let raw = (byte & 0x0F) as i8;
+            let dz = if raw >= 8 { raw - 16 } else { raw };
+            commit_packet(
+                PACKET_BYTE0.load(Ordering::Relaxed),
+                PACKET_BYTE1.load(Ordering::Relaxed),
+                PACKET_BYTE2.load(Ordering::Relaxed),
+                dz as i32,
+            );
         }
     }
+}
+
+fn commit_packet(b0: u8, b1: u8, b2: u8, dz: i32) {
+    if (b0 & 0xC0) != 0 {
+        return;
+    }
+    let dx = (b1 as i32) - (((b0 as i32) & 0x10) << 4);
+    let dy = (b2 as i32) - (((b0 as i32) & 0x20) << 3);
+
+    let cur = unpack_state(PACKED_STATE.load(Ordering::Acquire));
+    let max_x = WIDTH.load(Ordering::Relaxed).saturating_sub(1) as i32;
+    let max_y = HEIGHT.load(Ordering::Relaxed).saturating_sub(1) as i32;
+
+    let nx = (cur.x as i32 + dx).clamp(0, max_x) as usize;
+    let ny = (cur.y as i32 - dy).clamp(0, max_y) as usize;
+    let buttons = b0 & 0x07;
+
+    PACKED_STATE.store(pack_state(nx, ny, buttons), Ordering::Release);
+    if dz != 0 {
+        WHEEL_DELTA.fetch_add(dz, Ordering::Relaxed);
+    }
+    MOUSE_DIRTY.store(true, Ordering::Release);
 }
 
 /// Returns the latest atomically sampled [`MouseState`].
