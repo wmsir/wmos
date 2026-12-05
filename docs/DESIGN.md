@@ -1,4 +1,4 @@
-# WMOS (`v7.0.0`) 系统设计与架构文档
+# WMOS (`v8.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v7.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 微内核**垂直行业设备操作系统与 AI Agent 安全沙箱运行时**。
+**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v8.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 微内核**个人桌面操作系统**（兼顾 Mac / Linux POSIX 命令行兼容、可插拔图形外壳与按需启停的可选设备/沙箱子系统）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -62,10 +62,11 @@ flowchart TD
     Arch --> Loop
     Task --> Loop
     Loop --> Desktop["DesktopState\nkernel/src/gfx/desktop.rs"]
-    Desktop --> FB["Double-Buffered Framebuffer & Themes\nkernel/src/gfx/{fb,color}.rs"]
-    Desktop --> Kiosk["Full-Screen Kiosk & Appliance View\nkernel/src/gfx/kiosk.rs"]
-    Desktop --> Apps["GUI Apps & Widgets\napps.rs (Paint / Notepad / Files / IoT) & ui.rs"]
-    Desktop --> Shell["TerminalState (43 cmds)\nkernel/src/shell.rs"]
+    Desktop --> FB["Double-Buffered Framebuffer & Rounded Primitives\nkernel/src/gfx/{fb,color}.rs"]
+    Desktop --> Plugin["Pluggable UI Shell Plugins\nkernel/src/gfx/plugin.rs (macOS/Classic/Terminal/Kiosk)"]
+    Desktop --> Kiosk["Full-Screen Kiosk View\nkernel/src/gfx/kiosk.rs"]
+    Desktop --> Apps["8 GUI Apps & Spotlight\napps.rs (Finder / TextEdit / Calc / Paint / Settings / IoT) & ui.rs"]
+    Desktop --> Shell["Mac/Linux POSIX TerminalState\nkernel/src/shell.rs (Pipes / Redir / Dirs)"]
     Kiosk --> IoT
     Kiosk --> Task
     Kiosk --> FS
@@ -122,16 +123,16 @@ flowchart TD
 | [kernel/src/crypto/mod.rs](../kernel/src/crypto/mod.rs) | 密码学子系统导出：`sha256` |
 | [kernel/src/crypto/sha256.rs](../kernel/src/crypto/sha256.rs) | 纯 Rust `#![no_std]` FIPS 180-4 SHA-256 摘要实现（`Sha256`、`digest`、`hex`、`self_test`） |
 | [kernel/src/ota/mod.rs](../kernel/src/ota/mod.rs) | 自验签 HTTP OTA 下载引擎（`OtaResult`、`pull_verified`） |
-| [kernel/src/shell.rs](../kernel/src/shell.rs) | `TerminalState`、64 条命令历史、Tab 补全、`ShellAction` 与 43 条内置命令（含 `license`/`appliance`/`snap`/`sandbox`/`httpd`） |
+| [kernel/src/shell.rs](../kernel/src/shell.rs) | Mac/Linux POSIX `TerminalState`（管道/重定向/链式执行/目录/`env`/`alias`/87+5 命令、Tab 补全与 `ShellAction`） |
 | [kernel/src/task/mod.rs](../kernel/src/task/mod.rs) | 3 任务 RTOS 优先级调度器（`TaskPriority`）、`global_asm!` 上下文切换与软件看门狗（`WdtStats`、`wdt_kick`） |
 | [kernel/src/user/mod.rs](../kernel/src/user/mod.rs) | 用户态子系统导出：`elf` |
 | [kernel/src/user/elf.rs](../kernel/src/user/elf.rs) | ELF64 `ET_EXEC` 加载器、`UserAddressSpace` 隔离、16 KiB 用户栈与 `run_elf_sandboxed` / `SandboxPolicy` |
-| [kernel/src/net/mod.rs](../kernel/src/net/mod.rs) | `NetConfig`、IPv4/ARP/DHCPv4/ICMP/UDP 协议栈与 `httpd::on_tcp_packet` 8080 端口分发 |
+| [kernel/src/net/mod.rs](../kernel/src/net/mod.rs) | `NetConfig`、IPv4/ARP/DHCPv4/ICMP/UDP 协议栈与按需放行的 `httpd::on_tcp_packet` 8080 分发 |
 | [kernel/src/net/tcp.rs](../kernel/src/net/tcp.rs) | 同步 `TcpStream` 状态机、`http_get`、`http_get_body`（`128 KiB` 上限）、MQTT 3.1.1 与 Modbus/TCP（FC `0x03`/`0x06`） |
-| [kernel/src/net/httpd.rs](../kernel/src/net/httpd.rs) | 嵌入式 `#![no_std]` HTTP/1.1 `:8080` 服务器（`GET /`、`/api/status`、`/api/files`、`/api/audit`、`POST /api/agent`） |
+| [kernel/src/net/httpd.rs](../kernel/src/net/httpd.rs) | 可选按需启停嵌入式 HTTP/1.1 `:8080` 服务器（个人模式默认 `ENABLED = false`；`httpd start` 开启） |
 | [kernel/src/iot/mod.rs](../kernel/src/iot/mod.rs) | IoT 设备注册表与统一控制总线（`DeviceKind`、`SmartDevice`、`toggle`、`mcu_send`、`set_endpoint`） |
 | [kernel/src/iot/fleet.rs](../kernel/src/iot/fleet.rs) | `FleetSignage` 远程数字标牌公告存储与 HTTP 同步（`init`、`snapshot`、`sync`） |
-| [kernel/src/fs/mod.rs](../kernel/src/fs/mod.rs) | 统一文件系统层：RAMFS（含 `export_ramfs_snapshot`/`restore_ramfs_snapshot`）、FAT32 `/disk/<8.3>` 挂载与 `DISK_READONLY` 只读锁 |
+| [kernel/src/fs/mod.rs](../kernel/src/fs/mod.rs) | 统一文件系统层：RAMFS 树形目录（`RAMDIRS`/`mkdir`/`rmdir`/`copy`/`rename` 与快照钩子）、FAT32 `/disk/<8.3>` 与只读锁 |
 | [kernel/src/fs/fat32.rs](../kernel/src/fs/fat32.rs) | GPT (`EFI PART`, `ef00`) 与 FAT32 BPB/簇链/LFN+8.3 读写及根目录文件增删驱动 |
 | [kernel/src/arch/mod.rs](../kernel/src/arch/mod.rs) | 架构层导出：`cpu`、`gdt`、`idt`、`io`、`pic`、`pit`、`rtc`、`serial`、`syscall` |
 | [kernel/src/arch/io.rs](../kernel/src/arch/io.rs) | 端口 I/O：`inb`、`outb`、`inw`、`outw`、`inl`、`outl` 与 `io_wait` |
@@ -152,16 +153,17 @@ flowchart TD
 | [kernel/src/drivers/ahci.rs](../kernel/src/drivers/ahci.rs) | AHCI SATA 控制器 DMA 读写驱动（`IDENTIFY 0xEC`、`READ_DMA_EXT 0x25`、`WRITE_DMA_EXT 0x35`、`FLUSH_CACHE_EXT 0xEA`） |
 | [kernel/src/drivers/e1000.rs](../kernel/src/drivers/e1000.rs) | Intel e1000/e1000e NIC DMA 驱动（MMIO 128 KiB、16 槽 RX/TX 环与 `NicInfo`） |
 | [kernel/src/drivers/ps2.rs](../kernel/src/drivers/ps2.rs) | 8042 PS/2 双端口控制器与鼠标流模式安全初始化 |
-| [kernel/src/drivers/keyboard.rs](../kernel/src/drivers/keyboard.rs) | Set 1 + `0xE0` 键盘扫描码解码与 128 槽无锁 SPSC 队列 |
+| [kernel/src/drivers/keyboard.rs](../kernel/src/drivers/keyboard.rs) | Set 1 + `0xE0` + `LEFT_CTRL` 键盘扫描码解码（含 `F1`/`F2`/`F3`/`Home`/`End`/`Delete`/`Ctrl(u8)`）与 128 槽 SPSC 队列 |
 | [kernel/src/drivers/mouse.rs](../kernel/src/drivers/mouse.rs) | IRQ12 3 字节 PS/2 鼠标包同步解码与原子坐标状态 |
-| [kernel/src/gfx/mod.rs](../kernel/src/gfx/mod.rs) | 图形层导出：`apps`、`color`、`desktop`、`fb`、`font`、`kiosk`、`ui` 及 `DesktopState` |
-| [kernel/src/gfx/color.rs](../kernel/src/gfx/color.rs) | RGBX/BGRX 掩码打包、调色板常数与 `Theme::{Dark, Ocean, Amber}` |
-| [kernel/src/gfx/fb.rs](../kernel/src/gfx/fb.rs) | 双缓冲 RAM 帧缓存、`present_rect`/`present_all` MMIO 刷新与 Bresenham `draw_line` / `draw_str_scaled` |
+| [kernel/src/gfx/mod.rs](../kernel/src/gfx/mod.rs) | 图形层导出：`apps`、`color`、`desktop`、`fb`、`font`、`kiosk`、`plugin`、`ui` 及 `DesktopState` |
+| [kernel/src/gfx/color.rs](../kernel/src/gfx/color.rs) | RGBX/BGRX 掩码打包与 4 套主题（`Theme::{Dark, Light, Ocean, Amber}` + `ThemePalette`） |
+| [kernel/src/gfx/fb.rs](../kernel/src/gfx/fb.rs) | 双缓冲 RAM 帧缓存、整数圆角矩形（`fill_rounded_rect`/`draw_rounded_rect_outline`）与 MMIO 局部刷新 |
 | [kernel/src/gfx/font.rs](../kernel/src/gfx/font.rs) | 95 字符 `0x20..=0x7E` 的 `8x8` 点阵字库 |
+| [kernel/src/gfx/plugin.rs](../kernel/src/gfx/plugin.rs) | 可插拔 UI 外壳注册表（`UiShellPlugin`、`UiPluginId::{MacOs, Classic, Terminal, Kiosk}`、Top Menu Bar 与 Dock） |
 | [kernel/src/gfx/kiosk.rs](../kernel/src/gfx/kiosk.rs) | 全屏 Kiosk 数字标牌看板视图（`DISK RO`/`DISK RW` 徽章、2x 时钟、Fleet 公告卡与底部状态栏） |
-| [kernel/src/gfx/ui.rs](../kernel/src/gfx/ui.rs) | `StackBuf<N>`、`Window`、`WindowButton`、`draw_progress_bar` 与 `CursorLayer` |
-| [kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs) | `PaintApp` 画板、`NotepadApp` 编辑器、`FilesApp` 文件管理器与 `IotApp` 智能家居控制台 |
-| [kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs) | `DesktopState` 6 窗口管理、10 项 Start 菜单（含 `Kiosk Signage`）、主题切换、动态任务栏与实时监控 |
+| [kernel/src/gfx/ui.rs](../kernel/src/gfx/ui.rs) | `StackBuf<N>`、`Window::draw_themed`（macOS 居中标题与交通灯 `Close`/`Minimize`/`Zoom`）与 `CursorLayer` |
+| [kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs) | 桌面应用：`Finder`（`FilesApp`）、`TextEdit`（`NotepadApp`）、`CalculatorApp`、`PaintApp`、`SettingsApp` 与 `IotApp` |
+| [kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs) | `DesktopState` 8 窗口合成器、`UiPluginId` 热切换、`F1` Spotlight 搜索、菜单栏下拉、Dock 与任务栏控制 |
 
 ---
 
@@ -211,7 +213,7 @@ sequenceDiagram
     participant UI as "Desktop & Kiosk"
 
     Limine->>KMain: "Enter kmain() with HHDM, MemMap, FB"
-    KMain->>KMain: "cli() + serial::init() -> [wmos] boot ok (v7.0.0)"
+    KMain->>KMain: "cli() + serial::init() -> [wmos] boot ok (v8.0.0)"
     KMain->>Arch: "gdt::init() + pic::init() + idt::init() + syscall::init()"
     KMain->>Arch: "com2_init() -> [wmos] com2 mcu uart ok"
     KMain->>Mem: "pmm/vmm/heap init + sha256::self_test() -> [wmos] sha256 self-test ok"
@@ -224,10 +226,10 @@ sequenceDiagram
     KMain->>Net: "net::init() -> [wmos] net ok ip=10.0.2.15"
     KMain->>Sec: "license::init() + self_test() -> [wmos] license ok hw=12HEX tier=COM|PRO|ENT"
     KMain->>Sec: "sandbox::init() -> [wmos] sandbox ok"
-    KMain->>Net: "net::httpd::init() -> [wmos] httpd ok port=8080"
+    KMain->>Net: "net::httpd::init() -> [wmos] httpd standby (personal mode)"
     KMain->>IoT: "iot::init() + fleet::init() -> [wmos] iot hub ok devices=4"
     KMain->>Arch: "pit::init() + mouse::set_bounds + ps2::init() -> [wmos] pit+ps2 ok"
-    KMain->>UI: "DesktopState::new() -> [wmos] fb double-buffer ok + desktop rendered"
+    KMain->>UI: "DesktopState::new() -> [wmos] ui plugin=macos + desktop rendered"
     KMain->>Task: "task::wdt_kick() + sti() -> [wmos] ready"
     loop "RTOS Priority/WDT + HTTP :8080 + IRQ Event Loop"
         KMain->>Net: "net::poll() -> httpd::on_tcp_packet (port 8080)"
@@ -243,7 +245,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 
 | 串口标记 | 输出位置 | 含义与验证要求 |
 | :--- | :--- | :--- |
-| `[wmos] boot ok (v7.0.0)` | `main.rs` | COM1 初始化完成（BIOS/UEFI 必检前缀 `[wmos] boot ok`） |
+| `[wmos] boot ok (v8.0.0)` | `main.rs` | COM1 初始化完成（BIOS/UEFI 必检前缀 `[wmos] boot ok`） |
 | `[wmos] gdt+tss ok` | `main.rs` | 64 位 GDT、TSS 与 IST1 双重错误栈加载完成（BIOS/UEFI 必检） |
 | `[wmos] idt+pic ok` | `main.rs` | 双 8259 PIC 重映射与 256 项 IDT 加载完成（BIOS/UEFI 必检） |
 | `[wmos] syscall+ring3 ok` | `main.rs` | 7 项 GDT（含 Ring-3 段）及 `SYSCALL`/`SYSRET` MSR 配置完成（BIOS/UEFI 必检） |
@@ -261,7 +263,10 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 | `[wmos] sched ok tasks=<n>` | `main.rs` | 3 任务 RTOS 调度器初始化且至少完成 2 次上下文切换（BIOS/UEFI 必检前缀 `[wmos] sched ok`） |
 | `[wmos] license ok hw=<12HEX> tier=<COM\|PRO\|ENT>` | `license/mod.rs` | 硬件指纹授权引擎初始化并加载 `/disk/license.key`（BIOS/UEFI 必检前缀 `[wmos] license ok`；Boot #2 必检 `tier=PRO`） |
 | `[wmos] sandbox ok` | `main.rs` | AI Agent 安全沙箱初始化并采集 `"base"` RAMFS 基线快照（BIOS/UEFI 必检） |
-| `[wmos] httpd ok port=8080` | `main.rs` | 嵌入式 `HTTP/1.1` API 服务器连接槽初始化完成（BIOS/UEFI 必检） |
+| `[wmos] httpd standby (personal mode)` | `main.rs` | 个人模式默认不监听 HTTP `:8080` 后端（BIOS/UEFI 必检） |
+| `[wmos] httpd started port=8080` / `[wmos] httpd stopped` | `httpd.rs` | 用户通过 `httpd start|stop` 或 `Settings` 按需启停可选 HTTP 服务器（Boot #2 SDK 联调必检 `started`） |
+| `[wmos] ui plugin=<macos\|classic\|terminal\|kiosk>` | `desktop.rs` | 初始化或热切换可插拔桌面 UI 外壳（BIOS/UEFI 必检初始 `[wmos] ui plugin=macos`；Boot #1 覆盖多插件切换） |
+| `[wmos] ui theme=<Dark\|Light\|Ocean\|Amber>` | `desktop.rs` | 切换外观主题色板（UEFI Boot #1 必检 `Light` 与 `Dark`） |
 | `[wmos] e1000 ok mac=<mac>` / `[wmos] e1000 skipped` | `main.rs` | 检测到 Intel e1000/e1000e 并完成 MMIO 与收发环初始化（UEFI Boot #1 必检前缀 `[wmos] e1000 ok mac=`） |
 | `[wmos] net ok ip=<ip> gw=<gw>` | `main.rs` | IPv4/ARP/ICMP/UDP/TCP 协议栈启动（UEFI Boot #1 必检前缀 `[wmos] net ok ip=10.0.2.15`） |
 | `[wmos] iot hub ok devices=<n>` | `main.rs` | IoT 设备中心初始化完成（预置 4 台设备，BIOS/UEFI 必检前缀 `[wmos] iot hub ok`） |
@@ -394,10 +399,9 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - `http_get(dst_ip, port, path)` 与 `http_get_body(dst_ip, port, path)` 均发送 `HTTP/1.0 GET`（`Connection: close`），`MAX_HTTP_BYTES = 128 * 1024`（`128 KiB`，支持拉取 OTA ELF64 二进制载荷）；其中 `http_get_body` 额外校验 `HTTP/1.x 200` 状态行并返回原始 `Vec<u8>` 正文。
   - `mqtt_publish(broker_ip, port, topic, payload)` 构造 MQTT 3.1.1 `CONNECT`（`0x10`、协议级别 `4`、Clean Session `0x02`、保活 `60`、`clientId = "wmos-v6"`），校验 `CONNACK`（`0x20` 返回码 `0x00`），随后发送 QoS-0 `PUBLISH`（`0x30` + varint 剩余长度）及 `DISCONNECT`（`0xE0 0x00`）。
   - **工业 Modbus/TCP 客户端**：使用 `MODBUS_TX_ID` 自增 16 位事务号、MBAP Protocol ID `0x0000` 与 6 字节 PDU 长度封装标准帧：`modbus_read_holding(dst_ip, port, unit, start_addr, count)` 支持 `1..=32` 路功能码 `0x03`（读保持寄存器）并校验事务号/功能码/字节数后返回 `Vec<u16>`；`modbus_write_single(dst_ip, port, unit, reg_addr, value)` 发送功能码 `0x06`（写单保持寄存器）并严格校验 12 字节回显。
-- **嵌入式 HTTP/1.1 `:8080` API 服务器（[net/httpd.rs](../kernel/src/net/httpd.rs)）**：
-  - `net::poll()` 收到 IPv4 `proto == 6 && dst_port == HTTP_PORT (8080)` 报文时分发至 `httpd::on_tcp_packet`，维护 `MAX_CONNS = 8` 并发连接表与原子计数器 `REQUEST_COUNT`。
-  - 通过 `try_extract_request` 解析请求行、`Content-Length` 与 `X-Sandbox-Caps` 请求头；**关键锁序**：提取完整请求并关闭 `HTTPD` `IrqGuard` 后再调用 `build_http_response` / `sandbox::handle_agent_json`，避免与 Ring-3 `exec` 或文件系统锁产生死锁。
-  - 暴露 5 个端点：`GET /`（实时 HTML 仪表盘）、`GET /api/status`（`version`、`hw_id`、`tier`、`mode`、`ip`、`wdt_healthy`/`wdt_kicks`、`snaps`、`audit`、`ramfs_files`、`http_requests`）、`GET /api/files`、`GET /api/audit` 与 `POST /api/agent`（`X-Sandbox-Caps` 鉴权 JSON-RPC 调度）。
+- **嵌入式 HTTP/1.1 `:8080` 按需服务（[net/httpd.rs](../kernel/src/net/httpd.rs)）**：
+  - `httpd::init()` 将原子开关 `ENABLED` 设为 `false`，开机不占用 `:8080`（个人桌面待机）；用户通过 `httpd start` 或 `System Settings` 调用 `set_enabled(true)` 后，`net::poll()` 收到 IPv4 `proto == 6 && dst_port == HTTP_PORT (8080)` 方分发至 `httpd::on_tcp_packet`。
+  - 维护 `MAX_CONNS = 8` 并发连接表与原子计数器 `REQUEST_COUNT`，提取请求后先释放 `HTTPD` `IrqGuard` 再调用 `sandbox::handle_agent_json`，避免与 Ring-3 `exec` 死锁；提供 `GET /`、`/api/status`、`/api/files`、`/api/audit` 与 `POST /api/agent`。
 
 ### 5.7 Ring-3 ELF64 加载器与用户态示例（[kernel/src/user/elf.rs](../kernel/src/user/elf.rs) & [user/hello.S](../user/hello.S)）
 
@@ -414,19 +418,15 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **IoT 智能家居设备中心（[iot/mod.rs](../kernel/src/iot/mod.rs)）**：`DeviceKind::{WifiHttp, WifiMqtt, WifiUdp, UartMcu}` 注册 `4` 台默认设备（`lamp` -> `10.0.2.2:18080` `/iot/lamp`、`ac` -> `10.0.2.2:11883` `home/ac/power`、`plug` -> `10.0.2.2:18888` `TOGGLE`、`mcu` -> `0x2F8` `LED`），提供 `list()`、`set_endpoint`、`toggle(id)`（打印 `[wmos] iot toggle <id> ok state=<on|off>`）与 `mcu_send(cmd)`（打印 `[wmos] mcu ok <reply>`）。
 - **Fleet 数字标牌远程同步（[iot/fleet.rs](../kernel/src/iot/fleet.rs)）**：`FleetSignage { title, body, sync_count, last_sync_secs }` 启动时由 `fleet::init()` 设为默认看板提示；`fleet::sync(ip, port, path)` 通过 `tcp::http_get_body` 获取文本（首行作为 `title`，后续正文作为 `body`），递增 `sync_count` 并更新同步时间戳 `last_sync_secs`，打印 `[wmos] fleet sync ok`。
 
-### 5.9 主题系统、6 窗口桌面、全屏 Kiosk 看板与 43 命令终端（`kernel/src/gfx/` & `kernel/src/shell.rs`）
+### 5.9 可插拔 macOS 风格桌面、8 大应用与 Mac/Linux POSIX 终端（`kernel/src/gfx/` & `kernel/src/shell.rs`）
 
-- **主题切换（[color.rs](../kernel/src/gfx/color.rs)）**：定义 `Theme::{Dark, Ocean, Amber}` 与 `ThemePalette`（控制壁纸上下渐变、任务栏 Accent 按钮与活跃窗口标题栏/高亮边框）。
-- **6 窗口桌面与 10 项 Start 菜单（[desktop.rs](../kernel/src/gfx/desktop.rs), [apps.rs](../kernel/src/gfx/apps.rs), [ui.rs](../kernel/src/gfx/ui.rs)）**：
-  - 6 个窗口：`0: System Info`、`1: WMOS Terminal`、`2: WMOS Paint`、`3: WMOS Notepad`、`4: WMOS Files`、`5: WMOS IoT Hub`；任务栏动态水平排布所有非 `Closed` 标签（`Info`、`Term`、`Paint`、`Note`、`Files`、`IoT`）以免与右侧托盘重叠。
-  - `WMOS` Start 菜单共 `10` 项（`START_MENU_COUNT = 10`）：6 个应用入口、`Kiosk Signage`（索引 6，直接调用 `set_kiosk(true)`）、`Theme: <name>`、`Reboot System`、`Shutdown`。
-  - `WMOS IoT Hub`（`IotApp`）顶部工具栏展示动态 `net::config()` IP 与可点击 `[DHCP]`/`[Refresh]` 按钮；设备列表显示 `[ON ]`/`[OFF]` 状态徽章、协议端点、最近回复以及行内 `[Toggle]`（MCU 行额外提供 `[Temp]` 按钮）。
-  - `System Info` 与桌面顶栏展示 `WMOS v7.0.0`、新增 `App/Lic : <mode> | <tier> (<hw_id>)` 与 `HTTP/SB : :8080 (<req> req) | <snaps> snaps, <aud> aud` 行、动态 `Net` 统计、`WDT/Disk: OK|WARN (<n>k) | Disk: RO|RW` 与 4 项绿色运行清单。
-- **全屏 Kiosk / Appliance 数字标牌看板（[kiosk.rs](../kernel/src/gfx/kiosk.rs)）**：
-  - 通过 Start 菜单 `Kiosk Signage` 或终端 `kiosk start` 切换 `DesktopState.kiosk_active` 并打印 `[wmos] kiosk mode=on`；按 `ESC` 或执行 `kiosk stop` 退出回桌面并打印 `[wmos] kiosk mode=off`。
-  - 全屏界面包含顶部栏（`"WMOS v7.0.0 // APPLIANCE & AI SANDBOX KIOSK"` 与 `DISK RO`/`DISK RW` 徽章）、2x 放大 RTC 时钟、`MODE: <mode> | LIC: <COM|PRO|ENT>` 与模式描述（`Full GUI`/`FAT32 NAS`/`Net Router`/`Ring-3 Thin`/`AI Sandbox`）、`FLEET SIGNAGE` 远程公告卡及底部 `NET / HTTP :8080 / SB <snaps>/<aud> / WDT / IOT` 状态栏。
-- **43 命令终端（[shell.rs](../kernel/src/shell.rs)）**：
-  - 在 `v6.0.0` 38 条命令基础上新增 `license <status|keygen <community|pro|enterprise>|activate <key>>`、`appliance <status|mode <desktop|nas|router|thinclient|sandbox>>`、`snap <create|list|restore|diff|rm>`、`sandbox <status|audit|test|run <file> [max_syscalls]>` 与 `httpd [status]`，同步更新 `COMMANDS: [&str; 43]` Tab 补全、`help`、`info` 与 `about` 至 `wmos v7.0.0`。
+- **4 套主题与纯整数圆角图形（[color.rs](../kernel/src/gfx/color.rs), [fb.rs](../kernel/src/gfx/fb.rs), [ui.rs](../kernel/src/gfx/ui.rs)）**：定义 `Theme::{Dark, Light, Ocean, Amber}` 与全量 `ThemePalette`；`fb.rs` 新增纯整数四分之一圆遮罩算法 `fill_rounded_rect` / `draw_rounded_rect_outline`；`Window::draw_themed` 在 macOS 模式下绘制 7px 圆角阴影/窗口、居中标题及红黄绿交通灯按钮（`Close` / `Minimize` / `Zoom` 最大化切换）。
+- **可插拔 UI 外壳（[plugin.rs](../kernel/src/gfx/plugin.rs), [desktop.rs](../kernel/src/gfx/desktop.rs), [apps.rs](../kernel/src/gfx/apps.rs)）**：
+  - `UiShellPlugin` trait 统一规范 `work_area`、`draw_background`、`draw_chrome` 与 `hit_test_chrome`，内置 `MacOsPlugin`（24px 顶栏 + 4 组下拉菜单 + `Find` + 底部居中 8 图标悬浮 Dock）、`ClassicPlugin`（36px 底部任务栏 + 12 项 Start 菜单）、`TerminalPlugin`（全屏 POSIX TTY + 底部快捷切换条）与 `KioskPlugin`（[kiosk.rs](../kernel/src/gfx/kiosk.rs)，`v8.0.0` 全屏看板）。
+  - 集成 `8` 个个人桌面应用：`Activity Monitor`、`Terminal`、`Finder`（`FilesApp`，支持 `All`/`Home`/`Disk` 与 `[DIR ]`）、`TextEdit`（`NotepadApp`）、`CalculatorApp`（64 位纯整数键鼠计算器）、`PaintApp`、`SettingsApp`（切换 UI 外壳/主题/HTTP 开关）与 `IotApp`；支持 `F1` Spotlight 搜索、`F2` 热切 UI、`F3` 热切主题。
+- **Mac & Linux POSIX 兼容终端（[shell.rs](../kernel/src/shell.rs) & [fs/mod.rs](../kernel/src/fs/mod.rs)）**：
+  - `fs/mod.rs` 引入 `RAMDIRS` 与 `mkdir`/`rmdir`/`is_dir`/`list_dirs`/`copy`/`rename`，开机预置 `/home/wmos`（`~`）、`Desktop`、`Documents`、`/tmp`、`/etc/{hostname,os-release}`、`/bin`。
+  - `shell.rs` 支持 `;` / `&&`、`|` 管道、`>` / `>>` 重定向、`$VAR`/`$?`/`~`、别名、`pbcopy`/`pbpaste`，兼容 Mac（`sw_vers`、`open`、`defaults`、`spotlight`、`ui`）与 Linux/POSIX 命令集（`pwd`/`cd`/`ls`/`mkdir`/`rmdir`/`cp`/`mv`/`rm`/`head`/`tail`/`wc`/`grep`/`find`/`diff`/`sort`/`uniq`/`tee`/`hexdump`/`xxd`/`tree`/`df`/`uname`/`whoami`/`hostname`/`id`/`env`/`export`/`unset`/`alias`/`history`/`which`/`man`/`free`/`top`/`neofetch`/`cal`/`seq`/`expr`/`sleep`/`true`/`false`/`lsblk`/`ip`/`shutdown`）及全部既有 IoT/沙箱命令。
 
 ### 5.10 硬件绑定授权、垂直设备模式与 AI Agent 安全沙箱（`license/`, `sandbox/`, `tools/wmos_agent_sdk.py`）
 
@@ -450,15 +450,15 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - 在编译内核、打包镜像前增加 `python3 --version` 与 `python3 -m py_compile tools/wmos_agent_sdk.py` 检查，完整通过 `./scripts/verify-qemu.sh` 后上传 `wmos-images` 与 `wmos-ci-logs-and-preview`（含 `qemu-bios.log`、`qemu-uefi.log`、`boot-preview.png`、`kiosk-preview.png`）；当触发源为 `v*` 标签（`startsWith(github.ref, 'refs/tags/v')`）时，自动执行 `Publish GitHub Release`（`softprops/action-gh-release@v2`，启用 `generate_release_notes: true` 与 `fail_on_unmatched_files: true`），向 `WMOS ${{ github.ref_name }}` 发布全部 `8` 项 Release 资产。
 - **镜像打包（[scripts/build-images.sh](../scripts/build-images.sh)）**：先将 `user/hello.S` 静态汇编链接为 `dist/hello.elf` 并拷贝至 `iso_root/bin/hello.elf` 与 `::/bin/hello.elf`，随后生成 Hybrid BIOS+UEFI `dist/wmos.iso`、64 MiB GPT（`ef02` 分区 1 `2048:4095` + `ef00` FAT32 分区 2 `4096:+60M`）`dist/wmos.img`、`wmos.qcow2`、`wmos.vmdk`、`wmos.vhd` 与 `SHA256SUMS.txt`。
 - **QEMU 双模式、Mock Hub、授权/沙箱交互与 `hostfwd` Python SDK 闭环（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
-  - **`[1/3]` Legacy BIOS**：`dist/wmos.iso` 校验全部 `24` 项基础启动/初始化标记（在 `v6.0.0` 21 项基础上新增 `[wmos] license ok`、`[wmos] sandbox ok`、`[wmos] httpd ok port=8080`）且无 `PANIC`/`EXCEPTION`。
-  - **`[2/3]` UEFI (OVMF) Boot #1 + Mock Hub + License/Sandbox + Kiosk**：保留全部 `v6.0.0` 网络/IoT/Modbus/OTA/Fleet/FAT32 交互验证并在写入 `/disk/persist.txt` 后依次注入 `license status`、`license keygen pro`（从串口日志动态抓取 `[wmos] license keygen (WMOS-PRO-[0-9A-Za-z]+)`）、`license activate <pro_key>`（落盘 `/disk/license.key`）、`appliance mode sandbox`、`snap create ci0`、`snap restore ci0`、`sandbox test`、`httpd status` 与 `open iot`，导出 `dist/boot-preview.png`，再注入 `kiosk ro on`、`write /disk/blocked.txt x` 与 `kiosk start` 导出 `dist/kiosk-preview.png`；断言全部 24 项基础标记与授权/沙箱/IoT/Modbus/OTA/Fleet/Kiosk 标记、`dist/iot-mock.log` 及 `mtype ::/PERSIST.TXT`。
-  - **`[3/3]` UEFI (OVMF) Boot #2 冷重启持久化 + `hostfwd` + Python SDK 冒烟**：关闭 Boot #1 与 Mock 服务释放 `18080` 端口后，以 `-drive "file=dist/wmos-persist-test.img,format=raw"` 与 `-netdev user,id=n0,hostfwd=tcp:127.0.0.1:18080-:8080 -device e1000,netdev=n0` 冷启动 QEMU，先注入 `cat /disk/persist.txt` 校验磁盘持久化，再直接执行 `python3 tools/wmos_agent_sdk.py --url http://127.0.0.1:18080 --smoke-test` 联调实机 `HTTP/1.1 :8080` 端点（覆测 `status`、`snap_create/list/restore`、`fs_write/fs_read`、`rollback_guard`、`CAP_FS_READ` 拒绝写入、Ring-3 `exec /disk/bin/hello.elf` 正常执行与 `max_syscalls=1` 配额截断及 `audit`）；最后断言 `dist/qemu-uefi-reboot.log` 含 `24` 项基础标记、`[wmos] fs cat disk/persist.txt ok`、`tier=PRO` 持久化恢复、`[wmos] agent allow/deny` 与 `[wmos] sandbox quota exceeded` 并清理临时磁盘。
+  - **`[1/3]` Legacy BIOS**：`dist/wmos.iso` 校验全部 `25` 项基础启动/初始化标记（包含 `[wmos] httpd standby (personal mode)` 与 `[wmos] ui plugin=macos`）且无 `PANIC`/`EXCEPTION`。
+  - **`[2/3]` UEFI (OVMF) Boot #1 + Mock Hub + POSIX/macOS Shell + Pluggable UI + Kiosk**：保留全部网络/IoT/Modbus/OTA/Fleet/FAT32/License/Sandbox 验证，新增 `uname -a`、`sw_vers`、`pwd`、`mkdir -p /tmp/work`、`echo hello-posix > greet.txt`、`cat greet.txt | grep posix | wc -l`、`cp`、`neofetch`、`ui list`、`ui use classic|terminal|macos`、`defaults write theme light|dark`、`open calc`、`open settings`、`open iot` 验证并导出 `dist/boot-preview.png`（macOS 桌面截图），再执行 `kiosk` 只读与标牌验证导出 `dist/kiosk-preview.png`。
+  - **`[3/3]` UEFI (OVMF) Boot #2 冷重启持久化 + 按需 `httpd start` + `hostfwd` + Python SDK 冒烟**：验证默认启动为 `[wmos] httpd standby (personal mode)`，通过串口/键盘注入 `cat /disk/persist.txt` 与 `httpd start`（确认 `[wmos] httpd started port=8080`），随后执行 `python3 tools/wmos_agent_sdk.py --url http://127.0.0.1:18080 --smoke-test` 联调实机 `:8080` 端点并清理临时磁盘。
 
 ---
 
 ## 7. 已知边界与后续演进路线
 
-### 当前已知边界（`v7.0.0`）
+### 当前已知边界（`v8.0.0`）
 
 - **HTTP API 与传输安全边界**：嵌入式 `httpd`（端口 `8080`）提供明文 `HTTP/1.1`（`MAX_CONNS = 8`，请求缓冲上限 `8192 B`）与静态能力头鉴权，尚未内置 TLS 或非对称令牌；物联网主动出站客户端仍保持同步单连接停等状态机且 COM2 采用 PIT 轮询。
 - **沙箱隔离与快照介质边界**：`snap_*` 快照针对 RAMFS 内存文件树（最多 `16` 份，审计日志最多 `64` 条），不自动快照物理 FAT32 `/disk/` 扇区；Ring-3 系统调用继续保持同步执行与 `4` 个基础调用（`SYS_WRITE`/`SYS_GETPID`/`SYS_UPTIME`/`SYS_EXIT`），`SandboxPolicy` 目前限定总系统调用配额与写权限。

@@ -384,6 +384,91 @@ impl Framebuffer {
         self.fill_rect(x + w - t, y, t, h, color);
     }
 
+    /// Fills a rounded rectangle using pure integer quarter-circle math (`no_std`, no floats).
+    pub fn fill_rounded_rect(
+        &mut self,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        radius: usize,
+        color: Color,
+    ) {
+        if w == 0 || h == 0 {
+            return;
+        }
+        let r = radius.min(w / 2).min(h / 2).min(16);
+        if r <= 1 {
+            self.fill_rect(x, y, w, h, color);
+            return;
+        }
+        let r2 = (2 * r) * (2 * r);
+        for row in 0..h {
+            let inset = if row < r {
+                let dy = 2 * (r - row) - 1;
+                corner_inset(r, dy, r2)
+            } else if row >= h - r {
+                let dy = 2 * (row - (h - r)) + 1;
+                corner_inset(r, dy, r2)
+            } else {
+                0
+            };
+            let span = w.saturating_sub(inset * 2);
+            if span > 0 {
+                self.fill_rect(x + inset, y + row, span, 1, color);
+            }
+        }
+    }
+
+    /// Draws a 1px outline around a rounded rectangle using integer corner geometry.
+    pub fn draw_rounded_rect_outline(
+        &mut self,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        radius: usize,
+        color: Color,
+    ) {
+        if w < 2 || h < 2 {
+            return;
+        }
+        let r = radius.min(w / 2).min(h / 2).min(16);
+        if r <= 1 {
+            self.draw_rect_outline(x, y, w, h, 1, color);
+            return;
+        }
+        let r2 = (2 * r) * (2 * r);
+        let mut prev_inset = r;
+        for row in 0..h {
+            let inset = if row < r {
+                let dy = 2 * (r - row) - 1;
+                corner_inset(r, dy, r2)
+            } else if row >= h - r {
+                let dy = 2 * (row - (h - r)) + 1;
+                corner_inset(r, dy, r2)
+            } else {
+                0
+            };
+            if row == 0 || row + 1 == h {
+                let span = w.saturating_sub(inset * 2);
+                if span > 0 {
+                    self.fill_rect(x + inset, y + row, span, 1, color);
+                }
+            } else {
+                let min_i = inset.min(prev_inset);
+                let max_i = inset.max(prev_inset);
+                for i in min_i..=max_i {
+                    if i * 2 < w {
+                        self.put_pixel(x + i, y + row, color);
+                        self.put_pixel(x + w - 1 - i, y + row, color);
+                    }
+                }
+            }
+            prev_inset = inset;
+        }
+    }
+
     #[allow(dead_code)]
     pub fn draw_line(
         &mut self,
@@ -504,6 +589,21 @@ impl Framebuffer {
             cx = cx.saturating_add(step);
         }
     }
+}
+
+#[inline]
+fn corner_inset(r: usize, dy: usize, r2: usize) -> usize {
+    let dy2 = dy * dy;
+    let mut inset = 0usize;
+    for cx in 0..r {
+        let dx = 2 * (r - cx) - 1;
+        if dx * dx + dy2 > r2 {
+            inset = cx + 1;
+        } else {
+            break;
+        }
+    }
+    inset
 }
 
 #[inline]

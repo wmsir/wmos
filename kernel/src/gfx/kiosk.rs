@@ -34,9 +34,9 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
     fb.draw_hline(0, TOP_BAR_H + 1, w, color::ACCENT);
 
     let title_str = if w >= 600 {
-        "WMOS v7.0.0 // APPLIANCE & AI SANDBOX KIOSK"
+        "WMOS v8.0.0 // APPLIANCE & AI SANDBOX KIOSK"
     } else {
-        "WMOS KIOSK v7.0.0"
+        "WMOS KIOSK v8.0.0"
     };
     fb.draw_str(18, 17, title_str, color::TEXT_PRIMARY, None);
 

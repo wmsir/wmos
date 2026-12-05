@@ -8,13 +8,20 @@ use crate::arch::io::inb;
 pub enum KeyEvent {
     Char(u8),
     Backspace,
+    Delete,
     Enter,
     Tab,
     Escape,
+    Home,
+    End,
     Up,
     Down,
     Left,
     Right,
+    F1,
+    F2,
+    F3,
+    Ctrl(u8),
 }
 
 const QUEUE_CAP: usize = 128;
@@ -38,6 +45,7 @@ static KEY_QUEUE: RingBuffer = RingBuffer {
 static KEY_IRQ_COUNT: AtomicU64 = AtomicU64::new(0);
 static LEFT_SHIFT: AtomicBool = AtomicBool::new(false);
 static RIGHT_SHIFT: AtomicBool = AtomicBool::new(false);
+static LEFT_CTRL: AtomicBool = AtomicBool::new(false);
 static CAPS_LOCK: AtomicBool = AtomicBool::new(false);
 static EXTENDED_E0: AtomicBool = AtomicBool::new(false);
 
@@ -93,16 +101,27 @@ pub fn on_irq() {
             return;
         }
         match scancode {
+            0x47 => push_event(KeyEvent::Home),
             0x48 => push_event(KeyEvent::Up),
-            0x50 => push_event(KeyEvent::Down),
             0x4B => push_event(KeyEvent::Left),
             0x4D => push_event(KeyEvent::Right),
+            0x4F => push_event(KeyEvent::End),
+            0x50 => push_event(KeyEvent::Down),
+            0x53 => push_event(KeyEvent::Delete),
             _ => {}
         }
         return;
     }
 
     match scancode {
+        0x1D => {
+            LEFT_CTRL.store(true, Ordering::Relaxed);
+            return;
+        }
+        0x9D => {
+            LEFT_CTRL.store(false, Ordering::Relaxed);
+            return;
+        }
         0x2A => {
             LEFT_SHIFT.store(true, Ordering::Relaxed);
             return;
@@ -136,13 +155,21 @@ pub fn on_irq() {
         0x0E => push_event(KeyEvent::Backspace),
         0x0F => push_event(KeyEvent::Tab),
         0x1C => push_event(KeyEvent::Enter),
+        0x3B => push_event(KeyEvent::F1),
+        0x3C => push_event(KeyEvent::F2),
+        0x3D => push_event(KeyEvent::F3),
         code => {
             let idx = code as usize;
             if idx < NORMAL_MAP.len() {
                 let shift = LEFT_SHIFT.load(Ordering::Relaxed) || RIGHT_SHIFT.load(Ordering::Relaxed);
+                let ctrl = LEFT_CTRL.load(Ordering::Relaxed);
                 let caps = CAPS_LOCK.load(Ordering::Relaxed);
                 let base_ch = NORMAL_MAP[idx];
                 if base_ch != 0 {
+                    if ctrl && base_ch.is_ascii_lowercase() {
+                        push_event(KeyEvent::Ctrl(base_ch));
+                        return;
+                    }
                     let ch = if base_ch.is_ascii_lowercase() {
                         if shift ^ caps {
                             SHIFT_MAP[idx]

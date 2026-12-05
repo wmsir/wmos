@@ -1,6 +1,6 @@
 use core::fmt;
 
-use crate::gfx::color::{self, Color};
+use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
 
 pub const TITLE_BAR_H: usize = 26;
@@ -10,7 +10,7 @@ pub const BORDER_W: usize = 1;
 pub enum WindowButton {
     Close,
     Minimize,
-    Reset,
+    Zoom,
 }
 
 /// Fixed-capacity stack string buffer for `no_std` formatting without heap allocation.
@@ -64,67 +64,103 @@ pub struct Window {
 }
 
 impl Window {
+    #[allow(dead_code)]
     pub fn draw(&self, fb: &mut Framebuffer) {
+        self.draw_themed(fb, Theme::Dark.palette(), false);
+    }
+
+    pub fn draw_themed(&self, fb: &mut Framebuffer, pal: ThemePalette, macos_style: bool) {
         if self.w < 24 || self.h < TITLE_BAR_H + 8 {
             return;
         }
 
-        // Subtle drop shadow
-        fb.fill_rect(
-            self.x.saturating_add(4),
-            self.y.saturating_add(4),
-            self.w,
-            self.h,
-            color::WIN_SHADOW,
-        );
-
-        // Window body
-        fb.fill_rect(self.x, self.y, self.w, self.h, color::WIN_BG);
-
         let border_col = if self.active {
-            color::WIN_BORDER_ACTIVE
+            pal.win_border_active
         } else {
-            color::WIN_BORDER
+            pal.win_border
         };
         let title_bg = if self.active {
-            color::WIN_TITLE_ACTIVE
+            pal.title_active
         } else {
-            color::WIN_TITLE_INACTIVE
+            pal.title_inactive
         };
-
-        // Title bar background & separator
         let inner_w = self.w.saturating_sub(BORDER_W * 2);
-        fb.fill_rect(
-            self.x + BORDER_W,
-            self.y + BORDER_W,
-            inner_w,
-            TITLE_BAR_H - BORDER_W,
-            title_bg,
-        );
-        fb.draw_hline(
-            self.x + BORDER_W,
-            self.y + TITLE_BAR_H,
-            inner_w,
-            border_col,
-        );
 
-        // Outer border
-        fb.draw_rect_outline(self.x, self.y, self.w, self.h, BORDER_W, border_col);
-
-        // Three window control dots: Red (Close), Yellow (Minimize), Green (Reset)
-        let dot_y = self.y + (TITLE_BAR_H.saturating_sub(8)) / 2;
-        draw_dot(fb, self.x + 10, dot_y, color::DOT_RED);
-        draw_dot(fb, self.x + 22, dot_y, color::DOT_YELLOW);
-        draw_dot(fb, self.x + 34, dot_y, color::DOT_GREEN);
-
-        // Title text (clipped to remaining title bar width)
-        let title_x = self.x + 50;
-        let title_y = self.y + (TITLE_BAR_H.saturating_sub(8)) / 2;
-        let max_chars = self.w.saturating_sub(58) / 8;
-        let title_fg = if self.active {
-            color::TEXT_PRIMARY
+        if macos_style {
+            fb.fill_rounded_rect(
+                self.x.saturating_add(5),
+                self.y.saturating_add(5),
+                self.w,
+                self.h,
+                7,
+                pal.shadow,
+            );
+            fb.fill_rounded_rect(self.x, self.y, self.w, self.h, 7, pal.win_bg);
+            fb.fill_rect(
+                self.x + 4,
+                self.y + BORDER_W,
+                self.w.saturating_sub(8),
+                TITLE_BAR_H - BORDER_W,
+                title_bg,
+            );
+            fb.draw_hline(
+                self.x + BORDER_W,
+                self.y + TITLE_BAR_H,
+                inner_w,
+                pal.win_border,
+            );
+            fb.draw_rounded_rect_outline(self.x, self.y, self.w, self.h, 7, border_col);
         } else {
-            color::TEXT_MUTED
+            fb.fill_rect(
+                self.x.saturating_add(4),
+                self.y.saturating_add(4),
+                self.w,
+                self.h,
+                pal.shadow,
+            );
+            fb.fill_rect(self.x, self.y, self.w, self.h, pal.win_bg);
+            fb.fill_rect(
+                self.x + BORDER_W,
+                self.y + BORDER_W,
+                inner_w,
+                TITLE_BAR_H - BORDER_W,
+                title_bg,
+            );
+            fb.draw_hline(
+                self.x + BORDER_W,
+                self.y + TITLE_BAR_H,
+                inner_w,
+                border_col,
+            );
+            fb.draw_rect_outline(self.x, self.y, self.w, self.h, BORDER_W, border_col);
+        }
+
+        // Three window control dots: Red (Close), Yellow (Minimize), Green (Zoom)
+        let dot_y = self.y + (TITLE_BAR_H.saturating_sub(8)) / 2;
+        if macos_style && !self.active {
+            draw_dot(fb, self.x + 10, dot_y, pal.text_muted);
+            draw_dot(fb, self.x + 22, dot_y, pal.text_muted);
+            draw_dot(fb, self.x + 34, dot_y, pal.text_muted);
+        } else {
+            draw_dot(fb, self.x + 10, dot_y, color::DOT_RED);
+            draw_dot(fb, self.x + 22, dot_y, color::DOT_YELLOW);
+            draw_dot(fb, self.x + 34, dot_y, color::DOT_GREEN);
+        }
+
+        // Title text: centered in macOS style, left-aligned in Classic style
+        let title_y = self.y + (TITLE_BAR_H.saturating_sub(8)) / 2;
+        let max_chars = self.w.saturating_sub(64) / 8;
+        let shown_chars = self.title.chars().count().min(max_chars);
+        let title_x = if macos_style {
+            let centered = self.x + self.w.saturating_sub(shown_chars * 8) / 2;
+            centered.max(self.x + 50)
+        } else {
+            self.x + 50
+        };
+        let title_fg = if self.active {
+            pal.text_primary
+        } else {
+            pal.text_muted
         };
         for (idx, ch) in self.title.chars().take(max_chars).enumerate() {
             fb.draw_char(title_x + idx * 8, title_y, ch, title_fg, None);
@@ -159,7 +195,7 @@ impl Window {
         } else if px >= self.x + 21 && px < self.x + 31 {
             Some(WindowButton::Minimize)
         } else if px >= self.x + 33 && px < self.x + 43 {
-            Some(WindowButton::Reset)
+            Some(WindowButton::Zoom)
         } else {
             None
         }

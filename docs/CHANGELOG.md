@@ -1,6 +1,6 @@
 # WMOS 变更日志 (CHANGELOG)
 
-记录 WMOS 从初始引导原型到 `v7.0.0` 及后续演进的全部里程碑与代码级变更。
+记录 WMOS 从初始引导原型到 `v8.0.0` 及后续演进的全部里程碑与代码级变更。
 
 ---
 
@@ -15,6 +15,31 @@
 - **变更摘要**：简述实现逻辑或接口/契约变更（含新增串口标记、命令或配置）
 - **验证结果**：记录本地编译/静态检查及 GitHub Actions 运行结果
 ```
+
+---
+
+## [v8.0.0] - 2026-12-05
+
+- **变更类型**：`feat` / `ci` / `docs`
+- **改动文件**：
+  - 个人桌面优先（后端默认待机）：`kernel/src/net/httpd.rs`、`kernel/src/net/mod.rs`、`kernel/src/main.rs`
+  - 可插拔 macOS 风格桌面、新应用与主题系统：`kernel/src/gfx/plugin.rs`、`kernel/src/gfx/mod.rs`、`kernel/src/gfx/color.rs`、`kernel/src/gfx/fb.rs`、`kernel/src/gfx/ui.rs`、`kernel/src/gfx/apps.rs`、`kernel/src/gfx/desktop.rs`、`kernel/src/gfx/kiosk.rs`
+  - 树形目录与 Mac/Linux POSIX 终端：`kernel/src/fs/mod.rs`、`kernel/src/shell.rs`、`kernel/src/drivers/keyboard.rs`
+  - CI 验证与文档同步：`scripts/verify-qemu.sh`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **个人电脑优先，取消开机强制后端（`net/httpd.rs`、`net/mod.rs`、`main.rs`）**：`net::httpd` 引入 `ENABLED: AtomicBool`（开机默认 `false`），`kmain` 打印 `[wmos] boot ok (v8.0.0)` 与 `[wmos] httpd standby (personal mode)`，不再默认监听 `:8080`；用户可随时通过终端 `httpd start` / `httpd stop` 或 `System Settings` 按钮按需启停并输出 `[wmos] httpd started port=8080` / `[wmos] httpd stopped`。
+  - **可插拔 UI 桌面框架与 macOS 风格个人界面（`gfx/plugin.rs`、`gfx/{color,fb,ui,apps,desktop,kiosk}.rs`）**：
+    - 抽象 `UiShellPlugin` trait 与 `UiPluginId::{MacOs, Classic, Terminal, Kiosk}` 四套热插拔桌面外壳，支持通过 `ui use <id>`、`defaults write ui <id>`、顶部菜单栏 `UI` 下拉菜单、`System Settings` 或快捷键 `F2` 无重启热切换（输出 `[wmos] ui plugin=<id>`）。
+    - 默认 `MacOsPlugin` 提供 24px 顶部菜单栏（可点击 `WM`/当前应用/`File`/`View`/`UI` 下拉菜单与右侧 `Find` 按钮）、底部居中悬浮 Dock（8 应用彩色图标与运行指示圆点）、纯整数 `fill_rounded_rect` / `draw_rounded_rect_outline` 圆角窗口、居中标题及红黄绿交通灯按钮（`WindowButton::{Close, Minimize, Zoom}` 支持最大/还原），并内置 `F1` 全局 `Spotlight` 聚焦搜索浮层与 `Theme::Light`（Sequoia 浅色）/ `Theme::Dark`（Sonoma 深色）/ `Ocean` / `Amber` 四套主题（`F3` 切换并输出 `[wmos] ui theme=<name>`）。
+    - 应用扩展至 `8` 个（`Activity Monitor`、`Terminal`、`Finder`、`TextEdit`、`Calculator`、`Paint`、`System Settings`、`IoT Hub`）：`FilesApp` 升级为 `Finder`（支持 `All`/`Home`/`Disk` 过滤与 `[DIR ]` 目录项）、新增纯整数 64 位 `CalculatorApp` 与可交互切换 UI/主题/HTTP 开关的 `SettingsApp`。
+  - **树形目录 RAMFS 与 Mac/Linux POSIX 兼容 Shell（`fs/mod.rs`、`shell.rs`、`drivers/keyboard.rs`）**：
+    - `drivers/keyboard.rs` 扩展 `F1`/`F2`/`F3`/`Home`/`End`/`Delete` 与 `LEFT_CTRL` 组合键 `Ctrl(u8)`（`Ctrl+A/E/C/U/L`）。
+    - `fs/mod.rs` 新增 `RAMDIRS` 虚拟目录树与 `mkdir`/`rmdir`/`is_dir`/`list_dirs`/`copy`/`rename`，预置 `/home/wmos`、`Desktop`、`Documents`、`tmp`、`etc/{hostname,os-release}`、`bin` 及多级目录自动创建。
+    - `shell.rs` 重构命令行解释器，支持 `;` / `&&` 链式执行、`|` 管道、`>` / `>>` 输出重定向、`$VAR`/`$?`/`~` 展开、别名（`ll`/`la`/`cls`/`md`/`del`）、剪贴板（`pbcopy`/`pbpaste`）、macOS 命令（`sw_vers`、`open <app|file>`、`defaults`、`spotlight`、`ui`）及 Linux/POSIX 常用指令（`pwd`、`cd`、`ls [-la]`、`mkdir`、`rmdir`、`cp`、`mv`、`rm [-r]`、`head`、`tail`、`wc`、`grep`、`find`、`diff`、`sort`、`uniq`、`tee`、`hexdump`/`xxd`、`tree`、`df`、`uname`、`whoami`、`hostname`、`id`、`env`/`export`/`unset`、`alias`/`unalias`、`history`、`which`、`man`、`free`、`top`、`neofetch`、`cal`、`seq`、`expr`、`sleep`、`true`/`false`、`lsblk`、`ip`），兼容保留全部既有 `v7.0.0` IoT/Modbus/OTA/License/Sandbox 命令。
+  - **QEMU 双阶段验证扩展（`scripts/verify-qemu.sh`）**：基础必检扩展至 25 项（含 `[wmos] httpd standby (personal mode)` 与 `[wmos] ui plugin=macos`）；Boot #1 覆盖 `uname -a`/`sw_vers`/`mkdir`/`cd`/`echo >`/`cat | grep | wc -l`/`cp`/`neofetch`/`ui use classic|terminal|macos`/`defaults write theme light|dark`/`open calc|settings` 与全部旧有测项；Boot #2 验证默认 standby 并在 `httpd start` 后实时运行 `tools/wmos_agent_sdk.py --smoke-test`。
+- **验证结果**：
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu clean && cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`kernel/src/**` 无 `f32`/`f64`/`TODO`/`FIXME`；`scripts/*.sh` 纯 LF（0 `\r`）。
+  - 待提交推送及打标 `v8.0.0` 后由 GitHub Actions `Build and Verify WMOS` 执行云端全量验证与自动发布 Release。
 
 ---
 
@@ -37,7 +62,7 @@
   - **QEMU `hostfwd` 闭环联调与 CI 校验（`scripts/verify-qemu.sh` & `.github/workflows/build.yml`）**：工作流新增 `python3 --version` 与 `python3 -m py_compile tools/wmos_agent_sdk.py` 检查；`verify-qemu.sh` 扩展至 24 项基础串口标记（新增 `[wmos] license ok`、`[wmos] sandbox ok`、`[wmos] httpd ok port=8080`），Boot #1 动态生成并激活 `WMOS-PRO-` 密钥、切换 `appliance mode sandbox` 并实测 `snap`/`sandbox test`/`httpd status`；Boot #2 通过 `-netdev user,id=n0,hostfwd=tcp:127.0.0.1:18080-:8080 -device e1000,netdev=n0` 验证 `tier=PRO` 冷重启持久化并对 live QEMU 虚拟机执行 `python3 tools/wmos_agent_sdk.py --url http://127.0.0.1:18080 --smoke-test`。
 - **验证结果**：
   - 本地 `cargo +stable-x86_64-pc-windows-gnu clean && cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings（ELF64 `560360` B，`e_entry=0xffffffff8003cd60`，`PT_LOAD=3`）；`tools/wmos_agent_sdk.py` `py_compile` clean，`scripts/*.sh` 纯 LF（0 `\r`），全部 Markdown 链接与 Mermaid 校验通过。
-  - 待提交推送及打标 `v7.0.0` 后由 GitHub Actions `Build and Verify WMOS` 执行云端全量验证与自动发布 Release。
+  - GitHub Actions `main`（`aa81387`）Run [`46456959616`](https://github.com/wmsir/wmos/actions/runs/46456959616) 与 Tag Run [`46457796533`](https://github.com/wmsir/wmos/actions/runs/46457796533) 均全绿通过，正式发布 [`WMOS v7.0.0`](https://github.com/wmsir/wmos/releases/tag/v7.0.0)（8/8 资产：`wmos.iso` `4833280` B、`wmos.img` `67108864` B、`wmos.qcow2` `2162688` B、`wmos.vmdk` `1900544` B、`wmos.vhd` `67125760` B、`SHA256SUMS.txt` `378` B、`boot-preview.png` `23817` B、`kiosk-preview.png` `9103` B）。
 
 ---
 

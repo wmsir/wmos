@@ -1,6 +1,6 @@
-# WMOS (`v7.0.0`) — x86_64 Rust Micro-OS
+# WMOS (`v8.0.0`) — x86_64 Rust Personal Desktop OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 微内核**垂直行业设备 OS + AI Agent 安全沙箱运行时**，集成了硬件绑定 SHA-256 离线授权（`Community`/`Pro`/`Enterprise`）与 5 种设备人格（`Desktop`/`Nas`/`Router`/`ThinClient`/`Sandbox`）、毫秒级 RAMFS 快照回滚（`snap`）、基于能力位掩码与 Ring-3 系统调用配额的安全沙箱（`SandboxPolicy`）、无依赖嵌入式 `HTTP/1.1 :8080` API 服务器与 Python Agent SDK（`tools/wmos_agent_sdk.py`）、PCI/AHCI SATA DMA + FAT32 `/disk/<8.3>` 持久化与 Kiosk 只读锁、Intel e1000 网卡与 IPv4/DHCP/TCP/HTTP/MQTT/Modbus-TCP 全协议栈、FIPS 180-4 SHA-256 与自验签 HTTP OTA 升级、COM2 外设 MCU UART + ESP32-S3 实机固件、RTOS 任务优先级与看门狗、全屏 Kiosk 看板、11 章开源内核实战教材以及无头 QEMU BIOS/UEFI + `hostfwd` Python SDK 联调与 8 项 Release 资产发布。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 微内核**个人桌面操作系统**（兼顾 Mac / Linux POSIX 命令行兼容与可插拔桌面外壳架构），开机直接进入 **macOS 风格个人桌面**（顶部菜单栏 + 悬浮 Dock + 圆角交通灯窗口 + Spotlight 全局搜索 + Sonoma Dark / Sequoia Light 主题），支持通过 `UiShellPlugin` 在 **macOS Desktop / Classic Taskbar / TTY Terminal / Kiosk Signage** 间热切换；后端 HTTP `:8080` 服务器**默认处于个人待机关闭状态**（`httpd standby`），个人使用无需启动任何后台服务，仅在需要时通过 `httpd start` 或 `System Settings` 一键开启；同时兼容树形虚拟目录与 Mac/Linux 常用命令（`pwd`/`cd`/`mkdir`/`cp`/`mv`/`grep`/`head`/`tail`/`wc`/`find`/`diff`/`sort`/`tree`/`sw_vers`/`uname`/`neofetch`/`defaults`/`pbcopy`/`|` 管道与 `>`/`>>` 重定向），并保留 PCI/AHCI SATA FAT32 `/disk/<8.3>` 持久化、Intel e1000 网络栈、Modbus/MQTT/OTA、RTOS 看门狗、Ring-3 ELF64 及硬件授权/AI 沙箱能力。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -20,14 +20,22 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v7.0.0`）
+## 核心特性（`v8.0.0`）
 
-- **硬件绑定授权、垂直设备人格与 AI Agent 安全沙箱**：
-  - **硬件绑定 SHA-256 离线授权（`license/mod.rs`）**：结合 CPUID 与 e1000 MAC 派生 12 位十六进制 `hw_id`，生成并大小写不敏感校验 `WMOS-<COM|PRO|ENT>-<12HEX>` 密钥，支持 `Community`/`Pro`/`Enterprise` 分级解锁并持久化至 `/disk/license.key`。
-  - **5 种行业设备模式（`ApplianceMode`）**：支持在 `Desktop`、`Nas`、`Router`、`ThinClient`、`Sandbox` 间动态切换，并在 `System Info` 与 Kiosk 看板实时呈现。
-  - **毫秒级 RAMFS 快照与回滚（`sandbox/mod.rs`）**：提供 `snap create|list|restore|diff|rm`，默认初始化 `"base"` 基线快照，支持将智能体试错文件状态一键回滚。
-  - **能力位掩码、不可变审计日志与 Ring-3 系统调用配额**：强制校验 `CAP_FS_READ`（`1 << 0`）、`CAP_FS_WRITE`（`1 << 1`）、`CAP_NET`（`1 << 2`）、`CAP_EXEC`（`1 << 3`）、`CAP_SNAP`（`1 << 4`）与 `CAP_ALL`（`0x1F`）；`SandboxPolicy { max_syscalls, allow_write }` 在 `syscall_dispatch` 实时截断超限/禁写进程（退出码 `-2`，日志 `[wmos] sandbox quota exceeded`）。
-  - **嵌入式 `HTTP/1.1 :8080` 与 Python Agent SDK（`net/httpd.rs` & `tools/wmos_agent_sdk.py`）**：暴露 `GET /`、`GET /api/status`、`GET /api/files`、`GET /api/audit` 与 `POST /api/agent`（通过 `X-Sandbox-Caps` 鉴权，处理 `status`/`fs_*`/`snap_*`/`exec`/`audit`）；纯标准库 `WmosSandboxClient` 提供 `rollback_guard` 与 `--smoke-test` 端到端冒烟测试。
+- **macOS 风格个人桌面与可插拔 UI 外壳框架（`kernel/src/gfx/plugin.rs` & `desktop.rs`）**：
+  - **开箱即用个人模式（无强制后端服务）**：系统启动后不再强制监听端口 `8080`，串口输出 `[wmos] httpd standby (personal mode)` 与 `[wmos] ui plugin=macos`；如需开放 HTTP/API 服务，可在终端执行 `httpd start` 或在 `System Settings` 中开启（支持随时 `httpd stop`）。
+  - **4 套热插拔 `UiShellPlugin` 界面外壳**：支持通过 `ui use <macos|classic|terminal|kiosk>`、`defaults write ui <id>`、顶部菜单栏 `UI` 菜单、`System Settings` 或快捷键 `F2` 无重启切换：
+    - **`macos`（默认）**：24px 顶部菜单栏（`WM`/当前应用/`File`/`View`/`UI` 可点击下拉菜单 + 右侧 `Find` 按钮）、底部居中悬浮 Dock（8 应用图标与活跃圆点）、纯整数圆角窗口（`fill_rounded_rect`）、居中标题与红黄绿交通灯（支持关闭/最小化/最大化缩放），配套 `F1` 全局 `Spotlight` 搜索浮层。
+    - **`classic`**：经典底部 36px 任务栏、`WMOS` 开始菜单与窗口标签栏。
+    - **`terminal`**：全屏无干扰 POSIX 控制台界面（底部状态提示条可点击或按 `F2` 一键切回桌面）。
+    - **`kiosk`**：全屏数字标牌与设备信息看板（`ESC` 返回桌面）。
+  - **8 款原生桌面应用与 4 套主题**：内置 `Activity Monitor`、`Terminal`、`Finder`（支持 `All`/`Home`/`Disk` 过滤与 `[DIR ]` 目录视图）、`TextEdit`、`Calculator`（64 位纯整数 macOS 风格计算器）、`Paint`、`System Settings`（可视化切换 UI 插件/主题/HTTP 开关）、`IoT Hub`；支持 `Dark`（Sonoma 深色）、`Light`（Sequoia 浅色）、`Ocean`、`Amber` 四套主题（`F3` 循环切换）。
+- **Mac & Linux 兼容 POSIX Shell 与树形目录（`kernel/src/shell.rs` & `fs/mod.rs`）**：
+  - **树形目录层次与环境变量**：RAMFS 支持 `mkdir`/`rmdir`/`cp`/`mv`/`is_dir`，预置 `/home/wmos`（`~`）、`~/Desktop`、`~/Documents`、`/tmp`、`/etc/{hostname,os-release}`、`/bin` 与 `/disk`，支持 `$VAR`/`$?`/`~` 展开及别名（`ll`/`la`/`cls`/`md`/`del`）。
+  - **管道、重定向与组合执行**：支持 `;` / `&&` 链式执行、`|` 多级管道、`>` / `>>` 输出重定向与 `Ctrl+A/E/C/U/L`/`Home`/`End`/`Delete` 行编辑。
+  - **Mac / Linux 常用命令兼容**：内置 `sw_vers`、`uname [-a]`、`neofetch`、`open <app|file>`、`defaults [read|write]`、`pbcopy`/`pbpaste`、`spotlight`、`pwd`、`cd`、`ls [-la]`、`head`、`tail`、`wc`、`grep [-i|-n]`、`find`、`diff`、`sort`、`uniq`、`tee`、`hexdump`/`xxd`、`tree`、`df`、`whoami`、`hostname`、`id`、`env`/`export`/`unset`、`alias`/`unalias`、`history`、`which`、`man`、`free`、`top`、`cal`、`seq`、`expr`、`sleep`、`true`/`false`、`lsblk`、`ip`、`shutdown`。
+- **硬件绑定授权、可选 AI Sandbox 与工业物联网底座**：
+  - 保留硬件绑定 SHA-256 离线授权（`license` / `appliance`）、毫秒级 RAMFS 快照（`snap`）、能力位掩码沙箱与 Ring-3 配额熔断（`sandbox` / `SandboxPolicy`）及可选 `HTTP/1.1 :8080` API 端点（`tools/wmos_agent_sdk.py`）。
 - **引导、架构与 Ring-3 用户态隔离**：
   - Limine v10 高半核 ELF64 引导（`0xffffffff80000000`），解析 HHDM、物理内存映射与线性帧缓冲。
   - **7 项 64 位 GDT / TSS / IDT / 8259 PIC / 100 Hz PIT**：配置 `KERNEL_CS`/`KERNEL_DS`/`USER_DS (0x1B)`/`USER_CS (0x23)` 与独立 16 KiB `TSS_RSP0_STACK`、`DOUBLE_FAULT_STACK`（IST1）；CPL=3 异常捕获与内核隔离恢复。
@@ -40,14 +48,13 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
   - **纯 Rust SHA-256 & HTTP OTA 验签引擎（`crypto/sha256.rs` & `ota/mod.rs`）**：提供 `#![no_std]` FIPS 180-4 SHA-256 与 `ota pull <ip> <port> <path> <dest>` 自动验签落盘。
   - **Intel e1000 NIC + IPv4/ARP/DHCP/ICMP/UDP/TCP/HTTP/MQTT/Modbus-TCP**：支持 e1000 DMA 收发环、`DHCP` 租约、`http_get_body`（`128 KiB` 上限）、MQTT 3.1.1 QoS-0 `PUBLISH` 以及 **Modbus/TCP FC `0x03` / FC `0x06`**。
   - **IoT 设备中心与 Fleet 数字标牌（`iot/mod.rs` & `iot/fleet.rs`）**：内置 4 类设备链路（`lamp` HTTP、`ac` MQTT、`plug` UDP、`mcu` COM2 UART）与远程标牌同步 `fleet sync`。
-- **双缓冲 6 窗口桌面、全屏 Kiosk 看板与 43 命令终端**：
-  - **6 窗口、3 主题与 10 项 Start 菜单**：支持 `Dark` / `Ocean` / `Amber` 主题、6 窗口（`System Info`、`WMOS Terminal`、`WMOS Paint`、`WMOS Notepad`、`WMOS Files`、`WMOS IoT Hub`）、Start 菜单 `Kiosk Signage` 与全屏 Kiosk 看板（展示 `MODE`/`LIC`、`DISK RO`/`DISK RW`、`HTTP :8080` 与 `SB` 统计，`ESC` 返回桌面）。
-  - **`WMOS Terminal`（43 条命令 + 历史 + Tab 补全）**：
-    - 系统、授权、设备与调度：`help`、`info`、`mem`、`date`、`uptime`、`lspci`、`ps`、`wdt`、`disks`、`license <status|keygen|activate>`、`appliance <status|mode>`、`theme <dark|ocean|amber>`、`reboot`、`poweroff`
-    - 沙箱、快照与 HTTP 服务：`snap <create|list|restore|diff|rm>`、`sandbox <status|audit|test|run>`、`httpd [status]`
-    - 网络、Modbus 与 IoT：`ifconfig`、`dhcp`、`ipset <ip> <gw>`、`ping [ip]`、`udp <ip> <port> <msg>`、`http <ip> <port> <path>`、`mqtt <ip> <port> <topic> <msg>`、`modbus <read|write> <ip> <port> <unit> <addr> <cnt|val>`、`mcu <cmd>`、`iot list|toggle <id>|set <id> <ip> <port>`
-    - 存储、加密、OTA 与标牌：`ls [/disk]`、`cat <file>`、`write <file> <text>`、`append <file> <text>`、`touch <file>`、`rm <file>`、`stat <file>`、`sha256 <file>`、`ota pull <ip> <port> <path> <dest>`、`fleet sync <ip> <port> <path>`、`kiosk <start|stop|ro on|ro off>`
-    - 用户态与工具：`exec <path>`、`open <info|term|paint|notepad|files|iot>`、`open notepad <file>`、`echo <text>`、`clear`、`about`
+- **双缓冲 8 窗口个人桌面与 Mac/Linux POSIX 兼容终端**：
+  - **可插拔 UI 外壳与多主题**：默认加载 `macOS Desktop`（`Dark`/`Light`/`Ocean`/`Amber`），支持 `ui use <macos|classic|terminal|kiosk>`、菜单栏 `UI` 菜单、`Settings` 应用或 `F2` 一键切换，全屏 Kiosk 按 `ESC` 返回。
+  - **`Terminal`（兼容 Mac / Linux 常用命令 + 管道/重定向 + Tab 补全）**：
+    - POSIX 文件与目录：`pwd`、`cd`、`ls [-l|-a|-la] [path]`、`mkdir [-p]`、`rmdir`、`cp`、`mv`、`rm [-r]`、`touch`、`cat`、`write`、`append`、`head`、`tail`、`wc`、`grep [-i|-n]`、`find`、`diff`、`sort`、`uniq`、`tee`、`hexdump`/`xxd`、`tree`、`stat`、`sha256`、`df`
+    - macOS 与桌面集成：`sw_vers`、`uname [-a]`、`neofetch`、`ui [list|info|use <id>]`、`defaults [read|write]`、`theme <dark|light|ocean|amber>`、`spotlight`、`open <monitor|term|finder|notes|calc|paint|settings|iot|file>`、`pbcopy`、`pbpaste`、`kiosk <start|stop|ro on|ro off>`
+    - 系统与环境：`help`、`man`、`which`、`info`、`about`、`whoami`、`hostname`、`id`、`env`、`export`、`unset`、`alias`、`unalias`、`history`、`mem`、`free`、`date`、`uptime`、`cal`、`ps`、`top`、`wdt`、`lspci`、`disks`、`lsblk`、`sleep`、`true`、`false`、`seq`、`expr`、`echo`、`clear`、`reboot`、`poweroff`/`shutdown`
+    - 可选网络、IoT 与沙箱服务：`httpd [status|start|stop]`、`ifconfig`、`ip`、`dhcp`、`ipset`、`ping`、`udp`、`http`、`mqtt`、`modbus`、`mcu`、`iot`、`ota`、`fleet`、`license`、`appliance`、`snap`、`sandbox`、`exec`
 
 ---
 
@@ -92,16 +99,16 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
         ├── sandbox/mod.rs        # RAMFS 快照、能力位掩码、不可变审计与 JSON-RPC 调度
         ├── crypto/               # FIPS 180-4 SHA-256 实现（mod.rs、sha256.rs）
         ├── ota/mod.rs            # HTTP + SHA-256 自验签 OTA 下载与落盘引擎
-        ├── shell.rs              # WMOS Terminal（43 条命令、历史记录、/disk/ Tab 补全）
+        ├── shell.rs              # Mac/Linux POSIX 终端（管道/重定向/目录/环境变量/别名/Tab 补全）
         ├── task/mod.rs           # 3 任务优先级调度器、global_asm! 上下文切换与软件看门狗
         ├── user/                 # Ring-3 ELF64 校验与 SandboxPolicy 隔离执行器（mod.rs、elf.rs）
-        ├── net/                  # IPv4/ARP/DHCP/ICMP/UDP/TCP/HTTP/MQTT/Modbus + httpd :8080（mod.rs、tcp.rs、httpd.rs）
+        ├── net/                  # IPv4/ARP/DHCP/ICMP/UDP/TCP/HTTP/MQTT/Modbus + 按需启停 httpd :8080
         ├── iot/                  # IoT 设备控制总线与 Fleet 远程标牌同步（mod.rs、fleet.rs）
-        ├── fs/                   # 统一文件系统（RAMFS 快照 + fat32.rs 读写与 Kiosk 只读写保护）
+        ├── fs/                   # 统一文件系统（RAMFS 树形目录与快照 + fat32.rs 读写与只读锁）
         ├── arch/                 # x86_64 架构支持（cpu、io、serial COM1+COM2、gdt、pic、pit、rtc、idt、syscall 配额）
         ├── mem/                  # 内存管理（pmm 位图、vmm 4 级页表/用户空间、heap 全局分配器）
         ├── drivers/              # 设备驱动（pci、ahci SATA DMA、e1000 NIC DMA、ps2、keyboard、mouse）
-        └── gfx/                  # 字体、主题色板、双缓冲 Framebuffer、Kiosk/Appliance 看板、Apps 与桌面管理
+        └── gfx/                  # 可插拔 UI 外壳（plugin.rs: macOS/Classic/Terminal/Kiosk）、主题色板、8 应用与双缓冲桌面
 ```
 
 ---
@@ -142,10 +149,10 @@ git tag -a vX.Y.Z -m "Release WMOS vX.Y.Z" && git push origin vX.Y.Z
      - `wmos.vhd` — VirtualBox / Hyper-V 固定大小虚拟磁盘镜像
      - `SHA256SUMS.txt` — 所有镜像的 SHA-256 校验值
    - **`wmos-ci-logs-and-preview`**：包含 CI 验证日志与实时截图：
-     - `qemu-bios.log` — QEMU Legacy BIOS 串口启动日志（含 `[wmos] license ok`、`[wmos] sandbox ok`、`[wmos] httpd ok port=8080`）
-     - `qemu-uefi.log` — QEMU UEFI (OVMF) + AHCI SATA + e1000 + COM2 MCU 全流程交互验证日志（覆盖 `license`/`appliance`/`snap`/`sandbox test`/`httpd status` 及 IoT/Modbus/OTA/Fleet/Kiosk）
-     - `boot-preview.png` — UEFI 桌面模式与 `WMOS IoT Hub` 实时截图
-     - `kiosk-preview.png` — UEFI 全屏 Kiosk 数字标牌（含 `MODE: sandbox`、`LIC: PRO`、`DISK RO` 与 `HTTP :8080` 状态）实时截图
+     - `qemu-bios.log` — QEMU Legacy BIOS 串口启动日志（含 `[wmos] httpd standby (personal mode)`、`[wmos] ui plugin=macos`）
+     - `qemu-uefi.log` — QEMU UEFI (OVMF) + AHCI SATA + e1000 + COM2 MCU 全流程交互验证日志（覆盖 POSIX/macOS 命令、UI 插件热切换、`license`/`appliance`/`snap`/`sandbox`/`httpd` 及 IoT/Modbus/OTA/Fleet/Kiosk）
+     - `boot-preview.png` — UEFI macOS 风格个人桌面实时截图
+     - `kiosk-preview.png` — UEFI 全屏 Kiosk 数字标牌实时截图
 
 ---
 

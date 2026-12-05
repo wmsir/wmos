@@ -465,7 +465,7 @@ pub(crate) fn handle_non_tcp_frame(frame: &[u8]) {
                 let tcp_bytes = &ip[ihl..total_len];
                 if tcp_bytes.len() >= 20 {
                     let dst_port = u16::from_be_bytes([tcp_bytes[2], tcp_bytes[3]]);
-                    if dst_port == httpd::HTTP_PORT {
+                    if dst_port == httpd::HTTP_PORT && httpd::is_enabled() {
                         httpd::on_tcp_packet(src_ip, src_mac, tcp_bytes);
                     }
                 }

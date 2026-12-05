@@ -429,6 +429,20 @@ def map_key(ch: str) -> bytes:
         return b"semicolon"
     if ch == ",":
         return b"comma"
+    if ch == "|":
+        return b"shift-backslash"
+    if ch == ">":
+        return b"shift-dot"
+    if ch == "<":
+        return b"shift-comma"
+    if ch == "$":
+        return b"shift-4"
+    if ch == "~":
+        return b"shift-grave_accent"
+    if ch == "=":
+        return b"equal"
+    if ch == "&":
+        return b"shift-7"
     raise ValueError(f"Unsupported key character: {ch!r}")
 
 def send_command(sock: socket.socket, text: str) -> None:
@@ -499,11 +513,29 @@ if os.path.exists(sock_path):
             "snap restore ci0",
             "sandbox test",
             "httpd status",
+            "uname -a",
+            "sw_vers",
+            "pwd",
+            "mkdir -p /tmp/work",
+            "cd /tmp/work",
+            "echo hello-posix > greet.txt",
+            "cat greet.txt | grep posix | wc -l",
+            "cp greet.txt copy.txt",
+            "cd /",
+            "neofetch",
+            "ui list",
+            "ui use classic",
+            "ui use terminal",
+            "ui use macos",
+            "defaults write theme light",
+            "defaults write theme dark",
+            "open calc",
+            "open settings",
             "open iot",
         ):
             send_command(s, cmd)
 
-        deadline = time.monotonic() + 15.0
+        deadline = time.monotonic() + 20.0
         while time.monotonic() < deadline:
             if os.path.exists(uefi_log_path):
                 with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
@@ -524,7 +556,11 @@ if os.path.exists(sock_path):
                         and "[wmos] license activated tier=PRO" in content
                         and "[wmos] appliance mode=sandbox" in content
                         and "[wmos] sandbox test ok" in content
-                        and "[wmos] cmd: httpd status" in content
+                        and "[wmos] ui plugin=classic" in content
+                        and "[wmos] ui plugin=terminal" in content
+                        and "[wmos] ui plugin=macos" in content
+                        and "[wmos] ui theme=Light" in content
+                        and "[wmos] ui theme=Dark" in content
                         and "[wmos] cmd: open iot" in content
                     ):
                         break
@@ -679,7 +715,8 @@ assert_log() {
         "[wmos] sched ok"
         "[wmos] license ok"
         "[wmos] sandbox ok"
-        "[wmos] httpd ok port=8080"
+        "[wmos] httpd standby (personal mode)"
+        "[wmos] ui plugin=macos"
         "[wmos] com2 mcu uart ok"
         "[wmos] iot hub ok"
         "[wmos] pit+ps2 ok"
@@ -742,6 +779,18 @@ for uefi_marker in \
     "[wmos] sandbox quota exceeded" \
     "[wmos] sandbox test ok" \
     "[wmos] cmd: httpd status" \
+    "[wmos] cmd: uname -a" \
+    "[wmos] cmd: sw_vers" \
+    "[wmos] cmd: mkdir -p /tmp/work" \
+    "[wmos] cmd: cat greet.txt | grep posix | wc -l" \
+    "[wmos] cmd: neofetch" \
+    "[wmos] ui plugin=classic" \
+    "[wmos] ui plugin=terminal" \
+    "[wmos] ui plugin=macos" \
+    "[wmos] ui theme=Light" \
+    "[wmos] ui theme=Dark" \
+    "[wmos] cmd: open calc" \
+    "[wmos] cmd: open settings" \
     "[wmos] cmd: open iot" \
     "[wmos] kiosk ro=on" \
     "[wmos] fs write blocked (ro)" \
@@ -866,16 +915,22 @@ if os.path.exists(sock_path):
         time.sleep(0.2)
         recv_until_prompt(s, timeout=1.0)
 
-        for ch in "cat /disk/persist.txt":
-            send_mon(s, b"sendkey " + map_key(ch))
-            time.sleep(0.07)
-        send_mon(s, b"sendkey ret")
+        for cmd in ("cat /disk/persist.txt", "httpd start"):
+            for ch in cmd:
+                send_mon(s, b"sendkey " + map_key(ch))
+                time.sleep(0.07)
+            send_mon(s, b"sendkey ret")
+            time.sleep(0.1)
 
-        deadline = time.monotonic() + 4.0
+        deadline = time.monotonic() + 6.0
         while time.monotonic() < deadline:
             if os.path.exists(reboot_log_path):
                 with open(reboot_log_path, "r", encoding="utf-8", errors="replace") as lf:
-                    if "[wmos] fs cat disk/persist.txt ok" in lf.read():
+                    content = lf.read()
+                    if (
+                        "[wmos] fs cat disk/persist.txt ok" in content
+                        and "[wmos] httpd started port=8080" in content
+                    ):
                         break
             time.sleep(0.1)
 PY
@@ -895,6 +950,7 @@ trap - EXIT
 assert_log "dist/qemu-uefi-reboot.log" "UEFI-Reboot"
 for reboot_marker in \
     "[wmos] fs cat disk/persist.txt ok" \
+    "[wmos] httpd started port=8080" \
     "tier=PRO" \
     "[wmos] agent allow snap_list" \
     "[wmos] agent allow snap_create" \

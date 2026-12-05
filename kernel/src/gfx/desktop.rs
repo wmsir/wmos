@@ -1,18 +1,25 @@
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
 use core::fmt::Write;
 
 use crate::arch::{cpu, pit, rtc};
 use crate::boot_info::BootSummary;
 use crate::drivers::keyboard::{self, KeyEvent};
-use crate::drivers::{e1000, mouse, pci};
 use crate::drivers::mouse::MouseState;
+use crate::drivers::{e1000, mouse, pci};
 use crate::fs;
-use crate::gfx::apps::{FilesAction, FilesApp, IotApp, NotepadApp, PaintApp};
+use crate::gfx::apps::{
+    CalculatorApp, FilesAction, FilesApp, IotApp, NotepadApp, PaintApp, SettingsAction, SettingsApp,
+};
 use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
 use crate::gfx::kiosk;
+use crate::gfx::plugin::{
+    self, APP_COUNT, ChromeHit, MACOS_MENU_BAR_H, TAB_LABELS, UiChromeContext, UiPluginId,
+};
 use crate::gfx::ui::{
-    draw_progress_bar, BORDER_W, CURSOR_H, CURSOR_W, CursorLayer, StackBuf, TITLE_BAR_H, Window,
-    WindowButton,
+    BORDER_W, CURSOR_H, CURSOR_W, CursorLayer, StackBuf, Window, WindowButton, draw_progress_bar,
 };
 use crate::iot;
 use crate::license;
@@ -22,19 +29,14 @@ use crate::sandbox;
 use crate::shell::{ShellAction, TerminalState};
 use crate::task;
 
-const TASKBAR_H: usize = 36;
+const WIN_COUNT: usize = APP_COUNT;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const START_PILL_X: usize = 8;
-const START_PILL_W: usize = 64;
-const START_MENU_X: usize = 8;
-const START_MENU_W: usize = 184;
-const START_MENU_ITEM_H: usize = 20;
-const START_MENU_COUNT: usize = 10;
-
-const WIN_COUNT: usize = 6;
-const TAB_LABELS: [&str; WIN_COUNT] = ["Info", "Term", "Paint", "Note", "Files", "IoT"];
+const CLASSIC_START_X: usize = 8;
+const CLASSIC_START_W: usize = 196;
+const CLASSIC_ITEM_H: usize = 20;
+const CLASSIC_ITEM_COUNT: usize = 12;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WindowVis {
@@ -50,23 +52,44 @@ struct DragState {
     off_y: usize,
 }
 
+#[derive(Clone)]
+enum SpotlightTarget {
+    App(usize),
+    Ui(UiPluginId),
+    Theme(Theme),
+    File(String),
+}
+
+struct SpotlightMatch {
+    label: String,
+    kind: &'static str,
+    target: SpotlightTarget,
+}
+
 pub struct DesktopState {
     fb: Framebuffer,
     summary: BootSummary,
     vmm_ok: bool,
     theme: Theme,
+    ui_plugin: UiPluginId,
+    prev_non_kiosk_plugin: UiPluginId,
     wins: [Window; WIN_COUNT],
     vis: [WindowVis; WIN_COUNT],
+    maximized: [bool; WIN_COUNT],
+    saved_rects: [(usize, usize, usize, usize); WIN_COUNT],
     default_rects: [(usize, usize, usize, usize); WIN_COUNT],
     z_order: [usize; WIN_COUNT],
     cursor: CursorLayer,
     terminal: TerminalState,
-    paint: PaintApp,
+    finder: FilesApp,
     notepad: NotepadApp,
-    files: FilesApp,
+    calc: CalculatorApp,
+    paint: PaintApp,
+    settings: SettingsApp,
     iot: IotApp,
-    kiosk_active: bool,
-    start_menu_open: bool,
+    menu_open: Option<usize>,
+    spotlight_open: bool,
+    spotlight_query: String,
     drag: Option<DragState>,
     prev_buttons: u8,
     mouse_logged: bool,
@@ -79,7 +102,8 @@ impl DesktopState {
         let fb = Framebuffer::new(summary.fb);
         let w = fb.width();
         let h = fb.height();
-        let work_h = h.saturating_sub(TASKBAR_H);
+        let initial_plugin = UiPluginId::MacOs;
+        let work_rect = plugin::get_plugin(initial_plugin).work_area(w, h);
 
         if fb.is_double_buffered() {
             crate::serial_println!(
@@ -90,15 +114,21 @@ impl DesktopState {
             );
         }
 
-        let (wins, default_rects) = compute_initial_windows(w, work_h);
+        let (wins, default_rects) = compute_initial_windows(work_rect);
         let init_mx = ((w * 56) / 100).min(w.saturating_sub(CURSOR_W));
-        let init_my = ((work_h * 45) / 100).min(work_h.saturating_sub(CURSOR_H));
+        let init_my = ((h * 45) / 100).min(h.saturating_sub(CURSOR_H));
+
+        let mut terminal = TerminalState::new(&summary, vmm_ok);
+        terminal.set_active_ui(initial_plugin);
+        terminal.set_active_theme(Theme::Dark);
 
         let mut desktop = Self {
             fb,
             summary,
             vmm_ok,
             theme: Theme::Dark,
+            ui_plugin: initial_plugin,
+            prev_non_kiosk_plugin: initial_plugin,
             wins,
             vis: [
                 WindowVis::Open,
@@ -107,23 +137,32 @@ impl DesktopState {
                 WindowVis::Closed,
                 WindowVis::Closed,
                 WindowVis::Closed,
+                WindowVis::Closed,
+                WindowVis::Closed,
             ],
+            maximized: [false; WIN_COUNT],
+            saved_rects: default_rects,
             default_rects,
-            z_order: [2, 3, 4, 5, 0, 1],
+            z_order: [2, 3, 4, 5, 6, 7, 0, 1],
             cursor: CursorLayer::new(),
-            terminal: TerminalState::new(&summary, vmm_ok),
-            paint: PaintApp::new(),
+            terminal,
+            finder: FilesApp::new(),
             notepad: NotepadApp::new(),
-            files: FilesApp::new(),
+            calc: CalculatorApp::new(),
+            paint: PaintApp::new(),
+            settings: SettingsApp::new(),
             iot: IotApp::new(),
-            kiosk_active: false,
-            start_menu_open: false,
+            menu_open: None,
+            spotlight_open: false,
+            spotlight_query: String::new(),
             drag: None,
             prev_buttons: 0,
             mouse_logged: false,
             last_cursor_blink: true,
             last_mouse_pos: (init_mx, init_my),
         };
+
+        crate::serial_println!("[wmos] ui plugin={}", desktop.ui_plugin.id());
 
         if !summary.fb.addr.is_null() && w > 0 && h > 0 {
             desktop.redraw_scene_to_backbuffer();
@@ -134,17 +173,42 @@ impl DesktopState {
         desktop
     }
 
-    pub fn set_kiosk(&mut self, on: bool) {
-        self.kiosk_active = on;
-        crate::serial_println!("[wmos] kiosk mode={}", if on { "on" } else { "off" });
-        if self.summary.fb.addr.is_null() || self.fb.width() == 0 || self.fb.height() == 0 {
+    pub fn set_ui_plugin(&mut self, id: UiPluginId) {
+        let prev = self.ui_plugin;
+        if prev != UiPluginId::Kiosk {
+            self.prev_non_kiosk_plugin = prev;
+        }
+        self.ui_plugin = id;
+        self.terminal.set_active_ui(id);
+        self.menu_open = None;
+        self.spotlight_open = false;
+        self.drag = None;
+
+        if prev != UiPluginId::Kiosk && id == UiPluginId::Kiosk {
+            crate::serial_println!("[wmos] kiosk mode=on");
+        } else if prev == UiPluginId::Kiosk && id != UiPluginId::Kiosk {
+            crate::serial_println!("[wmos] kiosk mode=off");
+        }
+        crate::serial_println!("[wmos] ui plugin={}", id.id());
+
+        let w = self.fb.width();
+        let h = self.fb.height();
+        let work_rect = plugin::get_plugin(id).work_area(w, h);
+        let (_, new_defaults) = compute_initial_windows(work_rect);
+        self.default_rects = new_defaults;
+
+        if id == UiPluginId::Terminal {
+            self.open_and_focus(1);
+        } else {
+            self.clamp_windows_to_work_area(work_rect);
+        }
+
+        if self.summary.fb.addr.is_null() || w == 0 || h == 0 {
             return;
         }
         let (mx, my) = self.cursor.position();
         self.cursor.restore(&mut self.fb);
-        if on {
-            self.start_menu_open = false;
-            self.drag = None;
+        if id == UiPluginId::Kiosk {
             kiosk::render(&mut self.fb, &self.summary);
             self.fb.present_all();
         } else {
@@ -154,38 +218,132 @@ impl DesktopState {
         }
     }
 
-    pub fn handle_key(&mut self, ev: KeyEvent) {
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.theme = theme;
+        self.terminal.set_active_theme(theme);
+        crate::serial_println!("[wmos] ui theme={}", theme.name());
         if self.summary.fb.addr.is_null() || self.fb.width() == 0 || self.fb.height() == 0 {
-            return;
-        }
-        if self.kiosk_active {
-            if ev == KeyEvent::Escape {
-                self.set_kiosk(false);
-            }
             return;
         }
         let (mx, my) = self.cursor.position();
         self.cursor.restore(&mut self.fb);
+        self.redraw_scene_to_backbuffer();
+        self.cursor.save_and_draw(&mut self.fb, mx, my);
+        self.fb.present_all();
+    }
 
-        if self.vis[3] == WindowVis::Open && self.wins[3].active {
-            if self.notepad.handle_key(ev) {
-                self.notepad
-                    .render(&mut self.fb, &self.wins[3], self.last_cursor_blink);
-                if self.start_menu_open {
-                    self.draw_start_menu();
+    fn clamp_windows_to_work_area(&mut self, work: (usize, usize, usize, usize)) {
+        let (wx, wy, ww, wh) = work;
+        for i in 0..WIN_COUNT {
+            if self.maximized[i] {
+                let pad = 4usize;
+                self.wins[i].x = wx + pad;
+                self.wins[i].y = wy + pad;
+                self.wins[i].w = ww.saturating_sub(pad * 2).max(160);
+                self.wins[i].h = wh.saturating_sub(pad * 2).max(120);
+            } else {
+                let mut nw = self.wins[i].w.min(ww.saturating_sub(8)).max(160);
+                let mut nh = self.wins[i].h.min(wh.saturating_sub(8)).max(120);
+                if nw > ww {
+                    nw = ww;
+                }
+                if nh > wh {
+                    nh = wh;
+                }
+                let max_x = wx + ww.saturating_sub(nw);
+                let max_y = wy + wh.saturating_sub(nh);
+                self.wins[i].w = nw;
+                self.wins[i].h = nh;
+                self.wins[i].x = self.wins[i].x.clamp(wx, max_x.max(wx));
+                self.wins[i].y = self.wins[i].y.clamp(wy, max_y.max(wy));
+            }
+        }
+    }
+
+    pub fn handle_key(&mut self, ev: KeyEvent) {
+        if self.summary.fb.addr.is_null() || self.fb.width() == 0 || self.fb.height() == 0 {
+            return;
+        }
+
+        if ev == KeyEvent::F2 {
+            let next = self.ui_plugin.next_desktop();
+            self.set_ui_plugin(next);
+            return;
+        }
+        if ev == KeyEvent::F3 {
+            let next_th = self.theme.next();
+            self.set_theme(next_th);
+            return;
+        }
+        if self.ui_plugin == UiPluginId::Kiosk {
+            if ev == KeyEvent::Escape {
+                let prev = self.prev_non_kiosk_plugin;
+                self.set_ui_plugin(prev);
+            }
+            return;
+        }
+        if ev == KeyEvent::F1 {
+            self.spotlight_open = !self.spotlight_open;
+            if self.spotlight_open {
+                self.spotlight_query.clear();
+                self.menu_open = None;
+            }
+            self.redraw_full_with_cursor();
+            return;
+        }
+
+        if self.spotlight_open {
+            match ev {
+                KeyEvent::Escape => {
+                    self.spotlight_open = false;
+                    self.redraw_full_with_cursor();
+                }
+                KeyEvent::Backspace => {
+                    self.spotlight_query.pop();
+                    self.redraw_full_with_cursor();
+                }
+                KeyEvent::Enter => {
+                    self.activate_top_spotlight_match();
+                }
+                KeyEvent::Char(b) if (0x20..=0x7E).contains(&b) && self.spotlight_query.len() < 40 => {
+                    self.spotlight_query.push(b as char);
+                    self.redraw_full_with_cursor();
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        if self.menu_open.is_some() && ev == KeyEvent::Escape {
+            self.menu_open = None;
+            self.redraw_full_with_cursor();
+            return;
+        }
+
+        let (mx, my) = self.cursor.position();
+        self.cursor.restore(&mut self.fb);
+
+        if self.ui_plugin != UiPluginId::Terminal {
+            if self.vis[3] == WindowVis::Open && self.wins[3].active {
+                if self.notepad.handle_key(ev) {
+                    self.notepad
+                        .render(&mut self.fb, &self.wins[3], self.last_cursor_blink);
+                    self.present_window_dirty(3, mx, my);
+                    return;
                 }
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
-                self.fb.present_rect(
-                    self.wins[3].x,
-                    self.wins[3].y,
-                    self.wins[3].w,
-                    self.wins[3].h,
-                );
-                self.fb.present_rect(mx, my, CURSOR_W, CURSOR_H);
                 return;
             }
-            self.cursor.save_and_draw(&mut self.fb, mx, my);
-            return;
+            if self.vis[4] == WindowVis::Open && self.wins[4].active {
+                if self.calc.handle_key(ev) {
+                    let pal = self.theme.palette();
+                    self.calc.render(&mut self.fb, &self.wins[4], pal);
+                    self.present_window_dirty(4, mx, my);
+                    return;
+                }
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                return;
+            }
         }
 
         let need_open_or_focus = self.vis[1] != WindowVis::Open || !self.wins[1].active;
@@ -194,14 +352,17 @@ impl DesktopState {
         }
 
         let action = self.terminal.handle_key(ev, &self.summary, self.vmm_ok);
-        if ev == KeyEvent::Enter && self.vis[4] == WindowVis::Open {
-            self.files.refresh();
+        if ev == KeyEvent::Enter && self.vis[2] == WindowVis::Open {
+            self.finder.refresh();
         }
 
         match action {
             ShellAction::OpenApp(app_idx) if app_idx < WIN_COUNT => {
-                if app_idx == 4 {
-                    self.files.refresh();
+                if self.ui_plugin == UiPluginId::Terminal && app_idx != 1 {
+                    self.set_ui_plugin(UiPluginId::MacOs);
+                }
+                if app_idx == 2 {
+                    self.finder.refresh();
                 }
                 self.open_and_focus(app_idx);
                 self.redraw_scene_to_backbuffer();
@@ -209,6 +370,9 @@ impl DesktopState {
                 self.fb.present_all();
             }
             ShellAction::OpenInNotepad(file_name) => {
+                if self.ui_plugin == UiPluginId::Terminal {
+                    self.set_ui_plugin(UiPluginId::MacOs);
+                }
                 self.notepad.open_file(file_name.as_str());
                 self.open_and_focus(3);
                 self.redraw_scene_to_backbuffer();
@@ -217,36 +381,52 @@ impl DesktopState {
             }
             ShellAction::SetTheme(new_theme) => {
                 self.theme = new_theme;
+                self.terminal.set_active_theme(new_theme);
+                crate::serial_println!("[wmos] ui theme={}", new_theme.name());
                 self.redraw_scene_to_backbuffer();
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
                 self.fb.present_all();
             }
             ShellAction::SetKiosk(on) => {
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
-                self.set_kiosk(on);
+                let target = if on {
+                    UiPluginId::Kiosk
+                } else {
+                    self.prev_non_kiosk_plugin
+                };
+                self.set_ui_plugin(target);
             }
-            _ if need_open_or_focus || (ev == KeyEvent::Enter && self.vis[4] == WindowVis::Open) => {
+            ShellAction::SetUiPlugin(pid) => {
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.set_ui_plugin(pid);
+            }
+            ShellAction::ToggleSpotlight => {
+                self.spotlight_open = !self.spotlight_open;
+                self.spotlight_query.clear();
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+            }
+            _ if need_open_or_focus || (ev == KeyEvent::Enter && self.vis[2] == WindowVis::Open) => {
                 self.redraw_scene_to_backbuffer();
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
                 self.fb.present_all();
             }
             _ => {
+                let term_win = self.effective_window_rect(1);
                 render_terminal_content(
                     &mut self.fb,
-                    &self.wins[1],
+                    &term_win,
                     &self.terminal,
                     self.last_cursor_blink,
+                    self.theme.palette(),
                 );
-                if self.start_menu_open {
-                    self.draw_start_menu();
+                if self.menu_open.is_some() {
+                    self.draw_open_menu();
                 }
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
-                self.fb.present_rect(
-                    self.wins[1].x,
-                    self.wins[1].y,
-                    self.wins[1].w,
-                    self.wins[1].h,
-                );
+                self.fb
+                    .present_rect(term_win.x, term_win.y, term_win.w, term_win.h);
                 self.fb.present_rect(mx, my, CURSOR_W, CURSOR_H);
             }
         }
@@ -258,8 +438,6 @@ impl DesktopState {
         }
         let w = self.fb.width();
         let h = self.fb.height();
-        let work_h = h.saturating_sub(TASKBAR_H);
-
         let mx = ms.x.min(w.saturating_sub(1));
         let my = ms.y.min(h.saturating_sub(1));
 
@@ -268,7 +446,7 @@ impl DesktopState {
             crate::serial_println!("[wmos] mouse active ({}, {})", mx, my);
         }
 
-        if self.kiosk_active {
+        if self.ui_plugin == UiPluginId::Kiosk {
             self.prev_buttons = ms.buttons;
             self.last_mouse_pos = (mx, my);
             return;
@@ -287,117 +465,148 @@ impl DesktopState {
         let mut dirty_win: Option<usize> = None;
 
         if left_just {
-            let pill_y = work_h + 5;
-            let pill_h = 26;
-            if my >= work_h
-                && my >= pill_y
-                && my < pill_y + pill_h
-                && mx >= START_PILL_X
-                && mx < START_PILL_X + START_PILL_W
-            {
-                self.start_menu_open = !self.start_menu_open;
+            if self.spotlight_open {
+                self.spotlight_open = false;
                 need_full_redraw = true;
-            } else if self.start_menu_open {
-                if let Some(item_idx) = self.start_menu_hit(mx, my, work_h) {
-                    match item_idx {
-                        0..=5 => {
-                            self.start_menu_open = false;
-                            if item_idx == 4 {
-                                self.files.refresh();
-                            }
-                            self.open_and_focus(item_idx);
-                        }
-                        6 => {
-                            self.start_menu_open = false;
-                            self.set_kiosk(true);
-                            return;
-                        }
-                        7 => {
-                            self.theme = self.theme.next();
-                        }
-                        8 => {
-                            crate::serial_println!("[wmos] reboot requested");
-                            cpu::reboot();
-                        }
-                        9 => {
-                            crate::serial_println!("[wmos] poweroff requested");
-                            cpu::shutdown();
-                        }
-                        _ => {
-                            self.start_menu_open = false;
-                        }
-                    }
-                } else {
-                    self.start_menu_open = false;
-                }
-                need_full_redraw = true;
-            } else if my >= work_h {
-                if let Some(tab_idx) = self.taskbar_tab_hit(mx, my, w, work_h) {
-                    if self.vis[tab_idx] == WindowVis::Open && self.wins[tab_idx].active {
-                        self.minimize_window(tab_idx);
-                    } else {
-                        if tab_idx == 4 {
-                            self.files.refresh();
-                        }
-                        self.open_and_focus(tab_idx);
-                    }
-                    need_full_redraw = true;
-                }
-            } else if let Some(idx) = self.topmost_open_hit(mx, my) {
-                if self.wins[idx].title_bar_hit_test(mx, my) {
-                    match self.wins[idx].button_hit_test(mx, my) {
-                        Some(WindowButton::Close) => {
-                            self.close_window(idx);
-                            need_full_redraw = true;
-                        }
-                        Some(WindowButton::Minimize) => {
-                            self.minimize_window(idx);
-                            need_full_redraw = true;
-                        }
-                        Some(WindowButton::Reset) => {
-                            let (rx, ry, rw, rh) = self.default_rects[idx];
-                            self.wins[idx].x = rx;
-                            self.wins[idx].y = ry;
-                            self.wins[idx].w = rw;
-                            self.wins[idx].h = rh;
-                            self.open_and_focus(idx);
-                            need_full_redraw = true;
-                        }
-                        None => {
-                            if self.focus_window(idx) {
-                                need_full_redraw = true;
-                            }
-                            self.drag = Some(DragState {
-                                win_idx: idx,
-                                off_x: mx.saturating_sub(self.wins[idx].x),
-                                off_y: my.saturating_sub(self.wins[idx].y),
-                            });
-                        }
-                    }
-                } else {
-                    if self.focus_window(idx) {
+            } else if self.menu_open.is_some() && self.handle_menu_click(mx, my) {
+                self.cursor.restore(&mut self.fb);
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.last_mouse_pos = (mx, my);
+                self.fb.present_all();
+                return;
+            } else {
+                let hit = {
+                    let ctx = self.chrome_ctx();
+                    plugin::get_plugin(self.ui_plugin).hit_test_chrome(mx, my, &ctx)
+                };
+                match hit {
+                    ChromeHit::MenuToggle(mid) => {
+                        self.menu_open = if self.menu_open == Some(mid) {
+                            None
+                        } else {
+                            Some(mid)
+                        };
                         need_full_redraw = true;
                     }
-                    if idx == 2 {
-                        if self.paint.handle_mouse(&self.wins[2], mx, my, true, right, true) {
-                            dirty_win = Some(2);
+                    ChromeHit::SpotlightToggle => {
+                        self.menu_open = None;
+                        self.spotlight_open = !self.spotlight_open;
+                        self.spotlight_query.clear();
+                        need_full_redraw = true;
+                    }
+                    ChromeHit::ThemeCycle => {
+                        self.set_theme(self.theme.next());
+                        return;
+                    }
+                    ChromeHit::UiCycle => {
+                        self.set_ui_plugin(self.ui_plugin.next_desktop());
+                        return;
+                    }
+                    ChromeHit::DockOrTab(idx) if idx < WIN_COUNT => {
+                        self.menu_open = None;
+                        if self.vis[idx] == WindowVis::Open && self.wins[idx].active {
+                            self.minimize_window(idx);
+                        } else {
+                            if idx == 2 {
+                                self.finder.refresh();
+                            }
+                            self.open_and_focus(idx);
                         }
-                    } else if idx == 3 {
-                        if self.notepad.handle_mouse(&self.wins[3], mx, my, true) {
-                            dirty_win = Some(3);
-                        }
-                    } else if idx == 4 {
-                        let (changed, action) =
-                            self.files.handle_mouse(&self.wins[4], mx, my, true);
-                        if let Some(FilesAction::OpenFile(name)) = action {
-                            self.notepad.open_file(name.as_str());
-                            self.open_and_focus(3);
+                        need_full_redraw = true;
+                    }
+                    _ => {
+                        if self.menu_open.is_some() {
+                            self.menu_open = None;
                             need_full_redraw = true;
-                        } else if changed {
-                            dirty_win = Some(4);
+                        } else if self.ui_plugin != UiPluginId::Terminal {
+                            if let Some(idx) = self.topmost_open_hit(mx, my) {
+                                if self.wins[idx].title_bar_hit_test(mx, my) {
+                                    match self.wins[idx].button_hit_test(mx, my) {
+                                        Some(WindowButton::Close) => {
+                                            self.close_window(idx);
+                                            need_full_redraw = true;
+                                        }
+                                        Some(WindowButton::Minimize) => {
+                                            self.minimize_window(idx);
+                                            need_full_redraw = true;
+                                        }
+                                        Some(WindowButton::Zoom) => {
+                                            self.toggle_maximize(idx);
+                                            need_full_redraw = true;
+                                        }
+                                        None => {
+                                            if self.focus_window(idx) {
+                                                need_full_redraw = true;
+                                            }
+                                            if !self.maximized[idx] {
+                                                self.drag = Some(DragState {
+                                                    win_idx: idx,
+                                                    off_x: mx.saturating_sub(self.wins[idx].x),
+                                                    off_y: my.saturating_sub(self.wins[idx].y),
+                                                });
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    if self.focus_window(idx) {
+                                        need_full_redraw = true;
+                                    }
+                                    match idx {
+                                        2 => {
+                                            let (changed, action) =
+                                                self.finder.handle_mouse(&self.wins[2], mx, my, true);
+                                            if let Some(FilesAction::OpenFile(name)) = action {
+                                                self.notepad.open_file(name.as_str());
+                                                self.open_and_focus(3);
+                                                need_full_redraw = true;
+                                            } else if changed {
+                                                dirty_win = Some(2);
+                                            }
+                                        }
+                                        3 => {
+                                            if self.notepad.handle_mouse(&self.wins[3], mx, my, true) {
+                                                dirty_win = Some(3);
+                                            }
+                                        }
+                                        4 => {
+                                            if self.calc.handle_mouse(&self.wins[4], mx, my, true) {
+                                                dirty_win = Some(4);
+                                            }
+                                        }
+                                        5 => {
+                                            if self.paint.handle_mouse(&self.wins[5], mx, my, true, right, true) {
+                                                dirty_win = Some(5);
+                                            }
+                                        }
+                                        6 => {
+                                            if let Some(act) = self.settings.handle_mouse(&self.wins[6], mx, my, true) {
+                                                match act {
+                                                    SettingsAction::SetUiPlugin(pid) => {
+                                                        self.set_ui_plugin(pid);
+                                                        return;
+                                                    }
+                                                    SettingsAction::SetTheme(th) => {
+                                                        self.set_theme(th);
+                                                        return;
+                                                    }
+                                                    SettingsAction::ToggleHttpd => {
+                                                        httpd::set_enabled(!httpd::is_enabled());
+                                                        need_full_redraw = true;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        7 => {
+                                            if self.iot.handle_mouse(&self.wins[7], mx, my, true) {
+                                                dirty_win = Some(7);
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
                         }
-                    } else if idx == 5 && self.iot.handle_mouse(&self.wins[5], mx, my, true) {
-                        dirty_win = Some(5);
                     }
                 }
             }
@@ -407,12 +616,13 @@ impl DesktopState {
 
         if left {
             if let Some(drag) = self.drag {
+                let (wx, wy, ww, wh) = plugin::get_plugin(self.ui_plugin).work_area(w, h);
                 let win_w = self.wins[drag.win_idx].w;
                 let win_h = self.wins[drag.win_idx].h;
-                let max_x = w.saturating_sub(win_w);
-                let max_y = work_h.saturating_sub(win_h);
-                let nx = mx.saturating_sub(drag.off_x).min(max_x);
-                let ny = my.saturating_sub(drag.off_y).min(max_y);
+                let max_x = wx + ww.saturating_sub(win_w);
+                let max_y = wy + wh.saturating_sub(win_h);
+                let nx = mx.saturating_sub(drag.off_x).clamp(wx, max_x.max(wx));
+                let ny = my.saturating_sub(drag.off_y).clamp(wy, max_y.max(wy));
 
                 if nx != self.wins[drag.win_idx].x || ny != self.wins[drag.win_idx].y {
                     self.cursor.restore(&mut self.fb);
@@ -424,27 +634,27 @@ impl DesktopState {
                     self.fb.present_all();
                     return;
                 }
-            } else if !left_just && self.vis[2] == WindowVis::Open && self.wins[2].active {
+            } else if !left_just && self.vis[5] == WindowVis::Open && self.wins[5].active {
                 if let Some(top_idx) = self.topmost_open_hit(mx, my) {
-                    if top_idx == 2
-                        && !self.wins[2].title_bar_hit_test(mx, my)
-                        && self.paint.handle_mouse(&self.wins[2], mx, my, true, right, false)
+                    if top_idx == 5
+                        && !self.wins[5].title_bar_hit_test(mx, my)
+                        && self.paint.handle_mouse(&self.wins[5], mx, my, true, right, false)
                     {
-                        dirty_win = Some(2);
+                        dirty_win = Some(5);
                     }
                 }
             }
-        } else if right && self.vis[2] == WindowVis::Open {
+        } else if right && self.vis[5] == WindowVis::Open {
             if let Some(top_idx) = self.topmost_open_hit(mx, my) {
-                if top_idx == 2 && !self.wins[2].title_bar_hit_test(mx, my) {
-                    if self.focus_window(2) {
+                if top_idx == 5 && !self.wins[5].title_bar_hit_test(mx, my) {
+                    if self.focus_window(5) {
                         need_full_redraw = true;
                     }
                     if self
                         .paint
-                        .handle_mouse(&self.wins[2], mx, my, false, true, right_just)
+                        .handle_mouse(&self.wins[5], mx, my, false, true, right_just)
                     {
-                        dirty_win = Some(2);
+                        dirty_win = Some(5);
                     }
                 }
             }
@@ -475,80 +685,84 @@ impl DesktopState {
             return;
         }
 
-        if (mx, my) != self.last_mouse_pos {
-            self.redraw_taskbar_tray((mx, my));
-        }
-
-        self.cursor.save_and_draw(&mut self.fb, mx, my);
         self.last_mouse_pos = (mx, my);
-
+        let ctx = build_chrome_ctx(
+            self.fb.width(),
+            self.fb.height(),
+            self.theme,
+            &self.wins,
+            &self.vis,
+            &self.z_order,
+            self.menu_open,
+            self.spotlight_open,
+            self.last_mouse_pos,
+        );
+        plugin::get_plugin(self.ui_plugin).draw_chrome(&mut self.fb, &ctx);
+        if self.menu_open.is_some() {
+            self.draw_open_menu();
+        }
+        if self.spotlight_open {
+            self.draw_spotlight_overlay();
+        }
+        self.cursor.save_and_draw(&mut self.fb, mx, my);
         self.fb.present_rect(old_mx, old_my, CURSOR_W, CURSOR_H);
         self.fb.present_rect(mx, my, CURSOR_W, CURSOR_H);
-        if work_h + TASKBAR_H <= h {
-            let tray_w = tray_width_for(w);
-            let tray_x = w.saturating_sub(tray_w + 8);
-            self.fb
-                .present_rect(tray_x, work_h + 5, w.saturating_sub(tray_x), 26);
-        }
     }
 
     pub fn handle_tick(&mut self, ticks: u64) {
         if self.summary.fb.addr.is_null() || self.fb.width() == 0 || self.fb.height() == 0 {
             return;
         }
-        if self.kiosk_active {
+        if self.ui_plugin == UiPluginId::Kiosk {
             kiosk::render(&mut self.fb, &self.summary);
             self.fb.present_all();
             return;
         }
         let w = self.fb.width();
         let h = self.fb.height();
-        let work_h = h.saturating_sub(TASKBAR_H);
         let (mx, my) = self.cursor.position();
         self.cursor.restore(&mut self.fb);
 
         let blink = (ticks / 50) % 2 == 0;
         let blink_changed = blink != self.last_cursor_blink;
         self.last_cursor_blink = blink;
+        let pal = self.theme.palette();
 
-        if self.vis[0] == WindowVis::Open {
-            if self.any_higher_overlap(0) {
-                self.redraw_scene_to_backbuffer();
-                self.cursor.save_and_draw(&mut self.fb, mx, my);
-                self.fb.present_all();
-                return;
+        if self.ui_plugin != UiPluginId::Terminal && self.vis[0] == WindowVis::Open {
+            if self.any_higher_overlap(0) || self.spotlight_open || self.menu_open.is_some() {
+                // Skip direct partial overwrite under overlays
             } else {
                 let (ox, oy) = self.wins[0].client_origin();
                 let cw = self.wins[0].w.saturating_sub(BORDER_W * 2);
                 let ch = (self.wins[0].y + self.wins[0].h).saturating_sub(oy + BORDER_W);
-                self.fb.fill_rect(ox, oy, cw, ch, color::WIN_BG);
+                self.fb.fill_rect(ox, oy, cw, ch, pal.win_bg);
                 render_system_info_content(
                     &mut self.fb,
                     &self.wins[0],
                     &self.summary,
                     self.vmm_ok,
                     self.theme,
+                    self.ui_plugin,
                     self.last_mouse_pos,
                     self.prev_buttons,
                 );
-                if self.start_menu_open {
-                    self.draw_start_menu();
-                }
                 self.fb.present_rect(ox, oy, cw, ch);
             }
         }
 
-        if blink_changed {
-            if self.vis[1] == WindowVis::Open && !self.any_higher_overlap(1) {
-                render_terminal_prompt_only(&mut self.fb, &self.wins[1], &self.terminal, blink);
-                self.fb.present_rect(
-                    self.wins[1].x,
-                    self.wins[1].y,
-                    self.wins[1].w,
-                    self.wins[1].h,
-                );
+        if blink_changed && !self.spotlight_open {
+            if self.ui_plugin == UiPluginId::Terminal
+                || (self.vis[1] == WindowVis::Open && !self.any_higher_overlap(1))
+            {
+                let term_win = self.effective_window_rect(1);
+                render_terminal_prompt_only(&mut self.fb, &term_win, &self.terminal, blink, pal);
+                self.fb
+                    .present_rect(term_win.x, term_win.y, term_win.w, term_win.h);
             }
-            if self.vis[3] == WindowVis::Open && self.wins[3].active && !self.any_higher_overlap(3)
+            if self.ui_plugin != UiPluginId::Terminal
+                && self.vis[3] == WindowVis::Open
+                && self.wins[3].active
+                && !self.any_higher_overlap(3)
             {
                 self.notepad.render(&mut self.fb, &self.wins[3], blink);
                 self.fb.present_rect(
@@ -560,13 +774,120 @@ impl DesktopState {
             }
         }
 
-        self.redraw_taskbar_tray(self.last_mouse_pos);
-        let tray_w = tray_width_for(w);
-        let tray_x = w.saturating_sub(tray_w + 8);
-        self.fb
-            .present_rect(tray_x, work_h + 5, w.saturating_sub(tray_x), 26);
+        let ctx = build_chrome_ctx(
+            self.fb.width(),
+            self.fb.height(),
+            self.theme,
+            &self.wins,
+            &self.vis,
+            &self.z_order,
+            self.menu_open,
+            self.spotlight_open,
+            self.last_mouse_pos,
+        );
+        plugin::get_plugin(self.ui_plugin).draw_chrome(&mut self.fb, &ctx);
+        if self.menu_open.is_some() {
+            self.draw_open_menu();
+        }
+        if self.spotlight_open {
+            self.draw_spotlight_overlay();
+        }
+
+        if self.ui_plugin == UiPluginId::MacOs {
+            self.fb.present_rect(0, 0, w, MACOS_MENU_BAR_H);
+        } else if self.ui_plugin == UiPluginId::Classic && h >= 36 {
+            self.fb.present_rect(0, h - 36, w, 36);
+        } else if self.ui_plugin == UiPluginId::Terminal && h >= 22 {
+            self.fb.present_rect(0, h - 22, w, 22);
+        }
 
         self.cursor.save_and_draw(&mut self.fb, mx, my);
+        self.fb.present_rect(mx, my, CURSOR_W, CURSOR_H);
+    }
+
+    fn toggle_maximize(&mut self, idx: usize) {
+        let w = self.fb.width();
+        let h = self.fb.height();
+        let (wx, wy, ww, wh) = plugin::get_plugin(self.ui_plugin).work_area(w, h);
+        if self.maximized[idx] {
+            let (rx, ry, rw, rh) = self.saved_rects[idx];
+            self.wins[idx].x = rx;
+            self.wins[idx].y = ry;
+            self.wins[idx].w = rw;
+            self.wins[idx].h = rh;
+            self.maximized[idx] = false;
+        } else {
+            self.saved_rects[idx] = (
+                self.wins[idx].x,
+                self.wins[idx].y,
+                self.wins[idx].w,
+                self.wins[idx].h,
+            );
+            let pad = 4usize;
+            self.wins[idx].x = wx + pad;
+            self.wins[idx].y = wy + pad;
+            self.wins[idx].w = ww.saturating_sub(pad * 2).max(160);
+            self.wins[idx].h = wh.saturating_sub(pad * 2).max(120);
+            self.maximized[idx] = true;
+        }
+        self.open_and_focus(idx);
+    }
+
+    fn effective_window_rect(&self, idx: usize) -> Window {
+        if self.ui_plugin == UiPluginId::Terminal && idx == 1 {
+            let (wx, wy, ww, wh) =
+                plugin::get_plugin(UiPluginId::Terminal).work_area(self.fb.width(), self.fb.height());
+            Window {
+                x: wx,
+                y: wy,
+                w: ww,
+                h: wh,
+                title: "Terminal",
+                active: true,
+            }
+        } else {
+            self.wins[idx]
+        }
+    }
+
+    fn chrome_ctx(&self) -> UiChromeContext<'_> {
+        let mut open_mask = [false; WIN_COUNT];
+        let mut min_mask = [false; WIN_COUNT];
+        for i in 0..WIN_COUNT {
+            open_mask[i] = self.vis[i] == WindowVis::Open;
+            min_mask[i] = self.vis[i] == WindowVis::Minimized;
+        }
+        let active_idx = self.z_order[WIN_COUNT - 1];
+        UiChromeContext {
+            screen_w: self.fb.width(),
+            screen_h: self.fb.height(),
+            theme: self.theme,
+            pal: self.theme.palette(),
+            active_app_title: self.wins[active_idx].title,
+            active_idx,
+            open_mask,
+            min_mask,
+            menu_open: self.menu_open,
+            spotlight_open: self.spotlight_open,
+            mouse_pos: self.last_mouse_pos,
+        }
+    }
+
+    fn redraw_full_with_cursor(&mut self) {
+        let (mx, my) = self.cursor.position();
+        self.cursor.restore(&mut self.fb);
+        self.redraw_scene_to_backbuffer();
+        self.cursor.save_and_draw(&mut self.fb, mx, my);
+        self.fb.present_all();
+    }
+
+    fn present_window_dirty(&mut self, idx: usize, mx: usize, my: usize) {
+        if self.menu_open.is_some() {
+            self.draw_open_menu();
+        }
+        self.cursor.save_and_draw(&mut self.fb, mx, my);
+        self.fb
+            .present_rect(self.wins[idx].x, self.wins[idx].y, self.wins[idx].w, self.wins[idx].h);
         self.fb.present_rect(mx, my, CURSOR_W, CURSOR_H);
     }
 
@@ -627,6 +948,7 @@ impl DesktopState {
     fn close_window(&mut self, target: usize) {
         self.vis[target] = WindowVis::Closed;
         self.wins[target].active = false;
+        self.maximized[target] = false;
         self.drag = None;
         self.focus_next_open();
     }
@@ -641,30 +963,69 @@ impl DesktopState {
     }
 
     fn redraw_scene_to_backbuffer(&mut self) {
-        let w = self.fb.width();
-        let h = self.fb.height();
-        let work_h = h.saturating_sub(TASKBAR_H);
         let pal = self.theme.palette();
+        let plug = plugin::get_plugin(self.ui_plugin);
 
-        self.fb
-            .fill_gradient_v(0, 0, w, work_h, pal.desktop_top, pal.desktop_bottom);
-        render_desktop_header(&mut self.fb, w, work_h);
+        {
+            let ctx = build_chrome_ctx(
+                self.fb.width(),
+                self.fb.height(),
+                self.theme,
+                &self.wins,
+                &self.vis,
+                &self.z_order,
+                self.menu_open,
+                self.spotlight_open,
+                self.last_mouse_pos,
+            );
+            plug.draw_background(&mut self.fb, &ctx);
+        }
 
-        for i in 0..WIN_COUNT {
-            let idx = self.z_order[i];
-            if self.vis[idx] == WindowVis::Open {
-                draw_themed_window(&mut self.fb, &self.wins[idx], pal);
-                self.render_window_body(idx);
+        if self.ui_plugin == UiPluginId::Terminal {
+            let term_win = self.effective_window_rect(1);
+            render_terminal_content(
+                &mut self.fb,
+                &term_win,
+                &self.terminal,
+                self.last_cursor_blink,
+                pal,
+            );
+        } else {
+            let macos_style = plug.is_macos_style();
+            for i in 0..WIN_COUNT {
+                let idx = self.z_order[i];
+                if self.vis[idx] == WindowVis::Open {
+                    self.wins[idx].draw_themed(&mut self.fb, pal, macos_style);
+                    self.render_window_body(idx);
+                }
             }
         }
 
-        self.redraw_taskbar();
-        if self.start_menu_open {
-            self.draw_start_menu();
+        {
+            let ctx = build_chrome_ctx(
+                self.fb.width(),
+                self.fb.height(),
+                self.theme,
+                &self.wins,
+                &self.vis,
+                &self.z_order,
+                self.menu_open,
+                self.spotlight_open,
+                self.last_mouse_pos,
+            );
+            plug.draw_chrome(&mut self.fb, &ctx);
+        }
+
+        if self.menu_open.is_some() {
+            self.draw_open_menu();
+        }
+        if self.spotlight_open {
+            self.draw_spotlight_overlay();
         }
     }
 
     fn render_window_body(&mut self, idx: usize) {
+        let pal = self.theme.palette();
         match idx {
             0 => render_system_info_content(
                 &mut self.fb,
@@ -672,6 +1033,7 @@ impl DesktopState {
                 &self.summary,
                 self.vmm_ok,
                 self.theme,
+                self.ui_plugin,
                 self.last_mouse_pos,
                 self.prev_buttons,
             ),
@@ -680,322 +1042,394 @@ impl DesktopState {
                 &self.wins[1],
                 &self.terminal,
                 self.last_cursor_blink,
+                pal,
             ),
-            2 => self.paint.render(&mut self.fb, &self.wins[2]),
+            2 => self.finder.render(&mut self.fb, &self.wins[2]),
             3 => self
                 .notepad
                 .render(&mut self.fb, &self.wins[3], self.last_cursor_blink),
-            4 => self.files.render(&mut self.fb, &self.wins[4]),
-            5 => self.iot.render(&mut self.fb, &self.wins[5]),
+            4 => self.calc.render(&mut self.fb, &self.wins[4], pal),
+            5 => self.paint.render(&mut self.fb, &self.wins[5]),
+            6 => self
+                .settings
+                .render(&mut self.fb, &self.wins[6], self.ui_plugin, self.theme, pal),
+            7 => self.iot.render(&mut self.fb, &self.wins[7]),
             _ => {}
         }
     }
 
-    fn start_menu_rect(&self, work_h: usize) -> (usize, usize, usize, usize) {
-        let mh = START_MENU_COUNT * START_MENU_ITEM_H + 8;
+    fn macos_menu_rect(&self, mid: usize) -> (usize, usize, usize, usize, usize) {
+        let (x0, count) = match mid {
+            0 => (8usize, 6usize),
+            1 => (48usize, 3usize),
+            2 => (196usize, 5usize),
+            3 => (244usize, 5usize),
+            _ => (292usize, 4usize),
+        };
+        let mw = 178usize;
+        let mh = count * 20 + 8;
+        let clamped_x = x0.min(self.fb.width().saturating_sub(mw + 8));
+        (clamped_x, MACOS_MENU_BAR_H, mw, mh, count)
+    }
+
+    fn classic_menu_rect(&self) -> (usize, usize, usize, usize) {
+        let work_h = self.fb.height().saturating_sub(36);
+        let mh = CLASSIC_ITEM_COUNT * CLASSIC_ITEM_H + 8;
         let my = work_h.saturating_sub(mh + 2);
-        (START_MENU_X, my, START_MENU_W, mh)
+        (CLASSIC_START_X, my, CLASSIC_START_W, mh)
     }
 
-    fn start_menu_hit(&self, mx: usize, my: usize, work_h: usize) -> Option<usize> {
-        let (sx, sy, sw, sh) = self.start_menu_rect(work_h);
-        if mx < sx || mx >= sx + sw || my < sy + 4 || my >= sy + sh - 4 {
-            return None;
-        }
-        let idx = (my - (sy + 4)) / START_MENU_ITEM_H;
-        if idx < START_MENU_COUNT {
-            Some(idx)
-        } else {
-            None
-        }
-    }
-
-    fn draw_start_menu(&mut self) {
-        let work_h = self.fb.height().saturating_sub(TASKBAR_H);
-        let (sx, sy, sw, sh) = self.start_menu_rect(work_h);
+    fn draw_open_menu(&mut self) {
+        let Some(mid) = self.menu_open else {
+            return;
+        };
         let pal = self.theme.palette();
 
-        self.fb
-            .fill_rect(sx + 4, sy + 4, sw, sh, color::WIN_SHADOW);
-        self.fb.fill_rect(sx, sy, sw, sh, color::WIN_BG);
-        self.fb
-            .draw_rect_outline(sx, sy, sw, sh, 1, pal.accent_bright);
+        if self.ui_plugin == UiPluginId::Classic {
+            let (sx, sy, sw, sh) = self.classic_menu_rect();
+            self.fb.fill_rect(sx + 4, sy + 4, sw, sh, pal.shadow);
+            self.fb.fill_rect(sx, sy, sw, sh, pal.win_bg);
+            self.fb.draw_rect_outline(sx, sy, sw, sh, 1, pal.accent_bright);
 
-        let mut theme_buf = StackBuf::<32>::new();
-        let _ = write!(theme_buf, "Theme: {}", self.theme.name());
-
-        let labels: [&str; START_MENU_COUNT] = [
-            "System Info",
-            "WMOS Terminal",
-            "WMOS Paint",
-            "WMOS Notepad",
-            "WMOS Files",
-            "WMOS IoT Hub",
-            "Kiosk Signage",
-            theme_buf.as_str(),
-            "Reboot System",
-            "Shutdown",
-        ];
-
-        for (i, &label) in labels.iter().enumerate() {
-            let iy = sy + 4 + i * START_MENU_ITEM_H;
-            if i == 6 || i == 7 || i == 8 {
-                self.fb
-                    .draw_hline(sx + 6, iy, sw - 12, color::WIN_BORDER);
+            let mut theme_buf = StackBuf::<32>::new();
+            let _ = write!(theme_buf, "Theme: {}", self.theme.name());
+            let labels: [&str; CLASSIC_ITEM_COUNT] = [
+                "Activity Monitor",
+                "Terminal",
+                "Finder",
+                "TextEdit",
+                "Calculator",
+                "Paint",
+                "System Settings",
+                "IoT Hub",
+                "UI: macOS Desktop",
+                theme_buf.as_str(),
+                "Reboot System",
+                "Shutdown",
+            ];
+            for (i, &label) in labels.iter().enumerate() {
+                let iy = sy + 4 + i * CLASSIC_ITEM_H;
+                if i == 8 || i == 10 {
+                    self.fb.draw_hline(sx + 6, iy, sw - 12, pal.win_border);
+                }
+                let fg = if i >= 10 {
+                    color::TERM_AMBER
+                } else if i == 8 || i == 9 {
+                    pal.accent_bright
+                } else if i < WIN_COUNT && self.vis[i] == WindowVis::Open {
+                    color::TERM_CYAN
+                } else {
+                    pal.text_primary
+                };
+                self.fb.draw_str(sx + 10, iy + 6, label, fg, None);
             }
-            let fg = if i >= 8 {
+            return;
+        }
+
+        // macOS dropdown menus
+        let (sx, sy, sw, sh, count) = self.macos_menu_rect(mid);
+        self.fb.fill_rounded_rect(sx + 3, sy + 3, sw, sh, 6, pal.shadow);
+        self.fb.fill_rounded_rect(sx, sy, sw, sh, 6, pal.dock_bg);
+        self.fb.draw_rounded_rect_outline(sx, sy, sw, sh, 6, pal.dock_border);
+
+        let items: [&str; 6] = match mid {
+            0 => [
+                "About This WMOS",
+                "System Settings...",
+                "Spotlight (F1)",
+                "Kiosk Mode",
+                "Restart...",
+                "Shut Down...",
+            ],
+            1 => [
+                "Activity Monitor",
+                "Hide Active",
+                "Close Active",
+                "",
+                "",
+                "",
+            ],
+            2 => [
+                "New Terminal",
+                "Open Finder",
+                "Open TextEdit",
+                "Open Calculator",
+                "Open Paint",
+                "",
+            ],
+            3 => [
+                "Theme: Sonoma Dark",
+                "Theme: Sequoia Light",
+                "Theme: Ocean",
+                "Theme: Amber",
+                "Cycle Theme (F3)",
+                "",
+            ],
+            _ => [
+                "UI: macOS Desktop",
+                "UI: Classic Taskbar",
+                "UI: TTY Terminal",
+                "UI: Kiosk Signage",
+                "",
+                "",
+            ],
+        };
+
+        for i in 0..count {
+            let iy = sy + 4 + i * 20;
+            let fg = if mid == 0 && i >= 4 {
                 color::TERM_AMBER
-            } else if i == 7 {
-                pal.accent_bright
-            } else if i == 6 {
-                color::TERM_GREEN
-            } else if i < WIN_COUNT && self.vis[i] == WindowVis::Open {
-                color::TERM_CYAN
             } else {
-                color::TEXT_PRIMARY
+                pal.text_primary
             };
-            self.fb.draw_str(sx + 12, iy + 6, label, fg, None);
+            self.fb.draw_str(sx + 10, iy + 6, items[i], fg, None);
         }
     }
 
-    fn taskbar_tab_geom(&self, w: usize) -> (usize, usize, usize) {
-        let open_tabs = self
-            .vis
-            .iter()
-            .filter(|&&v| v != WindowVis::Closed)
-            .count()
-            .max(1);
-        let avail = w.saturating_sub(tray_width_for(w) + 12 + 80);
-        let gap = 4usize;
-        let tab_w = (avail / open_tabs).saturating_sub(gap).clamp(44, 84);
-        (80, tab_w, gap)
+    fn handle_menu_click(&mut self, mx: usize, my: usize) -> bool {
+        let Some(mid) = self.menu_open else {
+            return false;
+        };
+
+        if self.ui_plugin == UiPluginId::Classic {
+            let (sx, sy, sw, sh) = self.classic_menu_rect();
+            if mx < sx || mx >= sx + sw || my < sy + 4 || my >= sy + sh - 4 {
+                self.menu_open = None;
+                return false;
+            }
+            let idx = (my - (sy + 4)) / CLASSIC_ITEM_H;
+            self.menu_open = None;
+            match idx {
+                0..=7 => {
+                    if idx == 2 {
+                        self.finder.refresh();
+                    }
+                    self.open_and_focus(idx);
+                }
+                8 => self.set_ui_plugin(UiPluginId::MacOs),
+                9 => self.set_theme(self.theme.next()),
+                10 => {
+                    crate::serial_println!("[wmos] reboot requested");
+                    cpu::reboot();
+                }
+                11 => {
+                    crate::serial_println!("[wmos] poweroff requested");
+                    cpu::shutdown();
+                }
+                _ => {}
+            }
+            return true;
+        }
+
+        let (sx, sy, sw, sh, count) = self.macos_menu_rect(mid);
+        if mx < sx || mx >= sx + sw || my < sy + 4 || my >= sy + sh - 4 {
+            self.menu_open = None;
+            return false;
+        }
+        let idx = (my - (sy + 4)) / 20;
+        if idx >= count {
+            self.menu_open = None;
+            return false;
+        }
+        self.menu_open = None;
+        let active_idx = self.z_order[WIN_COUNT - 1];
+        match (mid, idx) {
+            (0, 0) => self.open_and_focus(0),
+            (0, 1) => self.open_and_focus(6),
+            (0, 2) => {
+                self.spotlight_open = true;
+                self.spotlight_query.clear();
+            }
+            (0, 3) => self.set_ui_plugin(UiPluginId::Kiosk),
+            (0, 4) => {
+                crate::serial_println!("[wmos] reboot requested");
+                cpu::reboot();
+            }
+            (0, 5) => {
+                crate::serial_println!("[wmos] poweroff requested");
+                cpu::shutdown();
+            }
+            (1, 0) => self.open_and_focus(0),
+            (1, 1) => self.minimize_window(active_idx),
+            (1, 2) => self.close_window(active_idx),
+            (2, 0) => self.open_and_focus(1),
+            (2, 1) => {
+                self.finder.refresh();
+                self.open_and_focus(2);
+            }
+            (2, 2) => self.open_and_focus(3),
+            (2, 3) => self.open_and_focus(4),
+            (2, 4) => self.open_and_focus(5),
+            (3, 0) => self.set_theme(Theme::Dark),
+            (3, 1) => self.set_theme(Theme::Light),
+            (3, 2) => self.set_theme(Theme::Ocean),
+            (3, 3) => self.set_theme(Theme::Amber),
+            (3, 4) => self.set_theme(self.theme.next()),
+            (4, 0) => self.set_ui_plugin(UiPluginId::MacOs),
+            (4, 1) => self.set_ui_plugin(UiPluginId::Classic),
+            (4, 2) => self.set_ui_plugin(UiPluginId::Terminal),
+            (4, 3) => self.set_ui_plugin(UiPluginId::Kiosk),
+            _ => {}
+        }
+        true
     }
 
-    fn taskbar_tab_hit(&self, mx: usize, my: usize, w: usize, work_h: usize) -> Option<usize> {
-        let pill_y = work_h + 5;
-        let pill_h = 26;
-        if my < pill_y || my >= pill_y + pill_h {
-            return None;
+    fn spotlight_matches(&self) -> Vec<SpotlightMatch> {
+        let q = self.spotlight_query.to_ascii_lowercase();
+        let mut list = Vec::new();
+        for (idx, &lbl) in TAB_LABELS.iter().enumerate() {
+            let full = format!("{} - {}", lbl, self.wins[idx].title);
+            if q.is_empty() || full.to_ascii_lowercase().contains(&q) {
+                list.push(SpotlightMatch {
+                    label: full,
+                    kind: "App",
+                    target: SpotlightTarget::App(idx),
+                });
+            }
         }
-        let (mut tx, tab_w, gap) = self.taskbar_tab_geom(w);
-        let tray_limit = w.saturating_sub(tray_width_for(w) + 12);
-
-        for idx in 0..WIN_COUNT {
-            if self.vis[idx] == WindowVis::Closed {
-                continue;
+        for &pid in &UiPluginId::ALL {
+            let full = format!("UI: {} ({})", pid.name(), pid.id());
+            if q.is_empty() || full.to_ascii_lowercase().contains(&q) {
+                list.push(SpotlightMatch {
+                    label: full,
+                    kind: "UI ",
+                    target: SpotlightTarget::Ui(pid),
+                });
             }
-            if tx + tab_w > tray_limit {
-                break;
-            }
-            if mx >= tx && mx < tx + tab_w {
-                return Some(idx);
-            }
-            tx += tab_w + gap;
         }
-        None
+        for th in [Theme::Dark, Theme::Light, Theme::Ocean, Theme::Amber] {
+            let full = format!("Theme: {}", th.name());
+            if q.is_empty() || full.to_ascii_lowercase().contains(&q) {
+                list.push(SpotlightMatch {
+                    label: full,
+                    kind: "Thm",
+                    target: SpotlightTarget::Theme(th),
+                });
+            }
+        }
+        for f in fs::list() {
+            if !q.is_empty() && f.name.to_ascii_lowercase().contains(&q) {
+                list.push(SpotlightMatch {
+                    label: f.name.clone(),
+                    kind: "Doc",
+                    target: SpotlightTarget::File(f.name),
+                });
+            }
+        }
+        list.truncate(7);
+        list
     }
 
-    fn redraw_taskbar(&mut self) {
+    fn activate_top_spotlight_match(&mut self) {
+        let matches = self.spotlight_matches();
+        self.spotlight_open = false;
+        if let Some(first) = matches.into_iter().next() {
+            match first.target {
+                SpotlightTarget::App(idx) => {
+                    if self.ui_plugin == UiPluginId::Terminal && idx != 1 {
+                        self.set_ui_plugin(UiPluginId::MacOs);
+                    }
+                    if idx == 2 {
+                        self.finder.refresh();
+                    }
+                    self.open_and_focus(idx);
+                }
+                SpotlightTarget::Ui(pid) => {
+                    self.set_ui_plugin(pid);
+                    return;
+                }
+                SpotlightTarget::Theme(th) => {
+                    self.set_theme(th);
+                    return;
+                }
+                SpotlightTarget::File(name) => {
+                    if self.ui_plugin == UiPluginId::Terminal {
+                        self.set_ui_plugin(UiPluginId::MacOs);
+                    }
+                    self.notepad.open_file(name.as_str());
+                    self.open_and_focus(3);
+                }
+            }
+        }
+        self.redraw_full_with_cursor();
+    }
+
+    fn draw_spotlight_overlay(&mut self) {
         let w = self.fb.width();
         let h = self.fb.height();
-        if h < TASKBAR_H {
-            return;
-        }
-        let ty = h - TASKBAR_H;
         let pal = self.theme.palette();
-
-        self.fb.fill_rect(0, ty, w, TASKBAR_H, color::TASKBAR_BG);
-        self.fb.draw_hline(0, ty, w, color::TASKBAR_BORDER);
-
-        let pill_y = ty + 5;
-        let pill_h = 26;
-        let pill_bg = if self.start_menu_open {
-            pal.accent_bright
-        } else {
-            pal.accent
-        };
-        self.fb
-            .fill_rect(START_PILL_X, pill_y, START_PILL_W, pill_h, pill_bg);
-        self.fb.draw_rect_outline(
-            START_PILL_X,
-            pill_y,
-            START_PILL_W,
-            pill_h,
-            1,
-            pal.accent_bright,
-        );
-        self.fb
-            .draw_str(START_PILL_X + 16, pill_y + 9, "WMOS", color::TEXT_PRIMARY, None);
-
-        let (mut tx, tab_w, gap) = self.taskbar_tab_geom(w);
-        let tray_limit = w.saturating_sub(tray_width_for(w) + 12);
-
-        for idx in 0..WIN_COUNT {
-            if self.vis[idx] == WindowVis::Closed {
-                continue;
-            }
-            if tx + tab_w > tray_limit {
-                break;
-            }
-            let active = self.vis[idx] == WindowVis::Open && self.wins[idx].active;
-            let minimized = self.vis[idx] == WindowVis::Minimized;
-            draw_taskbar_tab(
-                &mut self.fb,
-                tx,
-                pill_y,
-                tab_w,
-                pill_h,
-                TAB_LABELS[idx],
-                active,
-                minimized,
-                pal,
-            );
-            tx += tab_w + gap;
-        }
-
-        self.redraw_taskbar_tray(self.last_mouse_pos);
-    }
-
-    fn redraw_taskbar_tray(&mut self, mouse_pos: (usize, usize)) {
-        let w = self.fb.width();
-        let h = self.fb.height();
-        if h < TASKBAR_H {
+        let sw = 420usize.min(w.saturating_sub(32));
+        let sh = 200usize.min(h.saturating_sub(64));
+        if sw < 180 || sh < 120 {
             return;
         }
-        let ty = h - TASKBAR_H;
-        let pill_y = ty + 5;
-        let pill_h = 26;
-        let tray_w = tray_width_for(w);
-        let tray_x = w.saturating_sub(tray_w + 8);
-        let clear_w = w.saturating_sub(tray_x);
+        let sx = (w - sw) / 2;
+        let sy = (h / 5).max(MACOS_MENU_BAR_H + 16);
 
-        self.fb
-            .fill_rect(tray_x, pill_y, clear_w, pill_h, color::TASKBAR_BG);
+        self.fb.fill_rounded_rect(sx + 6, sy + 6, sw, sh, 10, pal.shadow);
+        self.fb.fill_rounded_rect(sx, sy, sw, sh, 10, pal.dock_bg);
+        self.fb.draw_rounded_rect_outline(sx, sy, sw, sh, 10, pal.accent_bright);
 
-        let dt = rtc::read();
-        let mut tray = StackBuf::<44>::new();
-        if w >= 760 {
-            let _ = write!(
-                tray,
-                "{:04}-{:02}-{:02} {:02}:{:02}:{:02} | ({},{})",
-                dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, mouse_pos.0, mouse_pos.1
-            );
+        self.fb.fill_rounded_rect(sx + 12, sy + 12, sw - 24, 26, 6, pal.term_bg);
+        self.fb.draw_rounded_rect_outline(sx + 12, sy + 12, sw - 24, 26, 6, pal.win_border);
+        let prompt = if self.spotlight_query.is_empty() {
+            String::from("Spotlight Search (type app/ui/theme/file)...")
         } else {
-            let _ = write!(
-                tray,
-                "{:02}:{:02}:{:02} ({},{})",
-                dt.hour, dt.minute, dt.second, mouse_pos.0, mouse_pos.1
-            );
-        }
-
-        let text_w = tray.as_str().len() * 8;
-        let draw_x = if w > text_w + 10 {
-            (w - text_w - 10).max(tray_x)
-        } else {
-            tray_x
+            format!("> {}_", self.spotlight_query)
         };
-        let max_chars = w.saturating_sub(draw_x + 4) / 8;
-        for (i, ch) in tray.as_str().chars().take(max_chars).enumerate() {
-            self.fb
-                .draw_char(draw_x + i * 8, pill_y + 9, ch, color::TERM_CYAN, None);
+        let prompt_col = if self.spotlight_query.is_empty() {
+            color::TEXT_MUTED
+        } else {
+            color::TEXT_PRIMARY
+        };
+        draw_clipped_line(&mut self.fb, sx + 20, sy + 21, sw - 40, sy + 36, &prompt, prompt_col);
+
+        let matches = self.spotlight_matches();
+        for (i, m) in matches.iter().enumerate() {
+            let ry = sy + 48 + i * 20;
+            if ry + 16 > sy + sh {
+                break;
+            }
+            if i == 0 {
+                self.fb.fill_rounded_rect(sx + 12, ry - 2, sw - 24, 18, 4, pal.accent);
+            }
+            let fg = if i == 0 { color::WHITE } else { pal.text_primary };
+            let line = format!("[{}] {}", m.kind, m.label);
+            draw_clipped_line(&mut self.fb, sx + 18, ry + 3, sw - 36, ry + 16, &line, fg);
         }
     }
 }
 
-fn draw_themed_window(fb: &mut Framebuffer, win: &Window, pal: ThemePalette) {
-    win.draw(fb);
-    if win.active && win.w >= 24 && win.h >= TITLE_BAR_H + 8 {
-        let inner_w = win.w.saturating_sub(BORDER_W * 2);
-        fb.fill_rect(
-            win.x + BORDER_W,
-            win.y + BORDER_W,
-            inner_w,
-            TITLE_BAR_H - BORDER_W,
-            pal.title_active,
-        );
-        fb.draw_rect_outline(win.x, win.y, win.w, win.h, BORDER_W, pal.accent_bright);
-        fb.draw_hline(
-            win.x + BORDER_W,
-            win.y + TITLE_BAR_H,
-            inner_w,
-            pal.accent_bright,
-        );
-
-        let dot_y = win.y + (TITLE_BAR_H.saturating_sub(8)) / 2;
-        draw_dot(fb, win.x + 10, dot_y, color::DOT_RED);
-        draw_dot(fb, win.x + 22, dot_y, color::DOT_YELLOW);
-        draw_dot(fb, win.x + 34, dot_y, color::DOT_GREEN);
-
-        let title_x = win.x + 50;
-        let title_y = win.y + (TITLE_BAR_H.saturating_sub(8)) / 2;
-        let max_chars = win.w.saturating_sub(58) / 8;
-        for (idx, ch) in win.title.chars().take(max_chars).enumerate() {
-            fb.draw_char(title_x + idx * 8, title_y, ch, color::TEXT_PRIMARY, None);
-        }
+fn build_chrome_ctx<'a>(
+    screen_w: usize,
+    screen_h: usize,
+    theme: Theme,
+    wins: &[Window; WIN_COUNT],
+    vis: &[WindowVis; WIN_COUNT],
+    z_order: &[usize; WIN_COUNT],
+    menu_open: Option<usize>,
+    spotlight_open: bool,
+    mouse_pos: (usize, usize),
+) -> UiChromeContext<'a> {
+    let mut open_mask = [false; WIN_COUNT];
+    let mut min_mask = [false; WIN_COUNT];
+    for i in 0..WIN_COUNT {
+        open_mask[i] = vis[i] == WindowVis::Open;
+        min_mask[i] = vis[i] == WindowVis::Minimized;
     }
-}
-
-fn draw_dot(fb: &mut Framebuffer, x: usize, y: usize, col: Color) {
-    fb.fill_rect(x + 1, y, 6, 8, col);
-    fb.fill_rect(x, y + 1, 8, 6, col);
-}
-
-fn tray_width_for(w: usize) -> usize {
-    if w >= 760 {
-        252
-    } else {
-        152
-    }
-}
-
-fn draw_taskbar_tab(
-    fb: &mut Framebuffer,
-    x: usize,
-    y: usize,
-    w: usize,
-    h: usize,
-    label: &str,
-    active: bool,
-    minimized: bool,
-    pal: ThemePalette,
-) {
-    let bg = if active {
-        color::TASKBAR_TAB_ACTIVE
-    } else {
-        color::TASKBAR_TAB_INACTIVE
-    };
-    let border = if active {
-        pal.accent_bright
-    } else {
-        color::WIN_BORDER
-    };
-    let fg = if active {
-        color::TEXT_PRIMARY
-    } else if minimized {
-        color::TERM_AMBER
-    } else {
-        color::TEXT_MUTED
-    };
-
-    fb.fill_rect(x, y, w, h, bg);
-    fb.draw_rect_outline(x, y, w, h, 1, border);
-    if active {
-        fb.draw_hline(x + 1, y + h - 2, w - 2, pal.accent_bright);
-    }
-    let text_w = label.len() * 8;
-    let tx = x + w.saturating_sub(text_w) / 2;
-    fb.draw_str(tx, y + 9, label, fg, None);
-}
-
-fn render_desktop_header(fb: &mut Framebuffer, w: usize, work_h: usize) {
-    if w >= 640 && work_h >= 460 {
-        fb.draw_str(
-            24,
-            14,
-            "WMOS v7.0.0 // Turnkey Appliance OS + AI Sandbox Runtime",
-            color::TEXT_MUTED,
-            None,
-        );
+    let active_idx = z_order[WIN_COUNT - 1];
+    UiChromeContext {
+        screen_w,
+        screen_h,
+        theme,
+        pal: theme.palette(),
+        active_app_title: wins[active_idx].title,
+        active_idx,
+        open_mask,
+        min_mask,
+        menu_open,
+        spotlight_open,
+        mouse_pos,
     }
 }
 
@@ -1008,124 +1442,70 @@ fn rects_overlap(a: &Window, b: &Window) -> bool {
 }
 
 fn compute_initial_windows(
-    w: usize,
-    work_h: usize,
+    work: (usize, usize, usize, usize),
 ) -> ([Window; WIN_COUNT], [(usize, usize, usize, usize); WIN_COUNT]) {
-    let (r0, r1, r2, r3, r4, r5) = if w >= 780 {
-        let gap = if w >= 1000 { 24 } else { 16 };
-        let side_margin = if w >= 1000 { 32 } else { 16 };
-        let usable_w = w.saturating_sub(side_margin * 2 + gap);
-        let left_w = ((usable_w * 46) / 100).clamp(320, 480);
+    let (wx, wy, ww, wh) = work;
+    let gap = if ww >= 1000 { 22 } else { 14 };
+    let side = if ww >= 1000 { 28 } else { 14 };
+
+    let (r0, r1) = if ww >= 740 {
+        let usable_w = ww.saturating_sub(side * 2 + gap);
+        let left_w = ((usable_w * 45) / 100).clamp(310, 470);
         let right_w = usable_w.saturating_sub(left_w).clamp(320, 580);
-        let total_pair_w = left_w + gap + right_w;
-        let start_x = w.saturating_sub(total_pair_w) / 2;
-
-        let top_min = if work_h >= 460 { 40 } else { 16 };
-        let win_h = work_h.saturating_sub(top_min + 20).clamp(240, 456);
-        let win_y = top_min + work_h.saturating_sub(top_min + win_h) / 3;
-
-        let pw = 400usize.min(w.saturating_sub(40));
-        let ph = 300usize.min(work_h.saturating_sub(32));
-        let px = (start_x + 48).min(w.saturating_sub(pw + 8));
-        let py = (win_y + 24).min(work_h.saturating_sub(ph + 8));
-
-        let nw = 430usize.min(w.saturating_sub(40));
-        let nh = 310usize.min(work_h.saturating_sub(32));
-        let nx = (start_x + 110).min(w.saturating_sub(nw + 8));
-        let ny = (win_y + 40).min(work_h.saturating_sub(nh + 8));
-
-        let fw = 450usize.min(w.saturating_sub(40));
-        let fh = 320usize.min(work_h.saturating_sub(32));
-        let fx = (start_x + 80).min(w.saturating_sub(fw + 8));
-        let fy = (win_y + 32).min(work_h.saturating_sub(fh + 8));
-
-        let iw = 480usize.min(w.saturating_sub(40));
-        let ih = 324usize.min(work_h.saturating_sub(32));
-        let ix = (start_x + 70).min(w.saturating_sub(iw + 8));
-        let iy = (win_y + 28).min(work_h.saturating_sub(ih + 8));
-
+        let start_x = wx + ww.saturating_sub(left_w + gap + right_w) / 2;
+        let top_off = if wh >= 440 { 26 } else { 8 };
+        let win_h = wh.saturating_sub(top_off + 10).clamp(240, 456);
+        let win_y = wy + top_off + wh.saturating_sub(top_off + win_h) / 3;
         (
             (start_x, win_y, left_w, win_h),
             (start_x + left_w + gap, win_y, right_w, win_h),
-            (px, py, pw, ph),
-            (nx, ny, nw, nh),
-            (fx, fy, fw, fh),
-            (ix, iy, iw, ih),
         )
     } else {
-        let margin_x = 12usize.min(w / 16);
-        let win_w = w.saturating_sub(margin_x * 2).max(160);
-        let gap_y = 8usize;
-        let top_y = 10usize;
-        let avail_h = work_h.saturating_sub(top_y + gap_y + 8);
-        let top_h = ((avail_h * 52) / 100).max(120);
-        let bot_h = avail_h.saturating_sub(top_h).max(100);
-
-        let pw = w.saturating_sub(40).min(380);
-        let ph = work_h.saturating_sub(40).min(290);
-
+        let win_w = ww.saturating_sub(20).max(160);
+        let top_h = (wh * 48) / 100;
+        let bot_h = wh.saturating_sub(top_h + 18);
         (
-            (margin_x, top_y, win_w, top_h),
-            (margin_x, top_y + top_h + gap_y, win_w, bot_h),
-            (20, 20, pw, ph),
-            (28, 28, pw, ph),
-            (36, 36, pw, ph),
-            (24, 24, pw, ph),
+            (wx + 10, wy + 6, win_w, top_h),
+            (wx + 10, wy + top_h + 12, win_w, bot_h),
         )
     };
 
+    let fw = 450usize.min(ww.saturating_sub(32));
+    let fh = 320usize.min(wh.saturating_sub(24));
+    let r2 = (wx + 52, wy + 24, fw, fh);
+
+    let nw = 430usize.min(ww.saturating_sub(32));
+    let nh = 310usize.min(wh.saturating_sub(24));
+    let r3 = (wx + 96, wy + 36, nw, nh);
+
+    let cw = 260usize.min(ww.saturating_sub(32));
+    let ch = 300usize.min(wh.saturating_sub(24));
+    let r4 = (wx + ww.saturating_sub(cw + 48) / 2, wy + 34, cw, ch);
+
+    let pw = 400usize.min(ww.saturating_sub(32));
+    let ph = 300usize.min(wh.saturating_sub(24));
+    let r5 = (wx + 72, wy + 28, pw, ph);
+
+    let sw = 440usize.min(ww.saturating_sub(32));
+    let sh = 290usize.min(wh.saturating_sub(24));
+    let r6 = (wx + ww.saturating_sub(sw) / 2, wy + wh.saturating_sub(sh) / 2, sw, sh);
+
+    let iw = 470usize.min(ww.saturating_sub(32));
+    let ih = 320usize.min(wh.saturating_sub(24));
+    let r7 = (wx + 84, wy + 30, iw, ih);
+
     let wins = [
-        Window {
-            x: r0.0,
-            y: r0.1,
-            w: r0.2,
-            h: r0.3,
-            title: "System Info",
-            active: false,
-        },
-        Window {
-            x: r1.0,
-            y: r1.1,
-            w: r1.2,
-            h: r1.3,
-            title: "WMOS Terminal",
-            active: true,
-        },
-        Window {
-            x: r2.0,
-            y: r2.1,
-            w: r2.2,
-            h: r2.3,
-            title: "WMOS Paint",
-            active: false,
-        },
-        Window {
-            x: r3.0,
-            y: r3.1,
-            w: r3.2,
-            h: r3.3,
-            title: "WMOS Notepad",
-            active: false,
-        },
-        Window {
-            x: r4.0,
-            y: r4.1,
-            w: r4.2,
-            h: r4.3,
-            title: "WMOS Files",
-            active: false,
-        },
-        Window {
-            x: r5.0,
-            y: r5.1,
-            w: r5.2,
-            h: r5.3,
-            title: "WMOS IoT Hub",
-            active: false,
-        },
+        Window { x: r0.0, y: r0.1, w: r0.2, h: r0.3, title: "Activity Monitor", active: false },
+        Window { x: r1.0, y: r1.1, w: r1.2, h: r1.3, title: "Terminal", active: true },
+        Window { x: r2.0, y: r2.1, w: r2.2, h: r2.3, title: "Finder", active: false },
+        Window { x: r3.0, y: r3.1, w: r3.2, h: r3.3, title: "TextEdit", active: false },
+        Window { x: r4.0, y: r4.1, w: r4.2, h: r4.3, title: "Calculator", active: false },
+        Window { x: r5.0, y: r5.1, w: r5.2, h: r5.3, title: "Paint", active: false },
+        Window { x: r6.0, y: r6.1, w: r6.2, h: r6.3, title: "System Settings", active: false },
+        Window { x: r7.0, y: r7.1, w: r7.2, h: r7.3, title: "IoT Hub", active: false },
     ];
 
-    (wins, [r0, r1, r2, r3, r4, r5])
+    (wins, [r0, r1, r2, r3, r4, r5, r6, r7])
 }
 
 fn draw_clipped_line(
@@ -1146,12 +1526,14 @@ fn draw_clipped_line(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_system_info_content(
     fb: &mut Framebuffer,
     win: &Window,
     summary: &BootSummary,
     vmm_ok: bool,
     theme: Theme,
+    ui_plugin: UiPluginId,
     mouse_pos: (usize, usize),
     mouse_buttons: u8,
 ) {
@@ -1162,9 +1544,8 @@ fn render_system_info_content(
     let mut y = oy + pad_y;
     let max_w = win.w.saturating_sub(pad_x * 2 + 2);
     let max_y = win.y + win.h.saturating_sub(6);
-    let line_step = if win.h >= 380 { 15usize } else { 13usize };
+    let line_step = if win.h >= 370 { 15usize } else { 13usize };
     let pal = theme.palette();
-
     let mut line = StackBuf::<96>::new();
 
     draw_clipped_line(
@@ -1173,15 +1554,27 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v7.0.0 (x86_64 no_std)",
-        color::TEXT_PRIMARY,
+        "OS      : wmos v8.0.0 (x86_64 Personal)",
+        pal.text_primary,
     );
     y += line_step;
+
+    let _ = write!(
+        line,
+        "UI/Theme: {} | {} ({},{})",
+        ui_plugin.name(),
+        theme.name(),
+        mouse_pos.0,
+        mouse_pos.1
+    );
+    draw_clipped_line(fb, x, y, max_w, max_y, line.as_str(), pal.accent_bright);
+    y += line_step;
+    line.clear();
 
     let lic = license::info();
     let _ = write!(
         line,
-        "App/Lic : {} | {} ({})",
+        "Mode/Lic: {} | {} ({})",
         lic.mode.as_str(),
         lic.tier.as_str(),
         lic.hw_id
@@ -1193,8 +1586,8 @@ fn render_system_info_content(
     let dt = rtc::read();
     let _ = write!(
         line,
-        "RTC     : {:04}-{:02}-{:02} {:02}:{:02}:{:02}",
-        dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second
+        "RTC     : {:04}-{:02}-{:02} {:02}:{:02}:{:02} | btn={:#x}",
+        dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, mouse_buttons
     );
     draw_clipped_line(fb, x, y, max_w, max_y, line.as_str(), color::TERM_CYAN);
     y += line_step;
@@ -1202,14 +1595,13 @@ fn render_system_info_content(
     line.clear();
     let _ = write!(
         line,
-        "Display : {}x{} {}bpp | DB={} ({} KiB)",
+        "Display : {}x{} {}bpp | DB={}",
         summary.fb.width,
         summary.fb.height,
         summary.fb.bpp,
-        if fb.is_double_buffered() { "ON" } else { "OFF" },
-        fb.backbuffer_bytes() / 1024
+        if fb.is_double_buffered() { "ON" } else { "OFF" }
     );
-    draw_clipped_line(fb, x, y, max_w, max_y, line.as_str(), color::TEXT_PRIMARY);
+    draw_clipped_line(fb, x, y, max_w, max_y, line.as_str(), pal.text_primary);
     y += line_step;
 
     let p = pmm::stats();
@@ -1286,7 +1678,7 @@ fn render_system_info_content(
         "PCI/Task: {} devs | {} tasks ({} sw)",
         pci_cnt, task_cnt, switches
     );
-    draw_clipped_line(fb, x, y, max_w, max_y, line.as_str(), color::TEXT_PRIMARY);
+    draw_clipped_line(fb, x, y, max_w, max_y, line.as_str(), pal.text_primary);
     y += line_step;
 
     line.clear();
@@ -1304,7 +1696,7 @@ fn render_system_info_content(
         color::TERM_AMBER
     } else {
         let _ = write!(line, "Net     : offline");
-        color::TEXT_MUTED
+        pal.text_muted
     };
     draw_clipped_line(fb, x, y, max_w, max_y, line.as_str(), net_col);
     y += line_step;
@@ -1322,46 +1714,25 @@ fn render_system_info_content(
         secs % 60,
         ticks
     );
-    draw_clipped_line(fb, x, y, max_w, max_y, line.as_str(), color::TEXT_MUTED);
+    draw_clipped_line(fb, x, y, max_w, max_y, line.as_str(), pal.text_muted);
     y += line_step;
 
     line.clear();
-    let _ = write!(
-        line,
-        "Mouse   : ({}, {}) btn={:#x} | Theme {}",
-        mouse_pos.0,
-        mouse_pos.1,
-        mouse_buttons,
-        theme.name()
-    );
-    draw_clipped_line(fb, x, y, max_w, max_y, line.as_str(), color::TERM_CYAN);
-    y += line_step;
-
-    draw_clipped_line(
-        fb,
-        x,
-        y,
-        max_w,
-        max_y,
-        "Ring-3  : Syscall + ELF64 READY",
-        color::TERM_GREEN,
-    );
-    y += line_step;
-
-    line.clear();
-    let _ = write!(line, "IoT     : {} devices (HTTP/MQTT/UDP/UART)", iot::list().len());
-    draw_clipped_line(fb, x, y, max_w, max_y, line.as_str(), color::TERM_CYAN);
-    y += line_step;
-
-    line.clear();
-    let _ = write!(
-        line,
-        "HTTP/SB : :{} ({} req) | {} snaps, {} aud",
-        httpd::HTTP_PORT,
-        httpd::request_count(),
-        sandbox::snap_list().len(),
-        sandbox::audit_log().len()
-    );
+    if httpd::is_enabled() {
+        let _ = write!(
+            line,
+            "Services: HTTP :{} ON ({} req) | {} snaps",
+            httpd::HTTP_PORT,
+            httpd::request_count(),
+            sandbox::snap_list().len()
+        );
+    } else {
+        let _ = write!(
+            line,
+            "Services: Personal Mode (HTTP :8080 OFF) | {} IoT",
+            iot::list().len()
+        );
+    }
     draw_clipped_line(fb, x, y, max_w, max_y, line.as_str(), color::TERM_CYAN);
     y += line_step;
 
@@ -1370,7 +1741,7 @@ fn render_system_info_content(
     line.clear();
     let _ = write!(
         line,
-        "WDT/Disk: {} ({}k) | Disk: {}",
+        "WDT/Disk: {} ({}k) | Disk: {} | POSIX Shell",
         if wdt.healthy { "OK" } else { "WARN" },
         wdt.kicks,
         disk_mode
@@ -1387,15 +1758,14 @@ fn render_system_info_content(
     y += line_step + 2;
 
     if y + 4 <= max_y {
-        fb.draw_hline(x, y, max_w, color::WIN_BORDER);
+        fb.draw_hline(x, y, max_w, pal.win_border);
         y += 8;
     }
 
-    let checklist: [(&str, Color); 4] = [
+    let checklist: [(&str, Color); 3] = [
         ("[OK] Kernel : GDT/IDT/PMM/VMM/Heap/WDT", color::TERM_GREEN),
         ("[OK] Drivers: PCI/AHCI/e1000/COM2/PS2", color::TERM_GREEN),
-        ("[OK] Net/IoT: Modbus/MQTT/OTA/HTTP :8080", color::TERM_GREEN),
-        ("[OK] Agent  : Ring-3 Sandbox + License", color::TERM_GREEN),
+        ("[OK] Desktop: macOS Pluggable UI + POSIX", color::TERM_GREEN),
     ];
     for &(item, col) in &checklist {
         if y + 8 > max_y {
@@ -1428,12 +1798,13 @@ fn draw_prompt_line(
     max_y: usize,
     term: &TerminalState,
     blink_on: bool,
+    pal: ThemePalette,
 ) {
     if y + 8 > max_y || max_w < 8 {
         return;
     }
-    let prefix = "wmos@kernel:~$ ";
-    let mut line_buf = StackBuf::<128>::new();
+    let prefix = term.prompt_str();
+    let mut line_buf = StackBuf::<256>::new();
     let _ = write!(line_buf, "{}{}", prefix, term.input_str());
     draw_clipped_line(fb, x, y, max_w, max_y, line_buf.as_str(), color::TEXT_PRIMARY);
 
@@ -1448,7 +1819,7 @@ fn draw_prompt_line(
                 .copied()
                 .map(|b| b as char)
                 .unwrap_or(' ');
-            fb.draw_char(caret_x, y, under, color::TERM_BG, Some(color::TERM_CYAN));
+            fb.draw_char(caret_x, y, under, pal.term_bg, Some(color::TERM_CYAN));
         }
     }
 }
@@ -1458,13 +1829,14 @@ fn render_terminal_content(
     win: &Window,
     term: &TerminalState,
     blink_on: bool,
+    pal: ThemePalette,
 ) {
     let Some((tx, ty, tw, th)) = terminal_pane_rect(win) else {
         return;
     };
 
-    fb.fill_rect(tx, ty, tw, th, color::TERM_BG);
-    fb.draw_rect_outline(tx, ty, tw, th, 1, color::WIN_BORDER);
+    fb.fill_rect(tx, ty, tw, th, pal.term_bg);
+    fb.draw_rect_outline(tx, ty, tw, th, 1, pal.win_border);
 
     let x = tx + 10;
     let y0 = ty + 10;
@@ -1485,7 +1857,7 @@ fn render_terminal_content(
         }
     }
 
-    draw_prompt_line(fb, x, y, max_w, max_y, term, blink_on);
+    draw_prompt_line(fb, x, y, max_w, max_y, term, blink_on, pal);
 }
 
 fn render_terminal_prompt_only(
@@ -1493,6 +1865,7 @@ fn render_terminal_prompt_only(
     win: &Window,
     term: &TerminalState,
     blink_on: bool,
+    pal: ThemePalette,
 ) {
     let Some((tx, ty, tw, th)) = terminal_pane_rect(win) else {
         return;
@@ -1512,6 +1885,6 @@ fn render_terminal_prompt_only(
         return;
     }
 
-    fb.fill_rect(x, y, max_w, 10, color::TERM_BG);
-    draw_prompt_line(fb, x, y, max_w, max_y, term, blink_on);
+    fb.fill_rect(x, y, max_w, 10, pal.term_bg);
+    draw_prompt_line(fb, x, y, max_w, max_y, term, blink_on, pal);
 }

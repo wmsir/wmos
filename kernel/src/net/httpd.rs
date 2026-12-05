@@ -10,6 +10,7 @@ use crate::fs;
 use crate::license;
 use crate::net;
 use crate::sandbox;
+use crate::serial_println;
 use crate::task;
 
 /// TCP listening port for the embedded Appliance & AI Agent HTTP/1.1 API server.
@@ -65,6 +66,7 @@ static HTTPD: HttpdLock = HttpdLock {
 };
 
 static REQUEST_COUNT: AtomicU64 = AtomicU64::new(0);
+static ENABLED: AtomicBool = AtomicBool::new(false);
 
 struct IrqGuard<'a> {
     lock: &'a HttpdLock,
@@ -139,7 +141,7 @@ fn send_tcp_seg(
     let _ = net::send_ipv4_packet(peer_mac, peer_ip, IP_PROTO_TCP, &buf[..tcp_len]);
 }
 
-/// Initializes the embedded HTTP/1.1 server connection table on port [`HTTP_PORT`].
+/// Initializes the embedded HTTP/1.1 server connection table in standby (personal mode).
 pub fn init() {
     let mut guard = IrqGuard::acquire(&HTTPD);
     let conns = guard.conns_mut();
@@ -148,6 +150,29 @@ pub fn init() {
         conns.push(HttpConn::empty());
     }
     REQUEST_COUNT.store(0, Ordering::Release);
+    ENABLED.store(false, Ordering::Release);
+}
+
+/// Returns `true` when the optional HTTP/1.1 backend server on [`HTTP_PORT`] is enabled.
+#[inline]
+pub fn is_enabled() -> bool {
+    ENABLED.load(Ordering::Acquire)
+}
+
+/// Enables or disables the optional HTTP/1.1 server on [`HTTP_PORT`].
+pub fn set_enabled(on: bool) {
+    let prev = ENABLED.swap(on, Ordering::AcqRel);
+    if !on {
+        let mut guard = IrqGuard::acquire(&HTTPD);
+        for conn in guard.conns_mut().iter_mut() {
+            *conn = HttpConn::empty();
+        }
+        if prev {
+            serial_println!("[wmos] httpd stopped");
+        }
+    } else if !prev {
+        serial_println!("[wmos] httpd started port={}", HTTP_PORT);
+    }
 }
 
 /// Returns total HTTP requests handled since initialization.
@@ -324,7 +349,7 @@ fn build_http_response(method: &str, path: &str, caps_header: &str, body: &str) 
 
 /// Processes an incoming TCP segment destined for [`HTTP_PORT`].
 pub fn on_tcp_packet(src_ip: [u8; 4], src_mac: [u8; 6], tcp_bytes: &[u8]) {
-    if tcp_bytes.len() < 20 {
+    if !is_enabled() || tcp_bytes.len() < 20 {
         return;
     }
 

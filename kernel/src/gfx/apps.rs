@@ -4,11 +4,13 @@ use alloc::vec::Vec;
 
 use crate::drivers::keyboard::KeyEvent;
 use crate::fs;
-use crate::gfx::color::{self, Color};
+use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
+use crate::gfx::plugin::UiPluginId;
 use crate::gfx::ui::{BORDER_W, Window};
 use crate::iot::{self, DeviceKind};
-use crate::net;
+use crate::license;
+use crate::net::{self, httpd};
 
 const TOOLBAR_H: usize = 28;
 
@@ -441,8 +443,16 @@ pub enum FilesAction {
     OpenFile(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FilesFilter {
+    All,
+    Home,
+    Disk,
+}
+
 pub struct FilesApp {
-    entries: Vec<(String, bool, usize)>,
+    entries: Vec<(String, bool, bool, usize)>,
+    filter: FilesFilter,
     selected: Option<usize>,
     scroll: usize,
     next_note_id: usize,
@@ -453,6 +463,7 @@ impl FilesApp {
     pub fn new() -> Self {
         let mut app = Self {
             entries: Vec::new(),
+            filter: FilesFilter::All,
             selected: None,
             scroll: 0,
             next_note_id: 1,
@@ -464,11 +475,23 @@ impl FilesApp {
 
     pub fn refresh(&mut self) {
         self.entries.clear();
-        for entry in fs::list() {
-            self.entries.push((entry.name, false, entry.size));
+        if self.filter == FilesFilter::All {
+            for dir in fs::list_dirs() {
+                self.entries.push((dir, false, true, 0));
+            }
         }
-        for entry in fs::list_disk() {
-            self.entries.push((entry.name, true, entry.size));
+        if self.filter != FilesFilter::Disk {
+            for entry in fs::list() {
+                if self.filter == FilesFilter::Home && !entry.name.starts_with("home/") {
+                    continue;
+                }
+                self.entries.push((entry.name, false, false, entry.size));
+            }
+        }
+        if self.filter != FilesFilter::Home {
+            for entry in fs::list_disk() {
+                self.entries.push((entry.name, true, false, entry.size));
+            }
         }
         if self.entries.is_empty() {
             self.selected = None;
@@ -505,7 +528,11 @@ impl FilesApp {
         if my >= by && my < by + 18 {
             if mx >= ox + 8 && mx < ox + 52 {
                 if let Some(idx) = self.selected {
-                    if let Some((name, _, _)) = self.entries.get(idx) {
+                    if let Some((name, _, is_dir, _)) = self.entries.get(idx) {
+                        if *is_dir {
+                            self.status = "Directory";
+                            return (true, None);
+                        }
                         self.status = "Opened";
                         return (true, Some(FilesAction::OpenFile(name.clone())));
                     }
@@ -522,7 +549,7 @@ impl FilesApp {
                         self.selected = self
                             .entries
                             .iter()
-                            .position(|(n, is_disk, _)| !*is_disk && n == &candidate);
+                            .position(|(n, is_disk, is_dir, _)| !*is_disk && !*is_dir && n == &candidate);
                         self.status = "Created";
                         return (true, None);
                     }
@@ -530,7 +557,19 @@ impl FilesApp {
             }
             if mx >= ox + 104 && mx < ox + 144 {
                 if let Some(idx) = self.selected {
-                    if let Some((name, is_disk, _)) = self.entries.get(idx).cloned() {
+                    if let Some((name, is_disk, is_dir, _)) = self.entries.get(idx).cloned() {
+                        if is_dir {
+                            match fs::rmdir(name.as_str()) {
+                                Ok(()) => {
+                                    self.refresh();
+                                    self.status = "Removed dir";
+                                }
+                                Err(_) => {
+                                    self.status = "Non-empty";
+                                }
+                            }
+                            return (true, None);
+                        }
                         if is_disk && is_disk_readonly_path(name.as_str()) {
                             self.status = "Protected";
                             return (true, None);
@@ -554,6 +593,20 @@ impl FilesApp {
                 self.status = "Refreshed";
                 return (true, None);
             }
+            if mx >= ox + 220 && mx < ox + 266 {
+                self.filter = match self.filter {
+                    FilesFilter::All => FilesFilter::Home,
+                    FilesFilter::Home => FilesFilter::Disk,
+                    FilesFilter::Disk => FilesFilter::All,
+                };
+                self.refresh();
+                self.status = match self.filter {
+                    FilesFilter::All => "All",
+                    FilesFilter::Home => "Home",
+                    FilesFilter::Disk => "Disk",
+                };
+                return (true, None);
+            }
         }
 
         let ex = ox + 6;
@@ -565,7 +618,9 @@ impl FilesApp {
             let idx = self.scroll + row;
             if idx < self.entries.len() {
                 self.selected = Some(idx);
-                self.status = if self.entries[idx].1 {
+                self.status = if self.entries[idx].2 {
+                    "Directory"
+                } else if self.entries[idx].1 {
                     if is_disk_readonly_path(self.entries[idx].0.as_str()) {
                         "Protected"
                     } else {
@@ -594,17 +649,23 @@ impl FilesApp {
         fb.draw_hline(ox, oy + TOOLBAR_H, cw, color::WIN_BORDER);
 
         let by = oy + 5;
-        if ox + 220 < ox + cw {
+        let scope_lbl = match self.filter {
+            FilesFilter::All => "All",
+            FilesFilter::Home => "Home",
+            FilesFilter::Disk => "Disk",
+        };
+        if ox + 270 < ox + cw {
             draw_button(fb, ox + 8, by, 44, 18, "Open", color::TASKBAR_TAB_ACTIVE);
             draw_button(fb, ox + 58, by, 40, 18, "New", color::TASKBAR_TAB_INACTIVE);
             draw_button(fb, ox + 104, by, 40, 18, "Del", color::TASKBAR_TAB_INACTIVE);
             draw_button(fb, ox + 150, by, 64, 18, "Refresh", color::TASKBAR_TAB_INACTIVE);
+            draw_button(fb, ox + 220, by, 46, 18, scope_lbl, color::ACCENT);
         }
 
         let badge = format!("{} | {}", self.entries.len(), self.status);
         let bw = badge.len() * 8;
-        if cw > 224 + bw {
-            let bcol = if self.status == "Read-only" || self.status == "Protected" {
+        if cw > 274 + bw {
+            let bcol = if self.status == "Protected" || self.status == "Non-empty" {
                 color::TERM_AMBER
             } else {
                 color::TERM_CYAN
@@ -627,21 +688,27 @@ impl FilesApp {
         let max_rows = eh.saturating_sub(8) / row_h;
         let max_cols = ew.saturating_sub(16) / 8;
 
-        for (r, (name, is_disk, size)) in self.entries.iter().skip(self.scroll).take(max_rows).enumerate() {
+        for (r, (name, is_disk, is_dir, size)) in
+            self.entries.iter().skip(self.scroll).take(max_rows).enumerate()
+        {
             let idx = self.scroll + r;
             let ry = ey + 4 + r * row_h;
             if self.selected == Some(idx) {
                 fb.fill_rect(ex + 2, ry, ew.saturating_sub(4), row_h, color::TASKBAR_TAB_ACTIVE);
             }
 
-            let (tag, tag_col) = if *is_disk {
+            let (tag, tag_col) = if *is_dir {
+                ("[DIR ]", color::TERM_AMBER)
+            } else if *is_disk {
                 ("[DISK]", color::TERM_CYAN)
             } else {
                 ("[RAM ]", color::TERM_GREEN)
             };
             fb.draw_str(ex + 6, ry + 4, tag, tag_col, None);
 
-            let size_str = if *size >= 1024 {
+            let size_str = if *is_dir {
+                String::from("<dir>")
+            } else if *size >= 1024 {
                 format!("{}K", size / 1024)
             } else {
                 format!("{}B", size)
@@ -886,6 +953,405 @@ impl IotApp {
             for (ci, ch_val) in line2.chars().take(max_cols).enumerate() {
                 fb.draw_char(ex + 10 + ci * 8, ry + 32, ch_val, color::TERM_CYAN, None);
             }
+        }
+    }
+}
+
+/// 64-bit integer macOS-style Calculator app (`no_std`, zero floats).
+pub struct CalculatorApp {
+    acc: i64,
+    cur: i64,
+    pending_op: Option<char>,
+    fresh_input: bool,
+    error: bool,
+}
+
+const CALC_KEYS: [[&str; 4]; 5] = [
+    ["C", "+/-", "%", "/"],
+    ["7", "8", "9", "*"],
+    ["4", "5", "6", "-"],
+    ["1", "2", "3", "+"],
+    ["0", "BS", "=", "="],
+];
+
+impl CalculatorApp {
+    pub fn new() -> Self {
+        Self {
+            acc: 0,
+            cur: 0,
+            pending_op: None,
+            fresh_input: true,
+            error: false,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.acc = 0;
+        self.cur = 0;
+        self.pending_op = None;
+        self.fresh_input = true;
+        self.error = false;
+    }
+
+    fn apply_op(&mut self) {
+        let Some(op) = self.pending_op else {
+            self.acc = self.cur;
+            return;
+        };
+        let res = match op {
+            '+' => self.acc.checked_add(self.cur),
+            '-' => self.acc.checked_sub(self.cur),
+            '*' => self.acc.checked_mul(self.cur),
+            '/' => {
+                if self.cur == 0 {
+                    None
+                } else {
+                    self.acc.checked_div(self.cur)
+                }
+            }
+            '%' => {
+                if self.cur == 0 {
+                    None
+                } else {
+                    self.acc.checked_rem(self.cur)
+                }
+            }
+            _ => Some(self.cur),
+        };
+        match res {
+            Some(v) => {
+                self.acc = v;
+                self.cur = v;
+                self.error = false;
+            }
+            None => {
+                self.error = true;
+                self.pending_op = None;
+            }
+        }
+    }
+
+    fn press_token(&mut self, tok: &str) -> bool {
+        match tok {
+            "C" => {
+                self.clear();
+                true
+            }
+            "+/-" => {
+                if !self.error {
+                    self.cur = self.cur.saturating_neg();
+                }
+                true
+            }
+            "BS" => {
+                if !self.error && !self.fresh_input {
+                    self.cur /= 10;
+                }
+                true
+            }
+            "+" | "-" | "*" | "/" | "%" => {
+                if self.error {
+                    return false;
+                }
+                if !self.fresh_input && self.pending_op.is_some() {
+                    self.apply_op();
+                } else {
+                    self.acc = self.cur;
+                }
+                self.pending_op = tok.chars().next();
+                self.fresh_input = true;
+                true
+            }
+            "=" => {
+                if !self.error {
+                    self.apply_op();
+                    self.pending_op = None;
+                    self.fresh_input = true;
+                }
+                true
+            }
+            d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => {
+                if self.error {
+                    self.clear();
+                }
+                let digit = (d.as_bytes()[0] - b'0') as i64;
+                if self.fresh_input {
+                    self.cur = digit;
+                    self.fresh_input = false;
+                } else if let Some(next) = self.cur.checked_mul(10).and_then(|v| {
+                    if self.cur < 0 {
+                        v.checked_sub(digit)
+                    } else {
+                        v.checked_add(digit)
+                    }
+                }) {
+                    self.cur = next;
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn handle_key(&mut self, ev: KeyEvent) -> bool {
+        match ev {
+            KeyEvent::Char(b) if b.is_ascii_digit() => {
+                let s = [b];
+                if let Ok(tok) = core::str::from_utf8(&s) {
+                    return self.press_token(tok);
+                }
+                false
+            }
+            KeyEvent::Char(b'+') => self.press_token("+"),
+            KeyEvent::Char(b'-') => self.press_token("-"),
+            KeyEvent::Char(b'*') => self.press_token("*"),
+            KeyEvent::Char(b'/') => self.press_token("/"),
+            KeyEvent::Char(b'%') => self.press_token("%"),
+            KeyEvent::Char(b'=') | KeyEvent::Enter => self.press_token("="),
+            KeyEvent::Char(b'c') | KeyEvent::Char(b'C') | KeyEvent::Escape => self.press_token("C"),
+            KeyEvent::Backspace => self.press_token("BS"),
+            _ => false,
+        }
+    }
+
+    pub fn handle_mouse(
+        &mut self,
+        win: &Window,
+        mx: usize,
+        my: usize,
+        just_pressed: bool,
+    ) -> bool {
+        if !just_pressed {
+            return false;
+        }
+        let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        if cw < 120 || ch < 180 {
+            return false;
+        }
+        let pad = 10usize;
+        let gx0 = ox + pad;
+        let gy0 = oy + 52;
+        let gw = cw.saturating_sub(pad * 2);
+        let gh = ch.saturating_sub(62);
+        let cell_w = gw / 4;
+        let cell_h = gh / 5;
+        if mx < gx0 || my < gy0 || cell_w < 12 || cell_h < 12 {
+            return false;
+        }
+        let col = (mx - gx0) / cell_w;
+        let row = (my - gy0) / cell_h;
+        if col >= 4 || row >= 5 {
+            return false;
+        }
+        self.press_token(CALC_KEYS[row][col])
+    }
+
+    pub fn render(&self, fb: &mut Framebuffer, win: &Window, pal: ThemePalette) {
+        let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        if cw < 120 || ch < 160 {
+            return;
+        }
+
+        fb.fill_rect(ox, oy, cw, ch, pal.win_bg);
+        let pad = 10usize;
+        let disp_w = cw.saturating_sub(pad * 2);
+        fb.fill_rounded_rect(ox + pad, oy + 8, disp_w, 36, 6, pal.term_bg);
+        fb.draw_rounded_rect_outline(ox + pad, oy + 8, disp_w, 36, 6, pal.win_border);
+
+        let disp = if self.error {
+            String::from("Error")
+        } else {
+            format!("{}", self.cur)
+        };
+        let max_c = disp_w.saturating_sub(16) / 8;
+        let shown_c = disp.len().min(max_c);
+        let dx = ox + pad + disp_w.saturating_sub(shown_c * 8 + 10);
+        for (i, ch_val) in disp.chars().take(max_c).enumerate() {
+            fb.draw_char(dx + i * 8, oy + 22, ch_val, color::TEXT_PRIMARY, None);
+        }
+
+        let gx0 = ox + pad;
+        let gy0 = oy + 52;
+        let gw = disp_w;
+        let gh = ch.saturating_sub(62);
+        let cell_w = gw / 4;
+        let cell_h = gh / 5;
+        let orange = Color::rgb(245, 158, 11);
+
+        for row in 0..5 {
+            for col in 0..4 {
+                if row == 4 && col == 3 {
+                    continue;
+                }
+                let tok = CALC_KEYS[row][col];
+                let bx = gx0 + col * cell_w + 2;
+                let by = gy0 + row * cell_h + 2;
+                let bw = if row == 4 && col == 2 {
+                    cell_w * 2 - 4
+                } else {
+                    cell_w.saturating_sub(4)
+                };
+                let bh = cell_h.saturating_sub(4);
+                let bg = if col == 3 || (row == 4 && col == 2) {
+                    orange
+                } else if row == 0 {
+                    pal.title_active
+                } else {
+                    pal.surface_alt
+                };
+                let fg = if col == 3 || (row == 4 && col == 2) {
+                    color::WHITE
+                } else {
+                    pal.text_primary
+                };
+                fb.fill_rounded_rect(bx, by, bw, bh, 5, bg);
+                fb.draw_rounded_rect_outline(bx, by, bw, bh, 5, pal.win_border);
+                let tx = bx + bw.saturating_sub(tok.len() * 8) / 2;
+                let ty = by + bh.saturating_sub(8) / 2;
+                fb.draw_str(tx, ty, tok, fg, None);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SettingsAction {
+    SetUiPlugin(UiPluginId),
+    SetTheme(Theme),
+    ToggleHttpd,
+}
+
+/// Interactive macOS-style System Settings panel for Pluggable UI, Appearance, and Optional Services.
+pub struct SettingsApp;
+
+impl SettingsApp {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn handle_mouse(
+        &mut self,
+        win: &Window,
+        mx: usize,
+        my: usize,
+        just_pressed: bool,
+    ) -> Option<SettingsAction> {
+        if !just_pressed {
+            return None;
+        }
+        let (ox, oy) = win.client_origin();
+        let x0 = ox + 14;
+        let pill_w = 88usize;
+        let gap = 8usize;
+
+        // Row 1: UI Shell Plugin (y = oy + 32 .. oy + 54)
+        let r1_y = oy + 32;
+        if my >= r1_y && my < r1_y + 22 {
+            for (idx, &plugin_id) in UiPluginId::ALL.iter().enumerate() {
+                let px = x0 + idx * (pill_w + gap);
+                if mx >= px && mx < px + pill_w {
+                    return Some(SettingsAction::SetUiPlugin(plugin_id));
+                }
+            }
+        }
+
+        // Row 2: Appearance Theme (y = oy + 92 .. oy + 114)
+        let r2_y = oy + 92;
+        let themes = [Theme::Dark, Theme::Light, Theme::Ocean, Theme::Amber];
+        if my >= r2_y && my < r2_y + 22 {
+            for (idx, &th) in themes.iter().enumerate() {
+                let px = x0 + idx * (pill_w + gap);
+                if mx >= px && mx < px + pill_w {
+                    return Some(SettingsAction::SetTheme(th));
+                }
+            }
+        }
+
+        // Row 3: Optional HTTP Backend toggle (y = oy + 152 .. oy + 174)
+        let r3_y = oy + 152;
+        if my >= r3_y && my < r3_y + 22 && mx >= x0 && mx < x0 + 220 {
+            return Some(SettingsAction::ToggleHttpd);
+        }
+
+        None
+    }
+
+    pub fn render(
+        &self,
+        fb: &mut Framebuffer,
+        win: &Window,
+        active_ui: UiPluginId,
+        active_theme: Theme,
+        pal: ThemePalette,
+    ) {
+        let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        if cw < 160 || ch < 160 {
+            return;
+        }
+
+        fb.fill_rect(ox, oy, cw, ch, pal.win_bg);
+        let x0 = ox + 14;
+        let pill_w = 88usize;
+        let gap = 8usize;
+
+        fb.draw_str(x0, oy + 12, "1. Pluggable Desktop UI Shell (F2):", pal.text_primary, None);
+        let ui_labels = ["macOS", "Classic", "Terminal", "Kiosk"];
+        for (idx, &pid) in UiPluginId::ALL.iter().enumerate() {
+            let px = x0 + idx * (pill_w + gap);
+            if px + pill_w > ox + cw - 8 {
+                break;
+            }
+            let sel = pid == active_ui;
+            let bg = if sel { pal.accent } else { pal.surface_alt };
+            let fg = if sel { color::WHITE } else { pal.text_primary };
+            fb.fill_rounded_rect(px, oy + 32, pill_w, 22, 5, bg);
+            fb.draw_rounded_rect_outline(px, oy + 32, pill_w, 22, 5, pal.win_border);
+            let tx = px + pill_w.saturating_sub(ui_labels[idx].len() * 8) / 2;
+            fb.draw_str(tx, oy + 39, ui_labels[idx], fg, None);
+        }
+
+        fb.draw_str(x0, oy + 72, "2. Appearance Theme (F3):", pal.text_primary, None);
+        let themes = [Theme::Dark, Theme::Light, Theme::Ocean, Theme::Amber];
+        for (idx, &th) in themes.iter().enumerate() {
+            let px = x0 + idx * (pill_w + gap);
+            if px + pill_w > ox + cw - 8 {
+                break;
+            }
+            let sel = th == active_theme;
+            let bg = if sel { pal.accent } else { pal.surface_alt };
+            let fg = if sel { color::WHITE } else { pal.text_primary };
+            fb.fill_rounded_rect(px, oy + 92, pill_w, 22, 5, bg);
+            fb.draw_rounded_rect_outline(px, oy + 92, pill_w, 22, 5, pal.win_border);
+            let tx = px + pill_w.saturating_sub(th.name().len() * 8) / 2;
+            fb.draw_str(tx, oy + 99, th.name(), fg, None);
+        }
+
+        fb.draw_str(x0, oy + 132, "3. Optional Backend Service (Personal Mode = OFF):", pal.text_primary, None);
+        let httpd_on = httpd::is_enabled();
+        let (btn_lbl, btn_bg) = if httpd_on {
+            ("HTTP :8080 [ON] - Click Stop", color::DOT_GREEN)
+        } else {
+            ("HTTP :8080 [OFF] - Click Start", pal.surface_alt)
+        };
+        let btn_w = 220usize.min(cw.saturating_sub(28));
+        fb.fill_rounded_rect(x0, oy + 152, btn_w, 22, 5, btn_bg);
+        fb.draw_rounded_rect_outline(x0, oy + 152, btn_w, 22, 5, pal.win_border);
+        let fg = if httpd_on { color::WHITE } else { pal.text_primary };
+        fb.draw_str(x0 + 8, oy + 159, btn_lbl, fg, None);
+
+        if ch >= 245 {
+            fb.draw_hline(x0, oy + 190, cw.saturating_sub(28), pal.win_border);
+            let lic = license::info();
+            let line1 = format!("About: WMOS v8.0.0 x86_64 | Tier: {}", lic.tier.as_str());
+            let line2 = format!("HWID : {} | Mode: {}", lic.hw_id, lic.mode.as_str());
+            fb.draw_str(x0, oy + 202, line1.as_str(), pal.accent_bright, None);
+            fb.draw_str(x0, oy + 220, line2.as_str(), pal.text_muted, None);
         }
     }
 }

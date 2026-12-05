@@ -1,6 +1,7 @@
 pub mod fat32;
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::arch::asm;
@@ -31,6 +32,11 @@ struct FsLock<T> {
 unsafe impl<T> Sync for FsLock<T> {}
 
 static RAMFS: FsLock<Option<BTreeMap<String, Vec<u8>>>> = FsLock {
+    locked: AtomicBool::new(false),
+    inner: UnsafeCell::new(None),
+};
+
+static RAMDIRS: FsLock<Option<BTreeSet<String>>> = FsLock {
     locked: AtomicBool::new(false),
     inner: UnsafeCell::new(None),
 };
@@ -81,11 +87,134 @@ impl<T> Drop for IrqGuard<'_, T> {
 }
 
 fn normalize_name(raw: &str) -> Result<String, &'static str> {
-    let trimmed = raw.trim().trim_start_matches('/');
+    let trimmed = raw.trim().trim_matches('/');
     if trimmed.is_empty() || trimmed.contains("..") || trimmed.contains('\0') {
         return Err("Invalid filename");
     }
-    Ok(String::from(trimmed))
+    let mut out = String::new();
+    for seg in trimmed.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('/');
+        }
+        out.push_str(seg);
+    }
+    if out.is_empty() {
+        return Err("Invalid filename");
+    }
+    Ok(out)
+}
+
+fn ensure_parent_dirs(norm: &str) {
+    if !norm.contains('/') {
+        return;
+    }
+    let mut guard = IrqGuard::acquire(&RAMDIRS);
+    let dirs = guard.inner_mut().get_or_insert_with(BTreeSet::new);
+    let mut prefix = String::new();
+    let mut parts = norm.split('/').peekable();
+    while let Some(seg) = parts.next() {
+        if parts.peek().is_none() {
+            break;
+        }
+        if !prefix.is_empty() {
+            prefix.push('/');
+        }
+        prefix.push_str(seg);
+        if prefix != "disk" && !prefix.starts_with("disk/") {
+            dirs.insert(prefix.clone());
+        }
+    }
+}
+
+/// Creates a virtual directory (and missing parent segments) in RAMFS.
+pub fn mkdir(path: &str) -> Result<(), &'static str> {
+    let norm = normalize_name(path)?;
+    if is_disk_path(&norm) {
+        return Err("FAT32 /disk subdirectories are not supported");
+    }
+    {
+        let mut fs_guard = IrqGuard::acquire(&RAMFS);
+        let map = fs_guard.inner_mut().get_or_insert_with(BTreeMap::new);
+        if map.contains_key(&norm) {
+            return Err("File exists at path");
+        }
+    }
+    let mut guard = IrqGuard::acquire(&RAMDIRS);
+    let dirs = guard.inner_mut().get_or_insert_with(BTreeSet::new);
+    let mut prefix = String::new();
+    for seg in norm.split('/') {
+        if !prefix.is_empty() {
+            prefix.push('/');
+        }
+        prefix.push_str(seg);
+        dirs.insert(prefix.clone());
+    }
+    Ok(())
+}
+
+/// Removes an empty virtual directory from RAMFS.
+pub fn rmdir(path: &str) -> Result<(), &'static str> {
+    let norm = normalize_name(path)?;
+    if is_disk_path(&norm) {
+        return Err("Cannot remove /disk directory");
+    }
+    let child_prefix = format!("{}/", norm);
+    {
+        let mut fs_guard = IrqGuard::acquire(&RAMFS);
+        let map = fs_guard.inner_mut().get_or_insert_with(BTreeMap::new);
+        if map.keys().any(|k| k.starts_with(&child_prefix)) {
+            return Err("Directory not empty");
+        }
+    }
+    let mut guard = IrqGuard::acquire(&RAMDIRS);
+    let dirs = guard.inner_mut().get_or_insert_with(BTreeSet::new);
+    if !dirs.contains(&norm) {
+        return Err("Directory not found");
+    }
+    if dirs.iter().any(|d| d.starts_with(&child_prefix)) {
+        return Err("Directory not empty");
+    }
+    dirs.remove(&norm);
+    Ok(())
+}
+
+/// Returns `true` if `path` refers to `/`, `/disk`, or a registered RAMFS directory.
+pub fn is_dir(path: &str) -> bool {
+    let trimmed = path.trim().trim_matches('/');
+    if trimmed.is_empty() || trimmed == "." || trimmed == "disk" {
+        return true;
+    }
+    let Ok(norm) = normalize_name(trimmed) else {
+        return false;
+    };
+    if norm == "disk" {
+        return true;
+    }
+    let mut guard = IrqGuard::acquire(&RAMDIRS);
+    let dirs = guard.inner_mut().get_or_insert_with(BTreeSet::new);
+    dirs.contains(&norm)
+}
+
+/// Lists all virtual directories registered in RAMFS.
+pub fn list_dirs() -> Vec<String> {
+    let mut guard = IrqGuard::acquire(&RAMDIRS);
+    let dirs = guard.inner_mut().get_or_insert_with(BTreeSet::new);
+    dirs.iter().cloned().collect()
+}
+
+/// Copies file contents from `src` to `dst` across RAMFS or `/disk/`.
+pub fn copy(src: &str, dst: &str) -> Result<usize, &'static str> {
+    let bytes = read(src).ok_or("Source file not found")?;
+    write(dst, &bytes)
+}
+
+/// Moves or renames a file from `src` to `dst`.
+pub fn rename(src: &str, dst: &str) -> Result<(), &'static str> {
+    let _ = copy(src, dst)?;
+    remove(src)
 }
 
 #[inline]
@@ -127,8 +256,25 @@ pub fn restore_ramfs_snapshot(snap: BTreeMap<String, Vec<u8>>) {
     *guard.inner_mut() = Some(snap);
 }
 
-/// Initializes the RAMFS and seeds default files (`readme.txt`, `motd.txt`, `notes.txt`).
+/// Initializes the RAMFS, default POSIX directory hierarchy, and seed files.
 pub fn init() {
+    {
+        let mut dir_guard = IrqGuard::acquire(&RAMDIRS);
+        let dirs = dir_guard.inner_mut().get_or_insert_with(BTreeSet::new);
+        dirs.clear();
+        for &d in &[
+            "bin",
+            "etc",
+            "home",
+            "home/wmos",
+            "home/wmos/Desktop",
+            "home/wmos/Documents",
+            "tmp",
+        ] {
+            dirs.insert(String::from(d));
+        }
+    }
+
     let mut guard = IrqGuard::acquire(&RAMFS);
     let map = guard.inner_mut().get_or_insert_with(BTreeMap::new);
     map.clear();
@@ -136,24 +282,36 @@ pub fn init() {
     map.insert(
         String::from("readme.txt"),
         Vec::from(
-            &b"WMOS v7.0.0 Appliance OS + AI Agent Sandbox Runtime\n\
-               Commands: ls, cat, write, append, touch, rm, stat, license, appliance, snap, sandbox, httpd\n\
-               Root /disk/<8.3> files persist across reboots; RAMFS supports millisecond snapshots.\n"[..],
+            &b"WMOS v8.0.0 Personal Desktop OS (macOS-style Pluggable UI + Mac/Linux POSIX Shell)\n\
+               Shortcuts: F1 Spotlight | F2 Switch UI (macos/classic/terminal/kiosk) | F3 Theme\n\
+               Root /disk/<8.3> persists across reboots; backend HTTP :8080 starts only on demand ('httpd start').\n"[..],
         ),
     );
     map.insert(
         String::from("motd.txt"),
         Vec::from(
-            &b"Welcome to WMOS v7.0.0 (Vertical Appliance + AI Sandbox Runtime)!\n\
-               Hardware License, RAMFS Snapshots, Ring-3 Quotas, HTTP :8080 API, Modbus/MQTT/OTA online.\n"[..],
+            &b"Welcome to WMOS v8.0.0 Personal Desktop!\n\
+               Try: sw_vers, uname -a, neofetch, ls -la, cat readme.txt | grep POSIX, ui list, open calc.\n"[..],
         ),
     );
     map.insert(
         String::from("notes.txt"),
         Vec::from(
-            &b"WMOS Notepad\n\
-               Edit this text and click [Save] to store it in RAMFS or /disk/<8.3>.\n"[..],
+            &b"WMOS TextEdit\n\
+               Edit this note and click [Save] to store it in RAMFS or /disk/<8.3>.\n"[..],
         ),
+    );
+    map.insert(
+        String::from("etc/hostname"),
+        Vec::from(&b"wmos-mac\n"[..]),
+    );
+    map.insert(
+        String::from("etc/os-release"),
+        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"8.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v8.0.0 Personal Desktop\"\n"[..]),
+    );
+    map.insert(
+        String::from("home/wmos/welcome.txt"),
+        Vec::from(&b"Hello wmos! Home directory is ~/ (/home/wmos). Try 'ui use classic' or 'defaults write theme light'.\n"[..]),
     );
 }
 
@@ -246,6 +404,7 @@ pub fn write(name: &str, data: &[u8]) -> Result<usize, &'static str> {
         return Ok(written);
     }
 
+    ensure_parent_dirs(&norm);
     let mut guard = IrqGuard::acquire(&RAMFS);
     let map = guard.inner_mut().get_or_insert_with(BTreeMap::new);
     map.insert(norm, data.to_vec());
@@ -278,6 +437,7 @@ pub fn append(name: &str, data: &[u8]) -> Result<usize, &'static str> {
         return Ok(data.len());
     }
 
+    ensure_parent_dirs(&norm);
     let mut guard = IrqGuard::acquire(&RAMFS);
     let map = guard.inner_mut().get_or_insert_with(BTreeMap::new);
     let buf = map.entry(norm).or_default();
@@ -313,6 +473,7 @@ pub fn touch(name: &str) -> Result<(), &'static str> {
         return Ok(());
     }
 
+    ensure_parent_dirs(&norm);
     let mut guard = IrqGuard::acquire(&RAMFS);
     let map = guard.inner_mut().get_or_insert_with(BTreeMap::new);
     map.entry(norm).or_default();
