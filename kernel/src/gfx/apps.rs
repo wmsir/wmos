@@ -2446,7 +2446,7 @@ impl SettingsApp {
             fb.draw_hline(x0, oy + 252, cw.saturating_sub(28), pal.win_border);
             let lic = license::info();
             let line1 = format!(
-                "About: WMOS v17.0.0 x86_64 | {}x{} ({})",
+                "About: WMOS v18.0.0 x86_64 | {}x{} ({})",
                 fb.width(),
                 fb.height(),
                 fb.resolution_tier()

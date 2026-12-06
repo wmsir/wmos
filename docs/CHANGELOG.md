@@ -1,6 +1,6 @@
 # WMOS 变更日志 (CHANGELOG)
 
-记录 WMOS 从初始引导原型到 `v17.0.0` 及后续演进的全部里程碑与代码级变更。
+记录 WMOS 从初始引导原型到 `v18.0.0` 及后续演进的全部里程碑与代码级变更。
 
 ---
 
@@ -18,6 +18,25 @@
 
 ---
 
+## [v18.0.0] - 2026-12-07
+
+- **变更类型**：`feat` / `ci` / `docs`
+- **改动文件**：
+  - 纯 Rust `#![no_std]` 商业密码学套件与 RFC 8446 TLS 1.3 / HTTPS 协议栈：`kernel/src/crypto/mod.rs`、`kernel/src/crypto/sha256.rs`、`kernel/src/crypto/hmac.rs`（新增）、`kernel/src/crypto/x25519.rs`（新增）、`kernel/src/crypto/chacha20.rs`（新增）、`kernel/src/crypto/aes_gcm.rs`（新增）、`kernel/src/crypto/x509.rs`（新增）、`kernel/src/net/tls.rs`（新增）、`kernel/src/net/tcp.rs`、`kernel/src/net/mod.rs`、`kernel/src/main.rs`
+  - 多用户 PBKDF2-HMAC-SHA256 认证、RBAC、安全审计与 Sequoia 毛玻璃锁屏：`kernel/src/auth/mod.rs`（新增）、`kernel/src/gfx/desktop.rs`、`kernel/src/shell.rs`（`127` 条命令）
+  - 商用持久化 FAT32 嵌套子目录与 VFAT 长文件名（LFN）：`kernel/src/fs/fat32.rs`、`kernel/src/fs/mod.rs`
+  - WMOS Chrome 原生 `https://` TLS 1.3 直连、标签页省略号与界面版本/字库同步：`kernel/src/gfx/browser.rs`、`kernel/src/gfx/apps.rs`、`kernel/src/gfx/kiosk.rs`、`kernel/src/gfx/plugin.rs`、`kernel/src/gfx/font_cjk.rs`（`935` 字模）、`kernel/src/arch/syscall.rs`、`user/wmos_qjs.c`
+  - 真实 OpenSSL TLS 1.3 + 锁屏 + FAT32 LFN CI 验证与文档同步：`scripts/verify-qemu.sh`、`.github/workflows/build.yml`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **商业密码学套件与原生 RFC 8446 TLS 1.3 / HTTPS（`crypto/*`、`net/tls.rs`、`browser.rs`、`shell.rs`）**：在 `#![no_std]` 纯整数内核中零依赖实现 `HMAC`/`HKDF`/`PBKDF2-SHA256`、`X25519`、`ChaCha20-Poly1305`、`AES-128-GCM`、X.509 DER 解析与 `csprng_fill`，开机通过全套 RFC/NIST 向量自检（`[wmos] crypto tls13 selftest ok`）；实现完整 TLS 1.3 客户端（`0x1303`/`0x1301`、SNI、Finished 常量时间验签、`NewSessionTicket` 兼容、Chunked 解码、重定向与 `/disk/tlspins.cfg` 指纹钉扎），打通 Chrome 原生 `https://` 加密直连（绿锁 `TLS 1.3` 徽章 + 翡翠绿证书卡 + HTTPS 页内 `<script>` Ring-3 QuickJS 执行）及终端 `curl`/`https`/`tls`。
+  - **多用户认证、RBAC 与 macOS Sequoia 毛玻璃锁屏（`auth/mod.rs`、`desktop.rs`、`shell.rs`）**：提供 `root`/`wmos` 与动态账户管理（`useradd`/`userdel`/`passwd`/`su`/`sudo`/`lock`/`audit`，1000 轮盐值 PBKDF2 落盘 `/disk/users.cfg`），联动动态 `whoami`/`id`/Shell 提示符；新增全屏毛玻璃锁屏界面（严格阻塞键鼠直至验证解锁），命令总数增至 `127`（`sw_vers` 升至 `18.0.0` / `26M1800`）。
+  - **持久化 FAT32 嵌套子目录与 VFAT 长文件名（`fs/fat32.rs`、`fs/mod.rs`）**：支持 `/disk/` 任意 1..4 层目录创建（标准 `.`/`..` 项）与自动 VFAT `0x0F` LFN 生成/清理，保护 `/disk/EFI` 与 `/disk/boot` 并兼容 Windows/macOS/Linux `mtools` 原生读取；同步精修 Chrome 标签页省略号与终端左侧 `12px` 内边距。
+  - **CI 升级为真实 OpenSSL TLS 1.3 + 锁屏 + FAT32 LFN 全链路验证（`verify-qemu.sh`）**：必检启动标记扩至 `36` 项；启动真实 Python `ssl.TLSVersion.TLSv1_3` 服务器实测 `tls inspect`、`curl https://`、Chrome 直连 `https://wmos.test:18443/secure.html` 并执行页内 QuickJS，同时验证锁屏键入密码解锁、`mtools` 校验 `::/projects/commercial_note.txt` 与 `::/users.cfg` 及冷重启恢复。
+- **验证结果**：
+  - 本地 `tools/gen_cjk_font.ps1`（`935` 字模）+ `cargo +stable-x86_64-pc-windows-gnu clean && cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`scripts/*.sh` 纯 LF（0 `\r`）；待 `main` 与 `v18.0.0` GitHub Actions 全量实机验证。
+
+---
+
 ## [v17.0.0] - 2026-12-07
 
 - **变更类型**：`feat` / `ci` / `docs`
@@ -31,7 +50,8 @@
   - **移植真实官方 QuickJS ES2023 运行于 Ring-3 用户态（`user/wmos_qjs.c`、`user/js.rs`、`build-images.sh`）**：由 `scripts/build-images.sh` 从源码构建纯 `x86-64-v1` (SSE2-only) `musl-1.2.5` 静态库并在 `user/wmos_qjs.c` 内置纯基线 128 位除模（`__udivmodti4` 等覆盖宿主机 `amd64v3` `libgcc.a`），静态编译官方 `bellard/quickjs` 为 `/disk/bin/qjs.elf` 并通过 `objdump -d` 零 AVX/BMI/LZCNT/SSE4 非基线指令校验（放行基线安全的 `rep bsf`/`tzcnt`）（`16 MiB` 堆限、`192 KiB` 栈限、死循环中断守护）；同步加固 `syscall.rs` `MAP_FIXED` 零填充及 `idt.rs` 故障指令 8 字节诊断；支持完整 ES2023、SSE2 IEEE-754 `f64` 浮点、闭包、Promise 微任务、JSON、RegExp 与真实 RTC `Date`。
   - **终端 `js`/`qjs`/`node` 与 WMOS Chrome `<script>` 实机集成（`shell.rs`、`browser.rs`、`fs/mod.rs`、`verify-qemu.sh`）**：命令扩至 `117` 条（`sw_vers` 升至 `17.0.0` / `26M1700`），预置 `/home/wmos/Documents/demo.js`；WMOS Chrome 自动提取网页内联 `<script>` 并在 Ring-3 QuickJS DOM 模式执行，实时渲染 `QuickJS ES2023 Live Output (Ring-3)`；同步精修 `gfx/chat.rs` 广域网标题省略 `TCP ` 前缀以完整展示服务器名；CI 必检标记扩至 `35` 项并端到端实测 `demo.js`、`js -e 6*7` 与 Chrome `<script>` 实时计算。
 - **验证结果**：
-  - 本地 `tools/gen_cjk_font.ps1`（`936` 字模）+ `cargo +stable-x86_64-pc-windows-gnu clean && cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`scripts/*.sh` 纯 LF（0 `\r`）；待 `main` 与 `v17.0.0` GitHub Actions `musl-gcc` 交叉编译 QuickJS 及 QEMU 全量实机验证。
+  - 本地 `tools/gen_cjk_font.ps1`（`936` 字模）+ `cargo +stable-x86_64-pc-windows-gnu clean && cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`scripts/*.sh` 纯 LF（0 `\r`）。
+  - GitHub Actions `main` 分支 CI（[Run #47674624325](https://github.com/wmsir/wmos/actions/runs/47674624325)）与 `v17.0.0` 标签 CI（[Run #47675218017](https://github.com/wmsir/wmos/actions/runs/47675218017)）全部通过，`WMOS v17.0.0` Release（`draft=False`，8 项资产）已发布并通过独立真机截图审查（`VERDICT: SHIP`）。
 
 ---
 

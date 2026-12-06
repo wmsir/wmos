@@ -1,6 +1,7 @@
 pub mod chat;
 pub mod httpd;
 pub mod tcp;
+pub mod tls;
 
 use alloc::string::String;
 use alloc::vec::Vec;

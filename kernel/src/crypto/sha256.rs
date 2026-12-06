@@ -15,7 +15,8 @@ const H_INIT: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
 
-struct Sha256 {
+#[derive(Clone)]
+pub struct Sha256 {
     state: [u32; 8],
     bit_len: u64,
     buf: [u8; 64],
@@ -23,7 +24,7 @@ struct Sha256 {
 }
 
 impl Sha256 {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             state: H_INIT,
             bit_len: 0,
@@ -85,7 +86,7 @@ impl Sha256 {
         state[7] = state[7].wrapping_add(h);
     }
 
-    fn update(&mut self, data: &[u8]) {
+    pub fn update(&mut self, data: &[u8]) {
         let mut idx = 0usize;
         self.bit_len = self.bit_len.wrapping_add((data.len() as u64).wrapping_mul(8));
 
@@ -115,7 +116,7 @@ impl Sha256 {
         }
     }
 
-    fn finalize(mut self) -> [u8; 32] {
+    pub fn finalize(mut self) -> [u8; 32] {
         self.buf[self.buf_len] = 0x80;
         self.buf_len += 1;
 
@@ -146,16 +147,20 @@ pub fn digest(data: &[u8]) -> [u8; 32] {
     hasher.finalize()
 }
 
-/// Computes the 64-character lowercase hexadecimal SHA-256 digest of `data`.
-pub fn hex(data: &[u8]) -> String {
+/// Formats a 32-byte digest as a 64-character lowercase hexadecimal string.
+pub fn hex_of(d: &[u8; 32]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let d = digest(data);
     let mut out = String::with_capacity(64);
-    for b in d {
+    for &b in d {
         out.push(HEX[(b >> 4) as usize] as char);
         out.push(HEX[(b & 0x0F) as usize] as char);
     }
     out
+}
+
+/// Computes the 64-character lowercase hexadecimal SHA-256 digest of `data`.
+pub fn hex(data: &[u8]) -> String {
+    hex_of(&digest(data))
 }
 
 /// Verifies SHA-256 against the standard FIPS 180-4 `"abc"` test vector.

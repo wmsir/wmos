@@ -26,7 +26,7 @@ struct TcpSegment {
     payload_end: usize,
 }
 
-struct TcpStream {
+pub(crate) struct TcpStream {
     dst_ip: [u8; 4],
     dst_mac: [u8; 6],
     src_port: u16,
@@ -52,7 +52,7 @@ impl TcpStream {
         buf[8..12].copy_from_slice(&ack.to_be_bytes());
         buf[12] = 0x50;
         buf[13] = flags;
-        buf[14..16].copy_from_slice(&8192u16.to_be_bytes());
+        buf[14..16].copy_from_slice(&32768u16.to_be_bytes());
         buf[16..18].copy_from_slice(&[0, 0]);
         buf[18..20].copy_from_slice(&[0, 0]);
         if !payload.is_empty() {
@@ -150,7 +150,7 @@ impl TcpStream {
         }
     }
 
-    fn connect(dst_ip: [u8; 4], dst_port: u16) -> Result<Self, &'static str> {
+    pub(crate) fn connect(dst_ip: [u8; 4], dst_port: u16) -> Result<Self, &'static str> {
         if !net::is_up() {
             return Err("Network interface is down");
         }
@@ -203,7 +203,7 @@ impl TcpStream {
         }
     }
 
-    fn send_all(&mut self, data: &[u8]) -> Result<(), &'static str> {
+    pub(crate) fn send_all(&mut self, data: &[u8]) -> Result<(), &'static str> {
         let mut offset = 0usize;
         let mut rx_frame = [0u8; 2048];
 
@@ -245,7 +245,28 @@ impl TcpStream {
         Ok(())
     }
 
-    fn recv_some(&mut self, min_bytes: usize, timeout_ticks: u64) -> Result<Vec<u8>, &'static str> {
+    pub(crate) fn recv_exact(&mut self, exact_len: usize, timeout_ticks: u64) -> Result<Vec<u8>, &'static str> {
+        let start = pit::ticks();
+        let mut rx_frame = [0u8; 2048];
+
+        loop {
+            while let Some(seg) = self.poll_rx_frame(&mut rx_frame) {
+                self.ingest_segment(&seg, &rx_frame);
+            }
+            if self.rx_buf.len() >= exact_len {
+                return Ok(self.rx_buf.drain(..exact_len).collect());
+            }
+            if self.peer_closed {
+                return Err("TCP peer closed before expected bytes arrived");
+            }
+            if pit::ticks().wrapping_sub(start) >= timeout_ticks {
+                return Err("TCP read timed out");
+            }
+            net::wait_step();
+        }
+    }
+
+    pub(crate) fn recv_some(&mut self, min_bytes: usize, timeout_ticks: u64) -> Result<Vec<u8>, &'static str> {
         let start = pit::ticks();
         let mut rx_frame = [0u8; 2048];
 
@@ -305,7 +326,7 @@ impl TcpStream {
         self.rx_buf.drain(..).collect()
     }
 
-    fn close(&mut self) {
+    pub(crate) fn close(&mut self) {
         if !self.peer_closed {
             let _ = self.send_segment(TCP_FIN | TCP_ACK, self.snd_nxt, self.rcv_nxt, &[]);
             self.snd_nxt = self.snd_nxt.wrapping_add(1);
@@ -320,7 +341,7 @@ fn format_http_request(host_header: &str, path: &str) -> String {
         format!("/{}", path)
     };
     format!(
-        "GET {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: WMOS-Chrome/17.0\r\nConnection: close\r\n\r\n",
+        "GET {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: WMOS-Chrome/18.0\r\nConnection: close\r\n\r\n",
         clean_path, host_header
     )
 }

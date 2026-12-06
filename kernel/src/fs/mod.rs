@@ -134,11 +134,22 @@ fn ensure_parent_dirs(norm: &str) {
     }
 }
 
-/// Creates a virtual directory (and missing parent segments) in RAMFS.
+/// Creates a directory (and missing parents) in RAMFS or on mounted FAT32 `/disk/`.
 pub fn mkdir(path: &str) -> Result<(), &'static str> {
     let norm = normalize_name(path)?;
     if is_disk_path(&norm) {
-        return Err("FAT32 /disk subdirectories are not supported");
+        if is_disk_readonly() {
+            crate::serial_println!("[wmos] fs write blocked (ro)");
+            return Err("Read-only kiosk mode");
+        }
+        let rel = split_disk_rel(&norm)?;
+        {
+            let mut guard = IrqGuard::acquire(&DISKFS);
+            let vol = guard.inner_mut().as_mut().ok_or("No FAT32 disk mounted")?;
+            fat32::mkdir_path(vol, rel)?;
+        }
+        crate::serial_println!("[wmos] fs disk mkdir {} ok", norm);
+        return Ok(());
     }
     {
         let mut fs_guard = IrqGuard::acquire(&RAMFS);
@@ -198,16 +209,37 @@ pub fn is_dir(path: &str) -> bool {
     if norm == "disk" {
         return true;
     }
+    if norm.starts_with("disk/") {
+        let mut dguard = IrqGuard::acquire(&DISKFS);
+        if let Some(vol) = dguard.inner_mut().as_ref() {
+            return vol
+                .dirs
+                .iter()
+                .any(|d| d == &norm || d.eq_ignore_ascii_case(&norm));
+        }
+        return false;
+    }
     let mut guard = IrqGuard::acquire(&RAMDIRS);
     let dirs = guard.inner_mut().get_or_insert_with(BTreeSet::new);
     dirs.contains(&norm)
 }
 
-/// Lists all virtual directories registered in RAMFS.
+/// Lists all virtual directories registered in RAMFS plus mounted FAT32 `/disk/` subdirectories.
 pub fn list_dirs() -> Vec<String> {
-    let mut guard = IrqGuard::acquire(&RAMDIRS);
-    let dirs = guard.inner_mut().get_or_insert_with(BTreeSet::new);
-    dirs.iter().cloned().collect()
+    let mut out: Vec<String> = {
+        let mut guard = IrqGuard::acquire(&RAMDIRS);
+        let dirs = guard.inner_mut().get_or_insert_with(BTreeSet::new);
+        dirs.iter().cloned().collect()
+    };
+    {
+        let mut dguard = IrqGuard::acquire(&DISKFS);
+        if let Some(vol) = dguard.inner_mut().as_ref() {
+            out.extend(vol.dirs.iter().cloned());
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Copies file contents from `src` to `dst` across RAMFS or `/disk/`.
@@ -500,12 +532,17 @@ fn is_disk_path(norm: &str) -> bool {
     norm == "disk" || norm.starts_with("disk/")
 }
 
-fn split_disk_root(norm: &str) -> Result<&str, &'static str> {
+fn split_disk_rel(norm: &str) -> Result<&str, &'static str> {
     let Some(rest) = norm.strip_prefix("disk/") else {
-        return Err("Protected disk subdirectory (root /disk/<8.3> only)");
+        return Err("Invalid /disk path");
     };
-    if rest.is_empty() || rest.contains('/') {
-        return Err("Protected disk subdirectory (root /disk/<8.3> only)");
+    if rest.is_empty() {
+        return Err("Invalid /disk path");
+    }
+    // Protect bootloader firmware directories on the EFI System Partition
+    let top = rest.split('/').next().unwrap_or("");
+    if top.eq_ignore_ascii_case("EFI") || top.eq_ignore_ascii_case("boot") {
+        return Err("Protected bootloader directory on /disk");
     }
     Ok(rest)
 }
@@ -578,7 +615,7 @@ pub fn init() {
     map.insert(
         String::from("readme.txt"),
         Vec::from(
-            &b"WMOS v17.0.0 Sequoia Personal Desktop (Ring-3 QuickJS ES2023 + WMOS QQ + Chrome + 4K Photo)\n\
+            &b"WMOS v18.0.0 Commercial Workstation (RFC 8446 TLS 1.3 + PBKDF2 Auth + FAT32 LFN + QuickJS ES2023 + QQ + Chrome)\n\
                Shortcuts: F1 Spotlight | F2 UI | F3 Theme | F4 Desktop | F5 Launchpad | Alt+Tab\n\
                Apps: js / qjs / node / qq / chrome / ping / telnet / brew / apt / winget / wallpaper.\n"[..],
         ),
@@ -586,7 +623,7 @@ pub fn init() {
     map.insert(
         String::from("motd.txt"),
         Vec::from(
-            &b"Welcome to WMOS v17.0.0 Sequoia Personal Desktop (zh_CN.UTF-8 / en_US.UTF-8)!\n\
+            &b"Welcome to WMOS v18.0.0 Commercial Workstation (zh_CN.UTF-8 / en_US.UTF-8)!\n\
                Try: js /home/wmos/Documents/demo.js, qq, chrome, wallpaper set 4k, lang zh|en.\n"[..],
         ),
     );
@@ -600,7 +637,7 @@ pub fn init() {
     map.insert(
         String::from("home/wmos/Documents/cn_guide.txt"),
         Vec::from(
-            "欢迎使用 WMOS v17.0.0 中文个人桌面操作系统！\n\
+            "欢迎使用 WMOS v18.0.0 商用级桌面操作系统！\n\
              - 真实 QuickJS ES2023 引擎：运行于硬件隔离 Ring-3（SSE2 浮点 + Linux/musl 系统调用），支持 js/node 与浏览器 <script>。\n\
              - 企鹅聊 QQ：支持局域网 UDP :19999 自动发现直连与广域网 TCP :19998 实时跨网聊天。\n\
              - 原生谷歌浏览器：支持标签页、HTTP 真实网页浏览、QuickJS 脚本执行、4K 相片预览与一键设为壁纸。\n\
@@ -690,7 +727,7 @@ pub fn init() {
     );
     map.insert(
         String::from("etc/os-release"),
-        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"17.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v17.0.0 Personal Desktop\"\n"[..]),
+        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"18.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v18.0.0 Commercial Workstation\"\n"[..]),
     );
     map.insert(
         String::from("home/wmos/welcome.txt"),
@@ -769,7 +806,7 @@ pub fn read_to_string(name: &str) -> Option<String> {
     })
 }
 
-/// Writes `data` to `name` in RAMFS or root `/disk/<8.3>` FAT32 storage.
+/// Writes `data` to `name` in RAMFS or nested `/disk/` FAT32 storage (with automatic VFAT LFN).
 pub fn write(name: &str, data: &[u8]) -> Result<usize, &'static str> {
     let norm = normalize_name(name)?;
     if is_disk_path(&norm) {
@@ -777,11 +814,11 @@ pub fn write(name: &str, data: &[u8]) -> Result<usize, &'static str> {
             crate::serial_println!("[wmos] fs write blocked (ro)");
             return Err("Read-only kiosk mode");
         }
-        let rest = split_disk_root(&norm)?;
+        let rel = split_disk_rel(&norm)?;
         let written = {
             let mut guard = IrqGuard::acquire(&DISKFS);
             let vol = guard.inner_mut().as_mut().ok_or("No FAT32 disk mounted")?;
-            fat32::write_root_file(vol, rest, data)?
+            fat32::write_path(vol, rel, data)?
         };
         crate::serial_println!("[wmos] fs disk write {} ok ({} B)", norm, written);
         return Ok(written);
@@ -794,7 +831,7 @@ pub fn write(name: &str, data: &[u8]) -> Result<usize, &'static str> {
     Ok(data.len())
 }
 
-/// Appends `data` to `name` in RAMFS or root `/disk/<8.3>` FAT32 storage.
+/// Appends `data` to `name` in RAMFS or nested `/disk/` FAT32 storage.
 pub fn append(name: &str, data: &[u8]) -> Result<usize, &'static str> {
     let norm = normalize_name(name)?;
     if is_disk_path(&norm) {
@@ -802,7 +839,7 @@ pub fn append(name: &str, data: &[u8]) -> Result<usize, &'static str> {
             crate::serial_println!("[wmos] fs write blocked (ro)");
             return Err("Read-only kiosk mode");
         }
-        let rest = split_disk_root(&norm)?;
+        let rel = split_disk_rel(&norm)?;
         let total = {
             let mut guard = IrqGuard::acquire(&DISKFS);
             let vol = guard.inner_mut().as_mut().ok_or("No FAT32 disk mounted")?;
@@ -814,7 +851,7 @@ pub fn append(name: &str, data: &[u8]) -> Result<usize, &'static str> {
                 .and_then(|rec| fat32::read_file(vol, rec))
                 .unwrap_or_default();
             combined.extend_from_slice(data);
-            fat32::write_root_file(vol, rest, &combined)?
+            fat32::write_path(vol, rel, &combined)?
         };
         crate::serial_println!("[wmos] fs disk write {} ok ({} B)", norm, total);
         return Ok(data.len());
@@ -828,7 +865,7 @@ pub fn append(name: &str, data: &[u8]) -> Result<usize, &'static str> {
     Ok(data.len())
 }
 
-/// Creates an empty file at `name` in RAMFS or root `/disk/<8.3>` FAT32 storage if absent.
+/// Creates an empty file at `name` in RAMFS or nested `/disk/` FAT32 storage if absent.
 pub fn touch(name: &str) -> Result<(), &'static str> {
     let norm = normalize_name(name)?;
     if is_disk_path(&norm) {
@@ -836,7 +873,7 @@ pub fn touch(name: &str) -> Result<(), &'static str> {
             crate::serial_println!("[wmos] fs write blocked (ro)");
             return Err("Read-only kiosk mode");
         }
-        let rest = split_disk_root(&norm)?;
+        let rel = split_disk_rel(&norm)?;
         let mut created = false;
         {
             let mut guard = IrqGuard::acquire(&DISKFS);
@@ -846,7 +883,7 @@ pub fn touch(name: &str) -> Result<(), &'static str> {
                 .iter()
                 .any(|f| f.path == norm || f.path.eq_ignore_ascii_case(&norm));
             if !exists {
-                fat32::write_root_file(vol, rest, &[])?;
+                fat32::write_path(vol, rel, &[])?;
                 created = true;
             }
         }
@@ -863,7 +900,7 @@ pub fn touch(name: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Removes `name` from RAMFS or root `/disk/<8.3>` FAT32 storage.
+/// Removes `name` from RAMFS or nested `/disk/` FAT32 storage.
 pub fn remove(name: &str) -> Result<(), &'static str> {
     let norm = normalize_name(name)?;
     if is_disk_path(&norm) {
@@ -871,11 +908,11 @@ pub fn remove(name: &str) -> Result<(), &'static str> {
             crate::serial_println!("[wmos] fs write blocked (ro)");
             return Err("Read-only kiosk mode");
         }
-        let rest = split_disk_root(&norm)?;
+        let rel = split_disk_rel(&norm)?;
         {
             let mut guard = IrqGuard::acquire(&DISKFS);
             let vol = guard.inner_mut().as_mut().ok_or("No FAT32 disk mounted")?;
-            fat32::delete_root_file(vol, rest)?;
+            fat32::delete_path(vol, rel)?;
         }
         crate::serial_println!("[wmos] fs disk rm {} ok", norm);
         return Ok(());

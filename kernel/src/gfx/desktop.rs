@@ -144,6 +144,8 @@ pub struct DesktopState {
     mouse_logged: bool,
     last_cursor_blink: bool,
     last_mouse_pos: (usize, usize),
+    lock_password: String,
+    lock_error: Option<String>,
 }
 
 impl DesktopState {
@@ -229,6 +231,8 @@ impl DesktopState {
             mouse_logged: false,
             last_cursor_blink: true,
             last_mouse_pos: (init_mx, init_my),
+            lock_password: String::new(),
+            lock_error: None,
         };
 
         desktop.sync_window_titles();
@@ -334,6 +338,36 @@ impl DesktopState {
 
     pub fn handle_key(&mut self, ev: KeyEvent) {
         if self.summary.fb.addr.is_null() || self.fb.width() == 0 || self.fb.height() == 0 {
+            return;
+        }
+
+        if crate::auth::is_locked() {
+            match ev {
+                KeyEvent::Backspace => {
+                    self.lock_password.pop();
+                    self.lock_error = None;
+                    self.redraw_full_with_cursor();
+                }
+                KeyEvent::Enter => {
+                    match crate::auth::unlock_with_password(&self.lock_password) {
+                        Ok(()) => {
+                            self.lock_password.clear();
+                            self.lock_error = None;
+                        }
+                        Err(msg) => {
+                            self.lock_password.clear();
+                            self.lock_error = Some(String::from(msg));
+                        }
+                    }
+                    self.redraw_full_with_cursor();
+                }
+                KeyEvent::Char(b) if (0x20..=0x7E).contains(&b) && self.lock_password.len() < 32 => {
+                    self.lock_password.push(b as char);
+                    self.lock_error = None;
+                    self.redraw_full_with_cursor();
+                }
+                _ => {}
+            }
             return;
         }
 
@@ -641,6 +675,18 @@ impl DesktopState {
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
                 self.fb.present_all();
             }
+            ShellAction::LockScreen => {
+                crate::auth::lock_screen();
+                self.lock_password.clear();
+                self.lock_error = None;
+                self.menu_open = None;
+                self.spotlight_open = false;
+                self.control_center_open = false;
+                self.launchpad_open = false;
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+            }
             _ if keyboard::has_pending()
                 && !need_open_or_focus
                 && matches!(ev, KeyEvent::Char(_) | KeyEvent::Backspace | KeyEvent::Delete) =>
@@ -664,7 +710,12 @@ impl DesktopState {
                     self.last_cursor_blink,
                     self.theme.palette(),
                 );
-                if self.menu_open.is_some() {
+                if crate::auth::is_locked() {
+            self.draw_lock_screen_overlay();
+            return;
+        }
+
+        if self.menu_open.is_some() {
                     self.draw_open_menu();
                 }
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
@@ -689,7 +740,7 @@ impl DesktopState {
             crate::serial_println!("[wmos] mouse active ({}, {})", mx, my);
         }
 
-        if self.ui_plugin == UiPluginId::Kiosk {
+        if self.ui_plugin == UiPluginId::Kiosk || crate::auth::is_locked() {
             self.prev_buttons = ms.buttons;
             self.last_mouse_pos = (mx, my);
             return;
@@ -844,7 +895,12 @@ impl DesktopState {
                         need_full_redraw = true;
                     }
                     _ => {
-                        if self.menu_open.is_some() {
+                        if crate::auth::is_locked() {
+            self.draw_lock_screen_overlay();
+            return;
+        }
+
+        if self.menu_open.is_some() {
                             self.menu_open = None;
                             need_full_redraw = true;
                         } else if self.ui_plugin != UiPluginId::Terminal {
@@ -1292,7 +1348,12 @@ impl DesktopState {
                 self.last_mouse_pos,
             );
             plugin::get_plugin(self.ui_plugin).draw_chrome(&mut self.fb, &ctx);
-            if self.menu_open.is_some() {
+            if crate::auth::is_locked() {
+            self.draw_lock_screen_overlay();
+            return;
+        }
+
+        if self.menu_open.is_some() {
                 self.draw_open_menu();
             }
             if h >= 36 {
@@ -1448,7 +1509,12 @@ impl DesktopState {
             self.fb.present_rect(0, 0, w, MACOS_MENU_BAR_H);
         } else {
             plugin::get_plugin(self.ui_plugin).draw_chrome(&mut self.fb, &ctx);
-            if self.menu_open.is_some() {
+            if crate::auth::is_locked() {
+            self.draw_lock_screen_overlay();
+            return;
+        }
+
+        if self.menu_open.is_some() {
                 self.draw_open_menu();
             }
             if self.ui_plugin == UiPluginId::Classic && h >= 36 {
@@ -1702,6 +1768,11 @@ impl DesktopState {
             plug.draw_chrome(&mut self.fb, &ctx);
         }
 
+        if crate::auth::is_locked() {
+            self.draw_lock_screen_overlay();
+            return;
+        }
+
         if self.menu_open.is_some() {
             self.draw_open_menu();
         }
@@ -1719,6 +1790,173 @@ impl DesktopState {
         }
         if self.toast.is_some() && !self.spotlight_open && !self.control_center_open && !self.launchpad_open {
             self.draw_toast_overlay();
+        }
+    }
+
+    fn draw_lock_screen_overlay(&mut self) {
+        let w = self.fb.width();
+        let h = self.fb.height();
+        let user = crate::auth::current_user();
+        let dt = crate::arch::rtc::read();
+
+        // Frosted dark glass veil over the active 4K Sequoia wallpaper
+        self.fb
+            .fill_rect_alpha(0, 0, w, h, Color::rgb(8, 12, 22), 165);
+
+        // Top Sequoia lock screen date & large RTC clock
+        let mut date_buf = StackBuf::<40>::new();
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v18.0.0", dt.year, dt.month, dt.day);
+        self.fb.draw_str_centered_shadowed(
+            0,
+            h / 7,
+            w,
+            date_buf.as_str(),
+            Color::rgb(215, 225, 242),
+        );
+
+        let mut time_buf = StackBuf::<16>::new();
+        let _ = write!(time_buf, "{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second);
+        let clock_w = time_buf.as_str().len() * 24;
+        let clock_x = w.saturating_sub(clock_w) / 2;
+        self.fb.draw_str_scaled(
+            clock_x,
+            h / 7 + 26,
+            time_buf.as_str(),
+            Color::rgb(248, 251, 255),
+            None,
+            3,
+        );
+
+        // Centered frosted glass authentication card
+        let cw = 360usize.min(w.saturating_sub(40));
+        let ch = 228usize;
+        let cx = (w.saturating_sub(cw)) / 2;
+        let cy = (h.saturating_sub(ch)) / 2 + 28;
+
+        self.fb.draw_soft_shadow(cx, cy, cw, ch, 16, 12, 6, 130);
+        self.fb.draw_glass_panel(
+            cx,
+            cy,
+            cw,
+            ch,
+            16,
+            Color::rgb(22, 30, 46),
+            210,
+            Color::rgb(130, 165, 220),
+            120,
+            true,
+        );
+
+        // User avatar badge
+        let av_w = 56usize;
+        let av_x = cx + (cw.saturating_sub(av_w)) / 2;
+        let av_y = cy + 20;
+        self.fb.fill_rounded_gradient_v(
+            av_x,
+            av_y,
+            av_w,
+            av_w,
+            28,
+            Color::rgb(46, 148, 255),
+            Color::rgb(22, 82, 200),
+        );
+        self.fb.draw_rounded_rect_outline(
+            av_x,
+            av_y,
+            av_w,
+            av_w,
+            28,
+            Color::rgb(185, 220, 255),
+        );
+        let initial = user
+            .username
+            .as_bytes()
+            .first()
+            .copied()
+            .unwrap_or(b'W')
+            .to_ascii_uppercase() as char;
+        let mut init_s = StackBuf::<4>::new();
+        let _ = write!(init_s, "{}", initial);
+        self.fb.draw_str_scaled(
+            av_x + 20,
+            av_y + 18,
+            init_s.as_str(),
+            Color::rgb(255, 255, 255),
+            None,
+            2,
+        );
+
+        // Username + role
+        let mut name_buf = StackBuf::<48>::new();
+        let role = if user.is_admin { "Admin" } else { "User" };
+        let _ = write!(name_buf, "{} ({})", user.username, role);
+        self.fb.draw_str_centered_shadowed(
+            cx,
+            av_y + 66,
+            cw,
+            name_buf.as_str(),
+            Color::rgb(245, 249, 255),
+        );
+
+        // Masked password input pill
+        let px = cx + 34;
+        let py = av_y + 92;
+        let pw = cw.saturating_sub(68);
+        let ph = 30usize;
+        self.fb
+            .fill_rounded_rect(px, py, pw, ph, 10, Color::rgb(14, 20, 32));
+        self.fb.draw_rounded_rect_outline(
+            px,
+            py,
+            pw,
+            ph,
+            10,
+            if self.lock_error.is_some() {
+                Color::rgb(245, 92, 92)
+            } else {
+                Color::rgb(78, 156, 255)
+            },
+        );
+        if self.lock_password.is_empty() {
+            let hint = i18n::tr("Enter Password...", "输入解锁密码...");
+            self.fb.draw_str_clipped(
+                px + 12,
+                py + 10,
+                pw.saturating_sub(24),
+                hint,
+                Color::rgb(120, 138, 165),
+                None,
+            );
+        } else {
+            let mut dots = StackBuf::<40>::new();
+            for _ in 0..self.lock_password.len().min(32) {
+                let _ = dots.write_str("*");
+            }
+            self.fb.draw_str_clipped(
+                px + 12,
+                py + 10,
+                pw.saturating_sub(24),
+                dots.as_str(),
+                Color::rgb(245, 250, 255),
+                None,
+            );
+        }
+
+        if let Some(ref err) = self.lock_error {
+            self.fb.draw_str_centered_shadowed(
+                cx,
+                py + 40,
+                cw,
+                err.as_str(),
+                Color::rgb(255, 118, 118),
+            );
+        } else {
+            let sub = i18n::tr(
+                "Press Enter to unlock (PBKDF2-HMAC-SHA256)",
+                "按回车解锁屏幕 (PBKDF2-HMAC-SHA256)",
+            );
+            self.fb
+                .draw_str_centered_shadowed(cx, py + 40, cw, sub, Color::rgb(165, 185, 215));
         }
     }
 
@@ -3185,7 +3423,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v17.0.0 (x86_64 Personal)",
+        "OS      : wmos v18.0.0 (x86_64 Commercial)",
         pal.text_primary,
     );
     y += line_step;
@@ -3396,9 +3634,9 @@ fn render_system_info_content(
     }
 
     let checklist: [(&str, Color); 3] = [
-        ("[OK] Kernel : GDT/IDT/PMM/VMM/Heap/WDT", color::TERM_GREEN),
-        ("[OK] Sequoia: Glass UI + Squircle Icons + .app", color::TERM_GREEN),
-        ("[OK] Shell  : POSIX + macOS + brew/pkg/installer", color::TERM_GREEN),
+        ("[OK] Kernel  : GDT/IDT/PMM/VMM/Heap/WDT", color::TERM_GREEN),
+        ("[OK] Security: TLS 1.3 + PBKDF2 Auth + FAT32 LFN", color::TERM_GREEN),
+        ("[OK] Runtime : QuickJS ES2023 + Chrome + QQ", color::TERM_GREEN),
     ];
     for &(item, col) in &checklist {
         if y + 8 > max_y {
@@ -3471,9 +3709,9 @@ fn render_terminal_content(
     fb.fill_rect(tx, ty, tw, th, pal.term_bg);
     fb.draw_rect_outline(tx, ty, tw, th, 1, pal.win_border);
 
-    let x = tx + 10;
+    let x = tx + 12;
     let y0 = ty + 10;
-    let max_w = tw.saturating_sub(20);
+    let max_w = tw.saturating_sub(24);
     let max_y = ty + th.saturating_sub(6);
     let line_step = if win.h >= 300 { 16usize } else { 14usize };
 
@@ -3504,9 +3742,9 @@ fn render_terminal_prompt_only(
     let Some((tx, ty, tw, th)) = terminal_pane_rect(win) else {
         return;
     };
-    let x = tx + 10;
+    let x = tx + 12;
     let y0 = ty + 10;
-    let max_w = tw.saturating_sub(20);
+    let max_w = tw.saturating_sub(24);
     let max_y = ty + th.saturating_sub(6);
     let line_step = if win.h >= 300 { 16usize } else { 14usize };
 

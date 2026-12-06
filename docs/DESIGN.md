@@ -1,4 +1,4 @@
-# WMOS (`v17.0.0`) 系统设计与架构文档
+# WMOS (`v18.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v17.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 微内核**个人桌面操作系统**（内置 **硬件隔离 Ring-3 真实官方 QuickJS ES2023 JavaScript 引擎 `/disk/bin/qjs.elf`（启用 Ring-3 硬件 SSE2/x87 浮点、Linux/`musl` `brk`/`mmap`/`arch_prctl`/`clock_gettime`/`writev` 系统调用层、支持 `js`/`qjs`/`node` 命令与浏览器 `<script>` 实时执行）**、**QQ 风格局域网 UDP `:19999` + 广域网 TCP `:19998` 实时聊天软件 `WMOS QQ`（`企鹅聊`）与配套中继服务端**、原生 macOS Chrome 风格网页/4K 相片浏览器与完整 Omnibox 焦点隔离、共享 RFC-1035 UDP DNS 解析器与域名/IP 版 `ping`/`telnet`/`nslookup`/`dns`/`http`、Linux/macOS/Windows 跨平台软件安装兼容、7 格式 4K UHD 相片壁纸引擎、Apple macOS Sequoia 毛玻璃合成器与 Squircle 图标库、12×12 中文点阵与拼音输入法，以及 `117` 条跨生态 POSIX 命令）。
+**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v18.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 微内核**商用级桌面工作站与边缘安全操作系统**（内置 **纯 Rust `#![no_std]` 商业密码学套件与原生 RFC 8446 TLS 1.3 / HTTPS 加密栈（`X25519` + `ChaCha20-Poly1305` / `AES-128-GCM` + `HMAC`/`HKDF`/`PBKDF2-SHA256` + X.509 DER 解析与证书指纹钉扎）**、**PBKDF2 多用户认证/RBAC/安全审计与 macOS Sequoia 毛玻璃锁屏**、**支持任意多层子目录与 VFAT 长文件名（LFN）的持久化 FAT32 文件系统**、**硬件隔离 Ring-3 真实官方 QuickJS ES2023 JavaScript 引擎 `/disk/bin/qjs.elf`（支持 Chrome HTTPS/HTTP 页内 `<script>` 实时执行与 `js`/`qjs`/`node` 命令）**、**QQ 风格局域网 UDP `:19999` + 广域网 TCP `:19998` 实时聊天软件 `WMOS QQ`（`企鹅聊`）**、原生 macOS Chrome 风格网页/4K 相片浏览器、共享 RFC-1035 DNS 与域名/IP 版 `ping`/`telnet`/`nslookup`/`curl`/`https`/`tls`、Linux/macOS/Windows 跨平台软件安装兼容、7 格式 4K UHD 相片壁纸引擎、Apple macOS Sequoia 毛玻璃合成器与 Squircle 图标库、12×12 中文点阵与拼音输入法，以及 `127` 条跨生态 POSIX 命令）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -29,11 +29,11 @@ flowchart TD
     Entry --> BootInfo["BootSummary / FramebufferInfo\nkernel/src/boot_info.rs"]
     Entry --> Arch["Arch Layer\ngdt / idt / syscall(SandboxPolicy) / serial(COM1+COM2) / pic / pit / rtc"]
     Entry --> Mem["Memory Layer\npmm / vmm (UserAddressSpace) / heap"]
-    Entry --> Crypto["Crypto Layer\nSHA-256 (kernel/src/crypto/sha256.rs)"]
+    Entry --> Crypto["Crypto & Auth Layer\nSHA-256 / HMAC-HKDF-PBKDF2 / X25519 / ChaCha20-Poly1305 / AES-128-GCM / X.509 / auth"]
     Entry --> Drivers["Drivers Layer\npci / ahci (SATA RW) / e1000 (NIC DMA) / ps2 / kbd / mouse"]
-    Entry --> FS["Storage Layer\nRAMFS(Snapshot) + FAT32 RW/RO /disk/ (kernel/src/fs/{mod,fat32}.rs)"]
+    Entry --> FS["Storage Layer\nRAMFS(Snapshot) + FAT32 Nested Subdirs & VFAT LFN /disk/ (kernel/src/fs/{mod,fat32}.rs)"]
     Entry --> Task["RTOS Scheduler & WDT\nkernel/src/task/mod.rs (Priority + Watchdog)"]
-    Entry --> Net["Network & Chat/HTTP Layer\nARP / DHCP / DNS / ICMP / UDP(LAN QQ :19999) / TCP(WAN QQ :19998, Telnet, httpd :8080)"]
+    Entry --> Net["Network, TLS 1.3 & Chat/HTTP Layer\nARP / DHCP / DNS / ICMP / UDP(LAN QQ :19999) / TCP / RFC 8446 TLS 1.3 (HTTPS) / WAN QQ :19998 / Telnet / httpd :8080"]
     Entry --> License["License & Appliance Engine\nkernel/src/license/mod.rs"]
     Entry --> Sandbox["AI Agent Sandbox & Audit\nkernel/src/sandbox/mod.rs"]
     Entry --> IoT["IoT & Fleet Layer\nIoT Bus + Fleet Signage (kernel/src/iot/{mod,fleet}.rs)"]
@@ -140,23 +140,30 @@ flowchart TD
 | [kernel/src/boot_info.rs](../kernel/src/boot_info.rs) | `BootSummary` 与 `FramebufferInfo` 引导信息契约 |
 | [kernel/src/license/mod.rs](../kernel/src/license/mod.rs) | 硬件绑定 SHA-256 离线授权（`LicenseTier`、`ApplianceMode`、`generate_key`、`activate`、`/disk/license.key`） |
 | [kernel/src/sandbox/mod.rs](../kernel/src/sandbox/mod.rs) | `CAP_*` 能力位掩码、RAMFS 快照（`snap_*`）、不可变审计日志与 JSON-RPC 调度 `handle_agent_json` |
-| [kernel/src/crypto/mod.rs](../kernel/src/crypto/mod.rs) | 密码学子系统导出：`sha256` |
-| [kernel/src/crypto/sha256.rs](../kernel/src/crypto/sha256.rs) | 纯 Rust `#![no_std]` FIPS 180-4 SHA-256 摘要实现（`Sha256`、`digest`、`hex`、`self_test`） |
+| [kernel/src/auth/mod.rs](../kernel/src/auth/mod.rs) | 商业多用户认证、PBKDF2-HMAC-SHA256 口令存储（`/disk/users.cfg` 持久化）、RBAC 权限（`root`/`wmos`/动态用户）、Sequoia 锁屏状态与硬件 RTC 安全审计日志 |
+| [kernel/src/crypto/mod.rs](../kernel/src/crypto/mod.rs) | 商业密码学子系统导出（`sha256`/`hmac`/`x25519`/`chacha20`/`aes_gcm`/`x509`）、SHA-256 CTR `csprng_fill` 与开机全套 RFC/NIST 自检 `self_test_all` |
+| [kernel/src/crypto/sha256.rs](../kernel/src/crypto/sha256.rs) | 纯 Rust `#![no_std]` FIPS 180-4 SHA-256 流式摘要实现（`pub struct Sha256`、`digest`、`hex`、`hex_of`、`self_test`） |
+| [kernel/src/crypto/hmac.rs](../kernel/src/crypto/hmac.rs) | RFC 2104 `hmac_sha256`、常量时间 `ct_eq`、RFC 5869 `hkdf_extract`/`hkdf_expand`、RFC 8446 `hkdf_expand_label` 与 RFC 2898 `pbkdf2_hmac_sha256` |
+| [kernel/src/crypto/x25519.rs](../kernel/src/crypto/x25519.rs) | RFC 7748 常量时间 X25519 椭圆曲线密钥协商（GF($2^{255}-19$) 16-limb 整数蒙哥马利阶梯）与测试向量自检 |
+| [kernel/src/crypto/chacha20.rs](../kernel/src/crypto/chacha20.rs) | RFC 8439 ChaCha20-Poly1305 AEAD 加解密（`seal`/`open`）与 §2.5.2 测试向量自检 |
+| [kernel/src/crypto/aes_gcm.rs](../kernel/src/crypto/aes_gcm.rs) | NIST FIPS 197 AES-128 与 SP 800-38D AES-128-GCM AEAD 加解密（`seal`/`open`）与官方测试向量自检 |
+| [kernel/src/crypto/x509.rs](../kernel/src/crypto/x509.rs) | ASN.1 DER X.509 叶子证书解析器（提取 Subject CN、Issuer CN、SAN DNS、有效期时间戳、SHA-256 指纹与通配符域名/RTC 有效期校验） |
 | [kernel/src/ota/mod.rs](../kernel/src/ota/mod.rs) | 自验签 HTTP OTA 下载引擎（`OtaResult`、`pull_verified`） |
 | [kernel/src/pkg/mod.rs](../kernel/src/pkg/mod.rs) | 跨平台应用包管理器（`10` 款 `CATALOG` 应用含 `google-chrome` 与 `wmos-qq`、支持 `/Applications/<Name>.app` + `/usr/share/applications/<id>.desktop` + `/Program Files/Google/Chrome/chrome.exe`、`/disk/apps.cfg` 持久化与 `.deb`/`.dmg`/`.pkg`/`.desktop`/`.AppImage`/`.exe`/`.msi` 安装） |
-| [kernel/src/shell.rs](../kernel/src/shell.rs) | 跨平台 POSIX `TerminalState`（管道/重定向/链式执行/`js`/`qjs`/`node` Ring-3 ES2023 执行/`qq`/`chat` 局域网与广域网聊天/交互式 `telnet>`/域名与 IP 版 `ping`/`telnet`/`nslookup`/`dns`/`http`/`117` 条命令、Tab 补全与 `ShellAction`） |
+| [kernel/src/shell.rs](../kernel/src/shell.rs) | 跨平台 POSIX `TerminalState`（管道/重定向/链式执行/`curl`/`https`/`tls` 原生 TLS 1.3、`useradd`/`userdel`/`passwd`/`su`/`sudo`/`lock`/`audit` 多用户认证、`js`/`qjs`/`node` Ring-3 ES2023、`qq`/`chat`、`ping`/`telnet`/`nslookup`/`dns`/`http` 共 `127` 条命令、动态用户提示符与 `ShellAction::LockScreen`） |
 | [kernel/src/task/mod.rs](../kernel/src/task/mod.rs) | 3 任务 RTOS 优先级调度器（`TaskPriority`）、`global_asm!` 上下文切换与软件看门狗（`WdtStats`、`wdt_kick`） |
 | [kernel/src/user/mod.rs](../kernel/src/user/mod.rs) | 用户态子系统导出：`elf`、`js` |
 | [kernel/src/user/elf.rs](../kernel/src/user/elf.rs) | ELF64 `ET_EXEC` 加载器、`UserAddressSpace` 隔离、256 KiB 用户栈、Linux System V `argc`/`argv`/`envp`/`auxv` 栈构造与 `run_elf_with_io` / `run_elf_sandboxed` |
 | [kernel/src/user/js.rs](../kernel/src/user/js.rs) | Ring-3 QuickJS ES2023 调度服务（加载 `/disk/bin/qjs.elf`，提供 `version`/`eval_expr`/`eval_file`/`eval_dom_script` 供终端与 Chrome 调用） |
 | [kernel/src/net/mod.rs](../kernel/src/net/mod.rs) | `NetConfig`（含 `dns`/`dns_port`）、IPv4/ARP/DHCPv4（Option 6 DNS）/ICMP/UDP（含 `LAN_UDP_PORT = 19999` 分发）、共享 RFC-1035 DNS 解析器与按需放行的 `httpd::on_tcp_packet` (`:8080`) / `chat::on_wan_tcp_packet` 分发 |
 | [kernel/src/net/chat.rs](../kernel/src/net/chat.rs) | 双模 QQ 聊天协议栈：局域网 UDP `:19999` 零配置广播发现/群聊/私聊 + 广域网事件驱动持久 TCP `:19998` 中继客户端（域名解析、在线好友表、未读计数、窗口震动与 `/disk/qq.cfg` 持久化） |
-| [kernel/src/net/tcp.rs](../kernel/src/net/tcp.rs) | 同步 `TcpStream` 状态机、带真实 `Host:` 头的 `http_get_host`/`http_get_body_host`（`512 KiB` 上限）、RFC-854 `TelnetSession`/`telnet_exchange`、MQTT 3.1.1 与 Modbus/TCP（FC `0x03`/`0x06`） |
+| [kernel/src/net/tcp.rs](../kernel/src/net/tcp.rs) | 同步 `TcpStream` 状态机（32 KiB 窗口 + `recv_exact` 流边界读取）、带真实 `Host:` 头的 `http_get_host`/`http_get_body_host`（`512 KiB` 上限）、RFC-854 `TelnetSession`/`telnet_exchange`、MQTT 3.1.1 与 Modbus/TCP（FC `0x03`/`0x06`） |
+| [kernel/src/net/tls.rs](../kernel/src/net/tls.rs) | 原生 RFC 8446 TLS 1.3 客户端（`TlsStream`、`https_get_with_meta`、`inspect_endpoint`、Chunked 传输解码、3 跳重定向、`/disk/tlspins.cfg` SHA-256 证书指纹钉扎与 `NewSessionTicket` 透明兼容） |
 | [kernel/src/net/httpd.rs](../kernel/src/net/httpd.rs) | 可选按需启停嵌入式 HTTP/1.1 `:8080` 服务器（个人模式默认 `ENABLED = false`；`httpd start` 开启） |
 | [kernel/src/iot/mod.rs](../kernel/src/iot/mod.rs) | IoT 设备注册表与统一控制总线（`DeviceKind`、`SmartDevice`、`toggle`、`mcu_send`、`set_endpoint`） |
 | [kernel/src/iot/fleet.rs](../kernel/src/iot/fleet.rs) | `FleetSignage` 远程数字标牌公告存储与 HTTP 同步（`init`、`snapshot`、`sync`） |
-| [kernel/src/fs/mod.rs](../kernel/src/fs/mod.rs) | 统一文件系统层：RAMFS 树形目录（`RAMDIRS`/`mkdir`/`rmdir`/`remove_tree`/`copy`/`rename`、`.Trash` 移入/还原/清空与快照钩子）、FAT32 `/disk/<8.3>` 与只读锁 |
-| [kernel/src/fs/fat32.rs](../kernel/src/fs/fat32.rs) | GPT (`EFI PART`, `ef00`) 与 FAT32 BPB/簇链/LFN+8.3 读写及根目录文件增删驱动 |
+| [kernel/src/fs/mod.rs](../kernel/src/fs/mod.rs) | 统一文件系统层：RAMFS 树形目录（`RAMDIRS`/`mkdir`/`rmdir`/`remove_tree`/`copy`/`rename`、`.Trash` 移入/还原/清空与快照钩子）、FAT32 `/disk/` 多层子目录与 VFAT LFN 持久化读写及 Kiosk 只读锁 |
+| [kernel/src/fs/fat32.rs](../kernel/src/fs/fat32.rs) | GPT (`EFI PART`, `ef00`) 与 FAT32 BPB/簇链/目录索引（`dirs` + `files`）、`mkdir_path`（自动写 `.`/`..` 项）、`write_path`/`delete_path` 自动 VFAT `0x0F` 长文件名（LFN）生成与回收驱动 |
 | [kernel/src/arch/mod.rs](../kernel/src/arch/mod.rs) | 架构层导出：`cpu`、`gdt`、`idt`、`io`、`pic`、`pit`、`rtc`、`serial`、`syscall` |
 | [kernel/src/arch/io.rs](../kernel/src/arch/io.rs) | 端口 I/O：`inb`、`outb`、`inw`、`outw`、`inl`、`outl` 与 `io_wait` |
 | [kernel/src/arch/cpu.rs](../kernel/src/arch/cpu.rs) | `cli`、`sti`、`hlt`、`sti_and_hlt`、`halt_loop`、`rdtsc`、`read_cr3`、`invlpg`、`reboot`、`shutdown` |
@@ -179,13 +186,13 @@ flowchart TD
 | [kernel/src/drivers/keyboard.rs](../kernel/src/drivers/keyboard.rs) | Set 1 + `0xE0` + `LEFT_CTRL` + `LEFT_ALT` 键盘扫描码解码（含 `F1..F5`/`Ctrl+Space`/`Alt+Tab`/`Home`/`End`/`Delete`/`Ctrl(u8)`）与 512 槽 SPSC 队列 |
 | [kernel/src/drivers/mouse.rs](../kernel/src/drivers/mouse.rs) | IRQ12 3/4 字节 PS/2 IntelliMouse 包同步解码与原子坐标/滚轮增量状态 |
 | [kernel/src/gfx/mod.rs](../kernel/src/gfx/mod.rs) | 图形层导出：`apps`、`browser`、`chat`、`clipboard`、`color`、`desktop`、`fb`、`font`、`font_cjk`、`gif`、`i18n`、`icons`、`ime`、`jpeg`、`kiosk`、`plugin`、`png`、`shortcuts`、`ui`、`wallpaper` 及 `DesktopState` |
-| [kernel/src/gfx/browser.rs](../kernel/src/gfx/browser.rs) | 纯整数 `#![no_std]` macOS Chrome 风格 `WMOS MiniHTML v17.0` 浏览器（非 Blink/V8；集成 Ring-3 QuickJS ES2023 `<script>` 执行、最多 4 标签、自动聚焦全选 Omnibox、共享 DNS + `Host:` 头 HTTP/1.0 抓取与 4K 相片预览） |
+| [kernel/src/gfx/browser.rs](../kernel/src/gfx/browser.rs) | 纯整数 `#![no_std]` macOS Chrome 风格 `WMOS MiniHTML v18.0` 浏览器（原生 RFC 8446 TLS 1.3 `https://` 绿锁徽章与证书卡 + Ring-3 QuickJS ES2023 `<script>` 执行、最多 4 标签带省略号防截断、自动聚焦全选 Omnibox、共享 DNS + HTTP/HTTPS 抓取与 4K 相片预览） |
 | [kernel/src/gfx/chat.rs](../kernel/src/gfx/chat.rs) | QQ NT / macOS Sequoia 风格三栏聊天客户端 `ChatApp`（企鹅头像状态栏、局域网大厅/广域网广场/在线好友未读红点列表、蓝/灰圆角消息气泡、滚轮翻页、表情/震动工具栏、广域网服务器栏与独占键盘输入） |
 | [kernel/src/gfx/clipboard.rs](../kernel/src/gfx/clipboard.rs) | IRQ 安全全局共享文本剪贴板（联动 `TextEdit` `Ctrl+C`/`Ctrl+V` 与 Shell `pbcopy`/`pbpaste`） |
 | [kernel/src/gfx/color.rs](../kernel/src/gfx/color.rs) | RGBX/BGRX 打包/解包、`blend`/`lerp`/`lighten`/`darken`、Apple Sequoia 碳灰/瓷白 4 套主题（`Theme::{Dark, Light, Ocean, Amber}`）与黑底白边光标色常量 |
 | [kernel/src/gfx/fb.rs](../kernel/src/gfx/fb.rs) | 4K 双缓冲 RAM 帧缓存（`MAX_BACKBUFFER_PIXELS = 8_847_360` + 堆安全余量守护、`resolution_tier()`）、Alpha 混合、4×4 超采样抗锯齿、空心柔化阴影、2-Pass 毛玻璃模糊与定点双线性插值 |
 | [kernel/src/gfx/font.rs](../kernel/src/gfx/font.rs) | 95 字符 `8x8` ASCII 字库及中英变宽测量（`char_width`/`text_width`） |
-| [kernel/src/gfx/font_cjk.rs](../kernel/src/gfx/font_cjk.rs) | [tools/gen_cjk_font.ps1](../tools/gen_cjk_font.ps1) 自动生成的 `12x12` Unicode 汉字与中文标点二分查找点阵字库（`936` 字模） |
+| [kernel/src/gfx/font_cjk.rs](../kernel/src/gfx/font_cjk.rs) | [tools/gen_cjk_font.ps1](../tools/gen_cjk_font.ps1) 自动生成的 `12x12` Unicode 汉字与中文标点二分查找点阵字库（`935` 字模） |
 | [kernel/src/gfx/gif.rs](../kernel/src/gfx/gif.rs) | 纯整数 `#![no_std]` GIF87a/GIF89a LZW 解码器（最高 `4096x4096`，支持交错/非交错）与 `encode_gif_16` / `self_test()` |
 | [kernel/src/gfx/i18n.rs](../kernel/src/gfx/i18n.rs) | `zh_CN.UTF-8` / `en_US.UTF-8` 双语运行期切换与 `/disk/lang.cfg` 持久化 |
 | [kernel/src/gfx/icons.rs](../kernel/src/gfx/icons.rs) | 纯整数 Apple 风格光泽渐变 Squircle 像素图标库（11 大 Dock 应用含 4×4 超采样 4 色 Google Chrome 与红围巾企鹅 QQ、10 款商店软件、Macintosh HD、金属网格废纸篓、Aqua 文件夹与菜单栏微图标） |
@@ -195,10 +202,10 @@ flowchart TD
 | [kernel/src/gfx/wallpaper.rs](../kernel/src/gfx/wallpaper.rs) | 7 格式 4K 相片壁纸引擎（`.jpg`/`.jpeg`/`.png`/`.gif`/`.bmp`/`.tga`/`.ppm`）、默认 `3840x2160` `sequoia_4k.jpg` + `alpine_sunset.jpg` + `ocean_wave.gif`、动态 `target_dims_for`、全屏 `ScreenCache`、`render_preset_swatch` 与 `/disk/wall.cfg` 持久化 |
 | [kernel/src/gfx/shortcuts.rs](../kernel/src/gfx/shortcuts.rs) | 4 个内置系统桌面图标（双语显示）+ `.lnk` / freedesktop `.desktop` 双向快捷方式解析与 `/disk/desk.cfg` 持久化 |
 | [kernel/src/gfx/plugin.rs](../kernel/src/gfx/plugin.rs) | 可插拔 UI 外壳注册表（`APP_COUNT = 11`、`UiShellPlugin`、`26px` 毛玻璃顶栏 + 动态宽度 `macos_menu_layout` + `draw_macos_menubar_only` + 11 图标 4K 自适应毛玻璃 Dock） |
-| [kernel/src/gfx/kiosk.rs](../kernel/src/gfx/kiosk.rs) | 全屏 Kiosk 数字标牌看板视图（`v17.0.0` 深色圆角柔和阴影玻璃卡片、`DISK RO`/`DISK RW` 胶囊徽章、2x 时钟与 Fleet 公告卡） |
+| [kernel/src/gfx/kiosk.rs](../kernel/src/gfx/kiosk.rs) | 全屏 Kiosk 数字标牌看板视图（`v18.0.0` 深色圆角柔和阴影玻璃卡片、`DISK RO`/`DISK RW` 胶囊徽章、2x 时钟与 Fleet 公告卡） |
 | [kernel/src/gfx/ui.rs](../kernel/src/gfx/ui.rs) | `StackBuf<N>`、`Window::draw_themed`（`28px` 渐变高光标题栏、`12x12` 抗锯齿交通灯、多层柔影与右下角缩放手柄）与 `13x19` 黑底白边 macOS `CursorLayer` |
 | [kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs) | 桌面应用：双语 Sequoia `Finder`（4K 相片 Quick Look + 双击安装 `.exe`/`.msi`）、`TextEdit`（拼音 IME）、`CalculatorApp`、`PaintApp`、9 款图标 `AppStoreApp`、`SettingsApp`（4×2 视觉相片壁纸图库）与 `IotApp` |
-| [kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs) | `DesktopState` 11 窗口合成器（含 `#9 Chrome` 与 `#10 WMOS QQ`、Bento 控制中心含壁纸格式/4K 标识、毛玻璃 Launchpad/Spotlight/右键菜单/通知横幅、相交判定 `win_overlaps_glass_overlay()` 与高速输入重绘合并） |
+| [kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs) | `DesktopState` 11 窗口合成器（含 `#9 Chrome` 与 `#10 WMOS QQ`、macOS Sequoia 毛玻璃锁屏遮罩 `draw_lock_screen_overlay`、终端 `12px` 左边距精修、Bento 控制中心、毛玻璃 Launchpad/Spotlight/右键菜单/通知横幅与高速输入重绘合并） |
 
 ---
 
@@ -375,6 +382,12 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 | `[wmos] user elf exit=<code>` | `elf.rs` | Ring-3 ELF64 进程退出并回收地址空间（UEFI Boot #1 必检经 OTA 下载验证后的 `exec /disk/otaapp.elf` 输出 `[wmos] user elf exit=0`） |
 | `[wmos] qjs file ok path=<p> exit=0` / `[wmos] qjs eval ok exit=0` | `user/js.rs` | 终端 `js`/`qjs`/`node` 成功在硬件隔离 Ring-3 运行真实 QuickJS ES2023（UEFI Boot #1 必检） |
 | `[wmos] chrome js ok exit=0 bytes=<n>` | `user/js.rs` | WMOS Chrome 自动提取网页内联 `<script>` 并经 Ring-3 QuickJS DOM 模式执行完成（UEFI Boot #1 必检） |
+| `[wmos] crypto tls13 selftest ok` | `main.rs` | 开机通过 SHA-256、RFC 5869 HKDF、RFC 7748 X25519、RFC 8439 ChaCha20-Poly1305 与 NIST AES-128-GCM 全套向量自检（BIOS/UEFI 必检） |
+| `[wmos] tls13 handshake ok host=<h> cipher=<c> cn=<cn> fp=<fp>` | `net/tls.rs` | 与远程服务器完成 RFC 8446 TLS 1.3 加密握手与 Finished MAC 校验（UEFI Boot #1 必检 `host=wmos.test`） |
+| `[wmos] https get ok status=<s> url=<u> bytes=<n>` | `net/tls.rs` | 通过原生 TLS 1.3 隧道完成 HTTPS/1.1 请求与响应解密（UEFI Boot #1 必检 `status=200`） |
+| `[wmos] chrome https ok url=<u> cipher=<c> bytes=<n>` | `browser.rs` | WMOS Chrome 原生直连 `https://` 完成 TLS 1.3 解密与页面渲染（UEFI Boot #1 必检） |
+| `[wmos] fs disk mkdir <norm> ok` | `fs/mod.rs` | FAT32 成功创建嵌套子目录（支持 VFAT LFN 与 `.`/`..` 初始化；UEFI Boot #1 必检 `disk/projects`） |
+| `[wmos] auth useradd <u> uid=<id> role=<r>` / `passwd` / `su` / `sudo` / `lock` / `unlock` | `auth/mod.rs` | 多用户 PBKDF2-HMAC-SHA256 账号管理、RBAC 提权审计与 Sequoia 锁屏解锁事件（UEFI Boot #1 必检） |
 | `[wmos] user fault vec=<v> err=<e> rip=<r> cr2=<c> ops=<o>` | `idt.rs` | 捕获 CPL=3 用户态异常（含 `CR2` 与故障指令 8 字节）并隔离中止进程，不触发内核停机 |
 | `[wmos] notepad saved <name> (<n> B)` | `apps.rs` | `Notepad` 保存文件到 RAMFS 或根目录 `/disk/<8.3>` FAT32 磁盘 |
 | `[wmos] reboot requested` / `[wmos] poweroff requested` | `shell.rs` / `desktop.rs` | 触发重启或 ACPI 关机 |
@@ -619,28 +632,39 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - `scripts/build-images.sh` 从源码使用纯 `x86-64-v1`（`-march=x86-64 -msse2 -mfpmath=sse -mno-sse3 -mno-ssse3 -mno-sse4.1 -mno-sse4.2 -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma -fcf-protection=none`）构建 `musl-1.2.5` 静态库（避免 Ubuntu 26.04 `amd64v3` 预编译 `libc.a` 在 QEMU `qemu64` 下触发 `#UD`），随后拉取官方 `bellard/quickjs`（`quickjs.c`/`dtoa.c`/`libregexp.c`/`libunicode.c`/`cutils.c`）并与 `user/wmos_qjs.c` 静态编译为 `dist/qjs.elf`，经 `objdump -d` 确认零 AVX/BMI/LZCNT/SSE4 非基线指令（`rep bsf`/`tzcnt` 为基线安全编码）且宿主机冒烟通过后打入光盘 `/bin/qjs.elf` 与磁盘 `::/bin/qjs.elf`；运行器内置 `16 MiB` 内存上限、`192 KiB` JS 栈上限与 `5000` 步死循环中断守护。
   - `shell.rs` 扩充至 `117` 条命令（新增 `js`/`qjs`/`node`，`sw_vers` 升级至 `17.0.0` / `26M1700`），预置 `/home/wmos/Documents/demo.js` 演示 SSE2 浮点 `Math.sqrt(2)`/`Math.PI`、`Array.map`/`reduce`、`JSON.stringify` 与 `Promise` 微任务；`browser.rs` 新增大小写不敏感 `extract_until_close_script` 提取网页内联 `<script>` 并经 `user::js::eval_dom_script` 在 Ring-3 实时运行，将 `document.write`/`console.log`/`getElementById().innerText` 输出渲染为 `QuickJS ES2023 Live Output (Ring-3)` 代码块。
 
+### 5.20 商用安全底座：原生 RFC 8446 TLS 1.3 / HTTPS、PBKDF2 多用户锁屏与持久化 FAT32 LFN（`v18.0.0`）
+
+- **纯 Rust `#![no_std]` 商业密码学套件与 RFC 8446 TLS 1.3 客户端（[crypto/](../kernel/src/crypto/), [net/tls.rs](../kernel/src/net/tls.rs), [net/tcp.rs](../kernel/src/net/tcp.rs)）**：
+  - 实现 `HMAC-SHA256`、`HKDF-Extract`/`HKDF-Expand`/`HKDF-Expand-Label`、`PBKDF2-HMAC-SHA256`、常量时间 `X25519`（GF($2^{255}-19$) 16-limb 整数算术）、`ChaCha20-Poly1305`、`AES-128-GCM`、ASN.1 DER X.509 叶子证书解析与 `csprng_fill`，并在 `kmain` 开机运行全套 RFC/NIST 测试向量自检（`[wmos] crypto tls13 selftest ok`）。
+  - `net/tls.rs` 基于 `TcpStream`（32 KiB 窗口与 `recv_exact` 流边界读取）实现完整 TLS 1.3 握手（SNI、`supported_versions=0x0304`、`x25519`、`TLS_CHACHA20_POLY1305_SHA256` / `TLS_AES_128_GCM_SHA256`、中间盒 `ChangeCipherSpec` 兼容、服务端 `Finished` 常量时间验签、`NewSessionTicket` 透明跳过、Chunked 解码、3 跳重定向与 `/disk/tlspins.cfg` SHA-256 证书指纹钉扎）。
+  - 接入 `browser.rs`（`https://` 原生绿锁 `TLS 1.3` 徽章 + 翡翠绿证书信息卡 + HTTPS 页内 `<script>` Ring-3 QuickJS 执行 + 标签页 `...` 省略号防截断）与 `shell.rs`（`curl`/`https`/`tls` 命令）。
+- **多用户 PBKDF2 认证、RBAC 与 Sequoia 锁屏（[auth/mod.rs](../kernel/src/auth/mod.rs), [desktop.rs](../kernel/src/gfx/desktop.rs), [shell.rs](../kernel/src/shell.rs)）**：
+  - 预置 `root`（`uid=0`）与 `wmos`（`uid=1000`），采用 1000 轮随机盐 `PBKDF2-HMAC-SHA256` 落盘 `/disk/users.cfg`；提供 `useradd`/`userdel`/`passwd`/`su`/`sudo`/`lock`/`audit` 并联动动态 `whoami`/`id`/Shell 提示符（共 `127` 条命令，`sw_vers` 升级至 `18.0.0` / `26M1800`）。
+  - `desktop.rs` 实现全屏 Sequoia 毛玻璃锁屏遮罩（`draw_lock_screen_overlay`），锁屏期间严格拦截所有快捷键与鼠标交互直至密码校验通过；同步精修终端左内边距至 `12px`。
+- **持久化 FAT32 嵌套子目录与 VFAT 长文件名（[fs/fat32.rs](../kernel/src/fs/fat32.rs), [fs/mod.rs](../kernel/src/fs/mod.rs)）**：
+  - 新增 `mkdir_path`（自动写标准 `.`/`..` 目录项，支持至 4 层深度）与 `write_path`/`delete_path`，对超 8.3 文件名自动生成标准 VFAT `0x0F` UCS-2 LFN 目录项与唯一 `~N` 短名别名校验和，同时保持 `/disk/EFI` 与 `/disk/boot` 写保护及 Kiosk `RO` 只读锁定；经 Linux `mtools` 与 UEFI Boot #2 冷重启双重实测验证。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
 
 - **CI 与自动发布工作流（[.github/workflows/build.yml](../.github/workflows/build.yml)）**：
-  - 在 `ubuntu-latest` 由 `scripts/build-images.sh` 从源码构建纯 `x86-64-v1` `musl-1.2.5` 并静态编译官方 QuickJS Ring-3 ELF64（`dist/qjs.elf` + `objdump` ISA 校验），执行 `py_compile` 与 `./scripts/verify-qemu.sh`，并在 `v*` 标签自动发布 8 项 Release 资产。
-- **QEMU 双模式与 Ring-3 QuickJS + Chrome `<script>` + QQ LAN/WAN 全链路校验（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
-  - **`[1/3]` Legacy BIOS**：校验全部 `35` 项启动标记（新增 `[wmos] fpu+sse2 ring3 ok`）且无 `PANIC`/`EXCEPTION`。
-  - **`[2/3]` UEFI (OVMF) Boot #1**：端到端实测 `js --version`、`js /home/wmos/Documents/demo.js`（校验真实 SSE2 浮点 `sqrt(2)= 1.414214`、`PI= 3.14159`、`JSON` 与 `Promise` 微任务）、`js -e 6*7`（`42`），并在 `/welcome.html` 嵌入真实 `<script>` 验证 Chrome 地址栏直输网址后自动在 Ring-3 QuickJS 中执行并渲染 `QuickJS ES2023 Live Output (Ring-3)`（`[wmos] chrome js ok exit=0`），随后验证 QQ LAN/WAN 与 GUI 直输及 Kiosk 标牌。
-  - **`[3/3]` UEFI (OVMF) Boot #2 冷重启持久化**：验证冷重启自动恢复与 `hostfwd` Python SDK 冒烟测试。
+  - 在 `ubuntu-latest` 安装 `openssl` 并由 `scripts/build-images.sh` 从源码构建纯 `x86-64-v1` `musl-1.2.5` 与官方 QuickJS Ring-3 ELF64（`dist/qjs.elf` + `objdump` ISA 校验），执行 `py_compile` 与 `./scripts/verify-qemu.sh`，并在 `v*` 标签自动发布 8 项 Release 资产。
+- **QEMU 双模式与真实 OpenSSL TLS 1.3 + PBKDF2 锁屏 + FAT32 LFN + QuickJS 全链路校验（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
+  - **`[1/3]` Legacy BIOS**：校验全部 `36` 项启动标记（新增 `[wmos] crypto tls13 selftest ok`）且无 `PANIC`/`EXCEPTION`。
+  - **`[2/3]` UEFI (OVMF) Boot #1**：用 `openssl` 签发 `wmos.test` ECDSA 证书并启动真实 Python `ssl.TLSVersion.TLSv1_3` 服务器（`:18443`）；端到端实测 FAT32 嵌套子目录与 VFAT LFN（`mkdir /disk/projects`、`write /disk/projects/commercial_note.txt`）、多用户 `useradd`/`sudo`/`su`/`lock` + 锁屏键盘输入密码 `wmos` 解锁、`tls selftest`/`tls inspect`/`curl https://wmos.test:18443/api/status`、Chrome 原生 `https://wmos.test:18443/secure.html`（TLS 1.3 加密页内联 `<script>` 由 Ring-3 QuickJS 实时执行）、QQ LAN/WAN 与 Kiosk，并用 `mtools` 校验磁盘 `::/projects/commercial_note.txt` 与 `::/users.cfg`。
+  - **`[3/3]` UEFI (OVMF) Boot #2 冷重启持久化**：验证 `/disk/persist.txt`、嵌套长文件名 `/disk/projects/commercial_note.txt`、授权/壁纸/包/快捷方式冷重启恢复与 `hostfwd` Python SDK 冒烟测试。
 
 ---
 
 ## 7. 已知边界与后续演进路线
 
-### 当前已知边界（`v17.0.0`）
+### 当前已知边界（`v18.0.0`）
 
-- **QuickJS ES2023 与 Google V8 / Blink 边界**：WMOS 已在 Ring-3 硬件隔离用户态运行**真实官方 Fabrice Bellard QuickJS ES2023 引擎**（完整 SSE2 IEEE-754 浮点、闭包、Promise、JSON、RegExp、BigInt、Date），但 HTML 排版仍为纯 Rust `WMOS MiniHTML`（非 Blink DOM/CSS 布局树），且尚未移植 Google V8（需进一步补齐抢占多线程 `clone`/`futex` 与 `libc++`）；`https://` 站点仍需外部代理（`chrome --proxy <ip:port>`）。
-- **QQ 聊天传输安全边界**：`WMOS QQ` 局域网 UDP `:19999` 与广域网 TCP `:19998` 协议当前采用明文 UTF-8 帧（支持公网 VPS/端口映射跨广域网直连，无 NAT 穿透打洞）；后续可叠加上层端到端加密（X25519/ChaCha20-Poly1305）与离线文件传输。
-- **网络工具与传输安全边界**：`ping`（ICMP Echo）在 QEMU SLIRP 用户态网络下对网关 `10.0.2.2` 及具备宿主 ICMP 转发权限的外网地址有效（部分受限宿主环境仅放行 TCP/UDP 而丢弃原始 ICMP，此时可用 `telnet <host> 80` 或 `nslookup <host>` 验证连通性）；嵌入式 `httpd`（端口 `8080`）仍为明文 `HTTP/1.1`（`MAX_CONNS = 8`，请求缓冲上限 `8192 B`）。
-- **相片格式与 4K 内存边界**：原生支持 Baseline JPEG（渐进式 Progressive JPEG 与 WebP/HEIC 尚未支持）、PNG、GIF87a/89a（静态首帧）、BMP（24/32-bit）、TGA、PPM，源图上限 `4096×4096`；4K 原生双缓冲在宿主虚拟机 RAM `>= 256 MiB` 时受 `free_bytes >= needed + 16 MiB` 守护自动按需开启。
-- **沙箱隔离与硬件授权边界**：`snap_*` 快照针对 RAMFS 内存文件树（最多 `16` 份，审计日志最多 `64` 条）；Ring-3 系统调用保持 `4` 个基础调用与配额拦截；内核运行于 BSP 单核协作式优先级轮转调度与 `4 GiB` PMM 位图范围。
+- **TLS 1.3 信任链与排版边界**：WMOS 已在内核原生实现 RFC 8446 TLS 1.3 加密传输（`X25519` + `ChaCha20-Poly1305` / `AES-128-GCM`）、X.509 SAN/CN/RTC 有效期校验与持久化 SHA-256 证书指纹钉扎（`tls pin`），尚未内置完整公网 WebPKI CA 根证书包（默认采用 TOFU + 可选指纹钉扎）；HTML 排版仍为纯 Rust `WMOS MiniHTML`（非 Chromium Blink/Skia），JS 引擎为 Ring-3 官方 QuickJS ES2023。
+- **QQ 聊天传输安全边界**：`WMOS QQ` 局域网 UDP `:19999` 与广域网 TCP `:19998` 协议当前采用明文 UTF-8 帧，后续可直接复用 `crypto/x25519` + `crypto/chacha20` 叠加端到端加密。
+- **网络工具与硬件驱动边界**：`ping` 在 QEMU SLIRP 下依赖宿主 ICMP 转发权限；嵌入式 `httpd`（`:8080`）仍为明文 `HTTP/1.1`；当前内核运行于 BSP 单核协作式优先级轮转调度、AHCI SATA + Intel e1000 驱动与 `4 GiB` PMM 位图范围。
+- **相片格式与 4K 内存边界**：原生支持 Baseline JPEG、PNG、GIF87a/89a（静态首帧）、BMP（24/32-bit）、TGA、PPM（上限 `4096×4096`），4K 双缓冲按 `free_bytes >= needed + 16 MiB` 守护自动开启。
 
 ### 后续演进路线
 

@@ -79,14 +79,19 @@ stop_qemu() {
 cleanup_all() {
     stop_qemu
     stop_mock
-    rm -f dist/wmos-persist-test.img
+    rm -f dist/wmos-persist-test.img /tmp/wmos-tls.key /tmp/wmos-tls.crt
 }
 trap cleanup_all EXIT
+
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+    -keyout /tmp/wmos-tls.key -out /tmp/wmos-tls.crt -days 365 \
+    -subj "/CN=wmos.test" -addext "subjectAltName=DNS:wmos.test" 2>/dev/null
 
 python3 - <<'PY' &
 import hashlib
 import os
 import socket
+import ssl
 import struct
 import threading
 import time
@@ -155,8 +160,8 @@ def run_http_server() -> None:
             elif req_path == "/fleet/signage.txt":
                 body = (
                     b"WMOS Smart Kiosk Display\n"
-                    b"Welcome to WMOS v17.0.0 Commercial Signage!\n"
-                    b"QuickJS ES2023 Ring-3, QQ LAN/WAN, Chrome and 4K nodes online.\n"
+                    b"Welcome to WMOS v18.0.0 Commercial Signage!\n"
+                    b"TLS 1.3 HTTPS, PBKDF2 Auth, FAT32 LFN, QuickJS ES2023 & QQ online.\n"
                 )
                 hdr = (
                     f"HTTP/1.0 200 OK\r\n"
@@ -527,7 +532,67 @@ def run_mcu_client() -> None:
     except OSError:
         pass
 
-for fn in (run_http_server, run_modbus_server, run_mqtt_server, run_udp_server, run_dns_server, run_telnet_server, run_qq_lan_server, run_qq_wan_server, run_mcu_client):
+def run_https_server() -> None:
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.load_cert_chain(certfile="/tmp/wmos-tls.crt", keyfile="/tmp/wmos-tls.key")
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 18443))
+    srv.listen(8)
+    while True:
+        raw_conn, _ = srv.accept()
+        try:
+            raw_conn.settimeout(4.0)
+            with ctx.wrap_socket(raw_conn, server_side=True) as conn:
+                data = b""
+                try:
+                    while b"\r\n\r\n" not in data and len(data) < 4096:
+                        chunk = conn.recv(1024)
+                        if not chunk:
+                            break
+                        data += chunk
+                except OSError:
+                    pass
+                first_line = data.split(b"\r\n", 1)[0].decode("utf-8", errors="replace").strip()
+                if first_line:
+                    log_event(f"HTTPS {first_line}")
+                parts = first_line.split()
+                req_path = parts[1] if len(parts) >= 2 else "/"
+                if req_path == "/secure.html":
+                    body = (
+                        b"<!doctype html><html><head><title>WMOS v18.0.0 HTTPS + QuickJS ES2023</title></head><body>"
+                        b"<h1>WMOS v18.0.0 Commercial HTTPS (TLS 1.3)</h1>"
+                        b"<p>Encrypted end-to-end via RFC 8446 TLS 1.3 (X25519 + AEAD) with Ring-3 QuickJS ES2023.</p>"
+                        b"<script>"
+                        b"const vals = [2, 3, 4].map(n => n * n);"
+                        b"document.write('TLS1.3+SSE2 sqrt(2)=' + Math.sqrt(2).toFixed(6) + ' squares=' + JSON.stringify(vals));"
+                        b"document.getElementById('engine').innerText = WMOS.engine + ' @ ' + new Date().toISOString().slice(0, 10);"
+                        b"</script>"
+                        b"<hr>"
+                        b"<h3>Commercial Security + Persistent FAT32 LFN</h3>"
+                        b"<p>PBKDF2-HMAC-SHA256 multi-user auth, Sequoia Lock Screen, nested FAT32 LFN, and QQ LAN/WAN.</p>"
+                        b"<pre>curl https://wmos.test:18443/api/status | tls inspect wmos.test 18443</pre>"
+                        b"</body></html>"
+                    )
+                    ctype = "text/html; charset=utf-8"
+                else:
+                    body = b'{"status":"ok","tls":"1.3","os":"WMOS v18.0.0"}\n'
+                    ctype = "application/json"
+                hdr = (
+                    f"HTTP/1.1 200 OK\r\n"
+                    f"Content-Type: {ctype}\r\n"
+                    f"Content-Length: {len(body)}\r\n"
+                    f"Connection: close\r\n\r\n"
+                ).encode("ascii")
+                conn.sendall(hdr + body)
+        except OSError:
+            try:
+                raw_conn.close()
+            except OSError:
+                pass
+
+for fn in (run_http_server, run_https_server, run_modbus_server, run_mqtt_server, run_udp_server, run_dns_server, run_telnet_server, run_qq_lan_server, run_qq_wan_server, run_mcu_client):
     t = threading.Thread(target=fn, daemon=True)
     t.start()
 
@@ -777,7 +842,7 @@ if os.path.exists(sock_path):
             "winget install /home/wmos/Downloads/ChromeSetup.exe",
             "dpkg -l",
             "xdg-open /home/wmos/Downloads/sample.desktop",
-            "osascript -e display notification WMOS_v17_Ready",
+            "osascript -e display notification WMOS_v18_Ready",
             "desktop tile right",
             "launchpad",
             "launchpad",
@@ -792,6 +857,42 @@ if os.path.exists(sock_path):
             "trash restore doc1.txt",
             "write old.tmp cleanup",
             "trash put old.tmp",
+            "mkdir /disk/projects",
+            "write /disk/projects/commercial_note.txt wmos-v18-lfn-ok",
+            "cat /disk/projects/commercial_note.txt",
+            "useradd alice pass123",
+            "sudo id",
+            "su alice pass123",
+            "su wmos wmos",
+            "audit",
+            "tls selftest",
+            "tls inspect wmos.test 18443",
+            "curl https://wmos.test:18443/api/status",
+            "lock",
+        ):
+            send_command(s, cmd)
+
+        lock_deadline = time.monotonic() + 25.0
+        while time.monotonic() < lock_deadline:
+            if os.path.exists(uefi_log_path):
+                with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
+                    if "[wmos] auth lock" in lf.read():
+                        break
+            time.sleep(0.1)
+        time.sleep(0.35)
+
+        # Unlock the Sequoia frosted lock screen by typing password 'wmos' + Enter
+        send_command(s, "wmos")
+        unlock_deadline = time.monotonic() + 12.0
+        while time.monotonic() < unlock_deadline:
+            if os.path.exists(uefi_log_path):
+                with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
+                    if "[wmos] auth unlock user=wmos ok" in lf.read():
+                        break
+            time.sleep(0.1)
+        time.sleep(0.25)
+
+        for cmd in (
             "open finder",
             "open store",
             "controlcenter",
@@ -808,8 +909,8 @@ if os.path.exists(sock_path):
             time.sleep(0.1)
         time.sleep(0.45)
 
-        # Type the target URL directly into Chrome's auto-focused Omnibox (NOT Terminal!)
-        send_command(s, "http://wmos.test:18080/welcome.html")
+        # Type real HTTPS TLS 1.3 URL directly into Chrome's auto-focused Omnibox (NOT Terminal!)
+        send_command(s, "https://wmos.test:18443/secure.html")
 
         deadline = time.monotonic() + 75.0
         while time.monotonic() < deadline:
@@ -880,7 +981,13 @@ if os.path.exists(sock_path):
                         and "[wmos] trash move old.tmp -> .Trash/old.tmp" in content
                         and "[wmos] cmd: controlcenter" in content
                         and "[wmos] cmd: open store" in content
-                        and "[wmos] chrome fetch ok url=http://wmos.test:18080/welcome.html" in content
+                        and "[wmos] fs disk mkdir disk/projects ok" in content
+                        and "[wmos] fs cat disk/projects/commercial_note.txt ok" in content
+                        and "[wmos] auth useradd alice uid=1001 role=user" in content
+                        and "[wmos] auth unlock user=wmos ok" in content
+                        and "[wmos] tls13 handshake ok host=wmos.test" in content
+                        and "[wmos] https get ok status=200 url=https://wmos.test:18443/api/status" in content
+                        and "[wmos] chrome https ok url=https://wmos.test:18443/secure.html" in content
                         and "[wmos] chrome js ok exit=0" in content
                     ):
                         break
@@ -1075,6 +1182,7 @@ assert_log() {
         "[wmos] heap ok"
         "[wmos] heap self-test ok"
         "[wmos] sha256 self-test ok"
+        "[wmos] crypto tls13 selftest ok"
         "[wmos] rtc ok"
         "[wmos] fs ok"
         "[wmos] pci ok"
@@ -1223,8 +1331,19 @@ for uefi_marker in \
     "[wmos] trash move old.tmp -> .Trash/old.tmp" \
     "[wmos] cmd: open finder" \
     "[wmos] cmd: open store" \
+    "[wmos] fs disk mkdir disk/projects ok" \
+    "[wmos] fs disk write disk/projects/commercial_note.txt ok" \
+    "[wmos] fs cat disk/projects/commercial_note.txt ok" \
+    "[wmos] auth useradd alice uid=1001 role=user" \
+    "[wmos] auth sudo user=wmos cmd=id" \
+    "[wmos] auth su alice ok" \
+    "[wmos] auth su wmos ok" \
+    "[wmos] auth lock" \
+    "[wmos] auth unlock user=wmos ok" \
+    "[wmos] tls13 handshake ok host=wmos.test" \
+    "[wmos] https get ok status=200 url=https://wmos.test:18443/api/status" \
     "[wmos] cmd: chrome" \
-    "[wmos] chrome fetch ok url=http://wmos.test:18080/welcome.html" \
+    "[wmos] chrome https ok url=https://wmos.test:18443/secure.html" \
     "[wmos] chrome js ok exit=0" \
     "[wmos] kiosk ro=on" \
     "[wmos] fs write blocked (ro)" \
@@ -1260,8 +1379,8 @@ for iot_marker in \
     "QQ_WAN_HELLO Meng" \
     "QQ_WAN_MSG #world hello-wan-qq" \
     "QQ_WAN_MSG #world hi-from-qq-gui" \
-    "HTTP GET /welcome.html" \
-    "HTTP_HOST wmos.test"
+    "HTTPS GET /api/status" \
+    "HTTPS GET /secure.html"
 do
     if ! grep -qF "${iot_marker}" "dist/iot-mock.log"; then
         echo "ERROR: dist/iot-mock.log missing marker: ${iot_marker}" >&2
@@ -1269,11 +1388,22 @@ do
     fi
 done
 
-echo "=== Verifying FAT32 disk image contents with mtools ==="
+echo "=== Verifying FAT32 disk image contents with mtools (8.3 + nested VFAT LFN + PBKDF2 users.cfg) ==="
 mtype_out="$(mtype -i dist/wmos-persist-test.img@@2M ::/PERSIST.TXT 2>/dev/null || mtype -i dist/wmos-persist-test.img@@2M ::/persist.txt)"
 echo "mtype ::/PERSIST.TXT => ${mtype_out}"
 if ! echo "${mtype_out}" | grep -qF "hello-v4"; then
     echo "ERROR: mtype verification failed; 'hello-v4' not found in ::/PERSIST.TXT" >&2
+    exit 1
+fi
+mtype_lfn="$(mtype -i dist/wmos-persist-test.img@@2M ::/projects/commercial_note.txt)"
+echo "mtype ::/projects/commercial_note.txt => ${mtype_lfn}"
+if ! echo "${mtype_lfn}" | grep -qF "wmos-v18-lfn-ok"; then
+    echo "ERROR: FAT32 nested VFAT LFN verification failed for ::/projects/commercial_note.txt" >&2
+    exit 1
+fi
+mtype_users="$(mtype -i dist/wmos-persist-test.img@@2M ::/users.cfg)"
+if ! echo "${mtype_users}" | grep -qF "alice:1001:1001:user:"; then
+    echo "ERROR: Persisted PBKDF2 users.cfg missing 'alice:1001:1001:user:'" >&2
     exit 1
 fi
 
@@ -1358,20 +1488,21 @@ if os.path.exists(sock_path):
         time.sleep(0.2)
         recv_until_prompt(s, timeout=1.0)
 
-        for cmd in ("cat /disk/persist.txt", "httpd start"):
+        for cmd in ("cat /disk/persist.txt", "cat /disk/projects/commercial_note.txt", "httpd start"):
             for ch in cmd:
                 send_mon(s, b"sendkey " + map_key(ch))
                 time.sleep(0.07)
             send_mon(s, b"sendkey ret")
             time.sleep(0.1)
 
-        deadline = time.monotonic() + 6.0
+        deadline = time.monotonic() + 8.0
         while time.monotonic() < deadline:
             if os.path.exists(reboot_log_path):
                 with open(reboot_log_path, "r", encoding="utf-8", errors="replace") as lf:
                     content = lf.read()
                     if (
                         "[wmos] fs cat disk/persist.txt ok" in content
+                        and "[wmos] fs cat disk/projects/commercial_note.txt ok" in content
                         and "[wmos] httpd started port=8080" in content
                     ):
                         break
@@ -1393,6 +1524,7 @@ trap - EXIT
 assert_log "dist/qemu-uefi-reboot.log" "UEFI-Reboot"
 for reboot_marker in \
     "[wmos] fs cat disk/persist.txt ok" \
+    "[wmos] fs cat disk/projects/commercial_note.txt ok" \
     "[wmos] locale ok lang=zh_CN.UTF-8" \
     "[wmos] pkg ok catalog=10 installed=5" \
     "[wmos] wallpaper ok source=home/wmos/Pictures/sequoia_4k.jpg" \
@@ -1415,11 +1547,11 @@ do
 done
 
 echo "=== Verification Summary ==="
-echo "BIOS log: PASSED (all 35 required markers present, no PANIC/EXCEPTION)"
-echo "UEFI Boot #1 log: PASSED (all 35 + FAT32 + Ring-3 QuickJS ES2023 SSE2 + Chrome <script> + QQ-LAN-WAN + DNS/Ping/Telnet + 4K/CJK/Kiosk markers present)"
-echo "Mock IoT Hub log: PASSED (HTTP + Host header, DNS A, Telnet RFC-854, QQ LAN UDP :19999 & WAN TCP :19998, MQTT, UDP, MCU, Modbus FC03/FC06, OTA ELF, Fleet signage verified)"
-echo "mtools check: PASSED (::/PERSIST.TXT contains 'hello-v4')"
-echo "UEFI Boot #2 (cold reboot + hostfwd :18080 -> :8080 + Python Agent SDK): PASSED (tier=PRO persisted, all SDK smoke tests PASSED)"
+echo "BIOS log: PASSED (all 36 required markers present, no PANIC/EXCEPTION)"
+echo "UEFI Boot #1 log: PASSED (all 36 + TLS 1.3 HTTPS + PBKDF2 Auth/Lock + FAT32 nested LFN + Ring-3 QuickJS ES2023 + Chrome HTTPS <script> + QQ-LAN-WAN + DNS/Ping/Telnet + 4K/CJK/Kiosk markers present)"
+echo "Mock IoT Hub log: PASSED (TLS 1.3 HTTPS /api/status & /secure.html, HTTP, DNS A, Telnet RFC-854, QQ LAN UDP :19999 & WAN TCP :19998, MQTT, UDP, MCU, Modbus FC03/FC06, OTA ELF, Fleet signage verified)"
+echo "mtools check: PASSED (::/PERSIST.TXT + nested VFAT LFN ::/projects/commercial_note.txt + ::/users.cfg verified)"
+echo "UEFI Boot #2 (cold reboot + hostfwd :18080 -> :8080 + Python Agent SDK): PASSED (tier=PRO & FAT32 LFN persisted, all SDK smoke tests PASSED)"
 if [[ ! -f dist/boot-preview.png || ! -f dist/kiosk-preview.png ]]; then
     echo "ERROR: Expected dist/boot-preview.png and dist/kiosk-preview.png to be generated" >&2
     exit 1

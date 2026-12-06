@@ -23,7 +23,7 @@ pub struct FatFileRecord {
     pub size: usize,
 }
 
-/// Mounted FAT32 partition metadata and file index.
+/// Mounted FAT32 partition metadata, file index, and directory index.
 pub struct Fat32Volume {
     pub sectors_per_cluster: u64,
     pub fat_start_lba: u64,
@@ -33,6 +33,7 @@ pub struct Fat32Volume {
     pub root_cluster: u32,
     pub total_clusters: u32,
     pub files: Vec<FatFileRecord>,
+    pub dirs: Vec<String>,
 }
 
 #[inline]
@@ -393,6 +394,112 @@ fn decode_short_name(ent: &[u8]) -> String {
     out
 }
 
+fn lfn_checksum(short: &[u8; 11]) -> u8 {
+    let mut sum: u8 = 0;
+    for &b in short {
+        sum = sum.rotate_right(1).wrapping_add(b);
+    }
+    sum
+}
+
+fn generate_short_alias(name: &str, existing: &[[u8; 11]]) -> [u8; 11] {
+    let trimmed = name.trim().trim_start_matches('.');
+    let (raw_base, raw_ext) = match trimmed.rsplit_once('.') {
+        Some((b, e)) if !b.is_empty() && !e.is_empty() => (b, e),
+        _ => (trimmed, ""),
+    };
+
+    let mut base_chars = Vec::new();
+    for b in raw_base.bytes() {
+        if b.is_ascii_alphanumeric() || b == b'_' {
+            base_chars.push(b.to_ascii_uppercase());
+            if base_chars.len() >= 6 {
+                break;
+            }
+        }
+    }
+    if base_chars.is_empty() {
+        base_chars.extend_from_slice(b"WMOS");
+    }
+
+    let mut ext_chars = Vec::new();
+    for b in raw_ext.bytes() {
+        if b.is_ascii_alphanumeric() || b == b'_' {
+            ext_chars.push(b.to_ascii_uppercase());
+            if ext_chars.len() >= 3 {
+                break;
+            }
+        }
+    }
+
+    for n in 1u32..=99 {
+        let mut short = [b' '; 11];
+        let suffix = if n < 10 {
+            [b'~', b'0' + (n as u8), b' ']
+        } else {
+            [b'~', b'0' + ((n / 10) as u8), b'0' + ((n % 10) as u8)]
+        };
+        let suf_len = if n < 10 { 2usize } else { 3usize };
+        let base_take = base_chars.len().min(8 - suf_len);
+        for i in 0..base_take {
+            short[i] = base_chars[i];
+        }
+        for i in 0..suf_len {
+            short[base_take + i] = suffix[i];
+        }
+        for (i, &c) in ext_chars.iter().enumerate() {
+            short[8 + i] = c;
+        }
+        if !existing.iter().any(|e| e == &short) {
+            return short;
+        }
+    }
+
+    let mut fallback = [b' '; 11];
+    fallback[0..6].copy_from_slice(b"WMOS~9");
+    for (i, &c) in ext_chars.iter().enumerate() {
+        fallback[8 + i] = c;
+    }
+    fallback
+}
+
+fn build_lfn_entries(name: &str, short: &[u8; 11]) -> Vec<[u8; 32]> {
+    const OFFSETS: [usize; 13] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+    let mut u16s: Vec<u16> = name.encode_utf16().collect();
+    if u16s.len() > 240 {
+        u16s.truncate(240);
+    }
+    let count = u16s.len().div_ceil(13).max(1);
+    let csum = lfn_checksum(short);
+    let mut out = Vec::with_capacity(count);
+
+    for seq in (1..=count).rev() {
+        let mut ent = [0u8; 32];
+        ent[0] = (seq as u8) | if seq == count { 0x40 } else { 0 };
+        ent[11] = 0x0F;
+        ent[12] = 0x00;
+        ent[13] = csum;
+        ent[26] = 0x00;
+        ent[27] = 0x00;
+
+        let base = (seq - 1) * 13;
+        for (j, &off) in OFFSETS.iter().enumerate() {
+            let idx = base + j;
+            let code: u16 = if idx < u16s.len() {
+                u16s[idx]
+            } else if idx == u16s.len() {
+                0x0000
+            } else {
+                0xFFFF
+            };
+            ent[off..off + 2].copy_from_slice(&code.to_le_bytes());
+        }
+        out.push(ent);
+    }
+
+    out
+}
+
 fn walk_dir(
     fat_start_lba: u64,
     data_start_lba: u64,
@@ -401,6 +508,7 @@ fn walk_dir(
     prefix: &str,
     depth: usize,
     files: &mut Vec<FatFileRecord>,
+    dirs: &mut Vec<String>,
 ) {
     if depth > MAX_DIR_DEPTH || files.len() >= MAX_FAT_FILES {
         return;
@@ -477,6 +585,7 @@ fn walk_dir(
 
         if (attr & 0x10) != 0 {
             if start_cluster >= 2 {
+                dirs.push(full_path.clone());
                 walk_dir(
                     fat_start_lba,
                     data_start_lba,
@@ -485,6 +594,7 @@ fn walk_dir(
                     &full_path,
                     depth + 1,
                     files,
+                    dirs,
                 );
             }
         } else if files.len() < MAX_FAT_FILES {
@@ -497,25 +607,35 @@ fn walk_dir(
     }
 }
 
-struct RootSlotMatch {
+struct DirSlotMatch {
     sector_lba: u64,
     in_sec_off: usize,
     start_cluster: u32,
     is_dir: bool,
+    lfn_slots: Vec<(u64, usize)>,
 }
 
-fn scan_root_dir(
-    vol: &Fat32Volume,
-    short_name: &[u8; 11],
-    name: &str,
-) -> Result<(Option<RootSlotMatch>, Option<(u64, usize)>, u32), &'static str> {
+struct DirScan {
+    matched: Option<DirSlotMatch>,
+    existing_shorts: Vec<[u8; 11]>,
+    all_slots: Vec<(u64, usize, bool)>, // (sector_lba, in_sec_off, is_free)
+    last_cluster: u32,
+}
+
+fn scan_dir(vol: &Fat32Volume, dir_cluster: u32, name: &str) -> Result<DirScan, &'static str> {
     let cluster_bytes = (vol.sectors_per_cluster as usize) * 512;
     let mut cbuf = vec![0u8; cluster_bytes];
 
-    let mut cluster = Some(vol.root_cluster);
-    let mut last_cluster = vol.root_cluster;
-    let mut matched: Option<RootSlotMatch> = None;
-    let mut free_slot: Option<(u64, usize)> = None;
+    let mut cluster = Some(dir_cluster);
+    let mut last_cluster = dir_cluster;
+    let mut matched: Option<DirSlotMatch> = None;
+    let mut existing_shorts: Vec<[u8; 11]> = Vec::new();
+    let mut all_slots: Vec<(u64, usize, bool)> = Vec::new();
+    let mut hit_end = false;
+
+    let mut lfn_slots = [[0u16; 13]; 20];
+    let mut lfn_mask: u32 = 0;
+    let mut pending_lfn: Vec<(u64, usize)> = Vec::new();
 
     for _ in 0..MAX_CLUSTER_HOPS {
         let Some(c) = cluster else {
@@ -525,34 +645,38 @@ fn scan_root_dir(
         let base_lba = cluster_to_lba(vol.data_start_lba, vol.sectors_per_cluster, c);
         ahci::read_sectors(base_lba, vol.sectors_per_cluster as u16, &mut cbuf)?;
 
-        let mut lfn_slots = [[0u16; 13]; 20];
-        let mut lfn_mask: u32 = 0;
-
         for (idx, ent) in cbuf.chunks_exact(32).enumerate() {
             let byte_off = idx * 32;
             let sector_lba = base_lba + (byte_off / 512) as u64;
             let in_sec_off = byte_off % 512;
-            let first = ent[0];
 
-            if first == 0x00 {
-                if free_slot.is_none() {
-                    free_slot = Some((sector_lba, in_sec_off));
-                }
-                return Ok((matched, free_slot, last_cluster));
-            }
-            if first == 0xE5 {
-                lfn_mask = 0;
-                if free_slot.is_none() {
-                    free_slot = Some((sector_lba, in_sec_off));
-                }
+            if hit_end {
+                all_slots.push((sector_lba, in_sec_off, true));
                 continue;
             }
 
+            let first = ent[0];
+            if first == 0x00 {
+                hit_end = true;
+                lfn_mask = 0;
+                pending_lfn.clear();
+                all_slots.push((sector_lba, in_sec_off, true));
+                continue;
+            }
+            if first == 0xE5 {
+                lfn_mask = 0;
+                pending_lfn.clear();
+                all_slots.push((sector_lba, in_sec_off, true));
+                continue;
+            }
+
+            all_slots.push((sector_lba, in_sec_off, false));
             let attr = ent[11];
             if attr == 0x0F {
                 if (first & 0x40) != 0 {
                     lfn_slots = [[0u16; 13]; 20];
                     lfn_mask = 0;
+                    pending_lfn.clear();
                 }
                 let seq = (first & 0x1F) as usize;
                 if (1..=20).contains(&seq) {
@@ -567,43 +691,196 @@ fn scan_root_dir(
                         s[11 + i] = u16::from_le_bytes([ent[28 + i * 2], ent[29 + i * 2]]);
                     }
                     lfn_mask |= 1 << (seq - 1);
+                    pending_lfn.push((sector_lba, in_sec_off));
                 }
                 continue;
             }
 
             let lfn_name = decode_lfn(&lfn_slots, lfn_mask);
+            let cur_lfn_slots = core::mem::take(&mut pending_lfn);
             lfn_mask = 0;
 
             if (attr & 0x08) != 0 {
                 continue;
             }
 
-            let is_match = &ent[0..11] == short_name
+            let mut sname = [0u8; 11];
+            sname.copy_from_slice(&ent[0..11]);
+            existing_shorts.push(sname);
+
+            let decoded_short = decode_short_name(ent);
+            let is_match = decoded_short.eq_ignore_ascii_case(name)
                 || lfn_name
                     .as_deref()
                     .map_or(false, |ln| ln.eq_ignore_ascii_case(name));
 
-            if is_match {
+            if is_match && matched.is_none() {
                 let hi = u16::from_le_bytes([ent[20], ent[21]]) as u32;
                 let lo = u16::from_le_bytes([ent[26], ent[27]]) as u32;
-                matched = Some(RootSlotMatch {
+                matched = Some(DirSlotMatch {
                     sector_lba,
                     in_sec_off,
                     start_cluster: (hi << 16) | lo,
                     is_dir: (attr & 0x10) != 0,
+                    lfn_slots: cur_lfn_slots,
                 });
-                return Ok((matched, free_slot, last_cluster));
             }
         }
 
         cluster = next_cluster(vol.fat_start_lba, c);
     }
 
-    Ok((matched, free_slot, last_cluster))
+    Ok(DirScan {
+        matched,
+        existing_shorts,
+        all_slots,
+        last_cluster,
+    })
+}
+
+fn find_or_alloc_dir_slots(
+    vol: &Fat32Volume,
+    scan: &DirScan,
+    needed: usize,
+) -> Result<Vec<(u64, usize)>, &'static str> {
+    let mut run_start = 0usize;
+    let mut run_len = 0usize;
+    for (i, &(_, _, is_free)) in scan.all_slots.iter().enumerate() {
+        if is_free {
+            if run_len == 0 {
+                run_start = i;
+            }
+            run_len += 1;
+            if run_len >= needed {
+                return Ok(scan.all_slots[run_start..run_start + needed]
+                    .iter()
+                    .map(|&(sec, off, _)| (sec, off))
+                    .collect());
+            }
+        } else {
+            run_len = 0;
+        }
+    }
+
+    let new_dir_cluster = alloc_chain(vol, 1)?;
+    let cluster_bytes = (vol.sectors_per_cluster as usize) * 512;
+    let slots_per_cluster = cluster_bytes / 32;
+    if needed > slots_per_cluster {
+        let _ = free_chain(vol, new_dir_cluster);
+        return Err("Filename too long for directory cluster");
+    }
+    let zero_cluster = vec![0u8; cluster_bytes];
+    let new_lba = cluster_to_lba(vol.data_start_lba, vol.sectors_per_cluster, new_dir_cluster);
+    if let Err(e) = ahci::write_sectors(new_lba, vol.sectors_per_cluster as u16, &zero_cluster) {
+        let _ = free_chain(vol, new_dir_cluster);
+        return Err(e);
+    }
+    set_fat_entry(vol, scan.last_cluster, new_dir_cluster)?;
+
+    let mut out = Vec::with_capacity(needed);
+    for i in 0..needed {
+        let byte_off = i * 32;
+        out.push((new_lba + (byte_off / 512) as u64, byte_off % 512));
+    }
+    Ok(out)
+}
+
+fn write_dir_entry_slot(sector_lba: u64, in_sec_off: usize, entry: &[u8; 32]) -> Result<(), &'static str> {
+    let mut sec = [0u8; 512];
+    ahci::read_sectors(sector_lba, 1, &mut sec)?;
+    sec[in_sec_off..in_sec_off + 32].copy_from_slice(entry);
+    ahci::write_sectors(sector_lba, 1, &sec)
+}
+
+fn make_entry_bytes(short: &[u8; 11], attr: u8, nt_flags: u8, first_cluster: u32, size: u32) -> [u8; 32] {
+    let mut ent = [0u8; 32];
+    ent[0..11].copy_from_slice(short);
+    ent[11] = attr;
+    ent[12] = nt_flags;
+    let hi = ((first_cluster >> 16) as u16).to_le_bytes();
+    let lo = ((first_cluster & 0xFFFF) as u16).to_le_bytes();
+    ent[20..22].copy_from_slice(&hi);
+    ent[26..28].copy_from_slice(&lo);
+    ent[28..32].copy_from_slice(&size.to_le_bytes());
+    ent
+}
+
+fn ensure_child_dir(vol: &Fat32Volume, parent_cluster: u32, name: &str) -> Result<u32, &'static str> {
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+        return Err("Invalid FAT32 directory name");
+    }
+    let scan = scan_dir(vol, parent_cluster, name)?;
+    if let Some(m) = scan.matched {
+        if !m.is_dir {
+            return Err("File exists at directory path");
+        }
+        return Ok(m.start_cluster);
+    }
+
+    let (short_name, nt_flags, lfn_entries) = match encode_short_name(name) {
+        Some((s, nt)) => (s, nt, Vec::new()),
+        None => {
+            let alias = generate_short_alias(name, &scan.existing_shorts);
+            let lfns = build_lfn_entries(name, &alias);
+            (alias, 0, lfns)
+        }
+    };
+
+    let new_cluster = alloc_chain(vol, 1)?;
+    let cluster_bytes = (vol.sectors_per_cluster as usize) * 512;
+    let mut cbuf = vec![0u8; cluster_bytes];
+
+    // Standard FAT32 '.' and '..' entries
+    let dot_short: [u8; 11] = *b".          ";
+    let dotdot_short: [u8; 11] = *b"..         ";
+    let parent_ref = if parent_cluster == vol.root_cluster {
+        0
+    } else {
+        parent_cluster
+    };
+    cbuf[0..32].copy_from_slice(&make_entry_bytes(&dot_short, 0x10, 0, new_cluster, 0));
+    cbuf[32..64].copy_from_slice(&make_entry_bytes(&dotdot_short, 0x10, 0, parent_ref, 0));
+
+    let new_lba = cluster_to_lba(vol.data_start_lba, vol.sectors_per_cluster, new_cluster);
+    if let Err(e) = ahci::write_sectors(new_lba, vol.sectors_per_cluster as u16, &cbuf) {
+        let _ = free_chain(vol, new_cluster);
+        return Err(e);
+    }
+
+    let needed = lfn_entries.len() + 1;
+    let slots = match find_or_alloc_dir_slots(vol, &scan, needed) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = free_chain(vol, new_cluster);
+            return Err(e);
+        }
+    };
+
+    for (i, lfn_ent) in lfn_entries.iter().enumerate() {
+        write_dir_entry_slot(slots[i].0, slots[i].1, lfn_ent)?;
+    }
+    let dir_ent = make_entry_bytes(&short_name, 0x10, nt_flags, new_cluster, 0);
+    let last = slots[lfn_entries.len()];
+    write_dir_entry_slot(last.0, last.1, &dir_ent)?;
+    Ok(new_cluster)
+}
+
+fn resolve_existing_dir(vol: &Fat32Volume, segments: &[&str]) -> Result<u32, &'static str> {
+    let mut cur = vol.root_cluster;
+    for &seg in segments {
+        let scan = scan_dir(vol, cur, seg)?;
+        let m = scan.matched.ok_or("Directory not found on FAT32 disk")?;
+        if !m.is_dir || m.start_cluster < 2 {
+            return Err("Path component is not a directory");
+        }
+        cur = m.start_cluster;
+    }
+    Ok(cur)
 }
 
 fn refresh_index(vol: &mut Fat32Volume) {
     vol.files.clear();
+    vol.dirs.clear();
     walk_dir(
         vol.fat_start_lba,
         vol.data_start_lba,
@@ -612,8 +889,10 @@ fn refresh_index(vol: &mut Fat32Volume) {
         "",
         0,
         &mut vol.files,
+        &mut vol.dirs,
     );
     vol.files.sort_by(|a, b| a.path.cmp(&b.path));
+    vol.dirs.sort();
 }
 
 /// Scans the attached AHCI SATA disk for a GPT EFI/FAT32 partition and indexes all files.
@@ -670,6 +949,7 @@ pub fn scan_disk() -> Option<Fat32Volume> {
         root_cluster,
         total_clusters,
         files: Vec::new(),
+        dirs: Vec::new(),
     };
     refresh_index(&mut vol);
 
@@ -691,40 +971,53 @@ pub fn read_file(vol: &Fat32Volume, rec: &FatFileRecord) -> Option<Vec<u8>> {
     )
 }
 
-/// Creates or overwrites a root-directory 8.3 file on the FAT32 disk.
-pub fn write_root_file(
-    vol: &mut Fat32Volume,
-    name: &str,
-    data: &[u8],
-) -> Result<usize, &'static str> {
-    let (short_name, nt_flags) =
-        encode_short_name(name).ok_or("Invalid 8.3 filename (use root /disk/<name.ext>)")?;
+/// Creates a nested directory (and missing parent directories up to `MAX_DIR_DEPTH`) on FAT32 with automatic VFAT LFN.
+pub fn mkdir_path(vol: &mut Fat32Volume, rel_path: &str) -> Result<(), &'static str> {
+    let parts: Vec<&str> = rel_path
+        .trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.is_empty() || parts.len() > MAX_DIR_DEPTH {
+        return Err("Invalid FAT32 directory depth (1..=4)");
+    }
+    let mut cur = vol.root_cluster;
+    for seg in parts {
+        cur = ensure_child_dir(vol, cur, seg)?;
+    }
+    refresh_index(vol);
+    Ok(())
+}
+
+/// Creates or overwrites a file at any nested `/disk/<dir>/<name>` path with automatic 8.3 or VFAT LFN entries.
+pub fn write_path(vol: &mut Fat32Volume, rel_path: &str, data: &[u8]) -> Result<usize, &'static str> {
     if data.len() > MAX_READ_BYTES {
         return Err("File exceeds maximum write size");
     }
+    let parts: Vec<&str> = rel_path
+        .trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.is_empty() || parts.len() > MAX_DIR_DEPTH + 1 {
+        return Err("Invalid FAT32 file path");
+    }
+    let (leaf, parents) = parts.split_last().ok_or("Invalid FAT32 filename")?;
+    if leaf.is_empty() || *leaf == "." || *leaf == ".." {
+        return Err("Invalid FAT32 filename");
+    }
 
-    let (matched, free_slot, last_dir_cluster) = scan_root_dir(vol, &short_name, name)?;
-    let (target_sec_lba, target_in_sec_off, old_start_cluster) = match matched {
-        Some(m) => {
-            if m.is_dir {
-                return Err("Cannot overwrite directory");
-            }
-            (m.sector_lba, m.in_sec_off, m.start_cluster)
+    let mut dir_cluster = vol.root_cluster;
+    for &pseg in parents {
+        dir_cluster = ensure_child_dir(vol, dir_cluster, pseg)?;
+    }
+
+    let scan = scan_dir(vol, dir_cluster, leaf)?;
+    if let Some(ref m) = scan.matched {
+        if m.is_dir {
+            return Err("Cannot overwrite directory");
         }
-        None => match free_slot {
-            Some((sec, off)) => (sec, off, 0),
-            None => {
-                let new_dir_cluster = alloc_chain(vol, 1)?;
-                let cluster_bytes = (vol.sectors_per_cluster as usize) * 512;
-                let zero_cluster = vec![0u8; cluster_bytes];
-                let new_lba =
-                    cluster_to_lba(vol.data_start_lba, vol.sectors_per_cluster, new_dir_cluster);
-                ahci::write_sectors(new_lba, vol.sectors_per_cluster as u16, &zero_cluster)?;
-                set_fat_entry(vol, last_dir_cluster, new_dir_cluster)?;
-                (new_lba, 0, 0)
-            }
-        },
-    };
+    }
 
     let cluster_bytes = (vol.sectors_per_cluster as usize) * 512;
     let first_cluster = if !data.is_empty() {
@@ -760,44 +1053,86 @@ pub fn write_root_file(
         0
     };
 
-    let mut sec = [0u8; 512];
-    ahci::read_sectors(target_sec_lba, 1, &mut sec)?;
-    let ent = &mut sec[target_in_sec_off..target_in_sec_off + 32];
-    ent.fill(0);
-    ent[0..11].copy_from_slice(&short_name);
-    ent[11] = 0x20;
-    ent[12] = nt_flags;
-    let hi = ((first_cluster >> 16) as u16).to_le_bytes();
-    let lo = ((first_cluster & 0xFFFF) as u16).to_le_bytes();
-    let sz = (data.len() as u32).to_le_bytes();
-    ent[20..22].copy_from_slice(&hi);
-    ent[26..28].copy_from_slice(&lo);
-    ent[28..32].copy_from_slice(&sz);
-
-    if let Err(e) = ahci::write_sectors(target_sec_lba, 1, &sec) {
-        if first_cluster >= 2 {
-            let _ = free_chain(vol, first_cluster);
+    if let Some(m) = scan.matched {
+        let mut sec = [0u8; 512];
+        ahci::read_sectors(m.sector_lba, 1, &mut sec)?;
+        let ent = &mut sec[m.in_sec_off..m.in_sec_off + 32];
+        let hi = ((first_cluster >> 16) as u16).to_le_bytes();
+        let lo = ((first_cluster & 0xFFFF) as u16).to_le_bytes();
+        let sz = (data.len() as u32).to_le_bytes();
+        ent[20..22].copy_from_slice(&hi);
+        ent[26..28].copy_from_slice(&lo);
+        ent[28..32].copy_from_slice(&sz);
+        if let Err(e) = ahci::write_sectors(m.sector_lba, 1, &sec) {
+            if first_cluster >= 2 {
+                let _ = free_chain(vol, first_cluster);
+            }
+            return Err(e);
         }
-        return Err(e);
-    }
-
-    if old_start_cluster >= 2 {
-        let _ = free_chain(vol, old_start_cluster);
+        if m.start_cluster >= 2 {
+            let _ = free_chain(vol, m.start_cluster);
+        }
+    } else {
+        let (short_name, nt_flags, lfn_entries) = match encode_short_name(leaf) {
+            Some((s, nt)) => (s, nt, Vec::new()),
+            None => {
+                let alias = generate_short_alias(leaf, &scan.existing_shorts);
+                let lfns = build_lfn_entries(leaf, &alias);
+                (alias, 0, lfns)
+            }
+        };
+        let slots = match find_or_alloc_dir_slots(vol, &scan, lfn_entries.len() + 1) {
+            Ok(s) => s,
+            Err(e) => {
+                if first_cluster >= 2 {
+                    let _ = free_chain(vol, first_cluster);
+                }
+                return Err(e);
+            }
+        };
+        for (i, lfn_ent) in lfn_entries.iter().enumerate() {
+            if let Err(e) = write_dir_entry_slot(slots[i].0, slots[i].1, lfn_ent) {
+                if first_cluster >= 2 {
+                    let _ = free_chain(vol, first_cluster);
+                }
+                return Err(e);
+            }
+        }
+        let ent = make_entry_bytes(&short_name, 0x20, nt_flags, first_cluster, data.len() as u32);
+        let target = slots[lfn_entries.len()];
+        if let Err(e) = write_dir_entry_slot(target.0, target.1, &ent) {
+            if first_cluster >= 2 {
+                let _ = free_chain(vol, first_cluster);
+            }
+            return Err(e);
+        }
     }
 
     refresh_index(vol);
     Ok(data.len())
 }
 
-/// Deletes a root-directory 8.3 file from the FAT32 disk and frees its cluster chain.
-pub fn delete_root_file(vol: &mut Fat32Volume, name: &str) -> Result<(), &'static str> {
-    let (short_name, _) =
-        encode_short_name(name).ok_or("Invalid 8.3 filename (use root /disk/<name.ext>)")?;
+/// Deletes a file at any nested `/disk/<dir>/<name>` path, cleaning up any VFAT LFN entries and cluster chain.
+pub fn delete_path(vol: &mut Fat32Volume, rel_path: &str) -> Result<(), &'static str> {
+    let parts: Vec<&str> = rel_path
+        .trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    let (leaf, parents) = parts.split_last().ok_or("Invalid FAT32 path")?;
+    let dir_cluster = resolve_existing_dir(vol, parents)?;
 
-    let (matched, _, _) = scan_root_dir(vol, &short_name, name)?;
-    let m = matched.ok_or("File not found")?;
+    let scan = scan_dir(vol, dir_cluster, leaf)?;
+    let m = scan.matched.ok_or("File not found")?;
     if m.is_dir {
         return Err("Cannot remove directory");
+    }
+
+    for (lsec, loff) in &m.lfn_slots {
+        let mut sec = [0u8; 512];
+        ahci::read_sectors(*lsec, 1, &mut sec)?;
+        sec[*loff] = 0xE5;
+        ahci::write_sectors(*lsec, 1, &sec)?;
     }
 
     let mut sec = [0u8; 512];

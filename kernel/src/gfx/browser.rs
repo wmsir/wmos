@@ -13,7 +13,7 @@ use crate::gfx::fb::Framebuffer;
 use crate::gfx::{font, i18n};
 use crate::gfx::ui::{BORDER_W, Window};
 use crate::gfx::wallpaper;
-use crate::net::{self, httpd, tcp};
+use crate::net::{self, httpd, tcp, tls};
 
 const MAX_TABS: usize = 4;
 const TAB_BAR_H: usize = 24;
@@ -55,6 +55,7 @@ pub enum PageBlock {
 enum UrlBadge {
     Local,
     Http,
+    Https,
     File,
     TlsWarn,
 }
@@ -64,6 +65,7 @@ impl UrlBadge {
         match self {
             Self::Local => "LOCAL",
             Self::Http => "HTTP",
+            Self::Https => "TLS 1.3",
             Self::File => "FILE",
             Self::TlsWarn => "TLS!",
         }
@@ -83,6 +85,13 @@ impl UrlBadge {
                     (Color::rgb(220, 246, 230), Color::rgb(24, 128, 56))
                 } else {
                     (Color::rgb(26, 62, 42), Color::rgb(129, 201, 149))
+                }
+            }
+            Self::Https => {
+                if is_light {
+                    (Color::rgb(209, 250, 229), Color::rgb(6, 95, 70))
+                } else {
+                    (Color::rgb(16, 72, 54), Color::rgb(110, 231, 183))
                 }
             }
             Self::File => {
@@ -142,6 +151,9 @@ enum ParsedUrl {
     File(String),
     Https {
         raw: String,
+        host: String,
+        port: u16,
+        path: String,
         fallback_http: String,
     },
     Http {
@@ -746,61 +758,19 @@ impl BrowserApp {
                 let (t, b) = load_file_url(vfs_path);
                 (t, UrlBadge::File, b, false, false)
             }
-            ParsedUrl::Https { raw, fallback_http } => {
+            ParsedUrl::Https {
+                raw,
+                host,
+                port,
+                path,
+                fallback_http,
+            } => {
                 if let Some((pip, pport)) = proxy_cfg {
                     let (t, b) = load_http_via_proxy(pip, pport, raw);
                     (t, UrlBadge::Http, b, false, false)
                 } else {
-                    let blocks = alloc::vec![
-                        PageBlock::Heading(
-                            1,
-                            String::from(i18n::tr(
-                                "HTTPS / TLS 1.3 Gateway Required",
-                                "需要 HTTP 网关代理访问 HTTPS",
-                            )),
-                        ),
-                        PageBlock::InfoBanner {
-                            title: String::from(i18n::tr(
-                                "No Bare-Metal TLS 1.3 Stack Yet",
-                                "裸机内核尚未内置 TLS 1.3 协议栈",
-                            )),
-                            body: format!(
-                                "{}\n{}\nURL: {}",
-                                i18n::tr(
-                                    "WMOS Chrome runs in #![no_std] Rust without OpenSSL/BoringSSL or CA certificate bundles.",
-                                    "WMOS Chrome 运行于 #![no_std] 纯 Rust 内核，暂未集成 TLS 1.3 与 CA 根证书库。"
-                                ),
-                                i18n::tr(
-                                    "Configure an HTTP proxy via 'chrome --proxy <ip:port>' or try plain HTTP below:",
-                                    "请在终端执行 'chrome --proxy <ip:port>' 配置代理，或点击下方尝试 HTTP 明文访问:"
-                                ),
-                                raw
-                            ),
-                            action_url: Some(fallback_http.clone()),
-                        },
-                        PageBlock::Link {
-                            text: format!(
-                                "{} {}",
-                                i18n::tr("Try plain HTTP ->", "尝试 HTTP 访问 ->"),
-                                fallback_http
-                            ),
-                            href: fallback_http.clone(),
-                        },
-                        PageBlock::Link {
-                            text: String::from(i18n::tr(
-                                "Open chrome://version for Architecture Details",
-                                "查看 chrome://version 了解架构边界与兼容说明",
-                            )),
-                            href: String::from("chrome://version"),
-                        },
-                    ];
-                    (
-                        String::from("HTTPS"),
-                        UrlBadge::TlsWarn,
-                        blocks,
-                        false,
-                        false,
-                    )
+                    let (t, badge, b) = load_https_url(raw, host, *port, path, fallback_http);
+                    (t, badge, b, false, false)
                 }
             }
             ParsedUrl::Http {
@@ -941,9 +911,13 @@ impl BrowserApp {
                 );
             }
 
-            // Mini 4-color Chrome accent dot on tab
+            // Mini accent dot on tab (emerald for TLS 1.3 HTTPS, blue for active HTTP/local)
             let dot_col = if is_active {
-                Color::rgb(66, 133, 244)
+                if self.tabs[idx].badge == UrlBadge::Https {
+                    Color::rgb(52, 211, 153)
+                } else {
+                    Color::rgb(66, 133, 244)
+                }
             } else {
                 text_muted
             };
@@ -951,12 +925,12 @@ impl BrowserApp {
 
             let close_reserve = if self.tabs.len() > 1 { 18 } else { 6 };
             let title_max = tab_w.saturating_sub(18 + close_reserve);
-            let title_str = self.tabs[idx].title.as_str();
+            let title_display = truncate_tab_title(self.tabs[idx].title.as_str(), title_max);
             fb.draw_str_clipped(
                 tx + 17,
                 ty + 6,
                 title_max,
-                title_str,
+                title_display.as_str(),
                 if is_active { text_primary } else { text_muted },
                 None,
             );
@@ -1630,8 +1604,9 @@ impl BrowserApp {
                     } else {
                         pal.surface_alt
                     };
-                    let accent = if title.contains("TLS")
-                        || title.contains("Error")
+                    let accent = if title.contains("Encrypted") {
+                        Color::rgb(34, 197, 94)
+                    } else if title.contains("Error")
                         || title.contains("Failed")
                         || title.contains("失败")
                     {
@@ -2020,8 +1995,33 @@ fn parse_url(raw_input: &str) -> ParsedUrl {
     }
     if low.starts_with("https://") {
         let rest = &trimmed[8..];
+        let (authority, path_part) = match rest.find('/') {
+            Some(pos) => (&rest[..pos], &rest[pos..]),
+            None => (rest, "/"),
+        };
+        let (host, port) = match authority.rfind(':') {
+            Some(colon) => {
+                let p_str = &authority[colon + 1..];
+                if let Ok(p) = p_str.parse::<u16>() {
+                    (&authority[..colon], p)
+                } else {
+                    (authority, 443u16)
+                }
+            }
+            None => (authority, 443u16),
+        };
+        let clean_host = if host.is_empty() { "127.0.0.1" } else { host };
+        let clean_path = if path_part.is_empty() { "/" } else { path_part };
+        let canonical_raw = if port == 443 {
+            format!("https://{}{}", clean_host, clean_path)
+        } else {
+            format!("https://{}:{}{}", clean_host, port, clean_path)
+        };
         return ParsedUrl::Https {
-            raw: String::from(trimmed),
+            raw: canonical_raw,
+            host: String::from(clean_host),
+            port,
+            path: String::from(clean_path),
             fallback_http: format!("http://{}", rest),
         };
     }
@@ -2093,13 +2093,14 @@ fn build_version_blocks(
     };
     let cfg = net::config();
     alloc::vec![
-        PageBlock::Heading(1, String::from("WMOS Chrome v17.0 (MiniHTML + QuickJS ES2023)")),
+        PageBlock::Heading(1, String::from("WMOS Chrome v18.0 (MiniHTML + QuickJS ES2023 + TLS 1.3)")),
         PageBlock::Paragraph(String::from(i18n::tr(
-            "Pure Rust #![no_std] Chrome-UI browser (NOT Google Blink/V8) paired with real Bellard QuickJS ES2023 running in hardware-isolated Ring-3 with SSE2 IEEE-754 floats.",
-            "纯 Rust #![no_std] 轻量排版引擎（非 Blink/V8）+ 硬件隔离 Ring-3 真实 QuickJS ES2023 JavaScript 引擎（支持 SSE2 浮点与 <script> 执行）。"
+            "Pure Rust #![no_std] Chrome-UI browser with native RFC 8446 TLS 1.3 (X25519 + ChaCha20-Poly1305 / AES-128-GCM) and real Bellard QuickJS ES2023 running in hardware-isolated Ring-3.",
+            "纯 Rust #![no_std] Chrome 浏览器，原生内置 RFC 8446 TLS 1.3 加密传输栈（X25519 + ChaCha20-Poly1305 / AES-128-GCM）与硬件隔离 Ring-3 真实 QuickJS ES2023 引擎。"
         ))),
         PageBlock::Code(format!(
-            "HTML Engine: WMOS MiniHTML v17.0 (x86_64 no_std, NOT Blink)\n\
+            "HTML Engine: WMOS MiniHTML v18.0 (x86_64 no_std, NOT Blink)\n\
+             TLS Engine:  Native RFC 8446 TLS 1.3 (X25519, ChaCha20-Poly1305, AES-128-GCM, Pinning)\n\
              JS Engine:   {}\n\
              Display:     {}x{} ({})\n\
              IPv4 Stack:  {}.{}.{}.{} (GW {}.{}.{}.{} | DNS {}.{}.{}.{}:{})\n\
@@ -2148,8 +2149,8 @@ fn build_version_blocks(
                 "技术边界说明 (诚实架构声明)"
             )),
             body: String::from(i18n::tr(
-                "Unmodified 300MB Linux/macOS/Windows Chromium binaries require ~300 host OS syscalls, GPU Skia/Vulkan compositing, V8 JIT, and TLS 1.3. WMOS ships this native Rust Chrome-UI engine instead; HTTPS sites require an external HTTP gateway proxy configured via 'chrome --proxy <ip:port>'.",
-                "未经修改的 300MB Linux/macOS/Windows 原版 Chromium 二进制依赖约 300 个宿主系统调用、GPU Skia 合成、V8 JIT 与 TLS 1.3。WMOS 内置本纯 Rust Chrome 引擎作为原生替代；访问 HTTPS 站点需通过 'chrome --proxy <ip:port>' 配置外部 HTTP 网关代理。"
+                "TLS 1.3 transport encryption (X25519 + ChaCha20-Poly1305 / AES-128-GCM), X.509 SAN/CN/RTC inspection, and SHA-256 host pinning ('tls pin') are native in-kernel. No embedded public WebPKI root CA store is bundled yet, and HTML/CSS uses lightweight WMOS MiniHTML (not Chromium Blink/Skia).",
+                "内核已原生实现 RFC 8446 TLS 1.3 加密传输、X.509 域名/有效期检查与 SHA-256 证书指纹钉扎（'tls pin'）；暂未内置完整公网 WebPKI 根 CA 证书库，且排版采用轻量 WMOS MiniHTML（非 Chromium Blink/Skia）。"
             )),
             action_url: Some(String::from("chrome://bookmarks")),
         },
@@ -2410,6 +2411,104 @@ fn load_http_url(
                 PageBlock::Link {
                     text: String::from(i18n::tr("Retry Request", "重试连接")),
                     href: String::from(raw_url),
+                },
+            ],
+        ),
+    }
+}
+
+fn truncate_tab_title(title: &str, max_px: usize) -> String {
+    if font::text_width(title) <= max_px {
+        return String::from(title);
+    }
+    let ell_w = font::text_width("...");
+    if max_px <= ell_w {
+        return String::from("...");
+    }
+    let limit = max_px - ell_w;
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in title.chars() {
+        let cw = if ch.is_ascii() { 8 } else { 12 };
+        if used + cw > limit {
+            break;
+        }
+        out.push(ch);
+        used += cw;
+    }
+    out.push_str("...");
+    out
+}
+
+fn load_https_url(
+    raw_url: &str,
+    host: &str,
+    port: u16,
+    path: &str,
+    fallback_http: &str,
+) -> (String, UrlBadge, Vec<PageBlock>) {
+    match tls::https_get_with_meta(host, port, path) {
+        Ok(resp) => {
+            crate::serial_println!(
+                "[wmos] chrome https ok url={} cipher={} bytes={}",
+                resp.final_url,
+                resp.tls.cipher.name(),
+                resp.body.len()
+            );
+            crate::auth::record_audit("HTTPS", &resp.final_url);
+            let (title, mut page_blocks) = render_http_payload(&resp.final_url, path, &resp.body);
+            let fp_short = if resp.tls.cert.fingerprint_sha256.len() >= 16 {
+                &resp.tls.cert.fingerprint_sha256[..16]
+            } else {
+                "-"
+            };
+            let cn = if resp.tls.cert.subject_cn.is_empty() {
+                "-"
+            } else {
+                resp.tls.cert.subject_cn.as_str()
+            };
+            let pin_txt = match resp.tls.pin_matched {
+                Some(true) => "PINNED OK",
+                _ => "TOFU (use 'tls pin')",
+            };
+            let sec_banner = PageBlock::InfoBanner {
+                title: format!("TLS 1.3 Encrypted | {}", resp.tls.cipher.name()),
+                body: format!(
+                    "Cert CN: {} | Host Match: {} | Validity: {} | Pin: {}\nSHA-256: {}... | HTTP {}",
+                    cn,
+                    if resp.tls.hostname_match { "OK" } else { "WARN" },
+                    if resp.tls.time_valid { "OK" } else { "EXPIRED" },
+                    pin_txt,
+                    fp_short,
+                    resp.status
+                ),
+                action_url: None,
+            };
+            let mut combined = Vec::with_capacity(page_blocks.len() + 1);
+            combined.push(sec_banner);
+            combined.append(&mut page_blocks);
+            (title, UrlBadge::Https, combined)
+        }
+        Err(err) => (
+            String::from(host),
+            UrlBadge::TlsWarn,
+            alloc::vec![
+                PageBlock::Heading(1, String::from(raw_url)),
+                PageBlock::InfoBanner {
+                    title: String::from(i18n::tr(
+                        "TLS 1.3 / HTTPS Connection Failed",
+                        "TLS 1.3 / HTTPS 加密连接失败",
+                    )),
+                    body: format!("HTTPS GET {}:{} {} failed: {}", host, port, path, err),
+                    action_url: Some(String::from(raw_url)),
+                },
+                PageBlock::Link {
+                    text: format!(
+                        "{} {}",
+                        i18n::tr("Try plain HTTP ->", "尝试 HTTP 明文访问 ->"),
+                        fallback_http
+                    ),
+                    href: String::from(fallback_http),
                 },
             ],
         ),

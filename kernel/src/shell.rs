@@ -4,8 +4,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::arch::{cpu, pit, rtc};
+use crate::auth;
 use crate::boot_info::BootSummary;
-use crate::crypto::sha256;
+use crate::crypto::{self, sha256};
 use crate::drivers::keyboard::{self, KeyEvent};
 use crate::drivers::{ahci, e1000, mouse, pci};
 use crate::fs;
@@ -18,7 +19,7 @@ use crate::gfx::wallpaper::{self, WallpaperFit};
 use crate::iot::{self, fleet};
 use crate::license::{self, ApplianceMode, LicenseTier};
 use crate::mem::{heap, pmm, vmm};
-use crate::net::{self, chat as net_chat, httpd, tcp};
+use crate::net::{self, chat as net_chat, httpd, tcp, tls};
 use crate::ota;
 use crate::pkg::{self, LaunchResult};
 use crate::sandbox;
@@ -32,19 +33,20 @@ const MAX_INPUT_LEN: usize = 160;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 117] = [
+const COMMANDS: [&str; 127] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "sleep", "true", "false", "seq", "expr",
     "pwd", "cd", "ls", "ll", "mkdir", "rmdir", "cp", "mv", "rm", "touch", "cat", "write", "append",
     "head", "tail", "wc", "grep", "find", "diff", "sort", "uniq", "tee", "hexdump", "xxd", "tree",
     "stat", "sha256", "df", "env", "export", "unset", "alias", "unalias", "history", "pbcopy",
     "pbpaste", "open", "exec", "lspci", "ps", "top", "wdt", "disks", "lsblk", "ifconfig", "ip",
-    "ping", "telnet", "nslookup", "dns", "udp", "dhcp", "ipset", "http", "mqtt", "modbus", "mcu",
-    "iot", "ota", "fleet", "kiosk", "license", "appliance", "snap", "sandbox", "httpd", "ui",
-    "defaults", "theme", "brew", "pkg", "installer", "trash", "wallpaper", "shortcut", "desktop",
-    "apt", "apt-get", "dpkg", "hdiutil", "xdg-open", "gsettings", "feh", "osascript", "locale",
-    "lang", "launchpad", "controlcenter", "winget", "chrome", "google-chrome", "qq", "chat",
-    "js", "qjs", "node",
+    "ping", "telnet", "nslookup", "dns", "udp", "dhcp", "ipset", "http", "https", "curl", "tls",
+    "mqtt", "modbus", "mcu", "iot", "ota", "fleet", "kiosk", "license", "appliance", "snap",
+    "sandbox", "httpd", "ui", "defaults", "theme", "brew", "pkg", "installer", "trash",
+    "wallpaper", "shortcut", "desktop", "apt", "apt-get", "dpkg", "hdiutil", "xdg-open",
+    "gsettings", "feh", "osascript", "locale", "lang", "launchpad", "controlcenter", "winget",
+    "chrome", "google-chrome", "qq", "chat", "js", "qjs", "node", "useradd", "userdel", "passwd",
+    "su", "sudo", "lock", "audit",
 ];
 
 const EXTRA_BUILTINS: [&str; 5] = ["spotlight", "echo", "clear", "reboot", "poweroff"];
@@ -74,6 +76,7 @@ pub enum ShellAction {
     TileWindow(u8),
     Notify(String, String),
     RefreshDesktop,
+    LockScreen,
 }
 
 struct TermLine {
@@ -133,7 +136,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v17.0.0 Personal Desktop)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v18.0.0 Commercial Workstation)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -181,12 +184,14 @@ impl TerminalState {
         if self.telnet.is_some() {
             return String::from("telnet> ");
         }
-        if self.cwd == "/home/wmos" {
-            String::from("wmos@mac:~% ")
-        } else if let Some(rest) = self.cwd.strip_prefix("/home/wmos/") {
-            format!("wmos@mac:~/{}% ", rest)
+        let u = auth::current_user();
+        let sym = if u.uid == 0 { '#' } else { '%' };
+        if self.cwd == u.home {
+            format!("{}@mac:~{} ", u.username, sym)
+        } else if let Some(rest) = self.cwd.strip_prefix(&format!("{}/", u.home)) {
+            format!("{}@mac:~/{}{} ", u.username, rest, sym)
         } else {
-            format!("wmos@mac:{}% ", self.cwd)
+            format!("{}@mac:{}{} ", u.username, self.cwd, sym)
         }
     }
 
@@ -1454,13 +1459,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 17.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 18.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("17.0.0"), color::TERM_GREEN));
+                    out.push((String::from("18.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1470,9 +1475,9 @@ impl TerminalState {
                 }
             }
             "sw_vers" => {
-                out.push((String::from("ProductName:    WMOS Sequoia Personal Desktop"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 17.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M1700"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductName:    WMOS Sequoia Commercial Workstation"), color::TERM_CYAN));
+                out.push((String::from("ProductVersion: 18.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M1800"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1486,10 +1491,8 @@ impl TerminalState {
                 ));
             }
             "whoami" => {
-                out.push((
-                    self.env.get("USER").cloned().unwrap_or_else(|| String::from("wmos")),
-                    color::TERM_GREEN,
-                ));
+                let u = auth::current_user();
+                out.push((u.username, color::TERM_GREEN));
             }
             "hostname" => {
                 out.push((
@@ -1498,7 +1501,13 @@ impl TerminalState {
                 ));
             }
             "id" => {
-                out.push((String::from("uid=501(wmos) gid=20(staff) groups=20(staff),80(admin)"), color::TERM_CYAN));
+                let u = auth::current_user();
+                let groups = if u.is_admin {
+                    format!("uid={}({}) gid={}({}) groups={}({}),80(admin)", u.uid, u.username, u.gid, u.username, u.gid, u.username)
+                } else {
+                    format!("uid={}({}) gid={}({}) groups={}({})", u.uid, u.username, u.gid, u.username, u.gid, u.username)
+                };
+                out.push((groups, color::TERM_CYAN));
             }
             "env" => {
                 for (k, v) in &self.env {
@@ -1585,7 +1594,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v17.0.0 x86_64 (Sequoia)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v18.0.0 x86_64 (Sequoia Commercial)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -1744,7 +1753,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v17.0.0 | Arch: x86_64 (QuickJS ES2023 Ring-3 + WMOS QQ + Chrome + 4K Photo)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v18.0.0 | Arch: x86_64 (TLS 1.3 + PBKDF2 Auth + FAT32 LFN + QuickJS ES2023 + QQ + Chrome)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -3743,9 +3752,334 @@ impl TerminalState {
                     }
                 }
             }
+            "curl" | "https" => {
+                let mut url_arg: Option<&str> = None;
+                let mut save_to: Option<&str> = None;
+                let mut head_only = false;
+                let mut i = 0usize;
+                while i < args.len() {
+                    let a = args[i].as_str();
+                    if a == "-I" || a == "--head" {
+                        head_only = true;
+                    } else if (a == "-o" || a == "--output") && i + 1 < args.len() {
+                        save_to = Some(args[i + 1].as_str());
+                        i += 1;
+                    } else if a == "-s" || a == "-S" || a == "-L" || a == "-sS" || a == "-sSL" {
+                        // Standard curl flags accepted silently
+                    } else if !a.starts_with('-') && url_arg.is_none() {
+                        url_arg = Some(a);
+                    }
+                    i += 1;
+                }
+                let Some(raw_u) = url_arg else {
+                    out.push((String::from("Usage: curl [-I] [-o <file>] <https://host[:port][/path] | http://...>"), color::TERM_AMBER));
+                    return (out, false, ShellAction::None);
+                };
+                let (is_https, rest) = if let Some(r) = raw_u.strip_prefix("https://") {
+                    (true, r)
+                } else if let Some(r) = raw_u.strip_prefix("http://") {
+                    (false, r)
+                } else {
+                    (prog == "https", raw_u)
+                };
+                let (authority, path) = match rest.find('/') {
+                    Some(pos) => (&rest[..pos], &rest[pos..]),
+                    None => (rest, "/"),
+                };
+                let default_port = if is_https { 443u16 } else { 80u16 };
+                let (host, port) = match authority.rfind(':') {
+                    Some(c) => match authority[c + 1..].parse::<u16>() {
+                        Ok(p) => (&authority[..c], p),
+                        Err(_) => (authority, default_port),
+                    },
+                    None => (authority, default_port),
+                };
+                if is_https {
+                    match tls::https_get_with_meta(host, port, path) {
+                        Ok(resp) => {
+                            auth::record_audit("HTTPS", &resp.final_url);
+                            let fp_short = if resp.tls.cert.fingerprint_sha256.len() >= 16 {
+                                &resp.tls.cert.fingerprint_sha256[..16]
+                            } else {
+                                "-"
+                            };
+                            out.push((
+                                format!(
+                                    "TLS 1.3 ({}) | CN={} | SHA256={}... | HTTP {}",
+                                    resp.tls.cipher.name(),
+                                    if resp.tls.cert.subject_cn.is_empty() { "-" } else { resp.tls.cert.subject_cn.as_str() },
+                                    fp_short,
+                                    resp.status
+                                ),
+                                color::TERM_CYAN,
+                            ));
+                            if let Some(dest) = save_to {
+                                let abs = self.resolve_path(dest);
+                                let fs_p = self.to_fs_path(&abs);
+                                match fs::write(fs_p, &resp.body) {
+                                    Ok(n) => out.push((format!("Saved {} bytes -> {}", n, abs), color::TERM_GREEN)),
+                                    Err(e) => {
+                                        out.push((format!("curl: write {}: {}", dest, e), color::DOT_RED));
+                                        return (out, false, ShellAction::None);
+                                    }
+                                }
+                            } else if !head_only {
+                                let text = String::from_utf8_lossy(&resp.body);
+                                for line in text.lines().take(24) {
+                                    out.push((String::from(line), color::TEXT_PRIMARY));
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            out.push((format!("curl: TLS/HTTPS {}:{} failed: {}", host, port, e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                } else {
+                    match net::resolve_host(host).and_then(|(_, ip, _)| tcp::http_get_body_host(ip, port, host, path)) {
+                        Ok(body) => {
+                            if let Some(dest) = save_to {
+                                let abs = self.resolve_path(dest);
+                                let fs_p = self.to_fs_path(&abs);
+                                match fs::write(fs_p, &body) {
+                                    Ok(n) => out.push((format!("Saved {} bytes -> {}", n, abs), color::TERM_GREEN)),
+                                    Err(e) => {
+                                        out.push((format!("curl: write {}: {}", dest, e), color::DOT_RED));
+                                        return (out, false, ShellAction::None);
+                                    }
+                                }
+                            } else {
+                                let text = String::from_utf8_lossy(&body);
+                                for line in text.lines().take(24) {
+                                    out.push((String::from(line), color::TEXT_PRIMARY));
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            out.push((format!("curl: HTTP {}:{} failed: {}", host, port, e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                }
+            }
+            "tls" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("help");
+                match sub {
+                    "selftest" => {
+                        let ok = crypto::self_test_all();
+                        out.push((
+                            format!(
+                                "Crypto Suite Self-Test: {} (SHA-256, HKDF-SHA256, X25519, ChaCha20-Poly1305, AES-128-GCM)",
+                                if ok { "PASS" } else { "FAIL" }
+                            ),
+                            if ok { color::TERM_GREEN } else { color::DOT_RED },
+                        ));
+                        if !ok {
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                    "inspect" => {
+                        let Some(host) = args.get(1) else {
+                            out.push((String::from("Usage: tls inspect <host> [port=443]"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        let port = args.get(2).and_then(|s| s.parse::<u16>().ok()).unwrap_or(443);
+                        match tls::inspect_endpoint(host, port) {
+                            Ok(info) => {
+                                out.push((format!("TLS 1.3 Endpoint: {}:{}", host, port), color::TERM_CYAN));
+                                out.push((format!("  Cipher:    {}", info.cipher.name()), color::TERM_GREEN));
+                                out.push((format!("  Subject:   CN={}", info.cert.subject_cn), color::TEXT_PRIMARY));
+                                out.push((format!("  Issuer:    CN={}", info.cert.issuer_cn), color::TEXT_PRIMARY));
+                                if !info.cert.san_dns.is_empty() {
+                                    out.push((format!("  SAN DNS:   {}", info.cert.san_dns.join(", ")), color::TEXT_PRIMARY));
+                                }
+                                out.push((format!("  SHA-256:   {}", info.cert.fingerprint_sha256), color::TERM_AMBER));
+                                out.push((
+                                    format!(
+                                        "  Checks:    hostname={} validity={} pin={}",
+                                        if info.hostname_match { "OK" } else { "WARN" },
+                                        if info.time_valid { "OK" } else { "EXPIRED" },
+                                        match info.pin_matched {
+                                            Some(true) => "PINNED",
+                                            _ => "none",
+                                        }
+                                    ),
+                                    color::TERM_GREEN,
+                                ));
+                            }
+                            Err(e) => {
+                                out.push((format!("tls inspect {}:{} failed: {}", host, port, e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "pin" => {
+                        if args.len() < 3 {
+                            out.push((String::from("Usage: tls pin <host> <64-hex-sha256>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        }
+                        match tls::set_pin(&args[1], &args[2]) {
+                            Ok(()) => {
+                                auth::record_audit("TLS_PIN", &args[1]);
+                                out.push((format!("Pinned {} -> {}", args[1], &args[2][..16]), color::TERM_GREEN));
+                            }
+                            Err(e) => {
+                                out.push((String::from(e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "unpin" => {
+                        let Some(host) = args.get(1) else {
+                            out.push((String::from("Usage: tls unpin <host>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        if tls::remove_pin(host) {
+                            out.push((format!("Removed pin for {}", host), color::TERM_GREEN));
+                        } else {
+                            out.push((format!("No pin found for {}", host), color::TERM_AMBER));
+                        }
+                    }
+                    "pins" => {
+                        let pins = tls::list_pins();
+                        if pins.is_empty() {
+                            out.push((String::from("(no SHA-256 TLS pins configured)"), color::TEXT_MUTED));
+                        } else {
+                            for (h, fp) in pins {
+                                out.push((format!("  {} -> {}", h, fp), color::TERM_CYAN));
+                            }
+                        }
+                    }
+                    _ => {
+                        out.push((String::from("Usage: tls <selftest | inspect <host> [port] | pin <host> <sha256> | unpin <host> | pins>"), color::TERM_AMBER));
+                    }
+                }
+            }
+            "useradd" => {
+                if args.len() < 2 {
+                    out.push((String::from("Usage: useradd <username> <password> [--admin]"), color::TERM_AMBER));
+                    return (out, false, ShellAction::None);
+                }
+                let is_admin = args.iter().any(|a| a == "--admin" || a == "-a");
+                match auth::add_user(&args[0], &args[1], is_admin) {
+                    Ok(uid) => {
+                        out.push((
+                            format!(
+                                "Created user '{}' (uid={}, role={}) -> /disk/users.cfg",
+                                args[0],
+                                uid,
+                                if is_admin { "admin" } else { "user" }
+                            ),
+                            color::TERM_GREEN,
+                        ));
+                    }
+                    Err(e) => {
+                        out.push((format!("useradd: {}", e), color::DOT_RED));
+                        return (out, false, ShellAction::None);
+                    }
+                }
+            }
+            "userdel" => {
+                let Some(uname) = args.first() else {
+                    out.push((String::from("Usage: userdel <username>"), color::TERM_AMBER));
+                    return (out, false, ShellAction::None);
+                };
+                match auth::del_user(uname) {
+                    Ok(()) => out.push((format!("Deleted user '{}'", uname), color::TERM_GREEN)),
+                    Err(e) => {
+                        out.push((format!("userdel: {}", e), color::DOT_RED));
+                        return (out, false, ShellAction::None);
+                    }
+                }
+            }
+            "passwd" => {
+                let cur = auth::current_user();
+                let (target, new_pw) = if args.len() >= 2 {
+                    (args[0].as_str(), args[1].as_str())
+                } else if args.len() == 1 {
+                    (cur.username.as_str(), args[0].as_str())
+                } else {
+                    out.push((String::from("Usage: passwd [username] <new_password>"), color::TERM_AMBER));
+                    return (out, false, ShellAction::None);
+                };
+                match auth::set_password(target, new_pw) {
+                    Ok(()) => out.push((format!("Password updated (PBKDF2-HMAC-SHA256) for '{}'", target), color::TERM_GREEN)),
+                    Err(e) => {
+                        out.push((format!("passwd: {}", e), color::DOT_RED));
+                        return (out, false, ShellAction::None);
+                    }
+                }
+            }
+            "su" => {
+                let Some(target) = args.first() else {
+                    let users = auth::list_users();
+                    for u in users {
+                        out.push((
+                            format!(
+                                "  {} (uid={} role={} home={})",
+                                u.username,
+                                u.uid,
+                                if u.is_admin { "admin" } else { "user" },
+                                u.home
+                            ),
+                            color::TERM_CYAN,
+                        ));
+                    }
+                    return (out, true, ShellAction::None);
+                };
+                let pw = args.get(1).map(|s| s.as_str());
+                match auth::switch_user(target, pw) {
+                    Ok(u) => {
+                        self.env.insert(String::from("USER"), u.username.clone());
+                        self.env.insert(String::from("HOME"), u.home.clone());
+                        out.push((format!("Switched to '{}' (uid={})", u.username, u.uid), color::TERM_GREEN));
+                    }
+                    Err(e) => {
+                        out.push((format!("su: {}", e), color::DOT_RED));
+                        return (out, false, ShellAction::None);
+                    }
+                }
+            }
+            "sudo" => {
+                let cur = auth::current_user();
+                if !cur.is_admin {
+                    auth::record_audit("SUDO_DENY", &args.join(" "));
+                    out.push((format!("sudo: user '{}' is not in admin group", cur.username), color::DOT_RED));
+                    return (out, false, ShellAction::None);
+                }
+                if args.is_empty() {
+                    out.push((String::from("Usage: sudo <command> [args...]"), color::TERM_AMBER));
+                    return (out, false, ShellAction::None);
+                }
+                let joined = args.join(" ");
+                auth::record_audit("SUDO", &joined);
+                crate::serial_println!("[wmos] auth sudo user={} cmd={}", cur.username, joined);
+                return self.execute_single_command(&joined, stdin, summary);
+            }
+            "lock" => {
+                out.push((String::from("Engaging Sequoia screen lock..."), color::TERM_CYAN));
+                return (out, true, ShellAction::LockScreen);
+            }
+            "audit" => {
+                let (entries, fails) = auth::audit_snapshot();
+                out.push((
+                    format!("WMOS Security Audit Trail ({} events | {} auth failures)", entries.len(), fails),
+                    color::TERM_CYAN,
+                ));
+                for e in entries.iter().rev().take(16).rev() {
+                    out.push((
+                        format!("{} [{}] ({}) {}", e.timestamp, e.category, e.user, e.detail),
+                        if e.category.contains("FAIL") || e.category.contains("DENY") {
+                            color::DOT_RED
+                        } else {
+                            color::TEXT_PRIMARY
+                        },
+                    ));
+                }
+            }
             "about" => {
-                out.push((String::from("wmos v17.0.0 - macOS Sequoia Desktop + Ring-3 QuickJS ES2023 + WMOS QQ + Chrome + 4K Photo"), color::TERM_CYAN));
-                out.push((String::from("Real QuickJS ES2023 (SSE2 musl ELF64) | LAN/WAN QQ Chat | Domain Ping & Telnet | 4K Wallpapers"), color::TEXT_MUTED));
+                out.push((String::from("wmos v18.0.0 - Commercial Workstation + RFC 8446 TLS 1.3 + PBKDF2 Auth + FAT32 LFN + QuickJS ES2023"), color::TERM_CYAN));
+                out.push((String::from("Native TLS 1.3 HTTPS | Multi-User Lock Screen | Nested FAT32 LFN | Ring-3 QuickJS ES2023 | LAN/WAN QQ"), color::TEXT_MUTED));
             }
             "reboot" => {
                 self.push_line("Rebooting system", color::TERM_AMBER);
