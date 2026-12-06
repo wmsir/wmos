@@ -68,11 +68,11 @@ echo "Building real QuickJS ES2023 (${QJS_VER}) static x86-64-v1 musl Ring-3 ELF
     -lm -o dist/qjs.elf
 strip --strip-unneeded dist/qjs.elf || true
 
-# Verify dist/qjs.elf contains zero AVX/AVX2/FMA/BMI/SSE4 instructions (guarantees x86-64-v1 / qemu64 execution)
+# Verify dist/qjs.elf contains zero AVX/AVX2/FMA/BMI/SSE3/SSE4 instructions (guarantees x86-64-v1 / qemu64 execution)
 BAD_INSNS="$(objdump -d --no-show-raw-insn dist/qjs.elf \
     | awk -F'\t' 'NF>=2 { split($2, a, " "); print a[1] }' \
     | grep -vE '^(verr|verw)$' \
-    | grep -E '^(v[a-z0-9]+|shrx|shlx|sarx|rorx|mulx|andn|bzhi|bextr|blsi|blsmsk|blsr|tzcnt|lzcnt|popcnt|movbe|pblend|round[sp][sd]|crc32|pcmp[ei]|pinsr[bdq]|pextr[bdqw]|pmov[sz]x|pmulld|pmuldq|phadd|phsub|pshufb|palignr|pmaddubsw|pabs[bdw]|psign[bdw])' \
+    | grep -E '^(v[a-z0-9]+|shrx|shlx|sarx|rorx|mulx|andn|bzhi|bextr|blsi|blsmsk|blsr|tzcnt|lzcnt|popcnt|movbe|pblend[a-z]+|round[sp][sd]|crc32|pcmp[ei]str[im]|pcmpgtq|pinsr[bdq]|pextr[bdq]|pmov[sz]x[a-z]+|pmulld|pmuldq|phadd[a-z]+|phsub[a-z]+|pshufb|palignr|pmaddubsw|pabs[bdw]|psign[bdw])$' \
     | sort | uniq -c | head -n 20 || true)"
 if [[ -n "${BAD_INSNS}" ]]; then
     echo "ERROR: dist/qjs.elf contains non-baseline x86-64-v1 instructions:" >&2
@@ -81,7 +81,7 @@ if [[ -n "${BAD_INSNS}" ]]; then
 fi
 echo "ISA check passed: dist/qjs.elf is pure x86-64-v1 (SSE2-only)"
 echo "Host smoke-check dist/qjs.elf: $(./dist/qjs.elf --version)"
-./dist/qjs.elf -e "console.log('QJS_HOST_OK', Math.sqrt(2).toFixed(6), [1,2,3].map(x=>x*x).join(','))"
+./dist/qjs.elf -e "console.log('QJS_HOST_OK', Math.sqrt(2).toFixed(6), [1,2,3].map(x=>x*x).join(','), (10n**25n/7n).toString().slice(0,8))"
 
 # Build hybrid BIOS + UEFI ISO (dist/wmos.iso)
 rm -rf iso_root

@@ -8,6 +8,90 @@
 #include <string.h>
 #include "quickjs.h"
 
+/*
+ * Baseline x86-64-v1 128-bit integer division/modulo helpers.
+ * Overrides host amd64v3 libgcc.a (_udivmodti4.o) so dist/qjs.elf contains zero BMI/LZCNT instructions.
+ */
+typedef unsigned __int128 wmos_u128;
+typedef __int128 wmos_i128;
+
+wmos_u128 __udivmodti4(wmos_u128 n, wmos_u128 d, wmos_u128 *rem) {
+    if (d == 0) {
+        if (rem) *rem = 0;
+        return 0;
+    }
+    if (n < d) {
+        if (rem) *rem = n;
+        return 0;
+    }
+    if (d == 1) {
+        if (rem) *rem = 0;
+        return n;
+    }
+    if ((unsigned long long)(n >> 64) == 0 && (unsigned long long)(d >> 64) == 0) {
+        unsigned long long n64 = (unsigned long long)n;
+        unsigned long long d64 = (unsigned long long)d;
+        if (rem) *rem = (wmos_u128)(n64 % d64);
+        return (wmos_u128)(n64 / d64);
+    }
+    wmos_u128 q = 0;
+    wmos_u128 r = 0;
+    unsigned long long hi = (unsigned long long)(n >> 64);
+    unsigned long long lo = (unsigned long long)n;
+    int msb = hi ? (127 - __builtin_clzll(hi)) : (lo ? (63 - __builtin_clzll(lo)) : 0);
+    for (int i = msb; i >= 0; i--) {
+        r = (r << 1) | ((n >> i) & 1u);
+        if (r >= d) {
+            r -= d;
+            q |= ((wmos_u128)1 << i);
+        }
+    }
+    if (rem) *rem = r;
+    return q;
+}
+
+wmos_u128 __udivti3(wmos_u128 a, wmos_u128 b) {
+    return __udivmodti4(a, b, NULL);
+}
+
+wmos_u128 __umodti3(wmos_u128 a, wmos_u128 b) {
+    wmos_u128 r = 0;
+    (void)__udivmodti4(a, b, &r);
+    return r;
+}
+
+wmos_i128 __divti3(wmos_i128 a, wmos_i128 b) {
+    int neg = 0;
+    wmos_u128 ua = (wmos_u128)a;
+    wmos_u128 ub = (wmos_u128)b;
+    if (a < 0) {
+        ua = (wmos_u128)0 - ua;
+        neg ^= 1;
+    }
+    if (b < 0) {
+        ub = (wmos_u128)0 - ub;
+        neg ^= 1;
+    }
+    wmos_u128 uq = __udivmodti4(ua, ub, NULL);
+    return neg ? (wmos_i128)((wmos_u128)0 - uq) : (wmos_i128)uq;
+}
+
+wmos_i128 __modti3(wmos_i128 a, wmos_i128 b) {
+    int neg = 0;
+    wmos_u128 ua = (wmos_u128)a;
+    wmos_u128 ub = (wmos_u128)b;
+    if (a < 0) {
+        ua = (wmos_u128)0 - ua;
+        neg = 1;
+    }
+    if (b < 0) {
+        ub = (wmos_u128)0 - ub;
+    }
+    wmos_u128 ur = 0;
+    (void)__udivmodti4(ua, ub, &ur);
+    return neg ? (wmos_i128)((wmos_u128)0 - ur) : (wmos_i128)ur;
+}
+
 #define WMOS_QJS_MEM_LIMIT   (16u * 1024u * 1024u)
 #define WMOS_QJS_STACK_LIMIT (192u * 1024u)
 #define WMOS_QJS_MAX_TICKS   5000u

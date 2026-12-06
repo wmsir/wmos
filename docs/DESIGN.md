@@ -131,7 +131,7 @@ flowchart TD
 | [scripts/build-images.sh](../scripts/build-images.sh) | 编译链接 `user/hello.S` 为 `dist/hello.elf`、从源码构建纯 `x86-64-v1` (SSE2-only) `musl-1.2.5` 静态库并交叉编译官方 QuickJS ES2023 + `user/wmos_qjs.c` 为 `dist/qjs.elf`（附 `objdump` ISA 校验闸门），打包 ISO/IMG/QCOW2/VMDK/VHD 与 `SHA256SUMS.txt` |
 | [scripts/verify-qemu.sh](../scripts/verify-qemu.sh) | 无头 QEMU BIOS + UEFI Boot #1/#2（含 Ring-3 QuickJS ES2023 + Chrome `<script>` + QQ LAN/WAN + `hostfwd` Python SDK + 双截图）验证脚本 |
 | [user/hello.S](../user/hello.S) | 独立 Ring-3 x86_64 AT&T 汇编用户程序（链接至 `0x400000` 并打包为 `/bin/hello.elf`） |
-| [user/wmos_qjs.c](../user/wmos_qjs.c) | Ring-3 官方 `bellard/quickjs` ES2023 静态 `musl` 运行器（支持 `-e`、`--dom`、`-`、`<file.js>`、`console`/`document`/`WMOS` 全局对象与中断安全守护，打包为 `/bin/qjs.elf`） |
+| [user/wmos_qjs.c](../user/wmos_qjs.c) | Ring-3 官方 `bellard/quickjs` ES2023 静态 `musl` 运行器（支持 `-e`、`--dom`、`-`、`<file.js>`、`console`/`document`/`WMOS` 全局对象、中断安全守护及纯 `x86-64-v1` `__udivmodti4` 128 位除模实现，打包为 `/bin/qjs.elf`） |
 | [kernel/Cargo.toml](../kernel/Cargo.toml) | `wmos-kernel` crate 元数据与 `limine = "0.5"` 依赖 |
 | [kernel/.cargo/config.toml](../kernel/.cargo/config.toml) | 裸机目标与 `relocation-model=static`、`code-model=kernel` 编译参数 |
 | [kernel/build.rs](../kernel/build.rs) | 传入 `-T kernel/linker-x86_64.ld` 链接参数并监听脚本变更 |
