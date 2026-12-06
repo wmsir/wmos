@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 use crate::arch::pit;
 use crate::drivers::keyboard::KeyEvent;
 use crate::fs;
+use crate::gfx::clipboard;
 use crate::gfx::color::{self, Color, ThemePalette};
 use crate::gfx::fb::Framebuffer;
 use crate::gfx::{font, i18n};
@@ -197,6 +198,7 @@ pub struct BrowserApp {
     omnibox: String,
     omnibox_cursor: usize,
     omnibox_focused: bool,
+    omnibox_selected: bool,
     proxy: Option<([u8; 4], u16)>,
     click_regions: Vec<ClickRegion>,
     last_screen_w: usize,
@@ -211,7 +213,8 @@ impl BrowserApp {
             active_tab: 0,
             omnibox: String::from("chrome://newtab"),
             omnibox_cursor: "chrome://newtab".len(),
-            omnibox_focused: false,
+            omnibox_focused: true,
+            omnibox_selected: true,
             proxy: None,
             click_regions: Vec::new(),
             last_screen_w: 1280,
@@ -219,12 +222,21 @@ impl BrowserApp {
             last_res_tier: "HD",
         };
         app.load_into_active("chrome://newtab", false);
+        app.focus_omnibox();
         app
+    }
+
+    pub fn focus_omnibox(&mut self) {
+        self.omnibox_focused = true;
+        self.omnibox_selected = true;
+        self.omnibox = String::from(self.active_url());
+        self.omnibox_cursor = self.omnibox.len();
     }
 
     pub fn navigate(&mut self, url: &str) {
         self.load_into_active(url, true);
         self.omnibox_focused = false;
+        self.omnibox_selected = false;
     }
 
     pub fn set_proxy(&mut self, ip: [u8; 4], port: u16) {
@@ -271,9 +283,45 @@ impl BrowserApp {
     pub fn handle_key(&mut self, ev: KeyEvent) -> bool {
         match ev {
             KeyEvent::Ctrl(b'l') => {
-                self.omnibox_focused = true;
-                self.omnibox = String::from(self.active_url());
-                self.omnibox_cursor = self.omnibox.len();
+                self.focus_omnibox();
+                return true;
+            }
+            KeyEvent::Ctrl(b'a') => {
+                if !self.omnibox_focused {
+                    self.focus_omnibox();
+                } else {
+                    self.omnibox_selected = true;
+                    self.omnibox_cursor = self.omnibox.len();
+                }
+                return true;
+            }
+            KeyEvent::Ctrl(b'c') => {
+                let text = if self.omnibox_focused {
+                    self.omnibox.as_str()
+                } else {
+                    self.active_url()
+                };
+                clipboard::set(text);
+                return false;
+            }
+            KeyEvent::Ctrl(b'v') => {
+                let clip = clipboard::get();
+                if clip.is_empty() {
+                    return false;
+                }
+                if !self.omnibox_focused || self.omnibox_selected {
+                    self.omnibox.clear();
+                    self.omnibox_cursor = 0;
+                    self.omnibox_focused = true;
+                    self.omnibox_selected = false;
+                }
+                for ch in clip.chars() {
+                    if ch.is_ascii() && (0x20..=0x7E).contains(&(ch as u8)) && self.omnibox.len() < MAX_OMNIBOX_BYTES {
+                        let pos = self.omnibox_cursor.min(self.omnibox.len());
+                        self.omnibox.insert(pos, ch);
+                        self.omnibox_cursor = pos + 1;
+                    }
+                }
                 return true;
             }
             KeyEvent::Ctrl(b't') => {
@@ -290,6 +338,7 @@ impl BrowserApp {
                 }
                 if self.active_url() != "chrome://newtab" {
                     self.navigate("chrome://newtab");
+                    self.focus_omnibox();
                     return true;
                 }
                 return false;
@@ -297,11 +346,14 @@ impl BrowserApp {
             KeyEvent::Ctrl(b'r') => {
                 let url = String::from(self.active_url());
                 self.load_into_active(&url, false);
+                self.omnibox_focused = false;
+                self.omnibox_selected = false;
                 return true;
             }
             KeyEvent::Escape => {
                 if self.omnibox_focused {
                     self.omnibox_focused = false;
+                    self.omnibox_selected = false;
                     self.sync_omnibox_from_active();
                     return true;
                 }
@@ -309,11 +361,31 @@ impl BrowserApp {
             }
             KeyEvent::Enter => {
                 if self.omnibox_focused {
-                    let target = self.omnibox.clone();
-                    self.navigate(&target);
+                    let target = String::from(self.omnibox.trim());
+                    if !target.is_empty() {
+                        self.navigate(&target);
+                    } else {
+                        self.omnibox_focused = false;
+                        self.omnibox_selected = false;
+                        self.sync_omnibox_from_active();
+                    }
                     return true;
                 }
                 return false;
+            }
+            KeyEvent::Char(b) if (0x20..=0x7E).contains(&b) => {
+                if !self.omnibox_focused || self.omnibox_selected {
+                    self.omnibox.clear();
+                    self.omnibox_cursor = 0;
+                    self.omnibox_focused = true;
+                    self.omnibox_selected = false;
+                }
+                if self.omnibox.len() < MAX_OMNIBOX_BYTES {
+                    let pos = self.omnibox_cursor.min(self.omnibox.len());
+                    self.omnibox.insert(pos, b as char);
+                    self.omnibox_cursor = pos + 1;
+                }
+                return true;
             }
             _ => {}
         }
@@ -321,58 +393,57 @@ impl BrowserApp {
         if self.omnibox_focused {
             match ev {
                 KeyEvent::Backspace => {
+                    if self.omnibox_selected {
+                        self.omnibox.clear();
+                        self.omnibox_cursor = 0;
+                        self.omnibox_selected = false;
+                        return true;
+                    }
                     if self.omnibox_cursor > 0 && self.omnibox_cursor <= self.omnibox.len() {
                         let prev = prev_char_boundary(&self.omnibox, self.omnibox_cursor);
                         self.omnibox.drain(prev..self.omnibox_cursor);
                         self.omnibox_cursor = prev;
                         return true;
                     }
-                    false
+                    true
                 }
                 KeyEvent::Delete => {
+                    if self.omnibox_selected {
+                        self.omnibox.clear();
+                        self.omnibox_cursor = 0;
+                        self.omnibox_selected = false;
+                        return true;
+                    }
                     if self.omnibox_cursor < self.omnibox.len() {
                         let next = next_char_boundary(&self.omnibox, self.omnibox_cursor);
                         self.omnibox.drain(self.omnibox_cursor..next);
                         return true;
                     }
-                    false
+                    true
                 }
                 KeyEvent::Left => {
+                    self.omnibox_selected = false;
                     if self.omnibox_cursor > 0 {
                         self.omnibox_cursor = prev_char_boundary(&self.omnibox, self.omnibox_cursor);
-                        return true;
                     }
-                    false
+                    true
                 }
                 KeyEvent::Right => {
+                    self.omnibox_selected = false;
                     if self.omnibox_cursor < self.omnibox.len() {
                         self.omnibox_cursor = next_char_boundary(&self.omnibox, self.omnibox_cursor);
-                        return true;
                     }
-                    false
+                    true
                 }
                 KeyEvent::Home => {
-                    if self.omnibox_cursor != 0 {
-                        self.omnibox_cursor = 0;
-                        return true;
-                    }
-                    false
+                    self.omnibox_selected = false;
+                    self.omnibox_cursor = 0;
+                    true
                 }
                 KeyEvent::End => {
-                    if self.omnibox_cursor != self.omnibox.len() {
-                        self.omnibox_cursor = self.omnibox.len();
-                        return true;
-                    }
-                    false
-                }
-                KeyEvent::Char(b) => {
-                    if (0x20..=0x7E).contains(&b) && self.omnibox.len() < MAX_OMNIBOX_BYTES {
-                        let pos = self.omnibox_cursor.min(self.omnibox.len());
-                        self.omnibox.insert(pos, b as char);
-                        self.omnibox_cursor = pos + 1;
-                        return true;
-                    }
-                    false
+                    self.omnibox_selected = false;
+                    self.omnibox_cursor = self.omnibox.len();
+                    true
                 }
                 _ => false,
             }
@@ -430,6 +501,7 @@ impl BrowserApp {
 
         if self.omnibox_focused {
             self.omnibox_focused = false;
+            self.omnibox_selected = false;
             self.sync_omnibox_from_active();
             return (true, BrowserAction::None);
         }
@@ -505,12 +577,11 @@ impl BrowserApp {
             }
             ClickTarget::Home => {
                 self.navigate("chrome://newtab");
+                self.focus_omnibox();
                 (true, BrowserAction::None)
             }
             ClickTarget::FocusOmnibox => {
-                self.omnibox_focused = true;
-                self.omnibox = String::from(self.active_url());
-                self.omnibox_cursor = self.omnibox.len();
+                self.focus_omnibox();
                 (true, BrowserAction::None)
             }
             ClickTarget::Navigate(url) => {
@@ -595,7 +666,7 @@ impl BrowserApp {
         self.tabs.push(BrowserTab::new_empty());
         self.active_tab = self.tabs.len() - 1;
         self.load_into_active("chrome://newtab", false);
-        self.omnibox_focused = false;
+        self.focus_omnibox();
     }
 
     fn close_tab(&mut self, idx: usize) {
@@ -1015,9 +1086,22 @@ impl BrowserApp {
             if self.omnibox_focused {
                 let (slice, caret_px) =
                     visible_omnibox_slice(display_str, self.omnibox_cursor, text_max_w);
-                fb.draw_str_clipped(text_x, omni_y + 6, text_max_w, slice, text_primary, None);
-                let cx = text_x + caret_px.min(text_max_w.saturating_sub(1));
-                fb.fill_rect(cx, omni_y + 4, 2, 12, Color::rgb(66, 133, 244));
+                if self.omnibox_selected && !slice.is_empty() {
+                    let sel_w = font::text_width(slice).min(text_max_w);
+                    fb.fill_rounded_rect(
+                        text_x.saturating_sub(2),
+                        omni_y + 3,
+                        sel_w + 4,
+                        14,
+                        3,
+                        Color::rgb(66, 133, 244),
+                    );
+                    fb.draw_str_clipped(text_x, omni_y + 6, text_max_w, slice, color::WHITE, None);
+                } else {
+                    fb.draw_str_clipped(text_x, omni_y + 6, text_max_w, slice, text_primary, None);
+                    let cx = text_x + caret_px.min(text_max_w.saturating_sub(1));
+                    fb.fill_rect(cx, omni_y + 4, 2, 12, Color::rgb(66, 133, 244));
+                }
             } else {
                 fb.draw_str_clipped(
                     text_x,
@@ -1177,8 +1261,8 @@ impl BrowserApp {
             fb.fill_rounded_rect(search_x, sy, search_w, search_h, 13, pill_bg);
             fb.draw_rounded_rect_outline(search_x, sy, search_w, search_h, 13, hairline);
             let hint = i18n::tr(
-                "Click here or press Ctrl+L to enter URL...",
-                "点击此处或按 Ctrl+L 输入网址 / 本地文件路径...",
+                "Type any URL directly (e.g. http://example.com) + Enter...",
+                "直接键入网址 (如 http://example.com) 并回车访问...",
             );
             fb.draw_str_clipped(
                 search_x + 14,
@@ -2004,15 +2088,15 @@ fn build_version_blocks(
     };
     let cfg = net::config();
     alloc::vec![
-        PageBlock::Heading(1, String::from("WMOS Chrome Engine v14.0")),
+        PageBlock::Heading(1, String::from("WMOS Chrome Engine v15.0 (MiniHTML)")),
         PageBlock::Paragraph(String::from(i18n::tr(
-            "Pure Rust #![no_std] macOS-style browser with native HTTP/1.0, HTML parser, RFC-1035 UDP DNS resolver, and 4K Photo viewer (JPEG/PNG/GIF/BMP/TGA/PPM).",
-            "纯 Rust #![no_std] macOS 风格浏览器，内置 HTTP/1.0 客户端、HTML 解析器、RFC-1035 UDP DNS 解析器与 4K 高清相片解码器 (JPEG/PNG/GIF/BMP/TGA/PPM)。"
+            "Pure Rust #![no_std] custom Chrome-UI browser (NOT Google Blink/V8). Features HTTP/1.0 with Host headers, HTML parser, RFC-1035 UDP DNS, and 4K Photo viewer.",
+            "纯 Rust #![no_std] 自研 Chrome 风格轻量内核（非 Google Blink/V8），支持真实 HTTP/1.0、HTML 排版、RFC-1035 DNS 与 4K 相片预览。"
         ))),
         PageBlock::Code(format!(
-            "Engine:      WMOS Chrome v14.0 (x86_64 bare-metal, zero-float)\n\
+            "Engine:      WMOS MiniHTML v15.0 (x86_64 no_std, zero-float, NOT Blink/V8)\n\
              Display:     {}x{} ({})\n\
-             IPv4 Stack:  {}.{}.{}.{} (GW {}.{}.{}.{})\n\
+             IPv4 Stack:  {}.{}.{}.{} (GW {}.{}.{}.{} | DNS {}.{}.{}.{}:{})\n\
              HTTP Proxy:  {}\n\
              Uptime:      {}s",
             screen_w,
@@ -2026,6 +2110,11 @@ fn build_version_blocks(
             cfg.gateway[1],
             cfg.gateway[2],
             cfg.gateway[3],
+            cfg.dns[0],
+            cfg.dns[1],
+            cfg.dns[2],
+            cfg.dns[3],
+            cfg.dns_port,
             proxy_label,
             pit::uptime_secs(),
         )),
@@ -2269,9 +2358,10 @@ fn load_http_url(
     let target_ip = if let Some(ip) = net::parse_ipv4(host) {
         ip
     } else {
-        match resolve_dns_a(host) {
+        match net::dns_resolve(host) {
             Ok(ip) => ip,
             Err(err) => {
+                let cfg = net::config();
                 return (
                     String::from(host),
                     UrlBadge::Http,
@@ -2280,8 +2370,8 @@ fn load_http_url(
                         PageBlock::InfoBanner {
                             title: String::from(i18n::tr("DNS Lookup Failed", "DNS 域名解析失败")),
                             body: format!(
-                                "Host '{}' could not be resolved via UDP DNS 10.0.2.3:53 ({}).\nCheck QEMU user-net DNS or enter an IPv4 URL.",
-                                host, err
+                                "Host '{}' could not be resolved via UDP DNS {}.{}.{}.{}:{} ({}).\nCheck DNS ('dns <ip>') or enter an IPv4 URL.",
+                                host, cfg.dns[0], cfg.dns[1], cfg.dns[2], cfg.dns[3], cfg.dns_port, err
                             ),
                             action_url: Some(String::from(raw_url)),
                         },
@@ -2291,7 +2381,7 @@ fn load_http_url(
         }
     };
 
-    match tcp::http_get_body(target_ip, port, path) {
+    match tcp::http_get_body_host(target_ip, port, host, path) {
         Ok(bytes) => {
             crate::serial_println!("[wmos] chrome fetch ok url={} bytes={}", raw_url, bytes.len());
             let (title, blocks) = render_http_payload(raw_url, path, &bytes);
@@ -2370,103 +2460,6 @@ fn looks_like_image(bytes: &[u8]) -> bool {
         || (bytes.len() >= 6 && (&bytes[0..6] == b"GIF87a" || &bytes[0..6] == b"GIF89a"))
         || (bytes.len() >= 2 && &bytes[0..2] == b"BM")
         || (bytes.len() >= 2 && &bytes[0..2] == b"P6")
-}
-
-/// Compact pure-Rust RFC-1035 UDP DNS A-record resolver targeting QEMU SLIRP DNS (`10.0.2.3:53`).
-fn resolve_dns_a(host: &str) -> Result<[u8; 4], &'static str> {
-    let host_clean = host.trim().trim_end_matches('.');
-    if host_clean.is_empty() || host_clean.len() > 253 {
-        return Err("Invalid hostname");
-    }
-
-    let tx_id: u16 = 0x574D ^ ((pit::ticks() as u16) & 0x0FFF);
-    let mut query = Vec::with_capacity(64);
-    query.extend_from_slice(&tx_id.to_be_bytes());
-    query.extend_from_slice(&0x0100u16.to_be_bytes()); // Standard query, RD=1
-    query.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT=1
-    query.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT=0
-    query.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT=0
-    query.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT=0
-
-    for label in host_clean.split('.') {
-        let lb = label.as_bytes();
-        if lb.is_empty() || lb.len() > 63 {
-            return Err("Invalid DNS label");
-        }
-        query.push(lb.len() as u8);
-        query.extend_from_slice(lb);
-    }
-    query.push(0); // Root terminator
-    query.extend_from_slice(&1u16.to_be_bytes()); // QTYPE=A
-    query.extend_from_slice(&1u16.to_be_bytes()); // QCLASS=IN
-
-    let resp = net::udp_exchange([10, 0, 2, 3], 53, &query, 100)?;
-    if resp.len() < 12 {
-        return Err("Truncated DNS response");
-    }
-    let resp_id = u16::from_be_bytes([resp[0], resp[1]]);
-    if resp_id != tx_id || (resp[2] & 0x80) == 0 {
-        return Err("Invalid DNS response header");
-    }
-    if (resp[3] & 0x0F) != 0 {
-        return Err("DNS server returned error RCODE");
-    }
-
-    let qdcount = u16::from_be_bytes([resp[4], resp[5]]) as usize;
-    let ancount = u16::from_be_bytes([resp[6], resp[7]]) as usize;
-    let mut pos = 12usize;
-
-    for _ in 0..qdcount {
-        pos = skip_dns_name(&resp, pos).ok_or("Malformed DNS question name")?;
-        if pos + 4 > resp.len() {
-            return Err("Truncated DNS question");
-        }
-        pos += 4;
-    }
-
-    for _ in 0..ancount {
-        pos = skip_dns_name(&resp, pos).ok_or("Malformed DNS answer name")?;
-        if pos + 10 > resp.len() {
-            return Err("Truncated DNS answer");
-        }
-        let rtype = u16::from_be_bytes([resp[pos], resp[pos + 1]]);
-        let rclass = u16::from_be_bytes([resp[pos + 2], resp[pos + 3]]);
-        let rdlength = u16::from_be_bytes([resp[pos + 8], resp[pos + 9]]) as usize;
-        pos += 10;
-        if pos + rdlength > resp.len() {
-            return Err("Truncated DNS RDATA");
-        }
-        if rtype == 1 && rclass == 1 && rdlength == 4 {
-            return Ok([resp[pos], resp[pos + 1], resp[pos + 2], resp[pos + 3]]);
-        }
-        pos += rdlength;
-    }
-
-    Err("No IPv4 A record in DNS response")
-}
-
-fn skip_dns_name(buf: &[u8], mut pos: usize) -> Option<usize> {
-    for _ in 0..64 {
-        if pos >= buf.len() {
-            return None;
-        }
-        let len = buf[pos];
-        if len == 0 {
-            return Some(pos + 1);
-        }
-        if (len & 0xC0) == 0xC0 {
-            return if pos + 2 <= buf.len() {
-                Some(pos + 2)
-            } else {
-                None
-            };
-        }
-        pos = pos.checked_add(1 + (len as usize))?;
-        if pos > buf.len() {
-            return None;
-        }
-    }
-    None
 }
 
 fn parse_html(html: &str, base_url: Option<&str>) -> (Option<String>, Vec<PageBlock>) {

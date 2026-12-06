@@ -1,6 +1,7 @@
 pub mod httpd;
 pub mod tcp;
 
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::arch::asm;
 use core::cell::UnsafeCell;
@@ -26,6 +27,8 @@ pub struct NetConfig {
     pub ip: [u8; 4],
     pub netmask: [u8; 4],
     pub gateway: [u8; 4],
+    pub dns: [u8; 4],
+    pub dns_port: u16,
 }
 
 #[derive(Clone, Copy)]
@@ -50,6 +53,7 @@ struct DhcpReply {
     yiaddr: [u8; 4],
     netmask: [u8; 4],
     gateway: [u8; 4],
+    dns: [u8; 4],
     server_id: [u8; 4],
 }
 
@@ -81,6 +85,8 @@ static NET: NetLock = NetLock {
             ip: [10, 0, 2, 15],
             netmask: [255, 255, 255, 0],
             gateway: [10, 0, 2, 2],
+            dns: [10, 0, 2, 3],
+            dns_port: 53,
         },
         arp_cache: [ArpEntry::empty(); ARP_CACHE_SIZE],
         arp_next_slot: 0,
@@ -318,6 +324,7 @@ fn parse_dhcp_reply(bootp: &[u8]) -> Option<DhcpReply> {
     let yiaddr = [bootp[16], bootp[17], bootp[18], bootp[19]];
     let mut netmask = [255, 255, 255, 0];
     let mut gateway = [10, 0, 2, 2];
+    let mut dns = [10, 0, 2, 3];
     let mut server_id = [0u8; 4];
     let mut msg_type = 0u8;
 
@@ -344,6 +351,7 @@ fn parse_dhcp_reply(bootp: &[u8]) -> Option<DhcpReply> {
             53 if len >= 1 => msg_type = data[0],
             1 if len >= 4 => netmask.copy_from_slice(&data[0..4]),
             3 if len >= 4 => gateway.copy_from_slice(&data[0..4]),
+            6 if len >= 4 => dns.copy_from_slice(&data[0..4]),
             54 if len >= 4 => server_id.copy_from_slice(&data[0..4]),
             _ => {}
         }
@@ -362,6 +370,7 @@ fn parse_dhcp_reply(bootp: &[u8]) -> Option<DhcpReply> {
         yiaddr,
         netmask,
         gateway,
+        dns,
         server_id,
     })
 }
@@ -583,17 +592,29 @@ pub fn config() -> NetConfig {
     guard.state_mut().cfg
 }
 
-/// Updates the active IPv4 configuration and clears the ARP cache.
+/// Updates the active IPv4 configuration (preserving DNS server) and clears the ARP cache.
 pub fn set_config(ip: [u8; 4], netmask: [u8; 4], gateway: [u8; 4]) {
     let mut guard = IrqGuard::acquire(&NET);
     let st = guard.state_mut();
+    let dns = st.cfg.dns;
+    let dns_port = st.cfg.dns_port;
     st.cfg = NetConfig {
         ip,
         netmask,
         gateway,
+        dns,
+        dns_port,
     };
     st.arp_cache = [ArpEntry::empty(); ARP_CACHE_SIZE];
     st.arp_next_slot = 0;
+}
+
+/// Updates the active UDP DNS resolver endpoint (`ip:port`, default `10.0.2.3:53`).
+pub fn set_dns(dns: [u8; 4], dns_port: u16) {
+    let mut guard = IrqGuard::acquire(&NET);
+    let st = guard.state_mut();
+    st.cfg.dns = dns;
+    st.cfg.dns_port = dns_port;
 }
 
 /// Drains up to 16 received Ethernet frames and handles ARP, ICMP, and UDP traffic.
@@ -724,6 +745,9 @@ pub fn dhcp_acquire() -> Result<NetConfig, &'static str> {
     };
 
     set_config(ack.yiaddr, ack.netmask, ack.gateway);
+    if ack.dns != [0; 4] {
+        set_dns(ack.dns, 53);
+    }
     let _ = send_arp_packet([0xFF; 6], 1, [0; 6], ack.gateway);
     Ok(config())
 }
@@ -892,4 +916,177 @@ pub fn parse_ipv4(s: &str) -> Option<[u8; 4]> {
     }
 
     Some(out)
+}
+
+fn skip_dns_name(buf: &[u8], mut pos: usize) -> Option<usize> {
+    for _ in 0..64 {
+        if pos >= buf.len() {
+            return None;
+        }
+        let len = buf[pos];
+        if len == 0 {
+            return Some(pos + 1);
+        }
+        if (len & 0xC0) == 0xC0 {
+            if pos + 2 > buf.len() {
+                return None;
+            }
+            return Some(pos + 2);
+        }
+        if (len & 0xC0) != 0 {
+            return None;
+        }
+        pos += 1 + (len as usize);
+    }
+    None
+}
+
+/// Resolves an IPv4 `A` record via RFC-1035 UDP DNS against a specific `dns_ip:dns_port`.
+pub fn dns_resolve_via(
+    host: &str,
+    dns_ip: [u8; 4],
+    dns_port: u16,
+) -> Result<[u8; 4], &'static str> {
+    let host_clean = host.trim().trim_end_matches('.');
+    if host_clean.is_empty() || host_clean.len() > 253 {
+        return Err("Invalid hostname");
+    }
+    if let Some(ip) = parse_ipv4(host_clean) {
+        return Ok(ip);
+    }
+    if host_clean.eq_ignore_ascii_case("localhost") {
+        return Ok([127, 0, 0, 1]);
+    }
+    if host_clean.eq_ignore_ascii_case("wmos-mac") {
+        return Ok(config().ip);
+    }
+
+    let tx_id: u16 = 0x574D ^ ((pit::ticks() as u16) & 0x0FFF) ^ (EPHEMERAL_UDP.load(Ordering::Relaxed) & 0x00FF);
+    let mut query = Vec::with_capacity(64);
+    query.extend_from_slice(&tx_id.to_be_bytes());
+    query.extend_from_slice(&0x0100u16.to_be_bytes());
+    query.extend_from_slice(&1u16.to_be_bytes());
+    query.extend_from_slice(&0u16.to_be_bytes());
+    query.extend_from_slice(&0u16.to_be_bytes());
+    query.extend_from_slice(&0u16.to_be_bytes());
+
+    for label in host_clean.split('.') {
+        let lb = label.as_bytes();
+        if lb.is_empty() || lb.len() > 63 {
+            return Err("Invalid DNS label");
+        }
+        query.push(lb.len() as u8);
+        query.extend_from_slice(lb);
+    }
+    query.push(0);
+    query.extend_from_slice(&1u16.to_be_bytes());
+    query.extend_from_slice(&1u16.to_be_bytes());
+
+    let resp = udp_exchange(dns_ip, dns_port, &query, 120)?;
+    if resp.len() < 12 {
+        return Err("Truncated DNS response");
+    }
+    let resp_id = u16::from_be_bytes([resp[0], resp[1]]);
+    if resp_id != tx_id || (resp[2] & 0x80) == 0 {
+        return Err("Invalid DNS response header");
+    }
+    if (resp[3] & 0x0F) != 0 {
+        return Err("DNS domain not found (NXDOMAIN/error)");
+    }
+
+    let qdcount = u16::from_be_bytes([resp[4], resp[5]]) as usize;
+    let ancount = u16::from_be_bytes([resp[6], resp[7]]) as usize;
+    let mut pos = 12usize;
+
+    for _ in 0..qdcount {
+        pos = skip_dns_name(&resp, pos).ok_or("Malformed DNS question name")?;
+        if pos + 4 > resp.len() {
+            return Err("Truncated DNS question");
+        }
+        pos += 4;
+    }
+
+    for _ in 0..ancount {
+        pos = skip_dns_name(&resp, pos).ok_or("Malformed DNS answer name")?;
+        if pos + 10 > resp.len() {
+            return Err("Truncated DNS answer");
+        }
+        let rtype = u16::from_be_bytes([resp[pos], resp[pos + 1]]);
+        let rclass = u16::from_be_bytes([resp[pos + 2], resp[pos + 3]]);
+        let rdlength = u16::from_be_bytes([resp[pos + 8], resp[pos + 9]]) as usize;
+        pos += 10;
+        if pos + rdlength > resp.len() {
+            return Err("Truncated DNS RDATA");
+        }
+        if rtype == 1 && rclass == 1 && rdlength == 4 {
+            return Ok([resp[pos], resp[pos + 1], resp[pos + 2], resp[pos + 3]]);
+        }
+        pos += rdlength;
+    }
+
+    Err("No IPv4 A record in DNS response")
+}
+
+/// Resolves a hostname using the configured DNS server with automatic fallback (`10.0.2.3`, `1.1.1.1`, `8.8.8.8`).
+pub fn dns_resolve(host: &str) -> Result<[u8; 4], &'static str> {
+    let host_clean = host.trim().trim_end_matches('.');
+    if let Some(ip) = parse_ipv4(host_clean) {
+        return Ok(ip);
+    }
+    if host_clean.eq_ignore_ascii_case("localhost") {
+        return Ok([127, 0, 0, 1]);
+    }
+    if host_clean.eq_ignore_ascii_case("wmos-mac") {
+        return Ok(config().ip);
+    }
+
+    let cfg = config();
+    let candidates: [([u8; 4], u16); 4] = [
+        (cfg.dns, cfg.dns_port),
+        ([10, 0, 2, 3], 53),
+        ([1, 1, 1, 1], 53),
+        ([8, 8, 8, 8], 53),
+    ];
+
+    let mut last_err = "DNS lookup failed";
+    for (idx, &(srv_ip, srv_port)) in candidates.iter().enumerate() {
+        if srv_ip == [0; 4] || srv_port == 0 {
+            continue;
+        }
+        if candidates[..idx].iter().any(|&(p_ip, p_port)| p_ip == srv_ip && p_port == srv_port) {
+            continue;
+        }
+        match dns_resolve_via(host_clean, srv_ip, srv_port) {
+            Ok(ip) => return Ok(ip),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
+}
+
+/// Extracts a clean hostname from a domain, URL (`http://...`), or IPv4 string and resolves it.
+/// Returns `(clean_host, ipv4, resolved_via_dns)`.
+pub fn resolve_host(raw: &str) -> Result<(String, [u8; 4], bool), &'static str> {
+    let trimmed = raw.trim();
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .or_else(|| trimmed.strip_prefix("telnet://"))
+        .unwrap_or(trimmed);
+    let authority = without_scheme
+        .split('/')
+        .next()
+        .unwrap_or(without_scheme)
+        .split('?')
+        .next()
+        .unwrap_or(without_scheme);
+    let host = authority.split(':').next().unwrap_or(authority).trim();
+    if host.is_empty() {
+        return Err("Empty host or IP address");
+    }
+    if let Some(ip) = parse_ipv4(host) {
+        return Ok((String::from(host), ip, false));
+    }
+    let ip = dns_resolve(host)?;
+    Ok((String::from(host), ip, true))
 }

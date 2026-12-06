@@ -1,4 +1,4 @@
-# WMOS (`v14.0.1`) 系统设计与架构文档
+# WMOS (`v15.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v14.0.1`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 微内核**个人桌面操作系统**（内置原生 macOS Chrome 风格网页/4K 相片浏览器、Linux `.deb`/macOS `.dmg`/Windows `.exe`+`.msi`+`winget` 跨平台谷歌浏览器与应用安装兼容、支持至 4K UHD `3840×2160` 的 7 格式纯整数相片壁纸引擎 `JPEG/PNG/GIF/BMP/TGA/PPM`、Apple macOS Sequoia 毛玻璃合成器与 Squircle 图标库、12×12 中文点阵字体 + 中英双语 UI + 拼音输入法、Bento 玻璃控制中心/Launchpad 启动台/窗口平铺/通知横幅、以及 `109` 条跨生态 POSIX 命令行兼容与可插拔图形外壳）。
+**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v15.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 微内核**个人桌面操作系统**（内置原生 macOS Chrome 风格 `WMOS MiniHTML v15.0` 网页/4K 相片浏览器与完整 Omnibox 焦点隔离、共享 RFC-1035 UDP DNS 解析器与面向具体域名/IP 的 `ping` / 交互式及单次 RFC-854 `telnet` / `nslookup` / `dns` / `http` 网络工具、Linux `.deb`/macOS `.dmg`/Windows `.exe`+`.msi`+`winget` 跨平台谷歌浏览器与应用安装兼容、支持至 4K UHD `3840×2160` 的 7 格式纯整数相片壁纸引擎 `JPEG/PNG/GIF/BMP/TGA/PPM`、Apple macOS Sequoia 毛玻璃合成器与 Squircle 图标库、12×12 中文点阵字体 + 中英双语 UI + 拼音输入法、Bento 玻璃控制中心/Launchpad 启动台/窗口平铺/通知横幅、以及 `112` 条跨生态 POSIX 命令行兼容与可插拔图形外壳）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -33,7 +33,7 @@ flowchart TD
     Entry --> Drivers["Drivers Layer\npci / ahci (SATA RW) / e1000 (NIC DMA) / ps2 / kbd / mouse"]
     Entry --> FS["Storage Layer\nRAMFS(Snapshot) + FAT32 RW/RO /disk/ (kernel/src/fs/{mod,fat32}.rs)"]
     Entry --> Task["RTOS Scheduler & WDT\nkernel/src/task/mod.rs (Priority + Watchdog)"]
-    Entry --> Net["Network & HTTP :8080 Layer\nARP / DHCP / ICMP / UDP / TCP / httpd.rs"]
+    Entry --> Net["Network & HTTP :8080 Layer\nARP / DHCP / DNS / ICMP / UDP / TCP / Telnet / httpd.rs"]
     Entry --> License["License & Appliance Engine\nkernel/src/license/mod.rs"]
     Entry --> Sandbox["AI Agent Sandbox & Audit\nkernel/src/sandbox/mod.rs"]
     Entry --> IoT["IoT & Fleet Layer\nIoT Bus + Fleet Signage (kernel/src/iot/{mod,fleet}.rs)"]
@@ -64,13 +64,13 @@ flowchart TD
     Task --> Loop
     Loop --> Desktop["DesktopState\nkernel/src/gfx/desktop.rs"]
     Desktop --> FB["Double-Buffered 4K Glass Compositor & Photo Codecs\nkernel/src/gfx/{fb,color,jpeg,gif,png,icons}.rs (Alpha/Blur/4x4 AA/4K)"]
-    Desktop --> CJK["12x12 CJK Font (916 glyphs) + i18n + Pinyin IME\nkernel/src/gfx/{font,font_cjk,i18n,ime}.rs"]
+    Desktop --> CJK["12x12 CJK Font (918 glyphs) + i18n + Pinyin IME\nkernel/src/gfx/{font,font_cjk,i18n,ime}.rs"]
     Desktop --> Wallpaper["4K Multi-Format Photo Wallpaper Engine\nkernel/src/gfx/wallpaper.rs (JPEG/PNG/GIF/BMP/TGA/PPM + /disk/wall.cfg)"]
     Desktop --> Shortcuts["Desktop Icons & .lnk/.desktop Shortcuts\nkernel/src/gfx/shortcuts.rs (/home/wmos/Desktop + /disk/desk.cfg)"]
     Desktop --> Plugin["Pluggable UI Shell Plugins\nkernel/src/gfx/plugin.rs (macOS 10-icon Dock/Classic/Terminal/Kiosk)"]
     Desktop --> Kiosk["Full-Screen Kiosk View\nkernel/src/gfx/kiosk.rs"]
     Desktop --> Apps["10 GUI Apps + Chrome Browser + Control Center + Launchpad\napps.rs & browser.rs (Finder / TextEdit / Calc / Paint / Store / Settings / IoT / Chrome)"]
-    Desktop --> Shell["Cross-OS POSIX TerminalState\nkernel/src/shell.rs (109 cmds: winget/chrome/apt/dpkg/brew/hdiutil/lang)"]
+    Desktop --> Shell["Cross-OS POSIX TerminalState\nkernel/src/shell.rs (112 cmds: ping/telnet/nslookup/dns/winget/chrome/apt/brew)"]
     Kiosk --> IoT
     Kiosk --> Task
     Kiosk --> FS
@@ -142,12 +142,12 @@ flowchart TD
 | [kernel/src/crypto/sha256.rs](../kernel/src/crypto/sha256.rs) | 纯 Rust `#![no_std]` FIPS 180-4 SHA-256 摘要实现（`Sha256`、`digest`、`hex`、`self_test`） |
 | [kernel/src/ota/mod.rs](../kernel/src/ota/mod.rs) | 自验签 HTTP OTA 下载引擎（`OtaResult`、`pull_verified`） |
 | [kernel/src/pkg/mod.rs](../kernel/src/pkg/mod.rs) | 跨平台应用包管理器（`9` 款 `CATALOG` 应用含 `google-chrome`、支持 `/Applications/<Name>.app` + `/usr/share/applications/<id>.desktop` + `/Program Files/Google/Chrome/chrome.exe`、`/disk/apps.cfg` 持久化与 `.deb`/`.dmg`/`.pkg`/`.desktop`/`.AppImage`/`.exe`/`.msi` 安装） |
-| [kernel/src/shell.rs](../kernel/src/shell.rs) | 跨平台 POSIX `TerminalState`（管道/重定向/链式执行/`winget`/`chrome`/`google-chrome`/`apt`/`dpkg`/`brew [--cask]`/`hdiutil`/`xdg-open`/`gsettings`/`feh`/`osascript`/`lang`/`wallpaper`/`shortcut`/`desktop`/`109` 条命令、Tab 补全与 `ShellAction`） |
+| [kernel/src/shell.rs](../kernel/src/shell.rs) | 跨平台 POSIX `TerminalState`（管道/重定向/链式执行/交互式 `telnet>` 会话/域名与 IP 版 `ping`/`telnet`/`nslookup`/`dns`/`http`/`winget`/`chrome`/`apt`/`dpkg`/`brew [--cask]`/`hdiutil`/`xdg-open`/`gsettings`/`feh`/`osascript`/`lang`/`wallpaper`/`shortcut`/`desktop`/`112` 条命令、Tab 补全与 `ShellAction`） |
 | [kernel/src/task/mod.rs](../kernel/src/task/mod.rs) | 3 任务 RTOS 优先级调度器（`TaskPriority`）、`global_asm!` 上下文切换与软件看门狗（`WdtStats`、`wdt_kick`） |
 | [kernel/src/user/mod.rs](../kernel/src/user/mod.rs) | 用户态子系统导出：`elf` |
 | [kernel/src/user/elf.rs](../kernel/src/user/elf.rs) | ELF64 `ET_EXEC` 加载器、`UserAddressSpace` 隔离、16 KiB 用户栈与 `run_elf_sandboxed` / `SandboxPolicy` |
-| [kernel/src/net/mod.rs](../kernel/src/net/mod.rs) | `NetConfig`、IPv4/ARP/DHCPv4/ICMP/UDP 协议栈与按需放行的 `httpd::on_tcp_packet` 8080 分发 |
-| [kernel/src/net/tcp.rs](../kernel/src/net/tcp.rs) | 同步 `TcpStream` 状态机、`http_get`、`http_get_body`（`512 KiB` 上限）、MQTT 3.1.1 与 Modbus/TCP（FC `0x03`/`0x06`） |
+| [kernel/src/net/mod.rs](../kernel/src/net/mod.rs) | `NetConfig`（含 `dns`/`dns_port`）、IPv4/ARP/DHCPv4（Option 6 DNS）/ICMP/UDP、共享 RFC-1035 DNS 解析器（`dns_resolve`/`dns_resolve_via`/`resolve_host`）与按需放行的 `httpd::on_tcp_packet` 8080 分发 |
+| [kernel/src/net/tcp.rs](../kernel/src/net/tcp.rs) | 同步 `TcpStream` 状态机、带真实 `Host:` 头的 `http_get_host`/`http_get_body_host`（`512 KiB` 上限）、RFC-854 `TelnetSession`/`telnet_exchange`、MQTT 3.1.1 与 Modbus/TCP（FC `0x03`/`0x06`） |
 | [kernel/src/net/httpd.rs](../kernel/src/net/httpd.rs) | 可选按需启停嵌入式 HTTP/1.1 `:8080` 服务器（个人模式默认 `ENABLED = false`；`httpd start` 开启） |
 | [kernel/src/iot/mod.rs](../kernel/src/iot/mod.rs) | IoT 设备注册表与统一控制总线（`DeviceKind`、`SmartDevice`、`toggle`、`mcu_send`、`set_endpoint`） |
 | [kernel/src/iot/fleet.rs](../kernel/src/iot/fleet.rs) | `FleetSignage` 远程数字标牌公告存储与 HTTP 同步（`init`、`snapshot`、`sync`） |
@@ -175,12 +175,12 @@ flowchart TD
 | [kernel/src/drivers/keyboard.rs](../kernel/src/drivers/keyboard.rs) | Set 1 + `0xE0` + `LEFT_CTRL` + `LEFT_ALT` 键盘扫描码解码（含 `F1..F5`/`Ctrl+Space`/`Alt+Tab`/`Home`/`End`/`Delete`/`Ctrl(u8)`）与 128 槽 SPSC 队列 |
 | [kernel/src/drivers/mouse.rs](../kernel/src/drivers/mouse.rs) | IRQ12 3/4 字节 PS/2 IntelliMouse 包同步解码与原子坐标/滚轮增量状态 |
 | [kernel/src/gfx/mod.rs](../kernel/src/gfx/mod.rs) | 图形层导出：`apps`、`browser`、`clipboard`、`color`、`desktop`、`fb`、`font`、`font_cjk`、`gif`、`i18n`、`icons`、`ime`、`jpeg`、`kiosk`、`plugin`、`png`、`shortcuts`、`ui`、`wallpaper` 及 `DesktopState` |
-| [kernel/src/gfx/browser.rs](../kernel/src/gfx/browser.rs) | 纯整数 `#![no_std]` macOS Chrome 风格浏览器（最多 4 标签、Omnibox、HTTP/1.0 + RFC-1035 UDP DNS 抓取、纯整数 HTML 排版、`https://` 边界横幅与代理回退、`file:///` 4K 相片预览与 `[设为桌面壁纸]`） |
+| [kernel/src/gfx/browser.rs](../kernel/src/gfx/browser.rs) | 纯整数 `#![no_std]` macOS Chrome 风格 `WMOS MiniHTML v15.0` 浏览器（非 Blink/V8；最多 4 标签、自动聚焦全选 Omnibox 与 `Ctrl+A/C/V/L/T/W/R`、共享 RFC-1035 DNS + 带 `Host:` 头 HTTP/1.0 抓取、纯整数 HTML 排版、`https://` 边界横幅与代理回退、`file:///` 4K 相片预览与 `[设为桌面壁纸]`） |
 | [kernel/src/gfx/clipboard.rs](../kernel/src/gfx/clipboard.rs) | IRQ 安全全局共享文本剪贴板（联动 `TextEdit` `Ctrl+C`/`Ctrl+V` 与 Shell `pbcopy`/`pbpaste`） |
 | [kernel/src/gfx/color.rs](../kernel/src/gfx/color.rs) | RGBX/BGRX 打包/解包、`blend`/`lerp`/`lighten`/`darken`、Apple Sequoia 碳灰/瓷白 4 套主题（`Theme::{Dark, Light, Ocean, Amber}`）与黑底白边光标色常量 |
 | [kernel/src/gfx/fb.rs](../kernel/src/gfx/fb.rs) | 4K 双缓冲 RAM 帧缓存（`MAX_BACKBUFFER_PIXELS = 8_847_360` + 堆安全余量守护、`resolution_tier()`）、Alpha 混合、4×4 超采样抗锯齿、空心柔化阴影、2-Pass 毛玻璃模糊与定点双线性插值 |
 | [kernel/src/gfx/font.rs](../kernel/src/gfx/font.rs) | 95 字符 `8x8` ASCII 字库及中英变宽测量（`char_width`/`text_width`） |
-| [kernel/src/gfx/font_cjk.rs](../kernel/src/gfx/font_cjk.rs) | [tools/gen_cjk_font.ps1](../tools/gen_cjk_font.ps1) 自动生成的 `12x12` Unicode 汉字与中文标点二分查找点阵字库（`916` 字模） |
+| [kernel/src/gfx/font_cjk.rs](../kernel/src/gfx/font_cjk.rs) | [tools/gen_cjk_font.ps1](../tools/gen_cjk_font.ps1) 自动生成的 `12x12` Unicode 汉字与中文标点二分查找点阵字库（`918` 字模） |
 | [kernel/src/gfx/gif.rs](../kernel/src/gfx/gif.rs) | 纯整数 `#![no_std]` GIF87a/GIF89a LZW 解码器（最高 `4096x4096`，支持交错/非交错）与 `encode_gif_16` / `self_test()` |
 | [kernel/src/gfx/i18n.rs](../kernel/src/gfx/i18n.rs) | `zh_CN.UTF-8` / `en_US.UTF-8` 双语运行期切换与 `/disk/lang.cfg` 持久化 |
 | [kernel/src/gfx/icons.rs](../kernel/src/gfx/icons.rs) | 纯整数 Apple 风格光泽渐变 Squircle 像素图标库（10 大 Dock 应用含 4×4 超采样 4 色 Google Chrome、9 款商店软件、Macintosh HD、金属网格废纸篓、Aqua 文件夹与菜单栏微图标） |
@@ -190,7 +190,7 @@ flowchart TD
 | [kernel/src/gfx/wallpaper.rs](../kernel/src/gfx/wallpaper.rs) | 7 格式 4K 相片壁纸引擎（`.jpg`/`.jpeg`/`.png`/`.gif`/`.bmp`/`.tga`/`.ppm`）、默认 `3840x2160` `sequoia_4k.jpg` + `alpine_sunset.jpg` + `ocean_wave.gif`、动态 `target_dims_for`、全屏 `ScreenCache`、`render_preset_swatch` 与 `/disk/wall.cfg` 持久化 |
 | [kernel/src/gfx/shortcuts.rs](../kernel/src/gfx/shortcuts.rs) | 4 个内置系统桌面图标（双语显示）+ `.lnk` / freedesktop `.desktop` 双向快捷方式解析与 `/disk/desk.cfg` 持久化 |
 | [kernel/src/gfx/plugin.rs](../kernel/src/gfx/plugin.rs) | 可插拔 UI 外壳注册表（`APP_COUNT = 10`、`UiShellPlugin`、`26px` 毛玻璃顶栏 + 动态宽度 `macos_menu_layout` + `draw_macos_menubar_only` + 10 图标 4K 自适应毛玻璃 Dock） |
-| [kernel/src/gfx/kiosk.rs](../kernel/src/gfx/kiosk.rs) | 全屏 Kiosk 数字标牌看板视图（`v14.0.0` 深色圆角柔和阴影玻璃卡片、`DISK RO`/`DISK RW` 胶囊徽章、2x 时钟与 Fleet 公告卡） |
+| [kernel/src/gfx/kiosk.rs](../kernel/src/gfx/kiosk.rs) | 全屏 Kiosk 数字标牌看板视图（`v15.0.0` 深色圆角柔和阴影玻璃卡片、`DISK RO`/`DISK RW` 胶囊徽章、2x 时钟与 Fleet 公告卡） |
 | [kernel/src/gfx/ui.rs](../kernel/src/gfx/ui.rs) | `StackBuf<N>`、`Window::draw_themed`（`28px` 渐变高光标题栏、`12x12` 抗锯齿交通灯、多层柔影与右下角缩放手柄）与 `13x19` 黑底白边 macOS `CursorLayer` |
 | [kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs) | 桌面应用：双语 Sequoia `Finder`（4K 相片 Quick Look + 双击安装 `.exe`/`.msi`）、`TextEdit`（拼音 IME）、`CalculatorApp`、`PaintApp`、9 款图标 `AppStoreApp`、`SettingsApp`（4×2 视觉相片壁纸图库）与 `IotApp` |
 | [kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs) | `DesktopState` 10 窗口合成器（含 `#9 Chrome`、Bento 控制中心含壁纸格式/4K 标识、毛玻璃 Launchpad/Spotlight/右键菜单/通知横幅、悬层遮挡守护 `has_glass_overlay()`） |
@@ -243,7 +243,7 @@ sequenceDiagram
     participant UI as "Desktop & Kiosk"
 
     Limine->>KMain: "Enter kmain() with HHDM, MemMap, FB"
-    KMain->>KMain: "cli() + serial::init() -> [wmos] boot ok (v14.0.1)"
+    KMain->>KMain: "cli() + serial::init() -> [wmos] boot ok (v15.0.0)"
     KMain->>Arch: "gdt::init() + pic::init() + idt::init() + syscall::init()"
     KMain->>Arch: "com2_init() -> [wmos] com2 mcu uart ok"
     KMain->>Mem: "pmm/vmm/heap init + sha256::self_test() -> [wmos] sha256 self-test ok"
@@ -277,7 +277,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 
 | 串口标记 | 输出位置 | 含义与验证要求 |
 | :--- | :--- | :--- |
-| `[wmos] boot ok (v14.0.1)` | `main.rs` | COM1 初始化完成（BIOS/UEFI 必检前缀 `[wmos] boot ok`） |
+| `[wmos] boot ok (v15.0.0)` | `main.rs` | COM1 初始化完成（BIOS/UEFI 必检前缀 `[wmos] boot ok`） |
 | `[wmos] gdt+tss ok` | `main.rs` | 64 位 GDT、TSS 与 IST1 双重错误栈加载完成（BIOS/UEFI 必检） |
 | `[wmos] idt+pic ok` | `main.rs` | 双 8259 PIC 重映射与 256 项 IDT 加载完成（BIOS/UEFI 必检） |
 | `[wmos] syscall+ring3 ok` | `main.rs` | 7 项 GDT（含 Ring-3 段）及 `SYSCALL`/`SYSRET` MSR 配置完成（BIOS/UEFI 必检） |
@@ -328,8 +328,8 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 | `[wmos] locale ok lang=<zh_CN.UTF-8\|en_US.UTF-8>` | `i18n.rs` | 双语区域初始化完成（默认 `zh_CN.UTF-8`，BIOS/UEFI 必检前缀 `[wmos] locale ok`） |
 | `[wmos] locale set <zh_CN.UTF-8\|en_US.UTF-8>` | `i18n.rs` | 运行期切换系统语言并持久化 `/disk/lang.cfg` |
 | `[wmos] pkg install <id> ok` / `fmt=<deb\|dmg\|pkg\|desktop\|appimage\|exe\|msi\|elf>` | `pkg/mod.rs` | 软件包安装并生成 `/Applications/<Name>.app/`、`/usr/share/applications/<id>.desktop` 及 Windows `/Program Files/` 兼容入口 |
-| `[wmos] chrome fetch ok url=<url> bytes=<n>` | `browser.rs` | WMOS Chrome 通过 e1000 TCP + HTTP/1.0 成功拉取真实网页或相片载荷（UEFI Boot #1 必检） |
-| `[wmos] chrome open url=<url>` | `desktop.rs` | 通过终端 `chrome` / `open http://...` 导航并前置 Google Chrome 窗口（UEFI Boot #1 必检） |
+| `[wmos] chrome fetch ok url=<url> bytes=<n>` | `browser.rs` | WMOS Chrome 通过共享 RFC-1035 DNS + e1000 TCP + 带 `Host:` 头 HTTP/1.0 成功拉取真实网页或相片载荷（UEFI Boot #1 必检） |
+| `[wmos] chrome open url=<url>` | `desktop.rs` | 通过终端 `chrome <url>` / `open http://...` 导航并前置 Google Chrome 窗口 |
 | `[wmos] window tile <left\|right\|full>` | `desktop.rs` | Sequoia 窗口左半屏/右半屏/全屏平铺完成 |
 | `[wmos] launchpad <open\|close>` | `desktop.rs` | `F5` / 控制中心打开或关闭 Launchpad 全屏启动台 |
 | `[wmos] pkg remove <id> ok` | `pkg/mod.rs` | 卸载 `.app` 捆绑包并同步更新 `/disk/apps.cfg` 成功 |
@@ -357,7 +357,10 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 | `[wmos] kiosk mode=on` / `[wmos] kiosk mode=off` | `desktop.rs` | 进入或退出全屏 Kiosk 数字标牌看板视图（UEFI Boot #1 必检 `[wmos] kiosk mode=on`） |
 | `[wmos] iot toggle <id> ok state=<on\|off>` | `iot/mod.rs` | IoT 设备成功通过对应传输通道切换状态 |
 | `[wmos] mcu ok <reply>` | `iot/mod.rs` | COM2 UART MCU 成功返回一行应答 |
-| `[wmos] ping <ip> ok rtt=<ms>ms` | `shell.rs` | `ping` 收到首个匹配 ICMP Echo Reply 并输出往返时间 |
+| `[wmos] ping <ip> ok` / `[wmos] ping host=<host> ip=<ip> ok` | `shell.rs` | `ping` 解析域名/URL/IPv4 并收到匹配 ICMP Echo Reply 后输出真实毫秒 RTT 与统计摘要（UEFI Boot #1 必检 IP 与域名双目标） |
+| `[wmos] dns server=<ip>:<port>` | `shell.rs` | `dns <ip>[:port]` 切换当前 RFC-1035 DNS 服务器（UEFI Boot #1 必检 `10.0.2.2:15353`） |
+| `[wmos] dns ok <domain> -> <ip>` | `shell.rs` | `nslookup` 通过 RFC-1035 UDP DNS 成功解析目标域名 IPv4 A 记录（UEFI Boot #1 必检 `wmos.test -> 10.0.2.2`） |
+| `[wmos] telnet ok <host>:<port>` | `shell.rs` | `telnet` 成功建立 RFC-854 TCP 连接并完成 IAC 协商与收发（UEFI Boot #1 必检 `wmos.test:12323`） |
 | `[wmos] udp sent <ip>:<port>` | `shell.rs` | `udp` 命令成功通过 `net::send_udp` 发送 UDP/IPv4 数据报 |
 | `[wmos] user: <line>` | `syscall.rs` | Ring-3 用户程序通过 `SYS_WRITE` 输出的一行标准输出（UEFI Boot #1 必检） |
 | `[wmos] user elf exit=<code>` | `elf.rs` | Ring-3 ELF64 进程退出并回收地址空间（UEFI Boot #1 必检经 OTA 下载验证后的 `exec /disk/otaapp.elf` 输出 `[wmos] user elf exit=0`） |
@@ -448,13 +451,15 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 
 ### 5.6 网络协议栈：ARP / DHCP / ICMP / UDP / TCP / HTTP / MQTT / Modbus-TCP（[kernel/src/net/mod.rs](../kernel/src/net/mod.rs) & [tcp.rs](../kernel/src/net/tcp.rs)）
 
-- **IPv4 基础、DHCPv4 与 UDP 交换（[net/mod.rs](../kernel/src/net/mod.rs)）**：
-  - 默认 `NetConfig` 为 `10.0.2.15/24`、网关 `10.0.2.2`；`set_config(ip, netmask, gateway)` 动态更新配置并清空 `ARP_CACHE_SIZE = 16` 缓存；`poll()` 每轮排空最多 `16` 个以太网帧并自动响应入站 ARP/ICMP Echo。
-  - `dhcp_acquire()` 经 UDP `68 -> 67` 广播（`0.0.0.0 -> 255.255.255.255`，`DHCP_XID = 0x574D_5635`，BOOTP Cookie `[99, 130, 83, 99]`）发送 `DHCPDISCOVER`（Option 53=`1`、Option 55=`[1, 3, 6]`），在 `200` PIT ticks 内接收 `DHCPOFFER`（解析 `yiaddr` 及 Option `1`/`3`/`54`），再发送 `DHCPREQUEST` 并等待 `DHCPACK`（Option 53=`5`）后自动应用 `set_config`；支持通配接收发往端口 `68` 的 UDP 广播/单播响应。
-  - `ping(target_ip, seq)` 构造 `ICMP_ECHO_ID = 0x574D` 请求并返回 RTT（毫秒）；`send_udp` 与 `udp_exchange(dst_ip, dst_port, payload, timeout_ticks)` 支持单向发送以及基于 `40000..=49999` 临时端口的请求-应答交换。
-- **同步 TCP 状态机、HTTP/1.0、MQTT 3.1.1 与 Modbus/TCP（[net/tcp.rs](../kernel/src/net/tcp.rs)）**：
+- **IPv4 基础、DHCPv4、共享 RFC-1035 DNS 与 UDP 交换（[net/mod.rs](../kernel/src/net/mod.rs)）**：
+  - 默认 `NetConfig` 为 `10.0.2.15/24`、网关 `10.0.2.2`、DNS `10.0.2.3:53`；`set_config(ip, netmask, gateway)` 动态更新配置并清空 `ARP_CACHE_SIZE = 16` 缓存，`set_dns(dns, dns_port)` 更新当前 DNS 服务器；`poll()` 每轮排空最多 `16` 个以太网帧并自动响应入站 ARP/ICMP Echo。
+  - `dhcp_acquire()` 经 UDP `68 -> 67` 广播（`0.0.0.0 -> 255.255.255.255`，`DHCP_XID = 0x574D_5635`，BOOTP Cookie `[99, 130, 83, 99]`）发送 `DHCPDISCOVER`（Option 53=`1`、Option 55=`[1, 3, 6]`），在 `200` PIT ticks 内接收 `DHCPOFFER`（解析 `yiaddr` 及 Option `1`/`3`/`6`/`54`），再发送 `DHCPREQUEST` 并等待 `DHCPACK`（Option 53=`5`）后自动应用 `set_config` 与 Option 6 DNS；支持通配接收发往端口 `68` 的 UDP 广播/单播响应。
+  - `dns_resolve_via(host, dns_ip, dns_port)` 构造标准 RFC-1035 UDP A 记录查询并解析压缩指针应答；`dns_resolve(host)` 按 `cfg.dns -> 10.0.2.3:53 -> 1.1.1.1:53 -> 8.8.8.8:53` 依次回退解析（内置 `localhost` 与 `wmos-mac` 快速直返）；`resolve_host(raw)` 自动剥离 `http://`/`https://`/`telnet://`、路径、查询串与 `:port` 后统一返回 `(clean_host, ipv4, resolved_via_dns)`。
+  - `ping(target_ip, seq)` 构造 `ICMP_ECHO_ID = 0x574D` 请求并返回真实毫秒 RTT（`elapsed_ticks.max(1) * 1000 / pit::HZ`）；`send_udp` 与 `udp_exchange(dst_ip, dst_port, payload, timeout_ticks)` 支持单向发送以及基于 `40000..=49999` 临时端口的请求-应答交换。
+- **同步 TCP 状态机、HTTP/1.0（带 `Host:` 头）、RFC-854 Telnet、MQTT 3.1.1 与 Modbus/TCP（[net/tcp.rs](../kernel/src/net/tcp.rs)）**：
   - `TcpStream` 基于 `pseudo_header_checksum` 与 `send_ipv4_packet` 实现 `connect()`（`SYN` -> `SYN|ACK` -> `ACK`）、`send_all()`（`PSH|ACK` 分片与 `ACK` 确认）、`recv_until_close()` / `recv_some()` 与 `close()`（`FIN|ACK`），在等待报文期间转发非 TCP 帧至 `handle_non_tcp_frame` 以保持 ARP/ICMP 响应。
-  - `http_get(dst_ip, port, path)` 与 `http_get_body(dst_ip, port, path)` 均发送 `HTTP/1.0 GET`（`Connection: close`），`MAX_HTTP_BYTES = 512 * 1024`（`512 KiB`，支持拉取网页、OTA ELF64 及远程相片载荷）；其中 `http_get_body` 额外校验 `HTTP/1.x 200` 状态行并返回原始 `Vec<u8>` 正文。
+  - `http_get_host(host_header, dst_ip, port, path)` 与 `http_get_body_host(host_header, dst_ip, port, path)`（及旧兼容包装 `http_get`/`http_get_body`）发送带真实 `Host: <domain>` 与 `User-Agent: WMOS-Chrome/15.0` 的 `HTTP/1.0 GET`（`Connection: close`，`MAX_HTTP_BYTES = 512 * 1024`），支持多域名虚拟主机站点、OTA ELF64 及远程相片载荷。
+  - **RFC-854 Telnet 会话引擎**：`TelnetSession::connect(host_label, dst_ip, dst_port)` 测量 TCP 3 次握手 RTT；`recv_text(wait_ticks)` 通过 `filter_telnet_iac` 过滤 `IAC (0xFF)` 协商字节并自动回复 `DO -> WONT` / `WILL -> DONT`、剥离 `SB..SE` 子协商；`send_line` 追加 `\r\n` 发送命令；`telnet_exchange` 封装单次探测/收发闭环；`TerminalState` 持有 `telnet: Option<TelnetSession>` 并在 `DesktopState::handle_tick` 轮询 `poll_telnet()` 实现实时 `telnet>` 交互提示符。
   - `mqtt_publish(broker_ip, port, topic, payload)` 构造 MQTT 3.1.1 `CONNECT`（`0x10`、协议级别 `4`、Clean Session `0x02`、保活 `60`、`clientId = "wmos-v6"`），校验 `CONNACK`（`0x20` 返回码 `0x00`），随后发送 QoS-0 `PUBLISH`（`0x30` + varint 剩余长度）及 `DISCONNECT`（`0xE0 0x00`）。
   - **工业 Modbus/TCP 客户端**：使用 `MODBUS_TX_ID` 自增 16 位事务号、MBAP Protocol ID `0x0000` 与 6 字节 PDU 长度封装标准帧：`modbus_read_holding(dst_ip, port, unit, start_addr, count)` 支持 `1..=32` 路功能码 `0x03`（读保持寄存器）并校验事务号/功能码/字节数后返回 `Vec<u16>`；`modbus_write_single(dst_ip, port, unit, reg_addr, value)` 发送功能码 `0x06`（写单保持寄存器）并严格校验 12 字节回显。
 - **嵌入式 HTTP/1.1 `:8080` 按需服务（[net/httpd.rs](../kernel/src/net/httpd.rs)）**：
@@ -570,6 +575,18 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - `pkg/mod.rs` 将 `CATALOG` 扩至 `9` 款（新增 `google-chrome` / `GoogleChrome.app`，`launch_app_idx: Some(9)`），`find_spec` 统一映射 `google-chrome-stable`/`chrome`/`chromium`/`Google.Chrome`/`ChromeSetup.exe`/`GoogleChrome.dmg` 别名；`install_from_file` 新增 Windows `.exe`/`.msi`/`MZ` 支持，写入 `/Program Files/Google/Chrome/chrome.exe` 与 `/usr/bin/google-chrome-stable` 兼容入口并持久化至 `/disk/apps.cfg`；`fs/mod.rs` 预置 `google-chrome-stable.deb`、`GoogleChrome.dmg`、`ChromeSetup.exe`。
   - `browser.rs` 实现桌面应用 `#9`（`APP_COUNT = 10`）：最多 4 个圆角标签页、可编辑 Omnibox、`Ctrl+L/T/W/R` 快捷键与滚轮滚动、5 项本地化书签、`chrome://newtab|version|bookmarks`、`file:///` 文本与 4K 相片预览及一键 `[设为桌面壁纸]`、`https://` 诚实无 TLS 1.3 边界提示 + 一键 HTTP/代理回退，以及 `http://` 真实 e1000 TCP + RFC-1035 UDP DNS（`10.0.2.3:53`）网页抓取与 `PageBlock` 排版（回环 `127.0.0.1` 准确显示 `httpd :8080` 状态）；`icons.rs` 新增 4×4 超采样纯整数 4 色 Google Chrome Squircle 图标；Bento 控制中心壁纸卡将 `4K` 标识置于标题行（`桌面壁纸 4K` / `Wallpaper 4K`）避免与分辨率互裁；`shell.rs` 扩充至 `109` 条命令（新增 `winget`、`chrome`、`google-chrome`），`sw_vers` 升级至 `14.0.1`（`26M1401`）。
 
+### 5.17 浏览器键盘焦点根治、`WMOS MiniHTML` 内核透明化与域名/IP 网络工具链（`v15.0.0`）
+
+- **根治 Chrome 键入网址窜入 Terminal 的焦点窃取缺陷（[desktop.rs](../kernel/src/gfx/desktop.rs), [browser.rs](../kernel/src/gfx/browser.rs)）**：
+  - **根因**：此前 `BrowserApp::new()` 以 `omnibox_focused: false` 启动，未聚焦时 `handle_key` 返回 `false`，导致 `DesktopState::handle_key` 直接落入 `self.open_and_focus(1)` 把键盘焦点强行抢回 `Terminal`。
+  - **修复**：`DesktopState::handle_key` 在 `wins[9]`（Chrome）处于打开且激活状态时无条件截留并返回，绝不再向 `Terminal` 透传按键；`BrowserApp` 引入 `omnibox_selected` 与 `focus_omnibox()`，在首次打开、新建标签、`Home`、`Ctrl+L` 及点击地址栏/新标签搜索框时自动聚焦并全选地址栏（蓝色选区高亮），在 Chrome 激活期间按下任意可打印字符（`0x20..=0x7E`）直接自动聚焦并覆写 Omnibox，支持 `Ctrl+A`/`Ctrl+C`/`Ctrl+V` 与系统剪贴板联动；同时经 `net::dns_resolve` + `tcp::http_get_body_host` 发送真实 `Host: <domain>` 请求头，并在 `chrome://version` 与 `chrome://newtab` 明确标注自研 `WMOS MiniHTML v15.0 (NOT Blink/V8)` 内核身份与当前 DNS 服务器。
+- **真实域名/IP `ping`、`telnet`、`nslookup`、`dns` 与域名版 `http`（[net/mod.rs](../kernel/src/net/mod.rs), [net/tcp.rs](../kernel/src/net/tcp.rs), [shell.rs](../kernel/src/shell.rs)）**：
+  - `shell.rs` 扩充至 `112` 条命令（新增 `telnet`、`nslookup`、`dns`，`sw_vers` 升级至 `15.0.0` / `26M1500`）：
+    - `ping [-c N] <host|url|ip>`：支持域名、URL 或 IPv4 目标（默认 4 包，含 `127.0.0.1`/本机环回与发收丢包率统计），修正此前将毫秒 RTT 再乘以 `10` 的计时缺陷；
+    - `telnet [-q] <host|url|ip> [port=23] [send_line...]`：支持交互式 `telnet>` 会话（`handle_tick` 持续轮询 `poll_telnet()`，支持 `quit`/`exit`/`Esc`/`Ctrl+C`/`Ctrl+]` 断开）与单次探测/收发模式，自动处理 RFC-854 IAC 协商；
+    - `nslookup <domain> [dns_ip[:port]]` 与 `dns [ip[:port]]`：实时查询域名 A 记录或切换 DNS 服务器，并在 `ifconfig`/`ip` 中展示当前 `DNS:`；
+    - `http <host|ip> [port] [path]`：全面升级支持域名解析与真实 `Host:` 头请求。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
@@ -578,19 +595,19 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - 触发器涵盖 `push`（`branches: ["**"]` 与 `tags: ["v*"]`）、`pull_request` 及 `workflow_dispatch`，作业 `build-and-verify` 运行于 `ubuntu-latest` 并声明 `permissions: contents: write`。
   - 在编译内核、打包镜像前增加 `python3 --version` 与 `python3 -m py_compile tools/wmos_agent_sdk.py` 检查，完整通过 `./scripts/verify-qemu.sh` 后上传 `wmos-images` 与 `wmos-ci-logs-and-preview`（含 `qemu-bios.log`、`qemu-uefi.log`、`boot-preview.png`、`kiosk-preview.png`）；当触发源为 `v*` 标签（`startsWith(github.ref, 'refs/tags/v')`）时，自动执行 `Publish GitHub Release`（`softprops/action-gh-release@v2`，启用 `generate_release_notes: true` 与 `fail_on_unmatched_files: true`），向 `WMOS ${{ github.ref_name }}` 发布全部 `8` 项 Release 资产。
 - **镜像打包（[scripts/build-images.sh](../scripts/build-images.sh)）**：先将 `user/hello.S` 静态汇编链接为 `dist/hello.elf` 并拷贝至 `iso_root/bin/hello.elf` 与 `::/bin/hello.elf`，随后生成 Hybrid BIOS+UEFI `dist/wmos.iso`、64 MiB GPT（`ef02` 分区 1 `2048:4095` + `ef00` FAT32 分区 2 `4096:+60M`）`dist/wmos.img`、`wmos.qcow2`、`wmos.vmdk`、`wmos.vhd` 与 `SHA256SUMS.txt`。
-- **QEMU 双模式、Mock Hub、授权/沙箱交互与 `hostfwd` Python SDK 闭环（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
+- **QEMU 双模式、Mock Hub（含 DNS `:15353` 与 Telnet `:12323`）、实时 Chrome Omnibox 键入回归与 `hostfwd` Python SDK 闭环（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
   - **`[1/3]` Legacy BIOS**：`dist/wmos.iso` 校验全部 `33` 项基础启动/初始化标记（包含 `[wmos] png ok`、`[wmos] jpeg ok`、`[wmos] gif ok`、`[wmos] pkg ok`、`[wmos] locale ok`、`[wmos] wallpaper ok`、`[wmos] shortcuts ok`、`[wmos] mouse wheel=`、`[wmos] httpd standby (personal mode)` 与 `[wmos] ui plugin=macos`）且无 `PANIC`/`EXCEPTION`。
-  - **`[2/3]` UEFI (OVMF) Boot #1 + Mock Hub + Chrome 真实网页抓取 + 4K 相片壁纸 + 跨平台安装包 + Kiosk**：验证 `wallpaper set alpine|ocean_wave.gif|4k`、`winget install Google.Chrome`、`dpkg -i google-chrome-stable.deb`、`hdiutil attach GoogleChrome.dmg`、`winget install ChromeSetup.exe` 与 `chrome http://10.0.2.2:18080/welcome.html` 真实 HTML 抓取渲染，并保留全部既有网络/IoT/Modbus/OTA/Fleet/FAT32/License/Sandbox/CJK/Trash/ControlCenter 验证，导出 `dist/boot-preview.png` 与 `dist/kiosk-preview.png`。
+  - **`[2/3]` UEFI (OVMF) Boot #1 + Mock Hub（HTTP/MQTT/UDP/Modbus/DNS/Telnet/MCU）+ 实时 Chrome Omnibox 键入验证 + 4K 壁纸 + Kiosk**：启动本地 Python Mock RFC-1035 UDP DNS（`127.0.0.1:15353` 解析 `wmos.test -> 10.0.2.2`）与 Mock RFC-854 Telnet TCP（`127.0.0.1:12323` 含 `IAC WILL ECHO` 协商），端到端实测 `dns 10.0.2.2:15353`、`nslookup wmos.test`、`ping -c 2 wmos.test`、`telnet wmos.test 12323 hello-wmos`；随后执行 `chrome` 打开浏览器并**直接经 QEMU `sendkey` 向 Chrome 地址栏键入 `http://wmos.test:18080/welcome.html` + 回车**，严格验证按键不窜入 Terminal、完成 DNS 解析、`Host: wmos.test` 请求头校验及实时 HTML 渲染，截图后再按两次 `F2` 切回全屏终端完成 Kiosk 只读锁与标牌验证，导出 `dist/boot-preview.png` 与 `dist/kiosk-preview.png`。
   - **`[3/3]` UEFI (OVMF) Boot #2 冷重启持久化 + `/disk/{lang,apps,wall,desk}.cfg` 恢复**：验证冷重启自动恢复 `[wmos] locale ok lang=zh_CN.UTF-8`、`[wmos] pkg ok catalog=9 installed=5`、`[wmos] wallpaper ok source=home/wmos/Pictures/sequoia_4k.jpg`、`[wmos] shortcuts ok built_in=4 user=3` 及 `hostfwd` Python SDK 冒烟测试。
 
 ---
 
 ## 7. 已知边界与后续演进路线
 
-### 当前已知边界（`v14.0.1`）
+### 当前已知边界（`v15.0.0`）
 
-- **第三方商业二进制与浏览器引擎边界**：未修改的官方 Linux/macOS/Windows Google Chrome（300+ MB Chromium 二进制）依赖数百项 POSIX/Darwin/Win32 系统调用、glibc/Cocoa/Win32 GUI、多进程沙箱与 GPU Skia，无法直接运行在 `#![no_std]` 微内核中；WMOS 通过兼容三端包管理命令/安装包格式与内置纯 Rust `BrowserApp`（HTTP/1.0 + HTML + 本地 4K 相片预览）提供桌面浏览能力，访问 `https://` 站点需配置外部 HTTP 代理（`chrome --proxy <ip:port>`），尚未内置裸机 TLS 1.3 与 JavaScript 引擎。
-- **HTTP API 与传输安全边界**：嵌入式 `httpd`（端口 `8080`）提供明文 `HTTP/1.1`（`MAX_CONNS = 8`，请求缓冲上限 `8192 B`）与静态能力头鉴权，尚未内置 TLS 或非对称令牌；物联网主动出站客户端仍保持同步单连接停等状态机且 COM2 采用 PIT 轮询。
+- **第三方商业二进制与浏览器引擎边界**：WMOS 内置浏览器是自研纯 Rust `#![no_std]` **`WMOS MiniHTML v15.0`** 引擎，**并非** Google 官方 Blink + V8 Chromium 内核（~3500 万行代码、300+ MB 二进制，依赖数百项 POSIX/Darwin/Win32 系统调用、glibc/Cocoa/Win32 GUI、多进程沙箱、BoringSSL TLS 1.3 与 GPU Skia）；访问 `http://` 站点支持真实 DNS 解析与 `Host:` 请求头，访问现代 `https://` / SPA 站点需通过外部 HTTP 代理（`chrome --proxy <ip:port>`），尚未内置裸机 TLS 1.3、完整 CSS 引擎与 JavaScript 运行时。
+- **网络工具与传输安全边界**：`ping`（ICMP Echo）在 QEMU SLIRP 用户态网络下对网关 `10.0.2.2` 及具备宿主 ICMP 转发权限的外网地址有效（部分受限宿主环境仅放行 TCP/UDP 而丢弃原始 ICMP，此时可用 `telnet <host> 80` 或 `nslookup <host>` 验证连通性）；嵌入式 `httpd`（端口 `8080`）仍为明文 `HTTP/1.1`（`MAX_CONNS = 8`，请求缓冲上限 `8192 B`）。
 - **相片格式与 4K 内存边界**：原生支持 Baseline JPEG（渐进式 Progressive JPEG 与 WebP/HEIC 尚未支持）、PNG、GIF87a/89a（静态首帧）、BMP（24/32-bit）、TGA、PPM，源图上限 `4096×4096`；4K 原生双缓冲在宿主虚拟机 RAM `>= 256 MiB` 时受 `free_bytes >= needed + 16 MiB` 守护自动按需开启。
 - **沙箱隔离与硬件授权边界**：`snap_*` 快照针对 RAMFS 内存文件树（最多 `16` 份，审计日志最多 `64` 条）；Ring-3 系统调用保持 `4` 个基础调用与配额拦截；内核运行于 BSP 单核协作式优先级轮转调度与 `4 GiB` PMM 位图范围。
 

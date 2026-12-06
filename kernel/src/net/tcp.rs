@@ -313,24 +313,29 @@ impl TcpStream {
     }
 }
 
-fn format_http_request(dst_ip: [u8; 4], path: &str) -> String {
+fn format_http_request(host_header: &str, path: &str) -> String {
     let clean_path = if path.starts_with('/') {
         String::from(path)
     } else {
         format!("/{}", path)
     };
     format!(
-        "GET {} HTTP/1.0\r\nHost: {}.{}.{}.{}\r\nConnection: close\r\n\r\n",
-        clean_path, dst_ip[0], dst_ip[1], dst_ip[2], dst_ip[3]
+        "GET {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: WMOS-Chrome/15.0\r\nConnection: close\r\n\r\n",
+        clean_path, host_header
     )
 }
 
-/// Performs a synchronous HTTP/1.0 GET request over TCP and returns the full response text.
-pub fn http_get(dst_ip: [u8; 4], port: u16, path: &str) -> Result<String, &'static str> {
-    let req = format_http_request(dst_ip, path);
+/// Performs a synchronous HTTP/1.0 GET request with an explicit `Host` header and returns full response text.
+pub fn http_get_host(
+    dst_ip: [u8; 4],
+    port: u16,
+    host_header: &str,
+    path: &str,
+) -> Result<String, &'static str> {
+    let req = format_http_request(host_header, path);
     let mut stream = TcpStream::connect(dst_ip, port)?;
     stream.send_all(req.as_bytes())?;
-    let body = stream.recv_until_close(200);
+    let body = stream.recv_until_close(220);
     stream.close();
 
     if body.is_empty() {
@@ -340,9 +345,20 @@ pub fn http_get(dst_ip: [u8; 4], port: u16, path: &str) -> Result<String, &'stat
     Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
-/// Performs a synchronous HTTP/1.0 GET request, verifies HTTP 200 status, and returns raw body bytes.
-pub fn http_get_body(dst_ip: [u8; 4], port: u16, path: &str) -> Result<Vec<u8>, &'static str> {
-    let req = format_http_request(dst_ip, path);
+/// Performs a synchronous HTTP/1.0 GET request over TCP and returns the full response text.
+pub fn http_get(dst_ip: [u8; 4], port: u16, path: &str) -> Result<String, &'static str> {
+    let host_ip = format!("{}.{}.{}.{}", dst_ip[0], dst_ip[1], dst_ip[2], dst_ip[3]);
+    http_get_host(dst_ip, port, &host_ip, path)
+}
+
+/// Performs a synchronous HTTP/1.0 GET request with an explicit `Host` header, verifies HTTP 200, and returns body bytes.
+pub fn http_get_body_host(
+    dst_ip: [u8; 4],
+    port: u16,
+    host_header: &str,
+    path: &str,
+) -> Result<Vec<u8>, &'static str> {
+    let req = format_http_request(host_header, path);
     let mut stream = TcpStream::connect(dst_ip, port)?;
     stream.send_all(req.as_bytes())?;
     let raw = stream.recv_until_close(300);
@@ -362,6 +378,213 @@ pub fn http_get_body(dst_ip: [u8; 4], port: u16, path: &str) -> Result<Vec<u8>, 
     }
 
     Ok(raw[sep + 4..].to_vec())
+}
+
+/// Performs a synchronous HTTP/1.0 GET request, verifies HTTP 200 status, and returns raw body bytes.
+pub fn http_get_body(dst_ip: [u8; 4], port: u16, path: &str) -> Result<Vec<u8>, &'static str> {
+    let host_ip = format!("{}.{}.{}.{}", dst_ip[0], dst_ip[1], dst_ip[2], dst_ip[3]);
+    http_get_body_host(dst_ip, port, &host_ip, path)
+}
+
+/// Active RFC-854 TCP Telnet client session supporting interactive line I/O and IAC negotiation.
+pub struct TelnetSession {
+    stream: TcpStream,
+    host_label: String,
+    dst_ip: [u8; 4],
+    dst_port: u16,
+    closed: bool,
+}
+
+impl TelnetSession {
+    /// Connects to `dst_ip:dst_port` over TCP and returns `(session, connect_rtt_ms)`.
+    pub fn connect(
+        host_label: &str,
+        dst_ip: [u8; 4],
+        dst_port: u16,
+    ) -> Result<(Self, u64), &'static str> {
+        let t0 = pit::ticks();
+        let stream = TcpStream::connect(dst_ip, dst_port)?;
+        let elapsed_ticks = pit::ticks().wrapping_sub(t0);
+        let rtt_ms = (elapsed_ticks.max(1) * 1000) / pit::HZ;
+        Ok((
+            Self {
+                stream,
+                host_label: String::from(host_label),
+                dst_ip,
+                dst_port,
+                closed: false,
+            },
+            rtt_ms,
+        ))
+    }
+
+    pub fn remote_str(&self) -> String {
+        format!(
+            "{} ({}.{}.{}.{}:{})",
+            self.host_label,
+            self.dst_ip[0],
+            self.dst_ip[1],
+            self.dst_ip[2],
+            self.dst_ip[3],
+            self.dst_port
+        )
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed || self.stream.peer_closed
+    }
+
+    /// Sends one CR-LF terminated command line over the Telnet TCP stream.
+    pub fn send_line(&mut self, line: &str) -> Result<(), &'static str> {
+        if self.is_closed() {
+            return Err("Telnet connection closed");
+        }
+        let mut payload = Vec::with_capacity(line.len() + 2);
+        payload.extend_from_slice(line.as_bytes());
+        payload.extend_from_slice(b"\r\n");
+        self.stream.send_all(&payload)
+    }
+
+    /// Polls incoming Telnet bytes for up to `wait_ticks`, replies to RFC-854 IAC options,
+    /// and returns cleaned printable text.
+    pub fn recv_text(&mut self, wait_ticks: u64) -> String {
+        let start = pit::ticks();
+        let mut last_rx = start;
+        let mut rx_frame = [0u8; 2048];
+
+        loop {
+            let prev_len = self.stream.rx_buf.len();
+            while let Some(seg) = self.stream.poll_rx_frame(&mut rx_frame) {
+                self.stream.ingest_segment(&seg, &rx_frame);
+            }
+            if self.stream.rx_buf.len() > prev_len {
+                last_rx = pit::ticks();
+            }
+
+            if self.stream.peer_closed {
+                self.closed = true;
+                break;
+            }
+            if wait_ticks == 0 {
+                break;
+            }
+            let now = pit::ticks();
+            if now.wrapping_sub(start) >= wait_ticks {
+                break;
+            }
+            if !self.stream.rx_buf.is_empty() && now.wrapping_sub(last_rx) >= 12 {
+                break;
+            }
+            net::wait_step();
+        }
+
+        if self.stream.rx_buf.is_empty() {
+            return String::new();
+        }
+
+        let raw: Vec<u8> = self.stream.rx_buf.drain(..).collect();
+        let (clean, iac_replies) = filter_telnet_iac(&raw);
+        if !iac_replies.is_empty() && !self.stream.peer_closed {
+            let _ = self.stream.send_all(&iac_replies);
+        }
+        clean
+    }
+
+    /// Gracefully closes the Telnet TCP stream with `FIN|ACK`.
+    pub fn close(&mut self) {
+        if !self.closed {
+            self.stream.close();
+            self.closed = true;
+        }
+    }
+}
+
+/// Strips RFC-854 Telnet IAC (`0xFF`) negotiations and synthesizes polite WONT/DONT replies.
+fn filter_telnet_iac(raw: &[u8]) -> (String, Vec<u8>) {
+    const IAC: u8 = 255;
+    const DONT: u8 = 254;
+    const DO: u8 = 253;
+    const WONT: u8 = 252;
+    const WILL: u8 = 251;
+    const SB: u8 = 250;
+    const SE: u8 = 240;
+
+    let mut out = String::new();
+    let mut replies = Vec::new();
+    let mut i = 0usize;
+    while i < raw.len() {
+        let b = raw[i];
+        if b == IAC {
+            if i + 1 >= raw.len() {
+                break;
+            }
+            let cmd = raw[i + 1];
+            match cmd {
+                IAC => {
+                    out.push('?');
+                    i += 2;
+                }
+                DO | DONT | WILL | WONT => {
+                    if i + 2 >= raw.len() {
+                        break;
+                    }
+                    let opt = raw[i + 2];
+                    if cmd == DO {
+                        replies.extend_from_slice(&[IAC, WONT, opt]);
+                    } else if cmd == WILL {
+                        replies.extend_from_slice(&[IAC, DONT, opt]);
+                    }
+                    i += 3;
+                }
+                SB => {
+                    i += 2;
+                    while i + 1 < raw.len() {
+                        if raw[i] == IAC && raw[i + 1] == SE {
+                            i += 2;
+                            break;
+                        }
+                        i += 1;
+                    }
+                }
+                _ => {
+                    i += 2;
+                }
+            }
+        } else if b == b'\r' {
+            i += 1;
+        } else if b == b'\n' || b == b'\t' || (0x20..=0x7E).contains(&b) {
+            out.push(b as char);
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
+    (out, replies)
+}
+
+/// Performs a one-shot Telnet TCP connect, optional line send, banner/response read, and clean close.
+pub fn telnet_exchange(
+    host_label: &str,
+    dst_ip: [u8; 4],
+    dst_port: u16,
+    send_cmd: Option<&str>,
+) -> Result<(u64, String), &'static str> {
+    let (mut sess, rtt_ms) = TelnetSession::connect(host_label, dst_ip, dst_port)?;
+    let mut combined = sess.recv_text(35);
+    if let Some(cmd) = send_cmd {
+        if !sess.is_closed() {
+            sess.send_line(cmd)?;
+            let reply = sess.recv_text(80);
+            if !reply.is_empty() {
+                if !combined.is_empty() && !combined.ends_with('\n') {
+                    combined.push('\n');
+                }
+                combined.push_str(&reply);
+            }
+        }
+    }
+    sess.close();
+    Ok((rtt_ms, combined))
 }
 
 fn push_varint(buf: &mut Vec<u8>, mut len: usize) {

@@ -31,16 +31,16 @@ const MAX_INPUT_LEN: usize = 160;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 109] = [
+const COMMANDS: [&str; 112] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "sleep", "true", "false", "seq", "expr",
     "pwd", "cd", "ls", "ll", "mkdir", "rmdir", "cp", "mv", "rm", "touch", "cat", "write", "append",
     "head", "tail", "wc", "grep", "find", "diff", "sort", "uniq", "tee", "hexdump", "xxd", "tree",
     "stat", "sha256", "df", "env", "export", "unset", "alias", "unalias", "history", "pbcopy",
     "pbpaste", "open", "exec", "lspci", "ps", "top", "wdt", "disks", "lsblk", "ifconfig", "ip",
-    "ping", "udp", "dhcp", "ipset", "http", "mqtt", "modbus", "mcu", "iot", "ota", "fleet",
-    "kiosk", "license", "appliance", "snap", "sandbox", "httpd", "ui", "defaults", "theme",
-    "brew", "pkg", "installer", "trash", "wallpaper", "shortcut", "desktop",
+    "ping", "telnet", "nslookup", "dns", "udp", "dhcp", "ipset", "http", "mqtt", "modbus", "mcu",
+    "iot", "ota", "fleet", "kiosk", "license", "appliance", "snap", "sandbox", "httpd", "ui",
+    "defaults", "theme", "brew", "pkg", "installer", "trash", "wallpaper", "shortcut", "desktop",
     "apt", "apt-get", "dpkg", "hdiutil", "xdg-open", "gsettings", "feh", "osascript", "locale",
     "lang", "launchpad", "controlcenter", "winget", "chrome", "google-chrome",
 ];
@@ -91,6 +91,7 @@ pub struct TerminalState {
     active_ui: UiPluginId,
     active_theme: Theme,
     last_exit_ok: bool,
+    telnet: Option<tcp::TelnetSession>,
 }
 
 impl TerminalState {
@@ -125,9 +126,10 @@ impl TerminalState {
             active_ui: UiPluginId::MacOs,
             active_theme: Theme::Dark,
             last_exit_ok: true,
+            telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v14.0.1 Personal Desktop)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v15.0.0 Personal Desktop)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -172,6 +174,9 @@ impl TerminalState {
     }
 
     pub fn prompt_str(&self) -> String {
+        if self.telnet.is_some() {
+            return String::from("telnet> ");
+        }
         if self.cwd == "/home/wmos" {
             String::from("wmos@mac:~% ")
         } else if let Some(rest) = self.cwd.strip_prefix("/home/wmos/") {
@@ -179,6 +184,36 @@ impl TerminalState {
         } else {
             format!("wmos@mac:{}% ", self.cwd)
         }
+    }
+
+    /// Polls any active interactive Telnet TCP stream for incoming server lines.
+    pub fn poll_telnet(&mut self) -> bool {
+        let (received, closed_msg) = if let Some(ref mut sess) = self.telnet {
+            let text = sess.recv_text(0);
+            let closed = if sess.is_closed() {
+                Some(format!("Connection closed by {}", sess.remote_str()))
+            } else {
+                None
+            };
+            (text, closed)
+        } else {
+            return false;
+        };
+        let mut changed = false;
+        if !received.is_empty() {
+            for l in received.lines() {
+                self.push_line(l, color::TERM_CYAN);
+            }
+            changed = true;
+        }
+        if let Some(msg) = closed_msg {
+            if let Some(mut s) = self.telnet.take() {
+                s.close();
+            }
+            self.push_line(&msg, color::TERM_AMBER);
+            changed = true;
+        }
+        changed
     }
 
     pub fn push_line(&mut self, text: &str, col: Color) {
@@ -286,6 +321,13 @@ impl TerminalState {
                 ShellAction::None
             }
             KeyEvent::Escape | KeyEvent::Ctrl(b'u') => {
+                if ev == KeyEvent::Escape && self.telnet.is_some() {
+                    if let Some(mut s) = self.telnet.take() {
+                        let rem = s.remote_str();
+                        s.close();
+                        self.push_line(&format!("Telnet closed ({})", rem), color::TERM_AMBER);
+                    }
+                }
                 self.input.clear();
                 self.cursor_pos = 0;
                 self.history_idx = None;
@@ -294,10 +336,25 @@ impl TerminalState {
             KeyEvent::Ctrl(b'c') => {
                 let prompt = self.prompt_str();
                 self.push_line(&format!("{}{}^C", prompt, self.input), color::TERM_AMBER);
+                if let Some(mut s) = self.telnet.take() {
+                    let rem = s.remote_str();
+                    s.close();
+                    self.push_line(&format!("Telnet closed ({})", rem), color::TERM_AMBER);
+                }
                 self.input.clear();
                 self.cursor_pos = 0;
                 self.history_idx = None;
                 self.last_exit_ok = false;
+                ShellAction::None
+            }
+            KeyEvent::Ctrl(b']') if self.telnet.is_some() => {
+                if let Some(mut s) = self.telnet.take() {
+                    let rem = s.remote_str();
+                    s.close();
+                    self.push_line(&format!("Telnet closed ({})", rem), color::TERM_AMBER);
+                }
+                self.input.clear();
+                self.cursor_pos = 0;
                 ShellAction::None
             }
             KeyEvent::Ctrl(b'l') => {
@@ -356,6 +413,49 @@ impl TerminalState {
                 let prompt = self.prompt_str();
                 self.push_line(&format!("{}{}", prompt, raw), color::TEXT_PRIMARY);
                 let cmd = raw.trim();
+
+                if self.telnet.is_some() {
+                    if cmd.eq_ignore_ascii_case("quit") || cmd.eq_ignore_ascii_case("exit") {
+                        if let Some(mut s) = self.telnet.take() {
+                            let rem = s.remote_str();
+                            s.close();
+                            self.push_line(&format!("Telnet closed ({})", rem), color::TERM_AMBER);
+                        }
+                        return ShellAction::None;
+                    }
+                    let mut reply_text = String::new();
+                    let mut send_err: Option<&'static str> = None;
+                    let mut peer_closed = false;
+                    if let Some(ref mut sess) = self.telnet {
+                        match sess.send_line(&raw) {
+                            Ok(()) => {
+                                reply_text = sess.recv_text(80);
+                                peer_closed = sess.is_closed();
+                            }
+                            Err(e) => {
+                                send_err = Some(e);
+                                peer_closed = true;
+                            }
+                        }
+                    }
+                    if !reply_text.is_empty() {
+                        for l in reply_text.lines() {
+                            self.push_line(l, color::TERM_CYAN);
+                        }
+                    }
+                    if let Some(e) = send_err {
+                        self.push_line(e, color::DOT_RED);
+                    }
+                    if peer_closed {
+                        if let Some(mut s) = self.telnet.take() {
+                            let rem = s.remote_str();
+                            s.close();
+                            self.push_line(&format!("Connection closed by {}", rem), color::TERM_AMBER);
+                        }
+                    }
+                    return ShellAction::None;
+                }
+
                 if cmd.is_empty() {
                     return ShellAction::None;
                 }
@@ -655,7 +755,7 @@ impl TerminalState {
                     color::TEXT_PRIMARY,
                 ));
                 out.push((
-                    String::from("OptSvc: ifconfig, ip, ping, dhcp, http, mqtt, modbus, ota, fleet, iot, mcu, license, appliance, snap, sandbox, httpd [start|stop]"),
+                    String::from("Net/Svc: ifconfig, ip, ping <host|ip>, telnet <host|ip> [port], nslookup, dns, dhcp, http, mqtt, modbus, ota, fleet, iot, sandbox, httpd"),
                     color::TEXT_MUTED,
                 ));
             }
@@ -1350,13 +1450,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 14.0.1 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 15.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("14.0.1"), color::TERM_GREEN));
+                    out.push((String::from("15.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1367,8 +1467,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Personal Desktop"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 14.0.1"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M1401"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 15.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M1500"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1481,7 +1581,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v14.0.1 x86_64 (Sequoia)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v15.0.0 x86_64 (Sequoia)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -1640,7 +1740,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v14.0.1 | Arch: x86_64 (Rust no_std Sequoia + Chrome + 4K Photo)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v15.0.0 | Arch: x86_64 (Rust no_std Sequoia + Chrome + 4K Photo)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2573,7 +2673,13 @@ impl TerminalState {
                         color::TERM_CYAN,
                     ));
                     out.push((
-                        format!("IPv4: {}.{}.{}.{}/24  GW: {}.{}.{}.{}  ({})", cfg.ip[0], cfg.ip[1], cfg.ip[2], cfg.ip[3], cfg.gateway[0], cfg.gateway[1], cfg.gateway[2], cfg.gateway[3], if net::is_up() { "UP" } else { "DOWN" }),
+                        format!(
+                            "IPv4: {}.{}.{}.{}/24  GW: {}.{}.{}.{}  DNS: {}.{}.{}.{}:{}  ({})",
+                            cfg.ip[0], cfg.ip[1], cfg.ip[2], cfg.ip[3],
+                            cfg.gateway[0], cfg.gateway[1], cfg.gateway[2], cfg.gateway[3],
+                            cfg.dns[0], cfg.dns[1], cfg.dns[2], cfg.dns[3], cfg.dns_port,
+                            if net::is_up() { "UP" } else { "DOWN" }
+                        ),
                         color::TERM_GREEN,
                     ));
                     out.push((format!("Stats: TX={} packets  RX={} packets", tx, rx), color::TEXT_PRIMARY));
@@ -2586,21 +2692,261 @@ impl TerminalState {
                     out.push((String::from("Network interface is down"), color::DOT_RED));
                     return (out, false, ShellAction::None);
                 }
-                let target_s = args.first().map(|s| s.as_str()).unwrap_or("10.0.2.2");
-                if let Some(ip) = net::parse_ipv4(target_s) {
-                    match net::ping(ip, 1) {
-                        Ok(ticks) => {
-                            crate::serial_println!("[wmos] ping {}.{}.{}.{} ok", ip[0], ip[1], ip[2], ip[3]);
-                            out.push((format!("64 bytes from {}.{}.{}.{}: seq=1 time~{}ms", ip[0], ip[1], ip[2], ip[3], ticks * 10), color::TERM_GREEN));
+                let mut count = 4usize;
+                let mut target_arg: Option<&str> = None;
+                let mut i = 0usize;
+                while i < args.len() {
+                    if (args[i] == "-c" || args[i] == "-n") && i + 1 < args.len() {
+                        count = args[i + 1].parse::<usize>().unwrap_or(4).clamp(1, 8);
+                        i += 2;
+                    } else if !args[i].starts_with('-') {
+                        target_arg = Some(args[i].as_str());
+                        i += 1;
+                    } else {
+                        i += 1;
+                    }
+                }
+                let raw_target = target_arg.unwrap_or("10.0.2.2");
+                let (host, ip, via_dns) = match net::resolve_host(raw_target) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        out.push((format!("ping: cannot resolve '{}': {}", raw_target, e), color::DOT_RED));
+                        return (out, false, ShellAction::None);
+                    }
+                };
+                if via_dns {
+                    out.push((
+                        format!("PING {} ({}.{}.{}.{}): 56 data bytes", host, ip[0], ip[1], ip[2], ip[3]),
+                        color::TERM_CYAN,
+                    ));
+                } else {
+                    out.push((
+                        format!("PING {}.{}.{}.{}: 56 data bytes", ip[0], ip[1], ip[2], ip[3]),
+                        color::TERM_CYAN,
+                    ));
+                }
+                let mut received = 0usize;
+                for seq in 1..=(count as u16) {
+                    if ip == [127, 0, 0, 1] || ip == net::config().ip {
+                        received += 1;
+                        out.push((
+                            format!("64 bytes from {}.{}.{}.{}: icmp_seq={} ttl=64 time<1ms", ip[0], ip[1], ip[2], ip[3], seq),
+                            color::TERM_GREEN,
+                        ));
+                    } else {
+                        match net::ping(ip, seq) {
+                            Ok(rtt_ms) => {
+                                received += 1;
+                                out.push((
+                                    format!("64 bytes from {}.{}.{}.{}: icmp_seq={} ttl=64 time={}ms", ip[0], ip[1], ip[2], ip[3], seq, rtt_ms),
+                                    color::TERM_GREEN,
+                                ));
+                            }
+                            Err(e) => {
+                                out.push((format!("icmp_seq={}: {}", seq, e), color::TERM_AMBER));
+                            }
+                        }
+                    }
+                }
+                let loss = ((count - received) * 100) / count.max(1);
+                out.push((
+                    format!("--- {} ping statistics: {} transmitted, {} received, {}% loss ---", host, count, received, loss),
+                    if received > 0 { color::TERM_CYAN } else { color::DOT_RED },
+                ));
+                if received > 0 {
+                    crate::serial_println!("[wmos] ping {}.{}.{}.{} ok", ip[0], ip[1], ip[2], ip[3]);
+                    crate::serial_println!("[wmos] ping host={} ip={}.{}.{}.{} ok", host, ip[0], ip[1], ip[2], ip[3]);
+                } else {
+                    return (out, false, ShellAction::None);
+                }
+            }
+            "telnet" => {
+                if !net::is_up() {
+                    out.push((String::from("Network interface is down"), color::DOT_RED));
+                    return (out, false, ShellAction::None);
+                }
+                let mut probe_only = false;
+                let mut positional: Vec<&str> = Vec::new();
+                for a in args {
+                    if a == "-q" || a == "--probe" {
+                        probe_only = true;
+                    } else {
+                        positional.push(a.as_str());
+                    }
+                }
+                let Some(&raw_target) = positional.first() else {
+                    out.push((
+                        String::from("Usage: telnet [-q] <host|ip> [port=23] [send_line...]"),
+                        color::TERM_AMBER,
+                    ));
+                    return (out, false, ShellAction::None);
+                };
+                let inline_port = raw_target
+                    .strip_prefix("telnet://")
+                    .or_else(|| raw_target.strip_prefix("http://"))
+                    .or_else(|| raw_target.strip_prefix("https://"))
+                    .unwrap_or(raw_target)
+                    .split('/')
+                    .next()
+                    .and_then(|auth| auth.rsplit_once(':'))
+                    .and_then(|(_, p)| p.parse::<u16>().ok());
+                let (port, cmd_start) = if let Some(p_str) = positional.get(1) {
+                    if let Ok(p) = p_str.parse::<u16>() {
+                        (p, 2usize)
+                    } else {
+                        (inline_port.unwrap_or(23), 1usize)
+                    }
+                } else {
+                    (inline_port.unwrap_or(23), 1usize)
+                };
+                let (host, ip, _) = match net::resolve_host(raw_target) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        out.push((format!("telnet: cannot resolve '{}': {}", raw_target, e), color::DOT_RED));
+                        return (out, false, ShellAction::None);
+                    }
+                };
+                out.push((
+                    format!("Trying {}.{}.{}.{}:{} ({})...", ip[0], ip[1], ip[2], ip[3], port, host),
+                    color::TERM_CYAN,
+                ));
+                if probe_only || positional.len() > cmd_start {
+                    let send_line_owned = if positional.len() > cmd_start {
+                        Some(positional[cmd_start..].join(" "))
+                    } else {
+                        None
+                    };
+                    match tcp::telnet_exchange(&host, ip, port, send_line_owned.as_deref()) {
+                        Ok((rtt_ms, text)) => {
+                            crate::serial_println!("[wmos] telnet ok {}:{}", host, port);
+                            out.push((
+                                format!("Connected to {} ({}.{}.{}.{}:{}) in {}ms", host, ip[0], ip[1], ip[2], ip[3], port, rtt_ms),
+                                color::TERM_GREEN,
+                            ));
+                            for l in text.lines().take(20) {
+                                out.push((String::from(l), color::TEXT_PRIMARY));
+                            }
+                            out.push((String::from("Connection closed."), color::TEXT_MUTED));
                         }
                         Err(e) => {
-                            out.push((String::from(e), color::DOT_RED));
+                            out.push((format!("telnet: connect {}:{} failed: {}", host, port, e), color::DOT_RED));
                             return (out, false, ShellAction::None);
                         }
                     }
                 } else {
-                    out.push((String::from("Usage: ping <ip>"), color::TERM_AMBER));
+                    match tcp::TelnetSession::connect(&host, ip, port) {
+                        Ok((mut sess, rtt_ms)) => {
+                            crate::serial_println!("[wmos] telnet ok {}:{}", host, port);
+                            out.push((
+                                format!("Connected to {} in {}ms", sess.remote_str(), rtt_ms),
+                                color::TERM_GREEN,
+                            ));
+                            out.push((
+                                String::from("Interactive Telnet active: type line + Enter, or 'quit' / Esc / Ctrl+C to disconnect."),
+                                color::TERM_AMBER,
+                            ));
+                            let banner = sess.recv_text(35);
+                            for l in banner.lines().take(20) {
+                                out.push((String::from(l), color::TERM_CYAN));
+                            }
+                            if sess.is_closed() {
+                                sess.close();
+                                out.push((String::from("Connection closed by remote host."), color::TEXT_MUTED));
+                            } else {
+                                self.telnet = Some(sess);
+                            }
+                        }
+                        Err(e) => {
+                            out.push((format!("telnet: connect {}:{} failed: {}", host, port, e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                }
+            }
+            "nslookup" => {
+                if !net::is_up() {
+                    out.push((String::from("Network interface is down"), color::DOT_RED));
                     return (out, false, ShellAction::None);
+                }
+                let Some(domain) = args.first() else {
+                    out.push((String::from("Usage: nslookup <domain> [dns_ip[:port]]"), color::TERM_AMBER));
+                    return (out, false, ShellAction::None);
+                };
+                let cfg = net::config();
+                let (srv_ip, srv_port, custom) = if let Some(srv) = args.get(1) {
+                    if let Some((ip_s, p_s)) = srv.split_once(':') {
+                        if let (Some(ip), Ok(p)) = (net::parse_ipv4(ip_s), p_s.parse::<u16>()) {
+                            (ip, p, true)
+                        } else {
+                            out.push((String::from("Invalid DNS server (use ip or ip:port)"), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    } else if let Some(ip) = net::parse_ipv4(srv) {
+                        (ip, 53, true)
+                    } else {
+                        out.push((String::from("Invalid DNS server IP"), color::DOT_RED));
+                        return (out, false, ShellAction::None);
+                    }
+                } else {
+                    (cfg.dns, cfg.dns_port, false)
+                };
+                let res = if custom {
+                    net::dns_resolve_via(domain, srv_ip, srv_port)
+                } else {
+                    net::dns_resolve(domain)
+                };
+                match res {
+                    Ok(ip) => {
+                        crate::serial_println!(
+                            "[wmos] dns ok {} -> {}.{}.{}.{}",
+                            domain, ip[0], ip[1], ip[2], ip[3]
+                        );
+                        out.push((
+                            format!("Server:  {}.{}.{}.{}:{}", srv_ip[0], srv_ip[1], srv_ip[2], srv_ip[3], srv_port),
+                            color::TEXT_MUTED,
+                        ));
+                        out.push((format!("Name:    {}", domain), color::TERM_CYAN));
+                        out.push((
+                            format!("Address: {}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]),
+                            color::TERM_GREEN,
+                        ));
+                    }
+                    Err(e) => {
+                        out.push((format!("nslookup '{}': {}", domain, e), color::DOT_RED));
+                        return (out, false, ShellAction::None);
+                    }
+                }
+            }
+            "dns" => {
+                if let Some(arg) = args.first() {
+                    let parsed = if let Some((ip_s, p_s)) = arg.split_once(':') {
+                        match (net::parse_ipv4(ip_s), p_s.parse::<u16>()) {
+                            (Some(ip), Ok(port)) if port > 0 => Some((ip, port)),
+                            _ => None,
+                        }
+                    } else {
+                        net::parse_ipv4(arg).map(|ip| (ip, 53u16))
+                    };
+                    if let Some((ip, port)) = parsed {
+                        net::set_dns(ip, port);
+                        crate::serial_println!(
+                            "[wmos] dns server={}.{}.{}.{}:{}",
+                            ip[0], ip[1], ip[2], ip[3], port
+                        );
+                        out.push((
+                            format!("DNS server set -> {}.{}.{}.{}:{}", ip[0], ip[1], ip[2], ip[3], port),
+                            color::TERM_GREEN,
+                        ));
+                    } else {
+                        out.push((String::from("Usage: dns [ip | ip:port]"), color::TERM_AMBER));
+                        return (out, false, ShellAction::None);
+                    }
+                } else {
+                    let cfg = net::config();
+                    out.push((
+                        format!("Active DNS: {}.{}.{}.{}:{} (fallback 10.0.2.3, 1.1.1.1, 8.8.8.8)", cfg.dns[0], cfg.dns[1], cfg.dns[2], cfg.dns[3], cfg.dns_port),
+                        color::TERM_CYAN,
+                    ));
                 }
             }
             "udp" => {
@@ -2657,24 +3003,30 @@ impl TerminalState {
                     out.push((String::from("Network interface is down"), color::DOT_RED));
                     return (out, false, ShellAction::None);
                 }
-                if args.len() >= 2 {
-                    if let (Some(ip), Ok(port)) = (net::parse_ipv4(&args[0]), args[1].parse::<u16>()) {
-                        let path = args.get(2).map(|s| s.as_str()).unwrap_or("/");
-                        match tcp::http_get(ip, port, path) {
-                            Ok(resp) => {
-                                crate::serial_println!("[wmos] http ok {}.{}.{}.{}:{}{}", ip[0], ip[1], ip[2], ip[3], port, path);
-                                for l in resp.lines().take(3) {
-                                    out.push((String::from(l), color::TERM_GREEN));
-                                }
+                if !args.is_empty() {
+                    let (host, ip, _) = match net::resolve_host(&args[0]) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            out.push((format!("http: cannot resolve '{}': {}", args[0], e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    };
+                    let port = args.get(1).and_then(|s| s.parse::<u16>().ok()).unwrap_or(80);
+                    let path = args.get(2).map(|s| s.as_str()).unwrap_or("/");
+                    match tcp::http_get_host(ip, port, &host, path) {
+                        Ok(resp) => {
+                            crate::serial_println!("[wmos] http ok {}.{}.{}.{}:{}{}", ip[0], ip[1], ip[2], ip[3], port, path);
+                            for l in resp.lines().take(5) {
+                                out.push((String::from(l), color::TERM_GREEN));
                             }
-                            Err(e) => {
-                                out.push((String::from(e), color::DOT_RED));
-                                return (out, false, ShellAction::None);
-                            }
+                        }
+                        Err(e) => {
+                            out.push((String::from(e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
                         }
                     }
                 } else {
-                    out.push((String::from("Usage: http <ip> <port> <path>"), color::TERM_AMBER));
+                    out.push((String::from("Usage: http <host|ip> [port=80] [path=/]"), color::TERM_AMBER));
                 }
             }
             "mqtt" => {
@@ -3153,8 +3505,8 @@ impl TerminalState {
                 return (out, true, ShellAction::OpenChromeUrl(url));
             }
             "about" => {
-                out.push((String::from("wmos v14.0.1 - macOS Sequoia Personal Desktop + Chrome + 4K Photo OS"), color::TERM_CYAN));
-                out.push((String::from("Chrome Browser + Linux/Mac/Win Pkg Compat + 4K JPEG/PNG/GIF/BMP/TGA/PPM Wallpapers"), color::TEXT_MUTED));
+                out.push((String::from("wmos v15.0.0 - macOS Sequoia Personal Desktop + Chrome + DNS/Ping/Telnet + 4K Photo OS"), color::TERM_CYAN));
+                out.push((String::from("Chrome Omnibox Focus + Domain/IP Ping & Telnet + Linux/Mac/Win Pkg Compat + 4K Wallpapers"), color::TEXT_MUTED));
             }
             "reboot" => {
                 self.push_line("Rebooting system", color::TERM_AMBER);

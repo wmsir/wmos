@@ -1,6 +1,6 @@
 # WMOS 变更日志 (CHANGELOG)
 
-记录 WMOS 从初始引导原型到 `v14.0.1` 及后续演进的全部里程碑与代码级变更。
+记录 WMOS 从初始引导原型到 `v15.0.0` 及后续演进的全部里程碑与代码级变更。
 
 ---
 
@@ -18,6 +18,24 @@
 
 ---
 
+## [v15.0.0] - 2026-12-06
+
+- **变更类型**：`feat` / `fix` / `ci` / `docs`
+- **改动文件**：
+  - 共享 RFC-1035 UDP DNS 解析器、DHCP Option 6 解析、真实 `Host:` 请求头与 RFC-854 Telnet 会话引擎：`kernel/src/net/mod.rs`、`kernel/src/net/tcp.rs`
+  - 根治 Chrome 键入网址窜入 Terminal 的焦点窃取缺陷、Omnibox 自动聚焦全选与 `WMOS MiniHTML v15.0` 内核说明：`kernel/src/gfx/browser.rs`、`kernel/src/gfx/desktop.rs`
+  - 面向具体域名/IP 的 `ping`、`telnet`（交互式 `telnet>` + 单次探测）、`nslookup`、`dns` 与域名版 `http`：`kernel/src/shell.rs`（`112` 条命令）
+  - 版本标识与中文字库同步：`kernel/src/main.rs`、`kernel/src/fs/mod.rs`、`kernel/src/gfx/apps.rs`、`kernel/src/gfx/plugin.rs`、`kernel/src/gfx/kiosk.rs`、`kernel/src/gfx/font_cjk.rs`（`918` 字模）
+  - CI Mock DNS/Telnet 与实时 Chrome Omnibox 键入回归验证及文档同步：`scripts/verify-qemu.sh`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **根治 Chrome 键入网址窜入终端的焦点缺陷（`desktop.rs`、`browser.rs`）**：修正此前 `BrowserApp` 启动未聚焦地址栏、`handle_key` 返回 `false` 后被 `DesktopState::handle_key` 透传回 `Terminal`（`open_and_focus(1)`）的焦点窃取根因；现激活 Chrome 时由浏览器严格独占键盘输入，打开/新建标签/`Ctrl+L`/点击搜索框自动聚焦并蓝底全选 Omnibox，按任意可打印字符即自动聚焦覆写并支持 `Ctrl+A`/`Ctrl+C`/`Ctrl+V`；同时在 `chrome://version` 与 `chrome://newtab` 透明标明 `WMOS MiniHTML v15.0 (NOT Blink/V8)`，并经 `tcp::http_get_body_host` 发送真实 `Host: <domain>` HTTP 请求头。
+  - **共享 RFC-1035 DNS 与面向域名/IP 的 `ping` / `telnet` / `nslookup` / `dns` / `http`（`net/mod.rs`、`net/tcp.rs`、`shell.rs`）**：在 `net/mod.rs` 新增 `NetConfig.dns`/`dns_port`、DHCP Option 6 DNS 解析及共享 `dns_resolve`/`dns_resolve_via`/`resolve_host`（自动按 `cfg.dns -> 10.0.2.3 -> 1.1.1.1 -> 8.8.8.8` 回退）；在 `net/tcp.rs` 实现 RFC-854 `TelnetSession`（自动处理 `IAC DO->WONT` / `WILL->DONT` 协商与子协商剥离）与 `telnet_exchange`；升级 `ping [-c N] <host|url|ip>`（修复旧版 RTT 误乘 `10` 问题、支持域名/URL/IPv4 与统计摘要），新增交互式/单次 `telnet [-q] <host|url|ip> [port=23] [send_line...]`（`handle_tick` 轮询 `poll_telnet()`）、`nslookup <domain> [dns_ip[:port]]`、`dns [ip[:port]]`，并升级 `http` 与 `ifconfig`/`ip` 支持域名与 DNS 显示（命令数增至 `112`，`sw_vers` 升级至 `15.0.0` / `26M1500`）。
+  - **升级 CI 全链路网络与 Chrome 实时打字回归测试（`verify-qemu.sh`）**：Mock Hub 新增 RFC-1035 UDP DNS（`:15353`，解析 `wmos.test -> 10.0.2.2`）与 RFC-854 Telnet TCP（`:12323`，含 `IAC WILL ECHO` 协商），端到端验证 `dns`/`nslookup`/`ping`/`telnet`，并改为执行 `chrome` 后直接通过 QEMU `sendkey` 向 Chrome 地址栏键入 `http://wmos.test:18080/welcome.html` + 回车，实证按键不泄漏至终端且携带 `Host: wmos.test` 成功渲染网页。
+- **验证结果**：
+  - 本地 `tools/gen_cjk_font.ps1`（`918` 字模）+ `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`kernel/src/**` 无 `f32`/`f64`/`TODO`/`FIXME`；`scripts/*.sh` 纯 LF（0 `\r`）；待 `main` 与 `v15.0.0` GitHub Actions 全量验证与独立真机截图审查。
+
+---
+
 ## [v14.0.1] - 2026-12-06
 
 - **变更类型**：`fix` / `docs`
@@ -29,7 +47,8 @@
   - **修复 Bento 控制中心 `4K` 标识裁切与壁纸锁关中断导致 PS/2 丢键（`desktop.rs`、`wallpaper.rs`）**：将 4K 壁纸的 `4K` 标记移至标题行（`桌面壁纸 4K` / `Wallpaper 4K`，`76px`–`96px <= 122px`），第二行完整保留 `JPEG 3840x2160`（`112px <= 122px`）；同时移除 `wallpaper.rs` `IrqGuard` 中的 `cpu::cli()`/`sti()`（`WALL` 从不在 ISR 中访问），避免全屏 4 MiB 壁纸块拷贝期间阻塞 IRQ1 键盘中断造成快速输入丢键。
   - **修正 Chrome 回环状态页端口并加固 JPEG 解码（`browser.rs`、`jpeg.rs`）**：将 `http://127.0.0.1/` 诊断页中的 `Built-in httpd (:80)` 修正为 `:8080` 与 `httpd::HTTP_PORT` 一致；在 `jpeg.rs` 解码循环新增 `dc_cat > 11` 防护拒绝损坏 DHT 符号；`sw_vers` 升级至 `14.0.1`（`26M1401`），同步修正 `docs/DESIGN.md` 中 `resolution_tier` 与 `shortcuts` 历史勘误。
 - **验证结果**：
-  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`scripts/*.sh` 纯 LF（0 `\r`）；待 `main` 与 `v14.0.1` GitHub Actions 全量验证与独立真机截图二轮复检。
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`scripts/*.sh` 纯 LF（0 `\r`）。
+  - GitHub Actions `main` 分支 CI（[Run #47657939559](https://github.com/wmsir/wmos/actions/runs/47657939559)）与 `v14.0.1` 标签 CI（[Run #47659759375](https://github.com/wmsir/wmos/actions/runs/47659759375)）全部通过，`WMOS v14.0.1` Release（`draft=False`，8 项资产）已发布并通过独立真机截图二轮复检（`SHIP`）。
 
 ---
 

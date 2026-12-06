@@ -455,8 +455,10 @@ impl DesktopState {
                     let pal = self.theme.palette();
                     self.browser.render(&mut self.fb, &self.wins[9], pal);
                     self.present_window_dirty(9, mx, my);
-                    return;
+                } else {
+                    self.cursor.save_and_draw(&mut self.fb, mx, my);
                 }
+                return;
             }
         }
 
@@ -477,6 +479,8 @@ impl DesktopState {
                 }
                 if app_idx == 2 {
                     self.finder.refresh();
+                } else if app_idx == 9 && self.browser.active_url() == "chrome://newtab" {
+                    self.browser.focus_omnibox();
                 }
                 self.open_and_focus(app_idx);
                 self.redraw_scene_to_backbuffer();
@@ -774,6 +778,8 @@ impl DesktopState {
                         } else {
                             if idx == 2 {
                                 self.finder.refresh();
+                            } else if idx == 9 && self.browser.active_url() == "chrome://newtab" {
+                                self.browser.focus_omnibox();
                             }
                             self.open_and_focus(idx);
                         }
@@ -1268,6 +1274,16 @@ impl DesktopState {
         let pal = self.theme.palette();
 
         let overlay_active = self.has_glass_overlay();
+        if self.terminal.poll_telnet() && !overlay_active {
+            if self.ui_plugin == UiPluginId::Terminal
+                || (self.vis[1] == WindowVis::Open && !self.any_higher_overlap(1))
+            {
+                let term_win = self.effective_window_rect(1);
+                render_terminal_content(&mut self.fb, &term_win, &self.terminal, blink, pal);
+                self.fb
+                    .present_rect(term_win.x, term_win.y, term_win.w, term_win.h);
+            }
+        }
         if self.ui_plugin != UiPluginId::Terminal && self.vis[0] == WindowVis::Open {
             if self.any_higher_overlap(0) || overlay_active {
                 // Skip direct partial overwrite under overlays
@@ -3028,7 +3044,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v14.0.1 (x86_64 Personal)",
+        "OS      : wmos v15.0.0 (x86_64 Personal)",
         pal.text_primary,
     );
     y += line_step;

@@ -123,6 +123,13 @@ def run_http_server() -> None:
             first_line = data.split(b"\r\n", 1)[0].decode("utf-8", errors="replace").strip()
             if first_line:
                 log_event(f"HTTP {first_line}")
+            host_hdr = ""
+            for hline in data.split(b"\r\n")[1:]:
+                if hline.lower().startswith(b"host:"):
+                    host_hdr = hline.split(b":", 1)[1].decode("utf-8", errors="replace").strip()
+                    break
+            if host_hdr:
+                log_event(f"HTTP_HOST {host_hdr}")
             parts = first_line.split()
             req_path = parts[1] if len(parts) >= 2 else "/"
 
@@ -148,8 +155,8 @@ def run_http_server() -> None:
             elif req_path == "/fleet/signage.txt":
                 body = (
                     b"WMOS Smart Kiosk Display\n"
-                    b"Welcome to WMOS v14.0.1 Commercial Signage!\n"
-                    b"All Modbus, MQTT, HTTP, Chrome and 4K nodes online.\n"
+                    b"Welcome to WMOS v15.0.0 Commercial Signage!\n"
+                    b"All Modbus, MQTT, HTTP, DNS, Telnet, Chrome and 4K nodes online.\n"
                 )
                 hdr = (
                     f"HTTP/1.0 200 OK\r\n"
@@ -159,16 +166,16 @@ def run_http_server() -> None:
                 resp = hdr + body
             elif req_path == "/welcome.html":
                 body = (
-                    b"<!doctype html><html><head><title>WMOS v14.0.1 Live Web</title></head><body>"
-                    b"<h1>WMOS v14.0.1 Chrome Live Web</h1>"
-                    b"<p>Real HTTP/1.0 HTML fetched over e1000 TCP inside native Rust no_std WMOS Chrome.</p>"
-                    b"<h2>Cross-Platform Package Compatibility</h2>"
-                    b"<p>Linux (.deb/.desktop), macOS (.dmg/.pkg/.app), and Windows (.exe/.msi/winget) supported.</p>"
+                    b"<!doctype html><html><head><title>WMOS v15.0.0 Live Web</title></head><body>"
+                    b"<h1>WMOS v15.0.0 Chrome Live Web</h1>"
+                    b"<p>Typed directly in Chrome Omnibox! Resolved wmos.test via RFC-1035 DNS and fetched over e1000 TCP.</p>"
+                    b"<h2>Native Engine + Domain Networking</h2>"
+                    b"<p>WMOS MiniHTML v15.0 engine (not Blink/V8) with Host header, ping, telnet, nslookup, and dns.</p>"
                     b"<hr>"
                     b"<h3>4K UHD Multi-Format Photo Wallpapers</h3>"
                     b"<p>Pure-integer JPEG, PNG, GIF, BMP, TGA, and PPM decoders up to 3840x2160 (4K UHD).</p>"
                     b"<a href=\"/iot/lamp/on\">Open Smart Home Lamp API</a>"
-                    b"<pre>winget install Google.Chrome | apt install google-chrome-stable | brew install --cask google-chrome</pre>"
+                    b"<pre>ping wmos.test | telnet wmos.test 12323 | nslookup wmos.test</pre>"
                     b"</body></html>"
                 )
                 hdr = (
@@ -324,6 +331,75 @@ def run_udp_server() -> None:
         log_event(f"UDP {msg}")
         sock.sendto(b'{"dev":"plug","state":"on"}', addr)
 
+def run_dns_server() -> None:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("127.0.0.1", 15353))
+    while True:
+        data, addr = sock.recvfrom(512)
+        if len(data) < 17:
+            continue
+        tx_id = data[:2]
+        pos = 12
+        labels = []
+        while pos < len(data):
+            llen = data[pos]
+            pos += 1
+            if llen == 0:
+                break
+            if pos + llen > len(data):
+                labels = []
+                break
+            labels.append(data[pos:pos + llen].decode("ascii", errors="replace"))
+            pos += llen
+        if not labels or pos + 4 > len(data):
+            continue
+        qname = ".".join(labels).lower()
+        question = data[12:pos + 4]
+        if qname in ("wmos.test", "www.wmos.test"):
+            log_event(f"DNS A {qname} -> 10.0.2.2")
+            hdr = tx_id + struct.pack(">HHHHH", 0x8180, 1, 1, 0, 0)
+            ans = b"\xc0\x0c" + struct.pack(">HHIH", 1, 1, 60, 4) + bytes([10, 0, 2, 2])
+            sock.sendto(hdr + question + ans, addr)
+        else:
+            log_event(f"DNS NXDOMAIN {qname}")
+            hdr = tx_id + struct.pack(">HHHHH", 0x8183, 1, 0, 0, 0)
+            sock.sendto(hdr + question, addr)
+
+def run_telnet_server() -> None:
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 12323))
+    srv.listen(8)
+    while True:
+        conn, _ = srv.accept()
+        with conn:
+            conn.settimeout(3.0)
+            try:
+                conn.sendall(b"\xff\xfb\x01Welcome to WMOS Mock Telnet Server!\r\n")
+                raw = bytearray()
+                while b"\n" not in raw and len(raw) < 1024:
+                    chunk = conn.recv(256)
+                    if not chunk:
+                        break
+                    raw.extend(chunk)
+                clean = bytearray()
+                i = 0
+                while i < len(raw):
+                    if raw[i] == 0xFF and i + 2 < len(raw):
+                        i += 3
+                    elif raw[i] == 0xFF and i + 1 < len(raw):
+                        i += 2
+                    else:
+                        clean.append(raw[i])
+                        i += 1
+                line = clean.decode("utf-8", errors="replace").strip()
+                if line:
+                    log_event(f"TELNET {line}")
+                    conn.sendall(f"ECHO: {line}\r\n".encode("utf-8"))
+            except OSError:
+                pass
+
 def run_mcu_client() -> None:
     mcu_sock = "/tmp/wmos-mcu.sock"
     uefi_log = "dist/qemu-uefi.log"
@@ -361,7 +437,7 @@ def run_mcu_client() -> None:
     except OSError:
         pass
 
-for fn in (run_http_server, run_modbus_server, run_mqtt_server, run_udp_server, run_mcu_client):
+for fn in (run_http_server, run_modbus_server, run_mqtt_server, run_udp_server, run_dns_server, run_telnet_server, run_mcu_client):
     t = threading.Thread(target=fn, daemon=True)
     t.start()
 
@@ -499,7 +575,11 @@ if os.path.exists(sock_path):
             "mqtt 10.0.2.2 11883 home/lamp on",
             "iot toggle plug",
             "mcu temp",
-            "ping 10.0.2.2",
+            "ping -c 2 10.0.2.2",
+            "dns 10.0.2.2:15353",
+            "nslookup wmos.test",
+            "ping -c 2 wmos.test",
+            "telnet wmos.test 12323 hello-wmos",
             "modbus read 10.0.2.2 15020 1 0 2",
             "modbus write 10.0.2.2 15020 1 0 42",
             "ota pull 10.0.2.2 18080 /ota/app.elf otaapp.elf",
@@ -583,7 +663,7 @@ if os.path.exists(sock_path):
             "winget install /home/wmos/Downloads/ChromeSetup.exe",
             "dpkg -l",
             "xdg-open /home/wmos/Downloads/sample.desktop",
-            "osascript -e display notification WMOS_v14_Ready",
+            "osascript -e display notification WMOS_v15_Ready",
             "desktop tile right",
             "launchpad",
             "launchpad",
@@ -601,11 +681,23 @@ if os.path.exists(sock_path):
             "open finder",
             "open store",
             "controlcenter",
-            "chrome http://10.0.2.2:18080/welcome.html",
+            "chrome",
         ):
             send_command(s, cmd)
 
-        deadline = time.monotonic() + 55.0
+        chrome_deadline = time.monotonic() + 20.0
+        while time.monotonic() < chrome_deadline:
+            if os.path.exists(uefi_log_path):
+                with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
+                    if "[wmos] cmd: chrome" in lf.read():
+                        break
+            time.sleep(0.1)
+        time.sleep(0.45)
+
+        # Type the target URL directly into Chrome's auto-focused Omnibox (NOT Terminal!)
+        send_command(s, "http://wmos.test:18080/welcome.html")
+
+        deadline = time.monotonic() + 75.0
         while time.monotonic() < deadline:
             if os.path.exists(uefi_log_path):
                 with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
@@ -618,6 +710,10 @@ if os.path.exists(sock_path):
                         and "[wmos] iot toggle plug ok" in content
                         and "[wmos] mcu ok TEMP=24C" in content
                         and "[wmos] ping 10.0.2.2 ok" in content
+                        and "[wmos] dns server=10.0.2.2:15353" in content
+                        and "[wmos] dns ok wmos.test -> 10.0.2.2" in content
+                        and "[wmos] ping host=wmos.test ip=10.0.2.2 ok" in content
+                        and "[wmos] telnet ok wmos.test:12323" in content
                         and "[wmos] modbus read ok" in content
                         and "[wmos] modbus write ok reg0=42" in content
                         and "[wmos] ota verified sha256=" in content
@@ -661,14 +757,27 @@ if os.path.exists(sock_path):
                         and "[wmos] trash move old.tmp -> .Trash/old.tmp" in content
                         and "[wmos] cmd: controlcenter" in content
                         and "[wmos] cmd: open store" in content
-                        and "[wmos] chrome fetch ok url=http://10.0.2.2:18080/welcome.html" in content
-                        and "[wmos] chrome open url=http://10.0.2.2:18080/welcome.html" in content
+                        and "[wmos] chrome fetch ok url=http://wmos.test:18080/welcome.html" in content
                     ):
                         break
             time.sleep(0.1)
 
         time.sleep(1.5)
         send_mon(s, b"screendump dist/boot-preview.ppm")
+
+        # Chrome intentionally retains keyboard focus; cycle F2 twice (MacOs -> Classic -> Terminal)
+        # to hand focus deterministically back to the shell for Kiosk verification.
+        send_mon(s, b"sendkey f2")
+        time.sleep(0.35)
+        send_mon(s, b"sendkey f2")
+        term_deadline = time.monotonic() + 5.0
+        while time.monotonic() < term_deadline:
+            if os.path.exists(uefi_log_path):
+                with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
+                    if lf.read().count("[wmos] ui plugin=terminal") >= 2:
+                        break
+            time.sleep(0.1)
+        time.sleep(0.25)
 
         for cmd in (
             "kiosk ro on",
@@ -867,8 +976,12 @@ for uefi_marker in \
     "[wmos] mqtt ok home/lamp=on" \
     "[wmos] iot toggle plug ok" \
     "[wmos] mcu ok TEMP=24C" \
-    "[wmos] cmd: ping 10.0.2.2" \
+    "[wmos] cmd: ping -c 2 10.0.2.2" \
     "[wmos] ping 10.0.2.2 ok" \
+    "[wmos] dns server=10.0.2.2:15353" \
+    "[wmos] dns ok wmos.test -> 10.0.2.2" \
+    "[wmos] ping host=wmos.test ip=10.0.2.2 ok" \
+    "[wmos] telnet ok wmos.test:12323" \
     "[wmos] modbus read ok" \
     "[wmos] modbus write ok reg0=42" \
     "[wmos] ota verified sha256=" \
@@ -935,8 +1048,8 @@ for uefi_marker in \
     "[wmos] trash move old.tmp -> .Trash/old.tmp" \
     "[wmos] cmd: open finder" \
     "[wmos] cmd: open store" \
-    "[wmos] chrome fetch ok url=http://10.0.2.2:18080/welcome.html" \
-    "[wmos] chrome open url=http://10.0.2.2:18080/welcome.html" \
+    "[wmos] cmd: chrome" \
+    "[wmos] chrome fetch ok url=http://wmos.test:18080/welcome.html" \
     "[wmos] kiosk ro=on" \
     "[wmos] fs write blocked (ro)" \
     "[wmos] kiosk mode=on"
@@ -964,7 +1077,10 @@ for iot_marker in \
     "MODBUS FC06 reg0=42" \
     "HTTP GET /ota/app.elf" \
     "HTTP GET /fleet/signage.txt" \
-    "HTTP GET /welcome.html"
+    "DNS A wmos.test -> 10.0.2.2" \
+    "TELNET hello-wmos" \
+    "HTTP GET /welcome.html" \
+    "HTTP_HOST wmos.test"
 do
     if ! grep -qF "${iot_marker}" "dist/iot-mock.log"; then
         echo "ERROR: dist/iot-mock.log missing marker: ${iot_marker}" >&2
@@ -1119,8 +1235,8 @@ done
 
 echo "=== Verification Summary ==="
 echo "BIOS log: PASSED (all 33 required markers present, no PANIC/EXCEPTION)"
-echo "UEFI Boot #1 log: PASSED (all 33 + FAT32 + e1000/IoT/Modbus/OTA/Fleet/License/Sandbox/4K-JPEG-GIF-PNG/CJK/Chrome/Cross-OS-Compat/Kiosk markers present)"
-echo "Mock IoT Hub log: PASSED (HTTP, MQTT, UDP, MCU, Modbus FC03/FC06, OTA ELF, Fleet signage verified)"
+echo "UEFI Boot #1 log: PASSED (all 33 + FAT32 + e1000/DNS/Ping/Telnet/IoT/Modbus/OTA/Fleet/License/Sandbox/4K-JPEG-GIF-PNG/CJK/Chrome-Omnibox/Cross-OS-Compat/Kiosk markers present)"
+echo "Mock IoT Hub log: PASSED (HTTP + Host header, DNS A, Telnet RFC-854, MQTT, UDP, MCU, Modbus FC03/FC06, OTA ELF, Fleet signage verified)"
 echo "mtools check: PASSED (::/PERSIST.TXT contains 'hello-v4')"
 echo "UEFI Boot #2 (cold reboot + hostfwd :18080 -> :8080 + Python Agent SDK): PASSED (tier=PRO persisted, all SDK smoke tests PASSED)"
 if [[ ! -f dist/boot-preview.png || ! -f dist/kiosk-preview.png ]]; then
