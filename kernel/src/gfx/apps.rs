@@ -700,6 +700,8 @@ impl FilesApp {
                     || low.ends_with(".dmg")
                     || low.ends_with(".pkg")
                     || low.ends_with(".appimage")
+                    || low.ends_with(".exe")
+                    || low.ends_with(".msi")
                 {
                     self.status = format!("Install {}", item.name);
                     return (true, Some(FilesAction::InstallPkg(item.full_path)));
@@ -1395,12 +1397,20 @@ impl FilesApp {
                 } else if item.is_img {
                     if let Some((ref cpath, ref img)) = self.thumb_cache {
                         if cpath == &item.full_path {
-                            format!("Image {}x{} px ({} B) - [Set BG]", img.width, img.height, item.size)
+                            let tag = if img.src_width >= 3840 && img.src_height >= 2160 {
+                                " (4K)"
+                            } else {
+                                ""
+                            };
+                            format!(
+                                "{} {}x{}{} ({} B) - [Set BG]",
+                                img.format, img.src_width, img.src_height, tag, item.size
+                            )
                         } else {
-                            format!("Image ({} B)", item.size)
+                            format!("Photo ({} B)", item.size)
                         }
                     } else {
-                        format!("Image ({} B)", item.size)
+                        format!("Photo ({} B)", item.size)
                     }
                 } else if !item.is_dir {
                     fs::read_to_string(&item.full_path).unwrap_or_else(|| String::from("(binary)"))

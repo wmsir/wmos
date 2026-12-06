@@ -14,7 +14,7 @@ rm -f dist/qemu-bios.log dist/qemu-uefi.log dist/qemu-uefi-reboot.log dist/iot-m
 
 echo "=== [1/3] Verifying dist/wmos.iso in QEMU Legacy BIOS mode ==="
 set +e
-timeout 12s qemu-system-x86_64 \
+timeout 18s qemu-system-x86_64 \
     -M q35 \
     -m 256M \
     -cdrom dist/wmos.iso \
@@ -148,12 +148,32 @@ def run_http_server() -> None:
             elif req_path == "/fleet/signage.txt":
                 body = (
                     b"WMOS Smart Kiosk Display\n"
-                    b"Welcome to WMOS v13.0.1 Commercial Signage!\n"
-                    b"All Modbus, MQTT, HTTP and OTA nodes online.\n"
+                    b"Welcome to WMOS v14.0.0 Commercial Signage!\n"
+                    b"All Modbus, MQTT, HTTP, Chrome and 4K nodes online.\n"
                 )
                 hdr = (
                     f"HTTP/1.0 200 OK\r\n"
                     f"Content-Type: text/plain\r\n"
+                    f"Content-Length: {len(body)}\r\n\r\n"
+                ).encode("ascii")
+                resp = hdr + body
+            elif req_path == "/welcome.html":
+                body = (
+                    b"<!doctype html><html><head><title>WMOS v14.0.0 Live Web</title></head><body>"
+                    b"<h1>WMOS v14.0.0 Chrome Live Web</h1>"
+                    b"<p>Real HTTP/1.0 HTML fetched over e1000 TCP inside native Rust no_std WMOS Chrome.</p>"
+                    b"<h2>Cross-Platform Package Compatibility</h2>"
+                    b"<p>Linux (.deb/.desktop), macOS (.dmg/.pkg/.app), and Windows (.exe/.msi/winget) supported.</p>"
+                    b"<hr>"
+                    b"<h3>4K UHD Multi-Format Photo Wallpapers</h3>"
+                    b"<p>Pure-integer JPEG, PNG, GIF, BMP, TGA, and PPM decoders up to 3840x2160 (4K UHD).</p>"
+                    b"<a href=\"/iot/lamp/on\">Open Smart Home Lamp API</a>"
+                    b"<pre>winget install Google.Chrome | apt install google-chrome-stable | brew install --cask google-chrome</pre>"
+                    b"</body></html>"
+                )
+                hdr = (
+                    f"HTTP/1.0 200 OK\r\n"
+                    f"Content-Type: text/html; charset=utf-8\r\n"
                     f"Content-Length: {len(body)}\r\n\r\n"
                 ).encode("ascii")
                 resp = hdr + body
@@ -549,12 +569,21 @@ if os.path.exists(sock_path):
             "wallpaper set sequoia",
             "gsettings set org.gnome.desktop.background picture-uri file:///home/wmos/Pictures/sequoia.bmp",
             "feh --bg-fill /home/wmos/Pictures/cupertino.png",
+            "wallpaper set alpine",
+            "wallpaper set /home/wmos/Pictures/ocean_wave.gif",
+            "wallpaper set 4k",
+            "wallpaper info",
             "apt search neovim",
             "apt install -y weather --desktop",
             "dpkg -i /home/wmos/Downloads/demo-tool.deb",
+            "winget search chrome",
+            "winget install Google.Chrome",
+            "dpkg -i /home/wmos/Downloads/google-chrome-stable.deb",
+            "hdiutil attach /home/wmos/Downloads/GoogleChrome.dmg",
+            "winget install /home/wmos/Downloads/ChromeSetup.exe",
             "dpkg -l",
             "xdg-open /home/wmos/Downloads/sample.desktop",
-            "osascript -e display notification WMOS_v12_Ready",
+            "osascript -e display notification WMOS_v14_Ready",
             "desktop tile right",
             "launchpad",
             "launchpad",
@@ -572,10 +601,11 @@ if os.path.exists(sock_path):
             "controlcenter",
             "open finder",
             "open store",
+            "chrome http://10.0.2.2:18080/welcome.html",
         ):
             send_command(s, cmd)
 
-        deadline = time.monotonic() + 40.0
+        deadline = time.monotonic() + 55.0
         while time.monotonic() < deadline:
             if os.path.exists(uefi_log_path):
                 with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
@@ -606,6 +636,10 @@ if os.path.exists(sock_path):
                         and "[wmos] pkg install hello-cli ok" in content
                         and "[wmos] pkg install weather ok" in content
                         and "[wmos] pkg install demo-tool ok fmt=deb" in content
+                        and "[wmos] pkg install google-chrome ok" in content
+                        and "[wmos] pkg install google-chrome ok fmt=deb" in content
+                        and "[wmos] pkg install google-chrome ok fmt=dmg" in content
+                        and "[wmos] pkg install google-chrome ok fmt=exe" in content
                         and "[wmos] pkg launch hello-cli ok" in content
                         and "[wmos] pkg launch weather ok" in content
                         and "[wmos] locale set en_US.UTF-8" in content
@@ -614,6 +648,9 @@ if os.path.exists(sock_path):
                         and "[wmos] wallpaper set home/wmos/Pictures/aurora.bmp" in content
                         and "[wmos] wallpaper set home/wmos/Pictures/sequoia.bmp" in content
                         and "[wmos] wallpaper set home/wmos/Pictures/cupertino.png" in content
+                        and "[wmos] wallpaper set home/wmos/Pictures/alpine_sunset.jpg" in content
+                        and "[wmos] wallpaper set home/wmos/Pictures/ocean_wave.gif" in content
+                        and "[wmos] wallpaper set home/wmos/Pictures/sequoia_4k.jpg" in content
                         and "[wmos] shortcut add worldclock" in content
                         and "[wmos] shortcut add sysbench" in content
                         and "[wmos] window tile right" in content
@@ -624,6 +661,8 @@ if os.path.exists(sock_path):
                         and "[wmos] trash move old.tmp -> .Trash/old.tmp" in content
                         and "[wmos] cmd: controlcenter" in content
                         and "[wmos] cmd: open store" in content
+                        and "[wmos] chrome fetch ok url=http://10.0.2.2:18080/welcome.html" in content
+                        and "[wmos] chrome open url=http://10.0.2.2:18080/welcome.html" in content
                     ):
                         break
             time.sleep(0.1)
@@ -779,6 +818,8 @@ assert_log() {
         "[wmos] sandbox ok"
         "[wmos] pkg ok"
         "[wmos] png ok"
+        "[wmos] jpeg ok"
+        "[wmos] gif ok"
         "[wmos] locale ok"
         "[wmos] wallpaper ok"
         "[wmos] shortcuts ok"
@@ -865,6 +906,10 @@ for uefi_marker in \
     "[wmos] pkg install hello-cli ok" \
     "[wmos] pkg install weather ok" \
     "[wmos] pkg install demo-tool ok fmt=deb" \
+    "[wmos] pkg install google-chrome ok" \
+    "[wmos] pkg install google-chrome ok fmt=deb" \
+    "[wmos] pkg install google-chrome ok fmt=dmg" \
+    "[wmos] pkg install google-chrome ok fmt=exe" \
     "[wmos] pkg launch sysbench ok" \
     "[wmos] pkg launch worldclock ok" \
     "[wmos] pkg launch hello-cli ok" \
@@ -875,6 +920,9 @@ for uefi_marker in \
     "[wmos] wallpaper set home/wmos/Pictures/aurora.bmp" \
     "[wmos] wallpaper set home/wmos/Pictures/sequoia.bmp" \
     "[wmos] wallpaper set home/wmos/Pictures/cupertino.png" \
+    "[wmos] wallpaper set home/wmos/Pictures/alpine_sunset.jpg" \
+    "[wmos] wallpaper set home/wmos/Pictures/ocean_wave.gif" \
+    "[wmos] wallpaper set home/wmos/Pictures/sequoia_4k.jpg" \
     "[wmos] shortcut add worldclock" \
     "[wmos] shortcut add sysbench" \
     "[wmos] window tile right" \
@@ -887,6 +935,8 @@ for uefi_marker in \
     "[wmos] trash move old.tmp -> .Trash/old.tmp" \
     "[wmos] cmd: open finder" \
     "[wmos] cmd: open store" \
+    "[wmos] chrome fetch ok url=http://10.0.2.2:18080/welcome.html" \
+    "[wmos] chrome open url=http://10.0.2.2:18080/welcome.html" \
     "[wmos] kiosk ro=on" \
     "[wmos] fs write blocked (ro)" \
     "[wmos] kiosk mode=on"
@@ -913,7 +963,8 @@ for iot_marker in \
     "MODBUS FC03" \
     "MODBUS FC06 reg0=42" \
     "HTTP GET /ota/app.elf" \
-    "HTTP GET /fleet/signage.txt"
+    "HTTP GET /fleet/signage.txt" \
+    "HTTP GET /welcome.html"
 do
     if ! grep -qF "${iot_marker}" "dist/iot-mock.log"; then
         echo "ERROR: dist/iot-mock.log missing marker: ${iot_marker}" >&2
@@ -1046,8 +1097,8 @@ assert_log "dist/qemu-uefi-reboot.log" "UEFI-Reboot"
 for reboot_marker in \
     "[wmos] fs cat disk/persist.txt ok" \
     "[wmos] locale ok lang=zh_CN.UTF-8" \
-    "[wmos] pkg ok catalog=8 installed=4" \
-    "[wmos] wallpaper ok source=home/wmos/Pictures/cupertino.png" \
+    "[wmos] pkg ok catalog=9 installed=5" \
+    "[wmos] wallpaper ok source=home/wmos/Pictures/sequoia_4k.jpg" \
     "[wmos] shortcuts ok built_in=4 user=3" \
     "[wmos] httpd started port=8080" \
     "tier=PRO" \
@@ -1067,8 +1118,8 @@ do
 done
 
 echo "=== Verification Summary ==="
-echo "BIOS log: PASSED (all 31 required markers present, no PANIC/EXCEPTION)"
-echo "UEFI Boot #1 log: PASSED (all 31 + FAT32 + e1000/IoT/Modbus/OTA/Fleet/License/Sandbox/PNG/CJK/Compat/Kiosk markers present)"
+echo "BIOS log: PASSED (all 33 required markers present, no PANIC/EXCEPTION)"
+echo "UEFI Boot #1 log: PASSED (all 33 + FAT32 + e1000/IoT/Modbus/OTA/Fleet/License/Sandbox/4K-JPEG-GIF-PNG/CJK/Chrome/Cross-OS-Compat/Kiosk markers present)"
 echo "Mock IoT Hub log: PASSED (HTTP, MQTT, UDP, MCU, Modbus FC03/FC06, OTA ELF, Fleet signage verified)"
 echo "mtools check: PASSED (::/PERSIST.TXT contains 'hello-v4')"
 echo "UEFI Boot #2 (cold reboot + hostfwd :18080 -> :8080 + Python Agent SDK): PASSED (tier=PRO persisted, all SDK smoke tests PASSED)"

@@ -140,7 +140,7 @@ fn sanitize_id(raw: &str) -> String {
 fn appearance_for_target(target: &ShortcutTarget) -> (String, Color) {
     match target {
         ShortcutTarget::BuiltinApp(idx) => {
-            let glyphs = ["MON", ">_", "DIR", "TXT", "+-=", "ART", "APP", "CFG", "IOT"];
+            let glyphs = ["MON", ">_", "DIR", "TXT", "+-=", "ART", "APP", "CFG", "IOT", "CHR"];
             let cols = [
                 Color::rgb(34, 197, 94),
                 Color::rgb(30, 41, 59),
@@ -151,11 +151,13 @@ fn appearance_for_target(target: &ShortcutTarget) -> (String, Color) {
                 Color::rgb(37, 99, 235),
                 Color::rgb(100, 116, 139),
                 Color::rgb(14, 165, 233),
+                Color::rgb(66, 133, 244),
             ];
             let i = (*idx).min(APP_COUNT - 1);
             (String::from(glyphs[i]), cols[i])
         }
         ShortcutTarget::Package(id) => match id.as_str() {
+            "google-chrome" => (String::from("CHR"), Color::rgb(66, 133, 244)),
             "hello-cli" => (String::from("ELF"), Color::rgb(16, 185, 129)),
             "sysbench" => (String::from("BEN"), Color::rgb(14, 165, 233)),
             "worldclock" => (String::from("CLK"), Color::rgb(99, 102, 241)),
@@ -212,7 +214,7 @@ fn write_lnk_file(sc: &DesktopShortcut) {
     let exec_line = match &sc.target {
         ShortcutTarget::Package(pid) => format!("pkg run {}", pid),
         ShortcutTarget::BuiltinApp(idx) => {
-            let names = ["monitor", "term", "finder", "notes", "calc", "paint", "store", "settings", "iot"];
+            let names = ["monitor", "term", "finder", "notes", "calc", "paint", "store", "settings", "iot", "chrome"];
             format!("open {}", names[(*idx).min(APP_COUNT - 1)])
         }
         ShortcutTarget::Dir(d) => format!("open {}", d),

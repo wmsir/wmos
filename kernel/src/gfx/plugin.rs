@@ -8,9 +8,9 @@ use crate::gfx::ui::StackBuf;
 use crate::gfx::wallpaper;
 use crate::net::{self, httpd};
 
-pub const APP_COUNT: usize = 9;
+pub const APP_COUNT: usize = 10;
 pub const TAB_LABELS: [&str; APP_COUNT] = [
-    "Monitor", "Term", "Finder", "Notes", "Calc", "Paint", "Store", "Settings", "IoT",
+    "Monitor", "Term", "Finder", "Notes", "Calc", "Paint", "Store", "Settings", "IoT", "Chrome",
 ];
 
 pub const MACOS_MENU_BAR_H: usize = 26;
@@ -192,12 +192,20 @@ fn macos_tray_layout(w: usize) -> TrayLayout {
 }
 
 fn macos_dock_geom(w: usize, h: usize) -> (usize, usize, usize, usize, usize, usize) {
-    let tile = if w >= 580 {
+    let tile = if w >= 2560 {
+        52usize
+    } else if w >= 640 {
         42usize
     } else {
-        ((w.saturating_sub(52)) / APP_COUNT).max(28)
+        ((w.saturating_sub(56)) / APP_COUNT).max(26)
     };
-    let gap = if w >= 580 { 8usize } else { 4usize };
+    let gap = if w >= 2560 {
+        10usize
+    } else if w >= 640 {
+        7usize
+    } else {
+        4usize
+    };
     let pad = 12usize;
     let dock_w = APP_COUNT * tile + (APP_COUNT - 1) * gap + DOCK_SEP_W + pad * 2;
     let dock_h = tile + 14;
@@ -402,7 +410,7 @@ impl UiShellPlugin for MacOsPlugin {
             ctx.pal.desktop_bottom,
         );
         if ctx.screen_w >= 640 && ctx.screen_h >= 460 {
-            let brand = "WMOS v13.0.1 Sequoia Desktop // F1 Find | F2 UI | F3 Theme | F4 Desktop | F5 Launchpad";
+            let brand = "WMOS v14.0.0 Sequoia Desktop // F1 Find | F2 UI | F3 Theme | F4 Desktop | F5 Launchpad";
             let bw = font::text_width(brand);
             let bx = ctx.screen_w.saturating_sub(bw) / 2;
             fb.draw_str_shadowed(bx, MACOS_MENU_BAR_H + 8, bw, brand, ctx.pal.text_muted);
@@ -556,7 +564,7 @@ impl UiShellPlugin for ClassicPlugin {
             fb.draw_str(
                 24,
                 14,
-                "WMOS v13.0.1 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop",
+                "WMOS v14.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop",
                 ctx.pal.text_muted,
                 None,
             );
@@ -720,7 +728,7 @@ impl UiShellPlugin for TerminalPlugin {
         fb.draw_str(
             10,
             by + 7,
-            "WMOS v13.0.1 TTY | F2: Switch UI (macOS/Classic) | cmd: ui use macos",
+            "WMOS v14.0.0 TTY | F2: Switch UI (macOS/Classic) | cmd: ui use macos",
             ctx.pal.text_muted,
             None,
         );

@@ -1,6 +1,6 @@
 # WMOS 变更日志 (CHANGELOG)
 
-记录 WMOS 从初始引导原型到 `v13.0.1` 及后续演进的全部里程碑与代码级变更。
+记录 WMOS 从初始引导原型到 `v14.0.0` 及后续演进的全部里程碑与代码级变更。
 
 ---
 
@@ -18,6 +18,24 @@
 
 ---
 
+## [v14.0.0] - 2026-12-06
+
+- **变更类型**：`feat` / `perf` / `ci` / `docs`
+- **改动文件**：
+  - 128 MiB 堆上限、4K 双缓冲帧缓存与 512 KiB HTTP 载荷上限：`kernel/src/mem/heap.rs`、`kernel/src/gfx/fb.rs`、`kernel/src/net/tcp.rs`
+  - 纯整数 `#![no_std]` JPEG/GIF/TGA/4K 流式 PNG 相片壁纸引擎与 4×2 预览图库：`kernel/src/gfx/jpeg.rs`（新增）、`kernel/src/gfx/gif.rs`（新增）、`kernel/src/gfx/png.rs`、`kernel/src/gfx/wallpaper.rs`、`kernel/src/gfx/apps.rs`、`kernel/src/gfx/mod.rs`、`kernel/src/main.rs`
+  - 原生 macOS Chrome 风格浏览器、跨平台 Linux/macOS/Windows 安装包兼容与 4×4 超采样 Chrome 图标：`kernel/src/gfx/browser.rs`（新增）、`kernel/src/pkg/mod.rs`、`kernel/src/gfx/icons.rs`
+  - 10 应用桌面集成、`winget`/`chrome` 命令、4K HiDPI Dock 缩放与全量中文字库：`kernel/src/gfx/desktop.rs`、`kernel/src/gfx/plugin.rs`、`kernel/src/gfx/shortcuts.rs`、`kernel/src/gfx/kiosk.rs`、`kernel/src/fs/mod.rs`、`kernel/src/shell.rs`、`kernel/src/gfx/font_cjk.rs`（`916` 字模）
+  - CI 双阶段校验与文档同步：`scripts/verify-qemu.sh`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **128 MiB 4K 堆与多格式 4K UHD 相片壁纸引擎（`heap.rs`、`fb.rs`、`jpeg.rs`、`gif.rs`、`png.rs`、`wallpaper.rs`）**：将 `heap.rs` 上限扩至 `MAX_PAGES = 32768`（`128 MiB`，按 `free_frames / 3` 安全封顶），`fb.rs` 支持至完整 DCI/UHD 4K 双缓冲（`MAX_BACKBUFFER_PIXELS = 8_847_360`，并按剩余堆 `>= needed + 16 MiB` 保护）与 `Framebuffer::resolution_tier()`；新增纯整数 `#![no_std]` Baseline DCT JPEG 编解码（`jpeg.rs`，支持至 `4096x4096`、`4:4:4`/`4:2:2`/`4:2:0`、`DRI`/`RST`、流式 MCU 降采样与 DC 快速路径）、GIF87a/89a LZW 编解码（`gif.rs`）、无压缩/RLE TGA 解码，并将 `png.rs` 升级为双行流式重构（4K RGBA 仅需约 `32 KiB` 行缓冲）；开机自检 `[wmos] jpeg ok` 与 `[wmos] gif ok`，预置真实 `3840x2160` 4K UHD JPEG（`sequoia_4k.jpg`，默认壁纸）、`alpine_sunset.jpg` 与 `ocean_wave.gif`，支持 `.jpg`/`.jpeg`/`.png`/`.gif`/`.bmp`/`.tga`/`.ppm` 共 7 种常见相片格式。
+  - **跨平台 Google Chrome 安装兼容与原生 Chrome-UI 浏览器（`browser.rs`、`pkg/mod.rs`、`icons.rs`、`shell.rs`、`fs/mod.rs`）**：诚实界定裸机微内核边界（未修改的 300+ MB 官方 Linux/macOS/Windows Chromium 二进制无法直接在无 glibc/Cocoa/Win32/GPU Skia 的微内核运行），提供完整跨平台兼容体验：`pkg::CATALOG` 扩至 `9` 款（新增 `google-chrome` / `GoogleChrome.app`，缩短 `hello-cli` 中文副标题消除截断），支持 Linux（`apt install google-chrome-stable`、`dpkg -i *.deb`）、macOS（`brew install --cask google-chrome`、`hdiutil attach *.dmg`）与 Windows（`winget install Google.Chrome`、`.exe`/`.msi`/`MZ` 安装并落盘 `/Program Files/Google/Chrome/chrome.exe`），预置 `google-chrome-stable.deb`、`GoogleChrome.dmg`、`ChromeSetup.exe`；新增 `BrowserApp`（桌面应用 `#9`，`APP_COUNT = 10`）支持最多 4 标签页、地址栏编辑、`http://` 真实 e1000 TCP + RFC-1035 UDP DNS（`10.0.2.3:53`）抓取与纯整数 HTML 排版、`https://` 诚实 TLS 边界提示与一键 HTTP/代理回退、`file:///` 本地文本与 4K 相片预览及一键 `[设为桌面壁纸]`、`chrome://newtab|version|bookmarks`；`icons.rs` 新增 4×4 超采样纯整数 4 色 Google Chrome Squircle 图标。
+  - **UI 精修与终端/CI 升级（`apps.rs`、`desktop.rs`、`plugin.rs`、`shell.rs`、`verify-qemu.sh`）**：`SettingsApp` 壁纸区重构为 4×2 可视化相片缩略图图库（`wallpaper::render_preset_swatch`）并实时显示屏幕分辨率档位与源图格式/4K 标识；`Finder` Quick Look 显示相片格式/源尺寸并支持双击安装 `.exe`/`.msi`；Bento 控制中心壁纸卡显示格式与 `4K` 标记；`MacOsPlugin` 适配 10 图标 Dock 与 `>=2560px` 4K 图标缩放；`shell.rs` 扩充至 `109` 条命令（新增 `winget`、`chrome`、`google-chrome`），`sw_vers` 升级至 `14.0.0`（`26M1400`）；`verify-qemu.sh` 扩充至 `33` 项必检标记并实测 4K JPEG/GIF 壁纸、`.deb`/`.dmg`/`.exe` 安装与真实 HTTP HTML 网页抓取。
+- **验证结果**：
+  - 本地 `tools/gen_cjk_font.ps1`（`916` 字模）+ `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`kernel/src/**` 无 `f32`/`f64`/`TODO`/`FIXME`；`scripts/*.sh` 纯 LF（0 `\r`）；待 `main` 与 `v14.0.0` GitHub Actions QEMU 全量验证与独立真机截图复检。
+
+---
+
 ## [v13.0.1] - 2026-12-06
 
 - **变更类型**：`fix` / `perf` / `docs`
@@ -30,7 +48,8 @@
   - **空心外环投影 ~8x 性能与通透度优化（`fb.rs`）**：`draw_soft_shadow` 通过 `fill_rect_alpha_excl` 跳过窗口/面板内部不透明或玻璃中心区，只绘制外围柔化投影环，大幅加快 QEMU 软件合成速度，同时避免自身黑影暗化毛玻璃内部模糊区域。
   - **视觉精修与截图同步（`icons.rs`、`verify-qemu.sh`）**：为 Activity Monitor Dock 图标增设银灰金属外框与高对比描边；更新 `verify-qemu.sh` Kiosk 标牌文案至 `v13.0.1` 并将 `open store` 截图前等待由 `0.3s` 调至 `1.5s`，确保完整捕获打开后的 `App Store` 窗口与完整 Bento 控制中心；`sw_vers` 升级至 `13.0.1`（`26M1301`）。
 - **验证结果**：
-  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`scripts/*.sh` 纯 LF（0 `\r`）；待 `main` 与 `v13.0.1` GitHub Actions 全量验证与真机截图二轮复检。
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`scripts/*.sh` 纯 LF（0 `\r`）。
+  - GitHub Actions `main` 分支 CI（[Run #47622939108](https://github.com/wmsir/wmos/actions/runs/47622939108)）与 `v13.0.1` 标签 CI（[Run #47623310599](https://github.com/wmsir/wmos/actions/runs/47623310599)）全部通过，`WMOS v13.0.1` Release（`draft=False`，8 项资产）已发布并通过真实截图二次审查（`SHIP`）。
 
 ---
 

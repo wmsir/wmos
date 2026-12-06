@@ -543,6 +543,7 @@ pub fn init() {
         for &d in &[
             ".Trash",
             "Applications",
+            "Program Files",
             "System",
             "System/Library",
             "System/Library/Desktop Pictures",
@@ -577,16 +578,16 @@ pub fn init() {
     map.insert(
         String::from("readme.txt"),
         Vec::from(
-            &b"WMOS v13.0.1 Sequoia Personal Desktop (Apple Glass UI + Squircle Icons + CJK + PNG)\n\
+            &b"WMOS v14.0.0 Sequoia Personal Desktop (Chrome Browser + 4K Photo Wallpapers + CJK)\n\
                Shortcuts: F1 Spotlight | F2 UI | F3 Theme | F4 Desktop | F5 Launchpad | Alt+Tab\n\
-               Apps: brew / apt / dpkg / hdiutil / xdg-open / gsettings / wallpaper / lang zh|en.\n"[..],
+               Apps: brew / apt / winget / dpkg / hdiutil / chrome / wallpaper / lang zh|en.\n"[..],
         ),
     );
     map.insert(
         String::from("motd.txt"),
         Vec::from(
-            &b"Welcome to WMOS v13.0.1 Sequoia Personal Desktop (zh_CN.UTF-8 / en_US.UTF-8)!\n\
-               Try: lang zh|en, wallpaper set cupertino, apt install weather --desktop, launchpad.\n"[..],
+            &b"Welcome to WMOS v14.0.0 Sequoia Personal Desktop (zh_CN.UTF-8 / en_US.UTF-8)!\n\
+               Try: winget install Google.Chrome, chrome, wallpaper set 4k, lang zh|en.\n"[..],
         ),
     );
     map.insert(
@@ -599,10 +600,48 @@ pub fn init() {
     map.insert(
         String::from("home/wmos/Documents/cn_guide.txt"),
         Vec::from(
-            "欢迎使用 WMOS v13.0.1 中文个人桌面操作系统！\n\
-             - 桌面与控制中心：支持毛玻璃质感、圆角图标、PNG/BMP/PPM 壁纸与窗口平铺。\n\
-             - 跨生态软件安装：兼容 brew / apt / dpkg (.deb) / hdiutil (.dmg) / .desktop。\n\
+            "欢迎使用 WMOS v14.0.0 中文个人桌面操作系统！\n\
+             - 原生谷歌浏览器：支持标签页、HTTP 真实网页浏览、4K 相片预览与一键设为壁纸。\n\
+             - 跨生态软件安装：兼容 Linux(.deb)/macOS(.dmg)/Windows(.exe/.msi) 及 apt/brew/winget。\n\
+             - 4K 相片壁纸引擎：支持 JPEG/PNG/GIF/BMP/TGA/PPM，内置 3840x2160 4K 风景壁纸。\n\
              - 中文输入：在文本编辑按 Ctrl+Space 开启内置拼音输入法。\n"
+                .as_bytes(),
+        ),
+    );
+    map.insert(
+        String::from("home/wmos/Downloads/google-chrome-stable.deb"),
+        Vec::from(
+            "Package: google-chrome\n\
+             Name: Google Chrome\n\
+             NameZh: 谷歌浏览器 Chrome\n\
+             Version: 131.0\n\
+             Category: Browser\n\
+             Exec: open chrome\n"
+                .as_bytes(),
+        ),
+    );
+    map.insert(
+        String::from("home/wmos/Downloads/GoogleChrome.dmg"),
+        Vec::from(
+            "Package: google-chrome\n\
+             Name: Google Chrome\n\
+             NameZh: 谷歌浏览器 Chrome\n\
+             Version: 131.0\n\
+             Category: Browser\n\
+             Exec: open chrome\n"
+                .as_bytes(),
+        ),
+    );
+    map.insert(
+        String::from("home/wmos/Downloads/ChromeSetup.exe"),
+        Vec::from(
+            "MZ\n\
+             Package: google-chrome\n\
+             Name: Google Chrome\n\
+             NameZh: 谷歌浏览器 Chrome\n\
+             Version: 131.0\n\
+             Category: Browser\n\
+             Exec: open chrome\n"
                 .as_bytes(),
         ),
     );
@@ -636,7 +675,7 @@ pub fn init() {
     );
     map.insert(
         String::from("etc/os-release"),
-        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"13.0.1\"\nID=wmos\nPRETTY_NAME=\"WMOS v13.0.1 Personal Desktop\"\n"[..]),
+        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"14.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v14.0.0 Personal Desktop\"\n"[..]),
     );
     map.insert(
         String::from("home/wmos/welcome.txt"),

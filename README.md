@@ -1,6 +1,6 @@
-# WMOS (`v13.0.1`) — x86_64 Rust Personal Desktop OS
+# WMOS (`v14.0.0`) — x86_64 Rust Personal Desktop OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 微内核**个人桌面操作系统**（内置 **Apple macOS Sequoia 像素级毛玻璃合成器、4×4 抗锯齿圆角与交通灯、双线性高清壁纸、真实 Squircle 像素图标库与 Bento 毛玻璃控制中心**、12×12 中文 UTF-8 渲染与中英双语切换、拼音输入法、纯整数 `#![no_std]` PNG/BMP/PPM 图片壁纸、Linux `.deb`/`.desktop`/`.AppImage` 与 macOS `.dmg`/`.pkg`/`.app` 双生态软件安装兼容、Launchpad 启动台/窗口平铺、智能回收站、Mac / Linux POSIX 命令行兼容与可插拔桌面外壳架构），开机直接进入 **macOS Sequoia 中文/英文双语个人桌面**，支持 `UiShellPlugin` 在 **macOS Desktop / Classic Taskbar / TTY Terminal / Kiosk Signage** 间热切换；后端 HTTP `:8080` 服务器**默认处于个人待机关闭状态**（`httpd standby`），个人使用无需启动任何后台服务；同时提供图形化 `Finder`（9 项边栏/网格真实图标/双击安装 `.deb`/`.dmg` 或运行 `.desktop`/`[Set BG]` PNG/BMP 壁纸预览/`[+DT]` 固定桌面/`.Trash` 原位还原）、`8` 款真实图标 `App Store`、`Paint`、`TextEdit`（`Ctrl+Space` 拼音 IME）与 `106` 条 Shell 命令。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 微内核**个人桌面操作系统**（内置 **macOS Chrome 风格原生网页/4K 相片浏览器**、**Linux `.deb` / macOS `.dmg` / Windows `.exe`+`.msi`+`winget` 跨平台谷歌浏览器与软件安装兼容**、**支持至 4K UHD `3840×2160` 的 7 格式纯整数相片壁纸引擎（JPEG/PNG/GIF/BMP/TGA/PPM）与 4×2 视觉壁纸图库**、Apple macOS Sequoia 毛玻璃合成器、4×4 抗锯齿圆角与 Squircle 图标库、Bento 控制中心、12×12 中文 UTF-8 渲染与拼音输入法、智能回收站及可插拔桌面外壳），开机直接进入 **macOS Sequoia 中文/英文双语个人桌面**，默认关闭后端 HTTP `:8080`（`httpd standby`），提供图形化 `Finder`、`9` 款应用商店（含 `Google Chrome`）、原生 `Chrome` 浏览器、`Paint`、`TextEdit`（`Ctrl+Space` 拼音 IME）与 `109` 条 Shell 命令。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -20,14 +20,21 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v13.0.1`）
+## 核心特性（`v14.0.0`）
 
-- **Apple macOS Sequoia 像素级 UI 质感升级（`v13.0.0` 新增）**：
-  - **纯整数真毛玻璃模糊与 4×4 抗锯齿**：全幅满铺 `240×150` 双线性插值高清壁纸 + 实时 2-Pass 可分离盒式模糊毛玻璃菜单栏、悬浮 Dock、Bento 控制中心、Launchpad、Spotlight 与右键菜单；全部窗口与按钮启用 4×4 超采样抗锯齿圆角、多层半透明柔化投影、`28px` 渐变高光标题栏、`12×12` 抗锯齿交通灯与 `13×19` 黑底白边苹果指针光标。
-  - **原生 Squircle 像素图标库（`gfx/icons.rs`）**：告别文字方块，内置全部 9 个 Dock 应用（双色微笑 Finder、EKG 监视器、银框终端、黄顶便签、苹果橙键计算器、调色板画板、蓝底白 `A` 商店、钛银齿轮设置、智能家居）、8 款商店应用与桌面图标（铝制磁盘、雪山相册、空/满纸团金属网格废纸篓、Aqua 蓝文件夹）及顶栏矢量微图标。
-  - **Bento 毛玻璃控制中心与中文防截断排布**：右上角控制中心升级为 2×2 玻璃磁贴（网络/HTTP/语言/主题）+ 实时双线性壁纸预览缩略图 + 图形化分屏控制；顶栏动态宽度、加宽桌面图标格与加宽商店窗口彻底消除中文文字截断。
-- **原生中文 UTF-8 显示、双语切换与拼音输入法（`v12.0.0`）**：
-  - 由 `tools/gen_cjk_font.ps1` 生成 `891` 常用汉字与中文标点 `12×12` 点阵字模，支持中英混排自适应间距与裁剪；顶部菜单栏 `[中/EN]`、`Settings` 或终端 `lang zh|en` 一键切换中/英双语并持久化至 `/disk/lang.cfg`；`TextEdit` 按 `Ctrl+Space` 开启内置拼音候选词输入中文。
+- **跨平台 Google Chrome 兼容与原生 Chrome-UI 网页/相片浏览器（`v14.0.0` 新增）**：
+  - **Linux / macOS / Windows 跨平台安装兼容**：应用商店扩至 `9` 款（新增 `Google Chrome` / `GoogleChrome.app`），同时支持 Linux（`apt install google-chrome-stable`、`dpkg -i *.deb`）、macOS（`brew install --cask google-chrome`、`hdiutil attach *.dmg`）与 Windows（`winget install Google.Chrome`、`.exe`/`.msi` 安装并写入 `/Program Files/Google/Chrome/chrome.exe`）；`/home/wmos/Downloads/` 预置三端安装包示例；`Finder` 支持双击直接安装。
+  - **原生 macOS Chrome 风格浏览器（`gfx/browser.rs`，Dock 第 10 个应用）**：配备 4×4 超采样 4 色 Google Chrome 图标、最多 4 个圆角标签页、可编辑 Omnibox 地址栏（`Ctrl+L/T/W/R`）、书签栏、`chrome://newtab|version|bookmarks`、`http://` 真实 e1000 TCP + UDP DNS（`10.0.2.3:53`）网页抓取与纯整数 HTML 排版、`https://` 诚实 TLS 边界提示与一键 HTTP/代理回退（`chrome --proxy <ip:port>`），以及 `file:///` 本地 4K 相片预览与一键 `[设为桌面壁纸]`。
+  - **透明技术边界**：未修改的 300+ MB 官方 Linux/macOS/Windows Chromium 二进制依赖数百项宿主系统调用、glibc/Cocoa/Win32 GUI 与 GPU Skia，无法直接运行在 `#![no_std]` 裸机微内核上；WMOS 通过跨生态包管理接口 + 原生纯 Rust Chrome-UI 浏览器提供立即可用的桌面浏览与本地 4K 看图体验。
+- **7 格式 4K UHD 相片壁纸引擎与 4×2 可视化壁纸图库（`v14.0.0` 新增）**：
+  - **支持 7 种常见相片格式与 4K UHD（`3840×2160`）**：内核堆上限扩至 `128 MiB`（`MAX_PAGES = 32768`），双缓冲上限扩至完整 4K（`8_847_360` 像素）；新增纯整数 `#![no_std]` Baseline JPEG（`gfx/jpeg.rs`）、GIF87a/89a（`gfx/gif.rs`）、TGA 解码器与流式 4K PNG 解码（`gfx/png.rs`），通吃 `.jpg`/`.jpeg`/`.png`/`.gif`/`.bmp`/`.tga`/`.ppm`（最高 `4096×4096`），开机默认加载内置 `3840×2160` 4K JPEG 风景壁纸 `sequoia_4k.jpg`（附 `alpine_sunset.jpg`、`ocean_wave.gif`）。
+  - **UI 精修与 4K 适配**：`Settings` 升级为 4×2 实时预览缩略图壁纸图库并展示屏幕分辨率档位（HD/2K/4K）与源图格式/尺寸；`Finder` Quick Look 与 Bento 控制中心同步显示相片格式与 `4K` 标识；`MacOsPlugin` 适配 10 图标 Dock 与 `>=2560px` 4K 图标缩放。
+- **Apple macOS Sequoia 像素级 UI 质感升级（`v13.0.0` / `v13.0.1`）**：
+  - **纯整数真毛玻璃模糊与 4×4 抗锯齿**：全幅满铺双线性插值高清壁纸 + 实时 2-Pass 可分离盒式模糊毛玻璃菜单栏、悬浮 Dock、Bento 控制中心、Launchpad、Spotlight 与右键菜单；全部窗口与按钮启用 4×4 超采样抗锯齿圆角、空心外环柔化投影、`28px` 渐变高光标题栏、`12×12` 抗锯齿交通灯与 `13×19` 黑底白边苹果指针光标。
+  - **原生 Squircle 像素图标库（`gfx/icons.rs`）**：内置全部 10 个 Dock 应用（含全新 4 色 Google Chrome）、9 款商店应用与桌面图标（铝制磁盘、雪山相册、空/满纸团金属网格废纸篓、Aqua 蓝文件夹）及顶栏矢量微图标。
+  - **Bento 毛玻璃控制中心与中文防截断排布**：右上角控制中心采用 2×2 玻璃磁贴（网络/HTTP/语言/主题）+ 实时壁纸预览缩略图与格式/4K 标识 + 图形化分屏控制；顶栏动态宽度与悬层遮挡守护彻底消除中文截断与玻璃覆写。
+- **原生中文 UTF-8 显示、双语切换与拼音输入法（`v12.0.0` -> `v14.0.0`）**：
+  - 由 `tools/gen_cjk_font.ps1` 自动生成 `916` 个常用汉字与中文标点 `12×12` 点阵字模，支持中英混排自适应间距与裁剪；顶部菜单栏 `[中/EN]`、`Settings` 或终端 `lang zh|en` 一键切换中/英双语并持久化至 `/disk/lang.cfg`；`TextEdit` 按 `Ctrl+Space` 开启内置拼音候选词输入中文。
 - **PNG 原生编解码 + Linux/macOS 壁纸与双生态软件兼容（`v12.0.0` 新增）**：
   - 纯整数 `#![no_std]` `gfx/png.rs` 支持 PNG 壁纸（预置 `cupertino.png` 及 `/System/Library/Desktop Pictures/`、`/usr/share/backgrounds/`），兼容 Linux `gsettings`（支持 `file://` URI）、`feh` 及 macOS `osascript` / `wallpaper`。
   - 商店扩充至 `8` 款应用（新增 `neovim` 与 `weather`），安装同时落盘 `/Applications/<Name>.app`（`Info.plist`）与 `/usr/share/applications/<id>.desktop` + `/usr/bin/<id>`；支持 `apt`/`apt-get`/`dpkg -i *.deb`、`hdiutil attach *.dmg`、`xdg-open` 与 `Finder` 双击安装/启动。
@@ -51,8 +58,8 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 - **macOS 风格个人桌面与可插拔 UI 外壳框架（`kernel/src/gfx/plugin.rs` & `desktop.rs`）**：
   - **开箱即用个人模式**：启动后默认 `[wmos] httpd standby (personal mode)`、`[wmos] pkg ok`、`[wmos] wallpaper ok`、`[wmos] shortcuts ok` 与 `[wmos] ui plugin=macos`。
   - **4 套热插拔 `UiShellPlugin` 界面外壳**（`macos`、`classic`、`terminal`、`kiosk`）与 4 套主题（`Dark`、`Light`、`Ocean`、`Amber`），支持 `F1` Spotlight（含壁纸/软件包检索）、`F2` 切 UI、`F3` 切主题、`F4` 显示桌面。
-- **Mac & Linux 兼容 POSIX Shell 与树形目录（`106` 条指令）**：
-  - 完整兼容 `;`/`&&`/`|` 管道、`>`/`>>` 重定向、`$VAR`/`$?`/`~`、`alias`，支持 `apt`/`apt-get`/`dpkg`/`brew`/`hdiutil`/`xdg-open`/`gsettings`/`feh`/`osascript`/`locale`/`lang`/`launchpad`/`controlcenter`/`wallpaper`/`shortcut`/`desktop`/`pkg`/`installer`/`trash` 等 `106` 条指令。
+- **跨生态兼容 POSIX Shell 与树形目录（`109` 条指令）**：
+  - 完整兼容 `;`/`&&`/`|` 管道、`>`/`>>` 重定向、`$VAR`/`$?`/`~`、`alias`，支持 `winget`/`chrome`/`google-chrome`/`apt`/`apt-get`/`dpkg`/`brew [--cask]`/`hdiutil`/`xdg-open`/`gsettings`/`feh`/`osascript`/`locale`/`lang`/`launchpad`/`controlcenter`/`wallpaper`/`shortcut`/`desktop`/`pkg`/`installer`/`trash` 等 `109` 条指令。
 - **硬件绑定授权、可选 AI Sandbox 与工业物联网底座**：
   - 保留硬件绑定 SHA-256 离线授权（`license` / `appliance`）、毫秒级 RAMFS 快照（`snap`）、能力位掩码沙箱与 Ring-3 配额熔断（`sandbox` / `SandboxPolicy`）及可选 `HTTP/1.1 :8080` API 端点（`tools/wmos_agent_sdk.py`）。
 - **引导、架构与 Ring-3 用户态隔离**：
@@ -65,13 +72,13 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
   - **PMM / VMM / Kernel Heap**：4 KiB 位图 PMM（最高 4 GiB）、4 级页表 VMM（`USER_ACCESSIBLE`、独立 `UserAddressSpace`、`WRITE_THROUGH`/`CACHE_DISABLE`）与 `0xFFFF_A000_0000_0000` 合并式全局堆。
   - **PCI + AHCI SATA DMA + GPT FAT32 `/disk/` 持久化与 Kiosk 只读锁**：扫描 PCI 总线 `0..=7`，读写 SATA 磁盘根目录 `/disk/<8.3>` 文件（`/disk/boot` 与 `/disk/EFI` 受写保护），支持 `kiosk ro on|off` 运行期只读保护。
   - **纯 Rust SHA-256 & HTTP OTA 验签引擎（`crypto/sha256.rs` & `ota/mod.rs`）**：提供 `#![no_std]` FIPS 180-4 SHA-256 与 `ota pull <ip> <port> <path> <dest>` 自动验签落盘。
-  - **Intel e1000 NIC + IPv4/ARP/DHCP/ICMP/UDP/TCP/HTTP/MQTT/Modbus-TCP**：支持 e1000 DMA 收发环、`DHCP` 租约、`http_get_body`（`128 KiB` 上限）、MQTT 3.1.1 QoS-0 `PUBLISH` 以及 **Modbus/TCP FC `0x03` / FC `0x06`**。
+  - **Intel e1000 NIC + IPv4/ARP/DHCP/ICMP/UDP/TCP/HTTP/MQTT/Modbus-TCP**：支持 e1000 DMA 收发环、`DHCP` 租约、`http_get_body`（`512 KiB` 上限）、UDP DNS（`10.0.2.3:53`）、MQTT 3.1.1 QoS-0 `PUBLISH` 以及 **Modbus/TCP FC `0x03` / FC `0x06`**。
   - **IoT 设备中心与 Fleet 数字标牌（`iot/mod.rs` & `iot/fleet.rs`）**：内置 4 类设备链路（`lamp` HTTP、`ac` MQTT、`plug` UDP、`mcu` COM2 UART）与远程标牌同步 `fleet sync`。
-- **双缓冲 9 窗口个人桌面与 Mac/Linux POSIX 兼容终端**：
-  - **可插拔 UI 外壳、壁纸与桌面图标**：默认加载 `macOS Desktop` + `sequoia.bmp` 壁纸与 4 项系统桌面图标，支持 `F1` Spotlight、`F2` 切 UI、`F3` 切主题、`F4` 显示桌面、`ui use <id>`、桌面右键菜单与快捷键拖拽。
-  - **`Terminal`（兼容 Mac / Linux 常用命令 + 壁纸/快捷方式/包管理 + 管道/重定向 + Tab 补全，共 `94` 条命令）**：
+- **双缓冲 10 窗口个人桌面与跨生态 POSIX 兼容终端**：
+  - **可插拔 UI 外壳、4K 相片壁纸与桌面图标**：默认加载 `macOS Desktop` + `sequoia_4k.jpg`（`3840×2160` 4K JPEG）壁纸与 4 项系统桌面图标，支持 `F1` Spotlight、`F2` 切 UI、`F3` 切主题、`F4` 显示桌面、`F5` 启动台、`ui use <id>`、桌面右键菜单与快捷键拖拽。
+  - **`Terminal`（兼容 Mac / Linux / Windows `winget` 常用命令 + Chrome/4K 壁纸/快捷方式/包管理 + 管道/重定向 + Tab 补全，共 `109` 条命令）**：
     - POSIX 文件、目录与废纸篓：`pwd`、`cd`、`ls [-l|-a|-la] [path]`、`mkdir [-p]`、`rmdir`、`cp`、`mv`、`rm [-r]`、`trash <list|put|move|restore|empty>`、`touch`、`cat`、`write`、`append`、`head`、`tail`、`wc`、`grep [-i|-n]`、`find`、`diff`、`sort`、`uniq`、`tee`、`hexdump`/`xxd`、`tree`、`stat`、`sha256`、`df`
-    - macOS 桌面、壁纸与软件包集成：`wallpaper`、`shortcut`、`desktop`、`brew [install --desktop]`、`pkg`、`installer`、`sw_vers`、`uname [-a]`、`neofetch`、`ui [list|info|use <id>]`、`defaults [read|write]`、`theme <dark|light|ocean|amber>`、`spotlight`、`open <monitor|term|finder|notes|calc|paint|store|settings|iot|.app|file>`、`pbcopy`、`pbpaste`、`kiosk <start|stop|ro on|ro off>`
+    - 跨生态桌面、Chrome、4K 壁纸与软件包集成：`chrome`/`google-chrome`、`winget`、`apt`/`apt-get`/`dpkg`、`brew [--cask]`、`hdiutil`、`xdg-open`、`gsettings`、`feh`、`osascript`、`locale`/`lang`、`launchpad`、`controlcenter`、`wallpaper`、`shortcut`、`desktop`、`pkg`、`installer`、`sw_vers`、`uname [-a]`、`neofetch`、`ui [list|info|use <id>]`、`defaults [read|write]`、`theme <dark|light|ocean|amber>`、`spotlight`、`open <monitor|term|finder|notes|calc|paint|store|settings|iot|chrome|url|.app|file>`、`pbcopy`、`pbpaste`、`kiosk <start|stop|ro on|ro off>`
     - 系统与环境：`help`、`man`、`which`、`info`、`about`、`whoami`、`hostname`、`id`、`env`、`export`、`unset`、`alias`、`unalias`、`history`、`mem`、`free`、`date`、`uptime`、`cal`、`ps`、`top`、`wdt`、`lspci`、`disks`、`lsblk`、`sleep`、`true`、`false`、`seq`、`expr`、`echo`、`clear`、`reboot`、`poweroff`/`shutdown`
     - 可选网络、IoT 与沙箱服务：`httpd [status|start|stop]`、`ifconfig`、`ip`、`dhcp`、`ipset`、`ping`、`udp`、`http`、`mqtt`、`modbus`、`mcu`、`iot`、`ota`、`fleet`、`license`、`appliance`、`snap`、`sandbox`、`exec`
 
@@ -118,17 +125,17 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
         ├── sandbox/mod.rs        # RAMFS 快照、能力位掩码、不可变审计与 JSON-RPC 调度
         ├── crypto/               # FIPS 180-4 SHA-256 实现（mod.rs、sha256.rs）
         ├── ota/mod.rs            # HTTP + SHA-256 自验签 OTA 下载与落盘引擎
-        ├── pkg/mod.rs            # macOS .app 捆绑包（Info.plist）目录、/disk/apps.cfg 持久化与卸载同步清理快捷方式
-        ├── shell.rs              # Mac/Linux POSIX 终端（管道/重定向/apt/dpkg/brew/hdiutil/gsettings/feh/lang/106 条命令）
+        ├── pkg/mod.rs            # 跨平台包管理器（9 款目录含 Google Chrome，兼容 .app/.desktop/.deb/.dmg/.exe/.msi）
+        ├── shell.rs              # 跨平台 POSIX 终端（管道/重定向/winget/chrome/apt/dpkg/brew/hdiutil/lang/109 条命令）
         ├── task/mod.rs           # 3 任务优先级调度器、global_asm! 上下文切换与软件看门狗
         ├── user/                 # Ring-3 ELF64 校验与 SandboxPolicy 隔离执行器（mod.rs、elf.rs）
         ├── net/                  # IPv4/ARP/DHCP/ICMP/UDP/TCP/HTTP/MQTT/Modbus + 按需启停 httpd :8080
         ├── iot/                  # IoT 设备控制总线与 Fleet 远程标牌同步（mod.rs、fleet.rs）
         ├── fs/                   # 统一文件系统（RAMFS 树形目录/Pictures/Desktop + fat32.rs 读写与只读锁）
         ├── arch/                 # x86_64 架构支持（cpu、io、serial COM1+COM2、gdt、pic、pit、rtc、idt、syscall 配额）
-        ├── mem/                  # 内存管理（pmm 位图、vmm 4 级页表/用户空间、heap 32 MiB 全局分配器）
+        ├── mem/                  # 内存管理（pmm 位图、vmm 4 级页表/用户空间、heap 128 MiB 全局分配器）
         ├── drivers/              # 设备驱动（pci、ahci SATA DMA、e1000 NIC DMA、ps2 IntelliMouse、keyboard Alt+Tab/F1-F5、mouse 3/4B wheel）
-        └── gfx/                  # 毛玻璃合成器（fb/color）、Apple Squircle 图标库（icons.rs）、12x12 中文字库与 IME、PNG/BMP 双线性高清壁纸、Bento 控制中心与 9 大应用
+        └── gfx/                  # 4K 双缓冲毛玻璃合成器（fb/color）、Chrome 浏览器（browser.rs）、7 格式 4K 相片壁纸（jpeg/gif/png/wallpaper）、Apple Squircle 图标库（icons.rs）、916 字中文字库与 10 大应用
 ```
 
 ---

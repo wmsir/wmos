@@ -31,7 +31,7 @@ const MAX_INPUT_LEN: usize = 160;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 106] = [
+const COMMANDS: [&str; 109] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "sleep", "true", "false", "seq", "expr",
     "pwd", "cd", "ls", "ll", "mkdir", "rmdir", "cp", "mv", "rm", "touch", "cat", "write", "append",
@@ -42,11 +42,13 @@ const COMMANDS: [&str; 106] = [
     "kiosk", "license", "appliance", "snap", "sandbox", "httpd", "ui", "defaults", "theme",
     "brew", "pkg", "installer", "trash", "wallpaper", "shortcut", "desktop",
     "apt", "apt-get", "dpkg", "hdiutil", "xdg-open", "gsettings", "feh", "osascript", "locale",
-    "lang", "launchpad", "controlcenter",
+    "lang", "launchpad", "controlcenter", "winget", "chrome", "google-chrome",
 ];
 
 const EXTRA_BUILTINS: [&str; 5] = ["spotlight", "echo", "clear", "reboot", "poweroff"];
-const APP_NAMES: [&str; 9] = ["monitor", "term", "finder", "notes", "calc", "paint", "store", "settings", "iot"];
+const APP_NAMES: [&str; 10] = [
+    "monitor", "term", "finder", "notes", "calc", "paint", "store", "settings", "iot", "chrome",
+];
 const THEME_NAMES: [&str; 4] = ["dark", "light", "ocean", "amber"];
 const UI_NAMES: [&str; 4] = ["macos", "classic", "terminal", "kiosk"];
 
@@ -54,6 +56,8 @@ const UI_NAMES: [&str; 4] = ["macos", "classic", "terminal", "kiosk"];
 pub enum ShellAction {
     None,
     OpenApp(usize),
+    OpenChromeUrl(String),
+    SetChromeProxy(Option<([u8; 4], u16)>),
     OpenInNotepad(String),
     SetTheme(Theme),
     SetKiosk(bool),
@@ -123,7 +127,7 @@ impl TerminalState {
             last_exit_ok: true,
         };
 
-        term.push_line("[wmos] boot ok (v13.0.1 Personal Desktop)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v14.0.0 Personal Desktop)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -643,7 +647,7 @@ impl TerminalState {
                     color::TERM_CYAN,
                 ));
                 out.push((
-                    String::from("macOS : sw_vers, uname, neofetch, open, brew, pkg, installer, trash, wallpaper, shortcut, desktop, ui, defaults"),
+                    String::from("Cross : sw_vers, uname, neofetch, open, chrome, brew, apt, winget, dpkg, hdiutil, installer, trash, wallpaper, shortcut, desktop, ui"),
                     color::TERM_GREEN,
                 ));
                 out.push((
@@ -1346,13 +1350,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 13.0.1 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 14.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("13.0.1"), color::TERM_GREEN));
+                    out.push((String::from("14.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1363,8 +1367,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Personal Desktop"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 13.0.1"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M1301"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 14.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M1400"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1477,7 +1481,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v13.0.1 x86_64 (Sequoia)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v14.0.0 x86_64 (Sequoia)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -1636,7 +1640,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v13.0.1 | Arch: x86_64 (Rust no_std Sequoia Personal)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v14.0.0 | Arch: x86_64 (Rust no_std Sequoia + Chrome + 4K Photo)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -1741,8 +1745,16 @@ impl TerminalState {
             }
             "open" => {
                 if args.is_empty() {
-                    out.push((String::from("Usage: open <monitor|term|finder|notes|calc|paint|store|settings|iot|file|app>"), color::TERM_AMBER));
+                    out.push((String::from("Usage: open <monitor|term|finder|notes|calc|paint|store|settings|iot|chrome|url|file|app>"), color::TERM_AMBER));
                     return (out, false, ShellAction::None);
+                }
+                if args[0].starts_with("http://")
+                    || args[0].starts_with("https://")
+                    || args[0].starts_with("chrome://")
+                    || args[0].starts_with("file://")
+                {
+                    out.push((format!("Opening {} in WMOS Chrome", args[0]), color::TERM_GREEN));
+                    return (out, true, ShellAction::OpenChromeUrl(args[0].clone()));
                 }
                 if args[0] == "notepad" && args.len() >= 2 {
                     let abs = self.resolve_path(&args[1]);
@@ -1759,6 +1771,7 @@ impl TerminalState {
                     "store" | "appstore" => Some(6),
                     "settings" | "prefs" | "preferences" => Some(7),
                     "iot" | "iothub" => Some(8),
+                    "chrome" | "google-chrome" | "google-chrome-stable" | "browser" => Some(9),
                     _ => None,
                 };
                 if let Some(app_idx) = idx {
@@ -1812,7 +1825,12 @@ impl TerminalState {
                         }
                     }
                 }
-                if low_arg.ends_with(".deb") || low_arg.ends_with(".dmg") || low_arg.ends_with(".pkg") {
+                if low_arg.ends_with(".deb")
+                    || low_arg.ends_with(".dmg")
+                    || low_arg.ends_with(".pkg")
+                    || low_arg.ends_with(".exe")
+                    || low_arg.ends_with(".msi")
+                {
                     match pkg::install_from_file(fs_p, None) {
                         Ok(p) => {
                             out.push((format!("Installed package {} -> /{}", p.bundle_name, p.bundle_path), color::TERM_GREEN));
@@ -1866,8 +1884,18 @@ impl TerminalState {
                         }
                     }
                     "install" => {
-                        let Some(id) = args.get(1) else {
-                            out.push((String::from("Usage: brew install <id> [--desktop]"), color::TERM_AMBER));
+                        let id_opt = args
+                            .iter()
+                            .skip(1)
+                            .find(|a| {
+                                !matches!(
+                                    a.as_str(),
+                                    "--cask" | "--formula" | "--desktop" | "-d" | "-y"
+                                )
+                            })
+                            .map(|s| s.as_str());
+                        let Some(id) = id_opt else {
+                            out.push((String::from("Usage: brew install [--cask] <id> [--desktop]"), color::TERM_AMBER));
                             return (out, false, ShellAction::None);
                         };
                         let make_shortcut = args.iter().any(|a| a == "--desktop" || a == "-d");
@@ -2033,8 +2061,23 @@ impl TerminalState {
                     "status" | "info" => {
                         let wp = wallpaper::info();
                         if wp.is_image {
+                            let tag = if wp.src_width >= 3840 && wp.src_height >= 2160 {
+                                " [4K UHD]"
+                            } else {
+                                ""
+                            };
                             out.push((
-                                format!("Wallpaper: /{} ({}x{}) | fit={}", wp.source, wp.width, wp.height, wp.fit.as_str()),
+                                format!(
+                                    "Wallpaper: /{} | {} {}x{}{} (buf {}x{}) | fit={}",
+                                    wp.source,
+                                    wp.format,
+                                    wp.src_width,
+                                    wp.src_height,
+                                    tag,
+                                    wp.width,
+                                    wp.height,
+                                    wp.fit.as_str()
+                                ),
                                 color::TERM_GREEN,
                             ));
                         } else {
@@ -2042,7 +2085,14 @@ impl TerminalState {
                         }
                     }
                     "list" => {
-                        out.push((String::from("Presets: sequoia, sonoma, aurora, ocean, gradient"), color::TERM_CYAN));
+                        out.push((
+                            String::from("Presets: sequoia, sonoma, aurora, ocean, cupertino, alpine, 4k, gradient"),
+                            color::TERM_CYAN,
+                        ));
+                        out.push((
+                            String::from("Formats: .jpg/.jpeg, .png, .gif, .bmp, .tga, .ppm (up to 4096x4096 / 4K UHD)"),
+                            color::TEXT_MUTED,
+                        ));
                         for p in wallpaper::list_available() {
                             out.push((format!("  /{}", p), color::TEXT_PRIMARY));
                         }
@@ -2966,9 +3016,145 @@ impl TerminalState {
                 let msg = args.join(" ");
                 out.push((msg, color::TEXT_PRIMARY));
             }
+            "winget" => {
+                let filtered: Vec<&str> = args
+                    .iter()
+                    .map(|s| s.as_str())
+                    .filter(|&a| {
+                        !matches!(a, "-e" | "--exact" | "--id" | "-h" | "--silent" | "--accept-package-agreements")
+                    })
+                    .collect();
+                let sub = filtered.first().copied().unwrap_or("list");
+                match sub {
+                    "list" => {
+                        for p in pkg::installed() {
+                            let win_id = if p.id == "google-chrome" { "Google.Chrome" } else { p.id.as_str() };
+                            out.push((
+                                format!("{:18} {:16} v{} [/{}]", p.display_name, win_id, p.version, p.bundle_path),
+                                color::TERM_GREEN,
+                            ));
+                        }
+                    }
+                    "search" => {
+                        let q = filtered.get(1).copied().unwrap_or("").to_ascii_lowercase();
+                        for s in pkg::catalog() {
+                            let win_id = if s.id == "google-chrome" { "Google.Chrome" } else { s.id };
+                            if q.is_empty()
+                                || s.id.contains(&q)
+                                || win_id.to_ascii_lowercase().contains(&q)
+                                || s.display_name.to_ascii_lowercase().contains(&q)
+                            {
+                                out.push((
+                                    format!("{:18} {:16} v{} - {}", s.display_name, win_id, s.version, s.description),
+                                    color::TEXT_PRIMARY,
+                                ));
+                            }
+                        }
+                    }
+                    "install" => {
+                        let Some(target) = filtered.get(1).copied() else {
+                            out.push((
+                                String::from("Usage: winget install [--id] <Google.Chrome|pkg|path.exe|path.msi> [--desktop]"),
+                                color::TERM_AMBER,
+                            ));
+                            return (out, false, ShellAction::None);
+                        };
+                        let make_dt = args.iter().any(|a| a == "--desktop" || a == "-d");
+                        let low = target.to_ascii_lowercase();
+                        let res = if low.ends_with(".exe") || low.ends_with(".msi") || target.contains('/') {
+                            let abs = self.resolve_path(target);
+                            let fs_p = self.to_fs_path(&abs);
+                            pkg::install_from_file(fs_p, None)
+                        } else {
+                            pkg::install(target)
+                        };
+                        match res {
+                            Ok(p) => {
+                                out.push((
+                                    format!(
+                                        "Successfully installed {} v{} -> /{} (+ Windows/Linux compat)",
+                                        p.display_name, p.version, p.bundle_path
+                                    ),
+                                    color::TERM_GREEN,
+                                ));
+                                if make_dt {
+                                    let _ = shortcuts::add_package(&p.id, None);
+                                }
+                                return (out, true, ShellAction::RefreshDesktop);
+                            }
+                            Err(e) => {
+                                out.push((format!("winget: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "uninstall" => {
+                        let Some(id) = filtered.get(1).copied() else {
+                            out.push((String::from("Usage: winget uninstall <id>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        match pkg::remove(id) {
+                            Ok(()) => {
+                                out.push((format!("winget: uninstalled {}", id), color::TERM_AMBER));
+                                return (out, true, ShellAction::RefreshDesktop);
+                            }
+                            Err(e) => {
+                                out.push((String::from(e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    _ => out.push((
+                        String::from("Usage: winget <search [q]|list|install <Google.Chrome|exe|msi>|uninstall <id>>"),
+                        color::TERM_AMBER,
+                    )),
+                }
+            }
+            "chrome" | "google-chrome" => {
+                if args.is_empty() {
+                    out.push((String::from("Launching WMOS Chrome (chrome://newtab)"), color::TERM_GREEN));
+                    return (out, true, ShellAction::OpenApp(9));
+                }
+                if args[0] == "--proxy" {
+                    let Some(spec) = args.get(1) else {
+                        out.push((String::from("Usage: chrome --proxy <ip:port | off>"), color::TERM_AMBER));
+                        return (out, false, ShellAction::None);
+                    };
+                    if matches!(spec.as_str(), "off" | "none" | "clear") {
+                        out.push((String::from("Chrome HTTP proxy cleared"), color::TERM_AMBER));
+                        return (out, true, ShellAction::SetChromeProxy(None));
+                    }
+                    if let Some((ip_s, port_s)) = spec.split_once(':') {
+                        if let (Some(ip), Ok(port)) = (net::parse_ipv4(ip_s), port_s.parse::<u16>()) {
+                            out.push((format!("Chrome HTTP proxy -> {}.{}.{}.{}:{}", ip[0], ip[1], ip[2], ip[3], port), color::TERM_GREEN));
+                            return (out, true, ShellAction::SetChromeProxy(Some((ip, port))));
+                        }
+                    }
+                    out.push((String::from("Invalid proxy (expected ip:port, e.g. 10.0.2.2:8080)"), color::DOT_RED));
+                    return (out, false, ShellAction::None);
+                }
+                let raw_target = args[0].as_str();
+                let url = if raw_target.starts_with("http://")
+                    || raw_target.starts_with("https://")
+                    || raw_target.starts_with("chrome://")
+                    || raw_target.starts_with("file://")
+                {
+                    String::from(raw_target)
+                } else {
+                    let abs = self.resolve_path(raw_target);
+                    let fs_p = self.to_fs_path(&abs);
+                    if fs::read(fs_p).is_some() {
+                        format!("file:///{}", fs_p)
+                    } else {
+                        String::from(raw_target)
+                    }
+                };
+                out.push((format!("Opening WMOS Chrome -> {}", url), color::TERM_GREEN));
+                return (out, true, ShellAction::OpenChromeUrl(url));
+            }
             "about" => {
-                out.push((String::from("wmos v13.0.1 - macOS Sequoia Personal Desktop OS"), color::TERM_CYAN));
-                out.push((String::from("Wheel + Resize + Smart Trash + Wallpapers + Desktop Shortcuts + POSIX Shell"), color::TEXT_MUTED));
+                out.push((String::from("wmos v14.0.0 - macOS Sequoia Personal Desktop + Chrome + 4K Photo OS"), color::TERM_CYAN));
+                out.push((String::from("Chrome Browser + Linux/Mac/Win Pkg Compat + 4K JPEG/PNG/GIF/BMP/TGA/PPM Wallpapers"), color::TEXT_MUTED));
             }
             "reboot" => {
                 self.push_line("Rebooting system", color::TERM_AMBER);

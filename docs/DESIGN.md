@@ -1,4 +1,4 @@
-# WMOS (`v13.0.1`) 系统设计与架构文档
+# WMOS (`v14.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v13.0.1`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 微内核**个人桌面操作系统**（内置 Apple macOS Sequoia 风格毛玻璃磨砂合成器、4×4 超采样抗锯齿圆角与交通灯、纯整数双线性插值高清壁纸与像素绘制 Squircle 图标集、12×12 中文点阵字体 + 中英双语 UI + 拼音输入法、纯整数 `#![no_std]` PNG 编解码壁纸、Linux `.deb`/`.desktop`/`.AppImage` 与 macOS `.dmg`/`.pkg`/`.app` 双生态应用安装器、Bento 玻璃控制中心/Launchpad 启动台/窗口平铺/通知横幅、以及完整 Mac/Linux POSIX 命令行兼容与可插拔图形外壳）。
+**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v14.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 微内核**个人桌面操作系统**（内置原生 macOS Chrome 风格网页/4K 相片浏览器、Linux `.deb`/macOS `.dmg`/Windows `.exe`+`.msi`+`winget` 跨平台谷歌浏览器与应用安装兼容、支持至 4K UHD `3840×2160` 的 7 格式纯整数相片壁纸引擎 `JPEG/PNG/GIF/BMP/TGA/PPM`、Apple macOS Sequoia 毛玻璃合成器与 Squircle 图标库、12×12 中文点阵字体 + 中英双语 UI + 拼音输入法、Bento 玻璃控制中心/Launchpad 启动台/窗口平铺/通知横幅、以及 `109` 条跨生态 POSIX 命令行兼容与可插拔图形外壳）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -63,14 +63,14 @@ flowchart TD
     Arch --> Loop
     Task --> Loop
     Loop --> Desktop["DesktopState\nkernel/src/gfx/desktop.rs"]
-    Desktop --> FB["Double-Buffered Glass Compositor & Bilinear Blitter\nkernel/src/gfx/{fb,color,png,icons}.rs (Alpha/Blur/4x4 AA/Squircle Icons)"]
-    Desktop --> CJK["12x12 CJK Font + i18n + Pinyin IME\nkernel/src/gfx/{font,font_cjk,i18n,ime}.rs"]
-    Desktop --> Wallpaper["Image Wallpaper Engine\nkernel/src/gfx/wallpaper.rs (/home/wmos/Pictures + /disk/wall.cfg)"]
+    Desktop --> FB["Double-Buffered 4K Glass Compositor & Photo Codecs\nkernel/src/gfx/{fb,color,jpeg,gif,png,icons}.rs (Alpha/Blur/4x4 AA/4K)"]
+    Desktop --> CJK["12x12 CJK Font (916 glyphs) + i18n + Pinyin IME\nkernel/src/gfx/{font,font_cjk,i18n,ime}.rs"]
+    Desktop --> Wallpaper["4K Multi-Format Photo Wallpaper Engine\nkernel/src/gfx/wallpaper.rs (JPEG/PNG/GIF/BMP/TGA/PPM + /disk/wall.cfg)"]
     Desktop --> Shortcuts["Desktop Icons & .lnk/.desktop Shortcuts\nkernel/src/gfx/shortcuts.rs (/home/wmos/Desktop + /disk/desk.cfg)"]
-    Desktop --> Plugin["Pluggable UI Shell Plugins\nkernel/src/gfx/plugin.rs (macOS/Classic/Terminal/Kiosk)"]
+    Desktop --> Plugin["Pluggable UI Shell Plugins\nkernel/src/gfx/plugin.rs (macOS 10-icon Dock/Classic/Terminal/Kiosk)"]
     Desktop --> Kiosk["Full-Screen Kiosk View\nkernel/src/gfx/kiosk.rs"]
-    Desktop --> Apps["9 GUI Apps + Control Center + Launchpad\napps.rs (Finder / TextEdit+IME / Calc / Paint / AppStore / Settings / IoT) & ui.rs"]
-    Desktop --> Shell["Mac/Linux POSIX TerminalState\nkernel/src/shell.rs (106 cmds: apt/dpkg/brew/hdiutil/gsettings/feh/lang)"]
+    Desktop --> Apps["10 GUI Apps + Chrome Browser + Control Center + Launchpad\napps.rs & browser.rs (Finder / TextEdit / Calc / Paint / Store / Settings / IoT / Chrome)"]
+    Desktop --> Shell["Cross-OS POSIX TerminalState\nkernel/src/shell.rs (109 cmds: winget/chrome/apt/dpkg/brew/hdiutil/lang)"]
     Kiosk --> IoT
     Kiosk --> Task
     Kiosk --> FS
@@ -141,13 +141,13 @@ flowchart TD
 | [kernel/src/crypto/mod.rs](../kernel/src/crypto/mod.rs) | 密码学子系统导出：`sha256` |
 | [kernel/src/crypto/sha256.rs](../kernel/src/crypto/sha256.rs) | 纯 Rust `#![no_std]` FIPS 180-4 SHA-256 摘要实现（`Sha256`、`digest`、`hex`、`self_test`） |
 | [kernel/src/ota/mod.rs](../kernel/src/ota/mod.rs) | 自验签 HTTP OTA 下载引擎（`OtaResult`、`pull_verified`） |
-| [kernel/src/pkg/mod.rs](../kernel/src/pkg/mod.rs) | macOS `.app` + Linux `.desktop` 双生态包管理器（`8` 款 `CATALOG` 应用、`/Applications/<Name>.app/Info.plist` + `/usr/share/applications/<id>.desktop` 生成、`/disk/apps.cfg` 持久化与 `.deb`/`.dmg`/`.pkg`/`.desktop`/`.AppImage` 安装） |
-| [kernel/src/shell.rs](../kernel/src/shell.rs) | Mac/Linux POSIX `TerminalState`（管道/重定向/链式执行/目录/`apt`/`dpkg`/`brew`/`hdiutil`/`xdg-open`/`gsettings`/`feh`/`osascript`/`lang`/`wallpaper`/`shortcut`/`desktop`/`106` 条命令、Tab 补全与 `ShellAction`） |
+| [kernel/src/pkg/mod.rs](../kernel/src/pkg/mod.rs) | 跨平台应用包管理器（`9` 款 `CATALOG` 应用含 `google-chrome`、支持 `/Applications/<Name>.app` + `/usr/share/applications/<id>.desktop` + `/Program Files/Google/Chrome/chrome.exe`、`/disk/apps.cfg` 持久化与 `.deb`/`.dmg`/`.pkg`/`.desktop`/`.AppImage`/`.exe`/`.msi` 安装） |
+| [kernel/src/shell.rs](../kernel/src/shell.rs) | 跨平台 POSIX `TerminalState`（管道/重定向/链式执行/`winget`/`chrome`/`google-chrome`/`apt`/`dpkg`/`brew [--cask]`/`hdiutil`/`xdg-open`/`gsettings`/`feh`/`osascript`/`lang`/`wallpaper`/`shortcut`/`desktop`/`109` 条命令、Tab 补全与 `ShellAction`） |
 | [kernel/src/task/mod.rs](../kernel/src/task/mod.rs) | 3 任务 RTOS 优先级调度器（`TaskPriority`）、`global_asm!` 上下文切换与软件看门狗（`WdtStats`、`wdt_kick`） |
 | [kernel/src/user/mod.rs](../kernel/src/user/mod.rs) | 用户态子系统导出：`elf` |
 | [kernel/src/user/elf.rs](../kernel/src/user/elf.rs) | ELF64 `ET_EXEC` 加载器、`UserAddressSpace` 隔离、16 KiB 用户栈与 `run_elf_sandboxed` / `SandboxPolicy` |
 | [kernel/src/net/mod.rs](../kernel/src/net/mod.rs) | `NetConfig`、IPv4/ARP/DHCPv4/ICMP/UDP 协议栈与按需放行的 `httpd::on_tcp_packet` 8080 分发 |
-| [kernel/src/net/tcp.rs](../kernel/src/net/tcp.rs) | 同步 `TcpStream` 状态机、`http_get`、`http_get_body`（`128 KiB` 上限）、MQTT 3.1.1 与 Modbus/TCP（FC `0x03`/`0x06`） |
+| [kernel/src/net/tcp.rs](../kernel/src/net/tcp.rs) | 同步 `TcpStream` 状态机、`http_get`、`http_get_body`（`512 KiB` 上限）、MQTT 3.1.1 与 Modbus/TCP（FC `0x03`/`0x06`） |
 | [kernel/src/net/httpd.rs](../kernel/src/net/httpd.rs) | 可选按需启停嵌入式 HTTP/1.1 `:8080` 服务器（个人模式默认 `ENABLED = false`；`httpd start` 开启） |
 | [kernel/src/iot/mod.rs](../kernel/src/iot/mod.rs) | IoT 设备注册表与统一控制总线（`DeviceKind`、`SmartDevice`、`toggle`、`mcu_send`、`set_endpoint`） |
 | [kernel/src/iot/fleet.rs](../kernel/src/iot/fleet.rs) | `FleetSignage` 远程数字标牌公告存储与 HTTP 同步（`init`、`snapshot`、`sync`） |
@@ -174,23 +174,26 @@ flowchart TD
 | [kernel/src/drivers/ps2.rs](../kernel/src/drivers/ps2.rs) | 8042 PS/2 双端口控制器初始化与 IntelliMouse 滚轮协议探测（`200/100/80` + `0xF2`） |
 | [kernel/src/drivers/keyboard.rs](../kernel/src/drivers/keyboard.rs) | Set 1 + `0xE0` + `LEFT_CTRL` + `LEFT_ALT` 键盘扫描码解码（含 `F1..F5`/`Ctrl+Space`/`Alt+Tab`/`Home`/`End`/`Delete`/`Ctrl(u8)`）与 128 槽 SPSC 队列 |
 | [kernel/src/drivers/mouse.rs](../kernel/src/drivers/mouse.rs) | IRQ12 3/4 字节 PS/2 IntelliMouse 包同步解码与原子坐标/滚轮增量状态 |
-| [kernel/src/gfx/mod.rs](../kernel/src/gfx/mod.rs) | 图形层导出：`apps`、`clipboard`、`color`、`desktop`、`fb`、`font`、`font_cjk`、`i18n`、`icons`、`ime`、`kiosk`、`plugin`、`png`、`shortcuts`、`ui`、`wallpaper` 及 `DesktopState` |
+| [kernel/src/gfx/mod.rs](../kernel/src/gfx/mod.rs) | 图形层导出：`apps`、`browser`、`clipboard`、`color`、`desktop`、`fb`、`font`、`font_cjk`、`gif`、`i18n`、`icons`、`ime`、`jpeg`、`kiosk`、`plugin`、`png`、`shortcuts`、`ui`、`wallpaper` 及 `DesktopState` |
+| [kernel/src/gfx/browser.rs](../kernel/src/gfx/browser.rs) | 纯整数 `#![no_std]` macOS Chrome 风格浏览器（最多 4 标签、Omnibox、HTTP/1.0 + RFC-1035 UDP DNS 抓取、纯整数 HTML 排版、`https://` 边界横幅与代理回退、`file:///` 4K 相片预览与 `[设为桌面壁纸]`） |
 | [kernel/src/gfx/clipboard.rs](../kernel/src/gfx/clipboard.rs) | IRQ 安全全局共享文本剪贴板（联动 `TextEdit` `Ctrl+C`/`Ctrl+V` 与 Shell `pbcopy`/`pbpaste`） |
 | [kernel/src/gfx/color.rs](../kernel/src/gfx/color.rs) | RGBX/BGRX 打包/解包、`blend`/`lerp`/`lighten`/`darken`、Apple Sequoia 碳灰/瓷白 4 套主题（`Theme::{Dark, Light, Ocean, Amber}`）与黑底白边光标色常量 |
-| [kernel/src/gfx/fb.rs](../kernel/src/gfx/fb.rs) | 双缓冲 RAM 帧缓存、Alpha 混合、4×4 超采样抗锯齿圆角与圆、多层柔化阴影、2-Pass 可分离盒式模糊毛玻璃（`draw_glass_panel`）、8-bit 定点双线性插值缩放与带阴影中英混排文本 |
+| [kernel/src/gfx/fb.rs](../kernel/src/gfx/fb.rs) | 4K 双缓冲 RAM 帧缓存（`MAX_BACKBUFFER_PIXELS = 8_847_360` + 堆安全余量守护、`resolution_tier()`）、Alpha 混合、4×4 超采样抗锯齿、空心柔化阴影、2-Pass 毛玻璃模糊与定点双线性插值 |
 | [kernel/src/gfx/font.rs](../kernel/src/gfx/font.rs) | 95 字符 `8x8` ASCII 字库及中英变宽测量（`char_width`/`text_width`） |
-| [kernel/src/gfx/font_cjk.rs](../kernel/src/gfx/font_cjk.rs) | [tools/gen_cjk_font.ps1](../tools/gen_cjk_font.ps1) 自动生成的 `12x12` Unicode 汉字与中文标点二分查找点阵字库（`891` 字模） |
+| [kernel/src/gfx/font_cjk.rs](../kernel/src/gfx/font_cjk.rs) | [tools/gen_cjk_font.ps1](../tools/gen_cjk_font.ps1) 自动生成的 `12x12` Unicode 汉字与中文标点二分查找点阵字库（`916` 字模） |
+| [kernel/src/gfx/gif.rs](../kernel/src/gfx/gif.rs) | 纯整数 `#![no_std]` GIF87a/GIF89a LZW 解码器（最高 `4096x4096`，支持交错/非交错）与 `encode_gif_16` / `self_test()` |
 | [kernel/src/gfx/i18n.rs](../kernel/src/gfx/i18n.rs) | `zh_CN.UTF-8` / `en_US.UTF-8` 双语运行期切换与 `/disk/lang.cfg` 持久化 |
-| [kernel/src/gfx/icons.rs](../kernel/src/gfx/icons.rs) | 纯整数 Apple 风格光泽渐变 Squircle 矢量/像素图标库（9 大 Dock 应用、8 款商店软件、Macintosh HD、金属网格废纸篓、Aqua 文件夹与菜单栏微图标） |
+| [kernel/src/gfx/icons.rs](../kernel/src/gfx/icons.rs) | 纯整数 Apple 风格光泽渐变 Squircle 像素图标库（10 大 Dock 应用含 4×4 超采样 4 色 Google Chrome、9 款商店软件、Macintosh HD、金属网格废纸篓、Aqua 文件夹与菜单栏微图标） |
 | [kernel/src/gfx/ime.rs](../kernel/src/gfx/ime.rs) | 内置 `#![no_std]` 拼音输入法候选词引擎（联动 `TextEdit` `Ctrl+Space`） |
-| [kernel/src/gfx/png.rs](../kernel/src/gfx/png.rs) | 纯整数 `#![no_std]` PNG 编解码器（`IHDR`/`PLTE`/`IDAT`/`IEND`、DEFLATE 与 5 种 PNG 滤波器） |
-| [kernel/src/gfx/wallpaper.rs](../kernel/src/gfx/wallpaper.rs) | PNG/BMP/PPM 解码与 `240x150` 高清多层山脉雾霭预置壁纸、全屏双线性 `ScreenCache`（`render_subrect` 局部极速恢复）、实时缩略图与 `/disk/wall.cfg` 持久化 |
+| [kernel/src/gfx/jpeg.rs](../kernel/src/gfx/jpeg.rs) | 纯整数 `#![no_std]` Baseline DCT JPEG 编解码器（最高 `4096x4096`、`4:4:4`/`4:2:2`/`4:2:0`、`DRI`/`RST`、流式 MCU 降采样、DC 快速路径、`encode_jpeg_4k_from_grid` 与 `self_test()`） |
+| [kernel/src/gfx/png.rs](../kernel/src/gfx/png.rs) | 纯整数 `#![no_std]` 流式双行重构 PNG 编解码器（支持至 `4096x4096` 4K RGBA 仅需 ~`32 KiB` 行缓冲，含 `IHDR`/`PLTE`/`IDAT`/`IEND`、DEFLATE 与 5 种滤波器） |
+| [kernel/src/gfx/wallpaper.rs](../kernel/src/gfx/wallpaper.rs) | 7 格式 4K 相片壁纸引擎（`.jpg`/`.jpeg`/`.png`/`.gif`/`.bmp`/`.tga`/`.ppm`）、默认 `3840x2160` `sequoia_4k.jpg` + `alpine_sunset.jpg` + `ocean_wave.gif`、动态 `target_dims_for`、全屏 `ScreenCache`、`render_preset_swatch` 与 `/disk/wall.cfg` 持久化 |
 | [kernel/src/gfx/shortcuts.rs](../kernel/src/gfx/shortcuts.rs) | 4 个内置系统桌面图标（双语显示）+ `.lnk` / freedesktop `.desktop` 双向快捷方式解析与 `/disk/desk.cfg` 持久化 |
-| [kernel/src/gfx/plugin.rs](../kernel/src/gfx/plugin.rs) | 可插拔 UI 外壳注册表（`UiShellPlugin`、`26px` 全幅毛玻璃顶栏 + 动态宽度防截断 `macos_menu_layout` + `draw_macos_menubar_only` + `68px` 悬浮毛玻璃 Dock 与分隔线） |
-| [kernel/src/gfx/kiosk.rs](../kernel/src/gfx/kiosk.rs) | 全屏 Kiosk 数字标牌看板视图（深色圆角柔和阴影玻璃卡片、`DISK RO`/`DISK RW` 胶囊徽章、2x 时钟与 Fleet 公告卡） |
+| [kernel/src/gfx/plugin.rs](../kernel/src/gfx/plugin.rs) | 可插拔 UI 外壳注册表（`APP_COUNT = 10`、`UiShellPlugin`、`26px` 毛玻璃顶栏 + 动态宽度 `macos_menu_layout` + `draw_macos_menubar_only` + 10 图标 4K 自适应毛玻璃 Dock） |
+| [kernel/src/gfx/kiosk.rs](../kernel/src/gfx/kiosk.rs) | 全屏 Kiosk 数字标牌看板视图（`v14.0.0` 深色圆角柔和阴影玻璃卡片、`DISK RO`/`DISK RW` 胶囊徽章、2x 时钟与 Fleet 公告卡） |
 | [kernel/src/gfx/ui.rs](../kernel/src/gfx/ui.rs) | `StackBuf<N>`、`Window::draw_themed`（`28px` 渐变高光标题栏、`12x12` 抗锯齿交通灯、多层柔影与右下角缩放手柄）与 `13x19` 黑底白边 macOS `CursorLayer` |
-| [kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs) | 桌面应用：圆角渐变高光按钮、双语 Sequoia `Finder`（网格真实图标）、`TextEdit`（拼音 IME）、苹果橙键列 `CalculatorApp`、`PaintApp`、8 款真实 Squircle 图标 `AppStoreApp`、`SettingsApp` 与 `IotApp` |
-| [kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs) | `DesktopState` 9 窗口合成器（`88x76` 桌面网格、毛玻璃 Bento 控制中心与实时壁纸缩略图、毛玻璃 Launchpad/Spotlight/右键菜单/通知横幅、顶栏单区增量刷新防叠糊） |
+| [kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs) | 桌面应用：双语 Sequoia `Finder`（4K 相片 Quick Look + 双击安装 `.exe`/`.msi`）、`TextEdit`（拼音 IME）、`CalculatorApp`、`PaintApp`、9 款图标 `AppStoreApp`、`SettingsApp`（4×2 视觉相片壁纸图库）与 `IotApp` |
+| [kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs) | `DesktopState` 10 窗口合成器（含 `#9 Chrome`、Bento 控制中心含壁纸格式/4K 标识、毛玻璃 Launchpad/Spotlight/右键菜单/通知横幅、悬层遮挡守护 `has_glass_overlay()`） |
 
 ---
 
@@ -214,7 +217,7 @@ flowchart TD
 | `0x0000_0000_0010_0000` (`MIN_USABLE_PHYS`) .. `4 GiB` (`MAX_PHYS`) | PMM 4 KiB 页帧位图管理区（`[u64; 16384]` = 128 KiB，最多 `1_048_576` 帧，1 MiB 以下保留） | [kernel/src/mem/pmm.rs](../kernel/src/mem/pmm.rs) |
 | `0xffff_8000_0000_0000` (HHDM 基址) | Limine 物理内存直映区，供 VMM 访问四级页表及 AHCI 访问物理 DMA 帧 | [kernel/src/mem/vmm.rs](../kernel/src/mem/vmm.rs) |
 | `0xffff_9000_0000_0000` (`TEST_BASE`, 最多扫描 4096 页) | VMM `self_test()` 动态映射/写入 `0x574D_4F53_CAFE_BABE`/解映射测试虚址段 | [kernel/src/mem/vmm.rs](../kernel/src/mem/vmm.rs) |
-| `0xffff_a000_0000_0000` (`HEAP_START`, 2 MiB .. 32 MiB) | 内核堆区（`MIN_PAGES = 512` .. `MAX_PAGES = 8192`，映射 `PRESENT \| WRITABLE`） | [kernel/src/mem/heap.rs](../kernel/src/mem/heap.rs) |
+| `0xffff_a000_0000_0000` (`HEAP_START`, 2 MiB .. 128 MiB) | 内核堆区（`MIN_PAGES = 512` .. `MAX_PAGES = 32768`，按 `free_frames / 3` 安全封顶，映射 `PRESENT \| WRITABLE`） | [kernel/src/mem/heap.rs](../kernel/src/mem/heap.rs) |
 | `0xffff_b000_0000_0000` (`AHCI_MMIO_VIRT`, 2 页 = 8 KiB) | AHCI HBA BAR5 寄存器映射区（`PRESENT \| WRITABLE \| WRITE_THROUGH \| CACHE_DISABLE`） | [kernel/src/drivers/ahci.rs](../kernel/src/drivers/ahci.rs) |
 | `0xffff_b001_0000_0000` (`E1000_MMIO_VIRT`, 32 页 = 128 KiB) | Intel e1000 NIC BAR0 寄存器映射区（`PRESENT \| WRITABLE \| WRITE_THROUGH \| CACHE_DISABLE`） | [kernel/src/drivers/e1000.rs](../kernel/src/drivers/e1000.rs) |
 | `0xffff_ffff_8000_0000` | 内核 ELF64 高半核代码/只读数据/数据/BSS 映射基址 | [kernel/linker-x86_64.ld](../kernel/linker-x86_64.ld) |
@@ -240,7 +243,7 @@ sequenceDiagram
     participant UI as "Desktop & Kiosk"
 
     Limine->>KMain: "Enter kmain() with HHDM, MemMap, FB"
-    KMain->>KMain: "cli() + serial::init() -> [wmos] boot ok (v13.0.1)"
+    KMain->>KMain: "cli() + serial::init() -> [wmos] boot ok (v14.0.0)"
     KMain->>Arch: "gdt::init() + pic::init() + idt::init() + syscall::init()"
     KMain->>Arch: "com2_init() -> [wmos] com2 mcu uart ok"
     KMain->>Mem: "pmm/vmm/heap init + sha256::self_test() -> [wmos] sha256 self-test ok"
@@ -252,8 +255,8 @@ sequenceDiagram
     KMain->>Bus: "e1000::init() -> [wmos] e1000 ok|skipped"
     KMain->>Net: "net::init() -> [wmos] net ok ip=10.0.2.15"
     KMain->>Sec: "license::init() + self_test() -> [wmos] license ok hw=12HEX tier=COM|PRO|ENT"
-    KMain->>FS: "pkg::init() -> [wmos] pkg ok catalog=8 installed=<n>"
-    KMain->>UI: "wallpaper::init() + shortcuts::init() -> [wmos] wallpaper ok + shortcuts ok"
+    KMain->>FS: "pkg::init() -> [wmos] pkg ok catalog=9 installed=<n>"
+    KMain->>UI: "png/jpeg/gif self_test + wallpaper::init() + shortcuts::init()"
     KMain->>Sec: "sandbox::init() -> [wmos] sandbox ok"
     KMain->>Net: "net::httpd::init() -> [wmos] httpd standby (personal mode)"
     KMain->>IoT: "iot::init() + fleet::init() -> [wmos] iot hub ok devices=4"
@@ -274,7 +277,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 
 | 串口标记 | 输出位置 | 含义与验证要求 |
 | :--- | :--- | :--- |
-| `[wmos] boot ok (v13.0.1)` | `main.rs` | COM1 初始化完成（BIOS/UEFI 必检前缀 `[wmos] boot ok`） |
+| `[wmos] boot ok (v14.0.0)` | `main.rs` | COM1 初始化完成（BIOS/UEFI 必检前缀 `[wmos] boot ok`） |
 | `[wmos] gdt+tss ok` | `main.rs` | 64 位 GDT、TSS 与 IST1 双重错误栈加载完成（BIOS/UEFI 必检） |
 | `[wmos] idt+pic ok` | `main.rs` | 双 8259 PIC 重映射与 256 项 IDT 加载完成（BIOS/UEFI 必检） |
 | `[wmos] syscall+ring3 ok` | `main.rs` | 7 项 GDT（含 Ring-3 段）及 `SYSCALL`/`SYSRET` MSR 配置完成（BIOS/UEFI 必检） |
@@ -318,11 +321,15 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 | `[wmos] fs cat <name> ok` | `shell.rs` | `cat` 成功读取 RAMFS 或 FAT32 磁盘文件（UEFI Boot #1 与 Boot #2 必检） |
 | `[wmos] fs disk write <norm> ok (<B> B)` | `fs/mod.rs` | `write`/`append`/`touch` 成功写入根目录 `/disk/<8.3>` FAT32 文件并刷盘 |
 | `[wmos] fs write blocked (ro)` | `fs/mod.rs` | Kiosk 只读锁（`DISK_READONLY = true`）启用期间拦截 `/disk/` 写/删请求（UEFI Boot #1 必检） |
-| `[wmos] pkg ok catalog=<n> installed=<m>` | `pkg/mod.rs` | macOS `.app` + Linux `.desktop` 包管理器初始化完成并从 `/disk/apps.cfg` 恢复已安装应用（BIOS/UEFI 必检前缀 `[wmos] pkg ok`；Boot #2 必检 `catalog=8 installed=4`） |
+| `[wmos] pkg ok catalog=<n> installed=<m>` | `pkg/mod.rs` | 跨平台包管理器初始化并从 `/disk/apps.cfg` 恢复已安装应用（BIOS/UEFI 必检前缀 `[wmos] pkg ok`；Boot #2 必检 `catalog=9 installed=5`） |
 | `[wmos] png ok` | `main.rs` | 纯整数 PNG 编码->解码往返自检通过（BIOS/UEFI 必检） |
+| `[wmos] jpeg ok` | `main.rs` | 纯整数 Baseline DCT JPEG 编码->解码往返自检通过（BIOS/UEFI 必检） |
+| `[wmos] gif ok` | `main.rs` | 纯整数 GIF89a LZW 编码->解码往返自检通过（BIOS/UEFI 必检） |
 | `[wmos] locale ok lang=<zh_CN.UTF-8\|en_US.UTF-8>` | `i18n.rs` | 双语区域初始化完成（默认 `zh_CN.UTF-8`，BIOS/UEFI 必检前缀 `[wmos] locale ok`） |
 | `[wmos] locale set <zh_CN.UTF-8\|en_US.UTF-8>` | `i18n.rs` | 运行期切换系统语言并持久化 `/disk/lang.cfg` |
-| `[wmos] pkg install <id> ok` / `fmt=<deb\|dmg\|pkg\|desktop\|appimage\|elf>` | `pkg/mod.rs` | 软件包安装并生成 `/Applications/<Name>.app/` 与 `/usr/share/applications/<id>.desktop` |
+| `[wmos] pkg install <id> ok` / `fmt=<deb\|dmg\|pkg\|desktop\|appimage\|exe\|msi\|elf>` | `pkg/mod.rs` | 软件包安装并生成 `/Applications/<Name>.app/`、`/usr/share/applications/<id>.desktop` 及 Windows `/Program Files/` 兼容入口 |
+| `[wmos] chrome fetch ok url=<url> bytes=<n>` | `browser.rs` | WMOS Chrome 通过 e1000 TCP + HTTP/1.0 成功拉取真实网页或相片载荷（UEFI Boot #1 必检） |
+| `[wmos] chrome open url=<url>` | `desktop.rs` | 通过终端 `chrome` / `open http://...` 导航并前置 Google Chrome 窗口（UEFI Boot #1 必检） |
 | `[wmos] window tile <left\|right\|full>` | `desktop.rs` | Sequoia 窗口左半屏/右半屏/全屏平铺完成 |
 | `[wmos] launchpad <open\|close>` | `desktop.rs` | `F5` / 控制中心打开或关闭 Launchpad 全屏启动台 |
 | `[wmos] pkg remove <id> ok` | `pkg/mod.rs` | 卸载 `.app` 捆绑包并同步更新 `/disk/apps.cfg` 成功 |
@@ -330,7 +337,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 | `[wmos] trash move <src> -> <dst>` | `fs/mod.rs` | 文件、目录或 `.app` 移入 `.Trash` 废纸篓并记录 `TRASH_ORIG` 原始父路径完成 |
 | `[wmos] trash restore <base> -> <target>` | `fs/mod.rs` | 从 `.Trash` 按原路径/指定目标还原文件或目录成功 |
 | `[wmos] trash empty count=<n>` | `fs/mod.rs` | 清空 `.Trash` 并释放 `<n>` 条项目 |
-| `[wmos] wallpaper ok source=<src> (<w>x<h>)` | `wallpaper.rs` | 预置 `.bmp` 壁纸与 `/disk/wall.cfg` 持久化恢复完成（BIOS/UEFI 必检前缀 `[wmos] wallpaper ok`；Boot #2 必检 `source=home/wmos/Pictures/sequoia.bmp`） |
+| `[wmos] wallpaper ok source=<src> (<w>x<h>)` | `wallpaper.rs` | 预置 4K JPEG/PNG/GIF/BMP 相片壁纸与 `/disk/wall.cfg` 持久化恢复完成（BIOS/UEFI 必检前缀 `[wmos] wallpaper ok`；Boot #2 必检 `source=home/wmos/Pictures/sequoia_4k.jpg`） |
 | `[wmos] wallpaper set <src> (<w>x<h>)` / `gradient` | `wallpaper.rs` | 运行期设置图片壁纸或渐变壁纸并持久化 `/disk/wall.cfg` |
 | `[wmos] wallpaper fit=<cover\|stretch\|tile>` | `wallpaper.rs` | 切换壁纸适配缩放模式并持久化 `/disk/wall.cfg` |
 | `[wmos] shortcuts ok built_in=4 user=<n>` | `shortcuts.rs` | 桌面图标与 `/disk/desk.cfg` 用户快捷方式恢复完成（BIOS/UEFI 必检前缀 `[wmos] shortcuts ok`；Boot #2 必检 `built_in=4 user=2`） |
@@ -384,7 +391,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **VMM 与 `UserAddressSpace`（[vmm.rs](../kernel/src/mem/vmm.rs)）**：
   - 支持 `USER_ACCESSIBLE = 1 << 2`、`WRITE_THROUGH = 1 << 3` 与 `CACHE_DISABLE = 1 << 4`；导出 `hhdm_offset()`、`kernel_cr3()` 与 `write_cr3()`。
   - `UserAddressSpace` 通过 `create_user_space()` 分配独立 PML4，清零低半部 `0..256` 并复制内核高半部 `256..512`；`map_user_page` / `ensure_user_page` 按需分配并跟踪全部页表帧与用户数据帧至 `owned_frames`，`Drop` 时自动归还所有物理帧至 PMM。
-- **Heap（[heap.rs](../kernel/src/mem/heap.rs)）**：映射 `2 MiB .. 32 MiB`（`MIN_PAGES = 512` .. `MAX_PAGES = 8192`）于 `HEAP_START = 0xFFFF_A000_0000_0000`，`AllocHeader` 支持任意对齐无泄漏合并释放，从容支撑 4 MiB 双缓冲帧缓存与 4 MiB 全屏双线性壁纸缓存。
+- **Heap（[heap.rs](../kernel/src/mem/heap.rs)）**：映射 `2 MiB .. 128 MiB`（`MIN_PAGES = 512` .. `MAX_PAGES = 32768`，按可用物理页 `free_frames / 3` 安全封顶）于 `HEAP_START = 0xFFFF_A000_0000_0000`，`AllocHeader` 支持任意对齐无泄漏合并释放，可支撑 4K UHD `3840×2160` 双缓冲帧缓存（`33 MiB`）与 4K 相片解码缓存。
 
 ### 5.3 PCI 枚举、AHCI SATA DMA 与 Intel e1000 网卡驱动（`kernel/src/drivers/`）
 
@@ -447,7 +454,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - `ping(target_ip, seq)` 构造 `ICMP_ECHO_ID = 0x574D` 请求并返回 RTT（毫秒）；`send_udp` 与 `udp_exchange(dst_ip, dst_port, payload, timeout_ticks)` 支持单向发送以及基于 `40000..=49999` 临时端口的请求-应答交换。
 - **同步 TCP 状态机、HTTP/1.0、MQTT 3.1.1 与 Modbus/TCP（[net/tcp.rs](../kernel/src/net/tcp.rs)）**：
   - `TcpStream` 基于 `pseudo_header_checksum` 与 `send_ipv4_packet` 实现 `connect()`（`SYN` -> `SYN|ACK` -> `ACK`）、`send_all()`（`PSH|ACK` 分片与 `ACK` 确认）、`recv_until_close()` / `recv_some()` 与 `close()`（`FIN|ACK`），在等待报文期间转发非 TCP 帧至 `handle_non_tcp_frame` 以保持 ARP/ICMP 响应。
-  - `http_get(dst_ip, port, path)` 与 `http_get_body(dst_ip, port, path)` 均发送 `HTTP/1.0 GET`（`Connection: close`），`MAX_HTTP_BYTES = 128 * 1024`（`128 KiB`，支持拉取 OTA ELF64 二进制载荷）；其中 `http_get_body` 额外校验 `HTTP/1.x 200` 状态行并返回原始 `Vec<u8>` 正文。
+  - `http_get(dst_ip, port, path)` 与 `http_get_body(dst_ip, port, path)` 均发送 `HTTP/1.0 GET`（`Connection: close`），`MAX_HTTP_BYTES = 512 * 1024`（`512 KiB`，支持拉取网页、OTA ELF64 及远程相片载荷）；其中 `http_get_body` 额外校验 `HTTP/1.x 200` 状态行并返回原始 `Vec<u8>` 正文。
   - `mqtt_publish(broker_ip, port, topic, payload)` 构造 MQTT 3.1.1 `CONNECT`（`0x10`、协议级别 `4`、Clean Session `0x02`、保活 `60`、`clientId = "wmos-v6"`），校验 `CONNACK`（`0x20` 返回码 `0x00`），随后发送 QoS-0 `PUBLISH`（`0x30` + varint 剩余长度）及 `DISCONNECT`（`0xE0 0x00`）。
   - **工业 Modbus/TCP 客户端**：使用 `MODBUS_TX_ID` 自增 16 位事务号、MBAP Protocol ID `0x0000` 与 6 字节 PDU 长度封装标准帧：`modbus_read_holding(dst_ip, port, unit, start_addr, count)` 支持 `1..=32` 路功能码 `0x03`（读保持寄存器）并校验事务号/功能码/字节数后返回 `Vec<u16>`；`modbus_write_single(dst_ip, port, unit, reg_addr, value)` 发送功能码 `0x06`（写单保持寄存器）并严格校验 12 字节回显。
 - **嵌入式 HTTP/1.1 `:8080` 按需服务（[net/httpd.rs](../kernel/src/net/httpd.rs)）**：
@@ -554,6 +561,15 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - 新增 [icons.rs](../kernel/src/gfx/icons.rs)，为全部 9 个内置应用（含经典双色微笑 Finder、银灰外框 EKG 监视器、银框终端、黄顶便签、苹果橙键计算器、调色板画板、蓝底白 `A` 商店、钛银齿轮设置、智能家居）、8 款商店软件及桌面图标（铝制 Macintosh HD、雪山相册、空/满纸团金属网格废纸篓、Aqua 蓝文件夹）绘制带高光与柔影的真实 Squircle 图标。
   - `Window::draw_themed` 升级为 `28px` 渐变高光标题栏 + 1px 顶部玻璃高光 + `12×12` 抗锯齿交通灯；`ICON_CELL_W` 扩至 `88px`（`left_strip = 102`）修复 `系统性能跑分` 截断；默认 `App Store` 窗口扩宽至 `544×380` 完整展示全部副标题与真实图标；控制中心升级为 `284×248` macOS Bento 2×2 毛玻璃磁贴 + 实时双线性壁纸预览卡 + 图形化分屏控制；`Kiosk` 看板同步升级为圆角柔影暗黑玻璃卡片风格，`sw_vers` 升级至 `13.0.1`（`26M1301`）。
 
+### 5.16 跨平台 Google Chrome 兼容、原生 Chrome 浏览器与 4K 多格式相片壁纸引擎（`v14.0.0`）
+
+- **128 MiB 4K 堆与 7 格式流式相片解码器（[heap.rs](../kernel/src/mem/heap.rs), [fb.rs](../kernel/src/gfx/fb.rs), [jpeg.rs](../kernel/src/gfx/jpeg.rs), [gif.rs](../kernel/src/gfx/gif.rs), [png.rs](../kernel/src/gfx/png.rs), [wallpaper.rs](../kernel/src/gfx/wallpaper.rs)）**：
+  - `heap.rs` 将上限扩至 `MAX_PAGES = 32768`（`128 MiB`）并按 `free_frames / 3` 动态缩放；`fb.rs` 将双缓冲像素上限扩至完整 4K（`MAX_BACKBUFFER_PIXELS = 8_847_360`），仅当 `heap::stats().free_bytes >= needed + 16 MiB` 时分配，并提供 `Framebuffer::resolution_tier()`（`4K UHD` / `2K QHD` / `1080p FHD` / `HD` / `SD`）。
+  - `jpeg.rs` 实现纯整数 Baseline DCT JPEG 编解码（支持至 `4096x4096`、`4:4:4`/`4:2:2`/`4:2:0`、`DRI`/`RST`、流式 MCU 降采样与 DC 快速路径），`encode_jpeg_4k_from_grid` 开机生成标准 `3840x2160` 4K UHD JPEG 壁纸 `sequoia_4k.jpg`；`gif.rs` 实现纯整数 GIF87a/89a LZW 编解码（含交错扫描行）；`png.rs` 改用 2 行滑动重构缓冲（4K RGBA 仅占约 `32 KiB`）；`wallpaper.rs` 补充无压缩/RLE TGA 解码，统一支持 `.jpg`/`.jpeg`/`.png`/`.gif`/`.bmp`/`.tga`/`.ppm` 7 种相片格式并记录 `src_width`/`src_height`/`format` 原图元数据，提供 `render_preset_swatch` 供 `SettingsApp` 渲染 4×2 预览图库。
+- **跨平台 Google Chrome 包兼容与原生 Chrome-UI 浏览器（[browser.rs](../kernel/src/gfx/browser.rs), [pkg/mod.rs](../kernel/src/pkg/mod.rs), [icons.rs](../kernel/src/gfx/icons.rs), [desktop.rs](../kernel/src/gfx/desktop.rs), [shell.rs](../kernel/src/shell.rs)）**：
+  - `pkg/mod.rs` 将 `CATALOG` 扩至 `9` 款（新增 `google-chrome` / `GoogleChrome.app`，`launch_app_idx: Some(9)`），`find_spec` 统一映射 `google-chrome-stable`/`chrome`/`chromium`/`Google.Chrome`/`ChromeSetup.exe`/`GoogleChrome.dmg` 别名；`install_from_file` 新增 Windows `.exe`/`.msi`/`MZ` 支持，写入 `/Program Files/Google/Chrome/chrome.exe` 与 `/usr/bin/google-chrome-stable` 兼容入口并持久化至 `/disk/apps.cfg`；`fs/mod.rs` 预置 `google-chrome-stable.deb`、`GoogleChrome.dmg`、`ChromeSetup.exe`。
+  - `browser.rs` 实现桌面应用 `#9`（`APP_COUNT = 10`）：最多 4 个圆角标签页、可编辑 Omnibox、`Ctrl+L/T/W/R` 快捷键与滚轮滚动、5 项本地化书签、`chrome://newtab|version|bookmarks`、`file:///` 文本与 4K 相片预览及一键 `[设为桌面壁纸]`、`https://` 诚实无 TLS 1.3 边界提示 + 一键 HTTP/代理回退，以及 `http://` 真实 e1000 TCP + RFC-1035 UDP DNS（`10.0.2.3:53`）网页抓取与 `PageBlock` 排版；`icons.rs` 新增 4×4 超采样纯整数 4 色 Google Chrome Squircle 图标；`shell.rs` 扩充至 `109` 条命令（新增 `winget`、`chrome`、`google-chrome`），`sw_vers` 升级至 `14.0.0`（`26M1400`）。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
@@ -563,19 +579,20 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - 在编译内核、打包镜像前增加 `python3 --version` 与 `python3 -m py_compile tools/wmos_agent_sdk.py` 检查，完整通过 `./scripts/verify-qemu.sh` 后上传 `wmos-images` 与 `wmos-ci-logs-and-preview`（含 `qemu-bios.log`、`qemu-uefi.log`、`boot-preview.png`、`kiosk-preview.png`）；当触发源为 `v*` 标签（`startsWith(github.ref, 'refs/tags/v')`）时，自动执行 `Publish GitHub Release`（`softprops/action-gh-release@v2`，启用 `generate_release_notes: true` 与 `fail_on_unmatched_files: true`），向 `WMOS ${{ github.ref_name }}` 发布全部 `8` 项 Release 资产。
 - **镜像打包（[scripts/build-images.sh](../scripts/build-images.sh)）**：先将 `user/hello.S` 静态汇编链接为 `dist/hello.elf` 并拷贝至 `iso_root/bin/hello.elf` 与 `::/bin/hello.elf`，随后生成 Hybrid BIOS+UEFI `dist/wmos.iso`、64 MiB GPT（`ef02` 分区 1 `2048:4095` + `ef00` FAT32 分区 2 `4096:+60M`）`dist/wmos.img`、`wmos.qcow2`、`wmos.vmdk`、`wmos.vhd` 与 `SHA256SUMS.txt`。
 - **QEMU 双模式、Mock Hub、授权/沙箱交互与 `hostfwd` Python SDK 闭环（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
-  - **`[1/3]` Legacy BIOS**：`dist/wmos.iso` 校验全部 `31` 项基础启动/初始化标记（包含 `[wmos] pkg ok`、`[wmos] png ok`、`[wmos] locale ok`、`[wmos] wallpaper ok`、`[wmos] shortcuts ok`、`[wmos] mouse wheel=`、`[wmos] httpd standby (personal mode)` 与 `[wmos] ui plugin=macos`）且无 `PANIC`/`EXCEPTION`。
-  - **`[2/3]` UEFI (OVMF) Boot #1 + Mock Hub + Linux/macOS 双生态兼容性 + 中文桌面与控制中心 + Kiosk**：保留全部网络/IoT/Modbus/OTA/Fleet/FAT32/License/Sandbox 验证，新增验证 `locale`/`lang en|zh`、`cat /home/wmos/Documents/cn_guide.txt`、`gsettings`、`feh --bg-fill /home/wmos/Pictures/cupertino.png`、`apt search neovim`、`apt install -y weather --desktop`、`dpkg -i /home/wmos/Downloads/demo-tool.deb`、`xdg-open /home/wmos/Downloads/sample.desktop`、`osascript` 通知、`desktop tile right`、`launchpad` 与 `controlcenter`，导出 `dist/boot-preview.png` 与 `dist/kiosk-preview.png`。
-  - **`[3/3]` UEFI (OVMF) Boot #2 冷重启持久化 + `/disk/{lang,apps,wall,desk}.cfg` 恢复**：验证冷重启自动恢复 `[wmos] locale ok lang=zh_CN.UTF-8`、`[wmos] pkg ok catalog=8 installed=4`、`[wmos] wallpaper ok source=home/wmos/Pictures/cupertino.png`、`[wmos] shortcuts ok built_in=4 user=3` 及 `hostfwd` Python SDK 冒烟测试。
+  - **`[1/3]` Legacy BIOS**：`dist/wmos.iso` 校验全部 `33` 项基础启动/初始化标记（包含 `[wmos] png ok`、`[wmos] jpeg ok`、`[wmos] gif ok`、`[wmos] pkg ok`、`[wmos] locale ok`、`[wmos] wallpaper ok`、`[wmos] shortcuts ok`、`[wmos] mouse wheel=`、`[wmos] httpd standby (personal mode)` 与 `[wmos] ui plugin=macos`）且无 `PANIC`/`EXCEPTION`。
+  - **`[2/3]` UEFI (OVMF) Boot #1 + Mock Hub + Chrome 真实网页抓取 + 4K 相片壁纸 + 跨平台安装包 + Kiosk**：验证 `wallpaper set alpine|ocean_wave.gif|4k`、`winget install Google.Chrome`、`dpkg -i google-chrome-stable.deb`、`hdiutil attach GoogleChrome.dmg`、`winget install ChromeSetup.exe` 与 `chrome http://10.0.2.2:18080/welcome.html` 真实 HTML 抓取渲染，并保留全部既有网络/IoT/Modbus/OTA/Fleet/FAT32/License/Sandbox/CJK/Trash/ControlCenter 验证，导出 `dist/boot-preview.png` 与 `dist/kiosk-preview.png`。
+  - **`[3/3]` UEFI (OVMF) Boot #2 冷重启持久化 + `/disk/{lang,apps,wall,desk}.cfg` 恢复**：验证冷重启自动恢复 `[wmos] locale ok lang=zh_CN.UTF-8`、`[wmos] pkg ok catalog=9 installed=5`、`[wmos] wallpaper ok source=home/wmos/Pictures/sequoia_4k.jpg`、`[wmos] shortcuts ok built_in=4 user=3` 及 `hostfwd` Python SDK 冒烟测试。
 
 ---
 
 ## 7. 已知边界与后续演进路线
 
-### 当前已知边界（`v13.0.1`）
+### 当前已知边界（`v14.0.0`）
 
+- **第三方商业二进制与浏览器引擎边界**：未修改的官方 Linux/macOS/Windows Google Chrome（300+ MB Chromium 二进制）依赖数百项 POSIX/Darwin/Win32 系统调用、glibc/Cocoa/Win32 GUI、多进程沙箱与 GPU Skia，无法直接运行在 `#![no_std]` 微内核中；WMOS 通过兼容三端包管理命令/安装包格式与内置纯 Rust `BrowserApp`（HTTP/1.0 + HTML + 本地 4K 相片预览）提供桌面浏览能力，访问 `https://` 站点需配置外部 HTTP 代理（`chrome --proxy <ip:port>`），尚未内置裸机 TLS 1.3 与 JavaScript 引擎。
 - **HTTP API 与传输安全边界**：嵌入式 `httpd`（端口 `8080`）提供明文 `HTTP/1.1`（`MAX_CONNS = 8`，请求缓冲上限 `8192 B`）与静态能力头鉴权，尚未内置 TLS 或非对称令牌；物联网主动出站客户端仍保持同步单连接停等状态机且 COM2 采用 PIT 轮询。
-- **沙箱隔离与快照介质边界**：`snap_*` 快照针对 RAMFS 内存文件树（最多 `16` 份，审计日志最多 `64` 条），不自动快照物理 FAT32 `/disk/` 扇区；Ring-3 系统调用继续保持同步执行与 `4` 个基础调用（`SYS_WRITE`/`SYS_GETPID`/`SYS_UPTIME`/`SYS_EXIT`），`SandboxPolicy` 目前限定总系统调用配额与写权限。
-- **硬件授权与调度边界**：硬件绑定指纹与授权签名依赖对称 SHA-256（无外部 PKI 公钥验证，适用于离线边缘固件保护）；内核仍运行于 BSP 单核协作式优先级轮转调度（`yield_now()`）与 `4 GiB` PMM 位图范围。
+- **相片格式与 4K 内存边界**：原生支持 Baseline JPEG（渐进式 Progressive JPEG 与 WebP/HEIC 尚未支持）、PNG、GIF87a/89a（静态首帧）、BMP（24/32-bit）、TGA、PPM，源图上限 `4096×4096`；4K 原生双缓冲在宿主虚拟机 RAM `>= 256 MiB` 时受 `free_bytes >= needed + 16 MiB` 守护自动按需开启。
+- **沙箱隔离与硬件授权边界**：`snap_*` 快照针对 RAMFS 内存文件树（最多 `16` 份，审计日志最多 `64` 条）；Ring-3 系统调用保持 `4` 个基础调用与配额拦截；内核运行于 BSP 单核协作式优先级轮转调度与 `4 GiB` PMM 位图范围。
 
 ### 后续演进路线
 

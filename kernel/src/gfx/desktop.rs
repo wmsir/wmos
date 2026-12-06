@@ -13,6 +13,7 @@ use crate::gfx::apps::{
     AppStoreAction, AppStoreApp, CalculatorApp, FilesAction, FilesApp, IotApp, NotepadApp,
     PaintAction, PaintApp, SettingsAction, SettingsApp,
 };
+use crate::gfx::browser::{BrowserAction, BrowserApp};
 use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
 use crate::gfx::{font, i18n, icons};
@@ -42,7 +43,7 @@ const PAGE_SIZE: u64 = 4096;
 const CLASSIC_START_X: usize = 8;
 const CLASSIC_START_W: usize = 196;
 const CLASSIC_ITEM_H: usize = 20;
-const CLASSIC_ITEM_COUNT: usize = 13;
+const CLASSIC_ITEM_COUNT: usize = 14;
 const ICON_CELL_W: usize = 88;
 const ICON_CELL_H: usize = 76;
 
@@ -119,6 +120,7 @@ pub struct DesktopState {
     store: AppStoreApp,
     settings: SettingsApp,
     iot: IotApp,
+    browser: BrowserApp,
     menu_open: Option<usize>,
     spotlight_open: bool,
     spotlight_query: String,
@@ -177,6 +179,7 @@ impl DesktopState {
             WindowVis::Closed,
             WindowVis::Closed,
             WindowVis::Closed,
+            WindowVis::Closed,
         ];
         let mut desktop = Self {
             fb,
@@ -190,7 +193,7 @@ impl DesktopState {
             maximized: [false; WIN_COUNT],
             saved_rects: default_rects,
             default_rects,
-            z_order: [2, 3, 4, 5, 6, 7, 8, 0, 1],
+            z_order: [2, 3, 4, 5, 6, 7, 8, 9, 0, 1],
             cursor: CursorLayer::new(),
             terminal,
             finder: FilesApp::new(),
@@ -200,6 +203,7 @@ impl DesktopState {
             store: AppStoreApp::new(),
             settings: SettingsApp::new(),
             iot: IotApp::new(),
+            browser: BrowserApp::new(),
             menu_open: None,
             spotlight_open: false,
             spotlight_query: String::new(),
@@ -446,6 +450,14 @@ impl DesktopState {
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
                 return;
             }
+            if self.vis[9] == WindowVis::Open && self.wins[9].active && self.browser.wants_keyboard() {
+                if self.browser.handle_key(ev) {
+                    let pal = self.theme.palette();
+                    self.browser.render(&mut self.fb, &self.wins[9], pal);
+                    self.present_window_dirty(9, mx, my);
+                    return;
+                }
+            }
         }
 
         let need_open_or_focus = self.vis[1] != WindowVis::Open || !self.wins[1].active;
@@ -467,6 +479,28 @@ impl DesktopState {
                     self.finder.refresh();
                 }
                 self.open_and_focus(app_idx);
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+            }
+            ShellAction::OpenChromeUrl(url) => {
+                if self.ui_plugin == UiPluginId::Terminal {
+                    self.set_ui_plugin(UiPluginId::MacOs);
+                }
+                self.browser.navigate(&url);
+                crate::serial_println!("[wmos] chrome open url={}", self.browser.active_url());
+                self.open_and_focus(9);
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+            }
+            ShellAction::SetChromeProxy(proxy_opt) => {
+                match proxy_opt {
+                    Some((ip, port)) => self.browser.set_proxy(ip, port),
+                    None => self.browser.clear_proxy(),
+                }
+                let desc = self.browser.proxy_str();
+                self.notify(i18n::tr("Chrome Proxy", "Chrome 代理"), &desc);
                 self.redraw_scene_to_backbuffer();
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
                 self.fb.present_all();
@@ -640,6 +674,10 @@ impl DesktopState {
                         if self.store.scroll_by(wheel) {
                             dirty_win = Some(6);
                         }
+                    }
+                    9 => {
+                        self.browser.scroll_by(-(wheel as isize) * 3);
+                        dirty_win = Some(9);
                     }
                     _ => {}
                 }
@@ -946,6 +984,30 @@ impl DesktopState {
                                         8 => {
                                             if self.iot.handle_mouse(&self.wins[8], mx, my, true) {
                                                 dirty_win = Some(8);
+                                            }
+                                        }
+                                        9 => {
+                                            let (changed, bact) =
+                                                self.browser.handle_mouse(&self.wins[9], mx, my, true);
+                                            match bact {
+                                                BrowserAction::SetWallpaper(path) => {
+                                                    if wallpaper::set_from_path(&path).is_ok() {
+                                                        self.notify(
+                                                            i18n::tr("Wallpaper Updated", "桌面壁纸已更新"),
+                                                            &path,
+                                                        );
+                                                    }
+                                                    need_full_redraw = true;
+                                                }
+                                                BrowserAction::OpenFile(path) => {
+                                                    self.notepad.open_file(&path);
+                                                    self.open_and_focus(3);
+                                                    need_full_redraw = true;
+                                                }
+                                                BrowserAction::None if changed => {
+                                                    dirty_win = Some(9);
+                                                }
+                                                BrowserAction::None => {}
                                             }
                                         }
                                         _ => {}
@@ -1550,6 +1612,7 @@ impl DesktopState {
                 .settings
                 .render(&mut self.fb, &self.wins[7], self.ui_plugin, self.theme, pal),
             8 => self.iot.render(&mut self.fb, &self.wins[8]),
+            9 => self.browser.render(&mut self.fb, &self.wins[9], pal),
             _ => {}
         }
     }
@@ -1602,6 +1665,7 @@ impl DesktopState {
                 "App Store",
                 "System Settings",
                 "IoT Hub",
+                "Google Chrome",
                 "UI: macOS Desktop",
                 theme_buf.as_str(),
                 "Reboot System",
@@ -1609,12 +1673,12 @@ impl DesktopState {
             ];
             for (i, &label) in labels.iter().enumerate() {
                 let iy = sy + 4 + i * CLASSIC_ITEM_H;
-                if i == 9 || i == 11 {
+                if i == 10 || i == 12 {
                     self.fb.draw_hline(sx + 6, iy, sw - 12, pal.win_border);
                 }
-                let fg = if i >= 11 {
+                let fg = if i >= 12 {
                     color::TERM_AMBER
-                } else if i == 9 || i == 10 {
+                } else if i == 10 || i == 11 {
                     pal.accent_bright
                 } else if i < WIN_COUNT && self.vis[i] == WindowVis::Open {
                     color::TERM_CYAN
@@ -1707,6 +1771,7 @@ impl DesktopState {
             "App Store",
             "System Settings",
             "IoT Hub",
+            "Google Chrome",
         ];
         const TITLES_ZH: [&str; WIN_COUNT] = [
             "活动监视器",
@@ -1718,6 +1783,7 @@ impl DesktopState {
             "应用商店",
             "系统设置",
             "智能物联",
+            "谷歌浏览器 Chrome",
         ];
         let zh = i18n::is_zh();
         for i in 0..WIN_COUNT {
@@ -1956,7 +2022,12 @@ impl DesktopState {
         }
         self.fb.draw_rounded_rect_outline_alpha(cx + pad + 8, y_wall + 8, 56, 36, 4, color::WHITE, 96);
         let wp = wallpaper::info();
-        let wp_short = wp.source.rsplit('/').next().unwrap_or(wp.source.as_str());
+        let wp_short = if wp.is_image {
+            let tag = if wp.src_width >= 3840 && wp.src_height >= 2160 { " 4K" } else { "" };
+            format!("{} {}x{}{}", wp.format, wp.src_width, wp.src_height, tag)
+        } else {
+            String::from("Gradient")
+        };
         self.fb.draw_str_clipped(
             cx + pad + 72,
             y_wall + 12,
@@ -1969,7 +2040,7 @@ impl DesktopState {
             cx + pad + 72,
             y_wall + 29,
             full_w.saturating_sub(142),
-            wp_short,
+            &wp_short,
             pal.text_muted,
             None,
         );
@@ -2213,19 +2284,19 @@ impl DesktopState {
             let idx = (my - (sy + 4)) / CLASSIC_ITEM_H;
             self.menu_open = None;
             match idx {
-                0..=8 => {
+                0..=9 => {
                     if idx == 2 {
                         self.finder.refresh();
                     }
                     self.open_and_focus(idx);
                 }
-                9 => self.set_ui_plugin(UiPluginId::MacOs),
-                10 => self.set_theme(self.theme.next()),
-                11 => {
+                10 => self.set_ui_plugin(UiPluginId::MacOs),
+                11 => self.set_theme(self.theme.next()),
+                12 => {
                     crate::serial_println!("[wmos] reboot requested");
                     cpu::reboot();
                 }
-                12 => {
+                13 => {
                     crate::serial_println!("[wmos] poweroff requested");
                     cpu::shutdown();
                 }
@@ -2876,13 +2947,22 @@ fn compute_initial_windows(
     let sh = 380usize.min(wh.saturating_sub(20));
     let r6 = (wx + ww.saturating_sub(sw) / 2, wy + wh.saturating_sub(sh) / 2, sw, sh);
 
-    let cfgw = 460usize.min(ww.saturating_sub(32));
-    let cfgh = 330usize.min(wh.saturating_sub(20));
+    let cfgw = 480usize.min(ww.saturating_sub(32));
+    let cfgh = 340usize.min(wh.saturating_sub(20));
     let r7 = (wx + ww.saturating_sub(cfgw) / 2, wy + wh.saturating_sub(cfgh) / 2, cfgw, cfgh);
 
     let iw = 470usize.min(ww.saturating_sub(32));
     let ih = 320usize.min(wh.saturating_sub(24));
     let r8 = (wx + 84, wy + 30, iw, ih);
+
+    let bw = 594usize.min(ww.saturating_sub(left_strip + 24));
+    let bh = 448usize.min(wh.saturating_sub(24));
+    let bx = if ww >= 1000 {
+        wx + left_strip + 18
+    } else {
+        wx + ww.saturating_sub(bw) / 2
+    };
+    let r9 = (bx, wy + 18, bw, bh);
 
     let wins = [
         Window { x: r0.0, y: r0.1, w: r0.2, h: r0.3, title: "Activity Monitor", active: false },
@@ -2894,9 +2974,10 @@ fn compute_initial_windows(
         Window { x: r6.0, y: r6.1, w: r6.2, h: r6.3, title: "App Store", active: false },
         Window { x: r7.0, y: r7.1, w: r7.2, h: r7.3, title: "System Settings", active: false },
         Window { x: r8.0, y: r8.1, w: r8.2, h: r8.3, title: "IoT Hub", active: false },
+        Window { x: r9.0, y: r9.1, w: r9.2, h: r9.3, title: "Google Chrome", active: false },
     ];
 
-    (wins, [r0, r1, r2, r3, r4, r5, r6, r7, r8])
+    (wins, [r0, r1, r2, r3, r4, r5, r6, r7, r8, r9])
 }
 
 fn draw_clipped_line(
@@ -2942,7 +3023,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v13.0.1 (x86_64 Personal)",
+        "OS      : wmos v14.0.0 (x86_64 Personal)",
         pal.text_primary,
     );
     y += line_step;
