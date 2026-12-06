@@ -931,7 +931,7 @@ impl ChatApp {
             let (sub, col) = match snap.wan_state {
                 WanState::Connected => (
                     format!(
-                        "TCP {}:{} ({}ms) {}",
+                        "{}:{} {}ms {}",
                         snap.wan_host, snap.wan_port, snap.wan_rtt_ms, snap.wan_server_name
                     ),
                     qq_blue,

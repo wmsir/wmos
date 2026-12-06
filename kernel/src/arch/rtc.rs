@@ -107,3 +107,17 @@ pub fn read() -> RtcDateTime {
         second,
     }
 }
+
+/// Converts the current hardware CMOS RTC clock into a pure-integer Unix timestamp (seconds since 1970-01-01).
+pub fn unix_timestamp() -> i64 {
+    let dt = read();
+    let y = dt.year as i64 - if dt.month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = dt.month.clamp(1, 12) as u64;
+    let d = dt.day.clamp(1, 31) as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + (doe as i64) - 719_468;
+    days * 86_400 + (dt.hour as i64) * 3_600 + (dt.minute as i64) * 60 + (dt.second as i64)
+}

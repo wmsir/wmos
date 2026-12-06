@@ -57,7 +57,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v16.0.0)");
+    serial_println!("[wmos] boot ok (v17.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -73,6 +73,7 @@ pub extern "C" fn kmain() -> ! {
 
     arch::syscall::init();
     serial_println!("[wmos] syscall+ring3 ok");
+    serial_println!("[wmos] fpu+sse2 ring3 ok");
 
     let hhdm_response = HHDM_REQUEST
         .get_response()

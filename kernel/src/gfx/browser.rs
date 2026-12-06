@@ -2086,19 +2086,26 @@ fn build_version_blocks(
         Some((ip, port)) => format!("{}.{}.{}.{}:{}", ip[0], ip[1], ip[2], ip[3], port),
         None => String::from("none (direct HTTP/1.0)"),
     };
+    let qjs_status = if crate::user::js::is_available() {
+        "QuickJS ES2023 (Ring-3 ELF64 /disk/bin/qjs.elf + SSE2) [ACTIVE]"
+    } else {
+        "QuickJS ES2023 (/disk/bin/qjs.elf not mounted)"
+    };
     let cfg = net::config();
     alloc::vec![
-        PageBlock::Heading(1, String::from("WMOS Chrome Engine v15.0 (MiniHTML)")),
+        PageBlock::Heading(1, String::from("WMOS Chrome v17.0 (MiniHTML + QuickJS ES2023)")),
         PageBlock::Paragraph(String::from(i18n::tr(
-            "Pure Rust #![no_std] custom Chrome-UI browser (NOT Google Blink/V8). Features HTTP/1.0 with Host headers, HTML parser, RFC-1035 UDP DNS, and 4K Photo viewer.",
-            "纯 Rust #![no_std] 自研 Chrome 风格轻量内核（非 Google Blink/V8），支持真实 HTTP/1.0、HTML 排版、RFC-1035 DNS 与 4K 相片预览。"
+            "Pure Rust #![no_std] Chrome-UI browser (NOT Google Blink/V8) paired with real Bellard QuickJS ES2023 running in hardware-isolated Ring-3 with SSE2 IEEE-754 floats.",
+            "纯 Rust #![no_std] 轻量排版引擎（非 Blink/V8）+ 硬件隔离 Ring-3 真实 QuickJS ES2023 JavaScript 引擎（支持 SSE2 浮点与 <script> 执行）。"
         ))),
         PageBlock::Code(format!(
-            "Engine:      WMOS MiniHTML v15.0 (x86_64 no_std, zero-float, NOT Blink/V8)\n\
+            "HTML Engine: WMOS MiniHTML v17.0 (x86_64 no_std, NOT Blink)\n\
+             JS Engine:   {}\n\
              Display:     {}x{} ({})\n\
              IPv4 Stack:  {}.{}.{}.{} (GW {}.{}.{}.{} | DNS {}.{}.{}.{}:{})\n\
              HTTP Proxy:  {}\n\
              Uptime:      {}s",
+            qjs_status,
             screen_w,
             screen_h,
             res_tier,
@@ -2471,7 +2478,6 @@ fn parse_html(html: &str, base_url: Option<&str>) -> (Option<String>, Vec<PageBl
     let mut blocks: Vec<PageBlock> = Vec::new();
     let mut buf = String::new();
 
-    let mut in_script = false;
     let mut in_style = false;
     let mut in_title = false;
     let mut in_pre = false;
@@ -2479,6 +2485,7 @@ fn parse_html(html: &str, base_url: Option<&str>) -> (Option<String>, Vec<PageBl
     let mut heading_level: u8 = 0;
     let mut in_list_item = false;
     let mut active_href: Option<String> = None;
+    let mut collected_scripts: Vec<String> = Vec::new();
 
     let flush_buf = |b: &mut String,
                      blocks_out: &mut Vec<PageBlock>,
@@ -2547,12 +2554,6 @@ fn parse_html(html: &str, base_url: Option<&str>) -> (Option<String>, Vec<PageBl
             let tag_name = inner[..name_end].to_ascii_lowercase();
             let attrs = &inner[name_end..];
 
-            if in_script {
-                if is_closing && tag_name == "script" {
-                    in_script = false;
-                }
-                continue;
-            }
             if in_style {
                 if is_closing && tag_name == "style" {
                     in_style = false;
@@ -2563,7 +2564,15 @@ fn parse_html(html: &str, base_url: Option<&str>) -> (Option<String>, Vec<PageBl
             match tag_name.as_str() {
                 "script" => {
                     if !is_closing {
-                        in_script = true;
+                        let has_src = extract_attr(attrs, "src").is_some();
+                        let (script_body, next_pos) = extract_until_close_script(html, pos);
+                        if !has_src {
+                            let trimmed = script_body.trim();
+                            if !trimmed.is_empty() && collected_scripts.len() < 8 {
+                                collected_scripts.push(String::from(trimmed));
+                            }
+                        }
+                        pos = next_pos;
                     }
                 }
                 "style" => {
@@ -2708,7 +2717,7 @@ fn parse_html(html: &str, base_url: Option<&str>) -> (Option<String>, Vec<PageBl
                 .iter()
                 .position(|&b| b == b'<')
                 .map_or(len, |rel| pos + rel);
-            if !in_script && !in_style {
+            if !in_style {
                 let decoded = decode_html_entities(&html[pos..next_lt]);
                 buf.push_str(&decoded);
             }
@@ -2729,6 +2738,30 @@ fn parse_html(html: &str, base_url: Option<&str>) -> (Option<String>, Vec<PageBl
         );
     }
 
+    if !collected_scripts.is_empty() && crate::user::js::is_available() {
+        let mut combined = String::new();
+        for s in &collected_scripts {
+            if combined.len() + s.len() > 24 * 1024 {
+                break;
+            }
+            if !combined.is_empty() {
+                combined.push_str("\n;\n");
+            }
+            combined.push_str(s);
+        }
+        if let Ok(js_out) = crate::user::js::eval_dom_script(&combined) {
+            let trimmed = js_out.stdout.trim();
+            if !trimmed.is_empty() {
+                blocks.push(PageBlock::Rule);
+                blocks.push(PageBlock::Heading(
+                    3,
+                    String::from("QuickJS ES2023 Live Output (Ring-3)"),
+                ));
+                blocks.push(PageBlock::Code(String::from(trimmed)));
+            }
+        }
+    }
+
     if blocks.is_empty() {
         let plain = html.trim();
         if !plain.is_empty() {
@@ -2737,6 +2770,30 @@ fn parse_html(html: &str, base_url: Option<&str>) -> (Option<String>, Vec<PageBl
     }
 
     (page_title, blocks)
+}
+
+fn extract_until_close_script(html: &str, start: usize) -> (&str, usize) {
+    let bytes = html.as_bytes();
+    let len = bytes.len();
+    let needle = b"</script";
+    let mut i = start;
+    while i + needle.len() <= len {
+        if bytes[i] == b'<'
+            && bytes[i + 1] == b'/'
+            && bytes[i + 2..i + 8].eq_ignore_ascii_case(b"script")
+        {
+            let mut end = i + 8;
+            while end < len && bytes[end] != b'>' {
+                end += 1;
+            }
+            if end < len {
+                end += 1;
+            }
+            return (&html[start..i], end);
+        }
+        i += 1;
+    }
+    (&html[start..], len)
 }
 
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {

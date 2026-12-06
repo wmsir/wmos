@@ -284,11 +284,16 @@ pub extern "C" fn isr_dispatch(frame: &InterruptFrame) {
         }
         0..=31 => {
             if (frame.cs & 3) == 3 {
+                let cr2: u64;
+                unsafe {
+                    asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags));
+                }
                 serial_println!(
-                    "[wmos] user fault vec={} err={:#x} rip={:#x}",
+                    "[wmos] user fault vec={} err={:#x} rip={:#x} cr2={:#x}",
                     frame.vector,
                     frame.error_code,
-                    frame.rip
+                    frame.rip,
+                    cr2
                 );
                 syscall::abort_user_from_fault(-1);
             }

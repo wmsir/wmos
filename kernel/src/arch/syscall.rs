@@ -1,25 +1,92 @@
+//! Ring-3 `syscall`/`sysret` Linux-compatible ABI + SSE2/x87 enablement + `SandboxPolicy` quotas.
+
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::arch::{asm, global_asm};
 use core::cell::UnsafeCell;
+use core::ptr::{copy_nonoverlapping, write_bytes};
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use crate::arch::{cpu, pit};
-use crate::mem::vmm;
+use crate::arch::{cpu, pit, rtc};
+use crate::fs;
+use crate::mem::vmm::{self, UserAddressSpace};
 use crate::serial_println;
 
 const IA32_EFER: u32 = 0xC000_0080;
 const IA32_STAR: u32 = 0xC000_0081;
 const IA32_LSTAR: u32 = 0xC000_0082;
 const IA32_FMASK: u32 = 0xC000_0084;
+const IA32_FS_BASE: u32 = 0xC000_0100;
 
+// Linux x86_64 syscall numbers (preserving legacy WMOS hello.S compatibility on 20 & 96)
+const SYS_READ: u64 = 0;
 const SYS_WRITE: u64 = 1;
-const SYS_GETPID: u64 = 20;
+const SYS_OPEN: u64 = 2;
+const SYS_CLOSE: u64 = 3;
+const SYS_STAT: u64 = 4;
+const SYS_FSTAT: u64 = 5;
+const SYS_LSTAT: u64 = 6;
+const SYS_LSEEK: u64 = 8;
+const SYS_MMAP: u64 = 9;
+const SYS_MPROTECT: u64 = 10;
+const SYS_MUNMAP: u64 = 11;
+const SYS_BRK: u64 = 12;
+const SYS_RT_SIGACTION: u64 = 13;
+const SYS_RT_SIGPROCMASK: u64 = 14;
+const SYS_IOCTL: u64 = 16;
+const SYS_READV: u64 = 19;
+const SYS_WRITEV_OR_LEGACY_GETPID: u64 = 20;
+const SYS_ACCESS: u64 = 21;
+const SYS_MREMAP: u64 = 25;
+const SYS_MADVISE: u64 = 28;
+const SYS_GETPID: u64 = 39;
 const SYS_EXIT: u64 = 60;
-const SYS_UPTIME: u64 = 96;
+const SYS_UNAME: u64 = 63;
+const SYS_FCNTL: u64 = 72;
+const SYS_GETCWD: u64 = 79;
+const SYS_GETTIMEOFDAY_OR_LEGACY_UPTIME: u64 = 96;
+const SYS_GETUID: u64 = 102;
+const SYS_GETGID: u64 = 104;
+const SYS_GETEUID: u64 = 107;
+const SYS_GETEGID: u64 = 108;
+const SYS_SIGALTSTACK: u64 = 131;
+const SYS_ARCH_PRCTL: u64 = 158;
+const SYS_GETTID: u64 = 186;
+const SYS_TKILL: u64 = 200;
+const SYS_FUTEX: u64 = 202;
+const SYS_SET_TID_ADDRESS: u64 = 218;
+const SYS_CLOCK_GETTIME: u64 = 228;
+const SYS_EXIT_GROUP: u64 = 231;
+const SYS_TGKILL: u64 = 234;
+const SYS_OPENAT: u64 = 257;
+const SYS_NEWFSTATAT: u64 = 262;
+const SYS_SET_ROBUST_LIST: u64 = 273;
+const SYS_PRLIMIT64: u64 = 302;
+const SYS_GETRANDOM: u64 = 318;
+const SYS_RSEQ: u64 = 334;
 
+const ARCH_SET_FS: u64 = 0x1002;
+const ARCH_GET_FS: u64 = 0x1003;
+
+const MAP_FIXED: u64 = 0x10;
+const MAP_ANONYMOUS: u64 = 0x20;
+
+const ENOENT: i64 = -2;
+const EBADF: i64 = -9;
+const EAGAIN: i64 = -11;
+const ENOMEM: i64 = -12;
+const EFAULT: i64 = -14;
+const EINVAL: i64 = -22;
+const ENOTTY: i64 = -25;
+const ENOSYS: i64 = -38;
+
+const PAGE_SIZE: u64 = 4096;
 const USER_ADDR_LIMIT: u64 = 0x0000_7FFF_FFFF_0000;
-const SYSCALL_STACK_SIZE: usize = 16 * 1024;
+const USER_MMAP_BASE: u64 = 0x0000_2000_0000;
+const USER_MAX_DYNAMIC_BYTES: u64 = 32 * 1024 * 1024;
+const SYSCALL_STACK_SIZE: usize = 32 * 1024;
+const MAX_USER_STDOUT_BYTES: usize = 256 * 1024;
+const MAX_OPEN_FDS: usize = 16;
 
 /// Per-execution Ring-3 syscall quota and write policy.
 #[derive(Clone, Copy, Debug)]
@@ -38,6 +105,26 @@ impl SandboxPolicy {
     }
 }
 
+#[repr(C)]
+pub struct SyscallRegs {
+    pub rax: u64,
+    pub rdi: u64,
+    pub rdx: u64,
+    pub rsi: u64,
+    pub r8: u64,
+    pub r9: u64,
+    pub r10: u64,
+    pub r15: u64,
+    pub r14: u64,
+    pub r13: u64,
+    pub r12: u64,
+    pub rbx: u64,
+    pub rbp: u64,
+    pub r11: u64,
+    pub rcx: u64,
+    pub user_rsp: u64,
+}
+
 #[repr(C, align(16))]
 struct SyscallStack([u8; SYSCALL_STACK_SIZE]);
 
@@ -47,14 +134,70 @@ unsafe impl<T> Sync for SyncCell<T> {}
 static SYSCALL_STACK: SyncCell<SyscallStack> =
     SyncCell(UnsafeCell::new(SyscallStack([0; SYSCALL_STACK_SIZE])));
 
-static USER_CAPTURE: SyncCell<Option<UserCapture>> = SyncCell(UnsafeCell::new(None));
+static USER_RUNTIME: SyncCell<Option<UserRuntime>> = SyncCell(UnsafeCell::new(None));
 static ACTIVE_POLICY: SyncCell<SandboxPolicy> =
     SyncCell(UnsafeCell::new(SandboxPolicy::default_unrestricted()));
 static SYSCALL_COUNT: AtomicU64 = AtomicU64::new(0);
 
-struct UserCapture {
+enum OpenFileKind {
+    Buffer(Vec<u8>),
+    DevNull,
+    DevRandom,
+}
+
+struct OpenFile {
+    kind: OpenFileKind,
+    pos: usize,
+}
+
+struct UserRuntime {
     stdout: Vec<u8>,
     line_buf: Vec<u8>,
+    stdin: Vec<u8>,
+    stdin_pos: usize,
+    user_space: *mut UserAddressSpace,
+    brk_base: u64,
+    brk_cur: u64,
+    mmap_next: u64,
+    dynamic_mapped_bytes: u64,
+    fs_base: u64,
+    prng_state: u64,
+    files: [Option<OpenFile>; MAX_OPEN_FDS],
+    log_stdout: bool,
+}
+
+impl UserRuntime {
+    fn map_range(&mut self, start_va: u64, end_va: u64) -> Result<(), &'static str> {
+        if start_va < PAGE_SIZE || end_va > USER_ADDR_LIMIT || end_va < start_va {
+            return Err("Invalid virtual range");
+        }
+        let page_start = start_va & !(PAGE_SIZE - 1);
+        let page_end = (end_va + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+        let needed = page_end.saturating_sub(page_start);
+        if self.dynamic_mapped_bytes.saturating_add(needed) > USER_MAX_DYNAMIC_BYTES {
+            return Err("Ring-3 memory quota exceeded");
+        }
+        let us = unsafe { &mut *self.user_space };
+        let mut va = page_start;
+        while va < page_end {
+            us.ensure_user_page(va, true)?;
+            va += PAGE_SIZE;
+        }
+        self.dynamic_mapped_bytes = self.dynamic_mapped_bytes.saturating_add(needed);
+        Ok(())
+    }
+
+    fn next_rand64(&mut self) -> u64 {
+        let mut x = self.prng_state ^ cpu::rdtsc();
+        if x == 0 {
+            x = 0x574D_4F53_CAFE_1700;
+        }
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.prng_state = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
 }
 
 #[no_mangle]
@@ -68,6 +211,9 @@ static mut KERNEL_SAVE_RSP: u64 = 0;
 
 #[no_mangle]
 static mut KERNEL_CR3_VAL: u64 = 0;
+
+#[no_mangle]
+static DEFAULT_MXCSR: u32 = 0x1F80;
 
 global_asm!(
     r#"
@@ -87,20 +233,25 @@ syscall_entry:
     push r13
     push r14
     push r15
+    push r10
+    push r9
+    push r8
     push rsi
     push rdx
     push rdi
+    push rax
 
-    mov rcx, rdx
-    mov rdx, rsi
-    mov rsi, rdi
-    mov rdi, rax
+    mov rdi, rsp
     cld
     call syscall_dispatch
 
+    add rsp, 8
     pop rdi
     pop rdx
     pop rsi
+    pop r8
+    pop r9
+    pop r10
     pop r15
     pop r14
     pop r13
@@ -121,6 +272,9 @@ enter_user_trampoline:
     push r14
     push r15
     mov [rip + KERNEL_SAVE_RSP], rsp
+
+    fninit
+    ldmxcsr [rip + DEFAULT_MXCSR]
 
     mov cr3, rdx
 
@@ -185,11 +339,27 @@ unsafe fn wrmsr(msr: u32, val: u64) {
     }
 }
 
-fn verify_user_readable(ptr: u64, len: u64) -> bool {
+/// Enables hardware x87 FPU + SSE/SSE2 in CR0/CR4 so Ring-3 IEEE-754 binaries (e.g. QuickJS) execute natively.
+fn enable_user_fpu_sse() {
+    unsafe {
+        let mut cr0: u64;
+        asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags));
+        cr0 &= !((1u64 << 2) | (1u64 << 3)); // Clear EM (emulation) and TS (task switched)
+        cr0 |= (1u64 << 1) | (1u64 << 5); // Set MP (monitor coprocessor) and NE (native exceptions)
+        asm!("mov cr0, {}", in(reg) cr0, options(nomem, nostack, preserves_flags));
+
+        let mut cr4: u64;
+        asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
+        cr4 |= (1u64 << 9) | (1u64 << 10); // Set OSFXSR + OSXMMEXCPT
+        asm!("mov cr4, {}", in(reg) cr4, options(nomem, nostack, preserves_flags));
+    }
+}
+
+fn verify_user_range(ptr: u64, len: u64, max_len: u64) -> bool {
     if len == 0 {
         return true;
     }
-    if ptr == 0 || ptr >= USER_ADDR_LIMIT || len > 4096 {
+    if ptr == 0 || ptr >= USER_ADDR_LIMIT || len > max_len {
         return false;
     }
     let Some(end) = ptr.checked_add(len) else {
@@ -198,50 +368,381 @@ fn verify_user_readable(ptr: u64, len: u64) -> bool {
     if end >= USER_ADDR_LIMIT {
         return false;
     }
-
     let mut page = ptr & !0xFFF;
     while page < end {
         if vmm::translate(page).is_none() {
             return false;
         }
-        page += 4096;
+        page += PAGE_SIZE;
     }
     true
 }
 
-fn handle_sys_write(fd: u64, ptr: u64, len: u64) -> i64 {
+fn read_user_cstr(ptr: u64, max_len: usize) -> Option<String> {
+    if ptr == 0 || ptr >= USER_ADDR_LIMIT {
+        return None;
+    }
+    let mut out = Vec::new();
+    for i in 0..max_len {
+        let addr = ptr.checked_add(i as u64)?;
+        if addr >= USER_ADDR_LIMIT || vmm::translate(addr & !0xFFF).is_none() {
+            return None;
+        }
+        let b = unsafe { *(addr as *const u8) };
+        if b == 0 {
+            return Some(String::from_utf8_lossy(&out).into_owned());
+        }
+        out.push(b);
+    }
+    None
+}
+
+fn emit_user_stdout(rt: &mut UserRuntime, slice: &[u8]) {
+    if rt.stdout.len() < MAX_USER_STDOUT_BYTES {
+        let remain = MAX_USER_STDOUT_BYTES - rt.stdout.len();
+        rt.stdout.extend_from_slice(&slice[..slice.len().min(remain)]);
+    }
+    if rt.log_stdout {
+        for &b in slice {
+            if b == b'\n' {
+                let line = String::from_utf8_lossy(&rt.line_buf);
+                serial_println!("[wmos] user: {}", line);
+                rt.line_buf.clear();
+            } else if b != b'\r' && rt.line_buf.len() < 256 {
+                rt.line_buf.push(b);
+            }
+        }
+    }
+}
+
+fn handle_sys_write(rt: &mut UserRuntime, fd: u64, ptr: u64, len: u64) -> i64 {
     if fd != 1 && fd != 2 {
-        return -1;
+        return EBADF;
     }
     if len == 0 {
         return 0;
     }
-    if !verify_user_readable(ptr, len) {
-        return -1;
+    if !verify_user_range(ptr, len, 65536) {
+        return EFAULT;
     }
-
     let slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, len as usize) };
-    unsafe {
-        if let Some(cap) = &mut *USER_CAPTURE.0.get() {
-            cap.stdout.extend_from_slice(slice);
-            for &b in slice {
-                if b == b'\n' {
-                    let line = String::from_utf8_lossy(&cap.line_buf);
-                    serial_println!("[wmos] user: {}", line);
-                    cap.line_buf.clear();
-                } else if b != b'\r' {
-                    cap.line_buf.push(b);
-                }
+    emit_user_stdout(rt, slice);
+    len as i64
+}
+
+fn handle_sys_writev(rt: &mut UserRuntime, fd: u64, iov_ptr: u64, iovcnt: u64) -> i64 {
+    if fd != 1 && fd != 2 {
+        return EBADF;
+    }
+    if iovcnt == 0 {
+        return 0;
+    }
+    if iovcnt > 64 || !verify_user_range(iov_ptr, iovcnt * 16, 4096) {
+        return EFAULT;
+    }
+    let mut total: i64 = 0;
+    for i in 0..iovcnt {
+        let entry_ptr = (iov_ptr + i * 16) as *const u64;
+        let base = unsafe { *entry_ptr };
+        let len = unsafe { *entry_ptr.add(1) };
+        if len == 0 {
+            continue;
+        }
+        if !verify_user_range(base, len, 65536) {
+            return if total > 0 { total } else { EFAULT };
+        }
+        let slice = unsafe { core::slice::from_raw_parts(base as *const u8, len as usize) };
+        emit_user_stdout(rt, slice);
+        total = total.saturating_add(len as i64);
+    }
+    total
+}
+
+fn handle_sys_read(rt: &mut UserRuntime, fd: u64, ptr: u64, len: u64) -> i64 {
+    if len == 0 {
+        return 0;
+    }
+    let max_read = len.min(65536);
+    if !verify_user_range(ptr, max_read, 65536) {
+        return EFAULT;
+    }
+    let dst = unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, max_read as usize) };
+    if fd == 0 {
+        if rt.stdin_pos >= rt.stdin.len() {
+            return 0;
+        }
+        let avail = (rt.stdin.len() - rt.stdin_pos).min(dst.len());
+        dst[..avail].copy_from_slice(&rt.stdin[rt.stdin_pos..rt.stdin_pos + avail]);
+        rt.stdin_pos += avail;
+        return avail as i64;
+    }
+    if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    let slot = (fd as usize) - 3;
+    let is_rand = matches!(rt.files[slot], Some(OpenFile { kind: OpenFileKind::DevRandom, .. }));
+    if is_rand {
+        let mut i = 0usize;
+        while i < dst.len() {
+            let r = rt.next_rand64().to_le_bytes();
+            let take = (dst.len() - i).min(8);
+            dst[i..i + take].copy_from_slice(&r[..take]);
+            i += take;
+        }
+        return dst.len() as i64;
+    }
+    match &mut rt.files[slot] {
+        Some(OpenFile { kind: OpenFileKind::DevNull, .. }) => 0,
+        Some(OpenFile { kind: OpenFileKind::Buffer(buf), pos }) => {
+            if *pos >= buf.len() {
+                return 0;
             }
+            let avail = (buf.len() - *pos).min(dst.len());
+            dst[..avail].copy_from_slice(&buf[*pos..*pos + avail]);
+            *pos += avail;
+            avail as i64
+        }
+        _ => EBADF,
+    }
+}
+
+fn handle_sys_readv(rt: &mut UserRuntime, fd: u64, iov_ptr: u64, iovcnt: u64) -> i64 {
+    if iovcnt == 0 {
+        return 0;
+    }
+    if iovcnt > 64 || !verify_user_range(iov_ptr, iovcnt * 16, 4096) {
+        return EFAULT;
+    }
+    let mut total = 0i64;
+    for i in 0..iovcnt {
+        let entry_ptr = (iov_ptr + i * 16) as *const u64;
+        let base = unsafe { *entry_ptr };
+        let len = unsafe { *entry_ptr.add(1) };
+        if len == 0 {
+            continue;
+        }
+        let n = handle_sys_read(rt, fd, base, len);
+        if n < 0 {
+            return if total > 0 { total } else { n };
+        }
+        total += n;
+        if (n as u64) < len {
+            break;
         }
     }
+    total
+}
 
-    len as i64
+fn handle_sys_open_path(rt: &mut UserRuntime, path_ptr: u64) -> i64 {
+    let Some(raw_path) = read_user_cstr(path_ptr, 256) else {
+        return EFAULT;
+    };
+    let kind = if raw_path == "/dev/null" {
+        OpenFileKind::DevNull
+    } else if raw_path == "/dev/urandom" || raw_path == "/dev/random" {
+        OpenFileKind::DevRandom
+    } else {
+        let norm = raw_path.trim_start_matches('/');
+        let Some(data) = fs::read(norm) else {
+            return ENOENT;
+        };
+        OpenFileKind::Buffer(data)
+    };
+    for (i, slot) in rt.files.iter_mut().enumerate() {
+        if slot.is_none() {
+            *slot = Some(OpenFile { kind, pos: 0 });
+            return (i + 3) as i64;
+        }
+    }
+    ENOMEM
+}
+
+fn write_linux_stat(buf_ptr: u64, mode: u32, size: u64) -> i64 {
+    if !verify_user_range(buf_ptr, 144, 144) {
+        return EFAULT;
+    }
+    unsafe {
+        write_bytes(buf_ptr as *mut u8, 0, 144);
+        *(buf_ptr as *mut u64) = 1; // st_dev
+        *((buf_ptr + 8) as *mut u64) = 1; // st_ino
+        *((buf_ptr + 16) as *mut u64) = 1; // st_nlink
+        *((buf_ptr + 24) as *mut u32) = mode; // st_mode
+        *((buf_ptr + 48) as *mut i64) = size as i64; // st_size
+        *((buf_ptr + 56) as *mut i64) = 4096; // st_blksize
+        *((buf_ptr + 64) as *mut i64) = ((size + 511) / 512) as i64; // st_blocks
+    }
+    0
+}
+
+fn handle_sys_fstat(rt: &UserRuntime, fd: u64, stat_ptr: u64) -> i64 {
+    if fd <= 2 {
+        return write_linux_stat(stat_ptr, 0o020666, 0); // S_IFCHR
+    }
+    let idx = (fd as usize).saturating_sub(3);
+    if idx >= MAX_OPEN_FDS {
+        return EBADF;
+    }
+    match &rt.files[idx] {
+        Some(OpenFile { kind: OpenFileKind::Buffer(b), .. }) => {
+            write_linux_stat(stat_ptr, 0o100444, b.len() as u64)
+        }
+        Some(_) => write_linux_stat(stat_ptr, 0o020666, 0),
+        None => EBADF,
+    }
+}
+
+fn handle_sys_stat_path(path_ptr: u64, stat_ptr: u64) -> i64 {
+    let Some(raw) = read_user_cstr(path_ptr, 256) else {
+        return EFAULT;
+    };
+    if raw == "/dev/null" || raw == "/dev/urandom" || raw == "/dev/random" {
+        return write_linux_stat(stat_ptr, 0o020666, 0);
+    }
+    let norm = raw.trim_start_matches('/');
+    if norm.is_empty() || fs::is_dir(norm) {
+        return write_linux_stat(stat_ptr, 0o040755, 0);
+    }
+    if let Some(data) = fs::read(norm) {
+        return write_linux_stat(stat_ptr, 0o100444, data.len() as u64);
+    }
+    ENOENT
+}
+
+fn handle_sys_lseek(rt: &mut UserRuntime, fd: u64, offset: i64, whence: u64) -> i64 {
+    let idx = (fd as usize).saturating_sub(3);
+    if fd < 3 || idx >= MAX_OPEN_FDS {
+        return EBADF;
+    }
+    let Some(OpenFile { kind: OpenFileKind::Buffer(buf), pos }) = &mut rt.files[idx] else {
+        return EBADF;
+    };
+    let base: i64 = match whence {
+        0 => 0,
+        1 => *pos as i64,
+        2 => buf.len() as i64,
+        _ => return EINVAL,
+    };
+    let next = base.saturating_add(offset);
+    if next < 0 {
+        return EINVAL;
+    }
+    *pos = (next as usize).min(buf.len());
+    *pos as i64
+}
+
+fn handle_sys_brk(rt: &mut UserRuntime, req: u64) -> i64 {
+    if req == 0 {
+        return rt.brk_cur as i64;
+    }
+    if req < rt.brk_base || req > rt.brk_base.saturating_add(USER_MAX_DYNAMIC_BYTES) {
+        return rt.brk_cur as i64;
+    }
+    if req > rt.brk_cur {
+        let old_page = (rt.brk_cur + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+        let new_page = (req + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+        if new_page > old_page && rt.map_range(old_page, new_page).is_err() {
+            return rt.brk_cur as i64;
+        }
+    }
+    rt.brk_cur = req;
+    rt.brk_cur as i64
+}
+
+fn handle_sys_mmap(rt: &mut UserRuntime, addr: u64, len: u64, flags: u64) -> i64 {
+    if len == 0 || (flags & MAP_ANONYMOUS) == 0 {
+        return EINVAL;
+    }
+    let aligned_len = (len + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+    if aligned_len == 0 || aligned_len > USER_MAX_DYNAMIC_BYTES {
+        return ENOMEM;
+    }
+    let target = if (flags & MAP_FIXED) != 0 && addr >= PAGE_SIZE && (addr & (PAGE_SIZE - 1)) == 0 {
+        addr
+    } else {
+        let base = rt.mmap_next;
+        rt.mmap_next = base.saturating_add(aligned_len);
+        base
+    };
+    if rt.map_range(target, target.saturating_add(aligned_len)).is_err() {
+        return ENOMEM;
+    }
+    target as i64
+}
+
+fn handle_sys_mremap(rt: &mut UserRuntime, old_addr: u64, old_size: u64, new_size: u64) -> i64 {
+    if old_addr == 0 || new_size == 0 {
+        return EINVAL;
+    }
+    let new_addr = handle_sys_mmap(rt, 0, new_size, MAP_ANONYMOUS);
+    if new_addr < 0 {
+        return new_addr;
+    }
+    let copy_len = old_size.min(new_size);
+    if copy_len > 0 && verify_user_range(old_addr, copy_len, USER_MAX_DYNAMIC_BYTES) {
+        unsafe {
+            copy_nonoverlapping(old_addr as *const u8, new_addr as *mut u8, copy_len as usize);
+        }
+    }
+    new_addr
+}
+
+fn handle_sys_clock_gettime(clk_id: u64, ts_ptr: u64) -> i64 {
+    if !verify_user_range(ts_ptr, 16, 16) {
+        return EFAULT;
+    }
+    let ticks = pit::ticks();
+    let (sec, nsec) = match clk_id {
+        0 => {
+            // CLOCK_REALTIME backed by real hardware CMOS RTC
+            let s = rtc::unix_timestamp();
+            let ns = ((ticks % pit::HZ) * 1_000_000_000 / pit::HZ) as i64;
+            (s, ns)
+        }
+        _ => {
+            // CLOCK_MONOTONIC backed by 100 Hz PIT
+            let s = (ticks / pit::HZ) as i64;
+            let ns = ((ticks % pit::HZ) * 1_000_000_000 / pit::HZ) as i64;
+            (s, ns)
+        }
+    };
+    unsafe {
+        *(ts_ptr as *mut i64) = sec;
+        *((ts_ptr + 8) as *mut i64) = nsec;
+    }
+    0
+}
+
+fn handle_sys_gettimeofday(tv_ptr: u64) -> i64 {
+    if !verify_user_range(tv_ptr, 16, 16) {
+        return EFAULT;
+    }
+    let ticks = pit::ticks();
+    let sec = rtc::unix_timestamp();
+    let usec = ((ticks % pit::HZ) * 1_000_000 / pit::HZ) as i64;
+    unsafe {
+        *(tv_ptr as *mut i64) = sec;
+        *((tv_ptr + 8) as *mut i64) = usec;
+    }
+    0
+}
+
+fn handle_sys_uname(buf_ptr: u64) -> i64 {
+    if !verify_user_range(buf_ptr, 390, 390) {
+        return EFAULT;
+    }
+    unsafe {
+        write_bytes(buf_ptr as *mut u8, 0, 390);
+        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v17.0.0", b"x86_64"];
+        for (i, f) in fields.iter().enumerate() {
+            copy_nonoverlapping(f.as_ptr(), (buf_ptr as *mut u8).add(i * 65), f.len());
+        }
+    }
+    0
 }
 
 /// Dispatches Ring-3 `syscall` requests under the active [`SandboxPolicy`].
 #[no_mangle]
-pub extern "C" fn syscall_dispatch(num: u64, a1: u64, a2: u64, a3: u64) -> i64 {
+pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
     let policy = unsafe { *ACTIVE_POLICY.0.get() };
     let count = SYSCALL_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
 
@@ -250,22 +751,145 @@ pub extern "C" fn syscall_dispatch(num: u64, a1: u64, a2: u64, a3: u64) -> i64 {
         unsafe { syscall_return_to_kernel(-2) }
     }
 
-    if num == SYS_WRITE && !policy.allow_write {
+    let num = regs.rax;
+    let a1 = regs.rdi;
+    let a2 = regs.rsi;
+    let a3 = regs.rdx;
+    let a4 = regs.r10;
+    let _a5 = regs.r8;
+    let _a6 = regs.r9;
+
+    if (num == SYS_WRITE || (num == SYS_WRITEV_OR_LEGACY_GETPID && (a1 == 1 || a1 == 2) && a2 != 0))
+        && !policy.allow_write
+    {
         serial_println!("[wmos] sandbox quota exceeded");
         unsafe { syscall_return_to_kernel(-2) }
     }
 
+    let rt = unsafe {
+        match &mut *USER_RUNTIME.0.get() {
+            Some(r) => r,
+            None => return ENOSYS,
+        }
+    };
+
     match num {
-        SYS_WRITE => handle_sys_write(a1, a2, a3),
-        SYS_GETPID => 1,
-        SYS_UPTIME => pit::uptime_secs() as i64,
-        SYS_EXIT => unsafe { syscall_return_to_kernel(a1 as i64) },
-        _ => -38,
+        SYS_READ => handle_sys_read(rt, a1, a2, a3),
+        SYS_WRITE => handle_sys_write(rt, a1, a2, a3),
+        SYS_OPEN => handle_sys_open_path(rt, a1),
+        SYS_OPENAT => handle_sys_open_path(rt, a2),
+        SYS_CLOSE => {
+            if a1 >= 3 && (a1 as usize) < 3 + MAX_OPEN_FDS {
+                rt.files[(a1 as usize) - 3] = None;
+            }
+            0
+        }
+        SYS_STAT | SYS_LSTAT => handle_sys_stat_path(a1, a2),
+        SYS_FSTAT => handle_sys_fstat(rt, a1, a2),
+        SYS_NEWFSTATAT => handle_sys_stat_path(a2, a3),
+        SYS_LSEEK => handle_sys_lseek(rt, a1, a2 as i64, a3),
+        SYS_MMAP => handle_sys_mmap(rt, a1, a2, a4),
+        SYS_MPROTECT | SYS_MUNMAP | SYS_MADVISE => 0,
+        SYS_MREMAP => handle_sys_mremap(rt, a1, a2, a3),
+        SYS_BRK => handle_sys_brk(rt, a1),
+        SYS_RT_SIGACTION | SYS_RT_SIGPROCMASK | SYS_SIGALTSTACK | SYS_SET_ROBUST_LIST => 0,
+        SYS_IOCTL => ENOTTY,
+        SYS_READV => handle_sys_readv(rt, a1, a2, a3),
+        SYS_WRITEV_OR_LEGACY_GETPID => {
+            // Backwards compatibility: legacy user/hello.S calls syscall 20 with (0,0,0) for getpid,
+            // while Linux musl libc calls syscall 20 with (fd=1|2, iov_ptr!=0, iovcnt>0) for writev.
+            if (a1 == 1 || a1 == 2) && a2 != 0 && a3 > 0 {
+                handle_sys_writev(rt, a1, a2, a3)
+            } else {
+                1
+            }
+        }
+        SYS_ACCESS => {
+            let Some(raw) = read_user_cstr(a1, 256) else {
+                return EFAULT;
+            };
+            let norm = raw.trim_start_matches('/');
+            if norm.is_empty() || fs::is_dir(norm) || fs::read(norm).is_some() {
+                0
+            } else {
+                ENOENT
+            }
+        }
+        SYS_GETPID | SYS_GETTID | SYS_SET_TID_ADDRESS => 1,
+        SYS_GETUID | SYS_GETGID | SYS_GETEUID | SYS_GETEGID => 0,
+        SYS_UNAME => handle_sys_uname(a1),
+        SYS_FCNTL => 0,
+        SYS_GETCWD => {
+            if a2 < 2 || !verify_user_range(a1, 2, 4096) {
+                return EFAULT;
+            }
+            unsafe {
+                *(a1 as *mut u8) = b'/';
+                *((a1 + 1) as *mut u8) = 0;
+            }
+            2
+        }
+        SYS_GETTIMEOFDAY_OR_LEGACY_UPTIME => {
+            if a1 != 0 {
+                handle_sys_gettimeofday(a1)
+            } else {
+                pit::uptime_secs() as i64
+            }
+        }
+        SYS_ARCH_PRCTL => match a1 {
+            ARCH_SET_FS => {
+                rt.fs_base = a2;
+                unsafe { wrmsr(IA32_FS_BASE, a2) };
+                0
+            }
+            ARCH_GET_FS => {
+                if !verify_user_range(a2, 8, 8) {
+                    return EFAULT;
+                }
+                unsafe { *(a2 as *mut u64) = rt.fs_base };
+                0
+            }
+            _ => EINVAL,
+        },
+        SYS_FUTEX => {
+            let op = a2 & 0x7F;
+            if op == 0 { EAGAIN } else { 0 }
+        }
+        SYS_CLOCK_GETTIME => handle_sys_clock_gettime(a1, a2),
+        SYS_PRLIMIT64 => {
+            if a4 != 0 && verify_user_range(a4, 16, 16) {
+                unsafe {
+                    *(a4 as *mut u64) = 8 * 1024 * 1024;
+                    *((a4 + 8) as *mut u64) = 8 * 1024 * 1024;
+                }
+            }
+            0
+        }
+        SYS_GETRANDOM => {
+            let n = a2.min(4096);
+            if !verify_user_range(a1, n, 4096) {
+                return EFAULT;
+            }
+            let dst = unsafe { core::slice::from_raw_parts_mut(a1 as *mut u8, n as usize) };
+            let mut i = 0usize;
+            while i < dst.len() {
+                let bytes = rt.next_rand64().to_le_bytes();
+                let take = (dst.len() - i).min(8);
+                dst[i..i + take].copy_from_slice(&bytes[..take]);
+                i += take;
+            }
+            n as i64
+        }
+        SYS_EXIT | SYS_EXIT_GROUP => unsafe { syscall_return_to_kernel(a1 as i64) },
+        SYS_TKILL | SYS_TGKILL => unsafe { syscall_return_to_kernel(-6) },
+        SYS_RSEQ => ENOSYS,
+        _ => ENOSYS,
     }
 }
 
-/// Enables `IA32_EFER.SCE` and programs `STAR`, `LSTAR`, and `FMASK` for Ring-3 `syscall`/`sysret`.
+/// Enables Ring-3 FPU/SSE2, `IA32_EFER.SCE`, and programs `STAR`, `LSTAR`, and `FMASK`.
 pub fn init() {
+    enable_user_fpu_sse();
     unsafe {
         SYSCALL_STACK_TOP = (SYSCALL_STACK.0.get() as u64) + SYSCALL_STACK_SIZE as u64;
 
@@ -282,12 +906,16 @@ pub fn init() {
     }
 }
 
-/// Enters CPL=3 user mode under `policy` and returns `(exit_code, stdout)`.
-pub fn enter_user_mode_with_policy(
+/// Enters CPL=3 user mode with full Linux-compatible runtime (`brk`, `mmap`, `stdin`, `FS_BASE`, SSE2).
+#[allow(clippy::too_many_arguments)]
+pub fn enter_user_mode_with_io(
     entry_rip: u64,
     user_rsp: u64,
-    user_cr3: u64,
+    user_space: &mut UserAddressSpace,
+    brk_base: u64,
+    stdin: &[u8],
     policy: SandboxPolicy,
+    log_stdout: bool,
 ) -> (i64, String) {
     let rflags: u64;
     unsafe {
@@ -296,28 +924,42 @@ pub fn enter_user_mode_with_policy(
     let saved_if = (rflags & 0x200) != 0;
 
     cpu::cli();
+    let user_cr3 = user_space.pml4_phys();
     unsafe {
         KERNEL_CR3_VAL = vmm::kernel_cr3();
+        wrmsr(IA32_FS_BASE, 0);
         *ACTIVE_POLICY.0.get() = policy;
         SYSCALL_COUNT.store(0, Ordering::Release);
-        *USER_CAPTURE.0.get() = Some(UserCapture {
+        *USER_RUNTIME.0.get() = Some(UserRuntime {
             stdout: Vec::new(),
             line_buf: Vec::new(),
+            stdin: stdin.to_vec(),
+            stdin_pos: 0,
+            user_space: user_space as *mut UserAddressSpace,
+            brk_base,
+            brk_cur: brk_base,
+            mmap_next: USER_MMAP_BASE,
+            dynamic_mapped_bytes: 0,
+            fs_base: 0,
+            prng_state: 0x574D_4F53_1700_0001 ^ pit::ticks(),
+            files: [const { None }; MAX_OPEN_FDS],
+            log_stdout,
         });
     }
 
     let exit_code = unsafe { enter_user_trampoline(entry_rip, user_rsp, user_cr3) };
 
     let stdout_bytes = unsafe {
+        wrmsr(IA32_FS_BASE, 0);
         *ACTIVE_POLICY.0.get() = SandboxPolicy::default_unrestricted();
-        match (*USER_CAPTURE.0.get()).take() {
-            Some(mut cap) => {
-                if !cap.line_buf.is_empty() {
-                    let line = String::from_utf8_lossy(&cap.line_buf);
+        match (*USER_RUNTIME.0.get()).take() {
+            Some(mut rt) => {
+                if rt.log_stdout && !rt.line_buf.is_empty() {
+                    let line = String::from_utf8_lossy(&rt.line_buf);
                     serial_println!("[wmos] user: {}", line);
-                    cap.line_buf.clear();
+                    rt.line_buf.clear();
                 }
-                cap.stdout
+                rt.stdout
             }
             None => Vec::new(),
         }
@@ -333,17 +975,6 @@ pub fn enter_user_mode_with_policy(
     };
 
     (exit_code, stdout)
-}
-
-/// Enters CPL=3 user mode with unrestricted syscall quota and returns `(exit_code, stdout)`.
-#[allow(dead_code)]
-pub fn enter_user_mode(entry_rip: u64, user_rsp: u64, user_cr3: u64) -> (i64, String) {
-    enter_user_mode_with_policy(
-        entry_rip,
-        user_rsp,
-        user_cr3,
-        SandboxPolicy::default_unrestricted(),
-    )
 }
 
 /// Aborts the active Ring-3 process after a CPL=3 CPU fault and returns to the kernel caller.

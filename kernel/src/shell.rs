@@ -24,6 +24,7 @@ use crate::pkg::{self, LaunchResult};
 use crate::sandbox;
 use crate::task::{self, TaskPriority, TaskState};
 use crate::user::elf::{self, SandboxPolicy};
+use crate::user::js;
 
 const MAX_LINES: usize = 128;
 const MAX_HISTORY: usize = 64;
@@ -31,7 +32,7 @@ const MAX_INPUT_LEN: usize = 160;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 114] = [
+const COMMANDS: [&str; 117] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "sleep", "true", "false", "seq", "expr",
     "pwd", "cd", "ls", "ll", "mkdir", "rmdir", "cp", "mv", "rm", "touch", "cat", "write", "append",
@@ -43,6 +44,7 @@ const COMMANDS: [&str; 114] = [
     "defaults", "theme", "brew", "pkg", "installer", "trash", "wallpaper", "shortcut", "desktop",
     "apt", "apt-get", "dpkg", "hdiutil", "xdg-open", "gsettings", "feh", "osascript", "locale",
     "lang", "launchpad", "controlcenter", "winget", "chrome", "google-chrome", "qq", "chat",
+    "js", "qjs", "node",
 ];
 
 const EXTRA_BUILTINS: [&str; 5] = ["spotlight", "echo", "clear", "reboot", "poweroff"];
@@ -131,7 +133,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v16.0.0 Personal Desktop)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v17.0.0 Personal Desktop)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1452,13 +1454,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 16.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 17.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("16.0.0"), color::TERM_GREEN));
+                    out.push((String::from("17.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1469,8 +1471,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Personal Desktop"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 16.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M1600"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 17.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M1700"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1583,7 +1585,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v16.0.0 x86_64 (Sequoia)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v17.0.0 x86_64 (Sequoia)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -1742,7 +1744,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v16.0.0 | Arch: x86_64 (Rust no_std Sequoia + QQ Chat + Chrome + 4K Photo)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v17.0.0 | Arch: x86_64 (QuickJS ES2023 Ring-3 + WMOS QQ + Chrome + 4K Photo)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -3678,9 +3680,72 @@ impl TerminalState {
                     }
                 }
             }
+            "js" | "qjs" | "node" => {
+                if args.is_empty() || args[0] == "-v" || args[0] == "--version" {
+                    match js::version() {
+                        Ok(v) => {
+                            out.push((v, color::TERM_GREEN));
+                            if args.is_empty() {
+                                out.push((
+                                    String::from("Usage: js [-e] <expr> | js <file.js>  (e.g. js /home/wmos/Documents/demo.js)"),
+                                    color::TEXT_MUTED,
+                                ));
+                            }
+                        }
+                        Err(e) => {
+                            out.push((format!("js: {}", e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                } else if args[0] == "-e" || args[0] == "--eval" {
+                    if args.len() < 2 {
+                        out.push((String::from("Usage: js -e <javascript_code>"), color::TERM_AMBER));
+                        return (out, false, ShellAction::None);
+                    }
+                    let code = args[1..].join(" ");
+                    match js::eval_expr(&code) {
+                        Ok(res) => {
+                            for l in res.stdout.lines() {
+                                out.push((String::from(l), if res.exit_code == 0 { color::TERM_GREEN } else { color::DOT_RED }));
+                            }
+                            if res.exit_code != 0 {
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                        Err(e) => {
+                            out.push((format!("js: {}", e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                } else {
+                    let first = args[0].as_str();
+                    let abs = self.resolve_path(first);
+                    let fs_p = self.to_fs_path(&abs);
+                    let run_res = if args.len() == 1 && (first.ends_with(".js") || fs::read(fs_p).is_some()) {
+                        js::eval_file(fs_p)
+                    } else {
+                        let code = args.join(" ");
+                        js::eval_expr(&code)
+                    };
+                    match run_res {
+                        Ok(res) => {
+                            for l in res.stdout.lines() {
+                                out.push((String::from(l), if res.exit_code == 0 { color::TERM_GREEN } else { color::DOT_RED }));
+                            }
+                            if res.exit_code != 0 {
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                        Err(e) => {
+                            out.push((format!("js: {}", e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                }
+            }
             "about" => {
-                out.push((String::from("wmos v16.0.0 - macOS Sequoia Personal Desktop + WMOS QQ (LAN/WAN) + Chrome + 4K Photo OS"), color::TERM_CYAN));
-                out.push((String::from("LAN UDP :19999 + WAN TCP :19998 QQ Chat | Domain/IP Ping & Telnet | 4K Wallpapers"), color::TEXT_MUTED));
+                out.push((String::from("wmos v17.0.0 - macOS Sequoia Desktop + Ring-3 QuickJS ES2023 + WMOS QQ + Chrome + 4K Photo"), color::TERM_CYAN));
+                out.push((String::from("Real QuickJS ES2023 (SSE2 musl ELF64) | LAN/WAN QQ Chat | Domain Ping & Telnet | 4K Wallpapers"), color::TEXT_MUTED));
             }
             "reboot" => {
                 self.push_line("Rebooting system", color::TERM_AMBER);

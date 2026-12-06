@@ -578,16 +578,16 @@ pub fn init() {
     map.insert(
         String::from("readme.txt"),
         Vec::from(
-            &b"WMOS v16.0.0 Sequoia Personal Desktop (WMOS QQ LAN/WAN + Chrome + DNS/Ping/Telnet + 4K Photo)\n\
+            &b"WMOS v17.0.0 Sequoia Personal Desktop (Ring-3 QuickJS ES2023 + WMOS QQ + Chrome + 4K Photo)\n\
                Shortcuts: F1 Spotlight | F2 UI | F3 Theme | F4 Desktop | F5 Launchpad | Alt+Tab\n\
-               Apps: qq / chrome / ping / telnet / brew / apt / winget / wallpaper / lang zh|en.\n"[..],
+               Apps: js / qjs / node / qq / chrome / ping / telnet / brew / apt / winget / wallpaper.\n"[..],
         ),
     );
     map.insert(
         String::from("motd.txt"),
         Vec::from(
-            &b"Welcome to WMOS v16.0.0 Sequoia Personal Desktop (zh_CN.UTF-8 / en_US.UTF-8)!\n\
-               Try: qq, qq lan scan, qq wan connect <host>, chrome, wallpaper set 4k, lang zh|en.\n"[..],
+            &b"Welcome to WMOS v17.0.0 Sequoia Personal Desktop (zh_CN.UTF-8 / en_US.UTF-8)!\n\
+               Try: js /home/wmos/Documents/demo.js, qq, chrome, wallpaper set 4k, lang zh|en.\n"[..],
         ),
     );
     map.insert(
@@ -600,12 +600,26 @@ pub fn init() {
     map.insert(
         String::from("home/wmos/Documents/cn_guide.txt"),
         Vec::from(
-            "欢迎使用 WMOS v16.0.0 中文个人桌面操作系统！\n\
+            "欢迎使用 WMOS v17.0.0 中文个人桌面操作系统！\n\
+             - 真实 QuickJS ES2023 引擎：运行于硬件隔离 Ring-3（SSE2 浮点 + Linux/musl 系统调用），支持 js/node 与浏览器 <script>。\n\
              - 企鹅聊 QQ：支持局域网 UDP :19999 自动发现直连与广域网 TCP :19998 实时跨网聊天。\n\
-             - 原生谷歌浏览器：支持标签页、HTTP 真实网页浏览、4K 相片预览与一键设为壁纸。\n\
+             - 原生谷歌浏览器：支持标签页、HTTP 真实网页浏览、QuickJS 脚本执行、4K 相片预览与一键设为壁纸。\n\
              - 跨生态软件安装：兼容 Linux(.deb)/macOS(.dmg)/Windows(.exe/.msi) 及 apt/brew/winget。\n\
              - 4K 相片壁纸引擎：支持 JPEG/PNG/GIF/BMP/TGA/PPM，内置 3840x2160 4K 风景壁纸。\n\
              - 中文输入：在文本编辑按 Ctrl+Space 开启内置拼音输入法。\n"
+                .as_bytes(),
+        ),
+    );
+    map.insert(
+        String::from("home/wmos/Documents/demo.js"),
+        Vec::from(
+            "// Real QuickJS ES2023 running in WMOS Ring-3 with IEEE-754 SSE2 hardware floats\n\
+             const nums = [1, 2, 3, 4, 5];\n\
+             const squares = nums.map(n => n * n);\n\
+             console.log('Engine:', WMOS.engine);\n\
+             console.log('SSE2 Float sqrt(2)=', Math.sqrt(2).toFixed(6), 'PI=', Math.PI.toFixed(5));\n\
+             console.log('ES2023 Map/JSON:', JSON.stringify({ squares, sum: squares.reduce((a, b) => a + b, 0) }));\n\
+             Promise.resolve('Async Promise microtask OK!').then(msg => console.log(msg));\n"
                 .as_bytes(),
         ),
     );
@@ -676,7 +690,7 @@ pub fn init() {
     );
     map.insert(
         String::from("etc/os-release"),
-        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"16.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v16.0.0 Personal Desktop\"\n"[..]),
+        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"17.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v17.0.0 Personal Desktop\"\n"[..]),
     );
     map.insert(
         String::from("home/wmos/welcome.txt"),

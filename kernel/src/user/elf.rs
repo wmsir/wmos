@@ -1,4 +1,7 @@
+//! Static x86_64 `ET_EXEC` ELF64 loader with Linux System V ABI stack (`argc`/`argv`/`envp`/`auxv`).
+
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::ptr::copy_nonoverlapping;
 
 pub use crate::arch::syscall::SandboxPolicy;
@@ -10,9 +13,22 @@ const PT_LOAD: u32 = 1;
 const PF_W: u32 = 2;
 const USER_ADDR_CEIL: u64 = 0x0000_7000_0000_0000;
 const USER_STACK_BASE: u64 = 0x0000_7FFF_F000_0000;
-const USER_STACK_PAGES: u64 = 4;
-const USER_RSP_INIT: u64 = 0x0000_7FFF_F000_3FF0;
+const USER_STACK_PAGES: u64 = 64; // 256 KiB stack for real C/QuickJS Ring-3 execution
+const USER_STACK_TOP: u64 = USER_STACK_BASE + USER_STACK_PAGES * PAGE_SIZE;
 const PAGE_SIZE: u64 = 4096;
+
+// Linux x86_64 Auxiliary Vector tags
+const AT_NULL: u64 = 0;
+const AT_PHDR: u64 = 3;
+const AT_PHENT: u64 = 4;
+const AT_PHNUM: u64 = 5;
+const AT_PAGESZ: u64 = 6;
+const AT_ENTRY: u64 = 9;
+const AT_UID: u64 = 11;
+const AT_EUID: u64 = 12;
+const AT_GID: u64 = 13;
+const AT_EGID: u64 = 14;
+const AT_RANDOM: u64 = 25;
 
 /// Output captured from a synchronous Ring-3 ELF64 execution.
 pub struct ExecOutput {
@@ -44,8 +60,124 @@ fn read_u64(bytes: &[u8], off: usize) -> u64 {
     ])
 }
 
-/// Validates and executes a static x86_64 `ET_EXEC` ELF64 binary under `policy` in Ring-3 user mode.
-pub fn run_elf_sandboxed(bytes: &[u8], policy: SandboxPolicy) -> Result<ExecOutput, &'static str> {
+fn write_user_bytes(
+    user_space: &mut UserAddressSpace,
+    hhdm: u64,
+    mut va: u64,
+    data: &[u8],
+) -> Result<(), &'static str> {
+    let mut off = 0usize;
+    while off < data.len() {
+        let page_va = va & !(PAGE_SIZE - 1);
+        let page_off = (va - page_va) as usize;
+        let chunk = (PAGE_SIZE as usize - page_off).min(data.len() - off);
+        let phys = user_space.ensure_user_page(page_va, true)?;
+        unsafe {
+            copy_nonoverlapping(
+                data.as_ptr().add(off),
+                ((phys + hhdm) as *mut u8).add(page_off),
+                chunk,
+            );
+        }
+        va += chunk as u64;
+        off += chunk;
+    }
+    Ok(())
+}
+
+/// Builds a System V AMD64 / Linux `musl` initial stack (`argc`, `argv`, `envp`, `auxv`).
+fn build_initial_stack(
+    user_space: &mut UserAddressSpace,
+    hhdm: u64,
+    args: &[&str],
+    phdr_va: u64,
+    phent: u64,
+    phnum: u64,
+    entry: u64,
+) -> Result<u64, &'static str> {
+    let mut sp = USER_STACK_TOP - 16;
+
+    // 16 random bytes for AT_RANDOM
+    sp -= 16;
+    let rand_va = sp;
+    let rand_bytes: [u8; 16] = [
+        0x57, 0x4D, 0x4F, 0x53, 0x17, 0x00, 0xA5, 0x5A,
+        0xC3, 0x3C, 0x91, 0x19, 0x7E, 0xE7, 0x42, 0x24,
+    ];
+    write_user_bytes(user_space, hhdm, rand_va, &rand_bytes)?;
+
+    let env_strs: [&str; 2] = ["HOME=/home/wmos", "PATH=/bin:/usr/bin"];
+    let mut env_ptrs = Vec::with_capacity(env_strs.len());
+    for &env_s in &env_strs {
+        let len = env_s.len() + 1;
+        sp -= len as u64;
+        write_user_bytes(user_space, hhdm, sp, env_s.as_bytes())?;
+        write_user_bytes(user_space, hhdm, sp + env_s.len() as u64, &[0])?;
+        env_ptrs.push(sp);
+    }
+
+    let eff_args: Vec<&str> = if args.is_empty() {
+        alloc::vec!["wmos-app"]
+    } else {
+        args.to_vec()
+    };
+    let mut arg_ptrs = Vec::with_capacity(eff_args.len());
+    for &arg_s in &eff_args {
+        let len = arg_s.len() + 1;
+        sp -= len as u64;
+        write_user_bytes(user_space, hhdm, sp, arg_s.as_bytes())?;
+        write_user_bytes(user_space, hhdm, sp + arg_s.len() as u64, &[0])?;
+        arg_ptrs.push(sp);
+    }
+
+    let mut words: Vec<u64> = Vec::with_capacity(32 + arg_ptrs.len() + env_ptrs.len());
+    words.push(arg_ptrs.len() as u64);
+    for p in arg_ptrs {
+        words.push(p);
+    }
+    words.push(0);
+    for p in env_ptrs {
+        words.push(p);
+    }
+    words.push(0);
+
+    let auxv: [(u64, u64); 11] = [
+        (AT_PHDR, phdr_va),
+        (AT_PHENT, phent),
+        (AT_PHNUM, phnum),
+        (AT_PAGESZ, PAGE_SIZE),
+        (AT_ENTRY, entry),
+        (AT_UID, 0),
+        (AT_EUID, 0),
+        (AT_GID, 0),
+        (AT_EGID, 0),
+        (AT_RANDOM, rand_va),
+        (AT_NULL, 0),
+    ];
+    for (k, v) in auxv {
+        words.push(k);
+        words.push(v);
+    }
+
+    let total_bytes = (words.len() * 8) as u64;
+    sp = (sp - total_bytes) & !15;
+
+    let mut frame = Vec::with_capacity(words.len() * 8);
+    for w in words {
+        frame.extend_from_slice(&w.to_le_bytes());
+    }
+    write_user_bytes(user_space, hhdm, sp, &frame)?;
+    Ok(sp)
+}
+
+/// Validates and executes a static x86_64 `ET_EXEC` ELF64 binary with `argv`, `stdin`, and `policy`.
+pub fn run_elf_with_io(
+    bytes: &[u8],
+    args: &[&str],
+    stdin: &[u8],
+    policy: SandboxPolicy,
+    log_stdout: bool,
+) -> Result<ExecOutput, &'static str> {
     if bytes.len() < 64 {
         return Err("ELF header truncated");
     }
@@ -81,6 +213,8 @@ pub fn run_elf_sandboxed(bytes: &[u8], policy: SandboxPolicy) -> Result<ExecOutp
     let mut user_space = UserAddressSpace::create_user_space()?;
     let hhdm = vmm::hhdm_offset();
     let mut loaded_segments = 0usize;
+    let mut max_end_va: u64 = 0x0040_0000;
+    let mut phdr_va: u64 = 0;
 
     for i in 0..e_phnum {
         let ph_off = (e_phoff as usize) + i * e_phentsize;
@@ -115,10 +249,17 @@ pub fn run_elf_sandboxed(bytes: &[u8], policy: SandboxPolicy) -> Result<ExecOutp
             continue;
         }
 
+        if phdr_va == 0 && e_phoff >= p_offset && e_phoff + (e_phnum * e_phentsize) as u64 <= file_end {
+            phdr_va = p_vaddr + (e_phoff - p_offset);
+        }
+
         loaded_segments += 1;
         let writable = (p_flags & PF_W) != 0;
         let start_page = p_vaddr & !(PAGE_SIZE - 1);
         let end_page = (seg_end + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+        if end_page > max_end_va {
+            max_end_va = end_page;
+        }
 
         let mut page_virt = start_page;
         while page_virt < end_page {
@@ -153,16 +294,38 @@ pub fn run_elf_sandboxed(bytes: &[u8], policy: SandboxPolicy) -> Result<ExecOutp
         user_space.ensure_user_page(USER_STACK_BASE + page_idx * PAGE_SIZE, true)?;
     }
 
-    let (exit_code, stdout) = syscall::enter_user_mode_with_policy(
+    let user_rsp = build_initial_stack(
+        &mut user_space,
+        hhdm,
+        args,
+        phdr_va,
+        e_phentsize as u64,
+        e_phnum as u64,
         e_entry,
-        USER_RSP_INIT,
-        user_space.pml4_phys(),
+    )?;
+
+    let brk_base = (max_end_va + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+
+    let (exit_code, stdout) = syscall::enter_user_mode_with_io(
+        e_entry,
+        user_rsp,
+        &mut user_space,
+        brk_base,
+        stdin,
         policy,
+        log_stdout,
     );
     drop(user_space);
 
-    serial_println!("[wmos] user elf exit={}", exit_code);
+    if log_stdout {
+        serial_println!("[wmos] user elf exit={}", exit_code);
+    }
     Ok(ExecOutput { exit_code, stdout })
+}
+
+/// Validates and executes a static x86_64 `ET_EXEC` ELF64 binary under `policy` in Ring-3 user mode.
+pub fn run_elf_sandboxed(bytes: &[u8], policy: SandboxPolicy) -> Result<ExecOutput, &'static str> {
+    run_elf_with_io(bytes, &["wmos-app"], &[], policy, true)
 }
 
 /// Validates and executes a static x86_64 `ET_EXEC` ELF64 binary with unrestricted syscall policy.

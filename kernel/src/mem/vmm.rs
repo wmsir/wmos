@@ -178,6 +178,7 @@ impl UserAddressSpace {
         }
 
         self.owned_frames.push(phys);
+        cpu::invlpg(virt);
         Ok(())
     }
 
@@ -201,6 +202,7 @@ impl UserAddressSpace {
                         if (e1 & PRESENT) != 0 {
                             if writable {
                                 pt[i1] = e1 | WRITABLE;
+                                cpu::invlpg(page_virt);
                             }
                             return Ok(e1 & ADDR_MASK);
                         }

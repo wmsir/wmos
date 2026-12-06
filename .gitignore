@@ -1,6 +1,7 @@
 /kernel/target/
 /dist/
 /limine/
+/quickjs/
 /iso_root/
 *.iso
 *.img

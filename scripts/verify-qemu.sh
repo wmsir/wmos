@@ -155,8 +155,8 @@ def run_http_server() -> None:
             elif req_path == "/fleet/signage.txt":
                 body = (
                     b"WMOS Smart Kiosk Display\n"
-                    b"Welcome to WMOS v16.0.0 Commercial Signage!\n"
-                    b"All QQ LAN/WAN, DNS, Telnet, HTTP, Chrome and 4K nodes online.\n"
+                    b"Welcome to WMOS v17.0.0 Commercial Signage!\n"
+                    b"QuickJS ES2023 Ring-3, QQ LAN/WAN, Chrome and 4K nodes online.\n"
                 )
                 hdr = (
                     f"HTTP/1.0 200 OK\r\n"
@@ -166,16 +166,18 @@ def run_http_server() -> None:
                 resp = hdr + body
             elif req_path == "/welcome.html":
                 body = (
-                    b"<!doctype html><html><head><title>WMOS v16.0.0 Live Web</title></head><body>"
-                    b"<h1>WMOS v16.0.0 Chrome Live Web</h1>"
-                    b"<p>Typed directly in Chrome Omnibox! Resolved wmos.test via RFC-1035 DNS and fetched over e1000 TCP.</p>"
-                    b"<h2>Native Engine + WMOS QQ LAN/WAN</h2>"
-                    b"<p>WMOS MiniHTML v16.0 engine (not Blink/V8) + WMOS QQ LAN UDP :19999 & WAN TCP :19998.</p>"
+                    b"<!doctype html><html><head><title>WMOS v17.0.0 QuickJS Web</title></head><body>"
+                    b"<h1>WMOS v17.0.0 Chrome + QuickJS ES2023</h1>"
+                    b"<p>Typed directly in Chrome Omnibox! Inline &lt;script&gt; runs in real Ring-3 QuickJS with SSE2 floats.</p>"
+                    b"<script>"
+                    b"const vals = [2, 3, 4].map(n => n * n);"
+                    b"document.write('SSE2 sqrt(2)=' + Math.sqrt(2).toFixed(6) + ' squares=' + JSON.stringify(vals));"
+                    b"document.getElementById('engine').innerText = WMOS.engine + ' @ ' + new Date().toISOString().slice(0, 10);"
+                    b"</script>"
                     b"<hr>"
-                    b"<h3>4K UHD Multi-Format Photo Wallpapers</h3>"
-                    b"<p>Pure-integer JPEG, PNG, GIF, BMP, TGA, and PPM decoders up to 3840x2160 (4K UHD).</p>"
-                    b"<a href=\"/iot/lamp/on\">Open Smart Home Lamp API</a>"
-                    b"<pre>qq lan scan | qq wan connect wmos.test 19998 | ping wmos.test</pre>"
+                    b"<h3>4K Wallpapers + WMOS QQ LAN/WAN</h3>"
+                    b"<p>Pure-integer 4K JPEG/PNG/GIF/BMP/TGA/PPM + LAN UDP :19999 &amp; WAN TCP :19998 QQ Chat.</p>"
+                    b"<pre>js /home/wmos/Documents/demo.js | qq | ping wmos.test</pre>"
                     b"</body></html>"
                 )
                 hdr = (
@@ -629,6 +631,8 @@ def map_key(ch: str) -> bytes:
         return b"shift-7"
     if ch == "#":
         return b"shift-3"
+    if ch == "*":
+        return b"shift-8"
     raise ValueError(f"Unsupported key character: {ch!r}")
 
 def send_command(sock: socket.socket, text: str) -> None:
@@ -679,6 +683,9 @@ if os.path.exists(sock_path):
             "modbus write 10.0.2.2 15020 1 0 42",
             "ota pull 10.0.2.2 18080 /ota/app.elf otaapp.elf",
             "exec /disk/otaapp.elf",
+            "js --version",
+            "js /home/wmos/Documents/demo.js",
+            "js -e 6*7",
             "fleet sync 10.0.2.2 18080 /fleet/signage.txt",
             "write /disk/persist.txt hello-v4",
             "license status",
@@ -770,7 +777,7 @@ if os.path.exists(sock_path):
             "winget install /home/wmos/Downloads/ChromeSetup.exe",
             "dpkg -l",
             "xdg-open /home/wmos/Downloads/sample.desktop",
-            "osascript -e display notification WMOS_v16_Ready",
+            "osascript -e display notification WMOS_v17_Ready",
             "desktop tile right",
             "launchpad",
             "launchpad",
@@ -874,12 +881,15 @@ if os.path.exists(sock_path):
                         and "[wmos] cmd: controlcenter" in content
                         and "[wmos] cmd: open store" in content
                         and "[wmos] chrome fetch ok url=http://wmos.test:18080/welcome.html" in content
+                        and "[wmos] chrome js ok exit=0" in content
                     ):
                         break
             time.sleep(0.1)
 
-        # Wait for Chrome live fetch, then switch via F2 to Terminal, open Control Center + WMOS QQ
-        # on #world, and type a live WAN message directly into WMOS QQ's GUI composer!
+        time.sleep(1.2)
+        send_mon(s, b"screendump dist/boot-preview.ppm")
+
+        # Switch via F2 to Terminal, open WMOS QQ on #world, and type a live WAN message directly!
         send_mon(s, b"sendkey f2")
         time.sleep(0.35)
         send_mon(s, b"sendkey f2")
@@ -911,9 +921,6 @@ if os.path.exists(sock_path):
                     if lf.read().count("[wmos] qq wan recv QQ_Helper@#world ok") >= 2:
                         break
             time.sleep(0.1)
-
-        time.sleep(1.2)
-        send_mon(s, b"screendump dist/boot-preview.ppm")
 
         # Cycle F2 twice (MacOs -> Classic -> Terminal) to hand focus back for Kiosk verification.
         send_mon(s, b"sendkey f2")
@@ -1062,6 +1069,7 @@ assert_log() {
         "[wmos] gdt+tss ok"
         "[wmos] idt+pic ok"
         "[wmos] syscall+ring3 ok"
+        "[wmos] fpu+sse2 ring3 ok"
         "[wmos] pmm ok"
         "[wmos] vmm self-test ok"
         "[wmos] heap ok"
@@ -1149,6 +1157,13 @@ for uefi_marker in \
     "[wmos] user: Hello from WMOS Ring-3 ELF64 userland!" \
     "[wmos] user: Syscall ABI verified (CPL=3 -> Ring 0 -> CPL=3)." \
     "[wmos] user elf exit=0" \
+    "[wmos] user: Engine: QuickJS ES2023 (Ring-3 ELF64)" \
+    "[wmos] user: SSE2 Float sqrt(2)= 1.414214 PI= 3.14159" \
+    "[wmos] user: ES2023 Map/JSON: {\"squares\":[1,4,9,16,25],\"sum\":55}" \
+    "[wmos] user: Async Promise microtask OK!" \
+    "[wmos] qjs file ok path=home/wmos/Documents/demo.js exit=0" \
+    "[wmos] user: 42" \
+    "[wmos] qjs eval ok exit=0" \
     "[wmos] fleet sync ok" \
     "[wmos] cmd: license status" \
     "[wmos] cmd: license keygen pro" \
@@ -1210,6 +1225,7 @@ for uefi_marker in \
     "[wmos] cmd: open store" \
     "[wmos] cmd: chrome" \
     "[wmos] chrome fetch ok url=http://wmos.test:18080/welcome.html" \
+    "[wmos] chrome js ok exit=0" \
     "[wmos] kiosk ro=on" \
     "[wmos] fs write blocked (ro)" \
     "[wmos] kiosk mode=on"
@@ -1399,8 +1415,8 @@ do
 done
 
 echo "=== Verification Summary ==="
-echo "BIOS log: PASSED (all 34 required markers present, no PANIC/EXCEPTION)"
-echo "UEFI Boot #1 log: PASSED (all 34 + FAT32 + e1000/DNS/Ping/Telnet/QQ-LAN-WAN/IoT/Modbus/OTA/Fleet/License/Sandbox/4K-JPEG-GIF-PNG/CJK/Chrome-Omnibox/Cross-OS-Compat/Kiosk markers present)"
+echo "BIOS log: PASSED (all 35 required markers present, no PANIC/EXCEPTION)"
+echo "UEFI Boot #1 log: PASSED (all 35 + FAT32 + Ring-3 QuickJS ES2023 SSE2 + Chrome <script> + QQ-LAN-WAN + DNS/Ping/Telnet + 4K/CJK/Kiosk markers present)"
 echo "Mock IoT Hub log: PASSED (HTTP + Host header, DNS A, Telnet RFC-854, QQ LAN UDP :19999 & WAN TCP :19998, MQTT, UDP, MCU, Modbus FC03/FC06, OTA ELF, Fleet signage verified)"
 echo "mtools check: PASSED (::/PERSIST.TXT contains 'hello-v4')"
 echo "UEFI Boot #2 (cold reboot + hostfwd :18080 -> :8080 + Python Agent SDK): PASSED (tier=PRO persisted, all SDK smoke tests PASSED)"

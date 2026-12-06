@@ -3185,7 +3185,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v16.0.0 (x86_64 Personal)",
+        "OS      : wmos v17.0.0 (x86_64 Personal)",
         pal.text_primary,
     );
     y += line_step;

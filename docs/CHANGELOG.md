@@ -1,6 +1,6 @@
 # WMOS 变更日志 (CHANGELOG)
 
-记录 WMOS 从初始引导原型到 `v16.0.0` 及后续演进的全部里程碑与代码级变更。
+记录 WMOS 从初始引导原型到 `v17.0.0` 及后续演进的全部里程碑与代码级变更。
 
 ---
 
@@ -18,6 +18,23 @@
 
 ---
 
+## [v17.0.0] - 2026-12-07
+
+- **变更类型**：`feat` / `ci` / `docs`
+- **改动文件**：
+  - Ring-3 硬件 SSE2/x87 使能、~35 项 Linux/`musl` 兼容系统调用（`brk`/`mmap`/`mremap`/`arch_prctl`/`writev`/`clock_gettime`/`getrandom` 等）、256 KiB 用户栈与 `argc`/`argv`/`envp`/`auxv`：`kernel/src/arch/syscall.rs`、`kernel/src/user/elf.rs`、`kernel/src/mem/vmm.rs`、`kernel/src/arch/rtc.rs`、`kernel/src/arch/idt.rs`、`kernel/src/main.rs`
+  - 官方 `bellard/quickjs` ES2023 静态 `musl` Ring-3 运行器与调度服务：`user/wmos_qjs.c`（新增）、`kernel/src/user/js.rs`（新增）、`kernel/src/user/mod.rs`、`scripts/build-images.sh`、`.github/workflows/build.yml`、`.gitignore`
+  - 终端 `js`/`qjs`/`node` 命令、Chrome 网页 `<script>` Ring-3 实时执行、QQ 副标题细节精修与 936 字中文字库：`kernel/src/shell.rs`（`117` 条命令）、`kernel/src/gfx/browser.rs`、`kernel/src/gfx/chat.rs`、`kernel/src/fs/mod.rs`、`kernel/src/gfx/apps.rs`、`kernel/src/gfx/desktop.rs`、`kernel/src/gfx/plugin.rs`、`kernel/src/gfx/kiosk.rs`、`kernel/src/net/tcp.rs`、`kernel/src/gfx/font_cjk.rs`（`936` 字模）
+  - CI QuickJS Ring-3 验证与文档同步：`scripts/verify-qemu.sh`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **Ring-3 硬件 SSE2/x87 与 Linux/`musl` ABI 兼容层（`syscall.rs`、`elf.rs`、`vmm.rs`、`rtc.rs`、`idt.rs`）**：在保持内核 100% 纯整数无浮点的同时启用 Ring-3 硬件 x87/SSE2（`[wmos] fpu+sse2 ring3 ok`），将 `SYSCALL_STACK` 扩至 `32 KiB`、Ring-3 栈扩至 `256 KiB` 并按 System V AMD64 ABI 写入 `argc`/`argv`/`envp`/`auxv`（含 `AT_PHDR`/`AT_RANDOM`）；实现 `brk`/`mmap`/`mremap`/`arch_prctl(ARCH_SET_FS)`/`writev`/`readv`/`open`/`openat`/`fstat`/`stat`/`clock_gettime`（硬件 RTC Unix 时间戳）/`getrandom`/`exit_group` 等 ~35 项 Linux 系统调用，且 100% 向下兼容旧版 `user/hello.S`。
+  - **移植真实官方 QuickJS ES2023 运行于 Ring-3 用户态（`user/wmos_qjs.c`、`user/js.rs`、`build-images.sh`）**：通过 `musl-gcc -O2 -static -no-pie -msse2 -mfpmath=sse -mno-avx -mno-avx2` 将官方 `bellard/quickjs` 静态编译为 `/disk/bin/qjs.elf`（`16 MiB` 堆限、`192 KiB` 栈限、死循环中断守护）；支持完整 ES2023、SSE2 IEEE-754 `f64` 浮点、闭包、Promise 微任务、JSON、RegExp 与真实 RTC `Date`。
+  - **终端 `js`/`qjs`/`node` 与 WMOS Chrome `<script>` 实机集成（`shell.rs`、`browser.rs`、`fs/mod.rs`、`verify-qemu.sh`）**：命令扩至 `117` 条（`sw_vers` 升至 `17.0.0` / `26M1700`），预置 `/home/wmos/Documents/demo.js`；WMOS Chrome 自动提取网页内联 `<script>` 并在 Ring-3 QuickJS DOM 模式执行，实时渲染 `QuickJS ES2023 Live Output (Ring-3)`；同步精修 `gfx/chat.rs` 广域网标题省略 `TCP ` 前缀以完整展示服务器名；CI 必检标记扩至 `35` 项并端到端实测 `demo.js`、`js -e 6*7` 与 Chrome `<script>` 实时计算。
+- **验证结果**：
+  - 本地 `tools/gen_cjk_font.ps1`（`936` 字模）+ `cargo +stable-x86_64-pc-windows-gnu clean && cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`scripts/*.sh` 纯 LF（0 `\r`）；待 `main` 与 `v17.0.0` GitHub Actions `musl-gcc` 交叉编译 QuickJS 及 QEMU 全量实机验证。
+
+---
+
 ## [v16.0.0] - 2026-12-06
 
 - **变更类型**：`feat` / `ci` / `docs`
@@ -32,7 +49,8 @@
   - **CI 双模网络 + QQ GUI 键入全链路回归（`verify-qemu.sh`、`build.yml`）**：新增 Mock UDP `:19999` 局域网好友与 TCP `:19998` 广域网中继，端到端实测 `qq nick`/`qq lan scan`/`qq lan send`/`qq wan connect wmos.test 19998`/`qq wan send` 以及打开 `qq open #world` 后直接向 QQ 窗口键入 `hi-from-qq-gui` 收发实时气泡；BIOS/UEFI 必检标记扩至 `34` 项，并在 CI 新增 `py_compile tools/wmos_chat_relay.py`。
   - **高负载毛玻璃悬层输入防丢键加固（`keyboard.rs`、`desktop.rs`、`verify-qemu.sh`）**：将 PS/2 键盘 SPSC 环形队列由 `128` 扩至 `512` 槽；在 `desktop.rs` 新增矩形相交判定 `win_overlaps_glass_overlay()` 并在 `keyboard::has_pending()` 期间合并非回车连续字符重绘，避免通知横幅/控制中心开启时逐键全屏重绘拖慢合成导致丢码；并在 `verify-qemu.sh` 的 `wallpaper set 4k` 后增加落盘同步点。
 - **验证结果**：
-  - 本地 `tools/gen_cjk_font.ps1`（`933` 字模）+ `cargo +stable-x86_64-pc-windows-gnu clean && cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`py_compile` 通过；`scripts/*.sh` 纯 LF（0 `\r`）；待 `main` 与 `v16.0.0` GitHub Actions 全量验证与独立真机截图审查。
+  - 本地 `tools/gen_cjk_font.ps1`（`933` 字模）+ `cargo +stable-x86_64-pc-windows-gnu clean && cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`py_compile` 通过；`scripts/*.sh` 纯 LF（0 `\r`）。
+  - GitHub Actions `main` 分支 CI（[Run #47668494963](https://github.com/wmsir/wmos/actions/runs/47668494963)）与 `v16.0.0` 标签 CI（[Run #47669093952](https://github.com/wmsir/wmos/actions/runs/47669093952)）全部通过，`WMOS v16.0.0` Release（`draft=False`，8 项资产）已发布并通过独立真机截图审查（`VERDICT: SHIP`）。
 
 ---
 
