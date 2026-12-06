@@ -22,11 +22,11 @@
 
 - **变更类型**：`fix` / `docs`
 - **改动文件**：
-  - Bento 控制中心 `4K` 壁纸标题防裁切、Chrome 回环页 `httpd :8080` 端口修正与 JPEG `dc_cat > 11` 边界加固：`kernel/src/gfx/desktop.rs`、`kernel/src/gfx/browser.rs`、`kernel/src/gfx/jpeg.rs`
+  - Bento 控制中心 `4K` 壁纸标题防裁切、壁纸全屏绘制不再屏蔽硬件中断（消除毛玻璃悬层期间 PS/2 按键丢码）、Chrome 回环页 `httpd :8080` 端口修正与 JPEG `dc_cat > 11` 边界加固：`kernel/src/gfx/desktop.rs`、`kernel/src/gfx/wallpaper.rs`、`kernel/src/gfx/browser.rs`、`kernel/src/gfx/jpeg.rs`
   - 版本标识与校验同步：`kernel/src/main.rs`、`kernel/src/shell.rs`、`kernel/src/fs/mod.rs`、`kernel/src/gfx/apps.rs`、`kernel/src/gfx/plugin.rs`、`kernel/src/gfx/kiosk.rs`、`scripts/verify-qemu.sh`
   - 文档同步与勘误修正：`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
 - **变更摘要**：
-  - **修复 Bento 控制中心 `4K` 标识裁切（`desktop.rs`）**：将 4K 壁纸的 `4K` 标记移至标题行（`桌面壁纸 4K` / `Wallpaper 4K`，`76px`–`96px <= 122px`），第二行完整保留 `JPEG 3840x2160`（`112px <= 122px`），彻底消除小卡片宽度裁切。
+  - **修复 Bento 控制中心 `4K` 标识裁切与壁纸锁关中断导致 PS/2 丢键（`desktop.rs`、`wallpaper.rs`）**：将 4K 壁纸的 `4K` 标记移至标题行（`桌面壁纸 4K` / `Wallpaper 4K`，`76px`–`96px <= 122px`），第二行完整保留 `JPEG 3840x2160`（`112px <= 122px`）；同时移除 `wallpaper.rs` `IrqGuard` 中的 `cpu::cli()`/`sti()`（`WALL` 从不在 ISR 中访问），避免全屏 4 MiB 壁纸块拷贝期间阻塞 IRQ1 键盘中断造成快速输入丢键。
   - **修正 Chrome 回环状态页端口并加固 JPEG 解码（`browser.rs`、`jpeg.rs`）**：将 `http://127.0.0.1/` 诊断页中的 `Built-in httpd (:80)` 修正为 `:8080` 与 `httpd::HTTP_PORT` 一致；在 `jpeg.rs` 解码循环新增 `dc_cat > 11` 防护拒绝损坏 DHT 符号；`sw_vers` 升级至 `14.0.1`（`26M1401`），同步修正 `docs/DESIGN.md` 中 `resolution_tier` 与 `shortcuts` 历史勘误。
 - **验证结果**：
   - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`scripts/*.sh` 纯 LF（0 `\r`）；待 `main` 与 `v14.0.1` GitHub Actions 全量验证与独立真机截图二轮复检。

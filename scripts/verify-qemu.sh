@@ -598,9 +598,9 @@ if os.path.exists(sock_path):
             "trash restore doc1.txt",
             "write old.tmp cleanup",
             "trash put old.tmp",
-            "controlcenter",
             "open finder",
             "open store",
+            "controlcenter",
             "chrome http://10.0.2.2:18080/welcome.html",
         ):
             send_command(s, cmd)

@@ -1,11 +1,9 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use crate::arch::cpu;
 use crate::fs;
 use crate::gfx::color::Color;
 use crate::gfx::fb::Framebuffer;
@@ -175,19 +173,15 @@ static WALL: WallLock = WallLock {
     inner: UnsafeCell::new(None),
 };
 
+// Wallpaper operations only run on the main desktop/shell task (never in ISRs),
+// so keeping hardware IRQs enabled avoids masking PS/2 keyboard/mouse interrupts
+// during 4K decode and full-screen bilinear blits.
 struct IrqGuard<'a> {
     lock: &'a WallLock,
-    saved_if: bool,
 }
 
 impl<'a> IrqGuard<'a> {
     fn acquire(lock: &'a WallLock) -> Self {
-        let rflags: u64;
-        unsafe {
-            asm!("pushfq", "pop {}", out(reg) rflags, options(nomem, preserves_flags));
-        }
-        let saved_if = (rflags & 0x200) != 0;
-        cpu::cli();
         while lock
             .locked
             .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -195,7 +189,7 @@ impl<'a> IrqGuard<'a> {
         {
             core::hint::spin_loop();
         }
-        Self { lock, saved_if }
+        Self { lock }
     }
 
     #[inline]
@@ -215,9 +209,6 @@ impl<'a> IrqGuard<'a> {
 impl Drop for IrqGuard<'_> {
     fn drop(&mut self) {
         self.lock.locked.store(false, Ordering::Release);
-        if self.saved_if {
-            cpu::sti();
-        }
     }
 }
 
