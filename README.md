@@ -1,4 +1,4 @@
-# WMOS (`v14.0.0`) — x86_64 Rust Personal Desktop OS
+# WMOS (`v14.0.1`) — x86_64 Rust Personal Desktop OS
 
 基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 微内核**个人桌面操作系统**（内置 **macOS Chrome 风格原生网页/4K 相片浏览器**、**Linux `.deb` / macOS `.dmg` / Windows `.exe`+`.msi`+`winget` 跨平台谷歌浏览器与软件安装兼容**、**支持至 4K UHD `3840×2160` 的 7 格式纯整数相片壁纸引擎（JPEG/PNG/GIF/BMP/TGA/PPM）与 4×2 视觉壁纸图库**、Apple macOS Sequoia 毛玻璃合成器、4×4 抗锯齿圆角与 Squircle 图标库、Bento 控制中心、12×12 中文 UTF-8 渲染与拼音输入法、智能回收站及可插拔桌面外壳），开机直接进入 **macOS Sequoia 中文/英文双语个人桌面**，默认关闭后端 HTTP `:8080`（`httpd standby`），提供图形化 `Finder`、`9` 款应用商店（含 `Google Chrome`）、原生 `Chrome` 浏览器、`Paint`、`TextEdit`（`Ctrl+Space` 拼音 IME）与 `109` 条 Shell 命令。
 
@@ -20,7 +20,7 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v14.0.0`）
+## 核心特性（`v14.0.1`）
 
 - **跨平台 Google Chrome 兼容与原生 Chrome-UI 网页/相片浏览器（`v14.0.0` 新增）**：
   - **Linux / macOS / Windows 跨平台安装兼容**：应用商店扩至 `9` 款（新增 `Google Chrome` / `GoogleChrome.app`），同时支持 Linux（`apt install google-chrome-stable`、`dpkg -i *.deb`）、macOS（`brew install --cask google-chrome`、`hdiutil attach *.dmg`）与 Windows（`winget install Google.Chrome`、`.exe`/`.msi` 安装并写入 `/Program Files/Google/Chrome/chrome.exe`）；`/home/wmos/Downloads/` 预置三端安装包示例；`Finder` 支持双击直接安装。
@@ -54,7 +54,7 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
   - **安装即设快捷方式**：在 `App Store` 点击 `[+DT]` 或开启 `[AutoDT]`、在 `Finder` 点击 `[+DT]`、或在终端使用 `brew install <id> --desktop` / `shortcut add <target>`，均可生成 `/home/wmos/Desktop/<id>.lnk` 并在桌面绘制带角落角标的快捷方式，状态保存于 `/disk/desk.cfg`（卸载 `.app` 自动清理关联快捷方式）。
 - **macOS Sequoia 视觉文件操作与软件商店（`Finder`、`App Store` & `pkg/mod.rs`）**：
   - **Sequoia `Finder`（`FilesApp`）**：左侧集成 9 项收藏边栏（`All Root` / `Desktop` / `Home` / `Documents` / `Pictures` / `Downloads` / `Apps` / `Disk` / `Trash`），工具栏支持 `<` 返回、`Open`、`+Dir`、`+New`、`Copy`、`Paste|Empty`、`Ren`（键盘行内重命名）、`Trash|Rest`（移入/还原废纸篓）、`Grid|List` 及 Quick Look 预览栏。
-  - **可视化 `App Store` 与 `/Applications/<Name>.app` 包管理器**：预置 `6` 款开箱即用软件（`HelloApp.app`/`hello-cli`、`SysBench.app`/`sysbench`、`WorldClock.app`/`worldclock`、`MarkNote.app`/`marknote`、`DevTools.app`/`devtools`、`HomeDash.app`/`homedash`），安装自动生成 `Info.plist` 并持久化至 `/disk/apps.cfg` 跨冷重启恢复。
+  - **可视化 `App Store` 与 `/Applications/<Name>.app` 包管理器**：预置 `9` 款开箱即用软件（含 `Google Chrome`、`HelloApp.app`、`SysBench.app`、`WorldClock.app`、`MarkNote.app`、`DevTools.app`、`HomeDash.app`、`Neovim.app`、`Weather.app`），安装自动生成 `Info.plist`、`.desktop` 与 Windows 兼容入口并持久化至 `/disk/apps.cfg` 跨冷重启恢复。
 - **macOS 风格个人桌面与可插拔 UI 外壳框架（`kernel/src/gfx/plugin.rs` & `desktop.rs`）**：
   - **开箱即用个人模式**：启动后默认 `[wmos] httpd standby (personal mode)`、`[wmos] pkg ok`、`[wmos] wallpaper ok`、`[wmos] shortcuts ok` 与 `[wmos] ui plugin=macos`。
   - **4 套热插拔 `UiShellPlugin` 界面外壳**（`macos`、`classic`、`terminal`、`kiosk`）与 4 套主题（`Dark`、`Light`、`Ocean`、`Amber`），支持 `F1` Spotlight（含壁纸/软件包检索）、`F2` 切 UI、`F3` 切主题、`F4` 显示桌面。

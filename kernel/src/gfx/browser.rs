@@ -2239,7 +2239,7 @@ fn load_http_url(
                     "本机回环状态页",
                 )),
                 body: format!(
-                    "Requested: {}\nLocal NIC IP: {}.{}.{}.{}\nBuilt-in httpd (:80): {}\nNote: Bare-metal e1000 TCP client avoids self-loopback blocking and renders local diagnostics directly.",
+                    "Requested: {}\nLocal NIC IP: {}.{}.{}.{}\nBuilt-in httpd (:8080): {}\nNote: Bare-metal e1000 TCP client avoids self-loopback blocking and renders local diagnostics directly.",
                     raw_url,
                     cfg.ip[0],
                     cfg.ip[1],

@@ -1,4 +1,4 @@
-# WMOS (`v14.0.0`) 系统设计与架构文档
+# WMOS (`v14.0.1`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v14.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 微内核**个人桌面操作系统**（内置原生 macOS Chrome 风格网页/4K 相片浏览器、Linux `.deb`/macOS `.dmg`/Windows `.exe`+`.msi`+`winget` 跨平台谷歌浏览器与应用安装兼容、支持至 4K UHD `3840×2160` 的 7 格式纯整数相片壁纸引擎 `JPEG/PNG/GIF/BMP/TGA/PPM`、Apple macOS Sequoia 毛玻璃合成器与 Squircle 图标库、12×12 中文点阵字体 + 中英双语 UI + 拼音输入法、Bento 玻璃控制中心/Launchpad 启动台/窗口平铺/通知横幅、以及 `109` 条跨生态 POSIX 命令行兼容与可插拔图形外壳）。
+**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v14.0.1`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 微内核**个人桌面操作系统**（内置原生 macOS Chrome 风格网页/4K 相片浏览器、Linux `.deb`/macOS `.dmg`/Windows `.exe`+`.msi`+`winget` 跨平台谷歌浏览器与应用安装兼容、支持至 4K UHD `3840×2160` 的 7 格式纯整数相片壁纸引擎 `JPEG/PNG/GIF/BMP/TGA/PPM`、Apple macOS Sequoia 毛玻璃合成器与 Squircle 图标库、12×12 中文点阵字体 + 中英双语 UI + 拼音输入法、Bento 玻璃控制中心/Launchpad 启动台/窗口平铺/通知横幅、以及 `109` 条跨生态 POSIX 命令行兼容与可插拔图形外壳）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -243,7 +243,7 @@ sequenceDiagram
     participant UI as "Desktop & Kiosk"
 
     Limine->>KMain: "Enter kmain() with HHDM, MemMap, FB"
-    KMain->>KMain: "cli() + serial::init() -> [wmos] boot ok (v14.0.0)"
+    KMain->>KMain: "cli() + serial::init() -> [wmos] boot ok (v14.0.1)"
     KMain->>Arch: "gdt::init() + pic::init() + idt::init() + syscall::init()"
     KMain->>Arch: "com2_init() -> [wmos] com2 mcu uart ok"
     KMain->>Mem: "pmm/vmm/heap init + sha256::self_test() -> [wmos] sha256 self-test ok"
@@ -277,7 +277,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 
 | 串口标记 | 输出位置 | 含义与验证要求 |
 | :--- | :--- | :--- |
-| `[wmos] boot ok (v14.0.0)` | `main.rs` | COM1 初始化完成（BIOS/UEFI 必检前缀 `[wmos] boot ok`） |
+| `[wmos] boot ok (v14.0.1)` | `main.rs` | COM1 初始化完成（BIOS/UEFI 必检前缀 `[wmos] boot ok`） |
 | `[wmos] gdt+tss ok` | `main.rs` | 64 位 GDT、TSS 与 IST1 双重错误栈加载完成（BIOS/UEFI 必检） |
 | `[wmos] idt+pic ok` | `main.rs` | 双 8259 PIC 重映射与 256 项 IDT 加载完成（BIOS/UEFI 必检） |
 | `[wmos] syscall+ring3 ok` | `main.rs` | 7 项 GDT（含 Ring-3 段）及 `SYSCALL`/`SYSRET` MSR 配置完成（BIOS/UEFI 必检） |
@@ -340,7 +340,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 | `[wmos] wallpaper ok source=<src> (<w>x<h>)` | `wallpaper.rs` | 预置 4K JPEG/PNG/GIF/BMP 相片壁纸与 `/disk/wall.cfg` 持久化恢复完成（BIOS/UEFI 必检前缀 `[wmos] wallpaper ok`；Boot #2 必检 `source=home/wmos/Pictures/sequoia_4k.jpg`） |
 | `[wmos] wallpaper set <src> (<w>x<h>)` / `gradient` | `wallpaper.rs` | 运行期设置图片壁纸或渐变壁纸并持久化 `/disk/wall.cfg` |
 | `[wmos] wallpaper fit=<cover\|stretch\|tile>` | `wallpaper.rs` | 切换壁纸适配缩放模式并持久化 `/disk/wall.cfg` |
-| `[wmos] shortcuts ok built_in=4 user=<n>` | `shortcuts.rs` | 桌面图标与 `/disk/desk.cfg` 用户快捷方式恢复完成（BIOS/UEFI 必检前缀 `[wmos] shortcuts ok`；Boot #2 必检 `built_in=4 user=2`） |
+| `[wmos] shortcuts ok built_in=4 user=<n>` | `shortcuts.rs` | 桌面图标与 `/disk/desk.cfg` 用户快捷方式恢复完成（BIOS/UEFI 必检前缀 `[wmos] shortcuts ok`；Boot #2 必检 `built_in=4 user=3`） |
 | `[wmos] shortcut add <id> -> <label>` / `remove <id>` | `shortcuts.rs` | 创建或移除桌面快捷方式（同步 `/home/wmos/Desktop/<id>.lnk` 与 `/disk/desk.cfg`） |
 | `[wmos] desktop drop -> trash (<id>)` | `desktop.rs` | 左键拖拽用户快捷方式/桌面项落入 `Trash` 图标完成移除 |
 | `[wmos] desktop show` / `[wmos] desktop restore` | `desktop.rs` | `F4`、顶栏 `[DT]` 或 `desktop show` 最小化窗口显示桌面/恢复窗口 |
@@ -561,14 +561,14 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - 新增 [icons.rs](../kernel/src/gfx/icons.rs)，为全部 9 个内置应用（含经典双色微笑 Finder、银灰外框 EKG 监视器、银框终端、黄顶便签、苹果橙键计算器、调色板画板、蓝底白 `A` 商店、钛银齿轮设置、智能家居）、8 款商店软件及桌面图标（铝制 Macintosh HD、雪山相册、空/满纸团金属网格废纸篓、Aqua 蓝文件夹）绘制带高光与柔影的真实 Squircle 图标。
   - `Window::draw_themed` 升级为 `28px` 渐变高光标题栏 + 1px 顶部玻璃高光 + `12×12` 抗锯齿交通灯；`ICON_CELL_W` 扩至 `88px`（`left_strip = 102`）修复 `系统性能跑分` 截断；默认 `App Store` 窗口扩宽至 `544×380` 完整展示全部副标题与真实图标；控制中心升级为 `284×248` macOS Bento 2×2 毛玻璃磁贴 + 实时双线性壁纸预览卡 + 图形化分屏控制；`Kiosk` 看板同步升级为圆角柔影暗黑玻璃卡片风格，`sw_vers` 升级至 `13.0.1`（`26M1301`）。
 
-### 5.16 跨平台 Google Chrome 兼容、原生 Chrome 浏览器与 4K 多格式相片壁纸引擎（`v14.0.0`）
+### 5.16 跨平台 Google Chrome 兼容、原生 Chrome 浏览器与 4K 多格式相片壁纸引擎（`v14.0.0` / `v14.0.1`）
 
 - **128 MiB 4K 堆与 7 格式流式相片解码器（[heap.rs](../kernel/src/mem/heap.rs), [fb.rs](../kernel/src/gfx/fb.rs), [jpeg.rs](../kernel/src/gfx/jpeg.rs), [gif.rs](../kernel/src/gfx/gif.rs), [png.rs](../kernel/src/gfx/png.rs), [wallpaper.rs](../kernel/src/gfx/wallpaper.rs)）**：
-  - `heap.rs` 将上限扩至 `MAX_PAGES = 32768`（`128 MiB`）并按 `free_frames / 3` 动态缩放；`fb.rs` 将双缓冲像素上限扩至完整 4K（`MAX_BACKBUFFER_PIXELS = 8_847_360`），仅当 `heap::stats().free_bytes >= needed + 16 MiB` 时分配，并提供 `Framebuffer::resolution_tier()`（`4K UHD` / `2K QHD` / `1080p FHD` / `HD` / `SD`）。
-  - `jpeg.rs` 实现纯整数 Baseline DCT JPEG 编解码（支持至 `4096x4096`、`4:4:4`/`4:2:2`/`4:2:0`、`DRI`/`RST`、流式 MCU 降采样与 DC 快速路径），`encode_jpeg_4k_from_grid` 开机生成标准 `3840x2160` 4K UHD JPEG 壁纸 `sequoia_4k.jpg`；`gif.rs` 实现纯整数 GIF87a/89a LZW 编解码（含交错扫描行）；`png.rs` 改用 2 行滑动重构缓冲（4K RGBA 仅占约 `32 KiB`）；`wallpaper.rs` 补充无压缩/RLE TGA 解码，统一支持 `.jpg`/`.jpeg`/`.png`/`.gif`/`.bmp`/`.tga`/`.ppm` 7 种相片格式并记录 `src_width`/`src_height`/`format` 原图元数据，提供 `render_preset_swatch` 供 `SettingsApp` 渲染 4×2 预览图库。
+  - `heap.rs` 将上限扩至 `MAX_PAGES = 32768`（`128 MiB`）并按 `free_frames / 3` 动态缩放；`fb.rs` 将双缓冲像素上限扩至完整 4K（`MAX_BACKBUFFER_PIXELS = 8_847_360`），仅当 `heap::stats().free_bytes >= needed + 16 MiB` 时分配，并提供 `Framebuffer::resolution_tier()`（`4K UHD` / `2K QHD` / `1080p FHD` / `HD`）。
+  - `jpeg.rs` 实现纯整数 Baseline DCT JPEG 编解码（支持至 `4096x4096`、`4:4:4`/`4:2:2`/`4:2:0`、`DRI`/`RST`、`dc_cat <= 11` 边界校验、流式 MCU 降采样与 DC 快速路径），`encode_jpeg_4k_from_grid` 开机生成标准 `3840x2160` 4K UHD JPEG 壁纸 `sequoia_4k.jpg`；`gif.rs` 实现纯整数 GIF87a/89a LZW 编解码（含交错扫描行）；`png.rs` 改用 2 行滑动重构缓冲（4K RGBA 仅占约 `32 KiB`）；`wallpaper.rs` 补充无压缩/RLE TGA 解码，统一支持 `.jpg`/`.jpeg`/`.png`/`.gif`/`.bmp`/`.tga`/`.ppm` 7 种相片格式并记录 `src_width`/`src_height`/`format` 原图元数据，提供 `render_preset_swatch` 供 `SettingsApp` 渲染 4×2 预览图库。
 - **跨平台 Google Chrome 包兼容与原生 Chrome-UI 浏览器（[browser.rs](../kernel/src/gfx/browser.rs), [pkg/mod.rs](../kernel/src/pkg/mod.rs), [icons.rs](../kernel/src/gfx/icons.rs), [desktop.rs](../kernel/src/gfx/desktop.rs), [shell.rs](../kernel/src/shell.rs)）**：
   - `pkg/mod.rs` 将 `CATALOG` 扩至 `9` 款（新增 `google-chrome` / `GoogleChrome.app`，`launch_app_idx: Some(9)`），`find_spec` 统一映射 `google-chrome-stable`/`chrome`/`chromium`/`Google.Chrome`/`ChromeSetup.exe`/`GoogleChrome.dmg` 别名；`install_from_file` 新增 Windows `.exe`/`.msi`/`MZ` 支持，写入 `/Program Files/Google/Chrome/chrome.exe` 与 `/usr/bin/google-chrome-stable` 兼容入口并持久化至 `/disk/apps.cfg`；`fs/mod.rs` 预置 `google-chrome-stable.deb`、`GoogleChrome.dmg`、`ChromeSetup.exe`。
-  - `browser.rs` 实现桌面应用 `#9`（`APP_COUNT = 10`）：最多 4 个圆角标签页、可编辑 Omnibox、`Ctrl+L/T/W/R` 快捷键与滚轮滚动、5 项本地化书签、`chrome://newtab|version|bookmarks`、`file:///` 文本与 4K 相片预览及一键 `[设为桌面壁纸]`、`https://` 诚实无 TLS 1.3 边界提示 + 一键 HTTP/代理回退，以及 `http://` 真实 e1000 TCP + RFC-1035 UDP DNS（`10.0.2.3:53`）网页抓取与 `PageBlock` 排版；`icons.rs` 新增 4×4 超采样纯整数 4 色 Google Chrome Squircle 图标；`shell.rs` 扩充至 `109` 条命令（新增 `winget`、`chrome`、`google-chrome`），`sw_vers` 升级至 `14.0.0`（`26M1400`）。
+  - `browser.rs` 实现桌面应用 `#9`（`APP_COUNT = 10`）：最多 4 个圆角标签页、可编辑 Omnibox、`Ctrl+L/T/W/R` 快捷键与滚轮滚动、5 项本地化书签、`chrome://newtab|version|bookmarks`、`file:///` 文本与 4K 相片预览及一键 `[设为桌面壁纸]`、`https://` 诚实无 TLS 1.3 边界提示 + 一键 HTTP/代理回退，以及 `http://` 真实 e1000 TCP + RFC-1035 UDP DNS（`10.0.2.3:53`）网页抓取与 `PageBlock` 排版（回环 `127.0.0.1` 准确显示 `httpd :8080` 状态）；`icons.rs` 新增 4×4 超采样纯整数 4 色 Google Chrome Squircle 图标；Bento 控制中心壁纸卡将 `4K` 标识置于标题行（`桌面壁纸 4K` / `Wallpaper 4K`）避免与分辨率互裁；`shell.rs` 扩充至 `109` 条命令（新增 `winget`、`chrome`、`google-chrome`），`sw_vers` 升级至 `14.0.1`（`26M1401`）。
 
 ---
 
@@ -587,7 +587,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 
 ## 7. 已知边界与后续演进路线
 
-### 当前已知边界（`v14.0.0`）
+### 当前已知边界（`v14.0.1`）
 
 - **第三方商业二进制与浏览器引擎边界**：未修改的官方 Linux/macOS/Windows Google Chrome（300+ MB Chromium 二进制）依赖数百项 POSIX/Darwin/Win32 系统调用、glibc/Cocoa/Win32 GUI、多进程沙箱与 GPU Skia，无法直接运行在 `#![no_std]` 微内核中；WMOS 通过兼容三端包管理命令/安装包格式与内置纯 Rust `BrowserApp`（HTTP/1.0 + HTML + 本地 4K 相片预览）提供桌面浏览能力，访问 `https://` 站点需配置外部 HTTP 代理（`chrome --proxy <ip:port>`），尚未内置裸机 TLS 1.3 与 JavaScript 引擎。
 - **HTTP API 与传输安全边界**：嵌入式 `httpd`（端口 `8080`）提供明文 `HTTP/1.1`（`MAX_CONNS = 8`，请求缓冲上限 `8192 B`）与静态能力头鉴权，尚未内置 TLS 或非对称令牌；物联网主动出站客户端仍保持同步单连接停等状态机且 COM2 采用 PIT 轮询。

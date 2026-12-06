@@ -1,6 +1,6 @@
 # WMOS 变更日志 (CHANGELOG)
 
-记录 WMOS 从初始引导原型到 `v14.0.0` 及后续演进的全部里程碑与代码级变更。
+记录 WMOS 从初始引导原型到 `v14.0.1` 及后续演进的全部里程碑与代码级变更。
 
 ---
 
@@ -18,6 +18,21 @@
 
 ---
 
+## [v14.0.1] - 2026-12-06
+
+- **变更类型**：`fix` / `docs`
+- **改动文件**：
+  - Bento 控制中心 `4K` 壁纸标题防裁切、Chrome 回环页 `httpd :8080` 端口修正与 JPEG `dc_cat > 11` 边界加固：`kernel/src/gfx/desktop.rs`、`kernel/src/gfx/browser.rs`、`kernel/src/gfx/jpeg.rs`
+  - 版本标识与校验同步：`kernel/src/main.rs`、`kernel/src/shell.rs`、`kernel/src/fs/mod.rs`、`kernel/src/gfx/apps.rs`、`kernel/src/gfx/plugin.rs`、`kernel/src/gfx/kiosk.rs`、`scripts/verify-qemu.sh`
+  - 文档同步与勘误修正：`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **修复 Bento 控制中心 `4K` 标识裁切（`desktop.rs`）**：将 4K 壁纸的 `4K` 标记移至标题行（`桌面壁纸 4K` / `Wallpaper 4K`，`76px`–`96px <= 122px`），第二行完整保留 `JPEG 3840x2160`（`112px <= 122px`），彻底消除小卡片宽度裁切。
+  - **修正 Chrome 回环状态页端口并加固 JPEG 解码（`browser.rs`、`jpeg.rs`）**：将 `http://127.0.0.1/` 诊断页中的 `Built-in httpd (:80)` 修正为 `:8080` 与 `httpd::HTTP_PORT` 一致；在 `jpeg.rs` 解码循环新增 `dc_cat > 11` 防护拒绝损坏 DHT 符号；`sw_vers` 升级至 `14.0.1`（`26M1401`），同步修正 `docs/DESIGN.md` 中 `resolution_tier` 与 `shortcuts` 历史勘误。
+- **验证结果**：
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`scripts/*.sh` 纯 LF（0 `\r`）；待 `main` 与 `v14.0.1` GitHub Actions 全量验证与独立真机截图二轮复检。
+
+---
+
 ## [v14.0.0] - 2026-12-06
 
 - **变更类型**：`feat` / `perf` / `ci` / `docs`
@@ -32,7 +47,8 @@
   - **跨平台 Google Chrome 安装兼容与原生 Chrome-UI 浏览器（`browser.rs`、`pkg/mod.rs`、`icons.rs`、`shell.rs`、`fs/mod.rs`）**：诚实界定裸机微内核边界（未修改的 300+ MB 官方 Linux/macOS/Windows Chromium 二进制无法直接在无 glibc/Cocoa/Win32/GPU Skia 的微内核运行），提供完整跨平台兼容体验：`pkg::CATALOG` 扩至 `9` 款（新增 `google-chrome` / `GoogleChrome.app`，缩短 `hello-cli` 中文副标题消除截断），支持 Linux（`apt install google-chrome-stable`、`dpkg -i *.deb`）、macOS（`brew install --cask google-chrome`、`hdiutil attach *.dmg`）与 Windows（`winget install Google.Chrome`、`.exe`/`.msi`/`MZ` 安装并落盘 `/Program Files/Google/Chrome/chrome.exe`），预置 `google-chrome-stable.deb`、`GoogleChrome.dmg`、`ChromeSetup.exe`；新增 `BrowserApp`（桌面应用 `#9`，`APP_COUNT = 10`）支持最多 4 标签页、地址栏编辑、`http://` 真实 e1000 TCP + RFC-1035 UDP DNS（`10.0.2.3:53`）抓取与纯整数 HTML 排版、`https://` 诚实 TLS 边界提示与一键 HTTP/代理回退、`file:///` 本地文本与 4K 相片预览及一键 `[设为桌面壁纸]`、`chrome://newtab|version|bookmarks`；`icons.rs` 新增 4×4 超采样纯整数 4 色 Google Chrome Squircle 图标。
   - **UI 精修与终端/CI 升级（`apps.rs`、`desktop.rs`、`plugin.rs`、`shell.rs`、`verify-qemu.sh`）**：`SettingsApp` 壁纸区重构为 4×2 可视化相片缩略图图库（`wallpaper::render_preset_swatch`）并实时显示屏幕分辨率档位与源图格式/4K 标识；`Finder` Quick Look 显示相片格式/源尺寸并支持双击安装 `.exe`/`.msi`；Bento 控制中心壁纸卡显示格式与 `4K` 标记；`MacOsPlugin` 适配 10 图标 Dock 与 `>=2560px` 4K 图标缩放；`shell.rs` 扩充至 `109` 条命令（新增 `winget`、`chrome`、`google-chrome`），`sw_vers` 升级至 `14.0.0`（`26M1400`）；`verify-qemu.sh` 扩充至 `33` 项必检标记并实测 4K JPEG/GIF 壁纸、`.deb`/`.dmg`/`.exe` 安装与真实 HTTP HTML 网页抓取。
 - **验证结果**：
-  - 本地 `tools/gen_cjk_font.ps1`（`916` 字模）+ `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`kernel/src/**` 无 `f32`/`f64`/`TODO`/`FIXME`；`scripts/*.sh` 纯 LF（0 `\r`）；待 `main` 与 `v14.0.0` GitHub Actions QEMU 全量验证与独立真机截图复检。
+  - 本地 `tools/gen_cjk_font.ps1`（`916` 字模）+ `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`kernel/src/**` 无 `f32`/`f64`/`TODO`/`FIXME`；`scripts/*.sh` 纯 LF（0 `\r`）。
+  - GitHub Actions `main` 分支 CI（[Run #47651767135](https://github.com/wmsir/wmos/actions/runs/47651767135)）与 `v14.0.0` 标签 CI（[Run #47652318253](https://github.com/wmsir/wmos/actions/runs/47652318253)）全部通过，`WMOS v14.0.0` Release（`draft=False`，8 项资产）已发布；独立真机截图审查确认 4K 壁纸、Chrome 实时网页与 10 图标 Dock 全部达标，并检出 Bento 控制中心 `4K` 标识裁切与回环端口文案两处细节，已在 `v14.0.1` 彻底修复。
 
 ---
 

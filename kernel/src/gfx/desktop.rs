@@ -2022,9 +2022,14 @@ impl DesktopState {
         }
         self.fb.draw_rounded_rect_outline_alpha(cx + pad + 8, y_wall + 8, 56, 36, 4, color::WHITE, 96);
         let wp = wallpaper::info();
+        let is_4k = wp.is_image && wp.src_width >= 3840 && wp.src_height >= 2160;
+        let wp_title = if is_4k {
+            i18n::tr("Wallpaper 4K", "桌面壁纸 4K")
+        } else {
+            i18n::tr("Wallpaper", "桌面壁纸")
+        };
         let wp_short = if wp.is_image {
-            let tag = if wp.src_width >= 3840 && wp.src_height >= 2160 { " 4K" } else { "" };
-            format!("{} {}x{}{}", wp.format, wp.src_width, wp.src_height, tag)
+            format!("{} {}x{}", wp.format, wp.src_width, wp.src_height)
         } else {
             String::from("Gradient")
         };
@@ -2032,7 +2037,7 @@ impl DesktopState {
             cx + pad + 72,
             y_wall + 12,
             full_w.saturating_sub(142),
-            i18n::tr("Wallpaper", "桌面壁纸"),
+            wp_title,
             pal.text_primary,
             None,
         );
@@ -3023,7 +3028,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v14.0.0 (x86_64 Personal)",
+        "OS      : wmos v14.0.1 (x86_64 Personal)",
         pal.text_primary,
     );
     y += line_step;

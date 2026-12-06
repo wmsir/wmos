@@ -519,6 +519,9 @@ pub fn decode_jpeg(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
                     for bh in 0..h_s {
                         let mut coeff = [0i32; 64];
                         let dc_cat = dc_huffs[dc_t].decode(&mut br)?;
+                        if dc_cat > 11 {
+                            return Err("Invalid JPEG DC category");
+                        }
                         let dc_diff = if dc_cat > 0 {
                             let bits = br.read_bits(dc_cat)?;
                             extend_sign(bits, dc_cat)

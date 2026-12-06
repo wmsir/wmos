@@ -148,7 +148,7 @@ def run_http_server() -> None:
             elif req_path == "/fleet/signage.txt":
                 body = (
                     b"WMOS Smart Kiosk Display\n"
-                    b"Welcome to WMOS v14.0.0 Commercial Signage!\n"
+                    b"Welcome to WMOS v14.0.1 Commercial Signage!\n"
                     b"All Modbus, MQTT, HTTP, Chrome and 4K nodes online.\n"
                 )
                 hdr = (
@@ -159,8 +159,8 @@ def run_http_server() -> None:
                 resp = hdr + body
             elif req_path == "/welcome.html":
                 body = (
-                    b"<!doctype html><html><head><title>WMOS v14.0.0 Live Web</title></head><body>"
-                    b"<h1>WMOS v14.0.0 Chrome Live Web</h1>"
+                    b"<!doctype html><html><head><title>WMOS v14.0.1 Live Web</title></head><body>"
+                    b"<h1>WMOS v14.0.1 Chrome Live Web</h1>"
                     b"<p>Real HTTP/1.0 HTML fetched over e1000 TCP inside native Rust no_std WMOS Chrome.</p>"
                     b"<h2>Cross-Platform Package Compatibility</h2>"
                     b"<p>Linux (.deb/.desktop), macOS (.dmg/.pkg/.app), and Windows (.exe/.msi/winget) supported.</p>"
