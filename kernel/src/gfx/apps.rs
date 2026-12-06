@@ -2236,12 +2236,13 @@ impl SettingsApp {
             return None;
         }
         let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
         let x0 = ox + 14;
         let pill_w = 88usize;
         let gap = 8usize;
 
-        // Row 1: UI Shell Plugin (y = oy + 28 .. oy + 50)
-        if my >= oy + 28 && my < oy + 50 {
+        // Row 1: UI Shell Plugin (y = oy + 24 .. oy + 44)
+        if my >= oy + 24 && my < oy + 44 {
             for (idx, &plugin_id) in UiPluginId::ALL.iter().enumerate() {
                 let px = x0 + idx * (pill_w + gap);
                 if mx >= px && mx < px + pill_w {
@@ -2250,9 +2251,9 @@ impl SettingsApp {
             }
         }
 
-        // Row 2: Appearance Theme (y = oy + 80 .. oy + 102)
+        // Row 2: Appearance Theme (y = oy + 68 .. oy + 88)
         let themes = [Theme::Dark, Theme::Light, Theme::Ocean, Theme::Amber];
-        if my >= oy + 80 && my < oy + 102 {
+        if my >= oy + 68 && my < oy + 88 {
             for (idx, &th) in themes.iter().enumerate() {
                 let px = x0 + idx * (pill_w + gap);
                 if mx >= px && mx < px + pill_w {
@@ -2261,30 +2262,32 @@ impl SettingsApp {
             }
         }
 
-        // Row 3: Wallpaper Presets (y = oy + 132 .. oy + 154)
-        let wp_w = 62usize;
-        let wp_gap = 6usize;
-        if my >= oy + 132 && my < oy + 154 {
-            for (idx, &preset) in wallpaper::PRESETS.iter().enumerate() {
-                let px = x0 + idx * (wp_w + wp_gap);
-                if mx >= px && mx < px + wp_w {
-                    return Some(SettingsAction::SetWallpaper(preset));
-                }
+        // Row 3: 4x2 Visual Wallpaper Photo Gallery (y = oy + 114..140 and oy + 146..172)
+        let card_gap = 6usize;
+        let card_w = (cw.saturating_sub(28 + card_gap * 3) / 4).clamp(64, 118);
+        let card_h = 26usize;
+        for (idx, &preset) in wallpaper::PRESETS.iter().enumerate() {
+            let col = idx % 4;
+            let row = idx / 4;
+            let px = x0 + col * (card_w + card_gap);
+            let py = oy + 114 + row * (card_h + 6);
+            if mx >= px && mx < px + card_w && my >= py && my < py + card_h {
+                return Some(SettingsAction::SetWallpaper(preset));
             }
         }
 
-        // Row 3b: Wallpaper Fit & Language Toggle (y = oy + 160 .. oy + 182)
-        if my >= oy + 160 && my < oy + 182 {
-            if mx >= x0 && mx < x0 + 104 {
+        // Row 3c: Wallpaper Fit & Language Toggle (y = oy + 178 .. oy + 200)
+        if my >= oy + 178 && my < oy + 200 {
+            if mx >= x0 && mx < x0 + 100 {
                 return Some(SettingsAction::CycleWallpaperFit);
             }
-            if mx >= x0 + 110 && mx < x0 + 220 {
+            if mx >= x0 + 106 && mx < x0 + 210 {
                 return Some(SettingsAction::ToggleLocale);
             }
         }
 
-        // Row 4: Optional HTTP Backend toggle (y = oy + 214 .. oy + 236)
-        if my >= oy + 214 && my < oy + 236 && mx >= x0 && mx < x0 + 220 {
+        // Row 4: Optional HTTP Backend toggle (y = oy + 224 .. oy + 244)
+        if my >= oy + 224 && my < oy + 244 && mx >= x0 && mx < x0 + 220 {
             return Some(SettingsAction::ToggleHttpd);
         }
 
@@ -2311,7 +2314,7 @@ impl SettingsApp {
         let pill_w = 88usize;
         let gap = 8usize;
 
-        fb.draw_str(x0, oy + 10, i18n::tr("1. Pluggable Desktop UI Shell (F2):", "1. 可插拔桌面外壳 (F2):"), pal.text_primary, None);
+        fb.draw_str(x0, oy + 8, i18n::tr("1. Pluggable Desktop UI Shell (F2):", "1. 可插拔桌面外壳 (F2):"), pal.text_primary, None);
         let ui_labels = ["macOS", "Classic", "Terminal", "Kiosk"];
         for (idx, &pid) in UiPluginId::ALL.iter().enumerate() {
             let px = x0 + idx * (pill_w + gap);
@@ -2321,12 +2324,12 @@ impl SettingsApp {
             let sel = pid == active_ui;
             let bg = if sel { pal.accent } else { pal.surface_alt };
             let fg = if sel { color::WHITE } else { pal.text_primary };
-            fb.fill_rounded_rect(px, oy + 28, pill_w, 22, 5, bg);
-            fb.draw_rounded_rect_outline(px, oy + 28, pill_w, 22, 5, pal.win_border);
-            fb.draw_str_centered(px, oy + 35, pill_w, ui_labels[idx], fg, None);
+            fb.fill_rounded_rect(px, oy + 24, pill_w, 20, 5, bg);
+            fb.draw_rounded_rect_outline(px, oy + 24, pill_w, 20, 5, pal.win_border);
+            fb.draw_str_centered(px, oy + 30, pill_w, ui_labels[idx], fg, None);
         }
 
-        fb.draw_str(x0, oy + 62, i18n::tr("2. Appearance Theme (F3):", "2. 外观与配色主题 (F3):"), pal.text_primary, None);
+        fb.draw_str(x0, oy + 52, i18n::tr("2. Appearance Theme (F3):", "2. 外观与配色主题 (F3):"), pal.text_primary, None);
         let themes = [Theme::Dark, Theme::Light, Theme::Ocean, Theme::Amber];
         for (idx, &th) in themes.iter().enumerate() {
             let px = x0 + idx * (pill_w + gap);
@@ -2336,52 +2339,87 @@ impl SettingsApp {
             let sel = th == active_theme;
             let bg = if sel { pal.accent } else { pal.surface_alt };
             let fg = if sel { color::WHITE } else { pal.text_primary };
-            fb.fill_rounded_rect(px, oy + 80, pill_w, 22, 5, bg);
-            fb.draw_rounded_rect_outline(px, oy + 80, pill_w, 22, 5, pal.win_border);
-            fb.draw_str_centered(px, oy + 87, pill_w, th.name(), fg, None);
+            fb.fill_rounded_rect(px, oy + 68, pill_w, 20, 5, bg);
+            fb.draw_rounded_rect_outline(px, oy + 68, pill_w, 20, 5, pal.win_border);
+            fb.draw_str_centered(px, oy + 74, pill_w, th.name(), fg, None);
         }
 
-        fb.draw_str(x0, oy + 114, i18n::tr("3. Wallpaper (.png / .bmp / .ppm):", "3. 桌面图片壁纸 (.png / .bmp / .ppm):"), pal.text_primary, None);
+        fb.draw_str(
+            x0,
+            oy + 96,
+            i18n::tr(
+                "3. Photo Wallpaper (.jpg/.png/.gif/.bmp/.tga/.ppm, 4K):",
+                "3. 相片壁纸图库 (.jpg/.png/.gif/.bmp/.tga/.ppm, 支持4K):",
+            ),
+            pal.text_primary,
+            None,
+        );
         let wp_info = wallpaper::info();
-        let wp_w = 62usize;
-        let wp_gap = 6usize;
-        let wp_labels = ["Sequoia", "Sonoma", "Aurora", "Ocean", "CupPNG", "Grad"];
+        let card_gap = 6usize;
+        let card_w = (cw.saturating_sub(28 + card_gap * 3) / 4).clamp(64, 118);
+        let card_h = 26usize;
+        let wp_labels = [
+            "Sequoia", "Sonoma", "Aurora", "Ocean", "Cupertino", "Alpine JPG", "4K UHD", "Gradient",
+        ];
         for (idx, &preset) in wallpaper::PRESETS.iter().enumerate() {
-            let px = x0 + idx * (wp_w + wp_gap);
-            if px + wp_w > ox + cw - 8 {
-                break;
+            let col = idx % 4;
+            let row = idx / 4;
+            let px = x0 + col * (card_w + card_gap);
+            let py = oy + 114 + row * (card_h + 6);
+            if px + card_w > ox + cw - 8 {
+                continue;
             }
             let sel = if preset == "gradient" {
                 !wp_info.is_image
             } else {
                 wp_info.source.ends_with(&format!("{}.bmp", preset))
                     || wp_info.source.ends_with(&format!("{}.png", preset))
+                    || wp_info.source.ends_with(&format!("{}.jpg", preset))
+                    || (preset == "4k" && wp_info.source.ends_with("sequoia_4k.jpg"))
+                    || (preset == "alpine" && wp_info.source.ends_with("alpine_sunset.jpg"))
             };
-            let bg = if sel { pal.accent } else { pal.surface_alt };
-            let fg = if sel { color::WHITE } else { pal.text_primary };
-            fb.fill_rounded_rect(px, oy + 132, wp_w, 22, 5, bg);
-            fb.draw_rounded_rect_outline(px, oy + 132, wp_w, 22, 5, pal.win_border);
-            fb.draw_str_centered(px, oy + 139, wp_w, wp_labels[idx], fg, None);
+            wallpaper::render_preset_swatch(fb, preset, px + 1, py + 1, card_w - 2, card_h - 2);
+            fb.fill_rect_alpha(px + 2, py + card_h - 13, card_w - 4, 11, Color::rgb(10, 14, 22), 165);
+            let lbl = wp_labels.get(idx).copied().unwrap_or(preset);
+            fb.draw_str_centered(px, py + card_h - 12, card_w, lbl, color::WHITE, None);
+            if sel {
+                fb.draw_rounded_rect_outline(px, py, card_w, card_h, 6, pal.accent);
+                fb.draw_rounded_rect_outline(px + 1, py + 1, card_w - 2, card_h - 2, 5, color::WHITE);
+            } else {
+                fb.draw_rounded_rect_outline(px, py, card_w, card_h, 6, pal.win_border);
+            }
         }
 
         let fit_lbl = format!("{}: {}", i18n::tr("Fit", "适配"), wp_info.fit.label());
-        fb.fill_rounded_rect(x0, oy + 160, 104, 22, 5, pal.surface_alt);
-        fb.draw_rounded_rect_outline(x0, oy + 160, 104, 22, 5, pal.win_border);
-        fb.draw_str_centered(x0, oy + 167, 104, fit_lbl.as_str(), pal.text_primary, None);
+        fb.fill_rounded_rect(x0, oy + 178, 100, 22, 5, pal.surface_alt);
+        fb.draw_rounded_rect_outline(x0, oy + 178, 100, 22, 5, pal.win_border);
+        fb.draw_str_centered(x0, oy + 185, 100, fit_lbl.as_str(), pal.text_primary, None);
 
         let lang_lbl = i18n::tr("Lang: EN", "语言: 中文");
-        fb.fill_rounded_rect(x0 + 110, oy + 160, 110, 22, 5, pal.accent);
-        fb.draw_rounded_rect_outline(x0 + 110, oy + 160, 110, 22, 5, pal.win_border);
-        fb.draw_str_centered(x0 + 110, oy + 167, 110, lang_lbl, color::WHITE, None);
+        fb.fill_rounded_rect(x0 + 106, oy + 178, 104, 22, 5, pal.accent);
+        fb.draw_rounded_rect_outline(x0 + 106, oy + 178, 104, 22, 5, pal.win_border);
+        fb.draw_str_centered(x0 + 106, oy + 185, 104, lang_lbl, color::WHITE, None);
 
         let wp_desc = if wp_info.is_image {
-            format!("{} ({}x{})", wp_info.source, wp_info.width, wp_info.height)
+            let tag = if wp_info.src_width >= 3840 && wp_info.src_height >= 2160 {
+                " 4K"
+            } else {
+                ""
+            };
+            format!(
+                "{} {}x{}{} | {}",
+                wp_info.format,
+                wp_info.src_width,
+                wp_info.src_height,
+                tag,
+                fb.resolution_tier()
+            )
         } else {
-            String::from("Gradient")
+            format!("Gradient | {}", fb.resolution_tier())
         };
-        fb.draw_str_clipped(x0 + 228, oy + 167, cw.saturating_sub(248), &wp_desc, pal.accent_bright, None);
+        fb.draw_str_clipped(x0 + 218, oy + 185, cw.saturating_sub(238), &wp_desc, pal.accent_bright, None);
 
-        fb.draw_str(x0, oy + 196, i18n::tr("4. Optional HTTP Backend (Personal = OFF):", "4. 可选 HTTP 沙箱接口 (个人模式默认关闭):"), pal.text_primary, None);
+        fb.draw_str(x0, oy + 208, i18n::tr("4. Optional HTTP Backend (Personal = OFF):", "4. 可选 HTTP 沙箱接口 (个人模式默认关闭):"), pal.text_primary, None);
         let httpd_on = httpd::is_enabled();
         let (btn_lbl, btn_bg) = if httpd_on {
             ("HTTP :8080 [ON] - Click Stop", color::DOT_GREEN)
@@ -2389,17 +2427,22 @@ impl SettingsApp {
             ("HTTP :8080 [OFF] - Click Start", pal.surface_alt)
         };
         let btn_w = 220usize.min(cw.saturating_sub(28));
-        fb.fill_rounded_rect(x0, oy + 214, btn_w, 22, 5, btn_bg);
-        fb.draw_rounded_rect_outline(x0, oy + 214, btn_w, 22, 5, pal.win_border);
+        fb.fill_rounded_rect(x0, oy + 224, btn_w, 20, 5, btn_bg);
+        fb.draw_rounded_rect_outline(x0, oy + 224, btn_w, 20, 5, pal.win_border);
         let fg = if httpd_on { color::WHITE } else { pal.text_primary };
-        fb.draw_str(x0 + 8, oy + 221, btn_lbl, fg, None);
+        fb.draw_str(x0 + 8, oy + 230, btn_lbl, fg, None);
 
         if ch >= 285 {
-            fb.draw_hline(x0, oy + 248, cw.saturating_sub(28), pal.win_border);
+            fb.draw_hline(x0, oy + 252, cw.saturating_sub(28), pal.win_border);
             let lic = license::info();
-            let line1 = format!("About: WMOS v13.0.1 x86_64 | Tier: {}", lic.tier.as_str());
-            let line2 = format!("HWID : {} | Mode: {} | {}", lic.hw_id, lic.mode.as_str(), i18n::current().code());
-            fb.draw_str(x0, oy + 258, line1.as_str(), pal.accent_bright, None);
+            let line1 = format!(
+                "About: WMOS v14.0.0 x86_64 | {}x{} ({})",
+                fb.width(),
+                fb.height(),
+                fb.resolution_tier()
+            );
+            let line2 = format!("HWID : {} | {} | {}", lic.hw_id, lic.tier.as_str(), i18n::current().code());
+            fb.draw_str(x0, oy + 260, line1.as_str(), pal.accent_bright, None);
             fb.draw_str(x0, oy + 276, line2.as_str(), pal.text_muted, None);
         }
     }

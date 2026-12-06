@@ -3,22 +3,75 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::arch::asm;
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::arch::cpu;
 use crate::fs;
 use crate::gfx::color::Color;
 use crate::gfx::fb::Framebuffer;
-use crate::gfx::png;
+use crate::gfx::{gif, jpeg, png};
+use crate::mem::heap;
 use crate::net::tcp;
 use crate::serial_println;
 
-pub const MAX_IMG_W: usize = 512;
-pub const MAX_IMG_H: usize = 384;
+/// Maximum accepted source photo dimensions (full 4K UHD `3840x2160` & DCI 4K `4096x2160`).
+pub const MAX_SRC_W: usize = 4096;
+pub const MAX_SRC_H: usize = 4096;
+/// Default decoded wallpaper cap on standard displays; scales up to 4K `3840x2160` on 4K displays.
+pub const MAX_IMG_W: usize = 1920;
+pub const MAX_IMG_H: usize = 1080;
 pub const PRESET_W: usize = 240;
 pub const PRESET_H: usize = 150;
 
-pub const PRESETS: [&str; 6] = ["sequoia", "sonoma", "aurora", "ocean", "cupertino", "gradient"];
+pub const PRESETS: [&str; 8] = [
+    "sequoia",
+    "sonoma",
+    "aurora",
+    "ocean",
+    "cupertino",
+    "alpine",
+    "4k",
+    "gradient",
+];
+
+static ACTIVE_FB_W: AtomicUsize = AtomicUsize::new(1280);
+static ACTIVE_FB_H: AtomicUsize = AtomicUsize::new(800);
+
+/// Informs the photo decoder of the active display resolution so 4K screens preserve full 4K pixels.
+pub fn set_display_dims(w: usize, h: usize) {
+    if w > 0 && h > 0 {
+        ACTIVE_FB_W.store(w, Ordering::Relaxed);
+        ACTIVE_FB_H.store(h, Ordering::Relaxed);
+    }
+}
+
+/// Computes memory-safe decoded output dimensions for a photo up to 4K (`4096x4096`).
+/// On 4K displays (`>= 2560px` wide) with sufficient heap, preserves native 4K UHD (`3840x2160`).
+pub fn target_dims_for(src_w: usize, src_h: usize) -> (usize, usize) {
+    let fb_w = ACTIVE_FB_W.load(Ordering::Relaxed);
+    let fb_h = ACTIVE_FB_H.load(Ordering::Relaxed);
+    let free = heap::stats().free_bytes;
+    let (cap_w, cap_h) = if (fb_w >= 2560 || fb_h >= 1440) && free >= 48 * 1024 * 1024 {
+        (3840usize, 2160usize)
+    } else if free >= 24 * 1024 * 1024 {
+        (MAX_IMG_W, MAX_IMG_H)
+    } else {
+        (1280usize, 800usize)
+    };
+    if src_w <= cap_w && src_h <= cap_h {
+        return (src_w.max(1), src_h.max(1));
+    }
+    // Preserve exact aspect ratio within `(cap_w, cap_h)` using pure integer math
+    if (src_w as u64) * (cap_h as u64) >= (cap_w as u64) * (src_h as u64) {
+        let out_w = cap_w.max(1);
+        let out_h = (((src_h as u64) * (out_w as u64)) / (src_w as u64).max(1)).max(1) as usize;
+        (out_w, out_h.min(cap_h))
+    } else {
+        let out_h = cap_h.max(1);
+        let out_w = (((src_w as u64) * (out_h as u64)) / (src_h as u64).max(1)).max(1) as usize;
+        (out_w.min(cap_w), out_h)
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum WallpaperFit {
@@ -74,6 +127,9 @@ impl WallpaperFit {
 pub struct WallpaperImage {
     pub width: usize,
     pub height: usize,
+    pub src_width: usize,
+    pub src_height: usize,
+    pub format: &'static str,
     pub pixels: Vec<Color>,
 }
 
@@ -83,6 +139,9 @@ pub struct WallpaperInfo {
     pub is_image: bool,
     pub width: usize,
     pub height: usize,
+    pub src_width: usize,
+    pub src_height: usize,
+    pub format: &'static str,
     pub fit: WallpaperFit,
 }
 
@@ -261,7 +320,7 @@ fn generate_sequoia_image() -> WallpaperImage {
             pixels.push(c);
         }
     }
-    WallpaperImage { width: w, height: h, pixels }
+    WallpaperImage { width: w, height: h, src_width: w, src_height: h, format: "BMP", pixels }
 }
 
 fn generate_sonoma_image() -> WallpaperImage {
@@ -297,7 +356,7 @@ fn generate_sonoma_image() -> WallpaperImage {
             pixels.push(c);
         }
     }
-    WallpaperImage { width: w, height: h, pixels }
+    WallpaperImage { width: w, height: h, src_width: w, src_height: h, format: "BMP", pixels }
 }
 
 fn generate_aurora_image() -> WallpaperImage {
@@ -347,7 +406,7 @@ fn generate_aurora_image() -> WallpaperImage {
             pixels.push(c);
         }
     }
-    WallpaperImage { width: w, height: h, pixels }
+    WallpaperImage { width: w, height: h, src_width: w, src_height: h, format: "BMP", pixels }
 }
 
 fn generate_ocean_image() -> WallpaperImage {
@@ -373,7 +432,7 @@ fn generate_ocean_image() -> WallpaperImage {
             pixels.push(c);
         }
     }
-    WallpaperImage { width: w, height: h, pixels }
+    WallpaperImage { width: w, height: h, src_width: w, src_height: h, format: "BMP", pixels }
 }
 
 fn generate_cupertino_image() -> WallpaperImage {
@@ -431,7 +490,157 @@ fn generate_cupertino_image() -> WallpaperImage {
             pixels.push(c);
         }
     }
-    WallpaperImage { width: w, height: h, pixels }
+    WallpaperImage { width: w, height: h, src_width: w, src_height: h, format: "PNG", pixels }
+}
+
+/// Generates a rich macOS Mojave/Alpine golden-hour photo for Baseline `.jpg` encoding.
+fn generate_alpine_jpg_image() -> WallpaperImage {
+    let w = PRESET_W;
+    let h = PRESET_H;
+    let mut pixels = Vec::with_capacity(w * h);
+    let sun_x = (w * 32) / 100;
+    let sun_y = (h * 34) / 100;
+    for y in 0..h {
+        for x in 0..w {
+            let sky = if y < 52 {
+                lerp_col(Color::rgb(16, 26, 68), Color::rgb(64, 72, 142), y, 52)
+            } else if y < 96 {
+                lerp_col(Color::rgb(64, 72, 142), Color::rgb(218, 126, 118), y - 52, 44)
+            } else {
+                lerp_col(Color::rgb(218, 126, 118), Color::rgb(252, 202, 134), y - 96, h - 96)
+            };
+            let dx = x.abs_diff(sun_x);
+            let dy = y.abs_diff(sun_y);
+            let d2 = dx * dx + dy * dy;
+            let mut c = if d2 < 260 {
+                Color::rgb(255, 246, 208)
+            } else if d2 < 3400 {
+                lerp_col(Color::rgb(254, 198, 134), sky, d2 - 260, 3140)
+            } else {
+                sky
+            };
+            let r1 = smooth_ridge(x, 76, 134, 42, 18, 62, 12, 6);
+            let r2 = smooth_ridge(x, 96, 108, 14, 18, 48, 28, 7);
+            let r3 = smooth_ridge(x, 118, 86, 36, 15, 42, 7, 5);
+            if y >= r3 {
+                c = lerp_col(Color::rgb(18, 22, 44), Color::rgb(8, 12, 26), y - r3, (h - r3).max(1));
+            } else if y >= r2 {
+                let d = y - r2;
+                let base = lerp_col(Color::rgb(46, 48, 88), Color::rgb(22, 28, 56), d, (h - r2).max(1));
+                let mist = if d < 9 { ((9 - d) * 52) / 9 } else { 0 };
+                c = Color::rgb(232, 168, 158).blend(base, mist as u8);
+            } else if y >= r1 {
+                let d = y - r1;
+                let base = lerp_col(Color::rgb(96, 82, 126), Color::rgb(58, 56, 98), d, (h - r1).max(1));
+                c = base.blend(c, 225);
+            }
+            pixels.push(c);
+        }
+    }
+    WallpaperImage { width: w, height: h, src_width: w, src_height: h, format: "JPEG", pixels }
+}
+
+/// Generates a `480x270` macroblock painting encoded as a real `3840x2160` (4K UHD) `.jpg` wallpaper.
+fn generate_sequoia_4k_grid() -> Vec<Color> {
+    let gw = 480usize;
+    let gh = 270usize;
+    let mut grid = Vec::with_capacity(gw * gh);
+    let sun_x = (gw * 68) / 100;
+    let sun_y = (gh * 36) / 100;
+    for y in 0..gh {
+        for x in 0..gw {
+            let sky = if y < 78 {
+                lerp_col(Color::rgb(12, 22, 58), Color::rgb(52, 44, 108), y, 78)
+            } else if y < 146 {
+                lerp_col(Color::rgb(52, 44, 108), Color::rgb(196, 88, 114), y - 78, 68)
+            } else if y < 204 {
+                lerp_col(Color::rgb(196, 88, 114), Color::rgb(246, 156, 88), y - 146, 58)
+            } else {
+                lerp_col(Color::rgb(246, 156, 88), Color::rgb(252, 210, 138), y - 204, gh - 204)
+            };
+            let dx = x.abs_diff(sun_x);
+            let dy = y.abs_diff(sun_y);
+            let d2 = dx * dx + dy * dy * 2;
+            let mut c = if d2 < 900 {
+                Color::rgb(255, 244, 198)
+            } else if d2 < 14_000 {
+                lerp_col(Color::rgb(254, 184, 112), sky, d2 - 900, 13_100)
+            } else {
+                sky
+            };
+            let r0 = smooth_ridge(x, 122, 260, 44, 28, 118, 19, 10);
+            let r1 = smooth_ridge(x, 152, 210, 96, 32, 96, 41, 12);
+            let r2 = smooth_ridge(x, 184, 174, 24, 28, 82, 63, 10);
+            let r3 = smooth_ridge(x, 214, 146, 58, 22, 70, 17, 9);
+            if y >= r3 {
+                c = lerp_col(Color::rgb(16, 18, 36), Color::rgb(6, 10, 22), y - r3, (gh - r3).max(1));
+            } else if y >= r2 {
+                let d = y - r2;
+                let base = lerp_col(Color::rgb(38, 30, 68), Color::rgb(18, 20, 44), d, (gh - r2).max(1));
+                let mist = if d < 16 { ((16 - d) * 52) / 16 } else { 0 };
+                c = Color::rgb(206, 132, 146).blend(base, mist as u8);
+            } else if y >= r1 {
+                let d = y - r1;
+                let base = lerp_col(Color::rgb(78, 52, 98), Color::rgb(42, 32, 70), d, (gh - r1).max(1));
+                let mist = if d < 18 { ((18 - d) * 60) / 18 } else { 0 };
+                c = Color::rgb(236, 156, 136).blend(base, mist as u8);
+            } else if y >= r0 {
+                let d = y - r0;
+                let base = lerp_col(Color::rgb(118, 76, 120), Color::rgb(74, 52, 94), d, (gh - r0).max(1));
+                c = base.blend(c, 220);
+            }
+            grid.push(c);
+        }
+    }
+    grid
+}
+
+/// Generates a compact 16-color ocean sunset GIF89a sample (`120x75`).
+fn generate_ocean_gif() -> Vec<u8> {
+    let w = 120usize;
+    let h = 75usize;
+    let pal: [Color; 16] = [
+        Color::rgb(12, 34, 72),
+        Color::rgb(22, 58, 108),
+        Color::rgb(38, 92, 148),
+        Color::rgb(64, 134, 184),
+        Color::rgb(108, 174, 212),
+        Color::rgb(172, 206, 222),
+        Color::rgb(246, 198, 138),
+        Color::rgb(254, 228, 168),
+        Color::rgb(18, 98, 134),
+        Color::rgb(14, 78, 114),
+        Color::rgb(10, 58, 92),
+        Color::rgb(8, 42, 74),
+        Color::rgb(6, 28, 56),
+        Color::rgb(148, 218, 238),
+        Color::rgb(214, 240, 250),
+        Color::rgb(255, 248, 214),
+    ];
+    let mut idx = Vec::with_capacity(w * h);
+    let horizon = 38usize;
+    for y in 0..h {
+        for x in 0..w {
+            let v = if y < horizon {
+                let dx = x.abs_diff(76);
+                let dy = y.abs_diff(24);
+                if dx * dx + dy * dy < 36 {
+                    15u8
+                } else {
+                    ((y * 7) / horizon).min(7) as u8
+                }
+            } else {
+                let d = y - horizon;
+                if (x + d * 2) % 19 < 2 && d % 4 == 0 {
+                    13u8
+                } else {
+                    (8 + ((d * 4) / (h - horizon).max(1)).min(4)) as u8
+                }
+            };
+            idx.push(v);
+        }
+    }
+    gif::encode_gif_16(w, h, &pal, &idx)
 }
 
 /// Encodes RGB `Color` pixels into a standard uncompressed 24-bit Windows BMP buffer.
@@ -512,7 +721,7 @@ fn decode_bmp(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
     let src_w = raw_w as usize;
     let top_down = raw_h < 0;
     let src_h = raw_h.unsigned_abs() as usize;
-    if src_w > 4096 || src_h > 4096 {
+    if src_w > MAX_SRC_W || src_h > MAX_SRC_H {
         return Err("BMP dimensions exceed 4096px limit");
     }
 
@@ -529,19 +738,14 @@ fn decode_bmp(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
         return Err("Truncated BMP pixel payload");
     }
 
-    let step_x = ((src_w + MAX_IMG_W - 1) / MAX_IMG_W).max(1);
-    let step_y = ((src_h + MAX_IMG_H - 1) / MAX_IMG_H).max(1);
-    let step = step_x.max(step_y);
-    let out_w = (src_w / step).max(1);
-    let out_h = (src_h / step).max(1);
-
+    let (out_w, out_h) = target_dims_for(src_w, src_h);
     let mut pixels = Vec::with_capacity(out_w * out_h);
     for oy in 0..out_h {
-        let sy = (oy * step).min(src_h - 1);
+        let sy = (((oy as u64 * src_h as u64) / out_h as u64) as usize).min(src_h - 1);
         let file_row = if top_down { sy } else { src_h - 1 - sy };
         let row_off = data_off + file_row * stride;
         for ox in 0..out_w {
-            let sx = (ox * step).min(src_w - 1);
+            let sx = (((ox as u64 * src_w as u64) / out_w as u64) as usize).min(src_w - 1);
             let px_off = row_off + sx * bytes_pp;
             let b = bytes[px_off];
             let g = bytes[px_off + 1];
@@ -553,6 +757,9 @@ fn decode_bmp(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
     Ok(WallpaperImage {
         width: out_w,
         height: out_h,
+        src_width: src_w,
+        src_height: src_h,
+        format: "BMP",
         pixels,
     })
 }
@@ -618,17 +825,12 @@ fn decode_ppm(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
         return Err("Truncated PPM pixel payload");
     }
 
-    let step = ((src_w + MAX_IMG_W - 1) / MAX_IMG_W)
-        .max((src_h + MAX_IMG_H - 1) / MAX_IMG_H)
-        .max(1);
-    let out_w = (src_w / step).max(1);
-    let out_h = (src_h / step).max(1);
-
+    let (out_w, out_h) = target_dims_for(src_w, src_h);
     let mut pixels = Vec::with_capacity(out_w * out_h);
     for oy in 0..out_h {
-        let sy = (oy * step).min(src_h - 1);
+        let sy = (((oy as u64 * src_h as u64) / out_h as u64) as usize).min(src_h - 1);
         for ox in 0..out_w {
-            let sx = (ox * step).min(src_w - 1);
+            let sx = (((ox as u64 * src_w as u64) / out_w as u64) as usize).min(src_w - 1);
             let p = pos + (sy * src_w + sx) * 3;
             let scale = |v: u8| -> u8 {
                 if maxval == 255 {
@@ -644,27 +846,165 @@ fn decode_ppm(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
     Ok(WallpaperImage {
         width: out_w,
         height: out_h,
+        src_width: src_w,
+        src_height: src_h,
+        format: "PPM",
         pixels,
     })
 }
 
-/// Decodes an uncompressed 24/32-bit BMP, binary P6 PPM, or 8-bit PNG image buffer.
+/// Decodes uncompressed (type 2) or RLE-compressed (type 10) 24/32-bit Truecolor TGA photos up to 4K.
+fn decode_tga(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
+    if bytes.len() < 18 {
+        return Err("Truncated TGA header");
+    }
+    let id_len = bytes[0] as usize;
+    let cmap_type = bytes[1];
+    let img_type = bytes[2];
+    let src_w = read_u16_le(bytes, 12) as usize;
+    let src_h = read_u16_le(bytes, 14) as usize;
+    let bpp = bytes[16];
+    let desc = bytes[17];
+    if cmap_type != 0 || (img_type != 2 && img_type != 10) || (bpp != 24 && bpp != 32) {
+        return Err("TGA must be 24/32-bit Truecolor (uncompressed or RLE)");
+    }
+    if src_w == 0 || src_h == 0 || src_w > MAX_SRC_W || src_h > MAX_SRC_H {
+        return Err("Unsupported TGA dimensions (max 4096x4096)");
+    }
+    let bpp_bytes = (bpp / 8) as usize;
+    let top_down = (desc & 0x20) != 0;
+    let mut pos = 18 + id_len;
+    if pos >= bytes.len() {
+        return Err("Truncated TGA image data");
+    }
+
+    let (out_w, out_h) = target_dims_for(src_w, src_h);
+    let mut pixels = alloc::vec![Color::rgb(0, 0, 0); out_w * out_h];
+
+    if img_type == 2 {
+        let needed = pos.saturating_add(src_w.saturating_mul(src_h).saturating_mul(bpp_bytes));
+        if bytes.len() < needed {
+            return Err("Truncated uncompressed TGA payload");
+        }
+        for oy in 0..out_h {
+            let sy = (((oy as u64 * src_h as u64) / out_h as u64) as usize).min(src_h - 1);
+            let row = if top_down { sy } else { src_h - 1 - sy };
+            let row_off = pos + row * src_w * bpp_bytes;
+            for ox in 0..out_w {
+                let sx = (((ox as u64 * src_w as u64) / out_w as u64) as usize).min(src_w - 1);
+                let p = row_off + sx * bpp_bytes;
+                pixels[oy * out_w + ox] = Color::rgb(bytes[p + 2], bytes[p + 1], bytes[p]);
+            }
+        }
+    } else {
+        let total = src_w * src_h;
+        let mut idx = 0usize;
+        let mut ox_for_sx = Vec::with_capacity(out_w);
+        for ox in 0..out_w {
+            ox_for_sx.push((((ox as u64 * src_w as u64) / out_w as u64) as usize).min(src_w - 1));
+        }
+        let mut oy_for_sy = Vec::with_capacity(out_h);
+        for oy in 0..out_h {
+            oy_for_sy.push((((oy as u64 * src_h as u64) / out_h as u64) as usize).min(src_h - 1));
+        }
+        let mut row_buf = alloc::vec![Color::rgb(0, 0, 0); src_w];
+        let mut cur_y = 0usize;
+        let mut cur_x = 0usize;
+
+        let flush_row = |sy_raw: usize, rb: &[Color], dst: &mut [Color]| {
+            let sy = if top_down { sy_raw } else { src_h - 1 - sy_raw };
+            let oy0 = oy_for_sy.partition_point(|&v| v < sy);
+            let oy1 = oy_for_sy.partition_point(|&v| v <= sy);
+            for oy in oy0..oy1 {
+                let doff = oy * out_w;
+                for ox in 0..out_w {
+                    dst[doff + ox] = rb[ox_for_sx[ox]];
+                }
+            }
+        };
+
+        while idx < total && pos < bytes.len() {
+            let hdr = bytes[pos];
+            pos += 1;
+            let count = ((hdr & 0x7F) as usize) + 1;
+            if (hdr & 0x80) != 0 {
+                if pos + bpp_bytes > bytes.len() {
+                    break;
+                }
+                let col = Color::rgb(bytes[pos + 2], bytes[pos + 1], bytes[pos]);
+                pos += bpp_bytes;
+                for _ in 0..count {
+                    if idx >= total {
+                        break;
+                    }
+                    row_buf[cur_x] = col;
+                    cur_x += 1;
+                    idx += 1;
+                    if cur_x == src_w {
+                        flush_row(cur_y, &row_buf, &mut pixels);
+                        cur_x = 0;
+                        cur_y += 1;
+                    }
+                }
+            } else {
+                for _ in 0..count {
+                    if idx >= total || pos + bpp_bytes > bytes.len() {
+                        break;
+                    }
+                    let col = Color::rgb(bytes[pos + 2], bytes[pos + 1], bytes[pos]);
+                    pos += bpp_bytes;
+                    row_buf[cur_x] = col;
+                    cur_x += 1;
+                    idx += 1;
+                    if cur_x == src_w {
+                        flush_row(cur_y, &row_buf, &mut pixels);
+                        cur_x = 0;
+                        cur_y += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(WallpaperImage {
+        width: out_w,
+        height: out_h,
+        src_width: src_w,
+        src_height: src_h,
+        format: "TGA",
+        pixels,
+    })
+}
+
+/// Decodes common photo formats up to 4K UHD (`4096x4096`): JPEG, PNG, GIF, BMP, TGA, and P6 PPM.
 pub fn decode_image(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
-    if bytes.len() >= 8 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" {
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        jpeg::decode_jpeg(bytes)
+    } else if bytes.len() >= 8 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" {
         png::decode_png(bytes)
+    } else if bytes.len() >= 6 && (&bytes[0..6] == b"GIF87a" || &bytes[0..6] == b"GIF89a") {
+        gif::decode_gif(bytes)
     } else if bytes.len() >= 2 && &bytes[0..2] == b"BM" {
         decode_bmp(bytes)
     } else if bytes.len() >= 2 && &bytes[0..2] == b"P6" {
         decode_ppm(bytes)
+    } else if bytes.len() >= 18 && bytes[1] == 0 && (bytes[2] == 2 || bytes[2] == 10) {
+        decode_tga(bytes)
     } else {
-        Err("Unsupported image format (use PNG, 24/32-bit BMP, or P6 PPM)")
+        Err("Unsupported photo format (supported: JPG/JPEG, PNG, GIF, BMP, TGA, PPM up to 4K)")
     }
 }
 
-/// Returns `true` when `path` ends with `.png`, `.bmp`, or `.ppm` (case-insensitive).
+/// Returns `true` when `path` ends with `.jpg`, `.jpeg`, `.png`, `.gif`, `.bmp`, `.tga`, or `.ppm`.
 pub fn is_image_path(path: &str) -> bool {
     let lower = path.trim().to_ascii_lowercase();
-    lower.ends_with(".png") || lower.ends_with(".bmp") || lower.ends_with(".ppm")
+    lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".png")
+        || lower.ends_with(".gif")
+        || lower.ends_with(".bmp")
+        || lower.ends_with(".tga")
+        || lower.ends_with(".ppm")
 }
 
 fn resolve_preset_or_path(raw: &str) -> Option<String> {
@@ -685,6 +1025,9 @@ fn resolve_preset_or_path(raw: &str) -> Option<String> {
         "aurora" => Some(String::from("home/wmos/Pictures/aurora.bmp")),
         "ocean" => Some(String::from("home/wmos/Pictures/ocean.bmp")),
         "cupertino" => Some(String::from("home/wmos/Pictures/cupertino.png")),
+        "alpine" | "jpg" | "jpeg" => Some(String::from("home/wmos/Pictures/alpine_sunset.jpg")),
+        "4k" | "uhd" | "sequoia4k" | "sequoia_4k" => Some(String::from("home/wmos/Pictures/sequoia_4k.jpg")),
+        "gif" | "wave" => Some(String::from("home/wmos/Pictures/ocean_wave.gif")),
         "paint" => Some(String::from("home/wmos/Pictures/paint.bmp")),
         "paint.png" => Some(String::from("home/wmos/Pictures/paint.png")),
         _ => Some(String::from(t.trim_start_matches('/'))),
@@ -712,6 +1055,9 @@ fn apply_resolved(resolved: &str, persist: bool) -> Result<WallpaperInfo, &'stat
                 is_image: false,
                 width: 0,
                 height: 0,
+                src_width: 0,
+                src_height: 0,
+                format: "GRAD",
                 fit: st.fit,
             }
         };
@@ -725,6 +1071,9 @@ fn apply_resolved(resolved: &str, persist: bool) -> Result<WallpaperInfo, &'stat
     let img = decode_image(&bytes)?;
     let w = img.width;
     let h = img.height;
+    let sw = img.src_width;
+    let sh = img.src_height;
+    let fmt = img.format;
     let info = {
         let mut g = IrqGuard::acquire(&WALL);
         let st = g.state_mut();
@@ -736,6 +1085,9 @@ fn apply_resolved(resolved: &str, persist: bool) -> Result<WallpaperInfo, &'stat
             is_image: true,
             width: w,
             height: h,
+            src_width: sw,
+            src_height: sh,
+            format: fmt,
             fit: st.fit,
         }
     };
@@ -745,7 +1097,7 @@ fn apply_resolved(resolved: &str, persist: bool) -> Result<WallpaperInfo, &'stat
     Ok(info)
 }
 
-/// Seeds built-in macOS-inspired `.bmp`/`.png` wallpapers (plus Linux/macOS standard paths) and restores `/disk/wall.cfg`.
+/// Seeds built-in multi-format wallpapers (`.bmp`, `.png`, `.jpg`, `3840x2160` 4K `.jpg`, `.gif`) and restores `/disk/wall.cfg`.
 pub fn init() {
     let presets: [(&str, fn() -> WallpaperImage); 4] = [
         ("home/wmos/Pictures/sequoia.bmp", generate_sequoia_image),
@@ -765,7 +1117,19 @@ pub fn init() {
     let _ = fs::write("System/Library/Desktop Pictures/Sequoia.png", &cup_png);
     let _ = fs::write("usr/share/backgrounds/wmos-linux.png", &cup_png);
 
-    let mut cfg_src = String::from("home/wmos/Pictures/sequoia.bmp");
+    let alp = generate_alpine_jpg_image();
+    let alp_jpg = jpeg::encode_jpeg_baseline(alp.width, alp.height, &alp.pixels);
+    let _ = fs::write("home/wmos/Pictures/alpine_sunset.jpg", &alp_jpg);
+
+    let grid_4k = generate_sequoia_4k_grid();
+    let uhd_jpg = jpeg::encode_jpeg_4k_from_grid(&grid_4k);
+    let _ = fs::write("home/wmos/Pictures/sequoia_4k.jpg", &uhd_jpg);
+    let _ = fs::write("System/Library/Desktop Pictures/Sequoia4K.jpg", &uhd_jpg);
+
+    let wave_gif = generate_ocean_gif();
+    let _ = fs::write("home/wmos/Pictures/ocean_wave.gif", &wave_gif);
+
+    let mut cfg_src = String::from("home/wmos/Pictures/sequoia_4k.jpg");
     let mut cfg_fit = WallpaperFit::Cover;
     if let Some(cfg) = fs::read_to_string("/disk/wall.cfg") {
         let mut lines = cfg.lines();
@@ -787,32 +1151,38 @@ pub fn init() {
     }
 
     if apply_resolved(&cfg_src, false).is_err() {
-        let _ = apply_resolved("home/wmos/Pictures/sequoia.bmp", false);
+        let _ = apply_resolved("home/wmos/Pictures/sequoia_4k.jpg", false);
     }
 
     let cur = info();
     if cur.is_image {
         serial_println!(
-            "[wmos] wallpaper ok source={} ({}x{})",
+            "[wmos] wallpaper ok source={} ({}x{} src={}x{} {})",
             cur.source,
             cur.width,
-            cur.height
+            cur.height,
+            cur.src_width,
+            cur.src_height,
+            cur.format
         );
     } else {
         serial_println!("[wmos] wallpaper ok source=gradient");
     }
 }
 
-/// Sets the active desktop wallpaper from a preset alias or file path and persists `/disk/wall.cfg`.
+/// Sets the active desktop wallpaper from a preset alias or photo path and persists `/disk/wall.cfg`.
 pub fn set_from_path(path_or_preset: &str) -> Result<WallpaperInfo, &'static str> {
     let resolved = resolve_preset_or_path(path_or_preset).ok_or("Missing wallpaper path")?;
     let cur = apply_resolved(&resolved, true)?;
     if cur.is_image {
         serial_println!(
-            "[wmos] wallpaper set {} ({}x{})",
+            "[wmos] wallpaper set {} ({}x{} src={}x{} {})",
             cur.source,
             cur.width,
-            cur.height
+            cur.height,
+            cur.src_width,
+            cur.src_height,
+            cur.format
         );
     } else {
         serial_println!("[wmos] wallpaper set gradient");
@@ -850,11 +1220,11 @@ pub fn set_fit(fit: WallpaperFit) {
     serial_println!("[wmos] wallpaper fit={}", fit.as_str());
 }
 
-/// Cycles to the next built-in wallpaper preset (`sequoia` -> `sonoma` -> `aurora` -> `ocean` -> `cupertino` -> `gradient`).
+/// Cycles to the next built-in wallpaper preset (`sequoia`..`4k`..`gradient`).
 pub fn cycle_preset() -> WallpaperInfo {
     let cur = info();
     let idx = if !cur.is_image || cur.source == "gradient" {
-        5usize
+        7usize
     } else if cur.source.ends_with("sequoia.bmp") {
         0
     } else if cur.source.ends_with("sonoma.bmp") {
@@ -865,8 +1235,12 @@ pub fn cycle_preset() -> WallpaperInfo {
         3
     } else if cur.source.ends_with("cupertino.png") {
         4
-    } else {
+    } else if cur.source.ends_with("alpine_sunset.jpg") {
         5
+    } else if cur.source.ends_with("sequoia_4k.jpg") {
+        6
+    } else {
+        7
     };
     let next_name = PRESETS[(idx + 1) % PRESETS.len()];
     set_from_path(next_name).unwrap_or(cur)
@@ -876,16 +1250,42 @@ pub fn cycle_preset() -> WallpaperInfo {
 pub fn info() -> WallpaperInfo {
     let mut g = IrqGuard::acquire(&WALL);
     let st = g.state_mut();
-    let (w, h, is_img) = match st.image {
-        Some(ref img) => (img.width, img.height, true),
-        None => (0, 0, false),
+    let (w, h, sw, sh, fmt, is_img) = match st.image {
+        Some(ref img) => (img.width, img.height, img.src_width, img.src_height, img.format, true),
+        None => (0, 0, 0, 0, "GRAD", false),
     };
     WallpaperInfo {
         source: st.source.clone(),
         is_image: is_img,
         width: w,
         height: h,
+        src_width: sw,
+        src_height: sh,
+        format: fmt,
         fit: st.fit,
+    }
+}
+
+/// Draws a fast miniature gradient-and-ridge preview swatch for a built-in wallpaper preset card.
+pub fn render_preset_swatch(fb: &mut Framebuffer, preset: &str, x: usize, y: usize, w: usize, h: usize) {
+    let (top, bot, ridge) = match preset {
+        "sequoia" => (Color::rgb(32, 28, 72), Color::rgb(242, 146, 86), Color::rgb(26, 20, 44)),
+        "sonoma" => (Color::rgb(20, 74, 120), Color::rgb(240, 198, 134), Color::rgb(20, 86, 68)),
+        "aurora" => (Color::rgb(8, 16, 36), Color::rgb(52, 214, 184), Color::rgb(16, 26, 48)),
+        "ocean" => (Color::rgb(18, 66, 120), Color::rgb(24, 148, 182), Color::rgb(8, 42, 82)),
+        "cupertino" => (Color::rgb(18, 52, 92), Color::rgb(242, 196, 132), Color::rgb(18, 76, 74)),
+        "alpine" => (Color::rgb(28, 38, 92), Color::rgb(248, 182, 132), Color::rgb(28, 34, 68)),
+        "4k" => (Color::rgb(18, 28, 72), Color::rgb(248, 152, 92), Color::rgb(22, 18, 42)),
+        _ => (Color::rgb(26, 34, 62), Color::rgb(64, 48, 96), Color::rgb(18, 22, 36)),
+    };
+    fb.fill_rounded_gradient_v(x, y, w, h, 5, top, bot);
+    if preset != "gradient" && h >= 16 {
+        let base_y = y + (h * 58) / 100;
+        for px in 0..w {
+            let off = triangle_wave(px + 9, (w / 2).max(12)) / 3;
+            let ry = (base_y + off).min(y + h - 2);
+            fb.fill_rect(x + px, ry, 1, (y + h).saturating_sub(ry + 1), ridge);
+        }
     }
 }
 

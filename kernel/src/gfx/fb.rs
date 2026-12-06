@@ -4,7 +4,8 @@ use crate::boot_info::FramebufferInfo;
 use crate::gfx::color::Color;
 use crate::gfx::{font, font_cjk};
 
-const MAX_BACKBUFFER_PIXELS: usize = 3_000_000;
+// Supports up to full DCI 4K (4096x2160) & UHD 4K (3840x2160) double-buffered framebuffers.
+const MAX_BACKBUFFER_PIXELS: usize = 8_847_360;
 
 pub struct Framebuffer {
     info: FramebufferInfo,
@@ -20,7 +21,13 @@ impl Framebuffer {
                     && n <= MAX_BACKBUFFER_PIXELS
                     && (info.bpp == 32 || info.bpp == 24) =>
             {
-                Some(alloc::vec![0u32; n])
+                let needed = n.saturating_mul(4);
+                let free = crate::mem::heap::stats().free_bytes;
+                if free >= needed.saturating_add(16 * 1024 * 1024) {
+                    Some(alloc::vec![0u32; n])
+                } else {
+                    None
+                }
             }
             _ => None,
         };
@@ -37,6 +44,18 @@ impl Framebuffer {
 
     pub fn info(&self) -> FramebufferInfo {
         self.info
+    }
+
+    pub fn resolution_tier(&self) -> &'static str {
+        if self.info.width >= 3840 || self.info.height >= 2160 {
+            "4K UHD"
+        } else if self.info.width >= 2560 || self.info.height >= 1440 {
+            "2K QHD"
+        } else if self.info.width >= 1920 || self.info.height >= 1080 {
+            "1080p FHD"
+        } else {
+            "HD"
+        }
     }
 
     pub fn is_double_buffered(&self) -> bool {

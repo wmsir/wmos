@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 
 use crate::gfx::color::Color;
-use crate::gfx::wallpaper::{WallpaperImage, MAX_IMG_H, MAX_IMG_W};
+use crate::gfx::wallpaper::{self, WallpaperImage};
 
 const PNG_SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
@@ -501,21 +501,22 @@ pub fn decode_png(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
         return Err("Truncated PNG scanlines");
     }
 
-    let mut recon = alloc::vec![0u8; stride * height];
+    let (out_w, out_h) = wallpaper::target_dims_for(width, height);
+    let mut pixels = alloc::vec![Color::rgb(0, 0, 0); out_w.saturating_mul(out_h)];
+    let mut prev_row = alloc::vec![0u8; stride];
+    let mut curr_row = alloc::vec![0u8; stride];
+    let mut next_oy = 0usize;
+
+    // Two-row streaming reconstruction (32 KiB scratch instead of 33 MiB for 4K RGBA PNGs)
     for y in 0..height {
         let src_row = &raw[y * (1 + stride)..(y + 1) * (1 + stride)];
         let ftype = src_row[0];
         let fbytes = &src_row[1..];
-        let dst_off = y * stride;
         for i in 0..stride {
-            let a = if i >= bpp { recon[dst_off + i - bpp] } else { 0 };
-            let b = if y > 0 { recon[dst_off - stride + i] } else { 0 };
-            let c = if y > 0 && i >= bpp {
-                recon[dst_off - stride + i - bpp]
-            } else {
-                0
-            };
-            let v = match ftype {
+            let a = if i >= bpp { curr_row[i - bpp] } else { 0 };
+            let b = if y > 0 { prev_row[i] } else { 0 };
+            let c = if y > 0 && i >= bpp { prev_row[i - bpp] } else { 0 };
+            curr_row[i] = match ftype {
                 0 => fbytes[i],
                 1 => fbytes[i].wrapping_add(a),
                 2 => fbytes[i].wrapping_add(b),
@@ -523,58 +524,57 @@ pub fn decode_png(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
                 4 => fbytes[i].wrapping_add(paeth(a, b, c)),
                 _ => return Err("Unsupported PNG filter method"),
             };
-            recon[dst_off + i] = v;
         }
-    }
 
-    let step = ((width + MAX_IMG_W - 1) / MAX_IMG_W)
-        .max((height + MAX_IMG_H - 1) / MAX_IMG_H)
-        .max(1);
-    let out_w = (width / step).max(1);
-    let out_h = (height / step).max(1);
-    let mut pixels = Vec::with_capacity(out_w * out_h);
-
-    for oy in 0..out_h {
-        let sy = (oy * step).min(height - 1);
-        let row_off = sy * stride;
-        for ox in 0..out_w {
-            let sx = (ox * step).min(width - 1);
-            let px_off = row_off + sx * bpp;
-            let col = match color_type {
-                0 => {
-                    let g = recon[px_off];
-                    Color::rgb(g, g, g)
-                }
-                2 => Color::rgb(recon[px_off], recon[px_off + 1], recon[px_off + 2]),
-                3 => palette
-                    .get(recon[px_off] as usize)
-                    .copied()
-                    .unwrap_or(Color::rgb(0, 0, 0)),
-                6 => {
-                    let r = recon[px_off] as u16;
-                    let g = recon[px_off + 1] as u16;
-                    let b = recon[px_off + 2] as u16;
-                    let a = recon[px_off + 3] as u16;
-                    if a == 255 {
-                        Color::rgb(r as u8, g as u8, b as u8)
-                    } else {
-                        let inv = 255 - a;
-                        Color::rgb(
-                            ((r * a + 18 * inv) / 255) as u8,
-                            ((g * a + 22 * inv) / 255) as u8,
-                            ((b * a + 34 * inv) / 255) as u8,
-                        )
+        while next_oy < out_h {
+            let sy = ((next_oy as u64 * height as u64) / out_h as u64) as usize;
+            if sy.min(height - 1) != y {
+                break;
+            }
+            let dst_off = next_oy * out_w;
+            for ox in 0..out_w {
+                let sx = (((ox as u64 * width as u64) / out_w as u64) as usize).min(width - 1);
+                let px_off = sx * bpp;
+                pixels[dst_off + ox] = match color_type {
+                    0 => {
+                        let g = curr_row[px_off];
+                        Color::rgb(g, g, g)
                     }
-                }
-                _ => Color::rgb(0, 0, 0),
-            };
-            pixels.push(col);
+                    2 => Color::rgb(curr_row[px_off], curr_row[px_off + 1], curr_row[px_off + 2]),
+                    3 => palette
+                        .get(curr_row[px_off] as usize)
+                        .copied()
+                        .unwrap_or(Color::rgb(0, 0, 0)),
+                    6 => {
+                        let r = curr_row[px_off] as u16;
+                        let g = curr_row[px_off + 1] as u16;
+                        let b = curr_row[px_off + 2] as u16;
+                        let a = curr_row[px_off + 3] as u16;
+                        if a == 255 {
+                            Color::rgb(r as u8, g as u8, b as u8)
+                        } else {
+                            let inv = 255 - a;
+                            Color::rgb(
+                                ((r * a + 18 * inv) / 255) as u8,
+                                ((g * a + 22 * inv) / 255) as u8,
+                                ((b * a + 34 * inv) / 255) as u8,
+                            )
+                        }
+                    }
+                    _ => Color::rgb(0, 0, 0),
+                };
+            }
+            next_oy += 1;
         }
+        core::mem::swap(&mut prev_row, &mut curr_row);
     }
 
     Ok(WallpaperImage {
         width: out_w,
         height: out_h,
+        src_width: width,
+        src_height: height,
+        format: "PNG",
         pixels,
     })
 }

@@ -13,7 +13,7 @@ const TCP_SYN: u8 = 0x02;
 const TCP_RST: u8 = 0x04;
 const TCP_PSH: u8 = 0x08;
 const TCP_ACK: u8 = 0x10;
-const MAX_HTTP_BYTES: usize = 128 * 1024;
+const MAX_HTTP_BYTES: usize = 512 * 1024;
 
 static EPHEMERAL_TCP: AtomicU16 = AtomicU16::new(0);
 static MODBUS_TX_ID: AtomicU16 = AtomicU16::new(1);

@@ -187,7 +187,12 @@ pub extern "C" fn kmain() -> ! {
     pkg::init();
     assert!(gfx::png::self_test(), "PNG self-test failed");
     serial_println!("[wmos] png ok");
+    assert!(gfx::jpeg::self_test(), "JPEG self-test failed");
+    serial_println!("[wmos] jpeg ok");
+    assert!(gfx::gif::self_test(), "GIF self-test failed");
+    serial_println!("[wmos] gif ok");
     gfx::i18n::init();
+    gfx::wallpaper::set_display_dims(summary.fb.width, summary.fb.height);
     gfx::wallpaper::init();
     gfx::shortcuts::init();
 

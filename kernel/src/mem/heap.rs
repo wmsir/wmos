@@ -16,7 +16,7 @@ pub const HEAP_START: u64 = 0xFFFF_A000_0000_0000;
 
 const PAGE_SIZE: usize = 4096;
 const MIN_PAGES: usize = 512;
-const MAX_PAGES: usize = 8192;
+const MAX_PAGES: usize = 32768;
 const MIN_ALIGN: usize = 16;
 const MIN_BLOCK_SIZE: usize = 32;
 
@@ -249,7 +249,7 @@ unsafe impl GlobalAlloc for KernelAllocator {
 /// Maps physical frames at [`HEAP_START`] and initializes the kernel heap allocator.
 pub fn init() -> usize {
     let free_frames = pmm::stats().free_frames;
-    let cap_pages = (free_frames / 2).max(MIN_PAGES).min(MAX_PAGES);
+    let cap_pages = (free_frames / 3).max(MIN_PAGES).min(MAX_PAGES);
     let target_pages = cap_pages.min(free_frames);
 
     let mut mapped_pages = 0usize;
