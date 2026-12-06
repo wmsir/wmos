@@ -540,9 +540,24 @@ if os.path.exists(sock_path):
             "pkg run worldclock",
             "pkg run hello-cli",
             "brew list",
+            "locale",
+            "lang en",
+            "lang zh",
+            "cat /home/wmos/Documents/cn_guide.txt",
             "wallpaper list",
             "wallpaper set aurora",
             "wallpaper set sequoia",
+            "gsettings set org.gnome.desktop.background picture-uri file:///home/wmos/Pictures/sequoia.bmp",
+            "feh --bg-fill /home/wmos/Pictures/cupertino.png",
+            "apt search neovim",
+            "apt install -y weather --desktop",
+            "dpkg -i /home/wmos/Downloads/demo-tool.deb",
+            "dpkg -l",
+            "xdg-open /home/wmos/Downloads/sample.desktop",
+            "osascript -e display notification WMOS_v12_Ready",
+            "desktop tile right",
+            "launchpad",
+            "launchpad",
             "shortcut add sysbench",
             "shortcut list",
             "desktop icons",
@@ -554,12 +569,13 @@ if os.path.exists(sock_path):
             "trash restore doc1.txt",
             "write old.tmp cleanup",
             "trash put old.tmp",
+            "controlcenter",
             "open finder",
             "open store",
         ):
             send_command(s, cmd)
 
-        deadline = time.monotonic() + 25.0
+        deadline = time.monotonic() + 40.0
         while time.monotonic() < deadline:
             if os.path.exists(uefi_log_path):
                 with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
@@ -588,14 +604,25 @@ if os.path.exists(sock_path):
                         and "[wmos] pkg install sysbench ok" in content
                         and "[wmos] pkg install worldclock ok" in content
                         and "[wmos] pkg install hello-cli ok" in content
+                        and "[wmos] pkg install weather ok" in content
+                        and "[wmos] pkg install demo-tool ok fmt=deb" in content
                         and "[wmos] pkg launch hello-cli ok" in content
+                        and "[wmos] pkg launch weather ok" in content
+                        and "[wmos] locale set en_US.UTF-8" in content
+                        and "[wmos] locale set zh_CN.UTF-8" in content
+                        and "[wmos] fs cat home/wmos/Documents/cn_guide.txt ok" in content
                         and "[wmos] wallpaper set home/wmos/Pictures/aurora.bmp" in content
                         and "[wmos] wallpaper set home/wmos/Pictures/sequoia.bmp" in content
+                        and "[wmos] wallpaper set home/wmos/Pictures/cupertino.png" in content
                         and "[wmos] shortcut add worldclock" in content
                         and "[wmos] shortcut add sysbench" in content
+                        and "[wmos] window tile right" in content
+                        and "[wmos] launchpad open" in content
+                        and "[wmos] launchpad close" in content
                         and "[wmos] trash restore demo.txt" in content
                         and "[wmos] trash restore doc1.txt -> home/wmos/Documents/doc1.txt" in content
                         and "[wmos] trash move old.tmp -> .Trash/old.tmp" in content
+                        and "[wmos] cmd: controlcenter" in content
                         and "[wmos] cmd: open store" in content
                     ):
                         break
@@ -751,6 +778,8 @@ assert_log() {
         "[wmos] license ok"
         "[wmos] sandbox ok"
         "[wmos] pkg ok"
+        "[wmos] png ok"
+        "[wmos] locale ok"
         "[wmos] wallpaper ok"
         "[wmos] shortcuts ok"
         "[wmos] httpd standby (personal mode)"
@@ -834,13 +863,24 @@ for uefi_marker in \
     "[wmos] pkg install sysbench ok" \
     "[wmos] pkg install worldclock ok" \
     "[wmos] pkg install hello-cli ok" \
+    "[wmos] pkg install weather ok" \
+    "[wmos] pkg install demo-tool ok fmt=deb" \
     "[wmos] pkg launch sysbench ok" \
     "[wmos] pkg launch worldclock ok" \
     "[wmos] pkg launch hello-cli ok" \
+    "[wmos] pkg launch weather ok" \
+    "[wmos] locale set en_US.UTF-8" \
+    "[wmos] locale set zh_CN.UTF-8" \
+    "[wmos] fs cat home/wmos/Documents/cn_guide.txt ok" \
     "[wmos] wallpaper set home/wmos/Pictures/aurora.bmp" \
     "[wmos] wallpaper set home/wmos/Pictures/sequoia.bmp" \
+    "[wmos] wallpaper set home/wmos/Pictures/cupertino.png" \
     "[wmos] shortcut add worldclock" \
     "[wmos] shortcut add sysbench" \
+    "[wmos] window tile right" \
+    "[wmos] launchpad open" \
+    "[wmos] launchpad close" \
+    "[wmos] cmd: controlcenter" \
     "[wmos] trash move demo.txt -> .Trash/demo.txt" \
     "[wmos] trash restore demo.txt" \
     "[wmos] trash restore doc1.txt -> home/wmos/Documents/doc1.txt" \
@@ -1005,9 +1045,10 @@ trap - EXIT
 assert_log "dist/qemu-uefi-reboot.log" "UEFI-Reboot"
 for reboot_marker in \
     "[wmos] fs cat disk/persist.txt ok" \
-    "[wmos] pkg ok catalog=6 installed=3" \
-    "[wmos] wallpaper ok source=home/wmos/Pictures/sequoia.bmp" \
-    "[wmos] shortcuts ok built_in=4 user=2" \
+    "[wmos] locale ok lang=zh_CN.UTF-8" \
+    "[wmos] pkg ok catalog=8 installed=4" \
+    "[wmos] wallpaper ok source=home/wmos/Pictures/cupertino.png" \
+    "[wmos] shortcuts ok built_in=4 user=3" \
     "[wmos] httpd started port=8080" \
     "tier=PRO" \
     "[wmos] agent allow snap_list" \
@@ -1026,8 +1067,8 @@ do
 done
 
 echo "=== Verification Summary ==="
-echo "BIOS log: PASSED (all 29 required markers present, no PANIC/EXCEPTION)"
-echo "UEFI Boot #1 log: PASSED (all 29 + FAT32 + e1000/IoT/Modbus/OTA/Fleet/License/Sandbox/Wallpaper/Shortcuts/Kiosk markers present)"
+echo "BIOS log: PASSED (all 31 required markers present, no PANIC/EXCEPTION)"
+echo "UEFI Boot #1 log: PASSED (all 31 + FAT32 + e1000/IoT/Modbus/OTA/Fleet/License/Sandbox/PNG/CJK/Compat/Kiosk markers present)"
 echo "Mock IoT Hub log: PASSED (HTTP, MQTT, UDP, MCU, Modbus FC03/FC06, OTA ELF, Fleet signage verified)"
 echo "mtools check: PASSED (::/PERSIST.TXT contains 'hello-v4')"
 echo "UEFI Boot #2 (cold reboot + hostfwd :18080 -> :8080 + Python Agent SDK): PASSED (tier=PRO persisted, all SDK smoke tests PASSED)"

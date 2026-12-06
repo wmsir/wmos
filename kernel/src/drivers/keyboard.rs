@@ -22,7 +22,9 @@ pub enum KeyEvent {
     F2,
     F3,
     F4,
+    F5,
     AltTab,
+    CtrlSpace,
     Ctrl(u8),
 }
 
@@ -176,6 +178,8 @@ pub fn on_irq() {
         0x3C => push_event(KeyEvent::F2),
         0x3D => push_event(KeyEvent::F3),
         0x3E => push_event(KeyEvent::F4),
+        0x3F => push_event(KeyEvent::F5),
+        0x39 if LEFT_CTRL.load(Ordering::Relaxed) => push_event(KeyEvent::CtrlSpace),
         code => {
             let idx = code as usize;
             if idx < NORMAL_MAP.len() {

@@ -8,7 +8,10 @@ use crate::fs;
 use crate::gfx::clipboard;
 use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
+use crate::gfx::{font, i18n};
+use crate::gfx::ime::PinyinIme;
 use crate::gfx::plugin::UiPluginId;
+use crate::gfx::png;
 use crate::gfx::shortcuts;
 use crate::gfx::ui::{BORDER_W, Window};
 use crate::gfx::wallpaper::{self, WallpaperImage};
@@ -232,22 +235,25 @@ impl PaintApp {
             if mx >= save_x && mx < save_x + 42 && my >= size_y && my < size_y + 18 {
                 let bmp = wallpaper::encode_bmp_24(PAINT_CANVAS_W, PAINT_CANVAS_H, &self.canvas);
                 let _ = fs::write("home/wmos/Pictures/paint.bmp", &bmp);
+                let p_bytes = png::encode_png_rgb(PAINT_CANVAS_W, PAINT_CANVAS_H, &self.canvas);
+                let _ = fs::write("home/wmos/Pictures/paint.png", &p_bytes);
                 if fs::is_disk_mounted() && !fs::is_disk_readonly() {
                     let _ = fs::write("/disk/paint.bmp", &bmp);
+                    let _ = fs::write("/disk/paint.png", &p_bytes);
                 }
                 return (true, None);
             }
             let bg_x = ox + 302;
             if mx >= bg_x && mx < bg_x + 52 && my >= size_y && my < size_y + 18 {
-                let bmp = wallpaper::encode_bmp_24(PAINT_CANVAS_W, PAINT_CANVAS_H, &self.canvas);
-                let _ = fs::write("home/wmos/Pictures/paint.bmp", &bmp);
+                let p_bytes = png::encode_png_rgb(PAINT_CANVAS_W, PAINT_CANVAS_H, &self.canvas);
+                let _ = fs::write("home/wmos/Pictures/paint.png", &p_bytes);
                 if fs::is_disk_mounted() && !fs::is_disk_readonly() {
-                    let _ = fs::write("/disk/paint.bmp", &bmp);
+                    let _ = fs::write("/disk/paint.png", &p_bytes);
                 }
                 return (
                     true,
                     Some(PaintAction::SetWallpaper(String::from(
-                        "home/wmos/Pictures/paint.bmp",
+                        "home/wmos/Pictures/paint.png",
                     ))),
                 );
             }
@@ -279,6 +285,7 @@ pub struct NotepadApp {
     filename: String,
     read_only: bool,
     text: String,
+    ime: PinyinIme,
     status: &'static str,
 }
 
@@ -289,6 +296,7 @@ impl NotepadApp {
             filename: String::from("notes.txt"),
             read_only: false,
             text,
+            ime: PinyinIme::new(),
             status: "Loaded",
         }
     }
@@ -304,6 +312,42 @@ impl NotepadApp {
     pub fn handle_key(&mut self, ev: KeyEvent) -> bool {
         if self.read_only {
             return false;
+        }
+        if ev == KeyEvent::CtrlSpace {
+            self.ime.toggle();
+            self.status = if self.ime.is_enabled() { "IME:拼音" } else { "IME:EN" };
+            return true;
+        }
+        if self.ime.is_enabled() {
+            match ev {
+                KeyEvent::Escape if !self.ime.buffer().is_empty() => {
+                    self.ime.clear();
+                    return true;
+                }
+                KeyEvent::Backspace if !self.ime.buffer().is_empty() => {
+                    return self.ime.backspace();
+                }
+                KeyEvent::Char(b) if b.is_ascii_lowercase() => {
+                    if self.ime.push_char(b) {
+                        return true;
+                    }
+                }
+                KeyEvent::Char(b @ b'1'..=b'9') if !self.ime.buffer().is_empty() => {
+                    if let Some(ch) = self.ime.select_digit((b - b'0') as usize) {
+                        self.text.push(ch);
+                        self.status = "Modified";
+                        return true;
+                    }
+                }
+                KeyEvent::Char(b' ') | KeyEvent::Enter if !self.ime.buffer().is_empty() => {
+                    if let Some(ch) = self.ime.commit_first() {
+                        self.text.push(ch);
+                        self.status = "Modified";
+                        return true;
+                    }
+                }
+                _ => {}
+            }
         }
         match ev {
             KeyEvent::Char(b) if (0x20..=0x7E).contains(&b) => {
@@ -427,12 +471,12 @@ impl NotepadApp {
 
         let by = oy + 5;
         if ox + 258 < ox + cw {
-            draw_button(fb, ox + 104, by, 44, 18, "Load", color::TASKBAR_TAB_INACTIVE);
-            draw_button(fb, ox + 154, by, 44, 18, "Save", color::TASKBAR_TAB_ACTIVE);
-            draw_button(fb, ox + 204, by, 50, 18, "Clear", color::TASKBAR_TAB_INACTIVE);
+            draw_button(fb, ox + 104, by, 44, 18, i18n::tr("Load", "加载"), color::TASKBAR_TAB_INACTIVE);
+            draw_button(fb, ox + 154, by, 44, 18, i18n::tr("Save", "保存"), color::TASKBAR_TAB_ACTIVE);
+            draw_button(fb, ox + 204, by, 50, 18, i18n::tr("Clear", "清空"), color::TASKBAR_TAB_INACTIVE);
         }
 
-        let status_w = self.status.len() * 8;
+        let status_w = font::text_width(self.status);
         if cw > 268 + status_w {
             let st_col = match self.status {
                 "Saved" => color::TERM_GREEN,
@@ -445,7 +489,8 @@ impl NotepadApp {
         let ex = ox + 6;
         let ey = oy + TOOLBAR_H + 6;
         let ew = cw.saturating_sub(12);
-        let eh = ch.saturating_sub(TOOLBAR_H + 12);
+        let ime_h = if self.ime.is_enabled() { 24usize } else { 0usize };
+        let eh = ch.saturating_sub(TOOLBAR_H + 12 + ime_h);
         if ew < 24 || eh < 24 {
             return;
         }
@@ -455,25 +500,30 @@ impl NotepadApp {
 
         let text_x = ex + 8;
         let text_y = ey + 8;
-        let max_cols = ew.saturating_sub(16) / 8;
-        let line_step = 14usize;
+        let max_text_w = ew.saturating_sub(16);
+        let line_step = 15usize;
         let max_rows = eh.saturating_sub(12) / line_step;
-        if max_cols == 0 || max_rows == 0 {
+        if max_text_w < 16 || max_rows == 0 {
             return;
         }
 
         let mut wrapped: Vec<String> = Vec::new();
         let mut cur = String::new();
+        let mut cur_w = 0usize;
         for ch_val in self.text.chars() {
             if ch_val == '\n' {
                 wrapped.push(cur);
                 cur = String::new();
+                cur_w = 0;
             } else {
-                if cur.len() >= max_cols {
+                let cw_px = font::char_width(ch_val);
+                if cur_w + cw_px > max_text_w && !cur.is_empty() {
                     wrapped.push(cur);
                     cur = String::new();
+                    cur_w = 0;
                 }
                 cur.push(ch_val);
+                cur_w += cw_px;
             }
         }
         wrapped.push(cur);
@@ -488,10 +538,26 @@ impl NotepadApp {
 
         if blink && !self.read_only {
             if let Some(last_line) = wrapped.last() {
-                let cx = text_x + last_line.len().min(max_cols.saturating_sub(1)) * 8;
+                let cx = text_x + font::text_width(last_line).min(max_text_w.saturating_sub(8));
                 let cy = text_y + row_idx * line_step;
                 fb.draw_char(cx, cy, '_', color::TERM_CYAN, None);
             }
+        }
+
+        if self.ime.is_enabled() {
+            let iy = ey + eh + 3;
+            fb.fill_rect(ex, iy, ew, 20, color::WIN_TITLE_INACTIVE);
+            fb.draw_rect_outline(ex, iy, ew, 20, 1, color::ACCENT_BRIGHT);
+            let mut cands_fmt = String::new();
+            for (ci, cch) in self.ime.candidates().chars().take(6).enumerate() {
+                cands_fmt.push_str(&format!(" {}.{}", ci + 1, cch));
+            }
+            let ime_line = if self.ime.buffer().is_empty() {
+                String::from("[拼] 输入小写拼音选字 (Ctrl+Space 切英文)")
+            } else {
+                format!("[拼] {} ->{}", self.ime.buffer(), cands_fmt)
+            };
+            fb.draw_str_clipped(ex + 6, iy + 6, ew.saturating_sub(12), &ime_line, color::TERM_CYAN, None);
         }
     }
 }
@@ -503,6 +569,8 @@ pub enum FilesAction {
     SetWallpaper(String),
     PinShortcut(String),
     OpenShortcut(String),
+    InstallPkg(String),
+    OpenDesktop(String),
 }
 
 #[derive(Clone)]
@@ -622,6 +690,19 @@ impl FilesApp {
                 if item.is_lnk {
                     self.status = format!("Open {}", item.name);
                     return (true, Some(FilesAction::OpenShortcut(item.full_path)));
+                }
+                let low = item.name.to_ascii_lowercase();
+                if low.ends_with(".desktop") {
+                    self.status = format!("Run {}", item.name);
+                    return (true, Some(FilesAction::OpenDesktop(item.full_path)));
+                }
+                if low.ends_with(".deb")
+                    || low.ends_with(".dmg")
+                    || low.ends_with(".pkg")
+                    || low.ends_with(".appimage")
+                {
+                    self.status = format!("Install {}", item.name);
+                    return (true, Some(FilesAction::InstallPkg(item.full_path)));
                 }
                 if item.name.ends_with(".elf") {
                     self.status = format!("Exec {}", item.name);
@@ -1115,27 +1196,27 @@ impl FilesApp {
         let by = oy + 5;
         let in_trash = self.cwd == ".Trash";
         draw_button(fb, ox + 6, by, 22, 18, "<", pal.surface_alt);
-        draw_button(fb, ox + 32, by, 38, 18, "Open", pal.accent);
-        draw_button(fb, ox + 74, by, 38, 18, "+Dir", pal.surface_alt);
-        draw_button(fb, ox + 116, by, 38, 18, "+New", pal.surface_alt);
-        draw_button(fb, ox + 158, by, 38, 18, "Copy", pal.surface_alt);
+        draw_button(fb, ox + 32, by, 38, 18, i18n::tr("Open", "打开"), pal.accent);
+        draw_button(fb, ox + 74, by, 38, 18, i18n::tr("+Dir", "+目录"), pal.surface_alt);
+        draw_button(fb, ox + 116, by, 38, 18, i18n::tr("+New", "+新建"), pal.surface_alt);
+        draw_button(fb, ox + 158, by, 38, 18, i18n::tr("Copy", "复制"), pal.surface_alt);
         draw_button(
             fb,
             ox + 200,
             by,
             44,
             18,
-            if in_trash { "Empty" } else { "Paste" },
+            if in_trash { i18n::tr("Empty", "清空") } else { i18n::tr("Paste", "粘贴") },
             pal.surface_alt,
         );
-        draw_button(fb, ox + 248, by, 34, 18, "Ren", pal.surface_alt);
+        draw_button(fb, ox + 248, by, 34, 18, i18n::tr("Ren", "改名"), pal.surface_alt);
         draw_button(
             fb,
             ox + 286,
             by,
             46,
             18,
-            if in_trash { "Rest" } else { "Trash" },
+            if in_trash { i18n::tr("Rest", "还原") } else { i18n::tr("Trash", "删除") },
             if in_trash { color::DOT_GREEN } else { pal.surface_alt },
         );
         if cw >= 390 {
@@ -1146,7 +1227,7 @@ impl FilesApp {
                 by,
                 44,
                 18,
-                if self.view_grid { "List" } else { "Grid" },
+                if self.view_grid { i18n::tr("List", "列表") } else { i18n::tr("Grid", "网格") },
                 pal.accent,
             );
         }
@@ -1156,7 +1237,10 @@ impl FilesApp {
         let sb_h = ch.saturating_sub(TOOLBAR_H + 1);
         fb.fill_rect(ox, sb_y, FINDER_SIDEBAR_W, sb_h, pal.surface_alt);
         fb.draw_vline(ox + FINDER_SIDEBAR_W, sb_y, sb_h, pal.win_border);
-        fb.draw_str(ox + 8, sb_y + 4, "Favorites", pal.text_muted, None);
+        fb.draw_str(ox + 8, sb_y + 4, i18n::tr("Favorites", "常用位置"), pal.text_muted, None);
+        const FINDER_SIDEBAR_ZH: [&str; 9] = [
+            "根目录", "桌面", "个人主目录", "文稿", "图片壁纸", "下载", "应用程序", "SATA 磁盘", "废纸篓",
+        ];
         for (i, &(label, target)) in FINDER_SIDEBAR_ITEMS.iter().enumerate() {
             let iy = sb_y + 18 + i * 20;
             if iy + 18 > oy + ch {
@@ -1167,7 +1251,8 @@ impl FilesApp {
                 fb.fill_rounded_rect(ox + 4, iy, FINDER_SIDEBAR_W - 8, 18, 4, pal.accent);
             }
             let fg = if active { color::WHITE } else { pal.text_primary };
-            fb.draw_str(ox + 10, iy + 5, label, fg, None);
+            let shown_lbl = if i18n::is_zh() { FINDER_SIDEBAR_ZH[i] } else { label };
+            fb.draw_str_clipped(ox + 8, iy + 5, FINDER_SIDEBAR_W - 14, shown_lbl, fg, None);
         }
 
         // Main file area
@@ -1236,17 +1321,11 @@ impl FilesApp {
                     "DOC"
                 };
                 fb.draw_str(ix + 2, iy + 8, glyph, color::WHITE, None);
-                let max_c = cell_w.saturating_sub(6) / 8;
-                let shown = item.name.len().min(max_c);
-                let lx = cx + cell_w.saturating_sub(shown * 8) / 2;
-                for (ci, ch_val) in item.name.chars().take(max_c).enumerate() {
-                    fb.draw_char(lx + ci * 8, cy + 34, ch_val, color::TEXT_PRIMARY, None);
-                }
+                fb.draw_str_centered(cx, cy + 34, cell_w.saturating_sub(4), &item.name, color::TEXT_PRIMARY, None);
             }
         } else {
             let row_h = 16usize;
             let max_rows = eh.saturating_sub(8) / row_h;
-            let max_cols = ew.saturating_sub(16) / 8;
             for (r, item) in self
                 .entries
                 .iter()
@@ -1283,10 +1362,8 @@ impl FilesApp {
                     format!("{}B", item.size)
                 };
                 let size_cols = size_str.len();
-                let name_cols = max_cols.saturating_sub(8 + size_cols);
-                for (ci, ch_val) in item.name.chars().take(name_cols).enumerate() {
-                    fb.draw_char(ex + 6 + (7 + ci) * 8, ry + 4, ch_val, color::TEXT_PRIMARY, None);
-                }
+                let name_max_w = ew.saturating_sub(68 + size_cols * 8);
+                fb.draw_str_clipped(ex + 62, ry + 4, name_max_w, &item.name, color::TEXT_PRIMARY, None);
                 if ew > (size_cols + 2) * 8 {
                     fb.draw_str(
                         ex + ew - (size_cols + 1) * 8,
@@ -1358,12 +1435,12 @@ impl FilesApp {
                 }
 
                 if item.is_img && ew >= 120 {
-                    draw_button(fb, ex + ew - 64, py + 9, 58, 22, "Set BG", pal.accent);
+                    draw_button(fb, ex + ew - 64, py + 9, 58, 22, i18n::tr("Set BG", "设壁纸"), pal.accent);
                 } else if !item.is_img && self.cwd != ".Trash" && ew >= 120 {
-                    draw_button(fb, ex + ew - 54, py + 9, 48, 22, "+DT", pal.accent);
+                    draw_button(fb, ex + ew - 54, py + 9, 48, 22, i18n::tr("+DT", "+桌面"), pal.accent);
                 }
             } else {
-                fb.draw_str(ex + 6, py + 12, "Empty folder", pal.text_muted, None);
+                fb.draw_str(ex + 6, py + 12, i18n::tr("Empty folder", "空文件夹"), pal.text_muted, None);
             }
         }
     }
@@ -1375,10 +1452,11 @@ pub enum AppStoreAction {
     RefreshDesktop,
 }
 
-/// Visual macOS App Store & `.app` bundle installer UI.
+/// Visual macOS App Store & `.app`/`.desktop` bundle installer UI.
 pub struct AppStoreApp {
     show_installed_only: bool,
     auto_shortcut: bool,
+    scroll: usize,
     status_line: String,
 }
 
@@ -1387,7 +1465,27 @@ impl AppStoreApp {
         Self {
             show_installed_only: false,
             auto_shortcut: false,
-            status_line: String::from("GET installs .app | [+DT] pins Desktop shortcut"),
+            scroll: 0,
+            status_line: String::from("GET/.deb/.dmg | [+DT] pins Desktop (.app + .desktop)"),
+        }
+    }
+
+    pub fn scroll_by(&mut self, delta: i32) -> bool {
+        let total = pkg::catalog().len();
+        if delta == 0 || total == 0 {
+            return false;
+        }
+        let max_s = total.saturating_sub(1);
+        let ns = if delta < 0 {
+            self.scroll.saturating_add((-delta) as usize).min(max_s)
+        } else {
+            self.scroll.saturating_sub(delta as usize)
+        };
+        if ns != self.scroll {
+            self.scroll = ns;
+            true
+        } else {
+            false
         }
     }
 
@@ -1434,7 +1532,7 @@ impl AppStoreApp {
 
         let catalog = pkg::catalog();
         let mut shown_idx = 0usize;
-        for spec in catalog.iter() {
+        for spec in catalog.iter().skip(self.scroll) {
             let inst = pkg::is_installed(spec.id);
             if self.show_installed_only && !inst {
                 continue;
@@ -1549,7 +1647,7 @@ impl AppStoreApp {
             oy + 5,
             72,
             18,
-            "Discover",
+            i18n::tr("Discover", "精选"),
             if !self.show_installed_only { pal.accent } else { pal.surface_alt },
         );
         draw_button(
@@ -1558,7 +1656,7 @@ impl AppStoreApp {
             oy + 5,
             78,
             18,
-            "Installed",
+            i18n::tr("Installed", "已安装"),
             if self.show_installed_only { pal.accent } else { pal.surface_alt },
         );
         if cw >= 290 {
@@ -1568,7 +1666,11 @@ impl AppStoreApp {
                 oy + 5,
                 100,
                 18,
-                if self.auto_shortcut { "AutoDT: ON" } else { "AutoDT: OFF" },
+                if self.auto_shortcut {
+                    i18n::tr("AutoDT: ON", "自动桌面:开")
+                } else {
+                    i18n::tr("AutoDT: OFF", "自动桌面:关")
+                },
                 if self.auto_shortcut { color::DOT_GREEN } else { pal.surface_alt },
             );
         }
@@ -1585,9 +1687,9 @@ impl AppStoreApp {
         let card_h = 44usize;
         let max_cards = ch.saturating_sub(TOOLBAR_H + 46) / card_h;
 
-        let glyphs = ["ELF", "BEN", "CLK", "DOC", "DEV", "IOT"];
+        let glyphs = ["ELF", "BEN", "CLK", "DOC", "DEV", "IOT", "VIM", "WTH"];
         let mut shown = 0usize;
-        for (i, spec) in pkg::catalog().iter().enumerate() {
+        for (i, spec) in pkg::catalog().iter().enumerate().skip(self.scroll) {
             let inst = pkg::is_installed(spec.id);
             if self.show_installed_only && !inst {
                 continue;
@@ -1605,30 +1707,28 @@ impl AppStoreApp {
             fb.fill_rounded_rect(card_x + 6, cy + 5, 30, 30, 6, icon_col);
             fb.draw_str(card_x + 9, cy + 16, glyphs[i % glyphs.len()], color::WHITE, None);
 
-            let title = format!("{} v{} [{}]", spec.display_name, spec.version, spec.category);
-            let max_title_c = card_w.saturating_sub(196) / 8;
-            for (ci, ch_val) in title.chars().take(max_title_c).enumerate() {
-                fb.draw_char(card_x + 42 + ci * 8, cy + 7, ch_val, pal.text_primary, None);
-            }
-            for (ci, ch_val) in spec.description.chars().take(max_title_c).enumerate() {
-                fb.draw_char(card_x + 42 + ci * 8, cy + 22, ch_val, pal.text_muted, None);
-            }
+            let disp = if i18n::is_zh() { spec.display_name_zh } else { spec.display_name };
+            let desc = if i18n::is_zh() { spec.description_zh } else { spec.description };
+            let title = format!("{} v{} [{}]", disp, spec.version, spec.category);
+            let max_title_w = card_w.saturating_sub(196);
+            fb.draw_str_clipped(card_x + 42, cy + 7, max_title_w, &title, pal.text_primary, None);
+            fb.draw_str_clipped(card_x + 42, cy + 22, max_title_w, desc, pal.text_muted, None);
 
             if !inst {
-                draw_button(fb, card_x + card_w - 60, cy + 10, 52, 20, "GET", pal.accent);
+                draw_button(fb, card_x + card_w - 60, cy + 10, 52, 20, i18n::tr("GET", "获取"), pal.accent);
             } else {
                 let pinned = shortcuts::has_package_shortcut(spec.id);
-                draw_button(fb, card_x + card_w - 146, cy + 10, 46, 20, "OPEN", color::DOT_GREEN);
+                draw_button(fb, card_x + card_w - 146, cy + 10, 46, 20, i18n::tr("OPEN", "打开"), color::DOT_GREEN);
                 draw_button(
                     fb,
                     card_x + card_w - 94,
                     cy + 10,
                     46,
                     20,
-                    if pinned { "ON DT" } else { "+DT" },
+                    if pinned { i18n::tr("ON DT", "已钉") } else { i18n::tr("+DT", "+桌面") },
                     if pinned { color::TERM_AMBER } else { pal.accent },
                 );
-                draw_button(fb, card_x + card_w - 42, cy + 10, 36, 20, "DEL", color::DOT_RED);
+                draw_button(fb, card_x + card_w - 42, cy + 10, 36, 20, i18n::tr("DEL", "卸载"), color::DOT_RED);
             }
         }
 
@@ -1636,10 +1736,7 @@ impl AppStoreApp {
         let fy = oy + ch.saturating_sub(32);
         fb.fill_rect(ox + 8, fy, cw.saturating_sub(16), 24, pal.term_bg);
         fb.draw_rect_outline(ox + 8, fy, cw.saturating_sub(16), 24, 1, pal.win_border);
-        let max_c = cw.saturating_sub(28) / 8;
-        for (ci, ch_val) in self.status_line.chars().take(max_c).enumerate() {
-            fb.draw_char(ox + 14 + ci * 8, fy + 8, ch_val, color::TERM_CYAN, None);
-        }
+        fb.draw_str_clipped(ox + 14, fy + 8, cw.saturating_sub(28), &self.status_line, color::TERM_CYAN, None);
     }
 }
 
@@ -1654,10 +1751,8 @@ fn draw_button(
 ) {
     fb.fill_rect(x, y, w, h, bg);
     fb.draw_rect_outline(x, y, w, h, 1, color::WIN_BORDER);
-    let text_w = label.len() * 8;
-    let tx = x + w.saturating_sub(text_w) / 2;
     let ty = y + h.saturating_sub(8) / 2;
-    fb.draw_str(tx, ty, label, color::TEXT_PRIMARY, None);
+    fb.draw_str_centered(x, ty, w, label, color::TEXT_PRIMARY, None);
 }
 
 pub struct IotApp {
@@ -2136,10 +2231,11 @@ pub enum SettingsAction {
     SetTheme(Theme),
     SetWallpaper(&'static str),
     CycleWallpaperFit,
+    ToggleLocale,
     ToggleHttpd,
 }
 
-/// Interactive macOS-style System Settings panel for Pluggable UI, Appearance, Wallpaper, and Services.
+/// Interactive macOS-style System Settings panel for Pluggable UI, Appearance, Wallpaper, Language, and Services.
 pub struct SettingsApp;
 
 impl SettingsApp {
@@ -2184,7 +2280,7 @@ impl SettingsApp {
         }
 
         // Row 3: Wallpaper Presets (y = oy + 132 .. oy + 154)
-        let wp_w = 72usize;
+        let wp_w = 62usize;
         let wp_gap = 6usize;
         if my >= oy + 132 && my < oy + 154 {
             for (idx, &preset) in wallpaper::PRESETS.iter().enumerate() {
@@ -2195,9 +2291,14 @@ impl SettingsApp {
             }
         }
 
-        // Row 3b: Wallpaper Fit mode pill (y = oy + 160 .. oy + 182)
-        if my >= oy + 160 && my < oy + 182 && mx >= x0 && mx < x0 + 116 {
-            return Some(SettingsAction::CycleWallpaperFit);
+        // Row 3b: Wallpaper Fit & Language Toggle (y = oy + 160 .. oy + 182)
+        if my >= oy + 160 && my < oy + 182 {
+            if mx >= x0 && mx < x0 + 104 {
+                return Some(SettingsAction::CycleWallpaperFit);
+            }
+            if mx >= x0 + 110 && mx < x0 + 220 {
+                return Some(SettingsAction::ToggleLocale);
+            }
         }
 
         // Row 4: Optional HTTP Backend toggle (y = oy + 214 .. oy + 236)
@@ -2228,7 +2329,7 @@ impl SettingsApp {
         let pill_w = 88usize;
         let gap = 8usize;
 
-        fb.draw_str(x0, oy + 10, "1. Pluggable Desktop UI Shell (F2):", pal.text_primary, None);
+        fb.draw_str(x0, oy + 10, i18n::tr("1. Pluggable Desktop UI Shell (F2):", "1. 可插拔桌面外壳 (F2):"), pal.text_primary, None);
         let ui_labels = ["macOS", "Classic", "Terminal", "Kiosk"];
         for (idx, &pid) in UiPluginId::ALL.iter().enumerate() {
             let px = x0 + idx * (pill_w + gap);
@@ -2240,11 +2341,10 @@ impl SettingsApp {
             let fg = if sel { color::WHITE } else { pal.text_primary };
             fb.fill_rounded_rect(px, oy + 28, pill_w, 22, 5, bg);
             fb.draw_rounded_rect_outline(px, oy + 28, pill_w, 22, 5, pal.win_border);
-            let tx = px + pill_w.saturating_sub(ui_labels[idx].len() * 8) / 2;
-            fb.draw_str(tx, oy + 35, ui_labels[idx], fg, None);
+            fb.draw_str_centered(px, oy + 35, pill_w, ui_labels[idx], fg, None);
         }
 
-        fb.draw_str(x0, oy + 62, "2. Appearance Theme (F3):", pal.text_primary, None);
+        fb.draw_str(x0, oy + 62, i18n::tr("2. Appearance Theme (F3):", "2. 外观与配色主题 (F3):"), pal.text_primary, None);
         let themes = [Theme::Dark, Theme::Light, Theme::Ocean, Theme::Amber];
         for (idx, &th) in themes.iter().enumerate() {
             let px = x0 + idx * (pill_w + gap);
@@ -2256,15 +2356,14 @@ impl SettingsApp {
             let fg = if sel { color::WHITE } else { pal.text_primary };
             fb.fill_rounded_rect(px, oy + 80, pill_w, 22, 5, bg);
             fb.draw_rounded_rect_outline(px, oy + 80, pill_w, 22, 5, pal.win_border);
-            let tx = px + pill_w.saturating_sub(th.name().len() * 8) / 2;
-            fb.draw_str(tx, oy + 87, th.name(), fg, None);
+            fb.draw_str_centered(px, oy + 87, pill_w, th.name(), fg, None);
         }
 
-        fb.draw_str(x0, oy + 114, "3. Desktop Wallpaper (.bmp / .ppm):", pal.text_primary, None);
+        fb.draw_str(x0, oy + 114, i18n::tr("3. Wallpaper (.png / .bmp / .ppm):", "3. 桌面图片壁纸 (.png / .bmp / .ppm):"), pal.text_primary, None);
         let wp_info = wallpaper::info();
-        let wp_w = 72usize;
+        let wp_w = 62usize;
         let wp_gap = 6usize;
-        let wp_labels = ["Sequoia", "Sonoma", "Aurora", "Ocean", "Grad"];
+        let wp_labels = ["Sequoia", "Sonoma", "Aurora", "Ocean", "CupPNG", "Grad"];
         for (idx, &preset) in wallpaper::PRESETS.iter().enumerate() {
             let px = x0 + idx * (wp_w + wp_gap);
             if px + wp_w > ox + cw - 8 {
@@ -2274,30 +2373,33 @@ impl SettingsApp {
                 !wp_info.is_image
             } else {
                 wp_info.source.ends_with(&format!("{}.bmp", preset))
+                    || wp_info.source.ends_with(&format!("{}.png", preset))
             };
             let bg = if sel { pal.accent } else { pal.surface_alt };
             let fg = if sel { color::WHITE } else { pal.text_primary };
             fb.fill_rounded_rect(px, oy + 132, wp_w, 22, 5, bg);
             fb.draw_rounded_rect_outline(px, oy + 132, wp_w, 22, 5, pal.win_border);
-            let tx = px + wp_w.saturating_sub(wp_labels[idx].len() * 8) / 2;
-            fb.draw_str(tx, oy + 139, wp_labels[idx], fg, None);
+            fb.draw_str_centered(px, oy + 139, wp_w, wp_labels[idx], fg, None);
         }
 
-        let fit_lbl = format!("Fit: {}", wp_info.fit.label());
-        fb.fill_rounded_rect(x0, oy + 160, 116, 22, 5, pal.surface_alt);
-        fb.draw_rounded_rect_outline(x0, oy + 160, 116, 22, 5, pal.win_border);
-        fb.draw_str(x0 + 8, oy + 167, fit_lbl.as_str(), pal.text_primary, None);
+        let fit_lbl = format!("{}: {}", i18n::tr("Fit", "适配"), wp_info.fit.label());
+        fb.fill_rounded_rect(x0, oy + 160, 104, 22, 5, pal.surface_alt);
+        fb.draw_rounded_rect_outline(x0, oy + 160, 104, 22, 5, pal.win_border);
+        fb.draw_str_centered(x0, oy + 167, 104, fit_lbl.as_str(), pal.text_primary, None);
+
+        let lang_lbl = i18n::tr("Lang: EN", "语言: 中文");
+        fb.fill_rounded_rect(x0 + 110, oy + 160, 110, 22, 5, pal.accent);
+        fb.draw_rounded_rect_outline(x0 + 110, oy + 160, 110, 22, 5, pal.win_border);
+        fb.draw_str_centered(x0 + 110, oy + 167, 110, lang_lbl, color::WHITE, None);
+
         let wp_desc = if wp_info.is_image {
             format!("{} ({}x{})", wp_info.source, wp_info.width, wp_info.height)
         } else {
-            String::from("Theme Gradient")
+            String::from("Gradient")
         };
-        let max_wp_c = cw.saturating_sub(148) / 8;
-        for (ci, ch_val) in wp_desc.chars().take(max_wp_c).enumerate() {
-            fb.draw_char(x0 + 124 + ci * 8, oy + 167, ch_val, pal.accent_bright, None);
-        }
+        fb.draw_str_clipped(x0 + 228, oy + 167, cw.saturating_sub(248), &wp_desc, pal.accent_bright, None);
 
-        fb.draw_str(x0, oy + 196, "4. Optional HTTP Backend (Personal = OFF):", pal.text_primary, None);
+        fb.draw_str(x0, oy + 196, i18n::tr("4. Optional HTTP Backend (Personal = OFF):", "4. 可选 HTTP 沙箱接口 (个人模式默认关闭):"), pal.text_primary, None);
         let httpd_on = httpd::is_enabled();
         let (btn_lbl, btn_bg) = if httpd_on {
             ("HTTP :8080 [ON] - Click Stop", color::DOT_GREEN)
@@ -2313,8 +2415,8 @@ impl SettingsApp {
         if ch >= 285 {
             fb.draw_hline(x0, oy + 248, cw.saturating_sub(28), pal.win_border);
             let lic = license::info();
-            let line1 = format!("About: WMOS v11.0.0 x86_64 | Tier: {}", lic.tier.as_str());
-            let line2 = format!("HWID : {} | Mode: {}", lic.hw_id, lic.mode.as_str());
+            let line1 = format!("About: WMOS v12.0.0 x86_64 | Tier: {}", lic.tier.as_str());
+            let line2 = format!("HWID : {} | Mode: {} | {}", lic.hw_id, lic.mode.as_str(), i18n::current().code());
             fb.draw_str(x0, oy + 258, line1.as_str(), pal.accent_bright, None);
             fb.draw_str(x0, oy + 276, line2.as_str(), pal.text_muted, None);
         }

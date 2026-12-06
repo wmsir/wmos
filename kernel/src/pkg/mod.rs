@@ -25,23 +25,27 @@ pub struct PkgSpec {
     pub id: &'static str,
     pub bundle_name: &'static str,
     pub display_name: &'static str,
+    pub display_name_zh: &'static str,
     pub version: &'static str,
     pub category: &'static str,
     pub size_kb: usize,
     pub description: &'static str,
+    pub description_zh: &'static str,
     pub kind: PkgKind,
     pub launch_app_idx: Option<usize>,
 }
 
-pub const CATALOG: [PkgSpec; 6] = [
+pub const CATALOG: [PkgSpec; 8] = [
     PkgSpec {
         id: "hello-cli",
         bundle_name: "HelloApp.app",
         display_name: "Hello Ring-3",
+        display_name_zh: "Ring-3 示例",
         version: "1.0.0",
         category: "Developer",
         size_kb: 12,
         description: "Ring-3 ELF64 syscall demo bundled inside HelloApp.app",
+        description_zh: "Ring-3 ELF64 系统调用示例（.app + .desktop）",
         kind: PkgKind::ElfBinary,
         launch_app_idx: None,
     },
@@ -49,10 +53,12 @@ pub const CATALOG: [PkgSpec; 6] = [
         id: "sysbench",
         bundle_name: "SysBench.app",
         display_name: "SysBench Pro",
+        display_name_zh: "系统性能跑分",
         version: "1.2.0",
         category: "Utilities",
         size_kb: 8,
         description: "CPU SHA-256 + PMM + Heap native benchmark utility",
+        description_zh: "CPU SHA-256 与内存/堆性能基准工具",
         kind: PkgKind::Utility,
         launch_app_idx: None,
     },
@@ -60,10 +66,12 @@ pub const CATALOG: [PkgSpec; 6] = [
         id: "worldclock",
         bundle_name: "WorldClock.app",
         display_name: "World Clock",
+        display_name_zh: "世界时钟",
         version: "1.1.0",
         category: "Productivity",
         size_kb: 6,
         description: "Live UTC / Beijing / Tokyo / London / New York clock",
+        description_zh: "北京时间/东京/纽约多时区实时时钟",
         kind: PkgKind::Utility,
         launch_app_idx: None,
     },
@@ -71,10 +79,12 @@ pub const CATALOG: [PkgSpec; 6] = [
         id: "marknote",
         bundle_name: "MarkNote.app",
         display_name: "MarkNote Studio",
+        display_name_zh: "Markdown 笔记",
         version: "2.0.0",
         category: "Productivity",
         size_kb: 10,
         description: "Markdown todo & journal workspace for TextEdit",
+        description_zh: "Markdown 待办与中文日志工作区",
         kind: PkgKind::ContentPack,
         launch_app_idx: Some(3),
     },
@@ -82,10 +92,12 @@ pub const CATALOG: [PkgSpec; 6] = [
         id: "devtools",
         bundle_name: "DevTools.app",
         display_name: "POSIX DevKit",
+        display_name_zh: "Linux/Mac 工具包",
         version: "1.4.0",
         category: "Developer",
         size_kb: 14,
         description: "Mac/Linux CLI cheatsheet & workflow templates",
+        description_zh: "Mac/Linux 命令速查与跨平台开发模板",
         kind: PkgKind::ContentPack,
         launch_app_idx: Some(1),
     },
@@ -93,12 +105,40 @@ pub const CATALOG: [PkgSpec; 6] = [
         id: "homedash",
         bundle_name: "HomeDash.app",
         display_name: "HomeDash IoT",
+        display_name_zh: "智能家居看板",
         version: "1.0.0",
         category: "SmartHome",
         size_kb: 9,
         description: "Smart home telemetry & MQTT/Modbus quick launcher",
+        description_zh: "智能家居设备状态与 MQTT/Modbus 控制台",
         kind: PkgKind::BuiltinApp,
         launch_app_idx: Some(8),
+    },
+    PkgSpec {
+        id: "neovim",
+        bundle_name: "Neovim.app",
+        display_name: "Neovim Editor",
+        display_name_zh: "Neovim 编辑器",
+        version: "0.10.2",
+        category: "Developer",
+        size_kb: 18,
+        description: "Cross-platform modal config & Lua init.lua editor pack",
+        description_zh: "跨平台 init.lua 配置与中文编码编辑模板",
+        kind: PkgKind::ContentPack,
+        launch_app_idx: Some(3),
+    },
+    PkgSpec {
+        id: "weather",
+        bundle_name: "Weather.app",
+        display_name: "Mac Weather",
+        display_name_zh: "天气看板",
+        version: "1.3.0",
+        category: "Productivity",
+        size_kb: 7,
+        description: "Beijing / Shanghai / Tokyo / Cupertino weather + IoT room temp",
+        description_zh: "北京/上海/东京/库比蒂诺天气与室内温度",
+        kind: PkgKind::Utility,
+        launch_app_idx: None,
     },
 ];
 
@@ -107,10 +147,12 @@ pub struct InstalledPkg {
     pub id: String,
     pub bundle_name: String,
     pub display_name: String,
+    pub display_name_zh: String,
     pub version: String,
     pub category: String,
     pub bundle_path: String,
     pub installed_at_secs: u64,
+    pub exec_cmd: Option<String>,
 }
 
 #[derive(Clone)]
@@ -227,6 +269,25 @@ fn build_plist(
     )
 }
 
+fn write_linux_desktop_and_bin(
+    id: &str,
+    display_name: &str,
+    display_name_zh: &str,
+    category: &str,
+    exec_cmd: &str,
+) {
+    let desktop_entry = format!(
+        "[Desktop Entry]\nType=Application\nName={}\nName[zh_CN]={}\nExec={}\nCategories={};\n",
+        display_name, display_name_zh, exec_cmd, category
+    );
+    let _ = fs::write(
+        &format!("usr/share/applications/{}.desktop", id),
+        desktop_entry.as_bytes(),
+    );
+    let wrapper = format!("#!/bin/wsh\n{}\n", exec_cmd);
+    let _ = fs::write(&format!("usr/bin/{}", id), wrapper.as_bytes());
+}
+
 fn materialize_bundle(spec: &PkgSpec) {
     let bundle_dir = format!("Applications/{}", spec.bundle_name);
     let _ = fs::mkdir(&bundle_dir);
@@ -239,6 +300,18 @@ fn materialize_bundle(spec: &PkgSpec) {
         spec.display_name,
     );
     let _ = fs::write(&plist_path, plist.as_bytes());
+    let macos_exec = format!("pkg run {}", spec.id);
+    let _ = fs::write(
+        &format!("{}/Contents/MacOS/{}", bundle_dir, spec.id),
+        macos_exec.as_bytes(),
+    );
+    write_linux_desktop_and_bin(
+        spec.id,
+        spec.display_name,
+        spec.display_name_zh,
+        spec.category,
+        &macos_exec,
+    );
 
     match spec.id {
         "hello-cli" => {
@@ -259,7 +332,14 @@ fn materialize_bundle(spec: &PkgSpec) {
         "devtools" => {
             let _ = fs::write(
                 "home/wmos/Documents/cheatsheet.txt",
-                b"WMOS POSIX + macOS Cheatsheet:\n  sw_vers | uname -a | neofetch\n  brew search | brew install sysbench | pkg run sysbench\n  trash put <file> | trash restore <file>\n  cat readme.txt | grep POSIX | wc -l\n",
+                b"WMOS POSIX + macOS Cheatsheet:\n  sw_vers | uname -a | neofetch\n  brew search | apt install weather | pkg run sysbench\n  trash put <file> | trash restore <file>\n  cat readme.txt | grep POSIX | wc -l\n",
+            );
+        }
+        "neovim" => {
+            let _ = fs::write(
+                "home/wmos/Documents/init.lua",
+                "-- WMOS Neovim.app init.lua\n-- 编码: UTF-8 (zh_CN / en_US)\nvim.opt.number = true\nvim.opt.tabstop = 4\n"
+                    .as_bytes(),
             );
         }
         _ => {}
@@ -305,10 +385,12 @@ pub fn init() {
                         id: String::from(spec.id),
                         bundle_name: String::from(spec.bundle_name),
                         display_name: String::from(spec.display_name),
+                        display_name_zh: String::from(spec.display_name_zh),
                         version: String::from(spec.version),
                         category: String::from(spec.category),
                         bundle_path: format!("Applications/{}", spec.bundle_name),
                         installed_at_secs: pit::uptime_secs(),
+                        exec_cmd: None,
                     };
                     let mut g = IrqGuard::acquire(&PKG);
                     g.list_mut().push(entry);
@@ -336,10 +418,12 @@ pub fn install(id: &str) -> Result<InstalledPkg, &'static str> {
         id: String::from(spec.id),
         bundle_name: String::from(spec.bundle_name),
         display_name: String::from(spec.display_name),
+        display_name_zh: String::from(spec.display_name_zh),
         version: String::from(spec.version),
         category: String::from(spec.category),
         bundle_path: format!("Applications/{}", spec.bundle_name),
         installed_at_secs: pit::uptime_secs(),
+        exec_cmd: None,
     };
     {
         let mut g = IrqGuard::acquire(&PKG);
@@ -350,9 +434,28 @@ pub fn install(id: &str) -> Result<InstalledPkg, &'static str> {
     Ok(entry)
 }
 
-/// Installs a local ELF64 or package file as an `/Applications/<Name>.app/` bundle.
+fn sanitize_pkg_id(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.trim().chars() {
+        let low = ch.to_ascii_lowercase();
+        if low.is_ascii_alphanumeric() || low == '-' || low == '_' {
+            out.push(low);
+            if out.len() >= 24 {
+                break;
+            }
+        }
+    }
+    if out.is_empty() {
+        String::from("custom-app")
+    } else {
+        out
+    }
+}
+
+/// Installs a Linux (`.deb` / `.desktop` / `.AppImage` / ELF) or macOS (`.dmg` / `.pkg` / `.app`) package.
 pub fn install_from_file(path: &str, name_opt: Option<&str>) -> Result<InstalledPkg, &'static str> {
     let bytes = fs::read(path).ok_or("Installer source file not found")?;
+    let low_path = path.trim().to_ascii_lowercase();
     let base_raw = name_opt.unwrap_or_else(|| {
         let f = path.trim().rsplit('/').next().unwrap_or("CustomApp");
         f.split('.').next().unwrap_or("CustomApp")
@@ -361,33 +464,109 @@ pub fn install_from_file(path: &str, name_opt: Option<&str>) -> Result<Installed
         .trim()
         .trim_end_matches(".app")
         .trim_end_matches(".elf")
+        .trim_end_matches(".deb")
+        .trim_end_matches(".dmg")
+        .trim_end_matches(".pkg")
+        .trim_end_matches(".desktop")
+        .trim_end_matches(".appimage")
         .trim_end_matches(".wpkg");
     if clean_name.is_empty() {
         return Err("Invalid application name");
     }
-    let id = clean_name.to_ascii_lowercase();
-    let bundle_name = format!("{}.app", clean_name);
+
+    let fmt_tag = if low_path.ends_with(".deb") || bytes.starts_with(b"!<arch>\n") {
+        "deb"
+    } else if low_path.ends_with(".dmg") {
+        "dmg"
+    } else if low_path.ends_with(".pkg") {
+        "pkg"
+    } else if low_path.ends_with(".desktop") {
+        "desktop"
+    } else if low_path.ends_with(".appimage") {
+        "appimage"
+    } else {
+        "elf"
+    };
+
+    let mut id_str = sanitize_pkg_id(clean_name);
+    let mut disp_en = String::from(clean_name);
+    let mut disp_zh = String::from(clean_name);
+    let mut version = String::from("1.0.0");
+    let mut category = String::from(match fmt_tag {
+        "deb" | "desktop" | "appimage" => "Linux",
+        "dmg" | "pkg" => "macOS",
+        _ => "Custom",
+    });
+    let mut exec_cmd: Option<String> = None;
+    let is_elf = bytes.len() >= 4 && &bytes[0..4] == b"\x7FELF";
+
+    if !is_elf {
+        if let Ok(text) = core::str::from_utf8(&bytes) {
+            for line in text.lines() {
+                let t = line.trim();
+                if let Some(v) = t.strip_prefix("Package:").or_else(|| t.strip_prefix("Id=")) {
+                    let s = sanitize_pkg_id(v);
+                    if !s.is_empty() && name_opt.is_none() {
+                        id_str = s;
+                    }
+                } else if let Some(v) = t.strip_prefix("Name:").or_else(|| t.strip_prefix("Name=")) {
+                    if !v.trim().is_empty() && name_opt.is_none() {
+                        disp_en = String::from(v.trim());
+                    }
+                } else if let Some(v) = t.strip_prefix("NameZh:").or_else(|| t.strip_prefix("Name[zh_CN]=")) {
+                    if !v.trim().is_empty() {
+                        disp_zh = String::from(v.trim());
+                    }
+                } else if let Some(v) = t.strip_prefix("Version:").or_else(|| t.strip_prefix("Version=")) {
+                    if !v.trim().is_empty() {
+                        version = String::from(v.trim());
+                    }
+                } else if let Some(v) = t.strip_prefix("Category:").or_else(|| t.strip_prefix("Categories=")) {
+                    let c = v.trim().trim_end_matches(';');
+                    if !c.is_empty() {
+                        category = String::from(c);
+                    }
+                } else if let Some(v) = t.strip_prefix("Exec:").or_else(|| t.strip_prefix("Exec=")) {
+                    if !v.trim().is_empty() {
+                        exec_cmd = Some(String::from(v.trim()));
+                    }
+                }
+            }
+        }
+    }
+
+    let bundle_name = format!("{}.app", disp_en.replace(' ', ""));
     let bundle_dir = format!("Applications/{}", bundle_name);
     let _ = fs::mkdir(&bundle_dir);
-    let plist = build_plist(&bundle_name, &id, "1.0.0", "Custom", clean_name);
+    let plist = build_plist(&bundle_name, &id_str, &version, &category, &disp_en);
     let _ = fs::write(&format!("{}/Info.plist", bundle_dir), plist.as_bytes());
-    fs::write(&format!("{}/bin/main.elf", bundle_dir), &bytes)?;
+    if is_elf {
+        fs::write(&format!("{}/bin/main.elf", bundle_dir), &bytes)?;
+    } else {
+        let _ = fs::write(&format!("{}/package.{}", bundle_dir, fmt_tag), &bytes);
+    }
+    let desk_exec = exec_cmd
+        .clone()
+        .unwrap_or_else(|| format!("pkg run {}", id_str));
+    write_linux_desktop_and_bin(&id_str, &disp_en, &disp_zh, &category, &desk_exec);
 
     let entry = InstalledPkg {
-        id: id.clone(),
+        id: id_str,
         bundle_name,
-        display_name: String::from(clean_name),
-        version: String::from("1.0.0"),
-        category: String::from("Custom"),
+        display_name: disp_en,
+        display_name_zh: disp_zh,
+        version,
+        category,
         bundle_path: bundle_dir,
         installed_at_secs: pit::uptime_secs(),
+        exec_cmd,
     };
     {
         let mut g = IrqGuard::acquire(&PKG);
         g.list_mut().retain(|p| p.id != entry.id);
         g.list_mut().push(entry.clone());
     }
-    serial_println!("[wmos] pkg install {} ok", entry.id);
+    serial_println!("[wmos] pkg install {} ok fmt={}", entry.id, fmt_tag);
     Ok(entry)
 }
 
@@ -428,6 +607,8 @@ pub fn remove(id: &str) -> Result<(), &'static str> {
     };
 
     let _ = fs::remove_tree(&removed.bundle_path);
+    let _ = fs::remove(&format!("usr/share/applications/{}.desktop", removed.id));
+    let _ = fs::remove(&format!("usr/bin/{}", removed.id));
     crate::gfx::shortcuts::remove_for_package(&removed.id);
     save_installed_cfg();
     serial_println!("[wmos] pkg remove {} ok", removed.id);
@@ -527,6 +708,14 @@ pub fn launch(id_or_bundle: &str) -> Result<LaunchResult, &'static str> {
             ))
         }
         "marknote" => LaunchResult::OpenFile(String::from("home/wmos/Documents/todo.md")),
+        "neovim" => LaunchResult::OpenFile(String::from("home/wmos/Documents/init.lua")),
+        "weather" => {
+            let dt = rtc::read();
+            LaunchResult::Output(format!(
+                "Weather {:02}:{:02} | 北京 18C 晴 | 上海 20C 多云 | 东京 16C 晴 | Cupertino 19C Clear",
+                dt.hour, dt.minute
+            ))
+        }
         _ => {
             let custom_bin = format!("{}/bin/main.elf", pkg_entry.bundle_path);
             if let Some(bytes) = fs::read(&custom_bin) {
@@ -537,6 +726,21 @@ pub fn launch(id_or_bundle: &str) -> Result<LaunchResult, &'static str> {
                     exec_out.exit_code,
                     exec_out.stdout.trim_end()
                 ))
+            } else if let Some(ref cmd_line) = pkg_entry.exec_cmd {
+                let t = cmd_line.trim();
+                if let Some(msg) = t.strip_prefix("echo ") {
+                    LaunchResult::Output(String::from(msg.trim()))
+                } else if t == "open notes" || t == "open textedit" {
+                    LaunchResult::OpenApp(3)
+                } else if t == "open finder" {
+                    LaunchResult::OpenApp(2)
+                } else if t == "open calc" {
+                    LaunchResult::OpenApp(4)
+                } else if t == "open iot" {
+                    LaunchResult::OpenApp(8)
+                } else {
+                    LaunchResult::Output(format!("{}: {}", pkg_entry.bundle_name, t))
+                }
             } else if let Some(spec) = find_spec(&pkg_entry.id) {
                 if let Some(app_idx) = spec.launch_app_idx {
                     LaunchResult::OpenApp(app_idx)

@@ -11,6 +11,7 @@ use crate::drivers::{ahci, e1000, mouse, pci};
 use crate::fs;
 use crate::gfx::clipboard;
 use crate::gfx::color::{self, Color, Theme};
+use crate::gfx::i18n::{self, Locale};
 use crate::gfx::plugin::UiPluginId;
 use crate::gfx::shortcuts;
 use crate::gfx::wallpaper::{self, WallpaperFit};
@@ -30,7 +31,7 @@ const MAX_INPUT_LEN: usize = 160;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 94] = [
+const COMMANDS: [&str; 106] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "sleep", "true", "false", "seq", "expr",
     "pwd", "cd", "ls", "ll", "mkdir", "rmdir", "cp", "mv", "rm", "touch", "cat", "write", "append",
@@ -40,6 +41,8 @@ const COMMANDS: [&str; 94] = [
     "ping", "udp", "dhcp", "ipset", "http", "mqtt", "modbus", "mcu", "iot", "ota", "fleet",
     "kiosk", "license", "appliance", "snap", "sandbox", "httpd", "ui", "defaults", "theme",
     "brew", "pkg", "installer", "trash", "wallpaper", "shortcut", "desktop",
+    "apt", "apt-get", "dpkg", "hdiutil", "xdg-open", "gsettings", "feh", "osascript", "locale",
+    "lang", "launchpad", "controlcenter",
 ];
 
 const EXTRA_BUILTINS: [&str; 5] = ["spotlight", "echo", "clear", "reboot", "poweroff"];
@@ -57,6 +60,11 @@ pub enum ShellAction {
     SetUiPlugin(UiPluginId),
     ToggleSpotlight,
     ShowDesktop,
+    SetLocale(Locale),
+    ToggleControlCenter,
+    ToggleLaunchpad,
+    TileWindow(u8),
+    Notify(String, String),
     RefreshDesktop,
 }
 
@@ -115,7 +123,7 @@ impl TerminalState {
             last_exit_ok: true,
         };
 
-        term.push_line("[wmos] boot ok (v11.0.0 Personal Desktop)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v12.0.0 Personal Desktop)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -292,7 +300,14 @@ impl TerminalState {
                 self.lines.clear();
                 ShellAction::None
             }
-            KeyEvent::Ctrl(_) | KeyEvent::F1 | KeyEvent::F2 | KeyEvent::F3 | KeyEvent::F4 | KeyEvent::AltTab => {
+            KeyEvent::Ctrl(_)
+            | KeyEvent::F1
+            | KeyEvent::F2
+            | KeyEvent::F3
+            | KeyEvent::F4
+            | KeyEvent::F5
+            | KeyEvent::AltTab
+            | KeyEvent::CtrlSpace => {
                 ShellAction::None
             }
             KeyEvent::Up => {
@@ -1337,7 +1352,7 @@ impl TerminalState {
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("11.0.0"), color::TERM_GREEN));
+                    out.push((String::from("12.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1348,15 +1363,16 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Personal Desktop"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 11.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M1100"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 12.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M1200"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
-                        "UiShellPlugin:  {} ({}) | Apps: {}/{}",
+                        "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
                         self.active_ui.id(),
                         self.active_theme.name(),
                         pkg::installed().len(),
-                        pkg::catalog().len()
+                        pkg::catalog().len(),
+                        i18n::current().code()
                     ),
                     color::TERM_GREEN,
                 ));
@@ -1771,6 +1787,49 @@ impl TerminalState {
                 }
                 let abs = self.resolve_path(&args[0]);
                 let fs_p = self.to_fs_path(&abs);
+                let low_arg = args[0].to_ascii_lowercase();
+                if low_arg.ends_with(".desktop") {
+                    if let Some((lbl, tgt)) = shortcuts::parse_desktop_file(fs_p) {
+                        out.push((format!("Launching .desktop: {}", lbl), color::TERM_GREEN));
+                        match tgt {
+                            shortcuts::ShortcutTarget::BuiltinApp(idx) => {
+                                return (out, true, ShellAction::OpenApp(idx));
+                            }
+                            shortcuts::ShortcutTarget::Package(pid) => {
+                                if let Ok(LaunchResult::Output(txt)) = pkg::launch(&pid) {
+                                    for l in txt.lines() {
+                                        out.push((String::from(l), color::TERM_GREEN));
+                                    }
+                                }
+                                return (out, true, ShellAction::None);
+                            }
+                            shortcuts::ShortcutTarget::File(f) => {
+                                return (out, true, ShellAction::OpenInNotepad(f));
+                            }
+                            shortcuts::ShortcutTarget::Dir(_) => {
+                                return (out, true, ShellAction::OpenApp(2));
+                            }
+                        }
+                    }
+                }
+                if low_arg.ends_with(".deb") || low_arg.ends_with(".dmg") || low_arg.ends_with(".pkg") {
+                    match pkg::install_from_file(fs_p, None) {
+                        Ok(p) => {
+                            out.push((format!("Installed package {} -> /{}", p.bundle_name, p.bundle_path), color::TERM_GREEN));
+                            return (out, true, ShellAction::RefreshDesktop);
+                        }
+                        Err(e) => {
+                            out.push((String::from(e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                }
+                if wallpaper::is_image_path(fs_p) {
+                    if let Ok(info) = wallpaper::set_from_path(fs_p) {
+                        out.push((format!("Wallpaper set: {} ({}x{})", info.source, info.width, info.height), color::TERM_GREEN));
+                        return (out, true, ShellAction::RefreshDesktop);
+                    }
+                }
                 if fs::read(fs_p).is_some() {
                     out.push((format!("Opening {} in TextEdit", abs), color::TERM_GREEN));
                     return (out, true, ShellAction::OpenInNotepad(String::from(fs_p)));
@@ -2162,8 +2221,285 @@ impl TerminalState {
                         out.push((String::from("Cleaned up Desktop icon grid"), color::TERM_GREEN));
                         return (out, true, ShellAction::RefreshDesktop);
                     }
-                    _ => out.push((String::from("Usage: desktop <show|icons|cleanup>"), color::TERM_AMBER)),
+                    "tile" => {
+                        let m = args.get(1).map(|s| s.as_str()).unwrap_or("full");
+                        let code = match m {
+                            "left" | "l" => 0u8,
+                            "right" | "r" => 1u8,
+                            _ => 2u8,
+                        };
+                        return (out, true, ShellAction::TileWindow(code));
+                    }
+                    _ => out.push((String::from("Usage: desktop <show|icons|cleanup|tile <left|right|full>>"), color::TERM_AMBER)),
                 }
+            }
+            "apt" | "apt-get" => {
+                let filtered: Vec<&str> = args
+                    .iter()
+                    .map(|s| s.as_str())
+                    .filter(|&a| a != "-y" && a != "--yes")
+                    .collect();
+                let sub = filtered.first().copied().unwrap_or("list");
+                match sub {
+                    "update" => {
+                        out.push((
+                            format!("Hit:1 wmos://ports main [{} packages indexed]", pkg::catalog().len()),
+                            color::TERM_GREEN,
+                        ));
+                    }
+                    "list" => {
+                        for p in pkg::installed() {
+                            out.push((
+                                format!("{}/now v{} [installed, /usr/share/applications/{}.desktop]", p.id, p.version, p.id),
+                                color::TERM_GREEN,
+                            ));
+                        }
+                    }
+                    "search" => {
+                        let q = filtered.get(1).copied().unwrap_or("").to_ascii_lowercase();
+                        for s in pkg::catalog() {
+                            if q.is_empty() || s.id.contains(&q) || s.display_name.to_ascii_lowercase().contains(&q) {
+                                out.push((
+                                    format!("{} v{} - {} / {}", s.id, s.version, s.display_name_zh, s.description),
+                                    color::TEXT_PRIMARY,
+                                ));
+                            }
+                        }
+                    }
+                    "install" => {
+                        let Some(target) = filtered.get(1).copied() else {
+                            out.push((String::from("Usage: apt install [-y] <pkg|path.deb> [--desktop]"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        let make_dt = args.iter().any(|a| a == "--desktop" || a == "-d");
+                        let res = if target.ends_with(".deb") || target.contains('/') {
+                            let abs = self.resolve_path(target);
+                            let fs_p = self.to_fs_path(&abs);
+                            pkg::install_from_file(fs_p, None)
+                        } else {
+                            pkg::install(target)
+                        };
+                        match res {
+                            Ok(p) => {
+                                out.push((
+                                    format!("Unpacking {} v{} -> /{} + /usr/share/applications/{}.desktop", p.id, p.version, p.bundle_path, p.id),
+                                    color::TERM_GREEN,
+                                ));
+                                if make_dt {
+                                    let _ = shortcuts::add_package(&p.id, None);
+                                }
+                                return (out, true, ShellAction::RefreshDesktop);
+                            }
+                            Err(e) => {
+                                out.push((String::from(e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "remove" | "purge" => {
+                        let Some(id) = filtered.get(1).copied() else {
+                            return (out, false, ShellAction::None);
+                        };
+                        match pkg::remove(id) {
+                            Ok(()) => {
+                                out.push((format!("Purged {} (.app + .desktop)", id), color::TERM_AMBER));
+                                return (out, true, ShellAction::RefreshDesktop);
+                            }
+                            Err(e) => {
+                                out.push((String::from(e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    _ => out.push((String::from("Usage: apt <update|list|search|install <id|deb>|remove <id>>"), color::TERM_AMBER)),
+                }
+            }
+            "dpkg" => {
+                let flag = args.first().map(|s| s.as_str()).unwrap_or("-l");
+                match flag {
+                    "-i" | "--install" if args.len() >= 2 => {
+                        let abs = self.resolve_path(&args[1]);
+                        let fs_p = self.to_fs_path(&abs);
+                        match pkg::install_from_file(fs_p, None) {
+                            Ok(p) => {
+                                out.push((format!("dpkg: setting up {} ({}) ...", p.id, p.version), color::TERM_GREEN));
+                                return (out, true, ShellAction::RefreshDesktop);
+                            }
+                            Err(e) => {
+                                out.push((format!("dpkg: error: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "-r" | "--remove" if args.len() >= 2 => {
+                        match pkg::remove(&args[1]) {
+                            Ok(()) => {
+                                out.push((format!("dpkg: removed {}", args[1]), color::TERM_AMBER));
+                                return (out, true, ShellAction::RefreshDesktop);
+                            }
+                            Err(e) => {
+                                out.push((String::from(e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    _ => {
+                        for p in pkg::installed() {
+                            out.push((
+                                format!("ii  {:14} {:8} {}", p.id, p.version, p.display_name),
+                                color::TERM_GREEN,
+                            ));
+                        }
+                    }
+                }
+            }
+            "hdiutil" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("info");
+                if (sub == "attach" || sub == "mount") && args.len() >= 2 {
+                    let abs = self.resolve_path(&args[1]);
+                    let fs_p = self.to_fs_path(&abs);
+                    match pkg::install_from_file(fs_p, None) {
+                        Ok(p) => {
+                            out.push((format!("hdiutil: attached -> /{} ({})", p.bundle_path, p.bundle_name), color::TERM_GREEN));
+                            return (out, true, ShellAction::RefreshDesktop);
+                        }
+                        Err(e) => {
+                            out.push((format!("hdiutil: {}", e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                } else {
+                    out.push((String::from("/Applications/ (.app) + /usr/share/applications/ (.desktop) active"), color::TERM_CYAN));
+                }
+            }
+            "xdg-open" => {
+                let Some(target) = args.first() else {
+                    out.push((String::from("Usage: xdg-open <file|.desktop|.deb|dir>"), color::TERM_AMBER));
+                    return (out, false, ShellAction::None);
+                };
+                let abs = self.resolve_path(target);
+                let fs_p = self.to_fs_path(&abs);
+                if fs_p.ends_with(".desktop") {
+                    if let Some((lbl, tgt)) = shortcuts::parse_desktop_file(fs_p) {
+                        out.push((format!("xdg-open: {} -> {}", fs_p, lbl), color::TERM_GREEN));
+                        match tgt {
+                            shortcuts::ShortcutTarget::BuiltinApp(idx) => return (out, true, ShellAction::OpenApp(idx)),
+                            shortcuts::ShortcutTarget::Package(pid) => {
+                                let _ = pkg::launch(&pid);
+                                return (out, true, ShellAction::None);
+                            }
+                            shortcuts::ShortcutTarget::File(f) => return (out, true, ShellAction::OpenInNotepad(f)),
+                            shortcuts::ShortcutTarget::Dir(_) => return (out, true, ShellAction::OpenApp(2)),
+                        }
+                    }
+                }
+                if wallpaper::is_image_path(fs_p) {
+                    if let Ok(info) = wallpaper::set_from_path(fs_p) {
+                        out.push((format!("xdg-open: set wallpaper {}", info.source), color::TERM_GREEN));
+                        return (out, true, ShellAction::RefreshDesktop);
+                    }
+                }
+                if fs::is_dir(fs_p) {
+                    return (out, true, ShellAction::OpenApp(2));
+                }
+                if fs::read(fs_p).is_some() {
+                    return (out, true, ShellAction::OpenInNotepad(String::from(fs_p)));
+                }
+                out.push((format!("xdg-open: '{}' not found", abs), color::DOT_RED));
+                return (out, false, ShellAction::None);
+            }
+            "gsettings" => {
+                if args.first().map(|s| s.as_str()) == Some("set") && args.len() >= 4 {
+                    let uri = &args[3];
+                    match wallpaper::set_from_path(uri) {
+                        Ok(info) => {
+                            out.push((format!("gsettings background -> {}", info.source), color::TERM_GREEN));
+                            return (out, true, ShellAction::RefreshDesktop);
+                        }
+                        Err(e) => {
+                            out.push((String::from(e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                } else {
+                    let cur = wallpaper::info();
+                    out.push((format!("org.gnome.desktop.background picture-uri = 'file:///{}'", cur.source), color::TERM_CYAN));
+                }
+            }
+            "feh" => {
+                let mut fit = WallpaperFit::Cover;
+                let mut target: Option<&str> = None;
+                for a in args {
+                    match a.as_str() {
+                        "--bg-fill" => fit = WallpaperFit::Cover,
+                        "--bg-scale" => fit = WallpaperFit::Stretch,
+                        "--bg-tile" => fit = WallpaperFit::Tile,
+                        s if !s.starts_with('-') => target = Some(s),
+                        _ => {}
+                    }
+                }
+                wallpaper::set_fit(fit);
+                if let Some(p) = target {
+                    let abs = self.resolve_path(p);
+                    let fs_p = self.to_fs_path(&abs);
+                    match wallpaper::set_from_path(fs_p) {
+                        Ok(info) => {
+                            out.push((format!("feh ({}): {}", fit.label(), info.source), color::TERM_GREEN));
+                            return (out, true, ShellAction::RefreshDesktop);
+                        }
+                        Err(e) => {
+                            out.push((String::from(e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                }
+                out.push((String::from("Usage: feh [--bg-fill|--bg-scale|--bg-tile] <image>"), color::TERM_AMBER));
+            }
+            "osascript" => {
+                let raw_script = args.join(" ");
+                let script = raw_script.strip_prefix("-e ").unwrap_or(&raw_script).trim();
+                let clean_s = script.trim_matches('\'').trim_matches('"');
+                if clean_s.contains("picture") {
+                    if let Some(pos) = clean_s.rfind(' ') {
+                        let p = clean_s[pos + 1..].trim_matches('"').trim_matches('\'');
+                        if wallpaper::set_from_path(p).is_ok() {
+                            out.push((format!("osascript: wallpaper -> {}", p), color::TERM_GREEN));
+                            return (out, true, ShellAction::RefreshDesktop);
+                        }
+                    }
+                }
+                let msg = clean_s
+                    .strip_prefix("display notification ")
+                    .unwrap_or(clean_s)
+                    .trim_matches('"')
+                    .trim_matches('\'');
+                out.push((format!("osascript notify: {}", msg), color::TERM_CYAN));
+                return (out, true, ShellAction::Notify(String::from("WMOS Script"), String::from(msg)));
+            }
+            "locale" | "lang" => {
+                let arg = args.first().map(|s| s.as_str()).unwrap_or("status");
+                if arg == "status" {
+                    out.push((format!("LANG={}", i18n::current().code()), color::TERM_CYAN));
+                } else if arg == "toggle" {
+                    let next = match i18n::current() {
+                        Locale::ZhCn => Locale::EnUs,
+                        Locale::EnUs => Locale::ZhCn,
+                    };
+                    out.push((format!("LANG={}", next.code()), color::TERM_GREEN));
+                    return (out, true, ShellAction::SetLocale(next));
+                } else if let Some(loc) = Locale::from_str(arg) {
+                    out.push((format!("LANG={}", loc.code()), color::TERM_GREEN));
+                    return (out, true, ShellAction::SetLocale(loc));
+                } else {
+                    out.push((String::from("Usage: locale [status|zh|en|toggle]"), color::TERM_AMBER));
+                    return (out, false, ShellAction::None);
+                }
+            }
+            "launchpad" => {
+                return (out, true, ShellAction::ToggleLaunchpad);
+            }
+            "controlcenter" => {
+                return (out, true, ShellAction::ToggleControlCenter);
             }
             "theme" => {
                 let Some(arg) = args.first() else {

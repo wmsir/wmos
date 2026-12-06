@@ -1,6 +1,6 @@
-# WMOS (`v11.0.0`) — x86_64 Rust Personal Desktop OS
+# WMOS (`v12.0.0`) — x86_64 Rust Personal Desktop OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 微内核**个人桌面操作系统**（支持 PS/2 IntelliMouse 滚轮与角部缩放、智能原位还原回收站与拖入删除、`Alt+Tab` 窗口切换、跨应用剪贴板、自定义图片壁纸、桌面图标快捷方式、Mac / Linux POSIX 命令行兼容、macOS Sequoia 可视化 Finder/App Store 体验与可插拔桌面外壳架构），开机直接进入 **macOS Sequoia 风格个人桌面**（自定义 BMP/PPM 壁纸 + 桌面快捷方式网格含非空状态实时计数 `Trash` 图标 + 顶部菜单栏含 `[DT]`/`[Find]` + 悬浮 9 图标 Dock + 圆角交通灯可缩放窗口 + Spotlight 全局搜索 + Sonoma Dark / Sequoia Light 主题），支持通过 `UiShellPlugin` 在 **macOS Desktop / Classic Taskbar / TTY Terminal / Kiosk Signage** 间热切换；后端 HTTP `:8080` 服务器**默认处于个人待机关闭状态**（`httpd standby`），个人使用无需启动任何后台服务，仅在需要时通过 `httpd start` 或 `Settings` 一键开启；同时提供图形化 `Finder`（9 项边栏/双击打开/滚轮滚动/`[Set BG]` 图片预览/`[+DT]` 固定到桌面/行内重命名/`.Trash` 原位还原）、桌面 `App Store`（`[GET]`/`[OPEN]`/`[+DT]`/`[AutoDT]`/`[DEL]` 与 `/Applications/*.app/Info.plist` 包管理器）、`Paint` 绘完直设壁纸、Mac/Linux 常用命令与 `wallpaper`/`shortcut`/`desktop`/`brew --desktop`/`pkg`/`installer`/`trash`（`94` 条命令），并保留 PCI/AHCI SATA FAT32 `/disk/<8.3>` 持久化、Intel e1000 网络栈、Modbus/MQTT/OTA、RTOS 看门狗、Ring-3 ELF64 及硬件授权/AI 沙箱能力。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 微内核**个人桌面操作系统**（内置 12×12 中文 UTF-8 渲染与中英双语切换、拼音输入法、纯整数 `#![no_std]` PNG/BMP/PPM 图片壁纸、Linux `.deb`/`.desktop`/`.AppImage` 与 macOS `.dmg`/`.pkg`/`.app` 双生态软件安装兼容、Sequoia 控制中心/Launchpad 启动台/窗口平铺、智能回收站、Mac / Linux POSIX 命令行兼容与可插拔桌面外壳架构），开机直接进入 **macOS Sequoia 中文/英文双语个人桌面**，支持 `UiShellPlugin` 在 **macOS Desktop / Classic Taskbar / TTY Terminal / Kiosk Signage** 间热切换；后端 HTTP `:8080` 服务器**默认处于个人待机关闭状态**（`httpd standby`），个人使用无需启动任何后台服务；同时提供图形化 `Finder`（9 项边栏/双击安装 `.deb`/`.dmg` 或运行 `.desktop`/`[Set BG]` PNG/BMP 壁纸预览/`[+DT]` 固定桌面/`.Trash` 原位还原）、`8` 款内置软件 `App Store`、`Paint`、`TextEdit`（`Ctrl+Space` 拼音 IME）与 `106` 条 Shell 命令（含 `apt`/`apt-get`/`dpkg`/`brew`/`hdiutil`/`xdg-open`/`gsettings`/`feh`/`osascript`/`lang`）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -20,9 +20,17 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v11.0.0`）
+## 核心特性（`v12.0.0`）
 
-- **完整鼠标交互、窗口缩放、智能回收站与 `Alt+Tab`（`v11.0.0` 新增）**：
+- **原生中文 UTF-8 显示、双语切换与拼音输入法（`v12.0.0` 新增）**：
+  - 由 `tools/gen_cjk_font.ps1` 生成 `887+` 常用汉字与中文标点 `12×12` 点阵字模，支持中英混排自适应间距与裁剪；顶部菜单栏 `[中/EN]`、`Settings` 或终端 `lang zh|en` 一键切换中/英双语并持久化至 `/disk/lang.cfg`；`TextEdit` 按 `Ctrl+Space` 开启内置拼音候选词输入中文。
+- **PNG 原生编解码 + Linux/macOS 壁纸与双生态软件兼容（`v12.0.0` 新增）**：
+  - 纯整数 `#![no_std]` `gfx/png.rs` 支持 PNG 壁纸（预置 `cupertino.png` 及 `/System/Library/Desktop Pictures/`、`/usr/share/backgrounds/`），兼容 Linux `gsettings`（支持 `file://` URI）、`feh` 及 macOS `osascript` / `wallpaper`。
+  - 商店扩充至 `8` 款应用（新增 `neovim` 与 `weather`），安装同时落盘 `/Applications/<Name>.app`（`Info.plist`）与 `/usr/share/applications/<id>.desktop` + `/usr/bin/<id>`；支持 `apt`/`apt-get`/`dpkg -i *.deb`、`hdiutil attach *.dmg`、`xdg-open` 与 `Finder` 双击安装/启动。
+- **macOS Sequoia 控制中心、Launchpad 与窗口平铺（`v12.0.0` 新增）**：
+  - 顶部 `[CC]` 控制中心聚合网络/HTTP、语言、壁纸与左/右/全屏窗口平铺；按 `F5` 或点击控制中心打开全屏 `Launchpad` 启动台；支持 `osascript -e 'display notification ...'` 顶部通知横幅。
+
+- **完整鼠标交互、窗口缩放、智能回收站与 `Alt+Tab`（`v11.0.0`）**：
   - **PS/2 IntelliMouse 滚轮与 `Alt+Tab`**：启动自动探测 4 字节滚轮协议（`[wmos] mouse wheel=on|off`），支持 `Terminal` 历史回看与 `Finder` 列表/网格滚轮滚动；`Alt+Tab` 快速循环前置活动或最小化窗口。
   - **窗口角部缩放与双击启动**：所有活动窗口右下角提供 3 点缩放抓手支持拖拽调整大小；`Finder` 支持 500ms 内双击直接打开文件夹、文本、图片或 `.app`。
   - **智能回收站与跨应用剪贴板**：支持非系统目录移入/还原 `.Trash` 并按原始父路径自动还原；桌面 `Trash` 图标在非空时显示橙色桶身与红色计数角标，右键支持 `Empty Trash`，拖拽桌面快捷方式/文件图标落入 `Trash` 即可移除；新增 `gfx/clipboard.rs` 打通 `TextEdit`（`Ctrl+C`/`Ctrl+V`）与 `pbcopy`/`pbpaste`。
@@ -39,8 +47,8 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 - **macOS 风格个人桌面与可插拔 UI 外壳框架（`kernel/src/gfx/plugin.rs` & `desktop.rs`）**：
   - **开箱即用个人模式**：启动后默认 `[wmos] httpd standby (personal mode)`、`[wmos] pkg ok`、`[wmos] wallpaper ok`、`[wmos] shortcuts ok` 与 `[wmos] ui plugin=macos`。
   - **4 套热插拔 `UiShellPlugin` 界面外壳**（`macos`、`classic`、`terminal`、`kiosk`）与 4 套主题（`Dark`、`Light`、`Ocean`、`Amber`），支持 `F1` Spotlight（含壁纸/软件包检索）、`F2` 切 UI、`F3` 切主题、`F4` 显示桌面。
-- **Mac & Linux 兼容 POSIX Shell 与树形目录（`94` 条指令）**：
-  - 完整兼容 `;`/`&&`/`|` 管道、`>`/`>>` 重定向、`$VAR`/`$?`/`~`、`alias`，新增 `wallpaper`、`shortcut`、`desktop`、`brew --desktop` 与既有 `pkg`/`installer`/`trash`/`sw_vers`/`open`/`defaults` 等 `94` 条指令。
+- **Mac & Linux 兼容 POSIX Shell 与树形目录（`106` 条指令）**：
+  - 完整兼容 `;`/`&&`/`|` 管道、`>`/`>>` 重定向、`$VAR`/`$?`/`~`、`alias`，支持 `apt`/`apt-get`/`dpkg`/`brew`/`hdiutil`/`xdg-open`/`gsettings`/`feh`/`osascript`/`locale`/`lang`/`launchpad`/`controlcenter`/`wallpaper`/`shortcut`/`desktop`/`pkg`/`installer`/`trash` 等 `106` 条指令。
 - **硬件绑定授权、可选 AI Sandbox 与工业物联网底座**：
   - 保留硬件绑定 SHA-256 离线授权（`license` / `appliance`）、毫秒级 RAMFS 快照（`snap`）、能力位掩码沙箱与 Ring-3 配额熔断（`sandbox` / `SandboxPolicy`）及可选 `HTTP/1.1 :8080` API 端点（`tools/wmos_agent_sdk.py`）。
 - **引导、架构与 Ring-3 用户态隔离**：

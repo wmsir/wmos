@@ -9,6 +9,7 @@ use crate::arch::cpu;
 use crate::fs;
 use crate::gfx::color::Color;
 use crate::gfx::fb::Framebuffer;
+use crate::gfx::png;
 use crate::net::tcp;
 use crate::serial_println;
 
@@ -17,7 +18,7 @@ pub const MAX_IMG_H: usize = 384;
 pub const PRESET_W: usize = 160;
 pub const PRESET_H: usize = 100;
 
-pub const PRESETS: [&str; 5] = ["sequoia", "sonoma", "aurora", "ocean", "gradient"];
+pub const PRESETS: [&str; 6] = ["sequoia", "sonoma", "aurora", "ocean", "cupertino", "gradient"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum WallpaperFit {
@@ -323,6 +324,43 @@ fn generate_ocean_image() -> WallpaperImage {
     WallpaperImage { width: w, height: h, pixels }
 }
 
+fn generate_cupertino_image() -> WallpaperImage {
+    let w = PRESET_W;
+    let h = PRESET_H;
+    let mut pixels = Vec::with_capacity(w * h);
+    for y in 0..h {
+        for x in 0..w {
+            let sky = if y < 48 {
+                lerp_col(Color::rgb(14, 52, 84), Color::rgb(46, 152, 174), y, 48)
+            } else {
+                lerp_col(Color::rgb(46, 152, 174), Color::rgb(244, 198, 128), y - 48, h - 48)
+            };
+            let sun_dx = x.abs_diff(116);
+            let sun_dy = y.abs_diff(30);
+            let d2 = sun_dx * sun_dx + sun_dy * sun_dy;
+            let mut c = if d2 < 120 {
+                Color::rgb(255, 236, 178)
+            } else if d2 < 900 {
+                lerp_col(Color::rgb(252, 204, 124), sky, d2 - 120, 780)
+            } else {
+                sky
+            };
+            let ridge1 = 52 + triangle_wave(x * 2 + 11, 88) / 4;
+            let ridge2 = 66 + triangle_wave(x * 3 + 29, 72) / 3;
+            let ridge3 = 80 + triangle_wave(x + 7, 54) / 3;
+            if y >= ridge3 {
+                c = lerp_col(Color::rgb(14, 62, 54), Color::rgb(8, 30, 32), y - ridge3, h - ridge3);
+            } else if y >= ridge2 {
+                c = lerp_col(Color::rgb(24, 98, 88), Color::rgb(14, 58, 56), y - ridge2, h - ridge2);
+            } else if y >= ridge1 {
+                c = lerp_col(Color::rgb(42, 134, 118), Color::rgb(24, 86, 84), y - ridge1, h - ridge1);
+            }
+            pixels.push(c);
+        }
+    }
+    WallpaperImage { width: w, height: h, pixels }
+}
+
 /// Encodes RGB `Color` pixels into a standard uncompressed 24-bit Windows BMP buffer.
 pub fn encode_bmp_24(w: usize, h: usize, pixels: &[Color]) -> Vec<u8> {
     let row_raw = w * 3;
@@ -537,25 +575,32 @@ fn decode_ppm(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
     })
 }
 
-/// Decodes an uncompressed 24/32-bit BMP or P6 PPM image buffer.
+/// Decodes an uncompressed 24/32-bit BMP, binary P6 PPM, or 8-bit PNG image buffer.
 pub fn decode_image(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
-    if bytes.len() >= 2 && &bytes[0..2] == b"BM" {
+    if bytes.len() >= 8 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" {
+        png::decode_png(bytes)
+    } else if bytes.len() >= 2 && &bytes[0..2] == b"BM" {
         decode_bmp(bytes)
     } else if bytes.len() >= 2 && &bytes[0..2] == b"P6" {
         decode_ppm(bytes)
     } else {
-        Err("Unsupported image format (use 24/32-bit BMP or P6 PPM)")
+        Err("Unsupported image format (use PNG, 24/32-bit BMP, or P6 PPM)")
     }
 }
 
-/// Returns `true` when `path` ends with `.bmp` or `.ppm` (case-insensitive).
+/// Returns `true` when `path` ends with `.png`, `.bmp`, or `.ppm` (case-insensitive).
 pub fn is_image_path(path: &str) -> bool {
     let lower = path.trim().to_ascii_lowercase();
-    lower.ends_with(".bmp") || lower.ends_with(".ppm")
+    lower.ends_with(".png") || lower.ends_with(".bmp") || lower.ends_with(".ppm")
 }
 
 fn resolve_preset_or_path(raw: &str) -> Option<String> {
-    let t = raw.trim();
+    let mut t = raw.trim();
+    t = t.strip_prefix('\'').unwrap_or(t);
+    t = t.strip_suffix('\'').unwrap_or(t);
+    t = t.strip_prefix('"').unwrap_or(t);
+    t = t.strip_suffix('"').unwrap_or(t);
+    t = t.strip_prefix("file://").unwrap_or(t);
     if t.is_empty() {
         return None;
     }
@@ -566,7 +611,9 @@ fn resolve_preset_or_path(raw: &str) -> Option<String> {
         "sonoma" => Some(String::from("home/wmos/Pictures/sonoma.bmp")),
         "aurora" => Some(String::from("home/wmos/Pictures/aurora.bmp")),
         "ocean" => Some(String::from("home/wmos/Pictures/ocean.bmp")),
+        "cupertino" => Some(String::from("home/wmos/Pictures/cupertino.png")),
         "paint" => Some(String::from("home/wmos/Pictures/paint.bmp")),
+        "paint.png" => Some(String::from("home/wmos/Pictures/paint.png")),
         _ => Some(String::from(t.trim_start_matches('/'))),
     }
 }
@@ -623,7 +670,7 @@ fn apply_resolved(resolved: &str, persist: bool) -> Result<WallpaperInfo, &'stat
     Ok(info)
 }
 
-/// Seeds built-in macOS-inspired `.bmp` wallpapers in `/home/wmos/Pictures` and restores `/disk/wall.cfg`.
+/// Seeds built-in macOS-inspired `.bmp`/`.png` wallpapers (plus Linux/macOS standard paths) and restores `/disk/wall.cfg`.
 pub fn init() {
     let presets: [(&str, fn() -> WallpaperImage); 4] = [
         ("home/wmos/Pictures/sequoia.bmp", generate_sequoia_image),
@@ -636,6 +683,12 @@ pub fn init() {
         let bmp = encode_bmp_24(img.width, img.height, &img.pixels);
         let _ = fs::write(path, &bmp);
     }
+
+    let cup = generate_cupertino_image();
+    let cup_png = png::encode_png_rgb(cup.width, cup.height, &cup.pixels);
+    let _ = fs::write("home/wmos/Pictures/cupertino.png", &cup_png);
+    let _ = fs::write("System/Library/Desktop Pictures/Sequoia.png", &cup_png);
+    let _ = fs::write("usr/share/backgrounds/wmos-linux.png", &cup_png);
 
     let mut cfg_src = String::from("home/wmos/Pictures/sequoia.bmp");
     let mut cfg_fit = WallpaperFit::Cover;
@@ -721,11 +774,11 @@ pub fn set_fit(fit: WallpaperFit) {
     serial_println!("[wmos] wallpaper fit={}", fit.as_str());
 }
 
-/// Cycles to the next built-in wallpaper preset (`sequoia` -> `sonoma` -> `aurora` -> `ocean` -> `gradient`).
+/// Cycles to the next built-in wallpaper preset (`sequoia` -> `sonoma` -> `aurora` -> `ocean` -> `cupertino` -> `gradient`).
 pub fn cycle_preset() -> WallpaperInfo {
     let cur = info();
     let idx = if !cur.is_image || cur.source == "gradient" {
-        4usize
+        5usize
     } else if cur.source.ends_with("sequoia.bmp") {
         0
     } else if cur.source.ends_with("sonoma.bmp") {
@@ -734,8 +787,10 @@ pub fn cycle_preset() -> WallpaperInfo {
         2
     } else if cur.source.ends_with("ocean.bmp") {
         3
-    } else {
+    } else if cur.source.ends_with("cupertino.png") {
         4
+    } else {
+        5
     };
     let next_name = PRESETS[(idx + 1) % PRESETS.len()];
     set_from_path(next_name).unwrap_or(cur)

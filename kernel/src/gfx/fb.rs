@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 
 use crate::boot_info::FramebufferInfo;
 use crate::gfx::color::Color;
-use crate::gfx::font;
+use crate::gfx::{font, font_cjk};
 
 const MAX_BACKBUFFER_PIXELS: usize = 3_000_000;
 
@@ -622,6 +622,24 @@ impl Framebuffer {
     }
 
     pub fn draw_char(&mut self, x: usize, y: usize, ch: char, fg: Color, bg: Option<Color>) {
+        if let Some(cjk_bits) = font_cjk::glyph_12x12(ch) {
+            let fg_raw = fg.pack(&self.info);
+            let bg_raw = bg.map(|c| c.pack(&self.info));
+            let base_y = y.saturating_sub(2);
+            for (row, &row_bits) in cjk_bits.iter().enumerate() {
+                let py = base_y.saturating_add(row);
+                for col in 0..12usize {
+                    let px = x.saturating_add(col);
+                    if (row_bits & (0x8000 >> col)) != 0 {
+                        self.put_pixel_raw(px, py, fg_raw);
+                    } else if let Some(b_raw) = bg_raw {
+                        self.put_pixel_raw(px, py, b_raw);
+                    }
+                }
+            }
+            return;
+        }
+
         let bits = font::glyph(ch);
         let fg_raw = fg.pack(&self.info);
         let bg_raw = bg.map(|c| c.pack(&self.info));
@@ -642,15 +660,60 @@ impl Framebuffer {
     pub fn draw_str(&mut self, x: usize, y: usize, s: &str, fg: Color, bg: Option<Color>) {
         let mut cx = x;
         let mut cy = y;
+        let line_step = if s.chars().any(|c| (c as u32) > 0x7E) {
+            14
+        } else {
+            8
+        };
         for ch in s.chars() {
             if ch == '\n' {
                 cx = x;
-                cy = cy.saturating_add(8);
+                cy = cy.saturating_add(line_step);
                 continue;
             }
             self.draw_char(cx, cy, ch, fg, bg);
-            cx = cx.saturating_add(8);
+            cx = cx.saturating_add(font::char_width(ch));
         }
+    }
+
+    /// Draws UTF-8 text clipped strictly to `max_w` pixels using proportional glyph widths.
+    pub fn draw_str_clipped(
+        &mut self,
+        x: usize,
+        y: usize,
+        max_w: usize,
+        s: &str,
+        fg: Color,
+        bg: Option<Color>,
+    ) {
+        let mut cx = x;
+        let limit = x.saturating_add(max_w);
+        for ch in s.chars() {
+            if ch == '\n' {
+                break;
+            }
+            let cw = font::char_width(ch);
+            if cx.saturating_add(cw) > limit {
+                break;
+            }
+            self.draw_char(cx, y, ch, fg, bg);
+            cx = cx.saturating_add(cw);
+        }
+    }
+
+    /// Draws UTF-8 text centered horizontally within `[x, x + w)` using [`font::text_width`].
+    pub fn draw_str_centered(
+        &mut self,
+        x: usize,
+        y: usize,
+        w: usize,
+        s: &str,
+        fg: Color,
+        bg: Option<Color>,
+    ) {
+        let tw = font::text_width(s);
+        let sx = x.saturating_add(w.saturating_sub(tw) / 2);
+        self.draw_str_clipped(sx, y, w, s, fg, bg);
     }
 
     #[allow(dead_code)]

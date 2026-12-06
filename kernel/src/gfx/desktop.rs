@@ -15,6 +15,7 @@ use crate::gfx::apps::{
 };
 use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
+use crate::gfx::{font, i18n};
 use crate::gfx::kiosk;
 use crate::gfx::plugin::{
     self, APP_COUNT, ChromeHit, MACOS_MENU_BAR_H, TAB_LABELS, UiChromeContext, UiPluginId,
@@ -121,6 +122,9 @@ pub struct DesktopState {
     menu_open: Option<usize>,
     spotlight_open: bool,
     spotlight_query: String,
+    control_center_open: bool,
+    launchpad_open: bool,
+    toast: Option<(String, String, u64)>,
     calc_kbd_focused: bool,
     selected_icon: Option<String>,
     last_icon_click: Option<(String, u64)>,
@@ -199,6 +203,9 @@ impl DesktopState {
             menu_open: None,
             spotlight_open: false,
             spotlight_query: String::new(),
+            control_center_open: false,
+            launchpad_open: false,
+            toast: None,
             calc_kbd_focused: false,
             selected_icon: None,
             last_icon_click: None,
@@ -216,6 +223,7 @@ impl DesktopState {
             last_mouse_pos: (init_mx, init_my),
         };
 
+        desktop.sync_window_titles();
         crate::serial_println!("[wmos] ui plugin={}", desktop.ui_plugin.id());
 
         if !summary.fb.addr.is_null() && w > 0 && h > 0 {
@@ -236,6 +244,8 @@ impl DesktopState {
         self.terminal.set_active_ui(id);
         self.menu_open = None;
         self.spotlight_open = false;
+        self.control_center_open = false;
+        self.launchpad_open = false;
         self.drag = None;
 
         if prev != UiPluginId::Kiosk && id == UiPluginId::Kiosk {
@@ -333,6 +343,20 @@ impl DesktopState {
             self.toggle_show_desktop();
             return;
         }
+        if ev == KeyEvent::F5 && self.ui_plugin != UiPluginId::Kiosk {
+            self.launchpad_open = !self.launchpad_open;
+            if self.launchpad_open {
+                self.menu_open = None;
+                self.spotlight_open = false;
+                self.control_center_open = false;
+            }
+            crate::serial_println!(
+                "[wmos] launchpad {}",
+                if self.launchpad_open { "open" } else { "close" }
+            );
+            self.redraw_full_with_cursor();
+            return;
+        }
         if ev == KeyEvent::AltTab && self.ui_plugin != UiPluginId::Kiosk && self.ui_plugin != UiPluginId::Terminal {
             self.switch_next_window();
             return;
@@ -349,7 +373,15 @@ impl DesktopState {
             if self.spotlight_open {
                 self.spotlight_query.clear();
                 self.menu_open = None;
+                self.control_center_open = false;
+                self.launchpad_open = false;
             }
+            self.redraw_full_with_cursor();
+            return;
+        }
+        if ev == KeyEvent::Escape && (self.launchpad_open || self.control_center_open) {
+            self.launchpad_open = false;
+            self.control_center_open = false;
             self.redraw_full_with_cursor();
             return;
         }
@@ -481,6 +513,45 @@ impl DesktopState {
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
                 self.toggle_show_desktop();
             }
+            ShellAction::SetLocale(loc) => {
+                i18n::set(loc);
+                self.sync_window_titles();
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+            }
+            ShellAction::ToggleControlCenter => {
+                self.control_center_open = !self.control_center_open;
+                self.launchpad_open = false;
+                self.menu_open = None;
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+            }
+            ShellAction::ToggleLaunchpad => {
+                self.launchpad_open = !self.launchpad_open;
+                self.control_center_open = false;
+                self.menu_open = None;
+                crate::serial_println!(
+                    "[wmos] launchpad {}",
+                    if self.launchpad_open { "open" } else { "close" }
+                );
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+            }
+            ShellAction::TileWindow(mode) => {
+                self.tile_active_window(mode);
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+            }
+            ShellAction::Notify(title, body) => {
+                self.notify(&title, &body);
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+            }
             ShellAction::RefreshDesktop => {
                 self.finder.refresh();
                 self.redraw_scene_to_backbuffer();
@@ -562,13 +633,26 @@ impl DesktopState {
                             dirty_win = Some(2);
                         }
                     }
+                    6 => {
+                        if self.store.scroll_by(wheel) {
+                            dirty_win = Some(6);
+                        }
+                    }
                     _ => {}
                 }
             }
         }
 
         if left_just {
-            if self.spotlight_open {
+            if self.launchpad_open && self.handle_launchpad_click(mx, my) {
+                self.redraw_full_with_cursor();
+                self.last_mouse_pos = (mx, my);
+                return;
+            } else if self.control_center_open && self.handle_control_center_click(mx, my) {
+                self.redraw_full_with_cursor();
+                self.last_mouse_pos = (mx, my);
+                return;
+            } else if self.spotlight_open {
                 self.spotlight_open = false;
                 need_full_redraw = true;
             } else if self.ctx_menu.is_some() && self.handle_ctx_menu_click(mx, my) {
@@ -594,6 +678,7 @@ impl DesktopState {
                         &self.z_order,
                         self.menu_open,
                         self.spotlight_open,
+                        self.control_center_open,
                         self.last_mouse_pos,
                     );
                     plugin::get_plugin(self.ui_plugin).hit_test_chrome(mx, my, &ctx)
@@ -605,12 +690,26 @@ impl DesktopState {
                         } else {
                             Some(mid)
                         };
+                        self.control_center_open = false;
                         need_full_redraw = true;
                     }
                     ChromeHit::SpotlightToggle => {
                         self.menu_open = None;
+                        self.control_center_open = false;
                         self.spotlight_open = !self.spotlight_open;
                         self.spotlight_query.clear();
+                        need_full_redraw = true;
+                    }
+                    ChromeHit::ControlCenterToggle => {
+                        self.menu_open = None;
+                        self.spotlight_open = false;
+                        self.control_center_open = !self.control_center_open;
+                        need_full_redraw = true;
+                    }
+                    ChromeHit::LocaleToggle => {
+                        self.menu_open = None;
+                        i18n::toggle();
+                        self.sync_window_titles();
                         need_full_redraw = true;
                     }
                     ChromeHit::ShowDesktop => {
@@ -736,6 +835,28 @@ impl DesktopState {
                                                         need_full_redraw = true;
                                                     }
                                                 }
+                                                Some(FilesAction::OpenDesktop(path)) => {
+                                                    if let Some((_, target)) = shortcuts::parse_desktop_file(&path) {
+                                                        self.activate_shortcut_target(&target);
+                                                        need_full_redraw = true;
+                                                    }
+                                                }
+                                                Some(FilesAction::InstallPkg(path)) => {
+                                                    match pkg::install_from_file(&path, None) {
+                                                        Ok(p) => {
+                                                            self.notify(
+                                                                i18n::tr("Package Installed", "软件安装完成"),
+                                                                &p.bundle_name,
+                                                            );
+                                                            self.finder.refresh();
+                                                            need_full_redraw = true;
+                                                        }
+                                                        Err(e) => {
+                                                            self.notify("Install Failed", e);
+                                                            need_full_redraw = true;
+                                                        }
+                                                    }
+                                                }
                                                 None if changed => {
                                                     dirty_win = Some(2);
                                                 }
@@ -805,6 +926,11 @@ impl DesktopState {
                                                     SettingsAction::CycleWallpaperFit => {
                                                         let cur = wallpaper::info();
                                                         wallpaper::set_fit(cur.fit.next());
+                                                        need_full_redraw = true;
+                                                    }
+                                                    SettingsAction::ToggleLocale => {
+                                                        i18n::toggle();
+                                                        self.sync_window_titles();
                                                         need_full_redraw = true;
                                                     }
                                                     SettingsAction::ToggleHttpd => {
@@ -1018,11 +1144,18 @@ impl DesktopState {
             &self.z_order,
             self.menu_open,
             self.spotlight_open,
+            self.control_center_open,
             self.last_mouse_pos,
         );
         plugin::get_plugin(self.ui_plugin).draw_chrome(&mut self.fb, &ctx);
         if self.menu_open.is_some() {
             self.draw_open_menu();
+        }
+        if self.control_center_open {
+            self.draw_control_center_overlay();
+        }
+        if self.launchpad_open {
+            self.draw_launchpad_overlay();
         }
         if self.spotlight_open {
             self.draw_spotlight_overlay();
@@ -1119,6 +1252,13 @@ impl DesktopState {
             }
         }
 
+        if let Some((_, _, exp)) = self.toast {
+            if ticks >= exp {
+                self.toast = None;
+                self.redraw_full_with_cursor();
+                return;
+            }
+        }
         let ctx = build_chrome_ctx(
             self.fb.width(),
             self.fb.height(),
@@ -1128,14 +1268,24 @@ impl DesktopState {
             &self.z_order,
             self.menu_open,
             self.spotlight_open,
+            self.control_center_open,
             self.last_mouse_pos,
         );
         plugin::get_plugin(self.ui_plugin).draw_chrome(&mut self.fb, &ctx);
         if self.menu_open.is_some() {
             self.draw_open_menu();
         }
+        if self.control_center_open {
+            self.draw_control_center_overlay();
+        }
+        if self.launchpad_open {
+            self.draw_launchpad_overlay();
+        }
         if self.spotlight_open {
             self.draw_spotlight_overlay();
+        }
+        if self.toast.is_some() && !self.spotlight_open && !self.control_center_open && !self.launchpad_open {
+            self.draw_toast_overlay();
         }
 
         if self.ui_plugin == UiPluginId::MacOs {
@@ -1301,6 +1451,7 @@ impl DesktopState {
                 &self.z_order,
                 self.menu_open,
                 self.spotlight_open,
+                self.control_center_open,
                 self.last_mouse_pos,
             );
             plug.draw_background(&mut self.fb, &ctx);
@@ -1337,6 +1488,7 @@ impl DesktopState {
                 &self.z_order,
                 self.menu_open,
                 self.spotlight_open,
+                self.control_center_open,
                 self.last_mouse_pos,
             );
             plug.draw_chrome(&mut self.fb, &ctx);
@@ -1348,8 +1500,17 @@ impl DesktopState {
         if self.ctx_menu.is_some() {
             self.draw_ctx_menu();
         }
+        if self.control_center_open {
+            self.draw_control_center_overlay();
+        }
+        if self.launchpad_open {
+            self.draw_launchpad_overlay();
+        }
         if self.spotlight_open {
             self.draw_spotlight_overlay();
+        }
+        if self.toast.is_some() && !self.spotlight_open && !self.control_center_open && !self.launchpad_open {
+            self.draw_toast_overlay();
         }
     }
 
@@ -1514,6 +1675,310 @@ impl DesktopState {
             };
             self.fb.draw_str(sx + 10, iy + 6, items[i], fg, None);
         }
+    }
+
+    fn sync_window_titles(&mut self) {
+        const TITLES_EN: [&str; WIN_COUNT] = [
+            "Activity Monitor",
+            "Terminal",
+            "Finder",
+            "TextEdit",
+            "Calculator",
+            "Paint",
+            "App Store",
+            "System Settings",
+            "IoT Hub",
+        ];
+        const TITLES_ZH: [&str; WIN_COUNT] = [
+            "活动监视器",
+            "终端 Terminal",
+            "访达 Finder",
+            "文本编辑",
+            "计算器",
+            "画板 Paint",
+            "应用商店",
+            "系统设置",
+            "智能物联",
+        ];
+        let zh = i18n::is_zh();
+        for i in 0..WIN_COUNT {
+            self.wins[i].title = if zh { TITLES_ZH[i] } else { TITLES_EN[i] };
+        }
+    }
+
+    fn notify(&mut self, title: &str, body: &str) {
+        self.toast = Some((
+            String::from(title),
+            String::from(body),
+            pit::ticks().wrapping_add(450),
+        ));
+    }
+
+    fn tile_active_window(&mut self, mode: u8) {
+        let idx = self.z_order[WIN_COUNT - 1];
+        if self.vis[idx] != WindowVis::Open {
+            return;
+        }
+        let (wx, wy, ww, wh) =
+            plugin::get_plugin(self.ui_plugin).work_area(self.fb.width(), self.fb.height());
+        let left_strip = if ww >= 860 { 92usize } else { 0usize };
+        let avail_x = wx + left_strip + 6;
+        let avail_w = ww.saturating_sub(left_strip + 12);
+        let pad = 4usize;
+        self.maximized[idx] = mode == 2;
+        match mode {
+            0 => {
+                self.wins[idx].x = avail_x;
+                self.wins[idx].y = wy + pad;
+                self.wins[idx].w = (avail_w / 2).saturating_sub(pad).max(200);
+                self.wins[idx].h = wh.saturating_sub(pad * 2).max(160);
+                crate::serial_println!("[wmos] window tile left");
+            }
+            1 => {
+                let hw = (avail_w / 2).saturating_sub(pad).max(200);
+                self.wins[idx].x = avail_x + avail_w.saturating_sub(hw);
+                self.wins[idx].y = wy + pad;
+                self.wins[idx].w = hw;
+                self.wins[idx].h = wh.saturating_sub(pad * 2).max(160);
+                crate::serial_println!("[wmos] window tile right");
+            }
+            _ => {
+                self.wins[idx].x = avail_x;
+                self.wins[idx].y = wy + pad;
+                self.wins[idx].w = avail_w.max(240);
+                self.wins[idx].h = wh.saturating_sub(pad * 2).max(160);
+                crate::serial_println!("[wmos] window tile full");
+            }
+        }
+    }
+
+    fn cc_rect(&self) -> (usize, usize, usize, usize) {
+        let cw = 264usize.min(self.fb.width().saturating_sub(16));
+        let ch = 228usize;
+        let cx = self.fb.width().saturating_sub(cw + 8);
+        let cy = MACOS_MENU_BAR_H + 6;
+        (cx, cy, cw, ch)
+    }
+
+    fn draw_control_center_overlay(&mut self) {
+        let (cx, cy, cw, ch) = self.cc_rect();
+        let pal = self.theme.palette();
+        self.fb.fill_rounded_rect(cx + 4, cy + 4, cw, ch, 10, pal.shadow);
+        self.fb.fill_rounded_rect(cx, cy, cw, ch, 10, pal.dock_bg);
+        self.fb.draw_rounded_rect_outline(cx, cy, cw, ch, 10, pal.accent_bright);
+
+        self.fb.draw_str(
+            cx + 12,
+            cy + 10,
+            i18n::tr("Control Center (Sequoia)", "控制中心 (macOS 风格)"),
+            pal.accent_bright,
+            None,
+        );
+
+        let api_on = httpd::is_enabled();
+        let wp = wallpaper::info();
+        let rows: [(&str, Color); 4] = [
+            (
+                if api_on { "HTTP :8080 [ON]" } else { "NET Active | HTTP [OFF]" },
+                if api_on { color::DOT_GREEN } else { pal.surface_alt },
+            ),
+            (
+                i18n::tr("Lang: English (Click 中文)", "语言: 简体中文 (点击切换 EN)"),
+                pal.accent,
+            ),
+            (
+                if wp.is_image { "Wallpaper: Next BG + Fit" } else { "Wallpaper: Gradient -> Next" },
+                pal.surface_alt,
+            ),
+            (
+                i18n::tr("Theme: Next | Open Launchpad", "切换主题 | 打开 Launchpad 启动台"),
+                pal.surface_alt,
+            ),
+        ];
+        for (i, &(lbl, bg)) in rows.iter().enumerate() {
+            let ry = cy + 32 + i * 32;
+            self.fb.fill_rounded_rect(cx + 10, ry, cw - 20, 26, 6, bg);
+            self.fb.draw_rounded_rect_outline(cx + 10, ry, cw - 20, 26, 6, pal.win_border);
+            self.fb.draw_str_clipped(cx + 18, ry + 9, cw - 36, lbl, color::WHITE, None);
+        }
+
+        let ty = cy + 166;
+        self.fb.draw_str(cx + 12, ty, i18n::tr("Window Tile:", "窗口平铺:"), pal.text_muted, None);
+        let bw = (cw - 32) / 3;
+        let t_lbls = [
+            i18n::tr("Left", "左半"),
+            i18n::tr("Right", "右半"),
+            i18n::tr("Full", "全屏"),
+        ];
+        for (i, lbl) in t_lbls.iter().enumerate() {
+            let bx = cx + 10 + i * (bw + 6);
+            self.fb.fill_rounded_rect(bx, ty + 16, bw, 24, 5, pal.surface_alt);
+            self.fb.draw_rounded_rect_outline(bx, ty + 16, bw, 24, 5, pal.accent);
+            self.fb.draw_str_centered(bx, ty + 24, bw, lbl, pal.text_primary, None);
+        }
+    }
+
+    fn handle_control_center_click(&mut self, mx: usize, my: usize) -> bool {
+        let (cx, cy, cw, ch) = self.cc_rect();
+        if mx < cx || mx >= cx + cw || my < cy || my >= cy + ch {
+            self.control_center_open = false;
+            return true;
+        }
+        for i in 0..4usize {
+            let ry = cy + 32 + i * 32;
+            if mx >= cx + 10 && mx < cx + cw - 10 && my >= ry && my < ry + 26 {
+                match i {
+                    0 => {
+                        httpd::set_enabled(!httpd::is_enabled());
+                    }
+                    1 => {
+                        i18n::toggle();
+                        self.sync_window_titles();
+                    }
+                    2 => {
+                        let _ = wallpaper::cycle_preset();
+                    }
+                    3 => {
+                        self.control_center_open = false;
+                        self.launchpad_open = true;
+                        crate::serial_println!("[wmos] launchpad open");
+                    }
+                    _ => {}
+                }
+                return true;
+            }
+        }
+        let ty = cy + 182;
+        if my >= ty && my < ty + 24 {
+            let bw = (cw - 32) / 3;
+            for i in 0..3usize {
+                let bx = cx + 10 + i * (bw + 6);
+                if mx >= bx && mx < bx + bw {
+                    self.tile_active_window(i as u8);
+                    self.control_center_open = false;
+                    return true;
+                }
+            }
+        }
+        true
+    }
+
+    fn launchpad_rect(&self) -> (usize, usize, usize, usize) {
+        let lw = 560usize.min(self.fb.width().saturating_sub(48));
+        let lh = 340usize.min(self.fb.height().saturating_sub(96));
+        let lx = self.fb.width().saturating_sub(lw) / 2;
+        let ly = self.fb.height().saturating_sub(lh) / 2;
+        (lx, ly, lw, lh)
+    }
+
+    fn draw_launchpad_overlay(&mut self) {
+        let (lx, ly, lw, lh) = self.launchpad_rect();
+        let pal = self.theme.palette();
+        self.fb.fill_rounded_rect(lx + 6, ly + 6, lw, lh, 12, pal.shadow);
+        self.fb.fill_rounded_rect(lx, ly, lw, lh, 12, pal.dock_bg);
+        self.fb.draw_rounded_rect_outline(lx, ly, lw, lh, 12, pal.accent_bright);
+        self.fb.draw_str_centered(
+            lx,
+            ly + 12,
+            lw,
+            i18n::tr("Launchpad (F5 / Esc to Close)", "Launchpad 启动台 (按 F5 或 Esc 关闭)"),
+            pal.accent_bright,
+            None,
+        );
+
+        let cols = 5usize;
+        let cell_w = (lw - 32) / cols;
+        let cell_h = 84usize;
+        let pkgs = pkg::installed();
+        let total = WIN_COUNT + pkgs.len().min(6);
+        let glyphs = ["MON", ">_", "DIR", "TXT", "+-=", "ART", "APP", "CFG", "IOT"];
+        for idx in 0..total {
+            let r = idx / cols;
+            let c = idx % cols;
+            let tx = lx + 16 + c * cell_w + cell_w.saturating_sub(48) / 2;
+            let ty = ly + 38 + r * cell_h;
+            if ty + 68 > ly + lh {
+                break;
+            }
+            if idx < WIN_COUNT {
+                self.fb.fill_rounded_rect(tx, ty, 48, 42, 8, pal.accent);
+                self.fb.draw_rounded_rect_outline(tx, ty, 48, 42, 8, color::WHITE);
+                self.fb.draw_str_centered(tx, ty + 16, 48, glyphs[idx], color::WHITE, None);
+                self.fb.draw_str_centered(
+                    lx + 16 + c * cell_w,
+                    ty + 50,
+                    cell_w,
+                    self.wins[idx].title,
+                    pal.text_primary,
+                    None,
+                );
+            } else if let Some(p) = pkgs.get(idx - WIN_COUNT) {
+                self.fb.fill_rounded_rect(tx, ty, 48, 42, 8, color::DOT_GREEN);
+                self.fb.draw_rounded_rect_outline(tx, ty, 48, 42, 8, color::WHITE);
+                self.fb.draw_str_centered(tx, ty + 16, 48, "PKG", color::WHITE, None);
+                let name = if i18n::is_zh() { &p.display_name_zh } else { &p.display_name };
+                self.fb.draw_str_centered(
+                    lx + 16 + c * cell_w,
+                    ty + 50,
+                    cell_w,
+                    name,
+                    color::TERM_CYAN,
+                    None,
+                );
+            }
+        }
+    }
+
+    fn handle_launchpad_click(&mut self, mx: usize, my: usize) -> bool {
+        let (lx, ly, lw, lh) = self.launchpad_rect();
+        if mx < lx || mx >= lx + lw || my < ly || my >= ly + lh {
+            self.launchpad_open = false;
+            crate::serial_println!("[wmos] launchpad close");
+            return true;
+        }
+        let cols = 5usize;
+        let cell_w = (lw - 32) / cols;
+        let cell_h = 84usize;
+        if my >= ly + 38 && mx >= lx + 16 {
+            let col = (mx - lx - 16) / cell_w;
+            let row = (my - ly - 38) / cell_h;
+            let idx = row * cols + col;
+            if col < cols {
+                if idx < WIN_COUNT {
+                    self.launchpad_open = false;
+                    if idx == 2 {
+                        self.finder.refresh();
+                    }
+                    self.open_and_focus(idx);
+                    return true;
+                }
+                let pkgs = pkg::installed();
+                if let Some(p) = pkgs.get(idx - WIN_COUNT) {
+                    self.launchpad_open = false;
+                    if let Ok(res) = pkg::launch(&p.id) {
+                        self.apply_launch_result(res);
+                    }
+                    return true;
+                }
+            }
+        }
+        true
+    }
+
+    fn draw_toast_overlay(&mut self) {
+        let Some((ref title, ref body, _)) = self.toast else {
+            return;
+        };
+        let tw = 276usize.min(self.fb.width().saturating_sub(24));
+        let th = 48usize;
+        let tx = self.fb.width().saturating_sub(tw + 12);
+        let ty = MACOS_MENU_BAR_H + 10;
+        let pal = self.theme.palette();
+        self.fb.fill_rounded_rect(tx + 3, ty + 3, tw, th, 8, pal.shadow);
+        self.fb.fill_rounded_rect(tx, ty, tw, th, 8, pal.dock_bg);
+        self.fb.draw_rounded_rect_outline(tx, ty, tw, th, 8, pal.accent_bright);
+        self.fb.draw_str_clipped(tx + 12, ty + 8, tw - 24, title, pal.accent_bright, None);
+        self.fb.draw_str_clipped(tx + 12, ty + 26, tw - 24, body, color::WHITE, None);
     }
 
     fn handle_menu_click(&mut self, mx: usize, my: usize) -> bool {
@@ -1937,45 +2402,44 @@ impl DesktopState {
                 self.fb.draw_char(tx + 1, ty + tile_h - 9, '^', Color::rgb(18, 24, 38), None);
             }
 
-            let shown = sc.label.len().min(9);
-            let lw = shown * 8;
+            let disp_label = shortcuts::display_label(sc);
+            let lw = font::text_width(&disp_label).min(cw.saturating_sub(4));
             let pill_w = lw + 8;
             let px = cx + cw.saturating_sub(pill_w) / 2;
             let py = ty + tile_h + 6;
             let pill_bg = if sel { pal.accent } else { Color::rgb(12, 16, 28) };
-            self.fb.fill_rounded_rect(px, py, pill_w, 13, 4, pill_bg);
-            for (ci, ch_val) in sc.label.chars().take(shown).enumerate() {
-                self.fb.draw_char(px + 4 + ci * 8, py + 3, ch_val, color::WHITE, None);
-            }
+            self.fb.fill_rounded_rect(px, py, pill_w, 15, 4, pill_bg);
+            self.fb.draw_str_clipped(px + 4, py + 4, lw, &disp_label, color::WHITE, None);
         }
     }
 
     fn ctx_menu_entries(icon_id: Option<&str>) -> Vec<(&'static str, usize)> {
         let mut items = Vec::new();
         if let Some(iid) = icon_id {
-            items.push(("Open", 10));
+            items.push((i18n::tr("Open", "打开"), 10));
             if let Some(sc) = shortcuts::list().into_iter().find(|s| s.id == iid) {
                 if let ShortcutTarget::File(ref p) = sc.target {
                     if wallpaper::is_image_path(p) {
-                        items.push(("Set as Wallpaper", 11));
+                        items.push((i18n::tr("Set as Wallpaper", "设为桌面壁纸"), 11));
                     }
                 }
                 if iid == "trash" {
-                    items.push(("Empty Trash", 13));
+                    items.push((i18n::tr("Empty Trash", "清空废纸篓"), 13));
                 }
                 if !sc.is_builtin {
-                    items.push(("Remove Shortcut", 12));
+                    items.push((i18n::tr("Remove Shortcut", "移除快捷方式"), 12));
                 }
             }
-            items.push(("Clean Up Icons", 6));
+            items.push((i18n::tr("Clean Up Icons", "整理桌面图标"), 6));
         } else {
-            items.push(("New Desktop Folder", 1));
-            items.push(("New Desktop Note", 2));
-            items.push(("Next Wallpaper", 3));
-            items.push(("Wallpaper Settings", 4));
-            items.push(("Open App Store", 5));
-            items.push(("Show Desktop (F4)", 7));
-            items.push(("Clean Up Icons", 6));
+            items.push((i18n::tr("New Desktop Folder", "新建桌面文件夹"), 1));
+            items.push((i18n::tr("New Desktop Note", "新建桌面便签"), 2));
+            items.push((i18n::tr("Next Wallpaper", "切换下一张壁纸"), 3));
+            items.push((i18n::tr("Wallpaper Settings", "壁纸与语言设置"), 4));
+            items.push((i18n::tr("Open Launchpad (F5)", "打开 Launchpad 启动台"), 8));
+            items.push((i18n::tr("Open App Store", "打开应用商店"), 5));
+            items.push((i18n::tr("Show Desktop (F4)", "显示桌面 (F4)"), 7));
+            items.push((i18n::tr("Clean Up Icons", "整理桌面图标"), 6));
         }
         items
     }
@@ -2045,6 +2509,10 @@ impl DesktopState {
             7 => {
                 self.toggle_show_desktop();
             }
+            8 => {
+                self.launchpad_open = true;
+                crate::serial_println!("[wmos] launchpad open");
+            }
             10 => {
                 if let Some(ref iid) = menu.icon_id {
                     if let Some(sc) = shortcuts::list().into_iter().find(|s| &s.id == iid) {
@@ -2089,6 +2557,7 @@ fn build_chrome_ctx<'a>(
     z_order: &[usize; WIN_COUNT],
     menu_open: Option<usize>,
     spotlight_open: bool,
+    control_center_open: bool,
     mouse_pos: (usize, usize),
 ) -> UiChromeContext<'a> {
     let mut open_mask = [false; WIN_COUNT];
@@ -2109,6 +2578,7 @@ fn build_chrome_ctx<'a>(
         min_mask,
         menu_open,
         spotlight_open,
+        control_center_open,
         mouse_pos,
     }
 }
@@ -2206,10 +2676,7 @@ fn draw_clipped_line(
     if y + 8 > max_y || max_w < 8 {
         return;
     }
-    let max_chars = max_w / 8;
-    for (idx, ch) in s.chars().take(max_chars).enumerate() {
-        fb.draw_char(x + idx * 8, y, ch, fg, None);
-    }
+    fb.draw_str_clipped(x, y, max_w, s, fg, None);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2240,7 +2707,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v11.0.0 (x86_64 Personal)",
+        "OS      : wmos v12.0.0 (x86_64 Personal)",
         pal.text_primary,
     );
     y += line_step;

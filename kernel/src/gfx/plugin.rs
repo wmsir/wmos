@@ -3,6 +3,7 @@ use core::fmt::Write;
 use crate::arch::rtc;
 use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
+use crate::gfx::{font, i18n};
 use crate::gfx::ui::StackBuf;
 use crate::gfx::wallpaper;
 use crate::net::{self, httpd};
@@ -85,6 +86,7 @@ pub struct UiChromeContext<'a> {
     pub min_mask: [bool; APP_COUNT],
     pub menu_open: Option<usize>,
     pub spotlight_open: bool,
+    pub control_center_open: bool,
     pub mouse_pos: (usize, usize),
 }
 
@@ -95,6 +97,8 @@ pub enum ChromeHit {
     MenuToggle(usize),
     SpotlightToggle,
     ShowDesktop,
+    ControlCenterToggle,
+    LocaleToggle,
     ThemeCycle,
     UiCycle,
     DockOrTab(usize),
@@ -186,8 +190,8 @@ impl UiShellPlugin for MacOsPlugin {
             ctx.pal.desktop_bottom,
         );
         if ctx.screen_w >= 640 && ctx.screen_h >= 460 {
-            let brand = "WMOS v11.0.0 Sequoia Desktop // F1 Find | F2 UI | F3 Theme | F4 Desktop";
-            let bw = brand.len() * 8;
+            let brand = "WMOS v12.0.0 Sequoia Desktop // F1 Find | F2 UI | F3 Theme | F4 Desktop | F5 Launchpad";
+            let bw = font::text_width(brand);
             let bx = ctx.screen_w.saturating_sub(bw) / 2;
             fb.draw_str(bx, MACOS_MENU_BAR_H + 8, brand, ctx.pal.text_muted, None);
         }
@@ -205,12 +209,12 @@ impl UiShellPlugin for MacOsPlugin {
         let menus: [(&str, usize, usize, bool); 5] = [
             ("WM", 8, 36, false),
             (ctx.active_app_title, 48, 144, true),
-            ("File", 196, 44, false),
-            ("View", 244, 44, false),
-            ("UI", 292, 32, false),
+            (i18n::tr("File", "文件"), 196, 44, false),
+            (i18n::tr("View", "显示"), 244, 44, false),
+            (i18n::tr("UI", "界面"), 292, 34, false),
         ];
         for (idx, &(label, mx, mw, is_app)) in menus.iter().enumerate() {
-            if mx + mw >= w.saturating_sub(180) {
+            if mx + mw >= w.saturating_sub(240) {
                 continue;
             }
             if ctx.menu_open == Some(idx) {
@@ -223,31 +227,46 @@ impl UiShellPlugin for MacOsPlugin {
             } else {
                 pal.text_primary
             };
-            let max_c = mw.saturating_sub(8) / 8;
-            for (ci, ch) in label.chars().take(max_c).enumerate() {
-                fb.draw_char(mx + 6 + ci * 8, 8, ch, fg, None);
-            }
+            fb.draw_str_clipped(mx + 6, 8, mw.saturating_sub(10), label, fg, None);
         }
 
-        // Right-side status tray: [DT] + [Find] + Clock
-        let find_w = 50usize;
+        // Right-side status tray: [中/EN] + [CC] + [DT] + [Find] + Clock
+        let find_w = 46usize;
         let find_x = w.saturating_sub(find_w + 8);
-        let dt_w = 30usize;
-        let dt_x = find_x.saturating_sub(dt_w + 6);
-        let find_bg = if ctx.spotlight_open {
-            pal.accent
-        } else {
-            pal.surface_alt
-        };
-        if dt_x > 330 {
+        let dt_w = 28usize;
+        let dt_x = find_x.saturating_sub(dt_w + 5);
+        let cc_w = 28usize;
+        let cc_x = dt_x.saturating_sub(cc_w + 5);
+        let lang_w = 28usize;
+        let lang_x = cc_x.saturating_sub(lang_w + 5);
+
+        let find_bg = if ctx.spotlight_open { pal.accent } else { pal.surface_alt };
+        let cc_bg = if ctx.control_center_open { pal.accent } else { pal.surface_alt };
+        if lang_x > 332 {
+            fb.fill_rounded_rect(lang_x, 3, lang_w, MACOS_MENU_BAR_H - 7, 4, pal.surface_alt);
+            fb.draw_rounded_rect_outline(lang_x, 3, lang_w, MACOS_MENU_BAR_H - 7, 4, pal.bar_border);
+            fb.draw_str_centered(
+                lang_x,
+                8,
+                lang_w,
+                i18n::current().short_tag(),
+                pal.accent_bright,
+                None,
+            );
+
+            fb.fill_rounded_rect(cc_x, 3, cc_w, MACOS_MENU_BAR_H - 7, 4, cc_bg);
+            fb.draw_rounded_rect_outline(cc_x, 3, cc_w, MACOS_MENU_BAR_H - 7, 4, pal.bar_border);
+            let cc_fg = if ctx.control_center_open { color::WHITE } else { pal.text_primary };
+            fb.draw_str_centered(cc_x, 8, cc_w, "CC", cc_fg, None);
+
             fb.fill_rounded_rect(dt_x, 3, dt_w, MACOS_MENU_BAR_H - 7, 4, pal.surface_alt);
             fb.draw_rounded_rect_outline(dt_x, 3, dt_w, MACOS_MENU_BAR_H - 7, 4, pal.bar_border);
-            fb.draw_str(dt_x + 7, 8, "DT", pal.text_primary, None);
+            fb.draw_str_centered(dt_x, 8, dt_w, "DT", pal.text_primary, None);
 
             fb.fill_rounded_rect(find_x, 3, find_w, MACOS_MENU_BAR_H - 7, 4, find_bg);
             fb.draw_rounded_rect_outline(find_x, 3, find_w, MACOS_MENU_BAR_H - 7, 4, pal.bar_border);
             let fg = if ctx.spotlight_open { color::WHITE } else { pal.text_primary };
-            fb.draw_str(find_x + 9, 8, "Find", fg, None);
+            fb.draw_str_centered(find_x, 8, find_w, i18n::tr("Find", "搜索"), fg, None);
         }
 
         let dt = rtc::read();
@@ -272,8 +291,8 @@ impl UiShellPlugin for MacOsPlugin {
         } else {
             let _ = write!(tray, "{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second);
         }
-        let tray_w = tray.as_str().len() * 8;
-        let tray_x = dt_x.saturating_sub(tray_w + 10);
+        let tray_w = font::text_width(tray.as_str());
+        let tray_x = lang_x.saturating_sub(tray_w + 10);
         if tray_x > 332 {
             fb.draw_str(tray_x, 8, tray.as_str(), pal.text_muted, None);
         }
@@ -284,10 +303,13 @@ impl UiShellPlugin for MacOsPlugin {
         fb.fill_rounded_rect(dock_x, dock_y, dock_w, dock_h, 10, pal.dock_bg);
         fb.draw_rounded_rect_outline(dock_x, dock_y, dock_w, dock_h, 10, pal.dock_border);
 
+        const DOCK_ZH: [&str; APP_COUNT] = [
+            "监控", "终端", "访达", "记事", "计算", "画板", "商店", "设置", "物联",
+        ];
         for i in 0..APP_COUNT {
             let tx = dock_x + 10 + i * (tile_w + gap);
             let ty = dock_y + 5;
-            let th = 30usize;
+            let th = 31usize;
             let active = ctx.open_mask[i] && ctx.active_idx == i;
             let tile_col = DOCK_TILE_COLORS[i];
 
@@ -300,14 +322,18 @@ impl UiShellPlugin for MacOsPlugin {
 
             let glyph = DOCK_GLYPHS[i];
             let gx = tx + tile_w.saturating_sub(glyph.len() * 8) / 2;
-            fb.draw_str(gx, ty + 7, glyph, color::WHITE, None);
+            fb.draw_str(gx, ty + 6, glyph, color::WHITE, None);
 
-            let lbl = TAB_LABELS[i];
-            let max_c = tile_w.saturating_sub(2) / 8;
-            let show_c = lbl.len().min(max_c).min(4);
-            let lx = tx + tile_w.saturating_sub(show_c * 8) / 2;
-            for (ci, ch) in lbl.chars().take(show_c).enumerate() {
-                fb.draw_char(lx + ci * 8, ty + 19, ch, color::WHITE, None);
+            if i18n::is_zh() {
+                fb.draw_str_centered(tx, ty + 19, tile_w, DOCK_ZH[i], color::WHITE, None);
+            } else {
+                let lbl = TAB_LABELS[i];
+                let max_c = tile_w.saturating_sub(2) / 8;
+                let show_c = lbl.len().min(max_c).min(4);
+                let lx = tx + tile_w.saturating_sub(show_c * 8) / 2;
+                for (ci, ch) in lbl.chars().take(show_c).enumerate() {
+                    fb.draw_char(lx + ci * 8, ty + 19, ch, color::WHITE, None);
+                }
             }
 
             // Running indicator dot underneath Dock tile
@@ -328,15 +354,27 @@ impl UiShellPlugin for MacOsPlugin {
         let w = ctx.screen_w;
         let h = ctx.screen_h;
         if my < MACOS_MENU_BAR_H {
-            let find_w = 50usize;
+            let find_w = 46usize;
             let find_x = w.saturating_sub(find_w + 8);
-            let dt_w = 30usize;
-            let dt_x = find_x.saturating_sub(dt_w + 6);
-            if dt_x > 330 && mx >= dt_x && mx < dt_x + dt_w {
-                return ChromeHit::ShowDesktop;
-            }
-            if dt_x > 330 && mx >= find_x && mx < find_x + find_w {
-                return ChromeHit::SpotlightToggle;
+            let dt_w = 28usize;
+            let dt_x = find_x.saturating_sub(dt_w + 5);
+            let cc_w = 28usize;
+            let cc_x = dt_x.saturating_sub(cc_w + 5);
+            let lang_w = 28usize;
+            let lang_x = cc_x.saturating_sub(lang_w + 5);
+            if lang_x > 332 {
+                if mx >= lang_x && mx < lang_x + lang_w {
+                    return ChromeHit::LocaleToggle;
+                }
+                if mx >= cc_x && mx < cc_x + cc_w {
+                    return ChromeHit::ControlCenterToggle;
+                }
+                if mx >= dt_x && mx < dt_x + dt_w {
+                    return ChromeHit::ShowDesktop;
+                }
+                if mx >= find_x && mx < find_x + find_w {
+                    return ChromeHit::SpotlightToggle;
+                }
             }
             let menus: [(usize, usize, usize); 5] = [
                 (0, 8, 36),
@@ -405,7 +443,7 @@ impl UiShellPlugin for ClassicPlugin {
             fb.draw_str(
                 24,
                 14,
-                "WMOS v11.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop",
+                "WMOS v12.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop",
                 ctx.pal.text_muted,
                 None,
             );

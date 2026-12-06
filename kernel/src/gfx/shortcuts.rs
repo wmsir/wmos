@@ -207,6 +207,27 @@ fn write_lnk_file(sc: &DesktopShortcut) {
         sc.label
     );
     let _ = fs::write(&path, content.as_bytes());
+
+    let exec_line = match &sc.target {
+        ShortcutTarget::Package(pid) => format!("pkg run {}", pid),
+        ShortcutTarget::BuiltinApp(idx) => {
+            let names = ["monitor", "term", "finder", "notes", "calc", "paint", "store", "settings", "iot"];
+            format!("open {}", names[(*idx).min(APP_COUNT - 1)])
+        }
+        ShortcutTarget::Dir(d) => format!("open {}", d),
+        ShortcutTarget::File(f) => format!("open {}", f),
+    };
+    let desktop_content = format!(
+        "[Desktop Entry]\nType=Application\nName={}\nExec={}\nWMOS-Target={}:{}\n",
+        sc.label,
+        exec_line,
+        sc.target.kind_code(),
+        sc.target.value_str()
+    );
+    let _ = fs::write(
+        &format!("home/wmos/Desktop/{}.desktop", sc.id),
+        desktop_content.as_bytes(),
+    );
 }
 
 fn save_desk_cfg(items: &[DesktopShortcut]) {
@@ -517,6 +538,7 @@ pub fn remove(id_or_label: &str) -> Result<(), &'static str> {
         sc.id
     };
     let _ = fs::remove(&format!("home/wmos/Desktop/{}.lnk", removed_id));
+    let _ = fs::remove(&format!("home/wmos/Desktop/{}.desktop", removed_id));
     save_desk_cfg(&snapshot);
     serial_println!("[wmos] shortcut remove {}", removed_id);
     Ok(())
@@ -546,6 +568,7 @@ pub fn remove_for_package(pkg_id: &str) {
     }
     for id in &removed_ids {
         let _ = fs::remove(&format!("home/wmos/Desktop/{}.lnk", id));
+        let _ = fs::remove(&format!("home/wmos/Desktop/{}.desktop", id));
         serial_println!("[wmos] shortcut remove {}", id);
     }
     if !removed_ids.is_empty() {
@@ -604,6 +627,74 @@ pub fn parse_lnk_file(path: &str) -> Option<ShortcutTarget> {
                 return ShortcutTarget::parse(kind, target_val);
             }
         }
+    }
+    None
+}
+
+/// Returns a localized display label for a desktop icon (`zh_CN` or `en_US`).
+pub fn display_label(sc: &DesktopShortcut) -> String {
+    if crate::gfx::i18n::is_zh() {
+        match sc.id.as_str() {
+            "disk" => return String::from("系统磁盘"),
+            "pictures" => return String::from("图片壁纸"),
+            "store" => return String::from("应用商店"),
+            "trash" => return String::from("废纸篓"),
+            _ => {}
+        }
+        if let ShortcutTarget::Package(ref pid) = sc.target {
+            if let Some(spec) = pkg::catalog().iter().find(|s| s.id.eq_ignore_ascii_case(pid)) {
+                return String::from(spec.display_name_zh);
+            }
+        }
+    }
+    sc.label.clone()
+}
+
+/// Parses a Linux `.desktop` entry file into `(display_name, ShortcutTarget)`.
+pub fn parse_desktop_file(path: &str) -> Option<(String, ShortcutTarget)> {
+    let txt = fs::read_to_string(path)?;
+    let mut name_en = String::new();
+    let mut name_zh = String::new();
+    let mut exec_line = String::new();
+    let mut wmos_target: Option<ShortcutTarget> = None;
+
+    for line in txt.lines() {
+        let t = line.trim();
+        if let Some(v) = t.strip_prefix("Name[zh_CN]=") {
+            name_zh = String::from(v.trim());
+        } else if let Some(v) = t.strip_prefix("Name=") {
+            name_en = String::from(v.trim());
+        } else if let Some(v) = t.strip_prefix("Exec=") {
+            exec_line = String::from(v.trim());
+        } else if let Some(v) = t.strip_prefix("WMOS-Target=") {
+            if let Some((kind, val)) = v.split_once(':') {
+                wmos_target = ShortcutTarget::parse(kind, val);
+            }
+        }
+    }
+
+    let label = if crate::gfx::i18n::is_zh() && !name_zh.is_empty() {
+        name_zh
+    } else if !name_en.is_empty() {
+        name_en
+    } else {
+        String::from(path)
+    };
+
+    if let Some(tgt) = wmos_target {
+        return Some((label, tgt));
+    }
+
+    let e = exec_line.trim();
+    if let Some(pkg_part) = e.strip_prefix("pkg run ") {
+        return Some((label, ShortcutTarget::Package(String::from(pkg_part.trim()))));
+    }
+    if let Some(open_part) = e.strip_prefix("open ") {
+        let arg = open_part.trim();
+        if let Some((idx, _)) = match_builtin_app(arg) {
+            return Some((label, ShortcutTarget::BuiltinApp(idx)));
+        }
+        return Some((label, ShortcutTarget::File(String::from(arg.trim_start_matches('/')))));
     }
     None
 }

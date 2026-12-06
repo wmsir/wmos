@@ -204,3 +204,25 @@ pub fn glyph(ch: char) -> &'static [u8; 8] {
         &FALLBACK_GLYPH
     }
 }
+
+/// Returns the rendered advance width in pixels for `ch` (`8` for ASCII, `13` for wide/CJK chars).
+#[inline]
+pub fn char_width(ch: char) -> usize {
+    if (ch as u32) <= 0x7E {
+        8
+    } else {
+        13
+    }
+}
+
+/// Returns the total pixel advance width of UTF-8 string `s`.
+pub fn text_width(s: &str) -> usize {
+    let mut w = 0usize;
+    for ch in s.chars() {
+        if ch == '\n' {
+            break;
+        }
+        w = w.saturating_add(char_width(ch));
+    }
+    w
+}

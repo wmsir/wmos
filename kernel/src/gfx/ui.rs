@@ -2,6 +2,7 @@ use core::fmt;
 
 use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
+use crate::gfx::font;
 
 pub const TITLE_BAR_H: usize = 26;
 pub const BORDER_W: usize = 1;
@@ -147,12 +148,12 @@ impl Window {
             draw_dot(fb, self.x + 34, dot_y, color::DOT_GREEN);
         }
 
-        // Title text: centered in macOS style, left-aligned in Classic style
+        // Title text: centered in macOS style, left-aligned in Classic style (CJK-width aware)
         let title_y = self.y + (TITLE_BAR_H.saturating_sub(8)) / 2;
-        let max_chars = self.w.saturating_sub(64) / 8;
-        let shown_chars = self.title.chars().count().min(max_chars);
+        let max_title_w = self.w.saturating_sub(64);
+        let tw = font::text_width(self.title).min(max_title_w);
         let title_x = if macos_style {
-            let centered = self.x + self.w.saturating_sub(shown_chars * 8) / 2;
+            let centered = self.x + self.w.saturating_sub(tw) / 2;
             centered.max(self.x + 50)
         } else {
             self.x + 50
@@ -162,9 +163,7 @@ impl Window {
         } else {
             pal.text_muted
         };
-        for (idx, ch) in self.title.chars().take(max_chars).enumerate() {
-            fb.draw_char(title_x + idx * 8, title_y, ch, title_fg, None);
-        }
+        fb.draw_str_clipped(title_x, title_y, max_title_w, self.title, title_fg, None);
 
         if self.active && self.w >= 48 && self.h >= TITLE_BAR_H + 24 {
             let rx = self.x + self.w;

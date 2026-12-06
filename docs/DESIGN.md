@@ -1,4 +1,4 @@
-# WMOS (`v11.0.0`) 系统设计与架构文档
+# WMOS (`v12.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v11.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 微内核**个人桌面操作系统**（支持鼠标滚轮与窗口右下角缩放、`Alt+Tab` 窗口切换、跨应用共享剪贴板、智能回收站与拖入删除、图片壁纸与桌面快捷方式、macOS Sequoia 可视化 Finder/App Store 体验、Mac / Linux POSIX 命令行兼容及可插拔图形外壳）。
+**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v12.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 微内核**个人桌面操作系统**（内置 12×12 中文点阵字体 + 中英双语 UI + 拼音输入法、纯整数 `#![no_std]` PNG 编解码壁纸、Linux `.deb`/`.desktop`/`.AppImage` 与 macOS `.dmg`/`.pkg`/`.app` 双生态应用安装器、控制中心/Launchpad 启动台/窗口平铺/通知横幅、以及完整 Mac/Linux POSIX 命令行兼容与可插拔图形外壳）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -63,13 +63,14 @@ flowchart TD
     Arch --> Loop
     Task --> Loop
     Loop --> Desktop["DesktopState\nkernel/src/gfx/desktop.rs"]
-    Desktop --> FB["Double-Buffered Framebuffer & Image Blitter\nkernel/src/gfx/{fb,color}.rs (BMP/PPM Cover/Stretch/Tile)"]
+    Desktop --> FB["Double-Buffered Framebuffer & Image Blitter\nkernel/src/gfx/{fb,color,png}.rs (PNG/BMP/PPM Cover/Stretch/Tile)"]
+    Desktop --> CJK["12x12 CJK Font + i18n + Pinyin IME\nkernel/src/gfx/{font,font_cjk,i18n,ime}.rs"]
     Desktop --> Wallpaper["Image Wallpaper Engine\nkernel/src/gfx/wallpaper.rs (/home/wmos/Pictures + /disk/wall.cfg)"]
-    Desktop --> Shortcuts["Desktop Icons & .lnk Shortcuts\nkernel/src/gfx/shortcuts.rs (/home/wmos/Desktop + /disk/desk.cfg)"]
+    Desktop --> Shortcuts["Desktop Icons & .lnk/.desktop Shortcuts\nkernel/src/gfx/shortcuts.rs (/home/wmos/Desktop + /disk/desk.cfg)"]
     Desktop --> Plugin["Pluggable UI Shell Plugins\nkernel/src/gfx/plugin.rs (macOS/Classic/Terminal/Kiosk)"]
     Desktop --> Kiosk["Full-Screen Kiosk View\nkernel/src/gfx/kiosk.rs"]
-    Desktop --> Apps["9 GUI Apps & Spotlight\napps.rs (Finder / TextEdit / Calc / Paint / AppStore / Settings / IoT) & ui.rs"]
-    Desktop --> Shell["Mac/Linux POSIX TerminalState\nkernel/src/shell.rs (94 cmds: Wallpaper/Shortcut/Brew/Pkg/Trash)"]
+    Desktop --> Apps["9 GUI Apps + Control Center + Launchpad\napps.rs (Finder / TextEdit+IME / Calc / Paint / AppStore / Settings / IoT) & ui.rs"]
+    Desktop --> Shell["Mac/Linux POSIX TerminalState\nkernel/src/shell.rs (106 cmds: apt/dpkg/brew/hdiutil/gsettings/feh/lang)"]
     Kiosk --> IoT
     Kiosk --> Task
     Kiosk --> FS
@@ -171,20 +172,24 @@ flowchart TD
 | [kernel/src/drivers/ahci.rs](../kernel/src/drivers/ahci.rs) | AHCI SATA 控制器 DMA 读写驱动（`IDENTIFY 0xEC`、`READ_DMA_EXT 0x25`、`WRITE_DMA_EXT 0x35`、`FLUSH_CACHE_EXT 0xEA`） |
 | [kernel/src/drivers/e1000.rs](../kernel/src/drivers/e1000.rs) | Intel e1000/e1000e NIC DMA 驱动（MMIO 128 KiB、16 槽 RX/TX 环与 `NicInfo`） |
 | [kernel/src/drivers/ps2.rs](../kernel/src/drivers/ps2.rs) | 8042 PS/2 双端口控制器初始化与 IntelliMouse 滚轮协议探测（`200/100/80` + `0xF2`） |
-| [kernel/src/drivers/keyboard.rs](../kernel/src/drivers/keyboard.rs) | Set 1 + `0xE0` + `LEFT_CTRL` + `LEFT_ALT` 键盘扫描码解码（含 `F1..F4`/`Alt+Tab`/`Home`/`End`/`Delete`/`Ctrl(u8)`）与 128 槽 SPSC 队列 |
+| [kernel/src/drivers/keyboard.rs](../kernel/src/drivers/keyboard.rs) | Set 1 + `0xE0` + `LEFT_CTRL` + `LEFT_ALT` 键盘扫描码解码（含 `F1..F5`/`Ctrl+Space`/`Alt+Tab`/`Home`/`End`/`Delete`/`Ctrl(u8)`）与 128 槽 SPSC 队列 |
 | [kernel/src/drivers/mouse.rs](../kernel/src/drivers/mouse.rs) | IRQ12 3/4 字节 PS/2 IntelliMouse 包同步解码与原子坐标/滚轮增量状态 |
-| [kernel/src/gfx/mod.rs](../kernel/src/gfx/mod.rs) | 图形层导出：`apps`、`clipboard`、`color`、`desktop`、`fb`、`font`、`kiosk`、`plugin`、`shortcuts`、`ui`、`wallpaper` 及 `DesktopState` |
+| [kernel/src/gfx/mod.rs](../kernel/src/gfx/mod.rs) | 图形层导出：`apps`、`clipboard`、`color`、`desktop`、`fb`、`font`、`font_cjk`、`i18n`、`ime`、`kiosk`、`plugin`、`png`、`shortcuts`、`ui`、`wallpaper` 及 `DesktopState` |
 | [kernel/src/gfx/clipboard.rs](../kernel/src/gfx/clipboard.rs) | IRQ 安全全局共享文本剪贴板（联动 `TextEdit` `Ctrl+C`/`Ctrl+V` 与 Shell `pbcopy`/`pbpaste`） |
 | [kernel/src/gfx/color.rs](../kernel/src/gfx/color.rs) | RGBX/BGRX 掩码打包与 4 套主题（`Theme::{Dark, Light, Ocean, Amber}` + `ThemePalette`） |
-| [kernel/src/gfx/fb.rs](../kernel/src/gfx/fb.rs) | 双缓冲 RAM 帧缓存、整数圆角矩形、BMP/PPM 整数自适应像素块传输（`blit_rgb_image`/`blit_rgb_thumbnail`）与 MMIO 局部刷新 |
-| [kernel/src/gfx/font.rs](../kernel/src/gfx/font.rs) | 95 字符 `0x20..=0x7E` 的 `8x8` 点阵字库 |
-| [kernel/src/gfx/wallpaper.rs](../kernel/src/gfx/wallpaper.rs) | 24/32-bit BMP 与 P6 PPM 解码器、24-bit BMP 编码器、4 张内置 Sequoia/Sonoma/Aurora/Ocean `.bmp` 壁纸、`Cover/Stretch/Tile` 适配、HTTP 拉取与 `/disk/wall.cfg` 持久化 |
-| [kernel/src/gfx/shortcuts.rs](../kernel/src/gfx/shortcuts.rs) | 4 个内置系统桌面图标 + 用户与软件快捷方式（`.lnk` 描述文件、安装联动与 `/disk/desk.cfg` 持久化） |
-| [kernel/src/gfx/plugin.rs](../kernel/src/gfx/plugin.rs) | 可插拔 UI 外壳注册表（`UiShellPlugin`、`UiPluginId::{MacOs, Classic, Terminal, Kiosk}`、Top Menu Bar 含 `[DT]`/`[Find]` 与 9 图标 Dock） |
+| [kernel/src/gfx/fb.rs](../kernel/src/gfx/fb.rs) | 双缓冲 RAM 帧缓存、整数圆角矩形、`8x8`+`12x12` 混排文本裁剪/居中、PNG/BMP/PPM 像素块传输与 MMIO 局部刷新 |
+| [kernel/src/gfx/font.rs](../kernel/src/gfx/font.rs) | 95 字符 `8x8` ASCII 字库及中英变宽测量（`char_width`/`text_width`） |
+| [kernel/src/gfx/font_cjk.rs](../kernel/src/gfx/font_cjk.rs) | [tools/gen_cjk_font.ps1](../tools/gen_cjk_font.ps1) 自动生成的 `12x12` Unicode 汉字与中文标点二分查找点阵字库 |
+| [kernel/src/gfx/i18n.rs](../kernel/src/gfx/i18n.rs) | `zh_CN.UTF-8` / `en_US.UTF-8` 双语运行期切换与 `/disk/lang.cfg` 持久化 |
+| [kernel/src/gfx/ime.rs](../kernel/src/gfx/ime.rs) | 内置 `#![no_std]` 拼音输入法候选词引擎（联动 `TextEdit` `Ctrl+Space`） |
+| [kernel/src/gfx/png.rs](../kernel/src/gfx/png.rs) | 纯整数 `#![no_std]` PNG 编解码器（`IHDR`/`PLTE`/`IDAT`/`IEND`、DEFLATE 与 5 种 PNG 滤波器） |
+| [kernel/src/gfx/wallpaper.rs](../kernel/src/gfx/wallpaper.rs) | PNG/BMP/PPM 解码器与 24-bit BMP/PNG 编码、5 张预置壁纸（含 `cupertino.png`）与 Linux/macOS 标准路径、`file://` URI 与 `/disk/wall.cfg` 持久化 |
+| [kernel/src/gfx/shortcuts.rs](../kernel/src/gfx/shortcuts.rs) | 4 个内置系统桌面图标（双语显示）+ `.lnk` / freedesktop `.desktop` 双向快捷方式解析与 `/disk/desk.cfg` 持久化 |
+| [kernel/src/gfx/plugin.rs](../kernel/src/gfx/plugin.rs) | 可插拔 UI 外壳注册表（`UiShellPlugin`、双语菜单栏 `[中/EN]`/`[CC]`/`[DT]`/`[Find]` 与双语 9 图标 Dock） |
 | [kernel/src/gfx/kiosk.rs](../kernel/src/gfx/kiosk.rs) | 全屏 Kiosk 数字标牌看板视图（`DISK RO`/`DISK RW` 徽章、2x 时钟、Fleet 公告卡与底部状态栏） |
-| [kernel/src/gfx/ui.rs](../kernel/src/gfx/ui.rs) | `StackBuf<N>`、`Window::draw_themed`（macOS 居中标题、交通灯按钮与右下角缩放手柄 `resize_handle_hit_test`）与 `CursorLayer` |
-| [kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs) | 桌面应用：Sequoia `Finder`（500ms 双击打开、滚轮滚动、`[DIR ]` 废纸篓项、`[Set BG]`/`[+DT]`）、`TextEdit`（`Ctrl+C`/`Ctrl+V`）、`CalculatorApp`、`PaintApp`、`AppStoreApp`、`SettingsApp` 与 `IotApp` |
-| [kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs) | `DesktopState` 9 窗口合成器（滚轮分派、角部拖拽缩放、`Alt+Tab` 切换、拖入 Trash 删除与实时计数角标、桌面右键菜单、`F4` 显示桌面、`F1` Spotlight 与 Dock 控制） |
+| [kernel/src/gfx/ui.rs](../kernel/src/gfx/ui.rs) | `StackBuf<N>`、`Window::draw_themed`（中英变宽居中标题、交通灯按钮与右下角缩放手柄）与 `CursorLayer` |
+| [kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs) | 桌面应用：双语 Sequoia `Finder`（支持双击安装 `.deb`/`.dmg` 与运行 `.desktop`）、`TextEdit`（内置拼音 IME）、`CalculatorApp`、`PaintApp`（导出 `.png`/`.bmp` 壁纸）、8 款应用 `AppStoreApp`、`SettingsApp` 与 `IotApp` |
+| [kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs) | `DesktopState` 9 窗口合成器（控制中心、F5 Launchpad 启动台、窗口左/右/全屏平铺、右上角通知横幅、`Alt+Tab`、滚轮缩放与非空 Trash 计数徽章） |
 
 ---
 
@@ -212,17 +217,6 @@ flowchart TD
 | `0xffff_b000_0000_0000` (`AHCI_MMIO_VIRT`, 2 页 = 8 KiB) | AHCI HBA BAR5 寄存器映射区（`PRESENT \| WRITABLE \| WRITE_THROUGH \| CACHE_DISABLE`） | [kernel/src/drivers/ahci.rs](../kernel/src/drivers/ahci.rs) |
 | `0xffff_b001_0000_0000` (`E1000_MMIO_VIRT`, 32 页 = 128 KiB) | Intel e1000 NIC BAR0 寄存器映射区（`PRESENT \| WRITABLE \| WRITE_THROUGH \| CACHE_DISABLE`） | [kernel/src/drivers/e1000.rs](../kernel/src/drivers/e1000.rs) |
 | `0xffff_ffff_8000_0000` | 内核 ELF64 高半核代码/只读数据/数据/BSS 映射基址 | [kernel/linker-x86_64.ld](../kernel/linker-x86_64.ld) |
-
-### 5.12 图片壁纸引擎、可交互桌面图标与软件快捷方式（`wallpaper.rs`, `shortcuts.rs`, `fb.rs`）
-
-- **纯整数图片壁纸管线（[wallpaper.rs](../kernel/src/gfx/wallpaper.rs) & [fb.rs](../kernel/src/gfx/fb.rs)）**：
-  - 内置无浮点 `decode_bmp`（支持未压缩 `24/32-bit` 正反向扫描行 BMP，超限自动整数降采样至 `<= 512x384`）、`decode_ppm`（二进制 `P6`）及 `encode_bmp_24`（支持 `PaintApp` 直接保存创作并一键 `[SetBG]`）。
-  - `wallpaper::init()` 在 `/home/wmos/Pictures/` 预生成 4 张 macOS 风格渐变山脊/极光 `.bmp` 壁纸（`sequoia.bmp`、`sonoma.bmp`、`aurora.bmp`、`ocean.bmp`），读取 `/disk/wall.cfg` 恢复壁纸源与 `WallpaperFit::{Cover, Stretch, Tile}` 缩放模式并输出 `[wmos] wallpaper ok`。
-  - `fb::blit_rgb_image` 通过 `u64` 整数居中裁剪、X 查找表与行级预打包仅在 `sy` 变化时执行色彩掩码转换，支持全屏无浮空壁纸绘制与 `40x28` Quick Look 缩略图。
-- **桌面图标网格、右键菜单与软件快捷方式（[shortcuts.rs](../kernel/src/gfx/shortcuts.rs) & [desktop.rs](../kernel/src/gfx/desktop.rs)）**：
-  - 启动默认挂载 4 个内置系统桌面图标（`WMOS Disk`、`Pictures`、`App Store`、`Trash`）；首屏布局保留左侧图标栏，开机即可直观点击或预览壁纸。
-  - 安装 `.app` 后可通过 `App Store` 的 `[+DT]`/`[AutoDT]`、`Finder` 预览栏 `[+DT]` 或终端 `brew install <id> --desktop` / `shortcut add <target>` 创建快捷方式，同步生成 `/home/wmos/Desktop/<id>.lnk` 并写入 `/disk/desk.cfg` 持久化；在 `pkg::remove` 卸载软件时自动移除对应桌面快捷方式，防止孤立图标。
-  - 桌面交互支持：单击选中、500ms 内双击启动、左键拖拽落入新网格格点、`topmost_open_hit == None` 处右键打开上下文菜单（新建桌面文件夹/笔记、切换壁纸、清理图标、移除快捷方式），以及 `F4` / 顶栏 `[DT]` 一键切换显示桌面。
 
 ---
 
@@ -279,7 +273,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 
 | 串口标记 | 输出位置 | 含义与验证要求 |
 | :--- | :--- | :--- |
-| `[wmos] boot ok (v11.0.0)` | `main.rs` | COM1 初始化完成（BIOS/UEFI 必检前缀 `[wmos] boot ok`） |
+| `[wmos] boot ok (v12.0.0)` | `main.rs` | COM1 初始化完成（BIOS/UEFI 必检前缀 `[wmos] boot ok`） |
 | `[wmos] gdt+tss ok` | `main.rs` | 64 位 GDT、TSS 与 IST1 双重错误栈加载完成（BIOS/UEFI 必检） |
 | `[wmos] idt+pic ok` | `main.rs` | 双 8259 PIC 重映射与 256 项 IDT 加载完成（BIOS/UEFI 必检） |
 | `[wmos] syscall+ring3 ok` | `main.rs` | 7 项 GDT（含 Ring-3 段）及 `SYSCALL`/`SYSRET` MSR 配置完成（BIOS/UEFI 必检） |
@@ -323,8 +317,13 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 | `[wmos] fs cat <name> ok` | `shell.rs` | `cat` 成功读取 RAMFS 或 FAT32 磁盘文件（UEFI Boot #1 与 Boot #2 必检） |
 | `[wmos] fs disk write <norm> ok (<B> B)` | `fs/mod.rs` | `write`/`append`/`touch` 成功写入根目录 `/disk/<8.3>` FAT32 文件并刷盘 |
 | `[wmos] fs write blocked (ro)` | `fs/mod.rs` | Kiosk 只读锁（`DISK_READONLY = true`）启用期间拦截 `/disk/` 写/删请求（UEFI Boot #1 必检） |
-| `[wmos] pkg ok catalog=<n> installed=<m>` | `pkg/mod.rs` | macOS `.app` 包管理器初始化完成并从 `/disk/apps.cfg` 恢复已安装应用列表（BIOS/UEFI 必检前缀 `[wmos] pkg ok`；Boot #2 必检 `installed=3`） |
-| `[wmos] pkg install <id> ok` | `pkg/mod.rs` | 软件包安装并写入 `/Applications/<Name>.app/Info.plist` 与 `/disk/apps.cfg` 成功 |
+| `[wmos] pkg ok catalog=<n> installed=<m>` | `pkg/mod.rs` | macOS `.app` + Linux `.desktop` 包管理器初始化完成并从 `/disk/apps.cfg` 恢复已安装应用（BIOS/UEFI 必检前缀 `[wmos] pkg ok`；Boot #2 必检 `catalog=8 installed=4`） |
+| `[wmos] png ok` | `main.rs` | 纯整数 PNG 编码->解码往返自检通过（BIOS/UEFI 必检） |
+| `[wmos] locale ok lang=<zh_CN.UTF-8\|en_US.UTF-8>` | `i18n.rs` | 双语区域初始化完成（默认 `zh_CN.UTF-8`，BIOS/UEFI 必检前缀 `[wmos] locale ok`） |
+| `[wmos] locale set <zh_CN.UTF-8\|en_US.UTF-8>` | `i18n.rs` | 运行期切换系统语言并持久化 `/disk/lang.cfg` |
+| `[wmos] pkg install <id> ok` / `fmt=<deb\|dmg\|pkg\|desktop\|appimage\|elf>` | `pkg/mod.rs` | 软件包安装并生成 `/Applications/<Name>.app/` 与 `/usr/share/applications/<id>.desktop` |
+| `[wmos] window tile <left\|right\|full>` | `desktop.rs` | Sequoia 窗口左半屏/右半屏/全屏平铺完成 |
+| `[wmos] launchpad <open\|close>` | `desktop.rs` | `F5` / 控制中心打开或关闭 Launchpad 全屏启动台 |
 | `[wmos] pkg remove <id> ok` | `pkg/mod.rs` | 卸载 `.app` 捆绑包并同步更新 `/disk/apps.cfg` 成功 |
 | `[wmos] pkg launch <id> ok` | `pkg/mod.rs` | 成功运行 `.app`（内置工具或 Ring-3 ELF64 二进制） |
 | `[wmos] trash move <src> -> <dst>` | `fs/mod.rs` | 文件、目录或 `.app` 移入 `.Trash` 废纸篓并记录 `TRASH_ORIG` 原始父路径完成 |
@@ -529,6 +528,17 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - `DesktopState` 将非空回收站渲染为橙色桶体加红色计数角标，右键 `Trash` 图标弹出 `Empty Trash` 菜单；将用户桌面项或快捷方式左键拖至 `Trash` 图标直接移入回收站或卸载桌面快捷方式并打印 `[wmos] desktop drop -> trash (<id>)`。
   - 新增 IRQ 安全共享剪贴板 [clipboard.rs](../kernel/src/gfx/clipboard.rs)，打通 `TextEdit` 的 `Ctrl+C`/`Ctrl+V` 与终端 `pbcopy`/`pbpaste`。
 
+### 5.14 中文渲染、拼音输入法、PNG 壁纸、Linux/macOS 双生态兼容与 Sequoia 控制中心（`v12.0.0`）
+
+- **12×12 中文点阵、双语 i18n 与拼音 IME（[font_cjk.rs](../kernel/src/gfx/font_cjk.rs), [i18n.rs](../kernel/src/gfx/i18n.rs), [ime.rs](../kernel/src/gfx/ime.rs)）**：
+  - 由 [tools/gen_cjk_font.ps1](../tools/gen_cjk_font.ps1) 扫描全部内核源码及常用中文 UI/系统字符生成 `887+` 个 `12×12` 单色点阵字模（按 Unicode 码点排序二分查找），`Framebuffer::draw_char`、`draw_str_clipped` 与 `draw_str_centered` 按 ASCII `8px` / 中文 `13px` 混合步进渲染；
+  - `i18n.rs` 支持 `zh_CN.UTF-8`（默认）与 `en_US.UTF-8` 实时切换并持久化 `/disk/lang.cfg`；`ime.rs` 为 `TextEdit` 提供 `Ctrl+Space` 内置拼音候选词输入法。
+- **纯整数 `#![no_std]` PNG 编解码与 Linux/macOS 壁纸兼容（[png.rs](../kernel/src/gfx/png.rs), [wallpaper.rs](../kernel/src/gfx/wallpaper.rs)）**：
+  - 实现零浮点 PNG `decode_png`（支持存储块、固定哈夫曼与动态哈夫曼 DEFLATE 及 5 种滤波器）与 `encode_png_rgb`，内置第 5 张 `.png` 壁纸 `cupertino.png` 并同步落盘 `System/Library/Desktop Pictures/Sequoia.png` 与 `usr/share/backgrounds/wmos-linux.png`；支持终端 `gsettings set ... picture-uri file://...`、`feh --bg-fill|--bg-scale|--bg-tile` 与 `osascript`。
+- **Linux + macOS 双生态应用安装器与 Sequoia 桌面体验（[pkg/mod.rs](../kernel/src/pkg/mod.rs), [desktop.rs](../kernel/src/gfx/desktop.rs), [shell.rs](../kernel/src/shell.rs)）**：
+  - 内置商店 `CATALOG` 扩充至 `8` 款应用（含 `neovim` 与 `weather`），安装后同时落盘 macOS `/Applications/<Name>.app/Info.plist` 与 Linux `/usr/share/applications/<id>.desktop` + `/usr/bin/<id>`；`install_from_file` 支持 `.deb` / `.dmg` / `.pkg` / `.desktop` / `.AppImage` / ELF64，命令行支持 `apt`/`apt-get`/`dpkg`/`hdiutil`/`xdg-open`；
+  - 新增 Sequoia 顶部控制中心 `[CC]`、`F5` 全屏 `Launchpad` 启动台、窗口左/右/全屏平铺及右上角自动消隐通知横幅。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
@@ -538,15 +548,15 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - 在编译内核、打包镜像前增加 `python3 --version` 与 `python3 -m py_compile tools/wmos_agent_sdk.py` 检查，完整通过 `./scripts/verify-qemu.sh` 后上传 `wmos-images` 与 `wmos-ci-logs-and-preview`（含 `qemu-bios.log`、`qemu-uefi.log`、`boot-preview.png`、`kiosk-preview.png`）；当触发源为 `v*` 标签（`startsWith(github.ref, 'refs/tags/v')`）时，自动执行 `Publish GitHub Release`（`softprops/action-gh-release@v2`，启用 `generate_release_notes: true` 与 `fail_on_unmatched_files: true`），向 `WMOS ${{ github.ref_name }}` 发布全部 `8` 项 Release 资产。
 - **镜像打包（[scripts/build-images.sh](../scripts/build-images.sh)）**：先将 `user/hello.S` 静态汇编链接为 `dist/hello.elf` 并拷贝至 `iso_root/bin/hello.elf` 与 `::/bin/hello.elf`，随后生成 Hybrid BIOS+UEFI `dist/wmos.iso`、64 MiB GPT（`ef02` 分区 1 `2048:4095` + `ef00` FAT32 分区 2 `4096:+60M`）`dist/wmos.img`、`wmos.qcow2`、`wmos.vmdk`、`wmos.vhd` 与 `SHA256SUMS.txt`。
 - **QEMU 双模式、Mock Hub、授权/沙箱交互与 `hostfwd` Python SDK 闭环（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
-  - **`[1/3]` Legacy BIOS**：`dist/wmos.iso` 校验全部 `29` 项基础启动/初始化标记（包含 `[wmos] pkg ok`、`[wmos] wallpaper ok`、`[wmos] shortcuts ok`、`[wmos] mouse wheel=`、`[wmos] httpd standby (personal mode)` 与 `[wmos] ui plugin=macos`）且无 `PANIC`/`EXCEPTION`。
-  - **`[2/3]` UEFI (OVMF) Boot #1 + Mock Hub + POSIX/macOS Shell + Pluggable UI + Wallpaper/Shortcuts/Finder/AppStore/Trash + Kiosk**：保留全部网络/IoT/Modbus/OTA/Fleet/FAT32/License/Sandbox 验证，检验 `uname -a`、`sw_vers`、`pwd`、`mkdir -p /tmp/work`、`echo hello-posix > greet.txt`、`cat greet.txt | grep posix | wc -l`、`cp`、`neofetch`、`ui list`、`ui use classic|terminal|macos`、`defaults write theme light|dark`、`brew search`、`brew install sysbench`、`brew install worldclock --desktop`、`brew install hello-cli`、`pkg run ...`、`brew list`、`wallpaper list`、`wallpaper set aurora|sequoia`、`shortcut add sysbench`、`shortcut list`、`desktop icons`、`trash put|list|restore demo.txt`、嵌套目录 `doc1.txt` 原位还原（`[wmos] trash restore doc1.txt -> home/wmos/Documents/doc1.txt`）及保留非空回收站 `old.tmp` 徽章展示、`open finder|store|calc|settings|iot` 并导出 `dist/boot-preview.png`（macOS 桌面截图），再执行 `kiosk` 只读与标牌验证导出 `dist/kiosk-preview.png`。
-  - **`[3/3]` UEFI (OVMF) Boot #2 冷重启持久化 + `/disk/{apps,wall,desk}.cfg` 恢复 + 按需 `httpd start` + `hostfwd` + Python SDK 冒烟**：验证冷重启自动恢复 `[wmos] pkg ok catalog=6 installed=3`、`[wmos] wallpaper ok source=home/wmos/Pictures/sequoia.bmp`、`[wmos] shortcuts ok built_in=4 user=2` 与默认 `[wmos] httpd standby (personal mode)`，通过串口/键盘注入 `cat /disk/persist.txt` 与 `httpd start`（确认 `[wmos] httpd started port=8080`），随后执行 `python3 tools/wmos_agent_sdk.py --url http://127.0.0.1:18080 --smoke-test` 联调实机 `:8080` 端点并清理临时磁盘。
+  - **`[1/3]` Legacy BIOS**：`dist/wmos.iso` 校验全部 `31` 项基础启动/初始化标记（包含 `[wmos] pkg ok`、`[wmos] png ok`、`[wmos] locale ok`、`[wmos] wallpaper ok`、`[wmos] shortcuts ok`、`[wmos] mouse wheel=`、`[wmos] httpd standby (personal mode)` 与 `[wmos] ui plugin=macos`）且无 `PANIC`/`EXCEPTION`。
+  - **`[2/3]` UEFI (OVMF) Boot #1 + Mock Hub + Linux/macOS 双生态兼容性 + 中文桌面与控制中心 + Kiosk**：保留全部网络/IoT/Modbus/OTA/Fleet/FAT32/License/Sandbox 验证，新增验证 `locale`/`lang en|zh`、`cat /home/wmos/Documents/cn_guide.txt`、`gsettings`、`feh --bg-fill /home/wmos/Pictures/cupertino.png`、`apt search neovim`、`apt install -y weather --desktop`、`dpkg -i /home/wmos/Downloads/demo-tool.deb`、`xdg-open /home/wmos/Downloads/sample.desktop`、`osascript` 通知、`desktop tile right`、`launchpad` 与 `controlcenter`，导出 `dist/boot-preview.png` 与 `dist/kiosk-preview.png`。
+  - **`[3/3]` UEFI (OVMF) Boot #2 冷重启持久化 + `/disk/{lang,apps,wall,desk}.cfg` 恢复**：验证冷重启自动恢复 `[wmos] locale ok lang=zh_CN.UTF-8`、`[wmos] pkg ok catalog=8 installed=4`、`[wmos] wallpaper ok source=home/wmos/Pictures/cupertino.png`、`[wmos] shortcuts ok built_in=4 user=3` 及 `hostfwd` Python SDK 冒烟测试。
 
 ---
 
 ## 7. 已知边界与后续演进路线
 
-### 当前已知边界（`v11.0.0`）
+### 当前已知边界（`v12.0.0`）
 
 - **HTTP API 与传输安全边界**：嵌入式 `httpd`（端口 `8080`）提供明文 `HTTP/1.1`（`MAX_CONNS = 8`，请求缓冲上限 `8192 B`）与静态能力头鉴权，尚未内置 TLS 或非对称令牌；物联网主动出站客户端仍保持同步单连接停等状态机且 COM2 采用 PIT 轮询。
 - **沙箱隔离与快照介质边界**：`snap_*` 快照针对 RAMFS 内存文件树（最多 `16` 份，审计日志最多 `64` 条），不自动快照物理 FAT32 `/disk/` 扇区；Ring-3 系统调用继续保持同步执行与 `4` 个基础调用（`SYS_WRITE`/`SYS_GETPID`/`SYS_UPTIME`/`SYS_EXIT`），`SandboxPolicy` 目前限定总系统调用配额与写权限。

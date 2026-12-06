@@ -543,6 +543,9 @@ pub fn init() {
         for &d in &[
             ".Trash",
             "Applications",
+            "System",
+            "System/Library",
+            "System/Library/Desktop Pictures",
             "bin",
             "etc",
             "home",
@@ -552,6 +555,11 @@ pub fn init() {
             "home/wmos/Downloads",
             "home/wmos/Pictures",
             "tmp",
+            "usr",
+            "usr/bin",
+            "usr/share",
+            "usr/share/applications",
+            "usr/share/backgrounds",
         ] {
             dirs.insert(String::from(d));
         }
@@ -569,23 +577,57 @@ pub fn init() {
     map.insert(
         String::from("readme.txt"),
         Vec::from(
-            &b"WMOS v11.0.0 Sequoia Personal Desktop (Wheel + Resize + Smart Trash + Shortcuts)\n\
-               Shortcuts: F1 Spotlight | F2 UI | F3 Theme | F4 Show Desktop | Alt+Tab Switch\n\
-               Apps: wallpaper set <preset|path> | shortcut add <app> | trash put|restore|empty.\n"[..],
+            &b"WMOS v12.0.0 Sequoia Personal Desktop (Chinese UTF-8 + PNG + Linux/macOS Apps)\n\
+               Shortcuts: F1 Spotlight | F2 UI | F3 Theme | F4 Desktop | F5 Launchpad | Alt+Tab\n\
+               Apps: brew / apt / dpkg / hdiutil / xdg-open / gsettings / wallpaper / lang zh|en.\n"[..],
         ),
     );
     map.insert(
         String::from("motd.txt"),
         Vec::from(
-            &b"Welcome to WMOS v11.0.0 Sequoia Personal Desktop!\n\
-               Try: wallpaper list, wallpaper set aurora, shortcut list, brew install --desktop sysbench.\n"[..],
+            &b"Welcome to WMOS v12.0.0 Sequoia Personal Desktop (zh_CN.UTF-8 / en_US.UTF-8)!\n\
+               Try: lang zh|en, wallpaper set cupertino, apt install weather --desktop, launchpad.\n"[..],
         ),
     );
     map.insert(
         String::from("notes.txt"),
         Vec::from(
-            &b"WMOS TextEdit\n\
-               Edit this note (Ctrl+C / Ctrl+V supported) and click [Save] to store it.\n"[..],
+            "WMOS 文本编辑 (TextEdit)\n支持 Ctrl+Space 拼音输入中文，Ctrl+C / Ctrl+V 跨应用剪贴板，点击 Save 保存。\n"
+                .as_bytes(),
+        ),
+    );
+    map.insert(
+        String::from("home/wmos/Documents/cn_guide.txt"),
+        Vec::from(
+            "欢迎使用 WMOS v12.0.0 中文个人桌面操作系统！\n\
+             - 桌面与控制中心：支持 PNG/BMP/PPM 壁纸、Launchpad 启动台 (F5)、窗口平铺。\n\
+             - 跨生态软件安装：兼容 brew / apt / dpkg (.deb) / hdiutil (.dmg) / .desktop。\n\
+             - 中文输入：在文本编辑按 Ctrl+Space 开启内置拼音输入法。\n"
+                .as_bytes(),
+        ),
+    );
+    map.insert(
+        String::from("home/wmos/Downloads/demo-tool.deb"),
+        Vec::from(
+            "Package: demo-tool\n\
+             Name: Demo Tool\n\
+             NameZh: 演示工具\n\
+             Version: 1.0.0\n\
+             Category: Utilities\n\
+             Exec: echo Hello from Linux .deb package on WMOS!\n"
+                .as_bytes(),
+        ),
+    );
+    map.insert(
+        String::from("home/wmos/Downloads/sample.desktop"),
+        Vec::from(
+            "[Desktop Entry]\n\
+             Type=Application\n\
+             Name=Weather App\n\
+             Name[zh_CN]=天气看板\n\
+             Exec=pkg run weather\n\
+             Categories=Utility;\n"
+                .as_bytes(),
         ),
     );
     map.insert(
@@ -594,7 +636,7 @@ pub fn init() {
     );
     map.insert(
         String::from("etc/os-release"),
-        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"11.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v11.0.0 Personal Desktop\"\n"[..]),
+        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"12.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v12.0.0 Personal Desktop\"\n"[..]),
     );
     map.insert(
         String::from("home/wmos/welcome.txt"),

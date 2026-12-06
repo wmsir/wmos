@@ -1,6 +1,6 @@
 # WMOS 变更日志 (CHANGELOG)
 
-记录 WMOS 从初始引导原型到 `v11.0.0` 及后续演进的全部里程碑与代码级变更。
+记录 WMOS 从初始引导原型到 `v12.0.0` 及后续演进的全部里程碑与代码级变更。
 
 ---
 
@@ -15,6 +15,23 @@
 - **变更摘要**：简述实现逻辑或接口/契约变更（含新增串口标记、命令或配置）
 - **验证结果**：记录本地编译/静态检查及 GitHub Actions 运行结果
 ```
+
+---
+
+## [v12.0.0] - 2026-12-06
+
+- **变更类型**：`feat` / `ci` / `docs`
+- **改动文件**：
+  - 中文 `12×12` 点阵字库、双语 `zh_CN`/`en_US` 与拼音输入法：`tools/gen_cjk_font.ps1`、`kernel/src/gfx/font_cjk.rs`（自动生成）、`kernel/src/gfx/i18n.rs`、`kernel/src/gfx/ime.rs`、`kernel/src/gfx/font.rs`、`kernel/src/gfx/fb.rs`、`kernel/src/drivers/keyboard.rs`
+  - 纯整数 `#![no_std]` PNG 编解码与 Linux/macOS 壁纸兼容：`kernel/src/gfx/png.rs`、`kernel/src/gfx/wallpaper.rs`、`kernel/src/gfx/mod.rs`、`kernel/src/main.rs`
+  - Linux `.deb`/`.desktop`/`.AppImage` 与 macOS `.dmg`/`.pkg`/`.app` 双生态安装与控制中心/启动台：`kernel/src/fs/mod.rs`、`kernel/src/pkg/mod.rs`、`kernel/src/gfx/shortcuts.rs`、`kernel/src/gfx/ui.rs`、`kernel/src/gfx/plugin.rs`、`kernel/src/gfx/apps.rs`、`kernel/src/gfx/desktop.rs`、`kernel/src/gfx/kiosk.rs`、`kernel/src/shell.rs`
+  - CI 验证与文档同步：`scripts/verify-qemu.sh`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **中文点阵与拼音输入法（`font_cjk.rs`、`i18n.rs`、`ime.rs`、`fb.rs`）**：自动生成 `887+` 个常用汉字与中文标点 `12×12` 点阵字模，支持中英混合宽字符排版、`zh_CN.UTF-8`/`en_US.UTF-8` 实时切换（持久化 `/disk/lang.cfg`）及 `TextEdit` `Ctrl+Space` 拼音输入法。
+  - **原生 PNG 壁纸管线（`gfx/png.rs` & `wallpaper.rs`）**：实现零浮点 `#![no_std]` PNG 编解码器（`IHDR`/`PLTE`/`IDAT`/`IEND` + DEFLATE 固定/动态哈夫曼 + 5 种滤波器）与启动自检 `[wmos] png ok`，新增 `cupertino.png` 并同步落盘 `System/Library/Desktop Pictures/Sequoia.png` 与 `usr/share/backgrounds/wmos-linux.png`。
+  - **Linux/macOS 双生态软件兼容与 Sequoia 新界面（`pkg/mod.rs`、`desktop.rs`、`shell.rs`）**：`CATALOG` 扩充至 `8` 款应用（新增 `neovim` 与 `weather`），安装同时创建 `/Applications/<Name>.app` 与 `/usr/share/applications/<id>.desktop` + `/usr/bin/<id>`；支持 `.deb`/`.dmg`/`.pkg`/`.desktop`/`.AppImage` 安装及 `apt`/`apt-get`/`dpkg`/`hdiutil`/`xdg-open`/`gsettings`/`feh`/`osascript`/`locale`/`lang`/`launchpad`/`controlcenter`（共 `106` 条命令，`sw_vers 12.0.0 / 26M1200`）；桌面新增右上角 `[CC]` 控制中心、`F5` 全屏 Launchpad、窗口左/右/全屏平铺与通知横幅。
+- **验证结果**：
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu clean && cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；待 `main` 与 `v12.0.0` GitHub Actions 全量 QEMU 验证并发布截图与 Release 资产。
 
 ---
 
@@ -36,7 +53,8 @@
     - `fs/mod.rs` 新增 `TRASH_ORIG` 映射与 `trash_count()`，支持非空子目录整体移入/还原 `.Trash` 并按原始父路径自动还原（`[wmos] trash restore <base> -> <target>`）；桌面 `Trash` 在非空时切换为橙色桶体与红色计数角标，右键菜单新增 `Empty Trash`，左键拖拽用户图标至 `Trash` 触发 `[wmos] desktop drop -> trash (<id>)`。
     - `scripts/verify-qemu.sh` 扩展至 `29` 项必检标记（新增 `[wmos] mouse wheel=`），并在 Boot #1 增测嵌套目录 `doc1.txt` 原位还原及保留 `old.tmp` 展示非空 `Trash` 徽章效果。
 - **验证结果**：
-  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；待 `main` 与 `v11.0.0` GitHub Actions 全量 QEMU 验证并发布截图与 Release 资产。
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings。
+  - GitHub Actions `main` 分支 CI（[Run #47549555733](https://github.com/wmsir/wmos/actions/runs/47549555733)）与 `v11.0.0` 标签 CI（[Run #47549958175](https://github.com/wmsir/wmos/actions/runs/47549958175)）全部通过，`WMOS v11.0.0` Release（`draft=False`，8 项资产）已自动发布。
 
 ---
 
