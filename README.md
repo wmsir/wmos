@@ -1,4 +1,4 @@
-# WMOS (`v13.0.0`) — x86_64 Rust Personal Desktop OS
+# WMOS (`v13.0.1`) — x86_64 Rust Personal Desktop OS
 
 基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 微内核**个人桌面操作系统**（内置 **Apple macOS Sequoia 像素级毛玻璃合成器、4×4 抗锯齿圆角与交通灯、双线性高清壁纸、真实 Squircle 像素图标库与 Bento 毛玻璃控制中心**、12×12 中文 UTF-8 渲染与中英双语切换、拼音输入法、纯整数 `#![no_std]` PNG/BMP/PPM 图片壁纸、Linux `.deb`/`.desktop`/`.AppImage` 与 macOS `.dmg`/`.pkg`/`.app` 双生态软件安装兼容、Launchpad 启动台/窗口平铺、智能回收站、Mac / Linux POSIX 命令行兼容与可插拔桌面外壳架构），开机直接进入 **macOS Sequoia 中文/英文双语个人桌面**，支持 `UiShellPlugin` 在 **macOS Desktop / Classic Taskbar / TTY Terminal / Kiosk Signage** 间热切换；后端 HTTP `:8080` 服务器**默认处于个人待机关闭状态**（`httpd standby`），个人使用无需启动任何后台服务；同时提供图形化 `Finder`（9 项边栏/网格真实图标/双击安装 `.deb`/`.dmg` 或运行 `.desktop`/`[Set BG]` PNG/BMP 壁纸预览/`[+DT]` 固定桌面/`.Trash` 原位还原）、`8` 款真实图标 `App Store`、`Paint`、`TextEdit`（`Ctrl+Space` 拼音 IME）与 `106` 条 Shell 命令。
 
@@ -20,7 +20,7 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v13.0.0`）
+## 核心特性（`v13.0.1`）
 
 - **Apple macOS Sequoia 像素级 UI 质感升级（`v13.0.0` 新增）**：
   - **纯整数真毛玻璃模糊与 4×4 抗锯齿**：全幅满铺 `240×150` 双线性插值高清壁纸 + 实时 2-Pass 可分离盒式模糊毛玻璃菜单栏、悬浮 Dock、Bento 控制中心、Launchpad、Spotlight 与右键菜单；全部窗口与按钮启用 4×4 超采样抗锯齿圆角、多层半透明柔化投影、`28px` 渐变高光标题栏、`12×12` 抗锯齿交通灯与 `13×19` 黑底白边苹果指针光标。

@@ -2397,7 +2397,7 @@ impl SettingsApp {
         if ch >= 285 {
             fb.draw_hline(x0, oy + 248, cw.saturating_sub(28), pal.win_border);
             let lic = license::info();
-            let line1 = format!("About: WMOS v13.0.0 x86_64 | Tier: {}", lic.tier.as_str());
+            let line1 = format!("About: WMOS v13.0.1 x86_64 | Tier: {}", lic.tier.as_str());
             let line2 = format!("HWID : {} | Mode: {} | {}", lic.hw_id, lic.mode.as_str(), i18n::current().code());
             fb.draw_str(x0, oy + 258, line1.as_str(), pal.accent_bright, None);
             fb.draw_str(x0, oy + 276, line2.as_str(), pal.text_muted, None);

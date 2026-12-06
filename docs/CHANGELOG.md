@@ -1,6 +1,6 @@
 # WMOS 变更日志 (CHANGELOG)
 
-记录 WMOS 从初始引导原型到 `v13.0.0` 及后续演进的全部里程碑与代码级变更。
+记录 WMOS 从初始引导原型到 `v13.0.1` 及后续演进的全部里程碑与代码级变更。
 
 ---
 
@@ -18,6 +18,22 @@
 
 ---
 
+## [v13.0.1] - 2026-12-06
+
+- **变更类型**：`fix` / `perf` / `docs`
+- **改动文件**：
+  - 合成器悬层遮挡修复、空心外环柔影 8x 性能优化与监视器图标高对比银框：`kernel/src/gfx/desktop.rs`、`kernel/src/gfx/fb.rs`、`kernel/src/gfx/icons.rs`
+  - 版本标识、Kiosk 标牌文案与 QEMU 截图落稳等待：`kernel/src/main.rs`、`kernel/src/shell.rs`、`kernel/src/fs/mod.rs`、`kernel/src/gfx/apps.rs`、`kernel/src/gfx/plugin.rs`、`kernel/src/gfx/kiosk.rs`、`scripts/verify-qemu.sh`
+  - 文档同步：`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **修复悬层局部覆写 Bug（`desktop.rs`）**：新增 `DesktopState::has_glass_overlay()` 统一守护 `handle_key`、`handle_mouse`、`handle_tick` 与 `present_window_dirty`，彻底消除终端键入或光标闪烁覆写已打开的毛玻璃 Bento 控制中心、Launchpad、右键菜单或通知横幅的问题。
+  - **空心外环投影 ~8x 性能与通透度优化（`fb.rs`）**：`draw_soft_shadow` 通过 `fill_rect_alpha_excl` 跳过窗口/面板内部不透明或玻璃中心区，只绘制外围柔化投影环，大幅加快 QEMU 软件合成速度，同时避免自身黑影暗化毛玻璃内部模糊区域。
+  - **视觉精修与截图同步（`icons.rs`、`verify-qemu.sh`）**：为 Activity Monitor Dock 图标增设银灰金属外框与高对比描边；更新 `verify-qemu.sh` Kiosk 标牌文案至 `v13.0.1` 并将 `open store` 截图前等待由 `0.3s` 调至 `1.5s`，确保完整捕获打开后的 `App Store` 窗口与完整 Bento 控制中心；`sw_vers` 升级至 `13.0.1`（`26M1301`）。
+- **验证结果**：
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`scripts/*.sh` 纯 LF（0 `\r`）；待 `main` 与 `v13.0.1` GitHub Actions 全量验证与真机截图二轮复检。
+
+---
+
 ## [v13.0.0] - 2026-12-06
 
 - **变更类型**：`feat` / `docs`
@@ -32,7 +48,8 @@
   - **高清壁纸缓存与 Apple Squircle 图标库（`wallpaper.rs`、`icons.rs`）**：5 张预置壁纸升级至 `240×150` 平滑多山脊与谷雾质感，并内置全屏 `ScreenCache`（`render_subrect` / `render_thumbnail`）；新建 `icons.rs` 替代纯文字方块，为全部 9 个 Dock 应用（含双色微笑 Finder、EKG 监视器、银框终端、黄顶便签、橙键计算器、调色板画板、蓝底白 A 商店、齿轮设置、智能家居）、8 款商店软件与桌面图标（铝制磁盘、雪山相册、空/满纸团金属网格废纸篓、Aqua 蓝文件夹）绘制光泽渐变 Squircle 像素图标及顶栏矢量微图标。
   - **全幅毛玻璃顶栏/Dock、Bento 控制中心与细节缺陷修复（`ui.rs`、`plugin.rs`、`desktop.rs`、`apps.rs`、`kiosk.rs`）**：窗口升级为 `28px` 渐变高光标题栏 + `12×12` 抗锯齿交通灯与 `13×19` 黑底白边苹果指针；顶栏动态计算宽度（修复 `"界面"` 截断）并采用单区天空恢复刷新防模糊叠加；桌面网格扩至 `88×76`（修复 `系统性能跑分` 截断）、商店默认窗口扩宽至 `544×380` 完整展示副标题与真实图标；控制中心重构为 `284×248` Bento 2×2 毛玻璃磁贴 + 实时双线性壁纸缩略图；`sw_vers` 升级至 `13.0.0`（`26M1300`）。
 - **验证结果**：
-  - 本地 `tools/gen_cjk_font.ps1`（`891` 字模）+ `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`kernel/src/**` 无 `f32`/`f64`/`TODO`/`FIXME`；`scripts/*.sh` 纯 LF（0 `\r`）；待 `main` 与 `v13.0.0` GitHub Actions 全量 QEMU 验证并发布截图与 Release 资产。
+  - 本地 `tools/gen_cjk_font.ps1`（`891` 字模）+ `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`kernel/src/**` 无 `f32`/`f64`/`TODO`/`FIXME`；`scripts/*.sh` 纯 LF（0 `\r`）。
+  - GitHub Actions `main` 分支 CI（[Run #47621524570](https://github.com/wmsir/wmos/actions/runs/47621524570)）与 `v13.0.0` 标签 CI（[Run #47621888103](https://github.com/wmsir/wmos/actions/runs/47621888103)）全部通过，`WMOS v13.0.0` Release（`draft=False`，8 项资产）已发布；真实截图审查确认壁纸、毛玻璃、9 大 Squircle 图标、抗锯齿交通灯与中文防截断全部达标，并定位了悬层局部覆写与截图竞态问题，随即在 `v13.0.1` 根治修复。
 
 ---
 

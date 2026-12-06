@@ -148,7 +148,7 @@ def run_http_server() -> None:
             elif req_path == "/fleet/signage.txt":
                 body = (
                     b"WMOS Smart Kiosk Display\n"
-                    b"Welcome to WMOS v6.0.0 Commercial Signage!\n"
+                    b"Welcome to WMOS v13.0.1 Commercial Signage!\n"
                     b"All Modbus, MQTT, HTTP and OTA nodes online.\n"
                 )
                 hdr = (
@@ -628,7 +628,7 @@ if os.path.exists(sock_path):
                         break
             time.sleep(0.1)
 
-        time.sleep(0.3)
+        time.sleep(1.5)
         send_mon(s, b"screendump dist/boot-preview.ppm")
 
         for cmd in (

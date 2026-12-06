@@ -558,7 +558,10 @@ impl DesktopState {
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
                 self.fb.present_all();
             }
-            _ if need_open_or_focus || (ev == KeyEvent::Enter && self.vis[2] == WindowVis::Open) => {
+            _ if need_open_or_focus
+                || self.has_glass_overlay()
+                || (ev == KeyEvent::Enter && self.vis[2] == WindowVis::Open) =>
+            {
                 self.redraw_scene_to_backbuffer();
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
                 self.fb.present_all();
@@ -1111,7 +1114,7 @@ impl DesktopState {
 
         self.cursor.restore(&mut self.fb);
 
-        if need_full_redraw {
+        if need_full_redraw || (dirty_win.is_some() && self.has_glass_overlay()) {
             self.redraw_scene_to_backbuffer();
             self.cursor.save_and_draw(&mut self.fb, mx, my);
             self.last_mouse_pos = (mx, my);
@@ -1202,8 +1205,9 @@ impl DesktopState {
         self.last_cursor_blink = blink;
         let pal = self.theme.palette();
 
+        let overlay_active = self.has_glass_overlay();
         if self.ui_plugin != UiPluginId::Terminal && self.vis[0] == WindowVis::Open {
-            if self.any_higher_overlap(0) || self.spotlight_open || self.menu_open.is_some() {
+            if self.any_higher_overlap(0) || overlay_active {
                 // Skip direct partial overwrite under overlays
             } else {
                 let (ox, oy) = self.wins[0].client_origin();
@@ -1224,7 +1228,7 @@ impl DesktopState {
             }
         }
 
-        if blink_changed && !self.spotlight_open {
+        if blink_changed && !overlay_active {
             if self.ui_plugin == UiPluginId::Terminal
                 || (self.vis[1] == WindowVis::Open && !self.any_higher_overlap(1))
             {
@@ -1341,9 +1345,22 @@ impl DesktopState {
         self.fb.present_all();
     }
 
+    #[inline]
+    fn has_glass_overlay(&self) -> bool {
+        self.spotlight_open
+            || self.control_center_open
+            || self.launchpad_open
+            || self.menu_open.is_some()
+            || self.ctx_menu.is_some()
+            || self.toast.is_some()
+    }
+
     fn present_window_dirty(&mut self, idx: usize, mx: usize, my: usize) {
-        if self.menu_open.is_some() {
-            self.draw_open_menu();
+        if self.has_glass_overlay() {
+            self.redraw_scene_to_backbuffer();
+            self.cursor.save_and_draw(&mut self.fb, mx, my);
+            self.fb.present_all();
+            return;
         }
         self.cursor.save_and_draw(&mut self.fb, mx, my);
         self.fb
@@ -2925,7 +2942,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v13.0.0 (x86_64 Personal)",
+        "OS      : wmos v13.0.1 (x86_64 Personal)",
         pal.text_primary,
     );
     y += line_step;

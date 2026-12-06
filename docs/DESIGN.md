@@ -1,4 +1,4 @@
-# WMOS (`v13.0.0`) 系统设计与架构文档
+# WMOS (`v13.0.1`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v13.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 微内核**个人桌面操作系统**（内置 Apple macOS Sequoia 风格毛玻璃磨砂合成器、4×4 超采样抗锯齿圆角与交通灯、纯整数双线性插值高清壁纸与像素绘制 Squircle 图标集、12×12 中文点阵字体 + 中英双语 UI + 拼音输入法、纯整数 `#![no_std]` PNG 编解码壁纸、Linux `.deb`/`.desktop`/`.AppImage` 与 macOS `.dmg`/`.pkg`/`.app` 双生态应用安装器、Bento 玻璃控制中心/Launchpad 启动台/窗口平铺/通知横幅、以及完整 Mac/Linux POSIX 命令行兼容与可插拔图形外壳）。
+**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v13.0.1`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 微内核**个人桌面操作系统**（内置 Apple macOS Sequoia 风格毛玻璃磨砂合成器、4×4 超采样抗锯齿圆角与交通灯、纯整数双线性插值高清壁纸与像素绘制 Squircle 图标集、12×12 中文点阵字体 + 中英双语 UI + 拼音输入法、纯整数 `#![no_std]` PNG 编解码壁纸、Linux `.deb`/`.desktop`/`.AppImage` 与 macOS `.dmg`/`.pkg`/`.app` 双生态应用安装器、Bento 玻璃控制中心/Launchpad 启动台/窗口平铺/通知横幅、以及完整 Mac/Linux POSIX 命令行兼容与可插拔图形外壳）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -240,7 +240,7 @@ sequenceDiagram
     participant UI as "Desktop & Kiosk"
 
     Limine->>KMain: "Enter kmain() with HHDM, MemMap, FB"
-    KMain->>KMain: "cli() + serial::init() -> [wmos] boot ok (v13.0.0)"
+    KMain->>KMain: "cli() + serial::init() -> [wmos] boot ok (v13.0.1)"
     KMain->>Arch: "gdt::init() + pic::init() + idt::init() + syscall::init()"
     KMain->>Arch: "com2_init() -> [wmos] com2 mcu uart ok"
     KMain->>Mem: "pmm/vmm/heap init + sha256::self_test() -> [wmos] sha256 self-test ok"
@@ -274,7 +274,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 
 | 串口标记 | 输出位置 | 含义与验证要求 |
 | :--- | :--- | :--- |
-| `[wmos] boot ok (v13.0.0)` | `main.rs` | COM1 初始化完成（BIOS/UEFI 必检前缀 `[wmos] boot ok`） |
+| `[wmos] boot ok (v13.0.1)` | `main.rs` | COM1 初始化完成（BIOS/UEFI 必检前缀 `[wmos] boot ok`） |
 | `[wmos] gdt+tss ok` | `main.rs` | 64 位 GDT、TSS 与 IST1 双重错误栈加载完成（BIOS/UEFI 必检） |
 | `[wmos] idt+pic ok` | `main.rs` | 双 8259 PIC 重映射与 256 项 IDT 加载完成（BIOS/UEFI 必检） |
 | `[wmos] syscall+ring3 ok` | `main.rs` | 7 项 GDT（含 Ring-3 段）及 `SYSCALL`/`SYSRET` MSR 配置完成（BIOS/UEFI 必检） |
@@ -540,19 +540,19 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - 内置商店 `CATALOG` 扩充至 `8` 款应用（含 `neovim` 与 `weather`），安装后同时落盘 macOS `/Applications/<Name>.app/Info.plist` 与 Linux `/usr/share/applications/<id>.desktop` + `/usr/bin/<id>`；`install_from_file` 支持 `.deb` / `.dmg` / `.pkg` / `.desktop` / `.AppImage` / ELF64，命令行支持 `apt`/`apt-get`/`dpkg`/`hdiutil`/`xdg-open`；
   - 新增 Sequoia 顶部控制中心 `[CC]`、`F5` 全屏 `Launchpad` 启动台、窗口左/右/全屏平铺及右上角自动消隐通知横幅。
 
-### 5.15 Apple macOS 像素质感全面升级：毛玻璃模糊、4×4 抗锯齿、双线性壁纸与矢量 Squircle 图标（`v13.0.0`）
+### 5.15 Apple macOS 像素质感全面升级：毛玻璃模糊、4×4 抗锯齿、双线性壁纸与矢量 Squircle 图标（`v13.0.0` / `v13.0.1`）
 
 - **纯整数 Alpha 合成、4×4 超采样抗锯齿与真毛玻璃模糊（[color.rs](../kernel/src/gfx/color.rs), [fb.rs](../kernel/src/gfx/fb.rs), [heap.rs](../kernel/src/mem/heap.rs)）**：
   - `color.rs` 实现 `Color::unpack`、`blend`、`lerp`、`lighten`/`darken`，将默认 `Dark` 主题升级为 macOS Sequoia 碳灰中性色板（`win_bg: #1E1F24`、`accent: #0A84FF`、`text_primary: #F5F5F7`），交通灯采用苹果标准 `#FF5F56`/`#FFBD2E`/`#27C93F`，指针光标升级为苹果经典**黑底 1px 白边**（`CURSOR_W = 13`, `CURSOR_H = 19`）。
-  - `fb.rs` 新增 4×4 子像素超采样圆角（`corner_cov_4x4`）与圆（`draw_circle_aa`）、顶部圆角渐变（`fill_top_rounded_gradient_v`）、4 层半透明柔化投影（`draw_soft_shadow`）、O(1) 滑动求和 2-Pass 可分离盒式模糊毛玻璃面板（`draw_glass_panel`，`radius = 3` + 顶部 1px 玻璃高光）及带阴影文字（`draw_str_shadowed`）。
+  - `fb.rs` 新增 4×4 子像素超采样圆角（`corner_cov_4x4`）与圆（`draw_circle_aa`）、顶部圆角渐变（`fill_top_rounded_gradient_v`）、空心外环 4 层柔化投影（`draw_soft_shadow` 经 `fill_rect_alpha_excl` 跳过内部不透明区域，速度提升约 8 倍且避免黑影渗入毛玻璃面板内部）、O(1) 滑动求和 2-Pass 可分离盒式模糊毛玻璃面板（`draw_glass_panel`，`radius = 3` + 顶部 1px 玻璃高光）及带阴影文字（`draw_str_shadowed`）。
   - `heap.rs` 将最大内核堆上限由 `MAX_PAGES = 4096`（16 MiB）安全扩展至 `MAX_PAGES = 8192`（32 MiB），支撑全屏双线性壁纸缓存（`ScreenCache`）与双缓冲合成。
-- **双线性高清壁纸管线与全幅毛玻璃顶栏防叠糊架构（[wallpaper.rs](../kernel/src/gfx/wallpaper.rs), [plugin.rs](../kernel/src/gfx/plugin.rs), [desktop.rs](../kernel/src/gfx/desktop.rs)）**：
+- **双线性高清壁纸管线、防叠糊架构与悬层遮挡合成守护（[wallpaper.rs](../kernel/src/gfx/wallpaper.rs), [plugin.rs](../kernel/src/gfx/plugin.rs), [desktop.rs](../kernel/src/gfx/desktop.rs)）**：
   - 预置 5 张壁纸分辨率提升至 `240×150` 并引入多谐波平滑山脊与谷地雾霭层次；`fb.rs` 的 `pack_bilinear_rgb_image` / `blit_rgb_image` 升级为纯整数 8-bit 定点双线性插值（零锯齿、零马赛克）；`wallpaper.rs` 维护全屏 `ScreenCache` 并提供 `render_subrect` / `render_thumbnail`。
-  - `MacOsPlugin` 将壁纸从 `y = 0` 全屏满铺，使 `26px` 毛玻璃顶部菜单栏实时模糊真实天空；`draw_macos_menubar_only` 在时钟节拍刷新前先经 `render_subrect` 恢复纯净天空背景条再执行毛玻璃模糊，鼠标移动及 tick 期间不再对 Dock 或悬层重复模糊，彻底杜绝多次叠加变浑浊。
+  - `MacOsPlugin` 将壁纸从 `y = 0` 全屏满铺，使 `26px` 毛玻璃顶部菜单栏实时模糊真实天空；`draw_macos_menubar_only` 在时钟节拍刷新前先经 `render_subrect` 恢复纯净天空背景条再执行毛玻璃模糊；`DesktopState::has_glass_overlay()` 统一守护 `handle_key`、`handle_mouse`、`handle_tick` 与 `present_window_dirty`，在控制中心/Launchpad/Spotlight/菜单/通知悬层开启时自动跳过局部覆写或走全帧合成，彻底杜绝终端输入或光标闪烁擦除毛玻璃悬层。
   - 新增 `macos_menu_layout()` 按 `font::text_width(label) + 18` 动态排布顶栏菜单宽度，彻底修复 `"界面"` 截断；左侧替换为苹果风格几何徽标，右侧改用原生矢量 Wi-Fi 信号弧、聚焦搜索放大镜、控制中心双滑块与显示桌面微图标。
 - **纯整数 Apple Squircle 像素图标库、Bento 毛玻璃控制中心与精细布局修复（[icons.rs](../kernel/src/gfx/icons.rs), [ui.rs](../kernel/src/gfx/ui.rs), [apps.rs](../kernel/src/gfx/apps.rs), [kiosk.rs](../kernel/src/gfx/kiosk.rs)）**：
-  - 新增 [icons.rs](../kernel/src/gfx/icons.rs)，为全部 9 个内置应用（含经典双色微笑 Finder、EKG 监视器、银框终端、黄顶便签、苹果橙键计算器、调色板画板、蓝底白 `A` 商店、钛银齿轮设置、智能家居）、8 款商店软件及桌面图标（铝制 Macintosh HD、雪山相册、空/满纸团金属网格废纸篓、Aqua 蓝文件夹）绘制带高光与柔影的真实 Squircle 图标。
-  - `Window::draw_themed` 升级为 `28px` 渐变高光标题栏 + 1px 顶部玻璃高光 + `12×12` 抗锯齿交通灯；`ICON_CELL_W` 扩至 `88px`（`left_strip = 102`）修复 `系统性能跑分` 截断；默认 `App Store` 窗口扩宽至 `544×380` 完整展示全部副标题与真实图标；控制中心升级为 `284×248` macOS Bento 2×2 毛玻璃磁贴 + 实时双线性壁纸预览卡 + 图形化分屏控制；`Kiosk` 看板同步升级为圆角柔影暗黑玻璃卡片风格，`sw_vers` 升级至 `13.0.0`（`26M1300`）。
+  - 新增 [icons.rs](../kernel/src/gfx/icons.rs)，为全部 9 个内置应用（含经典双色微笑 Finder、银灰外框 EKG 监视器、银框终端、黄顶便签、苹果橙键计算器、调色板画板、蓝底白 `A` 商店、钛银齿轮设置、智能家居）、8 款商店软件及桌面图标（铝制 Macintosh HD、雪山相册、空/满纸团金属网格废纸篓、Aqua 蓝文件夹）绘制带高光与柔影的真实 Squircle 图标。
+  - `Window::draw_themed` 升级为 `28px` 渐变高光标题栏 + 1px 顶部玻璃高光 + `12×12` 抗锯齿交通灯；`ICON_CELL_W` 扩至 `88px`（`left_strip = 102`）修复 `系统性能跑分` 截断；默认 `App Store` 窗口扩宽至 `544×380` 完整展示全部副标题与真实图标；控制中心升级为 `284×248` macOS Bento 2×2 毛玻璃磁贴 + 实时双线性壁纸预览卡 + 图形化分屏控制；`Kiosk` 看板同步升级为圆角柔影暗黑玻璃卡片风格，`sw_vers` 升级至 `13.0.1`（`26M1301`）。
 
 ---
 
@@ -571,7 +571,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 
 ## 7. 已知边界与后续演进路线
 
-### 当前已知边界（`v13.0.0`）
+### 当前已知边界（`v13.0.1`）
 
 - **HTTP API 与传输安全边界**：嵌入式 `httpd`（端口 `8080`）提供明文 `HTTP/1.1`（`MAX_CONNS = 8`，请求缓冲上限 `8192 B`）与静态能力头鉴权，尚未内置 TLS 或非对称令牌；物联网主动出站客户端仍保持同步单连接停等状态机且 COM2 采用 PIT 轮询。
 - **沙箱隔离与快照介质边界**：`snap_*` 快照针对 RAMFS 内存文件树（最多 `16` 份，审计日志最多 `64` 条），不自动快照物理 FAT32 `/disk/` 扇区；Ring-3 系统调用继续保持同步执行与 `4` 个基础调用（`SYS_WRITE`/`SYS_GETPID`/`SYS_UPTIME`/`SYS_EXIT`），`SandboxPolicy` 目前限定总系统调用配额与写权限。

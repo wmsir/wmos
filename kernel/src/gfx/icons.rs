@@ -404,25 +404,38 @@ pub fn draw_finder_item_icon(
 }
 
 fn draw_icon_monitor(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
+    // Brushed slate-silver outer metallic rim around dark emerald oscilloscope screen
     draw_squircle_base(
         fb,
         x,
         y,
         size,
-        Color::rgb(32, 42, 54),
-        Color::rgb(14, 18, 26),
+        Color::rgb(138, 152, 168),
+        Color::rgb(74, 86, 102),
         true,
+    );
+    let pad = (size / 14).max(2);
+    let inner = size.saturating_sub(pad * 2);
+    let ir = (inner * 18 / 100).max(3);
+    fb.fill_rounded_gradient_v(
+        x + pad,
+        y + pad,
+        inner,
+        inner,
+        ir,
+        Color::rgb(26, 38, 48),
+        Color::rgb(12, 18, 26),
     );
     // Faint oscilloscope grid
     let step = (size / 4).max(6);
     for g in 1..4usize {
         fb.fill_rect_alpha(
-            x + 4,
+            x + pad + 2,
             y + g * step,
-            size.saturating_sub(8),
+            inner.saturating_sub(4),
             1,
             Color::rgb(52, 211, 153),
-            34,
+            38,
         );
     }
     // Crisp EKG pulse polyline
@@ -436,7 +449,7 @@ fn draw_icon_monitor(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
         (37, 22),
     ];
     let glow = Color::rgb(16, 185, 129);
-    let core = Color::rgb(110, 231, 183);
+    let core = Color::rgb(134, 239, 172);
     for pair in pts.windows(2) {
         let (x0, y0) = (x + sc(pair[0].0, size), y + sc(pair[0].1, size));
         let (x1, y1) = (x + sc(pair[1].0, size), y + sc(pair[1].1, size));
