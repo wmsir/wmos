@@ -51,7 +51,7 @@ pub fn draw_squircle_base(
     fb.draw_rounded_rect_outline_alpha(x, y, size, size, r, color::WHITE, 54);
 }
 
-/// Renders one of the 9 built-in macOS-style glossy squircle application icons.
+/// Renders one of the 10 built-in macOS-style glossy squircle application icons.
 pub fn draw_dock_icon(fb: &mut Framebuffer, x: usize, y: usize, size: usize, app_idx: usize) {
     match app_idx {
         0 => draw_icon_monitor(fb, x, y, size),
@@ -62,13 +62,15 @@ pub fn draw_dock_icon(fb: &mut Framebuffer, x: usize, y: usize, size: usize, app
         5 => draw_icon_paint(fb, x, y, size),
         6 => draw_icon_appstore(fb, x, y, size),
         7 => draw_icon_settings(fb, x, y, size),
-        _ => draw_icon_iot(fb, x, y, size),
+        8 => draw_icon_iot(fb, x, y, size),
+        _ => draw_icon_chrome(fb, x, y, size),
     }
 }
 
-/// Renders an icon for an installable App Store / `.app` / `.deb` / `.dmg` package.
+/// Renders an icon for an installable App Store / `.app` / `.deb` / `.dmg` / `.exe` package.
 pub fn draw_pkg_icon(fb: &mut Framebuffer, x: usize, y: usize, size: usize, pkg_id: &str) {
     match pkg_id {
+        "google-chrome" | "chrome" => draw_icon_chrome(fb, x, y, size),
         "worldclock" => {
             draw_squircle_base(
                 fb,
@@ -799,6 +801,132 @@ fn draw_icon_iot(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
         sc(6, size).max(4),
         1,
         Color::rgb(251, 191, 36),
+    );
+}
+
+/// Draws a crisp Apple-style glossy squircle icon containing a pure-integer 4-color Google Chrome wheel.
+pub fn draw_icon_chrome(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
+    draw_squircle_base(
+        fb,
+        x,
+        y,
+        size,
+        Color::rgb(252, 253, 255),
+        Color::rgb(230, 236, 245),
+        true,
+    );
+    if size < 10 {
+        return;
+    }
+
+    let cx8 = ((x * 2 + size) as i64) * 4;
+    let cy8 = ((y * 2 + size) as i64) * 4;
+    let r_out8 = (((size as i64) * 38 * 8) / 100).max(24);
+    let r_white8 = (r_out8 * 48) / 100;
+    let r_blue8 = (r_out8 * 38) / 100;
+
+    let r_out_sq = r_out8 * r_out8;
+    let r_white_sq = r_white8 * r_white8;
+    let r_blue_sq = r_blue8 * r_blue8;
+    let r_w_1000 = 1000 * r_white8;
+
+    let col_red = Color::rgb(234, 67, 53);
+    let col_yellow = Color::rgb(251, 188, 5);
+    let col_green = Color::rgb(52, 168, 83);
+    let col_white = Color::rgb(255, 255, 255);
+    let blue_top = Color::rgb(66, 133, 244);
+    let blue_bot = Color::rgb(26, 115, 232);
+
+    let fb_w = fb.width();
+    let fb_h = fb.height();
+    let pad = (size / 12).max(1);
+    let min_x = x.saturating_add(pad).min(fb_w);
+    let max_x = x.saturating_add(size.saturating_sub(pad)).min(fb_w);
+    let min_y = y.saturating_add(pad).min(fb_h);
+    let max_y = y.saturating_add(size.saturating_sub(pad)).min(fb_h);
+
+    // 4x4 subpixel supersampled Chrome aperture geometry (pure integer math, zero floats)
+    for py in min_y..max_y {
+        let py8 = (py as i64) * 8;
+        for px in min_x..max_x {
+            let px8 = (px as i64) * 8;
+            let mut sum_r = 0u32;
+            let mut sum_g = 0u32;
+            let mut sum_b = 0u32;
+            let mut hits = 0u32;
+
+            for sy in 0..4i64 {
+                let dy = py8 + sy * 2 + 1 - cy8;
+                let dy2 = dy * dy;
+                for sx in 0..4i64 {
+                    let dx = px8 + sx * 2 + 1 - cx8;
+                    let d2 = dx * dx + dy2;
+                    if d2 > r_out_sq {
+                        continue;
+                    }
+                    hits += 1;
+                    let c = if d2 <= r_blue_sq {
+                        let span = (r_blue8 * 2).max(1);
+                        let t = (((dy + r_blue8) * 255) / span).clamp(0, 255) as u8;
+                        blue_top.lerp(blue_bot, t)
+                    } else if d2 <= r_white_sq {
+                        col_white
+                    } else {
+                        // Exact 120-degree tangent pinwheel partition around inner white circle:
+                        // Wedge 1 (upper-left, c3 >= 0 && c1 < 0): Red vs Green across Line 3
+                        // Wedge 2 (right, c1 >= 0 && c2 < 0): Yellow vs Red across Line 1
+                        // Wedge 3 (bottom-left, c2 >= 0 && c3 < 0): Green vs Yellow across Line 2
+                        let c1 = dx;
+                        let c2 = -500 * dx + 866 * dy;
+                        let c3 = -500 * dx - 866 * dy;
+                        if c1 >= 0 && c2 < 0 {
+                            let s1 = -1000 * dy - r_w_1000;
+                            if s1 > 0 { col_red } else { col_yellow }
+                        } else if c2 >= 0 && c3 < 0 {
+                            let s2 = 866 * dx + 500 * dy - r_w_1000;
+                            if s2 > 0 { col_yellow } else { col_green }
+                        } else {
+                            let s3 = -866 * dx + 500 * dy - r_w_1000;
+                            if s3 > 0 { col_green } else { col_red }
+                        }
+                    };
+                    sum_r += c.r as u32;
+                    sum_g += c.g as u32;
+                    sum_b += c.b as u32;
+                }
+            }
+
+            if hits > 0 {
+                let avg = Color::rgb(
+                    ((sum_r + hits / 2) / hits) as u8,
+                    ((sum_g + hits / 2) / hits) as u8,
+                    ((sum_b + hits / 2) / hits) as u8,
+                );
+                if hits == 16 {
+                    fb.put_pixel(px, py, avg);
+                } else {
+                    let alpha = ((hits * 255 + 8) / 16) as u8;
+                    fb.blend_pixel(px, py, avg, alpha);
+                }
+            }
+        }
+    }
+
+    // Subtle specular sheen on upper-left of Chrome blue center orb
+    let cx = x + size / 2;
+    let cy = y + size / 2;
+    let hl_off = sc(2, size).max(1);
+    fb.blend_pixel(
+        cx.saturating_sub(hl_off),
+        cy.saturating_sub(hl_off),
+        color::WHITE,
+        140,
+    );
+    fb.blend_pixel(
+        cx.saturating_sub(hl_off).saturating_add(1),
+        cy.saturating_sub(hl_off),
+        color::WHITE,
+        90,
     );
 }
 

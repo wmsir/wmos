@@ -1,0 +1,2905 @@
+//! Pure-integer `#![no_std]` macOS Chrome-style native web & 4K local photo browser.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::arch::pit;
+use crate::drivers::keyboard::KeyEvent;
+use crate::fs;
+use crate::gfx::color::{self, Color, ThemePalette};
+use crate::gfx::fb::Framebuffer;
+use crate::gfx::{font, i18n};
+use crate::gfx::ui::{BORDER_W, Window};
+use crate::gfx::wallpaper;
+use crate::net::{self, httpd, tcp};
+
+const MAX_TABS: usize = 4;
+const TAB_BAR_H: usize = 24;
+const NAV_BAR_H: usize = 26;
+const BOOKMARK_BAR_H: usize = 20;
+const CHROME_TOP_H: usize = TAB_BAR_H + NAV_BAR_H + BOOKMARK_BAR_H;
+const LINE_SCROLL_PX: usize = 18;
+const MAX_PREVIEW_W: usize = 380;
+const MAX_PREVIEW_H: usize = 220;
+const MAX_OMNIBOX_BYTES: usize = 256;
+
+const BOOKMARKS: [(&str, &str, &str); 5] = [
+    ("New Tab", "新标签页", "chrome://newtab"),
+    ("Test Web", "测试网页", "http://10.0.2.2:18080/welcome.html"),
+    ("4K Photo", "4K相片", "file:///home/wmos/Pictures/sequoia_4k.jpg"),
+    ("CN Guide", "中文指南", "file:///home/wmos/Documents/cn_guide.txt"),
+    ("Version", "版本兼容", "chrome://version"),
+];
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum BrowserAction {
+    None,
+    SetWallpaper(String),
+    OpenFile(String),
+}
+
+#[derive(Clone)]
+pub enum PageBlock {
+    Heading(u8, String),
+    Paragraph(String),
+    Link { text: String, href: String },
+    Code(String),
+    Rule,
+    Image { w: usize, h: usize, pixels: Vec<Color>, source: String },
+    InfoBanner { title: String, body: String, action_url: Option<String> },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UrlBadge {
+    Local,
+    Http,
+    File,
+    TlsWarn,
+}
+
+impl UrlBadge {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Local => "LOCAL",
+            Self::Http => "HTTP",
+            Self::File => "FILE",
+            Self::TlsWarn => "TLS!",
+        }
+    }
+
+    const fn colors(self, is_light: bool) -> (Color, Color) {
+        match self {
+            Self::Local => {
+                if is_light {
+                    (Color::rgb(224, 236, 255), Color::rgb(26, 115, 232))
+                } else {
+                    (Color::rgb(34, 52, 82), Color::rgb(138, 180, 248))
+                }
+            }
+            Self::Http => {
+                if is_light {
+                    (Color::rgb(220, 246, 230), Color::rgb(24, 128, 56))
+                } else {
+                    (Color::rgb(26, 62, 42), Color::rgb(129, 201, 149))
+                }
+            }
+            Self::File => {
+                if is_light {
+                    (Color::rgb(240, 234, 214), Color::rgb(146, 92, 12))
+                } else {
+                    (Color::rgb(64, 52, 28), Color::rgb(253, 214, 99))
+                }
+            }
+            Self::TlsWarn => {
+                if is_light {
+                    (Color::rgb(252, 224, 222), Color::rgb(197, 34, 31))
+                } else {
+                    (Color::rgb(78, 34, 34), Color::rgb(242, 139, 130))
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+enum ClickTarget {
+    SwitchTab(usize),
+    CloseTab(usize),
+    NewTab,
+    Back,
+    Forward,
+    Reload,
+    Home,
+    FocusOmnibox,
+    Navigate(String),
+    SetWallpaper(String),
+    OpenFile(String),
+}
+
+#[derive(Clone)]
+struct ClickRegion {
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    target: ClickTarget,
+}
+
+impl ClickRegion {
+    #[inline]
+    fn contains(&self, px: usize, py: usize) -> bool {
+        px >= self.x
+            && px < self.x.saturating_add(self.w)
+            && py >= self.y
+            && py < self.y.saturating_add(self.h)
+    }
+}
+
+enum ParsedUrl {
+    Chrome(String),
+    File(String),
+    Https {
+        raw: String,
+        fallback_http: String,
+    },
+    Http {
+        raw: String,
+        host: String,
+        port: u16,
+        path: String,
+    },
+}
+
+struct BrowserTab {
+    url: String,
+    title: String,
+    badge: UrlBadge,
+    blocks: Vec<PageBlock>,
+    is_newtab: bool,
+    is_version: bool,
+    scroll_y: usize,
+    content_h: usize,
+    viewport_h: usize,
+    history: Vec<String>,
+    history_idx: usize,
+}
+
+impl BrowserTab {
+    fn new_empty() -> Self {
+        Self {
+            url: String::from("chrome://newtab"),
+            title: String::from("New Tab"),
+            badge: UrlBadge::Local,
+            blocks: Vec::new(),
+            is_newtab: true,
+            is_version: false,
+            scroll_y: 0,
+            content_h: 0,
+            viewport_h: 0,
+            history: alloc::vec![String::from("chrome://newtab")],
+            history_idx: 0,
+        }
+    }
+
+    fn can_back(&self) -> bool {
+        self.history_idx > 0
+    }
+
+    fn can_forward(&self) -> bool {
+        self.history_idx + 1 < self.history.len()
+    }
+}
+
+pub struct BrowserApp {
+    tabs: Vec<BrowserTab>,
+    active_tab: usize,
+    omnibox: String,
+    omnibox_cursor: usize,
+    omnibox_focused: bool,
+    proxy: Option<([u8; 4], u16)>,
+    click_regions: Vec<ClickRegion>,
+    last_screen_w: usize,
+    last_screen_h: usize,
+    last_res_tier: &'static str,
+}
+
+impl BrowserApp {
+    pub fn new() -> Self {
+        let mut app = Self {
+            tabs: alloc::vec![BrowserTab::new_empty()],
+            active_tab: 0,
+            omnibox: String::from("chrome://newtab"),
+            omnibox_cursor: "chrome://newtab".len(),
+            omnibox_focused: false,
+            proxy: None,
+            click_regions: Vec::new(),
+            last_screen_w: 1280,
+            last_screen_h: 800,
+            last_res_tier: "HD",
+        };
+        app.load_into_active("chrome://newtab", false);
+        app
+    }
+
+    pub fn navigate(&mut self, url: &str) {
+        self.load_into_active(url, true);
+        self.omnibox_focused = false;
+    }
+
+    pub fn set_proxy(&mut self, ip: [u8; 4], port: u16) {
+        self.proxy = Some((ip, port));
+    }
+
+    pub fn clear_proxy(&mut self) {
+        self.proxy = None;
+    }
+
+    pub fn proxy_str(&self) -> String {
+        match self.proxy {
+            Some((ip, port)) => format!("{}.{}.{}.{}:{}", ip[0], ip[1], ip[2], ip[3], port),
+            None => String::from("none"),
+        }
+    }
+
+    pub fn active_url(&self) -> &str {
+        self.tabs
+            .get(self.active_tab)
+            .map_or("chrome://newtab", |t| t.url.as_str())
+    }
+
+    pub fn wants_keyboard(&self) -> bool {
+        true
+    }
+
+    pub fn scroll_by(&mut self, delta_lines: isize) {
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else {
+            return;
+        };
+        let delta_px = delta_lines.saturating_mul(LINE_SCROLL_PX as isize);
+        if delta_px < 0 {
+            tab.scroll_y = tab.scroll_y.saturating_sub(delta_px.unsigned_abs());
+        } else {
+            tab.scroll_y = tab.scroll_y.saturating_add(delta_px as usize);
+        }
+        let max_scroll = tab.content_h.saturating_sub(tab.viewport_h);
+        if tab.content_h > 0 && tab.scroll_y > max_scroll {
+            tab.scroll_y = max_scroll;
+        }
+    }
+
+    pub fn handle_key(&mut self, ev: KeyEvent) -> bool {
+        match ev {
+            KeyEvent::Ctrl(b'l') => {
+                self.omnibox_focused = true;
+                self.omnibox = String::from(self.active_url());
+                self.omnibox_cursor = self.omnibox.len();
+                return true;
+            }
+            KeyEvent::Ctrl(b't') => {
+                if self.tabs.len() < MAX_TABS {
+                    self.open_new_tab();
+                    return true;
+                }
+                return false;
+            }
+            KeyEvent::Ctrl(b'w') => {
+                if self.tabs.len() > 1 {
+                    self.close_tab(self.active_tab);
+                    return true;
+                }
+                if self.active_url() != "chrome://newtab" {
+                    self.navigate("chrome://newtab");
+                    return true;
+                }
+                return false;
+            }
+            KeyEvent::Ctrl(b'r') => {
+                let url = String::from(self.active_url());
+                self.load_into_active(&url, false);
+                return true;
+            }
+            KeyEvent::Escape => {
+                if self.omnibox_focused {
+                    self.omnibox_focused = false;
+                    self.sync_omnibox_from_active();
+                    return true;
+                }
+                return false;
+            }
+            KeyEvent::Enter => {
+                if self.omnibox_focused {
+                    let target = self.omnibox.clone();
+                    self.navigate(&target);
+                    return true;
+                }
+                return false;
+            }
+            _ => {}
+        }
+
+        if self.omnibox_focused {
+            match ev {
+                KeyEvent::Backspace => {
+                    if self.omnibox_cursor > 0 && self.omnibox_cursor <= self.omnibox.len() {
+                        let prev = prev_char_boundary(&self.omnibox, self.omnibox_cursor);
+                        self.omnibox.drain(prev..self.omnibox_cursor);
+                        self.omnibox_cursor = prev;
+                        return true;
+                    }
+                    false
+                }
+                KeyEvent::Delete => {
+                    if self.omnibox_cursor < self.omnibox.len() {
+                        let next = next_char_boundary(&self.omnibox, self.omnibox_cursor);
+                        self.omnibox.drain(self.omnibox_cursor..next);
+                        return true;
+                    }
+                    false
+                }
+                KeyEvent::Left => {
+                    if self.omnibox_cursor > 0 {
+                        self.omnibox_cursor = prev_char_boundary(&self.omnibox, self.omnibox_cursor);
+                        return true;
+                    }
+                    false
+                }
+                KeyEvent::Right => {
+                    if self.omnibox_cursor < self.omnibox.len() {
+                        self.omnibox_cursor = next_char_boundary(&self.omnibox, self.omnibox_cursor);
+                        return true;
+                    }
+                    false
+                }
+                KeyEvent::Home => {
+                    if self.omnibox_cursor != 0 {
+                        self.omnibox_cursor = 0;
+                        return true;
+                    }
+                    false
+                }
+                KeyEvent::End => {
+                    if self.omnibox_cursor != self.omnibox.len() {
+                        self.omnibox_cursor = self.omnibox.len();
+                        return true;
+                    }
+                    false
+                }
+                KeyEvent::Char(b) => {
+                    if (0x20..=0x7E).contains(&b) && self.omnibox.len() < MAX_OMNIBOX_BYTES {
+                        let pos = self.omnibox_cursor.min(self.omnibox.len());
+                        self.omnibox.insert(pos, b as char);
+                        self.omnibox_cursor = pos + 1;
+                        return true;
+                    }
+                    false
+                }
+                _ => false,
+            }
+        } else {
+            match ev {
+                KeyEvent::Up => {
+                    self.scroll_by(-3);
+                    true
+                }
+                KeyEvent::Down => {
+                    self.scroll_by(3);
+                    true
+                }
+                _ => false,
+            }
+        }
+    }
+
+    pub fn handle_mouse(
+        &mut self,
+        win: &Window,
+        mx: usize,
+        my: usize,
+        just_pressed: bool,
+    ) -> (bool, BrowserAction) {
+        if !just_pressed {
+            return (false, BrowserAction::None);
+        }
+
+        let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        if mx < ox || mx >= ox + cw || my < oy || my >= oy + ch {
+            return (false, BrowserAction::None);
+        }
+
+        // First check recorded hit regions from the latest render pass (exact rendered coordinates).
+        let hit = self
+            .click_regions
+            .iter()
+            .rev()
+            .find(|r| r.contains(mx, my))
+            .map(|r| r.target.clone());
+
+        if let Some(target) = hit {
+            return self.dispatch_click_target(target);
+        }
+
+        // Deterministic chrome fallback if a click arrives before the first render pass.
+        if my < oy + CHROME_TOP_H {
+            if let Some(target) = self.chrome_fallback_hit(ox, oy, cw, mx, my) {
+                return self.dispatch_click_target(target);
+            }
+        }
+
+        if self.omnibox_focused {
+            self.omnibox_focused = false;
+            self.sync_omnibox_from_active();
+            return (true, BrowserAction::None);
+        }
+        (false, BrowserAction::None)
+    }
+
+    fn dispatch_click_target(&mut self, target: ClickTarget) -> (bool, BrowserAction) {
+        match target {
+            ClickTarget::SwitchTab(idx) => {
+                if idx < self.tabs.len() {
+                    self.active_tab = idx;
+                    self.omnibox_focused = false;
+                    self.sync_omnibox_from_active();
+                    return (true, BrowserAction::None);
+                }
+                (false, BrowserAction::None)
+            }
+            ClickTarget::CloseTab(idx) => {
+                if self.tabs.len() > 1 && idx < self.tabs.len() {
+                    self.close_tab(idx);
+                    return (true, BrowserAction::None);
+                }
+                (false, BrowserAction::None)
+            }
+            ClickTarget::NewTab => {
+                if self.tabs.len() < MAX_TABS {
+                    self.open_new_tab();
+                    return (true, BrowserAction::None);
+                }
+                (false, BrowserAction::None)
+            }
+            ClickTarget::Back => {
+                let target_url = if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    if tab.history_idx > 0 {
+                        tab.history_idx -= 1;
+                        tab.history.get(tab.history_idx).cloned()
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(u) = target_url {
+                    self.load_into_active(&u, false);
+                    self.omnibox_focused = false;
+                    return (true, BrowserAction::None);
+                }
+                (false, BrowserAction::None)
+            }
+            ClickTarget::Forward => {
+                let target_url = if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    if tab.history_idx + 1 < tab.history.len() {
+                        tab.history_idx += 1;
+                        tab.history.get(tab.history_idx).cloned()
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(u) = target_url {
+                    self.load_into_active(&u, false);
+                    self.omnibox_focused = false;
+                    return (true, BrowserAction::None);
+                }
+                (false, BrowserAction::None)
+            }
+            ClickTarget::Reload => {
+                let u = String::from(self.active_url());
+                self.load_into_active(&u, false);
+                self.omnibox_focused = false;
+                (true, BrowserAction::None)
+            }
+            ClickTarget::Home => {
+                self.navigate("chrome://newtab");
+                (true, BrowserAction::None)
+            }
+            ClickTarget::FocusOmnibox => {
+                self.omnibox_focused = true;
+                self.omnibox = String::from(self.active_url());
+                self.omnibox_cursor = self.omnibox.len();
+                (true, BrowserAction::None)
+            }
+            ClickTarget::Navigate(url) => {
+                self.navigate(&url);
+                (true, BrowserAction::None)
+            }
+            ClickTarget::SetWallpaper(source) => {
+                self.omnibox_focused = false;
+                (true, BrowserAction::SetWallpaper(source))
+            }
+            ClickTarget::OpenFile(path) => {
+                self.omnibox_focused = false;
+                (true, BrowserAction::OpenFile(path))
+            }
+        }
+    }
+
+    fn chrome_fallback_hit(
+        &self,
+        ox: usize,
+        oy: usize,
+        cw: usize,
+        mx: usize,
+        my: usize,
+    ) -> Option<ClickTarget> {
+        if my < oy + TAB_BAR_H {
+            let count = self.tabs.len().max(1);
+            let avail = cw.saturating_sub(36);
+            let tab_w = (avail / count).clamp(72, 164);
+            let mut tx = ox + 6;
+            for idx in 0..self.tabs.len() {
+                if mx >= tx && mx < tx + tab_w {
+                    if self.tabs.len() > 1 && mx >= tx + tab_w.saturating_sub(18) {
+                        return Some(ClickTarget::CloseTab(idx));
+                    }
+                    return Some(ClickTarget::SwitchTab(idx));
+                }
+                tx += tab_w + 4;
+            }
+            if self.tabs.len() < MAX_TABS && mx >= tx && mx < tx + 22 {
+                return Some(ClickTarget::NewTab);
+            }
+            return None;
+        }
+        if my < oy + TAB_BAR_H + NAV_BAR_H {
+            let nav_x = ox + 6;
+            if mx >= nav_x && mx < nav_x + 22 {
+                return Some(ClickTarget::Back);
+            }
+            if mx >= nav_x + 24 && mx < nav_x + 46 {
+                return Some(ClickTarget::Forward);
+            }
+            if mx >= nav_x + 48 && mx < nav_x + 70 {
+                return Some(ClickTarget::Reload);
+            }
+            if mx >= nav_x + 72 && mx < nav_x + 94 {
+                return Some(ClickTarget::Home);
+            }
+            if mx >= nav_x + 100 && mx < ox + cw.saturating_sub(8) {
+                return Some(ClickTarget::FocusOmnibox);
+            }
+            return None;
+        }
+        if my < oy + CHROME_TOP_H {
+            let mut bx = ox + 8;
+            for &(en, zh, url) in &BOOKMARKS {
+                let label = i18n::tr(en, zh);
+                let pw = font::text_width(label) + 12;
+                if mx >= bx && mx < bx + pw {
+                    return Some(ClickTarget::Navigate(String::from(url)));
+                }
+                bx += pw + 6;
+            }
+        }
+        None
+    }
+
+    fn open_new_tab(&mut self) {
+        if self.tabs.len() >= MAX_TABS {
+            return;
+        }
+        self.tabs.push(BrowserTab::new_empty());
+        self.active_tab = self.tabs.len() - 1;
+        self.load_into_active("chrome://newtab", false);
+        self.omnibox_focused = false;
+    }
+
+    fn close_tab(&mut self, idx: usize) {
+        if self.tabs.len() <= 1 || idx >= self.tabs.len() {
+            return;
+        }
+        self.tabs.remove(idx);
+        if self.active_tab >= self.tabs.len() {
+            self.active_tab = self.tabs.len() - 1;
+        } else if idx < self.active_tab {
+            self.active_tab -= 1;
+        }
+        self.omnibox_focused = false;
+        self.sync_omnibox_from_active();
+    }
+
+    fn sync_omnibox_from_active(&mut self) {
+        self.omnibox = String::from(self.active_url());
+        self.omnibox_cursor = self.omnibox.len();
+    }
+
+    fn load_into_active(&mut self, raw_input: &str, push_history: bool) {
+        let parsed = parse_url(raw_input);
+        let canonical = canonical_url(&parsed);
+        let proxy_cfg = self.proxy;
+        let screen_w = self.last_screen_w;
+        let screen_h = self.last_screen_h;
+        let res_tier = self.last_res_tier;
+
+        let (title, badge, blocks, is_newtab, is_version) = match &parsed {
+            ParsedUrl::Chrome(page) => {
+                match page.as_str() {
+                    "newtab" | "" => (
+                        String::from(i18n::tr("New Tab", "新标签页")),
+                        UrlBadge::Local,
+                        Vec::new(),
+                        true,
+                        false,
+                    ),
+                    "version" => (
+                        String::from(i18n::tr("Chrome Version", "版本与兼容")),
+                        UrlBadge::Local,
+                        build_version_blocks(screen_w, screen_h, res_tier, proxy_cfg),
+                        false,
+                        true,
+                    ),
+                    "bookmarks" => (
+                        String::from(i18n::tr("Bookmarks", "书签目录")),
+                        UrlBadge::Local,
+                        build_bookmarks_blocks(),
+                        false,
+                        false,
+                    ),
+                    other => (
+                        format!("chrome://{}", other),
+                        UrlBadge::Local,
+                        alloc::vec![
+                            PageBlock::Heading(1, format!("chrome://{}", other)),
+                            PageBlock::InfoBanner {
+                                title: String::from(i18n::tr(
+                                    "Unknown Internal Page",
+                                    "未知内部页面",
+                                )),
+                                body: String::from(i18n::tr(
+                                    "Supported internal pages: chrome://newtab, chrome://version, chrome://bookmarks",
+                                    "支持的内置页面: chrome://newtab, chrome://version, chrome://bookmarks",
+                                )),
+                                action_url: Some(String::from("chrome://newtab")),
+                            },
+                        ],
+                        false,
+                        false,
+                    ),
+                }
+            }
+            ParsedUrl::File(vfs_path) => {
+                let (t, b) = load_file_url(vfs_path);
+                (t, UrlBadge::File, b, false, false)
+            }
+            ParsedUrl::Https { raw, fallback_http } => {
+                if let Some((pip, pport)) = proxy_cfg {
+                    let (t, b) = load_http_via_proxy(pip, pport, raw);
+                    (t, UrlBadge::Http, b, false, false)
+                } else {
+                    let blocks = alloc::vec![
+                        PageBlock::Heading(
+                            1,
+                            String::from(i18n::tr(
+                                "HTTPS / TLS 1.3 Gateway Required",
+                                "需要 HTTP 网关代理访问 HTTPS",
+                            )),
+                        ),
+                        PageBlock::InfoBanner {
+                            title: String::from(i18n::tr(
+                                "No Bare-Metal TLS 1.3 Stack Yet",
+                                "裸机内核尚未内置 TLS 1.3 协议栈",
+                            )),
+                            body: format!(
+                                "{}\n{}\nURL: {}",
+                                i18n::tr(
+                                    "WMOS Chrome runs in #![no_std] Rust without OpenSSL/BoringSSL or CA certificate bundles.",
+                                    "WMOS Chrome 运行于 #![no_std] 纯 Rust 内核，暂未集成 TLS 1.3 与 CA 根证书库。"
+                                ),
+                                i18n::tr(
+                                    "Configure an HTTP proxy via 'chrome --proxy <ip:port>' or try plain HTTP below:",
+                                    "请在终端执行 'chrome --proxy <ip:port>' 配置代理，或点击下方尝试 HTTP 明文访问:"
+                                ),
+                                raw
+                            ),
+                            action_url: Some(fallback_http.clone()),
+                        },
+                        PageBlock::Link {
+                            text: format!(
+                                "{} {}",
+                                i18n::tr("Try plain HTTP ->", "尝试 HTTP 访问 ->"),
+                                fallback_http
+                            ),
+                            href: fallback_http.clone(),
+                        },
+                        PageBlock::Link {
+                            text: String::from(i18n::tr(
+                                "Open chrome://version for Architecture Details",
+                                "查看 chrome://version 了解架构边界与兼容说明",
+                            )),
+                            href: String::from("chrome://version"),
+                        },
+                    ];
+                    (
+                        String::from("HTTPS"),
+                        UrlBadge::TlsWarn,
+                        blocks,
+                        false,
+                        false,
+                    )
+                }
+            }
+            ParsedUrl::Http {
+                raw,
+                host,
+                port,
+                path,
+            } => {
+                let (t, badge, b) = load_http_url(raw, host, *port, path, proxy_cfg);
+                (t, badge, b, false, false)
+            }
+        };
+
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            if push_history {
+                let same_as_current = tab
+                    .history
+                    .get(tab.history_idx)
+                    .map_or(false, |h| h == &canonical);
+                if !same_as_current {
+                    tab.history.truncate(tab.history_idx + 1);
+                    tab.history.push(canonical.clone());
+                    tab.history_idx = tab.history.len() - 1;
+                }
+            }
+            tab.url = canonical;
+            tab.title = title;
+            tab.badge = badge;
+            tab.blocks = blocks;
+            tab.is_newtab = is_newtab;
+            tab.is_version = is_version;
+            tab.scroll_y = 0;
+        }
+        self.sync_omnibox_from_active();
+    }
+
+    pub fn render(&mut self, fb: &mut Framebuffer, win: &Window, pal: ThemePalette) {
+        let fb_w = fb.width();
+        let fb_h = fb.height();
+        let res_tier = fb.resolution_tier();
+        let dims_changed = fb_w != self.last_screen_w || fb_h != self.last_screen_h;
+        self.last_screen_w = fb_w;
+        self.last_screen_h = fb_h;
+        self.last_res_tier = res_tier;
+
+        if dims_changed {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                if tab.is_version {
+                    tab.blocks = build_version_blocks(fb_w, fb_h, res_tier, self.proxy);
+                }
+            }
+        }
+
+        let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        if cw < 120 || ch < CHROME_TOP_H + 24 {
+            return;
+        }
+
+        self.click_regions.clear();
+
+        let is_light = pal.win_bg.r > 180;
+        let strip_bg = if is_light {
+            Color::rgb(222, 226, 232)
+        } else {
+            Color::rgb(24, 26, 32)
+        };
+        let toolbar_bg = if is_light {
+            Color::rgb(255, 255, 255)
+        } else {
+            Color::rgb(44, 46, 54)
+        };
+        let inactive_tab_bg = if is_light {
+            Color::rgb(210, 214, 222)
+        } else {
+            Color::rgb(32, 34, 42)
+        };
+        let canvas_bg = if is_light {
+            Color::rgb(255, 255, 255)
+        } else {
+            Color::rgb(30, 32, 38)
+        };
+        let omnibox_bg = if self.omnibox_focused {
+            if is_light {
+                Color::rgb(255, 255, 255)
+            } else {
+                Color::rgb(22, 24, 30)
+            }
+        } else if is_light {
+            Color::rgb(241, 243, 246)
+        } else {
+            Color::rgb(28, 30, 36)
+        };
+        let text_primary = if is_light {
+            Color::rgb(32, 33, 36)
+        } else {
+            Color::rgb(236, 238, 244)
+        };
+        let text_muted = if is_light {
+            Color::rgb(95, 99, 104)
+        } else {
+            Color::rgb(154, 160, 172)
+        };
+        let link_col = if is_light {
+            Color::rgb(26, 115, 232)
+        } else {
+            Color::rgb(138, 180, 248)
+        };
+        let hairline = if is_light {
+            Color::rgb(214, 218, 224)
+        } else {
+            Color::rgb(62, 66, 76)
+        };
+
+        // 1. Tab Strip (top 24px)
+        fb.fill_rect(ox, oy, cw, TAB_BAR_H, strip_bg);
+        let tab_count = self.tabs.len().max(1);
+        let avail_tab_w = cw.saturating_sub(36);
+        let tab_w = (avail_tab_w / tab_count).clamp(72, 164);
+        let mut tx = ox + 6;
+        for idx in 0..self.tabs.len() {
+            let is_active = idx == self.active_tab;
+            let ty = oy + 3;
+            let th = TAB_BAR_H - 3;
+            if is_active {
+                fb.fill_top_rounded_gradient_v(tx, ty, tab_w, th, 7, toolbar_bg, toolbar_bg);
+                fb.fill_rect(tx, oy + TAB_BAR_H - 2, tab_w, 2, toolbar_bg);
+            } else {
+                fb.fill_top_rounded_gradient_v(
+                    tx,
+                    ty + 1,
+                    tab_w,
+                    th - 2,
+                    6,
+                    inactive_tab_bg,
+                    inactive_tab_bg,
+                );
+            }
+
+            // Mini 4-color Chrome accent dot on tab
+            let dot_col = if is_active {
+                Color::rgb(66, 133, 244)
+            } else {
+                text_muted
+            };
+            fb.fill_rounded_rect(tx + 7, ty + 7, 6, 6, 3, dot_col);
+
+            let close_reserve = if self.tabs.len() > 1 { 18 } else { 6 };
+            let title_max = tab_w.saturating_sub(18 + close_reserve);
+            let title_str = self.tabs[idx].title.as_str();
+            fb.draw_str_clipped(
+                tx + 17,
+                ty + 6,
+                title_max,
+                title_str,
+                if is_active { text_primary } else { text_muted },
+                None,
+            );
+
+            self.click_regions.push(ClickRegion {
+                x: tx,
+                y: ty,
+                w: tab_w,
+                h: th,
+                target: ClickTarget::SwitchTab(idx),
+            });
+
+            if self.tabs.len() > 1 {
+                let cx = tx + tab_w.saturating_sub(16);
+                let cy = ty + 4;
+                fb.draw_str(cx + 2, cy + 2, "x", text_muted, None);
+                self.click_regions.push(ClickRegion {
+                    x: cx,
+                    y: cy,
+                    w: 14,
+                    h: 14,
+                    target: ClickTarget::CloseTab(idx),
+                });
+            }
+
+            tx += tab_w + 4;
+        }
+
+        if self.tabs.len() < MAX_TABS && tx + 22 <= ox + cw {
+            let py = oy + 4;
+            fb.fill_rounded_rect(tx, py, 20, 16, 8, inactive_tab_bg);
+            fb.draw_str_centered(tx, py + 4, 20, "+", text_primary, None);
+            self.click_regions.push(ClickRegion {
+                x: tx,
+                y: py,
+                w: 20,
+                h: 16,
+                target: ClickTarget::NewTab,
+            });
+        }
+
+        // 2. Navigation Toolbar (26px below tab bar)
+        let nav_y = oy + TAB_BAR_H;
+        fb.fill_rect(ox, nav_y, cw, NAV_BAR_H, toolbar_bg);
+
+        let can_back = self.tabs.get(self.active_tab).map_or(false, |t| t.can_back());
+        let can_fwd = self
+            .tabs
+            .get(self.active_tab)
+            .map_or(false, |t| t.can_forward());
+        let nav_btn_bg = if is_light {
+            Color::rgb(238, 241, 245)
+        } else {
+            Color::rgb(56, 59, 68)
+        };
+
+        let nav_buttons: [(&str, bool, ClickTarget); 4] = [
+            ("<", can_back, ClickTarget::Back),
+            (">", can_fwd, ClickTarget::Forward),
+            ("R", true, ClickTarget::Reload),
+            ("H", true, ClickTarget::Home),
+        ];
+        for (i, (glyph, enabled, target)) in nav_buttons.into_iter().enumerate() {
+            let bx = ox + 6 + i * 24;
+            let by = nav_y + 3;
+            fb.fill_rounded_rect(bx, by, 21, 20, 10, nav_btn_bg);
+            let fg = if enabled { text_primary } else { text_muted };
+            fb.draw_str_centered(bx, by + 6, 21, glyph, fg, None);
+            self.click_regions.push(ClickRegion {
+                x: bx,
+                y: by,
+                w: 21,
+                h: 20,
+                target,
+            });
+        }
+
+        // Rounded Omnibox pill
+        let omni_x = ox + 106;
+        let omni_y = nav_y + 3;
+        let omni_w = (ox + cw).saturating_sub(omni_x + 8);
+        let omni_h = 20usize;
+        if omni_w >= 64 {
+            fb.fill_rounded_rect(omni_x, omni_y, omni_w, omni_h, 10, omnibox_bg);
+            if self.omnibox_focused {
+                fb.draw_rounded_rect_outline(
+                    omni_x,
+                    omni_y,
+                    omni_w,
+                    omni_h,
+                    10,
+                    Color::rgb(66, 133, 244),
+                );
+                if omni_w > 4 && omni_h > 4 {
+                    fb.draw_rounded_rect_outline_alpha(
+                        omni_x + 1,
+                        omni_y + 1,
+                        omni_w - 2,
+                        omni_h - 2,
+                        9,
+                        Color::rgb(66, 133, 244),
+                        160,
+                    );
+                }
+            } else {
+                fb.draw_rounded_rect_outline(omni_x, omni_y, omni_w, omni_h, 10, hairline);
+            }
+
+            let badge = self
+                .tabs
+                .get(self.active_tab)
+                .map_or(UrlBadge::Local, |t| t.badge);
+            let (badge_bg, badge_fg) = badge.colors(is_light);
+            let badge_txt = badge.label();
+            let badge_w = font::text_width(badge_txt) + 10;
+            fb.fill_rounded_rect(omni_x + 4, omni_y + 3, badge_w, 14, 7, badge_bg);
+            fb.draw_str_centered(omni_x + 4, omni_y + 6, badge_w, badge_txt, badge_fg, None);
+
+            let text_x = omni_x + badge_w + 10;
+            let text_max_w = omni_w.saturating_sub(badge_w + 18);
+            let display_str = if self.omnibox_focused {
+                self.omnibox.as_str()
+            } else {
+                self.active_url()
+            };
+
+            if self.omnibox_focused {
+                let (slice, caret_px) =
+                    visible_omnibox_slice(display_str, self.omnibox_cursor, text_max_w);
+                fb.draw_str_clipped(text_x, omni_y + 6, text_max_w, slice, text_primary, None);
+                let cx = text_x + caret_px.min(text_max_w.saturating_sub(1));
+                fb.fill_rect(cx, omni_y + 4, 2, 12, Color::rgb(66, 133, 244));
+            } else {
+                fb.draw_str_clipped(
+                    text_x,
+                    omni_y + 6,
+                    text_max_w,
+                    display_str,
+                    text_primary,
+                    None,
+                );
+            }
+
+            self.click_regions.push(ClickRegion {
+                x: omni_x,
+                y: omni_y,
+                w: omni_w,
+                h: omni_h,
+                target: ClickTarget::FocusOmnibox,
+            });
+        }
+
+        // 3. Bookmarks Bar (20px below nav toolbar)
+        let bm_y = nav_y + NAV_BAR_H;
+        fb.fill_rect(ox, bm_y, cw, BOOKMARK_BAR_H, toolbar_bg);
+        let pill_bg = if is_light {
+            Color::rgb(240, 243, 248)
+        } else {
+            Color::rgb(56, 60, 70)
+        };
+        let mut bx = ox + 8;
+        for &(en, zh, url) in &BOOKMARKS {
+            let label = i18n::tr(en, zh);
+            let pw = font::text_width(label) + 12;
+            if bx + pw > ox + cw.saturating_sub(6) {
+                break;
+            }
+            fb.fill_rounded_rect(bx, bm_y + 2, pw, 15, 7, pill_bg);
+            fb.draw_str_centered(bx, bm_y + 5, pw, label, text_primary, None);
+            self.click_regions.push(ClickRegion {
+                x: bx,
+                y: bm_y + 2,
+                w: pw,
+                h: 15,
+                target: ClickTarget::Navigate(String::from(url)),
+            });
+            bx += pw + 6;
+        }
+        fb.draw_hline(ox, bm_y + BOOKMARK_BAR_H - 1, cw, hairline);
+
+        // 4. Content Viewport
+        let vp_x = ox;
+        let vp_y = oy + CHROME_TOP_H;
+        let vp_w = cw;
+        let vp_h = ch.saturating_sub(CHROME_TOP_H);
+        fb.fill_rect(vp_x, vp_y, vp_w, vp_h, canvas_bg);
+
+        let is_newtab = self.tabs.get(self.active_tab).map_or(true, |t| t.is_newtab);
+        if is_newtab {
+            let content_h = self.render_newtab(
+                fb,
+                vp_x,
+                vp_y,
+                vp_w,
+                vp_h,
+                is_light,
+                pal,
+                text_primary,
+                text_muted,
+                hairline,
+            );
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                tab.content_h = content_h;
+                tab.viewport_h = vp_h;
+            }
+        } else {
+            self.render_blocks(
+                fb,
+                vp_x,
+                vp_y,
+                vp_w,
+                vp_h,
+                is_light,
+                pal,
+                text_primary,
+                text_muted,
+                link_col,
+                hairline,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_newtab(
+        &mut self,
+        fb: &mut Framebuffer,
+        vp_x: usize,
+        vp_y: usize,
+        vp_w: usize,
+        vp_h: usize,
+        is_light: bool,
+        pal: ThemePalette,
+        text_primary: Color,
+        text_muted: Color,
+        hairline: Color,
+    ) -> usize {
+        let scroll_y = self.tabs.get(self.active_tab).map_or(0, |t| t.scroll_y);
+        let clip_top = vp_y;
+        let clip_bot = vp_y + vp_h;
+        let mut cursor_y = 22usize;
+
+        // 4-color scaled "WMOS Chrome" wordmark (11 chars * 16px = 176px)
+        let wordmark: [(char, Color); 11] = [
+            ('W', Color::rgb(66, 133, 244)),
+            ('M', Color::rgb(234, 67, 53)),
+            ('O', Color::rgb(251, 188, 5)),
+            ('S', Color::rgb(52, 168, 83)),
+            (' ', text_primary),
+            ('C', Color::rgb(66, 133, 244)),
+            ('h', Color::rgb(234, 67, 53)),
+            ('r', Color::rgb(251, 188, 5)),
+            ('o', Color::rgb(66, 133, 244)),
+            ('m', Color::rgb(52, 168, 83)),
+            ('e', Color::rgb(234, 67, 53)),
+        ];
+        let logo_w = wordmark.len() * 16;
+        let logo_x = vp_x + vp_w.saturating_sub(logo_w) / 2;
+        if let Some(sy) = content_to_screen(vp_y, cursor_y, scroll_y, 16, clip_top, clip_bot) {
+            for (i, &(ch, col)) in wordmark.iter().enumerate() {
+                if ch != ' ' {
+                    let mut buf = [0u8; 4];
+                    let s = ch.encode_utf8(&mut buf);
+                    fb.draw_str_scaled(logo_x + i * 16, sy, s, col, None, 2);
+                }
+            }
+        }
+        cursor_y += 26;
+
+        // Subtitle
+        let subtitle = i18n::tr(
+            "Native macOS-Style Web & 4K Photo Browser",
+            "原生 macOS 风格网页与 4K 高清相片浏览器",
+        );
+        if let Some(sy) = content_to_screen(vp_y, cursor_y, scroll_y, 14, clip_top, clip_bot) {
+            fb.draw_str_centered(vp_x + 12, sy, vp_w.saturating_sub(24), subtitle, text_muted, None);
+        }
+        cursor_y += 22;
+
+        // Search / URL hint pill (click to focus omnibox)
+        let search_w = vp_w.saturating_sub(64).clamp(180, 380);
+        let search_x = vp_x + vp_w.saturating_sub(search_w) / 2;
+        let search_h = 26usize;
+        if let Some(sy) = content_to_screen(vp_y, cursor_y, scroll_y, search_h, clip_top, clip_bot) {
+            let pill_bg = if is_light {
+                Color::rgb(245, 247, 250)
+            } else {
+                pal.surface_alt
+            };
+            fb.fill_rounded_rect(search_x, sy, search_w, search_h, 13, pill_bg);
+            fb.draw_rounded_rect_outline(search_x, sy, search_w, search_h, 13, hairline);
+            let hint = i18n::tr(
+                "Click here or press Ctrl+L to enter URL...",
+                "点击此处或按 Ctrl+L 输入网址 / 本地文件路径...",
+            );
+            fb.draw_str_clipped(
+                search_x + 14,
+                sy + 9,
+                search_w.saturating_sub(28),
+                hint,
+                text_muted,
+                None,
+            );
+            self.click_regions.push(ClickRegion {
+                x: search_x,
+                y: sy,
+                w: search_w,
+                h: search_h,
+                target: ClickTarget::FocusOmnibox,
+            });
+        }
+        cursor_y += 40;
+
+        // 2x2 Quick Shortcut Tiles
+        let tiles: [(&str, &str, &str, Color); 4] = [
+            (
+                "Test Web",
+                "测试网页 (HTTP)",
+                "http://10.0.2.2:18080/welcome.html",
+                Color::rgb(66, 133, 244),
+            ),
+            (
+                "4K Photo",
+                "4K 高清相片预览",
+                "file:///home/wmos/Pictures/sequoia_4k.jpg",
+                Color::rgb(52, 168, 83),
+            ),
+            (
+                "CN Guide",
+                "中文使用指南",
+                "file:///home/wmos/Documents/cn_guide.txt",
+                Color::rgb(251, 188, 5),
+            ),
+            (
+                "Version & Compat",
+                "版本与跨平台兼容",
+                "chrome://version",
+                Color::rgb(234, 67, 53),
+            ),
+        ];
+
+        let grid_w = vp_w.saturating_sub(48).clamp(200, 440);
+        let grid_x = vp_x + vp_w.saturating_sub(grid_w) / 2;
+        let gap = 12usize;
+        let card_w = (grid_w.saturating_sub(gap)) / 2;
+        let card_h = 52usize;
+        let card_bg = if is_light {
+            Color::rgb(246, 248, 252)
+        } else {
+            pal.surface_alt
+        };
+
+        for (i, &(en, zh, url, accent)) in tiles.iter().enumerate() {
+            let col = i % 2;
+            let row = i / 2;
+            let cx = grid_x + col * (card_w + gap);
+            let cy_content = cursor_y + row * (card_h + gap);
+            if let Some(sy) = content_to_screen(vp_y, cy_content, scroll_y, card_h, clip_top, clip_bot)
+            {
+                fb.fill_rounded_rect(cx, sy, card_w, card_h, 8, card_bg);
+                fb.draw_rounded_rect_outline(cx, sy, card_w, card_h, 8, hairline);
+                fb.fill_rounded_rect(cx + 8, sy + 10, 6, card_h - 20, 3, accent);
+                let title = i18n::tr(en, zh);
+                fb.draw_str_clipped(
+                    cx + 22,
+                    sy + 12,
+                    card_w.saturating_sub(30),
+                    title,
+                    text_primary,
+                    None,
+                );
+                fb.draw_str_clipped(
+                    cx + 22,
+                    sy + 30,
+                    card_w.saturating_sub(30),
+                    url,
+                    text_muted,
+                    None,
+                );
+                self.click_regions.push(ClickRegion {
+                    x: cx,
+                    y: sy,
+                    w: card_w,
+                    h: card_h,
+                    target: ClickTarget::Navigate(String::from(url)),
+                });
+            }
+        }
+        cursor_y += 2 * (card_h + gap) + 8;
+
+        // Footer status & proxy info
+        let footer = format!(
+            "WMOS Chrome v14.0 | {}x{} ({}) | Proxy: {}",
+            self.last_screen_w,
+            self.last_screen_h,
+            self.last_res_tier,
+            self.proxy_str()
+        );
+        if let Some(sy) = content_to_screen(vp_y, cursor_y, scroll_y, 14, clip_top, clip_bot) {
+            fb.draw_str_centered(vp_x + 12, sy, vp_w.saturating_sub(24), &footer, text_muted, None);
+        }
+        cursor_y + 22
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_blocks(
+        &mut self,
+        fb: &mut Framebuffer,
+        vp_x: usize,
+        vp_y: usize,
+        vp_w: usize,
+        vp_h: usize,
+        is_light: bool,
+        pal: ThemePalette,
+        text_primary: Color,
+        text_muted: Color,
+        link_col: Color,
+        hairline: Color,
+    ) {
+        let Some(tab_scroll) = self.tabs.get(self.active_tab).map(|t| t.scroll_y) else {
+            return;
+        };
+        let blocks_len = self.tabs[self.active_tab].blocks.len();
+        let pad_x = 14usize;
+        let content_x = vp_x + pad_x;
+        let content_w = vp_w.saturating_sub(pad_x * 2 + 8);
+        let clip_top = vp_y;
+        let clip_bot = vp_y + vp_h;
+        let mut cy = 12usize;
+
+        for idx in 0..blocks_len {
+            let block = self.tabs[self.active_tab].blocks[idx].clone();
+            match block {
+                PageBlock::Heading(level, text) => {
+                    let lines = wrap_text(&text, content_w);
+                    let fg = match level {
+                        1 => pal.accent,
+                        2 => text_primary,
+                        _ => text_primary,
+                    };
+                    let step = if level == 1 { 18 } else { 16 };
+                    for line in &lines {
+                        if let Some(sy) =
+                            content_to_screen(vp_y, cy, tab_scroll, 14, clip_top, clip_bot)
+                        {
+                            fb.draw_str_clipped(content_x, sy, content_w, line, fg, None);
+                            // Crisp faux-bold stroke for headings (works on both ASCII & CJK)
+                            if level <= 2 {
+                                fb.draw_str_clipped(content_x + 1, sy, content_w, line, fg, None);
+                            }
+                        }
+                        cy += step;
+                    }
+                    if level == 1 {
+                        if let Some(sy) =
+                            content_to_screen(vp_y, cy, tab_scroll, 2, clip_top, clip_bot)
+                        {
+                            fb.draw_hline(content_x, sy, content_w, hairline);
+                        }
+                        cy += 8;
+                    } else {
+                        cy += 4;
+                    }
+                }
+                PageBlock::Paragraph(text) => {
+                    let lines = wrap_text(&text, content_w);
+                    for line in &lines {
+                        if let Some(sy) =
+                            content_to_screen(vp_y, cy, tab_scroll, 14, clip_top, clip_bot)
+                        {
+                            fb.draw_str_clipped(
+                                content_x,
+                                sy,
+                                content_w,
+                                line,
+                                text_primary,
+                                None,
+                            );
+                        }
+                        cy += 15;
+                    }
+                    cy += 5;
+                }
+                PageBlock::Link { text, href } => {
+                    let lines = wrap_text(&text, content_w);
+                    for line in &lines {
+                        let lw = font::text_width(line).min(content_w);
+                        if let Some(sy) =
+                            content_to_screen(vp_y, cy, tab_scroll, 14, clip_top, clip_bot)
+                        {
+                            fb.draw_str_clipped(content_x, sy, content_w, line, link_col, None);
+                            fb.draw_hline(content_x, sy + 10, lw, link_col);
+                            self.click_regions.push(ClickRegion {
+                                x: content_x,
+                                y: sy,
+                                w: lw.max(24),
+                                h: 14,
+                                target: ClickTarget::Navigate(href.clone()),
+                            });
+                        }
+                        cy += 16;
+                    }
+                    cy += 3;
+                }
+                PageBlock::Code(text) => {
+                    let code_w = content_w.saturating_sub(16);
+                    let mut wrapped = Vec::new();
+                    for raw_line in text.lines() {
+                        let mut parts = wrap_text(raw_line, code_w);
+                        if parts.is_empty() {
+                            parts.push(String::new());
+                        }
+                        wrapped.extend(parts);
+                    }
+                    if wrapped.is_empty() {
+                        wrapped.push(String::new());
+                    }
+                    let box_h = wrapped.len() * 14 + 12;
+                    let code_bg = if is_light {
+                        Color::rgb(242, 245, 250)
+                    } else {
+                        pal.term_bg
+                    };
+                    let code_fg = if is_light {
+                        Color::rgb(18, 98, 66)
+                    } else {
+                        color::TERM_GREEN
+                    };
+
+                    draw_clipped_box(
+                        fb,
+                        content_x,
+                        vp_y,
+                        cy,
+                        tab_scroll,
+                        content_w,
+                        box_h,
+                        code_bg,
+                        hairline,
+                        clip_top,
+                        clip_bot,
+                    );
+
+                    let mut ly = cy + 6;
+                    for line in &wrapped {
+                        if let Some(sy) =
+                            content_to_screen(vp_y, ly, tab_scroll, 12, clip_top, clip_bot)
+                        {
+                            fb.draw_str_clipped(
+                                content_x + 8,
+                                sy,
+                                code_w,
+                                line,
+                                code_fg,
+                                None,
+                            );
+                        }
+                        ly += 14;
+                    }
+                    cy += box_h + 8;
+                }
+                PageBlock::Rule => {
+                    if let Some(sy) =
+                        content_to_screen(vp_y, cy + 4, tab_scroll, 2, clip_top, clip_bot)
+                    {
+                        fb.draw_hline(content_x, sy, content_w, hairline);
+                    }
+                    cy += 12;
+                }
+                PageBlock::Image {
+                    w,
+                    h,
+                    pixels,
+                    source,
+                } => {
+                    let (disp_w, disp_h) = fit_aspect(w, h, content_w.min(420), MAX_PREVIEW_H);
+                    let frame_h = disp_h + 4;
+                    let screen_top = (vp_y as isize) + (cy as isize) - (tab_scroll as isize);
+                    let screen_bot = screen_top + (frame_h as isize);
+                    if screen_bot > clip_top as isize && screen_top < clip_bot as isize {
+                        let vis_top = screen_top.max(clip_top as isize) as usize;
+                        let vis_bot = screen_bot.min(clip_bot as isize) as usize;
+                        if vis_bot > vis_top {
+                            fb.fill_rect(
+                                content_x,
+                                vis_top,
+                                disp_w + 4,
+                                vis_bot - vis_top,
+                                hairline,
+                            );
+                        }
+                        blit_image_clipped(
+                            fb,
+                            content_x + 2,
+                            screen_top + 2,
+                            disp_w,
+                            disp_h,
+                            w,
+                            h,
+                            &pixels,
+                            clip_top,
+                            clip_bot,
+                        );
+                    }
+                    cy += frame_h + 8;
+
+                    // [Set as Wallpaper] / [设为桌面壁纸] action pill
+                    let btn_label = i18n::tr("Set as Wallpaper", "设为桌面壁纸");
+                    let btn_w = font::text_width(btn_label) + 20;
+                    let btn_h = 22usize;
+                    if let Some(sy) =
+                        content_to_screen(vp_y, cy, tab_scroll, btn_h, clip_top, clip_bot)
+                    {
+                        fb.fill_rounded_rect(
+                            content_x,
+                            sy,
+                            btn_w,
+                            btn_h,
+                            11,
+                            Color::rgb(26, 115, 232),
+                        );
+                        fb.draw_str_centered(
+                            content_x,
+                            sy + 7,
+                            btn_w,
+                            btn_label,
+                            color::WHITE,
+                            None,
+                        );
+                        self.click_regions.push(ClickRegion {
+                            x: content_x,
+                            y: sy,
+                            w: btn_w,
+                            h: btn_h,
+                            target: ClickTarget::SetWallpaper(source.clone()),
+                        });
+                        let src_x = content_x + btn_w + 10;
+                        let src_max = content_w.saturating_sub(btn_w + 12);
+                        if src_max > 24 {
+                            fb.draw_str_clipped(src_x, sy + 7, src_max, &source, text_muted, None);
+                        }
+                    }
+                    cy += btn_h + 12;
+                }
+                PageBlock::InfoBanner {
+                    title,
+                    body,
+                    action_url,
+                } => {
+                    let inner_w = content_w.saturating_sub(24);
+                    let mut body_lines = Vec::new();
+                    for raw_l in body.lines() {
+                        body_lines.extend(wrap_text(raw_l, inner_w));
+                    }
+                    let has_action = action_url.is_some();
+                    let box_h = 10 + 16 + body_lines.len() * 15 + if has_action { 30 } else { 8 };
+                    let card_bg = if is_light {
+                        Color::rgb(244, 247, 252)
+                    } else {
+                        pal.surface_alt
+                    };
+                    let accent = if title.contains("TLS")
+                        || title.contains("Error")
+                        || title.contains("Failed")
+                        || title.contains("失败")
+                    {
+                        Color::rgb(234, 67, 53)
+                    } else {
+                        Color::rgb(26, 115, 232)
+                    };
+
+                    draw_clipped_box(
+                        fb,
+                        content_x,
+                        vp_y,
+                        cy,
+                        tab_scroll,
+                        content_w,
+                        box_h,
+                        card_bg,
+                        hairline,
+                        clip_top,
+                        clip_bot,
+                    );
+                    draw_clipped_bar(
+                        fb,
+                        content_x,
+                        vp_y,
+                        cy,
+                        tab_scroll,
+                        4,
+                        box_h,
+                        accent,
+                        clip_top,
+                        clip_bot,
+                    );
+
+                    let mut by = cy + 8;
+                    if let Some(sy) =
+                        content_to_screen(vp_y, by, tab_scroll, 14, clip_top, clip_bot)
+                    {
+                        fb.draw_str_clipped(content_x + 12, sy, inner_w, &title, accent, None);
+                        fb.draw_str_clipped(content_x + 13, sy, inner_w, &title, accent, None);
+                    }
+                    by += 18;
+                    for line in &body_lines {
+                        if let Some(sy) =
+                            content_to_screen(vp_y, by, tab_scroll, 14, clip_top, clip_bot)
+                        {
+                            fb.draw_str_clipped(
+                                content_x + 12,
+                                sy,
+                                inner_w,
+                                line,
+                                text_primary,
+                                None,
+                            );
+                        }
+                        by += 15;
+                    }
+                    if let Some(act_url) = action_url {
+                        by += 4;
+                        let (btn_txt, target) = if let Some(path) = act_url.strip_prefix("openfile:") {
+                            (
+                                i18n::tr("Open in TextEdit", "在文本编辑器中打开"),
+                                ClickTarget::OpenFile(String::from(path)),
+                            )
+                        } else {
+                            (
+                                i18n::tr("Open Action Link", "点击打开链接"),
+                                ClickTarget::Navigate(act_url),
+                            )
+                        };
+                        let bw = font::text_width(btn_txt) + 18;
+                        if let Some(sy) =
+                            content_to_screen(vp_y, by, tab_scroll, 20, clip_top, clip_bot)
+                        {
+                            fb.fill_rounded_rect(content_x + 12, sy, bw, 20, 10, accent);
+                            fb.draw_str_centered(
+                                content_x + 12,
+                                sy + 6,
+                                bw,
+                                btn_txt,
+                                color::WHITE,
+                                None,
+                            );
+                            self.click_regions.push(ClickRegion {
+                                x: content_x + 12,
+                                y: sy,
+                                w: bw,
+                                h: 20,
+                                target,
+                            });
+                        }
+                    }
+                    cy += box_h + 10;
+                }
+            }
+        }
+
+        let total_h = cy + 12;
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.content_h = total_h;
+            tab.viewport_h = vp_h;
+            let max_scroll = total_h.saturating_sub(vp_h);
+            if tab.scroll_y > max_scroll {
+                tab.scroll_y = max_scroll;
+            }
+        }
+
+        // Scrollbar thumb when content overflows viewport
+        if total_h > vp_h && vp_h > 20 {
+            let track_x = vp_x + vp_w.saturating_sub(6);
+            let track_h = vp_h.saturating_sub(8);
+            let thumb_h = ((vp_h * track_h) / total_h).clamp(18, track_h);
+            let max_s = total_h.saturating_sub(vp_h).max(1);
+            let cur_s = self.tabs[self.active_tab].scroll_y.min(max_s);
+            let thumb_y = vp_y + 4 + ((cur_s * (track_h - thumb_h)) / max_s);
+            fb.fill_rounded_rect(track_x, thumb_y, 4, thumb_h, 2, text_muted);
+        }
+    }
+}
+
+fn content_to_screen(
+    vp_y: usize,
+    content_y: usize,
+    scroll_y: usize,
+    elem_h: usize,
+    clip_top: usize,
+    clip_bot: usize,
+) -> Option<usize> {
+    let sy = (vp_y as isize) + (content_y as isize) - (scroll_y as isize);
+    if sy >= clip_top as isize && sy + (elem_h as isize) <= clip_bot as isize {
+        Some(sy as usize)
+    } else {
+        None
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_clipped_box(
+    fb: &mut Framebuffer,
+    x: usize,
+    vp_y: usize,
+    content_y: usize,
+    scroll_y: usize,
+    w: usize,
+    h: usize,
+    fill: Color,
+    border: Color,
+    clip_top: usize,
+    clip_bot: usize,
+) {
+    let top = (vp_y as isize) + (content_y as isize) - (scroll_y as isize);
+    let bot = top + (h as isize);
+    if bot <= clip_top as isize || top >= clip_bot as isize {
+        return;
+    }
+    if top >= clip_top as isize && bot <= clip_bot as isize {
+        fb.fill_rounded_rect(x, top as usize, w, h, 6, fill);
+        fb.draw_rounded_rect_outline(x, top as usize, w, h, 6, border);
+    } else {
+        let vy0 = top.max(clip_top as isize) as usize;
+        let vy1 = bot.min(clip_bot as isize) as usize;
+        if vy1 > vy0 {
+            fb.fill_rect(x, vy0, w, vy1 - vy0, fill);
+            fb.draw_vline(x, vy0, vy1 - vy0, border);
+            fb.draw_vline(x + w.saturating_sub(1), vy0, vy1 - vy0, border);
+            if top >= clip_top as isize {
+                fb.draw_hline(x, vy0, w, border);
+            }
+            if bot <= clip_bot as isize {
+                fb.draw_hline(x, vy1 - 1, w, border);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_clipped_bar(
+    fb: &mut Framebuffer,
+    x: usize,
+    vp_y: usize,
+    content_y: usize,
+    scroll_y: usize,
+    w: usize,
+    h: usize,
+    col: Color,
+    clip_top: usize,
+    clip_bot: usize,
+) {
+    let top = (vp_y as isize) + (content_y as isize) - (scroll_y as isize);
+    let bot = top + (h as isize);
+    if bot <= clip_top as isize || top >= clip_bot as isize {
+        return;
+    }
+    let vy0 = top.max(clip_top as isize) as usize;
+    let vy1 = bot.min(clip_bot as isize) as usize;
+    if vy1 > vy0 {
+        fb.fill_rect(x, vy0, w, vy1 - vy0, col);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn blit_image_clipped(
+    fb: &mut Framebuffer,
+    dx: usize,
+    dy: isize,
+    dw: usize,
+    dh: usize,
+    img_w: usize,
+    img_h: usize,
+    pixels: &[Color],
+    clip_top: usize,
+    clip_bot: usize,
+) {
+    if dw == 0 || dh == 0 || img_w == 0 || img_h == 0 || pixels.len() < img_w.saturating_mul(img_h) {
+        return;
+    }
+    let y0 = dy.max(clip_top as isize);
+    let y1 = (dy + dh as isize).min(clip_bot as isize);
+    if y0 >= y1 {
+        return;
+    }
+    let fb_w = fb.width();
+    let x_end = dx.saturating_add(dw).min(fb_w);
+    if dx >= x_end {
+        return;
+    }
+    let draw_w = x_end - dx;
+    for py_i in y0..y1 {
+        let local_y = (py_i - dy) as usize;
+        let sy = (((local_y as u64) * (img_h as u64)) / (dh as u64))
+            .min((img_h - 1) as u64) as usize;
+        let row_off = sy * img_w;
+        let py = py_i as usize;
+        for px_off in 0..draw_w {
+            let sx = (((px_off as u64) * (img_w as u64)) / (dw as u64))
+                .min((img_w - 1) as u64) as usize;
+            fb.put_pixel(dx + px_off, py, pixels[row_off + sx]);
+        }
+    }
+}
+
+fn fit_aspect(src_w: usize, src_h: usize, max_w: usize, max_h: usize) -> (usize, usize) {
+    if src_w == 0 || src_h == 0 || max_w == 0 || max_h == 0 {
+        return (1, 1);
+    }
+    if src_w <= max_w && src_h <= max_h {
+        return (src_w, src_h);
+    }
+    if (src_w as u64) * (max_h as u64) >= (max_w as u64) * (src_h as u64) {
+        let w = max_w.max(1);
+        let h = (((src_h as u64) * (w as u64)) / (src_w as u64)).max(1) as usize;
+        (w, h.min(max_h))
+    } else {
+        let h = max_h.max(1);
+        let w = (((src_w as u64) * (h as u64)) / (src_h as u64)).max(1) as usize;
+        (w.min(max_w), h)
+    }
+}
+
+fn downsample_image(
+    src_w: usize,
+    src_h: usize,
+    src_pixels: &[Color],
+    max_w: usize,
+    max_h: usize,
+) -> (usize, usize, Vec<Color>) {
+    let (dst_w, dst_h) = fit_aspect(src_w, src_h, max_w, max_h);
+    if dst_w == src_w && dst_h == src_h {
+        return (dst_w, dst_h, src_pixels.to_vec());
+    }
+    let mut out = Vec::with_capacity(dst_w * dst_h);
+    for dy in 0..dst_h {
+        let sy = (((dy as u64) * (src_h as u64)) / (dst_h as u64))
+            .min(src_h.saturating_sub(1) as u64) as usize;
+        let row = sy * src_w;
+        for dx in 0..dst_w {
+            let sx = (((dx as u64) * (src_w as u64)) / (dst_w as u64))
+                .min(src_w.saturating_sub(1) as u64) as usize;
+            out.push(src_pixels[row + sx]);
+        }
+    }
+    (dst_w, dst_h, out)
+}
+
+fn prev_char_boundary(s: &str, idx: usize) -> usize {
+    let mut i = idx.min(s.len()).saturating_sub(1);
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+fn next_char_boundary(s: &str, idx: usize) -> usize {
+    if idx >= s.len() {
+        return s.len();
+    }
+    let mut i = idx + 1;
+    while i < s.len() && !s.is_char_boundary(i) {
+        i += 1;
+    }
+    i
+}
+
+fn visible_omnibox_slice(s: &str, cursor: usize, max_w: usize) -> (&str, usize) {
+    let clamped_cursor = cursor.min(s.len());
+    let prefix = &s[..clamped_cursor];
+    let prefix_w = font::text_width(prefix);
+    if prefix_w <= max_w.saturating_sub(4) {
+        return (s, prefix_w);
+    }
+    // Shift start forward until cursor sits inside visible width
+    let mut start = 0usize;
+    let target_w = max_w.saturating_sub(8);
+    while start < clamped_cursor && font::text_width(&s[start..clamped_cursor]) > target_w {
+        start = next_char_boundary(s, start);
+    }
+    (&s[start..], font::text_width(&s[start..clamped_cursor]))
+}
+
+fn wrap_text(s: &str, max_w: usize) -> Vec<String> {
+    if max_w < 16 {
+        return alloc::vec![String::from(s)];
+    }
+    let mut out = Vec::new();
+    let mut line = String::new();
+    let mut line_w = 0usize;
+
+    for ch in s.chars() {
+        if ch == '\r' {
+            continue;
+        }
+        if ch == '\n' {
+            out.push(line);
+            line = String::new();
+            line_w = 0;
+            continue;
+        }
+        let cw = font::char_width(ch);
+        if line_w + cw > max_w && !line.is_empty() {
+            // Try breaking cleanly at the last ASCII space for readable English wrapping
+            if ch != ' ' && (ch as u32) <= 0x7E {
+                if let Some(sp_idx) = line.rfind(' ') {
+                    if sp_idx > 0 {
+                        let tail = String::from(&line[sp_idx + 1..]);
+                        line.truncate(sp_idx);
+                        out.push(line);
+                        line = tail;
+                        line.push(ch);
+                        line_w = font::text_width(&line);
+                        continue;
+                    }
+                }
+            }
+            out.push(line);
+            line = String::new();
+            line_w = 0;
+            if ch == ' ' {
+                continue;
+            }
+        }
+        line.push(ch);
+        line_w += cw;
+    }
+    if !line.is_empty() || out.is_empty() {
+        out.push(line);
+    }
+    out
+}
+
+fn parse_url(raw_input: &str) -> ParsedUrl {
+    let trimmed = raw_input.trim();
+    if trimmed.is_empty() {
+        return ParsedUrl::Chrome(String::from("newtab"));
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if low.starts_with("chrome://") {
+        let rest = trimmed[9..].trim_matches('/').to_ascii_lowercase();
+        return ParsedUrl::Chrome(rest);
+    }
+    if low.starts_with("file://") {
+        let rest = trimmed[7..].trim_start_matches('/');
+        return ParsedUrl::File(String::from(rest));
+    }
+    if trimmed.starts_with('/') {
+        return ParsedUrl::File(String::from(trimmed.trim_start_matches('/')));
+    }
+    if low.starts_with("https://") {
+        let rest = &trimmed[8..];
+        return ParsedUrl::Https {
+            raw: String::from(trimmed),
+            fallback_http: format!("http://{}", rest),
+        };
+    }
+
+    let without_scheme = if low.starts_with("http://") {
+        &trimmed[7..]
+    } else {
+        trimmed
+    };
+    let (authority, path_part) = match without_scheme.find('/') {
+        Some(pos) => (&without_scheme[..pos], &without_scheme[pos..]),
+        None => (without_scheme, "/"),
+    };
+    let (host, port) = match authority.rfind(':') {
+        Some(colon) => {
+            let p_str = &authority[colon + 1..];
+            if let Ok(p) = p_str.parse::<u16>() {
+                (&authority[..colon], p)
+            } else {
+                (authority, 80u16)
+            }
+        }
+        None => (authority, 80u16),
+    };
+    let clean_host = if host.is_empty() { "127.0.0.1" } else { host };
+    let clean_path = if path_part.is_empty() { "/" } else { path_part };
+    let canonical_raw = if port == 80 {
+        format!("http://{}{}", clean_host, clean_path)
+    } else {
+        format!("http://{}:{}{}", clean_host, port, clean_path)
+    };
+    ParsedUrl::Http {
+        raw: canonical_raw,
+        host: String::from(clean_host),
+        port,
+        path: String::from(clean_path),
+    }
+}
+
+fn canonical_url(parsed: &ParsedUrl) -> String {
+    match parsed {
+        ParsedUrl::Chrome(p) => {
+            if p.is_empty() {
+                String::from("chrome://newtab")
+            } else {
+                format!("chrome://{}", p)
+            }
+        }
+        ParsedUrl::File(p) => format!("file:///{}", p.trim_start_matches('/')),
+        ParsedUrl::Https { raw, .. } => raw.clone(),
+        ParsedUrl::Http { raw, .. } => raw.clone(),
+    }
+}
+
+fn build_version_blocks(
+    screen_w: usize,
+    screen_h: usize,
+    res_tier: &'static str,
+    proxy: Option<([u8; 4], u16)>,
+) -> Vec<PageBlock> {
+    let proxy_label = match proxy {
+        Some((ip, port)) => format!("{}.{}.{}.{}:{}", ip[0], ip[1], ip[2], ip[3], port),
+        None => String::from("none (direct HTTP/1.0)"),
+    };
+    let cfg = net::config();
+    alloc::vec![
+        PageBlock::Heading(1, String::from("WMOS Chrome Engine v14.0")),
+        PageBlock::Paragraph(String::from(i18n::tr(
+            "Pure Rust #![no_std] macOS-style browser with native HTTP/1.0, HTML parser, RFC-1035 UDP DNS resolver, and 4K Photo viewer (JPEG/PNG/GIF/BMP/TGA/PPM).",
+            "纯 Rust #![no_std] macOS 风格浏览器，内置 HTTP/1.0 客户端、HTML 解析器、RFC-1035 UDP DNS 解析器与 4K 高清相片解码器 (JPEG/PNG/GIF/BMP/TGA/PPM)。"
+        ))),
+        PageBlock::Code(format!(
+            "Engine:      WMOS Chrome v14.0 (x86_64 bare-metal, zero-float)\n\
+             Display:     {}x{} ({})\n\
+             IPv4 Stack:  {}.{}.{}.{} (GW {}.{}.{}.{})\n\
+             HTTP Proxy:  {}\n\
+             Uptime:      {}s",
+            screen_w,
+            screen_h,
+            res_tier,
+            cfg.ip[0],
+            cfg.ip[1],
+            cfg.ip[2],
+            cfg.ip[3],
+            cfg.gateway[0],
+            cfg.gateway[1],
+            cfg.gateway[2],
+            cfg.gateway[3],
+            proxy_label,
+            pit::uptime_secs(),
+        )),
+        PageBlock::Heading(
+            2,
+            String::from(i18n::tr(
+                "Cross-Platform Package Compatibility",
+                "跨平台软件包兼容矩阵"
+            )),
+        ),
+        PageBlock::Paragraph(String::from(
+            "- Linux:   .deb / .AppImage / .desktop / ELF64  (via 'apt install google-chrome')"
+        )),
+        PageBlock::Paragraph(String::from(
+            "- macOS:   .dmg / .pkg / .app Info.plist        (via 'brew install google-chrome')"
+        )),
+        PageBlock::Paragraph(String::from(
+            "- Windows: .exe / .msi -> Program Files/        (via 'winget install Google.Chrome')"
+        )),
+        PageBlock::Rule,
+        PageBlock::InfoBanner {
+            title: String::from(i18n::tr(
+                "Technical Boundary (Honest Architecture Note)",
+                "技术边界说明 (诚实架构声明)"
+            )),
+            body: String::from(i18n::tr(
+                "Unmodified 300MB Linux/macOS/Windows Chromium binaries require ~300 host OS syscalls, GPU Skia/Vulkan compositing, V8 JIT, and TLS 1.3. WMOS ships this native Rust Chrome-UI engine instead; HTTPS sites require an external HTTP gateway proxy configured via 'chrome --proxy <ip:port>'.",
+                "未经修改的 300MB Linux/macOS/Windows 原版 Chromium 二进制依赖约 300 个宿主系统调用、GPU Skia 合成、V8 JIT 与 TLS 1.3。WMOS 内置本纯 Rust Chrome 引擎作为原生替代；访问 HTTPS 站点需通过 'chrome --proxy <ip:port>' 配置外部 HTTP 网关代理。"
+            )),
+            action_url: Some(String::from("chrome://bookmarks")),
+        },
+    ]
+}
+
+fn build_bookmarks_blocks() -> Vec<PageBlock> {
+    let mut blocks = alloc::vec![
+        PageBlock::Heading(
+            1,
+            String::from(i18n::tr("WMOS Chrome Bookmarks", "WMOS Chrome 书签目录")),
+        ),
+        PageBlock::Paragraph(String::from(i18n::tr(
+            "Click any bookmark below to open local 4K photos, UTF-8 guides, or HTTP web pages:",
+            "点击以下任意书签即可打开本地 4K 相片、中文指南或 HTTP 网页:"
+        ))),
+    ];
+    for &(en, zh, url) in &BOOKMARKS {
+        blocks.push(PageBlock::Link {
+            text: format!("{}  —  {}", i18n::tr(en, zh), url),
+            href: String::from(url),
+        });
+    }
+    blocks.push(PageBlock::Rule);
+    blocks.push(PageBlock::Link {
+        text: String::from("Local Alpine Sunset JPEG — file:///home/wmos/Pictures/alpine_sunset.jpg"),
+        href: String::from("file:///home/wmos/Pictures/alpine_sunset.jpg"),
+    });
+    blocks.push(PageBlock::Link {
+        text: String::from("Local Cupertino PNG — file:///home/wmos/Pictures/cupertino.png"),
+        href: String::from("file:///home/wmos/Pictures/cupertino.png"),
+    });
+    blocks.push(PageBlock::Link {
+        text: String::from("Local Ocean Wave GIF — file:///home/wmos/Pictures/ocean_wave.gif"),
+        href: String::from("file:///home/wmos/Pictures/ocean_wave.gif"),
+    });
+    blocks.push(PageBlock::Link {
+        text: String::from("Local Loopback Status — http://127.0.0.1/"),
+        href: String::from("http://127.0.0.1/"),
+    });
+    blocks
+}
+
+fn load_file_url(vfs_path: &str) -> (String, Vec<PageBlock>) {
+    let norm = vfs_path.trim().trim_start_matches('/');
+    let filename = norm.rsplit('/').next().unwrap_or(norm);
+    let Some(bytes) = fs::read(norm) else {
+        return (
+            String::from("File Not Found"),
+            alloc::vec![
+                PageBlock::Heading(1, format!("file:///{}", norm)),
+                PageBlock::InfoBanner {
+                    title: String::from(i18n::tr("Local File Not Found", "未找到本地文件")),
+                    body: format!("Cannot read '{}' from RAMFS or /disk.", norm),
+                    action_url: Some(String::from("chrome://bookmarks")),
+                },
+            ],
+        );
+    };
+
+    if wallpaper::is_image_path(norm) || looks_like_image(&bytes) {
+        return match wallpaper::decode_image(&bytes) {
+            Ok(img) => {
+                let (pw, ph, preview) =
+                    downsample_image(img.width, img.height, &img.pixels, MAX_PREVIEW_W, MAX_PREVIEW_H);
+                let heading = format!("{} ({} {}x{})", filename, img.format, img.src_width, img.src_height);
+                (
+                    String::from(filename),
+                    alloc::vec![
+                        PageBlock::Heading(2, heading),
+                        PageBlock::Image {
+                            w: pw,
+                            h: ph,
+                            pixels: preview,
+                            source: String::from(norm),
+                        },
+                        PageBlock::Paragraph(format!(
+                            "{}: {} bytes | {}: {}x{} | {}: {}x{}",
+                            i18n::tr("File Size", "文件大小"),
+                            bytes.len(),
+                            i18n::tr("Source", "原始分辨率"),
+                            img.src_width,
+                            img.src_height,
+                            i18n::tr("Preview", "预览尺寸"),
+                            pw,
+                            ph
+                        )),
+                    ],
+                )
+            }
+            Err(err) => (
+                String::from(filename),
+                alloc::vec![
+                    PageBlock::Heading(2, String::from(filename)),
+                    PageBlock::InfoBanner {
+                        title: String::from(i18n::tr("Photo Decode Error", "图片解码失败")),
+                        body: String::from(err),
+                        action_url: Some(String::from("chrome://bookmarks")),
+                    },
+                ],
+            ),
+        };
+    }
+
+    let low = norm.to_ascii_lowercase();
+    let text = String::from_utf8_lossy(&bytes);
+    if low.ends_with(".html") || low.ends_with(".htm") {
+        let base = format!("file:///{}", norm);
+        let (title_opt, blocks) = parse_html(&text, Some(&base));
+        return (title_opt.unwrap_or_else(|| String::from(filename)), blocks);
+    }
+
+    // Plain UTF-8 text document
+    let mut blocks = alloc::vec![
+        PageBlock::Heading(2, format!("{} ({} bytes)", filename, bytes.len())),
+        PageBlock::InfoBanner {
+            title: String::from(i18n::tr("Local UTF-8 Document", "本地 UTF-8 文本文件")),
+            body: format!("Path: /{}", norm),
+            action_url: Some(format!("openfile:{}", norm)),
+        },
+    ];
+    let mut code_chunk = String::new();
+    let mut line_count = 0usize;
+    for line in text.lines() {
+        if line_count >= 120 {
+            blocks.push(PageBlock::Paragraph(String::from(
+                "... (truncated at 120 lines; click Open in TextEdit for full file)",
+            )));
+            break;
+        }
+        if !code_chunk.is_empty() {
+            code_chunk.push('\n');
+        }
+        code_chunk.push_str(line);
+        line_count += 1;
+    }
+    if !code_chunk.is_empty() {
+        blocks.push(PageBlock::Code(code_chunk));
+    }
+    (String::from(filename), blocks)
+}
+
+fn load_http_via_proxy(proxy_ip: [u8; 4], proxy_port: u16, full_url: &str) -> (String, Vec<PageBlock>) {
+    match tcp::http_get_body(proxy_ip, proxy_port, full_url) {
+        Ok(bytes) => {
+            crate::serial_println!("[wmos] chrome fetch ok url={} bytes={}", full_url, bytes.len());
+            render_http_payload(full_url, full_url, &bytes)
+        }
+        Err(err) => (
+            String::from("Proxy Error"),
+            alloc::vec![
+                PageBlock::Heading(1, String::from(full_url)),
+                PageBlock::InfoBanner {
+                    title: String::from(i18n::tr(
+                        "HTTP Proxy Request Failed",
+                        "HTTP 代理请求失败",
+                    )),
+                    body: format!(
+                        "Proxy {}.{}.{}.{}:{} returned error: {}",
+                        proxy_ip[0], proxy_ip[1], proxy_ip[2], proxy_ip[3], proxy_port, err
+                    ),
+                    action_url: Some(String::from(full_url)),
+                },
+            ],
+        ),
+    }
+}
+
+fn load_http_url(
+    raw_url: &str,
+    host: &str,
+    port: u16,
+    path: &str,
+    proxy: Option<([u8; 4], u16)>,
+) -> (String, UrlBadge, Vec<PageBlock>) {
+    if host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" {
+        let cfg = net::config();
+        let blocks = alloc::vec![
+            PageBlock::Heading(1, String::from("WMOS Loopback (127.0.0.1)")),
+            PageBlock::InfoBanner {
+                title: String::from(i18n::tr(
+                    "Local Loopback Status Page",
+                    "本机回环状态页",
+                )),
+                body: format!(
+                    "Requested: {}\nLocal NIC IP: {}.{}.{}.{}\nBuilt-in httpd (:80): {}\nNote: Bare-metal e1000 TCP client avoids self-loopback blocking and renders local diagnostics directly.",
+                    raw_url,
+                    cfg.ip[0],
+                    cfg.ip[1],
+                    cfg.ip[2],
+                    cfg.ip[3],
+                    if httpd::is_enabled() { "ENABLED" } else { "DISABLED" }
+                ),
+                action_url: Some(String::from("chrome://version")),
+            },
+            PageBlock::Link {
+                text: String::from("Open Host Test Web -> http://10.0.2.2:18080/welcome.html"),
+                href: String::from("http://10.0.2.2:18080/welcome.html"),
+            },
+            PageBlock::Link {
+                text: String::from("Return to New Tab -> chrome://newtab"),
+                href: String::from("chrome://newtab"),
+            },
+        ];
+        return (String::from("localhost"), UrlBadge::Local, blocks);
+    }
+
+    if let Some((pip, pport)) = proxy {
+        let (title, blocks) = load_http_via_proxy(pip, pport, raw_url);
+        return (title, UrlBadge::Http, blocks);
+    }
+
+    let target_ip = if let Some(ip) = net::parse_ipv4(host) {
+        ip
+    } else {
+        match resolve_dns_a(host) {
+            Ok(ip) => ip,
+            Err(err) => {
+                return (
+                    String::from(host),
+                    UrlBadge::Http,
+                    alloc::vec![
+                        PageBlock::Heading(1, String::from(raw_url)),
+                        PageBlock::InfoBanner {
+                            title: String::from(i18n::tr("DNS Lookup Failed", "DNS 域名解析失败")),
+                            body: format!(
+                                "Host '{}' could not be resolved via UDP DNS 10.0.2.3:53 ({}).\nCheck QEMU user-net DNS or enter an IPv4 URL.",
+                                host, err
+                            ),
+                            action_url: Some(String::from(raw_url)),
+                        },
+                    ],
+                );
+            }
+        }
+    };
+
+    match tcp::http_get_body(target_ip, port, path) {
+        Ok(bytes) => {
+            crate::serial_println!("[wmos] chrome fetch ok url={} bytes={}", raw_url, bytes.len());
+            let (title, blocks) = render_http_payload(raw_url, path, &bytes);
+            (title, UrlBadge::Http, blocks)
+        }
+        Err(err) => (
+            String::from(host),
+            UrlBadge::Http,
+            alloc::vec![
+                PageBlock::Heading(1, String::from(raw_url)),
+                PageBlock::InfoBanner {
+                    title: String::from(i18n::tr("Connection Failed", "网络连接失败")),
+                    body: format!(
+                        "GET {}.{}.{}.{}:{} {} failed: {}",
+                        target_ip[0], target_ip[1], target_ip[2], target_ip[3], port, path, err
+                    ),
+                    action_url: Some(String::from(raw_url)),
+                },
+                PageBlock::Link {
+                    text: String::from(i18n::tr("Retry Request", "重试连接")),
+                    href: String::from(raw_url),
+                },
+            ],
+        ),
+    }
+}
+
+fn render_http_payload(raw_url: &str, path: &str, bytes: &[u8]) -> (String, Vec<PageBlock>) {
+    let filename = path
+        .split('?')
+        .next()
+        .unwrap_or(path)
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("index.html");
+
+    if wallpaper::is_image_path(filename) || looks_like_image(bytes) {
+        if let Ok(img) = wallpaper::decode_image(bytes) {
+            let ext = match img.format {
+                "JPEG" => "jpg",
+                "PNG" => "png",
+                "GIF" => "gif",
+                "BMP" => "bmp",
+                "TGA" => "tga",
+                _ => "ppm",
+            };
+            let saved_path = format!("home/wmos/Pictures/chrome_web.{}", ext);
+            let _ = fs::write(&saved_path, bytes);
+            let (pw, ph, preview) =
+                downsample_image(img.width, img.height, &img.pixels, MAX_PREVIEW_W, MAX_PREVIEW_H);
+            let heading = format!("{} ({} {}x{})", filename, img.format, img.src_width, img.src_height);
+            return (
+                String::from(filename),
+                alloc::vec![
+                    PageBlock::Heading(2, heading),
+                    PageBlock::Image {
+                        w: pw,
+                        h: ph,
+                        pixels: preview,
+                        source: saved_path,
+                    },
+                ],
+            );
+        }
+    }
+
+    let text = String::from_utf8_lossy(bytes);
+    let (title_opt, blocks) = parse_html(&text, Some(raw_url));
+    (title_opt.unwrap_or_else(|| String::from(filename)), blocks)
+}
+
+fn looks_like_image(bytes: &[u8]) -> bool {
+    (bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF)
+        || (bytes.len() >= 8 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n")
+        || (bytes.len() >= 6 && (&bytes[0..6] == b"GIF87a" || &bytes[0..6] == b"GIF89a"))
+        || (bytes.len() >= 2 && &bytes[0..2] == b"BM")
+        || (bytes.len() >= 2 && &bytes[0..2] == b"P6")
+}
+
+/// Compact pure-Rust RFC-1035 UDP DNS A-record resolver targeting QEMU SLIRP DNS (`10.0.2.3:53`).
+fn resolve_dns_a(host: &str) -> Result<[u8; 4], &'static str> {
+    let host_clean = host.trim().trim_end_matches('.');
+    if host_clean.is_empty() || host_clean.len() > 253 {
+        return Err("Invalid hostname");
+    }
+
+    let tx_id: u16 = 0x574D ^ ((pit::ticks() as u16) & 0x0FFF);
+    let mut query = Vec::with_capacity(64);
+    query.extend_from_slice(&tx_id.to_be_bytes());
+    query.extend_from_slice(&0x0100u16.to_be_bytes()); // Standard query, RD=1
+    query.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT=1
+    query.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT=0
+    query.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT=0
+    query.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT=0
+
+    for label in host_clean.split('.') {
+        let lb = label.as_bytes();
+        if lb.is_empty() || lb.len() > 63 {
+            return Err("Invalid DNS label");
+        }
+        query.push(lb.len() as u8);
+        query.extend_from_slice(lb);
+    }
+    query.push(0); // Root terminator
+    query.extend_from_slice(&1u16.to_be_bytes()); // QTYPE=A
+    query.extend_from_slice(&1u16.to_be_bytes()); // QCLASS=IN
+
+    let resp = net::udp_exchange([10, 0, 2, 3], 53, &query, 100)?;
+    if resp.len() < 12 {
+        return Err("Truncated DNS response");
+    }
+    let resp_id = u16::from_be_bytes([resp[0], resp[1]]);
+    if resp_id != tx_id || (resp[2] & 0x80) == 0 {
+        return Err("Invalid DNS response header");
+    }
+    if (resp[3] & 0x0F) != 0 {
+        return Err("DNS server returned error RCODE");
+    }
+
+    let qdcount = u16::from_be_bytes([resp[4], resp[5]]) as usize;
+    let ancount = u16::from_be_bytes([resp[6], resp[7]]) as usize;
+    let mut pos = 12usize;
+
+    for _ in 0..qdcount {
+        pos = skip_dns_name(&resp, pos).ok_or("Malformed DNS question name")?;
+        if pos + 4 > resp.len() {
+            return Err("Truncated DNS question");
+        }
+        pos += 4;
+    }
+
+    for _ in 0..ancount {
+        pos = skip_dns_name(&resp, pos).ok_or("Malformed DNS answer name")?;
+        if pos + 10 > resp.len() {
+            return Err("Truncated DNS answer");
+        }
+        let rtype = u16::from_be_bytes([resp[pos], resp[pos + 1]]);
+        let rclass = u16::from_be_bytes([resp[pos + 2], resp[pos + 3]]);
+        let rdlength = u16::from_be_bytes([resp[pos + 8], resp[pos + 9]]) as usize;
+        pos += 10;
+        if pos + rdlength > resp.len() {
+            return Err("Truncated DNS RDATA");
+        }
+        if rtype == 1 && rclass == 1 && rdlength == 4 {
+            return Ok([resp[pos], resp[pos + 1], resp[pos + 2], resp[pos + 3]]);
+        }
+        pos += rdlength;
+    }
+
+    Err("No IPv4 A record in DNS response")
+}
+
+fn skip_dns_name(buf: &[u8], mut pos: usize) -> Option<usize> {
+    for _ in 0..64 {
+        if pos >= buf.len() {
+            return None;
+        }
+        let len = buf[pos];
+        if len == 0 {
+            return Some(pos + 1);
+        }
+        if (len & 0xC0) == 0xC0 {
+            return if pos + 2 <= buf.len() {
+                Some(pos + 2)
+            } else {
+                None
+            };
+        }
+        pos = pos.checked_add(1 + (len as usize))?;
+        if pos > buf.len() {
+            return None;
+        }
+    }
+    None
+}
+
+fn parse_html(html: &str, base_url: Option<&str>) -> (Option<String>, Vec<PageBlock>) {
+    let bytes = html.as_bytes();
+    let len = bytes.len();
+    let mut pos = 0usize;
+
+    let mut page_title: Option<String> = None;
+    let mut blocks: Vec<PageBlock> = Vec::new();
+    let mut buf = String::new();
+
+    let mut in_script = false;
+    let mut in_style = false;
+    let mut in_title = false;
+    let mut in_pre = false;
+    let mut in_code = false;
+    let mut heading_level: u8 = 0;
+    let mut in_list_item = false;
+    let mut active_href: Option<String> = None;
+
+    let flush_buf = |b: &mut String,
+                     blocks_out: &mut Vec<PageBlock>,
+                     h_lvl: u8,
+                     pre_mode: bool,
+                     code_mode: bool,
+                     li_mode: bool,
+                     href_opt: &Option<String>,
+                     base: Option<&str>| {
+        let raw = if pre_mode {
+            b.clone()
+        } else {
+            collapse_whitespace(b)
+        };
+        b.clear();
+        if raw.trim().is_empty() {
+            return;
+        }
+        if let Some(ref href) = href_opt {
+            blocks_out.push(PageBlock::Link {
+                text: raw,
+                href: resolve_href(href, base),
+            });
+        } else if h_lvl > 0 {
+            blocks_out.push(PageBlock::Heading(h_lvl, raw));
+        } else if pre_mode || code_mode {
+            blocks_out.push(PageBlock::Code(raw));
+        } else if li_mode {
+            blocks_out.push(PageBlock::Paragraph(format!("- {}", raw)));
+        } else {
+            blocks_out.push(PageBlock::Paragraph(raw));
+        }
+    };
+
+    while pos < len {
+        if bytes[pos] == b'<' {
+            // Skip HTML comments <!-- ... -->
+            if pos + 4 <= len && &bytes[pos..pos + 4] == b"<!--" {
+                if let Some(end_rel) = find_bytes(&bytes[pos + 4..], b"-->") {
+                    pos = pos + 4 + end_rel + 3;
+                } else {
+                    break;
+                }
+                continue;
+            }
+
+            let Some(close_rel) = bytes[pos + 1..].iter().position(|&b| b == b'>') else {
+                break;
+            };
+            let tag_raw = &html[pos + 1..pos + 1 + close_rel];
+            pos = pos + 1 + close_rel + 1;
+
+            let tag_trim = tag_raw.trim();
+            if tag_trim.is_empty() || tag_trim.starts_with('!') || tag_trim.starts_with('?') {
+                continue;
+            }
+            let is_closing = tag_trim.starts_with('/');
+            let inner = if is_closing {
+                tag_trim[1..].trim()
+            } else {
+                tag_trim.trim_end_matches('/').trim()
+            };
+            let name_end = inner
+                .find(|c: char| c.is_ascii_whitespace() || c == '/')
+                .unwrap_or(inner.len());
+            let tag_name = inner[..name_end].to_ascii_lowercase();
+            let attrs = &inner[name_end..];
+
+            if in_script {
+                if is_closing && tag_name == "script" {
+                    in_script = false;
+                }
+                continue;
+            }
+            if in_style {
+                if is_closing && tag_name == "style" {
+                    in_style = false;
+                }
+                continue;
+            }
+
+            match tag_name.as_str() {
+                "script" => {
+                    if !is_closing {
+                        in_script = true;
+                    }
+                }
+                "style" => {
+                    if !is_closing {
+                        in_style = true;
+                    }
+                }
+                "title" => {
+                    if !is_closing {
+                        buf.clear();
+                        in_title = true;
+                    } else if in_title {
+                        let t = collapse_whitespace(&buf);
+                        if !t.is_empty() {
+                            page_title = Some(t);
+                        }
+                        buf.clear();
+                        in_title = false;
+                    }
+                }
+                "h1" | "h2" | "h3" => {
+                    let lvl = match tag_name.as_str() {
+                        "h1" => 1,
+                        "h2" => 2,
+                        _ => 3,
+                    };
+                    flush_buf(
+                        &mut buf,
+                        &mut blocks,
+                        heading_level,
+                        in_pre,
+                        in_code,
+                        in_list_item,
+                        &active_href,
+                        base_url,
+                    );
+                    heading_level = if is_closing { 0 } else { lvl };
+                }
+                "p" | "div" | "section" | "article" | "header" | "footer" => {
+                    flush_buf(
+                        &mut buf,
+                        &mut blocks,
+                        heading_level,
+                        in_pre,
+                        in_code,
+                        in_list_item,
+                        &active_href,
+                        base_url,
+                    );
+                }
+                "li" => {
+                    flush_buf(
+                        &mut buf,
+                        &mut blocks,
+                        heading_level,
+                        in_pre,
+                        in_code,
+                        in_list_item,
+                        &active_href,
+                        base_url,
+                    );
+                    in_list_item = !is_closing;
+                }
+                "pre" => {
+                    flush_buf(
+                        &mut buf,
+                        &mut blocks,
+                        heading_level,
+                        in_pre,
+                        in_code,
+                        in_list_item,
+                        &active_href,
+                        base_url,
+                    );
+                    in_pre = !is_closing;
+                }
+                "code" => {
+                    if !in_pre {
+                        flush_buf(
+                            &mut buf,
+                            &mut blocks,
+                            heading_level,
+                            in_pre,
+                            in_code,
+                            in_list_item,
+                            &active_href,
+                            base_url,
+                        );
+                        in_code = !is_closing;
+                    }
+                }
+                "hr" => {
+                    flush_buf(
+                        &mut buf,
+                        &mut blocks,
+                        heading_level,
+                        in_pre,
+                        in_code,
+                        in_list_item,
+                        &active_href,
+                        base_url,
+                    );
+                    blocks.push(PageBlock::Rule);
+                }
+                "br" => {
+                    if in_pre {
+                        buf.push('\n');
+                    } else {
+                        flush_buf(
+                            &mut buf,
+                            &mut blocks,
+                            heading_level,
+                            in_pre,
+                            in_code,
+                            in_list_item,
+                            &active_href,
+                            base_url,
+                        );
+                    }
+                }
+                "a" => {
+                    flush_buf(
+                        &mut buf,
+                        &mut blocks,
+                        heading_level,
+                        in_pre,
+                        in_code,
+                        in_list_item,
+                        &active_href,
+                        base_url,
+                    );
+                    if is_closing {
+                        active_href = None;
+                    } else {
+                        active_href = extract_attr(attrs, "href");
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            let next_lt = bytes[pos..]
+                .iter()
+                .position(|&b| b == b'<')
+                .map_or(len, |rel| pos + rel);
+            if !in_script && !in_style {
+                let decoded = decode_html_entities(&html[pos..next_lt]);
+                buf.push_str(&decoded);
+            }
+            pos = next_lt;
+        }
+    }
+
+    if !in_title {
+        flush_buf(
+            &mut buf,
+            &mut blocks,
+            heading_level,
+            in_pre,
+            in_code,
+            in_list_item,
+            &active_href,
+            base_url,
+        );
+    }
+
+    if blocks.is_empty() {
+        let plain = html.trim();
+        if !plain.is_empty() {
+            blocks.push(PageBlock::Paragraph(String::from(plain)));
+        }
+    }
+
+    (page_title, blocks)
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn extract_attr(attrs: &str, name: &str) -> Option<String> {
+    let low = attrs.to_ascii_lowercase();
+    let bytes = attrs.as_bytes();
+    let low_bytes = low.as_bytes();
+    let name_bytes = name.as_bytes();
+    let mut i = 0usize;
+    while i + name_bytes.len() < low_bytes.len() {
+        if &low_bytes[i..i + name_bytes.len()] == name_bytes {
+            let prev_ok = i == 0 || low_bytes[i - 1].is_ascii_whitespace();
+            let mut j = i + name_bytes.len();
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if prev_ok && j < bytes.len() && bytes[j] == b'=' {
+                j += 1;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j >= bytes.len() {
+                    return None;
+                }
+                if bytes[j] == b'"' || bytes[j] == b'\'' {
+                    let quote = bytes[j];
+                    let start = j + 1;
+                    let end = bytes[start..]
+                        .iter()
+                        .position(|&b| b == quote)
+                        .map_or(bytes.len(), |r| start + r);
+                    return Some(decode_html_entities(&attrs[start..end]));
+                } else {
+                    let start = j;
+                    let end = bytes[start..]
+                        .iter()
+                        .position(|&b| b.is_ascii_whitespace() || b == b'>')
+                        .map_or(bytes.len(), |r| start + r);
+                    return Some(decode_html_entities(&attrs[start..end]));
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn decode_html_entities(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'&' {
+            if let Some(semi_rel) = bytes[i + 1..].iter().take(12).position(|&b| b == b';') {
+                let entity = &s[i + 1..i + 1 + semi_rel];
+                let decoded = match entity {
+                    "amp" => Some('&'),
+                    "lt" => Some('<'),
+                    "gt" => Some('>'),
+                    "quot" => Some('"'),
+                    "nbsp" => Some(' '),
+                    "apos" | "#39" => Some('\''),
+                    _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                        u32::from_str_radix(&entity[2..], 16)
+                            .ok()
+                            .and_then(char::from_u32)
+                    }
+                    _ if entity.starts_with('#') => entity[1..]
+                        .parse::<u32>()
+                        .ok()
+                        .and_then(char::from_u32),
+                    _ => None,
+                };
+                if let Some(ch) = decoded {
+                    out.push(ch);
+                    i += semi_rel + 2;
+                    continue;
+                }
+            }
+        }
+        if let Some(ch) = s[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn collapse_whitespace(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_ws = true;
+    for ch in s.chars() {
+        if ch.is_ascii_whitespace() {
+            if !prev_ws {
+                out.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            out.push(ch);
+            prev_ws = false;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+fn resolve_href(href: &str, base: Option<&str>) -> String {
+    let h = href.trim();
+    let low = h.to_ascii_lowercase();
+    if low.starts_with("http://")
+        || low.starts_with("https://")
+        || low.starts_with("file://")
+        || low.starts_with("chrome://")
+    {
+        return String::from(h);
+    }
+    if h.starts_with("//") {
+        return format!("http:{}", h);
+    }
+    let Some(base_str) = base else {
+        return String::from(h);
+    };
+    if let Some(rest) = base_str.strip_prefix("http://") {
+        let authority = rest.split('/').next().unwrap_or("");
+        if h.starts_with('/') {
+            return format!("http://{}{}", authority, h);
+        }
+        let dir = match base_str.rfind('/') {
+            Some(idx) if idx > 7 => &base_str[..=idx],
+            _ => base_str,
+        };
+        return if dir.ends_with('/') {
+            format!("{}{}", dir, h)
+        } else {
+            format!("{}/{}", dir, h)
+        };
+    }
+    if let Some(rest) = base_str.strip_prefix("file:///") {
+        if h.starts_with('/') {
+            return format!("file://{}", h);
+        }
+        let dir = match rest.rfind('/') {
+            Some(idx) => &rest[..=idx],
+            None => "",
+        };
+        return format!("file:///{}{}", dir, h);
+    }
+    String::from(h)
+}

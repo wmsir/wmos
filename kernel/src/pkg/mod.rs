@@ -35,7 +35,7 @@ pub struct PkgSpec {
     pub launch_app_idx: Option<usize>,
 }
 
-pub const CATALOG: [PkgSpec; 8] = [
+pub const CATALOG: [PkgSpec; 9] = [
     PkgSpec {
         id: "hello-cli",
         bundle_name: "HelloApp.app",
@@ -45,7 +45,7 @@ pub const CATALOG: [PkgSpec; 8] = [
         category: "Developer",
         size_kb: 12,
         description: "Ring-3 ELF64 syscall demo bundled inside HelloApp.app",
-        description_zh: "Ring-3 ELF64 系统调用示例（.app + .desktop）",
+        description_zh: "Ring-3 ELF64 系统调用示例",
         kind: PkgKind::ElfBinary,
         launch_app_idx: None,
     },
@@ -140,6 +140,19 @@ pub const CATALOG: [PkgSpec; 8] = [
         kind: PkgKind::Utility,
         launch_app_idx: None,
     },
+    PkgSpec {
+        id: "google-chrome",
+        bundle_name: "GoogleChrome.app",
+        display_name: "Google Chrome",
+        display_name_zh: "谷歌浏览器 Chrome",
+        version: "131.0",
+        category: "Browser",
+        size_kb: 96,
+        description: "Chrome-UI web & 4K photo browser (Linux/Mac/Win compat)",
+        description_zh: "跨平台谷歌浏览器 (兼容 .deb/.dmg/.exe)",
+        kind: PkgKind::BuiltinApp,
+        launch_app_idx: Some(9),
+    },
 ];
 
 #[derive(Clone)]
@@ -223,10 +236,13 @@ pub fn installed() -> Vec<InstalledPkg> {
 
 pub fn is_installed(id: &str) -> bool {
     let key = id.trim();
+    let canonical = find_spec(key).map(|s| s.id);
     let mut g = IrqGuard::acquire(&PKG);
-    g.list_mut()
-        .iter()
-        .any(|p| p.id.eq_ignore_ascii_case(key) || p.bundle_name.eq_ignore_ascii_case(key))
+    g.list_mut().iter().any(|p| {
+        p.id.eq_ignore_ascii_case(key)
+            || p.bundle_name.eq_ignore_ascii_case(key)
+            || canonical.map_or(false, |cid| p.id.eq_ignore_ascii_case(cid))
+    })
 }
 
 fn find_spec(id_or_bundle: &str) -> Option<&'static PkgSpec> {
@@ -236,6 +252,25 @@ fn find_spec(id_or_bundle: &str) -> Option<&'static PkgSpec> {
         .strip_prefix("Applications/")
         .unwrap_or_else(|| id_or_bundle.trim().trim_start_matches('/'))
         .trim_end_matches('/');
+    let low = clean.to_ascii_lowercase();
+    if matches!(
+        low.as_str(),
+        "google-chrome"
+            | "google-chrome-stable"
+            | "chrome"
+            | "chromium"
+            | "google.chrome"
+            | "googlechrome"
+            | "googlechrome.app"
+            | "google chrome"
+            | "google chrome.app"
+            | "chrome.exe"
+            | "chromesetup.exe"
+            | "chromesetup"
+            | "googlechrome.dmg"
+    ) {
+        return CATALOG.iter().find(|s| s.id == "google-chrome");
+    }
     CATALOG.iter().find(|s| {
         s.id.eq_ignore_ascii_case(clean)
             || s.bundle_name.eq_ignore_ascii_case(clean)
@@ -340,6 +375,16 @@ fn materialize_bundle(spec: &PkgSpec) {
                 "home/wmos/Documents/init.lua",
                 "-- WMOS Neovim.app init.lua\n-- 编码: UTF-8 (zh_CN / en_US)\nvim.opt.number = true\nvim.opt.tabstop = 4\n"
                     .as_bytes(),
+            );
+        }
+        "google-chrome" => {
+            let _ = fs::write(
+                "Program Files/Google/Chrome/chrome.exe",
+                b"Exec=open chrome\n",
+            );
+            let _ = fs::write(
+                "usr/bin/google-chrome-stable",
+                b"#!/bin/wsh\nopen chrome\n",
             );
         }
         _ => {}
@@ -452,24 +497,51 @@ fn sanitize_pkg_id(raw: &str) -> String {
     }
 }
 
-/// Installs a Linux (`.deb` / `.desktop` / `.AppImage` / ELF) or macOS (`.dmg` / `.pkg` / `.app`) package.
+fn strip_pkg_suffix(raw: &str) -> &str {
+    const SUFFIXES: [&str; 10] = [
+        ".appimage",
+        ".desktop",
+        ".wpkg",
+        ".app",
+        ".elf",
+        ".deb",
+        ".dmg",
+        ".pkg",
+        ".exe",
+        ".msi",
+    ];
+    let mut cur = raw.trim();
+    loop {
+        let low = cur.to_ascii_lowercase();
+        let mut stripped = false;
+        for &suf in &SUFFIXES {
+            if low.ends_with(suf) && cur.len() > suf.len() {
+                cur = &cur[..cur.len() - suf.len()];
+                stripped = true;
+                break;
+            }
+        }
+        if !stripped {
+            return cur;
+        }
+    }
+}
+
+/// Installs a Linux (`.deb` / `.desktop` / `.AppImage` / ELF), macOS (`.dmg` / `.pkg` / `.app`),
+/// or Windows (`.exe` / `.msi`) package.
 pub fn install_from_file(path: &str, name_opt: Option<&str>) -> Result<InstalledPkg, &'static str> {
     let bytes = fs::read(path).ok_or("Installer source file not found")?;
     let low_path = path.trim().to_ascii_lowercase();
+    let file_name = path.trim().rsplit('/').next().unwrap_or("CustomApp");
     let base_raw = name_opt.unwrap_or_else(|| {
-        let f = path.trim().rsplit('/').next().unwrap_or("CustomApp");
-        f.split('.').next().unwrap_or("CustomApp")
+        let stripped = strip_pkg_suffix(file_name);
+        if stripped.is_empty() {
+            file_name.split('.').next().unwrap_or("CustomApp")
+        } else {
+            stripped
+        }
     });
-    let clean_name = base_raw
-        .trim()
-        .trim_end_matches(".app")
-        .trim_end_matches(".elf")
-        .trim_end_matches(".deb")
-        .trim_end_matches(".dmg")
-        .trim_end_matches(".pkg")
-        .trim_end_matches(".desktop")
-        .trim_end_matches(".appimage")
-        .trim_end_matches(".wpkg");
+    let clean_name = strip_pkg_suffix(base_raw);
     if clean_name.is_empty() {
         return Err("Invalid application name");
     }
@@ -484,6 +556,10 @@ pub fn install_from_file(path: &str, name_opt: Option<&str>) -> Result<Installed
         "desktop"
     } else if low_path.ends_with(".appimage") {
         "appimage"
+    } else if low_path.ends_with(".msi") {
+        "msi"
+    } else if low_path.ends_with(".exe") || bytes.starts_with(b"MZ") {
+        "exe"
     } else {
         "elf"
     };
@@ -495,6 +571,7 @@ pub fn install_from_file(path: &str, name_opt: Option<&str>) -> Result<Installed
     let mut category = String::from(match fmt_tag {
         "deb" | "desktop" | "appimage" => "Linux",
         "dmg" | "pkg" => "macOS",
+        "exe" | "msi" => "Windows",
         _ => "Custom",
     });
     let mut exec_cmd: Option<String> = None;
@@ -535,37 +612,89 @@ pub fn install_from_file(path: &str, name_opt: Option<&str>) -> Result<Installed
         }
     }
 
-    let bundle_name = format!("{}.app", disp_en.replace(' ', ""));
-    let bundle_dir = format!("Applications/{}", bundle_name);
-    let _ = fs::mkdir(&bundle_dir);
-    let plist = build_plist(&bundle_name, &id_str, &version, &category, &disp_en);
-    let _ = fs::write(&format!("{}/Info.plist", bundle_dir), plist.as_bytes());
-    if is_elf {
-        fs::write(&format!("{}/bin/main.elf", bundle_dir), &bytes)?;
-    } else {
-        let _ = fs::write(&format!("{}/package.{}", bundle_dir, fmt_tag), &bytes);
-    }
-    let desk_exec = exec_cmd
-        .clone()
-        .unwrap_or_else(|| format!("pkg run {}", id_str));
-    write_linux_desktop_and_bin(&id_str, &disp_en, &disp_zh, &category, &desk_exec);
+    let matched_spec = find_spec(&id_str)
+        .or_else(|| find_spec(clean_name))
+        .or_else(|| find_spec(file_name));
 
-    let entry = InstalledPkg {
-        id: id_str,
-        bundle_name,
-        display_name: disp_en,
-        display_name_zh: disp_zh,
-        version,
-        category,
-        bundle_path: bundle_dir,
-        installed_at_secs: pit::uptime_secs(),
-        exec_cmd,
+    let entry = if let Some(spec) = matched_spec {
+        id_str = String::from(spec.id);
+        let bundle_name = String::from(spec.bundle_name);
+        let bundle_dir = format!("Applications/{}", bundle_name);
+        materialize_bundle(spec);
+        if is_elf {
+            fs::write(&format!("{}/bin/main.elf", bundle_dir), &bytes)?;
+        } else {
+            let _ = fs::write(&format!("{}/package.{}", bundle_dir, fmt_tag), &bytes);
+        }
+        if (fmt_tag == "exe" || fmt_tag == "msi") && spec.id != "google-chrome" {
+            let win_name = spec.bundle_name.strip_suffix(".app").unwrap_or(spec.id);
+            let win_manifest = format!(
+                "Exec={}\n",
+                exec_cmd
+                    .as_deref()
+                    .unwrap_or(&format!("pkg run {}", spec.id))
+            );
+            let _ = fs::write(
+                &format!("Program Files/{}/{}.exe", win_name, spec.id),
+                win_manifest.as_bytes(),
+            );
+        }
+        InstalledPkg {
+            id: id_str,
+            bundle_name,
+            display_name: String::from(spec.display_name),
+            display_name_zh: String::from(spec.display_name_zh),
+            version: String::from(spec.version),
+            category: String::from(spec.category),
+            bundle_path: bundle_dir,
+            installed_at_secs: pit::uptime_secs(),
+            exec_cmd: if spec.launch_app_idx.is_some() {
+                None
+            } else {
+                exec_cmd
+            },
+        }
+    } else {
+        let bundle_name = format!("{}.app", disp_en.replace(' ', ""));
+        let bundle_dir = format!("Applications/{}", bundle_name);
+        let _ = fs::mkdir(&bundle_dir);
+        let plist = build_plist(&bundle_name, &id_str, &version, &category, &disp_en);
+        let _ = fs::write(&format!("{}/Info.plist", bundle_dir), plist.as_bytes());
+        if is_elf {
+            fs::write(&format!("{}/bin/main.elf", bundle_dir), &bytes)?;
+        } else {
+            let _ = fs::write(&format!("{}/package.{}", bundle_dir, fmt_tag), &bytes);
+        }
+        let desk_exec = exec_cmd
+            .clone()
+            .unwrap_or_else(|| format!("pkg run {}", id_str));
+        write_linux_desktop_and_bin(&id_str, &disp_en, &disp_zh, &category, &desk_exec);
+        if fmt_tag == "exe" || fmt_tag == "msi" {
+            let win_dir = disp_en.replace(' ', "");
+            let win_manifest = format!("Exec={}\n", desk_exec);
+            let _ = fs::write(
+                &format!("Program Files/{}/{}.exe", win_dir, id_str),
+                win_manifest.as_bytes(),
+            );
+        }
+        InstalledPkg {
+            id: id_str,
+            bundle_name,
+            display_name: disp_en,
+            display_name_zh: disp_zh,
+            version,
+            category,
+            bundle_path: bundle_dir,
+            installed_at_secs: pit::uptime_secs(),
+            exec_cmd,
+        }
     };
     {
         let mut g = IrqGuard::acquire(&PKG);
         g.list_mut().retain(|p| p.id != entry.id);
         g.list_mut().push(entry.clone());
     }
+    save_installed_cfg();
     serial_println!("[wmos] pkg install {} ok fmt={}", entry.id, fmt_tag);
     Ok(entry)
 }
@@ -590,6 +719,7 @@ pub fn remove(id: &str) -> Result<(), &'static str> {
         .unwrap_or_else(|| id.trim().trim_start_matches('/'))
         .trim_end_matches('/');
 
+    let canonical = find_spec(clean).map(|s| s.id);
     let removed = {
         let mut g = IrqGuard::acquire(&PKG);
         let list = g.list_mut();
@@ -601,6 +731,7 @@ pub fn remove(id: &str) -> Result<(), &'static str> {
                     || p.bundle_name
                         .strip_suffix(".app")
                         .map_or(false, |b| b.eq_ignore_ascii_case(clean))
+                    || canonical.map_or(false, |cid| p.id.eq_ignore_ascii_case(cid))
             })
             .ok_or("Package is not installed")?;
         list.remove(pos)
@@ -609,6 +740,10 @@ pub fn remove(id: &str) -> Result<(), &'static str> {
     let _ = fs::remove_tree(&removed.bundle_path);
     let _ = fs::remove(&format!("usr/share/applications/{}.desktop", removed.id));
     let _ = fs::remove(&format!("usr/bin/{}", removed.id));
+    if removed.id == "google-chrome" {
+        let _ = fs::remove("Program Files/Google/Chrome/chrome.exe");
+        let _ = fs::remove("usr/bin/google-chrome-stable");
+    }
     crate::gfx::shortcuts::remove_for_package(&removed.id);
     save_installed_cfg();
     serial_println!("[wmos] pkg remove {} ok", removed.id);
@@ -623,11 +758,16 @@ pub fn bundle_info(id: &str) -> Option<String> {
         .strip_prefix("Applications/")
         .unwrap_or_else(|| id.trim().trim_start_matches('/'))
         .trim_end_matches('/');
+    let canonical = find_spec(clean).map(|s| s.id);
     let bundle_path = {
         let mut g = IrqGuard::acquire(&PKG);
         g.list_mut()
             .iter()
-            .find(|p| p.id.eq_ignore_ascii_case(clean) || p.bundle_name.eq_ignore_ascii_case(clean))
+            .find(|p| {
+                p.id.eq_ignore_ascii_case(clean)
+                    || p.bundle_name.eq_ignore_ascii_case(clean)
+                    || canonical.map_or(false, |cid| p.id.eq_ignore_ascii_case(cid))
+            })
             .map(|p| p.bundle_path.clone())
     }?;
     fs::read_to_string(&format!("{}/Info.plist", bundle_path))
@@ -642,6 +782,7 @@ pub fn launch(id_or_bundle: &str) -> Result<LaunchResult, &'static str> {
         .unwrap_or_else(|| id_or_bundle.trim().trim_start_matches('/'))
         .trim_end_matches('/');
 
+    let canonical = find_spec(clean).map(|s| s.id);
     let pkg_entry = {
         let mut g = IrqGuard::acquire(&PKG);
         g.list_mut()
@@ -652,6 +793,7 @@ pub fn launch(id_or_bundle: &str) -> Result<LaunchResult, &'static str> {
                     || p.bundle_name
                         .strip_suffix(".app")
                         .map_or(false, |b| b.eq_ignore_ascii_case(clean))
+                    || canonical.map_or(false, |cid| p.id.eq_ignore_ascii_case(cid))
             })
             .cloned()
     }
@@ -716,6 +858,7 @@ pub fn launch(id_or_bundle: &str) -> Result<LaunchResult, &'static str> {
                 dt.hour, dt.minute
             ))
         }
+        "google-chrome" => LaunchResult::OpenApp(9),
         _ => {
             let custom_bin = format!("{}/bin/main.elf", pkg_entry.bundle_path);
             if let Some(bytes) = fs::read(&custom_bin) {
@@ -738,6 +881,8 @@ pub fn launch(id_or_bundle: &str) -> Result<LaunchResult, &'static str> {
                     LaunchResult::OpenApp(4)
                 } else if t == "open iot" {
                     LaunchResult::OpenApp(8)
+                } else if t == "open chrome" || t == "chrome" || t == "google-chrome" {
+                    LaunchResult::OpenApp(9)
                 } else {
                     LaunchResult::Output(format!("{}: {}", pkg_entry.bundle_name, t))
                 }
