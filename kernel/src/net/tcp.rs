@@ -320,7 +320,7 @@ fn format_http_request(host_header: &str, path: &str) -> String {
         format!("/{}", path)
     };
     format!(
-        "GET {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: WMOS-Chrome/15.0\r\nConnection: close\r\n\r\n",
+        "GET {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: WMOS-Chrome/16.0\r\nConnection: close\r\n\r\n",
         clean_path, host_header
     )
 }

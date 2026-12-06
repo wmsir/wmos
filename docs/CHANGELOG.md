@@ -1,6 +1,6 @@
 # WMOS 变更日志 (CHANGELOG)
 
-记录 WMOS 从初始引导原型到 `v15.0.0` 及后续演进的全部里程碑与代码级变更。
+记录 WMOS 从初始引导原型到 `v16.0.0` 及后续演进的全部里程碑与代码级变更。
 
 ---
 
@@ -18,6 +18,23 @@
 
 ---
 
+## [v16.0.0] - 2026-12-06
+
+- **变更类型**：`feat` / `ci` / `docs`
+- **改动文件**：
+  - 双模 QQ 聊天协议栈（局域网 UDP `:19999` + 广域网事件驱动持久 TCP `:19998`）：`kernel/src/net/chat.rs`（新增）、`kernel/src/net/mod.rs`、`kernel/src/net/tcp.rs`、`kernel/src/main.rs`
+  - QQ NT 风格三栏图形客户端、企鹅 Squircle 图标、11 图标 Dock 与 `wmos-qq` 商店包：`kernel/src/gfx/chat.rs`（新增）、`kernel/src/gfx/mod.rs`、`kernel/src/gfx/icons.rs`、`kernel/src/gfx/plugin.rs`、`kernel/src/gfx/desktop.rs`、`kernel/src/pkg/mod.rs`
+  - `qq`/`chat` 命令行工具、版本标识与 933 字中文字库：`kernel/src/shell.rs`（`114` 条命令）、`kernel/src/fs/mod.rs`、`kernel/src/gfx/apps.rs`、`kernel/src/gfx/kiosk.rs`、`kernel/src/gfx/font_cjk.rs`（`933` 字模）
+  - 零依赖跨平台中继服务器/客户端与 CI 验证：`tools/wmos_chat_relay.py`（新增）、`.github/workflows/build.yml`、`scripts/verify-qemu.sh`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **局域网 + 广域网双模 `WMOS QQ` 聊天协议栈（`net/chat.rs`、`net/mod.rs`）**：在 `net::handle_non_tcp_frame` 挂载入站 UDP `:19999` 与已注册 WAN TCP 本地端口的事件驱动分发，彻底避免 `net::poll()` 竞态丢包；局域网模式支持 `WMOSQQ|1|BEACON/PONG/GRP/DM/NUDGE` 自动发现与广播/直连消息；广域网模式通过共享 RFC-1035 DNS 解析域名/IP 建立持久 TCP `:19998` 连接，支持多人大厅（`#world`）、私聊 UIN、在线好友同步、20s 心跳与 `/disk/qq.cfg` + `/home/wmos/Documents/qq_history.log` 持久化。
+  - **QQ NT 风格桌面应用与配套中继工具（`gfx/chat.rs`、`icons.rs`、`desktop.rs`、`pkg/mod.rs`、`shell.rs`、`tools/wmos_chat_relay.py`）**：新增应用 `#10`（`APP_COUNT = 11`、`CATALOG = 10` 款）与 4×4 抗锯齿红围巾企鹅 Squircle 图标，界面采用三栏布局（在线/忙碌/离开状态切换、局域网大厅/广域网广场/在线好友未读红点、蓝/灰圆角气泡、表情与窗口震动按钮、可展开广域网服务器栏与独占键盘输入）；`shell.rs` 扩至 `114` 条命令（新增 `qq`/`chat`，`sw_vers` 升级至 `16.0.0` / `26M1600`）；新增零依赖 Python 3 `tools/wmos_chat_relay.py`（支持 `--server` 部署于局域网主机或公网 VPS 与 `--client` 跨平台终端实聊）。
+  - **CI 双模网络 + QQ GUI 键入全链路回归（`verify-qemu.sh`、`build.yml`）**：新增 Mock UDP `:19999` 局域网好友与 TCP `:19998` 广域网中继，端到端实测 `qq nick`/`qq lan scan`/`qq lan send`/`qq wan connect wmos.test 19998`/`qq wan send` 以及打开 `qq open #world` 后直接向 QQ 窗口键入 `hi-from-qq-gui` 收发实时气泡；BIOS/UEFI 必检标记扩至 `34` 项，并在 CI 新增 `py_compile tools/wmos_chat_relay.py`。
+- **验证结果**：
+  - 本地 `tools/gen_cjk_font.ps1`（`933` 字模）+ `cargo +stable-x86_64-pc-windows-gnu clean && cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`py_compile` 通过；`scripts/*.sh` 纯 LF（0 `\r`）；待 `main` 与 `v16.0.0` GitHub Actions 全量验证与独立真机截图审查。
+
+---
+
 ## [v15.0.0] - 2026-12-06
 
 - **变更类型**：`feat` / `fix` / `ci` / `docs`
@@ -32,7 +49,8 @@
   - **共享 RFC-1035 DNS 与面向域名/IP 的 `ping` / `telnet` / `nslookup` / `dns` / `http`（`net/mod.rs`、`net/tcp.rs`、`shell.rs`）**：在 `net/mod.rs` 新增 `NetConfig.dns`/`dns_port`、DHCP Option 6 DNS 解析及共享 `dns_resolve`/`dns_resolve_via`/`resolve_host`（自动按 `cfg.dns -> 10.0.2.3 -> 1.1.1.1 -> 8.8.8.8` 回退）；在 `net/tcp.rs` 实现 RFC-854 `TelnetSession`（自动处理 `IAC DO->WONT` / `WILL->DONT` 协商与子协商剥离）与 `telnet_exchange`；升级 `ping [-c N] <host|url|ip>`（修复旧版 RTT 误乘 `10` 问题、支持域名/URL/IPv4 与统计摘要），新增交互式/单次 `telnet [-q] <host|url|ip> [port=23] [send_line...]`（`handle_tick` 轮询 `poll_telnet()`）、`nslookup <domain> [dns_ip[:port]]`、`dns [ip[:port]]`，并升级 `http` 与 `ifconfig`/`ip` 支持域名与 DNS 显示（命令数增至 `112`，`sw_vers` 升级至 `15.0.0` / `26M1500`）。
   - **升级 CI 全链路网络与 Chrome 实时打字回归测试（`verify-qemu.sh`）**：Mock Hub 新增 RFC-1035 UDP DNS（`:15353`，解析 `wmos.test -> 10.0.2.2`）与 RFC-854 Telnet TCP（`:12323`，含 `IAC WILL ECHO` 协商），端到端验证 `dns`/`nslookup`/`ping`/`telnet`，并改为执行 `chrome` 后直接通过 QEMU `sendkey` 向 Chrome 地址栏键入 `http://wmos.test:18080/welcome.html` + 回车，实证按键不泄漏至终端且携带 `Host: wmos.test` 成功渲染网页。
 - **验证结果**：
-  - 本地 `tools/gen_cjk_font.ps1`（`918` 字模）+ `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`kernel/src/**` 无 `f32`/`f64`/`TODO`/`FIXME`；`scripts/*.sh` 纯 LF（0 `\r`）；待 `main` 与 `v15.0.0` GitHub Actions 全量验证与独立真机截图审查。
+  - 本地 `tools/gen_cjk_font.ps1`（`918` 字模）+ `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`kernel/src/**` 无 `f32`/`f64`/`TODO`/`FIXME`；`scripts/*.sh` 纯 LF（0 `\r`）。
+  - GitHub Actions `main` 分支 CI（[Run #47663692013](https://github.com/wmsir/wmos/actions/runs/47663692013)）与 `v15.0.0` 标签 CI（[Run #47664214558](https://github.com/wmsir/wmos/actions/runs/47664214558)）全部通过，`WMOS v15.0.0` Release（`draft=False`，8 项资产）已发布并通过独立真机截图审查（`VERDICT: SHIP`）。
 
 ---
 

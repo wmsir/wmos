@@ -155,8 +155,8 @@ def run_http_server() -> None:
             elif req_path == "/fleet/signage.txt":
                 body = (
                     b"WMOS Smart Kiosk Display\n"
-                    b"Welcome to WMOS v15.0.0 Commercial Signage!\n"
-                    b"All Modbus, MQTT, HTTP, DNS, Telnet, Chrome and 4K nodes online.\n"
+                    b"Welcome to WMOS v16.0.0 Commercial Signage!\n"
+                    b"All QQ LAN/WAN, DNS, Telnet, HTTP, Chrome and 4K nodes online.\n"
                 )
                 hdr = (
                     f"HTTP/1.0 200 OK\r\n"
@@ -166,16 +166,16 @@ def run_http_server() -> None:
                 resp = hdr + body
             elif req_path == "/welcome.html":
                 body = (
-                    b"<!doctype html><html><head><title>WMOS v15.0.0 Live Web</title></head><body>"
-                    b"<h1>WMOS v15.0.0 Chrome Live Web</h1>"
+                    b"<!doctype html><html><head><title>WMOS v16.0.0 Live Web</title></head><body>"
+                    b"<h1>WMOS v16.0.0 Chrome Live Web</h1>"
                     b"<p>Typed directly in Chrome Omnibox! Resolved wmos.test via RFC-1035 DNS and fetched over e1000 TCP.</p>"
-                    b"<h2>Native Engine + Domain Networking</h2>"
-                    b"<p>WMOS MiniHTML v15.0 engine (not Blink/V8) with Host header, ping, telnet, nslookup, and dns.</p>"
+                    b"<h2>Native Engine + WMOS QQ LAN/WAN</h2>"
+                    b"<p>WMOS MiniHTML v16.0 engine (not Blink/V8) + WMOS QQ LAN UDP :19999 & WAN TCP :19998.</p>"
                     b"<hr>"
                     b"<h3>4K UHD Multi-Format Photo Wallpapers</h3>"
                     b"<p>Pure-integer JPEG, PNG, GIF, BMP, TGA, and PPM decoders up to 3840x2160 (4K UHD).</p>"
                     b"<a href=\"/iot/lamp/on\">Open Smart Home Lamp API</a>"
-                    b"<pre>ping wmos.test | telnet wmos.test 12323 | nslookup wmos.test</pre>"
+                    b"<pre>qq lan scan | qq wan connect wmos.test 19998 | ping wmos.test</pre>"
                     b"</body></html>"
                 )
                 hdr = (
@@ -400,6 +400,94 @@ def run_telnet_server() -> None:
             except OSError:
                 pass
 
+def run_qq_lan_server() -> None:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("127.0.0.1", 19999))
+    while True:
+        data, addr = sock.recvfrom(2048)
+        raw = data.decode("utf-8", errors="replace").strip()
+        if not raw.startswith("WMOSQQ|1|"):
+            continue
+        parts = raw.split("|", 6)
+        if len(parts) < 5:
+            continue
+        kind, uin, nick = parts[2], parts[3], parts[4]
+        if kind == "BEACON":
+            log_event(f"QQ_LAN_BEACON {nick}")
+            sock.sendto(b"WMOSQQ|1|PONG|10000002|LAN_Host|online", addr)
+        elif kind == "GRP" and len(parts) >= 7:
+            room, text = parts[5], parts[6]
+            log_event(f"QQ_LAN_GRP {text}")
+            reply = f"WMOSQQ|1|GRP|10000002|LAN_Host|{room}|LAN_OK: {text}".encode("utf-8")
+            sock.sendto(reply, addr)
+        elif kind == "DM" and len(parts) >= 7:
+            text = parts[6]
+            log_event(f"QQ_LAN_DM {text}")
+            reply = f"WMOSQQ|1|DM|10000002|LAN_Host|{uin}|LAN_DM_OK: {text}".encode("utf-8")
+            sock.sendto(reply, addr)
+
+def run_qq_wan_server() -> None:
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 19998))
+    srv.listen(8)
+    while True:
+        conn, _ = srv.accept()
+        def _handle(c: socket.socket) -> None:
+            with c:
+                c.settimeout(90.0)
+                buf = bytearray()
+                nick = "Guest"
+                try:
+                    while True:
+                        chunk = c.recv(1024)
+                        if not chunk:
+                            break
+                        buf.extend(chunk)
+                        while b"\n" in buf:
+                            idx = buf.index(b"\n")
+                            line = bytes(buf[:idx]).decode("utf-8", errors="replace").strip()
+                            del buf[:idx + 1]
+                            if not line:
+                                continue
+                            if line.startswith("HELLO "):
+                                parts = line.split()
+                                if len(parts) >= 3:
+                                    nick = parts[2]
+                                log_event(f"QQ_WAN_HELLO {nick}")
+                                c.sendall(
+                                    b"WELCOME WMOS-Cloud 3\r\n"
+                                    b"USER 10000001 QQ_Helper online wan\r\n"
+                                    b"USER 10000008 Alice online wan\r\n"
+                                )
+                            elif line.startswith("JOIN "):
+                                room = line.split(None, 1)[1].strip()
+                                c.sendall(f"SYS Joined {room} on WMOS-Cloud\r\n".encode("utf-8"))
+                            elif line == "WHO":
+                                c.sendall(
+                                    b"USER 10000001 QQ_Helper online wan\r\n"
+                                    b"USER 10000008 Alice online wan\r\n"
+                                )
+                            elif line == "PING":
+                                c.sendall(b"PONG\r\n")
+                            elif line.startswith("MSG "):
+                                parts = line.split(" ", 2)
+                                if len(parts) == 3:
+                                    target, text = parts[1].strip(), parts[2].strip()
+                                    log_event(f"QQ_WAN_MSG {target} {text}")
+                                    c.sendall(
+                                        f"MSG 10000001 QQ_Helper {target} WAN_Reply: {text}\r\n".encode("utf-8")
+                                    )
+                            elif line.startswith("NUDGE "):
+                                target = line.split(None, 1)[1].strip()
+                                log_event(f"QQ_WAN_NUDGE {target}")
+                            elif line == "QUIT":
+                                return
+                except OSError:
+                    pass
+        threading.Thread(target=_handle, args=(conn,), daemon=True).start()
+
 def run_mcu_client() -> None:
     mcu_sock = "/tmp/wmos-mcu.sock"
     uefi_log = "dist/qemu-uefi.log"
@@ -437,7 +525,7 @@ def run_mcu_client() -> None:
     except OSError:
         pass
 
-for fn in (run_http_server, run_modbus_server, run_mqtt_server, run_udp_server, run_dns_server, run_telnet_server, run_mcu_client):
+for fn in (run_http_server, run_modbus_server, run_mqtt_server, run_udp_server, run_dns_server, run_telnet_server, run_qq_lan_server, run_qq_wan_server, run_mcu_client):
     t = threading.Thread(target=fn, daemon=True)
     t.start()
 
@@ -539,6 +627,8 @@ def map_key(ch: str) -> bytes:
         return b"equal"
     if ch == "&":
         return b"shift-7"
+    if ch == "#":
+        return b"shift-3"
     raise ValueError(f"Unsupported key character: {ch!r}")
 
 def send_command(sock: socket.socket, text: str) -> None:
@@ -580,6 +670,11 @@ if os.path.exists(sock_path):
             "nslookup wmos.test",
             "ping -c 2 wmos.test",
             "telnet wmos.test 12323 hello-wmos",
+            "qq nick Meng",
+            "qq lan scan",
+            "qq lan send hello-lan-qq",
+            "qq wan connect wmos.test 19998",
+            "qq wan send #world hello-wan-qq",
             "modbus read 10.0.2.2 15020 1 0 2",
             "modbus write 10.0.2.2 15020 1 0 42",
             "ota pull 10.0.2.2 18080 /ota/app.elf otaapp.elf",
@@ -663,7 +758,7 @@ if os.path.exists(sock_path):
             "winget install /home/wmos/Downloads/ChromeSetup.exe",
             "dpkg -l",
             "xdg-open /home/wmos/Downloads/sample.desktop",
-            "osascript -e display notification WMOS_v15_Ready",
+            "osascript -e display notification WMOS_v16_Ready",
             "desktop tile right",
             "launchpad",
             "launchpad",
@@ -714,6 +809,15 @@ if os.path.exists(sock_path):
                         and "[wmos] dns ok wmos.test -> 10.0.2.2" in content
                         and "[wmos] ping host=wmos.test ip=10.0.2.2 ok" in content
                         and "[wmos] telnet ok wmos.test:12323" in content
+                        and "[wmos] qq nick=Meng" in content
+                        and "[wmos] qq lan scan sent" in content
+                        and "[wmos] qq lan peer uin=10000002" in content
+                        and "[wmos] qq lan send room=#lan-hall" in content
+                        and "[wmos] qq lan recv LAN_Host@#lan-hall ok" in content
+                        and "[wmos] qq wan connected wmos.test:19998" in content
+                        and "[wmos] qq wan welcome WMOS-Cloud" in content
+                        and "[wmos] qq wan send target=#world" in content
+                        and "[wmos] qq wan recv QQ_Helper@#world ok" in content
                         and "[wmos] modbus read ok" in content
                         and "[wmos] modbus write ok reg0=42" in content
                         and "[wmos] ota verified sha256=" in content
@@ -762,11 +866,8 @@ if os.path.exists(sock_path):
                         break
             time.sleep(0.1)
 
-        time.sleep(1.5)
-        send_mon(s, b"screendump dist/boot-preview.ppm")
-
-        # Chrome intentionally retains keyboard focus; cycle F2 twice (MacOs -> Classic -> Terminal)
-        # to hand focus deterministically back to the shell for Kiosk verification.
+        # Wait for Chrome live fetch, then switch via F2 to Terminal, open Control Center + WMOS QQ
+        # on #world, and type a live WAN message directly into WMOS QQ's GUI composer!
         send_mon(s, b"sendkey f2")
         time.sleep(0.35)
         send_mon(s, b"sendkey f2")
@@ -775,6 +876,42 @@ if os.path.exists(sock_path):
             if os.path.exists(uefi_log_path):
                 with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
                     if lf.read().count("[wmos] ui plugin=terminal") >= 2:
+                        break
+            time.sleep(0.1)
+        time.sleep(0.25)
+
+        send_command(s, "qq open #world")
+        qq_open_deadline = time.monotonic() + 10.0
+        while time.monotonic() < qq_open_deadline:
+            if os.path.exists(uefi_log_path):
+                with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
+                    if "[wmos] cmd: qq open #world" in lf.read():
+                        break
+            time.sleep(0.1)
+        time.sleep(0.45)
+
+        # Type directly into WMOS QQ GUI composer (proves QQ owns keyboard & sends real WAN TCP!)
+        send_command(s, "hi-from-qq-gui")
+        qq_gui_deadline = time.monotonic() + 15.0
+        while time.monotonic() < qq_gui_deadline:
+            if os.path.exists(uefi_log_path):
+                with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
+                    if lf.read().count("[wmos] qq wan recv QQ_Helper@#world ok") >= 2:
+                        break
+            time.sleep(0.1)
+
+        time.sleep(1.2)
+        send_mon(s, b"screendump dist/boot-preview.ppm")
+
+        # Cycle F2 twice (MacOs -> Classic -> Terminal) to hand focus back for Kiosk verification.
+        send_mon(s, b"sendkey f2")
+        time.sleep(0.35)
+        send_mon(s, b"sendkey f2")
+        term_deadline2 = time.monotonic() + 5.0
+        while time.monotonic() < term_deadline2:
+            if os.path.exists(uefi_log_path):
+                with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
+                    if lf.read().count("[wmos] ui plugin=terminal") >= 3:
                         break
             time.sleep(0.1)
         time.sleep(0.25)
@@ -933,6 +1070,7 @@ assert_log() {
         "[wmos] wallpaper ok"
         "[wmos] shortcuts ok"
         "[wmos] httpd standby (personal mode)"
+        "[wmos] qq ok uin="
         "[wmos] ui plugin=macos"
         "[wmos] com2 mcu uart ok"
         "[wmos] iot hub ok"
@@ -982,6 +1120,16 @@ for uefi_marker in \
     "[wmos] dns ok wmos.test -> 10.0.2.2" \
     "[wmos] ping host=wmos.test ip=10.0.2.2 ok" \
     "[wmos] telnet ok wmos.test:12323" \
+    "[wmos] qq nick=Meng" \
+    "[wmos] qq lan scan sent" \
+    "[wmos] qq lan peer uin=10000002" \
+    "[wmos] qq lan send room=#lan-hall" \
+    "[wmos] qq lan recv LAN_Host@#lan-hall ok" \
+    "[wmos] qq wan connected wmos.test:19998" \
+    "[wmos] qq wan welcome WMOS-Cloud" \
+    "[wmos] qq wan send target=#world" \
+    "[wmos] qq wan recv QQ_Helper@#world ok" \
+    "[wmos] cmd: qq open #world" \
     "[wmos] modbus read ok" \
     "[wmos] modbus write ok reg0=42" \
     "[wmos] ota verified sha256=" \
@@ -1079,6 +1227,11 @@ for iot_marker in \
     "HTTP GET /fleet/signage.txt" \
     "DNS A wmos.test -> 10.0.2.2" \
     "TELNET hello-wmos" \
+    "QQ_LAN_BEACON Meng" \
+    "QQ_LAN_GRP hello-lan-qq" \
+    "QQ_WAN_HELLO Meng" \
+    "QQ_WAN_MSG #world hello-wan-qq" \
+    "QQ_WAN_MSG #world hi-from-qq-gui" \
     "HTTP GET /welcome.html" \
     "HTTP_HOST wmos.test"
 do
@@ -1213,7 +1366,7 @@ assert_log "dist/qemu-uefi-reboot.log" "UEFI-Reboot"
 for reboot_marker in \
     "[wmos] fs cat disk/persist.txt ok" \
     "[wmos] locale ok lang=zh_CN.UTF-8" \
-    "[wmos] pkg ok catalog=9 installed=5" \
+    "[wmos] pkg ok catalog=10 installed=5" \
     "[wmos] wallpaper ok source=home/wmos/Pictures/sequoia_4k.jpg" \
     "[wmos] shortcuts ok built_in=4 user=3" \
     "[wmos] httpd started port=8080" \
@@ -1234,9 +1387,9 @@ do
 done
 
 echo "=== Verification Summary ==="
-echo "BIOS log: PASSED (all 33 required markers present, no PANIC/EXCEPTION)"
-echo "UEFI Boot #1 log: PASSED (all 33 + FAT32 + e1000/DNS/Ping/Telnet/IoT/Modbus/OTA/Fleet/License/Sandbox/4K-JPEG-GIF-PNG/CJK/Chrome-Omnibox/Cross-OS-Compat/Kiosk markers present)"
-echo "Mock IoT Hub log: PASSED (HTTP + Host header, DNS A, Telnet RFC-854, MQTT, UDP, MCU, Modbus FC03/FC06, OTA ELF, Fleet signage verified)"
+echo "BIOS log: PASSED (all 34 required markers present, no PANIC/EXCEPTION)"
+echo "UEFI Boot #1 log: PASSED (all 34 + FAT32 + e1000/DNS/Ping/Telnet/QQ-LAN-WAN/IoT/Modbus/OTA/Fleet/License/Sandbox/4K-JPEG-GIF-PNG/CJK/Chrome-Omnibox/Cross-OS-Compat/Kiosk markers present)"
+echo "Mock IoT Hub log: PASSED (HTTP + Host header, DNS A, Telnet RFC-854, QQ LAN UDP :19999 & WAN TCP :19998, MQTT, UDP, MCU, Modbus FC03/FC06, OTA ELF, Fleet signage verified)"
 echo "mtools check: PASSED (::/PERSIST.TXT contains 'hello-v4')"
 echo "UEFI Boot #2 (cold reboot + hostfwd :18080 -> :8080 + Python Agent SDK): PASSED (tier=PRO persisted, all SDK smoke tests PASSED)"
 if [[ ! -f dist/boot-preview.png || ! -f dist/kiosk-preview.png ]]; then

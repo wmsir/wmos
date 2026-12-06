@@ -14,6 +14,7 @@ use crate::gfx::apps::{
     PaintAction, PaintApp, SettingsAction, SettingsApp,
 };
 use crate::gfx::browser::{BrowserAction, BrowserApp};
+use crate::gfx::chat::{ChatAction, ChatApp};
 use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
 use crate::gfx::{font, i18n, icons};
@@ -29,7 +30,7 @@ use crate::gfx::wallpaper;
 use crate::iot;
 use crate::license;
 use crate::mem::{heap, pmm};
-use crate::net::{self, httpd};
+use crate::net::{self, chat as net_chat, httpd};
 use crate::pkg::{self, LaunchResult};
 use crate::sandbox;
 use crate::shell::{ShellAction, TerminalState};
@@ -43,7 +44,7 @@ const PAGE_SIZE: u64 = 4096;
 const CLASSIC_START_X: usize = 8;
 const CLASSIC_START_W: usize = 196;
 const CLASSIC_ITEM_H: usize = 20;
-const CLASSIC_ITEM_COUNT: usize = 14;
+const CLASSIC_ITEM_COUNT: usize = 15;
 const ICON_CELL_W: usize = 88;
 const ICON_CELL_H: usize = 76;
 
@@ -121,6 +122,7 @@ pub struct DesktopState {
     settings: SettingsApp,
     iot: IotApp,
     browser: BrowserApp,
+    chat: ChatApp,
     menu_open: Option<usize>,
     spotlight_open: bool,
     spotlight_query: String,
@@ -180,6 +182,7 @@ impl DesktopState {
             WindowVis::Closed,
             WindowVis::Closed,
             WindowVis::Closed,
+            WindowVis::Closed,
         ];
         let mut desktop = Self {
             fb,
@@ -193,7 +196,7 @@ impl DesktopState {
             maximized: [false; WIN_COUNT],
             saved_rects: default_rects,
             default_rects,
-            z_order: [2, 3, 4, 5, 6, 7, 8, 9, 0, 1],
+            z_order: [2, 3, 4, 5, 6, 7, 8, 9, 10, 0, 1],
             cursor: CursorLayer::new(),
             terminal,
             finder: FilesApp::new(),
@@ -204,6 +207,7 @@ impl DesktopState {
             settings: SettingsApp::new(),
             iot: IotApp::new(),
             browser: BrowserApp::new(),
+            chat: ChatApp::new(),
             menu_open: None,
             spotlight_open: false,
             spotlight_query: String::new(),
@@ -460,6 +464,22 @@ impl DesktopState {
                 }
                 return;
             }
+            if self.vis[10] == WindowVis::Open && self.wins[10].active && self.chat.wants_keyboard() {
+                let (changed, cact) = self.chat.handle_key(ev);
+                if let ChatAction::Notify(t, b) = cact {
+                    self.notify(&t, &b);
+                    self.redraw_scene_to_backbuffer();
+                    self.cursor.save_and_draw(&mut self.fb, mx, my);
+                    self.fb.present_all();
+                } else if changed {
+                    let pal = self.theme.palette();
+                    self.chat.render(&mut self.fb, &self.wins[10], pal);
+                    self.present_window_dirty(10, mx, my);
+                } else {
+                    self.cursor.save_and_draw(&mut self.fb, mx, my);
+                }
+                return;
+            }
         }
 
         let need_open_or_focus = self.vis[1] != WindowVis::Open || !self.wins[1].active;
@@ -481,8 +501,21 @@ impl DesktopState {
                     self.finder.refresh();
                 } else if app_idx == 9 && self.browser.active_url() == "chrome://newtab" {
                     self.browser.focus_omnibox();
+                } else if app_idx == 10 {
+                    self.chat.sync_wan_input();
                 }
                 self.open_and_focus(app_idx);
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+            }
+            ShellAction::OpenQqChannel(ch) => {
+                if self.ui_plugin == UiPluginId::Terminal {
+                    self.set_ui_plugin(UiPluginId::MacOs);
+                }
+                self.chat.sync_wan_input();
+                self.chat.select_channel(&ch);
+                self.open_and_focus(10);
                 self.redraw_scene_to_backbuffer();
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
                 self.fb.present_all();
@@ -683,6 +716,11 @@ impl DesktopState {
                         self.browser.scroll_by(-(wheel as isize) * 3);
                         dirty_win = Some(9);
                     }
+                    10 => {
+                        if self.chat.scroll_by(wheel) {
+                            dirty_win = Some(10);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -780,6 +818,8 @@ impl DesktopState {
                                 self.finder.refresh();
                             } else if idx == 9 && self.browser.active_url() == "chrome://newtab" {
                                 self.browser.focus_omnibox();
+                            } else if idx == 10 {
+                                self.chat.sync_wan_input();
                             }
                             self.open_and_focus(idx);
                         }
@@ -1014,6 +1054,20 @@ impl DesktopState {
                                                     dirty_win = Some(9);
                                                 }
                                                 BrowserAction::None => {}
+                                            }
+                                        }
+                                        10 => {
+                                            let (changed, cact) =
+                                                self.chat.handle_mouse(&self.wins[10], mx, my, true);
+                                            match cact {
+                                                ChatAction::Notify(t, b) => {
+                                                    self.notify(&t, &b);
+                                                    need_full_redraw = true;
+                                                }
+                                                ChatAction::None if changed => {
+                                                    dirty_win = Some(10);
+                                                }
+                                                ChatAction::None => {}
                                             }
                                         }
                                         _ => {}
@@ -1274,6 +1328,26 @@ impl DesktopState {
         let pal = self.theme.palette();
 
         let overlay_active = self.has_glass_overlay();
+        net_chat::tick_keepalive(ticks);
+        if let Some((title, body)) = net_chat::take_toast() {
+            self.notify(&title, &body);
+            self.redraw_scene_to_backbuffer();
+            self.cursor.save_and_draw(&mut self.fb, mx, my);
+            self.fb.present_all();
+            return;
+        }
+        if net_chat::take_dirty() && self.ui_plugin != UiPluginId::Terminal && self.vis[10] == WindowVis::Open {
+            if overlay_active || self.any_higher_overlap(10) {
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+                return;
+            } else {
+                self.chat.render(&mut self.fb, &self.wins[10], pal);
+                self.fb
+                    .present_rect(self.wins[10].x, self.wins[10].y, self.wins[10].w, self.wins[10].h);
+            }
+        }
         if self.terminal.poll_telnet() && !overlay_active {
             if self.ui_plugin == UiPluginId::Terminal
                 || (self.vis[1] == WindowVis::Open && !self.any_higher_overlap(1))
@@ -1629,6 +1703,7 @@ impl DesktopState {
                 .render(&mut self.fb, &self.wins[7], self.ui_plugin, self.theme, pal),
             8 => self.iot.render(&mut self.fb, &self.wins[8]),
             9 => self.browser.render(&mut self.fb, &self.wins[9], pal),
+            10 => self.chat.render(&mut self.fb, &self.wins[10], pal),
             _ => {}
         }
     }
@@ -1682,6 +1757,7 @@ impl DesktopState {
                 "System Settings",
                 "IoT Hub",
                 "Google Chrome",
+                "WMOS QQ",
                 "UI: macOS Desktop",
                 theme_buf.as_str(),
                 "Reboot System",
@@ -1689,12 +1765,12 @@ impl DesktopState {
             ];
             for (i, &label) in labels.iter().enumerate() {
                 let iy = sy + 4 + i * CLASSIC_ITEM_H;
-                if i == 10 || i == 12 {
+                if i == 11 || i == 13 {
                     self.fb.draw_hline(sx + 6, iy, sw - 12, pal.win_border);
                 }
-                let fg = if i >= 12 {
+                let fg = if i >= 13 {
                     color::TERM_AMBER
-                } else if i == 10 || i == 11 {
+                } else if i == 11 || i == 12 {
                     pal.accent_bright
                 } else if i < WIN_COUNT && self.vis[i] == WindowVis::Open {
                     color::TERM_CYAN
@@ -1788,6 +1864,7 @@ impl DesktopState {
             "System Settings",
             "IoT Hub",
             "Google Chrome",
+            "WMOS QQ",
         ];
         const TITLES_ZH: [&str; WIN_COUNT] = [
             "活动监视器",
@@ -1800,6 +1877,7 @@ impl DesktopState {
             "系统设置",
             "智能物联",
             "谷歌浏览器 Chrome",
+            "企鹅聊 QQ",
         ];
         let zh = i18n::is_zh();
         for i in 0..WIN_COUNT {
@@ -2305,19 +2383,21 @@ impl DesktopState {
             let idx = (my - (sy + 4)) / CLASSIC_ITEM_H;
             self.menu_open = None;
             match idx {
-                0..=9 => {
+                0..=10 => {
                     if idx == 2 {
                         self.finder.refresh();
+                    } else if idx == 10 {
+                        self.chat.sync_wan_input();
                     }
                     self.open_and_focus(idx);
                 }
-                10 => self.set_ui_plugin(UiPluginId::MacOs),
-                11 => self.set_theme(self.theme.next()),
-                12 => {
+                11 => self.set_ui_plugin(UiPluginId::MacOs),
+                12 => self.set_theme(self.theme.next()),
+                13 => {
                     crate::serial_println!("[wmos] reboot requested");
                     cpu::reboot();
                 }
-                13 => {
+                14 => {
                     crate::serial_println!("[wmos] poweroff requested");
                     cpu::shutdown();
                 }
@@ -2985,6 +3065,15 @@ fn compute_initial_windows(
     };
     let r9 = (bx, wy + 18, bw, bh);
 
+    let qw = 592usize.min(ww.saturating_sub(left_strip + 24));
+    let qh = 420usize.min(wh.saturating_sub(24));
+    let qx = if ww >= 1000 {
+        wx + left_strip + 22
+    } else {
+        wx + ww.saturating_sub(qw) / 2
+    };
+    let r10 = (qx, wy + 22, qw, qh);
+
     let wins = [
         Window { x: r0.0, y: r0.1, w: r0.2, h: r0.3, title: "Activity Monitor", active: false },
         Window { x: r1.0, y: r1.1, w: r1.2, h: r1.3, title: "Terminal", active: true },
@@ -2996,9 +3085,10 @@ fn compute_initial_windows(
         Window { x: r7.0, y: r7.1, w: r7.2, h: r7.3, title: "System Settings", active: false },
         Window { x: r8.0, y: r8.1, w: r8.2, h: r8.3, title: "IoT Hub", active: false },
         Window { x: r9.0, y: r9.1, w: r9.2, h: r9.3, title: "Google Chrome", active: false },
+        Window { x: r10.0, y: r10.1, w: r10.2, h: r10.3, title: "WMOS QQ", active: false },
     ];
 
-    (wins, [r0, r1, r2, r3, r4, r5, r6, r7, r8, r9])
+    (wins, [r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10])
 }
 
 fn draw_clipped_line(
@@ -3044,7 +3134,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v15.0.0 (x86_64 Personal)",
+        "OS      : wmos v16.0.0 (x86_64 Personal)",
         pal.text_primary,
     );
     y += line_step;

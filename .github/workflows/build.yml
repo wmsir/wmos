@@ -44,7 +44,7 @@ jobs:
       - name: Verify Python tooling and SDK syntax
         run: |
           python3 --version
-          python3 -m py_compile tools/wmos_agent_sdk.py
+          python3 -m py_compile tools/wmos_agent_sdk.py tools/wmos_chat_relay.py
 
       - name: Verify images in QEMU (BIOS and UEFI)
         run: ./scripts/verify-qemu.sh

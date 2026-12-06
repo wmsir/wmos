@@ -1,4 +1,4 @@
-# WMOS (`v15.0.0`) 系统设计与架构文档
+# WMOS (`v16.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v15.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 微内核**个人桌面操作系统**（内置原生 macOS Chrome 风格 `WMOS MiniHTML v15.0` 网页/4K 相片浏览器与完整 Omnibox 焦点隔离、共享 RFC-1035 UDP DNS 解析器与面向具体域名/IP 的 `ping` / 交互式及单次 RFC-854 `telnet` / `nslookup` / `dns` / `http` 网络工具、Linux `.deb`/macOS `.dmg`/Windows `.exe`+`.msi`+`winget` 跨平台谷歌浏览器与应用安装兼容、支持至 4K UHD `3840×2160` 的 7 格式纯整数相片壁纸引擎 `JPEG/PNG/GIF/BMP/TGA/PPM`、Apple macOS Sequoia 毛玻璃合成器与 Squircle 图标库、12×12 中文点阵字体 + 中英双语 UI + 拼音输入法、Bento 玻璃控制中心/Launchpad 启动台/窗口平铺/通知横幅、以及 `112` 条跨生态 POSIX 命令行兼容与可插拔图形外壳）。
+**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v16.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 微内核**个人桌面操作系统**（内置 **QQ 风格局域网 UDP `:19999` + 广域网 TCP `:19998` 实时聊天软件 `WMOS QQ` / `企鹅聊` 与配套中继服务端 `tools/wmos_chat_relay.py`**、原生 macOS Chrome 风格 `WMOS MiniHTML` 网页/4K 相片浏览器与完整 Omnibox 焦点隔离、共享 RFC-1035 UDP DNS 解析器与面向具体域名/IP 的 `ping` / 交互式及单次 RFC-854 `telnet` / `nslookup` / `dns` / `http` 网络工具、Linux `.deb`/macOS `.dmg`/Windows `.exe`+`.msi`+`winget` 跨平台谷歌浏览器与应用安装兼容、支持至 4K UHD `3840×2160` 的 7 格式纯整数相片壁纸引擎 `JPEG/PNG/GIF/BMP/TGA/PPM`、Apple macOS Sequoia 毛玻璃合成器与 Squircle 图标库、12×12 中文点阵字体 + 中英双语 UI + 拼音输入法、Bento 玻璃控制中心/Launchpad 启动台/窗口平铺/通知横幅、以及 `114` 条跨生态 POSIX 命令行兼容与可插拔图形外壳）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -33,7 +33,7 @@ flowchart TD
     Entry --> Drivers["Drivers Layer\npci / ahci (SATA RW) / e1000 (NIC DMA) / ps2 / kbd / mouse"]
     Entry --> FS["Storage Layer\nRAMFS(Snapshot) + FAT32 RW/RO /disk/ (kernel/src/fs/{mod,fat32}.rs)"]
     Entry --> Task["RTOS Scheduler & WDT\nkernel/src/task/mod.rs (Priority + Watchdog)"]
-    Entry --> Net["Network & HTTP :8080 Layer\nARP / DHCP / DNS / ICMP / UDP / TCP / Telnet / httpd.rs"]
+    Entry --> Net["Network & Chat/HTTP Layer\nARP / DHCP / DNS / ICMP / UDP(LAN QQ :19999) / TCP(WAN QQ :19998, Telnet, httpd :8080)"]
     Entry --> License["License & Appliance Engine\nkernel/src/license/mod.rs"]
     Entry --> Sandbox["AI Agent Sandbox & Audit\nkernel/src/sandbox/mod.rs"]
     Entry --> IoT["IoT & Fleet Layer\nIoT Bus + Fleet Signage (kernel/src/iot/{mod,fleet}.rs)"]
@@ -64,13 +64,13 @@ flowchart TD
     Task --> Loop
     Loop --> Desktop["DesktopState\nkernel/src/gfx/desktop.rs"]
     Desktop --> FB["Double-Buffered 4K Glass Compositor & Photo Codecs\nkernel/src/gfx/{fb,color,jpeg,gif,png,icons}.rs (Alpha/Blur/4x4 AA/4K)"]
-    Desktop --> CJK["12x12 CJK Font (918 glyphs) + i18n + Pinyin IME\nkernel/src/gfx/{font,font_cjk,i18n,ime}.rs"]
+    Desktop --> CJK["12x12 CJK Font (933 glyphs) + i18n + Pinyin IME\nkernel/src/gfx/{font,font_cjk,i18n,ime}.rs"]
     Desktop --> Wallpaper["4K Multi-Format Photo Wallpaper Engine\nkernel/src/gfx/wallpaper.rs (JPEG/PNG/GIF/BMP/TGA/PPM + /disk/wall.cfg)"]
     Desktop --> Shortcuts["Desktop Icons & .lnk/.desktop Shortcuts\nkernel/src/gfx/shortcuts.rs (/home/wmos/Desktop + /disk/desk.cfg)"]
-    Desktop --> Plugin["Pluggable UI Shell Plugins\nkernel/src/gfx/plugin.rs (macOS 10-icon Dock/Classic/Terminal/Kiosk)"]
+    Desktop --> Plugin["Pluggable UI Shell Plugins\nkernel/src/gfx/plugin.rs (macOS 11-icon Dock/Classic/Terminal/Kiosk)"]
     Desktop --> Kiosk["Full-Screen Kiosk View\nkernel/src/gfx/kiosk.rs"]
-    Desktop --> Apps["10 GUI Apps + Chrome Browser + Control Center + Launchpad\napps.rs & browser.rs (Finder / TextEdit / Calc / Paint / Store / Settings / IoT / Chrome)"]
-    Desktop --> Shell["Cross-OS POSIX TerminalState\nkernel/src/shell.rs (112 cmds: ping/telnet/nslookup/dns/winget/chrome/apt/brew)"]
+    Desktop --> Apps["11 GUI Apps + WMOS QQ + Chrome + Control Center + Launchpad\napps.rs & browser.rs & chat.rs (Finder / TextEdit / Calc / Paint / Store / Settings / IoT / Chrome / QQ)"]
+    Desktop --> Shell["Cross-OS POSIX TerminalState\nkernel/src/shell.rs (114 cmds: qq/chat/ping/telnet/nslookup/dns/winget/chrome/apt/brew)"]
     Kiosk --> IoT
     Kiosk --> Task
     Kiosk --> FS
@@ -127,6 +127,7 @@ flowchart TD
 | [docs/book/README.md](book/README.md) | 11 章内核实战课程目录（对应 `docs/book/01-boot-and-ci.md` 至 `docs/book/11-appliance-license-and-ai-sandbox.md`） |
 | [firmware/esp32_wmos_node/esp32_wmos_node.ino](../firmware/esp32_wmos_node/esp32_wmos_node.ino) | ESP32-S3 实机配套节点固件（COM2 UART 行协议 + Wi-Fi HTTP/MQTT/Modbus 联动） |
 | [tools/wmos_agent_sdk.py](../tools/wmos_agent_sdk.py) | 纯 Python 3 标准库 AI Agent 沙箱客户端 `WmosSandboxClient`、`rollback_guard` 与 `--smoke-test` 冒烟套件 |
+| [tools/wmos_chat_relay.py](../tools/wmos_chat_relay.py) | 纯 Python 3 标准库 `WMOS QQ` 局域网 UDP `:19999` 发现/群聊节点 + 广域网 TCP `:19998` 多人中继服务端与跨平台 CLI 聊天客户端 |
 | [scripts/build-images.sh](../scripts/build-images.sh) | 编译链接 `user/hello.S` 为 `dist/hello.elf` 并构建 `wmos.iso`、`wmos.img`、`wmos.qcow2`、`wmos.vmdk`、`wmos.vhd` 与 `SHA256SUMS.txt` |
 | [scripts/verify-qemu.sh](../scripts/verify-qemu.sh) | 无头 QEMU BIOS + UEFI Boot #1/#2（`hostfwd=tcp:127.0.0.1:18080-:8080` + Python SDK 实测 + 双截图）验证脚本 |
 | [user/hello.S](../user/hello.S) | 独立 Ring-3 x86_64 AT&T 汇编用户程序（链接至 `0x400000` 并打包为 `/bin/hello.elf`） |
@@ -141,12 +142,13 @@ flowchart TD
 | [kernel/src/crypto/mod.rs](../kernel/src/crypto/mod.rs) | 密码学子系统导出：`sha256` |
 | [kernel/src/crypto/sha256.rs](../kernel/src/crypto/sha256.rs) | 纯 Rust `#![no_std]` FIPS 180-4 SHA-256 摘要实现（`Sha256`、`digest`、`hex`、`self_test`） |
 | [kernel/src/ota/mod.rs](../kernel/src/ota/mod.rs) | 自验签 HTTP OTA 下载引擎（`OtaResult`、`pull_verified`） |
-| [kernel/src/pkg/mod.rs](../kernel/src/pkg/mod.rs) | 跨平台应用包管理器（`9` 款 `CATALOG` 应用含 `google-chrome`、支持 `/Applications/<Name>.app` + `/usr/share/applications/<id>.desktop` + `/Program Files/Google/Chrome/chrome.exe`、`/disk/apps.cfg` 持久化与 `.deb`/`.dmg`/`.pkg`/`.desktop`/`.AppImage`/`.exe`/`.msi` 安装） |
-| [kernel/src/shell.rs](../kernel/src/shell.rs) | 跨平台 POSIX `TerminalState`（管道/重定向/链式执行/交互式 `telnet>` 会话/域名与 IP 版 `ping`/`telnet`/`nslookup`/`dns`/`http`/`winget`/`chrome`/`apt`/`dpkg`/`brew [--cask]`/`hdiutil`/`xdg-open`/`gsettings`/`feh`/`osascript`/`lang`/`wallpaper`/`shortcut`/`desktop`/`112` 条命令、Tab 补全与 `ShellAction`） |
+| [kernel/src/pkg/mod.rs](../kernel/src/pkg/mod.rs) | 跨平台应用包管理器（`10` 款 `CATALOG` 应用含 `google-chrome` 与 `wmos-qq`、支持 `/Applications/<Name>.app` + `/usr/share/applications/<id>.desktop` + `/Program Files/Google/Chrome/chrome.exe`、`/disk/apps.cfg` 持久化与 `.deb`/`.dmg`/`.pkg`/`.desktop`/`.AppImage`/`.exe`/`.msi` 安装） |
+| [kernel/src/shell.rs](../kernel/src/shell.rs) | 跨平台 POSIX `TerminalState`（管道/重定向/链式执行/`qq`/`chat` 局域网与广域网聊天指令/交互式 `telnet>` 会话/域名与 IP 版 `ping`/`telnet`/`nslookup`/`dns`/`http`/`winget`/`chrome`/`apt`/`dpkg`/`brew [--cask]`/`hdiutil`/`xdg-open`/`gsettings`/`feh`/`osascript`/`lang`/`wallpaper`/`shortcut`/`desktop`/`114` 条命令、Tab 补全与 `ShellAction`） |
 | [kernel/src/task/mod.rs](../kernel/src/task/mod.rs) | 3 任务 RTOS 优先级调度器（`TaskPriority`）、`global_asm!` 上下文切换与软件看门狗（`WdtStats`、`wdt_kick`） |
 | [kernel/src/user/mod.rs](../kernel/src/user/mod.rs) | 用户态子系统导出：`elf` |
 | [kernel/src/user/elf.rs](../kernel/src/user/elf.rs) | ELF64 `ET_EXEC` 加载器、`UserAddressSpace` 隔离、16 KiB 用户栈与 `run_elf_sandboxed` / `SandboxPolicy` |
-| [kernel/src/net/mod.rs](../kernel/src/net/mod.rs) | `NetConfig`（含 `dns`/`dns_port`）、IPv4/ARP/DHCPv4（Option 6 DNS）/ICMP/UDP、共享 RFC-1035 DNS 解析器（`dns_resolve`/`dns_resolve_via`/`resolve_host`）与按需放行的 `httpd::on_tcp_packet` 8080 分发 |
+| [kernel/src/net/mod.rs](../kernel/src/net/mod.rs) | `NetConfig`（含 `dns`/`dns_port`）、IPv4/ARP/DHCPv4（Option 6 DNS）/ICMP/UDP（含 `LAN_UDP_PORT = 19999` 分发）、共享 RFC-1035 DNS 解析器与按需放行的 `httpd::on_tcp_packet` (`:8080`) / `chat::on_wan_tcp_packet` 分发 |
+| [kernel/src/net/chat.rs](../kernel/src/net/chat.rs) | 双模 QQ 聊天协议栈：局域网 UDP `:19999` 零配置广播发现/群聊/私聊 + 广域网事件驱动持久 TCP `:19998` 中继客户端（域名解析、在线好友表、未读计数、窗口震动与 `/disk/qq.cfg` 持久化） |
 | [kernel/src/net/tcp.rs](../kernel/src/net/tcp.rs) | 同步 `TcpStream` 状态机、带真实 `Host:` 头的 `http_get_host`/`http_get_body_host`（`512 KiB` 上限）、RFC-854 `TelnetSession`/`telnet_exchange`、MQTT 3.1.1 与 Modbus/TCP（FC `0x03`/`0x06`） |
 | [kernel/src/net/httpd.rs](../kernel/src/net/httpd.rs) | 可选按需启停嵌入式 HTTP/1.1 `:8080` 服务器（个人模式默认 `ENABLED = false`；`httpd start` 开启） |
 | [kernel/src/iot/mod.rs](../kernel/src/iot/mod.rs) | IoT 设备注册表与统一控制总线（`DeviceKind`、`SmartDevice`、`toggle`、`mcu_send`、`set_endpoint`） |
@@ -174,26 +176,27 @@ flowchart TD
 | [kernel/src/drivers/ps2.rs](../kernel/src/drivers/ps2.rs) | 8042 PS/2 双端口控制器初始化与 IntelliMouse 滚轮协议探测（`200/100/80` + `0xF2`） |
 | [kernel/src/drivers/keyboard.rs](../kernel/src/drivers/keyboard.rs) | Set 1 + `0xE0` + `LEFT_CTRL` + `LEFT_ALT` 键盘扫描码解码（含 `F1..F5`/`Ctrl+Space`/`Alt+Tab`/`Home`/`End`/`Delete`/`Ctrl(u8)`）与 128 槽 SPSC 队列 |
 | [kernel/src/drivers/mouse.rs](../kernel/src/drivers/mouse.rs) | IRQ12 3/4 字节 PS/2 IntelliMouse 包同步解码与原子坐标/滚轮增量状态 |
-| [kernel/src/gfx/mod.rs](../kernel/src/gfx/mod.rs) | 图形层导出：`apps`、`browser`、`clipboard`、`color`、`desktop`、`fb`、`font`、`font_cjk`、`gif`、`i18n`、`icons`、`ime`、`jpeg`、`kiosk`、`plugin`、`png`、`shortcuts`、`ui`、`wallpaper` 及 `DesktopState` |
-| [kernel/src/gfx/browser.rs](../kernel/src/gfx/browser.rs) | 纯整数 `#![no_std]` macOS Chrome 风格 `WMOS MiniHTML v15.0` 浏览器（非 Blink/V8；最多 4 标签、自动聚焦全选 Omnibox 与 `Ctrl+A/C/V/L/T/W/R`、共享 RFC-1035 DNS + 带 `Host:` 头 HTTP/1.0 抓取、纯整数 HTML 排版、`https://` 边界横幅与代理回退、`file:///` 4K 相片预览与 `[设为桌面壁纸]`） |
+| [kernel/src/gfx/mod.rs](../kernel/src/gfx/mod.rs) | 图形层导出：`apps`、`browser`、`chat`、`clipboard`、`color`、`desktop`、`fb`、`font`、`font_cjk`、`gif`、`i18n`、`icons`、`ime`、`jpeg`、`kiosk`、`plugin`、`png`、`shortcuts`、`ui`、`wallpaper` 及 `DesktopState` |
+| [kernel/src/gfx/browser.rs](../kernel/src/gfx/browser.rs) | 纯整数 `#![no_std]` macOS Chrome 风格 `WMOS MiniHTML` 浏览器（非 Blink/V8；最多 4 标签、自动聚焦全选 Omnibox 与 `Ctrl+A/C/V/L/T/W/R`、共享 RFC-1035 DNS + 带 `Host:` 头 HTTP/1.0 抓取、纯整数 HTML 排版、`https://` 边界横幅与代理回退、`file:///` 4K 相片预览与 `[设为桌面壁纸]`） |
+| [kernel/src/gfx/chat.rs](../kernel/src/gfx/chat.rs) | QQ NT / macOS Sequoia 风格三栏聊天客户端 `ChatApp`（企鹅头像状态栏、局域网大厅/广域网广场/在线好友未读红点列表、蓝/灰圆角消息气泡、滚轮翻页、表情/震动工具栏、广域网服务器栏与独占键盘输入） |
 | [kernel/src/gfx/clipboard.rs](../kernel/src/gfx/clipboard.rs) | IRQ 安全全局共享文本剪贴板（联动 `TextEdit` `Ctrl+C`/`Ctrl+V` 与 Shell `pbcopy`/`pbpaste`） |
 | [kernel/src/gfx/color.rs](../kernel/src/gfx/color.rs) | RGBX/BGRX 打包/解包、`blend`/`lerp`/`lighten`/`darken`、Apple Sequoia 碳灰/瓷白 4 套主题（`Theme::{Dark, Light, Ocean, Amber}`）与黑底白边光标色常量 |
 | [kernel/src/gfx/fb.rs](../kernel/src/gfx/fb.rs) | 4K 双缓冲 RAM 帧缓存（`MAX_BACKBUFFER_PIXELS = 8_847_360` + 堆安全余量守护、`resolution_tier()`）、Alpha 混合、4×4 超采样抗锯齿、空心柔化阴影、2-Pass 毛玻璃模糊与定点双线性插值 |
 | [kernel/src/gfx/font.rs](../kernel/src/gfx/font.rs) | 95 字符 `8x8` ASCII 字库及中英变宽测量（`char_width`/`text_width`） |
-| [kernel/src/gfx/font_cjk.rs](../kernel/src/gfx/font_cjk.rs) | [tools/gen_cjk_font.ps1](../tools/gen_cjk_font.ps1) 自动生成的 `12x12` Unicode 汉字与中文标点二分查找点阵字库（`918` 字模） |
+| [kernel/src/gfx/font_cjk.rs](../kernel/src/gfx/font_cjk.rs) | [tools/gen_cjk_font.ps1](../tools/gen_cjk_font.ps1) 自动生成的 `12x12` Unicode 汉字与中文标点二分查找点阵字库（`933` 字模） |
 | [kernel/src/gfx/gif.rs](../kernel/src/gfx/gif.rs) | 纯整数 `#![no_std]` GIF87a/GIF89a LZW 解码器（最高 `4096x4096`，支持交错/非交错）与 `encode_gif_16` / `self_test()` |
 | [kernel/src/gfx/i18n.rs](../kernel/src/gfx/i18n.rs) | `zh_CN.UTF-8` / `en_US.UTF-8` 双语运行期切换与 `/disk/lang.cfg` 持久化 |
-| [kernel/src/gfx/icons.rs](../kernel/src/gfx/icons.rs) | 纯整数 Apple 风格光泽渐变 Squircle 像素图标库（10 大 Dock 应用含 4×4 超采样 4 色 Google Chrome、9 款商店软件、Macintosh HD、金属网格废纸篓、Aqua 文件夹与菜单栏微图标） |
+| [kernel/src/gfx/icons.rs](../kernel/src/gfx/icons.rs) | 纯整数 Apple 风格光泽渐变 Squircle 像素图标库（11 大 Dock 应用含 4×4 超采样 4 色 Google Chrome 与红围巾企鹅 QQ、10 款商店软件、Macintosh HD、金属网格废纸篓、Aqua 文件夹与菜单栏微图标） |
 | [kernel/src/gfx/ime.rs](../kernel/src/gfx/ime.rs) | 内置 `#![no_std]` 拼音输入法候选词引擎（联动 `TextEdit` `Ctrl+Space`） |
 | [kernel/src/gfx/jpeg.rs](../kernel/src/gfx/jpeg.rs) | 纯整数 `#![no_std]` Baseline DCT JPEG 编解码器（最高 `4096x4096`、`4:4:4`/`4:2:2`/`4:2:0`、`DRI`/`RST`、流式 MCU 降采样、DC 快速路径、`encode_jpeg_4k_from_grid` 与 `self_test()`） |
 | [kernel/src/gfx/png.rs](../kernel/src/gfx/png.rs) | 纯整数 `#![no_std]` 流式双行重构 PNG 编解码器（支持至 `4096x4096` 4K RGBA 仅需 ~`32 KiB` 行缓冲，含 `IHDR`/`PLTE`/`IDAT`/`IEND`、DEFLATE 与 5 种滤波器） |
 | [kernel/src/gfx/wallpaper.rs](../kernel/src/gfx/wallpaper.rs) | 7 格式 4K 相片壁纸引擎（`.jpg`/`.jpeg`/`.png`/`.gif`/`.bmp`/`.tga`/`.ppm`）、默认 `3840x2160` `sequoia_4k.jpg` + `alpine_sunset.jpg` + `ocean_wave.gif`、动态 `target_dims_for`、全屏 `ScreenCache`、`render_preset_swatch` 与 `/disk/wall.cfg` 持久化 |
 | [kernel/src/gfx/shortcuts.rs](../kernel/src/gfx/shortcuts.rs) | 4 个内置系统桌面图标（双语显示）+ `.lnk` / freedesktop `.desktop` 双向快捷方式解析与 `/disk/desk.cfg` 持久化 |
-| [kernel/src/gfx/plugin.rs](../kernel/src/gfx/plugin.rs) | 可插拔 UI 外壳注册表（`APP_COUNT = 10`、`UiShellPlugin`、`26px` 毛玻璃顶栏 + 动态宽度 `macos_menu_layout` + `draw_macos_menubar_only` + 10 图标 4K 自适应毛玻璃 Dock） |
-| [kernel/src/gfx/kiosk.rs](../kernel/src/gfx/kiosk.rs) | 全屏 Kiosk 数字标牌看板视图（`v15.0.0` 深色圆角柔和阴影玻璃卡片、`DISK RO`/`DISK RW` 胶囊徽章、2x 时钟与 Fleet 公告卡） |
+| [kernel/src/gfx/plugin.rs](../kernel/src/gfx/plugin.rs) | 可插拔 UI 外壳注册表（`APP_COUNT = 11`、`UiShellPlugin`、`26px` 毛玻璃顶栏 + 动态宽度 `macos_menu_layout` + `draw_macos_menubar_only` + 11 图标 4K 自适应毛玻璃 Dock） |
+| [kernel/src/gfx/kiosk.rs](../kernel/src/gfx/kiosk.rs) | 全屏 Kiosk 数字标牌看板视图（`v16.0.0` 深色圆角柔和阴影玻璃卡片、`DISK RO`/`DISK RW` 胶囊徽章、2x 时钟与 Fleet 公告卡） |
 | [kernel/src/gfx/ui.rs](../kernel/src/gfx/ui.rs) | `StackBuf<N>`、`Window::draw_themed`（`28px` 渐变高光标题栏、`12x12` 抗锯齿交通灯、多层柔影与右下角缩放手柄）与 `13x19` 黑底白边 macOS `CursorLayer` |
 | [kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs) | 桌面应用：双语 Sequoia `Finder`（4K 相片 Quick Look + 双击安装 `.exe`/`.msi`）、`TextEdit`（拼音 IME）、`CalculatorApp`、`PaintApp`、9 款图标 `AppStoreApp`、`SettingsApp`（4×2 视觉相片壁纸图库）与 `IotApp` |
-| [kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs) | `DesktopState` 10 窗口合成器（含 `#9 Chrome`、Bento 控制中心含壁纸格式/4K 标识、毛玻璃 Launchpad/Spotlight/右键菜单/通知横幅、悬层遮挡守护 `has_glass_overlay()`） |
+| [kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs) | `DesktopState` 11 窗口合成器（含 `#9 Chrome` 与 `#10 WMOS QQ`、Bento 控制中心含壁纸格式/4K 标识、毛玻璃 Launchpad/Spotlight/右键菜单/通知横幅、悬层遮挡守护 `has_glass_overlay()`） |
 
 ---
 
@@ -243,7 +246,7 @@ sequenceDiagram
     participant UI as "Desktop & Kiosk"
 
     Limine->>KMain: "Enter kmain() with HHDM, MemMap, FB"
-    KMain->>KMain: "cli() + serial::init() -> [wmos] boot ok (v15.0.0)"
+    KMain->>KMain: "cli() + serial::init() -> [wmos] boot ok (v16.0.0)"
     KMain->>Arch: "gdt::init() + pic::init() + idt::init() + syscall::init()"
     KMain->>Arch: "com2_init() -> [wmos] com2 mcu uart ok"
     KMain->>Mem: "pmm/vmm/heap init + sha256::self_test() -> [wmos] sha256 self-test ok"
@@ -277,7 +280,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 
 | 串口标记 | 输出位置 | 含义与验证要求 |
 | :--- | :--- | :--- |
-| `[wmos] boot ok (v15.0.0)` | `main.rs` | COM1 初始化完成（BIOS/UEFI 必检前缀 `[wmos] boot ok`） |
+| `[wmos] boot ok (v16.0.0)` | `main.rs` | COM1 初始化完成（BIOS/UEFI 必检前缀 `[wmos] boot ok`） |
 | `[wmos] gdt+tss ok` | `main.rs` | 64 位 GDT、TSS 与 IST1 双重错误栈加载完成（BIOS/UEFI 必检） |
 | `[wmos] idt+pic ok` | `main.rs` | 双 8259 PIC 重映射与 256 项 IDT 加载完成（BIOS/UEFI 必检） |
 | `[wmos] syscall+ring3 ok` | `main.rs` | 7 项 GDT（含 Ring-3 段）及 `SYSCALL`/`SYSRET` MSR 配置完成（BIOS/UEFI 必检） |
@@ -296,6 +299,9 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 | `[wmos] license ok hw=<12HEX> tier=<COM\|PRO\|ENT>` | `license/mod.rs` | 硬件指纹授权引擎初始化并加载 `/disk/license.key`（BIOS/UEFI 必检前缀 `[wmos] license ok`；Boot #2 必检 `tier=PRO`） |
 | `[wmos] sandbox ok` | `main.rs` | AI Agent 安全沙箱初始化并采集 `"base"` RAMFS 基线快照（BIOS/UEFI 必检） |
 | `[wmos] httpd standby (personal mode)` | `main.rs` | 个人模式默认不监听 HTTP `:8080` 后端（BIOS/UEFI 必检） |
+| `[wmos] qq ok uin=<uin> lan_port=19999` | `net/chat.rs` | `WMOS QQ` 聊天子系统初始化并派生硬件 UIN / 恢复 `/disk/qq.cfg`（BIOS/UEFI 必检前缀 `[wmos] qq ok uin=`） |
+| `[wmos] qq lan scan sent` / `qq lan peer` / `qq lan send` / `qq lan recv` | `net/chat.rs` | 局域网 UDP `:19999` 节点发现、群聊/私聊收发（UEFI Boot #1 必检） |
+| `[wmos] qq wan connected` / `qq wan welcome` / `qq wan send` / `qq wan recv` | `net/chat.rs` | 广域网持久 TCP `:19998` 域名连接、在线好友表与实时群聊/私聊收发（UEFI Boot #1 必检，含 GUI 键盘直输回归） |
 | `[wmos] httpd started port=8080` / `[wmos] httpd stopped` | `httpd.rs` | 用户通过 `httpd start|stop` 或 `Settings` 按需启停可选 HTTP 服务器（Boot #2 SDK 联调必检 `started`） |
 | `[wmos] ui plugin=<macos\|classic\|terminal\|kiosk>` | `desktop.rs` | 初始化或热切换可插拔桌面 UI 外壳（BIOS/UEFI 必检初始 `[wmos] ui plugin=macos`；Boot #1 覆盖多插件切换） |
 | `[wmos] ui theme=<Dark\|Light\|Ocean\|Amber>` | `desktop.rs` | 切换外观主题色板（UEFI Boot #1 必检 `Light` 与 `Dark`） |
@@ -587,26 +593,38 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
     - `nslookup <domain> [dns_ip[:port]]` 与 `dns [ip[:port]]`：实时查询域名 A 记录或切换 DNS 服务器，并在 `ifconfig`/`ip` 中展示当前 `DNS:`；
     - `http <host|ip> [port] [path]`：全面升级支持域名解析与真实 `Host:` 头请求。
 
+### 5.18 `WMOS QQ` 局域网 + 广域网实时聊天软件与配套中继服务（`v16.0.0`）
+
+- **双模网络协议栈（[net/chat.rs](../kernel/src/net/chat.rs) & [net/mod.rs](../kernel/src/net/mod.rs)）**：
+  - **局域网零配置模式（UDP `:19999`）**：`net::handle_non_tcp_frame` 拦截发往本机、全局广播 `255.255.255.255` 及子网广播 `.255` 的 UDP `:19999` 帧并实时交付 `chat::on_lan_udp_packet`；支持 `WMOSQQ|1|BEACON/PONG/GRP/DM/NUDGE` 五类协议帧，发送端自动同步广播至 `255.255.255.255:19999`、网关（支持 QEMU SLIRP 宿主机直连）及已发现局域网好友 IP。
+  - **广域网持久中继模式（TCP `:19998`）**：基于事件驱动 TCP 客户端状态机（`SynSent -> Established -> Closed`），经 `net::resolve_host` 解析任意公网域名或 IP，入站 TCP 分片由 `net::poll()` 经 `chat::wan_matches_port` 零丢包投递至 `chat::on_wan_tcp_packet`，自动 ACK、按行解析 `WELCOME`/`USER`/`LEFT`/`MSG`/`NUDGE`/`SYS`/`PONG` 并维护 20 秒 `PING` 保活心跳。
+  - **配置与记录持久化**：按硬件指纹 `license::info().hw_id` 派生 8 位默认 QQ 号（`100xxxxx`），将昵称、在线状态与广域网服务器地址持久化至 `/disk/qq.cfg`，并同步归档聊天记录至 `/home/wmos/Documents/qq_history.log`。
+- **QQ NT 风格桌面客户端与 11 图标 Dock（[gfx/chat.rs](../kernel/src/gfx/chat.rs), [icons.rs](../kernel/src/gfx/icons.rs), [desktop.rs](../kernel/src/gfx/desktop.rs), [pkg/mod.rs](../kernel/src/pkg/mod.rs), [shell.rs](../kernel/src/shell.rs)）**：
+  - `APP_COUNT` 扩至 `11`（`#10 企鹅聊 QQ`），`icons.rs` 新增 4×4 抗锯齿天蓝底黑企鹅红围巾 Squircle 图标；`pkg::CATALOG` 扩至 `10` 款（新增 `wmos-qq` / `WMOSQQ.app`）。
+  - `ChatApp` 实现经典三栏布局（44px 企鹅头像与在线/忙碌/离开状态栏 + 158px 局域网大厅/广域网广场/在线好友未读红点列表 + 右侧蓝/灰圆角消息气泡、滚轮翻页、`[微笑]`/`[赞]`/`[握手]`/`[火箭]`/`[震动]` 工具栏与广域网服务器连接栏），激活期间严格独占键盘输入；`DesktopState::handle_tick` 轮询 `net_chat::take_dirty()` 与 `take_toast()` 实现毫秒级新消息自动重绘与震动横幅提醒。
+  - `shell.rs` 扩充至 `114` 条命令（新增 `qq`、`chat`，`sw_vers` 升级至 `16.0.0` / `26M1600`）；新增纯 Python 3 零依赖配套中继与跨平台客户端 [tools/wmos_chat_relay.py](../tools/wmos_chat_relay.py)，可部署在任意局域网主机或公网 VPS 与 WMOS 实时互通。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
 
 - **CI 与自动发布工作流（[.github/workflows/build.yml](../.github/workflows/build.yml)）**：
   - 触发器涵盖 `push`（`branches: ["**"]` 与 `tags: ["v*"]`）、`pull_request` 及 `workflow_dispatch`，作业 `build-and-verify` 运行于 `ubuntu-latest` 并声明 `permissions: contents: write`。
-  - 在编译内核、打包镜像前增加 `python3 --version` 与 `python3 -m py_compile tools/wmos_agent_sdk.py` 检查，完整通过 `./scripts/verify-qemu.sh` 后上传 `wmos-images` 与 `wmos-ci-logs-and-preview`（含 `qemu-bios.log`、`qemu-uefi.log`、`boot-preview.png`、`kiosk-preview.png`）；当触发源为 `v*` 标签（`startsWith(github.ref, 'refs/tags/v')`）时，自动执行 `Publish GitHub Release`（`softprops/action-gh-release@v2`，启用 `generate_release_notes: true` 与 `fail_on_unmatched_files: true`），向 `WMOS ${{ github.ref_name }}` 发布全部 `8` 项 Release 资产。
+  - 在编译内核、打包镜像前执行 `python3 -m py_compile tools/wmos_agent_sdk.py tools/wmos_chat_relay.py` 检查，完整通过 `./scripts/verify-qemu.sh` 后上传 `wmos-images` 与 `wmos-ci-logs-and-preview`（含 `qemu-bios.log`、`qemu-uefi.log`、`boot-preview.png`、`kiosk-preview.png`）；当触发源为 `v*` 标签（`startsWith(github.ref, 'refs/tags/v')`）时，自动执行 `Publish GitHub Release`（`softprops/action-gh-release@v2`），向 `WMOS ${{ github.ref_name }}` 发布全部 `8` 项 Release 资产。
 - **镜像打包（[scripts/build-images.sh](../scripts/build-images.sh)）**：先将 `user/hello.S` 静态汇编链接为 `dist/hello.elf` 并拷贝至 `iso_root/bin/hello.elf` 与 `::/bin/hello.elf`，随后生成 Hybrid BIOS+UEFI `dist/wmos.iso`、64 MiB GPT（`ef02` 分区 1 `2048:4095` + `ef00` FAT32 分区 2 `4096:+60M`）`dist/wmos.img`、`wmos.qcow2`、`wmos.vmdk`、`wmos.vhd` 与 `SHA256SUMS.txt`。
-- **QEMU 双模式、Mock Hub（含 DNS `:15353` 与 Telnet `:12323`）、实时 Chrome Omnibox 键入回归与 `hostfwd` Python SDK 闭环（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
-  - **`[1/3]` Legacy BIOS**：`dist/wmos.iso` 校验全部 `33` 项基础启动/初始化标记（包含 `[wmos] png ok`、`[wmos] jpeg ok`、`[wmos] gif ok`、`[wmos] pkg ok`、`[wmos] locale ok`、`[wmos] wallpaper ok`、`[wmos] shortcuts ok`、`[wmos] mouse wheel=`、`[wmos] httpd standby (personal mode)` 与 `[wmos] ui plugin=macos`）且无 `PANIC`/`EXCEPTION`。
-  - **`[2/3]` UEFI (OVMF) Boot #1 + Mock Hub（HTTP/MQTT/UDP/Modbus/DNS/Telnet/MCU）+ 实时 Chrome Omnibox 键入验证 + 4K 壁纸 + Kiosk**：启动本地 Python Mock RFC-1035 UDP DNS（`127.0.0.1:15353` 解析 `wmos.test -> 10.0.2.2`）与 Mock RFC-854 Telnet TCP（`127.0.0.1:12323` 含 `IAC WILL ECHO` 协商），端到端实测 `dns 10.0.2.2:15353`、`nslookup wmos.test`、`ping -c 2 wmos.test`、`telnet wmos.test 12323 hello-wmos`；随后执行 `chrome` 打开浏览器并**直接经 QEMU `sendkey` 向 Chrome 地址栏键入 `http://wmos.test:18080/welcome.html` + 回车**，严格验证按键不窜入 Terminal、完成 DNS 解析、`Host: wmos.test` 请求头校验及实时 HTML 渲染，截图后再按两次 `F2` 切回全屏终端完成 Kiosk 只读锁与标牌验证，导出 `dist/boot-preview.png` 与 `dist/kiosk-preview.png`。
-  - **`[3/3]` UEFI (OVMF) Boot #2 冷重启持久化 + `/disk/{lang,apps,wall,desk}.cfg` 恢复**：验证冷重启自动恢复 `[wmos] locale ok lang=zh_CN.UTF-8`、`[wmos] pkg ok catalog=9 installed=5`、`[wmos] wallpaper ok source=home/wmos/Pictures/sequoia_4k.jpg`、`[wmos] shortcuts ok built_in=4 user=3` 及 `hostfwd` Python SDK 冒烟测试。
+- **QEMU 双模式、Mock Hub（含 QQ LAN `:19999` / WAN `:19998`、DNS `:15353`、Telnet `:12323`）、Chrome 与 QQ 实时键入回归闭环（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
+  - **`[1/3]` Legacy BIOS**：`dist/wmos.iso` 校验全部 `34` 项基础启动/初始化标记（新增 `[wmos] qq ok uin=`）且无 `PANIC`/`EXCEPTION`。
+  - **`[2/3]` UEFI (OVMF) Boot #1 + Mock Hub + QQ 局域网/广域网双模实测 + Chrome/QQ 实时打字回归 + Kiosk**：启动本地 Mock UDP `:19999` 局域网好友与 TCP `:19998` 广域网中继，端到端实测 `qq nick Meng`、`qq lan scan`、`qq lan send hello-lan-qq`、`qq wan connect wmos.test 19998`、`qq wan send #world hello-wan-qq`，随后验证直接向 Chrome 地址栏键入 `http://wmos.test:18080/welcome.html` 并打开 `qq open #world` 后**直接经 QEMU 键盘向 QQ 聊天窗口键入 `hi-from-qq-gui` + 回车**并收取广域网回包，导出 `dist/boot-preview.png` 与 `dist/kiosk-preview.png`。
+  - **`[3/3]` UEFI (OVMF) Boot #2 冷重启持久化 + `/disk/{lang,apps,wall,desk,qq}.cfg` 恢复**：验证冷重启自动恢复 `[wmos] pkg ok catalog=10 installed=5`、`[wmos] qq ok uin=`、`[wmos] locale ok lang=zh_CN.UTF-8`、`[wmos] wallpaper ok source=home/wmos/Pictures/sequoia_4k.jpg`、`[wmos] shortcuts ok built_in=4 user=3` 及 `hostfwd` Python SDK 冒烟测试。
 
 ---
 
 ## 7. 已知边界与后续演进路线
 
-### 当前已知边界（`v15.0.0`）
+### 当前已知边界（`v16.0.0`）
 
-- **第三方商业二进制与浏览器引擎边界**：WMOS 内置浏览器是自研纯 Rust `#![no_std]` **`WMOS MiniHTML v15.0`** 引擎，**并非** Google 官方 Blink + V8 Chromium 内核（~3500 万行代码、300+ MB 二进制，依赖数百项 POSIX/Darwin/Win32 系统调用、glibc/Cocoa/Win32 GUI、多进程沙箱、BoringSSL TLS 1.3 与 GPU Skia）；访问 `http://` 站点支持真实 DNS 解析与 `Host:` 请求头，访问现代 `https://` / SPA 站点需通过外部 HTTP 代理（`chrome --proxy <ip:port>`），尚未内置裸机 TLS 1.3、完整 CSS 引擎与 JavaScript 运行时。
+- **Google V8 / Chromium 移植与浏览器引擎边界**：WMOS 内置浏览器为纯 Rust `#![no_std]` **`WMOS MiniHTML`** 引擎，**并非** Google 官方 Blink + V8 内核；Google V8（~150 万行 C++20）强依赖 IEEE-754 `f64` / SSE2 状态保存、完整 `libc`/`libc++`/`pthread` 多线程及 `mmap`/`mprotect` 等 35+ POSIX 系统调用，后续需在 Ring-3 用户态补齐 FXSAVE/SSE2 与 Linux 兼容系统调用层后方可交叉编译 `v8_enable_lite_mode=true`（`--jitless`）或 QuickJS/Boa 运行。
+- **QQ 聊天传输安全边界**：`WMOS QQ` 局域网 UDP `:19999` 与广域网 TCP `:19998` 协议当前采用明文 UTF-8 帧（支持公网 VPS/端口映射跨广域网直连，无 NAT 穿透打洞）；后续可叠加上层端到端加密（X25519/ChaCha20-Poly1305）与离线文件传输。
 - **网络工具与传输安全边界**：`ping`（ICMP Echo）在 QEMU SLIRP 用户态网络下对网关 `10.0.2.2` 及具备宿主 ICMP 转发权限的外网地址有效（部分受限宿主环境仅放行 TCP/UDP 而丢弃原始 ICMP，此时可用 `telnet <host> 80` 或 `nslookup <host>` 验证连通性）；嵌入式 `httpd`（端口 `8080`）仍为明文 `HTTP/1.1`（`MAX_CONNS = 8`，请求缓冲上限 `8192 B`）。
 - **相片格式与 4K 内存边界**：原生支持 Baseline JPEG（渐进式 Progressive JPEG 与 WebP/HEIC 尚未支持）、PNG、GIF87a/89a（静态首帧）、BMP（24/32-bit）、TGA、PPM，源图上限 `4096×4096`；4K 原生双缓冲在宿主虚拟机 RAM `>= 256 MiB` 时受 `free_bytes >= needed + 16 MiB` 守护自动按需开启。
 - **沙箱隔离与硬件授权边界**：`snap_*` 快照针对 RAMFS 内存文件树（最多 `16` 份，审计日志最多 `64` 条）；Ring-3 系统调用保持 `4` 个基础调用与配额拦截；内核运行于 BSP 单核协作式优先级轮转调度与 `4 GiB` PMM 位图范围。

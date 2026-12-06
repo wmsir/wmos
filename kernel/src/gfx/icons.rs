@@ -51,7 +51,7 @@ pub fn draw_squircle_base(
     fb.draw_rounded_rect_outline_alpha(x, y, size, size, r, color::WHITE, 54);
 }
 
-/// Renders one of the 10 built-in macOS-style glossy squircle application icons.
+/// Renders one of the 11 built-in macOS-style glossy squircle application icons.
 pub fn draw_dock_icon(fb: &mut Framebuffer, x: usize, y: usize, size: usize, app_idx: usize) {
     match app_idx {
         0 => draw_icon_monitor(fb, x, y, size),
@@ -63,7 +63,8 @@ pub fn draw_dock_icon(fb: &mut Framebuffer, x: usize, y: usize, size: usize, app
         6 => draw_icon_appstore(fb, x, y, size),
         7 => draw_icon_settings(fb, x, y, size),
         8 => draw_icon_iot(fb, x, y, size),
-        _ => draw_icon_chrome(fb, x, y, size),
+        9 => draw_icon_chrome(fb, x, y, size),
+        _ => draw_icon_qq(fb, x, y, size),
     }
 }
 
@@ -71,6 +72,7 @@ pub fn draw_dock_icon(fb: &mut Framebuffer, x: usize, y: usize, size: usize, app
 pub fn draw_pkg_icon(fb: &mut Framebuffer, x: usize, y: usize, size: usize, pkg_id: &str) {
     match pkg_id {
         "google-chrome" | "chrome" => draw_icon_chrome(fb, x, y, size),
+        "wmos-qq" | "qq" | "chat" => draw_icon_qq(fb, x, y, size),
         "worldclock" => {
             draw_squircle_base(
                 fb,
@@ -928,6 +930,64 @@ pub fn draw_icon_chrome(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
         color::WHITE,
         90,
     );
+}
+
+/// Renders a pure-integer glossy QQ-style Penguin Squircle icon (sky-blue tile + black penguin + red scarf).
+pub fn draw_icon_qq(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
+    draw_squircle_base(
+        fb,
+        x,
+        y,
+        size,
+        Color::rgb(26, 178, 255),
+        Color::rgb(10, 108, 232),
+        true,
+    );
+    let cx2 = (x * 2 + size) as isize;
+    // Black penguin body + head
+    fb.draw_circle_aa(cx2, (y + sc(26, size)) as isize * 2, sc_i(22, size).max(8), Color::rgb(22, 25, 32));
+    fb.draw_circle_aa(cx2, (y + sc(16, size)) as isize * 2, sc_i(17, size).max(6), Color::rgb(22, 25, 32));
+    // White belly
+    fb.draw_circle_aa(cx2, (y + sc(28, size)) as isize * 2, sc_i(14, size).max(5), Color::rgb(248, 251, 255));
+    // Two bright white eyes with dark pupils
+    let eye_y2 = (y + sc(14, size)) as isize * 2;
+    let eye_dx = sc_i(5, size).max(2);
+    let eye_r = sc_i(5, size).max(3);
+    fb.draw_circle_aa(cx2 - eye_dx * 2, eye_y2, eye_r, color::WHITE);
+    fb.draw_circle_aa(cx2 + eye_dx * 2, eye_y2, eye_r, color::WHITE);
+    fb.draw_circle_aa(cx2 - eye_dx * 2 + 1, eye_y2, (eye_r / 2).max(1), Color::rgb(18, 22, 30));
+    fb.draw_circle_aa(cx2 + eye_dx * 2 - 1, eye_y2, (eye_r / 2).max(1), Color::rgb(18, 22, 30));
+    // Golden penguin beak
+    let beak_w = sc(10, size).max(4);
+    let beak_h = sc(4, size).max(2);
+    fb.fill_rounded_rect(
+        x + (size.saturating_sub(beak_w)) / 2,
+        y + sc(17, size),
+        beak_w,
+        beak_h,
+        2,
+        Color::rgb(255, 178, 24),
+    );
+    // Iconic vibrant red QQ scarf across neck + trailing tail
+    let scarf_w = sc(20, size).max(8);
+    let scarf_h = sc(4, size).max(2);
+    let scarf_x = x + (size.saturating_sub(scarf_w)) / 2;
+    let scarf_y = y + sc(21, size);
+    fb.fill_rounded_rect(scarf_x, scarf_y, scarf_w, scarf_h, 2, Color::rgb(238, 44, 54));
+    fb.fill_rounded_rect(
+        scarf_x + scarf_w.saturating_sub(sc(5, size).max(3)),
+        scarf_y + scarf_h.saturating_sub(1),
+        sc(4, size).max(2),
+        sc(6, size).max(3),
+        1,
+        Color::rgb(212, 30, 42),
+    );
+    // Golden feet at bottom
+    let foot_w = sc(6, size).max(3);
+    let foot_h = sc(3, size).max(2);
+    let foot_y = y + sc(35, size);
+    fb.fill_rounded_rect(x + sc(12, size), foot_y, foot_w, foot_h, 1, Color::rgb(255, 168, 20));
+    fb.fill_rounded_rect(x + sc(24, size), foot_y, foot_w, foot_h, 1, Color::rgb(255, 168, 20));
 }
 
 fn draw_icon_disk(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {

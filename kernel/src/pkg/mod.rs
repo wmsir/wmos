@@ -35,7 +35,7 @@ pub struct PkgSpec {
     pub launch_app_idx: Option<usize>,
 }
 
-pub const CATALOG: [PkgSpec; 9] = [
+pub const CATALOG: [PkgSpec; 10] = [
     PkgSpec {
         id: "hello-cli",
         bundle_name: "HelloApp.app",
@@ -153,6 +153,19 @@ pub const CATALOG: [PkgSpec; 9] = [
         kind: PkgKind::BuiltinApp,
         launch_app_idx: Some(9),
     },
+    PkgSpec {
+        id: "wmos-qq",
+        bundle_name: "WMOSQQ.app",
+        display_name: "WMOS QQ Chat",
+        display_name_zh: "企鹅聊 QQ",
+        version: "16.0.0",
+        category: "Social",
+        size_kb: 42,
+        description: "QQ-style LAN UDP :19999 & WAN TCP :19998 real-time messenger",
+        description_zh: "局域网 UDP + 广域网 TCP 实时聊天软件",
+        kind: PkgKind::BuiltinApp,
+        launch_app_idx: Some(10),
+    },
 ];
 
 #[derive(Clone)]
@@ -253,6 +266,12 @@ fn find_spec(id_or_bundle: &str) -> Option<&'static PkgSpec> {
         .unwrap_or_else(|| id_or_bundle.trim().trim_start_matches('/'))
         .trim_end_matches('/');
     let low = clean.to_ascii_lowercase();
+    if matches!(
+        low.as_str(),
+        "wmos-qq" | "qq" | "tencent-qq" | "linuxqq" | "wmosqq" | "wmosqq.app" | "chat"
+    ) {
+        return CATALOG.iter().find(|s| s.id == "wmos-qq");
+    }
     if matches!(
         low.as_str(),
         "google-chrome"

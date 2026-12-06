@@ -18,7 +18,7 @@ use crate::gfx::wallpaper::{self, WallpaperFit};
 use crate::iot::{self, fleet};
 use crate::license::{self, ApplianceMode, LicenseTier};
 use crate::mem::{heap, pmm, vmm};
-use crate::net::{self, httpd, tcp};
+use crate::net::{self, chat as net_chat, httpd, tcp};
 use crate::ota;
 use crate::pkg::{self, LaunchResult};
 use crate::sandbox;
@@ -31,7 +31,7 @@ const MAX_INPUT_LEN: usize = 160;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 112] = [
+const COMMANDS: [&str; 114] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "sleep", "true", "false", "seq", "expr",
     "pwd", "cd", "ls", "ll", "mkdir", "rmdir", "cp", "mv", "rm", "touch", "cat", "write", "append",
@@ -42,12 +42,13 @@ const COMMANDS: [&str; 112] = [
     "iot", "ota", "fleet", "kiosk", "license", "appliance", "snap", "sandbox", "httpd", "ui",
     "defaults", "theme", "brew", "pkg", "installer", "trash", "wallpaper", "shortcut", "desktop",
     "apt", "apt-get", "dpkg", "hdiutil", "xdg-open", "gsettings", "feh", "osascript", "locale",
-    "lang", "launchpad", "controlcenter", "winget", "chrome", "google-chrome",
+    "lang", "launchpad", "controlcenter", "winget", "chrome", "google-chrome", "qq", "chat",
 ];
 
 const EXTRA_BUILTINS: [&str; 5] = ["spotlight", "echo", "clear", "reboot", "poweroff"];
-const APP_NAMES: [&str; 10] = [
+const APP_NAMES: [&str; 11] = [
     "monitor", "term", "finder", "notes", "calc", "paint", "store", "settings", "iot", "chrome",
+    "qq",
 ];
 const THEME_NAMES: [&str; 4] = ["dark", "light", "ocean", "amber"];
 const UI_NAMES: [&str; 4] = ["macos", "classic", "terminal", "kiosk"];
@@ -57,6 +58,7 @@ pub enum ShellAction {
     None,
     OpenApp(usize),
     OpenChromeUrl(String),
+    OpenQqChannel(String),
     SetChromeProxy(Option<([u8; 4], u16)>),
     OpenInNotepad(String),
     SetTheme(Theme),
@@ -129,7 +131,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v15.0.0 Personal Desktop)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v16.0.0 Personal Desktop)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1450,13 +1452,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 15.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 16.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("15.0.0"), color::TERM_GREEN));
+                    out.push((String::from("16.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1467,8 +1469,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Personal Desktop"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 15.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M1500"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 16.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M1600"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1581,7 +1583,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v15.0.0 x86_64 (Sequoia)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v16.0.0 x86_64 (Sequoia)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -1740,7 +1742,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v15.0.0 | Arch: x86_64 (Rust no_std Sequoia + Chrome + 4K Photo)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v16.0.0 | Arch: x86_64 (Rust no_std Sequoia + QQ Chat + Chrome + 4K Photo)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -1845,7 +1847,7 @@ impl TerminalState {
             }
             "open" => {
                 if args.is_empty() {
-                    out.push((String::from("Usage: open <monitor|term|finder|notes|calc|paint|store|settings|iot|chrome|url|file|app>"), color::TERM_AMBER));
+                    out.push((String::from("Usage: open <monitor|term|finder|notes|calc|paint|store|settings|iot|chrome|qq|url|file|app>"), color::TERM_AMBER));
                     return (out, false, ShellAction::None);
                 }
                 if args[0].starts_with("http://")
@@ -1872,6 +1874,7 @@ impl TerminalState {
                     "settings" | "prefs" | "preferences" => Some(7),
                     "iot" | "iothub" => Some(8),
                     "chrome" | "google-chrome" | "google-chrome-stable" | "browser" => Some(9),
+                    "qq" | "chat" | "wmos-qq" | "wmosqq" => Some(10),
                     _ => None,
                 };
                 if let Some(app_idx) = idx {
@@ -3504,9 +3507,180 @@ impl TerminalState {
                 out.push((format!("Opening WMOS Chrome -> {}", url), color::TERM_GREEN));
                 return (out, true, ShellAction::OpenChromeUrl(url));
             }
+            "qq" | "chat" => {
+                if args.is_empty() {
+                    out.push((String::from("Launching WMOS QQ (LAN UDP :19999 + WAN TCP :19998)"), color::TERM_GREEN));
+                    return (out, true, ShellAction::OpenApp(10));
+                }
+                match args[0].as_str() {
+                    "open" => {
+                        let ch = args.get(1).map(|s| s.as_str()).unwrap_or(net_chat::ROOM_WAN_WORLD);
+                        out.push((format!("Opening WMOS QQ -> {}", ch), color::TERM_GREEN));
+                        return (out, true, ShellAction::OpenQqChannel(String::from(ch)));
+                    }
+                    "status" => {
+                        let snap = net_chat::snapshot();
+                        let wan_str = match snap.wan_state {
+                            net_chat::WanState::Connected => format!(
+                                "CONNECTED {}:{} ({}, {}ms)",
+                                snap.wan_host, snap.wan_port, snap.wan_server_name, snap.wan_rtt_ms
+                            ),
+                            net_chat::WanState::Connecting => String::from("CONNECTING"),
+                            net_chat::WanState::Disconnected => format!("OFFLINE ({}:{})", snap.wan_host, snap.wan_port),
+                        };
+                        out.push((
+                            format!("WMOS QQ | UIN: {} | Nick: {} | Status: {}", snap.my_uin, snap.my_nick, snap.my_status.as_str()),
+                            color::TERM_CYAN,
+                        ));
+                        out.push((
+                            format!("LAN: UDP :{} (active) | WAN: {}", net_chat::LAN_UDP_PORT, wan_str),
+                            color::TERM_GREEN,
+                        ));
+                        out.push((
+                            format!("Peers: {} | Messages: {}", snap.peers.len(), snap.messages.len()),
+                            color::TEXT_PRIMARY,
+                        ));
+                        for p in &snap.peers {
+                            let tag = if p.scope == net_chat::TransportScope::Lan { "LAN" } else { "WAN" };
+                            out.push((format!("  [{}] {} ({}) - {}", tag, p.nick, p.uin, p.status.as_str()), color::TEXT_MUTED));
+                        }
+                    }
+                    "nick" => {
+                        let Some(raw) = args.get(1) else {
+                            out.push((String::from("Usage: qq nick <name>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        let clean = net_chat::set_nick(raw);
+                        out.push((format!("QQ nickname set -> {}", clean), color::TERM_GREEN));
+                    }
+                    "lan" => {
+                        let sub = args.get(1).map(|s| s.as_str()).unwrap_or("scan");
+                        match sub {
+                            "scan" => match net_chat::lan_scan() {
+                                Ok(()) => {
+                                    out.push((String::from("Broadcasted LAN QQ beacon on UDP :19999"), color::TERM_GREEN));
+                                }
+                                Err(e) => {
+                                    out.push((format!("qq lan scan: {}", e), color::DOT_RED));
+                                    return (out, false, ShellAction::None);
+                                }
+                            },
+                            "send" if args.len() >= 3 => {
+                                let msg = args[2..].join(" ");
+                                match net_chat::lan_send_group(&msg) {
+                                    Ok(()) => out.push((format!("[LAN #lan-hall] sent: {}", msg), color::TERM_GREEN)),
+                                    Err(e) => {
+                                        out.push((format!("qq lan send: {}", e), color::DOT_RED));
+                                        return (out, false, ShellAction::None);
+                                    }
+                                }
+                            }
+                            "dm" if args.len() >= 4 => {
+                                let Some(ip) = net::parse_ipv4(&args[2]) else {
+                                    out.push((String::from("Usage: qq lan dm <ipv4> <message...>"), color::TERM_AMBER));
+                                    return (out, false, ShellAction::None);
+                                };
+                                let msg = args[3..].join(" ");
+                                match net_chat::lan_send_dm(ip, None, &msg) {
+                                    Ok(()) => out.push((format!("[LAN DM {}] sent: {}", args[2], msg), color::TERM_GREEN)),
+                                    Err(e) => {
+                                        out.push((format!("qq lan dm: {}", e), color::DOT_RED));
+                                        return (out, false, ShellAction::None);
+                                    }
+                                }
+                            }
+                            _ => {
+                                out.push((String::from("Usage: qq lan <scan | send <msg> | dm <ip> <msg>>"), color::TERM_AMBER));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "wan" => {
+                        let sub = args.get(1).map(|s| s.as_str()).unwrap_or("status");
+                        match sub {
+                            "connect" if args.len() >= 3 => {
+                                let raw_host = args[2].as_str();
+                                let (host_part, port) = if let Some((h, p_s)) = raw_host.rsplit_once(':') {
+                                    if let Ok(p) = p_s.parse::<u16>() {
+                                        (h, p)
+                                    } else {
+                                        (raw_host, args.get(3).and_then(|s| s.parse::<u16>().ok()).unwrap_or(net_chat::DEFAULT_WAN_PORT))
+                                    }
+                                } else {
+                                    (raw_host, args.get(3).and_then(|s| s.parse::<u16>().ok()).unwrap_or(net_chat::DEFAULT_WAN_PORT))
+                                };
+                                match net_chat::wan_connect(host_part, port) {
+                                    Ok((h, ip, rtt)) => {
+                                        out.push((
+                                            format!(
+                                                "Connected WMOS QQ WAN -> {}:{} ({}.{}.{}.{}) in {}ms",
+                                                h, port, ip[0], ip[1], ip[2], ip[3], rtt
+                                            ),
+                                            color::TERM_GREEN,
+                                        ));
+                                    }
+                                    Err(e) => {
+                                        out.push((format!("qq wan connect: {}", e), color::DOT_RED));
+                                        return (out, false, ShellAction::None);
+                                    }
+                                }
+                            }
+                            "send" if args.len() >= 3 => {
+                                let (target, msg) = if args.len() >= 4
+                                    && (args[2].starts_with('#') || args[2].bytes().all(|b| b.is_ascii_digit()))
+                                {
+                                    (args[2].as_str(), args[3..].join(" "))
+                                } else {
+                                    (net_chat::ROOM_WAN_WORLD, args[2..].join(" "))
+                                };
+                                match net_chat::wan_send_message(target, &msg) {
+                                    Ok(()) => out.push((format!("[WAN {}] sent: {}", target, msg), color::TERM_GREEN)),
+                                    Err(e) => {
+                                        out.push((format!("qq wan send: {}", e), color::DOT_RED));
+                                        return (out, false, ShellAction::None);
+                                    }
+                                }
+                            }
+                            "disconnect" | "close" => {
+                                net_chat::wan_disconnect();
+                                out.push((String::from("WMOS QQ WAN disconnected."), color::TERM_AMBER));
+                            }
+                            "set" if args.len() >= 3 => {
+                                let p = args.get(3).and_then(|s| s.parse::<u16>().ok()).unwrap_or(net_chat::DEFAULT_WAN_PORT);
+                                net_chat::set_wan_target(&args[2], p);
+                                out.push((format!("Saved WAN server -> {}:{}", args[2], p), color::TERM_GREEN));
+                            }
+                            _ => {
+                                out.push((
+                                    String::from("Usage: qq wan <connect <host|ip> [port] | send [#room|uin] <msg> | disconnect | set <host> [port]>"),
+                                    color::TERM_AMBER,
+                                ));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "nudge" => {
+                        let ch = args.get(1).map(|s| s.as_str()).unwrap_or(net_chat::ROOM_LAN_HALL);
+                        match net_chat::send_nudge(ch) {
+                            Ok(()) => out.push((format!("Sent QQ nudge to {}", ch), color::TERM_AMBER)),
+                            Err(e) => {
+                                out.push((format!("qq nudge: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    _ => {
+                        out.push((
+                            String::from("Usage: qq [open [#room]|status|nick <name>|lan <scan|send|dm>|wan <connect|send|disconnect>|nudge]"),
+                            color::TERM_AMBER,
+                        ));
+                        return (out, false, ShellAction::None);
+                    }
+                }
+            }
             "about" => {
-                out.push((String::from("wmos v15.0.0 - macOS Sequoia Personal Desktop + Chrome + DNS/Ping/Telnet + 4K Photo OS"), color::TERM_CYAN));
-                out.push((String::from("Chrome Omnibox Focus + Domain/IP Ping & Telnet + Linux/Mac/Win Pkg Compat + 4K Wallpapers"), color::TEXT_MUTED));
+                out.push((String::from("wmos v16.0.0 - macOS Sequoia Personal Desktop + WMOS QQ (LAN/WAN) + Chrome + 4K Photo OS"), color::TERM_CYAN));
+                out.push((String::from("LAN UDP :19999 + WAN TCP :19998 QQ Chat | Domain/IP Ping & Telnet | 4K Wallpapers"), color::TEXT_MUTED));
             }
             "reboot" => {
                 self.push_line("Rebooting system", color::TERM_AMBER);

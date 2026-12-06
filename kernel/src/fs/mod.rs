@@ -578,16 +578,16 @@ pub fn init() {
     map.insert(
         String::from("readme.txt"),
         Vec::from(
-            &b"WMOS v15.0.0 Sequoia Personal Desktop (Chrome + DNS/Ping/Telnet + 4K Photo Wallpapers)\n\
+            &b"WMOS v16.0.0 Sequoia Personal Desktop (WMOS QQ LAN/WAN + Chrome + DNS/Ping/Telnet + 4K Photo)\n\
                Shortcuts: F1 Spotlight | F2 UI | F3 Theme | F4 Desktop | F5 Launchpad | Alt+Tab\n\
-               Apps: brew / apt / winget / dpkg / hdiutil / chrome / wallpaper / lang zh|en.\n"[..],
+               Apps: qq / chrome / ping / telnet / brew / apt / winget / wallpaper / lang zh|en.\n"[..],
         ),
     );
     map.insert(
         String::from("motd.txt"),
         Vec::from(
-            &b"Welcome to WMOS v15.0.0 Sequoia Personal Desktop (zh_CN.UTF-8 / en_US.UTF-8)!\n\
-               Try: winget install Google.Chrome, chrome, wallpaper set 4k, lang zh|en.\n"[..],
+            &b"Welcome to WMOS v16.0.0 Sequoia Personal Desktop (zh_CN.UTF-8 / en_US.UTF-8)!\n\
+               Try: qq, qq lan scan, qq wan connect <host>, chrome, wallpaper set 4k, lang zh|en.\n"[..],
         ),
     );
     map.insert(
@@ -600,7 +600,8 @@ pub fn init() {
     map.insert(
         String::from("home/wmos/Documents/cn_guide.txt"),
         Vec::from(
-            "欢迎使用 WMOS v15.0.0 中文个人桌面操作系统！\n\
+            "欢迎使用 WMOS v16.0.0 中文个人桌面操作系统！\n\
+             - 企鹅聊 QQ：支持局域网 UDP :19999 自动发现直连与广域网 TCP :19998 实时跨网聊天。\n\
              - 原生谷歌浏览器：支持标签页、HTTP 真实网页浏览、4K 相片预览与一键设为壁纸。\n\
              - 跨生态软件安装：兼容 Linux(.deb)/macOS(.dmg)/Windows(.exe/.msi) 及 apt/brew/winget。\n\
              - 4K 相片壁纸引擎：支持 JPEG/PNG/GIF/BMP/TGA/PPM，内置 3840x2160 4K 风景壁纸。\n\
@@ -675,7 +676,7 @@ pub fn init() {
     );
     map.insert(
         String::from("etc/os-release"),
-        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"15.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v15.0.0 Personal Desktop\"\n"[..]),
+        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"16.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v16.0.0 Personal Desktop\"\n"[..]),
     );
     map.insert(
         String::from("home/wmos/welcome.txt"),

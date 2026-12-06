@@ -1,3 +1,4 @@
+pub mod chat;
 pub mod httpd;
 pub mod tcp;
 
@@ -451,10 +452,14 @@ pub(crate) fn handle_non_tcp_frame(frame: &[u8]) {
                 }
 
                 let local_ip = config().ip;
-                if dst_ip != local_ip && dst_ip != [255, 255, 255, 255] {
+                if dst_ip != local_ip && dst_ip != [255, 255, 255, 255] && dst_ip[3] != 255 {
                     return;
                 }
                 arp_learn(src_ip, src_mac);
+
+                if dst_port == chat::LAN_UDP_PORT {
+                    chat::on_lan_udp_packet(src_ip, src_port, payload);
+                }
 
                 let mut guard = IrqGuard::acquire(&NET);
                 let st = guard.state_mut();
@@ -476,6 +481,8 @@ pub(crate) fn handle_non_tcp_frame(frame: &[u8]) {
                     let dst_port = u16::from_be_bytes([tcp_bytes[2], tcp_bytes[3]]);
                     if dst_port == httpd::HTTP_PORT && httpd::is_enabled() {
                         httpd::on_tcp_packet(src_ip, src_mac, tcp_bytes);
+                    } else if chat::wan_matches_port(dst_port) {
+                        chat::on_wan_tcp_packet(src_ip, src_mac, tcp_bytes);
                     }
                 }
                 return;

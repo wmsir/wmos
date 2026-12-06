@@ -1,5 +1,6 @@
 pub mod apps;
 pub mod browser;
+pub mod chat;
 pub mod clipboard;
 pub mod color;
 pub mod desktop;
