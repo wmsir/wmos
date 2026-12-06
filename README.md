@@ -183,8 +183,8 @@ git tag -a vX.Y.Z -m "Release WMOS vX.Y.Z" && git push origin vX.Y.Z
 2. 选择最近一次绿色的 **Build and Verify WMOS** 运行记录；
 3. 在页面底部的 **Artifacts** 区域下载：
    - **`wmos-images`**：包含以下全部镜像与校验文件：
-     - `wmos.iso` — Hybrid BIOS + UEFI 可引导光盘镜像（内置 `/bin/hello.elf`）
-     - `wmos.img` — 64 MiB GPT（`ef02` BIOS Boot + `ef00` FAT32 ESP）原始磁盘镜像（内置 `::/bin/hello.elf`）
+     - `wmos.iso` — Hybrid BIOS + UEFI 可引导光盘镜像（内置 `/bin/hello.elf` 与 `/bin/qjs.elf`）
+     - `wmos.img` — 64 MiB GPT（`ef02` BIOS Boot + `ef00` FAT32 ESP）原始磁盘镜像（内置 `::/bin/hello.elf` 与 `::/bin/qjs.elf`）
      - `wmos.qcow2` — QEMU / KVM 推荐镜像
      - `wmos.vmdk` — VMware 虚拟磁盘镜像
      - `wmos.vhd` — VirtualBox / Hyper-V 固定大小虚拟磁盘镜像
@@ -264,9 +264,9 @@ qemu-system-x86_64 -M q35 -m 256M -drive file=wmos.qcow2,format=qcow2 -serial st
 ## 本地构建与验证（Linux / WSL2）
 
 ```bash
-# 安装依赖（Ubuntu / Debian）
+# 安装依赖（Ubuntu / Debian；scripts/build-images.sh 会自动从源码构建纯 x86-64-v1 musl-1.2.5 与官方 QuickJS）
 sudo apt-get update && sudo apt-get install -y \
-  xorriso mtools gdisk qemu-utils qemu-system-x86 ovmf build-essential musl-tools python3
+  xorriso mtools gdisk qemu-utils qemu-system-x86 ovmf build-essential python3
 
 # 添加裸机编译目标并编译内核
 rustup target add x86_64-unknown-none

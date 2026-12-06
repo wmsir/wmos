@@ -1,6 +1,7 @@
 /kernel/target/
 /dist/
 /limine/
+/musl-v1/
 /quickjs/
 /iso_root/
 *.iso

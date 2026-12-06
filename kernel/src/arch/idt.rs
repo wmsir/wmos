@@ -288,12 +288,20 @@ pub extern "C" fn isr_dispatch(frame: &InterruptFrame) {
                 unsafe {
                     asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags));
                 }
+                let mut op_word: u64 = 0;
+                if frame.rip < 0x0000_7FFF_FFFF_0000
+                    && crate::mem::vmm::translate(frame.rip).is_some()
+                    && crate::mem::vmm::translate(frame.rip.saturating_add(7)).is_some()
+                {
+                    op_word = unsafe { core::ptr::read_unaligned(frame.rip as *const u64) };
+                }
                 serial_println!(
-                    "[wmos] user fault vec={} err={:#x} rip={:#x} cr2={:#x}",
+                    "[wmos] user fault vec={} err={:#x} rip={:#x} cr2={:#x} ops={:#018x}",
                     frame.vector,
                     frame.error_code,
                     frame.rip,
-                    cr2
+                    cr2,
+                    op_word
                 );
                 syscall::abort_user_from_fault(-1);
             }

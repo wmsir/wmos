@@ -30,18 +30,34 @@ if [[ ! -f "user/hello.S" ]]; then
 fi
 gcc -nostdlib -static -no-pie -Wl,-Ttext=0x400000 -Wl,--build-id=none user/hello.S -o dist/hello.elf
 
-# Cross-compile official Fabrice Bellard QuickJS ES2023 engine as static musl Ring-3 ELF64 (dist/qjs.elf)
-if ! command -v musl-gcc >/dev/null 2>&1; then
-    echo "ERROR: musl-gcc not found. Install musl-tools (sudo apt-get install -y musl-tools)." >&2
-    exit 1
+# Build baseline x86-64-v1 (SSE2-only, zero AVX/AVX2/BMI/SSE4) musl 1.2.5 static libc
+# so dist/qjs.elf runs on every x86_64 CPU including QEMU qemu64 without #UD on amd64v3 hosts.
+BASELINE_CFLAGS="-O2 -march=x86-64 -mtune=generic -msse2 -mfpmath=sse -mno-sse3 -mno-ssse3 -mno-sse4.1 -mno-sse4.2 -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma -mno-popcnt -mno-lzcnt -mno-movbe -fcf-protection=none"
+MUSL_PREFIX="${REPO_ROOT}/musl-v1/out"
+MUSL_GCC="${MUSL_PREFIX}/bin/musl-gcc"
+if [[ ! -x "${MUSL_GCC}" ]]; then
+    if [[ ! -f "musl-v1/src/configure" ]]; then
+        rm -rf musl-v1
+        mkdir -p musl-v1
+        git clone https://github.com/kraj/musl.git --branch=v1.2.5 --depth=1 musl-v1/src
+    fi
+    echo "Building baseline x86-64-v1 musl 1.2.5 static libc -> ${MUSL_PREFIX}"
+    (
+        cd musl-v1/src
+        CFLAGS="${BASELINE_CFLAGS}" ./configure --prefix="${MUSL_PREFIX}" --disable-shared --enable-static
+        make -j"$(nproc)"
+        make install
+    )
 fi
+
+# Cross-compile official Fabrice Bellard QuickJS ES2023 engine as static baseline x86-64-v1 musl Ring-3 ELF64 (dist/qjs.elf)
 if [[ ! -f "quickjs/quickjs.c" ]]; then
     rm -rf quickjs
     git clone https://github.com/bellard/quickjs.git --depth=1 quickjs
 fi
 QJS_VER="$(tr -d '\r\n' < quickjs/VERSION 2>/dev/null || echo "2026-wmos")"
-echo "Building real QuickJS ES2023 (${QJS_VER}) static musl Ring-3 ELF64 -> dist/qjs.elf"
-musl-gcc -O2 -static -no-pie -msse2 -mfpmath=sse -mno-avx -mno-avx2 -fwrapv \
+echo "Building real QuickJS ES2023 (${QJS_VER}) static x86-64-v1 musl Ring-3 ELF64 -> dist/qjs.elf"
+"${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie -fwrapv \
     -D_GNU_SOURCE -DCONFIG_VERSION="\"${QJS_VER}\"" -Iquickjs \
     user/wmos_qjs.c \
     quickjs/quickjs.c \
@@ -51,6 +67,19 @@ musl-gcc -O2 -static -no-pie -msse2 -mfpmath=sse -mno-avx -mno-avx2 -fwrapv \
     quickjs/cutils.c \
     -lm -o dist/qjs.elf
 strip --strip-unneeded dist/qjs.elf || true
+
+# Verify dist/qjs.elf contains zero AVX/AVX2/FMA/BMI/SSE4 instructions (guarantees x86-64-v1 / qemu64 execution)
+BAD_INSNS="$(objdump -d --no-show-raw-insn dist/qjs.elf \
+    | awk -F'\t' 'NF>=2 { split($2, a, " "); print a[1] }' \
+    | grep -vE '^(verr|verw)$' \
+    | grep -E '^(v[a-z0-9]+|shrx|shlx|sarx|rorx|mulx|andn|bzhi|bextr|blsi|blsmsk|blsr|tzcnt|lzcnt|popcnt|movbe|pblend|round[sp][sd]|crc32|pcmp[ei]|pinsr[bdq]|pextr[bdqw]|pmov[sz]x|pmulld|pmuldq|phadd|phsub|pshufb|palignr|pmaddubsw|pabs[bdw]|psign[bdw])' \
+    | sort | uniq -c | head -n 20 || true)"
+if [[ -n "${BAD_INSNS}" ]]; then
+    echo "ERROR: dist/qjs.elf contains non-baseline x86-64-v1 instructions:" >&2
+    echo "${BAD_INSNS}" >&2
+    exit 1
+fi
+echo "ISA check passed: dist/qjs.elf is pure x86-64-v1 (SSE2-only)"
 echo "Host smoke-check dist/qjs.elf: $(./dist/qjs.elf --version)"
 ./dist/qjs.elf -e "console.log('QJS_HOST_OK', Math.sqrt(2).toFixed(6), [1,2,3].map(x=>x*x).join(','))"
 

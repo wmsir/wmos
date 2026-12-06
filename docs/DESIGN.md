@@ -128,7 +128,7 @@ flowchart TD
 | [firmware/esp32_wmos_node/esp32_wmos_node.ino](../firmware/esp32_wmos_node/esp32_wmos_node.ino) | ESP32-S3 实机配套节点固件（COM2 UART 行协议 + Wi-Fi HTTP/MQTT/Modbus 联动） |
 | [tools/wmos_agent_sdk.py](../tools/wmos_agent_sdk.py) | 纯 Python 3 标准库 AI Agent 沙箱客户端 `WmosSandboxClient`、`rollback_guard` 与 `--smoke-test` 冒烟套件 |
 | [tools/wmos_chat_relay.py](../tools/wmos_chat_relay.py) | 纯 Python 3 标准库 `WMOS QQ` 局域网 UDP `:19999` 发现/群聊节点 + 广域网 TCP `:19998` 多人中继服务端与跨平台 CLI 聊天客户端 |
-| [scripts/build-images.sh](../scripts/build-images.sh) | 编译链接 `user/hello.S` 为 `dist/hello.elf`、用 `musl-gcc` 静态交叉编译官方 QuickJS ES2023 + `user/wmos_qjs.c` 为 `dist/qjs.elf` 并打包 ISO/IMG/QCOW2/VMDK/VHD 与 `SHA256SUMS.txt` |
+| [scripts/build-images.sh](../scripts/build-images.sh) | 编译链接 `user/hello.S` 为 `dist/hello.elf`、从源码构建纯 `x86-64-v1` (SSE2-only) `musl-1.2.5` 静态库并交叉编译官方 QuickJS ES2023 + `user/wmos_qjs.c` 为 `dist/qjs.elf`（附 `objdump` ISA 校验闸门），打包 ISO/IMG/QCOW2/VMDK/VHD 与 `SHA256SUMS.txt` |
 | [scripts/verify-qemu.sh](../scripts/verify-qemu.sh) | 无头 QEMU BIOS + UEFI Boot #1/#2（含 Ring-3 QuickJS ES2023 + Chrome `<script>` + QQ LAN/WAN + `hostfwd` Python SDK + 双截图）验证脚本 |
 | [user/hello.S](../user/hello.S) | 独立 Ring-3 x86_64 AT&T 汇编用户程序（链接至 `0x400000` 并打包为 `/bin/hello.elf`） |
 | [user/wmos_qjs.c](../user/wmos_qjs.c) | Ring-3 官方 `bellard/quickjs` ES2023 静态 `musl` 运行器（支持 `-e`、`--dom`、`-`、`<file.js>`、`console`/`document`/`WMOS` 全局对象与中断安全守护，打包为 `/bin/qjs.elf`） |
@@ -375,7 +375,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 | `[wmos] user elf exit=<code>` | `elf.rs` | Ring-3 ELF64 进程退出并回收地址空间（UEFI Boot #1 必检经 OTA 下载验证后的 `exec /disk/otaapp.elf` 输出 `[wmos] user elf exit=0`） |
 | `[wmos] qjs file ok path=<p> exit=0` / `[wmos] qjs eval ok exit=0` | `user/js.rs` | 终端 `js`/`qjs`/`node` 成功在硬件隔离 Ring-3 运行真实 QuickJS ES2023（UEFI Boot #1 必检） |
 | `[wmos] chrome js ok exit=0 bytes=<n>` | `user/js.rs` | WMOS Chrome 自动提取网页内联 `<script>` 并经 Ring-3 QuickJS DOM 模式执行完成（UEFI Boot #1 必检） |
-| `[wmos] user fault vec=<v> err=<e> rip=<r>` | `idt.rs` | 捕获 CPL=3 用户态异常并隔离中止进程，不触发内核停机 |
+| `[wmos] user fault vec=<v> err=<e> rip=<r> cr2=<c> ops=<o>` | `idt.rs` | 捕获 CPL=3 用户态异常（含 `CR2` 与故障指令 8 字节）并隔离中止进程，不触发内核停机 |
 | `[wmos] notepad saved <name> (<n> B)` | `apps.rs` | `Notepad` 保存文件到 RAMFS 或根目录 `/disk/<8.3>` FAT32 磁盘 |
 | `[wmos] reboot requested` / `[wmos] poweroff requested` | `shell.rs` / `desktop.rs` | 触发重启或 ACPI 关机 |
 | `[wmos] EXCEPTION vec=<v> err=<e> rip=<r> rsp=<s>` | `idt.rs` | 捕获 CPU 异常 `0..=31` 并停机（BIOS/UEFI 严禁出现） |
@@ -391,7 +391,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **16/32 位端口 I/O 与关机（[io.rs](../kernel/src/arch/io.rs), [cpu.rs](../kernel/src/arch/cpu.rs)）**：`inw`/`outw`/`inl`/`outl` 供 PCI 与 ACPI 端口访问；`cpu::shutdown()` 关中断后依次向 QEMU/Bochs/VirtualBox ACPI 关机端口写入 `outw(0x604, 0x2000)`、`outw(0xB004, 0x2000)`、`outw(0x4004, 0x3400)`，未立即断电则进入 `halt_loop()`。`sti_and_hlt()` 原子开中断休眠。
 - **7 项 GDT/TSS 与用户态异常隔离（[gdt.rs](../kernel/src/arch/gdt.rs), [idt.rs](../kernel/src/arch/idt.rs)）**：
   - `GDT` 扩展至 7 项以契合 x86_64 `STAR`/`SYSRETQ` 选择子顺序：`0x00` Null、`0x08` `KERNEL_CS`、`0x10` `KERNEL_DS`、`0x18` User Data（`USER_DS = 0x1B`）、`0x20` User Code（`USER_CS = 0x23`）、`0x28`/`0x30` 16 字节 TSS；`tss.rsp[0]` 指向 16 KiB `TSS_RSP0_STACK` 栈顶，`tss.ist[0]` 指向 16 KiB `DOUBLE_FAULT_STACK` 栈顶。
-  - 256 项 IDT + `global_asm!` 15 寄存器保存桩；`isr_dispatch` 对 `0..=31` 异常检测 `(frame.cs & 3) == 3`，若源于 CPL=3 用户态则打印 `[wmos] user fault vec=<v> err=<e> rip=<r>` 并调用 `syscall::abort_user_from_fault(-1)` 隔离终止用户进程而不触发内核停机；8259 PIC 重映射 `0x20`/`0x28`（掩码 `0xF8`/`0xEF`）、100 Hz PIT（`11931`）、CMOS `0x70`/`0x71` 双读一致性 `RtcDateTime`。
+  - 256 项 IDT + `global_asm!` 15 寄存器保存桩；`isr_dispatch` 对 `0..=31` 异常检测 `(frame.cs & 3) == 3`，若源于 CPL=3 用户态则打印 `[wmos] user fault vec=<v> err=<e> rip=<r> cr2=<c> ops=<o>` 并调用 `syscall::abort_user_from_fault(-1)` 隔离终止用户进程而不触发内核停机；8259 PIC 重映射 `0x20`/`0x28`（掩码 `0xF8`/`0xEF`）、100 Hz PIT（`11931`）、CMOS `0x70`/`0x71` 双读一致性 `RtcDateTime`。
 - **Ring-3 `syscall`/`sysret` 与用户态进出蹦床（[syscall.rs](../kernel/src/arch/syscall.rs)）**：
   - `init()` 置位 `IA32_EFER (0xC000_0080)` `SCE`（bit 0），设置 `IA32_STAR (0xC000_0081) = (0x0010 << 48) | (0x0008 << 32)`、`IA32_LSTAR (0xC000_0082) = syscall_entry` 与 `IA32_FMASK (0xC000_0084) = 0x200`（进入内核时屏蔽 `IF`）。
   - 维护独立 16 KiB `SYSCALL_STACK`；`global_asm!` 中的 `syscall_entry` 保存用户 `rsp` 至 `USER_RSP_SCRATCH` 并切至 `SYSCALL_STACK_TOP`，重排 System V 参数 `(rax, rdi, rsi, rdx)` 调用 `syscall_dispatch(num, a1, a2, a3)` 后执行 `sysretq` 返回。
@@ -616,7 +616,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - `syscall_entry` 扩展为 32 KiB `SYSCALL_STACK` 与完整 6 参 `SyscallRegs`（`rax, rdi, rsi, rdx, r10, r8, r9`），实现 ~35 项 Linux x86_64 系统调用（含 `brk`、匿名 `mmap`/`mremap`/`mprotect`/`munmap` 动态映射上限 `32 MiB` 且随 `UserAddressSpace::drop` 全量回收、`arch_prctl(ARCH_SET_FS)` 写入 `IA32_FS_BASE`、`writev`/`readv`、`open`/`openat`/`read`/`lseek`/`stat`/`fstat`/`newfstatat`、由硬件 CMOS RTC `rtc::unix_timestamp()` 驱动的 `clock_gettime`/`gettimeofday`、`getrandom` 与 `exit_group`），同时向下 100% 兼容旧版 `user/hello.S` 的 20/96 号调用。
   - `elf.rs` 将 Ring-3 用户栈扩至 `256 KiB`（`64` 页）并按 Linux System V AMD64 ABI 构造 16 字节对齐初始栈（`argc`/`argv`/`envp`/`auxv` 含 `AT_PHDR`/`AT_PHENT`/`AT_PHNUM`/`AT_PAGESZ`/`AT_ENTRY`/`AT_RANDOM`）；`vmm::UserAddressSpace` 新增 `cpu::invlpg` 保证运行期 `brk`/`mmap` 即时刷新 TLB；`idt.rs` 捕获 Ring-3 异常时补充输出 `CR2`。
 - **真实官方 QuickJS ES2023 静态编译、终端 `js`/`node` 与 Chrome `<script>` 执行（[user/wmos_qjs.c](../user/wmos_qjs.c), [user/js.rs](../kernel/src/user/js.rs), [shell.rs](../kernel/src/shell.rs), [browser.rs](../kernel/src/gfx/browser.rs), [scripts/build-images.sh](../scripts/build-images.sh)）**：
-  - `scripts/build-images.sh` 拉取官方 `bellard/quickjs`（`quickjs.c`/`dtoa.c`/`libregexp.c`/`libunicode.c`/`cutils.c`）并与 `user/wmos_qjs.c` 经 `musl-gcc -O2 -static -no-pie -msse2 -mfpmath=sse -mno-avx -mno-avx2 -fwrapv` 静态编译为 `dist/qjs.elf`（并在宿主机自检后打入光盘 `/bin/qjs.elf` 与磁盘 `::/bin/qjs.elf`），内置 `16 MiB` 内存上限、`192 KiB` JS 栈上限与 `5000` 步死循环中断守护。
+  - `scripts/build-images.sh` 从源码使用纯 `x86-64-v1`（`-march=x86-64 -msse2 -mfpmath=sse -mno-sse3 -mno-ssse3 -mno-sse4.1 -mno-sse4.2 -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma -fcf-protection=none`）构建 `musl-1.2.5` 静态库（避免 Ubuntu 26.04 `amd64v3` 预编译 `libc.a` 在 QEMU `qemu64` 下触发 `#UD`），随后拉取官方 `bellard/quickjs`（`quickjs.c`/`dtoa.c`/`libregexp.c`/`libunicode.c`/`cutils.c`）并与 `user/wmos_qjs.c` 静态编译为 `dist/qjs.elf`，经 `objdump -d` 确认零 AVX/BMI/SSE4 非基线指令且宿主机冒烟通过后打入光盘 `/bin/qjs.elf` 与磁盘 `::/bin/qjs.elf`；运行器内置 `16 MiB` 内存上限、`192 KiB` JS 栈上限与 `5000` 步死循环中断守护。
   - `shell.rs` 扩充至 `117` 条命令（新增 `js`/`qjs`/`node`，`sw_vers` 升级至 `17.0.0` / `26M1700`），预置 `/home/wmos/Documents/demo.js` 演示 SSE2 浮点 `Math.sqrt(2)`/`Math.PI`、`Array.map`/`reduce`、`JSON.stringify` 与 `Promise` 微任务；`browser.rs` 新增大小写不敏感 `extract_until_close_script` 提取网页内联 `<script>` 并经 `user::js::eval_dom_script` 在 Ring-3 实时运行，将 `document.write`/`console.log`/`getElementById().innerText` 输出渲染为 `QuickJS ES2023 Live Output (Ring-3)` 代码块。
 
 ---
@@ -624,7 +624,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
 
 - **CI 与自动发布工作流（[.github/workflows/build.yml](../.github/workflows/build.yml)）**：
-  - 在 `ubuntu-latest` 增装 `musl-tools` 用于静态编译官方 QuickJS Ring-3 ELF64（`dist/qjs.elf`），执行 `py_compile`、`./scripts/build-images.sh` 与 `./scripts/verify-qemu.sh`，并在 `v*` 标签自动发布 8 项 Release 资产。
+  - 在 `ubuntu-latest` 由 `scripts/build-images.sh` 从源码构建纯 `x86-64-v1` `musl-1.2.5` 并静态编译官方 QuickJS Ring-3 ELF64（`dist/qjs.elf` + `objdump` ISA 校验），执行 `py_compile` 与 `./scripts/verify-qemu.sh`，并在 `v*` 标签自动发布 8 项 Release 资产。
 - **QEMU 双模式与 Ring-3 QuickJS + Chrome `<script>` + QQ LAN/WAN 全链路校验（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
   - **`[1/3]` Legacy BIOS**：校验全部 `35` 项启动标记（新增 `[wmos] fpu+sse2 ring3 ok`）且无 `PANIC`/`EXCEPTION`。
   - **`[2/3]` UEFI (OVMF) Boot #1**：端到端实测 `js --version`、`js /home/wmos/Documents/demo.js`（校验真实 SSE2 浮点 `sqrt(2)= 1.414214`、`PI= 3.14159`、`JSON` 与 `Promise` 微任务）、`js -e 6*7`（`42`），并在 `/welcome.html` 嵌入真实 `<script>` 验证 Chrome 地址栏直输网址后自动在 Ring-3 QuickJS 中执行并渲染 `QuickJS ES2023 Live Output (Ring-3)`（`[wmos] chrome js ok exit=0`），随后验证 QQ LAN/WAN 与 GUI 直输及 Kiosk 标牌。

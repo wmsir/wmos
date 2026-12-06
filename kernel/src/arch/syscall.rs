@@ -173,17 +173,26 @@ impl UserRuntime {
         }
         let page_start = start_va & !(PAGE_SIZE - 1);
         let page_end = (end_va + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
-        let needed = page_end.saturating_sub(page_start);
-        if self.dynamic_mapped_bytes.saturating_add(needed) > USER_MAX_DYNAMIC_BYTES {
-            return Err("Ring-3 memory quota exceeded");
-        }
         let us = unsafe { &mut *self.user_space };
         let mut va = page_start;
+        let mut newly_mapped: u64 = 0;
         while va < page_end {
+            let was_mapped = vmm::translate(va).is_some();
+            if !was_mapped {
+                if self
+                    .dynamic_mapped_bytes
+                    .saturating_add(newly_mapped)
+                    .saturating_add(PAGE_SIZE)
+                    > USER_MAX_DYNAMIC_BYTES
+                {
+                    return Err("Ring-3 memory quota exceeded");
+                }
+                newly_mapped = newly_mapped.saturating_add(PAGE_SIZE);
+            }
             us.ensure_user_page(va, true)?;
             va += PAGE_SIZE;
         }
-        self.dynamic_mapped_bytes = self.dynamic_mapped_bytes.saturating_add(needed);
+        self.dynamic_mapped_bytes = self.dynamic_mapped_bytes.saturating_add(newly_mapped);
         Ok(())
     }
 
@@ -656,7 +665,8 @@ fn handle_sys_mmap(rt: &mut UserRuntime, addr: u64, len: u64, flags: u64) -> i64
     if aligned_len == 0 || aligned_len > USER_MAX_DYNAMIC_BYTES {
         return ENOMEM;
     }
-    let target = if (flags & MAP_FIXED) != 0 && addr >= PAGE_SIZE && (addr & (PAGE_SIZE - 1)) == 0 {
+    let is_fixed = (flags & MAP_FIXED) != 0 && addr >= PAGE_SIZE && (addr & (PAGE_SIZE - 1)) == 0;
+    let target = if is_fixed {
         addr
     } else {
         let base = rt.mmap_next;
@@ -665,6 +675,11 @@ fn handle_sys_mmap(rt: &mut UserRuntime, addr: u64, len: u64, flags: u64) -> i64
     };
     if rt.map_range(target, target.saturating_add(aligned_len)).is_err() {
         return ENOMEM;
+    }
+    if is_fixed {
+        unsafe {
+            write_bytes(target as *mut u8, 0, aligned_len as usize);
+        }
     }
     target as i64
 }
@@ -883,7 +898,10 @@ pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
         SYS_EXIT | SYS_EXIT_GROUP => unsafe { syscall_return_to_kernel(a1 as i64) },
         SYS_TKILL | SYS_TGKILL => unsafe { syscall_return_to_kernel(-6) },
         SYS_RSEQ => ENOSYS,
-        _ => ENOSYS,
+        other => {
+            serial_println!("[wmos] user unhandled syscall={}", other);
+            ENOSYS
+        }
     }
 }
 
