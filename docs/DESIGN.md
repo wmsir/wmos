@@ -174,7 +174,7 @@ flowchart TD
 | [kernel/src/drivers/ahci.rs](../kernel/src/drivers/ahci.rs) | AHCI SATA 控制器 DMA 读写驱动（`IDENTIFY 0xEC`、`READ_DMA_EXT 0x25`、`WRITE_DMA_EXT 0x35`、`FLUSH_CACHE_EXT 0xEA`） |
 | [kernel/src/drivers/e1000.rs](../kernel/src/drivers/e1000.rs) | Intel e1000/e1000e NIC DMA 驱动（MMIO 128 KiB、16 槽 RX/TX 环与 `NicInfo`） |
 | [kernel/src/drivers/ps2.rs](../kernel/src/drivers/ps2.rs) | 8042 PS/2 双端口控制器初始化与 IntelliMouse 滚轮协议探测（`200/100/80` + `0xF2`） |
-| [kernel/src/drivers/keyboard.rs](../kernel/src/drivers/keyboard.rs) | Set 1 + `0xE0` + `LEFT_CTRL` + `LEFT_ALT` 键盘扫描码解码（含 `F1..F5`/`Ctrl+Space`/`Alt+Tab`/`Home`/`End`/`Delete`/`Ctrl(u8)`）与 128 槽 SPSC 队列 |
+| [kernel/src/drivers/keyboard.rs](../kernel/src/drivers/keyboard.rs) | Set 1 + `0xE0` + `LEFT_CTRL` + `LEFT_ALT` 键盘扫描码解码（含 `F1..F5`/`Ctrl+Space`/`Alt+Tab`/`Home`/`End`/`Delete`/`Ctrl(u8)`）与 512 槽 SPSC 队列 |
 | [kernel/src/drivers/mouse.rs](../kernel/src/drivers/mouse.rs) | IRQ12 3/4 字节 PS/2 IntelliMouse 包同步解码与原子坐标/滚轮增量状态 |
 | [kernel/src/gfx/mod.rs](../kernel/src/gfx/mod.rs) | 图形层导出：`apps`、`browser`、`chat`、`clipboard`、`color`、`desktop`、`fb`、`font`、`font_cjk`、`gif`、`i18n`、`icons`、`ime`、`jpeg`、`kiosk`、`plugin`、`png`、`shortcuts`、`ui`、`wallpaper` 及 `DesktopState` |
 | [kernel/src/gfx/browser.rs](../kernel/src/gfx/browser.rs) | 纯整数 `#![no_std]` macOS Chrome 风格 `WMOS MiniHTML` 浏览器（非 Blink/V8；最多 4 标签、自动聚焦全选 Omnibox 与 `Ctrl+A/C/V/L/T/W/R`、共享 RFC-1035 DNS + 带 `Host:` 头 HTTP/1.0 抓取、纯整数 HTML 排版、`https://` 边界横幅与代理回退、`file:///` 4K 相片预览与 `[设为桌面壁纸]`） |
@@ -196,7 +196,7 @@ flowchart TD
 | [kernel/src/gfx/kiosk.rs](../kernel/src/gfx/kiosk.rs) | 全屏 Kiosk 数字标牌看板视图（`v16.0.0` 深色圆角柔和阴影玻璃卡片、`DISK RO`/`DISK RW` 胶囊徽章、2x 时钟与 Fleet 公告卡） |
 | [kernel/src/gfx/ui.rs](../kernel/src/gfx/ui.rs) | `StackBuf<N>`、`Window::draw_themed`（`28px` 渐变高光标题栏、`12x12` 抗锯齿交通灯、多层柔影与右下角缩放手柄）与 `13x19` 黑底白边 macOS `CursorLayer` |
 | [kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs) | 桌面应用：双语 Sequoia `Finder`（4K 相片 Quick Look + 双击安装 `.exe`/`.msi`）、`TextEdit`（拼音 IME）、`CalculatorApp`、`PaintApp`、9 款图标 `AppStoreApp`、`SettingsApp`（4×2 视觉相片壁纸图库）与 `IotApp` |
-| [kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs) | `DesktopState` 11 窗口合成器（含 `#9 Chrome` 与 `#10 WMOS QQ`、Bento 控制中心含壁纸格式/4K 标识、毛玻璃 Launchpad/Spotlight/右键菜单/通知横幅、悬层遮挡守护 `has_glass_overlay()`） |
+| [kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs) | `DesktopState` 11 窗口合成器（含 `#9 Chrome` 与 `#10 WMOS QQ`、Bento 控制中心含壁纸格式/4K 标识、毛玻璃 Launchpad/Spotlight/右键菜单/通知横幅、相交判定 `win_overlaps_glass_overlay()` 与高速输入重绘合并） |
 
 ---
 

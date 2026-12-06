@@ -456,6 +456,12 @@ impl DesktopState {
             }
             if self.vis[9] == WindowVis::Open && self.wins[9].active && self.browser.wants_keyboard() {
                 if self.browser.handle_key(ev) {
+                    if keyboard::has_pending()
+                        && matches!(ev, KeyEvent::Char(_) | KeyEvent::Backspace | KeyEvent::Delete)
+                    {
+                        self.cursor.save_and_draw(&mut self.fb, mx, my);
+                        return;
+                    }
                     let pal = self.theme.palette();
                     self.browser.render(&mut self.fb, &self.wins[9], pal);
                     self.present_window_dirty(9, mx, my);
@@ -472,6 +478,12 @@ impl DesktopState {
                     self.cursor.save_and_draw(&mut self.fb, mx, my);
                     self.fb.present_all();
                 } else if changed {
+                    if keyboard::has_pending()
+                        && matches!(ev, KeyEvent::Char(_) | KeyEvent::Backspace | KeyEvent::Delete)
+                    {
+                        self.cursor.save_and_draw(&mut self.fb, mx, my);
+                        return;
+                    }
                     let pal = self.theme.palette();
                     self.chat.render(&mut self.fb, &self.wins[10], pal);
                     self.present_window_dirty(10, mx, my);
@@ -629,8 +641,14 @@ impl DesktopState {
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
                 self.fb.present_all();
             }
+            _ if keyboard::has_pending()
+                && !need_open_or_focus
+                && matches!(ev, KeyEvent::Char(_) | KeyEvent::Backspace | KeyEvent::Delete) =>
+            {
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+            }
             _ if need_open_or_focus
-                || self.has_glass_overlay()
+                || self.win_overlaps_glass_overlay(1)
                 || (ev == KeyEvent::Enter && self.vis[2] == WindowVis::Open) =>
             {
                 self.redraw_scene_to_backbuffer();
@@ -1507,8 +1525,41 @@ impl DesktopState {
             || self.toast.is_some()
     }
 
+    fn toast_rect(&self) -> (usize, usize, usize, usize) {
+        let tw = 292usize.min(self.fb.width().saturating_sub(24));
+        let th = 54usize;
+        let tx = self.fb.width().saturating_sub(tw + 12);
+        let ty = MACOS_MENU_BAR_H + 10;
+        (tx, ty, tw, th)
+    }
+
+    fn win_overlaps_glass_overlay(&self, idx: usize) -> bool {
+        if self.spotlight_open
+            || self.launchpad_open
+            || self.menu_open.is_some()
+            || self.ctx_menu.is_some()
+        {
+            return true;
+        }
+        let w = self.effective_window_rect(idx);
+        let intersects = |r: (usize, usize, usize, usize)| -> bool {
+            let wx2 = w.x.saturating_add(w.w + 8);
+            let wy2 = w.y.saturating_add(w.h + 8);
+            let rx2 = r.0.saturating_add(r.2 + 12);
+            let ry2 = r.1.saturating_add(r.3 + 12);
+            w.x < rx2 && wx2 > r.0 && w.y < ry2 && wy2 > r.1
+        };
+        if self.control_center_open && intersects(self.cc_rect()) {
+            return true;
+        }
+        if self.toast.is_some() && intersects(self.toast_rect()) {
+            return true;
+        }
+        false
+    }
+
     fn present_window_dirty(&mut self, idx: usize, mx: usize, my: usize) {
-        if self.has_glass_overlay() {
+        if self.win_overlaps_glass_overlay(idx) {
             self.redraw_scene_to_backbuffer();
             self.cursor.save_and_draw(&mut self.fb, mx, my);
             self.fb.present_all();

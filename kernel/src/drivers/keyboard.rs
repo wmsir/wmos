@@ -28,7 +28,7 @@ pub enum KeyEvent {
     Ctrl(u8),
 }
 
-const QUEUE_CAP: usize = 128;
+const QUEUE_CAP: usize = 512;
 
 struct RingBuffer {
     head: AtomicUsize,

@@ -748,6 +748,18 @@ if os.path.exists(sock_path):
             "wallpaper set /home/wmos/Pictures/ocean_wave.gif",
             "wallpaper set 4k",
             "wallpaper info",
+        ):
+            send_command(s, cmd)
+
+        wp4k_deadline = time.monotonic() + 20.0
+        while time.monotonic() < wp4k_deadline:
+            if os.path.exists(uefi_log_path):
+                with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
+                    if "[wmos] wallpaper set home/wmos/Pictures/sequoia_4k.jpg" in lf.read():
+                        break
+            time.sleep(0.1)
+
+        for cmd in (
             "apt search neovim",
             "apt install -y weather --desktop",
             "dpkg -i /home/wmos/Downloads/demo-tool.deb",
