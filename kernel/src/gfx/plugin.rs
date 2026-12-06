@@ -3,7 +3,7 @@ use core::fmt::Write;
 use crate::arch::rtc;
 use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
-use crate::gfx::{font, i18n};
+use crate::gfx::{font, i18n, icons};
 use crate::gfx::ui::StackBuf;
 use crate::gfx::wallpaper;
 use crate::net::{self, httpd};
@@ -13,8 +13,8 @@ pub const TAB_LABELS: [&str; APP_COUNT] = [
     "Monitor", "Term", "Finder", "Notes", "Calc", "Paint", "Store", "Settings", "IoT",
 ];
 
-pub const MACOS_MENU_BAR_H: usize = 24;
-pub const MACOS_DOCK_AREA_H: usize = 58;
+pub const MACOS_MENU_BAR_H: usize = 26;
+pub const MACOS_DOCK_AREA_H: usize = 68;
 pub const CLASSIC_TASKBAR_H: usize = 36;
 pub const TERMINAL_BAR_H: usize = 22;
 
@@ -134,31 +134,243 @@ pub struct ClassicPlugin;
 pub struct TerminalPlugin;
 pub struct KioskPlugin;
 
-const DOCK_TILE_COLORS: [Color; APP_COUNT] = [
-    Color::rgb(34, 197, 94),  // Monitor
-    Color::rgb(30, 41, 59),   // Term
-    Color::rgb(59, 130, 246), // Finder
-    Color::rgb(234, 179, 8),  // Notes
-    Color::rgb(249, 115, 22), // Calc
-    Color::rgb(236, 72, 153), // Paint
-    Color::rgb(37, 99, 235),  // Store
-    Color::rgb(100, 116, 139),// Settings
-    Color::rgb(14, 165, 233), // IoT
-];
+const DOCK_SEP_AFTER: usize = 6; // Divider between App Store (6) and System Settings (7)
+const DOCK_SEP_W: usize = 12;
 
-const DOCK_GLYPHS: [&str; APP_COUNT] = [
-    "MON", ">_", "DIR", "TXT", "+-=", "ART", "APP", "CFG", "IOT",
-];
+/// Computes dynamic pixel `(x, width)` slots for the 5 macOS top menu bar items (zero CJK clipping).
+pub fn macos_menu_layout(active_app_title: &str) -> [(usize, usize); 5] {
+    let x0 = 8usize;
+    let w0 = 28usize;
+    let x1 = x0 + w0 + 6;
+    let w1 = (font::text_width(active_app_title) + 16).clamp(64, 148);
+    let x2 = x1 + w1 + 4;
+    let w2 = (font::text_width(i18n::tr("File", "文件")) + 18).max(40);
+    let x3 = x2 + w2 + 4;
+    let w3 = (font::text_width(i18n::tr("View", "显示")) + 18).max(40);
+    let x4 = x3 + w3 + 4;
+    let w4 = (font::text_width(i18n::tr("UI", "界面")) + 18).max(40);
+    [(x0, w0), (x1, w1), (x2, w2), (x3, w3), (x4, w4)]
+}
+
+struct TrayLayout {
+    clock_x: usize,
+    cc_x: usize,
+    cc_w: usize,
+    find_x: usize,
+    find_w: usize,
+    dt_x: usize,
+    dt_w: usize,
+    lang_x: usize,
+    lang_w: usize,
+    wifi_x: usize,
+}
+
+fn macos_tray_layout(w: usize) -> TrayLayout {
+    let clock_w = 68usize;
+    let clock_x = w.saturating_sub(clock_w + 10);
+    let cc_w = 24usize;
+    let cc_x = clock_x.saturating_sub(cc_w + 6);
+    let find_w = 24usize;
+    let find_x = cc_x.saturating_sub(find_w + 5);
+    let dt_w = 24usize;
+    let dt_x = find_x.saturating_sub(dt_w + 5);
+    let lang_w = 26usize;
+    let lang_x = dt_x.saturating_sub(lang_w + 5);
+    let wifi_x = lang_x.saturating_sub(22);
+    TrayLayout {
+        clock_x,
+        cc_x,
+        cc_w,
+        find_x,
+        find_w,
+        dt_x,
+        dt_w,
+        lang_x,
+        lang_w,
+        wifi_x,
+    }
+}
 
 fn macos_dock_geom(w: usize, h: usize) -> (usize, usize, usize, usize, usize, usize) {
-    let tile_w = if w >= 520 { 46 } else { ((w.saturating_sub(40)) / APP_COUNT).max(28) };
-    let gap = if w >= 520 { 6 } else { 3 };
-    let pad = 10usize;
-    let dock_w = APP_COUNT * tile_w + (APP_COUNT - 1) * gap + pad * 2;
-    let dock_h = 46usize;
+    let tile = if w >= 580 {
+        42usize
+    } else {
+        ((w.saturating_sub(52)) / APP_COUNT).max(28)
+    };
+    let gap = if w >= 580 { 8usize } else { 4usize };
+    let pad = 12usize;
+    let dock_w = APP_COUNT * tile + (APP_COUNT - 1) * gap + DOCK_SEP_W + pad * 2;
+    let dock_h = tile + 14;
     let dock_x = w.saturating_sub(dock_w) / 2;
     let dock_y = h.saturating_sub(dock_h + 6);
-    (dock_x, dock_y, dock_w, dock_h, tile_w, gap)
+    (dock_x, dock_y, dock_w, dock_h, tile, gap)
+}
+
+#[inline]
+fn dock_tile_x(dock_x: usize, tile: usize, gap: usize, idx: usize) -> usize {
+    let sep_off = if idx > DOCK_SEP_AFTER { DOCK_SEP_W } else { 0 };
+    dock_x + 12 + idx * (tile + gap) + sep_off
+}
+
+/// Redraws ONLY the macOS frosted-glass top menu bar by restoring the pristine wallpaper strip
+/// behind `(0, 0, w, MACOS_MENU_BAR_H)` first (prevents compounding blur on clock ticks).
+pub fn draw_macos_menubar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) {
+    let w = ctx.screen_w;
+    let h = ctx.screen_h;
+    let pal = ctx.pal;
+    let is_light = ctx.theme == Theme::Light;
+
+    // 1. Restore clean wallpaper/gradient strip behind the translucent menu bar
+    if !wallpaper::render_subrect(fb, w, h, 0, 0, w, MACOS_MENU_BAR_H) {
+        fb.fill_gradient_v_region(
+            0,
+            0,
+            w,
+            MACOS_MENU_BAR_H,
+            h,
+            pal.desktop_top,
+            pal.desktop_bottom,
+        );
+    }
+
+    // 2. Frosted glass vibrancy blur + subtle bottom hairline
+    fb.draw_glass_panel(
+        0,
+        0,
+        w,
+        MACOS_MENU_BAR_H,
+        0,
+        pal.bar_bg,
+        if is_light { 168 } else { 148 },
+        pal.bar_border,
+        0,
+        false,
+    );
+    fb.fill_rect_alpha(
+        0,
+        MACOS_MENU_BAR_H - 1,
+        w,
+        1,
+        if is_light { pal.bar_border } else { Color::rgb(0, 0, 0) },
+        if is_light { 160 } else { 95 },
+    );
+
+    // 3. Left menus: Apple-style emblem + dynamic-width app & action menus
+    let slots = macos_menu_layout(ctx.active_app_title);
+    let tray = macos_tray_layout(w);
+    let labels: [&str; 5] = [
+        "",
+        ctx.active_app_title,
+        i18n::tr("File", "文件"),
+        i18n::tr("View", "显示"),
+        i18n::tr("UI", "界面"),
+    ];
+    let text_col = if is_light { pal.text_primary } else { color::WHITE };
+    for (idx, &(mx, mw)) in slots.iter().enumerate() {
+        if mx + mw >= tray.wifi_x.saturating_sub(12) {
+            continue;
+        }
+        let open = ctx.menu_open == Some(idx);
+        if open {
+            fb.fill_rounded_rect_alpha(mx, 3, mw, MACOS_MENU_BAR_H - 6, 5, pal.accent, 230);
+        }
+        if idx == 0 {
+            let em_col = if open { color::WHITE } else { text_col };
+            icons::draw_wmos_emblem(fb, mx + (mw.saturating_sub(12)) / 2, 6, em_col);
+        } else {
+            let fg = if open {
+                color::WHITE
+            } else if idx == 1 {
+                if is_light { pal.text_primary } else { color::WHITE }
+            } else {
+                text_col
+            };
+            if is_light && !open {
+                fb.draw_str_clipped(mx + 8, 9, mw.saturating_sub(12), labels[idx], fg, None);
+            } else {
+                fb.draw_str_shadowed(mx + 8, 9, mw.saturating_sub(12), labels[idx], fg);
+            }
+        }
+    }
+
+    // 4. Right status tray: Wi-Fi + [中/EN] + Desktop + Spotlight + Control Center + Clock
+    let min_left = slots[4].0 + slots[4].1 + 8;
+    if tray.wifi_x > min_left {
+        let icon_col = if is_light { pal.text_primary } else { color::WHITE };
+        let net_active = net::is_up() || httpd::is_enabled();
+        icons::draw_wifi_icon(fb, tray.wifi_x, 8, net_active, icon_col);
+
+        // Language toggle badge
+        fb.fill_rounded_rect_alpha(
+            tray.lang_x,
+            4,
+            tray.lang_w,
+            MACOS_MENU_BAR_H - 8,
+            5,
+            if is_light { Color::rgb(0, 0, 0) } else { color::WHITE },
+            if is_light { 24 } else { 32 },
+        );
+        fb.draw_str_centered(
+            tray.lang_x,
+            9,
+            tray.lang_w,
+            i18n::current().short_tag(),
+            icon_col,
+            None,
+        );
+
+        // Show Desktop mini icon
+        icons::draw_desktop_mini_icon(fb, tray.dt_x + 5, 8, icon_col);
+
+        // Spotlight magnifying glass
+        if ctx.spotlight_open {
+            fb.fill_rounded_rect_alpha(
+                tray.find_x,
+                3,
+                tray.find_w,
+                MACOS_MENU_BAR_H - 6,
+                5,
+                pal.accent,
+                225,
+            );
+        }
+        icons::draw_search_icon(
+            fb,
+            tray.find_x + 6,
+            7,
+            if ctx.spotlight_open { color::WHITE } else { icon_col },
+        );
+
+        // Control Center toggle sliders
+        if ctx.control_center_open {
+            fb.fill_rounded_rect_alpha(
+                tray.cc_x,
+                3,
+                tray.cc_w,
+                MACOS_MENU_BAR_H - 6,
+                5,
+                pal.accent,
+                225,
+            );
+        }
+        icons::draw_cc_icon(
+            fb,
+            tray.cc_x + 5,
+            7,
+            if ctx.control_center_open { color::WHITE } else { icon_col },
+        );
+    }
+
+    let dt = rtc::read();
+    let mut clk = StackBuf::<16>::new();
+    let _ = write!(clk, "{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second);
+    if tray.clock_x > min_left {
+        if is_light {
+            fb.draw_str(tray.clock_x, 9, clk.as_str(), pal.text_primary, None);
+        } else {
+            fb.draw_str_shadowed(tray.clock_x, 9, 68, clk.as_str(), color::WHITE);
+        }
+    }
 }
 
 impl UiShellPlugin for MacOsPlugin {
@@ -177,23 +389,23 @@ impl UiShellPlugin for MacOsPlugin {
     }
 
     fn draw_background(&self, fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) {
-        let bg_h = ctx.screen_h.saturating_sub(MACOS_MENU_BAR_H);
-        if wallpaper::render_to(fb, 0, MACOS_MENU_BAR_H, ctx.screen_w, bg_h) {
+        // Full-bleed wallpaper from y=0 so the frosted-glass menu bar genuinely blurs the sky behind it!
+        if wallpaper::render_to(fb, 0, 0, ctx.screen_w, ctx.screen_h) {
             return;
         }
         fb.fill_gradient_v(
             0,
-            MACOS_MENU_BAR_H,
+            0,
             ctx.screen_w,
-            bg_h,
+            ctx.screen_h,
             ctx.pal.desktop_top,
             ctx.pal.desktop_bottom,
         );
         if ctx.screen_w >= 640 && ctx.screen_h >= 460 {
-            let brand = "WMOS v12.0.0 Sequoia Desktop // F1 Find | F2 UI | F3 Theme | F4 Desktop | F5 Launchpad";
+            let brand = "WMOS v13.0.0 Sequoia Desktop // F1 Find | F2 UI | F3 Theme | F4 Desktop | F5 Launchpad";
             let bw = font::text_width(brand);
             let bx = ctx.screen_w.saturating_sub(bw) / 2;
-            fb.draw_str(bx, MACOS_MENU_BAR_H + 8, brand, ctx.pal.text_muted, None);
+            fb.draw_str_shadowed(bx, MACOS_MENU_BAR_H + 8, bw, brand, ctx.pal.text_muted);
         }
     }
 
@@ -201,151 +413,64 @@ impl UiShellPlugin for MacOsPlugin {
         let w = ctx.screen_w;
         let h = ctx.screen_h;
         let pal = ctx.pal;
+        let is_light = ctx.theme == Theme::Light;
 
-        // Top macOS menu bar
-        fb.fill_rect(0, 0, w, MACOS_MENU_BAR_H, pal.bar_bg);
-        fb.draw_hline(0, MACOS_MENU_BAR_H - 1, w, pal.bar_border);
+        // 1. Frosted-glass top menu bar
+        draw_macos_menubar_only(fb, ctx);
 
-        let menus: [(&str, usize, usize, bool); 5] = [
-            ("WM", 8, 36, false),
-            (ctx.active_app_title, 48, 144, true),
-            (i18n::tr("File", "文件"), 196, 44, false),
-            (i18n::tr("View", "显示"), 244, 44, false),
-            (i18n::tr("UI", "界面"), 292, 34, false),
-        ];
-        for (idx, &(label, mx, mw, is_app)) in menus.iter().enumerate() {
-            if mx + mw >= w.saturating_sub(240) {
-                continue;
-            }
-            if ctx.menu_open == Some(idx) {
-                fb.fill_rounded_rect(mx, 2, mw, MACOS_MENU_BAR_H - 5, 4, pal.accent);
-            }
-            let fg = if ctx.menu_open == Some(idx) {
-                color::WHITE
-            } else if is_app {
-                pal.accent_bright
-            } else {
-                pal.text_primary
-            };
-            fb.draw_str_clipped(mx + 6, 8, mw.saturating_sub(10), label, fg, None);
-        }
+        // 2. Bottom centered floating macOS frosted-glass Dock with real glossy squircle icons
+        let (dock_x, dock_y, dock_w, dock_h, tile, gap) = macos_dock_geom(w, h);
+        fb.draw_soft_shadow(dock_x, dock_y, dock_w, dock_h, 16, 10, 4, 112);
+        fb.draw_glass_panel(
+            dock_x,
+            dock_y,
+            dock_w,
+            dock_h,
+            16,
+            pal.dock_bg,
+            if is_light { 160 } else { 132 },
+            color::WHITE,
+            if is_light { 130 } else { 68 },
+            true,
+        );
 
-        // Right-side status tray: [中/EN] + [CC] + [DT] + [Find] + Clock
-        let find_w = 46usize;
-        let find_x = w.saturating_sub(find_w + 8);
-        let dt_w = 28usize;
-        let dt_x = find_x.saturating_sub(dt_w + 5);
-        let cc_w = 28usize;
-        let cc_x = dt_x.saturating_sub(cc_w + 5);
-        let lang_w = 28usize;
-        let lang_x = cc_x.saturating_sub(lang_w + 5);
+        // Subtle glass divider separating apps from Settings & IoT Hub
+        let sep_x = dock_tile_x(dock_x, tile, gap, DOCK_SEP_AFTER) + tile + gap / 2 + DOCK_SEP_W / 2;
+        fb.fill_rect_alpha(
+            sep_x,
+            dock_y + 10,
+            1,
+            dock_h.saturating_sub(20),
+            if is_light { Color::rgb(60, 66, 80) } else { color::WHITE },
+            72,
+        );
 
-        let find_bg = if ctx.spotlight_open { pal.accent } else { pal.surface_alt };
-        let cc_bg = if ctx.control_center_open { pal.accent } else { pal.surface_alt };
-        if lang_x > 332 {
-            fb.fill_rounded_rect(lang_x, 3, lang_w, MACOS_MENU_BAR_H - 7, 4, pal.surface_alt);
-            fb.draw_rounded_rect_outline(lang_x, 3, lang_w, MACOS_MENU_BAR_H - 7, 4, pal.bar_border);
-            fb.draw_str_centered(
-                lang_x,
-                8,
-                lang_w,
-                i18n::current().short_tag(),
-                pal.accent_bright,
-                None,
-            );
-
-            fb.fill_rounded_rect(cc_x, 3, cc_w, MACOS_MENU_BAR_H - 7, 4, cc_bg);
-            fb.draw_rounded_rect_outline(cc_x, 3, cc_w, MACOS_MENU_BAR_H - 7, 4, pal.bar_border);
-            let cc_fg = if ctx.control_center_open { color::WHITE } else { pal.text_primary };
-            fb.draw_str_centered(cc_x, 8, cc_w, "CC", cc_fg, None);
-
-            fb.fill_rounded_rect(dt_x, 3, dt_w, MACOS_MENU_BAR_H - 7, 4, pal.surface_alt);
-            fb.draw_rounded_rect_outline(dt_x, 3, dt_w, MACOS_MENU_BAR_H - 7, 4, pal.bar_border);
-            fb.draw_str_centered(dt_x, 8, dt_w, "DT", pal.text_primary, None);
-
-            fb.fill_rounded_rect(find_x, 3, find_w, MACOS_MENU_BAR_H - 7, 4, find_bg);
-            fb.draw_rounded_rect_outline(find_x, 3, find_w, MACOS_MENU_BAR_H - 7, 4, pal.bar_border);
-            let fg = if ctx.spotlight_open { color::WHITE } else { pal.text_primary };
-            fb.draw_str_centered(find_x, 8, find_w, i18n::tr("Find", "搜索"), fg, None);
-        }
-
-        let dt = rtc::read();
-        let mut tray = StackBuf::<40>::new();
-        let net_tag = if httpd::is_enabled() {
-            "API"
-        } else if net::is_up() {
-            "NET"
-        } else {
-            "LOC"
-        };
-        if w >= 720 {
-            let _ = write!(
-                tray,
-                "{} | {} | {:02}:{:02}:{:02}",
-                net_tag,
-                ctx.theme.name(),
-                dt.hour,
-                dt.minute,
-                dt.second
-            );
-        } else {
-            let _ = write!(tray, "{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second);
-        }
-        let tray_w = font::text_width(tray.as_str());
-        let tray_x = lang_x.saturating_sub(tray_w + 10);
-        if tray_x > 332 {
-            fb.draw_str(tray_x, 8, tray.as_str(), pal.text_muted, None);
-        }
-
-        // Bottom centered macOS Dock
-        let (dock_x, dock_y, dock_w, dock_h, tile_w, gap) = macos_dock_geom(w, h);
-        fb.fill_rounded_rect(dock_x + 3, dock_y + 3, dock_w, dock_h, 10, pal.shadow);
-        fb.fill_rounded_rect(dock_x, dock_y, dock_w, dock_h, 10, pal.dock_bg);
-        fb.draw_rounded_rect_outline(dock_x, dock_y, dock_w, dock_h, 10, pal.dock_border);
-
-        const DOCK_ZH: [&str; APP_COUNT] = [
-            "监控", "终端", "访达", "记事", "计算", "画板", "商店", "设置", "物联",
-        ];
         for i in 0..APP_COUNT {
-            let tx = dock_x + 10 + i * (tile_w + gap);
+            let tx = dock_tile_x(dock_x, tile, gap, i);
             let ty = dock_y + 5;
-            let th = 31usize;
             let active = ctx.open_mask[i] && ctx.active_idx == i;
-            let tile_col = DOCK_TILE_COLORS[i];
 
-            fb.fill_rounded_rect(tx, ty, tile_w, th, 6, tile_col);
+            icons::draw_dock_icon(fb, tx, ty, tile, i);
             if active {
-                fb.draw_rounded_rect_outline(tx, ty, tile_w, th, 6, color::WHITE);
-            } else {
-                fb.draw_rounded_rect_outline(tx, ty, tile_w, th, 6, pal.dock_border);
+                let r = (tile * 22 / 100).max(5);
+                fb.draw_rounded_rect_outline_alpha(tx, ty, tile, tile, r, color::WHITE, 145);
             }
 
-            let glyph = DOCK_GLYPHS[i];
-            let gx = tx + tile_w.saturating_sub(glyph.len() * 8) / 2;
-            fb.draw_str(gx, ty + 6, glyph, color::WHITE, None);
-
-            if i18n::is_zh() {
-                fb.draw_str_centered(tx, ty + 19, tile_w, DOCK_ZH[i], color::WHITE, None);
-            } else {
-                let lbl = TAB_LABELS[i];
-                let max_c = tile_w.saturating_sub(2) / 8;
-                let show_c = lbl.len().min(max_c).min(4);
-                let lx = tx + tile_w.saturating_sub(show_c * 8) / 2;
-                for (ci, ch) in lbl.chars().take(show_c).enumerate() {
-                    fb.draw_char(lx + ci * 8, ty + 19, ch, color::WHITE, None);
-                }
-            }
-
-            // Running indicator dot underneath Dock tile
+            // Smooth anti-aliased running indicator dot underneath Dock squircle
             if ctx.open_mask[i] || ctx.min_mask[i] {
                 let dot_col = if active {
-                    color::WHITE
+                    if is_light { Color::rgb(28, 30, 36) } else { color::WHITE }
                 } else if ctx.min_mask[i] {
                     color::TERM_AMBER
                 } else {
                     pal.accent_bright
                 };
-                fb.fill_rect(tx + tile_w / 2 - 2, ty + th + 3, 4, 3, dot_col);
+                fb.draw_circle_aa(
+                    (tx + tile / 2) as isize * 2,
+                    (ty + tile + 5) as isize * 2,
+                    4,
+                    dot_col,
+                );
             }
         }
     }
@@ -354,36 +479,24 @@ impl UiShellPlugin for MacOsPlugin {
         let w = ctx.screen_w;
         let h = ctx.screen_h;
         if my < MACOS_MENU_BAR_H {
-            let find_w = 46usize;
-            let find_x = w.saturating_sub(find_w + 8);
-            let dt_w = 28usize;
-            let dt_x = find_x.saturating_sub(dt_w + 5);
-            let cc_w = 28usize;
-            let cc_x = dt_x.saturating_sub(cc_w + 5);
-            let lang_w = 28usize;
-            let lang_x = cc_x.saturating_sub(lang_w + 5);
-            if lang_x > 332 {
-                if mx >= lang_x && mx < lang_x + lang_w {
+            let slots = macos_menu_layout(ctx.active_app_title);
+            let tray = macos_tray_layout(w);
+            let min_left = slots[4].0 + slots[4].1 + 8;
+            if tray.wifi_x > min_left {
+                if mx >= tray.lang_x && mx < tray.lang_x + tray.lang_w {
                     return ChromeHit::LocaleToggle;
                 }
-                if mx >= cc_x && mx < cc_x + cc_w {
-                    return ChromeHit::ControlCenterToggle;
-                }
-                if mx >= dt_x && mx < dt_x + dt_w {
+                if mx >= tray.dt_x && mx < tray.dt_x + tray.dt_w {
                     return ChromeHit::ShowDesktop;
                 }
-                if mx >= find_x && mx < find_x + find_w {
+                if mx >= tray.find_x && mx < tray.find_x + tray.find_w {
                     return ChromeHit::SpotlightToggle;
                 }
+                if mx >= tray.cc_x && mx < tray.cc_x + tray.cc_w {
+                    return ChromeHit::ControlCenterToggle;
+                }
             }
-            let menus: [(usize, usize, usize); 5] = [
-                (0, 8, 36),
-                (1, 48, 144),
-                (2, 196, 44),
-                (3, 244, 44),
-                (4, 292, 32),
-            ];
-            for &(idx, x0, mw) in &menus {
+            for (idx, &(x0, mw)) in slots.iter().enumerate() {
                 if mx >= x0 && mx < x0 + mw {
                     return ChromeHit::MenuToggle(idx);
                 }
@@ -391,11 +504,11 @@ impl UiShellPlugin for MacOsPlugin {
             return ChromeHit::None;
         }
 
-        let (dock_x, dock_y, dock_w, dock_h, tile_w, gap) = macos_dock_geom(w, h);
+        let (dock_x, dock_y, dock_w, dock_h, tile, gap) = macos_dock_geom(w, h);
         if mx >= dock_x && mx < dock_x + dock_w && my >= dock_y && my < dock_y + dock_h {
             for i in 0..APP_COUNT {
-                let tx = dock_x + 10 + i * (tile_w + gap);
-                if mx >= tx && mx < tx + tile_w {
+                let tx = dock_tile_x(dock_x, tile, gap, i);
+                if mx >= tx && mx < tx + tile {
                     return ChromeHit::DockOrTab(i);
                 }
             }
@@ -443,7 +556,7 @@ impl UiShellPlugin for ClassicPlugin {
             fb.draw_str(
                 24,
                 14,
-                "WMOS v12.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop",
+                "WMOS v13.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop",
                 ctx.pal.text_muted,
                 None,
             );
@@ -607,7 +720,7 @@ impl UiShellPlugin for TerminalPlugin {
         fb.draw_str(
             10,
             by + 7,
-            "WMOS v11.0.0 TTY | F2: Switch UI (macOS/Classic) | cmd: ui use macos",
+            "WMOS v13.0.0 TTY | F2: Switch UI (macOS/Classic) | cmd: ui use macos",
             ctx.pal.text_muted,
             None,
         );

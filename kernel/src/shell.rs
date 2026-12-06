@@ -123,7 +123,7 @@ impl TerminalState {
             last_exit_ok: true,
         };
 
-        term.push_line("[wmos] boot ok (v12.0.0 Personal Desktop)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v13.0.0 Personal Desktop)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1346,13 +1346,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 11.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 13.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("12.0.0"), color::TERM_GREEN));
+                    out.push((String::from("13.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1363,8 +1363,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Personal Desktop"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 12.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M1200"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 13.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M1300"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1477,7 +1477,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v11.0.0 x86_64 (Sequoia)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v13.0.0 x86_64 (Sequoia)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -1636,7 +1636,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v11.0.0 | Arch: x86_64 (Rust no_std Sequoia Personal)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v13.0.0 | Arch: x86_64 (Rust no_std Sequoia Personal)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2967,7 +2967,7 @@ impl TerminalState {
                 out.push((msg, color::TEXT_PRIMARY));
             }
             "about" => {
-                out.push((String::from("wmos v11.0.0 - macOS Sequoia Personal Desktop OS"), color::TERM_CYAN));
+                out.push((String::from("wmos v13.0.0 - macOS Sequoia Personal Desktop OS"), color::TERM_CYAN));
                 out.push((String::from("Wheel + Resize + Smart Trash + Wallpapers + Desktop Shortcuts + POSIX Shell"), color::TEXT_MUTED));
             }
             "reboot" => {

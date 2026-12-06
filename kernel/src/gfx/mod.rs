@@ -6,6 +6,7 @@ pub mod fb;
 pub mod font;
 pub mod font_cjk;
 pub mod i18n;
+pub mod icons;
 pub mod ime;
 pub mod kiosk;
 pub mod plugin;

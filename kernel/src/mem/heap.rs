@@ -16,7 +16,7 @@ pub const HEAP_START: u64 = 0xFFFF_A000_0000_0000;
 
 const PAGE_SIZE: usize = 4096;
 const MIN_PAGES: usize = 512;
-const MAX_PAGES: usize = 4096;
+const MAX_PAGES: usize = 8192;
 const MIN_ALIGN: usize = 16;
 const MIN_BLOCK_SIZE: usize = 32;
 

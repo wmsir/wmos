@@ -15,7 +15,7 @@ use crate::gfx::apps::{
 };
 use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
-use crate::gfx::{font, i18n};
+use crate::gfx::{font, i18n, icons};
 use crate::gfx::kiosk;
 use crate::gfx::plugin::{
     self, APP_COUNT, ChromeHit, MACOS_MENU_BAR_H, TAB_LABELS, UiChromeContext, UiPluginId,
@@ -43,8 +43,8 @@ const CLASSIC_START_X: usize = 8;
 const CLASSIC_START_W: usize = 196;
 const CLASSIC_ITEM_H: usize = 20;
 const CLASSIC_ITEM_COUNT: usize = 13;
-const ICON_CELL_W: usize = 78;
-const ICON_CELL_H: usize = 72;
+const ICON_CELL_W: usize = 88;
+const ICON_CELL_H: usize = 76;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WindowVis {
@@ -1135,30 +1135,26 @@ impl DesktopState {
         }
 
         self.last_mouse_pos = (mx, my);
-        let ctx = build_chrome_ctx(
-            self.fb.width(),
-            self.fb.height(),
-            self.theme,
-            &self.wins,
-            &self.vis,
-            &self.z_order,
-            self.menu_open,
-            self.spotlight_open,
-            self.control_center_open,
-            self.last_mouse_pos,
-        );
-        plugin::get_plugin(self.ui_plugin).draw_chrome(&mut self.fb, &ctx);
-        if self.menu_open.is_some() {
-            self.draw_open_menu();
-        }
-        if self.control_center_open {
-            self.draw_control_center_overlay();
-        }
-        if self.launchpad_open {
-            self.draw_launchpad_overlay();
-        }
-        if self.spotlight_open {
-            self.draw_spotlight_overlay();
+        if self.ui_plugin == UiPluginId::Classic {
+            let ctx = build_chrome_ctx(
+                self.fb.width(),
+                self.fb.height(),
+                self.theme,
+                &self.wins,
+                &self.vis,
+                &self.z_order,
+                self.menu_open,
+                self.spotlight_open,
+                self.control_center_open,
+                self.last_mouse_pos,
+            );
+            plugin::get_plugin(self.ui_plugin).draw_chrome(&mut self.fb, &ctx);
+            if self.menu_open.is_some() {
+                self.draw_open_menu();
+            }
+            if h >= 36 {
+                self.fb.present_rect(0, h - 36, w, 36);
+            }
         }
         self.cursor.save_and_draw(&mut self.fb, mx, my);
         self.fb.present_rect(old_mx, old_my, CURSOR_W, CURSOR_H);
@@ -1271,29 +1267,21 @@ impl DesktopState {
             self.control_center_open,
             self.last_mouse_pos,
         );
-        plugin::get_plugin(self.ui_plugin).draw_chrome(&mut self.fb, &ctx);
-        if self.menu_open.is_some() {
-            self.draw_open_menu();
-        }
-        if self.control_center_open {
-            self.draw_control_center_overlay();
-        }
-        if self.launchpad_open {
-            self.draw_launchpad_overlay();
-        }
-        if self.spotlight_open {
-            self.draw_spotlight_overlay();
-        }
-        if self.toast.is_some() && !self.spotlight_open && !self.control_center_open && !self.launchpad_open {
-            self.draw_toast_overlay();
-        }
-
         if self.ui_plugin == UiPluginId::MacOs {
+            // Only refresh the top frosted-glass menu bar on tick (restores clean sky first,
+            // never re-blurs Dock or open glass overlays below MACOS_MENU_BAR_H).
+            plugin::draw_macos_menubar_only(&mut self.fb, &ctx);
             self.fb.present_rect(0, 0, w, MACOS_MENU_BAR_H);
-        } else if self.ui_plugin == UiPluginId::Classic && h >= 36 {
-            self.fb.present_rect(0, h - 36, w, 36);
-        } else if self.ui_plugin == UiPluginId::Terminal && h >= 22 {
-            self.fb.present_rect(0, h - 22, w, 22);
+        } else {
+            plugin::get_plugin(self.ui_plugin).draw_chrome(&mut self.fb, &ctx);
+            if self.menu_open.is_some() {
+                self.draw_open_menu();
+            }
+            if self.ui_plugin == UiPluginId::Classic && h >= 36 {
+                self.fb.present_rect(0, h - 36, w, 36);
+            } else if self.ui_plugin == UiPluginId::Terminal && h >= 22 {
+                self.fb.present_rect(0, h - 22, w, 22);
+            }
         }
 
         self.cursor.save_and_draw(&mut self.fb, mx, my);
@@ -1550,17 +1538,20 @@ impl DesktopState {
     }
 
     fn macos_menu_rect(&self, mid: usize) -> (usize, usize, usize, usize, usize) {
-        let (x0, count) = match mid {
-            0 => (8usize, 6usize),
-            1 => (48usize, 3usize),
-            2 => (196usize, 6usize),
-            3 => (244usize, 6usize),
-            _ => (292usize, 4usize),
+        let active_idx = self.z_order[WIN_COUNT - 1];
+        let slots = plugin::macos_menu_layout(self.wins[active_idx].title);
+        let x0 = slots[mid.min(4)].0;
+        let count = match mid {
+            0 => 6usize,
+            1 => 3usize,
+            2 => 6usize,
+            3 => 6usize,
+            _ => 4usize,
         };
-        let mw = 178usize;
+        let mw = 182usize;
         let mh = count * 20 + 8;
         let clamped_x = x0.min(self.fb.width().saturating_sub(mw + 8));
-        (clamped_x, MACOS_MENU_BAR_H, mw, mh, count)
+        (clamped_x, MACOS_MENU_BAR_H + 2, mw, mh, count)
     }
 
     fn classic_menu_rect(&self) -> (usize, usize, usize, usize) {
@@ -1619,9 +1610,20 @@ impl DesktopState {
         }
 
         let (sx, sy, sw, sh, count) = self.macos_menu_rect(mid);
-        self.fb.fill_rounded_rect(sx + 3, sy + 3, sw, sh, 6, pal.shadow);
-        self.fb.fill_rounded_rect(sx, sy, sw, sh, 6, pal.dock_bg);
-        self.fb.draw_rounded_rect_outline(sx, sy, sw, sh, 6, pal.dock_border);
+        let is_light = pal.dock_bg.r > 180;
+        self.fb.draw_soft_shadow(sx, sy, sw, sh, 9, 9, 4, 108);
+        self.fb.draw_glass_panel(
+            sx,
+            sy,
+            sw,
+            sh,
+            9,
+            pal.dock_bg,
+            if is_light { 210 } else { 196 },
+            color::WHITE,
+            if is_light { 120 } else { 64 },
+            true,
+        );
 
         let items: [&str; 6] = match mid {
             0 => [
@@ -1721,7 +1723,7 @@ impl DesktopState {
         }
         let (wx, wy, ww, wh) =
             plugin::get_plugin(self.ui_plugin).work_area(self.fb.width(), self.fb.height());
-        let left_strip = if ww >= 860 { 92usize } else { 0usize };
+        let left_strip = if ww >= 860 { 102usize } else { 0usize };
         let avail_x = wx + left_strip + 6;
         let avail_w = ww.saturating_sub(left_strip + 12);
         let pad = 4usize;
@@ -1753,69 +1755,231 @@ impl DesktopState {
     }
 
     fn cc_rect(&self) -> (usize, usize, usize, usize) {
-        let cw = 264usize.min(self.fb.width().saturating_sub(16));
-        let ch = 228usize;
-        let cx = self.fb.width().saturating_sub(cw + 8);
-        let cy = MACOS_MENU_BAR_H + 6;
+        let cw = 284usize.min(self.fb.width().saturating_sub(16));
+        let ch = 248usize;
+        let cx = self.fb.width().saturating_sub(cw + 10);
+        let cy = MACOS_MENU_BAR_H + 8;
         (cx, cy, cw, ch)
     }
 
     fn draw_control_center_overlay(&mut self) {
         let (cx, cy, cw, ch) = self.cc_rect();
         let pal = self.theme.palette();
-        self.fb.fill_rounded_rect(cx + 4, cy + 4, cw, ch, 10, pal.shadow);
-        self.fb.fill_rounded_rect(cx, cy, cw, ch, 10, pal.dock_bg);
-        self.fb.draw_rounded_rect_outline(cx, cy, cw, ch, 10, pal.accent_bright);
+        let is_light = pal.dock_bg.r > 180;
+        let card_col = if is_light { color::WHITE } else { Color::rgb(255, 255, 255) };
+        let card_alpha = if is_light { 165 } else { 24 };
+        let card_rim = if is_light { 165 } else { 42 };
 
-        self.fb.draw_str(
-            cx + 12,
-            cy + 10,
-            i18n::tr("Control Center (Sequoia)", "控制中心 (macOS 风格)"),
+        self.fb.draw_soft_shadow(cx, cy, cw, ch, 14, 12, 6, 120);
+        self.fb.draw_glass_panel(
+            cx,
+            cy,
+            cw,
+            ch,
+            14,
+            pal.dock_bg,
+            if is_light { 188 } else { 172 },
+            color::WHITE,
+            if is_light { 140 } else { 68 },
+            true,
+        );
+
+        let pad = 10usize;
+        let gap = 8usize;
+        let half_w = (cw.saturating_sub(pad * 2 + gap)) / 2;
+        let tile_h = 52usize;
+        let y_row1 = cy + 12;
+        let y_row2 = y_row1 + tile_h + gap;
+
+        // Tile 0 (Top-Left): Wi-Fi / Network Bento Card
+        let net_up = net::is_up();
+        let net_ip = if net_up {
+            let cfg = net::config();
+            format!("{}.{}.{}.{}", cfg.ip[0], cfg.ip[1], cfg.ip[2], cfg.ip[3])
+        } else {
+            String::from(i18n::tr("Offline", "未连接"))
+        };
+        self.fb.fill_rounded_rect_alpha(cx + pad, y_row1, half_w, tile_h, 10, card_col, card_alpha);
+        self.fb.draw_rounded_rect_outline_alpha(cx + pad, y_row1, half_w, tile_h, 10, color::WHITE, card_rim);
+        self.fb.draw_circle_aa(
+            (cx + pad + 20) as isize * 2,
+            (y_row1 + tile_h / 2) as isize * 2,
+            24,
+            if net_up { pal.accent } else { pal.surface_alt },
+        );
+        icons::draw_wifi_icon(&mut self.fb, cx + pad + 14, y_row1 + tile_h / 2 - 4, true, color::WHITE);
+        self.fb.draw_str_clipped(
+            cx + pad + 38,
+            y_row1 + 12,
+            half_w.saturating_sub(44),
+            i18n::tr("Wi-Fi", "网络"),
+            pal.text_primary,
+            None,
+        );
+        self.fb.draw_str_clipped(
+            cx + pad + 38,
+            y_row1 + 29,
+            half_w.saturating_sub(44),
+            &net_ip,
+            pal.text_muted,
+            None,
+        );
+
+        // Tile 1 (Top-Right): HTTP :8080 Sandbox API Toggle
+        let api_on = httpd::is_enabled();
+        let rx_t = cx + pad + half_w + gap;
+        self.fb.fill_rounded_rect_alpha(rx_t, y_row1, half_w, tile_h, 10, card_col, card_alpha);
+        self.fb.draw_rounded_rect_outline_alpha(rx_t, y_row1, half_w, tile_h, 10, color::WHITE, card_rim);
+        self.fb.draw_circle_aa(
+            (rx_t + 20) as isize * 2,
+            (y_row1 + tile_h / 2) as isize * 2,
+            24,
+            if api_on { color::DOT_GREEN } else { pal.surface_alt },
+        );
+        self.fb.draw_str(rx_t + 12, y_row1 + tile_h / 2 - 4, "80", color::WHITE, None);
+        self.fb.draw_str_clipped(
+            rx_t + 38,
+            y_row1 + 12,
+            half_w.saturating_sub(44),
+            i18n::tr("HTTP API", "沙箱服务"),
+            pal.text_primary,
+            None,
+        );
+        self.fb.draw_str_clipped(
+            rx_t + 38,
+            y_row1 + 29,
+            half_w.saturating_sub(44),
+            if api_on { i18n::tr("Active :8080", "运行 :8080") } else { i18n::tr("Standby", "待机中") },
+            if api_on { color::TERM_GREEN } else { pal.text_muted },
+            None,
+        );
+
+        // Tile 2 (Mid-Left): Language Toggle
+        self.fb.fill_rounded_rect_alpha(cx + pad, y_row2, half_w, tile_h, 10, card_col, card_alpha);
+        self.fb.draw_rounded_rect_outline_alpha(cx + pad, y_row2, half_w, tile_h, 10, color::WHITE, card_rim);
+        self.fb.draw_circle_aa(
+            (cx + pad + 20) as isize * 2,
+            (y_row2 + tile_h / 2) as isize * 2,
+            24,
+            Color::rgb(99, 102, 241),
+        );
+        self.fb.draw_str_centered(
+            cx + pad + 8,
+            y_row2 + tile_h / 2 - 4,
+            24,
+            i18n::current().short_tag(),
+            color::WHITE,
+            None,
+        );
+        self.fb.draw_str_clipped(
+            cx + pad + 38,
+            y_row2 + 12,
+            half_w.saturating_sub(44),
+            i18n::tr("Language", "系统语言"),
+            pal.text_primary,
+            None,
+        );
+        self.fb.draw_str_clipped(
+            cx + pad + 38,
+            y_row2 + 29,
+            half_w.saturating_sub(44),
+            i18n::tr("English", "简体中文"),
             pal.accent_bright,
             None,
         );
 
-        let api_on = httpd::is_enabled();
-        let wp = wallpaper::info();
-        let rows: [(&str, Color); 4] = [
-            (
-                if api_on { "HTTP :8080 [ON]" } else { "NET Active | HTTP [OFF]" },
-                if api_on { color::DOT_GREEN } else { pal.surface_alt },
-            ),
-            (
-                i18n::tr("Lang: English (Click 中文)", "语言: 简体中文 (点击切换 EN)"),
-                pal.accent,
-            ),
-            (
-                if wp.is_image { "Wallpaper: Next BG + Fit" } else { "Wallpaper: Gradient -> Next" },
-                pal.surface_alt,
-            ),
-            (
-                i18n::tr("Theme: Next | Open Launchpad", "切换主题 | 打开 Launchpad 启动台"),
-                pal.surface_alt,
-            ),
-        ];
-        for (i, &(lbl, bg)) in rows.iter().enumerate() {
-            let ry = cy + 32 + i * 32;
-            self.fb.fill_rounded_rect(cx + 10, ry, cw - 20, 26, 6, bg);
-            self.fb.draw_rounded_rect_outline(cx + 10, ry, cw - 20, 26, 6, pal.win_border);
-            self.fb.draw_str_clipped(cx + 18, ry + 9, cw - 36, lbl, color::WHITE, None);
-        }
+        // Tile 3 (Mid-Right): Appearance Theme Switcher
+        self.fb.fill_rounded_rect_alpha(rx_t, y_row2, half_w, tile_h, 10, card_col, card_alpha);
+        self.fb.draw_rounded_rect_outline_alpha(rx_t, y_row2, half_w, tile_h, 10, color::WHITE, card_rim);
+        self.fb.draw_circle_aa(
+            (rx_t + 20) as isize * 2,
+            (y_row2 + tile_h / 2) as isize * 2,
+            24,
+            pal.accent,
+        );
+        self.fb.draw_circle_aa(
+            (rx_t + 20) as isize * 2,
+            (y_row2 + tile_h / 2) as isize * 2,
+            11,
+            color::WHITE,
+        );
+        self.fb.draw_str_clipped(
+            rx_t + 38,
+            y_row2 + 12,
+            half_w.saturating_sub(44),
+            i18n::tr("Theme", "外观主题"),
+            pal.text_primary,
+            None,
+        );
+        self.fb.draw_str_clipped(
+            rx_t + 38,
+            y_row2 + 29,
+            half_w.saturating_sub(44),
+            self.theme.name(),
+            pal.text_muted,
+            None,
+        );
 
-        let ty = cy + 166;
-        self.fb.draw_str(cx + 12, ty, i18n::tr("Window Tile:", "窗口平铺:"), pal.text_muted, None);
-        let bw = (cw - 32) / 3;
+        // Row 3: Live Bilinear Wallpaper Preview Card
+        let y_wall = y_row2 + tile_h + gap;
+        let wall_h = 52usize;
+        let full_w = cw.saturating_sub(pad * 2);
+        self.fb.fill_rounded_rect_alpha(cx + pad, y_wall, full_w, wall_h, 10, card_col, card_alpha);
+        self.fb.draw_rounded_rect_outline_alpha(cx + pad, y_wall, full_w, wall_h, 10, color::WHITE, card_rim);
+        if !wallpaper::render_thumbnail(&mut self.fb, cx + pad + 8, y_wall + 8, 56, 36) {
+            self.fb.fill_rounded_gradient_v(
+                cx + pad + 8,
+                y_wall + 8,
+                56,
+                36,
+                5,
+                pal.desktop_top,
+                pal.desktop_bottom,
+            );
+        }
+        self.fb.draw_rounded_rect_outline_alpha(cx + pad + 8, y_wall + 8, 56, 36, 4, color::WHITE, 96);
+        let wp = wallpaper::info();
+        let wp_short = wp.source.rsplit('/').next().unwrap_or(wp.source.as_str());
+        self.fb.draw_str_clipped(
+            cx + pad + 72,
+            y_wall + 12,
+            full_w.saturating_sub(142),
+            i18n::tr("Wallpaper", "桌面壁纸"),
+            pal.text_primary,
+            None,
+        );
+        self.fb.draw_str_clipped(
+            cx + pad + 72,
+            y_wall + 29,
+            full_w.saturating_sub(142),
+            wp_short,
+            pal.text_muted,
+            None,
+        );
+        let next_bx = cx + pad + full_w - 60;
+        self.fb.fill_rounded_rect(next_bx, y_wall + 15, 52, 22, 6, pal.accent);
+        self.fb.draw_str_centered(next_bx, y_wall + 22, 52, i18n::tr("Next", "切换"), color::WHITE, None);
+
+        // Row 4: Graphical Window Tiling + Launchpad Pill
+        let y_tile = y_wall + wall_h + gap + 2;
+        let tile_h2 = 42usize;
+        let seg_w = (full_w.saturating_sub(68)) / 3;
         let t_lbls = [
             i18n::tr("Left", "左半"),
             i18n::tr("Right", "右半"),
             i18n::tr("Full", "全屏"),
         ];
         for (i, lbl) in t_lbls.iter().enumerate() {
-            let bx = cx + 10 + i * (bw + 6);
-            self.fb.fill_rounded_rect(bx, ty + 16, bw, 24, 5, pal.surface_alt);
-            self.fb.draw_rounded_rect_outline(bx, ty + 16, bw, 24, 5, pal.accent);
-            self.fb.draw_str_centered(bx, ty + 24, bw, lbl, pal.text_primary, None);
+            let bx = cx + pad + i * (seg_w + 4);
+            self.fb.fill_rounded_rect_alpha(bx, y_tile, seg_w, tile_h2, 9, card_col, card_alpha);
+            self.fb.draw_rounded_rect_outline_alpha(bx, y_tile, seg_w, tile_h2, 9, color::WHITE, card_rim);
+            icons::draw_tile_mini_icon(&mut self.fb, bx + seg_w.saturating_sub(14) / 2, y_tile + 7, i as u8, pal.accent_bright);
+            self.fb.draw_str_centered(bx, y_tile + 24, seg_w, lbl, pal.text_primary, None);
         }
+        let lp_x = cx + pad + full_w - 58;
+        self.fb.fill_rounded_rect(lp_x, y_tile, 58, tile_h2, 9, pal.accent);
+        self.fb.draw_str_centered(lp_x, y_tile + 11, 58, i18n::tr("Apps", "启动台"), color::WHITE, None);
+        self.fb.draw_str_centered(lp_x, y_tile + 26, 58, "F5", color::WHITE, None);
     }
 
     fn handle_control_center_click(&mut self, mx: usize, my: usize) -> bool {
@@ -1824,40 +1988,59 @@ impl DesktopState {
             self.control_center_open = false;
             return true;
         }
-        for i in 0..4usize {
-            let ry = cy + 32 + i * 32;
-            if mx >= cx + 10 && mx < cx + cw - 10 && my >= ry && my < ry + 26 {
-                match i {
-                    0 => {
-                        httpd::set_enabled(!httpd::is_enabled());
-                    }
-                    1 => {
-                        i18n::toggle();
-                        self.sync_window_titles();
-                    }
-                    2 => {
-                        let _ = wallpaper::cycle_preset();
-                    }
-                    3 => {
-                        self.control_center_open = false;
-                        self.launchpad_open = true;
-                        crate::serial_println!("[wmos] launchpad open");
-                    }
-                    _ => {}
-                }
+        let pad = 10usize;
+        let gap = 8usize;
+        let half_w = (cw.saturating_sub(pad * 2 + gap)) / 2;
+        let tile_h = 52usize;
+        let y_row1 = cy + 12;
+        let y_row2 = y_row1 + tile_h + gap;
+        let rx_t = cx + pad + half_w + gap;
+
+        // Row 1 right: HTTP :8080 toggle
+        if my >= y_row1 && my < y_row1 + tile_h && mx >= rx_t && mx < rx_t + half_w {
+            httpd::set_enabled(!httpd::is_enabled());
+            return true;
+        }
+        // Row 2 left: Language toggle; right: Theme cycle
+        if my >= y_row2 && my < y_row2 + tile_h {
+            if mx >= cx + pad && mx < cx + pad + half_w {
+                i18n::toggle();
+                self.sync_window_titles();
+                return true;
+            }
+            if mx >= rx_t && mx < rx_t + half_w {
+                let next_th = self.theme.next();
+                self.set_theme(next_th);
                 return true;
             }
         }
-        let ty = cy + 182;
-        if my >= ty && my < ty + 24 {
-            let bw = (cw - 32) / 3;
+        // Row 3: Wallpaper cycle
+        let y_wall = y_row2 + tile_h + gap;
+        let wall_h = 52usize;
+        let full_w = cw.saturating_sub(pad * 2);
+        if my >= y_wall && my < y_wall + wall_h && mx >= cx + pad && mx < cx + pad + full_w {
+            let _ = wallpaper::cycle_preset();
+            return true;
+        }
+        // Row 4: Tiling + Launchpad
+        let y_tile = y_wall + wall_h + gap + 2;
+        let tile_h2 = 42usize;
+        if my >= y_tile && my < y_tile + tile_h2 {
+            let seg_w = (full_w.saturating_sub(68)) / 3;
             for i in 0..3usize {
-                let bx = cx + 10 + i * (bw + 6);
-                if mx >= bx && mx < bx + bw {
+                let bx = cx + pad + i * (seg_w + 4);
+                if mx >= bx && mx < bx + seg_w {
                     self.tile_active_window(i as u8);
                     self.control_center_open = false;
                     return true;
                 }
+            }
+            let lp_x = cx + pad + full_w - 58;
+            if mx >= lp_x && mx < lp_x + 58 {
+                self.control_center_open = false;
+                self.launchpad_open = true;
+                crate::serial_println!("[wmos] launchpad open");
+                return true;
             }
         }
         true
@@ -1865,7 +2048,7 @@ impl DesktopState {
 
     fn launchpad_rect(&self) -> (usize, usize, usize, usize) {
         let lw = 560usize.min(self.fb.width().saturating_sub(48));
-        let lh = 340usize.min(self.fb.height().saturating_sub(96));
+        let lh = 352usize.min(self.fb.height().saturating_sub(96));
         let lx = self.fb.width().saturating_sub(lw) / 2;
         let ly = self.fb.height().saturating_sub(lh) / 2;
         (lx, ly, lw, lh)
@@ -1874,55 +2057,61 @@ impl DesktopState {
     fn draw_launchpad_overlay(&mut self) {
         let (lx, ly, lw, lh) = self.launchpad_rect();
         let pal = self.theme.palette();
-        self.fb.fill_rounded_rect(lx + 6, ly + 6, lw, lh, 12, pal.shadow);
-        self.fb.fill_rounded_rect(lx, ly, lw, lh, 12, pal.dock_bg);
-        self.fb.draw_rounded_rect_outline(lx, ly, lw, lh, 12, pal.accent_bright);
+        let is_light = pal.dock_bg.r > 180;
+        self.fb.draw_soft_shadow(lx, ly, lw, lh, 16, 16, 8, 130);
+        self.fb.draw_glass_panel(
+            lx,
+            ly,
+            lw,
+            lh,
+            16,
+            pal.dock_bg,
+            if is_light { 196 } else { 182 },
+            color::WHITE,
+            if is_light { 145 } else { 72 },
+            true,
+        );
         self.fb.draw_str_centered(
             lx,
-            ly + 12,
+            ly + 14,
             lw,
             i18n::tr("Launchpad (F5 / Esc to Close)", "Launchpad 启动台 (按 F5 或 Esc 关闭)"),
-            pal.accent_bright,
+            pal.text_primary,
             None,
         );
 
         let cols = 5usize;
         let cell_w = (lw - 32) / cols;
-        let cell_h = 84usize;
+        let cell_h = 88usize;
         let pkgs = pkg::installed();
         let total = WIN_COUNT + pkgs.len().min(6);
-        let glyphs = ["MON", ">_", "DIR", "TXT", "+-=", "ART", "APP", "CFG", "IOT"];
         for idx in 0..total {
             let r = idx / cols;
             let c = idx % cols;
-            let tx = lx + 16 + c * cell_w + cell_w.saturating_sub(48) / 2;
-            let ty = ly + 38 + r * cell_h;
-            if ty + 68 > ly + lh {
+            let tx = lx + 16 + c * cell_w + cell_w.saturating_sub(46) / 2;
+            let ty = ly + 42 + r * cell_h;
+            if ty + 70 > ly + lh {
                 break;
             }
             if idx < WIN_COUNT {
-                self.fb.fill_rounded_rect(tx, ty, 48, 42, 8, pal.accent);
-                self.fb.draw_rounded_rect_outline(tx, ty, 48, 42, 8, color::WHITE);
-                self.fb.draw_str_centered(tx, ty + 16, 48, glyphs[idx], color::WHITE, None);
+                icons::draw_dock_icon(&mut self.fb, tx, ty, 46, idx);
                 self.fb.draw_str_centered(
                     lx + 16 + c * cell_w,
-                    ty + 50,
+                    ty + 54,
                     cell_w,
                     self.wins[idx].title,
                     pal.text_primary,
                     None,
                 );
             } else if let Some(p) = pkgs.get(idx - WIN_COUNT) {
-                self.fb.fill_rounded_rect(tx, ty, 48, 42, 8, color::DOT_GREEN);
-                self.fb.draw_rounded_rect_outline(tx, ty, 48, 42, 8, color::WHITE);
-                self.fb.draw_str_centered(tx, ty + 16, 48, "PKG", color::WHITE, None);
+                icons::draw_pkg_icon(&mut self.fb, tx, ty, 46, &p.id);
                 let name = if i18n::is_zh() { &p.display_name_zh } else { &p.display_name };
                 self.fb.draw_str_centered(
                     lx + 16 + c * cell_w,
-                    ty + 50,
+                    ty + 54,
                     cell_w,
                     name,
-                    color::TERM_CYAN,
+                    pal.text_primary,
                     None,
                 );
             }
@@ -1938,10 +2127,10 @@ impl DesktopState {
         }
         let cols = 5usize;
         let cell_w = (lw - 32) / cols;
-        let cell_h = 84usize;
-        if my >= ly + 38 && mx >= lx + 16 {
+        let cell_h = 88usize;
+        if my >= ly + 42 && mx >= lx + 16 {
             let col = (mx - lx - 16) / cell_w;
-            let row = (my - ly - 38) / cell_h;
+            let row = (my - ly - 42) / cell_h;
             let idx = row * cols + col;
             if col < cols {
                 if idx < WIN_COUNT {
@@ -1969,16 +2158,28 @@ impl DesktopState {
         let Some((ref title, ref body, _)) = self.toast else {
             return;
         };
-        let tw = 276usize.min(self.fb.width().saturating_sub(24));
-        let th = 48usize;
+        let tw = 292usize.min(self.fb.width().saturating_sub(24));
+        let th = 54usize;
         let tx = self.fb.width().saturating_sub(tw + 12);
         let ty = MACOS_MENU_BAR_H + 10;
         let pal = self.theme.palette();
-        self.fb.fill_rounded_rect(tx + 3, ty + 3, tw, th, 8, pal.shadow);
-        self.fb.fill_rounded_rect(tx, ty, tw, th, 8, pal.dock_bg);
-        self.fb.draw_rounded_rect_outline(tx, ty, tw, th, 8, pal.accent_bright);
-        self.fb.draw_str_clipped(tx + 12, ty + 8, tw - 24, title, pal.accent_bright, None);
-        self.fb.draw_str_clipped(tx + 12, ty + 26, tw - 24, body, color::WHITE, None);
+        let is_light = pal.dock_bg.r > 180;
+        self.fb.draw_soft_shadow(tx, ty, tw, th, 12, 10, 5, 112);
+        self.fb.draw_glass_panel(
+            tx,
+            ty,
+            tw,
+            th,
+            12,
+            pal.dock_bg,
+            if is_light { 205 } else { 188 },
+            color::WHITE,
+            if is_light { 135 } else { 68 },
+            true,
+        );
+        icons::draw_dock_icon(&mut self.fb, tx + 10, ty + 11, 32, 7);
+        self.fb.draw_str_clipped(tx + 50, ty + 11, tw.saturating_sub(62), title, pal.text_primary, None);
+        self.fb.draw_str_clipped(tx + 50, ty + 29, tw.saturating_sub(62), body, pal.text_muted, None);
     }
 
     fn handle_menu_click(&mut self, mx: usize, my: usize) -> bool {
@@ -2199,24 +2400,44 @@ impl DesktopState {
         }
         let sx = (w - sw) / 2;
         let sy = (h / 5).max(MACOS_MENU_BAR_H + 16);
+        let is_light = pal.dock_bg.r > 180;
 
-        self.fb.fill_rounded_rect(sx + 6, sy + 6, sw, sh, 10, pal.shadow);
-        self.fb.fill_rounded_rect(sx, sy, sw, sh, 10, pal.dock_bg);
-        self.fb.draw_rounded_rect_outline(sx, sy, sw, sh, 10, pal.accent_bright);
+        self.fb.draw_soft_shadow(sx, sy, sw, sh, 14, 14, 7, 128);
+        self.fb.draw_glass_panel(
+            sx,
+            sy,
+            sw,
+            sh,
+            14,
+            pal.dock_bg,
+            if is_light { 205 } else { 190 },
+            color::WHITE,
+            if is_light { 145 } else { 72 },
+            true,
+        );
 
-        self.fb.fill_rounded_rect(sx + 12, sy + 12, sw - 24, 26, 6, pal.term_bg);
-        self.fb.draw_rounded_rect_outline(sx + 12, sy + 12, sw - 24, 26, 6, pal.win_border);
+        self.fb.fill_rounded_rect_alpha(
+            sx + 12,
+            sy + 12,
+            sw - 24,
+            28,
+            7,
+            if is_light { color::WHITE } else { Color::rgb(0, 0, 0) },
+            if is_light { 190 } else { 115 },
+        );
+        self.fb.draw_rounded_rect_outline_alpha(sx + 12, sy + 12, sw - 24, 28, 7, color::WHITE, 46);
+        icons::draw_search_icon(&mut self.fb, sx + 20, sy + 20, pal.text_muted);
         let prompt = if self.spotlight_query.is_empty() {
-            String::from("Spotlight Search (app/pkg/ui/theme/file)...")
+            String::from(i18n::tr("Spotlight Search (app/pkg/ui/theme/file)...", "聚焦搜索 (应用 / 软件包 / 主题 / 文件)..."))
         } else {
-            format!("> {}_", self.spotlight_query)
+            format!("{}_", self.spotlight_query)
         };
         let prompt_col = if self.spotlight_query.is_empty() {
-            color::TEXT_MUTED
+            pal.text_muted
         } else {
-            color::TEXT_PRIMARY
+            pal.text_primary
         };
-        draw_clipped_line(&mut self.fb, sx + 20, sy + 21, sw - 40, sy + 36, &prompt, prompt_col);
+        draw_clipped_line(&mut self.fb, sx + 38, sy + 22, sw - 56, sy + 38, &prompt, prompt_col);
 
         let matches = self.spotlight_matches();
         for (i, m) in matches.iter().enumerate() {
@@ -2356,60 +2577,46 @@ impl DesktopState {
             return;
         }
         let pal = self.theme.palette();
-        let icons = shortcuts::list();
+        let icons_list = shortcuts::list();
         let trash_cnt = fs::trash_count();
-        for sc in icons.iter() {
+        for sc in icons_list.iter() {
             let (cx, cy, cw, ch) = self.icon_rect(sc);
             let sel = self.selected_icon.as_deref() == Some(sc.id.as_str());
             if sel {
-                self.fb.fill_rounded_rect(cx, cy, cw, ch, 7, pal.surface_alt);
-                self.fb.draw_rounded_rect_outline(cx, cy, cw, ch, 7, pal.accent_bright);
+                self.fb.fill_rounded_rect_alpha(cx, cy, cw, ch, 9, color::WHITE, 44);
+                self.fb.draw_rounded_rect_outline_alpha(cx, cy, cw, ch, 9, pal.accent_bright, 195);
             }
 
-            let tile_w = 40usize;
-            let tile_h = 34usize;
-            let tx = cx + cw.saturating_sub(tile_w) / 2;
+            let icon_s = 42usize;
+            let tx = cx + cw.saturating_sub(icon_s) / 2;
             let ty = cy + 4;
-            let tile_col = if sc.id == "trash" && trash_cnt > 0 {
-                Color::rgb(217, 119, 6)
-            } else {
-                sc.color
-            };
-            self.fb.fill_rounded_rect(tx + 2, ty + 2, tile_w, tile_h, 7, pal.shadow);
-            self.fb.fill_rounded_rect(tx, ty, tile_w, tile_h, 7, tile_col);
-            self.fb.draw_rounded_rect_outline(
-                tx,
-                ty,
-                tile_w,
-                tile_h,
-                7,
-                if sel { color::WHITE } else { pal.dock_border },
-            );
-
-            let gw = sc.glyph.len() * 8;
-            let gx = tx + tile_w.saturating_sub(gw) / 2;
-            self.fb.draw_str(gx, ty + 13, sc.glyph.as_str(), color::WHITE, None);
+            icons::draw_desktop_icon(&mut self.fb, tx, ty, icon_s, sc, trash_cnt);
 
             if sc.id == "trash" && trash_cnt > 0 {
                 let badge = format!("{}", trash_cnt.min(99));
-                let bw = (badge.len() * 8 + 4).max(12);
-                let bx = tx + tile_w.saturating_sub(bw - 3);
-                let by = ty.saturating_sub(2);
-                self.fb.fill_rounded_rect(bx, by, bw, 12, 4, color::DOT_RED);
-                self.fb.draw_str(bx + 2, by + 2, &badge, color::WHITE, None);
+                let bw = (badge.len() * 8 + 6).max(15);
+                let bx = tx + icon_s.saturating_sub(bw - 4);
+                let by = ty.saturating_sub(1);
+                self.fb.fill_rounded_rect(bx, by, bw, 14, 7, color::DOT_RED);
+                self.fb.draw_rounded_rect_outline_alpha(bx, by, bw, 14, 7, color::WHITE, 175);
+                self.fb.draw_str_centered(bx, by + 3, bw, &badge, color::WHITE, None);
             } else if !sc.is_builtin {
-                self.fb.fill_rounded_rect(tx.saturating_sub(1), ty + tile_h - 10, 11, 11, 2, color::WHITE);
-                self.fb.draw_char(tx + 1, ty + tile_h - 9, '^', Color::rgb(18, 24, 38), None);
+                self.fb.fill_rounded_rect(tx.saturating_sub(1), ty + icon_s - 11, 12, 12, 3, color::WHITE);
+                self.fb.draw_char(tx + 1, ty + icon_s - 10, '^', Color::rgb(18, 24, 38), None);
             }
 
             let disp_label = shortcuts::display_label(sc);
             let lw = font::text_width(&disp_label).min(cw.saturating_sub(4));
-            let pill_w = lw + 8;
+            let pill_w = lw + 10;
             let px = cx + cw.saturating_sub(pill_w) / 2;
-            let py = ty + tile_h + 6;
-            let pill_bg = if sel { pal.accent } else { Color::rgb(12, 16, 28) };
-            self.fb.fill_rounded_rect(px, py, pill_w, 15, 4, pill_bg);
-            self.fb.draw_str_clipped(px + 4, py + 4, lw, &disp_label, color::WHITE, None);
+            let py = ty + icon_s + 5;
+            if sel {
+                self.fb.fill_rounded_rect(px, py, pill_w, 16, 6, pal.accent);
+                self.fb.draw_str_clipped(px + 5, py + 4, lw, &disp_label, color::WHITE, None);
+            } else {
+                self.fb.fill_rounded_rect_alpha(px, py, pill_w, 16, 6, Color::rgb(0, 0, 0), 118);
+                self.fb.draw_str_shadowed(px + 5, py + 4, lw, &disp_label, color::WHITE);
+            }
         }
     }
 
@@ -2459,9 +2666,20 @@ impl DesktopState {
         };
         let (mx, my, mw, mh, entries) = self.ctx_menu_geom(menu);
         let pal = self.theme.palette();
-        self.fb.fill_rounded_rect(mx + 3, my + 3, mw, mh, 6, pal.shadow);
-        self.fb.fill_rounded_rect(mx, my, mw, mh, 6, pal.dock_bg);
-        self.fb.draw_rounded_rect_outline(mx, my, mw, mh, 6, pal.accent_bright);
+        let is_light = pal.dock_bg.r > 180;
+        self.fb.draw_soft_shadow(mx, my, mw, mh, 9, 9, 4, 108);
+        self.fb.draw_glass_panel(
+            mx,
+            my,
+            mw,
+            mh,
+            9,
+            pal.dock_bg,
+            if is_light { 212 } else { 196 },
+            color::WHITE,
+            if is_light { 125 } else { 66 },
+            true,
+        );
         for (i, (lbl, act)) in entries.iter().enumerate() {
             let iy = my + 4 + i * 20;
             let fg = if *act == 12 { color::TERM_AMBER } else { pal.text_primary };
@@ -2596,7 +2814,7 @@ fn compute_initial_windows(
 ) -> ([Window; WIN_COUNT], [(usize, usize, usize, usize); WIN_COUNT]) {
     let (wx, wy, ww, wh) = work;
     let gap = if ww >= 1000 { 22 } else { 14 };
-    let left_strip = if ww >= 860 { 92usize } else { 0usize };
+    let left_strip = if ww >= 860 { 102usize } else { 0usize };
     let side = if ww >= 1000 { 22 } else { 14 };
 
     let (r0, r1) = if ww >= 740 {
@@ -2637,8 +2855,8 @@ fn compute_initial_windows(
     let ph = 300usize.min(wh.saturating_sub(24));
     let r5 = (wx + left_strip + 36, wy + 28, pw, ph);
 
-    let sw = 500usize.min(ww.saturating_sub(24));
-    let sh = 360usize.min(wh.saturating_sub(20));
+    let sw = 544usize.min(ww.saturating_sub(24));
+    let sh = 380usize.min(wh.saturating_sub(20));
     let r6 = (wx + ww.saturating_sub(sw) / 2, wy + wh.saturating_sub(sh) / 2, sw, sh);
 
     let cfgw = 460usize.min(ww.saturating_sub(32));
@@ -2707,7 +2925,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v12.0.0 (x86_64 Personal)",
+        "OS      : wmos v13.0.0 (x86_64 Personal)",
         pal.text_primary,
     );
     y += line_step;
@@ -2919,7 +3137,7 @@ fn render_system_info_content(
 
     let checklist: [(&str, Color); 3] = [
         ("[OK] Kernel : GDT/IDT/PMM/VMM/Heap/WDT", color::TERM_GREEN),
-        ("[OK] Sequoia: Finder/Trash + App Store (.app)", color::TERM_GREEN),
+        ("[OK] Sequoia: Glass UI + Squircle Icons + .app", color::TERM_GREEN),
         ("[OK] Shell  : POSIX + macOS + brew/pkg/installer", color::TERM_GREEN),
     ];
     for &(item, col) in &checklist {

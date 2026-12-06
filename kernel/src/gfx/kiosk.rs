@@ -24,19 +24,18 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
         return;
     }
 
-    fb.fill_gradient_v(0, 0, w, h, Color::rgb(10, 16, 32), Color::rgb(22, 36, 68));
+    fb.fill_gradient_v(0, 0, w, h, Color::rgb(12, 16, 28), Color::rgb(22, 28, 48));
 
     let lic = license::info();
 
-    // Top accent bar
-    fb.fill_rect(0, 0, w, TOP_BAR_H, color::WIN_TITLE_ACTIVE);
-    fb.draw_hline(0, TOP_BAR_H, w, color::ACCENT_BRIGHT);
-    fb.draw_hline(0, TOP_BAR_H + 1, w, color::ACCENT);
+    // Top translucent Apple-style obsidian bar
+    fb.fill_gradient_v(0, 0, w, TOP_BAR_H, Color::rgb(34, 38, 52), Color::rgb(24, 27, 38));
+    fb.fill_rect_alpha(0, TOP_BAR_H, w, 1, Color::rgb(10, 132, 255), 220);
 
     let title_str = if w >= 600 {
-        "WMOS v12.0.0 // APPLIANCE & AI SANDBOX KIOSK"
+        "WMOS v13.0.0 // APPLIANCE & AI SANDBOX KIOSK"
     } else {
-        "WMOS KIOSK v12.0.0"
+        "WMOS KIOSK v13.0.0"
     };
     fb.draw_str(18, 17, title_str, color::TEXT_PRIMARY, None);
 
@@ -46,18 +45,19 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
     } else {
         ("DISK RW", color::TERM_GREEN)
     };
-    let badge_w = 74usize;
+    let badge_w = 78usize;
     let badge_x = w.saturating_sub(badge_w + 16);
-    fb.fill_rect(badge_x, 10, badge_w, 22, badge_bg);
-    fb.draw_str(badge_x + 9, 17, badge_txt, color::TERM_BG, None);
+    fb.fill_rounded_gradient_v(badge_x, 9, badge_w, 24, 12, badge_bg.lighten(16), badge_bg);
+    fb.draw_str_centered(badge_x, 17, badge_w, badge_txt, Color::rgb(16, 18, 24), None);
 
-    // Live Clock & Date card
+    // Live Clock & Date rounded glass card
     let pad_x = 28usize.min(w / 16);
     let card_w = w.saturating_sub(pad_x * 2);
     let clock_y = TOP_BAR_H + 18;
-    let clock_h = 84usize;
-    fb.fill_rect(pad_x, clock_y, card_w, clock_h, color::WIN_BG);
-    fb.draw_rect_outline(pad_x, clock_y, card_w, clock_h, 1, color::WIN_BORDER_ACTIVE);
+    let clock_h = 86usize;
+    fb.draw_soft_shadow(pad_x, clock_y, card_w, clock_h, 12, 10, 5, 110);
+    fb.fill_rounded_rect(pad_x, clock_y, card_w, clock_h, 12, Color::rgb(28, 30, 38));
+    fb.draw_rounded_rect_outline_alpha(pad_x, clock_y, card_w, clock_h, 12, color::WHITE, 52);
 
     let dt = rtc::read();
     let clock_str = format!("{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second);
@@ -114,12 +114,20 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
     let bottom_y = h.saturating_sub(BOTTOM_BAR_H);
     let fleet_h = bottom_y.saturating_sub(fleet_y + 16);
     if fleet_h >= 64 {
-        fb.fill_rect(pad_x, fleet_y, card_w, fleet_h, color::TERM_BG);
-        fb.draw_rect_outline(pad_x, fleet_y, card_w, fleet_h, 1, color::ACCENT_BRIGHT);
-
-        fb.fill_rect(pad_x + 1, fleet_y + 1, card_w.saturating_sub(2), 30, color::WIN_TITLE_INACTIVE);
-        fb.draw_hline(pad_x + 1, fleet_y + 31, card_w.saturating_sub(2), color::WIN_BORDER);
-        fb.draw_str(pad_x + 14, fleet_y + 12, "FLEET SIGNAGE", color::ACCENT_BRIGHT, None);
+        fb.draw_soft_shadow(pad_x, fleet_y, card_w, fleet_h, 12, 10, 5, 110);
+        fb.fill_rounded_rect(pad_x, fleet_y, card_w, fleet_h, 12, Color::rgb(20, 22, 30));
+        fb.fill_top_rounded_gradient_v(
+            pad_x + 1,
+            fleet_y + 1,
+            card_w.saturating_sub(2),
+            32,
+            11,
+            Color::rgb(42, 46, 58),
+            Color::rgb(30, 33, 44),
+        );
+        fb.fill_rect_alpha(pad_x + 1, fleet_y + 33, card_w.saturating_sub(2), 1, color::WHITE, 28);
+        fb.draw_rounded_rect_outline_alpha(pad_x, fleet_y, card_w, fleet_h, 12, color::WHITE, 52);
+        fb.draw_str(pad_x + 16, fleet_y + 13, "FLEET SIGNAGE", Color::rgb(64, 156, 255), None);
 
         let snap = fleet::snapshot();
         let sync_info = format!(

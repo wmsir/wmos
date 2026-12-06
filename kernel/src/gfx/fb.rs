@@ -35,6 +35,10 @@ impl Framebuffer {
         self.info.height
     }
 
+    pub fn info(&self) -> FramebufferInfo {
+        self.info
+    }
+
     pub fn is_double_buffered(&self) -> bool {
         self.backbuffer.is_some()
     }
@@ -87,6 +91,117 @@ impl Framebuffer {
     pub fn put_pixel(&mut self, x: usize, y: usize, color: Color) {
         let raw = color.pack(&self.info);
         self.put_pixel_raw(x, y, raw);
+    }
+
+    #[inline]
+    pub fn get_pixel(&self, x: usize, y: usize) -> Color {
+        Color::unpack(self.get_pixel_raw(x, y), &self.info)
+    }
+
+    /// Alpha-blends `color` over the existing framebuffer pixel at `(x, y)` (`alpha` in `0..=255`).
+    #[inline]
+    pub fn blend_pixel(&mut self, x: usize, y: usize, color: Color, alpha: u8) {
+        if alpha == 0 || x >= self.info.width || y >= self.info.height {
+            return;
+        }
+        if alpha == 255 {
+            self.put_pixel(x, y, color);
+            return;
+        }
+        let info = self.info;
+        if let Some(ref mut bb) = self.backbuffer {
+            let idx = y * info.width + x;
+            let dst = Color::unpack(bb[idx], &info);
+            bb[idx] = color.blend(dst, alpha).pack(&info);
+            return;
+        }
+        let dst = self.get_pixel(x, y);
+        self.put_pixel(x, y, color.blend(dst, alpha));
+    }
+
+    /// Copies a sub-rectangle from a pre-packed `u32` pixel buffer (`src_w x src_h`) into `(dst_x, dst_y)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn blit_raw_rect(
+        &mut self,
+        dst_x: usize,
+        dst_y: usize,
+        src_w: usize,
+        src_h: usize,
+        src_x: usize,
+        src_y: usize,
+        w: usize,
+        h: usize,
+        buf: &[u32],
+    ) {
+        if w == 0 || h == 0 || src_w == 0 || src_h == 0 || buf.len() < src_w.saturating_mul(src_h) {
+            return;
+        }
+        let copy_w = w
+            .min(self.info.width.saturating_sub(dst_x))
+            .min(src_w.saturating_sub(src_x));
+        let copy_h = h
+            .min(self.info.height.saturating_sub(dst_y))
+            .min(src_h.saturating_sub(src_y));
+        if copy_w == 0 || copy_h == 0 {
+            return;
+        }
+        if let Some(ref mut bb) = self.backbuffer {
+            let fb_w = self.info.width;
+            for row in 0..copy_h {
+                let s0 = (src_y + row) * src_w + src_x;
+                let d0 = (dst_y + row) * fb_w + dst_x;
+                bb[d0..d0 + copy_w].copy_from_slice(&buf[s0..s0 + copy_w]);
+            }
+            return;
+        }
+        for row in 0..copy_h {
+            let s0 = (src_y + row) * src_w + src_x;
+            let py = dst_y + row;
+            for col in 0..copy_w {
+                self.put_pixel_raw(dst_x + col, py, buf[s0 + col]);
+            }
+        }
+    }
+
+    /// Alpha-blends a solid rectangle over the current framebuffer contents (`alpha` in `0..=255`).
+    pub fn fill_rect_alpha(
+        &mut self,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        color: Color,
+        alpha: u8,
+    ) {
+        if w == 0 || h == 0 || alpha == 0 {
+            return;
+        }
+        if alpha == 255 {
+            self.fill_rect(x, y, w, h, color);
+            return;
+        }
+        let x_end = x.saturating_add(w).min(self.info.width);
+        let y_end = y.saturating_add(h).min(self.info.height);
+        if x >= x_end || y >= y_end {
+            return;
+        }
+        let info = self.info;
+        if let Some(ref mut bb) = self.backbuffer {
+            let width = info.width;
+            for py in y..y_end {
+                let row_off = py * width;
+                for px in x..x_end {
+                    let dst = Color::unpack(bb[row_off + px], &info);
+                    bb[row_off + px] = color.blend(dst, alpha).pack(&info);
+                }
+            }
+            return;
+        }
+        for py in y..y_end {
+            for px in x..x_end {
+                self.blend_pixel(px, py, color, alpha);
+            }
+        }
     }
 
     pub fn put_pixel_raw(&mut self, x: usize, y: usize, raw: u32) {
@@ -356,8 +471,88 @@ impl Framebuffer {
         self.fill_gradient_rows(rx, ry, rw, clamped_end - ry, 0, total_h, top, bottom);
     }
 
-    /// Blits a decoded RGB image (`img_w x img_h`) into `(dx, dy, dw, dh)` using pure integer math.
-    /// `fit`: `0 = Cover`, `1 = Stretch`, `2 = Tile`.
+    /// Scales an RGB image (`img_w x img_h`) into a pre-packed `dw x dh` `Vec<u32>` using
+    /// pure-integer 8-bit fixed-point bilinear interpolation (`fit`: `0=Cover`, `1=Stretch`, `2=Tile`).
+    pub fn pack_bilinear_rgb_image(
+        &self,
+        dw: usize,
+        dh: usize,
+        img_w: usize,
+        img_h: usize,
+        pixels: &[Color],
+        fit: u8,
+    ) -> Vec<u32> {
+        let mut out = alloc::vec![0u32; dw.saturating_mul(dh)];
+        if dw == 0
+            || dh == 0
+            || img_w == 0
+            || img_h == 0
+            || pixels.len() < img_w.saturating_mul(img_h)
+        {
+            return out;
+        }
+        let info = self.info;
+        if fit == 2 {
+            let mut packed_src = Vec::with_capacity(img_w * img_h);
+            for &c in &pixels[..img_w * img_h] {
+                packed_src.push(c.pack(&info));
+            }
+            for py in 0..dh {
+                let sy = py % img_h;
+                let src_row = sy * img_w;
+                let dst_row = py * dw;
+                for px in 0..dw {
+                    out[dst_row + px] = packed_src[src_row + (px % img_w)];
+                }
+            }
+            return out;
+        }
+
+        let (crop_x, crop_y, crop_w, crop_h) = compute_fit_crop(dw, dh, img_w, img_h, fit);
+        let x_lut = build_bilinear_lut(dw, dw, crop_x, crop_w, img_w);
+
+        for py in 0..dh {
+            let (y0, y1, fy) = sample_bilinear_axis(py, dh, crop_y, crop_h, img_h);
+            let inv_y = 256 - fy;
+            let row0 = y0 * img_w;
+            let row1 = y1 * img_w;
+            let dst_row = py * dw;
+            for (px, &(x0, x1, fx)) in x_lut.iter().enumerate() {
+                let inv_x = 256 - fx;
+                let w00 = inv_x * inv_y;
+                let w10 = fx * inv_y;
+                let w01 = inv_x * fy;
+                let w11 = fx * fy;
+                let c00 = pixels[row0 + x0];
+                let c10 = pixels[row0 + x1];
+                let c01 = pixels[row1 + x0];
+                let c11 = pixels[row1 + x1];
+                let r = ((c00.r as u32 * w00
+                    + c10.r as u32 * w10
+                    + c01.r as u32 * w01
+                    + c11.r as u32 * w11
+                    + 32_768)
+                    >> 16) as u8;
+                let g = ((c00.g as u32 * w00
+                    + c10.g as u32 * w10
+                    + c01.g as u32 * w01
+                    + c11.g as u32 * w11
+                    + 32_768)
+                    >> 16) as u8;
+                let b = ((c00.b as u32 * w00
+                    + c10.b as u32 * w10
+                    + c01.b as u32 * w01
+                    + c11.b as u32 * w11
+                    + 32_768)
+                    >> 16) as u8;
+                out[dst_row + px] = Color::rgb(r, g, b).pack(&info);
+            }
+        }
+        out
+    }
+
+    /// Blits a decoded RGB image (`img_w x img_h`) into `(dx, dy, dw, dh)` using pure-integer
+    /// bilinear upscaling (`fit`: `0 = Cover`, `1 = Stretch`, `2 = Tile`).
     pub fn blit_rgb_image(
         &mut self,
         dx: usize,
@@ -384,64 +579,109 @@ impl Framebuffer {
         }
         let draw_w = x_end - dx;
         let draw_h = y_end - dy;
+        let info = self.info;
 
-        let (crop_x, crop_y, crop_w, crop_h) = if fit == 0 {
-            let lhs = (img_w as u64).saturating_mul(dh as u64);
-            let rhs = (dw as u64).saturating_mul(img_h as u64);
-            if lhs > rhs {
-                let cw = (((dw as u64) * (img_h as u64)) / (dh as u64))
-                    .max(1)
-                    .min(img_w as u64) as usize;
-                ((img_w - cw) / 2, 0usize, cw, img_h)
-            } else {
-                let ch = (((dh as u64) * (img_w as u64)) / (dw as u64))
-                    .max(1)
-                    .min(img_h as u64) as usize;
-                (0usize, (img_h - ch) / 2, img_w, ch)
+        if fit == 2 {
+            let mut row_packed = alloc::vec![0u32; img_w];
+            let mut last_sy: Option<usize> = None;
+            for py in 0..draw_h {
+                let sy = py % img_h;
+                if last_sy != Some(sy) {
+                    let row_off = sy * img_w;
+                    for i in 0..img_w {
+                        row_packed[i] = pixels[row_off + i].pack(&info);
+                    }
+                    last_sy = Some(sy);
+                }
+                let dst_y = dy + py;
+                if let Some(ref mut bb) = self.backbuffer {
+                    let dst_start = dst_y * info.width + dx;
+                    let dst_slice = &mut bb[dst_start..dst_start + draw_w];
+                    for px in 0..draw_w {
+                        dst_slice[px] = row_packed[px % img_w];
+                    }
+                } else {
+                    for px in 0..draw_w {
+                        self.put_pixel_raw(dx + px, dst_y, row_packed[px % img_w]);
+                    }
+                }
             }
-        } else {
-            (0usize, 0usize, img_w, img_h)
-        };
-
-        let mut src_x_lut = Vec::with_capacity(draw_w);
-        for px in 0..draw_w {
-            let sx = match fit {
-                0 => crop_x + (((px as u64) * (crop_w as u64)) / (dw as u64)) as usize,
-                1 => (((px as u64) * (img_w as u64)) / (dw as u64)) as usize,
-                _ => px % img_w,
-            };
-            src_x_lut.push(sx.min(img_w - 1));
+            return;
         }
 
-        let mut row_packed = alloc::vec![0u32; img_w];
-        let mut last_sy: Option<usize> = None;
+        let (crop_x, crop_y, crop_w, crop_h) = compute_fit_crop(dw, dh, img_w, img_h, fit);
+        let x_lut = build_bilinear_lut(draw_w, dw, crop_x, crop_w, img_w);
 
         for py in 0..draw_h {
-            let sy = match fit {
-                0 => crop_y + (((py as u64) * (crop_h as u64)) / (dh as u64)) as usize,
-                1 => (((py as u64) * (img_h as u64)) / (dh as u64)) as usize,
-                _ => py % img_h,
-            }
-            .min(img_h - 1);
-
-            if last_sy != Some(sy) {
-                let row_off = sy * img_w;
-                for i in 0..img_w {
-                    row_packed[i] = pixels[row_off + i].pack(&self.info);
-                }
-                last_sy = Some(sy);
-            }
-
+            let (y0, y1, fy) = sample_bilinear_axis(py, dh, crop_y, crop_h, img_h);
+            let inv_y = 256 - fy;
+            let row0 = y0 * img_w;
+            let row1 = y1 * img_w;
             let dst_y = dy + py;
+
             if let Some(ref mut bb) = self.backbuffer {
-                let dst_start = dst_y * self.info.width + dx;
+                let dst_start = dst_y * info.width + dx;
                 let dst_slice = &mut bb[dst_start..dst_start + draw_w];
-                for (px, &sx) in src_x_lut.iter().enumerate() {
-                    dst_slice[px] = row_packed[sx];
+                for (px, &(x0, x1, fx)) in x_lut.iter().enumerate() {
+                    let inv_x = 256 - fx;
+                    let w00 = inv_x * inv_y;
+                    let w10 = fx * inv_y;
+                    let w01 = inv_x * fy;
+                    let w11 = fx * fy;
+                    let c00 = pixels[row0 + x0];
+                    let c10 = pixels[row0 + x1];
+                    let c01 = pixels[row1 + x0];
+                    let c11 = pixels[row1 + x1];
+                    let r = ((c00.r as u32 * w00
+                        + c10.r as u32 * w10
+                        + c01.r as u32 * w01
+                        + c11.r as u32 * w11
+                        + 32_768)
+                        >> 16) as u8;
+                    let g = ((c00.g as u32 * w00
+                        + c10.g as u32 * w10
+                        + c01.g as u32 * w01
+                        + c11.g as u32 * w11
+                        + 32_768)
+                        >> 16) as u8;
+                    let b = ((c00.b as u32 * w00
+                        + c10.b as u32 * w10
+                        + c01.b as u32 * w01
+                        + c11.b as u32 * w11
+                        + 32_768)
+                        >> 16) as u8;
+                    dst_slice[px] = Color::rgb(r, g, b).pack(&info);
                 }
             } else {
-                for (px, &sx) in src_x_lut.iter().enumerate() {
-                    self.put_pixel_raw(dx + px, dst_y, row_packed[sx]);
+                for (px, &(x0, x1, fx)) in x_lut.iter().enumerate() {
+                    let inv_x = 256 - fx;
+                    let w00 = inv_x * inv_y;
+                    let w10 = fx * inv_y;
+                    let w01 = inv_x * fy;
+                    let w11 = fx * fy;
+                    let c00 = pixels[row0 + x0];
+                    let c10 = pixels[row0 + x1];
+                    let c01 = pixels[row1 + x0];
+                    let c11 = pixels[row1 + x1];
+                    let r = ((c00.r as u32 * w00
+                        + c10.r as u32 * w10
+                        + c01.r as u32 * w01
+                        + c11.r as u32 * w11
+                        + 32_768)
+                        >> 16) as u8;
+                    let g = ((c00.g as u32 * w00
+                        + c10.g as u32 * w10
+                        + c01.g as u32 * w01
+                        + c11.g as u32 * w11
+                        + 32_768)
+                        >> 16) as u8;
+                    let b = ((c00.b as u32 * w00
+                        + c10.b as u32 * w10
+                        + c01.b as u32 * w01
+                        + c11.b as u32 * w11
+                        + 32_768)
+                        >> 16) as u8;
+                    self.put_pixel(dx + px, dst_y, Color::rgb(r, g, b));
                 }
             }
         }
@@ -489,7 +729,7 @@ impl Framebuffer {
         self.fill_rect(x + w - t, y, t, h, color);
     }
 
-    /// Fills a rounded rectangle using pure integer quarter-circle math (`no_std`, no floats).
+    /// Fills a rounded rectangle with 4x4 subpixel anti-aliased corners (`no_std`, pure integer).
     pub fn fill_rounded_rect(
         &mut self,
         x: usize,
@@ -499,28 +739,146 @@ impl Framebuffer {
         radius: usize,
         color: Color,
     ) {
+        self.fill_rounded_rect_alpha(x, y, w, h, radius, color, 255);
+    }
+
+    /// Alpha-blends an anti-aliased rounded rectangle over the framebuffer (`alpha` in `0..=255`).
+    pub fn fill_rounded_rect_alpha(
+        &mut self,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        radius: usize,
+        color: Color,
+        alpha: u8,
+    ) {
+        if w == 0 || h == 0 || alpha == 0 {
+            return;
+        }
+        let r = radius.min(w / 2).min(h / 2).min(24);
+        if r <= 1 {
+            self.fill_rect_alpha(x, y, w, h, color, alpha);
+            return;
+        }
+        let mid_w = w.saturating_sub(r * 2);
+        // Middle non-corner vertical band
+        if h > r * 2 {
+            self.fill_rect_alpha(x, y + r, w, h - r * 2, color, alpha);
+        }
+        // Top & bottom center spans between corner boxes
+        if mid_w > 0 {
+            self.fill_rect_alpha(x + r, y, mid_w, r, color, alpha);
+            self.fill_rect_alpha(x + r, y + h - r, mid_w, r, color, alpha);
+        }
+        // 4 anti-aliased corner quadrants (4x4 integer supersampling)
+        for ly in 0..r {
+            let top_y = y + ly;
+            let bot_y = y + h - 1 - ly;
+            for lx in 0..r {
+                let cov = corner_cov_4x4(r, lx, ly);
+                if cov == 0 {
+                    continue;
+                }
+                let eff = (((cov as u16) * (alpha as u16) + 127) / 255) as u8;
+                if eff == 0 {
+                    continue;
+                }
+                let left_x = x + lx;
+                let right_x = x + w - 1 - lx;
+                self.blend_pixel(left_x, top_y, color, eff);
+                self.blend_pixel(right_x, top_y, color, eff);
+                self.blend_pixel(left_x, bot_y, color, eff);
+                self.blend_pixel(right_x, bot_y, color, eff);
+            }
+        }
+    }
+
+    /// Fills a vertical gradient clipped smoothly inside an anti-aliased rounded rectangle.
+    pub fn fill_rounded_gradient_v(
+        &mut self,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        radius: usize,
+        top: Color,
+        bottom: Color,
+    ) {
         if w == 0 || h == 0 {
             return;
         }
-        let r = radius.min(w / 2).min(h / 2).min(16);
-        if r <= 1 {
-            self.fill_rect(x, y, w, h, color);
+        let r = radius.min(w / 2).min(h / 2).min(24);
+        let denom = h.saturating_sub(1);
+        for row in 0..h {
+            let col = if denom == 0 {
+                top
+            } else {
+                Color::rgb(
+                    lerp_u8(top.r, bottom.r, row, denom),
+                    lerp_u8(top.g, bottom.g, row, denom),
+                    lerp_u8(top.b, bottom.b, row, denom),
+                )
+            };
+            let py = y + row;
+            if r <= 1 || (row >= r && row + r < h) {
+                self.fill_rect(x, py, w, 1, col);
+            } else {
+                let ly = if row < r { row } else { h - 1 - row };
+                if w > r * 2 {
+                    self.fill_rect(x + r, py, w - r * 2, 1, col);
+                }
+                for lx in 0..r {
+                    let cov = corner_cov_4x4(r, lx, ly);
+                    if cov > 0 {
+                        self.blend_pixel(x + lx, py, col, cov);
+                        self.blend_pixel(x + w - 1 - lx, py, col, cov);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Fills a vertical gradient with rounded top-left and top-right corners only (macOS titlebars).
+    pub fn fill_top_rounded_gradient_v(
+        &mut self,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        radius: usize,
+        top: Color,
+        bottom: Color,
+    ) {
+        if w == 0 || h == 0 {
             return;
         }
-        let r2 = (2 * r) * (2 * r);
+        let r = radius.min(w / 2).min(h).min(24);
+        let denom = h.saturating_sub(1);
         for row in 0..h {
-            let inset = if row < r {
-                let dy = 2 * (r - row) - 1;
-                corner_inset(r, dy, r2)
-            } else if row >= h - r {
-                let dy = 2 * (row - (h - r)) + 1;
-                corner_inset(r, dy, r2)
+            let col = if denom == 0 {
+                top
             } else {
-                0
+                Color::rgb(
+                    lerp_u8(top.r, bottom.r, row, denom),
+                    lerp_u8(top.g, bottom.g, row, denom),
+                    lerp_u8(top.b, bottom.b, row, denom),
+                )
             };
-            let span = w.saturating_sub(inset * 2);
-            if span > 0 {
-                self.fill_rect(x + inset, y + row, span, 1, color);
+            let py = y + row;
+            if r <= 1 || row >= r {
+                self.fill_rect(x, py, w, 1, col);
+            } else {
+                if w > r * 2 {
+                    self.fill_rect(x + r, py, w - r * 2, 1, col);
+                }
+                for lx in 0..r {
+                    let cov = corner_cov_4x4(r, lx, row);
+                    if cov > 0 {
+                        self.blend_pixel(x + lx, py, col, cov);
+                        self.blend_pixel(x + w - 1 - lx, py, col, cov);
+                    }
+                }
             }
         }
     }
@@ -535,12 +893,31 @@ impl Framebuffer {
         radius: usize,
         color: Color,
     ) {
-        if w < 2 || h < 2 {
+        self.draw_rounded_rect_outline_alpha(x, y, w, h, radius, color, 255);
+    }
+
+    /// Draws a translucent 1px rounded outline (`alpha` in `0..=255`) for glass & hairline rims.
+    pub fn draw_rounded_rect_outline_alpha(
+        &mut self,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        radius: usize,
+        color: Color,
+        alpha: u8,
+    ) {
+        if w < 2 || h < 2 || alpha == 0 {
             return;
         }
-        let r = radius.min(w / 2).min(h / 2).min(16);
+        let r = radius.min(w / 2).min(h / 2).min(24);
         if r <= 1 {
-            self.draw_rect_outline(x, y, w, h, 1, color);
+            self.fill_rect_alpha(x, y, w, 1, color, alpha);
+            self.fill_rect_alpha(x, y + h - 1, w, 1, color, alpha);
+            if h > 2 {
+                self.fill_rect_alpha(x, y + 1, 1, h - 2, color, alpha);
+                self.fill_rect_alpha(x + w - 1, y + 1, 1, h - 2, color, alpha);
+            }
             return;
         }
         let r2 = (2 * r) * (2 * r);
@@ -558,19 +935,280 @@ impl Framebuffer {
             if row == 0 || row + 1 == h {
                 let span = w.saturating_sub(inset * 2);
                 if span > 0 {
-                    self.fill_rect(x + inset, y + row, span, 1, color);
+                    self.fill_rect_alpha(x + inset, y + row, span, 1, color, alpha);
                 }
             } else {
                 let min_i = inset.min(prev_inset);
                 let max_i = inset.max(prev_inset);
                 for i in min_i..=max_i {
                     if i * 2 < w {
-                        self.put_pixel(x + i, y + row, color);
-                        self.put_pixel(x + w - 1 - i, y + row, color);
+                        self.blend_pixel(x + i, y + row, color, alpha);
+                        self.blend_pixel(x + w - 1 - i, y + row, color, alpha);
                     }
                 }
             }
             prev_inset = inset;
+        }
+    }
+
+    /// Draws a smooth 4x4 anti-aliased filled circle using half-pixel integer coordinates
+    /// (`cx_2 = 2 * cx`, `cy_2 = 2 * cy`, `r_2 = 2 * radius`).
+    pub fn draw_circle_aa(&mut self, cx_2: isize, cy_2: isize, r_2: isize, color: Color) {
+        self.draw_circle_aa_alpha(cx_2, cy_2, r_2, color, 255);
+    }
+
+    /// Draws an alpha-blended 4x4 anti-aliased filled circle using half-pixel integer coordinates.
+    pub fn draw_circle_aa_alpha(
+        &mut self,
+        cx_2: isize,
+        cy_2: isize,
+        r_2: isize,
+        color: Color,
+        alpha: u8,
+    ) {
+        if r_2 <= 0 || alpha == 0 {
+            return;
+        }
+        let cx8 = cx_2 * 4;
+        let cy8 = cy_2 * 4;
+        let r8 = r_2 * 4;
+        let r8_sq = (r8 as i64) * (r8 as i64);
+
+        let min_x = ((cx_2 - r_2) / 2 - 1).max(0) as usize;
+        let max_x = (((cx_2 + r_2) / 2 + 1).min(self.info.width as isize - 1)).max(0) as usize;
+        let min_y = ((cy_2 - r_2) / 2 - 1).max(0) as usize;
+        let max_y = (((cy_2 + r_2) / 2 + 1).min(self.info.height as isize - 1)).max(0) as usize;
+
+        for py in min_y..=max_y {
+            let py8 = (py as isize) * 8;
+            for px in min_x..=max_x {
+                let px8 = (px as isize) * 8;
+                let mut hits = 0u16;
+                for sy in 0..4isize {
+                    let dy = (py8 + sy * 2 + 1 - cy8) as i64;
+                    let dy2 = dy * dy;
+                    for sx in 0..4isize {
+                        let dx = (px8 + sx * 2 + 1 - cx8) as i64;
+                        if dx * dx + dy2 <= r8_sq {
+                            hits += 1;
+                        }
+                    }
+                }
+                if hits > 0 {
+                    let cov = ((hits * 255 + 8) / 16) as u16;
+                    let eff = ((cov * alpha as u16 + 127) / 255) as u8;
+                    if eff > 0 {
+                        self.blend_pixel(px, py, color, eff);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Draws a multi-layer translucent macOS-style soft drop shadow beneath `(x, y, w, h)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_soft_shadow(
+        &mut self,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        radius: usize,
+        spread: usize,
+        offset_y: usize,
+        max_alpha: u8,
+    ) {
+        if w == 0 || h == 0 || max_alpha == 0 {
+            return;
+        }
+        let layers: [(usize, usize, u8); 4] = [
+            (spread, offset_y + spread / 2, max_alpha / 6),
+            ((spread * 2) / 3, offset_y + spread / 3, max_alpha / 4),
+            (spread / 3, offset_y + 2, max_alpha / 3),
+            (1, offset_y.min(2), max_alpha / 2),
+        ];
+        for &(exp, oy, a) in &layers {
+            if a == 0 {
+                continue;
+            }
+            let sx = x.saturating_sub(exp);
+            let sy = y.saturating_add(oy).saturating_sub(exp / 3);
+            let sw = w.saturating_add(exp * 2);
+            let sh = h.saturating_add(exp + exp / 2);
+            self.fill_rounded_rect_alpha(
+                sx,
+                sy,
+                sw,
+                sh,
+                radius.saturating_add(exp / 2),
+                Color::rgb(0, 0, 0),
+                a,
+            );
+        }
+    }
+
+    /// Renders a macOS-inspired frosted-glass panel by running a fast 2-pass separable integer
+    /// box blur (`radius = 3`) on the background pixels behind `(x, y, w, h)`, tinting them,
+    /// masking with 4x4 anti-aliased rounded corners, and drawing a subtle specular glass rim.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_glass_panel(
+        &mut self,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        radius: usize,
+        tint: Color,
+        tint_alpha: u8,
+        border: Color,
+        border_alpha: u8,
+        specular_top: bool,
+    ) {
+        if w == 0 || h == 0 {
+            return;
+        }
+        let x1 = x.saturating_add(w).min(self.info.width);
+        let y1 = y.saturating_add(h).min(self.info.height);
+        if x >= x1 || y >= y1 {
+            return;
+        }
+        let bw = x1 - x;
+        let bh = y1 - y;
+        let info = self.info;
+
+        let count = bw.saturating_mul(bh);
+        if count > 400_000 {
+            // Safety cap against huge transient blur buffers; fall back to clean translucent fill.
+            self.fill_rounded_rect_alpha(x, y, w, h, radius, tint, tint_alpha.max(200));
+            if border_alpha > 0 {
+                self.draw_rounded_rect_outline_alpha(x, y, w, h, radius, border, border_alpha);
+            }
+            return;
+        }
+
+        let mut sr = alloc::vec![0u8; count];
+        let mut sg = alloc::vec![0u8; count];
+        let mut sb = alloc::vec![0u8; count];
+        if let Some(ref bb) = self.backbuffer {
+            let fb_w = info.width;
+            for ry in 0..bh {
+                let src_row = (y + ry) * fb_w + x;
+                let dst_row = ry * bw;
+                for rx in 0..bw {
+                    let c = Color::unpack(bb[src_row + rx], &info);
+                    sr[dst_row + rx] = c.r;
+                    sg[dst_row + rx] = c.g;
+                    sb[dst_row + rx] = c.b;
+                }
+            }
+        } else {
+            for ry in 0..bh {
+                let dst_row = ry * bw;
+                for rx in 0..bw {
+                    let c = self.get_pixel(x + rx, y + ry);
+                    sr[dst_row + rx] = c.r;
+                    sg[dst_row + rx] = c.g;
+                    sb[dst_row + rx] = c.b;
+                }
+            }
+        }
+
+        let br = 3usize;
+        let diam = (br * 2 + 1) as u32;
+        let half = diam / 2;
+        let mut tr = alloc::vec![0u8; count];
+        let mut tg = alloc::vec![0u8; count];
+        let mut tb = alloc::vec![0u8; count];
+
+        // Horizontal separable blur pass
+        for ry in 0..bh {
+            let row = ry * bw;
+            let mut acc_r = 0u32;
+            let mut acc_g = 0u32;
+            let mut acc_b = 0u32;
+            for k in 0..=(br * 2) {
+                let sx = k.saturating_sub(br).min(bw - 1);
+                acc_r += sr[row + sx] as u32;
+                acc_g += sg[row + sx] as u32;
+                acc_b += sb[row + sx] as u32;
+            }
+            for rx in 0..bw {
+                tr[row + rx] = ((acc_r + half) / diam) as u8;
+                tg[row + rx] = ((acc_g + half) / diam) as u8;
+                tb[row + rx] = ((acc_b + half) / diam) as u8;
+                let out_x = rx.saturating_sub(br);
+                let in_x = (rx + br + 1).min(bw - 1);
+                acc_r = acc_r + sr[row + in_x] as u32 - sr[row + out_x] as u32;
+                acc_g = acc_g + sg[row + in_x] as u32 - sg[row + out_x] as u32;
+                acc_b = acc_b + sb[row + in_x] as u32 - sb[row + out_x] as u32;
+            }
+        }
+
+        // Vertical separable blur pass
+        for rx in 0..bw {
+            let mut acc_r = 0u32;
+            let mut acc_g = 0u32;
+            let mut acc_b = 0u32;
+            for k in 0..=(br * 2) {
+                let sy = k.saturating_sub(br).min(bh - 1);
+                let idx = sy * bw + rx;
+                acc_r += tr[idx] as u32;
+                acc_g += tg[idx] as u32;
+                acc_b += tb[idx] as u32;
+            }
+            for ry in 0..bh {
+                let idx = ry * bw + rx;
+                sr[idx] = ((acc_r + half) / diam) as u8;
+                sg[idx] = ((acc_g + half) / diam) as u8;
+                sb[idx] = ((acc_b + half) / diam) as u8;
+                let out_y = ry.saturating_sub(br);
+                let in_y = (ry + br + 1).min(bh - 1);
+                let out_idx = out_y * bw + rx;
+                let in_idx = in_y * bw + rx;
+                acc_r = acc_r + tr[in_idx] as u32 - tr[out_idx] as u32;
+                acc_g = acc_g + tg[in_idx] as u32 - tg[out_idx] as u32;
+                acc_b = acc_b + tb[in_idx] as u32 - tb[out_idx] as u32;
+            }
+        }
+
+        let r = radius.min(w / 2).min(h / 2).min(24);
+        for ry in 0..bh {
+            let py = y + ry;
+            let row = ry * bw;
+            let in_top = r > 1 && ry < r;
+            let in_bot = r > 1 && ry + r >= h;
+            let ly = if in_top {
+                ry
+            } else if in_bot {
+                h - 1 - ry
+            } else {
+                r
+            };
+            for rx in 0..bw {
+                let cov = if (in_top || in_bot) && (rx < r || rx + r >= w) {
+                    let lx = if rx < r { rx } else { w - 1 - rx };
+                    corner_cov_4x4(r, lx, ly)
+                } else {
+                    255
+                };
+                if cov == 0 {
+                    continue;
+                }
+                let blurred = Color::rgb(sr[row + rx], sg[row + rx], sb[row + rx]);
+                let mut col = tint.blend(blurred, tint_alpha);
+                if specular_top && ry == 1 && rx >= r && rx + r < w {
+                    col = Color::rgb(255, 255, 255).blend(col, 42);
+                }
+                if cov == 255 {
+                    self.put_pixel(x + rx, py, col);
+                } else {
+                    self.blend_pixel(x + rx, py, col, cov);
+                }
+            }
+        }
+
+        if border_alpha > 0 {
+            self.draw_rounded_rect_outline_alpha(x, y, w, h, radius, border, border_alpha);
         }
     }
 
@@ -716,6 +1354,57 @@ impl Framebuffer {
         self.draw_str_clipped(sx, y, w, s, fg, bg);
     }
 
+    /// Draws UTF-8 text clipped to `max_w` with a subtle 1px translucent shadow for legibility on glass/wallpapers.
+    pub fn draw_str_shadowed(&mut self, x: usize, y: usize, max_w: usize, s: &str, fg: Color) {
+        let mut cx = x;
+        let limit = x.saturating_add(max_w);
+        let shadow = Color::rgb(0, 0, 0);
+        for ch in s.chars() {
+            if ch == '\n' {
+                break;
+            }
+            let cw = font::char_width(ch);
+            if cx.saturating_add(cw) > limit {
+                break;
+            }
+            self.draw_char_alpha(cx, y + 1, ch, shadow, 150);
+            self.draw_char(cx, y, ch, fg, None);
+            cx = cx.saturating_add(cw);
+        }
+    }
+
+    /// Draws centered shadowed UTF-8 text within `[x, x + w)`.
+    #[allow(dead_code)]
+    pub fn draw_str_centered_shadowed(&mut self, x: usize, y: usize, w: usize, s: &str, fg: Color) {
+        let tw = font::text_width(s);
+        let sx = x.saturating_add(w.saturating_sub(tw) / 2);
+        self.draw_str_shadowed(sx, y, w, s, fg);
+    }
+
+    fn draw_char_alpha(&mut self, x: usize, y: usize, ch: char, fg: Color, alpha: u8) {
+        if let Some(cjk_bits) = font_cjk::glyph_12x12(ch) {
+            let base_y = y.saturating_sub(2);
+            for (row, &row_bits) in cjk_bits.iter().enumerate() {
+                let py = base_y.saturating_add(row);
+                for col in 0..12usize {
+                    if (row_bits & (0x8000 >> col)) != 0 {
+                        self.blend_pixel(x.saturating_add(col), py, fg, alpha);
+                    }
+                }
+            }
+            return;
+        }
+        let bits = font::glyph(ch);
+        for (row, &row_bits) in bits.iter().enumerate() {
+            let py = y.saturating_add(row);
+            for col in 0..8usize {
+                if (row_bits & (0x80 >> col)) != 0 {
+                    self.blend_pixel(x.saturating_add(col), py, fg, alpha);
+                }
+            }
+        }
+    }
+
     #[allow(dead_code)]
     pub fn draw_str_scaled(
         &mut self,
@@ -772,6 +1461,88 @@ fn corner_inset(r: usize, dy: usize, r2: usize) -> usize {
         }
     }
     inset
+}
+
+/// Pure-integer 4x4 subpixel supersampled corner coverage (`0..=255`) for rounded rectangles.
+#[inline]
+fn corner_cov_4x4(r: usize, lx: usize, ly: usize) -> u8 {
+    let r8 = (r as isize) * 8;
+    let r8_sq = (r8 as i64) * (r8 as i64);
+    let base_x = (lx as isize) * 8;
+    let base_y = (ly as isize) * 8;
+    let mut hits = 0u16;
+    for sy in 0..4isize {
+        let dy = (r8 - (base_y + sy * 2 + 1)) as i64;
+        let dy2 = dy * dy;
+        for sx in 0..4isize {
+            let dx = (r8 - (base_x + sx * 2 + 1)) as i64;
+            if dx * dx + dy2 <= r8_sq {
+                hits += 1;
+            }
+        }
+    }
+    ((hits * 255 + 8) / 16) as u8
+}
+
+#[inline]
+fn compute_fit_crop(
+    dw: usize,
+    dh: usize,
+    img_w: usize,
+    img_h: usize,
+    fit: u8,
+) -> (usize, usize, usize, usize) {
+    if fit == 0 {
+        let lhs = (img_w as u64).saturating_mul(dh as u64);
+        let rhs = (dw as u64).saturating_mul(img_h as u64);
+        if lhs > rhs {
+            let cw = (((dw as u64) * (img_h as u64)) / (dh as u64))
+                .max(1)
+                .min(img_w as u64) as usize;
+            ((img_w - cw) / 2, 0usize, cw, img_h)
+        } else {
+            let ch = (((dh as u64) * (img_w as u64)) / (dw as u64))
+                .max(1)
+                .min(img_h as u64) as usize;
+            (0usize, (img_h - ch) / 2, img_w, ch)
+        }
+    } else {
+        (0usize, 0usize, img_w, img_h)
+    }
+}
+
+#[inline]
+fn sample_bilinear_axis(
+    p: usize,
+    dst_len: usize,
+    crop_start: usize,
+    crop_len: usize,
+    src_len: usize,
+) -> (usize, usize, u32) {
+    if dst_len <= 1 || crop_len <= 1 || src_len <= 1 {
+        let s = crop_start.min(src_len.saturating_sub(1));
+        return (s, s, 0);
+    }
+    let u = ((crop_start as u64) << 8)
+        + (((p as u64) * (((crop_len - 1) as u64) << 8)) / ((dst_len - 1) as u64));
+    let s0 = ((u >> 8) as usize).min(src_len - 1);
+    let s1 = (s0 + 1).min(src_len - 1);
+    let frac = (u & 0xFF) as u32;
+    (s0, s1, frac)
+}
+
+fn build_bilinear_lut(
+    draw_w: usize,
+    dst_w: usize,
+    crop_x: usize,
+    crop_w: usize,
+    img_w: usize,
+) -> Vec<(usize, usize, u32)> {
+    let mut lut = Vec::with_capacity(draw_w);
+    for px in 0..draw_w {
+        lut.push(sample_bilinear_axis(px, dst_w, crop_x, crop_w, img_w));
+    }
+    lut
 }
 
 #[inline]

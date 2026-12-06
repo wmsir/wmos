@@ -1,6 +1,6 @@
-# WMOS (`v12.0.0`) — x86_64 Rust Personal Desktop OS
+# WMOS (`v13.0.0`) — x86_64 Rust Personal Desktop OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 微内核**个人桌面操作系统**（内置 12×12 中文 UTF-8 渲染与中英双语切换、拼音输入法、纯整数 `#![no_std]` PNG/BMP/PPM 图片壁纸、Linux `.deb`/`.desktop`/`.AppImage` 与 macOS `.dmg`/`.pkg`/`.app` 双生态软件安装兼容、Sequoia 控制中心/Launchpad 启动台/窗口平铺、智能回收站、Mac / Linux POSIX 命令行兼容与可插拔桌面外壳架构），开机直接进入 **macOS Sequoia 中文/英文双语个人桌面**，支持 `UiShellPlugin` 在 **macOS Desktop / Classic Taskbar / TTY Terminal / Kiosk Signage** 间热切换；后端 HTTP `:8080` 服务器**默认处于个人待机关闭状态**（`httpd standby`），个人使用无需启动任何后台服务；同时提供图形化 `Finder`（9 项边栏/双击安装 `.deb`/`.dmg` 或运行 `.desktop`/`[Set BG]` PNG/BMP 壁纸预览/`[+DT]` 固定桌面/`.Trash` 原位还原）、`8` 款内置软件 `App Store`、`Paint`、`TextEdit`（`Ctrl+Space` 拼音 IME）与 `106` 条 Shell 命令（含 `apt`/`apt-get`/`dpkg`/`brew`/`hdiutil`/`xdg-open`/`gsettings`/`feh`/`osascript`/`lang`）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 微内核**个人桌面操作系统**（内置 **Apple macOS Sequoia 像素级毛玻璃合成器、4×4 抗锯齿圆角与交通灯、双线性高清壁纸、真实 Squircle 像素图标库与 Bento 毛玻璃控制中心**、12×12 中文 UTF-8 渲染与中英双语切换、拼音输入法、纯整数 `#![no_std]` PNG/BMP/PPM 图片壁纸、Linux `.deb`/`.desktop`/`.AppImage` 与 macOS `.dmg`/`.pkg`/`.app` 双生态软件安装兼容、Launchpad 启动台/窗口平铺、智能回收站、Mac / Linux POSIX 命令行兼容与可插拔桌面外壳架构），开机直接进入 **macOS Sequoia 中文/英文双语个人桌面**，支持 `UiShellPlugin` 在 **macOS Desktop / Classic Taskbar / TTY Terminal / Kiosk Signage** 间热切换；后端 HTTP `:8080` 服务器**默认处于个人待机关闭状态**（`httpd standby`），个人使用无需启动任何后台服务；同时提供图形化 `Finder`（9 项边栏/网格真实图标/双击安装 `.deb`/`.dmg` 或运行 `.desktop`/`[Set BG]` PNG/BMP 壁纸预览/`[+DT]` 固定桌面/`.Trash` 原位还原）、`8` 款真实图标 `App Store`、`Paint`、`TextEdit`（`Ctrl+Space` 拼音 IME）与 `106` 条 Shell 命令。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -20,10 +20,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v12.0.0`）
+## 核心特性（`v13.0.0`）
 
-- **原生中文 UTF-8 显示、双语切换与拼音输入法（`v12.0.0` 新增）**：
-  - 由 `tools/gen_cjk_font.ps1` 生成 `887+` 常用汉字与中文标点 `12×12` 点阵字模，支持中英混排自适应间距与裁剪；顶部菜单栏 `[中/EN]`、`Settings` 或终端 `lang zh|en` 一键切换中/英双语并持久化至 `/disk/lang.cfg`；`TextEdit` 按 `Ctrl+Space` 开启内置拼音候选词输入中文。
+- **Apple macOS Sequoia 像素级 UI 质感升级（`v13.0.0` 新增）**：
+  - **纯整数真毛玻璃模糊与 4×4 抗锯齿**：全幅满铺 `240×150` 双线性插值高清壁纸 + 实时 2-Pass 可分离盒式模糊毛玻璃菜单栏、悬浮 Dock、Bento 控制中心、Launchpad、Spotlight 与右键菜单；全部窗口与按钮启用 4×4 超采样抗锯齿圆角、多层半透明柔化投影、`28px` 渐变高光标题栏、`12×12` 抗锯齿交通灯与 `13×19` 黑底白边苹果指针光标。
+  - **原生 Squircle 像素图标库（`gfx/icons.rs`）**：告别文字方块，内置全部 9 个 Dock 应用（双色微笑 Finder、EKG 监视器、银框终端、黄顶便签、苹果橙键计算器、调色板画板、蓝底白 `A` 商店、钛银齿轮设置、智能家居）、8 款商店应用与桌面图标（铝制磁盘、雪山相册、空/满纸团金属网格废纸篓、Aqua 蓝文件夹）及顶栏矢量微图标。
+  - **Bento 毛玻璃控制中心与中文防截断排布**：右上角控制中心升级为 2×2 玻璃磁贴（网络/HTTP/语言/主题）+ 实时双线性壁纸预览缩略图 + 图形化分屏控制；顶栏动态宽度、加宽桌面图标格与加宽商店窗口彻底消除中文文字截断。
+- **原生中文 UTF-8 显示、双语切换与拼音输入法（`v12.0.0`）**：
+  - 由 `tools/gen_cjk_font.ps1` 生成 `891` 常用汉字与中文标点 `12×12` 点阵字模，支持中英混排自适应间距与裁剪；顶部菜单栏 `[中/EN]`、`Settings` 或终端 `lang zh|en` 一键切换中/英双语并持久化至 `/disk/lang.cfg`；`TextEdit` 按 `Ctrl+Space` 开启内置拼音候选词输入中文。
 - **PNG 原生编解码 + Linux/macOS 壁纸与双生态软件兼容（`v12.0.0` 新增）**：
   - 纯整数 `#![no_std]` `gfx/png.rs` 支持 PNG 壁纸（预置 `cupertino.png` 及 `/System/Library/Desktop Pictures/`、`/usr/share/backgrounds/`），兼容 Linux `gsettings`（支持 `file://` URI）、`feh` 及 macOS `osascript` / `wallpaper`。
   - 商店扩充至 `8` 款应用（新增 `neovim` 与 `weather`），安装同时落盘 `/Applications/<Name>.app`（`Info.plist`）与 `/usr/share/applications/<id>.desktop` + `/usr/bin/<id>`；支持 `apt`/`apt-get`/`dpkg -i *.deb`、`hdiutil attach *.dmg`、`xdg-open` 与 `Finder` 双击安装/启动。
@@ -115,16 +119,16 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
         ├── crypto/               # FIPS 180-4 SHA-256 实现（mod.rs、sha256.rs）
         ├── ota/mod.rs            # HTTP + SHA-256 自验签 OTA 下载与落盘引擎
         ├── pkg/mod.rs            # macOS .app 捆绑包（Info.plist）目录、/disk/apps.cfg 持久化与卸载同步清理快捷方式
-        ├── shell.rs              # Mac/Linux POSIX 终端（管道/重定向/wallpaper/shortcut/desktop/brew/pkg/94 条命令）
+        ├── shell.rs              # Mac/Linux POSIX 终端（管道/重定向/apt/dpkg/brew/hdiutil/gsettings/feh/lang/106 条命令）
         ├── task/mod.rs           # 3 任务优先级调度器、global_asm! 上下文切换与软件看门狗
         ├── user/                 # Ring-3 ELF64 校验与 SandboxPolicy 隔离执行器（mod.rs、elf.rs）
         ├── net/                  # IPv4/ARP/DHCP/ICMP/UDP/TCP/HTTP/MQTT/Modbus + 按需启停 httpd :8080
         ├── iot/                  # IoT 设备控制总线与 Fleet 远程标牌同步（mod.rs、fleet.rs）
         ├── fs/                   # 统一文件系统（RAMFS 树形目录/Pictures/Desktop + fat32.rs 读写与只读锁）
         ├── arch/                 # x86_64 架构支持（cpu、io、serial COM1+COM2、gdt、pic、pit、rtc、idt、syscall 配额）
-        ├── mem/                  # 内存管理（pmm 位图、vmm 4 级页表/用户空间、heap 全局分配器）
-        ├── drivers/              # 设备驱动（pci、ahci SATA DMA、e1000 NIC DMA、ps2 IntelliMouse、keyboard Alt+Tab/F1-F4、mouse 3/4B wheel）
-        └── gfx/                  # 可插拔 UI、共享剪贴板（clipboard.rs）、BMP/PPM 壁纸（wallpaper.rs）、桌面快捷方式与 Trash 徽章（shortcuts.rs）及 9 大应用
+        ├── mem/                  # 内存管理（pmm 位图、vmm 4 级页表/用户空间、heap 32 MiB 全局分配器）
+        ├── drivers/              # 设备驱动（pci、ahci SATA DMA、e1000 NIC DMA、ps2 IntelliMouse、keyboard Alt+Tab/F1-F5、mouse 3/4B wheel）
+        └── gfx/                  # 毛玻璃合成器（fb/color）、Apple Squircle 图标库（icons.rs）、12x12 中文字库与 IME、PNG/BMP 双线性高清壁纸、Bento 控制中心与 9 大应用
 ```
 
 ---

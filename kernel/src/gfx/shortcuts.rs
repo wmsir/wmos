@@ -61,6 +61,7 @@ pub struct DesktopShortcut {
     pub id: String,
     pub label: String,
     pub glyph: String,
+    #[allow(dead_code)]
     pub color: Color,
     pub target: ShortcutTarget,
     pub is_builtin: bool,

@@ -15,8 +15,8 @@ use crate::serial_println;
 
 pub const MAX_IMG_W: usize = 512;
 pub const MAX_IMG_H: usize = 384;
-pub const PRESET_W: usize = 160;
-pub const PRESET_H: usize = 100;
+pub const PRESET_W: usize = 240;
+pub const PRESET_H: usize = 150;
 
 pub const PRESETS: [&str; 6] = ["sequoia", "sonoma", "aurora", "ocean", "cupertino", "gradient"];
 
@@ -86,10 +86,22 @@ pub struct WallpaperInfo {
     pub fit: WallpaperFit,
 }
 
+struct ScreenCache {
+    w: usize,
+    h: usize,
+    fit: WallpaperFit,
+    bpp: u16,
+    r_shift: u8,
+    g_shift: u8,
+    b_shift: u8,
+    pixels: Vec<u32>,
+}
+
 struct WallpaperInner {
     image: Option<WallpaperImage>,
     source: String,
     fit: WallpaperFit,
+    cache: Option<ScreenCache>,
 }
 
 struct WallLock {
@@ -135,6 +147,7 @@ impl<'a> IrqGuard<'a> {
                 image: None,
                 source: String::from("gradient"),
                 fit: WallpaperFit::Cover,
+                cache: None,
             })
         }
     }
@@ -176,47 +189,74 @@ fn triangle_wave(x: usize, period: usize) -> usize {
     }
 }
 
+#[inline]
+fn smooth_ridge(x: usize, base: usize, p1: usize, ph1: usize, a1: usize, p2: usize, ph2: usize, a2: usize) -> usize {
+    let w1 = (triangle_wave(x + ph1, p1) * a1) / (p1 / 2).max(1);
+    let w2 = (triangle_wave(x + ph2, p2) * a2) / (p2 / 2).max(1);
+    base + w1 + w2
+}
+
 fn generate_sequoia_image() -> WallpaperImage {
     let w = PRESET_W;
     let h = PRESET_H;
     let mut pixels = Vec::with_capacity(w * h);
     let sun_x = (w * 64) / 100;
-    let sun_y = (h * 42) / 100;
+    let sun_y = (h * 41) / 100;
 
     for y in 0..h {
         for x in 0..w {
-            // 3-stop warm twilight sky
+            // Rich 4-stop macOS Sequoia twilight sky
             let sky = if y < 44 {
-                lerp_col(Color::rgb(26, 29, 72), Color::rgb(132, 62, 114), y, 44)
-            } else if y < 74 {
-                lerp_col(Color::rgb(132, 62, 114), Color::rgb(232, 134, 72), y - 44, 30)
+                lerp_col(Color::rgb(20, 24, 62), Color::rgb(82, 46, 108), y, 44)
+            } else if y < 80 {
+                lerp_col(Color::rgb(82, 46, 108), Color::rgb(186, 86, 104), y - 44, 36)
+            } else if y < 112 {
+                lerp_col(Color::rgb(186, 86, 104), Color::rgb(244, 152, 84), y - 80, 32)
             } else {
-                lerp_col(Color::rgb(232, 134, 72), Color::rgb(245, 190, 108), y - 74, h - 74)
+                lerp_col(Color::rgb(244, 152, 84), Color::rgb(252, 206, 128), y - 112, h - 112)
             };
 
-            // Warm glow around low sun
+            // Warm atmospheric solar glow
             let dx = x.abs_diff(sun_x);
             let dy = y.abs_diff(sun_y);
             let dist2 = dx * dx + dy * dy * 2;
-            let mut c = if dist2 < 260 {
-                Color::rgb(255, 224, 152)
-            } else if dist2 < 1400 {
-                lerp_col(Color::rgb(252, 178, 96), sky, dist2 - 260, 1140)
+            let mut c = if dist2 < 420 {
+                lerp_col(Color::rgb(255, 242, 194), Color::rgb(255, 214, 134), dist2, 420)
+            } else if dist2 < 4800 {
+                lerp_col(Color::rgb(252, 174, 102), sky, dist2 - 420, 4380)
             } else {
                 sky
             };
 
-            // Far purple ridge + mid indigo forest ridge + dark redwood foreground
-            let r_far = 50 + triangle_wave(x + 12, 74) / 3 + triangle_wave(x * 2, 41) / 5;
-            let r_mid = 64 + triangle_wave(x + 35, 58) / 2;
-            let r_near = 78 + triangle_wave(x * 3 + 9, 44) / 3;
+            // Subtle high wispy dusk clouds
+            let cloud_band = y.abs_diff(32 + triangle_wave(x + 18, 92) / 5);
+            if cloud_band < 8 && x > 24 && x < w - 20 {
+                let cw = ((8 - cloud_band) * 52) / 8;
+                c = Color::rgb(242, 178, 168).blend(c, cw as u8);
+            }
+
+            // 4 layered Sierra mountain ridges with atmospheric haze
+            let r_dist = smooth_ridge(x, 70, 128, 18, 16, 61, 7, 6);
+            let r_far = smooth_ridge(x, 84, 104, 48, 18, 49, 21, 7);
+            let r_mid = smooth_ridge(x, 100, 86, 12, 16, 43, 33, 6);
+            let r_near = smooth_ridge(x, 118, 72, 29, 13, 37, 11, 5);
 
             if y >= r_near {
-                c = lerp_col(Color::rgb(24, 18, 36), Color::rgb(12, 10, 22), y - r_near, h - r_near);
+                c = lerp_col(Color::rgb(24, 18, 38), Color::rgb(10, 10, 20), y - r_near, (h - r_near).max(1));
             } else if y >= r_mid {
-                c = lerp_col(Color::rgb(52, 32, 68), Color::rgb(30, 22, 46), y - r_mid, h - r_mid);
+                let d = y - r_mid;
+                let base = lerp_col(Color::rgb(46, 30, 66), Color::rgb(26, 20, 44), d, (h - r_mid).max(1));
+                let mist = if d < 9 { ((9 - d) * 44) / 9 } else { 0 };
+                c = Color::rgb(188, 116, 128).blend(base, mist as u8);
             } else if y >= r_far {
-                c = lerp_col(Color::rgb(96, 54, 92), Color::rgb(58, 36, 72), y - r_far, h - r_far);
+                let d = y - r_far;
+                let base = lerp_col(Color::rgb(82, 48, 92), Color::rgb(48, 32, 68), d, (h - r_far).max(1));
+                let mist = if d < 10 { ((10 - d) * 56) / 10 } else { 0 };
+                c = Color::rgb(226, 142, 124).blend(base, mist as u8);
+            } else if y >= r_dist {
+                let d = y - r_dist;
+                let base = lerp_col(Color::rgb(122, 72, 112), Color::rgb(84, 52, 92), d, (h - r_dist).max(1));
+                c = base.blend(c, 220);
             }
             pixels.push(c);
         }
@@ -230,20 +270,27 @@ fn generate_sonoma_image() -> WallpaperImage {
     let mut pixels = Vec::with_capacity(w * h);
     for y in 0..h {
         for x in 0..w {
-            let sky = if y < 50 {
-                lerp_col(Color::rgb(18, 58, 94), Color::rgb(68, 152, 176), y, 50)
+            let sky = if y < 68 {
+                lerp_col(Color::rgb(16, 62, 108), Color::rgb(78, 166, 196), y, 68)
             } else {
-                lerp_col(Color::rgb(68, 152, 176), Color::rgb(236, 188, 120), y - 50, h - 50)
+                lerp_col(Color::rgb(78, 166, 196), Color::rgb(244, 204, 138), y - 68, h - 68)
             };
-            let h1 = 44 + (triangle_wave(x + 20, 120) * 14) / 60;
-            let h2 = 60 + (triangle_wave(x + 80, 100) * 16) / 50;
-            let h3 = 76 + (triangle_wave(x + 5, 90) * 12) / 45;
-            let c = if y >= h3 {
-                lerp_col(Color::rgb(16, 74, 62), Color::rgb(10, 44, 40), y - h3, h - h3)
+            let h1 = smooth_ridge(x, 66, 160, 26, 16, 78, 14, 5);
+            let h2 = smooth_ridge(x, 86, 136, 84, 18, 64, 32, 6);
+            let h3 = smooth_ridge(x, 108, 116, 14, 16, 54, 9, 5);
+            let h4 = smooth_ridge(x, 126, 98, 52, 12, 46, 22, 4);
+
+            let c = if y >= h4 {
+                lerp_col(Color::rgb(12, 62, 54), Color::rgb(6, 32, 30), y - h4, (h - h4).max(1))
+            } else if y >= h3 {
+                lerp_col(Color::rgb(22, 92, 74), Color::rgb(12, 56, 48), y - h3, (h - h3).max(1))
             } else if y >= h2 {
-                lerp_col(Color::rgb(34, 118, 92), Color::rgb(18, 82, 66), y - h2, h - h2)
+                let d = y - h2;
+                let base = lerp_col(Color::rgb(42, 128, 98), Color::rgb(24, 88, 70), d, (h - h2).max(1));
+                let mist = if d < 9 { ((9 - d) * 52) / 9 } else { 0 };
+                Color::rgb(186, 224, 206).blend(base, mist as u8)
             } else if y >= h1 {
-                lerp_col(Color::rgb(62, 146, 118), Color::rgb(36, 108, 92), y - h1, h - h1)
+                lerp_col(Color::rgb(74, 158, 128), Color::rgb(46, 118, 98), y - h1, (h - h1).max(1))
             } else {
                 sky
             };
@@ -259,39 +306,42 @@ fn generate_aurora_image() -> WallpaperImage {
     let mut pixels = Vec::with_capacity(w * h);
     for y in 0..h {
         for x in 0..w {
-            let mut c = lerp_col(Color::rgb(6, 10, 24), Color::rgb(16, 28, 56), y, h);
+            let mut c = lerp_col(Color::rgb(6, 10, 24), Color::rgb(16, 30, 58), y, h);
 
             // Crisp stars in upper night sky
-            if y < 62 {
+            if y < 92 {
                 let hash = ((x as u32).wrapping_mul(374_761_393)
                     ^ (y as u32).wrapping_mul(668_265_263))
                 .wrapping_mul(1_274_126_177);
-                if (hash & 0xFF) == 0x7A {
-                    c = Color::rgb(225, 238, 255);
+                if (hash & 0x1FF) == 0x7A {
+                    c = Color::rgb(230, 242, 255);
                 }
             }
 
-            // Diagonal aurora ribbons
-            let band_center = 26 + triangle_wave(x + y / 2, 76) / 2;
-            let band_dist = y.abs_diff(band_center);
-            if band_dist < 18 {
-                let ribbon_col = lerp_col(
-                    Color::rgb(52, 245, 186),
-                    Color::rgb(124, 92, 246),
-                    x,
-                    w,
-                );
-                c = lerp_col(ribbon_col, c, band_dist, 18);
+            // Dual glowing northern aurora curtains
+            let band1 = 36 + triangle_wave(x + y / 2, 112) / 3;
+            let dist1 = y.abs_diff(band1);
+            if dist1 < 26 {
+                let ribbon = lerp_col(Color::rgb(44, 248, 188), Color::rgb(124, 92, 250), x, w);
+                let alpha = (((26 - dist1) * 180) / 26) as u8;
+                c = ribbon.blend(c, alpha);
+            }
+            let band2 = 58 + triangle_wave(x + 48 + y / 3, 98) / 3;
+            let dist2 = y.abs_diff(band2);
+            if dist2 < 18 {
+                let ribbon2 = lerp_col(Color::rgb(56, 189, 248), Color::rgb(192, 132, 252), x, w);
+                let alpha = (((18 - dist2) * 120) / 18) as u8;
+                c = ribbon2.blend(c, alpha);
             }
 
-            // Dark arctic peaks
-            let peak = 68 + triangle_wave(x * 2 + 17, 64) / 2;
+            // Snow-dusted alpine peaks
+            let peak = smooth_ridge(x, 102, 92, 21, 22, 45, 11, 8);
             if y >= peak {
-                let snow = y.saturating_sub(peak) < 3;
-                c = if snow {
-                    Color::rgb(148, 178, 206)
+                let d = y - peak;
+                c = if d < 4 {
+                    lerp_col(Color::rgb(176, 206, 232), Color::rgb(62, 82, 116), d, 4)
                 } else {
-                    lerp_col(Color::rgb(18, 26, 44), Color::rgb(8, 12, 22), y - peak, h - peak)
+                    lerp_col(Color::rgb(18, 26, 46), Color::rgb(8, 12, 22), d, (h - peak).max(1))
                 };
             }
             pixels.push(c);
@@ -304,18 +354,20 @@ fn generate_ocean_image() -> WallpaperImage {
     let w = PRESET_W;
     let h = PRESET_H;
     let mut pixels = Vec::with_capacity(w * h);
+    let horizon = 68;
     for y in 0..h {
         for x in 0..w {
-            let horizon = 46;
             let mut c = if y < horizon {
-                lerp_col(Color::rgb(18, 62, 114), Color::rgb(112, 194, 226), y, horizon)
+                lerp_col(Color::rgb(14, 54, 104), Color::rgb(126, 204, 234), y, horizon)
             } else {
-                lerp_col(Color::rgb(14, 122, 152), Color::rgb(8, 36, 74), y - horizon, h - horizon)
+                lerp_col(Color::rgb(14, 128, 162), Color::rgb(6, 30, 66), y - horizon, h - horizon)
             };
             if y >= horizon {
-                let wave_phase = triangle_wave(x + (y - horizon) * 3, 46);
-                if wave_phase < 4 && (y % 5 == 0) {
-                    c = lerp_col(Color::rgb(176, 234, 248), c, wave_phase, 4);
+                let depth = y - horizon;
+                let wave_phase = triangle_wave(x + depth * 3, 62);
+                if wave_phase < 5 && (depth % 6 == 0 || depth % 6 == 1) {
+                    let a = (((5 - wave_phase) * 120) / 5) as u8;
+                    c = Color::rgb(192, 240, 255).blend(c, a);
                 }
             }
             pixels.push(c);
@@ -328,32 +380,53 @@ fn generate_cupertino_image() -> WallpaperImage {
     let w = PRESET_W;
     let h = PRESET_H;
     let mut pixels = Vec::with_capacity(w * h);
+    let sun_x = (w * 72) / 100;
+    let sun_y = (h * 30) / 100;
+
     for y in 0..h {
         for x in 0..w {
-            let sky = if y < 48 {
-                lerp_col(Color::rgb(14, 52, 84), Color::rgb(46, 152, 174), y, 48)
+            // Iconic macOS Monterey/Cupertino alpine blue-teal to warm sunset gold sky
+            let sky = if y < 56 {
+                lerp_col(Color::rgb(14, 42, 82), Color::rgb(38, 128, 168), y, 56)
+            } else if y < 92 {
+                lerp_col(Color::rgb(38, 128, 168), Color::rgb(132, 184, 186), y - 56, 36)
             } else {
-                lerp_col(Color::rgb(46, 152, 174), Color::rgb(244, 198, 128), y - 48, h - 48)
+                lerp_col(Color::rgb(132, 184, 186), Color::rgb(246, 198, 134), y - 92, h - 92)
             };
-            let sun_dx = x.abs_diff(116);
-            let sun_dy = y.abs_diff(30);
+
+            let sun_dx = x.abs_diff(sun_x);
+            let sun_dy = y.abs_diff(sun_y);
             let d2 = sun_dx * sun_dx + sun_dy * sun_dy;
-            let mut c = if d2 < 120 {
-                Color::rgb(255, 236, 178)
-            } else if d2 < 900 {
-                lerp_col(Color::rgb(252, 204, 124), sky, d2 - 120, 780)
+            let mut c = if d2 < 240 {
+                lerp_col(Color::rgb(255, 246, 206), Color::rgb(255, 224, 152), d2, 240)
+            } else if d2 < 3600 {
+                lerp_col(Color::rgb(252, 206, 136), sky, d2 - 240, 3360)
             } else {
                 sky
             };
-            let ridge1 = 52 + triangle_wave(x * 2 + 11, 88) / 4;
-            let ridge2 = 66 + triangle_wave(x * 3 + 29, 72) / 3;
-            let ridge3 = 80 + triangle_wave(x + 7, 54) / 3;
+
+            // Soft horizon glow ribbon
+            let ridge0 = smooth_ridge(x, 68, 148, 30, 14, 72, 9, 5);
+            let ridge1 = smooth_ridge(x, 82, 120, 16, 16, 58, 24, 6);
+            let ridge2 = smooth_ridge(x, 100, 96, 44, 18, 48, 13, 6);
+            let ridge3 = smooth_ridge(x, 118, 82, 9, 14, 40, 29, 5);
+
             if y >= ridge3 {
-                c = lerp_col(Color::rgb(14, 62, 54), Color::rgb(8, 30, 32), y - ridge3, h - ridge3);
+                c = lerp_col(Color::rgb(12, 54, 52), Color::rgb(6, 24, 30), y - ridge3, (h - ridge3).max(1));
             } else if y >= ridge2 {
-                c = lerp_col(Color::rgb(24, 98, 88), Color::rgb(14, 58, 56), y - ridge2, h - ridge2);
+                let d = y - ridge2;
+                let base = lerp_col(Color::rgb(22, 88, 86), Color::rgb(12, 52, 56), d, (h - ridge2).max(1));
+                let mist = if d < 9 { ((9 - d) * 48) / 9 } else { 0 };
+                c = Color::rgb(176, 220, 212).blend(base, mist as u8);
             } else if y >= ridge1 {
-                c = lerp_col(Color::rgb(42, 134, 118), Color::rgb(24, 86, 84), y - ridge1, h - ridge1);
+                let d = y - ridge1;
+                let base = lerp_col(Color::rgb(42, 126, 118), Color::rgb(24, 82, 84), d, (h - ridge1).max(1));
+                let mist = if d < 10 { ((10 - d) * 58) / 10 } else { 0 };
+                c = Color::rgb(232, 216, 182).blend(base, mist as u8);
+            } else if y >= ridge0 {
+                let d = y - ridge0;
+                let base = lerp_col(Color::rgb(78, 152, 148), Color::rgb(48, 112, 116), d, (h - ridge0).max(1));
+                c = base.blend(c, 210);
             }
             pixels.push(c);
         }
@@ -632,6 +705,7 @@ fn apply_resolved(resolved: &str, persist: bool) -> Result<WallpaperInfo, &'stat
             let mut g = IrqGuard::acquire(&WALL);
             let st = g.state_mut();
             st.image = None;
+            st.cache = None;
             st.source = String::from("gradient");
             WallpaperInfo {
                 source: st.source.clone(),
@@ -655,6 +729,7 @@ fn apply_resolved(resolved: &str, persist: bool) -> Result<WallpaperInfo, &'stat
         let mut g = IrqGuard::acquire(&WALL);
         let st = g.state_mut();
         st.image = Some(img);
+        st.cache = None;
         st.source = String::from(resolved);
         WallpaperInfo {
             source: st.source.clone(),
@@ -768,6 +843,7 @@ pub fn set_fit(fit: WallpaperFit) {
         let mut g = IrqGuard::acquire(&WALL);
         let st = g.state_mut();
         st.fit = fit;
+        st.cache = None;
         st.source.clone()
     };
     save_wall_cfg(&source, fit);
@@ -829,22 +905,84 @@ pub fn list_available() -> Vec<String> {
     out
 }
 
-/// Draws the active wallpaper image into `(x, y, w, h)` if set, returning `false` in gradient mode.
+fn ensure_screen_cache<'a>(
+    st: &'a mut WallpaperInner,
+    fb: &Framebuffer,
+    w: usize,
+    h: usize,
+) -> Option<&'a ScreenCache> {
+    let img = st.image.as_ref()?;
+    let fi = fb.info();
+    let valid = st.cache.as_ref().map_or(false, |c| {
+        c.w == w
+            && c.h == h
+            && c.fit == st.fit
+            && c.bpp == fi.bpp
+            && c.r_shift == fi.red_mask_shift
+            && c.g_shift == fi.green_mask_shift
+            && c.b_shift == fi.blue_mask_shift
+            && c.pixels.len() == w.saturating_mul(h)
+    });
+    if !valid {
+        let pixels = fb.pack_bilinear_rgb_image(
+            w,
+            h,
+            img.width,
+            img.height,
+            &img.pixels,
+            st.fit.as_u8(),
+        );
+        st.cache = Some(ScreenCache {
+            w,
+            h,
+            fit: st.fit,
+            bpp: fi.bpp,
+            r_shift: fi.red_mask_shift,
+            g_shift: fi.green_mask_shift,
+            b_shift: fi.blue_mask_shift,
+            pixels,
+        });
+    }
+    st.cache.as_ref()
+}
+
+/// Draws the active bilinear-upscaled wallpaper into `(x, y, w, h)` using the screen cache.
 pub fn render_to(fb: &mut Framebuffer, x: usize, y: usize, w: usize, h: usize) -> bool {
+    let mut g = IrqGuard::acquire(&WALL);
+    let st = g.state_mut();
+    let Some(cache) = ensure_screen_cache(st, fb, w, h) else {
+        return false;
+    };
+    fb.blit_raw_rect(x, y, cache.w, cache.h, 0, 0, w, h, &cache.pixels);
+    true
+}
+
+/// Restores a clean sub-rectangle `(rx, ry, rw, rh)` from the cached full-screen wallpaper.
+pub fn render_subrect(
+    fb: &mut Framebuffer,
+    full_w: usize,
+    full_h: usize,
+    rx: usize,
+    ry: usize,
+    rw: usize,
+    rh: usize,
+) -> bool {
+    let mut g = IrqGuard::acquire(&WALL);
+    let st = g.state_mut();
+    let Some(cache) = ensure_screen_cache(st, fb, full_w, full_h) else {
+        return false;
+    };
+    fb.blit_raw_rect(rx, ry, cache.w, cache.h, rx, ry, rw, rh, &cache.pixels);
+    true
+}
+
+/// Draws a miniature bilinear preview thumbnail of the active wallpaper into `(dx, dy, dw, dh)`.
+pub fn render_thumbnail(fb: &mut Framebuffer, dx: usize, dy: usize, dw: usize, dh: usize) -> bool {
     let mut g = IrqGuard::acquire(&WALL);
     let st = g.state_mut();
     let Some(ref img) = st.image else {
         return false;
     };
-    fb.blit_rgb_image(
-        x,
-        y,
-        w,
-        h,
-        img.width,
-        img.height,
-        &img.pixels,
-        st.fit.as_u8(),
-    );
+    fb.blit_rgb_thumbnail(dx, dy, dw, dh, img.width, img.height, &img.pixels);
     true
 }

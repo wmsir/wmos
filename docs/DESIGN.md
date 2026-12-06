@@ -1,4 +1,4 @@
-# WMOS (`v12.0.0`) 系统设计与架构文档
+# WMOS (`v13.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v12.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 微内核**个人桌面操作系统**（内置 12×12 中文点阵字体 + 中英双语 UI + 拼音输入法、纯整数 `#![no_std]` PNG 编解码壁纸、Linux `.deb`/`.desktop`/`.AppImage` 与 macOS `.dmg`/`.pkg`/`.app` 双生态应用安装器、控制中心/Launchpad 启动台/窗口平铺/通知横幅、以及完整 Mac/Linux POSIX 命令行兼容与可插拔图形外壳）。
+**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v13.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 微内核**个人桌面操作系统**（内置 Apple macOS Sequoia 风格毛玻璃磨砂合成器、4×4 超采样抗锯齿圆角与交通灯、纯整数双线性插值高清壁纸与像素绘制 Squircle 图标集、12×12 中文点阵字体 + 中英双语 UI + 拼音输入法、纯整数 `#![no_std]` PNG 编解码壁纸、Linux `.deb`/`.desktop`/`.AppImage` 与 macOS `.dmg`/`.pkg`/`.app` 双生态应用安装器、Bento 玻璃控制中心/Launchpad 启动台/窗口平铺/通知横幅、以及完整 Mac/Linux POSIX 命令行兼容与可插拔图形外壳）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -63,7 +63,7 @@ flowchart TD
     Arch --> Loop
     Task --> Loop
     Loop --> Desktop["DesktopState\nkernel/src/gfx/desktop.rs"]
-    Desktop --> FB["Double-Buffered Framebuffer & Image Blitter\nkernel/src/gfx/{fb,color,png}.rs (PNG/BMP/PPM Cover/Stretch/Tile)"]
+    Desktop --> FB["Double-Buffered Glass Compositor & Bilinear Blitter\nkernel/src/gfx/{fb,color,png,icons}.rs (Alpha/Blur/4x4 AA/Squircle Icons)"]
     Desktop --> CJK["12x12 CJK Font + i18n + Pinyin IME\nkernel/src/gfx/{font,font_cjk,i18n,ime}.rs"]
     Desktop --> Wallpaper["Image Wallpaper Engine\nkernel/src/gfx/wallpaper.rs (/home/wmos/Pictures + /disk/wall.cfg)"]
     Desktop --> Shortcuts["Desktop Icons & .lnk/.desktop Shortcuts\nkernel/src/gfx/shortcuts.rs (/home/wmos/Desktop + /disk/desk.cfg)"]
@@ -141,8 +141,8 @@ flowchart TD
 | [kernel/src/crypto/mod.rs](../kernel/src/crypto/mod.rs) | 密码学子系统导出：`sha256` |
 | [kernel/src/crypto/sha256.rs](../kernel/src/crypto/sha256.rs) | 纯 Rust `#![no_std]` FIPS 180-4 SHA-256 摘要实现（`Sha256`、`digest`、`hex`、`self_test`） |
 | [kernel/src/ota/mod.rs](../kernel/src/ota/mod.rs) | 自验签 HTTP OTA 下载引擎（`OtaResult`、`pull_verified`） |
-| [kernel/src/pkg/mod.rs](../kernel/src/pkg/mod.rs) | macOS `.app` 包管理器（6 款 `CATALOG` 应用、`/Applications/<Name>.app/Info.plist` 生成、`/disk/apps.cfg` 持久化、卸载清理快捷方式与 `install`/`remove`/`launch`） |
-| [kernel/src/shell.rs](../kernel/src/shell.rs) | Mac/Linux POSIX `TerminalState`（管道/重定向/链式执行/目录/`brew --desktop`/`pkg`/`installer`/`trash`/`wallpaper`/`shortcut`/`desktop`/94 条命令、Tab 补全与 `ShellAction`） |
+| [kernel/src/pkg/mod.rs](../kernel/src/pkg/mod.rs) | macOS `.app` + Linux `.desktop` 双生态包管理器（`8` 款 `CATALOG` 应用、`/Applications/<Name>.app/Info.plist` + `/usr/share/applications/<id>.desktop` 生成、`/disk/apps.cfg` 持久化与 `.deb`/`.dmg`/`.pkg`/`.desktop`/`.AppImage` 安装） |
+| [kernel/src/shell.rs](../kernel/src/shell.rs) | Mac/Linux POSIX `TerminalState`（管道/重定向/链式执行/目录/`apt`/`dpkg`/`brew`/`hdiutil`/`xdg-open`/`gsettings`/`feh`/`osascript`/`lang`/`wallpaper`/`shortcut`/`desktop`/`106` 条命令、Tab 补全与 `ShellAction`） |
 | [kernel/src/task/mod.rs](../kernel/src/task/mod.rs) | 3 任务 RTOS 优先级调度器（`TaskPriority`）、`global_asm!` 上下文切换与软件看门狗（`WdtStats`、`wdt_kick`） |
 | [kernel/src/user/mod.rs](../kernel/src/user/mod.rs) | 用户态子系统导出：`elf` |
 | [kernel/src/user/elf.rs](../kernel/src/user/elf.rs) | ELF64 `ET_EXEC` 加载器、`UserAddressSpace` 隔离、16 KiB 用户栈与 `run_elf_sandboxed` / `SandboxPolicy` |
@@ -174,22 +174,23 @@ flowchart TD
 | [kernel/src/drivers/ps2.rs](../kernel/src/drivers/ps2.rs) | 8042 PS/2 双端口控制器初始化与 IntelliMouse 滚轮协议探测（`200/100/80` + `0xF2`） |
 | [kernel/src/drivers/keyboard.rs](../kernel/src/drivers/keyboard.rs) | Set 1 + `0xE0` + `LEFT_CTRL` + `LEFT_ALT` 键盘扫描码解码（含 `F1..F5`/`Ctrl+Space`/`Alt+Tab`/`Home`/`End`/`Delete`/`Ctrl(u8)`）与 128 槽 SPSC 队列 |
 | [kernel/src/drivers/mouse.rs](../kernel/src/drivers/mouse.rs) | IRQ12 3/4 字节 PS/2 IntelliMouse 包同步解码与原子坐标/滚轮增量状态 |
-| [kernel/src/gfx/mod.rs](../kernel/src/gfx/mod.rs) | 图形层导出：`apps`、`clipboard`、`color`、`desktop`、`fb`、`font`、`font_cjk`、`i18n`、`ime`、`kiosk`、`plugin`、`png`、`shortcuts`、`ui`、`wallpaper` 及 `DesktopState` |
+| [kernel/src/gfx/mod.rs](../kernel/src/gfx/mod.rs) | 图形层导出：`apps`、`clipboard`、`color`、`desktop`、`fb`、`font`、`font_cjk`、`i18n`、`icons`、`ime`、`kiosk`、`plugin`、`png`、`shortcuts`、`ui`、`wallpaper` 及 `DesktopState` |
 | [kernel/src/gfx/clipboard.rs](../kernel/src/gfx/clipboard.rs) | IRQ 安全全局共享文本剪贴板（联动 `TextEdit` `Ctrl+C`/`Ctrl+V` 与 Shell `pbcopy`/`pbpaste`） |
-| [kernel/src/gfx/color.rs](../kernel/src/gfx/color.rs) | RGBX/BGRX 掩码打包与 4 套主题（`Theme::{Dark, Light, Ocean, Amber}` + `ThemePalette`） |
-| [kernel/src/gfx/fb.rs](../kernel/src/gfx/fb.rs) | 双缓冲 RAM 帧缓存、整数圆角矩形、`8x8`+`12x12` 混排文本裁剪/居中、PNG/BMP/PPM 像素块传输与 MMIO 局部刷新 |
+| [kernel/src/gfx/color.rs](../kernel/src/gfx/color.rs) | RGBX/BGRX 打包/解包、`blend`/`lerp`/`lighten`/`darken`、Apple Sequoia 碳灰/瓷白 4 套主题（`Theme::{Dark, Light, Ocean, Amber}`）与黑底白边光标色常量 |
+| [kernel/src/gfx/fb.rs](../kernel/src/gfx/fb.rs) | 双缓冲 RAM 帧缓存、Alpha 混合、4×4 超采样抗锯齿圆角与圆、多层柔化阴影、2-Pass 可分离盒式模糊毛玻璃（`draw_glass_panel`）、8-bit 定点双线性插值缩放与带阴影中英混排文本 |
 | [kernel/src/gfx/font.rs](../kernel/src/gfx/font.rs) | 95 字符 `8x8` ASCII 字库及中英变宽测量（`char_width`/`text_width`） |
-| [kernel/src/gfx/font_cjk.rs](../kernel/src/gfx/font_cjk.rs) | [tools/gen_cjk_font.ps1](../tools/gen_cjk_font.ps1) 自动生成的 `12x12` Unicode 汉字与中文标点二分查找点阵字库 |
+| [kernel/src/gfx/font_cjk.rs](../kernel/src/gfx/font_cjk.rs) | [tools/gen_cjk_font.ps1](../tools/gen_cjk_font.ps1) 自动生成的 `12x12` Unicode 汉字与中文标点二分查找点阵字库（`891` 字模） |
 | [kernel/src/gfx/i18n.rs](../kernel/src/gfx/i18n.rs) | `zh_CN.UTF-8` / `en_US.UTF-8` 双语运行期切换与 `/disk/lang.cfg` 持久化 |
+| [kernel/src/gfx/icons.rs](../kernel/src/gfx/icons.rs) | 纯整数 Apple 风格光泽渐变 Squircle 矢量/像素图标库（9 大 Dock 应用、8 款商店软件、Macintosh HD、金属网格废纸篓、Aqua 文件夹与菜单栏微图标） |
 | [kernel/src/gfx/ime.rs](../kernel/src/gfx/ime.rs) | 内置 `#![no_std]` 拼音输入法候选词引擎（联动 `TextEdit` `Ctrl+Space`） |
 | [kernel/src/gfx/png.rs](../kernel/src/gfx/png.rs) | 纯整数 `#![no_std]` PNG 编解码器（`IHDR`/`PLTE`/`IDAT`/`IEND`、DEFLATE 与 5 种 PNG 滤波器） |
-| [kernel/src/gfx/wallpaper.rs](../kernel/src/gfx/wallpaper.rs) | PNG/BMP/PPM 解码器与 24-bit BMP/PNG 编码、5 张预置壁纸（含 `cupertino.png`）与 Linux/macOS 标准路径、`file://` URI 与 `/disk/wall.cfg` 持久化 |
+| [kernel/src/gfx/wallpaper.rs](../kernel/src/gfx/wallpaper.rs) | PNG/BMP/PPM 解码与 `240x150` 高清多层山脉雾霭预置壁纸、全屏双线性 `ScreenCache`（`render_subrect` 局部极速恢复）、实时缩略图与 `/disk/wall.cfg` 持久化 |
 | [kernel/src/gfx/shortcuts.rs](../kernel/src/gfx/shortcuts.rs) | 4 个内置系统桌面图标（双语显示）+ `.lnk` / freedesktop `.desktop` 双向快捷方式解析与 `/disk/desk.cfg` 持久化 |
-| [kernel/src/gfx/plugin.rs](../kernel/src/gfx/plugin.rs) | 可插拔 UI 外壳注册表（`UiShellPlugin`、双语菜单栏 `[中/EN]`/`[CC]`/`[DT]`/`[Find]` 与双语 9 图标 Dock） |
-| [kernel/src/gfx/kiosk.rs](../kernel/src/gfx/kiosk.rs) | 全屏 Kiosk 数字标牌看板视图（`DISK RO`/`DISK RW` 徽章、2x 时钟、Fleet 公告卡与底部状态栏） |
-| [kernel/src/gfx/ui.rs](../kernel/src/gfx/ui.rs) | `StackBuf<N>`、`Window::draw_themed`（中英变宽居中标题、交通灯按钮与右下角缩放手柄）与 `CursorLayer` |
-| [kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs) | 桌面应用：双语 Sequoia `Finder`（支持双击安装 `.deb`/`.dmg` 与运行 `.desktop`）、`TextEdit`（内置拼音 IME）、`CalculatorApp`、`PaintApp`（导出 `.png`/`.bmp` 壁纸）、8 款应用 `AppStoreApp`、`SettingsApp` 与 `IotApp` |
-| [kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs) | `DesktopState` 9 窗口合成器（控制中心、F5 Launchpad 启动台、窗口左/右/全屏平铺、右上角通知横幅、`Alt+Tab`、滚轮缩放与非空 Trash 计数徽章） |
+| [kernel/src/gfx/plugin.rs](../kernel/src/gfx/plugin.rs) | 可插拔 UI 外壳注册表（`UiShellPlugin`、`26px` 全幅毛玻璃顶栏 + 动态宽度防截断 `macos_menu_layout` + `draw_macos_menubar_only` + `68px` 悬浮毛玻璃 Dock 与分隔线） |
+| [kernel/src/gfx/kiosk.rs](../kernel/src/gfx/kiosk.rs) | 全屏 Kiosk 数字标牌看板视图（深色圆角柔和阴影玻璃卡片、`DISK RO`/`DISK RW` 胶囊徽章、2x 时钟与 Fleet 公告卡） |
+| [kernel/src/gfx/ui.rs](../kernel/src/gfx/ui.rs) | `StackBuf<N>`、`Window::draw_themed`（`28px` 渐变高光标题栏、`12x12` 抗锯齿交通灯、多层柔影与右下角缩放手柄）与 `13x19` 黑底白边 macOS `CursorLayer` |
+| [kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs) | 桌面应用：圆角渐变高光按钮、双语 Sequoia `Finder`（网格真实图标）、`TextEdit`（拼音 IME）、苹果橙键列 `CalculatorApp`、`PaintApp`、8 款真实 Squircle 图标 `AppStoreApp`、`SettingsApp` 与 `IotApp` |
+| [kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs) | `DesktopState` 9 窗口合成器（`88x76` 桌面网格、毛玻璃 Bento 控制中心与实时壁纸缩略图、毛玻璃 Launchpad/Spotlight/右键菜单/通知横幅、顶栏单区增量刷新防叠糊） |
 
 ---
 
@@ -213,7 +214,7 @@ flowchart TD
 | `0x0000_0000_0010_0000` (`MIN_USABLE_PHYS`) .. `4 GiB` (`MAX_PHYS`) | PMM 4 KiB 页帧位图管理区（`[u64; 16384]` = 128 KiB，最多 `1_048_576` 帧，1 MiB 以下保留） | [kernel/src/mem/pmm.rs](../kernel/src/mem/pmm.rs) |
 | `0xffff_8000_0000_0000` (HHDM 基址) | Limine 物理内存直映区，供 VMM 访问四级页表及 AHCI 访问物理 DMA 帧 | [kernel/src/mem/vmm.rs](../kernel/src/mem/vmm.rs) |
 | `0xffff_9000_0000_0000` (`TEST_BASE`, 最多扫描 4096 页) | VMM `self_test()` 动态映射/写入 `0x574D_4F53_CAFE_BABE`/解映射测试虚址段 | [kernel/src/mem/vmm.rs](../kernel/src/mem/vmm.rs) |
-| `0xffff_a000_0000_0000` (`HEAP_START`, 2 MiB .. 16 MiB) | 内核堆区（`MIN_PAGES = 512` .. `MAX_PAGES = 4096`，映射 `PRESENT \| WRITABLE`） | [kernel/src/mem/heap.rs](../kernel/src/mem/heap.rs) |
+| `0xffff_a000_0000_0000` (`HEAP_START`, 2 MiB .. 32 MiB) | 内核堆区（`MIN_PAGES = 512` .. `MAX_PAGES = 8192`，映射 `PRESENT \| WRITABLE`） | [kernel/src/mem/heap.rs](../kernel/src/mem/heap.rs) |
 | `0xffff_b000_0000_0000` (`AHCI_MMIO_VIRT`, 2 页 = 8 KiB) | AHCI HBA BAR5 寄存器映射区（`PRESENT \| WRITABLE \| WRITE_THROUGH \| CACHE_DISABLE`） | [kernel/src/drivers/ahci.rs](../kernel/src/drivers/ahci.rs) |
 | `0xffff_b001_0000_0000` (`E1000_MMIO_VIRT`, 32 页 = 128 KiB) | Intel e1000 NIC BAR0 寄存器映射区（`PRESENT \| WRITABLE \| WRITE_THROUGH \| CACHE_DISABLE`） | [kernel/src/drivers/e1000.rs](../kernel/src/drivers/e1000.rs) |
 | `0xffff_ffff_8000_0000` | 内核 ELF64 高半核代码/只读数据/数据/BSS 映射基址 | [kernel/linker-x86_64.ld](../kernel/linker-x86_64.ld) |
@@ -239,7 +240,7 @@ sequenceDiagram
     participant UI as "Desktop & Kiosk"
 
     Limine->>KMain: "Enter kmain() with HHDM, MemMap, FB"
-    KMain->>KMain: "cli() + serial::init() -> [wmos] boot ok (v11.0.0)"
+    KMain->>KMain: "cli() + serial::init() -> [wmos] boot ok (v13.0.0)"
     KMain->>Arch: "gdt::init() + pic::init() + idt::init() + syscall::init()"
     KMain->>Arch: "com2_init() -> [wmos] com2 mcu uart ok"
     KMain->>Mem: "pmm/vmm/heap init + sha256::self_test() -> [wmos] sha256 self-test ok"
@@ -251,7 +252,7 @@ sequenceDiagram
     KMain->>Bus: "e1000::init() -> [wmos] e1000 ok|skipped"
     KMain->>Net: "net::init() -> [wmos] net ok ip=10.0.2.15"
     KMain->>Sec: "license::init() + self_test() -> [wmos] license ok hw=12HEX tier=COM|PRO|ENT"
-    KMain->>FS: "pkg::init() -> [wmos] pkg ok catalog=6 installed=<n>"
+    KMain->>FS: "pkg::init() -> [wmos] pkg ok catalog=8 installed=<n>"
     KMain->>UI: "wallpaper::init() + shortcuts::init() -> [wmos] wallpaper ok + shortcuts ok"
     KMain->>Sec: "sandbox::init() -> [wmos] sandbox ok"
     KMain->>Net: "net::httpd::init() -> [wmos] httpd standby (personal mode)"
@@ -273,7 +274,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 
 | 串口标记 | 输出位置 | 含义与验证要求 |
 | :--- | :--- | :--- |
-| `[wmos] boot ok (v12.0.0)` | `main.rs` | COM1 初始化完成（BIOS/UEFI 必检前缀 `[wmos] boot ok`） |
+| `[wmos] boot ok (v13.0.0)` | `main.rs` | COM1 初始化完成（BIOS/UEFI 必检前缀 `[wmos] boot ok`） |
 | `[wmos] gdt+tss ok` | `main.rs` | 64 位 GDT、TSS 与 IST1 双重错误栈加载完成（BIOS/UEFI 必检） |
 | `[wmos] idt+pic ok` | `main.rs` | 双 8259 PIC 重映射与 256 项 IDT 加载完成（BIOS/UEFI 必检） |
 | `[wmos] syscall+ring3 ok` | `main.rs` | 7 项 GDT（含 Ring-3 段）及 `SYSCALL`/`SYSRET` MSR 配置完成（BIOS/UEFI 必检） |
@@ -383,7 +384,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **VMM 与 `UserAddressSpace`（[vmm.rs](../kernel/src/mem/vmm.rs)）**：
   - 支持 `USER_ACCESSIBLE = 1 << 2`、`WRITE_THROUGH = 1 << 3` 与 `CACHE_DISABLE = 1 << 4`；导出 `hhdm_offset()`、`kernel_cr3()` 与 `write_cr3()`。
   - `UserAddressSpace` 通过 `create_user_space()` 分配独立 PML4，清零低半部 `0..256` 并复制内核高半部 `256..512`；`map_user_page` / `ensure_user_page` 按需分配并跟踪全部页表帧与用户数据帧至 `owned_frames`，`Drop` 时自动归还所有物理帧至 PMM。
-- **Heap（[heap.rs](../kernel/src/mem/heap.rs)）**：映射 `2 MiB .. 16 MiB` 于 `HEAP_START = 0xFFFF_A000_0000_0000`，`AllocHeader` 支持任意对齐无泄漏合并释放。
+- **Heap（[heap.rs](../kernel/src/mem/heap.rs)）**：映射 `2 MiB .. 32 MiB`（`MIN_PAGES = 512` .. `MAX_PAGES = 8192`）于 `HEAP_START = 0xFFFF_A000_0000_0000`，`AllocHeader` 支持任意对齐无泄漏合并释放，从容支撑 4 MiB 双缓冲帧缓存与 4 MiB 全屏双线性壁纸缓存。
 
 ### 5.3 PCI 枚举、AHCI SATA DMA 与 Intel e1000 网卡驱动（`kernel/src/drivers/`）
 
@@ -539,6 +540,20 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - 内置商店 `CATALOG` 扩充至 `8` 款应用（含 `neovim` 与 `weather`），安装后同时落盘 macOS `/Applications/<Name>.app/Info.plist` 与 Linux `/usr/share/applications/<id>.desktop` + `/usr/bin/<id>`；`install_from_file` 支持 `.deb` / `.dmg` / `.pkg` / `.desktop` / `.AppImage` / ELF64，命令行支持 `apt`/`apt-get`/`dpkg`/`hdiutil`/`xdg-open`；
   - 新增 Sequoia 顶部控制中心 `[CC]`、`F5` 全屏 `Launchpad` 启动台、窗口左/右/全屏平铺及右上角自动消隐通知横幅。
 
+### 5.15 Apple macOS 像素质感全面升级：毛玻璃模糊、4×4 抗锯齿、双线性壁纸与矢量 Squircle 图标（`v13.0.0`）
+
+- **纯整数 Alpha 合成、4×4 超采样抗锯齿与真毛玻璃模糊（[color.rs](../kernel/src/gfx/color.rs), [fb.rs](../kernel/src/gfx/fb.rs), [heap.rs](../kernel/src/mem/heap.rs)）**：
+  - `color.rs` 实现 `Color::unpack`、`blend`、`lerp`、`lighten`/`darken`，将默认 `Dark` 主题升级为 macOS Sequoia 碳灰中性色板（`win_bg: #1E1F24`、`accent: #0A84FF`、`text_primary: #F5F5F7`），交通灯采用苹果标准 `#FF5F56`/`#FFBD2E`/`#27C93F`，指针光标升级为苹果经典**黑底 1px 白边**（`CURSOR_W = 13`, `CURSOR_H = 19`）。
+  - `fb.rs` 新增 4×4 子像素超采样圆角（`corner_cov_4x4`）与圆（`draw_circle_aa`）、顶部圆角渐变（`fill_top_rounded_gradient_v`）、4 层半透明柔化投影（`draw_soft_shadow`）、O(1) 滑动求和 2-Pass 可分离盒式模糊毛玻璃面板（`draw_glass_panel`，`radius = 3` + 顶部 1px 玻璃高光）及带阴影文字（`draw_str_shadowed`）。
+  - `heap.rs` 将最大内核堆上限由 `MAX_PAGES = 4096`（16 MiB）安全扩展至 `MAX_PAGES = 8192`（32 MiB），支撑全屏双线性壁纸缓存（`ScreenCache`）与双缓冲合成。
+- **双线性高清壁纸管线与全幅毛玻璃顶栏防叠糊架构（[wallpaper.rs](../kernel/src/gfx/wallpaper.rs), [plugin.rs](../kernel/src/gfx/plugin.rs), [desktop.rs](../kernel/src/gfx/desktop.rs)）**：
+  - 预置 5 张壁纸分辨率提升至 `240×150` 并引入多谐波平滑山脊与谷地雾霭层次；`fb.rs` 的 `pack_bilinear_rgb_image` / `blit_rgb_image` 升级为纯整数 8-bit 定点双线性插值（零锯齿、零马赛克）；`wallpaper.rs` 维护全屏 `ScreenCache` 并提供 `render_subrect` / `render_thumbnail`。
+  - `MacOsPlugin` 将壁纸从 `y = 0` 全屏满铺，使 `26px` 毛玻璃顶部菜单栏实时模糊真实天空；`draw_macos_menubar_only` 在时钟节拍刷新前先经 `render_subrect` 恢复纯净天空背景条再执行毛玻璃模糊，鼠标移动及 tick 期间不再对 Dock 或悬层重复模糊，彻底杜绝多次叠加变浑浊。
+  - 新增 `macos_menu_layout()` 按 `font::text_width(label) + 18` 动态排布顶栏菜单宽度，彻底修复 `"界面"` 截断；左侧替换为苹果风格几何徽标，右侧改用原生矢量 Wi-Fi 信号弧、聚焦搜索放大镜、控制中心双滑块与显示桌面微图标。
+- **纯整数 Apple Squircle 像素图标库、Bento 毛玻璃控制中心与精细布局修复（[icons.rs](../kernel/src/gfx/icons.rs), [ui.rs](../kernel/src/gfx/ui.rs), [apps.rs](../kernel/src/gfx/apps.rs), [kiosk.rs](../kernel/src/gfx/kiosk.rs)）**：
+  - 新增 [icons.rs](../kernel/src/gfx/icons.rs)，为全部 9 个内置应用（含经典双色微笑 Finder、EKG 监视器、银框终端、黄顶便签、苹果橙键计算器、调色板画板、蓝底白 `A` 商店、钛银齿轮设置、智能家居）、8 款商店软件及桌面图标（铝制 Macintosh HD、雪山相册、空/满纸团金属网格废纸篓、Aqua 蓝文件夹）绘制带高光与柔影的真实 Squircle 图标。
+  - `Window::draw_themed` 升级为 `28px` 渐变高光标题栏 + 1px 顶部玻璃高光 + `12×12` 抗锯齿交通灯；`ICON_CELL_W` 扩至 `88px`（`left_strip = 102`）修复 `系统性能跑分` 截断；默认 `App Store` 窗口扩宽至 `544×380` 完整展示全部副标题与真实图标；控制中心升级为 `284×248` macOS Bento 2×2 毛玻璃磁贴 + 实时双线性壁纸预览卡 + 图形化分屏控制；`Kiosk` 看板同步升级为圆角柔影暗黑玻璃卡片风格，`sw_vers` 升级至 `13.0.0`（`26M1300`）。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
@@ -556,7 +571,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 
 ## 7. 已知边界与后续演进路线
 
-### 当前已知边界（`v12.0.0`）
+### 当前已知边界（`v13.0.0`）
 
 - **HTTP API 与传输安全边界**：嵌入式 `httpd`（端口 `8080`）提供明文 `HTTP/1.1`（`MAX_CONNS = 8`，请求缓冲上限 `8192 B`）与静态能力头鉴权，尚未内置 TLS 或非对称令牌；物联网主动出站客户端仍保持同步单连接停等状态机且 COM2 采用 PIT 轮询。
 - **沙箱隔离与快照介质边界**：`snap_*` 快照针对 RAMFS 内存文件树（最多 `16` 份，审计日志最多 `64` 条），不自动快照物理 FAT32 `/disk/` 扇区；Ring-3 系统调用继续保持同步执行与 `4` 个基础调用（`SYS_WRITE`/`SYS_GETPID`/`SYS_UPTIME`/`SYS_EXIT`），`SandboxPolicy` 目前限定总系统调用配额与写权限。

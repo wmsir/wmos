@@ -4,7 +4,7 @@ use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
 use crate::gfx::font;
 
-pub const TITLE_BAR_H: usize = 26;
+pub const TITLE_BAR_H: usize = 28;
 pub const BORDER_W: usize = 1;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -88,37 +88,77 @@ impl Window {
         let inner_w = self.w.saturating_sub(BORDER_W * 2);
 
         if macos_style {
-            fb.fill_rounded_rect(
-                self.x.saturating_add(5),
-                self.y.saturating_add(5),
+            let is_light = pal.win_bg.r > 180;
+            fb.draw_soft_shadow(
+                self.x,
+                self.y,
                 self.w,
                 self.h,
-                7,
-                pal.shadow,
+                10,
+                if self.active { 12 } else { 7 },
+                if self.active { 6 } else { 3 },
+                if self.active { 116 } else { 68 },
             );
-            fb.fill_rounded_rect(self.x, self.y, self.w, self.h, 7, pal.win_bg);
-            fb.fill_rect(
-                self.x + 4,
+            fb.fill_rounded_rect(self.x, self.y, self.w, self.h, 10, pal.win_bg);
+            let title_top = if is_light {
+                title_bg.lighten(12)
+            } else {
+                title_bg.lighten(14)
+            };
+            let title_bot = title_bg.darken(6);
+            fb.fill_top_rounded_gradient_v(
+                self.x + BORDER_W,
                 self.y + BORDER_W,
-                self.w.saturating_sub(8),
-                TITLE_BAR_H - BORDER_W,
-                title_bg,
+                inner_w,
+                TITLE_BAR_H.saturating_sub(BORDER_W),
+                9,
+                title_top,
+                title_bot,
             );
-            fb.draw_hline(
+            // Crisp 1px top inner glass specular highlight
+            if self.w > 22 {
+                fb.fill_rect_alpha(
+                    self.x + 10,
+                    self.y + BORDER_W,
+                    self.w - 20,
+                    1,
+                    color::WHITE,
+                    if self.active { 42 } else { 22 },
+                );
+            }
+            fb.fill_rect_alpha(
                 self.x + BORDER_W,
                 self.y + TITLE_BAR_H,
                 inner_w,
-                pal.win_border,
+                1,
+                if is_light { pal.win_border } else { Color::rgb(0, 0, 0) },
+                if is_light { 200 } else { 110 },
             );
-            fb.draw_rounded_rect_outline(self.x, self.y, self.w, self.h, 7, border_col);
-        } else {
-            fb.fill_rect(
-                self.x.saturating_add(4),
-                self.y.saturating_add(4),
+            let frame_col = if is_light {
+                border_col
+            } else if self.active {
+                color::WHITE
+            } else {
+                pal.win_border
+            };
+            let frame_alpha = if is_light {
+                210
+            } else if self.active {
+                56
+            } else {
+                125
+            };
+            fb.draw_rounded_rect_outline_alpha(
+                self.x,
+                self.y,
                 self.w,
                 self.h,
-                pal.shadow,
+                10,
+                frame_col,
+                frame_alpha,
             );
+        } else {
+            fb.draw_soft_shadow(self.x, self.y, self.w, self.h, 2, 6, 3, 72);
             fb.fill_rect(self.x, self.y, self.w, self.h, pal.win_bg);
             fb.fill_rect(
                 self.x + BORDER_W,
@@ -136,27 +176,28 @@ impl Window {
             fb.draw_rect_outline(self.x, self.y, self.w, self.h, BORDER_W, border_col);
         }
 
-        // Three window control dots: Red (Close), Yellow (Minimize), Green (Zoom)
-        let dot_y = self.y + (TITLE_BAR_H.saturating_sub(8)) / 2;
+        // Three smooth anti-aliased macOS traffic lights: Red (Close), Yellow (Minimize), Green (Zoom)
+        let dot_cy2 = (self.y * 2 + TITLE_BAR_H) as isize;
+        let muted_dot = pal.win_border.blend(pal.text_muted, 90);
         if macos_style && !self.active {
-            draw_dot(fb, self.x + 10, dot_y, pal.text_muted);
-            draw_dot(fb, self.x + 22, dot_y, pal.text_muted);
-            draw_dot(fb, self.x + 34, dot_y, pal.text_muted);
+            draw_traffic_light(fb, (self.x + 16) as isize * 2, dot_cy2, muted_dot, false);
+            draw_traffic_light(fb, (self.x + 36) as isize * 2, dot_cy2, muted_dot, false);
+            draw_traffic_light(fb, (self.x + 56) as isize * 2, dot_cy2, muted_dot, false);
         } else {
-            draw_dot(fb, self.x + 10, dot_y, color::DOT_RED);
-            draw_dot(fb, self.x + 22, dot_y, color::DOT_YELLOW);
-            draw_dot(fb, self.x + 34, dot_y, color::DOT_GREEN);
+            draw_traffic_light(fb, (self.x + 16) as isize * 2, dot_cy2, color::DOT_RED, true);
+            draw_traffic_light(fb, (self.x + 36) as isize * 2, dot_cy2, color::DOT_YELLOW, true);
+            draw_traffic_light(fb, (self.x + 56) as isize * 2, dot_cy2, color::DOT_GREEN, true);
         }
 
         // Title text: centered in macOS style, left-aligned in Classic style (CJK-width aware)
         let title_y = self.y + (TITLE_BAR_H.saturating_sub(8)) / 2;
-        let max_title_w = self.w.saturating_sub(64);
+        let max_title_w = self.w.saturating_sub(84);
         let tw = font::text_width(self.title).min(max_title_w);
         let title_x = if macos_style {
             let centered = self.x + self.w.saturating_sub(tw) / 2;
-            centered.max(self.x + 50)
+            centered.max(self.x + 74)
         } else {
-            self.x + 50
+            self.x + 74
         };
         let title_fg = if self.active {
             pal.text_primary
@@ -168,9 +209,9 @@ impl Window {
         if self.active && self.w >= 48 && self.h >= TITLE_BAR_H + 24 {
             let rx = self.x + self.w;
             let ry = self.y + self.h;
-            fb.fill_rect(rx - 5, ry - 5, 2, 2, pal.text_muted);
-            fb.fill_rect(rx - 9, ry - 5, 2, 2, pal.text_muted);
-            fb.fill_rect(rx - 5, ry - 9, 2, 2, pal.text_muted);
+            fb.fill_rect_alpha(rx - 6, ry - 6, 2, 2, pal.text_muted, 140);
+            fb.fill_rect_alpha(rx - 10, ry - 6, 2, 2, pal.text_muted, 140);
+            fb.fill_rect_alpha(rx - 6, ry - 10, 2, 2, pal.text_muted, 140);
         }
     }
 
@@ -203,15 +244,15 @@ impl Window {
     }
 
     pub fn button_hit_test(&self, px: usize, py: usize) -> Option<WindowButton> {
-        let dot_y = self.y + (TITLE_BAR_H.saturating_sub(8)) / 2;
-        if py < dot_y.saturating_sub(1) || py >= dot_y + 9 {
+        let dot_cy = self.y + TITLE_BAR_H / 2;
+        if py.abs_diff(dot_cy) > 8 {
             return None;
         }
-        if px >= self.x + 9 && px < self.x + 19 {
+        if px.abs_diff(self.x + 16) <= 8 {
             Some(WindowButton::Close)
-        } else if px >= self.x + 21 && px < self.x + 31 {
+        } else if px.abs_diff(self.x + 36) <= 8 {
             Some(WindowButton::Minimize)
-        } else if px >= self.x + 33 && px < self.x + 43 {
+        } else if px.abs_diff(self.x + 56) <= 8 {
             Some(WindowButton::Zoom)
         } else {
             None
@@ -219,9 +260,16 @@ impl Window {
     }
 }
 
-fn draw_dot(fb: &mut Framebuffer, x: usize, y: usize, col: Color) {
-    fb.fill_rect(x + 1, y, 6, 8, col);
-    fb.fill_rect(x, y + 1, 8, 6, col);
+fn draw_traffic_light(fb: &mut Framebuffer, cx2: isize, cy2: isize, col: Color, glossy: bool) {
+    // Subtle dark outer perimeter + smooth 12px AA disc + specular top-left highlight
+    fb.draw_circle_aa(cx2, cy2, 12, col.darken(62));
+    fb.draw_circle_aa(cx2, cy2, 10, col);
+    if glossy {
+        let hx = (cx2 / 2 - 2).max(0) as usize;
+        let hy = (cy2 / 2 - 2).max(0) as usize;
+        fb.blend_pixel(hx, hy, color::WHITE, 110);
+        fb.blend_pixel(hx + 1, hy, color::WHITE, 65);
+    }
 }
 
 pub fn draw_progress_bar(
@@ -239,8 +287,9 @@ pub fn draw_progress_bar(
     if w < 4 || h < 4 {
         return;
     }
-    fb.fill_rect(x, y, w, h, bg_color);
-    fb.draw_rect_outline(x, y, w, h, 1, border_color);
+    let rad = (h / 2).min(5);
+    fb.fill_rounded_rect(x, y, w, h, rad, bg_color);
+    fb.draw_rounded_rect_outline_alpha(x, y, w, h, rad, border_color, 180);
 
     let inner_w = w.saturating_sub(2);
     let inner_h = h.saturating_sub(2);
@@ -251,31 +300,43 @@ pub fn draw_progress_bar(
         ((clamped as u128 * inner_w as u128) / (denominator as u128)) as usize
     };
     if fill_w > 0 && inner_h > 0 {
-        fb.fill_rect(x + 1, y + 1, fill_w, inner_h, fill_color);
+        let ir = (inner_h / 2).min(4);
+        fb.fill_rounded_gradient_v(
+            x + 1,
+            y + 1,
+            fill_w,
+            inner_h,
+            ir,
+            fill_color.lighten(26),
+            fill_color,
+        );
     }
 }
 
-pub const CURSOR_W: usize = 12;
-pub const CURSOR_H: usize = 16;
+pub const CURSOR_W: usize = 13;
+pub const CURSOR_H: usize = 19;
 
-// 0 = transparent, 1 = dark outline, 2 = bright pointer fill
+// Authentic macOS pointer arrow: 0 = transparent, 1 = crisp white border, 2 = jet-black fill
 const CURSOR_BITMAP: [[u8; CURSOR_W]; CURSOR_H] = [
-    [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    [1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    [1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    [1, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0],
-    [1, 2, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0],
-    [1, 2, 2, 2, 2, 1, 0, 0, 0, 0, 0, 0],
-    [1, 2, 2, 2, 2, 2, 1, 0, 0, 0, 0, 0],
-    [1, 2, 2, 2, 2, 2, 2, 1, 0, 0, 0, 0],
-    [1, 2, 2, 2, 2, 2, 2, 2, 1, 0, 0, 0],
-    [1, 2, 2, 2, 2, 2, 2, 2, 2, 1, 0, 0],
-    [1, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 0],
-    [1, 2, 2, 1, 2, 2, 1, 0, 0, 0, 0, 0],
-    [1, 2, 1, 0, 1, 2, 2, 1, 0, 0, 0, 0],
-    [1, 1, 0, 0, 1, 2, 2, 1, 0, 0, 0, 0],
-    [0, 0, 0, 0, 0, 1, 2, 1, 0, 0, 0, 0],
-    [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0],
+    [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [1, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [1, 2, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+    [1, 2, 2, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0],
+    [1, 2, 2, 2, 2, 2, 1, 0, 0, 0, 0, 0, 0],
+    [1, 2, 2, 2, 2, 2, 2, 1, 0, 0, 0, 0, 0],
+    [1, 2, 2, 2, 2, 2, 2, 2, 1, 0, 0, 0, 0],
+    [1, 2, 2, 2, 2, 2, 2, 2, 2, 1, 0, 0, 0],
+    [1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 0, 0],
+    [1, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 0],
+    [1, 2, 2, 2, 1, 2, 2, 1, 0, 0, 0, 0, 0],
+    [1, 2, 2, 1, 0, 1, 2, 2, 1, 0, 0, 0, 0],
+    [1, 2, 1, 0, 0, 1, 2, 2, 1, 0, 0, 0, 0],
+    [1, 1, 0, 0, 0, 0, 1, 2, 2, 1, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 1, 2, 2, 1, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
 ];
 
 pub struct CursorLayer {

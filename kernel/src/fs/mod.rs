@@ -577,7 +577,7 @@ pub fn init() {
     map.insert(
         String::from("readme.txt"),
         Vec::from(
-            &b"WMOS v12.0.0 Sequoia Personal Desktop (Chinese UTF-8 + PNG + Linux/macOS Apps)\n\
+            &b"WMOS v13.0.0 Sequoia Personal Desktop (Apple Glass UI + Squircle Icons + CJK + PNG)\n\
                Shortcuts: F1 Spotlight | F2 UI | F3 Theme | F4 Desktop | F5 Launchpad | Alt+Tab\n\
                Apps: brew / apt / dpkg / hdiutil / xdg-open / gsettings / wallpaper / lang zh|en.\n"[..],
         ),
@@ -585,7 +585,7 @@ pub fn init() {
     map.insert(
         String::from("motd.txt"),
         Vec::from(
-            &b"Welcome to WMOS v12.0.0 Sequoia Personal Desktop (zh_CN.UTF-8 / en_US.UTF-8)!\n\
+            &b"Welcome to WMOS v13.0.0 Sequoia Personal Desktop (zh_CN.UTF-8 / en_US.UTF-8)!\n\
                Try: lang zh|en, wallpaper set cupertino, apt install weather --desktop, launchpad.\n"[..],
         ),
     );
@@ -599,8 +599,8 @@ pub fn init() {
     map.insert(
         String::from("home/wmos/Documents/cn_guide.txt"),
         Vec::from(
-            "欢迎使用 WMOS v12.0.0 中文个人桌面操作系统！\n\
-             - 桌面与控制中心：支持 PNG/BMP/PPM 壁纸、Launchpad 启动台 (F5)、窗口平铺。\n\
+            "欢迎使用 WMOS v13.0.0 中文个人桌面操作系统！\n\
+             - 桌面与控制中心：支持毛玻璃质感、圆角图标、PNG/BMP/PPM 壁纸与窗口平铺。\n\
              - 跨生态软件安装：兼容 brew / apt / dpkg (.deb) / hdiutil (.dmg) / .desktop。\n\
              - 中文输入：在文本编辑按 Ctrl+Space 开启内置拼音输入法。\n"
                 .as_bytes(),
@@ -636,7 +636,7 @@ pub fn init() {
     );
     map.insert(
         String::from("etc/os-release"),
-        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"12.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v12.0.0 Personal Desktop\"\n"[..]),
+        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"13.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v13.0.0 Personal Desktop\"\n"[..]),
     );
     map.insert(
         String::from("home/wmos/welcome.txt"),

@@ -8,7 +8,7 @@ use crate::fs;
 use crate::gfx::clipboard;
 use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
-use crate::gfx::{font, i18n};
+use crate::gfx::{font, i18n, icons};
 use crate::gfx::ime::PinyinIme;
 use crate::gfx::plugin::UiPluginId;
 use crate::gfx::png;
@@ -1287,41 +1287,19 @@ impl FilesApp {
                     fb.fill_rounded_rect(cx + 2, cy + 2, cell_w - 4, cell_h - 4, 5, pal.surface_alt);
                     fb.draw_rounded_rect_outline(cx + 2, cy + 2, cell_w - 4, cell_h - 4, 5, pal.accent_bright);
                 }
-                let icon_w = 28usize;
-                let ix = cx + cell_w.saturating_sub(icon_w) / 2;
+                let ix = cx + cell_w.saturating_sub(26) / 2;
                 let iy = cy + 6;
-                let icon_col = if item.is_app {
-                    pal.accent
-                } else if item.is_img {
-                    Color::rgb(236, 72, 153)
-                } else if item.is_lnk {
-                    color::TERM_CYAN
-                } else if item.is_dir {
-                    color::TERM_AMBER
-                } else if item.is_disk {
-                    color::TERM_CYAN
-                } else {
-                    color::TERM_GREEN
-                };
-                if item.is_dir && !item.is_app {
-                    fb.fill_rect(ix, iy, 12, 4, icon_col);
-                    fb.fill_rounded_rect(ix, iy + 3, icon_w, 19, 3, icon_col);
-                } else {
-                    fb.fill_rounded_rect(ix, iy, icon_w, 22, 4, icon_col);
-                }
-                let glyph = if item.is_app {
-                    "APP"
-                } else if item.is_img {
-                    "IMG"
-                } else if item.is_lnk {
-                    "LNK"
-                } else if item.is_dir {
-                    "DIR"
-                } else {
-                    "DOC"
-                };
-                fb.draw_str(ix + 2, iy + 8, glyph, color::WHITE, None);
-                fb.draw_str_centered(cx, cy + 34, cell_w.saturating_sub(4), &item.name, color::TEXT_PRIMARY, None);
+                icons::draw_finder_item_icon(
+                    fb,
+                    ix,
+                    iy,
+                    item.is_app,
+                    item.is_img,
+                    item.is_lnk,
+                    item.is_dir,
+                    item.is_disk,
+                );
+                fb.draw_str_centered(cx, cy + 36, cell_w.saturating_sub(4), &item.name, pal.text_primary, None);
             }
         } else {
             let row_h = 16usize;
@@ -1687,9 +1665,8 @@ impl AppStoreApp {
         let card_h = 44usize;
         let max_cards = ch.saturating_sub(TOOLBAR_H + 46) / card_h;
 
-        let glyphs = ["ELF", "BEN", "CLK", "DOC", "DEV", "IOT", "VIM", "WTH"];
         let mut shown = 0usize;
-        for (i, spec) in pkg::catalog().iter().enumerate().skip(self.scroll) {
+        for spec in pkg::catalog().iter().skip(self.scroll) {
             let inst = pkg::is_installed(spec.id);
             if self.show_installed_only && !inst {
                 continue;
@@ -1700,19 +1677,18 @@ impl AppStoreApp {
             let cy = card_y0 + shown * card_h;
             shown += 1;
 
-            fb.fill_rounded_rect(card_x, cy, card_w, card_h - 4, 6, pal.surface_alt);
-            fb.draw_rounded_rect_outline(card_x, cy, card_w, card_h - 4, 6, pal.win_border);
+            fb.fill_rounded_rect(card_x, cy, card_w, card_h - 4, 8, pal.surface_alt);
+            fb.draw_rounded_rect_outline_alpha(card_x, cy, card_w, card_h - 4, 8, color::WHITE, 28);
 
-            let icon_col = if inst { color::DOT_GREEN } else { pal.accent };
-            fb.fill_rounded_rect(card_x + 6, cy + 5, 30, 30, 6, icon_col);
-            fb.draw_str(card_x + 9, cy + 16, glyphs[i % glyphs.len()], color::WHITE, None);
+            icons::draw_pkg_icon(fb, card_x + 7, cy + 4, 32, spec.id);
 
             let disp = if i18n::is_zh() { spec.display_name_zh } else { spec.display_name };
             let desc = if i18n::is_zh() { spec.description_zh } else { spec.description };
             let title = format!("{} v{} [{}]", disp, spec.version, spec.category);
-            let max_title_w = card_w.saturating_sub(196);
-            fb.draw_str_clipped(card_x + 42, cy + 7, max_title_w, &title, pal.text_primary, None);
-            fb.draw_str_clipped(card_x + 42, cy + 22, max_title_w, desc, pal.text_muted, None);
+            let reserve = if inst { 200 } else { 114 };
+            let max_title_w = card_w.saturating_sub(reserve);
+            fb.draw_str_clipped(card_x + 46, cy + 7, max_title_w, &title, pal.text_primary, None);
+            fb.draw_str_clipped(card_x + 46, cy + 23, max_title_w, desc, pal.text_muted, None);
 
             if !inst {
                 draw_button(fb, card_x + card_w - 60, cy + 10, 52, 20, i18n::tr("GET", "获取"), pal.accent);
@@ -1734,8 +1710,8 @@ impl AppStoreApp {
 
         // Live output strip
         let fy = oy + ch.saturating_sub(32);
-        fb.fill_rect(ox + 8, fy, cw.saturating_sub(16), 24, pal.term_bg);
-        fb.draw_rect_outline(ox + 8, fy, cw.saturating_sub(16), 24, 1, pal.win_border);
+        fb.fill_rounded_rect(ox + 8, fy, cw.saturating_sub(16), 24, 6, pal.term_bg);
+        fb.draw_rounded_rect_outline_alpha(ox + 8, fy, cw.saturating_sub(16), 24, 6, pal.win_border, 180);
         fb.draw_str_clipped(ox + 14, fy + 8, cw.saturating_sub(28), &self.status_line, color::TERM_CYAN, None);
     }
 }
@@ -1749,10 +1725,16 @@ fn draw_button(
     label: &str,
     bg: Color,
 ) {
-    fb.fill_rect(x, y, w, h, bg);
-    fb.draw_rect_outline(x, y, w, h, 1, color::WIN_BORDER);
+    let rad = (h / 3).clamp(4, 7);
+    fb.fill_rounded_gradient_v(x, y, w, h, rad, bg.lighten(18), bg.darken(10));
+    if w > 8 {
+        fb.fill_rect_alpha(x + 4, y + 1, w - 8, 1, color::WHITE, 46);
+    }
+    fb.draw_rounded_rect_outline_alpha(x, y, w, h, rad, color::WHITE, 42);
     let ty = y + h.saturating_sub(8) / 2;
-    fb.draw_str_centered(x, ty, w, label, color::TEXT_PRIMARY, None);
+    let lum = (bg.r as u16 * 3 + bg.g as u16 * 6 + bg.b as u16) / 10;
+    let fg = if lum > 190 { Color::rgb(20, 22, 28) } else { color::WHITE };
+    fb.draw_str_centered(x, ty, w, label, fg, None);
 }
 
 pub struct IotApp {
@@ -2187,7 +2169,7 @@ impl CalculatorApp {
         let gh = ch.saturating_sub(62);
         let cell_w = gw / 4;
         let cell_h = gh / 5;
-        let orange = Color::rgb(245, 158, 11);
+        let orange = Color::rgb(255, 159, 10);
 
         for row in 0..5 {
             for col in 0..4 {
@@ -2195,18 +2177,18 @@ impl CalculatorApp {
                     continue;
                 }
                 let tok = CALC_KEYS[row][col];
-                let bx = gx0 + col * cell_w + 2;
-                let by = gy0 + row * cell_h + 2;
+                let bx = gx0 + col * cell_w + 3;
+                let by = gy0 + row * cell_h + 3;
                 let bw = if row == 4 && col == 2 {
-                    cell_w * 2 - 4
+                    cell_w * 2 - 6
                 } else {
-                    cell_w.saturating_sub(4)
+                    cell_w.saturating_sub(6)
                 };
-                let bh = cell_h.saturating_sub(4);
+                let bh = cell_h.saturating_sub(6);
                 let bg = if col == 3 || (row == 4 && col == 2) {
                     orange
                 } else if row == 0 {
-                    pal.title_active
+                    pal.title_active.lighten(18)
                 } else {
                     pal.surface_alt
                 };
@@ -2215,8 +2197,8 @@ impl CalculatorApp {
                 } else {
                     pal.text_primary
                 };
-                fb.fill_rounded_rect(bx, by, bw, bh, 5, bg);
-                fb.draw_rounded_rect_outline(bx, by, bw, bh, 5, pal.win_border);
+                fb.fill_rounded_gradient_v(bx, by, bw, bh, 8, bg.lighten(12), bg.darken(8));
+                fb.draw_rounded_rect_outline_alpha(bx, by, bw, bh, 8, color::WHITE, 32);
                 let tx = bx + bw.saturating_sub(tok.len() * 8) / 2;
                 let ty = by + bh.saturating_sub(8) / 2;
                 fb.draw_str(tx, ty, tok, fg, None);
@@ -2415,7 +2397,7 @@ impl SettingsApp {
         if ch >= 285 {
             fb.draw_hline(x0, oy + 248, cw.saturating_sub(28), pal.win_border);
             let lic = license::info();
-            let line1 = format!("About: WMOS v12.0.0 x86_64 | Tier: {}", lic.tier.as_str());
+            let line1 = format!("About: WMOS v13.0.0 x86_64 | Tier: {}", lic.tier.as_str());
             let line2 = format!("HWID : {} | Mode: {} | {}", lic.hw_id, lic.mode.as_str(), i18n::current().code());
             fb.draw_str(x0, oy + 258, line1.as_str(), pal.accent_bright, None);
             fb.draw_str(x0, oy + 276, line2.as_str(), pal.text_muted, None);
