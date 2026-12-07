@@ -599,7 +599,7 @@ impl DesktopState {
                 if path.is_empty() {
                     self.player.refresh_library();
                 } else if let Err(e) = self.player.open_path(&path) {
-                    self.notify(i18n::tr("Media Player", "影音播放"), e);
+                    self.notify(i18n::tr("Media Player", "影音播放"), &e);
                 }
                 self.open_and_focus(11);
                 self.redraw_scene_to_backbuffer();
@@ -1017,7 +1017,7 @@ impl DesktopState {
                                                 }
                                                 Some(FilesAction::OpenMedia(path)) => {
                                                     if let Err(e) = self.player.open_path(&path) {
-                                                        self.notify(i18n::tr("Media Player", "影音播放"), e);
+                                                        self.notify(i18n::tr("Media Player", "影音播放"), &e);
                                                     }
                                                     self.open_and_focus(11);
                                                     need_full_redraw = true;
@@ -1911,7 +1911,7 @@ impl DesktopState {
 
         // Top Sequoia lock screen date & large RTC clock
         let mut date_buf = StackBuf::<40>::new();
-        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v23.0.0", dt.year, dt.month, dt.day);
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v24.0.0", dt.year, dt.month, dt.day);
         self.fb.draw_str_centered_shadowed(
             0,
             h / 7,
@@ -3553,7 +3553,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v23.0.0 (x86_64 Native Media + Zero-Trust)",
+        "OS      : wmos v24.0.0 (x86_64 Universal Media + Zero-Trust)",
         pal.text_primary,
     );
     y += line_step;

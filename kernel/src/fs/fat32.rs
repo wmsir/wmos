@@ -11,8 +11,8 @@ const EFI_SYSTEM_PART_GUID: [u8; 16] = [
 
 const MAX_DIR_DEPTH: usize = 4;
 const MAX_FAT_FILES: usize = 256;
-const MAX_CLUSTER_HOPS: usize = 8192;
-const MAX_READ_BYTES: usize = 4 * 1024 * 1024;
+const MAX_CLUSTER_HOPS: usize = 65536;
+const MAX_READ_BYTES: usize = 32 * 1024 * 1024;
 const FAT_EOC: u32 = 0x0FFF_FFFF;
 
 /// Indexed FAT32 file location on disk.

@@ -37,6 +37,8 @@ const SYS_BRK: u64 = 12;
 const SYS_RT_SIGACTION: u64 = 13;
 const SYS_RT_SIGPROCMASK: u64 = 14;
 const SYS_IOCTL: u64 = 16;
+const SYS_PREAD64: u64 = 17;
+const SYS_PWRITE64: u64 = 18;
 const SYS_READV: u64 = 19;
 const SYS_WRITEV_OR_LEGACY_GETPID: u64 = 20;
 const SYS_ACCESS: u64 = 21;
@@ -54,6 +56,8 @@ const SYS_UNAME: u64 = 63;
 const SYS_FCNTL: u64 = 72;
 const SYS_GETCWD: u64 = 79;
 const SYS_GETTIMEOFDAY_OR_LEGACY_UPTIME: u64 = 96;
+const SYS_GETRLIMIT: u64 = 97;
+const SYS_SYSINFO: u64 = 99;
 const SYS_GETUID: u64 = 102;
 const SYS_GETGID: u64 = 104;
 const SYS_GETEUID: u64 = 107;
@@ -64,6 +68,7 @@ const SYS_ARCH_PRCTL: u64 = 158;
 const SYS_GETTID: u64 = 186;
 const SYS_TKILL: u64 = 200;
 const SYS_FUTEX: u64 = 202;
+const SYS_SCHED_GETAFFINITY: u64 = 204;
 const SYS_SET_TID_ADDRESS: u64 = 218;
 const SYS_CLOCK_GETTIME: u64 = 228;
 const SYS_EXIT_GROUP: u64 = 231;
@@ -75,6 +80,7 @@ const SYS_PIPE2: u64 = 293;
 const SYS_PRLIMIT64: u64 = 302;
 const SYS_SCHED_GETCPU: u64 = 309;
 const SYS_GETRANDOM: u64 = 318;
+const SYS_STATX: u64 = 332;
 const SYS_RSEQ: u64 = 334;
 const SYS_WMOS_SPAWN: u64 = 450;
 
@@ -99,7 +105,7 @@ const ENOSYS: i64 = -38;
 const PAGE_SIZE: u64 = 4096;
 const USER_ADDR_LIMIT: u64 = 0x0000_7FFF_FFFF_0000;
 const USER_MMAP_BASE: u64 = 0x0000_2000_0000;
-const USER_MAX_DYNAMIC_BYTES: u64 = 32 * 1024 * 1024;
+const USER_MAX_DYNAMIC_BYTES: u64 = 64 * 1024 * 1024;
 const SYSCALL_STACK_SIZE: usize = 32 * 1024;
 const MAX_NEST_DEPTH: usize = 4;
 const MAX_USER_STDOUT_BYTES: usize = 256 * 1024;
@@ -607,7 +613,8 @@ fn handle_sys_read(rt: &mut UserRuntime, fd: u64, ptr: u64, len: u64) -> i64 {
     }
     match &mut rt.files[slot] {
         Some(OpenFile { kind: OpenFileKind::DevNull, .. }) => 0,
-        Some(OpenFile { kind: OpenFileKind::Buffer(buf), pos }) => {
+        Some(OpenFile { kind: OpenFileKind::Buffer(buf), pos })
+        | Some(OpenFile { kind: OpenFileKind::WriteFile { buf, .. }, pos }) => {
             if *pos >= buf.len() {
                 return 0;
             }
@@ -615,6 +622,70 @@ fn handle_sys_read(rt: &mut UserRuntime, fd: u64, ptr: u64, len: u64) -> i64 {
             dst[..avail].copy_from_slice(&buf[*pos..*pos + avail]);
             *pos += avail;
             avail as i64
+        }
+        _ => EBADF,
+    }
+}
+
+fn handle_sys_pread64(rt: &mut UserRuntime, fd: u64, ptr: u64, len: u64, off: i64) -> i64 {
+    if off < 0 {
+        return EINVAL;
+    }
+    if len == 0 {
+        return 0;
+    }
+    let max_read = len.min(65536);
+    if !verify_user_range(ptr, max_read, 65536) {
+        return EFAULT;
+    }
+    if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    let slot = (fd as usize) - 3;
+    let dst = unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, max_read as usize) };
+    match &rt.files[slot] {
+        Some(OpenFile { kind: OpenFileKind::Buffer(buf), .. })
+        | Some(OpenFile { kind: OpenFileKind::WriteFile { buf, .. }, .. }) => {
+            let start = off as usize;
+            if start >= buf.len() {
+                return 0;
+            }
+            let avail = (buf.len() - start).min(dst.len());
+            dst[..avail].copy_from_slice(&buf[start..start + avail]);
+            avail as i64
+        }
+        _ => EBADF,
+    }
+}
+
+fn handle_sys_pwrite64(rt: &mut UserRuntime, fd: u64, ptr: u64, len: u64, off: i64) -> i64 {
+    if off < 0 {
+        return EINVAL;
+    }
+    if len == 0 {
+        return 0;
+    }
+    let max_write = len.min(65536);
+    if !verify_user_range(ptr, max_write, 65536) {
+        return EFAULT;
+    }
+    if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    let slot = (fd as usize) - 3;
+    let slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, max_write as usize) };
+    match &mut rt.files[slot] {
+        Some(OpenFile { kind: OpenFileKind::WriteFile { buf, .. }, .. }) => {
+            let start = off as usize;
+            let end = start.saturating_add(slice.len());
+            if end > MAX_WRITE_FILE_BYTES {
+                return ENOMEM;
+            }
+            if end > buf.len() {
+                buf.resize(end, 0);
+            }
+            buf[start..end].copy_from_slice(slice);
+            slice.len() as i64
         }
         _ => EBADF,
     }
@@ -1055,7 +1126,7 @@ fn handle_sys_uname(buf_ptr: u64) -> i64 {
     }
     unsafe {
         write_bytes(buf_ptr as *mut u8, 0, 390);
-        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v23.0.0", b"x86_64"];
+        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v24.0.0", b"x86_64"];
         for (i, f) in fields.iter().enumerate() {
             copy_nonoverlapping(f.as_ptr(), (buf_ptr as *mut u8).add(i * 65), f.len());
         }
@@ -1119,6 +1190,8 @@ pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
         SYS_BRK => handle_sys_brk(rt, a1),
         SYS_RT_SIGACTION | SYS_RT_SIGPROCMASK | SYS_SIGALTSTACK | SYS_SET_ROBUST_LIST => 0,
         SYS_IOCTL => ENOTTY,
+        SYS_PREAD64 => handle_sys_pread64(rt, a1, a2, a3, a4 as i64),
+        SYS_PWRITE64 => handle_sys_pwrite64(rt, a1, a2, a3, a4 as i64),
         SYS_READV => handle_sys_readv(rt, a1, a2, a3),
         SYS_WRITEV_OR_LEGACY_GETPID => {
             // Backwards compatibility: legacy user/hello.S calls syscall 20 with (0,0,0) for getpid,
@@ -1190,6 +1263,28 @@ pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
                 pit::uptime_secs() as i64
             }
         }
+        SYS_GETRLIMIT => {
+            if a2 != 0 && verify_user_range(a2, 16, 16) {
+                unsafe {
+                    *(a2 as *mut u64) = 64 * 1024 * 1024;
+                    *((a2 + 8) as *mut u64) = 64 * 1024 * 1024;
+                }
+            }
+            0
+        }
+        SYS_SYSINFO => {
+            if !verify_user_range(a1, 112, 112) {
+                return EFAULT;
+            }
+            unsafe {
+                write_bytes(a1 as *mut u8, 0, 112);
+                *(a1 as *mut i64) = pit::uptime_secs() as i64; // uptime
+                *((a1 + 32) as *mut u64) = 256 * 1024 * 1024; // totalram
+                *((a1 + 40) as *mut u64) = 128 * 1024 * 1024; // freeram
+                *((a1 + 104) as *mut u32) = 1; // mem_unit
+            }
+            0
+        }
         SYS_ARCH_PRCTL => match a1 {
             ARCH_SET_FS => {
                 rt.fs_base = a2;
@@ -1208,6 +1303,16 @@ pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
         SYS_FUTEX => {
             let op = a2 & 0x7F;
             if op == 0 { EAGAIN } else { 0 }
+        }
+        SYS_SCHED_GETAFFINITY => {
+            if a2 < 8 || !verify_user_range(a3, 8, 4096) {
+                return EINVAL;
+            }
+            unsafe {
+                write_bytes(a3 as *mut u8, 0, (a2 as usize).min(64));
+                *(a3 as *mut u64) = 1u64;
+            }
+            8
         }
         SYS_CLOCK_GETTIME => handle_sys_clock_gettime(a1, a2),
         SYS_PRLIMIT64 => {
@@ -1236,7 +1341,7 @@ pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
         }
         SYS_EXIT | SYS_EXIT_GROUP => unsafe { syscall_return_to_kernel(a1 as i64) },
         SYS_TKILL | SYS_TGKILL => unsafe { syscall_return_to_kernel(-6) },
-        SYS_RSEQ => ENOSYS,
+        SYS_STATX | SYS_RSEQ => ENOSYS,
         other => {
             serial_println!("[wmos] user unhandled syscall={}", other);
             ENOSYS

@@ -593,6 +593,8 @@ pub fn init() {
             "home/wmos/Downloads",
             "home/wmos/Movies",
             "home/wmos/Pictures",
+            "lib",
+            "lib/codecs",
             "tmp",
             "usr",
             "usr/bin",
@@ -616,16 +618,16 @@ pub fn init() {
     map.insert(
         String::from("readme.txt"),
         Vec::from(
-            &b"WMOS v23.0.0 Native Multimedia & Enterprise Zero-Trust OS (H.264 MP4/AVI/MOV/GIF/WAV + 4K Photos + Ed25519 + WebPKI CA + xHCI + HDA + SMP + TLS 1.3 + QuickJS)\n\
+            &b"WMOS v24.0.0 Universal Multimedia Codec & Enterprise Zero-Trust OS (FFmpeg Ring-3 Plugin: H.264 High/HEVC/VP9/MKV/WebM/AAC/MP3/WebP + Ed25519 + WebPKI CA + xHCI + HDA + SMP + QuickJS)\n\
                Shortcuts: F1 Spotlight | F2 UI | F3 Theme | F4 Desktop | F5 Launchpad | Alt+Tab\n\
-               Apps: play / media / mediainfo / js / qq / chrome / ping / telnet / brew / apt / winget / wallpaper.\n"[..],
+               Apps: play / codec / mediainfo / js / qq / chrome / ping / telnet / brew / apt / winget / wallpaper.\n"[..],
         ),
     );
     map.insert(
         String::from("motd.txt"),
         Vec::from(
-            &b"Welcome to WMOS v23.0.0 Native Multimedia & Zero-Trust Commercial OS (zh_CN.UTF-8 / en_US.UTF-8)!\n\
-               Try: play /disk/Media/demo_h264.mp4, mediainfo, js /home/wmos/Documents/demo.js, qq, chrome, wallpaper set 4k.\n"[..],
+            &b"Welcome to WMOS v24.0.0 Universal Multimedia & Zero-Trust Commercial OS (zh_CN.UTF-8 / en_US.UTF-8)!\n\
+               Try: codec install ffmpeg-universal, play /disk/Media/high_aac.mp4, mediainfo, qq, chrome.\n"[..],
         ),
     );
     map.insert(
@@ -642,8 +644,8 @@ pub fn init() {
     map.insert(
         String::from("home/wmos/Documents/cn_guide.txt"),
         Vec::from(
-            "欢迎使用 WMOS v23.0.0 原生影音与企业级零信任商用桌面操作系统！\n\
-             - 原生视频与相册播放（影音播放 Media / play / mediainfo）：原生播放 H.264/AVC MP4/MOV（Ring-3 独立解码器 h264dec.elf）、MJPEG MP4/AVI、多帧动态 GIF89a、WAV PCM 硬件声卡音频以及 7 种最高 4K 照片格式。\n\
+            "欢迎使用 WMOS v24.0.0 全能影音插件与企业级零信任商用桌面操作系统！\n\
+             - 全能视频音频播放与插件体系（影音播放 Media / codec / play / mediainfo）：开箱直放 H.264 Baseline MP4、MJPEG AVI/MP4、动态 GIF、WAV 与 7 格式 4K 照片；一键安装 FFmpeg 全能解码插件（codec install ffmpeg-universal 或应用商店）即可通吃任意 H.264 High/Main、H.265/HEVC、VP9/VP8、MKV/WebM/FLV/TS、AAC/MP3/Opus/FLAC 及 WebP/渐进式 JPEG！\n\
              - 现代桌面外设与多媒体：原生 PCIe USB 3.0 xHCI 控制器与热插拔设备枚举（lsusb）、Intel HDA/AC97 48kHz 立体声 PCM 音频播放与混音器（audio）。\n\
              - 多进程 POSIX 与跨核工作窃取：支持 Ring-3 管道（pipe/dup）、子进程嵌套派生与回收（spawn/wait4/jobs/proctest）及每核无锁运行队列（smp runq）。\n\
              - 多核 SMP 与抢占调度：ACPI MADT + Local/IO APIC + Limine 多核唤醒 + PIT 硬件定时器优先级抢占，支持 lscpu / smp bench / sched。\n\
@@ -737,7 +739,7 @@ pub fn init() {
     );
     map.insert(
         String::from("etc/os-release"),
-        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"23.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v23.0.0 Native Multimedia & Zero-Trust OS\"\n"[..]),
+        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"24.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v24.0.0 Universal Multimedia & Zero-Trust OS\"\n"[..]),
     );
     map.insert(
         String::from("home/wmos/welcome.txt"),

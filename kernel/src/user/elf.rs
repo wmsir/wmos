@@ -13,7 +13,7 @@ const PT_LOAD: u32 = 1;
 const PF_W: u32 = 2;
 const USER_ADDR_CEIL: u64 = 0x0000_7000_0000_0000;
 const USER_STACK_BASE: u64 = 0x0000_7FFF_F000_0000;
-const USER_STACK_PAGES: u64 = 64; // 256 KiB stack for real C/QuickJS Ring-3 execution
+const USER_STACK_PAGES: u64 = 128; // 512 KiB stack for real C/QuickJS/FFmpeg Ring-3 execution
 const USER_STACK_TOP: u64 = USER_STACK_BASE + USER_STACK_PAGES * PAGE_SIZE;
 const PAGE_SIZE: u64 = 4096;
 

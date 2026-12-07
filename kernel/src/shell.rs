@@ -11,9 +11,10 @@ use crate::drivers::keyboard::{self, KeyEvent};
 use crate::drivers::{ahci, audio, block, mouse, nic, nvme, pci, virtio_blk, xhci};
 use crate::fs;
 use crate::gfx::clipboard;
+use crate::gfx::codec;
 use crate::gfx::color::{self, Color, Theme};
 use crate::gfx::i18n::{self, Locale};
-use crate::gfx::media::{self, DecodedMedia};
+use crate::gfx::media::{self, DecodedMedia, MediaError};
 use crate::gfx::plugin::UiPluginId;
 use crate::gfx::shortcuts;
 use crate::gfx::wallpaper::{self, WallpaperFit};
@@ -34,21 +35,21 @@ const MAX_INPUT_LEN: usize = 256;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 142] = [
+const COMMANDS: [&str; 143] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "sleep", "true", "false", "seq", "expr",
     "pwd", "cd", "ls", "ll", "mkdir", "rmdir", "cp", "mv", "rm", "touch", "cat", "write", "append",
     "head", "tail", "wc", "grep", "find", "diff", "sort", "uniq", "tee", "hexdump", "xxd", "tree",
     "stat", "sha256", "df", "env", "export", "unset", "alias", "unalias", "history", "pbcopy",
     "pbpaste", "open", "exec", "spawn", "jobs", "wait", "kill", "proctest", "lspci", "lsusb",
-    "audio", "play", "media", "mediainfo", "lscpu", "smp", "sched", "ps", "top", "wdt", "disks",
-    "lsblk", "blktest", "ifconfig", "ip", "ping", "telnet", "nslookup", "dns", "udp", "dhcp",
-    "ipset", "http", "https", "curl", "tls", "ca", "mqtt", "modbus", "mcu", "iot", "ota", "fleet",
-    "kiosk", "license", "appliance", "snap", "sandbox", "httpd", "ui", "defaults", "theme", "brew",
-    "pkg", "installer", "trash", "wallpaper", "shortcut", "desktop", "apt", "apt-get", "dpkg",
-    "hdiutil", "xdg-open", "gsettings", "feh", "osascript", "locale", "lang", "launchpad",
-    "controlcenter", "winget", "chrome", "google-chrome", "qq", "chat", "js", "qjs", "node",
-    "useradd", "userdel", "passwd", "su", "sudo", "lock", "audit",
+    "audio", "play", "media", "mediainfo", "codec", "lscpu", "smp", "sched", "ps", "top", "wdt",
+    "disks", "lsblk", "blktest", "ifconfig", "ip", "ping", "telnet", "nslookup", "dns", "udp",
+    "dhcp", "ipset", "http", "https", "curl", "tls", "ca", "mqtt", "modbus", "mcu", "iot", "ota",
+    "fleet", "kiosk", "license", "appliance", "snap", "sandbox", "httpd", "ui", "defaults",
+    "theme", "brew", "pkg", "installer", "trash", "wallpaper", "shortcut", "desktop", "apt",
+    "apt-get", "dpkg", "hdiutil", "xdg-open", "gsettings", "feh", "osascript", "locale", "lang",
+    "launchpad", "controlcenter", "winget", "chrome", "google-chrome", "qq", "chat", "js", "qjs",
+    "node", "useradd", "userdel", "passwd", "su", "sudo", "lock", "audit",
 ];
 
 const EXTRA_BUILTINS: [&str; 6] = ["spotlight", "ffprobe", "echo", "clear", "reboot", "poweroff"];
@@ -139,7 +140,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v23.0.0 Native Multimedia + Zero-Trust Commercial OS)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v24.0.0 Universal Codec & Zero-Trust Commercial OS)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -759,7 +760,7 @@ impl TerminalState {
                     color::TERM_CYAN,
                 ));
                 out.push((
-                    String::from("Cross : sw_vers, uname, neofetch, open, play, mediainfo, chrome, qq, brew, apt, winget, trash, wallpaper, ui"),
+                    String::from("Cross : sw_vers, uname, neofetch, open, play, codec, mediainfo, chrome, qq, brew, apt, winget, wallpaper, ui"),
                     color::TERM_GREEN,
                 ));
                 out.push((
@@ -1462,13 +1463,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 23.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 24.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("23.0.0"), color::TERM_GREEN));
+                    out.push((String::from("24.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1478,9 +1479,9 @@ impl TerminalState {
                 }
             }
             "sw_vers" => {
-                out.push((String::from("ProductName:    WMOS Sequoia Native Multimedia & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 23.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M2300"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductName:    WMOS Sequoia Universal Media & Zero-Trust OS"), color::TERM_CYAN));
+                out.push((String::from("ProductVersion: 24.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M2400"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1597,8 +1598,9 @@ impl TerminalState {
                     "proctest" => "proctest - run /disk/bin/proc_test.elf verifying POSIX pipe, dup, child spawn & wait4",
                     "lsusb" => "lsusb - inspect PCIe USB 3.0 xHCI host controller and enumerated USB devices",
                     "audio" => "audio [info|beep [hz]|chime|vol <0..100>|mute|unmute] - control Intel HDA/AC97 audio",
-                    "play" | "media" => "play [--decode] [path|list] - play MP4(H.264/MJPEG), AVI, MOV, GIF, WAV & 4K photos",
+                    "play" | "media" => "play [--decode] [path|list] - play MP4/MKV/WebM/AVI/MOV/GIF/MP3/WAV/WebP & 4K photos",
                     "mediainfo" | "ffprobe" => "mediainfo <path> - probe container, video/audio codec, resolution, fps & duration",
+                    "codec" => "codec [list|install <id>|install-file <elf> <id>|pull <url> <id>|rm <id>] - manage Ring-3 codec plugins",
                     _ => "POSIX + macOS + Rust no_std microkernel shell; supports |, >, >>, ;, &&, $VAR, ~",
                 };
                 out.push((format!("MAN(1) {}: {}", topic, desc), color::TERM_CYAN));
@@ -1611,7 +1613,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v23.0.0 x86_64 (Native Media + Zero-Trust)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v24.0.0 x86_64 (Universal Codecs + Zero-Trust)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -1770,7 +1772,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v23.0.0 | Arch: x86_64 SMP (H.264 MP4/AVI/GIF/WAV + 4K Photos + Ed25519 + WebPKI CA + xHCI + HDA + TLS 1.3)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v24.0.0 | Arch: x86_64 SMP (Universal FFmpeg Codec Plugins + MP4/MKV/WebM/HEVC/VP9/AAC/MP3/WebP + Zero-Trust)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2532,9 +2534,10 @@ impl TerminalState {
                     let items = media::list_library();
                     out.push((
                         format!(
-                            "Media Library ({} items) | H.264 Ring-3 decoder: {}",
+                            "Media Library ({} items) | Core H.264: {} | FFmpeg Plugin: {}",
                             items.len(),
-                            if media::h264_decoder_available() { "READY (/disk/bin/h264dec.elf)" } else { "NOT FOUND" }
+                            if media::h264_decoder_available() { "READY" } else { "MISSING" },
+                            if codec::has_universal_video() { "INSTALLED" } else { "AVAILABLE (codec install ffmpeg-universal)" }
                         ),
                         color::TERM_CYAN,
                     ));
@@ -2548,11 +2551,12 @@ impl TerminalState {
                 }
                 if args[0] == "--decode" || args[0] == "decode" {
                     let Some(target) = args.get(1) else {
-                        out.push((String::from("Usage: play --decode <path>"), color::TERM_AMBER));
+                        out.push((String::from("Usage: play --decode <path> [start_ms]"), color::TERM_AMBER));
                         return (out, false, ShellAction::None);
                     };
+                    let start_ms = args.get(2).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
                     let abs = self.resolve_path(target);
-                    match media::decode_path(&abs, 24) {
+                    match media::decode_path_ex(&abs, 24, start_ms) {
                         Ok(DecodedMedia::Video { probe, width, height, frames, audio }) => {
                             out.push((
                                 format!(
@@ -2565,7 +2569,7 @@ impl TerminalState {
                             if let Some(a) = audio {
                                 let _ = media::play_audio_track(&a);
                                 out.push((
-                                    format!("Audio Track: {}Hz {}ch {}ms (HDA DMA)", a.sample_rate, a.channels, a.duration_ms),
+                                    format!("Audio Track: {} {}Hz {}ch {}ms (HDA DMA)", probe.audio_codec, a.sample_rate, a.channels, a.duration_ms),
                                     color::TERM_CYAN,
                                 ));
                             }
@@ -2592,7 +2596,18 @@ impl TerminalState {
                             ));
                             return (out, true, ShellAction::None);
                         }
-                        Err(e) => {
+                        Err(MediaError::PluginRequired { plugin_id, codec_desc, .. }) => {
+                            out.push((
+                                format!("Codec plugin required for {} ({}): {}", abs, codec_desc, plugin_id),
+                                color::TERM_AMBER,
+                            ));
+                            out.push((
+                                format!("Install now: codec install {}  (or click [Install Plugin] in Media Player)", plugin_id),
+                                color::TERM_CYAN,
+                            ));
+                            return (out, false, ShellAction::None);
+                        }
+                        Err(MediaError::Failed(e)) => {
                             out.push((format!("play --decode {}: {}", abs, e), color::DOT_RED));
                             return (out, false, ShellAction::None);
                         }
@@ -2636,6 +2651,113 @@ impl TerminalState {
                     }
                     Err(e) => {
                         out.push((format!("mediainfo: {}: {}", abs, e), color::DOT_RED));
+                        return (out, false, ShellAction::None);
+                    }
+                }
+            }
+            "codec" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("list");
+                match sub {
+                    "list" | "ls" | "status" => {
+                        let inst = codec::installed();
+                        out.push((
+                            format!(
+                                "WMOS Media Codec Plugins (installed {}/{} | repo ELF: {})",
+                                inst.len(),
+                                codec::catalog().len(),
+                                if codec::universal_plugin_available_in_repo() { "READY" } else { "OFFLINE" }
+                            ),
+                            color::TERM_CYAN,
+                        ));
+                        for spec in codec::catalog() {
+                            let on = codec::is_installed(spec.id);
+                            let tag = if spec.builtin {
+                                "BUILTIN  "
+                            } else if on {
+                                "INSTALLED"
+                            } else {
+                                "AVAILABLE"
+                            };
+                            out.push((
+                                format!("  [{}] {:17} v{:8} - {}", tag, spec.id, spec.version, spec.name),
+                                if on { color::TERM_GREEN } else { color::TEXT_PRIMARY },
+                            ));
+                            out.push((format!("      Formats: {}", spec.formats), color::TEXT_MUTED));
+                        }
+                    }
+                    "install" | "add" => {
+                        let target = args.get(1).map(|s| s.as_str()).unwrap_or("ffmpeg-universal");
+                        match codec::install(target) {
+                            Ok(c) => {
+                                out.push((
+                                    format!(
+                                        "Installed codec plugin '{}' ({} v{}, {} KiB, sha256={}..)",
+                                        c.id, c.name, c.version, c.size_bytes / 1024, c.sha256_prefix
+                                    ),
+                                    color::TERM_GREEN,
+                                ));
+                                return (out, true, ShellAction::RefreshDesktop);
+                            }
+                            Err(e) => {
+                                out.push((format!("codec install {}: {}", target, e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "install-file" => {
+                        if args.len() < 3 {
+                            out.push((String::from("Usage: codec install-file <elf_path> <plugin_id>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        }
+                        let abs = self.resolve_path(&args[1]);
+                        match codec::install_from_file(&abs, &args[2]) {
+                            Ok(c) => {
+                                out.push((
+                                    format!("Installed external codec '{}' from /{} ({} KiB)", c.id, c.elf_path, c.size_bytes / 1024),
+                                    color::TERM_GREEN,
+                                ));
+                            }
+                            Err(e) => {
+                                out.push((format!("codec install-file: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "pull" => {
+                        if args.len() < 3 {
+                            out.push((String::from("Usage: codec pull <http(s)://url/plugin.elf> <plugin_id>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        }
+                        match codec::pull_from_url(&args[1], &args[2]) {
+                            Ok(c) => {
+                                out.push((
+                                    format!("Downloaded & installed codec '{}' ({} KiB, sha256={}..)", c.id, c.size_bytes / 1024, c.sha256_prefix),
+                                    color::TERM_GREEN,
+                                ));
+                            }
+                            Err(e) => {
+                                out.push((format!("codec pull: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "rm" | "remove" | "uninstall" => {
+                        let Some(target) = args.get(1) else {
+                            out.push((String::from("Usage: codec rm <plugin_id>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        match codec::remove(target) {
+                            Ok(id) => {
+                                out.push((format!("Removed codec plugin '{}'", id), color::TERM_AMBER));
+                            }
+                            Err(e) => {
+                                out.push((format!("codec rm: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    _ => {
+                        out.push((String::from("Usage: codec <list|install <id>|install-file <elf> <id>|pull <url> <id>|rm <id>>"), color::TERM_AMBER));
                         return (out, false, ShellAction::None);
                     }
                 }
@@ -5004,8 +5126,8 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v23.0.0 - Native Multimedia & Enterprise Zero-Trust Commercial OS (H.264 MP4/AVI/GIF/WAV + 4K Photos + Ed25519 + WebPKI CA)"), color::TERM_CYAN));
-                out.push((String::from("Ring-3 H.264/AVC Decoder | Intel HDA 48kHz Stereo PCM | PCIe xHCI USB | Multi-Proc POSIX & SMP | QuickJS ES2023"), color::TEXT_MUTED));
+                out.push((String::from("wmos v24.0.0 - Universal Codec Multimedia & Zero-Trust Commercial OS (FFmpeg Ring-3 Plugin + H.264/HEVC/VP9/AAC/MP3/WebP)"), color::TERM_CYAN));
+                out.push((String::from("Pluggable Ring-3 Codecs | Intel HDA 48kHz Stereo PCM | PCIe xHCI USB | Multi-Proc POSIX & SMP | QuickJS ES2023"), color::TEXT_MUTED));
             }
             "reboot" => {
                 self.push_line("Rebooting system", color::TERM_AMBER);

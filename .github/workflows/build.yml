@@ -20,7 +20,7 @@ jobs:
       - name: Install build and virtualization tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y xorriso mtools gdisk qemu-utils qemu-system-x86 ovmf build-essential openssl python3 ffmpeg
+          sudo apt-get install -y xorriso mtools gdisk qemu-utils qemu-system-x86 ovmf build-essential openssl python3 ffmpeg libjpeg-turbo-progs
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -31,6 +31,14 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "kernel -> target"
+
+      - name: Cache baseline x86-64-v1 musl and FFmpeg static libs
+        uses: actions/cache@v4
+        with:
+          path: |
+            musl-v1/out
+            ffmpeg-v1/out
+          key: ${{ runner.os }}-wmos-musl125-ffmpeg71-v1
 
       - name: Build wmos kernel
         working-directory: kernel

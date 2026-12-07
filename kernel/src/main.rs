@@ -67,7 +67,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v23.0.0)");
+    serial_println!("[wmos] boot ok (v24.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -318,6 +318,7 @@ pub extern "C" fn kmain() -> ! {
     serial_println!("[wmos] jpeg ok");
     assert!(gfx::gif::self_test(), "GIF self-test failed");
     serial_println!("[wmos] gif ok");
+    gfx::codec::init();
     gfx::i18n::init();
     gfx::wallpaper::set_display_dims(summary.fb.width, summary.fb.height);
     gfx::wallpaper::init();

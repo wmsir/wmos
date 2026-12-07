@@ -202,7 +202,7 @@ def run_http_server() -> None:
             elif req_path == "/fleet/signage.txt":
                 body = (
                     b"WMOS Smart Kiosk Display\n"
-                    b"Welcome to WMOS v23.0.0 Native Multimedia & Zero-Trust Signage!\n"
+                    b"Welcome to WMOS v24.0.0 Universal Multimedia & Zero-Trust Signage!\n"
                     b"Ed25519 OTA, WebPKI CA TLS 1.3, QQ E2EE, xHCI/HDA & SMP online.\n"
                 )
                 hdr = (
@@ -485,7 +485,7 @@ def run_qq_wan_server() -> None:
         conn, _ = srv.accept()
         def _handle(c: socket.socket) -> None:
             with c:
-                c.settimeout(90.0)
+                c.settimeout(180.0)
                 buf = bytearray()
                 nick = "Guest"
                 try:
@@ -609,8 +609,8 @@ def run_https_server() -> None:
                 req_path = parts[1] if len(parts) >= 2 else "/"
                 if req_path == "/secure.html":
                     body = (
-                        b"<!doctype html><html><head><title>WMOS v23.0.0 Native Media + Zero-Trust HTTPS</title></head><body>"
-                        b"<h1>WMOS v23.0.0 Native Multimedia &amp; Zero-Trust HTTPS (H.264 MP4 + TLS 1.3)</h1>"
+                        b"<!doctype html><html><head><title>WMOS v24.0.0 Universal Codecs + Zero-Trust HTTPS</title></head><body>"
+                        b"<h1>WMOS v24.0.0 Universal Multimedia &amp; Zero-Trust HTTPS (FFmpeg Plugin + TLS 1.3)</h1>"
                         b"<p>Pure-Rust Ed25519 + WebPKI Root CA Chain, Signed OTA, QQ X25519/ChaCha20 E2EE, xHCI/HDA &amp; SMP.</p>"
                         b"<script>"
                         b"const vals = [2, 3, 4].map(n => n * n);"
@@ -625,7 +625,7 @@ def run_https_server() -> None:
                     )
                     ctype = "text/html; charset=utf-8"
                 else:
-                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"media":"h264-mp4","os":"WMOS v23.0.0"}\n'
+                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"media":"ffmpeg-universal","os":"WMOS v24.0.0"}\n'
                     ctype = "application/json"
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
@@ -922,7 +922,7 @@ if os.path.exists(sock_path):
             "winget install /home/wmos/Downloads/ChromeSetup.exe",
             "dpkg -l",
             "xdg-open /home/wmos/Downloads/sample.desktop",
-            "osascript -e display notification WMOS_v23_Media",
+            "osascript -e display notification WMOS_v24_Codecs",
             "desktop tile right",
             "launchpad",
             "launchpad",
@@ -938,7 +938,7 @@ if os.path.exists(sock_path):
             "write old.tmp cleanup",
             "trash put old.tmp",
             "mkdir /disk/projects",
-            "write /disk/projects/commercial_note.txt wmos-v23-lfn-ok",
+            "write /disk/projects/commercial_note.txt wmos-v24-lfn-ok",
             "cat /disk/projects/commercial_note.txt",
             "useradd alice pass123",
             "sudo id",
@@ -959,11 +959,24 @@ if os.path.exists(sock_path):
             "play --decode /disk/Media/chime.wav",
             "play --decode /home/wmos/Movies/aurora_anim.gif",
             "play --decode /home/wmos/Pictures/sequoia_4k.jpg",
+            "play --decode /disk/Media/high_aac.mp4",
+            "play --decode /disk/Media/music.mp3",
+            "play --decode /disk/Media/photo_pro.webp",
+            "codec list",
+            "codec install ffmpeg-universal",
+            "mediainfo /disk/Media/high_aac.mp4",
+            "play --decode /disk/Media/high_aac.mp4",
+            "play --decode /disk/Media/hevc_clip.mp4",
+            "play --decode /disk/Media/cinema.mkv",
+            "play --decode /disk/Media/web_vp9.webm",
+            "play --decode /disk/Media/music.mp3",
+            "play --decode /disk/Media/photo_pro.webp",
+            "play --decode /disk/Media/prog_photo.jpg",
             "lock",
         ):
             send_command(s, cmd)
 
-        lock_deadline = time.monotonic() + 55.0
+        lock_deadline = time.monotonic() + 125.0
         while time.monotonic() < lock_deadline:
             if os.path.exists(uefi_log_path):
                 with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
@@ -1003,7 +1016,7 @@ if os.path.exists(sock_path):
         # Type real HTTPS TLS 1.3 URL directly into Chrome's auto-focused Omnibox (NOT Terminal!)
         send_command(s, "https://wmos.test:18443/secure.html")
 
-        deadline = time.monotonic() + 75.0
+        deadline = time.monotonic() + 120.0
         while time.monotonic() < deadline:
             if os.path.exists(uefi_log_path):
                 with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
@@ -1105,11 +1118,22 @@ if os.path.exists(sock_path):
                         and "[wmos] media audio ok sr=44100 ch=2" in content
                         and "[wmos] media decode ok format=GIF codec=GIF89a-Anim" in content
                         and "[wmos] media decode ok format=JPEG codec=JPEG 3840x2160" in content
+                        and "[wmos] media plugin required id=ffmpeg-universal path=/disk/Media/high_aac.mp4" in content
+                        and "[wmos] media plugin required id=codec-audio-hd path=/disk/Media/music.mp3" in content
+                        and "[wmos] media plugin required id=codec-webp-pro path=/disk/Media/photo_pro.webp" in content
+                        and "[wmos] codec install ffmpeg-universal ok" in content
+                        and "[wmos] media decode ok plugin=ffmpeg-universal format=MP4 codec=H.264 High acodec=AAC" in content
+                        and "[wmos] media decode ok plugin=ffmpeg-universal format=MP4 codec=H.265/HEVC" in content
+                        and "[wmos] media decode ok plugin=ffmpeg-universal format=MKV" in content
+                        and "[wmos] media decode ok plugin=ffmpeg-universal format=WebM codec=VP9 acodec=Opus" in content
+                        and "[wmos] media decode ok plugin=ffmpeg-universal format=MP3 codec=MP3" in content
+                        and "[wmos] media decode ok plugin=ffmpeg-universal format=WebP codec=WebP" in content
+                        and "[wmos] media decode ok plugin=ffmpeg-universal format=JPEG codec=JPEG-Prog" in content
                     ):
                         break
             time.sleep(0.1)
 
-        # Switch via F2 to Terminal, launch live macOS Media Player playing real H.264 MP4, and capture desktop screenshot!
+        # Switch via F2 to Terminal, launch live macOS Media Player playing real H.264 High + AAC MP4 via FFmpeg plugin, and capture desktop screenshot!
         send_mon(s, b"sendkey f2")
         time.sleep(0.35)
         send_mon(s, b"sendkey f2")
@@ -1122,12 +1146,12 @@ if os.path.exists(sock_path):
             time.sleep(0.1)
         time.sleep(0.25)
 
-        send_command(s, "play /disk/Media/demo_h264.mp4")
-        media_open_deadline = time.monotonic() + 25.0
+        send_command(s, "play /disk/Media/high_aac.mp4")
+        media_open_deadline = time.monotonic() + 30.0
         while time.monotonic() < media_open_deadline:
             if os.path.exists(uefi_log_path):
                 with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
-                    if "[wmos] player open video path=/disk/Media/demo_h264.mp4 codec=H.264/AVC" in lf.read():
+                    if "[wmos] player open video path=/disk/Media/high_aac.mp4 codec=H.264 High" in lf.read():
                         break
             time.sleep(0.1)
         time.sleep(1.0)
@@ -1322,6 +1346,7 @@ assert_log() {
         "[wmos] png ok"
         "[wmos] jpeg ok"
         "[wmos] gif ok"
+        "[wmos] codec ok catalog=4 installed="
         "[wmos] locale ok"
         "[wmos] wallpaper ok"
         "[wmos] shortcuts ok"
@@ -1514,7 +1539,18 @@ for uefi_marker in \
     "[wmos] media audio ok sr=44100 ch=2" \
     "[wmos] media decode ok format=GIF codec=GIF89a-Anim" \
     "[wmos] media decode ok format=JPEG codec=JPEG 3840x2160" \
-    "[wmos] player open video path=/disk/Media/demo_h264.mp4 codec=H.264/AVC" \
+    "[wmos] media plugin required id=ffmpeg-universal path=/disk/Media/high_aac.mp4" \
+    "[wmos] media plugin required id=codec-audio-hd path=/disk/Media/music.mp3" \
+    "[wmos] media plugin required id=codec-webp-pro path=/disk/Media/photo_pro.webp" \
+    "[wmos] codec install ffmpeg-universal ok" \
+    "[wmos] media decode ok plugin=ffmpeg-universal format=MP4 codec=H.264 High acodec=AAC" \
+    "[wmos] media decode ok plugin=ffmpeg-universal format=MP4 codec=H.265/HEVC" \
+    "[wmos] media decode ok plugin=ffmpeg-universal format=MKV" \
+    "[wmos] media decode ok plugin=ffmpeg-universal format=WebM codec=VP9 acodec=Opus" \
+    "[wmos] media decode ok plugin=ffmpeg-universal format=MP3 codec=MP3" \
+    "[wmos] media decode ok plugin=ffmpeg-universal format=WebP codec=WebP" \
+    "[wmos] media decode ok plugin=ffmpeg-universal format=JPEG codec=JPEG-Prog" \
+    "[wmos] player open video path=/disk/Media/high_aac.mp4 codec=H.264 High" \
     "[wmos] kiosk ro=on" \
     "[wmos] fs write blocked (ro)" \
     "[wmos] kiosk mode=on"
@@ -1577,7 +1613,7 @@ if ! echo "${mtype_out}" | grep -qF "hello-v4"; then
 fi
 mtype_lfn="$(mtype -i dist/wmos-persist-test.img@@2M ::/projects/commercial_note.txt)"
 echo "mtype ::/projects/commercial_note.txt => ${mtype_lfn}"
-if ! echo "${mtype_lfn}" | grep -qF "wmos-v23-lfn-ok"; then
+if ! echo "${mtype_lfn}" | grep -qF "wmos-v24-lfn-ok"; then
     echo "ERROR: FAT32 nested VFAT LFN verification failed for ::/projects/commercial_note.txt" >&2
     exit 1
 fi
@@ -1852,7 +1888,8 @@ for reboot_marker in \
     "[wmos] fs cat disk/persist.txt ok" \
     "[wmos] fs cat disk/projects/commercial_note.txt ok" \
     "[wmos] locale ok lang=zh_CN.UTF-8" \
-    "[wmos] pkg ok catalog=11 installed=5" \
+    "[wmos] pkg ok catalog=12 installed=5" \
+    "[wmos] codec ok catalog=4 installed=2" \
     "[wmos] wallpaper ok source=home/wmos/Pictures/sequoia_4k.jpg" \
     "[wmos] shortcuts ok built_in=4 user=3" \
     "[wmos] ca list count=5" \
@@ -1878,8 +1915,8 @@ do
 done
 
 echo "=== Verification Summary ==="
-echo "BIOS log: PASSED (all 41 required markers present, no PANIC/EXCEPTION)"
-echo "UEFI Boot #1 log: PASSED (all 41 + H.264 MP4/MJPEG/AVI/GIF/WAV/4K Media Player + Ed25519/WebPKI CA + QQ E2EE + xHCI/HDA + 4-Core SMP + TLS 1.3 + QuickJS + Kiosk markers present)"
+echo "BIOS log: PASSED (all 42 required markers present, no PANIC/EXCEPTION)"
+echo "UEFI Boot #1 log: PASSED (all 42 + Universal FFmpeg Codec Plugin [H.264 High/HEVC/VP9/MKV/WebM/AAC/MP3/WebP/Prog-JPEG] + Ed25519/WebPKI CA + QQ E2EE + xHCI/HDA + 4-Core SMP + TLS 1.3 + QuickJS + Kiosk markers present)"
 echo "Mock IoT Hub log: PASSED (Ed25519 CA TLS 1.3, Signed OTA, Zero-Knowledge QQ E2EE ciphertext-only relay, HTTP, DNS A, Telnet, MQTT, Modbus, Fleet signage verified)"
 echo "mtools check: PASSED (::/PERSIST.TXT + nested VFAT LFN ::/projects/commercial_note.txt + ::/users.cfg verified)"
 echo "UEFI Boot #2 (cold reboot + CA persistence + Zero-Trust HMAC :8080 + Python Agent SDK): PASSED (tier=PRO, ca_roots.cfg & FAT32 LFN persisted, 401 deny + HMAC allow verified)"

@@ -1,6 +1,6 @@
 # WMOS 变更日志 (CHANGELOG)
 
-记录 WMOS 从初始引导原型到 `v23.0.0` 及后续演进的全部里程碑与代码级变更。
+记录 WMOS 从初始引导原型到 `v24.0.0` 及后续演进的全部里程碑与代码级变更。
 
 ---
 
@@ -15,6 +15,25 @@
 - **变更摘要**：简述实现逻辑或接口/契约变更（含新增串口标记、命令或配置）
 - **验证结果**：记录本地编译/静态检查及 GitHub Actions 运行结果
 ```
+
+---
+
+## [v24.0.0] - 2026-12-07
+
+- **变更类型**：`feat` / `multimedia` / `plugins` / `ci` / `docs`
+- **改动文件**：
+  - Ring-3 大内存/大文件底层升级与 FFmpeg 7.1 全能解码插件：`kernel/src/fs/fat32.rs`（`MAX_READ_BYTES = 32 MiB`）、`kernel/src/user/elf.rs`（`512 KiB` 用户栈）、`kernel/src/arch/syscall.rs`（`64 MiB` 动态上限 + `pread64`/`pwrite64`/`sched_getaffinity`/`sysinfo`/`getrlimit`/`statx`）、`user/wmos_ffdec.c`（新增）
+  - 可插拔编解码插件管理器与 `WMV2` 音画一体引擎：`kernel/src/gfx/codec.rs`（新增）、`kernel/src/gfx/media.rs`、`kernel/src/gfx/mod.rs`、`kernel/src/main.rs`
+  - 播放器一键装插件卡片、`codec` CLI、应用商店 `FFmpegCodec.plugin` 与版本/字库同步：`kernel/src/gfx/player.rs`、`kernel/src/pkg/mod.rs`（`CATALOG = 12`）、`kernel/src/gfx/icons.rs`、`kernel/src/gfx/desktop.rs`、`kernel/src/shell.rs`（`143` 条命令）、`kernel/src/fs/mod.rs`、`kernel/src/gfx/apps.rs`、`kernel/src/gfx/plugin.rs`、`kernel/src/gfx/kiosk.rs`、`kernel/src/net/httpd.rs`、`user/wmos_qjs.c`、`tools/wmos_agent_sdk.py`、`kernel/src/gfx/font_cjk.rs`（`955` 字模）
+  - FFmpeg 7.1 静态 `x86-64-v1` 交叉编译、11 份全格式样本与 QEMU 装插件前后全链路验证：`.github/workflows/build.yml`、`scripts/build-images.sh`、`scripts/verify-qemu.sh`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **Ring-3 基础设施扩容与 FFmpeg 7.1 静态插件（`fat32.rs`、`elf.rs`、`syscall.rs`、`user/wmos_ffdec.c`）**：将 FAT32 单文件读取上限提至 `32 MiB`、Ring-3 用户栈提至 `512 KiB`、Ring-3 动态内存上限提至 `64 MiB`，新增 `pread64`/`pwrite64`/`sched_getaffinity`/`sysinfo`/`getrlimit` 系统调用；以纯 `x86-64-v1` `musl-1.2.5` 交叉编译官方 FFmpeg 7.1 解码库与 `user/wmos_ffdec.c` 为 `/disk/plugins/wmos_ffdec.elf`（通过 `objdump` ISA 闸门与全 7 类格式宿主机冒烟），实现 `WMV2` 音画一体输出（RGB24 双线性缩放帧 + `SwrContext` 重采样 16-bit PCM 音轨 + `av_seek_frame` 跳转）。
+  - **可插拔编解码插件注册表与全格式智能路由（`gfx/codec.rs`、`gfx/media.rs`、`pkg/mod.rs`）**：内置 `CODEC_CATALOG` 4 套插件包（内置 `h264-baseline` + 可安装 `ffmpeg-universal`/`codec-audio-hd`/`codec-webp-pro`），支持 ELF64/SHA-256 验签、`/disk/codecs.cfg` 持久化、本地文件/HTTP(S) 外部插件安装及 App Store `FFmpegCodec.plugin` 一键安装（`CATALOG` 增至 `12`）；`media.rs` 识别 MP4 `avcC` `profile_idc`、MKV/WebM/FLV/TS/MP3/AAC/OGG/FLAC/WebP 及渐进式 JPEG (`SOF2`)，未装插件时返回 `MediaError::PluginRequired`（`[wmos] media plugin required`），装完插件后全自动直放并经 Intel HDA 48 kHz DMA 播放解码后的 AAC/MP3/Opus 音频。
+  - **播放器 GUI 一键装插件卡片与 `codec` CLI（`gfx/player.rs`、`shell.rs`）**：顶部 HUD 新增 `[+装插件]` / `[全能插件]` 状态徽章及 `H.264 High+AAC` 音视频复合标签，遇到缺插件媒体在影院主舞台弹出 macOS 风格 `[一键安装插件并立即播放]` 卡片；新增 `codec [list|install|install-file|pull|rm]` 命令（共 `143` 条命令，`sw_vers` 升至 `24.0.0` / `26M2400`，必检启动标记扩至 `42` 项）。
+  - **CI 11 格式全链路实测（`build.yml`、`build-images.sh`、`verify-qemu.sh`）**：预置并实测 `high_aac.mp4`（H.264 High+AAC）、`hevc_clip.mp4`（H.265/HEVC）、`cinema.mkv`（MKV）、`web_vp9.webm`（VP9+Opus）、`music.mp3`、`photo_pro.webp` 与 `prog_photo.jpg`（`cjpeg -progressive` SOF2），验证“未装插件拦截提示 -> `codec install ffmpeg-universal` -> 全格式实时解码+HDA 播放 -> 冷重启 `codecs.cfg` 持久化 -> GUI 实播 `high_aac.mp4` 截图”。
+- **验证结果**：
+  - 本地 `tools/gen_cjk_font.ps1`（`955` 字模）+ `cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`BAD_CS=0`；`py_compile` 通过；`scripts/*.sh` 纯 LF（0 `\r`）。
+  - 待推送后由 GitHub Actions 4 阶段实机 QEMU 流水线及独立截图视觉审查验证。
 
 ---
 

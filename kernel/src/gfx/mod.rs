@@ -2,6 +2,7 @@ pub mod apps;
 pub mod browser;
 pub mod chat;
 pub mod clipboard;
+pub mod codec;
 pub mod color;
 pub mod desktop;
 pub mod fb;

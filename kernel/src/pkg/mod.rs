@@ -35,7 +35,7 @@ pub struct PkgSpec {
     pub launch_app_idx: Option<usize>,
 }
 
-pub const CATALOG: [PkgSpec; 11] = [
+pub const CATALOG: [PkgSpec; 12] = [
     PkgSpec {
         id: "hello-cli",
         bundle_name: "HelloApp.app",
@@ -171,12 +171,25 @@ pub const CATALOG: [PkgSpec; 11] = [
         bundle_name: "MediaPlayer.app",
         display_name: "Media Player",
         display_name_zh: "影音播放 Media",
-        version: "23.0.0",
+        version: "24.0.0",
         category: "Multimedia",
         size_kb: 64,
-        description: "Native MP4 (H.264/MJPEG), AVI, MOV, GIF, WAV & 4K Photo player",
-        description_zh: "原生 MP4(H.264)/AVI/GIF/WAV 视频音频与 4K 照片播放器",
+        description: "Universal MP4/MKV/WebM/AVI/MOV/GIF/MP3/WAV & 4K Photo player",
+        description_zh: "全能 MP4/MKV/WebM/AVI/GIF/MP3/WAV 与 4K 照片播放器",
         kind: PkgKind::BuiltinApp,
+        launch_app_idx: Some(11),
+    },
+    PkgSpec {
+        id: "codec-ffmpeg",
+        bundle_name: "FFmpegCodec.plugin",
+        display_name: "FFmpeg Codec Pack",
+        display_name_zh: "FFmpeg 全能解码插件",
+        version: "7.1.0",
+        category: "Multimedia",
+        size_kb: 5120,
+        description: "Universal H.264 High/HEVC/VP9/MKV/WebM/AAC/MP3/WebP Ring-3 plugin",
+        description_zh: "全能 H.264 High/HEVC/VP9/MKV/WebM/AAC/MP3/WebP 解码插件",
+        kind: PkgKind::Utility,
         launch_app_idx: Some(11),
     },
 ];
@@ -279,6 +292,19 @@ fn find_spec(id_or_bundle: &str) -> Option<&'static PkgSpec> {
         .unwrap_or_else(|| id_or_bundle.trim().trim_start_matches('/'))
         .trim_end_matches('/');
     let low = clean.to_ascii_lowercase();
+    if matches!(
+        low.as_str(),
+        "codec-ffmpeg"
+            | "ffmpeg"
+            | "ffmpeg-universal"
+            | "wmos-codec-ffmpeg"
+            | "ffmpegcodec"
+            | "ffmpegcodec.plugin"
+            | "codecs"
+            | "ubuntu-restricted-extras"
+    ) {
+        return CATALOG.iter().find(|s| s.id == "codec-ffmpeg");
+    }
     if matches!(
         low.as_str(),
         "wmos-media" | "media" | "mediaplayer" | "mediaplayer.app" | "quicktime" | "vlc" | "mpv" | "player"
@@ -464,6 +490,9 @@ pub fn init() {
             if let Some(spec) = find_spec(id) {
                 if !is_installed(spec.id) {
                     materialize_bundle(spec);
+    if spec.id == "codec-ffmpeg" {
+        let _ = crate::gfx::codec::install("ffmpeg-universal");
+    }
                     let entry = InstalledPkg {
                         id: String::from(spec.id),
                         bundle_name: String::from(spec.bundle_name),
@@ -497,6 +526,9 @@ pub fn install(id: &str) -> Result<InstalledPkg, &'static str> {
     }
 
     materialize_bundle(spec);
+    if spec.id == "codec-ffmpeg" {
+        let _ = crate::gfx::codec::install("ffmpeg-universal");
+    }
     let entry = InstalledPkg {
         id: String::from(spec.id),
         bundle_name: String::from(spec.bundle_name),
@@ -659,6 +691,9 @@ pub fn install_from_file(path: &str, name_opt: Option<&str>) -> Result<Installed
         let bundle_name = String::from(spec.bundle_name);
         let bundle_dir = format!("Applications/{}", bundle_name);
         materialize_bundle(spec);
+    if spec.id == "codec-ffmpeg" {
+        let _ = crate::gfx::codec::install("ffmpeg-universal");
+    }
         if is_elf {
             fs::write(&format!("{}/bin/main.elf", bundle_dir), &bytes)?;
         } else {
@@ -897,6 +932,7 @@ pub fn launch(id_or_bundle: &str) -> Result<LaunchResult, &'static str> {
             ))
         }
         "google-chrome" => LaunchResult::OpenApp(9),
+        "codec-ffmpeg" | "wmos-media" => LaunchResult::OpenApp(11),
         _ => {
             let custom_bin = format!("{}/bin/main.elf", pkg_entry.bundle_path);
             if let Some(bytes) = fs::read(&custom_bin) {

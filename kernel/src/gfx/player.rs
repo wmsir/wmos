@@ -11,9 +11,10 @@ use alloc::vec::Vec;
 use crate::arch::pit;
 use crate::drivers::audio;
 use crate::drivers::keyboard::KeyEvent;
+use crate::gfx::codec;
 use crate::gfx::color::{self, Color, ThemePalette};
 use crate::gfx::fb::Framebuffer;
-use crate::gfx::media::{self, DecodedMedia, MediaKind, MediaLibraryEntry};
+use crate::gfx::media::{self, DecodedMedia, MediaError, MediaKind, MediaLibraryEntry};
 use crate::gfx::ui::{BORDER_W, Window};
 use crate::gfx::{font, i18n};
 use crate::serial_println;
@@ -44,7 +45,15 @@ enum ClickTarget {
     SetWallpaper,
     ToggleMute,
     ReplayAudio,
+    InstallPlugin(&'static str),
     ScrubBar(usize, usize), // (bar_x, bar_w)
+}
+
+#[derive(Clone)]
+struct PendingPlugin {
+    plugin_id: &'static str,
+    codec_desc: String,
+    path: String,
 }
 
 struct ClickRegion {
@@ -68,6 +77,7 @@ pub struct MediaPlayerApp {
     scroll_idx: usize,
     selected_path: String,
     active: Option<DecodedMedia>,
+    pending_plugin: Option<PendingPlugin>,
     frame_idx: usize,
     playing: bool,
     looping: bool,
@@ -88,6 +98,7 @@ impl MediaPlayerApp {
             scroll_idx: 0,
             selected_path: String::new(),
             active: None,
+            pending_plugin: None,
             frame_idx: 0,
             playing: true,
             looping: true,
@@ -117,9 +128,32 @@ impl MediaPlayerApp {
         }
     }
 
-    pub fn open_path(&mut self, path: &str) -> Result<String, &'static str> {
+    pub fn open_path(&mut self, path: &str) -> Result<String, String> {
         self.library = media::list_library();
-        let decoded = media::decode_path(path, 36)?;
+        self.selected_path = String::from(path);
+        let decoded = match media::decode_path(path, 28) {
+            Ok(d) => {
+                self.pending_plugin = None;
+                d
+            }
+            Err(MediaError::PluginRequired { plugin_id, codec_desc, path: p }) => {
+                self.active = None;
+                self.playing = false;
+                let msg = format!("Requires plugin '{}': {}", plugin_id, codec_desc);
+                self.status_msg = msg.clone();
+                self.pending_plugin = Some(PendingPlugin {
+                    plugin_id,
+                    codec_desc,
+                    path: p,
+                });
+                return Err(msg);
+            }
+            Err(MediaError::Failed(e)) => {
+                self.pending_plugin = None;
+                self.status_msg = e.clone();
+                return Err(e);
+            }
+        };
         let summary = match &decoded {
             DecodedMedia::Video { probe, frames, audio: aud, .. } => {
                 if let Some(a) = aud {
@@ -157,12 +191,12 @@ impl MediaPlayerApp {
                 self.frame_idx = 0;
                 self.last_frame_tick = pit::ticks();
                 let msg = format!(
-                    "WAV PCM {}Hz {}ch ({}ms)",
-                    probe.sample_rate, probe.channels, probe.duration_ms
+                    "{} {}Hz {}ch ({}ms)",
+                    probe.codec, probe.sample_rate, probe.channels, probe.duration_ms
                 );
                 serial_println!(
-                    "[wmos] player open audio path={} sr={} ch={}",
-                    probe.path, probe.sample_rate, probe.channels
+                    "[wmos] player open audio path={} codec={} sr={} ch={}",
+                    probe.path, probe.codec, probe.sample_rate, probe.channels
                 );
                 msg
             }
@@ -270,7 +304,7 @@ impl MediaPlayerApp {
         };
         let target = self.library[idxs[next_pos]].path.clone();
         if let Err(e) = self.open_path(&target) {
-            self.status_msg = String::from(e);
+            self.status_msg = e;
         }
     }
 
@@ -355,14 +389,18 @@ impl MediaPlayerApp {
                     match self.open_path(&path) {
                         Ok(_) => (true, PlayerAction::None),
                         Err(e) => {
-                            self.status_msg = String::from(e);
-                            (
-                                true,
-                                PlayerAction::Notify(
-                                    String::from(i18n::tr("Media Player", "影音播放")),
-                                    String::from(e),
-                                ),
-                            )
+                            if self.pending_plugin.is_some() {
+                                (true, PlayerAction::None)
+                            } else {
+                                self.status_msg = e.clone();
+                                (
+                                    true,
+                                    PlayerAction::Notify(
+                                        String::from(i18n::tr("Media Player", "影音播放")),
+                                        e,
+                                    ),
+                                )
+                            }
                         }
                     }
                 } else {
@@ -418,6 +456,35 @@ impl MediaPlayerApp {
                     i18n::tr("Audio hardware standby", "音频设备待机")
                 });
                 (true, PlayerAction::None)
+            }
+            ClickTarget::InstallPlugin(pid) => {
+                match codec::install(pid) {
+                    Ok(installed) => {
+                        let retry_path = self
+                            .pending_plugin
+                            .take()
+                            .map(|p| p.path)
+                            .unwrap_or_else(|| self.selected_path.clone());
+                        if !retry_path.is_empty() {
+                            let _ = self.open_path(&retry_path);
+                        }
+                        let cname = if i18n::is_zh() { installed.name_zh } else { installed.name };
+                        (
+                            true,
+                            PlayerAction::Notify(
+                                String::from(i18n::tr("Codec Plugin Installed", "编解码插件已安装")),
+                                cname,
+                            ),
+                        )
+                    }
+                    Err(e) => (
+                        true,
+                        PlayerAction::Notify(
+                            String::from(i18n::tr("Plugin Install Failed", "插件安装失败")),
+                            String::from(e),
+                        ),
+                    ),
+                }
             }
             ClickTarget::ScrubBar(bx, bw) => {
                 if bw > 0 {
@@ -522,10 +589,11 @@ impl MediaPlayerApp {
                 fb.fill_rounded_rect(ox + 6, ry, SIDEBAR_W - 12, row_h, 6, rbg);
 
                 let badge_col = match e.ext.as_str() {
-                    "mp4" | "mov" | "m4v" | "h264" => Color::rgb(245, 72, 100),
-                    "avi" => Color::rgb(242, 154, 46),
+                    "mp4" | "mov" | "m4v" | "h264" | "hevc" | "h265" => Color::rgb(245, 72, 100),
+                    "mkv" | "webm" | "flv" | "ts" | "mts" | "mpg" | "ogv" | "3gp" => Color::rgb(108, 92, 231),
+                    "avi" | "wmv" => Color::rgb(242, 154, 46),
                     "gif" => Color::rgb(176, 98, 248),
-                    "wav" => Color::rgb(42, 188, 224),
+                    "wav" | "mp3" | "m4a" | "aac" | "ogg" | "opus" | "flac" | "ac3" => Color::rgb(42, 188, 224),
                     _ => Color::rgb(42, 196, 120),
                 };
                 let ext_up = e.ext.to_ascii_uppercase();
@@ -590,6 +658,35 @@ impl MediaPlayerApp {
         let is_photo = matches!(self.active, Some(DecodedMedia::Photo { .. }));
         let mut right_edge = stage_x + stage_w - 8;
 
+        // Right-side Codec Plugin status / 1-click install badge
+        let has_ff = codec::has_universal_video();
+        let plug_lbl = if has_ff {
+            i18n::tr("FFmpeg", "全能插件")
+        } else {
+            i18n::tr("+Codec", "+装插件")
+        };
+        let plug_w = (font::text_width(plug_lbl) + 12).max(48);
+        right_edge = right_edge.saturating_sub(plug_w);
+        fb.fill_rounded_rect(
+            right_edge,
+            oy + 5,
+            plug_w,
+            20,
+            5,
+            if has_ff { Color::rgb(24, 148, 96) } else { Color::rgb(218, 134, 24) },
+        );
+        fb.draw_str_centered(right_edge, oy + 10, plug_w, plug_lbl, color::WHITE, None);
+        if !has_ff {
+            self.clicks.push(ClickRegion {
+                x: right_edge,
+                y: oy + 5,
+                w: plug_w,
+                h: 20,
+                target: ClickTarget::InstallPlugin("ffmpeg-universal"),
+            });
+        }
+        right_edge = right_edge.saturating_sub(6);
+
         if is_photo {
             let bg_lbl = i18n::tr("Set BG", "设为壁纸");
             let bg_w = (font::text_width(bg_lbl) + 12).max(52);
@@ -624,7 +721,11 @@ impl MediaPlayerApp {
         if let Some(ref item) = self.active {
             let (badge_txt, badge_col, title_txt) = match item {
                 DecodedMedia::Video { probe, .. } => {
-                    let b = format!("{} {}", probe.container, probe.codec);
+                    let b = if probe.audio_codec != "none" && !probe.audio_codec.is_empty() {
+                        format!("{} {}+{}", probe.container, probe.codec, probe.audio_codec)
+                    } else {
+                        format!("{} {}", probe.container, probe.codec)
+                    };
                     let t = format!(
                         "{} ({}x{} @ {}fps)",
                         probe.path.rsplit('/').next().unwrap_or(&probe.path),
@@ -649,7 +750,7 @@ impl MediaPlayerApp {
                     (b, Color::rgb(34, 178, 108), t)
                 }
                 DecodedMedia::Audio { probe, .. } => {
-                    let b = String::from("WAV PCM");
+                    let b = format!("{} {}", probe.container, probe.codec);
                     let t = format!(
                         "{} ({}Hz {}ch)",
                         probe.path.rsplit('/').next().unwrap_or(&probe.path),
@@ -659,7 +760,7 @@ impl MediaPlayerApp {
                     (b, Color::rgb(42, 188, 224), t)
                 }
             };
-            let bw = (font::text_width(&badge_txt) + 12).min(116);
+            let bw = (font::text_width(&badge_txt) + 12).min(164);
             if hx + bw + 8 < right_edge {
                 fb.fill_rounded_rect(hx, oy + 6, bw, 18, 5, badge_col);
                 fb.draw_str_centered(hx, oy + 10, bw, &badge_txt, color::WHITE, None);
@@ -745,12 +846,49 @@ impl MediaPlayerApp {
                     }
                 }
                 None => {
-                    let hint = if zh {
-                        "WMOS 影音播放器 — 支持 MP4(H.264/MJPEG) / AVI / 动图 GIF / WAV / 4K 照片"
+                    if let Some(ref pend) = self.pending_plugin {
+                        let card_w = vp_w.saturating_sub(28).min(410);
+                        let card_h = vp_h.saturating_sub(18).min(196);
+                        let cx = vp_x + (vp_w.saturating_sub(card_w)) / 2;
+                        let cy = vp_y + (vp_h.saturating_sub(card_h)) / 2;
+                        fb.fill_rounded_rect(cx, cy, card_w, card_h, 12, Color::rgb(22, 26, 38));
+                        fb.draw_rounded_rect_outline(cx, cy, card_w, card_h, 12, Color::rgb(82, 98, 138));
+
+                        let title = i18n::tr("Codec Plugin Required", "需要安装解码插件");
+                        fb.draw_str_centered(cx + 12, cy + 16, card_w - 24, title, Color::rgb(255, 196, 78), None);
+
+                        let fname = pend.path.rsplit('/').next().unwrap_or(&pend.path);
+                        let info_line = format!("{}  [{}]", fname, pend.codec_desc);
+                        fb.draw_str_centered(cx + 12, cy + 40, card_w - 24, &info_line, color::WHITE, None);
+
+                        let spec_desc = codec::find_spec(pend.plugin_id)
+                            .map(|s| if zh { s.summary_zh } else { s.summary })
+                            .unwrap_or(pend.plugin_id);
+                        let pkg_line = format!("Plugin: {}", pend.plugin_id);
+                        fb.draw_str_centered(cx + 12, cy + 60, card_w - 24, &pkg_line, Color::rgb(138, 196, 255), None);
+                        fb.draw_str_clipped(cx + 14, cy + 80, card_w - 28, spec_desc, Color::rgb(164, 174, 196), None);
+
+                        let btn_lbl = i18n::tr("Install Codec Plugin & Play", "一键安装插件并立即播放");
+                        let btn_w = (font::text_width(btn_lbl) + 24).min(card_w - 32);
+                        let btn_x = cx + (card_w.saturating_sub(btn_w)) / 2;
+                        let btn_y = cy + card_h.saturating_sub(44);
+                        fb.fill_rounded_rect(btn_x, btn_y, btn_w, 28, 7, Color::rgb(26, 162, 102));
+                        fb.draw_str_centered(btn_x, btn_y + 9, btn_w, btn_lbl, color::WHITE, None);
+                        self.clicks.push(ClickRegion {
+                            x: btn_x,
+                            y: btn_y,
+                            w: btn_w,
+                            h: 28,
+                            target: ClickTarget::InstallPlugin(pend.plugin_id),
+                        });
                     } else {
-                        "WMOS Media Player — MP4 (H.264/MJPEG), AVI, Animated GIF, WAV & 4K Photos"
-                    };
-                    fb.draw_str_centered(vp_x, vp_y + vp_h / 2 - 6, vp_w, hint, Color::rgb(148, 160, 184), None);
+                        let hint = if zh {
+                            "WMOS 影音播放器 — 支持 MP4/MKV/WebM/AVI/GIF/MP3/WAV/WebP/4K 照片"
+                        } else {
+                            "WMOS Media Player — MP4/MKV/WebM/AVI/GIF/MP3/WAV/WebP & 4K Photos"
+                        };
+                        fb.draw_str_centered(vp_x, vp_y + vp_h / 2 - 6, vp_w, hint, Color::rgb(148, 160, 184), None);
+                    }
                 }
             }
         }

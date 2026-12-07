@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 
 use crate::drivers::audio;
 use crate::fs;
+use crate::gfx::codec;
 use crate::gfx::color::Color;
 use crate::gfx::{gif, jpeg, wallpaper};
 use crate::serial_println;
@@ -21,8 +22,26 @@ const H264_ELF_DISK: &str = "disk/bin/h264dec.elf";
 const H264_ELF_RAM: &str = "bin/h264dec.elf";
 const H264_TMP_OUT: &str = "/tmp/wmos_vdec.wmv1";
 const H264_TMP_FS: &str = "tmp/wmos_vdec.wmv1";
+const FFDEC_TMP_OUT: &str = "/tmp/wmos_vdec.wmv2";
+const FFDEC_TMP_FS: &str = "tmp/wmos_vdec.wmv2";
 const MAX_VIDEO_W: usize = 480;
 const MAX_VIDEO_H: usize = 270;
+
+#[derive(Clone)]
+pub enum MediaError {
+    PluginRequired {
+        plugin_id: &'static str,
+        codec_desc: String,
+        path: String,
+    },
+    Failed(String),
+}
+
+impl From<&'static str> for MediaError {
+    fn from(s: &'static str) -> Self {
+        Self::Failed(String::from(s))
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum MediaKind {
@@ -139,10 +158,78 @@ pub fn file_ext_lower(path: &str) -> String {
 
 pub fn classify_ext(ext: &str) -> Option<MediaKind> {
     match ext {
-        "mp4" | "mov" | "m4v" | "avi" | "h264" | "264" => Some(MediaKind::Video),
-        "wav" => Some(MediaKind::Audio),
-        "jpg" | "jpeg" | "png" | "gif" | "bmp" | "tga" | "ppm" => Some(MediaKind::Photo),
+        "mp4" | "mov" | "m4v" | "mkv" | "webm" | "avi" | "flv" | "ts" | "mts" | "mpg"
+        | "mpeg" | "ogv" | "3gp" | "wmv" | "h264" | "264" | "hevc" | "h265" => {
+            Some(MediaKind::Video)
+        }
+        "wav" | "mp3" | "m4a" | "aac" | "ogg" | "opus" | "flac" | "ac3" => Some(MediaKind::Audio),
+        "jpg" | "jpeg" | "png" | "gif" | "bmp" | "tga" | "ppm" | "webp" | "tif" | "tiff" => {
+            Some(MediaKind::Photo)
+        }
         _ => None,
+    }
+}
+
+fn is_progressive_jpeg(data: &[u8]) -> bool {
+    if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+        return false;
+    }
+    let mut pos = 2usize;
+    while pos + 4 <= data.len() {
+        while pos < data.len() && data[pos] != 0xFF {
+            pos += 1;
+        }
+        while pos < data.len() && data[pos] == 0xFF {
+            pos += 1;
+        }
+        if pos >= data.len() {
+            break;
+        }
+        let m = data[pos];
+        pos += 1;
+        if m == 0xC2 {
+            return true;
+        }
+        if m == 0xDA || m == 0xD9 {
+            break;
+        }
+        if m == 0x00 || m == 0x01 || (0xD0..=0xD7).contains(&m) {
+            continue;
+        }
+        if pos + 2 > data.len() {
+            break;
+        }
+        let seg_len = u16::from_be_bytes([data[pos], data[pos + 1]]) as usize;
+        if seg_len < 2 || pos + seg_len > data.len() {
+            break;
+        }
+        pos += seg_len;
+    }
+    false
+}
+
+fn is_webp_bytes(data: &[u8]) -> bool {
+    data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP"
+}
+
+fn is_ebml_bytes(data: &[u8]) -> bool {
+    data.len() >= 4 && data[0] == 0x1A && data[1] == 0x45 && data[2] == 0xDF && data[3] == 0xA3
+}
+
+fn is_flv_bytes(data: &[u8]) -> bool {
+    data.len() >= 4 && &data[0..3] == b"FLV"
+}
+
+fn avc_profile_name(idc: u8) -> &'static str {
+    match idc {
+        66 => "Baseline",
+        77 => "Main",
+        88 => "Extended",
+        100 => "High",
+        110 => "High10",
+        122 => "High422",
+        244 => "High444",
+        _ => "AVC",
     }
 }
 
@@ -234,6 +321,7 @@ struct Mp4TrackMeta {
     is_video: bool,
     is_audio: bool,
     codec: String,
+    avc_profile: u8,
     width: usize,
     height: usize,
     timescale: u32,
@@ -336,6 +424,13 @@ fn parse_mp4_stbl(stbl: &[u8], trk: &mut Mp4TrackMeta) {
                         if trk.is_video && esz >= 36 {
                             trk.width = rd_be16(entry, 32) as usize;
                             trk.height = rd_be16(entry, 34) as usize;
+                            if esz > 86 {
+                                for (sub_typ, sub_body) in iter_mp4_boxes(&entry[86..esz]) {
+                                    if &sub_typ == b"avcC" && sub_body.len() >= 2 {
+                                        trk.avc_profile = sub_body[1];
+                                    }
+                                }
+                            }
                         } else if trk.is_audio && esz >= 36 {
                             trk.channels = rd_be16(entry, 24).max(1);
                             trk.bits_per_sample = rd_be16(entry, 26);
@@ -717,6 +812,325 @@ fn decode_h264_via_ring3(
 }
 
 // ============================================================================
+// Ring-3 Universal FFmpeg Codec Plugin Bridge (/disk/plugins/wmos_ffdec.elf)
+// ============================================================================
+
+fn parse_cstr_fixed(raw: &[u8]) -> String {
+    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+    String::from_utf8_lossy(&raw[..end]).trim().into()
+}
+
+fn parse_kv_str<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let prefix = format!("{}=", key);
+    for tok in line.split_whitespace() {
+        if let Some(v) = tok.strip_prefix(&prefix) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn container_from_ext(ext: &str) -> &'static str {
+    match ext {
+        "mp4" | "m4v" => "MP4",
+        "mov" => "MOV",
+        "m4a" => "M4A",
+        "mkv" => "MKV",
+        "webm" => "WebM",
+        "avi" => "AVI",
+        "flv" => "FLV",
+        "ts" | "mts" => "MPEG-TS",
+        "mpg" | "mpeg" => "MPEG",
+        "ogv" | "ogg" => "OGG",
+        "3gp" => "3GP",
+        "wmv" => "WMV",
+        "mp3" => "MP3",
+        "aac" => "AAC",
+        "opus" => "Opus",
+        "flac" => "FLAC",
+        "wav" => "WAV",
+        "webp" => "WebP",
+        "jpg" | "jpeg" => "JPEG",
+        "png" => "PNG",
+        "tif" | "tiff" => "TIFF",
+        _ => "MEDIA",
+    }
+}
+
+fn probe_via_ffmpeg(abs_path: &str, file_bytes: usize) -> Result<MediaProbe, &'static str> {
+    let (_elf_path, elf_bytes) = codec::universal_elf_bytes()
+        .ok_or("Universal FFmpeg codec plugin not installed")?;
+    let args = ["wmos_ffdec", "--probe", abs_path];
+    let res = elf::run_elf_with_io(
+        &elf_bytes,
+        &args,
+        &[],
+        elf::SandboxPolicy::default_unrestricted(),
+        false,
+    )?;
+    if res.exit_code != 0 {
+        return Err("FFmpeg plugin probe failed");
+    }
+    let line = res
+        .stdout
+        .lines()
+        .find(|l| l.starts_with("FFPROBE_OK "))
+        .ok_or("Invalid FFmpeg probe output")?;
+
+    let container = String::from(parse_kv_str(line, "container").unwrap_or("MEDIA"));
+    let kind = match parse_kv_str(line, "kind").unwrap_or("video") {
+        "photo" => MediaKind::Photo,
+        "audio" => MediaKind::Audio,
+        _ => MediaKind::Video,
+    };
+    let vcodec = parse_kv_str(line, "vcodec").unwrap_or("unknown").replace('_', " ");
+    let acodec = parse_kv_str(line, "acodec").unwrap_or("none").replace('_', " ");
+    let width = parse_kv_str(line, "width").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let height = parse_kv_str(line, "height").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let fps = parse_kv_str(line, "fps").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let frame_count = parse_kv_str(line, "frames").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let duration_ms = parse_kv_str(line, "duration_ms").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let sample_rate = parse_kv_str(line, "sr").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let channels = parse_kv_str(line, "ch").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let primary_codec = if kind == MediaKind::Audio { acodec.clone() } else { vcodec };
+
+    let p = MediaProbe {
+        path: String::from(abs_path),
+        kind,
+        container,
+        codec: primary_codec,
+        width,
+        height,
+        fps,
+        frame_count,
+        duration_ms,
+        audio_codec: acodec,
+        sample_rate,
+        channels,
+        file_bytes,
+    };
+    serial_println!(
+        "[wmos] media probe ok plugin=ffmpeg-universal path={} container={} codec={} {}x{} fps={} audio={}",
+        p.path, p.container, p.codec, p.width, p.height, p.fps, p.audio_codec
+    );
+    Ok(p)
+}
+
+fn decode_via_ffmpeg(
+    abs_path: &str,
+    ext: &str,
+    file_bytes: usize,
+    max_frames: usize,
+    start_ms: u32,
+) -> Result<DecodedMedia, MediaError> {
+    let (_elf_path, elf_bytes) = codec::universal_elf_bytes().ok_or_else(|| {
+        MediaError::PluginRequired {
+            plugin_id: "ffmpeg-universal",
+            codec_desc: String::from("Universal Video/Audio/Photo"),
+            path: String::from(abs_path),
+        }
+    })?;
+
+    let mf_str = format!("{}", max_frames.clamp(1, 32));
+    let st_str = format!("{}", start_ms);
+    let args = [
+        "wmos_ffdec",
+        "--decode",
+        abs_path,
+        FFDEC_TMP_OUT,
+        mf_str.as_str(),
+        st_str.as_str(),
+    ];
+    let res = elf::run_elf_with_io(
+        &elf_bytes,
+        &args,
+        &[],
+        elf::SandboxPolicy::default_unrestricted(),
+        false,
+    )?;
+    if res.exit_code != 0 {
+        return Err(MediaError::Failed(String::from("Ring-3 FFmpeg codec plugin failed to decode stream")));
+    }
+
+    let pack = fs::read(FFDEC_TMP_FS)
+        .ok_or_else(|| MediaError::Failed(String::from("FFmpeg codec plugin produced no WMV2 output")))?;
+    let _ = fs::remove(FFDEC_TMP_FS);
+
+    if pack.len() < 68 || &pack[0..4] != b"WMV2" {
+        return Err(MediaError::Failed(String::from("Invalid WMV2 header from FFmpeg plugin")));
+    }
+    let out_w = rd_le16(&pack, 4) as usize;
+    let out_h = rd_le16(&pack, 6) as usize;
+    let fps = (rd_le16(&pack, 8) as u32).clamp(0, 60);
+    let frame_count = rd_le16(&pack, 10) as usize;
+    let dur_ms = rd_le32(&pack, 12);
+    let src_w = rd_le32(&pack, 16) as usize;
+    let src_h = rd_le32(&pack, 20) as usize;
+    let audio_sr = rd_le32(&pack, 24);
+    let audio_ch = rd_le16(&pack, 28);
+    let flags = rd_le16(&pack, 30);
+
+    let vcodec = parse_cstr_fixed(&pack[32..48]);
+    let acodec = parse_cstr_fixed(&pack[48..64]);
+    let audio_bytes = rd_le32(&pack, 64) as usize;
+    let audio_off = 68usize;
+    let vid_off = audio_off
+        .checked_add(audio_bytes)
+        .ok_or_else(|| MediaError::Failed(String::from("WMV2 audio offset overflow")))?;
+    if vid_off > pack.len() {
+        return Err(MediaError::Failed(String::from("Truncated WMV2 audio payload")));
+    }
+
+    let audio_track = if audio_bytes >= 2 && audio_sr > 0 && audio_ch > 0 {
+        let mut samples = Vec::with_capacity(audio_bytes / 2);
+        for pair in pack[audio_off..vid_off].chunks_exact(2) {
+            samples.push(i16::from_le_bytes([pair[0], pair[1]]));
+        }
+        let wf = compute_waveform(&samples, audio_ch);
+        let adur = if dur_ms > 0 {
+            dur_ms
+        } else {
+            (((samples.len() / audio_ch.max(1) as usize) as u64 * 1000) / audio_sr.max(8000) as u64) as u32
+        };
+        Some(AudioTrack {
+            samples,
+            sample_rate: audio_sr,
+            channels: audio_ch,
+            duration_ms: adur,
+            waveform: wf,
+        })
+    } else {
+        None
+    };
+
+    let cont = String::from(container_from_ext(ext));
+    let is_photo = (flags & 4) != 0;
+
+    if frame_count > 0 && out_w > 0 && out_h > 0 {
+        let stride = out_w
+            .checked_mul(out_h)
+            .and_then(|p| p.checked_mul(3))
+            .ok_or_else(|| MediaError::Failed(String::from("WMV2 frame stride overflow")))?;
+        if pack.len() < vid_off.saturating_add(frame_count.saturating_mul(stride)) {
+            return Err(MediaError::Failed(String::from("Truncated WMV2 video frames")));
+        }
+
+        if is_photo {
+            let mut pixels = Vec::with_capacity(out_w * out_h);
+            for px in pack[vid_off..vid_off + stride].chunks_exact(3) {
+                pixels.push(Color::rgb(px[0], px[1], px[2]));
+            }
+            let probe = MediaProbe {
+                path: String::from(abs_path),
+                kind: MediaKind::Photo,
+                container: cont,
+                codec: if vcodec.is_empty() || vcodec == "none" { String::from("Photo") } else { vcodec },
+                width: if src_w > 0 { src_w } else { out_w },
+                height: if src_h > 0 { src_h } else { out_h },
+                fps: 0,
+                frame_count: 1,
+                duration_ms: 0,
+                audio_codec: String::from("none"),
+                sample_rate: 0,
+                channels: 0,
+                file_bytes,
+            };
+            serial_println!(
+                "[wmos] media decode ok plugin=ffmpeg-universal format={} codec={} {}x{} (disp {}x{})",
+                probe.container, probe.codec, probe.width, probe.height, out_w, out_h
+            );
+            return Ok(DecodedMedia::Photo {
+                probe,
+                width: out_w,
+                height: out_h,
+                pixels,
+            });
+        }
+
+        let eff_fps = fps.max(1);
+        let delay_ms = (1000 / eff_fps).clamp(16, 1000);
+        let mut frames = Vec::with_capacity(frame_count);
+        for fi in 0..frame_count {
+            let base = vid_off + fi * stride;
+            let mut pixels = Vec::with_capacity(out_w * out_h);
+            for px in pack[base..base + stride].chunks_exact(3) {
+                pixels.push(Color::rgb(px[0], px[1], px[2]));
+            }
+            frames.push(VideoFrame { pixels, delay_ms });
+        }
+
+        let probe = MediaProbe {
+            path: String::from(abs_path),
+            kind: MediaKind::Video,
+            container: cont,
+            codec: if vcodec.is_empty() || vcodec == "none" { String::from("Video") } else { vcodec },
+            width: if src_w > 0 { src_w } else { out_w },
+            height: if src_h > 0 { src_h } else { out_h },
+            fps: eff_fps,
+            frame_count: frames.len(),
+            duration_ms: if dur_ms > 0 { dur_ms } else { (frames.len() as u32) * delay_ms },
+            audio_codec: if audio_track.is_some() {
+                if acodec.is_empty() || acodec == "none" { String::from("PCM") } else { acodec }
+            } else {
+                String::from("none")
+            },
+            sample_rate: audio_track.as_ref().map_or(0, |a| a.sample_rate),
+            channels: audio_track.as_ref().map_or(0, |a| a.channels),
+            file_bytes,
+        };
+        serial_println!(
+            "[wmos] media decode ok plugin=ffmpeg-universal format={} codec={} acodec={} {}x{} frames={} fps={} audio={}",
+            probe.container, probe.codec, probe.audio_codec, out_w, out_h, frames.len(), eff_fps, audio_track.is_some()
+        );
+        return Ok(DecodedMedia::Video {
+            probe,
+            width: out_w,
+            height: out_h,
+            frames,
+            audio: audio_track,
+        });
+    }
+
+    if let Some(aud) = audio_track {
+        let cname = if acodec.is_empty() || acodec == "none" { cont.clone() } else { acodec };
+        let probe = MediaProbe {
+            path: String::from(abs_path),
+            kind: MediaKind::Audio,
+            container: cont,
+            codec: cname.clone(),
+            width: 0,
+            height: 0,
+            fps: 0,
+            frame_count: 0,
+            duration_ms: aud.duration_ms,
+            audio_codec: cname,
+            sample_rate: aud.sample_rate,
+            channels: aud.channels,
+            file_bytes,
+        };
+        serial_println!(
+            "[wmos] media decode ok plugin=ffmpeg-universal format={} codec={} sr={} ch={} dur={}ms",
+            probe.container, probe.codec, aud.sample_rate, aud.channels, aud.duration_ms
+        );
+        return Ok(DecodedMedia::Audio { probe, audio: aud });
+    }
+
+    Err(MediaError::Failed(String::from("FFmpeg codec plugin decoded 0 frames and 0 audio samples")))
+}
+
+fn require_plugin(plugin_id: &'static str, codec_desc: String, abs_path: String) -> MediaError {
+    serial_println!(
+        "[wmos] media plugin required id={} path={} codec={}",
+        plugin_id, abs_path, codec_desc
+    );
+    MediaError::PluginRequired {
+        plugin_id,
+        codec_desc,
+        path: abs_path,
+    }
+}
+
+// ============================================================================
 // Public Probe, Decode, Playback & Library API
 // ============================================================================
 
@@ -728,12 +1142,37 @@ pub fn probe(path: &str) -> Result<MediaProbe, &'static str> {
     let ext = file_ext_lower(&norm);
     let abs_path = format!("/{}", norm);
 
+    // 0. If FFmpeg Universal plugin is installed, probe extended containers/formats directly via libavformat
+    let is_ext_video = matches!(
+        ext.as_str(),
+        "mkv" | "webm" | "flv" | "ts" | "mts" | "mpg" | "mpeg" | "ogv" | "3gp" | "wmv" | "hevc" | "h265"
+    ) || is_ebml_bytes(&data)
+        || is_flv_bytes(&data);
+    let is_ext_audio = matches!(ext.as_str(), "mp3" | "m4a" | "aac" | "ogg" | "opus" | "flac" | "ac3");
+    let is_ext_photo = ext == "webp" || ext == "tif" || ext == "tiff" || is_webp_bytes(&data) || is_progressive_jpeg(&data);
+
+    if (is_ext_video && codec::has_universal_video())
+        || (is_ext_audio && codec::has_audio_pack())
+        || (is_ext_photo && codec::has_photo_pack())
+    {
+        if let Ok(p) = probe_via_ffmpeg(&abs_path, file_bytes) {
+            return Ok(p);
+        }
+    }
+
     // 1. ISO BMFF MP4 / MOV / M4V
-    if ext == "mp4" || ext == "mov" || ext == "m4v" || (data.len() >= 12 && &data[4..8] == b"ftyp") {
+    if ext == "mp4" || ext == "mov" || ext == "m4v" || ext == "3gp" || (data.len() >= 12 && &data[4..8] == b"ftyp") {
         let (v_opt, a_opt) = parse_mp4_tracks(&data);
         let (codec, width, height, fps, frame_count, duration_ms) = if let Some(v) = v_opt {
+            let cstr = if (v.codec == "avc1" || v.codec == "avc3") && v.avc_profile > 66 {
+                format!("avc1({})", avc_profile_name(v.avc_profile))
+            } else if v.codec.is_empty() {
+                String::from("avc1")
+            } else {
+                v.codec.clone()
+            };
             (
-                if v.codec.is_empty() { String::from("avc1") } else { v.codec.clone() },
+                cstr,
                 v.width,
                 v.height,
                 v.fps(),
@@ -766,6 +1205,86 @@ pub fn probe(path: &str) -> Result<MediaProbe, &'static str> {
         serial_println!(
             "[wmos] media probe ok path={} container={} codec={} {}x{} fps={} frames={}",
             p.path, p.container, p.codec, p.width, p.height, p.fps, p.frame_count
+        );
+        return Ok(p);
+    }
+
+    // 1b. Extended containers probed without FFmpeg plugin installed (report container + plugin requirement)
+    if is_ext_video {
+        let cont = String::from(container_from_ext(&ext));
+        let p = MediaProbe {
+            path: abs_path,
+            kind: MediaKind::Video,
+            container: cont.clone(),
+            codec: format!("{}(plugin:ffmpeg-universal)", cont),
+            width: 0,
+            height: 0,
+            fps: 0,
+            frame_count: 0,
+            duration_ms: 0,
+            audio_codec: String::from("plugin-required"),
+            sample_rate: 0,
+            channels: 0,
+            file_bytes,
+        };
+        serial_println!(
+            "[wmos] media probe ok path={} container={} codec={}",
+            p.path, p.container, p.codec
+        );
+        return Ok(p);
+    }
+    if is_ext_audio {
+        let cont = String::from(container_from_ext(&ext));
+        let p = MediaProbe {
+            path: abs_path,
+            kind: MediaKind::Audio,
+            container: cont.clone(),
+            codec: cont.clone(),
+            width: 0,
+            height: 0,
+            fps: 0,
+            frame_count: 0,
+            duration_ms: 0,
+            audio_codec: cont,
+            sample_rate: 0,
+            channels: 0,
+            file_bytes,
+        };
+        serial_println!(
+            "[wmos] media probe ok path={} container={} codec={}",
+            p.path, p.container, p.codec
+        );
+        return Ok(p);
+    }
+    if is_ext_photo {
+        let cont = if is_progressive_jpeg(&data) {
+            String::from("JPEG")
+        } else {
+            String::from(container_from_ext(&ext))
+        };
+        let codec_s = if is_progressive_jpeg(&data) {
+            String::from("JPEG-Progressive")
+        } else {
+            cont.clone()
+        };
+        let p = MediaProbe {
+            path: abs_path,
+            kind: MediaKind::Photo,
+            container: cont,
+            codec: codec_s,
+            width: 0,
+            height: 0,
+            fps: 0,
+            frame_count: 1,
+            duration_ms: 0,
+            audio_codec: String::from("none"),
+            sample_rate: 0,
+            channels: 0,
+            file_bytes,
+        };
+        serial_println!(
+            "[wmos] media probe ok path={} container={} codec={}",
+            p.path, p.container, p.codec
         );
         return Ok(p);
     }
@@ -898,54 +1417,158 @@ pub fn probe(path: &str) -> Result<MediaProbe, &'static str> {
     Ok(p)
 }
 
-/// Decodes a video (MP4/MOV/AVI/H264/Animated GIF), audio (WAV), or photo (7 formats up to 4K) for live playback.
-pub fn decode_path(path: &str, max_frames: usize) -> Result<DecodedMedia, &'static str> {
+/// Decodes any supported video, audio, or photo (built-in or via installed Ring-3 codec plugins).
+pub fn decode_path(path: &str, max_frames: usize) -> Result<DecodedMedia, MediaError> {
+    decode_path_ex(path, max_frames, 0)
+}
+
+/// Decodes media starting at `start_ms` (supported by the universal FFmpeg codec plugin for seeking).
+pub fn decode_path_ex(path: &str, max_frames: usize, start_ms: u32) -> Result<DecodedMedia, MediaError> {
     let norm = normalize_fs_path(path);
-    let data = fs::read(&norm).ok_or("Media file not found")?;
+    let data = fs::read(&norm).ok_or_else(|| MediaError::Failed(String::from("Media file not found")))?;
     let file_bytes = data.len();
     let ext = file_ext_lower(&norm);
     let abs_path = format!("/{}", norm);
     let frame_cap = max_frames.clamp(1, 60);
 
-    // 1. MP4 / MOV / M4V
-    if ext == "mp4" || ext == "mov" || ext == "m4v" || (data.len() >= 12 && &data[4..8] == b"ftyp") {
+    // 0a. Extended Video Containers (MKV / WebM / FLV / MPEG-TS / MPEG / OGV / WMV / HEVC)
+    let is_ext_video = matches!(
+        ext.as_str(),
+        "mkv" | "webm" | "flv" | "ts" | "mts" | "mpg" | "mpeg" | "ogv" | "wmv" | "hevc" | "h265"
+    ) || is_ebml_bytes(&data)
+        || is_flv_bytes(&data);
+    if is_ext_video {
+        if codec::has_universal_video() {
+            return decode_via_ffmpeg(&abs_path, &ext, file_bytes, frame_cap, start_ms);
+        }
+        return Err(require_plugin(
+            "ffmpeg-universal",
+            format!("{} container video", container_from_ext(&ext)),
+            abs_path,
+        ));
+    }
+
+    // 0b. Compressed Audio Formats (MP3 / M4A / AAC / OGG / Opus / FLAC / AC-3)
+    let is_ext_audio = matches!(ext.as_str(), "mp3" | "m4a" | "aac" | "ogg" | "opus" | "flac" | "ac3");
+    if is_ext_audio {
+        if codec::has_audio_pack() {
+            return decode_via_ffmpeg(&abs_path, &ext, file_bytes, 1, start_ms);
+        }
+        return Err(require_plugin(
+            "codec-audio-hd",
+            format!("{} compressed audio", container_from_ext(&ext)),
+            abs_path,
+        ));
+    }
+
+    // 0c. Modern Photo Formats (WebP / TIFF / Progressive JPEG SOF2)
+    let is_prog_jpg = (ext == "jpg" || ext == "jpeg") && is_progressive_jpeg(&data);
+    let is_ext_photo = ext == "webp" || ext == "tif" || ext == "tiff" || is_webp_bytes(&data) || is_prog_jpg;
+    if is_ext_photo {
+        if codec::has_photo_pack() {
+            return decode_via_ffmpeg(&abs_path, &ext, file_bytes, 1, 0);
+        }
+        let desc = if is_prog_jpg {
+            String::from("Progressive JPEG (SOF2)")
+        } else {
+            format!("{} photo", container_from_ext(&ext))
+        };
+        return Err(require_plugin("codec-webp-pro", desc, abs_path));
+    }
+
+    // 1. MP4 / MOV / M4V / 3GP
+    if ext == "mp4" || ext == "mov" || ext == "m4v" || ext == "3gp" || (data.len() >= 12 && &data[4..8] == b"ftyp") {
         let (v_opt, a_opt) = parse_mp4_tracks(&data);
         let audio_track = a_opt.as_ref().and_then(|a| extract_mp4_pcm_audio(&data, a));
-        let v = v_opt.ok_or("MP4/MOV contains no video track")?;
-        let codec = v.codec.clone();
+        let has_compressed_audio = a_opt.as_ref().map_or(false, |a| {
+            audio_track.is_none() && !a.codec.is_empty() && a.codec != "none"
+        });
 
-        if codec == "avc1" || codec == "avc3" {
-            let (ow, oh, fps, dur_ms, frames) = decode_h264_via_ring3(&abs_path, frame_cap)?;
-            let probe = MediaProbe {
-                path: abs_path,
-                kind: MediaKind::Video,
-                container: if ext == "mov" { String::from("MOV") } else { String::from("MP4") },
-                codec: String::from("H.264/AVC"),
-                width: if v.width > 0 { v.width } else { ow },
-                height: if v.height > 0 { v.height } else { oh },
-                fps,
-                frame_count: frames.len(),
-                duration_ms: dur_ms,
-                audio_codec: if audio_track.is_some() {
-                    String::from("PCM")
-                } else {
-                    a_opt.map(|a| a.codec).unwrap_or_else(|| String::from("none"))
-                },
-                sample_rate: audio_track.as_ref().map_or(0, |a| a.sample_rate),
-                channels: audio_track.as_ref().map_or(0, |a| a.channels),
-                file_bytes,
+        let Some(v) = v_opt else {
+            if a_opt.is_some() {
+                if codec::has_audio_pack() {
+                    return decode_via_ffmpeg(&abs_path, &ext, file_bytes, 1, start_ms);
+                }
+                return Err(require_plugin("codec-audio-hd", String::from("MP4/M4A audio"), abs_path));
+            }
+            if codec::has_universal_video() {
+                return decode_via_ffmpeg(&abs_path, &ext, file_bytes, frame_cap, start_ms);
+            }
+            return Err(MediaError::Failed(String::from("MP4/MOV contains no decodable track")));
+        };
+
+        let codec_tag = v.codec.clone();
+        let is_avc = codec_tag == "avc1" || codec_tag == "avc3";
+        let is_high_avc = is_avc && v.avc_profile > 66;
+        let is_advanced_vcodec = matches!(
+            codec_tag.as_str(),
+            "hvc1" | "hev1" | "vp09" | "vp08" | "av01" | "mp4v"
+        );
+
+        // If user explicitly seeks or stream is High/Main H.264, HEVC/VP9/MPEG4, or has compressed audio with plugin installed -> FFmpeg Universal!
+        if is_high_avc || (is_advanced_vcodec && codec_tag != "mp4v") {
+            if codec::has_universal_video() {
+                return decode_via_ffmpeg(&abs_path, &ext, file_bytes, frame_cap, start_ms);
+            }
+            let desc = if is_high_avc {
+                format!("H.264 {} Profile MP4", avc_profile_name(v.avc_profile))
+            } else {
+                format!("MP4/MOV ({}) video", codec_tag)
             };
-            serial_println!(
-                "[wmos] media decode ok format={} codec=H.264/AVC {}x{} frames={} fps={}",
-                probe.container, ow, oh, frames.len(), fps
-            );
-            return Ok(DecodedMedia::Video {
-                probe,
-                width: ow,
-                height: oh,
-                frames,
-                audio: audio_track,
-            });
+            return Err(require_plugin("ffmpeg-universal", desc, abs_path));
+        }
+
+        if (start_ms > 0 || has_compressed_audio) && codec::has_universal_video() {
+            if let Ok(decoded) = decode_via_ffmpeg(&abs_path, &ext, file_bytes, frame_cap, start_ms) {
+                return Ok(decoded);
+            }
+        }
+
+        if is_avc {
+            match decode_h264_via_ring3(&abs_path, frame_cap) {
+                Ok((ow, oh, fps, dur_ms, frames)) => {
+                    let probe = MediaProbe {
+                        path: abs_path,
+                        kind: MediaKind::Video,
+                        container: if ext == "mov" { String::from("MOV") } else { String::from("MP4") },
+                        codec: String::from("H.264/AVC"),
+                        width: if v.width > 0 { v.width } else { ow },
+                        height: if v.height > 0 { v.height } else { oh },
+                        fps,
+                        frame_count: frames.len(),
+                        duration_ms: dur_ms,
+                        audio_codec: if audio_track.is_some() {
+                            String::from("PCM")
+                        } else {
+                            a_opt.map(|a| a.codec).unwrap_or_else(|| String::from("none"))
+                        },
+                        sample_rate: audio_track.as_ref().map_or(0, |a| a.sample_rate),
+                        channels: audio_track.as_ref().map_or(0, |a| a.channels),
+                        file_bytes,
+                    };
+                    serial_println!(
+                        "[wmos] media decode ok format={} codec=H.264/AVC {}x{} frames={} fps={}",
+                        probe.container, ow, oh, frames.len(), fps
+                    );
+                    return Ok(DecodedMedia::Video {
+                        probe,
+                        width: ow,
+                        height: oh,
+                        frames,
+                        audio: audio_track,
+                    });
+                }
+                Err(_) => {
+                    if codec::has_universal_video() {
+                        return decode_via_ffmpeg(&abs_path, &ext, file_bytes, frame_cap, start_ms);
+                    }
+                    return Err(require_plugin(
+                        "ffmpeg-universal",
+                        String::from("H.264 Main/High Profile MP4"),
+                        abs_path,
+                    ));
+                }
+            }
         }
 
         // In-kernel MJPEG-in-MP4/MOV (`jpeg`, `mjpa`, `mp4v` with JPEG SOI frames)
@@ -973,7 +1596,14 @@ pub fn decode_path(path: &str, max_frames: usize) -> Result<DecodedMedia, &'stat
         }
 
         if frames.is_empty() {
-            return Err("Unsupported MP4 video codec (supports H.264/AVC avc1 & MJPEG)");
+            if codec::has_universal_video() {
+                return decode_via_ffmpeg(&abs_path, &ext, file_bytes, frame_cap, start_ms);
+            }
+            return Err(require_plugin(
+                "ffmpeg-universal",
+                format!("MP4/MOV ({}) video", codec_tag),
+                abs_path,
+            ));
         }
         let dur_ms = (frames.len() as u32) * delay_ms;
         let probe = MediaProbe {
@@ -1058,7 +1688,14 @@ pub fn decode_path(path: &str, max_frames: usize) -> Result<DecodedMedia, &'stat
             }
         }
         if frames.is_empty() {
-            return Err("AVI contains no decodable MJPEG video frames");
+            if codec::has_universal_video() {
+                return decode_via_ffmpeg(&abs_path, &ext, file_bytes, frame_cap, start_ms);
+            }
+            return Err(require_plugin(
+                "ffmpeg-universal",
+                String::from("AVI (Xvid/DivX/H.264) video"),
+                abs_path,
+            ));
         }
         let audio_track = if !avi.audio_chunks.is_empty() {
             let mut pcm_bytes = Vec::new();
@@ -1196,8 +1833,16 @@ pub fn decode_path(path: &str, max_frames: usize) -> Result<DecodedMedia, &'stat
         }
     }
 
-    // 6. Common Photos (JPEG / PNG / GIF / BMP / TGA / PPM up to 4K)
-    let img = wallpaper::decode_image(&data)?;
+    // 6. Common Photos (JPEG / PNG / GIF / BMP / TGA / PPM up to 4K; fallback to plugin if needed)
+    let img = match wallpaper::decode_image(&data) {
+        Ok(i) => i,
+        Err(e) => {
+            if codec::has_photo_pack() {
+                return decode_via_ffmpeg(&abs_path, &ext, file_bytes, 1, 0);
+            }
+            return Err(MediaError::Failed(String::from(e)));
+        }
+    };
     let (ow, oh, pixels) = scale_rgb_pixels(&img.pixels, img.width, img.height, 960, 540);
     let probe = MediaProbe {
         path: abs_path,
@@ -1243,7 +1888,13 @@ pub fn list_library() -> Vec<MediaLibraryEntry> {
     let mut all = fs::list();
     all.extend(fs::list_disk());
     for f in all {
-        if f.name.starts_with(".Trash/") || f.name.starts_with("tmp/") || f.name.starts_with("disk/bin/") {
+        if f.name.starts_with(".Trash/")
+            || f.name.starts_with("tmp/")
+            || f.name.starts_with("disk/bin/")
+            || f.name.starts_with("disk/plugins/")
+            || f.name.starts_with("disk/lib/")
+            || f.name.starts_with("lib/")
+        {
             continue;
         }
         let ext = file_ext_lower(&f.name);

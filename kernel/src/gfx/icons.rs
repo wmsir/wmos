@@ -74,7 +74,9 @@ pub fn draw_pkg_icon(fb: &mut Framebuffer, x: usize, y: usize, size: usize, pkg_
     match pkg_id {
         "google-chrome" | "chrome" => draw_icon_chrome(fb, x, y, size),
         "wmos-qq" | "qq" | "chat" => draw_icon_qq(fb, x, y, size),
-        "wmos-media" | "media" | "player" => draw_icon_media(fb, x, y, size),
+        "wmos-media" | "media" | "player" | "codec-ffmpeg" | "ffmpeg-universal" => {
+            draw_icon_media(fb, x, y, size)
+        }
         "worldclock" => {
             draw_squircle_base(
                 fb,
