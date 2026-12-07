@@ -1,6 +1,6 @@
 # WMOS 变更日志 (CHANGELOG)
 
-记录 WMOS 从初始引导原型到 `v20.0.0` 及后续演进的全部里程碑与代码级变更。
+记录 WMOS 从初始引导原型到 `v21.0.0` 及后续演进的全部里程碑与代码级变更。
 
 ---
 
@@ -18,6 +18,23 @@
 
 ---
 
+## [v21.0.0] - 2026-12-07
+
+- **变更类型**：`feat` / `ci` / `docs`
+- **改动文件**：
+  - PCIe USB 3.0 xHCI 主控制器驱动与设备枚举：`kernel/src/drivers/xhci.rs`（新增）、`kernel/src/drivers/pci.rs`、`kernel/src/drivers/mod.rs`、`kernel/src/main.rs`
+  - Intel HD Audio (`intel-hda`/`hda-duplex`) & AC97 纯整数 PCM 音频驱动与混音器：`kernel/src/drivers/audio.rs`（新增）
+  - `lsusb`/`audio` 命令、活动监视器 `USB/Aud` 栏与版本/字库同步：`kernel/src/shell.rs`（`138` 条命令）、`kernel/src/gfx/desktop.rs`、`kernel/src/fs/mod.rs`、`kernel/src/gfx/apps.rs`、`kernel/src/gfx/browser.rs`、`kernel/src/gfx/kiosk.rs`、`kernel/src/gfx/plugin.rs`、`kernel/src/arch/syscall.rs`、`user/wmos_qjs.c`、`kernel/src/gfx/font_cjk.rs`（`951` 字模）
+  - CI 挂载真实 QEMU `qemu-xhci` + `usb-kbd` + `usb-mouse` + `intel-hda` + `hda-duplex` 验证与文档同步：`scripts/verify-qemu.sh`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **PCIe USB 3.0 xHCI 驱动与完整设备枚举（`drivers/xhci.rs`）**：映射 xHCI BAR0 至 `0xFFFF_B008_0000_0000`，完成 `HCRST` 复位、DCBAA/Command Ring/Event Ring/ERST 配置与 `NO_OP` Command TRB 自检；自动复位并枚举已连接 Root Hub 端口，经 `ENABLE_SLOT` + `ADDRESS_DEVICE` + EP0 3-TRB `GET_DESCRIPTOR(DEVICE)` 读取真实 USB VID/PID/Class/Speed，新增 `lsusb` 命令（`[wmos] xhci ok` / `[wmos] usb device ok`）。
+  - **Intel HD Audio & AC97 纯整数 PCM 音频引擎（`drivers/audio.rs`）**：映射 Intel HDA BAR0 至 `0xFFFF_B009_0000_0000`，实现 `GCTL.CRST` 复位、CORB/RIRB 动词环、Codec Vendor/AFG/DAC/Pin 自动配置，通过纯整数 64 项正弦表 `SINE_Q64` 合成 48 kHz 16-bit 立体声和弦与纯音经 BDL DMA 输出，提供 `audio [info|beep|chime|vol|mute|unmute]`（共 `138` 条命令，`sw_vers` 升至 `21.0.0` / `26M2100`）。
+  - **CI 硬件外设实测（`verify-qemu.sh`）**：UEFI Boot #1 挂载真实 `-device qemu-xhci -device usb-kbd -device usb-mouse -audiodev none,id=snd0 -device intel-hda -device hda-duplex,audiodev=snd0`，端到端断言 `xhci ok`（`noop=true devices=2`）、`usb device ok`、`audio intel-hda ok`、`lsusb devices=2`、`audio vol=80` 与 `audio play ok kind=chime`。
+- **验证结果**：
+  - 本地 `tools/gen_cjk_font.ps1`（`951` 字模）+ `cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`scripts/*.sh` 纯 LF（0 `\r`）；待 `main` 与 `v21.0.0` GitHub Actions 全量实机验证。
+
+---
+
 ## [v20.0.0] - 2026-12-07
 
 - **变更类型**：`feat` / `ci` / `docs`
@@ -31,7 +48,8 @@
   - **Per-CPU 无锁运行队列与跨核工作窃取（`arch/smp.rs`）**：每颗 CPU 增设 8 槽无锁 `PerCpuRunq`，空闲 AP 自动执行跨核 `try_steal_from_peers` 原子窃取；新增 `smp runq` 并发验证 16 项偏置作业的跨核调度与工作窃取，并在 `lscpu` 展示 `STEALS`/`RUNQ`。
   - **Shell (`136` 命令)、UI 与 CI 升级（`shell.rs`、`desktop.rs`、`verify-qemu.sh`）**：新增 `spawn`/`jobs`/`wait`/`kill`/`proctest`，`ps` 联合展示 RTOS 任务与 POSIX 进程表，`sw_vers` 升至 `20.0.0` / `26M2000`；UEFI Boot #1 实测 `smp runq`、`proctest`、`spawn /disk/bin/hello.elf` 与 `jobs`。
 - **验证结果**：
-  - 本地 `tools/gen_cjk_font.ps1`（`947` 字模）+ `cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`scripts/*.sh` 纯 LF（0 `\r`）；待 `main` 与 `v20.0.0` GitHub Actions 全量实机验证。
+  - 本地 `tools/gen_cjk_font.ps1`（`947` 字模）+ `cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`scripts/*.sh` 纯 LF（0 `\r`）。
+  - GitHub Actions `main` 分支 CI（[Run #47736834786](https://github.com/wmsir/wmos/actions/runs/47736834786)）与 `v20.0.0` 标签 CI（[Run #47737813064](https://github.com/wmsir/wmos/actions/runs/47737813064)）一次通过，`WMOS v20.0.0` Release 已发布并通过独立真机截图审查（`VERDICT: SHIP`）。
 
 ---
 

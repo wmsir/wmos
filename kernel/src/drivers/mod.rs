@@ -1,4 +1,5 @@
 pub mod ahci;
+pub mod audio;
 pub mod block;
 pub mod e1000;
 pub mod keyboard;
@@ -10,3 +11,4 @@ pub mod ps2;
 pub mod virtio;
 pub mod virtio_blk;
 pub mod virtio_net;
+pub mod xhci;

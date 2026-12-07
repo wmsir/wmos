@@ -8,7 +8,7 @@ use crate::auth;
 use crate::boot_info::BootSummary;
 use crate::crypto::{self, sha256};
 use crate::drivers::keyboard::{self, KeyEvent};
-use crate::drivers::{ahci, block, mouse, nic, nvme, pci, virtio_blk};
+use crate::drivers::{ahci, audio, block, mouse, nic, nvme, pci, virtio_blk, xhci};
 use crate::fs;
 use crate::gfx::clipboard;
 use crate::gfx::color::{self, Color, Theme};
@@ -33,21 +33,21 @@ const MAX_INPUT_LEN: usize = 160;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 136] = [
+const COMMANDS: [&str; 138] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "sleep", "true", "false", "seq", "expr",
     "pwd", "cd", "ls", "ll", "mkdir", "rmdir", "cp", "mv", "rm", "touch", "cat", "write", "append",
     "head", "tail", "wc", "grep", "find", "diff", "sort", "uniq", "tee", "hexdump", "xxd", "tree",
     "stat", "sha256", "df", "env", "export", "unset", "alias", "unalias", "history", "pbcopy",
-    "pbpaste", "open", "exec", "spawn", "jobs", "wait", "kill", "proctest", "lspci", "lscpu",
-    "smp", "sched", "ps", "top", "wdt", "disks", "lsblk", "blktest", "ifconfig", "ip", "ping",
-    "telnet", "nslookup", "dns", "udp", "dhcp", "ipset", "http", "https", "curl", "tls", "mqtt",
-    "modbus", "mcu", "iot", "ota", "fleet", "kiosk", "license", "appliance", "snap", "sandbox",
-    "httpd", "ui", "defaults", "theme", "brew", "pkg", "installer", "trash", "wallpaper",
-    "shortcut", "desktop", "apt", "apt-get", "dpkg", "hdiutil", "xdg-open", "gsettings", "feh",
-    "osascript", "locale", "lang", "launchpad", "controlcenter", "winget", "chrome",
-    "google-chrome", "qq", "chat", "js", "qjs", "node", "useradd", "userdel", "passwd", "su",
-    "sudo", "lock", "audit",
+    "pbpaste", "open", "exec", "spawn", "jobs", "wait", "kill", "proctest", "lspci", "lsusb",
+    "audio", "lscpu", "smp", "sched", "ps", "top", "wdt", "disks", "lsblk", "blktest", "ifconfig",
+    "ip", "ping", "telnet", "nslookup", "dns", "udp", "dhcp", "ipset", "http", "https", "curl",
+    "tls", "mqtt", "modbus", "mcu", "iot", "ota", "fleet", "kiosk", "license", "appliance", "snap",
+    "sandbox", "httpd", "ui", "defaults", "theme", "brew", "pkg", "installer", "trash",
+    "wallpaper", "shortcut", "desktop", "apt", "apt-get", "dpkg", "hdiutil", "xdg-open",
+    "gsettings", "feh", "osascript", "locale", "lang", "launchpad", "controlcenter", "winget",
+    "chrome", "google-chrome", "qq", "chat", "js", "qjs", "node", "useradd", "userdel", "passwd",
+    "su", "sudo", "lock", "audit",
 ];
 
 const EXTRA_BUILTINS: [&str; 5] = ["spotlight", "echo", "clear", "reboot", "poweroff"];
@@ -137,7 +137,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v20.0.0 Commercial Multi-Process SMP)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v21.0.0 Commercial Desktop + USB xHCI + HDA Audio)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -761,7 +761,7 @@ impl TerminalState {
                     color::TERM_GREEN,
                 ));
                 out.push((
-                    String::from("Sys/FS: whoami, id, mem, df, lscpu, smp [bench|runq], sched, ps, spawn, jobs, wait, kill, proctest, lspci, lsblk, blktest"),
+                    String::from("Sys/FS: whoami, id, mem, df, lscpu, smp, sched, ps, spawn, jobs, proctest, lspci, lsusb, audio, lsblk, blktest"),
                     color::TEXT_PRIMARY,
                 ));
                 out.push((
@@ -1460,13 +1460,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 20.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 21.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("20.0.0"), color::TERM_GREEN));
+                    out.push((String::from("21.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1476,9 +1476,9 @@ impl TerminalState {
                 }
             }
             "sw_vers" => {
-                out.push((String::from("ProductName:    WMOS Sequoia Commercial Multi-Process SMP"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 20.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M2000"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductName:    WMOS Sequoia Commercial Desktop (xHCI + HDA)"), color::TERM_CYAN));
+                out.push((String::from("ProductVersion: 21.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M2100"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1592,6 +1592,8 @@ impl TerminalState {
                     "wait" => "wait <pid> - reap a completed Ring-3 process and show its exit status/stdout",
                     "kill" => "kill <pid> [sig] - signal/mark a tracked Ring-3 process terminated",
                     "proctest" => "proctest - run /disk/bin/proc_test.elf verifying POSIX pipe, dup, child spawn & wait4",
+                    "lsusb" => "lsusb - inspect PCIe USB 3.0 xHCI host controller and enumerated USB devices",
+                    "audio" => "audio [info|beep [hz]|chime|vol <0..100>|mute|unmute] - control Intel HDA/AC97 audio",
                     _ => "POSIX + macOS + Rust no_std microkernel shell; supports |, >, >>, ;, &&, $VAR, ~",
                 };
                 out.push((format!("MAN(1) {}: {}", topic, desc), color::TERM_CYAN));
@@ -1604,7 +1606,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v20.0.0 x86_64 (Multi-Proc SMP)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v21.0.0 x86_64 (xHCI + HDA Audio)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -1763,7 +1765,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v20.0.0 | Arch: x86_64 Multi-Process POSIX + Per-CPU SMP + NVMe/VirtIO + TLS 1.3 + QuickJS"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v21.0.0 | Arch: x86_64 SMP (USB 3.0 xHCI + Intel HDA Audio + Multi-Proc + NVMe/VirtIO + TLS 1.3)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -1820,6 +1822,138 @@ impl TerminalState {
                     ));
                 }
                 out.push((format!("{} PCI device(s)", devs.len()), color::TERM_CYAN));
+            }
+            "lsusb" => {
+                if let Some(usb) = xhci::info() {
+                    out.push((
+                        format!(
+                            "xHCI v{}.{:02} Host Controller | ports={} | max_slots={} | ctx={}B | noop={}",
+                            usb.version_major,
+                            usb.version_minor,
+                            usb.max_ports,
+                            usb.max_slots,
+                            usb.context_size,
+                            if usb.noop_ok { "PASS" } else { "FAIL" }
+                        ),
+                        color::TERM_CYAN,
+                    ));
+                    if usb.devices.is_empty() {
+                        out.push((String::from("  (no USB devices attached to Root Hub ports)"), color::TEXT_MUTED));
+                    } else {
+                        for d in &usb.devices {
+                            out.push((
+                                format!(
+                                    "  Port {:<2} Slot {:<2} ID {:04x}:{:04x} USB {}.{:02} [{} {:02x}/{:02x}/{:02x}] {}",
+                                    d.port,
+                                    d.slot_id,
+                                    d.vendor_id,
+                                    d.product_id,
+                                    (d.bcd_usb >> 8) & 0xFF,
+                                    d.bcd_usb & 0xFF,
+                                    d.class_label(),
+                                    d.device_class,
+                                    d.device_subclass,
+                                    d.device_protocol,
+                                    d.speed_name()
+                                ),
+                                color::TERM_GREEN,
+                            ));
+                        }
+                    }
+                    crate::serial_println!(
+                        "[wmos] lsusb devices={} ports={} ver={}.{:02}",
+                        usb.devices.len(),
+                        usb.max_ports,
+                        usb.version_major,
+                        usb.version_minor
+                    );
+                } else {
+                    out.push((String::from("No PCIe USB 3.0 xHCI controller detected"), color::TERM_AMBER));
+                }
+            }
+            "audio" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("info");
+                match sub {
+                    "beep" | "chime" => {
+                        let chime = sub == "chime";
+                        let freq = args
+                            .get(1)
+                            .and_then(|s| s.parse::<u32>().ok())
+                            .unwrap_or(if chime { 523 } else { 440 });
+                        match audio::play_pcm(freq, chime) {
+                            Ok((bytes, lpib)) => {
+                                let (vol, muted, plays) = audio::mixer_state();
+                                out.push((
+                                    format!(
+                                        "Audio {} played: {} Hz | {} B 48kHz 16-bit stereo PCM | DMA pos={} | vol={}%{} (total={})",
+                                        sub,
+                                        freq,
+                                        bytes,
+                                        lpib,
+                                        vol,
+                                        if muted { " MUTED" } else { "" },
+                                        plays
+                                    ),
+                                    color::TERM_GREEN,
+                                ));
+                                crate::serial_println!(
+                                    "[wmos] audio play ok kind={} freq={} bytes={} vol={}",
+                                    sub,
+                                    freq,
+                                    bytes,
+                                    vol
+                                );
+                            }
+                            Err(e) => {
+                                out.push((format!("audio: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "vol" => {
+                        if let Some(v) = args.get(1).and_then(|s| s.parse::<u8>().ok()) {
+                            let nv = audio::set_volume(v);
+                            out.push((format!("Audio volume set to {}%", nv), color::TERM_GREEN));
+                            crate::serial_println!("[wmos] audio vol={}", nv);
+                        } else {
+                            let (vol, muted, _) = audio::mixer_state();
+                            out.push((format!("Volume: {}% (muted={})", vol, muted), color::TERM_CYAN));
+                        }
+                    }
+                    "mute" => {
+                        audio::set_muted(true);
+                        out.push((String::from("Audio muted"), color::TERM_AMBER));
+                    }
+                    "unmute" => {
+                        audio::set_muted(false);
+                        out.push((String::from("Audio unmuted"), color::TERM_GREEN));
+                    }
+                    _ => {
+                        let (vol, muted, plays) = audio::mixer_state();
+                        if let Some(a) = audio::info() {
+                            out.push((
+                                format!(
+                                    "Audio: {} ({:04x}:{:04x}) | codec={:#010x} | DAC={} Pin={} | {} out streams | {} Hz 16-bit stereo",
+                                    a.backend.name(),
+                                    a.vendor_id,
+                                    a.device_id,
+                                    a.codec_id,
+                                    a.dac_nid,
+                                    a.pin_nid,
+                                    a.out_streams,
+                                    a.sample_rate
+                                ),
+                                color::TERM_GREEN,
+                            ));
+                            out.push((
+                                format!("Mixer: volume={}% | muted={} | DMA playbacks={}", vol, muted, plays),
+                                color::TERM_CYAN,
+                            ));
+                        } else {
+                            out.push((String::from("Audio: no Intel HDA or AC97 controller detected"), color::TERM_AMBER));
+                        }
+                    }
+                }
             }
             "ps" | "top" => {
                 let tasks = task::list();
@@ -4495,8 +4629,8 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v20.0.0 - Commercial Multi-Process POSIX & Per-CPU SMP OS (NVMe/VirtIO + TLS 1.3 + QuickJS)"), color::TERM_CYAN));
-                out.push((String::from("Ring-3 Multi-Process Pipes/Spawn/Wait4 | Per-CPU SMP Work-Stealing Runqueues | NVMe 1.4 & VirtIO 1.0 | TLS 1.3"), color::TEXT_MUTED));
+                out.push((String::from("wmos v21.0.0 - Commercial Desktop OS (USB 3.0 xHCI + Intel HDA Audio + Multi-Proc SMP + NVMe/VirtIO + TLS 1.3)"), color::TERM_CYAN));
+                out.push((String::from("PCIe xHCI USB Enumeration | Intel HDA 48kHz Stereo PCM | Multi-Proc POSIX & Per-CPU SMP | QuickJS ES2023"), color::TEXT_MUTED));
             }
             "reboot" => {
                 self.push_line("Rebooting system", color::TERM_AMBER);

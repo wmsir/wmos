@@ -2093,13 +2093,13 @@ fn build_version_blocks(
     };
     let cfg = net::config();
     alloc::vec![
-        PageBlock::Heading(1, String::from("WMOS Chrome v20.0 (MiniHTML + QuickJS ES2023 + TLS 1.3)")),
+        PageBlock::Heading(1, String::from("WMOS Chrome v21.0 (MiniHTML + QuickJS ES2023 + TLS 1.3)")),
         PageBlock::Paragraph(String::from(i18n::tr(
             "Pure Rust #![no_std] Chrome-UI browser with native RFC 8446 TLS 1.3 (X25519 + ChaCha20-Poly1305 / AES-128-GCM) and real Bellard QuickJS ES2023 running in hardware-isolated Ring-3.",
             "纯 Rust #![no_std] Chrome 浏览器，原生内置 RFC 8446 TLS 1.3 加密传输栈（X25519 + ChaCha20-Poly1305 / AES-128-GCM）与硬件隔离 Ring-3 真实 QuickJS ES2023 引擎。"
         ))),
         PageBlock::Code(format!(
-            "HTML Engine: WMOS MiniHTML v20.0 (x86_64 no_std, NOT Blink)\n\
+            "HTML Engine: WMOS MiniHTML v21.0 (x86_64 no_std, NOT Blink)\n\
              TLS Engine:  Native RFC 8446 TLS 1.3 (X25519, ChaCha20-Poly1305, AES-128-GCM, Pinning)\n\
              JS Engine:   {}\n\
              Display:     {}x{} ({})\n\

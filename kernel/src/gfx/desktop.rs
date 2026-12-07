@@ -1805,7 +1805,7 @@ impl DesktopState {
 
         // Top Sequoia lock screen date & large RTC clock
         let mut date_buf = StackBuf::<40>::new();
-        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v20.0.0", dt.year, dt.month, dt.day);
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v21.0.0", dt.year, dt.month, dt.day);
         self.fb.draw_str_centered_shadowed(
             0,
             h / 7,
@@ -3423,7 +3423,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v20.0.0 (x86_64 Multi-Proc SMP)",
+        "OS      : wmos v21.0.0 (x86_64 xHCI + HDA Audio)",
         pal.text_primary,
     );
     y += line_step;
@@ -3579,12 +3579,17 @@ fn render_system_info_content(
 
     let ticks = pit::ticks();
     let secs = pit::uptime_secs();
+    let usb_cnt = crate::drivers::xhci::info().map(|u| u.devices.len()).unwrap_or(0);
+    let (aud_vol, aud_mute, _) = crate::drivers::audio::mixer_state();
+    let aud_tag = crate::drivers::audio::info().map(|a| a.backend.name()).unwrap_or("none");
     line.clear();
     let _ = write!(
         line,
-        "IRQs    : KBD {} | MSE {} | {:02}:{:02}:{:02} ({}t)",
-        keyboard::irq_count(),
-        mouse::irq_count(),
+        "USB/Aud : {} USB | {} {}%{} | {:02}:{:02}:{:02} ({}t)",
+        usb_cnt,
+        aud_tag,
+        aud_vol,
+        if aud_mute { "M" } else { "" },
         secs / 3600,
         (secs % 3600) / 60,
         secs % 60,

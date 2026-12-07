@@ -162,7 +162,7 @@ def run_http_server() -> None:
             elif req_path == "/fleet/signage.txt":
                 body = (
                     b"WMOS Smart Kiosk Display\n"
-                    b"Welcome to WMOS v20.0.0 Multi-Process SMP Signage!\n"
+                    b"Welcome to WMOS v21.0.0 xHCI + HDA Audio Signage!\n"
                     b"TLS 1.3 HTTPS, PBKDF2 Auth, FAT32 LFN, QuickJS ES2023 & QQ online.\n"
                 )
                 hdr = (
@@ -563,23 +563,23 @@ def run_https_server() -> None:
                 req_path = parts[1] if len(parts) >= 2 else "/"
                 if req_path == "/secure.html":
                     body = (
-                        b"<!doctype html><html><head><title>WMOS v20.0.0 HTTPS + QuickJS ES2023</title></head><body>"
-                        b"<h1>WMOS v20.0.0 Multi-Process SMP HTTPS (TLS 1.3)</h1>"
-                        b"<p>Encrypted via RFC 8446 TLS 1.3 on 4-Core Per-CPU SMP + Ring-3 POSIX Processes & QuickJS ES2023.</p>"
+                        b"<!doctype html><html><head><title>WMOS v21.0.0 HTTPS + QuickJS ES2023</title></head><body>"
+                        b"<h1>WMOS v21.0.0 Commercial Desktop HTTPS (TLS 1.3)</h1>"
+                        b"<p>PCIe USB 3.0 xHCI + Intel HDA 48kHz Audio + 4-Core Per-CPU SMP + POSIX Procs & QuickJS ES2023.</p>"
                         b"<script>"
                         b"const vals = [2, 3, 4].map(n => n * n);"
                         b"document.write('TLS1.3+SSE2 sqrt(2)=' + Math.sqrt(2).toFixed(6) + ' squares=' + JSON.stringify(vals));"
                         b"document.getElementById('engine').innerText = WMOS.engine + ' @ ' + new Date().toISOString().slice(0, 10);"
                         b"</script>"
                         b"<hr>"
-                        b"<h3>Multi-Process POSIX + Per-CPU Work-Stealing SMP + NVMe/VirtIO</h3>"
-                        b"<p>POSIX pipe/dup/spawn/wait4, 4-core lock-free Per-CPU runqueues, NVMe 1.4 & VirtIO 1.0, PBKDF2 Auth, QQ.</p>"
-                        b"<pre>proctest | smp runq | jobs | blktest nvme | curl https://wmos.test:18443/api/status</pre>"
+                        b"<h3>USB 3.0 xHCI + Intel HDA Audio + Multi-Process SMP</h3>"
+                        b"<p>Live xHCI USB HID enumeration, 48kHz stereo PCM chime DMA, NVMe 1.4/VirtIO 1.0, PBKDF2 Auth, QQ.</p>"
+                        b"<pre>lsusb | audio chime | proctest | smp runq | curl https://wmos.test:18443/api/status</pre>"
                         b"</body></html>"
                     )
                     ctype = "text/html; charset=utf-8"
                 else:
-                    body = b'{"status":"ok","tls":"1.3","os":"WMOS v20.0.0"}\n'
+                    body = b'{"status":"ok","tls":"1.3","os":"WMOS v21.0.0"}\n'
                     ctype = "application/json"
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
@@ -615,6 +615,12 @@ qemu-system-x86_64 \
     -device "nvme,drive=nv0,serial=WMOSNVME01" \
     -drive "file=dist/virtio-test.img,format=raw,if=none,id=vb0" \
     -device "virtio-blk-pci,drive=vb0" \
+    -device "qemu-xhci,id=xhci" \
+    -device "usb-kbd,bus=xhci.0" \
+    -device "usb-mouse,bus=xhci.0" \
+    -audiodev "none,id=snd0" \
+    -device "intel-hda" \
+    -device "hda-duplex,audiodev=snd0" \
     -netdev user,id=net0 \
     -device e1000,netdev=net0 \
     -vga std \
@@ -730,6 +736,10 @@ if os.path.exists(sock_path):
 
         for cmd in (
             "lspci",
+            "lsusb",
+            "audio",
+            "audio vol 80",
+            "audio chime",
             "lscpu",
             "smp bench",
             "smp runq",
@@ -859,7 +869,7 @@ if os.path.exists(sock_path):
             "winget install /home/wmos/Downloads/ChromeSetup.exe",
             "dpkg -l",
             "xdg-open /home/wmos/Downloads/sample.desktop",
-            "osascript -e display notification WMOS_v20_Ready",
+            "osascript -e display notification WMOS_v21_Ready",
             "desktop tile right",
             "launchpad",
             "launchpad",
@@ -875,7 +885,7 @@ if os.path.exists(sock_path):
             "write old.tmp cleanup",
             "trash put old.tmp",
             "mkdir /disk/projects",
-            "write /disk/projects/commercial_note.txt wmos-v20-lfn-ok",
+            "write /disk/projects/commercial_note.txt wmos-v21-lfn-ok",
             "cat /disk/projects/commercial_note.txt",
             "useradd alice pass123",
             "sudo id",
@@ -1007,6 +1017,8 @@ if os.path.exists(sock_path):
                         and "[wmos] chrome https ok url=https://wmos.test:18443/secure.html" in content
                         and "[wmos] chrome js ok exit=0" in content
                         and "[wmos] lscpu online=4/4" in content
+                        and "[wmos] lsusb devices=2" in content
+                        and "[wmos] audio play ok kind=chime" in content
                         and "[wmos] smp bench ok cpus=4 workers=4" in content
                         and "[wmos] smp runq ok cpus=4 jobs=16" in content
                         and "[wmos] proctest ok pid=" in content
@@ -1255,6 +1267,13 @@ for uefi_marker in \
     "[wmos] ahci ok disks=1" \
     "[wmos] nvme ok" \
     "[wmos] virtio-blk ok" \
+    "[wmos] xhci ok" \
+    "noop=true devices=2" \
+    "[wmos] usb device ok port=" \
+    "[wmos] audio intel-hda ok" \
+    "[wmos] lsusb devices=2" \
+    "[wmos] audio vol=80" \
+    "[wmos] audio play ok kind=chime" \
     "[wmos] disk fat32 ok" \
     "[wmos] e1000 ok mac=" \
     "[wmos] net ok ip=10.0.2.15" \
@@ -1446,7 +1465,7 @@ if ! echo "${mtype_out}" | grep -qF "hello-v4"; then
 fi
 mtype_lfn="$(mtype -i dist/wmos-persist-test.img@@2M ::/projects/commercial_note.txt)"
 echo "mtype ::/projects/commercial_note.txt => ${mtype_lfn}"
-if ! echo "${mtype_lfn}" | grep -qF "wmos-v20-lfn-ok"; then
+if ! echo "${mtype_lfn}" | grep -qF "wmos-v21-lfn-ok"; then
     echo "ERROR: FAT32 nested VFAT LFN verification failed for ::/projects/commercial_note.txt" >&2
     exit 1
 fi

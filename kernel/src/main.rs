@@ -67,7 +67,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v20.0.0)");
+    serial_println!("[wmos] boot ok (v21.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -206,6 +206,38 @@ pub extern "C" fn kmain() -> ! {
             "[wmos] virtio-blk ok sectors={} flush={}",
             vb.sectors,
             vb.has_flush
+        );
+    }
+
+    if let Some(usb) = drivers::xhci::init() {
+        serial_println!(
+            "[wmos] xhci ok ver={}.{:02} ports={} noop={} devices={}",
+            usb.version_major,
+            usb.version_minor,
+            usb.max_ports,
+            usb.noop_ok,
+            usb.devices.len()
+        );
+        for d in &usb.devices {
+            serial_println!(
+                "[wmos] usb device ok port={} slot={} vid={:04x} pid={:04x} speed={}",
+                d.port,
+                d.slot_id,
+                d.vendor_id,
+                d.product_id,
+                d.speed_name()
+            );
+        }
+    }
+
+    if let Some(aud) = drivers::audio::init() {
+        serial_println!(
+            "[wmos] audio {} ok codec={:#010x} dac={} pin={} streams={}",
+            aud.backend.name(),
+            aud.codec_id,
+            aud.dac_nid,
+            aud.pin_nid,
+            aud.out_streams
         );
     }
 

@@ -239,6 +239,7 @@ pub fn class_name(class_code: u8, subclass: u8) -> &'static str {
         (0x02, _) => "Network",
         (0x03, 0x00) => "VGA Display",
         (0x03, _) => "Display",
+        (0x04, 0x01) => "AC97 Audio",
         (0x04, 0x03) => "HD Audio",
         (0x04, _) => "Multimedia",
         (0x06, 0x00) => "Host Bridge",
