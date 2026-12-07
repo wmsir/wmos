@@ -162,7 +162,7 @@ def run_http_server() -> None:
             elif req_path == "/fleet/signage.txt":
                 body = (
                     b"WMOS Smart Kiosk Display\n"
-                    b"Welcome to WMOS v18.0.0 Commercial Signage!\n"
+                    b"Welcome to WMOS v19.0.0 Commercial SMP Signage!\n"
                     b"TLS 1.3 HTTPS, PBKDF2 Auth, FAT32 LFN, QuickJS ES2023 & QQ online.\n"
                 )
                 hdr = (
@@ -855,7 +855,7 @@ if os.path.exists(sock_path):
             "winget install /home/wmos/Downloads/ChromeSetup.exe",
             "dpkg -l",
             "xdg-open /home/wmos/Downloads/sample.desktop",
-            "osascript -e display notification WMOS_v18_Ready",
+            "osascript -e display notification WMOS_v19_Ready",
             "desktop tile right",
             "launchpad",
             "launchpad",
@@ -871,7 +871,7 @@ if os.path.exists(sock_path):
             "write old.tmp cleanup",
             "trash put old.tmp",
             "mkdir /disk/projects",
-            "write /disk/projects/commercial_note.txt wmos-v18-lfn-ok",
+            "write /disk/projects/commercial_note.txt wmos-v19-lfn-ok",
             "cat /disk/projects/commercial_note.txt",
             "useradd alice pass123",
             "sudo id",
@@ -1434,7 +1434,7 @@ if ! echo "${mtype_out}" | grep -qF "hello-v4"; then
 fi
 mtype_lfn="$(mtype -i dist/wmos-persist-test.img@@2M ::/projects/commercial_note.txt)"
 echo "mtype ::/projects/commercial_note.txt => ${mtype_lfn}"
-if ! echo "${mtype_lfn}" | grep -qF "wmos-v18-lfn-ok"; then
+if ! echo "${mtype_lfn}" | grep -qF "wmos-v19-lfn-ok"; then
     echo "ERROR: FAT32 nested VFAT LFN verification failed for ::/projects/commercial_note.txt" >&2
     exit 1
 fi
