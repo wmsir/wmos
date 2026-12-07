@@ -31,7 +31,8 @@
   - **商业 WebPKI 根 CA 信任库与 TLS 1.3 Ed25519 证书链/握手验签（`crypto/{ca,x509}.rs`、`net/tls.rs`、`gfx/browser.rs`）**：内置 4 枚主流 WebPKI 根 CA（ISRG Root X1 / DigiCert Global Root G2 / GTS Root R1 / GlobalSign Root CA）并持久化自定义企业 CA 至 `/disk/ca_roots.cfg`（新增 `ca list|add|rm|verify`）；完整解析多证书链并对 Ed25519 签发证书 `TBSCertificate` 与 TLS 1.3 `CertificateVerify` (`0x0807`) 执行真实密码学验签，Chrome 升级显示翡翠绿 `TLS 1.3 CA` 徽章与信任卡。
   - **Ed25519 签名 OTA、QQ 端到端加密与零信任 HMAC-SHA256 `:8080` 控制面（`ota/mod.rs`、`net/{chat,httpd}.rs`、`gfx/chat.rs`、`tools/*.py`）**：`ota` 支持 `pubkey`/`strict` 与 `.sig` 验签及篡改拒收；`WMOS QQ` 集成 X25519 + HKDF-SHA256 + ChaCha20-Poly1305 `E2EE:` 信封加密（`qq e2ee` 与聊窗 `[E2EE]` 开关）；`:8080` 控制面新增 `httpd auth on|off` 与 `httpd token` 强制校验 `X-WMOS-Auth: hmac-sha256=<hex>`（未授权返回 `401 Unauthorized`），`wmos_agent_sdk.py` 新增 `--auth-token`（共 `139` 条命令，`sw_vers` 升至 `22.0.0` / `26M2200`）。
 - **验证结果**：
-  - 本地 `rustc` RFC 8032/FIPS 180-4 向量实测 PASS + `tools/gen_cjk_font.ps1`（`949` 字模）+ `cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`py_compile` 通过；`scripts/*.sh` 纯 LF（0 `\r`）；待 `main` 与 `v22.0.0` GitHub Actions 全量实机验证。
+  - 本地 `rustc` RFC 8032/FIPS 180-4 向量实测 PASS + `tools/gen_cjk_font.ps1`（`949` 字模）+ `cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`py_compile` 通过；`scripts/*.sh` 纯 LF（0 `\r`）。
+  - GitHub Actions `main` 分支 CI（[Run #47744324333](https://github.com/wmsir/wmos/actions/runs/47744324333)）与 `v22.0.0` 标签 CI（[Run #47745247287](https://github.com/wmsir/wmos/actions/runs/47745247287)）4 阶段实机一次全绿通过，`WMOS v22.0.0` Release（`draft=False`，8 项资产）已发布并通过独立真机截图审查（`VERDICT: SHIP`）。
 
 ---
 
