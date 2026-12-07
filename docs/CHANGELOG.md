@@ -33,7 +33,7 @@
   - **CI 11 格式全链路实测（`build.yml`、`build-images.sh`、`verify-qemu.sh`）**：预置并实测 `high_aac.mp4`（H.264 High+AAC）、`hevc_clip.mp4`（H.265/HEVC）、`cinema.mkv`（MKV）、`web_vp9.webm`（VP9+Opus）、`music.mp3`、`photo_pro.webp` 与 `prog_photo.jpg`（`cjpeg -progressive` SOF2），验证“未装插件拦截提示 -> `codec install ffmpeg-universal` -> 全格式实时解码+HDA 播放 -> 冷重启 `codecs.cfg` 持久化 -> GUI 实播 `high_aac.mp4` 截图”。
 - **验证结果**：
   - 本地 `tools/gen_cjk_font.ps1`（`955` 字模）+ `cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`BAD_CS=0`；`py_compile` 通过；`scripts/*.sh` 纯 LF（0 `\r`）。
-  - 待推送后由 GitHub Actions 4 阶段实机 QEMU 流水线及独立截图视觉审查验证。
+  - GitHub Actions `main` 分支 CI（[Run #47847931091](https://github.com/wmsir/wmos/actions/runs/47847931091)）与 `v24.0.0` 标签 CI（[Run #47850595759](https://github.com/wmsir/wmos/actions/runs/47850595759)）4 阶段实机全绿通过，`WMOS v24.0.0` Release（[v24.0.0](https://github.com/wmsir/wmos/releases/tag/v24.0.0)，`draft=False`，8 项资产）已发布并通过独立真机截图像素级复审（`VERDICT: SHIP`）。
 
 ---
 
