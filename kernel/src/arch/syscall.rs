@@ -105,6 +105,12 @@ const MAX_NEST_DEPTH: usize = 4;
 const MAX_USER_STDOUT_BYTES: usize = 256 * 1024;
 const MAX_OPEN_FDS: usize = 32;
 const MAX_PIPE_BYTES: usize = 65536;
+const MAX_WRITE_FILE_BYTES: usize = 24 * 1024 * 1024;
+const O_WRONLY: u64 = 0x1;
+const O_RDWR: u64 = 0x2;
+const O_CREAT: u64 = 0x40;
+const O_TRUNC: u64 = 0x200;
+const EACCES: i64 = -13;
 
 /// Per-execution Ring-3 syscall quota and write policy.
 #[derive(Clone, Copy, Debug)]
@@ -165,6 +171,7 @@ static SYSCALL_COUNT: AtomicU64 = AtomicU64::new(0);
 #[derive(Clone)]
 enum OpenFileKind {
     Buffer(Vec<u8>),
+    WriteFile { path: String, buf: Vec<u8> },
     DevNull,
     DevRandom,
     PipeRead(usize),
@@ -468,24 +475,37 @@ fn handle_sys_write(rt: &mut UserRuntime, fd: u64, ptr: u64, len: u64) -> i64 {
     if len == 0 {
         return 0;
     }
-    if !verify_user_range(ptr, len, 65536) {
+    let max_write = len.min(65536);
+    if !verify_user_range(ptr, max_write, 65536) {
         return EFAULT;
     }
-    let slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, len as usize) };
+    let slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, max_write as usize) };
     if fd == 1 || fd == 2 {
         emit_user_stdout(rt, slice);
-        return len as i64;
+        return max_write as i64;
     }
     if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
         return EBADF;
     }
     let slot = (fd as usize) - 3;
-    match &rt.files[slot] {
+    match &mut rt.files[slot] {
         Some(OpenFile { kind: OpenFileKind::StdoutDup, .. }) => {
             emit_user_stdout(rt, slice);
-            len as i64
+            max_write as i64
         }
-        Some(OpenFile { kind: OpenFileKind::DevNull, .. }) => len as i64,
+        Some(OpenFile { kind: OpenFileKind::DevNull, .. }) => max_write as i64,
+        Some(OpenFile { kind: OpenFileKind::WriteFile { buf, .. }, pos }) => {
+            let end = (*pos).saturating_add(slice.len());
+            if end > MAX_WRITE_FILE_BYTES {
+                return ENOMEM;
+            }
+            if end > buf.len() {
+                buf.resize(end, 0);
+            }
+            buf[*pos..end].copy_from_slice(slice);
+            *pos = end;
+            slice.len() as i64
+        }
         Some(OpenFile { kind: OpenFileKind::PipeWrite(pid), .. }) => {
             let pid = *pid;
             if let Some(ch) = rt.pipes.get_mut(pid) {
@@ -505,9 +525,6 @@ fn handle_sys_write(rt: &mut UserRuntime, fd: u64, ptr: u64, len: u64) -> i64 {
 }
 
 fn handle_sys_writev(rt: &mut UserRuntime, fd: u64, iov_ptr: u64, iovcnt: u64) -> i64 {
-    if fd != 1 && fd != 2 {
-        return EBADF;
-    }
     if iovcnt == 0 {
         return 0;
     }
@@ -522,12 +539,14 @@ fn handle_sys_writev(rt: &mut UserRuntime, fd: u64, iov_ptr: u64, iovcnt: u64) -
         if len == 0 {
             continue;
         }
-        if !verify_user_range(base, len, 65536) {
-            return if total > 0 { total } else { EFAULT };
+        let n = handle_sys_write(rt, fd, base, len);
+        if n < 0 {
+            return if total > 0 { total } else { n };
         }
-        let slice = unsafe { core::slice::from_raw_parts(base as *const u8, len as usize) };
-        emit_user_stdout(rt, slice);
-        total = total.saturating_add(len as i64);
+        total = total.saturating_add(n);
+        if (n as u64) < len {
+            break;
+        }
     }
     total
 }
@@ -628,14 +647,32 @@ fn handle_sys_readv(rt: &mut UserRuntime, fd: u64, iov_ptr: u64, iovcnt: u64) ->
     total
 }
 
-fn handle_sys_open_path(rt: &mut UserRuntime, path_ptr: u64) -> i64 {
+fn handle_sys_open_path(rt: &mut UserRuntime, path_ptr: u64, flags: u64, allow_write: bool) -> i64 {
     let Some(raw_path) = read_user_cstr(path_ptr, 256) else {
         return EFAULT;
     };
+    let wants_write = (flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC)) != 0;
     let kind = if raw_path == "/dev/null" {
         OpenFileKind::DevNull
     } else if raw_path == "/dev/urandom" || raw_path == "/dev/random" {
         OpenFileKind::DevRandom
+    } else if wants_write {
+        if !allow_write {
+            return EACCES;
+        }
+        let norm = raw_path.trim_start_matches('/');
+        if norm.is_empty() || norm.contains("..") {
+            return EINVAL;
+        }
+        let initial = if (flags & O_TRUNC) != 0 {
+            Vec::new()
+        } else {
+            fs::read(norm).unwrap_or_default()
+        };
+        OpenFileKind::WriteFile {
+            path: String::from(norm),
+            buf: initial,
+        }
     } else {
         let norm = raw_path.trim_start_matches('/');
         let Some(data) = fs::read(norm) else {
@@ -681,6 +718,9 @@ fn handle_sys_fstat(rt: &UserRuntime, fd: u64, stat_ptr: u64) -> i64 {
         Some(OpenFile { kind: OpenFileKind::Buffer(b), .. }) => {
             write_linux_stat(stat_ptr, 0o100444, b.len() as u64)
         }
+        Some(OpenFile { kind: OpenFileKind::WriteFile { buf, .. }, .. }) => {
+            write_linux_stat(stat_ptr, 0o100644, buf.len() as u64)
+        }
         Some(_) => write_linux_stat(stat_ptr, 0o020666, 0),
         None => EBADF,
     }
@@ -708,20 +748,22 @@ fn handle_sys_lseek(rt: &mut UserRuntime, fd: u64, offset: i64, whence: u64) -> 
     if fd < 3 || idx >= MAX_OPEN_FDS {
         return EBADF;
     }
-    let Some(OpenFile { kind: OpenFileKind::Buffer(buf), pos }) = &mut rt.files[idx] else {
-        return EBADF;
+    let (buf_len, pos) = match &mut rt.files[idx] {
+        Some(OpenFile { kind: OpenFileKind::Buffer(buf), pos }) => (buf.len(), pos),
+        Some(OpenFile { kind: OpenFileKind::WriteFile { buf, .. }, pos }) => (buf.len(), pos),
+        _ => return EBADF,
     };
     let base: i64 = match whence {
         0 => 0,
         1 => *pos as i64,
-        2 => buf.len() as i64,
+        2 => buf_len as i64,
         _ => return EINVAL,
     };
     let next = base.saturating_add(offset);
     if next < 0 {
         return EINVAL;
     }
-    *pos = (next as usize).min(buf.len());
+    *pos = (next as usize).min(buf_len);
     *pos as i64
 }
 
@@ -841,6 +883,9 @@ fn close_fd_slot(rt: &mut UserRuntime, fd: u64) {
     if fd >= 3 && (fd as usize) < 3 + MAX_OPEN_FDS {
         if let Some(old) = rt.files[(fd as usize) - 3].take() {
             match old.kind {
+                OpenFileKind::WriteFile { path, buf } => {
+                    let _ = fs::write(&path, &buf);
+                }
                 OpenFileKind::PipeRead(pid) => {
                     if let Some(ch) = rt.pipes.get_mut(pid) {
                         ch.readers = ch.readers.saturating_sub(1);
@@ -1010,7 +1055,7 @@ fn handle_sys_uname(buf_ptr: u64) -> i64 {
     }
     unsafe {
         write_bytes(buf_ptr as *mut u8, 0, 390);
-        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v22.0.0", b"x86_64"];
+        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v23.0.0", b"x86_64"];
         for (i, f) in fields.iter().enumerate() {
             copy_nonoverlapping(f.as_ptr(), (buf_ptr as *mut u8).add(i * 65), f.len());
         }
@@ -1058,8 +1103,8 @@ pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
     match num {
         SYS_READ => handle_sys_read(rt, a1, a2, a3),
         SYS_WRITE => handle_sys_write(rt, a1, a2, a3),
-        SYS_OPEN => handle_sys_open_path(rt, a1),
-        SYS_OPENAT => handle_sys_open_path(rt, a2),
+        SYS_OPEN => handle_sys_open_path(rt, a1, a2, policy.allow_write),
+        SYS_OPENAT => handle_sys_open_path(rt, a2, a3, policy.allow_write),
         SYS_CLOSE => {
             close_fd_slot(rt, a1);
             0
@@ -1077,8 +1122,8 @@ pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
         SYS_READV => handle_sys_readv(rt, a1, a2, a3),
         SYS_WRITEV_OR_LEGACY_GETPID => {
             // Backwards compatibility: legacy user/hello.S calls syscall 20 with (0,0,0) for getpid,
-            // while Linux musl libc calls syscall 20 with (fd=1|2, iov_ptr!=0, iovcnt>0) for writev.
-            if (a1 == 1 || a1 == 2) && a2 != 0 && a3 > 0 {
+            // while Linux musl libc calls syscall 20 with (fd>=1, iov_ptr!=0, iovcnt>0) for writev.
+            if a1 >= 1 && a2 != 0 && a3 > 0 {
                 handle_sys_writev(rt, a1, a2, a3)
             } else {
                 rt.pid as i64
@@ -1302,6 +1347,11 @@ pub fn enter_user_mode_with_io_pid(
     let stdout_bytes = unsafe {
         let out = match (*USER_RUNTIME.0.get()).take() {
             Some(mut rt) => {
+                for fd_slot in rt.files.iter_mut() {
+                    if let Some(OpenFile { kind: OpenFileKind::WriteFile { path, buf }, .. }) = fd_slot.take() {
+                        let _ = fs::write(&path, &buf);
+                    }
+                }
                 if rt.log_stdout && !rt.line_buf.is_empty() {
                     let line = String::from_utf8_lossy(&rt.line_buf);
                     serial_println!("[wmos] user: {}", line);

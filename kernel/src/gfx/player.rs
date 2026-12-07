@@ -1,0 +1,932 @@
+//! Apple macOS Sequoia QuickTime + Photos Native Multimedia Player (`影音播放 Media`).
+//!
+//! Plays real H.264/AVC `.mp4`/`.mov` (via Ring-3 `/disk/bin/h264dec.elf`), native in-kernel
+//! MJPEG `.mp4`/`.avi`, multi-frame Animated `.gif`, `.wav` PCM audio (via Intel HDA DMA),
+//! and all 7 common photo formats up to 4K UHD (`.jpg`/`.png`/`.gif`/`.bmp`/`.tga`/`.ppm`).
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::arch::pit;
+use crate::drivers::audio;
+use crate::drivers::keyboard::KeyEvent;
+use crate::gfx::color::{self, Color, ThemePalette};
+use crate::gfx::fb::Framebuffer;
+use crate::gfx::media::{self, DecodedMedia, MediaKind, MediaLibraryEntry};
+use crate::gfx::ui::{BORDER_W, Window};
+use crate::gfx::{font, i18n};
+use crate::serial_println;
+
+const SIDEBAR_W: usize = 166;
+const TOP_HUD_H: usize = 30;
+const CTRL_BAR_H: usize = 54;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LibraryFilter {
+    All,
+    Video,
+    Photo,
+    Audio,
+}
+
+#[derive(Clone)]
+enum ClickTarget {
+    SetFilter(LibraryFilter),
+    ToggleSidebar,
+    SelectItem(usize),
+    PrevItem,
+    NextItem,
+    TogglePlay,
+    ToggleLoop,
+    ToggleSlideshow,
+    RotatePhoto,
+    SetWallpaper,
+    ToggleMute,
+    ReplayAudio,
+    ScrubBar(usize, usize), // (bar_x, bar_w)
+}
+
+struct ClickRegion {
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    target: ClickTarget,
+}
+
+pub enum PlayerAction {
+    None,
+    SetWallpaper(String),
+    Notify(String, String),
+}
+
+pub struct MediaPlayerApp {
+    library: Vec<MediaLibraryEntry>,
+    filter: LibraryFilter,
+    sidebar_open: bool,
+    scroll_idx: usize,
+    selected_path: String,
+    active: Option<DecodedMedia>,
+    frame_idx: usize,
+    playing: bool,
+    looping: bool,
+    slideshow: bool,
+    rotation_q: u8, // 0, 1 (90°), 2 (180°), 3 (270°)
+    kbd_focused: bool,
+    last_frame_tick: u64,
+    status_msg: String,
+    clicks: Vec<ClickRegion>,
+}
+
+impl MediaPlayerApp {
+    pub fn new() -> Self {
+        Self {
+            library: Vec::new(),
+            filter: LibraryFilter::All,
+            sidebar_open: true,
+            scroll_idx: 0,
+            selected_path: String::new(),
+            active: None,
+            frame_idx: 0,
+            playing: true,
+            looping: true,
+            slideshow: false,
+            rotation_q: 0,
+            kbd_focused: false,
+            last_frame_tick: 0,
+            status_msg: String::new(),
+            clicks: Vec::new(),
+        }
+    }
+
+    pub fn set_kbd_focused(&mut self, focused: bool) {
+        self.kbd_focused = focused;
+    }
+
+    pub fn wants_keyboard(&self) -> bool {
+        self.kbd_focused
+    }
+
+    pub fn refresh_library(&mut self) {
+        self.library = media::list_library();
+        if self.active.is_none() && !self.library.is_empty() {
+            // Auto-open first video (e.g. demo_h264.mp4 or wave_anim.gif), else first photo
+            let first_path = self.library[0].path.clone();
+            let _ = self.open_path(&first_path);
+        }
+    }
+
+    pub fn open_path(&mut self, path: &str) -> Result<String, &'static str> {
+        self.library = media::list_library();
+        let decoded = media::decode_path(path, 36)?;
+        let summary = match &decoded {
+            DecodedMedia::Video { probe, frames, audio: aud, .. } => {
+                if let Some(a) = aud {
+                    let _ = media::play_audio_track(a);
+                }
+                self.playing = true;
+                self.frame_idx = 0;
+                self.rotation_q = 0;
+                self.last_frame_tick = pit::ticks();
+                let msg = format!(
+                    "{} {} {}x{} @ {}fps ({}f)",
+                    probe.container, probe.codec, probe.width, probe.height, probe.fps, frames.len()
+                );
+                serial_println!(
+                    "[wmos] player open video path={} codec={} frames={}",
+                    probe.path, probe.codec, frames.len()
+                );
+                msg
+            }
+            DecodedMedia::Photo { probe, .. } => {
+                self.playing = false;
+                self.frame_idx = 0;
+                self.rotation_q = 0;
+                self.last_frame_tick = pit::ticks();
+                let msg = format!("{} {}x{}", probe.container, probe.width, probe.height);
+                serial_println!(
+                    "[wmos] player open photo path={} fmt={} {}x{}",
+                    probe.path, probe.container, probe.width, probe.height
+                );
+                msg
+            }
+            DecodedMedia::Audio { probe, audio: aud } => {
+                let _ = media::play_audio_track(aud);
+                self.playing = true;
+                self.frame_idx = 0;
+                self.last_frame_tick = pit::ticks();
+                let msg = format!(
+                    "WAV PCM {}Hz {}ch ({}ms)",
+                    probe.sample_rate, probe.channels, probe.duration_ms
+                );
+                serial_println!(
+                    "[wmos] player open audio path={} sr={} ch={}",
+                    probe.path, probe.sample_rate, probe.channels
+                );
+                msg
+            }
+        };
+
+        self.selected_path = match &decoded {
+            DecodedMedia::Video { probe, .. }
+            | DecodedMedia::Photo { probe, .. }
+            | DecodedMedia::Audio { probe, .. } => probe.path.clone(),
+        };
+        self.status_msg = summary.clone();
+        self.active = Some(decoded);
+        Ok(summary)
+    }
+
+    /// Periodic animation ticker called from `DesktopState::handle_tick`. Returns `true` when repaint is needed.
+    pub fn tick(&mut self, now_ticks: u64) -> bool {
+        let Some(ref media_item) = self.active else {
+            return false;
+        };
+        match media_item {
+            DecodedMedia::Video { frames, .. } => {
+                if !self.playing || frames.len() <= 1 {
+                    return false;
+                }
+                let delay_ms = frames
+                    .get(self.frame_idx)
+                    .map_or(83, |f| f.delay_ms)
+                    .clamp(30, 1500);
+                let delay_ticks = ((delay_ms as u64 * pit::HZ) / 1000).max(3);
+                if now_ticks.wrapping_sub(self.last_frame_tick) >= delay_ticks {
+                    self.last_frame_tick = now_ticks;
+                    if self.frame_idx + 1 < frames.len() {
+                        self.frame_idx += 1;
+                    } else if self.looping {
+                        self.frame_idx = 0;
+                    } else {
+                        self.playing = false;
+                    }
+                    return true;
+                }
+                false
+            }
+            DecodedMedia::Audio { .. } => {
+                if !self.playing {
+                    return false;
+                }
+                if now_ticks.wrapping_sub(self.last_frame_tick) >= 12 {
+                    self.last_frame_tick = now_ticks;
+                    self.frame_idx = (self.frame_idx + 1) % 48;
+                    return true;
+                }
+                false
+            }
+            DecodedMedia::Photo { .. } => {
+                if !self.slideshow {
+                    return false;
+                }
+                if now_ticks.wrapping_sub(self.last_frame_tick) >= 300 {
+                    self.last_frame_tick = now_ticks;
+                    self.step_library(1);
+                    return true;
+                }
+                false
+            }
+        }
+    }
+
+    pub fn scroll_by(&mut self, delta: i32) -> bool {
+        if delta > 0 {
+            self.scroll_idx = self.scroll_idx.saturating_add(delta as usize);
+        } else if delta < 0 {
+            self.scroll_idx = self.scroll_idx.saturating_sub(delta.unsigned_abs() as usize);
+        }
+        true
+    }
+
+    fn filtered_indices(&self) -> Vec<usize> {
+        self.library
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| match self.filter {
+                LibraryFilter::All => true,
+                LibraryFilter::Video => e.kind == MediaKind::Video,
+                LibraryFilter::Photo => e.kind == MediaKind::Photo,
+                LibraryFilter::Audio => e.kind == MediaKind::Audio,
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn step_library(&mut self, delta: isize) {
+        let idxs = self.filtered_indices();
+        if idxs.is_empty() {
+            return;
+        }
+        let cur_pos = idxs
+            .iter()
+            .position(|&i| self.library[i].path == self.selected_path)
+            .unwrap_or(0);
+        let next_pos = if delta >= 0 {
+            (cur_pos + delta as usize) % idxs.len()
+        } else {
+            (cur_pos + idxs.len() - (delta.unsigned_abs() % idxs.len())) % idxs.len()
+        };
+        let target = self.library[idxs[next_pos]].path.clone();
+        if let Err(e) = self.open_path(&target) {
+            self.status_msg = String::from(e);
+        }
+    }
+
+    pub fn handle_key(&mut self, ev: KeyEvent) -> (bool, PlayerAction) {
+        match ev {
+            KeyEvent::Char(b' ') => {
+                self.playing = !self.playing;
+                self.last_frame_tick = pit::ticks();
+                (true, PlayerAction::None)
+            }
+            KeyEvent::Left => {
+                if let Some(DecodedMedia::Video { frames, .. }) = &self.active {
+                    if !self.playing && !frames.is_empty() {
+                        self.frame_idx = if self.frame_idx == 0 {
+                            frames.len() - 1
+                        } else {
+                            self.frame_idx - 1
+                        };
+                        return (true, PlayerAction::None);
+                    }
+                }
+                self.step_library(-1);
+                (true, PlayerAction::None)
+            }
+            KeyEvent::Right => {
+                if let Some(DecodedMedia::Video { frames, .. }) = &self.active {
+                    if !self.playing && !frames.is_empty() {
+                        self.frame_idx = (self.frame_idx + 1) % frames.len();
+                        return (true, PlayerAction::None);
+                    }
+                }
+                self.step_library(1);
+                (true, PlayerAction::None)
+            }
+            KeyEvent::Char(b'l') | KeyEvent::Char(b'L') => {
+                self.looping = !self.looping;
+                (true, PlayerAction::None)
+            }
+            KeyEvent::Char(b'r') | KeyEvent::Char(b'R') => {
+                self.rotation_q = (self.rotation_q + 1) % 4;
+                (true, PlayerAction::None)
+            }
+            KeyEvent::Char(b's') | KeyEvent::Char(b'S') => {
+                self.slideshow = !self.slideshow;
+                self.last_frame_tick = pit::ticks();
+                (true, PlayerAction::None)
+            }
+            KeyEvent::Char(b'm') | KeyEvent::Char(b'M') => {
+                let (_, muted, _) = audio::mixer_state();
+                audio::set_muted(!muted);
+                (true, PlayerAction::None)
+            }
+            _ => (false, PlayerAction::None),
+        }
+    }
+
+    pub fn handle_click(&mut self, mx: usize, my: usize) -> (bool, PlayerAction) {
+        let mut hit: Option<ClickTarget> = None;
+        for r in self.clicks.iter().rev() {
+            if mx >= r.x && mx < r.x + r.w && my >= r.y && my < r.y + r.h {
+                hit = Some(r.target.clone());
+                break;
+            }
+        }
+        let Some(target) = hit else {
+            return (false, PlayerAction::None);
+        };
+
+        match target {
+            ClickTarget::SetFilter(f) => {
+                self.filter = f;
+                self.scroll_idx = 0;
+                (true, PlayerAction::None)
+            }
+            ClickTarget::ToggleSidebar => {
+                self.sidebar_open = !self.sidebar_open;
+                (true, PlayerAction::None)
+            }
+            ClickTarget::SelectItem(lib_idx) => {
+                if let Some(entry) = self.library.get(lib_idx) {
+                    let path = entry.path.clone();
+                    match self.open_path(&path) {
+                        Ok(_) => (true, PlayerAction::None),
+                        Err(e) => {
+                            self.status_msg = String::from(e);
+                            (
+                                true,
+                                PlayerAction::Notify(
+                                    String::from(i18n::tr("Media Player", "影音播放")),
+                                    String::from(e),
+                                ),
+                            )
+                        }
+                    }
+                } else {
+                    (false, PlayerAction::None)
+                }
+            }
+            ClickTarget::PrevItem => {
+                self.step_library(-1);
+                (true, PlayerAction::None)
+            }
+            ClickTarget::NextItem => {
+                self.step_library(1);
+                (true, PlayerAction::None)
+            }
+            ClickTarget::TogglePlay => {
+                self.playing = !self.playing;
+                self.last_frame_tick = pit::ticks();
+                (true, PlayerAction::None)
+            }
+            ClickTarget::ToggleLoop => {
+                self.looping = !self.looping;
+                (true, PlayerAction::None)
+            }
+            ClickTarget::ToggleSlideshow => {
+                self.slideshow = !self.slideshow;
+                self.last_frame_tick = pit::ticks();
+                (true, PlayerAction::None)
+            }
+            ClickTarget::RotatePhoto => {
+                self.rotation_q = (self.rotation_q + 1) % 4;
+                (true, PlayerAction::None)
+            }
+            ClickTarget::SetWallpaper => {
+                if !self.selected_path.is_empty() {
+                    return (true, PlayerAction::SetWallpaper(self.selected_path.clone()));
+                }
+                (false, PlayerAction::None)
+            }
+            ClickTarget::ToggleMute => {
+                let (_, muted, _) = audio::mixer_state();
+                audio::set_muted(!muted);
+                (true, PlayerAction::None)
+            }
+            ClickTarget::ReplayAudio => {
+                let played = match &self.active {
+                    Some(DecodedMedia::Audio { audio: a, .. }) => media::play_audio_track(a).is_ok(),
+                    Some(DecodedMedia::Video { audio: Some(a), .. }) => media::play_audio_track(a).is_ok(),
+                    _ => audio::play_pcm(523, true).is_ok(),
+                };
+                self.status_msg = String::from(if played {
+                    i18n::tr("Audio PCM DMA played", "音频硬件 DMA 播放完成")
+                } else {
+                    i18n::tr("Audio hardware standby", "音频设备待机")
+                });
+                (true, PlayerAction::None)
+            }
+            ClickTarget::ScrubBar(bx, bw) => {
+                if bw > 0 {
+                    let rel = mx.saturating_sub(bx).min(bw);
+                    if let Some(DecodedMedia::Video { frames, .. }) = &self.active {
+                        if !frames.is_empty() {
+                            self.frame_idx = ((rel * frames.len()) / bw).min(frames.len() - 1);
+                            self.last_frame_tick = pit::ticks();
+                            return (true, PlayerAction::None);
+                        }
+                    }
+                }
+                (false, PlayerAction::None)
+            }
+        }
+    }
+
+    pub fn render(&mut self, fb: &mut Framebuffer, win: &Window, pal: ThemePalette) {
+        self.clicks.clear();
+        if self.library.is_empty() {
+            self.refresh_library();
+        }
+
+        let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        if cw < 280 || ch < 180 {
+            fb.fill_rect(ox, oy, cw, ch, Color::rgb(12, 14, 20));
+            return;
+        }
+
+        let zh = i18n::is_zh();
+        let is_light = pal.win_bg.r > 180;
+        let sidebar_bg = if is_light {
+            Color::rgb(236, 240, 248)
+        } else {
+            Color::rgb(22, 24, 32)
+        };
+        let stage_bg = Color::rgb(10, 12, 18);
+        let hud_bg = Color::rgb(20, 23, 32);
+        let sep_col = if is_light {
+            Color::rgb(206, 212, 224)
+        } else {
+            Color::rgb(46, 52, 66)
+        };
+        let accent = Color::rgb(255, 69, 98);
+
+        let show_sidebar = self.sidebar_open && cw >= 460;
+        let stage_x = if show_sidebar { ox + SIDEBAR_W + 1 } else { ox };
+        let stage_w = (ox + cw).saturating_sub(stage_x);
+
+        // 1. Left Media Library Sidebar
+        if show_sidebar {
+            fb.fill_rect(ox, oy, SIDEBAR_W, ch, sidebar_bg);
+            fb.fill_rect(ox + SIDEBAR_W, oy, 1, ch, sep_col);
+
+            // Filter pill strip
+            let filters: [(LibraryFilter, &str); 4] = [
+                (LibraryFilter::All, i18n::tr("All", "全")),
+                (LibraryFilter::Video, i18n::tr("Vid", "视")),
+                (LibraryFilter::Photo, i18n::tr("Pic", "图")),
+                (LibraryFilter::Audio, i18n::tr("Aud", "音")),
+            ];
+            let fw = (SIDEBAR_W.saturating_sub(14)) / 4;
+            for (i, (flt, lbl)) in filters.iter().enumerate() {
+                let fx = ox + 6 + i * (fw + 1);
+                let fy = oy + 6;
+                let active_f = self.filter == *flt;
+                let bg = if active_f { accent } else { pal.surface_alt };
+                let fg = if active_f { color::WHITE } else { pal.text_muted };
+                fb.fill_rounded_rect(fx, fy, fw, 20, 5, bg);
+                fb.draw_str_centered(fx, fy + 5, fw, lbl, fg, None);
+                self.clicks.push(ClickRegion {
+                    x: fx,
+                    y: fy,
+                    w: fw,
+                    h: 20,
+                    target: ClickTarget::SetFilter(*flt),
+                });
+            }
+
+            let idxs = self.filtered_indices();
+            let list_y0 = oy + 32;
+            let row_h = 28usize;
+            let max_rows = ch.saturating_sub(38) / (row_h + 3);
+            let max_scroll = idxs.len().saturating_sub(max_rows.max(1));
+            if self.scroll_idx > max_scroll {
+                self.scroll_idx = max_scroll;
+            }
+
+            for (row_i, &lib_idx) in idxs.iter().skip(self.scroll_idx).take(max_rows).enumerate() {
+                let e = &self.library[lib_idx];
+                let ry = list_y0 + row_i * (row_h + 3);
+                let sel = e.path == self.selected_path;
+                let rbg = if sel {
+                    Color::rgb(38, 108, 224)
+                } else if is_light {
+                    Color::rgb(228, 233, 244)
+                } else {
+                    Color::rgb(31, 35, 46)
+                };
+                fb.fill_rounded_rect(ox + 6, ry, SIDEBAR_W - 12, row_h, 6, rbg);
+
+                let badge_col = match e.ext.as_str() {
+                    "mp4" | "mov" | "m4v" | "h264" => Color::rgb(245, 72, 100),
+                    "avi" => Color::rgb(242, 154, 46),
+                    "gif" => Color::rgb(176, 98, 248),
+                    "wav" => Color::rgb(42, 188, 224),
+                    _ => Color::rgb(42, 196, 120),
+                };
+                let ext_up = e.ext.to_ascii_uppercase();
+                let ext_lbl = if ext_up.len() > 4 { &ext_up[..4] } else { ext_up.as_str() };
+                fb.fill_rounded_rect(ox + 10, ry + 6, 32, 16, 4, badge_col);
+                fb.draw_str_centered(ox + 10, ry + 10, 32, ext_lbl, color::WHITE, None);
+
+                let fg = if sel { color::WHITE } else { pal.text_primary };
+                let sub_fg = if sel { Color::rgb(220, 236, 255) } else { pal.text_muted };
+                fb.draw_str_clipped(
+                    ox + 46,
+                    ry + 4,
+                    SIDEBAR_W.saturating_sub(56),
+                    &e.name,
+                    fg,
+                    None,
+                );
+                let sz_s = if e.size >= 1024 {
+                    format!("{} KB", e.size / 1024)
+                } else {
+                    format!("{} B", e.size)
+                };
+                fb.draw_str_clipped(
+                    ox + 46,
+                    ry + 16,
+                    SIDEBAR_W.saturating_sub(56),
+                    &sz_s,
+                    sub_fg,
+                    None,
+                );
+                self.clicks.push(ClickRegion {
+                    x: ox + 6,
+                    y: ry,
+                    w: SIDEBAR_W - 12,
+                    h: row_h,
+                    target: ClickTarget::SelectItem(lib_idx),
+                });
+            }
+        }
+
+        // 2. Cinema Stage Background + Top HUD Bar
+        fb.fill_rect(stage_x, oy, stage_w, ch, stage_bg);
+        fb.fill_rect(stage_x, oy, stage_w, TOP_HUD_H, hud_bg);
+        fb.draw_hline(stage_x, oy + TOP_HUD_H - 1, stage_w, Color::rgb(38, 44, 58));
+
+        let mut hx = stage_x + 8;
+        let lib_lbl = i18n::tr("Lib", "库");
+        let lib_w = (font::text_width(lib_lbl) + 12).max(30);
+        fb.fill_rounded_rect(hx, oy + 5, lib_w, 20, 5, Color::rgb(42, 48, 64));
+        fb.draw_str_centered(hx, oy + 10, lib_w, lib_lbl, color::WHITE, None);
+        self.clicks.push(ClickRegion {
+            x: hx,
+            y: oy + 5,
+            w: lib_w,
+            h: 20,
+            target: ClickTarget::ToggleSidebar,
+        });
+        hx += lib_w + 8;
+
+        let is_photo = matches!(self.active, Some(DecodedMedia::Photo { .. }));
+        let mut right_edge = stage_x + stage_w - 8;
+
+        if is_photo {
+            let bg_lbl = i18n::tr("Set BG", "设为壁纸");
+            let bg_w = (font::text_width(bg_lbl) + 12).max(52);
+            right_edge = right_edge.saturating_sub(bg_w);
+            fb.fill_rounded_rect(right_edge, oy + 5, bg_w, 20, 5, Color::rgb(24, 152, 92));
+            fb.draw_str_centered(right_edge, oy + 10, bg_w, bg_lbl, color::WHITE, None);
+            self.clicks.push(ClickRegion {
+                x: right_edge,
+                y: oy + 5,
+                w: bg_w,
+                h: 20,
+                target: ClickTarget::SetWallpaper,
+            });
+            right_edge = right_edge.saturating_sub(6);
+
+            let rot_lbl = i18n::tr("Rot90", "旋转");
+            let rot_w = (font::text_width(rot_lbl) + 12).max(40);
+            right_edge = right_edge.saturating_sub(rot_w);
+            fb.fill_rounded_rect(right_edge, oy + 5, rot_w, 20, 5, Color::rgb(52, 60, 82));
+            fb.draw_str_centered(right_edge, oy + 10, rot_w, rot_lbl, color::WHITE, None);
+            self.clicks.push(ClickRegion {
+                x: right_edge,
+                y: oy + 5,
+                w: rot_w,
+                h: 20,
+                target: ClickTarget::RotatePhoto,
+            });
+            right_edge = right_edge.saturating_sub(8);
+        }
+
+        // Codec & Title pill in Top HUD
+        if let Some(ref item) = self.active {
+            let (badge_txt, badge_col, title_txt) = match item {
+                DecodedMedia::Video { probe, .. } => {
+                    let b = format!("{} {}", probe.container, probe.codec);
+                    let t = format!(
+                        "{} ({}x{} @ {}fps)",
+                        probe.path.rsplit('/').next().unwrap_or(&probe.path),
+                        probe.width,
+                        probe.height,
+                        probe.fps
+                    );
+                    (b, accent, t)
+                }
+                DecodedMedia::Photo { probe, .. } => {
+                    let b = if probe.width >= 3840 {
+                        format!("{} 4K", probe.container)
+                    } else {
+                        probe.container.clone()
+                    };
+                    let t = format!(
+                        "{} ({}x{})",
+                        probe.path.rsplit('/').next().unwrap_or(&probe.path),
+                        probe.width,
+                        probe.height
+                    );
+                    (b, Color::rgb(34, 178, 108), t)
+                }
+                DecodedMedia::Audio { probe, .. } => {
+                    let b = String::from("WAV PCM");
+                    let t = format!(
+                        "{} ({}Hz {}ch)",
+                        probe.path.rsplit('/').next().unwrap_or(&probe.path),
+                        probe.sample_rate,
+                        probe.channels
+                    );
+                    (b, Color::rgb(42, 188, 224), t)
+                }
+            };
+            let bw = (font::text_width(&badge_txt) + 12).min(116);
+            if hx + bw + 8 < right_edge {
+                fb.fill_rounded_rect(hx, oy + 6, bw, 18, 5, badge_col);
+                fb.draw_str_centered(hx, oy + 10, bw, &badge_txt, color::WHITE, None);
+                hx += bw + 8;
+            }
+            if hx + 20 < right_edge {
+                fb.draw_str_clipped(
+                    hx,
+                    oy + 10,
+                    right_edge.saturating_sub(hx),
+                    &title_txt,
+                    Color::rgb(232, 238, 248),
+                    None,
+                );
+            }
+        } else {
+            let empty_msg = i18n::tr("Select an MP4 / AVI / GIF / Photo from library", "从左侧选择 MP4 / AVI / GIF / 照片播放");
+            fb.draw_str_clipped(hx, oy + 10, right_edge.saturating_sub(hx), empty_msg, pal.text_muted, None);
+        }
+
+        // 3. Cinema Viewport (Video Frame / Rotated Photo / Audio Spectrum)
+        let vp_y = oy + TOP_HUD_H + 4;
+        let ctrl_y = oy + ch.saturating_sub(CTRL_BAR_H);
+        let vp_h = ctrl_y.saturating_sub(vp_y + 4);
+        let vp_x = stage_x + 8;
+        let vp_w = stage_w.saturating_sub(16);
+
+        if vp_w >= 40 && vp_h >= 40 {
+            match &self.active {
+                Some(DecodedMedia::Video { width, height, frames, .. }) => {
+                    if let Some(frame) = frames.get(self.frame_idx.min(frames.len().saturating_sub(1))) {
+                        draw_scaled_canvas(fb, vp_x, vp_y, vp_w, vp_h, &frame.pixels, *width, *height, 0);
+                    }
+                }
+                Some(DecodedMedia::Photo { width, height, pixels, .. }) => {
+                    draw_scaled_canvas(
+                        fb,
+                        vp_x,
+                        vp_y,
+                        vp_w,
+                        vp_h,
+                        pixels,
+                        *width,
+                        *height,
+                        self.rotation_q,
+                    );
+                }
+                Some(DecodedMedia::Audio { probe, audio: aud }) => {
+                    let card_h = vp_h.min(200);
+                    let card_y = vp_y + (vp_h.saturating_sub(card_h)) / 2;
+                    fb.fill_rounded_rect(vp_x + 12, card_y, vp_w.saturating_sub(24), card_h, 12, Color::rgb(20, 26, 38));
+                    fb.draw_rounded_rect_outline(vp_x + 12, card_y, vp_w.saturating_sub(24), card_h, 12, Color::rgb(52, 68, 96));
+
+                    let title = probe.path.rsplit('/').next().unwrap_or("Audio");
+                    fb.draw_str_centered(vp_x + 16, card_y + 14, vp_w.saturating_sub(32), title, color::WHITE, None);
+                    let meta = format!(
+                        "Intel HDA 48kHz DMA | Source: {} Hz {}ch PCM | {} ms",
+                        probe.sample_rate, probe.channels, probe.duration_ms
+                    );
+                    fb.draw_str_centered(vp_x + 16, card_y + 32, vp_w.saturating_sub(32), &meta, Color::rgb(110, 218, 248), None);
+
+                    // 48-bar Waveform Spectrum Visualizer
+                    let wf_x = vp_x + 28;
+                    let wf_w = vp_w.saturating_sub(56);
+                    let wf_y = card_y + 56;
+                    let wf_h = card_h.saturating_sub(84).max(24);
+                    let nbars = aud.waveform.len().max(1);
+                    let slot_w = (wf_w / nbars).max(3);
+                    let bar_w = slot_w.saturating_sub(2).max(2);
+                    for (i, &pct) in aud.waveform.iter().enumerate() {
+                        let bx = wf_x + i * slot_w;
+                        if bx + bar_w > wf_x + wf_w {
+                            break;
+                        }
+                        let bh = ((wf_h * (pct as usize)) / 100).max(4);
+                        let by = wf_y + (wf_h.saturating_sub(bh)) / 2;
+                        let col = if i <= self.frame_idx {
+                            Color::rgb(56, 206, 248)
+                        } else {
+                            Color::rgb(58, 70, 96)
+                        };
+                        fb.fill_rounded_rect(bx, by, bar_w, bh, 2, col);
+                    }
+                }
+                None => {
+                    let hint = if zh {
+                        "WMOS 影音播放器 — 支持 MP4(H.264/MJPEG) / AVI / 动图 GIF / WAV / 4K 照片"
+                    } else {
+                        "WMOS Media Player — MP4 (H.264/MJPEG), AVI, Animated GIF, WAV & 4K Photos"
+                    };
+                    fb.draw_str_centered(vp_x, vp_y + vp_h / 2 - 6, vp_w, hint, Color::rgb(148, 160, 184), None);
+                }
+            }
+        }
+
+        // 4. Bottom QuickTime Transport Control Bar
+        fb.fill_rect(stage_x, ctrl_y, stage_w, CTRL_BAR_H, hud_bg);
+        fb.draw_hline(stage_x, ctrl_y, stage_w, Color::rgb(40, 46, 62));
+
+        // Progress / Scrubbing Timeline
+        let bar_x = stage_x + 12;
+        let bar_w = stage_w.saturating_sub(24);
+        let bar_y = ctrl_y + 8;
+        fb.fill_rounded_rect(bar_x, bar_y, bar_w, 6, 3, Color::rgb(46, 52, 70));
+
+        let (progress_pct, time_label) = match &self.active {
+            Some(DecodedMedia::Video { probe, frames, .. }) => {
+                let total = frames.len().max(1);
+                let pct = ((self.frame_idx + 1) * 100) / total;
+                let cur_ms = (probe.duration_ms as usize * (self.frame_idx + 1)) / total;
+                let lbl = format!(
+                    "F{}/{} {:02}:{:02}/{:02}:{:02}",
+                    self.frame_idx + 1,
+                    total,
+                    (cur_ms / 1000) / 60,
+                    (cur_ms / 1000) % 60,
+                    (probe.duration_ms / 1000) / 60,
+                    (probe.duration_ms / 1000) % 60
+                );
+                (pct.min(100), lbl)
+            }
+            Some(DecodedMedia::Audio { probe, .. }) => {
+                let pct = ((self.frame_idx + 1) * 100) / 48;
+                (pct.min(100), format!("{}ms PCM", probe.duration_ms))
+            }
+            Some(DecodedMedia::Photo { probe, .. }) => {
+                let idxs = self.filtered_indices();
+                let pos = idxs
+                    .iter()
+                    .position(|&i| self.library[i].path == self.selected_path)
+                    .map_or(1, |p| p + 1);
+                let pct = if idxs.is_empty() { 100 } else { (pos * 100) / idxs.len() };
+                (pct.min(100), format!("{} {}/{}", probe.container, pos, idxs.len().max(1)))
+            }
+            None => (0, String::from("00:00")),
+        };
+
+        let fill_w = (bar_w * progress_pct) / 100;
+        if fill_w > 0 {
+            fb.fill_rounded_rect(bar_x, bar_y, fill_w.max(6), 6, 3, accent);
+        }
+        let knob_x = bar_x + fill_w.min(bar_w.saturating_sub(2));
+        fb.draw_circle_aa((knob_x as isize) * 2, ((bar_y + 3) as isize) * 2, 10, color::WHITE);
+        self.clicks.push(ClickRegion {
+            x: bar_x,
+            y: bar_y.saturating_sub(3),
+            w: bar_w,
+            h: 14,
+            target: ClickTarget::ScrubBar(bar_x, bar_w),
+        });
+
+        // Transport buttons row
+        let by = ctrl_y + 22;
+        let bh = 24usize;
+        let mut bx = stage_x + 12;
+
+        let buttons: [(&str, Color, ClickTarget); 5] = [
+            ("|<", Color::rgb(46, 52, 68), ClickTarget::PrevItem),
+            (
+                if self.playing { "||" } else { "|>" },
+                accent,
+                ClickTarget::TogglePlay,
+            ),
+            (">|", Color::rgb(46, 52, 68), ClickTarget::NextItem),
+            (
+                if self.looping { "Loop" } else { "Once" },
+                if self.looping { Color::rgb(34, 128, 224) } else { Color::rgb(46, 52, 68) },
+                ClickTarget::ToggleLoop,
+            ),
+            (
+                if is_photo {
+                    if self.slideshow { "Slide*" } else { "Slide" }
+                } else {
+                    let (vol, muted, _) = audio::mixer_state();
+                    if muted { "Mute" } else if vol > 0 { "Aud" } else { "Vol0" }
+                },
+                if is_photo && self.slideshow {
+                    Color::rgb(24, 152, 92)
+                } else {
+                    Color::rgb(46, 52, 68)
+                },
+                if is_photo {
+                    ClickTarget::ToggleSlideshow
+                } else if matches!(self.active, Some(DecodedMedia::Audio { .. })) {
+                    ClickTarget::ReplayAudio
+                } else {
+                    ClickTarget::ToggleMute
+                },
+            ),
+        ];
+
+        for (lbl, col, act) in buttons {
+            let bw = (font::text_width(lbl) + 14).max(32);
+            if bx + bw + 90 > stage_x + stage_w {
+                break;
+            }
+            fb.fill_rounded_rect(bx, by, bw, bh, 6, col);
+            fb.draw_str_centered(bx, by + 7, bw, lbl, color::WHITE, None);
+            self.clicks.push(ClickRegion {
+                x: bx,
+                y: by,
+                w: bw,
+                h: bh,
+                target: act,
+            });
+            bx += bw + 6;
+        }
+
+        // Right-aligned timecode & status
+        let tw = font::text_width(&time_label);
+        let tx = (stage_x + stage_w).saturating_sub(tw + 12);
+        if tx > bx + 6 {
+            fb.draw_str(tx, by + 7, &time_label, Color::rgb(186, 198, 220), None);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_scaled_canvas(
+    fb: &mut Framebuffer,
+    vx: usize,
+    vy: usize,
+    vw: usize,
+    vh: usize,
+    pixels: &[Color],
+    sw: usize,
+    sh: usize,
+    rotation_q: u8,
+) {
+    if sw == 0 || sh == 0 || pixels.len() < sw.saturating_mul(sh) {
+        return;
+    }
+    let (eff_w, eff_h) = if (rotation_q & 1) == 1 { (sh, sw) } else { (sw, sh) };
+
+    // Letterbox aspect-preserving fit inside (vw, vh)
+    let (dw, dh) = if (eff_w as u64) * (vh as u64) >= (eff_h as u64) * (vw as u64) {
+        let w = vw;
+        let h = (((eff_h as u64) * (vw as u64)) / (eff_w as u64)).clamp(1, vh as u64) as usize;
+        (w, h)
+    } else {
+        let h = vh;
+        let w = (((eff_w as u64) * (vh as u64)) / (eff_h as u64)).clamp(1, vw as u64) as usize;
+        (w, h)
+    };
+    let dx0 = vx + (vw.saturating_sub(dw)) / 2;
+    let dy0 = vy + (vh.saturating_sub(dh)) / 2;
+
+    // Subtle dark cinema border around frame
+    fb.draw_rect_outline(
+        dx0.saturating_sub(1),
+        dy0.saturating_sub(1),
+        dw + 2,
+        dh + 2,
+        1,
+        Color::rgb(44, 50, 66),
+    );
+
+    for y in 0..dh {
+        let ey = ((y as u64 * eff_h as u64) / dh as u64) as usize;
+        for x in 0..dw {
+            let ex = ((x as u64 * eff_w as u64) / dw as u64) as usize;
+            let (sx, sy) = match rotation_q & 3 {
+                1 => (ey.min(sw - 1), sh.saturating_sub(1 + ex.min(sh - 1))),
+                2 => (sw.saturating_sub(1 + ex.min(sw - 1)), sh.saturating_sub(1 + ey.min(sh - 1))),
+                3 => (sw.saturating_sub(1 + ey.min(sw - 1)), ex.min(sh - 1)),
+                _ => (ex.min(sw - 1), ey.min(sh - 1)),
+            };
+            let col = pixels[sy * sw + sx];
+            fb.put_pixel(dx0 + x, dy0 + y, col);
+        }
+    }
+}

@@ -609,3 +609,115 @@ pub fn play_pcm(freq_hz: u32, chime: bool) -> Result<(usize, u32), &'static str>
     PLAY_COUNT.fetch_add(1, Ordering::Relaxed);
     Ok((PCM_BYTES, dma_pos))
 }
+
+/// Resamples arbitrary integer PCM (`i16` mono/stereo, `8000..=96000` Hz) to 48 kHz 16-bit stereo
+/// and streams it through the hardware Intel HDA Output Stream Descriptor DMA engine.
+pub fn play_raw_pcm(
+    samples: &[i16],
+    sample_rate: u32,
+    channels: u16,
+) -> Result<(usize, u32), &'static str> {
+    if samples.is_empty() {
+        return Err("Empty PCM sample buffer");
+    }
+    let ch = if channels >= 2 { 2usize } else { 1usize };
+    let src_frames = samples.len() / ch;
+    if src_frames == 0 {
+        return Err("Insufficient PCM frames");
+    }
+    let sr = sample_rate.clamp(8_000, 96_000) as u64;
+
+    let mut g = Guard::acquire(&AUDIO);
+    let st = g.inner_mut().as_mut().ok_or("No PCI audio controller active")?;
+
+    let vol = if MUTED.load(Ordering::Acquire) {
+        0i32
+    } else {
+        VOLUME.load(Ordering::Acquire) as i32
+    };
+
+    let hhdm = vmm::hhdm_offset();
+    let dst_frames = PCM_BYTES / 4; // 4096 stereo 16-bit frames (~85ms @ 48 kHz)
+    let out_total = (((src_frames as u64) * 48_000) / sr).clamp(256, (dst_frames as u64) * 4) as usize;
+    let bursts = ((out_total + dst_frames - 1) / dst_frames).clamp(1, 4);
+
+    let mut total_bytes = 0usize;
+    let mut last_dma_pos = 0u32;
+
+    for burst in 0..bursts {
+        let base_out = burst * dst_frames;
+        for idx in 0..dst_frames {
+            let out_i = base_out + idx;
+            let src_i = (((out_i as u64) * sr) / 48_000) as usize;
+            let (l, r) = if src_i < src_frames {
+                let sl = samples[src_i * ch] as i32;
+                let sr_v = if ch == 2 {
+                    samples[src_i * 2 + 1] as i32
+                } else {
+                    sl
+                };
+                (
+                    ((sl * vol) / 100).clamp(-32767, 32767) as i16,
+                    ((sr_v * vol) / 100).clamp(-32767, 32767) as i16,
+                )
+            } else {
+                (0i16, 0i16)
+            };
+
+            let page_idx = (idx * 4) / 4096;
+            let byte_off = (idx * 4) % 4096;
+            let ptr = (st.pcm_frames[page_idx] + hhdm + byte_off as u64) as *mut i16;
+            unsafe {
+                write_volatile(ptr, l);
+                write_volatile(ptr.add(1), r);
+            }
+        }
+        fence(Ordering::SeqCst);
+
+        if st.info.backend == AudioBackend::IntelHda && st.out_sd_base != 0 {
+            let sd = st.out_sd_base;
+            unsafe {
+                w32(sd, 0);
+                w32(sd, 1);
+                for _ in 0..8_000 {
+                    if (r32(sd) & 1) != 0 {
+                        break;
+                    }
+                    core::hint::spin_loop();
+                }
+                w32(sd, 0);
+                for _ in 0..8_000 {
+                    if (r32(sd) & 1) == 0 {
+                        break;
+                    }
+                    core::hint::spin_loop();
+                }
+                w8(sd + 0x03, 0x1C);
+                w32(sd + 0x08, PCM_BYTES as u32);
+                w16(sd + 0x0C, (PCM_FRAMES_PAGES - 1) as u16);
+                w16(sd + 0x12, 0x0011);
+                w32(sd + 0x18, (st.bdl_phys & 0xFFFF_FFFF) as u32);
+                w32(sd + 0x1C, (st.bdl_phys >> 32) as u32);
+                fence(Ordering::SeqCst);
+                w32(sd, (1 << 20) | (1 << 1));
+                for _ in 0..25_000 {
+                    let lpib = r32(sd + 0x04);
+                    let sts = r8(sd + 0x03);
+                    if lpib > 0 {
+                        last_dma_pos = lpib;
+                    }
+                    if (sts & 0x04) != 0 || lpib >= (PCM_BYTES as u32 / 2) {
+                        break;
+                    }
+                    core::hint::spin_loop();
+                }
+                w32(sd, 0);
+                w8(sd + 0x03, 0x1C);
+            }
+        }
+        total_bytes += PCM_BYTES;
+    }
+
+    PLAY_COUNT.fetch_add(1, Ordering::Relaxed);
+    Ok((total_bytes, last_dma_pos))
+}

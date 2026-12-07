@@ -19,6 +19,8 @@ use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
 use crate::gfx::{font, i18n, icons};
 use crate::gfx::kiosk;
+use crate::gfx::media;
+use crate::gfx::player::{MediaPlayerApp, PlayerAction};
 use crate::gfx::plugin::{
     self, APP_COUNT, ChromeHit, MACOS_MENU_BAR_H, TAB_LABELS, UiChromeContext, UiPluginId,
 };
@@ -44,7 +46,7 @@ const PAGE_SIZE: u64 = 4096;
 const CLASSIC_START_X: usize = 8;
 const CLASSIC_START_W: usize = 196;
 const CLASSIC_ITEM_H: usize = 20;
-const CLASSIC_ITEM_COUNT: usize = 15;
+const CLASSIC_ITEM_COUNT: usize = 16;
 const ICON_CELL_W: usize = 88;
 const ICON_CELL_H: usize = 76;
 
@@ -123,6 +125,7 @@ pub struct DesktopState {
     iot: IotApp,
     browser: BrowserApp,
     chat: ChatApp,
+    player: MediaPlayerApp,
     menu_open: Option<usize>,
     spotlight_open: bool,
     spotlight_query: String,
@@ -185,6 +188,7 @@ impl DesktopState {
             WindowVis::Closed,
             WindowVis::Closed,
             WindowVis::Closed,
+            WindowVis::Closed,
         ];
         let mut desktop = Self {
             fb,
@@ -198,7 +202,7 @@ impl DesktopState {
             maximized: [false; WIN_COUNT],
             saved_rects: default_rects,
             default_rects,
-            z_order: [2, 3, 4, 5, 6, 7, 8, 9, 10, 0, 1],
+            z_order: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1],
             cursor: CursorLayer::new(),
             terminal,
             finder: FilesApp::new(),
@@ -210,6 +214,7 @@ impl DesktopState {
             iot: IotApp::new(),
             browser: BrowserApp::new(),
             chat: ChatApp::new(),
+            player: MediaPlayerApp::new(),
             menu_open: None,
             spotlight_open: false,
             spotlight_query: String::new(),
@@ -526,6 +531,34 @@ impl DesktopState {
                 }
                 return;
             }
+            if self.vis[11] == WindowVis::Open && self.wins[11].active && self.player.wants_keyboard() {
+                let (changed, pact) = self.player.handle_key(ev);
+                match pact {
+                    PlayerAction::SetWallpaper(path) => {
+                        if wallpaper::set_from_path(&path).is_ok() {
+                            self.notify(i18n::tr("Wallpaper Updated", "桌面壁纸已更新"), &path);
+                        }
+                        self.redraw_scene_to_backbuffer();
+                        self.cursor.save_and_draw(&mut self.fb, mx, my);
+                        self.fb.present_all();
+                    }
+                    PlayerAction::Notify(t, b) => {
+                        self.notify(&t, &b);
+                        self.redraw_scene_to_backbuffer();
+                        self.cursor.save_and_draw(&mut self.fb, mx, my);
+                        self.fb.present_all();
+                    }
+                    PlayerAction::None if changed => {
+                        let pal = self.theme.palette();
+                        self.player.render(&mut self.fb, &self.wins[11], pal);
+                        self.present_window_dirty(11, mx, my);
+                    }
+                    PlayerAction::None => {
+                        self.cursor.save_and_draw(&mut self.fb, mx, my);
+                    }
+                }
+                return;
+            }
         }
 
         let need_open_or_focus = self.vis[1] != WindowVis::Open || !self.wins[1].active;
@@ -549,8 +582,26 @@ impl DesktopState {
                     self.browser.focus_omnibox();
                 } else if app_idx == 10 {
                     self.chat.sync_wan_input();
+                } else if app_idx == 11 {
+                    self.player.set_kbd_focused(false);
+                    self.player.refresh_library();
                 }
                 self.open_and_focus(app_idx);
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+            }
+            ShellAction::OpenMedia(path) => {
+                if self.ui_plugin == UiPluginId::Terminal {
+                    self.set_ui_plugin(UiPluginId::MacOs);
+                }
+                self.player.set_kbd_focused(false);
+                if path.is_empty() {
+                    self.player.refresh_library();
+                } else if let Err(e) = self.player.open_path(&path) {
+                    self.notify(i18n::tr("Media Player", "影音播放"), e);
+                }
+                self.open_and_focus(11);
                 self.redraw_scene_to_backbuffer();
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
                 self.fb.present_all();
@@ -790,6 +841,11 @@ impl DesktopState {
                             dirty_win = Some(10);
                         }
                     }
+                    11 => {
+                        if self.player.scroll_by(wheel) {
+                            dirty_win = Some(11);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -889,6 +945,8 @@ impl DesktopState {
                                 self.browser.focus_omnibox();
                             } else if idx == 10 {
                                 self.chat.sync_wan_input();
+                            } else if idx == 11 {
+                                self.player.refresh_library();
                             }
                             self.open_and_focus(idx);
                         }
@@ -955,6 +1013,13 @@ impl DesktopState {
                                                 Some(FilesAction::OpenFile(name)) => {
                                                     self.notepad.open_file(name.as_str());
                                                     self.open_and_focus(3);
+                                                    need_full_redraw = true;
+                                                }
+                                                Some(FilesAction::OpenMedia(path)) => {
+                                                    if let Err(e) = self.player.open_path(&path) {
+                                                        self.notify(i18n::tr("Media Player", "影音播放"), e);
+                                                    }
+                                                    self.open_and_focus(11);
                                                     need_full_redraw = true;
                                                 }
                                                 Some(FilesAction::LaunchPkg(bundle)) => {
@@ -1144,12 +1209,36 @@ impl DesktopState {
                                                 ChatAction::None => {}
                                             }
                                         }
+                                        11 => {
+                                            self.player.set_kbd_focused(true);
+                                            let (changed, pact) = self.player.handle_click(mx, my);
+                                            match pact {
+                                                PlayerAction::SetWallpaper(path) => {
+                                                    if wallpaper::set_from_path(&path).is_ok() {
+                                                        self.notify(
+                                                            i18n::tr("Wallpaper Updated", "桌面壁纸已更新"),
+                                                            &path,
+                                                        );
+                                                    }
+                                                    need_full_redraw = true;
+                                                }
+                                                PlayerAction::Notify(t, b) => {
+                                                    self.notify(&t, &b);
+                                                    need_full_redraw = true;
+                                                }
+                                                PlayerAction::None if changed => {
+                                                    dirty_win = Some(11);
+                                                }
+                                                PlayerAction::None => {}
+                                            }
+                                        }
                                         _ => {}
                                     }
                                 }
                             } else {
                                 // Click landed on Desktop icon or bare Wallpaper area
                                 self.calc_kbd_focused = false;
+                                self.player.set_kbd_focused(false);
                                 if let Some(sc) = self.hit_test_desktop_icon(mx, my) {
                                     let now = pit::ticks();
                                     let is_dbl = self.last_icon_click.as_ref().map_or(false, |(prev_id, pt)| {
@@ -1376,6 +1465,8 @@ impl DesktopState {
             LaunchResult::OpenApp(idx) if idx < WIN_COUNT => {
                 if idx == 2 {
                     self.finder.refresh();
+                } else if idx == 11 {
+                    self.player.refresh_library();
                 }
                 self.open_and_focus(idx);
             }
@@ -1425,6 +1516,18 @@ impl DesktopState {
                 self.chat.render(&mut self.fb, &self.wins[10], pal);
                 self.fb
                     .present_rect(self.wins[10].x, self.wins[10].y, self.wins[10].w, self.wins[10].h);
+            }
+        }
+        if self.ui_plugin != UiPluginId::Terminal && self.vis[11] == WindowVis::Open && self.player.tick(ticks) {
+            if overlay_active || self.any_higher_overlap(11) {
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+                return;
+            } else {
+                self.player.render(&mut self.fb, &self.wins[11], pal);
+                self.fb
+                    .present_rect(self.wins[11].x, self.wins[11].y, self.wins[11].w, self.wins[11].h);
             }
         }
         if self.terminal.poll_telnet() && !overlay_active {
@@ -1664,6 +1767,9 @@ impl DesktopState {
         if target != 4 {
             self.calc_kbd_focused = false;
         }
+        if target != 11 {
+            self.player.set_kbd_focused(false);
+        }
         if self.z_order[WIN_COUNT - 1] == target && self.wins[target].active {
             return false;
         }
@@ -1805,7 +1911,7 @@ impl DesktopState {
 
         // Top Sequoia lock screen date & large RTC clock
         let mut date_buf = StackBuf::<40>::new();
-        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v22.0.0", dt.year, dt.month, dt.day);
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v23.0.0", dt.year, dt.month, dt.day);
         self.fb.draw_str_centered_shadowed(
             0,
             h / 7,
@@ -1993,6 +2099,7 @@ impl DesktopState {
             8 => self.iot.render(&mut self.fb, &self.wins[8]),
             9 => self.browser.render(&mut self.fb, &self.wins[9], pal),
             10 => self.chat.render(&mut self.fb, &self.wins[10], pal),
+            11 => self.player.render(&mut self.fb, &self.wins[11], pal),
             _ => {}
         }
     }
@@ -2047,6 +2154,7 @@ impl DesktopState {
                 "IoT Hub",
                 "Google Chrome",
                 "WMOS QQ",
+                "Media Player",
                 "UI: macOS Desktop",
                 theme_buf.as_str(),
                 "Reboot System",
@@ -2054,12 +2162,12 @@ impl DesktopState {
             ];
             for (i, &label) in labels.iter().enumerate() {
                 let iy = sy + 4 + i * CLASSIC_ITEM_H;
-                if i == 11 || i == 13 {
+                if i == 12 || i == 14 {
                     self.fb.draw_hline(sx + 6, iy, sw - 12, pal.win_border);
                 }
-                let fg = if i >= 13 {
+                let fg = if i >= 14 {
                     color::TERM_AMBER
-                } else if i == 11 || i == 12 {
+                } else if i == 12 || i == 13 {
                     pal.accent_bright
                 } else if i < WIN_COUNT && self.vis[i] == WindowVis::Open {
                     color::TERM_CYAN
@@ -2154,6 +2262,7 @@ impl DesktopState {
             "IoT Hub",
             "Google Chrome",
             "WMOS QQ",
+            "Media Player",
         ];
         const TITLES_ZH: [&str; WIN_COUNT] = [
             "活动监视器",
@@ -2167,6 +2276,7 @@ impl DesktopState {
             "智能物联",
             "谷歌浏览器 Chrome",
             "企鹅聊 QQ",
+            "影音播放 Media",
         ];
         let zh = i18n::is_zh();
         for i in 0..WIN_COUNT {
@@ -2613,6 +2723,8 @@ impl DesktopState {
                     self.launchpad_open = false;
                     if idx == 2 {
                         self.finder.refresh();
+                    } else if idx == 11 {
+                        self.player.refresh_library();
                     }
                     self.open_and_focus(idx);
                     return true;
@@ -2672,21 +2784,23 @@ impl DesktopState {
             let idx = (my - (sy + 4)) / CLASSIC_ITEM_H;
             self.menu_open = None;
             match idx {
-                0..=10 => {
+                0..=11 => {
                     if idx == 2 {
                         self.finder.refresh();
                     } else if idx == 10 {
                         self.chat.sync_wan_input();
+                    } else if idx == 11 {
+                        self.player.refresh_library();
                     }
                     self.open_and_focus(idx);
                 }
-                11 => self.set_ui_plugin(UiPluginId::MacOs),
-                12 => self.set_theme(self.theme.next()),
-                13 => {
+                12 => self.set_ui_plugin(UiPluginId::MacOs),
+                13 => self.set_theme(self.theme.next()),
+                14 => {
                     crate::serial_println!("[wmos] reboot requested");
                     cpu::reboot();
                 }
-                14 => {
+                15 => {
                     crate::serial_println!("[wmos] poweroff requested");
                     cpu::shutdown();
                 }
@@ -2859,8 +2973,13 @@ impl DesktopState {
                     if self.ui_plugin == UiPluginId::Terminal {
                         self.set_ui_plugin(UiPluginId::MacOs);
                     }
-                    self.notepad.open_file(name.as_str());
-                    self.open_and_focus(3);
+                    if media::is_media_file(&name) {
+                        let _ = self.player.open_path(&name);
+                        self.open_and_focus(11);
+                    } else {
+                        self.notepad.open_file(name.as_str());
+                        self.open_and_focus(3);
+                    }
                 }
             }
         }
@@ -2986,6 +3105,8 @@ impl DesktopState {
             ShortcutTarget::BuiltinApp(idx) if *idx < WIN_COUNT => {
                 if *idx == 2 {
                     self.finder.refresh();
+                } else if *idx == 11 {
+                    self.player.refresh_library();
                 }
                 self.open_and_focus(*idx);
             }
@@ -3003,10 +3124,9 @@ impl DesktopState {
                     if let Some(sub) = shortcuts::parse_lnk_file(path) {
                         self.activate_shortcut_target(&sub);
                     }
-                } else if wallpaper::is_image_path(path) {
-                    let parent = path.rsplit_once('/').map(|p| p.0).unwrap_or("");
-                    self.finder.navigate_to(parent);
-                    self.open_and_focus(2);
+                } else if media::is_media_file(path) {
+                    let _ = self.player.open_path(path);
+                    self.open_and_focus(11);
                 } else if path.ends_with(".elf") {
                     if let Some(bytes) = fs::read(path) {
                         match elf::run_elf(&bytes) {
@@ -3363,6 +3483,15 @@ fn compute_initial_windows(
     };
     let r10 = (qx, wy + 22, qw, qh);
 
+    let mw = 684usize.min(ww.saturating_sub(left_strip + 24));
+    let mh = 444usize.min(wh.saturating_sub(24));
+    let mx_w = if ww >= 1000 {
+        wx + left_strip + 26
+    } else {
+        wx + ww.saturating_sub(mw) / 2
+    };
+    let r11 = (mx_w, wy + 18, mw, mh);
+
     let wins = [
         Window { x: r0.0, y: r0.1, w: r0.2, h: r0.3, title: "Activity Monitor", active: false },
         Window { x: r1.0, y: r1.1, w: r1.2, h: r1.3, title: "Terminal", active: true },
@@ -3375,9 +3504,10 @@ fn compute_initial_windows(
         Window { x: r8.0, y: r8.1, w: r8.2, h: r8.3, title: "IoT Hub", active: false },
         Window { x: r9.0, y: r9.1, w: r9.2, h: r9.3, title: "Google Chrome", active: false },
         Window { x: r10.0, y: r10.1, w: r10.2, h: r10.3, title: "WMOS QQ", active: false },
+        Window { x: r11.0, y: r11.1, w: r11.2, h: r11.3, title: "Media Player", active: false },
     ];
 
-    (wins, [r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10])
+    (wins, [r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11])
 }
 
 fn draw_clipped_line(
@@ -3423,7 +3553,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v22.0.0 (x86_64 Zero-Trust Ed25519)",
+        "OS      : wmos v23.0.0 (x86_64 Native Media + Zero-Trust)",
         pal.text_primary,
     );
     y += line_step;

@@ -87,6 +87,18 @@ impl JpegHuff {
         }
     }
 
+    fn from_std(bits: &[u8; 16], vals: &[u8]) -> Self {
+        let mut counts = [0u16; 16];
+        for i in 0..16 {
+            counts[i] = bits[i] as u16;
+        }
+        Self {
+            valid: true,
+            counts,
+            vals: vals.to_vec(),
+        }
+    }
+
     fn decode(&self, br: &mut JpegBitReader<'_>) -> Result<u8, &'static str> {
         if !self.valid {
             return Err("Missing JPEG Huffman table");
@@ -271,15 +283,16 @@ pub fn decode_jpeg(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
     }
 
     let mut quants = [[16u16; 64]; 4];
+    // Pre-populate standard Annex-K Huffman tables so DHT-less AVI1/MP4 MJPEG frames decode natively.
     let mut dc_huffs = [
-        JpegHuff::empty(),
-        JpegHuff::empty(),
+        JpegHuff::from_std(&STD_DC_Y_BITS, &STD_DC_Y_VALS),
+        JpegHuff::from_std(&STD_DC_C_BITS, &STD_DC_C_VALS),
         JpegHuff::empty(),
         JpegHuff::empty(),
     ];
     let mut ac_huffs = [
-        JpegHuff::empty(),
-        JpegHuff::empty(),
+        JpegHuff::from_std(&STD_AC_Y_BITS, &STD_AC_Y_VALS),
+        JpegHuff::from_std(&STD_AC_C_BITS, &STD_AC_C_VALS),
         JpegHuff::empty(),
         JpegHuff::empty(),
     ];

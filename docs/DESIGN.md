@@ -1,4 +1,4 @@
-# WMOS (`v22.0.0`) 系统设计与架构文档
+# WMOS (`v23.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v22.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 多核微内核**企业级零信任商用工作站、云服务器与边缘安全操作系统**（内置 **纯 Rust `#![no_std]` FIPS 180-4 SHA-512 + RFC 8032 Ed25519 签名引擎、商业 WebPKI 根 CA 信任库与 TLS 1.3 Ed25519 证书链/握手验签（`ca`）、Ed25519 防篡改签名 OTA、X25519/ChaCha20-Poly1305 `WMOS QQ` 端到端加密（`qq e2ee`）及 HMAC-SHA256 零信任 `:8080` Agent 控制面认证（`httpd auth|token`）**、**PCIe USB 3.0 xHCI 控制器与设备枚举（`lsusb`）及 Intel HD Audio / AC97 纯整数 48 kHz 立体声 PCM DMA 音频（`audio`）**、**Ring-3 多进程 POSIX 子系统与 Per-CPU 无锁跨核工作窃取运行队列（`smp runq`）**、**ACPI MADT + Local/IO APIC + Limine 多核 SMP 引擎**、**PIT IRQ0 硬件定时器优先级抢占调度器**、**统一块设备与网卡抽象（原生 PCIe NVMe 1.4 SSD、VirtIO 1.0 Modern PCI Block/Net 与 AHCI/e1000）**、**原生 RFC 8446 TLS 1.3 / HTTPS 加密栈**、**PBKDF2 多用户认证/RBAC/审计与 macOS Sequoia 毛玻璃锁屏**、**支持任意多层子目录与 VFAT LFN 的持久化 FAT32**、**硬件隔离 Ring-3 官方 QuickJS ES2023 `/disk/bin/qjs.elf`**、原生 Chrome 浏览器、7 格式 4K 壁纸、12×12 中文点阵（`949` 字模）与拼音输入法，以及 `139` 条跨生态 POSIX 命令）。
+**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v23.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 多核微内核**原生影音与企业级零信任商用工作站、云服务器与边缘安全操作系统**（内置 **原生 MP4 (真实 H.264/AVC Ring-3 解码器 `/disk/bin/h264dec.elf` + 内核 MJPEG)、MOV、AVI (MJPEG + PCM)、多帧动态 GIF89a、WAV PCM 声卡硬件播放与 7 格式 4K 照片播放器（`影音播放 Media` / `play` / `mediainfo`）**、**纯 Rust `#![no_std]` FIPS 180-4 SHA-512 + RFC 8032 Ed25519 签名引擎、商业 WebPKI 根 CA 信任库与 TLS 1.3 Ed25519 证书链/握手验签（`ca`）、Ed25519 防篡改签名 OTA、X25519/ChaCha20-Poly1305 `WMOS QQ` 端到端加密（`qq e2ee`）及 HMAC-SHA256 零信任 `:8080` Agent 控制面认证（`httpd auth|token`）**、**PCIe USB 3.0 xHCI 控制器与设备枚举（`lsusb`）及 Intel HD Audio / AC97 纯整数 48 kHz 立体声 PCM DMA 音频（`audio`）**、**Ring-3 多进程 POSIX 子系统与 Per-CPU 无锁跨核工作窃取运行队列（`smp runq`）**、**ACPI MADT + Local/IO APIC + Limine 多核 SMP 引擎**、**PIT IRQ0 硬件定时器优先级抢占调度器**、**统一块设备与网卡抽象（原生 PCIe NVMe 1.4 SSD、VirtIO 1.0 Modern PCI Block/Net 与 AHCI/e1000）**、**原生 RFC 8446 TLS 1.3 / HTTPS 加密栈**、**PBKDF2 多用户认证/RBAC/审计与 macOS Sequoia 毛玻璃锁屏**、**支持任意多层子目录与 VFAT LFN 的持久化 FAT32**、**硬件隔离 Ring-3 官方 QuickJS ES2023 `/disk/bin/qjs.elf`**、原生 Chrome 浏览器、7 格式 4K 壁纸、12×12 中文点阵（`954` 字模）与拼音输入法，以及 `142` 条跨生态 POSIX 命令）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -63,14 +63,14 @@ flowchart TD
     Arch --> Loop
     Task --> Loop
     Loop --> Desktop["DesktopState\nkernel/src/gfx/desktop.rs"]
-    Desktop --> FB["Double-Buffered 4K Glass Compositor & Photo Codecs\nkernel/src/gfx/{fb,color,jpeg,gif,png,icons}.rs (Alpha/Blur/4x4 AA/4K)"]
-    Desktop --> CJK["12x12 CJK Font (949 glyphs) + i18n + Pinyin IME\nkernel/src/gfx/{font,font_cjk,i18n,ime}.rs"]
+    Desktop --> FB["Double-Buffered 4K Glass Compositor & Multimedia Codecs\nkernel/src/gfx/{fb,color,jpeg,gif,png,media,icons}.rs (Alpha/Blur/4x4 AA/MP4-AVI-GIF-WAV-4K)"]
+    Desktop --> CJK["12x12 CJK Font (954 glyphs) + i18n + Pinyin IME\nkernel/src/gfx/{font,font_cjk,i18n,ime}.rs"]
     Desktop --> Wallpaper["4K Multi-Format Photo Wallpaper Engine\nkernel/src/gfx/wallpaper.rs (JPEG/PNG/GIF/BMP/TGA/PPM + /disk/wall.cfg)"]
     Desktop --> Shortcuts["Desktop Icons & .lnk/.desktop Shortcuts\nkernel/src/gfx/shortcuts.rs (/home/wmos/Desktop + /disk/desk.cfg)"]
-    Desktop --> Plugin["Pluggable UI Shell Plugins\nkernel/src/gfx/plugin.rs (macOS 11-icon Dock/Classic/Terminal/Kiosk)"]
+    Desktop --> Plugin["Pluggable UI Shell Plugins\nkernel/src/gfx/plugin.rs (macOS 12-icon Dock/Classic/Terminal/Kiosk)"]
     Desktop --> Kiosk["Full-Screen Kiosk View\nkernel/src/gfx/kiosk.rs"]
-    Desktop --> Apps["11 GUI Apps + WMOS QQ + Chrome + Control Center + Launchpad\napps.rs & browser.rs & chat.rs (Finder / TextEdit / Calc / Paint / Store / Settings / IoT / Chrome / QQ)"]
-    Desktop --> Shell["Cross-OS POSIX TerminalState\nkernel/src/shell.rs (139 cmds: ca/ota/lsusb/audio/spawn/jobs/proctest/lscpu/smp/sched/blktest/curl/https/tls/auth/js/qq/chrome)"]
+    Desktop --> Apps["12 GUI Apps + Media Player + WMOS QQ + Chrome + Control Center + Launchpad\napps.rs & browser.rs & chat.rs & player.rs"]
+    Desktop --> Shell["Cross-OS POSIX TerminalState\nkernel/src/shell.rs (142 cmds: play/media/mediainfo/ca/ota/lsusb/audio/spawn/jobs/proctest/lscpu/smp/sched/blktest/curl/https/tls/auth/js/qq/chrome)"]
     Kiosk --> IoT
     Kiosk --> Task
     Kiosk --> FS
@@ -128,10 +128,11 @@ flowchart TD
 | [firmware/esp32_wmos_node/esp32_wmos_node.ino](../firmware/esp32_wmos_node/esp32_wmos_node.ino) | ESP32-S3 实机配套节点固件（COM2 UART 行协议 + Wi-Fi HTTP/MQTT/Modbus 联动） |
 | [tools/wmos_agent_sdk.py](../tools/wmos_agent_sdk.py) | 纯 Python 3 标准库 AI Agent 沙箱客户端 `WmosSandboxClient`、`rollback_guard` 与 `--smoke-test` 冒烟套件 |
 | [tools/wmos_chat_relay.py](../tools/wmos_chat_relay.py) | 纯 Python 3 标准库 `WMOS QQ` 局域网 UDP `:19999` 发现/群聊节点 + 广域网 TCP `:19998` 多人中继服务端与跨平台 CLI 聊天客户端 |
-| [scripts/build-images.sh](../scripts/build-images.sh) | 编译链接 `user/hello.S` 为 `dist/hello.elf`、从源码构建纯 `x86-64-v1` (SSE2-only) `musl-1.2.5` 静态库并交叉编译官方 QuickJS ES2023 + `user/wmos_qjs.c` 为 `dist/qjs.elf`（附 `objdump` ISA 校验闸门），打包 ISO/IMG/QCOW2/VMDK/VHD 与 `SHA256SUMS.txt` |
-| [scripts/verify-qemu.sh](../scripts/verify-qemu.sh) | 无头 QEMU BIOS + UEFI Boot #1/#2（含 Ring-3 QuickJS ES2023 + Chrome `<script>` + QQ LAN/WAN + `hostfwd` Python SDK + 双截图）验证脚本 |
+| [scripts/build-images.sh](../scripts/build-images.sh) | 编译链接 `user/hello.S` 为 `dist/hello.elf`、从源码构建纯 `x86-64-v1` (SSE2-only) `musl-1.2.5` 静态库并交叉编译官方 QuickJS ES2023（`dist/qjs.elf`）、`proc_test.c`（`dist/proc_test.elf`）与 ISO/IEC 14496-10 H.264/AVC `h264bsd` + `user/wmos_mp4dec.c`（`dist/h264dec.elf`，均附 `objdump` ISA 闸门），通过 `ffmpeg` 生成 `::/Media/` 标准 MP4/AVI/WAV 示例媒体并打包 ISO/IMG/QCOW2/VMDK/VHD 与 `SHA256SUMS.txt` |
+| [scripts/verify-qemu.sh](../scripts/verify-qemu.sh) | 无头 QEMU BIOS + UEFI Boot #1/#2/#3（含 H.264 MP4/MJPEG/AVI/GIF/WAV/4K 全格式解码与 Media Player 实时播放截图 + Ed25519 CA + QuickJS + QQ E2EE + `hostfwd` Python SDK + Cloud VirtIO-Only）验证脚本 |
 | [user/hello.S](../user/hello.S) | 独立 Ring-3 x86_64 AT&T 汇编用户程序（链接至 `0x400000` 并打包为 `/bin/hello.elf`） |
 | [user/wmos_qjs.c](../user/wmos_qjs.c) | Ring-3 官方 `bellard/quickjs` ES2023 静态 `musl` 运行器（打包为 `/bin/qjs.elf`） |
+| [user/wmos_mp4dec.c](../user/wmos_mp4dec.c) | Ring-3 ISO BMFF + `oneam/h264bsd` (ISO/IEC 14496-10 H.264/AVC Baseline) 静态 `musl` MP4/MOV/H264 解码器（打包为 `/bin/h264dec.elf`，输出 `WMV1` RGB888 帧包） |
 | [user/proc_test.c](../user/proc_test.c) | Ring-3 POSIX 多进程与管道实测程序（静态 `x86-64-v1` `musl` 打包为 `/bin/proc_test.elf`，实测 `pipe`/`dup`/`sched_yield`/`SYS_WMOS_SPAWN`/`waitpid`） |
 | [kernel/Cargo.toml](../kernel/Cargo.toml) | `wmos-kernel` crate 元数据与 `limine = "0.5"` 依赖 |
 | [kernel/.cargo/config.toml](../kernel/.cargo/config.toml) | 裸机目标与 `relocation-model=static`、`code-model=kernel` 编译参数 |
@@ -153,8 +154,8 @@ flowchart TD
 | [kernel/src/crypto/aes_gcm.rs](../kernel/src/crypto/aes_gcm.rs) | NIST FIPS 197 AES-128 与 SP 800-38D AES-128-GCM AEAD 加解密（`seal`/`open`）与官方测试向量自检 |
 | [kernel/src/crypto/x509.rs](../kernel/src/crypto/x509.rs) | ASN.1 DER X.509 证书解析器（提取 Subject/Issuer CN、SAN DNS、有效期、`TBSCertificate` 原文、SPKI 算法/Ed25519 公钥、`signatureValue` 与 SHA-256 指纹） |
 | [kernel/src/ota/mod.rs](../kernel/src/ota/mod.rs) | 零信任自验签 HTTP OTA 引擎（SHA-256 + Ed25519 分离 `.sig` 签名校验、`/disk/ota_pub.key` 公钥配置与 `strict` 强制模式） |
-| [kernel/src/pkg/mod.rs](../kernel/src/pkg/mod.rs) | 跨平台应用包管理器（`10` 款 `CATALOG` 应用含 `google-chrome` 与 `wmos-qq`、支持 `/Applications/<Name>.app` + `/usr/share/applications/<id>.desktop` + `/Program Files/Google/Chrome/chrome.exe`、`/disk/apps.cfg` 持久化与 `.deb`/`.dmg`/`.pkg`/`.desktop`/`.AppImage`/`.exe`/`.msi` 安装） |
-| [kernel/src/shell.rs](../kernel/src/shell.rs) | 跨平台 POSIX `TerminalState`（`MAX_INPUT_LEN = 256`，管道/重定向/`ca`/`ota`/`httpd auth\|token`/`qq e2ee`/`lsusb`/`audio`/`spawn`/`jobs`/`proctest`/`lscpu`/`smp`/`sched`/`blktest`/`curl`/`https`/`tls`/`auth`/`js` 共 `139` 条命令） |
+| [kernel/src/pkg/mod.rs](../kernel/src/pkg/mod.rs) | 跨平台应用包管理器（`11` 款 `CATALOG` 应用含 `wmos-media`、`google-chrome` 与 `wmos-qq`、支持 `/Applications/<Name>.app` + `/usr/share/applications/<id>.desktop` + `/Program Files/Google/Chrome/chrome.exe`、`/disk/apps.cfg` 持久化与 `.deb`/`.dmg`/`.pkg`/`.desktop`/`.AppImage`/`.exe`/`.msi` 安装） |
+| [kernel/src/shell.rs](../kernel/src/shell.rs) | 跨平台 POSIX `TerminalState`（`MAX_INPUT_LEN = 256`，管道/重定向/`play`/`media`/`mediainfo`/`ffprobe`/`ca`/`ota`/`httpd auth\|token`/`qq e2ee`/`lsusb`/`audio`/`spawn`/`jobs`/`proctest`/`lscpu`/`smp`/`sched`/`blktest`/`curl`/`https`/`tls`/`auth`/`js` 共 `142` 条命令） |
 | [kernel/src/task/mod.rs](../kernel/src/task/mod.rs) | 3 任务硬件定时器优先级抢占调度器（`TaskPriority::{Critical=60ms, Normal=30ms, Idle=10ms}`、`on_timer_irq`、`set_preempt_enabled`、`PreemptStats`）、`global_asm!` 上下文切换与软件看门狗（`WdtStats`、`wdt_kick`） |
 | [kernel/src/user/mod.rs](../kernel/src/user/mod.rs) | 用户态子系统导出：`elf`、`js`、`proc` |
 | [kernel/src/user/proc.rs](../kernel/src/user/proc.rs) | POSIX Ring-3 进程控制表（最多 `32` 项 `PID`/`PPID`/`UID`/`GID`/`CPU`/退出码/stdout，支持父子嵌套派生 `spawn_path_sync`、`wait_child` 与 `kill_pid`） |
@@ -201,17 +202,19 @@ flowchart TD
 | [kernel/src/drivers/ps2.rs](../kernel/src/drivers/ps2.rs) | 8042 PS/2 双端口控制器初始化与 IntelliMouse 滚轮协议探测（`200/100/80` + `0xF2`） |
 | [kernel/src/drivers/keyboard.rs](../kernel/src/drivers/keyboard.rs) | Set 1 + `0xE0` + `LEFT_CTRL` + `LEFT_ALT` 键盘扫描码解码（含 `F1..F5`/`Ctrl+Space`/`Alt+Tab`/`Home`/`End`/`Delete`/`Ctrl(u8)`）与 512 槽 SPSC 队列 |
 | [kernel/src/drivers/mouse.rs](../kernel/src/drivers/mouse.rs) | IRQ12 3/4 字节 PS/2 IntelliMouse 包同步解码与原子坐标/滚轮增量状态 |
-| [kernel/src/gfx/mod.rs](../kernel/src/gfx/mod.rs) | 图形层导出：`apps`、`browser`、`chat`、`clipboard`、`color`、`desktop`、`fb`、`font`、`font_cjk`、`gif`、`i18n`、`icons`、`ime`、`jpeg`、`kiosk`、`plugin`、`png`、`shortcuts`、`ui`、`wallpaper` 及 `DesktopState` |
+| [kernel/src/gfx/mod.rs](../kernel/src/gfx/mod.rs) | 图形层导出：`apps`、`browser`、`chat`、`clipboard`、`color`、`desktop`、`fb`、`font`、`font_cjk`、`gif`、`i18n`、`icons`、`ime`、`jpeg`、`kiosk`、`media`、`player`、`plugin`、`png`、`shortcuts`、`ui`、`wallpaper` 及 `DesktopState` |
+| [kernel/src/gfx/media.rs](../kernel/src/gfx/media.rs) | 统一纯整数原生多媒体引擎（ISO BMFF `.mp4`/`.mov`/`.m4v` + Ring-3 `h264dec.elf` 调度与内核 MJPEG/PCM 解复用、RIFF `.avi` MJPEG+PCM、多帧动态 GIF89a、RIFF `.wav` PCM 与 48 柱波形、7 格式最高 4K 照片与全局媒体库扫描 `list_library`） |
+| [kernel/src/gfx/player.rs](../kernel/src/gfx/player.rs) | macOS Sequoia QuickTime + Photos 原生影音播放器 `MediaPlayerApp`（Dock #12，可折叠媒体库、编解码 HUD、进度条拖动、照片 90° 旋转/设为壁纸、WAV 实时波形与 `tick()` 动画帧驱动） |
 | [kernel/src/gfx/browser.rs](../kernel/src/gfx/browser.rs) | 纯整数 `#![no_std]` macOS Chrome 风格 `WMOS MiniHTML v21.0` 浏览器（原生 RFC 8446 TLS 1.3 `https://` 绿锁徽章与证书卡 + Ring-3 QuickJS ES2023 `<script>` 执行、最多 4 标签带省略号防截断、自动聚焦全选 Omnibox、共享 DNS + HTTP/HTTPS 抓取与 4K 相片预览） |
 | [kernel/src/gfx/chat.rs](../kernel/src/gfx/chat.rs) | QQ NT / macOS Sequoia 风格三栏聊天客户端 `ChatApp`（企鹅头像状态栏、局域网大厅/广域网广场/在线好友未读红点列表、蓝/灰圆角消息气泡、滚轮翻页、表情/震动工具栏、广域网服务器栏与独占键盘输入） |
 | [kernel/src/gfx/clipboard.rs](../kernel/src/gfx/clipboard.rs) | IRQ 安全全局共享文本剪贴板（联动 `TextEdit` `Ctrl+C`/`Ctrl+V` 与 Shell `pbcopy`/`pbpaste`） |
 | [kernel/src/gfx/color.rs](../kernel/src/gfx/color.rs) | RGBX/BGRX 打包/解包、`blend`/`lerp`/`lighten`/`darken`、Apple Sequoia 碳灰/瓷白 4 套主题（`Theme::{Dark, Light, Ocean, Amber}`）与黑底白边光标色常量 |
 | [kernel/src/gfx/fb.rs](../kernel/src/gfx/fb.rs) | 4K 双缓冲 RAM 帧缓存（`MAX_BACKBUFFER_PIXELS = 8_847_360` + 堆安全余量守护、`resolution_tier()`）、Alpha 混合、4×4 超采样抗锯齿、空心柔化阴影、2-Pass 毛玻璃模糊与定点双线性插值 |
 | [kernel/src/gfx/font.rs](../kernel/src/gfx/font.rs) | 95 字符 `8x8` ASCII 字库及中英变宽测量（`char_width`/`text_width`） |
-| [kernel/src/gfx/font_cjk.rs](../kernel/src/gfx/font_cjk.rs) | [tools/gen_cjk_font.ps1](../tools/gen_cjk_font.ps1) 自动生成的 `12x12` Unicode 汉字与中文标点二分查找点阵字库（`951` 字模） |
-| [kernel/src/gfx/gif.rs](../kernel/src/gfx/gif.rs) | 纯整数 `#![no_std]` GIF87a/GIF89a LZW 解码器（最高 `4096x4096`，支持交错/非交错）与 `encode_gif_16` / `self_test()` |
+| [kernel/src/gfx/font_cjk.rs](../kernel/src/gfx/font_cjk.rs) | [tools/gen_cjk_font.ps1](../tools/gen_cjk_font.ps1) 自动生成的 `12x12` Unicode 汉字与中文标点二分查找点阵字库（`954` 字模） |
+| [kernel/src/gfx/gif.rs](../kernel/src/gfx/gif.rs) | 纯整数 `#![no_std]` GIF87a/GIF89a 单帧与多帧动态 LZW 解码器（支持 GCE 延迟/透明色/交错扫描行）及 `encode_gif_16` / `generate_demo_animated_gif()` / `self_test()` |
 | [kernel/src/gfx/i18n.rs](../kernel/src/gfx/i18n.rs) | `zh_CN.UTF-8` / `en_US.UTF-8` 双语运行期切换与 `/disk/lang.cfg` 持久化 |
-| [kernel/src/gfx/icons.rs](../kernel/src/gfx/icons.rs) | 纯整数 Apple 风格光泽渐变 Squircle 像素图标库（11 大 Dock 应用含 4×4 超采样 4 色 Google Chrome 与红围巾企鹅 QQ、10 款商店软件、Macintosh HD、金属网格废纸篓、Aqua 文件夹与菜单栏微图标） |
+| [kernel/src/gfx/icons.rs](../kernel/src/gfx/icons.rs) | 纯整数 Apple 风格光泽渐变 Squircle 像素图标库（12 大 Dock 应用含 4×4 超采样珊瑚紫 Media Player、4 色 Google Chrome 与红围巾企鹅 QQ、11 款商店软件、Macintosh HD、金属网格废纸篓、Aqua 文件夹与菜单栏微图标） |
 | [kernel/src/gfx/ime.rs](../kernel/src/gfx/ime.rs) | 内置 `#![no_std]` 拼音输入法候选词引擎（联动 `TextEdit` `Ctrl+Space`） |
 | [kernel/src/gfx/jpeg.rs](../kernel/src/gfx/jpeg.rs) | 纯整数 `#![no_std]` Baseline DCT JPEG 编解码器（最高 `4096x4096`、`4:4:4`/`4:2:2`/`4:2:0`、`DRI`/`RST`、流式 MCU 降采样、DC 快速路径、`encode_jpeg_4k_from_grid` 与 `self_test()`） |
 | [kernel/src/gfx/png.rs](../kernel/src/gfx/png.rs) | 纯整数 `#![no_std]` 流式双行重构 PNG 编解码器（支持至 `4096x4096` 4K RGBA 仅需 ~`32 KiB` 行缓冲，含 `IHDR`/`PLTE`/`IDAT`/`IEND`、DEFLATE 与 5 种滤波器） |
@@ -723,32 +726,44 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - `WMOS QQ` 复用 `x25519` + `hkdf_extract/expand` + `chacha20::seal/open` 实现 `E2EE:<24-hex-nonce>:<hex-ct+tag>` 端到端加密（`qq e2ee on|off|key|status` 与聊窗顶部可点击翡翠绿 `[E2EE]` 开关），中继服务器仅转发不透明密文。
   - `:8080` 嵌入式 HTTP/1.1 API 新增 `httpd token <secret>` 与 `httpd auth on|off`，对 `/api/agent`、`/api/files`、`/api/audit` 强制校验常量时间 `X-WMOS-Auth: hmac-sha256=<hex>`（未授权返回 `401 Unauthorized` 并记 `[wmos] httpd auth deny`），同步升级 `tools/wmos_agent_sdk.py --auth-token`（命令总数增至 `139`，`sw_vers` 升至 `22.0.0` / `26M2200`）。
 
+### 5.25 原生 MP4 (H.264/MJPEG) / AVI / MOV / GIF / WAV 视频音频与 4K 照片播放系统（`v23.0.0`）
+
+- **Ring-3 可写文件 I/O 与真实 H.264/AVC MP4/MOV 解码器（[syscall.rs](../kernel/src/arch/syscall.rs), [user/wmos_mp4dec.c](../user/wmos_mp4dec.c), [build-images.sh](../scripts/build-images.sh)）**：
+  - `arch/syscall.rs` 扩展 `OpenFileKind::WriteFile { path, buf }`（`MAX_WRITE_FILE_BYTES = 24 MiB`，遵循 `SandboxPolicy.allow_write` 并在 `close` 或进程退出时自动落盘 `fs::write`），并将 `SYS_WRITEV`（20）路由扩展至所有 `fd >= 1`（保留对旧版 `hello.S` `syscall 20 (0,0,0)` 的 100% 兼容）以完整支撑 `musl` `fwrite()`/`fseek()`/`fclose()`。
+  - `user/wmos_mp4dec.c` 集成 ISO BMFF（`ftyp`/`moov`/`trak`/`mdia`/`mdhd`/`hdlr`/`minf`/`stbl`/`stsd`/`avcC`/`stsz`/`stco`/`co64`/`stsc`/`stts`）解复用器与官方开源 `oneam/h264bsd`（ISO/IEC 14496-10 H.264/AVC Baseline Profile），由 `scripts/build-images.sh` 以纯 `x86-64-v1` `musl-1.2.5` 交叉编译为 `/disk/bin/h264dec.elf`（通过 `objdump` ISA 闸门与宿主机冒烟），支持 `--info` 与 `--decode <in> <out.wmv1> [max_frames]`，输出 16 字节头部 + RGB888 帧包 `WMV1` 至 `/tmp/wmos_vdec.wmv1`。
+- **统一纯整数内核多媒体引擎与硬件 HDA 音频播放（[gfx/media.rs](../kernel/src/gfx/media.rs), [gfx/gif.rs](../kernel/src/gfx/gif.rs), [gfx/jpeg.rs](../kernel/src/gfx/jpeg.rs), [drivers/audio.rs](../kernel/src/drivers/audio.rs)）**：
+  - `gfx/media.rs` 统一支持 6 大多媒体路径：(1) `.mp4`/`.mov`/`.m4v`（`avc1`/`avc3` 自动调用 Ring-3 `/disk/bin/h264dec.elf`；MJPEG 直接内核逐帧解码；支持提取 `sowt`/`twos`/`raw ` PCM 音轨）；(2) `.h264`/`.264` 裸 Annex-B 码流；(3) RIFF `.avi`（`00dc`/`00db` MJPEG 视频 + `01wb` 8/16-bit PCM 音轨）；(4) 多帧动态 `.gif`（`gif::decode_gif_frames` 完整解析 GCE 帧延迟、透明色、帧处置与交错扫描，并由 `fs/mod.rs` 内置 `home/wmos/Movies/aurora_anim.gif`）；(5) RIFF `.wav`（8/16-bit PCM 解码 + 48 柱归一化音频波形，经 `drivers/audio.rs::play_raw_pcm` 纯整数线性重采样至 48 kHz 立体声直推 Intel HD Audio BDL DMA）；(6) 7 种常见最高 4K 照片格式（`.jpg`/`.jpeg`/`.png`/`.gif`/`.bmp`/`.tga`/`.ppm`）。`jpeg.rs` 预置标准 Annex-K 默认霍夫曼表以原生解码无 `DHT` 摄像头/AVI MJPEG 帧。
+- **macOS Sequoia `影音播放 Media`（Dock #12）与全链路终端/桌面打通（[gfx/player.rs](../kernel/src/gfx/player.rs), [gfx/icons.rs](../kernel/src/gfx/icons.rs), [gfx/desktop.rs](../kernel/src/gfx/desktop.rs), [gfx/apps.rs](../kernel/src/gfx/apps.rs), [pkg/mod.rs](../kernel/src/pkg/mod.rs), [shell.rs](../kernel/src/shell.rs)）**：
+  - `APP_COUNT` 扩至 `12`（`#11 影音播放 Media`），`icons.rs` 新增 4×4 超采样珊瑚紫播控 Squircle 图标；`pkg::CATALOG` 扩至 `11` 款（新增 `wmos-media` / `MediaPlayer.app`）；Finder 侧栏扩至 10 项（新增 `Movies`）且双击视频/音频/照片、Spotlight 搜索与桌面快捷方式均自动启动 `MediaPlayerApp`。
+  - `MediaPlayerApp` 采用 macOS QuickTime + Photos 风格暗色影院布局：可折叠左侧媒体库（`All`/`Vid`/`Pic`/`Aud` 筛选与格式色标）、顶部编解码/分辨率 HUD（照片态展示 `Rot90`/`旋转` 与 `Set BG`/`设为壁纸`）、等比黑边视频帧渲染与 48 柱 WAV 实时波形、可点击拖动时间轴、底部播控栏（`|<`、`||`/`|>`、`>|`、`Loop`、`Slide`/`Mute`/`Aud`），采用点击聚焦键盘模型（由终端打开时不抢占终端键盘，点击播放器后响应 `Space`/`Left`/`Right`/`L`/`R`/`S`/`M`），`DesktopState::handle_tick` 驱动流畅实时帧刷新。
+  - `shell.rs` 扩充至 `142` 条命令（新增 `play`、`media`、`mediainfo` 及 `ffprobe` 别名，`sw_vers` 升至 `23.0.0` / `26M2300`）；新增串口验证标记：`[wmos] media probe ok`、`[wmos] media decode ok`、`[wmos] media audio ok`、`[wmos] player open video|photo|audio`。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
 
 - **CI 与自动发布工作流（[.github/workflows/build.yml](../.github/workflows/build.yml)）**：
-  - 在 `ubuntu-latest` 安装 `openssl` 并由 `scripts/build-images.sh` 从源码构建纯 `x86-64-v1` `musl-1.2.5`、官方 QuickJS Ring-3 ELF64（`dist/qjs.elf`）与 POSIX 多进程测试程序（`dist/proc_test.elf`），执行 `py_compile` 与 `./scripts/verify-qemu.sh`，上传日志与双预览图，并在 `v*` 标签自动发布 8 项 Release 资产。
+  - 在 `ubuntu-latest` 安装 `openssl`、`ffmpeg` 等工具，由 `scripts/build-images.sh` 从源码构建纯 `x86-64-v1` `musl-1.2.5`、官方 QuickJS（`dist/qjs.elf`）、POSIX 多进程测试（`dist/proc_test.elf`）与 H.264/AVC MP4 解码器（`dist/h264dec.elf`），由 `ffmpeg` 生成 4 份标准音视频样本打入 `::/Media/`，执行 `py_compile` 与 `./scripts/verify-qemu.sh`，上传日志与双预览图，并在 `v*` 标签自动发布 8 项 Release 资产。
 - **QEMU 4 阶段硬件与云端全链路校验（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
   - **`[1/4]` Legacy BIOS**：校验全部 `41` 项启动标记（含 `crypto ed25519 selftest ok`、`acpi madt`、`apic`、`smp`、`sched preempt`）且无 `PANIC`/`EXCEPTION`。
-  - **`[2/4]` UEFI (OVMF) Boot #1（`-smp 4` + AHCI + NVMe + VirtIO-Blk + xHCI USB 3.0 + Intel HDA + e1000 + OpenSSL Ed25519 CA TLS 1.3）**：实测 Ed25519 根 CA 与 `CertificateVerify` 验签（`ca verify` + Chrome `TLS 1.3 CA`）、Ed25519 OTA 合法放行与 1-bit 篡改拒收、QQ WAN `E2EE:` 零知识密文中继与端侧解密、4 核 SMP `smp bench`/`smp runq`、`proctest`/`spawn`/`jobs`、`lsusb`（`usb-storage` SuperSpeed + `usb-hub`）、`audio`（`intel-hda` PCM DMA）、`blktest nvme|virtio|ahci` 及 Kiosk 验证。
-  - **`[3/4]` UEFI (OVMF) Boot #2 冷重启持久化与零信任 `:8080`**：验证 `/disk/persist.txt`、嵌套 LFN、`/disk/ca_roots.cfg`（`ca list count=5`）冷重启恢复，以及 `httpd auth on` 拦截未签名请求（401）并放行 HMAC-SHA256 签名 `wmos_agent_sdk.py --auth-token --smoke-test`。
+  - **`[2/4]` UEFI (OVMF) Boot #1（`-smp 4` + AHCI + NVMe + VirtIO-Blk + xHCI USB 3.0 + Intel HDA + e1000 + OpenSSL Ed25519 CA TLS 1.3）**：实测 `mediainfo` + `play --decode` 全覆盖（真实 H.264/AVC MP4、MJPEG MP4、MJPEG+PCM AVI、WAV PCM 声卡 DMA、多帧动态 GIF89a、4K JPEG 照片）并打开 live GUI `影音播放 Media` 播放真实 H.264 MP4 抓取 `boot-preview.png`，同时全量回归 Ed25519 CA/OTA、QQ E2EE、4 核 SMP、POSIX 多进程、`lsusb`、`audio`、`blktest` 与 Kiosk。
+  - **`[3/4]` UEFI (OVMF) Boot #2 冷重启持久化与零信任 `:8080`**：验证 `/disk/persist.txt`、嵌套 LFN、`/disk/ca_roots.cfg`（`ca list count=5`）、`pkg ok catalog=11` 冷重启恢复，以及 `httpd auth on` 拦截未签名请求（401）并放行 HMAC-SHA256 签名 `wmos_agent_sdk.py --auth-token --smoke-test`。
   - **`[4/4]` Cloud/KVM VirtIO-Only Boot（`-smp 2`，零 AHCI / 零 e1000）**：仅挂载 `virtio-blk-pci` 与 `virtio-net-pci`，端到端验证 FAT32 挂载、DHCP + ICMP Ping 与 2 核 SMP 跑分。
 
 ---
 
 ## 7. 已知边界与后续演进路线
 
-### 当前已知边界（`v22.0.0`）
+### 当前已知边界（`v23.0.0`）
 
-- **外设与多媒体边界**：PCIe USB 3.0 xHCI 已实现控制器初始化、Event/Command Ring `NO_OP` 自检与多速率设备枚举（SuperSpeed 5 Gbps / High / Full），Intel HDA 已实现 CORB/RIRB Codec 探测与 48 kHz 16-bit 立体声 PCM DMA 播放；USB HID 实时中断端点轮询与 USB Mass Storage Bulk-Only 块挂载可基于既有 xHCI 传输环增量扩展。
-- **密码学与浏览器边界**：已内置纯 Rust `#![no_std]` SHA-256/512、Ed25519、X25519、ChaCha20-Poly1305、AES-128-GCM、WebPKI 根 CA 库、Ed25519 X.509/TLS 1.3 证书链与握手验签、签名 OTA、QQ E2EE 及 HMAC-SHA256 `:8080` 认证；传统 RSA/ECDSA P-256 X.509 签名数学验签与 Chromium Blink/Skia 渲染引擎暂未引入裸机内核（公网 RSA/ECDSA 站点通过 WebPKI 根 CA 指纹链或 `tls pin` 指纹钉扎保障信任）。
+- **多媒体编解码边界**：当前原生支持 **ISO/IEC 14496-10 H.264/AVC Baseline Profile（MP4/MOV/H264，经 Ring-3 `/disk/bin/h264dec.elf`）**、**MJPEG（MP4/MOV/AVI，含无 DHT 流）**、**多帧动态 GIF89a**、**WAV & MP4/AVI PCM 音频（Intel HDA 48 kHz 重采样 DMA）** 以及 **7 种最高 4K 照片格式**（JPEG/PNG/GIF/BMP/TGA/PPM）。H.264 Main/High Profile（CABAC/B 帧）、H.265/HEVC、VP9/AV1、渐进式 JPEG（SOF2）与 AAC/MP3/Opus 压缩音频解码暂未内置，可在 Ring-3 独立解码器架构上增量扩展。
+- **外设与密码学边界**：PCIe USB 3.0 xHCI 已实现控制器初始化、`NO_OP` 自检与多速率枚举，Intel HDA 已实现 48 kHz 立体声 PCM DMA 播放；密码学已内置纯 Rust `#![no_std]` SHA-256/512、Ed25519、X25519、ChaCha20-Poly1305、AES-128-GCM、WebPKI 根 CA 与 Ed25519 链/握手验签，传统 RSA/ECDSA P-256 X.509 验签与 USB HID/Mass-Storage 块挂载留待后续迭代。
 
 ### 后续演进路线
 
-- **方向 A（USB 实时驱动与磁盘 COW 沙箱）**：在既有 xHCI 传输环上补齐 USB HID 键盘/鼠标中断端点与 USB Bulk-Only U 盘挂载，并为 AI Sandbox 引入基于 FAT32 的持久化写时复制（Copy-on-Write）工作区。
-- **方向 B（完整 RSA/P-256 验签与原生 mTLS `:8080`）**：补充大整数 RSA-PSS / ECDSA P-256 验签与服务端 TLS 1.3，将 `:8080` 控制面升级为双向 mTLS 传输加密。
-- **方向 C（真正抢占式 Ring-3 多任务时间片轮转）**：将当前 Ring-0 定时抢占与嵌套多进程表升级为完整 Ring-3 FXSAVE/FXRSTOR 异步抢占式多线程调度器与 Unix Domain Socket IPC。
+- **方向 A（AAC/MP3 音频解码与 H.264 High Profile/HEVC 扩展）**：在 Ring-3 `musl` 沙箱内集成轻量 AAC/MP3（`minimp3`/`fdk-aac`）与流式解码管道，实现主流网络 MP4 的音画同步与更长片源流式缓冲播放。
+- **方向 B（USB 实时驱动、完整 RSA/P-256 验签与双向 mTLS `:8080`）**：在既有 xHCI 传输环上补齐 USB HID 键鼠与 U 盘挂载，补充大整数 RSA-PSS/P-256 验签与服务端 TLS 1.3。
+- **方向 C（真正抢占式 Ring-3 多任务与磁盘 COW 沙箱）**：升级为完整 Ring-3 FXSAVE/FXRSTOR 异步抢占式多线程调度器、Unix Domain Socket IPC 与 FAT32 写时复制沙箱。
 
 ---
 

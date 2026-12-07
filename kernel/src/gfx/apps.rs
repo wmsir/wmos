@@ -564,6 +564,7 @@ impl NotepadApp {
 
 pub enum FilesAction {
     OpenFile(String),
+    OpenMedia(String),
     LaunchPkg(String),
     ExecElf(String),
     SetWallpaper(String),
@@ -587,12 +588,13 @@ struct FinderItem {
 
 const FINDER_SIDEBAR_W: usize = 96;
 const FINDER_PREVIEW_H: usize = 46;
-const FINDER_SIDEBAR_ITEMS: [(&str, &str); 9] = [
+const FINDER_SIDEBAR_ITEMS: [(&str, &str); 10] = [
     ("All Root", ""),
     ("Desktop", "home/wmos/Desktop"),
     ("Home", "home/wmos"),
     ("Documents", "home/wmos/Documents"),
     ("Pictures", "home/wmos/Pictures"),
+    ("Movies", "home/wmos/Movies"),
     ("Downloads", "home/wmos/Downloads"),
     ("Apps", "Applications"),
     ("Disk", "disk"),
@@ -709,6 +711,10 @@ impl FilesApp {
                 if item.name.ends_with(".elf") {
                     self.status = format!("Exec {}", item.name);
                     return (true, Some(FilesAction::ExecElf(item.full_path)));
+                }
+                if crate::gfx::media::is_media_file(&item.full_path) {
+                    self.status = format!("Play {}", item.name);
+                    return (true, Some(FilesAction::OpenMedia(item.full_path)));
                 }
                 self.status = String::from("Opened");
                 return (true, Some(FilesAction::OpenFile(item.full_path)));
@@ -2446,7 +2452,7 @@ impl SettingsApp {
             fb.draw_hline(x0, oy + 252, cw.saturating_sub(28), pal.win_border);
             let lic = license::info();
             let line1 = format!(
-                "About: WMOS v22.0.0 x86_64 | {}x{} ({})",
+                "About: WMOS v23.0.0 x86_64 | {}x{} ({})",
                 fb.width(),
                 fb.height(),
                 fb.resolution_tier()

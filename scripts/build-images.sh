@@ -100,6 +100,53 @@ if [[ -n "${BAD_PROC_INSNS}" ]]; then
 fi
 echo "ISA check passed: dist/proc_test.elf is pure x86-64-v1 (SSE2-only)"
 
+# Cross-compile real ISO/IEC 14496-10 H.264/AVC Baseline MP4/MOV decoder (h264bsd) -> dist/h264dec.elf
+if [[ ! -f "h264bsd/src/h264bsd_decoder.c" ]]; then
+    rm -rf h264bsd
+    git clone https://github.com/oneam/h264bsd.git --depth=1 h264bsd
+fi
+echo "Building Ring-3 H.264/AVC MP4 decoder (h264bsd) -> dist/h264dec.elf"
+"${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie \
+    -Ih264bsd/src \
+    user/wmos_mp4dec.c \
+    h264bsd/src/*.c \
+    -o dist/h264dec.elf
+strip --strip-unneeded dist/h264dec.elf || true
+BAD_H264_INSNS="$(objdump -d --no-show-raw-insn dist/h264dec.elf \
+    | awk -F'\t' 'NF>=2 { split($2, a, " "); print a[1] }' \
+    | grep -vE '^(verr|verw)$' \
+    | grep -E '^(v[a-z0-9]+|shrx|shlx|sarx|rorx|mulx|andn|bzhi|bextr|blsi|blsmsk|blsr|lzcnt|popcnt|movbe|pblend[a-z]+|round[sp][sd]|crc32|pcmp[ei]str[im]|pcmpgtq|pinsr[bdq]|pextr[bdq]|pmov[sz]x[a-z]+|pmulld|pmuldq|phadd[a-z]+|phsub[a-z]+|pshufb|palignr|pmaddubsw|pabs[bdw]|psign[bdw])$' \
+    | sort | uniq -c | head -n 20 || true)"
+if [[ -n "${BAD_H264_INSNS}" ]]; then
+    echo "ERROR: dist/h264dec.elf contains non-baseline x86-64-v1 instructions:" >&2
+    echo "${BAD_H264_INSNS}" >&2
+    exit 1
+fi
+echo "ISA check passed: dist/h264dec.elf is pure x86-64-v1 (SSE2-only)"
+
+# Generate standards-compliant H.264 MP4, MJPEG MP4, MJPEG+PCM AVI, and WAV PCM sample media via ffmpeg
+rm -rf dist/media
+mkdir -p dist/media
+if command -v ffmpeg >/dev/null 2>&1; then
+    echo "Generating standard sample media (H.264 MP4, MJPEG MP4, MJPEG+PCM AVI, WAV PCM) via ffmpeg"
+    ffmpeg -loglevel error -y -f lavfi -i testsrc2=duration=2:size=320x180:rate=12 \
+        -c:v libx264 -profile:v baseline -level 3.0 -pix_fmt yuv420p -g 12 -bf 0 -preset fast \
+        -movflags +faststart dist/media/demo_h264.mp4
+    ffmpeg -loglevel error -y -f lavfi -i smptebars=duration=1.5:size=320x180:rate=10 \
+        -c:v mjpeg -pix_fmt yuvj420p -q:v 6 -movflags +faststart dist/media/clip_mjpeg.mp4
+    ffmpeg -loglevel error -y -f lavfi -i testsrc=duration=1.5:size=240x160:rate=10 \
+        -f lavfi -i sine=frequency=523:duration=0.6:sample_rate=22050 \
+        -c:v mjpeg -pix_fmt yuvj420p -q:v 6 -c:a pcm_s16le -shortest dist/media/retro_mjpeg.avi
+    ffmpeg -loglevel error -y -f lavfi -i sine=frequency=659:duration=0.4:sample_rate=44100 \
+        -ac 2 -c:a pcm_s16le dist/media/chime.wav
+    echo "Host smoke-check dist/h264dec.elf: $(./dist/h264dec.elf --version)"
+    ./dist/h264dec.elf --info dist/media/demo_h264.mp4
+    ./dist/h264dec.elf --decode dist/media/demo_h264.mp4 /tmp/wmos_host_h264.wmv1 24
+    rm -f /tmp/wmos_host_h264.wmv1
+else
+    echo "WARNING: ffmpeg not installed; skipping sample MP4/AVI/WAV media generation" >&2
+fi
+
 # Build hybrid BIOS + UEFI ISO (dist/wmos.iso)
 rm -rf iso_root
 mkdir -p iso_root/boot/limine iso_root/EFI/BOOT iso_root/bin
@@ -111,6 +158,7 @@ cp limine/BOOTX64.EFI limine/BOOTIA32.EFI iso_root/EFI/BOOT/
 cp dist/hello.elf iso_root/bin/hello.elf
 cp dist/qjs.elf iso_root/bin/qjs.elf
 cp dist/proc_test.elf iso_root/bin/proc_test.elf
+cp dist/h264dec.elf iso_root/bin/h264dec.elf
 
 rm -f dist/wmos.iso
 xorriso -as mkisofs \
@@ -131,7 +179,7 @@ sgdisk dist/wmos.img \
 ./limine/limine bios-install dist/wmos.img 1
 
 mformat -i dist/wmos.img@@2M -T 122880 -F ::
-mmd -i dist/wmos.img@@2M ::/EFI ::/EFI/BOOT ::/boot ::/boot/limine ::/bin
+mmd -i dist/wmos.img@@2M ::/EFI ::/EFI/BOOT ::/boot ::/boot/limine ::/bin ::/Media
 mcopy -i dist/wmos.img@@2M "${KERNEL_BIN}" ::/boot/wmos-kernel
 mcopy -i dist/wmos.img@@2M boot/limine.conf ::/boot/limine/limine.conf
 mcopy -i dist/wmos.img@@2M limine/limine-bios.sys ::/boot/limine/
@@ -139,6 +187,13 @@ mcopy -i dist/wmos.img@@2M limine/BOOTX64.EFI limine/BOOTIA32.EFI ::/EFI/BOOT/
 mcopy -i dist/wmos.img@@2M dist/hello.elf ::/bin/hello.elf
 mcopy -i dist/wmos.img@@2M dist/qjs.elf ::/bin/qjs.elf
 mcopy -i dist/wmos.img@@2M dist/proc_test.elf ::/bin/proc_test.elf
+mcopy -i dist/wmos.img@@2M dist/h264dec.elf ::/bin/h264dec.elf
+if [[ -f "dist/media/demo_h264.mp4" ]]; then
+    mcopy -i dist/wmos.img@@2M dist/media/demo_h264.mp4 ::/Media/demo_h264.mp4
+    mcopy -i dist/wmos.img@@2M dist/media/clip_mjpeg.mp4 ::/Media/clip_mjpeg.mp4
+    mcopy -i dist/wmos.img@@2M dist/media/retro_mjpeg.avi ::/Media/retro_mjpeg.avi
+    mcopy -i dist/wmos.img@@2M dist/media/chime.wav ::/Media/chime.wav
+fi
 
 # Convert raw disk image to VM formats
 qemu-img convert -f raw -O qcow2 dist/wmos.img dist/wmos.qcow2

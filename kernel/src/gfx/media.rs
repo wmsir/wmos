@@ -1,0 +1,1279 @@
+//! Unified WMOS Native Multimedia Engine:
+//! - ISO BMFF `.mp4` / `.mov` / `.m4v` demuxer (H.264/AVC via Ring-3 `/disk/bin/h264dec.elf`,
+//!   native in-kernel MJPEG-in-MP4, and PCM `sowt`/`twos` audio track extraction)
+//! - RIFF `.avi` demuxer (in-kernel MJPEG `00dc` video + `01wb` 8/16-bit PCM audio)
+//! - Multi-frame Animated `.gif` (GIF89a GCE delays + transparency)
+//! - RIFF `.wav` 8/16-bit PCM audio decoder + waveform analyzer + Intel HDA DMA output
+//! - 7-format 4K UHD Photo decoder (`.jpg`/`.jpeg`/`.png`/`.gif`/`.bmp`/`.tga`/`.ppm`)
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::drivers::audio;
+use crate::fs;
+use crate::gfx::color::Color;
+use crate::gfx::{gif, jpeg, wallpaper};
+use crate::serial_println;
+use crate::user::elf;
+
+const H264_ELF_DISK: &str = "disk/bin/h264dec.elf";
+const H264_ELF_RAM: &str = "bin/h264dec.elf";
+const H264_TMP_OUT: &str = "/tmp/wmos_vdec.wmv1";
+const H264_TMP_FS: &str = "tmp/wmos_vdec.wmv1";
+const MAX_VIDEO_W: usize = 480;
+const MAX_VIDEO_H: usize = 270;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MediaKind {
+    Video,
+    Photo,
+    Audio,
+}
+
+impl MediaKind {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Video => "VIDEO",
+            Self::Photo => "PHOTO",
+            Self::Audio => "AUDIO",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct MediaProbe {
+    pub path: String,
+    pub kind: MediaKind,
+    pub container: String,
+    pub codec: String,
+    pub width: usize,
+    pub height: usize,
+    pub fps: u32,
+    pub frame_count: usize,
+    pub duration_ms: u32,
+    pub audio_codec: String,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub file_bytes: usize,
+}
+
+#[derive(Clone)]
+pub struct VideoFrame {
+    pub pixels: Vec<Color>,
+    pub delay_ms: u32,
+}
+
+#[derive(Clone)]
+pub struct AudioTrack {
+    pub samples: Vec<i16>,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub duration_ms: u32,
+    pub waveform: Vec<u8>, // 48 normalized bars 0..=100
+}
+
+pub enum DecodedMedia {
+    Video {
+        probe: MediaProbe,
+        width: usize,
+        height: usize,
+        frames: Vec<VideoFrame>,
+        audio: Option<AudioTrack>,
+    },
+    Photo {
+        probe: MediaProbe,
+        width: usize,
+        height: usize,
+        pixels: Vec<Color>,
+    },
+    Audio {
+        probe: MediaProbe,
+        audio: AudioTrack,
+    },
+}
+
+#[derive(Clone)]
+pub struct MediaLibraryEntry {
+    pub path: String,
+    pub name: String,
+    pub kind: MediaKind,
+    pub ext: String,
+    pub size: usize,
+}
+
+#[inline]
+fn rd_be16(b: &[u8], o: usize) -> u16 {
+    u16::from_be_bytes([b[o], b[o + 1]])
+}
+
+#[inline]
+fn rd_be32(b: &[u8], o: usize) -> u32 {
+    u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+}
+
+#[inline]
+fn rd_be64(b: &[u8], o: usize) -> u64 {
+    u64::from_be_bytes([
+        b[o], b[o + 1], b[o + 2], b[o + 3], b[o + 4], b[o + 5], b[o + 6], b[o + 7],
+    ])
+}
+
+#[inline]
+fn rd_le16(b: &[u8], o: usize) -> u16 {
+    u16::from_le_bytes([b[o], b[o + 1]])
+}
+
+#[inline]
+fn rd_le32(b: &[u8], o: usize) -> u32 {
+    u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+}
+
+pub fn file_ext_lower(path: &str) -> String {
+    let leaf = path.rsplit('/').next().unwrap_or(path);
+    match leaf.rsplit_once('.') {
+        Some((_, ext)) => ext.to_ascii_lowercase(),
+        None => String::new(),
+    }
+}
+
+pub fn classify_ext(ext: &str) -> Option<MediaKind> {
+    match ext {
+        "mp4" | "mov" | "m4v" | "avi" | "h264" | "264" => Some(MediaKind::Video),
+        "wav" => Some(MediaKind::Audio),
+        "jpg" | "jpeg" | "png" | "gif" | "bmp" | "tga" | "ppm" => Some(MediaKind::Photo),
+        _ => None,
+    }
+}
+
+pub fn is_media_file(path: &str) -> bool {
+    classify_ext(&file_ext_lower(path)).is_some()
+}
+
+pub fn h264_decoder_available() -> bool {
+    fs::read(H264_ELF_DISK).is_some() || fs::read(H264_ELF_RAM).is_some()
+}
+
+fn load_h264_decoder_elf() -> Option<Vec<u8>> {
+    fs::read(H264_ELF_DISK).or_else(|| fs::read(H264_ELF_RAM))
+}
+
+fn normalize_fs_path(path: &str) -> String {
+    String::from(path.trim().trim_start_matches('/'))
+}
+
+fn compute_waveform(samples: &[i16], channels: u16) -> Vec<u8> {
+    let bars = 48usize;
+    let ch = (channels as usize).max(1);
+    let total_frames = samples.len() / ch;
+    if total_frames == 0 {
+        return alloc::vec![8u8; bars];
+    }
+    let mut out = Vec::with_capacity(bars);
+    let step = (total_frames / bars).max(1);
+    for b in 0..bars {
+        let start = (b * total_frames) / bars;
+        let end = (start + step).min(total_frames);
+        let mut peak: i32 = 0;
+        let stride = ((end - start) / 32).max(1);
+        let mut i = start;
+        while i < end {
+            let v = (samples[i * ch] as i32).abs();
+            if v > peak {
+                peak = v;
+            }
+            i += stride;
+        }
+        let pct = ((peak * 100) / 32767).clamp(4, 100) as u8;
+        out.push(pct);
+    }
+    out
+}
+
+fn scale_rgb_pixels(src: &[Color], sw: usize, sh: usize, max_w: usize, max_h: usize) -> (usize, usize, Vec<Color>) {
+    if sw == 0 || sh == 0 {
+        return (0, 0, Vec::new());
+    }
+    let mut ow = sw;
+    let mut oh = sh;
+    if ow > max_w {
+        oh = ((oh as u64 * max_w as u64) / ow as u64).max(1) as usize;
+        ow = max_w;
+    }
+    if oh > max_h {
+        ow = ((ow as u64 * max_h as u64) / oh as u64).max(1) as usize;
+        oh = max_h;
+    }
+    if ow == sw && oh == sh {
+        return (sw, sh, src.to_vec());
+    }
+    let mut dst = Vec::with_capacity(ow * oh);
+    for y in 0..oh {
+        let sy = ((y as u64 * sh as u64) / oh as u64) as usize;
+        let row = sy.min(sh - 1) * sw;
+        for x in 0..ow {
+            let sx = ((x as u64 * sw as u64) / ow as u64) as usize;
+            dst.push(src[row + sx.min(sw - 1)]);
+        }
+    }
+    (ow, oh, dst)
+}
+
+// ============================================================================
+// ISO BMFF (MP4 / MOV / M4V) Native In-Kernel Demuxer
+// ============================================================================
+
+#[derive(Clone)]
+struct StscRec {
+    first_chunk: u32,
+    samples_per_chunk: u32,
+}
+
+#[derive(Default)]
+struct Mp4TrackMeta {
+    is_video: bool,
+    is_audio: bool,
+    codec: String,
+    width: usize,
+    height: usize,
+    timescale: u32,
+    duration_units: u64,
+    stts_delta: u32,
+    sample_rate: u32,
+    channels: u16,
+    bits_per_sample: u16,
+    sample_sizes: Vec<u32>,
+    chunk_offsets: Vec<u64>,
+    stsc: Vec<StscRec>,
+}
+
+impl Mp4TrackMeta {
+    fn fps(&self) -> u32 {
+        let f = if self.timescale > 0 && self.stts_delta > 0 {
+            (self.timescale + self.stts_delta / 2) / self.stts_delta
+        } else if self.timescale > 0 && self.duration_units > 0 && !self.sample_sizes.is_empty() {
+            ((self.sample_sizes.len() as u64 * self.timescale as u64) / self.duration_units) as u32
+        } else {
+            12
+        };
+        f.clamp(1, 60)
+    }
+
+    fn duration_ms(&self) -> u32 {
+        if self.timescale > 0 && self.duration_units > 0 {
+            ((self.duration_units * 1000) / self.timescale as u64) as u32
+        } else if !self.sample_sizes.is_empty() {
+            ((self.sample_sizes.len() as u64 * 1000) / self.fps() as u64) as u32
+        } else {
+            0
+        }
+    }
+
+    fn sample_ranges(&self, file_len: usize) -> Vec<(usize, usize)> {
+        let mut ranges = Vec::new();
+        let mut s_idx = 0usize;
+        for (c_idx, &chunk_off) in self.chunk_offsets.iter().enumerate() {
+            if s_idx >= self.sample_sizes.len() {
+                break;
+            }
+            let chunk_num = (c_idx as u32) + 1;
+            let mut spc = 1u32;
+            for rec in &self.stsc {
+                if rec.first_chunk <= chunk_num {
+                    spc = rec.samples_per_chunk;
+                } else {
+                    break;
+                }
+            }
+            let mut off = chunk_off as usize;
+            for _ in 0..spc {
+                if s_idx >= self.sample_sizes.len() {
+                    break;
+                }
+                let sz = self.sample_sizes[s_idx] as usize;
+                s_idx += 1;
+                if off + sz <= file_len && sz > 0 {
+                    ranges.push((off, sz));
+                }
+                off = off.saturating_add(sz);
+            }
+        }
+        ranges
+    }
+}
+
+fn iter_mp4_boxes(data: &[u8]) -> Vec<([u8; 4], &[u8])> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while pos + 8 <= data.len() {
+        let mut sz = rd_be32(data, pos) as u64;
+        let typ = [data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]];
+        let mut hdr = 8usize;
+        if sz == 1 && pos + 16 <= data.len() {
+            sz = rd_be64(data, pos + 8);
+            hdr = 16;
+        } else if sz == 0 {
+            sz = (data.len() - pos) as u64;
+        }
+        if sz < hdr as u64 || pos + (sz as usize) > data.len() {
+            break;
+        }
+        out.push((typ, &data[pos + hdr..pos + sz as usize]));
+        pos += sz as usize;
+    }
+    out
+}
+
+fn parse_mp4_stbl(stbl: &[u8], trk: &mut Mp4TrackMeta) {
+    for (typ, body) in iter_mp4_boxes(stbl) {
+        match &typ {
+            b"stsd" if body.len() >= 16 => {
+                let entry = &body[8..];
+                if entry.len() >= 16 {
+                    let esz = rd_be32(entry, 0) as usize;
+                    if esz >= 16 && esz <= entry.len() {
+                        trk.codec = String::from_utf8_lossy(&entry[4..8]).into_owned();
+                        if trk.is_video && esz >= 36 {
+                            trk.width = rd_be16(entry, 32) as usize;
+                            trk.height = rd_be16(entry, 34) as usize;
+                        } else if trk.is_audio && esz >= 36 {
+                            trk.channels = rd_be16(entry, 24).max(1);
+                            trk.bits_per_sample = rd_be16(entry, 26);
+                            trk.sample_rate = (rd_be32(entry, 32) >> 16).max(8000);
+                        }
+                    }
+                }
+            }
+            b"stsz" if body.len() >= 12 => {
+                let uniform = rd_be32(body, 4);
+                let count = (rd_be32(body, 8) as usize).min(200_000);
+                trk.sample_sizes.clear();
+                if uniform > 0 {
+                    trk.sample_sizes.resize(count, uniform);
+                } else if body.len() >= 12 + count * 4 {
+                    trk.sample_sizes.reserve(count);
+                    for i in 0..count {
+                        trk.sample_sizes.push(rd_be32(body, 12 + i * 4));
+                    }
+                }
+            }
+            b"stco" if body.len() >= 8 => {
+                let count = (rd_be32(body, 4) as usize).min(200_000);
+                if body.len() >= 8 + count * 4 {
+                    trk.chunk_offsets.clear();
+                    trk.chunk_offsets.reserve(count);
+                    for i in 0..count {
+                        trk.chunk_offsets.push(rd_be32(body, 8 + i * 4) as u64);
+                    }
+                }
+            }
+            b"co64" if body.len() >= 8 => {
+                let count = (rd_be32(body, 4) as usize).min(200_000);
+                if body.len() >= 8 + count * 8 {
+                    trk.chunk_offsets.clear();
+                    trk.chunk_offsets.reserve(count);
+                    for i in 0..count {
+                        trk.chunk_offsets.push(rd_be64(body, 8 + i * 8));
+                    }
+                }
+            }
+            b"stsc" if body.len() >= 8 => {
+                let count = (rd_be32(body, 4) as usize).min(200_000);
+                if body.len() >= 8 + count * 12 {
+                    trk.stsc.clear();
+                    trk.stsc.reserve(count);
+                    for i in 0..count {
+                        let o = 8 + i * 12;
+                        trk.stsc.push(StscRec {
+                            first_chunk: rd_be32(body, o),
+                            samples_per_chunk: rd_be32(body, o + 4),
+                        });
+                    }
+                }
+            }
+            b"stts" if body.len() >= 16 => {
+                if rd_be32(body, 4) >= 1 {
+                    trk.stts_delta = rd_be32(body, 12);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn parse_mp4_tracks(data: &[u8]) -> (Option<Mp4TrackMeta>, Option<Mp4TrackMeta>) {
+    let mut video: Option<Mp4TrackMeta> = None;
+    let mut audio_trk: Option<Mp4TrackMeta> = None;
+
+    for (typ, body) in iter_mp4_boxes(data) {
+        if &typ != b"moov" {
+            continue;
+        }
+        for (mtyp, mbody) in iter_mp4_boxes(body) {
+            if &mtyp != b"trak" {
+                continue;
+            }
+            let mut trk = Mp4TrackMeta::default();
+            for (ttyp, tbody) in iter_mp4_boxes(mbody) {
+                if &ttyp != b"mdia" {
+                    continue;
+                }
+                let mut stbl_slice: Option<&[u8]> = None;
+                for (dtyp, dbody) in iter_mp4_boxes(tbody) {
+                    match &dtyp {
+                        b"mdhd" if dbody.len() >= 20 => {
+                            let ver = dbody[0];
+                            if ver == 0 {
+                                trk.timescale = rd_be32(dbody, 12);
+                                trk.duration_units = rd_be32(dbody, 16) as u64;
+                            } else if ver == 1 && dbody.len() >= 32 {
+                                trk.timescale = rd_be32(dbody, 20);
+                                trk.duration_units = rd_be64(dbody, 24);
+                            }
+                        }
+                        b"hdlr" if dbody.len() >= 12 => {
+                            if &dbody[8..12] == b"vide" {
+                                trk.is_video = true;
+                            } else if &dbody[8..12] == b"soun" {
+                                trk.is_audio = true;
+                            }
+                        }
+                        b"minf" => {
+                            for (ityp, ibody) in iter_mp4_boxes(dbody) {
+                                if &ityp == b"stbl" {
+                                    stbl_slice = Some(ibody);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(stbl) = stbl_slice {
+                    parse_mp4_stbl(stbl, &mut trk);
+                }
+            }
+            if trk.is_video && video.is_none() {
+                video = Some(trk);
+            } else if trk.is_audio && audio_trk.is_none() {
+                audio_trk = Some(trk);
+            }
+        }
+    }
+    (video, audio_trk)
+}
+
+fn extract_mp4_pcm_audio(data: &[u8], trk: &Mp4TrackMeta) -> Option<AudioTrack> {
+    let is_le = trk.codec == "sowt" || trk.codec == "lpcm";
+    let is_be = trk.codec == "twos";
+    let is_u8 = trk.codec == "raw ";
+    if !is_le && !is_be && !is_u8 {
+        return None;
+    }
+    let mut raw = Vec::new();
+    for (off, sz) in trk.sample_ranges(data.len()) {
+        if raw.len() >= 512 * 1024 {
+            break;
+        }
+        let take = sz.min(512 * 1024 - raw.len());
+        raw.extend_from_slice(&data[off..off + take]);
+    }
+    if raw.is_empty() {
+        return None;
+    }
+    let mut samples = Vec::new();
+    if is_u8 || trk.bits_per_sample == 8 {
+        samples.reserve(raw.len());
+        for &b in &raw {
+            samples.push(((b as i16) - 128) * 256);
+        }
+    } else {
+        samples.reserve(raw.len() / 2);
+        for pair in raw.chunks_exact(2) {
+            let s = if is_be {
+                i16::from_be_bytes([pair[0], pair[1]])
+            } else {
+                i16::from_le_bytes([pair[0], pair[1]])
+            };
+            samples.push(s);
+        }
+    }
+    let ch = trk.channels.max(1);
+    let sr = trk.sample_rate.max(8000);
+    let dur_ms = (((samples.len() / ch as usize) as u64 * 1000) / sr as u64) as u32;
+    let waveform = compute_waveform(&samples, ch);
+    Some(AudioTrack {
+        samples,
+        sample_rate: sr,
+        channels: ch,
+        duration_ms: dur_ms,
+        waveform,
+    })
+}
+
+// ============================================================================
+// RIFF AVI (MJPEG + PCM Audio) Native In-Kernel Demuxer
+// ============================================================================
+
+struct AviParsed {
+    width: usize,
+    height: usize,
+    fps: u32,
+    video_frames: Vec<(usize, usize)>,
+    audio_chunks: Vec<(usize, usize)>,
+    audio_sr: u32,
+    audio_ch: u16,
+    audio_bits: u16,
+}
+
+fn parse_avi(data: &[u8]) -> Result<AviParsed, &'static str> {
+    if data.len() < 12 || &data[0..4] != b"RIFF" || &data[8..12] != b"AVI " {
+        return Err("Not a valid RIFF AVI file");
+    }
+    let mut res = AviParsed {
+        width: 0,
+        height: 0,
+        fps: 12,
+        video_frames: Vec::new(),
+        audio_chunks: Vec::new(),
+        audio_sr: 22050,
+        audio_ch: 1,
+        audio_bits: 16,
+    };
+
+    fn walk_riff(
+        data: &[u8],
+        start: usize,
+        end: usize,
+        in_strl_audio: &mut bool,
+        res: &mut AviParsed,
+    ) {
+        let mut pos = start;
+        while pos + 8 <= end {
+            let id = &data[pos..pos + 4];
+            let sz = rd_le32(data, pos + 4) as usize;
+            let body_start = pos + 8;
+            let body_end = body_start.saturating_add(sz).min(end);
+            if id == b"LIST" && body_start + 4 <= body_end {
+                let list_type = &data[body_start..body_start + 4];
+                if list_type == b"strl" {
+                    let mut is_aud = false;
+                    walk_riff(data, body_start + 4, body_end, &mut is_aud, res);
+                } else {
+                    walk_riff(data, body_start + 4, body_end, in_strl_audio, res);
+                }
+            } else if id == b"avih" && sz >= 40 && body_start + 40 <= body_end {
+                let usec = rd_le32(data, body_start);
+                if usec > 0 {
+                    res.fps = (1_000_000 / usec).clamp(1, 60);
+                }
+                res.width = rd_le32(data, body_start + 32) as usize;
+                res.height = rd_le32(data, body_start + 36) as usize;
+            } else if id == b"strh" && sz >= 4 && body_start + 4 <= body_end {
+                if &data[body_start..body_start + 4] == b"auds" {
+                    *in_strl_audio = true;
+                }
+            } else if id == b"strf" && *in_strl_audio && sz >= 16 && body_start + 16 <= body_end {
+                let fmt_tag = rd_le16(data, body_start);
+                if fmt_tag == 1 {
+                    res.audio_ch = rd_le16(data, body_start + 2).max(1);
+                    res.audio_sr = rd_le32(data, body_start + 4).clamp(8000, 96000);
+                    res.audio_bits = rd_le16(data, body_start + 14);
+                }
+            } else if (id[2] == b'd' && (id[3] == b'c' || id[3] == b'b')) && sz > 0 {
+                res.video_frames.push((body_start, body_end - body_start));
+            } else if id[2] == b'w' && id[3] == b'b' && sz > 0 {
+                res.audio_chunks.push((body_start, body_end - body_start));
+            }
+            let padded = sz + (sz & 1);
+            pos = body_start.saturating_add(padded);
+            if pos <= body_start && padded > 0 {
+                break;
+            }
+        }
+    }
+
+    let mut tmp = false;
+    walk_riff(data, 12, data.len(), &mut tmp, &mut res);
+    if res.video_frames.is_empty() {
+        return Err("AVI contains no video frames");
+    }
+    Ok(res)
+}
+
+// ============================================================================
+// RIFF WAVE (WAV) Native In-Kernel PCM Audio Decoder
+// ============================================================================
+
+fn decode_wav(data: &[u8]) -> Result<AudioTrack, &'static str> {
+    if data.len() < 44 || &data[0..4] != b"RIFF" || &data[8..12] != b"WAVE" {
+        return Err("Not a valid RIFF WAVE file");
+    }
+    let mut fmt_tag = 0u16;
+    let mut channels = 1u16;
+    let mut sample_rate = 44100u32;
+    let mut bits_per_sample = 16u16;
+    let mut pcm_slice: Option<&[u8]> = None;
+
+    let mut pos = 12usize;
+    while pos + 8 <= data.len() {
+        let id = &data[pos..pos + 4];
+        let sz = rd_le32(data, pos + 4) as usize;
+        let bstart = pos + 8;
+        let bend = bstart.saturating_add(sz).min(data.len());
+        if id == b"fmt " && bend - bstart >= 16 {
+            fmt_tag = rd_le16(data, bstart);
+            channels = rd_le16(data, bstart + 2).max(1);
+            sample_rate = rd_le32(data, bstart + 4).clamp(8000, 96000);
+            bits_per_sample = rd_le16(data, bstart + 14);
+        } else if id == b"data" {
+            pcm_slice = Some(&data[bstart..bend]);
+        }
+        pos = bstart.saturating_add(sz + (sz & 1));
+    }
+
+    if fmt_tag != 1 {
+        return Err("WAV requires uncompressed PCM (format=1)");
+    }
+    let raw = pcm_slice.ok_or("WAV missing data chunk")?;
+    let mut samples = Vec::new();
+    let cap_bytes = raw.len().min(512 * 1024);
+    if bits_per_sample == 8 {
+        samples.reserve(cap_bytes);
+        for &b in &raw[..cap_bytes] {
+            samples.push(((b as i16) - 128) * 256);
+        }
+    } else if bits_per_sample == 16 {
+        samples.reserve(cap_bytes / 2);
+        for pair in raw[..cap_bytes].chunks_exact(2) {
+            samples.push(i16::from_le_bytes([pair[0], pair[1]]));
+        }
+    } else {
+        return Err("Unsupported WAV bit depth (supports 8/16-bit PCM)");
+    }
+
+    let dur_ms = (((samples.len() / channels as usize) as u64 * 1000) / sample_rate as u64) as u32;
+    let waveform = compute_waveform(&samples, channels);
+    Ok(AudioTrack {
+        samples,
+        sample_rate,
+        channels,
+        duration_ms: dur_ms,
+        waveform,
+    })
+}
+
+// ============================================================================
+// Ring-3 Real H.264/AVC Decoder Bridge (/disk/bin/h264dec.elf)
+// ============================================================================
+
+fn decode_h264_via_ring3(
+    abs_path: &str,
+    max_frames: usize,
+) -> Result<(usize, usize, u32, u32, Vec<VideoFrame>), &'static str> {
+    let elf_bytes = load_h264_decoder_elf()
+        .ok_or("H.264 Ring-3 decoder /disk/bin/h264dec.elf not mounted")?;
+
+    let mf_str = format!("{}", max_frames.clamp(1, 60));
+    let args = ["h264dec", "--decode", abs_path, H264_TMP_OUT, mf_str.as_str()];
+    let res = elf::run_elf_with_io(
+        &elf_bytes,
+        &args,
+        &[],
+        elf::SandboxPolicy::default_unrestricted(),
+        false,
+    )?;
+    if res.exit_code != 0 {
+        return Err("Ring-3 H.264 decoder failed on stream");
+    }
+
+    let pack = fs::read(H264_TMP_FS).ok_or("Ring-3 H.264 decoder produced no frame pack")?;
+    let _ = fs::remove(H264_TMP_FS);
+
+    if pack.len() < 16 || &pack[0..4] != b"WMV1" {
+        return Err("Invalid WMV1 frame pack from H.264 decoder");
+    }
+    let w = rd_le16(&pack, 4) as usize;
+    let h = rd_le16(&pack, 6) as usize;
+    let fps = (rd_le16(&pack, 8) as u32).clamp(1, 60);
+    let count = rd_le16(&pack, 10) as usize;
+    let dur_ms = rd_le32(&pack, 12);
+    let stride = w.checked_mul(h).and_then(|p| p.checked_mul(3)).ok_or("WMV1 size overflow")?;
+    if count == 0 || pack.len() < 16 + count * stride {
+        return Err("Truncated WMV1 decoded frame buffer");
+    }
+
+    let delay_ms = (1000 / fps).clamp(16, 1000);
+    let mut frames = Vec::with_capacity(count);
+    for fi in 0..count {
+        let base = 16 + fi * stride;
+        let mut pixels = Vec::with_capacity(w * h);
+        for px in pack[base..base + stride].chunks_exact(3) {
+            pixels.push(Color::rgb(px[0], px[1], px[2]));
+        }
+        frames.push(VideoFrame { pixels, delay_ms });
+    }
+
+    Ok((w, h, fps, dur_ms, frames))
+}
+
+// ============================================================================
+// Public Probe, Decode, Playback & Library API
+// ============================================================================
+
+/// Inspects container, codec, dimensions, FPS, frame count, and audio metadata without full decode.
+pub fn probe(path: &str) -> Result<MediaProbe, &'static str> {
+    let norm = normalize_fs_path(path);
+    let data = fs::read(&norm).ok_or("Media file not found")?;
+    let file_bytes = data.len();
+    let ext = file_ext_lower(&norm);
+    let abs_path = format!("/{}", norm);
+
+    // 1. ISO BMFF MP4 / MOV / M4V
+    if ext == "mp4" || ext == "mov" || ext == "m4v" || (data.len() >= 12 && &data[4..8] == b"ftyp") {
+        let (v_opt, a_opt) = parse_mp4_tracks(&data);
+        let (codec, width, height, fps, frame_count, duration_ms) = if let Some(v) = v_opt {
+            (
+                if v.codec.is_empty() { String::from("avc1") } else { v.codec.clone() },
+                v.width,
+                v.height,
+                v.fps(),
+                v.sample_sizes.len(),
+                v.duration_ms(),
+            )
+        } else {
+            (String::from("unknown"), 0, 0, 12, 0, 0)
+        };
+        let (audio_codec, sample_rate, channels) = if let Some(a) = a_opt {
+            (a.codec, a.sample_rate, a.channels)
+        } else {
+            (String::from("none"), 0, 0)
+        };
+        let p = MediaProbe {
+            path: abs_path,
+            kind: MediaKind::Video,
+            container: if ext == "mov" { String::from("MOV") } else { String::from("MP4") },
+            codec,
+            width,
+            height,
+            fps,
+            frame_count,
+            duration_ms,
+            audio_codec,
+            sample_rate,
+            channels,
+            file_bytes,
+        };
+        serial_println!(
+            "[wmos] media probe ok path={} container={} codec={} {}x{} fps={} frames={}",
+            p.path, p.container, p.codec, p.width, p.height, p.fps, p.frame_count
+        );
+        return Ok(p);
+    }
+
+    // 2. RIFF AVI
+    if ext == "avi" || (data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"AVI ") {
+        let avi = parse_avi(&data)?;
+        let dur_ms = ((avi.video_frames.len() as u64 * 1000) / avi.fps.max(1) as u64) as u32;
+        let has_aud = !avi.audio_chunks.is_empty();
+        let p = MediaProbe {
+            path: abs_path,
+            kind: MediaKind::Video,
+            container: String::from("AVI"),
+            codec: String::from("MJPEG"),
+            width: avi.width,
+            height: avi.height,
+            fps: avi.fps,
+            frame_count: avi.video_frames.len(),
+            duration_ms: dur_ms,
+            audio_codec: if has_aud { String::from("PCM") } else { String::from("none") },
+            sample_rate: if has_aud { avi.audio_sr } else { 0 },
+            channels: if has_aud { avi.audio_ch } else { 0 },
+            file_bytes,
+        };
+        serial_println!(
+            "[wmos] media probe ok path={} container=AVI codec=MJPEG {}x{} fps={} frames={}",
+            p.path, p.width, p.height, p.fps, p.frame_count
+        );
+        return Ok(p);
+    }
+
+    // 3. RIFF WAV
+    if ext == "wav" || (data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WAVE") {
+        let aud = decode_wav(&data)?;
+        let p = MediaProbe {
+            path: abs_path,
+            kind: MediaKind::Audio,
+            container: String::from("WAV"),
+            codec: String::from("PCM"),
+            width: 0,
+            height: 0,
+            fps: 0,
+            frame_count: 0,
+            duration_ms: aud.duration_ms,
+            audio_codec: String::from("PCM-16"),
+            sample_rate: aud.sample_rate,
+            channels: aud.channels,
+            file_bytes,
+        };
+        serial_println!(
+            "[wmos] media probe ok path={} container=WAV codec=PCM sr={} ch={} dur={}ms",
+            p.path, p.sample_rate, p.channels, p.duration_ms
+        );
+        return Ok(p);
+    }
+
+    // 4. Raw H.264 Annex-B
+    if ext == "h264" || ext == "264" {
+        let p = MediaProbe {
+            path: abs_path,
+            kind: MediaKind::Video,
+            container: String::from("H264"),
+            codec: String::from("avc1"),
+            width: 0,
+            height: 0,
+            fps: 12,
+            frame_count: 0,
+            duration_ms: 0,
+            audio_codec: String::from("none"),
+            sample_rate: 0,
+            channels: 0,
+            file_bytes,
+        };
+        return Ok(p);
+    }
+
+    // 5. GIF (check animated vs static)
+    if ext == "gif" || (data.len() >= 6 && (&data[0..6] == b"GIF89a" || &data[0..6] == b"GIF87a")) {
+        let ag = gif::decode_gif_frames(&data, 48, MAX_VIDEO_W, MAX_VIDEO_H)?;
+        let is_anim = ag.frames.len() > 1;
+        let dur: u32 = ag.frames.iter().map(|f| f.delay_ms).sum();
+        let fps = if is_anim && dur > 0 {
+            ((ag.frames.len() as u64 * 1000) / dur as u64).clamp(1, 30) as u32
+        } else {
+            0
+        };
+        let p = MediaProbe {
+            path: abs_path,
+            kind: if is_anim { MediaKind::Video } else { MediaKind::Photo },
+            container: String::from("GIF"),
+            codec: if is_anim { String::from("GIF89a-Anim") } else { String::from("GIF") },
+            width: ag.src_width,
+            height: ag.src_height,
+            fps,
+            frame_count: ag.frames.len(),
+            duration_ms: dur,
+            audio_codec: String::from("none"),
+            sample_rate: 0,
+            channels: 0,
+            file_bytes,
+        };
+        serial_println!(
+            "[wmos] media probe ok path={} container=GIF codec={} {}x{} frames={}",
+            p.path, p.codec, p.width, p.height, p.frame_count
+        );
+        return Ok(p);
+    }
+
+    // 6. Standard Photos (JPEG / PNG / BMP / TGA / PPM)
+    let img = wallpaper::decode_image(&data)?;
+    let p = MediaProbe {
+        path: abs_path,
+        kind: MediaKind::Photo,
+        container: String::from(img.format),
+        codec: String::from(img.format),
+        width: img.src_width,
+        height: img.src_height,
+        fps: 0,
+        frame_count: 1,
+        duration_ms: 0,
+        audio_codec: String::from("none"),
+        sample_rate: 0,
+        channels: 0,
+        file_bytes,
+    };
+    serial_println!(
+        "[wmos] media probe ok path={} container={} {}x{}",
+        p.path, p.container, p.width, p.height
+    );
+    Ok(p)
+}
+
+/// Decodes a video (MP4/MOV/AVI/H264/Animated GIF), audio (WAV), or photo (7 formats up to 4K) for live playback.
+pub fn decode_path(path: &str, max_frames: usize) -> Result<DecodedMedia, &'static str> {
+    let norm = normalize_fs_path(path);
+    let data = fs::read(&norm).ok_or("Media file not found")?;
+    let file_bytes = data.len();
+    let ext = file_ext_lower(&norm);
+    let abs_path = format!("/{}", norm);
+    let frame_cap = max_frames.clamp(1, 60);
+
+    // 1. MP4 / MOV / M4V
+    if ext == "mp4" || ext == "mov" || ext == "m4v" || (data.len() >= 12 && &data[4..8] == b"ftyp") {
+        let (v_opt, a_opt) = parse_mp4_tracks(&data);
+        let audio_track = a_opt.as_ref().and_then(|a| extract_mp4_pcm_audio(&data, a));
+        let v = v_opt.ok_or("MP4/MOV contains no video track")?;
+        let codec = v.codec.clone();
+
+        if codec == "avc1" || codec == "avc3" {
+            let (ow, oh, fps, dur_ms, frames) = decode_h264_via_ring3(&abs_path, frame_cap)?;
+            let probe = MediaProbe {
+                path: abs_path,
+                kind: MediaKind::Video,
+                container: if ext == "mov" { String::from("MOV") } else { String::from("MP4") },
+                codec: String::from("H.264/AVC"),
+                width: if v.width > 0 { v.width } else { ow },
+                height: if v.height > 0 { v.height } else { oh },
+                fps,
+                frame_count: frames.len(),
+                duration_ms: dur_ms,
+                audio_codec: if audio_track.is_some() {
+                    String::from("PCM")
+                } else {
+                    a_opt.map(|a| a.codec).unwrap_or_else(|| String::from("none"))
+                },
+                sample_rate: audio_track.as_ref().map_or(0, |a| a.sample_rate),
+                channels: audio_track.as_ref().map_or(0, |a| a.channels),
+                file_bytes,
+            };
+            serial_println!(
+                "[wmos] media decode ok format={} codec=H.264/AVC {}x{} frames={} fps={}",
+                probe.container, ow, oh, frames.len(), fps
+            );
+            return Ok(DecodedMedia::Video {
+                probe,
+                width: ow,
+                height: oh,
+                frames,
+                audio: audio_track,
+            });
+        }
+
+        // In-kernel MJPEG-in-MP4/MOV (`jpeg`, `mjpa`, `mp4v` with JPEG SOI frames)
+        let ranges = v.sample_ranges(data.len());
+        let fps = v.fps();
+        let delay_ms = (1000 / fps).clamp(16, 1000);
+        let mut frames = Vec::new();
+        let mut out_w = 0usize;
+        let mut out_h = 0usize;
+
+        for (off, sz) in ranges.into_iter().take(frame_cap) {
+            let sample = &data[off..off + sz];
+            if sample.len() >= 4 && sample[0] == 0xFF && sample[1] == 0xD8 {
+                if let Ok(img) = jpeg::decode_jpeg(sample) {
+                    let (sw, sh, scaled) = scale_rgb_pixels(&img.pixels, img.width, img.height, MAX_VIDEO_W, MAX_VIDEO_H);
+                    if out_w == 0 {
+                        out_w = sw;
+                        out_h = sh;
+                    }
+                    if sw == out_w && sh == out_h {
+                        frames.push(VideoFrame { pixels: scaled, delay_ms });
+                    }
+                }
+            }
+        }
+
+        if frames.is_empty() {
+            return Err("Unsupported MP4 video codec (supports H.264/AVC avc1 & MJPEG)");
+        }
+        let dur_ms = (frames.len() as u32) * delay_ms;
+        let probe = MediaProbe {
+            path: abs_path,
+            kind: MediaKind::Video,
+            container: if ext == "mov" { String::from("MOV") } else { String::from("MP4") },
+            codec: String::from("MJPEG"),
+            width: if v.width > 0 { v.width } else { out_w },
+            height: if v.height > 0 { v.height } else { out_h },
+            fps,
+            frame_count: frames.len(),
+            duration_ms: dur_ms,
+            audio_codec: if audio_track.is_some() { String::from("PCM") } else { String::from("none") },
+            sample_rate: audio_track.as_ref().map_or(0, |a| a.sample_rate),
+            channels: audio_track.as_ref().map_or(0, |a| a.channels),
+            file_bytes,
+        };
+        serial_println!(
+            "[wmos] media decode ok format={} codec=MJPEG {}x{} frames={} fps={}",
+            probe.container, out_w, out_h, frames.len(), fps
+        );
+        return Ok(DecodedMedia::Video {
+            probe,
+            width: out_w,
+            height: out_h,
+            frames,
+            audio: audio_track,
+        });
+    }
+
+    // 2. Raw H.264 Annex-B
+    if ext == "h264" || ext == "264" {
+        let (ow, oh, fps, dur_ms, frames) = decode_h264_via_ring3(&abs_path, frame_cap)?;
+        let probe = MediaProbe {
+            path: abs_path,
+            kind: MediaKind::Video,
+            container: String::from("H264"),
+            codec: String::from("H.264/AVC"),
+            width: ow,
+            height: oh,
+            fps,
+            frame_count: frames.len(),
+            duration_ms: dur_ms,
+            audio_codec: String::from("none"),
+            sample_rate: 0,
+            channels: 0,
+            file_bytes,
+        };
+        serial_println!(
+            "[wmos] media decode ok format=H264 codec=H.264/AVC {}x{} frames={} fps={}",
+            ow, oh, frames.len(), fps
+        );
+        return Ok(DecodedMedia::Video {
+            probe,
+            width: ow,
+            height: oh,
+            frames,
+            audio: None,
+        });
+    }
+
+    // 3. RIFF AVI (MJPEG + optional PCM audio)
+    if ext == "avi" || (data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"AVI ") {
+        let avi = parse_avi(&data)?;
+        let delay_ms = (1000 / avi.fps.max(1)).clamp(16, 1000);
+        let mut frames = Vec::new();
+        let mut out_w = 0usize;
+        let mut out_h = 0usize;
+        for (off, sz) in avi.video_frames.iter().copied().take(frame_cap) {
+            let chunk = &data[off..off + sz];
+            if chunk.len() >= 4 && chunk[0] == 0xFF && chunk[1] == 0xD8 {
+                if let Ok(img) = jpeg::decode_jpeg(chunk) {
+                    let (sw, sh, scaled) = scale_rgb_pixels(&img.pixels, img.width, img.height, MAX_VIDEO_W, MAX_VIDEO_H);
+                    if out_w == 0 {
+                        out_w = sw;
+                        out_h = sh;
+                    }
+                    if sw == out_w && sh == out_h {
+                        frames.push(VideoFrame { pixels: scaled, delay_ms });
+                    }
+                }
+            }
+        }
+        if frames.is_empty() {
+            return Err("AVI contains no decodable MJPEG video frames");
+        }
+        let audio_track = if !avi.audio_chunks.is_empty() {
+            let mut pcm_bytes = Vec::new();
+            for (off, sz) in &avi.audio_chunks {
+                if pcm_bytes.len() >= 256 * 1024 {
+                    break;
+                }
+                let take = (*sz).min(256 * 1024 - pcm_bytes.len());
+                pcm_bytes.extend_from_slice(&data[*off..*off + take]);
+            }
+            let mut samples = Vec::new();
+            if avi.audio_bits == 8 {
+                for &b in &pcm_bytes {
+                    samples.push(((b as i16) - 128) * 256);
+                }
+            } else {
+                for pair in pcm_bytes.chunks_exact(2) {
+                    samples.push(i16::from_le_bytes([pair[0], pair[1]]));
+                }
+            }
+            if samples.is_empty() {
+                None
+            } else {
+                let dur = (((samples.len() / avi.audio_ch.max(1) as usize) as u64 * 1000) / avi.audio_sr.max(8000) as u64) as u32;
+                let wf = compute_waveform(&samples, avi.audio_ch);
+                Some(AudioTrack {
+                    samples,
+                    sample_rate: avi.audio_sr,
+                    channels: avi.audio_ch,
+                    duration_ms: dur,
+                    waveform: wf,
+                })
+            }
+        } else {
+            None
+        };
+        let dur_ms = (frames.len() as u32) * delay_ms;
+        let probe = MediaProbe {
+            path: abs_path,
+            kind: MediaKind::Video,
+            container: String::from("AVI"),
+            codec: String::from("MJPEG"),
+            width: if avi.width > 0 { avi.width } else { out_w },
+            height: if avi.height > 0 { avi.height } else { out_h },
+            fps: avi.fps,
+            frame_count: frames.len(),
+            duration_ms: dur_ms,
+            audio_codec: if audio_track.is_some() { String::from("PCM") } else { String::from("none") },
+            sample_rate: audio_track.as_ref().map_or(0, |a| a.sample_rate),
+            channels: audio_track.as_ref().map_or(0, |a| a.channels),
+            file_bytes,
+        };
+        serial_println!(
+            "[wmos] media decode ok format=AVI codec=MJPEG {}x{} frames={} fps={} audio={}",
+            out_w, out_h, frames.len(), avi.fps, audio_track.is_some()
+        );
+        return Ok(DecodedMedia::Video {
+            probe,
+            width: out_w,
+            height: out_h,
+            frames,
+            audio: audio_track,
+        });
+    }
+
+    // 4. RIFF WAV Audio
+    if ext == "wav" || (data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WAVE") {
+        let aud = decode_wav(&data)?;
+        let probe = MediaProbe {
+            path: abs_path,
+            kind: MediaKind::Audio,
+            container: String::from("WAV"),
+            codec: String::from("PCM-16"),
+            width: 0,
+            height: 0,
+            fps: 0,
+            frame_count: 0,
+            duration_ms: aud.duration_ms,
+            audio_codec: String::from("PCM-16"),
+            sample_rate: aud.sample_rate,
+            channels: aud.channels,
+            file_bytes,
+        };
+        serial_println!(
+            "[wmos] media decode ok format=WAV codec=PCM sr={} ch={} dur={}ms",
+            aud.sample_rate, aud.channels, aud.duration_ms
+        );
+        return Ok(DecodedMedia::Audio { probe, audio: aud });
+    }
+
+    // 5. GIF87a / GIF89a (multi-frame animated video OR single-frame photo)
+    if ext == "gif" || (data.len() >= 6 && (&data[0..6] == b"GIF89a" || &data[0..6] == b"GIF87a")) {
+        let ag = gif::decode_gif_frames(&data, frame_cap, MAX_VIDEO_W, MAX_VIDEO_H)?;
+        if ag.frames.len() > 1 {
+            let dur_ms: u32 = ag.frames.iter().map(|f| f.delay_ms).sum();
+            let fps = if dur_ms > 0 {
+                ((ag.frames.len() as u64 * 1000) / dur_ms as u64).clamp(1, 30) as u32
+            } else {
+                10
+            };
+            let frames: Vec<VideoFrame> = ag
+                .frames
+                .into_iter()
+                .map(|f| VideoFrame {
+                    pixels: f.pixels,
+                    delay_ms: f.delay_ms,
+                })
+                .collect();
+            let probe = MediaProbe {
+                path: abs_path,
+                kind: MediaKind::Video,
+                container: String::from("GIF"),
+                codec: String::from("GIF89a-Anim"),
+                width: ag.src_width,
+                height: ag.src_height,
+                fps,
+                frame_count: frames.len(),
+                duration_ms: dur_ms,
+                audio_codec: String::from("none"),
+                sample_rate: 0,
+                channels: 0,
+                file_bytes,
+            };
+            serial_println!(
+                "[wmos] media decode ok format=GIF codec=GIF89a-Anim {}x{} frames={} fps={}",
+                ag.width, ag.height, frames.len(), fps
+            );
+            return Ok(DecodedMedia::Video {
+                probe,
+                width: ag.width,
+                height: ag.height,
+                frames,
+                audio: None,
+            });
+        }
+    }
+
+    // 6. Common Photos (JPEG / PNG / GIF / BMP / TGA / PPM up to 4K)
+    let img = wallpaper::decode_image(&data)?;
+    let (ow, oh, pixels) = scale_rgb_pixels(&img.pixels, img.width, img.height, 960, 540);
+    let probe = MediaProbe {
+        path: abs_path,
+        kind: MediaKind::Photo,
+        container: String::from(img.format),
+        codec: String::from(img.format),
+        width: img.src_width,
+        height: img.src_height,
+        fps: 0,
+        frame_count: 1,
+        duration_ms: 0,
+        audio_codec: String::from("none"),
+        sample_rate: 0,
+        channels: 0,
+        file_bytes,
+    };
+    serial_println!(
+        "[wmos] media decode ok format={} codec={} {}x{} (disp {}x{})",
+        probe.container, probe.codec, probe.width, probe.height, ow, oh
+    );
+    Ok(DecodedMedia::Photo {
+        probe,
+        width: ow,
+        height: oh,
+        pixels,
+    })
+}
+
+/// Streams a decoded [`AudioTrack`] through the hardware Intel HD Audio DMA driver.
+pub fn play_audio_track(track: &AudioTrack) -> Result<(usize, u32), &'static str> {
+    let res = audio::play_raw_pcm(&track.samples, track.sample_rate, track.channels)?;
+    serial_println!(
+        "[wmos] media audio ok sr={} ch={} bytes={} dma={}",
+        track.sample_rate, track.channels, res.0, res.1
+    );
+    Ok(res)
+}
+
+/// Scans `/disk/Media/`, `/home/wmos/Movies/`, `/home/wmos/Pictures/`, `/home/wmos/Downloads/`, and `/disk/`
+/// returning all playable videos, photos, and audio clips sorted by category & name.
+pub fn list_library() -> Vec<MediaLibraryEntry> {
+    let mut entries = Vec::new();
+    let mut all = fs::list();
+    all.extend(fs::list_disk());
+    for f in all {
+        if f.name.starts_with(".Trash/") || f.name.starts_with("tmp/") || f.name.starts_with("disk/bin/") {
+            continue;
+        }
+        let ext = file_ext_lower(&f.name);
+        let Some(mut kind) = classify_ext(&ext) else {
+            continue;
+        };
+        let leaf = String::from(f.name.rsplit('/').next().unwrap_or(&f.name));
+        if ext == "gif" && (leaf.contains("anim") || f.name.contains("Media/") || f.name.contains("Movies/")) {
+            kind = MediaKind::Video;
+        }
+        entries.push(MediaLibraryEntry {
+            path: format!("/{}", f.name),
+            name: leaf,
+            kind,
+            ext,
+            size: f.size,
+        });
+    }
+    entries.sort_by(|a, b| {
+        let ka = match a.kind {
+            MediaKind::Video => 0u8,
+            MediaKind::Audio => 1u8,
+            MediaKind::Photo => 2u8,
+        };
+        let kb = match b.kind {
+            MediaKind::Video => 0u8,
+            MediaKind::Audio => 1u8,
+            MediaKind::Photo => 2u8,
+        };
+        ka.cmp(&kb).then_with(|| a.name.cmp(&b.name))
+    });
+    entries
+}

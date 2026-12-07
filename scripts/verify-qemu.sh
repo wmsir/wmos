@@ -202,7 +202,7 @@ def run_http_server() -> None:
             elif req_path == "/fleet/signage.txt":
                 body = (
                     b"WMOS Smart Kiosk Display\n"
-                    b"Welcome to WMOS v22.0.0 Zero-Trust Ed25519 + WebPKI Signage!\n"
+                    b"Welcome to WMOS v23.0.0 Native Multimedia & Zero-Trust Signage!\n"
                     b"Ed25519 OTA, WebPKI CA TLS 1.3, QQ E2EE, xHCI/HDA & SMP online.\n"
                 )
                 hdr = (
@@ -609,8 +609,8 @@ def run_https_server() -> None:
                 req_path = parts[1] if len(parts) >= 2 else "/"
                 if req_path == "/secure.html":
                     body = (
-                        b"<!doctype html><html><head><title>WMOS v22.0.0 Zero-Trust HTTPS + QuickJS</title></head><body>"
-                        b"<h1>WMOS v22.0.0 Enterprise Zero-Trust HTTPS (TLS 1.3 + Ed25519 CA)</h1>"
+                        b"<!doctype html><html><head><title>WMOS v23.0.0 Native Media + Zero-Trust HTTPS</title></head><body>"
+                        b"<h1>WMOS v23.0.0 Native Multimedia &amp; Zero-Trust HTTPS (H.264 MP4 + TLS 1.3)</h1>"
                         b"<p>Pure-Rust Ed25519 + WebPKI Root CA Chain, Signed OTA, QQ X25519/ChaCha20 E2EE, xHCI/HDA &amp; SMP.</p>"
                         b"<script>"
                         b"const vals = [2, 3, 4].map(n => n * n);"
@@ -625,7 +625,7 @@ def run_https_server() -> None:
                     )
                     ctype = "text/html; charset=utf-8"
                 else:
-                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"os":"WMOS v22.0.0"}\n'
+                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"media":"h264-mp4","os":"WMOS v23.0.0"}\n'
                     ctype = "application/json"
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
@@ -922,7 +922,7 @@ if os.path.exists(sock_path):
             "winget install /home/wmos/Downloads/ChromeSetup.exe",
             "dpkg -l",
             "xdg-open /home/wmos/Downloads/sample.desktop",
-            "osascript -e display notification WMOS_v22_ZeroTrust",
+            "osascript -e display notification WMOS_v23_Media",
             "desktop tile right",
             "launchpad",
             "launchpad",
@@ -938,7 +938,7 @@ if os.path.exists(sock_path):
             "write old.tmp cleanup",
             "trash put old.tmp",
             "mkdir /disk/projects",
-            "write /disk/projects/commercial_note.txt wmos-v22-lfn-ok",
+            "write /disk/projects/commercial_note.txt wmos-v23-lfn-ok",
             "cat /disk/projects/commercial_note.txt",
             "useradd alice pass123",
             "sudo id",
@@ -951,11 +951,19 @@ if os.path.exists(sock_path):
             "ca verify wmos.test 18443",
             "tls inspect wmos.test 18443",
             "curl https://wmos.test:18443/api/status",
+            "media list",
+            "mediainfo /disk/Media/demo_h264.mp4",
+            "play --decode /disk/Media/demo_h264.mp4",
+            "play --decode /disk/Media/clip_mjpeg.mp4",
+            "play --decode /disk/Media/retro_mjpeg.avi",
+            "play --decode /disk/Media/chime.wav",
+            "play --decode /home/wmos/Movies/aurora_anim.gif",
+            "play --decode /home/wmos/Pictures/sequoia_4k.jpg",
             "lock",
         ):
             send_command(s, cmd)
 
-        lock_deadline = time.monotonic() + 25.0
+        lock_deadline = time.monotonic() + 55.0
         while time.monotonic() < lock_deadline:
             if os.path.exists(uefi_log_path):
                 with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
@@ -1089,14 +1097,19 @@ if os.path.exists(sock_path):
                         and "[wmos] blktest nvme ok" in content
                         and "[wmos] blktest virtio-blk ok" in content
                         and "[wmos] blktest ahci ok" in content
+                        and "[wmos] media probe ok path=/disk/Media/demo_h264.mp4 container=MP4 codec=avc1" in content
+                        and "[wmos] media decode ok format=MP4 codec=H.264/AVC" in content
+                        and "[wmos] media decode ok format=MP4 codec=MJPEG" in content
+                        and "[wmos] media decode ok format=AVI codec=MJPEG" in content
+                        and "[wmos] media decode ok format=WAV codec=PCM" in content
+                        and "[wmos] media audio ok sr=44100 ch=2" in content
+                        and "[wmos] media decode ok format=GIF codec=GIF89a-Anim" in content
+                        and "[wmos] media decode ok format=JPEG codec=JPEG 3840x2160" in content
                     ):
                         break
             time.sleep(0.1)
 
-        time.sleep(1.2)
-        send_mon(s, b"screendump dist/boot-preview.ppm")
-
-        # Switch via F2 to Terminal, open WMOS QQ on #world, and type a live WAN message directly!
+        # Switch via F2 to Terminal, launch live macOS Media Player playing real H.264 MP4, and capture desktop screenshot!
         send_mon(s, b"sendkey f2")
         time.sleep(0.35)
         send_mon(s, b"sendkey f2")
@@ -1109,6 +1122,18 @@ if os.path.exists(sock_path):
             time.sleep(0.1)
         time.sleep(0.25)
 
+        send_command(s, "play /disk/Media/demo_h264.mp4")
+        media_open_deadline = time.monotonic() + 25.0
+        while time.monotonic() < media_open_deadline:
+            if os.path.exists(uefi_log_path):
+                with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
+                    if "[wmos] player open video path=/disk/Media/demo_h264.mp4 codec=H.264/AVC" in lf.read():
+                        break
+            time.sleep(0.1)
+        time.sleep(1.0)
+        send_mon(s, b"screendump dist/boot-preview.ppm")
+
+        # Open WMOS QQ on #world directly (Media Player stays unfocused for keyboard until clicked) and type a live WAN message!
         send_command(s, "qq open #world")
         qq_open_deadline = time.monotonic() + 10.0
         while time.monotonic() < qq_open_deadline:
@@ -1481,6 +1506,15 @@ for uefi_marker in \
     "[wmos] cmd: chrome" \
     "[wmos] chrome https ok url=https://wmos.test:18443/secure.html" \
     "[wmos] chrome js ok exit=0" \
+    "[wmos] media probe ok path=/disk/Media/demo_h264.mp4 container=MP4 codec=avc1" \
+    "[wmos] media decode ok format=MP4 codec=H.264/AVC" \
+    "[wmos] media decode ok format=MP4 codec=MJPEG" \
+    "[wmos] media decode ok format=AVI codec=MJPEG" \
+    "[wmos] media decode ok format=WAV codec=PCM" \
+    "[wmos] media audio ok sr=44100 ch=2" \
+    "[wmos] media decode ok format=GIF codec=GIF89a-Anim" \
+    "[wmos] media decode ok format=JPEG codec=JPEG 3840x2160" \
+    "[wmos] player open video path=/disk/Media/demo_h264.mp4 codec=H.264/AVC" \
     "[wmos] kiosk ro=on" \
     "[wmos] fs write blocked (ro)" \
     "[wmos] kiosk mode=on"
@@ -1543,7 +1577,7 @@ if ! echo "${mtype_out}" | grep -qF "hello-v4"; then
 fi
 mtype_lfn="$(mtype -i dist/wmos-persist-test.img@@2M ::/projects/commercial_note.txt)"
 echo "mtype ::/projects/commercial_note.txt => ${mtype_lfn}"
-if ! echo "${mtype_lfn}" | grep -qF "wmos-v22-lfn-ok"; then
+if ! echo "${mtype_lfn}" | grep -qF "wmos-v23-lfn-ok"; then
     echo "ERROR: FAT32 nested VFAT LFN verification failed for ::/projects/commercial_note.txt" >&2
     exit 1
 fi
@@ -1818,7 +1852,7 @@ for reboot_marker in \
     "[wmos] fs cat disk/persist.txt ok" \
     "[wmos] fs cat disk/projects/commercial_note.txt ok" \
     "[wmos] locale ok lang=zh_CN.UTF-8" \
-    "[wmos] pkg ok catalog=10 installed=5" \
+    "[wmos] pkg ok catalog=11 installed=5" \
     "[wmos] wallpaper ok source=home/wmos/Pictures/sequoia_4k.jpg" \
     "[wmos] shortcuts ok built_in=4 user=3" \
     "[wmos] ca list count=5" \
@@ -1845,7 +1879,7 @@ done
 
 echo "=== Verification Summary ==="
 echo "BIOS log: PASSED (all 41 required markers present, no PANIC/EXCEPTION)"
-echo "UEFI Boot #1 log: PASSED (all 41 + Ed25519/SHA-512 + WebPKI CA + Signed OTA + QQ E2EE + xHCI/HDA + 4-Core SMP + POSIX Procs + TLS 1.3 + QuickJS + Kiosk markers present)"
+echo "UEFI Boot #1 log: PASSED (all 41 + H.264 MP4/MJPEG/AVI/GIF/WAV/4K Media Player + Ed25519/WebPKI CA + QQ E2EE + xHCI/HDA + 4-Core SMP + TLS 1.3 + QuickJS + Kiosk markers present)"
 echo "Mock IoT Hub log: PASSED (Ed25519 CA TLS 1.3, Signed OTA, Zero-Knowledge QQ E2EE ciphertext-only relay, HTTP, DNS A, Telnet, MQTT, Modbus, Fleet signage verified)"
 echo "mtools check: PASSED (::/PERSIST.TXT + nested VFAT LFN ::/projects/commercial_note.txt + ::/users.cfg verified)"
 echo "UEFI Boot #2 (cold reboot + CA persistence + Zero-Trust HMAC :8080 + Python Agent SDK): PASSED (tier=PRO, ca_roots.cfg & FAT32 LFN persisted, 401 deny + HMAC allow verified)"

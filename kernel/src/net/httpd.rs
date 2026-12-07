@@ -310,9 +310,9 @@ fn build_dashboard_html() -> String {
     let audits = sandbox::audit_log().len();
 
     format!(
-        "<!DOCTYPE html><html><head><title>WMOS v22.0.0</title></head>\
+        "<!DOCTYPE html><html><head><title>WMOS v23.0.0</title></head>\
         <body style=\"font-family:monospace;background:#0f172a;color:#e2e8f0;padding:24px\">\
-        <h1>WMOS v22.0.0 Zero-Trust Appliance &amp; AI Sandbox</h1>\
+        <h1>WMOS v23.0.0 Native Multimedia &amp; Zero-Trust Appliance</h1>\
         <p>HW ID: {} | Tier: {} | Mode: {} | Zero-Trust Auth: {}</p>\
         <p>IP: {}.{}.{}.{} | WDT: {} ({} kicks)</p>\
         <p>Snapshots: {} | Audit Entries: {} | HTTP Requests: {}</p>\
@@ -372,7 +372,7 @@ fn build_http_response(
             let audits = sandbox::audit_log().len();
             let files = fs::list().len();
             let json = format!(
-                "{{\"ok\":true,\"version\":\"v22.0.0\",\"hw_id\":\"{}\",\"tier\":\"{}\",\"mode\":\"{}\",\"auth_required\":{},\"ip\":\"{}.{}.{}.{}\",\"wdt_healthy\":{},\"wdt_kicks\":{},\"snaps\":{},\"audit\":{},\"ramfs_files\":{},\"http_requests\":{}}}",
+                "{{\"ok\":true,\"version\":\"v23.0.0\",\"hw_id\":\"{}\",\"tier\":\"{}\",\"mode\":\"{}\",\"auth_required\":{},\"ip\":\"{}.{}.{}.{}\",\"wdt_healthy\":{},\"wdt_kicks\":{},\"snaps\":{},\"audit\":{},\"ramfs_files\":{},\"http_requests\":{}}}",
                 sandbox::json_escape(&lic.hw_id),
                 lic.tier.as_str(),
                 lic.mode.as_str(),

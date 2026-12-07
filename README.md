@@ -1,6 +1,6 @@
-# WMOS (`v22.0.0`) — x86_64 Rust Enterprise Zero-Trust Commercial OS
+# WMOS (`v23.0.0`) — x86_64 Rust Native Multimedia & Enterprise Zero-Trust OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 多核微内核**企业级零信任商用工作站、云服务器与边缘安全操作系统**（内置 **纯 Rust `#![no_std]` SHA-512 + RFC 8032 Ed25519 签名引擎、商业 WebPKI 根 CA 信任库与 TLS 1.3 Ed25519 证书链/握手验签（`ca`）、Ed25519 防篡改签名 OTA、X25519/ChaCha20-Poly1305 `WMOS QQ` 端到端加密（`qq e2ee`）及 HMAC-SHA256 零信任 `:8080` Agent 控制面认证（`httpd auth|token`）**、**PCIe USB 3.0 xHCI 控制器与 USB 设备枚举（`lsusb`）及 Intel HD Audio / AC97 纯整数 48 kHz 立体声 PCM DMA 音频（`audio`）**、**Ring-3 多进程 POSIX 子系统与 Per-CPU 无锁跨核工作窃取运行队列（`smp runq`）**、**ACPI MADT + Local/IO APIC + Limine 多核 SMP 引擎**、**PIT IRQ0 硬件定时器优先级抢占调度**、**原生 PCIe NVMe 1.4 SSD、VirtIO 1.0 Modern PCI Block/Net 与 AHCI/e1000 统一驱动**、**原生 RFC 8446 TLS 1.3 / HTTPS 加密栈**、**PBKDF2 多用户认证/RBAC/审计与 macOS Sequoia 毛玻璃锁屏**、**支持多层子目录与 VFAT LFN 的持久化 FAT32**、**硬件隔离 Ring-3 官方 QuickJS ES2023 `/disk/bin/qjs.elf`**、**macOS Chrome 浏览器**、**7 格式 4K 壁纸**、12×12 中文点阵（`949` 字模）与拼音输入法），开机直接进入 **macOS Sequoia 中文/英文双语桌面**，提供 `10` 款应用商店、`11` 图标 Dock 与 `139` 条 Shell 命令。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 多核微内核**原生影音与企业级零信任商用工作站、云服务器与边缘安全操作系统**（内置 **原生 MP4 (真实 ISO/IEC 14496-10 H.264/AVC Ring-3 解码器 `/disk/bin/h264dec.elf` + 内核 MJPEG)、MOV、AVI (MJPEG + PCM)、多帧动态 GIF89a、WAV PCM 声卡硬件播放与 7 格式 4K 照片播放器（`影音播放 Media` / `play` / `mediainfo`）**、**纯 Rust `#![no_std]` SHA-512 + RFC 8032 Ed25519 签名引擎、商业 WebPKI 根 CA 信任库与 TLS 1.3 Ed25519 证书链/握手验签（`ca`）、Ed25519 防篡改签名 OTA、X25519/ChaCha20-Poly1305 `WMOS QQ` 端到端加密（`qq e2ee`）及 HMAC-SHA256 零信任 `:8080` Agent 控制面认证（`httpd auth|token`）**、**PCIe USB 3.0 xHCI 控制器与 USB 设备枚举（`lsusb`）及 Intel HD Audio / AC97 纯整数 48 kHz 立体声 PCM DMA 音频（`audio`）**、**Ring-3 多进程 POSIX 子系统与 Per-CPU 无锁跨核工作窃取运行队列（`smp runq`）**、**ACPI MADT + Local/IO APIC + Limine 多核 SMP 引擎**、**PIT IRQ0 硬件定时器优先级抢占调度**、**原生 PCIe NVMe 1.4 SSD、VirtIO 1.0 Modern PCI Block/Net 与 AHCI/e1000 统一驱动**、**原生 RFC 8446 TLS 1.3 / HTTPS 加密栈**、**PBKDF2 多用户认证/RBAC/审计与 macOS Sequoia 毛玻璃锁屏**、**支持多层子目录与 VFAT LFN 的持久化 FAT32**、**硬件隔离 Ring-3 官方 QuickJS ES2023 `/disk/bin/qjs.elf`**、**macOS Chrome 浏览器**、**7 格式 4K 壁纸**、12×12 中文点阵（`954` 字模）与拼音输入法），开机直接进入 **macOS Sequoia 中文/英文双语桌面**，提供 `11` 款应用商店、`12` 图标 Dock 与 `142` 条 Shell 命令。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -20,9 +20,13 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v22.0.0`）
+## 核心特性（`v23.0.0`）
 
-- **企业级零信任安全体系：Ed25519、WebPKI CA、签名 OTA、QQ E2EE 与 HMAC 控制面（`v22.0.0` 新增）**：
+- **原生 MP4 / AVI / MOV / GIF / WAV 视频音频与 4K 照片播放系统（`v23.0.0` 新增）**：
+  - **Ring-3 真实 H.264/AVC MP4/MOV 解码器（`user/wmos_mp4dec.c` -> `/disk/bin/h264dec.elf`）**：静态 `x86-64-v1` `musl` 交叉编译开源 ISO/IEC 14496-10 `h264bsd` 与完整 ISO BMFF（`ftyp`/`moov`/`trak`/`stbl`/`avcC`/`stsz`/`stco`/`co64`/`stsc`/`stts`）解复用器，结合内核新增的 Ring-3 可写文件与 `writev` 系统调用（`arch/syscall.rs`），将标准 H.264 Baseline MP4/MOV 真实解码为紧凑 RGB888 帧包供桌面实时渲染。
+  - **统一纯整数多媒体引擎（`gfx/media.rs`、`gfx/gif.rs`、`gfx/jpeg.rs`、`drivers/audio.rs`）**：原生支持 **MP4/MOV（H.264/AVC + 内核 MJPEG + PCM 音轨）**、**AVI（RIFF MJPEG + 8/16-bit PCM，JPEG 补齐 Annex-K 默认霍夫曼表兼容无 DHT 流）**、**多帧动态 GIF89a（含透明色与帧延迟，预置 `/home/wmos/Movies/aurora_anim.gif`）**、**WAV PCM 音频（纯整数重采样至 48 kHz 立体声直推 Intel HD Audio DMA + 48 柱频谱波形）** 及 **7 种最高 4K 照片格式**（`.jpg`/`.jpeg`/`.png`/`.gif`/`.bmp`/`.tga`/`.ppm`）；镜像 `/disk/Media/` 预置 `ffmpeg` 生成的标准 `demo_h264.mp4`、`clip_mjpeg.mp4`、`retro_mjpeg.avi` 与 `chime.wav`。
+  - **macOS Sequoia `影音播放 Media` 原生 GUI（`gfx/player.rs`，Dock #12，`MediaPlayer.app`）**：配备 4×4 超采样珊瑚紫播控 Squircle 图标、可折叠媒体库边栏（`All`/`Vid`/`Pic`/`Aud` 筛选与格式色标）、顶部编解码/分辨率 HUD、照片 90° 旋转与一键 `[设为壁纸]`、可点击进度条拖动、QuickTime 风格播控栏与快捷键（`Space`/`Left`/`Right`/`L`/`R`/`S`/`M`）；Finder 双击、Spotlight、桌面快捷方式与终端 `play`/`media`/`mediainfo`/`ffprobe`/`open` 全链路打通。
+- **企业级零信任安全体系：Ed25519、WebPKI CA、签名 OTA、QQ E2EE 与 HMAC 控制面（`v22.0.0`）**：
   - **纯 Rust `#![no_std]` FIPS 180-4 SHA-512 & RFC 8032 Ed25519（`crypto/{sha512,ed25519}.rs`）**：零依赖零浮点实现 GF($2^{255}-19$) 扭曲爱德华兹曲线签名与验签，开机自动通过 RFC 8032 §7.1 测试向量与篡改拒绝自检（`[wmos] crypto ed25519 selftest ok`）。
   - **商业 WebPKI 根 CA 信任库与 TLS 1.3 Ed25519 链/握手验签（`crypto/ca.rs`、`net/tls.rs`、`gfx/browser.rs`）**：内置 ISRG Root X1、DigiCert Global Root G2、GTS Root R1、GlobalSign Root CA，并支持通过 `ca [list|add|rm|verify]` 持久化自定义企业根证书至 `/disk/ca_roots.cfg`；对 Ed25519 签发证书 `TBSCertificate` 与 TLS 1.3 `CertificateVerify` 执行真实密码学验签，Chrome 地址栏展示翡翠绿 `TLS 1.3 CA` 徽章。
   - **Ed25519 防篡改签名 OTA（`ota/mod.rs`）**：支持 `ota status|pubkey <64-hex>|strict <on|off>`（持久化 `/disk/ota_pub.key`），与 OpenSSL Ed25519 分离 `.sig` 签名互通校验并在篡改签名时强制拒收。
@@ -89,8 +93,8 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 - **macOS 风格个人桌面与可插拔 UI 外壳框架（`kernel/src/gfx/plugin.rs` & `desktop.rs`）**：
   - **开箱即用个人模式**：启动后默认 `[wmos] httpd standby (personal mode)`、`[wmos] pkg ok`、`[wmos] wallpaper ok`、`[wmos] shortcuts ok` 与 `[wmos] ui plugin=macos`。
   - **4 套热插拔 `UiShellPlugin` 界面外壳**（`macos`、`classic`、`terminal`、`kiosk`）与 4 套主题（`Dark`、`Light`、`Ocean`、`Amber`），支持 `F1` Spotlight（含壁纸/软件包检索）、`F2` 切 UI、`F3` 切主题、`F4` 显示桌面。
-- **跨生态兼容 POSIX Shell 与树形目录（`139` 条指令）**：
-  - 完整兼容 `;`/`&&`/`|` 管道、`>`/`>>` 重定向、`$VAR`/`$?`/`~`、`alias`，支持 `ca`/`ota`/`httpd auth|token`/`qq e2ee`/`lsusb`/`audio`/`spawn`/`jobs`/`wait`/`kill`/`proctest`/`lscpu`/`smp [bench|runq]`/`sched`/`blktest`/`curl`/`https`/`tls`/`useradd`/`userdel`/`passwd`/`su`/`sudo`/`lock`/`audit`/`js`/`qjs`/`node`/`qq`/`chat`/`ping`/`telnet`/`nslookup`/`dns`/`winget`/`chrome`/`google-chrome`/`apt`/`apt-get`/`dpkg`/`brew [--cask]`/`hdiutil`/`xdg-open`/`gsettings`/`feh`/`osascript`/`locale`/`lang`/`launchpad`/`controlcenter`/`wallpaper`/`shortcut`/`desktop`/`pkg`/`installer`/`trash` 等 `139` 条指令。
+- **跨生态兼容 POSIX Shell 与树形目录（`142` 条指令）**：
+  - 完整兼容 `;`/`&&`/`|` 管道、`>`/`>>` 重定向、`$VAR`/`$?`/`~`、`alias`，支持 `play`/`media`/`mediainfo`/`ffprobe`/`ca`/`ota`/`httpd auth|token`/`qq e2ee`/`lsusb`/`audio`/`spawn`/`jobs`/`wait`/`kill`/`proctest`/`lscpu`/`smp [bench|runq]`/`sched`/`blktest`/`curl`/`https`/`tls`/`useradd`/`userdel`/`passwd`/`su`/`sudo`/`lock`/`audit`/`js`/`qjs`/`node`/`qq`/`chat`/`ping`/`telnet`/`nslookup`/`dns`/`winget`/`chrome`/`google-chrome`/`apt`/`apt-get`/`dpkg`/`brew [--cask]`/`hdiutil`/`xdg-open`/`gsettings`/`feh`/`osascript`/`locale`/`lang`/`launchpad`/`controlcenter`/`wallpaper`/`shortcut`/`desktop`/`pkg`/`installer`/`trash` 等 `142` 条指令。
 - **硬件绑定授权、可选 AI Sandbox 与工业物联网底座**：
   - 保留硬件绑定 SHA-256 离线授权（`license` / `appliance`）、毫秒级 RAMFS 快照（`snap`）、能力位掩码沙箱与 Ring-3 配额熔断（`sandbox` / `SandboxPolicy`）及可选 `HTTP/1.1 :8080` API 端点（`tools/wmos_agent_sdk.py`）。
 - **引导、架构与 Ring-3 用户态隔离**：
@@ -107,9 +111,9 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
   - **IoT 设备中心与 Fleet 数字标牌（`iot/mod.rs` & `iot/fleet.rs`）**：内置 4 类设备链路（`lamp` HTTP、`ac` MQTT、`plug` UDP、`mcu` COM2 UART）与远程标牌同步 `fleet sync`。
 - **双缓冲 10 窗口个人桌面与跨生态 POSIX 兼容终端**：
   - **可插拔 UI 外壳、4K 相片壁纸与桌面图标**：默认加载 `macOS Desktop` + `sequoia_4k.jpg`（`3840×2160` 4K JPEG）壁纸与 4 项系统桌面图标，支持 `F1` Spotlight、`F2` 切 UI、`F3` 切主题、`F4` 显示桌面、`F5` 启动台、`ui use <id>`、桌面右键菜单与快捷键拖拽。
-  - **`Terminal`（兼容 Mac / Linux / Windows `winget` 常用命令 + USB xHCI / HDA 音频 / 多进程 POSIX / SMP/NVMe/VirtIO / 原生 TLS 1.3 HTTPS / 多用户权限 / QuickJS ES2023 / QQ 聊天 / 域名网络 / Chrome / 4K 壁纸 / 包管理 + 管道/重定向 + Tab 补全，共 `138` 条命令）**：
+  - **`Terminal`（兼容 Mac / Linux / Windows `winget` 常用命令 + 原生影音播控 / USB xHCI / HDA 音频 / 多进程 POSIX / SMP/NVMe/VirtIO / 原生 TLS 1.3 HTTPS / 多用户权限 / QuickJS ES2023 / QQ 聊天 / 域名网络 / Chrome / 4K 壁纸 / 包管理 + 管道/重定向 + Tab 补全，共 `142` 条命令）**：
     - POSIX 文件、目录与废纸篓：`pwd`、`cd`、`ls [-l|-a|-la] [path]`、`mkdir [-p]`、`rmdir`、`cp`、`mv`、`rm [-r]`、`trash <list|put|move|restore|empty>`、`touch`、`cat`、`write`、`append`、`head`、`tail`、`wc`、`grep [-i|-n]`、`find`、`diff`、`sort`、`uniq`、`tee`、`hexdump`/`xxd`、`tree`、`stat`、`sha256`、`df`
-    - 跨生态桌面、Chrome、4K 壁纸与软件包集成：`chrome`/`google-chrome`、`winget`、`apt`/`apt-get`/`dpkg`、`brew [--cask]`、`hdiutil`、`xdg-open`、`gsettings`、`feh`、`osascript`、`locale`/`lang`、`launchpad`、`controlcenter`、`wallpaper`、`shortcut`、`desktop`、`pkg`、`installer`、`sw_vers`、`uname [-a]`、`neofetch`、`ui [list|info|use <id>]`、`defaults [read|write]`、`theme <dark|light|ocean|amber>`、`spotlight`、`open <monitor|term|finder|notes|calc|paint|store|settings|iot|chrome|qq|url|.app|file>`、`pbcopy`、`pbpaste`、`kiosk <start|stop|ro on|ro off>`
+    - 跨生态桌面、原生影音、Chrome、4K 壁纸与软件包集成：`play [--decode] [path|list]`、`media`、`mediainfo`/`ffprobe`、`chrome`/`google-chrome`、`winget`、`apt`/`apt-get`/`dpkg`、`brew [--cask]`、`hdiutil`、`xdg-open`、`gsettings`、`feh`、`osascript`、`locale`/`lang`、`launchpad`、`controlcenter`、`wallpaper`、`shortcut`、`desktop`、`pkg`、`installer`、`sw_vers`、`uname [-a]`、`neofetch`、`ui [list|info|use <id>]`、`defaults [read|write]`、`theme <dark|light|ocean|amber>`、`spotlight`、`open <monitor|term|finder|notes|calc|paint|store|settings|iot|chrome|qq|media|url|.app|file>`、`pbcopy`、`pbpaste`、`kiosk <start|stop|ro on|ro off>`
     - 多进程、外设音频、多核硬件、账号与系统：`lsusb`、`audio [info|beep|chime|vol|mute]`、`spawn`、`jobs`、`wait`、`kill`、`proctest`、`lscpu`、`smp [bench|runq]`、`sched [preempt on|off]`、`blktest <nvme|virtio|ahci>`、`useradd`、`userdel`、`passwd`、`su`、`sudo`、`lock`、`audit`、`help`、`man`、`which`、`info`、`about`、`whoami`、`hostname`、`id`、`env`、`export`、`unset`、`alias`、`unalias`、`history`、`mem`、`free`、`date`、`uptime`、`cal`、`ps`、`top`、`wdt`、`lspci`、`disks`、`lsblk`、`sleep`、`true`、`false`、`seq`、`expr`、`echo`、`clear`、`reboot`、`poweroff`/`shutdown`
     - 网络、TLS 1.3、JS 引擎、聊天、IoT 与沙箱服务：`curl`、`https`、`tls`、`js`、`qjs`、`node`、`httpd [status|start|stop]`、`ifconfig`、`ip`、`dhcp`、`ipset`、`dns`、`nslookup`、`ping`、`telnet`、`qq`、`chat`、`udp`、`http`、`mqtt`、`modbus`、`mcu`、`iot`、`ota`、`fleet`、`license`、`appliance`、`snap`、`sandbox`、`exec`
 
@@ -146,6 +150,7 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 ├── user/
 │   ├── hello.S                   # Ring-3 x86_64 汇编示例程序（链接打包为 /bin/hello.elf）
 │   ├── proc_test.c               # Ring-3 POSIX pipe/dup/spawn/wait4 多进程验证程序（打包为 /bin/proc_test.elf）
+│   ├── wmos_mp4dec.c             # Ring-3 ISO BMFF + H.264/AVC (h264bsd) 静态 musl 解码器（打包为 /bin/h264dec.elf）
 │   └── wmos_qjs.c                # 官方 bellard/quickjs ES2023 静态 musl Ring-3 运行器（打包为 /bin/qjs.elf）
 └── kernel/
     ├── .cargo/config.toml        # x86_64-unknown-none 静态内核编译参数
@@ -160,8 +165,8 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
         ├── auth/mod.rs           # PBKDF2-HMAC-SHA256 多用户认证、RBAC、安全审计与 Sequoia 锁屏状态
         ├── crypto/               # 纯 Rust 商业密码学套件（SHA-256、HMAC/HKDF/PBKDF2、X25519、ChaCha20-Poly1305、AES-128-GCM、X.509）
         ├── ota/mod.rs            # HTTP + SHA-256 自验签 OTA 下载与落盘引擎
-        ├── pkg/mod.rs            # 跨平台包管理器（10 款目录含 Google Chrome 与 WMOS QQ，兼容 .app/.desktop/.deb/.dmg/.exe/.msi）
-        ├── shell.rs              # 跨平台 POSIX 终端（lsusb/audio/spawn/jobs/wait/kill/proctest/lscpu/smp/sched/blktest/curl/https/tls/auth/js/qq/chrome/138 条命令）
+        ├── pkg/mod.rs            # 跨平台包管理器（11 款目录含 Media Player、Google Chrome 与 WMOS QQ，兼容 .app/.desktop/.deb/.dmg/.exe/.msi）
+        ├── shell.rs              # 跨平台 POSIX 终端（play/media/mediainfo/ca/ota/lsusb/audio/spawn/jobs/proctest/lscpu/smp/sched/blktest/curl/https/tls/auth/js/qq/chrome，共 142 条命令）
         ├── task/mod.rs           # 3 任务 PIT IRQ0 硬件定时器优先级抢占调度器、global_asm! 上下文切换与软件看门狗
         ├── user/                 # Ring-3 POSIX 进程表（proc.rs）、ELF64 加载器（elf.rs）与 QuickJS ES2023 调度（js.rs）
         ├── net/                  # IPv4/ARP/DHCP/RFC-1035 DNS/ICMP/UDP/TCP/RFC 8446 TLS 1.3 (tls.rs)/QQ (chat.rs)/Telnet/HTTP/MQTT/Modbus + httpd :8080
@@ -170,7 +175,7 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
         ├── arch/                 # x86_64 多核架构（acpi MADT、apic、smp Per-CPU 无锁运行队列与工作窃取、cpu、io、serial、gdt、pic、pit、rtc、idt、4 层嵌套 syscall）
         ├── mem/                  # 内存管理（pmm 位图、vmm 4 级页表/用户空间+invlpg、heap 128 MiB 全局分配器）
         ├── drivers/              # 统一商业驱动（pci、block/nic 抽象、ahci、nvme 1.4、virtio 1.0/blk/net、xhci USB 3.0、audio Intel HDA/AC97、e1000、ps2/kbd/mouse）
-        └── gfx/                  # 4K 双缓冲毛玻璃合成器、锁屏、WMOS QQ（chat.rs）、Chrome TLS1.3+QuickJS（browser.rs）、7 格式 4K 壁纸、Squircle 图标库、951 字中文字库与 11 大应用
+        └── gfx/                  # 4K 双缓冲毛玻璃合成器、原生影音引擎与播放器（media.rs/player.rs）、锁屏、WMOS QQ（chat.rs）、Chrome（browser.rs）、7 格式 4K 壁纸、Squircle 图标库、954 字中文字库与 12 大应用
 ```
 
 ---
@@ -292,9 +297,9 @@ qemu-system-x86_64 -M q35 -m 256M -drive file=wmos.qcow2,format=qcow2 -serial st
 ## 本地构建与验证（Linux / WSL2）
 
 ```bash
-# 安装依赖（Ubuntu / Debian；scripts/build-images.sh 会自动从源码构建纯 x86-64-v1 musl-1.2.5 与官方 QuickJS）
+# 安装依赖（Ubuntu / Debian；scripts/build-images.sh 会自动从源码构建纯 x86-64-v1 musl-1.2.5、官方 QuickJS 与 h264bsd，并由 ffmpeg 生成标准 MP4/AVI/WAV 示例媒体）
 sudo apt-get update && sudo apt-get install -y \
-  xorriso mtools gdisk qemu-utils qemu-system-x86 ovmf build-essential openssl python3
+  xorriso mtools gdisk qemu-utils qemu-system-x86 ovmf build-essential openssl python3 ffmpeg
 
 # 添加裸机编译目标并编译内核
 rustup target add x86_64-unknown-none

@@ -51,7 +51,7 @@ pub fn draw_squircle_base(
     fb.draw_rounded_rect_outline_alpha(x, y, size, size, r, color::WHITE, 54);
 }
 
-/// Renders one of the 11 built-in macOS-style glossy squircle application icons.
+/// Renders one of the 12 built-in macOS-style glossy squircle application icons.
 pub fn draw_dock_icon(fb: &mut Framebuffer, x: usize, y: usize, size: usize, app_idx: usize) {
     match app_idx {
         0 => draw_icon_monitor(fb, x, y, size),
@@ -64,7 +64,8 @@ pub fn draw_dock_icon(fb: &mut Framebuffer, x: usize, y: usize, size: usize, app
         7 => draw_icon_settings(fb, x, y, size),
         8 => draw_icon_iot(fb, x, y, size),
         9 => draw_icon_chrome(fb, x, y, size),
-        _ => draw_icon_qq(fb, x, y, size),
+        10 => draw_icon_qq(fb, x, y, size),
+        _ => draw_icon_media(fb, x, y, size),
     }
 }
 
@@ -73,6 +74,7 @@ pub fn draw_pkg_icon(fb: &mut Framebuffer, x: usize, y: usize, size: usize, pkg_
     match pkg_id {
         "google-chrome" | "chrome" => draw_icon_chrome(fb, x, y, size),
         "wmos-qq" | "qq" | "chat" => draw_icon_qq(fb, x, y, size),
+        "wmos-media" | "media" | "player" => draw_icon_media(fb, x, y, size),
         "worldclock" => {
             draw_squircle_base(
                 fb,
@@ -988,6 +990,72 @@ pub fn draw_icon_qq(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
     let foot_y = y + sc(35, size);
     fb.fill_rounded_rect(x + sc(12, size), foot_y, foot_w, foot_h, 1, Color::rgb(255, 168, 20));
     fb.fill_rounded_rect(x + sc(24, size), foot_y, foot_w, foot_h, 1, Color::rgb(255, 168, 20));
+}
+
+/// Renders an Apple TV / QuickTime-inspired glossy coral-magenta-violet Media Player squircle icon.
+pub fn draw_icon_media(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
+    draw_squircle_base(
+        fb,
+        x,
+        y,
+        size,
+        Color::rgb(255, 82, 114),
+        Color::rgb(138, 42, 226),
+        true,
+    );
+    if size < 12 {
+        return;
+    }
+
+    let cx2 = (x * 2 + size) as isize;
+    let cy2 = (y * 2 + size) as isize;
+    // Translucent outer cinema lens halo
+    let ring_r2 = ((size * 34) / 50).max(8) as isize;
+    fb.draw_circle_aa(cx2, cy2, ring_r2, Color::rgb(255, 220, 232));
+    fb.draw_circle_aa(cx2, cy2, (ring_r2 - 3).max(4), Color::rgb(196, 54, 152));
+
+    // Crisp 4x4 supersampled right-pointing play triangle (pure integer math)
+    let left_x = (x + sc(16, size)) as i64;
+    let right_x = (x + sc(30, size)) as i64;
+    let top_y = (y + sc(13, size)) as i64;
+    let bot_y = (y + sc(29, size)) as i64;
+    let mid_y2 = top_y + bot_y; // 2 * cy
+    let span_x = (right_x - left_x).max(1);
+    let half_h2 = (bot_y - top_y).max(2);
+
+    let fb_w = fb.width();
+    let fb_h = fb.height();
+    let min_x = (left_x.max(0) as usize).min(fb_w);
+    let max_x = ((right_x + 2).max(0) as usize).min(fb_w);
+    let min_y = (top_y.max(0) as usize).min(fb_h);
+    let max_y = ((bot_y + 2).max(0) as usize).min(fb_h);
+
+    for py in min_y..max_y {
+        for px in min_x..max_x {
+            let mut hits = 0u32;
+            for sy in 0..4i64 {
+                let sy4 = (py as i64) * 4 + sy; // 4x coords
+                let dy8 = (sy4 * 2 - mid_y2 * 4).abs();
+                for sx in 0..4i64 {
+                    let sx4 = (px as i64) * 4 + sx;
+                    let dx4 = sx4 - left_x * 4;
+                    if dx4 >= 0 && dx4 <= span_x * 4 {
+                        // Linearly shrinking half-height from left_x to right_x
+                        let max_dy8 = (half_h2 * 4 * (span_x * 4 - dx4)) / (span_x * 4);
+                        if dy8 <= max_dy8 {
+                            hits += 1;
+                        }
+                    }
+                }
+            }
+            if hits == 16 {
+                fb.put_pixel(px, py, color::WHITE);
+            } else if hits > 0 {
+                let alpha = ((hits * 255 + 8) / 16) as u8;
+                fb.blend_pixel(px, py, color::WHITE, alpha);
+            }
+        }
+    }
 }
 
 fn draw_icon_disk(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {

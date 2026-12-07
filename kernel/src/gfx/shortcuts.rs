@@ -214,7 +214,10 @@ fn write_lnk_file(sc: &DesktopShortcut) {
     let exec_line = match &sc.target {
         ShortcutTarget::Package(pid) => format!("pkg run {}", pid),
         ShortcutTarget::BuiltinApp(idx) => {
-            let names = ["monitor", "term", "finder", "notes", "calc", "paint", "store", "settings", "iot", "chrome"];
+            let names = [
+                "monitor", "term", "finder", "notes", "calc", "paint", "store", "settings", "iot",
+                "chrome", "qq", "media",
+            ];
             format!("open {}", names[(*idx).min(APP_COUNT - 1)])
         }
         ShortcutTarget::Dir(d) => format!("open {}", d),

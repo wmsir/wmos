@@ -35,7 +35,7 @@ pub struct PkgSpec {
     pub launch_app_idx: Option<usize>,
 }
 
-pub const CATALOG: [PkgSpec; 10] = [
+pub const CATALOG: [PkgSpec; 11] = [
     PkgSpec {
         id: "hello-cli",
         bundle_name: "HelloApp.app",
@@ -166,6 +166,19 @@ pub const CATALOG: [PkgSpec; 10] = [
         kind: PkgKind::BuiltinApp,
         launch_app_idx: Some(10),
     },
+    PkgSpec {
+        id: "wmos-media",
+        bundle_name: "MediaPlayer.app",
+        display_name: "Media Player",
+        display_name_zh: "影音播放 Media",
+        version: "23.0.0",
+        category: "Multimedia",
+        size_kb: 64,
+        description: "Native MP4 (H.264/MJPEG), AVI, MOV, GIF, WAV & 4K Photo player",
+        description_zh: "原生 MP4(H.264)/AVI/GIF/WAV 视频音频与 4K 照片播放器",
+        kind: PkgKind::BuiltinApp,
+        launch_app_idx: Some(11),
+    },
 ];
 
 #[derive(Clone)]
@@ -266,6 +279,12 @@ fn find_spec(id_or_bundle: &str) -> Option<&'static PkgSpec> {
         .unwrap_or_else(|| id_or_bundle.trim().trim_start_matches('/'))
         .trim_end_matches('/');
     let low = clean.to_ascii_lowercase();
+    if matches!(
+        low.as_str(),
+        "wmos-media" | "media" | "mediaplayer" | "mediaplayer.app" | "quicktime" | "vlc" | "mpv" | "player"
+    ) {
+        return CATALOG.iter().find(|s| s.id == "wmos-media");
+    }
     if matches!(
         low.as_str(),
         "wmos-qq" | "qq" | "tencent-qq" | "linuxqq" | "wmosqq" | "wmosqq.app" | "chat"

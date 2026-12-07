@@ -13,6 +13,7 @@ use crate::fs;
 use crate::gfx::clipboard;
 use crate::gfx::color::{self, Color, Theme};
 use crate::gfx::i18n::{self, Locale};
+use crate::gfx::media::{self, DecodedMedia};
 use crate::gfx::plugin::UiPluginId;
 use crate::gfx::shortcuts;
 use crate::gfx::wallpaper::{self, WallpaperFit};
@@ -33,27 +34,27 @@ const MAX_INPUT_LEN: usize = 256;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 139] = [
+const COMMANDS: [&str; 142] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "sleep", "true", "false", "seq", "expr",
     "pwd", "cd", "ls", "ll", "mkdir", "rmdir", "cp", "mv", "rm", "touch", "cat", "write", "append",
     "head", "tail", "wc", "grep", "find", "diff", "sort", "uniq", "tee", "hexdump", "xxd", "tree",
     "stat", "sha256", "df", "env", "export", "unset", "alias", "unalias", "history", "pbcopy",
     "pbpaste", "open", "exec", "spawn", "jobs", "wait", "kill", "proctest", "lspci", "lsusb",
-    "audio", "lscpu", "smp", "sched", "ps", "top", "wdt", "disks", "lsblk", "blktest", "ifconfig",
-    "ip", "ping", "telnet", "nslookup", "dns", "udp", "dhcp", "ipset", "http", "https", "curl",
-    "tls", "ca", "mqtt", "modbus", "mcu", "iot", "ota", "fleet", "kiosk", "license", "appliance",
-    "snap", "sandbox", "httpd", "ui", "defaults", "theme", "brew", "pkg", "installer", "trash",
-    "wallpaper", "shortcut", "desktop", "apt", "apt-get", "dpkg", "hdiutil", "xdg-open",
-    "gsettings", "feh", "osascript", "locale", "lang", "launchpad", "controlcenter", "winget",
-    "chrome", "google-chrome", "qq", "chat", "js", "qjs", "node", "useradd", "userdel", "passwd",
-    "su", "sudo", "lock", "audit",
+    "audio", "play", "media", "mediainfo", "lscpu", "smp", "sched", "ps", "top", "wdt", "disks",
+    "lsblk", "blktest", "ifconfig", "ip", "ping", "telnet", "nslookup", "dns", "udp", "dhcp",
+    "ipset", "http", "https", "curl", "tls", "ca", "mqtt", "modbus", "mcu", "iot", "ota", "fleet",
+    "kiosk", "license", "appliance", "snap", "sandbox", "httpd", "ui", "defaults", "theme", "brew",
+    "pkg", "installer", "trash", "wallpaper", "shortcut", "desktop", "apt", "apt-get", "dpkg",
+    "hdiutil", "xdg-open", "gsettings", "feh", "osascript", "locale", "lang", "launchpad",
+    "controlcenter", "winget", "chrome", "google-chrome", "qq", "chat", "js", "qjs", "node",
+    "useradd", "userdel", "passwd", "su", "sudo", "lock", "audit",
 ];
 
-const EXTRA_BUILTINS: [&str; 5] = ["spotlight", "echo", "clear", "reboot", "poweroff"];
-const APP_NAMES: [&str; 11] = [
+const EXTRA_BUILTINS: [&str; 6] = ["spotlight", "ffprobe", "echo", "clear", "reboot", "poweroff"];
+const APP_NAMES: [&str; 12] = [
     "monitor", "term", "finder", "notes", "calc", "paint", "store", "settings", "iot", "chrome",
-    "qq",
+    "qq", "media",
 ];
 const THEME_NAMES: [&str; 4] = ["dark", "light", "ocean", "amber"];
 const UI_NAMES: [&str; 4] = ["macos", "classic", "terminal", "kiosk"];
@@ -62,6 +63,7 @@ const UI_NAMES: [&str; 4] = ["macos", "classic", "terminal", "kiosk"];
 pub enum ShellAction {
     None,
     OpenApp(usize),
+    OpenMedia(String),
     OpenChromeUrl(String),
     OpenQqChannel(String),
     SetChromeProxy(Option<([u8; 4], u16)>),
@@ -137,7 +139,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v22.0.0 Zero-Trust Commercial OS + Ed25519 + WebPKI CA)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v23.0.0 Native Multimedia + Zero-Trust Commercial OS)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -757,7 +759,7 @@ impl TerminalState {
                     color::TERM_CYAN,
                 ));
                 out.push((
-                    String::from("Cross : sw_vers, uname, neofetch, open, chrome, brew, apt, winget, dpkg, hdiutil, installer, trash, wallpaper, shortcut, desktop, ui"),
+                    String::from("Cross : sw_vers, uname, neofetch, open, play, mediainfo, chrome, qq, brew, apt, winget, trash, wallpaper, ui"),
                     color::TERM_GREEN,
                 ));
                 out.push((
@@ -1460,13 +1462,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 22.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 23.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("22.0.0"), color::TERM_GREEN));
+                    out.push((String::from("23.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1476,9 +1478,9 @@ impl TerminalState {
                 }
             }
             "sw_vers" => {
-                out.push((String::from("ProductName:    WMOS Sequoia Zero-Trust Enterprise OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 22.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M2200"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductName:    WMOS Sequoia Native Multimedia & Zero-Trust OS"), color::TERM_CYAN));
+                out.push((String::from("ProductVersion: 23.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M2300"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1595,6 +1597,8 @@ impl TerminalState {
                     "proctest" => "proctest - run /disk/bin/proc_test.elf verifying POSIX pipe, dup, child spawn & wait4",
                     "lsusb" => "lsusb - inspect PCIe USB 3.0 xHCI host controller and enumerated USB devices",
                     "audio" => "audio [info|beep [hz]|chime|vol <0..100>|mute|unmute] - control Intel HDA/AC97 audio",
+                    "play" | "media" => "play [--decode] [path|list] - play MP4(H.264/MJPEG), AVI, MOV, GIF, WAV & 4K photos",
+                    "mediainfo" | "ffprobe" => "mediainfo <path> - probe container, video/audio codec, resolution, fps & duration",
                     _ => "POSIX + macOS + Rust no_std microkernel shell; supports |, >, >>, ;, &&, $VAR, ~",
                 };
                 out.push((format!("MAN(1) {}: {}", topic, desc), color::TERM_CYAN));
@@ -1607,7 +1611,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v22.0.0 x86_64 (Zero-Trust Ed25519)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v23.0.0 x86_64 (Native Media + Zero-Trust)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -1766,7 +1770,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v22.0.0 | Arch: x86_64 SMP (Zero-Trust Ed25519 + WebPKI CA + xHCI + HDA + Multi-Proc + TLS 1.3)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v23.0.0 | Arch: x86_64 SMP (H.264 MP4/AVI/GIF/WAV + 4K Photos + Ed25519 + WebPKI CA + xHCI + HDA + TLS 1.3)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2409,7 +2413,7 @@ impl TerminalState {
             }
             "open" => {
                 if args.is_empty() {
-                    out.push((String::from("Usage: open <monitor|term|finder|notes|calc|paint|store|settings|iot|chrome|qq|url|file|app>"), color::TERM_AMBER));
+                    out.push((String::from("Usage: open <monitor|term|finder|notes|calc|paint|store|settings|iot|chrome|qq|media|url|file|app>"), color::TERM_AMBER));
                     return (out, false, ShellAction::None);
                 }
                 if args[0].starts_with("http://")
@@ -2437,6 +2441,7 @@ impl TerminalState {
                     "iot" | "iothub" => Some(8),
                     "chrome" | "google-chrome" | "google-chrome-stable" | "browser" => Some(9),
                     "qq" | "chat" | "wmos-qq" | "wmosqq" => Some(10),
+                    "media" | "player" | "video" | "photos" | "quicktime" | "wmos-media" => Some(11),
                     _ => None,
                 };
                 if let Some(app_idx) = idx {
@@ -2507,18 +2512,133 @@ impl TerminalState {
                         }
                     }
                 }
-                if wallpaper::is_image_path(fs_p) {
-                    if let Ok(info) = wallpaper::set_from_path(fs_p) {
-                        out.push((format!("Wallpaper set: {} ({}x{})", info.source, info.width, info.height), color::TERM_GREEN));
-                        return (out, true, ShellAction::RefreshDesktop);
-                    }
+                if media::is_media_file(fs_p) {
+                    out.push((format!("Opening {} in Media Player", abs), color::TERM_GREEN));
+                    return (out, true, ShellAction::OpenMedia(abs));
                 }
                 if fs::read(fs_p).is_some() {
                     out.push((format!("Opening {} in TextEdit", abs), color::TERM_GREEN));
                     return (out, true, ShellAction::OpenInNotepad(String::from(fs_p)));
                 }
-                out.push((String::from("Unknown app/file. Use: open <monitor|term|finder|notes|calc|paint|store|settings|iot|file>"), color::TERM_AMBER));
+                out.push((String::from("Unknown app/file. Use: open <monitor|term|finder|notes|calc|paint|store|settings|iot|chrome|qq|media|file>"), color::TERM_AMBER));
                 return (out, false, ShellAction::None);
+            }
+            "play" | "media" => {
+                if args.is_empty() {
+                    out.push((String::from("Opening WMOS Media Player (MP4/AVI/MOV/GIF/WAV + 4K Photos)"), color::TERM_GREEN));
+                    return (out, true, ShellAction::OpenMedia(String::new()));
+                }
+                if args[0] == "list" || args[0] == "ls" {
+                    let items = media::list_library();
+                    out.push((
+                        format!(
+                            "Media Library ({} items) | H.264 Ring-3 decoder: {}",
+                            items.len(),
+                            if media::h264_decoder_available() { "READY (/disk/bin/h264dec.elf)" } else { "NOT FOUND" }
+                        ),
+                        color::TERM_CYAN,
+                    ));
+                    for it in &items {
+                        out.push((
+                            format!("  [{:<5}] {:<36} ({} B)", it.kind.label(), it.path, it.size),
+                            color::TEXT_PRIMARY,
+                        ));
+                    }
+                    return (out, true, ShellAction::None);
+                }
+                if args[0] == "--decode" || args[0] == "decode" {
+                    let Some(target) = args.get(1) else {
+                        out.push((String::from("Usage: play --decode <path>"), color::TERM_AMBER));
+                        return (out, false, ShellAction::None);
+                    };
+                    let abs = self.resolve_path(target);
+                    match media::decode_path(&abs, 24) {
+                        Ok(DecodedMedia::Video { probe, width, height, frames, audio }) => {
+                            out.push((
+                                format!(
+                                    "Video OK: {} | {} {} | src {}x{} -> disp {}x{} | {} frames @ {} fps ({} ms)",
+                                    probe.path, probe.container, probe.codec, probe.width, probe.height,
+                                    width, height, frames.len(), probe.fps, probe.duration_ms
+                                ),
+                                color::TERM_GREEN,
+                            ));
+                            if let Some(a) = audio {
+                                let _ = media::play_audio_track(&a);
+                                out.push((
+                                    format!("Audio Track: {}Hz {}ch {}ms (HDA DMA)", a.sample_rate, a.channels, a.duration_ms),
+                                    color::TERM_CYAN,
+                                ));
+                            }
+                            return (out, true, ShellAction::None);
+                        }
+                        Ok(DecodedMedia::Photo { probe, width, height, .. }) => {
+                            out.push((
+                                format!(
+                                    "Photo OK: {} | {} | src {}x{} -> disp {}x{} ({} B)",
+                                    probe.path, probe.codec, probe.width, probe.height, width, height, probe.file_bytes
+                                ),
+                                color::TERM_GREEN,
+                            ));
+                            return (out, true, ShellAction::None);
+                        }
+                        Ok(DecodedMedia::Audio { probe, audio }) => {
+                            let _ = media::play_audio_track(&audio);
+                            out.push((
+                                format!(
+                                    "Audio OK: {} | {} {}Hz {}ch {}ms (HDA DMA)",
+                                    probe.path, probe.codec, audio.sample_rate, audio.channels, audio.duration_ms
+                                ),
+                                color::TERM_GREEN,
+                            ));
+                            return (out, true, ShellAction::None);
+                        }
+                        Err(e) => {
+                            out.push((format!("play --decode {}: {}", abs, e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                }
+                let abs = self.resolve_path(&args[0]);
+                let fs_p = self.to_fs_path(&abs);
+                if fs::read(fs_p).is_none() {
+                    out.push((format!("play: file not found: {}", abs), color::DOT_RED));
+                    return (out, false, ShellAction::None);
+                }
+                out.push((format!("Playing {} in WMOS Media Player", abs), color::TERM_GREEN));
+                return (out, true, ShellAction::OpenMedia(abs));
+            }
+            "mediainfo" | "ffprobe" => {
+                let Some(target) = args.first() else {
+                    out.push((String::from("Usage: mediainfo <path>"), color::TERM_AMBER));
+                    return (out, false, ShellAction::None);
+                };
+                let abs = self.resolve_path(target);
+                match media::probe(&abs) {
+                    Ok(p) => {
+                        crate::serial_println!(
+                            "[wmos] media probe ok path={} container={} codec={} {}x{} fps={} frames={} audio={}",
+                            p.path, p.container, p.codec, p.width, p.height, p.fps, p.frame_count, p.audio_codec
+                        );
+                        out.push((format!("File      : {} ({} bytes)", p.path, p.file_bytes), color::TERM_CYAN));
+                        out.push((format!("Kind/Fmt  : {} | Container: {} | Codec: {}", p.kind.label(), p.container, p.codec), color::TERM_GREEN));
+                        if p.width > 0 || p.height > 0 {
+                            out.push((
+                                format!("Video     : {}x{} | {} fps | {} frames | {} ms", p.width, p.height, p.fps, p.frame_count, p.duration_ms),
+                                color::TEXT_PRIMARY,
+                            ));
+                        }
+                        if p.audio_codec != "none" {
+                            out.push((
+                                format!("Audio     : {} | {} Hz | {} ch | {} ms", p.audio_codec, p.sample_rate, p.channels, p.duration_ms),
+                                color::TEXT_PRIMARY,
+                            ));
+                        }
+                    }
+                    Err(e) => {
+                        out.push((format!("mediainfo: {}: {}", abs, e), color::DOT_RED));
+                        return (out, false, ShellAction::None);
+                    }
+                }
             }
             "brew" | "pkg" => {
                 let sub = args.first().map(|s| s.as_str()).unwrap_or("list");
@@ -4884,8 +5004,8 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v22.0.0 - Enterprise Zero-Trust Commercial OS (Ed25519 + WebPKI CA + QQ E2EE + xHCI + HDA + SMP + TLS 1.3)"), color::TERM_CYAN));
-                out.push((String::from("PCIe xHCI USB Enumeration | Intel HDA 48kHz Stereo PCM | Multi-Proc POSIX & Per-CPU SMP | QuickJS ES2023"), color::TEXT_MUTED));
+                out.push((String::from("wmos v23.0.0 - Native Multimedia & Enterprise Zero-Trust Commercial OS (H.264 MP4/AVI/GIF/WAV + 4K Photos + Ed25519 + WebPKI CA)"), color::TERM_CYAN));
+                out.push((String::from("Ring-3 H.264/AVC Decoder | Intel HDA 48kHz Stereo PCM | PCIe xHCI USB | Multi-Proc POSIX & SMP | QuickJS ES2023"), color::TEXT_MUTED));
             }
             "reboot" => {
                 self.push_line("Rebooting system", color::TERM_AMBER);
