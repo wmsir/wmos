@@ -18,7 +18,7 @@ use crate::gfx::ui::{BORDER_W, Window};
 use crate::gfx::{font, i18n};
 use crate::serial_println;
 
-const SIDEBAR_W: usize = 166;
+const SIDEBAR_W: usize = 202;
 const TOP_HUD_H: usize = 30;
 const CTRL_BAR_H: usize = 54;
 
@@ -535,11 +535,13 @@ impl MediaPlayerApp {
 
                 let fg = if sel { color::WHITE } else { pal.text_primary };
                 let sub_fg = if sel { Color::rgb(220, 236, 255) } else { pal.text_muted };
+                let name_max_w = SIDEBAR_W.saturating_sub(54);
+                let shown_name = fit_label_ellipsis(&e.name, name_max_w);
                 fb.draw_str_clipped(
                     ox + 46,
                     ry + 4,
-                    SIDEBAR_W.saturating_sub(56),
-                    &e.name,
+                    name_max_w,
+                    &shown_name,
                     fg,
                     None,
                 );
@@ -929,4 +931,24 @@ fn draw_scaled_canvas(
             fb.put_pixel(dx0 + x, dy0 + y, col);
         }
     }
+}
+
+fn fit_label_ellipsis(s: &str, max_w: usize) -> String {
+    if font::text_width(s) <= max_w {
+        return String::from(s);
+    }
+    let ell_w = font::text_width("..");
+    let budget = max_w.saturating_sub(ell_w);
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in s.chars() {
+        let cw = font::char_width(ch);
+        if used + cw > budget {
+            break;
+        }
+        out.push(ch);
+        used += cw;
+    }
+    out.push_str("..");
+    out
 }
