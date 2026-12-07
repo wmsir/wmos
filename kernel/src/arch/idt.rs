@@ -324,12 +324,17 @@ pub extern "C" fn isr_dispatch(frame: &InterruptFrame) {
                 );
                 syscall::abort_user_from_fault(-1);
             }
+            let cr2: u64;
+            unsafe {
+                asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags));
+            }
             serial_println!(
-                "[wmos] EXCEPTION vec={} err={:#x} rip={:#x} rsp={:#x}",
+                "[wmos] EXCEPTION vec={} err={:#x} rip={:#x} rsp={:#x} cr2={:#x}",
                 frame.vector,
                 frame.error_code,
                 frame.rip,
-                frame.rsp
+                frame.rsp,
+                cr2
             );
             cpu::halt_loop();
         }

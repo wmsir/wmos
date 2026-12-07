@@ -246,6 +246,7 @@ flowchart TD
 | `0xffff_b004_0000_0000` (`NVME_MMIO_VIRT`, 4 页 = 16 KiB) | PCIe NVMe 1.4 BAR0 寄存器及 Admin/I/O Doorbell 映射区 | [kernel/src/drivers/nvme.rs](../kernel/src/drivers/nvme.rs) |
 | `0xffff_b005_0000_0000` (`VIRTIO_BLK_MMIO_VIRT`, 最高 16 页 = 64 KiB) | VirtIO 1.0 Modern PCI Block 能力配置与 Notify Doorbell 映射区 | [kernel/src/drivers/virtio_blk.rs](../kernel/src/drivers/virtio_blk.rs) |
 | `0xffff_b006_0000_0000` (`VIRTIO_NET_MMIO_VIRT`, 最高 16 页 = 64 KiB) | VirtIO 1.0 Modern PCI Network 能力配置与 Notify Doorbell 映射区 | [kernel/src/drivers/virtio_net.rs](../kernel/src/drivers/virtio_net.rs) |
+| `0xffff_b007_0000_0000` (`ACPI_SCRATCH_VIRT`, 临时最高 17 页 = 68 KiB) | ACPI RSDP/XSDT/RSDT/MADT 固件物理表临时安全映射读窗（读后即解映射并 `invlpg`） | [kernel/src/arch/acpi.rs](../kernel/src/arch/acpi.rs) |
 | `0xffff_ffff_8000_0000` | 内核 ELF64 高半核代码/只读数据/数据/BSS 映射基址 | [kernel/linker-x86_64.ld](../kernel/linker-x86_64.ld) |
 
 ---

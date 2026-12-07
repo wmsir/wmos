@@ -125,8 +125,14 @@ unsafe extern "C" fn ap_entry(cpu_info: &Cpu) -> ! {
             JOB_RESULT[slot_idx].store(res, Ordering::Release);
             CPUS[slot_idx].jobs.fetch_add(1, Ordering::Relaxed);
             JOB_DONE[slot_idx].store(true, Ordering::Release);
+            continue;
         }
-        cpu::hlt();
+        cpu::cli();
+        if slot_idx >= MAX_CPUS || !JOB_PENDING[slot_idx].load(Ordering::Acquire) {
+            cpu::sti_and_hlt();
+        } else {
+            cpu::sti();
+        }
     }
 }
 
