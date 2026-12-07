@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use crate::arch::{acpi, apic, cpu, pit, rtc, smp};
 use crate::auth;
 use crate::boot_info::BootSummary;
-use crate::crypto::{self, sha256};
+use crate::crypto::{self, ca, ed25519, sha256};
 use crate::drivers::keyboard::{self, KeyEvent};
 use crate::drivers::{ahci, audio, block, mouse, nic, nvme, pci, virtio_blk, xhci};
 use crate::fs;
@@ -29,11 +29,11 @@ use crate::user::{js, proc};
 
 const MAX_LINES: usize = 128;
 const MAX_HISTORY: usize = 64;
-const MAX_INPUT_LEN: usize = 160;
+const MAX_INPUT_LEN: usize = 256;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 138] = [
+const COMMANDS: [&str; 139] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "sleep", "true", "false", "seq", "expr",
     "pwd", "cd", "ls", "ll", "mkdir", "rmdir", "cp", "mv", "rm", "touch", "cat", "write", "append",
@@ -42,8 +42,8 @@ const COMMANDS: [&str; 138] = [
     "pbpaste", "open", "exec", "spawn", "jobs", "wait", "kill", "proctest", "lspci", "lsusb",
     "audio", "lscpu", "smp", "sched", "ps", "top", "wdt", "disks", "lsblk", "blktest", "ifconfig",
     "ip", "ping", "telnet", "nslookup", "dns", "udp", "dhcp", "ipset", "http", "https", "curl",
-    "tls", "mqtt", "modbus", "mcu", "iot", "ota", "fleet", "kiosk", "license", "appliance", "snap",
-    "sandbox", "httpd", "ui", "defaults", "theme", "brew", "pkg", "installer", "trash",
+    "tls", "ca", "mqtt", "modbus", "mcu", "iot", "ota", "fleet", "kiosk", "license", "appliance",
+    "snap", "sandbox", "httpd", "ui", "defaults", "theme", "brew", "pkg", "installer", "trash",
     "wallpaper", "shortcut", "desktop", "apt", "apt-get", "dpkg", "hdiutil", "xdg-open",
     "gsettings", "feh", "osascript", "locale", "lang", "launchpad", "controlcenter", "winget",
     "chrome", "google-chrome", "qq", "chat", "js", "qjs", "node", "useradd", "userdel", "passwd",
@@ -137,7 +137,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v21.0.0 Commercial Desktop + USB xHCI + HDA Audio)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v22.0.0 Zero-Trust Commercial OS + Ed25519 + WebPKI CA)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1460,13 +1460,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 21.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 22.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("21.0.0"), color::TERM_GREEN));
+                    out.push((String::from("22.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1476,9 +1476,9 @@ impl TerminalState {
                 }
             }
             "sw_vers" => {
-                out.push((String::from("ProductName:    WMOS Sequoia Commercial Desktop (xHCI + HDA)"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 21.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M2100"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductName:    WMOS Sequoia Zero-Trust Enterprise OS"), color::TERM_CYAN));
+                out.push((String::from("ProductVersion: 22.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M2200"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1582,7 +1582,8 @@ impl TerminalState {
                     "desktop" => "desktop <show|icons|cleanup> - toggle Show Desktop (F4) or clean icon grid",
                     "sw_vers" => "sw_vers - print macOS-compatible WMOS version metadata",
                     "grep" => "grep [-i|-n] <pattern> [file] - filter matching lines (supports pipelines)",
-                    "httpd" => "httpd [status|start|stop] - opt-in port 8080 web/API server (default OFF)",
+                    "httpd" => "httpd [status|start|stop|auth on|off|token <secret>] - zero-trust :8080 API server",
+                    "ca" => "ca [list|add <name> <sha256> [ed25519_pub]|rm <name>|verify <host> [port]] - WebPKI Root CA store",
                     "lscpu" => "lscpu - inspect ACPI MADT, Local/IO APIC, and online multi-core SMP CPUs",
                     "smp" => "smp [bench|runq] - show SMP status, run IPI SHA-256 bench, or test Per-CPU Runqueues & work stealing",
                     "sched" => "sched [preempt on|off] - inspect or toggle PIT IRQ0 preemptive priority scheduler",
@@ -1606,7 +1607,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v21.0.0 x86_64 (xHCI + HDA Audio)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v22.0.0 x86_64 (Zero-Trust Ed25519)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -1765,7 +1766,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v21.0.0 | Arch: x86_64 SMP (USB 3.0 xHCI + Intel HDA Audio + Multi-Proc + NVMe/VirtIO + TLS 1.3)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v22.0.0 | Arch: x86_64 SMP (Zero-Trust Ed25519 + WebPKI CA + xHCI + HDA + Multi-Proc + TLS 1.3)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -3686,18 +3687,84 @@ impl TerminalState {
                 }
             }
             "ota" => {
-                if args.len() >= 5 && args[0] == "pull" {
-                    if let (Some(ip), Ok(port)) = (net::parse_ipv4(&args[1]), args[2].parse::<u16>()) {
-                        match ota::pull_verified(ip, port, &args[3], &args[4]) {
-                            Ok(res) => {
-                                out.push((format!("OTA ok: {} ({} B)", res.dest_path, res.bytes), color::TERM_GREEN));
-                                out.push((format!("SHA256: {}", res.sha256), color::TERM_CYAN));
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+                match sub {
+                    "status" => {
+                        let (pk, custom) = ota::active_pubkey();
+                        let pk_hex = ed25519::hex_encode(&pk);
+                        out.push((
+                            format!(
+                                "OTA Zero-Trust | Ed25519 PubKey: {}... ({}) | strict={}",
+                                &pk_hex[..16],
+                                if custom { "custom /disk/ota_pub.key" } else { "built-in" },
+                                if ota::is_strict() { "ON" } else { "OFF" }
+                            ),
+                            color::TERM_CYAN,
+                        ));
+                    }
+                    "pubkey" => {
+                        let Some(hex) = args.get(1) else {
+                            out.push((String::from("Usage: ota pubkey <64-hex-ed25519-pubkey>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        match ota::set_pubkey(hex) {
+                            Ok(h) => {
+                                auth::record_audit("OTA_PUBKEY", &h[..16]);
+                                out.push((format!("OTA Ed25519 pubkey set -> {}...", &h[..16]), color::TERM_GREEN));
                             }
-                            Err(e) => out.push((String::from(e), color::DOT_RED)),
+                            Err(e) => {
+                                out.push((String::from(e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
                         }
                     }
-                } else {
-                    out.push((String::from("Usage: ota pull <ip> <port> <path> <dest>"), color::TERM_AMBER));
+                    "strict" => {
+                        match args.get(1).map(|s| s.as_str()) {
+                            Some("on") | Some("true") | Some("1") => {
+                                ota::set_strict(true);
+                                out.push((String::from("OTA strict Ed25519 signature enforcement: ON"), color::TERM_GREEN));
+                            }
+                            Some("off") | Some("false") | Some("0") => {
+                                ota::set_strict(false);
+                                out.push((String::from("OTA strict Ed25519 signature enforcement: OFF"), color::TERM_AMBER));
+                            }
+                            _ => {
+                                out.push((String::from("Usage: ota strict <on|off>"), color::TERM_AMBER));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "pull" if args.len() >= 5 => {
+                        if let (Some(ip), Ok(port)) = (net::parse_ipv4(&args[1]), args[2].parse::<u16>()) {
+                            match ota::pull_verified(ip, port, &args[3], &args[4]) {
+                                Ok(res) => {
+                                    out.push((
+                                        format!(
+                                            "OTA ok: {} ({} B) | Ed25519={}",
+                                            res.dest_path,
+                                            res.bytes,
+                                            if res.sig_verified { "VERIFIED" } else { "unsigned" }
+                                        ),
+                                        color::TERM_GREEN,
+                                    ));
+                                    out.push((format!("SHA256: {}", res.sha256), color::TERM_CYAN));
+                                }
+                                Err(e) => {
+                                    out.push((String::from(e), color::DOT_RED));
+                                    return (out, false, ShellAction::None);
+                                }
+                            }
+                        } else {
+                            out.push((String::from("Usage: ota pull <ip> <port> <path> <dest>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                    _ => {
+                        out.push((
+                            String::from("Usage: ota <status|pubkey <64-hex>|strict <on|off>|pull <ip> <port> <path> <dest>>"),
+                            color::TERM_AMBER,
+                        ));
+                    }
                 }
             }
             "fleet" => {
@@ -3895,10 +3962,48 @@ impl TerminalState {
                         httpd::set_enabled(false);
                         out.push((String::from("Optional HTTP server stopped (personal mode)"), color::TERM_AMBER));
                     }
+                    "auth" => match args.get(1).map(|s| s.as_str()) {
+                        Some("on") | Some("true") => {
+                            httpd::set_auth_required(true);
+                            out.push((String::from("Zero-Trust HMAC-SHA256 X-WMOS-Auth: REQUIRED"), color::TERM_GREEN));
+                        }
+                        Some("off") | Some("false") => {
+                            httpd::set_auth_required(false);
+                            out.push((String::from("Zero-Trust HMAC-SHA256 X-WMOS-Auth: OFF"), color::TERM_AMBER));
+                        }
+                        _ => {
+                            out.push((String::from("Usage: httpd auth <on|off>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        }
+                    },
+                    "token" => {
+                        let Some(tok) = args.get(1) else {
+                            out.push((String::from("Usage: httpd token <8..128-char-secret>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        match httpd::set_auth_token(tok) {
+                            Ok(fp) => {
+                                auth::record_audit("HTTPD_TOKEN", &fp);
+                                out.push((format!("Zero-Trust HMAC token updated (fp={})", fp), color::TERM_GREEN));
+                            }
+                            Err(e) => {
+                                out.push((String::from(e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
                     _ => {
                         let st = if httpd::is_enabled() { "RUNNING" } else { "STANDBY (personal mode)" };
+                        let auth_s = if httpd::is_auth_required() { "REQUIRED" } else { "OFF" };
                         out.push((
-                            format!("HTTP/1.1 :{} [{}] | requests={} | use 'httpd start|stop'", httpd::HTTP_PORT, st, httpd::request_count()),
+                            format!(
+                                "HTTP/1.1 :{} [{}] | auth={} (fp={}) | requests={}",
+                                httpd::HTTP_PORT,
+                                st,
+                                auth_s,
+                                httpd::auth_token_fp(),
+                                httpd::request_count()
+                            ),
                             color::TERM_CYAN,
                         ));
                     }
@@ -4099,7 +4204,13 @@ impl TerminalState {
                             color::TERM_GREEN,
                         ));
                         out.push((
-                            format!("Peers: {} | Messages: {}", snap.peers.len(), snap.messages.len()),
+                            format!(
+                                "Peers: {} | Messages: {} | E2EE: {} (fp={})",
+                                snap.peers.len(),
+                                snap.messages.len(),
+                                if snap.e2ee_enabled { "ON (X25519+ChaCha20)" } else { "OFF" },
+                                net_chat::e2ee_key_fp()
+                            ),
                             color::TEXT_PRIMARY,
                         ));
                         for p in &snap.peers {
@@ -4231,9 +4342,44 @@ impl TerminalState {
                             }
                         }
                     }
+                    "e2ee" => {
+                        let sub = args.get(1).map(|s| s.as_str()).unwrap_or("status");
+                        match sub {
+                            "on" => {
+                                net_chat::set_e2ee(true);
+                                out.push((
+                                    format!("WMOS QQ E2EE: ON (X25519 + ChaCha20-Poly1305 | fp={})", net_chat::e2ee_key_fp()),
+                                    color::TERM_GREEN,
+                                ));
+                            }
+                            "off" => {
+                                net_chat::set_e2ee(false);
+                                out.push((String::from("WMOS QQ E2EE: OFF (plaintext)"), color::TERM_AMBER));
+                            }
+                            "key" if args.len() >= 3 => {
+                                match net_chat::set_e2ee_key(&args[2]) {
+                                    Ok(fp) => out.push((format!("WMOS QQ E2EE room key updated (fp={})", fp), color::TERM_GREEN)),
+                                    Err(e) => {
+                                        out.push((String::from(e), color::DOT_RED));
+                                        return (out, false, ShellAction::None);
+                                    }
+                                }
+                            }
+                            _ => {
+                                out.push((
+                                    format!(
+                                        "WMOS QQ E2EE: {} (X25519 + HKDF-SHA256 + ChaCha20-Poly1305 | fp={})",
+                                        if net_chat::is_e2ee_enabled() { "ON" } else { "OFF" },
+                                        net_chat::e2ee_key_fp()
+                                    ),
+                                    color::TERM_CYAN,
+                                ));
+                            }
+                        }
+                    }
                     _ => {
                         out.push((
-                            String::from("Usage: qq [open [#room]|status|nick <name>|lan <scan|send|dm>|wan <connect|send|disconnect>|nudge]"),
+                            String::from("Usage: qq [open [#room]|status|nick <name>|lan <scan|send|dm>|wan <connect|send|disconnect>|e2ee <on|off|key <pass>|status>|nudge]"),
                             color::TERM_AMBER,
                         ));
                         return (out, false, ShellAction::None);
@@ -4420,7 +4566,7 @@ impl TerminalState {
                         let ok = crypto::self_test_all();
                         out.push((
                             format!(
-                                "Crypto Suite Self-Test: {} (SHA-256, HKDF-SHA256, X25519, ChaCha20-Poly1305, AES-128-GCM)",
+                                "Crypto Suite Self-Test: {} (SHA-256, SHA-512, Ed25519, HKDF-SHA256, X25519, ChaCha20-Poly1305, AES-128-GCM)",
                                 if ok { "PASS" } else { "FAIL" }
                             ),
                             if ok { color::TERM_GREEN } else { color::DOT_RED },
@@ -4439,12 +4585,22 @@ impl TerminalState {
                             Ok(info) => {
                                 out.push((format!("TLS 1.3 Endpoint: {}:{}", host, port), color::TERM_CYAN));
                                 out.push((format!("  Cipher:    {}", info.cipher.name()), color::TERM_GREEN));
-                                out.push((format!("  Subject:   CN={}", info.cert.subject_cn), color::TEXT_PRIMARY));
-                                out.push((format!("  Issuer:    CN={}", info.cert.issuer_cn), color::TEXT_PRIMARY));
+                                out.push((format!("  Subject:   CN={} ({})", info.cert.subject_cn, info.cert.pubkey_alg), color::TEXT_PRIMARY));
+                                out.push((format!("  Issuer:    CN={} (chain={})", info.cert.issuer_cn, info.chain_len), color::TEXT_PRIMARY));
                                 if !info.cert.san_dns.is_empty() {
                                     out.push((format!("  SAN DNS:   {}", info.cert.san_dns.join(", ")), color::TEXT_PRIMARY));
                                 }
                                 out.push((format!("  SHA-256:   {}", info.cert.fingerprint_sha256), color::TERM_AMBER));
+                                out.push((
+                                    format!(
+                                        "  Trust:     {} | CA={} | Ed25519(CA={} CV={})",
+                                        info.trust_level.as_str(),
+                                        info.trusted_ca.as_deref().unwrap_or("-"),
+                                        info.ed25519_sig_ok,
+                                        info.cert_verify_ed25519_ok
+                                    ),
+                                    color::TERM_GREEN,
+                                ));
                                 out.push((
                                     format!(
                                         "  Checks:    hostname={} validity={} pin={}",
@@ -4503,6 +4659,105 @@ impl TerminalState {
                     }
                     _ => {
                         out.push((String::from("Usage: tls <selftest | inspect <host> [port] | pin <host> <sha256> | unpin <host> | pins>"), color::TERM_AMBER));
+                    }
+                }
+            }
+            "ca" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("list");
+                match sub {
+                    "list" => {
+                        let roots = ca::list();
+                        crate::serial_println!("[wmos] ca list count={}", roots.len());
+                        out.push((
+                            format!("Trusted WebPKI & Enterprise Root CAs ({}):", roots.len()),
+                            color::TERM_CYAN,
+                        ));
+                        for r in &roots {
+                            let kind = if r.builtin { "builtin" } else { "custom" };
+                            let ed = if r.ed25519_pub.is_some() { " [Ed25519]" } else { "" };
+                            out.push((
+                                format!("  [{}] {} -> {}...{}", kind, r.name, &r.sha256_hex[..16], ed),
+                                color::TEXT_PRIMARY,
+                            ));
+                        }
+                    }
+                    "add" => {
+                        if args.len() < 3 {
+                            out.push((
+                                String::from("Usage: ca add <name> <64-hex-sha256> [64-hex-ed25519-pub]"),
+                                color::TERM_AMBER,
+                            ));
+                            return (out, false, ShellAction::None);
+                        }
+                        let pub_opt = args.get(3).map(|s| s.as_str());
+                        match ca::add_custom(&args[1], &args[2], pub_opt) {
+                            Ok(()) => {
+                                auth::record_audit("CA_ADD", &args[1]);
+                                out.push((
+                                    format!("Added Root CA '{}' ({}...)", args[1], &args[2][..16]),
+                                    color::TERM_GREEN,
+                                ));
+                            }
+                            Err(e) => {
+                                out.push((String::from(e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "rm" => {
+                        let Some(name) = args.get(1) else {
+                            out.push((String::from("Usage: ca rm <name>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        if ca::remove_custom(name) {
+                            out.push((format!("Removed custom Root CA '{}'", name), color::TERM_GREEN));
+                        } else {
+                            out.push((format!("Custom Root CA '{}' not found", name), color::TERM_AMBER));
+                        }
+                    }
+                    "verify" => {
+                        let Some(host) = args.get(1) else {
+                            out.push((String::from("Usage: ca verify <host> [port=443]"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        let port = args.get(2).and_then(|s| s.parse::<u16>().ok()).unwrap_or(443);
+                        match tls::inspect_endpoint(host, port) {
+                            Ok(info) => {
+                                let trusted = info.trust_level == tls::TrustLevel::VerifiedCa
+                                    || info.trust_level == tls::TrustLevel::Pinned;
+                                crate::serial_println!(
+                                    "[wmos] ca verify host={} trust={} ca={} ed25519_ca={} ed25519_cv={}",
+                                    host,
+                                    info.trust_level.as_str(),
+                                    info.trusted_ca.as_deref().unwrap_or("-"),
+                                    info.ed25519_sig_ok,
+                                    info.cert_verify_ed25519_ok
+                                );
+                                out.push((
+                                    format!(
+                                        "CA Verify {}:{} -> {} (CA={} | chain={} | Ed25519 CA={} CV={})",
+                                        host,
+                                        port,
+                                        info.trust_level.as_str(),
+                                        info.trusted_ca.as_deref().unwrap_or("none"),
+                                        info.chain_len,
+                                        info.ed25519_sig_ok,
+                                        info.cert_verify_ed25519_ok
+                                    ),
+                                    if trusted { color::TERM_GREEN } else { color::TERM_AMBER },
+                                ));
+                            }
+                            Err(e) => {
+                                out.push((format!("ca verify {}:{} failed: {}", host, port, e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    _ => {
+                        out.push((
+                            String::from("Usage: ca <list|add <name> <sha256> [ed25519_pub]|rm <name>|verify <host> [port]>"),
+                            color::TERM_AMBER,
+                        ));
                     }
                 }
             }
@@ -4629,7 +4884,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v21.0.0 - Commercial Desktop OS (USB 3.0 xHCI + Intel HDA Audio + Multi-Proc SMP + NVMe/VirtIO + TLS 1.3)"), color::TERM_CYAN));
+                out.push((String::from("wmos v22.0.0 - Enterprise Zero-Trust Commercial OS (Ed25519 + WebPKI CA + QQ E2EE + xHCI + HDA + SMP + TLS 1.3)"), color::TERM_CYAN));
                 out.push((String::from("PCIe xHCI USB Enumeration | Intel HDA 48kHz Stereo PCM | Multi-Proc POSIX & Per-CPU SMP | QuickJS ES2023"), color::TEXT_MUTED));
             }
             "reboot" => {

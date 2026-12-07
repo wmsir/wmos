@@ -1,6 +1,6 @@
 # WMOS 变更日志 (CHANGELOG)
 
-记录 WMOS 从初始引导原型到 `v21.0.0` 及后续演进的全部里程碑与代码级变更。
+记录 WMOS 从初始引导原型到 `v22.0.0` 及后续演进的全部里程碑与代码级变更。
 
 ---
 
@@ -18,6 +18,23 @@
 
 ---
 
+## [v22.0.0] - 2026-12-07
+
+- **变更类型**：`feat` / `security` / `ci` / `docs`
+- **改动文件**：
+  - 纯 Rust `#![no_std]` SHA-512、RFC 8032 Ed25519 与商业 WebPKI 根 CA 信任库：`kernel/src/crypto/sha512.rs`（新增）、`kernel/src/crypto/ed25519.rs`（新增）、`kernel/src/crypto/ca.rs`（新增）、`kernel/src/crypto/x509.rs`、`kernel/src/crypto/mod.rs`、`kernel/src/net/tls.rs`、`kernel/src/main.rs`
+  - Ed25519 签名 OTA、`WMOS QQ` X25519/ChaCha20-Poly1305 端到端加密与零信任 HMAC-SHA256 `:8080` 控制面：`kernel/src/ota/mod.rs`、`kernel/src/net/chat.rs`、`kernel/src/gfx/chat.rs`、`kernel/src/net/httpd.rs`、`tools/wmos_agent_sdk.py`、`tools/wmos_chat_relay.py`
+  - `ca`/`ota`/`qq e2ee`/`httpd auth|token` 命令、Chrome `TLS 1.3 CA` 徽章与版本/字库同步：`kernel/src/shell.rs`（`139` 条命令，`MAX_INPUT_LEN = 256`）、`kernel/src/gfx/browser.rs`、`kernel/src/gfx/desktop.rs`、`kernel/src/gfx/apps.rs`、`kernel/src/gfx/kiosk.rs`、`kernel/src/gfx/plugin.rs`、`kernel/src/fs/mod.rs`、`kernel/src/arch/syscall.rs`、`user/wmos_qjs.c`、`kernel/src/gfx/font_cjk.rs`（`949` 字模）
+  - CI OpenSSL Ed25519 CA + 签名 OTA 篡改拒绝 + QQ 零知识 E2EE + HMAC `:8080` 验证与文档同步：`scripts/verify-qemu.sh`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **纯 Rust `#![no_std]` FIPS 180-4 SHA-512 & RFC 8032 Ed25519（`crypto/{sha512,ed25519}.rs`）**：零浮点零依赖实现 5-limb radix-$2^{51}$ GF($2^{255}-19$) 扭曲爱德华兹曲线密钥派生、签名与验签，开机通过官方 §7.1 测试向量与篡改拒绝校验并输出 `[wmos] crypto ed25519 selftest ok`（必检启动标记扩至 `41` 项）。
+  - **商业 WebPKI 根 CA 信任库与 TLS 1.3 Ed25519 证书链/握手验签（`crypto/{ca,x509}.rs`、`net/tls.rs`、`gfx/browser.rs`）**：内置 4 枚主流 WebPKI 根 CA（ISRG Root X1 / DigiCert Global Root G2 / GTS Root R1 / GlobalSign Root CA）并持久化自定义企业 CA 至 `/disk/ca_roots.cfg`（新增 `ca list|add|rm|verify`）；完整解析多证书链并对 Ed25519 签发证书 `TBSCertificate` 与 TLS 1.3 `CertificateVerify` (`0x0807`) 执行真实密码学验签，Chrome 升级显示翡翠绿 `TLS 1.3 CA` 徽章与信任卡。
+  - **Ed25519 签名 OTA、QQ 端到端加密与零信任 HMAC-SHA256 `:8080` 控制面（`ota/mod.rs`、`net/{chat,httpd}.rs`、`gfx/chat.rs`、`tools/*.py`）**：`ota` 支持 `pubkey`/`strict` 与 `.sig` 验签及篡改拒收；`WMOS QQ` 集成 X25519 + HKDF-SHA256 + ChaCha20-Poly1305 `E2EE:` 信封加密（`qq e2ee` 与聊窗 `[E2EE]` 开关）；`:8080` 控制面新增 `httpd auth on|off` 与 `httpd token` 强制校验 `X-WMOS-Auth: hmac-sha256=<hex>`（未授权返回 `401 Unauthorized`），`wmos_agent_sdk.py` 新增 `--auth-token`（共 `139` 条命令，`sw_vers` 升至 `22.0.0` / `26M2200`）。
+- **验证结果**：
+  - 本地 `rustc` RFC 8032/FIPS 180-4 向量实测 PASS + `tools/gen_cjk_font.ps1`（`949` 字模）+ `cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`py_compile` 通过；`scripts/*.sh` 纯 LF（0 `\r`）；待 `main` 与 `v22.0.0` GitHub Actions 全量实机验证。
+
+---
+
 ## [v21.0.0] - 2026-12-07
 
 - **变更类型**：`feat` / `ci` / `docs`
@@ -31,7 +48,8 @@
   - **Intel HD Audio & AC97 纯整数 PCM 音频引擎（`drivers/audio.rs`）**：映射 Intel HDA BAR0 至 `0xFFFF_B009_0000_0000`，实现 `GCTL.CRST` 复位、CORB/RIRB 动词环（对 QEMU `hda-codec` 静默忽略的可选 SET 动词增加分层轮询上限与 `RIRBWP` 重同步以规避 TCG 初始化超时）、Codec Vendor/AFG/DAC/Pin 自动配置，通过纯整数 64 项正弦表 `SINE_Q64` 合成 48 kHz 16-bit 立体声和弦与纯音经 BDL DMA 输出，提供 `audio [info|beep|chime|vol|mute|unmute]`（共 `138` 条命令，`sw_vers` 升至 `21.0.0` / `26M2100`）。
   - **CI 硬件外设实测（`verify-qemu.sh`）**：UEFI Boot #1 挂载真实 `-device qemu-xhci -device usb-storage -device usb-hub -audiodev none,id=snd0 -device intel-hda -device hda-duplex,audiodev=snd0`（使用 USB 3.0 Mass Storage 与 USB Hub 验证多速率枚举，避免 QEMU `usb-kbd` 劫持 HMP `sendkey` PS/2 输入），端到端断言 `xhci ok`（`ver=1.00 noop=true devices=2`）、`usb device ok`、`audio intel-hda ok`、`lsusb devices=2`、`audio vol=80` 与 `audio play ok kind=chime`。
 - **验证结果**：
-  - 本地 `tools/gen_cjk_font.ps1`（`951` 字模）+ `cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`scripts/*.sh` 纯 LF（0 `\r`）；待 `main` 与 `v21.0.0` GitHub Actions 全量实机验证。
+  - 本地 `tools/gen_cjk_font.ps1`（`951` 字模）+ `cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`scripts/*.sh` 纯 LF（0 `\r`）。
+  - GitHub Actions `main` 分支 CI（[Run #47740804604](https://github.com/wmsir/wmos/actions/runs/47740804604)）与 `v21.0.0` 标签 CI（[Run #47742019449](https://github.com/wmsir/wmos/actions/runs/47742019449)）4 阶段实机全绿通过，`WMOS v21.0.0` Release（`draft=False`，8 项资产）已发布并通过独立真机截图审查（`VERDICT: SHIP`）。
 
 ---
 

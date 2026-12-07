@@ -1,9 +1,12 @@
-//! Pure-Rust `#![no_std]` commercial cryptography suite (SHA-256, HMAC/HKDF/PBKDF2, X25519, ChaCha20-Poly1305, AES-128-GCM, X.509, CSPRNG).
+//! Pure-Rust `#![no_std]` commercial cryptography suite (SHA-256, SHA-512, Ed25519, HMAC/HKDF/PBKDF2, X25519, ChaCha20-Poly1305, AES-128-GCM, X.509, WebPKI CA, CSPRNG).
 
 pub mod aes_gcm;
+pub mod ca;
 pub mod chacha20;
+pub mod ed25519;
 pub mod hmac;
 pub mod sha256;
+pub mod sha512;
 pub mod x25519;
 pub mod x509;
 
@@ -40,9 +43,11 @@ pub fn csprng_fill(dst: &mut [u8]) {
     }
 }
 
-/// Runs boot-time RFC/NIST test vectors across SHA-256, HKDF, X25519, ChaCha20-Poly1305, and AES-128-GCM.
+/// Runs boot-time RFC/NIST test vectors across SHA-256, SHA-512, Ed25519, HKDF, X25519, ChaCha20-Poly1305, and AES-128-GCM.
 pub fn self_test_all() -> bool {
     sha256::self_test()
+        && sha512::self_test()
+        && ed25519::self_test()
         && hmac::self_test()
         && x25519::self_test()
         && chacha20::self_test()

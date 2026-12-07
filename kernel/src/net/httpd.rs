@@ -6,6 +6,7 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::arch::{cpu, pit};
+use crate::crypto::{ed25519, hmac, sha256};
 use crate::fs;
 use crate::license;
 use crate::net;
@@ -56,6 +57,7 @@ impl HttpConn {
 struct HttpdLock {
     locked: AtomicBool,
     conns: UnsafeCell<Vec<HttpConn>>,
+    auth_secret: UnsafeCell<Option<String>>,
 }
 
 unsafe impl Sync for HttpdLock {}
@@ -63,10 +65,13 @@ unsafe impl Sync for HttpdLock {}
 static HTTPD: HttpdLock = HttpdLock {
     locked: AtomicBool::new(false),
     conns: UnsafeCell::new(Vec::new()),
+    auth_secret: UnsafeCell::new(None),
 };
 
 static REQUEST_COUNT: AtomicU64 = AtomicU64::new(0);
 static ENABLED: AtomicBool = AtomicBool::new(false);
+static AUTH_REQUIRED: AtomicBool = AtomicBool::new(false);
+const DEFAULT_AUTH_SECRET: &str = "wmos-zero-trust-token";
 
 struct IrqGuard<'a> {
     lock: &'a HttpdLock,
@@ -94,6 +99,11 @@ impl<'a> IrqGuard<'a> {
     #[inline]
     fn conns_mut(&mut self) -> &mut Vec<HttpConn> {
         unsafe { &mut *self.lock.conns.get() }
+    }
+
+    #[inline]
+    fn secret_mut(&mut self) -> &mut Option<String> {
+        unsafe { &mut *self.lock.auth_secret.get() }
     }
 }
 
@@ -181,6 +191,66 @@ pub fn request_count() -> u64 {
     REQUEST_COUNT.load(Ordering::Acquire)
 }
 
+/// Enables or disables Zero-Trust HMAC-SHA256 `X-WMOS-Auth` enforcement on `:8080` API routes.
+pub fn set_auth_required(on: bool) {
+    AUTH_REQUIRED.store(on, Ordering::Release);
+    serial_println!("[wmos] httpd auth={}", if on { "on" } else { "off" });
+}
+
+/// Returns `true` when Zero-Trust HMAC-SHA256 authentication is enforced on `:8080` APIs.
+#[inline]
+pub fn is_auth_required() -> bool {
+    AUTH_REQUIRED.load(Ordering::Acquire)
+}
+
+/// Sets the shared HMAC-SHA256 secret token used to verify `X-WMOS-Auth` signatures.
+pub fn set_auth_token(secret: &str) -> Result<String, &'static str> {
+    let clean = secret.trim();
+    if clean.len() < 8 || clean.len() > 128 {
+        return Err("Token length must be 8..128 characters");
+    }
+    {
+        let mut guard = IrqGuard::acquire(&HTTPD);
+        *guard.secret_mut() = Some(String::from(clean));
+    }
+    let fp = sha256::hex(clean.as_bytes());
+    serial_println!("[wmos] httpd token set fp={}", &fp[..16]);
+    Ok(String::from(&fp[..16]))
+}
+
+/// Returns a short SHA-256 fingerprint of the active HMAC-SHA256 control-plane token.
+pub fn auth_token_fp() -> String {
+    let secret = current_auth_secret();
+    let fp = sha256::hex(secret.as_bytes());
+    String::from(&fp[..16])
+}
+
+fn current_auth_secret() -> String {
+    let mut guard = IrqGuard::acquire(&HTTPD);
+    if let Some(ref s) = *guard.secret_mut() {
+        s.clone()
+    } else {
+        String::from(DEFAULT_AUTH_SECRET)
+    }
+}
+
+fn verify_hmac_auth(method: &str, path: &str, body: &str, auth_header: &str) -> bool {
+    let trimmed = auth_header.trim();
+    let Some(hex_sig) = trimmed
+        .strip_prefix("hmac-sha256=")
+        .or_else(|| trimmed.strip_prefix("HMAC-SHA256="))
+    else {
+        return false;
+    };
+    let Some(provided) = ed25519::parse_hex::<32>(hex_sig) else {
+        return false;
+    };
+    let secret = current_auth_secret();
+    let canonical = format!("{} {}\n{}", method, path, body);
+    let expected = hmac::hmac_sha256(secret.as_bytes(), canonical.as_bytes());
+    hmac::ct_eq(&provided, &expected)
+}
+
 struct PendingRequest {
     slot_idx: usize,
     peer_ip: [u8; 4],
@@ -191,10 +261,11 @@ struct PendingRequest {
     method: String,
     path: String,
     caps_header: String,
+    auth_header: String,
     body: String,
 }
 
-fn try_extract_request(buf: &[u8]) -> Option<(String, String, String, String)> {
+fn try_extract_request(buf: &[u8]) -> Option<(String, String, String, String, String)> {
     let hdr_end = buf.windows(4).position(|w| w == b"\r\n\r\n")?;
     let hdr_text = String::from_utf8_lossy(&buf[..hdr_end]);
     let mut lines = hdr_text.split("\r\n");
@@ -206,6 +277,7 @@ fn try_extract_request(buf: &[u8]) -> Option<(String, String, String, String)> {
 
     let mut content_len = 0usize;
     let mut caps_header = String::new();
+    let mut auth_header = String::new();
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             let key = k.trim();
@@ -215,6 +287,8 @@ fn try_extract_request(buf: &[u8]) -> Option<(String, String, String, String)> {
                 }
             } else if key.eq_ignore_ascii_case("X-Sandbox-Caps") {
                 caps_header = String::from(v.trim());
+            } else if key.eq_ignore_ascii_case("X-WMOS-Auth") {
+                auth_header = String::from(v.trim());
             }
         }
     }
@@ -225,7 +299,7 @@ fn try_extract_request(buf: &[u8]) -> Option<(String, String, String, String)> {
     }
 
     let body = String::from_utf8_lossy(&buf[body_start..body_start + content_len]).into_owned();
-    Some((method, path, caps_header, body))
+    Some((method, path, caps_header, auth_header, body))
 }
 
 fn build_dashboard_html() -> String {
@@ -236,17 +310,18 @@ fn build_dashboard_html() -> String {
     let audits = sandbox::audit_log().len();
 
     format!(
-        "<!DOCTYPE html><html><head><title>WMOS v7.0.0</title></head>\
+        "<!DOCTYPE html><html><head><title>WMOS v22.0.0</title></head>\
         <body style=\"font-family:monospace;background:#0f172a;color:#e2e8f0;padding:24px\">\
-        <h1>WMOS v7.0.0 Appliance &amp; AI Sandbox</h1>\
-        <p>HW ID: {} | Tier: {} | Mode: {}</p>\
+        <h1>WMOS v22.0.0 Zero-Trust Appliance &amp; AI Sandbox</h1>\
+        <p>HW ID: {} | Tier: {} | Mode: {} | Zero-Trust Auth: {}</p>\
         <p>IP: {}.{}.{}.{} | WDT: {} ({} kicks)</p>\
         <p>Snapshots: {} | Audit Entries: {} | HTTP Requests: {}</p>\
-        <ul><li>GET /api/status</li><li>GET /api/files</li><li>GET /api/audit</li><li>POST /api/agent (X-Sandbox-Caps)</li></ul>\
+        <ul><li>GET /api/status</li><li>GET /api/files</li><li>GET /api/audit</li><li>POST /api/agent (X-Sandbox-Caps + X-WMOS-Auth)</li></ul>\
         </body></html>\n",
         lic.hw_id,
         lic.tier.as_str(),
         lic.mode.as_str(),
+        if is_auth_required() { "REQUIRED" } else { "OFF" },
         cfg.ip[0],
         cfg.ip[1],
         cfg.ip[2],
@@ -259,7 +334,34 @@ fn build_dashboard_html() -> String {
     )
 }
 
-fn build_http_response(method: &str, path: &str, caps_header: &str, body: &str) -> Vec<u8> {
+fn build_http_response(
+    method: &str,
+    path: &str,
+    caps_header: &str,
+    auth_header: &str,
+    body: &str,
+) -> Vec<u8> {
+    let protected = matches!(
+        (method, path),
+        ("POST", "/api/agent") | ("GET", "/api/files") | ("GET", "/api/audit")
+    );
+    if is_auth_required() && protected {
+        if !verify_hmac_auth(method, path, body, auth_header) {
+            serial_println!("[wmos] httpd auth deny method={} path={}", method, path);
+            let resp_body =
+                String::from("{\"ok\":false,\"error\":\"unauthorized: invalid X-WMOS-Auth HMAC-SHA256 signature\"}");
+            let hdr = format!(
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                resp_body.len()
+            );
+            let mut out = Vec::with_capacity(hdr.len() + resp_body.len());
+            out.extend_from_slice(hdr.as_bytes());
+            out.extend_from_slice(resp_body.as_bytes());
+            return out;
+        }
+        serial_println!("[wmos] httpd auth allow method={} path={}", method, path);
+    }
+
     let (status, content_type, resp_body) = match (method, path) {
         ("GET", "/") => ("200 OK", "text/html; charset=utf-8", build_dashboard_html()),
         ("GET", "/api/status") => {
@@ -270,10 +372,11 @@ fn build_http_response(method: &str, path: &str, caps_header: &str, body: &str) 
             let audits = sandbox::audit_log().len();
             let files = fs::list().len();
             let json = format!(
-                "{{\"ok\":true,\"version\":\"v7.0.0\",\"hw_id\":\"{}\",\"tier\":\"{}\",\"mode\":\"{}\",\"ip\":\"{}.{}.{}.{}\",\"wdt_healthy\":{},\"wdt_kicks\":{},\"snaps\":{},\"audit\":{},\"ramfs_files\":{},\"http_requests\":{}}}",
+                "{{\"ok\":true,\"version\":\"v22.0.0\",\"hw_id\":\"{}\",\"tier\":\"{}\",\"mode\":\"{}\",\"auth_required\":{},\"ip\":\"{}.{}.{}.{}\",\"wdt_healthy\":{},\"wdt_kicks\":{},\"snaps\":{},\"audit\":{},\"ramfs_files\":{},\"http_requests\":{}}}",
                 sandbox::json_escape(&lic.hw_id),
                 lic.tier.as_str(),
                 lic.mode.as_str(),
+                is_auth_required(),
                 cfg.ip[0],
                 cfg.ip[1],
                 cfg.ip[2],
@@ -462,7 +565,9 @@ pub fn on_tcp_packet(src_ip: [u8; 4], src_mac: [u8; 6], tcp_bytes: &[u8]) {
         }
 
         if !conn.responded {
-            if let Some((method, path, caps_header, body)) = try_extract_request(&conn.rx_buf) {
+            if let Some((method, path, caps_header, auth_header, body)) =
+                try_extract_request(&conn.rx_buf)
+            {
                 conn.responded = true;
                 Some(PendingRequest {
                     slot_idx,
@@ -474,6 +579,7 @@ pub fn on_tcp_packet(src_ip: [u8; 4], src_mac: [u8; 6], tcp_bytes: &[u8]) {
                     method,
                     path,
                     caps_header,
+                    auth_header,
                     body,
                 })
             } else {
@@ -486,8 +592,13 @@ pub fn on_tcp_packet(src_ip: [u8; 4], src_mac: [u8; 6], tcp_bytes: &[u8]) {
 
     if let Some(req) = pending {
         REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
-        let resp_bytes =
-            build_http_response(&req.method, &req.path, &req.caps_header, &req.body);
+        let resp_bytes = build_http_response(
+            &req.method,
+            &req.path,
+            &req.caps_header,
+            &req.auth_header,
+            &req.body,
+        );
 
         let mut seq = req.snd_nxt;
         for chunk in resp_bytes.chunks(1024) {

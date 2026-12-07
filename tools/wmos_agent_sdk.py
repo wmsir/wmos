@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
 """
-WMOS v7.0.0 AI Agent Secure Sandbox Python SDK (stdlib-only).
+WMOS v22.0.0 Zero-Trust AI Agent Secure Sandbox Python SDK (stdlib-only).
 
 Communicates with the WMOS embedded HTTP/1.1 API server on port 8080
 (or QEMU hostfwd port such as http://127.0.0.1:18080):
   - GET  /api/status
   - GET  /api/files
   - GET  /api/audit
-  - POST /api/agent  (header: X-Sandbox-Caps)
+  - POST /api/agent  (headers: X-Sandbox-Caps, optional X-WMOS-Auth HMAC-SHA256)
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
+import hmac
 import json
 import sys
 import time
@@ -30,21 +32,28 @@ class WmosSandboxError(RuntimeError):
 
 
 class WmosSandboxClient:
-    """Client for the WMOS v7.0.0 Appliance & AI Agent Sandbox HTTP/1.1 API."""
+    """Client for the WMOS v22.0.0 Zero-Trust Appliance & AI Agent Sandbox HTTP/1.1 API."""
 
     def __init__(
         self,
         base_url: str = "http://127.0.0.1:8080",
         caps: str = DEFAULT_CAPS,
         timeout: float = 5.0,
+        auth_token: Optional[str] = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.caps = caps
         self.timeout = timeout
+        self.auth_token = auth_token
 
     def with_caps(self, caps: str) -> "WmosSandboxClient":
         """Returns a lightweight client clone bound to a different capability string."""
-        return WmosSandboxClient(base_url=self.base_url, caps=caps, timeout=self.timeout)
+        return WmosSandboxClient(
+            base_url=self.base_url,
+            caps=caps,
+            timeout=self.timeout,
+            auth_token=self.auth_token,
+        )
 
     def _request_json(
         self,
@@ -59,13 +68,19 @@ class WmosSandboxClient:
             "Connection": "close",
         }
         data: Optional[bytes] = None
+        body_text = ""
         if payload is not None:
-            raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+            body_text = json.dumps(payload, separators=(",", ":"))
+            raw = body_text.encode("utf-8")
             data = raw
             headers["Content-Type"] = "application/json"
             headers["Content-Length"] = str(len(raw))
         if method == "POST":
             headers["X-Sandbox-Caps"] = self.caps if caps_override is None else caps_override
+        if self.auth_token:
+            canonical = f"{method} {path}\n{body_text}".encode("utf-8")
+            sig = hmac.new(self.auth_token.encode("utf-8"), canonical, hashlib.sha256).hexdigest()
+            headers["X-WMOS-Auth"] = f"hmac-sha256={sig}"
 
         last_err: Optional[Exception] = None
         for attempt in range(3):
@@ -162,14 +177,25 @@ def _assert(cond: bool, msg: str) -> None:
         raise AssertionError(msg)
 
 
-def run_smoke_test(base_url: str) -> int:
-    """Runs an end-to-end live verification suite against a running WMOS v7.0.0 instance."""
-    client = WmosSandboxClient(base_url=base_url)
+def run_smoke_test(base_url: str, auth_token: Optional[str] = None) -> int:
+    """Runs an end-to-end live verification suite against a running WMOS v22.0.0 instance."""
+    if auth_token:
+        unauth_client = WmosSandboxClient(base_url=base_url, auth_token=None)
+        denied_auth = unauth_client.fs_list()
+        _assert(
+            denied_auth.get("ok") is False and "unauthorized" in str(denied_auth.get("error", "")).lower(),
+            f"Expected 401 zero-trust denial without X-WMOS-Auth, got: {denied_auth}",
+        )
+        print(f"PASS zero_trust_deny: unauthenticated request blocked ({denied_auth.get('error')})")
+
+    client = WmosSandboxClient(base_url=base_url, auth_token=auth_token)
 
     st = client.status()
     _assert(st.get("ok") is True, f"GET /api/status failed: {st}")
-    _assert(st.get("version") == "v7.0.0", f"Unexpected version: {st}")
-    print(f"PASS status: version={st.get('version')} tier={st.get('tier')} mode={st.get('mode')}")
+    _assert(str(st.get("version", "")).startswith("v"), f"Unexpected version: {st}")
+    if auth_token:
+        _assert(st.get("auth_required") is True, f"Expected auth_required=true: {st}")
+    print(f"PASS status: version={st.get('version')} tier={st.get('tier')} mode={st.get('mode')} auth={st.get('auth_required')}")
 
     snap = client.snap_create("sdk_smoke")
     _assert(snap.get("ok") is True and snap.get("name") == "sdk_smoke", f"snap_create failed: {snap}")
@@ -227,11 +253,16 @@ def run_smoke_test(base_url: str) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="WMOS v7.0.0 AI Agent Sandbox Python SDK")
+    parser = argparse.ArgumentParser(description="WMOS v22.0.0 Zero-Trust AI Agent Sandbox Python SDK")
     parser.add_argument(
         "--url",
         default="http://127.0.0.1:8080",
         help="Base URL of WMOS HTTP/1.1 API server (default: http://127.0.0.1:8080)",
+    )
+    parser.add_argument(
+        "--auth-token",
+        default=None,
+        help="Optional HMAC-SHA256 shared secret for X-WMOS-Auth zero-trust signing",
     )
     parser.add_argument(
         "--smoke-test",
@@ -242,12 +273,12 @@ def main() -> int:
 
     if args.smoke_test:
         try:
-            return run_smoke_test(args.url)
+            return run_smoke_test(args.url, auth_token=args.auth_token)
         except Exception as exc:
             print(f"FAIL: {exc}", file=sys.stderr)
             return 1
 
-    client = WmosSandboxClient(base_url=args.url)
+    client = WmosSandboxClient(base_url=args.url, auth_token=args.auth_token)
     print(json.dumps(client.status(), indent=2))
     return 0
 

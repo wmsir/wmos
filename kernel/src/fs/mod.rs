@@ -615,7 +615,7 @@ pub fn init() {
     map.insert(
         String::from("readme.txt"),
         Vec::from(
-            &b"WMOS v21.0.0 Commercial Desktop OS (USB 3.0 xHCI + Intel HDA Audio + Multi-Proc SMP + NVMe/VirtIO + TLS 1.3 + QuickJS)\n\
+            &b"WMOS v22.0.0 Enterprise Zero-Trust Commercial OS (Ed25519 + WebPKI CA + QQ E2EE + USB xHCI + HDA Audio + Multi-Proc SMP + TLS 1.3 + QuickJS)\n\
                Shortcuts: F1 Spotlight | F2 UI | F3 Theme | F4 Desktop | F5 Launchpad | Alt+Tab\n\
                Apps: js / qjs / node / qq / chrome / ping / telnet / brew / apt / winget / wallpaper.\n"[..],
         ),
@@ -623,7 +623,7 @@ pub fn init() {
     map.insert(
         String::from("motd.txt"),
         Vec::from(
-            &b"Welcome to WMOS v21.0.0 Commercial Desktop OS (zh_CN.UTF-8 / en_US.UTF-8)!\n\
+            &b"Welcome to WMOS v22.0.0 Enterprise Zero-Trust Commercial OS (zh_CN.UTF-8 / en_US.UTF-8)!\n\
                Try: js /home/wmos/Documents/demo.js, qq, chrome, wallpaper set 4k, lang zh|en.\n"[..],
         ),
     );
@@ -637,7 +637,7 @@ pub fn init() {
     map.insert(
         String::from("home/wmos/Documents/cn_guide.txt"),
         Vec::from(
-            "欢迎使用 WMOS v21.0.0 商用级多核多媒体桌面操作系统！\n\
+            "欢迎使用 WMOS v22.0.0 企业级零信任商用桌面操作系统！\n\
              - 现代桌面外设与多媒体：原生 PCIe USB 3.0 xHCI 控制器与热插拔设备枚举（lsusb）、Intel HDA/AC97 48kHz 立体声 PCM 音频播放与混音器（audio）。\n\
              - 多进程 POSIX 与跨核工作窃取：支持 Ring-3 管道（pipe/dup）、子进程嵌套派生与回收（spawn/wait4/jobs/proctest）及每核无锁运行队列（smp runq）。\n\
              - 多核 SMP 与抢占调度：ACPI MADT + Local/IO APIC + Limine 多核唤醒 + PIT 硬件定时器优先级抢占，支持 lscpu / smp bench / sched。\n\
@@ -731,7 +731,7 @@ pub fn init() {
     );
     map.insert(
         String::from("etc/os-release"),
-        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"21.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v21.0.0 Commercial Desktop OS\"\n"[..]),
+        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"22.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v22.0.0 Enterprise Zero-Trust OS\"\n"[..]),
     );
     map.insert(
         String::from("home/wmos/welcome.txt"),

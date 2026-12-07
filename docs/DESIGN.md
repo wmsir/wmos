@@ -1,4 +1,4 @@
-# WMOS (`v21.0.0`) 系统设计与架构文档
+# WMOS (`v22.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v21.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 多核微内核**商用级多进程多媒体工作站、云服务器与边缘安全操作系统**（内置 **PCIe USB 3.0 xHCI 控制器与 USB 设备枚举（`lsusb`）及 Intel HD Audio / AC97 纯整数 48 kHz 立体声 PCM DMA 音频与混音器（`audio`）**、**Ring-3 多进程 POSIX 子系统（`PID`/`PPID` 进程表、4 层嵌套 `SYSCALL_STACKS`、POSIX `pipe`/`pipe2`/`dup`/`dup2`、父子嵌套 `spawn` 与 `wait4`）与 Per-CPU 无锁跨核工作窃取运行队列（`smp runq`）**、**ACPI MADT + Local/IO APIC + Limine 多核 SMP 引擎**、**PIT IRQ0 硬件定时器优先级抢占调度器**、**统一块设备与网卡抽象（原生 PCIe NVMe 1.4 SSD、VirtIO 1.0 Modern PCI Block/Net 与 AHCI/e1000）**、**纯 Rust `#![no_std]` 商业密码学套件与原生 RFC 8446 TLS 1.3 / HTTPS 加密栈**、**PBKDF2 多用户认证/RBAC/审计与 macOS Sequoia 毛玻璃锁屏**、**支持任意多层子目录与 VFAT LFN 的持久化 FAT32**、**硬件隔离 Ring-3 官方 QuickJS ES2023 `/disk/bin/qjs.elf`**、**`WMOS QQ` 局域网/广域网聊天**、原生 Chrome 浏览器、7 格式 4K 壁纸、12×12 中文点阵（`951` 字模）与拼音输入法，以及 `138` 条跨生态 POSIX 命令）。
+**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v22.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 多核微内核**企业级零信任商用工作站、云服务器与边缘安全操作系统**（内置 **纯 Rust `#![no_std]` FIPS 180-4 SHA-512 + RFC 8032 Ed25519 签名引擎、商业 WebPKI 根 CA 信任库与 TLS 1.3 Ed25519 证书链/握手验签（`ca`）、Ed25519 防篡改签名 OTA、X25519/ChaCha20-Poly1305 `WMOS QQ` 端到端加密（`qq e2ee`）及 HMAC-SHA256 零信任 `:8080` Agent 控制面认证（`httpd auth|token`）**、**PCIe USB 3.0 xHCI 控制器与设备枚举（`lsusb`）及 Intel HD Audio / AC97 纯整数 48 kHz 立体声 PCM DMA 音频（`audio`）**、**Ring-3 多进程 POSIX 子系统与 Per-CPU 无锁跨核工作窃取运行队列（`smp runq`）**、**ACPI MADT + Local/IO APIC + Limine 多核 SMP 引擎**、**PIT IRQ0 硬件定时器优先级抢占调度器**、**统一块设备与网卡抽象（原生 PCIe NVMe 1.4 SSD、VirtIO 1.0 Modern PCI Block/Net 与 AHCI/e1000）**、**原生 RFC 8446 TLS 1.3 / HTTPS 加密栈**、**PBKDF2 多用户认证/RBAC/审计与 macOS Sequoia 毛玻璃锁屏**、**支持任意多层子目录与 VFAT LFN 的持久化 FAT32**、**硬件隔离 Ring-3 官方 QuickJS ES2023 `/disk/bin/qjs.elf`**、原生 Chrome 浏览器、7 格式 4K 壁纸、12×12 中文点阵（`949` 字模）与拼音输入法，以及 `139` 条跨生态 POSIX 命令）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -29,7 +29,7 @@ flowchart TD
     Entry --> BootInfo["BootSummary / FramebufferInfo\nkernel/src/boot_info.rs"]
     Entry --> Arch["Arch Layer\ngdt / idt(IRQ0+APIC64/65/255) / acpi(MADT) / apic(LAPIC+IOAPIC) / smp(AP Pool) / syscall / serial(COM1+COM2) / pic / pit / rtc"]
     Entry --> Mem["Memory Layer\npmm / vmm (UserAddressSpace) / heap"]
-    Entry --> Crypto["Crypto & Auth Layer\nSHA-256 / HMAC-HKDF-PBKDF2 / X25519 / ChaCha20-Poly1305 / AES-128-GCM / X.509 / auth"]
+    Entry --> Crypto["Crypto & Zero-Trust Auth Layer\nSHA-256/512 / Ed25519 / WebPKI CA / HMAC-HKDF-PBKDF2 / X25519 / ChaCha20-Poly1305 / AES-128-GCM / X.509 / auth"]
     Entry --> Drivers["Drivers Layer\npci / block(ahci+nvme+virtio_blk) / nic(e1000+virtio_net) / xhci(USB 3.0) / audio(Intel HDA/AC97) / ps2 / kbd / mouse"]
     Entry --> FS["Storage Layer\nRAMFS(Snapshot) + FAT32 Nested Subdirs & VFAT LFN /disk/ (kernel/src/fs/{mod,fat32}.rs)"]
     Entry --> Task["Preemptive RTOS Scheduler & WDT\nkernel/src/task/mod.rs (PIT IRQ0 Priority-Weighted Preempt + Watchdog)"]
@@ -64,13 +64,13 @@ flowchart TD
     Task --> Loop
     Loop --> Desktop["DesktopState\nkernel/src/gfx/desktop.rs"]
     Desktop --> FB["Double-Buffered 4K Glass Compositor & Photo Codecs\nkernel/src/gfx/{fb,color,jpeg,gif,png,icons}.rs (Alpha/Blur/4x4 AA/4K)"]
-    Desktop --> CJK["12x12 CJK Font (951 glyphs) + i18n + Pinyin IME\nkernel/src/gfx/{font,font_cjk,i18n,ime}.rs"]
+    Desktop --> CJK["12x12 CJK Font (949 glyphs) + i18n + Pinyin IME\nkernel/src/gfx/{font,font_cjk,i18n,ime}.rs"]
     Desktop --> Wallpaper["4K Multi-Format Photo Wallpaper Engine\nkernel/src/gfx/wallpaper.rs (JPEG/PNG/GIF/BMP/TGA/PPM + /disk/wall.cfg)"]
     Desktop --> Shortcuts["Desktop Icons & .lnk/.desktop Shortcuts\nkernel/src/gfx/shortcuts.rs (/home/wmos/Desktop + /disk/desk.cfg)"]
     Desktop --> Plugin["Pluggable UI Shell Plugins\nkernel/src/gfx/plugin.rs (macOS 11-icon Dock/Classic/Terminal/Kiosk)"]
     Desktop --> Kiosk["Full-Screen Kiosk View\nkernel/src/gfx/kiosk.rs"]
     Desktop --> Apps["11 GUI Apps + WMOS QQ + Chrome + Control Center + Launchpad\napps.rs & browser.rs & chat.rs (Finder / TextEdit / Calc / Paint / Store / Settings / IoT / Chrome / QQ)"]
-    Desktop --> Shell["Cross-OS POSIX TerminalState\nkernel/src/shell.rs (138 cmds: lsusb/audio/spawn/jobs/proctest/lscpu/smp/sched/blktest/curl/https/tls/auth/js/qq/chrome)"]
+    Desktop --> Shell["Cross-OS POSIX TerminalState\nkernel/src/shell.rs (139 cmds: ca/ota/lsusb/audio/spawn/jobs/proctest/lscpu/smp/sched/blktest/curl/https/tls/auth/js/qq/chrome)"]
     Kiosk --> IoT
     Kiosk --> Task
     Kiosk --> FS
@@ -142,16 +142,19 @@ flowchart TD
 | [kernel/src/license/mod.rs](../kernel/src/license/mod.rs) | 硬件绑定 SHA-256 离线授权（`LicenseTier`、`ApplianceMode`、`generate_key`、`activate`、`/disk/license.key`） |
 | [kernel/src/sandbox/mod.rs](../kernel/src/sandbox/mod.rs) | `CAP_*` 能力位掩码、RAMFS 快照（`snap_*`）、不可变审计日志与 JSON-RPC 调度 `handle_agent_json` |
 | [kernel/src/auth/mod.rs](../kernel/src/auth/mod.rs) | 商业多用户认证、PBKDF2-HMAC-SHA256 口令存储（`/disk/users.cfg` 持久化）、RBAC 权限（`root`/`wmos`/动态用户）、Sequoia 锁屏状态与硬件 RTC 安全审计日志 |
-| [kernel/src/crypto/mod.rs](../kernel/src/crypto/mod.rs) | 商业密码学子系统导出（`sha256`/`hmac`/`x25519`/`chacha20`/`aes_gcm`/`x509`）、SHA-256 CTR `csprng_fill` 与开机全套 RFC/NIST 自检 `self_test_all` |
+| [kernel/src/crypto/mod.rs](../kernel/src/crypto/mod.rs) | 商业密码学子系统导出（`sha256`/`sha512`/`ed25519`/`ca`/`hmac`/`x25519`/`chacha20`/`aes_gcm`/`x509`）、SHA-256 CTR `csprng_fill` 与开机全套 RFC/NIST 自检 `self_test_all` |
 | [kernel/src/crypto/sha256.rs](../kernel/src/crypto/sha256.rs) | 纯 Rust `#![no_std]` FIPS 180-4 SHA-256 流式摘要实现（`pub struct Sha256`、`digest`、`hex`、`hex_of`、`self_test`） |
+| [kernel/src/crypto/sha512.rs](../kernel/src/crypto/sha512.rs) | 纯 Rust `#![no_std]` FIPS 180-4 SHA-512 流式摘要与测试向量自检 |
+| [kernel/src/crypto/ed25519.rs](../kernel/src/crypto/ed25519.rs) | 纯 Rust `#![no_std]` RFC 8032 Ed25519 数字签名（5-limb radix-$2^{51}$ GF($2^{255}-19$) 扭曲爱德华兹曲线 `public_key`/`sign`/`verify` 与 §7.1 官方向量自检） |
+| [kernel/src/crypto/ca.rs](../kernel/src/crypto/ca.rs) | 商业 WebPKI 根 CA 信任库（内置 ISRG Root X1 / DigiCert Global Root G2 / GTS Root R1 / GlobalSign Root CA 与 `/disk/ca_roots.cfg` 企业自定义 CA）及多证书链 + Ed25519 验签 `verify_chain` |
 | [kernel/src/crypto/hmac.rs](../kernel/src/crypto/hmac.rs) | RFC 2104 `hmac_sha256`、常量时间 `ct_eq`、RFC 5869 `hkdf_extract`/`hkdf_expand`、RFC 8446 `hkdf_expand_label` 与 RFC 2898 `pbkdf2_hmac_sha256` |
 | [kernel/src/crypto/x25519.rs](../kernel/src/crypto/x25519.rs) | RFC 7748 常量时间 X25519 椭圆曲线密钥协商（GF($2^{255}-19$) 16-limb 整数蒙哥马利阶梯）与测试向量自检 |
 | [kernel/src/crypto/chacha20.rs](../kernel/src/crypto/chacha20.rs) | RFC 8439 ChaCha20-Poly1305 AEAD 加解密（`seal`/`open`）与 §2.5.2 测试向量自检 |
 | [kernel/src/crypto/aes_gcm.rs](../kernel/src/crypto/aes_gcm.rs) | NIST FIPS 197 AES-128 与 SP 800-38D AES-128-GCM AEAD 加解密（`seal`/`open`）与官方测试向量自检 |
-| [kernel/src/crypto/x509.rs](../kernel/src/crypto/x509.rs) | ASN.1 DER X.509 叶子证书解析器（提取 Subject CN、Issuer CN、SAN DNS、有效期时间戳、SHA-256 指纹与通配符域名/RTC 有效期校验） |
-| [kernel/src/ota/mod.rs](../kernel/src/ota/mod.rs) | 自验签 HTTP OTA 下载引擎（`OtaResult`、`pull_verified`） |
+| [kernel/src/crypto/x509.rs](../kernel/src/crypto/x509.rs) | ASN.1 DER X.509 证书解析器（提取 Subject/Issuer CN、SAN DNS、有效期、`TBSCertificate` 原文、SPKI 算法/Ed25519 公钥、`signatureValue` 与 SHA-256 指纹） |
+| [kernel/src/ota/mod.rs](../kernel/src/ota/mod.rs) | 零信任自验签 HTTP OTA 引擎（SHA-256 + Ed25519 分离 `.sig` 签名校验、`/disk/ota_pub.key` 公钥配置与 `strict` 强制模式） |
 | [kernel/src/pkg/mod.rs](../kernel/src/pkg/mod.rs) | 跨平台应用包管理器（`10` 款 `CATALOG` 应用含 `google-chrome` 与 `wmos-qq`、支持 `/Applications/<Name>.app` + `/usr/share/applications/<id>.desktop` + `/Program Files/Google/Chrome/chrome.exe`、`/disk/apps.cfg` 持久化与 `.deb`/`.dmg`/`.pkg`/`.desktop`/`.AppImage`/`.exe`/`.msi` 安装） |
-| [kernel/src/shell.rs](../kernel/src/shell.rs) | 跨平台 POSIX `TerminalState`（管道/重定向/链式执行/`lsusb`/`audio`/`spawn`/`jobs`/`wait`/`kill`/`proctest`/`lscpu`/`smp [bench\|runq]`/`sched`/`blktest`/`curl`/`https`/`tls`/`auth`/`js`/`qq` 共 `138` 条命令、动态用户提示符与 `ShellAction::LockScreen`） |
+| [kernel/src/shell.rs](../kernel/src/shell.rs) | 跨平台 POSIX `TerminalState`（`MAX_INPUT_LEN = 256`，管道/重定向/`ca`/`ota`/`httpd auth\|token`/`qq e2ee`/`lsusb`/`audio`/`spawn`/`jobs`/`proctest`/`lscpu`/`smp`/`sched`/`blktest`/`curl`/`https`/`tls`/`auth`/`js` 共 `139` 条命令） |
 | [kernel/src/task/mod.rs](../kernel/src/task/mod.rs) | 3 任务硬件定时器优先级抢占调度器（`TaskPriority::{Critical=60ms, Normal=30ms, Idle=10ms}`、`on_timer_irq`、`set_preempt_enabled`、`PreemptStats`）、`global_asm!` 上下文切换与软件看门狗（`WdtStats`、`wdt_kick`） |
 | [kernel/src/user/mod.rs](../kernel/src/user/mod.rs) | 用户态子系统导出：`elf`、`js`、`proc` |
 | [kernel/src/user/proc.rs](../kernel/src/user/proc.rs) | POSIX Ring-3 进程控制表（最多 `32` 项 `PID`/`PPID`/`UID`/`GID`/`CPU`/退出码/stdout，支持父子嵌套派生 `spawn_path_sync`、`wait_child` 与 `kill_pid`） |
@@ -708,32 +711,44 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - 优先探测 Intel HDA（`class=0x04, subclass=0x03`，映射 BAR0 至 `0xFFFF_B009_0000_0000`）并兼容 Intel ICH AC97（`0x04:0x01`）；执行 `GCTL.CRST` 复位、`STATESTS` Codec 探测与单页 4 KiB CORB/RIRB 动词环初始化（对 QEMU `hda-codec` 静默忽略的可选 SET 动词采用分层轮询上限并自动与硬件 `RIRBWP` 重同步），自动查询 Codec Vendor ID 与 AFG/DAC/Pin 节点并配置 `48 kHz 16-bit Stereo` Stream Tag 1。
   - 使用 64 项纯整数四分之一正弦表 `SINE_Q64`（零浮点）合成带平滑淡出包络的纯音与三和弦提示音，通过 4 项 BDL（16 KiB）直接写入硬件 Output Stream Descriptor 启动真实 DMA 播放，提供 `audio [info|beep|chime|vol <0..100>|mute|unmute]`（共 `138` 条命令，`sw_vers` 升至 `21.0.0` / `26M2100`），并在 Activity Monitor 实时显示 `USB/Aud` 状态。
 
+### 5.24 企业级零信任安全体系：Ed25519、WebPKI CA、签名 OTA、QQ E2EE 与 HMAC 控制面（`v22.0.0`）
+
+- **纯 Rust `#![no_std]` SHA-512 + RFC 8032 Ed25519 数字签名（[crypto/sha512.rs](../kernel/src/crypto/sha512.rs), [crypto/ed25519.rs](../kernel/src/crypto/ed25519.rs), [main.rs](../kernel/src/main.rs)）**：
+  - 零外部依赖、零浮点实现 FIPS 180-4 SHA-512 与 RFC 8032 Ed25519（5-limb radix-$2^{51}$ GF($2^{255}-19$) 域算术、扩展扭曲爱德华兹点坐标统一加法与 576 位标量模 $L$ 约减），开机运行官方 §7.1 测试向量及篡改拒绝校验并输出 `[wmos] crypto ed25519 selftest ok`（必检启动标记扩至 `41` 项）。
+- **商业 WebPKI 根 CA 信任库与 TLS 1.3 Ed25519 证书链/握手验签（[crypto/ca.rs](../kernel/src/crypto/ca.rs), [crypto/x509.rs](../kernel/src/crypto/x509.rs), [net/tls.rs](../kernel/src/net/tls.rs), [gfx/browser.rs](../kernel/src/gfx/browser.rs)）**：
+  - 内置 4 枚主流 WebPKI 根 CA（ISRG Root X1、DigiCert Global Root G2、GTS Root R1、GlobalSign Root CA）并支持通过 `ca add/rm/list/verify` 持久化企业自定义根证书及 Ed25519 公钥至 `/disk/ca_roots.cfg`。
+  - `net/tls.rs` 完整解析多证书 `Certificate` 链，对 Ed25519 签发证书执行真实 `TBSCertificate` 密码学验签，并在 `CertificateVerify` (`0x0807`) 阶段按 RFC 8446 §4.4.3 校验服务端握手签名，分级判定 `TrustLevel::{Pinned, VerifiedCa, Tofu}`；Chrome 地址栏自动升级为翡翠绿 `TLS 1.3 CA` 徽章与证书链详情卡。
+- **Ed25519 防篡改签名 OTA、QQ X25519/ChaCha20 E2EE 与零信任 `:8080` 控制面（[ota/mod.rs](../kernel/src/ota/mod.rs), [net/chat.rs](../kernel/src/net/chat.rs), [gfx/chat.rs](../kernel/src/gfx/chat.rs), [net/httpd.rs](../kernel/src/net/httpd.rs), [tools/wmos_agent_sdk.py](../tools/wmos_agent_sdk.py), [tools/wmos_chat_relay.py](../tools/wmos_chat_relay.py)）**：
+  - `ota` 新增 `ota status|pubkey <64-hex>|strict <on|off>`（持久化 `/disk/ota_pub.key`），拉取 `<path>.sig` 与 OpenSSL Ed25519 互通验签并在篡改签名时强制拒收（`[wmos] ota ed25519 tamper rejected`）。
+  - `WMOS QQ` 复用 `x25519` + `hkdf_extract/expand` + `chacha20::seal/open` 实现 `E2EE:<24-hex-nonce>:<hex-ct+tag>` 端到端加密（`qq e2ee on|off|key|status` 与聊窗顶部可点击翡翠绿 `[E2EE]` 开关），中继服务器仅转发不透明密文。
+  - `:8080` 嵌入式 HTTP/1.1 API 新增 `httpd token <secret>` 与 `httpd auth on|off`，对 `/api/agent`、`/api/files`、`/api/audit` 强制校验常量时间 `X-WMOS-Auth: hmac-sha256=<hex>`（未授权返回 `401 Unauthorized` 并记 `[wmos] httpd auth deny`），同步升级 `tools/wmos_agent_sdk.py --auth-token`（命令总数增至 `139`，`sw_vers` 升至 `22.0.0` / `26M2200`）。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
 
 - **CI 与自动发布工作流（[.github/workflows/build.yml](../.github/workflows/build.yml)）**：
-  - 在 `ubuntu-latest` 安装 `openssl` 并由 `scripts/build-images.sh` 从源码构建纯 `x86-64-v1` `musl-1.2.5` 与官方 QuickJS Ring-3 ELF64（`dist/qjs.elf` + `objdump` ISA 校验），执行 `py_compile` 与 `./scripts/verify-qemu.sh`，上传 `qemu-bios.log`/`qemu-uefi.log`/`qemu-virtio.log` 与双预览图，并在 `v*` 标签自动发布 8 项 Release 资产。
+  - 在 `ubuntu-latest` 安装 `openssl` 并由 `scripts/build-images.sh` 从源码构建纯 `x86-64-v1` `musl-1.2.5`、官方 QuickJS Ring-3 ELF64（`dist/qjs.elf`）与 POSIX 多进程测试程序（`dist/proc_test.elf`），执行 `py_compile` 与 `./scripts/verify-qemu.sh`，上传日志与双预览图，并在 `v*` 标签自动发布 8 项 Release 资产。
 - **QEMU 4 阶段硬件与云端全链路校验（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
-  - **`[1/4]` Legacy BIOS**：校验全部 `40` 项启动标记（新增 `acpi madt`、`apic`、`smp`、`sched preempt`）且无 `PANIC`/`EXCEPTION`。
-  - **`[2/4]` UEFI (OVMF) Boot #1（`-smp 4` + AHCI + NVMe + VirtIO-Blk + xHCI USB 3.0 + Intel HDA + e1000 + OpenSSL TLS 1.3）**：实测 4 核 SMP 唤醒（`cpus=4/4`）、`lscpu`、`smp bench`、`smp runq`、`proctest`、`spawn`/`jobs`、`lsusb`（真实 `qemu-xhci` + `usb-storage` SuperSpeed + `usb-hub` 枚举）、`audio`（真实 `intel-hda` + `hda-duplex` 音量调节与 PCM DMA 播放）、`sched`、`blktest nvme|virtio|ahci`，叠加全套 TLS 1.3 HTTPS、PBKDF2 锁屏、FAT32 嵌套 LFN、Ring-3 QuickJS、QQ LAN/WAN 与 Kiosk 验证。
-  - **`[3/4]` UEFI (OVMF) Boot #2 冷重启持久化**：验证 `/disk/persist.txt`、嵌套长文件名 `/disk/projects/commercial_note.txt`、授权/壁纸/包/快捷方式冷重启恢复与 `hostfwd` Python SDK 冒烟测试。
-  - **`[4/4]` Cloud/KVM VirtIO-Only Boot（`-smp 2`，零 AHCI / 零 e1000）**：将 `wmos.img` 仅挂载于 `-device virtio-blk-pci`，网络仅挂载于 `-device virtio-net-pci`，端到端验证 `ahci ok disks=0`、`virtio-blk` 自动挂载 `/disk/` FAT32、`virtio-net` 完成真实 DHCP + ICMP `ping 10.0.2.2` 以及 2 核 `smp bench`。
+  - **`[1/4]` Legacy BIOS**：校验全部 `41` 项启动标记（含 `crypto ed25519 selftest ok`、`acpi madt`、`apic`、`smp`、`sched preempt`）且无 `PANIC`/`EXCEPTION`。
+  - **`[2/4]` UEFI (OVMF) Boot #1（`-smp 4` + AHCI + NVMe + VirtIO-Blk + xHCI USB 3.0 + Intel HDA + e1000 + OpenSSL Ed25519 CA TLS 1.3）**：实测 Ed25519 根 CA 与 `CertificateVerify` 验签（`ca verify` + Chrome `TLS 1.3 CA`）、Ed25519 OTA 合法放行与 1-bit 篡改拒收、QQ WAN `E2EE:` 零知识密文中继与端侧解密、4 核 SMP `smp bench`/`smp runq`、`proctest`/`spawn`/`jobs`、`lsusb`（`usb-storage` SuperSpeed + `usb-hub`）、`audio`（`intel-hda` PCM DMA）、`blktest nvme|virtio|ahci` 及 Kiosk 验证。
+  - **`[3/4]` UEFI (OVMF) Boot #2 冷重启持久化与零信任 `:8080`**：验证 `/disk/persist.txt`、嵌套 LFN、`/disk/ca_roots.cfg`（`ca list count=5`）冷重启恢复，以及 `httpd auth on` 拦截未签名请求（401）并放行 HMAC-SHA256 签名 `wmos_agent_sdk.py --auth-token --smoke-test`。
+  - **`[4/4]` Cloud/KVM VirtIO-Only Boot（`-smp 2`，零 AHCI / 零 e1000）**：仅挂载 `virtio-blk-pci` 与 `virtio-net-pci`，端到端验证 FAT32 挂载、DHCP + ICMP Ping 与 2 核 SMP 跑分。
 
 ---
 
 ## 7. 已知边界与后续演进路线
 
-### 当前已知边界（`v21.0.0`）
+### 当前已知边界（`v22.0.0`）
 
-- **外设与多媒体边界**：PCIe USB 3.0 xHCI 已实现控制器初始化、Event/Command Ring `NO_OP` 自检与完整 USB 设备描述符枚举（`ENABLE_SLOT`/`ADDRESS_DEVICE`/`GET_DESCRIPTOR`），Intel HDA 已实现 CORB/RIRB Codec 探测与 48 kHz 16-bit 立体声 PCM DMA 播放；USB HID 实时中断端点轮询（替代 PS/2 键鼠）与 USB Mass Storage Bulk-Only 块挂载可基于既有 xHCI 传输环增量扩展。
-- **零信任与密码学边界**：当前已具备 RFC 8446 TLS 1.3 + SHA-256 证书指纹钉扎与 SHA-256 OTA，尚未内置 WebPKI 根证书库、Ed25519 签名 OTA、QQ 端到端加密与零信任 `:8080` 认证（下一版本 `v22.0.0` 重点补齐）。
+- **外设与多媒体边界**：PCIe USB 3.0 xHCI 已实现控制器初始化、Event/Command Ring `NO_OP` 自检与多速率设备枚举（SuperSpeed 5 Gbps / High / Full），Intel HDA 已实现 CORB/RIRB Codec 探测与 48 kHz 16-bit 立体声 PCM DMA 播放；USB HID 实时中断端点轮询与 USB Mass Storage Bulk-Only 块挂载可基于既有 xHCI 传输环增量扩展。
+- **密码学与浏览器边界**：已内置纯 Rust `#![no_std]` SHA-256/512、Ed25519、X25519、ChaCha20-Poly1305、AES-128-GCM、WebPKI 根 CA 库、Ed25519 X.509/TLS 1.3 证书链与握手验签、签名 OTA、QQ E2EE 及 HMAC-SHA256 `:8080` 认证；传统 RSA/ECDSA P-256 X.509 签名数学验签与 Chromium Blink/Skia 渲染引擎暂未引入裸机内核（公网 RSA/ECDSA 站点通过 WebPKI 根 CA 指纹链或 `tls pin` 指纹钉扎保障信任）。
 
 ### 后续演进路线
 
-- **第 1 梯队（真正多进程 POSIX + Per-CPU 调度）**：引入 `fork`/`execve`/`waitpid`/`pipe`/Unix 套接字与跨核 Per-CPU 运行队列，支持多 Ring-3 应用并发运行与真正的多进程隔离。
-- **第 2 梯队（USB xHCI + 音频 + 磁盘 COW 沙箱）**：新增 USB 3.0 xHCI（实机键盘/鼠标/U 盘）、Intel HDA/AC97 音频与基于 FAT32 写时复制（Copy-on-Write）层的持久化沙箱工作区。
-- **第 3 梯队（WebPKI CA 包 + mTLS/Ed25519 + QQ E2EE）**：内置精简 Mozilla 根证书集、为 `:8080` 控制面与 OTA 引入 Ed25519 签名与 TLS 1.3，并为 `WMOS QQ` 复用 `crypto/x25519` + `crypto/chacha20` 叠加端到端加密。
+- **方向 A（USB 实时驱动与磁盘 COW 沙箱）**：在既有 xHCI 传输环上补齐 USB HID 键盘/鼠标中断端点与 USB Bulk-Only U 盘挂载，并为 AI Sandbox 引入基于 FAT32 的持久化写时复制（Copy-on-Write）工作区。
+- **方向 B（完整 RSA/P-256 验签与原生 mTLS `:8080`）**：补充大整数 RSA-PSS / ECDSA P-256 验签与服务端 TLS 1.3，将 `:8080` 控制面升级为双向 mTLS 传输加密。
+- **方向 C（真正抢占式 Ring-3 多任务时间片轮转）**：将当前 Ring-0 定时抢占与嵌套多进程表升级为完整 Ring-3 FXSAVE/FXRSTOR 异步抢占式多线程调度器与 Unix Domain Socket IPC。
 
 ---
 

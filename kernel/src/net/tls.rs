@@ -9,6 +9,8 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::arch::{cpu, rtc};
+use crate::crypto::ca;
+use crate::crypto::ed25519;
 use crate::crypto::hmac::{ct_eq, hkdf_expand_label, hkdf_extract, hmac_sha256};
 use crate::crypto::sha256::Sha256;
 use crate::crypto::x509::{self, X509Info};
@@ -52,14 +54,37 @@ impl TlsCipher {
     }
 }
 
+/// Classification of peer certificate trust established during the TLS 1.3 handshake.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TrustLevel {
+    Pinned,
+    VerifiedCa,
+    Tofu,
+}
+
+impl TrustLevel {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Pinned => "PINNED",
+            Self::VerifiedCa => "CA-VERIFIED",
+            Self::Tofu => "TOFU",
+        }
+    }
+}
+
 /// Summary metadata from a completed TLS 1.3 handshake.
 #[derive(Clone)]
 pub struct TlsSessionInfo {
     pub cipher: TlsCipher,
     pub cert: X509Info,
+    pub chain_len: usize,
     pub hostname_match: bool,
     pub time_valid: bool,
     pub pin_matched: Option<bool>,
+    pub trust_level: TrustLevel,
+    pub trusted_ca: Option<String>,
+    pub ed25519_sig_ok: bool,
+    pub cert_verify_ed25519_ok: bool,
 }
 
 /// Complete HTTPS/1.1 response with TLS 1.3 security metadata.
@@ -425,29 +450,74 @@ fn parse_server_hello(body: &[u8]) -> Result<(TlsCipher, [u8; 32]), &'static str
     Ok((cipher, pk))
 }
 
-fn parse_certificate_msg(body: &[u8]) -> Option<X509Info> {
+fn parse_certificate_chain(body: &[u8]) -> Vec<X509Info> {
+    let mut chain = Vec::new();
     if body.len() < 4 {
-        return None;
+        return chain;
     }
     let ctx_len = body[0] as usize;
-    let off = 1 + ctx_len;
+    let mut off = 1 + ctx_len;
     if body.len() < off + 3 {
-        return None;
+        return chain;
     }
     let list_len =
         ((body[off] as usize) << 16) | ((body[off + 1] as usize) << 8) | (body[off + 2] as usize);
-    let cert_off = off + 3;
-    if list_len < 3 || body.len() < cert_off + 3 {
-        return None;
+    off += 3;
+    let list_end = (off + list_len).min(body.len());
+
+    while off + 3 <= list_end && chain.len() < 6 {
+        let cert_len =
+            ((body[off] as usize) << 16) | ((body[off + 1] as usize) << 8) | (body[off + 2] as usize);
+        off += 3;
+        if cert_len == 0 || off + cert_len > list_end {
+            break;
+        }
+        chain.push(x509::parse_der(&body[off..off + cert_len]));
+        off += cert_len;
+        if off + 2 > list_end {
+            break;
+        }
+        let ext_len = u16::from_be_bytes([body[off], body[off + 1]]) as usize;
+        off += 2;
+        if off + ext_len > list_end {
+            break;
+        }
+        off += ext_len;
     }
-    let cert_len = ((body[cert_off] as usize) << 16)
-        | ((body[cert_off + 1] as usize) << 8)
-        | (body[cert_off + 2] as usize);
-    let der_start = cert_off + 3;
-    if cert_len == 0 || body.len() < der_start + cert_len {
-        return None;
+    chain
+}
+
+fn verify_tls13_cert_verify_ed25519(
+    leaf: &X509Info,
+    transcript_hash: &[u8; 32],
+    cv_body: &[u8],
+) -> Result<bool, &'static str> {
+    if cv_body.len() < 4 {
+        return Ok(false);
     }
-    Some(x509::parse_der(&body[der_start..der_start + cert_len]))
+    let alg = u16::from_be_bytes([cv_body[0], cv_body[1]]);
+    let sig_len = u16::from_be_bytes([cv_body[2], cv_body[3]]) as usize;
+    if alg != 0x0807 || sig_len != 64 || cv_body.len() < 4 + 64 {
+        return Ok(false);
+    }
+    let Some(pk) = leaf.ed25519_pubkey else {
+        return Ok(false);
+    };
+    let mut sig = [0u8; 64];
+    sig.copy_from_slice(&cv_body[4..68]);
+
+    // RFC 8446 §4.4.3 server CertificateVerify signed content
+    let mut content = Vec::with_capacity(64 + 34 + 32);
+    for _ in 0..64 {
+        content.push(0x20);
+    }
+    content.extend_from_slice(b"TLS 1.3, server CertificateVerify\0");
+    content.extend_from_slice(transcript_hash);
+
+    if !ed25519::verify(&pk, &content, &sig) {
+        return Err("TLS 1.3 Ed25519 CertificateVerify signature invalid");
+    }
+    Ok(true)
 }
 
 fn read_tls_record(stream: &mut TcpStream, timeout_ticks: u64) -> Result<([u8; 5], Vec<u8>), &'static str> {
@@ -562,7 +632,8 @@ impl TlsStream {
 
         // Receive encrypted server handshake flight (EncryptedExtensions, Certificate, CertificateVerify, Finished)
         let mut enc_hs_buf = Vec::new();
-        let mut cert_info: Option<X509Info> = None;
+        let mut cert_chain: Vec<X509Info> = Vec::new();
+        let mut cert_verify_ed25519_ok = false;
         let mut got_server_finished = false;
 
         while !got_server_finished {
@@ -599,7 +670,20 @@ impl TlsStream {
                 let msg_bytes: Vec<u8> = enc_hs_buf.drain(..4 + msg_len).collect();
 
                 if msg_type == 0x0B {
-                    cert_info = parse_certificate_msg(&msg_bytes[4..]);
+                    cert_chain = parse_certificate_chain(&msg_bytes[4..]);
+                    transcript.update(&msg_bytes);
+                } else if msg_type == 0x0F {
+                    if let Some(leaf) = cert_chain.first() {
+                        let t_before_cv = transcript.clone().finalize();
+                        match verify_tls13_cert_verify_ed25519(leaf, &t_before_cv, &msg_bytes[4..])
+                        {
+                            Ok(ok) => cert_verify_ed25519_ok = ok,
+                            Err(e) => {
+                                tcp.close();
+                                return Err(e);
+                            }
+                        }
+                    }
                     transcript.update(&msg_bytes);
                 } else if msg_type == 0x14 {
                     if msg_len != 32 {
@@ -621,13 +705,20 @@ impl TlsStream {
             }
         }
 
-        let cert = cert_info.unwrap_or_else(|| X509Info {
+        let chain_trust = ca::verify_chain(&cert_chain);
+        let chain_len = chain_trust.chain_len;
+        let cert = cert_chain.into_iter().next().unwrap_or_else(|| X509Info {
             subject_cn: String::from("(none)"),
             issuer_cn: String::from("(none)"),
             san_dns: Vec::new(),
             not_before_unix: None,
             not_after_unix: None,
             fingerprint_sha256: String::new(),
+            pubkey_alg: String::from("Unknown"),
+            ed25519_pubkey: None,
+            sig_alg_ed25519: false,
+            tbs_der: Vec::new(),
+            sig_bytes: Vec::new(),
         });
 
         let pin_matched = if let Some(expected_pin) = lookup_pin(host) {
@@ -639,6 +730,14 @@ impl TlsStream {
             Some(true)
         } else {
             None
+        };
+
+        let trust_level = if pin_matched == Some(true) {
+            TrustLevel::Pinned
+        } else if chain_trust.trusted {
+            TrustLevel::VerifiedCa
+        } else {
+            TrustLevel::Tofu
         };
 
         // Derive Application Traffic Keys (RFC 8446 §7.1)
@@ -675,10 +774,14 @@ impl TlsStream {
         let time_valid = cert.is_valid_at(rtc::unix_timestamp());
 
         serial_println!(
-            "[wmos] tls13 handshake ok host={} cipher={} cn={} fp={}",
+            "[wmos] tls13 handshake ok host={} cipher={} cn={} trust={} chain={} ed25519_ca={} ed25519_cv={} fp={}",
             host,
             cipher.name(),
             if cert.subject_cn.is_empty() { "-" } else { cert.subject_cn.as_str() },
+            trust_level.as_str(),
+            chain_len,
+            chain_trust.sig_verified_ed25519,
+            cert_verify_ed25519_ok,
             if cert.fingerprint_sha256.len() >= 16 {
                 &cert.fingerprint_sha256[..16]
             } else {
@@ -693,9 +796,14 @@ impl TlsStream {
             info: TlsSessionInfo {
                 cipher,
                 cert,
+                chain_len,
                 hostname_match,
                 time_valid,
                 pin_matched,
+                trust_level,
+                trusted_ca: chain_trust.matched_ca,
+                ed25519_sig_ok: chain_trust.sig_verified_ed25519,
+                cert_verify_ed25519_ok,
             },
             peer_closed: false,
         })
@@ -822,7 +930,7 @@ pub fn https_get_with_meta(
             format!("{}:{}", host, port)
         };
         let req = format!(
-            "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: WMOS-Chrome/18.0 (QuickJS ES2023; TLS 1.3)\r\nAccept: text/html,application/json,*/*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+            "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: WMOS-Chrome/22.0 (QuickJS ES2023; Zero-Trust TLS 1.3)\r\nAccept: text/html,application/json,*/*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
             path, host_hdr
         );
         tls.write_all(req.as_bytes())?;

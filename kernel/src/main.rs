@@ -67,7 +67,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v21.0.0)");
+    serial_println!("[wmos] boot ok (v22.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -155,8 +155,9 @@ pub extern "C" fn kmain() -> ! {
 
     assert!(crypto::sha256::self_test(), "SHA-256 self-test failed");
     serial_println!("[wmos] sha256 self-test ok");
-    assert!(crypto::self_test_all(), "TLS 1.3 crypto suite self-test failed");
+    assert!(crypto::self_test_all(), "TLS 1.3 / Ed25519 crypto suite self-test failed");
     serial_println!("[wmos] crypto tls13 selftest ok");
+    serial_println!("[wmos] crypto ed25519 selftest ok");
 
     let rtc_now = arch::rtc::read();
     serial_println!(
@@ -253,6 +254,8 @@ pub extern "C" fn kmain() -> ! {
     }
     auth::init();
     net::tls::load_pins_from_disk();
+    crypto::ca::load_from_disk();
+    ota::load_config_from_disk();
 
     task::init();
     assert!(task::total_switches() >= 2, "Scheduler self-test failed");

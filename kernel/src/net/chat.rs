@@ -7,6 +7,7 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
 
 use crate::arch::{pit, rtc};
+use crate::crypto::{chacha20, csprng_fill, ed25519, hmac, sha256, x25519};
 use crate::fs;
 use crate::license;
 use crate::net;
@@ -109,6 +110,7 @@ pub struct ChatMessage {
     pub scope: TransportScope,
     pub is_self: bool,
     pub is_nudge: bool,
+    pub encrypted: bool,
     pub hh: u8,
     pub mm: u8,
 }
@@ -123,6 +125,7 @@ pub struct ChatSnapshot {
     pub wan_port: u16,
     pub wan_server_name: String,
     pub wan_rtt_ms: u64,
+    pub e2ee_enabled: bool,
     pub peers: Vec<ChatPeer>,
     pub messages: Vec<ChatMessage>,
     pub unread: Vec<(String, usize)>,
@@ -169,6 +172,8 @@ struct ChatState {
     wan_port: u16,
     wan_server_name: String,
     wan: WanTcpConn,
+    e2ee_enabled: bool,
+    e2ee_passphrase: String,
     peers: Vec<ChatPeer>,
     messages: Vec<ChatMessage>,
     unread: Vec<(String, usize)>,
@@ -186,6 +191,8 @@ impl ChatState {
             wan_port: DEFAULT_WAN_PORT,
             wan_server_name: String::new(),
             wan: WanTcpConn::empty(),
+            e2ee_enabled: false,
+            e2ee_passphrase: String::new(),
             peers: Vec::new(),
             messages: Vec::new(),
             unread: Vec::new(),
@@ -237,6 +244,135 @@ impl Drop for LockGuard<'_> {
     fn drop(&mut self) {
         self.lock.locked.store(false, Ordering::Release);
     }
+}
+
+const DEFAULT_E2EE_PASSPHRASE: &str = "wmos-zero-trust-room";
+
+fn derive_e2ee_key(passphrase: &str, channel: &str) -> [u8; 32] {
+    let secret = if passphrase.is_empty() {
+        DEFAULT_E2EE_PASSPHRASE
+    } else {
+        passphrase
+    };
+    let mut h_priv = sha256::Sha256::new();
+    h_priv.update(b"WMOS-QQ-E2EE-PRIV:");
+    h_priv.update(secret.as_bytes());
+    h_priv.update(b":");
+    h_priv.update(channel.as_bytes());
+    let priv_a = h_priv.finalize();
+
+    let mut h_peer = sha256::Sha256::new();
+    h_peer.update(b"WMOS-QQ-E2EE-PEER:");
+    h_peer.update(secret.as_bytes());
+    h_peer.update(b":");
+    h_peer.update(channel.as_bytes());
+    let priv_b = h_peer.finalize();
+
+    let pub_b = x25519::x25519_base(&priv_b);
+    let shared = x25519::x25519(&priv_a, &pub_b);
+    let prk = hmac::hkdf_extract(b"wmos-qq-e2ee-v22", &shared);
+    let okm = hmac::hkdf_expand(&prk, channel.as_bytes(), 32);
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&okm[..32]);
+    key
+}
+
+fn parse_hex_vec(s: &str) -> Option<Vec<u8>> {
+    let t = s.trim();
+    if t.is_empty() || (t.len() & 1) != 0 {
+        return None;
+    }
+    let bytes = t.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for i in (0..bytes.len()).step_by(2) {
+        let hi = match bytes[i] {
+            b'0'..=b'9' => bytes[i] - b'0',
+            b'a'..=b'f' => bytes[i] - b'a' + 10,
+            b'A'..=b'F' => bytes[i] - b'A' + 10,
+            _ => return None,
+        };
+        let lo = match bytes[i + 1] {
+            b'0'..=b'9' => bytes[i + 1] - b'0',
+            b'a'..=b'f' => bytes[i + 1] - b'a' + 10,
+            b'A'..=b'F' => bytes[i + 1] - b'A' + 10,
+            _ => return None,
+        };
+        out.push((hi << 4) | lo);
+    }
+    Some(out)
+}
+
+fn e2ee_encrypt(passphrase: &str, channel: &str, plaintext: &str) -> String {
+    let key = derive_e2ee_key(passphrase, channel);
+    let mut nonce = [0u8; 12];
+    csprng_fill(&mut nonce);
+    let ct_with_tag = chacha20::seal(&key, &nonce, channel.as_bytes(), plaintext.as_bytes());
+    format!(
+        "E2EE:{}:{}",
+        ed25519::hex_encode(&nonce),
+        ed25519::hex_encode(&ct_with_tag)
+    )
+}
+
+fn e2ee_try_decrypt(passphrase: &str, channel: &str, wire: &str) -> Option<Result<String, &'static str>> {
+    let rest = wire.strip_prefix("E2EE:")?;
+    let Some((nonce_hex, ct_hex)) = rest.split_once(':') else {
+        return Some(Err("Malformed E2EE envelope"));
+    };
+    let Some(nonce) = ed25519::parse_hex::<12>(nonce_hex) else {
+        return Some(Err("Malformed E2EE nonce"));
+    };
+    let Some(ct_with_tag) = parse_hex_vec(ct_hex) else {
+        return Some(Err("Malformed E2EE ciphertext"));
+    };
+    let key = derive_e2ee_key(passphrase, channel);
+    match chacha20::open(&key, &nonce, channel.as_bytes(), &ct_with_tag) {
+        Ok(pt) => Some(Ok(String::from_utf8_lossy(&pt).into_owned())),
+        Err(e) => Some(Err(e)),
+    }
+}
+
+/// Enables or disables X25519 + ChaCha20-Poly1305 End-to-End Encryption for WMOS QQ.
+pub fn set_e2ee(on: bool) {
+    {
+        let mut guard = LockGuard::acquire(&CHAT);
+        guard.get_mut().e2ee_enabled = on;
+    }
+    DIRTY.store(true, Ordering::Release);
+    serial_println!("[wmos] qq e2ee={}", if on { "on" } else { "off" });
+}
+
+/// Returns whether WMOS QQ End-to-End Encryption is currently active.
+pub fn is_e2ee_enabled() -> bool {
+    let mut guard = LockGuard::acquire(&CHAT);
+    guard.get_mut().e2ee_enabled
+}
+
+/// Updates the shared X25519 E2EE room passphrase and returns a 16-hex key fingerprint.
+pub fn set_e2ee_key(passphrase: &str) -> Result<String, &'static str> {
+    let clean = passphrase.trim();
+    if clean.len() < 4 || clean.len() > 64 {
+        return Err("Passphrase length must be 4..64 characters");
+    }
+    {
+        let mut guard = LockGuard::acquire(&CHAT);
+        guard.get_mut().e2ee_passphrase = String::from(clean);
+    }
+    let key = derive_e2ee_key(clean, ROOM_WAN_WORLD);
+    let fp = sha256::hex(&key);
+    serial_println!("[wmos] qq e2ee key set fp={}", &fp[..16]);
+    Ok(String::from(&fp[..16]))
+}
+
+/// Returns the 16-hex SHA-256 fingerprint of the current `#world` X25519 E2EE session key.
+pub fn e2ee_key_fp() -> String {
+    let pass = {
+        let mut guard = LockGuard::acquire(&CHAT);
+        guard.get_mut().e2ee_passphrase.clone()
+    };
+    let key = derive_e2ee_key(&pass, ROOM_WAN_WORLD);
+    let fp = sha256::hex(&key);
+    String::from(&fp[..16])
 }
 
 fn sanitize_field(s: &str, max_len: usize) -> String {
@@ -456,6 +592,8 @@ pub fn init() {
         st.wan_port = wan_port;
         st.wan_server_name = String::new();
         st.wan = WanTcpConn::empty();
+        st.e2ee_enabled = false;
+        st.e2ee_passphrase = String::from(DEFAULT_E2EE_PASSPHRASE);
         st.peers.clear();
         st.messages.clear();
         st.unread.clear();
@@ -468,6 +606,7 @@ pub fn init() {
                 scope: TransportScope::System,
                 is_self: false,
                 is_nudge: false,
+                encrypted: false,
                 hh,
                 mm,
             },
@@ -482,6 +621,7 @@ pub fn init() {
                 scope: TransportScope::System,
                 is_self: false,
                 is_nudge: false,
+                encrypted: false,
                 hh,
                 mm,
             },
@@ -526,6 +666,7 @@ pub fn snapshot() -> ChatSnapshot {
         wan_port: st.wan_port,
         wan_server_name: st.wan_server_name.clone(),
         wan_rtt_ms: st.wan.rtt_ms,
+        e2ee_enabled: st.e2ee_enabled,
         peers: st.peers.clone(),
         messages: st.messages.clone(),
         unread: st.unread.clone(),
@@ -653,12 +794,22 @@ pub fn lan_send_group(text: &str) -> Result<(), &'static str> {
     if clean.is_empty() {
         return Err("Message is empty");
     }
-    let (uin, nick) = {
+    let (uin, nick, e2ee_on, e2ee_pass) = {
         let mut guard = LockGuard::acquire(&CHAT);
         let st = guard.get_mut();
-        (st.my_uin.clone(), st.my_nick.clone())
+        (
+            st.my_uin.clone(),
+            st.my_nick.clone(),
+            st.e2ee_enabled,
+            st.e2ee_passphrase.clone(),
+        )
     };
-    let pkt = format!("WMOSQQ|1|GRP|{}|{}|{}|{}", uin, nick, ROOM_LAN_HALL, clean);
+    let wire = if e2ee_on {
+        e2ee_encrypt(&e2ee_pass, ROOM_LAN_HALL, &clean)
+    } else {
+        clean.clone()
+    };
+    let pkt = format!("WMOSQQ|1|GRP|{}|{}|{}|{}", uin, nick, ROOM_LAN_HALL, wire);
     send_lan_packet_fanout(pkt.as_bytes())?;
 
     let (hh, mm, _) = now_hms();
@@ -673,6 +824,7 @@ pub fn lan_send_group(text: &str) -> Result<(), &'static str> {
                 scope: TransportScope::Lan,
                 is_self: true,
                 is_nudge: false,
+                encrypted: e2ee_on,
                 hh,
                 mm,
             },
@@ -680,7 +832,12 @@ pub fn lan_send_group(text: &str) -> Result<(), &'static str> {
         );
     }
     append_history_line(ROOM_LAN_HALL, TransportScope::Lan, &nick, &clean);
-    serial_println!("[wmos] qq lan send room={} len={}", ROOM_LAN_HALL, clean.len());
+    serial_println!(
+        "[wmos] qq lan send room={} len={} e2ee={}",
+        ROOM_LAN_HALL,
+        clean.len(),
+        e2ee_on
+    );
     Ok(())
 }
 
@@ -693,7 +850,7 @@ pub fn lan_send_dm(dst_ip: [u8; 4], peer_uin: Option<&str>, text: &str) -> Resul
     if clean.is_empty() {
         return Err("Message is empty");
     }
-    let (uin, nick, channel) = {
+    let (uin, nick, channel, e2ee_on, e2ee_pass) = {
         let mut guard = LockGuard::acquire(&CHAT);
         let st = guard.get_mut();
         let ch = if let Some(pu) = peer_uin {
@@ -703,9 +860,20 @@ pub fn lan_send_dm(dst_ip: [u8; 4], peer_uin: Option<&str>, text: &str) -> Resul
         } else {
             format!("{}.{}.{}.{}", dst_ip[0], dst_ip[1], dst_ip[2], dst_ip[3])
         };
-        (st.my_uin.clone(), st.my_nick.clone(), ch)
+        (
+            st.my_uin.clone(),
+            st.my_nick.clone(),
+            ch,
+            st.e2ee_enabled,
+            st.e2ee_passphrase.clone(),
+        )
     };
-    let pkt = format!("WMOSQQ|1|DM|{}|{}|{}|{}", uin, nick, channel, clean);
+    let wire = if e2ee_on {
+        e2ee_encrypt(&e2ee_pass, &channel, &clean)
+    } else {
+        clean.clone()
+    };
+    let pkt = format!("WMOSQQ|1|DM|{}|{}|{}|{}", uin, nick, channel, wire);
     net::send_udp(dst_ip, LAN_UDP_PORT, LAN_UDP_PORT, pkt.as_bytes())?;
 
     let (hh, mm, _) = now_hms();
@@ -720,6 +888,7 @@ pub fn lan_send_dm(dst_ip: [u8; 4], peer_uin: Option<&str>, text: &str) -> Resul
                 scope: TransportScope::Lan,
                 is_self: true,
                 is_nudge: false,
+                encrypted: e2ee_on,
                 hh,
                 mm,
             },
@@ -799,6 +968,7 @@ pub(crate) fn on_lan_udp_packet(src_ip: [u8; 4], _src_port: u16, payload: &[u8])
                             scope: TransportScope::System,
                             is_self: false,
                             is_nudge: false,
+                            encrypted: false,
                             hh,
                             mm,
                         },
@@ -833,6 +1003,7 @@ pub(crate) fn on_lan_udp_packet(src_ip: [u8; 4], _src_port: u16, payload: &[u8])
                             scope: TransportScope::System,
                             is_self: false,
                             is_nudge: false,
+                            encrypted: false,
                             hh,
                             mm,
                         },
@@ -856,22 +1027,33 @@ pub(crate) fn on_lan_udp_packet(src_ip: [u8; 4], _src_port: u16, payload: &[u8])
                     Some(src_ip),
                 );
                 if !text.is_empty() {
+                    let (final_text, is_enc, dec_ok) =
+                        match e2ee_try_decrypt(&st.e2ee_passphrase, room, text) {
+                            Some(Ok(plain)) => (plain, true, true),
+                            Some(Err(_)) => (String::from("[E2EE decrypt failed]"), false, false),
+                            None => (String::from(text), false, false),
+                        };
                     push_msg_locked(
                         st,
                         ChatMessage {
                             channel: String::from(room),
                             from_nick: String::from(from_nick),
-                            text: String::from(text),
+                            text: final_text.clone(),
                             scope: TransportScope::Lan,
                             is_self: false,
                             is_nudge: false,
+                            encrypted: is_enc,
                             hh,
                             mm,
                         },
                         true,
                     );
-                    hist_entry = Some((String::from(room), String::from(from_nick), String::from(text)));
-                    log_line = Some(format!("[wmos] qq lan recv {}@{} ok", from_nick, room));
+                    hist_entry = Some((String::from(room), String::from(from_nick), final_text));
+                    log_line = Some(if dec_ok {
+                        format!("[wmos] qq e2ee decrypt ok channel={} from={}", room, from_nick)
+                    } else {
+                        format!("[wmos] qq lan recv {}@{} ok", from_nick, room)
+                    });
                 }
             }
             "DM" => {
@@ -886,15 +1068,22 @@ pub(crate) fn on_lan_udp_packet(src_ip: [u8; 4], _src_port: u16, payload: &[u8])
                     Some(src_ip),
                 );
                 if !text.is_empty() {
+                    let (final_text, is_enc, dec_ok) =
+                        match e2ee_try_decrypt(&st.e2ee_passphrase, from_uin, text) {
+                            Some(Ok(plain)) => (plain, true, true),
+                            Some(Err(_)) => (String::from("[E2EE decrypt failed]"), false, false),
+                            None => (String::from(text), false, false),
+                        };
                     push_msg_locked(
                         st,
                         ChatMessage {
                             channel: String::from(from_uin),
                             from_nick: String::from(from_nick),
-                            text: String::from(text),
+                            text: final_text.clone(),
                             scope: TransportScope::Lan,
                             is_self: false,
                             is_nudge: false,
+                            encrypted: is_enc,
                             hh,
                             mm,
                         },
@@ -902,10 +1091,14 @@ pub(crate) fn on_lan_udp_packet(src_ip: [u8; 4], _src_port: u16, payload: &[u8])
                     );
                     st.pending_toast = Some((
                         format!("QQ LAN - {}", from_nick),
-                        String::from(text),
+                        final_text.clone(),
                     ));
-                    hist_entry = Some((String::from(from_uin), String::from(from_nick), String::from(text)));
-                    log_line = Some(format!("[wmos] qq lan dm recv {} ok", from_nick));
+                    hist_entry = Some((String::from(from_uin), String::from(from_nick), final_text));
+                    log_line = Some(if dec_ok {
+                        format!("[wmos] qq e2ee decrypt ok channel={} from={}", from_uin, from_nick)
+                    } else {
+                        format!("[wmos] qq lan dm recv {} ok", from_nick)
+                    });
                 }
             }
             "NUDGE" => {
@@ -920,6 +1113,7 @@ pub(crate) fn on_lan_udp_packet(src_ip: [u8; 4], _src_port: u16, payload: &[u8])
                         scope: TransportScope::Lan,
                         is_self: false,
                         is_nudge: true,
+                        encrypted: false,
                         hh,
                         mm,
                     },
@@ -1154,12 +1348,18 @@ pub fn wan_send_message(target: &str, text: &str) -> Result<(), &'static str> {
     if clean_target.is_empty() || clean_text.is_empty() {
         return Err("Target or message is empty");
     }
-    wan_send_line(&format!("MSG {} {}", clean_target, clean_text))?;
-
-    let nick = {
+    let (nick, e2ee_on, e2ee_pass) = {
         let mut guard = LockGuard::acquire(&CHAT);
-        guard.get_mut().my_nick.clone()
+        let st = guard.get_mut();
+        (st.my_nick.clone(), st.e2ee_enabled, st.e2ee_passphrase.clone())
     };
+    let wire_text = if e2ee_on {
+        e2ee_encrypt(&e2ee_pass, &clean_target, &clean_text)
+    } else {
+        clean_text.clone()
+    };
+    wan_send_line(&format!("MSG {} {}", clean_target, wire_text))?;
+
     let (hh, mm, _) = now_hms();
     {
         let mut guard = LockGuard::acquire(&CHAT);
@@ -1172,6 +1372,7 @@ pub fn wan_send_message(target: &str, text: &str) -> Result<(), &'static str> {
                 scope: TransportScope::Wan,
                 is_self: true,
                 is_nudge: false,
+                encrypted: e2ee_on,
                 hh,
                 mm,
             },
@@ -1179,7 +1380,12 @@ pub fn wan_send_message(target: &str, text: &str) -> Result<(), &'static str> {
         );
     }
     append_history_line(&clean_target, TransportScope::Wan, &nick, &clean_text);
-    serial_println!("[wmos] qq wan send target={} len={}", clean_target, clean_text.len());
+    serial_println!(
+        "[wmos] qq wan send target={} len={} e2ee={}",
+        clean_target,
+        clean_text.len(),
+        e2ee_on
+    );
     Ok(())
 }
 
@@ -1242,6 +1448,7 @@ pub fn send_nudge(channel: &str) -> Result<(), &'static str> {
                 scope,
                 is_self: true,
                 is_nudge: true,
+                encrypted: false,
                 hh,
                 mm,
             },
@@ -1293,6 +1500,7 @@ fn process_wan_line_locked(
                 scope: TransportScope::System,
                 is_self: false,
                 is_nudge: false,
+                encrypted: false,
                 hh,
                 mm,
             },
@@ -1323,21 +1531,39 @@ fn process_wan_line_locked(
             } else {
                 String::from(from_uin)
             };
+            let (final_text, is_enc, dec_log) =
+                match e2ee_try_decrypt(&st.e2ee_passphrase, &channel, text) {
+                    Some(Ok(plain)) => (
+                        plain.clone(),
+                        true,
+                        Some(format!("[wmos] qq e2ee decrypt ok channel={} text={}", channel, plain)),
+                    ),
+                    Some(Err(_)) => (
+                        String::from("[E2EE decrypt failed]"),
+                        false,
+                        Some(format!("[wmos] qq e2ee decrypt failed channel={}", channel)),
+                    ),
+                    None => (String::from(text), false, None),
+                };
             push_msg_locked(
                 st,
                 ChatMessage {
                     channel: channel.clone(),
                     from_nick: String::from(from_nick),
-                    text: String::from(text),
+                    text: final_text.clone(),
                     scope: TransportScope::Wan,
                     is_self: false,
                     is_nudge: false,
+                    encrypted: is_enc,
                     hh,
                     mm,
                 },
                 true,
             );
-            hist.push((channel.clone(), String::from(from_nick), String::from(text)));
+            hist.push((channel.clone(), String::from(from_nick), final_text));
+            if let Some(dl) = dec_log {
+                logs.push(dl);
+            }
             logs.push(format!("[wmos] qq wan recv {}@{} ok", from_nick, channel));
         }
     } else if let Some(rest) = trimmed.strip_prefix("NUDGE ") {
@@ -1356,6 +1582,7 @@ fn process_wan_line_locked(
                     scope: TransportScope::Wan,
                     is_self: false,
                     is_nudge: true,
+                    encrypted: false,
                     hh,
                     mm,
                 },
@@ -1376,6 +1603,7 @@ fn process_wan_line_locked(
                 scope: TransportScope::System,
                 is_self: false,
                 is_nudge: false,
+                encrypted: false,
                 hh,
                 mm,
             },

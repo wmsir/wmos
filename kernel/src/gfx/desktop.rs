@@ -1805,7 +1805,7 @@ impl DesktopState {
 
         // Top Sequoia lock screen date & large RTC clock
         let mut date_buf = StackBuf::<40>::new();
-        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v21.0.0", dt.year, dt.month, dt.day);
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v22.0.0", dt.year, dt.month, dt.day);
         self.fb.draw_str_centered_shadowed(
             0,
             h / 7,
@@ -3423,7 +3423,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v21.0.0 (x86_64 xHCI + HDA Audio)",
+        "OS      : wmos v22.0.0 (x86_64 Zero-Trust Ed25519)",
         pal.text_primary,
     );
     y += line_step;
@@ -3646,7 +3646,7 @@ fn render_system_info_content(
 
     let checklist: [(&str, Color); 3] = [
         ("[OK] Kernel  : GDT/IDT/PMM/VMM/Heap/WDT", color::TERM_GREEN),
-        ("[OK] Security: TLS 1.3 + PBKDF2 Auth + FAT32 LFN", color::TERM_GREEN),
+        ("[OK] Security: Zero-Trust Ed25519 + WebPKI CA + TLS 1.3 + QQ E2EE", color::TERM_GREEN),
         ("[OK] Runtime : QuickJS ES2023 + Chrome + QQ", color::TERM_GREEN),
     ];
     for &(item, col) in &checklist {

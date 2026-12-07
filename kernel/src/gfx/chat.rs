@@ -36,6 +36,7 @@ enum ClickTarget {
     ToggleWanBar,
     SelectChannel(String),
     ScanLan,
+    ToggleE2ee,
     ToggleWanConnect,
     FocusWanInput,
     FocusMsgInput,
@@ -339,6 +340,16 @@ impl ChatApp {
                 }
                 (true, ChatAction::None)
             }
+            ClickTarget::ToggleE2ee => {
+                let next = !chat::is_e2ee_enabled();
+                chat::set_e2ee(next);
+                self.status_hint = String::from(if next {
+                    i18n::tr("E2EE ON (X25519+ChaCha20)", "端到端加密已开启")
+                } else {
+                    i18n::tr("E2EE OFF (Plaintext)", "端到端加密已关闭")
+                });
+                (true, ChatAction::None)
+            }
             ClickTarget::ToggleWanConnect => {
                 let snap = chat::snapshot();
                 if snap.wan_state == WanState::Connected {
@@ -621,15 +632,38 @@ impl ChatApp {
         let wan_btn_w = (font::text_width(wan_btn_lbl) + 14).max(46);
         let scan_btn_lbl = i18n::tr("Scan", "扫局域网");
         let scan_btn_w = (font::text_width(scan_btn_lbl) + 14).max(46);
+        let e2ee_btn_lbl = if snap.e2ee_enabled { "E2EE" } else { "Plain" };
+        let e2ee_btn_w = (font::text_width(e2ee_btn_lbl) + 12).max(42);
 
         let wan_btn_x = rx + rw.saturating_sub(wan_btn_w + 8);
         let scan_btn_x = wan_btn_x.saturating_sub(scan_btn_w + 6);
+        let e2ee_btn_x = scan_btn_x.saturating_sub(e2ee_btn_w + 6);
         let btn_y = oy + 7;
         let btn_h = 22usize;
 
-        let title_max_w = scan_btn_x.saturating_sub(rx + 14);
+        let title_max_w = e2ee_btn_x.saturating_sub(rx + 14);
         fb.draw_str_clipped(rx + 10, oy + 6, title_max_w, &ch_title, pal.text_primary, None);
         fb.draw_str_clipped(rx + 10, oy + 21, title_max_w, &ch_sub, sub_col, None);
+
+        // E2EE Toggle Pill
+        let e2ee_bg = if snap.e2ee_enabled {
+            Color::rgb(16, 138, 86)
+        } else {
+            pal.surface_alt
+        };
+        let e2ee_fg = if snap.e2ee_enabled { color::WHITE } else { pal.text_muted };
+        fb.fill_rounded_rect(e2ee_btn_x, btn_y, e2ee_btn_w, btn_h, 6, e2ee_bg);
+        if !snap.e2ee_enabled {
+            fb.draw_rounded_rect_outline(e2ee_btn_x, btn_y, e2ee_btn_w, btn_h, 6, sep_col);
+        }
+        fb.draw_str_centered(e2ee_btn_x, btn_y + 6, e2ee_btn_w, e2ee_btn_lbl, e2ee_fg, None);
+        self.clicks.push(ClickRegion {
+            x: e2ee_btn_x,
+            y: btn_y,
+            w: e2ee_btn_w,
+            h: btn_h,
+            target: ClickTarget::ToggleE2ee,
+        });
 
         // Scan LAN button
         fb.fill_rounded_rect(scan_btn_x, btn_y, scan_btn_w, btn_h, 6, pal.surface_alt);
@@ -1062,10 +1096,20 @@ impl ChatApp {
                     );
                 }
             } else if m.is_self {
-                let meta = format!("{} {:02}:{:02}", m.from_nick, m.hh, m.mm);
+                let meta = if m.encrypted {
+                    format!("[E2EE] {} {:02}:{:02}", m.from_nick, m.hh, m.mm)
+                } else {
+                    format!("{} {:02}:{:02}", m.from_nick, m.hh, m.mm)
+                };
                 let meta_w = font::text_width(&meta);
                 let meta_x = (x + w).saturating_sub(meta_w + 12);
-                fb.draw_str(meta_x, draw_y, &meta, pal.text_muted, None);
+                fb.draw_str(
+                    meta_x,
+                    draw_y,
+                    &meta,
+                    if m.encrypted { lan_green } else { pal.text_muted },
+                    None,
+                );
 
                 let bx = (x + w).saturating_sub(it.bubble_w + 10);
                 let by = draw_y + 13;
@@ -1083,10 +1127,27 @@ impl ChatApp {
                 }
             } else {
                 let tag = if m.scope == TransportScope::Lan { "[LAN]" } else { "[WAN]" };
-                let meta = format!("{} {} {:02}:{:02}", m.from_nick, tag, m.hh, m.mm);
-                let dot_col = if m.scope == TransportScope::Lan { lan_green } else { qq_blue };
+                let meta = if m.encrypted {
+                    format!("{} {} [E2EE] {:02}:{:02}", m.from_nick, tag, m.hh, m.mm)
+                } else {
+                    format!("{} {} {:02}:{:02}", m.from_nick, tag, m.hh, m.mm)
+                };
+                let dot_col = if m.encrypted {
+                    Color::rgb(16, 185, 129)
+                } else if m.scope == TransportScope::Lan {
+                    lan_green
+                } else {
+                    qq_blue
+                };
                 fb.draw_circle_aa((x + 14) as isize * 2, (draw_y + 22) as isize * 2, 10, dot_col);
-                fb.draw_str_clipped(x + 26, draw_y, w.saturating_sub(36), &meta, pal.text_muted, None);
+                fb.draw_str_clipped(
+                    x + 26,
+                    draw_y,
+                    w.saturating_sub(36),
+                    &meta,
+                    if m.encrypted { lan_green } else { pal.text_muted },
+                    None,
+                );
 
                 let bx = x + 26;
                 let by = draw_y + 13;

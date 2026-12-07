@@ -56,6 +56,7 @@ enum UrlBadge {
     Local,
     Http,
     Https,
+    HttpsCa,
     File,
     TlsWarn,
 }
@@ -66,6 +67,7 @@ impl UrlBadge {
             Self::Local => "LOCAL",
             Self::Http => "HTTP",
             Self::Https => "TLS 1.3",
+            Self::HttpsCa => "TLS 1.3 CA",
             Self::File => "FILE",
             Self::TlsWarn => "TLS!",
         }
@@ -87,7 +89,7 @@ impl UrlBadge {
                     (Color::rgb(26, 62, 42), Color::rgb(129, 201, 149))
                 }
             }
-            Self::Https => {
+            Self::Https | Self::HttpsCa => {
                 if is_light {
                     (Color::rgb(209, 250, 229), Color::rgb(6, 95, 70))
                 } else {
@@ -913,7 +915,7 @@ impl BrowserApp {
 
             // Mini accent dot on tab (emerald for TLS 1.3 HTTPS, blue for active HTTP/local)
             let dot_col = if is_active {
-                if self.tabs[idx].badge == UrlBadge::Https {
+                if matches!(self.tabs[idx].badge, UrlBadge::Https | UrlBadge::HttpsCa) {
                     Color::rgb(52, 211, 153)
                 } else {
                     Color::rgb(66, 133, 244)
@@ -2093,14 +2095,14 @@ fn build_version_blocks(
     };
     let cfg = net::config();
     alloc::vec![
-        PageBlock::Heading(1, String::from("WMOS Chrome v21.0 (MiniHTML + QuickJS ES2023 + TLS 1.3)")),
+        PageBlock::Heading(1, String::from("WMOS Chrome v22.0 (MiniHTML + QuickJS ES2023 + Zero-Trust TLS 1.3)")),
         PageBlock::Paragraph(String::from(i18n::tr(
-            "Pure Rust #![no_std] Chrome-UI browser with native RFC 8446 TLS 1.3 (X25519 + ChaCha20-Poly1305 / AES-128-GCM) and real Bellard QuickJS ES2023 running in hardware-isolated Ring-3.",
-            "纯 Rust #![no_std] Chrome 浏览器，原生内置 RFC 8446 TLS 1.3 加密传输栈（X25519 + ChaCha20-Poly1305 / AES-128-GCM）与硬件隔离 Ring-3 真实 QuickJS ES2023 引擎。"
+            "Pure Rust #![no_std] Chrome-UI browser with native RFC 8446 TLS 1.3 (X25519 + ChaCha20-Poly1305 / AES-128-GCM), WebPKI Root CA & Ed25519 certificate verification, and real Bellard QuickJS ES2023 in hardware-isolated Ring-3.",
+            "纯 Rust #![no_std] Chrome 浏览器，原生内置 RFC 8446 TLS 1.3 加密传输栈、WebPKI 根 CA 链与 Ed25519 签名验证，以及硬件隔离 Ring-3 真实 QuickJS ES2023 引擎。"
         ))),
         PageBlock::Code(format!(
-            "HTML Engine: WMOS MiniHTML v21.0 (x86_64 no_std, NOT Blink)\n\
-             TLS Engine:  Native RFC 8446 TLS 1.3 (X25519, ChaCha20-Poly1305, AES-128-GCM, Pinning)\n\
+            "HTML Engine: WMOS MiniHTML v22.0 (x86_64 no_std, NOT Blink)\n\
+             TLS Engine:  Native RFC 8446 TLS 1.3 (X25519, ChaCha20-Poly1305, AES-128-GCM, WebPKI CA, Ed25519, Pinning)\n\
              JS Engine:   {}\n\
              Display:     {}x{} ({})\n\
              IPv4 Stack:  {}.{}.{}.{} (GW {}.{}.{}.{} | DNS {}.{}.{}.{}:{})\n\
@@ -2149,8 +2151,8 @@ fn build_version_blocks(
                 "技术边界说明 (诚实架构声明)"
             )),
             body: String::from(i18n::tr(
-                "TLS 1.3 transport encryption (X25519 + ChaCha20-Poly1305 / AES-128-GCM), X.509 SAN/CN/RTC inspection, and SHA-256 host pinning ('tls pin') are native in-kernel. No embedded public WebPKI root CA store is bundled yet, and HTML/CSS uses lightweight WMOS MiniHTML (not Chromium Blink/Skia).",
-                "内核已原生实现 RFC 8446 TLS 1.3 加密传输、X.509 域名/有效期检查与 SHA-256 证书指纹钉扎（'tls pin'）；暂未内置完整公网 WebPKI 根 CA 证书库，且排版采用轻量 WMOS MiniHTML（非 Chromium Blink/Skia）。"
+                "TLS 1.3 transport encryption, RFC 8032 Ed25519 X.509/CertificateVerify verification, built-in WebPKI Root CAs + custom '/disk/ca_roots.cfg' ('ca add'), and SHA-256 host pinning ('tls pin') are native in-kernel. HTML/CSS uses lightweight WMOS MiniHTML (not Chromium Blink/Skia).",
+                "内核已原生实现 RFC 8446 TLS 1.3、RFC 8032 Ed25519 证书链/握手验签、内置 WebPKI 根 CA 库与自定义根证书（'ca add'）及指纹钉扎（'tls pin'）；网页排版采用轻量 WMOS MiniHTML（非 Chromium Blink/Skia）。"
             )),
             action_url: Some(String::from("chrome://bookmarks")),
         },
@@ -2467,18 +2469,38 @@ fn load_https_url(
             } else {
                 resp.tls.cert.subject_cn.as_str()
             };
-            let pin_txt = match resp.tls.pin_matched {
-                Some(true) => "PINNED OK",
-                _ => "TOFU (use 'tls pin')",
+            let trust_txt = match resp.tls.trust_level {
+                crate::net::tls::TrustLevel::Pinned => String::from("PINNED OK"),
+                crate::net::tls::TrustLevel::VerifiedCa => {
+                    let ca_name = resp.tls.trusted_ca.as_deref().unwrap_or("WebPKI");
+                    if resp.tls.ed25519_sig_ok {
+                        format!("CA OK ({}, Ed25519)", ca_name)
+                    } else {
+                        format!("CA OK ({})", ca_name)
+                    }
+                }
+                crate::net::tls::TrustLevel::Tofu => String::from("TOFU (use 'ca add' or 'tls pin')"),
+            };
+            let badge = if resp.tls.trust_level == crate::net::tls::TrustLevel::VerifiedCa
+                || resp.tls.trust_level == crate::net::tls::TrustLevel::Pinned
+            {
+                UrlBadge::HttpsCa
+            } else {
+                UrlBadge::Https
             };
             let sec_banner = PageBlock::InfoBanner {
-                title: format!("TLS 1.3 Encrypted | {}", resp.tls.cipher.name()),
+                title: format!(
+                    "TLS 1.3 {} | {}",
+                    resp.tls.trust_level.as_str(),
+                    resp.tls.cipher.name()
+                ),
                 body: format!(
-                    "Cert CN: {} | Host Match: {} | Validity: {} | Pin: {}\nSHA-256: {}... | HTTP {}",
+                    "Cert CN: {} | Host: {} | Valid: {} | Trust: {}\nChain: {} | SHA-256: {}... | HTTP {}",
                     cn,
                     if resp.tls.hostname_match { "OK" } else { "WARN" },
                     if resp.tls.time_valid { "OK" } else { "EXPIRED" },
-                    pin_txt,
+                    trust_txt,
+                    resp.tls.chain_len,
                     fp_short,
                     resp.status
                 ),
@@ -2487,7 +2509,7 @@ fn load_https_url(
             let mut combined = Vec::with_capacity(page_blocks.len() + 1);
             combined.push(sec_banner);
             combined.append(&mut page_blocks);
-            (title, UrlBadge::Https, combined)
+            (title, badge, combined)
         }
         Err(err) => (
             String::from(host),

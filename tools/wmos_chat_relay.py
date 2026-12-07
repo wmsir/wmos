@@ -139,9 +139,14 @@ class WmosChatRelay:
                                     exclude_uin=client.uin,
                                 )
                                 if self.enable_bot:
-                                    client.send_line(
-                                        f"MSG {self.bot_uin} {self.bot_nick} {target} [Echo] {client.nick}: {text}"
-                                    )
+                                    if text.startswith("E2EE:"):
+                                        client.send_line(
+                                            f"MSG {self.bot_uin} {self.bot_nick} {target} {text}"
+                                        )
+                                    else:
+                                        client.send_line(
+                                            f"MSG {self.bot_uin} {self.bot_nick} {target} [Echo] {client.nick}: {text}"
+                                        )
                             else:
                                 with self.clients_lock:
                                     dst = self.clients.get(target)

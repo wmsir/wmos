@@ -82,13 +82,31 @@ stop_qemu() {
 cleanup_all() {
     stop_qemu
     stop_mock
-    rm -f dist/wmos-persist-test.img dist/wmos-virtio-test.img dist/nvme-test.img dist/virtio-test.img dist/usb-test.img /tmp/wmos-tls.key /tmp/wmos-tls.crt
+    rm -f dist/wmos-persist-test.img dist/wmos-virtio-test.img dist/nvme-test.img dist/virtio-test.img dist/usb-test.img \
+        /tmp/wmos-ca.key /tmp/wmos-ca.crt /tmp/wmos-ca.srl /tmp/wmos-tls.key /tmp/wmos-tls.csr /tmp/wmos-tls.ext /tmp/wmos-leaf.crt /tmp/wmos-tls.crt \
+        /tmp/wmos-ota.key /tmp/wmos-ota.sig
 }
 trap cleanup_all EXIT
 
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
-    -keyout /tmp/wmos-tls.key -out /tmp/wmos-tls.crt -days 365 \
-    -subj "/CN=wmos.test" -addext "subjectAltName=DNS:wmos.test" 2>/dev/null
+# Generate real Ed25519 Enterprise Root CA + Ed25519 Leaf Server Certificate (full [leaf, root] TLS 1.3 chain)
+openssl genpkey -algorithm ED25519 -out /tmp/wmos-ca.key 2>/dev/null
+openssl req -x509 -new -key /tmp/wmos-ca.key -out /tmp/wmos-ca.crt -days 365 \
+    -subj "/CN=WMOS-Enterprise-Root-CA" \
+    -addext "basicConstraints=critical,CA:TRUE" 2>/dev/null
+openssl genpkey -algorithm ED25519 -out /tmp/wmos-tls.key 2>/dev/null
+openssl req -new -key /tmp/wmos-tls.key -out /tmp/wmos-tls.csr \
+    -subj "/CN=wmos.test" 2>/dev/null
+printf "subjectAltName=DNS:wmos.test\nbasicConstraints=CA:FALSE\n" > /tmp/wmos-tls.ext
+openssl x509 -req -in /tmp/wmos-tls.csr -CA /tmp/wmos-ca.crt -CAkey /tmp/wmos-ca.key \
+    -CAcreateserial -out /tmp/wmos-leaf.crt -days 365 -extfile /tmp/wmos-tls.ext 2>/dev/null
+cat /tmp/wmos-leaf.crt /tmp/wmos-ca.crt > /tmp/wmos-tls.crt
+export WMOS_CA_SHA256="$(openssl x509 -in /tmp/wmos-ca.crt -outform DER | sha256sum | awk '{print $1}')"
+export WMOS_CA_EDPUB="$(openssl pkey -in /tmp/wmos-ca.key -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n')"
+
+# Generate real Ed25519 OTA signing keypair and detached signature over dist/hello.elf
+openssl genpkey -algorithm ED25519 -out /tmp/wmos-ota.key 2>/dev/null
+export WMOS_OTA_EDPUB="$(openssl pkey -in /tmp/wmos-ota.key -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n')"
+openssl pkeyutl -sign -inkey /tmp/wmos-ota.key -rawin -in dist/hello.elf -out /tmp/wmos-ota.sig
 
 python3 - <<'PY' &
 import hashlib
@@ -141,7 +159,7 @@ def run_http_server() -> None:
             parts = first_line.split()
             req_path = parts[1] if len(parts) >= 2 else "/"
 
-            if req_path == "/ota/app.elf":
+            if req_path in ("/ota/app.elf", "/ota/bad.elf"):
                 with open("dist/hello.elf", "rb") as ef:
                     body = ef.read()
                 hdr = (
@@ -150,7 +168,7 @@ def run_http_server() -> None:
                     f"Content-Length: {len(body)}\r\n\r\n"
                 ).encode("ascii")
                 resp = hdr + body
-            elif req_path == "/ota/app.elf.sha256":
+            elif req_path in ("/ota/app.elf.sha256", "/ota/bad.elf.sha256"):
                 with open("dist/hello.elf", "rb") as ef:
                     digest = hashlib.sha256(ef.read()).hexdigest().lower()
                 body = (digest + "\n").encode("ascii")
@@ -160,11 +178,32 @@ def run_http_server() -> None:
                     f"Content-Length: {len(body)}\r\n\r\n"
                 ).encode("ascii")
                 resp = hdr + body
+            elif req_path == "/ota/app.elf.sig":
+                with open("/tmp/wmos-ota.sig", "rb") as sf:
+                    sig_hex = sf.read().hex()
+                body = (sig_hex + "\n").encode("ascii")
+                hdr = (
+                    f"HTTP/1.0 200 OK\r\n"
+                    f"Content-Type: text/plain\r\n"
+                    f"Content-Length: {len(body)}\r\n\r\n"
+                ).encode("ascii")
+                resp = hdr + body
+            elif req_path == "/ota/bad.elf.sig":
+                with open("/tmp/wmos-ota.sig", "rb") as sf:
+                    raw_sig = bytearray(sf.read())
+                raw_sig[0] ^= 0x01
+                body = (bytes(raw_sig).hex() + "\n").encode("ascii")
+                hdr = (
+                    f"HTTP/1.0 200 OK\r\n"
+                    f"Content-Type: text/plain\r\n"
+                    f"Content-Length: {len(body)}\r\n\r\n"
+                ).encode("ascii")
+                resp = hdr + body
             elif req_path == "/fleet/signage.txt":
                 body = (
                     b"WMOS Smart Kiosk Display\n"
-                    b"Welcome to WMOS v21.0.0 xHCI + HDA Audio Signage!\n"
-                    b"TLS 1.3 HTTPS, PBKDF2 Auth, FAT32 LFN, QuickJS ES2023 & QQ online.\n"
+                    b"Welcome to WMOS v22.0.0 Zero-Trust Ed25519 + WebPKI Signage!\n"
+                    b"Ed25519 OTA, WebPKI CA TLS 1.3, QQ E2EE, xHCI/HDA & SMP online.\n"
                 )
                 hdr = (
                     f"HTTP/1.0 200 OK\r\n"
@@ -485,10 +524,16 @@ def run_qq_wan_server() -> None:
                                 parts = line.split(" ", 2)
                                 if len(parts) == 3:
                                     target, text = parts[1].strip(), parts[2].strip()
-                                    log_event(f"QQ_WAN_MSG {target} {text}")
-                                    c.sendall(
-                                        f"MSG 10000001 QQ_Helper {target} WAN_Reply: {text}\r\n".encode("utf-8")
-                                    )
+                                    if text.startswith("E2EE:"):
+                                        log_event(f"QQ_WAN_E2EE {target} {text[:24]}")
+                                        c.sendall(
+                                            f"MSG 10000001 QQ_Helper {target} {text}\r\n".encode("utf-8")
+                                        )
+                                    else:
+                                        log_event(f"QQ_WAN_MSG {target} {text}")
+                                        c.sendall(
+                                            f"MSG 10000001 QQ_Helper {target} WAN_Reply: {text}\r\n".encode("utf-8")
+                                        )
                             elif line.startswith("NUDGE "):
                                 target = line.split(None, 1)[1].strip()
                                 log_event(f"QQ_WAN_NUDGE {target}")
@@ -564,23 +609,23 @@ def run_https_server() -> None:
                 req_path = parts[1] if len(parts) >= 2 else "/"
                 if req_path == "/secure.html":
                     body = (
-                        b"<!doctype html><html><head><title>WMOS v21.0.0 HTTPS + QuickJS ES2023</title></head><body>"
-                        b"<h1>WMOS v21.0.0 Commercial Desktop HTTPS (TLS 1.3)</h1>"
-                        b"<p>PCIe USB 3.0 xHCI + Intel HDA 48kHz Audio + 4-Core Per-CPU SMP + POSIX Procs & QuickJS ES2023.</p>"
+                        b"<!doctype html><html><head><title>WMOS v22.0.0 Zero-Trust HTTPS + QuickJS</title></head><body>"
+                        b"<h1>WMOS v22.0.0 Enterprise Zero-Trust HTTPS (TLS 1.3 + Ed25519 CA)</h1>"
+                        b"<p>Pure-Rust Ed25519 + WebPKI Root CA Chain, Signed OTA, QQ X25519/ChaCha20 E2EE, xHCI/HDA &amp; SMP.</p>"
                         b"<script>"
                         b"const vals = [2, 3, 4].map(n => n * n);"
-                        b"document.write('TLS1.3+SSE2 sqrt(2)=' + Math.sqrt(2).toFixed(6) + ' squares=' + JSON.stringify(vals));"
+                        b"document.write('ZeroTrust+SSE2 sqrt(2)=' + Math.sqrt(2).toFixed(6) + ' squares=' + JSON.stringify(vals));"
                         b"document.getElementById('engine').innerText = WMOS.engine + ' @ ' + new Date().toISOString().slice(0, 10);"
                         b"</script>"
                         b"<hr>"
-                        b"<h3>USB 3.0 xHCI + Intel HDA Audio + Multi-Process SMP</h3>"
-                        b"<p>Live xHCI USB HID enumeration, 48kHz stereo PCM chime DMA, NVMe 1.4/VirtIO 1.0, PBKDF2 Auth, QQ.</p>"
-                        b"<pre>lsusb | audio chime | proctest | smp runq | curl https://wmos.test:18443/api/status</pre>"
+                        b"<h3>Ed25519 Root CA + Signed OTA + QQ E2EE + HMAC :8080</h3>"
+                        b"<p>Real OpenSSL Ed25519 CA &amp; CertificateVerify, tamper-rejecting OTA, X25519 E2EE chat, USB 3.0 &amp; HDA.</p>"
+                        b"<pre>ca verify wmos.test 18443 | ota status | qq e2ee status | lsusb | audio chime</pre>"
                         b"</body></html>"
                     )
                     ctype = "text/html; charset=utf-8"
                 else:
-                    body = b'{"status":"ok","tls":"1.3","os":"WMOS v21.0.0"}\n'
+                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"os":"WMOS v22.0.0"}\n'
                     ctype = "application/json"
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
@@ -773,9 +818,15 @@ if os.path.exists(sock_path):
             "qq lan send hello-lan-qq",
             "qq wan connect wmos.test 19998",
             "qq wan send #world hello-wan-qq",
+            "qq e2ee on",
+            "qq wan send #world secret-e2ee-v22",
+            "qq e2ee off",
             "modbus read 10.0.2.2 15020 1 0 2",
             "modbus write 10.0.2.2 15020 1 0 42",
+            f"ota pubkey {os.environ['WMOS_OTA_EDPUB']}",
+            "ota strict on",
             "ota pull 10.0.2.2 18080 /ota/app.elf otaapp.elf",
+            "ota pull 10.0.2.2 18080 /ota/bad.elf bad.elf",
             "exec /disk/otaapp.elf",
             "js --version",
             "js /home/wmos/Documents/demo.js",
@@ -871,7 +922,7 @@ if os.path.exists(sock_path):
             "winget install /home/wmos/Downloads/ChromeSetup.exe",
             "dpkg -l",
             "xdg-open /home/wmos/Downloads/sample.desktop",
-            "osascript -e display notification WMOS_v21_Ready",
+            "osascript -e display notification WMOS_v22_ZeroTrust",
             "desktop tile right",
             "launchpad",
             "launchpad",
@@ -887,7 +938,7 @@ if os.path.exists(sock_path):
             "write old.tmp cleanup",
             "trash put old.tmp",
             "mkdir /disk/projects",
-            "write /disk/projects/commercial_note.txt wmos-v21-lfn-ok",
+            "write /disk/projects/commercial_note.txt wmos-v22-lfn-ok",
             "cat /disk/projects/commercial_note.txt",
             "useradd alice pass123",
             "sudo id",
@@ -895,6 +946,9 @@ if os.path.exists(sock_path):
             "su wmos wmos",
             "audit",
             "tls selftest",
+            "ca list",
+            f"ca add WMOSRoot {os.environ['WMOS_CA_SHA256']} {os.environ['WMOS_CA_EDPUB']}",
+            "ca verify wmos.test 18443",
             "tls inspect wmos.test 18443",
             "curl https://wmos.test:18443/api/status",
             "lock",
@@ -967,6 +1021,12 @@ if os.path.exists(sock_path):
                         and "[wmos] qq wan welcome WMOS-Cloud" in content
                         and "[wmos] qq wan send target=#world" in content
                         and "[wmos] qq wan recv QQ_Helper@#world ok" in content
+                        and "[wmos] qq e2ee=on" in content
+                        and "[wmos] qq e2ee decrypt ok channel=#world text=secret-e2ee-v22" in content
+                        and "[wmos] ota ed25519 verified ok" in content
+                        and "[wmos] ota ed25519 tamper rejected path=/ota/bad.elf" in content
+                        and "[wmos] ca list count=4" in content
+                        and "[wmos] ca verify host=wmos.test trust=CA-VERIFIED ca=WMOSRoot ed25519_ca=true ed25519_cv=true" in content
                         and "[wmos] modbus read ok" in content
                         and "[wmos] modbus write ok reg0=42" in content
                         and "[wmos] ota verified sha256=" in content
@@ -1065,7 +1125,7 @@ if os.path.exists(sock_path):
         while time.monotonic() < qq_gui_deadline:
             if os.path.exists(uefi_log_path):
                 with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
-                    if lf.read().count("[wmos] qq wan recv QQ_Helper@#world ok") >= 2:
+                    if lf.read().count("[wmos] qq wan recv QQ_Helper@#world ok") >= 3:
                         break
             time.sleep(0.1)
 
@@ -1225,6 +1285,7 @@ assert_log() {
         "[wmos] apic ok"
         "[wmos] sha256 self-test ok"
         "[wmos] crypto tls13 selftest ok"
+        "[wmos] crypto ed25519 selftest ok"
         "[wmos] rtc ok"
         "[wmos] fs ok"
         "[wmos] pci ok"
@@ -1322,9 +1383,15 @@ for uefi_marker in \
     "[wmos] qq wan welcome WMOS-Cloud" \
     "[wmos] qq wan send target=#world" \
     "[wmos] qq wan recv QQ_Helper@#world ok" \
+    "[wmos] qq e2ee=on" \
+    "[wmos] qq e2ee decrypt ok channel=#world text=secret-e2ee-v22" \
     "[wmos] cmd: qq open #world" \
     "[wmos] modbus read ok" \
     "[wmos] modbus write ok reg0=42" \
+    "[wmos] ota pubkey set ok" \
+    "[wmos] ota strict=on" \
+    "[wmos] ota ed25519 verified ok" \
+    "[wmos] ota ed25519 tamper rejected path=/ota/bad.elf" \
     "[wmos] ota verified sha256=" \
     "[wmos] cmd: exec /disk/otaapp.elf" \
     "[wmos] user: Hello from WMOS Ring-3 ELF64 userland!" \
@@ -1405,7 +1472,11 @@ for uefi_marker in \
     "[wmos] auth su wmos ok" \
     "[wmos] auth lock" \
     "[wmos] auth unlock user=wmos ok" \
+    "[wmos] ca list count=4" \
+    "[wmos] ca add name=WMOSRoot" \
+    "[wmos] ca verify host=wmos.test trust=CA-VERIFIED ca=WMOSRoot ed25519_ca=true ed25519_cv=true" \
     "[wmos] tls13 handshake ok host=wmos.test" \
+    "trust=CA-VERIFIED chain=2 ed25519_ca=true ed25519_cv=true" \
     "[wmos] https get ok status=200 url=https://wmos.test:18443/api/status" \
     "[wmos] cmd: chrome" \
     "[wmos] chrome https ok url=https://wmos.test:18443/secure.html" \
@@ -1448,6 +1519,7 @@ for iot_marker in \
     "QQ_LAN_GRP hello-lan-qq" \
     "QQ_WAN_HELLO Meng" \
     "QQ_WAN_MSG #world hello-wan-qq" \
+    "QQ_WAN_E2EE #world E2EE:" \
     "QQ_WAN_MSG #world hi-from-qq-gui" \
     "HTTPS GET /api/status" \
     "HTTPS GET /secure.html"
@@ -1457,6 +1529,10 @@ do
         exit 1
     fi
 done
+if grep -qF "secret-e2ee-v22" "dist/iot-mock.log"; then
+    echo "ERROR: QQ E2EE plaintext leaked to WAN relay server log!" >&2
+    exit 1
+fi
 
 echo "=== Verifying FAT32 disk image contents with mtools (8.3 + nested VFAT LFN + PBKDF2 users.cfg) ==="
 mtype_out="$(mtype -i dist/wmos-persist-test.img@@2M ::/PERSIST.TXT 2>/dev/null || mtype -i dist/wmos-persist-test.img@@2M ::/persist.txt)"
@@ -1467,7 +1543,7 @@ if ! echo "${mtype_out}" | grep -qF "hello-v4"; then
 fi
 mtype_lfn="$(mtype -i dist/wmos-persist-test.img@@2M ::/projects/commercial_note.txt)"
 echo "mtype ::/projects/commercial_note.txt => ${mtype_lfn}"
-if ! echo "${mtype_lfn}" | grep -qF "wmos-v21-lfn-ok"; then
+if ! echo "${mtype_lfn}" | grep -qF "wmos-v22-lfn-ok"; then
     echo "ERROR: FAT32 nested VFAT LFN verification failed for ::/projects/commercial_note.txt" >&2
     exit 1
 fi
@@ -1558,14 +1634,21 @@ if os.path.exists(sock_path):
         time.sleep(0.2)
         recv_until_prompt(s, timeout=1.0)
 
-        for cmd in ("cat /disk/persist.txt", "cat /disk/projects/commercial_note.txt", "httpd start"):
+        for cmd in (
+            "cat /disk/persist.txt",
+            "cat /disk/projects/commercial_note.txt",
+            "ca list",
+            "httpd token wmos-ci-zt-secret-22",
+            "httpd auth on",
+            "httpd start",
+        ):
             for ch in cmd:
                 send_mon(s, b"sendkey " + map_key(ch))
                 time.sleep(0.07)
             send_mon(s, b"sendkey ret")
             time.sleep(0.1)
 
-        deadline = time.monotonic() + 8.0
+        deadline = time.monotonic() + 12.0
         while time.monotonic() < deadline:
             if os.path.exists(reboot_log_path):
                 with open(reboot_log_path, "r", encoding="utf-8", errors="replace") as lf:
@@ -1573,14 +1656,16 @@ if os.path.exists(sock_path):
                     if (
                         "[wmos] fs cat disk/persist.txt ok" in content
                         and "[wmos] fs cat disk/projects/commercial_note.txt ok" in content
+                        and "[wmos] ca list count=5" in content
+                        and "[wmos] httpd auth=on" in content
                         and "[wmos] httpd started port=8080" in content
                     ):
                         break
             time.sleep(0.1)
 PY
 
-    echo "=== Running live Python Agent SDK smoke test against http://127.0.0.1:18080 ==="
-    if ! python3 tools/wmos_agent_sdk.py --url http://127.0.0.1:18080 --smoke-test; then
+    echo "=== Running live Zero-Trust HMAC-SHA256 Python Agent SDK smoke test against http://127.0.0.1:18080 ==="
+    if ! python3 tools/wmos_agent_sdk.py --url http://127.0.0.1:18080 --auth-token wmos-ci-zt-secret-22 --smoke-test; then
         echo "ERROR: wmos_agent_sdk.py --smoke-test failed against live QEMU VM" >&2
         cat dist/qemu-uefi-reboot.log >&2 || true
         exit 1
@@ -1736,7 +1821,12 @@ for reboot_marker in \
     "[wmos] pkg ok catalog=10 installed=5" \
     "[wmos] wallpaper ok source=home/wmos/Pictures/sequoia_4k.jpg" \
     "[wmos] shortcuts ok built_in=4 user=3" \
+    "[wmos] ca list count=5" \
+    "[wmos] httpd token set fp=" \
+    "[wmos] httpd auth=on" \
     "[wmos] httpd started port=8080" \
+    "[wmos] httpd auth deny method=POST path=/api/agent" \
+    "[wmos] httpd auth allow method=POST path=/api/agent" \
     "tier=PRO" \
     "[wmos] agent allow snap_list" \
     "[wmos] agent allow snap_create" \
@@ -1754,11 +1844,11 @@ do
 done
 
 echo "=== Verification Summary ==="
-echo "BIOS log: PASSED (all 40 required markers present, no PANIC/EXCEPTION)"
-echo "UEFI Boot #1 log: PASSED (all 40 + 4-Core SMP/IPI + PIT Preemption + NVMe 1.4/VirtIO-Blk DMA + TLS 1.3 HTTPS + PBKDF2 Auth/Lock + FAT32 LFN + Ring-3 QuickJS ES2023 + Chrome HTTPS + QQ-LAN-WAN + 4K/CJK/Kiosk markers present)"
-echo "Mock IoT Hub log: PASSED (TLS 1.3 HTTPS /api/status & /secure.html, HTTP, DNS A, Telnet RFC-854, QQ LAN UDP :19999 & WAN TCP :19998, MQTT, UDP, MCU, Modbus FC03/FC06, OTA ELF, Fleet signage verified)"
+echo "BIOS log: PASSED (all 41 required markers present, no PANIC/EXCEPTION)"
+echo "UEFI Boot #1 log: PASSED (all 41 + Ed25519/SHA-512 + WebPKI CA + Signed OTA + QQ E2EE + xHCI/HDA + 4-Core SMP + POSIX Procs + TLS 1.3 + QuickJS + Kiosk markers present)"
+echo "Mock IoT Hub log: PASSED (Ed25519 CA TLS 1.3, Signed OTA, Zero-Knowledge QQ E2EE ciphertext-only relay, HTTP, DNS A, Telnet, MQTT, Modbus, Fleet signage verified)"
 echo "mtools check: PASSED (::/PERSIST.TXT + nested VFAT LFN ::/projects/commercial_note.txt + ::/users.cfg verified)"
-echo "UEFI Boot #2 (cold reboot + hostfwd :18080 -> :8080 + Python Agent SDK): PASSED (tier=PRO & FAT32 LFN persisted, all SDK smoke tests PASSED)"
+echo "UEFI Boot #2 (cold reboot + CA persistence + Zero-Trust HMAC :8080 + Python Agent SDK): PASSED (tier=PRO, ca_roots.cfg & FAT32 LFN persisted, 401 deny + HMAC allow verified)"
 echo "UEFI Boot #3 (Cloud/KVM VirtIO-Only, 2-Core SMP, VirtIO-Blk FAT32 + VirtIO-Net DHCP/ICMP, Zero AHCI/e1000): PASSED"
 if [[ ! -f dist/boot-preview.png || ! -f dist/kiosk-preview.png ]]; then
     echo "ERROR: Expected dist/boot-preview.png and dist/kiosk-preview.png to be generated" >&2

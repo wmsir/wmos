@@ -1,6 +1,6 @@
-# WMOS (`v21.0.0`) — x86_64 Rust Commercial Multimedia SMP & Cloud/Edge OS
+# WMOS (`v22.0.0`) — x86_64 Rust Enterprise Zero-Trust Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 多核微内核**商用级多进程多媒体工作站、云服务器与边缘安全操作系统**（内置 **PCIe USB 3.0 xHCI 控制器与 USB 设备枚举（`lsusb`）及 Intel HD Audio / AC97 纯整数 48 kHz 立体声 PCM DMA 音频与混音器（`audio`）**、**Ring-3 多进程 POSIX 子系统（`PID`/`PPID` 进程表、POSIX `pipe`/`dup`/`dup2`、嵌套子进程 `spawn`/`wait4`）与 Per-CPU 无锁跨核工作窃取运行队列（`smp runq`）**、**ACPI MADT + Local/IO APIC + Limine 多核 SMP 引擎**、**PIT IRQ0 硬件定时器优先级抢占调度**、**原生 PCIe NVMe 1.4 SSD、VirtIO 1.0 Modern PCI Block/Net 与 AHCI/e1000 统一驱动**、**原生纯 Rust `#![no_std]` RFC 8446 TLS 1.3 / HTTPS 加密栈**、**PBKDF2 多用户认证/RBAC/审计与 macOS Sequoia 毛玻璃锁屏**、**支持多层子目录与 VFAT LFN 的持久化 FAT32**、**硬件隔离 Ring-3 官方 QuickJS ES2023 `/disk/bin/qjs.elf`**、**`WMOS QQ` 局域网/广域网聊天**、**macOS Chrome 浏览器**、**7 格式 4K 壁纸**、12×12 中文点阵（`951` 字模）与拼音输入法），开机直接进入 **macOS Sequoia 中文/英文双语桌面**，提供 `10` 款应用商店、`11` 图标 Dock 与 `138` 条 Shell 命令。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 多核微内核**企业级零信任商用工作站、云服务器与边缘安全操作系统**（内置 **纯 Rust `#![no_std]` SHA-512 + RFC 8032 Ed25519 签名引擎、商业 WebPKI 根 CA 信任库与 TLS 1.3 Ed25519 证书链/握手验签（`ca`）、Ed25519 防篡改签名 OTA、X25519/ChaCha20-Poly1305 `WMOS QQ` 端到端加密（`qq e2ee`）及 HMAC-SHA256 零信任 `:8080` Agent 控制面认证（`httpd auth|token`）**、**PCIe USB 3.0 xHCI 控制器与 USB 设备枚举（`lsusb`）及 Intel HD Audio / AC97 纯整数 48 kHz 立体声 PCM DMA 音频（`audio`）**、**Ring-3 多进程 POSIX 子系统与 Per-CPU 无锁跨核工作窃取运行队列（`smp runq`）**、**ACPI MADT + Local/IO APIC + Limine 多核 SMP 引擎**、**PIT IRQ0 硬件定时器优先级抢占调度**、**原生 PCIe NVMe 1.4 SSD、VirtIO 1.0 Modern PCI Block/Net 与 AHCI/e1000 统一驱动**、**原生 RFC 8446 TLS 1.3 / HTTPS 加密栈**、**PBKDF2 多用户认证/RBAC/审计与 macOS Sequoia 毛玻璃锁屏**、**支持多层子目录与 VFAT LFN 的持久化 FAT32**、**硬件隔离 Ring-3 官方 QuickJS ES2023 `/disk/bin/qjs.elf`**、**macOS Chrome 浏览器**、**7 格式 4K 壁纸**、12×12 中文点阵（`949` 字模）与拼音输入法），开机直接进入 **macOS Sequoia 中文/英文双语桌面**，提供 `10` 款应用商店、`11` 图标 Dock 与 `139` 条 Shell 命令。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -20,9 +20,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v21.0.0`）
+## 核心特性（`v22.0.0`）
 
-- **现代桌面外设与多媒体：PCIe USB 3.0 xHCI 与 Intel HD Audio / AC97（`v21.0.0` 新增）**：
+- **企业级零信任安全体系：Ed25519、WebPKI CA、签名 OTA、QQ E2EE 与 HMAC 控制面（`v22.0.0` 新增）**：
+  - **纯 Rust `#![no_std]` FIPS 180-4 SHA-512 & RFC 8032 Ed25519（`crypto/{sha512,ed25519}.rs`）**：零依赖零浮点实现 GF($2^{255}-19$) 扭曲爱德华兹曲线签名与验签，开机自动通过 RFC 8032 §7.1 测试向量与篡改拒绝自检（`[wmos] crypto ed25519 selftest ok`）。
+  - **商业 WebPKI 根 CA 信任库与 TLS 1.3 Ed25519 链/握手验签（`crypto/ca.rs`、`net/tls.rs`、`gfx/browser.rs`）**：内置 ISRG Root X1、DigiCert Global Root G2、GTS Root R1、GlobalSign Root CA，并支持通过 `ca [list|add|rm|verify]` 持久化自定义企业根证书至 `/disk/ca_roots.cfg`；对 Ed25519 签发证书 `TBSCertificate` 与 TLS 1.3 `CertificateVerify` 执行真实密码学验签，Chrome 地址栏展示翡翠绿 `TLS 1.3 CA` 徽章。
+  - **Ed25519 防篡改签名 OTA（`ota/mod.rs`）**：支持 `ota status|pubkey <64-hex>|strict <on|off>`（持久化 `/disk/ota_pub.key`），与 OpenSSL Ed25519 分离 `.sig` 签名互通校验并在篡改签名时强制拒收。
+  - **`WMOS QQ` 端到端加密与零信任 HMAC-SHA256 `:8080` 控制面（`net/{chat,httpd}.rs`、`gfx/chat.rs`、`tools/*.py`）**：`qq e2ee [on|off|key|status]` 与聊窗 `[E2EE]` 按钮启用 X25519 + HKDF-SHA256 + ChaCha20-Poly1305 密文通信（中继服务器全程零知识不可见明文）；`:8080` API 新增 `httpd auth on|off` 与 `httpd token <secret>` 强制校验常量时间 `X-WMOS-Auth: hmac-sha256=<hex>` 签名（`tools/wmos_agent_sdk.py --auth-token`）。
+- **现代桌面外设与多媒体：PCIe USB 3.0 xHCI 与 Intel HD Audio / AC97（`v21.0.0`）**：
   - **PCIe USB 3.0 xHCI 控制器与 USB 设备枚举（`drivers/xhci.rs`）**：支持 xHCI 控制器复位、DCBAA/Command Ring/Event Ring 初始化、`NO_OP` 硬件自检、Root Hub 端口复位以及真实 `ENABLE_SLOT`/`ADDRESS_DEVICE`/`GET_DESCRIPTOR` USB 枚举，终端新增 `lsusb` 查看 VID/PID/速率与类别。
   - **Intel HD Audio & AC97 纯整数 48 kHz 立体声音频（`drivers/audio.rs`）**：通过 CORB/RIRB 自动发现 Codec、DAC 与输出 Pin，内置零浮点纯整数正弦查找表合成纯音与三和弦提示音经 BDL DMA 输出，提供 `audio [info|beep|chime|vol <0..100>|mute|unmute]` 与活动监视器 `USB/Aud` 实时状态。
 - **多进程 POSIX 子系统与 Per-CPU 无锁跨核工作窃取运行队列（`v20.0.0`）**：
@@ -59,8 +64,8 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
   - **纯整数真毛玻璃模糊与 4×4 抗锯齿**：全幅满铺双线性插值高清壁纸 + 实时 2-Pass 可分离盒式模糊毛玻璃菜单栏、悬浮 Dock、Bento 控制中心、Launchpad、Spotlight 与右键菜单；全部窗口与按钮启用 4×4 超采样抗锯齿圆角、空心外环柔化投影、`28px` 渐变高光标题栏、`12×12` 抗锯齿交通灯与 `13×19` 黑底白边苹果指针光标。
   - **原生 Squircle 像素图标库（`gfx/icons.rs`）**：内置全部 10 个 Dock 应用（含全新 4 色 Google Chrome）、9 款商店应用与桌面图标（铝制磁盘、雪山相册、空/满纸团金属网格废纸篓、Aqua 蓝文件夹）及顶栏矢量微图标。
   - **Bento 毛玻璃控制中心与中文防截断排布**：右上角控制中心采用 2×2 玻璃磁贴（网络/HTTP/语言/主题）+ 实时壁纸预览缩略图与格式/4K 标识 + 图形化分屏控制；顶栏动态宽度与悬层遮挡守护彻底消除中文截断与玻璃覆写。
-- **原生中文 UTF-8 显示、双语切换与拼音输入法（`v12.0.0` -> `v21.0.0`）**：
-  - 由 `tools/gen_cjk_font.ps1` 自动生成 `951` 个常用汉字与中文标点 `12×12` 点阵字模，支持中英混排自适应间距与裁剪；顶部菜单栏 `[中/EN]`、`Settings` 或终端 `lang zh|en` 一键切换中/英双语并持久化至 `/disk/lang.cfg`；`TextEdit` 按 `Ctrl+Space` 开启内置拼音候选词输入中文。
+- **原生中文 UTF-8 显示、双语切换与拼音输入法（`v12.0.0` -> `v22.0.0`）**：
+  - 由 `tools/gen_cjk_font.ps1` 自动生成 `949` 个常用汉字与中文标点 `12×12` 点阵字模，支持中英混排自适应间距与裁剪；顶部菜单栏 `[中/EN]`、`Settings` 或终端 `lang zh|en` 一键切换中/英双语并持久化至 `/disk/lang.cfg`；`TextEdit` 按 `Ctrl+Space` 开启内置拼音候选词输入中文。
 - **PNG 原生编解码 + Linux/macOS 壁纸与双生态软件兼容（`v12.0.0` 新增）**：
   - 纯整数 `#![no_std]` `gfx/png.rs` 支持 PNG 壁纸（预置 `cupertino.png` 及 `/System/Library/Desktop Pictures/`、`/usr/share/backgrounds/`），兼容 Linux `gsettings`（支持 `file://` URI）、`feh` 及 macOS `osascript` / `wallpaper`。
   - 商店扩充至 `8` 款应用（新增 `neovim` 与 `weather`），安装同时落盘 `/Applications/<Name>.app`（`Info.plist`）与 `/usr/share/applications/<id>.desktop` + `/usr/bin/<id>`；支持 `apt`/`apt-get`/`dpkg -i *.deb`、`hdiutil attach *.dmg`、`xdg-open` 与 `Finder` 双击安装/启动。
@@ -84,8 +89,8 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 - **macOS 风格个人桌面与可插拔 UI 外壳框架（`kernel/src/gfx/plugin.rs` & `desktop.rs`）**：
   - **开箱即用个人模式**：启动后默认 `[wmos] httpd standby (personal mode)`、`[wmos] pkg ok`、`[wmos] wallpaper ok`、`[wmos] shortcuts ok` 与 `[wmos] ui plugin=macos`。
   - **4 套热插拔 `UiShellPlugin` 界面外壳**（`macos`、`classic`、`terminal`、`kiosk`）与 4 套主题（`Dark`、`Light`、`Ocean`、`Amber`），支持 `F1` Spotlight（含壁纸/软件包检索）、`F2` 切 UI、`F3` 切主题、`F4` 显示桌面。
-- **跨生态兼容 POSIX Shell 与树形目录（`138` 条指令）**：
-  - 完整兼容 `;`/`&&`/`|` 管道、`>`/`>>` 重定向、`$VAR`/`$?`/`~`、`alias`，支持 `lsusb`/`audio`/`spawn`/`jobs`/`wait`/`kill`/`proctest`/`lscpu`/`smp [bench|runq]`/`sched`/`blktest`/`curl`/`https`/`tls`/`useradd`/`userdel`/`passwd`/`su`/`sudo`/`lock`/`audit`/`js`/`qjs`/`node`/`qq`/`chat`/`ping`/`telnet`/`nslookup`/`dns`/`winget`/`chrome`/`google-chrome`/`apt`/`apt-get`/`dpkg`/`brew [--cask]`/`hdiutil`/`xdg-open`/`gsettings`/`feh`/`osascript`/`locale`/`lang`/`launchpad`/`controlcenter`/`wallpaper`/`shortcut`/`desktop`/`pkg`/`installer`/`trash` 等 `138` 条指令。
+- **跨生态兼容 POSIX Shell 与树形目录（`139` 条指令）**：
+  - 完整兼容 `;`/`&&`/`|` 管道、`>`/`>>` 重定向、`$VAR`/`$?`/`~`、`alias`，支持 `ca`/`ota`/`httpd auth|token`/`qq e2ee`/`lsusb`/`audio`/`spawn`/`jobs`/`wait`/`kill`/`proctest`/`lscpu`/`smp [bench|runq]`/`sched`/`blktest`/`curl`/`https`/`tls`/`useradd`/`userdel`/`passwd`/`su`/`sudo`/`lock`/`audit`/`js`/`qjs`/`node`/`qq`/`chat`/`ping`/`telnet`/`nslookup`/`dns`/`winget`/`chrome`/`google-chrome`/`apt`/`apt-get`/`dpkg`/`brew [--cask]`/`hdiutil`/`xdg-open`/`gsettings`/`feh`/`osascript`/`locale`/`lang`/`launchpad`/`controlcenter`/`wallpaper`/`shortcut`/`desktop`/`pkg`/`installer`/`trash` 等 `139` 条指令。
 - **硬件绑定授权、可选 AI Sandbox 与工业物联网底座**：
   - 保留硬件绑定 SHA-256 离线授权（`license` / `appliance`）、毫秒级 RAMFS 快照（`snap`）、能力位掩码沙箱与 Ring-3 配额熔断（`sandbox` / `SandboxPolicy`）及可选 `HTTP/1.1 :8080` API 端点（`tools/wmos_agent_sdk.py`）。
 - **引导、架构与 Ring-3 用户态隔离**：

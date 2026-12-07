@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use crate::crypto::sha256;
 
-/// Parsed metadata extracted from a leaf X.509 DER certificate.
+/// Parsed metadata and signature fields extracted from an X.509 DER certificate.
 #[derive(Clone)]
 pub struct X509Info {
     pub subject_cn: String,
@@ -14,6 +14,11 @@ pub struct X509Info {
     pub not_before_unix: Option<i64>,
     pub not_after_unix: Option<i64>,
     pub fingerprint_sha256: String,
+    pub pubkey_alg: String,
+    pub ed25519_pubkey: Option<[u8; 32]>,
+    pub sig_alg_ed25519: bool,
+    pub tbs_der: Vec<u8>,
+    pub sig_bytes: Vec<u8>,
 }
 
 impl X509Info {
@@ -61,8 +66,8 @@ fn match_dns_pattern(pattern: &str, host: &str) -> bool {
     false
 }
 
-/// Reads one ASN.1 DER TLV returning `(tag, content_slice, remaining_slice)`.
-fn read_tlv(data: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+/// Reads one ASN.1 DER TLV returning `(tag, content_slice, remaining_slice, full_tlv_slice)`.
+fn read_tlv_raw(data: &[u8]) -> Option<(u8, &[u8], &[u8], &[u8])> {
     if data.len() < 2 {
         return None;
     }
@@ -81,16 +86,29 @@ fn read_tlv(data: &[u8]) -> Option<(u8, &[u8], &[u8])> {
         }
         (l, 2 + n)
     };
-    if data.len() < hdr_len.checked_add(len)? {
+    let total = hdr_len.checked_add(len)?;
+    if data.len() < total {
         return None;
     }
-    Some((tag, &data[hdr_len..hdr_len + len], &data[hdr_len + len..]))
+    Some((tag, &data[hdr_len..total], &data[total..], &data[..total]))
+}
+
+/// Reads one ASN.1 DER TLV returning `(tag, content_slice, remaining_slice)`.
+fn read_tlv(data: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let (tag, val, rem, _) = read_tlv_raw(data)?;
+    Some((tag, val, rem))
 }
 
 /// OID `2.5.4.3` (Common Name / CN).
 const OID_CN: [u8; 3] = [0x55, 0x04, 0x03];
 /// OID `2.5.29.17` (Subject Alternative Name / SAN).
 const OID_SAN: [u8; 3] = [0x55, 0x1D, 0x11];
+/// OID `1.3.101.112` (id-Ed25519).
+const OID_ED25519: [u8; 3] = [0x2B, 0x65, 0x70];
+/// OID `1.2.840.10045.2.1` (id-ecPublicKey).
+const OID_EC_PUBKEY: [u8; 7] = [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01];
+/// OID `1.2.840.113549.1.1.1` (rsaEncryption).
+const OID_RSA_ENC: [u8; 9] = [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01];
 
 fn extract_cn(name_der: &[u8]) -> String {
     let mut rem = name_der;
@@ -197,7 +215,7 @@ fn extract_san_dns(exts_wrapper: &[u8], out: &mut Vec<String>) {
     }
 }
 
-/// Parses an ASN.1 DER-encoded X.509 certificate, returning its fingerprint and core fields.
+/// Parses an ASN.1 DER-encoded X.509 certificate, returning its fingerprint, SPKI, signature, and core fields.
 pub fn parse_der(der: &[u8]) -> X509Info {
     let fingerprint_sha256 = sha256::hex(der);
     let mut info = X509Info {
@@ -207,14 +225,34 @@ pub fn parse_der(der: &[u8]) -> X509Info {
         not_before_unix: None,
         not_after_unix: None,
         fingerprint_sha256,
+        pubkey_alg: String::from("Unknown"),
+        ed25519_pubkey: None,
+        sig_alg_ed25519: false,
+        tbs_der: Vec::new(),
+        sig_bytes: Vec::new(),
     };
 
     let Some((0x30, cert_seq, _)) = read_tlv(der) else {
         return info;
     };
-    let Some((0x30, mut tbs, _)) = read_tlv(cert_seq) else {
+    let Some((0x30, mut tbs, after_tbs, tbs_raw)) = read_tlv_raw(cert_seq) else {
         return info;
     };
+    info.tbs_der.extend_from_slice(tbs_raw);
+
+    // Outer signatureAlgorithm (SEQUENCE) + signatureValue (BIT STRING)
+    if let Some((0x30, sig_alg_val, after_sig_alg)) = read_tlv(after_tbs) {
+        if let Some((0x06, oid, _)) = read_tlv(sig_alg_val) {
+            if oid == OID_ED25519 {
+                info.sig_alg_ed25519 = true;
+            }
+        }
+        if let Some((0x03, bit_str, _)) = read_tlv(after_sig_alg) {
+            if bit_str.len() > 1 && bit_str[0] == 0 {
+                info.sig_bytes.extend_from_slice(&bit_str[1..]);
+            }
+        }
+    }
 
     // Optional [0] EXPLICIT version (tag 0xA0)
     if let Some((0xA0, _, rest)) = read_tlv(tbs) {
@@ -251,10 +289,28 @@ pub fn parse_der(der: &[u8]) -> X509Info {
     };
     info.subject_cn = extract_cn(subject_val);
 
-    // subjectPublicKeyInfo (SEQUENCE)
-    let Some((_, _, mut tail)) = read_tlv(rest) else {
+    // subjectPublicKeyInfo (SEQUENCE { AlgorithmIdentifier, BIT STRING })
+    let Some((0x30, spki_val, mut tail)) = read_tlv(rest) else {
         return info;
     };
+    if let Some((0x30, alg_seq, after_alg)) = read_tlv(spki_val) {
+        if let Some((0x06, oid, _)) = read_tlv(alg_seq) {
+            if oid == OID_ED25519 {
+                info.pubkey_alg = String::from("Ed25519");
+                if let Some((0x03, bits, _)) = read_tlv(after_alg) {
+                    if bits.len() == 33 && bits[0] == 0 {
+                        let mut pk = [0u8; 32];
+                        pk.copy_from_slice(&bits[1..33]);
+                        info.ed25519_pubkey = Some(pk);
+                    }
+                }
+            } else if oid == OID_EC_PUBKEY {
+                info.pubkey_alg = String::from("ECDSA");
+            } else if oid == OID_RSA_ENC {
+                info.pubkey_alg = String::from("RSA");
+            }
+        }
+    }
 
     // Optional issuerUniqueID [1], subjectUniqueID [2], extensions [3] (0xA3)
     while let Some((tag, val, next)) = read_tlv(tail) {
