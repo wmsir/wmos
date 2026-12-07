@@ -33,7 +33,7 @@
   - **CI 预置真实标准媒体与全格式 QEMU 实机验证（`build.yml`、`build-images.sh`、`verify-qemu.sh`）**：CI 通过 `ffmpeg` 生成真实标准 `demo_h264.mp4`、`clip_mjpeg.mp4`、`retro_mjpeg.avi`、`chime.wav` 写入 `wmos.img` `::/Media/`，在 QEMU UEFI Boot #1 实测全部 6 类媒体格式解码、`mediainfo`、Intel HDA WAV 播放，并开启 live GUI `影音播放 Media` 播放真实 H.264 MP4 抓取 `boot-preview.png`。
 - **验证结果**：
   - 本地 Windows `gcc` 实测 `user/wmos_mp4dec.c` + `h264bsd` 真实 `ffmpeg` H.264 `.mp4` 解码通过（`18/18` 帧，精确 `3,110,416` 字节）；`tools/gen_cjk_font.ps1`（`954` 字模）+ `cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`py_compile` 通过；`scripts/*.sh` 纯 LF（0 `\r`）。
-  - 待推送后由 GitHub Actions 4 阶段实机 QEMU 流水线及独立截图视觉审查验证。
+  - GitHub Actions `main` 分支 CI（[Run #47825194096](https://github.com/wmsir/wmos/actions/runs/47825194096)）与 `v23.0.0` 标签 CI（[Run #47826839599](https://github.com/wmsir/wmos/actions/runs/47826839599)）4 阶段实机全绿通过，`WMOS v23.0.0` Release（`draft=False`，8 项资产）已发布并通过独立真机截图审查（`VERDICT: SHIP`）。
 
 ---
 
