@@ -236,7 +236,7 @@ chmod +x "${MUSL_STATIC_CC}"
         --sysincludepaths="/disk/sdk/include" \
         --libpaths="/disk/sdk"
     make clean || true
-    make -j"$(nproc)" tcc libtcc1.a
+    make -j"$(nproc)" tcc
 )
 rm -f "${MUSL_STATIC_CC}"
 cp tcc-v1/src/tcc dist/tcc.elf
@@ -260,7 +260,12 @@ cp user/sdk/include/*.h dist/sdk/include/
 if [[ -f "tcc-v1/src/include/stdarg.h" ]]; then
     cp tcc-v1/src/include/stdarg.h dist/sdk/include/stdarg.h
 fi
-cp tcc-v1/src/libtcc1.a dist/sdk/libtcc1.a
+./dist/tcc.elf -nostdinc -Itcc-v1/src -Itcc-v1/src/include -Idist/sdk/include -c tcc-v1/src/lib/libtcc1.c -o dist/sdk/libtcc1.o
+./dist/tcc.elf -nostdinc -Itcc-v1/src -Itcc-v1/src/include -Idist/sdk/include -c tcc-v1/src/lib/va_list.c -o dist/sdk/va_list.o
+./dist/tcc.elf -nostdinc -Itcc-v1/src -Itcc-v1/src/include -Idist/sdk/include -c tcc-v1/src/lib/alloca.S -o dist/sdk/alloca.o
+./dist/tcc.elf -nostdinc -Itcc-v1/src -Itcc-v1/src/include -Idist/sdk/include -c tcc-v1/src/lib/builtin.c -o dist/sdk/builtin.o
+ar rcs dist/sdk/libtcc1.a dist/sdk/libtcc1.o dist/sdk/va_list.o dist/sdk/alloca.o dist/sdk/builtin.o
+rm -f dist/sdk/libtcc1.o dist/sdk/va_list.o dist/sdk/alloca.o dist/sdk/builtin.o
 ./dist/tcc.elf -nostdinc -Idist/sdk/include -c user/sdk/crt0.S -o dist/sdk/crt0.o
 ./dist/tcc.elf -nostdinc -Idist/sdk/include -c user/sdk/libwmos.c -o dist/sdk/libwmos.o
 ar rcs dist/sdk/libwmos.a dist/sdk/libwmos.o
