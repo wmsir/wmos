@@ -1246,8 +1246,8 @@ impl FilesApp {
         fb.fill_rect(ox, sb_y, FINDER_SIDEBAR_W, sb_h, pal.surface_alt);
         fb.draw_vline(ox + FINDER_SIDEBAR_W, sb_y, sb_h, pal.win_border);
         fb.draw_str(ox + 8, sb_y + 4, i18n::tr("Favorites", "常用位置"), pal.text_muted, None);
-        const FINDER_SIDEBAR_ZH: [&str; 9] = [
-            "根目录", "桌面", "个人主目录", "文稿", "图片壁纸", "下载", "应用程序", "SATA 磁盘", "废纸篓",
+        const FINDER_SIDEBAR_ZH: [&str; FINDER_SIDEBAR_ITEMS.len()] = [
+            "根目录", "桌面", "个人主目录", "文稿", "图片壁纸", "影片视频", "下载", "应用程序", "SATA 磁盘", "废纸篓",
         ];
         for (i, &(label, target)) in FINDER_SIDEBAR_ITEMS.iter().enumerate() {
             let iy = sb_y + 18 + i * 20;
