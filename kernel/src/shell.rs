@@ -1923,27 +1923,27 @@ impl TerminalState {
                 let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
                 if sub == "bench" {
                     let s_before = smp::summary();
-                    let (workers, checksum, ok) = smp::parallel_benchmark();
+                    let (workers, elapsed_ms, ok) = smp::parallel_benchmark();
                     let s_after = smp::summary();
                     if ok {
                         out.push((
                             format!(
-                                "SMP Parallel SHA-256 Benchmark PASS: {}/{} CPUs ({} AP workers) | checksum={:#018x} | IPIs={} Jobs={}",
+                                "SMP Parallel SHA-256 Benchmark PASS: {}/{} CPUs ({} workers) in {} ms | IPIs={} Jobs={}",
                                 s_after.online_cpus,
                                 s_after.total_cpus,
                                 workers,
-                                checksum,
+                                elapsed_ms,
                                 s_after.total_ipis,
                                 s_after.total_jobs
                             ),
                             color::TERM_GREEN,
                         ));
                         crate::serial_println!(
-                            "[wmos] smp bench ok cpus={} workers={} ipis={} checksum={:#018x}",
+                            "[wmos] smp bench ok cpus={} workers={} ipis={} elapsed_ms={}",
                             s_before.online_cpus,
                             workers,
                             s_after.total_ipis,
-                            checksum
+                            elapsed_ms
                         );
                     } else {
                         out.push((String::from("SMP Parallel Benchmark FAILED (AP worker timeout)"), color::DOT_RED));

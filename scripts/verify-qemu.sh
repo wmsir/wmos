@@ -1003,7 +1003,7 @@ if os.path.exists(sock_path):
                         and "[wmos] chrome https ok url=https://wmos.test:18443/secure.html" in content
                         and "[wmos] chrome js ok exit=0" in content
                         and "[wmos] lscpu online=4/4" in content
-                        and "[wmos] smp bench ok cpus=4 workers=3" in content
+                        and "[wmos] smp bench ok cpus=4 workers=4" in content
                         and "[wmos] sched status preempt=true" in content
                         and "[wmos] blktest nvme ok" in content
                         and "[wmos] blktest virtio-blk ok" in content
@@ -1254,7 +1254,7 @@ for uefi_marker in \
     "[wmos] mouse active" \
     "[wmos] cmd: lspci" \
     "[wmos] lscpu online=4/4" \
-    "[wmos] smp bench ok cpus=4 workers=3" \
+    "[wmos] smp bench ok cpus=4 workers=4" \
     "[wmos] sched status preempt=true" \
     "[wmos] cmd: ps" \
     "[wmos] cmd: disks" \
@@ -1664,7 +1664,7 @@ if os.path.exists(sock_path):
                         "[wmos] dhcp ok ip=10.0.2.15" in content
                         and "[wmos] ping 10.0.2.2 ok" in content
                         and "[wmos] fs cat disk/boot/limine/limine.conf ok" in content
-                        and "[wmos] smp bench ok cpus=2 workers=1" in content
+                        and "[wmos] smp bench ok cpus=2 workers=2" in content
                     ):
                         break
             time.sleep(0.15)
@@ -1689,7 +1689,7 @@ for virtio_marker in \
     "[wmos] dhcp ok ip=10.0.2.15" \
     "[wmos] ping 10.0.2.2 ok" \
     "[wmos] fs cat disk/boot/limine/limine.conf ok" \
-    "[wmos] smp bench ok cpus=2 workers=1"
+    "[wmos] smp bench ok cpus=2 workers=2"
 do
     if ! grep -qF "${virtio_marker}" "dist/qemu-virtio.log"; then
         echo "ERROR: Cloud/KVM VirtIO-only log missing marker: ${virtio_marker}" >&2
