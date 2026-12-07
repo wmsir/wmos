@@ -314,3 +314,14 @@ chmod +x scripts/build-images.sh scripts/verify-qemu.sh
 - **垂直设备与 AI 沙箱方案**：完整商业授权分级、能力位掩码、HTTP `:8080` API 与 Python SDK 接入文档见 [docs/APPLIANCE_AND_SANDBOX.md](docs/APPLIANCE_AND_SANDBOX.md)。
 - **ESP32-S3 硬件实验**：参考 [docs/HARDWARE_KIT.md](docs/HARDWARE_KIT.md) 采购与接线，并将 [firmware/esp32_wmos_node/esp32_wmos_node.ino](firmware/esp32_wmos_node/esp32_wmos_node.ino) 烧录至 ESP32-S3，即可通过 COM2 UART 或 Wi-Fi 与真机运行的 WMOS 联动。
 - **商业化落地蓝图**：工业 PLC 网关、无人值守数字标牌与高校操作系统实验箱规划见 [docs/COMMERCIAL.md](docs/COMMERCIAL.md)。
+
+---
+
+## 📄 开源协议与商业授权 / License
+
+> Required Notice: Copyright (c) 2026 FWPT.CN (wmsir) (https://fwpt.cn)
+
+本项目采用 **「源码可见 · 禁止商用 + 商业授权 / 收益分成」** 双协议模式：
+
+- **非商业使用**：源码基于 [PolyForm Noncommercial License 1.0.0](./LICENSE) 开放，允许个人学习、研究与非商业自用，**严禁任何未经授权的商业使用、商用分发、SaaS 托管或广告/内购/订阅变现**。
+- **商业授权与分成合作**：如需商用部署、二次开发变现或游戏/产品联运，请先查阅 [COMMERCIAL-LICENSE.md](./COMMERCIAL-LICENSE.md) 并联系版权方 **FWPT.CN (wmsir)** 取得书面商业授权或签署收益分成合作协议（邮箱：`admin@fwpt.cn` ｜ 官网：https://fwpt.cn）。
