@@ -238,7 +238,12 @@ pub fn is_media_file(path: &str) -> bool {
 }
 
 pub fn h264_decoder_available() -> bool {
-    fs::read(H264_ELF_DISK).is_some() || fs::read(H264_ELF_RAM).is_some()
+    fs::list_disk()
+        .iter()
+        .any(|f| f.name.eq_ignore_ascii_case(H264_ELF_DISK))
+        || fs::list()
+            .iter()
+            .any(|f| f.name.eq_ignore_ascii_case(H264_ELF_RAM))
 }
 
 fn load_h264_decoder_elf() -> Option<Vec<u8>> {

@@ -219,33 +219,95 @@ fn read_chain(
     sectors_per_cluster: u64,
     start_cluster: u32,
     max_bytes: usize,
+    exact_size: bool,
 ) -> Option<Vec<u8>> {
-    if start_cluster < 2 {
+    if start_cluster < 2 || sectors_per_cluster == 0 {
         return None;
     }
 
     let cluster_bytes = (sectors_per_cluster as usize) * 512;
-    let mut out = Vec::new();
+    let init_cap = if exact_size {
+        max_bytes
+    } else {
+        cluster_bytes.max(4096).min(max_bytes)
+    };
+    let mut out = Vec::with_capacity(init_cap);
+
+    // Coalesce contiguous clusters up to 8 sectors (4 KiB) per DMA transfer so each
+    // low-level block read matches AHCI's 4 KiB bounce buffer and keeps IRQs responsive.
+    let max_run_clusters = (8u64 / sectors_per_cluster).max(1) as usize;
+    let mut run_buf = vec![0u8; max_run_clusters * cluster_bytes];
+
+    // Cache the active 512-byte FAT sector across consecutive cluster lookups (128x fewer FAT reads).
+    let mut cached_fat_sec: u64 = u64::MAX;
+    let mut fat_sec = [0u8; 512];
+    let mut next_cluster_cached = |cluster_idx: u32| -> Option<u32> {
+        let fat_offset = (cluster_idx as u64) * 4;
+        let sec_lba = fat_start_lba + (fat_offset / 512);
+        let ent_offset = (fat_offset % 512) as usize;
+        if sec_lba != cached_fat_sec {
+            block::read_sectors(sec_lba, 1, &mut fat_sec).ok()?;
+            cached_fat_sec = sec_lba;
+        }
+        let val = u32::from_le_bytes([
+            fat_sec[ent_offset],
+            fat_sec[ent_offset + 1],
+            fat_sec[ent_offset + 2],
+            fat_sec[ent_offset + 3],
+        ]) & 0x0FFF_FFFF;
+        if (2..0x0FFF_FFF8).contains(&val) {
+            Some(val)
+        } else {
+            None
+        }
+    };
+
     let mut cluster = Some(start_cluster);
+    let mut hops = 0usize;
 
-    for _ in 0..MAX_CLUSTER_HOPS {
-        let Some(c) = cluster else {
-            break;
-        };
-        if out.len() >= max_bytes {
+    while let Some(c) = cluster {
+        if out.len() >= max_bytes || hops >= MAX_CLUSTER_HOPS {
             break;
         }
+
+        let mut run_len = 1usize;
+        let mut cur = c;
+        hops += 1;
+        let mut next_after = None;
+        let mut fetched_next = false;
+
+        while run_len < max_run_clusters
+            && out.len().saturating_add(run_len * cluster_bytes) < max_bytes
+            && hops < MAX_CLUSTER_HOPS
+        {
+            let nxt = next_cluster_cached(cur);
+            if nxt == Some(cur + 1) {
+                cur += 1;
+                run_len += 1;
+                hops += 1;
+            } else {
+                next_after = nxt;
+                fetched_next = true;
+                break;
+            }
+        }
+
         let lba = cluster_to_lba(data_start_lba, sectors_per_cluster, c);
-        let mut cbuf = vec![0u8; cluster_bytes];
-        block::read_sectors(lba, sectors_per_cluster as u16, &mut cbuf).ok()?;
+        let run_sectors = (run_len as u64) * sectors_per_cluster;
+        let run_bytes = run_len * cluster_bytes;
+        block::read_sectors(lba, run_sectors as u16, &mut run_buf[..run_bytes]).ok()?;
 
-        let need = (max_bytes - out.len()).min(cluster_bytes);
-        out.extend_from_slice(&cbuf[..need]);
+        let need = (max_bytes - out.len()).min(run_bytes);
+        out.extend_from_slice(&run_buf[..need]);
 
         if out.len() >= max_bytes {
             break;
         }
-        cluster = next_cluster(fat_start_lba, c);
+        cluster = if fetched_next {
+            next_after
+        } else {
+            next_cluster_cached(cur)
+        };
     }
 
     Some(out)
@@ -520,6 +582,7 @@ fn walk_dir(
         sectors_per_cluster,
         cluster,
         256 * 1024,
+        false,
     ) else {
         return;
     };
@@ -956,18 +1019,36 @@ pub fn scan_disk() -> Option<Fat32Volume> {
     Some(vol)
 }
 
-/// Reads the contents of an indexed FAT32 file from disk via AHCI DMA.
-pub fn read_file(vol: &Fat32Volume, rec: &FatFileRecord) -> Option<Vec<u8>> {
-    if rec.size == 0 {
+/// Reads a FAT32 file cluster chain from raw volume parameters without requiring a lock on `Fat32Volume`.
+pub fn read_file_region(
+    fat_start_lba: u64,
+    data_start_lba: u64,
+    sectors_per_cluster: u64,
+    start_cluster: u32,
+    size: usize,
+) -> Option<Vec<u8>> {
+    if size == 0 {
         return Some(Vec::new());
     }
-    let limit = rec.size.min(MAX_READ_BYTES);
+    let limit = size.min(MAX_READ_BYTES);
     read_chain(
+        fat_start_lba,
+        data_start_lba,
+        sectors_per_cluster,
+        start_cluster,
+        limit,
+        true,
+    )
+}
+
+/// Reads the contents of an indexed FAT32 file from disk via block DMA.
+pub fn read_file(vol: &Fat32Volume, rec: &FatFileRecord) -> Option<Vec<u8>> {
+    read_file_region(
         vol.fat_start_lba,
         vol.data_start_lba,
         vol.sectors_per_cluster,
         rec.start_cluster,
-        limit,
+        rec.size,
     )
 }
 

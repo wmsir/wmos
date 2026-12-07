@@ -794,14 +794,23 @@ pub fn list() -> Vec<FileEntry> {
 pub fn read(name: &str) -> Option<Vec<u8>> {
     let norm = normalize_name(name).ok()?;
     if norm.starts_with("disk/") {
-        let mut guard = IrqGuard::acquire(&DISKFS);
-        let vol = guard.inner_mut().as_ref()?;
-        let rec = vol
-            .files
-            .iter()
-            .find(|f| f.path == norm)
-            .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(&norm)))?;
-        return fat32::read_file(vol, rec);
+        let meta = {
+            let mut guard = IrqGuard::acquire(&DISKFS);
+            let vol = guard.inner_mut().as_ref()?;
+            let rec = vol
+                .files
+                .iter()
+                .find(|f| f.path == norm)
+                .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(&norm)))?;
+            (
+                vol.fat_start_lba,
+                vol.data_start_lba,
+                vol.sectors_per_cluster,
+                rec.start_cluster,
+                rec.size,
+            )
+        };
+        return fat32::read_file_region(meta.0, meta.1, meta.2, meta.3, meta.4);
     }
 
     let mut guard = IrqGuard::acquire(&RAMFS);

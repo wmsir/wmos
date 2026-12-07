@@ -719,6 +719,19 @@ def send_mon(sock: socket.socket, cmd: bytes) -> None:
     sock.sendall(cmd + b"\n")
     recv_until_prompt(sock, timeout=2.0)
 
+def wait_for_marker(marker: str, timeout: float = 35.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if os.path.exists(uefi_log_path):
+            with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
+                if marker in lf.read():
+                    return
+        time.sleep(0.1)
+
+def send_and_wait(sock: socket.socket, cmd: str, marker: str, timeout: float = 35.0) -> None:
+    send_command(sock, cmd)
+    wait_for_marker(marker, timeout=timeout)
+
 def map_key(ch: str) -> bytes:
     if "a" <= ch <= "z" or "0" <= ch <= "9":
         return ch.encode("ascii")
@@ -963,18 +976,26 @@ if os.path.exists(sock_path):
             "play --decode /disk/Media/music.mp3",
             "play --decode /disk/Media/photo_pro.webp",
             "codec list",
-            "codec install ffmpeg-universal",
-            "mediainfo /disk/Media/high_aac.mp4",
-            "play --decode /disk/Media/high_aac.mp4",
-            "play --decode /disk/Media/hevc_clip.mp4",
-            "play --decode /disk/Media/cinema.mkv",
-            "play --decode /disk/Media/web_vp9.webm",
-            "play --decode /disk/Media/music.mp3",
-            "play --decode /disk/Media/photo_pro.webp",
-            "play --decode /disk/Media/prog_photo.jpg",
-            "lock",
         ):
             send_command(s, cmd)
+
+        wait_for_marker("[wmos] media plugin required id=codec-webp-pro path=/disk/Media/photo_pro.webp", timeout=30.0)
+        time.sleep(0.2)
+
+        for cmd, marker in (
+            ("codec install ffmpeg-universal", "[wmos] codec install ffmpeg-universal ok"),
+            ("mediainfo /disk/Media/high_aac.mp4", "[wmos] media probe ok path=/disk/Media/high_aac.mp4"),
+            ("play --decode /disk/Media/high_aac.mp4", "[wmos] media decode ok plugin=ffmpeg-universal format=MP4 codec=H.264 High acodec=AAC"),
+            ("play --decode /disk/Media/hevc_clip.mp4", "[wmos] media decode ok plugin=ffmpeg-universal format=MP4 codec=H.265/HEVC"),
+            ("play --decode /disk/Media/cinema.mkv", "[wmos] media decode ok plugin=ffmpeg-universal format=MKV"),
+            ("play --decode /disk/Media/web_vp9.webm", "[wmos] media decode ok plugin=ffmpeg-universal format=WebM codec=VP9 acodec=Opus"),
+            ("play --decode /disk/Media/music.mp3", "[wmos] media decode ok plugin=ffmpeg-universal format=MP3 codec=MP3"),
+            ("play --decode /disk/Media/photo_pro.webp", "[wmos] media decode ok plugin=ffmpeg-universal format=WebP codec=WebP"),
+            ("play --decode /disk/Media/prog_photo.jpg", "[wmos] media decode ok plugin=ffmpeg-universal format=JPEG codec=JPEG-Prog"),
+        ):
+            send_and_wait(s, cmd, marker, timeout=40.0)
+
+        send_command(s, "lock")
 
         lock_deadline = time.monotonic() + 125.0
         while time.monotonic() < lock_deadline:

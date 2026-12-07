@@ -6,6 +6,7 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::arch::asm;
 use core::cell::UnsafeCell;
@@ -106,16 +107,24 @@ pub struct InstalledCodec {
     pub size_bytes: usize,
 }
 
+struct CodecState {
+    list: Vec<InstalledCodec>,
+    elf_cache: Option<(String, Arc<Vec<u8>>)>,
+}
+
 struct CodecLock {
     locked: AtomicBool,
-    inner: UnsafeCell<Vec<InstalledCodec>>,
+    inner: UnsafeCell<CodecState>,
 }
 
 unsafe impl Sync for CodecLock {}
 
 static CODECS: CodecLock = CodecLock {
     locked: AtomicBool::new(false),
-    inner: UnsafeCell::new(Vec::new()),
+    inner: UnsafeCell::new(CodecState {
+        list: Vec::new(),
+        elf_cache: None,
+    }),
 };
 
 struct IrqGuard<'a> {
@@ -141,8 +150,12 @@ impl<'a> IrqGuard<'a> {
         Self { lock, saved_if }
     }
 
-    fn list_mut(&mut self) -> &mut Vec<InstalledCodec> {
+    fn state_mut(&mut self) -> &mut CodecState {
         unsafe { &mut *self.lock.inner.get() }
+    }
+
+    fn list_mut(&mut self) -> &mut Vec<InstalledCodec> {
+        &mut self.state_mut().list
     }
 }
 
@@ -246,33 +259,54 @@ fn locate_spec_elf(spec: &CodecSpec) -> Option<(String, Vec<u8>)> {
     None
 }
 
-/// Returns the active universal FFmpeg codec plugin ELF bytes if installed and present on disk.
-pub fn universal_elf_bytes() -> Option<(String, Vec<u8>)> {
+fn cache_universal_elf(path: &str, bytes: Vec<u8>) -> Arc<Vec<u8>> {
+    let arc = Arc::new(bytes);
+    let mut g = IrqGuard::acquire(&CODECS);
+    g.state_mut().elf_cache = Some((String::from(path), Arc::clone(&arc)));
+    arc
+}
+
+/// Returns the active universal FFmpeg codec plugin ELF bytes (zero-copy `Arc` RAM cache after first load).
+pub fn universal_elf_bytes() -> Option<(String, Arc<Vec<u8>>)> {
     let elf_paths: Vec<String> = {
         let mut g = IrqGuard::acquire(&CODECS);
-        g.list_mut()
+        let st = g.state_mut();
+        let paths: Vec<String> = st
+            .list
             .iter()
             .filter(|c| !c.builtin)
             .map(|c| c.elf_path.clone())
-            .collect()
+            .collect();
+        if let Some((ref cached_path, ref cached_arc)) = st.elf_cache {
+            if paths.iter().any(|p| p.eq_ignore_ascii_case(cached_path)) {
+                return Some((cached_path.clone(), Arc::clone(cached_arc)));
+            }
+        }
+        paths
     };
     for p in elf_paths {
         if let Some(bytes) = fs::read(&p) {
             if validate_elf64_x86_64(&bytes).is_ok() {
-                return Some((p, bytes));
+                let arc = cache_universal_elf(&p, bytes);
+                return Some((p, arc));
             }
         }
     }
     None
 }
 
-/// Returns `true` if the universal FFmpeg plugin binary exists in the repository image (`/disk/plugins/wmos_ffdec.elf`).
+/// Returns `true` if the universal FFmpeg plugin binary exists in storage metadata (zero disk I/O).
 pub fn universal_plugin_available_in_repo() -> bool {
-    if let Some(spec) = find_spec("ffmpeg-universal") {
-        for &p in spec.elf_paths {
-            if fs::read(p).is_some() {
-                return true;
-            }
+    let Some(spec) = find_spec("ffmpeg-universal") else {
+        return false;
+    };
+    let disk_files = fs::list_disk();
+    let ram_files = fs::list();
+    for &p in spec.elf_paths {
+        if disk_files.iter().any(|f| f.name.eq_ignore_ascii_case(p))
+            || ram_files.iter().any(|f| f.name.eq_ignore_ascii_case(p))
+        {
+            return true;
         }
     }
     false
@@ -316,7 +350,9 @@ fn make_entry_for_spec(spec: &CodecSpec, elf_path: String, bytes: &[u8]) -> Inst
 pub fn init() {
     {
         let mut g = IrqGuard::acquire(&CODECS);
-        g.list_mut().clear();
+        let st = g.state_mut();
+        st.list.clear();
+        st.elf_cache = None;
     }
 
     // 1. Always register built-in core media pack
@@ -358,8 +394,13 @@ pub fn init() {
             if let Some(spec) = find_spec(id_s) {
                 if let Some((elf_path, bytes)) = locate_spec_elf(spec) {
                     let entry = make_entry_for_spec(spec, elf_path, &bytes);
+                    let arc = Arc::new(bytes);
                     let mut g = IrqGuard::acquire(&CODECS);
-                    g.list_mut().push(entry);
+                    let st = g.state_mut();
+                    if !spec.builtin && st.elf_cache.is_none() {
+                        st.elf_cache = Some((entry.elf_path.clone(), arc));
+                    }
+                    st.list.push(entry);
                 }
             } else if let Some(p) = path_opt {
                 let norm = p.trim_start_matches('/');
@@ -376,8 +417,13 @@ pub fn init() {
                             sha256_prefix: String::from(&hex[..16.min(hex.len())]),
                             size_bytes: bytes.len(),
                         };
+                        let arc = Arc::new(bytes);
                         let mut g = IrqGuard::acquire(&CODECS);
-                        g.list_mut().push(entry);
+                        let st = g.state_mut();
+                        if st.elf_cache.is_none() {
+                            st.elf_cache = Some((entry.elf_path.clone(), arc));
+                        }
+                        st.list.push(entry);
                     }
                 }
             }
@@ -417,8 +463,13 @@ pub fn install(id_or_alias: &str) -> Result<InstalledCodec, &'static str> {
     );
 
     {
+        let arc = Arc::new(bytes);
         let mut g = IrqGuard::acquire(&CODECS);
-        g.list_mut().push(entry.clone());
+        let st = g.state_mut();
+        if !spec.builtin {
+            st.elf_cache = Some((entry.elf_path.clone(), arc));
+        }
+        st.list.push(entry.clone());
     }
     save_cfg();
     serial_println!(
@@ -453,9 +504,12 @@ pub fn install_from_file(path: &str, custom_id: &str) -> Result<InstalledCodec, 
         size_bytes: bytes.len(),
     };
     {
+        let arc = Arc::new(bytes);
         let mut g = IrqGuard::acquire(&CODECS);
-        g.list_mut().retain(|c| c.id != clean_id);
-        g.list_mut().push(entry.clone());
+        let st = g.state_mut();
+        st.list.retain(|c| c.id != clean_id);
+        st.elf_cache = Some((entry.elf_path.clone(), arc));
+        st.list.push(entry.clone());
     }
     save_cfg();
     serial_println!(
@@ -519,9 +573,14 @@ pub fn remove(id_or_alias: &str) -> Result<String, &'static str> {
     }
     let removed = {
         let mut g = IrqGuard::acquire(&CODECS);
-        let before = g.list_mut().len();
-        g.list_mut().retain(|c| !c.id.eq_ignore_ascii_case(canonical));
-        before != g.list_mut().len()
+        let st = g.state_mut();
+        let before = st.list.len();
+        st.list.retain(|c| !c.id.eq_ignore_ascii_case(canonical));
+        let did_remove = before != st.list.len();
+        if did_remove {
+            st.elf_cache = None;
+        }
+        did_remove
     };
     if !removed {
         return Err("Codec plugin is not installed");
