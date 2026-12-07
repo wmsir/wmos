@@ -1,6 +1,6 @@
 # WMOS 变更日志 (CHANGELOG)
 
-记录 WMOS 从初始引导原型到 `v24.0.0` 及后续演进的全部里程碑与代码级变更。
+记录 WMOS 从初始引导原型到 `v25.0.0` 及后续演进的全部里程碑与代码级变更。
 
 ---
 
@@ -15,6 +15,23 @@
 - **变更摘要**：简述实现逻辑或接口/契约变更（含新增串口标记、命令或配置）
 - **验证结果**：记录本地编译/静态检查及 GitHub Actions 运行结果
 ```
+
+---
+
+## [v25.0.0] - 2026-12-07
+
+- **变更类型**：`feat` / `multimedia` / `compiler` / `ci` / `docs`
+- **改动文件**：
+  - Ring-3 系统调用补齐与 Intel HDA 连续分片音频流引擎：`kernel/src/arch/syscall.rs`（新增 `rename`/`unlink`/`unlinkat`/`chmod`/`fchmod`/`faccessat`/`readlink`/`O_APPEND` 与规范路径解析）、`kernel/src/fs/mod.rs`（新增零磁盘 I/O `fs::file_size` + `/home/wmos/Code/{hello.c,fib_sort.c,math_io.c}`）、`kernel/src/drivers/audio.rs`（新增非阻塞连续分片 DMA 流 `stream_*` 与 48 柱实时窗口频谱）
+  - 零插件内置 MP3 解码器（`minimp3`）、纯 Rust ID3v1/v2 & `APIC` 专辑封面与音乐播放器升级：`user/wmos_mp3dec.c`（新增）、`user/wmos_ffdec.c`（跳过 `AV_DISPOSITION_ATTACHED_PIC`）、`kernel/src/gfx/media.rs`、`kernel/src/gfx/player.rs`、`kernel/src/gfx/codec.rs`
+  - 真实 TinyCC C99 编译器、轻量 WMOS C99 SDK、`cc`/`gcc`/`tcc`/`run`/`mp3`/`music` 命令与 `/disk/bin/<cmd>.elf` 原生命令执行：`user/sdk/crt0.S`、`user/sdk/libwmos.c`、`user/sdk/include/*.h`（16 份标准 C99 头文件）、`user/demos/{hello,fib_sort,math_io}.c`、`kernel/src/user/cc.rs`（新增）、`kernel/src/user/mod.rs`、`kernel/src/shell.rs`（`149` 条命令）、`kernel/src/gfx/desktop.rs`、`kernel/src/main.rs`、`kernel/src/gfx/{apps,kiosk,plugin}.rs`、`kernel/src/net/httpd.rs`、`kernel/src/pkg/mod.rs`、`user/wmos_qjs.c`、`tools/wmos_agent_sdk.py`、`kernel/src/gfx/font_cjk.rs`
+  - 构建打包、4 阶段 QEMU 校验与文档同步：`scripts/build-images.sh`、`scripts/verify-qemu.sh`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **开箱零插件原生 MP3 播放 + ID3/封面 + Intel HDA 连续流式播控（`wmos_mp3dec.c`、`audio.rs`、`media.rs`、`player.rs`）**：集成单头文件 `lieff/minimp3` 编译为内置纯 `x86-64-v1` `/disk/bin/mp3dec.elf`（`WMA1` 整首 PCM 输出，最高 90 秒 / `12 MiB`），任意 CBR/VBR MP3 无需安装插件即可开箱直放；`media.rs` 实现纯 Rust `#![no_std]` ID3v2.3/v2.4（`TIT2`/`TPE1`/`TALB`/`TYER`/`TDRC`/`APIC` 内嵌 JPEG/PNG 封面）与 ID3v1 解析；`audio.rs` 新增非阻塞连续分片 DMA 流引擎，由桌面 100 Hz 定时器持续推送 85 ms PCM 帧至 Intel HDA，`player.rs` 音频舞台升级为专辑封面/黑胶卡片 + ID3 信息 + 48 柱实时跳动频谱 + `MM:SS/MM:SS` 进度条拖动 + 歌单自动切歌；新增 `mp3`/`music` 终端控制命令。
+  - **系统内真实 TinyCC C99 本机编译运行与 `/disk/bin/` 原生命令生态（`user/sdk/*`、`user/cc.rs`、`arch/syscall.rs`、`shell.rs`）**：以纯 `x86-64-v1` 交叉编译官方 TinyCC `/disk/bin/tcc.elf` 与 `libtcc1.a`，并用 `tcc.elf` 自举编译零依赖轻量 WMOS C99 运行库（`crt0.o` + `libwmos.a` + 16 份 C99 头文件，完整支持 `printf`/`fopen`/`malloc`/`qsort`/SSE2 `math.h`/POSIX I/O）；新增 `cc`/`gcc`/`tcc` 与 `run` 命令（支持 `cc hello.c -o /disk/bin/myhello.elf`、`run file.c [args]`、`run -c "<snippet>"`），在 `shell.rs` 回退分支支持直接运行 `/disk/bin/<cmd>.elf`（总计 `149` 条命令，`sw_vers` 升至 `25.0.0` / `26M2500`）。
+  - **CI 全链路实测（`build-images.sh`、`verify-qemu.sh`）**：宿主机冒烟实测 `mp3dec.elf` 与 `tcc.elf` 编译运行全部 3 个 C99 示例程序并经 `x86-64-v1` ISA 闸门；QEMU UEFI Boot #1 验证零插件 MP3 + ID3 封面（`music.mp3`/`aurora_chill.mp3`）、`tone.ogg` 插件拦截与 FFmpeg 解码、TinyCC 编译运行 `hello.c`/`fib_sort.c`/`math_io.c` 与自编译命令 `myhello` 直接调用，并抓取展示内嵌 MP3 专辑封面与实时频谱的 `boot-preview.png`；Boot #2 冷重启验证 `/disk/bin/myhello.elf` 持久化直接执行。
+- **验证结果**：
+  - 本地 `tools/gen_cjk_font.ps1`（`959` 字模）+ `cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`SH_CR_TOTAL=0`；`py_compile` 与 C99 SDK 语法检查通过；待推送后由 GitHub Actions 4 阶段实机 QEMU 流水线及独立截图视觉审查验证。
 
 ---
 

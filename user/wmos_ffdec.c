@@ -212,6 +212,9 @@ static int cmd_probe(const char *path) {
 
     int vidx = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
     int aidx = av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+    if (vidx >= 0 && aidx >= 0 && (fmt->streams[vidx]->disposition & AV_DISPOSITION_ATTACHED_PIC)) {
+        vidx = -1;
+    }
 
     char cont[16], vc[16], ac[16];
     container_label(fmt, path, cont);
@@ -397,6 +400,9 @@ static int cmd_decode(const char *in_path, const char *out_path, int max_frames,
 
     int vidx = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
     int aidx = av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+    if (vidx >= 0 && aidx >= 0 && (fmt->streams[vidx]->disposition & AV_DISPOSITION_ATTACHED_PIC)) {
+        vidx = -1;
+    }
     if (vidx < 0 && aidx < 0) {
         avformat_close_input(&fmt);
         fprintf(stderr, "FFDEC_ERR no_streams\n");

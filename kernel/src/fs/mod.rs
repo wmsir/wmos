@@ -588,6 +588,7 @@ pub fn init() {
             "etc",
             "home",
             "home/wmos",
+            "home/wmos/Code",
             "home/wmos/Desktop",
             "home/wmos/Documents",
             "home/wmos/Downloads",
@@ -618,16 +619,91 @@ pub fn init() {
     map.insert(
         String::from("readme.txt"),
         Vec::from(
-            &b"WMOS v24.0.0 Universal Multimedia Codec & Enterprise Zero-Trust OS (FFmpeg Ring-3 Plugin: H.264 High/HEVC/VP9/MKV/WebM/AAC/MP3/WebP + Ed25519 + WebPKI CA + xHCI + HDA + SMP + QuickJS)\n\
+            &b"WMOS v25.0.0 Native MP3 Music, TinyCC C99 Compiler & Enterprise Zero-Trust OS (Built-in minimp3+ID3+HDA Streaming + TinyCC x86_64 ELF64 + FFmpeg Ring-3 Plugin + Ed25519 + WebPKI CA + xHCI + SMP + QuickJS)\n\
                Shortcuts: F1 Spotlight | F2 UI | F3 Theme | F4 Desktop | F5 Launchpad | Alt+Tab\n\
-               Apps: play / codec / mediainfo / js / qq / chrome / ping / telnet / brew / apt / winget / wallpaper.\n"[..],
+               Apps: mp3 / music / play / codec / cc / gcc / run / js / qq / chrome / ping / telnet / brew / apt / winget / wallpaper.\n"[..],
         ),
     );
     map.insert(
         String::from("motd.txt"),
         Vec::from(
-            &b"Welcome to WMOS v24.0.0 Universal Multimedia & Zero-Trust Commercial OS (zh_CN.UTF-8 / en_US.UTF-8)!\n\
-               Try: codec install ffmpeg-universal, play /disk/Media/high_aac.mp4, mediainfo, qq, chrome.\n"[..],
+            &b"Welcome to WMOS v25.0.0 Native MP3, TinyCC C99 & Zero-Trust Commercial OS (zh_CN.UTF-8 / en_US.UTF-8)!\n\
+               Try: mp3 play /disk/Media/music.mp3, run /home/wmos/Code/hello.c, cc /home/wmos/Code/hello.c -o /disk/bin/myhello.elf.\n"[..],
+        ),
+    );
+    map.insert(
+        String::from("home/wmos/Code/hello.c"),
+        Vec::from(
+            &b"#include <stdio.h>\n\
+#include <unistd.h>\n\
+#include <wmos.h>\n\n\
+int main(int argc, char **argv) {\n\
+    printf(\"Hello from WMOS Native C99 (TinyCC ELF64)!\\n\");\n\
+    printf(\"PID=%d Uptime=%lds argc=%d\\n\", getpid(), wmos_uptime(), argc);\n\
+    if (argc > 1) {\n\
+        printf(\"Args:\");\n\
+        for (int i = 1; i < argc; i++) printf(\" [%d]=%s\", i, argv[i]);\n\
+        printf(\"\\n\");\n\
+    }\n\
+    int sum = 0;\n\
+    for (int i = 1; i <= 100; i++) sum += i;\n\
+    printf(\"Gauss sum(1..100) = %d\\n\", sum);\n\
+    return 0;\n\
+}\n"[..],
+        ),
+    );
+    map.insert(
+        String::from("home/wmos/Code/fib_sort.c"),
+        Vec::from(
+            &b"#include <stdio.h>\n\
+#include <stdlib.h>\n\
+#include <stdint.h>\n\n\
+static uint64_t fib(int n) {\n\
+    uint64_t a = 0, b = 1;\n\
+    for (int i = 0; i < n; i++) { uint64_t t = a + b; a = b; b = t; }\n\
+    return a;\n\
+}\n\n\
+static int cmp_int(const void *a, const void *b) {\n\
+    int x = *(const int *)a, y = *(const int *)b;\n\
+    return (x > y) - (x < y);\n\
+}\n\n\
+int main(void) {\n\
+    int n = 10;\n\
+    int *arr = (int *)malloc((size_t)n * sizeof(int));\n\
+    if (!arr) return 1;\n\
+    int seed[10] = { 42, 7, 99, 13, 256, 3, 18, 64, 1, 88 };\n\
+    for (int i = 0; i < n; i++) arr[i] = seed[i];\n\
+    qsort(arr, (size_t)n, sizeof(int), cmp_int);\n\
+    printf(\"Sorted:\");\n\
+    for (int i = 0; i < n; i++) printf(\" %d\", arr[i]);\n\
+    printf(\"\\n\");\n\
+    printf(\"fib(20)=%llu fib(35)=%llu\\n\", (unsigned long long)fib(20), (unsigned long long)fib(35));\n\
+    free(arr);\n\
+    return 0;\n\
+}\n"[..],
+        ),
+    );
+    map.insert(
+        String::from("home/wmos/Code/math_io.c"),
+        Vec::from(
+            &b"#include <stdio.h>\n\
+#include <math.h>\n\
+#include <string.h>\n\n\
+int main(void) {\n\
+    printf(\"SSE2 Math: sqrt(2)=%.6f hypot(3,4)=%.2f sin(30deg)=%.6f\\n\",\n\
+           sqrt(2.0), hypot(3.0, 4.0), sin(M_PI / 6.0));\n\
+    const char *path = \"/tmp/c_demo_io.txt\";\n\
+    FILE *w = fopen(path, \"w\");\n\
+    if (!w) return 1;\n\
+    fprintf(w, \"WMOS_C99_IO_OK pi=%.5f\\n\", M_PI);\n\
+    fclose(w);\n\
+    FILE *r = fopen(path, \"r\");\n\
+    if (!r) return 2;\n\
+    char line[128];\n\
+    if (fgets(line, sizeof(line), r)) printf(\"ReadBack: %s\", line);\n\
+    fclose(r);\n\
+    return 0;\n\
+}\n"[..],
         ),
     );
     map.insert(
@@ -644,8 +720,9 @@ pub fn init() {
     map.insert(
         String::from("home/wmos/Documents/cn_guide.txt"),
         Vec::from(
-            "欢迎使用 WMOS v24.0.0 全能影音插件与企业级零信任商用桌面操作系统！\n\
-             - 全能视频音频播放与插件体系（影音播放 Media / codec / play / mediainfo）：开箱直放 H.264 Baseline MP4、MJPEG AVI/MP4、动态 GIF、WAV 与 7 格式 4K 照片；一键安装 FFmpeg 全能解码插件（codec install ffmpeg-universal 或应用商店）即可通吃任意 H.264 High/Main、H.265/HEVC、VP9/VP8、MKV/WebM/FLV/TS、AAC/MP3/Opus/FLAC 及 WebP/渐进式 JPEG！\n\
+            "欢迎使用 WMOS v25.0.0 原生 MP3 音乐、内置 TinyCC C99 编译器与企业级零信任商用操作系统！\n\
+             - 开箱直放原生 MP3 音乐与全能影音（mp3 / music / play / codec）：内置零插件 minimp3 解码器与纯 Rust ID3v1/v2 歌名/歌手/内嵌封面解析，支持 Intel HDA 连续流式播控、进度拖动与歌单自动切歌；一键安装 FFmpeg 全能插件更可通吃 H.264 High/HEVC/VP9/MKV/WebM/AAC/Opus/WebP！\n\
+             - 系统内原生编译运行 C99 程序（cc / gcc / tcc / run）：内置真实 TinyCC 编译器与轻量 WMOS C SDK（/disk/sdk/），可将任意 .c 源码秒级编译为独立 x86_64 ELF64 机器码并运行，存入 /disk/bin/ 后即可作为系统原生命令直接调用（示例位于 /home/wmos/Code/）！\n\
              - 现代桌面外设与多媒体：原生 PCIe USB 3.0 xHCI 控制器与热插拔设备枚举（lsusb）、Intel HDA/AC97 48kHz 立体声 PCM 音频播放与混音器（audio）。\n\
              - 多进程 POSIX 与跨核工作窃取：支持 Ring-3 管道（pipe/dup）、子进程嵌套派生与回收（spawn/wait4/jobs/proctest）及每核无锁运行队列（smp runq）。\n\
              - 多核 SMP 与抢占调度：ACPI MADT + Local/IO APIC + Limine 多核唤醒 + PIT 硬件定时器优先级抢占，支持 lscpu / smp bench / sched。\n\
@@ -739,7 +816,7 @@ pub fn init() {
     );
     map.insert(
         String::from("etc/os-release"),
-        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"24.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v24.0.0 Universal Multimedia & Zero-Trust OS\"\n"[..]),
+        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"25.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v25.0.0 Native MP3, TinyCC C99 & Zero-Trust OS\"\n"[..]),
     );
     map.insert(
         String::from("home/wmos/welcome.txt"),
@@ -788,6 +865,24 @@ pub fn list() -> Vec<FileEntry> {
             size: data.len(),
         })
         .collect()
+}
+
+/// Returns the byte length of `name` from mounted FAT32 or RAMFS metadata without reading disk sectors.
+pub fn file_size(name: &str) -> Option<usize> {
+    let norm = normalize_name(name).ok()?;
+    if norm.starts_with("disk/") {
+        let mut guard = IrqGuard::acquire(&DISKFS);
+        let vol = guard.inner_mut().as_ref()?;
+        let rec = vol
+            .files
+            .iter()
+            .find(|f| f.path == norm)
+            .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(&norm)))?;
+        return Some(rec.size);
+    }
+    let mut guard = IrqGuard::acquire(&RAMFS);
+    let map = guard.inner_mut().get_or_insert_with(BTreeMap::new);
+    map.get(&norm).map(|v| v.len())
 }
 
 /// Reads the raw bytes of `name` from either the mounted FAT32 `disk/` or RAMFS.

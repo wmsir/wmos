@@ -1,0 +1,10 @@
+#ifndef _WMOS_ASSERT_H
+#define _WMOS_ASSERT_H
+#include <stdio.h>
+#include <stdlib.h>
+#ifdef NDEBUG
+#define assert(expr) ((void)0)
+#else
+#define assert(expr) do { if (!(expr)) { fprintf(stderr, "Assertion failed: %s (%s:%d)\n", #expr, __FILE__, __LINE__); abort(); } } while (0)
+#endif
+#endif

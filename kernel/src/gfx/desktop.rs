@@ -598,6 +598,10 @@ impl DesktopState {
                 self.player.set_kbd_focused(false);
                 if path.is_empty() {
                     self.player.refresh_library();
+                } else if path == "@audio" {
+                    if let Err(e) = self.player.open_audio_playlist() {
+                        self.notify(i18n::tr("Media Player", "影音播放"), &e);
+                    }
                 } else if let Err(e) = self.player.open_path(&path) {
                     self.notify(i18n::tr("Media Player", "影音播放"), &e);
                 }
@@ -1911,7 +1915,7 @@ impl DesktopState {
 
         // Top Sequoia lock screen date & large RTC clock
         let mut date_buf = StackBuf::<40>::new();
-        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v24.0.0", dt.year, dt.month, dt.day);
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v25.0.0", dt.year, dt.month, dt.day);
         self.fb.draw_str_centered_shadowed(
             0,
             h / 7,
@@ -3553,7 +3557,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v24.0.0 (x86_64 Universal Media + Zero-Trust)",
+        "OS      : wmos v25.0.0 (x86_64 Native MP3 + TinyCC C99 + Zero-Trust)",
         pal.text_primary,
     );
     y += line_step;

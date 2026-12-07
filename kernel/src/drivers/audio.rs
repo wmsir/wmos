@@ -4,6 +4,7 @@
 //! pure-integer 48 kHz 16-bit stereo PCM harmonic tone synthesis (zero floating-point), and real hardware
 //! Output Stream Descriptor DMA playback with software volume/mute mixer.
 
+use alloc::vec::Vec;
 use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::ptr::{read_volatile, write_bytes, write_volatile};
@@ -720,4 +721,405 @@ pub fn play_raw_pcm(
 
     PLAY_COUNT.fetch_add(1, Ordering::Relaxed);
     Ok((total_bytes, last_dma_pos))
+}
+
+// ============================================================================
+// Continuous Chunked Streaming Engine (Full-Song MP3 / WAV Hardware DMA)
+// ============================================================================
+
+/// Snapshot of the active continuous audio stream playback position and state.
+#[derive(Clone, Copy)]
+pub struct StreamStatus {
+    pub active: bool,
+    pub playing: bool,
+    pub finished: bool,
+    pub pos_ms: u32,
+    pub duration_ms: u32,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub chunks_played: u32,
+}
+
+impl StreamStatus {
+    pub const fn idle() -> Self {
+        Self {
+            active: false,
+            playing: false,
+            finished: false,
+            pos_ms: 0,
+            duration_ms: 0,
+            sample_rate: 0,
+            channels: 0,
+            chunks_played: 0,
+        }
+    }
+}
+
+struct StreamData {
+    samples: Vec<i16>,
+    sample_rate: u32,
+    channels: u16,
+    src_pos: usize,
+    total_src_frames: usize,
+    duration_ms: u32,
+    playing: bool,
+    finished: bool,
+    loop_enabled: bool,
+    last_tick: u64,
+    chunks_played: u32,
+}
+
+impl StreamData {
+    fn pos_ms(&self) -> u32 {
+        if self.sample_rate == 0 {
+            return 0;
+        }
+        ((self.src_pos as u64 * 1000) / self.sample_rate as u64)
+            .min(self.duration_ms as u64) as u32
+    }
+
+    fn status(&self) -> StreamStatus {
+        StreamStatus {
+            active: true,
+            playing: self.playing,
+            finished: self.finished,
+            pos_ms: self.pos_ms(),
+            duration_ms: self.duration_ms,
+            sample_rate: self.sample_rate,
+            channels: self.channels,
+            chunks_played: self.chunks_played,
+        }
+    }
+}
+
+struct StreamLock {
+    locked: AtomicBool,
+    inner: UnsafeCell<Option<StreamData>>,
+}
+
+unsafe impl Sync for StreamLock {}
+
+static STREAM: StreamLock = StreamLock {
+    locked: AtomicBool::new(false),
+    inner: UnsafeCell::new(None),
+};
+
+struct StreamGuard<'a> {
+    lock: &'a StreamLock,
+    saved_if: bool,
+}
+
+impl<'a> StreamGuard<'a> {
+    fn acquire(lock: &'a StreamLock) -> Self {
+        let rflags: u64;
+        unsafe {
+            asm!("pushfq", "pop {}", out(reg) rflags, options(nomem, preserves_flags));
+        }
+        let saved_if = (rflags & 0x200) != 0;
+        cpu::cli();
+        while lock
+            .locked
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        Self { lock, saved_if }
+    }
+
+    fn inner_mut(&mut self) -> &mut Option<StreamData> {
+        unsafe { &mut *self.lock.inner.get() }
+    }
+}
+
+impl Drop for StreamGuard<'_> {
+    fn drop(&mut self) {
+        self.lock.locked.store(false, Ordering::Release);
+        if self.saved_if {
+            cpu::sti();
+        }
+    }
+}
+
+fn push_dma_chunk(
+    samples: &[i16],
+    src_start_frame: usize,
+    sample_rate: u32,
+    channels: u16,
+) -> Option<u32> {
+    let ch = if channels >= 2 { 2usize } else { 1usize };
+    let src_frames = samples.len() / ch;
+    if src_frames == 0 || src_start_frame >= src_frames {
+        return None;
+    }
+    let sr = sample_rate.clamp(8_000, 96_000) as u64;
+    let mut g = Guard::acquire(&AUDIO);
+    let st = g.inner_mut().as_mut()?;
+
+    let vol = if MUTED.load(Ordering::Acquire) {
+        0i32
+    } else {
+        VOLUME.load(Ordering::Acquire) as i32
+    };
+
+    let hhdm = vmm::hhdm_offset();
+    let dst_frames = PCM_BYTES / 4; // 4096 stereo 16-bit frames (~85.3 ms @ 48 kHz)
+
+    for idx in 0..dst_frames {
+        let rel_src = (((idx as u64) * sr) / 48_000) as usize;
+        let src_i = src_start_frame + rel_src;
+        let (l, r) = if src_i < src_frames {
+            let sl = samples[src_i * ch] as i32;
+            let sr_v = if ch == 2 {
+                samples[src_i * 2 + 1] as i32
+            } else {
+                sl
+            };
+            (
+                ((sl * vol) / 100).clamp(-32767, 32767) as i16,
+                ((sr_v * vol) / 100).clamp(-32767, 32767) as i16,
+            )
+        } else {
+            (0i16, 0i16)
+        };
+        let page_idx = (idx * 4) / 4096;
+        let byte_off = (idx * 4) % 4096;
+        let ptr = (st.pcm_frames[page_idx] + hhdm + byte_off as u64) as *mut i16;
+        unsafe {
+            write_volatile(ptr, l);
+            write_volatile(ptr.add(1), r);
+        }
+    }
+    fence(Ordering::SeqCst);
+
+    let mut dma_pos = 0u32;
+    if st.info.backend == AudioBackend::IntelHda && st.out_sd_base != 0 {
+        let sd = st.out_sd_base;
+        unsafe {
+            w32(sd, 0);
+            w32(sd, 1);
+            for _ in 0..4_000 {
+                if (r32(sd) & 1) != 0 {
+                    break;
+                }
+                core::hint::spin_loop();
+            }
+            w32(sd, 0);
+            for _ in 0..4_000 {
+                if (r32(sd) & 1) == 0 {
+                    break;
+                }
+                core::hint::spin_loop();
+            }
+            w8(sd + 0x03, 0x1C);
+            w32(sd + 0x08, PCM_BYTES as u32);
+            w16(sd + 0x0C, (PCM_FRAMES_PAGES - 1) as u16);
+            w16(sd + 0x12, 0x0011);
+            w32(sd + 0x18, (st.bdl_phys & 0xFFFF_FFFF) as u32);
+            w32(sd + 0x1C, (st.bdl_phys >> 32) as u32);
+            fence(Ordering::SeqCst);
+            w32(sd, (1 << 20) | (1 << 1));
+            for _ in 0..12_000 {
+                let lpib = r32(sd + 0x04);
+                let sts = r8(sd + 0x03);
+                if lpib > 0 {
+                    dma_pos = lpib;
+                }
+                if (sts & 0x04) != 0 || lpib >= (PCM_BYTES as u32 / 2) {
+                    break;
+                }
+                core::hint::spin_loop();
+            }
+            w32(sd, 0);
+            w8(sd + 0x03, 0x1C);
+        }
+    }
+    PLAY_COUNT.fetch_add(1, Ordering::Relaxed);
+    Some(dma_pos)
+}
+
+/// Starts continuous chunked Intel HDA PCM playback of an entire audio track (MP3 / WAV / video audio).
+pub fn stream_start(
+    samples: Vec<i16>,
+    sample_rate: u32,
+    channels: u16,
+    loop_enabled: bool,
+    now_ticks: u64,
+) -> Result<StreamStatus, &'static str> {
+    if samples.is_empty() {
+        return Err("Empty audio stream");
+    }
+    let ch = if channels >= 2 { 2usize } else { 1usize };
+    let total_src_frames = samples.len() / ch;
+    if total_src_frames == 0 {
+        return Err("Insufficient audio frames");
+    }
+    let sr = sample_rate.clamp(8_000, 96_000);
+    let duration_ms = ((total_src_frames as u64 * 1000) / sr as u64).max(1) as u32;
+
+    // Immediately feed the initial 85 ms burst to hardware DMA before storing stream state.
+    let _ = push_dma_chunk(&samples, 0, sr, ch as u16);
+    let advance = (((PCM_BYTES / 4) as u64 * sr as u64) / 48_000).max(1) as usize;
+    let init_pos = advance.min(total_src_frames);
+    let done = init_pos >= total_src_frames && !loop_enabled;
+
+    let data = StreamData {
+        samples,
+        sample_rate: sr,
+        channels: ch as u16,
+        src_pos: if init_pos >= total_src_frames && loop_enabled { 0 } else { init_pos },
+        total_src_frames,
+        duration_ms,
+        playing: !done,
+        finished: done,
+        loop_enabled,
+        last_tick: now_ticks,
+        chunks_played: 1,
+    };
+    let status = data.status();
+    let mut sg = StreamGuard::acquire(&STREAM);
+    *sg.inner_mut() = Some(data);
+    Ok(status)
+}
+
+/// Advances continuous Intel HDA chunked playback from the 100 Hz desktop timer tick (~80 ms per DMA chunk).
+pub fn stream_poll(now_ticks: u64) -> StreamStatus {
+    // Extract a small 85 ms PCM slice under StreamLock, then drop StreamLock before DMA MMIO.
+    let chunk_req: Option<(Vec<i16>, u32, u16, StreamStatus)> = {
+        let mut sg = StreamGuard::acquire(&STREAM);
+        let Some(sd) = sg.inner_mut().as_mut() else {
+            return StreamStatus::idle();
+        };
+        if !sd.playing || sd.finished {
+            return sd.status();
+        }
+        if now_ticks.saturating_sub(sd.last_tick) < 8 {
+            return sd.status();
+        }
+        sd.last_tick = now_ticks;
+        let ch = sd.channels as usize;
+        let advance = (((PCM_BYTES / 4) as u64 * sd.sample_rate as u64) / 48_000).max(1) as usize;
+        let start = sd.src_pos;
+        if start >= sd.total_src_frames {
+            if sd.loop_enabled {
+                sd.src_pos = 0;
+            } else {
+                sd.playing = false;
+                sd.finished = true;
+                return sd.status();
+            }
+        }
+        let s0 = sd.src_pos;
+        let s1 = (s0 + advance).min(sd.total_src_frames);
+        let slice_vec = sd.samples[s0 * ch..s1 * ch].to_vec();
+        sd.src_pos = s1;
+        sd.chunks_played = sd.chunks_played.saturating_add(1);
+        if sd.src_pos >= sd.total_src_frames {
+            if sd.loop_enabled {
+                sd.src_pos = 0;
+            } else {
+                sd.playing = false;
+                sd.finished = true;
+            }
+        }
+        Some((slice_vec, sd.sample_rate, sd.channels, sd.status()))
+    };
+
+    if let Some((chunk, sr, ch, st)) = chunk_req {
+        if !chunk.is_empty() {
+            let _ = push_dma_chunk(&chunk, 0, sr, ch);
+        }
+        st
+    } else {
+        StreamStatus::idle()
+    }
+}
+
+/// Pauses active continuous audio stream playback.
+pub fn stream_pause() {
+    let mut sg = StreamGuard::acquire(&STREAM);
+    if let Some(sd) = sg.inner_mut().as_mut() {
+        sd.playing = false;
+    }
+}
+
+/// Resumes paused continuous audio stream playback.
+pub fn stream_resume(now_ticks: u64) {
+    let mut sg = StreamGuard::acquire(&STREAM);
+    if let Some(sd) = sg.inner_mut().as_mut() {
+        if sd.finished || sd.src_pos >= sd.total_src_frames {
+            sd.src_pos = 0;
+            sd.finished = false;
+        }
+        sd.playing = true;
+        sd.last_tick = now_ticks;
+    }
+}
+
+/// Stops and releases the active continuous audio stream buffer.
+pub fn stream_stop() {
+    let mut sg = StreamGuard::acquire(&STREAM);
+    *sg.inner_mut() = None;
+}
+
+/// Updates loop flag on the active continuous audio stream.
+pub fn stream_set_loop(enabled: bool) {
+    let mut sg = StreamGuard::acquire(&STREAM);
+    if let Some(sd) = sg.inner_mut().as_mut() {
+        sd.loop_enabled = enabled;
+    }
+}
+
+/// Seeks the active continuous audio stream to `target_ms`.
+pub fn stream_seek_ms(target_ms: u32, now_ticks: u64) -> StreamStatus {
+    let mut sg = StreamGuard::acquire(&STREAM);
+    let Some(sd) = sg.inner_mut().as_mut() else {
+        return StreamStatus::idle();
+    };
+    let clamped_ms = target_ms.min(sd.duration_ms);
+    let frame = ((clamped_ms as u64 * sd.sample_rate as u64) / 1000) as usize;
+    sd.src_pos = frame.min(sd.total_src_frames.saturating_sub(1));
+    sd.finished = false;
+    sd.last_tick = now_ticks;
+    sd.status()
+}
+
+/// Returns current continuous audio stream status without mutating playback state.
+pub fn stream_status() -> StreamStatus {
+    let mut sg = StreamGuard::acquire(&STREAM);
+    sg.inner_mut()
+        .as_ref()
+        .map_or(StreamStatus::idle(), StreamData::status)
+}
+
+/// Computes live 48-bar peak levels (`4..=100`) from the current streaming audio playback window.
+pub fn stream_live_bars(out: &mut [u8; 48]) -> bool {
+    let mut sg = StreamGuard::acquire(&STREAM);
+    let Some(sd) = sg.inner_mut().as_ref() else {
+        return false;
+    };
+    if sd.total_src_frames == 0 {
+        return false;
+    }
+    let ch = (sd.channels as usize).max(1);
+    let win_frames = ((sd.sample_rate as usize) / 6).clamp(192, sd.total_src_frames);
+    let start = sd.src_pos.min(sd.total_src_frames.saturating_sub(1));
+    let end = (start + win_frames).min(sd.total_src_frames);
+    let span = end.saturating_sub(start).max(1);
+    for (b, slot) in out.iter_mut().enumerate() {
+        let s0 = start + (b * span) / 48;
+        let s1 = (start + ((b + 1) * span) / 48).max(s0 + 1).min(sd.total_src_frames);
+        let stride = ((s1 - s0) / 12).max(1);
+        let mut peak: i32 = 0;
+        let mut i = s0;
+        while i < s1 {
+            let v = (sd.samples[i * ch] as i32).abs();
+            if v > peak {
+                peak = v;
+            }
+            i += stride;
+        }
+        *slot = ((peak * 100) / 32767).clamp(6, 100) as u8;
+    }
+    true
 }

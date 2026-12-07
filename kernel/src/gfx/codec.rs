@@ -1,4 +1,4 @@
-//! WMOS v24.0.0 Pluggable Media Codec Plugin Manager (`codec`).
+//! WMOS v25.0.0 Pluggable Media Codec Plugin Manager (`codec`).
 //!
 //! Manages built-in core decoders (`h264-baseline`) and installable Ring-3 ELF64
 //! codec plugins (`/disk/plugins/wmos_ffdec.elf` & `/disk/lib/codecs/*.elf`) with
@@ -38,12 +38,12 @@ pub const CODEC_CATALOG: [CodecSpec; 4] = [
         id: "h264-baseline",
         name: "Core Media Pack",
         name_zh: "内置基础影音包",
-        version: "24.0.0",
+        version: "25.0.0",
         builtin: true,
         elf_paths: &["disk/bin/h264dec.elf", "bin/h264dec.elf"],
-        summary: "Built-in H.264 Baseline MP4, MJPEG AVI/MP4, Animated GIF, WAV & 4K Photos",
-        summary_zh: "内置 H.264 Baseline MP4、MJPEG、动态 GIF、WAV 与 7 格式 4K 照片",
-        formats: "mp4(base),mov,avi,gif,wav,jpg,png,bmp,tga,ppm",
+        summary: "Built-in H.264 Baseline MP4, Native MP3 (minimp3+ID3), MJPEG AVI/MP4, Animated GIF, WAV & 4K Photos",
+        summary_zh: "内置 H.264 Baseline MP4、原生 MP3(minimp3+ID3)、MJPEG、动态 GIF、WAV 与 7 格式 4K 照片",
+        formats: "mp4(base),mov,avi,mp3,wav,gif,jpg,png,bmp,tga,ppm",
     },
     CodecSpec {
         id: "ffmpeg-universal",
@@ -73,9 +73,9 @@ pub const CODEC_CATALOG: [CodecSpec; 4] = [
             "lib/codecs/wmos_ffdec.elf",
             "disk/bin/wmos_ffdec.elf",
         ],
-        summary: "MP3, AAC, M4A, Opus, Vorbis (OGG), FLAC & AC-3 hardware Intel HDA 48kHz playback",
-        summary_zh: "MP3 / AAC / M4A / Opus / OGG / FLAC / AC-3 硬件声卡解码播放",
-        formats: "mp3,m4a,aac,ogg,opus,flac,ac3",
+        summary: "M4A, AAC, Opus, Vorbis (OGG), FLAC & AC-3 hardware Intel HDA 48kHz playback",
+        summary_zh: "M4A / AAC / Opus / OGG / FLAC / AC-3 硬件声卡解码播放",
+        formats: "m4a,aac,ogg,opus,flac,ac3",
     },
     CodecSpec {
         id: "codec-webp-pro",

@@ -202,8 +202,8 @@ def run_http_server() -> None:
             elif req_path == "/fleet/signage.txt":
                 body = (
                     b"WMOS Smart Kiosk Display\n"
-                    b"Welcome to WMOS v24.0.0 Universal Multimedia & Zero-Trust Signage!\n"
-                    b"Ed25519 OTA, WebPKI CA TLS 1.3, QQ E2EE, xHCI/HDA & SMP online.\n"
+                    b"Welcome to WMOS v25.0.0 Native MP3, TinyCC C99 & Zero-Trust Signage!\n"
+                    b"Built-in minimp3+ID3, TinyCC x86_64 C99, Ed25519 OTA, CA TLS 1.3 & SMP online.\n"
                 )
                 hdr = (
                     f"HTTP/1.0 200 OK\r\n"
@@ -972,14 +972,18 @@ if os.path.exists(sock_path):
             "play --decode /disk/Media/chime.wav",
             "play --decode /home/wmos/Movies/aurora_anim.gif",
             "play --decode /home/wmos/Pictures/sequoia_4k.jpg",
-            "play --decode /disk/Media/high_aac.mp4",
+            "mp3 list",
+            "mp3 info /disk/Media/music.mp3",
             "play --decode /disk/Media/music.mp3",
+            "play --decode /disk/Media/aurora_chill.mp3",
+            "play --decode /disk/Media/high_aac.mp4",
+            "play --decode /disk/Media/tone.ogg",
             "play --decode /disk/Media/photo_pro.webp",
             "codec list",
         ):
             send_command(s, cmd)
 
-        wait_for_marker("[wmos] media plugin required id=codec-webp-pro path=/disk/Media/photo_pro.webp", timeout=30.0)
+        wait_for_marker("[wmos] media plugin required id=codec-webp-pro path=/disk/Media/photo_pro.webp", timeout=35.0)
         time.sleep(0.2)
 
         for cmd, marker in (
@@ -989,11 +993,17 @@ if os.path.exists(sock_path):
             ("play --decode /disk/Media/hevc_clip.mp4", "[wmos] media decode ok plugin=ffmpeg-universal format=MP4 codec=H.265/HEVC"),
             ("play --decode /disk/Media/cinema.mkv", "[wmos] media decode ok plugin=ffmpeg-universal format=MKV"),
             ("play --decode /disk/Media/web_vp9.webm", "[wmos] media decode ok plugin=ffmpeg-universal format=WebM codec=VP9 acodec=Opus"),
-            ("play --decode /disk/Media/music.mp3", "[wmos] media decode ok plugin=ffmpeg-universal format=MP3 codec=MP3"),
+            ("play --decode /disk/Media/tone.ogg", "[wmos] media decode ok plugin=ffmpeg-universal format=OGG codec=Opus"),
             ("play --decode /disk/Media/photo_pro.webp", "[wmos] media decode ok plugin=ffmpeg-universal format=WebP codec=WebP"),
             ("play --decode /disk/Media/prog_photo.jpg", "[wmos] media decode ok plugin=ffmpeg-universal format=JPEG codec=JPEG-Prog"),
+            ("cc --version", "[wmos] cc version ok"),
+            ("run /home/wmos/Code/hello.c wmos 2026", "[wmos] cc run ok src=/home/wmos/Code/hello.c exit=0"),
+            ("run /home/wmos/Code/fib_sort.c", "[wmos] cc run ok src=/home/wmos/Code/fib_sort.c exit=0"),
+            ("run /home/wmos/Code/math_io.c", "[wmos] cc run ok src=/home/wmos/Code/math_io.c exit=0"),
+            ("cc /home/wmos/Code/hello.c -o /disk/bin/myhello.elf", "[wmos] cc compile ok src=/home/wmos/Code/hello.c out=/disk/bin/myhello.elf"),
+            ("myhello custom-cmd", "[wmos] bin exec ok cmd=myhello path=/disk/bin/myhello.elf exit=0"),
         ):
-            send_and_wait(s, cmd, marker, timeout=40.0)
+            send_and_wait(s, cmd, marker, timeout=45.0)
 
         send_command(s, "lock")
 
@@ -1139,17 +1149,25 @@ if os.path.exists(sock_path):
                         and "[wmos] media audio ok sr=44100 ch=2" in content
                         and "[wmos] media decode ok format=GIF codec=GIF89a-Anim" in content
                         and "[wmos] media decode ok format=JPEG codec=JPEG 3840x2160" in content
+                        and "[wmos] mp3 info ok path=/disk/Media/music.mp3 sr=44100 ch=2" in content
+                        and "[wmos] media decode ok format=MP3 codec=MP3 sr=44100 ch=2" in content
                         and "[wmos] media plugin required id=ffmpeg-universal path=/disk/Media/high_aac.mp4" in content
-                        and "[wmos] media plugin required id=codec-audio-hd path=/disk/Media/music.mp3" in content
+                        and "[wmos] media plugin required id=codec-audio-hd path=/disk/Media/tone.ogg" in content
                         and "[wmos] media plugin required id=codec-webp-pro path=/disk/Media/photo_pro.webp" in content
                         and "[wmos] codec install ffmpeg-universal ok" in content
                         and "[wmos] media decode ok plugin=ffmpeg-universal format=MP4 codec=H.264 High acodec=AAC" in content
                         and "[wmos] media decode ok plugin=ffmpeg-universal format=MP4 codec=H.265/HEVC" in content
                         and "[wmos] media decode ok plugin=ffmpeg-universal format=MKV" in content
                         and "[wmos] media decode ok plugin=ffmpeg-universal format=WebM codec=VP9 acodec=Opus" in content
-                        and "[wmos] media decode ok plugin=ffmpeg-universal format=MP3 codec=MP3" in content
+                        and "[wmos] media decode ok plugin=ffmpeg-universal format=OGG codec=Opus" in content
                         and "[wmos] media decode ok plugin=ffmpeg-universal format=WebP codec=WebP" in content
                         and "[wmos] media decode ok plugin=ffmpeg-universal format=JPEG codec=JPEG-Prog" in content
+                        and "[wmos] cc version ok" in content
+                        and "[wmos] cc run ok src=/home/wmos/Code/hello.c exit=0" in content
+                        and "[wmos] cc run ok src=/home/wmos/Code/fib_sort.c exit=0" in content
+                        and "[wmos] cc run ok src=/home/wmos/Code/math_io.c exit=0" in content
+                        and "[wmos] cc compile ok src=/home/wmos/Code/hello.c out=/disk/bin/myhello.elf" in content
+                        and "[wmos] bin exec ok cmd=myhello path=/disk/bin/myhello.elf exit=0" in content
                     ):
                         break
             time.sleep(0.1)
@@ -1167,14 +1185,9 @@ if os.path.exists(sock_path):
             time.sleep(0.1)
         time.sleep(0.25)
 
-        send_command(s, "play /disk/Media/high_aac.mp4")
-        media_open_deadline = time.monotonic() + 30.0
-        while time.monotonic() < media_open_deadline:
-            if os.path.exists(uefi_log_path):
-                with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
-                    if "[wmos] player open video path=/disk/Media/high_aac.mp4 codec=H.264 High" in lf.read():
-                        break
-            time.sleep(0.1)
+        send_and_wait(s, "play /disk/Media/high_aac.mp4", "[wmos] player open video path=/disk/Media/high_aac.mp4 codec=H.264 High", timeout=30.0)
+        time.sleep(0.35)
+        send_and_wait(s, "mp3 play /disk/Media/music.mp3", "[wmos] player open audio path=/disk/Media/music.mp3 codec=MP3 sr=44100 ch=2 cover=true", timeout=30.0)
         time.sleep(1.0)
         send_mon(s, b"screendump dist/boot-preview.ppm")
 
@@ -1560,18 +1573,36 @@ for uefi_marker in \
     "[wmos] media audio ok sr=44100 ch=2" \
     "[wmos] media decode ok format=GIF codec=GIF89a-Anim" \
     "[wmos] media decode ok format=JPEG codec=JPEG 3840x2160" \
+    "[wmos] mp3 info ok path=/disk/Media/music.mp3 sr=44100 ch=2" \
+    "title=Sequoia Nocturne cover=true" \
+    "[wmos] media decode ok format=MP3 codec=MP3 sr=44100 ch=2" \
+    "title=Aurora Pulse" \
     "[wmos] media plugin required id=ffmpeg-universal path=/disk/Media/high_aac.mp4" \
-    "[wmos] media plugin required id=codec-audio-hd path=/disk/Media/music.mp3" \
+    "[wmos] media plugin required id=codec-audio-hd path=/disk/Media/tone.ogg" \
     "[wmos] media plugin required id=codec-webp-pro path=/disk/Media/photo_pro.webp" \
     "[wmos] codec install ffmpeg-universal ok" \
     "[wmos] media decode ok plugin=ffmpeg-universal format=MP4 codec=H.264 High acodec=AAC" \
     "[wmos] media decode ok plugin=ffmpeg-universal format=MP4 codec=H.265/HEVC" \
     "[wmos] media decode ok plugin=ffmpeg-universal format=MKV" \
     "[wmos] media decode ok plugin=ffmpeg-universal format=WebM codec=VP9 acodec=Opus" \
-    "[wmos] media decode ok plugin=ffmpeg-universal format=MP3 codec=MP3" \
+    "[wmos] media decode ok plugin=ffmpeg-universal format=OGG codec=Opus" \
     "[wmos] media decode ok plugin=ffmpeg-universal format=WebP codec=WebP" \
     "[wmos] media decode ok plugin=ffmpeg-universal format=JPEG codec=JPEG-Prog" \
+    "[wmos] cc version ok" \
+    "[wmos] user: Hello from WMOS Native C99 (TinyCC ELF64)!" \
+    "[wmos] user: Gauss sum(1..100) = 5050" \
+    "[wmos] cc run ok src=/home/wmos/Code/hello.c exit=0" \
+    "[wmos] user: Sorted: 1 3 7 13 18 42 64 88 99 256" \
+    "[wmos] user: fib(20)=6765 fib(35)=9227465" \
+    "[wmos] cc run ok src=/home/wmos/Code/fib_sort.c exit=0" \
+    "[wmos] user: SSE2 Math: sqrt(2)=1.414214 hypot(3,4)=5.00 sin(30deg)=0.500000" \
+    "[wmos] user: ReadBack: WMOS_C99_IO_OK pi=3.14159" \
+    "[wmos] cc run ok src=/home/wmos/Code/math_io.c exit=0" \
+    "[wmos] cc compile ok src=/home/wmos/Code/hello.c out=/disk/bin/myhello.elf" \
+    "[wmos] bin exec ok cmd=myhello path=/disk/bin/myhello.elf exit=0" \
     "[wmos] player open video path=/disk/Media/high_aac.mp4 codec=H.264 High" \
+    "[wmos] media stream ok sr=44100 ch=2" \
+    "[wmos] player open audio path=/disk/Media/music.mp3 codec=MP3 sr=44100 ch=2 cover=true" \
     "[wmos] kiosk ro=on" \
     "[wmos] fs write blocked (ro)" \
     "[wmos] kiosk mode=on"
@@ -1728,6 +1759,7 @@ if os.path.exists(sock_path):
         for cmd in (
             "cat /disk/persist.txt",
             "cat /disk/projects/commercial_note.txt",
+            "myhello reboot-persist",
             "ca list",
             "httpd token wmos-ci-zt-secret-22",
             "httpd auth on",
@@ -1737,9 +1769,9 @@ if os.path.exists(sock_path):
                 send_mon(s, b"sendkey " + map_key(ch))
                 time.sleep(0.07)
             send_mon(s, b"sendkey ret")
-            time.sleep(0.1)
+            time.sleep(0.15)
 
-        deadline = time.monotonic() + 12.0
+        deadline = time.monotonic() + 18.0
         while time.monotonic() < deadline:
             if os.path.exists(reboot_log_path):
                 with open(reboot_log_path, "r", encoding="utf-8", errors="replace") as lf:
@@ -1747,6 +1779,7 @@ if os.path.exists(sock_path):
                     if (
                         "[wmos] fs cat disk/persist.txt ok" in content
                         and "[wmos] fs cat disk/projects/commercial_note.txt ok" in content
+                        and "[wmos] bin exec ok cmd=myhello path=/disk/bin/myhello.elf exit=0" in content
                         and "[wmos] ca list count=5" in content
                         and "[wmos] httpd auth=on" in content
                         and "[wmos] httpd started port=8080" in content
@@ -1908,6 +1941,7 @@ done
 for reboot_marker in \
     "[wmos] fs cat disk/persist.txt ok" \
     "[wmos] fs cat disk/projects/commercial_note.txt ok" \
+    "[wmos] bin exec ok cmd=myhello path=/disk/bin/myhello.elf exit=0" \
     "[wmos] locale ok lang=zh_CN.UTF-8" \
     "[wmos] pkg ok catalog=12 installed=5" \
     "[wmos] codec ok catalog=4 installed=2" \
@@ -1937,7 +1971,7 @@ done
 
 echo "=== Verification Summary ==="
 echo "BIOS log: PASSED (all 42 required markers present, no PANIC/EXCEPTION)"
-echo "UEFI Boot #1 log: PASSED (all 42 + Universal FFmpeg Codec Plugin [H.264 High/HEVC/VP9/MKV/WebM/AAC/MP3/WebP/Prog-JPEG] + Ed25519/WebPKI CA + QQ E2EE + xHCI/HDA + 4-Core SMP + TLS 1.3 + QuickJS + Kiosk markers present)"
+echo "UEFI Boot #1 log: PASSED (all 42 + Built-in minimp3/ID3/HDA Stream + TinyCC C99 ELF64 Compiler + Universal FFmpeg Plugin + Ed25519/WebPKI CA + QQ E2EE + xHCI/HDA + 4-Core SMP + TLS 1.3 + QuickJS + Kiosk markers present)"
 echo "Mock IoT Hub log: PASSED (Ed25519 CA TLS 1.3, Signed OTA, Zero-Knowledge QQ E2EE ciphertext-only relay, HTTP, DNS A, Telnet, MQTT, Modbus, Fleet signage verified)"
 echo "mtools check: PASSED (::/PERSIST.TXT + nested VFAT LFN ::/projects/commercial_note.txt + ::/users.cfg verified)"
 echo "UEFI Boot #2 (cold reboot + CA persistence + Zero-Trust HMAC :8080 + Python Agent SDK): PASSED (tier=PRO, ca_roots.cfg & FAT32 LFN persisted, 401 deny + HMAC allow verified)"

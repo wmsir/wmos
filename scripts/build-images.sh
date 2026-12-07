@@ -179,6 +179,91 @@ if [[ -n "${BAD_FF_INSNS}" ]]; then
 fi
 echo "ISA check passed: dist/wmos_ffdec.elf is pure x86-64-v1 (SSE2-only) ($(du -h dist/wmos_ffdec.elf | awk '{print $1}'))"
 
+# Cross-compile built-in zero-plugin MP3 decoder (lieff/minimp3) -> dist/mp3dec.elf
+if [[ ! -f "minimp3/minimp3.h" ]]; then
+    rm -rf minimp3
+    git clone https://github.com/lieff/minimp3.git --depth 1 minimp3
+fi
+echo "Building built-in Ring-3 MP3 decoder (minimp3) -> dist/mp3dec.elf"
+"${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie \
+    -Iminimp3 \
+    user/wmos_mp3dec.c \
+    -o dist/mp3dec.elf
+strip --strip-unneeded dist/mp3dec.elf || true
+BAD_MP3_INSNS="$(objdump -d --no-show-raw-insn dist/mp3dec.elf \
+    | awk -F'\t' 'NF>=2 { split($2, a, " "); print a[1] }' \
+    | grep -vE '^(verr|verw)$' \
+    | grep -E '^(v[a-z0-9]+|shrx|shlx|sarx|rorx|mulx|andn|bzhi|bextr|blsi|blsmsk|blsr|lzcnt|popcnt|movbe|pblend[a-z]+|round[sp][sd]|crc32|pcmp[ei]str[im]|pcmpgtq|pinsr[bdq]|pextr[bdq]|pmov[sz]x[a-z]+|pmulld|pmuldq|phadd[a-z]+|phsub[a-z]+|pshufb|palignr|pmaddubsw|pabs[bdw]|psign[bdw])$' \
+    | sort | uniq -c | head -n 20 || true)"
+if [[ -n "${BAD_MP3_INSNS}" ]]; then
+    echo "ERROR: dist/mp3dec.elf contains non-baseline x86-64-v1 instructions:" >&2
+    echo "${BAD_MP3_INSNS}" >&2
+    exit 1
+fi
+echo "ISA check passed: dist/mp3dec.elf is pure x86-64-v1 ($(du -h dist/mp3dec.elf | awk '{print $1}'))"
+
+# Cross-compile real Fabrice Bellard TinyCC C99 compiler + WMOS lightweight C SDK -> dist/tcc.elf & dist/sdk/
+if [[ ! -f "tcc-v1/src/configure" ]]; then
+    rm -rf tcc-v1/src
+    mkdir -p tcc-v1
+    git clone https://github.com/TinyCC/tinycc.git --branch mob --depth 1 tcc-v1/src
+fi
+echo "Building baseline x86-64-v1 TinyCC C99 compiler -> dist/tcc.elf"
+(
+    cd tcc-v1/src
+    ./configure \
+        --cc="${MUSL_GCC}" \
+        --ar=ar \
+        --cpu=x86_64 \
+        --config-musl \
+        --config-backtrace=no \
+        --config-bcheck=no \
+        --extra-cflags="${BASELINE_CFLAGS}" \
+        --extra-ldflags="-static -no-pie" \
+        --tccdir="/disk/sdk" \
+        --crtprefix="/disk/sdk" \
+        --sysincludepaths="/disk/sdk/include" \
+        --libpaths="/disk/sdk"
+    make clean || true
+    make -j"$(nproc)" tcc libtcc1.a
+)
+cp tcc-v1/src/tcc dist/tcc.elf
+strip --strip-unneeded dist/tcc.elf || true
+BAD_TCC_INSNS="$(objdump -d --no-show-raw-insn dist/tcc.elf \
+    | awk -F'\t' 'NF>=2 { split($2, a, " "); print a[1] }' \
+    | grep -vE '^(verr|verw)$' \
+    | grep -E '^(v[a-z0-9]+|shrx|shlx|sarx|rorx|mulx|andn|bzhi|bextr|blsi|blsmsk|blsr|lzcnt|popcnt|movbe|pblend[a-z]+|round[sp][sd]|crc32|pcmp[ei]str[im]|pcmpgtq|pinsr[bdq]|pextr[bdq]|pmov[sz]x[a-z]+|pmulld|pmuldq|phadd[a-z]+|phsub[a-z]+|pshufb|palignr|pmaddubsw|pabs[bdw]|psign[bdw])$' \
+    | sort | uniq -c | head -n 20 || true)"
+if [[ -n "${BAD_TCC_INSNS}" ]]; then
+    echo "ERROR: dist/tcc.elf contains non-baseline x86-64-v1 instructions:" >&2
+    echo "${BAD_TCC_INSNS}" >&2
+    exit 1
+fi
+echo "ISA check passed: dist/tcc.elf is pure x86-64-v1 ($(du -h dist/tcc.elf | awk '{print $1}'))"
+
+# Assemble and build WMOS lightweight C99 SDK (crt0.o + libwmos.a + libtcc1.a + headers) using TinyCC itself!
+rm -rf dist/sdk
+mkdir -p dist/sdk/include
+cp user/sdk/include/*.h dist/sdk/include/
+if [[ -f "tcc-v1/src/include/stdarg.h" ]]; then
+    cp tcc-v1/src/include/stdarg.h dist/sdk/include/stdarg.h
+fi
+cp tcc-v1/src/libtcc1.a dist/sdk/libtcc1.a
+./dist/tcc.elf -nostdinc -Idist/sdk/include -c user/sdk/crt0.S -o dist/sdk/crt0.o
+./dist/tcc.elf -nostdinc -Idist/sdk/include -c user/sdk/libwmos.c -o dist/sdk/libwmos.o
+ar rcs dist/sdk/libwmos.a dist/sdk/libwmos.o
+rm -f dist/sdk/libwmos.o
+
+echo "Host smoke-check dist/tcc.elf: $(./dist/tcc.elf -v)"
+for demo in hello fib_sort math_io; do
+    ./dist/tcc.elf -nostdinc -nostdlib -static -Bdist/sdk \
+        -Idist/sdk/include \
+        dist/sdk/crt0.o "user/demos/${demo}.c" dist/sdk/libwmos.a dist/sdk/libtcc1.a \
+        -o "/tmp/wmos_c_${demo}.elf"
+    "/tmp/wmos_c_${demo}.elf" arg1 2026
+    rm -f "/tmp/wmos_c_${demo}.elf" /tmp/c_demo_io.txt
+done
+
 # Generate standards-compliant universal media sample suite (MP4 Baseline/High/HEVC, MKV, WebM, AVI, WAV, MP3, WebP, Progressive JPEG)
 rm -rf dist/media
 mkdir -p dist/media
@@ -212,8 +297,24 @@ if command -v ffmpeg >/dev/null 2>&1; then
         -f lavfi -i sine=frequency=659:duration=0.6:sample_rate=48000 \
         -c:v libvpx-vp9 -speed 8 -b:v 200k -pix_fmt yuv420p \
         -c:a libopus -b:a 64k -ac 2 -shortest dist/media/web_vp9.webm
-    ffmpeg -loglevel error -y -f lavfi -i sine=frequency=784:duration=0.5:sample_rate=44100 \
-        -ac 2 -c:a libmp3lame -b:a 128k dist/media/music.mp3
+    # Rich stereo MP3 tracks with ID3v2.3 metadata & embedded JPEG album cover art (APIC)
+    ffmpeg -loglevel error -y -f lavfi -i testsrc2=size=240x240:duration=0.2:rate=5 -vframes 1 \
+        -q:v 4 dist/media/_cover.jpg
+    ffmpeg -loglevel error -y \
+        -f lavfi -i "aevalsrc=0.32*sin(2*PI*261.63*t)+0.24*sin(2*PI*329.63*t)+0.20*sin(2*PI*392.00*t)+0.14*sin(2*PI*523.25*t):s=44100:d=2.2" \
+        -i dist/media/_cover.jpg \
+        -map 0:a -map 1:v -ac 2 -c:a libmp3lame -b:a 128k -c:v copy -id3v2_version 3 \
+        -metadata title="Sequoia Nocturne" -metadata artist="WMOS Studio" -metadata album="WMOS v25 Originals" -metadata date="2026" \
+        -metadata:s:v title="Album cover" -metadata:s:v comment="Cover (front)" \
+        dist/media/music.mp3
+    rm -f dist/media/_cover.jpg
+    ffmpeg -loglevel error -y \
+        -f lavfi -i "aevalsrc=0.30*sin(2*PI*440.0*t)+0.25*sin(2*PI*554.37*t)+0.20*sin(2*PI*659.25*t):s=44100:d=1.6" \
+        -ac 2 -c:a libmp3lame -b:a 128k -id3v2_version 3 \
+        -metadata title="Aurora Pulse" -metadata artist="WMOS Synth" -metadata album="WMOS v25 Originals" -metadata date="2026" \
+        dist/media/aurora_chill.mp3
+    ffmpeg -loglevel error -y -f lavfi -i sine=frequency=523:duration=0.6:sample_rate=48000 \
+        -ac 2 -c:a libopus -b:a 64k dist/media/tone.ogg
     ffmpeg -loglevel error -y -f lavfi -i testsrc2=duration=0.2:size=320x180:rate=5 -vframes 1 \
         -c:v libwebp -quality 82 dist/media/photo_pro.webp
     if command -v cjpeg >/dev/null 2>&1; then
@@ -229,9 +330,15 @@ if command -v ffmpeg >/dev/null 2>&1; then
     ./dist/h264dec.elf --decode dist/media/demo_h264.mp4 /tmp/wmos_host_h264.wmv1 24
     rm -f /tmp/wmos_host_h264.wmv1
 
+    echo "Host smoke-check dist/mp3dec.elf: $(./dist/mp3dec.elf --version)"
+    ./dist/mp3dec.elf --info dist/media/music.mp3
+    ./dist/mp3dec.elf --decode dist/media/music.mp3 /tmp/wmos_host_mp3.wma1 10
+    rm -f /tmp/wmos_host_mp3.wma1
+    ./dist/mp3dec.elf --info dist/media/aurora_chill.mp3
+
     echo "Host smoke-check dist/wmos_ffdec.elf: $(./dist/wmos_ffdec.elf --version)"
     ./dist/wmos_ffdec.elf --codecs
-    for f in high_aac.mp4 hevc_clip.mp4 cinema.mkv web_vp9.webm music.mp3 photo_pro.webp prog_photo.jpg; do
+    for f in high_aac.mp4 hevc_clip.mp4 cinema.mkv web_vp9.webm music.mp3 tone.ogg photo_pro.webp prog_photo.jpg; do
         ./dist/wmos_ffdec.elf --probe "dist/media/${f}"
         ./dist/wmos_ffdec.elf --decode "dist/media/${f}" /tmp/wmos_host_ff.wmv2 12
         rm -f /tmp/wmos_host_ff.wmv2
@@ -242,7 +349,7 @@ fi
 
 # Build hybrid BIOS + UEFI ISO (dist/wmos.iso)
 rm -rf iso_root
-mkdir -p iso_root/boot/limine iso_root/EFI/BOOT iso_root/bin iso_root/plugins
+mkdir -p iso_root/boot/limine iso_root/EFI/BOOT iso_root/bin iso_root/plugins iso_root/sdk/include
 
 cp "${KERNEL_BIN}" iso_root/boot/wmos-kernel
 cp boot/limine.conf iso_root/boot/limine/limine.conf
@@ -252,7 +359,11 @@ cp dist/hello.elf iso_root/bin/hello.elf
 cp dist/qjs.elf iso_root/bin/qjs.elf
 cp dist/proc_test.elf iso_root/bin/proc_test.elf
 cp dist/h264dec.elf iso_root/bin/h264dec.elf
+cp dist/mp3dec.elf iso_root/bin/mp3dec.elf
+cp dist/tcc.elf iso_root/bin/tcc.elf
 cp dist/wmos_ffdec.elf iso_root/plugins/wmos_ffdec.elf
+cp dist/sdk/crt0.o dist/sdk/libwmos.a dist/sdk/libtcc1.a iso_root/sdk/
+cp dist/sdk/include/*.h iso_root/sdk/include/
 
 rm -f dist/wmos.iso
 xorriso -as mkisofs \
@@ -273,7 +384,7 @@ sgdisk dist/wmos.img \
 ./limine/limine bios-install dist/wmos.img 1
 
 mformat -i dist/wmos.img@@2M -T 122880 -F ::
-mmd -i dist/wmos.img@@2M ::/EFI ::/EFI/BOOT ::/boot ::/boot/limine ::/bin ::/plugins ::/Media
+mmd -i dist/wmos.img@@2M ::/EFI ::/EFI/BOOT ::/boot ::/boot/limine ::/bin ::/plugins ::/Media ::/sdk ::/sdk/include
 mcopy -i dist/wmos.img@@2M "${KERNEL_BIN}" ::/boot/wmos-kernel
 mcopy -i dist/wmos.img@@2M boot/limine.conf ::/boot/limine/limine.conf
 mcopy -i dist/wmos.img@@2M limine/limine-bios.sys ::/boot/limine/
@@ -282,9 +393,17 @@ mcopy -i dist/wmos.img@@2M dist/hello.elf ::/bin/hello.elf
 mcopy -i dist/wmos.img@@2M dist/qjs.elf ::/bin/qjs.elf
 mcopy -i dist/wmos.img@@2M dist/proc_test.elf ::/bin/proc_test.elf
 mcopy -i dist/wmos.img@@2M dist/h264dec.elf ::/bin/h264dec.elf
+mcopy -i dist/wmos.img@@2M dist/mp3dec.elf ::/bin/mp3dec.elf
+mcopy -i dist/wmos.img@@2M dist/tcc.elf ::/bin/tcc.elf
 mcopy -i dist/wmos.img@@2M dist/wmos_ffdec.elf ::/plugins/wmos_ffdec.elf
+mcopy -i dist/wmos.img@@2M dist/sdk/crt0.o ::/sdk/crt0.o
+mcopy -i dist/wmos.img@@2M dist/sdk/libwmos.a ::/sdk/libwmos.a
+mcopy -i dist/wmos.img@@2M dist/sdk/libtcc1.a ::/sdk/libtcc1.a
+for hdr in dist/sdk/include/*.h; do
+    mcopy -i dist/wmos.img@@2M "${hdr}" "::/sdk/include/$(basename "${hdr}")"
+done
 if [[ -f "dist/media/demo_h264.mp4" ]]; then
-    for mf in demo_h264.mp4 clip_mjpeg.mp4 retro_mjpeg.avi chime.wav high_aac.mp4 hevc_clip.mp4 cinema.mkv web_vp9.webm music.mp3 photo_pro.webp prog_photo.jpg; do
+    for mf in demo_h264.mp4 clip_mjpeg.mp4 retro_mjpeg.avi chime.wav high_aac.mp4 hevc_clip.mp4 cinema.mkv web_vp9.webm music.mp3 aurora_chill.mp3 tone.ogg photo_pro.webp prog_photo.jpg; do
         if [[ -f "dist/media/${mf}" ]]; then
             mcopy -i dist/wmos.img@@2M "dist/media/${mf}" "::/Media/${mf}"
         fi

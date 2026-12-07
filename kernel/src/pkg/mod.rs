@@ -171,7 +171,7 @@ pub const CATALOG: [PkgSpec; 12] = [
         bundle_name: "MediaPlayer.app",
         display_name: "Media Player",
         display_name_zh: "影音播放 Media",
-        version: "24.0.0",
+        version: "25.0.0",
         category: "Multimedia",
         size_kb: 64,
         description: "Universal MP4/MKV/WebM/AVI/MOV/GIF/MP3/WAV & 4K Photo player",

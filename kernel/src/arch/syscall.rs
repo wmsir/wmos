@@ -55,6 +55,11 @@ const SYS_KILL: u64 = 62;
 const SYS_UNAME: u64 = 63;
 const SYS_FCNTL: u64 = 72;
 const SYS_GETCWD: u64 = 79;
+const SYS_RENAME: u64 = 82;
+const SYS_UNLINK: u64 = 87;
+const SYS_READLINK: u64 = 89;
+const SYS_CHMOD: u64 = 90;
+const SYS_FCHMOD: u64 = 91;
 const SYS_GETTIMEOFDAY_OR_LEGACY_UPTIME: u64 = 96;
 const SYS_GETRLIMIT: u64 = 97;
 const SYS_SYSINFO: u64 = 99;
@@ -75,6 +80,9 @@ const SYS_EXIT_GROUP: u64 = 231;
 const SYS_TGKILL: u64 = 234;
 const SYS_OPENAT: u64 = 257;
 const SYS_NEWFSTATAT: u64 = 262;
+const SYS_UNLINKAT: u64 = 263;
+const SYS_READLINKAT: u64 = 267;
+const SYS_FACCESSAT: u64 = 269;
 const SYS_SET_ROBUST_LIST: u64 = 273;
 const SYS_PIPE2: u64 = 293;
 const SYS_PRLIMIT64: u64 = 302;
@@ -116,6 +124,7 @@ const O_WRONLY: u64 = 0x1;
 const O_RDWR: u64 = 0x2;
 const O_CREAT: u64 = 0x40;
 const O_TRUNC: u64 = 0x200;
+const O_APPEND: u64 = 0x400;
 const EACCES: i64 = -13;
 
 /// Per-execution Ring-3 syscall quota and write policy.
@@ -718,11 +727,32 @@ fn handle_sys_readv(rt: &mut UserRuntime, fd: u64, iov_ptr: u64, iovcnt: u64) ->
     total
 }
 
+fn resolve_user_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return None;
+    }
+    let mut segs: Vec<&str> = Vec::new();
+    for seg in trimmed.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                segs.pop();
+            }
+            s => segs.push(s),
+        }
+    }
+    Some(segs.join("/"))
+}
+
 fn handle_sys_open_path(rt: &mut UserRuntime, path_ptr: u64, flags: u64, allow_write: bool) -> i64 {
     let Some(raw_path) = read_user_cstr(path_ptr, 256) else {
         return EFAULT;
     };
-    let wants_write = (flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC)) != 0;
+    let wants_write = (flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND)) != 0;
+    let has_creat = (flags & O_CREAT) != 0;
+    let is_append = (flags & O_APPEND) != 0;
+    let mut init_pos = 0usize;
     let kind = if raw_path == "/dev/null" {
         OpenFileKind::DevNull
     } else if raw_path == "/dev/urandom" || raw_path == "/dev/random" {
@@ -731,29 +761,46 @@ fn handle_sys_open_path(rt: &mut UserRuntime, path_ptr: u64, flags: u64, allow_w
         if !allow_write {
             return EACCES;
         }
-        let norm = raw_path.trim_start_matches('/');
-        if norm.is_empty() || norm.contains("..") {
+        let Some(norm) = resolve_user_path(&raw_path) else {
+            return EINVAL;
+        };
+        if norm.is_empty() {
             return EINVAL;
         }
         let initial = if (flags & O_TRUNC) != 0 {
+            if !has_creat && fs::file_size(&norm).is_none() {
+                return ENOENT;
+            }
+            Vec::new()
+        } else if let Some(existing) = fs::read(&norm) {
+            if is_append {
+                init_pos = existing.len();
+            }
+            existing
+        } else if has_creat {
             Vec::new()
         } else {
-            fs::read(norm).unwrap_or_default()
+            return ENOENT;
         };
         OpenFileKind::WriteFile {
-            path: String::from(norm),
+            path: norm,
             buf: initial,
         }
     } else {
-        let norm = raw_path.trim_start_matches('/');
-        let Some(data) = fs::read(norm) else {
+        let Some(norm) = resolve_user_path(&raw_path) else {
+            return ENOENT;
+        };
+        if norm.is_empty() {
+            return ENOENT;
+        }
+        let Some(data) = fs::read(&norm) else {
             return ENOENT;
         };
         OpenFileKind::Buffer(data)
     };
     for (i, slot) in rt.files.iter_mut().enumerate() {
         if slot.is_none() {
-            *slot = Some(OpenFile { kind, pos: 0 });
+            *slot = Some(OpenFile { kind, pos: init_pos });
             return (i + 3) as i64;
         }
     }
@@ -804,14 +851,71 @@ fn handle_sys_stat_path(path_ptr: u64, stat_ptr: u64) -> i64 {
     if raw == "/dev/null" || raw == "/dev/urandom" || raw == "/dev/random" {
         return write_linux_stat(stat_ptr, 0o020666, 0);
     }
-    let norm = raw.trim_start_matches('/');
-    if norm.is_empty() || fs::is_dir(norm) {
+    let Some(norm) = resolve_user_path(&raw) else {
+        return ENOENT;
+    };
+    if norm.is_empty() || fs::is_dir(&norm) {
         return write_linux_stat(stat_ptr, 0o040755, 0);
     }
-    if let Some(data) = fs::read(norm) {
-        return write_linux_stat(stat_ptr, 0o100444, data.len() as u64);
+    if let Some(sz) = fs::file_size(&norm) {
+        return write_linux_stat(stat_ptr, 0o100644, sz as u64);
     }
     ENOENT
+}
+
+fn handle_sys_access_path(path_ptr: u64) -> i64 {
+    let Some(raw) = read_user_cstr(path_ptr, 256) else {
+        return EFAULT;
+    };
+    let Some(norm) = resolve_user_path(&raw) else {
+        return ENOENT;
+    };
+    if norm.is_empty() || fs::is_dir(&norm) || fs::file_size(&norm).is_some() {
+        0
+    } else {
+        ENOENT
+    }
+}
+
+fn handle_sys_unlink_path(path_ptr: u64, allow_write: bool) -> i64 {
+    if !allow_write {
+        return EACCES;
+    }
+    let Some(raw) = read_user_cstr(path_ptr, 256) else {
+        return EFAULT;
+    };
+    let Some(norm) = resolve_user_path(&raw) else {
+        return ENOENT;
+    };
+    if norm.is_empty() {
+        return EINVAL;
+    }
+    match fs::remove(&norm) {
+        Ok(()) => 0,
+        Err(_) => ENOENT,
+    }
+}
+
+fn handle_sys_rename_path(old_ptr: u64, new_ptr: u64, allow_write: bool) -> i64 {
+    if !allow_write {
+        return EACCES;
+    }
+    let Some(old_raw) = read_user_cstr(old_ptr, 256) else {
+        return EFAULT;
+    };
+    let Some(new_raw) = read_user_cstr(new_ptr, 256) else {
+        return EFAULT;
+    };
+    let (Some(old_norm), Some(new_norm)) = (resolve_user_path(&old_raw), resolve_user_path(&new_raw)) else {
+        return EINVAL;
+    };
+    if old_norm.is_empty() || new_norm.is_empty() {
+        return EINVAL;
+    }
+    match fs::rename(&old_norm, &new_norm) {
+        Ok(()) => 0,
+        Err(_) => ENOENT,
+    }
 }
 
 fn handle_sys_lseek(rt: &mut UserRuntime, fd: u64, offset: i64, whence: u64) -> i64 {
@@ -1126,7 +1230,7 @@ fn handle_sys_uname(buf_ptr: u64) -> i64 {
     }
     unsafe {
         write_bytes(buf_ptr as *mut u8, 0, 390);
-        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v24.0.0", b"x86_64"];
+        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v25.0.0", b"x86_64"];
         for (i, f) in fields.iter().enumerate() {
             copy_nonoverlapping(f.as_ptr(), (buf_ptr as *mut u8).add(i * 65), f.len());
         }
@@ -1202,17 +1306,13 @@ pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
                 rt.pid as i64
             }
         }
-        SYS_ACCESS => {
-            let Some(raw) = read_user_cstr(a1, 256) else {
-                return EFAULT;
-            };
-            let norm = raw.trim_start_matches('/');
-            if norm.is_empty() || fs::is_dir(norm) || fs::read(norm).is_some() {
-                0
-            } else {
-                ENOENT
-            }
-        }
+        SYS_ACCESS => handle_sys_access_path(a1),
+        SYS_FACCESSAT => handle_sys_access_path(a2),
+        SYS_UNLINK => handle_sys_unlink_path(a1, policy.allow_write),
+        SYS_UNLINKAT => handle_sys_unlink_path(a2, policy.allow_write),
+        SYS_RENAME => handle_sys_rename_path(a1, a2, policy.allow_write),
+        SYS_CHMOD | SYS_FCHMOD => 0,
+        SYS_READLINK | SYS_READLINKAT => EINVAL,
         SYS_PIPE | SYS_PIPE2 => handle_sys_pipe(rt, a1),
         SYS_SCHED_YIELD => {
             task::yield_now();

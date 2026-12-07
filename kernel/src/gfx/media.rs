@@ -20,8 +20,12 @@ use crate::user::elf;
 
 const H264_ELF_DISK: &str = "disk/bin/h264dec.elf";
 const H264_ELF_RAM: &str = "bin/h264dec.elf";
+const MP3_ELF_DISK: &str = "disk/bin/mp3dec.elf";
+const MP3_ELF_RAM: &str = "bin/mp3dec.elf";
 const H264_TMP_OUT: &str = "/tmp/wmos_vdec.wmv1";
 const H264_TMP_FS: &str = "tmp/wmos_vdec.wmv1";
+const MP3_TMP_OUT: &str = "/tmp/wmos_adec.wma1";
+const MP3_TMP_FS: &str = "tmp/wmos_adec.wma1";
 const FFDEC_TMP_OUT: &str = "/tmp/wmos_vdec.wmv2";
 const FFDEC_TMP_FS: &str = "tmp/wmos_vdec.wmv2";
 const MAX_VIDEO_W: usize = 480;
@@ -83,6 +87,18 @@ pub struct VideoFrame {
     pub delay_ms: u32,
 }
 
+#[derive(Clone, Default)]
+pub struct AudioMetadata {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub year: String,
+    pub bitrate_kbps: u32,
+    pub cover_w: usize,
+    pub cover_h: usize,
+    pub cover_pixels: Vec<Color>,
+}
+
 #[derive(Clone)]
 pub struct AudioTrack {
     pub samples: Vec<i16>,
@@ -90,6 +106,7 @@ pub struct AudioTrack {
     pub channels: u16,
     pub duration_ms: u32,
     pub waveform: Vec<u8>, // 48 normalized bars 0..=100
+    pub meta: AudioMetadata,
 }
 
 pub enum DecodedMedia {
@@ -248,6 +265,297 @@ pub fn h264_decoder_available() -> bool {
 
 fn load_h264_decoder_elf() -> Option<Vec<u8>> {
     fs::read(H264_ELF_DISK).or_else(|| fs::read(H264_ELF_RAM))
+}
+
+pub fn mp3_decoder_available() -> bool {
+    fs::file_size(MP3_ELF_DISK).is_some() || fs::file_size(MP3_ELF_RAM).is_some()
+}
+
+fn load_mp3_decoder_elf() -> Option<Vec<u8>> {
+    fs::read(MP3_ELF_DISK).or_else(|| fs::read(MP3_ELF_RAM))
+}
+
+fn is_mp3_bytes(data: &[u8]) -> bool {
+    if data.len() >= 10 && &data[0..3] == b"ID3" {
+        return true;
+    }
+    data.len() >= 4 && data[0] == 0xFF && (data[1] & 0xE0) == 0xE0
+}
+
+fn decode_id3_text(raw: &[u8]) -> String {
+    if raw.is_empty() {
+        return String::new();
+    }
+    let enc = raw[0];
+    let body = &raw[1..];
+    match enc {
+        0 | 3 => {
+            let trimmed = match body.iter().position(|&b| b == 0) {
+                Some(p) => &body[..p],
+                None => body,
+            };
+            String::from(String::from_utf8_lossy(trimmed).trim())
+        }
+        1 | 2 => {
+            let mut slice = body;
+            let mut le = false;
+            if enc == 1 && slice.len() >= 2 {
+                if slice[0] == 0xFF && slice[1] == 0xFE {
+                    le = true;
+                    slice = &slice[2..];
+                } else if slice[0] == 0xFE && slice[1] == 0xFF {
+                    slice = &slice[2..];
+                }
+            }
+            let mut out = String::new();
+            for pair in slice.chunks_exact(2) {
+                let u = if le {
+                    u16::from_le_bytes([pair[0], pair[1]])
+                } else {
+                    u16::from_be_bytes([pair[0], pair[1]])
+                };
+                if u == 0 {
+                    break;
+                }
+                if let Some(ch) = char::from_u32(u as u32) {
+                    out.push(ch);
+                }
+            }
+            String::from(out.trim())
+        }
+        _ => String::from(String::from_utf8_lossy(raw).trim()),
+    }
+}
+
+/// Parses ID3v2.3/v2.4 frames (`TIT2`/`TPE1`/`TALB`/`TYER`/`TDRC`/`APIC`) and ID3v1 footer in pure Rust.
+pub fn parse_id3_metadata(data: &[u8]) -> AudioMetadata {
+    let mut meta = AudioMetadata::default();
+
+    if data.len() >= 10 && &data[0..3] == b"ID3" {
+        let major = data[3];
+        let tag_sz = (((data[6] & 0x7F) as usize) << 21)
+            | (((data[7] & 0x7F) as usize) << 14)
+            | (((data[8] & 0x7F) as usize) << 7)
+            | ((data[9] & 0x7F) as usize);
+        let tag_end = (10usize.saturating_add(tag_sz)).min(data.len());
+        let mut pos = 10usize;
+        if (data[5] & 0x40) != 0 && pos + 4 <= tag_end {
+            let ext_sz = if major == 4 {
+                (((data[pos] & 0x7F) as usize) << 21)
+                    | (((data[pos + 1] & 0x7F) as usize) << 14)
+                    | (((data[pos + 2] & 0x7F) as usize) << 7)
+                    | ((data[pos + 3] & 0x7F) as usize)
+            } else {
+                rd_be32(data, pos) as usize
+            };
+            pos = pos.saturating_add(ext_sz).min(tag_end);
+        }
+
+        while pos + 10 <= tag_end {
+            let fid = &data[pos..pos + 4];
+            if fid[0] == 0 {
+                break;
+            }
+            let fsz = if major == 4 {
+                (((data[pos + 4] & 0x7F) as usize) << 21)
+                    | (((data[pos + 5] & 0x7F) as usize) << 14)
+                    | (((data[pos + 6] & 0x7F) as usize) << 7)
+                    | ((data[pos + 7] & 0x7F) as usize)
+            } else {
+                rd_be32(data, pos + 4) as usize
+            };
+            pos += 10;
+            if fsz == 0 || pos + fsz > tag_end {
+                break;
+            }
+            let body = &data[pos..pos + fsz];
+            match fid {
+                b"TIT2" => meta.title = decode_id3_text(body),
+                b"TPE1" => meta.artist = decode_id3_text(body),
+                b"TALB" => meta.album = decode_id3_text(body),
+                b"TYER" | b"TDRC" => {
+                    if meta.year.is_empty() {
+                        meta.year = decode_id3_text(body);
+                    }
+                }
+                b"APIC" if meta.cover_pixels.is_empty() && body.len() > 8 => {
+                    let enc = body[0];
+                    if let Some(mime_end) = body[1..].iter().position(|&b| b == 0) {
+                        let pic_type_off = 1 + mime_end + 1;
+                        if pic_type_off + 2 < body.len() {
+                            let desc_start = pic_type_off + 1;
+                            let img_off = if enc == 1 || enc == 2 {
+                                let mut p = desc_start;
+                                while p + 1 < body.len() && !(body[p] == 0 && body[p + 1] == 0) {
+                                    p += 2;
+                                }
+                                p + 2
+                            } else {
+                                match body[desc_start..].iter().position(|&b| b == 0) {
+                                    Some(rel) => desc_start + rel + 1,
+                                    None => body.len(),
+                                }
+                            };
+                            if img_off < body.len() {
+                                if let Ok(img) = wallpaper::decode_image(&body[img_off..]) {
+                                    let (cw, ch, px) = scale_rgb_pixels(&img.pixels, img.width, img.height, 132, 132);
+                                    meta.cover_w = cw;
+                                    meta.cover_h = ch;
+                                    meta.cover_pixels = px;
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            pos += fsz;
+        }
+    }
+
+    // Fallback to ID3v1 (trailing 128 bytes)
+    if data.len() >= 128 {
+        let tail = &data[data.len() - 128..];
+        if &tail[0..3] == b"TAG" {
+            let trim_v1 = |s: &[u8]| -> String {
+                let end = s.iter().position(|&b| b == 0).unwrap_or(s.len());
+                String::from(String::from_utf8_lossy(&s[..end]).trim())
+            };
+            if meta.title.is_empty() {
+                meta.title = trim_v1(&tail[3..33]);
+            }
+            if meta.artist.is_empty() {
+                meta.artist = trim_v1(&tail[33..63]);
+            }
+            if meta.album.is_empty() {
+                meta.album = trim_v1(&tail[63..93]);
+            }
+            if meta.year.is_empty() {
+                meta.year = trim_v1(&tail[93..97]);
+            }
+        }
+    }
+
+    meta
+}
+
+fn probe_mp3_native(abs_path: &str, data: &[u8], file_bytes: usize) -> Result<MediaProbe, &'static str> {
+    let elf_bytes = load_mp3_decoder_elf().ok_or("Built-in MP3 decoder /disk/bin/mp3dec.elf not mounted")?;
+    let args = ["mp3dec", "--info", abs_path];
+    let res = elf::run_elf_with_io(
+        &elf_bytes,
+        &args,
+        &[],
+        elf::SandboxPolicy::default_unrestricted(),
+        false,
+    )?;
+    if res.exit_code != 0 {
+        return Err("MP3 info probe failed");
+    }
+    let line = res
+        .stdout
+        .lines()
+        .find(|l| l.starts_with("MP3INFO_OK "))
+        .ok_or("Invalid MP3INFO output")?;
+    let sr = parse_kv_str(line, "sr").and_then(|s| s.parse().ok()).unwrap_or(44100);
+    let ch = parse_kv_str(line, "ch").and_then(|s| s.parse().ok()).unwrap_or(2);
+    let kbps = parse_kv_str(line, "kbps").and_then(|s| s.parse().ok()).unwrap_or(128u32);
+    let frames = parse_kv_str(line, "frames").and_then(|s| s.parse().ok()).unwrap_or(0usize);
+    let dur_ms = parse_kv_str(line, "dur_ms").and_then(|s| s.parse().ok()).unwrap_or(0u32);
+    let id3 = parse_id3_metadata(data);
+    let p = MediaProbe {
+        path: String::from(abs_path),
+        kind: MediaKind::Audio,
+        container: String::from("MP3"),
+        codec: String::from("MP3"),
+        width: 0,
+        height: 0,
+        fps: 0,
+        frame_count: frames,
+        duration_ms: dur_ms,
+        audio_codec: format!("MP3 {}k", kbps),
+        sample_rate: sr,
+        channels: ch,
+        file_bytes,
+    };
+    serial_println!(
+        "[wmos] media probe ok path={} container=MP3 codec=MP3 sr={} ch={} kbps={} dur={}ms title={} cover={}",
+        p.path, sr, ch, kbps, dur_ms,
+        if id3.title.is_empty() { "-" } else { id3.title.as_str() },
+        !id3.cover_pixels.is_empty()
+    );
+    Ok(p)
+}
+
+fn decode_mp3_native(abs_path: &str, data: &[u8], file_bytes: usize) -> Result<DecodedMedia, MediaError> {
+    let elf_bytes = load_mp3_decoder_elf()
+        .ok_or_else(|| MediaError::Failed(String::from("Built-in MP3 decoder /disk/bin/mp3dec.elf not mounted")))?;
+    let args = ["mp3dec", "--decode", abs_path, MP3_TMP_OUT, "90"];
+    let res = elf::run_elf_with_io(
+        &elf_bytes,
+        &args,
+        &[],
+        elf::SandboxPolicy::default_unrestricted(),
+        false,
+    )?;
+    if res.exit_code != 0 {
+        return Err(MediaError::Failed(String::from("Built-in Ring-3 MP3 decoder failed")));
+    }
+    let pack = fs::read(MP3_TMP_FS)
+        .ok_or_else(|| MediaError::Failed(String::from("MP3 decoder produced no WMA1 output")))?;
+    let _ = fs::remove(MP3_TMP_FS);
+
+    if pack.len() < 24 || &pack[0..4] != b"WMA1" {
+        return Err(MediaError::Failed(String::from("Invalid WMA1 header from MP3 decoder")));
+    }
+    let sr = rd_le32(&pack, 4).clamp(8000, 96000);
+    let ch = rd_le16(&pack, 8).clamp(1, 2);
+    let kbps = rd_le16(&pack, 10) as u32;
+    let dur_ms = rd_le32(&pack, 12);
+    let pcm_bytes = rd_le32(&pack, 16) as usize;
+    let mpeg_frames = rd_le32(&pack, 20) as usize;
+    if pcm_bytes < 2 || 24usize.saturating_add(pcm_bytes) > pack.len() {
+        return Err(MediaError::Failed(String::from("Truncated WMA1 PCM payload")));
+    }
+
+    let mut samples = Vec::with_capacity(pcm_bytes / 2);
+    for pair in pack[24..24 + pcm_bytes].chunks_exact(2) {
+        samples.push(i16::from_le_bytes([pair[0], pair[1]]));
+    }
+    let wf = compute_waveform(&samples, ch);
+    let mut meta = parse_id3_metadata(data);
+    meta.bitrate_kbps = kbps;
+    let has_cover = !meta.cover_pixels.is_empty();
+    let title_log = if meta.title.is_empty() { String::from("-") } else { meta.title.clone() };
+
+    let aud = AudioTrack {
+        samples,
+        sample_rate: sr,
+        channels: ch,
+        duration_ms: dur_ms,
+        waveform: wf,
+        meta,
+    };
+    let probe = MediaProbe {
+        path: String::from(abs_path),
+        kind: MediaKind::Audio,
+        container: String::from("MP3"),
+        codec: String::from("MP3"),
+        width: 0,
+        height: 0,
+        fps: 0,
+        frame_count: mpeg_frames,
+        duration_ms: dur_ms,
+        audio_codec: format!("MP3 {}k", kbps),
+        sample_rate: sr,
+        channels: ch,
+        file_bytes,
+    };
+    serial_println!(
+        "[wmos] media decode ok format=MP3 codec=MP3 sr={} ch={} kbps={} dur={}ms title={} cover={}",
+        sr, ch, kbps, dur_ms, title_log, has_cover
+    );
+    Ok(DecodedMedia::Audio { probe, audio: aud })
 }
 
 fn normalize_fs_path(path: &str) -> String {
@@ -607,6 +915,7 @@ fn extract_mp4_pcm_audio(data: &[u8], trk: &Mp4TrackMeta) -> Option<AudioTrack> 
         channels: ch,
         duration_ms: dur_ms,
         waveform,
+        meta: AudioMetadata::default(),
     })
 }
 
@@ -759,6 +1068,7 @@ fn decode_wav(data: &[u8]) -> Result<AudioTrack, &'static str> {
         channels,
         duration_ms: dur_ms,
         waveform,
+        meta: AudioMetadata::default(),
     })
 }
 
@@ -1003,6 +1313,7 @@ fn decode_via_ffmpeg(
             channels: audio_ch,
             duration_ms: adur,
             waveform: wf,
+            meta: AudioMetadata::default(),
         })
     } else {
         None
@@ -1146,6 +1457,13 @@ pub fn probe(path: &str) -> Result<MediaProbe, &'static str> {
     let file_bytes = data.len();
     let ext = file_ext_lower(&norm);
     let abs_path = format!("/{}", norm);
+
+    // 00. Built-in Zero-Plugin Native MP3 (minimp3 + ID3v1/v2 + APIC album cover)
+    if (ext == "mp3" || is_mp3_bytes(&data)) && mp3_decoder_available() {
+        if let Ok(p) = probe_mp3_native(&abs_path, &data, file_bytes) {
+            return Ok(p);
+        }
+    }
 
     // 0. If FFmpeg Universal plugin is installed, probe extended containers/formats directly via libavformat
     let is_ext_video = matches!(
@@ -1453,8 +1771,23 @@ pub fn decode_path_ex(path: &str, max_frames: usize, start_ms: u32) -> Result<De
         ));
     }
 
-    // 0b. Compressed Audio Formats (MP3 / M4A / AAC / OGG / Opus / FLAC / AC-3)
-    let is_ext_audio = matches!(ext.as_str(), "mp3" | "m4a" | "aac" | "ogg" | "opus" | "flac" | "ac3");
+    // 0b. Built-in Out-of-the-Box Native MP3 (minimp3 + ID3 + APIC cover art) — zero plugin required!
+    if ext == "mp3" || (ext.is_empty() && is_mp3_bytes(&data)) {
+        if mp3_decoder_available() {
+            return decode_mp3_native(&abs_path, &data, file_bytes);
+        }
+        if codec::has_audio_pack() {
+            return decode_via_ffmpeg(&abs_path, &ext, file_bytes, 1, start_ms);
+        }
+        return Err(require_plugin(
+            "codec-audio-hd",
+            String::from("MP3 compressed audio"),
+            abs_path,
+        ));
+    }
+
+    // 0c. Other Compressed Audio Formats (M4A / AAC / OGG / Opus / FLAC / AC-3)
+    let is_ext_audio = matches!(ext.as_str(), "m4a" | "aac" | "ogg" | "opus" | "flac" | "ac3");
     if is_ext_audio {
         if codec::has_audio_pack() {
             return decode_via_ffmpeg(&abs_path, &ext, file_bytes, 1, start_ms);
@@ -1732,6 +2065,7 @@ pub fn decode_path_ex(path: &str, max_frames: usize, start_ms: u32) -> Result<De
                     channels: avi.audio_ch,
                     duration_ms: dur,
                     waveform: wf,
+                    meta: AudioMetadata::default(),
                 })
             }
         } else {
@@ -1886,6 +2220,22 @@ pub fn play_audio_track(track: &AudioTrack) -> Result<(usize, u32), &'static str
     Ok(res)
 }
 
+/// Starts continuous chunked Intel HD Audio playback of a full decoded [`AudioTrack`] (MP3 / WAV).
+pub fn start_audio_stream(track: &AudioTrack, loop_enabled: bool) -> Result<audio::StreamStatus, &'static str> {
+    let st = audio::stream_start(
+        track.samples.clone(),
+        track.sample_rate,
+        track.channels,
+        loop_enabled,
+        crate::arch::pit::ticks(),
+    )?;
+    serial_println!(
+        "[wmos] media stream ok sr={} ch={} dur={}ms",
+        track.sample_rate, track.channels, st.duration_ms
+    );
+    Ok(st)
+}
+
 /// Scans `/disk/Media/`, `/home/wmos/Movies/`, `/home/wmos/Pictures/`, `/home/wmos/Downloads/`, and `/disk/`
 /// returning all playable videos, photos, and audio clips sorted by category & name.
 pub fn list_library() -> Vec<MediaLibraryEntry> {
@@ -1897,6 +2247,7 @@ pub fn list_library() -> Vec<MediaLibraryEntry> {
             || f.name.starts_with("tmp/")
             || f.name.starts_with("disk/bin/")
             || f.name.starts_with("disk/plugins/")
+            || f.name.starts_with("disk/sdk/")
             || f.name.starts_with("disk/lib/")
             || f.name.starts_with("lib/")
         {

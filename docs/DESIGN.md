@@ -1,4 +1,4 @@
-# WMOS (`v24.0.0`) 系统设计与架构文档
+# WMOS (`v25.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v24.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 多核微内核**全能影音插件与企业级零信任商用工作站、云服务器与边缘安全操作系统**（内置 **可插拔 Ring-3 编解码插件体系（`codec`）与静态官方 FFmpeg 7.1 全能解码插件 `/disk/plugins/wmos_ffdec.elf`——开箱直放 H.264 Baseline MP4 / MJPEG AVI / 动态 GIF / WAV / 4K 照片，一键安装插件即支持任意 H.264 Main/High/CABAC、H.265/HEVC、VP8/VP9、MPEG-4、MKV/WebM/FLV/TS/MOV、AAC/MP3/Opus/Vorbis/FLAC 硬件声卡播放及 WebP/渐进式 JPEG 照片**、**纯 Rust `#![no_std]` FIPS 180-4 SHA-512 + RFC 8032 Ed25519 签名引擎、商业 WebPKI 根 CA 信任库与 TLS 1.3 Ed25519 证书链/握手验签（`ca`）、Ed25519 防篡改签名 OTA、X25519/ChaCha20-Poly1305 `WMOS QQ` 端到端加密（`qq e2ee`）及 HMAC-SHA256 零信任 `:8080` Agent 控制面认证（`httpd auth|token`）**、**PCIe USB 3.0 xHCI 控制器与设备枚举（`lsusb`）及 Intel HD Audio / AC97 纯整数 48 kHz 立体声 PCM DMA 音频（`audio`）**、**Ring-3 多进程 POSIX 子系统与 Per-CPU 无锁跨核工作窃取运行队列（`smp runq`）**、**ACPI MADT + Local/IO APIC + Limine 多核 SMP 引擎**、**PIT IRQ0 硬件定时器优先级抢占调度器**、**统一块设备与网卡抽象（原生 PCIe NVMe 1.4 SSD、VirtIO 1.0 Modern PCI Block/Net 与 AHCI/e1000）**、**原生 RFC 8446 TLS 1.3 / HTTPS 加密栈**、**PBKDF2 多用户认证/RBAC/审计与 macOS Sequoia 毛玻璃锁屏**、**支持 32 MiB 单文件与多层子目录 VFAT LFN 的持久化 FAT32**、**硬件隔离 Ring-3 官方 QuickJS ES2023 `/disk/bin/qjs.elf`**、原生 Chrome 浏览器、7+ 格式 4K 壁纸、12×12 中文点阵（`955` 字模）与拼音输入法，以及 `143` 条跨生态 POSIX 命令）。
+**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v25.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 多核微内核**原生 MP3 音乐、内置 TinyCC C99 编译器、全能影音插件与企业级零信任商用工作站、云服务器与边缘安全操作系统**（内置 **零插件开箱直放原生 MP3 解码器 `/disk/bin/mp3dec.elf`（`minimp3`）+ 纯 Rust ID3v1/v2 歌名/歌手/专辑/内嵌 `APIC` 封面解析 + Intel HDA 连续分片流式播控与歌单自动切歌（`mp3`/`music`）**、**真实 Fabrice Bellard TinyCC C99 本机编译器 `/disk/bin/tcc.elf` + 轻量自包含 WMOS C99 SDK `/disk/sdk/`（秒级生成静态 `x86_64` ELF64 可执行文件，支持 `cc`/`gcc`/`tcc`/`run` 且存入 `/disk/bin/` 后可直接作为系统命令跨冷重启调用）**、**可插拔 Ring-3 编解码插件体系（`codec`）与静态官方 FFmpeg 7.1 全能解码插件 `/disk/plugins/wmos_ffdec.elf`**、**纯 Rust `#![no_std]` FIPS 180-4 SHA-512 + RFC 8032 Ed25519 签名引擎、商业 WebPKI 根 CA 信任库与 TLS 1.3 Ed25519 证书链/握手验签（`ca`）、Ed25519 防篡改签名 OTA、X25519/ChaCha20-Poly1305 `WMOS QQ` 端到端加密（`qq e2ee`）及 HMAC-SHA256 零信任 `:8080` Agent 控制面认证（`httpd auth|token`）**、**PCIe USB 3.0 xHCI 控制器与设备枚举（`lsusb`）及 Intel HD Audio / AC97 纯整数 48 kHz 立体声 PCM DMA 音频（`audio`）**、**Ring-3 多进程 POSIX 子系统与 Per-CPU 无锁跨核工作窃取运行队列（`smp runq`）**、**ACPI MADT + Local/IO APIC + Limine 多核 SMP 引擎**、**PIT IRQ0 硬件定时器优先级抢占调度器**、**统一块设备与网卡抽象（原生 PCIe NVMe 1.4 SSD、VirtIO 1.0 Modern PCI Block/Net 与 AHCI/e1000）**、**原生 RFC 8446 TLS 1.3 / HTTPS 加密栈**、**PBKDF2 多用户认证/RBAC/审计与 macOS Sequoia 毛玻璃锁屏**、**支持 32 MiB 单文件与多层子目录 VFAT LFN 的持久化 FAT32**、**硬件隔离 Ring-3 官方 QuickJS ES2023 `/disk/bin/qjs.elf`**、原生 Chrome 浏览器、7+ 格式 4K 壁纸、12×12 中文点阵与拼音输入法，以及 `149` 条跨生态 POSIX 命令）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -39,7 +39,7 @@ flowchart TD
     Entry --> IoT["IoT & Fleet Layer\nIoT Bus + Fleet Signage (kernel/src/iot/{mod,fleet}.rs)"]
     Entry --> OTA["OTA Engine\nHTTP + SHA-256 Verified (kernel/src/ota/mod.rs)"]
     Entry --> Pkg["App Bundle & Pkg Manager\n/Applications/*.app + /disk/apps.cfg (kernel/src/pkg/mod.rs)"]
-    Entry --> User["Ring-3 Userland (SSE2 + Linux/musl ABI)\nELF64 Loader + QuickJS ES2023 (kernel/src/user/{elf,js}.rs)"]
+    Entry --> User["Ring-3 Userland (SSE2 + Linux/musl ABI)\nELF64 Loader + TinyCC C99 + QuickJS ES2023 (kernel/src/user/{elf,cc,js,proc}.rs)"]
     Entry --> Loop["Low-Power Event Loop\nnet::poll() + wdt_kick() + yield_now() + sti_and_hlt()"]
 
     Drivers --> FS
@@ -70,7 +70,7 @@ flowchart TD
     Desktop --> Plugin["Pluggable UI Shell Plugins\nkernel/src/gfx/plugin.rs (macOS 12-icon Dock/Classic/Terminal/Kiosk)"]
     Desktop --> Kiosk["Full-Screen Kiosk View\nkernel/src/gfx/kiosk.rs"]
     Desktop --> Apps["12 GUI Apps + Media Player + WMOS QQ + Chrome + Control Center + Launchpad\napps.rs & browser.rs & chat.rs & player.rs"]
-    Desktop --> Shell["Cross-OS POSIX TerminalState\nkernel/src/shell.rs (143 cmds: codec/play/media/mediainfo/ca/ota/lsusb/audio/spawn/jobs/proctest/lscpu/smp/sched/blktest/curl/https/tls/auth/js/qq/chrome)"]
+    Desktop --> Shell["Cross-OS POSIX TerminalState\nkernel/src/shell.rs (149 cmds: mp3/music/cc/gcc/tcc/run/codec/play/media/mediainfo/ca/ota/lsusb/audio/spawn/jobs/proctest/lscpu/smp/sched/blktest/curl/https/tls/auth/js/qq/chrome)"]
     Kiosk --> IoT
     Kiosk --> Task
     Kiosk --> FS
@@ -750,28 +750,39 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - 定义 68 字节头 + 音轨 + 帧包的 **`WMV2`** 二进制协议：`[0..4] "WMV2"`、`out_w/out_h/fps/frame_count/dur_ms/src_w/src_h/audio_sr/audio_ch/media_flags` + `vcodec[16]` + `acodec[16]` + `audio_bytes` 16-bit PCM（经 `libswresample` 统一重采样为 interleaved `S16LE`）+ `frame_count` 个 RGB24 帧（经 `libswscale` `SWS_BILINEAR` 缩放），支持 `--probe`、`--decode <in> <out.wmv2> [max_frames] [start_ms]`（内置 `av_seek_frame` 跳转）。
 - **可插拔编解码插件注册表与 GUI 一键安装即播（[gfx/codec.rs](../kernel/src/gfx/codec.rs), [gfx/media.rs](../kernel/src/gfx/media.rs), [gfx/player.rs](../kernel/src/gfx/player.rs), [pkg/mod.rs](../kernel/src/pkg/mod.rs), [shell.rs](../kernel/src/shell.rs)）**：
   - `gfx/codec.rs` 管理 `CODEC_CATALOG` 4 套插件（内置 `h264-baseline` + 可安装 `ffmpeg-universal` / `codec-audio-hd` / `codec-webp-pro`），安装时校验 ELF64 头与 SHA-256 指纹、以零拷贝 `Arc<Vec<u8>>` 缓存活跃插件 ELF 至内核内存（避免重复读取磁盘）并持久化至 `/disk/codecs.cfg`；`universal_plugin_available_in_repo()` 仅查目录元数据（零磁盘 I/O）；支持 `codec list|install|install-file|pull|rm`，同时上架 App Store `FFmpegCodec.plugin`（`CATALOG = 12`，兼容 `apt`/`brew`/`winget` 安装）。
-  - `gfx/media.rs` 解析 MP4 `avcC` `profile_idc` 及 MKV/WebM/FLV/TS/MP3/AAC/OGG/FLAC/WebP/渐进式 JPEG (`SOF2`)：开箱直接播放 Baseline H.264 MP4/MJPEG/AVI/GIF/WAV/4K 照片；遇到高规格或扩展格式时若插件未装则输出 `[wmos] media plugin required id=...` 并在 `MediaPlayerApp` 舞台弹出 macOS 风格 `[一键安装插件并立即播放]` 卡片，一键安装激活后即刻解码播放；终端命令增至 `143` 条（`sw_vers` 升至 `24.0.0` / `26M2400`，启动必检标记扩至 `42` 项）。
+  - `gfx/media.rs` 解析 MP4 `avcC` `profile_idc` 及 MKV/WebM/FLV/TS/M4A/AAC/OGG/FLAC/WebP/渐进式 JPEG (`SOF2`)：开箱直接播放 Baseline H.264 MP4/MJPEG/AVI/MP3/GIF/WAV/4K 照片；遇到高规格或扩展格式时若插件未装则输出 `[wmos] media plugin required id=...` 并在 `MediaPlayerApp` 舞台弹出 macOS 风格 `[一键安装插件并立即播放]` 卡片，一键安装激活后即刻解码播放。
+
+### 5.27 原生开箱 MP3 音乐流式播放与系统内 TinyCC C99 本机编译运行体系（`v25.0.0`）
+
+- **零插件内置 MP3 解码、纯 Rust ID3/封面与 Intel HDA 连续分片流式播控（[user/wmos_mp3dec.c](../user/wmos_mp3dec.c), [drivers/audio.rs](../kernel/src/drivers/audio.rs), [gfx/media.rs](../kernel/src/gfx/media.rs), [gfx/player.rs](../kernel/src/gfx/player.rs)）**：
+  - `scripts/build-images.sh` 以纯 `x86-64-v1` `musl` 交叉编译单头文件公共领域 `lieff/minimp3` 与 `user/wmos_mp3dec.c` 为内置 `/disk/bin/mp3dec.elf`（归入 `h264-baseline` 核心包），支持 `--info` 与 `--decode <in.mp3> <out.wma1> [max_secs=90]`，输出 24 字节 `WMA1` 头 + 完整歌曲 16-bit 立体声 PCM（最高 `12 MiB`），任意 CBR/VBR MP3 零插件开箱直放。
+  - `gfx/media.rs::parse_id3_metadata` 以纯 Rust `#![no_std]` 解析 ID3v2.3/v2.4（`TIT2`/`TPE1`/`TALB`/`TYER`/`TDRC` 含 ISO-8859-1/UTF-8/UTF-16 解码与 `APIC` 内嵌 JPEG/PNG 专辑封面提取）及 ID3v1 尾部标签；`drivers/audio.rs` 新增非阻塞连续分片流式引擎（`stream_start`/`stream_poll`/`stream_pause`/`stream_resume`/`stream_stop`/`stream_seek_ms`/`stream_set_loop`/`stream_live_bars`），由桌面 100 Hz 定时器每 ~80 ms 向 Intel HDA BDL DMA 馈送 85 ms PCM 块并驱动 `MediaPlayerApp` 左侧专辑封面/黑胶卡片、ID3 信息、48 柱实时跳动频谱、进度拖动与歌单自动切歌。
+- **真实 TinyCC C99 本机编译器、轻量 WMOS C99 SDK 与 `/disk/bin/` 原生命令执行（[user/sdk/](../user/sdk/), [kernel/src/user/cc.rs](../kernel/src/user/cc.rs), [arch/syscall.rs](../kernel/src/arch/syscall.rs), [shell.rs](../kernel/src/shell.rs)）**：
+  - `arch/syscall.rs` 新增 `resolve_user_path` 规范化 `.`/`..`/`//` 路径，新增 `SYS_RENAME`(82)、`SYS_UNLINK`(87)、`SYS_READLINK`(89)、`SYS_CHMOD`(90)、`SYS_FCHMOD`(91)、`SYS_UNLINKAT`(263)、`SYS_READLINKAT`(267)、`SYS_FACCESSAT`(269) 与 `O_APPEND` 支持，并在 `stat`/`access` 中改用零磁盘 I/O 的 `fs::file_size()` 元数据检查。
+  - `scripts/build-images.sh` 以纯 `x86-64-v1` `musl` 构建官方 TinyCC `/disk/bin/tcc.elf` 与 `libtcc1.a`，并用 `tcc.elf` 自举编译轻量零依赖 WMOS C99 运行库（`user/sdk/crt0.S` + `user/sdk/libwmos.c` + 16 份标准 C99 头文件覆盖 `stdio`/`stdlib`/`string`/`ctype`/`math`(SSE2)/`unistd`/`fcntl`/`time`/`wmos` -> `/disk/sdk/{crt0.o,libwmos.a,libtcc1.a,include/*.h}`）。
+  - `user/cc.rs` 以 `Arc<Vec<u8>>` 缓存 `tcc.elf`，提供 `compile_file`、`compile_and_run` 与 `run_inline`；`fs/mod.rs` 预置 `/home/wmos/Code/{hello.c,fib_sort.c,math_io.c}`；`shell.rs` 扩充至 `149` 条命令（新增 `mp3`/`music`/`cc`/`gcc`/`tcc`/`run`，`sw_vers` 升至 `25.0.0` / `26M2500`），且在命令回退分支自动检索并直接运行 `/disk/bin/<cmd>.elf`（用户编译的 C 程序存入 `/disk/bin/` 后可直接作为系统命令跨冷重启调用）。
 
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
 
 - **CI 与自动发布工作流（[.github/workflows/build.yml](../.github/workflows/build.yml)）**：
-  - 在 `ubuntu-latest` 安装 `openssl`、`ffmpeg`、`libjpeg-turbo-progs` 并缓存 `musl-v1/out` 与 `ffmpeg-v1/out`；`scripts/build-images.sh` 构建 `dist/qjs.elf`、`dist/proc_test.elf`、`dist/h264dec.elf` 与 `dist/wmos_ffdec.elf`（均经 `objdump` x86-64-v1 ISA 闸门与宿主机冒烟），生成 11 份全格式样本打入 `::/Media/` 与 `::/plugins/`，执行 `py_compile` 与 `./scripts/verify-qemu.sh`，在 `v*` 标签自动发布 8 项 Release 资产。
+  - 在 `ubuntu-latest` 安装 `openssl`、`ffmpeg`、`libjpeg-turbo-progs` 并缓存 `musl-v1/out` 与 `ffmpeg-v1/out`；`scripts/build-images.sh` 构建 `dist/qjs.elf`、`dist/proc_test.elf`、`dist/h264dec.elf`、`dist/mp3dec.elf`、`dist/tcc.elf`、`dist/sdk/*` 与 `dist/wmos_ffdec.elf`（全部经 `objdump` x86-64-v1 ISA 闸门与宿主机冒烟），生成 13 份全格式样本（含带 ID3v2.3 + 内嵌 JPEG 封面的 `music.mp3`、`aurora_chill.mp3` 与 `tone.ogg`）打入 `::/Media/`、`::/bin/`、`::/sdk/` 与 `::/plugins/`，执行 `py_compile` 与 `./scripts/verify-qemu.sh`，在 `v*` 标签自动发布 8 项 Release 资产。
 - **QEMU 4 阶段硬件与云端全链路校验（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
   - **`[1/4]` Legacy BIOS**：校验全部 `42` 项启动标记（含 `codec ok catalog=4 installed=`、`crypto ed25519 selftest ok`、`acpi madt`、`apic`、`smp`、`sched preempt`）且无 `PANIC`/`EXCEPTION`。
-  - **`[2/4]` UEFI (OVMF) Boot #1（`-smp 4` + AHCI + NVMe + VirtIO-Blk + xHCI + Intel HDA + e1000 + OpenSSL Ed25519 CA TLS 1.3）**：实测开箱 6 格式解码 -> 缺插件自动识别（`high_aac.mp4`/`music.mp3`/`photo_pro.webp`）-> `codec install ffmpeg-universal` -> 7 大扩展格式全解码（H.264 High+AAC、H.265/HEVC、MKV、WebM VP9+Opus、MP3、WebP、渐进式 JPEG `SOF2`）+ 硬件 HDA 播放，并打开 live GUI `影音播放 Media` 实播 `high_aac.mp4` 抓取 `boot-preview.png`，同时全量回归零信任安全/SMP/外设/Kiosk。
-  - **`[3/4]` UEFI (OVMF) Boot #2 冷重启持久化与零信任 `:8080`**：验证 `/disk/codecs.cfg`（`codec ok catalog=4 installed=2`）、`pkg ok catalog=12`、`/disk/ca_roots.cfg` 与 FAT32 LFN 冷重启恢复，以及 HMAC-SHA256 `:8080` Agent SDK。
+  - **`[2/4]` UEFI (OVMF) Boot #1（`-smp 4` + AHCI + NVMe + VirtIO-Blk + xHCI + Intel HDA + e1000 + OpenSSL Ed25519 CA TLS 1.3）**：实测开箱零插件 MP3 解码（`music.mp3` ID3+封面 + `aurora_chill.mp3`）与 6 基础格式 -> 缺插件拦截（`high_aac.mp4`/`tone.ogg`/`photo_pro.webp`）-> `codec install ffmpeg-universal` -> 全扩展格式解码 -> 实机 TinyCC 编译运行 `hello.c`/`fib_sort.c`/`math_io.c` 并将 `hello.c` 编译为 `/disk/bin/myhello.elf` 直接执行 `myhello custom-cmd` -> 打开 live GUI 播放 `high_aac.mp4` 并切换 `mp3 play /disk/Media/music.mp3` 抓取含内嵌专辑封面与实时频谱的 `boot-preview.png`。
+  - **`[3/4]` UEFI (OVMF) Boot #2 冷重启持久化与零信任 `:8080`**：验证用户自编译的 `/disk/bin/myhello.elf` 跨冷重启直接执行（`myhello reboot-persist`）、`/disk/codecs.cfg`（`codec ok catalog=4 installed=2`）、`pkg ok catalog=12`、`/disk/ca_roots.cfg` 与 FAT32 LFN 恢复，以及 HMAC-SHA256 `:8080` Agent SDK。
   - **`[4/4]` Cloud/KVM VirtIO-Only Boot（`-smp 2`，零 AHCI / 零 e1000）**：仅挂载 `virtio-blk-pci` 与 `virtio-net-pci`，端到端验证 FAT32 挂载、DHCP + ICMP Ping 与 2 核 SMP 跑分。
 
 ---
 
 ## 7. 已知边界与后续演进路线
 
-### 当前已知边界（`v24.0.0`）
+### 当前已知边界（`v25.0.0`）
 
-- **多媒体与插件边界**：内置核心解码器开箱支持 H.264 Baseline MP4/MOV、MJPEG MP4/AVI、动态 GIF89a、WAV PCM 与 7 格式 4K 照片；安装 Ring-3 `ffmpeg-universal` 插件（`/disk/plugins/wmos_ffdec.elf`）后解锁 H.264 Main/High/CABAC、H.265/HEVC、VP8/VP9、MPEG-4/MPEG-2/FLV1/WMV/Theora、MKV/WebM/FLV/MPEG-TS/OGV、AAC/MP3/Opus/Vorbis/FLAC/AC-3/ALAC 与 WebP/渐进式 JPEG (`SOF2`)。当前采用窗口帧包（单次最多 32 帧 + 512 KiB 音频段 + `start_ms` 跳转）以适配 256 MiB 虚拟机内存预算；对超长高码率影片（如 2 小时 4K 电影）以及 AV1 硬件/dav1d 解码与边解边播双缓冲环形流媒体管线，可在后续迭代中增量演进。
-- **外设与密码学边界**：PCIe USB 3.0 xHCI 已实现控制器初始化、`NO_OP` 自检与多速率枚举，Intel HDA 已实现 48 kHz 立体声 PCM DMA 播放；密码学已内置纯 Rust `#![no_std]` SHA-256/512、Ed25519、X25519、ChaCha20-Poly1305、AES-128-GCM、WebPKI 根 CA 与 Ed25519 链/握手验签，传统 RSA/ECDSA P-256 X.509 验签与 USB HID/Mass-Storage 块挂载留待后续迭代。
+- **多媒体与插件边界**：内置核心包现已开箱支持 H.264 Baseline MP4/MOV、**任意 CBR/VBR MP3（`minimp3` + ID3v1/v2 + `APIC` 封面 + 最高 90 秒连续 Intel HDA 分片流式播放）**、MJPEG MP4/AVI、动态 GIF89a、WAV PCM 与 7 格式 4K 照片；安装 Ring-3 `ffmpeg-universal` 插件后解锁 H.264 Main/High、H.265/HEVC、VP8/VP9、MKV/WebM/FLV/TS、M4A/AAC/OGG/Opus/FLAC 与 WebP/渐进式 JPEG (`SOF2`)。视频仍采用单次最多 32 帧窗口帧包 + `start_ms` 跳转以适配 256 MiB 虚拟机内存。
+- **C99 工具链边界**：内置 TinyCC (`tcc.elf`) + 轻量 WMOS C99 SDK（`/disk/sdk/`）支持标准单文件/算法/文件 I/O/SSE2 数学/POSIX 系统调用 C89/C99 程序并生成真正静态 `x86_64` ELF64 可执行文件；多文件复杂工程（`make`/`pthread`/动态链接 `.so`/C++ STL）与桌面图形窗口 SDK 留待后续迭代。
+- **外设与密码学边界**：PCIe USB 3.0 xHCI 已实现控制器初始化、`NO_OP` 自检与多速率枚举，Intel HDA 已实现 48 kHz 立体声 PCM DMA 连续流式播放；传统 RSA/ECDSA P-256 X.509 验签与 USB HID/U 盘块挂载留待后续迭代。
 
 ### 后续演进路线
 

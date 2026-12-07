@@ -27,7 +27,7 @@ use crate::pkg::{self, LaunchResult};
 use crate::sandbox;
 use crate::task::{self, TaskPriority, TaskState};
 use crate::user::elf::{self, SandboxPolicy};
-use crate::user::{js, proc};
+use crate::user::{cc, js, proc};
 
 const MAX_LINES: usize = 128;
 const MAX_HISTORY: usize = 64;
@@ -35,21 +35,22 @@ const MAX_INPUT_LEN: usize = 256;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 143] = [
+const COMMANDS: [&str; 149] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "sleep", "true", "false", "seq", "expr",
     "pwd", "cd", "ls", "ll", "mkdir", "rmdir", "cp", "mv", "rm", "touch", "cat", "write", "append",
     "head", "tail", "wc", "grep", "find", "diff", "sort", "uniq", "tee", "hexdump", "xxd", "tree",
     "stat", "sha256", "df", "env", "export", "unset", "alias", "unalias", "history", "pbcopy",
     "pbpaste", "open", "exec", "spawn", "jobs", "wait", "kill", "proctest", "lspci", "lsusb",
-    "audio", "play", "media", "mediainfo", "codec", "lscpu", "smp", "sched", "ps", "top", "wdt",
-    "disks", "lsblk", "blktest", "ifconfig", "ip", "ping", "telnet", "nslookup", "dns", "udp",
-    "dhcp", "ipset", "http", "https", "curl", "tls", "ca", "mqtt", "modbus", "mcu", "iot", "ota",
-    "fleet", "kiosk", "license", "appliance", "snap", "sandbox", "httpd", "ui", "defaults",
-    "theme", "brew", "pkg", "installer", "trash", "wallpaper", "shortcut", "desktop", "apt",
-    "apt-get", "dpkg", "hdiutil", "xdg-open", "gsettings", "feh", "osascript", "locale", "lang",
-    "launchpad", "controlcenter", "winget", "chrome", "google-chrome", "qq", "chat", "js", "qjs",
-    "node", "useradd", "userdel", "passwd", "su", "sudo", "lock", "audit",
+    "audio", "play", "media", "mediainfo", "codec", "mp3", "music", "cc", "gcc", "tcc", "run",
+    "lscpu", "smp", "sched", "ps", "top", "wdt", "disks", "lsblk", "blktest", "ifconfig", "ip",
+    "ping", "telnet", "nslookup", "dns", "udp", "dhcp", "ipset", "http", "https", "curl", "tls",
+    "ca", "mqtt", "modbus", "mcu", "iot", "ota", "fleet", "kiosk", "license", "appliance", "snap",
+    "sandbox", "httpd", "ui", "defaults", "theme", "brew", "pkg", "installer", "trash",
+    "wallpaper", "shortcut", "desktop", "apt", "apt-get", "dpkg", "hdiutil", "xdg-open",
+    "gsettings", "feh", "osascript", "locale", "lang", "launchpad", "controlcenter", "winget",
+    "chrome", "google-chrome", "qq", "chat", "js", "qjs", "node", "useradd", "userdel", "passwd",
+    "su", "sudo", "lock", "audit",
 ];
 
 const EXTRA_BUILTINS: [&str; 6] = ["spotlight", "ffprobe", "echo", "clear", "reboot", "poweroff"];
@@ -140,7 +141,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v24.0.0 Universal Codec & Zero-Trust Commercial OS)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v25.0.0 Native MP3, TinyCC C99 & Zero-Trust Commercial OS)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1463,13 +1464,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 24.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 25.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("24.0.0"), color::TERM_GREEN));
+                    out.push((String::from("25.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1479,9 +1480,9 @@ impl TerminalState {
                 }
             }
             "sw_vers" => {
-                out.push((String::from("ProductName:    WMOS Sequoia Universal Media & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 24.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M2400"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductName:    WMOS Sequoia Native MP3, TinyCC C99 & Zero-Trust OS"), color::TERM_CYAN));
+                out.push((String::from("ProductVersion: 25.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M2500"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1613,7 +1614,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v24.0.0 x86_64 (Universal Codecs + Zero-Trust)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v25.0.0 x86_64 (MP3 + TinyCC C99 + Zero-Trust)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -1772,7 +1773,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v24.0.0 | Arch: x86_64 SMP (Universal FFmpeg Codec Plugins + MP4/MKV/WebM/HEVC/VP9/AAC/MP3/WebP + Zero-Trust)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v25.0.0 | Arch: x86_64 SMP (Built-in MP3/ID3/HDA Stream + TinyCC C99 + FFmpeg Plugins + Zero-Trust)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2759,6 +2760,314 @@ impl TerminalState {
                     _ => {
                         out.push((String::from("Usage: codec <list|install <id>|install-file <elf> <id>|pull <url> <id>|rm <id>>"), color::TERM_AMBER));
                         return (out, false, ShellAction::None);
+                    }
+                }
+            }
+            "mp3" | "music" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("play");
+                match sub {
+                    "list" | "ls" => {
+                        let lib = media::list_library();
+                        let tracks: Vec<_> = lib
+                            .into_iter()
+                            .filter(|e| e.kind == media::MediaKind::Audio)
+                            .collect();
+                        out.push((
+                            format!(
+                                "WMOS Music Library ({} tracks | built-in minimp3: {})",
+                                tracks.len(),
+                                if media::mp3_decoder_available() { "READY" } else { "OFFLINE" }
+                            ),
+                            color::TERM_CYAN,
+                        ));
+                        for t in tracks {
+                            out.push((
+                                format!("  [{}] {:28} ({} KiB) {}", t.ext.to_ascii_uppercase(), t.name, t.size / 1024, t.path),
+                                color::TEXT_PRIMARY,
+                            ));
+                        }
+                    }
+                    "info" => {
+                        let Some(target) = args.get(1) else {
+                            out.push((String::from("Usage: mp3 info <path.mp3>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        let abs = self.resolve_path(target);
+                        let fs_p = self.to_fs_path(&abs);
+                        let Some(raw) = fs::read(fs_p) else {
+                            out.push((format!("mp3 info: file not found: {}", abs), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        };
+                        let id3 = media::parse_id3_metadata(&raw);
+                        match media::probe(&abs) {
+                            Ok(p) => {
+                                crate::serial_println!(
+                                    "[wmos] mp3 info ok path={} sr={} ch={} dur={}ms title={} cover={}",
+                                    p.path, p.sample_rate, p.channels, p.duration_ms,
+                                    if id3.title.is_empty() { "-" } else { id3.title.as_str() },
+                                    !id3.cover_pixels.is_empty()
+                                );
+                                out.push((format!("MP3 Track : {} ({} B)", p.path, p.file_bytes), color::TERM_CYAN));
+                                out.push((
+                                    format!(
+                                        "ID3 Tags  : Title='{}' | Artist='{}' | Album='{}' | Year='{}'",
+                                        if id3.title.is_empty() { "-" } else { id3.title.as_str() },
+                                        if id3.artist.is_empty() { "-" } else { id3.artist.as_str() },
+                                        if id3.album.is_empty() { "-" } else { id3.album.as_str() },
+                                        if id3.year.is_empty() { "-" } else { id3.year.as_str() }
+                                    ),
+                                    color::TERM_GREEN,
+                                ));
+                                out.push((
+                                    format!(
+                                        "Audio     : {} | {} Hz | {} ch | {} ms | Cover Art: {}",
+                                        p.audio_codec, p.sample_rate, p.channels, p.duration_ms,
+                                        if id3.cover_pixels.is_empty() { "none" } else { "embedded APIC" }
+                                    ),
+                                    color::TEXT_PRIMARY,
+                                ));
+                            }
+                            Err(e) => {
+                                out.push((format!("mp3 info: {}: {}", abs, e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "pause" => {
+                        audio::stream_pause();
+                        out.push((String::from("Audio stream paused."), color::TERM_AMBER));
+                    }
+                    "resume" => {
+                        audio::stream_resume(pit::ticks());
+                        out.push((String::from("Audio stream resumed."), color::TERM_GREEN));
+                    }
+                    "stop" => {
+                        audio::stream_stop();
+                        out.push((String::from("Audio stream stopped."), color::TERM_AMBER));
+                    }
+                    "seek" => {
+                        let ms = args.get(1).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+                        let st = audio::stream_seek_ms(ms, pit::ticks());
+                        out.push((format!("Audio stream sought -> {} / {} ms", st.pos_ms, st.duration_ms), color::TERM_CYAN));
+                    }
+                    "status" => {
+                        let st = audio::stream_status();
+                        if st.active {
+                            out.push((
+                                format!(
+                                    "Audio Stream: {} | {}/{} ms | {} Hz {}ch | chunks={}",
+                                    if st.playing { "PLAYING" } else if st.finished { "FINISHED" } else { "PAUSED" },
+                                    st.pos_ms, st.duration_ms, st.sample_rate, st.channels, st.chunks_played
+                                ),
+                                color::TERM_GREEN,
+                            ));
+                        } else {
+                            out.push((String::from("Audio Stream: idle (try 'mp3 play /disk/Media/music.mp3')"), color::TEXT_MUTED));
+                        }
+                    }
+                    "play" => {
+                        if let Some(target) = args.get(1) {
+                            let abs = self.resolve_path(target);
+                            if fs::file_size(self.to_fs_path(&abs)).is_none() {
+                                out.push((format!("mp3 play: file not found: {}", abs), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                            out.push((format!("Playing {} in WMOS Music Player", abs), color::TERM_GREEN));
+                            return (out, true, ShellAction::OpenMedia(abs));
+                        }
+                        out.push((String::from("Opening WMOS Music Player (Audio Playlist)"), color::TERM_GREEN));
+                        return (out, true, ShellAction::OpenMedia(String::from("@audio")));
+                    }
+                    other => {
+                        let abs = self.resolve_path(other);
+                        if fs::file_size(self.to_fs_path(&abs)).is_none() {
+                            out.push((String::from("Usage: mp3 <list|info <file>|play [file]|pause|resume|stop|seek <ms>|status>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        }
+                        out.push((format!("Playing {} in WMOS Music Player", abs), color::TERM_GREEN));
+                        return (out, true, ShellAction::OpenMedia(abs));
+                    }
+                }
+            }
+            "cc" | "gcc" | "tcc" => {
+                if args.is_empty() || args[0] == "-v" || args[0] == "--version" {
+                    match cc::version() {
+                        Ok(v) => {
+                            crate::serial_println!("[wmos] cc version ok {}", v);
+                            out.push((format!("WMOS Native C99 Compiler: {}", v), color::TERM_GREEN));
+                            out.push((
+                                format!(
+                                    "SDK: /disk/sdk/{{crt0.o,libwmos.a,libtcc1.a,include/*.h}} | Ready: {}",
+                                    cc::is_available()
+                                ),
+                                color::TERM_CYAN,
+                            ));
+                            if args.is_empty() {
+                                out.push((String::from("Usage: cc <file.c> [-o <out.elf>] | cc --run <file.c> [args...]"), color::TEXT_MUTED));
+                            }
+                        }
+                        Err(e) => {
+                            out.push((format!("cc: {}", e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                } else if args[0] == "--run" || args[0] == "-run" {
+                    let Some(src) = args.get(1) else {
+                        out.push((String::from("Usage: cc --run <file.c> [args...]"), color::TERM_AMBER));
+                        return (out, false, ShellAction::None);
+                    };
+                    let abs = self.resolve_path(src);
+                    let run_args: Vec<&str> = args.iter().skip(2).map(|s| s.as_str()).collect();
+                    match cc::compile_and_run(&abs, &run_args) {
+                        Ok(r) => {
+                            for line in r.exec.stdout.lines() {
+                                out.push((String::from(line), color::TEXT_PRIMARY));
+                            }
+                            out.push((
+                                format!("[cc] {} -> {} B ELF64 | exit={}", r.src_path, r.elf_bytes, r.exec.exit_code),
+                                if r.exec.exit_code == 0 { color::TERM_GREEN } else { color::TERM_AMBER },
+                            ));
+                        }
+                        Err(e) => {
+                            for line in e.lines() {
+                                out.push((String::from(line), color::DOT_RED));
+                            }
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                } else {
+                    let mut src_arg: Option<String> = None;
+                    let mut out_arg: Option<String> = None;
+                    let mut extra: Vec<&str> = Vec::new();
+                    let mut i = 0usize;
+                    while i < args.len() {
+                        if args[i] == "-o" && i + 1 < args.len() {
+                            out_arg = Some(self.resolve_path(&args[i + 1]));
+                            i += 2;
+                        } else if args[i].starts_with('-') {
+                            extra.push(args[i].as_str());
+                            i += 1;
+                        } else if src_arg.is_none() {
+                            src_arg = Some(self.resolve_path(&args[i]));
+                            i += 1;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    let Some(src_abs) = src_arg else {
+                        out.push((String::from("Usage: cc <file.c> [-o <out.elf>]"), color::TERM_AMBER));
+                        return (out, false, ShellAction::None);
+                    };
+                    let out_abs = out_arg.unwrap_or_else(|| {
+                        let leaf = src_abs.rsplit('/').next().unwrap_or("a");
+                        let stem = leaf.strip_suffix(".c").unwrap_or(leaf);
+                        format!("/tmp/{}.elf", stem)
+                    });
+                    match cc::compile_file(&src_abs, &out_abs, &extra) {
+                        Ok(c) => {
+                            if !c.diagnostics.trim().is_empty() {
+                                for line in c.diagnostics.lines() {
+                                    out.push((String::from(line), color::TERM_AMBER));
+                                }
+                            }
+                            out.push((
+                                format!("Compiled {} -> {} ({} B static x86_64 ELF64)", c.src_path, c.out_path, c.elf_bytes),
+                                color::TERM_GREEN,
+                            ));
+                        }
+                        Err(e) => {
+                            for line in e.lines() {
+                                out.push((String::from(line), color::DOT_RED));
+                            }
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                }
+            }
+            "run" => {
+                if args.is_empty() {
+                    out.push((String::from("Usage: run <file.c|file.js|file.elf> [args...] | run -c \"<C snippet>\""), color::TERM_AMBER));
+                    return (out, false, ShellAction::None);
+                }
+                if args[0] == "-c" || args[0] == "-e" {
+                    let code = args[1..].join(" ");
+                    if code.trim().is_empty() {
+                        out.push((String::from("Usage: run -c \"printf(\\\"hi\\\\n\\\");\""), color::TERM_AMBER));
+                        return (out, false, ShellAction::None);
+                    }
+                    match cc::run_inline(&code) {
+                        Ok(r) => {
+                            for line in r.exec.stdout.lines() {
+                                out.push((String::from(line), color::TEXT_PRIMARY));
+                            }
+                            out.push((
+                                format!("[run] inline C ({} B ELF64) exit={}", r.elf_bytes, r.exec.exit_code),
+                                if r.exec.exit_code == 0 { color::TERM_GREEN } else { color::TERM_AMBER },
+                            ));
+                        }
+                        Err(e) => {
+                            for line in e.lines() {
+                                out.push((String::from(line), color::DOT_RED));
+                            }
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                } else {
+                    let abs = self.resolve_path(&args[0]);
+                    let fs_p = self.to_fs_path(&abs);
+                    if abs.ends_with(".js") {
+                        match js::eval_file(fs_p) {
+                            Ok(res) => {
+                                for line in res.stdout.lines() {
+                                    out.push((String::from(line), color::TEXT_PRIMARY));
+                                }
+                            }
+                            Err(e) => {
+                                out.push((format!("run: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    } else if abs.ends_with(".elf") {
+                        let Some(bin) = fs::read(fs_p) else {
+                            out.push((format!("run: file not found: {}", abs), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        };
+                        let mut argv: Vec<&str> = Vec::with_capacity(args.len());
+                        argv.push(abs.rsplit('/').next().unwrap_or("app"));
+                        for a in args.iter().skip(1) {
+                            argv.push(a.as_str());
+                        }
+                        match elf::run_elf_with_io(&bin, &argv, &[], SandboxPolicy::default_unrestricted(), true) {
+                            Ok(res) => {
+                                for line in res.stdout.lines() {
+                                    out.push((String::from(line), color::TEXT_PRIMARY));
+                                }
+                                out.push((format!("[run] {} exit={}", abs, res.exit_code), color::TERM_GREEN));
+                            }
+                            Err(e) => {
+                                out.push((format!("run: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    } else {
+                        let run_args: Vec<&str> = args.iter().skip(1).map(|s| s.as_str()).collect();
+                        match cc::compile_and_run(&abs, &run_args) {
+                            Ok(r) => {
+                                for line in r.exec.stdout.lines() {
+                                    out.push((String::from(line), color::TEXT_PRIMARY));
+                                }
+                                out.push((
+                                    format!("[run] {} ({} B ELF64) exit={}", r.src_path, r.elf_bytes, r.exec.exit_code),
+                                    if r.exec.exit_code == 0 { color::TERM_GREEN } else { color::TERM_AMBER },
+                                ));
+                            }
+                            Err(e) => {
+                                for line in e.lines() {
+                                    out.push((String::from(line), color::DOT_RED));
+                                }
+                                return (out, false, ShellAction::None);
+                            }
+                        }
                     }
                 }
             }
@@ -5126,8 +5435,8 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v24.0.0 - Universal Codec Multimedia & Zero-Trust Commercial OS (FFmpeg Ring-3 Plugin + H.264/HEVC/VP9/AAC/MP3/WebP)"), color::TERM_CYAN));
-                out.push((String::from("Pluggable Ring-3 Codecs | Intel HDA 48kHz Stereo PCM | PCIe xHCI USB | Multi-Proc POSIX & SMP | QuickJS ES2023"), color::TEXT_MUTED));
+                out.push((String::from("wmos v25.0.0 - Native MP3 Music, TinyCC C99 Compiler & Zero-Trust Commercial OS"), color::TERM_CYAN));
+                out.push((String::from("Built-in minimp3+ID3+HDA Stream | TinyCC x86_64 ELF64 | FFmpeg Plugins | PCIe xHCI | SMP | QuickJS ES2023"), color::TEXT_MUTED));
             }
             "reboot" => {
                 self.push_line("Rebooting system", color::TERM_AMBER);
@@ -5140,6 +5449,47 @@ impl TerminalState {
                 cpu::shutdown();
             }
             _ => {
+                // Direct execution of compiled Ring-3 ELF64 commands installed in /disk/bin/<cmd>.elf, /bin/<cmd>.elf, or explicit path
+                let candidate_fs = if prog.contains('/') {
+                    let abs = self.resolve_path(prog);
+                    let fs_p = String::from(self.to_fs_path(&abs));
+                    if fs::file_size(&fs_p).is_some() { Some(fs_p) } else { None }
+                } else {
+                    let disk_elf = format!("disk/bin/{}.elf", prog);
+                    let ram_elf = format!("bin/{}.elf", prog);
+                    if fs::file_size(&disk_elf).is_some() {
+                        Some(disk_elf)
+                    } else if fs::file_size(&ram_elf).is_some() {
+                        Some(ram_elf)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(bin_fs) = candidate_fs {
+                    if let Some(bin) = fs::read(&bin_fs) {
+                        let mut argv: Vec<&str> = Vec::with_capacity(1 + args.len());
+                        argv.push(prog);
+                        for a in args {
+                            argv.push(a.as_str());
+                        }
+                        match elf::run_elf_with_io(&bin, &argv, &[], SandboxPolicy::default_unrestricted(), true) {
+                            Ok(res) => {
+                                crate::serial_println!(
+                                    "[wmos] bin exec ok cmd={} path=/{} exit={}",
+                                    prog, bin_fs, res.exit_code
+                                );
+                                for line in res.stdout.lines() {
+                                    out.push((String::from(line), color::TEXT_PRIMARY));
+                                }
+                                return (out, res.exit_code == 0, ShellAction::None);
+                            }
+                            Err(e) => {
+                                out.push((format!("{}: exec failed: {}", prog, e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                }
                 out.push((format!("{}: command not found. Type 'help'.", prog), color::TERM_AMBER));
                 return (out, false, ShellAction::None);
             }
