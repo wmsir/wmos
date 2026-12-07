@@ -1805,7 +1805,7 @@ impl DesktopState {
 
         // Top Sequoia lock screen date & large RTC clock
         let mut date_buf = StackBuf::<40>::new();
-        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v19.0.0", dt.year, dt.month, dt.day);
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v20.0.0", dt.year, dt.month, dt.day);
         self.fb.draw_str_centered_shadowed(
             0,
             h / 7,
@@ -3423,7 +3423,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v19.0.0 (x86_64 Commercial SMP)",
+        "OS      : wmos v20.0.0 (x86_64 Multi-Proc SMP)",
         pal.text_primary,
     );
     y += line_step;
@@ -3546,11 +3546,12 @@ fn render_system_info_content(
     let pci_cnt = pci::devices().len();
     let smp_s = smp::summary();
     let pstat = task::preempt_stats();
+    let proc_cnt = crate::user::proc::list().len();
     line.clear();
     let _ = write!(
         line,
-        "SMP/Task: {}/{} CPUs | {} PCI | {} sw ({} pre)",
-        smp_s.online_cpus, smp_s.total_cpus, pci_cnt, pstat.total_switches, pstat.preemptions
+        "SMP/Proc: {}/{} CPUs | {} procs | {} sw ({} pre) | {} PCI",
+        smp_s.online_cpus, smp_s.total_cpus, proc_cnt, pstat.total_switches, pstat.preemptions, pci_cnt
     );
     draw_clipped_line(fb, x, y, max_w, max_y, line.as_str(), pal.text_primary);
     y += line_step;

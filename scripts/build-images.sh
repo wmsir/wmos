@@ -84,6 +84,22 @@ echo "ISA check passed: dist/qjs.elf is pure x86-64-v1 (SSE2-only)"
 echo "Host smoke-check dist/qjs.elf: $(./dist/qjs.elf --version)"
 ./dist/qjs.elf -e "console.log('QJS_HOST_OK', Math.sqrt(2).toFixed(6), [1,2,3].map(x=>x*x).join(','), (10n**25n/7n).toString().slice(0,8))"
 
+# Compile Ring-3 POSIX multi-process & pipe IPC test binary (dist/proc_test.elf)
+echo "Building Ring-3 POSIX proc/pipe test binary -> dist/proc_test.elf"
+"${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/proc_test.c -o dist/proc_test.elf
+strip --strip-unneeded dist/proc_test.elf || true
+BAD_PROC_INSNS="$(objdump -d --no-show-raw-insn dist/proc_test.elf \
+    | awk -F'\t' 'NF>=2 { split($2, a, " "); print a[1] }' \
+    | grep -vE '^(verr|verw)$' \
+    | grep -E '^(v[a-z0-9]+|shrx|shlx|sarx|rorx|mulx|andn|bzhi|bextr|blsi|blsmsk|blsr|lzcnt|popcnt|movbe|pblend[a-z]+|round[sp][sd]|crc32|pcmp[ei]str[im]|pcmpgtq|pinsr[bdq]|pextr[bdq]|pmov[sz]x[a-z]+|pmulld|pmuldq|phadd[a-z]+|phsub[a-z]+|pshufb|palignr|pmaddubsw|pabs[bdw]|psign[bdw])$' \
+    | sort | uniq -c | head -n 20 || true)"
+if [[ -n "${BAD_PROC_INSNS}" ]]; then
+    echo "ERROR: dist/proc_test.elf contains non-baseline x86-64-v1 instructions:" >&2
+    echo "${BAD_PROC_INSNS}" >&2
+    exit 1
+fi
+echo "ISA check passed: dist/proc_test.elf is pure x86-64-v1 (SSE2-only)"
+
 # Build hybrid BIOS + UEFI ISO (dist/wmos.iso)
 rm -rf iso_root
 mkdir -p iso_root/boot/limine iso_root/EFI/BOOT iso_root/bin
@@ -94,6 +110,7 @@ cp limine/limine-bios.sys limine/limine-bios-cd.bin limine/limine-uefi-cd.bin is
 cp limine/BOOTX64.EFI limine/BOOTIA32.EFI iso_root/EFI/BOOT/
 cp dist/hello.elf iso_root/bin/hello.elf
 cp dist/qjs.elf iso_root/bin/qjs.elf
+cp dist/proc_test.elf iso_root/bin/proc_test.elf
 
 rm -f dist/wmos.iso
 xorriso -as mkisofs \
@@ -121,6 +138,7 @@ mcopy -i dist/wmos.img@@2M limine/limine-bios.sys ::/boot/limine/
 mcopy -i dist/wmos.img@@2M limine/BOOTX64.EFI limine/BOOTIA32.EFI ::/EFI/BOOT/
 mcopy -i dist/wmos.img@@2M dist/hello.elf ::/bin/hello.elf
 mcopy -i dist/wmos.img@@2M dist/qjs.elf ::/bin/qjs.elf
+mcopy -i dist/wmos.img@@2M dist/proc_test.elf ::/bin/proc_test.elf
 
 # Convert raw disk image to VM formats
 qemu-img convert -f raw -O qcow2 dist/wmos.img dist/wmos.qcow2

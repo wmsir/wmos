@@ -136,7 +136,7 @@ static void register_globals(JSContext *ctx, int dom_mode) {
     JS_SetPropertyStr(ctx, global_obj, "console", console_obj);
 
     JSValue wmos_obj = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, wmos_obj, "os", JS_NewString(ctx, "WMOS v19.0.0"));
+    JS_SetPropertyStr(ctx, wmos_obj, "os", JS_NewString(ctx, "WMOS v20.0.0"));
     JS_SetPropertyStr(ctx, wmos_obj, "engine", JS_NewString(ctx, "QuickJS ES2023 (Ring-3 ELF64)"));
     JS_SetPropertyStr(ctx, wmos_obj, "arch", JS_NewString(ctx, "x86_64-sse2"));
     JS_SetPropertyStr(ctx, global_obj, "WMOS", wmos_obj);
@@ -146,7 +146,7 @@ static void register_globals(JSContext *ctx, int dom_mode) {
     if (dom_mode) {
         static const char dom_prelude[] =
             "var window = globalThis;\n"
-            "var navigator = { userAgent: 'WMOS-Chrome/19.0 (QuickJS ES2023 Ring-3; SMP; TLS 1.3)' };\n"
+            "var navigator = { userAgent: 'WMOS-Chrome/20.0 (QuickJS ES2023 Ring-3; Multi-Proc SMP; TLS 1.3)' };\n"
             "var document = {\n"
             "  title: '',\n"
             "  write: function() { print(Array.prototype.slice.call(arguments).join('')); },\n"

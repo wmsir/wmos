@@ -1,4 +1,4 @@
-# WMOS (`v19.0.0`) 系统设计与架构文档
+# WMOS (`v20.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v19.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 多核微内核**商用级多核工作站、云服务器与边缘安全操作系统**（内置 **ACPI MADT 解析 + Local/IO APIC + Limine 多核 SMP 唤醒与硬件 IPI 并行计算线程池**、**PIT IRQ0 硬件定时器优先级抢占调度器**、**统一块设备与网卡抽象（原生 PCIe NVMe 1.4 SSD、VirtIO 1.0 Modern PCI Block/Net 与 AHCI/e1000，支持 AWS/GCP/阿里云/KVM 直接启动）**、**纯 Rust `#![no_std]` 商业密码学套件与原生 RFC 8446 TLS 1.3 / HTTPS 加密栈**、**PBKDF2 多用户认证/RBAC/安全审计与 macOS Sequoia 毛玻璃锁屏**、**支持任意多层子目录与 VFAT 长文件名（LFN）的持久化 FAT32 文件系统**、**硬件隔离 Ring-3 真实官方 QuickJS ES2023 JavaScript 引擎 `/disk/bin/qjs.elf`**、**QQ 风格局域网 UDP `:19999` + 广域网 TCP `:19998` 实时聊天软件 `WMOS QQ`（`企鹅聊`）**、原生 macOS Chrome 风格网页/4K 相片浏览器、Linux/macOS/Windows 跨平台软件安装兼容、7 格式 4K UHD 相片壁纸引擎、Apple macOS Sequoia 毛玻璃合成器与 Squircle 图标库、12×12 中文点阵（`944` 字模）与拼音输入法，以及 `131` 条跨生态 POSIX 命令）。
+**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v20.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 多核微内核**商用级多进程多核工作站、云服务器与边缘安全操作系统**（内置 **Ring-3 多进程 POSIX 子系统（`PID`/`PPID` 进程表、4 层嵌套 `SYSCALL_STACKS`、POSIX `pipe`/`pipe2`/`dup`/`dup2` 管道、父子嵌套 `spawn` 与 `wait4` 回收及 `/disk/bin/proc_test.elf` 实测）与 Per-CPU 无锁跨核工作窃取运行队列（`smp runq`）**、**ACPI MADT 解析 + Local/IO APIC + Limine 多核 SMP 唤醒与硬件 IPI 引擎**、**PIT IRQ0 硬件定时器优先级抢占调度器**、**统一块设备与网卡抽象（原生 PCIe NVMe 1.4 SSD、VirtIO 1.0 Modern PCI Block/Net 与 AHCI/e1000，支持 AWS/GCP/阿里云/KVM 直接启动）**、**纯 Rust `#![no_std]` 商业密码学套件与原生 RFC 8446 TLS 1.3 / HTTPS 加密栈**、**PBKDF2 多用户认证/RBAC/安全审计与 macOS Sequoia 毛玻璃锁屏**、**支持任意多层子目录与 VFAT 长文件名（LFN）的持久化 FAT32 文件系统**、**硬件隔离 Ring-3 真实官方 QuickJS ES2023 JavaScript 引擎 `/disk/bin/qjs.elf`**、**QQ 风格局域网 UDP `:19999` + 广域网 TCP `:19998` 实时聊天软件 `WMOS QQ`（`企鹅聊`）**、原生 macOS Chrome 风格网页/4K 相片浏览器、Linux/macOS/Windows 跨平台软件安装兼容、7 格式 4K UHD 相片壁纸引擎、Apple macOS Sequoia 毛玻璃合成器与 Squircle 图标库、12×12 中文点阵（`947` 字模）与拼音输入法，以及 `136` 条跨生态 POSIX 命令）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -64,13 +64,13 @@ flowchart TD
     Task --> Loop
     Loop --> Desktop["DesktopState\nkernel/src/gfx/desktop.rs"]
     Desktop --> FB["Double-Buffered 4K Glass Compositor & Photo Codecs\nkernel/src/gfx/{fb,color,jpeg,gif,png,icons}.rs (Alpha/Blur/4x4 AA/4K)"]
-    Desktop --> CJK["12x12 CJK Font (944 glyphs) + i18n + Pinyin IME\nkernel/src/gfx/{font,font_cjk,i18n,ime}.rs"]
+    Desktop --> CJK["12x12 CJK Font (947 glyphs) + i18n + Pinyin IME\nkernel/src/gfx/{font,font_cjk,i18n,ime}.rs"]
     Desktop --> Wallpaper["4K Multi-Format Photo Wallpaper Engine\nkernel/src/gfx/wallpaper.rs (JPEG/PNG/GIF/BMP/TGA/PPM + /disk/wall.cfg)"]
     Desktop --> Shortcuts["Desktop Icons & .lnk/.desktop Shortcuts\nkernel/src/gfx/shortcuts.rs (/home/wmos/Desktop + /disk/desk.cfg)"]
     Desktop --> Plugin["Pluggable UI Shell Plugins\nkernel/src/gfx/plugin.rs (macOS 11-icon Dock/Classic/Terminal/Kiosk)"]
     Desktop --> Kiosk["Full-Screen Kiosk View\nkernel/src/gfx/kiosk.rs"]
     Desktop --> Apps["11 GUI Apps + WMOS QQ + Chrome + Control Center + Launchpad\napps.rs & browser.rs & chat.rs (Finder / TextEdit / Calc / Paint / Store / Settings / IoT / Chrome / QQ)"]
-    Desktop --> Shell["Cross-OS POSIX TerminalState\nkernel/src/shell.rs (131 cmds: lscpu/smp/sched/blktest/curl/https/tls/auth/js/qq/ping/telnet/chrome)"]
+    Desktop --> Shell["Cross-OS POSIX TerminalState\nkernel/src/shell.rs (136 cmds: spawn/jobs/wait/kill/proctest/lscpu/smp/sched/blktest/curl/https/tls/auth/js/qq/chrome)"]
     Kiosk --> IoT
     Kiosk --> Task
     Kiosk --> FS
@@ -131,7 +131,8 @@ flowchart TD
 | [scripts/build-images.sh](../scripts/build-images.sh) | 编译链接 `user/hello.S` 为 `dist/hello.elf`、从源码构建纯 `x86-64-v1` (SSE2-only) `musl-1.2.5` 静态库并交叉编译官方 QuickJS ES2023 + `user/wmos_qjs.c` 为 `dist/qjs.elf`（附 `objdump` ISA 校验闸门），打包 ISO/IMG/QCOW2/VMDK/VHD 与 `SHA256SUMS.txt` |
 | [scripts/verify-qemu.sh](../scripts/verify-qemu.sh) | 无头 QEMU BIOS + UEFI Boot #1/#2（含 Ring-3 QuickJS ES2023 + Chrome `<script>` + QQ LAN/WAN + `hostfwd` Python SDK + 双截图）验证脚本 |
 | [user/hello.S](../user/hello.S) | 独立 Ring-3 x86_64 AT&T 汇编用户程序（链接至 `0x400000` 并打包为 `/bin/hello.elf`） |
-| [user/wmos_qjs.c](../user/wmos_qjs.c) | Ring-3 官方 `bellard/quickjs` ES2023 静态 `musl` 运行器（支持 `-e`、`--dom`、`-`、`<file.js>`、`console`/`document`/`WMOS` 全局对象、中断安全守护及纯 `x86-64-v1` `__udivmodti4` 128 位除模实现，打包为 `/bin/qjs.elf`） |
+| [user/wmos_qjs.c](../user/wmos_qjs.c) | Ring-3 官方 `bellard/quickjs` ES2023 静态 `musl` 运行器（打包为 `/bin/qjs.elf`） |
+| [user/proc_test.c](../user/proc_test.c) | Ring-3 POSIX 多进程与管道实测程序（静态 `x86-64-v1` `musl` 打包为 `/bin/proc_test.elf`，实测 `pipe`/`dup`/`sched_yield`/`SYS_WMOS_SPAWN`/`waitpid`） |
 | [kernel/Cargo.toml](../kernel/Cargo.toml) | `wmos-kernel` crate 元数据与 `limine = "0.5"` 依赖 |
 | [kernel/.cargo/config.toml](../kernel/.cargo/config.toml) | 裸机目标与 `relocation-model=static`、`code-model=kernel` 编译参数 |
 | [kernel/build.rs](../kernel/build.rs) | 传入 `-T kernel/linker-x86_64.ld` 链接参数并监听脚本变更 |
@@ -150,10 +151,11 @@ flowchart TD
 | [kernel/src/crypto/x509.rs](../kernel/src/crypto/x509.rs) | ASN.1 DER X.509 叶子证书解析器（提取 Subject CN、Issuer CN、SAN DNS、有效期时间戳、SHA-256 指纹与通配符域名/RTC 有效期校验） |
 | [kernel/src/ota/mod.rs](../kernel/src/ota/mod.rs) | 自验签 HTTP OTA 下载引擎（`OtaResult`、`pull_verified`） |
 | [kernel/src/pkg/mod.rs](../kernel/src/pkg/mod.rs) | 跨平台应用包管理器（`10` 款 `CATALOG` 应用含 `google-chrome` 与 `wmos-qq`、支持 `/Applications/<Name>.app` + `/usr/share/applications/<id>.desktop` + `/Program Files/Google/Chrome/chrome.exe`、`/disk/apps.cfg` 持久化与 `.deb`/`.dmg`/`.pkg`/`.desktop`/`.AppImage`/`.exe`/`.msi` 安装） |
-| [kernel/src/shell.rs](../kernel/src/shell.rs) | 跨平台 POSIX `TerminalState`（管道/重定向/链式执行/`lscpu`/`smp`/`sched`/`blktest` 多核与硬件检验、`curl`/`https`/`tls` 原生 TLS 1.3、`useradd`/`userdel`/`passwd`/`su`/`sudo`/`lock`/`audit` 多用户认证、`js`/`qjs`/`node` Ring-3 ES2023、`qq`/`chat`、`ping`/`telnet`/`nslookup`/`dns`/`http` 共 `131` 条命令、动态用户提示符与 `ShellAction::LockScreen`） |
+| [kernel/src/shell.rs](../kernel/src/shell.rs) | 跨平台 POSIX `TerminalState`（管道/重定向/链式执行/`spawn`/`jobs`/`wait`/`kill`/`proctest`/`lscpu`/`smp [bench\|runq]`/`sched`/`blktest`/`curl`/`https`/`tls`/`auth`/`js`/`qq` 共 `136` 条命令、动态用户提示符与 `ShellAction::LockScreen`） |
 | [kernel/src/task/mod.rs](../kernel/src/task/mod.rs) | 3 任务硬件定时器优先级抢占调度器（`TaskPriority::{Critical=60ms, Normal=30ms, Idle=10ms}`、`on_timer_irq`、`set_preempt_enabled`、`PreemptStats`）、`global_asm!` 上下文切换与软件看门狗（`WdtStats`、`wdt_kick`） |
-| [kernel/src/user/mod.rs](../kernel/src/user/mod.rs) | 用户态子系统导出：`elf`、`js` |
-| [kernel/src/user/elf.rs](../kernel/src/user/elf.rs) | ELF64 `ET_EXEC` 加载器、`UserAddressSpace` 隔离、256 KiB 用户栈、Linux System V `argc`/`argv`/`envp`/`auxv` 栈构造与 `run_elf_with_io` / `run_elf_sandboxed` |
+| [kernel/src/user/mod.rs](../kernel/src/user/mod.rs) | 用户态子系统导出：`elf`、`js`、`proc` |
+| [kernel/src/user/proc.rs](../kernel/src/user/proc.rs) | POSIX Ring-3 进程控制表（最多 `32` 项 `PID`/`PPID`/`UID`/`GID`/`CPU`/退出码/stdout，支持父子嵌套派生 `spawn_path_sync`、`wait_child` 与 `kill_pid`） |
+| [kernel/src/user/elf.rs](../kernel/src/user/elf.rs) | ELF64 `ET_EXEC` 加载器、`UserAddressSpace` 隔离、256 KiB 用户栈、Linux System V `argc`/`argv`/`envp`/`auxv` 栈构造与 `run_elf_for_pid` / `run_elf_with_io` / `run_elf_sandboxed` |
 | [kernel/src/user/js.rs](../kernel/src/user/js.rs) | Ring-3 QuickJS ES2023 调度服务（加载 `/disk/bin/qjs.elf`，提供 `version`/`eval_expr`/`eval_file`/`eval_dom_script` 供终端与 Chrome 调用） |
 | [kernel/src/net/mod.rs](../kernel/src/net/mod.rs) | `NetConfig`（含 `dns`/`dns_port`）、IPv4/ARP/DHCPv4（Option 6 DNS）/ICMP/UDP（含 `LAN_UDP_PORT = 19999` 分发）、共享 RFC-1035 DNS 解析器与按需放行的 `httpd::on_tcp_packet` (`:8080`) / `chat::on_wan_tcp_packet` 分发 |
 | [kernel/src/net/chat.rs](../kernel/src/net/chat.rs) | 双模 QQ 聊天协议栈：局域网 UDP `:19999` 零配置广播发现/群聊/私聊 + 广域网事件驱动持久 TCP `:19998` 中继客户端（域名解析、在线好友表、未读计数、窗口震动与 `/disk/qq.cfg` 持久化） |
@@ -167,7 +169,7 @@ flowchart TD
 | [kernel/src/arch/mod.rs](../kernel/src/arch/mod.rs) | 架构层导出：`acpi`、`apic`、`cpu`、`gdt`、`idt`、`io`、`pic`、`pit`、`rtc`、`serial`、`smp`、`syscall` |
 | [kernel/src/arch/acpi.rs](../kernel/src/arch/acpi.rs) | ACPI RSDP（v1 RSDT / v2 XSDT）与 MADT（`"APIC"`）解析器，提取 CPU Local APIC、I/O APIC 与 IRQ 重映射（ISO）拓扑 |
 | [kernel/src/arch/apic.rs](../kernel/src/arch/apic.rs) | xAPIC MMIO（`0xFFFF_B002_0000_0000`）本地控制器与 IOAPIC（`0xFFFF_B003_0000_0000`）探测、PIT 校准定时器、周期中断（Vector `64`）与硬件 IPI 发送（Vector `65`） |
-| [kernel/src/arch/smp.rs](../kernel/src/arch/smp.rs) | Limine `MpResponse` 多核 AP 唤醒（最多 `MAX_CPUS = 16`）、CR3/GDT/IDT/APIC 同步、每核滴答/IPI 统计与无锁 SHA-256 并行计算线程池（`parallel_benchmark`） |
+| [kernel/src/arch/smp.rs](../kernel/src/arch/smp.rs) | Limine `MpResponse` 多核 AP 唤醒（最多 `MAX_CPUS = 16`）、CR3/GDT/IDT/APIC 同步、每核 `RUNQ_CAP = 8` 无锁 Per-CPU 运行队列与跨核 Work Stealing 引擎（`parallel_benchmark`、`run_per_cpu_runq_test`） |
 | [kernel/src/arch/io.rs](../kernel/src/arch/io.rs) | 端口 I/O：`inb`、`outb`、`inw`、`outw`、`inl`、`outl` 与 `io_wait` |
 | [kernel/src/arch/cpu.rs](../kernel/src/arch/cpu.rs) | `cli`、`sti`、`hlt`、`sti_and_hlt`、`halt_loop`、`rdtsc`、`read_cr3`、`invlpg`、`reboot`、`shutdown` |
 | [kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs) | COM1 (`0x3F8`) 内核串口日志与 COM2 (`0x2F8`) 115200 8N1 外部 MCU 行通信驱动 |
@@ -176,7 +178,7 @@ flowchart TD
 | [kernel/src/arch/pit.rs](../kernel/src/arch/pit.rs) | 8254 PIT 通道 0（100 Hz）全局滴答计数 |
 | [kernel/src/arch/rtc.rs](../kernel/src/arch/rtc.rs) | CMOS (`0x70`/`0x71`) 实时时钟 `RtcDateTime` 读取、BCD/12h 解码与纯整数 `unix_timestamp()`（供 Ring-3 `clock_gettime`） |
 | [kernel/src/arch/idt.rs](../kernel/src/arch/idt.rs) | 256 项 IDT、`global_asm!` 52 项中断桩（含 PIT IRQ0 抢占钩子及 APIC 向量 `64`/`65`/`255`）、`load_idtr()`、`isr_dispatch` 与 CPL=3 用户态异常隔离恢复 |
-| [kernel/src/arch/syscall.rs](../kernel/src/arch/syscall.rs) | Ring-3 FPU/SSE2 使能（`CR0`/`CR4`/`fninit`/`ldmxcsr`）、32 KiB `SYSCALL_STACK`、6 参 `SyscallRegs` 与 ~35 项 Linux/`musl` 系统调用（`brk`/`mmap`/`mremap`/`arch_prctl`/`writev`/`clock_gettime`/`getrandom` 等） |
+| [kernel/src/arch/syscall.rs](../kernel/src/arch/syscall.rs) | Ring-3 FPU/SSE2 使能、4 层嵌套 32 KiB `SYSCALL_STACKS`、POSIX 管道（`pipe`/`pipe2`/`dup`/`dup2`）、父子嵌套进程派生与回收（`SYS_WMOS_SPAWN=450`/`wait4`/`kill`/`getppid`/`sched_yield`/`sched_getcpu`）及 ~45 项 Linux/`musl` 系统调用 |
 | [kernel/src/mem/mod.rs](../kernel/src/mem/mod.rs) | 内存管理导出：`heap`、`pmm`、`vmm` |
 | [kernel/src/mem/pmm.rs](../kernel/src/mem/pmm.rs) | 128 KiB 物理页帧位图分配器（最高 4 GiB）与 `PmmStats` |
 | [kernel/src/mem/vmm.rs](../kernel/src/mem/vmm.rs) | 4 级页表映射/解映射、`USER_ACCESSIBLE`、`UserAddressSpace` 隔离与自检 |
@@ -195,13 +197,13 @@ flowchart TD
 | [kernel/src/drivers/keyboard.rs](../kernel/src/drivers/keyboard.rs) | Set 1 + `0xE0` + `LEFT_CTRL` + `LEFT_ALT` 键盘扫描码解码（含 `F1..F5`/`Ctrl+Space`/`Alt+Tab`/`Home`/`End`/`Delete`/`Ctrl(u8)`）与 512 槽 SPSC 队列 |
 | [kernel/src/drivers/mouse.rs](../kernel/src/drivers/mouse.rs) | IRQ12 3/4 字节 PS/2 IntelliMouse 包同步解码与原子坐标/滚轮增量状态 |
 | [kernel/src/gfx/mod.rs](../kernel/src/gfx/mod.rs) | 图形层导出：`apps`、`browser`、`chat`、`clipboard`、`color`、`desktop`、`fb`、`font`、`font_cjk`、`gif`、`i18n`、`icons`、`ime`、`jpeg`、`kiosk`、`plugin`、`png`、`shortcuts`、`ui`、`wallpaper` 及 `DesktopState` |
-| [kernel/src/gfx/browser.rs](../kernel/src/gfx/browser.rs) | 纯整数 `#![no_std]` macOS Chrome 风格 `WMOS MiniHTML v19.0` 浏览器（原生 RFC 8446 TLS 1.3 `https://` 绿锁徽章与证书卡 + Ring-3 QuickJS ES2023 `<script>` 执行、最多 4 标签带省略号防截断、自动聚焦全选 Omnibox、共享 DNS + HTTP/HTTPS 抓取与 4K 相片预览） |
+| [kernel/src/gfx/browser.rs](../kernel/src/gfx/browser.rs) | 纯整数 `#![no_std]` macOS Chrome 风格 `WMOS MiniHTML v20.0` 浏览器（原生 RFC 8446 TLS 1.3 `https://` 绿锁徽章与证书卡 + Ring-3 QuickJS ES2023 `<script>` 执行、最多 4 标签带省略号防截断、自动聚焦全选 Omnibox、共享 DNS + HTTP/HTTPS 抓取与 4K 相片预览） |
 | [kernel/src/gfx/chat.rs](../kernel/src/gfx/chat.rs) | QQ NT / macOS Sequoia 风格三栏聊天客户端 `ChatApp`（企鹅头像状态栏、局域网大厅/广域网广场/在线好友未读红点列表、蓝/灰圆角消息气泡、滚轮翻页、表情/震动工具栏、广域网服务器栏与独占键盘输入） |
 | [kernel/src/gfx/clipboard.rs](../kernel/src/gfx/clipboard.rs) | IRQ 安全全局共享文本剪贴板（联动 `TextEdit` `Ctrl+C`/`Ctrl+V` 与 Shell `pbcopy`/`pbpaste`） |
 | [kernel/src/gfx/color.rs](../kernel/src/gfx/color.rs) | RGBX/BGRX 打包/解包、`blend`/`lerp`/`lighten`/`darken`、Apple Sequoia 碳灰/瓷白 4 套主题（`Theme::{Dark, Light, Ocean, Amber}`）与黑底白边光标色常量 |
 | [kernel/src/gfx/fb.rs](../kernel/src/gfx/fb.rs) | 4K 双缓冲 RAM 帧缓存（`MAX_BACKBUFFER_PIXELS = 8_847_360` + 堆安全余量守护、`resolution_tier()`）、Alpha 混合、4×4 超采样抗锯齿、空心柔化阴影、2-Pass 毛玻璃模糊与定点双线性插值 |
 | [kernel/src/gfx/font.rs](../kernel/src/gfx/font.rs) | 95 字符 `8x8` ASCII 字库及中英变宽测量（`char_width`/`text_width`） |
-| [kernel/src/gfx/font_cjk.rs](../kernel/src/gfx/font_cjk.rs) | [tools/gen_cjk_font.ps1](../tools/gen_cjk_font.ps1) 自动生成的 `12x12` Unicode 汉字与中文标点二分查找点阵字库（`944` 字模） |
+| [kernel/src/gfx/font_cjk.rs](../kernel/src/gfx/font_cjk.rs) | [tools/gen_cjk_font.ps1](../tools/gen_cjk_font.ps1) 自动生成的 `12x12` Unicode 汉字与中文标点二分查找点阵字库（`947` 字模） |
 | [kernel/src/gfx/gif.rs](../kernel/src/gfx/gif.rs) | 纯整数 `#![no_std]` GIF87a/GIF89a LZW 解码器（最高 `4096x4096`，支持交错/非交错）与 `encode_gif_16` / `self_test()` |
 | [kernel/src/gfx/i18n.rs](../kernel/src/gfx/i18n.rs) | `zh_CN.UTF-8` / `en_US.UTF-8` 双语运行期切换与 `/disk/lang.cfg` 持久化 |
 | [kernel/src/gfx/icons.rs](../kernel/src/gfx/icons.rs) | 纯整数 Apple 风格光泽渐变 Squircle 像素图标库（11 大 Dock 应用含 4×4 超采样 4 色 Google Chrome 与红围巾企鹅 QQ、10 款商店软件、Macintosh HD、金属网格废纸篓、Aqua 文件夹与菜单栏微图标） |
@@ -211,7 +213,7 @@ flowchart TD
 | [kernel/src/gfx/wallpaper.rs](../kernel/src/gfx/wallpaper.rs) | 7 格式 4K 相片壁纸引擎（`.jpg`/`.jpeg`/`.png`/`.gif`/`.bmp`/`.tga`/`.ppm`）、默认 `3840x2160` `sequoia_4k.jpg` + `alpine_sunset.jpg` + `ocean_wave.gif`、动态 `target_dims_for`、全屏 `ScreenCache`、`render_preset_swatch` 与 `/disk/wall.cfg` 持久化 |
 | [kernel/src/gfx/shortcuts.rs](../kernel/src/gfx/shortcuts.rs) | 4 个内置系统桌面图标（双语显示）+ `.lnk` / freedesktop `.desktop` 双向快捷方式解析与 `/disk/desk.cfg` 持久化 |
 | [kernel/src/gfx/plugin.rs](../kernel/src/gfx/plugin.rs) | 可插拔 UI 外壳注册表（`APP_COUNT = 11`、`UiShellPlugin`、`26px` 毛玻璃顶栏 + 动态宽度 `macos_menu_layout` + `draw_macos_menubar_only` + 11 图标 4K 自适应毛玻璃 Dock） |
-| [kernel/src/gfx/kiosk.rs](../kernel/src/gfx/kiosk.rs) | 全屏 Kiosk 数字标牌看板视图（`v19.0.0` 深色圆角柔和阴影玻璃卡片、`DISK RO`/`DISK RW` 胶囊徽章、2x 时钟与 Fleet 公告卡） |
+| [kernel/src/gfx/kiosk.rs](../kernel/src/gfx/kiosk.rs) | 全屏 Kiosk 数字标牌看板视图（`v20.0.0` 深色圆角柔和阴影玻璃卡片、`DISK RO`/`DISK RW` 胶囊徽章、2x 时钟与 Fleet 公告卡） |
 | [kernel/src/gfx/ui.rs](../kernel/src/gfx/ui.rs) | `StackBuf<N>`、`Window::draw_themed`（`28px` 渐变高光标题栏、`12x12` 抗锯齿交通灯、多层柔影与右下角缩放手柄）与 `13x19` 黑底白边 macOS `CursorLayer` |
 | [kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs) | 桌面应用：双语 Sequoia `Finder`（4K 相片 Quick Look + 双击安装 `.exe`/`.msi`）、`TextEdit`（拼音 IME）、`CalculatorApp`、`PaintApp`、9 款图标 `AppStoreApp`、`SettingsApp`（4×2 视觉相片壁纸图库）与 `IotApp` |
 | [kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs) | `DesktopState` 11 窗口合成器（含 `#9 Chrome` 与 `#10 WMOS QQ`、macOS Sequoia 毛玻璃锁屏遮罩 `draw_lock_screen_overlay`、终端 `12px` 左边距精修、Bento 控制中心、毛玻璃 Launchpad/Spotlight/右键菜单/通知横幅与高速输入重绘合并） |
@@ -270,7 +272,7 @@ sequenceDiagram
     participant UI as "Desktop & Kiosk"
 
     Limine->>KMain: "Enter kmain() with HHDM, MemMap, FB"
-    KMain->>KMain: "cli() + serial::init() -> [wmos] boot ok (v19.0.0)"
+    KMain->>KMain: "cli() + serial::init() -> [wmos] boot ok (v20.0.0)"
     KMain->>Arch: "gdt::init() + pic::init() + idt::init() + syscall::init()"
     KMain->>Arch: "com2_init() -> [wmos] com2 mcu uart ok"
     KMain->>Mem: "pmm/vmm/heap init + sha256::self_test() -> [wmos] sha256 self-test ok"
@@ -304,7 +306,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 
 | 串口标记 | 输出位置 | 含义与验证要求 |
 | :--- | :--- | :--- |
-| `[wmos] boot ok (v19.0.0)` | `main.rs` | COM1 初始化完成（BIOS/UEFI 必检前缀 `[wmos] boot ok`） |
+| `[wmos] boot ok (v20.0.0)` | `main.rs` | COM1 初始化完成（BIOS/UEFI 必检前缀 `[wmos] boot ok`） |
 | `[wmos] gdt+tss ok` | `main.rs` | 64 位 GDT、TSS 与 IST1 双重错误栈加载完成（BIOS/UEFI 必检） |
 | `[wmos] idt+pic ok` | `main.rs` | 双 8259 PIC 重映射与 256 项 IDT 加载完成（BIOS/UEFI 必检） |
 | `[wmos] syscall+ring3 ok` | `main.rs` | 7 项 GDT（含 Ring-3 段）及 `SYSCALL`/`SYSRET` MSR 配置完成（BIOS/UEFI 必检） |
@@ -328,7 +330,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 | `[wmos] virtio-net ok mac=<mac>` | `main.rs` | VirtIO 1.0 Modern PCI 网卡就绪（Boot #4 云主机必检） |
 | `[wmos] smp ok cpus=<on>/<tot> bsp=<id> apic_20ms=<t>` | `main.rs` | Limine MP 多核 AP 唤醒与 Local APIC 定时器校准完成（BIOS/UEFI 必检前缀 `[wmos] smp ok`；Boot #1 必检 `4/4`，Boot #4 必检 `2/2`） |
 | `[wmos] sched preempt ok` | `main.rs` | PIT IRQ0 硬件定时器优先级抢占式调度开启（BIOS/UEFI 必检） |
-| `[wmos] lscpu online=<on>/<tot> ioapics=<n>` / `[wmos] smp bench ok cpus=<n> workers=<w>` / `[wmos] blktest <bus> ok` / `[wmos] sched status preempt=<bool>` | `shell.rs` | 多核硬件拓扑、IPI 并行 SHA-256 跑分、NVMe/VirtIO/AHCI 实机 DMA 验证与抢占统计标记（Boot #1/#4 必检） |
+| `[wmos] lscpu online=<on>/<tot> ioapics=<n>` / `[wmos] smp bench ok` / `[wmos] smp runq ok cpus=<c> jobs=16` / `[wmos] proctest ok pid=<p> exit=0` / `[wmos] proc spawn pid=<p> exit=0` / `[wmos] blktest <bus> ok` / `[wmos] sched status preempt=<bool>` | `shell.rs` | 多核拓扑、IPI 跑分、Per-CPU 运行队列与工作窃取、Ring-3 POSIX 管道与父子进程派生/回收、存储 DMA 验证与抢占统计标记（Boot #1/#4 必检） |
 | `[wmos] sched ok tasks=<n>` | `main.rs` | 3 任务 RTOS 调度器初始化且至少完成 2 次上下文切换（BIOS/UEFI 必检前缀 `[wmos] sched ok`） |
 | `[wmos] license ok hw=<12HEX> tier=<COM\|PRO\|ENT>` | `license/mod.rs` | 硬件指纹授权引擎初始化并加载 `/disk/license.key`（BIOS/UEFI 必检前缀 `[wmos] license ok`；Boot #2 必检 `tier=PRO`） |
 | `[wmos] sandbox ok` | `main.rs` | AI Agent 安全沙箱初始化并采集 `"base"` RAMFS 基线快照（BIOS/UEFI 必检） |
@@ -681,6 +683,16 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - `virtio.rs`、`virtio_blk.rs`、`virtio_net.rs` 实现标准 VirtIO 1.0 Modern PCI（`cap_id = 0x09`）MMIO 传输与 Split Virtqueue：支持 `0x1AF4:0x1001/0x1042` 块设备 DMA 读写/Flush 与 `0x1AF4:0x1000/0x1041` 12 字节 `virtio_net_hdr_v1` 网卡收发环。
   - `block.rs` 与 `nic.rs` 将 `fs/fat32.rs`、`net/{mod,tcp}.rs`、`license/mod.rs`、`shell.rs`、`desktop.rs` 统一解耦为多总线适配层：开机自动在 AHCI / NVMe / VirtIO-Blk 间定位并挂载 GPT/FAT32 `/disk/`，网络栈无缝运行在 Intel `e1000` 或云端 `virtio-net` 上，终端新增 `lscpu`、`smp [bench]`、`sched [preempt on|off]`、`blktest <nvme|virtio|ahci>`（共 `131` 条命令，`sw_vers` 升级至 `19.0.0` / `26M1900`）。
 
+### 5.22 多进程 POSIX 子系统与 Per-CPU 无锁工作窃取 SMP 运行队列（`v20.0.0`）
+
+- **Ring-3 POSIX 进程控制表、4 层嵌套系统调用栈与真实管道/派生/回收（[user/proc.rs](../kernel/src/user/proc.rs), [arch/syscall.rs](../kernel/src/arch/syscall.rs), [user/elf.rs](../kernel/src/user/elf.rs), [user/proc_test.c](../user/proc_test.c)）**：
+  - `user/proc.rs` 维护全局 POSIX 进程控制表（最多 `32` 项，分配单调 `PID >= 100`，记录 `PPID`、`UID`/`GID`、运行核 `cpu_id`、`ProcState::{Running, Exited, Killed}`、退出码、执行时长与 stdout 捕获）。
+  - `arch/syscall.rs` 引入 4 层独立 32 KiB `SYSCALL_STACKS[4]` 与保存/恢复机制（安全保存父进程 `KERNEL_SAVE_RSP`/`CR3`/`FS_BASE`/`USER_RUNTIME`/`SandboxPolicy`），实现内存环形缓冲区 POSIX 管道（`SYS_PIPE=22`、`SYS_PIPE2=293`、`SYS_DUP=32`、`SYS_DUP2=33`、`MAX_OPEN_FDS=32`）以及 `SYS_SCHED_YIELD=24`、`SYS_WAIT4=61`（按标准 `WIFEXITED`/`WEXITSTATUS` 位布局回写 `wstatus`）、`SYS_KILL=62`、`SYS_GETPPID=110`、`SYS_SCHED_GETCPU=309` 与父子嵌套 ELF 派生 `SYS_WMOS_SPAWN=450`。
+  - `scripts/build-images.sh` 使用纯 `x86-64-v1` `musl-1.2.5` 交叉编译实测程序 [user/proc_test.c](../user/proc_test.c) 为 `/disk/bin/proc_test.elf`（同步通过 `objdump` ISA 闸门），端到端验证 `pipe()` + `dup()` + `write()`/`read()` + `sched_yield()` + 派生真实子进程 `/disk/bin/hello.elf` + `waitpid()` 回收退出码 `0`。
+- **Per-CPU 无锁运行队列与跨核工作窃取（[arch/smp.rs](../kernel/src/arch/smp.rs), [shell.rs](../kernel/src/shell.rs), [desktop.rs](../kernel/src/gfx/desktop.rs)）**：
+  - `smp.rs` 为每颗 CPU 配备 8 槽无锁环形 `PerCpuRunq`，AP 空闲时依次消费本核队列、执行跨核 `try_steal_from_peers`（原子 CAS 窃取并累加 `steals`）后进入无竞态 `cli + sti_and_hlt`；新增 `smp runq` 实测 16 项偏置并发作业的跨核调度与工作窃取，`lscpu` 实时展示 `STEALS`/`RUNQ` 列。
+  - `shell.rs` 扩充至 `136` 条命令（新增 `spawn`、`jobs`、`wait`、`kill`、`proctest`，`sw_vers` 升至 `20.0.0` / `26M2000`），`ps` 同步展示内核 RTOS 任务与 Ring-3 POSIX 进程表，Activity Monitor 实时显示 `SMP/Proc` 进程总数。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
@@ -697,11 +709,11 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 
 ## 7. 已知边界与后续演进路线
 
-### 当前已知边界（`v19.0.0`）
+### 当前已知边界（`v20.0.0`）
 
-- **SMP 调度与进程模型边界**：当前 AP 多核已实现完整 ACPI/APIC/IPI 唤醒、每核 APIC 周期定时中断与无锁并行 SHA-256 线程池，内核/用户进程主事件循环仍以 BSP + PIT IRQ0 优先级抢占为核心，尚未实现跨核每 CPU 运行队列（Per-CPU Runqueue）与 Ring-3 `fork`/`execve`/`waitpid` 多进程并发。
-- **TLS 1.3 信任链与排版边界**：WMOS 已在内核原生实现 RFC 8446 TLS 1.3 加密传输、X.509 SAN/CN/RTC 有效期校验与持久化 SHA-256 证书指纹钉扎（`tls pin`），尚未内置完整公网 WebPKI CA 根证书包（默认采用 TOFU + 可选指纹钉扎）；HTML 排版为纯 Rust `WMOS MiniHTML` + Ring-3 官方 QuickJS ES2023。
-- **硬件驱动与网络边界**：存储与网卡已全面覆盖 AHCI SATA、PCIe NVMe 1.4、VirtIO 1.0 Block/Net 与 Intel e1000（支持裸机、工作站与 AWS/GCP/阿里云/KVM 云主机）；尚未支持 USB xHCI（HID/U 盘）、HDA 声卡及无线 Wi-Fi；嵌入式 `httpd`（`:8080`）与 `WMOS QQ` 传输层尚未开启 TLS/E2EE；PMM 位图上限为 `4 GiB`。
+- **用户态多进程模型边界**：当前已支持 Ring-3 嵌套父子进程派生（`SYS_WMOS_SPAWN`/`wait4`/`kill`）、POSIX 内存管道（`pipe`/`dup`/`dup2`）与每核无锁工作窃取 SMP 运行队列（`PerCpuRunq`）；完整的写时复制 `fork()`（COW 页表克隆）与跨核抢占式多用户态地址空间并行调度将在后续版本持续深化。
+- **桌面外设与多媒体边界**：当前输入依赖 PS/2 键鼠、无 PCIe USB 3.0 xHCI 驱动与声卡音频驱动（下一版本 `v21.0.0` 重点补齐）。
+- **零信任与密码学边界**：当前已具备 RFC 8446 TLS 1.3 + SHA-256 证书指纹钉扎与 SHA-256 OTA，尚未内置 WebPKI 根证书库、Ed25519 签名 OTA 与 `WMOS QQ` 端到端加密（后续 `v22.0.0` 补齐）。
 
 ### 后续演进路线
 

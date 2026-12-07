@@ -25,7 +25,7 @@ use crate::pkg::{self, LaunchResult};
 use crate::sandbox;
 use crate::task::{self, TaskPriority, TaskState};
 use crate::user::elf::{self, SandboxPolicy};
-use crate::user::js;
+use crate::user::{js, proc};
 
 const MAX_LINES: usize = 128;
 const MAX_HISTORY: usize = 64;
@@ -33,20 +33,21 @@ const MAX_INPUT_LEN: usize = 160;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 131] = [
+const COMMANDS: [&str; 136] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "sleep", "true", "false", "seq", "expr",
     "pwd", "cd", "ls", "ll", "mkdir", "rmdir", "cp", "mv", "rm", "touch", "cat", "write", "append",
     "head", "tail", "wc", "grep", "find", "diff", "sort", "uniq", "tee", "hexdump", "xxd", "tree",
     "stat", "sha256", "df", "env", "export", "unset", "alias", "unalias", "history", "pbcopy",
-    "pbpaste", "open", "exec", "lspci", "lscpu", "smp", "sched", "ps", "top", "wdt", "disks",
-    "lsblk", "blktest", "ifconfig", "ip", "ping", "telnet", "nslookup", "dns", "udp", "dhcp",
-    "ipset", "http", "https", "curl", "tls", "mqtt", "modbus", "mcu", "iot", "ota", "fleet",
-    "kiosk", "license", "appliance", "snap", "sandbox", "httpd", "ui", "defaults", "theme", "brew",
-    "pkg", "installer", "trash", "wallpaper", "shortcut", "desktop", "apt", "apt-get", "dpkg",
-    "hdiutil", "xdg-open", "gsettings", "feh", "osascript", "locale", "lang", "launchpad",
-    "controlcenter", "winget", "chrome", "google-chrome", "qq", "chat", "js", "qjs", "node",
-    "useradd", "userdel", "passwd", "su", "sudo", "lock", "audit",
+    "pbpaste", "open", "exec", "spawn", "jobs", "wait", "kill", "proctest", "lspci", "lscpu",
+    "smp", "sched", "ps", "top", "wdt", "disks", "lsblk", "blktest", "ifconfig", "ip", "ping",
+    "telnet", "nslookup", "dns", "udp", "dhcp", "ipset", "http", "https", "curl", "tls", "mqtt",
+    "modbus", "mcu", "iot", "ota", "fleet", "kiosk", "license", "appliance", "snap", "sandbox",
+    "httpd", "ui", "defaults", "theme", "brew", "pkg", "installer", "trash", "wallpaper",
+    "shortcut", "desktop", "apt", "apt-get", "dpkg", "hdiutil", "xdg-open", "gsettings", "feh",
+    "osascript", "locale", "lang", "launchpad", "controlcenter", "winget", "chrome",
+    "google-chrome", "qq", "chat", "js", "qjs", "node", "useradd", "userdel", "passwd", "su",
+    "sudo", "lock", "audit",
 ];
 
 const EXTRA_BUILTINS: [&str; 5] = ["spotlight", "echo", "clear", "reboot", "poweroff"];
@@ -136,7 +137,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v19.0.0 Commercial SMP Workstation)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v20.0.0 Commercial Multi-Process SMP)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -760,7 +761,7 @@ impl TerminalState {
                     color::TERM_GREEN,
                 ));
                 out.push((
-                    String::from("Sys/FS: whoami, hostname, id, env, alias, mem, free, df, lscpu, smp, sched, ps, top, lspci, lsblk, blktest, date, cal"),
+                    String::from("Sys/FS: whoami, id, mem, df, lscpu, smp [bench|runq], sched, ps, spawn, jobs, wait, kill, proctest, lspci, lsblk, blktest"),
                     color::TEXT_PRIMARY,
                 ));
                 out.push((
@@ -1459,13 +1460,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 19.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 20.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("19.0.0"), color::TERM_GREEN));
+                    out.push((String::from("20.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1475,9 +1476,9 @@ impl TerminalState {
                 }
             }
             "sw_vers" => {
-                out.push((String::from("ProductName:    WMOS Sequoia Commercial SMP Workstation"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 19.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M1900"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductName:    WMOS Sequoia Commercial Multi-Process SMP"), color::TERM_CYAN));
+                out.push((String::from("ProductVersion: 20.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M2000"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1583,9 +1584,14 @@ impl TerminalState {
                     "grep" => "grep [-i|-n] <pattern> [file] - filter matching lines (supports pipelines)",
                     "httpd" => "httpd [status|start|stop] - opt-in port 8080 web/API server (default OFF)",
                     "lscpu" => "lscpu - inspect ACPI MADT, Local/IO APIC, and online multi-core SMP CPUs",
-                    "smp" => "smp [bench] - show SMP cluster status or run parallel multi-core SHA-256 IPI benchmark",
+                    "smp" => "smp [bench|runq] - show SMP status, run IPI SHA-256 bench, or test Per-CPU Runqueues & work stealing",
                     "sched" => "sched [preempt on|off] - inspect or toggle PIT IRQ0 preemptive priority scheduler",
                     "blktest" => "blktest <nvme|virtio|ahci> - execute live hardware DMA verification on a storage bus",
+                    "spawn" => "spawn <elf_path> [args...] - launch a tracked Ring-3 POSIX process with PID/PPID",
+                    "jobs" => "jobs - display tracked Ring-3 POSIX process table and Per-CPU SMP runqueue counters",
+                    "wait" => "wait <pid> - reap a completed Ring-3 process and show its exit status/stdout",
+                    "kill" => "kill <pid> [sig] - signal/mark a tracked Ring-3 process terminated",
+                    "proctest" => "proctest - run /disk/bin/proc_test.elf verifying POSIX pipe, dup, child spawn & wait4",
                     _ => "POSIX + macOS + Rust no_std microkernel shell; supports |, >, >>, ;, &&, $VAR, ~",
                 };
                 out.push((format!("MAN(1) {}: {}", topic, desc), color::TERM_CYAN));
@@ -1598,7 +1604,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v19.0.0 x86_64 (Commercial SMP)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v20.0.0 x86_64 (Multi-Proc SMP)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -1757,7 +1763,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v19.0.0 | Arch: x86_64 SMP (APIC + Preempt + NVMe/VirtIO + TLS 1.3 + QuickJS ES2023)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v20.0.0 | Arch: x86_64 Multi-Process POSIX + Per-CPU SMP + NVMe/VirtIO + TLS 1.3 + QuickJS"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -1844,6 +1850,171 @@ impl TerminalState {
                     ),
                     color::TERM_GREEN,
                 ));
+                let procs = proc::list();
+                if !procs.is_empty() {
+                    out.push((String::from("PID | PPID | UID  | CPU | STATE | EXIT | CMD"), color::TERM_CYAN));
+                    for p in procs.iter().rev().take(10).rev() {
+                        out.push((
+                            format!(
+                                "{:<3} | {:<4} | {:<4} | {:<3} | {}  | {:<4} | {}",
+                                p.pid,
+                                p.ppid,
+                                p.uid,
+                                p.cpu_id,
+                                p.state.as_str(),
+                                p.exit_code,
+                                p.program
+                            ),
+                            color::TEXT_PRIMARY,
+                        ));
+                    }
+                }
+            }
+            "spawn" => {
+                let Some(path) = args.first() else {
+                    out.push((String::from("Usage: spawn <elf_path> [args...]"), color::TERM_AMBER));
+                    return (out, false, ShellAction::None);
+                };
+                let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+                match proc::spawn_path_sync(
+                    1,
+                    path,
+                    &arg_refs,
+                    &[],
+                    SandboxPolicy::default_unrestricted(),
+                    true,
+                ) {
+                    Ok((pid, code, stdout)) => {
+                        for line in stdout.lines().take(24) {
+                            out.push((String::from(line), color::TEXT_PRIMARY));
+                        }
+                        out.push((
+                            format!("[PID {}] {} exited with status {}", pid, path, code),
+                            if code == 0 { color::TERM_GREEN } else { color::DOT_RED },
+                        ));
+                        crate::serial_println!("[wmos] proc spawn pid={} exit={}", pid, code);
+                    }
+                    Err(e) => {
+                        out.push((format!("spawn: {}: {}", path, e), color::DOT_RED));
+                        return (out, false, ShellAction::None);
+                    }
+                }
+            }
+            "jobs" => {
+                let procs = proc::list();
+                let smp_s = smp::summary();
+                out.push((
+                    format!(
+                        "POSIX User Processes: {} | SMP Runqueue Jobs: {} (steals={})",
+                        procs.len(),
+                        smp_s.total_jobs,
+                        smp_s.total_steals
+                    ),
+                    color::TERM_CYAN,
+                ));
+                if procs.is_empty() {
+                    out.push((String::from("  (no Ring-3 processes executed yet; try 'proctest' or 'spawn /disk/bin/hello.elf')"), color::TEXT_MUTED));
+                } else {
+                    out.push((String::from("PID | PPID | UID  | GID  | CPU | STATE | EXIT | TICKS | CMD"), color::TERM_AMBER));
+                    for p in &procs {
+                        let dur = p.end_tick.saturating_sub(p.start_tick);
+                        out.push((
+                            format!(
+                                "{:<3} | {:<4} | {:<4} | {:<4} | {:<3} | {}  | {:<4} | {:<5} | {}",
+                                p.pid,
+                                p.ppid,
+                                p.uid,
+                                p.gid,
+                                p.cpu_id,
+                                p.state.as_str(),
+                                p.exit_code,
+                                dur,
+                                p.program
+                            ),
+                            color::TEXT_PRIMARY,
+                        ));
+                    }
+                }
+            }
+            "wait" => {
+                let Some(pid_str) = args.first() else {
+                    out.push((String::from("Usage: wait <pid>"), color::TERM_AMBER));
+                    return (out, false, ShellAction::None);
+                };
+                let Ok(pid) = pid_str.parse::<u32>() else {
+                    out.push((String::from("wait: invalid PID"), color::DOT_RED));
+                    return (out, false, ShellAction::None);
+                };
+                let _ = proc::wait_child(pid as i32, 1);
+                match proc::get(pid) {
+                    Some(p) => {
+                        out.push((
+                            format!("PID {} (ppid={}, state={}, exit={}): {}", p.pid, p.ppid, p.state.as_str().trim(), p.exit_code, p.program),
+                            color::TERM_GREEN,
+                        ));
+                        for l in p.stdout.lines().take(8) {
+                            out.push((format!("  {}", l), color::TEXT_MUTED));
+                        }
+                    }
+                    None => {
+                        out.push((format!("wait: pid {} not found", pid), color::DOT_RED));
+                        return (out, false, ShellAction::None);
+                    }
+                }
+            }
+            "kill" => {
+                let Some(pid_str) = args.first() else {
+                    out.push((String::from("Usage: kill <pid> [signal]"), color::TERM_AMBER));
+                    return (out, false, ShellAction::None);
+                };
+                let Ok(pid) = pid_str.parse::<u32>() else {
+                    out.push((String::from("kill: invalid PID"), color::DOT_RED));
+                    return (out, false, ShellAction::None);
+                };
+                let sig = args.get(1).and_then(|s| s.parse::<i32>().ok()).unwrap_or(9);
+                match proc::kill_pid(pid, sig) {
+                    Ok(()) => {
+                        out.push((format!("Sent signal {} to PID {}", sig, pid), color::TERM_AMBER));
+                        crate::serial_println!("[wmos] proc kill pid={} sig={}", pid, sig);
+                    }
+                    Err(e) => {
+                        out.push((format!("kill: {}", e), color::DOT_RED));
+                        return (out, false, ShellAction::None);
+                    }
+                }
+            }
+            "proctest" => {
+                let path = "/disk/bin/proc_test.elf";
+                match proc::spawn_path_sync(
+                    1,
+                    path,
+                    &[path],
+                    &[],
+                    SandboxPolicy::default_unrestricted(),
+                    true,
+                ) {
+                    Ok((pid, code, stdout)) => {
+                        for line in stdout.lines().take(24) {
+                            out.push((String::from(line), color::TEXT_PRIMARY));
+                        }
+                        if code == 0 && stdout.contains("PROC_TEST_PASS") {
+                            out.push((
+                                format!("POSIX Multi-Process & Pipe IPC PASS (pid={}, exit=0)", pid),
+                                color::TERM_GREEN,
+                            ));
+                            crate::serial_println!("[wmos] proctest ok pid={} exit=0", pid);
+                        } else {
+                            out.push((format!("proctest failed (pid={}, exit={})", pid, code), color::DOT_RED));
+                            crate::serial_println!("[wmos] proctest fail pid={} exit={}", pid, code);
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                    Err(e) => {
+                        out.push((format!("proctest: {} ({})", path, e), color::DOT_RED));
+                        crate::serial_println!("[wmos] proctest fail err={}", e);
+                        return (out, false, ShellAction::None);
+                    }
+                }
             }
             "lscpu" => {
                 let s = smp::summary();
@@ -1895,11 +2066,11 @@ impl TerminalState {
                         ));
                     }
                 }
-                out.push((String::from("CPU | ROLE | ACPI | APIC | STATE   | APIC_TICKS | IPIS | JOBS"), color::TERM_AMBER));
+                out.push((String::from("CPU | ROLE | ACPI | APIC | STATE   | APIC_TICKS | IPIS | JOBS | STEALS | RUNQ"), color::TERM_AMBER));
                 for c in &cpus {
                     out.push((
                         format!(
-                            "{:<3} | {:<4} | {:<4} | {:<4} | {:<7} | {:<10} | {:<4} | {}",
+                            "{:<3} | {:<4} | {:<4} | {:<4} | {:<7} | {:<10} | {:<4} | {:<4} | {:<6} | {}",
                             c.index,
                             if c.is_bsp { "BSP" } else { "AP" },
                             c.acpi_id,
@@ -1907,7 +2078,9 @@ impl TerminalState {
                             if c.online { "online" } else { "offline" },
                             c.apic_ticks,
                             c.ipis,
-                            c.jobs
+                            c.jobs,
+                            c.steals,
+                            c.runq_depth
                         ),
                         if c.online { color::TERM_GREEN } else { color::TEXT_MUTED },
                     ));
@@ -1950,16 +2123,45 @@ impl TerminalState {
                         crate::serial_println!("[wmos] smp bench fail");
                         return (out, false, ShellAction::None);
                     }
+                } else if sub == "runq" {
+                    let (online, completed, used_cpus, steals, elapsed_ms, ok) =
+                        smp::run_per_cpu_runq_test();
+                    if ok {
+                        out.push((
+                            format!(
+                                "Per-CPU SMP Runqueue PASS: {}/{} CPUs | jobs={}/16 | active_cores={} | steals={} | {} ms",
+                                online,
+                                smp::summary().total_cpus,
+                                completed,
+                                used_cpus,
+                                steals,
+                                elapsed_ms
+                            ),
+                            color::TERM_GREEN,
+                        ));
+                        crate::serial_println!(
+                            "[wmos] smp runq ok cpus={} jobs={} used={} steals={} elapsed_ms={}",
+                            online,
+                            completed,
+                            used_cpus,
+                            steals,
+                            elapsed_ms
+                        );
+                    } else {
+                        out.push((String::from("Per-CPU SMP Runqueue test FAILED"), color::DOT_RED));
+                        crate::serial_println!("[wmos] smp runq fail");
+                        return (out, false, ShellAction::None);
+                    }
                 } else {
                     let s = smp::summary();
                     out.push((
                         format!(
-                            "SMP: {}/{} CPUs online | BSP LAPIC={} | Total IPIs={} | Offloaded Jobs={}",
-                            s.online_cpus, s.total_cpus, s.bsp_lapic_id, s.total_ipis, s.total_jobs
+                            "SMP: {}/{} CPUs online | BSP LAPIC={} | IPIs={} | Jobs={} | Steals={}",
+                            s.online_cpus, s.total_cpus, s.bsp_lapic_id, s.total_ipis, s.total_jobs, s.total_steals
                         ),
                         color::TERM_CYAN,
                     ));
-                    out.push((String::from("Tip: run 'smp bench' to dispatch parallel SHA-256 work across all AP cores via hardware IPI."), color::TEXT_MUTED));
+                    out.push((String::from("Tip: run 'smp bench' (IPI SHA-256) or 'smp runq' (Per-CPU Runqueues & work stealing)."), color::TEXT_MUTED));
                 }
             }
             "sched" => {
@@ -4293,8 +4495,8 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v19.0.0 - Commercial SMP Workstation (APIC + Preempt + NVMe/VirtIO + TLS 1.3 + QuickJS ES2023)"), color::TERM_CYAN));
-                out.push((String::from("Multi-Core x86_64 SMP | NVMe 1.4 & VirtIO 1.0 Cloud Ready | TLS 1.3 HTTPS | PBKDF2 Auth | QuickJS ES2023"), color::TEXT_MUTED));
+                out.push((String::from("wmos v20.0.0 - Commercial Multi-Process POSIX & Per-CPU SMP OS (NVMe/VirtIO + TLS 1.3 + QuickJS)"), color::TERM_CYAN));
+                out.push((String::from("Ring-3 Multi-Process Pipes/Spawn/Wait4 | Per-CPU SMP Work-Stealing Runqueues | NVMe 1.4 & VirtIO 1.0 | TLS 1.3"), color::TEXT_MUTED));
             }
             "reboot" => {
                 self.push_line("Rebooting system", color::TERM_AMBER);

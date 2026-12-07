@@ -1,6 +1,6 @@
 # WMOS 变更日志 (CHANGELOG)
 
-记录 WMOS 从初始引导原型到 `v19.0.0` 及后续演进的全部里程碑与代码级变更。
+记录 WMOS 从初始引导原型到 `v20.0.0` 及后续演进的全部里程碑与代码级变更。
 
 ---
 
@@ -15,6 +15,23 @@
 - **变更摘要**：简述实现逻辑或接口/契约变更（含新增串口标记、命令或配置）
 - **验证结果**：记录本地编译/静态检查及 GitHub Actions 运行结果
 ```
+
+---
+
+## [v20.0.0] - 2026-12-07
+
+- **变更类型**：`feat` / `ci` / `docs`
+- **改动文件**：
+  - Ring-3 POSIX 进程控制表、4 层嵌套系统调用栈、POSIX 管道/派生/回收与实测用户态 ELF：`kernel/src/user/proc.rs`（新增）、`kernel/src/user/mod.rs`、`kernel/src/user/elf.rs`、`kernel/src/arch/syscall.rs`、`user/proc_test.c`（新增）、`scripts/build-images.sh`
+  - Per-CPU 无锁运行队列与跨核 Work Stealing 引擎：`kernel/src/arch/smp.rs`
+  - 多进程 CLI（`spawn`/`jobs`/`wait`/`kill`/`proctest`/`smp runq`）、活动监视器与版本/字库同步：`kernel/src/shell.rs`（`136` 条命令）、`kernel/src/gfx/desktop.rs`、`kernel/src/main.rs`、`kernel/src/fs/mod.rs`、`kernel/src/gfx/apps.rs`、`kernel/src/gfx/browser.rs`、`kernel/src/gfx/kiosk.rs`、`kernel/src/gfx/plugin.rs`、`user/wmos_qjs.c`、`kernel/src/gfx/font_cjk.rs`（`947` 字模）
+  - CI 多进程/管道/工作窃取回归验证与文档同步：`scripts/verify-qemu.sh`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **Ring-3 POSIX 多进程控制表、管道 IPC 与父子派生/回收（`user/proc.rs`、`arch/syscall.rs`、`user/elf.rs`、`user/proc_test.c`）**：新增最多 32 项的 POSIX 进程表（单调 `PID >= 100`/`PPID`/`UID`/`GID`/`CPU`/退出码/stdout）与 4 层独立 32 KiB `SYSCALL_STACKS` 嵌套恢复机制；实现内核环形缓冲 `pipe`/`pipe2`（`22`/`293`）、`dup`/`dup2`（`32`/`33`）、`sched_yield`（`24`）、`wait4`（`61`，标准 `wstatus` 位编码）、`kill`（`62`）、`getppid`（`110`）、`sched_getcpu`（`309`）及父子嵌套 ELF 派生 `SYS_WMOS_SPAWN`（`450`）；通过 `x86-64-v1` `musl-1.2.5` 构建 `/disk/bin/proc_test.elf` 端到端实测管道与真实父子进程派生/回收。
+  - **Per-CPU 无锁运行队列与跨核工作窃取（`arch/smp.rs`）**：每颗 CPU 增设 8 槽无锁 `PerCpuRunq`，空闲 AP 自动执行跨核 `try_steal_from_peers` 原子窃取；新增 `smp runq` 并发验证 16 项偏置作业的跨核调度与工作窃取，并在 `lscpu` 展示 `STEALS`/`RUNQ`。
+  - **Shell (`136` 命令)、UI 与 CI 升级（`shell.rs`、`desktop.rs`、`verify-qemu.sh`）**：新增 `spawn`/`jobs`/`wait`/`kill`/`proctest`，`ps` 联合展示 RTOS 任务与 POSIX 进程表，`sw_vers` 升至 `20.0.0` / `26M2000`；UEFI Boot #1 实测 `smp runq`、`proctest`、`spawn /disk/bin/hello.elf` 与 `jobs`。
+- **验证结果**：
+  - 本地 `tools/gen_cjk_font.ps1`（`947` 字模）+ `cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`scripts/*.sh` 纯 LF（0 `\r`）；待 `main` 与 `v20.0.0` GitHub Actions 全量实机验证。
 
 ---
 
@@ -33,7 +50,8 @@
   - **原生 PCIe NVMe 1.4、VirtIO 1.0 Block/Net 与统一驱动框架（`drivers/{nvme,virtio,virtio_blk,virtio_net,block,nic}.rs`）**：完整实现 NVMe 1.4 控制器初始化/Admin Identify/I/O Queue #1 DMA 读写刷盘，以及标准 VirtIO 1.0 Modern PCI 能力解析与 Split Virtqueue 块/网驱动；通过 `drivers/block.rs` 与 `drivers/nic.rs` 自动探测 AHCI/NVMe/VirtIO-Blk 并挂载 GPT/FAT32 `/disk/`，网络协议栈透明兼容 Intel `e1000` 与 AWS/GCP/阿里云/KVM `virtio-net`；终端新增 `lscpu`、`smp [bench]`、`sched`、`blktest <nvme|virtio|ahci>`（共 `131` 条命令，`sw_vers` 升至 `19.0.0` / `26M1900`），Activity Monitor 实时展示多核 CPU、抢占次数、多总线磁盘与活动网卡驱动。
   - **CI 升级为 4 阶段多核 + NVMe + 云主机 VirtIO-Only 全链路验证（`verify-qemu.sh`、`build.yml`）**：必检启动标记扩至 `40` 项；UEFI Boot #1 升级为 `-smp 4` 并挂载真实 QEMU NVMe 与 VirtIO-Blk 磁盘验证 `lscpu`/`smp bench`/`sched`（`preempts > 0`）/`blktest nvme|virtio|ahci`；新增 `[4/4]` Cloud/KVM VirtIO-Only 启动验证（`-smp 2`，零 AHCI / 零 e1000，仅用 `virtio-blk-pci` 挂载 FAT32 与 `virtio-net-pci` 完成真实 DHCP + ICMP Ping + 2 核 SMP 跑分）。
 - **验证结果**：
-  - 本地 `tools/gen_cjk_font.ps1`（`944` 字模）+ `cargo +stable-x86_64-pc-windows-gnu clean && cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`scripts/*.sh` 纯 LF（0 `\r`）；待 `main` 与 `v19.0.0` GitHub Actions 全量实机验证。
+  - 本地 `tools/gen_cjk_font.ps1`（`944` 字模）+ `cargo +stable-x86_64-pc-windows-gnu clean && cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`scripts/*.sh` 纯 LF（0 `\r`）。
+  - GitHub Actions `main` 分支 CI（[Run #47731475912](https://github.com/wmsir/wmos/actions/runs/47731475912)）与 `v19.0.0` 标签 CI（[Run #47732197451](https://github.com/wmsir/wmos/actions/runs/47732197451)）4 阶段实机全绿通过，`WMOS v19.0.0` Release（`draft=False`，8 项资产）已发布并通过独立真机截图审查（`VERDICT: SHIP`）。
 
 ---
 

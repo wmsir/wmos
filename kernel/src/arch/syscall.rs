@@ -7,10 +7,13 @@ use core::cell::UnsafeCell;
 use core::ptr::{copy_nonoverlapping, write_bytes};
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use crate::arch::{cpu, pit, rtc};
+use crate::arch::{apic, cpu, pit, rtc};
+use crate::auth;
 use crate::fs;
 use crate::mem::vmm::{self, UserAddressSpace};
 use crate::serial_println;
+use crate::task;
+use crate::user::proc;
 
 const IA32_EFER: u32 = 0xC000_0080;
 const IA32_STAR: u32 = 0xC000_0081;
@@ -37,10 +40,16 @@ const SYS_IOCTL: u64 = 16;
 const SYS_READV: u64 = 19;
 const SYS_WRITEV_OR_LEGACY_GETPID: u64 = 20;
 const SYS_ACCESS: u64 = 21;
+const SYS_PIPE: u64 = 22;
+const SYS_SCHED_YIELD: u64 = 24;
 const SYS_MREMAP: u64 = 25;
 const SYS_MADVISE: u64 = 28;
+const SYS_DUP: u64 = 32;
+const SYS_DUP2: u64 = 33;
 const SYS_GETPID: u64 = 39;
 const SYS_EXIT: u64 = 60;
+const SYS_WAIT4: u64 = 61;
+const SYS_KILL: u64 = 62;
 const SYS_UNAME: u64 = 63;
 const SYS_FCNTL: u64 = 72;
 const SYS_GETCWD: u64 = 79;
@@ -49,6 +58,7 @@ const SYS_GETUID: u64 = 102;
 const SYS_GETGID: u64 = 104;
 const SYS_GETEUID: u64 = 107;
 const SYS_GETEGID: u64 = 108;
+const SYS_GETPPID: u64 = 110;
 const SYS_SIGALTSTACK: u64 = 131;
 const SYS_ARCH_PRCTL: u64 = 158;
 const SYS_GETTID: u64 = 186;
@@ -61,9 +71,12 @@ const SYS_TGKILL: u64 = 234;
 const SYS_OPENAT: u64 = 257;
 const SYS_NEWFSTATAT: u64 = 262;
 const SYS_SET_ROBUST_LIST: u64 = 273;
+const SYS_PIPE2: u64 = 293;
 const SYS_PRLIMIT64: u64 = 302;
+const SYS_SCHED_GETCPU: u64 = 309;
 const SYS_GETRANDOM: u64 = 318;
 const SYS_RSEQ: u64 = 334;
+const SYS_WMOS_SPAWN: u64 = 450;
 
 const ARCH_SET_FS: u64 = 0x1002;
 const ARCH_GET_FS: u64 = 0x1003;
@@ -72,12 +85,15 @@ const MAP_FIXED: u64 = 0x10;
 const MAP_ANONYMOUS: u64 = 0x20;
 
 const ENOENT: i64 = -2;
+const ESRCH: i64 = -3;
 const EBADF: i64 = -9;
+const ECHILD: i64 = -10;
 const EAGAIN: i64 = -11;
 const ENOMEM: i64 = -12;
 const EFAULT: i64 = -14;
 const EINVAL: i64 = -22;
 const ENOTTY: i64 = -25;
+const EPIPE: i64 = -32;
 const ENOSYS: i64 = -38;
 
 const PAGE_SIZE: u64 = 4096;
@@ -85,8 +101,10 @@ const USER_ADDR_LIMIT: u64 = 0x0000_7FFF_FFFF_0000;
 const USER_MMAP_BASE: u64 = 0x0000_2000_0000;
 const USER_MAX_DYNAMIC_BYTES: u64 = 32 * 1024 * 1024;
 const SYSCALL_STACK_SIZE: usize = 32 * 1024;
+const MAX_NEST_DEPTH: usize = 4;
 const MAX_USER_STDOUT_BYTES: usize = 256 * 1024;
-const MAX_OPEN_FDS: usize = 16;
+const MAX_OPEN_FDS: usize = 32;
+const MAX_PIPE_BYTES: usize = 65536;
 
 /// Per-execution Ring-3 syscall quota and write policy.
 #[derive(Clone, Copy, Debug)]
@@ -131,26 +149,47 @@ struct SyscallStack([u8; SYSCALL_STACK_SIZE]);
 struct SyncCell<T>(UnsafeCell<T>);
 unsafe impl<T> Sync for SyncCell<T> {}
 
-static SYSCALL_STACK: SyncCell<SyscallStack> =
-    SyncCell(UnsafeCell::new(SyscallStack([0; SYSCALL_STACK_SIZE])));
+static SYSCALL_STACKS: [SyncCell<SyscallStack>; MAX_NEST_DEPTH] = [
+    SyncCell(UnsafeCell::new(SyscallStack([0; SYSCALL_STACK_SIZE]))),
+    SyncCell(UnsafeCell::new(SyscallStack([0; SYSCALL_STACK_SIZE]))),
+    SyncCell(UnsafeCell::new(SyscallStack([0; SYSCALL_STACK_SIZE]))),
+    SyncCell(UnsafeCell::new(SyscallStack([0; SYSCALL_STACK_SIZE]))),
+];
+static NEST_DEPTH: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
 static USER_RUNTIME: SyncCell<Option<UserRuntime>> = SyncCell(UnsafeCell::new(None));
 static ACTIVE_POLICY: SyncCell<SandboxPolicy> =
     SyncCell(UnsafeCell::new(SandboxPolicy::default_unrestricted()));
 static SYSCALL_COUNT: AtomicU64 = AtomicU64::new(0);
 
+#[derive(Clone)]
 enum OpenFileKind {
     Buffer(Vec<u8>),
     DevNull,
     DevRandom,
+    PipeRead(usize),
+    PipeWrite(usize),
+    StdoutDup,
 }
 
+#[derive(Clone)]
 struct OpenFile {
     kind: OpenFileKind,
     pos: usize,
 }
 
+struct PipeChannel {
+    buf: Vec<u8>,
+    read_pos: usize,
+    readers: usize,
+    writers: usize,
+}
+
 struct UserRuntime {
+    pid: u32,
+    ppid: u32,
+    uid: u32,
+    gid: u32,
     stdout: Vec<u8>,
     line_buf: Vec<u8>,
     stdin: Vec<u8>,
@@ -163,6 +202,7 @@ struct UserRuntime {
     fs_base: u64,
     prng_state: u64,
     files: [Option<OpenFile>; MAX_OPEN_FDS],
+    pipes: Vec<PipeChannel>,
     log_stdout: bool,
 }
 
@@ -425,9 +465,6 @@ fn emit_user_stdout(rt: &mut UserRuntime, slice: &[u8]) {
 }
 
 fn handle_sys_write(rt: &mut UserRuntime, fd: u64, ptr: u64, len: u64) -> i64 {
-    if fd != 1 && fd != 2 {
-        return EBADF;
-    }
     if len == 0 {
         return 0;
     }
@@ -435,8 +472,36 @@ fn handle_sys_write(rt: &mut UserRuntime, fd: u64, ptr: u64, len: u64) -> i64 {
         return EFAULT;
     }
     let slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, len as usize) };
-    emit_user_stdout(rt, slice);
-    len as i64
+    if fd == 1 || fd == 2 {
+        emit_user_stdout(rt, slice);
+        return len as i64;
+    }
+    if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    let slot = (fd as usize) - 3;
+    match &rt.files[slot] {
+        Some(OpenFile { kind: OpenFileKind::StdoutDup, .. }) => {
+            emit_user_stdout(rt, slice);
+            len as i64
+        }
+        Some(OpenFile { kind: OpenFileKind::DevNull, .. }) => len as i64,
+        Some(OpenFile { kind: OpenFileKind::PipeWrite(pid), .. }) => {
+            let pid = *pid;
+            if let Some(ch) = rt.pipes.get_mut(pid) {
+                if ch.readers == 0 {
+                    return EPIPE;
+                }
+                let avail_cap = MAX_PIPE_BYTES.saturating_sub(ch.buf.len().saturating_sub(ch.read_pos));
+                let take = slice.len().min(avail_cap);
+                ch.buf.extend_from_slice(&slice[..take]);
+                take as i64
+            } else {
+                EBADF
+            }
+        }
+        _ => EBADF,
+    }
 }
 
 fn handle_sys_writev(rt: &mut UserRuntime, fd: u64, iov_ptr: u64, iovcnt: u64) -> i64 {
@@ -499,6 +564,27 @@ fn handle_sys_read(rt: &mut UserRuntime, fd: u64, ptr: u64, len: u64) -> i64 {
             i += take;
         }
         return dst.len() as i64;
+    }
+    let pipe_id_opt = match &rt.files[slot] {
+        Some(OpenFile { kind: OpenFileKind::PipeRead(pid), .. }) => Some(*pid),
+        _ => None,
+    };
+    if let Some(pid) = pipe_id_opt {
+        if let Some(ch) = rt.pipes.get_mut(pid) {
+            let avail = ch.buf.len().saturating_sub(ch.read_pos);
+            if avail == 0 {
+                return if ch.writers == 0 { 0 } else { EAGAIN };
+            }
+            let take = avail.min(dst.len());
+            dst[..take].copy_from_slice(&ch.buf[ch.read_pos..ch.read_pos + take]);
+            ch.read_pos += take;
+            if ch.read_pos >= ch.buf.len() {
+                ch.buf.clear();
+                ch.read_pos = 0;
+            }
+            return take as i64;
+        }
+        return EBADF;
     }
     match &mut rt.files[slot] {
         Some(OpenFile { kind: OpenFileKind::DevNull, .. }) => 0,
@@ -741,13 +827,190 @@ fn handle_sys_gettimeofday(tv_ptr: u64) -> i64 {
     0
 }
 
+fn alloc_fd_slot(rt: &mut UserRuntime, file: OpenFile) -> Option<usize> {
+    for (i, slot) in rt.files.iter_mut().enumerate() {
+        if slot.is_none() {
+            *slot = Some(file);
+            return Some(i + 3);
+        }
+    }
+    None
+}
+
+fn close_fd_slot(rt: &mut UserRuntime, fd: u64) {
+    if fd >= 3 && (fd as usize) < 3 + MAX_OPEN_FDS {
+        if let Some(old) = rt.files[(fd as usize) - 3].take() {
+            match old.kind {
+                OpenFileKind::PipeRead(pid) => {
+                    if let Some(ch) = rt.pipes.get_mut(pid) {
+                        ch.readers = ch.readers.saturating_sub(1);
+                    }
+                }
+                OpenFileKind::PipeWrite(pid) => {
+                    if let Some(ch) = rt.pipes.get_mut(pid) {
+                        ch.writers = ch.writers.saturating_sub(1);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn handle_sys_pipe(rt: &mut UserRuntime, fds_ptr: u64) -> i64 {
+    if !verify_user_range(fds_ptr, 8, 8) {
+        return EFAULT;
+    }
+    let pipe_id = rt.pipes.len();
+    rt.pipes.push(PipeChannel {
+        buf: Vec::new(),
+        read_pos: 0,
+        readers: 1,
+        writers: 1,
+    });
+    let Some(rfd) = alloc_fd_slot(
+        rt,
+        OpenFile {
+            kind: OpenFileKind::PipeRead(pipe_id),
+            pos: 0,
+        },
+    ) else {
+        rt.pipes.pop();
+        return ENOMEM;
+    };
+    let Some(wfd) = alloc_fd_slot(
+        rt,
+        OpenFile {
+            kind: OpenFileKind::PipeWrite(pipe_id),
+            pos: 0,
+        },
+    ) else {
+        close_fd_slot(rt, rfd as u64);
+        rt.pipes.pop();
+        return ENOMEM;
+    };
+    unsafe {
+        *(fds_ptr as *mut i32) = rfd as i32;
+        *((fds_ptr + 4) as *mut i32) = wfd as i32;
+    }
+    0
+}
+
+fn clone_fd_entry(rt: &mut UserRuntime, oldfd: u64) -> Option<OpenFile> {
+    if oldfd == 1 || oldfd == 2 {
+        return Some(OpenFile {
+            kind: OpenFileKind::StdoutDup,
+            pos: 0,
+        });
+    }
+    if oldfd < 3 || (oldfd as usize) >= 3 + MAX_OPEN_FDS {
+        return None;
+    }
+    let cloned = rt.files[(oldfd as usize) - 3].clone()?;
+    match cloned.kind {
+        OpenFileKind::PipeRead(pid) => {
+            if let Some(ch) = rt.pipes.get_mut(pid) {
+                ch.readers = ch.readers.saturating_add(1);
+            }
+        }
+        OpenFileKind::PipeWrite(pid) => {
+            if let Some(ch) = rt.pipes.get_mut(pid) {
+                ch.writers = ch.writers.saturating_add(1);
+            }
+        }
+        _ => {}
+    }
+    Some(cloned)
+}
+
+fn handle_sys_dup(rt: &mut UserRuntime, oldfd: u64) -> i64 {
+    let Some(cloned) = clone_fd_entry(rt, oldfd) else {
+        return EBADF;
+    };
+    match alloc_fd_slot(rt, cloned) {
+        Some(newfd) => newfd as i64,
+        None => ENOMEM,
+    }
+}
+
+fn handle_sys_dup2(rt: &mut UserRuntime, oldfd: u64, newfd: u64) -> i64 {
+    if oldfd == newfd {
+        return newfd as i64;
+    }
+    if newfd < 3 || (newfd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    let Some(cloned) = clone_fd_entry(rt, oldfd) else {
+        return EBADF;
+    };
+    close_fd_slot(rt, newfd);
+    rt.files[(newfd as usize) - 3] = Some(cloned);
+    newfd as i64
+}
+
+fn handle_sys_wait4(rt: &UserRuntime, target_pid: i32, status_ptr: u64) -> i64 {
+    let Some((pid, code)) = proc::wait_child(target_pid, rt.pid) else {
+        return ECHILD;
+    };
+    if status_ptr != 0 {
+        if !verify_user_range(status_ptr, 4, 4) {
+            return EFAULT;
+        }
+        let wstatus: i32 = if code < 0 {
+            ((-code) as i32) & 0x7F
+        } else {
+            ((code as i32) & 0xFF) << 8
+        };
+        unsafe {
+            *(status_ptr as *mut i32) = wstatus;
+        }
+    }
+    pid as i64
+}
+
+fn handle_sys_spawn_child(path_ptr: u64, argv_ptr: u64, policy: SandboxPolicy) -> i64 {
+    let Some(path) = read_user_cstr(path_ptr, 256) else {
+        return EFAULT;
+    };
+    let mut arg_owned: Vec<String> = Vec::new();
+    if argv_ptr != 0 {
+        for idx in 0..16u64 {
+            let slot_addr = argv_ptr + idx * 8;
+            if !verify_user_range(slot_addr, 8, 8) {
+                break;
+            }
+            let ptr = unsafe { *(slot_addr as *const u64) };
+            if ptr == 0 {
+                break;
+            }
+            if let Some(s) = read_user_cstr(ptr, 256) {
+                arg_owned.push(s);
+            }
+        }
+    }
+    if arg_owned.is_empty() {
+        arg_owned.push(path.clone());
+    }
+    let (parent_pid, log_stdout) = unsafe {
+        match &*USER_RUNTIME.0.get() {
+            Some(r) => (r.pid, r.log_stdout),
+            None => (1, true),
+        }
+    };
+    let arg_refs: Vec<&str> = arg_owned.iter().map(|s| s.as_str()).collect();
+    match proc::spawn_path_sync(parent_pid, &path, &arg_refs, &[], policy, log_stdout) {
+        Ok((child_pid, _code, _out)) => child_pid as i64,
+        Err(_) => ENOENT,
+    }
+}
+
 fn handle_sys_uname(buf_ptr: u64) -> i64 {
     if !verify_user_range(buf_ptr, 390, 390) {
         return EFAULT;
     }
     unsafe {
         write_bytes(buf_ptr as *mut u8, 0, 390);
-        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v19.0.0", b"x86_64"];
+        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v20.0.0", b"x86_64"];
         for (i, f) in fields.iter().enumerate() {
             copy_nonoverlapping(f.as_ptr(), (buf_ptr as *mut u8).add(i * 65), f.len());
         }
@@ -781,6 +1044,10 @@ pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
         unsafe { syscall_return_to_kernel(-2) }
     }
 
+    if num == SYS_WMOS_SPAWN {
+        return handle_sys_spawn_child(a1, a2, policy);
+    }
+
     let rt = unsafe {
         match &mut *USER_RUNTIME.0.get() {
             Some(r) => r,
@@ -794,9 +1061,7 @@ pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
         SYS_OPEN => handle_sys_open_path(rt, a1),
         SYS_OPENAT => handle_sys_open_path(rt, a2),
         SYS_CLOSE => {
-            if a1 >= 3 && (a1 as usize) < 3 + MAX_OPEN_FDS {
-                rt.files[(a1 as usize) - 3] = None;
-            }
+            close_fd_slot(rt, a1);
             0
         }
         SYS_STAT | SYS_LSTAT => handle_sys_stat_path(a1, a2),
@@ -816,7 +1081,7 @@ pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
             if (a1 == 1 || a1 == 2) && a2 != 0 && a3 > 0 {
                 handle_sys_writev(rt, a1, a2, a3)
             } else {
-                1
+                rt.pid as i64
             }
         }
         SYS_ACCESS => {
@@ -830,8 +1095,37 @@ pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
                 ENOENT
             }
         }
-        SYS_GETPID | SYS_GETTID | SYS_SET_TID_ADDRESS => 1,
-        SYS_GETUID | SYS_GETGID | SYS_GETEUID | SYS_GETEGID => 0,
+        SYS_PIPE | SYS_PIPE2 => handle_sys_pipe(rt, a1),
+        SYS_SCHED_YIELD => {
+            task::yield_now();
+            0
+        }
+        SYS_DUP => handle_sys_dup(rt, a1),
+        SYS_DUP2 => handle_sys_dup2(rt, a1, a2),
+        SYS_GETPID | SYS_GETTID | SYS_SET_TID_ADDRESS => rt.pid as i64,
+        SYS_GETPPID => rt.ppid as i64,
+        SYS_GETUID | SYS_GETEUID => rt.uid as i64,
+        SYS_GETGID | SYS_GETEGID => rt.gid as i64,
+        SYS_WAIT4 => handle_sys_wait4(rt, a1 as i32, a2),
+        SYS_KILL => {
+            match proc::kill_pid(a1 as u32, a2 as i32) {
+                Ok(()) => 0,
+                Err(_) => ESRCH,
+            }
+        }
+        SYS_SCHED_GETCPU => {
+            if a1 != 0 && verify_user_range(a1, 4, 4) {
+                unsafe {
+                    *(a1 as *mut u32) = apic::lapic_id();
+                }
+            }
+            if a2 != 0 && verify_user_range(a2, 4, 4) {
+                unsafe {
+                    *(a2 as *mut u32) = 0;
+                }
+            }
+            0
+        }
         SYS_UNAME => handle_sys_uname(a1),
         SYS_FCNTL => 0,
         SYS_GETCWD => {
@@ -909,7 +1203,7 @@ pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
 pub fn init() {
     enable_user_fpu_sse();
     unsafe {
-        SYSCALL_STACK_TOP = (SYSCALL_STACK.0.get() as u64) + SYSCALL_STACK_SIZE as u64;
+        SYSCALL_STACK_TOP = (SYSCALL_STACKS[0].0.get() as u64) + SYSCALL_STACK_SIZE as u64;
 
         let efer = rdmsr(IA32_EFER);
         wrmsr(IA32_EFER, efer | 1);
@@ -924,9 +1218,11 @@ pub fn init() {
     }
 }
 
-/// Enters CPL=3 user mode with full Linux-compatible runtime (`brk`, `mmap`, `stdin`, `FS_BASE`, SSE2).
+/// Enters CPL=3 user mode with nestable per-depth syscall stacks, full POSIX IPC pipes, and PID/PPID tracking.
 #[allow(clippy::too_many_arguments)]
-pub fn enter_user_mode_with_io(
+pub fn enter_user_mode_with_io_pid(
+    pid: u32,
+    ppid: u32,
     entry_rip: u64,
     user_rsp: u64,
     user_space: &mut UserAddressSpace,
@@ -935,20 +1231,54 @@ pub fn enter_user_mode_with_io(
     policy: SandboxPolicy,
     log_stdout: bool,
 ) -> (i64, String) {
+    let depth = NEST_DEPTH.load(Ordering::Acquire);
+    if depth >= MAX_NEST_DEPTH {
+        return (-1, String::from("Maximum nested process depth exceeded"));
+    }
+
     let rflags: u64;
     unsafe {
         asm!("pushfq", "pop {}", out(reg) rflags, options(nomem, preserves_flags));
     }
     let saved_if = (rflags & 0x200) != 0;
+    let cur_user = auth::current_user();
 
     cpu::cli();
     let user_cr3 = user_space.pml4_phys();
-    unsafe {
-        KERNEL_CR3_VAL = vmm::kernel_cr3();
+    let caller_cr3 = vmm::kernel_cr3();
+
+    let (
+        prev_kernel_save_rsp,
+        prev_kernel_cr3,
+        prev_syscall_stack_top,
+        prev_user_rsp_scratch,
+        prev_fs_base,
+        prev_policy,
+        prev_syscall_count,
+        prev_runtime,
+    ) = unsafe {
+        let saved = (
+            KERNEL_SAVE_RSP,
+            KERNEL_CR3_VAL,
+            SYSCALL_STACK_TOP,
+            USER_RSP_SCRATCH,
+            rdmsr(IA32_FS_BASE),
+            *ACTIVE_POLICY.0.get(),
+            SYSCALL_COUNT.load(Ordering::Acquire),
+            (*USER_RUNTIME.0.get()).take(),
+        );
+
+        NEST_DEPTH.store(depth + 1, Ordering::Release);
+        SYSCALL_STACK_TOP = (SYSCALL_STACKS[depth].0.get() as u64) + SYSCALL_STACK_SIZE as u64;
+        KERNEL_CR3_VAL = caller_cr3;
         wrmsr(IA32_FS_BASE, 0);
         *ACTIVE_POLICY.0.get() = policy;
         SYSCALL_COUNT.store(0, Ordering::Release);
         *USER_RUNTIME.0.get() = Some(UserRuntime {
+            pid,
+            ppid,
+            uid: cur_user.uid,
+            gid: cur_user.gid,
             stdout: Vec::new(),
             line_buf: Vec::new(),
             stdin: stdin.to_vec(),
@@ -959,18 +1289,18 @@ pub fn enter_user_mode_with_io(
             mmap_next: USER_MMAP_BASE,
             dynamic_mapped_bytes: 0,
             fs_base: 0,
-            prng_state: 0x574D_4F53_1700_0001 ^ pit::ticks(),
+            prng_state: 0x574D_4F53_2000_0001 ^ pit::ticks() ^ (pid as u64),
             files: [const { None }; MAX_OPEN_FDS],
+            pipes: Vec::new(),
             log_stdout,
         });
-    }
+        saved
+    };
 
     let exit_code = unsafe { enter_user_trampoline(entry_rip, user_rsp, user_cr3) };
 
     let stdout_bytes = unsafe {
-        wrmsr(IA32_FS_BASE, 0);
-        *ACTIVE_POLICY.0.get() = SandboxPolicy::default_unrestricted();
-        match (*USER_RUNTIME.0.get()).take() {
+        let out = match (*USER_RUNTIME.0.get()).take() {
             Some(mut rt) => {
                 if rt.log_stdout && !rt.line_buf.is_empty() {
                     let line = String::from_utf8_lossy(&rt.line_buf);
@@ -980,7 +1310,18 @@ pub fn enter_user_mode_with_io(
                 rt.stdout
             }
             None => Vec::new(),
-        }
+        };
+
+        KERNEL_SAVE_RSP = prev_kernel_save_rsp;
+        KERNEL_CR3_VAL = prev_kernel_cr3;
+        SYSCALL_STACK_TOP = prev_syscall_stack_top;
+        USER_RSP_SCRATCH = prev_user_rsp_scratch;
+        wrmsr(IA32_FS_BASE, prev_fs_base);
+        *ACTIVE_POLICY.0.get() = prev_policy;
+        SYSCALL_COUNT.store(prev_syscall_count, Ordering::Release);
+        *USER_RUNTIME.0.get() = prev_runtime;
+        NEST_DEPTH.store(depth, Ordering::Release);
+        out
     };
 
     if saved_if {

@@ -170,8 +170,11 @@ fn build_initial_stack(
     Ok(sp)
 }
 
-/// Validates and executes a static x86_64 `ET_EXEC` ELF64 binary with `argv`, `stdin`, and `policy`.
-pub fn run_elf_with_io(
+/// Validates and executes a static x86_64 `ET_EXEC` ELF64 binary for an allocated POSIX `pid`/`ppid`.
+#[allow(clippy::too_many_arguments)]
+pub fn run_elf_for_pid(
+    pid: u32,
+    ppid: u32,
     bytes: &[u8],
     args: &[&str],
     stdin: &[u8],
@@ -306,7 +309,9 @@ pub fn run_elf_with_io(
 
     let brk_base = (max_end_va + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
 
-    let (exit_code, stdout) = syscall::enter_user_mode_with_io(
+    let (exit_code, stdout) = syscall::enter_user_mode_with_io_pid(
+        pid,
+        ppid,
         e_entry,
         user_rsp,
         &mut user_space,
@@ -321,6 +326,28 @@ pub fn run_elf_with_io(
         serial_println!("[wmos] user elf exit={}", exit_code);
     }
     Ok(ExecOutput { exit_code, stdout })
+}
+
+/// Validates and executes a static x86_64 `ET_EXEC` ELF64 binary with `argv`, `stdin`, and `policy`.
+pub fn run_elf_with_io(
+    bytes: &[u8],
+    args: &[&str],
+    stdin: &[u8],
+    policy: SandboxPolicy,
+    log_stdout: bool,
+) -> Result<ExecOutput, &'static str> {
+    let prog = args.first().copied().unwrap_or("wmos-app");
+    let pid = crate::user::proc::register_start(1, prog);
+    match run_elf_for_pid(pid, 1, bytes, args, stdin, policy, log_stdout) {
+        Ok(out) => {
+            crate::user::proc::mark_exit(pid, out.exit_code, &out.stdout);
+            Ok(out)
+        }
+        Err(e) => {
+            crate::user::proc::mark_exit(pid, -1, e);
+            Err(e)
+        }
+    }
 }
 
 /// Validates and executes a static x86_64 `ET_EXEC` ELF64 binary under `policy` in Ring-3 user mode.
