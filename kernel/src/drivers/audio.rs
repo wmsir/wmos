@@ -190,7 +190,7 @@ struct CorbRirb {
 }
 
 impl CorbRirb {
-    fn send_verb(&mut self, codec: u8, nid: u8, verb: u32) -> Option<u32> {
+    fn send_verb(&mut self, codec: u8, nid: u8, verb: u32, max_spins: usize) -> Option<u32> {
         let hhdm = vmm::hhdm_offset();
         let cmd = ((codec as u32) << 28) | ((nid as u32) << 20) | (verb & 0x000F_FFFF);
         self.corb_wp = (self.corb_wp + 1) % self.corb_entries;
@@ -202,7 +202,7 @@ impl CorbRirb {
         }
 
         let rirb = (self.rirb_phys + hhdm) as *const u64;
-        for _ in 0..2_000_000 {
+        for _ in 0..max_spins {
             let hw_wp = (unsafe { r16(self.mmio + 0x58) } & 0xFF) as usize;
             if hw_wp != self.rirb_rp {
                 self.rirb_rp = (self.rirb_rp + 1) % self.rirb_entries;
@@ -212,6 +212,8 @@ impl CorbRirb {
             }
             core::hint::spin_loop();
         }
+        // Keep RIRB read pointer synced if codec silently ignored an optional SET verb
+        self.rirb_rp = (unsafe { r16(self.mmio + 0x58) } & 0xFF) as usize;
         None
     }
 }
@@ -246,7 +248,7 @@ fn init_intel_hda(dev: &pci::PciDevice) -> Option<HdaState> {
         let gctl = r32(mmio + 0x08);
         w32(mmio + 0x08, gctl & !1);
     }
-    for _ in 0..2_000_000 {
+    for _ in 0..50_000 {
         if (unsafe { r32(mmio + 0x08) } & 1) == 0 {
             break;
         }
@@ -256,7 +258,7 @@ fn init_intel_hda(dev: &pci::PciDevice) -> Option<HdaState> {
         w32(mmio + 0x08, 1);
     }
     let mut ready = false;
-    for _ in 0..2_000_000 {
+    for _ in 0..50_000 {
         if (unsafe { r32(mmio + 0x08) } & 1) != 0 {
             ready = true;
             break;
@@ -269,7 +271,7 @@ fn init_intel_hda(dev: &pci::PciDevice) -> Option<HdaState> {
 
     // Brief settle window for codecs to report in STATESTS (0x0E)
     let mut statests = 0u16;
-    for _ in 0..200_000 {
+    for _ in 0..20_000 {
         statests = unsafe { r16(mmio + 0x0E) } & 0x7FFF;
         if statests != 0 {
             break;
@@ -291,7 +293,7 @@ fn init_intel_hda(dev: &pci::PciDevice) -> Option<HdaState> {
         w8(mmio + 0x4C, 0); // stop CORB
         w8(mmio + 0x5C, 0); // stop RIRB
     }
-    for _ in 0..500_000 {
+    for _ in 0..10_000 {
         if (unsafe { r8(mmio + 0x4C) } & 2) == 0 && (unsafe { r8(mmio + 0x5C) } & 2) == 0 {
             break;
         }
@@ -322,7 +324,7 @@ fn init_intel_hda(dev: &pci::PciDevice) -> Option<HdaState> {
         w8(mmio + 0x4E, corb_sz_sel);
         w16(mmio + 0x4A, 0x8000); // CORBRP reset
     }
-    for _ in 0..500_000 {
+    for _ in 0..2_000 {
         if (unsafe { r16(mmio + 0x4A) } & 0x8000) != 0 {
             break;
         }
@@ -331,7 +333,7 @@ fn init_intel_hda(dev: &pci::PciDevice) -> Option<HdaState> {
     unsafe {
         w16(mmio + 0x4A, 0x0000);
     }
-    for _ in 0..500_000 {
+    for _ in 0..2_000 {
         if (unsafe { r16(mmio + 0x4A) } & 0x8000) == 0 {
             break;
         }
@@ -362,23 +364,23 @@ fn init_intel_hda(dev: &pci::PciDevice) -> Option<HdaState> {
     };
 
     // 3. Query Codec Vendor ID and discover AFG + DAC + Output Pin
-    let codec_id = bus.send_verb(codec_addr, 0, 0xF0000).unwrap_or(0);
+    let codec_id = bus.send_verb(codec_addr, 0, 0xF0000, 30_000).unwrap_or(0);
     let mut dac_nid: u8 = 2;
     let mut pin_nid: u8 = 3;
 
-    if let Some(root_nodes) = bus.send_verb(codec_addr, 0, 0xF0004) {
+    if let Some(root_nodes) = bus.send_verb(codec_addr, 0, 0xF0004, 30_000) {
         let start_fg = ((root_nodes >> 16) & 0xFF) as u8;
         let count_fg = (root_nodes & 0xFF) as u8;
         let afg_nid = if count_fg > 0 { start_fg } else { 1 };
-        let _ = bus.send_verb(codec_addr, afg_nid, 0x70500); // D0 power state
+        let _ = bus.send_verb(codec_addr, afg_nid, 0x70500, 1_500); // D0 power state
 
-        if let Some(sub) = bus.send_verb(codec_addr, afg_nid, 0xF0004) {
+        if let Some(sub) = bus.send_verb(codec_addr, afg_nid, 0xF0004, 30_000) {
             let w_start = ((sub >> 16) & 0xFF) as u8;
             let w_cnt = ((sub & 0xFF) as u8).min(32);
             let mut found_dac = false;
             let mut found_pin = false;
             for n in w_start..w_start.saturating_add(w_cnt) {
-                if let Some(caps) = bus.send_verb(codec_addr, n, 0xF0009) {
+                if let Some(caps) = bus.send_verb(codec_addr, n, 0xF0009, 10_000) {
                     let wtype = (caps >> 20) & 0xF;
                     if wtype == 0 && !found_dac {
                         dac_nid = n;
@@ -392,15 +394,15 @@ fn init_intel_hda(dev: &pci::PciDevice) -> Option<HdaState> {
         }
     }
 
-    // Configure DAC & Output Pin for Stream Tag 1, 48 kHz 16-bit Stereo
-    let _ = bus.send_verb(codec_addr, dac_nid, 0x70500); // Power D0
-    let _ = bus.send_verb(codec_addr, dac_nid, 0x70610); // Stream 1, Channel 0
-    let _ = bus.send_verb(codec_addr, dac_nid, 0x20011); // 48 kHz 16-bit 2ch
-    let _ = bus.send_verb(codec_addr, dac_nid, 0x3B04A); // Unmute DAC output amp
-    let _ = bus.send_verb(codec_addr, pin_nid, 0x70500); // Power D0
-    let _ = bus.send_verb(codec_addr, pin_nid, 0x70740); // Pin Widget Ctrl: OUT_EN
-    let _ = bus.send_verb(codec_addr, pin_nid, 0x70C02); // EAPD Enable
-    let _ = bus.send_verb(codec_addr, pin_nid, 0x3B04A); // Unmute Pin output amp
+    // Configure DAC & Output Pin for Stream Tag 1, 48 kHz 16-bit Stereo (short timeout for optional SET verbs)
+    let _ = bus.send_verb(codec_addr, dac_nid, 0x70500, 1_500); // Power D0
+    let _ = bus.send_verb(codec_addr, dac_nid, 0x70610, 5_000); // Stream 1, Channel 0
+    let _ = bus.send_verb(codec_addr, dac_nid, 0x20011, 5_000); // 48 kHz 16-bit 2ch
+    let _ = bus.send_verb(codec_addr, dac_nid, 0x3B04A, 5_000); // Unmute DAC output amp
+    let _ = bus.send_verb(codec_addr, pin_nid, 0x70500, 1_500); // Power D0
+    let _ = bus.send_verb(codec_addr, pin_nid, 0x70740, 1_500); // Pin Widget Ctrl: OUT_EN
+    let _ = bus.send_verb(codec_addr, pin_nid, 0x70C02, 1_500); // EAPD Enable
+    let _ = bus.send_verb(codec_addr, pin_nid, 0x3B04A, 5_000); // Unmute Pin output amp
 
     // 4. Allocate BDL and 4 contiguous-in-BDL 4 KiB PCM DMA pages
     let bdl_phys = alloc_zero_frame()?;
@@ -561,14 +563,14 @@ pub fn play_pcm(freq_hz: u32, chime: bool) -> Result<(usize, u32), &'static str>
             // Stop and reset Output Stream Descriptor 0
             w32(sd, 0);
             w32(sd, 1); // SRST = 1
-            for _ in 0..200_000 {
+            for _ in 0..10_000 {
                 if (r32(sd) & 1) != 0 {
                     break;
                 }
                 core::hint::spin_loop();
             }
             w32(sd, 0); // SRST = 0
-            for _ in 0..200_000 {
+            for _ in 0..10_000 {
                 if (r32(sd) & 1) == 0 {
                     break;
                 }
@@ -586,7 +588,7 @@ pub fn play_pcm(freq_hz: u32, chime: bool) -> Result<(usize, u32), &'static str>
             // Start Stream Tag 1 (bits 23:20 = 1) + RUN (bit 1)
             w32(sd, (1 << 20) | (1 << 1));
 
-            for _ in 0..400_000 {
+            for _ in 0..40_000 {
                 let lpib = r32(sd + 0x04);
                 let sts = r8(sd + 0x03);
                 if lpib > 0 {

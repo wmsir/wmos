@@ -143,14 +143,6 @@ impl Drop for Guard<'_> {
 }
 
 #[inline]
-unsafe fn r8(addr: u64) -> u8 {
-    unsafe { read_volatile(addr as *const u8) }
-}
-#[inline]
-unsafe fn r16(addr: u64) -> u16 {
-    unsafe { read_volatile(addr as *const u16) }
-}
-#[inline]
 unsafe fn r32(addr: u64) -> u32 {
     unsafe { read_volatile(addr as *const u32) }
 }
@@ -411,8 +403,9 @@ pub fn init() -> Option<XhciInfo> {
     }
 
     let mmio = XHCI_MMIO_VIRT;
-    let cap_len = unsafe { r8(mmio) } as u64;
-    let hci_ver = unsafe { r16(mmio + 0x02) };
+    let cap0 = unsafe { r32(mmio) };
+    let cap_len = (cap0 & 0xFF) as u64;
+    let hci_ver = (cap0 >> 16) as u16;
     let version_major = ((hci_ver >> 8) & 0xFF) as u8;
     let version_minor = (hci_ver & 0xFF) as u8;
     let hcsparams1 = unsafe { r32(mmio + 0x04) };

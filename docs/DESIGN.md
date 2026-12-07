@@ -702,10 +702,10 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 ### 5.23 现代桌面外设与多媒体：PCIe USB 3.0 xHCI 与 Intel HD Audio / AC97（`v21.0.0`）
 
 - **PCIe USB 3.0 xHCI 控制器与设备枚举（[drivers/xhci.rs](../kernel/src/drivers/xhci.rs), [shell.rs](../kernel/src/shell.rs)）**：
-  - 扫描 PCI `class=0x0C, subclass=0x03, prog_if=0x30`，将 BAR0 映射至 `0xFFFF_B008_0000_0000`（32 KiB），完成控制器 `HCRST` 复位、DCBAA（兼容 Scratchpad Buffers）、Command Ring（含 Link TRB 环绕）、Event Ring 与 Interrupter 0 配置，并下发真实 `NO_OP` Command TRB 校验事件环闭环。
+  - 扫描 PCI `class=0x0C, subclass=0x03, prog_if=0x30`，将 BAR0 映射至 `0xFFFF_B008_0000_0000`（32 KiB），以 32 位对齐读取 `CAPLENGTH`/`HCIVERSION`（兼容 QEMU `qemu-xhci` 寄存器访问宽度），完成控制器 `HCRST` 复位、DCBAA（兼容 Scratchpad Buffers）、Command Ring（含 Link TRB 环绕）、Event Ring 与 Interrupter 0 配置，并下发真实 `NO_OP` Command TRB 校验事件环闭环。
   - 遍历全部 Root Hub 端口（`PORTSC`），对已连接未使能端口执行安全 `PR` 复位并清理 RW1CS 状态位，通过 `ENABLE_SLOT` -> 构造 Input/Slot/EP0 Context -> `ADDRESS_DEVICE` -> EP0 Control Transfer（Setup/Data/Status 3-TRB）读取真实 18 字节 USB Device Descriptor（提取 `idVendor`/`idProduct`/`bcdUSB`/`bDeviceClass` 与链接速率），在终端提供 `lsusb` 查看。
 - **Intel HD Audio & AC97 纯整数 PCM 音频引擎（[drivers/audio.rs](../kernel/src/drivers/audio.rs), [shell.rs](../kernel/src/shell.rs), [desktop.rs](../kernel/src/gfx/desktop.rs)）**：
-  - 优先探测 Intel HDA（`class=0x04, subclass=0x03`，映射 BAR0 至 `0xFFFF_B009_0000_0000`）并兼容 Intel ICH AC97（`0x04:0x01`）；执行 `GCTL.CRST` 复位、`STATESTS` Codec 探测与单页 4 KiB CORB/RIRB 动词环初始化，自动查询 Codec Vendor ID 与 AFG/DAC/Pin 节点并配置 `48 kHz 16-bit Stereo` Stream Tag 1。
+  - 优先探测 Intel HDA（`class=0x04, subclass=0x03`，映射 BAR0 至 `0xFFFF_B009_0000_0000`）并兼容 Intel ICH AC97（`0x04:0x01`）；执行 `GCTL.CRST` 复位、`STATESTS` Codec 探测与单页 4 KiB CORB/RIRB 动词环初始化（对 QEMU `hda-codec` 静默忽略的可选 SET 动词采用分层轮询上限并自动与硬件 `RIRBWP` 重同步），自动查询 Codec Vendor ID 与 AFG/DAC/Pin 节点并配置 `48 kHz 16-bit Stereo` Stream Tag 1。
   - 使用 64 项纯整数四分之一正弦表 `SINE_Q64`（零浮点）合成带平滑淡出包络的纯音与三和弦提示音，通过 4 项 BDL（16 KiB）直接写入硬件 Output Stream Descriptor 启动真实 DMA 播放，提供 `audio [info|beep|chime|vol <0..100>|mute|unmute]`（共 `138` 条命令，`sw_vers` 升至 `21.0.0` / `26M2100`），并在 Activity Monitor 实时显示 `USB/Aud` 状态。
 
 ---
