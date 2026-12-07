@@ -3483,7 +3483,7 @@ fn compute_initial_windows(
     };
     let r10 = (qx, wy + 22, qw, qh);
 
-    let mw = 724usize.min(ww.saturating_sub(left_strip + 24));
+    let mw = 756usize.min(ww.saturating_sub(left_strip + 24));
     let mh = 444usize.min(wh.saturating_sub(24));
     let mx_w = if ww >= 1000 {
         wx + left_strip + 26

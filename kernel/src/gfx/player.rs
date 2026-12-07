@@ -598,15 +598,15 @@ impl MediaPlayerApp {
                 };
                 let ext_up = e.ext.to_ascii_uppercase();
                 let ext_lbl = if ext_up.len() > 4 { &ext_up[..4] } else { ext_up.as_str() };
-                fb.fill_rounded_rect(ox + 10, ry + 6, 32, 16, 4, badge_col);
-                fb.draw_str_centered(ox + 10, ry + 10, 32, ext_lbl, color::WHITE, None);
+                fb.fill_rounded_rect(ox + 10, ry + 6, 36, 16, 4, badge_col);
+                fb.draw_str_centered(ox + 10, ry + 10, 36, ext_lbl, color::WHITE, None);
 
                 let fg = if sel { color::WHITE } else { pal.text_primary };
                 let sub_fg = if sel { Color::rgb(220, 236, 255) } else { pal.text_muted };
-                let name_max_w = SIDEBAR_W.saturating_sub(54);
+                let name_max_w = SIDEBAR_W.saturating_sub(58);
                 let shown_name = fit_label_ellipsis(&e.name, name_max_w);
                 fb.draw_str_clipped(
-                    ox + 46,
+                    ox + 50,
                     ry + 4,
                     name_max_w,
                     &shown_name,
@@ -619,9 +619,9 @@ impl MediaPlayerApp {
                     format!("{} B", e.size)
                 };
                 fb.draw_str_clipped(
-                    ox + 46,
+                    ox + 50,
                     ry + 16,
-                    SIDEBAR_W.saturating_sub(56),
+                    SIDEBAR_W.saturating_sub(60),
                     &sz_s,
                     sub_fg,
                     None,
@@ -727,7 +727,7 @@ impl MediaPlayerApp {
                         format!("{} {}", probe.container, probe.codec)
                     };
                     let t = format!(
-                        "{} ({}x{} @ {}fps)",
+                        "{} {}x{} {}fps",
                         probe.path.rsplit('/').next().unwrap_or(&probe.path),
                         probe.width,
                         probe.height,
@@ -767,11 +767,13 @@ impl MediaPlayerApp {
                 hx += bw + 8;
             }
             if hx + 20 < right_edge {
+                let avail_w = right_edge.saturating_sub(hx);
+                let shown_title = fit_label_ellipsis(&title_txt, avail_w);
                 fb.draw_str_clipped(
                     hx,
                     oy + 10,
-                    right_edge.saturating_sub(hx),
-                    &title_txt,
+                    avail_w,
+                    &shown_title,
                     Color::rgb(232, 238, 248),
                     None,
                 );

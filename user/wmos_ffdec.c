@@ -81,11 +81,17 @@ static void format_codec_label(const AVCodecParameters *par, int is_prog_hint, c
     if (!base) base = "unknown";
 
     if (par->codec_id == AV_CODEC_ID_H264) {
+        int p = par->profile >= 0 ? (par->profile & 0xFF) : -1;
         const char *prof = avcodec_profile_name(par->codec_id, par->profile);
-        if (prof && strstr(prof, "High")) strncpy(out, "H.264 High", 15);
-        else if (prof && strstr(prof, "Main")) strncpy(out, "H.264 Main", 15);
-        else if (prof && strstr(prof, "Baseline")) strncpy(out, "H.264 Base", 15);
-        else strncpy(out, "H.264/AVC", 15);
+        if (p == 100 || p == 110 || p == 122 || p == 144 || p == 244 || (prof && strstr(prof, "High"))) {
+            strncpy(out, "H.264 High", 15);
+        } else if (p == 77 || p == 88 || (prof && strstr(prof, "Main"))) {
+            strncpy(out, "H.264 Main", 15);
+        } else if (p == 66 || (prof && strstr(prof, "Baseline"))) {
+            strncpy(out, "H.264 Base", 15);
+        } else {
+            strncpy(out, "H.264/AVC", 15);
+        }
     } else if (par->codec_id == AV_CODEC_ID_HEVC) {
         strncpy(out, "H.265/HEVC", 15);
     } else if (par->codec_id == AV_CODEC_ID_VP9) {
