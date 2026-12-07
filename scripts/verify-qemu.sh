@@ -10,7 +10,7 @@ if [[ ! -f "dist/wmos.iso" || ! -f "dist/wmos.img" ]]; then
     exit 1
 fi
 
-rm -f dist/qemu-bios.log dist/qemu-uefi.log dist/qemu-uefi-reboot.log dist/qemu-virtio.log dist/iot-mock.log dist/wmos-persist-test.img dist/wmos-virtio-test.img dist/nvme-test.img dist/virtio-test.img dist/boot-preview.ppm dist/boot-preview.png dist/kiosk-preview.ppm dist/kiosk-preview.png /tmp/wmos-mon.sock /tmp/wmos-mcu.sock /tmp/wmos-mcu.ready
+rm -f dist/qemu-bios.log dist/qemu-uefi.log dist/qemu-uefi-reboot.log dist/qemu-virtio.log dist/iot-mock.log dist/wmos-persist-test.img dist/wmos-virtio-test.img dist/nvme-test.img dist/virtio-test.img dist/usb-test.img dist/boot-preview.ppm dist/boot-preview.png dist/kiosk-preview.ppm dist/kiosk-preview.png /tmp/wmos-mon.sock /tmp/wmos-mcu.sock /tmp/wmos-mcu.ready
 
 echo "=== [1/4] Verifying dist/wmos.iso in QEMU Legacy BIOS mode ==="
 set +e
@@ -59,6 +59,7 @@ echo "Using OVMF firmware: ${OVMF_CODE}"
 cp dist/wmos.img dist/wmos-persist-test.img
 dd if=/dev/zero of=dist/nvme-test.img bs=1M count=4 status=none
 dd if=/dev/zero of=dist/virtio-test.img bs=1M count=4 status=none
+dd if=/dev/zero of=dist/usb-test.img bs=1M count=2 status=none
 
 QEMU_PID=""
 MOCK_PID=""
@@ -81,7 +82,7 @@ stop_qemu() {
 cleanup_all() {
     stop_qemu
     stop_mock
-    rm -f dist/wmos-persist-test.img dist/wmos-virtio-test.img dist/nvme-test.img dist/virtio-test.img /tmp/wmos-tls.key /tmp/wmos-tls.crt
+    rm -f dist/wmos-persist-test.img dist/wmos-virtio-test.img dist/nvme-test.img dist/virtio-test.img dist/usb-test.img /tmp/wmos-tls.key /tmp/wmos-tls.crt
 }
 trap cleanup_all EXIT
 
@@ -616,8 +617,9 @@ qemu-system-x86_64 \
     -drive "file=dist/virtio-test.img,format=raw,if=none,id=vb0" \
     -device "virtio-blk-pci,drive=vb0" \
     -device "qemu-xhci,id=xhci" \
-    -device "usb-kbd,bus=xhci.0" \
-    -device "usb-mouse,bus=xhci.0" \
+    -drive "file=dist/usb-test.img,format=raw,if=none,id=usb0" \
+    -device "usb-storage,bus=xhci.0,drive=usb0" \
+    -device "usb-hub,bus=xhci.0" \
     -audiodev "none,id=snd0" \
     -device "intel-hda" \
     -device "hda-duplex,audiodev=snd0" \

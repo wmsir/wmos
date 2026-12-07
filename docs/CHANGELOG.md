@@ -29,7 +29,7 @@
 - **变更摘要**：
   - **PCIe USB 3.0 xHCI 驱动与完整设备枚举（`drivers/xhci.rs`）**：映射 xHCI BAR0 至 `0xFFFF_B008_0000_0000`，以 32 位对齐读取 `CAPLENGTH`/`HCIVERSION`（确保正确识别 `1.00` 版本），完成 `HCRST` 复位、DCBAA/Command Ring/Event Ring/ERST 配置与 `NO_OP` Command TRB 自检；自动复位并枚举已连接 Root Hub 端口，经 `ENABLE_SLOT` + `ADDRESS_DEVICE` + EP0 3-TRB `GET_DESCRIPTOR(DEVICE)` 读取真实 USB VID/PID/Class/Speed，新增 `lsusb` 命令（`[wmos] xhci ok` / `[wmos] usb device ok`）。
   - **Intel HD Audio & AC97 纯整数 PCM 音频引擎（`drivers/audio.rs`）**：映射 Intel HDA BAR0 至 `0xFFFF_B009_0000_0000`，实现 `GCTL.CRST` 复位、CORB/RIRB 动词环（对 QEMU `hda-codec` 静默忽略的可选 SET 动词增加分层轮询上限与 `RIRBWP` 重同步以规避 TCG 初始化超时）、Codec Vendor/AFG/DAC/Pin 自动配置，通过纯整数 64 项正弦表 `SINE_Q64` 合成 48 kHz 16-bit 立体声和弦与纯音经 BDL DMA 输出，提供 `audio [info|beep|chime|vol|mute|unmute]`（共 `138` 条命令，`sw_vers` 升至 `21.0.0` / `26M2100`）。
-  - **CI 硬件外设实测（`verify-qemu.sh`）**：UEFI Boot #1 挂载真实 `-device qemu-xhci -device usb-kbd -device usb-mouse -audiodev none,id=snd0 -device intel-hda -device hda-duplex,audiodev=snd0`，端到端断言 `xhci ok`（`noop=true devices=2`）、`usb device ok`、`audio intel-hda ok`、`lsusb devices=2`、`audio vol=80` 与 `audio play ok kind=chime`。
+  - **CI 硬件外设实测（`verify-qemu.sh`）**：UEFI Boot #1 挂载真实 `-device qemu-xhci -device usb-storage -device usb-hub -audiodev none,id=snd0 -device intel-hda -device hda-duplex,audiodev=snd0`（使用 USB 3.0 Mass Storage 与 USB Hub 验证多速率枚举，避免 QEMU `usb-kbd` 劫持 HMP `sendkey` PS/2 输入），端到端断言 `xhci ok`（`ver=1.00 noop=true devices=2`）、`usb device ok`、`audio intel-hda ok`、`lsusb devices=2`、`audio vol=80` 与 `audio play ok kind=chime`。
 - **验证结果**：
   - 本地 `tools/gen_cjk_font.ps1`（`951` 字模）+ `cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`scripts/*.sh` 纯 LF（0 `\r`）；待 `main` 与 `v21.0.0` GitHub Actions 全量实机验证。
 
