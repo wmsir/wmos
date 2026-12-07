@@ -31,7 +31,8 @@
   - **系统内真实 TinyCC C99 本机编译运行与 `/disk/bin/` 原生命令生态（`user/sdk/*`、`user/cc.rs`、`arch/syscall.rs`、`shell.rs`）**：以纯 `x86-64-v1` 交叉编译官方 TinyCC `/disk/bin/tcc.elf` 与 `libtcc1.a`，并用 `tcc.elf` 自举编译零依赖轻量 WMOS C99 运行库（`crt0.o` + `libwmos.a` + 16 份 C99 头文件，完整支持 `printf`/`fopen`/`malloc`/`qsort`/SSE2 `math.h`/POSIX I/O）；新增 `cc`/`gcc`/`tcc` 与 `run` 命令（支持 `cc hello.c -o /disk/bin/myhello.elf`、`run file.c [args]`、`run -c "<snippet>"`），在 `shell.rs` 回退分支支持直接运行 `/disk/bin/<cmd>.elf`（总计 `149` 条命令，`sw_vers` 升至 `25.0.0` / `26M2500`）。
   - **CI 全链路实测（`build-images.sh`、`verify-qemu.sh`）**：宿主机冒烟实测 `mp3dec.elf` 与 `tcc.elf` 编译运行全部 3 个 C99 示例程序并经 `x86-64-v1` ISA 闸门；QEMU UEFI Boot #1 验证零插件 MP3 + ID3 封面（`music.mp3`/`aurora_chill.mp3`）、`tone.ogg` 插件拦截与 FFmpeg 解码、TinyCC 编译运行 `hello.c`/`fib_sort.c`/`math_io.c` 与自编译命令 `myhello` 直接调用，并抓取展示内嵌 MP3 专辑封面与实时频谱的 `boot-preview.png`；Boot #2 冷重启验证 `/disk/bin/myhello.elf` 持久化直接执行。
 - **验证结果**：
-  - 本地 `tools/gen_cjk_font.ps1`（`959` 字模）+ `cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`SH_CR_TOTAL=0`；`py_compile` 与 C99 SDK 语法检查通过；待推送后由 GitHub Actions 4 阶段实机 QEMU 流水线及独立截图视觉审查验证。
+  - 本地 `tools/gen_cjk_font.ps1`（`959` 字模，`BLANK_GLYPHS=0`）+ `cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`SH_CR_TOTAL=0`；`py_compile` 与 C99 SDK 语法检查通过。
+  - GitHub Actions `main` 分支 CI（[Run #47868660267](https://github.com/wmsir/wmos/actions/runs/47868660267)）与 `v25.0.0` 标签 CI（[Run #47871800709](https://github.com/wmsir/wmos/actions/runs/47871800709)）4 阶段实机全绿通过，`WMOS v25.0.0` Release（[v25.0.0](https://github.com/wmsir/wmos/releases/tag/v25.0.0)，`draft=False`，8 项资产）已发布并通过独立真机截图像素级审核（`VERDICT: SHIP`，零视觉缺陷）。
 
 ---
 
