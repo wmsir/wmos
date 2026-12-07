@@ -10,9 +10,9 @@ if [[ ! -f "dist/wmos.iso" || ! -f "dist/wmos.img" ]]; then
     exit 1
 fi
 
-rm -f dist/qemu-bios.log dist/qemu-uefi.log dist/qemu-uefi-reboot.log dist/iot-mock.log dist/wmos-persist-test.img dist/boot-preview.ppm dist/boot-preview.png dist/kiosk-preview.ppm dist/kiosk-preview.png /tmp/wmos-mon.sock /tmp/wmos-mcu.sock /tmp/wmos-mcu.ready
+rm -f dist/qemu-bios.log dist/qemu-uefi.log dist/qemu-uefi-reboot.log dist/qemu-virtio.log dist/iot-mock.log dist/wmos-persist-test.img dist/wmos-virtio-test.img dist/nvme-test.img dist/virtio-test.img dist/boot-preview.ppm dist/boot-preview.png dist/kiosk-preview.ppm dist/kiosk-preview.png /tmp/wmos-mon.sock /tmp/wmos-mcu.sock /tmp/wmos-mcu.ready
 
-echo "=== [1/3] Verifying dist/wmos.iso in QEMU Legacy BIOS mode ==="
+echo "=== [1/4] Verifying dist/wmos.iso in QEMU Legacy BIOS mode ==="
 set +e
 timeout 18s qemu-system-x86_64 \
     -M q35 \
@@ -34,7 +34,7 @@ if [[ ${bios_rc} -ne 0 && ${bios_rc} -ne 124 ]]; then
     exit 1
 fi
 
-echo "=== [2/3] Verifying dist/wmos.iso + FAT32 + e1000 + IoT Hub (HTTP/MQTT/UDP/COM2 MCU) in QEMU UEFI (OVMF) Boot #1 ==="
+echo "=== [2/4] Verifying dist/wmos.iso + SMP 4-Core + NVMe + VirtIO-Blk + FAT32 + e1000 + TLS 1.3 + IoT Hub in QEMU UEFI (OVMF) Boot #1 ==="
 OVMF_CANDIDATES=(
     "/usr/share/OVMF/OVMF_CODE_4M.fd"
     "/usr/share/OVMF/OVMF_CODE.fd"
@@ -57,6 +57,8 @@ fi
 echo "Using OVMF firmware: ${OVMF_CODE}"
 
 cp dist/wmos.img dist/wmos-persist-test.img
+dd if=/dev/zero of=dist/nvme-test.img bs=1M count=4 status=none
+dd if=/dev/zero of=dist/virtio-test.img bs=1M count=4 status=none
 
 QEMU_PID=""
 MOCK_PID=""
@@ -79,7 +81,7 @@ stop_qemu() {
 cleanup_all() {
     stop_qemu
     stop_mock
-    rm -f dist/wmos-persist-test.img /tmp/wmos-tls.key /tmp/wmos-tls.crt
+    rm -f dist/wmos-persist-test.img dist/wmos-virtio-test.img dist/nvme-test.img dist/virtio-test.img /tmp/wmos-tls.key /tmp/wmos-tls.crt
 }
 trap cleanup_all EXIT
 
@@ -561,23 +563,23 @@ def run_https_server() -> None:
                 req_path = parts[1] if len(parts) >= 2 else "/"
                 if req_path == "/secure.html":
                     body = (
-                        b"<!doctype html><html><head><title>WMOS v18.0.0 HTTPS + QuickJS ES2023</title></head><body>"
-                        b"<h1>WMOS v18.0.0 Commercial HTTPS (TLS 1.3)</h1>"
-                        b"<p>Encrypted end-to-end via RFC 8446 TLS 1.3 (X25519 + AEAD) with Ring-3 QuickJS ES2023.</p>"
+                        b"<!doctype html><html><head><title>WMOS v19.0.0 HTTPS + QuickJS ES2023</title></head><body>"
+                        b"<h1>WMOS v19.0.0 Commercial SMP HTTPS (TLS 1.3)</h1>"
+                        b"<p>Encrypted end-to-end via RFC 8446 TLS 1.3 (X25519 + AEAD) on 4-Core x86_64 SMP + QuickJS ES2023.</p>"
                         b"<script>"
                         b"const vals = [2, 3, 4].map(n => n * n);"
                         b"document.write('TLS1.3+SSE2 sqrt(2)=' + Math.sqrt(2).toFixed(6) + ' squares=' + JSON.stringify(vals));"
                         b"document.getElementById('engine').innerText = WMOS.engine + ' @ ' + new Date().toISOString().slice(0, 10);"
                         b"</script>"
                         b"<hr>"
-                        b"<h3>Commercial Security + Persistent FAT32 LFN</h3>"
-                        b"<p>PBKDF2-HMAC-SHA256 multi-user auth, Sequoia Lock Screen, nested FAT32 LFN, and QQ LAN/WAN.</p>"
-                        b"<pre>curl https://wmos.test:18443/api/status | tls inspect wmos.test 18443</pre>"
+                        b"<h3>Commercial SMP + NVMe/VirtIO + Persistent FAT32 LFN</h3>"
+                        b"<p>ACPI MADT/APIC SMP, PIT Preemption, NVMe 1.4 & VirtIO 1.0 Cloud Ready, PBKDF2 Auth, and QQ LAN/WAN.</p>"
+                        b"<pre>lscpu | smp bench | blktest nvme | curl https://wmos.test:18443/api/status</pre>"
                         b"</body></html>"
                     )
                     ctype = "text/html; charset=utf-8"
                 else:
-                    body = b'{"status":"ok","tls":"1.3","os":"WMOS v18.0.0"}\n'
+                    body = b'{"status":"ok","tls":"1.3","os":"WMOS v19.0.0"}\n'
                     ctype = "application/json"
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
@@ -605,9 +607,14 @@ sleep 0.2
 qemu-system-x86_64 \
     -M q35 \
     -m 256M \
+    -smp 4 \
     -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}" \
     -cdrom dist/wmos.iso \
     -drive "file=dist/wmos-persist-test.img,format=raw" \
+    -drive "file=dist/nvme-test.img,format=raw,if=none,id=nv0" \
+    -device "nvme,drive=nv0,serial=WMOSNVME01" \
+    -drive "file=dist/virtio-test.img,format=raw,if=none,id=vb0" \
+    -device "virtio-blk-pci,drive=vb0" \
     -netdev user,id=net0 \
     -device e1000,netdev=net0 \
     -vga std \
@@ -723,8 +730,14 @@ if os.path.exists(sock_path):
 
         for cmd in (
             "lspci",
+            "lscpu",
+            "smp bench",
+            "sched",
             "ps",
             "disks",
+            "blktest nvme",
+            "blktest virtio",
+            "blktest ahci",
             "cat /disk/boot/limine/limine.conf",
             "write demo.txt hello",
             "cat demo.txt",
@@ -989,6 +1002,12 @@ if os.path.exists(sock_path):
                         and "[wmos] https get ok status=200 url=https://wmos.test:18443/api/status" in content
                         and "[wmos] chrome https ok url=https://wmos.test:18443/secure.html" in content
                         and "[wmos] chrome js ok exit=0" in content
+                        and "[wmos] lscpu online=4/4" in content
+                        and "[wmos] smp bench ok cpus=4 workers=3" in content
+                        and "[wmos] sched status preempt=true" in content
+                        and "[wmos] blktest nvme ok" in content
+                        and "[wmos] blktest virtio-blk ok" in content
+                        and "[wmos] blktest ahci ok" in content
                     ):
                         break
             time.sleep(0.1)
@@ -1181,6 +1200,8 @@ assert_log() {
         "[wmos] vmm self-test ok"
         "[wmos] heap ok"
         "[wmos] heap self-test ok"
+        "[wmos] acpi madt ok"
+        "[wmos] apic ok"
         "[wmos] sha256 self-test ok"
         "[wmos] crypto tls13 selftest ok"
         "[wmos] rtc ok"
@@ -1204,9 +1225,11 @@ assert_log() {
         "[wmos] iot hub ok"
         "[wmos] pit+ps2 ok"
         "[wmos] mouse wheel="
+        "[wmos] smp ok"
         "[wmos] fb="
         "[wmos] fb double-buffer ok"
         "[wmos] desktop rendered"
+        "[wmos] sched preempt ok"
         "[wmos] ready"
     )
     for marker in "${required_markers[@]}"; do
@@ -1221,14 +1244,23 @@ assert_log "dist/qemu-bios.log" "BIOS"
 assert_log "dist/qemu-uefi.log" "UEFI"
 
 for uefi_marker in \
+    "[wmos] smp ok cpus=4/4" \
     "[wmos] ahci ok disks=1" \
+    "[wmos] nvme ok" \
+    "[wmos] virtio-blk ok" \
     "[wmos] disk fat32 ok" \
     "[wmos] e1000 ok mac=" \
     "[wmos] net ok ip=10.0.2.15" \
     "[wmos] mouse active" \
     "[wmos] cmd: lspci" \
+    "[wmos] lscpu online=4/4" \
+    "[wmos] smp bench ok cpus=4 workers=3" \
+    "[wmos] sched status preempt=true" \
     "[wmos] cmd: ps" \
     "[wmos] cmd: disks" \
+    "[wmos] blktest nvme ok" \
+    "[wmos] blktest virtio-blk ok" \
+    "[wmos] blktest ahci ok" \
     "[wmos] cmd: cat /disk/boot/limine/limine.conf" \
     "[wmos] fs cat disk/boot/limine/limine.conf ok" \
     "[wmos] cmd: write demo.txt hello" \
@@ -1355,6 +1387,11 @@ do
     fi
 done
 
+if grep -qE "\[wmos\] sched status preempt=true switches=[0-9]+ preempts=0$" "dist/qemu-uefi.log"; then
+    echo "ERROR: Hardware timer preemption reported 0 preemptions in UEFI Boot #1" >&2
+    exit 1
+fi
+
 echo "--- Mock IoT Hub log (dist/iot-mock.log) ---"
 if [[ ! -f "dist/iot-mock.log" ]]; then
     echo "ERROR: dist/iot-mock.log missing" >&2
@@ -1407,7 +1444,7 @@ if ! echo "${mtype_users}" | grep -qF "alice:1001:1001:user:"; then
     exit 1
 fi
 
-echo "=== [3/3] Verifying cold reboot persistence + live HTTP :8080 + Python Agent SDK in QEMU UEFI (OVMF) Boot #2 ==="
+echo "=== [3/4] Verifying cold reboot persistence + live HTTP :8080 + Python Agent SDK in QEMU UEFI (OVMF) Boot #2 ==="
 qemu-system-x86_64 \
     -M q35 \
     -m 256M \
@@ -1519,9 +1556,146 @@ fi
 
 stop_qemu
 rm -f dist/wmos-persist-test.img
+
+echo "=== [4/4] Verifying Cloud/KVM VirtIO-Only Boot (SMP 2-Core + VirtIO-Blk FAT32 + VirtIO-Net DHCP/ICMP, Zero AHCI/e1000) ==="
+cp dist/wmos.img dist/wmos-virtio-test.img
+qemu-system-x86_64 \
+    -M q35 \
+    -m 256M \
+    -smp 2 \
+    -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}" \
+    -cdrom dist/wmos.iso \
+    -drive "file=dist/wmos-virtio-test.img,format=raw,if=none,id=vroot" \
+    -device "virtio-blk-pci,drive=vroot" \
+    -netdev user,id=vnet0 \
+    -device "virtio-net-pci,netdev=vnet0" \
+    -vga std \
+    -display none \
+    -serial file:dist/qemu-virtio.log \
+    -monitor unix:/tmp/wmos-mon.sock,server,nowait \
+    -no-reboot \
+    -no-shutdown &
+QEMU_PID=$!
+
+virtio_ready=0
+for _ in $(seq 1 60); do
+    if [[ -f dist/qemu-virtio.log ]] && grep -qF "[wmos] ready" dist/qemu-virtio.log; then
+        virtio_ready=1
+        break
+    fi
+    if ! kill -0 "${QEMU_PID}" 2>/dev/null; then
+        break
+    fi
+    sleep 0.25
+done
+
+if [[ ${virtio_ready} -eq 1 ]]; then
+    sleep 0.3
+    python3 - <<'PY' || true
+import os
+import socket
+import time
+
+sock_path = "/tmp/wmos-mon.sock"
+log_path = "dist/qemu-virtio.log"
+
+def recv_until_prompt(sock: socket.socket, timeout: float = 2.0) -> None:
+    deadline = time.monotonic() + timeout
+    buf = b""
+    while time.monotonic() < deadline:
+        try:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+            if b"(qemu)" in buf:
+                break
+        except OSError:
+            break
+
+def send_mon(sock: socket.socket, cmd: bytes) -> None:
+    sock.sendall(cmd + b"\n")
+    recv_until_prompt(sock, timeout=2.0)
+
+def map_key(ch: str) -> bytes:
+    if "a" <= ch <= "z" or "0" <= ch <= "9":
+        return ch.encode("ascii")
+    if "A" <= ch <= "Z":
+        return b"shift-" + ch.lower().encode("ascii")
+    if ch == " ":
+        return b"spc"
+    if ch == ".":
+        return b"dot"
+    if ch == "/":
+        return b"slash"
+    if ch == "-":
+        return b"minus"
+    if ch == "_":
+        return b"shift-minus"
+    raise ValueError(f"Unsupported key character: {ch!r}")
+
+if os.path.exists(sock_path):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(2.0)
+        s.connect(sock_path)
+        time.sleep(0.2)
+        recv_until_prompt(s, timeout=1.0)
+
+        for cmd in (
+            "disks",
+            "ifconfig",
+            "dhcp",
+            "ping -c 2 10.0.2.2",
+            "cat /disk/boot/limine/limine.conf",
+            "smp bench",
+        ):
+            for ch in cmd:
+                send_mon(s, b"sendkey " + map_key(ch))
+                time.sleep(0.07)
+            send_mon(s, b"sendkey ret")
+            time.sleep(0.15)
+
+        deadline = time.monotonic() + 12.0
+        while time.monotonic() < deadline:
+            if os.path.exists(log_path):
+                with open(log_path, "r", encoding="utf-8", errors="replace") as lf:
+                    content = lf.read()
+                    if (
+                        "[wmos] dhcp ok ip=10.0.2.15" in content
+                        and "[wmos] ping 10.0.2.2 ok" in content
+                        and "[wmos] fs cat disk/boot/limine/limine.conf ok" in content
+                        and "[wmos] smp bench ok cpus=2 workers=1" in content
+                    ):
+                        break
+            time.sleep(0.15)
+PY
+fi
+
+stop_qemu
+rm -f dist/wmos-virtio-test.img dist/nvme-test.img dist/virtio-test.img
 trap - EXIT
 
 assert_log "dist/qemu-uefi-reboot.log" "UEFI-Reboot"
+assert_log "dist/qemu-virtio.log" "UEFI-VirtIO-Cloud"
+for virtio_marker in \
+    "[wmos] ahci ok disks=0" \
+    "[wmos] virtio-blk ok" \
+    "bus=virtio-blk" \
+    "[wmos] disk fat32 ok" \
+    "[wmos] virtio-net ok mac=" \
+    "driver=virtio-net" \
+    "[wmos] net ok ip=10.0.2.15" \
+    "[wmos] smp ok cpus=2/2" \
+    "[wmos] dhcp ok ip=10.0.2.15" \
+    "[wmos] ping 10.0.2.2 ok" \
+    "[wmos] fs cat disk/boot/limine/limine.conf ok" \
+    "[wmos] smp bench ok cpus=2 workers=1"
+do
+    if ! grep -qF "${virtio_marker}" "dist/qemu-virtio.log"; then
+        echo "ERROR: Cloud/KVM VirtIO-only log missing marker: ${virtio_marker}" >&2
+        exit 1
+    fi
+done
 for reboot_marker in \
     "[wmos] fs cat disk/persist.txt ok" \
     "[wmos] fs cat disk/projects/commercial_note.txt ok" \
@@ -1547,11 +1721,12 @@ do
 done
 
 echo "=== Verification Summary ==="
-echo "BIOS log: PASSED (all 36 required markers present, no PANIC/EXCEPTION)"
-echo "UEFI Boot #1 log: PASSED (all 36 + TLS 1.3 HTTPS + PBKDF2 Auth/Lock + FAT32 nested LFN + Ring-3 QuickJS ES2023 + Chrome HTTPS <script> + QQ-LAN-WAN + DNS/Ping/Telnet + 4K/CJK/Kiosk markers present)"
+echo "BIOS log: PASSED (all 40 required markers present, no PANIC/EXCEPTION)"
+echo "UEFI Boot #1 log: PASSED (all 40 + 4-Core SMP/IPI + PIT Preemption + NVMe 1.4/VirtIO-Blk DMA + TLS 1.3 HTTPS + PBKDF2 Auth/Lock + FAT32 LFN + Ring-3 QuickJS ES2023 + Chrome HTTPS + QQ-LAN-WAN + 4K/CJK/Kiosk markers present)"
 echo "Mock IoT Hub log: PASSED (TLS 1.3 HTTPS /api/status & /secure.html, HTTP, DNS A, Telnet RFC-854, QQ LAN UDP :19999 & WAN TCP :19998, MQTT, UDP, MCU, Modbus FC03/FC06, OTA ELF, Fleet signage verified)"
 echo "mtools check: PASSED (::/PERSIST.TXT + nested VFAT LFN ::/projects/commercial_note.txt + ::/users.cfg verified)"
 echo "UEFI Boot #2 (cold reboot + hostfwd :18080 -> :8080 + Python Agent SDK): PASSED (tier=PRO & FAT32 LFN persisted, all SDK smoke tests PASSED)"
+echo "UEFI Boot #3 (Cloud/KVM VirtIO-Only, 2-Core SMP, VirtIO-Blk FAT32 + VirtIO-Net DHCP/ICMP, Zero AHCI/e1000): PASSED"
 if [[ ! -f dist/boot-preview.png || ! -f dist/kiosk-preview.png ]]; then
     echo "ERROR: Expected dist/boot-preview.png and dist/kiosk-preview.png to be generated" >&2
     exit 1

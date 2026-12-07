@@ -1,4 +1,4 @@
-# WMOS (`v18.0.0`) 系统设计与架构文档
+# WMOS (`v19.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v18.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 微内核**商用级桌面工作站与边缘安全操作系统**（内置 **纯 Rust `#![no_std]` 商业密码学套件与原生 RFC 8446 TLS 1.3 / HTTPS 加密栈（`X25519` + `ChaCha20-Poly1305` / `AES-128-GCM` + `HMAC`/`HKDF`/`PBKDF2-SHA256` + X.509 DER 解析与证书指纹钉扎）**、**PBKDF2 多用户认证/RBAC/安全审计与 macOS Sequoia 毛玻璃锁屏**、**支持任意多层子目录与 VFAT 长文件名（LFN）的持久化 FAT32 文件系统**、**硬件隔离 Ring-3 真实官方 QuickJS ES2023 JavaScript 引擎 `/disk/bin/qjs.elf`（支持 Chrome HTTPS/HTTP 页内 `<script>` 实时执行与 `js`/`qjs`/`node` 命令）**、**QQ 风格局域网 UDP `:19999` + 广域网 TCP `:19998` 实时聊天软件 `WMOS QQ`（`企鹅聊`）**、原生 macOS Chrome 风格网页/4K 相片浏览器、共享 RFC-1035 DNS 与域名/IP 版 `ping`/`telnet`/`nslookup`/`curl`/`https`/`tls`、Linux/macOS/Windows 跨平台软件安装兼容、7 格式 4K UHD 相片壁纸引擎、Apple macOS Sequoia 毛玻璃合成器与 Squircle 图标库、12×12 中文点阵与拼音输入法，以及 `127` 条跨生态 POSIX 命令）。
+**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v19.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 多核微内核**商用级多核工作站、云服务器与边缘安全操作系统**（内置 **ACPI MADT 解析 + Local/IO APIC + Limine 多核 SMP 唤醒与硬件 IPI 并行计算线程池**、**PIT IRQ0 硬件定时器优先级抢占调度器**、**统一块设备与网卡抽象（原生 PCIe NVMe 1.4 SSD、VirtIO 1.0 Modern PCI Block/Net 与 AHCI/e1000，支持 AWS/GCP/阿里云/KVM 直接启动）**、**纯 Rust `#![no_std]` 商业密码学套件与原生 RFC 8446 TLS 1.3 / HTTPS 加密栈**、**PBKDF2 多用户认证/RBAC/安全审计与 macOS Sequoia 毛玻璃锁屏**、**支持任意多层子目录与 VFAT 长文件名（LFN）的持久化 FAT32 文件系统**、**硬件隔离 Ring-3 真实官方 QuickJS ES2023 JavaScript 引擎 `/disk/bin/qjs.elf`**、**QQ 风格局域网 UDP `:19999` + 广域网 TCP `:19998` 实时聊天软件 `WMOS QQ`（`企鹅聊`）**、原生 macOS Chrome 风格网页/4K 相片浏览器、Linux/macOS/Windows 跨平台软件安装兼容、7 格式 4K UHD 相片壁纸引擎、Apple macOS Sequoia 毛玻璃合成器与 Squircle 图标库、12×12 中文点阵（`944` 字模）与拼音输入法，以及 `131` 条跨生态 POSIX 命令）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -27,12 +27,12 @@
 flowchart TD
     Boot["Limine v10 Bootloader\n(BIOS / UEFI)"] --> Entry["kmain\nkernel/src/main.rs"]
     Entry --> BootInfo["BootSummary / FramebufferInfo\nkernel/src/boot_info.rs"]
-    Entry --> Arch["Arch Layer\ngdt / idt / syscall(SandboxPolicy) / serial(COM1+COM2) / pic / pit / rtc"]
+    Entry --> Arch["Arch Layer\ngdt / idt(IRQ0+APIC64/65/255) / acpi(MADT) / apic(LAPIC+IOAPIC) / smp(AP Pool) / syscall / serial(COM1+COM2) / pic / pit / rtc"]
     Entry --> Mem["Memory Layer\npmm / vmm (UserAddressSpace) / heap"]
     Entry --> Crypto["Crypto & Auth Layer\nSHA-256 / HMAC-HKDF-PBKDF2 / X25519 / ChaCha20-Poly1305 / AES-128-GCM / X.509 / auth"]
-    Entry --> Drivers["Drivers Layer\npci / ahci (SATA RW) / e1000 (NIC DMA) / ps2 / kbd / mouse"]
+    Entry --> Drivers["Drivers Layer\npci / block(ahci + nvme + virtio_blk) / nic(e1000 + virtio_net) / virtio / ps2 / kbd / mouse"]
     Entry --> FS["Storage Layer\nRAMFS(Snapshot) + FAT32 Nested Subdirs & VFAT LFN /disk/ (kernel/src/fs/{mod,fat32}.rs)"]
-    Entry --> Task["RTOS Scheduler & WDT\nkernel/src/task/mod.rs (Priority + Watchdog)"]
+    Entry --> Task["Preemptive RTOS Scheduler & WDT\nkernel/src/task/mod.rs (PIT IRQ0 Priority-Weighted Preempt + Watchdog)"]
     Entry --> Net["Network, TLS 1.3 & Chat/HTTP Layer\nARP / DHCP / DNS / ICMP / UDP(LAN QQ :19999) / TCP / RFC 8446 TLS 1.3 (HTTPS) / WAN QQ :19998 / Telnet / httpd :8080"]
     Entry --> License["License & Appliance Engine\nkernel/src/license/mod.rs"]
     Entry --> Sandbox["AI Agent Sandbox & Audit\nkernel/src/sandbox/mod.rs"]
@@ -64,13 +64,13 @@ flowchart TD
     Task --> Loop
     Loop --> Desktop["DesktopState\nkernel/src/gfx/desktop.rs"]
     Desktop --> FB["Double-Buffered 4K Glass Compositor & Photo Codecs\nkernel/src/gfx/{fb,color,jpeg,gif,png,icons}.rs (Alpha/Blur/4x4 AA/4K)"]
-    Desktop --> CJK["12x12 CJK Font (936 glyphs) + i18n + Pinyin IME\nkernel/src/gfx/{font,font_cjk,i18n,ime}.rs"]
+    Desktop --> CJK["12x12 CJK Font (944 glyphs) + i18n + Pinyin IME\nkernel/src/gfx/{font,font_cjk,i18n,ime}.rs"]
     Desktop --> Wallpaper["4K Multi-Format Photo Wallpaper Engine\nkernel/src/gfx/wallpaper.rs (JPEG/PNG/GIF/BMP/TGA/PPM + /disk/wall.cfg)"]
     Desktop --> Shortcuts["Desktop Icons & .lnk/.desktop Shortcuts\nkernel/src/gfx/shortcuts.rs (/home/wmos/Desktop + /disk/desk.cfg)"]
     Desktop --> Plugin["Pluggable UI Shell Plugins\nkernel/src/gfx/plugin.rs (macOS 11-icon Dock/Classic/Terminal/Kiosk)"]
     Desktop --> Kiosk["Full-Screen Kiosk View\nkernel/src/gfx/kiosk.rs"]
     Desktop --> Apps["11 GUI Apps + WMOS QQ + Chrome + Control Center + Launchpad\napps.rs & browser.rs & chat.rs (Finder / TextEdit / Calc / Paint / Store / Settings / IoT / Chrome / QQ)"]
-    Desktop --> Shell["Cross-OS POSIX TerminalState\nkernel/src/shell.rs (117 cmds: js/qjs/node/qq/ping/telnet/nslookup/dns/winget/chrome)"]
+    Desktop --> Shell["Cross-OS POSIX TerminalState\nkernel/src/shell.rs (131 cmds: lscpu/smp/sched/blktest/curl/https/tls/auth/js/qq/ping/telnet/chrome)"]
     Kiosk --> IoT
     Kiosk --> Task
     Kiosk --> FS
@@ -150,8 +150,8 @@ flowchart TD
 | [kernel/src/crypto/x509.rs](../kernel/src/crypto/x509.rs) | ASN.1 DER X.509 叶子证书解析器（提取 Subject CN、Issuer CN、SAN DNS、有效期时间戳、SHA-256 指纹与通配符域名/RTC 有效期校验） |
 | [kernel/src/ota/mod.rs](../kernel/src/ota/mod.rs) | 自验签 HTTP OTA 下载引擎（`OtaResult`、`pull_verified`） |
 | [kernel/src/pkg/mod.rs](../kernel/src/pkg/mod.rs) | 跨平台应用包管理器（`10` 款 `CATALOG` 应用含 `google-chrome` 与 `wmos-qq`、支持 `/Applications/<Name>.app` + `/usr/share/applications/<id>.desktop` + `/Program Files/Google/Chrome/chrome.exe`、`/disk/apps.cfg` 持久化与 `.deb`/`.dmg`/`.pkg`/`.desktop`/`.AppImage`/`.exe`/`.msi` 安装） |
-| [kernel/src/shell.rs](../kernel/src/shell.rs) | 跨平台 POSIX `TerminalState`（管道/重定向/链式执行/`curl`/`https`/`tls` 原生 TLS 1.3、`useradd`/`userdel`/`passwd`/`su`/`sudo`/`lock`/`audit` 多用户认证、`js`/`qjs`/`node` Ring-3 ES2023、`qq`/`chat`、`ping`/`telnet`/`nslookup`/`dns`/`http` 共 `127` 条命令、动态用户提示符与 `ShellAction::LockScreen`） |
-| [kernel/src/task/mod.rs](../kernel/src/task/mod.rs) | 3 任务 RTOS 优先级调度器（`TaskPriority`）、`global_asm!` 上下文切换与软件看门狗（`WdtStats`、`wdt_kick`） |
+| [kernel/src/shell.rs](../kernel/src/shell.rs) | 跨平台 POSIX `TerminalState`（管道/重定向/链式执行/`lscpu`/`smp`/`sched`/`blktest` 多核与硬件检验、`curl`/`https`/`tls` 原生 TLS 1.3、`useradd`/`userdel`/`passwd`/`su`/`sudo`/`lock`/`audit` 多用户认证、`js`/`qjs`/`node` Ring-3 ES2023、`qq`/`chat`、`ping`/`telnet`/`nslookup`/`dns`/`http` 共 `131` 条命令、动态用户提示符与 `ShellAction::LockScreen`） |
+| [kernel/src/task/mod.rs](../kernel/src/task/mod.rs) | 3 任务硬件定时器优先级抢占调度器（`TaskPriority::{Critical=60ms, Normal=30ms, Idle=10ms}`、`on_timer_irq`、`set_preempt_enabled`、`PreemptStats`）、`global_asm!` 上下文切换与软件看门狗（`WdtStats`、`wdt_kick`） |
 | [kernel/src/user/mod.rs](../kernel/src/user/mod.rs) | 用户态子系统导出：`elf`、`js` |
 | [kernel/src/user/elf.rs](../kernel/src/user/elf.rs) | ELF64 `ET_EXEC` 加载器、`UserAddressSpace` 隔离、256 KiB 用户栈、Linux System V `argc`/`argv`/`envp`/`auxv` 栈构造与 `run_elf_with_io` / `run_elf_sandboxed` |
 | [kernel/src/user/js.rs](../kernel/src/user/js.rs) | Ring-3 QuickJS ES2023 调度服务（加载 `/disk/bin/qjs.elf`，提供 `version`/`eval_expr`/`eval_file`/`eval_dom_script` 供终端与 Chrome 调用） |
@@ -164,23 +164,32 @@ flowchart TD
 | [kernel/src/iot/fleet.rs](../kernel/src/iot/fleet.rs) | `FleetSignage` 远程数字标牌公告存储与 HTTP 同步（`init`、`snapshot`、`sync`） |
 | [kernel/src/fs/mod.rs](../kernel/src/fs/mod.rs) | 统一文件系统层：RAMFS 树形目录（`RAMDIRS`/`mkdir`/`rmdir`/`remove_tree`/`copy`/`rename`、`.Trash` 移入/还原/清空与快照钩子）、FAT32 `/disk/` 多层子目录与 VFAT LFN 持久化读写及 Kiosk 只读锁 |
 | [kernel/src/fs/fat32.rs](../kernel/src/fs/fat32.rs) | GPT (`EFI PART`, `ef00`) 与 FAT32 BPB/簇链/目录索引（`dirs` + `files`）、`mkdir_path`（自动写 `.`/`..` 项）、`write_path`/`delete_path` 自动 VFAT `0x0F` 长文件名（LFN）生成与回收驱动 |
-| [kernel/src/arch/mod.rs](../kernel/src/arch/mod.rs) | 架构层导出：`cpu`、`gdt`、`idt`、`io`、`pic`、`pit`、`rtc`、`serial`、`syscall` |
+| [kernel/src/arch/mod.rs](../kernel/src/arch/mod.rs) | 架构层导出：`acpi`、`apic`、`cpu`、`gdt`、`idt`、`io`、`pic`、`pit`、`rtc`、`serial`、`smp`、`syscall` |
+| [kernel/src/arch/acpi.rs](../kernel/src/arch/acpi.rs) | ACPI RSDP（v1 RSDT / v2 XSDT）与 MADT（`"APIC"`）解析器，提取 CPU Local APIC、I/O APIC 与 IRQ 重映射（ISO）拓扑 |
+| [kernel/src/arch/apic.rs](../kernel/src/arch/apic.rs) | xAPIC MMIO（`0xFFFF_B002_0000_0000`）本地控制器与 IOAPIC（`0xFFFF_B003_0000_0000`）探测、PIT 校准定时器、周期中断（Vector `64`）与硬件 IPI 发送（Vector `65`） |
+| [kernel/src/arch/smp.rs](../kernel/src/arch/smp.rs) | Limine `MpResponse` 多核 AP 唤醒（最多 `MAX_CPUS = 16`）、CR3/GDT/IDT/APIC 同步、每核滴答/IPI 统计与无锁 SHA-256 并行计算线程池（`parallel_benchmark`） |
 | [kernel/src/arch/io.rs](../kernel/src/arch/io.rs) | 端口 I/O：`inb`、`outb`、`inw`、`outw`、`inl`、`outl` 与 `io_wait` |
 | [kernel/src/arch/cpu.rs](../kernel/src/arch/cpu.rs) | `cli`、`sti`、`hlt`、`sti_and_hlt`、`halt_loop`、`rdtsc`、`read_cr3`、`invlpg`、`reboot`、`shutdown` |
 | [kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs) | COM1 (`0x3F8`) 内核串口日志与 COM2 (`0x2F8`) 115200 8N1 外部 MCU 行通信驱动 |
-| [kernel/src/arch/gdt.rs](../kernel/src/arch/gdt.rs) | 7 项 64 位 GDT（含 `USER_DS`/`USER_CS`）、`Tss`、`TSS_RSP0_STACK` 与 `DOUBLE_FAULT_STACK`（IST1） |
+| [kernel/src/arch/gdt.rs](../kernel/src/arch/gdt.rs) | 7 项 64 位 GDT（含 `USER_DS`/`USER_CS`）、`Tss`、`TSS_RSP0_STACK`、`DOUBLE_FAULT_STACK`（IST1）与 AP 核心安全加载函数 `load_ap_gdt()` |
 | [kernel/src/arch/pic.rs](../kernel/src/arch/pic.rs) | 双 8259 PIC 重映射（`0x20`/`0x28`）、IRQ 掩码配置与 `send_eoi` |
 | [kernel/src/arch/pit.rs](../kernel/src/arch/pit.rs) | 8254 PIT 通道 0（100 Hz）全局滴答计数 |
 | [kernel/src/arch/rtc.rs](../kernel/src/arch/rtc.rs) | CMOS (`0x70`/`0x71`) 实时时钟 `RtcDateTime` 读取、BCD/12h 解码与纯整数 `unix_timestamp()`（供 Ring-3 `clock_gettime`） |
-| [kernel/src/arch/idt.rs](../kernel/src/arch/idt.rs) | 256 项 IDT、`global_asm!` 中断桩、`isr_dispatch` 与 CPL=3 用户态异常隔离恢复（含 `CR2` 缺页地址诊断） |
+| [kernel/src/arch/idt.rs](../kernel/src/arch/idt.rs) | 256 项 IDT、`global_asm!` 52 项中断桩（含 PIT IRQ0 抢占钩子及 APIC 向量 `64`/`65`/`255`）、`load_idtr()`、`isr_dispatch` 与 CPL=3 用户态异常隔离恢复 |
 | [kernel/src/arch/syscall.rs](../kernel/src/arch/syscall.rs) | Ring-3 FPU/SSE2 使能（`CR0`/`CR4`/`fninit`/`ldmxcsr`）、32 KiB `SYSCALL_STACK`、6 参 `SyscallRegs` 与 ~35 项 Linux/`musl` 系统调用（`brk`/`mmap`/`mremap`/`arch_prctl`/`writev`/`clock_gettime`/`getrandom` 等） |
 | [kernel/src/mem/mod.rs](../kernel/src/mem/mod.rs) | 内存管理导出：`heap`、`pmm`、`vmm` |
 | [kernel/src/mem/pmm.rs](../kernel/src/mem/pmm.rs) | 128 KiB 物理页帧位图分配器（最高 4 GiB）与 `PmmStats` |
 | [kernel/src/mem/vmm.rs](../kernel/src/mem/vmm.rs) | 4 级页表映射/解映射、`USER_ACCESSIBLE`、`UserAddressSpace` 隔离与自检 |
 | [kernel/src/mem/heap.rs](../kernel/src/mem/heap.rs) | `HEAP_START` 内核堆映射、`#[global_allocator]` 与自检 |
-| [kernel/src/drivers/mod.rs](../kernel/src/drivers/mod.rs) | 设备驱动导出：`ahci`、`e1000`、`keyboard`、`mouse`、`pci`、`ps2` |
-| [kernel/src/drivers/pci.rs](../kernel/src/drivers/pci.rs) | PCI 配置空间（`0xCF8`/`0xCFC`）总线 `0..=7` 设备枚举（含 `bar0`/`bar5`）与厂商/类别映射 |
+| [kernel/src/drivers/mod.rs](../kernel/src/drivers/mod.rs) | 设备驱动导出：`ahci`、`block`、`e1000`、`keyboard`、`mouse`、`nic`、`nvme`、`pci`、`ps2`、`virtio`、`virtio_blk`、`virtio_net` |
+| [kernel/src/drivers/pci.rs](../kernel/src/drivers/pci.rs) | PCI 配置空间（`0xCF8`/`0xCFC`）总线 `0..=7` 枚举、`read_u8`/`read_u16`/`read_bar64` 64 位 BAR 解析与 `enable_mem_and_bus_master` |
+| [kernel/src/drivers/block.rs](../kernel/src/drivers/block.rs) | 统一商业块存储抽象层：自动探测 AHCI / NVMe 1.4 / VirtIO-Blk，择优挂载 GPT/FAT32 `/disk/` 并提供按总线 DMA 自检 `test_bus`（`blktest`） |
+| [kernel/src/drivers/nic.rs](../kernel/src/drivers/nic.rs) | 统一商业以太网卡抽象层：自动路由 `net/` 至 Intel `e1000` 或云主机 `virtio-net` |
 | [kernel/src/drivers/ahci.rs](../kernel/src/drivers/ahci.rs) | AHCI SATA 控制器 DMA 读写驱动（`IDENTIFY 0xEC`、`READ_DMA_EXT 0x25`、`WRITE_DMA_EXT 0x35`、`FLUSH_CACHE_EXT 0xEA`） |
+| [kernel/src/drivers/nvme.rs](../kernel/src/drivers/nvme.rs) | PCIe NVMe 1.4 固态硬盘驱动（`0xFFFF_B004_0000_0000`、Admin Identify Controller/NS1、I/O SQ1/CQ1 与同步 DMA 读/写/刷盘） |
+| [kernel/src/drivers/virtio.rs](../kernel/src/drivers/virtio.rs) | VirtIO 1.0 Modern PCI（`cap_id = 0x09`）MMIO 能力解析、特征协商与 Split Virtqueue 引擎 |
+| [kernel/src/drivers/virtio_blk.rs](../kernel/src/drivers/virtio_blk.rs) | VirtIO 1.0 PCI 块存储驱动（`0x1AF4:0x1001/0x1042`，`0xFFFF_B005_0000_0000`，支持 DMA 读/写/Flush 与直接挂载云主机 FAT32） |
+| [kernel/src/drivers/virtio_net.rs](../kernel/src/drivers/virtio_net.rs) | VirtIO 1.0 PCI 网络驱动（`0x1AF4:0x1000/0x1041`，`0xFFFF_B006_0000_0000`，12 字节 `virtio_net_hdr_v1` + 16 槽 RX/TX 环） |
 | [kernel/src/drivers/e1000.rs](../kernel/src/drivers/e1000.rs) | Intel e1000/e1000e NIC DMA 驱动（MMIO 128 KiB、16 槽 RX/TX 环与 `NicInfo`） |
 | [kernel/src/drivers/ps2.rs](../kernel/src/drivers/ps2.rs) | 8042 PS/2 双端口控制器初始化与 IntelliMouse 滚轮协议探测（`200/100/80` + `0xF2`） |
 | [kernel/src/drivers/keyboard.rs](../kernel/src/drivers/keyboard.rs) | Set 1 + `0xE0` + `LEFT_CTRL` + `LEFT_ALT` 键盘扫描码解码（含 `F1..F5`/`Ctrl+Space`/`Alt+Tab`/`Home`/`End`/`Delete`/`Ctrl(u8)`）与 512 槽 SPSC 队列 |
@@ -192,7 +201,7 @@ flowchart TD
 | [kernel/src/gfx/color.rs](../kernel/src/gfx/color.rs) | RGBX/BGRX 打包/解包、`blend`/`lerp`/`lighten`/`darken`、Apple Sequoia 碳灰/瓷白 4 套主题（`Theme::{Dark, Light, Ocean, Amber}`）与黑底白边光标色常量 |
 | [kernel/src/gfx/fb.rs](../kernel/src/gfx/fb.rs) | 4K 双缓冲 RAM 帧缓存（`MAX_BACKBUFFER_PIXELS = 8_847_360` + 堆安全余量守护、`resolution_tier()`）、Alpha 混合、4×4 超采样抗锯齿、空心柔化阴影、2-Pass 毛玻璃模糊与定点双线性插值 |
 | [kernel/src/gfx/font.rs](../kernel/src/gfx/font.rs) | 95 字符 `8x8` ASCII 字库及中英变宽测量（`char_width`/`text_width`） |
-| [kernel/src/gfx/font_cjk.rs](../kernel/src/gfx/font_cjk.rs) | [tools/gen_cjk_font.ps1](../tools/gen_cjk_font.ps1) 自动生成的 `12x12` Unicode 汉字与中文标点二分查找点阵字库（`935` 字模） |
+| [kernel/src/gfx/font_cjk.rs](../kernel/src/gfx/font_cjk.rs) | [tools/gen_cjk_font.ps1](../tools/gen_cjk_font.ps1) 自动生成的 `12x12` Unicode 汉字与中文标点二分查找点阵字库（`944` 字模） |
 | [kernel/src/gfx/gif.rs](../kernel/src/gfx/gif.rs) | 纯整数 `#![no_std]` GIF87a/GIF89a LZW 解码器（最高 `4096x4096`，支持交错/非交错）与 `encode_gif_16` / `self_test()` |
 | [kernel/src/gfx/i18n.rs](../kernel/src/gfx/i18n.rs) | `zh_CN.UTF-8` / `en_US.UTF-8` 双语运行期切换与 `/disk/lang.cfg` 持久化 |
 | [kernel/src/gfx/icons.rs](../kernel/src/gfx/icons.rs) | 纯整数 Apple 风格光泽渐变 Squircle 像素图标库（11 大 Dock 应用含 4×4 超采样 4 色 Google Chrome 与红围巾企鹅 QQ、10 款商店软件、Macintosh HD、金属网格废纸篓、Aqua 文件夹与菜单栏微图标） |
@@ -202,7 +211,7 @@ flowchart TD
 | [kernel/src/gfx/wallpaper.rs](../kernel/src/gfx/wallpaper.rs) | 7 格式 4K 相片壁纸引擎（`.jpg`/`.jpeg`/`.png`/`.gif`/`.bmp`/`.tga`/`.ppm`）、默认 `3840x2160` `sequoia_4k.jpg` + `alpine_sunset.jpg` + `ocean_wave.gif`、动态 `target_dims_for`、全屏 `ScreenCache`、`render_preset_swatch` 与 `/disk/wall.cfg` 持久化 |
 | [kernel/src/gfx/shortcuts.rs](../kernel/src/gfx/shortcuts.rs) | 4 个内置系统桌面图标（双语显示）+ `.lnk` / freedesktop `.desktop` 双向快捷方式解析与 `/disk/desk.cfg` 持久化 |
 | [kernel/src/gfx/plugin.rs](../kernel/src/gfx/plugin.rs) | 可插拔 UI 外壳注册表（`APP_COUNT = 11`、`UiShellPlugin`、`26px` 毛玻璃顶栏 + 动态宽度 `macos_menu_layout` + `draw_macos_menubar_only` + 11 图标 4K 自适应毛玻璃 Dock） |
-| [kernel/src/gfx/kiosk.rs](../kernel/src/gfx/kiosk.rs) | 全屏 Kiosk 数字标牌看板视图（`v18.0.0` 深色圆角柔和阴影玻璃卡片、`DISK RO`/`DISK RW` 胶囊徽章、2x 时钟与 Fleet 公告卡） |
+| [kernel/src/gfx/kiosk.rs](../kernel/src/gfx/kiosk.rs) | 全屏 Kiosk 数字标牌看板视图（`v19.0.0` 深色圆角柔和阴影玻璃卡片、`DISK RO`/`DISK RW` 胶囊徽章、2x 时钟与 Fleet 公告卡） |
 | [kernel/src/gfx/ui.rs](../kernel/src/gfx/ui.rs) | `StackBuf<N>`、`Window::draw_themed`（`28px` 渐变高光标题栏、`12x12` 抗锯齿交通灯、多层柔影与右下角缩放手柄）与 `13x19` 黑底白边 macOS `CursorLayer` |
 | [kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs) | 桌面应用：双语 Sequoia `Finder`（4K 相片 Quick Look + 双击安装 `.exe`/`.msi`）、`TextEdit`（拼音 IME）、`CalculatorApp`、`PaintApp`、9 款图标 `AppStoreApp`、`SettingsApp`（4×2 视觉相片壁纸图库）与 `IotApp` |
 | [kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs) | `DesktopState` 11 窗口合成器（含 `#9 Chrome` 与 `#10 WMOS QQ`、macOS Sequoia 毛玻璃锁屏遮罩 `draw_lock_screen_overlay`、终端 `12px` 左边距精修、Bento 控制中心、毛玻璃 Launchpad/Spotlight/右键菜单/通知横幅与高速输入重绘合并） |
@@ -220,7 +229,7 @@ flowchart TD
 
 ### 3.2 Limine 请求、PMM、VMM、Heap 与 MMIO 虚拟地址布局
 
-[kernel/src/main.rs](../kernel/src/main.rs) 注册 4 项 Limine 请求（`BASE_REVISION`、`FRAMEBUFFER_REQUEST`、`MEMORY_MAP_REQUEST`、`HHDM_REQUEST`），`BootSummary::from_limine` 统计 `usable_ram_bytes` 与 `total_ram_bytes`。
+[kernel/src/main.rs](../kernel/src/main.rs) 注册 6 项 Limine 请求（`BASE_REVISION`、`FRAMEBUFFER_REQUEST`、`MEMORY_MAP_REQUEST`、`HHDM_REQUEST`、`RSDP_REQUEST`、`MP_REQUEST`），`BootSummary::from_limine` 统计 `usable_ram_bytes` 与 `total_ram_bytes`。
 
 | 虚拟/物理地址空间 | 用途与容量参数 | 定义位置 |
 | :--- | :--- | :--- |
@@ -232,6 +241,11 @@ flowchart TD
 | `0xffff_a000_0000_0000` (`HEAP_START`, 2 MiB .. 128 MiB) | 内核堆区（`MIN_PAGES = 512` .. `MAX_PAGES = 32768`，按 `free_frames / 3` 安全封顶，映射 `PRESENT \| WRITABLE`） | [kernel/src/mem/heap.rs](../kernel/src/mem/heap.rs) |
 | `0xffff_b000_0000_0000` (`AHCI_MMIO_VIRT`, 2 页 = 8 KiB) | AHCI HBA BAR5 寄存器映射区（`PRESENT \| WRITABLE \| WRITE_THROUGH \| CACHE_DISABLE`） | [kernel/src/drivers/ahci.rs](../kernel/src/drivers/ahci.rs) |
 | `0xffff_b001_0000_0000` (`E1000_MMIO_VIRT`, 32 页 = 128 KiB) | Intel e1000 NIC BAR0 寄存器映射区（`PRESENT \| WRITABLE \| WRITE_THROUGH \| CACHE_DISABLE`） | [kernel/src/drivers/e1000.rs](../kernel/src/drivers/e1000.rs) |
+| `0xffff_b002_0000_0000` (`LAPIC_MMIO_VIRT`, 1 页 = 4 KiB) | Local APIC（xAPIC）MMIO 寄存器映射区（默认物理基址 `0xFEE0_0000`，按 MADT/MSR 映射） | [kernel/src/arch/apic.rs](../kernel/src/arch/apic.rs) |
+| `0xffff_b003_0000_0000` (`IOAPIC_MMIO_VIRT`, 1 页 = 4 KiB) | I/O APIC MMIO 寄存器映射区（探测最大重定向表项 `IOAPICVER`） | [kernel/src/arch/apic.rs](../kernel/src/arch/apic.rs) |
+| `0xffff_b004_0000_0000` (`NVME_MMIO_VIRT`, 4 页 = 16 KiB) | PCIe NVMe 1.4 BAR0 寄存器及 Admin/I/O Doorbell 映射区 | [kernel/src/drivers/nvme.rs](../kernel/src/drivers/nvme.rs) |
+| `0xffff_b005_0000_0000` (`VIRTIO_BLK_MMIO_VIRT`, 最高 16 页 = 64 KiB) | VirtIO 1.0 Modern PCI Block 能力配置与 Notify Doorbell 映射区 | [kernel/src/drivers/virtio_blk.rs](../kernel/src/drivers/virtio_blk.rs) |
+| `0xffff_b006_0000_0000` (`VIRTIO_NET_MMIO_VIRT`, 最高 16 页 = 64 KiB) | VirtIO 1.0 Modern PCI Network 能力配置与 Notify Doorbell 映射区 | [kernel/src/drivers/virtio_net.rs](../kernel/src/drivers/virtio_net.rs) |
 | `0xffff_ffff_8000_0000` | 内核 ELF64 高半核代码/只读数据/数据/BSS 映射基址 | [kernel/linker-x86_64.ld](../kernel/linker-x86_64.ld) |
 
 ---
@@ -255,7 +269,7 @@ sequenceDiagram
     participant UI as "Desktop & Kiosk"
 
     Limine->>KMain: "Enter kmain() with HHDM, MemMap, FB"
-    KMain->>KMain: "cli() + serial::init() -> [wmos] boot ok (v17.0.0)"
+    KMain->>KMain: "cli() + serial::init() -> [wmos] boot ok (v19.0.0)"
     KMain->>Arch: "gdt::init() + pic::init() + idt::init() + syscall::init()"
     KMain->>Arch: "com2_init() -> [wmos] com2 mcu uart ok"
     KMain->>Mem: "pmm/vmm/heap init + sha256::self_test() -> [wmos] sha256 self-test ok"
@@ -289,7 +303,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 
 | 串口标记 | 输出位置 | 含义与验证要求 |
 | :--- | :--- | :--- |
-| `[wmos] boot ok (v17.0.0)` | `main.rs` | COM1 初始化完成（BIOS/UEFI 必检前缀 `[wmos] boot ok`） |
+| `[wmos] boot ok (v19.0.0)` | `main.rs` | COM1 初始化完成（BIOS/UEFI 必检前缀 `[wmos] boot ok`） |
 | `[wmos] gdt+tss ok` | `main.rs` | 64 位 GDT、TSS 与 IST1 双重错误栈加载完成（BIOS/UEFI 必检） |
 | `[wmos] idt+pic ok` | `main.rs` | 双 8259 PIC 重映射与 256 项 IDT 加载完成（BIOS/UEFI 必检） |
 | `[wmos] syscall+ring3 ok` | `main.rs` | 7 项 GDT（含 Ring-3 段）及 `SYSCALL`/`SYSRET` MSR 配置完成（BIOS/UEFI 必检） |
@@ -299,12 +313,21 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 | `[wmos] vmm self-test ok` | `main.rs` | VMM 4 级页表自检通过（BIOS/UEFI 必检） |
 | `[wmos] heap ok size=<kib> KiB` | `main.rs` | 内核堆映射与自由链表初始化完成（BIOS/UEFI 必检前缀 `[wmos] heap ok`） |
 | `[wmos] heap self-test ok` | `main.rs` | `Box`/`Vec`/`String` 分配与合并释放自检通过（BIOS/UEFI 必检） |
+| `[wmos] acpi madt ok cpus=<n> ioapics=<m> lapic=<hex>` | `main.rs` | ACPI RSDP/XSDT/MADT 解析成功（BIOS/UEFI 必检前缀 `[wmos] acpi madt ok`） |
+| `[wmos] apic ok id=<id> ver=<hex> ioapic_entries=<n>` | `main.rs` | BSP Local APIC 映射激活与 I/O APIC 探测完成（BIOS/UEFI 必检前缀 `[wmos] apic ok`） |
 | `[wmos] sha256 self-test ok` | `main.rs` | 纯 Rust FIPS 180-4 SHA-256 标准向量 `"abc"` 摘要自检通过（BIOS/UEFI 必检） |
+| `[wmos] crypto tls13 selftest ok` | `main.rs` | HMAC/HKDF/PBKDF2/X25519/ChaCha20-Poly1305/AES-128-GCM 全套 RFC/NIST 向量自检通过（BIOS/UEFI 必检） |
 | `[wmos] rtc ok YYYY-MM-DD HH:MM:SS` | `main.rs` | CMOS RTC 首次一致读取成功（BIOS/UEFI 必检前缀 `[wmos] rtc ok`） |
 | `[wmos] fs ok files=<n> bytes=<b>` | `main.rs` | RAMFS 预置文件加载及自检通过（BIOS/UEFI 必检前缀 `[wmos] fs ok`） |
 | `[wmos] pci ok devices=<n>` | `main.rs` | PCI 总线 `0..=7` 枚举完成（BIOS/UEFI 必检前缀 `[wmos] pci ok`） |
-| `[wmos] ahci ok disks=<0\|1> model=<m> sectors=<s>` | `main.rs` | AHCI 探测与 `IDENTIFY` 完成（BIOS/UEFI 必检前缀 `[wmos] ahci ok`；UEFI 挂载磁盘必检 `[wmos] ahci ok disks=1`） |
-| `[wmos] disk fat32 ok files=<n>` / `[wmos] disk fat32 skipped` | `main.rs` | 挂盘时索引 `/disk/` 文件数（UEFI 必检 `[wmos] disk fat32 ok`）；无盘时打印 `skipped` |
+| `[wmos] ahci ok disks=<0\|1> model=<m> sectors=<s>` | `main.rs` | AHCI 探测与 `IDENTIFY` 完成（BIOS/UEFI 必检前缀 `[wmos] ahci ok`；Boot #1 必检 `disks=1`，VirtIO-Only 必检 `disks=0`） |
+| `[wmos] nvme ok ver=<maj>.<min> model=<m> sectors=<s> lba_bytes=<b>` | `main.rs` | PCIe NVMe 1.4 控制器与 NS1 就绪（Boot #1 挂 NVMe 时必检） |
+| `[wmos] virtio-blk ok sectors=<s> flush=<bool>` | `main.rs` | VirtIO 1.0 Modern PCI 块设备就绪（Boot #1 与 Boot #4 云主机必检） |
+| `[wmos] disk fat32 ok files=<n> bus=<ahci\|nvme\|virtio-blk>` | `main.rs` | 经统一块层自动择优挂载 `/disk/` FAT32（Boot #1 `bus=ahci`，Boot #4 `bus=virtio-blk`） |
+| `[wmos] virtio-net ok mac=<mac>` | `main.rs` | VirtIO 1.0 Modern PCI 网卡就绪（Boot #4 云主机必检） |
+| `[wmos] smp ok cpus=<on>/<tot> bsp=<id> apic_20ms=<t>` | `main.rs` | Limine MP 多核 AP 唤醒与 Local APIC 定时器校准完成（BIOS/UEFI 必检前缀 `[wmos] smp ok`；Boot #1 必检 `4/4`，Boot #4 必检 `2/2`） |
+| `[wmos] sched preempt ok` | `main.rs` | PIT IRQ0 硬件定时器优先级抢占式调度开启（BIOS/UEFI 必检） |
+| `[wmos] lscpu online=<on>/<tot> ioapics=<n>` / `[wmos] smp bench ok cpus=<n> workers=<w>` / `[wmos] blktest <bus> ok` / `[wmos] sched status preempt=<bool>` | `shell.rs` | 多核硬件拓扑、IPI 并行 SHA-256 跑分、NVMe/VirtIO/AHCI 实机 DMA 验证与抢占统计标记（Boot #1/#4 必检） |
 | `[wmos] sched ok tasks=<n>` | `main.rs` | 3 任务 RTOS 调度器初始化且至少完成 2 次上下文切换（BIOS/UEFI 必检前缀 `[wmos] sched ok`） |
 | `[wmos] license ok hw=<12HEX> tier=<COM\|PRO\|ENT>` | `license/mod.rs` | 硬件指纹授权引擎初始化并加载 `/disk/license.key`（BIOS/UEFI 必检前缀 `[wmos] license ok`；Boot #2 必检 `tier=PRO`） |
 | `[wmos] sandbox ok` | `main.rs` | AI Agent 安全沙箱初始化并采集 `"base"` RAMFS 基线快照（BIOS/UEFI 必检） |
@@ -644,33 +667,46 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **持久化 FAT32 嵌套子目录与 VFAT 长文件名（[fs/fat32.rs](../kernel/src/fs/fat32.rs), [fs/mod.rs](../kernel/src/fs/mod.rs)）**：
   - 新增 `mkdir_path`（自动写标准 `.`/`..` 目录项，支持至 4 层深度）与 `write_path`/`delete_path`，对超 8.3 文件名自动生成标准 VFAT `0x0F` UCS-2 LFN 目录项与唯一 `~N` 短名别名校验和，同时保持 `/disk/EFI` 与 `/disk/boot` 写保护及 Kiosk `RO` 只读锁定；经 Linux `mtools` 与 UEFI Boot #2 冷重启双重实测验证。
 
+### 5.21 商业硬件扩展与多核 SMP 引擎：ACPI/APIC/SMP、硬件抢占调度与 NVMe/VirtIO 云驱动（`v19.0.0`）
+
+- **ACPI MADT 解析、Local/IO APIC 与 Limine 多核 SMP 引擎（[acpi.rs](../kernel/src/arch/acpi.rs), [apic.rs](../kernel/src/arch/apic.rs), [smp.rs](../kernel/src/arch/smp.rs), [gdt.rs](../kernel/src/arch/gdt.rs), [idt.rs](../kernel/src/arch/idt.rs)）**：
+  - `main.rs` 注册 Limine `RSDP_REQUEST` 与 `MP_REQUEST`；`acpi::init()` 解析 v1 RSDT 与 v2 XSDT 校验和及 MADT（`"APIC"`）Type 0/1/2/5 记录；`apic::init()` 将 xAPIC 映射至 `0xFFFF_B002_0000_0000` 并探测 IOAPIC（`0xFFFF_B003_0000_0000`），通过 PIT 20ms 窗口校准每核 Local APIC 周期定时器。
+  - `smp::init()` 遍历 `MpResponse::cpus()` 并经 `GotoAddress` 唤醒最多 `16` 颗 AP 核心：每颗 AP 同步 BSP `CR3`、调用不触碰繁忙 TSS 的 `gdt::load_ap_gdt()` 与 `idt::load_idtr()`、激活本核 Local APIC 周期中断（Vector `64`）与硬件 IPI（Vector `65`，spurious Vector `255`），并进入无锁 SHA-256 并行计算线程池；`smp bench` 通过真实硬件 IPI 唤醒全部 AP 核心并行完成多核哈希计算并校验合并摘要。
+- **PIT IRQ0 硬件定时器优先级抢占调度（[task/mod.rs](../kernel/src/task/mod.rs), [idt.rs](../kernel/src/arch/idt.rs), [main.rs](../kernel/src/main.rs)）**：
+  - 保留 3 任务优先级队列（`Critical = 6` ticks / `60ms`、`Normal = 3` ticks / `30ms`、`Idle = 1` tick / `10ms`），在 PIT IRQ0（Vector `32`）发送 PIC EOI 后安全调用 `task::on_timer_irq((frame.cs & 3) == 0)`（跳过 Ring-3 SSE2 态避免干扰用户 XMM 寄存器，并以非阻塞 try-lock 防重入死锁），配合 `sched [preempt on|off]` 动态切换抢占/协作模式与 `PreemptStats` 实时计数。
+- **商用 PCIe NVMe 1.4、VirtIO 1.0 Modern PCI Block/Net 与统一硬件抽象（[pci.rs](../kernel/src/drivers/pci.rs), [nvme.rs](../kernel/src/drivers/nvme.rs), [virtio.rs](../kernel/src/drivers/virtio.rs), [virtio_blk.rs](../kernel/src/drivers/virtio_blk.rs), [virtio_net.rs](../kernel/src/drivers/virtio_net.rs), [block.rs](../kernel/src/drivers/block.rs), [nic.rs](../kernel/src/drivers/nic.rs)）**：
+  - `pci.rs` 扩展 `read_u8`/`read_u16`/`read_bar64` 64 位 BAR 解析与 `enable_mem_and_bus_master`。
+  - `nvme.rs` 实现完整 NVMe 1.4 PCIe 驱动（`0xFFFF_B004_0000_0000`）：禁用/复位控制器、分配 64 槽 Admin SQ/CQ 与 I/O SQ1/CQ1、`IDENTIFY` Controller/NS1、4 KiB DMA 扇区读写与 `NVM_CMD_FLUSH`。
+  - `virtio.rs`、`virtio_blk.rs`、`virtio_net.rs` 实现标准 VirtIO 1.0 Modern PCI（`cap_id = 0x09`）MMIO 传输与 Split Virtqueue：支持 `0x1AF4:0x1001/0x1042` 块设备 DMA 读写/Flush 与 `0x1AF4:0x1000/0x1041` 12 字节 `virtio_net_hdr_v1` 网卡收发环。
+  - `block.rs` 与 `nic.rs` 将 `fs/fat32.rs`、`net/{mod,tcp}.rs`、`license/mod.rs`、`shell.rs`、`desktop.rs` 统一解耦为多总线适配层：开机自动在 AHCI / NVMe / VirtIO-Blk 间定位并挂载 GPT/FAT32 `/disk/`，网络栈无缝运行在 Intel `e1000` 或云端 `virtio-net` 上，终端新增 `lscpu`、`smp [bench]`、`sched [preempt on|off]`、`blktest <nvme|virtio|ahci>`（共 `131` 条命令，`sw_vers` 升级至 `19.0.0` / `26M1900`）。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
 
 - **CI 与自动发布工作流（[.github/workflows/build.yml](../.github/workflows/build.yml)）**：
-  - 在 `ubuntu-latest` 安装 `openssl` 并由 `scripts/build-images.sh` 从源码构建纯 `x86-64-v1` `musl-1.2.5` 与官方 QuickJS Ring-3 ELF64（`dist/qjs.elf` + `objdump` ISA 校验），执行 `py_compile` 与 `./scripts/verify-qemu.sh`，并在 `v*` 标签自动发布 8 项 Release 资产。
-- **QEMU 双模式与真实 OpenSSL TLS 1.3 + PBKDF2 锁屏 + FAT32 LFN + QuickJS 全链路校验（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
-  - **`[1/3]` Legacy BIOS**：校验全部 `36` 项启动标记（新增 `[wmos] crypto tls13 selftest ok`）且无 `PANIC`/`EXCEPTION`。
-  - **`[2/3]` UEFI (OVMF) Boot #1**：用 `openssl` 签发 `wmos.test` ECDSA 证书并启动真实 Python `ssl.TLSVersion.TLSv1_3` 服务器（`:18443`）；端到端实测 FAT32 嵌套子目录与 VFAT LFN（`mkdir /disk/projects`、`write /disk/projects/commercial_note.txt`）、多用户 `useradd`/`sudo`/`su`/`lock` + 锁屏键盘输入密码 `wmos` 解锁、`tls selftest`/`tls inspect`/`curl https://wmos.test:18443/api/status`、Chrome 原生 `https://wmos.test:18443/secure.html`（TLS 1.3 加密页内联 `<script>` 由 Ring-3 QuickJS 实时执行）、QQ LAN/WAN 与 Kiosk，并用 `mtools` 校验磁盘 `::/projects/commercial_note.txt` 与 `::/users.cfg`。
-  - **`[3/3]` UEFI (OVMF) Boot #2 冷重启持久化**：验证 `/disk/persist.txt`、嵌套长文件名 `/disk/projects/commercial_note.txt`、授权/壁纸/包/快捷方式冷重启恢复与 `hostfwd` Python SDK 冒烟测试。
+  - 在 `ubuntu-latest` 安装 `openssl` 并由 `scripts/build-images.sh` 从源码构建纯 `x86-64-v1` `musl-1.2.5` 与官方 QuickJS Ring-3 ELF64（`dist/qjs.elf` + `objdump` ISA 校验），执行 `py_compile` 与 `./scripts/verify-qemu.sh`，上传 `qemu-bios.log`/`qemu-uefi.log`/`qemu-virtio.log` 与双预览图，并在 `v*` 标签自动发布 8 项 Release 资产。
+- **QEMU 4 阶段硬件与云端全链路校验（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
+  - **`[1/4]` Legacy BIOS**：校验全部 `40` 项启动标记（新增 `acpi madt`、`apic`、`smp`、`sched preempt`）且无 `PANIC`/`EXCEPTION`。
+  - **`[2/4]` UEFI (OVMF) Boot #1（`-smp 4` + AHCI + NVMe + VirtIO-Blk + e1000 + OpenSSL TLS 1.3）**：实测 4 核 SMP 唤醒（`cpus=4/4`）、`lscpu`、`smp bench`（3 颗 AP 硬件 IPI 并行 SHA-256）、`sched`（硬件定时抢占计数 `> 0`）、`blktest nvme` & `blktest virtio`（LBA 16 真实 512B DMA 写/刷/读校验与无损还原）& `blktest ahci`，叠加全套 TLS 1.3 HTTPS、PBKDF2 锁屏、FAT32 嵌套 LFN、Ring-3 QuickJS、QQ LAN/WAN 与 Kiosk 验证。
+  - **`[3/4]` UEFI (OVMF) Boot #2 冷重启持久化**：验证 `/disk/persist.txt`、嵌套长文件名 `/disk/projects/commercial_note.txt`、授权/壁纸/包/快捷方式冷重启恢复与 `hostfwd` Python SDK 冒烟测试。
+  - **`[4/4]` Cloud/KVM VirtIO-Only Boot（`-smp 2`，零 AHCI / 零 e1000）**：将 `wmos.img` 仅挂载于 `-device virtio-blk-pci`，网络仅挂载于 `-device virtio-net-pci`，端到端验证 `ahci ok disks=0`、`virtio-blk` 自动挂载 `/disk/` FAT32、`virtio-net` 完成真实 DHCP + ICMP `ping 10.0.2.2` 以及 2 核 `smp bench`。
 
 ---
 
 ## 7. 已知边界与后续演进路线
 
-### 当前已知边界（`v18.0.0`）
+### 当前已知边界（`v19.0.0`）
 
-- **TLS 1.3 信任链与排版边界**：WMOS 已在内核原生实现 RFC 8446 TLS 1.3 加密传输（`X25519` + `ChaCha20-Poly1305` / `AES-128-GCM`）、X.509 SAN/CN/RTC 有效期校验与持久化 SHA-256 证书指纹钉扎（`tls pin`），尚未内置完整公网 WebPKI CA 根证书包（默认采用 TOFU + 可选指纹钉扎）；HTML 排版仍为纯 Rust `WMOS MiniHTML`（非 Chromium Blink/Skia），JS 引擎为 Ring-3 官方 QuickJS ES2023。
-- **QQ 聊天传输安全边界**：`WMOS QQ` 局域网 UDP `:19999` 与广域网 TCP `:19998` 协议当前采用明文 UTF-8 帧，后续可直接复用 `crypto/x25519` + `crypto/chacha20` 叠加端到端加密。
-- **网络工具与硬件驱动边界**：`ping` 在 QEMU SLIRP 下依赖宿主 ICMP 转发权限；嵌入式 `httpd`（`:8080`）仍为明文 `HTTP/1.1`；当前内核运行于 BSP 单核协作式优先级轮转调度、AHCI SATA + Intel e1000 驱动与 `4 GiB` PMM 位图范围。
-- **相片格式与 4K 内存边界**：原生支持 Baseline JPEG、PNG、GIF87a/89a（静态首帧）、BMP（24/32-bit）、TGA、PPM（上限 `4096×4096`），4K 双缓冲按 `free_bytes >= needed + 16 MiB` 守护自动开启。
+- **SMP 调度与进程模型边界**：当前 AP 多核已实现完整 ACPI/APIC/IPI 唤醒、每核 APIC 周期定时中断与无锁并行 SHA-256 线程池，内核/用户进程主事件循环仍以 BSP + PIT IRQ0 优先级抢占为核心，尚未实现跨核每 CPU 运行队列（Per-CPU Runqueue）与 Ring-3 `fork`/`execve`/`waitpid` 多进程并发。
+- **TLS 1.3 信任链与排版边界**：WMOS 已在内核原生实现 RFC 8446 TLS 1.3 加密传输、X.509 SAN/CN/RTC 有效期校验与持久化 SHA-256 证书指纹钉扎（`tls pin`），尚未内置完整公网 WebPKI CA 根证书包（默认采用 TOFU + 可选指纹钉扎）；HTML 排版为纯 Rust `WMOS MiniHTML` + Ring-3 官方 QuickJS ES2023。
+- **硬件驱动与网络边界**：存储与网卡已全面覆盖 AHCI SATA、PCIe NVMe 1.4、VirtIO 1.0 Block/Net 与 Intel e1000（支持裸机、工作站与 AWS/GCP/阿里云/KVM 云主机）；尚未支持 USB xHCI（HID/U 盘）、HDA 声卡及无线 Wi-Fi；嵌入式 `httpd`（`:8080`）与 `WMOS QQ` 传输层尚未开启 TLS/E2EE；PMM 位图上限为 `4 GiB`。
 
 ### 后续演进路线
 
-- **第 1 梯队（抢占调度与多核 SMP）**：接入 Local APIC / IOAPIC 与 ACPI MADT 解析，基于既有 `TaskPriority` 开启 AP 多核及硬件定时器抢占式调度，并支持看门狗超时自动恢复与隔离沙箱异步进程池。
-- **第 2 梯队（扩展 POSIX ABI 与磁盘 COW 沙箱）**：增加 `read` / `open` / `close` / `socket` / `connect` / `spawn` / `waitpid` 系统调用及基于 FAT32 写时复制（Copy-on-Write）层的持久化沙箱工作区。
-- **第 3 梯队（mTLS/Ed25519 签名与多节点编排）**：为 `:8080` 控制面与 OTA 升级引入 Ed25519 非对称签验与轻量 TLS，对接集群化 Fleet 标牌与多 Agent 并发工作台。
+- **第 1 梯队（真正多进程 POSIX + Per-CPU 调度）**：引入 `fork`/`execve`/`waitpid`/`pipe`/Unix 套接字与跨核 Per-CPU 运行队列，支持多 Ring-3 应用并发运行与真正的多进程隔离。
+- **第 2 梯队（USB xHCI + 音频 + 磁盘 COW 沙箱）**：新增 USB 3.0 xHCI（实机键盘/鼠标/U 盘）、Intel HDA/AC97 音频与基于 FAT32 写时复制（Copy-on-Write）层的持久化沙箱工作区。
+- **第 3 梯队（WebPKI CA 包 + mTLS/Ed25519 + QQ E2EE）**：内置精简 Mozilla 根证书集、为 `:8080` 控制面与 OTA 引入 Ed25519 签名与 TLS 1.3，并为 `WMOS QQ` 复用 `crypto/x25519` + `crypto/chacha20` 叠加端到端加密。
 
 ---
 

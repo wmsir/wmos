@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU16, Ordering};
 
 use crate::arch::pit;
-use crate::drivers::e1000;
+use crate::drivers::nic;
 use crate::net;
 
 const IP_PROTO_TCP: u8 = 6;
@@ -67,7 +67,7 @@ impl TcpStream {
 
     fn poll_rx_frame(&self, rx_buf: &mut [u8; 2048]) -> Option<TcpSegment> {
         for _ in 0..16 {
-            let len = e1000::poll_recv(rx_buf)?;
+            let len = nic::poll_recv(rx_buf)?;
             let frame = &rx_buf[..len];
             if frame.len() < 34 || u16::from_be_bytes([frame[12], frame[13]]) != 0x0800 {
                 net::handle_non_tcp_frame(frame);

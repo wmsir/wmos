@@ -105,6 +105,48 @@ pub fn write_u32(bus: u8, dev: u8, func: u8, offset: u8, val: u32) {
     }
 }
 
+/// Reads an 8-bit byte from PCI configuration space at `offset`.
+#[inline]
+pub fn read_u8(bus: u8, dev: u8, func: u8, offset: u8) -> u8 {
+    let dword = read_u32(bus, dev, func, offset & !3);
+    ((dword >> (((offset & 3) as u32) * 8)) & 0xFF) as u8
+}
+
+/// Reads a 16-bit word from PCI configuration space at `offset` (2-byte aligned).
+#[inline]
+pub fn read_u16(bus: u8, dev: u8, func: u8, offset: u8) -> u16 {
+    let dword = read_u32(bus, dev, func, offset & !3);
+    ((dword >> (((offset & 2) as u32) * 8)) & 0xFFFF) as u16
+}
+
+/// Reads a 32-bit or 64-bit Base Address Register (`bar_idx` in `0..=5`), returning its physical base.
+pub fn read_bar64(bus: u8, dev: u8, func: u8, bar_idx: u8) -> u64 {
+    if bar_idx > 5 {
+        return 0;
+    }
+    let off = 0x10u8 + bar_idx * 4;
+    let lo = read_u32(bus, dev, func, off);
+    if (lo & 1) != 0 {
+        return (lo & !0x3) as u64;
+    }
+    let bar_type = (lo >> 1) & 0x3;
+    let base_lo = (lo & !0xF) as u64;
+    if bar_type == 2 && bar_idx < 5 {
+        let hi = read_u32(bus, dev, func, off + 4) as u64;
+        (hi << 32) | base_lo
+    } else {
+        base_lo
+    }
+}
+
+/// Enables PCI Memory Space (`bit 1`) and Bus Master (`bit 2`) in the Command register (`0x04`).
+pub fn enable_mem_and_bus_master(bus: u8, dev: u8, func: u8) {
+    let cmd = read_u16(bus, dev, func, 0x04);
+    let updated = cmd | 0x0006;
+    // Upper 16 bits are Status (RW1C), so writing 0 preserves all hardware status bits.
+    write_u32(bus, dev, func, 0x04, updated as u32);
+}
+
 fn read_device(bus: u8, dev: u8, func: u8) -> Option<PciDevice> {
     let reg00 = read_u32(bus, dev, func, 0x00);
     let vendor_id = (reg00 & 0xFFFF) as u16;

@@ -615,7 +615,7 @@ pub fn init() {
     map.insert(
         String::from("readme.txt"),
         Vec::from(
-            &b"WMOS v18.0.0 Commercial Workstation (RFC 8446 TLS 1.3 + PBKDF2 Auth + FAT32 LFN + QuickJS ES2023 + QQ + Chrome)\n\
+            &b"WMOS v19.0.0 Commercial SMP Workstation (APIC + Preempt + NVMe/VirtIO + TLS 1.3 + PBKDF2 Auth + FAT32 LFN + QuickJS ES2023)\n\
                Shortcuts: F1 Spotlight | F2 UI | F3 Theme | F4 Desktop | F5 Launchpad | Alt+Tab\n\
                Apps: js / qjs / node / qq / chrome / ping / telnet / brew / apt / winget / wallpaper.\n"[..],
         ),
@@ -623,7 +623,7 @@ pub fn init() {
     map.insert(
         String::from("motd.txt"),
         Vec::from(
-            &b"Welcome to WMOS v18.0.0 Commercial Workstation (zh_CN.UTF-8 / en_US.UTF-8)!\n\
+            &b"Welcome to WMOS v19.0.0 Commercial SMP Workstation (zh_CN.UTF-8 / en_US.UTF-8)!\n\
                Try: js /home/wmos/Documents/demo.js, qq, chrome, wallpaper set 4k, lang zh|en.\n"[..],
         ),
     );
@@ -637,7 +637,9 @@ pub fn init() {
     map.insert(
         String::from("home/wmos/Documents/cn_guide.txt"),
         Vec::from(
-            "欢迎使用 WMOS v18.0.0 商用级桌面操作系统！\n\
+            "欢迎使用 WMOS v19.0.0 商用级多核桌面操作系统！\n\
+             - 多核 SMP 与抢占调度：ACPI MADT + Local/IO APIC + Limine 多核唤醒 + PIT 硬件定时器优先级抢占，支持 lscpu / smp bench / sched。\n\
+             - 商业存储与云网卡驱动：原生 PCIe NVMe 1.4、VirtIO 1.0 Block/Net 与 AHCI/e1000 统一抽象，支持 AWS/GCP/阿里云/KVM 直接启动。\n\
              - 真实 QuickJS ES2023 引擎：运行于硬件隔离 Ring-3（SSE2 浮点 + Linux/musl 系统调用），支持 js/node 与浏览器 <script>。\n\
              - 企鹅聊 QQ：支持局域网 UDP :19999 自动发现直连与广域网 TCP :19998 实时跨网聊天。\n\
              - 原生谷歌浏览器：支持标签页、HTTP 真实网页浏览、QuickJS 脚本执行、4K 相片预览与一键设为壁纸。\n\
@@ -727,7 +729,7 @@ pub fn init() {
     );
     map.insert(
         String::from("etc/os-release"),
-        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"18.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v18.0.0 Commercial Workstation\"\n"[..]),
+        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"19.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v19.0.0 Commercial SMP Workstation\"\n"[..]),
     );
     map.insert(
         String::from("home/wmos/welcome.txt"),

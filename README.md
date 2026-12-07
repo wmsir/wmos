@@ -1,6 +1,6 @@
-# WMOS (`v18.0.0`) — x86_64 Rust Commercial Desktop & Edge OS
+# WMOS (`v19.0.0`) — x86_64 Rust Commercial SMP Workstation & Cloud/Edge OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 微内核**商用级桌面工作站与边缘安全操作系统**（内置 **原生纯 Rust `#![no_std]` RFC 8446 TLS 1.3 / HTTPS 加密栈（`X25519` + `ChaCha20-Poly1305` / `AES-128-GCM` + X.509 解析与指纹钉扎）**、**PBKDF2-HMAC-SHA256 多用户认证/RBAC/审计与 macOS Sequoia 毛玻璃锁屏**、**支持多层子目录与 VFAT 长文件名（LFN）的持久化 FAT32 磁盘存储**、**硬件隔离 Ring-3 真实官方 QuickJS ES2023 JavaScript 引擎 `/disk/bin/qjs.elf`（支持 Chrome HTTPS/HTTP `<script>` 实时执行与 `js`/`qjs`/`node` 命令）**、**QQ 风格局域网 UDP `:19999` + 广域网 TCP `:19998` 实时聊天软件 `WMOS QQ`（`企鹅聊`）**、**macOS Chrome 风格 HTTPS/HTTP/4K 相片浏览器**、**共享 RFC-1035 DNS 与 `curl`/`https`/`tls`/`ping`/`telnet`/`nslookup`**、**Linux/macOS/Windows 跨平台软件安装兼容**、**支持至 4K UHD `3840×2160` 的 7 格式纯整数相片壁纸引擎**、Apple macOS Sequoia 毛玻璃合成器与 Squircle 图标库、12×12 中文点阵与拼音输入法），开机直接进入 **macOS Sequoia 中文/英文双语桌面**，提供 `10` 款应用商店、`11` 图标 Dock 与 `127` 条 Shell 命令。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 多核微内核**商用级多核工作站、云服务器与边缘安全操作系统**（内置 **ACPI MADT + Local/IO APIC + Limine 多核 SMP 引擎与硬件 IPI 并行线程池**、**PIT IRQ0 硬件定时器优先级抢占调度**、**原生 PCIe NVMe 1.4 SSD、VirtIO 1.0 Modern PCI Block/Net 与 AHCI/e1000 统一驱动（直接兼容 AWS/GCP/阿里云/KVM 云主机）**、**原生纯 Rust `#![no_std]` RFC 8446 TLS 1.3 / HTTPS 加密栈**、**PBKDF2-HMAC-SHA256 多用户认证/RBAC/审计与 macOS Sequoia 毛玻璃锁屏**、**支持多层子目录与 VFAT 长文件名（LFN）的持久化 FAT32 磁盘存储**、**硬件隔离 Ring-3 真实官方 QuickJS ES2023 JavaScript 引擎 `/disk/bin/qjs.elf`**、**QQ 风格局域网 UDP `:19999` + 广域网 TCP `:19998` 实时聊天软件 `WMOS QQ`（`企鹅聊`）**、**macOS Chrome 风格 HTTPS/HTTP/4K 相片浏览器**、**Linux/macOS/Windows 跨平台软件安装兼容**、**支持至 4K UHD `3840×2160` 的 7 格式纯整数相片壁纸引擎**、Apple macOS Sequoia 毛玻璃合成器与 Squircle 图标库、12×12 中文点阵（`944` 字模）与拼音输入法），开机直接进入 **macOS Sequoia 中文/英文双语桌面**，提供 `10` 款应用商店、`11` 图标 Dock 与 `131` 条 Shell 命令。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -20,9 +20,13 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v18.0.0`）
+## 核心特性（`v19.0.0`）
 
-- **商用安全底座：原生 RFC 8446 TLS 1.3 / HTTPS、PBKDF2 多用户锁屏与持久化 FAT32 LFN（`v18.0.0` 新增）**：
+- **商业硬件扩展与多核 SMP 引擎：ACPI/APIC 多核、硬件抢占调度与 NVMe/VirtIO 云驱动（`v19.0.0` 新增）**：
+  - **多核 x86_64 SMP 与硬件 IPI 引擎**：解析 ACPI MADT 与 Limine `MpResponse`，映射 Local APIC（xAPIC）并探测 IOAPIC，唤醒全部 AP 核心（支持最多 16 核）并启用每核 APIC 周期定时中断（Vector `64`）与硬件 IPI（Vector `65`），内置无锁多核 SHA-256 并行计算线程池；终端提供 `lscpu`（完整 ACPI/APIC/每核统计）与 `smp bench`（多核硬件 IPI 并行跑分）。
+  - **硬件定时器优先级抢占调度**：基于 PIT IRQ0（100 Hz）实现安全 Ring-0 优先级时间片抢占（`CRIT=60ms` / `NORM=30ms` / `IDLE=10ms`，自动跳过 Ring-3 SSE2 态以保护用户 XMM 寄存器），支持 `sched [preempt on|off]` 动态切换并在 `ps`/活动监视器中实时观测抢占次数。
+  - **原生 PCIe NVMe 1.4 SSD、VirtIO 1.0 Block/Net 与云主机即开即用**：新增完整 NVMe 1.4 固态硬盘驱动、VirtIO 1.0 Modern PCI 块存储与网络驱动及 `drivers/block.rs` + `drivers/nic.rs` 统一抽象层，可在无 AHCI/e1000 的 AWS/GCP/阿里云/KVM 虚拟机上直接经 `virtio-blk` 挂载 FAT32 `/disk/` 并经 `virtio-net` 获取 DHCP 与联网；支持 `blktest <nvme|virtio|ahci>` 实时硬件 DMA 校验。
+- **商用安全底座：原生 RFC 8446 TLS 1.3 / HTTPS、PBKDF2 多用户锁屏与持久化 FAT32 LFN（`v18.0.0`）**：
   - **纯 Rust `#![no_std]` 原生 RFC 8446 TLS 1.3 / HTTPS 加密栈**：零外部依赖实现 `HMAC`/`HKDF`/`PBKDF2-SHA256`、`X25519`、`ChaCha20-Poly1305`、`AES-128-GCM`、X.509 DER 证书解析（CN/Issuer/SAN/RTC 有效期/SHA-256 指纹）与开机全套 RFC/NIST 自检（`[wmos] crypto tls13 selftest ok`）。WMOS Chrome 现可直接加密访问 `https://` 站点（显示翡翠绿 `TLS 1.3` 徽章与证书详情卡并自动在 Ring-3 QuickJS 执行加密网页内的 `<script>`）；终端提供 `curl [-I] [-o <file>] <url>`、`https <url>` 与 `tls <selftest|inspect|pin|unpin|pins>`（支持 `/disk/tlspins.cfg` 持久化指纹钉扎）。
   - **多用户认证、RBAC 权限与 macOS Sequoia 毛玻璃锁屏**：内置 `root`（`uid=0`）与 `wmos`（`uid=1000`，默认密码 `wmos`），采用随机盐 1000 轮 `PBKDF2-HMAC-SHA256` 落盘 `/disk/users.cfg`；支持 `useradd`、`userdel`、`passwd`、`su`、`sudo`、`audit` 与 `lock`（全屏毛玻璃锁屏，严格拦截键鼠直至输入正确密码解锁）。
   - **商用级持久化 FAT32 嵌套子目录与 VFAT 长文件名（LFN）**：支持在 `/disk/` 下创建最多 4 层嵌套子目录（`mkdir /disk/projects`）与任意长文件名读写删除（自动生成标准 VFAT `0x0F` LFN 与短名校验和，Windows/macOS/Linux `mtools` 原生可见并跨冷重启持久化，同时保护 `/disk/EFI` 与 `/disk/boot`）。
@@ -49,8 +53,8 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
   - **纯整数真毛玻璃模糊与 4×4 抗锯齿**：全幅满铺双线性插值高清壁纸 + 实时 2-Pass 可分离盒式模糊毛玻璃菜单栏、悬浮 Dock、Bento 控制中心、Launchpad、Spotlight 与右键菜单；全部窗口与按钮启用 4×4 超采样抗锯齿圆角、空心外环柔化投影、`28px` 渐变高光标题栏、`12×12` 抗锯齿交通灯与 `13×19` 黑底白边苹果指针光标。
   - **原生 Squircle 像素图标库（`gfx/icons.rs`）**：内置全部 10 个 Dock 应用（含全新 4 色 Google Chrome）、9 款商店应用与桌面图标（铝制磁盘、雪山相册、空/满纸团金属网格废纸篓、Aqua 蓝文件夹）及顶栏矢量微图标。
   - **Bento 毛玻璃控制中心与中文防截断排布**：右上角控制中心采用 2×2 玻璃磁贴（网络/HTTP/语言/主题）+ 实时壁纸预览缩略图与格式/4K 标识 + 图形化分屏控制；顶栏动态宽度与悬层遮挡守护彻底消除中文截断与玻璃覆写。
-- **原生中文 UTF-8 显示、双语切换与拼音输入法（`v12.0.0` -> `v18.0.0`）**：
-  - 由 `tools/gen_cjk_font.ps1` 自动生成 `935` 个常用汉字与中文标点 `12×12` 点阵字模，支持中英混排自适应间距与裁剪；顶部菜单栏 `[中/EN]`、`Settings` 或终端 `lang zh|en` 一键切换中/英双语并持久化至 `/disk/lang.cfg`；`TextEdit` 按 `Ctrl+Space` 开启内置拼音候选词输入中文。
+- **原生中文 UTF-8 显示、双语切换与拼音输入法（`v12.0.0` -> `v19.0.0`）**：
+  - 由 `tools/gen_cjk_font.ps1` 自动生成 `944` 个常用汉字与中文标点 `12×12` 点阵字模，支持中英混排自适应间距与裁剪；顶部菜单栏 `[中/EN]`、`Settings` 或终端 `lang zh|en` 一键切换中/英双语并持久化至 `/disk/lang.cfg`；`TextEdit` 按 `Ctrl+Space` 开启内置拼音候选词输入中文。
 - **PNG 原生编解码 + Linux/macOS 壁纸与双生态软件兼容（`v12.0.0` 新增）**：
   - 纯整数 `#![no_std]` `gfx/png.rs` 支持 PNG 壁纸（预置 `cupertino.png` 及 `/System/Library/Desktop Pictures/`、`/usr/share/backgrounds/`），兼容 Linux `gsettings`（支持 `file://` URI）、`feh` 及 macOS `osascript` / `wallpaper`。
   - 商店扩充至 `8` 款应用（新增 `neovim` 与 `weather`），安装同时落盘 `/Applications/<Name>.app`（`Info.plist`）与 `/usr/share/applications/<id>.desktop` + `/usr/bin/<id>`；支持 `apt`/`apt-get`/`dpkg -i *.deb`、`hdiutil attach *.dmg`、`xdg-open` 与 `Finder` 双击安装/启动。
@@ -74,8 +78,8 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 - **macOS 风格个人桌面与可插拔 UI 外壳框架（`kernel/src/gfx/plugin.rs` & `desktop.rs`）**：
   - **开箱即用个人模式**：启动后默认 `[wmos] httpd standby (personal mode)`、`[wmos] pkg ok`、`[wmos] wallpaper ok`、`[wmos] shortcuts ok` 与 `[wmos] ui plugin=macos`。
   - **4 套热插拔 `UiShellPlugin` 界面外壳**（`macos`、`classic`、`terminal`、`kiosk`）与 4 套主题（`Dark`、`Light`、`Ocean`、`Amber`），支持 `F1` Spotlight（含壁纸/软件包检索）、`F2` 切 UI、`F3` 切主题、`F4` 显示桌面。
-- **跨生态兼容 POSIX Shell 与树形目录（`127` 条指令）**：
-  - 完整兼容 `;`/`&&`/`|` 管道、`>`/`>>` 重定向、`$VAR`/`$?`/`~`、`alias`，支持 `curl`/`https`/`tls`/`useradd`/`userdel`/`passwd`/`su`/`sudo`/`lock`/`audit`/`js`/`qjs`/`node`/`qq`/`chat`/`ping`/`telnet`/`nslookup`/`dns`/`winget`/`chrome`/`google-chrome`/`apt`/`apt-get`/`dpkg`/`brew [--cask]`/`hdiutil`/`xdg-open`/`gsettings`/`feh`/`osascript`/`locale`/`lang`/`launchpad`/`controlcenter`/`wallpaper`/`shortcut`/`desktop`/`pkg`/`installer`/`trash` 等 `127` 条指令。
+- **跨生态兼容 POSIX Shell 与树形目录（`131` 条指令）**：
+  - 完整兼容 `;`/`&&`/`|` 管道、`>`/`>>` 重定向、`$VAR`/`$?`/`~`、`alias`，支持 `lscpu`/`smp`/`sched`/`blktest`/`curl`/`https`/`tls`/`useradd`/`userdel`/`passwd`/`su`/`sudo`/`lock`/`audit`/`js`/`qjs`/`node`/`qq`/`chat`/`ping`/`telnet`/`nslookup`/`dns`/`winget`/`chrome`/`google-chrome`/`apt`/`apt-get`/`dpkg`/`brew [--cask]`/`hdiutil`/`xdg-open`/`gsettings`/`feh`/`osascript`/`locale`/`lang`/`launchpad`/`controlcenter`/`wallpaper`/`shortcut`/`desktop`/`pkg`/`installer`/`trash` 等 `131` 条指令。
 - **硬件绑定授权、可选 AI Sandbox 与工业物联网底座**：
   - 保留硬件绑定 SHA-256 离线授权（`license` / `appliance`）、毫秒级 RAMFS 快照（`snap`）、能力位掩码沙箱与 Ring-3 配额熔断（`sandbox` / `SandboxPolicy`）及可选 `HTTP/1.1 :8080` API 端点（`tools/wmos_agent_sdk.py`）。
 - **引导、架构与 Ring-3 用户态隔离**：
@@ -92,10 +96,10 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
   - **IoT 设备中心与 Fleet 数字标牌（`iot/mod.rs` & `iot/fleet.rs`）**：内置 4 类设备链路（`lamp` HTTP、`ac` MQTT、`plug` UDP、`mcu` COM2 UART）与远程标牌同步 `fleet sync`。
 - **双缓冲 10 窗口个人桌面与跨生态 POSIX 兼容终端**：
   - **可插拔 UI 外壳、4K 相片壁纸与桌面图标**：默认加载 `macOS Desktop` + `sequoia_4k.jpg`（`3840×2160` 4K JPEG）壁纸与 4 项系统桌面图标，支持 `F1` Spotlight、`F2` 切 UI、`F3` 切主题、`F4` 显示桌面、`F5` 启动台、`ui use <id>`、桌面右键菜单与快捷键拖拽。
-  - **`Terminal`（兼容 Mac / Linux / Windows `winget` 常用命令 + 原生 TLS 1.3 HTTPS / 多用户权限 / QuickJS ES2023 / QQ 聊天 / 域名网络 / Chrome / 4K 壁纸 / 包管理 + 管道/重定向 + Tab 补全，共 `127` 条命令）**：
+  - **`Terminal`（兼容 Mac / Linux / Windows `winget` 常用命令 + SMP/NVMe/VirtIO 硬件诊断 / 原生 TLS 1.3 HTTPS / 多用户权限 / QuickJS ES2023 / QQ 聊天 / 域名网络 / Chrome / 4K 壁纸 / 包管理 + 管道/重定向 + Tab 补全，共 `131` 条命令）**：
     - POSIX 文件、目录与废纸篓：`pwd`、`cd`、`ls [-l|-a|-la] [path]`、`mkdir [-p]`、`rmdir`、`cp`、`mv`、`rm [-r]`、`trash <list|put|move|restore|empty>`、`touch`、`cat`、`write`、`append`、`head`、`tail`、`wc`、`grep [-i|-n]`、`find`、`diff`、`sort`、`uniq`、`tee`、`hexdump`/`xxd`、`tree`、`stat`、`sha256`、`df`
     - 跨生态桌面、Chrome、4K 壁纸与软件包集成：`chrome`/`google-chrome`、`winget`、`apt`/`apt-get`/`dpkg`、`brew [--cask]`、`hdiutil`、`xdg-open`、`gsettings`、`feh`、`osascript`、`locale`/`lang`、`launchpad`、`controlcenter`、`wallpaper`、`shortcut`、`desktop`、`pkg`、`installer`、`sw_vers`、`uname [-a]`、`neofetch`、`ui [list|info|use <id>]`、`defaults [read|write]`、`theme <dark|light|ocean|amber>`、`spotlight`、`open <monitor|term|finder|notes|calc|paint|store|settings|iot|chrome|qq|url|.app|file>`、`pbcopy`、`pbpaste`、`kiosk <start|stop|ro on|ro off>`
-    - 账号、安全审计、系统与环境：`useradd`、`userdel`、`passwd`、`su`、`sudo`、`lock`、`audit`、`help`、`man`、`which`、`info`、`about`、`whoami`、`hostname`、`id`、`env`、`export`、`unset`、`alias`、`unalias`、`history`、`mem`、`free`、`date`、`uptime`、`cal`、`ps`、`top`、`wdt`、`lspci`、`disks`、`lsblk`、`sleep`、`true`、`false`、`seq`、`expr`、`echo`、`clear`、`reboot`、`poweroff`/`shutdown`
+    - 多核硬件、账号、安全审计、系统与环境：`lscpu`、`smp [bench]`、`sched [preempt on|off]`、`blktest <nvme|virtio|ahci>`、`useradd`、`userdel`、`passwd`、`su`、`sudo`、`lock`、`audit`、`help`、`man`、`which`、`info`、`about`、`whoami`、`hostname`、`id`、`env`、`export`、`unset`、`alias`、`unalias`、`history`、`mem`、`free`、`date`、`uptime`、`cal`、`ps`、`top`、`wdt`、`lspci`、`disks`、`lsblk`、`sleep`、`true`、`false`、`seq`、`expr`、`echo`、`clear`、`reboot`、`poweroff`/`shutdown`
     - 网络、TLS 1.3、JS 引擎、聊天、IoT 与沙箱服务：`curl`、`https`、`tls`、`js`、`qjs`、`node`、`httpd [status|start|stop]`、`ifconfig`、`ip`、`dhcp`、`ipset`、`dns`、`nslookup`、`ping`、`telnet`、`qq`、`chat`、`udp`、`http`、`mqtt`、`modbus`、`mcu`、`iot`、`ota`、`fleet`、`license`、`appliance`、`snap`、`sandbox`、`exec`
 
 ---
@@ -127,7 +131,7 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 │   └── wmos_chat_relay.py        # 纯标准库 Python 3 WMOS QQ 局域网 UDP :19999 / 广域网 TCP :19998 中继服务端与 CLI 客户端
 ├── scripts/
 │   ├── build-images.sh           # 编译 hello.elf 并生成 ISO / RAW / QCOW2 / VMDK / VHD 与 SHA256SUMS.txt
-│   └── verify-qemu.sh            # 无头 QEMU BIOS + UEFI（Boot #1 全功能 + Boot #2 hostfwd Python SDK）验证
+│   └── verify-qemu.sh            # 无头 QEMU 4 阶段验证（BIOS + 4 核 SMP/NVMe/VirtIO/TLS1.3 + 冷重启 SDK + Cloud/KVM VirtIO-Only）
 ├── user/
 │   ├── hello.S                   # Ring-3 x86_64 汇编示例程序（链接打包为 /bin/hello.elf）
 │   └── wmos_qjs.c                # 官方 bellard/quickjs ES2023 静态 musl Ring-3 运行器（打包为 /bin/qjs.elf）
@@ -141,19 +145,20 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
         ├── boot_info.rs          # BootSummary / FramebufferInfo 引导信息抽象
         ├── license/mod.rs        # 硬件绑定 SHA-256 离线授权与 ApplianceMode 状态机
         ├── sandbox/mod.rs        # RAMFS 快照、能力位掩码、不可变审计与 JSON-RPC 调度
-        ├── crypto/               # FIPS 180-4 SHA-256 实现（mod.rs、sha256.rs）
+        ├── auth/mod.rs           # PBKDF2-HMAC-SHA256 多用户认证、RBAC、安全审计与 Sequoia 锁屏状态
+        ├── crypto/               # 纯 Rust 商业密码学套件（SHA-256、HMAC/HKDF/PBKDF2、X25519、ChaCha20-Poly1305、AES-128-GCM、X.509）
         ├── ota/mod.rs            # HTTP + SHA-256 自验签 OTA 下载与落盘引擎
         ├── pkg/mod.rs            # 跨平台包管理器（10 款目录含 Google Chrome 与 WMOS QQ，兼容 .app/.desktop/.deb/.dmg/.exe/.msi）
-        ├── shell.rs              # 跨平台 POSIX 终端（管道/重定向/js/qjs/node/qq/chat/ping/telnet/nslookup/dns/winget/chrome/117 条命令）
-        ├── task/mod.rs           # 3 任务优先级调度器、global_asm! 上下文切换与软件看门狗
+        ├── shell.rs              # 跨平台 POSIX 终端（管道/重定向/lscpu/smp/sched/blktest/curl/https/tls/auth/js/qq/ping/telnet/chrome/131 条命令）
+        ├── task/mod.rs           # 3 任务 PIT IRQ0 硬件定时器优先级抢占调度器、global_asm! 上下文切换与软件看门狗
         ├── user/                 # Ring-3 ELF64 加载器（256 KiB 栈 + argv/auxv）与 QuickJS ES2023 调度（elf.rs、js.rs）
-        ├── net/                  # IPv4/ARP/DHCP/RFC-1035 DNS/ICMP/UDP(QQ LAN :19999)/TCP(QQ WAN :19998, Telnet, HTTP, MQTT, Modbus) + httpd :8080
+        ├── net/                  # IPv4/ARP/DHCP/RFC-1035 DNS/ICMP/UDP/TCP/RFC 8446 TLS 1.3 (tls.rs)/QQ (chat.rs)/Telnet/HTTP/MQTT/Modbus + httpd :8080
         ├── iot/                  # IoT 设备控制总线与 Fleet 远程标牌同步（mod.rs、fleet.rs）
-        ├── fs/                   # 统一文件系统（RAMFS 树形目录/demo.js/Pictures/Desktop + fat32.rs 读写与只读锁）
-        ├── arch/                 # x86_64 架构支持（cpu、io、serial COM1+COM2、gdt、pic、pit、rtc+unix_timestamp、idt+CR2、Ring-3 SSE2 + Linux syscall）
+        ├── fs/                   # 统一文件系统（RAMFS 树形目录 + fat32.rs 多层子目录与 VFAT LFN 持久化读写）
+        ├── arch/                 # x86_64 多核架构（acpi MADT、apic、smp 16 核线程池、cpu、io、serial、gdt、pic、pit、rtc、idt、Ring-3 SSE2 + Linux syscall）
         ├── mem/                  # 内存管理（pmm 位图、vmm 4 级页表/用户空间+invlpg、heap 128 MiB 全局分配器）
-        ├── drivers/              # 设备驱动（pci、ahci SATA DMA、e1000 NIC DMA、ps2 IntelliMouse、keyboard 512 槽队列、mouse 3/4B wheel）
-        └── gfx/                  # 4K 双缓冲毛玻璃合成器、WMOS QQ（chat.rs）、Chrome+QuickJS（browser.rs）、7 格式 4K 壁纸、Squircle 图标库、936 字中文字库与 11 大应用
+        ├── drivers/              # 统一商业驱动（pci、block/nic 抽象、ahci、nvme 1.4、virtio 1.0/virtio_blk/virtio_net、e1000、ps2/keyboard/mouse）
+        └── gfx/                  # 4K 双缓冲毛玻璃合成器、锁屏、WMOS QQ（chat.rs）、Chrome TLS1.3+QuickJS（browser.rs）、7 格式 4K 壁纸、Squircle 图标库、944 字中文字库与 11 大应用
 ```
 
 ---
@@ -195,7 +200,8 @@ git tag -a vX.Y.Z -m "Release WMOS vX.Y.Z" && git push origin vX.Y.Z
      - `SHA256SUMS.txt` — 所有镜像的 SHA-256 校验值
    - **`wmos-ci-logs-and-preview`**：包含 CI 验证日志与实时截图：
      - `qemu-bios.log` — QEMU Legacy BIOS 串口启动日志（含 `[wmos] httpd standby (personal mode)`、`[wmos] ui plugin=macos`）
-     - `qemu-uefi.log` — QEMU UEFI (OVMF) + AHCI SATA + e1000 + COM2 MCU 全流程交互验证日志（覆盖 POSIX/macOS 命令、UI 插件热切换、`license`/`appliance`/`snap`/`sandbox`/`httpd` 及 IoT/Modbus/OTA/Fleet/Kiosk）
+     - `qemu-uefi.log` — QEMU UEFI (OVMF) 4 核 SMP + AHCI/NVMe/VirtIO-Blk + e1000 + OpenSSL TLS 1.3 + COM2 MCU 全流程交互验证日志
+     - `qemu-virtio.log` — QEMU Cloud/KVM VirtIO-Only（2 核 SMP、零 AHCI/e1000，仅 `virtio-blk` FAT32 + `virtio-net` DHCP/ICMP）验证日志
      - `boot-preview.png` — UEFI macOS 风格个人桌面实时截图
      - `kiosk-preview.png` — UEFI 全屏 Kiosk 数字标牌实时截图
 
@@ -205,14 +211,20 @@ git tag -a vX.Y.Z -m "Release WMOS vX.Y.Z" && git push origin vX.Y.Z
 
 ### 1. QEMU（推荐）
 
-#### 运行 `.iso` + 挂载 SATA FAT32 磁盘、Intel e1000 网卡与 COM2 MCU（UEFI OVMF 模式）
+#### 运行 `.iso` + 4 核 SMP、NVMe/SATA 磁盘、Intel e1000 或云主机 VirtIO（UEFI OVMF 模式）
 ```bash
-# Linux（固件路径常见为 /usr/share/OVMF/OVMF_CODE_4M.fd 或 /usr/share/OVMF/OVMF_CODE.fd）
-qemu-system-x86_64 -M q35 -m 256M \
+# 桌面工作站模式（4 核 SMP + SATA FAT32 + Intel e1000 + COM2 MCU）
+qemu-system-x86_64 -M q35 -m 256M -smp 4 \
   -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
   -cdrom wmos.iso -drive file=wmos.img,format=raw \
   -netdev user,id=n0,hostfwd=tcp:127.0.0.1:18080-:8080 -device e1000,netdev=n0 \
   -vga std -serial stdio -serial unix:/tmp/wmos-mcu.sock,server,nowait
+
+# 云主机 / KVM VirtIO-Only 模式（2 核 SMP + VirtIO-Blk FAT32 + VirtIO-Net，零 AHCI/e1000）
+qemu-system-x86_64 -M q35 -m 256M -smp 2 \
+  -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+  -cdrom wmos.iso -drive file=wmos.img,format=raw,if=none,id=vroot -device virtio-blk-pci,drive=vroot \
+  -netdev user,id=vnet0 -device virtio-net-pci,netdev=vnet0 -vga std -serial stdio
 ```
 
 #### 启动 `WMOS QQ` 局域网/广域网中继服务端（`tools/wmos_chat_relay.py`）

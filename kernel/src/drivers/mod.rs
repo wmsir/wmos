@@ -1,6 +1,12 @@
 pub mod ahci;
+pub mod block;
 pub mod e1000;
 pub mod keyboard;
 pub mod mouse;
+pub mod nic;
+pub mod nvme;
 pub mod pci;
 pub mod ps2;
+pub mod virtio;
+pub mod virtio_blk;
+pub mod virtio_net;

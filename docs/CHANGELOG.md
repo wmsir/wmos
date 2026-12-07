@@ -1,6 +1,6 @@
 # WMOS 变更日志 (CHANGELOG)
 
-记录 WMOS 从初始引导原型到 `v18.0.0` 及后续演进的全部里程碑与代码级变更。
+记录 WMOS 从初始引导原型到 `v19.0.0` 及后续演进的全部里程碑与代码级变更。
 
 ---
 
@@ -15,6 +15,25 @@
 - **变更摘要**：简述实现逻辑或接口/契约变更（含新增串口标记、命令或配置）
 - **验证结果**：记录本地编译/静态检查及 GitHub Actions 运行结果
 ```
+
+---
+
+## [v19.0.0] - 2026-12-07
+
+- **变更类型**：`feat` / `ci` / `docs`
+- **改动文件**：
+  - ACPI MADT 解析、Local/IO APIC 与 Limine 多核 SMP 唤醒引擎：`kernel/src/arch/acpi.rs`（新增）、`kernel/src/arch/apic.rs`（新增）、`kernel/src/arch/smp.rs`（新增）、`kernel/src/arch/gdt.rs`、`kernel/src/arch/idt.rs`、`kernel/src/arch/mod.rs`、`kernel/src/main.rs`
+  - PIT IRQ0 硬件定时器优先级抢占调度器：`kernel/src/task/mod.rs`
+  - PCIe NVMe 1.4、VirtIO 1.0 Modern PCI Block/Net 与统一商业存储/网卡抽象层：`kernel/src/drivers/pci.rs`、`kernel/src/drivers/nvme.rs`（新增）、`kernel/src/drivers/virtio.rs`（新增）、`kernel/src/drivers/virtio_blk.rs`（新增）、`kernel/src/drivers/virtio_net.rs`（新增）、`kernel/src/drivers/block.rs`（新增）、`kernel/src/drivers/nic.rs`（新增）、`kernel/src/drivers/mod.rs`、`kernel/src/fs/fat32.rs`、`kernel/src/net/mod.rs`、`kernel/src/net/tcp.rs`、`kernel/src/license/mod.rs`
+  - 多核/硬件诊断命令、系统监视器升级与版本/字库同步：`kernel/src/shell.rs`（`131` 条命令）、`kernel/src/gfx/desktop.rs`、`kernel/src/fs/mod.rs`、`kernel/src/gfx/apps.rs`、`kernel/src/gfx/kiosk.rs`、`kernel/src/gfx/plugin.rs`、`kernel/src/arch/syscall.rs`、`user/wmos_qjs.c`、`kernel/src/gfx/font_cjk.rs`（`944` 字模）
+  - 4 阶段实机 QEMU 验证（4 核 SMP + NVMe + VirtIO-Blk + Cloud/KVM VirtIO-Only 启动）与文档同步：`scripts/verify-qemu.sh`、`.github/workflows/build.yml`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **ACPI MADT + Local/IO APIC + Limine 多核 SMP 引擎（`arch/{acpi,apic,smp,gdt,idt}.rs`）**：通过 Limine `RsdpRequest`/`MpRequest` 解析 ACPI v1/v2 MADT 拓扑，映射 Local APIC（`0xFFFF_B002_0000_0000`）并探测 IOAPIC（`0xFFFF_B003_0000_0000`），以 PIT 20ms 窗口校准每核周期定时器；唤醒最多 16 颗 AP 核心并同步 BSP `CR3`、`load_ap_gdt()`（规避繁忙 TSS `#GP`）与 `load_idtr()`，接入 APIC 周期中断（Vector `64`）、硬件 IPI（Vector `65`）及无锁 SHA-256 并行计算线程池（`[wmos] acpi madt ok` / `[wmos] apic ok` / `[wmos] smp ok`）。
+  - **硬件定时器优先级抢占调度（`task/mod.rs`、`idt.rs`、`main.rs`）**：在 PIT IRQ0（Vector `32`）发送 EOI 后安全执行 Ring-0 优先级时间片抢占（`Critical=60ms` / `Normal=30ms` / `Idle=10ms`，跳过 Ring-3 SSE2 上下文保护 XMM 寄存器），新增 `sched [preempt on|off]` 实时切换与统计（`[wmos] sched preempt ok`）。
+  - **原生 PCIe NVMe 1.4、VirtIO 1.0 Block/Net 与统一驱动框架（`drivers/{nvme,virtio,virtio_blk,virtio_net,block,nic}.rs`）**：完整实现 NVMe 1.4 控制器初始化/Admin Identify/I/O Queue #1 DMA 读写刷盘，以及标准 VirtIO 1.0 Modern PCI 能力解析与 Split Virtqueue 块/网驱动；通过 `drivers/block.rs` 与 `drivers/nic.rs` 自动探测 AHCI/NVMe/VirtIO-Blk 并挂载 GPT/FAT32 `/disk/`，网络协议栈透明兼容 Intel `e1000` 与 AWS/GCP/阿里云/KVM `virtio-net`；终端新增 `lscpu`、`smp [bench]`、`sched`、`blktest <nvme|virtio|ahci>`（共 `131` 条命令，`sw_vers` 升至 `19.0.0` / `26M1900`），Activity Monitor 实时展示多核 CPU、抢占次数、多总线磁盘与活动网卡驱动。
+  - **CI 升级为 4 阶段多核 + NVMe + 云主机 VirtIO-Only 全链路验证（`verify-qemu.sh`、`build.yml`）**：必检启动标记扩至 `40` 项；UEFI Boot #1 升级为 `-smp 4` 并挂载真实 QEMU NVMe 与 VirtIO-Blk 磁盘验证 `lscpu`/`smp bench`/`sched`（`preempts > 0`）/`blktest nvme|virtio|ahci`；新增 `[4/4]` Cloud/KVM VirtIO-Only 启动验证（`-smp 2`，零 AHCI / 零 e1000，仅用 `virtio-blk-pci` 挂载 FAT32 与 `virtio-net-pci` 完成真实 DHCP + ICMP Ping + 2 核 SMP 跑分）。
+- **验证结果**：
+  - 本地 `tools/gen_cjk_font.ps1`（`944` 字模）+ `cargo +stable-x86_64-pc-windows-gnu clean && cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`scripts/*.sh` 纯 LF（0 `\r`）；待 `main` 与 `v19.0.0` GitHub Actions 全量实机验证。
 
 ---
 
@@ -33,7 +52,8 @@
   - **持久化 FAT32 嵌套子目录与 VFAT 长文件名（`fs/fat32.rs`、`fs/mod.rs`）**：支持 `/disk/` 任意 1..4 层目录创建（标准 `.`/`..` 项）与自动 VFAT `0x0F` LFN 生成/清理，保护 `/disk/EFI` 与 `/disk/boot` 并兼容 Windows/macOS/Linux `mtools` 原生读取；同步精修 Chrome 标签页省略号与终端左侧 `12px` 内边距。
   - **CI 升级为真实 OpenSSL TLS 1.3 + 锁屏 + FAT32 LFN 全链路验证（`verify-qemu.sh`）**：必检启动标记扩至 `36` 项；启动真实 Python `ssl.TLSVersion.TLSv1_3` 服务器实测 `tls inspect`、`curl https://`、Chrome 直连 `https://wmos.test:18443/secure.html` 并执行页内 QuickJS，同时验证锁屏键入密码解锁、`mtools` 校验 `::/projects/commercial_note.txt` 与 `::/users.cfg` 及冷重启恢复。
 - **验证结果**：
-  - 本地 `tools/gen_cjk_font.ps1`（`935` 字模）+ `cargo +stable-x86_64-pc-windows-gnu clean && cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`scripts/*.sh` 纯 LF（0 `\r`）；待 `main` 与 `v18.0.0` GitHub Actions 全量实机验证。
+  - 本地 `tools/gen_cjk_font.ps1`（`935` 字模）+ `cargo +stable-x86_64-pc-windows-gnu clean && cargo build --release`（inside `kernel/`）：0 errors, 0 warnings；`scripts/*.sh` 纯 LF（0 `\r`）。
+  - GitHub Actions `main` 分支 CI（[Run #47684609673](https://github.com/wmsir/wmos/actions/runs/47684609673)）与 `v18.0.0` 标签 CI（[Run #47685411714](https://github.com/wmsir/wmos/actions/runs/47685411714)）一次全绿通过，`WMOS v18.0.0` Release（`draft=False`，8 项资产）已发布并通过独立真机截图审查（`VERDICT: SHIP`）。
 
 ---
 

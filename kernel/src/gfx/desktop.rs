@@ -3,11 +3,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use crate::arch::{cpu, pit, rtc};
+use crate::arch::{cpu, pit, rtc, smp};
 use crate::boot_info::BootSummary;
 use crate::drivers::keyboard::{self, KeyEvent};
 use crate::drivers::mouse::MouseState;
-use crate::drivers::{e1000, mouse, pci};
+use crate::drivers::{block, mouse, nic, pci};
 use crate::fs;
 use crate::gfx::apps::{
     AppStoreAction, AppStoreApp, CalculatorApp, FilesAction, FilesApp, IotApp, NotepadApp,
@@ -1805,7 +1805,7 @@ impl DesktopState {
 
         // Top Sequoia lock screen date & large RTC clock
         let mut date_buf = StackBuf::<40>::new();
-        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v18.0.0", dt.year, dt.month, dt.day);
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v19.0.0", dt.year, dt.month, dt.day);
         self.fb.draw_str_centered_shadowed(
             0,
             h / 7,
@@ -3423,7 +3423,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v18.0.0 (x86_64 Commercial)",
+        "OS      : wmos v19.0.0 (x86_64 Commercial SMP)",
         pal.text_primary,
     );
     y += line_step;
@@ -3530,23 +3530,27 @@ fn render_system_info_content(
 
     let fst = fs::stats();
     let disk_cnt = fs::list_disk().len();
+    let blk_cnt = block::list_disks().len();
     line.clear();
     let _ = write!(
         line,
-        "Storage : RAMFS {} ({} B) | FAT32 {} files",
-        fst.file_count, fst.total_bytes, disk_cnt
+        "Storage : RAMFS {} | {} disks ({} FAT32: {})",
+        fst.file_count,
+        blk_cnt,
+        block::active_bus_name(),
+        disk_cnt
     );
     draw_clipped_line(fb, x, y, max_w, max_y, line.as_str(), color::TERM_GREEN);
     y += line_step;
 
     let pci_cnt = pci::devices().len();
-    let task_cnt = task::list().len();
-    let switches = task::total_switches();
+    let smp_s = smp::summary();
+    let pstat = task::preempt_stats();
     line.clear();
     let _ = write!(
         line,
-        "PCI/Task: {} devs | {} tasks ({} sw)",
-        pci_cnt, task_cnt, switches
+        "SMP/Task: {}/{} CPUs | {} PCI | {} sw ({} pre)",
+        smp_s.online_cpus, smp_s.total_cpus, pci_cnt, pstat.total_switches, pstat.preemptions
     );
     draw_clipped_line(fb, x, y, max_w, max_y, line.as_str(), pal.text_primary);
     y += line_step;
@@ -3554,15 +3558,16 @@ fn render_system_info_content(
     line.clear();
     let net_col = if net::is_up() {
         let cfg = net::config();
-        let (tx, rx) = e1000::stats();
+        let (tx, rx) = nic::stats();
         let _ = write!(
             line,
-            "Net     : {}.{}.{}.{} (TX {} / RX {})",
+            "Net     : {} {}.{}.{}.{} (TX {} / RX {})",
+            nic::active_kind().name(),
             cfg.ip[0], cfg.ip[1], cfg.ip[2], cfg.ip[3], tx, rx
         );
         color::TERM_GREEN
-    } else if e1000::info().is_some() {
-        let _ = write!(line, "Net     : e1000 down");
+    } else if nic::info().is_some() {
+        let _ = write!(line, "Net     : {} down", nic::active_kind().name());
         color::TERM_AMBER
     } else {
         let _ = write!(line, "Net     : offline");

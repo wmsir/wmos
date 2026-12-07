@@ -160,8 +160,12 @@ ISR_NOERR 47
 .global isr_stub_unknown
 isr_stub_unknown:
     push 0
-    push 255
+    push 254
     jmp isr_common
+
+ISR_NOERR 64
+ISR_NOERR 65
+ISR_NOERR 255
 
 isr_common:
     push rax
@@ -256,11 +260,14 @@ isr_stub_table:
     .quad isr_stub_46
     .quad isr_stub_47
     .quad isr_stub_unknown
+    .quad isr_stub_64
+    .quad isr_stub_65
+    .quad isr_stub_255
 "#
 );
 
 extern "C" {
-    static isr_stub_table: [u64; 49];
+    static isr_stub_table: [u64; 52];
 }
 
 /// Dispatches hardware interrupts and CPU exceptions from [`isr_common`].
@@ -270,6 +277,7 @@ pub extern "C" fn isr_dispatch(frame: &InterruptFrame) {
         32 => {
             pit::on_irq();
             pic::send_eoi(0);
+            crate::task::on_timer_irq((frame.cs & 3) == 0);
         }
         33 => {
             keyboard::on_irq();
@@ -281,6 +289,17 @@ pub extern "C" fn isr_dispatch(frame: &InterruptFrame) {
         }
         32..=47 => {
             pic::send_eoi((frame.vector - 32) as u8);
+        }
+        64 => {
+            crate::arch::smp::on_apic_timer_irq();
+            crate::arch::apic::eoi();
+        }
+        65 => {
+            crate::arch::smp::on_ipi_irq();
+            crate::arch::apic::eoi();
+        }
+        255 => {
+            // APIC Spurious interrupt: per Intel SDM Vol. 3A, do NOT send EOI.
         }
         0..=31 => {
             if (frame.cs & 3) == 3 {
@@ -331,12 +350,21 @@ pub fn init() {
         for entry in table.iter_mut().skip(48) {
             *entry = IdtEntry::new(stubs[48], 0);
         }
+        table[64] = IdtEntry::new(stubs[49], 0);
+        table[65] = IdtEntry::new(stubs[50], 0);
+        table[255] = IdtEntry::new(stubs[51], 0);
 
+        load_idtr();
+    }
+}
+
+/// Loads the shared kernel IDT pointer (`lidt`) on the calling CPU core (BSP or AP).
+pub fn load_idtr() {
+    unsafe {
         let idtr = Idtr {
             limit: (size_of::<IdtTable>() - 1) as u16,
             base: IDT.0.get() as u64,
         };
-
         asm!("lidt [{}]", in(reg) &idtr, options(nostack, preserves_flags));
     }
 }

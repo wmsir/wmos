@@ -10,7 +10,7 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 
 use crate::arch::{cpu, pit};
-use crate::drivers::e1000;
+use crate::drivers::nic;
 use crate::task;
 
 const ETH_TYPE_ARP: u16 = 0x0806;
@@ -257,7 +257,7 @@ fn send_arp_packet(
     arp[18..24].copy_from_slice(&target_mac);
     arp[24..28].copy_from_slice(&target_ip);
 
-    e1000::send_frame(&frame)
+    nic::send_frame(&frame)
 }
 
 fn send_ipv4_with_src(
@@ -295,7 +295,7 @@ fn send_ipv4_with_src(
     ip[10..12].copy_from_slice(&csum.to_be_bytes());
 
     frame[34..34 + payload.len()].copy_from_slice(payload);
-    e1000::send_frame(&frame[..frame_len])
+    nic::send_frame(&frame[..frame_len])
 }
 
 pub(crate) fn send_ipv4_packet(
@@ -566,7 +566,7 @@ pub(crate) fn resolve_next_hop_mac(dst_ip: [u8; 4]) -> Result<[u8; 6], &'static 
 
 /// Initializes the IPv4/ARP/ICMP/UDP/TCP network stack when an e1000 NIC is present.
 pub fn init() -> bool {
-    let Some(nic) = e1000::info() else {
+    let Some(nic_info) = nic::info() else {
         return false;
     };
 
@@ -574,7 +574,7 @@ pub fn init() -> bool {
         let mut guard = IrqGuard::acquire(&NET);
         let st = guard.state_mut();
         st.up = true;
-        st.local_mac = nic.mac;
+        st.local_mac = nic_info.mac;
         st.arp_cache = [ArpEntry::empty(); ARP_CACHE_SIZE];
         st.arp_next_slot = 0;
         st.last_ping_reply = None;
@@ -633,7 +633,7 @@ pub fn poll() {
 
     let mut rx_buf = [0u8; 2048];
     for _ in 0..16 {
-        let Some(len) = e1000::poll_recv(&mut rx_buf) else {
+        let Some(len) = nic::poll_recv(&mut rx_buf) else {
             break;
         };
         handle_non_tcp_frame(&rx_buf[..len]);

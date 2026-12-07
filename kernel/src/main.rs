@@ -24,7 +24,8 @@ mod user;
 use core::panic::PanicInfo;
 
 use limine::request::{
-    FramebufferRequest, HhdmRequest, MemoryMapRequest, RequestsEndMarker, RequestsStartMarker,
+    FramebufferRequest, HhdmRequest, MemoryMapRequest, MpRequest, RequestsEndMarker,
+    RequestsStartMarker, RsdpRequest,
 };
 use limine::BaseRevision;
 
@@ -51,6 +52,14 @@ static MEMORY_MAP_REQUEST: MemoryMapRequest = MemoryMapRequest::new();
 static HHDM_REQUEST: HhdmRequest = HhdmRequest::new();
 
 #[used]
+#[link_section = ".requests"]
+static RSDP_REQUEST: RsdpRequest = RsdpRequest::new();
+
+#[used]
+#[link_section = ".requests"]
+static MP_REQUEST: MpRequest = MpRequest::new();
+
+#[used]
 #[link_section = ".requests_end_marker"]
 static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 
@@ -58,7 +67,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v18.0.0)");
+    serial_println!("[wmos] boot ok (v19.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -117,6 +126,33 @@ pub extern "C" fn kmain() -> ! {
     assert!(mem::heap::self_test(), "Heap self-test failed");
     serial_println!("[wmos] heap self-test ok");
 
+    let madt = arch::acpi::init(RSDP_REQUEST.get_response().map(|r| r.address()));
+    if let Some(ref m) = madt {
+        serial_println!(
+            "[wmos] acpi madt ok cpus={} ioapics={} lapic={:#x}",
+            m.cpus.len(),
+            m.ioapics.len(),
+            m.lapic_phys
+        );
+    } else {
+        serial_println!("[wmos] acpi madt skipped");
+    }
+
+    let lapic_hint = madt.as_ref().map(|m| m.lapic_phys).unwrap_or(0xFEE0_0000);
+    let ioapic_hint = madt
+        .as_ref()
+        .and_then(|m| m.ioapics.first().map(|io| io.mmio_phys));
+    if arch::apic::init(lapic_hint, ioapic_hint) {
+        serial_println!(
+            "[wmos] apic ok id={} ver={:#x} ioapic_entries={}",
+            arch::apic::lapic_id(),
+            arch::apic::version(),
+            arch::apic::ioapic_entries()
+        );
+    } else {
+        serial_println!("[wmos] apic skipped");
+    }
+
     assert!(crypto::sha256::self_test(), "SHA-256 self-test failed");
     serial_println!("[wmos] sha256 self-test ok");
     assert!(crypto::self_test_all(), "TLS 1.3 crypto suite self-test failed");
@@ -145,7 +181,8 @@ pub extern "C" fn kmain() -> ! {
     let pci_cnt = drivers::pci::init();
     serial_println!("[wmos] pci ok devices={}", pci_cnt);
 
-    if let Some(disk) = drivers::ahci::init() {
+    let blk_rep = drivers::block::init_all();
+    if let Some(disk) = blk_rep.ahci {
         serial_println!(
             "[wmos] ahci ok disks=1 model={} sectors={}",
             disk.model_str(),
@@ -154,10 +191,31 @@ pub extern "C" fn kmain() -> ! {
     } else {
         serial_println!("[wmos] ahci ok disks=0");
     }
+    if let Some(nv) = blk_rep.nvme {
+        serial_println!(
+            "[wmos] nvme ok ver={}.{} model={} sectors={} lba_bytes={}",
+            nv.version_major,
+            nv.version_minor,
+            nv.model_str(),
+            nv.sectors,
+            nv.lba_bytes
+        );
+    }
+    if let Some(vb) = blk_rep.virtio {
+        serial_println!(
+            "[wmos] virtio-blk ok sectors={} flush={}",
+            vb.sectors,
+            vb.has_flush
+        );
+    }
 
     let fat_files = fs::mount_fat32_disk();
     if fs::is_disk_mounted() {
-        serial_println!("[wmos] disk fat32 ok files={}", fat_files);
+        serial_println!(
+            "[wmos] disk fat32 ok files={} bus={}",
+            fat_files,
+            drivers::block::active_bus_name()
+        );
     } else {
         serial_println!("[wmos] disk fat32 skipped");
     }
@@ -168,17 +226,45 @@ pub extern "C" fn kmain() -> ! {
     assert!(task::total_switches() >= 2, "Scheduler self-test failed");
     serial_println!("[wmos] sched ok tasks={}", task::list().len());
 
-    if let Some(nic) = drivers::e1000::init() {
-        serial_println!(
-            "[wmos] e1000 ok mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
-            nic.mac[0], nic.mac[1], nic.mac[2], nic.mac[3], nic.mac[4], nic.mac[5]
-        );
+    if let Some(nic) = drivers::nic::init() {
+        match nic.kind {
+            drivers::nic::NicKind::E1000 => {
+                serial_println!(
+                    "[wmos] e1000 ok mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                    nic.info.mac[0],
+                    nic.info.mac[1],
+                    nic.info.mac[2],
+                    nic.info.mac[3],
+                    nic.info.mac[4],
+                    nic.info.mac[5]
+                );
+            }
+            drivers::nic::NicKind::VirtioNet => {
+                serial_println!(
+                    "[wmos] virtio-net ok mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                    nic.info.mac[0],
+                    nic.info.mac[1],
+                    nic.info.mac[2],
+                    nic.info.mac[3],
+                    nic.info.mac[4],
+                    nic.info.mac[5]
+                );
+            }
+            drivers::nic::NicKind::None => {}
+        }
         net::init();
         let cfg = net::config();
         serial_println!(
-            "[wmos] net ok ip={}.{}.{}.{} gw={}.{}.{}.{}",
-            cfg.ip[0], cfg.ip[1], cfg.ip[2], cfg.ip[3],
-            cfg.gateway[0], cfg.gateway[1], cfg.gateway[2], cfg.gateway[3]
+            "[wmos] net ok ip={}.{}.{}.{} gw={}.{}.{}.{} driver={}",
+            cfg.ip[0],
+            cfg.ip[1],
+            cfg.ip[2],
+            cfg.ip[3],
+            cfg.gateway[0],
+            cfg.gateway[1],
+            cfg.gateway[2],
+            cfg.gateway[3],
+            nic.kind.name()
         );
     } else {
         serial_println!("[wmos] e1000 skipped");
@@ -220,6 +306,20 @@ pub extern "C" fn kmain() -> ! {
         if drivers::mouse::has_wheel() { "on" } else { "off" }
     );
 
+    // PIT IRQ0 is now armed while preemption stays disabled: briefly unmask IRQs to
+    // calibrate the Local APIC periodic timer and wake all Limine MP Application Processors.
+    arch::cpu::sti();
+    let apic_20ms = arch::apic::calibrate_timer_with_pit();
+    let smp_sum = arch::smp::init(MP_REQUEST.get_response());
+    arch::cpu::cli();
+    serial_println!(
+        "[wmos] smp ok cpus={}/{} bsp={} apic_20ms={}",
+        smp_sum.online_cpus,
+        smp_sum.total_cpus,
+        smp_sum.bsp_lapic_id,
+        apic_20ms
+    );
+
     serial_println!(
         "[wmos] limine rev={} hhdm={:#x}",
         summary.limine_revision,
@@ -243,6 +343,8 @@ pub extern "C" fn kmain() -> ! {
     serial_println!("[wmos] desktop rendered");
 
     task::wdt_kick();
+    task::set_preempt_enabled(true);
+    serial_println!("[wmos] sched preempt ok");
     arch::cpu::sti();
     serial_println!("[wmos] ready");
 
@@ -264,7 +366,9 @@ pub extern "C" fn kmain() -> ! {
             task::wdt_kick();
             desktop.handle_tick(now);
         }
-        task::yield_now();
+        if !task::preempt_stats().enabled {
+            task::yield_now();
+        }
         arch::cpu::cli();
         if !drivers::keyboard::has_pending()
             && !drivers::mouse::is_dirty()

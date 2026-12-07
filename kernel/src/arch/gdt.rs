@@ -112,3 +112,30 @@ pub fn init() {
         );
     }
 }
+
+/// Loads the kernel 64-bit GDT code/data segments on an Application Processor (without reloading BSP's busy TSS).
+pub fn load_ap_gdt() {
+    unsafe {
+        let gdtr = Gdtr {
+            limit: (size_of::<[u64; 5]>() - 1) as u16,
+            base: GDT.0.get() as u64,
+        };
+        asm!(
+            "lgdt [{gdtr}]",
+            "push 0x08",
+            "lea rax, [rip + 2f]",
+            "push rax",
+            "retfq",
+            "2:",
+            "mov ax, 0x10",
+            "mov ds, ax",
+            "mov es, ax",
+            "mov fs, ax",
+            "mov gs, ax",
+            "mov ss, ax",
+            gdtr = in(reg) &gdtr,
+            out("rax") _,
+            options(preserves_flags)
+        );
+    }
+}

@@ -3,12 +3,12 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::arch::{cpu, pit, rtc};
+use crate::arch::{acpi, apic, cpu, pit, rtc, smp};
 use crate::auth;
 use crate::boot_info::BootSummary;
 use crate::crypto::{self, sha256};
 use crate::drivers::keyboard::{self, KeyEvent};
-use crate::drivers::{ahci, e1000, mouse, pci};
+use crate::drivers::{ahci, block, mouse, nic, nvme, pci, virtio_blk};
 use crate::fs;
 use crate::gfx::clipboard;
 use crate::gfx::color::{self, Color, Theme};
@@ -33,20 +33,20 @@ const MAX_INPUT_LEN: usize = 160;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 127] = [
+const COMMANDS: [&str; 131] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "sleep", "true", "false", "seq", "expr",
     "pwd", "cd", "ls", "ll", "mkdir", "rmdir", "cp", "mv", "rm", "touch", "cat", "write", "append",
     "head", "tail", "wc", "grep", "find", "diff", "sort", "uniq", "tee", "hexdump", "xxd", "tree",
     "stat", "sha256", "df", "env", "export", "unset", "alias", "unalias", "history", "pbcopy",
-    "pbpaste", "open", "exec", "lspci", "ps", "top", "wdt", "disks", "lsblk", "ifconfig", "ip",
-    "ping", "telnet", "nslookup", "dns", "udp", "dhcp", "ipset", "http", "https", "curl", "tls",
-    "mqtt", "modbus", "mcu", "iot", "ota", "fleet", "kiosk", "license", "appliance", "snap",
-    "sandbox", "httpd", "ui", "defaults", "theme", "brew", "pkg", "installer", "trash",
-    "wallpaper", "shortcut", "desktop", "apt", "apt-get", "dpkg", "hdiutil", "xdg-open",
-    "gsettings", "feh", "osascript", "locale", "lang", "launchpad", "controlcenter", "winget",
-    "chrome", "google-chrome", "qq", "chat", "js", "qjs", "node", "useradd", "userdel", "passwd",
-    "su", "sudo", "lock", "audit",
+    "pbpaste", "open", "exec", "lspci", "lscpu", "smp", "sched", "ps", "top", "wdt", "disks",
+    "lsblk", "blktest", "ifconfig", "ip", "ping", "telnet", "nslookup", "dns", "udp", "dhcp",
+    "ipset", "http", "https", "curl", "tls", "mqtt", "modbus", "mcu", "iot", "ota", "fleet",
+    "kiosk", "license", "appliance", "snap", "sandbox", "httpd", "ui", "defaults", "theme", "brew",
+    "pkg", "installer", "trash", "wallpaper", "shortcut", "desktop", "apt", "apt-get", "dpkg",
+    "hdiutil", "xdg-open", "gsettings", "feh", "osascript", "locale", "lang", "launchpad",
+    "controlcenter", "winget", "chrome", "google-chrome", "qq", "chat", "js", "qjs", "node",
+    "useradd", "userdel", "passwd", "su", "sudo", "lock", "audit",
 ];
 
 const EXTRA_BUILTINS: [&str; 5] = ["spotlight", "echo", "clear", "reboot", "poweroff"];
@@ -136,7 +136,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v18.0.0 Commercial Workstation)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v19.0.0 Commercial SMP Workstation)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -760,7 +760,7 @@ impl TerminalState {
                     color::TERM_GREEN,
                 ));
                 out.push((
-                    String::from("Sys/FS: whoami, hostname, id, env, export, alias, history, which, man, mem, free, df, top, ps, lspci, lsblk, date, cal, seq, expr"),
+                    String::from("Sys/FS: whoami, hostname, id, env, alias, mem, free, df, lscpu, smp, sched, ps, top, lspci, lsblk, blktest, date, cal"),
                     color::TEXT_PRIMARY,
                 ));
                 out.push((
@@ -1447,10 +1447,10 @@ impl TerminalState {
                     format!("ramfs        {:6} B  unlim    /", st.total_bytes),
                     color::TEXT_PRIMARY,
                 ));
-                if let Some(d) = ahci::disk_info() {
-                    let tot_kib = (d.sectors.saturating_mul(512)) / 1024;
+                if let Some(d) = block::active_disk() {
+                    let tot_kib = (d.sectors.saturating_mul(d.lba_bytes as u64)) / 1024;
                     out.push((
-                        format!("fat32        {} files {:5} K  /disk", fs::list_disk().len(), tot_kib),
+                        format!("fat32({})   {} files {:5} K  /disk", d.bus.name(), fs::list_disk().len(), tot_kib),
                         color::TERM_GREEN,
                     ));
                 }
@@ -1459,13 +1459,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 18.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 19.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("18.0.0"), color::TERM_GREEN));
+                    out.push((String::from("19.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1475,9 +1475,9 @@ impl TerminalState {
                 }
             }
             "sw_vers" => {
-                out.push((String::from("ProductName:    WMOS Sequoia Commercial Workstation"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 18.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M1800"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductName:    WMOS Sequoia Commercial SMP Workstation"), color::TERM_CYAN));
+                out.push((String::from("ProductVersion: 19.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M1900"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1582,6 +1582,10 @@ impl TerminalState {
                     "sw_vers" => "sw_vers - print macOS-compatible WMOS version metadata",
                     "grep" => "grep [-i|-n] <pattern> [file] - filter matching lines (supports pipelines)",
                     "httpd" => "httpd [status|start|stop] - opt-in port 8080 web/API server (default OFF)",
+                    "lscpu" => "lscpu - inspect ACPI MADT, Local/IO APIC, and online multi-core SMP CPUs",
+                    "smp" => "smp [bench] - show SMP cluster status or run parallel multi-core SHA-256 IPI benchmark",
+                    "sched" => "sched [preempt on|off] - inspect or toggle PIT IRQ0 preemptive priority scheduler",
+                    "blktest" => "blktest <nvme|virtio|ahci> - execute live hardware DMA verification on a storage bus",
                     _ => "POSIX + macOS + Rust no_std microkernel shell; supports |, >, >>, ;, &&, $VAR, ~",
                 };
                 out.push((format!("MAN(1) {}: {}", topic, desc), color::TERM_CYAN));
@@ -1594,7 +1598,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v18.0.0 x86_64 (Sequoia Commercial)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v19.0.0 x86_64 (Commercial SMP)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -1753,7 +1757,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v18.0.0 | Arch: x86_64 (TLS 1.3 + PBKDF2 Auth + FAT32 LFN + QuickJS ES2023 + QQ + Chrome)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v19.0.0 | Arch: x86_64 SMP (APIC + Preempt + NVMe/VirtIO + TLS 1.3 + QuickJS ES2023)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -1829,7 +1833,169 @@ impl TerminalState {
                         color::TEXT_PRIMARY,
                     ));
                 }
-                out.push((format!("Total context switches: {}", task::total_switches()), color::TERM_GREEN));
+                let pstat = task::preempt_stats();
+                out.push((
+                    format!(
+                        "Switches: {} total | {} preemptive (mode={}, q={}ms)",
+                        pstat.total_switches,
+                        pstat.preemptions,
+                        if pstat.enabled { "preempt" } else { "coop" },
+                        pstat.quantum_ms
+                    ),
+                    color::TERM_GREEN,
+                ));
+            }
+            "lscpu" => {
+                let s = smp::summary();
+                let cpus = smp::cpus();
+                let madt_opt = acpi::info();
+                out.push((
+                    format!(
+                        "SMP Cluster: {}/{} CPUs online | BSP LAPIC={} | LAPIC MMIO={:#x} ver={:#x} | IOAPIC entries={}",
+                        s.online_cpus,
+                        s.total_cpus,
+                        s.bsp_lapic_id,
+                        apic::phys_base(),
+                        apic::version(),
+                        apic::ioapic_entries()
+                    ),
+                    color::TERM_CYAN,
+                ));
+                if let Some(m) = &madt_opt {
+                    let enabled_cnt = m.cpus.iter().filter(|c| c.enabled).count();
+                    out.push((
+                        format!(
+                            "ACPI MADT rev={} | CPUs={} (enabled={}) | IOAPICs={} | IRQ Overrides={}",
+                            m.revision,
+                            m.cpus.len(),
+                            enabled_cnt,
+                            m.ioapics.len(),
+                            m.isos.len()
+                        ),
+                        color::TEXT_PRIMARY,
+                    ));
+                    for io in &m.ioapics {
+                        out.push((
+                            format!("  IOAPIC id={} mmio={:#x} gsi_base={}", io.id, io.mmio_phys, io.gsi_base),
+                            color::TEXT_MUTED,
+                        ));
+                    }
+                    if let Some(first_cpu) = m.cpus.first() {
+                        let iso_summary = m
+                            .isos
+                            .first()
+                            .map(|iso| format!("irq{}->gsi{} flags={:#x}", iso.bus_irq, iso.gsi, iso.flags))
+                            .unwrap_or_else(|| String::from("none"));
+                        out.push((
+                            format!(
+                                "  MADT[0] acpi_id={} apic_id={} enabled={} | first ISO: {}",
+                                first_cpu.acpi_id, first_cpu.apic_id, first_cpu.enabled, iso_summary
+                            ),
+                            color::TEXT_MUTED,
+                        ));
+                    }
+                }
+                out.push((String::from("CPU | ROLE | ACPI | APIC | STATE   | APIC_TICKS | IPIS | JOBS"), color::TERM_AMBER));
+                for c in &cpus {
+                    out.push((
+                        format!(
+                            "{:<3} | {:<4} | {:<4} | {:<4} | {:<7} | {:<10} | {:<4} | {}",
+                            c.index,
+                            if c.is_bsp { "BSP" } else { "AP" },
+                            c.acpi_id,
+                            c.lapic_id,
+                            if c.online { "online" } else { "offline" },
+                            c.apic_ticks,
+                            c.ipis,
+                            c.jobs
+                        ),
+                        if c.online { color::TERM_GREEN } else { color::TEXT_MUTED },
+                    ));
+                }
+                crate::serial_println!(
+                    "[wmos] lscpu online={}/{} ioapics={}",
+                    s.online_cpus,
+                    s.total_cpus,
+                    madt_opt.as_ref().map(|m| m.ioapics.len()).unwrap_or(0)
+                );
+            }
+            "smp" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+                if sub == "bench" {
+                    let s_before = smp::summary();
+                    let (workers, checksum, ok) = smp::parallel_benchmark();
+                    let s_after = smp::summary();
+                    if ok {
+                        out.push((
+                            format!(
+                                "SMP Parallel SHA-256 Benchmark PASS: {}/{} CPUs ({} AP workers) | checksum={:#018x} | IPIs={} Jobs={}",
+                                s_after.online_cpus,
+                                s_after.total_cpus,
+                                workers,
+                                checksum,
+                                s_after.total_ipis,
+                                s_after.total_jobs
+                            ),
+                            color::TERM_GREEN,
+                        ));
+                        crate::serial_println!(
+                            "[wmos] smp bench ok cpus={} workers={} ipis={} checksum={:#018x}",
+                            s_before.online_cpus,
+                            workers,
+                            s_after.total_ipis,
+                            checksum
+                        );
+                    } else {
+                        out.push((String::from("SMP Parallel Benchmark FAILED (AP worker timeout)"), color::DOT_RED));
+                        crate::serial_println!("[wmos] smp bench fail");
+                        return (out, false, ShellAction::None);
+                    }
+                } else {
+                    let s = smp::summary();
+                    out.push((
+                        format!(
+                            "SMP: {}/{} CPUs online | BSP LAPIC={} | Total IPIs={} | Offloaded Jobs={}",
+                            s.online_cpus, s.total_cpus, s.bsp_lapic_id, s.total_ipis, s.total_jobs
+                        ),
+                        color::TERM_CYAN,
+                    ));
+                    out.push((String::from("Tip: run 'smp bench' to dispatch parallel SHA-256 work across all AP cores via hardware IPI."), color::TEXT_MUTED));
+                }
+            }
+            "sched" => {
+                if args.len() >= 2 && args[0] == "preempt" {
+                    match args[1].as_str() {
+                        "on" => {
+                            task::set_preempt_enabled(true);
+                            out.push((String::from("Hardware PIT IRQ0 preemption enabled"), color::TERM_GREEN));
+                        }
+                        "off" => {
+                            task::set_preempt_enabled(false);
+                            out.push((String::from("Hardware PIT IRQ0 preemption disabled (cooperative mode)"), color::TERM_AMBER));
+                        }
+                        _ => {
+                            out.push((String::from("Usage: sched [preempt on|off]"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                }
+                let ps = task::preempt_stats();
+                out.push((
+                    format!(
+                        "Scheduler: mode={} | total_switches={} | preemptions={} | base_quantum={}ms (CRIT=60ms NORM=30ms IDLE=10ms)",
+                        if ps.enabled { "preemptive" } else { "cooperative" },
+                        ps.total_switches,
+                        ps.preemptions,
+                        ps.quantum_ms
+                    ),
+                    color::TERM_CYAN,
+                ));
+                crate::serial_println!(
+                    "[wmos] sched status preempt={} switches={} preempts={}",
+                    ps.enabled,
+                    ps.total_switches,
+                    ps.preemptions
+                );
             }
             "wdt" => {
                 let w = task::wdt_stats();
@@ -1840,20 +2006,68 @@ impl TerminalState {
                 ));
             }
             "disks" | "lsblk" => {
-                match ahci::disk_info() {
-                    Some(d) => {
-                        let kib = (d.sectors.saturating_mul(512)) / 1024;
+                let disks = block::list_disks();
+                if disks.is_empty() {
+                    out.push((String::from("Block Storage: no AHCI/NVMe/VirtIO-Blk disks detected"), color::TEXT_MUTED));
+                } else {
+                    for d in &disks {
+                        let kib = (d.sectors.saturating_mul(d.lba_bytes as u64)) / 1024;
+                        let role = if d.has_fat32 { " [FAT32 /disk]" } else { " [RAW]" };
+                        let extra = match d.bus {
+                            block::BlockBus::Nvme => nvme::disk_info()
+                                .map(|n| format!(" NVMe v{}.{}", n.version_major, n.version_minor))
+                                .unwrap_or_default(),
+                            block::BlockBus::VirtioBlk => virtio_blk::disk_info()
+                                .map(|v| format!(" flush={}", if v.has_flush { "on" } else { "off" }))
+                                .unwrap_or_default(),
+                            block::BlockBus::Ahci => ahci::disk_info()
+                                .map(|a| format!(" port={}", a.port))
+                                .unwrap_or_default(),
+                        };
                         out.push((
-                            format!("AHCI Port {}: {} ({} sectors, {} KiB)", d.port, d.model_str(), d.sectors, kib),
+                            format!(
+                                "{:<10} : {} ({} sectors x {}B = {} KiB){}{}",
+                                d.bus.name(),
+                                d.model_str(),
+                                d.sectors,
+                                d.lba_bytes,
+                                kib,
+                                extra,
+                                role
+                            ),
                             color::TERM_GREEN,
                         ));
                     }
-                    None => out.push((String::from("AHCI Disk: none detected"), color::TEXT_MUTED)),
                 }
                 if fs::is_disk_mounted() {
-                    out.push((format!("FAT32 /disk/: mounted ({} files)", fs::list_disk().len()), color::TERM_CYAN));
+                    out.push((
+                        format!("FAT32 /disk/: mounted via {} ({} files)", block::active_bus_name(), fs::list_disk().len()),
+                        color::TERM_CYAN,
+                    ));
                 } else {
                     out.push((String::from("FAT32 /disk/: not mounted"), color::TERM_AMBER));
+                }
+            }
+            "blktest" => {
+                let bus = match args.first().map(|s| s.as_str()) {
+                    Some("nvme") => block::BlockBus::Nvme,
+                    Some("virtio") | Some("virtio-blk") => block::BlockBus::VirtioBlk,
+                    Some("ahci") => block::BlockBus::Ahci,
+                    _ => {
+                        out.push((String::from("Usage: blktest <nvme|virtio|ahci>"), color::TERM_AMBER));
+                        return (out, false, ShellAction::None);
+                    }
+                };
+                match block::test_bus(bus) {
+                    Ok(detail) => {
+                        out.push((format!("BLKTEST PASS: {}", detail), color::TERM_GREEN));
+                        crate::serial_println!("[wmos] blktest {} ok ({})", bus.name(), detail);
+                    }
+                    Err(e) => {
+                        out.push((format!("BLKTEST FAIL ({}): {}", bus.name(), e), color::DOT_RED));
+                        crate::serial_println!("[wmos] blktest {} fail ({})", bus.name(), e);
+                        return (out, false, ShellAction::None);
+                    }
                 }
             }
             "open" => {
@@ -2679,11 +2893,12 @@ impl TerminalState {
                 }
             }
             "ifconfig" | "ip" => {
-                if let Some(nic) = e1000::info() {
+                if let Some(nic_info) = nic::info() {
+                    let kind = nic::active_kind();
                     let cfg = net::config();
-                    let (tx, rx) = e1000::stats();
+                    let (tx, rx) = nic::stats();
                     out.push((
-                        format!("e1000 {:04x}:{:04x} MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", nic.vendor_id, nic.device_id, nic.mac[0], nic.mac[1], nic.mac[2], nic.mac[3], nic.mac[4], nic.mac[5]),
+                        format!("{} {:04x}:{:04x} MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", kind.name(), nic_info.vendor_id, nic_info.device_id, nic_info.mac[0], nic_info.mac[1], nic_info.mac[2], nic_info.mac[3], nic_info.mac[4], nic_info.mac[5]),
                         color::TERM_CYAN,
                     ));
                     out.push((
@@ -2698,7 +2913,7 @@ impl TerminalState {
                     ));
                     out.push((format!("Stats: TX={} packets  RX={} packets", tx, rx), color::TEXT_PRIMARY));
                 } else {
-                    out.push((String::from("No e1000 NIC detected"), color::TERM_AMBER));
+                    out.push((String::from("No Ethernet NIC detected (e1000/virtio-net)"), color::TERM_AMBER));
                 }
             }
             "ping" => {
@@ -4078,8 +4293,8 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v18.0.0 - Commercial Workstation + RFC 8446 TLS 1.3 + PBKDF2 Auth + FAT32 LFN + QuickJS ES2023"), color::TERM_CYAN));
-                out.push((String::from("Native TLS 1.3 HTTPS | Multi-User Lock Screen | Nested FAT32 LFN | Ring-3 QuickJS ES2023 | LAN/WAN QQ"), color::TEXT_MUTED));
+                out.push((String::from("wmos v19.0.0 - Commercial SMP Workstation (APIC + Preempt + NVMe/VirtIO + TLS 1.3 + QuickJS ES2023)"), color::TERM_CYAN));
+                out.push((String::from("Multi-Core x86_64 SMP | NVMe 1.4 & VirtIO 1.0 Cloud Ready | TLS 1.3 HTTPS | PBKDF2 Auth | QuickJS ES2023"), color::TEXT_MUTED));
             }
             "reboot" => {
                 self.push_line("Rebooting system", color::TERM_AMBER);

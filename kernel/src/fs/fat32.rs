@@ -3,7 +3,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::drivers::ahci;
+use crate::drivers::block;
 
 const EFI_SYSTEM_PART_GUID: [u8; 16] = [
     0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B,
@@ -43,7 +43,7 @@ fn cluster_to_lba(data_start_lba: u64, sectors_per_cluster: u64, cluster: u32) -
 
 fn find_fat32_partition_lba() -> Option<u64> {
     let mut sector = [0u8; 512];
-    ahci::read_sectors(1, 1, &mut sector).ok()?;
+    block::read_sectors(1, 1, &mut sector).ok()?;
 
     if &sector[0..8] == b"EFI PART" {
         let part_lba = u64::from_le_bytes([
@@ -61,7 +61,7 @@ fn find_fat32_partition_lba() -> Option<u64> {
             for idx in 0..max_entries {
                 let sec = part_lba + (idx / per_sector) as u64;
                 if sec != cur_sec {
-                    ahci::read_sectors(sec, 1, &mut sector).ok()?;
+                    block::read_sectors(sec, 1, &mut sector).ok()?;
                     cur_sec = sec;
                 }
                 let off = (idx % per_sector) * entry_size;
@@ -84,7 +84,7 @@ fn find_fat32_partition_lba() -> Option<u64> {
         }
     }
 
-    ahci::read_sectors(0, 1, &mut sector).ok()?;
+    block::read_sectors(0, 1, &mut sector).ok()?;
     if sector[510] == 0x55 && sector[511] == 0xAA && &sector[82..87] == b"FAT32" {
         return Some(0);
     }
@@ -98,7 +98,7 @@ fn next_cluster(fat_start_lba: u64, cluster: u32) -> Option<u32> {
     let ent_offset = (fat_offset % 512) as usize;
 
     let mut sec = [0u8; 512];
-    ahci::read_sectors(fat_sector, 1, &mut sec).ok()?;
+    block::read_sectors(fat_sector, 1, &mut sec).ok()?;
     let val = u32::from_le_bytes([
         sec[ent_offset],
         sec[ent_offset + 1],
@@ -125,7 +125,7 @@ fn set_fat_entry(vol: &Fat32Volume, cluster: u32, val: u32) -> Result<(), &'stat
 
     for fat_idx in 0..vol.num_fats {
         let sec_lba = vol.fat_start_lba + fat_idx * vol.sectors_per_fat + rel_sector;
-        ahci::read_sectors(sec_lba, 1, &mut sec)?;
+        block::read_sectors(sec_lba, 1, &mut sec)?;
         let existing = u32::from_le_bytes([
             sec[ent_off],
             sec[ent_off + 1],
@@ -135,7 +135,7 @@ fn set_fat_entry(vol: &Fat32Volume, cluster: u32, val: u32) -> Result<(), &'stat
         let updated = (existing & 0xF000_0000) | (val & 0x0FFF_FFFF);
         let bytes = updated.to_le_bytes();
         sec[ent_off..ent_off + 4].copy_from_slice(&bytes);
-        ahci::write_sectors(sec_lba, 1, &sec)?;
+        block::write_sectors(sec_lba, 1, &sec)?;
     }
 
     Ok(())
@@ -175,7 +175,7 @@ fn alloc_chain(vol: &Fat32Volume, num_clusters: usize) -> Result<u32, &'static s
         let ent_off = (fat_offset % 512) as usize;
 
         if rel_sec != loaded_sec {
-            ahci::read_sectors(vol.fat_start_lba + rel_sec, 1, &mut sec)?;
+            block::read_sectors(vol.fat_start_lba + rel_sec, 1, &mut sec)?;
             loaded_sec = rel_sec;
         }
 
@@ -237,7 +237,7 @@ fn read_chain(
         }
         let lba = cluster_to_lba(data_start_lba, sectors_per_cluster, c);
         let mut cbuf = vec![0u8; cluster_bytes];
-        ahci::read_sectors(lba, sectors_per_cluster as u16, &mut cbuf).ok()?;
+        block::read_sectors(lba, sectors_per_cluster as u16, &mut cbuf).ok()?;
 
         let need = (max_bytes - out.len()).min(cluster_bytes);
         out.extend_from_slice(&cbuf[..need]);
@@ -643,7 +643,7 @@ fn scan_dir(vol: &Fat32Volume, dir_cluster: u32, name: &str) -> Result<DirScan, 
         };
         last_cluster = c;
         let base_lba = cluster_to_lba(vol.data_start_lba, vol.sectors_per_cluster, c);
-        ahci::read_sectors(base_lba, vol.sectors_per_cluster as u16, &mut cbuf)?;
+        block::read_sectors(base_lba, vol.sectors_per_cluster as u16, &mut cbuf)?;
 
         for (idx, ent) in cbuf.chunks_exact(32).enumerate() {
             let byte_off = idx * 32;
@@ -771,7 +771,7 @@ fn find_or_alloc_dir_slots(
     }
     let zero_cluster = vec![0u8; cluster_bytes];
     let new_lba = cluster_to_lba(vol.data_start_lba, vol.sectors_per_cluster, new_dir_cluster);
-    if let Err(e) = ahci::write_sectors(new_lba, vol.sectors_per_cluster as u16, &zero_cluster) {
+    if let Err(e) = block::write_sectors(new_lba, vol.sectors_per_cluster as u16, &zero_cluster) {
         let _ = free_chain(vol, new_dir_cluster);
         return Err(e);
     }
@@ -787,9 +787,9 @@ fn find_or_alloc_dir_slots(
 
 fn write_dir_entry_slot(sector_lba: u64, in_sec_off: usize, entry: &[u8; 32]) -> Result<(), &'static str> {
     let mut sec = [0u8; 512];
-    ahci::read_sectors(sector_lba, 1, &mut sec)?;
+    block::read_sectors(sector_lba, 1, &mut sec)?;
     sec[in_sec_off..in_sec_off + 32].copy_from_slice(entry);
-    ahci::write_sectors(sector_lba, 1, &sec)
+    block::write_sectors(sector_lba, 1, &sec)
 }
 
 fn make_entry_bytes(short: &[u8; 11], attr: u8, nt_flags: u8, first_cluster: u32, size: u32) -> [u8; 32] {
@@ -842,7 +842,7 @@ fn ensure_child_dir(vol: &Fat32Volume, parent_cluster: u32, name: &str) -> Resul
     cbuf[32..64].copy_from_slice(&make_entry_bytes(&dotdot_short, 0x10, 0, parent_ref, 0));
 
     let new_lba = cluster_to_lba(vol.data_start_lba, vol.sectors_per_cluster, new_cluster);
-    if let Err(e) = ahci::write_sectors(new_lba, vol.sectors_per_cluster as u16, &cbuf) {
+    if let Err(e) = block::write_sectors(new_lba, vol.sectors_per_cluster as u16, &cbuf) {
         let _ = free_chain(vol, new_cluster);
         return Err(e);
     }
@@ -897,13 +897,13 @@ fn refresh_index(vol: &mut Fat32Volume) {
 
 /// Scans the attached AHCI SATA disk for a GPT EFI/FAT32 partition and indexes all files.
 pub fn scan_disk() -> Option<Fat32Volume> {
-    if ahci::disk_info().is_none() {
+    if block::active_disk().is_none() {
         return None;
     }
 
     let part_lba = find_fat32_partition_lba()?;
     let mut bpb = [0u8; 512];
-    ahci::read_sectors(part_lba, 1, &mut bpb).ok()?;
+    block::read_sectors(part_lba, 1, &mut bpb).ok()?;
 
     let bytes_per_sector = u16::from_le_bytes([bpb[11], bpb[12]]) as u64;
     let sectors_per_cluster = bpb[13] as u64;
@@ -1038,7 +1038,7 @@ pub fn write_path(vol: &mut Fat32Volume, rel_path: &str, data: &[u8]) -> Result<
             cbuf[..take].copy_from_slice(&data[offset..offset + take]);
 
             let lba = cluster_to_lba(vol.data_start_lba, vol.sectors_per_cluster, c);
-            if let Err(e) = ahci::write_sectors(lba, vol.sectors_per_cluster as u16, &cbuf) {
+            if let Err(e) = block::write_sectors(lba, vol.sectors_per_cluster as u16, &cbuf) {
                 let _ = free_chain(vol, head);
                 return Err(e);
             }
@@ -1055,7 +1055,7 @@ pub fn write_path(vol: &mut Fat32Volume, rel_path: &str, data: &[u8]) -> Result<
 
     if let Some(m) = scan.matched {
         let mut sec = [0u8; 512];
-        ahci::read_sectors(m.sector_lba, 1, &mut sec)?;
+        block::read_sectors(m.sector_lba, 1, &mut sec)?;
         let ent = &mut sec[m.in_sec_off..m.in_sec_off + 32];
         let hi = ((first_cluster >> 16) as u16).to_le_bytes();
         let lo = ((first_cluster & 0xFFFF) as u16).to_le_bytes();
@@ -1063,7 +1063,7 @@ pub fn write_path(vol: &mut Fat32Volume, rel_path: &str, data: &[u8]) -> Result<
         ent[20..22].copy_from_slice(&hi);
         ent[26..28].copy_from_slice(&lo);
         ent[28..32].copy_from_slice(&sz);
-        if let Err(e) = ahci::write_sectors(m.sector_lba, 1, &sec) {
+        if let Err(e) = block::write_sectors(m.sector_lba, 1, &sec) {
             if first_cluster >= 2 {
                 let _ = free_chain(vol, first_cluster);
             }
@@ -1130,15 +1130,15 @@ pub fn delete_path(vol: &mut Fat32Volume, rel_path: &str) -> Result<(), &'static
 
     for (lsec, loff) in &m.lfn_slots {
         let mut sec = [0u8; 512];
-        ahci::read_sectors(*lsec, 1, &mut sec)?;
+        block::read_sectors(*lsec, 1, &mut sec)?;
         sec[*loff] = 0xE5;
-        ahci::write_sectors(*lsec, 1, &sec)?;
+        block::write_sectors(*lsec, 1, &sec)?;
     }
 
     let mut sec = [0u8; 512];
-    ahci::read_sectors(m.sector_lba, 1, &mut sec)?;
+    block::read_sectors(m.sector_lba, 1, &mut sec)?;
     sec[m.in_sec_off] = 0xE5;
-    ahci::write_sectors(m.sector_lba, 1, &sec)?;
+    block::write_sectors(m.sector_lba, 1, &sec)?;
 
     if m.start_cluster >= 2 {
         free_chain(vol, m.start_cluster)?;

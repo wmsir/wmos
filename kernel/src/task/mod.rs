@@ -1,3 +1,5 @@
+//! Priority-weighted preemptive & cooperative kernel task scheduler with hardware timer quanta and watchdog.
+
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -9,7 +11,7 @@ use crate::arch::{cpu, pit};
 
 const TASK_STACK_SIZE: usize = 16 * 1024;
 
-/// Priority class assigned to a kernel task.
+/// Priority class assigned to a kernel task (determines hardware timer preemption quantum).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TaskPriority {
     Critical,
@@ -17,7 +19,17 @@ pub enum TaskPriority {
     Idle,
 }
 
-/// Scheduling state of a cooperative kernel task.
+impl TaskPriority {
+    const fn quantum_ticks(self) -> u64 {
+        match self {
+            Self::Critical => 6, // 60 ms slice at 100 Hz PIT
+            Self::Normal => 3,   // 30 ms slice
+            Self::Idle => 1,     // 10 ms slice
+        }
+    }
+}
+
+/// Scheduling state of a kernel task.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TaskState {
     Ready,
@@ -33,6 +45,15 @@ pub struct TaskInfo {
     pub state: TaskState,
     pub switches: u64,
     pub ticks: u64,
+}
+
+/// Hardware timer preemption statistics.
+#[derive(Clone, Copy)]
+pub struct PreemptStats {
+    pub enabled: bool,
+    pub preemptions: u64,
+    pub total_switches: u64,
+    pub quantum_ms: u64,
 }
 
 /// Software watchdog health counters updated by the main desktop loop.
@@ -51,6 +72,7 @@ struct TaskControlBlock {
     rsp: u64,
     switches: u64,
     ticks: u64,
+    quantum_left: u64,
     _stack: Option<Box<[u8]>>,
 }
 
@@ -72,6 +94,8 @@ static SCHED: SchedLock = SchedLock {
 };
 
 static TOTAL_SWITCHES: AtomicU64 = AtomicU64::new(0);
+static PREEMPT_SWITCHES: AtomicU64 = AtomicU64::new(0);
+static PREEMPT_ENABLED: AtomicBool = AtomicBool::new(false);
 static WDT_KICKS: AtomicU64 = AtomicU64::new(0);
 static WDT_LAST_TICK: AtomicU64 = AtomicU64::new(0);
 
@@ -166,6 +190,7 @@ fn spawn_task(
         rsp: (top - 7 * 8) as u64,
         switches: 0,
         ticks: 0,
+        quantum_left: priority.quantum_ticks(),
         _stack: Some(stack),
     }
 }
@@ -182,7 +207,7 @@ extern "C" fn idle_worker_task() -> ! {
     }
 }
 
-/// Initializes the cooperative 3-task scheduler and performs 2 initial round-robin yields.
+/// Initializes the priority-weighted 3-task scheduler and performs 2 initial verification yields.
 pub fn init() {
     let saved_if = save_if_and_cli();
     acquire_raw();
@@ -196,6 +221,7 @@ pub fn init() {
             rsp: 0,
             switches: 0,
             ticks: 0,
+            quantum_left: TaskPriority::Critical.quantum_ticks(),
             _stack: None,
         },
         spawn_task(1, "sys-monitor", TaskPriority::Normal, sys_monitor_task),
@@ -206,6 +232,8 @@ pub fn init() {
         *SCHED.inner.get() = Some(SchedulerInner { tasks, current: 0 });
     }
     TOTAL_SWITCHES.store(0, Ordering::Release);
+    PREEMPT_SWITCHES.store(0, Ordering::Release);
+    PREEMPT_ENABLED.store(false, Ordering::Release);
 
     release_raw();
     if saved_if {
@@ -214,6 +242,62 @@ pub fn init() {
 
     yield_now();
     yield_now();
+}
+
+/// Enables or disables hardware PIT IRQ0 preemptive context switching.
+pub fn set_preempt_enabled(enabled: bool) {
+    PREEMPT_ENABLED.store(enabled, Ordering::Release);
+}
+
+/// Called from PIT IRQ0 (Vector `32`) after PIC EOI to account ticks and perform safe Ring-0 preemption.
+pub fn on_timer_irq(interrupted_ring0: bool) {
+    if !interrupted_ring0 || !PREEMPT_ENABLED.load(Ordering::Acquire) {
+        return;
+    }
+    if SCHED
+        .locked
+        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+
+    let transition = unsafe {
+        match &mut *SCHED.inner.get() {
+            Some(inner) if inner.tasks.len() >= 2 => {
+                let cur = inner.current;
+                inner.tasks[cur].ticks = inner.tasks[cur].ticks.saturating_add(1);
+                if inner.tasks[cur].quantum_left > 1 {
+                    inner.tasks[cur].quantum_left -= 1;
+                    None
+                } else {
+                    let next = (cur + 1) % inner.tasks.len();
+                    inner.tasks[cur].quantum_left = inner.tasks[cur].priority.quantum_ticks();
+                    inner.tasks[cur].state = TaskState::Ready;
+                    inner.tasks[next].state = TaskState::Running;
+                    inner.tasks[next].quantum_left = inner.tasks[next].priority.quantum_ticks();
+                    inner.tasks[next].switches = inner.tasks[next].switches.saturating_add(1);
+                    inner.current = next;
+
+                    TOTAL_SWITCHES.fetch_add(1, Ordering::Relaxed);
+                    PREEMPT_SWITCHES.fetch_add(1, Ordering::Relaxed);
+
+                    let old_rsp_ptr = core::ptr::addr_of_mut!(inner.tasks[cur].rsp);
+                    let new_rsp = inner.tasks[next].rsp;
+                    Some((old_rsp_ptr, new_rsp))
+                }
+            }
+            _ => None,
+        }
+    };
+
+    release_raw();
+
+    if let Some((old_rsp_ptr, new_rsp)) = transition {
+        unsafe {
+            switch_context(old_rsp_ptr, new_rsp);
+        }
+    }
 }
 
 /// Cooperatively yields the CPU to the next ready kernel task in round-robin order.
@@ -228,8 +312,10 @@ pub fn yield_now() {
                 let next = (cur + 1) % inner.tasks.len();
 
                 inner.tasks[cur].ticks = inner.tasks[cur].ticks.saturating_add(1);
+                inner.tasks[cur].quantum_left = inner.tasks[cur].priority.quantum_ticks();
                 inner.tasks[cur].state = TaskState::Ready;
                 inner.tasks[next].state = TaskState::Running;
+                inner.tasks[next].quantum_left = inner.tasks[next].priority.quantum_ticks();
                 inner.tasks[next].switches = inner.tasks[next].switches.saturating_add(1);
                 inner.current = next;
 
@@ -286,7 +372,17 @@ pub fn list() -> Vec<TaskInfo> {
     out
 }
 
-/// Returns the cumulative number of cooperative context switches since scheduler init.
+/// Returns current hardware timer preemption metrics.
+pub fn preempt_stats() -> PreemptStats {
+    PreemptStats {
+        enabled: PREEMPT_ENABLED.load(Ordering::Acquire),
+        preemptions: PREEMPT_SWITCHES.load(Ordering::Acquire),
+        total_switches: TOTAL_SWITCHES.load(Ordering::Acquire),
+        quantum_ms: TaskPriority::Critical.quantum_ticks() * 10,
+    }
+}
+
+/// Returns the cumulative number of context switches since scheduler init.
 #[inline]
 pub fn total_switches() -> u64 {
     TOTAL_SWITCHES.load(Ordering::Acquire)

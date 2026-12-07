@@ -70,6 +70,7 @@ jobs:
           path: |
             dist/qemu-bios.log
             dist/qemu-uefi.log
+            dist/qemu-virtio.log
             dist/boot-preview.png
             dist/kiosk-preview.png
 

@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::arch::cpu;
 use crate::crypto::sha256;
-use crate::drivers::e1000;
+use crate::drivers::nic;
 use crate::fs;
 use crate::serial_println;
 
@@ -152,8 +152,8 @@ fn derive_hw_id() -> String {
     seed.extend_from_slice(&c0.to_le_bytes());
     seed.extend_from_slice(&a1.to_le_bytes());
 
-    if let Some(nic) = e1000::info() {
-        seed.extend_from_slice(&nic.mac);
+    if let Some(nic_info) = nic::info() {
+        seed.extend_from_slice(&nic_info.mac);
     } else {
         seed.extend_from_slice(b"WMOS-HW");
     }
