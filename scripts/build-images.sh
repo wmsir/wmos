@@ -209,10 +209,21 @@ if [[ ! -f "tcc-v1/src/configure" ]]; then
     git clone https://github.com/TinyCC/tinycc.git --branch mob --depth 1 tcc-v1/src
 fi
 echo "Building baseline x86-64-v1 TinyCC C99 compiler -> dist/tcc.elf"
+MUSL_STATIC_CC="${REPO_ROOT}/dist/.musl-static-cc.sh"
+cat > "${MUSL_STATIC_CC}" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+    if [[ "\${arg}" == "-c" || "\${arg}" == "-E" || "\${arg}" == "-S" ]]; then
+        exec "${MUSL_GCC}" "\$@"
+    fi
+done
+exec "${MUSL_GCC}" -static -no-pie "\$@"
+EOF
+chmod +x "${MUSL_STATIC_CC}"
 (
     cd tcc-v1/src
     ./configure \
-        --cc="${MUSL_GCC}" \
+        --cc="${MUSL_STATIC_CC}" \
         --ar=ar \
         --cpu=x86_64 \
         --config-musl \
@@ -227,6 +238,7 @@ echo "Building baseline x86-64-v1 TinyCC C99 compiler -> dist/tcc.elf"
     make clean || true
     make -j"$(nproc)" tcc libtcc1.a
 )
+rm -f "${MUSL_STATIC_CC}"
 cp tcc-v1/src/tcc dist/tcc.elf
 strip --strip-unneeded dist/tcc.elf || true
 BAD_TCC_INSNS="$(objdump -d --no-show-raw-insn dist/tcc.elf \
