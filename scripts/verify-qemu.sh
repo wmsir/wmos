@@ -1969,7 +1969,7 @@ done
 
 if [[ ${mobile_ready} -eq 1 ]]; then
     sleep 0.7
-    python3 - <<'PY' || true
+    python3 - <<'PY'
 import os
 import socket
 import struct
@@ -1978,7 +1978,7 @@ import zlib
 
 sock_path = "/tmp/wmos-mon.sock"
 
-def recv_until_prompt(sock: socket.socket, timeout: float = 2.0) -> None:
+def recv_until_prompt(sock: socket.socket, timeout: float = 2.0) -> bytes:
     deadline = time.monotonic() + timeout
     buf = b""
     while time.monotonic() < deadline:
@@ -1991,19 +1991,11 @@ def recv_until_prompt(sock: socket.socket, timeout: float = 2.0) -> None:
                 break
         except OSError:
             break
+    return buf
 
-if os.path.exists(sock_path):
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-        s.settimeout(2.0)
-        s.connect(sock_path)
-        time.sleep(0.2)
-        recv_until_prompt(s, timeout=1.0)
-        s.sendall(b"screendump dist/ios-preview.ppm\n")
-        recv_until_prompt(s, timeout=4.0)
-
-ppm_path = "dist/ios-preview.ppm"
-png_path = "dist/ios-preview.png"
-if os.path.exists(ppm_path):
+def convert_ppm_to_png(ppm_path: str, png_path: str) -> None:
+    if not os.path.exists(ppm_path):
+        raise FileNotFoundError(f"Missing screendump file: {ppm_path}")
     with open(ppm_path, "rb") as f:
         data = f.read()
     pos = 0
@@ -2023,28 +2015,41 @@ if os.path.exists(ppm_path):
         while pos < n and data[pos:pos + 1] not in (b" ", b"\t", b"\r", b"\n", b"#"):
             pos += 1
         return data[start:pos].decode("ascii")
-    if next_tok() == "P6":
-        width = int(next_tok())
-        height = int(next_tok())
-        maxval = int(next_tok())
-        if pos < n and data[pos:pos + 1] in (b" ", b"\t", b"\r", b"\n"):
-            pos += 1
-        rgb = data[pos:pos + width * height * 3]
-        if maxval != 255:
-            rgb = bytes((b * 255) // maxval for b in rgb)
-        row_stride = width * 3
-        scanlines = bytearray()
-        for y in range(height):
-            scanlines.append(0)
-            s0 = y * row_stride
-            scanlines.extend(rgb[s0:s0 + row_stride])
-        def chunk(t: bytes, p: bytes) -> bytes:
-            return struct.pack(">I", len(p)) + t + p + struct.pack(">I", zlib.crc32(t + p) & 0xFFFFFFFF)
-        ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-        idat = zlib.compress(bytes(scanlines), level=6)
-        with open(png_path, "wb") as out:
-            out.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b""))
-        print(f"Converted {ppm_path} ({width}x{height}) -> {png_path}")
+    magic = next_tok()
+    if magic != "P6":
+        raise ValueError(f"Unexpected PPM header: {magic!r}")
+    width = int(next_tok())
+    height = int(next_tok())
+    maxval = int(next_tok())
+    if pos < n and data[pos:pos + 1] in (b" ", b"\t", b"\r", b"\n"):
+        pos += 1
+    rgb = data[pos:pos + width * height * 3]
+    if maxval != 255:
+        rgb = bytes((b * 255) // maxval for b in rgb)
+    row_stride = width * 3
+    scanlines = bytearray()
+    for y in range(height):
+        scanlines.append(0)
+        s0 = y * row_stride
+        scanlines.extend(rgb[s0:s0 + row_stride])
+    def chunk(t: bytes, p: bytes) -> bytes:
+        return struct.pack(">I", len(p)) + t + p + struct.pack(">I", zlib.crc32(t + p) & 0xFFFFFFFF)
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    idat = zlib.compress(bytes(scanlines), level=6)
+    with open(png_path, "wb") as out:
+        out.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b""))
+    print(f"Converted {ppm_path} ({width}x{height}) -> {png_path}")
+
+if os.path.exists(sock_path):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(2.0)
+        s.connect(sock_path)
+        time.sleep(0.2)
+        recv_until_prompt(s, timeout=1.0)
+        s.sendall(b"screendump dist/ios-preview.ppm\n")
+        recv_until_prompt(s, timeout=4.0)
+
+convert_ppm_to_png("dist/ios-preview.ppm", "dist/ios-preview.png")
 PY
 fi
 
