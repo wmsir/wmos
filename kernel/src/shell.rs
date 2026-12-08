@@ -2091,6 +2091,7 @@ impl TerminalState {
                             ));
                         }
                         Err(e) => {
+                            crate::serial_println!("[wmos] install err={}", e);
                             out.push((format!("install failed: {}", e), color::DOT_RED));
                             return (out, false, ShellAction::None);
                         }

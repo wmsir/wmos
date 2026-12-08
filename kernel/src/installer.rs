@@ -179,14 +179,14 @@ pub fn install_to_disk(
 
     // 1. Scan active source FAT32 volume and confirm boot files exist before touching target disk.
     let src_vol = fat32::scan_bus(src_disk.bus).ok_or("Failed to scan active source FAT32 volume")?;
-    let has_uefi = src_vol
-        .files
-        .iter()
-        .any(|f| f.path.eq_ignore_ascii_case("EFI/BOOT/BOOTX64.EFI"));
-    let has_kernel = src_vol
-        .files
-        .iter()
-        .any(|f| f.path.eq_ignore_ascii_case("boot/wmos-kernel"));
+    let has_uefi = src_vol.files.iter().any(|f| {
+        let rel = f.path.strip_prefix("disk/").unwrap_or(f.path.as_str());
+        rel.eq_ignore_ascii_case("EFI/BOOT/BOOTX64.EFI")
+    });
+    let has_kernel = src_vol.files.iter().any(|f| {
+        let rel = f.path.strip_prefix("disk/").unwrap_or(f.path.as_str());
+        rel.eq_ignore_ascii_case("boot/wmos-kernel")
+    });
     if !has_uefi || !has_kernel {
         return Err("Source volume is missing /EFI/BOOT/BOOTX64.EFI or /boot/wmos-kernel");
     }
@@ -399,8 +399,12 @@ pub fn install_to_disk(
     let mut bytes_copied = 0usize;
 
     for rec in &src_vol.files {
+        let rel = rec.path.strip_prefix("disk/").unwrap_or(rec.path.as_str());
+        if rel.is_empty() {
+            continue;
+        }
         let data = fat32::read_file(&src_vol, rec).ok_or("Failed reading file from source disk")?;
-        fat32::write_path(&mut dst_vol, &rec.path, &data)?;
+        fat32::write_path(&mut dst_vol, rel, &data)?;
         files_copied += 1;
         bytes_copied = bytes_copied.saturating_add(data.len());
         task::wdt_kick();
