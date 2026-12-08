@@ -432,10 +432,21 @@ qemu-img convert -f raw -O qcow2 dist/wmos.img dist/wmos.qcow2
 qemu-img convert -f raw -O vmdk dist/wmos.img dist/wmos.vmdk
 qemu-img convert -f raw -O vpc -o subformat=fixed dist/wmos.img dist/wmos.vhd
 
+# Package Zero-Root Android Mobile Launcher Kit
+rm -f dist/wmos-android-kit.tar.gz
+tar -czf dist/wmos-android-kit.tar.gz \
+    tools/android/wmos_android_launcher.sh \
+    android/wmos-launcher \
+    docs/ANDROID_GUIDE.md
+
 # Compute checksums
 (
     cd dist
-    sha256sum wmos.iso wmos.img wmos.qcow2 wmos.vmdk wmos.vhd > SHA256SUMS.txt
+    sum_files=(wmos.iso wmos.img wmos.qcow2 wmos.vmdk wmos.vhd wmos-android-kit.tar.gz)
+    if [[ -f WMOS-Launcher.apk ]]; then
+        sum_files+=(WMOS-Launcher.apk)
+    fi
+    sha256sum "${sum_files[@]}" > SHA256SUMS.txt
 )
 
 ls -lh dist/

@@ -1230,7 +1230,7 @@ fn handle_sys_uname(buf_ptr: u64) -> i64 {
     }
     unsafe {
         write_bytes(buf_ptr as *mut u8, 0, 390);
-        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v25.0.0", b"x86_64"];
+        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v26.0.0", b"x86_64"];
         for (i, f) in fields.iter().enumerate() {
             copy_nonoverlapping(f.as_ptr(), (buf_ptr as *mut u8).add(i * 65), f.len());
         }

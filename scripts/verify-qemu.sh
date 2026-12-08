@@ -10,9 +10,9 @@ if [[ ! -f "dist/wmos.iso" || ! -f "dist/wmos.img" ]]; then
     exit 1
 fi
 
-rm -f dist/qemu-bios.log dist/qemu-uefi.log dist/qemu-uefi-reboot.log dist/qemu-virtio.log dist/iot-mock.log dist/wmos-persist-test.img dist/wmos-virtio-test.img dist/nvme-test.img dist/virtio-test.img dist/usb-test.img dist/boot-preview.ppm dist/boot-preview.png dist/kiosk-preview.ppm dist/kiosk-preview.png /tmp/wmos-mon.sock /tmp/wmos-mcu.sock /tmp/wmos-mcu.ready
+rm -f dist/qemu-bios.log dist/qemu-uefi.log dist/qemu-uefi-reboot.log dist/qemu-virtio.log dist/qemu-mobile.log dist/iot-mock.log dist/wmos-persist-test.img dist/wmos-virtio-test.img dist/wmos-mobile-test.img dist/nvme-test.img dist/virtio-test.img dist/usb-test.img dist/boot-preview.ppm dist/boot-preview.png dist/kiosk-preview.ppm dist/kiosk-preview.png dist/ipados-preview.ppm dist/ipados-preview.png dist/ios-preview.ppm dist/ios-preview.png /tmp/wmos-mon.sock /tmp/wmos-mcu.sock /tmp/wmos-mcu.ready
 
-echo "=== [1/4] Verifying dist/wmos.iso in QEMU Legacy BIOS mode ==="
+echo "=== [1/5] Verifying dist/wmos.iso in QEMU Legacy BIOS mode ==="
 set +e
 timeout 18s qemu-system-x86_64 \
     -M q35 \
@@ -34,7 +34,7 @@ if [[ ${bios_rc} -ne 0 && ${bios_rc} -ne 124 ]]; then
     exit 1
 fi
 
-echo "=== [2/4] Verifying dist/wmos.iso + SMP 4-Core + NVMe + VirtIO-Blk + FAT32 + e1000 + TLS 1.3 + IoT Hub in QEMU UEFI (OVMF) Boot #1 ==="
+echo "=== [2/5] Verifying dist/wmos.iso + SMP 4-Core + NVMe + VirtIO-Blk + FAT32 + e1000 + TLS 1.3 + IoT Hub in QEMU UEFI (OVMF) Boot #1 ==="
 OVMF_CANDIDATES=(
     "/usr/share/OVMF/OVMF_CODE_4M.fd"
     "/usr/share/OVMF/OVMF_CODE.fd"
@@ -82,7 +82,7 @@ stop_qemu() {
 cleanup_all() {
     stop_qemu
     stop_mock
-    rm -f dist/wmos-persist-test.img dist/wmos-virtio-test.img dist/nvme-test.img dist/virtio-test.img dist/usb-test.img \
+    rm -f dist/wmos-persist-test.img dist/wmos-virtio-test.img dist/wmos-mobile-test.img dist/nvme-test.img dist/virtio-test.img dist/usb-test.img \
         /tmp/wmos-ca.key /tmp/wmos-ca.crt /tmp/wmos-ca.srl /tmp/wmos-tls.key /tmp/wmos-tls.csr /tmp/wmos-tls.ext /tmp/wmos-leaf.crt /tmp/wmos-tls.crt \
         /tmp/wmos-ota.key /tmp/wmos-ota.sig
 }
@@ -202,8 +202,8 @@ def run_http_server() -> None:
             elif req_path == "/fleet/signage.txt":
                 body = (
                     b"WMOS Smart Kiosk Display\n"
-                    b"Welcome to WMOS v25.0.0 Native MP3, TinyCC C99 & Zero-Trust Signage!\n"
-                    b"Built-in minimp3+ID3, TinyCC x86_64 C99, Ed25519 OTA, CA TLS 1.3 & SMP online.\n"
+                    b"Welcome to WMOS v26.0.0 Apple Unified Multi-Device, MP3 & TinyCC C99 Signage!\n"
+                    b"macOS Sequoia / iPadOS 18 Stage Manager / iOS 18 Dynamic Island + Zero-Trust online.\n"
                 )
                 hdr = (
                     f"HTTP/1.0 200 OK\r\n"
@@ -1172,11 +1172,12 @@ if os.path.exists(sock_path):
                         break
             time.sleep(0.1)
 
-        # Switch via F2 to Terminal, launch live macOS Media Player playing real H.264 High + AAC MP4 via FFmpeg plugin, and capture desktop screenshot!
-        send_mon(s, b"sendkey f2")
-        time.sleep(0.35)
-        send_mon(s, b"sendkey f2")
-        term_deadline = time.monotonic() + 5.0
+        # Switch via F2 (MacOs -> IpadOs -> Ios -> Classic -> Terminal), launch live macOS Media Player,
+        # capture macOS desktop, iPadOS 18 Stage Manager Split View, and exercise iOS 18 Dynamic Island!
+        for _ in range(4):
+            send_mon(s, b"sendkey f2")
+            time.sleep(0.30)
+        term_deadline = time.monotonic() + 6.0
         while time.monotonic() < term_deadline:
             if os.path.exists(uefi_log_path):
                 with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
@@ -1190,6 +1191,18 @@ if os.path.exists(sock_path):
         send_and_wait(s, "mp3 play /disk/Media/music.mp3", "[wmos] player open audio path=/disk/Media/music.mp3 codec=MP3 sr=44100 ch=2 cover=true", timeout=30.0)
         time.sleep(1.0)
         send_mon(s, b"screendump dist/boot-preview.ppm")
+
+        # Exercise Apple Multi-Device switching: iPadOS 18 Stage Manager + Split View & iOS 18 Dynamic Island
+        send_and_wait(s, "device ipad", "[wmos] ui plugin=ipados", timeout=10.0)
+        send_and_wait(s, "device split", "[wmos] ipados split ok", timeout=10.0)
+        time.sleep(0.5)
+        send_mon(s, b"screendump dist/ipados-preview.ppm")
+
+        send_and_wait(s, "device iphone", "[wmos] ui plugin=ios", timeout=10.0)
+        send_and_wait(s, "device island", "[wmos] dynamic island expanded=true", timeout=10.0)
+        time.sleep(0.3)
+        send_and_wait(s, "device mac", "[wmos] ui plugin=macos", timeout=10.0)
+        time.sleep(0.3)
 
         # Open WMOS QQ on #world directly (Media Player stays unfocused for keyboard until clicked) and type a live WAN message!
         send_command(s, "qq open #world")
@@ -1212,11 +1225,11 @@ if os.path.exists(sock_path):
                         break
             time.sleep(0.1)
 
-        # Cycle F2 twice (MacOs -> Classic -> Terminal) to hand focus back for Kiosk verification.
-        send_mon(s, b"sendkey f2")
-        time.sleep(0.35)
-        send_mon(s, b"sendkey f2")
-        term_deadline2 = time.monotonic() + 5.0
+        # Cycle F2 four times (MacOs -> IpadOs -> Ios -> Classic -> Terminal) to hand focus back for Kiosk verification.
+        for _ in range(4):
+            send_mon(s, b"sendkey f2")
+            time.sleep(0.30)
+        term_deadline2 = time.monotonic() + 6.0
         while time.monotonic() < term_deadline2:
             if os.path.exists(uefi_log_path):
                 with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
@@ -1330,6 +1343,7 @@ def convert_ppm_to_png(ppm_path: str, png_path: str) -> None:
 
 convert_ppm_to_png("dist/boot-preview.ppm", "dist/boot-preview.png")
 convert_ppm_to_png("dist/kiosk-preview.ppm", "dist/kiosk-preview.png")
+convert_ppm_to_png("dist/ipados-preview.ppm", "dist/ipados-preview.png")
 PY
 
 assert_log() {
@@ -1386,6 +1400,7 @@ assert_log() {
         "[wmos] shortcuts ok"
         "[wmos] httpd standby (personal mode)"
         "[wmos] qq ok uin="
+        "[wmos] device form_factor="
         "[wmos] ui plugin=macos"
         "[wmos] com2 mcu uart ok"
         "[wmos] iot hub ok"
@@ -1603,6 +1618,10 @@ for uefi_marker in \
     "[wmos] player open video path=/disk/Media/high_aac.mp4 codec=H.264 High" \
     "[wmos] media stream ok sr=44100 ch=2" \
     "[wmos] player open audio path=/disk/Media/music.mp3 codec=MP3 sr=44100 ch=2 cover=true" \
+    "[wmos] ui plugin=ipados" \
+    "[wmos] ipados split ok" \
+    "[wmos] ui plugin=ios" \
+    "[wmos] dynamic island expanded=true" \
     "[wmos] kiosk ro=on" \
     "[wmos] fs write blocked (ro)" \
     "[wmos] kiosk mode=on"
@@ -1675,7 +1694,7 @@ if ! echo "${mtype_users}" | grep -qF "alice:1001:1001:user:"; then
     exit 1
 fi
 
-echo "=== [3/4] Verifying cold reboot persistence + live HTTP :8080 + Python Agent SDK in QEMU UEFI (OVMF) Boot #2 ==="
+echo "=== [3/5] Verifying cold reboot persistence + live HTTP :8080 + Python Agent SDK in QEMU UEFI (OVMF) Boot #2 ==="
 qemu-system-x86_64 \
     -M q35 \
     -m 256M \
@@ -1799,7 +1818,7 @@ fi
 stop_qemu
 rm -f dist/wmos-persist-test.img
 
-echo "=== [4/4] Verifying Cloud/KVM VirtIO-Only Boot (SMP 2-Core + VirtIO-Blk FAT32 + VirtIO-Net DHCP/ICMP, Zero AHCI/e1000) ==="
+echo "=== [4/5] Verifying Cloud/KVM VirtIO-Only Boot (SMP 2-Core + VirtIO-Blk FAT32 + VirtIO-Net DHCP/ICMP, Zero AHCI/e1000) ==="
 cp dist/wmos.img dist/wmos-virtio-test.img
 qemu-system-x86_64 \
     -M q35 \
@@ -1915,7 +1934,144 @@ fi
 
 stop_qemu
 rm -f dist/wmos-virtio-test.img dist/nvme-test.img dist/virtio-test.img
+
+echo "=== [5/5] Verifying Native Portrait Mobile Boot (544x960 VirtIO-GPU UEFI GOP -> Auto iOS 18 Dynamic Island & SpringBoard) ==="
+cp dist/wmos.img dist/wmos-mobile-test.img
+qemu-system-x86_64 \
+    -M q35 \
+    -m 256M \
+    -smp 2 \
+    -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}" \
+    -cdrom dist/wmos.iso \
+    -drive "file=dist/wmos-mobile-test.img,format=raw,if=none,id=mdisk" \
+    -device "ahci,id=ahci0" \
+    -device "ide-hd,drive=mdisk,bus=ahci0.0" \
+    -vga none \
+    -device "virtio-gpu-pci,xres=544,yres=960" \
+    -display none \
+    -serial file:dist/qemu-mobile.log \
+    -monitor unix:/tmp/wmos-mon.sock,server,nowait \
+    -no-reboot \
+    -no-shutdown &
+QEMU_PID=$!
+
+mobile_ready=0
+for _ in $(seq 1 60); do
+    if [[ -f dist/qemu-mobile.log ]] && grep -qF "[wmos] ready" dist/qemu-mobile.log; then
+        mobile_ready=1
+        break
+    fi
+    if ! kill -0 "${QEMU_PID}" 2>/dev/null; then
+        break
+    fi
+    sleep 0.25
+done
+
+if [[ ${mobile_ready} -eq 1 ]]; then
+    sleep 0.7
+    python3 - <<'PY' || true
+import os
+import socket
+import struct
+import time
+import zlib
+
+sock_path = "/tmp/wmos-mon.sock"
+
+def recv_until_prompt(sock: socket.socket, timeout: float = 2.0) -> None:
+    deadline = time.monotonic() + timeout
+    buf = b""
+    while time.monotonic() < deadline:
+        try:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+            if b"(qemu)" in buf:
+                break
+        except OSError:
+            break
+
+if os.path.exists(sock_path):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(2.0)
+        s.connect(sock_path)
+        time.sleep(0.2)
+        recv_until_prompt(s, timeout=1.0)
+        s.sendall(b"screendump dist/ios-preview.ppm\n")
+        recv_until_prompt(s, timeout=4.0)
+
+ppm_path = "dist/ios-preview.ppm"
+png_path = "dist/ios-preview.png"
+if os.path.exists(ppm_path):
+    with open(ppm_path, "rb") as f:
+        data = f.read()
+    pos = 0
+    n = len(data)
+    def next_tok() -> str:
+        nonlocal pos
+        while pos < n:
+            b = data[pos:pos + 1]
+            if b in (b" ", b"\t", b"\r", b"\n"):
+                pos += 1
+            elif b == b"#":
+                while pos < n and data[pos:pos + 1] != b"\n":
+                    pos += 1
+            else:
+                break
+        start = pos
+        while pos < n and data[pos:pos + 1] not in (b" ", b"\t", b"\r", b"\n", b"#"):
+            pos += 1
+        return data[start:pos].decode("ascii")
+    if next_tok() == "P6":
+        width = int(next_tok())
+        height = int(next_tok())
+        maxval = int(next_tok())
+        if pos < n and data[pos:pos + 1] in (b" ", b"\t", b"\r", b"\n"):
+            pos += 1
+        rgb = data[pos:pos + width * height * 3]
+        if maxval != 255:
+            rgb = bytes((b * 255) // maxval for b in rgb)
+        row_stride = width * 3
+        scanlines = bytearray()
+        for y in range(height):
+            scanlines.append(0)
+            s0 = y * row_stride
+            scanlines.extend(rgb[s0:s0 + row_stride])
+        def chunk(t: bytes, p: bytes) -> bytes:
+            return struct.pack(">I", len(p)) + t + p + struct.pack(">I", zlib.crc32(t + p) & 0xFFFFFFFF)
+        ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+        idat = zlib.compress(bytes(scanlines), level=6)
+        with open(png_path, "wb") as out:
+            out.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b""))
+        print(f"Converted {ppm_path} ({width}x{height}) -> {png_path}")
+PY
+fi
+
+stop_qemu
+rm -f dist/wmos-mobile-test.img
 trap - EXIT
+
+echo "--- Native Portrait Mobile serial log (dist/qemu-mobile.log) ---"
+cat dist/qemu-mobile.log
+echo "--- end Native Portrait Mobile serial log ---"
+if grep -qF "[wmos] PANIC" dist/qemu-mobile.log || grep -qF "[wmos] EXCEPTION" dist/qemu-mobile.log; then
+    echo "ERROR: Portrait Mobile log contains PANIC or EXCEPTION" >&2
+    exit 1
+fi
+for mobile_marker in \
+    "[wmos] boot ok" \
+    "[wmos] device form_factor=phone display=544x960 auto_ui=ios" \
+    "[wmos] ui plugin=ios" \
+    "[wmos] fb double-buffer ok (544x960" \
+    "[wmos] desktop rendered" \
+    "[wmos] ready"
+do
+    if ! grep -qF "${mobile_marker}" "dist/qemu-mobile.log"; then
+        echo "ERROR: Native Portrait Mobile log missing marker: ${mobile_marker}" >&2
+        exit 1
+    fi
+done
 
 assert_log "dist/qemu-uefi-reboot.log" "UEFI-Reboot"
 assert_log "dist/qemu-virtio.log" "UEFI-VirtIO-Cloud"
@@ -1970,14 +2126,15 @@ do
 done
 
 echo "=== Verification Summary ==="
-echo "BIOS log: PASSED (all 42 required markers present, no PANIC/EXCEPTION)"
-echo "UEFI Boot #1 log: PASSED (all 42 + Built-in minimp3/ID3/HDA Stream + TinyCC C99 ELF64 Compiler + Universal FFmpeg Plugin + Ed25519/WebPKI CA + QQ E2EE + xHCI/HDA + 4-Core SMP + TLS 1.3 + QuickJS + Kiosk markers present)"
+echo "BIOS log: PASSED (all 43 required markers present, no PANIC/EXCEPTION)"
+echo "UEFI Boot #1 log: PASSED (all 43 + Apple macOS/iPadOS 18 Split View/iOS 18 Dynamic Island + Built-in minimp3/ID3 + TinyCC C99 + FFmpeg Plugin + Ed25519/WebPKI CA + QQ E2EE + xHCI/HDA + 4-Core SMP + TLS 1.3 + QuickJS + Kiosk markers present)"
 echo "Mock IoT Hub log: PASSED (Ed25519 CA TLS 1.3, Signed OTA, Zero-Knowledge QQ E2EE ciphertext-only relay, HTTP, DNS A, Telnet, MQTT, Modbus, Fleet signage verified)"
 echo "mtools check: PASSED (::/PERSIST.TXT + nested VFAT LFN ::/projects/commercial_note.txt + ::/users.cfg verified)"
 echo "UEFI Boot #2 (cold reboot + CA persistence + Zero-Trust HMAC :8080 + Python Agent SDK): PASSED (tier=PRO, ca_roots.cfg & FAT32 LFN persisted, 401 deny + HMAC allow verified)"
 echo "UEFI Boot #3 (Cloud/KVM VirtIO-Only, 2-Core SMP, VirtIO-Blk FAT32 + VirtIO-Net DHCP/ICMP, Zero AHCI/e1000): PASSED"
-if [[ ! -f dist/boot-preview.png || ! -f dist/kiosk-preview.png ]]; then
-    echo "ERROR: Expected dist/boot-preview.png and dist/kiosk-preview.png to be generated" >&2
+echo "UEFI Boot #4 (Native Portrait Mobile 544x960 VirtIO-GPU -> Auto iOS 18 Dynamic Island + SpringBoard): PASSED"
+if [[ ! -f dist/boot-preview.png || ! -f dist/kiosk-preview.png || ! -f dist/ipados-preview.png || ! -f dist/ios-preview.png ]]; then
+    echo "ERROR: Expected boot-preview.png, kiosk-preview.png, ipados-preview.png, and ios-preview.png to be generated" >&2
     exit 1
 fi
-echo "Preview PNGs: dist/boot-preview.png & dist/kiosk-preview.png generated"
+echo "Preview PNGs: dist/boot-preview.png, dist/ipados-preview.png, dist/ios-preview.png & dist/kiosk-preview.png generated"

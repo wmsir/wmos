@@ -1,0 +1,432 @@
+package com.wmos.launcher;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.DownloadManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.File;
+
+/**
+ * WMOS v26.0.0 Zero-Root Android Mobile Launcher.
+ * Downloads and launches the real WMOS x86_64 kernel image (wmos.img) via Termux + QEMU + UEFI OVMF.
+ * In portrait phone mode (544x960), WMOS auto-detects form_factor=phone and boots into iOS 18
+ * (Dynamic Island + SpringBoard Smart Widgets + Touch Dock + App Switcher).
+ */
+public class MainActivity extends Activity {
+
+    private static final String RELEASE_IMG_URL =
+            "https://github.com/wmsir/wmos/releases/latest/download/wmos.img";
+    private static final String SCRIPT_RAW_URL =
+            "https://raw.githubusercontent.com/wmsir/wmos/main/tools/android/wmos_android_launcher.sh";
+    private static final int REQ_PICK_IMG = 2601;
+
+    private String selectedProfile = "phone";
+    private String selectedDisplay = "vnc";
+    private String selectedRam = "512";
+    private String selectedCpus = "2";
+    private String customImgHint = "";
+
+    private TextView statusBadge;
+    private TextView previewCmd;
+    private TextView[] profileBtns = new TextView[3];
+    private TextView[] displayBtns = new TextView[2];
+    private TextView[] ramBtns = new TextView[2];
+    private TextView[] cpuBtns = new TextView[2];
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(Color.parseColor("#0A0E1A"));
+        scroll.setFillViewport(true);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(18), dp(22), dp(18), dp(28));
+        scroll.addView(root);
+
+        // Dynamic Island style header pill
+        LinearLayout island = new LinearLayout(this);
+        island.setOrientation(LinearLayout.HORIZONTAL);
+        island.setGravity(Gravity.CENTER);
+        island.setBackground(roundRect("#06080E", "#2C3B5E", 24));
+        island.setPadding(dp(18), dp(8), dp(18), dp(8));
+        LinearLayout.LayoutParams islandLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        islandLp.gravity = Gravity.CENTER_HORIZONTAL;
+        islandLp.bottomMargin = dp(16);
+        TextView islandTxt = label("WMOS v26.0.0  •  iOS 18 / iPadOS / macOS", 12, "#E2ECFF", true);
+        island.addView(islandTxt);
+        root.addView(island, islandLp);
+
+        // Title + Subtitle
+        TextView title = label("WMOS 移动启动器", 24, "#FFFFFF", true);
+        title.setGravity(Gravity.CENTER);
+        root.addView(title);
+
+        String abi = Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
+        TextView sub = label("零 Root 真核启动 • " + Build.MODEL + " (" + abi + ")", 13, "#9AB0D4", false);
+        sub.setGravity(Gravity.CENTER);
+        sub.setPadding(0, dp(4), 0, dp(14));
+        root.addView(sub);
+
+        // Live Environment Card
+        LinearLayout envCard = card();
+        statusBadge = label("", 13, "#6EE7B7", true);
+        envCard.addView(statusBadge);
+        TextView note = label(
+                "说明：零售安卓机 Bootloader 锁定且为 ARM64 架构，本启动器通过零 Root Termux + QEMU/UEFI "
+                        + "以 544×960 竖屏直接引导真实 wmos.img 内核，开机自动进入 iOS 18 灵动岛桌面。",
+                12, "#A8B8D8", false);
+        note.setPadding(0, dp(6), 0, 0);
+        envCard.addView(note);
+        root.addView(envCard);
+
+        // 1. Apple Device Profile Selector
+        LinearLayout profCard = card();
+        profCard.addView(label("1. 选择苹果系统形态 (开机自动匹配分辨率)", 14, "#FFFFFF", true));
+        LinearLayout profRow = hRow();
+        String[] profNames = {"iPhone\niOS 18", "iPad\niPadOS 18", "Mac\nmacOS"};
+        String[] profKeys = {"phone", "tablet", "desktop"};
+        for (int i = 0; i < 3; i++) {
+            final String key = profKeys[i];
+            TextView b = pillButton(profNames[i], i == 0);
+            b.setOnClickListener(v -> {
+                selectedProfile = key;
+                refreshUi();
+            });
+            profileBtns[i] = b;
+            profRow.addView(b, weightLp(i < 2 ? 8 : 0));
+        }
+        profCard.addView(profRow);
+        root.addView(profCard);
+
+        // 2. Display & Hardware Resources
+        LinearLayout hwCard = card();
+        hwCard.addView(label("2. 显示桥接与虚拟硬件配置", 14, "#FFFFFF", true));
+
+        LinearLayout dispRow = hRow();
+        String[] dispNames = {"VNC :5901 (AVNC/RealVNC)", "Termux:X11 (原生直连)"};
+        String[] dispKeys = {"vnc", "x11"};
+        for (int i = 0; i < 2; i++) {
+            final String key = dispKeys[i];
+            TextView b = pillButton(dispNames[i], i == 0);
+            b.setOnClickListener(v -> {
+                selectedDisplay = key;
+                refreshUi();
+            });
+            displayBtns[i] = b;
+            dispRow.addView(b, weightLp(i == 0 ? 8 : 0));
+        }
+        hwCard.addView(dispRow);
+
+        LinearLayout resRow = hRow();
+        String[] rams = {"512", "1024"};
+        for (int i = 0; i < 2; i++) {
+            final String val = rams[i];
+            TextView b = pillButton("内存 " + val + "M", i == 0);
+            b.setOnClickListener(v -> {
+                selectedRam = val;
+                refreshUi();
+            });
+            ramBtns[i] = b;
+            resRow.addView(b, weightLp(6));
+        }
+        String[] cpus = {"2", "4"};
+        for (int i = 0; i < 2; i++) {
+            final String val = cpus[i];
+            TextView b = pillButton(val + " 核 SMP", i == 0);
+            b.setOnClickListener(v -> {
+                selectedCpus = val;
+                refreshUi();
+            });
+            cpuBtns[i] = b;
+            resRow.addView(b, weightLp(i == 0 ? 6 : 0));
+        }
+        hwCard.addView(resRow);
+        root.addView(hwCard);
+
+        // 3. Action Buttons
+        root.addView(actionButton("一键启动 WMOS 真核 (调用 Termux)", "#0A84FF", v -> launchInTermux()));
+        root.addView(actionButton("下载最新 wmos.img 系统镜像", "#22C55E", v -> downloadWmosImage()));
+        root.addView(actionButton("打开 VNC / Termux:X11 画面", "#6366F1", v -> openViewerApp()));
+
+        LinearLayout subBtns = hRow();
+        TextView pickBtn = actionButton("选择本地 .img", "#24304A", v -> pickLocalImage());
+        TextView copyBtn = actionButton("复制一键初始化命令", "#24304A", v -> copySetupCommand());
+        subBtns.addView(pickBtn, weightLp(8));
+        subBtns.addView(copyBtn, weightLp(0));
+        root.addView(subBtns);
+
+        // Command Preview Card
+        LinearLayout cmdCard = card();
+        cmdCard.addView(label("Termux 实际执行指令预览", 12, "#9AB0D4", true));
+        previewCmd = label("", 11, "#7DD3FC", false);
+        previewCmd.setTypeface(Typeface.MONOSPACE);
+        previewCmd.setPadding(0, dp(6), 0, 0);
+        cmdCard.addView(previewCmd);
+        root.addView(cmdCard);
+
+        setContentView(scroll);
+        refreshUi();
+    }
+
+    private void refreshUi() {
+        boolean hasTermux = isInstalled("com.termux");
+        File dlImg = new File(Environment.getExternalStoragePublicDirectory(
+                Environment.DIRECTORY_DOWNLOADS), "WMOS/wmos.img");
+        boolean hasImg = dlImg.exists() || !customImgHint.isEmpty();
+
+        String status = "Termux: " + (hasTermux ? "已安装" : "未安装 (请先从 F-Droid 安装)")
+                + "  |  wmos.img: " + (hasImg ? "就绪" : "待下载");
+        statusBadge.setText(status);
+        statusBadge.setTextColor(Color.parseColor(hasTermux ? "#6EE7B7" : "#FBBF24"));
+
+        String[] profKeys = {"phone", "tablet", "desktop"};
+        for (int i = 0; i < 3; i++) {
+            stylePill(profileBtns[i], selectedProfile.equals(profKeys[i]));
+        }
+        String[] dispKeys = {"vnc", "x11"};
+        for (int i = 0; i < 2; i++) {
+            stylePill(displayBtns[i], selectedDisplay.equals(dispKeys[i]));
+        }
+        String[] rams = {"512", "1024"};
+        for (int i = 0; i < 2; i++) {
+            stylePill(ramBtns[i], selectedRam.equals(rams[i]));
+        }
+        String[] cpus = {"2", "4"};
+        for (int i = 0; i < 2; i++) {
+            stylePill(cpuBtns[i], selectedCpus.equals(cpus[i]));
+        }
+        previewCmd.setText(buildBootstrapCommand());
+    }
+
+    private String buildLaunchFlags() {
+        return "--profile " + selectedProfile
+                + " --display " + selectedDisplay
+                + " --ram " + selectedRam
+                + " --cpus " + selectedCpus;
+    }
+
+    private String buildBootstrapCommand() {
+        return "mkdir -p ~/.wmos && "
+                + "[ -x ~/.wmos/wmos_android_launcher.sh ] || curl -fsSL "
+                + SCRIPT_RAW_URL + " -o ~/.wmos/wmos_android_launcher.sh && "
+                + "chmod +x ~/.wmos/wmos_android_launcher.sh && "
+                + "bash ~/.wmos/wmos_android_launcher.sh " + buildLaunchFlags();
+    }
+
+    private String buildFirstTimeSetupCommand() {
+        return "pkg update -y && pkg install -y curl qemu-system-x86-64-headless qemu-utils edk2-ovmf pulseaudio && "
+                + "mkdir -p ~/.wmos && curl -fsSL " + SCRIPT_RAW_URL
+                + " -o ~/.wmos/wmos_android_launcher.sh && chmod +x ~/.wmos/wmos_android_launcher.sh && "
+                + "bash ~/.wmos/wmos_android_launcher.sh --download " + buildLaunchFlags();
+    }
+
+    private void launchInTermux() {
+        if (!isInstalled("com.termux")) {
+            copyToClipboard(buildFirstTimeSetupCommand());
+            new AlertDialog.Builder(this)
+                    .setTitle("需要先安装 Termux")
+                    .setMessage("检测到本机尚未安装 Termux (F-Droid 版本)。\n\n已将一键安装与启动命令复制到剪贴板！安装 Termux 后粘贴运行即可进入 WMOS iOS 18 桌面。")
+                    .setPositiveButton("我知道了", null)
+                    .show();
+            return;
+        }
+        try {
+            Intent intent = new Intent("com.termux.RUN_COMMAND");
+            intent.setClassName("com.termux", "com.termux.app.RunCommandService");
+            intent.putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash");
+            intent.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", new String[]{"-lc", buildBootstrapCommand()});
+            intent.putExtra("com.termux.RUN_COMMAND_WORKDIR", "/data/data/com.termux/files/home");
+            intent.putExtra("com.termux.RUN_COMMAND_BACKGROUND", false);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent);
+            } else {
+                startService(intent);
+            }
+            Toast.makeText(this, "已向 Termux 发送启动指令，随后点击「打开 VNC/X11」查看画面", Toast.LENGTH_LONG).show();
+        } catch (Exception ex) {
+            copyToClipboard(buildFirstTimeSetupCommand());
+            new AlertDialog.Builder(this)
+                    .setTitle("请在 Termux 中允许外部调用")
+                    .setMessage("已在剪贴板复制完整启动命令。\n\n若需一键拉起，请在 Termux 中执行：\necho 'allow-external-apps=true' >> ~/.termux/termux.properties\n\n或直接在 Termux 粘贴剪贴板命令运行。")
+                    .setPositiveButton("打开 Termux", (d, w) -> {
+                        Intent launch = getPackageManager().getLaunchIntentForPackage("com.termux");
+                        if (launch != null) startActivity(launch);
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+        }
+    }
+
+    private void downloadWmosImage() {
+        try {
+            DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+            DownloadManager.Request req = new DownloadManager.Request(Uri.parse(RELEASE_IMG_URL));
+            req.setTitle("WMOS v26.0.0 系统镜像 (wmos.img)");
+            req.setDescription("正在下载真实 WMOS x86_64 磁盘镜像...");
+            req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "WMOS/wmos.img");
+            if (dm != null) {
+                dm.enqueue(req);
+                Toast.makeText(this, "已开始后台下载到 Download/WMOS/wmos.img", Toast.LENGTH_LONG).show();
+            }
+        } catch (Exception ex) {
+            Toast.makeText(this, "下载启动失败: " + ex.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void openViewerApp() {
+        if ("x11".equals(selectedDisplay)) {
+            Intent x11 = getPackageManager().getLaunchIntentForPackage("com.termux.x11");
+            if (x11 != null) {
+                startActivity(x11);
+                return;
+            }
+            Toast.makeText(this, "未检测到 Termux:X11，请先安装或切换到 VNC 模式", Toast.LENGTH_LONG).show();
+            return;
+        }
+        try {
+            Intent vnc = new Intent(Intent.ACTION_VIEW, Uri.parse("vnc://127.0.0.1:5901"));
+            startActivity(vnc);
+        } catch (Exception ex) {
+            Toast.makeText(this, "请安装 AVNC / RealVNC 并连接 127.0.0.1:5901", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void pickLocalImage() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        startActivityForResult(intent, REQ_PICK_IMG);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_PICK_IMG && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            customImgHint = data.getData().toString();
+            Toast.makeText(this, "已选择本地镜像（请确保文件位于 Download/WMOS/wmos.img）", Toast.LENGTH_LONG).show();
+            refreshUi();
+        }
+    }
+
+    private void copySetupCommand() {
+        copyToClipboard(buildFirstTimeSetupCommand());
+        Toast.makeText(this, "已复制 Termux 一键初始化 + 启动 WMOS 命令到剪贴板", Toast.LENGTH_LONG).show();
+    }
+
+    private void copyToClipboard(String text) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText("WMOS Launch Command", text));
+        }
+    }
+
+    private boolean isInstalled(String pkg) {
+        try {
+            getPackageManager().getPackageInfo(pkg, 0);
+            return true;
+        } catch (PackageManager.NameNotFoundException e) {
+            return false;
+        }
+    }
+
+    private LinearLayout card() {
+        LinearLayout ll = new LinearLayout(this);
+        ll.setOrientation(LinearLayout.VERTICAL);
+        ll.setBackground(roundRect("#141B2D", "#26334F", 18));
+        ll.setPadding(dp(14), dp(14), dp(14), dp(14));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(12);
+        ll.setLayoutParams(lp);
+        return ll;
+    }
+
+    private LinearLayout hRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(10);
+        row.setLayoutParams(lp);
+        return row;
+    }
+
+    private LinearLayout.LayoutParams weightLp(int rightMarginDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f);
+        lp.rightMargin = dp(rightMarginDp);
+        return lp;
+    }
+
+    private TextView label(String text, int sp, String hex, boolean bold) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+        tv.setTextColor(Color.parseColor(hex));
+        if (bold) tv.setTypeface(null, Typeface.BOLD);
+        return tv;
+    }
+
+    private TextView pillButton(String text, boolean active) {
+        TextView tv = label(text, 12, "#FFFFFF", true);
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(dp(8), dp(10), dp(8), dp(10));
+        stylePill(tv, active);
+        return tv;
+    }
+
+    private void stylePill(TextView tv, boolean active) {
+        tv.setBackground(roundRect(active ? "#0A84FF" : "#1E2942", active ? "#60A5FA" : "#334155", 12));
+        tv.setTextColor(Color.parseColor(active ? "#FFFFFF" : "#CBD5E1"));
+    }
+
+    private TextView actionButton(String text, String bgHex, View.OnClickListener listener) {
+        TextView tv = label(text, 14, "#FFFFFF", true);
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(dp(12), dp(13), dp(12), dp(13));
+        tv.setBackground(roundRect(bgHex, "#475569", 14));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(10);
+        tv.setLayoutParams(lp);
+        tv.setOnClickListener(listener);
+        return tv;
+    }
+
+    private GradientDrawable roundRect(String fillHex, String strokeHex, int radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(Color.parseColor(fillHex));
+        d.setCornerRadius(dp(radiusDp));
+        d.setStroke(dp(1), Color.parseColor(strokeHex));
+        return d;
+    }
+
+    private int dp(int v) {
+        return (int) TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
+    }
+}

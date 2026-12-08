@@ -33,9 +33,9 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
     fb.fill_rect_alpha(0, TOP_BAR_H, w, 1, Color::rgb(10, 132, 255), 220);
 
     let title_str = if w >= 600 {
-        "WMOS v25.0.0 // NATIVE MP3, C99 & ZERO-TRUST KIOSK"
+        "WMOS v26.0.0 // APPLE UNIFIED MULTI-DEVICE & ZERO-TRUST KIOSK"
     } else {
-        "WMOS KIOSK v25.0.0"
+        "WMOS KIOSK v26.0.0"
     };
     fb.draw_str(18, 17, title_str, color::TEXT_PRIMARY, None);
 

@@ -35,7 +35,7 @@ const MAX_INPUT_LEN: usize = 256;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 149] = [
+const COMMANDS: [&str; 150] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "sleep", "true", "false", "seq", "expr",
     "pwd", "cd", "ls", "ll", "mkdir", "rmdir", "cp", "mv", "rm", "touch", "cat", "write", "append",
@@ -46,7 +46,7 @@ const COMMANDS: [&str; 149] = [
     "lscpu", "smp", "sched", "ps", "top", "wdt", "disks", "lsblk", "blktest", "ifconfig", "ip",
     "ping", "telnet", "nslookup", "dns", "udp", "dhcp", "ipset", "http", "https", "curl", "tls",
     "ca", "mqtt", "modbus", "mcu", "iot", "ota", "fleet", "kiosk", "license", "appliance", "snap",
-    "sandbox", "httpd", "ui", "defaults", "theme", "brew", "pkg", "installer", "trash",
+    "sandbox", "httpd", "ui", "device", "defaults", "theme", "brew", "pkg", "installer", "trash",
     "wallpaper", "shortcut", "desktop", "apt", "apt-get", "dpkg", "hdiutil", "xdg-open",
     "gsettings", "feh", "osascript", "locale", "lang", "launchpad", "controlcenter", "winget",
     "chrome", "google-chrome", "qq", "chat", "js", "qjs", "node", "useradd", "userdel", "passwd",
@@ -59,7 +59,7 @@ const APP_NAMES: [&str; 12] = [
     "qq", "media",
 ];
 const THEME_NAMES: [&str; 4] = ["dark", "light", "ocean", "amber"];
-const UI_NAMES: [&str; 4] = ["macos", "classic", "terminal", "kiosk"];
+const UI_NAMES: [&str; 6] = ["macos", "ipados", "ios", "classic", "terminal", "kiosk"];
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum ShellAction {
@@ -73,6 +73,10 @@ pub enum ShellAction {
     SetTheme(Theme),
     SetKiosk(bool),
     SetUiPlugin(UiPluginId),
+    AutoDetectUi,
+    IpadSplitView,
+    ToggleDynamicIsland,
+    IosHome,
     ToggleSpotlight,
     ShowDesktop,
     SetLocale(Locale),
@@ -141,7 +145,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v25.0.0 Native MP3, TinyCC C99 & Zero-Trust Commercial OS)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v26.0.0 Apple Unified macOS/iPadOS/iOS + Native MP3/C99 OS)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1464,13 +1468,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 25.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 26.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("25.0.0"), color::TERM_GREEN));
+                    out.push((String::from("26.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1481,8 +1485,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Native MP3, TinyCC C99 & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 25.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M2500"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 26.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M2600"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1614,7 +1618,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v25.0.0 x86_64 (MP3 + TinyCC C99 + Zero-Trust)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v26.0.0 x86_64 (macOS / iPadOS 18 / iOS 18)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -1714,14 +1718,14 @@ impl TerminalState {
                     }
                 } else if sub == "use" {
                     let Some(target) = args.get(1) else {
-                        out.push((String::from("Usage: ui use <macos|classic|terminal|kiosk>"), color::TERM_AMBER));
+                        out.push((String::from("Usage: ui use <macos|ipados|ios|classic|terminal|kiosk>"), color::TERM_AMBER));
                         return (out, false, ShellAction::None);
                     };
                     if let Some(pid) = UiPluginId::from_str(target) {
                         out.push((format!("Switched UI plugin -> {} ({})", pid.name(), pid.id()), color::TERM_GREEN));
                         return (out, true, ShellAction::SetUiPlugin(pid));
                     } else {
-                        out.push((String::from("Unknown UI plugin. Use: macos, classic, terminal, kiosk"), color::DOT_RED));
+                        out.push((String::from("Unknown UI plugin. Use: macos, ipados, ios, classic, terminal, kiosk"), color::DOT_RED));
                         return (out, false, ShellAction::None);
                     }
                 } else {
@@ -1729,6 +1733,80 @@ impl TerminalState {
                         format!("Active UI plugin: {} ({}) | Theme: {}", self.active_ui.name(), self.active_ui.id(), self.active_theme.name()),
                         color::TERM_CYAN,
                     ));
+                }
+            }
+            "device" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("info");
+                let detected = UiPluginId::detect_for_display(summary.fb.width, summary.fb.height);
+                match sub {
+                    "info" | "status" => {
+                        out.push((
+                            format!(
+                                "Device Form-Factor : {} ({} / {})",
+                                self.active_ui.form_factor_name(),
+                                self.active_ui.name(),
+                                self.active_ui.id()
+                            ),
+                            color::TERM_CYAN,
+                        ));
+                        out.push((
+                            format!(
+                                "Display Geometry   : {}x{} -> auto={}",
+                                summary.fb.width,
+                                summary.fb.height,
+                                detected.id()
+                            ),
+                            color::TEXT_PRIMARY,
+                        ));
+                        out.push((
+                            String::from("Modes: device <auto|mac|ipad|iphone|split|island|home>"),
+                            color::TEXT_MUTED,
+                        ));
+                    }
+                    "auto" => {
+                        out.push((
+                            format!(
+                                "Auto-detected display {}x{} -> {} ({})",
+                                summary.fb.width,
+                                summary.fb.height,
+                                detected.name(),
+                                detected.id()
+                            ),
+                            color::TERM_GREEN,
+                        ));
+                        return (out, true, ShellAction::AutoDetectUi);
+                    }
+                    "mac" | "macos" | "desktop" => {
+                        out.push((String::from("Switched device form factor -> macOS Sequoia"), color::TERM_GREEN));
+                        return (out, true, ShellAction::SetUiPlugin(UiPluginId::MacOs));
+                    }
+                    "ipad" | "ipados" | "tablet" => {
+                        out.push((String::from("Switched device form factor -> iPadOS 18 (Stage Manager)"), color::TERM_GREEN));
+                        return (out, true, ShellAction::SetUiPlugin(UiPluginId::IpadOs));
+                    }
+                    "iphone" | "ios" | "phone" | "mobile" => {
+                        out.push((String::from("Switched device form factor -> iOS 18 (Dynamic Island + SpringBoard)"), color::TERM_GREEN));
+                        return (out, true, ShellAction::SetUiPlugin(UiPluginId::Ios));
+                    }
+                    "split" => {
+                        out.push((String::from("iPadOS Split View activated (50% / 50%)"), color::TERM_GREEN));
+                        return (out, true, ShellAction::IpadSplitView);
+                    }
+                    "island" => {
+                        out.push((String::from("Toggled iOS 18 Dynamic Island Live Activity"), color::TERM_GREEN));
+                        return (out, true, ShellAction::ToggleDynamicIsland);
+                    }
+                    "home" => {
+                        out.push((String::from("Returned to iOS 18 SpringBoard Home Screen"), color::TERM_GREEN));
+                        return (out, true, ShellAction::IosHome);
+                    }
+                    _ => {
+                        out.push((
+                            String::from("Usage: device <info|auto|mac|ipad|iphone|split|island|home>"),
+                            color::TERM_AMBER,
+                        ));
+                        return (out, false, ShellAction::None);
+                    }
                 }
             }
             "defaults" => {
@@ -1773,7 +1851,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v25.0.0 | Arch: x86_64 SMP (Built-in MP3/ID3/HDA Stream + TinyCC C99 + FFmpeg Plugins + Zero-Trust)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v26.0.0 | Arch: x86_64 SMP (macOS/iPadOS/iOS + MP3/ID3 + TinyCC C99 + FFmpeg + Zero-Trust)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -5435,8 +5513,8 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v25.0.0 - Native MP3 Music, TinyCC C99 Compiler & Zero-Trust Commercial OS"), color::TERM_CYAN));
-                out.push((String::from("Built-in minimp3+ID3+HDA Stream | TinyCC x86_64 ELF64 | FFmpeg Plugins | PCIe xHCI | SMP | QuickJS ES2023"), color::TEXT_MUTED));
+                out.push((String::from("wmos v26.0.0 - Apple Unified Multi-Device OS (macOS / iPadOS 18 / iOS 18)"), color::TERM_CYAN));
+                out.push((String::from("Dynamic Island & Stage Manager | Native MP3+ID3 | TinyCC C99 | FFmpeg Plugins | Zero-Root Android Kit"), color::TEXT_MUTED));
             }
             "reboot" => {
                 self.push_line("Rebooting system", color::TERM_AMBER);

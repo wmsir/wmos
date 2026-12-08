@@ -70,6 +70,15 @@ pub enum PlayerAction {
     Notify(String, String),
 }
 
+#[derive(Clone, Default)]
+pub struct NowPlayingInfo {
+    pub active: bool,
+    pub playing: bool,
+    pub title: String,
+    pub subtitle: String,
+    pub progress_pct: usize,
+}
+
 pub struct MediaPlayerApp {
     library: Vec<MediaLibraryEntry>,
     filter: LibraryFilter,
@@ -117,6 +126,78 @@ impl MediaPlayerApp {
 
     pub fn wants_keyboard(&self) -> bool {
         self.kbd_focused
+    }
+
+    pub fn now_playing(&self) -> NowPlayingInfo {
+        let Some(ref media_item) = self.active else {
+            return NowPlayingInfo::default();
+        };
+        match media_item {
+            DecodedMedia::Audio { probe, audio: aud } => {
+                let title = if !aud.meta.title.is_empty() {
+                    aud.meta.title.clone()
+                } else {
+                    String::from(probe.path.rsplit('/').next().unwrap_or("WMOS Audio"))
+                };
+                let subtitle = if !aud.meta.artist.is_empty() {
+                    aud.meta.artist.clone()
+                } else {
+                    format!("{} {}Hz", probe.codec, probe.sample_rate)
+                };
+                let st = audio::stream_status();
+                let pct = if st.active && st.duration_ms > 0 {
+                    ((st.pos_ms as usize * 100) / st.duration_ms as usize).min(100)
+                } else {
+                    ((self.frame_idx * 100) / 47).min(100)
+                };
+                NowPlayingInfo {
+                    active: true,
+                    playing: self.playing,
+                    title,
+                    subtitle,
+                    progress_pct: pct,
+                }
+            }
+            DecodedMedia::Video { probe, frames, .. } => {
+                let title = String::from(probe.path.rsplit('/').next().unwrap_or("WMOS Video"));
+                let subtitle = format!("{} {}x{}", probe.codec, probe.width, probe.height);
+                let pct = if frames.len() > 1 {
+                    ((self.frame_idx * 100) / (frames.len() - 1)).min(100)
+                } else {
+                    0
+                };
+                NowPlayingInfo {
+                    active: true,
+                    playing: self.playing,
+                    title,
+                    subtitle,
+                    progress_pct: pct,
+                }
+            }
+            DecodedMedia::Photo { probe, .. } => NowPlayingInfo {
+                active: true,
+                playing: false,
+                title: String::from(probe.path.rsplit('/').next().unwrap_or("Photo")),
+                subtitle: format!("{} {}x{}", probe.codec, probe.width, probe.height),
+                progress_pct: 100,
+            },
+        }
+    }
+
+    pub fn toggle_play_pause(&mut self) -> bool {
+        if self.active.is_none() {
+            return self.open_audio_playlist().is_ok();
+        }
+        self.playing = !self.playing;
+        self.last_frame_tick = pit::ticks();
+        if matches!(self.active, Some(DecodedMedia::Audio { .. })) {
+            if self.playing {
+                audio::stream_resume(self.last_frame_tick);
+            } else {
+                audio::stream_pause();
+            }
+        }
+        true
     }
 
     pub fn refresh_library(&mut self) {

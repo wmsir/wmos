@@ -44,6 +44,13 @@ jobs:
         working-directory: kernel
         run: cargo build --release
 
+      - name: Build signed Android Launcher APK
+        run: |
+          chmod +x android/wmos-launcher/scripts/build-apk.sh tools/android/wmos_android_launcher.sh
+          bash -n tools/android/wmos_android_launcher.sh
+          bash -n android/wmos-launcher/scripts/build-apk.sh
+          ./android/wmos-launcher/scripts/build-apk.sh dist/WMOS-Launcher.apk
+
       - name: Package bootable images
         run: |
           chmod +x scripts/build-images.sh scripts/verify-qemu.sh
@@ -67,6 +74,8 @@ jobs:
             dist/wmos.qcow2
             dist/wmos.vmdk
             dist/wmos.vhd
+            dist/WMOS-Launcher.apk
+            dist/wmos-android-kit.tar.gz
             dist/SHA256SUMS.txt
 
       - name: Upload CI logs and boot preview
@@ -79,7 +88,10 @@ jobs:
             dist/qemu-bios.log
             dist/qemu-uefi.log
             dist/qemu-virtio.log
+            dist/qemu-mobile.log
             dist/boot-preview.png
+            dist/ipados-preview.png
+            dist/ios-preview.png
             dist/kiosk-preview.png
 
       - name: Publish GitHub Release
@@ -95,6 +107,10 @@ jobs:
             dist/wmos.qcow2
             dist/wmos.vmdk
             dist/wmos.vhd
+            dist/WMOS-Launcher.apk
+            dist/wmos-android-kit.tar.gz
             dist/SHA256SUMS.txt
             dist/boot-preview.png
+            dist/ipados-preview.png
+            dist/ios-preview.png
             dist/kiosk-preview.png

@@ -3,9 +3,9 @@ use core::fmt::Write;
 use crate::arch::rtc;
 use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
-use crate::gfx::{font, i18n, icons};
 use crate::gfx::ui::StackBuf;
 use crate::gfx::wallpaper;
+use crate::gfx::{font, i18n, icons};
 use crate::net::{self, httpd};
 
 pub const APP_COUNT: usize = 12;
@@ -16,23 +16,63 @@ pub const TAB_LABELS: [&str; APP_COUNT] = [
 
 pub const MACOS_MENU_BAR_H: usize = 26;
 pub const MACOS_DOCK_AREA_H: usize = 68;
+pub const IPADOS_STATUS_H: usize = 26;
+pub const IPADOS_DOCK_AREA_H: usize = 78;
+pub const IPADOS_STAGE_W: usize = 108;
+pub const IOS_STATUS_H: usize = 42;
+pub const IOS_APP_HEADER_H: usize = 30;
+pub const IOS_HOME_BAR_H: usize = 22;
 pub const CLASSIC_TASKBAR_H: usize = 36;
 pub const TERMINAL_BAR_H: usize = 22;
+
+const IOS_DOCK_APPS: [usize; 4] = [9, 10, 11, 1]; // Chrome, QQ, Media, Terminal
+
+pub fn short_app_label(idx: usize) -> &'static str {
+    if i18n::is_zh() {
+        match idx {
+            0 => "监视器",
+            1 => "终端",
+            2 => "访达",
+            3 => "便签",
+            4 => "计算器",
+            5 => "画板",
+            6 => "商店",
+            7 => "设置",
+            8 => "物联",
+            9 => "浏览器",
+            10 => "企鹅聊",
+            _ => "影音",
+        }
+    } else {
+        TAB_LABELS.get(idx).copied().unwrap_or("App")
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum UiPluginId {
     MacOs,
+    IpadOs,
+    Ios,
     Classic,
     Terminal,
     Kiosk,
 }
 
 impl UiPluginId {
-    pub const ALL: [UiPluginId; 4] = [Self::MacOs, Self::Classic, Self::Terminal, Self::Kiosk];
+    pub const ALL: [UiPluginId; 6] = [
+        Self::MacOs,
+        Self::IpadOs,
+        Self::Ios,
+        Self::Classic,
+        Self::Terminal,
+        Self::Kiosk,
+    ];
 
     pub const fn id(self) -> &'static str {
         match self {
             Self::MacOs => "macos",
+            Self::IpadOs => "ipados",
+            Self::Ios => "ios",
             Self::Classic => "classic",
             Self::Terminal => "terminal",
             Self::Kiosk => "kiosk",
@@ -41,7 +81,9 @@ impl UiPluginId {
 
     pub const fn name(self) -> &'static str {
         match self {
-            Self::MacOs => "macOS Desktop",
+            Self::MacOs => "macOS Sequoia",
+            Self::IpadOs => "iPadOS 18",
+            Self::Ios => "iOS 18",
             Self::Classic => "Classic Taskbar",
             Self::Terminal => "TTY Console",
             Self::Kiosk => "Kiosk Signage",
@@ -51,15 +93,40 @@ impl UiPluginId {
     pub const fn description(self) -> &'static str {
         match self {
             Self::MacOs => "Top Menu Bar + Floating Dock + Traffic-Light Windows",
+            Self::IpadOs => "Stage Manager Rail + Split View + Touch Dock + Home Bar",
+            Self::Ios => "Dynamic Island + SpringBoard Widgets + App Switcher",
             Self::Classic => "Bottom Taskbar + Start Menu + Window Tabs",
             Self::Terminal => "Full-Screen Distraction-Free POSIX Shell",
             Self::Kiosk => "Full-Screen Fleet Digital Signage Display",
         }
     }
 
+    pub const fn form_factor_name(self) -> &'static str {
+        match self {
+            Self::Ios => "phone",
+            Self::IpadOs => "tablet",
+            Self::Kiosk => "signage",
+            Self::MacOs | Self::Classic | Self::Terminal => "desktop",
+        }
+    }
+
+    /// Automatically chooses the optimal Apple OS shell for the physical display dimensions.
+    /// Portrait or narrow mobile screens (h > w || w <= 640) boot directly into iOS 18.
+    pub const fn detect_for_display(w: usize, h: usize) -> Self {
+        if h > w || w <= 640 {
+            Self::Ios
+        } else if w <= 960 {
+            Self::IpadOs
+        } else {
+            Self::MacOs
+        }
+    }
+
     pub fn from_str(s: &str) -> Option<Self> {
-        match s.trim() {
-            "macos" | "mac" | "aqua" => Some(Self::MacOs),
+        match s.trim().to_ascii_lowercase().as_str() {
+            "macos" | "mac" | "aqua" | "desktop" => Some(Self::MacOs),
+            "ipados" | "ipad" | "tablet" => Some(Self::IpadOs),
+            "ios" | "iphone" | "phone" | "mobile" => Some(Self::Ios),
             "classic" | "win" | "taskbar" => Some(Self::Classic),
             "terminal" | "tty" | "cli" => Some(Self::Terminal),
             "kiosk" | "signage" => Some(Self::Kiosk),
@@ -69,7 +136,9 @@ impl UiPluginId {
 
     pub const fn next_desktop(self) -> Self {
         match self {
-            Self::MacOs => Self::Classic,
+            Self::MacOs => Self::IpadOs,
+            Self::IpadOs => Self::Ios,
+            Self::Ios => Self::Classic,
             Self::Classic => Self::Terminal,
             Self::Terminal | Self::Kiosk => Self::MacOs,
         }
@@ -85,9 +154,20 @@ pub struct UiChromeContext<'a> {
     pub active_idx: usize,
     pub open_mask: [bool; APP_COUNT],
     pub min_mask: [bool; APP_COUNT],
+    pub z_order: [usize; APP_COUNT],
     pub menu_open: Option<usize>,
     pub spotlight_open: bool,
     pub control_center_open: bool,
+    pub ios_home_active: bool,
+    pub dynamic_island_expanded: bool,
+    pub ios_switcher_open: bool,
+    pub now_playing_active: bool,
+    pub now_playing_playing: bool,
+    pub now_playing_title: &'a str,
+    pub now_playing_sub: &'a str,
+    pub now_playing_pct: usize,
+    pub cpu_cores: usize,
+    pub mem_used_pct: usize,
     pub mouse_pos: (usize, usize),
 }
 
@@ -103,6 +183,16 @@ pub enum ChromeHit {
     ThemeCycle,
     UiCycle,
     DockOrTab(usize),
+    HomeIndicator,
+    DynamicIslandToggle,
+    DynamicIslandPlayPause,
+    DynamicIslandOpenMedia,
+    IosSwitcherToggle,
+    IpadSplitView,
+    StageApp(usize),
+    SwitchPlugin(UiPluginId),
+    SpringBoardApp(usize),
+    SpringBoardMusic,
 }
 
 pub trait UiShellPlugin {
@@ -116,6 +206,8 @@ pub trait UiShellPlugin {
 }
 
 static MACOS_PLUGIN: MacOsPlugin = MacOsPlugin;
+static IPADOS_PLUGIN: IpadOsPlugin = IpadOsPlugin;
+static IOS_PLUGIN: IosPlugin = IosPlugin;
 static CLASSIC_PLUGIN: ClassicPlugin = ClassicPlugin;
 static TERMINAL_PLUGIN: TerminalPlugin = TerminalPlugin;
 static KIOSK_PLUGIN: KioskPlugin = KioskPlugin;
@@ -124,6 +216,8 @@ static KIOSK_PLUGIN: KioskPlugin = KioskPlugin;
 pub fn get_plugin(id: UiPluginId) -> &'static dyn UiShellPlugin {
     match id {
         UiPluginId::MacOs => &MACOS_PLUGIN,
+        UiPluginId::IpadOs => &IPADOS_PLUGIN,
+        UiPluginId::Ios => &IOS_PLUGIN,
         UiPluginId::Classic => &CLASSIC_PLUGIN,
         UiPluginId::Terminal => &TERMINAL_PLUGIN,
         UiPluginId::Kiosk => &KIOSK_PLUGIN,
@@ -131,12 +225,83 @@ pub fn get_plugin(id: UiPluginId) -> &'static dyn UiShellPlugin {
 }
 
 pub struct MacOsPlugin;
+pub struct IpadOsPlugin;
+pub struct IosPlugin;
 pub struct ClassicPlugin;
 pub struct TerminalPlugin;
 pub struct KioskPlugin;
 
 const DOCK_SEP_AFTER: usize = 6; // Divider between App Store (6) and System Settings (7)
 const DOCK_SEP_W: usize = 12;
+
+/// True when the framebuffer is naturally a portrait or compact smartphone screen.
+#[inline]
+pub const fn ios_is_native_portrait(w: usize, h: usize) -> bool {
+    h > w || w <= 640
+}
+
+/// Computes the active iPhone viewport `(vx, vy, vw, vh)`:
+/// - Full-bleed `(0, 0, w, h)` on native portrait/mobile displays (e.g. 544x960 on Android/QEMU).
+/// - Centered iPhone 16 Pro frame (`430x764`) when previewing iOS on a wide desktop monitor.
+pub fn ios_viewport(w: usize, h: usize) -> (usize, usize, usize, usize) {
+    if ios_is_native_portrait(w, h) {
+        (0, 0, w, h)
+    } else {
+        let vh = h.saturating_sub(36).clamp(520, 764);
+        let vw = ((vh * 9) / 16).clamp(396, 444);
+        let vx = w.saturating_sub(vw) / 2;
+        let vy = h.saturating_sub(vh) / 2;
+        (vx, vy, vw, vh)
+    }
+}
+
+/// Computes the full-screen single-app window rectangle inside the active iOS viewport.
+pub fn ios_app_rect(w: usize, h: usize) -> (usize, usize, usize, usize) {
+    let (vx, vy, vw, vh) = ios_viewport(w, h);
+    let top = vy + IOS_STATUS_H + IOS_APP_HEADER_H;
+    let bot = vy + vh.saturating_sub(IOS_HOME_BAR_H);
+    (
+        vx + 4,
+        top,
+        vw.saturating_sub(8).max(200),
+        bot.saturating_sub(top).max(160),
+    )
+}
+
+fn draw_battery_icon(fb: &mut Framebuffer, x: usize, y: usize, pct: usize, fg: Color) {
+    let bw = 22usize;
+    let bh = 11usize;
+    fb.draw_rounded_rect_outline_alpha(x, y, bw, bh, 3, fg, 210);
+    fb.fill_rect_alpha(x + bw, y + 3, 2, 5, fg, 190);
+    let inner_w = ((bw.saturating_sub(4) * pct.min(100)) / 100).max(2);
+    let fill_col = if pct <= 20 {
+        color::DOT_RED
+    } else {
+        Color::rgb(52, 211, 102)
+    };
+    fb.fill_rounded_rect(x + 2, y + 2, inner_w, bh - 4, 2, fill_col);
+}
+
+fn draw_signal_bars(fb: &mut Framebuffer, x: usize, y: usize, fg: Color) {
+    let heights = [4usize, 6, 8, 10];
+    for (i, &bh) in heights.iter().enumerate() {
+        fb.fill_rect_alpha(x + i * 4, y + 10 - bh, 2, bh, fg, 230);
+    }
+}
+
+fn fit_str_px(s: &str, max_px: usize) -> StackBuf<48> {
+    let mut out = StackBuf::<48>::new();
+    let mut px = 0usize;
+    for ch in s.chars() {
+        let cw = if (ch as u32) <= 0x7E { 8 } else { 12 };
+        if px + cw > max_px {
+            break;
+        }
+        let _ = out.write_char(ch);
+        px += cw;
+    }
+    out
+}
 
 /// Computes dynamic pixel `(x, width)` slots for the 5 macOS top menu bar items (zero CJK clipping).
 pub fn macos_menu_layout(active_app_title: &str) -> [(usize, usize); 5] {
@@ -229,7 +394,6 @@ pub fn draw_macos_menubar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) 
     let pal = ctx.pal;
     let is_light = ctx.theme == Theme::Light;
 
-    // 1. Restore clean wallpaper/gradient strip behind the translucent menu bar
     if !wallpaper::render_subrect(fb, w, h, 0, 0, w, MACOS_MENU_BAR_H) {
         fb.fill_gradient_v_region(
             0,
@@ -242,7 +406,6 @@ pub fn draw_macos_menubar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) 
         );
     }
 
-    // 2. Frosted glass vibrancy blur + subtle bottom hairline
     fb.draw_glass_panel(
         0,
         0,
@@ -260,11 +423,14 @@ pub fn draw_macos_menubar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) 
         MACOS_MENU_BAR_H - 1,
         w,
         1,
-        if is_light { pal.bar_border } else { Color::rgb(0, 0, 0) },
+        if is_light {
+            pal.bar_border
+        } else {
+            Color::rgb(0, 0, 0)
+        },
         if is_light { 160 } else { 95 },
     );
 
-    // 3. Left menus: Apple-style emblem + dynamic-width app & action menus
     let slots = macos_menu_layout(ctx.active_app_title);
     let tray = macos_tray_layout(w);
     let labels: [&str; 5] = [
@@ -274,7 +440,11 @@ pub fn draw_macos_menubar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) 
         i18n::tr("View", "显示"),
         i18n::tr("UI", "界面"),
     ];
-    let text_col = if is_light { pal.text_primary } else { color::WHITE };
+    let text_col = if is_light {
+        pal.text_primary
+    } else {
+        color::WHITE
+    };
     for (idx, &(mx, mw)) in slots.iter().enumerate() {
         if mx + mw >= tray.wifi_x.saturating_sub(12) {
             continue;
@@ -287,13 +457,7 @@ pub fn draw_macos_menubar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) 
             let em_col = if open { color::WHITE } else { text_col };
             icons::draw_wmos_emblem(fb, mx + (mw.saturating_sub(12)) / 2, 6, em_col);
         } else {
-            let fg = if open {
-                color::WHITE
-            } else if idx == 1 {
-                if is_light { pal.text_primary } else { color::WHITE }
-            } else {
-                text_col
-            };
+            let fg = if open { color::WHITE } else { text_col };
             if is_light && !open {
                 fb.draw_str_clipped(mx + 8, 9, mw.saturating_sub(12), labels[idx], fg, None);
             } else {
@@ -302,21 +466,27 @@ pub fn draw_macos_menubar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) 
         }
     }
 
-    // 4. Right status tray: Wi-Fi + [中/EN] + Desktop + Spotlight + Control Center + Clock
     let min_left = slots[4].0 + slots[4].1 + 8;
     if tray.wifi_x > min_left {
-        let icon_col = if is_light { pal.text_primary } else { color::WHITE };
+        let icon_col = if is_light {
+            pal.text_primary
+        } else {
+            color::WHITE
+        };
         let net_active = net::is_up() || httpd::is_enabled();
         icons::draw_wifi_icon(fb, tray.wifi_x, 8, net_active, icon_col);
 
-        // Language toggle badge
         fb.fill_rounded_rect_alpha(
             tray.lang_x,
             4,
             tray.lang_w,
             MACOS_MENU_BAR_H - 8,
             5,
-            if is_light { Color::rgb(0, 0, 0) } else { color::WHITE },
+            if is_light {
+                Color::rgb(0, 0, 0)
+            } else {
+                color::WHITE
+            },
             if is_light { 24 } else { 32 },
         );
         fb.draw_str_centered(
@@ -328,10 +498,8 @@ pub fn draw_macos_menubar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) 
             None,
         );
 
-        // Show Desktop mini icon
         icons::draw_desktop_mini_icon(fb, tray.dt_x + 5, 8, icon_col);
 
-        // Spotlight magnifying glass
         if ctx.spotlight_open {
             fb.fill_rounded_rect_alpha(
                 tray.find_x,
@@ -347,10 +515,13 @@ pub fn draw_macos_menubar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) 
             fb,
             tray.find_x + 6,
             7,
-            if ctx.spotlight_open { color::WHITE } else { icon_col },
+            if ctx.spotlight_open {
+                color::WHITE
+            } else {
+                icon_col
+            },
         );
 
-        // Control Center toggle sliders
         if ctx.control_center_open {
             fb.fill_rounded_rect_alpha(
                 tray.cc_x,
@@ -366,7 +537,11 @@ pub fn draw_macos_menubar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) 
             fb,
             tray.cc_x + 5,
             7,
-            if ctx.control_center_open { color::WHITE } else { icon_col },
+            if ctx.control_center_open {
+                color::WHITE
+            } else {
+                icon_col
+            },
         );
     }
 
@@ -398,7 +573,6 @@ impl UiShellPlugin for MacOsPlugin {
     }
 
     fn draw_background(&self, fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) {
-        // Full-bleed wallpaper from y=0 so the frosted-glass menu bar genuinely blurs the sky behind it!
         if wallpaper::render_to(fb, 0, 0, ctx.screen_w, ctx.screen_h) {
             return;
         }
@@ -411,7 +585,7 @@ impl UiShellPlugin for MacOsPlugin {
             ctx.pal.desktop_bottom,
         );
         if ctx.screen_w >= 640 && ctx.screen_h >= 460 {
-            let brand = "WMOS v25.0.0 Native MP3, C99 & Zero-Trust Desktop // F1 Find | F2 UI | F3 Theme | F4 Desktop | F5 Launchpad";
+            let brand = "WMOS v26.0.0 Apple Unified Multi-Device Desktop // F1 Find | F2 UI | F3 Theme | F4 Desktop | F5 Launchpad";
             let bw = font::text_width(brand);
             let bx = ctx.screen_w.saturating_sub(bw) / 2;
             fb.draw_str_shadowed(bx, MACOS_MENU_BAR_H + 8, bw, brand, ctx.pal.text_muted);
@@ -424,10 +598,8 @@ impl UiShellPlugin for MacOsPlugin {
         let pal = ctx.pal;
         let is_light = ctx.theme == Theme::Light;
 
-        // 1. Frosted-glass top menu bar
         draw_macos_menubar_only(fb, ctx);
 
-        // 2. Bottom centered floating macOS frosted-glass Dock with real glossy squircle icons
         let (dock_x, dock_y, dock_w, dock_h, tile, gap) = macos_dock_geom(w, h);
         fb.draw_soft_shadow(dock_x, dock_y, dock_w, dock_h, 16, 10, 4, 112);
         fb.draw_glass_panel(
@@ -443,14 +615,17 @@ impl UiShellPlugin for MacOsPlugin {
             true,
         );
 
-        // Subtle glass divider separating apps from Settings & IoT Hub
         let sep_x = dock_tile_x(dock_x, tile, gap, DOCK_SEP_AFTER) + tile + gap / 2 + DOCK_SEP_W / 2;
         fb.fill_rect_alpha(
             sep_x,
             dock_y + 10,
             1,
             dock_h.saturating_sub(20),
-            if is_light { Color::rgb(60, 66, 80) } else { color::WHITE },
+            if is_light {
+                Color::rgb(60, 66, 80)
+            } else {
+                color::WHITE
+            },
             72,
         );
 
@@ -465,10 +640,13 @@ impl UiShellPlugin for MacOsPlugin {
                 fb.draw_rounded_rect_outline_alpha(tx, ty, tile, tile, r, color::WHITE, 145);
             }
 
-            // Smooth anti-aliased running indicator dot underneath Dock squircle
             if ctx.open_mask[i] || ctx.min_mask[i] {
                 let dot_col = if active {
-                    if is_light { Color::rgb(28, 30, 36) } else { color::WHITE }
+                    if is_light {
+                        Color::rgb(28, 30, 36)
+                    } else {
+                        color::WHITE
+                    }
                 } else if ctx.min_mask[i] {
                     color::TERM_AMBER
                 } else {
@@ -526,6 +704,1161 @@ impl UiShellPlugin for MacOsPlugin {
     }
 }
 
+// ============================================================================
+// iPadOS 18 Tablet Shell (Stage Manager + Split View + Touch Dock + Home Bar)
+// ============================================================================
+
+fn ipados_stage_apps(ctx: &UiChromeContext<'_>) -> [usize; 4] {
+    let mut out = [2usize, 9, 10, 11];
+    let mut n = 0usize;
+    // Prefer open/minimized non-active apps in most-recently-used order
+    for &idx in ctx.z_order.iter().rev() {
+        if idx != ctx.active_idx && (ctx.open_mask[idx] || ctx.min_mask[idx]) {
+            out[n] = idx;
+            n += 1;
+            if n == 4 {
+                return out;
+            }
+        }
+    }
+    const FALLBACK: [usize; 6] = [11, 9, 10, 2, 1, 7];
+    for &cand in &FALLBACK {
+        if cand == ctx.active_idx || out[..n].contains(&cand) {
+            continue;
+        }
+        out[n] = cand;
+        n += 1;
+        if n == 4 {
+            break;
+        }
+    }
+    out
+}
+
+fn ipados_dock_geom(w: usize, h: usize) -> (usize, usize, usize, usize, usize, usize) {
+    let tile = if w >= 2560 {
+        56usize
+    } else if w >= 1024 {
+        46usize
+    } else {
+        ((w.saturating_sub(68)) / APP_COUNT).clamp(28, 42)
+    };
+    let gap = if w >= 1024 { 8usize } else { 5usize };
+    let pad = 14usize;
+    let dock_w = APP_COUNT * tile + (APP_COUNT - 1) * gap + DOCK_SEP_W + pad * 2;
+    let dock_h = tile + 14;
+    let dock_x = w.saturating_sub(dock_w) / 2;
+    let dock_y = h.saturating_sub(dock_h + 14);
+    (dock_x, dock_y, dock_w, dock_h, tile, gap)
+}
+
+/// Redraws ONLY the iPadOS 18 top status bar cleanly on timer tick.
+pub fn draw_ipados_statusbar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) {
+    let w = ctx.screen_w;
+    let h = ctx.screen_h;
+    let pal = ctx.pal;
+    let is_light = ctx.theme == Theme::Light;
+
+    if !wallpaper::render_subrect(fb, w, h, 0, 0, w, IPADOS_STATUS_H) {
+        fb.fill_gradient_v_region(
+            0,
+            0,
+            w,
+            IPADOS_STATUS_H,
+            h,
+            pal.desktop_top,
+            pal.desktop_bottom,
+        );
+    }
+
+    fb.draw_glass_panel(
+        0,
+        0,
+        w,
+        IPADOS_STATUS_H,
+        0,
+        pal.bar_bg,
+        if is_light { 160 } else { 132 },
+        pal.bar_border,
+        0,
+        false,
+    );
+
+    let fg = if is_light {
+        pal.text_primary
+    } else {
+        color::WHITE
+    };
+    let dt = rtc::read();
+    let mut left_txt = StackBuf::<36>::new();
+    let _ = write!(
+        left_txt,
+        "{:02}:{:02}  {:04}-{:02}-{:02}",
+        dt.hour, dt.minute, dt.year, dt.month, dt.day
+    );
+    if is_light {
+        fb.draw_str(14, 9, left_txt.as_str(), fg, None);
+    } else {
+        fb.draw_str_shadowed(14, 9, 180, left_txt.as_str(), fg);
+    }
+
+    // Subtle iPadOS 18 badge
+    let badge_x = 186usize;
+    if w >= 720 {
+        fb.fill_rounded_rect_alpha(badge_x, 5, 76, 16, 8, pal.accent, 195);
+        fb.draw_str_centered(badge_x, 9, 76, "iPadOS 18", color::WHITE, None);
+    }
+
+    // Center Multitasking Split View Pill (`... Split`)
+    let split_w = 90usize;
+    let split_x = w.saturating_sub(split_w) / 2;
+    fb.fill_rounded_rect_alpha(
+        split_x,
+        4,
+        split_w,
+        18,
+        9,
+        if is_light {
+            Color::rgb(0, 0, 0)
+        } else {
+            color::WHITE
+        },
+        if is_light { 24 } else { 36 },
+    );
+    fb.draw_rounded_rect_outline_alpha(split_x, 4, split_w, 18, 9, color::WHITE, 72);
+    for d in 0..3 {
+        fb.draw_circle_aa(
+            (split_x + 14 + d * 7) as isize * 2,
+            13 * 2,
+            3,
+            fg,
+        );
+    }
+    fb.draw_str_clipped(
+        split_x + 38,
+        9,
+        48,
+        i18n::tr("Split", "分屏"),
+        fg,
+        None,
+    );
+
+    // Right status cluster: Wi-Fi + Lang + Spotlight + Control Center + Battery 100%
+    let bat_x = w.saturating_sub(36);
+    draw_battery_icon(fb, bat_x, 8, 100, fg);
+    let pct_x = bat_x.saturating_sub(36);
+    if is_light {
+        fb.draw_str(pct_x, 9, "100%", fg, None);
+    } else {
+        fb.draw_str_shadowed(pct_x, 9, 34, "100%", fg);
+    }
+
+    let cc_x = pct_x.saturating_sub(30);
+    if ctx.control_center_open {
+        fb.fill_rounded_rect_alpha(cc_x, 3, 24, 20, 6, pal.accent, 225);
+    }
+    icons::draw_cc_icon(
+        fb,
+        cc_x + 5,
+        7,
+        if ctx.control_center_open {
+            color::WHITE
+        } else {
+            fg
+        },
+    );
+
+    let find_x = cc_x.saturating_sub(28);
+    if ctx.spotlight_open {
+        fb.fill_rounded_rect_alpha(find_x, 3, 24, 20, 6, pal.accent, 225);
+    }
+    icons::draw_search_icon(
+        fb,
+        find_x + 6,
+        7,
+        if ctx.spotlight_open { color::WHITE } else { fg },
+    );
+
+    let lang_x = find_x.saturating_sub(32);
+    fb.fill_rounded_rect_alpha(
+        lang_x,
+        4,
+        26,
+        18,
+        5,
+        if is_light {
+            Color::rgb(0, 0, 0)
+        } else {
+            color::WHITE
+        },
+        if is_light { 24 } else { 34 },
+    );
+    fb.draw_str_centered(lang_x, 9, 26, i18n::current().short_tag(), fg, None);
+
+    let wifi_x = lang_x.saturating_sub(22);
+    icons::draw_wifi_icon(fb, wifi_x, 8, net::is_up() || httpd::is_enabled(), fg);
+}
+
+impl UiShellPlugin for IpadOsPlugin {
+    fn id(&self) -> UiPluginId {
+        UiPluginId::IpadOs
+    }
+
+    fn is_macos_style(&self) -> bool {
+        true
+    }
+
+    fn work_area(&self, w: usize, h: usize) -> (usize, usize, usize, usize) {
+        let left = if w >= 860 { IPADOS_STAGE_W + 6 } else { 4 };
+        let top = IPADOS_STATUS_H + 6;
+        let bottom = h.saturating_sub(IPADOS_DOCK_AREA_H);
+        (
+            left,
+            top,
+            w.saturating_sub(left + 4),
+            bottom.saturating_sub(top),
+        )
+    }
+
+    fn draw_background(&self, fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) {
+        if wallpaper::render_to(fb, 0, 0, ctx.screen_w, ctx.screen_h) {
+            return;
+        }
+        fb.fill_gradient_v(
+            0,
+            0,
+            ctx.screen_w,
+            ctx.screen_h,
+            ctx.pal.desktop_top,
+            ctx.pal.desktop_bottom,
+        );
+    }
+
+    fn draw_chrome(&self, fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) {
+        let w = ctx.screen_w;
+        let h = ctx.screen_h;
+        let pal = ctx.pal;
+        let is_light = ctx.theme == Theme::Light;
+
+        draw_ipados_statusbar_only(fb, ctx);
+
+        // 1. Left Stage Manager Recent-Apps Rail (when w >= 860)
+        if w >= 860 {
+            let apps = ipados_stage_apps(ctx);
+            let card_x = 10usize;
+            let card_w = IPADOS_STAGE_W.saturating_sub(16);
+            let card_h = 82usize;
+            let gap = 12usize;
+            let start_y = IPADOS_STATUS_H + 22;
+
+            // Header label for Stage Manager
+            fb.draw_str_centered_shadowed(
+                card_x,
+                IPADOS_STATUS_H + 6,
+                card_w,
+                i18n::tr("Stage", "台前调度"),
+                Color::rgb(228, 236, 250),
+            );
+
+            for (slot, &app_idx) in apps.iter().enumerate() {
+                let cy = start_y + slot * (card_h + gap);
+                if cy + card_h + 40 >= h.saturating_sub(IPADOS_DOCK_AREA_H) {
+                    break;
+                }
+                let is_open = ctx.open_mask[app_idx];
+                fb.draw_soft_shadow(card_x, cy, card_w, card_h, 14, 8, 4, 96);
+                fb.draw_glass_panel(
+                    card_x,
+                    cy,
+                    card_w,
+                    card_h,
+                    14,
+                    pal.dock_bg,
+                    if is_light { 168 } else { 142 },
+                    color::WHITE,
+                    if is_open { 125 } else { 58 },
+                    true,
+                );
+                // Mini app preview header accent bar
+                fb.fill_rounded_rect_alpha(
+                    card_x + 8,
+                    cy + 6,
+                    card_w - 16,
+                    4,
+                    2,
+                    if is_open { pal.accent_bright } else { color::WHITE },
+                    if is_open { 190 } else { 42 },
+                );
+                // Glossy app icon
+                let icon_s = 34usize;
+                icons::draw_dock_icon(
+                    fb,
+                    card_x + (card_w.saturating_sub(icon_s)) / 2,
+                    cy + 16,
+                    icon_s,
+                    app_idx,
+                );
+                // Short label
+                fb.draw_str_centered_shadowed(
+                    card_x + 4,
+                    cy + 58,
+                    card_w - 8,
+                    short_app_label(app_idx),
+                    if is_light {
+                        pal.text_primary
+                    } else {
+                        color::WHITE
+                    },
+                );
+            }
+
+            // Stage Manager Split View action button below cards
+            let btn_y = start_y + 4 * (card_h + gap) + 4;
+            if btn_y + 28 < h.saturating_sub(IPADOS_DOCK_AREA_H) {
+                fb.fill_rounded_rect_alpha(card_x, btn_y, card_w, 28, 10, pal.accent, 215);
+                fb.draw_rounded_rect_outline_alpha(card_x, btn_y, card_w, 28, 10, color::WHITE, 96);
+                fb.draw_str_centered(
+                    card_x,
+                    btn_y + 9,
+                    card_w,
+                    i18n::tr("Split View", "双屏分屏"),
+                    color::WHITE,
+                    None,
+                );
+            }
+        }
+
+        // 2. Touch-Sized iPadOS 18 Floating Frosted Glass Dock
+        let (dock_x, dock_y, dock_w, dock_h, tile, gap) = ipados_dock_geom(w, h);
+        fb.draw_soft_shadow(dock_x, dock_y, dock_w, dock_h, 20, 12, 5, 118);
+        fb.draw_glass_panel(
+            dock_x,
+            dock_y,
+            dock_w,
+            dock_h,
+            20,
+            pal.dock_bg,
+            if is_light { 166 } else { 138 },
+            color::WHITE,
+            if is_light { 136 } else { 76 },
+            true,
+        );
+
+        let sep_x = dock_tile_x(dock_x, tile, gap, DOCK_SEP_AFTER) + tile + gap / 2 + DOCK_SEP_W / 2;
+        fb.fill_rect_alpha(
+            sep_x,
+            dock_y + 12,
+            1,
+            dock_h.saturating_sub(24),
+            if is_light {
+                Color::rgb(60, 66, 80)
+            } else {
+                color::WHITE
+            },
+            76,
+        );
+
+        for i in 0..APP_COUNT {
+            let tx = dock_tile_x(dock_x, tile, gap, i);
+            let ty = dock_y + 5;
+            let active = ctx.open_mask[i] && ctx.active_idx == i;
+            icons::draw_dock_icon(fb, tx, ty, tile, i);
+            if active {
+                let r = (tile * 22 / 100).max(6);
+                fb.draw_rounded_rect_outline_alpha(tx, ty, tile, tile, r, color::WHITE, 160);
+            }
+            if ctx.open_mask[i] || ctx.min_mask[i] {
+                let dot_col = if active {
+                    color::WHITE
+                } else if ctx.min_mask[i] {
+                    color::TERM_AMBER
+                } else {
+                    pal.accent_bright
+                };
+                fb.draw_circle_aa(
+                    (tx + tile / 2) as isize * 2,
+                    (ty + tile + 5) as isize * 2,
+                    4,
+                    dot_col,
+                );
+            }
+        }
+
+        // 3. Bottom iPadOS Home Indicator Bar
+        let bar_w = 148usize.min(w.saturating_sub(40));
+        let bar_x = w.saturating_sub(bar_w) / 2;
+        let bar_y = h.saturating_sub(7);
+        fb.fill_rounded_rect_alpha(bar_x, bar_y, bar_w, 4, 2, color::WHITE, 210);
+    }
+
+    fn hit_test_chrome(&self, mx: usize, my: usize, ctx: &UiChromeContext<'_>) -> ChromeHit {
+        let w = ctx.screen_w;
+        let h = ctx.screen_h;
+
+        // Top status bar
+        if my < IPADOS_STATUS_H {
+            let split_w = 90usize;
+            let split_x = w.saturating_sub(split_w) / 2;
+            if mx >= split_x && mx < split_x + split_w {
+                return ChromeHit::IpadSplitView;
+            }
+            let bat_x = w.saturating_sub(36);
+            let pct_x = bat_x.saturating_sub(36);
+            let cc_x = pct_x.saturating_sub(30);
+            let find_x = cc_x.saturating_sub(28);
+            let lang_x = find_x.saturating_sub(32);
+            if mx >= cc_x {
+                return ChromeHit::ControlCenterToggle;
+            }
+            if mx >= find_x && mx < find_x + 24 {
+                return ChromeHit::SpotlightToggle;
+            }
+            if mx >= lang_x && mx < lang_x + 26 {
+                return ChromeHit::LocaleToggle;
+            }
+            return ChromeHit::None;
+        }
+
+        // Bottom Home Indicator bar
+        if my >= h.saturating_sub(12) {
+            return ChromeHit::HomeIndicator;
+        }
+
+        // Stage Manager left rail
+        if w >= 860 && mx < IPADOS_STAGE_W {
+            let apps = ipados_stage_apps(ctx);
+            let card_x = 10usize;
+            let card_w = IPADOS_STAGE_W.saturating_sub(16);
+            let card_h = 82usize;
+            let gap = 12usize;
+            let start_y = IPADOS_STATUS_H + 22;
+            for (slot, &app_idx) in apps.iter().enumerate() {
+                let cy = start_y + slot * (card_h + gap);
+                if mx >= card_x && mx < card_x + card_w && my >= cy && my < cy + card_h {
+                    return ChromeHit::StageApp(app_idx);
+                }
+            }
+            let btn_y = start_y + 4 * (card_h + gap) + 4;
+            if mx >= card_x && mx < card_x + card_w && my >= btn_y && my < btn_y + 28 {
+                return ChromeHit::IpadSplitView;
+            }
+        }
+
+        // Floating Dock
+        let (dock_x, dock_y, dock_w, dock_h, tile, gap) = ipados_dock_geom(w, h);
+        if mx >= dock_x && mx < dock_x + dock_w && my >= dock_y && my < dock_y + dock_h {
+            for i in 0..APP_COUNT {
+                let tx = dock_tile_x(dock_x, tile, gap, i);
+                if mx >= tx && mx < tx + tile {
+                    return ChromeHit::DockOrTab(i);
+                }
+            }
+        }
+        ChromeHit::None
+    }
+}
+
+// ============================================================================
+// iOS 18 Smartphone Shell (Dynamic Island + SpringBoard Widgets + App Switcher)
+// ============================================================================
+
+struct IosSpringBoardGeom {
+    pad: usize,
+    widget_y: usize,
+    widget_w: usize,
+    widget_h: usize,
+    widget_gap: usize,
+    grid_y: usize,
+    cell_w: usize,
+    cell_h: usize,
+    icon_sz: usize,
+    spot_x: usize,
+    spot_y: usize,
+    spot_w: usize,
+    spot_h: usize,
+    dock_x: usize,
+    dock_y: usize,
+    dock_w: usize,
+    dock_h: usize,
+    dock_icon: usize,
+}
+
+fn ios_springboard_geom(vw: usize, vh: usize) -> IosSpringBoardGeom {
+    let pad = if vw >= 500 { 20usize } else { 14usize };
+    let widget_gap = 12usize;
+    let widget_w = (vw.saturating_sub(pad * 2 + widget_gap)) / 2;
+    let widget_h = if vh >= 880 { 134usize } else { 108usize };
+    let widget_y = IOS_STATUS_H + 10;
+
+    let dock_h = if vh >= 880 { 86usize } else { 74usize };
+    let dock_y = vh.saturating_sub(dock_h + IOS_HOME_BAR_H + 4);
+    let dock_w = vw.saturating_sub(pad * 2);
+    let dock_x = pad;
+    let dock_icon = if vw >= 500 { 58usize } else { 50usize };
+
+    let spot_w = 96usize;
+    let spot_h = 24usize;
+    let spot_x = vw.saturating_sub(spot_w) / 2;
+    let spot_y = dock_y.saturating_sub(spot_h + 12);
+
+    let grid_y = widget_y + widget_h + if vh >= 880 { 22 } else { 14 };
+    let avail_h = spot_y.saturating_sub(grid_y + 8);
+    let cell_h = (avail_h / 3).clamp(78, 134);
+    let cell_w = (vw.saturating_sub(pad * 2)) / 4;
+    let icon_sz = if vw >= 500 {
+        58usize.min(cell_w.saturating_sub(14))
+    } else {
+        48usize.min(cell_w.saturating_sub(12))
+    };
+
+    IosSpringBoardGeom {
+        pad,
+        widget_y,
+        widget_w,
+        widget_h,
+        widget_gap,
+        grid_y,
+        cell_w,
+        cell_h,
+        icon_sz,
+        spot_x,
+        spot_y,
+        spot_w,
+        spot_h,
+        dock_x,
+        dock_y,
+        dock_w,
+        dock_h,
+        dock_icon,
+    }
+}
+
+fn ios_island_rect(vx: usize, vy: usize, vw: usize, expanded: bool) -> (usize, usize, usize, usize) {
+    if expanded {
+        let iw = vw.saturating_sub(24).min(380);
+        let ih = 84usize;
+        (vx + vw.saturating_sub(iw) / 2, vy + 7, iw, ih)
+    } else {
+        let iw = ((vw * 38) / 100).clamp(134, 198);
+        let ih = 28usize;
+        (vx + vw.saturating_sub(iw) / 2, vy + 7, iw, ih)
+    }
+}
+
+/// Redraws ONLY the iOS 18 top status bar + Dynamic Island pill cleanly on tick.
+pub fn draw_ios_statusbar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) {
+    let (vx, vy, vw, vh) = ios_viewport(ctx.screen_w, ctx.screen_h);
+    let pal = ctx.pal;
+    let bar_h = if ctx.dynamic_island_expanded {
+        98usize
+    } else {
+        IOS_STATUS_H
+    };
+
+    // Restore wallpaper strip inside the phone status area so Dynamic Island never smudges
+    if !wallpaper::render_subrect(fb, ctx.screen_w, ctx.screen_h, vx, vy, vw, bar_h.min(vh)) {
+        fb.fill_gradient_v_region(
+            vx,
+            vy,
+            vw,
+            bar_h.min(vh),
+            ctx.screen_h,
+            pal.desktop_top,
+            pal.desktop_bottom,
+        );
+    }
+
+    // Subtle dark scrim at top when app is open for razor-sharp status legibility
+    if !ctx.ios_home_active {
+        fb.fill_rect_alpha(vx, vy, vw, IOS_STATUS_H, Color::rgb(10, 14, 24), 195);
+    }
+
+    // Left: bold iOS RTC clock (HH:MM)
+    let dt = rtc::read();
+    let mut clk = StackBuf::<16>::new();
+    let _ = write!(clk, "{:02}:{:02}", dt.hour, dt.minute);
+    fb.draw_str_shadowed(vx + 22, vy + 16, 56, clk.as_str(), color::WHITE);
+
+    // Right: Cellular Signal + Wi-Fi + Apple Battery Capsule
+    let bat_x = vx + vw.saturating_sub(42);
+    draw_battery_icon(fb, bat_x, vy + 15, 100, color::WHITE);
+    let wifi_x = bat_x.saturating_sub(20);
+    icons::draw_wifi_icon(fb, wifi_x, vy + 16, net::is_up() || httpd::is_enabled(), color::WHITE);
+    let sig_x = wifi_x.saturating_sub(20);
+    draw_signal_bars(fb, sig_x, vy + 15, color::WHITE);
+
+    // Center: Dynamic Island (Compact Pill or Expanded Live Activity)
+    let (ix, iy, iw, ih) = ios_island_rect(vx, vy, vw, ctx.dynamic_island_expanded);
+    let rad = if ctx.dynamic_island_expanded { 24 } else { 14 };
+    fb.draw_soft_shadow(ix, iy, iw, ih, rad, 8, 4, 128);
+    fb.fill_rounded_rect(ix, iy, iw, ih, rad, Color::rgb(8, 10, 14));
+    fb.draw_rounded_rect_outline_alpha(ix, iy, iw, ih, rad, Color::rgb(120, 142, 184), 68);
+
+    if ctx.dynamic_island_expanded {
+        // Expanded Live Activity Card
+        icons::draw_dock_icon(fb, ix + 14, iy + 16, 40, 11);
+        let title_x = ix + 64;
+        let btn_area = 104usize;
+        let text_w = iw.saturating_sub(64 + btn_area + 10);
+        let title_str = if ctx.now_playing_active && !ctx.now_playing_title.is_empty() {
+            ctx.now_playing_title
+        } else {
+            i18n::tr("WMOS Dynamic Island", "WMOS 灵动岛")
+        };
+        let sub_buf;
+        let sub_str = if ctx.now_playing_active && !ctx.now_playing_sub.is_empty() {
+            ctx.now_playing_sub
+        } else {
+            let mut sb = StackBuf::<40>::new();
+            let _ = write!(sb, "SMP {}c | RAM {}%", ctx.cpu_cores.max(1), ctx.mem_used_pct);
+            sub_buf = sb;
+            sub_buf.as_str()
+        };
+        let t_fit = fit_str_px(title_str, text_w);
+        let s_fit = fit_str_px(sub_str, text_w);
+        fb.draw_str_clipped(title_x, iy + 16, text_w, t_fit.as_str(), color::WHITE, None);
+        fb.draw_str_clipped(title_x, iy + 34, text_w, s_fit.as_str(), Color::rgb(168, 184, 212), None);
+
+        // Progress bar
+        let bar_w = iw.saturating_sub(28);
+        let bar_x = ix + 14;
+        let bar_y = iy + ih - 14;
+        fb.fill_rounded_rect(bar_x, bar_y, bar_w, 4, 2, Color::rgb(44, 52, 68));
+        let fill_w = if ctx.now_playing_active {
+            ((bar_w * ctx.now_playing_pct.min(100)) / 100).max(8)
+        } else {
+            ((bar_w * ctx.mem_used_pct.min(100)) / 100).max(16)
+        };
+        fb.fill_rounded_rect(bar_x, bar_y, fill_w, 4, 2, Color::rgb(255, 76, 114));
+
+        // Interactive Play/Pause + Open Media pills
+        let play_x = ix + iw.saturating_sub(106);
+        let play_y = iy + 20;
+        fb.fill_rounded_rect(play_x, play_y, 46, 26, 13, Color::rgb(255, 69, 98));
+        fb.draw_str_centered(
+            play_x,
+            play_y + 9,
+            46,
+            if ctx.now_playing_active && ctx.now_playing_playing {
+                i18n::tr("Pause", "暂停")
+            } else {
+                i18n::tr("Play", "播放")
+            },
+            color::WHITE,
+            None,
+        );
+        let open_x = play_x + 52;
+        fb.fill_rounded_rect(open_x, play_y, 44, 26, 13, Color::rgb(46, 56, 78));
+        fb.draw_str_centered(open_x, play_y + 9, 44, i18n::tr("App", "影音"), color::WHITE, None);
+    } else if ctx.now_playing_active {
+        // Compact Dynamic Island: Active Live Music Waveform + Track Name
+        fb.draw_circle_aa((ix + 16) as isize * 2, (iy + 14) as isize * 2, 12, Color::rgb(255, 69, 98));
+        fb.draw_char(ix + 12, iy + 10, 'M', color::WHITE, None);
+
+        let max_t = iw.saturating_sub(62);
+        let t_fit = fit_str_px(ctx.now_playing_title, max_t);
+        fb.draw_str_clipped(ix + 29, iy + 10, max_t, t_fit.as_str(), Color::rgb(245, 248, 255), None);
+
+        // 4 live mini EQ bars on right
+        let eq_x = ix + iw.saturating_sub(26);
+        let phase = (dt.second as usize) % 4;
+        let bars = [
+            if ctx.now_playing_playing { 6 + ((phase * 3) % 8) } else { 4 },
+            if ctx.now_playing_playing { 10 + ((phase * 5) % 6) } else { 6 },
+            if ctx.now_playing_playing { 7 + ((phase * 7) % 8) } else { 5 },
+            if ctx.now_playing_playing { 5 + ((phase * 2) % 6) } else { 3 },
+        ];
+        for (bi, &bh) in bars.iter().enumerate() {
+            let col = if bi % 2 == 0 {
+                Color::rgb(255, 86, 128)
+            } else {
+                Color::rgb(52, 211, 153)
+            };
+            fb.fill_rect(eq_x + bi * 4, iy + 22 - bh, 2, bh, col);
+        }
+    } else {
+        // Compact Dynamic Island idle: subtle green online dot + WMOS 18 + sapphire front lens
+        fb.draw_circle_aa((ix + 15) as isize * 2, (iy + 14) as isize * 2, 6, Color::rgb(52, 211, 102));
+        fb.draw_str_centered(ix + 18, iy + 10, iw.saturating_sub(42), "WMOS 18", Color::rgb(214, 224, 244), None);
+        let cam_cx2 = (ix + iw.saturating_sub(15)) as isize * 2;
+        let cam_cy2 = (iy + 14) as isize * 2;
+        fb.draw_circle_aa(cam_cx2, cam_cy2, 11, Color::rgb(22, 28, 44));
+        fb.draw_circle_aa(cam_cx2, cam_cy2, 6, Color::rgb(42, 74, 138));
+        fb.draw_circle_aa(cam_cx2 - 2, cam_cy2 - 2, 2, Color::rgb(138, 188, 255));
+    }
+}
+
+fn draw_ios_springboard(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>, vx: usize, vy: usize, vw: usize, vh: usize) {
+    let g = ios_springboard_geom(vw, vh);
+    let pal = ctx.pal;
+    let is_light = ctx.theme == Theme::Light;
+    let dt = rtc::read();
+
+    // 1. Row 1: Two Side-by-Side Apple 2x2 Smart Widgets
+    let wx0 = vx + g.pad;
+    let wy0 = vy + g.widget_y;
+
+    // Left Widget: Clock, Date & Live SMP System Telemetry
+    fb.draw_soft_shadow(wx0, wy0, g.widget_w, g.widget_h, 20, 10, 4, 96);
+    fb.draw_glass_panel(
+        wx0,
+        wy0,
+        g.widget_w,
+        g.widget_h,
+        20,
+        if is_light {
+            Color::rgb(245, 248, 255)
+        } else {
+            Color::rgb(20, 28, 48)
+        },
+        if is_light { 188 } else { 158 },
+        color::WHITE,
+        if is_light { 145 } else { 78 },
+        true,
+    );
+    fb.fill_rounded_rect_alpha(wx0 + 12, wy0 + 11, 56, 16, 8, pal.accent, 210);
+    fb.draw_str_centered(wx0 + 12, wy0 + 15, 56, "WMOS 18", color::WHITE, None);
+
+    let mut time_s = StackBuf::<16>::new();
+    let _ = write!(time_s, "{:02}:{:02}", dt.hour, dt.minute);
+    let clock_fg = if is_light {
+        pal.text_primary
+    } else {
+        color::WHITE
+    };
+    fb.draw_str_scaled(wx0 + 14, wy0 + 34, time_s.as_str(), clock_fg, None, 2);
+
+    let mut date_s = StackBuf::<24>::new();
+    let _ = write!(date_s, "{:04}-{:02}-{:02}", dt.year, dt.month, dt.day);
+    fb.draw_str_clipped(
+        wx0 + 14,
+        wy0 + 58,
+        g.widget_w.saturating_sub(24),
+        date_s.as_str(),
+        if is_light {
+            pal.text_muted
+        } else {
+            Color::rgb(194, 210, 238)
+        },
+        None,
+    );
+
+    let mut sys_s = StackBuf::<32>::new();
+    let _ = write!(
+        sys_s,
+        "{}c SMP | RAM {}%",
+        ctx.cpu_cores.max(1),
+        ctx.mem_used_pct
+    );
+    let badge_y = wy0 + g.widget_h.saturating_sub(28);
+    fb.fill_rounded_rect_alpha(
+        wx0 + 10,
+        badge_y,
+        g.widget_w.saturating_sub(20),
+        18,
+        9,
+        if is_light {
+            Color::rgb(0, 0, 0)
+        } else {
+            color::WHITE
+        },
+        28,
+    );
+    fb.draw_str_centered(
+        wx0 + 10,
+        badge_y + 5,
+        g.widget_w.saturating_sub(20),
+        sys_s.as_str(),
+        clock_fg,
+        None,
+    );
+
+    // Right Widget: Apple Music / Now Playing Gradient Glass Card
+    let wx1 = wx0 + g.widget_w + g.widget_gap;
+    fb.draw_soft_shadow(wx1, wy0, g.widget_w, g.widget_h, 20, 10, 4, 104);
+    fb.fill_rounded_gradient_v(
+        wx1,
+        wy0,
+        g.widget_w,
+        g.widget_h,
+        20,
+        Color::rgb(218, 42, 92),
+        Color::rgb(78, 28, 108),
+    );
+    fb.draw_rounded_rect_outline_alpha(wx1, wy0, g.widget_w, g.widget_h, 20, color::WHITE, 96);
+
+    icons::draw_dock_icon(fb, wx1 + 12, wy0 + 12, 34, 11);
+    fb.draw_str_clipped(
+        wx1 + 54,
+        wy0 + 15,
+        g.widget_w.saturating_sub(64),
+        if ctx.now_playing_active && ctx.now_playing_playing {
+            i18n::tr("PLAYING", "正在播放")
+        } else {
+            i18n::tr("MUSIC", "音乐")
+        },
+        Color::rgb(255, 206, 220),
+        None,
+    );
+    fb.draw_str_clipped(
+        wx1 + 54,
+        wy0 + 31,
+        g.widget_w.saturating_sub(64),
+        "Intel HDA",
+        Color::rgb(228, 198, 240),
+        None,
+    );
+
+    let m_title = if ctx.now_playing_active && !ctx.now_playing_title.is_empty() {
+        ctx.now_playing_title
+    } else {
+        "Sequoia Nocturne"
+    };
+    let m_sub = if ctx.now_playing_active && !ctx.now_playing_sub.is_empty() {
+        ctx.now_playing_sub
+    } else {
+        i18n::tr("Tap to Play MP3", "轻触播放原生 MP3")
+    };
+    let mw_txt = g.widget_w.saturating_sub(24);
+    let mt_fit = fit_str_px(m_title, mw_txt);
+    let ms_fit = fit_str_px(m_sub, mw_txt);
+    fb.draw_str_shadowed(wx1 + 12, wy0 + 56, mw_txt, mt_fit.as_str(), color::WHITE);
+    fb.draw_str_clipped(wx1 + 12, wy0 + 74, mw_txt, ms_fit.as_str(), Color::rgb(236, 204, 224), None);
+
+    let pbar_y = wy0 + g.widget_h.saturating_sub(18);
+    let pbar_w = g.widget_w.saturating_sub(24);
+    fb.fill_rounded_rect_alpha(wx1 + 12, pbar_y, pbar_w, 5, 2, color::WHITE, 64);
+    let pct = if ctx.now_playing_active {
+        ctx.now_playing_pct.min(100)
+    } else {
+        36
+    };
+    fb.fill_rounded_rect(wx1 + 12, pbar_y, ((pbar_w * pct) / 100).max(12), 5, 2, color::WHITE);
+
+    // 2. Rows 2-4: 4-Column SpringBoard App Icon Grid (All 12 Built-in Apps)
+    for idx in 0..APP_COUNT {
+        let col = idx % 4;
+        let row = idx / 4;
+        let cx = vx + g.pad + col * g.cell_w;
+        let cy = vy + g.grid_y + row * g.cell_h;
+        let ix = cx + g.cell_w.saturating_sub(g.icon_sz) / 2;
+        let iy = cy + 4;
+
+        icons::draw_dock_icon(fb, ix, iy, g.icon_sz, idx);
+
+        // Open/running dot badge
+        if ctx.open_mask[idx] {
+            fb.draw_circle_aa(
+                (ix + g.icon_sz - 3) as isize * 2,
+                (iy + 4) as isize * 2,
+                6,
+                Color::rgb(52, 211, 102),
+            );
+        }
+
+        let lbl = short_app_label(idx);
+        fb.draw_str_centered_shadowed(cx + 2, iy + g.icon_sz + 7, g.cell_w - 4, lbl, color::WHITE);
+    }
+
+    // 3. Spotlight Search Pill
+    let sx = vx + g.spot_x;
+    let sy = vy + g.spot_y;
+    fb.fill_rounded_rect_alpha(sx, sy, g.spot_w, g.spot_h, 12, Color::rgb(22, 28, 44), 148);
+    fb.draw_rounded_rect_outline_alpha(sx, sy, g.spot_w, g.spot_h, 12, color::WHITE, 82);
+    icons::draw_search_icon(fb, sx + 14, sy + 6, color::WHITE);
+    fb.draw_str_clipped(
+        sx + 32,
+        sy + 8,
+        g.spot_w.saturating_sub(38),
+        i18n::tr("Search", "搜索"),
+        color::WHITE,
+        None,
+    );
+
+    // 4. Floating iOS 18 Frosted Glass Dock (4 Core Mobile Apps)
+    let dx = vx + g.dock_x;
+    let dy = vy + g.dock_y;
+    fb.draw_soft_shadow(dx, dy, g.dock_w, g.dock_h, 24, 10, 5, 118);
+    fb.draw_glass_panel(
+        dx,
+        dy,
+        g.dock_w,
+        g.dock_h,
+        24,
+        pal.dock_bg,
+        if is_light { 166 } else { 138 },
+        color::WHITE,
+        if is_light { 136 } else { 82 },
+        true,
+    );
+    let slot_w = g.dock_w / IOS_DOCK_APPS.len();
+    for (slot, &app_idx) in IOS_DOCK_APPS.iter().enumerate() {
+        let tx = dx + slot * slot_w + slot_w.saturating_sub(g.dock_icon) / 2;
+        let ty = dy + g.dock_h.saturating_sub(g.dock_icon) / 2;
+        icons::draw_dock_icon(fb, tx, ty, g.dock_icon, app_idx);
+    }
+}
+
+fn draw_ios_landscape_bezel(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>, vx: usize, vy: usize, vw: usize, vh: usize) {
+    // Dimmed desktop backdrop + subtle Titanium iPhone 16 Pro frame
+    fb.fill_rect_alpha(0, 0, ctx.screen_w, ctx.screen_h, Color::rgb(6, 10, 18), 148);
+
+    // Quick form-factor switcher pill in top-left of desktop surround
+    let bar_x = 16usize;
+    let bar_y = 14usize;
+    fb.draw_glass_panel(bar_x, bar_y, 224, 30, 15, Color::rgb(20, 26, 40), 186, color::WHITE, 72, true);
+    let pills = [
+        ("Mac", false),
+        ("iPad", false),
+        ("iPhone", true),
+    ];
+    for (i, &(lbl, active)) in pills.iter().enumerate() {
+        let px = bar_x + 6 + i * 71;
+        if active {
+            fb.fill_rounded_rect(px, bar_y + 4, 68, 22, 11, ctx.pal.accent);
+        }
+        fb.draw_str_centered(px, bar_y + 11, 68, lbl, color::WHITE, None);
+    }
+
+    // Outer Titanium iPhone 16 Pro Bezel + side hardware buttons
+    let bx = vx.saturating_sub(10);
+    let by = vy.saturating_sub(10);
+    let bw = vw + 20;
+    let bh = vh + 20;
+    fb.draw_soft_shadow(bx, by, bw, bh, 34, 18, 8, 165);
+    fb.fill_rounded_rect(bx, by, bw, bh, 34, Color::rgb(52, 56, 66));
+    fb.draw_rounded_rect_outline_alpha(bx, by, bw, bh, 34, Color::rgb(172, 180, 198), 150);
+    fb.fill_rounded_rect(vx.saturating_sub(4), vy.saturating_sub(4), vw + 8, vh + 8, 28, Color::rgb(8, 10, 14));
+    // Side power & volume rockers
+    fb.fill_rect(bx.saturating_sub(3), by + 110, 3, 28, Color::rgb(96, 102, 116));
+    fb.fill_rect(bx.saturating_sub(3), by + 150, 3, 46, Color::rgb(96, 102, 116));
+    fb.fill_rect(bx + bw, by + 136, 3, 62, Color::rgb(96, 102, 116));
+}
+
+impl UiShellPlugin for IosPlugin {
+    fn id(&self) -> UiPluginId {
+        UiPluginId::Ios
+    }
+
+    fn is_macos_style(&self) -> bool {
+        true
+    }
+
+    fn work_area(&self, w: usize, h: usize) -> (usize, usize, usize, usize) {
+        ios_app_rect(w, h)
+    }
+
+    fn draw_background(&self, fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) {
+        if !wallpaper::render_to(fb, 0, 0, ctx.screen_w, ctx.screen_h) {
+            fb.fill_gradient_v(
+                0,
+                0,
+                ctx.screen_w,
+                ctx.screen_h,
+                ctx.pal.desktop_top,
+                ctx.pal.desktop_bottom,
+            );
+        }
+        let (vx, vy, vw, vh) = ios_viewport(ctx.screen_w, ctx.screen_h);
+        if !ios_is_native_portrait(ctx.screen_w, ctx.screen_h) {
+            draw_ios_landscape_bezel(fb, ctx, vx, vy, vw, vh);
+            // Render crisp wallpaper inside phone viewport
+            if !wallpaper::render_subrect(fb, ctx.screen_w, ctx.screen_h, vx, vy, vw, vh) {
+                fb.fill_gradient_v_region(
+                    vx,
+                    vy,
+                    vw,
+                    vh,
+                    ctx.screen_h,
+                    ctx.pal.desktop_top,
+                    ctx.pal.desktop_bottom,
+                );
+            }
+        }
+        if ctx.ios_home_active {
+            draw_ios_springboard(fb, ctx, vx, vy, vw, vh);
+        }
+    }
+
+    fn draw_chrome(&self, fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) {
+        let (vx, vy, vw, vh) = ios_viewport(ctx.screen_w, ctx.screen_h);
+
+        // 1. Single-App iOS Navigation Header (when an app is foregrounded)
+        if !ctx.ios_home_active {
+            let hy = vy + IOS_STATUS_H;
+            fb.fill_rect(vx, hy, vw, IOS_APP_HEADER_H, Color::rgb(18, 22, 34));
+            fb.draw_hline(vx, hy + IOS_APP_HEADER_H - 1, vw, Color::rgb(46, 54, 72));
+
+            // Back to SpringBoard pill
+            fb.fill_rounded_rect(vx + 8, hy + 4, 74, 22, 11, Color::rgb(40, 48, 68));
+            fb.draw_str_centered(
+                vx + 8,
+                hy + 11,
+                74,
+                i18n::tr("< Home", "< 主屏幕"),
+                Color::rgb(138, 198, 255),
+                None,
+            );
+
+            // Centered App Title
+            let title_w = vw.saturating_sub(176);
+            let t_fit = fit_str_px(ctx.active_app_title, title_w);
+            fb.draw_str_centered(vx + 88, hy + 11, title_w, t_fit.as_str(), color::WHITE, None);
+
+            // App Switcher pill
+            let sw_x = vx + vw.saturating_sub(82);
+            fb.fill_rounded_rect(
+                sw_x,
+                hy + 4,
+                74,
+                22,
+                11,
+                if ctx.ios_switcher_open {
+                    ctx.pal.accent
+                } else {
+                    Color::rgb(40, 48, 68)
+                },
+            );
+            fb.draw_str_centered(
+                sw_x,
+                hy + 11,
+                74,
+                i18n::tr("Apps", "多任务"),
+                color::WHITE,
+                None,
+            );
+        }
+
+        // 2. Top Status Bar + Dynamic Island (drawn last so Expanded Island sits above app header)
+        draw_ios_statusbar_only(fb, ctx);
+
+        // 3. Bottom iOS Home Indicator Bar
+        let bar_w = 132usize.min(vw.saturating_sub(40));
+        let bar_x = vx + vw.saturating_sub(bar_w) / 2;
+        let bar_y = vy + vh.saturating_sub(10);
+        fb.fill_rounded_rect_alpha(bar_x, bar_y, bar_w, 5, 2, color::WHITE, 225);
+    }
+
+    fn hit_test_chrome(&self, mx: usize, my: usize, ctx: &UiChromeContext<'_>) -> ChromeHit {
+        let (vx, vy, vw, vh) = ios_viewport(ctx.screen_w, ctx.screen_h);
+
+        // Landscape desktop form-factor switcher pill (top-left outside phone frame)
+        if !ios_is_native_portrait(ctx.screen_w, ctx.screen_h)
+            && my >= 14
+            && my < 44
+            && mx >= 16
+            && mx < 240
+        {
+            if mx < 90 {
+                return ChromeHit::SwitchPlugin(UiPluginId::MacOs);
+            }
+            if mx < 161 {
+                return ChromeHit::SwitchPlugin(UiPluginId::IpadOs);
+            }
+            return ChromeHit::None;
+        }
+
+        if mx < vx || mx >= vx + vw || my < vy || my >= vy + vh {
+            return ChromeHit::None;
+        }
+
+        // 1. Dynamic Island (Compact or Expanded)
+        let (ix, iy, iw, ih) = ios_island_rect(vx, vy, vw, ctx.dynamic_island_expanded);
+        if mx >= ix && mx < ix + iw && my >= iy && my < iy + ih {
+            if ctx.dynamic_island_expanded {
+                let play_x = ix + iw.saturating_sub(106);
+                let play_y = iy + 20;
+                if my >= play_y && my < play_y + 26 {
+                    if mx >= play_x && mx < play_x + 46 {
+                        return ChromeHit::DynamicIslandPlayPause;
+                    }
+                    if mx >= play_x + 52 && mx < play_x + 96 {
+                        return ChromeHit::DynamicIslandOpenMedia;
+                    }
+                }
+            }
+            return ChromeHit::DynamicIslandToggle;
+        }
+
+        // 2. Top-Right Status Bar -> Control Center
+        if my < vy + IOS_STATUS_H && mx >= vx + vw.saturating_sub(110) {
+            return ChromeHit::ControlCenterToggle;
+        }
+
+        // 3. Bottom Home Indicator bar
+        if my >= vy + vh.saturating_sub(IOS_HOME_BAR_H) {
+            return ChromeHit::HomeIndicator;
+        }
+
+        // 4. Single-App iOS Header Bar
+        if !ctx.ios_home_active {
+            let hy = vy + IOS_STATUS_H;
+            if my >= hy && my < hy + IOS_APP_HEADER_H {
+                if mx < vx + 88 {
+                    return ChromeHit::HomeIndicator;
+                }
+                if mx >= vx + vw.saturating_sub(86) {
+                    return ChromeHit::IosSwitcherToggle;
+                }
+            }
+            return ChromeHit::None;
+        }
+
+        // 5. SpringBoard Home Screen hit targets
+        let g = ios_springboard_geom(vw, vh);
+        let rx = mx - vx;
+        let ry = my - vy;
+
+        // Smart Widgets
+        if ry >= g.widget_y && ry < g.widget_y + g.widget_h {
+            if rx >= g.pad && rx < g.pad + g.widget_w {
+                return ChromeHit::SpringBoardApp(0); // Activity Monitor
+            }
+            let wx1 = g.pad + g.widget_w + g.widget_gap;
+            if rx >= wx1 && rx < wx1 + g.widget_w {
+                return ChromeHit::SpringBoardMusic;
+            }
+        }
+
+        // Spotlight Search pill
+        if rx >= g.spot_x
+            && rx < g.spot_x + g.spot_w
+            && ry >= g.spot_y
+            && ry < g.spot_y + g.spot_h
+        {
+            return ChromeHit::SpotlightToggle;
+        }
+
+        // Floating iOS Dock (4 core apps)
+        if rx >= g.dock_x
+            && rx < g.dock_x + g.dock_w
+            && ry >= g.dock_y
+            && ry < g.dock_y + g.dock_h
+        {
+            let slot_w = (g.dock_w / IOS_DOCK_APPS.len()).max(1);
+            let slot = ((rx - g.dock_x) / slot_w).min(IOS_DOCK_APPS.len() - 1);
+            return ChromeHit::SpringBoardApp(IOS_DOCK_APPS[slot]);
+        }
+
+        // 4-Column x 3-Row SpringBoard App Icon Grid
+        if ry >= g.grid_y && ry < g.grid_y + 3 * g.cell_h && rx >= g.pad && rx < g.pad + 4 * g.cell_w
+        {
+            let col = ((rx - g.pad) / g.cell_w).min(3);
+            let row = ((ry - g.grid_y) / g.cell_h).min(2);
+            let idx = row * 4 + col;
+            if idx < APP_COUNT {
+                return ChromeHit::SpringBoardApp(idx);
+            }
+        }
+
+        ChromeHit::None
+    }
+}
+
+// ============================================================================
+// Classic Taskbar, TTY Terminal & Kiosk Shells
+// ============================================================================
+
 fn classic_tab_geom(w: usize, open_or_min: &[bool; APP_COUNT]) -> (usize, usize, usize) {
     let count = open_or_min.iter().filter(|&&b| b).count().max(1);
     let tray_w = if w >= 760 { 252 } else { 152 };
@@ -565,7 +1898,7 @@ impl UiShellPlugin for ClassicPlugin {
             fb.draw_str(
                 24,
                 14,
-                "WMOS v25.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop",
+                "WMOS v26.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop",
                 ctx.pal.text_muted,
                 None,
             );
@@ -612,12 +1945,12 @@ impl UiShellPlugin for ClassicPlugin {
             }
             let active = ctx.open_mask[idx] && ctx.active_idx == idx;
             let minimized = ctx.min_mask[idx];
-            let bg = if active {
-                pal.surface_alt
+            let bg = if active { pal.surface_alt } else { pal.win_bg };
+            let border = if active {
+                pal.accent_bright
             } else {
-                pal.win_bg
+                pal.win_border
             };
-            let border = if active { pal.accent_bright } else { pal.win_border };
             let fg = if active {
                 pal.text_primary
             } else if minimized {
@@ -729,7 +2062,7 @@ impl UiShellPlugin for TerminalPlugin {
         fb.draw_str(
             10,
             by + 7,
-            "WMOS v25.0.0 TTY | F2: Switch UI (macOS/Classic) | cmd: ui use macos",
+            "WMOS v26.0.0 TTY | F2: Switch UI (macOS/iPadOS/iOS/Classic) | cmd: device mac",
             ctx.pal.text_muted,
             None,
         );

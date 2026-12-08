@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-WMOS v25.0.0 Native MP3, TinyCC C99 & Zero-Trust AI Agent Sandbox Python SDK (stdlib-only).
+WMOS v26.0.0 Apple Unified Multi-Device, MP3 & Zero-Trust AI Agent Sandbox Python SDK (stdlib-only).
 
 Communicates with the WMOS embedded HTTP/1.1 API server on port 8080
 (or QEMU hostfwd port such as http://127.0.0.1:18080):
@@ -32,7 +32,7 @@ class WmosSandboxError(RuntimeError):
 
 
 class WmosSandboxClient:
-    """Client for the WMOS v25.0.0 Native MP3, TinyCC C99 & Zero-Trust AI Agent Sandbox HTTP/1.1 API."""
+    """Client for the WMOS v26.0.0 Apple Unified Multi-Device & Zero-Trust AI Agent Sandbox HTTP/1.1 API."""
 
     def __init__(
         self,
@@ -178,7 +178,7 @@ def _assert(cond: bool, msg: str) -> None:
 
 
 def run_smoke_test(base_url: str, auth_token: Optional[str] = None) -> int:
-    """Runs an end-to-end live verification suite against a running WMOS v25.0.0 instance."""
+    """Runs an end-to-end live verification suite against a running WMOS v26.0.0 instance."""
     if auth_token:
         unauth_client = WmosSandboxClient(base_url=base_url, auth_token=None)
         denied_auth = unauth_client.fs_list()
@@ -253,7 +253,7 @@ def run_smoke_test(base_url: str, auth_token: Optional[str] = None) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="WMOS v25.0.0 Native MP3, TinyCC C99 & Zero-Trust AI Agent Sandbox Python SDK")
+    parser = argparse.ArgumentParser(description="WMOS v26.0.0 Apple Unified Multi-Device & Zero-Trust AI Agent Sandbox Python SDK")
     parser.add_argument(
         "--url",
         default="http://127.0.0.1:8080",

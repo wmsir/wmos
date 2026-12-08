@@ -2254,14 +2254,16 @@ impl SettingsApp {
         let (ox, oy) = win.client_origin();
         let cw = win.w.saturating_sub(BORDER_W * 2);
         let x0 = ox + 14;
+        let ui_gap = 6usize;
+        let ui_pill_w = (cw.saturating_sub(28 + ui_gap * 5) / UiPluginId::ALL.len()).clamp(50, 74);
         let pill_w = 88usize;
         let gap = 8usize;
 
-        // Row 1: UI Shell Plugin (y = oy + 24 .. oy + 44)
+        // Row 1: UI Shell Plugin (6 shells: macOS, iPadOS, iOS, Classic, TTY, Kiosk)
         if my >= oy + 24 && my < oy + 44 {
             for (idx, &plugin_id) in UiPluginId::ALL.iter().enumerate() {
-                let px = x0 + idx * (pill_w + gap);
-                if mx >= px && mx < px + pill_w {
+                let px = x0 + idx * (ui_pill_w + ui_gap);
+                if mx >= px && mx < px + ui_pill_w {
                     return Some(SettingsAction::SetUiPlugin(plugin_id));
                 }
             }
@@ -2327,22 +2329,24 @@ impl SettingsApp {
 
         fb.fill_rect(ox, oy, cw, ch, pal.win_bg);
         let x0 = ox + 14;
+        let ui_gap = 6usize;
+        let ui_pill_w = (cw.saturating_sub(28 + ui_gap * 5) / UiPluginId::ALL.len()).clamp(50, 74);
         let pill_w = 88usize;
         let gap = 8usize;
 
-        fb.draw_str(x0, oy + 8, i18n::tr("1. Pluggable Desktop UI Shell (F2):", "1. 可插拔桌面外壳 (F2):"), pal.text_primary, None);
-        let ui_labels = ["macOS", "Classic", "Terminal", "Kiosk"];
+        fb.draw_str(x0, oy + 8, i18n::tr("1. Apple Device & UI Shell (F2):", "1. 苹果多形态与可插拔外壳 (F2):"), pal.text_primary, None);
+        let ui_labels = ["macOS", "iPadOS", "iOS 18", "Classic", "TTY", "Kiosk"];
         for (idx, &pid) in UiPluginId::ALL.iter().enumerate() {
-            let px = x0 + idx * (pill_w + gap);
-            if px + pill_w > ox + cw - 8 {
+            let px = x0 + idx * (ui_pill_w + ui_gap);
+            if px + ui_pill_w > ox + cw - 4 {
                 break;
             }
             let sel = pid == active_ui;
             let bg = if sel { pal.accent } else { pal.surface_alt };
             let fg = if sel { color::WHITE } else { pal.text_primary };
-            fb.fill_rounded_rect(px, oy + 24, pill_w, 20, 5, bg);
-            fb.draw_rounded_rect_outline(px, oy + 24, pill_w, 20, 5, pal.win_border);
-            fb.draw_str_centered(px, oy + 30, pill_w, ui_labels[idx], fg, None);
+            fb.fill_rounded_rect(px, oy + 24, ui_pill_w, 20, 5, bg);
+            fb.draw_rounded_rect_outline(px, oy + 24, ui_pill_w, 20, 5, pal.win_border);
+            fb.draw_str_centered(px, oy + 30, ui_pill_w, ui_labels[idx], fg, None);
         }
 
         fb.draw_str(x0, oy + 52, i18n::tr("2. Appearance Theme (F3):", "2. 外观与配色主题 (F3):"), pal.text_primary, None);
@@ -2452,7 +2456,7 @@ impl SettingsApp {
             fb.draw_hline(x0, oy + 252, cw.saturating_sub(28), pal.win_border);
             let lic = license::info();
             let line1 = format!(
-                "About: WMOS v25.0.0 x86_64 | {}x{} ({})",
+                "About: WMOS v26.0.0 x86_64 | {}x{} ({})",
                 fb.width(),
                 fb.height(),
                 fb.resolution_tier()
