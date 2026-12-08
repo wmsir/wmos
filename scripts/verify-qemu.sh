@@ -609,8 +609,8 @@ def run_https_server() -> None:
                 req_path = parts[1] if len(parts) >= 2 else "/"
                 if req_path == "/secure.html":
                     body = (
-                        b"<!doctype html><html><head><title>WMOS v24.0.0 Universal Codecs + Zero-Trust HTTPS</title></head><body>"
-                        b"<h1>WMOS v24.0.0 Universal Multimedia &amp; Zero-Trust HTTPS (FFmpeg Plugin + TLS 1.3)</h1>"
+                        b"<!doctype html><html><head><title>WMOS v27.0.0 Bare-Metal PC + Zero-Trust HTTPS</title></head><body>"
+                        b"<h1>WMOS v27.0.0 Bare-Metal PC, Apple Unified &amp; Zero-Trust HTTPS (TLS 1.3)</h1>"
                         b"<p>Pure-Rust Ed25519 + WebPKI Root CA Chain, Signed OTA, QQ X25519/ChaCha20 E2EE, xHCI/HDA &amp; SMP.</p>"
                         b"<script>"
                         b"const vals = [2, 3, 4].map(n => n * n);"
@@ -625,7 +625,7 @@ def run_https_server() -> None:
                     )
                     ctype = "text/html; charset=utf-8"
                 else:
-                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"media":"ffmpeg-universal","os":"WMOS v24.0.0"}\n'
+                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"media":"ffmpeg-universal","os":"WMOS v27.0.0"}\n'
                     ctype = "application/json"
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"

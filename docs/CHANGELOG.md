@@ -34,7 +34,7 @@
   - **Windows 安全 U 盘写盘器与 6 阶段 QEMU 裸机自安装 CI（`wmos_flash_usb.ps1`、`PC_INSTALL_GUIDE.md`、`verify-qemu.sh`、`build.yml`）**：新增仅限 `BusType=USB` 非系统盘的 PowerShell 写盘脚本与中文安装指南（Release 资产增至 `14` 项）；CI 新增 `[6/6]` 实测 `usb-kbd`/`usb-mouse` + `rtl8139` DHCP/Ping + `hwcheck 6/6` + `install nvme --yes` 写入空白 64 MiB NVMe 后**彻底拔除源盘仅由目标 NVMe 独立冷启动 OVMF UEFI** 并验证 `/disk/wmos-installed.txt`。
 - **验证结果**：
   - 本地 `tools/gen_cjk_font.ps1`（`972` 字模）+ `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`SH_CR_TOTAL=0`；`wmos_flash_usb.ps1 -ListOnly` 与 `verify-qemu.sh` 全量内嵌 Python `ast.parse` 校验通过。
-  - GitHub Actions `main` 分支 6 阶段 CI：待本次推送运行完成后回填 Run 链接。
+  - GitHub Actions `main` 分支 6 阶段 CI（[Run #48012063223](https://github.com/wmsir/wmos/actions/runs/48012063223)）全绿通过：实测 `usb hid active kind=mouse`、`usb hid active kind=keyboard`、`rtl8139 ok` + `dhcp` + `ping`、`hwcheck ok score=6/6 usb_hid=2 nic=rtl8139 disks=2`、`install ok target=nvme files=46 bytes=9364658 esp_lba=4096 esp_sectors=126943 bios=true` 与独立拔源盘 NVMe UEFI 冷启动（`ahci ok disks=0`、`disk fat32 ok files=46 bus=nvme`、`fs cat disk/wmos-installed.txt ok`）。
 
 ---
 
