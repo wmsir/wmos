@@ -2137,20 +2137,19 @@ dd if=/dev/zero bs=1M count=0 seek=64 of=dist/nvme-install.img
 trap 'stop_qemu; rm -f dist/wmos-pc-src.img dist/nvme-install.img' EXIT
 
 qemu-system-x86_64 \
-    -machine q35 \
+    -M q35 \
     -m 512M \
     -smp 2 \
-    -bios "${OVMF_CODE}" \
-    -drive "id=pcsrc,file=dist/wmos-pc-src.img,format=raw,if=none" \
-    -device ahci,id=ahci \
-    -device ide-hd,drive=pcsrc,bus=ahci.0 \
+    -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}" \
+    -drive "file=dist/wmos-pc-src.img,format=raw" \
     -drive "id=nvmeinst,file=dist/nvme-install.img,format=raw,if=none" \
-    -device nvme,serial=WMOSINST,drive=nvmeinst \
-    -device qemu-xhci,id=xhci \
-    -device usb-kbd,bus=xhci.0 \
-    -device usb-mouse,bus=xhci.0 \
+    -device "nvme,serial=WMOSINST,drive=nvmeinst" \
+    -device "qemu-xhci,id=xhci" \
+    -device "usb-kbd,bus=xhci.0" \
+    -device "usb-mouse,bus=xhci.0" \
     -netdev user,id=rnet0 \
     -device rtl8139,netdev=rnet0 \
+    -vga std \
     -display none \
     -serial file:dist/qemu-pc-install.log \
     -monitor unix:/tmp/wmos-mon.sock,server,nowait \
@@ -2285,14 +2284,15 @@ done
 echo "=== [6b/6] Detached Cold-Boot Verification: UEFI OVMF Booting SOLELY from Newly Installed NVMe Disk ==="
 rm -f /tmp/wmos-mon.sock
 qemu-system-x86_64 \
-    -machine q35 \
+    -M q35 \
     -m 512M \
     -smp 2 \
-    -bios "${OVMF_CODE}" \
+    -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}" \
     -drive "id=nvmeinst,file=dist/nvme-install.img,format=raw,if=none" \
-    -device nvme,serial=WMOSINST,drive=nvmeinst \
+    -device "nvme,serial=WMOSINST,drive=nvmeinst" \
     -netdev user,id=rnet1 \
     -device rtl8139,netdev=rnet1 \
+    -vga std \
     -display none \
     -serial file:dist/qemu-pc-installed-boot.log \
     -monitor unix:/tmp/wmos-mon.sock,server,nowait \
