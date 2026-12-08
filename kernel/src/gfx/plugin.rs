@@ -1230,14 +1230,16 @@ fn ios_springboard_geom(vw: usize, vh: usize) -> IosSpringBoardGeom {
         50usize
     };
 
-    let spot_w = 104usize;
+    let spot_lbl = i18n::tr("Search", "搜索");
+    let spot_content_w = 12 + 6 + font::text_width(spot_lbl);
+    let spot_w = (spot_content_w + 30).max(84);
     let spot_h = 26usize;
     let spot_x = vw.saturating_sub(spot_w) / 2;
     let spot_y = dock_y.saturating_sub(spot_h + 14);
 
-    let grid_y = widget_y + widget_h + if vh >= 900 { 26 } else { 18 };
-    let avail_h = spot_y.saturating_sub(grid_y + 10);
-    let cell_h = (avail_h / 3).clamp(78, 128);
+    let grid_y = widget_y + widget_h + if vh >= 900 { 28 } else { 18 };
+    let avail_h = spot_y.saturating_sub(grid_y + 12);
+    let cell_h = (avail_h / 3).clamp(78, 152);
     let cell_w = (vw.saturating_sub(pad * 2)) / 4;
     let icon_sz = if vw >= 580 {
         66usize.min(cell_w.saturating_sub(16))
@@ -1452,8 +1454,8 @@ fn draw_ios_springboard(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>, vx: usi
         if is_light { 145 } else { 78 },
         true,
     );
-    fb.fill_rounded_rect_alpha(wx0 + 12, wy0 + 11, 56, 16, 8, pal.accent, 210);
-    fb.draw_str_centered(wx0 + 12, wy0 + 15, 56, "WMOS 18", color::WHITE, None);
+    fb.fill_rounded_rect_alpha(wx0 + 12, wy0 + 11, 74, 16, 8, pal.accent, 210);
+    fb.draw_str_centered(wx0 + 12, wy0 + 15, 74, "WMOS 18", color::WHITE, None);
 
     let mut time_s = StackBuf::<16>::new();
     let _ = write!(time_s, "{:02}:{:02}", dt.hour, dt.minute);
@@ -1462,13 +1464,13 @@ fn draw_ios_springboard(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>, vx: usi
     } else {
         color::WHITE
     };
-    fb.draw_str_scaled(wx0 + 14, wy0 + 34, time_s.as_str(), clock_fg, None, 2);
+    fb.draw_str_scaled(wx0 + 14, wy0 + 36, time_s.as_str(), clock_fg, None, 2);
 
     let mut date_s = StackBuf::<24>::new();
     let _ = write!(date_s, "{:04}-{:02}-{:02}", dt.year, dt.month, dt.day);
     fb.draw_str_clipped(
         wx0 + 14,
-        wy0 + 58,
+        wy0 + 62,
         g.widget_w.saturating_sub(24),
         date_s.as_str(),
         if is_light {
@@ -1478,6 +1480,21 @@ fn draw_ios_springboard(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>, vx: usi
         },
         None,
     );
+    if g.widget_h >= 130 {
+        let net_txt = if net::is_up() {
+            i18n::tr("iOS 18 • Online", "iOS 18 • 网络在线")
+        } else {
+            i18n::tr("iOS 18 • Local", "iOS 18 • 本地就绪")
+        };
+        fb.draw_str_clipped(
+            wx0 + 14,
+            wy0 + 82,
+            g.widget_w.saturating_sub(24),
+            net_txt,
+            Color::rgb(110, 231, 183),
+            None,
+        );
+    }
 
     let mut sys_s = StackBuf::<32>::new();
     let _ = write!(
@@ -1596,17 +1613,20 @@ fn draw_ios_springboard(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>, vx: usi
         fb.draw_str_centered_shadowed(cx + 2, iy + g.icon_sz + 7, g.cell_w - 4, lbl, color::WHITE);
     }
 
-    // 3. Spotlight Search Pill
+    // 3. Spotlight Search Pill (dynamically centered for both zh-CN and en-US)
     let sx = vx + g.spot_x;
     let sy = vy + g.spot_y;
-    fb.fill_rounded_rect_alpha(sx, sy, g.spot_w, g.spot_h, 12, Color::rgb(22, 28, 44), 148);
-    fb.draw_rounded_rect_outline_alpha(sx, sy, g.spot_w, g.spot_h, 12, color::WHITE, 82);
-    icons::draw_search_icon(fb, sx + 14, sy + 6, color::WHITE);
+    let spot_lbl = i18n::tr("Search", "搜索");
+    let spot_cw = 12 + 6 + font::text_width(spot_lbl);
+    let spot_cx = sx + g.spot_w.saturating_sub(spot_cw) / 2;
+    fb.fill_rounded_rect_alpha(sx, sy, g.spot_w, g.spot_h, 13, Color::rgb(22, 28, 44), 148);
+    fb.draw_rounded_rect_outline_alpha(sx, sy, g.spot_w, g.spot_h, 13, color::WHITE, 82);
+    icons::draw_search_icon(fb, spot_cx, sy + 7, color::WHITE);
     fb.draw_str_clipped(
-        sx + 32,
+        spot_cx + 18,
         sy + 8,
-        g.spot_w.saturating_sub(38),
-        i18n::tr("Search", "搜索"),
+        g.spot_w.saturating_sub(22),
+        spot_lbl,
         color::WHITE,
         None,
     );
