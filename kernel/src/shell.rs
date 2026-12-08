@@ -18,6 +18,7 @@ use crate::gfx::media::{self, DecodedMedia, MediaError};
 use crate::gfx::plugin::UiPluginId;
 use crate::gfx::shortcuts;
 use crate::gfx::wallpaper::{self, WallpaperFit};
+use crate::installer;
 use crate::iot::{self, fleet};
 use crate::license::{self, ApplianceMode, LicenseTier};
 use crate::mem::{heap, pmm, vmm};
@@ -35,7 +36,7 @@ const MAX_INPUT_LEN: usize = 256;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 150] = [
+const COMMANDS: [&str; 152] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "sleep", "true", "false", "seq", "expr",
     "pwd", "cd", "ls", "ll", "mkdir", "rmdir", "cp", "mv", "rm", "touch", "cat", "write", "append",
@@ -43,14 +44,14 @@ const COMMANDS: [&str; 150] = [
     "stat", "sha256", "df", "env", "export", "unset", "alias", "unalias", "history", "pbcopy",
     "pbpaste", "open", "exec", "spawn", "jobs", "wait", "kill", "proctest", "lspci", "lsusb",
     "audio", "play", "media", "mediainfo", "codec", "mp3", "music", "cc", "gcc", "tcc", "run",
-    "lscpu", "smp", "sched", "ps", "top", "wdt", "disks", "lsblk", "blktest", "ifconfig", "ip",
-    "ping", "telnet", "nslookup", "dns", "udp", "dhcp", "ipset", "http", "https", "curl", "tls",
-    "ca", "mqtt", "modbus", "mcu", "iot", "ota", "fleet", "kiosk", "license", "appliance", "snap",
-    "sandbox", "httpd", "ui", "device", "defaults", "theme", "brew", "pkg", "installer", "trash",
-    "wallpaper", "shortcut", "desktop", "apt", "apt-get", "dpkg", "hdiutil", "xdg-open",
-    "gsettings", "feh", "osascript", "locale", "lang", "launchpad", "controlcenter", "winget",
-    "chrome", "google-chrome", "qq", "chat", "js", "qjs", "node", "useradd", "userdel", "passwd",
-    "su", "sudo", "lock", "audit",
+    "lscpu", "smp", "sched", "ps", "top", "wdt", "disks", "lsblk", "blktest", "hwcheck", "install",
+    "ifconfig", "ip", "ping", "telnet", "nslookup", "dns", "udp", "dhcp", "ipset", "http", "https",
+    "curl", "tls", "ca", "mqtt", "modbus", "mcu", "iot", "ota", "fleet", "kiosk", "license",
+    "appliance", "snap", "sandbox", "httpd", "ui", "device", "defaults", "theme", "brew", "pkg",
+    "installer", "trash", "wallpaper", "shortcut", "desktop", "apt", "apt-get", "dpkg", "hdiutil",
+    "xdg-open", "gsettings", "feh", "osascript", "locale", "lang", "launchpad", "controlcenter",
+    "winget", "chrome", "google-chrome", "qq", "chat", "js", "qjs", "node", "useradd", "userdel",
+    "passwd", "su", "sudo", "lock", "audit",
 ];
 
 const EXTRA_BUILTINS: [&str; 6] = ["spotlight", "ffprobe", "echo", "clear", "reboot", "poweroff"];
@@ -145,7 +146,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v26.0.0 Apple Unified macOS/iPadOS/iOS + Native MP3/C99 OS)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v27.0.0 Apple Unified + Bare-Metal PC Installer OS)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -769,7 +770,7 @@ impl TerminalState {
                     color::TERM_GREEN,
                 ));
                 out.push((
-                    String::from("Sys/FS: whoami, id, mem, df, lscpu, smp, sched, ps, spawn, jobs, proctest, lspci, lsusb, audio, lsblk, blktest"),
+                    String::from("Sys/FS: whoami, id, mem, df, lscpu, smp, sched, ps, spawn, jobs, proctest, lspci, lsusb, audio, lsblk, blktest, hwcheck, install"),
                     color::TEXT_PRIMARY,
                 ));
                 out.push((
@@ -1468,7 +1469,7 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 26.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 27.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
@@ -1484,9 +1485,9 @@ impl TerminalState {
                 }
             }
             "sw_vers" => {
-                out.push((String::from("ProductName:    WMOS Sequoia Native MP3, TinyCC C99 & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 26.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M2600"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
+                out.push((String::from("ProductVersion: 27.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M2700"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1601,7 +1602,9 @@ impl TerminalState {
                     "wait" => "wait <pid> - reap a completed Ring-3 process and show its exit status/stdout",
                     "kill" => "kill <pid> [sig] - signal/mark a tracked Ring-3 process terminated",
                     "proctest" => "proctest - run /disk/bin/proc_test.elf verifying POSIX pipe, dup, child spawn & wait4",
-                    "lsusb" => "lsusb - inspect PCIe USB 3.0 xHCI host controller and enumerated USB devices",
+                    "lsusb" => "lsusb - inspect PCIe USB 3.0 xHCI host controller, USB devices & live HID input stats",
+                    "hwcheck" => "hwcheck - audit bare-metal PC hardware readiness (CPU/RAM/GOP/Disks/USB HID/NIC/Wi-Fi/Audio)",
+                    "install" => "install [list | <nvme|ahci|virtio-blk> --yes] - format GPT+FAT32 ESP & install bootable WMOS to disk",
                     "audio" => "audio [info|beep [hz]|chime|vol <0..100>|mute|unmute] - control Intel HDA/AC97 audio",
                     "play" | "media" => "play [--decode] [path|list] - play MP4/MKV/WebM/AVI/MOV/GIF/MP3/WAV/WebP & 4K photos",
                     "mediainfo" | "ffprobe" => "mediainfo <path> - probe container, video/audio codec, resolution, fps & duration",
@@ -1618,7 +1621,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v26.0.0 x86_64 (macOS / iPadOS 18 / iOS 18)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v27.0.0 x86_64 (PC Bare-Metal + macOS/iPadOS/iOS)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -1851,7 +1854,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v26.0.0 | Arch: x86_64 SMP (macOS/iPadOS/iOS + MP3/ID3 + TinyCC C99 + FFmpeg + Zero-Trust)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v27.0.0 | Arch: x86_64 SMP (Bare-Metal USB HID + Realtek/Intel NIC + GPT Installer + Apple Unified UI)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -1911,15 +1914,20 @@ impl TerminalState {
             }
             "lsusb" => {
                 if let Some(usb) = xhci::info() {
+                    let (hid_kbds, hid_mice, kbd_reps, mouse_reps) = xhci::hid_stats();
                     out.push((
                         format!(
-                            "xHCI v{}.{:02} Host Controller | ports={} | max_slots={} | ctx={}B | noop={}",
+                            "xHCI v{}.{:02} Host Controller | ports={} | max_slots={} | ctx={}B | noop={} | HID kbd={}({}) mouse={}({})",
                             usb.version_major,
                             usb.version_minor,
                             usb.max_ports,
                             usb.max_slots,
                             usb.context_size,
-                            if usb.noop_ok { "PASS" } else { "FAIL" }
+                            if usb.noop_ok { "PASS" } else { "FAIL" },
+                            hid_kbds,
+                            kbd_reps,
+                            hid_mice,
+                            mouse_reps
                         ),
                         color::TERM_CYAN,
                     ));
@@ -1927,9 +1935,14 @@ impl TerminalState {
                         out.push((String::from("  (no USB devices attached to Root Hub ports)"), color::TEXT_MUTED));
                     } else {
                         for d in &usb.devices {
+                            let hid_tag = if d.hid_kind != xhci::UsbHidKind::None {
+                                format!(" hid={} ep={}", d.hid_kind.name(), d.hid_ep)
+                            } else {
+                                String::new()
+                            };
                             out.push((
                                 format!(
-                                    "  Port {:<2} Slot {:<2} ID {:04x}:{:04x} USB {}.{:02} [{} {:02x}/{:02x}/{:02x}] {}",
+                                    "  Port {:<2} Slot {:<2} ID {:04x}:{:04x} USB {}.{:02} [{} {:02x}/{:02x}/{:02x}] {}{}",
                                     d.port,
                                     d.slot_id,
                                     d.vendor_id,
@@ -1940,21 +1953,148 @@ impl TerminalState {
                                     d.device_class,
                                     d.device_subclass,
                                     d.device_protocol,
-                                    d.speed_name()
+                                    d.speed_name(),
+                                    hid_tag
                                 ),
                                 color::TERM_GREEN,
                             ));
                         }
                     }
                     crate::serial_println!(
-                        "[wmos] lsusb devices={} ports={} ver={}.{:02}",
+                        "[wmos] lsusb devices={} ports={} ver={}.{:02} hid_kbd={} hid_mouse={}",
                         usb.devices.len(),
                         usb.max_ports,
                         usb.version_major,
-                        usb.version_minor
+                        usb.version_minor,
+                        hid_kbds,
+                        hid_mice
                     );
                 } else {
                     out.push((String::from("No PCIe USB 3.0 xHCI controller detected"), color::TERM_AMBER));
+                }
+            }
+            "hwcheck" => {
+                for line in installer::run_hwcheck(summary) {
+                    let c = if line.starts_with("[PASS]") {
+                        color::TERM_GREEN
+                    } else if line.starts_with("[WARN]") {
+                        color::TERM_AMBER
+                    } else if line.starts_with("[FAIL]") {
+                        color::DOT_RED
+                    } else if line.starts_with("[NOTE]") || line.starts_with("WMOS ") {
+                        color::TERM_CYAN
+                    } else {
+                        color::TEXT_PRIMARY
+                    };
+                    out.push((line, c));
+                }
+            }
+            "install" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("list");
+                if sub.eq_ignore_ascii_case("list") || sub.eq_ignore_ascii_case("status") || sub == "-h" || sub == "--help" {
+                    let disks = block::list_disks();
+                    let active = block::active_disk().map(|d| d.bus);
+                    out.push((
+                        String::from("WMOS v27.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        color::TERM_CYAN,
+                    ));
+                    if disks.is_empty() {
+                        out.push((String::from("  No SATA AHCI / PCIe NVMe / VirtIO-Blk disks detected."), color::DOT_RED));
+                    } else {
+                        for d in &disks {
+                            let mib = (d.sectors * (d.lba_bytes as u64)) / MIB;
+                            let tag = if Some(d.bus) == active {
+                                "ACTIVE-BOOT (source)"
+                            } else if d.sectors >= 81_920 {
+                                "READY-TARGET"
+                            } else {
+                                "TOO-SMALL (<40 MiB)"
+                            };
+                            out.push((
+                                format!(
+                                    "  {:<10} {:<28} {:>6} MiB  [{}]",
+                                    d.bus.name(),
+                                    d.model_str(),
+                                    mib,
+                                    tag
+                                ),
+                                if Some(d.bus) == active {
+                                    color::TERM_AMBER
+                                } else {
+                                    color::TERM_GREEN
+                                },
+                            ));
+                        }
+                    }
+                    out.push((
+                        String::from("Usage: install <nvme|ahci|virtio-blk> --yes   (writes GPT + FAT32 ESP + bootable WMOS)"),
+                        color::TEXT_MUTED,
+                    ));
+                } else {
+                    let Some(target_bus) = installer::parse_bus(sub) else {
+                        out.push((
+                            format!("install: unknown disk bus '{}' (use nvme, ahci, or virtio-blk)", sub),
+                            color::DOT_RED,
+                        ));
+                        return (out, false, ShellAction::None);
+                    };
+                    let confirmed = args.iter().any(|a| a == "--yes" || a == "-y");
+                    let force = args.iter().any(|a| a == "--force");
+                    if !confirmed {
+                        out.push((
+                            format!(
+                                "WARNING: This will erase and repartition '{}' with GPT + FAT32 EFI System Partition!",
+                                target_bus.name()
+                            ),
+                            color::TERM_AMBER,
+                        ));
+                        out.push((
+                            format!("Re-run with confirmation: install {} --yes", target_bus.name()),
+                            color::TERM_CYAN,
+                        ));
+                        return (out, true, ShellAction::None);
+                    }
+                    match installer::install_to_disk(target_bus, force) {
+                        Ok(rep) => {
+                            let mib = (rep.target_sectors * 512) / MIB;
+                            out.push((
+                                format!(
+                                    "WMOS v27.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    rep.target_bus.name(),
+                                    rep.target_model,
+                                    mib
+                                ),
+                                color::TERM_GREEN,
+                            ));
+                            out.push((
+                                format!(
+                                    "  GPT ESP: LBA {} ({} sectors, spc={}, clusters={}) | BIOS stage={}",
+                                    rep.esp_lba,
+                                    rep.esp_sectors,
+                                    rep.sectors_per_cluster,
+                                    rep.total_clusters,
+                                    rep.bios_stage_copied
+                                ),
+                                color::TERM_CYAN,
+                            ));
+                            out.push((
+                                format!(
+                                    "  Copied {} files ({} KiB) + /wmos-installed.txt receipt.",
+                                    rep.files_copied,
+                                    rep.bytes_copied / 1024
+                                ),
+                                color::TEXT_PRIMARY,
+                            ));
+                            out.push((
+                                String::from("Remove installation USB and run `reboot` to boot UEFI directly from this disk."),
+                                color::TERM_AMBER,
+                            ));
+                        }
+                        Err(e) => {
+                            out.push((format!("install failed: {}", e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
                 }
             }
             "audio" => {
@@ -5513,8 +5653,8 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v26.0.0 - Apple Unified Multi-Device OS (macOS / iPadOS 18 / iOS 18)"), color::TERM_CYAN));
-                out.push((String::from("Dynamic Island & Stage Manager | Native MP3+ID3 | TinyCC C99 | FFmpeg Plugins | Zero-Root Android Kit"), color::TEXT_MUTED));
+                out.push((String::from("wmos v27.0.0 - Bare-Metal PC Installer + Apple Unified Multi-Device OS"), color::TERM_CYAN));
+                out.push((String::from("USB HID xHCI | Realtek/Intel Ethernet | GPT UEFI Disk Installer | macOS/iPadOS/iOS | Zero-Root Android Kit"), color::TEXT_MUTED));
             }
             "reboot" => {
                 self.push_line("Rebooting system", color::TERM_AMBER);

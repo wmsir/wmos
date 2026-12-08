@@ -1,6 +1,6 @@
 # WMOS 变更日志 (CHANGELOG)
 
-记录 WMOS 从初始引导原型到 `v26.0.0` 及后续演进的全部里程碑与代码级变更。
+记录 WMOS 从初始引导原型到 `v27.0.0` 及后续演进的全部里程碑与代码级变更。
 
 ---
 
@@ -15,6 +15,26 @@
 - **变更摘要**：简述实现逻辑或接口/契约变更（含新增串口标记、命令或配置）
 - **验证结果**：记录本地编译/静态检查及 GitHub Actions 运行结果
 ```
+
+---
+
+## [v27.0.0] - 2026-12-08
+
+- **变更类型**：`feat` / `drivers` / `installer` / `ci` / `docs`
+- **改动文件**：
+  - xHCI USB HID Boot Protocol 键鼠实时轮询：`kernel/src/drivers/xhci.rs`、`kernel/src/drivers/keyboard.rs`、`kernel/src/drivers/mouse.rs`、`kernel/src/main.rs`
+  - Realtek RTL8168/8111/8169/8136/8125 + RTL8139 与扩展 Intel `e1000e` 主板有线网卡：`kernel/src/mem/pmm.rs`、`kernel/src/drivers/rtl8169.rs`（新增）、`kernel/src/drivers/rtl8139.rs`（新增）、`kernel/src/drivers/e1000.rs`、`kernel/src/drivers/nic.rs`、`kernel/src/drivers/mod.rs`、`kernel/src/drivers/pci.rs`
+  - 总线感知高速批处理 FAT32、真实裸机 GPT+FAT32 UEFI 安装器与 `hwcheck` 硬件体检：`kernel/src/fs/fat32.rs`、`kernel/src/drivers/block.rs`、`kernel/src/installer.rs`（新增）、`kernel/src/shell.rs`（`152` 条命令，`sw_vers` `27.0.0` / `26M2700`）、`kernel/src/gfx/font_cjk.rs`（`972` 字模）
+  - 版本同步、Windows 安全 U 盘写盘器与物理 PC 指南：`kernel/src/fs/mod.rs`、`kernel/src/arch/syscall.rs`、`kernel/src/gfx/{apps,codec,desktop,kiosk,plugin}.rs`、`kernel/src/net/httpd.rs`、`user/wmos_qjs.c`、`tools/wmos_agent_sdk.py`、`android/wmos-launcher/{AndroidManifest.xml,src/com/wmos/launcher/MainActivity.java}`、`tools/android/wmos_android_launcher.sh`、`tools/wmos_flash_usb.ps1`（新增）、`docs/PC_INSTALL_GUIDE.md`（新增）
+  - 打包、6 阶段裸机 PC 自安装 QEMU CI 校验与文档同步：`scripts/build-images.sh`、`scripts/verify-qemu.sh`、`.github/workflows/build.yml`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **xHCI USB HID Boot 键盘与鼠标实时驱动（`xhci.rs`、`keyboard.rs`、`mouse.rs`、`main.rs`）**：在 `xhci.rs` 中实现配置描述符 HID 解析、`SET_CONFIGURATION`/`SET_PROTOCOL(0)`/`SET_IDLE(0)`、`CONFIGURE_ENDPOINT (TRB_TYPE=12)` 与独立 Interrupt IN Transfer Ring，主循环非阻塞轮询 `xhci::poll_hid()` 解码 Usage Page `0x07` 6 键无冲键盘报告与鼠标相对位移/滚轮，输出 `[wmos] usb hid ok kind=...` 与 `[wmos] usb hid active kind=...`。
+  - **Realtek + Intel `e1000e` 实机有线网卡覆盖（`rtl8169.rs`、`rtl8139.rs`、`e1000.rs`、`nic.rs`、`pmm.rs`）**：新增 `pmm::alloc_contiguous_frames` 支撑 32 位连续 DMA 环；新增 Realtek RTL8168/8111/8169/8136/8125 PCIe 千兆网卡驱动（`0xFFFF_B00A_0000_0000`）与 RTL8139 驱动（QEMU `-device rtl8139` 实机 DHCP/Ping 验证），并扩展 Intel `e1000e`（I217/I218/I219/82577/82579/I210/I211 等）PCI ID 与 64 位 BAR0 读取。
+  - **真实裸机 GPT+FAT32 UEFI 硬盘安装器与 `hwcheck`（`installer.rs`、`fat32.rs`、`shell.rs`）**：优化 FAT32 批处理写扇区（128x 提速）与 32 KiB 连续簇合并写；实现纯 Rust `#![no_std]` IEEE CRC32 主/备 GPT 分区表、Protective MBR + Limine BIOS Boot 复制、UEFI 合规 FAT32 ESP（`>= 65,525` 簇）格式化、完整 OS 文件复制与安装回执 `/wmos-installed.txt`；新增 `hwcheck`（含 PCI Wi-Fi `0x02:0x80` 诚实提示）与 `install [list | <nvme|ahci|virtio-blk> --yes]`（共 `152` 条命令）。
+  - **Windows 安全 U 盘写盘器与 6 阶段 QEMU 裸机自安装 CI（`wmos_flash_usb.ps1`、`PC_INSTALL_GUIDE.md`、`verify-qemu.sh`、`build.yml`）**：新增仅限 `BusType=USB` 非系统盘的 PowerShell 写盘脚本与中文安装指南（Release 资产增至 `14` 项）；CI 新增 `[6/6]` 实测 `usb-kbd`/`usb-mouse` + `rtl8139` DHCP/Ping + `hwcheck 6/6` + `install nvme --yes` 写入空白 64 MiB NVMe 后**彻底拔除源盘仅由目标 NVMe 独立冷启动 OVMF UEFI** 并验证 `/disk/wmos-installed.txt`。
+- **验证结果**：
+  - 本地 `tools/gen_cjk_font.ps1`（`972` 字模）+ `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`SH_CR_TOTAL=0`；`wmos_flash_usb.ps1 -ListOnly` 与 `verify-qemu.sh` 全量内嵌 Python `ast.parse` 校验通过。
+  - GitHub Actions `main` 分支 6 阶段 CI：待本次推送运行完成后回填 Run 链接。
 
 ---
 

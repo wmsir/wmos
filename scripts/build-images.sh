@@ -439,10 +439,17 @@ tar -czf dist/wmos-android-kit.tar.gz \
     android/wmos-launcher \
     docs/ANDROID_GUIDE.md
 
+# Package Bare-Metal Windows PC USB Installer Kit
+cp tools/wmos_flash_usb.ps1 dist/wmos_flash_usb.ps1
+rm -f dist/wmos-pc-installer-kit.tar.gz
+tar -czf dist/wmos-pc-installer-kit.tar.gz \
+    tools/wmos_flash_usb.ps1 \
+    docs/PC_INSTALL_GUIDE.md
+
 # Compute checksums
 (
     cd dist
-    sum_files=(wmos.iso wmos.img wmos.qcow2 wmos.vmdk wmos.vhd wmos-android-kit.tar.gz)
+    sum_files=(wmos.iso wmos.img wmos.qcow2 wmos.vmdk wmos.vhd wmos-android-kit.tar.gz wmos-pc-installer-kit.tar.gz wmos_flash_usb.ps1)
     if [[ -f WMOS-Launcher.apk ]]; then
         sum_files+=(WMOS-Launcher.apk)
     fi

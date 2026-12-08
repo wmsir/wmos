@@ -23,6 +23,7 @@ pub struct PciDevice {
     pub header_type: u8,
     #[allow(dead_code)]
     pub irq_line: u8,
+    #[allow(dead_code)]
     pub bar0: u32,
     pub bar5: u32,
 }

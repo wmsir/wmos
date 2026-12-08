@@ -185,22 +185,52 @@ fn free_frames(frames: &[u64]) {
     }
 }
 
-/// Probes PCI for an Intel e1000/e1000e NIC, maps MMIO, initializes RX/TX rings, and returns [`NicInfo`].
+/// Probes PCI for an Intel e1000/e1000e NIC (QEMU + real PC I217/I218/I219/82577/82579/I210/I211),
+/// maps MMIO, initializes RX/TX rings, and returns [`NicInfo`].
 pub fn init() -> Option<NicInfo> {
     let dev = pci::devices().into_iter().find(|d| {
-        d.vendor_id == 0x8086 && matches!(d.device_id, 0x100E | 0x10D3 | 0x100F | 0x1004)
+        d.vendor_id == 0x8086
+            && d.class_code == 0x02
+            && d.subclass == 0x00
+            && matches!(
+                d.device_id,
+                0x100E
+                    | 0x10D3
+                    | 0x100F
+                    | 0x1004
+                    | 0x10EA
+                    | 0x10EF
+                    | 0x1502
+                    | 0x1503
+                    | 0x1533
+                    | 0x1539
+                    | 0x153A
+                    | 0x153B
+                    | 0x1559
+                    | 0x155A
+                    | 0x156F
+                    | 0x1570
+                    | 0x15B7
+                    | 0x15B8
+                    | 0x15BC
+                    | 0x15BD
+                    | 0x15D7
+                    | 0x15D8
+                    | 0x15E3
+                    | 0x0D4E
+                    | 0x0D4F
+            )
     })?;
 
-    let bar0_raw = dev.bar0 & !0xF;
+    let bar0_raw = pci::read_bar64(dev.bus, dev.device, dev.function, 0);
     if bar0_raw == 0 {
         return None;
     }
 
-    let cmd = pci::read_u32(dev.bus, dev.device, dev.function, 0x04);
-    pci::write_u32(dev.bus, dev.device, dev.function, 0x04, cmd | 0x06);
+    pci::enable_mem_and_bus_master(dev.bus, dev.device, dev.function);
 
-    let bar0_phys = (bar0_raw & 0xFFFF_F000) as u64;
-    let bar0_off = (bar0_raw & 0x0FFF) as u64;
+    let bar0_phys = bar0_raw & !0xFFF;
+    let bar0_off = bar0_raw & 0xFFF;
     let mmio_flags = vmm::PRESENT | vmm::WRITABLE | vmm::WRITE_THROUGH | vmm::CACHE_DISABLE;
 
     for page in 0..E1000_MMIO_PAGES {

@@ -136,7 +136,7 @@ static void register_globals(JSContext *ctx, int dom_mode) {
     JS_SetPropertyStr(ctx, global_obj, "console", console_obj);
 
     JSValue wmos_obj = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, wmos_obj, "os", JS_NewString(ctx, "WMOS v26.0.0"));
+    JS_SetPropertyStr(ctx, wmos_obj, "os", JS_NewString(ctx, "WMOS v27.0.0"));
     JS_SetPropertyStr(ctx, wmos_obj, "engine", JS_NewString(ctx, "QuickJS ES2023 (Ring-3 ELF64)"));
     JS_SetPropertyStr(ctx, wmos_obj, "arch", JS_NewString(ctx, "x86_64-sse2"));
     JS_SetPropertyStr(ctx, global_obj, "WMOS", wmos_obj);

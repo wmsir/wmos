@@ -1,31 +1,53 @@
 //! PCIe USB 3.0 eXtensible Host Controller Interface (xHCI) driver (`class=0x0C, subclass=0x03, prog_if=0x30`).
 //!
 //! Performs full controller reset, DCBAA/Command Ring/Event Ring initialization,
-//! `NO_OP` command completion self-test, Root Hub port reset & speed detection, and
-//! USB device enumeration (`ENABLE_SLOT` + `ADDRESS_DEVICE` + `GET_DESCRIPTOR(DEVICE)`).
+//! `NO_OP` command completion self-test, Root Hub port reset & speed detection,
+//! USB device + configuration descriptor enumeration, and live **USB HID Boot Protocol**
+//! Keyboard & Mouse Interrupt IN Transfer Ring polling for real bare-metal PCs.
 
 use alloc::vec::Vec;
 use core::arch::asm;
 use core::cell::UnsafeCell;
-use core::ptr::{read_volatile, write_bytes, write_volatile};
-use core::sync::atomic::{fence, AtomicBool, Ordering};
+use core::ptr::{copy_nonoverlapping, read_volatile, write_bytes, write_volatile};
+use core::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};
 
 use crate::arch::cpu;
-use crate::drivers::pci;
+use crate::drivers::{keyboard, mouse, pci};
 use crate::mem::{pmm, vmm};
+use crate::serial_println;
 
 const XHCI_MMIO_VIRT: u64 = 0xFFFF_B008_0000_0000;
 const XHCI_MMIO_PAGES: u64 = 8; // 32 KiB (Cap + Op + Ports + Runtime + Doorbells)
 
-const TRB_NORMAL_SETUP: u32 = 2;
+const TRB_NORMAL: u32 = 1;
+const TRB_SETUP_STAGE: u32 = 2;
 const TRB_DATA_STAGE: u32 = 3;
 const TRB_STATUS_STAGE: u32 = 4;
 const TRB_LINK: u32 = 6;
 const TRB_ENABLE_SLOT: u32 = 9;
 const TRB_ADDRESS_DEVICE: u32 = 11;
+const TRB_CONFIGURE_ENDPOINT: u32 = 12;
 const TRB_NO_OP_CMD: u32 = 23;
 const TRB_TRANSFER_EVENT: u32 = 32;
 const TRB_CMD_COMPLETION: u32 = 33;
+
+/// Active USB HID Boot Protocol role bound to an xHCI device slot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum UsbHidKind {
+    None,
+    Keyboard,
+    Mouse,
+}
+
+impl UsbHidKind {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Keyboard => "keyboard",
+            Self::Mouse => "mouse",
+        }
+    }
+}
 
 /// Enumerated USB device discovered on an xHCI Root Hub port.
 #[derive(Clone, Copy)]
@@ -39,6 +61,8 @@ pub struct UsbDeviceInfo {
     pub device_class: u8,
     pub device_subclass: u8,
     pub device_protocol: u8,
+    pub hid_kind: UsbHidKind,
+    pub hid_ep: u8,
 }
 
 impl UsbDeviceInfo {
@@ -56,15 +80,19 @@ impl UsbDeviceInfo {
 
     /// Returns human-readable USB device class summary.
     pub const fn class_label(&self) -> &'static str {
-        match self.device_class {
-            0x00 => "HID/Composite",
-            0x02 => "CDC Comms",
-            0x03 => "USB HID",
-            0x08 => "Mass Storage",
-            0x09 => "USB Hub",
-            0x0E => "USB Video",
-            0xE0 => "Wireless",
-            _ => "USB Device",
+        match self.hid_kind {
+            UsbHidKind::Keyboard => "USB HID Keyboard",
+            UsbHidKind::Mouse => "USB HID Mouse",
+            UsbHidKind::None => match self.device_class {
+                0x00 => "HID/Composite",
+                0x02 => "CDC Comms",
+                0x03 => "USB HID",
+                0x08 => "Mass Storage",
+                0x09 => "USB Hub",
+                0x0E => "USB Video",
+                0xE0 => "Wireless",
+                _ => "USB Device",
+            },
         }
     }
 }
@@ -78,6 +106,8 @@ pub struct XhciInfo {
     pub max_ports: u8,
     pub context_size: u8,
     pub noop_ok: bool,
+    pub hid_keyboards: usize,
+    pub hid_mice: usize,
     pub devices: Vec<UsbDeviceInfo>,
 }
 
@@ -97,9 +127,27 @@ struct ErstEntry {
     rsvd: u32,
 }
 
+struct HidEndpoint {
+    slot_id: u8,
+    dci: u8,
+    kind: UsbHidKind,
+    ring_phys: u64,
+    buf_phys: u64,
+    ring_idx: usize,
+    ring_cycle: u32,
+    xfer_len: u16,
+    logged_active: bool,
+}
+
+struct XhciRuntime {
+    info: XhciInfo,
+    ctx: RingCtx,
+    hid_eps: Vec<HidEndpoint>,
+}
+
 struct XhciLock {
     locked: AtomicBool,
-    inner: UnsafeCell<Option<XhciInfo>>,
+    inner: UnsafeCell<Option<XhciRuntime>>,
 }
 
 unsafe impl Sync for XhciLock {}
@@ -108,6 +156,9 @@ static XHCI: XhciLock = XhciLock {
     locked: AtomicBool::new(false),
     inner: UnsafeCell::new(None),
 };
+static XHCI_HAS_HID: AtomicBool = AtomicBool::new(false);
+static HID_KBD_EVENTS: AtomicU64 = AtomicU64::new(0);
+static HID_MOUSE_EVENTS: AtomicU64 = AtomicU64::new(0);
 
 struct Guard<'a> {
     lock: &'a XhciLock,
@@ -214,23 +265,29 @@ impl RingCtx {
         }
     }
 
-    fn poll_event(&mut self, want_type: u32) -> Option<Trb> {
+    fn pop_event_nonblocking(&mut self) -> Option<Trb> {
         let hhdm = vmm::hhdm_offset();
         let ring = (self.ev_phys + hhdm) as *const Trb;
+        fence(Ordering::Acquire);
+        let trb = unsafe { read_volatile(ring.add(self.ev_idx)) };
+        if (trb.control & 1) != self.ev_cycle {
+            return None;
+        }
+        self.ev_idx += 1;
+        if self.ev_idx >= 256 {
+            self.ev_idx = 0;
+            self.ev_cycle ^= 1;
+        }
+        let erdp = self.ev_phys + (self.ev_idx as u64) * 16;
+        unsafe {
+            w64(self.rt_ir0 + 0x18, erdp | (1 << 3)); // clear EHB
+        }
+        Some(trb)
+    }
 
+    fn poll_event(&mut self, want_type: u32) -> Option<Trb> {
         for _ in 0..4_000_000 {
-            fence(Ordering::Acquire);
-            let trb = unsafe { read_volatile(ring.add(self.ev_idx)) };
-            if (trb.control & 1) == self.ev_cycle {
-                self.ev_idx += 1;
-                if self.ev_idx >= 256 {
-                    self.ev_idx = 0;
-                    self.ev_cycle ^= 1;
-                }
-                let erdp = self.ev_phys + (self.ev_idx as u64) * 16;
-                unsafe {
-                    w64(self.rt_ir0 + 0x18, erdp | (1 << 3)); // clear EHB
-                }
+            if let Some(trb) = self.pop_event_nonblocking() {
                 let ty = (trb.control >> 10) & 0x3F;
                 if ty == want_type {
                     return Some(trb);
@@ -247,6 +304,306 @@ impl RingCtx {
         let slot_id = ((ev.control >> 24) & 0xFF) as u8;
         Some((cc, slot_id))
     }
+
+    #[inline]
+    fn ring_doorbell(&self, slot_id: u8, target: u32) {
+        fence(Ordering::SeqCst);
+        unsafe {
+            w32(self.mmio + self.dboff + (slot_id as u64) * 4, target);
+        }
+    }
+}
+
+struct Ep0Ring {
+    phys: u64,
+    idx: usize,
+    cycle: u32,
+}
+
+impl Ep0Ring {
+    fn push(&mut self, param: u64, status: u32, control_no_cycle: u32) {
+        let hhdm = vmm::hhdm_offset();
+        let ring = (self.phys + hhdm) as *mut Trb;
+        unsafe {
+            write_volatile(
+                ring.add(self.idx),
+                Trb {
+                    param,
+                    status,
+                    control: control_no_cycle | self.cycle,
+                },
+            );
+        }
+        self.idx += 1;
+        if self.idx >= 120 {
+            unsafe {
+                write_volatile(
+                    ring.add(120),
+                    Trb {
+                        param: self.phys,
+                        status: 0,
+                        control: (TRB_LINK << 10) | (1 << 1) | self.cycle,
+                    },
+                );
+            }
+            self.idx = 0;
+            self.cycle ^= 1;
+        }
+    }
+
+    fn control_transfer(
+        &mut self,
+        ctx: &mut RingCtx,
+        slot_id: u8,
+        bm_req: u8,
+        b_req: u8,
+        w_value: u16,
+        w_index: u16,
+        w_length: u16,
+        dma_phys: u64,
+    ) -> bool {
+        let setup_pkt: u64 = (bm_req as u64)
+            | ((b_req as u64) << 8)
+            | ((w_value as u64) << 16)
+            | ((w_index as u64) << 32)
+            | ((w_length as u64) << 48);
+        let is_in = (bm_req & 0x80) != 0;
+        let trt = if w_length == 0 {
+            0u32
+        } else if is_in {
+            3u32
+        } else {
+            2u32
+        };
+
+        self.push(setup_pkt, 8, (TRB_SETUP_STAGE << 10) | (trt << 16) | (1 << 6));
+        if w_length > 0 {
+            let dir_bit = if is_in { 1u32 << 16 } else { 0 };
+            self.push(dma_phys, w_length as u32, (TRB_DATA_STAGE << 10) | dir_bit);
+            let st_dir = if is_in { 0 } else { 1u32 << 16 };
+            self.push(0, 0, (TRB_STATUS_STAGE << 10) | st_dir | (1 << 5));
+        } else {
+            // No-data control transfer status stage is always IN (DIR=1)
+            self.push(0, 0, (TRB_STATUS_STAGE << 10) | (1 << 16) | (1 << 5));
+        }
+
+        ctx.ring_doorbell(slot_id, 1);
+        let Some(ev) = ctx.poll_event(TRB_TRANSFER_EVENT) else {
+            return false;
+        };
+        let cc = ((ev.status >> 24) & 0xFF) as u8;
+        cc == 1 || cc == 13
+    }
+}
+
+struct HidDescFound {
+    config_val: u8,
+    iface_num: u8,
+    ep_num: u8,
+    max_pkt: u16,
+    interval: u8,
+    kind: UsbHidKind,
+}
+
+fn parse_hid_from_config(buf: &[u8]) -> Option<HidDescFound> {
+    if buf.len() < 9 || buf[1] != 2 {
+        return None;
+    }
+    let config_val = buf[5].max(1);
+    let mut off = 0usize;
+    let mut cur_hid: Option<(u8, UsbHidKind)> = None;
+
+    while off + 2 <= buf.len() {
+        let len = buf[off] as usize;
+        let dtype = buf[off + 1];
+        if len < 2 || off + len > buf.len() {
+            break;
+        }
+        if dtype == 4 && len >= 9 {
+            // Interface Descriptor
+            let iface_num = buf[off + 2];
+            let cls = buf[off + 5];
+            let sub = buf[off + 6];
+            let proto = buf[off + 7];
+            if cls == 3 && (sub == 1 || sub == 0) && (proto == 1 || proto == 2) {
+                cur_hid = Some((
+                    iface_num,
+                    if proto == 1 {
+                        UsbHidKind::Keyboard
+                    } else {
+                        UsbHidKind::Mouse
+                    },
+                ));
+            } else {
+                cur_hid = None;
+            }
+        } else if dtype == 5 && len >= 7 {
+            // Endpoint Descriptor
+            if let Some((iface_num, kind)) = cur_hid {
+                let ep_addr = buf[off + 2];
+                let attrs = buf[off + 3];
+                let max_pkt = u16::from_le_bytes([buf[off + 4], buf[off + 5]]) & 0x07FF;
+                let interval = buf[off + 6];
+                if (ep_addr & 0x80) != 0 && (attrs & 0x03) == 3 {
+                    let ep_num = ep_addr & 0x0F;
+                    if ep_num >= 1 && ep_num <= 15 {
+                        return Some(HidDescFound {
+                            config_val,
+                            iface_num,
+                            ep_num,
+                            max_pkt: max_pkt.clamp(4, 64),
+                            interval,
+                            kind,
+                        });
+                    }
+                }
+            }
+        }
+        off += len;
+    }
+    None
+}
+
+fn compute_xhci_interval(speed_id: u8, b_interval: u8) -> u32 {
+    if speed_id == 1 || speed_id == 2 {
+        // Low/Full speed: bInterval is in ms (1..=255), xHCI expects 2^(Interval)*125us
+        let target_uframes = (b_interval.max(1) as u32) * 8;
+        let mut exp = 3u32;
+        while exp < 10 && (1u32 << (exp + 1)) <= target_uframes {
+            exp += 1;
+        }
+        exp
+    } else {
+        (b_interval.saturating_sub(1) as u32).clamp(0, 15)
+    }
+}
+
+fn queue_hid_trb(ep: &mut HidEndpoint, ctx: &RingCtx) {
+    let hhdm = vmm::hhdm_offset();
+    let ring = (ep.ring_phys + hhdm) as *mut Trb;
+    let ctrl = (TRB_NORMAL << 10) | (1 << 5) | (1 << 2) | ep.ring_cycle; // IOC + ISP
+    unsafe {
+        write_volatile(
+            ring.add(ep.ring_idx),
+            Trb {
+                param: ep.buf_phys,
+                status: ep.xfer_len as u32,
+                control: ctrl,
+            },
+        );
+    }
+    ep.ring_idx += 1;
+    if ep.ring_idx >= 120 {
+        unsafe {
+            write_volatile(
+                ring.add(120),
+                Trb {
+                    param: ep.ring_phys,
+                    status: 0,
+                    control: (TRB_LINK << 10) | (1 << 1) | ep.ring_cycle,
+                },
+            );
+        }
+        ep.ring_idx = 0;
+        ep.ring_cycle ^= 1;
+    }
+    ctx.ring_doorbell(ep.slot_id, ep.dci as u32);
+}
+
+fn configure_hid_endpoint(
+    ctx: &mut RingCtx,
+    ep0: &mut Ep0Ring,
+    dev_ctx_phys: u64,
+    in_ctx_phys: u64,
+    ctx_size: usize,
+    slot_id: u8,
+    speed_id: u8,
+    hid: &HidDescFound,
+) -> Option<HidEndpoint> {
+    // 1. SET_CONFIGURATION(config_val)
+    if !ep0.control_transfer(ctx, slot_id, 0x00, 0x09, hid.config_val as u16, 0, 0, 0) {
+        return None;
+    }
+    // 2. SET_PROTOCOL(0 = Boot Protocol) & SET_IDLE(0) (best-effort on non-boot HIDs)
+    let _ = ep0.control_transfer(ctx, slot_id, 0x21, 0x0B, 0, hid.iface_num as u16, 0, 0);
+    let _ = ep0.control_transfer(ctx, slot_id, 0x21, 0x0A, 0, hid.iface_num as u16, 0, 0);
+
+    // 3. Allocate Interrupt IN Transfer Ring + DMA report buffer
+    let intr_ring_phys = alloc_zero_frame()?;
+    let report_buf_phys = intr_ring_phys + 2048;
+    let dci = hid.ep_num * 2 + 1; // IN endpoint DCI = 2*ep + 1
+    let hhdm = vmm::hhdm_offset();
+
+    unsafe {
+        write_bytes((in_ctx_phys + hhdm) as *mut u8, 0, 4096);
+        // Input Control Context: Add Slot (bit 0) + Add Interrupt IN EP (bit dci)
+        let icc = (in_ctx_phys + hhdm) as *mut u32;
+        write_volatile(icc.add(1), 1u32 | (1u32 << (dci as u32)));
+
+        // Copy Slot Context from Output Device Context and update Context Entries >= dci
+        copy_nonoverlapping(
+            (dev_ctx_phys + hhdm) as *const u8,
+            (in_ctx_phys + (ctx_size as u64) + hhdm) as *mut u8,
+            ctx_size,
+        );
+        let slot_ctx = (in_ctx_phys + (ctx_size as u64) + hhdm) as *mut u32;
+        let old_dw0 = read_volatile(slot_ctx.add(0));
+        let cur_entries = (old_dw0 >> 27) & 0x1F;
+        let new_entries = cur_entries.max(dci as u32);
+        write_volatile(slot_ctx.add(0), (old_dw0 & !(0x1F << 27)) | (new_entries << 27));
+
+        // Interrupt IN Endpoint Context at Input Context index (1 + dci)
+        let ep_ctx = (in_ctx_phys + ((1 + dci as usize) * ctx_size) as u64 + hhdm) as *mut u32;
+        let xhci_interval = compute_xhci_interval(speed_id, hid.interval);
+        let ep_dw0 = xhci_interval << 16;
+        let ep_dw1 = (3u32 << 1) | (7u32 << 3) | ((hid.max_pkt as u32) << 16); // CErr=3, Type=7 (Interrupt IN)
+        let deq = intr_ring_phys | 1; // DCS = 1
+        let ep_dw4 = (hid.max_pkt as u32) | ((hid.max_pkt as u32) << 16);
+        write_volatile(ep_ctx.add(0), ep_dw0);
+        write_volatile(ep_ctx.add(1), ep_dw1);
+        write_volatile(ep_ctx.add(2), (deq & 0xFFFF_FFFF) as u32);
+        write_volatile(ep_ctx.add(3), (deq >> 32) as u32);
+        write_volatile(ep_ctx.add(4), ep_dw4);
+    }
+
+    // 4. CONFIGURE_ENDPOINT Command TRB
+    ctx.push_cmd(
+        in_ctx_phys,
+        0,
+        TRB_CONFIGURE_ENDPOINT,
+        (slot_id as u32) << 24,
+    );
+    let (cc, _) = ctx.wait_cmd_completion()?;
+    if cc != 1 {
+        return None;
+    }
+
+    let xfer_len = match hid.kind {
+        UsbHidKind::Keyboard => hid.max_pkt.min(8),
+        UsbHidKind::Mouse => hid.max_pkt.min(8),
+        UsbHidKind::None => return None,
+    };
+
+    let mut ep = HidEndpoint {
+        slot_id,
+        dci,
+        kind: hid.kind,
+        ring_phys: intr_ring_phys,
+        buf_phys: report_buf_phys,
+        ring_idx: 0,
+        ring_cycle: 1,
+        xfer_len,
+        logged_active: false,
+    };
+    queue_hid_trb(&mut ep, ctx);
+    serial_println!(
+        "[wmos] usb hid ok kind={} slot={} ep={} max_pkt={}",
+        ep.kind.name(),
+        ep.slot_id,
+        hid.ep_num,
+        hid.max_pkt
+    );
+    Some(ep)
 }
 
 fn enumerate_port_device(
@@ -255,7 +612,7 @@ fn enumerate_port_device(
     ctx_size: usize,
     port_id: u8,
     speed_id: u8,
-) -> Option<UsbDeviceInfo> {
+) -> Option<(UsbDeviceInfo, Option<HidEndpoint>)> {
     // 1. ENABLE_SLOT command
     ctx.push_cmd(0, 0, TRB_ENABLE_SLOT, 0);
     let (cc, slot_id) = ctx.wait_cmd_completion()?;
@@ -312,47 +669,14 @@ fn enumerate_port_device(
         return None;
     }
 
-    // 4. Control Transfer: GET_DESCRIPTOR (Device, 18 bytes) on EP0
-    // Setup packet: bmRequestType=0x80, bRequest=0x06, wValue=0x0100, wIndex=0x0000, wLength=18
-    let setup_pkt: u64 = 0x80u64 | (0x06u64 << 8) | (0x0100u64 << 16) | (18u64 << 48);
-    let ep0_ring = (ep0_ring_phys + hhdm) as *mut Trb;
-    unsafe {
-        // Setup Stage TRB (type=2, IDT=1 bit 6, TRT=3 IN Data bits 16..17, cycle=1)
-        write_volatile(
-            ep0_ring.add(0),
-            Trb {
-                param: setup_pkt,
-                status: 8,
-                control: (TRB_NORMAL_SETUP << 10) | (3 << 16) | (1 << 6) | 1,
-            },
-        );
-        // Data Stage TRB (type=3, DIR=1 IN bit 16, cycle=1)
-        write_volatile(
-            ep0_ring.add(1),
-            Trb {
-                param: desc_dma_phys,
-                status: 18,
-                control: (TRB_DATA_STAGE << 10) | (1 << 16) | 1,
-            },
-        );
-        // Status Stage TRB (type=4, DIR=0 OUT, IOC=1 bit 5, cycle=1)
-        write_volatile(
-            ep0_ring.add(2),
-            Trb {
-                param: 0,
-                status: 0,
-                control: (TRB_STATUS_STAGE << 10) | (1 << 5) | 1,
-            },
-        );
-        fence(Ordering::SeqCst);
-        // Ring Device Doorbell slot_id with DB Target = 1 (EP0)
-        w32(ctx.mmio + ctx.dboff + (slot_id as u64) * 4, 1);
-    }
+    let mut ep0 = Ep0Ring {
+        phys: ep0_ring_phys,
+        idx: 0,
+        cycle: 1,
+    };
 
-    let xfer_ev = ctx.poll_event(TRB_TRANSFER_EVENT)?;
-    let xfer_cc = ((xfer_ev.status >> 24) & 0xFF) as u8;
-    if xfer_cc != 1 && xfer_cc != 13 {
-        // 1 = Success, 13 = Short Packet (valid for 8-byte / 18-byte descriptor reads)
+    // 4. Control Transfer: GET_DESCRIPTOR (Device, 18 bytes)
+    if !ep0.control_transfer(ctx, slot_id, 0x80, 0x06, 0x0100, 0, 18, desc_dma_phys) {
         return None;
     }
 
@@ -368,20 +692,60 @@ fn enumerate_port_device(
     let vendor_id = u16::from_le_bytes([desc[8], desc[9]]);
     let product_id = u16::from_le_bytes([desc[10], desc[11]]);
 
-    Some(UsbDeviceInfo {
-        port: port_id,
-        slot_id,
-        speed_id,
-        vendor_id,
-        product_id,
-        bcd_usb,
-        device_class,
-        device_subclass,
-        device_protocol,
-    })
+    // 5. Probe Configuration Descriptor for USB HID Boot Keyboard / Mouse interfaces
+    let mut hid_ep: Option<HidEndpoint> = None;
+    let mut hid_kind = UsbHidKind::None;
+    let mut hid_ep_num = 0u8;
+
+    if device_class == 0x00 || device_class == 0x03 {
+        let cfg_dma_phys = desc_dma_phys + 256;
+        if ep0.control_transfer(ctx, slot_id, 0x80, 0x06, 0x0200, 0, 9, cfg_dma_phys) {
+            let hdr = unsafe { core::slice::from_raw_parts((cfg_dma_phys + hhdm) as *const u8, 9) };
+            let total_len = u16::from_le_bytes([hdr[2], hdr[3]]).clamp(9, 256);
+            if ep0.control_transfer(ctx, slot_id, 0x80, 0x06, 0x0200, 0, total_len, cfg_dma_phys) {
+                let cfg = unsafe {
+                    core::slice::from_raw_parts((cfg_dma_phys + hhdm) as *const u8, total_len as usize)
+                };
+                if let Some(found) = parse_hid_from_config(cfg) {
+                    if let Some(ep) = configure_hid_endpoint(
+                        ctx,
+                        &mut ep0,
+                        dev_ctx_phys,
+                        in_ctx_phys,
+                        ctx_size,
+                        slot_id,
+                        speed_id,
+                        &found,
+                    ) {
+                        hid_kind = ep.kind;
+                        hid_ep_num = found.ep_num;
+                        hid_ep = Some(ep);
+                    }
+                }
+            }
+        }
+    }
+
+    Some((
+        UsbDeviceInfo {
+            port: port_id,
+            slot_id,
+            speed_id,
+            vendor_id,
+            product_id,
+            bcd_usb,
+            device_class,
+            device_subclass,
+            device_protocol,
+            hid_kind,
+            hid_ep: hid_ep_num,
+        },
+        hid_ep,
+    ))
 }
 
-/// Probes the PCI bus for an xHCI USB 3.0 controller (`0x0C:0x03:0x30`), initializes rings, and enumerates ports.
+/// Probes the PCI bus for an xHCI USB 3.0 controller (`0x0C:0x03:0x30`), initializes rings,
+/// enumerates Root Hub ports, and arms Interrupt IN rings for USB HID Boot keyboards & mice.
 pub fn init() -> Option<XhciInfo> {
     let dev = pci::devices()
         .into_iter()
@@ -460,7 +824,6 @@ pub fn init() -> Option<XhciInfo> {
     let erst_phys = alloc_zero_frame()?;
     let hhdm = vmm::hhdm_offset();
 
-    // Handle optional scratchpad buffers if hardware requests them
     let max_sp_lo = (hcsparams2 >> 27) & 0x1F;
     let max_sp_hi = (hcsparams2 >> 21) & 0x1F;
     let max_sp = ((max_sp_hi << 5) | max_sp_lo) as usize;
@@ -480,7 +843,6 @@ pub fn init() -> Option<XhciInfo> {
         }
     }
 
-    // Populate ERST entry 0
     unsafe {
         write_volatile(
             (erst_phys + hhdm) as *mut ErstEntry,
@@ -532,15 +894,18 @@ pub fn init() -> Option<XhciInfo> {
     ctx.push_cmd(0, 0, TRB_NO_OP_CMD, 0);
     let noop_ok = matches!(ctx.wait_cmd_completion(), Some((1, _)));
 
-    // 4. Enumerate connected Root Hub USB ports
+    // 4. Enumerate connected Root Hub USB ports & arm USB HID Boot endpoints
     let mut devices = Vec::new();
+    let mut hid_eps = Vec::new();
+    let mut hid_keyboards = 0usize;
+    let mut hid_mice = 0usize;
+
     for port in 1..=(max_ports.min(16) as u8) {
         let portsc_addr = op_base + 0x400 + ((port as u64) - 1) * 0x10;
         let portsc = unsafe { r32(portsc_addr) };
         if (portsc & 1) == 0 {
             continue;
         }
-        // Reset port if not yet enabled (PED bit 1)
         if (portsc & (1 << 1)) == 0 {
             let preserve = portsc & 0x0E00_C3E0;
             unsafe {
@@ -555,17 +920,28 @@ pub fn init() -> Option<XhciInfo> {
             }
         }
         let p_after = unsafe { r32(portsc_addr) };
-        // Clear port change status bits (CSC/PEC/PRC)
         unsafe {
             w32(portsc_addr, (p_after & 0x0E00_C3E0) | 0x00FE_0000);
         }
         let speed_id = ((p_after >> 10) & 0xF) as u8;
         if (p_after & (1 << 1)) != 0 {
-            if let Some(usb_dev) = enumerate_port_device(&mut ctx, dcbaa_phys, ctx_size, port, speed_id) {
+            if let Some((usb_dev, hid_opt)) =
+                enumerate_port_device(&mut ctx, dcbaa_phys, ctx_size, port, speed_id)
+            {
+                if let Some(ep) = hid_opt {
+                    match ep.kind {
+                        UsbHidKind::Keyboard => hid_keyboards += 1,
+                        UsbHidKind::Mouse => hid_mice += 1,
+                        UsbHidKind::None => {}
+                    }
+                    hid_eps.push(ep);
+                }
                 devices.push(usb_dev);
             }
         }
     }
+
+    XHCI_HAS_HID.store(!hid_eps.is_empty(), Ordering::Release);
 
     let info = XhciInfo {
         version_major,
@@ -574,18 +950,103 @@ pub fn init() -> Option<XhciInfo> {
         max_ports: max_ports as u8,
         context_size: ctx_size as u8,
         noop_ok,
+        hid_keyboards,
+        hid_mice,
         devices,
     };
 
     let _g = Guard::acquire(&XHCI);
     unsafe {
-        *XHCI.inner.get() = Some(info.clone());
+        *XHCI.inner.get() = Some(XhciRuntime {
+            info: info.clone(),
+            ctx,
+            hid_eps,
+        });
     }
     Some(info)
+}
+
+/// Non-blocking xHCI Event Ring poller delivering live USB HID Keyboard & Mouse reports.
+pub fn poll_hid() {
+    if !XHCI_HAS_HID.load(Ordering::Acquire) {
+        return;
+    }
+    let _g = Guard::acquire(&XHCI);
+    let Some(rt) = (unsafe { (*XHCI.inner.get()).as_mut() }) else {
+        return;
+    };
+
+    let hhdm = vmm::hhdm_offset();
+    for _ in 0..16 {
+        let Some(ev) = rt.ctx.pop_event_nonblocking() else {
+            break;
+        };
+        let ty = (ev.control >> 10) & 0x3F;
+        if ty != TRB_TRANSFER_EVENT {
+            continue;
+        }
+        let cc = ((ev.status >> 24) & 0xFF) as u8;
+        let slot_id = ((ev.control >> 24) & 0xFF) as u8;
+        let ep_id = ((ev.control >> 16) & 0x1F) as u8;
+
+        for ep in &mut rt.hid_eps {
+            if ep.slot_id == slot_id && ep.dci == ep_id {
+                if cc == 1 || cc == 13 {
+                    let raw = unsafe {
+                        core::slice::from_raw_parts((ep.buf_phys + hhdm) as *const u8, 8)
+                    };
+                    match ep.kind {
+                        UsbHidKind::Keyboard => {
+                            let mut rep = [0u8; 8];
+                            rep.copy_from_slice(raw);
+                            keyboard::inject_usb_hid_report(&rep);
+                            HID_KBD_EVENTS.fetch_add(1, Ordering::Relaxed);
+                            if !ep.logged_active {
+                                ep.logged_active = true;
+                                serial_println!("[wmos] usb hid active kind=keyboard");
+                            }
+                        }
+                        UsbHidKind::Mouse => {
+                            let buttons = raw[0] & 0x07;
+                            let dx = raw[1] as i8 as i32;
+                            let dy = raw[2] as i8 as i32;
+                            let dz = if ep.xfer_len >= 4 {
+                                raw[3] as i8 as i32
+                            } else {
+                                0
+                            };
+                            mouse::inject_relative(dx, dy, buttons, dz);
+                            HID_MOUSE_EVENTS.fetch_add(1, Ordering::Relaxed);
+                            if !ep.logged_active {
+                                ep.logged_active = true;
+                                serial_println!("[wmos] usb hid active kind=mouse");
+                            }
+                        }
+                        UsbHidKind::None => {}
+                    }
+                }
+                queue_hid_trb(ep, &rt.ctx);
+                break;
+            }
+        }
+    }
+}
+
+/// Returns `(hid_keyboards, hid_mice, kbd_reports, mouse_reports)`.
+pub fn hid_stats() -> (usize, usize, u64, u64) {
+    let (kbds, mice) = info()
+        .map(|i| (i.hid_keyboards, i.hid_mice))
+        .unwrap_or((0, 0));
+    (
+        kbds,
+        mice,
+        HID_KBD_EVENTS.load(Ordering::Relaxed),
+        HID_MOUSE_EVENTS.load(Ordering::Relaxed),
+    )
 }
 
 /// Returns a snapshot of the initialized xHCI host controller and enumerated USB devices.
 pub fn info() -> Option<XhciInfo> {
     let _g = Guard::acquire(&XHCI);
-    unsafe { (*XHCI.inner.get()).clone() }
+    unsafe { (*XHCI.inner.get()).as_ref().map(|rt| rt.info.clone()) }
 }

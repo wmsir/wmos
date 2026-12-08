@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# WMOS v26.0.0 Zero-Root Android Mobile Launcher (Termux + QEMU x86_64 + UEFI OVMF)
+# WMOS v27.0.0 Zero-Root Android Mobile Launcher (Termux + QEMU x86_64 + UEFI OVMF)
 # Boots the REAL WMOS x86_64 kernel image (wmos.img) on retail ARM64/x86_64 Android phones
 # without unlocking the bootloader or rooting the device.
 # In portrait mode (640x960), WMOS automatically detects form_factor=phone and launches iOS 18
@@ -22,7 +22,7 @@ VNC_DISPLAY=":1"
 
 usage() {
     cat <<'EOF'
-WMOS Zero-Root Android Mobile Launcher (v26.0.0)
+WMOS Zero-Root Android Mobile Launcher (v27.0.0)
 Usage: wmos_android_launcher.sh [options]
 
 Options:
@@ -189,7 +189,7 @@ if [[ "${DISPLAY_MODE}" == "x11" ]]; then
     QEMU_ARGS+=(-display "gtk,gl=off")
 else
     echo "=================================================================="
-    echo " WMOS v26.0.0 is booting (profile=${PROFILE}, ${XRES}x${YRES})"
+    echo " WMOS v27.0.0 is booting (profile=${PROFILE}, ${XRES}x${YRES})"
     echo " Open AVNC / RealVNC / bVNC and connect to: 127.0.0.1:5901"
     echo " Serial log: ${WMOS_HOME}/wmos-serial.log"
     echo "=================================================================="

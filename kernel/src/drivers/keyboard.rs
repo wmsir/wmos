@@ -53,6 +53,116 @@ static LEFT_CTRL: AtomicBool = AtomicBool::new(false);
 static LEFT_ALT: AtomicBool = AtomicBool::new(false);
 static CAPS_LOCK: AtomicBool = AtomicBool::new(false);
 static EXTENDED_E0: AtomicBool = AtomicBool::new(false);
+static USB_PREV_KEYS: [core::sync::atomic::AtomicU8; 6] = [
+    core::sync::atomic::AtomicU8::new(0),
+    core::sync::atomic::AtomicU8::new(0),
+    core::sync::atomic::AtomicU8::new(0),
+    core::sync::atomic::AtomicU8::new(0),
+    core::sync::atomic::AtomicU8::new(0),
+    core::sync::atomic::AtomicU8::new(0),
+];
+static USB_KEY_REPORTS: AtomicU64 = AtomicU64::new(0);
+
+/// Decodes a standard 8-byte USB HID Boot Protocol keyboard report (Usage Page 0x07) into [`KeyEvent`]s.
+pub fn inject_usb_hid_report(report: &[u8; 8]) {
+    USB_KEY_REPORTS.fetch_add(1, Ordering::Relaxed);
+    let mods = report[0];
+    let shift = (mods & 0x22) != 0; // Left Shift (0x02) or Right Shift (0x20)
+    let ctrl = (mods & 0x11) != 0; // Left Ctrl (0x01) or Right Ctrl (0x10)
+    let alt = (mods & 0x44) != 0; // Left Alt (0x04) or Right Alt (0x40)
+
+    let mut prev = [0u8; 6];
+    for i in 0..6 {
+        prev[i] = USB_PREV_KEYS[i].load(Ordering::Relaxed);
+    }
+
+    for &usage in &report[2..8] {
+        if usage == 0 || usage == 1 {
+            continue;
+        }
+        if prev.contains(&usage) {
+            continue;
+        }
+        if usage == 0x39 {
+            let cur = CAPS_LOCK.load(Ordering::Relaxed);
+            CAPS_LOCK.store(!cur, Ordering::Relaxed);
+            continue;
+        }
+        if let Some(ev) = usb_usage_to_event(usage, shift, ctrl, alt, CAPS_LOCK.load(Ordering::Relaxed)) {
+            push_event(ev);
+        }
+    }
+
+    for i in 0..6 {
+        USB_PREV_KEYS[i].store(report[2 + i], Ordering::Relaxed);
+    }
+}
+
+/// Returns total USB HID keyboard reports decoded.
+#[inline]
+pub fn usb_report_count() -> u64 {
+    USB_KEY_REPORTS.load(Ordering::Relaxed)
+}
+
+fn usb_usage_to_event(usage: u8, shift: bool, ctrl: bool, alt: bool, caps: bool) -> Option<KeyEvent> {
+    match usage {
+        0x04..=0x1D => {
+            let base = b'a' + (usage - 0x04);
+            if ctrl {
+                Some(KeyEvent::Ctrl(base))
+            } else if shift ^ caps {
+                Some(KeyEvent::Char(base.to_ascii_uppercase()))
+            } else {
+                Some(KeyEvent::Char(base))
+            }
+        }
+        0x1E..=0x27 => {
+            const DIGITS: [u8; 10] = *b"1234567890";
+            const SHIFTS: [u8; 10] = *b"!@#$%^&*()";
+            let i = (usage - 0x1E) as usize;
+            Some(KeyEvent::Char(if shift { SHIFTS[i] } else { DIGITS[i] }))
+        }
+        0x28 => Some(KeyEvent::Enter),
+        0x29 => Some(KeyEvent::Escape),
+        0x2A => Some(KeyEvent::Backspace),
+        0x2B => Some(if alt { KeyEvent::AltTab } else { KeyEvent::Tab }),
+        0x2C => Some(if ctrl { KeyEvent::CtrlSpace } else { KeyEvent::Char(b' ') }),
+        0x2D => Some(KeyEvent::Char(if shift { b'_' } else { b'-' })),
+        0x2E => Some(KeyEvent::Char(if shift { b'+' } else { b'=' })),
+        0x2F => Some(KeyEvent::Char(if shift { b'{' } else { b'[' })),
+        0x30 => Some(KeyEvent::Char(if shift { b'}' } else { b']' })),
+        0x31 | 0x32 => Some(KeyEvent::Char(if shift { b'|' } else { b'\\' })),
+        0x33 => Some(KeyEvent::Char(if shift { b':' } else { b';' })),
+        0x34 => Some(KeyEvent::Char(if shift { b'"' } else { b'\'' })),
+        0x35 => Some(KeyEvent::Char(if shift { b'~' } else { b'`' })),
+        0x36 => Some(KeyEvent::Char(if shift { b'<' } else { b',' })),
+        0x37 => Some(KeyEvent::Char(if shift { b'>' } else { b'.' })),
+        0x38 => Some(KeyEvent::Char(if shift { b'?' } else { b'/' })),
+        0x3A => Some(KeyEvent::F1),
+        0x3B => Some(KeyEvent::F2),
+        0x3C => Some(KeyEvent::F3),
+        0x3D => Some(KeyEvent::F4),
+        0x3E => Some(KeyEvent::F5),
+        0x4A => Some(KeyEvent::Home),
+        0x4C => Some(KeyEvent::Delete),
+        0x4D => Some(KeyEvent::End),
+        0x4F => Some(KeyEvent::Right),
+        0x50 => Some(KeyEvent::Left),
+        0x51 => Some(KeyEvent::Down),
+        0x52 => Some(KeyEvent::Up),
+        0x54 => Some(KeyEvent::Char(b'/')),
+        0x55 => Some(KeyEvent::Char(b'*')),
+        0x56 => Some(KeyEvent::Char(b'-')),
+        0x57 => Some(KeyEvent::Char(b'+')),
+        0x58 => Some(KeyEvent::Enter),
+        0x59..=0x62 => {
+            const KP: [u8; 10] = *b"1234567890";
+            Some(KeyEvent::Char(KP[(usage - 0x59) as usize]))
+        }
+        0x63 => Some(KeyEvent::Char(b'.')),
+        _ => None,
+    }
+}
 
 const NORMAL_MAP: [u8; 89] = [
     0, 0, b'1', b'2', b'3', b'4', b'5', b'6', b'7', b'8', b'9', b'0', b'-', b'=', 0, 0,

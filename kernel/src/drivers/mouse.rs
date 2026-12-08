@@ -22,6 +22,29 @@ static PACKET_BYTE1: AtomicU8 = AtomicU8::new(0);
 static PACKET_BYTE2: AtomicU8 = AtomicU8::new(0);
 static WHEEL_ENABLED: AtomicBool = AtomicBool::new(false);
 static WHEEL_DELTA: AtomicI32 = AtomicI32::new(0);
+static USB_MOUSE_REPORTS: AtomicU64 = AtomicU64::new(0);
+
+/// Injects a relative pointer delta from a USB HID Boot Mouse (`+dy` is downward in screen coordinates).
+pub fn inject_relative(dx: i32, dy: i32, buttons: u8, dz: i32) {
+    USB_MOUSE_REPORTS.fetch_add(1, Ordering::Relaxed);
+    let cur = unpack_state(PACKED_STATE.load(Ordering::Acquire));
+    let max_x = WIDTH.load(Ordering::Relaxed).saturating_sub(1) as i32;
+    let max_y = HEIGHT.load(Ordering::Relaxed).saturating_sub(1) as i32;
+
+    let nx = (cur.x as i32 + dx).clamp(0, max_x) as usize;
+    let ny = (cur.y as i32 + dy).clamp(0, max_y) as usize;
+    PACKED_STATE.store(pack_state(nx, ny, buttons & 0x07), Ordering::Release);
+    if dz != 0 {
+        WHEEL_DELTA.fetch_add(dz, Ordering::Relaxed);
+    }
+    MOUSE_DIRTY.store(true, Ordering::Release);
+}
+
+/// Returns total USB HID mouse reports received.
+#[inline]
+pub fn usb_report_count() -> u64 {
+    USB_MOUSE_REPORTS.load(Ordering::Relaxed)
+}
 
 #[inline]
 fn pack_state(x: usize, y: usize, buttons: u8) -> u64 {

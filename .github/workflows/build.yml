@@ -76,6 +76,8 @@ jobs:
             dist/wmos.vhd
             dist/WMOS-Launcher.apk
             dist/wmos-android-kit.tar.gz
+            dist/wmos-pc-installer-kit.tar.gz
+            dist/wmos_flash_usb.ps1
             dist/SHA256SUMS.txt
 
       - name: Upload CI logs and boot preview
@@ -89,6 +91,8 @@ jobs:
             dist/qemu-uefi.log
             dist/qemu-virtio.log
             dist/qemu-mobile.log
+            dist/qemu-pc-install.log
+            dist/qemu-pc-installed-boot.log
             dist/boot-preview.png
             dist/ipados-preview.png
             dist/ios-preview.png
@@ -109,6 +113,8 @@ jobs:
             dist/wmos.vhd
             dist/WMOS-Launcher.apk
             dist/wmos-android-kit.tar.gz
+            dist/wmos-pc-installer-kit.tar.gz
+            dist/wmos_flash_usb.ps1
             dist/SHA256SUMS.txt
             dist/boot-preview.png
             dist/ipados-preview.png

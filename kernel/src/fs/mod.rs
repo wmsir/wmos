@@ -619,16 +619,16 @@ pub fn init() {
     map.insert(
         String::from("readme.txt"),
         Vec::from(
-            &b"WMOS v26.0.0 Apple Unified Multi-Device OS (macOS Sequoia + iPadOS 18 Stage Manager + iOS 18 Dynamic Island & SpringBoard + Native MP3/ID3 + TinyCC C99 + FFmpeg Ring-3 Plugin + Zero-Root Android Mobile Kit)\n\
+            &b"WMOS v27.0.0 Bare-Metal PC & Apple Unified Multi-Device OS (USB HID xHCI + Realtek/Intel NIC + GPT Disk Installer + macOS Sequoia + iPadOS 18 + iOS 18 + Native MP3/ID3 + TinyCC C99 + FFmpeg Ring-3 Plugin + Zero-Root Android Kit)\n\
                Shortcuts: F1 Spotlight | F2 Device/UI | F3 Theme | F4 Home/Desktop | F5 Launchpad | Alt+Tab\n\
-               Apps: device / mp3 / music / play / codec / cc / gcc / run / js / qq / chrome / ping / telnet / brew / apt / winget.\n"[..],
+               Apps: hwcheck / install / device / mp3 / music / play / codec / cc / gcc / run / js / qq / chrome / ping / telnet.\n"[..],
         ),
     );
     map.insert(
         String::from("motd.txt"),
         Vec::from(
-            &b"Welcome to WMOS v26.0.0 Apple Unified Multi-Device OS (zh_CN.UTF-8 / en_US.UTF-8)!\n\
-               Try: device ipad, device split, device iphone, device island, mp3 play /disk/Media/music.mp3, run /home/wmos/Code/hello.c.\n"[..],
+            &b"Welcome to WMOS v27.0.0 Bare-Metal PC & Apple Unified Multi-Device OS (zh_CN.UTF-8 / en_US.UTF-8)!\n\
+               Try: hwcheck, install list, device ipad, device iphone, mp3 play /disk/Media/music.mp3, run /home/wmos/Code/hello.c.\n"[..],
         ),
     );
     map.insert(
@@ -720,7 +720,8 @@ int main(void) {\n\
     map.insert(
         String::from("home/wmos/Documents/cn_guide.txt"),
         Vec::from(
-            "欢迎使用 WMOS v26.0.0 苹果全形态融合（macOS / iPadOS 18 / iOS 18）、原生 MP3、TinyCC C99 与零信任商用操作系统！\n\
+            "欢迎使用 WMOS v27.0.0 物理 PC 实机安装版 & 苹果全形态融合（macOS / iPadOS 18 / iOS 18）操作系统！\n\
+             - 物理 Windows PC 实机引导与磁盘安装（hwcheck / install）：原生支持 xHCI USB HID 键盘/鼠标实时轮询、Realtek RTL8168/8111/8139 与 Intel e1000/e1000e 有线网卡，支持 GPT+FAT32 EFI 实机安装到 SATA/NVMe 硬盘并独立 UEFI 冷启动！\n\
              - 苹果三形态自适应外壳（device auto|mac|ipad|iphone|split|island|home）：横屏桌面默认 macOS Sequoia，支持一键切换 iPadOS 18 台前调度与 50/50 双屏分屏，竖屏手机设备自动进入 iOS 18 灵动岛 + SpringBoard 桌面小组件 + 多任务卡片切换器，控制中心支持设备形态切换与 Intel HDA 音量滑块！\n\
              - 开箱直放原生 MP3 音乐与全能影音（mp3 / music / play / codec）：内置零插件 minimp3 解码器与纯 Rust ID3v1/v2 歌名/歌手/内嵌封面解析，支持 Intel HDA 连续流式播控、进度拖动与歌单自动切歌；一键安装 FFmpeg 全能插件更可通吃 H.264 High/HEVC/VP9/MKV/WebM/AAC/Opus/WebP！\n\
              - 系统内原生编译运行 C99 程序（cc / gcc / tcc / run）：内置真实 TinyCC 编译器与轻量 WMOS C SDK（/disk/sdk/），可将任意 .c 源码秒级编译为独立 x86_64 ELF64 机器码并运行，存入 /disk/bin/ 后即可作为系统原生命令直接调用（示例位于 /home/wmos/Code/）！\n\
@@ -817,7 +818,7 @@ int main(void) {\n\
     );
     map.insert(
         String::from("etc/os-release"),
-        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"26.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v26.0.0 Apple Unified Multi-Device OS\"\n"[..]),
+        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"27.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v27.0.0 Bare-Metal PC & Apple Unified Multi-Device OS\"\n"[..]),
     );
     map.insert(
         String::from("home/wmos/welcome.txt"),

@@ -2303,7 +2303,7 @@ impl DesktopState {
 
         // Top Sequoia lock screen date & large RTC clock
         let mut date_buf = StackBuf::<40>::new();
-        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v26.0.0", dt.year, dt.month, dt.day);
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v27.0.0", dt.year, dt.month, dt.day);
         self.fb.draw_str_centered_shadowed(
             0,
             h / 7,
@@ -4073,7 +4073,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v26.0.0 (macOS / iPadOS 18 / iOS 18 + MP3 + TinyCC C99)",
+        "OS      : wmos v27.0.0 (Bare-Metal PC + macOS / iPadOS 18 / iOS 18)",
         pal.text_primary,
     );
     y += line_step;

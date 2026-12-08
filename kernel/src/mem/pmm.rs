@@ -168,6 +168,41 @@ pub fn alloc_frame() -> Option<u64> {
     None
 }
 
+/// Allocates `count` physically contiguous 4 KiB frames below 4 GiB (for 32-bit DMA rings).
+pub fn alloc_contiguous_frames(count: usize) -> Option<u64> {
+    if count == 0 || count > 64 {
+        return None;
+    }
+    let mut guard = IrqGuard::acquire(&PMM);
+    let inner = guard.inner_mut();
+    if inner.free_frames < count {
+        return None;
+    }
+    let max_frame = MAX_FRAMES.min((0x1_0000_0000u64 / PAGE_SIZE) as usize);
+    let mut run_start = 0usize;
+    let mut run_len = 0usize;
+    for frame in 256..max_frame {
+        let word = inner.bitmap[frame / 64];
+        let is_used = (word & (1u64 << (frame % 64))) != 0;
+        if !is_used {
+            if run_len == 0 {
+                run_start = frame;
+            }
+            run_len += 1;
+            if run_len == count {
+                for f in run_start..run_start + count {
+                    inner.bitmap[f / 64] |= 1u64 << (f % 64);
+                }
+                inner.free_frames -= count;
+                return Some((run_start as u64) * PAGE_SIZE);
+            }
+        } else {
+            run_len = 0;
+        }
+    }
+    None
+}
+
 /// Frees a previously allocated 4 KiB physical page frame.
 pub fn free_frame(phys: u64) {
     if (phys & (PAGE_SIZE - 1)) != 0 || phys >= MAX_PHYS || phys < MIN_USABLE_PHYS {

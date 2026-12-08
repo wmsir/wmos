@@ -202,7 +202,7 @@ def run_http_server() -> None:
             elif req_path == "/fleet/signage.txt":
                 body = (
                     b"WMOS Smart Kiosk Display\n"
-                    b"Welcome to WMOS v26.0.0 Apple Unified Multi-Device, MP3 & TinyCC C99 Signage!\n"
+                    b"Welcome to WMOS v27.0.0 Bare-Metal PC, Apple Unified & TinyCC C99 Signage!\n"
                     b"macOS Sequoia / iPadOS 18 Stage Manager / iOS 18 Dynamic Island + Zero-Trust online.\n"
                 )
                 hdr = (
@@ -2130,6 +2130,270 @@ do
     fi
 done
 
+echo "=== [6/6] Bare-Metal PC Hardware (USB HID Kbd/Mouse + Realtek RTL8139 + hwcheck) & Real GPT/FAT32 Self-Install to Blank NVMe ==="
+cp dist/wmos.img dist/wmos-pc-src.img
+rm -f dist/nvme-install.img dist/qemu-pc-install.log dist/qemu-pc-installed-boot.log /tmp/wmos-mon.sock
+dd if=/dev/zero bs=1M count=0 seek=64 of=dist/nvme-install.img
+trap 'stop_qemu; rm -f dist/wmos-pc-src.img dist/nvme-install.img' EXIT
+
+qemu-system-x86_64 \
+    -machine q35 \
+    -m 512M \
+    -smp 2 \
+    -bios "${OVMF_CODE}" \
+    -drive "id=pcsrc,file=dist/wmos-pc-src.img,format=raw,if=none" \
+    -device ahci,id=ahci \
+    -device ide-hd,drive=pcsrc,bus=ahci.0 \
+    -drive "id=nvmeinst,file=dist/nvme-install.img,format=raw,if=none" \
+    -device nvme,serial=WMOSINST,drive=nvmeinst \
+    -device qemu-xhci,id=xhci \
+    -device usb-kbd,bus=xhci.0 \
+    -device usb-mouse,bus=xhci.0 \
+    -netdev user,id=rnet0 \
+    -device rtl8139,netdev=rnet0 \
+    -display none \
+    -serial file:dist/qemu-pc-install.log \
+    -monitor unix:/tmp/wmos-mon.sock,server,nowait \
+    -no-reboot \
+    -no-shutdown &
+QEMU_PID=$!
+
+pc_ready=0
+for _ in $(seq 1 80); do
+    if [[ -f dist/qemu-pc-install.log ]] && grep -qF "[wmos] ready" dist/qemu-pc-install.log; then
+        pc_ready=1
+        break
+    fi
+    if ! kill -0 "${QEMU_PID}" 2>/dev/null; then
+        break
+    fi
+    sleep 0.25
+done
+
+if [[ ${pc_ready} -eq 1 ]]; then
+    sleep 0.6
+    python3 - <<'PY'
+import os
+import socket
+import time
+
+sock_path = "/tmp/wmos-mon.sock"
+log_path = "dist/qemu-pc-install.log"
+
+KEYMAP = {
+    " ": "spc",
+    ".": "dot",
+    "-": "minus",
+    "/": "slash",
+    "_": "shift-minus",
+}
+
+def recv_prompt(sock: socket.socket, timeout: float = 2.0) -> bytes:
+    deadline = time.monotonic() + timeout
+    buf = b""
+    while time.monotonic() < deadline:
+        try:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+            if b"(qemu)" in buf:
+                break
+        except OSError:
+            break
+    return buf
+
+def send_mon(sock: socket.socket, cmd: str) -> None:
+    sock.sendall((cmd + "\n").encode("ascii"))
+    recv_prompt(sock, timeout=2.0)
+
+def send_usb_cmd(sock: socket.socket, text: str) -> None:
+    for ch in text:
+        k = KEYMAP.get(ch, ch)
+        send_mon(sock, f"sendkey {k} 25")
+        time.sleep(0.055)
+    send_mon(sock, "sendkey ret 25")
+    time.sleep(0.10)
+
+def wait_marker(marker: str, timeout: float) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if os.path.exists(log_path):
+            with open(log_path, "r", encoding="utf-8", errors="replace") as lf:
+                if marker in lf.read():
+                    return True
+        time.sleep(0.15)
+    return False
+
+if os.path.exists(sock_path):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(2.0)
+        s.connect(sock_path)
+        time.sleep(0.25)
+        recv_prompt(s, timeout=1.0)
+
+        # 1. Exercise live xHCI USB HID Mouse Interrupt IN polling
+        send_mon(s, "mouse_move 24 18")
+        time.sleep(0.15)
+        send_mon(s, "mouse_move -12 10")
+        wait_marker("[wmos] usb hid active kind=mouse", timeout=10.0)
+
+        # 2. Exercise live xHCI USB HID Keyboard Interrupt IN polling + hwcheck
+        send_usb_cmd(s, "hwcheck")
+        wait_marker("[wmos] hwcheck ok score=6/6", timeout=15.0)
+
+        # 3. Verify Realtek RTL8139 wired Ethernet DHCP + ICMP Ping
+        send_usb_cmd(s, "dhcp")
+        wait_marker("[wmos] dhcp ok ip=10.0.2.15", timeout=20.0)
+        send_usb_cmd(s, "ping -c 2 10.0.2.2")
+        wait_marker("[wmos] ping 10.0.2.2 ok", timeout=20.0)
+
+        # 4. Run real bare-metal GPT + FAT32 ESP + OS installer onto blank 64 MiB NVMe SSD
+        send_usb_cmd(s, "install nvme --yes")
+        wait_marker("[wmos] install ok target=nvme", timeout=150.0)
+PY
+fi
+
+stop_qemu
+
+echo "--- Bare-Metal PC Installer serial log (dist/qemu-pc-install.log) ---"
+cat dist/qemu-pc-install.log
+echo "--- end Bare-Metal PC Installer serial log ---"
+if grep -qF "[wmos] PANIC" dist/qemu-pc-install.log || grep -qF "[wmos] EXCEPTION" dist/qemu-pc-install.log; then
+    echo "ERROR: Bare-Metal PC Installer log contains PANIC or EXCEPTION" >&2
+    exit 1
+fi
+for pc_marker in \
+    "[wmos] boot ok (v27.0.0)" \
+    "[wmos] usb hid ok kind=keyboard" \
+    "[wmos] usb hid ok kind=mouse" \
+    "[wmos] rtl8139 ok mac=" \
+    "driver=rtl8139" \
+    "[wmos] usb hid active kind=mouse" \
+    "[wmos] usb hid active kind=keyboard" \
+    "[wmos] hwcheck ok score=6/6 usb_hid=2 nic=rtl8139 disks=2" \
+    "[wmos] dhcp ok ip=10.0.2.15" \
+    "[wmos] ping 10.0.2.2 ok" \
+    "[wmos] install ok target=nvme"
+do
+    if ! grep -qF "${pc_marker}" "dist/qemu-pc-install.log"; then
+        echo "ERROR: Bare-Metal PC Installer log missing marker: ${pc_marker}" >&2
+        exit 1
+    fi
+done
+
+echo "=== [6b/6] Detached Cold-Boot Verification: UEFI OVMF Booting SOLELY from Newly Installed NVMe Disk ==="
+rm -f /tmp/wmos-mon.sock
+qemu-system-x86_64 \
+    -machine q35 \
+    -m 512M \
+    -smp 2 \
+    -bios "${OVMF_CODE}" \
+    -drive "id=nvmeinst,file=dist/nvme-install.img,format=raw,if=none" \
+    -device nvme,serial=WMOSINST,drive=nvmeinst \
+    -netdev user,id=rnet1 \
+    -device rtl8139,netdev=rnet1 \
+    -display none \
+    -serial file:dist/qemu-pc-installed-boot.log \
+    -monitor unix:/tmp/wmos-mon.sock,server,nowait \
+    -no-reboot \
+    -no-shutdown &
+QEMU_PID=$!
+
+inst_ready=0
+for _ in $(seq 1 80); do
+    if [[ -f dist/qemu-pc-installed-boot.log ]] && grep -qF "[wmos] ready" dist/qemu-pc-installed-boot.log; then
+        inst_ready=1
+        break
+    fi
+    if ! kill -0 "${QEMU_PID}" 2>/dev/null; then
+        break
+    fi
+    sleep 0.25
+done
+
+if [[ ${inst_ready} -eq 1 ]]; then
+    sleep 0.5
+    python3 - <<'PY'
+import os
+import socket
+import time
+
+sock_path = "/tmp/wmos-mon.sock"
+log_path = "dist/qemu-pc-installed-boot.log"
+
+KEYMAP = {" ": "spc", ".": "dot", "-": "minus", "/": "slash"}
+
+def recv_prompt(sock: socket.socket, timeout: float = 2.0) -> bytes:
+    deadline = time.monotonic() + timeout
+    buf = b""
+    while time.monotonic() < deadline:
+        try:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+            if b"(qemu)" in buf:
+                break
+        except OSError:
+            break
+    return buf
+
+def send_mon(sock: socket.socket, cmd: str) -> None:
+    sock.sendall((cmd + "\n").encode("ascii"))
+    recv_prompt(sock, timeout=2.0)
+
+def send_cmd(sock: socket.socket, text: str) -> None:
+    for ch in text:
+        send_mon(sock, f"sendkey {KEYMAP.get(ch, ch)} 25")
+        time.sleep(0.05)
+    send_mon(sock, "sendkey ret 25")
+
+if os.path.exists(sock_path):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(2.0)
+        s.connect(sock_path)
+        time.sleep(0.25)
+        recv_prompt(s, timeout=1.0)
+        send_cmd(s, "cat /disk/wmos-installed.txt")
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            if os.path.exists(log_path):
+                with open(log_path, "r", encoding="utf-8", errors="replace") as lf:
+                    if "[wmos] fs cat disk/wmos-installed.txt ok" in lf.read():
+                        break
+            time.sleep(0.15)
+PY
+fi
+
+stop_qemu
+rm -f dist/wmos-pc-src.img dist/nvme-install.img
+trap - EXIT
+
+echo "--- Installed NVMe Cold-Boot serial log (dist/qemu-pc-installed-boot.log) ---"
+cat dist/qemu-pc-installed-boot.log
+echo "--- end Installed NVMe Cold-Boot serial log ---"
+if grep -qF "[wmos] PANIC" dist/qemu-pc-installed-boot.log || grep -qF "[wmos] EXCEPTION" dist/qemu-pc-installed-boot.log; then
+    echo "ERROR: Installed NVMe Cold-Boot log contains PANIC or EXCEPTION" >&2
+    exit 1
+fi
+for inst_marker in \
+    "[wmos] boot ok (v27.0.0)" \
+    "[wmos] ahci ok disks=0" \
+    "[wmos] nvme ok" \
+    "[wmos] disk fat32 ok" \
+    "bus=nvme" \
+    "[wmos] rtl8139 ok mac=" \
+    "[wmos] desktop rendered" \
+    "[wmos] ready" \
+    "[wmos] fs cat disk/wmos-installed.txt ok"
+do
+    if ! grep -qF "${inst_marker}" "dist/qemu-pc-installed-boot.log"; then
+        echo "ERROR: Installed NVMe Cold-Boot log missing marker: ${inst_marker}" >&2
+        exit 1
+    fi
+done
+
 echo "=== Verification Summary ==="
 echo "BIOS log: PASSED (all 43 required markers present, no PANIC/EXCEPTION)"
 echo "UEFI Boot #1 log: PASSED (all 43 + Apple macOS/iPadOS 18 Split View/iOS 18 Dynamic Island + Built-in minimp3/ID3 + TinyCC C99 + FFmpeg Plugin + Ed25519/WebPKI CA + QQ E2EE + xHCI/HDA + 4-Core SMP + TLS 1.3 + QuickJS + Kiosk markers present)"
@@ -2138,6 +2402,7 @@ echo "mtools check: PASSED (::/PERSIST.TXT + nested VFAT LFN ::/projects/commerc
 echo "UEFI Boot #2 (cold reboot + CA persistence + Zero-Trust HMAC :8080 + Python Agent SDK): PASSED (tier=PRO, ca_roots.cfg & FAT32 LFN persisted, 401 deny + HMAC allow verified)"
 echo "UEFI Boot #3 (Cloud/KVM VirtIO-Only, 2-Core SMP, VirtIO-Blk FAT32 + VirtIO-Net DHCP/ICMP, Zero AHCI/e1000): PASSED"
 echo "UEFI Boot #4 (Native Portrait Mobile 640x960 bochs-display -> Auto iOS 18 Dynamic Island + SpringBoard): PASSED"
+echo "UEFI Boot #5 (Bare-Metal PC: Live xHCI USB HID Kbd/Mouse + Realtek RTL8139 DHCP/Ping + hwcheck 6/6 + GPT/FAT32 Self-Install to Blank NVMe -> Detached NVMe UEFI Cold-Boot): PASSED"
 if [[ ! -f dist/boot-preview.png || ! -f dist/kiosk-preview.png || ! -f dist/ipados-preview.png || ! -f dist/ios-preview.png ]]; then
     echo "ERROR: Expected boot-preview.png, kiosk-preview.png, ipados-preview.png, and ios-preview.png to be generated" >&2
     exit 1

@@ -1,6 +1,6 @@
-# WMOS (`v26.0.0`) — Apple Unified Multi-Device (macOS / iPadOS / iOS) Rust OS
+# WMOS (`v27.0.0`) — Bare-Metal PC Installer & Apple Unified Multi-Device (macOS / iPadOS / iOS) Rust OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 多核微内核**苹果全形态融合（macOS Sequoia + iPadOS 18 台前调度与双屏分屏 + iOS 18 灵动岛与 SpringBoard 小组件 + 零 Root 安卓启动器 APK）、原生 MP3 音乐、内置 TinyCC C99 编译器、全能影音插件与企业级零信任商用操作系统**（支持**按物理显示分辨率自动识别手机/平板/桌面形态并热切换（`device auto|mac|ipad|iphone|split|island|home`）**、**零 Root 安卓启动器 `WMOS-Launcher.apk` + `tools/android/wmos_android_launcher.sh` 竖屏 `640×960` 真核启动**、**零插件开箱直放原生 MP3 解码器 `/disk/bin/mp3dec.elf`（`minimp3`）+ 纯 Rust ID3v1/v2 & `APIC` 专辑封面 + Intel HDA 连续分片流式播控（`mp3`/`music`）**、**真实 Fabrice Bellard TinyCC C99 本机编译器 `/disk/bin/tcc.elf` + 轻量自包含 WMOS C99 SDK `/disk/sdk/`（`cc`/`gcc`/`tcc`/`run`）**、**可插拔 Ring-3 FFmpeg 7.1 全能解码插件 `/disk/plugins/wmos_ffdec.elf`**、**纯 Rust `#![no_std]` SHA-512 + RFC 8032 Ed25519、WebPKI 根 CA 信任库、防篡改签名 OTA、`WMOS QQ` 端到端加密与 HMAC-SHA256 `:8080` 零信任控制面**、**PCIe USB 3.0 xHCI、Intel HD Audio/AC97、多进程 POSIX 与工作窃取 SMP、NVMe 1.4/VirtIO 1.0/AHCI/e1000、原生 TLS 1.3、PBKDF2 锁屏、FAT32 LFN、QuickJS ES2023、Chrome 与 4K 壁纸**），提供 `6` 套热插拔 UI 外壳、`12` 款应用商店、`12` 图标 Dock、`4` 套可插拔编解码插件包、`969` 字中文点阵字库与 `150` 条 Shell 命令。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 多核微内核**物理 Windows PC 裸机实机安装（xHCI USB HID 键鼠 + Realtek/Intel 有线网卡 + GPT/FAT32 UEFI 安装器 + Windows 安全 U 盘写盘脚本）、苹果全形态融合（macOS Sequoia + iPadOS 18 台前调度与双屏分屏 + iOS 18 灵动岛与 SpringBoard 小组件 + 零 Root 安卓启动器 APK）、原生 MP3 音乐、内置 TinyCC C99 编译器、全能影音插件与企业级零信任商用操作系统**（支持**旧 Windows PC U 盘启动、硬件自检 `hwcheck` 与真实硬盘安装 `install <nvme|ahci|virtio-blk> --yes` 独立 UEFI 冷启动**、**按物理显示分辨率自动识别手机/平板/桌面形态并热切换（`device auto|mac|ipad|iphone|split|island|home`）**、**零 Root 安卓启动器 `WMOS-Launcher.apk` + `tools/android/wmos_android_launcher.sh` 竖屏 `640×960` 真核启动**、**零插件开箱直放原生 MP3 解码器 `/disk/bin/mp3dec.elf`（`minimp3`）+ 纯 Rust ID3v1/v2 & `APIC` 专辑封面 + Intel HDA 连续分片流式播控（`mp3`/`music`）**、**真实 Fabrice Bellard TinyCC C99 本机编译器 `/disk/bin/tcc.elf` + 轻量自包含 WMOS C99 SDK `/disk/sdk/`（`cc`/`gcc`/`tcc`/`run`）**、**可插拔 Ring-3 FFmpeg 7.1 全能解码插件 `/disk/plugins/wmos_ffdec.elf`**、**纯 Rust `#![no_std]` SHA-512 + RFC 8032 Ed25519、WebPKI 根 CA 信任库、防篡改签名 OTA、`WMOS QQ` 端到端加密与 HMAC-SHA256 `:8080` 零信任控制面**、**PCIe USB 3.0 xHCI、Intel HD Audio/AC97、多进程 POSIX 与工作窃取 SMP、NVMe 1.4/VirtIO 1.0/AHCI、原生 TLS 1.3、PBKDF2 锁屏、FAT32 LFN、QuickJS ES2023、Chrome 与 4K 壁纸**），提供 `6` 套热插拔 UI 外壳、`12` 款应用商店、`12` 图标 Dock、`4` 套可插拔编解码插件包、`972` 字中文点阵字库与 `152` 条 Shell 命令。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -12,6 +12,7 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 - **[docs/DESIGN.md](docs/DESIGN.md)** — 完整系统架构、内存/MMIO 映射、启动时序与串口契约、硬件授权/AI 沙箱/`HTTP :8080`/OTA/Modbus/RTOS WDT/Kiosk/Ring-3 子系统设计、镜像构建及 QEMU 校验体系
 - **[docs/CHANGELOG.md](docs/CHANGELOG.md)** — 版本里程碑与每次变更的代码级追踪记录
+- **[docs/PC_INSTALL_GUIDE.md](docs/PC_INSTALL_GUIDE.md)** — 旧 Windows PC 制作启动 U 盘（`tools/wmos_flash_usb.ps1`）、关闭 Secure Boot、`hwcheck` 体检与实机硬盘安装指南
 - **[docs/ANDROID_GUIDE.md](docs/ANDROID_GUIDE.md)** — 安卓手机零 Root 安装 `WMOS-Launcher.apk` 与竖屏 iOS 18 真核启动指南
 - **[docs/APPLIANCE_AND_SANDBOX.md](docs/APPLIANCE_AND_SANDBOX.md)** — 垂直行业设备 OS 商业授权与 AI Agent 安全沙箱 API / Python SDK 落地指南
 - **[docs/book/README.md](docs/book/README.md)** — 11 章《从零用 Rust 写一个能控物联网与工业设备的 64 位操作系统》实战课程总目录（[第 1 章](docs/book/01-boot-and-ci.md) 至 [第 11 章](docs/book/11-appliance-license-and-ai-sandbox.md)）
@@ -21,9 +22,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v26.0.0`）
+## 核心特性（`v27.0.0`）
 
-- **苹果三形态融合系统（macOS Sequoia / iPadOS 18 / iOS 18）与零 Root 安卓手机启动套件（`v26.0.0` 新增）**：
+- **物理 Windows PC 裸机实机启动与硬盘安装套件（`v27.0.0` 新增）**：
+  - **xHCI USB HID 键盘与鼠标实时驱动（`drivers/xhci.rs`、`keyboard.rs`、`mouse.rs`）**：在原有 xHCI USB 3.0 枚举基础上实现 Boot Protocol HID 键盘与鼠标 Interrupt IN 传输环与主循环实时轮询，让无 PS/2 接口的现代 Windows 台式机与笔记本直接用外接 USB 键盘/鼠标操作 WMOS。
+  - **Realtek + Intel 主板有线网卡全覆盖（`rtl8169.rs`、`rtl8139.rs`、`e1000.rs`、`nic.rs`）**：新增主板最常见的 **Realtek RTL8168/8111/8169/8136/8125** PCIe 千兆网卡与 **RTL8139** 驱动，并将 Intel 驱动扩展至 `e1000e`（I217/I218/I219/82577/82579/I210/I211），插网线即可 `dhcp` 联网、浏览器上网与 QQ 聊天。
+  - **实机硬件体检（`hwcheck`）与真实 GPT+FAT32 UEFI 硬盘安装器（`install`、`kernel/src/installer.rs`）**：终端运行 `hwcheck` 一键检测 CPU/SMP、内存、GOP 显示、SATA/NVMe 硬盘、USB HID 键鼠、有线网卡（并诚实检测 PCI Wi-Fi 边界）与声卡；运行 `install nvme --yes` 或 `install ahci --yes` 直接写入标准 Protective MBR、带 IEEE CRC32 校验的主/备 GPT、UEFI 合规 FAT32 EFI 分区及完整 WMOS 系统与 `/wmos-installed.txt` 回执，拔掉 U 盘即可独立冷启动！
+  - **Windows 安全 U 盘写盘脚本与中文安装指南（`tools/wmos_flash_usb.ps1`、[docs/PC_INSTALL_GUIDE.md](docs/PC_INSTALL_GUIDE.md)）**：严格仅允许 `BusType=USB` 且非系统启动盘的 U 盘写入，内置 GPT/SHA-256 校验、大写 `YES` 确认与回读验证，零风险防止误刷电脑系统盘。
+- **苹果三形态融合系统（macOS Sequoia / iPadOS 18 / iOS 18）与零 Root 安卓手机启动套件（`v26.0.0`）**：
   - **三端形态自动适配与热切换（`gfx/plugin.rs`、`gfx/desktop.rs`、`device` CLI）**：开机根据物理显示尺寸自动切换形态（竖屏 `h > w` 或 `w <= 640` 自动进入 **iOS 18**，平板尺寸自动进入 **iPadOS 18**，桌面宽屏进入 **macOS Sequoia**），支持通过 `device auto|mac|ipad|iphone|split|island|home`、控制中心三态切换栏、设置面板或 `F2` 实时热切换。
   - **iPadOS 18 台前调度与双屏分屏**：左侧 `108px` **台前调度（Stage Manager）** 4 槽毛玻璃最近应用卡片栏、顶栏 `••• 分屏` 胶囊一键触发 50/50 Split View、大尺寸触控悬浮 Dock、电池电量图标与底部 Home 指示条。
   - **iOS 18 灵动岛、SpringBoard 小组件与多任务切换器**：竖屏设备全幅原生渲染（横屏 PC 自动套用居中钛金属 iPhone 16 Pro 边框与快速切换栏）；顶部交互式 **灵动岛（Dynamic Island）** 实时联动音乐播放器显示正在播放的 MP3 曲目与微频谱（点击展开实时播控卡片）；主屏幕提供 2×2 **时钟/SMP 监控小组件** + **Apple Music 正在播放渐变小组件**、4×3 12 应用大图标网格、搜索胶囊、4 槽毛玻璃 Dock、全屏单应用视图与 **多任务卡片切换器**；控制中心同步集成真实 **Intel HDA 主音量滑块**。
@@ -157,12 +163,13 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 ├── android/
 │   └── wmos-launcher/            # 零 Root 安卓启动器 APK 源码工程（com.wmos.launcher + scripts/build-apk.sh）
 ├── tools/
+│   ├── wmos_flash_usb.ps1        # Windows 安全 USB 启动盘写盘脚本（仅限 BusType=USB 非系统盘 + GPT/SHA-256 校验）
 │   ├── android/wmos_android_launcher.sh  # 安卓 Termux + QEMU + UEFI 竖屏真核一键启动脚本
 │   ├── wmos_agent_sdk.py         # 纯标准库 Python 3 AI Agent 沙箱客户端与 --smoke-test 套件
 │   └── wmos_chat_relay.py        # 纯标准库 Python 3 WMOS QQ 局域网 UDP :19999 / 广域网 TCP :19998 中继服务端与 CLI 客户端
 ├── scripts/
-│   ├── build-images.sh           # 构建 Ring-3 ELF、ISO / RAW / QCOW2 / VMDK / VHD、wmos-android-kit.tar.gz 与 SHA256SUMS.txt
-│   └── verify-qemu.sh            # 无头 QEMU 5 阶段验证（BIOS + 4 核/iPadOS/iOS/MP3/TinyCC/FFmpeg + 冷重启 SDK + Cloud VirtIO-Only + 640x960 竖屏移动启动）
+│   ├── build-images.sh           # 构建 Ring-3 ELF、ISO / RAW / QCOW2 / VMDK / VHD、wmos-android-kit.tar.gz、wmos-pc-installer-kit.tar.gz、wmos_flash_usb.ps1 与 SHA256SUMS.txt
+│   └── verify-qemu.sh            # 无头 QEMU 6 阶段验证（BIOS + 4 核/iPadOS/iOS/MP3/TinyCC/FFmpeg + 冷重启 SDK + Cloud VirtIO-Only + 640x960 竖屏移动启动 + 裸机 PC USB HID/RTL8139/GPT 安装与独立 NVMe UEFI 冷启动）
 ├── user/
 │   ├── hello.S                   # Ring-3 x86_64 汇编示例程序（链接打包为 /bin/hello.elf）
 │   ├── proc_test.c               # Ring-3 POSIX pipe/dup/spawn/wait4 多进程验证程序（打包为 /bin/proc_test.elf）
@@ -183,7 +190,8 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
         ├── crypto/               # 纯 Rust 商业密码学套件（SHA-256、HMAC/HKDF/PBKDF2、X25519、ChaCha20-Poly1305、AES-128-GCM、X.509）
         ├── ota/mod.rs            # HTTP + SHA-256 自验签 OTA 下载与落盘引擎
         ├── pkg/mod.rs            # 跨平台包管理器（12 款目录含 FFmpeg 解码插件、Media Player、Chrome 与 QQ，兼容 .app/.desktop/.deb/.dmg/.exe/.msi）
-        ├── shell.rs              # 跨平台 POSIX 终端（codec/play/media/mediainfo/ca/ota/lsusb/audio/spawn/jobs/proctest/lscpu/smp/sched/blktest/curl/https/tls/auth/js/qq/chrome，共 143 条命令）
+        ├── installer.rs          # 裸机 PC 硬件就绪度审计（hwcheck）与真实 GPT+FAT32 UEFI 硬盘安装器（install）
+        ├── shell.rs              # 跨平台 POSIX 终端（hwcheck/install/device/mp3/cc/codec/play/ca/ota/lsusb/audio/spawn/lscpu/smp/blktest/curl/https/tls/auth/js/qq/chrome，共 152 条命令）
         ├── task/mod.rs           # 3 任务 PIT IRQ0 硬件定时器优先级抢占调度器、global_asm! 上下文切换与软件看门狗
         ├── user/                 # Ring-3 POSIX 进程表（proc.rs）、ELF64 加载器（elf.rs）与 QuickJS ES2023 调度（js.rs）
         ├── net/                  # IPv4/ARP/DHCP/RFC-1035 DNS/ICMP/UDP/TCP/RFC 8446 TLS 1.3 (tls.rs)/QQ (chat.rs)/Telnet/HTTP/MQTT/Modbus + httpd :8080
@@ -191,8 +199,8 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
         ├── fs/                   # 统一文件系统（RAMFS 树形目录 + fat32.rs 多层子目录与 VFAT LFN 持久化读写）
         ├── arch/                 # x86_64 多核架构（acpi MADT、apic、smp Per-CPU 无锁运行队列与工作窃取、cpu、io、serial、gdt、pic、pit、rtc、idt、4 层嵌套 syscall）
         ├── mem/                  # 内存管理（pmm 位图、vmm 4 级页表/用户空间+invlpg、heap 128 MiB 全局分配器）
-        ├── drivers/              # 统一商业驱动（pci、block/nic 抽象、ahci、nvme 1.4、virtio 1.0/blk/net、xhci USB 3.0、audio Intel HDA/AC97、e1000、ps2/kbd/mouse）
-        └── gfx/                  # 4K 双缓冲毛玻璃合成器、可插拔编解码插件与全能影音引擎（codec.rs/media.rs/player.rs）、锁屏、WMOS QQ、Chrome、4K 壁纸、Squircle 图标库、955 字中文字库与 12 大应用
+        ├── drivers/              # 统一商业驱动（pci、block/nic 抽象、ahci、nvme 1.4、virtio 1.0/blk/net、xhci USB 3.0+HID、audio Intel HDA/AC97、e1000/e1000e、rtl8169/rtl8139、ps2/kbd/mouse）
+        └── gfx/                  # 4K 双缓冲毛玻璃合成器、苹果三形态 UI（macOS/iPadOS/iOS）、可插拔编解码插件与全能影音引擎、锁屏、WMOS QQ、Chrome、4K 壁纸、Squircle 图标库、972 字中文字库与 12 大应用
 ```
 
 ---
@@ -202,13 +210,15 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 无需配置本地构建环境，直接前往仓库 Releases 页面即可下载已通过 QEMU BIOS/UEFI、SATA 持久化、硬件授权持久化、HTTP `:8080` Python Agent SDK 实时冒烟、Modbus/TCP、SHA-256 OTA、Fleet/Kiosk 与 Ring-3 ELF64 全量验证的正式版本镜像：
 
 - **Releases 页面**：https://github.com/wmsir/wmos/releases
-- **每次 `v*` 标签自动随附 12 项资产**：
+- **每次 `v*` 标签自动随附 14 项资产**：
   - `wmos.iso`（Hybrid BIOS + UEFI 可引导 ISO）
-  - `wmos.img`（64 MiB GPT RAW 磁盘镜像，含 `/bin/`、`/sdk/`、`/plugins/` 与 `/Media/`）
+  - `wmos.img`（64 MiB GPT RAW 磁盘镜像，含 `/bin/`、`/sdk/`、`/plugins/` 与 `/Media/`，可直接写入 U 盘启动旧 Windows PC）
   - `wmos.qcow2` / `wmos.vmdk` / `wmos.vhd`（QEMU / VMware / VirtualBox 磁盘镜像）
+  - `wmos_flash_usb.ps1`（Windows 一键安全 USB 启动盘写盘脚本）
+  - `wmos-pc-installer-kit.tar.gz`（Windows PC 写盘脚本与完整实机安装中文指南套件）
   - `WMOS-Launcher.apk`（Android 8–15 零 Root 启动器签名 APK）
   - `wmos-android-kit.tar.gz`（安卓移动启动脚本、APK 源码与中文指南套件）
-  - `SHA256SUMS.txt`（全部镜像与移动包 SHA-256 校验文件）
+  - `SHA256SUMS.txt`（全部镜像与安装包 SHA-256 校验文件）
   - `boot-preview.png`（UEFI macOS Sequoia 桌面实机截图）
   - `ipados-preview.png`（UEFI iPadOS 18 台前调度 + 双屏分屏实机截图）
   - `ios-preview.png`（UEFI `640×960` 原生竖屏 iOS 18 灵动岛与 SpringBoard 实机截图）

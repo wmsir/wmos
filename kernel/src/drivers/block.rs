@@ -245,12 +245,14 @@ pub fn write_bus_sectors(
 }
 
 /// Reads `count` 512-byte sectors from the active primary block disk.
+#[allow(dead_code)]
 pub fn read_sectors(lba: u64, count: u16, buf: &mut [u8]) -> Result<(), &'static str> {
     let bus = active_disk().ok_or("No active block storage device")?.bus;
     read_bus_sectors(bus, lba, count, buf)
 }
 
 /// Writes `count` 512-byte sectors to the active primary block disk.
+#[allow(dead_code)]
 pub fn write_sectors(lba: u64, count: u16, buf: &[u8]) -> Result<(), &'static str> {
     let bus = active_disk().ok_or("No active block storage device")?.bus;
     write_bus_sectors(bus, lba, count, buf)

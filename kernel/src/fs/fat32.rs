@@ -25,6 +25,7 @@ pub struct FatFileRecord {
 
 /// Mounted FAT32 partition metadata, file index, and directory index.
 pub struct Fat32Volume {
+    pub bus: block::BlockBus,
     pub sectors_per_cluster: u64,
     pub fat_start_lba: u64,
     pub data_start_lba: u64,
@@ -41,9 +42,9 @@ fn cluster_to_lba(data_start_lba: u64, sectors_per_cluster: u64, cluster: u32) -
     data_start_lba + ((cluster as u64 - 2) * sectors_per_cluster)
 }
 
-fn find_fat32_partition_lba() -> Option<u64> {
+fn find_fat32_partition_lba(bus: block::BlockBus) -> Option<u64> {
     let mut sector = [0u8; 512];
-    block::read_sectors(1, 1, &mut sector).ok()?;
+    block::read_bus_sectors(bus, 1, 1, &mut sector).ok()?;
 
     if &sector[0..8] == b"EFI PART" {
         let part_lba = u64::from_le_bytes([
@@ -61,7 +62,7 @@ fn find_fat32_partition_lba() -> Option<u64> {
             for idx in 0..max_entries {
                 let sec = part_lba + (idx / per_sector) as u64;
                 if sec != cur_sec {
-                    block::read_sectors(sec, 1, &mut sector).ok()?;
+                    block::read_bus_sectors(bus, sec, 1, &mut sector).ok()?;
                     cur_sec = sec;
                 }
                 let off = (idx % per_sector) * entry_size;
@@ -84,7 +85,7 @@ fn find_fat32_partition_lba() -> Option<u64> {
         }
     }
 
-    block::read_sectors(0, 1, &mut sector).ok()?;
+    block::read_bus_sectors(bus, 0, 1, &mut sector).ok()?;
     if sector[510] == 0x55 && sector[511] == 0xAA && &sector[82..87] == b"FAT32" {
         return Some(0);
     }
@@ -92,13 +93,13 @@ fn find_fat32_partition_lba() -> Option<u64> {
     None
 }
 
-fn next_cluster(fat_start_lba: u64, cluster: u32) -> Option<u32> {
+fn next_cluster(bus: block::BlockBus, fat_start_lba: u64, cluster: u32) -> Option<u32> {
     let fat_offset = (cluster as u64) * 4;
     let fat_sector = fat_start_lba + (fat_offset / 512);
     let ent_offset = (fat_offset % 512) as usize;
 
     let mut sec = [0u8; 512];
-    block::read_sectors(fat_sector, 1, &mut sec).ok()?;
+    block::read_bus_sectors(bus, fat_sector, 1, &mut sec).ok()?;
     let val = u32::from_le_bytes([
         sec[ent_offset],
         sec[ent_offset + 1],
@@ -125,7 +126,7 @@ fn set_fat_entry(vol: &Fat32Volume, cluster: u32, val: u32) -> Result<(), &'stat
 
     for fat_idx in 0..vol.num_fats {
         let sec_lba = vol.fat_start_lba + fat_idx * vol.sectors_per_fat + rel_sector;
-        block::read_sectors(sec_lba, 1, &mut sec)?;
+        block::read_bus_sectors(vol.bus, sec_lba, 1, &mut sec)?;
         let existing = u32::from_le_bytes([
             sec[ent_off],
             sec[ent_off + 1],
@@ -135,7 +136,7 @@ fn set_fat_entry(vol: &Fat32Volume, cluster: u32, val: u32) -> Result<(), &'stat
         let updated = (existing & 0xF000_0000) | (val & 0x0FFF_FFFF);
         let bytes = updated.to_le_bytes();
         sec[ent_off..ent_off + 4].copy_from_slice(&bytes);
-        block::write_sectors(sec_lba, 1, &sec)?;
+        block::write_bus_sectors(vol.bus, sec_lba, 1, &sec)?;
     }
 
     Ok(())
@@ -147,7 +148,7 @@ fn free_chain(vol: &Fat32Volume, start_cluster: u32) -> Result<(), &'static str>
         if cluster < 2 || cluster >= vol.total_clusters.saturating_add(2) {
             break;
         }
-        let next = next_cluster(vol.fat_start_lba, cluster);
+        let next = next_cluster(vol.bus, vol.fat_start_lba, cluster);
         set_fat_entry(vol, cluster, 0)?;
         match next {
             Some(nc) => cluster = nc,
@@ -157,9 +158,9 @@ fn free_chain(vol: &Fat32Volume, start_cluster: u32) -> Result<(), &'static str>
     Ok(())
 }
 
-fn alloc_chain(vol: &Fat32Volume, num_clusters: usize) -> Result<u32, &'static str> {
+fn alloc_chain_vec(vol: &Fat32Volume, num_clusters: usize) -> Result<Vec<u32>, &'static str> {
     if num_clusters == 0 {
-        return Ok(0);
+        return Ok(Vec::new());
     }
 
     let max_cluster = vol.total_clusters.saturating_add(2);
@@ -175,7 +176,7 @@ fn alloc_chain(vol: &Fat32Volume, num_clusters: usize) -> Result<u32, &'static s
         let ent_off = (fat_offset % 512) as usize;
 
         if rel_sec != loaded_sec {
-            block::read_sectors(vol.fat_start_lba + rel_sec, 1, &mut sec)?;
+            block::read_bus_sectors(vol.bus, vol.fat_start_lba + rel_sec, 1, &mut sec)?;
             loaded_sec = rel_sec;
         }
 
@@ -196,24 +197,59 @@ fn alloc_chain(vol: &Fat32Volume, num_clusters: usize) -> Result<u32, &'static s
         return Err("FAT32 disk full");
     }
 
-    for i in 0..found.len() {
-        let next_val = if i + 1 < found.len() {
-            found[i + 1]
-        } else {
-            FAT_EOC
-        };
-        if let Err(e) = set_fat_entry(vol, found[i], next_val) {
-            for &written in &found[..i] {
-                let _ = set_fat_entry(vol, written, 0);
-            }
-            return Err(e);
+    // Batch FAT entry updates by FAT sector (up to 128 clusters per sector write) for fast multi-MiB writes.
+    let mut idx = 0usize;
+    while idx < found.len() {
+        let rel_sec = ((found[idx] as u64) * 4) / 512;
+        let mut end = idx + 1;
+        while end < found.len() && (((found[end] as u64) * 4) / 512) == rel_sec {
+            end += 1;
         }
+        for fat_idx in 0..vol.num_fats {
+            let sec_lba = vol.fat_start_lba + fat_idx * vol.sectors_per_fat + rel_sec;
+            if let Err(e) = block::read_bus_sectors(vol.bus, sec_lba, 1, &mut sec) {
+                for &written in &found[..idx] {
+                    let _ = set_fat_entry(vol, written, 0);
+                }
+                return Err(e);
+            }
+            for j in idx..end {
+                let ent_off = (((found[j] as u64) * 4) % 512) as usize;
+                let next_val = if j + 1 < found.len() {
+                    found[j + 1]
+                } else {
+                    FAT_EOC
+                };
+                let existing = u32::from_le_bytes([
+                    sec[ent_off],
+                    sec[ent_off + 1],
+                    sec[ent_off + 2],
+                    sec[ent_off + 3],
+                ]);
+                let updated = (existing & 0xF000_0000) | (next_val & 0x0FFF_FFFF);
+                sec[ent_off..ent_off + 4].copy_from_slice(&updated.to_le_bytes());
+            }
+            if let Err(e) = block::write_bus_sectors(vol.bus, sec_lba, 1, &sec) {
+                for &written in &found[..idx] {
+                    let _ = set_fat_entry(vol, written, 0);
+                }
+                return Err(e);
+            }
+        }
+        crate::task::wdt_kick();
+        idx = end;
     }
 
-    Ok(found[0])
+    Ok(found)
+}
+
+fn alloc_chain(vol: &Fat32Volume, num_clusters: usize) -> Result<u32, &'static str> {
+    let found = alloc_chain_vec(vol, num_clusters)?;
+    Ok(found.first().copied().unwrap_or(0))
 }
 
 fn read_chain(
+    bus: block::BlockBus,
     fat_start_lba: u64,
     data_start_lba: u64,
     sectors_per_cluster: u64,
@@ -246,7 +282,7 @@ fn read_chain(
         let sec_lba = fat_start_lba + (fat_offset / 512);
         let ent_offset = (fat_offset % 512) as usize;
         if sec_lba != cached_fat_sec {
-            block::read_sectors(sec_lba, 1, &mut fat_sec).ok()?;
+            block::read_bus_sectors(bus, sec_lba, 1, &mut fat_sec).ok()?;
             cached_fat_sec = sec_lba;
         }
         let val = u32::from_le_bytes([
@@ -295,7 +331,7 @@ fn read_chain(
         let lba = cluster_to_lba(data_start_lba, sectors_per_cluster, c);
         let run_sectors = (run_len as u64) * sectors_per_cluster;
         let run_bytes = run_len * cluster_bytes;
-        block::read_sectors(lba, run_sectors as u16, &mut run_buf[..run_bytes]).ok()?;
+        block::read_bus_sectors(bus, lba, run_sectors as u16, &mut run_buf[..run_bytes]).ok()?;
 
         let need = (max_bytes - out.len()).min(run_bytes);
         out.extend_from_slice(&run_buf[..need]);
@@ -563,6 +599,7 @@ fn build_lfn_entries(name: &str, short: &[u8; 11]) -> Vec<[u8; 32]> {
 }
 
 fn walk_dir(
+    bus: block::BlockBus,
     fat_start_lba: u64,
     data_start_lba: u64,
     sectors_per_cluster: u64,
@@ -577,6 +614,7 @@ fn walk_dir(
     }
 
     let Some(dir_data) = read_chain(
+        bus,
         fat_start_lba,
         data_start_lba,
         sectors_per_cluster,
@@ -650,6 +688,7 @@ fn walk_dir(
             if start_cluster >= 2 {
                 dirs.push(full_path.clone());
                 walk_dir(
+                    bus,
                     fat_start_lba,
                     data_start_lba,
                     sectors_per_cluster,
@@ -706,7 +745,7 @@ fn scan_dir(vol: &Fat32Volume, dir_cluster: u32, name: &str) -> Result<DirScan, 
         };
         last_cluster = c;
         let base_lba = cluster_to_lba(vol.data_start_lba, vol.sectors_per_cluster, c);
-        block::read_sectors(base_lba, vol.sectors_per_cluster as u16, &mut cbuf)?;
+        block::read_bus_sectors(vol.bus, base_lba, vol.sectors_per_cluster as u16, &mut cbuf)?;
 
         for (idx, ent) in cbuf.chunks_exact(32).enumerate() {
             let byte_off = idx * 32;
@@ -790,7 +829,7 @@ fn scan_dir(vol: &Fat32Volume, dir_cluster: u32, name: &str) -> Result<DirScan, 
             }
         }
 
-        cluster = next_cluster(vol.fat_start_lba, c);
+        cluster = next_cluster(vol.bus, vol.fat_start_lba, c);
     }
 
     Ok(DirScan {
@@ -834,7 +873,7 @@ fn find_or_alloc_dir_slots(
     }
     let zero_cluster = vec![0u8; cluster_bytes];
     let new_lba = cluster_to_lba(vol.data_start_lba, vol.sectors_per_cluster, new_dir_cluster);
-    if let Err(e) = block::write_sectors(new_lba, vol.sectors_per_cluster as u16, &zero_cluster) {
+    if let Err(e) = block::write_bus_sectors(vol.bus, new_lba, vol.sectors_per_cluster as u16, &zero_cluster) {
         let _ = free_chain(vol, new_dir_cluster);
         return Err(e);
     }
@@ -848,11 +887,16 @@ fn find_or_alloc_dir_slots(
     Ok(out)
 }
 
-fn write_dir_entry_slot(sector_lba: u64, in_sec_off: usize, entry: &[u8; 32]) -> Result<(), &'static str> {
+fn write_dir_entry_slot(
+    bus: block::BlockBus,
+    sector_lba: u64,
+    in_sec_off: usize,
+    entry: &[u8; 32],
+) -> Result<(), &'static str> {
     let mut sec = [0u8; 512];
-    block::read_sectors(sector_lba, 1, &mut sec)?;
+    block::read_bus_sectors(bus, sector_lba, 1, &mut sec)?;
     sec[in_sec_off..in_sec_off + 32].copy_from_slice(entry);
-    block::write_sectors(sector_lba, 1, &sec)
+    block::write_bus_sectors(bus, sector_lba, 1, &sec)
 }
 
 fn make_entry_bytes(short: &[u8; 11], attr: u8, nt_flags: u8, first_cluster: u32, size: u32) -> [u8; 32] {
@@ -905,7 +949,7 @@ fn ensure_child_dir(vol: &Fat32Volume, parent_cluster: u32, name: &str) -> Resul
     cbuf[32..64].copy_from_slice(&make_entry_bytes(&dotdot_short, 0x10, 0, parent_ref, 0));
 
     let new_lba = cluster_to_lba(vol.data_start_lba, vol.sectors_per_cluster, new_cluster);
-    if let Err(e) = block::write_sectors(new_lba, vol.sectors_per_cluster as u16, &cbuf) {
+    if let Err(e) = block::write_bus_sectors(vol.bus, new_lba, vol.sectors_per_cluster as u16, &cbuf) {
         let _ = free_chain(vol, new_cluster);
         return Err(e);
     }
@@ -920,11 +964,11 @@ fn ensure_child_dir(vol: &Fat32Volume, parent_cluster: u32, name: &str) -> Resul
     };
 
     for (i, lfn_ent) in lfn_entries.iter().enumerate() {
-        write_dir_entry_slot(slots[i].0, slots[i].1, lfn_ent)?;
+        write_dir_entry_slot(vol.bus, slots[i].0, slots[i].1, lfn_ent)?;
     }
     let dir_ent = make_entry_bytes(&short_name, 0x10, nt_flags, new_cluster, 0);
     let last = slots[lfn_entries.len()];
-    write_dir_entry_slot(last.0, last.1, &dir_ent)?;
+    write_dir_entry_slot(vol.bus, last.0, last.1, &dir_ent)?;
     Ok(new_cluster)
 }
 
@@ -945,6 +989,7 @@ fn refresh_index(vol: &mut Fat32Volume) {
     vol.files.clear();
     vol.dirs.clear();
     walk_dir(
+        vol.bus,
         vol.fat_start_lba,
         vol.data_start_lba,
         vol.sectors_per_cluster,
@@ -958,15 +1003,17 @@ fn refresh_index(vol: &mut Fat32Volume) {
     vol.dirs.sort();
 }
 
-/// Scans the attached AHCI SATA disk for a GPT EFI/FAT32 partition and indexes all files.
+/// Scans the active primary disk for a GPT EFI/FAT32 partition and indexes all files.
 pub fn scan_disk() -> Option<Fat32Volume> {
-    if block::active_disk().is_none() {
-        return None;
-    }
+    let bus = block::active_disk()?.bus;
+    scan_bus(bus)
+}
 
-    let part_lba = find_fat32_partition_lba()?;
+/// Scans a specific storage bus (`ahci`, `nvme`, or `virtio-blk`) for a GPT EFI/FAT32 partition.
+pub fn scan_bus(bus: block::BlockBus) -> Option<Fat32Volume> {
+    let part_lba = find_fat32_partition_lba(bus)?;
     let mut bpb = [0u8; 512];
-    block::read_sectors(part_lba, 1, &mut bpb).ok()?;
+    block::read_bus_sectors(bus, part_lba, 1, &mut bpb).ok()?;
 
     let bytes_per_sector = u16::from_le_bytes([bpb[11], bpb[12]]) as u64;
     let sectors_per_cluster = bpb[13] as u64;
@@ -1004,6 +1051,7 @@ pub fn scan_disk() -> Option<Fat32Volume> {
     }
 
     let mut vol = Fat32Volume {
+        bus,
         sectors_per_cluster,
         fat_start_lba,
         data_start_lba,
@@ -1019,8 +1067,21 @@ pub fn scan_disk() -> Option<Fat32Volume> {
     Some(vol)
 }
 
-/// Reads a FAT32 file cluster chain from raw volume parameters without requiring a lock on `Fat32Volume`.
+/// Reads a FAT32 file cluster chain from raw volume parameters on the active disk.
 pub fn read_file_region(
+    fat_start_lba: u64,
+    data_start_lba: u64,
+    sectors_per_cluster: u64,
+    start_cluster: u32,
+    size: usize,
+) -> Option<Vec<u8>> {
+    let bus = block::active_disk()?.bus;
+    read_file_region_on(bus, fat_start_lba, data_start_lba, sectors_per_cluster, start_cluster, size)
+}
+
+/// Reads a FAT32 file cluster chain from raw volume parameters on a specific block bus.
+pub fn read_file_region_on(
+    bus: block::BlockBus,
     fat_start_lba: u64,
     data_start_lba: u64,
     sectors_per_cluster: u64,
@@ -1032,6 +1093,7 @@ pub fn read_file_region(
     }
     let limit = size.min(MAX_READ_BYTES);
     read_chain(
+        bus,
         fat_start_lba,
         data_start_lba,
         sectors_per_cluster,
@@ -1043,7 +1105,8 @@ pub fn read_file_region(
 
 /// Reads the contents of an indexed FAT32 file from disk via block DMA.
 pub fn read_file(vol: &Fat32Volume, rec: &FatFileRecord) -> Option<Vec<u8>> {
-    read_file_region(
+    read_file_region_on(
+        vol.bus,
         vol.fat_start_lba,
         vol.data_start_lba,
         vol.sectors_per_cluster,
@@ -1103,31 +1166,43 @@ pub fn write_path(vol: &mut Fat32Volume, rel_path: &str, data: &[u8]) -> Result<
     let cluster_bytes = (vol.sectors_per_cluster as usize) * 512;
     let first_cluster = if !data.is_empty() {
         let clusters_needed = data.len().div_ceil(cluster_bytes);
-        let head = alloc_chain(vol, clusters_needed)?;
+        let chain = alloc_chain_vec(vol, clusters_needed)?;
+        let head = chain[0];
 
-        let mut cur = Some(head);
+        // Coalesce contiguous clusters up to 64 sectors (32 KiB) per bus write to cut DMA flush overhead.
+        let max_run_clusters = (64u64 / vol.sectors_per_cluster).max(1) as usize;
+        let mut run_buf = vec![0u8; max_run_clusters * cluster_bytes];
+        let mut ci = 0usize;
         let mut offset = 0usize;
-        let mut cbuf = vec![0u8; cluster_bytes];
 
-        while offset < data.len() {
-            let Some(c) = cur else {
-                let _ = free_chain(vol, head);
-                return Err("Corrupt allocated cluster chain");
-            };
-            cbuf.fill(0);
-            let take = (data.len() - offset).min(cluster_bytes);
-            cbuf[..take].copy_from_slice(&data[offset..offset + take]);
+        while ci < chain.len() {
+            let start_c = chain[ci];
+            let mut run_len = 1usize;
+            while ci + run_len < chain.len()
+                && run_len < max_run_clusters
+                && chain[ci + run_len] == start_c + (run_len as u32)
+            {
+                run_len += 1;
+            }
+            let run_bytes = run_len * cluster_bytes;
+            let take = (data.len() - offset).min(run_bytes);
+            run_buf[..take].copy_from_slice(&data[offset..offset + take]);
+            if take < run_bytes {
+                run_buf[take..run_bytes].fill(0);
+            }
 
-            let lba = cluster_to_lba(vol.data_start_lba, vol.sectors_per_cluster, c);
-            if let Err(e) = block::write_sectors(lba, vol.sectors_per_cluster as u16, &cbuf) {
+            let lba = cluster_to_lba(vol.data_start_lba, vol.sectors_per_cluster, start_c);
+            let run_sectors = (run_len as u64) * vol.sectors_per_cluster;
+            if let Err(e) =
+                block::write_bus_sectors(vol.bus, lba, run_sectors as u16, &run_buf[..run_bytes])
+            {
                 let _ = free_chain(vol, head);
                 return Err(e);
             }
 
-            offset += take;
-            if offset < data.len() {
-                cur = next_cluster(vol.fat_start_lba, c);
-            }
+            crate::task::wdt_kick();
+            ci += run_len;
+            offset = offset.saturating_add(take);
         }
         head
     } else {
@@ -1136,7 +1211,7 @@ pub fn write_path(vol: &mut Fat32Volume, rel_path: &str, data: &[u8]) -> Result<
 
     if let Some(m) = scan.matched {
         let mut sec = [0u8; 512];
-        block::read_sectors(m.sector_lba, 1, &mut sec)?;
+        block::read_bus_sectors(vol.bus, m.sector_lba, 1, &mut sec)?;
         let ent = &mut sec[m.in_sec_off..m.in_sec_off + 32];
         let hi = ((first_cluster >> 16) as u16).to_le_bytes();
         let lo = ((first_cluster & 0xFFFF) as u16).to_le_bytes();
@@ -1144,7 +1219,7 @@ pub fn write_path(vol: &mut Fat32Volume, rel_path: &str, data: &[u8]) -> Result<
         ent[20..22].copy_from_slice(&hi);
         ent[26..28].copy_from_slice(&lo);
         ent[28..32].copy_from_slice(&sz);
-        if let Err(e) = block::write_sectors(m.sector_lba, 1, &sec) {
+        if let Err(e) = block::write_bus_sectors(vol.bus, m.sector_lba, 1, &sec) {
             if first_cluster >= 2 {
                 let _ = free_chain(vol, first_cluster);
             }
@@ -1172,7 +1247,7 @@ pub fn write_path(vol: &mut Fat32Volume, rel_path: &str, data: &[u8]) -> Result<
             }
         };
         for (i, lfn_ent) in lfn_entries.iter().enumerate() {
-            if let Err(e) = write_dir_entry_slot(slots[i].0, slots[i].1, lfn_ent) {
+            if let Err(e) = write_dir_entry_slot(vol.bus, slots[i].0, slots[i].1, lfn_ent) {
                 if first_cluster >= 2 {
                     let _ = free_chain(vol, first_cluster);
                 }
@@ -1181,7 +1256,7 @@ pub fn write_path(vol: &mut Fat32Volume, rel_path: &str, data: &[u8]) -> Result<
         }
         let ent = make_entry_bytes(&short_name, 0x20, nt_flags, first_cluster, data.len() as u32);
         let target = slots[lfn_entries.len()];
-        if let Err(e) = write_dir_entry_slot(target.0, target.1, &ent) {
+        if let Err(e) = write_dir_entry_slot(vol.bus, target.0, target.1, &ent) {
             if first_cluster >= 2 {
                 let _ = free_chain(vol, first_cluster);
             }
@@ -1211,15 +1286,15 @@ pub fn delete_path(vol: &mut Fat32Volume, rel_path: &str) -> Result<(), &'static
 
     for (lsec, loff) in &m.lfn_slots {
         let mut sec = [0u8; 512];
-        block::read_sectors(*lsec, 1, &mut sec)?;
+        block::read_bus_sectors(vol.bus, *lsec, 1, &mut sec)?;
         sec[*loff] = 0xE5;
-        block::write_sectors(*lsec, 1, &sec)?;
+        block::write_bus_sectors(vol.bus, *lsec, 1, &sec)?;
     }
 
     let mut sec = [0u8; 512];
-    block::read_sectors(m.sector_lba, 1, &mut sec)?;
+    block::read_bus_sectors(vol.bus, m.sector_lba, 1, &mut sec)?;
     sec[m.in_sec_off] = 0xE5;
-    block::write_sectors(m.sector_lba, 1, &sec)?;
+    block::write_bus_sectors(vol.bus, m.sector_lba, 1, &sec)?;
 
     if m.start_cluster >= 2 {
         free_chain(vol, m.start_cluster)?;

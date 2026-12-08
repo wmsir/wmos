@@ -10,6 +10,7 @@ mod crypto;
 mod drivers;
 mod fs;
 mod gfx;
+mod installer;
 mod iot;
 pub mod license;
 mod mem;
@@ -67,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v26.0.0)");
+    serial_println!("[wmos] boot ok (v27.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -274,6 +275,28 @@ pub extern "C" fn kmain() -> ! {
                     nic.info.mac[5]
                 );
             }
+            drivers::nic::NicKind::Rtl8169 => {
+                serial_println!(
+                    "[wmos] rtl8169 ok mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                    nic.info.mac[0],
+                    nic.info.mac[1],
+                    nic.info.mac[2],
+                    nic.info.mac[3],
+                    nic.info.mac[4],
+                    nic.info.mac[5]
+                );
+            }
+            drivers::nic::NicKind::Rtl8139 => {
+                serial_println!(
+                    "[wmos] rtl8139 ok mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                    nic.info.mac[0],
+                    nic.info.mac[1],
+                    nic.info.mac[2],
+                    nic.info.mac[3],
+                    nic.info.mac[4],
+                    nic.info.mac[5]
+                );
+            }
             drivers::nic::NicKind::VirtioNet => {
                 serial_println!(
                     "[wmos] virtio-net ok mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
@@ -386,6 +409,7 @@ pub extern "C" fn kmain() -> ! {
 
     let mut last_ui_tick = arch::pit::ticks();
     loop {
+        drivers::xhci::poll_hid();
         if net::is_up() {
             net::poll();
         }
