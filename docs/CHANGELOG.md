@@ -22,7 +22,7 @@
 
 - **变更类型**：`feat` / `ui` / `mobile` / `ci` / `docs`
 - **改动文件**：
-  - 苹果三形态统一外壳（macOS Sequoia / iPadOS 18 台前调度 / iOS 18 灵动岛与 SpringBoard）：`kernel/src/gfx/plugin.rs`、`kernel/src/gfx/desktop.rs`、`kernel/src/gfx/player.rs`、`kernel/src/gfx/apps.rs`、`kernel/src/gfx/font_cjk.rs`（`967` 字模）
+  - 苹果三形态统一外壳（macOS Sequoia / iPadOS 18 台前调度 / iOS 18 灵动岛与 SpringBoard）：`kernel/src/gfx/plugin.rs`、`kernel/src/gfx/desktop.rs`、`kernel/src/gfx/player.rs`、`kernel/src/gfx/apps.rs`、`kernel/src/gfx/font_cjk.rs`（`969` 字模）
   - `device` 多形态 CLI 与版本同步：`kernel/src/shell.rs`（`150` 条命令、`sw_vers` `26.0.0` / `26M2600`）、`kernel/src/main.rs`、`kernel/src/arch/syscall.rs`、`kernel/src/fs/mod.rs`、`kernel/src/gfx/{kiosk,codec}.rs`、`kernel/src/net/httpd.rs`、`user/wmos_qjs.c`、`tools/wmos_agent_sdk.py`
   - 零 Root 安卓启动器 APK 工程与 Termux/QEMU 移动启动套件：`android/wmos-launcher/{AndroidManifest.xml,build.gradle,src/com/wmos/launcher/MainActivity.java,res/**,scripts/build-apk.sh}`、`tools/android/wmos_android_launcher.sh`、`docs/ANDROID_GUIDE.md`
   - CI APK 签名构建、5 阶段 QEMU（含 `640×960` `bochs-display` 原生竖屏移动启动）校验与文档同步：`.github/workflows/build.yml`、`scripts/build-images.sh`、`scripts/verify-qemu.sh`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
@@ -32,7 +32,8 @@
   - **零 Root 安卓手机启动器 APK 与移动脚本套件（`android/wmos-launcher/`、`tools/android/wmos_android_launcher.sh`、`docs/ANDROID_GUIDE.md`）**：新增零外部依赖原生 Android 应用 `com.wmos.launcher`（`minSdk 26`/`targetSdk 34`），支持选择 `iPhone`/`iPad`/`Mac` 形态与内存/核数、通过 `DownloadManager` 拉取最新 `wmos.img`、调用 Termux `RUN_COMMAND` 一键拉起真实 `wmos.img` 并桥接 VNC/Termux:X11；CI 使用 Android SDK `aapt2`/`javac`/`d8`/`zipalign`/`apksigner` 直接产出签名版 `WMOS-Launcher.apk` 并打包 `wmos-android-kit.tar.gz`。
   - **5 阶段 QEMU CI 校验（`build.yml`、`verify-qemu.sh`）**：UEFI Boot #1 实测 `device ipad`/`device split`（自动最小化其余非分屏窗口并防台前调度重复显示）抓取 `ipados-preview.png` 并实测 `device iphone`/`device island` 展开灵动岛；新增 `[5/5]` `640×960` `bochs-display` 线性 BAR0 原生竖屏移动启动验证，端到端断言 `device form_factor=phone display=640x960 auto_ui=ios` 并抓取原生竖屏 `ios-preview.png`（Release 资产增至 `12` 项）。
 - **验证结果**：
-  - 本地 `tools/gen_cjk_font.ps1`（`967` 字模）+ `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；所有 `.sh` 文件纯 LF（0 `\r`）；等待 GitHub Actions 5 阶段 CI 与真机 4 图视觉审查回填 Run 链接。
+  - 本地 `tools/gen_cjk_font.ps1`（`969` 字模）+ `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；所有 `.sh` 文件纯 LF（`SH_CR_TOTAL=0`）；`verify-qemu.sh` 全 6 个内嵌 Python 块 `ast.parse` 通过。
+  - GitHub Actions `main` 分支 5 阶段 CI（[Run #47958205332](https://github.com/wmsir/wmos/actions/runs/47958205332)）全绿通过（含 `WMOS-Launcher.apk` 签名构建与 `640×960` `bochs-display` 原生竖屏移动引导），全套 4 张真机截图（`boot-preview.png`、`ipados-preview.png`、`ios-preview.png`、`kiosk-preview.png`）均通过独立像素级视觉复审（`VERDICT: SHIP`，零视觉缺陷），并自动发布 `WMOS v26.0.0` GitHub Release（12 项资产）。
 
 ---
 
