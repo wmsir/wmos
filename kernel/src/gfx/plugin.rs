@@ -709,11 +709,11 @@ impl UiShellPlugin for MacOsPlugin {
 // ============================================================================
 
 fn ipados_stage_apps(ctx: &UiChromeContext<'_>) -> [usize; 4] {
-    let mut out = [2usize, 9, 10, 11];
+    let mut out = [9usize, 6, 2, 10];
     let mut n = 0usize;
-    // Prefer open/minimized non-active apps in most-recently-used order
+    // Prefer off-stage (minimized/shelved) apps first so Stage Manager never duplicates on-stage Split View apps
     for &idx in ctx.z_order.iter().rev() {
-        if idx != ctx.active_idx && (ctx.open_mask[idx] || ctx.min_mask[idx]) {
+        if !ctx.open_mask[idx] && ctx.min_mask[idx] {
             out[n] = idx;
             n += 1;
             if n == 4 {
@@ -721,9 +721,9 @@ fn ipados_stage_apps(ctx: &UiChromeContext<'_>) -> [usize; 4] {
             }
         }
     }
-    const FALLBACK: [usize; 6] = [11, 9, 10, 2, 1, 7];
+    const FALLBACK: [usize; 8] = [9, 6, 2, 10, 11, 1, 7, 0];
     for &cand in &FALLBACK {
-        if cand == ctx.active_idx || out[..n].contains(&cand) {
+        if ctx.open_mask[cand] || out[..n].contains(&cand) {
             continue;
         }
         out[n] = cand;
@@ -733,6 +733,17 @@ fn ipados_stage_apps(ctx: &UiChromeContext<'_>) -> [usize; 4] {
         }
     }
     out
+}
+
+fn ipados_split_pill_geom(w: usize) -> (usize, usize, &'static str, usize) {
+    let lbl = i18n::tr("Split", "分屏");
+    let lbl_w = font::text_width(lbl);
+    let dots_w = 18usize;
+    let gap = 6usize;
+    let content_w = dots_w + gap + lbl_w;
+    let pill_w = (content_w + 22).max(70);
+    let pill_x = w.saturating_sub(pill_w) / 2;
+    (pill_x, pill_w, lbl, content_w)
 }
 
 fn ipados_dock_geom(w: usize, h: usize) -> (usize, usize, usize, usize, usize, usize) {
@@ -809,9 +820,8 @@ pub fn draw_ipados_statusbar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_
         fb.draw_str_centered(badge_x, 9, 76, "iPadOS 18", color::WHITE, None);
     }
 
-    // Center Multitasking Split View Pill (`... Split`)
-    let split_w = 90usize;
-    let split_x = w.saturating_sub(split_w) / 2;
+    // Center Multitasking Split View Pill (dynamically centered for both zh-CN and en-US)
+    let (split_x, split_w, split_lbl, content_w) = ipados_split_pill_geom(w);
     fb.fill_rounded_rect_alpha(
         split_x,
         4,
@@ -826,19 +836,20 @@ pub fn draw_ipados_statusbar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_
         if is_light { 24 } else { 36 },
     );
     fb.draw_rounded_rect_outline_alpha(split_x, 4, split_w, 18, 9, color::WHITE, 72);
+    let content_x = split_x + split_w.saturating_sub(content_w) / 2;
     for d in 0..3 {
         fb.draw_circle_aa(
-            (split_x + 14 + d * 7) as isize * 2,
+            (content_x + 2 + d * 7) as isize * 2,
             13 * 2,
             3,
             fg,
         );
     }
     fb.draw_str_clipped(
-        split_x + 38,
+        content_x + 24,
         9,
-        48,
-        i18n::tr("Split", "分屏"),
+        split_w.saturating_sub(28),
+        split_lbl,
         fg,
         None,
     );
@@ -1097,8 +1108,7 @@ impl UiShellPlugin for IpadOsPlugin {
 
         // Top status bar
         if my < IPADOS_STATUS_H {
-            let split_w = 90usize;
-            let split_x = w.saturating_sub(split_w) / 2;
+            let (split_x, split_w, _, _) = ipados_split_pill_geom(w);
             if mx >= split_x && mx < split_x + split_w {
                 return ChromeHit::IpadSplitView;
             }
@@ -1184,28 +1194,54 @@ struct IosSpringBoardGeom {
 }
 
 fn ios_springboard_geom(vw: usize, vh: usize) -> IosSpringBoardGeom {
-    let pad = if vw >= 500 { 20usize } else { 14usize };
-    let widget_gap = 12usize;
+    let pad = if vw >= 580 {
+        26usize
+    } else if vw >= 500 {
+        20usize
+    } else {
+        14usize
+    };
+    let widget_gap = if vw >= 580 { 16usize } else { 12usize };
     let widget_w = (vw.saturating_sub(pad * 2 + widget_gap)) / 2;
-    let widget_h = if vh >= 880 { 134usize } else { 108usize };
-    let widget_y = IOS_STATUS_H + 10;
+    let widget_h = if vh >= 900 {
+        148usize
+    } else if vh >= 840 {
+        134usize
+    } else {
+        108usize
+    };
+    let widget_y = IOS_STATUS_H + 12;
 
-    let dock_h = if vh >= 880 { 86usize } else { 74usize };
-    let dock_y = vh.saturating_sub(dock_h + IOS_HOME_BAR_H + 4);
+    let dock_h = if vh >= 900 {
+        92usize
+    } else if vh >= 840 {
+        86usize
+    } else {
+        74usize
+    };
+    let dock_y = vh.saturating_sub(dock_h + IOS_HOME_BAR_H + 6);
     let dock_w = vw.saturating_sub(pad * 2);
     let dock_x = pad;
-    let dock_icon = if vw >= 500 { 58usize } else { 50usize };
+    let dock_icon = if vw >= 580 {
+        64usize
+    } else if vw >= 500 {
+        58usize
+    } else {
+        50usize
+    };
 
-    let spot_w = 96usize;
-    let spot_h = 24usize;
+    let spot_w = 104usize;
+    let spot_h = 26usize;
     let spot_x = vw.saturating_sub(spot_w) / 2;
-    let spot_y = dock_y.saturating_sub(spot_h + 12);
+    let spot_y = dock_y.saturating_sub(spot_h + 14);
 
-    let grid_y = widget_y + widget_h + if vh >= 880 { 22 } else { 14 };
-    let avail_h = spot_y.saturating_sub(grid_y + 8);
-    let cell_h = (avail_h / 3).clamp(78, 134);
+    let grid_y = widget_y + widget_h + if vh >= 900 { 26 } else { 18 };
+    let avail_h = spot_y.saturating_sub(grid_y + 10);
+    let cell_h = (avail_h / 3).clamp(78, 128);
     let cell_w = (vw.saturating_sub(pad * 2)) / 4;
-    let icon_sz = if vw >= 500 {
+    let icon_sz = if vw >= 580 {
+        66usize.min(cell_w.saturating_sub(16))
+    } else if vw >= 500 {
         58usize.min(cell_w.saturating_sub(14))
     } else {
         48usize.min(cell_w.saturating_sub(12))

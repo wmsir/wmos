@@ -28,7 +28,7 @@ import java.io.File;
 /**
  * WMOS v26.0.0 Zero-Root Android Mobile Launcher.
  * Downloads and launches the real WMOS x86_64 kernel image (wmos.img) via Termux + QEMU + UEFI OVMF.
- * In portrait phone mode (544x960), WMOS auto-detects form_factor=phone and boots into iOS 18
+ * In portrait phone mode (640x960), WMOS auto-detects form_factor=phone and boots into iOS 18
  * (Dynamic Island + SpringBoard Smart Widgets + Touch Dock + App Switcher).
  */
 public class MainActivity extends Activity {
@@ -96,7 +96,7 @@ public class MainActivity extends Activity {
         envCard.addView(statusBadge);
         TextView note = label(
                 "说明：零售安卓机 Bootloader 锁定且为 ARM64 架构，本启动器通过零 Root Termux + QEMU/UEFI "
-                        + "以 544×960 竖屏直接引导真实 wmos.img 内核，开机自动进入 iOS 18 灵动岛桌面。",
+                        + "以 640×960 竖屏直接引导真实 wmos.img 内核，开机自动进入 iOS 18 灵动岛桌面。",
                 12, "#A8B8D8", false);
         note.setPadding(0, dp(6), 0, 0);
         envCard.addView(note);

@@ -2,7 +2,7 @@
 # WMOS v26.0.0 Zero-Root Android Mobile Launcher (Termux + QEMU x86_64 + UEFI OVMF)
 # Boots the REAL WMOS x86_64 kernel image (wmos.img) on retail ARM64/x86_64 Android phones
 # without unlocking the bootloader or rooting the device.
-# In portrait mode (544x960), WMOS automatically detects form_factor=phone and launches iOS 18
+# In portrait mode (640x960), WMOS automatically detects form_factor=phone and launches iOS 18
 # (Dynamic Island + SpringBoard Smart Widgets + Touch Dock + App Switcher).
 
 set -euo pipefail
@@ -27,9 +27,9 @@ Usage: wmos_android_launcher.sh [options]
 
 Options:
   --profile <phone|tablet|desktop>  Display & Apple shell profile (default: phone)
-                                    phone   = 544x960 portrait -> auto iOS 18 Dynamic Island
-                                    tablet  = 1024x768         -> iPadOS 18 / tablet
-                                    desktop = 1280x800         -> macOS Sequoia
+                                    phone   = 640x960 portrait -> auto iOS 18 Dynamic Island
+                                    tablet  = 960x640          -> auto iPadOS 18 Stage Manager
+                                    desktop = 1280x800         -> auto macOS Sequoia
   --display <vnc|x11>               Video output bridge (default: vnc on 127.0.0.1:5901)
   --img <path>                      Path to local wmos.img (auto-detects Download/WMOS/wmos.img)
   --ram <MB>                        Guest RAM in MiB (default: 512)
@@ -131,7 +131,7 @@ done
 
 case "${PROFILE}" in
     phone|ios|iphone)
-        XRES=544
+        XRES=640
         YRES=960
         ;;
     tablet|ipad|ipados)
@@ -163,11 +163,11 @@ QEMU_ARGS=(
 )
 
 if [[ -n "${OVMF_CODE}" ]]; then
-    echo "[wmos-android] UEFI OVMF detected: ${OVMF_CODE} -> Native ${XRES}x${YRES} GOP (${PROFILE})"
+    echo "[wmos-android] UEFI OVMF detected: ${OVMF_CODE} -> Native ${XRES}x${YRES} bochs-display GOP (${PROFILE})"
     QEMU_ARGS+=(
         -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}"
         -vga none
-        -device "virtio-gpu-pci,xres=${XRES},yres=${YRES}"
+        -device "bochs-display,edid=on,xres=${XRES},yres=${YRES}"
     )
 else
     echo "[wmos-android] OVMF not found; booting Legacy BIOS (-vga std). Tip: run 'device iphone' inside WMOS."

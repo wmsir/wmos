@@ -1935,7 +1935,7 @@ fi
 stop_qemu
 rm -f dist/wmos-virtio-test.img dist/nvme-test.img dist/virtio-test.img
 
-echo "=== [5/5] Verifying Native Portrait Mobile Boot (544x960 VirtIO-GPU UEFI GOP -> Auto iOS 18 Dynamic Island & SpringBoard) ==="
+echo "=== [5/5] Verifying Native Portrait Mobile Boot (640x960 bochs-display UEFI GOP -> Auto iOS 18 Dynamic Island & SpringBoard) ==="
 cp dist/wmos.img dist/wmos-mobile-test.img
 qemu-system-x86_64 \
     -M q35 \
@@ -1947,7 +1947,7 @@ qemu-system-x86_64 \
     -device "ahci,id=ahci0" \
     -device "ide-hd,drive=mdisk,bus=ahci0.0" \
     -vga none \
-    -device "virtio-gpu-pci,xres=544,yres=960" \
+    -device "bochs-display,edid=on,xres=640,yres=960" \
     -display none \
     -serial file:dist/qemu-mobile.log \
     -monitor unix:/tmp/wmos-mon.sock,server,nowait \
@@ -2061,9 +2061,9 @@ if grep -qF "[wmos] PANIC" dist/qemu-mobile.log || grep -qF "[wmos] EXCEPTION" d
 fi
 for mobile_marker in \
     "[wmos] boot ok" \
-    "[wmos] device form_factor=phone display=544x960 auto_ui=ios" \
+    "[wmos] device form_factor=phone display=640x960 auto_ui=ios" \
     "[wmos] ui plugin=ios" \
-    "[wmos] fb double-buffer ok (544x960" \
+    "[wmos] fb double-buffer ok (640x960" \
     "[wmos] desktop rendered" \
     "[wmos] ready"
 do
@@ -2132,7 +2132,7 @@ echo "Mock IoT Hub log: PASSED (Ed25519 CA TLS 1.3, Signed OTA, Zero-Knowledge Q
 echo "mtools check: PASSED (::/PERSIST.TXT + nested VFAT LFN ::/projects/commercial_note.txt + ::/users.cfg verified)"
 echo "UEFI Boot #2 (cold reboot + CA persistence + Zero-Trust HMAC :8080 + Python Agent SDK): PASSED (tier=PRO, ca_roots.cfg & FAT32 LFN persisted, 401 deny + HMAC allow verified)"
 echo "UEFI Boot #3 (Cloud/KVM VirtIO-Only, 2-Core SMP, VirtIO-Blk FAT32 + VirtIO-Net DHCP/ICMP, Zero AHCI/e1000): PASSED"
-echo "UEFI Boot #4 (Native Portrait Mobile 544x960 VirtIO-GPU -> Auto iOS 18 Dynamic Island + SpringBoard): PASSED"
+echo "UEFI Boot #4 (Native Portrait Mobile 640x960 bochs-display -> Auto iOS 18 Dynamic Island + SpringBoard): PASSED"
 if [[ ! -f dist/boot-preview.png || ! -f dist/kiosk-preview.png || ! -f dist/ipados-preview.png || ! -f dist/ios-preview.png ]]; then
     echo "ERROR: Expected boot-preview.png, kiosk-preview.png, ipados-preview.png, and ios-preview.png to be generated" >&2
     exit 1

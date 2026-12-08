@@ -2041,6 +2041,15 @@ impl DesktopState {
         let right_w = ww.saturating_sub(pad * 2 + gap + left_w);
         let h_eff = wh.saturating_sub(pad * 2).max(180);
 
+        // Minimize every other open window so Stage Manager holds off-stage apps
+        // and zero background chrome bleeds through the Split View divider gutter.
+        for idx in 0..WIN_COUNT {
+            if idx != left_idx && idx != right_idx && self.vis[idx] == WindowVis::Open {
+                self.vis[idx] = WindowVis::Minimized;
+                self.wins[idx].active = false;
+            }
+        }
+
         self.wins[left_idx].x = wx + pad;
         self.wins[left_idx].y = wy + pad;
         self.wins[left_idx].w = left_w.max(200);

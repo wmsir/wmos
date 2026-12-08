@@ -9,8 +9,8 @@
 - **为什么不能把 `wmos.img` 直接裸刷到安卓手机替换原系统？**
   零售安卓手机普遍采用 **ARM64 (`aarch64`)** 处理器、锁定 Bootloader 且屏幕/触控/GPU/基带强绑定厂商闭源驱动，物理上不支持直接刷入 `x86_64` 裸机内核。
 - **WMOS 零 Root 移动方案如何工作？**
-  WMOS 通过 **WMOS Launcher APK + Termux + QEMU `x86_64` + UEFI OVMF (`virtio-gpu-pci 544×960`)** 在手机端引导**完全真实的 `wmos.img` 内核与全部应用**（原生 MP3 音乐、FFmpeg 影音、TinyCC C99 编译器、Chrome + QuickJS、企鹅聊 QQ）。
-  内核启动后检测到竖屏分辨率（`544×960`，`height > width`），自动识别 `form_factor=phone` 并直接进入 **iOS 18 灵动岛 + SpringBoard 触控界面**。
+  WMOS 通过 **WMOS Launcher APK + Termux + QEMU `x86_64` + UEFI OVMF (`bochs-display 640×960`)** 在手机端引导**完全真实的 `wmos.img` 内核与全部应用**（原生 MP3 音乐、FFmpeg 影音、TinyCC C99 编译器、Chrome + QuickJS、企鹅聊 QQ）。
+  内核启动后检测到竖屏分辨率（`640×960`，`height > width`），自动识别 `form_factor=phone` 并直接进入 **iOS 18 灵动岛 + SpringBoard 触控界面**。
 
 ---
 
@@ -50,7 +50,7 @@ bash ~/.wmos/wmos_android_launcher.sh --download --profile phone
 
 | 参数 | 说明 | 示例 |
 | :--- | :--- | :--- |
-| `--profile <phone\|tablet\|desktop>` | 屏幕分辨率与形态预设（默认 `phone` `544×960`） | `--profile phone` / `--profile tablet` |
+| `--profile <phone\|tablet\|desktop>` | 屏幕分辨率与形态预设（默认 `phone` `640×960`） | `--profile phone` / `--profile tablet` |
 | `--display <vnc\|x11>` | 显示桥接方式（默认 `vnc` `:5901`） | `--display x11` |
 | `--img <path>` | 指定本地 `wmos.img` 路径 | `--img /sdcard/Download/WMOS/wmos.img` |
 | `--ram <MB>` / `--cpus <N>` | 分配给 WMOS 内核的内存与 SMP 核数 | `--ram 1024 --cpus 4` |
