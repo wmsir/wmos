@@ -9,7 +9,6 @@ use crate::gfx::clipboard;
 use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
 use crate::gfx::{font, i18n, icons};
-use crate::gfx::ime::PinyinIme;
 use crate::gfx::plugin::UiPluginId;
 use crate::gfx::png;
 use crate::gfx::shortcuts;
@@ -285,7 +284,6 @@ pub struct NotepadApp {
     filename: String,
     read_only: bool,
     text: String,
-    ime: PinyinIme,
     status: &'static str,
 }
 
@@ -296,7 +294,6 @@ impl NotepadApp {
             filename: String::from("notes.txt"),
             read_only: false,
             text,
-            ime: PinyinIme::new(),
             status: "Loaded",
         }
     }
@@ -309,45 +306,18 @@ impl NotepadApp {
         self.status = if self.read_only { "ReadOnly" } else { "Loaded" };
     }
 
+    pub fn insert_text(&mut self, s: &str) -> bool {
+        if self.read_only || s.is_empty() {
+            return false;
+        }
+        self.text.push_str(s);
+        self.status = "Modified";
+        true
+    }
+
     pub fn handle_key(&mut self, ev: KeyEvent) -> bool {
         if self.read_only {
             return false;
-        }
-        if ev == KeyEvent::CtrlSpace {
-            self.ime.toggle();
-            self.status = if self.ime.is_enabled() { "IME:拼音" } else { "IME:EN" };
-            return true;
-        }
-        if self.ime.is_enabled() {
-            match ev {
-                KeyEvent::Escape if !self.ime.buffer().is_empty() => {
-                    self.ime.clear();
-                    return true;
-                }
-                KeyEvent::Backspace if !self.ime.buffer().is_empty() => {
-                    return self.ime.backspace();
-                }
-                KeyEvent::Char(b) if b.is_ascii_lowercase() => {
-                    if self.ime.push_char(b) {
-                        return true;
-                    }
-                }
-                KeyEvent::Char(b @ b'1'..=b'9') if !self.ime.buffer().is_empty() => {
-                    if let Some(ch) = self.ime.select_digit((b - b'0') as usize) {
-                        self.text.push(ch);
-                        self.status = "Modified";
-                        return true;
-                    }
-                }
-                KeyEvent::Char(b' ') | KeyEvent::Enter if !self.ime.buffer().is_empty() => {
-                    if let Some(ch) = self.ime.commit_first() {
-                        self.text.push(ch);
-                        self.status = "Modified";
-                        return true;
-                    }
-                }
-                _ => {}
-            }
         }
         match ev {
             KeyEvent::Char(b) if (0x20..=0x7E).contains(&b) => {
@@ -489,8 +459,7 @@ impl NotepadApp {
         let ex = ox + 6;
         let ey = oy + TOOLBAR_H + 6;
         let ew = cw.saturating_sub(12);
-        let ime_h = if self.ime.is_enabled() { 24usize } else { 0usize };
-        let eh = ch.saturating_sub(TOOLBAR_H + 12 + ime_h);
+        let eh = ch.saturating_sub(TOOLBAR_H + 12);
         if ew < 24 || eh < 24 {
             return;
         }
@@ -542,22 +511,6 @@ impl NotepadApp {
                 let cy = text_y + row_idx * line_step;
                 fb.draw_char(cx, cy, '_', color::TERM_CYAN, None);
             }
-        }
-
-        if self.ime.is_enabled() {
-            let iy = ey + eh + 3;
-            fb.fill_rect(ex, iy, ew, 20, color::WIN_TITLE_INACTIVE);
-            fb.draw_rect_outline(ex, iy, ew, 20, 1, color::ACCENT_BRIGHT);
-            let mut cands_fmt = String::new();
-            for (ci, cch) in self.ime.candidates().chars().take(6).enumerate() {
-                cands_fmt.push_str(&format!(" {}.{}", ci + 1, cch));
-            }
-            let ime_line = if self.ime.buffer().is_empty() {
-                String::from("[拼] 输入小写拼音选字 (Ctrl+Space 切英文)")
-            } else {
-                format!("[拼] {} ->{}", self.ime.buffer(), cands_fmt)
-            };
-            fb.draw_str_clipped(ex + 6, iy + 6, ew.saturating_sub(12), &ime_line, color::TERM_CYAN, None);
         }
     }
 }
@@ -850,6 +803,23 @@ impl FilesApp {
             }
         }
         self.update_thumb_cache();
+    }
+
+    pub fn insert_text(&mut self, text: &str) -> bool {
+        if !self.renaming || text.is_empty() {
+            return false;
+        }
+        let mut inserted = false;
+        for ch in text.chars() {
+            if ch == '/' || ch == '\r' || ch == '\n' {
+                continue;
+            }
+            if self.rename_buf.len() + ch.len_utf8() <= 48 {
+                self.rename_buf.push(ch);
+                inserted = true;
+            }
+        }
+        inserted
     }
 
     pub fn handle_key(&mut self, ev: KeyEvent) -> bool {
@@ -2472,7 +2442,7 @@ impl SettingsApp {
                 ox + 14,
                 oy + ch.saturating_sub(22),
                 110,
-                "WMOS v28.0.0",
+                "WMOS v29.0.0",
                 pal.text_muted,
                 None,
             );
@@ -2683,7 +2653,7 @@ impl SettingsApp {
                 fb.fill_rounded_rect(px, about_y, pw, 64, 8, card_bg);
                 fb.draw_rounded_rect_outline(px, about_y, pw, 64, 8, pal.win_border);
                 let l1 = format!(
-                    "WMOS v28.0.0 Unified OS | {}x{} ({})",
+                    "WMOS v29.0.0 Unified OS | {}x{} ({})",
                     fb.width(),
                     fb.height(),
                     fb.resolution_tier()

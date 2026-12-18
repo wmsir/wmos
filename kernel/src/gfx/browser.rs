@@ -294,6 +294,32 @@ impl BrowserApp {
         }
     }
 
+    pub fn insert_text(&mut self, text: &str) -> bool {
+        if text.is_empty() {
+            return false;
+        }
+        if !self.omnibox_focused || self.omnibox_selected {
+            self.omnibox.clear();
+            self.omnibox_cursor = 0;
+            self.omnibox_focused = true;
+            self.omnibox_selected = false;
+        }
+        let mut inserted = false;
+        for ch in text.chars() {
+            if ch == '\r' || ch == '\n' {
+                continue;
+            }
+            let clen = ch.len_utf8();
+            if self.omnibox.len() + clen <= MAX_OMNIBOX_BYTES {
+                let pos = self.omnibox_cursor.min(self.omnibox.len());
+                self.omnibox.insert(pos, ch);
+                self.omnibox_cursor = pos + clen;
+                inserted = true;
+            }
+        }
+        inserted
+    }
+
     pub fn handle_key(&mut self, ev: KeyEvent) -> bool {
         match ev {
             KeyEvent::Ctrl(b'l') => {
@@ -323,20 +349,7 @@ impl BrowserApp {
                 if clip.is_empty() {
                     return false;
                 }
-                if !self.omnibox_focused || self.omnibox_selected {
-                    self.omnibox.clear();
-                    self.omnibox_cursor = 0;
-                    self.omnibox_focused = true;
-                    self.omnibox_selected = false;
-                }
-                for ch in clip.chars() {
-                    if ch.is_ascii() && (0x20..=0x7E).contains(&(ch as u8)) && self.omnibox.len() < MAX_OMNIBOX_BYTES {
-                        let pos = self.omnibox_cursor.min(self.omnibox.len());
-                        self.omnibox.insert(pos, ch);
-                        self.omnibox_cursor = pos + 1;
-                    }
-                }
-                return true;
+                return self.insert_text(&clip);
             }
             KeyEvent::Ctrl(b't') => {
                 if self.tabs.len() < MAX_TABS {

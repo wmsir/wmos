@@ -14,6 +14,7 @@ use crate::gfx::clipboard;
 use crate::gfx::codec;
 use crate::gfx::color::{self, Color, Theme};
 use crate::gfx::i18n::{self, Locale};
+use crate::gfx::ime::PinyinIme;
 use crate::gfx::media::{self, DecodedMedia, MediaError};
 use crate::gfx::plugin::UiPluginId;
 use crate::gfx::shortcuts;
@@ -22,7 +23,7 @@ use crate::installer;
 use crate::iot::{self, fleet};
 use crate::license::{self, ApplianceMode, LicenseTier};
 use crate::mem::{heap, pmm, vmm};
-use crate::net::{self, chat as net_chat, httpd, tcp, tls};
+use crate::net::{self, chat as net_chat, httpd, superdev, tcp, tls};
 use crate::ota;
 use crate::pkg::{self, LaunchResult};
 use crate::sandbox;
@@ -36,7 +37,7 @@ const MAX_INPUT_LEN: usize = 256;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 152] = [
+const COMMANDS: [&str; 156] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "sleep", "true", "false", "seq", "expr",
     "pwd", "cd", "ls", "ll", "mkdir", "rmdir", "cp", "mv", "rm", "touch", "cat", "write", "append",
@@ -51,7 +52,7 @@ const COMMANDS: [&str; 152] = [
     "installer", "trash", "wallpaper", "shortcut", "desktop", "apt", "apt-get", "dpkg", "hdiutil",
     "xdg-open", "gsettings", "feh", "osascript", "locale", "lang", "launchpad", "controlcenter",
     "winget", "chrome", "google-chrome", "qq", "chat", "js", "qjs", "node", "useradd", "userdel",
-    "passwd", "su", "sudo", "lock", "audit",
+    "passwd", "su", "sudo", "lock", "audit", "superdev", "airdrop", "drop", "ime",
 ];
 
 const EXTRA_BUILTINS: [&str; 6] = ["spotlight", "ffprobe", "echo", "clear", "reboot", "poweroff"];
@@ -87,6 +88,10 @@ pub enum ShellAction {
     SetIosPage(u8),
     SetBrightness(u8),
     SetContinuity(bool),
+    ToggleSuperDevice,
+    SetIme(Option<bool>),
+    CycleIosWidget,
+    ToggleIosEdit,
     ToggleLaunchpad,
     TileWindow(u8),
     Notify(String, String),
@@ -151,7 +156,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v28.0.0 Apple Unified Ecosystem + Touch & Continuity OS)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v29.0.0 Apple Unified + Super Device & Global Chinese IME OS)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1474,7 +1479,7 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 28.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 29.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
@@ -1491,8 +1496,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 28.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M2800"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 29.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M2900"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1626,7 +1631,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v28.0.0 x86_64 (Apple Unified: macOS/iPadOS/iOS + PC)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v29.0.0 x86_64 (Apple Unified + Super Device + Global IME)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -1767,7 +1772,7 @@ impl TerminalState {
                             color::TEXT_PRIMARY,
                         ));
                         out.push((
-                            String::from("Modes: device <auto|mac|ipad|iphone|split|island|home|page 1|2|kb|notif|brightness 40-100|continuity on|off>"),
+                            String::from("Modes: device <auto|mac|ipad|iphone|split|island|home|page 1|2|widget|edit|kb|notif|superdev|brightness 40-100|continuity on|off>"),
                             color::TEXT_MUTED,
                         ));
                     }
@@ -1852,12 +1857,200 @@ impl TerminalState {
                         ));
                         return (out, true, ShellAction::SetContinuity(on));
                     }
+                    "superdev" | "airdrop" => {
+                        out.push((String::from("Toggled WMOS Super Device & AirDrop Hub"), color::TERM_GREEN));
+                        return (out, true, ShellAction::ToggleSuperDevice);
+                    }
+                    "widget" => {
+                        out.push((String::from("Cycled iOS 18 Smart Stack Widget (Clock / Weather / Super Device)"), color::TERM_GREEN));
+                        return (out, true, ShellAction::CycleIosWidget);
+                    }
+                    "edit" => {
+                        out.push((String::from("Toggled iOS 18 SpringBoard Edit Mode"), color::TERM_GREEN));
+                        return (out, true, ShellAction::ToggleIosEdit);
+                    }
                     _ => {
                         out.push((
-                            String::from("Usage: device <info|auto|mac|ipad|iphone|split|island|home|page 1|2|kb|notif|brightness 40-100|continuity on|off>"),
+                            String::from("Usage: device <info|auto|mac|ipad|iphone|split|island|home|page 1|2|widget|edit|kb|notif|superdev|brightness 40-100|continuity on|off>"),
                             color::TERM_AMBER,
                         ));
                         return (out, false, ShellAction::None);
+                    }
+                }
+            }
+            "superdev" | "airdrop" | "drop" => {
+                let sub = if cmd == "drop" {
+                    args.first().map(|s| s.as_str()).unwrap_or("status")
+                } else {
+                    args.first().map(|s| s.as_str()).unwrap_or("status")
+                };
+                match sub {
+                    "status" | "info" | "peers" => {
+                        let snap = superdev::snapshot();
+                        out.push((
+                            format!(
+                                "WMOS Super Device: {} ({}, id={}) | UDP:{} TCP:{}",
+                                snap.self_name,
+                                snap.self_form,
+                                snap.self_id,
+                                superdev::SUPERDEV_UDP_PORT,
+                                superdev::SUPERDEV_TCP_PORT
+                            ),
+                            color::TERM_CYAN,
+                        ));
+                        out.push((
+                            format!(
+                                "Counters: drops_sent={} drops_recv={} clips_synced={} handoffs={}",
+                                snap.drops_sent, snap.drops_recv, snap.clips_synced, snap.handoffs_done
+                            ),
+                            color::TEXT_PRIMARY,
+                        ));
+                        if snap.peers.is_empty() {
+                            out.push((String::from("Peers: none (run `superdev scan [ip]` to discover nearby devices)"), color::TEXT_MUTED));
+                        } else {
+                            for (i, p) in snap.peers.iter().enumerate() {
+                                out.push((
+                                    format!(
+                                        "  [{}] {} ({}) {}.{}.{}.{}:{} [{}]",
+                                        i,
+                                        p.name,
+                                        p.form_factor,
+                                        p.ip[0],
+                                        p.ip[1],
+                                        p.ip[2],
+                                        p.ip[3],
+                                        p.tcp_port,
+                                        if p.linked { "LINKED" } else { "FOUND" }
+                                    ),
+                                    color::TERM_GREEN,
+                                ));
+                            }
+                        }
+                    }
+                    "open" | "hub" => {
+                        out.push((String::from("Opening WMOS Super Device & AirDrop Radial Hub..."), color::TERM_GREEN));
+                        return (out, true, ShellAction::ToggleSuperDevice);
+                    }
+                    "scan" => {
+                        let probe = args.get(1).and_then(|s| net::parse_ipv4(s));
+                        match superdev::scan(probe) {
+                            Ok(()) => {
+                                out.push((String::from("Sent LAN Super Device HELLO broadcast/probe on UDP :19996"), color::TERM_GREEN));
+                            }
+                            Err(e) => {
+                                out.push((format!("superdev scan failed: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "clip" => {
+                        let (target_ip, txt) = if let Some(first) = args.get(1) {
+                            if let Some(ip) = net::parse_ipv4(first) {
+                                let body = if args.len() > 2 {
+                                    args[2..].join(" ")
+                                } else {
+                                    clipboard::get()
+                                };
+                                (Some(ip), body)
+                            } else {
+                                (None, args[1..].join(" "))
+                            }
+                        } else {
+                            (None, clipboard::get())
+                        };
+                        if txt.is_empty() {
+                            out.push((String::from("Usage: superdev clip [peer_ip] <text>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        }
+                        clipboard::set(&txt);
+                        match superdev::send_clipboard(target_ip, &txt) {
+                            Ok(n) => {
+                                out.push((format!("Universal Clipboard pushed ({} B -> {} peer(s))", txt.len(), n), color::TERM_GREEN));
+                            }
+                            Err(e) => {
+                                out.push((format!("superdev clip failed: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "send" | "drop" => {
+                        if args.len() < 3 {
+                            out.push((String::from("Usage: superdev send <ip[:port]> <local_file>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        }
+                        let raw_ep = args[1].as_str();
+                        let (ip_str, port) = if let Some((h, p)) = raw_ep.rsplit_once(':') {
+                            (h, p.parse::<u16>().unwrap_or(superdev::SUPERDEV_TCP_PORT))
+                        } else {
+                            (raw_ep, superdev::SUPERDEV_TCP_PORT)
+                        };
+                        let Some(ip) = net::parse_ipv4(ip_str) else {
+                            out.push((format!("Invalid IPv4 peer: {}", ip_str), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        };
+                        let path = self.resolve_path(&args[2]);
+                        match superdev::drop_send_file(ip, port, &path) {
+                            Ok((leaf, bytes)) => {
+                                out.push((format!("WMOS Drop sent '{}' ({} bytes) -> {}:{}", leaf, bytes, ip_str, port), color::TERM_GREEN));
+                            }
+                            Err(e) => {
+                                out.push((format!("WMOS Drop failed: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "handoff" => {
+                        if args.len() < 4 {
+                            out.push((String::from("Usage: superdev handoff <ip> <url|media|app> <target>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        }
+                        let Some(ip) = net::parse_ipv4(&args[1]) else {
+                            out.push((format!("Invalid IPv4 peer: {}", args[1]), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        };
+                        match superdev::send_handoff(ip, &args[2], &args[3]) {
+                            Ok(()) => {
+                                out.push((format!("Continuity Handoff {}:{} -> {}", args[2], args[3], args[1]), color::TERM_GREEN));
+                            }
+                            Err(e) => {
+                                out.push((format!("Handoff failed: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    _ => {
+                        out.push((
+                            String::from("Usage: superdev <status|peers|open|scan [ip]|clip [ip] <text>|send <ip[:port]> <file>|handoff <ip> <url|media|app> <target>>"),
+                            color::TERM_AMBER,
+                        ));
+                        return (out, false, ShellAction::None);
+                    }
+                }
+            }
+            "ime" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+                match sub {
+                    "on" | "zh" | "pinyin" => {
+                        out.push((String::from("Global Chinese Pinyin IME -> ON (Ctrl+Space to toggle)"), color::TERM_GREEN));
+                        return (out, true, ShellAction::SetIme(Some(true)));
+                    }
+                    "off" | "en" => {
+                        out.push((String::from("Global Chinese Pinyin IME -> OFF"), color::TERM_GREEN));
+                        return (out, true, ShellAction::SetIme(Some(false)));
+                    }
+                    "toggle" => {
+                        out.push((String::from("Toggled Global Chinese Pinyin IME"), color::TERM_GREEN));
+                        return (out, true, ShellAction::SetIme(None));
+                    }
+                    "test" => {
+                        let q = args.get(1).map(|s| s.as_str()).unwrap_or("nihao");
+                        let cands = PinyinIme::query_preview(q);
+                        let joined = cands.iter().take(6).cloned().collect::<Vec<_>>().join(" ");
+                        crate::serial_println!("[wmos] ime test query={} matches={}", q, cands.len());
+                        out.push((format!("IME '{}' -> {}", q, joined), color::TERM_CYAN));
+                    }
+                    _ => {
+                        out.push((String::from("Usage: ime <on|off|toggle|test <pinyin>> (Shortcut: Ctrl+Space)"), color::TERM_CYAN));
                     }
                 }
             }
@@ -1903,7 +2096,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v28.0.0 | Arch: x86_64 SMP (Apple Unified Ecosystem + Touch VKB + Continuity + Bare-Metal PC Installer)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v29.0.0 | Arch: x86_64 SMP (Apple Unified + Super Device LAN Bus + Global Chinese IME + Bare-Metal PC Installer)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2044,7 +2237,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v28.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v29.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2108,7 +2301,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v28.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v29.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -5703,7 +5896,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v28.0.0 - Apple Unified Multi-Device (macOS / iPadOS 18 / iOS 18) & Bare-Metal PC OS"), color::TERM_CYAN));
+                out.push((String::from("wmos v29.0.0 - Apple Unified Multi-Device, Super Device & Global Chinese IME OS"), color::TERM_CYAN));
                 out.push((String::from("USB HID xHCI | Realtek/Intel Ethernet | GPT UEFI Disk Installer | macOS/iPadOS/iOS | Zero-Root Android Kit"), color::TEXT_MUTED));
             }
             "reboot" => {

@@ -1,6 +1,6 @@
 # WMOS 变更日志 (CHANGELOG)
 
-记录 WMOS 从初始引导原型到 `v28.0.0` 及后续演进的全部里程碑与代码级变更。
+记录 WMOS 从初始引导原型到 `v29.0.0` 及后续演进的全部里程碑与代码级变更。
 
 ---
 
@@ -15,6 +15,26 @@
 - **变更摘要**：简述实现逻辑或接口/契约变更（含新增串口标记、命令或配置）
 - **验证结果**：记录本地编译/静态检查及 GitHub Actions 运行结果
 ```
+
+---
+
+## [v29.0.0] - 2026-12-18
+
+- **变更类型**：`feat` / `ui` / `net` / `mobile` / `ci` / `docs`
+- **改动文件**：
+  - 系统级全局中文拼音输入法与软键盘中文候选条：`kernel/src/gfx/ime.rs`、`kernel/src/gfx/vkb.rs`、`kernel/src/gfx/chat.rs`、`kernel/src/gfx/browser.rs`、`kernel/src/gfx/apps.rs`、`kernel/src/gfx/font_cjk.rs`（`1,266` 字模）
+  - 真实 IPv4 局域网超级终端总线（UDP `:19996` 发现/剪贴板/流转 + TCP `:19997` 双向隔空投送）与跨平台伴侣端：`kernel/src/net/superdev.rs`（新增）、`kernel/src/net/mod.rs`、`kernel/src/main.rs`、`tools/wmos_superdevice.py`（新增）
+  - 鸿蒙式超级终端雷达面板、iOS 18 智能叠放 3 卡片小组件、滑动手势与主屏图标编辑重排：`kernel/src/gfx/plugin.rs`、`kernel/src/gfx/desktop.rs`、`kernel/src/gfx/color.rs`
+  - 新增 `superdev`/`airdrop`/`drop`/`ime` 命令与全仓库 `v29.0.0` 版本同步：`kernel/src/shell.rs`（`156` 条命令，`sw_vers` `29.0.0` / `26M2900`）、`kernel/src/arch/syscall.rs`、`kernel/src/fs/mod.rs`、`kernel/src/gfx/{codec,kiosk}.rs`、`kernel/src/net/httpd.rs`、`kernel/src/installer.rs`、`user/wmos_qjs.c`、`tools/{wmos_agent_sdk.py,wmos_flash_usb.ps1,android/wmos_android_launcher.sh}`、`android/wmos-launcher/{AndroidManifest.xml,src/com/wmos/launcher/MainActivity.java}`
+  - 6 阶段 CI 实测真实伴侣设备双向互联与文档同步：`scripts/build-images.sh`、`scripts/verify-qemu.sh`、`.github/workflows/build.yml`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **系统级全局中文拼音输入法 + 触控软键盘中文候选条（`ime.rs`、`vkb.rs`、`desktop.rs`、`chat.rs`、`browser.rs`、`apps.rs`）**：升级 `PinyinIme` 支持 76 组高频多字中文词组 + 350+ 完整 A–Z 音节与前缀联想翻页（字库扩至 `1,266` 字模），`Ctrl+Space` 或软键盘 `[中/EN]` 全局生效于 QQ、Chrome、便签、Finder 重命名与 Spotlight，配备毛玻璃浮动选词条与软键盘顶部 iOS 风格候选栏，macOS 顶栏同步亮起翡翠绿 `[拼]` 状态徽章。
+  - **真·局域网超级终端、隔空投送（WMOS Drop）、通用剪贴板与任务流转（`net/superdev.rs`、`tools/wmos_superdevice.py`）**：基于 UDP `:19996` + 双向非阻塞 TCP `:19997` 实现真实跨设备局域网发现、双向通用剪贴板同步、双向二进制文件隔空投送（入站直存 `/home/wmos/Downloads/`）与跨设备任务流转；交付跨平台 Python 伴侣脚本 `tools/wmos_superdevice.py`（并随 PC/安卓套件一并发布）以及鸿蒙式毛玻璃超级终端可视化雷达面板。
+  - **iOS 18 智能叠放小组件、触摸滑动手势与图标编辑重排（`plugin.rs`、`desktop.rs`）**：左上角 2×2 小组件支持点按轮换「时钟监控 / 天气日历 22°C / 超级终端在线雷达」；支持主屏左右滑切页、顶边下拉呼出控制中心/通知中心、底边上滑回主屏以及右键/`device edit` 进入主屏图标交换重排模式。
+  - **6 阶段 QEMU CI 真机对联验证（`verify-qemu.sh`）**：UEFI Boot #1 启动真实宿主机伴侣节点 `CI-Phone`，端到端实测 UDP 发现、双向通用剪贴板同步、WMOS→宿主机与宿主机→WMOS（经 `hostfwd :29997 -> :19997`）双向 TCP 隔空投送文件、任务流转、全局拼音 `ime test nihao`、iOS 智能叠放与编辑模式。
+- **验证结果**：
+  - 本地 `tools/gen_cjk_font.ps1`（`1,266` 字模）+ `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`SH_CR_TOTAL=0`；`wmos_flash_usb.ps1 -ListOnly` 与全部 Python 脚本/内嵌块 `ast.parse` 校验通过。
+  - GitHub Actions `main` 分支 6 阶段 CI：待本次提交推送后回填运行结果与实机视觉验收结论。
 
 ---
 

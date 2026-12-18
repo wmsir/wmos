@@ -1,6 +1,6 @@
-# WMOS (`v28.0.0`) — Apple Unified Multi-Device (macOS / iPadOS / iOS) & Bare-Metal PC Rust OS
+# WMOS (`v29.0.0`) — Apple Unified + Super Device (HarmonyOS-Style) & Global Chinese IME Rust OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 多核微内核**苹果全形态融合生态（macOS Sequoia + iPadOS 18 台前调度与 50/50↔65/35 分屏 + iOS 18 灵动岛、SpringBoard 与 App 资源库 + 触控虚拟软键盘 + 多端接力 Continuity + 通知中心 + 实时屏幕亮度 + 自适应系统设置 + 零 Root 安卓启动器 APK）、物理 Windows PC 裸机实机安装（xHCI USB HID 键鼠 + Realtek/Intel 有线网卡 + GPT/FAT32 UEFI 安装器 + Windows 安全 U 盘写盘脚本）、原生 MP3 音乐、内置 TinyCC C99 编译器、全能影音插件与企业级零信任商用操作系统**（支持**触控虚拟软键盘（QWERTY/`123`）、苹果三端无缝接力 `Continuity Handoff`、通知中心与小组件抽屉、真实全局屏幕亮度调光、触控解锁锁屏与窄屏终端软换行**、**旧 Windows PC U 盘启动、硬件自检 `hwcheck` 与真实硬盘安装 `install <nvme|ahci|virtio-blk> --yes` 独立 UEFI 冷启动**、**按物理显示分辨率自动识别手机/平板/桌面形态并热切换（`device auto|mac|ipad|iphone|split|island|home|page|kb|notif|brightness|continuity`）**、**零 Root 安卓启动器 `WMOS-Launcher.apk` + `tools/android/wmos_android_launcher.sh` 竖屏 `640×960` 真核启动**、**零插件开箱直放原生 MP3 解码器 `/disk/bin/mp3dec.elf`（`minimp3`）+ 纯 Rust ID3v1/v2 & `APIC` 专辑封面 + Intel HDA 连续分片流式播控（`mp3`/`music`）**、**真实 Fabrice Bellard TinyCC C99 本机编译器 `/disk/bin/tcc.elf` + 轻量自包含 WMOS C99 SDK `/disk/sdk/`（`cc`/`gcc`/`tcc`/`run`）**、**可插拔 Ring-3 FFmpeg 7.1 全能解码插件 `/disk/plugins/wmos_ffdec.elf`**、**纯 Rust `#![no_std]` SHA-512 + RFC 8032 Ed25519、WebPKI 根 CA 信任库、防篡改签名 OTA、`WMOS QQ` 端到端加密与 HMAC-SHA256 `:8080` 零信任控制面**、**PCIe USB 3.0 xHCI、Intel HD Audio/AC97、多进程 POSIX 与工作窃取 SMP、NVMe 1.4/VirtIO 1.0/AHCI、原生 TLS 1.3、PBKDF2 锁屏、FAT32 LFN、QuickJS ES2023、Chrome 与 4K 壁纸**），提供 `6` 套热插拔 UI 外壳、`12` 款应用商店、`12` 图标 Dock、`4` 套可插拔编解码插件包、`975` 字中文点阵字库与 `152` 条 Shell 命令。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 多核微内核**苹果全形态融合 + 鸿蒙式超级终端（隔空投送/通用剪贴板/任务流转）+ 全局中文拼音输入法与软键盘 + 物理 Windows PC 裸机实机安装商用操作系统**（支持**系统级全局中文拼音输入法 `gfx/ime.rs` + 触控虚拟软键盘中文候选条（QQ/Chrome/便签/Finder/Spotlight 全域打汉字）、真实 IPv4 局域网超级终端总线 `net/superdev.rs`（UDP `:19996` 发现/通用剪贴板/任务流转 + TCP `:19997` 双向隔空投送）+ 跨平台 PC/安卓伴侣端 `tools/wmos_superdevice.py`、iOS 18 交互式 3 卡片智能叠放小组件（时钟/天气日历/超级终端雷达）、滑动手势与图标编辑重排**、**旧 Windows PC U 盘启动、`hwcheck`、`install <nvme|ahci|virtio-blk> --yes` 独立 UEFI 冷启动**、**零 Root 安卓启动器 `WMOS-Launcher.apk` 竖屏 `640×960` 真核启动**、**零插件原生 MP3/ID3、内置 TinyCC C99、FFmpeg 7.1 全能解码插件、纯 Rust 零信任 Ed25519/WebPKI CA/TLS 1.3/QQ E2EE/HMAC `:8080`、PCIe xHCI/HDA/NVMe/VirtIO/SMP**），提供 `6` 套热插拔 UI 外壳、`12` 款应用商店、`12` 图标 Dock、`4` 套可插拔编解码插件包、`1,266` 字中文点阵字库与 `156` 条 Shell 命令。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -22,9 +22,13 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v28.0.0`）
+## 核心特性（`v29.0.0`）
 
-- **苹果全形态生态精修：触控软键盘、多端接力、通知中心与自适应三端排版（`v28.0.0` 新增）**：
+- **全局中文拼音输入法、真·局域网超级终端（隔空投送/通用剪贴板/任务流转）与智能交互（`v29.0.0` 新增）**：
+  - **系统级全局中文拼音输入法 + 触控软键盘内置候选条（`gfx/ime.rs`、`gfx/vkb.rs`、`ime` CLI）**：内置 76 组高频多字词组与 350+ 完整 A–Z 单音节（字库扩至 `1,266` 字模），按 `Ctrl+Space` 或点击触控软键盘 `[中/EN]` 即可在 **QQ、Chrome、便签、Finder 重命名与 Spotlight** 全域输入汉字并支持 UTF-8 剪贴板粘贴；实体键盘弹出浮动毛玻璃选词条，手机/平板触控软键盘顶部集成 iOS 风格中文候选条，macOS 顶栏同步亮起翡翠绿 `[拼]` 指示徽章。
+  - **真·局域网超级终端 & 隔空投送（`net/superdev.rs`、`tools/wmos_superdevice.py`、`superdev`/`airdrop`/`drop`）**：基于真实 IPv4 UDP `:19996` + 双向 TCP `:19997` 实现局域网自动发现附近设备、**双向通用剪贴板同步**、**双向二进制文件隔空投送（WMOS Drop）** 与 **跨设备任务流转（Handoff）**；配备鸿蒙式毛玻璃 **超级终端雷达面板** 及零依赖跨平台 Python 伴侣脚本 `tools/wmos_superdevice.py`（可直接运行于 Windows/macOS/Android Termux 与 WMOS 互联）。
+  - **iOS 18 智能叠放小组件、触摸滑动手势与主屏图标编辑重排（`gfx/plugin.rs`、`gfx/desktop.rs`）**：左上角 2×2 小组件支持点按切换「时钟 SMP 监控 / 天气日历 22°C / 超级终端实时雷达」；支持主屏左右滑切第 1/2 页、顶边下拉呼出控制中心/通知中心、底边上滑回主屏，以及右键/`device edit` 进入主屏图标互换整理模式。
+- **苹果全形态生态精修：触控软键盘、多端接力、通知中心与自适应三端排版（`v28.0.0`）**：
   - **毛玻璃苹果触控虚拟软键盘（`gfx/vkb.rs`、`device kb`）**：专为手机（iOS 18）和平板（iPadOS 18）触控场景打造的 QWERTY / `123` 符号双页毛玻璃键盘，无需外接实体键盘即可在浏览器、QQ、终端、便签、Spotlight 与锁屏直接触控输入，iOS 单应用模式自动收缩窗口避让键盘高度。
   - **苹果多端接力（Continuity Handoff）、通知中心、全局亮度调节与触控锁屏（`gfx/desktop.rs`、`gfx/plugin.rs`）**：在 `Mac ↔ iPad ↔ iPhone` 间热切换时自动保留活跃任务并触发 Continuity 接力与灵动岛实时通知；点击顶栏时钟或运行 `device notif` 呼出滑出式毛玻璃通知中心与小组件抽屉；控制中心与系统设置集成真实全局屏幕亮度滑块（`40%..=100%`）与触控软键盘/锁屏快捷按钮；锁屏支持触控按钮、虚拟键盘与手机/平板一键快捷解锁。
   - **三端视觉细节与窄屏自适应（`plugin.rs`、`apps.rs`、`player.rs`、`chat.rs`、`desktop.rs`）**：macOS 与 iPadOS Dock 支持悬停图标上浮与浮动毛玻璃名称气泡；iPadOS 18 台前调度升级拟真交通灯缩略窗，分屏支持 **50/50 ↔ 65/35** 比例热切换与白色毛玻璃分隔抓手；iOS 18 SpringBoard 图标文字增加高对比深色毛玻璃衬底，新增第 2 页 **App 资源库（App Library）** 与页面指示点（`device page 1|2`）；系统设置重构为 4 分类自适应苹果侧栏/顶栏分组卡片；终端新增像素级软换行彻底消除窄屏截断，影音播放器与 QQ 窄窗自动优化侧栏空间。
@@ -195,16 +199,16 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
         ├── ota/mod.rs            # HTTP + SHA-256 自验签 OTA 下载与落盘引擎
         ├── pkg/mod.rs            # 跨平台包管理器（12 款目录含 FFmpeg 解码插件、Media Player、Chrome 与 QQ，兼容 .app/.desktop/.deb/.dmg/.exe/.msi）
         ├── installer.rs          # 裸机 PC 硬件就绪度审计（hwcheck）与真实 GPT+FAT32 UEFI 硬盘安装器（install）
-        ├── shell.rs              # 跨平台 POSIX 终端（hwcheck/install/device/mp3/cc/codec/play/ca/ota/lsusb/audio/spawn/lscpu/smp/blktest/curl/https/tls/auth/js/qq/chrome，共 152 条命令）
+        ├── shell.rs              # 跨平台 POSIX 终端（superdev/airdrop/ime/hwcheck/install/device/mp3/cc/codec/play/ca/ota/lsusb/audio/spawn/lscpu/smp/blktest/curl/https/tls/auth/js/qq/chrome，共 156 条命令）
         ├── task/mod.rs           # 3 任务 PIT IRQ0 硬件定时器优先级抢占调度器、global_asm! 上下文切换与软件看门狗
         ├── user/                 # Ring-3 POSIX 进程表（proc.rs）、ELF64 加载器（elf.rs）与 QuickJS ES2023 调度（js.rs）
-        ├── net/                  # IPv4/ARP/DHCP/RFC-1035 DNS/ICMP/UDP/TCP/RFC 8446 TLS 1.3 (tls.rs)/QQ (chat.rs)/Telnet/HTTP/MQTT/Modbus + httpd :8080
+        ├── net/                  # IPv4/ARP/DHCP/RFC-1035 DNS/ICMP/UDP/TCP/RFC 8446 TLS 1.3 (tls.rs)/超级终端隔空投送 (superdev.rs)/QQ (chat.rs)/Telnet/HTTP/MQTT/Modbus + httpd :8080
         ├── iot/                  # IoT 设备控制总线与 Fleet 远程标牌同步（mod.rs、fleet.rs）
         ├── fs/                   # 统一文件系统（RAMFS 树形目录 + fat32.rs 多层子目录与 VFAT LFN 持久化读写）
         ├── arch/                 # x86_64 多核架构（acpi MADT、apic、smp Per-CPU 无锁运行队列与工作窃取、cpu、io、serial、gdt、pic、pit、rtc、idt、4 层嵌套 syscall）
         ├── mem/                  # 内存管理（pmm 位图、vmm 4 级页表/用户空间+invlpg、heap 128 MiB 全局分配器）
         ├── drivers/              # 统一商业驱动（pci、block/nic 抽象、ahci、nvme 1.4、virtio 1.0/blk/net、xhci USB 3.0+HID、audio Intel HDA/AC97、e1000/e1000e、rtl8169/rtl8139、ps2/kbd/mouse）
-        └── gfx/                  # 4K 双缓冲毛玻璃合成器、苹果三形态 UI（macOS/iPadOS/iOS + App 资源库 + Continuity）、触控软键盘 vkb.rs、通知中心、自适应设置、影音与 QQ 引擎、4K 壁纸、Squircle 图标库、975 字中文字库与 12 大应用
+        └── gfx/                  # 4K 双缓冲毛玻璃合成器、苹果三形态 UI（智能叠放/手势/编辑/App 资源库）、全局拼音 IME 与软键盘 vkb.rs、超级终端雷达面板、通知中心、自适应设置、影音与 QQ 引擎、4K 壁纸、1,266 字中文字库与 12 大应用
 ```
 
 ---

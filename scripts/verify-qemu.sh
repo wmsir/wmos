@@ -10,7 +10,8 @@ if [[ ! -f "dist/wmos.iso" || ! -f "dist/wmos.img" ]]; then
     exit 1
 fi
 
-rm -f dist/qemu-bios.log dist/qemu-uefi.log dist/qemu-uefi-reboot.log dist/qemu-virtio.log dist/qemu-mobile.log dist/iot-mock.log dist/wmos-persist-test.img dist/wmos-virtio-test.img dist/wmos-mobile-test.img dist/nvme-test.img dist/virtio-test.img dist/usb-test.img dist/boot-preview.ppm dist/boot-preview.png dist/kiosk-preview.ppm dist/kiosk-preview.png dist/ipados-preview.ppm dist/ipados-preview.png dist/ios-preview.ppm dist/ios-preview.png /tmp/wmos-mon.sock /tmp/wmos-mcu.sock /tmp/wmos-mcu.ready
+rm -rf dist/ci-drop
+rm -f dist/qemu-bios.log dist/qemu-uefi.log dist/qemu-uefi-reboot.log dist/qemu-virtio.log dist/qemu-mobile.log dist/iot-mock.log dist/superdev-mock.log dist/wmos-persist-test.img dist/wmos-virtio-test.img dist/wmos-mobile-test.img dist/nvme-test.img dist/virtio-test.img dist/usb-test.img dist/boot-preview.ppm dist/boot-preview.png dist/kiosk-preview.ppm dist/kiosk-preview.png dist/ipados-preview.ppm dist/ipados-preview.png dist/ios-preview.ppm dist/ios-preview.png /tmp/wmos-mon.sock /tmp/wmos-mcu.sock /tmp/wmos-mcu.ready
 
 echo "=== [1/5] Verifying dist/wmos.iso in QEMU Legacy BIOS mode ==="
 set +e
@@ -63,12 +64,18 @@ dd if=/dev/zero of=dist/usb-test.img bs=1M count=2 status=none
 
 QEMU_PID=""
 MOCK_PID=""
+SUPERDEV_PID=""
 stop_mock() {
     if [[ -n "${MOCK_PID}" ]] && kill -0 "${MOCK_PID}" 2>/dev/null; then
         kill "${MOCK_PID}" 2>/dev/null || true
         wait "${MOCK_PID}" 2>/dev/null || true
     fi
     MOCK_PID=""
+    if [[ -n "${SUPERDEV_PID}" ]] && kill -0 "${SUPERDEV_PID}" 2>/dev/null; then
+        kill "${SUPERDEV_PID}" 2>/dev/null || true
+        wait "${SUPERDEV_PID}" 2>/dev/null || true
+    fi
+    SUPERDEV_PID=""
     rm -f /tmp/wmos-mcu.sock /tmp/wmos-mcu.ready
 }
 stop_qemu() {
@@ -202,7 +209,7 @@ def run_http_server() -> None:
             elif req_path == "/fleet/signage.txt":
                 body = (
                     b"WMOS Smart Kiosk Display\n"
-                    b"Welcome to WMOS v28.0.0 Apple Unified Ecosystem, Bare-Metal PC & TinyCC C99 Signage!\n"
+                    b"Welcome to WMOS v29.0.0 Apple Unified, Super Device & Global Chinese IME Signage!\n"
                     b"macOS Sequoia / iPadOS 18 Stage Manager / iOS 18 Dynamic Island + Zero-Trust online.\n"
                 )
                 hdr = (
@@ -609,8 +616,8 @@ def run_https_server() -> None:
                 req_path = parts[1] if len(parts) >= 2 else "/"
                 if req_path == "/secure.html":
                     body = (
-                        b"<!doctype html><html><head><title>WMOS v28.0.0 Apple Unified + Zero-Trust HTTPS</title></head><body>"
-                        b"<h1>WMOS v28.0.0 Apple Unified Ecosystem, Bare-Metal PC &amp; Zero-Trust HTTPS (TLS 1.3)</h1>"
+                        b"<!doctype html><html><head><title>WMOS v29.0.0 Apple Unified + Super Device HTTPS</title></head><body>"
+                        b"<h1>WMOS v29.0.0 Apple Unified, Super Device &amp; Zero-Trust HTTPS (TLS 1.3)</h1>"
                         b"<p>Pure-Rust Ed25519 + WebPKI Root CA Chain, Signed OTA, QQ X25519/ChaCha20 E2EE, xHCI/HDA &amp; SMP.</p>"
                         b"<script>"
                         b"const vals = [2, 3, 4].map(n => n * n);"
@@ -625,7 +632,7 @@ def run_https_server() -> None:
                     )
                     ctype = "text/html; charset=utf-8"
                 else:
-                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"media":"ffmpeg-universal","os":"WMOS v28.0.0"}\n'
+                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"media":"ffmpeg-universal","os":"WMOS v29.0.0"}\n'
                     ctype = "application/json"
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
@@ -648,7 +655,9 @@ while True:
     time.sleep(1)
 PY
 MOCK_PID=$!
-sleep 0.2
+python3 tools/wmos_superdevice.py --ci-mock --id PEER-CI01 --name CI-Phone --form phone --udp-port 19996 --tcp-port 19997 --drop-dir dist/ci-drop > dist/superdev-mock.log 2>&1 &
+SUPERDEV_PID=$!
+sleep 0.3
 
 qemu-system-x86_64 \
     -M q35 \
@@ -668,7 +677,7 @@ qemu-system-x86_64 \
     -audiodev "none,id=snd0" \
     -device "intel-hda" \
     -device "hda-duplex,audiodev=snd0" \
-    -netdev user,id=net0 \
+    -netdev user,id=net0,hostfwd=tcp:127.0.0.1:29997-:19997 \
     -device e1000,netdev=net0 \
     -vga std \
     -display none \
@@ -1210,10 +1219,43 @@ if os.path.exists(sock_path):
         send_and_wait(s, "device iphone", "[wmos] continuity handoff from=ipados to=ios", timeout=10.0)
         send_and_wait(s, "device page 2", "[wmos] ios page=2", timeout=10.0)
         send_and_wait(s, "device page 1", "[wmos] ios page=1", timeout=10.0)
+        send_and_wait(s, "device widget", "[wmos] ios widget page=1", timeout=10.0)
+        send_and_wait(s, "device widget", "[wmos] ios widget page=2", timeout=10.0)
+        send_and_wait(s, "device widget", "[wmos] ios widget page=0", timeout=10.0)
+        send_and_wait(s, "device edit", "[wmos] ios edit=true", timeout=10.0)
+        send_and_wait(s, "device edit", "[wmos] ios edit=false", timeout=10.0)
         send_and_wait(s, "device island", "[wmos] dynamic island expanded=true", timeout=10.0)
         time.sleep(0.3)
         send_and_wait(s, "device mac", "[wmos] continuity handoff from=ios to=macos", timeout=10.0)
         time.sleep(0.3)
+
+        # Exercise v29.0.0 Global Chinese Pinyin IME & Real LAN Super Device (Discovery, Bidirectional Clipboard,
+        # Outbound + Inbound TCP WMOS Drop File Transfer, Handoff & Radial Hub)!
+        send_and_wait(s, "ime test nihao", "[wmos] ime test query=nihao matches=", timeout=10.0)
+        send_and_wait(s, "ime on", "[wmos] ime enabled=true", timeout=10.0)
+        send_and_wait(s, "ime off", "[wmos] ime enabled=false", timeout=10.0)
+
+        send_and_wait(s, "superdev scan 10.0.2.2", "[wmos] superdev clip recv from=CI-Phone", timeout=15.0)
+        send_and_wait(s, "superdev clip 10.0.2.2 HelloFromWMOS", "[wmos] superdev clip send ok to=10.0.2.2", timeout=10.0)
+        send_and_wait(s, "superdev send 10.0.2.2:19997 /home/wmos/Documents/notes.txt", "[wmos] superdev drop send ok to=10.0.2.2:19997 file=notes.txt", timeout=15.0)
+        send_and_wait(s, "superdev handoff 10.0.2.2 app chrome", "[wmos] superdev handoff send ok to=10.0.2.2 target=app:chrome", timeout=10.0)
+        send_and_wait(s, "superdev open", "[wmos] superdev hub open=true", timeout=10.0)
+        send_and_wait(s, "superdev open", "[wmos] superdev hub open=false", timeout=10.0)
+
+        # Inbound TCP WMOS Drop from Host Companion -> WMOS TCP :19997 via QEMU hostfwd :29997
+        drop_payload = b"Hello WMOS v29 AirDrop Inbound!\n"
+        drop_hdr = f"WMOS-DROP1\nFROM:CI-Phone\nFILE:airdrop_in.txt\nSIZE:{len(drop_payload)}\n\n".encode("utf-8")
+        with socket.create_connection(("127.0.0.1", 29997), timeout=10.0) as ds:
+            ds.sendall(drop_hdr + drop_payload)
+            drop_resp = ds.recv(256).decode("utf-8", errors="replace").strip()
+            print(f"[ci] Inbound WMOS Drop reply: {drop_resp}", flush=True)
+        in_deadline = time.monotonic() + 10.0
+        while time.monotonic() < in_deadline:
+            if os.path.exists(uefi_log_path):
+                with open(uefi_log_path, "r", encoding="utf-8", errors="replace") as lf:
+                    if "[wmos] superdev drop recv ok from=CI-Phone file=airdrop_in.txt" in lf.read():
+                        break
+            time.sleep(0.1)
 
         # Open WMOS QQ on #world directly (Media Player stays unfocused for keyboard until clicked) and type a live WAN message!
         send_command(s, "qq open #world")
@@ -1411,6 +1453,7 @@ assert_log() {
         "[wmos] shortcuts ok"
         "[wmos] httpd standby (personal mode)"
         "[wmos] qq ok uin="
+        "[wmos] superdev ok id="
         "[wmos] device form_factor="
         "[wmos] ui plugin=macos"
         "[wmos] com2 mcu uart ok"
@@ -1643,14 +1686,43 @@ for uefi_marker in \
     "[wmos] continuity handoff from=ipados to=ios" \
     "[wmos] ios page=2" \
     "[wmos] ios page=1" \
+    "[wmos] ios widget page=1" \
+    "[wmos] ios widget page=2" \
+    "[wmos] ios edit=true" \
+    "[wmos] ios edit=false" \
     "[wmos] dynamic island expanded=true" \
     "[wmos] continuity handoff from=ios to=macos" \
+    "[wmos] ime test query=nihao matches=" \
+    "[wmos] ime enabled=true" \
+    "[wmos] ime enabled=false" \
+    "[wmos] superdev peer id=" \
+    "[wmos] superdev clip recv from=CI-Phone" \
+    "[wmos] superdev clip send ok to=10.0.2.2" \
+    "[wmos] superdev drop send ok to=10.0.2.2:19997 file=notes.txt" \
+    "[wmos] superdev drop recv ok from=CI-Phone file=airdrop_in.txt" \
+    "[wmos] superdev handoff send ok to=10.0.2.2 target=app:chrome" \
+    "[wmos] superdev hub open=true" \
+    "[wmos] superdev hub open=false" \
     "[wmos] kiosk ro=on" \
     "[wmos] fs write blocked (ro)" \
     "[wmos] kiosk mode=on"
 do
     if ! grep -qF "${uefi_marker}" "dist/qemu-uefi.log"; then
         echo "ERROR: UEFI log missing interactive marker: ${uefi_marker}" >&2
+        exit 1
+    fi
+done
+
+echo "--- Super Device Companion log (dist/superdev-mock.log) ---"
+cat dist/superdev-mock.log
+echo "--- end Super Device Companion log ---"
+if [[ ! -f "dist/ci-drop/notes.txt" ]]; then
+    echo "ERROR: Expected WMOS Drop outbound file dist/ci-drop/notes.txt on host companion" >&2
+    exit 1
+fi
+for sd_marker in "CLIPBOARD_SYNC_OK" "DROP_RX_OK" "HANDOFF_RX_OK"; do
+    if ! grep -qF "${sd_marker}" "dist/superdev-mock.log"; then
+        echo "ERROR: Super Device companion log missing marker: ${sd_marker}" >&2
         exit 1
     fi
 done
@@ -2286,7 +2358,7 @@ if grep -qF "[wmos] PANIC" dist/qemu-pc-install.log || grep -qF "[wmos] EXCEPTIO
     exit 1
 fi
 for pc_marker in \
-    "[wmos] boot ok (v28.0.0)" \
+    "[wmos] boot ok (v29.0.0)" \
     "[wmos] usb hid ok kind=keyboard" \
     "[wmos] usb hid ok kind=mouse" \
     "[wmos] rtl8139 ok mac=" \
@@ -2401,7 +2473,7 @@ if grep -qF "[wmos] PANIC" dist/qemu-pc-installed-boot.log || grep -qF "[wmos] E
     exit 1
 fi
 for inst_marker in \
-    "[wmos] boot ok (v28.0.0)" \
+    "[wmos] boot ok (v29.0.0)" \
     "[wmos] ahci ok disks=0" \
     "[wmos] nvme ok" \
     "[wmos] disk fat32 ok" \

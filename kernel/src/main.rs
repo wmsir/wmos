@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v28.0.0)");
+    serial_println!("[wmos] boot ok (v29.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -351,6 +351,10 @@ pub extern "C" fn kmain() -> ! {
     serial_println!("[wmos] httpd standby (personal mode)");
 
     net::chat::init();
+    net::superdev::init(
+        gfx::plugin::UiPluginId::detect_for_display(summary.fb.width, summary.fb.height)
+            .form_factor_name(),
+    );
 
     iot::init();
     iot::fleet::init();

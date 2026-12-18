@@ -15,8 +15,10 @@ use crate::gfx::apps::{
 };
 use crate::gfx::browser::{BrowserAction, BrowserApp};
 use crate::gfx::chat::{ChatAction, ChatApp};
+use crate::gfx::clipboard;
 use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
+use crate::gfx::ime::PinyinIme;
 use crate::gfx::{font, i18n, icons};
 use crate::gfx::kiosk;
 use crate::gfx::media;
@@ -34,7 +36,7 @@ use crate::gfx::wallpaper;
 use crate::iot;
 use crate::license;
 use crate::mem::{heap, pmm};
-use crate::net::{self, chat as net_chat, httpd};
+use crate::net::{self, chat as net_chat, httpd, superdev::{self, SuperEvent}};
 use crate::pkg::{self, LaunchResult};
 use crate::sandbox;
 use crate::shell::{ShellAction, TerminalState};
@@ -70,9 +72,16 @@ macro_rules! make_chrome_ctx {
             $s.spotlight_open,
             $s.control_center_open,
             $s.notif_center_open,
+            $s.superdev_open,
             $s.vkb.visible,
+            $s.ime.is_enabled(),
             $s.ios_home_active,
             $s.ios_page,
+            $s.ios_widget_page,
+            $s.ios_edit_mode,
+            $s.ios_edit_selected,
+            $s.ios_order,
+            superdev::peer_count(),
             $s.dynamic_island_expanded,
             $s.ios_switcher_open,
             $s.ipados_split_active,
@@ -166,15 +175,22 @@ pub struct DesktopState {
     spotlight_query: String,
     control_center_open: bool,
     notif_center_open: bool,
+    superdev_open: bool,
     notif_history: Vec<(String, String, String)>,
     launchpad_open: bool,
     ios_home_active: bool,
     ios_page: u8,
+    ios_widget_page: u8,
+    ios_edit_mode: bool,
+    ios_edit_selected: Option<usize>,
+    ios_order: [usize; WIN_COUNT],
     dynamic_island_expanded: bool,
     ios_switcher_open: bool,
     ipados_split_active: bool,
     ipados_split_ratio_wide: bool,
     vkb: VirtualKeyboard,
+    ime: PinyinIme,
+    touch_swipe_start: Option<(usize, usize)>,
     brightness_pct: u8,
     continuity_on: bool,
     last_hovered_dock: Option<usize>,
@@ -274,15 +290,22 @@ impl DesktopState {
             spotlight_query: String::new(),
             control_center_open: false,
             notif_center_open: false,
+            superdev_open: false,
             notif_history: Vec::new(),
             launchpad_open: false,
             ios_home_active: initial_plugin == UiPluginId::Ios,
             ios_page: 0,
+            ios_widget_page: 0,
+            ios_edit_mode: false,
+            ios_edit_selected: None,
+            ios_order: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
             dynamic_island_expanded: false,
             ios_switcher_open: false,
             ipados_split_active: false,
             ipados_split_ratio_wide: false,
             vkb: VirtualKeyboard::new(),
+            ime: PinyinIme::new(),
+            touch_swipe_start: None,
             brightness_pct: 100,
             continuity_on: true,
             last_hovered_dock: None,
@@ -329,15 +352,20 @@ impl DesktopState {
         self.spotlight_open = false;
         self.control_center_open = false;
         self.notif_center_open = false;
+        self.superdev_open = false;
         self.launchpad_open = false;
         self.dynamic_island_expanded = false;
         self.ios_switcher_open = false;
         self.ipados_split_active = false;
         self.ipados_split_ratio_wide = false;
         self.ios_page = 0;
+        self.ios_edit_mode = false;
+        self.ios_edit_selected = None;
+        self.touch_swipe_start = None;
         self.last_hovered_dock = None;
         self.ios_home_active = id == UiPluginId::Ios;
         self.drag = None;
+        superdev::set_self_form(id.form_factor_name());
 
         if prev != UiPluginId::Kiosk && id == UiPluginId::Kiosk {
             crate::serial_println!("[wmos] kiosk mode=on");
@@ -550,20 +578,76 @@ impl DesktopState {
             && (self.launchpad_open
                 || self.control_center_open
                 || self.notif_center_open
+                || self.superdev_open
                 || self.ios_switcher_open
+                || self.ios_edit_mode
                 || self.dynamic_island_expanded
                 || self.vkb.visible)
         {
             self.launchpad_open = false;
             self.control_center_open = false;
             self.notif_center_open = false;
+            self.superdev_open = false;
             self.ios_switcher_open = false;
+            self.ios_edit_mode = false;
+            self.ios_edit_selected = None;
             self.dynamic_island_expanded = false;
             if self.vkb.visible {
                 self.vkb.set_visible(false);
             }
             self.redraw_full_with_cursor();
             return;
+        }
+
+        // Global System-Wide Chinese Pinyin IME (Ctrl+Space anywhere, works across QQ/Chrome/Notes/Finder/Spotlight/VKB)
+        if ev == KeyEvent::CtrlSpace {
+            self.ime.toggle();
+            self.redraw_full_with_cursor();
+            return;
+        }
+        if self.ime.is_enabled() && self.focused_accepts_ime() {
+            match ev {
+                KeyEvent::Escape if self.ime.has_composition() => {
+                    self.ime.clear();
+                    self.redraw_full_with_cursor();
+                    return;
+                }
+                KeyEvent::Backspace if self.ime.has_composition() => {
+                    self.ime.backspace();
+                    self.redraw_full_with_cursor();
+                    return;
+                }
+                KeyEvent::Char(b) if b.is_ascii_lowercase() => {
+                    self.ime.push_char(b);
+                    self.redraw_full_with_cursor();
+                    return;
+                }
+                KeyEvent::Char(b'-') if self.ime.has_composition() => {
+                    self.ime.prev_page();
+                    self.redraw_full_with_cursor();
+                    return;
+                }
+                KeyEvent::Char(b'=') if self.ime.has_composition() => {
+                    self.ime.next_page(6);
+                    self.redraw_full_with_cursor();
+                    return;
+                }
+                KeyEvent::Char(b @ b'1'..=b'6') if self.ime.has_composition() => {
+                    if let Some(txt) = self.ime.select_digit((b - b'0') as usize, 6) {
+                        self.commit_text_to_focused(&txt);
+                        self.redraw_full_with_cursor();
+                        return;
+                    }
+                }
+                KeyEvent::Char(b' ') | KeyEvent::Enter if self.ime.has_composition() => {
+                    if let Some(txt) = self.ime.commit_first() {
+                        self.commit_text_to_focused(&txt);
+                        self.redraw_full_with_cursor();
+                        return;
+                    }
+                }
+                _ => {}
+            }
         }
 
         if self.spotlight_open {
@@ -925,6 +1009,43 @@ impl DesktopState {
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
                 self.fb.present_all();
             }
+            ShellAction::ToggleSuperDevice => {
+                self.superdev_open = !self.superdev_open;
+                self.control_center_open = false;
+                self.notif_center_open = false;
+                self.launchpad_open = false;
+                self.menu_open = None;
+                crate::serial_println!("[wmos] superdev hub open={}", self.superdev_open);
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+            }
+            ShellAction::SetIme(opt) => {
+                match opt {
+                    Some(on) => self.ime.set_enabled(on),
+                    None => {
+                        self.ime.toggle();
+                    }
+                }
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+            }
+            ShellAction::CycleIosWidget => {
+                self.ios_widget_page = (self.ios_widget_page + 1) % 3;
+                crate::serial_println!("[wmos] ios widget page={}", self.ios_widget_page);
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+            }
+            ShellAction::ToggleIosEdit => {
+                self.ios_edit_mode = !self.ios_edit_mode;
+                self.ios_edit_selected = None;
+                crate::serial_println!("[wmos] ios edit={}", self.ios_edit_mode);
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+            }
             ShellAction::ToggleLaunchpad => {
                 self.launchpad_open = !self.launchpad_open;
                 self.control_center_open = false;
@@ -1039,9 +1160,17 @@ impl DesktopState {
             self.cursor.restore(&mut self.fb);
             if left_just {
                 if self.vkb.visible {
-                    match self.vkb.handle_click(mx, my, w, h, self.ui_plugin) {
+                    match self.vkb.handle_click(mx, my, w, h, self.ui_plugin, &mut self.ime) {
                         VkbHit::Hide => {
                             self.vkb.set_visible(false);
+                            self.redraw_scene_to_backbuffer();
+                            self.cursor.save_and_draw(&mut self.fb, mx, my);
+                            self.last_mouse_pos = (mx, my);
+                            self.fb.present_all();
+                            return;
+                        }
+                        VkbHit::ToggleIme => {
+                            self.ime.toggle();
                             self.redraw_scene_to_backbuffer();
                             self.cursor.save_and_draw(&mut self.fb, mx, my);
                             self.last_mouse_pos = (mx, my);
@@ -1059,6 +1188,13 @@ impl DesktopState {
                             self.cursor.save_and_draw(&mut self.fb, mx, my);
                             self.last_mouse_pos = (mx, my);
                             self.handle_key(ev);
+                            return;
+                        }
+                        VkbHit::CommitText(_) => {
+                            self.redraw_scene_to_backbuffer();
+                            self.cursor.save_and_draw(&mut self.fb, mx, my);
+                            self.last_mouse_pos = (mx, my);
+                            self.fb.present_all();
                             return;
                         }
                         VkbHit::Outside => {}
@@ -1133,11 +1269,62 @@ impl DesktopState {
             }
         }
 
+        if !left && prev_left {
+            if let Some((sx, sy)) = self.touch_swipe_start.take() {
+                let dx = mx as isize - sx as isize;
+                let dy = my as isize - sy as isize;
+                if matches!(self.ui_plugin, UiPluginId::Ios | UiPluginId::IpadOs)
+                    && self.drag.is_none()
+                    && self.resize.is_none()
+                    && !self.superdev_open
+                    && !self.spotlight_open
+                    && !self.launchpad_open
+                {
+                    if self.ui_plugin == UiPluginId::Ios && self.ios_home_active && dx.abs() >= 48 && dx.abs() > dy.abs() {
+                        let target_page = if dx < 0 { 1u8 } else { 0u8 };
+                        if self.ios_page != target_page {
+                            self.ios_page = target_page;
+                            crate::serial_println!("[wmos] ios swipe page={}", target_page + 1);
+                            need_full_redraw = true;
+                        }
+                    } else if sy < 46 && dy >= 56 && dy.abs() > dx.abs() {
+                        if sx >= w / 2 {
+                            self.control_center_open = true;
+                            self.notif_center_open = false;
+                        } else {
+                            self.notif_center_open = true;
+                            self.control_center_open = false;
+                        }
+                        need_full_redraw = true;
+                    } else if self.ui_plugin == UiPluginId::Ios
+                        && !self.ios_home_active
+                        && sy >= h.saturating_sub(48)
+                        && dy <= -56
+                    {
+                        self.ios_home_active = true;
+                        self.ios_switcher_open = false;
+                        need_full_redraw = true;
+                    }
+                }
+            }
+        }
+
         if left_just {
+            self.touch_swipe_start = Some((mx, my));
             if self.vkb.visible {
-                match self.vkb.handle_click(mx, my, w, h, self.ui_plugin) {
+                match self.vkb.handle_click(mx, my, w, h, self.ui_plugin, &mut self.ime) {
                     VkbHit::Hide => {
                         self.vkb.set_visible(false);
+                        if self.ui_plugin == UiPluginId::Ios && !self.ios_home_active {
+                            let active_idx = self.z_order[WIN_COUNT - 1];
+                            self.sync_ios_window(active_idx);
+                        }
+                        self.redraw_full_with_cursor();
+                        self.last_mouse_pos = (mx, my);
+                        return;
+                    }
+                    VkbHit::ToggleIme => {
+                        self.ime.toggle();
                         if self.ui_plugin == UiPluginId::Ios && !self.ios_home_active {
                             let active_idx = self.z_order[WIN_COUNT - 1];
                             self.sync_ios_window(active_idx);
@@ -1151,6 +1338,12 @@ impl DesktopState {
                         self.last_mouse_pos = (mx, my);
                         return;
                     }
+                    VkbHit::CommitText(txt) => {
+                        self.commit_text_to_focused(&txt);
+                        self.redraw_full_with_cursor();
+                        self.last_mouse_pos = (mx, my);
+                        return;
+                    }
                     VkbHit::Key(ev) => {
                         self.cursor.save_and_draw(&mut self.fb, mx, my);
                         self.last_mouse_pos = (mx, my);
@@ -1159,6 +1352,16 @@ impl DesktopState {
                     }
                     VkbHit::Outside => {}
                 }
+            }
+            if !self.vkb.visible && self.ime.has_composition() && self.handle_global_ime_click(mx, my) {
+                self.redraw_full_with_cursor();
+                self.last_mouse_pos = (mx, my);
+                return;
+            }
+            if self.superdev_open && self.handle_superdev_click(mx, my) {
+                self.redraw_full_with_cursor();
+                self.last_mouse_pos = (mx, my);
+                return;
             }
             if self.ios_switcher_open && self.handle_ios_switcher_click(mx, my) {
                 self.redraw_full_with_cursor();
@@ -1229,9 +1432,24 @@ impl DesktopState {
                         self.menu_open = None;
                         self.spotlight_open = false;
                         self.control_center_open = false;
+                        self.superdev_open = false;
                         self.ios_switcher_open = false;
                         self.notif_center_open = !self.notif_center_open;
                         crate::serial_println!("[wmos] notif center open={}", self.notif_center_open);
+                        need_full_redraw = true;
+                    }
+                    ChromeHit::SuperDeviceToggle => {
+                        self.menu_open = None;
+                        self.spotlight_open = false;
+                        self.control_center_open = false;
+                        self.notif_center_open = false;
+                        self.ios_switcher_open = false;
+                        self.superdev_open = !self.superdev_open;
+                        crate::serial_println!("[wmos] superdev hub open={}", self.superdev_open);
+                        need_full_redraw = true;
+                    }
+                    ChromeHit::ImeToggle => {
+                        self.ime.toggle();
                         need_full_redraw = true;
                     }
                     ChromeHit::VkbToggle => {
@@ -1245,6 +1463,28 @@ impl DesktopState {
                     ChromeHit::IosPageSelect(page) => {
                         self.ios_page = page.min(1);
                         crate::serial_println!("[wmos] ios page={}", self.ios_page + 1);
+                        need_full_redraw = true;
+                    }
+                    ChromeHit::IosWidgetCycle => {
+                        self.ios_widget_page = (self.ios_widget_page + 1) % 3;
+                        crate::serial_println!("[wmos] ios widget page={}", self.ios_widget_page);
+                        need_full_redraw = true;
+                    }
+                    ChromeHit::IosEditToggle => {
+                        self.ios_edit_mode = !self.ios_edit_mode;
+                        self.ios_edit_selected = None;
+                        crate::serial_println!("[wmos] ios edit={}", self.ios_edit_mode);
+                        need_full_redraw = true;
+                    }
+                    ChromeHit::SpringBoardEditSlot(slot) if slot < WIN_COUNT => {
+                        if let Some(prev_slot) = self.ios_edit_selected.take() {
+                            if prev_slot != slot && prev_slot < WIN_COUNT {
+                                self.ios_order.swap(prev_slot, slot);
+                                crate::serial_println!("[wmos] ios reorder swap={},{}", prev_slot, slot);
+                            }
+                        } else {
+                            self.ios_edit_selected = Some(slot);
+                        }
                         need_full_redraw = true;
                     }
                     ChromeHit::LocaleToggle => {
@@ -1763,6 +2003,11 @@ impl DesktopState {
                         dirty_win = Some(5);
                     }
                 }
+            } else if self.ui_plugin == UiPluginId::Ios && self.ios_home_active {
+                self.ios_edit_mode = !self.ios_edit_mode;
+                self.ios_edit_selected = None;
+                crate::serial_println!("[wmos] ios edit={}", self.ios_edit_mode);
+                need_full_redraw = true;
             } else {
                 self.menu_open = None;
                 let hit_icon = self.hit_test_desktop_icon(mx, my);
@@ -1956,6 +2201,37 @@ impl DesktopState {
 
         let overlay_active = self.has_glass_overlay();
         net_chat::tick_keepalive(ticks);
+        if let Some(ev) = superdev::take_event() {
+            match ev {
+                SuperEvent::ClipboardSync { from, text } => {
+                    let preview: String = text.chars().take(24).collect();
+                    let body = format!("{}: {}", from, preview);
+                    self.notify(i18n::tr("Universal Clipboard", "通用剪贴板已同步"), &body);
+                }
+                SuperEvent::FileReceived {
+                    from,
+                    filename,
+                    bytes,
+                } => {
+                    self.finder.refresh();
+                    let body = format!("{} -> {} ({}B)", from, filename, bytes);
+                    self.notify(i18n::tr("WMOS Drop Received", "隔空投送已接收"), &body);
+                }
+                SuperEvent::Handoff { from, kind, target } => {
+                    self.execute_remote_handoff(&from, &kind, &target);
+                }
+            }
+            self.redraw_scene_to_backbuffer();
+            self.cursor.save_and_draw(&mut self.fb, mx, my);
+            self.fb.present_all();
+            return;
+        }
+        if self.superdev_open && superdev::take_dirty() {
+            self.redraw_scene_to_backbuffer();
+            self.cursor.save_and_draw(&mut self.fb, mx, my);
+            self.fb.present_all();
+            return;
+        }
         if let Some((title, body)) = net_chat::take_toast() {
             self.notify(&title, &body);
             self.redraw_scene_to_backbuffer();
@@ -2074,6 +2350,7 @@ impl DesktopState {
             let bar_h = if self.dynamic_island_expanded { 98 } else { IOS_STATUS_H };
             if !self.control_center_open
                 && !self.notif_center_open
+                && !self.superdev_open
                 && !self.ios_switcher_open
                 && !self.spotlight_open
             {
@@ -2158,9 +2435,11 @@ impl DesktopState {
         self.spotlight_open
             || self.control_center_open
             || self.notif_center_open
+            || self.superdev_open
             || self.launchpad_open
             || self.ios_switcher_open
             || self.vkb.visible
+            || self.ime.has_composition()
             || self.menu_open.is_some()
             || self.ctx_menu.is_some()
             || self.toast.is_some()
@@ -2196,9 +2475,15 @@ impl DesktopState {
         if self.notif_center_open && intersects(self.notif_center_rect()) {
             return true;
         }
+        if self.superdev_open && intersects(self.superdev_rect()) {
+            return true;
+        }
         if self.vkb.visible
-            && intersects(self.vkb.rect(self.fb.width(), self.fb.height(), self.ui_plugin))
+            && intersects(self.vkb.rect(self.fb.width(), self.fb.height(), self.ui_plugin, self.ime.is_enabled()))
         {
+            return true;
+        }
+        if !self.vkb.visible && self.ime.has_composition() {
             return true;
         }
         if self.toast.is_some() && intersects(self.toast_rect()) {
@@ -2293,7 +2578,7 @@ impl DesktopState {
         let w = self.fb.width();
         let h = self.fb.height();
         let (ax, ay, aw, ah) = plugin::ios_app_rect(w, h);
-        let kb_res = self.vkb.reserved_ios_height(w, h);
+        let kb_res = self.vkb.reserved_ios_height(w, h, self.ime.is_enabled());
         self.wins[idx].x = ax;
         self.wins[idx].y = ay;
         self.wins[idx].w = aw;
@@ -2443,7 +2728,7 @@ impl DesktopState {
         if crate::auth::is_locked() {
             self.draw_lock_screen_overlay();
             if self.vkb.visible {
-                self.vkb.render(&mut self.fb, w, h, self.ui_plugin, self.theme, pal);
+                self.vkb.render(&mut self.fb, w, h, self.ui_plugin, self.theme, pal, &self.ime);
             }
             self.apply_brightness_dimmer();
             return;
@@ -2464,6 +2749,9 @@ impl DesktopState {
         if self.notif_center_open {
             self.draw_notif_center_overlay();
         }
+        if self.superdev_open {
+            self.draw_superdev_overlay();
+        }
         if self.launchpad_open {
             self.draw_launchpad_overlay();
         }
@@ -2471,12 +2759,15 @@ impl DesktopState {
             self.draw_spotlight_overlay();
         }
         if self.vkb.visible {
-            self.vkb.render(&mut self.fb, w, h, self.ui_plugin, self.theme, pal);
+            self.vkb.render(&mut self.fb, w, h, self.ui_plugin, self.theme, pal, &self.ime);
+        } else if self.ime.has_composition() {
+            self.draw_global_ime_overlay();
         }
         if self.toast.is_some()
             && !self.spotlight_open
             && !self.control_center_open
             && !self.notif_center_open
+            && !self.superdev_open
             && !self.launchpad_open
             && !self.ios_switcher_open
         {
@@ -2594,7 +2885,7 @@ impl DesktopState {
 
         // Top Sequoia / iOS 18 lock screen date & large RTC clock
         let mut date_buf = StackBuf::<40>::new();
-        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v28.0.0", dt.year, dt.month, dt.day);
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v29.0.0", dt.year, dt.month, dt.day);
         self.fb.draw_str_centered_shadowed(
             0,
             h / 7,
@@ -3668,13 +3959,14 @@ impl DesktopState {
         self.fb.draw_str_centered(lp_x, y_tile + 11, 58, i18n::tr("Apps", "启动台"), color::WHITE, None);
         self.fb.draw_str_centered(lp_x, y_tile + 26, 58, "F5", color::WHITE, None);
 
-        // Row 8: Touch Utilities (Touch KB | Notifications | Lock Screen)
+        // Row 8: Touch & Ecosystem Utilities (Touch KB | Super Device | Notifs | Lock)
         let y_util = y_tile + tile_h2 + 6;
         let util_h = 26usize;
-        let u_seg = (full_w.saturating_sub(8)) / 3;
+        let u_seg = (full_w.saturating_sub(12)) / 4;
         let u_lbls = [
-            (if self.vkb.visible { i18n::tr("KB ON", "键盘开") } else { i18n::tr("Touch KB", "软键盘") }, self.vkb.visible),
-            (i18n::tr("Notifs", "通知中心"), self.notif_center_open),
+            (if self.vkb.visible { i18n::tr("KB", "键盘") } else { i18n::tr("KB", "软键盘") }, self.vkb.visible),
+            (i18n::tr("Super", "超端"), self.superdev_open),
+            (i18n::tr("Notif", "通知"), self.notif_center_open),
             (i18n::tr("Lock", "锁屏"), false),
         ];
         for (i, &(lbl, active)) in u_lbls.iter().enumerate() {
@@ -3803,29 +4095,459 @@ impl DesktopState {
                 return true;
             }
         }
-        // Row 8: Touch KB | Notification Center | Lock Screen
+        // Row 8: Touch KB | Super Device | Notification Center | Lock Screen
         let y_util = y_tile + tile_h2 + 6;
         let util_h = 26usize;
         if my >= y_util && my < y_util + util_h && mx >= cx + pad && mx < cx + pad + full_w {
-            let u_seg = (full_w.saturating_sub(8)) / 3;
-            if mx < cx + pad + u_seg {
-                self.control_center_open = false;
-                self.vkb.toggle();
-                if self.ui_plugin == UiPluginId::Ios && !self.ios_home_active {
-                    let active_idx = self.z_order[WIN_COUNT - 1];
-                    self.sync_ios_window(active_idx);
+            let u_seg = (full_w.saturating_sub(12)) / 4;
+            let idx = ((mx - (cx + pad)) / (u_seg + 4)).min(3);
+            match idx {
+                0 => {
+                    self.control_center_open = false;
+                    self.vkb.toggle();
+                    if self.ui_plugin == UiPluginId::Ios && !self.ios_home_active {
+                        let active_idx = self.z_order[WIN_COUNT - 1];
+                        self.sync_ios_window(active_idx);
+                    }
+                    return true;
                 }
+                1 => {
+                    self.control_center_open = false;
+                    self.superdev_open = true;
+                    crate::serial_println!("[wmos] superdev hub open=true");
+                    return true;
+                }
+                2 => {
+                    self.control_center_open = false;
+                    self.notif_center_open = true;
+                    crate::serial_println!("[wmos] notif center open=true");
+                    return true;
+                }
+                _ => {
+                    self.control_center_open = false;
+                    crate::auth::lock_screen();
+                    self.lock_password.clear();
+                    self.lock_error = None;
+                    return true;
+                }
+            }
+        }
+        true
+    }
+
+    fn focused_accepts_ime(&self) -> bool {
+        if self.spotlight_open {
+            return true;
+        }
+        if self.ui_plugin == UiPluginId::Terminal {
+            return false;
+        }
+        if self.vis[2] == WindowVis::Open && self.wins[2].active && self.finder.is_renaming() {
+            return true;
+        }
+        if self.vis[3] == WindowVis::Open && self.wins[3].active {
+            return true;
+        }
+        if self.vis[9] == WindowVis::Open && self.wins[9].active && self.browser.wants_keyboard() {
+            return true;
+        }
+        if self.vis[10] == WindowVis::Open && self.wins[10].active && self.chat.wants_keyboard() {
+            return true;
+        }
+        false
+    }
+
+    fn commit_text_to_focused(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if self.spotlight_open {
+            for ch in text.chars() {
+                if self.spotlight_query.len() + ch.len_utf8() <= 48 {
+                    self.spotlight_query.push(ch);
+                }
+            }
+            return;
+        }
+        if self.ui_plugin == UiPluginId::Terminal {
+            return;
+        }
+        if self.vis[2] == WindowVis::Open && self.wins[2].active && self.finder.is_renaming() {
+            let _ = self.finder.insert_text(text);
+        } else if self.vis[3] == WindowVis::Open && self.wins[3].active {
+            let _ = self.notepad.insert_text(text);
+        } else if self.vis[9] == WindowVis::Open && self.wins[9].active && self.browser.wants_keyboard() {
+            let _ = self.browser.insert_text(text);
+        } else if self.vis[10] == WindowVis::Open && self.wins[10].active && self.chat.wants_keyboard() {
+            let _ = self.chat.insert_text(text);
+        }
+    }
+
+    fn execute_remote_handoff(&mut self, from: &str, kind: &str, target: &str) {
+        match kind.to_ascii_lowercase().as_str() {
+            "url" | "http" | "https" => {
+                let full_url = if kind == "url" {
+                    String::from(target)
+                } else {
+                    format!("{}:{}", kind, target)
+                };
+                self.browser.navigate(&full_url);
+                self.ios_home_active = false;
+                self.open_and_focus(9);
+            }
+            "media" => {
+                self.player.refresh_library();
+                let _ = self.player.open_path(target);
+                self.ios_home_active = false;
+                self.open_and_focus(11);
+            }
+            "app" => {
+                let idx = match target.to_ascii_lowercase().as_str() {
+                    "monitor" => 0,
+                    "term" | "terminal" => 1,
+                    "finder" => 2,
+                    "notes" | "textedit" => 3,
+                    "calc" => 4,
+                    "paint" => 5,
+                    "store" => 6,
+                    "settings" => 7,
+                    "iot" => 8,
+                    "chrome" | "browser" => 9,
+                    "qq" | "chat" => 10,
+                    "media" | "music" => 11,
+                    _ => 9,
+                };
+                self.ios_home_active = false;
+                self.launch_app_idx(idx);
+            }
+            _ => {}
+        }
+        let body = format!("{} -> {}", from, target);
+        self.notify(i18n::tr("Continuity Handoff", "跨设备任务流转"), &body);
+    }
+
+    fn global_ime_rect(&self) -> (usize, usize, usize, usize) {
+        let w = self.fb.width();
+        let h = self.fb.height();
+        let pw = 420usize.min(w.saturating_sub(24));
+        let ph = 34usize;
+        let px = w.saturating_sub(pw) / 2;
+        let py = h.saturating_sub(ph + plugin::MACOS_DOCK_AREA_H + 14);
+        (px, py, pw, ph)
+    }
+
+    fn draw_global_ime_overlay(&mut self) {
+        let (px, py, pw, ph) = self.global_ime_rect();
+        let pal = self.theme.palette();
+        let is_light = self.theme == Theme::Light;
+        self.fb.draw_soft_shadow(px, py, pw, ph, 11, 8, 4, 120);
+        self.fb.draw_glass_panel(
+            px,
+            py,
+            pw,
+            ph,
+            11,
+            if is_light { Color::rgb(244, 248, 255) } else { Color::rgb(20, 26, 40) },
+            232,
+            color::WHITE,
+            if is_light { 165 } else { 96 },
+            true,
+        );
+        let py_lbl = format!("拼:{}", self.ime.buffer());
+        let py_w = (font::text_width(&py_lbl) + 14).clamp(58, 124);
+        self.fb.fill_rounded_rect(px + 6, py + 5, py_w, ph - 10, 7, pal.accent);
+        self.fb.draw_str_centered(px + 6, py + 12, py_w, &py_lbl, color::WHITE, None);
+
+        let (cands, has_prev, has_next) = self.ime.candidates_page(6);
+        let nav_w = 20usize;
+        let next_x = px + pw - 6 - nav_w;
+        let prev_x = next_x.saturating_sub(nav_w + 3);
+        self.fb.draw_str_centered(
+            prev_x,
+            py + 12,
+            nav_w,
+            "<",
+            if has_prev { pal.text_primary } else { pal.text_muted },
+            None,
+        );
+        self.fb.draw_str_centered(
+            next_x,
+            py + 12,
+            nav_w,
+            ">",
+            if has_next { pal.text_primary } else { pal.text_muted },
+            None,
+        );
+
+        let cx0 = px + 6 + py_w + 6;
+        let avail = prev_x.saturating_sub(cx0 + 4);
+        if !cands.is_empty() && avail >= 40 {
+            let slot_w = (avail / 6).max(34);
+            for (i, w_str) in cands.iter().enumerate() {
+                let sx = cx0 + i * slot_w;
+                if sx + 26 > prev_x {
+                    break;
+                }
+                let sw = slot_w.saturating_sub(3).min(prev_x.saturating_sub(sx + 2));
+                if i == 0 {
+                    self.fb.fill_rounded_rect(sx, py + 5, sw, ph - 10, 6, Color::rgb(37, 99, 235));
+                }
+                let lbl = format!("{}{}", i + 1, w_str);
+                self.fb.draw_str_centered(
+                    sx,
+                    py + 12,
+                    sw,
+                    &lbl,
+                    if i == 0 { color::WHITE } else { pal.text_primary },
+                    None,
+                );
+            }
+        }
+    }
+
+    fn handle_global_ime_click(&mut self, mx: usize, my: usize) -> bool {
+        let (px, py, pw, ph) = self.global_ime_rect();
+        if mx < px || mx >= px + pw || my < py || my >= py + ph {
+            return false;
+        }
+        let py_lbl = format!("拼:{}", self.ime.buffer());
+        let py_w = (font::text_width(&py_lbl) + 14).clamp(58, 124);
+        let nav_w = 20usize;
+        let next_x = px + pw - 6 - nav_w;
+        let prev_x = next_x.saturating_sub(nav_w + 3);
+        if mx >= prev_x && mx < prev_x + nav_w {
+            self.ime.prev_page();
+            return true;
+        }
+        if mx >= next_x && mx < next_x + nav_w {
+            self.ime.next_page(6);
+            return true;
+        }
+        let cx0 = px + 6 + py_w + 6;
+        let avail = prev_x.saturating_sub(cx0 + 4);
+        if mx >= cx0 && mx < prev_x && avail >= 40 {
+            let slot_w = (avail / 6).max(34);
+            let idx = (mx - cx0) / slot_w;
+            if let Some(txt) = self.ime.select_page_index(idx, 6) {
+                self.commit_text_to_focused(&txt);
+            }
+        }
+        true
+    }
+
+    fn superdev_rect(&self) -> (usize, usize, usize, usize) {
+        let w = self.fb.width();
+        let h = self.fb.height();
+        if self.ui_plugin == UiPluginId::Ios {
+            let (vx, vy, vw, vh) = plugin::ios_viewport(w, h);
+            let cw = 396usize.min(vw.saturating_sub(18));
+            let ch = 360usize.min(vh.saturating_sub(96));
+            (vx + vw.saturating_sub(cw) / 2, vy + vh.saturating_sub(ch) / 2, cw, ch)
+        } else {
+            let cw = 480usize.min(w.saturating_sub(36));
+            let ch = 368usize.min(h.saturating_sub(84));
+            (w.saturating_sub(cw) / 2, h.saturating_sub(ch) / 2, cw, ch)
+        }
+    }
+
+    fn draw_superdev_overlay(&mut self) {
+        let (rx, ry, rw, rh) = self.superdev_rect();
+        let pal = self.theme.palette();
+        let snap = superdev::snapshot();
+        let cfg = net::config();
+
+        self.fb.draw_soft_shadow(rx, ry, rw, rh, 18, 16, 8, 150);
+        self.fb.draw_glass_panel(
+            rx,
+            ry,
+            rw,
+            rh,
+            18,
+            Color::rgb(14, 22, 40),
+            234,
+            Color::rgb(96, 210, 255),
+            110,
+            true,
+        );
+
+        // Header + Stats Badge
+        self.fb.draw_str_clipped(
+            rx + 16,
+            ry + 14,
+            rw.saturating_sub(136),
+            i18n::tr("WMOS Super Device & AirDrop", "WMOS 超级终端 • 隔空投送与多端协同"),
+            color::WHITE,
+            None,
+        );
+        let stat_s = format!(
+            "Drop {}|{} Clip {}",
+            snap.drops_sent, snap.drops_recv, snap.clips_synced
+        );
+        self.fb.draw_str_clipped(
+            rx + rw.saturating_sub(124),
+            ry + 14,
+            112,
+            &stat_s,
+            Color::rgb(110, 231, 183),
+            None,
+        );
+
+        // Center Glowing Radar Orb (HarmonyOS Super Device visual metaphor)
+        let orb_cx = rx + rw / 2;
+        let orb_cy = ry + 78;
+        self.fb.draw_circle_aa(orb_cx as isize * 2, orb_cy as isize * 2, 74, Color::rgb(22, 42, 78));
+        self.fb.draw_circle_aa(orb_cx as isize * 2, orb_cy as isize * 2, 52, Color::rgb(26, 68, 126));
+        self.fb.draw_circle_aa(orb_cx as isize * 2, orb_cy as isize * 2, 34, pal.accent);
+        self.fb.draw_str_centered(orb_cx.saturating_sub(54), orb_cy.saturating_sub(4), 108, &snap.self_name, color::WHITE, None);
+
+        let local_line = format!(
+            "{} | {}.{}.{}.{} | UDP:19996 TCP:19997",
+            snap.self_id, cfg.ip[0], cfg.ip[1], cfg.ip[2], cfg.ip[3]
+        );
+        self.fb.draw_str_centered(rx + 12, ry + 122, rw - 24, &local_line, Color::rgb(156, 186, 232), None);
+
+        // Discovered LAN Peer Cards (up to 3 rows)
+        let list_y = ry + 142;
+        let card_h = 54usize;
+        let pad = 14usize;
+        let cw = rw.saturating_sub(pad * 2);
+        if snap.peers.is_empty() {
+            self.fb.fill_rounded_rect_alpha(rx + pad, list_y + 10, cw, 92, 12, color::WHITE, 20);
+            self.fb.draw_str_centered(
+                rx + pad,
+                list_y + 34,
+                cw,
+                i18n::tr("No LAN Super Devices discovered yet", "暂未发现局域网附近设备"),
+                Color::rgb(210, 224, 248),
+                None,
+            );
+            self.fb.draw_str_centered(
+                rx + pad,
+                list_y + 58,
+                cw,
+                i18n::tr("Run tools/wmos_superdevice.py on PC/Phone -> Click Scan", "在电脑/手机运行 wmos_superdevice.py 后点击下方扫描"),
+                Color::rgb(138, 168, 212),
+                None,
+            );
+        } else {
+            for (i, peer) in snap.peers.iter().take(3).enumerate() {
+                let cy = list_y + i * (card_h + 8);
+                self.fb.fill_rounded_rect_alpha(rx + pad, cy, cw, card_h, 10, color::WHITE, 26);
+                self.fb.draw_rounded_rect_outline_alpha(
+                    rx + pad,
+                    cy,
+                    cw,
+                    card_h,
+                    10,
+                    if peer.linked { Color::rgb(52, 211, 153) } else { color::WHITE },
+                    96,
+                );
+                // Peer online dot + name + IP
+                self.fb.draw_circle_aa(
+                    (rx + pad + 14) as isize * 2,
+                    (cy + 16) as isize * 2,
+                    7,
+                    if peer.linked { Color::rgb(52, 211, 153) } else { Color::rgb(148, 163, 184) },
+                );
+                let title = format!("{} ({})", peer.name, peer.form_factor);
+                self.fb.draw_str_clipped(rx + pad + 26, cy + 9, cw.saturating_sub(140), &title, color::WHITE, None);
+                let ip_s = format!("{}.{}.{}.{}:{}", peer.ip[0], peer.ip[1], peer.ip[2], peer.ip[3], peer.tcp_port);
+                self.fb.draw_str_clipped(rx + pad + cw.saturating_sub(112), cy + 9, 104, &ip_s, Color::rgb(148, 210, 255), None);
+
+                // 4 live 1-click continuity action pills: Link | Clip | Drop | Handoff
+                let btn_y = cy + 28;
+                let btn_gap = 6usize;
+                let btn_w = (cw.saturating_sub(20 + btn_gap * 3)) / 4;
+                let btns = [
+                    (if peer.linked { i18n::tr("Linked", "已联动") } else { i18n::tr("Link", "连接") }, if peer.linked { Color::rgb(16, 185, 129) } else { Color::rgb(52, 66, 94) }),
+                    (i18n::tr("Send Clip", "推剪贴板"), pal.accent),
+                    (i18n::tr("AirDrop", "隔空投送"), Color::rgb(99, 102, 241)),
+                    (i18n::tr("Handoff", "任务流转"), Color::rgb(217, 119, 6)),
+                ];
+                for (bi, &(blbl, bcol)) in btns.iter().enumerate() {
+                    let bx = rx + pad + 10 + bi * (btn_w + btn_gap);
+                    self.fb.fill_rounded_rect(bx, btn_y, btn_w, 20, 6, bcol);
+                    self.fb.draw_str_centered(bx, btn_y + 6, btn_w, blbl, color::WHITE, None);
+                }
+            }
+        }
+
+        // Bottom Controls: [Scan LAN Devices] + [Close]
+        let bot_y = ry + rh.saturating_sub(36);
+        let scan_w = 154usize;
+        let close_w = 88usize;
+        let total_bw = scan_w + close_w + 12;
+        let bx0 = rx + rw.saturating_sub(total_bw) / 2;
+        self.fb.fill_rounded_rect(bx0, bot_y, scan_w, 26, 8, pal.accent);
+        self.fb.draw_str_centered(bx0, bot_y + 9, scan_w, i18n::tr("Scan Nearby Devices", "扫描附近设备"), color::WHITE, None);
+        self.fb.fill_rounded_rect(bx0 + scan_w + 12, bot_y, close_w, 26, 8, Color::rgb(52, 62, 84));
+        self.fb.draw_str_centered(bx0 + scan_w + 12, bot_y + 9, close_w, i18n::tr("Close", "关闭"), color::WHITE, None);
+    }
+
+    fn handle_superdev_click(&mut self, mx: usize, my: usize) -> bool {
+        let (rx, ry, rw, rh) = self.superdev_rect();
+        if mx < rx || mx >= rx + rw || my < ry || my >= ry + rh {
+            self.superdev_open = false;
+            crate::serial_println!("[wmos] superdev hub open=false");
+            return true;
+        }
+        // Bottom buttons
+        let bot_y = ry + rh.saturating_sub(36);
+        let scan_w = 154usize;
+        let close_w = 88usize;
+        let total_bw = scan_w + close_w + 12;
+        let bx0 = rx + rw.saturating_sub(total_bw) / 2;
+        if my >= bot_y && my < bot_y + 26 {
+            if mx >= bx0 && mx < bx0 + scan_w {
+                let _ = superdev::scan(None);
+                self.notify(i18n::tr("Super Device", "超级终端"), i18n::tr("Scanning LAN peers...", "正在扫描局域网设备..."));
                 return true;
-            } else if mx < cx + pad + u_seg * 2 + 4 {
-                self.control_center_open = false;
-                self.notif_center_open = true;
-                crate::serial_println!("[wmos] notif center open=true");
+            }
+            if mx >= bx0 + scan_w + 12 && mx < bx0 + total_bw {
+                self.superdev_open = false;
+                crate::serial_println!("[wmos] superdev hub open=false");
                 return true;
-            } else {
-                self.control_center_open = false;
-                crate::auth::lock_screen();
-                self.lock_password.clear();
-                self.lock_error = None;
+            }
+        }
+        // Peer action buttons
+        let snap = superdev::snapshot();
+        let list_y = ry + 142;
+        let card_h = 54usize;
+        let pad = 14usize;
+        let cw = rw.saturating_sub(pad * 2);
+        let btn_gap = 6usize;
+        let btn_w = (cw.saturating_sub(20 + btn_gap * 3)) / 4;
+        for (i, peer) in snap.peers.iter().take(3).enumerate() {
+            let cy = list_y + i * (card_h + 8);
+            let btn_y = cy + 28;
+            if my >= btn_y && my < btn_y + 20 && mx >= rx + pad + 10 && mx < rx + pad + cw - 10 {
+                let bi = ((mx - (rx + pad + 10)) / (btn_w + btn_gap)).min(3);
+                match bi {
+                    0 => {
+                        let _ = superdev::toggle_link(i);
+                    }
+                    1 => {
+                        let clip = clipboard::get();
+                        let txt = if clip.is_empty() {
+                            String::from("WMOS v29 Universal Clipboard")
+                        } else {
+                            clip
+                        };
+                        let _ = superdev::send_clipboard(Some(peer.ip), &txt);
+                        self.notify(i18n::tr("Universal Clipboard", "通用剪贴板"), &peer.name);
+                    }
+                    2 => {
+                        if superdev::drop_send_file(peer.ip, peer.tcp_port, "home/wmos/Documents/notes.txt").is_ok() {
+                            self.notify(i18n::tr("WMOS Drop Sent", "隔空投送成功"), &peer.name);
+                        }
+                    }
+                    _ => {
+                        let active_idx = self.z_order[WIN_COUNT - 1];
+                        let app_name = TAB_LABELS[active_idx];
+                        let _ = superdev::send_handoff(peer.ip, "app", app_name);
+                        self.notify(i18n::tr("Task Handoff Sent", "任务已流转至对方"), &peer.name);
+                    }
+                }
                 return true;
             }
         }
@@ -4581,9 +5303,16 @@ fn build_chrome_ctx<'a>(
     spotlight_open: bool,
     control_center_open: bool,
     notif_center_open: bool,
+    superdev_open: bool,
     vkb_open: bool,
+    ime_enabled: bool,
     ios_home_active: bool,
     ios_page: u8,
+    ios_widget_page: u8,
+    ios_edit_mode: bool,
+    ios_edit_selected: Option<usize>,
+    ios_order: [usize; WIN_COUNT],
+    superdev_peers: usize,
     dynamic_island_expanded: bool,
     ios_switcher_open: bool,
     ipados_split_active: bool,
@@ -4620,9 +5349,16 @@ fn build_chrome_ctx<'a>(
         spotlight_open,
         control_center_open,
         notif_center_open,
+        superdev_open,
         vkb_open,
+        ime_enabled,
         ios_home_active,
         ios_page,
+        ios_widget_page,
+        ios_edit_mode,
+        ios_edit_selected,
+        ios_order,
+        superdev_peers,
         dynamic_island_expanded,
         ios_switcher_open,
         ipados_split_active,
@@ -4794,7 +5530,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v28.0.0 (Apple Unified: macOS / iPadOS 18 / iOS 18)",
+        "OS      : wmos v29.0.0 (Apple Unified + Super Device & Global Chinese IME)",
         pal.text_primary,
     );
     y += line_step;

@@ -1,5 +1,6 @@
 pub mod chat;
 pub mod httpd;
+pub mod superdev;
 pub mod tcp;
 pub mod tls;
 
@@ -460,6 +461,8 @@ pub(crate) fn handle_non_tcp_frame(frame: &[u8]) {
 
                 if dst_port == chat::LAN_UDP_PORT {
                     chat::on_lan_udp_packet(src_ip, src_port, payload);
+                } else if dst_port == superdev::SUPERDEV_UDP_PORT {
+                    superdev::on_udp_packet(src_ip, src_port, payload);
                 }
 
                 let mut guard = IrqGuard::acquire(&NET);
@@ -482,6 +485,8 @@ pub(crate) fn handle_non_tcp_frame(frame: &[u8]) {
                     let dst_port = u16::from_be_bytes([tcp_bytes[2], tcp_bytes[3]]);
                     if dst_port == httpd::HTTP_PORT && httpd::is_enabled() {
                         httpd::on_tcp_packet(src_ip, src_mac, tcp_bytes);
+                    } else if dst_port == superdev::SUPERDEV_TCP_PORT {
+                        superdev::on_tcp_packet(src_ip, src_mac, tcp_bytes);
                     } else if chat::wan_matches_port(dst_port) {
                         chat::on_wan_tcp_packet(src_ip, src_mac, tcp_bytes);
                     }

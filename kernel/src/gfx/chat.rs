@@ -179,6 +179,30 @@ impl ChatApp {
         }
     }
 
+    pub fn insert_text(&mut self, text: &str) -> bool {
+        if text.is_empty() {
+            return false;
+        }
+        let (buf, cur, max_len) = match self.focus {
+            InputFocus::Message => (&mut self.input, &mut self.cursor, MAX_INPUT_BYTES),
+            InputFocus::WanServer => (&mut self.wan_input, &mut self.wan_cursor, 64usize),
+        };
+        let mut inserted = false;
+        for ch in text.chars() {
+            if ch == '\r' || ch == '\n' {
+                continue;
+            }
+            let clen = ch.len_utf8();
+            if buf.len() + clen <= max_len {
+                let pos = (*cur).min(buf.len());
+                buf.insert(pos, ch);
+                *cur = pos + clen;
+                inserted = true;
+            }
+        }
+        inserted
+    }
+
     pub fn handle_key(&mut self, ev: KeyEvent) -> (bool, ChatAction) {
         let (buf, cur, max_len) = match self.focus {
             InputFocus::Message => (&mut self.input, &mut self.cursor, MAX_INPUT_BYTES),
@@ -210,14 +234,7 @@ impl ChatApp {
                 if clip.is_empty() {
                     return (false, ChatAction::None);
                 }
-                for ch in clip.chars() {
-                    if ch.is_ascii() && (0x20..=0x7E).contains(&(ch as u8)) && buf.len() < max_len {
-                        let pos = (*cur).min(buf.len());
-                        buf.insert(pos, ch);
-                        *cur = pos + 1;
-                    }
-                }
-                return (true, ChatAction::None);
+                return (self.insert_text(&clip), ChatAction::None);
             }
             KeyEvent::Char(b) if (0x20..=0x7E).contains(&b) => {
                 if buf.len() < max_len {

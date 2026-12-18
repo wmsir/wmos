@@ -266,6 +266,7 @@ pub const TASKBAR_TAB_ACTIVE: Color = Color::rgb(42, 56, 92);
 pub const TASKBAR_TAB_INACTIVE: Color = Color::rgb(24, 32, 54);
 
 pub const ACCENT: Color = Color::rgb(99, 102, 241);
+#[allow(dead_code)]
 pub const ACCENT_BRIGHT: Color = Color::rgb(129, 140, 248);
 
 #[allow(dead_code)]
