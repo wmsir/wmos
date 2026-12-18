@@ -34,7 +34,8 @@
   - **6 阶段 QEMU CI 真机对联验证（`verify-qemu.sh`）**：UEFI Boot #1 启动真实宿主机伴侣节点 `CI-Phone`，端到端实测 UDP 发现、双向通用剪贴板同步、WMOS→宿主机（`/notes.txt`）与宿主机→WMOS（经 `hostfwd :29997 -> :19997`）双向 TCP 隔空投送文件、任务流转、全局拼音 `ime test nihao`、iOS 智能叠放与编辑模式。
 - **验证结果**：
   - 本地 `tools/gen_cjk_font.ps1`（`1,266` 字模）+ `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`SH_CR_TOTAL=0`；`wmos_flash_usb.ps1 -ListOnly` 与全部 Python 脚本/内嵌块 `ast.parse` 校验通过。
-  - 同步修复 Super Device 面板一键隔空投送与 CI 验证的 `/notes.txt` 路径归一化（`superdev::drop_send_file` 兼容前导 `/`）；GitHub Actions `main` 分支 6 阶段 CI 待本次推送完成后回填运行结果与实机视觉验收结论。
+  - GitHub Actions `main` 分支 6 阶段 CI：[Run #50286520846](https://github.com/wmsir/wmos/actions/runs/50286520846) 全绿通过（含真实宿主机伴侣节点 `CI-Phone` 双向 UDP `:19996` 发现/剪贴板/任务流转、双向 TCP `:19997` 隔空投送 `/notes.txt` 与 `airdrop_in.txt`、全局拼音 `ime test nihao`、iOS 智能叠放与编辑模式、Android Launcher APK 与物理机 NVMe 冷启动）。
+  - 独立只读视觉 QA 审查 4 张 UEFI 实机截图（`boot-preview-v29.png`、`ipados-preview-v29.png`、`ios-preview-v29.png`、`kiosk-preview-v29.png`）：全部零缺字、零错位、零旧版本残留，签发 `VERDICT: SHIP`。
 
 ---
 
