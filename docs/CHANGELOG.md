@@ -35,7 +35,7 @@
   - **`device` CLI 与 6 阶段 CI 扩展（`shell.rs`、`verify-qemu.sh`、`AndroidManifest.xml`）**：`device` 新增 `kb`/`notif`/`page <1|2>`/`brightness <40..100>`/`continuity <on|off>`；Android 启动器 APK 升级至 `28.0.0`（`versionCode 2800`）；UEFI Boot #1 端到端实测 Continuity 三端接力、50/50↔65/35 分屏、虚拟键盘、通知中心、亮度调光与 iOS 第 2 页 App 资源库。
 - **验证结果**：
   - 本地 `tools/gen_cjk_font.ps1`（`975` 字模）+ `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`SH_CR_TOTAL=0`；`wmos_flash_usb.ps1 -ListOnly` 与 `verify-qemu.sh` Python `ast.parse` 校验通过。
-  - GitHub Actions `main` 分支 6 阶段 CI：[Run #50244311038](https://github.com/wmsir/wmos/actions/runs/50244311038) 首次全绿通过；独立视觉复审检出 iPadOS 分屏下 Continuity 横幅过长与影音边栏收起阈值偏低（`<560` -> `<640`）后已同步修复并提交二次 CI 验收。
+  - GitHub Actions `main` 分支 6 阶段 CI（初版 [Run #50244311038](https://github.com/wmsir/wmos/actions/runs/50244311038) 与视觉精修版 [Run #50246317177](https://github.com/wmsir/wmos/actions/runs/50246317177)）全部 6 阶段全绿通过，实测 Continuity 三端无缝接力（`macos -> ipados -> ios -> macos`）、iPadOS 50/50↔65/35 分屏、触控虚拟软键盘、通知中心、全局亮度 `85%`/`100%` 与 iOS 第 2 页 App 资源库；全部 4 张实机截图（`boot-preview.png`、`ipados-preview.png`、`ios-preview.png`、`kiosk-preview.png`）均通过独立像素级视觉复审（`VERDICT: SHIP`，零视觉缺陷）。
 
 ---
 
