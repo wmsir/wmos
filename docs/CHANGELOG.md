@@ -1,6 +1,6 @@
 # WMOS 变更日志 (CHANGELOG)
 
-记录 WMOS 从初始引导原型到 `v27.0.0` 及后续演进的全部里程碑与代码级变更。
+记录 WMOS 从初始引导原型到 `v28.0.0` 及后续演进的全部里程碑与代码级变更。
 
 ---
 
@@ -15,6 +15,27 @@
 - **变更摘要**：简述实现逻辑或接口/契约变更（含新增串口标记、命令或配置）
 - **验证结果**：记录本地编译/静态检查及 GitHub Actions 运行结果
 ```
+
+---
+
+## [v28.0.0] - 2026-12-18
+
+- **变更类型**：`feat` / `ui` / `mobile` / `ux` / `ci` / `docs`
+- **改动文件**：
+  - 苹果风格毛玻璃触控虚拟软键盘：`kernel/src/gfx/vkb.rs`（新增）、`kernel/src/gfx/mod.rs`
+  - 苹果三形态精修（Dock 悬停气泡、iPadOS 拟真台前调度与 50/50↔65/35 分屏抓手、iOS 18 灵动岛告警、高对比图标衬底与第 2 页 App 资源库）：`kernel/src/gfx/plugin.rs`
+  - 自适应苹果 4 分类系统设置、窄屏响应式影音/QQ 排版与终端软换行：`kernel/src/gfx/apps.rs`、`kernel/src/gfx/player.rs`、`kernel/src/gfx/chat.rs`
+  - 多端接力 Continuity Handoff、通知中心与小组件抽屉、真实全局屏幕亮度调光、触控可解锁毛玻璃锁屏与控制中心升级：`kernel/src/gfx/desktop.rs`
+  - `device` 多端触控 CLI 扩展、版本同步与中文字库刷新：`kernel/src/shell.rs`（`152` 条命令，`sw_vers` `28.0.0` / `26M2800`）、`kernel/src/main.rs`、`kernel/src/arch/syscall.rs`、`kernel/src/fs/mod.rs`、`kernel/src/gfx/{codec,kiosk,font_cjk}.rs`（`975` 字模）、`kernel/src/net/httpd.rs`、`kernel/src/installer.rs`、`user/wmos_qjs.c`、`tools/wmos_agent_sdk.py`、`tools/wmos_flash_usb.ps1`、`tools/android/wmos_android_launcher.sh`、`android/wmos-launcher/{AndroidManifest.xml,src/com/wmos/launcher/MainActivity.java}`
+  - 打包、6 阶段 QEMU 苹果多端与触控全链路校验及文档同步：`scripts/build-images.sh`、`scripts/verify-qemu.sh`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **苹果触控虚拟软键盘（`gfx/vkb.rs`、`desktop.rs`）**：实现纯整数毛玻璃 QWERTY / `123` 符号双页触控键盘（Shift/Del/Space/Return/Hide），点击直接向任意窗口、Spotlight 与锁屏注入真实 `KeyEvent`（输出 `[wmos] vkb open=true|false`、`[wmos] vkb key ok`），iOS 单应用模式下自动收缩高度避让输入框。
+  - **多端无缝接力（Continuity）、通知中心、真实屏幕亮度与触控锁屏（`desktop.rs`、`plugin.rs`）**：`Mac ↔ iPad ↔ iPhone` 热切换时触发 Continuity Handoff（`[wmos] continuity handoff from=<old> to=<new> app=<app>`）并联动 iOS 灵动岛胶囊与通知记录；新增滑出式毛玻璃通知中心与小组件抽屉（时钟日期卡、硬件/接力状态卡、最近通知与 `[清空]`，`[wmos] notif center open=true|false`）；新增全局屏幕亮度调光（`40%..=100%`，`[wmos] display brightness=<pct>`）；锁屏支持触控/鼠标点击解锁、呼出软键盘及手机/平板一键快捷解锁。
+  - **macOS / iPadOS 18 / iOS 18 精细视觉打磨与窄屏自适应（`plugin.rs`、`apps.rs`、`player.rs`、`chat.rs`、`desktop.rs`）**：macOS 与 iPadOS Dock 支持悬停图标上浮与毛玻璃名称气泡；iPadOS 台前调度升级为带交通灯的拟真缩略窗、分屏支持 50/50↔65/35 比例切换与垂直毛玻璃分隔抓手、顶栏新增 `[键盘]` 按钮；iOS 18 SpringBoard 图标文字增加高对比深色毛玻璃衬底，新增第 2 页 **App 资源库（App Library）**（3 张 2×2 分类文件夹卡 + Continuity 三端切换卡）与页面指示点（`[wmos] ios page=1|2`）；`SettingsApp` 升级为 4 分类自适应侧栏/顶栏分组卡片；终端新增像素级软换行彻底消除分屏/窄屏裁切；`MediaPlayerApp` 窄窗自动隐藏边栏全幅播放，`ChatApp` 窄窗紧凑化列表宽，`Launchpad` 自适应 3/4/5 列。
+  - **`device` CLI 与 6 阶段 CI 扩展（`shell.rs`、`verify-qemu.sh`、`AndroidManifest.xml`）**：`device` 新增 `kb`/`notif`/`page <1|2>`/`brightness <40..100>`/`continuity <on|off>`；Android 启动器 APK 升级至 `28.0.0`（`versionCode 2800`）；UEFI Boot #1 端到端实测 Continuity 三端接力、50/50↔65/35 分屏、虚拟键盘、通知中心、亮度调光与 iOS 第 2 页 App 资源库。
+- **验证结果**：
+  - 本地 `tools/gen_cjk_font.ps1`（`975` 字模）+ `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`SH_CR_TOTAL=0`；`wmos_flash_usb.ps1 -ListOnly` 与 `verify-qemu.sh` Python `ast.parse` 校验通过。
+  - GitHub Actions `main` 分支 6 阶段 CI：待本次提交推送后回填运行结果与实机视觉审查结论。
 
 ---
 

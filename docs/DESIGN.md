@@ -1,4 +1,4 @@
-# WMOS (`v27.0.0`) 系统设计与架构文档
+# WMOS (`v28.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v27.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 多核微内核**物理 Windows PC 裸机实机安装、苹果全形态融合（macOS Sequoia + iPadOS 18 台前调度与双屏分屏 + iOS 18 灵动岛与 SpringBoard 小组件 + 零 Root 安卓启动套件）、原生 MP3 音乐、内置 TinyCC C99 编译器、全能影音插件与企业级零信任商用操作系统**（支持**xHCI USB HID Boot Protocol 键盘/鼠标实时轮询、Realtek RTL8168/8111/8169/8136/8125/8139 与扩展 Intel `e1000e` 有线网卡、`hwcheck` 裸机硬件自检、`install <nvme|ahci|virtio-blk> --yes` 真实 GPT+FAT32 EFI 实机安装器与 Windows 安全 U 盘写盘脚本 `tools/wmos_flash_usb.ps1`**、**按物理显示尺寸自动识别手机/平板/桌面形态并热切换（`device auto|mac|ipad|iphone|split|island|home`）**、**零 Root 安卓启动器 APK（`WMOS-Launcher.apk`）+ Termux/QEMU 竖屏 `640×960` 真核启动套件**、**零插件开箱直放原生 MP3 解码器 `/disk/bin/mp3dec.elf`（`minimp3`）+ 纯 Rust ID3v1/v2 & `APIC` 专辑封面解析 + Intel HDA 连续分片流式播控（`mp3`/`music`）**、**真实 Fabrice Bellard TinyCC C99 本机编译器 `/disk/bin/tcc.elf` + 轻量自包含 WMOS C99 SDK `/disk/sdk/`（`cc`/`gcc`/`tcc`/`run`）**、**可插拔 Ring-3 编解码插件体系（`codec`）与静态官方 FFmpeg 7.1 全能解码插件 `/disk/plugins/wmos_ffdec.elf`**、**纯 Rust `#![no_std]` SHA-512 + RFC 8032 Ed25519、WebPKI CA、签名 OTA、QQ E2EE 与 HMAC `:8080` 零信任控制面**、**PCIe USB 3.0 xHCI、Intel HDA/AC97、ACPI/APIC SMP、硬件抢占调度、NVMe 1.4/VirtIO 1.0/AHCI、TLS 1.3、PBKDF2 锁屏、FAT32 LFN、QuickJS ES2023、Chrome 与 4K 壁纸**，以及 `152` 条跨生态 POSIX 命令与 `972` 字中文点阵字库）。
+**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v28.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 多核微内核**苹果全形态融合生态（macOS Sequoia + iPadOS 18 台前调度与 50/50↔65/35 分屏 + iOS 18 灵动岛、SpringBoard 与 App 资源库 + 触控虚拟软键盘 + 多端接力 Continuity + 通知中心 + 实时屏幕亮度调节 + 自适应系统设置 + 零 Root 安卓启动套件）、物理 Windows PC 裸机实机安装、原生 MP3 音乐、内置 TinyCC C99 编译器、全能影音插件与企业级零信任商用操作系统**（支持**触控虚拟键盘 `gfx/vkb.rs`、苹果多端无缝接力 `Continuity Handoff`、通知中心与小组件抽屉、真实全局屏幕亮度调节、触控友好锁屏与窄屏终端自动软换行/自适应影音与 QQ 侧栏**、**xHCI USB HID Boot Protocol 键盘/鼠标实时轮询、Realtek RTL8168/8111/8169/8136/8125/8139 与扩展 Intel `e1000e` 有线网卡、`hwcheck` 裸机硬件自检、`install <nvme|ahci|virtio-blk> --yes` 真实 GPT+FAT32 EFI 实机安装器与 Windows 安全 U 盘写盘脚本 `tools/wmos_flash_usb.ps1`**、**按物理显示尺寸自动识别手机/平板/桌面形态并热切换（`device auto|mac|ipad|iphone|split|island|home|page|kb|notif|brightness|continuity`）**、**零 Root 安卓启动器 APK（`WMOS-Launcher.apk`）+ Termux/QEMU 竖屏 `640×960` 真核启动套件**、**零插件开箱直放原生 MP3 解码器 `/disk/bin/mp3dec.elf`（`minimp3`）+ 纯 Rust ID3v1/v2 & `APIC` 专辑封面解析 + Intel HDA 连续分片流式播控（`mp3`/`music`）**、**真实 Fabrice Bellard TinyCC C99 本机编译器 `/disk/bin/tcc.elf` + 轻量自包含 WMOS C99 SDK `/disk/sdk/`（`cc`/`gcc`/`tcc`/`run`）**、**可插拔 Ring-3 编解码插件体系（`codec`）与静态官方 FFmpeg 7.1 全能解码插件 `/disk/plugins/wmos_ffdec.elf`**、**纯 Rust `#![no_std]` SHA-512 + RFC 8032 Ed25519、WebPKI CA、签名 OTA、QQ E2EE 与 HMAC `:8080` 零信任控制面**、**PCIe USB 3.0 xHCI、Intel HDA/AC97、ACPI/APIC SMP、硬件抢占调度、NVMe 1.4/VirtIO 1.0/AHCI、TLS 1.3、PBKDF2 锁屏、FAT32 LFN、QuickJS ES2023、Chrome 与 4K 壁纸**，以及 `152` 条跨生态 POSIX 命令与 `975` 字中文点阵字库）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -216,7 +216,7 @@ flowchart TD
 | [kernel/src/gfx/color.rs](../kernel/src/gfx/color.rs) | RGBX/BGRX 打包/解包、`blend`/`lerp`/`lighten`/`darken`、Apple Sequoia 碳灰/瓷白 4 套主题（`Theme::{Dark, Light, Ocean, Amber}`）与黑底白边光标色常量 |
 | [kernel/src/gfx/fb.rs](../kernel/src/gfx/fb.rs) | 4K 双缓冲 RAM 帧缓存（`MAX_BACKBUFFER_PIXELS = 8_847_360` + 堆安全余量守护、`resolution_tier()`）、Alpha 混合、4×4 超采样抗锯齿、空心柔化阴影、2-Pass 毛玻璃模糊与定点双线性插值 |
 | [kernel/src/gfx/font.rs](../kernel/src/gfx/font.rs) | 95 字符 `8x8` ASCII 字库及中英变宽测量（`char_width`/`text_width`） |
-| [kernel/src/gfx/font_cjk.rs](../kernel/src/gfx/font_cjk.rs) | [tools/gen_cjk_font.ps1](../tools/gen_cjk_font.ps1) 自动生成的 `12x12` Unicode 汉字与中文标点二分查找点阵字库（`955` 字模） |
+| [kernel/src/gfx/font_cjk.rs](../kernel/src/gfx/font_cjk.rs) | [tools/gen_cjk_font.ps1](../tools/gen_cjk_font.ps1) 自动生成的 `12x12` Unicode 汉字与中文标点二分查找点阵字库（`975` 字模） |
 | [kernel/src/gfx/gif.rs](../kernel/src/gfx/gif.rs) | 纯整数 `#![no_std]` GIF87a/GIF89a 单帧与多帧动态 LZW 解码器（支持 GCE 延迟/透明色/交错扫描行）及 `encode_gif_16` / `generate_demo_animated_gif()` / `self_test()` |
 | [kernel/src/gfx/i18n.rs](../kernel/src/gfx/i18n.rs) | `zh_CN.UTF-8` / `en_US.UTF-8` 双语运行期切换与 `/disk/lang.cfg` 持久化 |
 | [kernel/src/gfx/icons.rs](../kernel/src/gfx/icons.rs) | 纯整数 Apple 风格光泽渐变 Squircle 像素图标库（12 大 Dock 应用含 4×4 超采样珊瑚紫 Media Player、4 色 Google Chrome 与红围巾企鹅 QQ、11 款商店软件、Macintosh HD、金属网格废纸篓、Aqua 文件夹与菜单栏微图标） |
@@ -225,11 +225,12 @@ flowchart TD
 | [kernel/src/gfx/png.rs](../kernel/src/gfx/png.rs) | 纯整数 `#![no_std]` 流式双行重构 PNG 编解码器（支持至 `4096x4096` 4K RGBA 仅需 ~`32 KiB` 行缓冲，含 `IHDR`/`PLTE`/`IDAT`/`IEND`、DEFLATE 与 5 种滤波器） |
 | [kernel/src/gfx/wallpaper.rs](../kernel/src/gfx/wallpaper.rs) | 7 格式 4K 相片壁纸引擎（`.jpg`/`.jpeg`/`.png`/`.gif`/`.bmp`/`.tga`/`.ppm`）、默认 `3840x2160` `sequoia_4k.jpg` + `alpine_sunset.jpg` + `ocean_wave.gif`、动态 `target_dims_for`、全屏 `ScreenCache`、`render_preset_swatch` 与 `/disk/wall.cfg` 持久化 |
 | [kernel/src/gfx/shortcuts.rs](../kernel/src/gfx/shortcuts.rs) | 4 个内置系统桌面图标（双语显示）+ `.lnk` / freedesktop `.desktop` 双向快捷方式解析与 `/disk/desk.cfg` 持久化 |
-| [kernel/src/gfx/plugin.rs](../kernel/src/gfx/plugin.rs) | 可插拔 UI 外壳注册表（`APP_COUNT = 11`、`UiShellPlugin`、`26px` 毛玻璃顶栏 + 动态宽度 `macos_menu_layout` + `draw_macos_menubar_only` + 11 图标 4K 自适应毛玻璃 Dock） |
-| [kernel/src/gfx/kiosk.rs](../kernel/src/gfx/kiosk.rs) | 全屏 Kiosk 数字标牌看板视图（`v21.0.0` 深色圆角柔和阴影玻璃卡片、`DISK RO`/`DISK RW` 胶囊徽章、2x 时钟与 Fleet 公告卡） |
+| [kernel/src/gfx/plugin.rs](../kernel/src/gfx/plugin.rs) | 可插拔 6 套 UI 外壳注册表（`APP_COUNT = 12`、`UiPluginId::{MacOs, IpadOs, Ios, Classic, Terminal, Kiosk}`、macOS/iPadOS Dock 悬停浮起与毛玻璃名称气泡、iPadOS 台前调度交通灯缩略卡与 50/50↔65/35 分屏分隔抓手、iOS 18 灵动岛实时告警与第 1/2 页 SpringBoard/App 资源库） |
+| [kernel/src/gfx/vkb.rs](../kernel/src/gfx/vkb.rs) | 苹果风格毛玻璃触控虚拟软键盘（QWERTY/`123` 符号/Shift/Del/Space/Return/Hide，实时注入 `KeyEvent` 并为 iOS 单应用自动避让高度） |
+| [kernel/src/gfx/kiosk.rs](../kernel/src/gfx/kiosk.rs) | 全屏 Kiosk 数字标牌看板视图（`v28.0.0` 深色圆角柔和阴影玻璃卡片、`DISK RO`/`DISK RW` 胶囊徽章、2x 时钟与 Fleet 公告卡） |
 | [kernel/src/gfx/ui.rs](../kernel/src/gfx/ui.rs) | `StackBuf<N>`、`Window::draw_themed`（`28px` 渐变高光标题栏、`12x12` 抗锯齿交通灯、多层柔影与右下角缩放手柄）与 `13x19` 黑底白边 macOS `CursorLayer` |
-| [kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs) | 桌面应用：双语 Sequoia `Finder`（4K 相片 Quick Look + 双击安装 `.exe`/`.msi`）、`TextEdit`（拼音 IME）、`CalculatorApp`、`PaintApp`、9 款图标 `AppStoreApp`、`SettingsApp`（4×2 视觉相片壁纸图库）与 `IotApp` |
-| [kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs) | `DesktopState` 11 窗口合成器（含 `#9 Chrome` 与 `#10 WMOS QQ`、macOS Sequoia 毛玻璃锁屏遮罩 `draw_lock_screen_overlay`、终端 `12px` 左边距精修、Bento 控制中心、毛玻璃 Launchpad/Spotlight/右键菜单/通知横幅与高速输入重绘合并） |
+| [kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs) | 桌面应用：双语 Sequoia `Finder`、`TextEdit`（拼音 IME）、`CalculatorApp`、`PaintApp`、`12` 款商店 `AppStoreApp`、苹果自适应 4 分类侧栏/顶栏卡片式 `SettingsApp`（外观形态/多端接力/声音显示/硬件装机）与 `IotApp` |
+| [kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs) | `DesktopState` 12 窗口合成器（苹果多端接力 Continuity、通知中心与小组件抽屉、控制中心音量+亮度双滑块与触控工具行、触控可解锁毛玻璃锁屏、窄屏终端软换行 `collect_wrapped_terminal_rows`、自适应 Launchpad 与全局屏幕亮度调光） |
 
 ---
 
@@ -413,6 +414,11 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 | `[wmos] modbus write ok reg<addr>=<val>` | `shell.rs` | `modbus write` 成功完成 FC `0x06` 写单寄存器与回显校验（UEFI Boot #1 必检） |
 | `[wmos] ota verified sha256=<hex> dest=<path> bytes=<n>` | `ota/mod.rs` | OTA 拉取 `<path>` 与 `<path>.sha256` 并通过 64 位 SHA-256 验签落盘（UEFI Boot #1 必检前缀） |
 | `[wmos] fleet sync ok` | `iot/fleet.rs` | `fleet sync` 成功经 HTTP 更新 `FleetSignage` 公告内容（UEFI Boot #1 必检） |
+| `[wmos] continuity handoff from=<old> to=<new> app=<app>` | `desktop.rs` | 苹果三端（`macos`/`ipados`/`ios`）热切换时触发 Continuity 多端无缝接力并联动灵动岛/通知中心（UEFI Boot #1 必检） |
+| `[wmos] vkb open=<true\|false>` / `[wmos] vkb key ok` | `vkb.rs` | 触控虚拟软键盘展开/收起及真实 `KeyEvent` 触控按键注入（UEFI Boot #1 必检） |
+| `[wmos] notif center open=<true\|false>` | `desktop.rs` | 苹果通知中心与小组件抽屉展开/收起（UEFI Boot #1 必检） |
+| `[wmos] display brightness=<40..100>` | `desktop.rs` | 全局纯整数屏幕亮度调光生效（UEFI Boot #1 必检 `85` 与 `100`） |
+| `[wmos] ios page=<1\|2>` | `desktop.rs` | iOS 18 主屏第 1 页 SpringBoard 与第 2 页 App 资源库切换（UEFI Boot #1 必检） |
 | `[wmos] kiosk ro=on` / `[wmos] kiosk ro=off` | `shell.rs` | 终端开启或关闭 FAT32 磁盘只读保护（UEFI Boot #1 必检 `[wmos] kiosk ro=on`） |
 | `[wmos] kiosk mode=on` / `[wmos] kiosk mode=off` | `desktop.rs` | 进入或退出全屏 Kiosk 数字标牌看板视图（UEFI Boot #1 必检 `[wmos] kiosk mode=on`） |
 | `[wmos] iot toggle <id> ok state=<on\|off>` | `iot/mod.rs` | IoT 设备成功通过对应传输通道切换状态 |
@@ -789,15 +795,31 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **Windows 安全 U 盘写盘器与物理 PC 指南（[tools/wmos_flash_usb.ps1](../tools/wmos_flash_usb.ps1), [docs/PC_INSTALL_GUIDE.md](PC_INSTALL_GUIDE.md)）**：
   - 交付 PowerShell 安全写盘脚本（严格过滤 `BusType -eq 'USB'` 且非系统/启动盘，校验 `wmos.img` GPT `"EFI PART"` 与 `SHA256SUMS.txt`，要求管理员权限与大写 `YES` 确认，写入后回读校验 LBA 0/1），随 Release 打包为独立 `wmos_flash_usb.ps1` 与 `wmos-pc-installer-kit.tar.gz`（总计 `14` 项 Release 资产）。
 
+### 5.30 苹果全形态生态精细打磨、触控虚拟键盘、多端接力与自适应设置（`v28.0.0`）
+
+- **毛玻璃苹果触控虚拟软键盘（[gfx/vkb.rs](../kernel/src/gfx/vkb.rs), [gfx/desktop.rs](../kernel/src/gfx/desktop.rs)）**：
+  - 全新 `VirtualKeyboard` 为触控手机（iOS 18）与平板（iPadOS 18）提供完整 QWERTY / `123` 符号页切换、Shift、Backspace、Space、Return、Hide 按键，点击任意按键直接向系统注入真实 `KeyEvent`（驱动 Chrome、QQ、终端、便签、Spotlight 与锁屏密码框），输出 `[wmos] vkb open=true|false` 与 `[wmos] vkb key ok`；iOS 单应用模式下自动通过 `reserved_ios_height()` 收缩应用高度避免遮挡输入框。
+- **苹果多端接力（Continuity Handoff）、通知中心、全局亮度调节与触控锁屏（[gfx/desktop.rs](../kernel/src/gfx/desktop.rs), [gfx/plugin.rs](../kernel/src/gfx/plugin.rs)）**：
+  - 在 `MacOs ↔ IpadOs ↔ Ios` 间热切换时自动触发 **Continuity Handoff**（输出 `[wmos] continuity handoff from=<old> to=<new> app=<app>`），将当前活跃应用上下文无缝接力并联动 iOS 18 灵动岛动态胶囊通知与通知历史；
+  - 新增滑出式毛玻璃 **通知中心与小组件抽屉**（点击 macOS 右上角时钟、iPadOS/iOS 左上角时钟、控制中心 `[通知中心]` 或 `device notif` 呼出，内含实时时钟日期卡、SMP/内存/硬件状态卡与最近 6 条通知记录及 `[清空]` 按钮）；
+  - 新增纯整数 **全局屏幕亮度调光（`40%..=100%`）**（`apply_brightness_dimmer()` 在合成器末尾全局叠层生效，支持控制中心滑块、设置面板滑块与 `device brightness <40..100>`）；
+  - 升级 **触控友好毛玻璃锁屏**（允许锁屏态指针交互，新增 `[解锁屏幕]`、`[触控键盘]` 按钮及手机/平板一键 `[触控快捷解锁 (wmos)]` 胶囊）。
+- **macOS / iPadOS 18 / iOS 18 视觉精修与窄屏自适应（[gfx/plugin.rs](../kernel/src/gfx/plugin.rs), [gfx/apps.rs](../kernel/src/gfx/apps.rs), [gfx/player.rs](../kernel/src/gfx/player.rs), [gfx/chat.rs](../kernel/src/gfx/chat.rs)）**：
+  - **macOS Sequoia & iPadOS 18 Dock**：悬停图标上浮 `-6px` 并弹出居中毛玻璃应用名称气泡（`last_hovered_dock` 变更触发零冗余重绘）；
+  - **iPadOS 18 台前调度与双屏分屏**：台前调度卡片升级为带红黄绿迷你交通灯与顶栏的拟真缩略窗口，分屏支持 **50/50 ↔ 65/35** 比例热切换（`[wmos] ipados split ok ... ratio=50/50|65/35`）并在双窗间绘制垂直白色毛玻璃分隔抓手胶囊，状态栏集成 `[键盘]` 按钮；
+  - **iOS 18 SpringBoard 与第 2 页 App 资源库**：为全部 SpringBoard 图标文字增加高对比深色毛玻璃衬底胶囊彻底消除亮壁纸上的白字对比度不足；新增底部页面指示点（`• ◦`）与 **第 2 页 App 资源库（App Library）**（生产力/影音通信/系统硬件 3 张 2×2 分类文件夹卡 + 底部苹果多端接力 `Mac / iPad / iPhone` 切换卡）；单应用顶栏集成 `[键盘]` 胶囊；
+  - **自适应苹果系统设置 & 窄屏排版**：`SettingsApp` 重构为 4 分类（外观形态/多端接力/声音显示/硬件装机）自适应侧栏（`cw >= 460`）或顶栏标签（`cw < 460`）+ 圆角分组卡片；终端 `render_terminal_content` 新增像素级软换行（`collect_wrapped_terminal_rows`）消除 iPadOS 50/50 分屏与窄屏手机下的文本截断；`MediaPlayerApp` 在窄窗（`<560px`）默认收起 202px 边栏留出全幅播放舞台（仍可按 `[库]` 手动开关）；`ChatApp` 窄窗自动紧凑化联系人列宽；`Launchpad` 自适应 3/4/5 列网格；
+  - `device` CLI 扩展 `kb|notif|page <1|2>|brightness <40..100>|continuity <on|off>`，`sw_vers` 升至 `28.0.0` / `26M2800`，`font_cjk.rs` 同步至 `975` 字模，安卓启动器 APK 同步升级至 `v28.0.0`（`versionCode 2800`）。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
 
 - **CI 与自动发布工作流（[.github/workflows/build.yml](../.github/workflows/build.yml)）**：
-  - 在 `ubuntu-latest` 构建签名版 `dist/WMOS-Launcher.apk`，通过 `scripts/build-images.sh` 构建全部 Ring-3 ELF（`qjs`/`proc_test`/`h264dec`/`mp3dec`/`tcc`/`sdk`/`wmos_ffdec`）、多格式磁盘镜像、`dist/wmos-android-kit.tar.gz`、`dist/wmos-pc-installer-kit.tar.gz` 与 `dist/wmos_flash_usb.ps1`，执行 `py_compile`、`bash -n` 与 6 阶段 `./scripts/verify-qemu.sh`，在 `v*` 标签自动发布 `14` 项 Release 资产（含 `WMOS-Launcher.apk`、`wmos_flash_usb.ps1`、`wmos-pc-installer-kit.tar.gz`、`wmos-android-kit.tar.gz` 与 4 张实机截图）。
+  - 在 `ubuntu-latest` 构建签名版 `dist/WMOS-Launcher.apk`（`v28.0.0`），通过 `scripts/build-images.sh` 构建全部 Ring-3 ELF（`qjs`/`proc_test`/`h264dec`/`mp3dec`/`tcc`/`sdk`/`wmos_ffdec`）、多格式磁盘镜像、`dist/wmos-android-kit.tar.gz`、`dist/wmos-pc-installer-kit.tar.gz` 与 `dist/wmos_flash_usb.ps1`，执行 `py_compile`、`bash -n` 与 6 阶段 `./scripts/verify-qemu.sh`，在 `v*` 标签自动发布 `14` 项 Release 资产（含 `WMOS-Launcher.apk`、`wmos_flash_usb.ps1`、`wmos-pc-installer-kit.tar.gz`、`wmos-android-kit.tar.gz` 与 4 张实机截图）。
 - **QEMU 6 阶段硬件与多端全链路校验（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
   - **`[1/6]` Legacy BIOS**：校验全部 `43` 项启动标记（含 `[wmos] device form_factor=`）且无 `PANIC`/`EXCEPTION`。
-  - **`[2/6]` UEFI (OVMF) Boot #1（`-smp 4` + AHCI + NVMe + VirtIO-Blk + xHCI + Intel HDA + e1000 + OpenSSL Ed25519 CA TLS 1.3）**：验证全格式多媒体/MP3/TinyCC/零信任安全后，实测 `device ipad` + `device split` 抓取 **`ipados-preview.png`**，实测 `device iphone` + `device island` 展开灵动岛，再切回 `macos` 完成 QQ 与 Kiosk 校验。
+  - **`[2/6]` UEFI (OVMF) Boot #1（`-smp 4` + AHCI + NVMe + VirtIO-Blk + xHCI + Intel HDA + e1000 + OpenSSL Ed25519 CA TLS 1.3）**：验证全格式多媒体/MP3/TinyCC/零信任安全后，实测 `device ipad`（断言 `[wmos] continuity handoff from=macos to=ipados`）+ `device split` 50/50 抓取 **`ipados-preview.png`** + 二次 `device split`（断言 `ratio=65/35`）+ `device kb` 开关 + `device notif` 开关 + `device brightness 85`/`100` + `device iphone`（`from=ipados to=ios`）+ `device page 2`/`1` + `device island` + `device mac`（`from=ios to=macos`），最后完成 QQ 与 Kiosk 校验。
   - **`[3/6]` UEFI (OVMF) Boot #2 冷重启持久化与零信任 `:8080`**：验证 `/disk/bin/myhello.elf`、`/disk/codecs.cfg`、`/disk/ca_roots.cfg` 与 FAT32 LFN 跨冷重启恢复及 HMAC-SHA256 `:8080` Agent SDK。
   - **`[4/6]` Cloud/KVM VirtIO-Only Boot（`-smp 2`，零 AHCI / 零 e1000）**：验证 `virtio-blk` FAT32 + `virtio-net` DHCP/ICMP 与 2 核 SMP 跑分。
   - **`[5/6]` Native Portrait Mobile Boot（`-vga none -device bochs-display,edid=on,xres=640,yres=960`）**：真实以 `640×960` 竖屏线性 BAR0 UEFI GOP 引导 WMOS，断言 `[wmos] device form_factor=phone display=640x960 auto_ui=ios`、`[wmos] ui plugin=ios` 与 `[wmos] fb double-buffer ok (640x960`，抓取原生竖屏 iOS 18 灵动岛与 SpringBoard 实机截图 **`ios-preview.png`**。
@@ -807,7 +829,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 
 ## 7. 已知边界与后续演进路线
 
-### 当前已知边界（`v27.0.0`）
+### 当前已知边界（`v28.0.0`）
 
 - **物理 PC 无线 Wi-Fi 硬件边界**：现代 PC 无线网卡（Intel AX200/Realtek 8821CE 等 PCI `0x02:0x80`）依赖厂商专有固件与完整 802.11/WPA2/WPA3 协议栈，WMOS 裸机环境尚未内置 Wi-Fi 驱动（`hwcheck` 会主动检出并明确提示），物理机联网请插 RJ45 有线网线；使用老旧仅含 EHCI/UHCI（非 xHCI）主板的 PC 请在 BIOS 开启 Legacy USB Support。
 - **安卓真机硬件边界**：市面零售安卓机采用 ARM64 处理器且 Bootloader 锁定，物理上不可裸刷 `x86_64` 镜像；`WMOS-Launcher.apk` + Termux/QEMU/UEFI 提供零 Root 竖屏真核运行，原生 `aarch64-unknown-none` 内核与 Android 13–15 AVF/pKVM 移植为后续大里程碑。

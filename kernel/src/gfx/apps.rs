@@ -2225,22 +2225,46 @@ impl CalculatorApp {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SettingsAction {
+    Redraw,
     SetUiPlugin(UiPluginId),
+    AutoDetectUi,
     SetTheme(Theme),
     SetWallpaper(&'static str),
     CycleWallpaperFit,
     ToggleLocale,
     ToggleHttpd,
+    ToggleVkb,
+    ToggleContinuity,
+    SetBrightness(u8),
+    SetVolume(u8),
+    ToggleMute,
+    PlayTestChime,
 }
 
-/// Interactive macOS-style System Settings panel for Pluggable UI, Appearance, Wallpaper, Language, and Services.
-pub struct SettingsApp;
+/// Adaptive Apple System Settings (Sidebar + Grouped Inset Cards on PC/Tablet, compact top tabs on narrow viewports).
+pub struct SettingsApp {
+    tab: u8,
+}
 
 impl SettingsApp {
     pub fn new() -> Self {
-        Self
+        Self { tab: 0 }
     }
 
+    fn content_geom(win: &Window) -> (bool, usize, usize, usize, usize, usize, usize, usize) {
+        let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        let use_sidebar = cw >= 460;
+        let side_w = if use_sidebar { 132usize } else { 0usize };
+        let px = ox + side_w + 12;
+        let py = oy + if use_sidebar { 10 } else { 36 };
+        let pw = cw.saturating_sub(side_w + 24);
+        (use_sidebar, ox, oy, cw, ch, px, py.min(oy + ch), pw)
+    }
+}
+
+impl SettingsApp {
     pub fn handle_mouse(
         &mut self,
         win: &Window,
@@ -2251,67 +2275,144 @@ impl SettingsApp {
         if !just_pressed {
             return None;
         }
-        let (ox, oy) = win.client_origin();
-        let cw = win.w.saturating_sub(BORDER_W * 2);
-        let x0 = ox + 14;
-        let ui_gap = 6usize;
-        let ui_pill_w = (cw.saturating_sub(28 + ui_gap * 5) / UiPluginId::ALL.len()).clamp(50, 74);
-        let pill_w = 88usize;
-        let gap = 8usize;
+        let (use_sidebar, ox, oy, cw, _ch, px, py, pw) = Self::content_geom(win);
+        if cw < 160 {
+            return None;
+        }
 
-        // Row 1: UI Shell Plugin (6 shells: macOS, iPadOS, iOS, Classic, TTY, Kiosk)
-        if my >= oy + 24 && my < oy + 44 {
-            for (idx, &plugin_id) in UiPluginId::ALL.iter().enumerate() {
-                let px = x0 + idx * (ui_pill_w + ui_gap);
-                if mx >= px && mx < px + ui_pill_w {
-                    return Some(SettingsAction::SetUiPlugin(plugin_id));
+        // Category navigation (Left Sidebar or Top Tab Strip)
+        if use_sidebar {
+            if mx >= ox + 8 && mx < ox + 124 && my >= oy + 14 && my < oy + 14 + 4 * 34 {
+                let idx = ((my - (oy + 14)) / 34).min(3) as u8;
+                if self.tab != idx {
+                    self.tab = idx;
+                    return Some(SettingsAction::Redraw);
+                }
+                return None;
+            }
+        } else if my >= oy + 6 && my < oy + 28 && mx >= ox + 8 && mx < ox + cw - 8 {
+            let tw = (cw.saturating_sub(16) / 4).max(1);
+            let idx = ((mx - (ox + 8)) / tw).min(3) as u8;
+            if self.tab != idx {
+                self.tab = idx;
+                return Some(SettingsAction::Redraw);
+            }
+            return None;
+        }
+
+        if mx < px || mx >= px + pw {
+            return None;
+        }
+
+        match self.tab {
+            0 => {
+                // Tab 0: Appearance & Device Form-Factor
+                let ui_gap = 5usize;
+                let ui_pill_w = (pw.saturating_sub(ui_gap * 5) / UiPluginId::ALL.len()).clamp(42, 68);
+                if my >= py + 22 && my < py + 44 {
+                    for (idx, &plugin_id) in UiPluginId::ALL.iter().enumerate() {
+                        let x0 = px + idx * (ui_pill_w + ui_gap);
+                        if mx >= x0 && mx < x0 + ui_pill_w {
+                            return Some(SettingsAction::SetUiPlugin(plugin_id));
+                        }
+                    }
+                }
+                // Auto-Detect button + 4 Themes
+                let th_y = py + 68;
+                let th_gap = 6usize;
+                let th_w = (pw.saturating_sub(th_gap * 4) / 5).clamp(48, 82);
+                if my >= th_y && my < th_y + 22 {
+                    let themes = [Theme::Dark, Theme::Light, Theme::Ocean, Theme::Amber];
+                    for (idx, &th) in themes.iter().enumerate() {
+                        let x0 = px + idx * (th_w + th_gap);
+                        if mx >= x0 && mx < x0 + th_w {
+                            return Some(SettingsAction::SetTheme(th));
+                        }
+                    }
+                    let auto_x = px + 4 * (th_w + th_gap);
+                    if mx >= auto_x && mx < px + pw {
+                        return Some(SettingsAction::AutoDetectUi);
+                    }
+                }
+                // 4x2 Photo Wallpaper Gallery
+                let card_gap = 6usize;
+                let card_w = (pw.saturating_sub(card_gap * 3) / 4).clamp(52, 108);
+                let card_h = 28usize;
+                let wp_y = py + 114;
+                for (idx, &preset) in wallpaper::PRESETS.iter().enumerate() {
+                    let col = idx % 4;
+                    let row = idx / 4;
+                    let x0 = px + col * (card_w + card_gap);
+                    let y0 = wp_y + row * (card_h + 6);
+                    if mx >= x0 && mx < x0 + card_w && my >= y0 && my < y0 + card_h {
+                        return Some(SettingsAction::SetWallpaper(preset));
+                    }
+                }
+                // Fit & Brightness controls
+                let fit_y = wp_y + 2 * (card_h + 6) + 4;
+                if my >= fit_y && my < fit_y + 24 {
+                    if mx >= px && mx < px + 96 {
+                        return Some(SettingsAction::CycleWallpaperFit);
+                    }
+                    let bar_x = px + 148;
+                    let bar_w = pw.saturating_sub(186).max(40);
+                    if mx >= bar_x && mx < bar_x + bar_w {
+                        let rel = mx.saturating_sub(bar_x).min(bar_w);
+                        let pct = (40 + ((rel * 60) / bar_w)).clamp(40, 100) as u8;
+                        return Some(SettingsAction::SetBrightness(pct));
+                    }
+                }
+            }
+            1 => {
+                // Tab 1: General, Language, Touch Keyboard & Apple Continuity
+                if my >= py + 24 && my < py + 52 {
+                    return Some(SettingsAction::ToggleLocale);
+                }
+                if my >= py + 60 && my < py + 88 {
+                    return Some(SettingsAction::ToggleVkb);
+                }
+                if my >= py + 96 && my < py + 124 {
+                    return Some(SettingsAction::ToggleContinuity);
+                }
+            }
+            2 => {
+                // Tab 2: Sound (Intel HDA Volume / Mute / Test Chime) & Display Brightness
+                if my >= py + 28 && my < py + 56 {
+                    let bar_x = px + 56;
+                    let bar_w = pw.saturating_sub(104).max(40);
+                    if mx < bar_x {
+                        return Some(SettingsAction::ToggleMute);
+                    }
+                    if mx >= bar_x && mx < bar_x + bar_w {
+                        let rel = mx.saturating_sub(bar_x).min(bar_w);
+                        let pct = ((rel * 100) / bar_w).min(100) as u8;
+                        return Some(SettingsAction::SetVolume(pct));
+                    }
+                }
+                if my >= py + 64 && my < py + 90 && mx >= px && mx < px + 150 {
+                    return Some(SettingsAction::PlayTestChime);
+                }
+                if my >= py + 112 && my < py + 140 {
+                    let bar_x = px + 56;
+                    let bar_w = pw.saturating_sub(104).max(40);
+                    if mx >= bar_x && mx < bar_x + bar_w {
+                        let rel = mx.saturating_sub(bar_x).min(bar_w);
+                        let pct = (40 + ((rel * 60) / bar_w)).clamp(40, 100) as u8;
+                        return Some(SettingsAction::SetBrightness(pct));
+                    }
+                }
+            }
+            _ => {
+                // Tab 3: Bare-Metal PC Hardware Readiness & HTTP :8080 Service
+                if my >= py + 144 && my < py + 168 && mx >= px && mx < px + 220 {
+                    return Some(SettingsAction::ToggleHttpd);
                 }
             }
         }
-
-        // Row 2: Appearance Theme (y = oy + 68 .. oy + 88)
-        let themes = [Theme::Dark, Theme::Light, Theme::Ocean, Theme::Amber];
-        if my >= oy + 68 && my < oy + 88 {
-            for (idx, &th) in themes.iter().enumerate() {
-                let px = x0 + idx * (pill_w + gap);
-                if mx >= px && mx < px + pill_w {
-                    return Some(SettingsAction::SetTheme(th));
-                }
-            }
-        }
-
-        // Row 3: 4x2 Visual Wallpaper Photo Gallery (y = oy + 114..140 and oy + 146..172)
-        let card_gap = 6usize;
-        let card_w = (cw.saturating_sub(28 + card_gap * 3) / 4).clamp(64, 118);
-        let card_h = 26usize;
-        for (idx, &preset) in wallpaper::PRESETS.iter().enumerate() {
-            let col = idx % 4;
-            let row = idx / 4;
-            let px = x0 + col * (card_w + card_gap);
-            let py = oy + 114 + row * (card_h + 6);
-            if mx >= px && mx < px + card_w && my >= py && my < py + card_h {
-                return Some(SettingsAction::SetWallpaper(preset));
-            }
-        }
-
-        // Row 3c: Wallpaper Fit & Language Toggle (y = oy + 178 .. oy + 200)
-        if my >= oy + 178 && my < oy + 200 {
-            if mx >= x0 && mx < x0 + 100 {
-                return Some(SettingsAction::CycleWallpaperFit);
-            }
-            if mx >= x0 + 106 && mx < x0 + 210 {
-                return Some(SettingsAction::ToggleLocale);
-            }
-        }
-
-        // Row 4: Optional HTTP Backend toggle (y = oy + 224 .. oy + 244)
-        if my >= oy + 224 && my < oy + 244 && mx >= x0 && mx < x0 + 220 {
-            return Some(SettingsAction::ToggleHttpd);
-        }
-
         None
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &self,
         fb: &mut Framebuffer,
@@ -2319,151 +2420,399 @@ impl SettingsApp {
         active_ui: UiPluginId,
         active_theme: Theme,
         pal: ThemePalette,
+        brightness_pct: u8,
+        vkb_open: bool,
+        continuity_on: bool,
     ) {
-        let (ox, oy) = win.client_origin();
-        let cw = win.w.saturating_sub(BORDER_W * 2);
-        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
-        if cw < 160 || ch < 160 {
+        let (use_sidebar, ox, oy, cw, ch, px, py, pw) = Self::content_geom(win);
+        if cw < 160 || ch < 140 {
             return;
         }
+        let is_light = active_theme == Theme::Light;
+        let side_bg = if is_light {
+            Color::rgb(232, 236, 244)
+        } else {
+            Color::rgb(26, 30, 42)
+        };
+        let card_bg = if is_light {
+            Color::rgb(248, 250, 255)
+        } else {
+            Color::rgb(34, 40, 56)
+        };
 
         fb.fill_rect(ox, oy, cw, ch, pal.win_bg);
-        let x0 = ox + 14;
-        let ui_gap = 6usize;
-        let ui_pill_w = (cw.saturating_sub(28 + ui_gap * 5) / UiPluginId::ALL.len()).clamp(50, 74);
-        let pill_w = 88usize;
-        let gap = 8usize;
 
-        fb.draw_str(x0, oy + 8, i18n::tr("1. Apple Device & UI Shell (F2):", "1. 苹果多形态与可插拔外壳 (F2):"), pal.text_primary, None);
-        let ui_labels = ["macOS", "iPadOS", "iOS 18", "Classic", "TTY", "Kiosk"];
-        for (idx, &pid) in UiPluginId::ALL.iter().enumerate() {
-            let px = x0 + idx * (ui_pill_w + ui_gap);
-            if px + ui_pill_w > ox + cw - 4 {
-                break;
-            }
-            let sel = pid == active_ui;
-            let bg = if sel { pal.accent } else { pal.surface_alt };
-            let fg = if sel { color::WHITE } else { pal.text_primary };
-            fb.fill_rounded_rect(px, oy + 24, ui_pill_w, 20, 5, bg);
-            fb.draw_rounded_rect_outline(px, oy + 24, ui_pill_w, 20, 5, pal.win_border);
-            fb.draw_str_centered(px, oy + 30, ui_pill_w, ui_labels[idx], fg, None);
-        }
-
-        fb.draw_str(x0, oy + 52, i18n::tr("2. Appearance Theme (F3):", "2. 外观与配色主题 (F3):"), pal.text_primary, None);
-        let themes = [Theme::Dark, Theme::Light, Theme::Ocean, Theme::Amber];
-        for (idx, &th) in themes.iter().enumerate() {
-            let px = x0 + idx * (pill_w + gap);
-            if px + pill_w > ox + cw - 8 {
-                break;
-            }
-            let sel = th == active_theme;
-            let bg = if sel { pal.accent } else { pal.surface_alt };
-            let fg = if sel { color::WHITE } else { pal.text_primary };
-            fb.fill_rounded_rect(px, oy + 68, pill_w, 20, 5, bg);
-            fb.draw_rounded_rect_outline(px, oy + 68, pill_w, 20, 5, pal.win_border);
-            fb.draw_str_centered(px, oy + 74, pill_w, th.name(), fg, None);
-        }
-
-        fb.draw_str(
-            x0,
-            oy + 96,
-            i18n::tr(
-                "3. Photo Wallpaper (.jpg/.png/.gif/.bmp/.tga/.ppm, 4K):",
-                "3. 相片壁纸图库 (.jpg/.png/.gif/.bmp/.tga/.ppm, 支持4K):",
-            ),
-            pal.text_primary,
-            None,
-        );
-        let wp_info = wallpaper::info();
-        let card_gap = 6usize;
-        let card_w = (cw.saturating_sub(28 + card_gap * 3) / 4).clamp(64, 118);
-        let card_h = 26usize;
-        let wp_labels = [
-            "Sequoia", "Sonoma", "Aurora", "Ocean", "Cupertino", "Alpine JPG", "4K UHD", "Gradient",
+        let nav_labels = [
+            i18n::tr("Display", "外观形态"),
+            i18n::tr("Continuity", "多端接力"),
+            i18n::tr("Sound", "声音显示"),
+            i18n::tr("Hardware", "硬件装机"),
         ];
-        for (idx, &preset) in wallpaper::PRESETS.iter().enumerate() {
-            let col = idx % 4;
-            let row = idx / 4;
-            let px = x0 + col * (card_w + card_gap);
-            let py = oy + 114 + row * (card_h + 6);
-            if px + card_w > ox + cw - 8 {
-                continue;
+
+        if use_sidebar {
+            fb.fill_rect(ox, oy, 132, ch, side_bg);
+            fb.fill_rect(ox + 132, oy, 1, ch, pal.win_border);
+            for (i, &lbl) in nav_labels.iter().enumerate() {
+                let ry = oy + 14 + i * 34;
+                let sel = self.tab as usize == i;
+                if sel {
+                    fb.fill_rounded_rect(ox + 8, ry, 116, 28, 7, pal.accent);
+                }
+                fb.draw_str_clipped(
+                    ox + 18,
+                    ry + 9,
+                    98,
+                    lbl,
+                    if sel { color::WHITE } else { pal.text_primary },
+                    None,
+                );
             }
-            let sel = if preset == "gradient" {
-                !wp_info.is_image
-            } else {
-                wp_info.source.ends_with(&format!("{}.bmp", preset))
-                    || wp_info.source.ends_with(&format!("{}.png", preset))
-                    || wp_info.source.ends_with(&format!("{}.jpg", preset))
-                    || (preset == "4k" && wp_info.source.ends_with("sequoia_4k.jpg"))
-                    || (preset == "alpine" && wp_info.source.ends_with("alpine_sunset.jpg"))
-            };
-            wallpaper::render_preset_swatch(fb, preset, px + 1, py + 1, card_w - 2, card_h - 2);
-            fb.fill_rect_alpha(px + 2, py + card_h - 13, card_w - 4, 11, Color::rgb(10, 14, 22), 165);
-            let lbl = wp_labels.get(idx).copied().unwrap_or(preset);
-            fb.draw_str_centered(px, py + card_h - 12, card_w, lbl, color::WHITE, None);
-            if sel {
-                fb.draw_rounded_rect_outline(px, py, card_w, card_h, 6, pal.accent);
-                fb.draw_rounded_rect_outline(px + 1, py + 1, card_w - 2, card_h - 2, 5, color::WHITE);
-            } else {
-                fb.draw_rounded_rect_outline(px, py, card_w, card_h, 6, pal.win_border);
+            // Bottom compact version footer on sidebar
+            fb.draw_str_clipped(
+                ox + 14,
+                oy + ch.saturating_sub(22),
+                110,
+                "WMOS v28.0.0",
+                pal.text_muted,
+                None,
+            );
+        } else {
+            let tw = (cw.saturating_sub(16) / 4).max(1);
+            for (i, &lbl) in nav_labels.iter().enumerate() {
+                let tx = ox + 8 + i * tw;
+                let sel = self.tab as usize == i;
+                fb.fill_rounded_rect(
+                    tx + 2,
+                    oy + 6,
+                    tw.saturating_sub(4),
+                    22,
+                    6,
+                    if sel { pal.accent } else { pal.surface_alt },
+                );
+                fb.draw_str_centered(
+                    tx + 2,
+                    oy + 12,
+                    tw.saturating_sub(4),
+                    lbl,
+                    if sel { color::WHITE } else { pal.text_primary },
+                    None,
+                );
             }
+            fb.draw_hline(ox, oy + 32, cw, pal.win_border);
         }
 
-        let fit_lbl = format!("{}: {}", i18n::tr("Fit", "适配"), wp_info.fit.label());
-        fb.fill_rounded_rect(x0, oy + 178, 100, 22, 5, pal.surface_alt);
-        fb.draw_rounded_rect_outline(x0, oy + 178, 100, 22, 5, pal.win_border);
-        fb.draw_str_centered(x0, oy + 185, 100, fit_lbl.as_str(), pal.text_primary, None);
+        match self.tab {
+            0 => {
+                // Tab 0: Appearance & Apple Form-Factor
+                fb.draw_str_clipped(
+                    px,
+                    py + 4,
+                    pw,
+                    i18n::tr("Apple Device Form-Factor (F2):", "苹果三端形态与外壳 (F2):"),
+                    pal.text_primary,
+                    None,
+                );
+                let ui_gap = 5usize;
+                let ui_pill_w = (pw.saturating_sub(ui_gap * 5) / UiPluginId::ALL.len()).clamp(42, 68);
+                let ui_labels = ["macOS", "iPadOS", "iOS 18", "Classic", "TTY", "Kiosk"];
+                for (idx, &pid) in UiPluginId::ALL.iter().enumerate() {
+                    let x0 = px + idx * (ui_pill_w + ui_gap);
+                    if x0 + ui_pill_w > px + pw + 2 {
+                        break;
+                    }
+                    let sel = pid == active_ui;
+                    fb.fill_rounded_rect(x0, py + 22, ui_pill_w, 22, 6, if sel { pal.accent } else { card_bg });
+                    fb.draw_rounded_rect_outline(x0, py + 22, ui_pill_w, 22, 6, pal.win_border);
+                    fb.draw_str_centered(x0, py + 29, ui_pill_w, ui_labels[idx], if sel { color::WHITE } else { pal.text_primary }, None);
+                }
 
-        let lang_lbl = i18n::tr("Lang: EN", "语言: 中文");
-        fb.fill_rounded_rect(x0 + 106, oy + 178, 104, 22, 5, pal.accent);
-        fb.draw_rounded_rect_outline(x0 + 106, oy + 178, 104, 22, 5, pal.win_border);
-        fb.draw_str_centered(x0 + 106, oy + 185, 104, lang_lbl, color::WHITE, None);
+                fb.draw_str_clipped(
+                    px,
+                    py + 52,
+                    pw,
+                    i18n::tr("Appearance Theme (F3) & Auto-Detect:", "外观主题 (F3) 与分辨率自动适配:"),
+                    pal.text_primary,
+                    None,
+                );
+                let th_y = py + 68;
+                let th_gap = 6usize;
+                let th_w = (pw.saturating_sub(th_gap * 4) / 5).clamp(48, 82);
+                let themes = [Theme::Dark, Theme::Light, Theme::Ocean, Theme::Amber];
+                for (idx, &th) in themes.iter().enumerate() {
+                    let x0 = px + idx * (th_w + th_gap);
+                    let sel = th == active_theme;
+                    fb.fill_rounded_rect(x0, th_y, th_w, 22, 6, if sel { pal.accent } else { card_bg });
+                    fb.draw_rounded_rect_outline(x0, th_y, th_w, 22, 6, pal.win_border);
+                    fb.draw_str_centered(x0, th_y + 7, th_w, th.name(), if sel { color::WHITE } else { pal.text_primary }, None);
+                }
+                let auto_x = px + 4 * (th_w + th_gap);
+                let auto_w = (px + pw).saturating_sub(auto_x);
+                if auto_w >= 36 {
+                    fb.fill_rounded_rect(auto_x, th_y, auto_w, 22, 6, Color::rgb(26, 152, 96));
+                    fb.draw_str_centered(auto_x, th_y + 7, auto_w, i18n::tr("Auto", "自动"), color::WHITE, None);
+                }
 
-        let wp_desc = if wp_info.is_image {
-            let tag = if wp_info.src_width >= 3840 && wp_info.src_height >= 2160 {
-                " 4K"
-            } else {
-                ""
-            };
-            format!(
-                "{} {}x{}{} | {}",
-                wp_info.format,
-                wp_info.src_width,
-                wp_info.src_height,
-                tag,
-                fb.resolution_tier()
-            )
-        } else {
-            format!("Gradient | {}", fb.resolution_tier())
-        };
-        fb.draw_str_clipped(x0 + 218, oy + 185, cw.saturating_sub(238), &wp_desc, pal.accent_bright, None);
+                fb.draw_str_clipped(
+                    px,
+                    py + 98,
+                    pw,
+                    i18n::tr("4K Wallpaper Gallery:", "4K 相片壁纸图库:"),
+                    pal.text_primary,
+                    None,
+                );
+                let wp_info = wallpaper::info();
+                let card_gap = 6usize;
+                let card_w = (pw.saturating_sub(card_gap * 3) / 4).clamp(52, 108);
+                let card_h = 28usize;
+                let wp_y = py + 114;
+                let wp_labels = ["Sequoia", "Sonoma", "Aurora", "Ocean", "Cupertino", "Alpine", "4K UHD", "Gradient"];
+                for (idx, &preset) in wallpaper::PRESETS.iter().enumerate() {
+                    let col = idx % 4;
+                    let row = idx / 4;
+                    let x0 = px + col * (card_w + card_gap);
+                    let y0 = wp_y + row * (card_h + 6);
+                    let sel = if preset == "gradient" {
+                        !wp_info.is_image
+                    } else {
+                        wp_info.source.ends_with(&format!("{}.bmp", preset))
+                            || wp_info.source.ends_with(&format!("{}.png", preset))
+                            || wp_info.source.ends_with(&format!("{}.jpg", preset))
+                            || (preset == "4k" && wp_info.source.ends_with("sequoia_4k.jpg"))
+                            || (preset == "alpine" && wp_info.source.ends_with("alpine_sunset.jpg"))
+                    };
+                    wallpaper::render_preset_swatch(fb, preset, x0 + 1, y0 + 1, card_w - 2, card_h - 2);
+                    fb.fill_rect_alpha(x0 + 2, y0 + card_h - 13, card_w - 4, 11, Color::rgb(10, 14, 22), 165);
+                    fb.draw_str_centered(x0, y0 + card_h - 12, card_w, wp_labels[idx], color::WHITE, None);
+                    if sel {
+                        fb.draw_rounded_rect_outline(x0, y0, card_w, card_h, 6, pal.accent);
+                    } else {
+                        fb.draw_rounded_rect_outline(x0, y0, card_w, card_h, 6, pal.win_border);
+                    }
+                }
 
-        fb.draw_str(x0, oy + 208, i18n::tr("4. Optional HTTP Backend (Personal = OFF):", "4. 可选 HTTP 沙箱接口 (个人模式默认关闭):"), pal.text_primary, None);
-        let httpd_on = httpd::is_enabled();
-        let (btn_lbl, btn_bg) = if httpd_on {
-            ("HTTP :8080 [ON] - Click Stop", color::DOT_GREEN)
-        } else {
-            ("HTTP :8080 [OFF] - Click Start", pal.surface_alt)
-        };
-        let btn_w = 220usize.min(cw.saturating_sub(28));
-        fb.fill_rounded_rect(x0, oy + 224, btn_w, 20, 5, btn_bg);
-        fb.draw_rounded_rect_outline(x0, oy + 224, btn_w, 20, 5, pal.win_border);
-        let fg = if httpd_on { color::WHITE } else { pal.text_primary };
-        fb.draw_str(x0 + 8, oy + 230, btn_lbl, fg, None);
+                let fit_y = wp_y + 2 * (card_h + 6) + 4;
+                let fit_lbl = format!("{}: {}", i18n::tr("Fit", "适配"), wp_info.fit.label());
+                fb.fill_rounded_rect(px, fit_y, 96, 24, 6, card_bg);
+                fb.draw_rounded_rect_outline(px, fit_y, 96, 24, 6, pal.win_border);
+                fb.draw_str_centered(px, fit_y + 8, 96, &fit_lbl, pal.text_primary, None);
 
-        if ch >= 285 {
-            fb.draw_hline(x0, oy + 252, cw.saturating_sub(28), pal.win_border);
-            let lic = license::info();
-            let line1 = format!(
-                "About: WMOS v27.0.0 x86_64 | {}x{} ({})",
-                fb.width(),
-                fb.height(),
-                fb.resolution_tier()
-            );
-            let line2 = format!("HWID : {} | {} | {}", lic.hw_id, lic.tier.as_str(), i18n::current().code());
-            fb.draw_str(x0, oy + 260, line1.as_str(), pal.accent_bright, None);
-            fb.draw_str(x0, oy + 276, line2.as_str(), pal.text_muted, None);
+                fb.draw_str_clipped(px + 104, fit_y + 8, 42, i18n::tr("Lum", "亮度"), pal.text_muted, None);
+                let bar_x = px + 148;
+                let bar_w = pw.saturating_sub(186).max(40);
+                fb.fill_rounded_rect(bar_x, fit_y + 8, bar_w, 8, 4, pal.surface_alt);
+                let fill = (bar_w * ((brightness_pct as usize).saturating_sub(40))) / 60;
+                fb.fill_rounded_rect(bar_x, fit_y + 8, fill.max(6), 8, 4, Color::rgb(250, 204, 21));
+                let bp = format!("{}%", brightness_pct);
+                fb.draw_str_clipped(bar_x + bar_w + 6, fit_y + 8, 34, &bp, pal.text_primary, None);
+
+                if ch >= 256 {
+                    let info_y = fit_y + 34;
+                    let res_s = format!(
+                        "Display: {}x{} ({}) | UI: {} ({})",
+                        fb.width(),
+                        fb.height(),
+                        fb.resolution_tier(),
+                        active_ui.name(),
+                        active_ui.form_factor_name()
+                    );
+                    fb.draw_str_clipped(px, info_y, pw, &res_s, pal.accent_bright, None);
+                }
+            }
+            1 => {
+                // Tab 1: General, Language, Touch Keyboard & Apple Continuity
+                fb.draw_str_clipped(
+                    px,
+                    py + 4,
+                    pw,
+                    i18n::tr("General, Touch & Apple Continuity:", "通用、触控输入与苹果多端接力:"),
+                    pal.text_primary,
+                    None,
+                );
+                let rows = [
+                    (
+                        i18n::tr("System Language", "系统显示语言"),
+                        i18n::tr("English (Click to switch)", "简体中文 (点击切换)"),
+                        true,
+                    ),
+                    (
+                        i18n::tr("Touch Virtual Keyboard", "触控虚拟软键盘 (手机/平板)"),
+                        if vkb_open {
+                            i18n::tr("Visible", "已开启")
+                        } else {
+                            i18n::tr("Hidden", "已收起")
+                        },
+                        vkb_open,
+                    ),
+                    (
+                        i18n::tr("Apple Continuity Handoff", "苹果多端无缝接力 (Handoff)"),
+                        if continuity_on {
+                            i18n::tr("Enabled", "已开启")
+                        } else {
+                            i18n::tr("Off", "已关闭")
+                        },
+                        continuity_on,
+                    ),
+                ];
+                for (i, &(title, state_txt, on)) in rows.iter().enumerate() {
+                    let ry = py + 24 + i * 36;
+                    fb.fill_rounded_rect(px, ry, pw, 28, 8, card_bg);
+                    fb.draw_rounded_rect_outline(px, ry, pw, 28, 8, pal.win_border);
+                    fb.draw_str_clipped(px + 10, ry + 10, pw.saturating_sub(118), title, pal.text_primary, None);
+                    let pill_w = 96usize.min(pw / 3);
+                    let pill_x = px + pw.saturating_sub(pill_w + 8);
+                    fb.fill_rounded_rect(
+                        pill_x,
+                        ry + 5,
+                        pill_w,
+                        18,
+                        9,
+                        if on { pal.accent } else { pal.surface_alt },
+                    );
+                    fb.draw_str_centered(
+                        pill_x,
+                        ry + 9,
+                        pill_w,
+                        state_txt,
+                        if on { color::WHITE } else { pal.text_muted },
+                        None,
+                    );
+                }
+
+                let lic = license::info();
+                let about_y = py + 142;
+                fb.fill_rounded_rect(px, about_y, pw, 64, 8, card_bg);
+                fb.draw_rounded_rect_outline(px, about_y, pw, 64, 8, pal.win_border);
+                let l1 = format!(
+                    "WMOS v28.0.0 Unified OS | {}x{} ({})",
+                    fb.width(),
+                    fb.height(),
+                    fb.resolution_tier()
+                );
+                let l2 = format!("HWID: {} | Tier: {} | Locale: {}", lic.hw_id, lic.tier.as_str(), i18n::current().code());
+                let l3 = i18n::tr(
+                    "Phone (iOS 18) + Tablet (iPadOS 18) + PC (macOS Sequoia)",
+                    "手机 (iOS 18) + 平板 (iPadOS 18) + 电脑 (macOS Sequoia) 一体融合",
+                );
+                fb.draw_str_clipped(px + 10, about_y + 10, pw.saturating_sub(20), &l1, pal.accent_bright, None);
+                fb.draw_str_clipped(px + 10, about_y + 28, pw.saturating_sub(20), &l2, pal.text_primary, None);
+                fb.draw_str_clipped(px + 10, about_y + 46, pw.saturating_sub(20), l3, pal.text_muted, None);
+            }
+            2 => {
+                // Tab 2: Sound (Intel HDA) & Display Brightness
+                let (vol_pct, muted, plays) = crate::drivers::audio::mixer_state();
+                let aud_name = crate::drivers::audio::info()
+                    .map(|a| a.backend.name())
+                    .unwrap_or("none");
+                fb.draw_str_clipped(
+                    px,
+                    py + 4,
+                    pw,
+                    i18n::tr("Audio Output (Intel HDA / AC97):", "音频输出与混音 (Intel HDA / AC97):"),
+                    pal.text_primary,
+                    None,
+                );
+                fb.fill_rounded_rect(px, py + 28, pw, 28, 8, card_bg);
+                fb.draw_rounded_rect_outline(px, py + 28, pw, 28, 8, pal.win_border);
+                fb.draw_str_clipped(
+                    px + 10,
+                    py + 38,
+                    44,
+                    if muted { "MUTE" } else { i18n::tr("Vol", "音量") },
+                    if muted { color::DOT_RED } else { pal.text_primary },
+                    None,
+                );
+                let bar_x = px + 56;
+                let bar_w = pw.saturating_sub(104).max(40);
+                fb.fill_rounded_rect(bar_x, py + 38, bar_w, 8, 4, pal.surface_alt);
+                let vfill = if muted { 0 } else { (bar_w * (vol_pct as usize).min(100)) / 100 };
+                if vfill > 0 {
+                    fb.fill_rounded_rect(bar_x, py + 38, vfill.max(6), 8, 4, pal.accent_bright);
+                }
+                let vl = format!("{}%", vol_pct);
+                fb.draw_str_clipped(bar_x + bar_w + 8, py + 38, 36, &vl, pal.text_primary, None);
+
+                fb.fill_rounded_rect(px, py + 64, 150, 26, 7, pal.accent);
+                fb.draw_str_centered(
+                    px,
+                    py + 73,
+                    150,
+                    i18n::tr("Play Test Chime", "播放测试提示音"),
+                    color::WHITE,
+                    None,
+                );
+                let ainfo = format!("Driver: {} | Plays: {}", aud_name, plays);
+                fb.draw_str_clipped(px + 160, py + 73, pw.saturating_sub(164), &ainfo, pal.text_muted, None);
+
+                fb.draw_str_clipped(
+                    px,
+                    py + 96,
+                    pw,
+                    i18n::tr("Display Brightness (Real Dimmer):", "屏幕亮度调节 (全局实时生效):"),
+                    pal.text_primary,
+                    None,
+                );
+                fb.fill_rounded_rect(px, py + 112, pw, 28, 8, card_bg);
+                fb.draw_rounded_rect_outline(px, py + 112, pw, 28, 8, pal.win_border);
+                fb.draw_str_clipped(px + 10, py + 122, 44, i18n::tr("Lum", "亮度"), pal.text_primary, None);
+                fb.fill_rounded_rect(bar_x, py + 122, bar_w, 8, 4, pal.surface_alt);
+                let bfill = (bar_w * ((brightness_pct as usize).saturating_sub(40))) / 60;
+                fb.fill_rounded_rect(bar_x, py + 122, bfill.max(6), 8, 4, Color::rgb(250, 204, 21));
+                let bl = format!("{}%", brightness_pct);
+                fb.draw_str_clipped(bar_x + bar_w + 8, py + 122, 36, &bl, pal.text_primary, None);
+            }
+            _ => {
+                // Tab 3: Bare-Metal PC Hardware Readiness & Services
+                let smp_s = crate::arch::smp::summary();
+                let (hid_k, hid_m, _, _) = crate::drivers::xhci::hid_stats();
+                let nic_name = crate::drivers::nic::active_kind().name();
+                let disks = crate::drivers::block::list_disks();
+                fb.draw_str_clipped(
+                    px,
+                    py + 4,
+                    pw,
+                    i18n::tr("PC Bare-Metal Hardware & Disk Installer:", "物理 PC 实机硬件与磁盘安装状态:"),
+                    pal.text_primary,
+                    None,
+                );
+                fb.fill_rounded_rect(px, py + 24, pw, 108, 8, card_bg);
+                fb.draw_rounded_rect_outline(px, py + 24, pw, 108, 8, pal.win_border);
+                let h1 = format!(
+                    "CPU/SMP : {}/{} cores | Input: USB HID {}kbd/{}mouse + PS/2",
+                    smp_s.online_cpus, smp_s.total_cpus, hid_k, hid_m
+                );
+                let h2 = format!(
+                    "Network : Wired NIC={} | Boot Disk={}",
+                    nic_name,
+                    crate::drivers::block::active_bus_name()
+                );
+                let h3 = format!("Disks   : {} attached (run `hwcheck` / `install list`)", disks.len());
+                let h4 = i18n::tr(
+                    "Install : `install nvme --yes` or `install ahci --yes`",
+                    "实机安装: 在终端执行 `install nvme --yes` 或 `install ahci --yes`",
+                );
+                fb.draw_str_clipped(px + 10, py + 34, pw.saturating_sub(20), &h1, color::TERM_GREEN, None);
+                fb.draw_str_clipped(px + 10, py + 54, pw.saturating_sub(20), &h2, pal.accent_bright, None);
+                fb.draw_str_clipped(px + 10, py + 74, pw.saturating_sub(20), &h3, pal.text_primary, None);
+                fb.draw_str_clipped(px + 10, py + 94, pw.saturating_sub(20), h4, color::TERM_AMBER, None);
+
+                let httpd_on = httpd::is_enabled();
+                let btn_lbl = if httpd_on {
+                    "HTTP :8080 [ON] - Click Stop"
+                } else {
+                    "HTTP :8080 [OFF] - Click Start"
+                };
+                let btn_w = 220usize.min(pw);
+                fb.fill_rounded_rect(px, py + 144, btn_w, 24, 6, if httpd_on { color::DOT_GREEN } else { card_bg });
+                fb.draw_rounded_rect_outline(px, py + 144, btn_w, 24, 6, pal.win_border);
+                fb.draw_str_clipped(
+                    px + 10,
+                    py + 152,
+                    btn_w.saturating_sub(16),
+                    btn_lbl,
+                    if httpd_on { color::WHITE } else { pal.text_primary },
+                    None,
+                );
+            }
         }
     }
 }

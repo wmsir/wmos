@@ -1,6 +1,6 @@
-# WMOS (`v27.0.0`) — Bare-Metal PC Installer & Apple Unified Multi-Device (macOS / iPadOS / iOS) Rust OS
+# WMOS (`v28.0.0`) — Apple Unified Multi-Device (macOS / iPadOS / iOS) & Bare-Metal PC Rust OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 多核微内核**物理 Windows PC 裸机实机安装（xHCI USB HID 键鼠 + Realtek/Intel 有线网卡 + GPT/FAT32 UEFI 安装器 + Windows 安全 U 盘写盘脚本）、苹果全形态融合（macOS Sequoia + iPadOS 18 台前调度与双屏分屏 + iOS 18 灵动岛与 SpringBoard 小组件 + 零 Root 安卓启动器 APK）、原生 MP3 音乐、内置 TinyCC C99 编译器、全能影音插件与企业级零信任商用操作系统**（支持**旧 Windows PC U 盘启动、硬件自检 `hwcheck` 与真实硬盘安装 `install <nvme|ahci|virtio-blk> --yes` 独立 UEFI 冷启动**、**按物理显示分辨率自动识别手机/平板/桌面形态并热切换（`device auto|mac|ipad|iphone|split|island|home`）**、**零 Root 安卓启动器 `WMOS-Launcher.apk` + `tools/android/wmos_android_launcher.sh` 竖屏 `640×960` 真核启动**、**零插件开箱直放原生 MP3 解码器 `/disk/bin/mp3dec.elf`（`minimp3`）+ 纯 Rust ID3v1/v2 & `APIC` 专辑封面 + Intel HDA 连续分片流式播控（`mp3`/`music`）**、**真实 Fabrice Bellard TinyCC C99 本机编译器 `/disk/bin/tcc.elf` + 轻量自包含 WMOS C99 SDK `/disk/sdk/`（`cc`/`gcc`/`tcc`/`run`）**、**可插拔 Ring-3 FFmpeg 7.1 全能解码插件 `/disk/plugins/wmos_ffdec.elf`**、**纯 Rust `#![no_std]` SHA-512 + RFC 8032 Ed25519、WebPKI 根 CA 信任库、防篡改签名 OTA、`WMOS QQ` 端到端加密与 HMAC-SHA256 `:8080` 零信任控制面**、**PCIe USB 3.0 xHCI、Intel HD Audio/AC97、多进程 POSIX 与工作窃取 SMP、NVMe 1.4/VirtIO 1.0/AHCI、原生 TLS 1.3、PBKDF2 锁屏、FAT32 LFN、QuickJS ES2023、Chrome 与 4K 壁纸**），提供 `6` 套热插拔 UI 外壳、`12` 款应用商店、`12` 图标 Dock、`4` 套可插拔编解码插件包、`972` 字中文点阵字库与 `152` 条 Shell 命令。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 多核微内核**苹果全形态融合生态（macOS Sequoia + iPadOS 18 台前调度与 50/50↔65/35 分屏 + iOS 18 灵动岛、SpringBoard 与 App 资源库 + 触控虚拟软键盘 + 多端接力 Continuity + 通知中心 + 实时屏幕亮度 + 自适应系统设置 + 零 Root 安卓启动器 APK）、物理 Windows PC 裸机实机安装（xHCI USB HID 键鼠 + Realtek/Intel 有线网卡 + GPT/FAT32 UEFI 安装器 + Windows 安全 U 盘写盘脚本）、原生 MP3 音乐、内置 TinyCC C99 编译器、全能影音插件与企业级零信任商用操作系统**（支持**触控虚拟软键盘（QWERTY/`123`）、苹果三端无缝接力 `Continuity Handoff`、通知中心与小组件抽屉、真实全局屏幕亮度调光、触控解锁锁屏与窄屏终端软换行**、**旧 Windows PC U 盘启动、硬件自检 `hwcheck` 与真实硬盘安装 `install <nvme|ahci|virtio-blk> --yes` 独立 UEFI 冷启动**、**按物理显示分辨率自动识别手机/平板/桌面形态并热切换（`device auto|mac|ipad|iphone|split|island|home|page|kb|notif|brightness|continuity`）**、**零 Root 安卓启动器 `WMOS-Launcher.apk` + `tools/android/wmos_android_launcher.sh` 竖屏 `640×960` 真核启动**、**零插件开箱直放原生 MP3 解码器 `/disk/bin/mp3dec.elf`（`minimp3`）+ 纯 Rust ID3v1/v2 & `APIC` 专辑封面 + Intel HDA 连续分片流式播控（`mp3`/`music`）**、**真实 Fabrice Bellard TinyCC C99 本机编译器 `/disk/bin/tcc.elf` + 轻量自包含 WMOS C99 SDK `/disk/sdk/`（`cc`/`gcc`/`tcc`/`run`）**、**可插拔 Ring-3 FFmpeg 7.1 全能解码插件 `/disk/plugins/wmos_ffdec.elf`**、**纯 Rust `#![no_std]` SHA-512 + RFC 8032 Ed25519、WebPKI 根 CA 信任库、防篡改签名 OTA、`WMOS QQ` 端到端加密与 HMAC-SHA256 `:8080` 零信任控制面**、**PCIe USB 3.0 xHCI、Intel HD Audio/AC97、多进程 POSIX 与工作窃取 SMP、NVMe 1.4/VirtIO 1.0/AHCI、原生 TLS 1.3、PBKDF2 锁屏、FAT32 LFN、QuickJS ES2023、Chrome 与 4K 壁纸**），提供 `6` 套热插拔 UI 外壳、`12` 款应用商店、`12` 图标 Dock、`4` 套可插拔编解码插件包、`975` 字中文点阵字库与 `152` 条 Shell 命令。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -22,9 +22,13 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v27.0.0`）
+## 核心特性（`v28.0.0`）
 
-- **物理 Windows PC 裸机实机启动与硬盘安装套件（`v27.0.0` 新增）**：
+- **苹果全形态生态精修：触控软键盘、多端接力、通知中心与自适应三端排版（`v28.0.0` 新增）**：
+  - **毛玻璃苹果触控虚拟软键盘（`gfx/vkb.rs`、`device kb`）**：专为手机（iOS 18）和平板（iPadOS 18）触控场景打造的 QWERTY / `123` 符号双页毛玻璃键盘，无需外接实体键盘即可在浏览器、QQ、终端、便签、Spotlight 与锁屏直接触控输入，iOS 单应用模式自动收缩窗口避让键盘高度。
+  - **苹果多端接力（Continuity Handoff）、通知中心、全局亮度调节与触控锁屏（`gfx/desktop.rs`、`gfx/plugin.rs`）**：在 `Mac ↔ iPad ↔ iPhone` 间热切换时自动保留活跃任务并触发 Continuity 接力与灵动岛实时通知；点击顶栏时钟或运行 `device notif` 呼出滑出式毛玻璃通知中心与小组件抽屉；控制中心与系统设置集成真实全局屏幕亮度滑块（`40%..=100%`）与触控软键盘/锁屏快捷按钮；锁屏支持触控按钮、虚拟键盘与手机/平板一键快捷解锁。
+  - **三端视觉细节与窄屏自适应（`plugin.rs`、`apps.rs`、`player.rs`、`chat.rs`、`desktop.rs`）**：macOS 与 iPadOS Dock 支持悬停图标上浮与浮动毛玻璃名称气泡；iPadOS 18 台前调度升级拟真交通灯缩略窗，分屏支持 **50/50 ↔ 65/35** 比例热切换与白色毛玻璃分隔抓手；iOS 18 SpringBoard 图标文字增加高对比深色毛玻璃衬底，新增第 2 页 **App 资源库（App Library）** 与页面指示点（`device page 1|2`）；系统设置重构为 4 分类自适应苹果侧栏/顶栏分组卡片；终端新增像素级软换行彻底消除窄屏截断，影音播放器与 QQ 窄窗自动优化侧栏空间。
+- **物理 Windows PC 裸机实机启动与硬盘安装套件（`v27.0.0`）**：
   - **xHCI USB HID 键盘与鼠标实时驱动（`drivers/xhci.rs`、`keyboard.rs`、`mouse.rs`）**：在原有 xHCI USB 3.0 枚举基础上实现 Boot Protocol HID 键盘与鼠标 Interrupt IN 传输环与主循环实时轮询，让无 PS/2 接口的现代 Windows 台式机与笔记本直接用外接 USB 键盘/鼠标操作 WMOS。
   - **Realtek + Intel 主板有线网卡全覆盖（`rtl8169.rs`、`rtl8139.rs`、`e1000.rs`、`nic.rs`）**：新增主板最常见的 **Realtek RTL8168/8111/8169/8136/8125** PCIe 千兆网卡与 **RTL8139** 驱动，并将 Intel 驱动扩展至 `e1000e`（I217/I218/I219/82577/82579/I210/I211），插网线即可 `dhcp` 联网、浏览器上网与 QQ 聊天。
   - **实机硬件体检（`hwcheck`）与真实 GPT+FAT32 UEFI 硬盘安装器（`install`、`kernel/src/installer.rs`）**：终端运行 `hwcheck` 一键检测 CPU/SMP、内存、GOP 显示、SATA/NVMe 硬盘、USB HID 键鼠、有线网卡（并诚实检测 PCI Wi-Fi 边界）与声卡；运行 `install nvme --yes` 或 `install ahci --yes` 直接写入标准 Protective MBR、带 IEEE CRC32 校验的主/备 GPT、UEFI 合规 FAT32 EFI 分区及完整 WMOS 系统与 `/wmos-installed.txt` 回执，拔掉 U 盘即可独立冷启动！
@@ -200,7 +204,7 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
         ├── arch/                 # x86_64 多核架构（acpi MADT、apic、smp Per-CPU 无锁运行队列与工作窃取、cpu、io、serial、gdt、pic、pit、rtc、idt、4 层嵌套 syscall）
         ├── mem/                  # 内存管理（pmm 位图、vmm 4 级页表/用户空间+invlpg、heap 128 MiB 全局分配器）
         ├── drivers/              # 统一商业驱动（pci、block/nic 抽象、ahci、nvme 1.4、virtio 1.0/blk/net、xhci USB 3.0+HID、audio Intel HDA/AC97、e1000/e1000e、rtl8169/rtl8139、ps2/kbd/mouse）
-        └── gfx/                  # 4K 双缓冲毛玻璃合成器、苹果三形态 UI（macOS/iPadOS/iOS）、可插拔编解码插件与全能影音引擎、锁屏、WMOS QQ、Chrome、4K 壁纸、Squircle 图标库、972 字中文字库与 12 大应用
+        └── gfx/                  # 4K 双缓冲毛玻璃合成器、苹果三形态 UI（macOS/iPadOS/iOS + App 资源库 + Continuity）、触控软键盘 vkb.rs、通知中心、自适应设置、影音与 QQ 引擎、4K 壁纸、Squircle 图标库、975 字中文字库与 12 大应用
 ```
 
 ---

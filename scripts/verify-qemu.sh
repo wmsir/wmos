@@ -202,7 +202,7 @@ def run_http_server() -> None:
             elif req_path == "/fleet/signage.txt":
                 body = (
                     b"WMOS Smart Kiosk Display\n"
-                    b"Welcome to WMOS v27.0.0 Bare-Metal PC, Apple Unified & TinyCC C99 Signage!\n"
+                    b"Welcome to WMOS v28.0.0 Apple Unified Ecosystem, Bare-Metal PC & TinyCC C99 Signage!\n"
                     b"macOS Sequoia / iPadOS 18 Stage Manager / iOS 18 Dynamic Island + Zero-Trust online.\n"
                 )
                 hdr = (
@@ -609,8 +609,8 @@ def run_https_server() -> None:
                 req_path = parts[1] if len(parts) >= 2 else "/"
                 if req_path == "/secure.html":
                     body = (
-                        b"<!doctype html><html><head><title>WMOS v27.0.0 Bare-Metal PC + Zero-Trust HTTPS</title></head><body>"
-                        b"<h1>WMOS v27.0.0 Bare-Metal PC, Apple Unified &amp; Zero-Trust HTTPS (TLS 1.3)</h1>"
+                        b"<!doctype html><html><head><title>WMOS v28.0.0 Apple Unified + Zero-Trust HTTPS</title></head><body>"
+                        b"<h1>WMOS v28.0.0 Apple Unified Ecosystem, Bare-Metal PC &amp; Zero-Trust HTTPS (TLS 1.3)</h1>"
                         b"<p>Pure-Rust Ed25519 + WebPKI Root CA Chain, Signed OTA, QQ X25519/ChaCha20 E2EE, xHCI/HDA &amp; SMP.</p>"
                         b"<script>"
                         b"const vals = [2, 3, 4].map(n => n * n);"
@@ -625,7 +625,7 @@ def run_https_server() -> None:
                     )
                     ctype = "text/html; charset=utf-8"
                 else:
-                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"media":"ffmpeg-universal","os":"WMOS v27.0.0"}\n'
+                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"media":"ffmpeg-universal","os":"WMOS v28.0.0"}\n'
                     ctype = "application/json"
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
@@ -1192,16 +1192,27 @@ if os.path.exists(sock_path):
         time.sleep(1.0)
         send_mon(s, b"screendump dist/boot-preview.ppm")
 
-        # Exercise Apple Multi-Device switching: iPadOS 18 Stage Manager + Split View & iOS 18 Dynamic Island
-        send_and_wait(s, "device ipad", "[wmos] ui plugin=ipados", timeout=10.0)
+        # Exercise Apple Multi-Device Continuity, iPadOS 18 Split View (50/50 + 65/35), Touch VKB,
+        # Notification Center, Real Display Brightness Dimmer, and iOS 18 App Library + Dynamic Island!
+        send_and_wait(s, "device ipad", "[wmos] continuity handoff from=macos to=ipados", timeout=10.0)
         send_and_wait(s, "device split", "[wmos] ipados split ok", timeout=10.0)
         time.sleep(0.5)
         send_mon(s, b"screendump dist/ipados-preview.ppm")
 
-        send_and_wait(s, "device iphone", "[wmos] ui plugin=ios", timeout=10.0)
+        send_and_wait(s, "device split", "ratio=65/35", timeout=10.0)
+        send_and_wait(s, "device kb", "[wmos] vkb open=true", timeout=10.0)
+        send_and_wait(s, "device kb", "[wmos] vkb open=false", timeout=10.0)
+        send_and_wait(s, "device notif", "[wmos] notif center open=true", timeout=10.0)
+        send_and_wait(s, "device notif", "[wmos] notif center open=false", timeout=10.0)
+        send_and_wait(s, "device brightness 85", "[wmos] display brightness=85", timeout=10.0)
+        send_and_wait(s, "device brightness 100", "[wmos] display brightness=100", timeout=10.0)
+
+        send_and_wait(s, "device iphone", "[wmos] continuity handoff from=ipados to=ios", timeout=10.0)
+        send_and_wait(s, "device page 2", "[wmos] ios page=2", timeout=10.0)
+        send_and_wait(s, "device page 1", "[wmos] ios page=1", timeout=10.0)
         send_and_wait(s, "device island", "[wmos] dynamic island expanded=true", timeout=10.0)
         time.sleep(0.3)
-        send_and_wait(s, "device mac", "[wmos] ui plugin=macos", timeout=10.0)
+        send_and_wait(s, "device mac", "[wmos] continuity handoff from=ios to=macos", timeout=10.0)
         time.sleep(0.3)
 
         # Open WMOS QQ on #world directly (Media Player stays unfocused for keyboard until clicked) and type a live WAN message!
@@ -1619,9 +1630,21 @@ for uefi_marker in \
     "[wmos] media stream ok sr=44100 ch=2" \
     "[wmos] player open audio path=/disk/Media/music.mp3 codec=MP3 sr=44100 ch=2 cover=true" \
     "[wmos] ui plugin=ipados" \
+    "[wmos] continuity handoff from=macos to=ipados" \
     "[wmos] ipados split ok" \
+    "ratio=65/35" \
+    "[wmos] vkb open=true" \
+    "[wmos] vkb open=false" \
+    "[wmos] notif center open=true" \
+    "[wmos] notif center open=false" \
+    "[wmos] display brightness=85" \
+    "[wmos] display brightness=100" \
     "[wmos] ui plugin=ios" \
+    "[wmos] continuity handoff from=ipados to=ios" \
+    "[wmos] ios page=2" \
+    "[wmos] ios page=1" \
     "[wmos] dynamic island expanded=true" \
+    "[wmos] continuity handoff from=ios to=macos" \
     "[wmos] kiosk ro=on" \
     "[wmos] fs write blocked (ro)" \
     "[wmos] kiosk mode=on"
@@ -2263,7 +2286,7 @@ if grep -qF "[wmos] PANIC" dist/qemu-pc-install.log || grep -qF "[wmos] EXCEPTIO
     exit 1
 fi
 for pc_marker in \
-    "[wmos] boot ok (v27.0.0)" \
+    "[wmos] boot ok (v28.0.0)" \
     "[wmos] usb hid ok kind=keyboard" \
     "[wmos] usb hid ok kind=mouse" \
     "[wmos] rtl8139 ok mac=" \
@@ -2378,7 +2401,7 @@ if grep -qF "[wmos] PANIC" dist/qemu-pc-installed-boot.log || grep -qF "[wmos] E
     exit 1
 fi
 for inst_marker in \
-    "[wmos] boot ok (v27.0.0)" \
+    "[wmos] boot ok (v28.0.0)" \
     "[wmos] ahci ok disks=0" \
     "[wmos] nvme ok" \
     "[wmos] disk fat32 ok" \

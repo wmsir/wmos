@@ -158,9 +158,16 @@ pub struct UiChromeContext<'a> {
     pub menu_open: Option<usize>,
     pub spotlight_open: bool,
     pub control_center_open: bool,
+    pub notif_center_open: bool,
+    pub vkb_open: bool,
     pub ios_home_active: bool,
+    pub ios_page: u8,
     pub dynamic_island_expanded: bool,
     pub ios_switcher_open: bool,
+    pub ipados_split_active: bool,
+    pub ipados_split_ratio_wide: bool,
+    pub notif_count: usize,
+    pub island_alert_title: &'a str,
     pub now_playing_active: bool,
     pub now_playing_playing: bool,
     pub now_playing_title: &'a str,
@@ -179,6 +186,8 @@ pub enum ChromeHit {
     SpotlightToggle,
     ShowDesktop,
     ControlCenterToggle,
+    NotifCenterToggle,
+    VkbToggle,
     LocaleToggle,
     ThemeCycle,
     UiCycle,
@@ -188,6 +197,7 @@ pub enum ChromeHit {
     DynamicIslandPlayPause,
     DynamicIslandOpenMedia,
     IosSwitcherToggle,
+    IosPageSelect(u8),
     IpadSplitView,
     StageApp(usize),
     SwitchPlugin(UiPluginId),
@@ -549,10 +559,29 @@ pub fn draw_macos_menubar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) 
     let mut clk = StackBuf::<16>::new();
     let _ = write!(clk, "{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second);
     if tray.clock_x > min_left {
-        if is_light {
+        if ctx.notif_center_open {
+            fb.fill_rounded_rect_alpha(
+                tray.clock_x.saturating_sub(4),
+                3,
+                74,
+                MACOS_MENU_BAR_H - 6,
+                5,
+                pal.accent,
+                225,
+            );
+        }
+        if is_light && !ctx.notif_center_open {
             fb.draw_str(tray.clock_x, 9, clk.as_str(), pal.text_primary, None);
         } else {
             fb.draw_str_shadowed(tray.clock_x, 9, 68, clk.as_str(), color::WHITE);
+        }
+        if ctx.notif_count > 0 && !ctx.notif_center_open {
+            fb.draw_circle_aa(
+                (tray.clock_x + 68) as isize * 2,
+                8 * 2,
+                4,
+                pal.accent_bright,
+            );
         }
     }
 }
@@ -585,7 +614,7 @@ impl UiShellPlugin for MacOsPlugin {
             ctx.pal.desktop_bottom,
         );
         if ctx.screen_w >= 640 && ctx.screen_h >= 460 {
-            let brand = "WMOS v27.0.0 Bare-Metal PC & Apple Unified Desktop // F1 Find | F2 UI | F3 Theme | F4 Desktop | F5 Launchpad";
+            let brand = "WMOS v28.0.0 Apple Unified OS (macOS / iPadOS 18 / iOS 18) // F1 Find | F2 Device | F3 Theme | F4 Desktop | F5 Apps";
             let bw = font::text_width(brand);
             let bx = ctx.screen_w.saturating_sub(bw) / 2;
             fb.draw_str_shadowed(bx, MACOS_MENU_BAR_H + 8, bw, brand, ctx.pal.text_muted);
@@ -629,13 +658,26 @@ impl UiShellPlugin for MacOsPlugin {
             72,
         );
 
+        let (mx, my) = ctx.mouse_pos;
+        let in_dock_y = my >= dock_y.saturating_sub(6) && my < dock_y + dock_h;
+        let mut hovered_tip: Option<(usize, usize)> = None;
+
         for i in 0..APP_COUNT {
             let tx = dock_tile_x(dock_x, tile, gap, i);
-            let ty = dock_y + 5;
+            let hovered = in_dock_y && mx >= tx && mx < tx + tile;
+            let ty = if hovered {
+                dock_y.saturating_sub(1)
+            } else {
+                dock_y + 5
+            };
             let active = ctx.open_mask[i] && ctx.active_idx == i;
 
             icons::draw_dock_icon(fb, tx, ty, tile, i);
-            if active {
+            if hovered {
+                let r = (tile * 22 / 100).max(5);
+                fb.draw_rounded_rect_outline_alpha(tx, ty, tile, tile, r, color::WHITE, 215);
+                hovered_tip = Some((i, tx + tile / 2));
+            } else if active {
                 let r = (tile * 22 / 100).max(5);
                 fb.draw_rounded_rect_outline_alpha(tx, ty, tile, tile, r, color::WHITE, 145);
             }
@@ -654,11 +696,41 @@ impl UiShellPlugin for MacOsPlugin {
                 };
                 fb.draw_circle_aa(
                     (tx + tile / 2) as isize * 2,
-                    (ty + tile + 5) as isize * 2,
+                    (dock_y + 5 + tile + 5) as isize * 2,
                     4,
                     dot_col,
                 );
             }
+        }
+
+        // Apple Dock floating frosted-glass hover tooltip pill
+        if let Some((idx, cx)) = hovered_tip {
+            let lbl = short_app_label(idx);
+            let tw = (font::text_width(lbl) + 18).max(48);
+            let th = 22usize;
+            let tx = cx.saturating_sub(tw / 2).clamp(8, w.saturating_sub(tw + 8));
+            let ty = dock_y.saturating_sub(th + 8);
+            fb.draw_soft_shadow(tx, ty, tw, th, 9, 6, 3, 110);
+            fb.draw_glass_panel(
+                tx,
+                ty,
+                tw,
+                th,
+                9,
+                if is_light { Color::rgb(245, 248, 255) } else { Color::rgb(24, 30, 44) },
+                222,
+                color::WHITE,
+                if is_light { 160 } else { 88 },
+                true,
+            );
+            fb.draw_str_centered(
+                tx,
+                ty + 7,
+                tw,
+                lbl,
+                if is_light { pal.text_primary } else { color::WHITE },
+                None,
+            );
         }
     }
 
@@ -669,6 +741,9 @@ impl UiShellPlugin for MacOsPlugin {
             let slots = macos_menu_layout(ctx.active_app_title);
             let tray = macos_tray_layout(w);
             let min_left = slots[4].0 + slots[4].1 + 8;
+            if tray.clock_x > min_left && mx >= tray.clock_x.saturating_sub(4) {
+                return ChromeHit::NotifCenterToggle;
+            }
             if tray.wifi_x > min_left {
                 if mx >= tray.lang_x && mx < tray.lang_x + tray.lang_w {
                     return ChromeHit::LocaleToggle;
@@ -807,10 +882,16 @@ pub fn draw_ipados_statusbar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_
         "{:02}:{:02}  {:04}-{:02}-{:02}",
         dt.hour, dt.minute, dt.year, dt.month, dt.day
     );
-    if is_light {
+    if ctx.notif_center_open {
+        fb.fill_rounded_rect_alpha(8, 3, 162, 20, 6, pal.accent, 225);
+    }
+    if is_light && !ctx.notif_center_open {
         fb.draw_str(14, 9, left_txt.as_str(), fg, None);
     } else {
-        fb.draw_str_shadowed(14, 9, 180, left_txt.as_str(), fg);
+        fb.draw_str_shadowed(14, 9, 180, left_txt.as_str(), if ctx.notif_center_open { color::WHITE } else { fg });
+    }
+    if ctx.notif_count > 0 && !ctx.notif_center_open {
+        fb.draw_circle_aa(168 * 2, 13 * 2, 4, pal.accent_bright);
     }
 
     // Subtle iPadOS 18 badge
@@ -828,21 +909,30 @@ pub fn draw_ipados_statusbar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_
         split_w,
         18,
         9,
-        if is_light {
+        if ctx.ipados_split_active {
+            pal.accent
+        } else if is_light {
             Color::rgb(0, 0, 0)
         } else {
             color::WHITE
         },
-        if is_light { 24 } else { 36 },
+        if ctx.ipados_split_active {
+            210
+        } else if is_light {
+            24
+        } else {
+            36
+        },
     );
-    fb.draw_rounded_rect_outline_alpha(split_x, 4, split_w, 18, 9, color::WHITE, 72);
+    fb.draw_rounded_rect_outline_alpha(split_x, 4, split_w, 18, 9, color::WHITE, 82);
+    let split_fg = if ctx.ipados_split_active { color::WHITE } else { fg };
     let content_x = split_x + split_w.saturating_sub(content_w) / 2;
     for d in 0..3 {
         fb.draw_circle_aa(
             (content_x + 2 + d * 7) as isize * 2,
             13 * 2,
             3,
-            fg,
+            split_fg,
         );
     }
     fb.draw_str_clipped(
@@ -850,11 +940,11 @@ pub fn draw_ipados_statusbar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_
         9,
         split_w.saturating_sub(28),
         split_lbl,
-        fg,
+        split_fg,
         None,
     );
 
-    // Right status cluster: Wi-Fi + Lang + Spotlight + Control Center + Battery 100%
+    // Right status cluster: Wi-Fi + KB + Lang + Spotlight + Control Center + Battery 100%
     let bat_x = w.saturating_sub(36);
     draw_battery_icon(fb, bat_x, 8, 100, fg);
     let pct_x = bat_x.saturating_sub(36);
@@ -906,7 +996,32 @@ pub fn draw_ipados_statusbar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_
     );
     fb.draw_str_centered(lang_x, 9, 26, i18n::current().short_tag(), fg, None);
 
-    let wifi_x = lang_x.saturating_sub(22);
+    let kb_x = lang_x.saturating_sub(30);
+    fb.fill_rounded_rect_alpha(
+        kb_x,
+        4,
+        24,
+        18,
+        5,
+        if ctx.vkb_open {
+            pal.accent
+        } else if is_light {
+            Color::rgb(0, 0, 0)
+        } else {
+            color::WHITE
+        },
+        if ctx.vkb_open { 225 } else if is_light { 24 } else { 34 },
+    );
+    fb.draw_str_centered(
+        kb_x,
+        9,
+        24,
+        "KB",
+        if ctx.vkb_open { color::WHITE } else { fg },
+        None,
+    );
+
+    let wifi_x = kb_x.saturating_sub(22);
     icons::draw_wifi_icon(fb, wifi_x, 8, net::is_up() || httpd::is_enabled(), fg);
 }
 
@@ -971,12 +1086,14 @@ impl UiShellPlugin for IpadOsPlugin {
                 Color::rgb(228, 236, 250),
             );
 
+            let (mx, my) = ctx.mouse_pos;
             for (slot, &app_idx) in apps.iter().enumerate() {
                 let cy = start_y + slot * (card_h + gap);
                 if cy + card_h + 40 >= h.saturating_sub(IPADOS_DOCK_AREA_H) {
                     break;
                 }
-                let is_open = ctx.open_mask[app_idx];
+                let is_open = ctx.open_mask[app_idx] || ctx.min_mask[app_idx];
+                let hovered = mx >= card_x && mx < card_x + card_w && my >= cy && my < cy + card_h;
                 fb.draw_soft_shadow(card_x, cy, card_w, card_h, 14, 8, 4, 96);
                 fb.draw_glass_panel(
                     card_x,
@@ -985,34 +1102,46 @@ impl UiShellPlugin for IpadOsPlugin {
                     card_h,
                     14,
                     pal.dock_bg,
-                    if is_light { 168 } else { 142 },
-                    color::WHITE,
-                    if is_open { 125 } else { 58 },
+                    if is_light { 172 } else { 148 },
+                    if hovered { pal.accent_bright } else { color::WHITE },
+                    if hovered { 210 } else if is_open { 130 } else { 62 },
                     true,
                 );
-                // Mini app preview header accent bar
+                // Realistic mini macOS/iPadOS window header preview inside Stage Manager card
                 fb.fill_rounded_rect_alpha(
-                    card_x + 8,
-                    cy + 6,
-                    card_w - 16,
+                    card_x + 5,
+                    cy + 5,
+                    card_w - 10,
+                    11,
                     4,
-                    2,
+                    if is_light { Color::rgb(220, 226, 238) } else { Color::rgb(18, 22, 34) },
+                    180,
+                );
+                fb.draw_circle_aa((card_x + 11) as isize * 2, (cy + 10) as isize * 2, 3, color::DOT_RED);
+                fb.draw_circle_aa((card_x + 18) as isize * 2, (cy + 10) as isize * 2, 3, color::TERM_AMBER);
+                fb.draw_circle_aa((card_x + 25) as isize * 2, (cy + 10) as isize * 2, 3, color::DOT_GREEN);
+                fb.fill_rounded_rect_alpha(
+                    card_x + 33,
+                    cy + 9,
+                    card_w.saturating_sub(42),
+                    3,
+                    1,
                     if is_open { pal.accent_bright } else { color::WHITE },
-                    if is_open { 190 } else { 42 },
+                    if is_open { 190 } else { 52 },
                 );
                 // Glossy app icon
                 let icon_s = 34usize;
                 icons::draw_dock_icon(
                     fb,
                     card_x + (card_w.saturating_sub(icon_s)) / 2,
-                    cy + 16,
+                    cy + 20,
                     icon_s,
                     app_idx,
                 );
                 // Short label
                 fb.draw_str_centered_shadowed(
                     card_x + 4,
-                    cy + 58,
+                    cy + 60,
                     card_w - 8,
                     short_app_label(app_idx),
                     if is_light {
@@ -1028,15 +1157,38 @@ impl UiShellPlugin for IpadOsPlugin {
             if btn_y + 28 < h.saturating_sub(IPADOS_DOCK_AREA_H) {
                 fb.fill_rounded_rect_alpha(card_x, btn_y, card_w, 28, 10, pal.accent, 215);
                 fb.draw_rounded_rect_outline_alpha(card_x, btn_y, card_w, 28, 10, color::WHITE, 96);
+                let btn_lbl = if ctx.ipados_split_active && ctx.ipados_split_ratio_wide {
+                    "65 / 35"
+                } else if ctx.ipados_split_active {
+                    "50 / 50"
+                } else {
+                    i18n::tr("Split View", "双屏分屏")
+                };
                 fb.draw_str_centered(
                     card_x,
                     btn_y + 9,
                     card_w,
-                    i18n::tr("Split View", "双屏分屏"),
+                    btn_lbl,
                     color::WHITE,
                     None,
                 );
             }
+        }
+
+        // 1b. iPadOS Split View Center Divider Grabber Pill (when Split View is active)
+        if ctx.ipados_split_active {
+            let (wx, wy, ww, wh) = self.work_area(w, h);
+            let pad = 6usize;
+            let gap = 8usize;
+            let inner = ww.saturating_sub(pad * 2 + gap);
+            let left_w = if ctx.ipados_split_ratio_wide {
+                (inner * 65) / 100
+            } else {
+                inner / 2
+            };
+            let gx = wx + pad + left_w + 2;
+            let gy = wy + wh.saturating_sub(40) / 2;
+            fb.fill_rounded_rect_alpha(gx, gy, 4, 40, 2, color::WHITE, 215);
         }
 
         // 2. Touch-Sized iPadOS 18 Floating Frosted Glass Dock
@@ -1069,12 +1221,25 @@ impl UiShellPlugin for IpadOsPlugin {
             76,
         );
 
+        let (mx, my) = ctx.mouse_pos;
+        let in_dock_y = my >= dock_y.saturating_sub(6) && my < dock_y + dock_h;
+        let mut hovered_tip: Option<(usize, usize)> = None;
+
         for i in 0..APP_COUNT {
             let tx = dock_tile_x(dock_x, tile, gap, i);
-            let ty = dock_y + 5;
+            let hovered = in_dock_y && mx >= tx && mx < tx + tile;
+            let ty = if hovered {
+                dock_y.saturating_sub(1)
+            } else {
+                dock_y + 5
+            };
             let active = ctx.open_mask[i] && ctx.active_idx == i;
             icons::draw_dock_icon(fb, tx, ty, tile, i);
-            if active {
+            if hovered {
+                let r = (tile * 22 / 100).max(6);
+                fb.draw_rounded_rect_outline_alpha(tx, ty, tile, tile, r, color::WHITE, 215);
+                hovered_tip = Some((i, tx + tile / 2));
+            } else if active {
                 let r = (tile * 22 / 100).max(6);
                 fb.draw_rounded_rect_outline_alpha(tx, ty, tile, tile, r, color::WHITE, 160);
             }
@@ -1088,11 +1253,40 @@ impl UiShellPlugin for IpadOsPlugin {
                 };
                 fb.draw_circle_aa(
                     (tx + tile / 2) as isize * 2,
-                    (ty + tile + 5) as isize * 2,
+                    (dock_y + 5 + tile + 5) as isize * 2,
                     4,
                     dot_col,
                 );
             }
+        }
+
+        if let Some((idx, cx)) = hovered_tip {
+            let lbl = short_app_label(idx);
+            let tw = (font::text_width(lbl) + 18).max(48);
+            let th = 22usize;
+            let tx = cx.saturating_sub(tw / 2).clamp(8, w.saturating_sub(tw + 8));
+            let ty = dock_y.saturating_sub(th + 8);
+            fb.draw_soft_shadow(tx, ty, tw, th, 9, 6, 3, 110);
+            fb.draw_glass_panel(
+                tx,
+                ty,
+                tw,
+                th,
+                9,
+                if is_light { Color::rgb(245, 248, 255) } else { Color::rgb(24, 30, 44) },
+                222,
+                color::WHITE,
+                if is_light { 160 } else { 88 },
+                true,
+            );
+            fb.draw_str_centered(
+                tx,
+                ty + 7,
+                tw,
+                lbl,
+                if is_light { pal.text_primary } else { color::WHITE },
+                None,
+            );
         }
 
         // 3. Bottom iPadOS Home Indicator Bar
@@ -1108,6 +1302,9 @@ impl UiShellPlugin for IpadOsPlugin {
 
         // Top status bar
         if my < IPADOS_STATUS_H {
+            if mx < 174 {
+                return ChromeHit::NotifCenterToggle;
+            }
             let (split_x, split_w, _, _) = ipados_split_pill_geom(w);
             if mx >= split_x && mx < split_x + split_w {
                 return ChromeHit::IpadSplitView;
@@ -1117,6 +1314,7 @@ impl UiShellPlugin for IpadOsPlugin {
             let cc_x = pct_x.saturating_sub(30);
             let find_x = cc_x.saturating_sub(28);
             let lang_x = find_x.saturating_sub(32);
+            let kb_x = lang_x.saturating_sub(30);
             if mx >= cc_x {
                 return ChromeHit::ControlCenterToggle;
             }
@@ -1125,6 +1323,9 @@ impl UiShellPlugin for IpadOsPlugin {
             }
             if mx >= lang_x && mx < lang_x + 26 {
                 return ChromeHit::LocaleToggle;
+            }
+            if mx >= kb_x && mx < kb_x + 24 {
+                return ChromeHit::VkbToggle;
             }
             return ChromeHit::None;
         }
@@ -1388,6 +1589,12 @@ pub fn draw_ios_statusbar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) 
         let open_x = play_x + 52;
         fb.fill_rounded_rect(open_x, play_y, 44, 26, 13, Color::rgb(46, 56, 78));
         fb.draw_str_centered(open_x, play_y + 9, 44, i18n::tr("App", "影音"), color::WHITE, None);
+    } else if !ctx.island_alert_title.is_empty() {
+        // Compact Dynamic Island: Live Continuity Handoff / System Notification Morph
+        fb.draw_circle_aa((ix + 16) as isize * 2, (iy + 14) as isize * 2, 7, Color::rgb(56, 189, 248));
+        let max_t = iw.saturating_sub(38);
+        let t_fit = fit_str_px(ctx.island_alert_title, max_t);
+        fb.draw_str_clipped(ix + 28, iy + 10, max_t, t_fit.as_str(), color::WHITE, None);
     } else if ctx.now_playing_active {
         // Compact Dynamic Island: Active Live Music Waveform + Track Name
         fb.draw_circle_aa((ix + 16) as isize * 2, (iy + 14) as isize * 2, 12, Color::rgb(255, 69, 98));
@@ -1588,29 +1795,131 @@ fn draw_ios_springboard(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>, vx: usi
     };
     fb.fill_rounded_rect(wx1 + 12, pbar_y, ((pbar_w * pct) / 100).max(12), 5, 2, color::WHITE);
 
-    // 2. Rows 2-4: 4-Column SpringBoard App Icon Grid (All 12 Built-in Apps)
-    for idx in 0..APP_COUNT {
-        let col = idx % 4;
-        let row = idx / 4;
-        let cx = vx + g.pad + col * g.cell_w;
-        let cy = vy + g.grid_y + row * g.cell_h;
-        let ix = cx + g.cell_w.saturating_sub(g.icon_sz) / 2;
-        let iy = cy + 4;
+    // 2. Rows 2-4: Page 0 = 4x3 SpringBoard App Grid | Page 1 = iOS 18 App Library & Continuity Hub
+    if ctx.ios_page == 0 {
+        for idx in 0..APP_COUNT {
+            let col = idx % 4;
+            let row = idx / 4;
+            let cx = vx + g.pad + col * g.cell_w;
+            let cy = vy + g.grid_y + row * g.cell_h;
+            let ix = cx + g.cell_w.saturating_sub(g.icon_sz) / 2;
+            let iy = cy + 4;
 
-        icons::draw_dock_icon(fb, ix, iy, g.icon_sz, idx);
+            icons::draw_dock_icon(fb, ix, iy, g.icon_sz, idx);
 
-        // Open/running dot badge
-        if ctx.open_mask[idx] {
-            fb.draw_circle_aa(
-                (ix + g.icon_sz - 3) as isize * 2,
-                (iy + 4) as isize * 2,
-                6,
-                Color::rgb(52, 211, 102),
+            // Open/running dot badge
+            if ctx.open_mask[idx] {
+                fb.draw_circle_aa(
+                    (ix + g.icon_sz - 3) as isize * 2,
+                    (iy + 4) as isize * 2,
+                    6,
+                    Color::rgb(52, 211, 102),
+                );
+            }
+
+            // Frosted subtle pill backdrop guarantees 100% crisp contrast even over bright wallpapers
+            let lbl = short_app_label(idx);
+            let lw = (font::text_width(lbl) + 12).min(g.cell_w.saturating_sub(4));
+            let lx = cx + g.cell_w.saturating_sub(lw) / 2;
+            let ly = iy + g.icon_sz + 5;
+            fb.fill_rounded_rect_alpha(lx, ly, lw, 16, 7, Color::rgb(10, 14, 24), 104);
+            fb.draw_str_centered(lx, ly + 3, lw, lbl, color::WHITE, None);
+        }
+    } else {
+        // Page 1: iOS 18 App Library Categorized Folders + Multi-Device Continuity Card
+        let cats: [(&str, [usize; 4]); 3] = [
+            (i18n::tr("Media & Web", "影音与互联"), [9, 10, 11, 6]),
+            (i18n::tr("Productivity", "效率与创作"), [2, 3, 4, 5]),
+            (i18n::tr("System & Dev", "系统与开发"), [1, 0, 7, 8]),
+        ];
+        let f_gap = 12usize;
+        let f_w = (vw.saturating_sub(g.pad * 2 + f_gap)) / 2;
+        let f_h = 136usize.min((g.spot_y.saturating_sub(g.grid_y + 24)) / 2);
+        for (ci, &(cname, apps)) in cats.iter().enumerate() {
+            let col = ci % 2;
+            let row = ci / 2;
+            let fx = vx + g.pad + col * (f_w + f_gap);
+            let fy = vy + g.grid_y + row * (f_h + f_gap);
+            fb.draw_soft_shadow(fx, fy, f_w, f_h, 18, 8, 4, 90);
+            fb.draw_glass_panel(
+                fx,
+                fy,
+                f_w,
+                f_h,
+                18,
+                pal.dock_bg,
+                if is_light { 176 } else { 154 },
+                color::WHITE,
+                if is_light { 140 } else { 76 },
+                true,
+            );
+            let sub_sz = ((f_h.saturating_sub(36)) / 2).clamp(28, 44);
+            let sgap = 10usize;
+            let grid_w = sub_sz * 2 + sgap;
+            let gx0 = fx + f_w.saturating_sub(grid_w) / 2;
+            let gy0 = fy + 10;
+            for (ai, &app_idx) in apps.iter().enumerate() {
+                let ax = gx0 + (ai % 2) * (sub_sz + sgap);
+                let ay = gy0 + (ai / 2) * (sub_sz + 8);
+                icons::draw_dock_icon(fb, ax, ay, sub_sz, app_idx);
+            }
+            fb.draw_str_centered_shadowed(
+                fx + 4,
+                fy + f_h.saturating_sub(18),
+                f_w - 8,
+                cname,
+                color::WHITE,
             );
         }
+        // Bottom-Right Folder Slot: Apple Continuity Form-Factor Switcher Card
+        let fx = vx + g.pad + f_w + f_gap;
+        let fy = vy + g.grid_y + f_h + f_gap;
+        fb.draw_soft_shadow(fx, fy, f_w, f_h, 18, 8, 4, 90);
+        fb.draw_glass_panel(
+            fx,
+            fy,
+            f_w,
+            f_h,
+            18,
+            Color::rgb(20, 32, 58),
+            175,
+            color::WHITE,
+            92,
+            true,
+        );
+        fb.draw_str_centered(
+            fx + 4,
+            fy + 12,
+            f_w - 8,
+            i18n::tr("Continuity", "多端切换"),
+            Color::rgb(148, 210, 255),
+            None,
+        );
+        let btns = [
+            ("macOS PC", pal.accent),
+            ("iPadOS 18", Color::rgb(99, 102, 241)),
+            ("iOS 18", Color::rgb(34, 168, 106)),
+        ];
+        let bh = ((f_h.saturating_sub(42)) / 3).clamp(22, 28);
+        for (bi, &(blbl, bcol)) in btns.iter().enumerate() {
+            let by = fy + 30 + bi * (bh + 5);
+            fb.fill_rounded_rect(fx + 14, by, f_w.saturating_sub(28), bh, 8, bcol);
+            fb.draw_str_centered(fx + 14, by + bh.saturating_sub(8) / 2, f_w.saturating_sub(28), blbl, color::WHITE, None);
+        }
+    }
 
-        let lbl = short_app_label(idx);
-        fb.draw_str_centered_shadowed(cx + 2, iy + g.icon_sz + 7, g.cell_w - 4, lbl, color::WHITE);
+    // 2b. Page Indicator Dots (Page 1 Home / Page 2 App Library)
+    let dots_y = vy + g.spot_y.saturating_sub(16);
+    let dots_cx = vx + vw / 2;
+    fb.fill_rounded_rect_alpha(dots_cx.saturating_sub(20), dots_y.saturating_sub(4), 40, 12, 6, Color::rgb(12, 16, 28), 110);
+    for p in 0..2u8 {
+        let dx = dots_cx.saturating_sub(7) + (p as usize) * 14;
+        let col = if ctx.ios_page == p {
+            color::WHITE
+        } else {
+            Color::rgb(138, 150, 174)
+        };
+        fb.draw_circle_aa(dx as isize * 2, (dots_y + 2) as isize * 2, if ctx.ios_page == p { 5 } else { 4 }, col);
     }
 
     // 3. Spotlight Search Pill (dynamically centered for both zh-CN and en-US)
@@ -1756,17 +2065,40 @@ impl UiShellPlugin for IosPlugin {
                 None,
             );
 
-            // Centered App Title
-            let title_w = vw.saturating_sub(176);
+            // Centered App Title (leaving space for [KB] and [Apps] pills on the right)
+            let title_w = vw.saturating_sub(220);
             let t_fit = fit_str_px(ctx.active_app_title, title_w);
-            fb.draw_str_centered(vx + 88, hy + 11, title_w, t_fit.as_str(), color::WHITE, None);
+            fb.draw_str_centered(vx + 86, hy + 11, title_w, t_fit.as_str(), color::WHITE, None);
+
+            // On-Screen Touch Keyboard pill
+            let sw_x = vx + vw.saturating_sub(76);
+            let kb_x = sw_x.saturating_sub(48);
+            fb.fill_rounded_rect(
+                kb_x,
+                hy + 4,
+                42,
+                22,
+                11,
+                if ctx.vkb_open {
+                    ctx.pal.accent
+                } else {
+                    Color::rgb(40, 48, 68)
+                },
+            );
+            fb.draw_str_centered(
+                kb_x,
+                hy + 11,
+                42,
+                i18n::tr("KB", "键盘"),
+                color::WHITE,
+                None,
+            );
 
             // App Switcher pill
-            let sw_x = vx + vw.saturating_sub(82);
             fb.fill_rounded_rect(
                 sw_x,
                 hy + 4,
-                74,
+                68,
                 22,
                 11,
                 if ctx.ios_switcher_open {
@@ -1778,7 +2110,7 @@ impl UiShellPlugin for IosPlugin {
             fb.draw_str_centered(
                 sw_x,
                 hy + 11,
-                74,
+                68,
                 i18n::tr("Apps", "多任务"),
                 color::WHITE,
                 None,
@@ -1836,9 +2168,14 @@ impl UiShellPlugin for IosPlugin {
             return ChromeHit::DynamicIslandToggle;
         }
 
-        // 2. Top-Right Status Bar -> Control Center
-        if my < vy + IOS_STATUS_H && mx >= vx + vw.saturating_sub(110) {
-            return ChromeHit::ControlCenterToggle;
+        // 2. Top-Left Clock -> Notification Center | Top-Right Status Bar -> Control Center
+        if my < vy + IOS_STATUS_H {
+            if mx < vx + 84 {
+                return ChromeHit::NotifCenterToggle;
+            }
+            if mx >= vx + vw.saturating_sub(110) {
+                return ChromeHit::ControlCenterToggle;
+            }
         }
 
         // 3. Bottom Home Indicator bar
@@ -1850,10 +2187,15 @@ impl UiShellPlugin for IosPlugin {
         if !ctx.ios_home_active {
             let hy = vy + IOS_STATUS_H;
             if my >= hy && my < hy + IOS_APP_HEADER_H {
-                if mx < vx + 88 {
+                let sw_x = vx + vw.saturating_sub(76);
+                let kb_x = sw_x.saturating_sub(48);
+                if mx < vx + 86 {
                     return ChromeHit::HomeIndicator;
                 }
-                if mx >= vx + vw.saturating_sub(86) {
+                if mx >= kb_x && mx < kb_x + 42 {
+                    return ChromeHit::VkbToggle;
+                }
+                if mx >= sw_x {
                     return ChromeHit::IosSwitcherToggle;
                 }
             }
@@ -1885,6 +2227,17 @@ impl UiShellPlugin for IosPlugin {
             return ChromeHit::SpotlightToggle;
         }
 
+        // Page Indicator Dots (toggle Page 0 Home <-> Page 1 App Library)
+        let dots_ry = g.spot_y.saturating_sub(16);
+        let dots_rcx = vw / 2;
+        if ry >= dots_ry.saturating_sub(6)
+            && ry < dots_ry + 12
+            && rx >= dots_rcx.saturating_sub(24)
+            && rx < dots_rcx + 24
+        {
+            return ChromeHit::IosPageSelect(if rx < dots_rcx { 0 } else { 1 });
+        }
+
         // Floating iOS Dock (4 core apps)
         if rx >= g.dock_x
             && rx < g.dock_x + g.dock_w
@@ -1896,14 +2249,49 @@ impl UiShellPlugin for IosPlugin {
             return ChromeHit::SpringBoardApp(IOS_DOCK_APPS[slot]);
         }
 
-        // 4-Column x 3-Row SpringBoard App Icon Grid
-        if ry >= g.grid_y && ry < g.grid_y + 3 * g.cell_h && rx >= g.pad && rx < g.pad + 4 * g.cell_w
-        {
-            let col = ((rx - g.pad) / g.cell_w).min(3);
-            let row = ((ry - g.grid_y) / g.cell_h).min(2);
-            let idx = row * 4 + col;
-            if idx < APP_COUNT {
-                return ChromeHit::SpringBoardApp(idx);
+        if ctx.ios_page == 0 {
+            // 4-Column x 3-Row SpringBoard App Icon Grid
+            if ry >= g.grid_y
+                && ry < g.grid_y + 3 * g.cell_h
+                && rx >= g.pad
+                && rx < g.pad + 4 * g.cell_w
+            {
+                let col = ((rx - g.pad) / g.cell_w).min(3);
+                let row = ((ry - g.grid_y) / g.cell_h).min(2);
+                let idx = row * 4 + col;
+                if idx < APP_COUNT {
+                    return ChromeHit::SpringBoardApp(idx);
+                }
+            }
+        } else {
+            // Page 1: App Library Folder Mini-Icons & Continuity Device Switcher Card
+            let cats: [[usize; 4]; 3] = [[9, 10, 11, 6], [2, 3, 4, 5], [1, 0, 7, 8]];
+            let f_gap = 12usize;
+            let f_w = (vw.saturating_sub(g.pad * 2 + f_gap)) / 2;
+            let f_h = 136usize.min((g.spot_y.saturating_sub(g.grid_y + 24)) / 2);
+            for (ci, apps) in cats.iter().enumerate() {
+                let col = ci % 2;
+                let row = ci / 2;
+                let fx = g.pad + col * (f_w + f_gap);
+                let fy = g.grid_y + row * (f_h + f_gap);
+                if rx >= fx && rx < fx + f_w && ry >= fy && ry < fy + f_h {
+                    let sub_col = if rx < fx + f_w / 2 { 0 } else { 1 };
+                    let sub_row = if ry < fy + f_h / 2 { 0 } else { 1 };
+                    return ChromeHit::SpringBoardApp(apps[sub_row * 2 + sub_col]);
+                }
+            }
+            // Bottom-Right Continuity Card buttons (Mac / iPad / iPhone)
+            let fx = g.pad + f_w + f_gap;
+            let fy = g.grid_y + f_h + f_gap;
+            if rx >= fx && rx < fx + f_w && ry >= fy + 26 && ry < fy + f_h {
+                let bh = ((f_h.saturating_sub(42)) / 3).clamp(22, 28);
+                let rel_y = ry.saturating_sub(fy + 30);
+                let bi = rel_y / (bh + 5);
+                return match bi {
+                    0 => ChromeHit::SwitchPlugin(UiPluginId::MacOs),
+                    1 => ChromeHit::SwitchPlugin(UiPluginId::IpadOs),
+                    _ => ChromeHit::IosPageSelect(0),
+                };
             }
         }
 
@@ -1954,7 +2342,7 @@ impl UiShellPlugin for ClassicPlugin {
             fb.draw_str(
                 24,
                 14,
-                "WMOS v27.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop",
+                "WMOS v28.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop",
                 ctx.pal.text_muted,
                 None,
             );
@@ -2118,7 +2506,7 @@ impl UiShellPlugin for TerminalPlugin {
         fb.draw_str(
             10,
             by + 7,
-            "WMOS v27.0.0 TTY | F2: Switch UI (macOS/iPadOS/iOS/Classic) | cmd: hwcheck / install",
+            "WMOS v28.0.0 TTY | F2: Switch UI (macOS/iPadOS/iOS/Classic) | cmd: hwcheck / install / device",
             ctx.pal.text_muted,
             None,
         );

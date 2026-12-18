@@ -20,6 +20,7 @@ pub mod plugin;
 pub mod png;
 pub mod shortcuts;
 pub mod ui;
+pub mod vkb;
 pub mod wallpaper;
 
 pub use desktop::DesktopState;

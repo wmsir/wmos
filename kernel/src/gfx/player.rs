@@ -83,6 +83,7 @@ pub struct MediaPlayerApp {
     library: Vec<MediaLibraryEntry>,
     filter: LibraryFilter,
     sidebar_open: bool,
+    sidebar_user_toggled: bool,
     scroll_idx: usize,
     selected_path: String,
     active: Option<DecodedMedia>,
@@ -104,6 +105,7 @@ impl MediaPlayerApp {
             library: Vec::new(),
             filter: LibraryFilter::All,
             sidebar_open: true,
+            sidebar_user_toggled: false,
             scroll_idx: 0,
             selected_path: String::new(),
             active: None,
@@ -533,6 +535,7 @@ impl MediaPlayerApp {
                 (true, PlayerAction::None)
             }
             ClickTarget::ToggleSidebar => {
+                self.sidebar_user_toggled = true;
                 self.sidebar_open = !self.sidebar_open;
                 (true, PlayerAction::None)
             }
@@ -704,7 +707,13 @@ impl MediaPlayerApp {
         };
         let accent = Color::rgb(255, 69, 98);
 
-        let show_sidebar = self.sidebar_open && cw >= 460;
+        let show_sidebar = if cw >= 560 {
+            self.sidebar_open
+        } else if cw >= 420 {
+            self.sidebar_user_toggled && self.sidebar_open
+        } else {
+            false
+        };
         let stage_x = if show_sidebar { ox + SIDEBAR_W + 1 } else { ox };
         let stage_w = (ox + cw).saturating_sub(stage_x);
 

@@ -508,9 +508,16 @@ impl ChatApp {
             None,
         );
 
-        // 2. Middle Contact & Group List Pane
+        // 2. Middle Contact & Group List Pane (responsive compact width on narrow phone/split panes)
         let list_x = ox + RAIL_W + 1;
-        let list_w = LIST_W.min(cw.saturating_sub(RAIL_W + 180));
+        let max_list = if cw < 460 {
+            112usize
+        } else if cw < 560 {
+            132usize
+        } else {
+            LIST_W
+        };
+        let list_w = max_list.min(cw.saturating_sub(RAIL_W + 180));
         fb.fill_rect(list_x, oy, list_w, ch, list_bg);
         fb.fill_rect(list_x + list_w, oy, 1, ch, sep_col);
 

@@ -82,6 +82,11 @@ pub enum ShellAction {
     ShowDesktop,
     SetLocale(Locale),
     ToggleControlCenter,
+    ToggleNotifCenter,
+    ToggleVkb,
+    SetIosPage(u8),
+    SetBrightness(u8),
+    SetContinuity(bool),
     ToggleLaunchpad,
     TileWindow(u8),
     Notify(String, String),
@@ -146,7 +151,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v27.0.0 Apple Unified + Bare-Metal PC Installer OS)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v28.0.0 Apple Unified Ecosystem + Touch & Continuity OS)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1469,7 +1474,7 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 27.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 28.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
@@ -1486,8 +1491,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 27.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M2700"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 28.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M2800"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1621,7 +1626,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v27.0.0 x86_64 (PC Bare-Metal + macOS/iPadOS/iOS)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v28.0.0 x86_64 (Apple Unified: macOS/iPadOS/iOS + PC)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -1762,7 +1767,7 @@ impl TerminalState {
                             color::TEXT_PRIMARY,
                         ));
                         out.push((
-                            String::from("Modes: device <auto|mac|ipad|iphone|split|island|home>"),
+                            String::from("Modes: device <auto|mac|ipad|iphone|split|island|home|page 1|2|kb|notif|brightness 40-100|continuity on|off>"),
                             color::TEXT_MUTED,
                         ));
                     }
@@ -1792,7 +1797,7 @@ impl TerminalState {
                         return (out, true, ShellAction::SetUiPlugin(UiPluginId::Ios));
                     }
                     "split" => {
-                        out.push((String::from("iPadOS Split View activated (50% / 50%)"), color::TERM_GREEN));
+                        out.push((String::from("iPadOS Split View toggled (50/50 <-> 65/35)"), color::TERM_GREEN));
                         return (out, true, ShellAction::IpadSplitView);
                     }
                     "island" => {
@@ -1803,9 +1808,53 @@ impl TerminalState {
                         out.push((String::from("Returned to iOS 18 SpringBoard Home Screen"), color::TERM_GREEN));
                         return (out, true, ShellAction::IosHome);
                     }
+                    "kb" | "keyboard" | "vkb" => {
+                        out.push((String::from("Toggled Apple Touch Virtual Keyboard"), color::TERM_GREEN));
+                        return (out, true, ShellAction::ToggleVkb);
+                    }
+                    "notif" | "notifications" => {
+                        out.push((String::from("Toggled Apple Notification Center & Widgets"), color::TERM_GREEN));
+                        return (out, true, ShellAction::ToggleNotifCenter);
+                    }
+                    "page" => {
+                        let p = args
+                            .get(1)
+                            .and_then(|s| s.parse::<u8>().ok())
+                            .unwrap_or(1)
+                            .clamp(1, 2);
+                        out.push((
+                            format!(
+                                "Switched iOS 18 Home Page -> {} ({})",
+                                p,
+                                if p == 1 { "SpringBoard" } else { "App Library" }
+                            ),
+                            color::TERM_GREEN,
+                        ));
+                        return (out, true, ShellAction::SetIosPage(p - 1));
+                    }
+                    "brightness" | "lum" => {
+                        let pct = args
+                            .get(1)
+                            .and_then(|s| s.parse::<u8>().ok())
+                            .unwrap_or(100)
+                            .clamp(40, 100);
+                        out.push((format!("Display brightness set to {}%", pct), color::TERM_GREEN));
+                        return (out, true, ShellAction::SetBrightness(pct));
+                    }
+                    "continuity" => {
+                        let on = !matches!(
+                            args.get(1).map(|s| s.to_ascii_lowercase()).as_deref(),
+                            Some("off" | "0" | "false")
+                        );
+                        out.push((
+                            format!("Apple Continuity Handoff -> {}", if on { "ON" } else { "OFF" }),
+                            color::TERM_GREEN,
+                        ));
+                        return (out, true, ShellAction::SetContinuity(on));
+                    }
                     _ => {
                         out.push((
-                            String::from("Usage: device <info|auto|mac|ipad|iphone|split|island|home>"),
+                            String::from("Usage: device <info|auto|mac|ipad|iphone|split|island|home|page 1|2|kb|notif|brightness 40-100|continuity on|off>"),
                             color::TERM_AMBER,
                         ));
                         return (out, false, ShellAction::None);
@@ -1854,7 +1903,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v27.0.0 | Arch: x86_64 SMP (Bare-Metal USB HID + Realtek/Intel NIC + GPT Installer + Apple Unified UI)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v28.0.0 | Arch: x86_64 SMP (Apple Unified Ecosystem + Touch VKB + Continuity + Bare-Metal PC Installer)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -1995,7 +2044,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v27.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v28.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2059,7 +2108,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v27.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v28.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -5654,7 +5703,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v27.0.0 - Bare-Metal PC Installer + Apple Unified Multi-Device OS"), color::TERM_CYAN));
+                out.push((String::from("wmos v28.0.0 - Apple Unified Multi-Device (macOS / iPadOS 18 / iOS 18) & Bare-Metal PC OS"), color::TERM_CYAN));
                 out.push((String::from("USB HID xHCI | Realtek/Intel Ethernet | GPT UEFI Disk Installer | macOS/iPadOS/iOS | Zero-Root Android Kit"), color::TEXT_MUTED));
             }
             "reboot" => {
