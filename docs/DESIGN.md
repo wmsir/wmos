@@ -808,7 +808,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - **macOS Sequoia & iPadOS 18 Dock**：悬停图标上浮 `-6px` 并弹出居中毛玻璃应用名称气泡（`last_hovered_dock` 变更触发零冗余重绘）；
   - **iPadOS 18 台前调度与双屏分屏**：台前调度卡片升级为带红黄绿迷你交通灯与顶栏的拟真缩略窗口，分屏支持 **50/50 ↔ 65/35** 比例热切换（`[wmos] ipados split ok ... ratio=50/50|65/35`）并在双窗间绘制垂直白色毛玻璃分隔抓手胶囊，状态栏集成 `[键盘]` 按钮；
   - **iOS 18 SpringBoard 与第 2 页 App 资源库**：为全部 SpringBoard 图标文字增加高对比深色毛玻璃衬底胶囊彻底消除亮壁纸上的白字对比度不足；新增底部页面指示点（`• ◦`）与 **第 2 页 App 资源库（App Library）**（生产力/影音通信/系统硬件 3 张 2×2 分类文件夹卡 + 底部苹果多端接力 `Mac / iPad / iPhone` 切换卡）；单应用顶栏集成 `[键盘]` 胶囊；
-  - **自适应苹果系统设置 & 窄屏排版**：`SettingsApp` 重构为 4 分类（外观形态/多端接力/声音显示/硬件装机）自适应侧栏（`cw >= 460`）或顶栏标签（`cw < 460`）+ 圆角分组卡片；终端 `render_terminal_content` 新增像素级软换行（`collect_wrapped_terminal_rows`）消除 iPadOS 50/50 分屏与窄屏手机下的文本截断；`MediaPlayerApp` 在窄窗（`<560px`）默认收起 202px 边栏留出全幅播放舞台（仍可按 `[库]` 手动开关）；`ChatApp` 窄窗自动紧凑化联系人列宽；`Launchpad` 自适应 3/4/5 列网格；
+  - **自适应苹果系统设置 & 窄屏排版**：`SettingsApp` 重构为 4 分类（外观形态/多端接力/声音显示/硬件装机）自适应侧栏（`cw >= 460`）或顶栏标签（`cw < 460`）+ 圆角分组卡片；终端 `render_terminal_content` 新增像素级软换行（`collect_wrapped_terminal_rows`）消除 iPadOS 50/50 分屏与窄屏手机下的文本截断；`MediaPlayerApp` 在窄窗/分屏（`<640px`）默认收起 202px 边栏留出全幅播放舞台（仍可按 `[库]` 手动开关）；`ChatApp` 窄窗自动紧凑化联系人列宽；`Launchpad` 自适应 3/4/5 列网格；
   - `device` CLI 扩展 `kb|notif|page <1|2>|brightness <40..100>|continuity <on|off>`，`sw_vers` 升至 `28.0.0` / `26M2800`，`font_cjk.rs` 同步至 `975` 字模，安卓启动器 APK 同步升级至 `v28.0.0`（`versionCode 2800`）。
 
 ---

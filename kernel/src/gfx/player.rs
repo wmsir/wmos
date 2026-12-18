@@ -707,7 +707,7 @@ impl MediaPlayerApp {
         };
         let accent = Color::rgb(255, 69, 98);
 
-        let show_sidebar = if cw >= 560 {
+        let show_sidebar = if cw >= 640 {
             self.sidebar_open
         } else if cw >= 420 {
             self.sidebar_user_toggled && self.sidebar_open
@@ -779,15 +779,15 @@ impl MediaPlayerApp {
                 };
                 let ext_up = e.ext.to_ascii_uppercase();
                 let ext_lbl = if ext_up.len() > 4 { &ext_up[..4] } else { ext_up.as_str() };
-                fb.fill_rounded_rect(ox + 10, ry + 6, 36, 16, 4, badge_col);
-                fb.draw_str_centered(ox + 10, ry + 10, 36, ext_lbl, color::WHITE, None);
+                fb.fill_rounded_rect(ox + 10, ry + 6, 38, 16, 4, badge_col);
+                fb.draw_str_centered(ox + 10, ry + 10, 38, ext_lbl, color::WHITE, None);
 
                 let fg = if sel { color::WHITE } else { pal.text_primary };
                 let sub_fg = if sel { Color::rgb(220, 236, 255) } else { pal.text_muted };
-                let name_max_w = SIDEBAR_W.saturating_sub(58);
+                let name_max_w = SIDEBAR_W.saturating_sub(62);
                 let shown_name = fit_label_ellipsis(&e.name, name_max_w);
                 fb.draw_str_clipped(
-                    ox + 50,
+                    ox + 52,
                     ry + 4,
                     name_max_w,
                     &shown_name,
@@ -800,9 +800,9 @@ impl MediaPlayerApp {
                     format!("{} B", e.size)
                 };
                 fb.draw_str_clipped(
-                    ox + 50,
+                    ox + 52,
                     ry + 16,
-                    SIDEBAR_W.saturating_sub(60),
+                    SIDEBAR_W.saturating_sub(64),
                     &sz_s,
                     sub_fg,
                     None,

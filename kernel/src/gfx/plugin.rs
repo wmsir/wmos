@@ -1822,7 +1822,8 @@ fn draw_ios_springboard(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>, vx: usi
             let lw = (font::text_width(lbl) + 12).min(g.cell_w.saturating_sub(4));
             let lx = cx + g.cell_w.saturating_sub(lw) / 2;
             let ly = iy + g.icon_sz + 5;
-            fb.fill_rounded_rect_alpha(lx, ly, lw, 16, 7, Color::rgb(10, 14, 24), 104);
+            fb.fill_rounded_rect_alpha(lx, ly, lw, 16, 7, Color::rgb(8, 12, 22), 152);
+            fb.draw_rounded_rect_outline_alpha(lx, ly, lw, 16, 7, color::WHITE, 36);
             fb.draw_str_centered(lx, ly + 3, lw, lbl, color::WHITE, None);
         }
     } else {

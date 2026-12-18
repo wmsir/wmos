@@ -359,11 +359,17 @@ impl DesktopState {
                 id.id(),
                 app_code
             );
+            let short_dev = |u: UiPluginId| match u {
+                UiPluginId::MacOs => "Mac",
+                UiPluginId::IpadOs => "iPad",
+                UiPluginId::Ios => "iPhone",
+                _ => u.name(),
+            };
             let title = i18n::tr("Continuity Handoff", "苹果多端接力");
             let body = format!(
-                "{} -> {} ({})",
-                prev.name(),
-                id.name(),
+                "{} -> {} · {}",
+                short_dev(prev),
+                short_dev(id),
                 plugin::short_app_label(active_idx)
             );
             self.notify(title, &body);
@@ -2161,7 +2167,7 @@ impl DesktopState {
     }
 
     fn toast_rect(&self) -> (usize, usize, usize, usize) {
-        let tw = 292usize.min(self.fb.width().saturating_sub(24));
+        let tw = 312usize.min(self.fb.width().saturating_sub(24));
         let th = 54usize;
         let tx = self.fb.width().saturating_sub(tw + 12);
         let ty = MACOS_MENU_BAR_H + 10;
