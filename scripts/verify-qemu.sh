@@ -1237,7 +1237,7 @@ if os.path.exists(sock_path):
 
         send_and_wait(s, "superdev scan 10.0.2.2", "[wmos] superdev clip recv from=CI-Phone", timeout=15.0)
         send_and_wait(s, "superdev clip 10.0.2.2 HelloFromWMOS", "[wmos] superdev clip send ok to=10.0.2.2", timeout=10.0)
-        send_and_wait(s, "superdev send 10.0.2.2:19997 /home/wmos/Documents/notes.txt", "[wmos] superdev drop send ok to=10.0.2.2:19997 file=notes.txt", timeout=15.0)
+        send_and_wait(s, "superdev send 10.0.2.2:19997 /notes.txt", "[wmos] superdev drop send ok to=10.0.2.2:19997 file=notes.txt", timeout=15.0)
         send_and_wait(s, "superdev handoff 10.0.2.2 app chrome", "[wmos] superdev handoff send ok to=10.0.2.2 target=app:chrome", timeout=10.0)
         send_and_wait(s, "superdev open", "[wmos] superdev hub open=true", timeout=10.0)
         send_and_wait(s, "superdev open", "[wmos] superdev hub open=false", timeout=10.0)

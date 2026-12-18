@@ -379,12 +379,12 @@ pub fn drop_send_file(
     if !net::is_up() {
         return Err("Network interface is down");
     }
-    let data = fs::read(local_path).ok_or("Local file not found")?;
+    let clean_path = local_path.trim().trim_start_matches('/');
+    let data = fs::read(clean_path).ok_or("Local file not found")?;
     if data.len() > MAX_DROP_BYTES {
         return Err("File exceeds 512 KiB Drop limit");
     }
-    let leaf = local_path
-        .trim()
+    let leaf = clean_path
         .trim_end_matches('/')
         .rsplit('/')
         .next()

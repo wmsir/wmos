@@ -4537,7 +4537,7 @@ impl DesktopState {
                         self.notify(i18n::tr("Universal Clipboard", "通用剪贴板"), &peer.name);
                     }
                     2 => {
-                        if superdev::drop_send_file(peer.ip, peer.tcp_port, "home/wmos/Documents/notes.txt").is_ok() {
+                        if superdev::drop_send_file(peer.ip, peer.tcp_port, "notes.txt").is_ok() {
                             self.notify(i18n::tr("WMOS Drop Sent", "隔空投送成功"), &peer.name);
                         }
                     }
