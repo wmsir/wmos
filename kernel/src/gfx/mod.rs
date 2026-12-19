@@ -16,6 +16,7 @@ pub mod ime;
 pub mod jpeg;
 pub mod kiosk;
 pub mod media;
+pub mod oobe;
 pub mod player;
 pub mod plugin;
 pub mod png;

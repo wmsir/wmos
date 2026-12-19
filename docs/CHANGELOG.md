@@ -18,6 +18,22 @@
 
 ---
 
+## [v45.0.0] - 2026-12-19 (Commercial GA 1.0)
+
+- **变更类型**：`feat` / `installer` / `gfx` / `iot` / `security` / `tools` / `ci` / `docs`
+- **改动文件**：
+  - 无损 GPT 双系统安装规划器与 6 步图形 OOBE 开机向导：`kernel/src/installer.rs`、`kernel/src/gfx/oobe.rs`（新增）、`kernel/src/gfx/mod.rs`
+  - 企业级 Ed25519 MDM 策略下发/金丝雀灰度/吊销与配套服务端：`kernel/src/iot/mdm.rs`（新增）、`kernel/src/iot/mod.rs`、`tools/wmos_mdm_server.py`（新增）
+  - 内核与宿主机确定性 Fuzz 模糊测试/零泄漏压测：`kernel/src/user/fuzz.rs`（新增）、`kernel/src/user/mod.rs`、`tools/wmos_fuzz_suite.py`（新增）
+  - Commercial GA 1.0 硬件兼容与合规文档：`docs/HCL.md`（新增）、`docs/THIRD_PARTY_NOTICES.md`（新增）、`docs/COMMERCIAL_RELEASE_GA.md`（新增）
+  - 内核接入与 4 条新 Shell 命令（`dualboot`/`oobe`/`mdm`/`fuzz`，总计 `221` 条命令，`sw_vers` `45.0.0` / `26M4500`）、全仓 `v45.0.0` 同步、CI 与文档：`kernel/src/{main,shell,arch/crash,arch/syscall,drivers/virtio_gpu,gfx/apps,gfx/browser,gfx/codec,gfx/desktop,gfx/kiosk,gfx/plugin,gfx/winsrv,net/httpd,net/superdev,ota/ab,pkg/mod,pkg/wapp,fs/procfs}.rs`、`kernel-aarch64/src/main.rs`、`scripts/{build-images,verify-qemu}.sh`、`.github/workflows/build.yml`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **商业化路线 Milestone 6 — Commercial GA 1.0（`M6-1` .. `M6-4` 全部落地，4 路 Swarm 并行开发集成）**：交付无损 GPT 双系统共存安装规划器与 6 步苹果风格图形 OOBE 开机向导；交付 Ed25519 签名企业级 MDM 集群管控、金丝雀灰度与吊销服务端；交付内核/宿主机多解析器 Fuzz 模糊测试与 PMM/Heap 零泄漏压测套件；正式发布 `docs/HCL.md`、`docs/THIRD_PARTY_NOTICES.md` 与 `docs/COMMERCIAL_RELEASE_GA.md` 商业发布文档；同步刷新 Kiosk 顶部与标牌文案为 `Commercial GA 1.0`。
+- **验证结果**：
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、`PY_COMPILE_RC=0`、`tools/wmos_mdm_server.py --self-test` 与 `tools/wmos_fuzz_suite.py --rounds 100 --self-test`（755 项用例 0 崩溃）均通过；GitHub Actions 7 阶段双架构 CI 正在运行。
+
+---
+
 ## [v44.0.0] - 2026-12-19
 
 - **变更类型**：`feat` / `gfx` / `fs` / `net` / `arch` / `pkg` / `sdk` / `tools` / `ci` / `docs`

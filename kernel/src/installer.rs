@@ -36,6 +36,101 @@ const EFI_SYSTEM_PART_GUID: [u8; 16] = [
     0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B,
 ];
 
+/// GPT Type GUID for Microsoft Basic Data (`EBD0A0A2-B9E5-4433-87C0-68B6B72699C7`).
+#[allow(dead_code)]
+const MS_BASIC_DATA_GUID: [u8; 16] = [
+    0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7,
+];
+
+/// GPT Type GUID for Microsoft Reserved Partition (`E3C9E316-0B5C-4DB8-817D-F92DF00215AE`).
+#[allow(dead_code)]
+const MS_RESERVED_GUID: [u8; 16] = [
+    0x16, 0xE3, 0xC9, 0xE3, 0x5C, 0x0B, 0xB8, 0x4D, 0x81, 0x7D, 0xF9, 0x2D, 0xF0, 0x02, 0x15, 0xAE,
+];
+
+/// GPT Type GUID for Windows Recovery Environment (`DE94BBA4-06D1-4D40-A16A-BFD50179D6AC`).
+#[allow(dead_code)]
+const WIN_RECOVERY_GUID: [u8; 16] = [
+    0xA4, 0xBB, 0x94, 0xDE, 0xD1, 0x06, 0x40, 0x4D, 0xA1, 0x6A, 0xBF, 0xD5, 0x01, 0x79, 0xD6, 0xAC,
+];
+
+/// GPT Type GUID for Linux Filesystem Data (`0FC63DAF-8483-4772-8E79-3D69D8477DE4`).
+#[allow(dead_code)]
+const LINUX_FS_DATA_GUID: [u8; 16] = [
+    0xAF, 0x3D, 0xC6, 0x0F, 0x83, 0x84, 0x72, 0x47, 0x8E, 0x79, 0x3D, 0x69, 0xD8, 0x47, 0x7D, 0xE4,
+];
+
+/// GPT Type GUID for Linux x86-64 Root (`4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709`).
+#[allow(dead_code)]
+const LINUX_ROOT_X64_GUID: [u8; 16] = [
+    0xE3, 0xBC, 0x68, 0x4F, 0xCD, 0xE8, 0xB1, 0x4D, 0x96, 0xE7, 0xFB, 0xCA, 0xF9, 0x84, 0xB7, 0x09,
+];
+
+/// GPT Type GUID for Linux Swap (`0657FD6D-A4AB-43C4-84E5-0933C84B4F4F`).
+#[allow(dead_code)]
+const LINUX_SWAP_GUID: [u8; 16] = [
+    0x6D, 0xFD, 0x57, 0x06, 0xAB, 0xA4, 0xC4, 0x43, 0x84, 0xE5, 0x09, 0x33, 0xC8, 0x4B, 0x4F, 0x4F,
+];
+
+/// GPT Type GUID for Linux Extended Boot (`BC13C2FF-59E6-4262-A352-B275FD6F7172`).
+#[allow(dead_code)]
+const LINUX_XBOOTLDR_GUID: [u8; 16] = [
+    0xFF, 0xC2, 0x13, 0xBC, 0xE6, 0x59, 0x62, 0x42, 0xA3, 0x52, 0xB2, 0x75, 0xFD, 0x6F, 0x71, 0x72,
+];
+
+/// 1 MiB partition alignment in 512-byte sectors (2048 * 512 = 1,048,576 bytes).
+#[allow(dead_code)]
+const ALIGN_1MIB_SECTORS: u64 = 2048;
+
+/// Operating system signature discovered on an existing GPT disk.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExistingOsKind {
+    WindowsBootMgr,
+    LinuxEsp,
+    WmosExisting,
+    Other,
+}
+
+impl ExistingOsKind {
+    #[allow(dead_code)]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::WindowsBootMgr => "Windows Boot Manager",
+            Self::LinuxEsp => "Linux EFI / Filesystem",
+            Self::WmosExisting => "Existing WMOS",
+            Self::Other => "Other OS",
+        }
+    }
+}
+
+/// Summary of a single populated entry parsed from a UEFI GPT partition array.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GptPartitionSummary {
+    pub index: u32,
+    pub start_lba: u64,
+    pub end_lba: u64,
+    pub sectors: u64,
+    pub type_guid: [u8; 16],
+    pub name: String,
+    pub is_esp: bool,
+}
+
+/// Non-destructive dual-boot installation plan computed over an existing GPT layout.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DualBootPlan {
+    pub disk_sectors: u64,
+    pub existing_partitions: Vec<GptPartitionSummary>,
+    pub detected_os: Vec<ExistingOsKind>,
+    pub preserve_existing_esp: bool,
+    pub new_wmos_start_lba: u64,
+    pub new_wmos_sectors: u64,
+    pub safe_non_destructive: bool,
+    pub reason: String,
+}
+
 /// Outcome of a bare-metal disk installation run.
 pub struct InstallReport {
     pub target_bus: block::BlockBus,
@@ -412,7 +507,7 @@ pub fn install_to_disk(
 
     // Write bare-metal installation receipt marker for post-reboot verification.
     let receipt = format!(
-        "WMOS v44.0.0 Bare-Metal Installation Receipt\n\
+        "WMOS v45.0.0 Bare-Metal Installation Receipt\n\
          target_bus={}\n\
          target_model={}\n\
          target_sectors={}\n\
@@ -478,7 +573,7 @@ pub fn run_hwcheck(summary: &BootSummary) -> Vec<String> {
     let total = 6usize;
 
     lines.push(String::from(
-        "WMOS v44.0.0 Bare-Metal PC Hardware Readiness Audit",
+        "WMOS v45.0.0 Bare-Metal PC Hardware Readiness Audit",
     ));
     lines.push(String::from(
         "---------------------------------------------------",
@@ -643,4 +738,620 @@ pub fn run_hwcheck(summary: &BootSummary) -> Vec<String> {
     );
 
     lines
+}
+
+#[allow(dead_code)]
+#[inline]
+fn align_up_u64(val: u64, align: u64) -> u64 {
+    if align <= 1 {
+        return val;
+    }
+    let rem = val % align;
+    if rem == 0 {
+        val
+    } else {
+        val.saturating_add(align - rem)
+    }
+}
+
+#[allow(dead_code)]
+fn push_unique_os(list: &mut Vec<ExistingOsKind>, kind: ExistingOsKind) {
+    if !list.contains(&kind) {
+        list.push(kind);
+    }
+}
+
+#[allow(dead_code)]
+fn classify_existing_os(existing: &[GptPartitionSummary]) -> Vec<ExistingOsKind> {
+    let mut detected = Vec::new();
+    for p in existing {
+        let lower = p.name.to_ascii_lowercase();
+        if lower.contains("wmos") {
+            push_unique_os(&mut detected, ExistingOsKind::WmosExisting);
+        } else if p.type_guid == MS_BASIC_DATA_GUID
+            || p.type_guid == MS_RESERVED_GUID
+            || p.type_guid == WIN_RECOVERY_GUID
+            || lower.contains("windows")
+            || lower.contains("microsoft")
+            || lower.contains("ntfs")
+            || lower.contains("winre")
+        {
+            push_unique_os(&mut detected, ExistingOsKind::WindowsBootMgr);
+        } else if p.type_guid == LINUX_FS_DATA_GUID
+            || p.type_guid == LINUX_ROOT_X64_GUID
+            || p.type_guid == LINUX_SWAP_GUID
+            || p.type_guid == LINUX_XBOOTLDR_GUID
+            || lower.contains("linux")
+            || lower.contains("ubuntu")
+            || lower.contains("fedora")
+            || lower.contains("debian")
+            || lower.contains("arch")
+            || lower.contains("grub")
+            || lower.contains("systemd-boot")
+        {
+            push_unique_os(&mut detected, ExistingOsKind::LinuxEsp);
+        } else if !p.is_esp && p.type_guid != BIOS_BOOT_PART_GUID {
+            push_unique_os(&mut detected, ExistingOsKind::Other);
+        }
+    }
+    if detected.is_empty() && !existing.is_empty() {
+        detected.push(ExistingOsKind::Other);
+    }
+    detected
+}
+
+/// Parses and validates a UEFI GPT Primary Header sector and Partition Entry Array.
+///
+/// Verifies the `"EFI PART"` signature, Header IEEE 802.3 CRC32 (with header CRC field zeroed),
+/// usable LBA bounds, and Partition Entry Array CRC32 before returning `(first_usable, last_usable, partitions)`.
+#[allow(dead_code)]
+pub fn parse_gpt_partitions(
+    header_sec: &[u8; 512],
+    entry_sectors: &[u8],
+) -> Result<(u64, u64, Vec<GptPartitionSummary>), &'static str> {
+    if &header_sec[0..8] != b"EFI PART" {
+        return Err("Invalid GPT signature (expected EFI PART)");
+    }
+
+    let header_size = u32::from_le_bytes([
+        header_sec[12],
+        header_sec[13],
+        header_sec[14],
+        header_sec[15],
+    ]) as usize;
+    if !(92..=512).contains(&header_size) {
+        return Err("Invalid GPT header size");
+    }
+
+    let stored_hdr_crc = u32::from_le_bytes([
+        header_sec[16],
+        header_sec[17],
+        header_sec[18],
+        header_sec[19],
+    ]);
+    let mut hdr_copy = [0u8; 512];
+    hdr_copy[..header_size].copy_from_slice(&header_sec[..header_size]);
+    hdr_copy[16..20].fill(0);
+    if crc32(&hdr_copy[..header_size]) != stored_hdr_crc {
+        return Err("GPT header CRC32 mismatch");
+    }
+
+    let first_usable = u64::from_le_bytes([
+        header_sec[40],
+        header_sec[41],
+        header_sec[42],
+        header_sec[43],
+        header_sec[44],
+        header_sec[45],
+        header_sec[46],
+        header_sec[47],
+    ]);
+    let last_usable = u64::from_le_bytes([
+        header_sec[48],
+        header_sec[49],
+        header_sec[50],
+        header_sec[51],
+        header_sec[52],
+        header_sec[53],
+        header_sec[54],
+        header_sec[55],
+    ]);
+    if first_usable == 0 || last_usable < first_usable {
+        return Err("Invalid GPT usable LBA range");
+    }
+
+    let num_entries = u32::from_le_bytes([
+        header_sec[80],
+        header_sec[81],
+        header_sec[82],
+        header_sec[83],
+    ]) as usize;
+    let entry_size = u32::from_le_bytes([
+        header_sec[84],
+        header_sec[85],
+        header_sec[86],
+        header_sec[87],
+    ]) as usize;
+    let stored_entries_crc = u32::from_le_bytes([
+        header_sec[88],
+        header_sec[89],
+        header_sec[90],
+        header_sec[91],
+    ]);
+
+    if entry_size < 128 || num_entries > 4096 {
+        return Err("Unsupported GPT partition array geometry");
+    }
+    let total_entry_bytes = num_entries
+        .checked_mul(entry_size)
+        .ok_or("GPT partition array byte count overflow")?;
+    if entry_sectors.len() < total_entry_bytes {
+        return Err("GPT partition entry buffer shorter than header table length");
+    }
+    if crc32(&entry_sectors[..total_entry_bytes]) != stored_entries_crc {
+        return Err("GPT partition array CRC32 mismatch");
+    }
+
+    let mut partitions = Vec::new();
+    for idx in 0..num_entries {
+        let base = idx * entry_size;
+        let ent = &entry_sectors[base..base + entry_size];
+        let mut type_guid = [0u8; 16];
+        type_guid.copy_from_slice(&ent[0..16]);
+        if type_guid == [0u8; 16] {
+            continue;
+        }
+
+        let start_lba = u64::from_le_bytes([
+            ent[32], ent[33], ent[34], ent[35], ent[36], ent[37], ent[38], ent[39],
+        ]);
+        let end_lba = u64::from_le_bytes([
+            ent[40], ent[41], ent[42], ent[43], ent[44], ent[45], ent[46], ent[47],
+        ]);
+        if start_lba == 0 || end_lba < start_lba {
+            return Err("Invalid GPT partition entry LBA range");
+        }
+        let sectors = end_lba.saturating_sub(start_lba).saturating_add(1);
+
+        let mut units = [0u16; 36];
+        let mut unit_len = 0usize;
+        for k in 0..36usize {
+            let u = u16::from_le_bytes([ent[56 + k * 2], ent[56 + k * 2 + 1]]);
+            if u == 0 {
+                break;
+            }
+            units[unit_len] = u;
+            unit_len += 1;
+        }
+        let name: String = core::char::decode_utf16(units[..unit_len].iter().copied())
+            .map(|r| r.unwrap_or('\u{FFFD}'))
+            .collect();
+
+        partitions.push(GptPartitionSummary {
+            index: idx as u32,
+            start_lba,
+            end_lba,
+            sectors,
+            type_guid,
+            name,
+            is_esp: type_guid == EFI_SYSTEM_PART_GUID,
+        });
+    }
+
+    Ok((first_usable, last_usable, partitions))
+}
+
+/// Computes a non-destructive dual-boot installation plan by locating the largest 1 MiB-aligned
+/// (`2048`-sector) unallocated free-space gap between existing partitions without ever overlapping
+/// any existing Windows, Linux, or other OS partition.
+#[allow(dead_code)]
+pub fn plan_dual_boot(
+    first_usable: u64,
+    last_usable: u64,
+    existing: &[GptPartitionSummary],
+    min_wmos_sectors: u64,
+) -> DualBootPlan {
+    let existing_partitions = existing.to_vec();
+    let detected_os = classify_existing_os(existing);
+    let preserve_existing_esp = existing.iter().any(|p| p.is_esp);
+    let disk_sectors = if first_usable > 0 && last_usable >= first_usable {
+        last_usable.saturating_add(34)
+    } else {
+        0
+    };
+
+    if first_usable == 0 || last_usable < first_usable {
+        return DualBootPlan {
+            disk_sectors,
+            existing_partitions,
+            detected_os,
+            preserve_existing_esp,
+            new_wmos_start_lba: 0,
+            new_wmos_sectors: 0,
+            safe_non_destructive: false,
+            reason: String::from("Invalid GPT usable LBA bounds"),
+        };
+    }
+
+    let mut occupied: Vec<(u64, u64)> = Vec::with_capacity(existing.len());
+    for p in existing {
+        if p.start_lba == 0 || p.end_lba < p.start_lba {
+            return DualBootPlan {
+                disk_sectors,
+                existing_partitions,
+                detected_os,
+                preserve_existing_esp,
+                new_wmos_start_lba: 0,
+                new_wmos_sectors: 0,
+                safe_non_destructive: false,
+                reason: String::from("Existing GPT contains malformed partition bounds"),
+            };
+        }
+        occupied.push((p.start_lba, p.end_lba));
+    }
+    occupied.sort_unstable();
+
+    let mut best_start = 0u64;
+    let mut best_sectors = 0u64;
+    let mut cursor = first_usable;
+
+    let mut consider_gap = |gap_start: u64, gap_end: u64| {
+        if gap_start > gap_end {
+            return;
+        }
+        let aligned = align_up_u64(gap_start, ALIGN_1MIB_SECTORS);
+        if aligned > gap_end {
+            return;
+        }
+        let len = gap_end.saturating_sub(aligned).saturating_add(1);
+        if len > best_sectors {
+            best_start = aligned;
+            best_sectors = len;
+        }
+    };
+
+    for (p_start, p_end) in occupied {
+        if p_end < first_usable {
+            continue;
+        }
+        if p_start > last_usable {
+            break;
+        }
+        if p_start > cursor {
+            consider_gap(cursor, p_start.saturating_sub(1));
+        }
+        let next_free = p_end.saturating_add(1);
+        if next_free > cursor {
+            cursor = next_free;
+        }
+    }
+    if cursor <= last_usable {
+        consider_gap(cursor, last_usable);
+    }
+
+    let req_sectors = min_wmos_sectors.max(1);
+    let non_overlapping = if best_sectors > 0 {
+        let new_end = best_start.saturating_add(best_sectors - 1);
+        best_start >= first_usable
+            && new_end <= last_usable
+            && best_start % ALIGN_1MIB_SECTORS == 0
+            && existing
+                .iter()
+                .all(|p| new_end < p.start_lba || best_start > p.end_lba)
+    } else {
+        false
+    };
+
+    if non_overlapping && best_sectors >= req_sectors {
+        let new_end = best_start.saturating_add(best_sectors - 1);
+        DualBootPlan {
+            disk_sectors,
+            existing_partitions,
+            detected_os,
+            preserve_existing_esp,
+            new_wmos_start_lba: best_start,
+            new_wmos_sectors: best_sectors,
+            safe_non_destructive: true,
+            reason: format!(
+                "Safe non-destructive 1 MiB-aligned gap at LBA {}..={} ({} MiB); preserve_existing_esp={}",
+                best_start,
+                new_end,
+                best_sectors / ALIGN_1MIB_SECTORS,
+                preserve_existing_esp
+            ),
+        }
+    } else {
+        DualBootPlan {
+            disk_sectors,
+            existing_partitions,
+            detected_os,
+            preserve_existing_esp,
+            new_wmos_start_lba: 0,
+            new_wmos_sectors: 0,
+            safe_non_destructive: false,
+            reason: format!(
+                "Insufficient unallocated space: largest 1 MiB-aligned gap is {} sectors ({} MiB), need >= {} sectors ({} MiB)",
+                best_sectors,
+                best_sectors / ALIGN_1MIB_SECTORS,
+                req_sectors,
+                req_sectors / ALIGN_1MIB_SECTORS
+            ),
+        }
+    }
+}
+
+/// Reads the live Primary GPT from `target_bus` and computes a non-destructive dual-boot plan.
+#[allow(dead_code)]
+pub fn inspect_disk_dual_boot(
+    target_bus: block::BlockBus,
+    min_wmos_sectors: u64,
+) -> Result<DualBootPlan, &'static str> {
+    let target_disk = block::list_disks()
+        .into_iter()
+        .find(|d| d.bus == target_bus)
+        .ok_or("Target storage controller is not attached")?;
+    if target_disk.sectors < 68 {
+        return Err("Target disk too small for UEFI GPT");
+    }
+
+    let mut hdr = [0u8; 512];
+    block::read_bus_sectors(target_bus, 1, 1, &mut hdr)?;
+    if &hdr[0..8] != b"EFI PART" {
+        return Err("Target disk does not contain a valid Primary GPT");
+    }
+
+    let entries_lba = u64::from_le_bytes([
+        hdr[72], hdr[73], hdr[74], hdr[75], hdr[76], hdr[77], hdr[78], hdr[79],
+    ]);
+    let num_entries = u32::from_le_bytes([hdr[80], hdr[81], hdr[82], hdr[83]]) as usize;
+    let entry_size = u32::from_le_bytes([hdr[84], hdr[85], hdr[86], hdr[87]]) as usize;
+    if entry_size < 128 || num_entries > 1024 {
+        return Err("Unsupported GPT partition array geometry");
+    }
+    let total_bytes = num_entries
+        .checked_mul(entry_size)
+        .ok_or("GPT partition array byte count overflow")?;
+    let entry_sectors_cnt = total_bytes.div_ceil(512);
+    if entry_sectors_cnt == 0 || entry_sectors_cnt > 256 {
+        return Err("GPT partition array sector count out of bounds");
+    }
+    if entries_lba.saturating_add(entry_sectors_cnt as u64) > target_disk.sectors {
+        return Err("GPT partition entry LBA exceeds disk capacity");
+    }
+
+    let mut entry_buf = vec![0u8; entry_sectors_cnt * 512];
+    let mut done = 0usize;
+    while done < entry_sectors_cnt {
+        let take = (entry_sectors_cnt - done).min(64);
+        block::read_bus_sectors(
+            target_bus,
+            entries_lba + done as u64,
+            take as u16,
+            &mut entry_buf[done * 512..(done + take) * 512],
+        )?;
+        done += take;
+    }
+
+    let (first_usable, last_usable, parts) = parse_gpt_partitions(&hdr, &entry_buf)?;
+    let mut plan = plan_dual_boot(first_usable, last_usable, &parts, min_wmos_sectors);
+    plan.disk_sectors = target_disk.sectors;
+    Ok(plan)
+}
+
+/// Self-test verifying CRC32-validated GPT parsing, Windows/Linux OS detection, 1 MiB-aligned
+/// non-destructive free-space planning on a synthetic 256 GiB disk, corrupt CRC rejection,
+/// and full-disk refusal (`safe_non_destructive == false`).
+#[allow(dead_code)]
+pub fn dual_boot_selftest() -> bool {
+    if crc32(b"123456789") != 0xCBF4_3926 {
+        return false;
+    }
+
+    // 1. Realistic synthetic 256 GiB GPT disk:
+    //    - Partition 0: Windows EFI System Partition (100 MiB = 204,800 sectors)
+    //    - Partition 1: Windows NTFS C: (120 GiB = 251,658,240 sectors)
+    //    - Remaining ~135 GiB unallocated free space
+    let sectors_per_mib = 2048u64;
+    let sectors_per_gib = 1024u64 * sectors_per_mib;
+    let total_sectors = 256u64 * sectors_per_gib;
+    let first_usable = 34u64;
+    let last_usable = total_sectors - 34;
+
+    let esp_start = 2048u64;
+    let esp_sectors = 100u64 * sectors_per_mib;
+    let esp_end = esp_start + esp_sectors - 1;
+
+    let win_start = esp_end + 1;
+    let win_sectors = 120u64 * sectors_per_gib;
+    let win_end = win_start + win_sectors - 1;
+
+    let disk_guid = make_guid(0x2026_0001, 0xD0A1_B007);
+    let esp_guid = make_guid(0x2026_0002, 0xEF10_0001);
+    let win_guid = make_guid(0x2026_0003, 0x4E54_4653);
+
+    let mut entries = vec![0u8; 128 * 128];
+    write_gpt_entry(
+        &mut entries,
+        0,
+        &EFI_SYSTEM_PART_GUID,
+        &esp_guid,
+        esp_start,
+        esp_end,
+        "EFI system partition",
+    );
+    write_gpt_entry(
+        &mut entries,
+        1,
+        &MS_BASIC_DATA_GUID,
+        &win_guid,
+        win_start,
+        win_end,
+        "Windows NTFS C:",
+    );
+    let entries_crc = crc32(&entries);
+    let hdr = build_gpt_header(
+        1,
+        total_sectors - 1,
+        first_usable,
+        last_usable,
+        &disk_guid,
+        2,
+        entries_crc,
+    );
+
+    let Ok((parsed_first, parsed_last, parts)) = parse_gpt_partitions(&hdr, &entries) else {
+        return false;
+    };
+    if parsed_first != first_usable || parsed_last != last_usable || parts.len() != 2 {
+        return false;
+    }
+    if !parts[0].is_esp
+        || parts[0].start_lba != esp_start
+        || parts[0].end_lba != esp_end
+        || parts[0].sectors != esp_sectors
+        || parts[0].name != "EFI system partition"
+    {
+        return false;
+    }
+    if parts[1].is_esp
+        || parts[1].start_lba != win_start
+        || parts[1].end_lba != win_end
+        || parts[1].sectors != win_sectors
+        || parts[1].name != "Windows NTFS C:"
+    {
+        return false;
+    }
+
+    let min_wmos = 16u64 * sectors_per_gib;
+    let plan = plan_dual_boot(parsed_first, parsed_last, &parts, min_wmos);
+    if !plan.detected_os.contains(&ExistingOsKind::WindowsBootMgr)
+        || !plan.preserve_existing_esp
+        || !plan.safe_non_destructive
+        || plan.new_wmos_start_lba % ALIGN_1MIB_SECTORS != 0
+        || plan.new_wmos_start_lba <= win_end
+        || plan.new_wmos_sectors < 135u64 * sectors_per_gib
+    {
+        return false;
+    }
+    let planned_end = plan.new_wmos_start_lba + plan.new_wmos_sectors - 1;
+    if planned_end > last_usable
+        || parts
+            .iter()
+            .any(|p| !(planned_end < p.start_lba || plan.new_wmos_start_lba > p.end_lba))
+    {
+        return false;
+    }
+
+    // 2. Corrupt GPT header CRC32 and Partition Entry Array CRC32 must both be rejected
+    let mut bad_hdr = hdr;
+    bad_hdr[40] ^= 0x01;
+    if parse_gpt_partitions(&bad_hdr, &entries).is_ok() {
+        return false;
+    }
+    let mut bad_entries = entries.clone();
+    bad_entries[56] ^= 0x01;
+    if parse_gpt_partitions(&hdr, &bad_entries).is_ok() {
+        return false;
+    }
+
+    // 3. Full 256 GiB disk with zero unallocated space must safely refuse non-destructive install
+    let mut full_entries = vec![0u8; 128 * 128];
+    write_gpt_entry(
+        &mut full_entries,
+        0,
+        &EFI_SYSTEM_PART_GUID,
+        &esp_guid,
+        esp_start,
+        esp_end,
+        "EFI system partition",
+    );
+    write_gpt_entry(
+        &mut full_entries,
+        1,
+        &MS_BASIC_DATA_GUID,
+        &win_guid,
+        win_start,
+        last_usable,
+        "Windows NTFS C:",
+    );
+    let full_crc = crc32(&full_entries);
+    let full_hdr = build_gpt_header(
+        1,
+        total_sectors - 1,
+        first_usable,
+        last_usable,
+        &disk_guid,
+        2,
+        full_crc,
+    );
+    let Ok((ff, fl, full_parts)) = parse_gpt_partitions(&full_hdr, &full_entries) else {
+        return false;
+    };
+    let full_plan = plan_dual_boot(ff, fl, &full_parts, MIN_INSTALL_SECTORS);
+    if full_plan.safe_non_destructive
+        || !full_plan.preserve_existing_esp
+        || !full_plan.detected_os.contains(&ExistingOsKind::WindowsBootMgr)
+        || full_plan.new_wmos_sectors != 0
+    {
+        return false;
+    }
+
+    // 4. Multi-OS disk (Windows + Linux) with unaligned middle gap verifies alignment & Linux detection
+    let linux_guid = make_guid(0x2026_0004, 0x4C49_4E58);
+    let mid_win_end = win_start + 60u64 * sectors_per_gib + 137; // intentionally unaligned end
+    let linux_start = 180u64 * sectors_per_gib;
+    let mut multi_entries = vec![0u8; 128 * 128];
+    write_gpt_entry(
+        &mut multi_entries,
+        0,
+        &EFI_SYSTEM_PART_GUID,
+        &esp_guid,
+        esp_start,
+        esp_end,
+        "EFI system partition",
+    );
+    write_gpt_entry(
+        &mut multi_entries,
+        1,
+        &MS_BASIC_DATA_GUID,
+        &win_guid,
+        win_start,
+        mid_win_end,
+        "Windows NTFS C:",
+    );
+    write_gpt_entry(
+        &mut multi_entries,
+        2,
+        &LINUX_FS_DATA_GUID,
+        &linux_guid,
+        linux_start,
+        last_usable,
+        "Linux root",
+    );
+    let multi_crc = crc32(&multi_entries);
+    let multi_hdr = build_gpt_header(
+        1,
+        total_sectors - 1,
+        first_usable,
+        last_usable,
+        &disk_guid,
+        2,
+        multi_crc,
+    );
+    let Ok((mf, ml, multi_parts)) = parse_gpt_partitions(&multi_hdr, &multi_entries) else {
+        return false;
+    };
+    let multi_plan = plan_dual_boot(mf, ml, &multi_parts, 32u64 * sectors_per_gib);
+    if !multi_plan.safe_non_destructive
+        || !multi_plan.preserve_existing_esp
+        || !multi_plan.detected_os.contains(&ExistingOsKind::WindowsBootMgr)
+        || !multi_plan.detected_os.contains(&ExistingOsKind::LinuxEsp)
+        || multi_plan.new_wmos_start_lba % ALIGN_1MIB_SECTORS != 0
+        || multi_plan.new_wmos_start_lba <= mid_win_end
+        || multi_plan.new_wmos_start_lba + multi_plan.new_wmos_sectors - 1 >= linux_start
+    {
+        return false;
+    }
+
+    true
 }

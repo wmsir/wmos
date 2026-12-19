@@ -1022,6 +1022,16 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - `arch/gdbstub.rs` 实现标准 GDB RSP 报文校验、`g`/`G`/`m`/`M`/`Z0`/`z0`/`s`/`c` 远程调试协议（`gdbtest`）；`tools/wmos_sdk.py` 与扩展版 `wmos_ui.h`（深浅主题、菜单栏、下拉、滚动、对话框、Toast）支持一键开发打包；
   - `pkg/wapp.rs` 与 `tools/wmos_appstore.py` 实现两级 Ed25519（Root CA → Dev Cert）签名链与开发者吊销检查（`appstore`）；`gfx/winsrv.rs` 新增 Ring-3 异常崩溃窗口自动回收与恢复提示横幅（`crashrec`）；新增 `/disk/bin/linux_abi_suite.elf`（34 项 Linux x86_64 系统调用 / 22 项检查，`abitest`）与 `/disk/bin/sdk_gui_stress.elf`（16 帧 Alpha/CRC32 基准，`guistress`；Shell 命令增至 `217` 条，`sw_vers` 升至 `44.0.0` / `26M4400`）。
 
+### 5.47 商业化 Milestone 6：无损双系统安装、6 步图形 OOBE、企业级 MDM 集群管控、内核 Fuzz/泄漏压测与 GA 1.0 合规文档（`v45.0.0` Commercial GA 1.0）
+
+- **无损 GPT 双系统安装与 6 步图形 OOBE 向导（[installer.rs](../kernel/src/installer.rs), [gfx/oobe.rs](../kernel/src/gfx/oobe.rs)）**：
+  - `installer.rs` 新增真实 GPT 分区表解析与无损共存规划器 `plan_dual_boot()`（保留已有 Windows NTFS/Linux 分区并复用 EFI ESP，输出安全写入计划，`dualboot`）；
+  - `gfx/oobe.rs` 实现 6 步 Apple Setup Assistant 风格图形开机向导（欢迎/语言/外观/账户/隐私加密/完成，状态持久化至 `/disk/oobe.cfg`，`oobe`）。
+- **企业级 MDM 集群管控与金丝雀灰度发布（[iot/mdm.rs](../kernel/src/iot/mdm.rs), [tools/wmos_mdm_server.py](../tools/wmos_mdm_server.py)）**：
+  - 实现与宿主机 Python 字节级一致的 Ed25519 策略签名验签、基于设备 ID SHA-256 的 0..99 金丝雀分群路由与实时许可证吊销黑名单（`mdm`）。
+- **内核/宿主机确定性 Fuzz 模糊测试与 PMM/Heap 零泄漏压测 + GA 法务合规矩阵（[user/fuzz.rs](../kernel/src/user/fuzz.rs), [tools/wmos_fuzz_suite.py](../tools/wmos_fuzz_suite.py), [HCL.md](HCL.md), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), [COMMERCIAL_RELEASE_GA.md](COMMERCIAL_RELEASE_GA.md)）**：
+  - `user/fuzz.rs` 以 Xorshift64* 对 ELF64/PNG/JPEG/GIF/TCP/IPv6/HTTP2/X.509 解析器执行确定性变异测试并断言 0 崩溃、0 PMM 页帧泄漏与有界堆漂移（`fuzz [rounds]`）；`tools/wmos_fuzz_suite.py` 在 CI 跑通 755 项宿主机语料测试；正式发布商业化 GA 硬件兼容列表 `docs/HCL.md`、开源合规声明 `docs/THIRD_PARTY_NOTICES.md` 与 `docs/COMMERCIAL_RELEASE_GA.md`（Shell 命令增至 `221` 条，`sw_vers` 升至 `45.0.0` / `26M4500`）。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系

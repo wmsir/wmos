@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v44.0.0)");
+    serial_println!("[wmos] boot ok (v45.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -268,6 +268,25 @@ pub extern "C" fn kmain() -> ! {
     gfx::winsrv::reset_id_counter_if_empty();
     serial_println!(
         "[wmos] m5 selftest ok ws=ok webv5=ok procfs=ok wayland=ok gdbstub=ok pki_chain=ok crash_rec=ok"
+    );
+    assert!(
+        installer::dual_boot_selftest(),
+        "Non-destructive GPT dual-boot planner self-test failed"
+    );
+    assert!(
+        gfx::oobe::oobe_selftest(),
+        "Graphical 6-step OOBE Setup Assistant self-test failed"
+    );
+    assert!(
+        iot::mdm::mdm_selftest(),
+        "Enterprise MDM Ed25519 policy/Canary/revocation self-test failed"
+    );
+    assert!(
+        user::fuzz::self_test(),
+        "Kernel fuzz & PMM/Heap zero-leak stress self-test failed"
+    );
+    serial_println!(
+        "[wmos] m6 ga selftest ok dualboot=ok oobe=ok mdm=ok fuzz=ok"
     );
 
     let pci_cnt = drivers::pci::init();

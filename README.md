@@ -1,6 +1,6 @@
-# WMOS (`v44.0.0`) — Apple Unified Commercial OS (Milestone 5: Browser v5 WebSocket/Flexbox/WebGL + /proc & Wayland Bridge + SDK/GDB + App Store PKI + 34-Syscall Linux ABI)
+# WMOS (`v45.0.0` Commercial GA 1.0) — Apple Unified Commercial OS (Milestones 1–6 Complete: Dual-Boot + OOBE + Enterprise MDM + Fuzz Hardening + Browser v5 + Wayland + ARM64 GUI)
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（已完成商业化路线 **Milestone 1–5（`v40.0.0`–`v44.0.0`）** 及 Wave 1–3 全部核心架构升级：**RFC 6455 WebSocket + 浏览器 v5 (CSS Flexbox/Grid/WebGL 3D)、动态 `/proc` `/sys` `/dev` + Wayland 1.x 协议桥接、GDB RSP 调试桩 + `wmos_sdk.py` + 两级 Ed25519 应用商店 PKI + 崩溃自愈 + 34-Syscall Linux ABI 压测套件、DRM/KMS + Virgl3D + Wi-Fi HW/WPA3-SAE + BT Profiles + 原生 ARM64 VirtIO-GPU 桌面、CJK TrueType/词库双拼 IME、异步 Socket/IPv6/HTTP2/WireGuard VPN、TPM 2.0/Secure Boot/SMAP/POSIX 权限、SMP 细粒度锁/CoW `fork()`/Pthread+Futex/POSIX 信号/Swap+OOM、A/B Limine 切槽回滚与全功能 `ext4`/JBD2**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、真 `.ttf` 矢量字体 + `3,785` 字中文字库与 `217` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统（Commercial GA 1.0）**（已完成商业化路线 **Milestone 1–6（`v40.0.0`–`v45.0.0`）全部里程碑**：**无损 GPT 双系统安装与 6 步图形 OOBE、企业级 Ed25519 MDM 与金丝雀灰度、内核/宿主机 Fuzz 零泄漏压测、HCL/合规发布矩阵、浏览器引擎 v5 + `/proc`/Wayland 桥接 + 34-Syscall Linux ABI + 两级 PKI 应用商店 + GDB 调试桩、DRM/KMS + Virgl3D + Wi-Fi HW/WPA3-SAE + 原生 ARM64 VirtIO-GPU 桌面、CJK TrueType/词库双拼 IME、IPv6/HTTP2/WireGuard VPN、TPM 2.0/Secure Boot/SMAP/POSIX 权限、SMP 细粒度锁/CoW `fork()`/Pthread+Futex/Swap+OOM 与 A/B Limine 切槽回滚**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、真 `.ttf` 矢量字体 + `3,785` 字中文字库与 `221` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -18,13 +18,18 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 - **[docs/book/README.md](docs/book/README.md)** — 11 章《从零用 Rust 写一个能控物联网与工业设备的 64 位操作系统》实战课程总目录（[第 1 章](docs/book/01-boot-and-ci.md) 至 [第 11 章](docs/book/11-appliance-license-and-ai-sandbox.md)）
 - **[docs/HARDWARE_KIT.md](docs/HARDWARE_KIT.md)** — ESP32-S3 实机实验硬件套件 BOM 清单、串口/网络接线与联调说明（配套固件：[firmware/esp32_wmos_node/esp32_wmos_node.ino](firmware/esp32_wmos_node/esp32_wmos_node.ino)）
 - **[docs/COMMERCIAL.md](docs/COMMERCIAL.md)** — 工业边缘控制、数字标牌终端与教学实训套件商业化落地蓝图
+- **[docs/COMMERCIAL_RELEASE_GA.md](docs/COMMERCIAL_RELEASE_GA.md)** / **[docs/HCL.md](docs/HCL.md)** / **[docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md)** — Commercial GA 1.0 正式发布说明、硬件兼容列表（32 PCI IDs）与第三方开源法务合规声明
 - **[AGENTS.md](AGENTS.md)** — 强制文档同步规则、Rust Stable `#![no_std]` 内核约束与 `.sh` 纯 LF 行尾规范
 
 ---
 
-## 核心特性（`v44.0.0`）
+## 核心特性（`v45.0.0` Commercial GA 1.0）
 
-- **商业化路线 Milestone 5：现代浏览器引擎 v5、`/proc`+Wayland 图形桥接、SDK/GDB、应用商店 PKI 与 Linux ABI 生态（`v44.0.0` 新增）**：
+- **商业化路线 Milestone 6 — Commercial GA 1.0：无损双系统、图形 OOBE、企业 MDM、Fuzz 零泄漏加固与 GA 合规文档（`v45.0.0` 新增）**：
+  - **无损 GPT 双系统安装规划器 + 6 步图形 OOBE 向导（`installer.rs`、`gfx/oobe.rs`、`dualboot`/`oobe`）**：支持解析现有 GPT 保留 Windows/Linux 分区并复用 EFI ESP；6 步苹果风格开机向导持久化至 `/disk/oobe.cfg`。
+  - **企业级 MDM 集群管控 + 金丝雀灰度与吊销（`iot/mdm.rs`、`tools/wmos_mdm_server.py`、`mdm`）**：Ed25519 策略签名与宿主机服务端字节级一致，支持 0..99 金丝雀分群与许可证实时吊销。
+  - **内核/宿主机 Fuzz 模糊测试 + PMM/Heap 零泄漏压测 + GA 兼容/法务矩阵（`user/fuzz.rs`、`tools/wmos_fuzz_suite.py`、`docs/{HCL,THIRD_PARTY_NOTICES,COMMERCIAL_RELEASE_GA}.md`、`fuzz`）**：覆盖 ELF64/PNG/JPEG/GIF/TCP/IPv6/HTTP2/X.509 确定性变异测试与 755 项宿主机语料，断言 0 崩溃 0 页帧泄漏。
+- **商业化路线 Milestone 5：现代浏览器引擎 v5、`/proc`+Wayland 图形桥接、SDK/GDB、应用商店 PKI 与 Linux ABI 生态（`v44.0.0`）**：
   - **WebSocket + CSS Flexbox/Grid + WebGL 3D 渲染（`net/ws.rs`、`gfx/browser.rs`、`wstest`/`webv5`）**：支持 RFC 6455 握手/掩码帧与纯整数 Flexbox/Grid 排版、16.16 定点深度缓冲 3D 三角形光栅化及同源隔离沙箱。
   - **实时 `/proc` `/sys` `/dev` + Wayland 1.x 合成器桥接（`fs/procfs.rs`、`gfx/wayland.rs`、`user/wl_demo.c`、`wltest`）**：透明挂载 `/proc/version`/`meminfo`/`cpuinfo`/`uptime`/`self/status`、`/sys/kernel/osrelease` 与 `/dev/{null,zero,urandom}`；Wayland 1.x 二进制协议直连 `winsrv`，内置 `/disk/bin/wl_demo.elf`。
   - **开发者 SDK、GDB RSP 调试桩、应用商店两级 PKI、崩溃恢复与 34-Syscall Linux ABI 套件（`arch/gdbstub.rs`、`pkg/wapp.rs`、`gfx/winsrv.rs`、`tools/{wmos_sdk,wmos_appstore}.py`、`user/{linux_abi_suite,sdk_gui_stress}.c`、`gdbtest`/`appstore`/`crashrec`/`abitest`/`guistress`）**：实现 GDB RSP 远程调试、两级 Ed25519 Root→Dev 证书链与吊销机制、Ring-3 应用崩溃自动清理恢复横幅，以及 34 项 Linux x86_64 系统调用与 16 帧 GUI 基准压测。

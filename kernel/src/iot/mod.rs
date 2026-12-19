@@ -1,4 +1,5 @@
 pub mod fleet;
+pub mod mdm;
 
 use alloc::format;
 use alloc::string::String;
