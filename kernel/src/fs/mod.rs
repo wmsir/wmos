@@ -1,5 +1,6 @@
 pub mod ext4;
 pub mod fat32;
+pub mod procfs;
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -246,6 +247,9 @@ pub fn is_dir(path: &str) -> bool {
     let Ok(norm) = normalize_name(trimmed) else {
         return false;
     };
+    if procfs::is_virtual_dir(&norm) {
+        return true;
+    }
     if norm == "disk" || norm == "usb" || norm == "ext4" {
         return true;
     }
@@ -1175,6 +1179,9 @@ pub fn list() -> Vec<FileEntry> {
 /// Returns the byte length of `name` from mounted FAT32 or RAMFS metadata without reading disk sectors.
 pub fn file_size(name: &str) -> Option<usize> {
     let norm = normalize_name(name).ok()?;
+    if procfs::is_virtual_path(&norm) {
+        return procfs::read_virtual(&norm).map(|v| v.len());
+    }
     if norm.starts_with("disk/") {
         let mut guard = IrqGuard::acquire(&DISKFS);
         let vol = guard.inner_mut().as_ref()?;
@@ -1212,6 +1219,9 @@ pub fn file_size(name: &str) -> Option<usize> {
 /// Reads the raw bytes of `name` from mounted FAT32 `disk/`, USB `usb/`, or RAMFS.
 pub fn read(name: &str) -> Option<Vec<u8>> {
     let norm = normalize_name(name).ok()?;
+    if procfs::is_virtual_path(&norm) {
+        return procfs::read_virtual(&norm);
+    }
     if norm.starts_with("disk/") {
         let meta = {
             let mut guard = IrqGuard::acquire(&DISKFS);

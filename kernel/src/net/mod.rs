@@ -10,6 +10,7 @@ pub mod superdev;
 pub mod tcp;
 pub mod tls;
 pub mod wireguard;
+pub mod ws;
 
 use alloc::string::String;
 use alloc::vec::Vec;

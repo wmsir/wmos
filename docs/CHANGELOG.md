@@ -18,6 +18,22 @@
 
 ---
 
+## [v44.0.0] - 2026-12-19
+
+- **变更类型**：`feat` / `gfx` / `fs` / `net` / `arch` / `pkg` / `sdk` / `tools` / `ci` / `docs`
+- **改动文件**：
+  - 现代浏览器引擎 v5（RFC 6455 WebSocket + CSS Flexbox/Grid + 16.16 定点 WebGL 3D）：`kernel/src/net/ws.rs`（新增）、`kernel/src/gfx/browser.rs`
+  - 动态 `/proc` `/sys` `/dev` 虚拟文件系统与 Wayland 1.x 二进制协议桥接：`kernel/src/fs/procfs.rs`（新增）、`kernel/src/fs/mod.rs`、`kernel/src/gfx/wayland.rs`（新增）、`user/wl_demo.c`（新增）
+  - 开发者 SDK、GDB RSP 远程调试桩与扩展 UI 工具包：`kernel/src/arch/gdbstub.rs`（新增）、`tools/wmos_sdk.py`（新增）、`user/sdk/include/wmos_ui.h`
+  - 两级 Ed25519 应用商店 PKI / 吊销、崩溃恢复与 34-Syscall Linux ABI + GUI 压力套件：`kernel/src/pkg/wapp.rs`、`kernel/src/gfx/winsrv.rs`、`tools/wmos_appstore.py`（新增）、`user/linux_abi_suite.c`（新增）、`user/sdk_gui_stress.c`（新增）
+  - 内核接入与 8 条新 Shell 命令（`wstest`/`webv5`/`wltest`/`gdbtest`/`appstore`/`crashrec`/`abitest`/`guistress`，总计 `217` 条命令，`sw_vers` `44.0.0` / `26M4400`）、镜像编译打包、CI 与文档：`kernel/src/{arch/mod,gfx/mod,net/mod,main,shell,installer,arch/crash,arch/syscall,drivers/virtio_gpu,gfx/apps,gfx/codec,gfx/desktop,gfx/kiosk,gfx/plugin,net/httpd,net/superdev,ota/ab,pkg/mod}.rs`、`kernel-aarch64/src/main.rs`、`scripts/{build-images,verify-qemu}.sh`、`.github/workflows/build.yml`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **商业化 Milestone 5（`M5-1` .. `M5-5` + `Deep-M5` 全部落地，5 路 Swarm 并行开发集成）**：交付 RFC 6455 WebSocket 与浏览器 v5（CSS Flexbox/Grid + 16.16 定点 Z-Buffer WebGL 3D）；交付实时 `/proc` `/sys` `/dev` 虚拟文件系统与 Wayland 1.x 合成器桥接（内置 `/disk/bin/wl_demo.elf`）；交付 GDB RSP 远程调试桩、`tools/wmos_sdk.py` 与扩展 `wmos_ui.h`；交付两级 Ed25519 应用商店证书链/吊销校验（`tools/wmos_appstore.py`）、应用崩溃窗口回收恢复横幅，以及 34 项 Linux x86_64 系统调用合规测试（`/disk/bin/linux_abi_suite.elf`）与 GUI 帧压测（`/disk/bin/sdk_gui_stress.elf`）。
+- **验证结果**：
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、`PY_COMPILE_RC=0`、`wmos_sdk.py --self-test` 与 `wmos_appstore.py --self-test` 均通过；GitHub Actions 7 阶段双架构 CI 正在运行。
+
+---
+
 ## [v43.0.0] - 2026-12-19
 
 - **变更类型**：`feat` / `drivers` / `gfx` / `net` / `arm64` / `ci` / `docs`

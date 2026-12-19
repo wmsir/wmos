@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v43.0.0)");
+    serial_println!("[wmos] boot ok (v44.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -239,6 +239,34 @@ pub extern "C" fn kmain() -> ! {
         "[wmos] fs ok files={} bytes={}",
         fs_st.file_count,
         fs_st.total_bytes
+    );
+    assert!(net::ws::ws_selftest(), "RFC 6455 WebSocket self-test failed");
+    assert!(
+        gfx::browser::web_engine_v5_selftest(),
+        "Browser v5 Flexbox/Grid/WebGL self-test failed"
+    );
+    assert!(
+        fs::procfs::procfs_selftest(),
+        "ProcFS/SysFS/DevFS virtual filesystem self-test failed"
+    );
+    assert!(
+        gfx::wayland::wayland_selftest(),
+        "Wayland 1.x wire bridge self-test failed"
+    );
+    assert!(
+        arch::gdbstub::gdbstub_selftest(),
+        "GDB RSP debug stub self-test failed"
+    );
+    assert!(
+        pkg::wapp::pki_chain_selftest(),
+        "App Store two-tier Ed25519 PKI chain self-test failed"
+    );
+    assert!(
+        gfx::winsrv::crash_recovery_selftest(),
+        "Window server crash isolation/recovery self-test failed"
+    );
+    serial_println!(
+        "[wmos] m5 selftest ok ws=ok webv5=ok procfs=ok wayland=ok gdbstub=ok pki_chain=ok crash_rec=ok"
     );
 
     let pci_cnt = drivers::pci::init();

@@ -1010,6 +1010,18 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **原生 ARM64 VirtIO-GPU-MMIO 图形桌面（[kernel-aarch64/src/gpu.rs](../kernel-aarch64/src/gpu.rs), [kernel-aarch64/src/ui.rs](../kernel-aarch64/src/ui.rs), [kernel-aarch64/src/main.rs](../kernel-aarch64/src/main.rs)）**：
   - 在 `aarch64-unknown-none` 零分配静态 `.bss` 中实现 VirtIO-MMIO v1/v2 `virtio-gpu-device` 驱动与 `640×480` Apple Sequoia/iPadOS 风格 ARM64 实时硬件遥测桌面（含灵动状态栏、6 张硬件遥测卡片与 6 图标 Dock）；CI 阶段 7 新增 `-device virtio-gpu-device` 并抓取第 5 张实机截图 `dist/arm64-preview.png`（Release 资产增至 `17` 项）。
 
+### 5.46 商业化 Milestone 5：现代浏览器引擎 v5、`/proc`+Wayland 图形桥接、开发者 SDK/GDB、应用商店两级 PKI、崩溃恢复与 34-Syscall Linux ABI 压测（`v44.0.0`）
+
+- **现代 Web 引擎 v5（[net/ws.rs](../kernel/src/net/ws.rs), [gfx/browser.rs](../kernel/src/gfx/browser.rs)）**：
+  - `net/ws.rs` 实现 RFC 6455 WebSocket 握手（SHA-1 + Base64 `Sec-WebSocket-Accept`）、掩码与 Text/Binary/Ping/Pong/Close 二进制帧编解码（`wstest`）；
+  - `gfx/browser.rs` 新增纯整数 CSS Flexbox/Grid 布局引擎、16.16 定点深度缓冲 WebGL 3D 软光栅渲染器与同源/内存隔离沙箱（`webv5`）。
+- **动态 `/proc` `/sys` `/dev` 虚拟文件系统与 Wayland 1.x 合成器桥接（[fs/procfs.rs](../kernel/src/fs/procfs.rs), [fs/mod.rs](../kernel/src/fs/mod.rs), [gfx/wayland.rs](../kernel/src/gfx/wayland.rs), [user/wl_demo.c](../user/wl_demo.c)）**：
+  - `fs/procfs.rs` 接入 `fs::read`/`fs::file_size`/`fs::is_dir`，实时合成 `/proc/{version,meminfo,cpuinfo,uptime,mounts,stat,loadavg,self/status}`、`/sys/kernel/osrelease` 与 `/dev/{null,zero,urandom}`；
+  - `gfx/wayland.rs` 实现小端序 Wayland 1.x 二进制线协议并桥接至 `winsrv` 窗口合成器（`wltest`），内置 Ring-3 客户端 `/disk/bin/wl_demo.elf` 实测 `AF_UNIX socketpair` 完整握手提交。
+- **开发者 SDK、GDB RSP 调试桩、两级 PKI 应用商店、崩溃隔离恢复与 Linux ABI 压测（[arch/gdbstub.rs](../kernel/src/arch/gdbstub.rs), [tools/wmos_sdk.py](../tools/wmos_sdk.py), [user/sdk/include/wmos_ui.h](../user/sdk/include/wmos_ui.h), [pkg/wapp.rs](../kernel/src/pkg/wapp.rs), [tools/wmos_appstore.py](../tools/wmos_appstore.py), [gfx/winsrv.rs](../kernel/src/gfx/winsrv.rs), [user/linux_abi_suite.c](../user/linux_abi_suite.c), [user/sdk_gui_stress.c](../user/sdk_gui_stress.c)）**：
+  - `arch/gdbstub.rs` 实现标准 GDB RSP 报文校验、`g`/`G`/`m`/`M`/`Z0`/`z0`/`s`/`c` 远程调试协议（`gdbtest`）；`tools/wmos_sdk.py` 与扩展版 `wmos_ui.h`（深浅主题、菜单栏、下拉、滚动、对话框、Toast）支持一键开发打包；
+  - `pkg/wapp.rs` 与 `tools/wmos_appstore.py` 实现两级 Ed25519（Root CA → Dev Cert）签名链与开发者吊销检查（`appstore`）；`gfx/winsrv.rs` 新增 Ring-3 异常崩溃窗口自动回收与恢复提示横幅（`crashrec`）；新增 `/disk/bin/linux_abi_suite.elf`（34 项 Linux x86_64 系统调用 / 22 项检查，`abitest`）与 `/disk/bin/sdk_gui_stress.elf`（16 帧 Alpha/CRC32 基准，`guistress`；Shell 命令增至 `217` 条，`sw_vers` 升至 `44.0.0` / `26M4400`）。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系

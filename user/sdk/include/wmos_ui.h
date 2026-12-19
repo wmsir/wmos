@@ -158,4 +158,366 @@ static inline void wmos_ui_list(wmos_ui_canvas_t *c, int x, int y, int w, const 
     wmos_ui_border(c, x, y, w, count * 20, WMOS_COL_BORDER);
 }
 
+/* ============================================================================
+ * WMOS v44.0.0 Commercial UI Toolkit Expansion
+ * Themes (Dark / Light), Menu Bar, Dropdown Menu, Overlay ScrollView,
+ * Modal Sheet Dialog, and Floating Translucent Toast Banner
+ * ============================================================================ */
+
+typedef struct {
+    uint32_t bg;
+    uint32_t surface;
+    uint32_t surface_alt;
+    uint32_t border;
+    uint32_t accent;
+    uint32_t accent_border;
+    uint32_t text;
+    uint32_t text_muted;
+    uint32_t text_on_accent;
+    uint32_t menubar_bg;
+    uint32_t menu_bg;
+    uint32_t menu_hover;
+    uint32_t scroll_track;
+    uint32_t scroll_thumb;
+    uint32_t backdrop;
+    uint32_t shadow;
+    uint32_t toast_bg;
+    int is_dark;
+} wmos_ui_theme_t;
+
+#if defined(__GNUC__) || defined(__clang__) || defined(__TINYC__)
+#define _WMOS_UI_UNUSED __attribute__((unused))
+#else
+#define _WMOS_UI_UNUSED
+#endif
+
+static const wmos_ui_theme_t WMOS_THEME_DARK _WMOS_UI_UNUSED = {
+    0x131722u, /* bg */
+    0x1C2233u, /* surface */
+    0x263047u, /* surface_alt */
+    0x2F3952u, /* border */
+    0x3B82F6u, /* accent */
+    0x60A5FAu, /* accent_border */
+    0xF1F5F9u, /* text */
+    0x94A3B8u, /* text_muted */
+    0xFFFFFFu, /* text_on_accent */
+    0x111827u, /* menubar_bg */
+    0x1E2538u, /* menu_bg */
+    0x2563EBu, /* menu_hover */
+    0x151B2Bu, /* scroll_track */
+    0x64748Bu, /* scroll_thumb */
+    0x050811u, /* backdrop */
+    0x02040Au, /* shadow */
+    0x1E293Bu, /* toast_bg */
+    1          /* is_dark */
+};
+
+static const wmos_ui_theme_t WMOS_THEME_LIGHT _WMOS_UI_UNUSED = {
+    0xF3F5F9u, /* bg */
+    0xFFFFFFu, /* surface */
+    0xE5EAF2u, /* surface_alt */
+    0xCBD5E1u, /* border */
+    0x2563EBu, /* accent */
+    0x60A5FAu, /* accent_border */
+    0x0F172Au, /* text */
+    0x64748Bu, /* text_muted */
+    0xFFFFFFu, /* text_on_accent */
+    0xE8EDF5u, /* menubar_bg */
+    0xFFFFFFu, /* menu_bg */
+    0x2563EBu, /* menu_hover */
+    0xE2E8F0u, /* scroll_track */
+    0x94A3B8u, /* scroll_thumb */
+    0x0F172Au, /* backdrop */
+    0x334155u, /* shadow */
+    0xFFFFFFu, /* toast_bg */
+    0          /* is_dark */
+};
+
+static inline wmos_ui_theme_t *_wmos_ui_theme_state(void) {
+    static int initialized = 0;
+    static wmos_ui_theme_t current;
+    if (!initialized) {
+        current = WMOS_THEME_DARK;
+        initialized = 1;
+    }
+    return &current;
+}
+
+static inline void wmos_ui_set_theme(const wmos_ui_theme_t *theme) {
+    if (!theme) return;
+    *_wmos_ui_theme_state() = *theme;
+}
+
+static inline const wmos_ui_theme_t *wmos_ui_get_theme(void) {
+    return _wmos_ui_theme_state();
+}
+
+static inline int _wmos_ui_strlen(const char *s) {
+    int n = 0;
+    if (!s) return 0;
+    while (s[n]) n++;
+    return n;
+}
+
+static inline uint32_t wmos_ui_blend_pixel(uint32_t dst, uint32_t src, uint8_t alpha) {
+    uint32_t inv = 255u - (uint32_t)alpha;
+    uint32_t sr = (src >> 16) & 0xFFu;
+    uint32_t sg = (src >> 8) & 0xFFu;
+    uint32_t sb = src & 0xFFu;
+    uint32_t dr = (dst >> 16) & 0xFFu;
+    uint32_t dg = (dst >> 8) & 0xFFu;
+    uint32_t db = dst & 0xFFu;
+    uint32_t r = (sr * (uint32_t)alpha + dr * inv) / 255u;
+    uint32_t g = (sg * (uint32_t)alpha + dg * inv) / 255u;
+    uint32_t b = (sb * (uint32_t)alpha + db * inv) / 255u;
+    return (r << 16) | (g << 8) | b;
+}
+
+static inline void wmos_ui_blend_rect(wmos_ui_canvas_t *c, int x, int y, int w, int h, uint32_t col, uint8_t alpha) {
+    if (!c || !c->pixels || w <= 0 || h <= 0) return;
+    int x0 = x < 0 ? 0 : x;
+    int y0 = y < 0 ? 0 : y;
+    int x1 = x + w > c->width ? c->width : x + w;
+    int y1 = y + h > c->height ? c->height : y + h;
+    for (int py = y0; py < y1; py++) {
+        uint32_t *row = c->pixels + py * c->width;
+        for (int px = x0; px < x1; px++) {
+            row[px] = wmos_ui_blend_pixel(row[px], col, alpha);
+        }
+    }
+}
+
+static inline void _wmos_ui_text_clipped(wmos_ui_canvas_t *c, int x, int y, int max_w, const char *s, uint32_t col) {
+    if (!c || !c->pixels || !s || max_w < 5) return;
+    int cx = x;
+    int limit = x + max_w;
+    while (*s && cx + 5 <= limit) {
+        wmos_ui_draw_char(c, cx, y, *s, col);
+        cx += 6;
+        s++;
+    }
+}
+
+/* Sequoia top menu bar spanning canvas width with active pill highlight */
+static inline void wmos_ui_menubar(wmos_ui_canvas_t *c, const char **items, int count, int active_idx) {
+    if (!c || !c->pixels || c->width <= 0 || c->height <= 0) return;
+    const wmos_ui_theme_t *th = wmos_ui_get_theme();
+    int bar_h = 24;
+    wmos_ui_rect(c, 0, 0, c->width, bar_h, th->menubar_bg);
+    wmos_ui_rect(c, 0, bar_h - 1, c->width, 1, th->border);
+    if (!items || count <= 0) return;
+
+    int cx = 8;
+    for (int i = 0; i < count; i++) {
+        const char *label = items[i] ? items[i] : "";
+        int len = _wmos_ui_strlen(label);
+        int iw = len * 6 + 16;
+        if (iw < 40) iw = 40;
+        if (cx >= c->width - 4) break;
+        if (cx + iw > c->width - 4) iw = c->width - 4 - cx;
+
+        if (i == active_idx) {
+            wmos_ui_rect(c, cx + 1, 3, iw - 2, bar_h - 6, th->accent);
+            wmos_ui_rect(c, cx, 4, iw, bar_h - 8, th->accent);
+            _wmos_ui_text_clipped(c, cx + 8, 8, iw - 12, label, th->text_on_accent);
+        } else {
+            _wmos_ui_text_clipped(c, cx + 8, 8, iw - 12, label, th->text);
+        }
+        cx += iw + 4;
+    }
+}
+
+/* Frosted Sequoia dropdown menu with soft shadow, separators ("-"), and hover highlight */
+static inline void wmos_ui_dropdown_menu(wmos_ui_canvas_t *c, int x, int y, int w, const char **items, int count, int hover_idx) {
+    if (!c || !c->pixels || w <= 8) return;
+    const wmos_ui_theme_t *th = wmos_ui_get_theme();
+    int row_h = 22;
+    int h = (count > 0 ? count * row_h : 12) + 8;
+
+    /* Translucent drop shadow + frosted panel */
+    wmos_ui_blend_rect(c, x + 3, y + 4, w, h, th->shadow, 96);
+    wmos_ui_rect(c, x, y, w, h, th->menu_bg);
+    wmos_ui_border(c, x, y, w, h, th->border);
+    if (!items || count <= 0) return;
+
+    for (int i = 0; i < count; i++) {
+        int ry = y + 4 + i * row_h;
+        const char *label = items[i] ? items[i] : "";
+        if (label[0] == '-' && (label[1] == '\0' || label[1] == '-')) {
+            wmos_ui_rect(c, x + 8, ry + row_h / 2, w - 16, 1, th->border);
+            continue;
+        }
+        if (i == hover_idx) {
+            wmos_ui_rect(c, x + 4, ry + 1, w - 8, row_h - 2, th->menu_hover);
+            _wmos_ui_text_clipped(c, x + 10, ry + 7, w - 20, label, th->text_on_accent);
+        } else {
+            _wmos_ui_text_clipped(c, x + 10, ry + 7, w - 20, label, th->text);
+        }
+    }
+}
+
+/* Scrollable viewport frame with macOS-style overlay pill scrollbar thumb */
+static inline void wmos_ui_scrollview(wmos_ui_canvas_t *c, int x, int y, int w, int h, int scroll_y, int content_h) {
+    if (!c || !c->pixels || w <= 4 || h <= 4) return;
+    const wmos_ui_theme_t *th = wmos_ui_get_theme();
+
+    wmos_ui_rect(c, x + 1, y + 1, w - 2, h - 2, th->surface);
+    wmos_ui_border(c, x, y, w, h, th->border);
+
+    if (w < 14 || h < 14) return;
+
+    int track_w = 5;
+    int track_x = x + w - track_w - 3;
+    int track_y = y + 4;
+    int track_h = h - 8;
+    if (track_h <= 4) return;
+
+    wmos_ui_blend_rect(c, track_x, track_y, track_w, track_h, th->scroll_track, 140);
+
+    if (content_h <= h) {
+        wmos_ui_rect(c, track_x + 1, track_y, track_w - 2, track_h, th->scroll_thumb);
+        return;
+    }
+
+    int max_scroll = content_h - h;
+    int clamped = scroll_y;
+    if (clamped < 0) clamped = 0;
+    if (clamped > max_scroll) clamped = max_scroll;
+
+    int64_t thumb_h_64 = ((int64_t)track_h * (int64_t)h) / (int64_t)content_h;
+    int min_thumb = track_h < 16 ? track_h : 16;
+    int thumb_h = (int)thumb_h_64;
+    if (thumb_h < min_thumb) thumb_h = min_thumb;
+    if (thumb_h > track_h) thumb_h = track_h;
+
+    int avail = track_h - thumb_h;
+    int thumb_y = track_y;
+    if (avail > 0 && max_scroll > 0) {
+        thumb_y = track_y + (int)(((int64_t)avail * (int64_t)clamped) / (int64_t)max_scroll);
+    }
+
+    /* Rounded-cap macOS overlay scrollbar thumb */
+    if (thumb_h >= 4) {
+        wmos_ui_rect(c, track_x + 1, thumb_y, track_w - 2, 1, th->scroll_thumb);
+        wmos_ui_rect(c, track_x, thumb_y + 1, track_w, thumb_h - 2, th->scroll_thumb);
+        wmos_ui_rect(c, track_x + 1, thumb_y + thumb_h - 1, track_w - 2, 1, th->scroll_thumb);
+    } else {
+        wmos_ui_rect(c, track_x, thumb_y, track_w, thumb_h, th->scroll_thumb);
+    }
+}
+
+/* Centered modal dialog sheet with backdrop dimming & primary/secondary Sequoia buttons */
+static inline void wmos_ui_dialog(
+    wmos_ui_canvas_t *c,
+    const char *title,
+    const char *body,
+    const char *ok_label,
+    const char *cancel_label
+) {
+    if (!c || !c->pixels || c->width <= 0 || c->height <= 0) return;
+    const wmos_ui_theme_t *th = wmos_ui_get_theme();
+
+    /* Backdrop dimming across entire canvas */
+    wmos_ui_blend_rect(c, 0, 0, c->width, c->height, th->backdrop, 148);
+
+    int dw = c->width - 48;
+    if (dw > 320) dw = 320;
+    if (dw < 160) dw = c->width > 16 ? c->width - 16 : c->width;
+    int dh = 128;
+    if (dh > c->height - 20) dh = c->height > 20 ? c->height - 20 : c->height;
+    int dx = (c->width - dw) / 2;
+    int dy = (c->height - dh) / 2;
+
+    /* Drop shadow + sheet body + accent top hairline */
+    wmos_ui_blend_rect(c, dx + 4, dy + 6, dw, dh, th->shadow, 128);
+    wmos_ui_rect(c, dx, dy, dw, dh, th->surface);
+    wmos_ui_rect(c, dx + 1, dy + 1, dw - 2, 2, th->accent);
+    wmos_ui_border(c, dx, dy, dw, dh, th->border);
+
+    if (title) {
+        _wmos_ui_text_clipped(c, dx + 14, dy + 13, dw - 28, title, th->text);
+    }
+    wmos_ui_rect(c, dx + 10, dy + 28, dw - 20, 1, th->border);
+
+    /* Body lines with simple newline and width wrapping */
+    if (body) {
+        int bx = dx + 14;
+        int by = dy + 38;
+        int max_line_y = dy + dh - 44;
+        int max_x = dx + dw - 14;
+        const char *p = body;
+        while (*p && by + 7 <= max_line_y) {
+            if (*p == '\n') {
+                bx = dx + 14;
+                by += 11;
+                p++;
+                continue;
+            }
+            if (bx + 5 > max_x) {
+                bx = dx + 14;
+                by += 11;
+                if (by + 7 > max_line_y) break;
+            }
+            wmos_ui_draw_char(c, bx, by, *p, th->text_muted);
+            bx += 6;
+            p++;
+        }
+    }
+
+    /* Sequoia primary (OK) and secondary (Cancel) action buttons */
+    int btn_h = 24;
+    int btn_y = dy + dh - btn_h - 12;
+    int right_edge = dx + dw - 14;
+
+    if (ok_label) {
+        int bw = _wmos_ui_strlen(ok_label) * 6 + 22;
+        if (bw < 64) bw = 64;
+        if (bw > (dw - 36) / 2) bw = (dw - 36) / 2;
+        int bx = right_edge - bw;
+        wmos_ui_rect(c, bx, btn_y, bw, btn_h, th->accent);
+        wmos_ui_border(c, bx, btn_y, bw, btn_h, th->accent_border);
+        int tx = bx + (bw - _wmos_ui_strlen(ok_label) * 6) / 2;
+        if (tx < bx + 4) tx = bx + 4;
+        _wmos_ui_text_clipped(c, tx, btn_y + (btn_h - 7) / 2, bw - 8, ok_label, th->text_on_accent);
+        right_edge = bx - 8;
+    }
+
+    if (cancel_label) {
+        int bw = _wmos_ui_strlen(cancel_label) * 6 + 22;
+        if (bw < 64) bw = 64;
+        if (bw > (dw - 36) / 2) bw = (dw - 36) / 2;
+        int bx = right_edge - bw;
+        if (bx < dx + 12) bx = dx + 12;
+        wmos_ui_rect(c, bx, btn_y, bw, btn_h, th->surface_alt);
+        wmos_ui_border(c, bx, btn_y, bw, btn_h, th->border);
+        int tx = bx + (bw - _wmos_ui_strlen(cancel_label) * 6) / 2;
+        if (tx < bx + 4) tx = bx + 4;
+        _wmos_ui_text_clipped(c, tx, btn_y + (btn_h - 7) / 2, bw - 8, cancel_label, th->text);
+    }
+}
+
+/* Floating translucent notification banner with left accent bar */
+static inline void wmos_ui_toast(wmos_ui_canvas_t *c, const char *message, uint32_t accent_col) {
+    if (!c || !c->pixels || c->width <= 16 || c->height <= 16) return;
+    const wmos_ui_theme_t *th = wmos_ui_get_theme();
+    const char *msg = message ? message : "";
+    int msg_len = _wmos_ui_strlen(msg);
+
+    int tw = msg_len * 6 + 28;
+    if (tw < 120) tw = 120;
+    if (tw > c->width - 20) tw = c->width - 20;
+    int th_h = 28;
+    if (th_h > c->height - 8) th_h = c->height - 8;
+
+    int tx = (c->width - tw) / 2;
+    int ty = c->height - th_h - 12;
+    if (ty < 4) ty = 4;
+
+    wmos_ui_blend_rect(c, tx + 2, ty + 3, tw, th_h, th->shadow, 96);
+    wmos_ui_blend_rect(c, tx, ty, tw, th_h, th->toast_bg, 220);
+    wmos_ui_border(c, tx, ty, tw, th_h, th->border);
+    wmos_ui_rect(c, tx + 1, ty + 1, 4, th_h - 2, accent_col);
+    _wmos_ui_text_clipped(c, tx + 12, ty + (th_h - 7) / 2, tw - 18, msg, th->text);
+}
+
 #endif /* _WMOS_UI_H */

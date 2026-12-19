@@ -1,6 +1,6 @@
-# WMOS (`v43.0.0`) — Apple Unified Commercial OS (Milestone 4: DRM/KMS + Virgl3D + Wi-Fi HW/WPA3-SAE + BT Profiles + ACPI EC/HID/UVC/IPP/EDID/MSI-X + Native ARM64 GUI Desktop)
+# WMOS (`v44.0.0`) — Apple Unified Commercial OS (Milestone 5: Browser v5 WebSocket/Flexbox/WebGL + /proc & Wayland Bridge + SDK/GDB + App Store PKI + 34-Syscall Linux ABI)
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（已完成商业化路线 **Milestone 1–4（`v40.0.0`–`v43.0.0`）** 及 Wave 1–3 全部核心架构升级：**DRM/KMS 统一显示层 + Intel/AMD KMS + VirtIO Virgl3D、12 款 Intel/Realtek Wi-Fi 硬件矩阵 + WPA3-SAE + 蓝牙 L2CAP/HID/A2DP SBC、ACPI EC 电池/背光/S3 + I2C-HID 触控板 + UVC 摄像头 + A/V PTS 同步 + mDNS/IPP AirPrint + EDID 1.4 Retina + PCIe MSI-X、原生 ARM64 VirtIO-GPU 图形桌面、CJK TrueType/词库双拼 IME、异步 Socket/IPv6/HTTP2/WireGuard VPN、TPM 2.0/Secure Boot/SMAP/POSIX 权限、SMP 细粒度锁/CoW `fork()`/Pthread+Futex/POSIX 信号/Swap+OOM、A/B Limine 切槽回滚与全功能 `ext4`/JBD2**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、真 `.ttf` 矢量字体 + `3,785` 字中文字库与 `209` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（已完成商业化路线 **Milestone 1–5（`v40.0.0`–`v44.0.0`）** 及 Wave 1–3 全部核心架构升级：**RFC 6455 WebSocket + 浏览器 v5 (CSS Flexbox/Grid/WebGL 3D)、动态 `/proc` `/sys` `/dev` + Wayland 1.x 协议桥接、GDB RSP 调试桩 + `wmos_sdk.py` + 两级 Ed25519 应用商店 PKI + 崩溃自愈 + 34-Syscall Linux ABI 压测套件、DRM/KMS + Virgl3D + Wi-Fi HW/WPA3-SAE + BT Profiles + 原生 ARM64 VirtIO-GPU 桌面、CJK TrueType/词库双拼 IME、异步 Socket/IPv6/HTTP2/WireGuard VPN、TPM 2.0/Secure Boot/SMAP/POSIX 权限、SMP 细粒度锁/CoW `fork()`/Pthread+Futex/POSIX 信号/Swap+OOM、A/B Limine 切槽回滚与全功能 `ext4`/JBD2**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、真 `.ttf` 矢量字体 + `3,785` 字中文字库与 `217` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -22,9 +22,13 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v43.0.0`）
+## 核心特性（`v44.0.0`）
 
-- **商业化路线 Milestone 4：硬件驱动矩阵、无线安全、笔记本外设/AirPrint/EDID/MSI-X 与原生 ARM64 图形桌面（`v43.0.0` 新增）**：
+- **商业化路线 Milestone 5：现代浏览器引擎 v5、`/proc`+Wayland 图形桥接、SDK/GDB、应用商店 PKI 与 Linux ABI 生态（`v44.0.0` 新增）**：
+  - **WebSocket + CSS Flexbox/Grid + WebGL 3D 渲染（`net/ws.rs`、`gfx/browser.rs`、`wstest`/`webv5`）**：支持 RFC 6455 握手/掩码帧与纯整数 Flexbox/Grid 排版、16.16 定点深度缓冲 3D 三角形光栅化及同源隔离沙箱。
+  - **实时 `/proc` `/sys` `/dev` + Wayland 1.x 合成器桥接（`fs/procfs.rs`、`gfx/wayland.rs`、`user/wl_demo.c`、`wltest`）**：透明挂载 `/proc/version`/`meminfo`/`cpuinfo`/`uptime`/`self/status`、`/sys/kernel/osrelease` 与 `/dev/{null,zero,urandom}`；Wayland 1.x 二进制协议直连 `winsrv`，内置 `/disk/bin/wl_demo.elf`。
+  - **开发者 SDK、GDB RSP 调试桩、应用商店两级 PKI、崩溃恢复与 34-Syscall Linux ABI 套件（`arch/gdbstub.rs`、`pkg/wapp.rs`、`gfx/winsrv.rs`、`tools/{wmos_sdk,wmos_appstore}.py`、`user/{linux_abi_suite,sdk_gui_stress}.c`、`gdbtest`/`appstore`/`crashrec`/`abitest`/`guistress`）**：实现 GDB RSP 远程调试、两级 Ed25519 Root→Dev 证书链与吊销机制、Ring-3 应用崩溃自动清理恢复横幅，以及 34 项 Linux x86_64 系统调用与 16 帧 GUI 基准压测。
+- **商业化路线 Milestone 4：硬件驱动矩阵、无线安全、笔记本外设/AirPrint/EDID/MSI-X 与原生 ARM64 图形桌面（`v43.0.0`）**：
   - **DRM/KMS 统一显示层 + Intel/AMD KMS + VirtIO Virgl 3D（`drivers/gpu/{mod,intel_kms,amd_kms}.rs`、`drivers/virtio_gpu.rs`、`drm`）**：统一 CRTC/Connector/双缓冲 `request_page_flip` 与 `modeset`，支持 Intel Gen9–Xe、AMD GCN4–RDNA3 与 VirtIO Virgl 3D 命令编码器。
   - **Wi-Fi 硬件矩阵 + WPA3-SAE Dragonfly + 蓝牙 Profiles（`drivers/{wifi_hw,wifi,bt}.rs`、`wifihw`/`wpa3`/`btprof`）**：支持 12 款 Intel `iwlwifi` / Realtek `rtw88/89` PCIe 网卡表与 TLV 固件加载、IEEE 802.11-2020 WPA3-SAE P-256 握手及蓝牙 L2CAP/HID Boot/A2DP SBC 协议栈。
   - **笔记本外设/音画同步/无驱打印 + EDID 1.4 & PCIe MSI-X（`drivers/{acpi_ec,i2c_hid,uvc_cam,edid,msix}.rs`、`net/ipp.rs`、`gfx/player.rs`、`ec`/`touchpad`/`cam`/`avsync`/`ipp`/`edid`/`msix`）**：实现 ACPI EC 电池/背光/S3 休眠恢复、I2C-HID 多指手势、UVC YUY2/WAV 采集、A/V PTS 主时钟漂移校正、mDNS/IPP/2.0 AirPrint、VESA E-EDID 1.4 Retina 2x HiDPI 检测与 PCIe MSI/MSI-X 144 向量矩阵。

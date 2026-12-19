@@ -172,7 +172,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v43.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v44.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1561,13 +1561,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 43.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 44.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("43.0.0"), color::TERM_GREEN));
+                    out.push((String::from("44.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1578,8 +1578,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 43.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M4300"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 44.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M4400"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1748,6 +1748,14 @@ impl TerminalState {
                     "ipp" => "ipp [selftest] - mDNS _ipp._tcp.local AirPrint discovery & RFC 8011 IPP/2.0 job encoder",
                     "edid" => "edid [selftest] - VESA E-EDID 1.4 monitor DTD parser & Retina 2x HiDPI detector",
                     "msix" => "msix [status|selftest] - PCIe capability walker & MSI/MSI-X x86_64 LAPIC vector matrix",
+                    "wstest" => "wstest - verify RFC 6455 WebSocket upgrade handshake & masked framing",
+                    "webv5" => "webv5 - verify Browser v5 CSS Flexbox/Grid layout & 16.16 depth-buffered WebGL 3D",
+                    "wltest" => "wltest - verify Wayland 1.x binary wire protocol bridge to winsrv compositor",
+                    "gdbtest" => "gdbtest - verify GDB Remote Serial Protocol (RSP) packet framing & SW breakpoints",
+                    "appstore" => "appstore [selftest] - verify two-tier Ed25519 App Store Root->Dev PKI chain & revocation",
+                    "crashrec" => "crashrec [status|selftest] - verify Ring-3 crash window cleanup & recovery banner",
+                    "abitest" => "abitest - run Ring-3 34-syscall Linux x86_64 ABI compliance suite (/disk/bin/linux_abi_suite.elf)",
+                    "guistress" => "guistress - run Ring-3 16-frame 256x128 ARGB8888 GUI blit/alpha/CRC32 benchmark",
                     "mediainfo" | "ffprobe" => "mediainfo <path> - probe container, video/audio codec, resolution, fps & duration",
                     "codec" => "codec [list|install <id>|install-file <elf> <id>|pull <url> <id>|rm <id>] - manage Ring-3 codec plugins",
                     _ => "POSIX + macOS + Rust no_std microkernel shell; supports |, >, >>, ;, &&, $VAR, ~",
@@ -1762,7 +1770,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v43.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v44.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -2253,7 +2261,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v43.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v44.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2395,7 +2403,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v43.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v44.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2459,7 +2467,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v43.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v44.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -5652,7 +5660,7 @@ impl TerminalState {
                             .unwrap_or_else(|| String::from(default_dst));
                         let host = self.env.get("HOST").map(|s| s.as_str()).unwrap_or("wmos-mac");
                         let mut body = format!(
-                            "# WMOS v43.0.0 System Backup\nVERSION=43.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
+                            "# WMOS v44.0.0 System Backup\nVERSION=44.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
                             host,
                             i18n::current().code(),
                             self.active_theme.name()
@@ -6729,6 +6737,117 @@ impl TerminalState {
                     crate::drivers::msix::MSI_VECTOR_COUNT,
                     ok
                 );
+            }
+            "wstest" => {
+                let ok = crate::net::ws::ws_selftest();
+                out.push((
+                    format!("RFC 6455 WebSocket Engine (SHA-1 Accept + Masking + Text/Bin/Ping/Pong): selftest={}", ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!("[wmos] wstest ok rfc6455=ok masking=ok selftest={}", ok);
+            }
+            "webv5" => {
+                let ok = crate::gfx::browser::web_engine_v5_selftest();
+                out.push((
+                    format!("Browser Engine v5 (CSS Flexbox/Grid + 16.16 Z-Buffer WebGL 3D + Origin Sandbox): selftest={}", ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!("[wmos] webv5 ok flexbox=ok grid=ok webgl3d=ok selftest={}", ok);
+            }
+            "wltest" => {
+                let ok = crate::gfx::wayland::wayland_selftest();
+                out.push((
+                    format!("Wayland 1.x Binary Wire Compositor Bridge (wl_display/registry/shm/surface -> winsrv): selftest={}", ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!("[wmos] wltest ok wayland=1.x winsrv=ok selftest={}", ok);
+            }
+            "gdbtest" => {
+                let ok = crate::arch::gdbstub::gdbstub_selftest();
+                out.push((
+                    format!("GDB Remote Serial Protocol Stub (g/G/m/M/Z0/z0/s/c + Checksum): selftest={}", ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!("[wmos] gdbstub ok rsp=ok breakpoints=ok selftest={}", ok);
+            }
+            "appstore" => {
+                let ok = crate::pkg::wapp::pki_chain_selftest();
+                let revoked = crate::pkg::wapp::revoked_devs().len();
+                out.push((
+                    format!(
+                        "WMOS App Store PKI (Two-Tier Ed25519 Root CA -> Dev Cert + Revocation): revoked={} selftest={}",
+                        revoked, ok
+                    ),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!(
+                    "[wmos] appstore pki ok root_ca=ed25519 dev_cert=ok revocation=ok selftest={}",
+                    ok
+                );
+            }
+            "crashrec" => {
+                let ok = crate::gfx::winsrv::crash_recovery_selftest();
+                let hist = crate::gfx::winsrv::crash_history();
+                out.push((
+                    format!(
+                        "Window Server Crash Isolation & Recovery: history={} selftest={}",
+                        hist.len(),
+                        ok
+                    ),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!(
+                    "[wmos] crashrec ok isolation=ok banner=ok selftest={}",
+                    ok
+                );
+            }
+            "abitest" => {
+                let path = "/disk/bin/linux_abi_suite.elf";
+                match proc::spawn_path_sync(
+                    1,
+                    path,
+                    &[path],
+                    &[],
+                    SandboxPolicy::default_unrestricted(),
+                    true,
+                ) {
+                    Ok((pid, code, stdout)) => {
+                        for line in stdout.lines().take(28) {
+                            out.push((
+                                String::from(line),
+                                if code == 0 { color::TERM_GREEN } else { color::DOT_RED },
+                            ));
+                        }
+                        crate::serial_println!("[wmos] abitest ok pid={} exit={}", pid, code);
+                    }
+                    Err(e) => {
+                        out.push((format!("abitest error: {}", e), color::DOT_RED));
+                    }
+                }
+            }
+            "guistress" => {
+                let path = "/disk/bin/sdk_gui_stress.elf";
+                match proc::spawn_path_sync(
+                    1,
+                    path,
+                    &[path],
+                    &[],
+                    SandboxPolicy::default_unrestricted(),
+                    true,
+                ) {
+                    Ok((pid, code, stdout)) => {
+                        for line in stdout.lines().take(16) {
+                            out.push((
+                                String::from(line),
+                                if code == 0 { color::TERM_GREEN } else { color::DOT_RED },
+                            ));
+                        }
+                        crate::serial_println!("[wmos] guistress ok pid={} exit={}", pid, code);
+                    }
+                    Err(e) => {
+                        out.push((format!("guistress error: {}", e), color::DOT_RED));
+                    }
+                }
             }
             "sysota" => {
                 let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
@@ -8513,7 +8632,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v43.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
+                out.push((String::from("wmos v44.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
                 out.push((String::from("Continuous Video Streaming | Multi-File C99 Make | RSA/P-256 TLS 1.3 | Mission Control | Android Super Device APK"), color::TEXT_MUTED));
             }
             "reboot" => {

@@ -4121,3 +4121,654 @@ fn resolve_href(href: &str, base: Option<&str>) -> String {
     }
     String::from(h)
 }
+
+// ============================================================================
+// WMOS v44.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
+// ============================================================================
+
+/// Main-axis orientation for CSS3 Flexbox layout (`layout_flex`).
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlexDirection {
+    Row,
+    Column,
+}
+
+/// Main-axis alignment for remaining space in CSS3 Flexbox layout (`layout_flex`).
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlexJustify {
+    Start,
+    Center,
+    End,
+    SpaceBetween,
+}
+
+/// Input sizing descriptor for a single CSS3 Flexbox item.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlexItem {
+    pub basis: usize,
+    pub grow: usize,
+    pub min_w: usize,
+    pub h: usize,
+}
+
+/// Pure-integer computed layout rectangle in pixels.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LayoutRect {
+    pub x: usize,
+    pub y: usize,
+    pub w: usize,
+    pub h: usize,
+}
+
+/// Solves 1D Flexbox main-axis placement `(pos, size)` using exact integer arithmetic.
+fn solve_flex_axis(
+    container_main: usize,
+    gap: usize,
+    justify: FlexJustify,
+    bases: &[usize],
+    grows: &[usize],
+) -> Vec<(usize, usize)> {
+    let n = bases.len();
+    if n == 0 {
+        return Vec::new();
+    }
+
+    let total_gap = gap.saturating_mul(n.saturating_sub(1));
+    let mut total_base = 0usize;
+    let mut total_grow = 0usize;
+    for i in 0..n {
+        total_base = total_base.saturating_add(bases[i]);
+        total_grow = total_grow.saturating_add(grows[i]);
+    }
+
+    let used_with_gaps = total_base.saturating_add(total_gap);
+    let remaining = container_main.saturating_sub(used_with_gaps);
+
+    let mut sizes = Vec::with_capacity(n);
+    let mut rem_numerators = Vec::with_capacity(n);
+    let mut distributed = 0usize;
+
+    for i in 0..n {
+        if total_grow > 0 && grows[i] > 0 && remaining > 0 {
+            let num = (remaining as u128) * (grows[i] as u128);
+            let den = total_grow as u128;
+            let extra = (num / den) as usize;
+            let rem_part = num % den;
+            sizes.push(bases[i].saturating_add(extra));
+            rem_numerators.push(rem_part);
+            distributed = distributed.saturating_add(extra);
+        } else {
+            sizes.push(bases[i]);
+            rem_numerators.push(0);
+        }
+    }
+
+    // Hamilton largest-remainder pass so integer division leaves zero lost pixels.
+    let mut leftover = if total_grow > 0 {
+        remaining.saturating_sub(distributed)
+    } else {
+        0
+    };
+    while leftover > 0 {
+        let mut best_idx: Option<usize> = None;
+        for i in 0..n {
+            if grows[i] == 0 {
+                continue;
+            }
+            match best_idx {
+                None => best_idx = Some(i),
+                Some(bi) if rem_numerators[i] > rem_numerators[bi] => best_idx = Some(i),
+                _ => {}
+            }
+        }
+        let Some(idx) = best_idx else {
+            break;
+        };
+        sizes[idx] = sizes[idx].saturating_add(1);
+        rem_numerators[idx] = 0;
+        leftover -= 1;
+    }
+
+    let mut final_items_sum = 0usize;
+    for &sz in &sizes {
+        final_items_sum = final_items_sum.saturating_add(sz);
+    }
+    let free_space = container_main.saturating_sub(final_items_sum.saturating_add(total_gap));
+
+    let mut out = Vec::with_capacity(n);
+    let mut cursor = match justify {
+        FlexJustify::Start | FlexJustify::SpaceBetween => 0,
+        FlexJustify::Center => free_space / 2,
+        FlexJustify::End => free_space,
+    };
+
+    let (between_extra, between_rem) = if justify == FlexJustify::SpaceBetween && n > 1 {
+        let gaps = n - 1;
+        (free_space / gaps, free_space % gaps)
+    } else {
+        (0, 0)
+    };
+
+    for i in 0..n {
+        let sz = sizes[i];
+        out.push((cursor, sz));
+        if i + 1 < n {
+            let extra_gap = between_extra.saturating_add(usize::from(i < between_rem));
+            cursor = cursor
+                .saturating_add(sz)
+                .saturating_add(gap)
+                .saturating_add(extra_gap);
+        }
+    }
+
+    out
+}
+
+/// Computes pure-integer CSS3 Flexbox rectangles along `Row` or `Column` axes.
+#[allow(dead_code)]
+pub fn layout_flex(
+    container_w: usize,
+    container_h: usize,
+    gap: usize,
+    dir: FlexDirection,
+    justify: FlexJustify,
+    items: &[FlexItem],
+) -> Vec<LayoutRect> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+
+    let mut bases = Vec::with_capacity(items.len());
+    let mut grows = Vec::with_capacity(items.len());
+
+    match dir {
+        FlexDirection::Row => {
+            for item in items {
+                bases.push(item.basis.max(item.min_w));
+                grows.push(item.grow);
+            }
+            let axis = solve_flex_axis(container_w, gap, justify, &bases, &grows);
+            let mut rects = Vec::with_capacity(items.len());
+            for (i, (x, w)) in axis.into_iter().enumerate() {
+                let h = if items[i].h > 0 {
+                    if container_h > 0 {
+                        items[i].h.min(container_h)
+                    } else {
+                        items[i].h
+                    }
+                } else {
+                    container_h
+                };
+                rects.push(LayoutRect { x, y: 0, w, h });
+            }
+            rects
+        }
+        FlexDirection::Column => {
+            for item in items {
+                let base_h = if item.basis > 0 { item.basis } else { item.h };
+                bases.push(base_h);
+                grows.push(item.grow);
+            }
+            let axis = solve_flex_axis(container_h, gap, justify, &bases, &grows);
+            let mut rects = Vec::with_capacity(items.len());
+            for (i, (y, h)) in axis.into_iter().enumerate() {
+                let w = container_w.max(items[i].min_w);
+                rects.push(LayoutRect { x: 0, y, w, h });
+            }
+            rects
+        }
+    }
+}
+
+/// Computes pure-integer CSS3 Grid cell rectangles for `count` items across `cols` equal columns.
+#[allow(dead_code)]
+pub fn layout_grid(
+    container_w: usize,
+    cols: usize,
+    row_h: usize,
+    gap: usize,
+    count: usize,
+) -> Vec<LayoutRect> {
+    if cols == 0 || count == 0 {
+        return Vec::new();
+    }
+
+    let total_gap = gap.saturating_mul(cols.saturating_sub(1));
+    let avail_w = container_w.saturating_sub(total_gap);
+    let base_col_w = avail_w / cols;
+    let rem = avail_w % cols;
+
+    let mut rects = Vec::with_capacity(count);
+    for i in 0..count {
+        let row = i / cols;
+        let col = i % cols;
+        let w = base_col_w.saturating_add(usize::from(col < rem));
+        let x = col
+            .saturating_mul(base_col_w.saturating_add(gap))
+            .saturating_add(col.min(rem));
+        let y = row.saturating_mul(row_h.saturating_add(gap));
+        rects.push(LayoutRect { x, y, w, h: row_h });
+    }
+    rects
+}
+
+/// Unit scale (`1.0`) for signed 16.16 fixed-point WebGL coordinates.
+#[allow(dead_code)]
+pub const WEBGL_FP16_ONE: i32 = 1 << 16;
+
+/// 3D vertex expressed in signed 16.16 fixed-point integer coordinates.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Vec3Fp16 {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+}
+
+#[allow(dead_code)]
+impl Vec3Fp16 {
+    /// Constructs a 16.16 fixed-point vertex from raw fixed-point components.
+    pub const fn new(x: i32, y: i32, z: i32) -> Self {
+        Self { x, y, z }
+    }
+
+    /// Constructs a 16.16 fixed-point vertex from whole integer coordinates.
+    pub const fn from_ints(x: i32, y: i32, z: i32) -> Self {
+        Self {
+            x: x << 16,
+            y: y << 16,
+            z: z << 16,
+        }
+    }
+}
+
+/// Pure-integer software WebGL / Canvas3D rasterizer with 16.16 3D projection and Gouraud shading.
+#[allow(dead_code)]
+pub struct WebGlContext {
+    width: usize,
+    height: usize,
+    bg_rgb: u32,
+    pixels: Vec<u32>,
+    depth: Vec<i32>,
+}
+
+#[inline]
+fn edge_fn_i64(a: (i32, i32), b: (i32, i32), p: (i32, i32)) -> i64 {
+    (p.0 as i64 - a.0 as i64) * (b.1 as i64 - a.1 as i64)
+        - (p.1 as i64 - a.1 as i64) * (b.0 as i64 - a.0 as i64)
+}
+
+#[allow(dead_code)]
+impl WebGlContext {
+    /// Allocates a new software WebGL framebuffer (`0x00RRGGBB` pixels + integer depth buffer).
+    pub fn new(w: usize, h: usize) -> Self {
+        let count = w.checked_mul(h).unwrap_or(0);
+        let (width, height) = if count == 0 { (0, 0) } else { (w, h) };
+        Self {
+            width,
+            height,
+            bg_rgb: 0,
+            pixels: alloc::vec![0u32; count],
+            depth: alloc::vec![i32::MAX; count],
+        }
+    }
+
+    /// Returns the framebuffer width in pixels.
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    /// Returns the framebuffer height in pixels.
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    /// Clears the color buffer to `rgb` (`0x00RRGGBB`) and resets the depth buffer.
+    pub fn clear(&mut self, rgb: u32) {
+        let masked = rgb & 0x00FF_FFFF;
+        self.bg_rgb = masked;
+        self.pixels.fill(masked);
+        self.depth.fill(i32::MAX);
+    }
+
+    /// Projects a camera-space 16.16 fixed-point 3D vertex into viewport pixel coordinates.
+    pub fn project_vertex_fp16(&self, v: Vec3Fp16, focal_fp16: i32) -> Option<(i32, i32)> {
+        const NEAR_Z_FP16: i32 = WEBGL_FP16_ONE / 16;
+        if self.width == 0 || self.height == 0 || v.z < NEAR_Z_FP16 || focal_fp16 <= 0 {
+            return None;
+        }
+        let z64 = v.z as i64;
+        let focal64 = focal_fp16 as i64;
+        let ndc_x = ((v.x as i64) * focal64) / z64;
+        let ndc_y = ((v.y as i64) * focal64) / z64;
+        let half_w = (self.width as i64) / 2;
+        let half_h = (self.height as i64) / 2;
+        let sx = half_w + ((ndc_x * half_w) >> 16);
+        let sy = half_h - ((ndc_y * half_h) >> 16);
+        Some((sx as i32, sy as i32))
+    }
+
+    /// Rasterizes a 2D triangle with exact integer barycentric Gouraud RGB color interpolation.
+    pub fn draw_triangle_2d(
+        &mut self,
+        v0: (i32, i32),
+        v1: (i32, i32),
+        v2: (i32, i32),
+        c0: u32,
+        c1: u32,
+        c2: u32,
+    ) {
+        self.rasterize_triangle_internal(v0, v1, v2, c0, c1, c2, None);
+    }
+
+    /// Projects three 16.16 fixed-point 3D vertices and rasterizes the depth-tested Gouraud triangle.
+    pub fn draw_triangle_3d(
+        &mut self,
+        v0: Vec3Fp16,
+        v1: Vec3Fp16,
+        v2: Vec3Fp16,
+        c0: u32,
+        c1: u32,
+        c2: u32,
+        focal_fp16: i32,
+    ) -> bool {
+        let Some(p0) = self.project_vertex_fp16(v0, focal_fp16) else {
+            return false;
+        };
+        let Some(p1) = self.project_vertex_fp16(v1, focal_fp16) else {
+            return false;
+        };
+        let Some(p2) = self.project_vertex_fp16(v2, focal_fp16) else {
+            return false;
+        };
+        self.rasterize_triangle_internal(p0, p1, p2, c0, c1, c2, Some((v0.z, v1.z, v2.z)));
+        true
+    }
+
+    fn rasterize_triangle_internal(
+        &mut self,
+        v0: (i32, i32),
+        v1: (i32, i32),
+        v2: (i32, i32),
+        c0: u32,
+        c1: u32,
+        c2: u32,
+        depths: Option<(i32, i32, i32)>,
+    ) {
+        if self.width == 0 || self.height == 0 {
+            return;
+        }
+        let area = edge_fn_i64(v0, v1, v2);
+        if area == 0 {
+            return;
+        }
+
+        let (p0, p1, p2, col0, col1, col2, z_vals, denom) = if area > 0 {
+            (v0, v1, v2, c0, c1, c2, depths, area)
+        } else {
+            let swapped_z = depths.map(|(z0, z1, z2)| (z0, z2, z1));
+            (v0, v2, v1, c0, c2, c1, swapped_z, -area)
+        };
+
+        let min_x = p0.0.min(p1.0).min(p2.0).max(0);
+        let max_x = p0.0.max(p1.0).max(p2.0).min(self.width as i32 - 1);
+        let min_y = p0.1.min(p1.1).min(p2.1).max(0);
+        let max_y = p0.1.max(p1.1).max(p2.1).min(self.height as i32 - 1);
+        if min_x > max_x || min_y > max_y {
+            return;
+        }
+
+        let r0 = ((col0 >> 16) & 0xFF) as i64;
+        let g0 = ((col0 >> 8) & 0xFF) as i64;
+        let b0 = (col0 & 0xFF) as i64;
+        let r1 = ((col1 >> 16) & 0xFF) as i64;
+        let g1 = ((col1 >> 8) & 0xFF) as i64;
+        let b1 = (col1 & 0xFF) as i64;
+        let r2 = ((col2 >> 16) & 0xFF) as i64;
+        let g2 = ((col2 >> 8) & 0xFF) as i64;
+        let b2 = (col2 & 0xFF) as i64;
+        let half = denom / 2;
+
+        for py in min_y..=max_y {
+            let row_off = (py as usize) * self.width;
+            for px in min_x..=max_x {
+                let p = (px, py);
+                let w0 = edge_fn_i64(p1, p2, p);
+                let w1 = edge_fn_i64(p2, p0, p);
+                let w2 = edge_fn_i64(p0, p1, p);
+                if w0 >= 0 && w1 >= 0 && w2 >= 0 {
+                    let idx = row_off + (px as usize);
+                    if let Some((z0, z1, z2)) = z_vals {
+                        let z_interp = ((w0 * (z0 as i64)
+                            + w1 * (z1 as i64)
+                            + w2 * (z2 as i64)
+                            + half)
+                            / denom) as i32;
+                        if z_interp >= self.depth[idx] {
+                            continue;
+                        }
+                        self.depth[idx] = z_interp;
+                    }
+                    let r = ((w0 * r0 + w1 * r1 + w2 * r2 + half) / denom).clamp(0, 255) as u32;
+                    let g = ((w0 * g0 + w1 * g1 + w2 * g2 + half) / denom).clamp(0, 255) as u32;
+                    let b = ((w0 * b0 + w1 * b1 + w2 * b2 + half) / denom).clamp(0, 255) as u32;
+                    self.pixels[idx] = (r << 16) | (g << 8) | b;
+                }
+            }
+        }
+    }
+
+    /// Counts framebuffer pixels whose RGB value differs from the last `clear(rgb)` color.
+    pub fn non_bg_pixels(&self) -> usize {
+        self.pixels.iter().filter(|&&p| p != self.bg_rgb).count()
+    }
+
+    /// Returns a read-only slice of the `0x00RRGGBB` pixel framebuffer.
+    pub fn pixels(&self) -> &[u32] {
+        &self.pixels
+    }
+}
+
+/// Site-isolation and resource-quota sandbox descriptor attached to a browser tab.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabSandboxConfig {
+    pub max_mem_kib: usize,
+    pub allow_network: bool,
+    pub allow_fs: bool,
+    pub isolated_origin: String,
+}
+
+#[allow(dead_code)]
+impl TabSandboxConfig {
+    /// Creates a strict sandbox denying network and filesystem access for a single origin.
+    pub fn strict(origin: &str, max_mem_kib: usize) -> Self {
+        Self {
+            max_mem_kib,
+            allow_network: false,
+            allow_fs: false,
+            isolated_origin: String::from(origin),
+        }
+    }
+
+    /// Creates a standard web-origin sandbox permitting network requests but denying local FS access.
+    pub fn web_origin(origin: &str) -> Self {
+        Self {
+            max_mem_kib: 65536,
+            allow_network: true,
+            allow_fs: false,
+            isolated_origin: String::from(origin),
+        }
+    }
+
+    /// Returns `true` iff `target_origin` matches this tab's isolated origin policy.
+    pub fn can_access_origin(&self, target_origin: &str) -> bool {
+        !self.isolated_origin.is_empty() && self.isolated_origin.eq_ignore_ascii_case(target_origin)
+    }
+
+    /// Returns `true` iff `requested_kib` stays within the tab's memory cap.
+    pub fn allows_allocation(&self, requested_kib: usize) -> bool {
+        requested_kib <= self.max_mem_kib
+    }
+}
+
+/// Runs deterministic Web Engine v5 self-tests (Flexbox, CSS Grid, software WebGL, TabSandbox).
+#[allow(dead_code)]
+pub fn web_engine_v5_selftest() -> bool {
+    // 1. Flexbox Row grow distribution.
+    let row_items = [
+        FlexItem {
+            basis: 80,
+            grow: 0,
+            min_w: 60,
+            h: 40,
+        },
+        FlexItem {
+            basis: 50,
+            grow: 1,
+            min_w: 40,
+            h: 40,
+        },
+        FlexItem {
+            basis: 50,
+            grow: 2,
+            min_w: 40,
+            h: 0,
+        },
+    ];
+    let row = layout_flex(
+        500,
+        100,
+        10,
+        FlexDirection::Row,
+        FlexJustify::Start,
+        &row_items,
+    );
+    if row.len() != 3
+        || row[0] != (LayoutRect { x: 0, y: 0, w: 80, h: 40 })
+        || row[1] != (LayoutRect { x: 90, y: 0, w: 150, h: 40 })
+        || row[2] != (LayoutRect { x: 250, y: 0, w: 250, h: 100 })
+    {
+        return false;
+    }
+
+    // 2. Flexbox SpaceBetween & Column grow distribution.
+    let sb_items = [
+        FlexItem {
+            basis: 60,
+            grow: 0,
+            min_w: 60,
+            h: 24,
+        },
+        FlexItem {
+            basis: 60,
+            grow: 0,
+            min_w: 60,
+            h: 24,
+        },
+    ];
+    let sb = layout_flex(
+        200,
+        40,
+        10,
+        FlexDirection::Row,
+        FlexJustify::SpaceBetween,
+        &sb_items,
+    );
+    if sb.len() != 2 || sb[0].x != 0 || sb[1].x + sb[1].w != 200 {
+        return false;
+    }
+
+    let col_items = [
+        FlexItem {
+            basis: 50,
+            grow: 1,
+            min_w: 100,
+            h: 50,
+        },
+        FlexItem {
+            basis: 50,
+            grow: 3,
+            min_w: 100,
+            h: 50,
+        },
+    ];
+    let col = layout_flex(
+        240,
+        310,
+        10,
+        FlexDirection::Column,
+        FlexJustify::Start,
+        &col_items,
+    );
+    if col.len() != 2
+        || col[0] != (LayoutRect { x: 0, y: 0, w: 240, h: 100 })
+        || col[1] != (LayoutRect { x: 0, y: 110, w: 240, h: 200 })
+    {
+        return false;
+    }
+
+    // 3. 3-column CSS Grid placement.
+    let grid = layout_grid(320, 3, 50, 10, 5);
+    if grid.len() != 5
+        || grid[0] != (LayoutRect { x: 0, y: 0, w: 100, h: 50 })
+        || grid[1] != (LayoutRect { x: 110, y: 0, w: 100, h: 50 })
+        || grid[2] != (LayoutRect { x: 220, y: 0, w: 100, h: 50 })
+        || grid[3] != (LayoutRect { x: 0, y: 60, w: 100, h: 50 })
+        || grid[4] != (LayoutRect { x: 110, y: 60, w: 100, h: 50 })
+    {
+        return false;
+    }
+
+    // 4. WebGL 16.16 3D projection + barycentric Gouraud-shaded triangle rasterization (>200 lit pixels).
+    let mut gl = WebGlContext::new(64, 64);
+    gl.clear(0x0010_1820);
+    if gl.non_bg_pixels() != 0 {
+        return false;
+    }
+    let projected = gl.draw_triangle_3d(
+        Vec3Fp16::from_ints(0, 1, 2),
+        Vec3Fp16::from_ints(-1, -1, 2),
+        Vec3Fp16::from_ints(1, -1, 2),
+        0x00FF_0000,
+        0x0000_FF00,
+        0x0000_00FF,
+        WEBGL_FP16_ONE,
+    );
+    if !projected || gl.non_bg_pixels() <= 200 {
+        return false;
+    }
+    // Verify Gouraud interpolation at the projected interior centroid (32, 37).
+    let center_px = gl.pixels()[37 * 64 + 32];
+    let cr = (center_px >> 16) & 0xFF;
+    let cg = (center_px >> 8) & 0xFF;
+    let cb = center_px & 0xFF;
+    if cr < 40 || cg < 40 || cb < 40 {
+        return false;
+    }
+    // Verify 2D rasterizer API directly as well (clockwise winding).
+    let mut gl2 = WebGlContext::new(32, 32);
+    gl2.clear(0x0000_0000);
+    gl2.draw_triangle_2d((4, 4), (28, 8), (10, 28), 0x00FF_0000, 0x0000_FF00, 0x0000_00FF);
+    if gl2.non_bg_pixels() <= 200 {
+        return false;
+    }
+
+    // 5. TabSandboxConfig isolation & quota checks.
+    let sandbox = TabSandboxConfig::strict("https://app.wmos.local", 32768);
+    if sandbox.allow_network
+        || sandbox.allow_fs
+        || !sandbox.can_access_origin("https://app.wmos.local")
+        || sandbox.can_access_origin("https://untrusted.example")
+        || !sandbox.allows_allocation(16384)
+        || sandbox.allows_allocation(65536)
+    {
+        return false;
+    }
+
+    true
+}
