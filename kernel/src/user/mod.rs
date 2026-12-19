@@ -7,6 +7,7 @@ pub mod js;
 pub mod linux_abi_ext;
 pub mod linux_abi_v2;
 pub mod linux_ext;
+pub mod llm;
 pub mod ml;
 pub mod proc;
 pub mod r3sched;

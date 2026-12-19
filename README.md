@@ -1,6 +1,6 @@
-# WMOS (`v52.0.0` Daily-Driver 4-App GUI + Linux ABI v2 + Hardening + CoW FS) — Dual-Arch Universal Commercial OS
+# WMOS (`v53.0.0` On-Device Q8_0 GGUF LLM + Compliant Agentic A11y + Silicon HAL) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析**）多核微内核**全形态融合商用操作系统**（内置升级版浏览器/影音播放器/文档编辑器、Linux ABI v2、安全加固与 CoW 文件系统、10 款 Ring-3 POSIX 核心工具、`266` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析**）多核微内核**全形态融合商用操作系统**（内置端侧纯整数 Q8_0 GGUF v3 LLM 引擎、透明可审计 Agentic 无障碍协议、硅片 GTT/S3/USB4/AppNap HAL、日常主力 GUI 升级、Linux ABI v2、安全加固与 CoW 文件系统，`269` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -23,13 +23,20 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v52.0.0` 日常主力桌面应用升级、Linux ABI v2、安全加固与 CoW 文件系统）
+## 核心特性（`v53.0.0` 端侧 Q8_0 GGUF LLM、合规 Agentic 无障碍协议与硅片/电源 HAL）
 
-- **日常主力 GUI 应用升级与键盘/滚轮路由修复（`v52.0.0` 新增，`dailyapps`）**：
+- **端侧纯整数 Q8_0 GGUF v3 LLM 引擎（`v53.0.0` 新增，`user/llm.rs`、`llm`）**：
+  - 零浮点实现 `parse_gguf_v3`/`build_gguf_v3`（含畸形包与对齐边界检查）、34 字节 Q8_0 量化与 `dot_q8_i16`、整数 `rmsnorm_q15`、256 项 Q15 查表 `apply_rope_q15`、持久化 KV-cache 分组查询注意力（GQA）、`SwiGluFfn`、字节回退 + BPE 分词器、`sample_greedy`/`sample_top_k` 及语义余弦相似度 `cosine_sim_q15`。
+- **合规 Agentic 无障碍协议（`v53.0.0` 新增，`sandbox/agent_a11y.rs`、`agenta11y`）**：
+  - 强制 `IS_AUTOMATED_INVARIANT = true`（拒绝伪造 `is_automated = false`）、显式 TCC 作用域授权 `ConsentGrant`（缺权/撤销/过期 fail-closed）、变更前 SHA-256 校验快照（覆盖 `A11yTree` 与文件映射，支持一键回滚）及防篡改 SHA-256 审计哈希链。
+- **硅片驱动与移动电源 HAL（`v53.0.0` 新增，`drivers/silicon_hal.rs`、`siliconhal`）**：
+  - 集成 4 KiB 粒度 GTT/TTM VRAM aperture 分配与 fence 延迟回收、SHA-256 校验 ACPI S3 挂起/恢复上下文、`0..=6` 级 USB4/TB4 路由树与 `40_000 Mbps` 隧道带宽热拔出管理、Q8 多点触控捏合缩放/惯性阻尼以及后台 App-Nap 墓碑冻结与 IPC 唤醒解冻。
+
+- **日常主力 GUI 应用升级与键盘/滚轮路由修复（`v52.0.0`，`dailyapps`）**：
   - **浏览器升级（`gfx/browser.rs`）**：智能地址栏（Omnibox）、页内查找（`Ctrl+F`）、书签（`Ctrl+D`）、下载管理与标签/刷新快捷键（`Ctrl+L`/`Ctrl+T`/`Ctrl+W`/`Ctrl+R`），修复激活窗口按快捷键误抢焦点到终端的问题。
   - **影音播放器升级（`gfx/player.rs`）**：倍速控制（`[`/`]`）、SRT 字幕开关（`C`）、播放模式/随机循环（`L`）、音量与静音（`Up`/`Down`/`M`）、快进快退与切歌（`Left`/`Right`/`N`/`P`/`Space`），修复从 Dock 或命令打开后键盘事件被拦截到终端的问题。
   - **文档编辑器升级（`gfx/apps.rs`）**：光标编辑、Markdown 预览、查找、撤销/重做、剪贴板、PDF 导出与 `desktop.rs` 鼠标滚轮滚动接入（`NotepadApp::scroll_by`）。
-- **Linux ABI v2、Ring-3 POSIX 核心工具、安全加固与 CoW 文件系统（`v52.0.0` 新增）**：
+- **Linux ABI v2、Ring-3 POSIX 核心工具、安全加固与 CoW 文件系统（`v52.0.0`）**：
   - **Linux ABI v2 与 10 工具 Ring-3 POSIX 套件（`user/linux_abi_v2.rs`、`user/oss_unix_utils.c`、`abiv2`/`unixutils`）**：支持 `io_uring`、Netlink、作业控制（`setsid`/`setpgid`/`tcsetpgrp`/`SIGTSTP`/`SIGCONT`）、扩展属性 `xattr`、`dlopen`/`dlsym`/Variant-II TLS 重定位；交叉编译 `/disk/bin/oss_unix_utils.elf`（`WMOS_UNIX_UTILS_PASS tools=10 failed=0`）。
   - **安全加固与写时拷贝文件系统（`sandbox/hardening.rs`、`fs/cowfs.rs`、`hardening`/`cowfs`）**：强制安全门控（配额/命名空间/seccomp-bpf）、zRAM 压缩交换池、TPM 2.0 PCR 封印 FDE、`dm-verity` Merkle 校验树、多核 RCU 延迟回收，以及 O(1) 零拷贝克隆、快照回滚、双槽原子超级块与静默位翻转校验的 CoW 文件系统。
 

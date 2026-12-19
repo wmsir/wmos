@@ -18,6 +18,22 @@
 
 ---
 
+## [v53.0.0] - 2026-12-20 (On-Device Q8_0 GGUF v3 LLM Engine, Compliant Agentic A11y OS & Bare-Metal Silicon/Power HAL)
+
+- **变更类型**：`feat` / `user` / `sandbox` / `drivers` / `ci` / `docs`
+- **改动文件**：
+  - H6-7 / H6-8 交付（均新增）：`kernel/src/user/llm.rs`、`kernel/src/sandbox/agent_a11y.rs`、`kernel/src/drivers/silicon_hal.rs`
+  - 模块注册、开机自检、3 条新 Shell 命令（`llm`/`agenta11y`/`siliconhal`，总计 `269` 条命令，`sw_vers` `53.0.0` / `26M5300`）与全栈版本号同步：`kernel/src/{user/mod,sandbox/mod,drivers/mod,main,shell,installer,arch/crash,arch/syscall,drivers/virtio_gpu,fs/procfs,gfx/apps,gfx/browser,gfx/codec,gfx/desktop,gfx/kiosk,gfx/plugin,net/httpd,net/superdev,ota/ab,pkg/mod}.rs`、`kernel-aarch64/src/{main,vfs,apps_ui}.rs`、`scripts/{build-images,verify-qemu}.sh`、`docs/{DESIGN,CHANGELOG}.md`、`README.md`
+- **变更摘要**：
+  - **端侧纯整数 Q8_0 GGUF v3 LLM 引擎（`user/llm.rs`、`llm`）**：零浮点实现 `parse_gguf_v3`/`build_gguf_v3` 容器解析与边界防御、34 字节 Q8_0 块量化与 `dot_q8_i16`、整数平方根与 `rmsnorm_q15`、256 项 Q15 `apply_rope_q15`、持久化 `KvCache` 的 `GroupedQueryAttention`、`SwiGluFfn`、字节回退 + BPE 分词器、`sample_greedy`/`sample_top_k` 与 `cosine_sim_q15` 语义排序；`llm_selftest()` 校验畸形 GGUF 拒绝与 6 步 KV 缓存逐位一致。
+  - **透明可审计 Agentic 无障碍协议（`sandbox/agent_a11y.rs`、`agenta11y`）**：强制 `IS_AUTOMATED_INVARIANT = true`（拒绝伪造 `is_automated = false`）、显式 TCC 授权 `ConsentGrant`（缺权/撤销/过期均 fail-closed 返回 `TCC_CONSENT_DENIED`）、变更前 SHA-256 校验快照与一键回滚（覆盖 `A11yTree` 与文件映射）及防篡改 SHA-256 哈希链审计。
+  - **裸机硅片驱动与移动电源 HAL（`drivers/silicon_hal.rs`、`siliconhal`）**：交付 4 KiB 粒度 `GttVramAllocator`（Intel/AMD/VirtIO fence 延迟回收）、SHA-256 校验 `S3SleepManager`（ACPI S3 挂起/恢复上下文）、深度 `0..=6` / `40_000 Mbps` `Usb4Topology` 路由与最深优先热拔出回收、`TouchGestureTracker`（Q8 捏合缩放/惯性阻尼）及 `AppNapManager`（墓碑冻结与 IPC 唤醒解冻）。
+  - **开机自检与校验契约**：`kmain()` 在 `h6_v52` 之后执行三项自检并输出 `[wmos] h6_v53 selftest ok llm_q8=ok agent_a11y=ok silicon_hal=ok`；`scripts/verify-qemu.sh` 在 UEFI Boot #1 增发 `llm`/`agenta11y`/`siliconhal` 并断言全部 4 条 `v53.0.0` 标记。
+- **验证结果**：
+  - 本地 `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`（`CARGO_TARGET_DIR='C:\Temp\wmos_v53_int'`）：**`X64_RC=0 X64_WARN=0`**（0 errors, 0 warnings）；`SH_CR_TOTAL=0`（`build-images.sh`/`verify-qemu.sh` 均为纯 LF）；`scripts/verify-qemu.sh` 全部 9 段内嵌 Python heredoc `compile()` 通过（`ALL_PY_BLOCKS_OK=9`）；`python tools/wmos_redteam_audit.py audit --repo .`：**`OVERALL VERDICT: PASS`**（197 个 Rust 文件 / 182,146 行，`f32/f64=0`、`Forbidden markers=0`、`Production leaks=0`、`15/15` 解析器通过）；CI 8 阶段双架构运行待推送触发。
+
+---
+
 ## [v52.0.0] - 2026-12-20 (Daily-Driver 4-App GUI Upgrade, Active-Window Keyboard/Wheel Routing Fixes, Linux ABI v2, Security Hardening, CoW FS & 10-Tool POSIX Suite)
 
 - **变更类型**：`feat` / `fix` / `user` / `sandbox` / `fs` / `gfx` / `ci` / `docs`

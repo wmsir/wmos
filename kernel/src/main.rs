@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v52.0.0)");
+    serial_println!("[wmos] boot ok (v53.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -380,13 +380,29 @@ pub extern "C" fn kmain() -> ! {
     );
     assert!(
         abi_v2_ok && hardening_ok && cowfs_ok && daily_apps_ok,
-        "v52.0.0 subsystem selftest failed (abi_v2={} hardening={} cowfs={} notepad={} player={} browser={})",
+        "h6_v52 subsystem selftest failed (abi_v2={} hardening={} cowfs={} notepad={} player={} browser={})",
         abi_v2_ok,
         hardening_ok,
         cowfs_ok,
         notepad_ok,
         player_ok,
         browser_ok
+    );
+    let llm_ok = user::llm::llm_selftest();
+    let agent_a11y_ok = sandbox::agent_a11y::agent_a11y_selftest();
+    let silicon_hal_ok = drivers::silicon_hal::silicon_hal_selftest();
+    serial_println!(
+        "[wmos] h6_v53 selftest ok llm_q8={} agent_a11y={} silicon_hal={}",
+        if llm_ok { "ok" } else { "fail" },
+        if agent_a11y_ok { "ok" } else { "fail" },
+        if silicon_hal_ok { "ok" } else { "fail" }
+    );
+    assert!(
+        llm_ok && agent_a11y_ok && silicon_hal_ok,
+        "v53.0.0 subsystem selftest failed (llm_q8={} agent_a11y={} silicon_hal={})",
+        llm_ok,
+        agent_a11y_ok,
+        silicon_hal_ok
     );
 
     let pci_cnt = drivers::pci::init();

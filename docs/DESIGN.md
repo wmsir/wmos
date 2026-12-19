@@ -1,4 +1,4 @@
-# WMOS (`v52.0.0`) 系统设计与架构文档
+# WMOS (`v53.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` + 跨架构共享库 `wmos-core` / 里程碑 `v52.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**全形态融合商用操作系统**（在 `v51.0.0` 全链路深度热路径与 ARM64 硬件 MMU 基础上，合入 **日常主力 4 应用 GUI 体验升级与焦点/滚轮修复、Linux ABI v2、10 工具 Ring-3 POSIX 核心套件、安全加固模块及 CoW 文件系统**，内置 `266` 条 Shell 命令）。
+**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` + 跨架构共享库 `wmos-core` / 里程碑 `v53.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**全形态融合商用操作系统**（在 `v52.0.0` 日常主力应用升级、Linux ABI v2、安全加固与 CoW 文件系统基础上，合入 **端侧纯整数 Q8_0 GGUF v3 Transformer LLM 引擎、透明可审计 Agentic 无障碍协议与裸机硅片/电源 HAL**，内置 `269` 条 Shell 命令）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -1086,6 +1086,12 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **安全加固子系统（[sandbox/hardening.rs](../kernel/src/sandbox/hardening.rs)）**：提供 `MandatorySecurityGate`（资源配额、命名空间隔离与 seccomp-bpf 拒绝计数）、`ZramSwapPool` 压缩交换与位翻转校验、TPM 2.0 PCR 封印 FDE、`DmVerityTree` Merkle 校验树及 `RcuDomain` 多核延迟回收（`hardening`）。
 - **写时拷贝文件系统（[fs/cowfs.rs](../kernel/src/fs/cowfs.rs)）**：实现 O(1) 零拷贝 `clone_file`、块级 CoW 写隔离、快照创建与原子回滚、双槽 CRC-32 原子超级块翻转与静默位翻转检测 `scrub_and_detect_bitrot`（`cowfs`）。
 - **日常主力 GUI 应用升级与桌面输入路由修复（[gfx/apps.rs](../kernel/src/gfx/apps.rs), [gfx/player.rs](../kernel/src/gfx/player.rs), [gfx/browser.rs](../kernel/src/gfx/browser.rs), [gfx/desktop.rs](../kernel/src/gfx/desktop.rs)）**：升级 Browser（智能地址栏、页内查找、书签、下载与快捷键）、Media Player（倍速、SRT 字幕、模式循环、音量静音与曲目导航）与 Document Editor（光标编辑、Markdown 预览、查找、撤销/重做、剪贴板与 PDF 导出，`dailyapps`）；移除 `desktop.rs` 对激活 Browser (`vis[9]`) 与 Media Player (`vis[11]`) 的 `wants_keyboard()` 门控并在 `player.rs` 中移除已冗余的 `kbd_focused`/`set_kbd_focused`/`wants_keyboard`，以消除误抢焦点到终端，同时为 Document Editor (`idx 3`) 接入鼠标滚轮 `notepad.scroll_by(wheel)`；开机输出 `[wmos] h6_v52 selftest ok abi_v2=ok hardening=ok cowfs=ok daily_apps=ok`，Shell 命令增至 `266` 条，`sw_vers` 升至 `52.0.0` / `26M5200`。
+
+### 5.55 端侧 Q8_0 GGUF v3 LLM 引擎、合规 Agentic 无障碍协议与硅片/电源 HAL（`v53.0.0`）
+
+- **端侧纯整数 Q8_0 GGUF v3 Transformer LLM 引擎（[user/llm.rs](../kernel/src/user/llm.rs)）**：100% `#![no_std]` 零浮点实现严格边界校验的 `parse_gguf_v3` / `build_gguf_v3` 容器解析与构造器、34 字节 Q8_0 块量化（2B Q15 scale + 32 `i8` quants）与 `dot_q8_i16`、整数平方根 `isqrt_u64`/`isqrt_u128` 与 `rmsnorm_q15`、256 项 Q15 sin/cos 查表 `apply_rope_q15`、带持久化 `KvCache` 的 `GroupedQueryAttention`、`SwiGluFfn`（`silu_q15`/`swiglu_q15`）、字节回退 + BPE 合并分词器 `LlmTokenizer`、贪心与确定性 `sample_top_k` 采样及 `cosine_sim_q15` 语义相似度；`llm_selftest()` 验证 GGUF 畸形拒绝、6 步自回归 KV 缓存与无缓存逐位一致及语义排序（Shell 命令 `llm`）。
+- **透明、用户授权、可审计的 Agentic 无障碍协议（[sandbox/agent_a11y.rs](../kernel/src/sandbox/agent_a11y.rs)）**：强制三条不可违背不变量——① `IS_AUTOMATED_INVARIANT = true`（所有 `AgentUiEvent` 与 `AgentA11yAuditEntry` 标注 `is_automated = true`，拒绝伪造事件）；② 显式 TCC 授权 `ConsentGrant`（按 `agent_id`、`target_app`、`allowed_actions_mask` 与过期 tick 校验，缺失/撤销/越权统一返回 `Err("TCC_CONSENT_DENIED")`）；③ 变更前 SHA-256 校验 `PreActionSnapshot`（覆盖 `A11yTree` 与工作区文件映射，支持一键回滚）及防篡改 SHA-256 哈希链审计日志（`agent_a11y_selftest()`，Shell 命令 `agenta11y`）。
+- **裸机硅片驱动与移动电源 HAL（[drivers/silicon_hal.rs](../kernel/src/drivers/silicon_hal.rs)）**：包含 4 个纯整数 `#![no_std]` 硬件抽象子系统——`GttVramAllocator`（4 KiB 粒度 Intel Gen9-Xe / AMD RDNA / VirtIO Virgl GTT/TTM aperture 分配与基于 fence 的延迟回收）、`S3SleepManager`（ACPI S3 挂起/恢复上下文保存与 SHA-256 校验，覆盖 PCI/LAPIC/GOP/NIC/xHCI）、`Usb4Topology`（USB4/Thunderbolt 4 深度 `0..=6` 路由树、`40_000 Mbps` 隧道带宽预算与最深优先热拔出回收）以及 `TouchGestureTracker` / `AppNapManager`（Q8 双指捏合缩放/惯性滑动阻尼与后台进程墓碑冻结及 IPC 唤醒解冻）；开机输出 `[wmos] h6_v53 selftest ok llm_q8=ok agent_a11y=ok silicon_hal=ok`，Shell 命令增至 `269` 条，`sw_vers` 升至 `53.0.0` / `26M5300`（`siliconhal`）。
 
 ---
 

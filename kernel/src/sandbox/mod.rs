@@ -1,3 +1,4 @@
+pub mod agent_a11y;
 pub mod agent_os;
 pub mod cgroup;
 pub mod hardening;

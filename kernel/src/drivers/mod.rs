@@ -23,6 +23,7 @@ pub mod pci;
 pub mod ps2;
 pub mod rtl8139;
 pub mod rtl8169;
+pub mod silicon_hal;
 pub mod tpm2;
 pub mod tts;
 pub mod uvc_cam;
