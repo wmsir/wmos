@@ -1085,6 +1085,12 @@ pub fn ext4_info() -> Option<Ext4Info> {
     guard.inner_mut().as_ref().map(Ext4Volume::info)
 }
 
+/// Returns JBD2 journal audit info for the mounted `/ext4/` filesystem.
+pub fn ext4_journal_info() -> Option<ext4::Ext4JournalInfo> {
+    let mut guard = IrqGuard::acquire(&EXT4FS);
+    guard.inner_mut().as_ref().map(Ext4Volume::journal_info)
+}
+
 /// Lists all root entries in the mounted `/ext4/` filesystem prefixed with `ext4/`.
 pub fn list_ext4() -> Vec<FileEntry> {
     let mut guard = IrqGuard::acquire(&EXT4FS);

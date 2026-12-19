@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v38.0.0)");
+    serial_println!("[wmos] boot ok (v39.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -300,13 +300,19 @@ pub extern "C" fn kmain() -> ! {
     }
     if let Some(gpu) = drivers::virtio_gpu::init() {
         serial_println!(
-            "[wmos] virtio-gpu ok scanout={}x{} res_id={} flush={}",
+            "[wmos] virtio-gpu ok scanout={}x{} surf={}x{} res_id={} cursor={} virgl3d={} flush={}",
             gpu.scanout_w,
             gpu.scanout_h,
+            gpu.surf_w,
+            gpu.surf_h,
             gpu.resource_id,
+            if gpu.cursor_ok { "ok" } else { "none" },
+            gpu.virgl_3d,
             if gpu.flush_ok { "ok" } else { "err" }
         );
     }
+    let _ = drivers::wifi::mac_handshake_selftest();
+    ota::ab::load_from_disk();
     let pwr_st = arch::power::status();
     serial_println!(
         "[wmos] power ok profile={} ac={} bat={}% mhz={} dts={} hwp={}",

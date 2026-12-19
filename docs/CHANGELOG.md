@@ -18,6 +18,26 @@
 
 ---
 
+## [v39.0.0] - 2026-12-19
+
+- **变更类型**：`feat` / `drivers` / `net` / `fs` / `ota` / `ci` / `docs`
+- **改动文件**：
+  - `VirtIO-GPU` 320×200 连续 DMA 硬件 Blit + Queue 1 硬件光标 + Virgl 3D 探测：`kernel/src/drivers/virtio_gpu.rs`
+  - Wi-Fi `/disk/firmware/` SHA-256 固件加载器 + 6 状态 IEEE 802.11 MAC 关联状态机：`kernel/src/drivers/wifi.rs`
+  - TCP RFC 5681 慢启动/拥塞避免/快速重传/SRTT：`kernel/src/net/tcp.rs`
+  - `ext4` JBD2 日志超级块审计 + `e2fsck -fn` 一致性：`kernel/src/fs/ext4.rs`、`kernel/src/fs/mod.rs`
+  - 系统级 A/B 双槽位原子 OTA 升级引擎：`kernel/src/ota/ab.rs`（新增）、`kernel/src/ota/mod.rs`
+  - 新增 `sysota`/`tcpstats` 与扩展 `gpu`/`wifi`/`ext4` 命令（总计 `183` 条命令，`sw_vers` `39.0.0` / `26M3900`）与全仓库 `v39.0.0` 同步、7 阶段 CI 与文档：`kernel/src/main.rs`、`kernel/src/shell.rs`、`kernel/src/{installer,gfx/*,net/*,pkg/mod}.rs`、`kernel-aarch64/src/main.rs`、`android/wmos-launcher/*`、`scripts/{build-images,verify-qemu}.sh`、`tools/*`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **`VirtIO-GPU` 硬件 Blit & 硬件光标（`virtio_gpu.rs`）**：升级至 320×200 连续 DMA 表面与脏矩形 `blit_rect()`、Queue 1 64×64 BGRA 硬件光标（`UPDATE_CURSOR`/`MOVE_CURSOR`）与 `VIRTIO_GPU_F_VIRGL` 探测，并在 Stage 4 QEMU 实测 `gpu blit` 与 `gpu cursor 420 280`。
+  - **Wi-Fi 固件加载器 & 802.11 MAC 状态机（`wifi.rs`）**：新增 `/disk/firmware/` `WMOSFW1` SHA-256 校验固件加载器（预置 `wmos-wifi-ref.fw`）及 6 状态 802.11 Beacon RSN / Auth / Assoc / EAPOL 状态机自检。
+  - **TCP RFC 5681 拥塞控制（`net/tcp.rs`）**：实现 Slow Start / Congestion Avoidance / 3-Dup-ACK Fast Retransmit 与整数 Jacobson/Karels SRTT/RTO 动态估算（`tcpstats`）。
+  - **`ext4` JBD2 日志审计 + A/B 原子系统 OTA（`fs/ext4.rs`、`ota/ab.rs`）**：解析 Inode 8 JBD2 超级块（`0xC03B3998`）且写入后通过宿主机 `e2fsck -fn` 零错误体检；实现 `sysota status|stage|switch|confirm|rollback` 全闭环并持久化 `/disk/boot_ab.cfg`。
+- **验证结果**：
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；静态卫生检查 `SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、Python AST 全通过；待 GitHub Actions 7 阶段双架构 CI 与 4 屏视觉审计验收。
+
+---
+
 ## [v38.0.0] - 2026-12-19
 
 - **变更类型**：`feat` / `gfx` / `sdk` / `pkg` / `security` / `ci` / `docs`

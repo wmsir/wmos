@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-WMOS v38.0.0 Zero-Knowledge End-to-End Encrypted Cloud Sync Server (stdlib-only).
+WMOS v39.0.0 Zero-Knowledge End-to-End Encrypted Cloud Sync Server (stdlib-only).
 
 Stores opaque RFC 8439 ChaCha20-Poly1305 ciphertext envelopes (`WMOS-CLOUD1:<hex>`)
 uploaded by WMOS `cloud push` and serves them back to `cloud pull`. The server NEVER
@@ -75,14 +75,14 @@ def make_handler(vault_dir: pathlib.Path):
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="WMOS v38.0.0 Zero-Knowledge E2EE Cloud Sync Server")
+    parser = argparse.ArgumentParser(description="WMOS v39.0.0 Zero-Knowledge E2EE Cloud Sync Server")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=18090)
     parser.add_argument("--data-dir", default="./wmos-cloud-vault")
     args = parser.parse_args()
 
     srv = HTTPServer((args.host, args.port), make_handler(pathlib.Path(args.data_dir)))
-    print(f"WMOS v38.0.0 Zero-Knowledge Cloud Sync Server listening on http://{args.host}:{args.port} (vault={args.data_dir})", flush=True)
+    print(f"WMOS v39.0.0 Zero-Knowledge Cloud Sync Server listening on http://{args.host}:{args.port} (vault={args.data_dir})", flush=True)
     srv.serve_forever()
 
 

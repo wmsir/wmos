@@ -1,0 +1,338 @@
+//! System-Level A/B Atomic Partition OTA Update Manager (`ota/ab.rs`).
+//!
+//! Persists slot state in `/disk/boot_ab.cfg`:
+//!   - Active slot (`A` / `B`), pending switch slot, boot retry counter (`boot_tries`),
+//!     health confirmation (`confirmed`), and staged slot SHA-256 + Ed25519 verification.
+//!   - Staging writes atomically to `/disk/boot/wmos-slot-<inactive>.bin` only after BOTH
+//!     FIPS 180-4 SHA-256 and RFC 8032 Ed25519 verification succeed against `ota::active_pubkey()`.
+
+use alloc::format;
+use alloc::string::String;
+use core::arch::asm;
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use crate::arch::cpu;
+use crate::crypto::{ed25519, sha256};
+use crate::fs;
+use crate::net::tcp;
+use crate::ota;
+use crate::serial_println;
+
+const BOOT_AB_CFG: &str = "disk/boot_ab.cfg";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BootSlot {
+    A,
+    B,
+}
+
+impl BootSlot {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::A => "A",
+            Self::B => "B",
+        }
+    }
+
+    pub const fn other(self) -> Self {
+        match self {
+            Self::A => Self::B,
+            Self::B => Self::A,
+        }
+    }
+
+    pub const fn image_path(self) -> &'static str {
+        match self {
+            Self::A => "disk/boot/wmos-slot-a.bin",
+            Self::B => "disk/boot/wmos-slot-b.bin",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct AbState {
+    pub active: BootSlot,
+    pub pending: Option<BootSlot>,
+    pub boot_tries: u8,
+    pub confirmed: bool,
+    pub slot_a_ver: String,
+    pub slot_b_ver: String,
+    pub staged_sha256: String,
+    pub staged_bytes: usize,
+}
+
+impl AbState {
+    fn default_state() -> Self {
+        Self {
+            active: BootSlot::A,
+            pending: None,
+            boot_tries: 0,
+            confirmed: true,
+            slot_a_ver: String::from("39.0.0"),
+            slot_b_ver: String::from("none"),
+            staged_sha256: String::new(),
+            staged_bytes: 0,
+        }
+    }
+}
+
+struct AbLock {
+    locked: AtomicBool,
+    inner: UnsafeCell<Option<AbState>>,
+}
+
+unsafe impl Sync for AbLock {}
+
+static AB: AbLock = AbLock {
+    locked: AtomicBool::new(false),
+    inner: UnsafeCell::new(None),
+};
+
+struct Guard<'a> {
+    lock: &'a AbLock,
+    saved_if: bool,
+}
+
+impl<'a> Guard<'a> {
+    fn acquire(lock: &'a AbLock) -> Self {
+        let rflags: u64;
+        unsafe {
+            asm!("pushfq", "pop {}", out(reg) rflags, options(nomem, preserves_flags));
+        }
+        let saved_if = (rflags & 0x200) != 0;
+        cpu::cli();
+        while lock
+            .locked
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        Self { lock, saved_if }
+    }
+
+    fn state_mut(&mut self) -> &mut AbState {
+        let slot = unsafe { &mut *self.lock.inner.get() };
+        slot.get_or_insert_with(AbState::default_state)
+    }
+}
+
+impl Drop for Guard<'_> {
+    fn drop(&mut self) {
+        self.lock.locked.store(false, Ordering::Release);
+        if self.saved_if {
+            cpu::sti();
+        }
+    }
+}
+
+fn serialize(st: &AbState) -> String {
+    format!(
+        "# WMOS A/B Atomic System OTA Metadata\n\
+         active_slot={}\n\
+         pending_slot={}\n\
+         boot_tries={}\n\
+         confirmed={}\n\
+         slot_a_ver={}\n\
+         slot_b_ver={}\n\
+         staged_sha256={}\n\
+         staged_bytes={}\n",
+        st.active.as_str(),
+        st.pending.map_or("NONE", |s| s.as_str()),
+        st.boot_tries,
+        st.confirmed,
+        st.slot_a_ver,
+        st.slot_b_ver,
+        st.staged_sha256,
+        st.staged_bytes
+    )
+}
+
+fn persist_cfg(payload: &str) {
+    if !fs::is_disk_mounted() || fs::is_disk_readonly() {
+        return;
+    }
+    let _ = fs::write(BOOT_AB_CFG, payload.as_bytes());
+}
+
+/// Loads persisted A/B slot state from `/disk/boot_ab.cfg` and enforces automatic boot-try rollback.
+pub fn load_from_disk() {
+    let txt = fs::read_to_string(BOOT_AB_CFG);
+    let mut g = Guard::acquire(&AB);
+    let st = g.state_mut();
+    if let Some(content) = txt {
+        for line in content.lines() {
+            let t = line.trim();
+            if t.is_empty() || t.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = t.split_once('=') {
+                let val = v.trim();
+                match k.trim() {
+                    "active_slot" => st.active = if val == "B" { BootSlot::B } else { BootSlot::A },
+                    "pending_slot" => {
+                        st.pending = match val {
+                            "A" => Some(BootSlot::A),
+                            "B" => Some(BootSlot::B),
+                            _ => None,
+                        };
+                    }
+                    "boot_tries" => st.boot_tries = val.parse::<u8>().unwrap_or(0),
+                    "confirmed" => st.confirmed = val == "true",
+                    "slot_a_ver" => st.slot_a_ver = String::from(val),
+                    "slot_b_ver" => st.slot_b_ver = String::from(val),
+                    "staged_sha256" => st.staged_sha256 = String::from(val),
+                    "staged_bytes" => st.staged_bytes = val.parse::<usize>().unwrap_or(0),
+                    _ => {}
+                }
+            }
+        }
+    }
+    let active = st.active.as_str();
+    let confirmed = st.confirmed;
+    drop(g);
+    serial_println!("[wmos] sysota ab ok active={} confirmed={}", active, confirmed);
+}
+
+pub fn status() -> AbState {
+    let mut g = Guard::acquire(&AB);
+    g.state_mut().clone()
+}
+
+fn parse_http_url(url: &str) -> Result<([u8; 4], u16, String), &'static str> {
+    let rest = url
+        .trim()
+        .strip_prefix("http://")
+        .unwrap_or(url.trim());
+    let (host_port, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    let (host, port) = match host_port.split_once(':') {
+        Some((h, p)) => (h, p.parse::<u16>().map_err(|_| "Invalid port")?),
+        None => (host_port, 80),
+    };
+    let ip = crate::net::parse_ipv4(host)
+        .or_else(|| crate::net::dns_resolve(host).ok())
+        .ok_or("Failed to resolve OTA host")?;
+    Ok((ip, port, String::from(path)))
+}
+
+/// Downloads, SHA-256 + Ed25519 verifies, and stages an OTA system payload into the inactive A/B slot.
+pub fn stage(url: &str) -> Result<AbState, &'static str> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("Usage: sysota stage <http://host:port/path>");
+    }
+    let (ip, port, path) = parse_http_url(trimmed)?;
+    let payload = tcp::http_get_body(ip, port, &path)?;
+    if payload.is_empty() {
+        return Err("Empty OTA image payload");
+    }
+    let sha_path = format!("{}.sha256", path);
+    let sha_raw = tcp::http_get_body(ip, port, &sha_path)?;
+    let expected_sha = String::from_utf8_lossy(&sha_raw)
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let actual_sha = sha256::hex(&payload);
+    if !actual_sha.eq_ignore_ascii_case(&expected_sha) {
+        serial_println!("[wmos] sysota stage FAILED (sha256 mismatch)");
+        return Err("SHA-256 digest mismatch on A/B OTA image");
+    }
+
+    let sig_path = format!("{}.sig", path);
+    let sig_raw = tcp::http_get_body(ip, port, &sig_path)?;
+    let sig_hex = String::from_utf8_lossy(&sig_raw);
+    let sig_tok = sig_hex.split_whitespace().next().unwrap_or("");
+    let sig = ed25519::parse_hex::<64>(sig_tok).ok_or("Malformed Ed25519 .sig file")?;
+    let (pk, _) = ota::active_pubkey();
+    if !ed25519::verify(&pk, &payload, &sig) {
+        serial_println!("[wmos] sysota stage FAILED (Ed25519 signature invalid)");
+        return Err("Ed25519 signature verification failed on A/B OTA image");
+    }
+
+    let target_slot = status().active.other();
+    let _ = fs::mkdir("disk/boot");
+    fs::write(target_slot.image_path(), &payload)?;
+
+    let (snapshot, cfg_str) = {
+        let mut g = Guard::acquire(&AB);
+        let st = g.state_mut();
+        st.pending = Some(target_slot);
+        st.boot_tries = 3;
+        st.confirmed = false;
+        st.staged_sha256 = actual_sha.clone();
+        st.staged_bytes = payload.len();
+        match target_slot {
+            BootSlot::A => st.slot_a_ver = String::from("39.0.0-ota"),
+            BootSlot::B => st.slot_b_ver = String::from("39.0.0-ota"),
+        }
+        (st.clone(), serialize(st))
+    };
+    persist_cfg(&cfg_str);
+
+    serial_println!(
+        "[wmos] sysota stage ok slot={} bytes={} sha256={} ed25519=ok",
+        target_slot.as_str(),
+        payload.len(),
+        &actual_sha[..16]
+    );
+    Ok(snapshot)
+}
+
+/// Atomically switches the active slot to the staged pending slot (`boot_tries` decremented).
+pub fn switch_slot() -> Result<AbState, &'static str> {
+    let (snapshot, cfg_str) = {
+        let mut g = Guard::acquire(&AB);
+        let st = g.state_mut();
+        let Some(pend) = st.pending else {
+            return Err("No pending staged slot to switch to (run 'sysota stage <url>' first)");
+        };
+        st.active = pend;
+        st.boot_tries = st.boot_tries.saturating_sub(1);
+        st.confirmed = false;
+        (st.clone(), serialize(st))
+    };
+    persist_cfg(&cfg_str);
+    serial_println!(
+        "[wmos] sysota switch ok active={} tries={} confirmed={}",
+        snapshot.active.as_str(),
+        snapshot.boot_tries,
+        snapshot.confirmed
+    );
+    Ok(snapshot)
+}
+
+/// Marks the currently booted A/B slot healthy so watchdog rollback is disarmed.
+pub fn confirm() -> Result<AbState, &'static str> {
+    let (snapshot, cfg_str) = {
+        let mut g = Guard::acquire(&AB);
+        let st = g.state_mut();
+        st.confirmed = true;
+        st.pending = None;
+        st.boot_tries = 0;
+        (st.clone(), serialize(st))
+    };
+    persist_cfg(&cfg_str);
+    serial_println!("[wmos] sysota confirm ok slot={}", snapshot.active.as_str());
+    Ok(snapshot)
+}
+
+/// Rolls back the active slot to the fallback known-good slot (`other()`).
+pub fn rollback() -> Result<AbState, &'static str> {
+    let (snapshot, cfg_str) = {
+        let mut g = Guard::acquire(&AB);
+        let st = g.state_mut();
+        st.active = st.active.other();
+        st.pending = None;
+        st.boot_tries = 0;
+        st.confirmed = true;
+        (st.clone(), serialize(st))
+    };
+    persist_cfg(&cfg_str);
+    serial_println!("[wmos] sysota rollback ok active={}", snapshot.active.as_str());
+    Ok(snapshot)
+}

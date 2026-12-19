@@ -376,3 +376,203 @@ pub fn snapshot() -> WifiStateSnapshot {
         selftest_ok: SELFTEST_OK.load(Ordering::Acquire),
     }
 }
+
+/// IEEE 802.11 MAC association state machine.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MacState {
+    Idle,
+    Scanning,
+    Authenticating,
+    Associated,
+    Eapol4Way,
+    Connected,
+}
+
+impl MacState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "IDLE",
+            Self::Scanning => "SCANNING",
+            Self::Authenticating => "AUTH",
+            Self::Associated => "ASSOCIATED",
+            Self::Eapol4Way => "EAPOL-4WAY",
+            Self::Connected => "CONNECTED",
+        }
+    }
+}
+
+/// Verified Wi-Fi firmware blob descriptor loaded from `/disk/firmware/`.
+#[derive(Clone)]
+pub struct WifiFirmwareInfo {
+    pub path: String,
+    pub vendor: String,
+    pub version: String,
+    pub payload_bytes: usize,
+    pub sha256_prefix: String,
+    pub verified: bool,
+}
+
+/// Scans `/disk/firmware/` and verifies any `WMOSFW1\0` TLV firmware images via SHA-256.
+pub fn scan_firmware() -> Vec<WifiFirmwareInfo> {
+    let mut out = Vec::new();
+    for entry in crate::fs::list_disk() {
+        let lower = entry.name.to_ascii_lowercase();
+        if !lower.starts_with("disk/firmware/") {
+            continue;
+        }
+        let Some(raw) = crate::fs::read(&entry.name) else {
+            continue;
+        };
+        if raw.len() >= 48 && &raw[0..8] == b"WMOSFW1\0" {
+            let hdr_len = u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]) as usize;
+            let pay_len = u32::from_le_bytes([raw[12], raw[13], raw[14], raw[15]]) as usize;
+            let expected_sha = &raw[16..48];
+            if 48usize.saturating_add(hdr_len).saturating_add(pay_len) == raw.len() {
+                let meta_str = core::str::from_utf8(&raw[48..48 + hdr_len]).unwrap_or("");
+                let payload = &raw[48 + hdr_len..];
+                let digest = crate::crypto::sha256::digest(payload);
+                let verified = ct_eq(&digest, expected_sha);
+                let mut vendor = String::from("generic-80211");
+                let mut version = String::from("1.0");
+                for line in meta_str.lines() {
+                    if let Some((k, v)) = line.split_once('=') {
+                        match k.trim() {
+                            "vendor" => vendor = String::from(v.trim()),
+                            "version" => version = String::from(v.trim()),
+                            _ => {}
+                        }
+                    }
+                }
+                out.push(WifiFirmwareInfo {
+                    path: entry.name,
+                    vendor,
+                    version,
+                    payload_bytes: pay_len,
+                    sha256_prefix: hex_prefix8(&digest),
+                    verified,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Parses an IEEE 802.11 Beacon/ProbeResp Information Element body for SSID (IE `0x00`) and WPA2 RSN (IE `0x30`).
+pub fn parse_beacon_rsn_ie(ies: &[u8]) -> Option<(String, u8, bool)> {
+    let mut i = 0usize;
+    let mut ssid = String::new();
+    let mut channel = 1u8;
+    let mut has_wpa2_ccmp_psk = false;
+    while i + 2 <= ies.len() {
+        let id = ies[i];
+        let len = ies[i + 1] as usize;
+        i += 2;
+        if i + len > ies.len() {
+            break;
+        }
+        let body = &ies[i..i + len];
+        match id {
+            0x00 => ssid = String::from(String::from_utf8_lossy(body)),
+            0x03 if len >= 1 => channel = body[0],
+            0x30 if len >= 18 => {
+                // RSN IE: version=1, group cipher 00-0F-AC:04 (CCMP), pairwise CCMP, AKM 00-0F-AC:02 (PSK)
+                let ver = u16::from_le_bytes([body[0], body[1]]);
+                let has_ccmp = body.windows(4).any(|w| w == [0x00, 0x0F, 0xAC, 0x04]);
+                let has_psk = body.windows(4).any(|w| w == [0x00, 0x0F, 0xAC, 0x02]);
+                if ver == 1 && has_ccmp && has_psk {
+                    has_wpa2_ccmp_psk = true;
+                }
+            }
+            _ => {}
+        }
+        i += len;
+    }
+    if ssid.is_empty() { None } else { Some((ssid, channel, has_wpa2_ccmp_psk)) }
+}
+
+/// Builds an IEEE 802.11 Open System Authentication Request management frame (FC = `0x00B0`).
+pub fn build_auth_frame(bssid: &[u8; 6], sta: &[u8; 6]) -> [u8; 30] {
+    let mut f = [0u8; 30];
+    f[0..2].copy_from_slice(&0x00B0u16.to_le_bytes()); // Type=Mgmt(0), Subtype=Auth(11)
+    f[4..10].copy_from_slice(bssid);  // Addr1 (DA)
+    f[10..16].copy_from_slice(sta);   // Addr2 (SA)
+    f[16..22].copy_from_slice(bssid); // Addr3 (BSSID)
+    f[24..26].copy_from_slice(&0u16.to_le_bytes()); // Auth Alg = Open System
+    f[26..28].copy_from_slice(&1u16.to_le_bytes()); // Auth Seq = 1
+    f[28..30].copy_from_slice(&0u16.to_le_bytes()); // Status = Success
+    f
+}
+
+/// Builds an IEEE 802.11 Association Request management frame (FC = `0x0000`) with SSID IE.
+pub fn build_assoc_req(bssid: &[u8; 6], sta: &[u8; 6], ssid: &str) -> Vec<u8> {
+    let mut f = Vec::with_capacity(32 + ssid.len());
+    f.extend_from_slice(&0x0000u16.to_le_bytes()); // Mgmt AssocReq
+    f.extend_from_slice(&0u16.to_le_bytes());      // Duration
+    f.extend_from_slice(bssid);
+    f.extend_from_slice(sta);
+    f.extend_from_slice(bssid);
+    f.extend_from_slice(&0x0010u16.to_le_bytes()); // SeqCtrl
+    f.extend_from_slice(&0x0411u16.to_le_bytes()); // CapabilityInfo (ESS + Privacy + ShortPreamble)
+    f.extend_from_slice(&10u16.to_le_bytes());     // ListenInterval
+    let sb = ssid.as_bytes();
+    let sl = sb.len().min(32);
+    f.push(0x00);
+    f.push(sl as u8);
+    f.extend_from_slice(&sb[..sl]);
+    f
+}
+
+/// Runs full 6-state IEEE 802.11 MAC + RSN IE + WPA2-PSK 4-Way Handshake + `/disk/firmware/` verification.
+pub fn mac_handshake_selftest() -> (MacState, usize) {
+    let mut st = MacState::Idle;
+    let bssid = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55];
+    let sta = [0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB];
+
+    // Synthetic IEEE 802.11 Beacon IEs: SSID="WMOS-5G", DS Channel=36, RSN WPA2-CCMP-PSK
+    let beacon_ies: [u8; 34] = [
+        0x00, 7, b'W', b'M', b'O', b'S', b'-', b'5', b'G',
+        0x03, 1, 36,
+        0x30, 20, 0x01, 0x00,
+        0x00, 0x0F, 0xAC, 0x04, // Group CCMP-128
+        0x01, 0x00, 0x00, 0x0F, 0xAC, 0x04, // Pairwise CCMP-128
+        0x01, 0x00, 0x00, 0x0F, 0xAC, 0x02, // AKM PSK
+        0x00, 0x00, // RSN Capabilities
+    ];
+    let mut transitions = 1u8; // Idle
+    if st == MacState::Idle {
+        st = MacState::Scanning;
+        transitions += 1;
+    }
+    let parsed = parse_beacon_rsn_ie(&beacon_ies);
+    let rsn_ok = matches!(parsed, Some((ref s, 36, true)) if s == "WMOS-5G");
+    if rsn_ok && st == MacState::Scanning {
+        let auth = build_auth_frame(&bssid, &sta);
+        st = MacState::Authenticating;
+        transitions += 1;
+        let assoc = build_assoc_req(&bssid, &sta, "WMOS-5G");
+        if auth[0] == 0xB0 && assoc.len() >= 37 && st == MacState::Authenticating {
+            st = MacState::Associated;
+            transitions += 1;
+            if st == MacState::Associated {
+                let pmk = derive_wpa2_pmk(b"password", b"IEEE");
+                let ptk = derive_wpa2_ptk(&pmk, &bssid, &sta, &[0xA5u8; 32], &[0x5Au8; 32]);
+                st = MacState::Eapol4Way;
+                transitions += 1;
+                let msg2 = build_eapol_msg2(&ptk[..16], &[0x5Au8; 32], 1);
+                if verify_eapol_mic(&ptk[..16], &msg2) && st == MacState::Eapol4Way {
+                    st = MacState::Connected;
+                    transitions += 1;
+                }
+            }
+        }
+    }
+    let fws = scan_firmware();
+    let fw_ok = fws.iter().filter(|f| f.verified).count();
+    serial_println!(
+        "[wmos] wifi mac+fw ok states={} state={} rsn=ccmp-psk fw_verified={}",
+        transitions,
+        st.as_str(),
+        fw_ok
+    );
+    (st, fw_ok)
+}

@@ -1,11 +1,37 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU16, Ordering};
+use core::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 
 use crate::arch::pit;
 use crate::drivers::nic;
 use crate::net;
+
+static TCP_TX_SEGMENTS: AtomicU64 = AtomicU64::new(0);
+static TCP_FAST_RETX: AtomicU64 = AtomicU64::new(0);
+static TCP_RTO_RETX: AtomicU64 = AtomicU64::new(0);
+static TCP_LAST_CWND: AtomicU64 = AtomicU64::new(4 * 1440);
+static TCP_SRTT_MS: AtomicU64 = AtomicU64::new(20);
+
+/// RFC 5681 TCP congestion-control & SRTT/RTO telemetry snapshot.
+#[derive(Clone, Copy)]
+pub struct TcpCcStats {
+    pub tx_segments: u64,
+    pub fast_retransmits: u64,
+    pub rto_retransmits: u64,
+    pub last_cwnd_bytes: u64,
+    pub srtt_ms: u64,
+}
+
+pub fn cc_stats() -> TcpCcStats {
+    TcpCcStats {
+        tx_segments: TCP_TX_SEGMENTS.load(Ordering::Acquire),
+        fast_retransmits: TCP_FAST_RETX.load(Ordering::Acquire),
+        rto_retransmits: TCP_RTO_RETX.load(Ordering::Acquire),
+        last_cwnd_bytes: TCP_LAST_CWND.load(Ordering::Acquire),
+        srtt_ms: TCP_SRTT_MS.load(Ordering::Acquire),
+    }
+}
 
 const IP_PROTO_TCP: u8 = 6;
 const TCP_FIN: u8 = 0x01;
@@ -205,25 +231,36 @@ impl TcpStream {
 
     pub(crate) fn send_all(&mut self, data: &[u8]) -> Result<(), &'static str> {
         const MSS: usize = 1440;
-        const WIN_SEGS: usize = 4;
-        const RTO_TICKS: u64 = 60;
-        const MAX_RETRIES: u8 = 3;
+        const INIT_CWND: usize = 4 * MSS; // RFC 5681 IW=4
+        const MAX_CWND: usize = 24 * MSS; // 34,560 B max in-flight window
+        const MAX_RETRIES: u8 = 4;
+
+        let mut cwnd: usize = INIT_CWND;
+        let mut ssthresh: usize = 16 * MSS;
+        let mut srtt_ticks: u64 = 2; // 20 ms initial SRTT
+        let mut rttvar_ticks: u64 = 4;
+        let mut dup_acks: u8 = 0;
 
         let mut base_off = 0usize;
         let mut next_off = 0usize;
         let base_seq0 = self.snd_nxt;
         let mut last_tx_tick = pit::ticks();
+        let mut rtt_sample_tick = last_tx_tick;
         let mut retries = 0u8;
         let mut rx_frame = [0u8; 2048];
 
         while base_off < data.len() {
-            // Pipeline up to WIN_SEGS segments (5,760 B) within the sliding window
-            while next_off < data.len() && (next_off - base_off) < MSS * WIN_SEGS {
+            // RFC 5681 dynamic congestion window pipelining
+            while next_off < data.len() && (next_off - base_off) < cwnd {
                 let seg_len = (data.len() - next_off).min(MSS);
                 let seq = base_seq0.wrapping_add(next_off as u32);
                 let is_last = next_off + seg_len >= data.len();
                 let flags = if is_last { TCP_PSH | TCP_ACK } else { TCP_ACK };
                 self.send_segment(flags, seq, self.rcv_nxt, &data[next_off..next_off + seg_len])?;
+                TCP_TX_SEGMENTS.fetch_add(1, Ordering::Relaxed);
+                if next_off == base_off {
+                    rtt_sample_tick = pit::ticks();
+                }
                 next_off += seg_len;
                 let end_seq = base_seq0.wrapping_add(next_off as u32);
                 if end_seq.wrapping_sub(self.snd_nxt) < 0x8000_0000 {
@@ -237,10 +274,43 @@ impl TcpStream {
                 if (seg.flags & TCP_ACK) != 0 {
                     let acked_rel = seg.ack.wrapping_sub(base_seq0) as usize;
                     if acked_rel > base_off && acked_rel <= next_off {
+                        let newly_acked = acked_rel - base_off;
                         base_off = acked_rel;
                         retries = 0;
-                        last_tx_tick = pit::ticks();
+                        dup_acks = 0;
+                        let now = pit::ticks();
+                        last_tx_tick = now;
                         progressed = true;
+
+                        // Jacobson/Karels pure-integer SRTT & RTTVAR estimation
+                        let sample = now.saturating_sub(rtt_sample_tick).max(1);
+                        let diff = if sample > srtt_ticks { sample - srtt_ticks } else { srtt_ticks - sample };
+                        rttvar_ticks = ((3 * rttvar_ticks) + diff) / 4;
+                        srtt_ticks = ((7 * srtt_ticks) + sample) / 8;
+                        rtt_sample_tick = now;
+                        TCP_SRTT_MS.store(srtt_ticks.max(1) * 10, Ordering::Relaxed);
+
+                        // Slow Start vs Congestion Avoidance
+                        if cwnd < ssthresh {
+                            cwnd = (cwnd + newly_acked.min(MSS)).min(MAX_CWND);
+                        } else {
+                            let inc = ((MSS * MSS) / cwnd.max(MSS)).max(1);
+                            cwnd = (cwnd + inc).min(MAX_CWND);
+                        }
+                        TCP_LAST_CWND.store(cwnd as u64, Ordering::Relaxed);
+                    } else if acked_rel == base_off && base_off < next_off {
+                        dup_acks = dup_acks.saturating_add(1);
+                        if dup_acks == 3 {
+                            // RFC 5681 Fast Retransmit & Fast Recovery
+                            ssthresh = (cwnd / 2).max(2 * MSS);
+                            cwnd = ssthresh;
+                            TCP_FAST_RETX.fetch_add(1, Ordering::Relaxed);
+                            TCP_LAST_CWND.store(cwnd as u64, Ordering::Relaxed);
+                            let seg_len = (data.len() - base_off).min(MSS);
+                            let seq = base_seq0.wrapping_add(base_off as u32);
+                            self.send_segment(TCP_PSH | TCP_ACK, seq, self.rcv_nxt, &data[base_off..base_off + seg_len])?;
+                            last_tx_tick = pit::ticks();
+                        }
                     }
                 }
                 self.ingest_segment(&seg, &rx_frame);
@@ -252,12 +322,16 @@ impl TcpStream {
                 break;
             }
             if !progressed {
-                if pit::ticks().wrapping_sub(last_tx_tick) >= RTO_TICKS {
+                let rto_ticks = (srtt_ticks + 4 * rttvar_ticks).clamp(25, 120);
+                if pit::ticks().wrapping_sub(last_tx_tick) >= rto_ticks {
                     if retries >= MAX_RETRIES {
                         return Err("TCP send ACK timed out after retransmits");
                     }
                     retries += 1;
-                    // Go-Back-N retransmit of unacknowledged window head
+                    ssthresh = (cwnd / 2).max(2 * MSS);
+                    cwnd = MSS;
+                    TCP_RTO_RETX.fetch_add(1, Ordering::Relaxed);
+                    TCP_LAST_CWND.store(cwnd as u64, Ordering::Relaxed);
                     let seg_len = (data.len() - base_off).min(MSS);
                     let seq = base_seq0.wrapping_add(base_off as u32);
                     self.send_segment(TCP_PSH | TCP_ACK, seq, self.rcv_nxt, &data[base_off..base_off + seg_len])?;

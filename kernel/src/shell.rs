@@ -38,7 +38,7 @@ const MAX_INPUT_LEN: usize = 256;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 181] = [
+const COMMANDS: [&str; 183] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "calendar", "remind", "timer", "acpi",
     "power", "usb", "ext4", "gpu", "space", "backup", "sleep", "true", "false", "seq", "expr",
@@ -50,7 +50,7 @@ const COMMANDS: [&str; 181] = [
     "audio", "play", "media", "mediainfo", "codec", "mp3", "music", "cc", "gcc", "tcc", "make",
     "run", "lscpu", "smp", "sched", "ps", "top", "wdt", "disks", "lsblk", "blktest", "hwcheck",
     "install", "ifconfig", "ip", "ping", "telnet", "nslookup", "dns", "udp", "dhcp", "ipset",
-    "http", "https", "curl", "tls", "ca", "cloud", "mqtt", "modbus", "mcu", "iot", "ota", "fleet", "kiosk",
+    "http", "https", "curl", "tls", "ca", "cloud", "tcpstats", "mqtt", "modbus", "mcu", "iot", "ota", "sysota", "fleet", "kiosk",
     "license", "appliance", "snap", "sandbox", "httpd", "ui", "device", "defaults", "theme",
     "brew", "pkg", "installer", "trash", "wallpaper", "shortcut", "desktop", "apt", "apt-get",
     "dpkg", "hdiutil", "xdg-open", "gsettings", "feh", "osascript", "locale", "lang", "launchpad",
@@ -169,7 +169,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v38.0.0 Apple Unified Commercial OS: Video Stream + C99 Make + WebPKI + Super Device)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v39.0.0 Apple Unified Commercial OS: Video Stream + C99 Make + WebPKI + Super Device)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1558,13 +1558,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 38.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 39.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("38.0.0"), color::TERM_GREEN));
+                    out.push((String::from("39.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1575,8 +1575,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 38.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M3800"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 39.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M3900"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1717,6 +1717,8 @@ impl TerminalState {
                     "preempttest" => "preempttest - launch 2 CPU-bound Ring-3 workers under involuntary 20ms PIT hardware preemption",
                     "font" => "font [info|render <px> <text>] - inspect TrueType (.ttf) vector font engine & anti-aliased rasterizer",
                     "wapp" => "wapp [pack <id> <name> <perms> <bin> <out.wapp>|verify <file>|install <file>|run <id> [args]|list] - signed .wapp bundles",
+                    "sysota" => "sysota [status|stage <url>|switch|confirm|rollback] - A/B atomic system partition OTA manager",
+                    "tcpstats" => "tcpstats - show RFC 5681 TCP congestion window, SRTT & fast/RTO retransmit telemetry",
                     "mediainfo" | "ffprobe" => "mediainfo <path> - probe container, video/audio codec, resolution, fps & duration",
                     "codec" => "codec [list|install <id>|install-file <elf> <id>|pull <url> <id>|rm <id>] - manage Ring-3 codec plugins",
                     _ => "POSIX + macOS + Rust no_std microkernel shell; supports |, >, >>, ;, &&, $VAR, ~",
@@ -1731,7 +1733,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v38.0.0 x86_64 (Video Stream + C99 Make + WebPKI + Super Device)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v39.0.0 x86_64 (Video Stream + C99 Make + WebPKI + Super Device)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -2202,7 +2204,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v38.0.0 | Arch: x86_64 SMP (Chunked Video Stream + Multi-File C99 Make + WebPKI RSA/P-256 + Apple Unified)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v39.0.0 | Arch: x86_64 SMP (Chunked Video Stream + Multi-File C99 Make + WebPKI RSA/P-256 + Apple Unified)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2344,7 +2346,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v38.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v39.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2408,7 +2410,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v38.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v39.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -5601,7 +5603,7 @@ impl TerminalState {
                             .unwrap_or_else(|| String::from(default_dst));
                         let host = self.env.get("HOST").map(|s| s.as_str()).unwrap_or("wmos-mac");
                         let mut body = format!(
-                            "# WMOS v38.0.0 System Backup\nVERSION=38.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
+                            "# WMOS v39.0.0 System Backup\nVERSION=39.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
                             host,
                             i18n::current().code(),
                             self.active_theme.name()
@@ -5864,6 +5866,23 @@ impl TerminalState {
                             }
                         }
                     }
+                    "journal" => {
+                        if let Some(j) = fs::ext4_journal_info() {
+                            out.push((
+                                format!(
+                                    "ext4 JBD2 Journal: enabled={} ino={} magic={:#010x} blk={}B blocks={} seq={} clean={} fs_valid={}",
+                                    j.has_journal, j.journal_ino, j.magic, j.block_size, j.max_blocks, j.sequence, j.clean, j.fs_valid
+                                ),
+                                if j.clean { color::TERM_GREEN } else { color::TERM_AMBER },
+                            ));
+                            crate::serial_println!(
+                                "[wmos] ext4 journal ok magic={:#010x} ino={} seq={} blocks={} clean={}",
+                                j.magic, j.journal_ino, j.sequence, j.max_blocks, j.clean
+                            );
+                        } else {
+                            out.push((String::from("ext4: no Linux ext4 disk mounted"), color::TERM_AMBER));
+                        }
+                    }
                     _ => {
                         if let Some(info) = fs::ext4_info() {
                             let cnt = fs::list_ext4().len();
@@ -5942,14 +5961,42 @@ impl TerminalState {
                             if ok { color::TERM_GREEN } else { color::DOT_RED },
                         ));
                         crate::serial_println!("[wmos] virtio-gpu flush ok={}", ok);
+                    } else if sub == "blit" {
+                        match crate::drivers::virtio_gpu::blit_rect(0, 0, g.surf_w, g.surf_h, 0x0025_63EB) {
+                            Some(cnt) => {
+                                out.push((
+                                    format!("VirtIO-GPU HW Blit {}x{} res_id={} total_blits={}", g.surf_w, g.surf_h, g.resource_id, cnt),
+                                    color::TERM_GREEN,
+                                ));
+                                crate::serial_println!("[wmos] virtio-gpu blit ok w={} h={} blits={}", g.surf_w, g.surf_h, cnt);
+                            }
+                            None => {
+                                out.push((String::from("VirtIO-GPU HW Blit failed"), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    } else if sub == "cursor" {
+                        let cx = args.get(1).and_then(|s| s.parse::<u32>().ok()).unwrap_or(320);
+                        let cy = args.get(2).and_then(|s| s.parse::<u32>().ok()).unwrap_or(200);
+                        let ok = crate::drivers::virtio_gpu::move_cursor(cx, cy);
+                        out.push((
+                            format!("VirtIO-GPU HW Cursor move ({}, {}) -> {}", cx, cy, if ok { "OK" } else { "ERR" }),
+                            if ok { color::TERM_GREEN } else { color::DOT_RED },
+                        ));
+                        crate::serial_println!("[wmos] virtio-gpu cursor ok x={} y={} ok={}", cx, cy, ok);
                     } else {
                         out.push((
                             format!(
-                                "VirtIO-GPU 1.0 (0x1AF4:0x1050): scanout={}x{} | res_id={} | 2D flush={}",
+                                "VirtIO-GPU 1.0 (0x1AF4:0x1050): scanout={}x{} | surf={}x{} | res_id={} | cursor={} (moves={}) | virgl3d={} | blits={}",
                                 g.scanout_w,
                                 g.scanout_h,
+                                g.surf_w,
+                                g.surf_h,
                                 g.resource_id,
-                                if g.flush_ok { "ok" } else { "err" }
+                                if g.cursor_ok { "ok" } else { "none" },
+                                g.cursor_moves,
+                                g.virgl_3d,
+                                g.hw_blits
                             ),
                             color::TERM_GREEN,
                         ));
@@ -5968,6 +6015,24 @@ impl TerminalState {
                             out.push((String::from("Wi-Fi WPA2-PSK self-test FAILED"), color::DOT_RED));
                             return (out, false, ShellAction::None);
                         }
+                    }
+                    "mac" => {
+                        let (st, fw_cnt) = crate::drivers::wifi::mac_handshake_selftest();
+                        out.push((
+                            format!("IEEE 802.11 MAC 6-State Machine (Beacon RSN -> Auth -> Assoc -> EAPOL-4Way): state={} fw_verified={}", st.as_str(), fw_cnt),
+                            if st == crate::drivers::wifi::MacState::Connected { color::TERM_GREEN } else { color::DOT_RED },
+                        ));
+                    }
+                    "fw" => {
+                        let fws = crate::drivers::wifi::scan_firmware();
+                        out.push((format!("Wi-Fi Firmware Loader (/disk/firmware/, {} verified blobs):", fws.len()), color::TERM_CYAN));
+                        for fw in &fws {
+                            out.push((
+                                format!("  /{} vendor={} v{} {}B sha256={}... [{}]", fw.path, fw.vendor, fw.version, fw.payload_bytes, fw.sha256_prefix, if fw.verified { "OK" } else { "BAD" }),
+                                if fw.verified { color::TERM_GREEN } else { color::DOT_RED },
+                            ));
+                        }
+                        crate::serial_println!("[wmos] wifi fw count={}", fws.len());
                     }
                     "connect" => {
                         let (Some(ssid), Some(pass)) = (args.get(1), args.get(2)) else {
@@ -6096,6 +6161,99 @@ impl TerminalState {
                             out.push((String::from("WMOS E2EE Cloud: not signed in (use 'cloud login <url> <user> <pass>')"), color::TERM_AMBER));
                         }
                     },
+                }
+            }
+            "tcpstats" => {
+                let s = crate::net::tcp::cc_stats();
+                out.push((
+                    format!(
+                        "TCP RFC 5681 CC: tx_segs={} cwnd={}B srtt={}ms fast_retx={} rto_retx={}",
+                        s.tx_segments, s.last_cwnd_bytes, s.srtt_ms, s.fast_retransmits, s.rto_retransmits
+                    ),
+                    color::TERM_CYAN,
+                ));
+                crate::serial_println!(
+                    "[wmos] tcp cc ok tx={} cwnd={} srtt={}ms fast_retx={} rto_retx={}",
+                    s.tx_segments, s.last_cwnd_bytes, s.srtt_ms, s.fast_retransmits, s.rto_retransmits
+                );
+            }
+            "sysota" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+                match sub {
+                    "stage" if args.len() >= 2 => match crate::ota::ab::stage(&args[1]) {
+                        Ok(st) => {
+                            out.push((
+                                format!(
+                                    "A/B System OTA Staged -> slot={} ({} B, SHA-256 + Ed25519 verified, tries={})",
+                                    st.pending.map_or("?", |p| p.as_str()),
+                                    st.staged_bytes,
+                                    st.boot_tries
+                                ),
+                                color::TERM_GREEN,
+                            ));
+                        }
+                        Err(e) => {
+                            out.push((format!("sysota stage error: {}", e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    },
+                    "switch" => match crate::ota::ab::switch_slot() {
+                        Ok(st) => {
+                            out.push((
+                                format!("Switched active A/B boot slot -> {} (tries={}, confirmed={})", st.active.as_str(), st.boot_tries, st.confirmed),
+                                color::TERM_GREEN,
+                            ));
+                        }
+                        Err(e) => {
+                            out.push((format!("sysota switch error: {}", e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    },
+                    "confirm" => match crate::ota::ab::confirm() {
+                        Ok(st) => {
+                            out.push((
+                                format!("Confirmed active A/B slot {} healthy (rollback disarmed)", st.active.as_str()),
+                                color::TERM_GREEN,
+                            ));
+                        }
+                        Err(e) => {
+                            out.push((format!("sysota confirm error: {}", e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    },
+                    "rollback" => match crate::ota::ab::rollback() {
+                        Ok(st) => {
+                            out.push((
+                                format!("Rolled back active A/B boot slot -> {}", st.active.as_str()),
+                                color::TERM_AMBER,
+                            ));
+                        }
+                        Err(e) => {
+                            out.push((format!("sysota rollback error: {}", e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    },
+                    _ => {
+                        let st = crate::ota::ab::status();
+                        out.push((
+                            format!(
+                                "A/B System OTA (/disk/boot_ab.cfg): active={} pending={} tries={} confirmed={} | A={} B={}",
+                                st.active.as_str(),
+                                st.pending.map_or("NONE", |p| p.as_str()),
+                                st.boot_tries,
+                                st.confirmed,
+                                st.slot_a_ver,
+                                st.slot_b_ver
+                            ),
+                            color::TERM_CYAN,
+                        ));
+                        crate::serial_println!(
+                            "[wmos] sysota status active={} pending={} confirmed={}",
+                            st.active.as_str(),
+                            st.pending.map_or("NONE", |p| p.as_str()),
+                            st.confirmed
+                        );
+                    }
                 }
             }
             "keychain" => {
@@ -7361,7 +7519,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v38.0.0 - Apple Unified Commercial OS (Video Stream + C99 Make + WebPKI + Super Device)"), color::TERM_CYAN));
+                out.push((String::from("wmos v39.0.0 - Apple Unified Commercial OS (Video Stream + C99 Make + WebPKI + Super Device)"), color::TERM_CYAN));
                 out.push((String::from("Continuous Video Streaming | Multi-File C99 Make | RSA/P-256 TLS 1.3 | Mission Control | Android Super Device APK"), color::TEXT_MUTED));
             }
             "reboot" => {

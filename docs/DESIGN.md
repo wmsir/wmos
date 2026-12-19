@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` / 里程碑 `v38.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（已完成核心架构升级 Wave 1 + Wave 2：**纯 Rust 零浮点 TrueType (`.ttf`) 矢量字体抗锯齿光栅化引擎、商用 Ring-3 GUI 组件库 SDK (`<wmos_ui.h>`) 与系统剪贴板/IME IPC (`514`/`515`)、Ed25519 数字签名 `.wapp` 商业应用包规范、TCC 内核级 `syscall` 强制权限拦截（`-EACCES`）、定时器硬抢占 Ring-3 并发调度器、ELF64 `.so` 动态链接器、硬件 `#PF` 按需分页/文件 `mmap(fd)` 与 `NX`/`SMEP`/`W^X`/`ASLR`**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`3,785` 字中文点阵字库 + 真 `.ttf` 矢量字体引擎与 `181` 条 Shell 命令）。
+**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` / 里程碑 `v39.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（**全面完成 Wave 1–Wave 3 核心架构升级**：**`VirtIO-GPU` 320×200 连续 DMA 硬件 Blit + Queue 1 硬件光标 + Virgl 3D 能力探测、Wi-Fi `/disk/firmware/` SHA-256 固件加载器 + 6 状态 IEEE 802.11 MAC 关联状态机、TCP RFC 5681 慢启动/拥塞避免/快速重传/SRTT、`ext4` JBD2 日志头解析与 `e2fsck -fn` 零错误一致性、系统级 A/B 双槽位原子 OTA（`sysota`）、纯 Rust 零浮点 TrueType (`.ttf`) 矢量字体抗锯齿引擎、商用 Ring-3 GUI 组件库 SDK (`<wmos_ui.h>`)、Ed25519 签名 `.wapp` 应用包、内核级 TCC `syscall` `-EACCES` 强制拦截、定时器硬抢占 Ring-3 并发调度器、原生 ELF64 `.so` 动态链接器、硬件 `#PF` 按需分页/文件 `mmap(fd)` 与 `NX`/`SMEP`/`W^X`/`ASLR`**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、真 `.ttf` 矢量字体 + `3,785` 字中文字库与 `183` 条 Shell 命令）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -945,6 +945,20 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **Ed25519 数字签名 `.wapp` 商业应用包与内核级 TCC `syscall` 强制权限拦截（[pkg/wapp.rs](../kernel/src/pkg/wapp.rs), [auth/keychain.rs](../kernel/src/auth/keychain.rs), [arch/syscall.rs](../kernel/src/arch/syscall.rs), [user/tcc_test.c](../user/tcc_test.c)）**：
   - 定义 `WMOSWAPP`（`WMOS-WAPP1`）签名应用包格式（80 字节头 + RFC 8032 Ed25519 签名 + UTF-8 清单声明 `id`/`name`/`version`/`runtime=elf|wasm`/`permissions` + ELF64/Wasm 载荷），终端新增 `wapp [pack|verify|install|run|list]`（安装时自动验签并向 `/disk/tcc.cfg` 注册应用能力策略，启动时二次验签并以 `app_id` 进入沙箱）；
   - 将 `keychain::tcc_enforce(&rt.app_id, cap)` 强制织入内核 `SYS_OPEN`/`SYS_OPENAT`/`SYS_UNLINK`/`SYS_RENAME`/`SYS_WMOS_WIN_OPEN`/`SYS_WMOS_CLIPBOARD` 热路径，未授权即返回真实 POSIX **`-EACCES (-13)`** 并输出 `[wmos] tcc enforce DENY app=... cap=...`（Shell 命令总计增至 `181` 条，`sw_vers` 升至 `38.0.0` / `26M3800`）。
+
+### 5.41 核心架构升级 Wave 3（收官）：`VirtIO-GPU` 硬件 Blit & 光标、Wi-Fi 固件/802.11 MAC、TCP RFC 5681 拥塞控制、`ext4` JBD2 日志与系统级 A/B 原子 OTA（`v39.0.0`）
+
+- **`VirtIO-GPU` 连续 DMA 硬件 Blit、Queue 1 硬件光标与 Virgl 3D 探测（[drivers/virtio_gpu.rs](../kernel/src/drivers/virtio_gpu.rs), [shell.rs](../kernel/src/shell.rs)）**：
+  - 通过 `pmm::alloc_contiguous_frames(64)` 分配 320×200（256 KiB）连续 DMA 硬件表面并支持脏矩形 `blit_rect()` 硬件提交（`TRANSFER_TO_HOST_2D` + `RESOURCE_FLUSH`）；
+  - 配置 VirtIO-GPU Queue 1（`cursorq`）并创建 64×64 BGRA 苹果指针硬件光标资源（`res_id=2`），支持 `UPDATE_CURSOR (0x0300)` 与 `MOVE_CURSOR (0x0301)`，同时协商探测 `VIRTIO_GPU_F_VIRGL (1<<0)` 3D 特性位；终端升级 `gpu [info|flush|blit|cursor <x> <y>]`。
+- **Wi-Fi `/disk/firmware/` SHA-256 固件加载器与 6 状态 IEEE 802.11 MAC 关联状态机（[drivers/wifi.rs](../kernel/src/drivers/wifi.rs), [scripts/build-images.sh](../scripts/build-images.sh)）**：
+  - 支持扫描并 SHA-256 校验 `/disk/firmware/` 下标准 `WMOSFW1\0` TLV 无线微码固件包（随镜像预置 `/disk/firmware/wmos-wifi-ref.fw`）；
+  - 实现 6 阶段 IEEE 802.11 MAC 状态机（`Idle → Scanning → Authenticating → Associated → Eapol4Way → Connected`），含 Beacon/ProbeResp RSN IE (`0x30` CCMP-128+PSK) 解码与 802.11 Auth (`0x00B0`) / AssocReq (`0x0000`) 管理帧构造；终端扩展 `wifi mac` 与 `wifi fw`。
+- **TCP RFC 5681 拥塞控制与 Jacobson/Karels SRTT/RTO（[net/tcp.rs](../kernel/src/net/tcp.rs)）**：
+  - `TcpStream::send_all` 升级为动态拥塞窗口（`IW=4*MSS`，`MAX_CWND=24*MSS`）、慢启动（Slow Start）、拥塞避免（Congestion Avoidance）、3 重复 ACK 快速重传/快速恢复与纯整数 SRTT/RTTVAR 动态 RTO 估算；新增 `tcpstats` 遥测命令。
+- **`ext4` JBD2 日志超级块审计 + `e2fsck -fn` 零错误检验与系统级 A/B 双槽位原子 OTA（[fs/ext4.rs](../kernel/src/fs/ext4.rs), [ota/ab.rs](../kernel/src/ota/ab.rs), [shell.rs](../kernel/src/shell.rs)）**：
+  - `ext4.rs` 新增 Inode 8 JBD2 日志超级块解析（魔数 `0xC03B3998`、序列号、总块数、干净态审计）、BGDT `bg_itable_unused` 同步、CRC-16 `GDT_CSUM` 校验和更新与 256B `i_extra_isize` 写入，写入后通过宿主机 `e2fsck -fn` 零错误体检（`ext4 journal`）；
+  - 新增 `ota/ab.rs` 系统级 A/B 双槽位原子 OTA 引擎（持久化 `/disk/boot_ab.cfg`），完整支持 `sysota [status|stage <url>|switch|confirm|rollback]`，校验 SHA-256 + Ed25519 后原子写入非活动槽位并支持健康确认与一键回滚（Shell 命令总计增至 `183` 条，`sw_vers` 升至 `39.0.0` / `26M3900`）。
 
 ---
 

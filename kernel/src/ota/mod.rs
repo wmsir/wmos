@@ -1,5 +1,7 @@
 //! Self-verifying HTTP OTA firmware update engine with FIPS 180-4 SHA-256 + RFC 8032 Ed25519 signature verification.
 
+pub mod ab;
+
 use alloc::format;
 use alloc::string::String;
 use core::arch::asm;

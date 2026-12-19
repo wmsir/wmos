@@ -1,6 +1,6 @@
-# WMOS (`v38.0.0`) — Apple Unified Commercial OS (TrueType Vector Font + UI Toolkit SDK + Signed `.wapp` + Kernel TCC Gate + Preemptive Ring-3 + ELF64 `.so`)
+# WMOS (`v39.0.0`) — Apple Unified Commercial OS (Preemptive Ring-3 + ELF64 `.so` + TrueType TTF + Signed `.wapp` + TCC Gate + HW GPU Blit/Cursor + JBD2 ext4 + A/B Atomic OTA)
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（支持 **纯 Rust 零浮点 TrueType (`.ttf`) 矢量字体抗锯齿引擎、商用 Ring-3 GUI 组件库 SDK (`<wmos_ui.h>`) + 剪贴板/IME IPC、Ed25519 数字签名 `.wapp` 应用包、内核级 TCC `syscall` `-EACCES` 强制拦截、定时器硬抢占 Ring-3 并发多进程调度、原生 ELF64 `.so` 动态链接器、硬件 `#PF` 按需分页与文件 `mmap(fd)`、`NX`/`SMEP`/`W^X`/`ASLR`、IEEE 802.11i WPA2-PSK / USB 蓝牙 HCI、端到端零知识云同步、WebAssembly 1.0 + Chrome `<canvas>` 2D、原生 Linux `ext4` 读写、`VirtIO-GPU` 2D、原生 ARM64 微内核、GB2312 一级 `3,785` 字全中文点阵字库 + 连续整句拼音 IME、全算法 WebPKI TLS 1.3 与物理 Windows PC 裸机实机安装**），提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、真 `.ttf` 矢量字体 + `3,785` 字中文字库与 `181` 条 Shell 命令。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（全面完成 Wave 1–3 核心架构升级：**`VirtIO-GPU` 320×200 连续 DMA 硬件 Blit + Queue 1 硬件光标 + Virgl 3D 探测、Wi-Fi `/disk/firmware/` SHA-256 固件加载器 + 6 状态 IEEE 802.11 MAC 状态机、TCP RFC 5681 拥塞控制 + SRTT、`ext4` JBD2 日志审计（`e2fsck -fn` 零错误）、系统级 A/B 双槽位原子 OTA（`sysota`）、纯 Rust 零浮点 TrueType (`.ttf`) 矢量字体抗锯齿引擎、商用 Ring-3 GUI 组件库 SDK (`<wmos_ui.h>`)、Ed25519 数字签名 `.wapp` 应用包、内核级 TCC `syscall` `-EACCES` 强制拦截、定时器硬抢占 Ring-3 并发多进程调度、原生 ELF64 `.so` 动态链接器、硬件 `#PF` 按需分页/文件 `mmap(fd)` 与 `NX`/`SMEP`/`W^X`/`ASLR`**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、真 `.ttf` 矢量字体 + `3,785` 字中文字库与 `183` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -22,9 +22,13 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v38.0.0`）
+## 核心特性（`v39.0.0`）
 
-- **核心架构升级 Wave 2：TrueType (`.ttf`) 矢量字体、商用 UI 组件库 SDK、Ed25519 `.wapp` 签名包与内核 TCC 强拦截（`v38.0.0` 新增）**：
+- **核心架构升级 Wave 3（收官）：`VirtIO-GPU` 硬件 Blit & 光标、Wi-Fi 固件/802.11 MAC、TCP RFC 5681 拥塞控制、`ext4` JBD2 日志与系统级 A/B 原子 OTA（`v39.0.0` 新增）**：
+  - **`VirtIO-GPU` 320×200 连续 DMA 硬件 Blit + Queue 1 硬件光标 + Virgl 3D 探测（`drivers/virtio_gpu.rs`、`gpu blit|cursor`）**：支持脏矩形硬件显存推送、64×64 BGRA 独立硬件光标队列与 3D/Virgl 能力位探测。
+  - **Wi-Fi `/disk/firmware/` SHA-256 固件加载器 & 6 状态 IEEE 802.11 MAC（`drivers/wifi.rs`、`wifi mac|fw`）**：校验加载 `/disk/firmware/wmos-wifi-ref.fw` 并驱动 Beacon RSN IE / Auth / Assoc / EAPOL 4-Way 全流程状态机。
+  - **TCP RFC 5681 拥塞控制 + `ext4` JBD2 日志审计（`e2fsck -fn` 零错误）+ 系统级 A/B 原子 OTA（`net/tcp.rs`、`fs/ext4.rs`、`ota/ab.rs`、`tcpstats`/`ext4 journal`/`sysota`）**：慢启动/拥塞避免/快速重传/SRTT 估算、Inode 8 JBD2 日志检测，以及 SHA-256 + Ed25519 校验的 A/B 双槽位无缝切换/确认/回滚。
+- **核心架构升级 Wave 2：TrueType (`.ttf`) 矢量字体、商用 UI 组件库 SDK、Ed25519 `.wapp` 签名包与内核 TCC 强拦截（`v38.0.0`）**：
   - **纯 Rust 零浮点 TrueType (`.ttf`) 矢量字体与 4×4 抗锯齿引擎（`gfx/ttf.rs`、`font` CLI）**：解析 `/disk/fonts/system.ttf` 真矢量轮廓与二次 Bézier 曲线，支持 `12px..=64px` 任意字号 17 级抗锯齿渲染并直驱 Ring-3 窗口标题。
   - **商用 Ring-3 GUI 组件库 SDK（`user/sdk/include/wmos_ui.h`、`SYS_WMOS_CLIPBOARD 514`、`SYS_WMOS_WIN_IME 515`）**：提供圆角卡片、按钮、滑块、进度条、标签栏、文本框、列表与系统剪贴板/中文 IME 联动，预置 `/home/wmos/Code/ui_kit_demo.c` 本机一键编译开窗。
   - **Ed25519 数字签名 `.wapp` 商业应用包与内核 TCC 强拦截（`pkg/wapp.rs`、`auth/keychain.rs`、`arch/syscall.rs`、`wapp` CLI）**：实现 `.wapp` 打包/Ed25519 验签/安装/沙箱运行闭环，未获授权的 Ring-3 应用访问用户文件/剪贴板/窗口由内核 `syscall` 直接拦截返回 `-EACCES (-13)`。

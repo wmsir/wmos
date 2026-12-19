@@ -16,9 +16,24 @@ const EXT4_ROOT_INO: u32 = 2;
 const EXT4_EXTENTS_FL: u32 = 0x0008_0000;
 const EXT4_EXTENT_MAGIC: u16 = 0xF30A;
 const EXT4_INCOMPAT_64BIT: u32 = 0x0080;
+const EXT4_COMPAT_HAS_JOURNAL: u32 = 0x0004;
+const EXT4_RO_COMPAT_GDT_CSUM: u32 = 0x0010;
+const JBD2_MAGIC: u32 = 0xC03B_3998;
 const EXT4_FT_REG_FILE: u8 = 1;
 const EXT4_FT_DIR: u8 = 2;
 const MAX_EXT4_FILE_BYTES: usize = 256 * 1024;
+
+#[derive(Clone, Copy)]
+pub struct Ext4JournalInfo {
+    pub has_journal: bool,
+    pub journal_ino: u32,
+    pub magic: u32,
+    pub block_size: u32,
+    pub max_blocks: u32,
+    pub sequence: u32,
+    pub clean: bool,
+    pub fs_valid: bool,
+}
 
 #[derive(Clone)]
 pub struct Ext4Info {
@@ -53,7 +68,24 @@ pub struct Ext4Volume {
     first_ino: u32,
     inode_size: usize,
     desc_size: usize,
+    ro_compat: u32,
+    extra_isize: u16,
+    uuid: [u8; 16],
     label: String,
+}
+
+fn crc16_update(mut crc: u16, bytes: &[u8]) -> u16 {
+    for &b in bytes {
+        crc ^= b as u16;
+        for _ in 0..8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xA001;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    crc
 }
 
 #[inline]
@@ -108,10 +140,21 @@ impl Ext4Volume {
             128
         };
         let incompat = le32(&sb, 0x60);
+        let ro_compat = le32(&sb, 0x64);
+        let mut uuid = [0u8; 16];
+        uuid.copy_from_slice(&sb[0x68..0x78]);
         let desc_size = if (incompat & EXT4_INCOMPAT_64BIT) != 0 {
             (le16(&sb, 0xFE) as usize).max(64)
         } else {
             32
+        };
+        let want_extra = le16(&sb, 0x15E);
+        let min_extra = le16(&sb, 0x15C);
+        let extra_isize = if inode_size > 128 {
+            let e = if want_extra != 0 { want_extra } else { min_extra };
+            if e as usize <= inode_size - 128 { e } else { 0 }
+        } else {
+            0
         };
         let lbl_raw = &sb[0x78..0x88];
         let nul = lbl_raw.iter().position(|&c| c == 0).unwrap_or(lbl_raw.len());
@@ -130,6 +173,9 @@ impl Ext4Volume {
             first_ino,
             inode_size,
             desc_size,
+            ro_compat,
+            extra_isize,
+            uuid,
             label: if label.is_empty() { String::from("EXT4") } else { label },
         })
     }
@@ -144,6 +190,79 @@ impl Ext4Volume {
             inodes_count: self.inodes_count,
             free_inodes: self.free_inodes,
             inode_size: self.inode_size,
+        }
+    }
+
+    /// Audits the `ext4` JBD2 journal superblock (Inode 8, magic `0xC03B3998`) and clean/dirty state.
+    pub fn journal_info(&self) -> Ext4JournalInfo {
+        let mut sb = [0u8; 1024];
+        if block::read_bus_sectors(self.bus, 2, 2, &mut sb).is_err() {
+            return Ext4JournalInfo {
+                has_journal: false,
+                journal_ino: 0,
+                magic: 0,
+                block_size: 0,
+                max_blocks: 0,
+                sequence: 0,
+                clean: false,
+                fs_valid: false,
+            };
+        }
+        let state = le16(&sb, 0x3A);
+        let compat = le32(&sb, 0x5C);
+        let has_journal = (compat & EXT4_COMPAT_HAS_JOURNAL) != 0;
+        let j_ino = le32(&sb, 0xE0);
+        let eff_ino = if j_ino != 0 { j_ino } else { 8 };
+        let fs_valid = (state & 0x0001) != 0;
+
+        if !has_journal {
+            return Ext4JournalInfo {
+                has_journal: false,
+                journal_ino: 0,
+                magic: 0,
+                block_size: 0,
+                max_blocks: 0,
+                sequence: 0,
+                clean: true,
+                fs_valid,
+            };
+        }
+
+        if let Ok(ino_raw) = self.read_inode_raw(eff_ino) {
+            if let Ok(blks) = self.inode_blocks(&ino_raw, 1) {
+                if let Some(&first_blk) = blks.first() {
+                    if let Ok(jb) = self.read_block(first_blk) {
+                        if jb.len() >= 36 {
+                            let magic = u32::from_be_bytes([jb[0], jb[1], jb[2], jb[3]]);
+                            let j_bs = u32::from_be_bytes([jb[12], jb[13], jb[14], jb[15]]);
+                            let j_maxlen = u32::from_be_bytes([jb[16], jb[17], jb[18], jb[19]]);
+                            let j_seq = u32::from_be_bytes([jb[24], jb[25], jb[26], jb[27]]);
+                            let j_start = u32::from_be_bytes([jb[28], jb[29], jb[30], jb[31]]);
+                            return Ext4JournalInfo {
+                                has_journal: true,
+                                journal_ino: eff_ino,
+                                magic,
+                                block_size: j_bs,
+                                max_blocks: j_maxlen,
+                                sequence: j_seq,
+                                clean: magic == JBD2_MAGIC && j_start == 0,
+                                fs_valid,
+                            };
+                        }
+                    }
+                }
+            }
+        }
+
+        Ext4JournalInfo {
+            has_journal: true,
+            journal_ino: eff_ino,
+            magic: 0,
+            block_size: 0,
+            max_blocks: 0,
+            sequence: 0,
+            clean: false,
+            fs_valid,
         }
     }
 
@@ -190,7 +309,13 @@ impl Ext4Volume {
         ))
     }
 
-    fn update_group_free_counts(&mut self, grp: u32, delta_blocks: i32, delta_inodes: i32) -> Result<(), &'static str> {
+    fn update_group_free_counts(
+        &mut self,
+        grp: u32,
+        delta_blocks: i32,
+        delta_inodes: i32,
+        alloc_ino: Option<u32>,
+    ) -> Result<(), &'static str> {
         let byte_off = (grp as usize).saturating_mul(self.desc_size);
         let blk = self.bgdt_block() + (byte_off / self.block_size) as u64;
         let off = byte_off % self.block_size;
@@ -199,6 +324,25 @@ impl Ext4Volume {
         let fi = (le16(&buf, off + 14) as i32 + delta_inodes).max(0) as u16;
         put_le16(&mut buf, off + 12, fb);
         put_le16(&mut buf, off + 14, fi);
+        if let Some(ino) = alloc_ino {
+            if off + 30 <= buf.len() {
+                let unused = le16(&buf, off + 28) as u32;
+                let idx_1based = ((ino - 1) % self.inodes_per_group) + 1;
+                let max_unused = self.inodes_per_group.saturating_sub(idx_1based);
+                if unused > max_unused {
+                    put_le16(&mut buf, off + 28, max_unused as u16);
+                }
+            }
+        }
+        if (self.ro_compat & EXT4_RO_COMPAT_GDT_CSUM) != 0 && off + 32 <= buf.len() {
+            let mut crc = crc16_update(0xFFFF, &self.uuid);
+            crc = crc16_update(crc, &grp.to_le_bytes());
+            crc = crc16_update(crc, &buf[off..off + 0x1E]);
+            if self.desc_size > 32 && off + self.desc_size <= buf.len() {
+                crc = crc16_update(crc, &buf[off + 0x20..off + self.desc_size]);
+            }
+            put_le16(&mut buf, off + 0x1E, crc);
+        }
         self.write_block(blk, &buf)?;
 
         let mut sb = [0u8; 1024];
@@ -398,8 +542,9 @@ impl Ext4Volume {
             if (bmp[byte_i] & (1u8 << bit)) == 0 {
                 bmp[byte_i] |= 1u8 << bit;
                 self.write_block(inode_bmp_blk, &bmp)?;
-                self.update_group_free_counts(0, 0, -1)?;
-                return Ok(idx + 1);
+                let ino = idx + 1;
+                self.update_group_free_counts(0, 0, -1, Some(ino))?;
+                return Ok(ino);
             }
         }
         Err("No free ext4 inodes in group 0")
@@ -427,7 +572,7 @@ impl Ext4Volume {
                         bmp[k / 8] |= 1u8 << ((k % 8) as u8);
                     }
                     self.write_block(blk_bmp_blk, &bmp)?;
-                    self.update_group_free_counts(0, -(count as i32), 0)?;
+                    self.update_group_free_counts(0, -(count as i32), 0, None)?;
                     return Ok(self.first_data_block as u64 + run_start as u64);
                 }
             } else {
@@ -467,6 +612,11 @@ impl Ext4Volume {
                     buf[new_off + 6] = nb.len() as u8;
                     buf[new_off + 7] = EXT4_FT_REG_FILE;
                     buf[new_off + 8..new_off + 8 + nb.len()].copy_from_slice(nb);
+                    let pad_start = new_off + 8 + nb.len();
+                    let pad_end = new_off + new_rec_len;
+                    if pad_start < pad_end && pad_end <= buf.len() {
+                        buf[pad_start..pad_end].fill(0);
+                    }
                     return self.write_block(blk, &buf);
                 }
                 off += rec_len;
@@ -520,6 +670,9 @@ impl Ext4Volume {
         put_le16(&mut inode_buf, 0x00, 0x81A4); // S_IFREG | 0644
         put_le16(&mut inode_buf, 0x02, 0); // uid
         put_le32(&mut inode_buf, 0x04, data.len() as u32); // i_size_lo
+        put_le32(&mut inode_buf, 0x08, 0x6950_0000); // i_atime
+        put_le32(&mut inode_buf, 0x0C, 0x6950_0000); // i_ctime
+        put_le32(&mut inode_buf, 0x10, 0x6950_0000); // i_mtime
         put_le16(&mut inode_buf, 0x1A, 1); // i_links_count
         put_le32(
             &mut inode_buf,
@@ -537,6 +690,9 @@ impl Ext4Volume {
         put_le16(&mut inode_buf, 0x38, nblocks as u16);
         put_le16(&mut inode_buf, 0x3A, ((first_blk >> 32) & 0xFFFF) as u16);
         put_le32(&mut inode_buf, 0x3C, (first_blk & 0xFFFF_FFFF) as u32);
+        if self.inode_size >= 160 && self.extra_isize > 0 {
+            put_le16(&mut inode_buf, 0x80, self.extra_isize);
+        }
 
         self.write_inode_raw(ino, &inode_buf)?;
         crate::serial_println!(
