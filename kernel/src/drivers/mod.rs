@@ -3,6 +3,7 @@ pub mod audio;
 pub mod block;
 pub mod bt;
 pub mod e1000;
+pub mod fde;
 pub mod keyboard;
 pub mod mouse;
 pub mod nic;

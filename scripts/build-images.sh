@@ -366,14 +366,14 @@ if command -v ffmpeg >/dev/null 2>&1; then
         -f lavfi -i "aevalsrc=0.32*sin(2*PI*261.63*t)+0.24*sin(2*PI*329.63*t)+0.20*sin(2*PI*392.00*t)+0.14*sin(2*PI*523.25*t):s=44100:d=2.2" \
         -i dist/media/_cover.jpg \
         -map 0:a -map 1:v -ac 2 -c:a libmp3lame -b:a 128k -c:v copy -id3v2_version 3 \
-        -metadata title="Sequoia Nocturne" -metadata artist="WMOS Studio" -metadata album="WMOS v39 Originals" -metadata date="2026" \
+        -metadata title="Sequoia Nocturne" -metadata artist="WMOS Studio" -metadata album="WMOS v40 Originals" -metadata date="2026" \
         -metadata:s:v title="Album cover" -metadata:s:v comment="Cover (front)" \
         dist/media/music.mp3
     rm -f dist/media/_cover.jpg
     ffmpeg -loglevel error -y \
         -f lavfi -i "aevalsrc=0.30*sin(2*PI*440.0*t)+0.25*sin(2*PI*554.37*t)+0.20*sin(2*PI*659.25*t):s=44100:d=1.6" \
         -ac 2 -c:a libmp3lame -b:a 128k -id3v2_version 3 \
-        -metadata title="Aurora Pulse" -metadata artist="WMOS Synth" -metadata album="WMOS v39 Originals" -metadata date="2026" \
+        -metadata title="Aurora Pulse" -metadata artist="WMOS Synth" -metadata album="WMOS v40 Originals" -metadata date="2026" \
         dist/media/aurora_chill.mp3
     ffmpeg -loglevel error -y -f lavfi -i sine=frequency=523:duration=0.6:sample_rate=48000 \
         -ac 2 -c:a libopus -b:a 64k dist/media/tone.ogg
@@ -433,20 +433,65 @@ else
 fi
 
 # Generate SHA-256 verified reference 802.11 Wi-Fi firmware descriptor (/disk/firmware/wmos-wifi-ref.fw)
+# and extract authoritative Mozilla NSS WebPKI Root CA index (/disk/certs/roots.idx + roots.pem)
 python3 - <<'PY'
-import hashlib, struct
-meta = b"vendor=intel-iwlwifi-ref\nversion=39.0.0\narch=x86_64\n"
-payload = b"WMOS-80211-FW-REF-MICROCODE-TLV-V39" + bytes(range(64))
+import base64, hashlib, os, re, struct
+meta = b"vendor=intel-iwlwifi-ref\nversion=40.0.0\narch=x86_64\n"
+payload = b"WMOS-80211-FW-REF-MICROCODE-TLV-V40" + bytes(range(64))
 digest = hashlib.sha256(payload).digest()
 blob = b"WMOSFW1\x00" + struct.pack("<II", len(meta), len(payload)) + digest + meta + payload
 with open("dist/wmos-wifi-ref.fw", "wb") as f:
     f.write(blob)
 print(f"Generated dist/wmos-wifi-ref.fw ({len(blob)} bytes, sha256={digest.hex()[:16]})")
+
+pem_src = None
+for cand in ("/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt"):
+    if os.path.exists(cand):
+        pem_src = cand
+        break
+
+roots_idx = ["# WMOS Authoritative Mozilla NSS WebPKI Root CAs (name|sha256_der)\n"]
+pem_sample = []
+seen = set()
+if pem_src:
+    raw = open(pem_src, "r", encoding="utf-8", errors="replace").read()
+    blocks = re.findall(r"(-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----)", raw, re.S)
+    for idx, blk in enumerate(blocks):
+        b64 = "".join(
+            l.strip() for l in blk.splitlines()
+            if l.strip() and not l.startswith("-----")
+        )
+        try:
+            der = base64.b64decode(b64)
+        except Exception:
+            continue
+        fp = hashlib.sha256(der).hexdigest().lower()
+        if fp in seen:
+            continue
+        seen.add(fp)
+        # Extract printable CN from OID 2.5.4.3 (06 03 55 04 03)
+        cn = f"Mozilla-NSS-Root-{idx+1}"
+        m = re.search(b"\x06\x03\x55\x04\x03[\x0c\x13\x16\x1e]([\x01-\x7f])", der)
+        if m:
+            nlen = m.group(1)[0]
+            pos = m.end()
+            cand_cn = der[pos:pos + nlen].decode("utf-8", errors="ignore").replace("|", "-").strip()
+            if cand_cn:
+                cn = cand_cn[:48]
+        roots_idx.append(f"{cn}|{fp}\n")
+        if len(pem_sample) < 6:
+            pem_sample.append(blk + "\n")
+
+with open("dist/roots.idx", "w", encoding="utf-8") as f:
+    f.writelines(roots_idx)
+with open("dist/roots.pem", "w", encoding="utf-8") as f:
+    f.writelines(pem_sample)
+print(f"Extracted {len(seen)} authoritative WebPKI Root CAs -> dist/roots.idx & dist/roots.pem")
 PY
 
 # Build hybrid BIOS + UEFI ISO (dist/wmos.iso)
 rm -rf iso_root
-mkdir -p iso_root/boot/limine iso_root/EFI/BOOT iso_root/bin iso_root/lib iso_root/fonts iso_root/firmware iso_root/plugins iso_root/sdk/include
+mkdir -p iso_root/boot/limine iso_root/EFI/BOOT iso_root/bin iso_root/lib iso_root/fonts iso_root/firmware iso_root/certs iso_root/plugins iso_root/sdk/include
 
 cp "${KERNEL_BIN}" iso_root/boot/wmos-kernel
 cp boot/limine.conf iso_root/boot/limine/limine.conf
@@ -463,6 +508,8 @@ cp dist/tcc_test.elf iso_root/bin/tcc_test.elf
 cp dist/libwmos_math.so iso_root/lib/libwmos_math.so
 cp dist/system.ttf iso_root/fonts/system.ttf
 cp dist/wmos-wifi-ref.fw iso_root/firmware/wmos-wifi-ref.fw
+cp dist/roots.idx iso_root/certs/roots.idx
+cp dist/roots.pem iso_root/certs/roots.pem
 cp dist/h264dec.elf iso_root/bin/h264dec.elf
 cp dist/mp3dec.elf iso_root/bin/mp3dec.elf
 cp dist/tcc.elf iso_root/bin/tcc.elf
@@ -489,7 +536,7 @@ sgdisk dist/wmos.img \
 ./limine/limine bios-install dist/wmos.img 1
 
 mformat -i dist/wmos.img@@2M -T 122880 -F ::
-mmd -i dist/wmos.img@@2M ::/EFI ::/EFI/BOOT ::/boot ::/boot/limine ::/bin ::/lib ::/fonts ::/firmware ::/apps ::/plugins ::/Media ::/sdk ::/sdk/include
+mmd -i dist/wmos.img@@2M ::/EFI ::/EFI/BOOT ::/boot ::/boot/limine ::/bin ::/lib ::/fonts ::/firmware ::/certs ::/apps ::/plugins ::/Media ::/sdk ::/sdk/include
 mcopy -i dist/wmos.img@@2M "${KERNEL_BIN}" ::/boot/wmos-kernel
 mcopy -i dist/wmos.img@@2M boot/limine.conf ::/boot/limine/limine.conf
 mcopy -i dist/wmos.img@@2M limine/limine-bios.sys ::/boot/limine/
@@ -505,6 +552,8 @@ mcopy -i dist/wmos.img@@2M dist/tcc_test.elf ::/bin/tcc_test.elf
 mcopy -i dist/wmos.img@@2M dist/libwmos_math.so ::/lib/libwmos_math.so
 mcopy -i dist/wmos.img@@2M dist/system.ttf ::/fonts/system.ttf
 mcopy -i dist/wmos.img@@2M dist/wmos-wifi-ref.fw ::/firmware/wmos-wifi-ref.fw
+mcopy -i dist/wmos.img@@2M dist/roots.idx ::/certs/roots.idx
+mcopy -i dist/wmos.img@@2M dist/roots.pem ::/certs/roots.pem
 mcopy -i dist/wmos.img@@2M dist/h264dec.elf ::/bin/h264dec.elf
 mcopy -i dist/wmos.img@@2M dist/mp3dec.elf ::/bin/mp3dec.elf
 mcopy -i dist/wmos.img@@2M dist/tcc.elf ::/bin/tcc.elf

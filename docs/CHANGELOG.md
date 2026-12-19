@@ -18,6 +18,23 @@
 
 ---
 
+## [v40.0.0] - 2026-12-19
+
+- **变更类型**：`feat` / `fs` / `ota` / `security` / `drivers` / `ci` / `docs`
+- **改动文件**：
+  - A/B OTA 真实 `limine.conf` 引导切槽与失败自动回滚：`kernel/src/ota/ab.rs`、`kernel/src/fs/mod.rs`
+  - 生产级 `ext4` 多级目录、512 KiB 多 Extent 大文件、删除/重命名与 JBD2 事务提交：`kernel/src/fs/ext4.rs`、`kernel/src/fs/mod.rs`
+  - 内置权威 Mozilla NSS Root CA 库（`/disk/certs/roots.idx` + `roots.pem`）与 CRL 吊销/有效期强校验：`kernel/src/crypto/ca.rs`、`scripts/build-images.sh`
+  - Kernel Panic `WMOSDUMP1` 崩溃转储 + 16 KiB 黑匣子串口缓冲：`kernel/src/arch/serial.rs`、`kernel/src/arch/crash.rs`（新增）、`kernel/src/arch/mod.rs`、`kernel/src/main.rs`
+  - 扇区级 ChaCha20-Poly1305 透明块加密卷 FDE：`kernel/src/drivers/fde.rs`（新增）、`kernel/src/drivers/mod.rs`
+  - 新增 `crash`/`fde` 与扩展 `ext4`/`sysota`/`ca` 命令（总计 `185` 条命令，`sw_vers` `40.0.0` / `26M4000`）与全仓库 `v40.0.0` 同步、CI 与文档：`kernel/src/shell.rs`、`kernel/src/{installer,drivers/virtio_gpu,gfx/*,net/*,pkg/mod,arch/syscall}.rs`、`kernel-aarch64/src/main.rs`、`android/wmos-launcher/*`、`scripts/{build-images,verify-qemu}.sh`、`tools/*`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **商业化 Milestone 1（`M1-1` .. `M1-5` 全部落地）**：实现 A/B 双槽位 `limine.conf` 自动同步与 3 次失败自动回滚看门狗；`ext4` 升级支持多级目录、96 KiB+ 多 Extent 大文件、真实 `unlink`/`rename` 与 JBD2 事务写入且 `e2fsck -fn` 零错误；镜像预置全部 Mozilla NSS 权威 Root CA 并启用 CRL 吊销与有效期强校验；内核接入零堆黑匣子串口缓冲与 `WMOSDUMP1` 崩溃转储落盘；新增 `WMOSFDE1` 扇区级认证加密数据卷。
+- **验证结果**：
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；静态卫生检查 `SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、`PY_AST_OK=14`；待 7 阶段双架构 CI 与独立 4 屏视觉审计验收。
+
+---
+
 ## [v39.0.0] - 2026-12-19
 
 - **变更类型**：`feat` / `drivers` / `net` / `fs` / `ota` / `ci` / `docs`

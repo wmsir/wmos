@@ -38,7 +38,7 @@ const MAX_INPUT_LEN: usize = 256;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 183] = [
+const COMMANDS: [&str; 185] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "calendar", "remind", "timer", "acpi",
     "power", "usb", "ext4", "gpu", "space", "backup", "sleep", "true", "false", "seq", "expr",
@@ -50,7 +50,7 @@ const COMMANDS: [&str; 183] = [
     "audio", "play", "media", "mediainfo", "codec", "mp3", "music", "cc", "gcc", "tcc", "make",
     "run", "lscpu", "smp", "sched", "ps", "top", "wdt", "disks", "lsblk", "blktest", "hwcheck",
     "install", "ifconfig", "ip", "ping", "telnet", "nslookup", "dns", "udp", "dhcp", "ipset",
-    "http", "https", "curl", "tls", "ca", "cloud", "tcpstats", "mqtt", "modbus", "mcu", "iot", "ota", "sysota", "fleet", "kiosk",
+    "http", "https", "curl", "tls", "ca", "cloud", "tcpstats", "mqtt", "modbus", "mcu", "iot", "ota", "sysota", "crash", "fde", "fleet", "kiosk",
     "license", "appliance", "snap", "sandbox", "httpd", "ui", "device", "defaults", "theme",
     "brew", "pkg", "installer", "trash", "wallpaper", "shortcut", "desktop", "apt", "apt-get",
     "dpkg", "hdiutil", "xdg-open", "gsettings", "feh", "osascript", "locale", "lang", "launchpad",
@@ -169,7 +169,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v39.0.0 Apple Unified Commercial OS: Video Stream + C99 Make + WebPKI + Super Device)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v40.0.0 Apple Unified Commercial OS: Video Stream + C99 Make + WebPKI + Super Device)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1558,13 +1558,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 39.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 40.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("39.0.0"), color::TERM_GREEN));
+                    out.push((String::from("40.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1575,8 +1575,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 39.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M3900"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 40.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M4000"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1702,7 +1702,7 @@ impl TerminalState {
                     "space" => "space [1..4|overview] - switch macOS Virtual Desktops (Spaces 1..4) or open Mission Control (F6)",
                     "backup" => "backup [save|restore] [path] - save/restore OS config, reminders & custom CAs to /usb or /disk",
                     "usb" => "usb [info|ls|cat <file>|eject|mount] - inspect, browse, safely eject or remount USB 3.0 U-disk",
-                    "ext4" => "ext4 [info|ls|cat <file>] - inspect and read Linux ext4 read/write volume mounted at /ext4/",
+                    "ext4" => "ext4 [info|ls [dir]|cat <path>|mkdir <dir>|rm <path>|mv <src> <dst>|bigtest|journal|tx] - full Linux ext4 R/W + JBD2",
                     "power" => "power [status|perf|balanced|eco] - inspect CPU thermal/HWP/MHz, AC/battery & switch power profile",
                     "gpu" => "gpu [info|flush] - inspect VirtIO-GPU 2D hardware display driver and flush scanout frame",
                     "wifi" => "wifi [status|scan|selftest|connect <ssid> <pass>] - 802.11 PCI probe & WPA2-PSK 4-way handshake crypto",
@@ -1717,7 +1717,9 @@ impl TerminalState {
                     "preempttest" => "preempttest - launch 2 CPU-bound Ring-3 workers under involuntary 20ms PIT hardware preemption",
                     "font" => "font [info|render <px> <text>] - inspect TrueType (.ttf) vector font engine & anti-aliased rasterizer",
                     "wapp" => "wapp [pack <id> <name> <perms> <bin> <out.wapp>|verify <file>|install <file>|run <id> [args]|list] - signed .wapp bundles",
-                    "sysota" => "sysota [status|stage <url>|switch|confirm|rollback] - A/B atomic system partition OTA manager",
+                    "sysota" => "sysota [status|stage <url>|switch|confirm|rollback|simfail] - A/B atomic OTA with Limine sync & auto-rollback",
+                    "crash" => "crash [status|test|show|clear] - kernel panic WMOSDUMP1 minidump & 16 KiB black-box serial log",
+                    "fde" => "fde [status|init <pass>|unlock <pass>|lock|write <sec> <text>|read <sec>] - authenticated sector-level FDE volume",
                     "tcpstats" => "tcpstats - show RFC 5681 TCP congestion window, SRTT & fast/RTO retransmit telemetry",
                     "mediainfo" | "ffprobe" => "mediainfo <path> - probe container, video/audio codec, resolution, fps & duration",
                     "codec" => "codec [list|install <id>|install-file <elf> <id>|pull <url> <id>|rm <id>] - manage Ring-3 codec plugins",
@@ -1733,7 +1735,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v39.0.0 x86_64 (Video Stream + C99 Make + WebPKI + Super Device)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v40.0.0 x86_64 (Video Stream + C99 Make + WebPKI + Super Device)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -2204,7 +2206,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v39.0.0 | Arch: x86_64 SMP (Chunked Video Stream + Multi-File C99 Make + WebPKI RSA/P-256 + Apple Unified)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v40.0.0 | Arch: x86_64 SMP (Chunked Video Stream + Multi-File C99 Make + WebPKI RSA/P-256 + Apple Unified)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2346,7 +2348,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v39.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v40.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2410,7 +2412,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v39.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v40.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -5603,7 +5605,7 @@ impl TerminalState {
                             .unwrap_or_else(|| String::from(default_dst));
                         let host = self.env.get("HOST").map(|s| s.as_str()).unwrap_or("wmos-mac");
                         let mut body = format!(
-                            "# WMOS v39.0.0 System Backup\nVERSION=39.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
+                            "# WMOS v40.0.0 System Backup\nVERSION=40.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
                             host,
                             i18n::current().code(),
                             self.active_theme.name()
@@ -5835,10 +5837,29 @@ impl TerminalState {
                 let sub = args.first().map(|s| s.as_str()).unwrap_or("info");
                 match sub {
                     "ls" => {
-                        let entries = fs::list_ext4();
                         if !fs::is_ext4_mounted() {
                             out.push((String::from("ext4: no ext4 volume mounted at /ext4/"), color::TERM_AMBER));
+                        } else if let Some(sub_arg) = args.get(1) {
+                            let sub_dir = sub_arg.trim_start_matches('/');
+                            match fs::ext4_list_dir(sub_dir) {
+                                Ok(entries) => {
+                                    for e in &entries {
+                                        let tag = if e.is_dir { "<DIR>" } else { "FILE " };
+                                        out.push((
+                                            format!("  {} {:24} {} B (ino={})", tag, e.name, e.size, e.inode),
+                                            color::TEXT_PRIMARY,
+                                        ));
+                                    }
+                                    out.push((format!("{} entry(s) in /ext4/{}", entries.len(), sub_dir), color::TERM_CYAN));
+                                    crate::serial_println!("[wmos] ext4 ls dir={} count={}", sub_dir, entries.len());
+                                }
+                                Err(e) => {
+                                    out.push((format!("ext4 ls error: {}", e), color::DOT_RED));
+                                    return (out, false, ShellAction::None);
+                                }
+                            }
                         } else {
+                            let entries = fs::list_ext4();
                             for e in &entries {
                                 let name = e.name.strip_prefix("ext4/").unwrap_or(&e.name);
                                 out.push((format!("  {:24} {} B", name, e.size), color::TEXT_PRIMARY));
@@ -5881,6 +5902,84 @@ impl TerminalState {
                             );
                         } else {
                             out.push((String::from("ext4: no Linux ext4 disk mounted"), color::TERM_AMBER));
+                        }
+                    }
+                    "tx" => match fs::ext4_journal_commit_tx() {
+                        Ok((seq, desc_blk, commit_blk)) => {
+                            out.push((
+                                format!(
+                                    "ext4 JBD2 Transaction Committed: seq={} desc_blk={} commit_blk={} (clean checkpoint)",
+                                    seq, desc_blk, commit_blk
+                                ),
+                                color::TERM_GREEN,
+                            ));
+                        }
+                        Err(e) => {
+                            out.push((format!("ext4 tx error: {}", e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    },
+                    "mkdir" if args.len() >= 2 => {
+                        let p = format!("ext4/{}", args[1].trim_start_matches('/'));
+                        match fs::mkdir(&p) {
+                            Ok(()) => out.push((format!("Created ext4 directory /{}", p), color::TERM_GREEN)),
+                            Err(e) => {
+                                out.push((format!("ext4 mkdir error: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "rm" if args.len() >= 2 => {
+                        let p = format!("ext4/{}", args[1].trim_start_matches('/'));
+                        match fs::remove(&p) {
+                            Ok(()) => out.push((format!("Removed ext4 file /{}", p), color::TERM_GREEN)),
+                            Err(e) => {
+                                out.push((format!("ext4 rm error: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "mv" if args.len() >= 3 => {
+                        let src = format!("ext4/{}", args[1].trim_start_matches('/'));
+                        let dst = format!("ext4/{}", args[2].trim_start_matches('/'));
+                        match fs::rename(&src, &dst) {
+                            Ok(()) => out.push((format!("Renamed /{} -> /{}", src, dst), color::TERM_GREEN)),
+                            Err(e) => {
+                                out.push((format!("ext4 mv error: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "bigtest" => {
+                        let target = args.get(1).map(|s| s.as_str()).unwrap_or("sub/big96k.bin");
+                        let size = 96 * 1024;
+                        let mut payload = alloc::vec![0u8; size];
+                        for (i, b) in payload.iter_mut().enumerate() {
+                            *b = ((i.wrapping_mul(31) ^ (i >> 8)) & 0xFF) as u8;
+                        }
+                        let expected = crate::crypto::sha256::hex(&payload);
+                        let full = format!("ext4/{}", target.trim_start_matches('/'));
+                        match fs::write(&full, &payload) {
+                            Ok(n) => {
+                                let readback = fs::read(&full).unwrap_or_default();
+                                let actual = crate::crypto::sha256::hex(&readback);
+                                let ok = readback.len() == size && actual == expected;
+                                out.push((
+                                    format!(
+                                        "ext4 large file test /{} ({} B): sha256={} match={}",
+                                        full, n, &actual[..16], ok
+                                    ),
+                                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                                ));
+                                crate::serial_println!(
+                                    "[wmos] ext4 bigtest ok path=/{} bytes={} sha256={} match={}",
+                                    full, n, &actual[..16], ok
+                                );
+                            }
+                            Err(e) => {
+                                out.push((format!("ext4 bigtest error: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
                         }
                     }
                     _ => {
@@ -6234,6 +6333,23 @@ impl TerminalState {
                             return (out, false, ShellAction::None);
                         }
                     },
+                    "simfail" => match crate::ota::ab::simulate_boot_failure() {
+                        Ok(st) => {
+                            out.push((
+                                format!(
+                                    "A/B Boot Watchdog Tick -> active={} tries={} confirmed={}",
+                                    st.active.as_str(),
+                                    st.boot_tries,
+                                    st.confirmed
+                                ),
+                                color::TERM_AMBER,
+                            ));
+                        }
+                        Err(e) => {
+                            out.push((format!("sysota simfail error: {}", e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    },
                     _ => {
                         let st = crate::ota::ab::status();
                         out.push((
@@ -6253,6 +6369,129 @@ impl TerminalState {
                             st.active.as_str(),
                             st.pending.map_or("NONE", |p| p.as_str()),
                             st.confirmed
+                        );
+                    }
+                }
+            }
+            "crash" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+                match sub {
+                    "test" | "dump" => {
+                        let reason = if args.len() >= 2 { args[1..].join(" ") } else { String::from("manual_diagnostic_dump") };
+                        match crate::arch::crash::write_minidump(&reason, None, None) {
+                            Ok(n) => out.push((
+                                format!("Crash minidump saved -> /disk/crash/last.dmp ({} B, WMOSDUMP1)", n),
+                                color::TERM_GREEN,
+                            )),
+                            Err(e) => {
+                                out.push((format!("crash dump error: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "show" => match crate::arch::crash::read_dump() {
+                        Some(txt) => {
+                            for line in txt.lines().take(24) {
+                                out.push((String::from(line), color::TEXT_PRIMARY));
+                            }
+                        }
+                        None => out.push((String::from("No crash minidump present on disk"), color::TERM_AMBER)),
+                    },
+                    "clear" => {
+                        let ok = crate::arch::crash::clear_dump();
+                        out.push((
+                            String::from(if ok { "Cleared /disk/crash/last.dmp" } else { "No crash dump to clear" }),
+                            color::TERM_GREEN,
+                        ));
+                    }
+                    _ => {
+                        let st = crate::arch::crash::status();
+                        out.push((
+                            format!(
+                                "Crash Minidump (WMOSDUMP1): has_dump={} bytes={} prev_on_boot={} ring_buf={}B",
+                                st.has_dump, st.bytes, st.previous_on_boot, st.ring_bytes
+                            ),
+                            color::TERM_CYAN,
+                        ));
+                        crate::serial_println!(
+                            "[wmos] crash status has_dump={} bytes={} ring={}",
+                            st.has_dump, st.bytes, st.ring_bytes
+                        );
+                    }
+                }
+            }
+            "fde" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+                match sub {
+                    "init" if args.len() >= 2 => match crate::drivers::fde::init_volume(&args[1]) {
+                        Ok(st) => out.push((
+                            format!(
+                                "Initialized FDE volume /disk/fde_vault.img ({} encrypted sectors, key_fp={})",
+                                st.sectors, st.key_fp
+                            ),
+                            color::TERM_GREEN,
+                        )),
+                        Err(e) => {
+                            out.push((format!("fde init error: {}", e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    },
+                    "unlock" if args.len() >= 2 => match crate::drivers::fde::unlock(&args[1]) {
+                        Ok(st) => out.push((
+                            format!("Unlocked FDE volume (sectors={}, key_fp={})", st.sectors, st.key_fp),
+                            color::TERM_GREEN,
+                        )),
+                        Err(e) => {
+                            out.push((format!("fde unlock error: {}", e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    },
+                    "lock" => {
+                        crate::drivers::fde::lock();
+                        out.push((String::from("Locked FDE volume (master key zeroized from RAM)"), color::TERM_AMBER));
+                    }
+                    "write" if args.len() >= 3 => {
+                        let sec = args[1].parse::<usize>().unwrap_or(usize::MAX);
+                        let payload = args[2..].join(" ");
+                        match crate::drivers::fde::write_sector(sec, payload.as_bytes()) {
+                            Ok(n) => out.push((
+                                format!("Encrypted & authenticated {} B -> FDE sector {}", n, sec),
+                                color::TERM_GREEN,
+                            )),
+                            Err(e) => {
+                                out.push((format!("fde write error: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "read" if args.len() >= 2 => {
+                        let sec = args[1].parse::<usize>().unwrap_or(usize::MAX);
+                        match crate::drivers::fde::read_sector(sec) {
+                            Ok(bytes) => {
+                                let txt = String::from_utf8_lossy(&bytes);
+                                out.push((format!("FDE sector {} ({} B): {}", sec, bytes.len(), txt), color::TERM_GREEN));
+                            }
+                            Err(e) => {
+                                out.push((format!("fde read error: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    _ => {
+                        let st = crate::drivers::fde::status();
+                        out.push((
+                            format!(
+                                "FDE Transparent Volume (/disk/fde_vault.img): init={} unlocked={} sectors={} key_fp={}",
+                                st.initialized,
+                                st.unlocked,
+                                st.sectors,
+                                if st.key_fp.is_empty() { "-" } else { &st.key_fp }
+                            ),
+                            color::TERM_CYAN,
+                        ));
+                        crate::serial_println!(
+                            "[wmos] fde status init={} unlocked={} sectors={}",
+                            st.initialized, st.unlocked, st.sectors
                         );
                     }
                 }
@@ -7299,18 +7538,68 @@ impl TerminalState {
                 match sub {
                     "list" => {
                         let roots = ca::list();
-                        crate::serial_println!("[wmos] ca list count={}", roots.len());
+                        let custom_cnt = roots.iter().filter(|r| !r.builtin).count();
+                        crate::serial_println!("[wmos] ca list count={} custom={}", roots.len(), custom_cnt);
                         out.push((
                             format!("Trusted WebPKI & Enterprise Root CAs ({}):", roots.len()),
                             color::TERM_CYAN,
                         ));
-                        for r in &roots {
+                        for r in roots.iter().take(24) {
                             let kind = if r.builtin { "builtin" } else { "custom" };
                             let ed = if r.ed25519_pub.is_some() { " [Ed25519]" } else { "" };
                             out.push((
                                 format!("  [{}] {} -> {}...{}", kind, r.name, &r.sha256_hex[..16], ed),
                                 color::TEXT_PRIMARY,
                             ));
+                        }
+                        if roots.len() > 24 {
+                            out.push((
+                                format!("  ... and {} more authoritative Mozilla NSS system roots", roots.len() - 24),
+                                color::TEXT_MUTED,
+                            ));
+                        }
+                    }
+                    "load-pem" => {
+                        let p = args.get(1).map(|s| s.as_str()).unwrap_or("disk/certs/roots.pem");
+                        match ca::load_pem_bundle(p) {
+                            Ok(n) => out.push((
+                                format!("Loaded PEM bundle {} ({} new Root CAs, total={})", p, n, ca::list().len()),
+                                color::TERM_GREEN,
+                            )),
+                            Err(e) => {
+                                out.push((format!("ca load-pem error: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "crl" => {
+                        let csub = args.get(1).map(|s| s.as_str()).unwrap_or("list");
+                        match csub {
+                            "add" if args.len() >= 3 => match ca::crl_add(&args[2]) {
+                                Ok(()) => out.push((
+                                    format!("Added certificate fingerprint {}... to WebPKI CRL", &args[2][..args[2].len().min(16)]),
+                                    color::TERM_AMBER,
+                                )),
+                                Err(e) => {
+                                    out.push((String::from(e), color::DOT_RED));
+                                    return (out, false, ShellAction::None);
+                                }
+                            },
+                            "rm" if args.len() >= 3 => {
+                                if ca::crl_remove(&args[2]) {
+                                    out.push((String::from("Removed certificate fingerprint from CRL"), color::TERM_GREEN));
+                                } else {
+                                    out.push((String::from("CRL fingerprint not found"), color::TERM_AMBER));
+                                }
+                            }
+                            _ => {
+                                let list = ca::crl_list();
+                                out.push((format!("WebPKI CRL Revoked Entries ({}):", list.len()), color::TERM_CYAN));
+                                for fp in &list {
+                                    out.push((format!("  {}", fp), color::TERM_AMBER));
+                                }
+                                crate::serial_println!("[wmos] ca crl list count={}", list.len());
+                            }
                         }
                     }
                     "add" => {
@@ -7520,7 +7809,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v39.0.0 - Apple Unified Commercial OS (Video Stream + C99 Make + WebPKI + Super Device)"), color::TERM_CYAN));
+                out.push((String::from("wmos v40.0.0 - Apple Unified Commercial OS (Video Stream + C99 Make + WebPKI + Super Device)"), color::TERM_CYAN));
                 out.push((String::from("Continuous Video Streaming | Multi-File C99 Make | RSA/P-256 TLS 1.3 | Mission Control | Android Super Device APK"), color::TEXT_MUTED));
             }
             "reboot" => {

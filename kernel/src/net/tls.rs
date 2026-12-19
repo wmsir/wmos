@@ -787,7 +787,9 @@ impl TlsStream {
             None
         };
 
-        let trust_level = if pin_matched == Some(true) {
+        let trust_level = if chain_trust.revoked || chain_trust.expired {
+            TrustLevel::Tofu
+        } else if pin_matched == Some(true) {
             TrustLevel::Pinned
         } else if chain_trust.trusted {
             TrustLevel::VerifiedCa

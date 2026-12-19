@@ -181,6 +181,16 @@ pub fn mkdir(path: &str) -> Result<(), &'static str> {
         crate::serial_println!("[wmos] fs usb mkdir {} ok", norm);
         return Ok(());
     }
+    if let Some(rel) = norm.strip_prefix("ext4/") {
+        if is_disk_readonly() {
+            crate::serial_println!("[wmos] fs write blocked (ro)");
+            return Err("Read-only kiosk mode");
+        }
+        let mut guard = IrqGuard::acquire(&EXT4FS);
+        let vol = guard.inner_mut().as_mut().ok_or("No ext4 disk mounted")?;
+        vol.mkdir(rel)?;
+        return Ok(());
+    }
     {
         let mut fs_guard = IrqGuard::acquire(&RAMFS);
         let map = fs_guard.inner_mut().get_or_insert_with(BTreeMap::new);
@@ -294,8 +304,19 @@ pub fn copy(src: &str, dst: &str) -> Result<usize, &'static str> {
     write(dst, &bytes)
 }
 
-/// Moves or renames a file from `src` to `dst`.
+/// Moves or renames a file from `src` to `dst` (zero-copy rename inside `/ext4/`).
 pub fn rename(src: &str, dst: &str) -> Result<(), &'static str> {
+    let s_norm = normalize_name(src)?;
+    let d_norm = normalize_name(dst)?;
+    if let (Some(s_rel), Some(d_rel)) = (s_norm.strip_prefix("ext4/"), d_norm.strip_prefix("ext4/")) {
+        if is_disk_readonly() {
+            crate::serial_println!("[wmos] fs write blocked (ro)");
+            return Err("Read-only kiosk mode");
+        }
+        let mut guard = IrqGuard::acquire(&EXT4FS);
+        let vol = guard.inner_mut().as_mut().ok_or("No ext4 disk mounted")?;
+        return vol.rename(s_rel, d_rel);
+    }
     let _ = copy(src, dst)?;
     remove(src)
 }
@@ -1085,10 +1106,42 @@ pub fn ext4_info() -> Option<Ext4Info> {
     guard.inner_mut().as_ref().map(Ext4Volume::info)
 }
 
+/// Kernel-internal controlled writer for A/B bootloader config (`boot/limine/limine.conf` ONLY).
+/// Preserves the user-facing `"Protected bootloader directory on /disk"` guard for all other paths.
+pub(crate) fn write_bootloader_cfg(rel: &str, data: &[u8]) -> Result<usize, &'static str> {
+    if rel != "boot/limine/limine.conf" {
+        return Err("Protected bootloader directory on /disk");
+    }
+    if is_disk_readonly() {
+        crate::serial_println!("[wmos] fs write blocked (ro)");
+        return Err("Read-only kiosk mode");
+    }
+    let mut guard = IrqGuard::acquire(&DISKFS);
+    let vol = guard.inner_mut().as_mut().ok_or("No FAT32 disk mounted")?;
+    fat32::write_path(vol, rel, data)
+}
+
 /// Returns JBD2 journal audit info for the mounted `/ext4/` filesystem.
 pub fn ext4_journal_info() -> Option<ext4::Ext4JournalInfo> {
     let mut guard = IrqGuard::acquire(&EXT4FS);
     guard.inner_mut().as_ref().map(Ext4Volume::journal_info)
+}
+
+/// Commits a cleanly checkpointed JBD2 descriptor + commit transaction into the mounted `/ext4/` journal.
+pub fn ext4_journal_commit_tx() -> Result<(u32, u64, u64), &'static str> {
+    if is_disk_readonly() {
+        return Err("Read-only kiosk mode");
+    }
+    let mut guard = IrqGuard::acquire(&EXT4FS);
+    let vol = guard.inner_mut().as_ref().ok_or("No ext4 disk mounted")?;
+    vol.journal_commit_tx()
+}
+
+/// Lists entries in any nested `/ext4/<dir>` directory.
+pub fn ext4_list_dir(rel: &str) -> Result<Vec<ext4::Ext4DirEntry>, &'static str> {
+    let mut guard = IrqGuard::acquire(&EXT4FS);
+    let vol = guard.inner_mut().as_ref().ok_or("No ext4 disk mounted")?;
+    vol.list_dir(rel)
 }
 
 /// Lists all root entries in the mounted `/ext4/` filesystem prefixed with `ext4/`.
@@ -1418,6 +1471,15 @@ pub fn remove(name: &str) -> Result<(), &'static str> {
         }
         crate::serial_println!("[wmos] fs usb rm {} ok", norm);
         return Ok(());
+    }
+    if let Some(rel) = norm.strip_prefix("ext4/") {
+        if is_disk_readonly() {
+            crate::serial_println!("[wmos] fs write blocked (ro)");
+            return Err("Read-only kiosk mode");
+        }
+        let mut guard = IrqGuard::acquire(&EXT4FS);
+        let vol = guard.inner_mut().as_mut().ok_or("No ext4 disk mounted")?;
+        return vol.unlink(rel);
     }
 
     let mut guard = IrqGuard::acquire(&RAMFS);

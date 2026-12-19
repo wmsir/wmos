@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v39.0.0)");
+    serial_println!("[wmos] boot ok (v40.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -313,6 +313,7 @@ pub extern "C" fn kmain() -> ! {
     }
     let _ = drivers::wifi::mac_handshake_selftest();
     ota::ab::load_from_disk();
+    arch::crash::check_previous_crash();
     let pwr_st = arch::power::status();
     serial_println!(
         "[wmos] power ok profile={} ac={} bat={}% mhz={} dts={} hwp={}",
@@ -521,5 +522,6 @@ pub extern "C" fn kmain() -> ! {
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     serial_println!("[wmos] PANIC: {}", info);
+    let _ = arch::crash::write_minidump("kernel_panic", None, None);
     arch::cpu::halt_loop();
 }

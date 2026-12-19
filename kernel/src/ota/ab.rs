@@ -20,6 +20,7 @@ use crate::ota;
 use crate::serial_println;
 
 const BOOT_AB_CFG: &str = "disk/boot_ab.cfg";
+const LIMINE_CFG_REL: &str = "boot/limine/limine.conf";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BootSlot {
@@ -69,7 +70,7 @@ impl AbState {
             pending: None,
             boot_tries: 0,
             confirmed: true,
-            slot_a_ver: String::from("39.0.0"),
+            slot_a_ver: String::from("40.0.0"),
             slot_b_ver: String::from("none"),
             staged_sha256: String::new(),
             staged_bytes: 0,
@@ -156,43 +157,159 @@ fn persist_cfg(payload: &str) {
     let _ = fs::write(BOOT_AB_CFG, payload.as_bytes());
 }
 
+fn render_limine_conf(st: &AbState) -> String {
+    let default_entry = if st.active == BootSlot::B { 2 } else { 1 };
+    let slot_b_path = if st.staged_bytes >= 128 * 1024 {
+        "boot():/ota/wmos-slot-b.bin"
+    } else {
+        "boot():/boot/wmos-kernel"
+    };
+    format!(
+        "# WMOS A/B Atomic Boot Config (active={} pending={} tries={} confirmed={})\n\
+         timeout: 1\n\
+         default_entry: {}\n\
+         \n\
+         /WMOS Slot A ({})\n\
+             protocol: limine\n\
+             kernel_path: boot():/boot/wmos-kernel\n\
+         \n\
+         /WMOS Slot B ({})\n\
+             protocol: limine\n\
+             kernel_path: {}\n",
+        st.active.as_str(),
+        st.pending.map_or("NONE", |s| s.as_str()),
+        st.boot_tries,
+        st.confirmed,
+        default_entry,
+        st.slot_a_ver,
+        st.slot_b_ver,
+        slot_b_path
+    )
+}
+
+fn sync_limine_cfg(st: &AbState) {
+    if !fs::is_disk_mounted() || fs::is_disk_readonly() {
+        return;
+    }
+    let body = render_limine_conf(st);
+    if fs::write_bootloader_cfg(LIMINE_CFG_REL, body.as_bytes()).is_ok() {
+        let default_entry = if st.active == BootSlot::B { 2 } else { 1 };
+        serial_println!(
+            "[wmos] sysota limine synced default_entry={} slot={}",
+            default_entry,
+            st.active.as_str()
+        );
+    }
+}
+
+/// Evaluates the A/B boot watchdog (`!confirmed`): decrements `boot_tries` or auto-rolls back when exhausted.
+fn apply_boot_watchdog_locked(st: &mut AbState) -> Option<(&'static str, BootSlot, u8)> {
+    if st.confirmed {
+        return None;
+    }
+    if st.boot_tries > 1 {
+        st.boot_tries -= 1;
+        Some(("try", st.active, st.boot_tries))
+    } else {
+        st.active = st.active.other();
+        st.pending = None;
+        st.boot_tries = 0;
+        st.confirmed = true;
+        Some(("rollback", st.active, 0))
+    }
+}
+
 /// Loads persisted A/B slot state from `/disk/boot_ab.cfg` and enforces automatic boot-try rollback.
 pub fn load_from_disk() {
     let txt = fs::read_to_string(BOOT_AB_CFG);
-    let mut g = Guard::acquire(&AB);
-    let st = g.state_mut();
-    if let Some(content) = txt {
-        for line in content.lines() {
-            let t = line.trim();
-            if t.is_empty() || t.starts_with('#') {
-                continue;
-            }
-            if let Some((k, v)) = t.split_once('=') {
-                let val = v.trim();
-                match k.trim() {
-                    "active_slot" => st.active = if val == "B" { BootSlot::B } else { BootSlot::A },
-                    "pending_slot" => {
-                        st.pending = match val {
-                            "A" => Some(BootSlot::A),
-                            "B" => Some(BootSlot::B),
-                            _ => None,
-                        };
+    let (active, confirmed, watchdog_ev, snapshot_opt) = {
+        let mut g = Guard::acquire(&AB);
+        let st = g.state_mut();
+        if let Some(content) = txt {
+            for line in content.lines() {
+                let t = line.trim();
+                if t.is_empty() || t.starts_with('#') {
+                    continue;
+                }
+                if let Some((k, v)) = t.split_once('=') {
+                    let val = v.trim();
+                    match k.trim() {
+                        "active_slot" => st.active = if val == "B" { BootSlot::B } else { BootSlot::A },
+                        "pending_slot" => {
+                            st.pending = match val {
+                                "A" => Some(BootSlot::A),
+                                "B" => Some(BootSlot::B),
+                                _ => None,
+                            };
+                        }
+                        "boot_tries" => st.boot_tries = val.parse::<u8>().unwrap_or(0),
+                        "confirmed" => st.confirmed = val == "true",
+                        "slot_a_ver" => st.slot_a_ver = String::from(val),
+                        "slot_b_ver" => st.slot_b_ver = String::from(val),
+                        "staged_sha256" => st.staged_sha256 = String::from(val),
+                        "staged_bytes" => st.staged_bytes = val.parse::<usize>().unwrap_or(0),
+                        _ => {}
                     }
-                    "boot_tries" => st.boot_tries = val.parse::<u8>().unwrap_or(0),
-                    "confirmed" => st.confirmed = val == "true",
-                    "slot_a_ver" => st.slot_a_ver = String::from(val),
-                    "slot_b_ver" => st.slot_b_ver = String::from(val),
-                    "staged_sha256" => st.staged_sha256 = String::from(val),
-                    "staged_bytes" => st.staged_bytes = val.parse::<usize>().unwrap_or(0),
-                    _ => {}
                 }
             }
         }
+        let ev = apply_boot_watchdog_locked(st);
+        let snap = if ev.is_some() {
+            Some((st.clone(), serialize(st)))
+        } else {
+            None
+        };
+        (st.active.as_str(), st.confirmed, ev, snap)
+    };
+    if let Some((snap, cfg_str)) = snapshot_opt {
+        persist_cfg(&cfg_str);
+        if let Some((kind, slot, rem)) = watchdog_ev {
+            if kind == "rollback" {
+                sync_limine_cfg(&snap);
+                serial_println!(
+                    "[wmos] sysota auto-rollback ok active={} reason=boot_tries_exhausted",
+                    slot.as_str()
+                );
+            } else {
+                serial_println!(
+                    "[wmos] sysota boot-try slot={} remaining={}",
+                    slot.as_str(),
+                    rem
+                );
+            }
+        }
     }
-    let active = st.active.as_str();
-    let confirmed = st.confirmed;
-    drop(g);
     serial_println!("[wmos] sysota ab ok active={} confirmed={}", active, confirmed);
+}
+
+/// Runs one boot-watchdog failure tick against an unconfirmed slot (used to prove 3-strike automatic rollback).
+pub fn simulate_boot_failure() -> Result<AbState, &'static str> {
+    let (ev, snap, cfg_str) = {
+        let mut g = Guard::acquire(&AB);
+        let st = g.state_mut();
+        if st.confirmed {
+            return Err("Active slot is already confirmed (switch to an unconfirmed slot first)");
+        }
+        let ev = apply_boot_watchdog_locked(st);
+        (ev, st.clone(), serialize(st))
+    };
+    persist_cfg(&cfg_str);
+    if let Some((kind, slot, rem)) = ev {
+        if kind == "rollback" {
+            sync_limine_cfg(&snap);
+            serial_println!(
+                "[wmos] sysota auto-rollback ok active={} reason=boot_tries_exhausted",
+                slot.as_str()
+            );
+        } else {
+            serial_println!(
+                "[wmos] sysota boot-try slot={} remaining={}",
+                slot.as_str(),
+                rem
+            );
+        }
+    }
+    Ok(snap)
 }
 
 pub fn status() -> AbState {
@@ -317,8 +434,8 @@ pub fn stage(url: &str) -> Result<AbState, &'static str> {
         st.staged_sha256 = actual_sha.clone();
         st.staged_bytes = payload.len();
         match target_slot {
-            BootSlot::A => st.slot_a_ver = String::from("39.0.0-ota"),
-            BootSlot::B => st.slot_b_ver = String::from("39.0.0-ota"),
+            BootSlot::A => st.slot_a_ver = String::from("40.0.0-ota"),
+            BootSlot::B => st.slot_b_ver = String::from("40.0.0-ota"),
         }
         (st.clone(), serialize(st))
     };
@@ -347,6 +464,7 @@ pub fn switch_slot() -> Result<AbState, &'static str> {
         (st.clone(), serialize(st))
     };
     persist_cfg(&cfg_str);
+    sync_limine_cfg(&snapshot);
     serial_println!(
         "[wmos] sysota switch ok active={} tries={} confirmed={}",
         snapshot.active.as_str(),
@@ -367,6 +485,7 @@ pub fn confirm() -> Result<AbState, &'static str> {
         (st.clone(), serialize(st))
     };
     persist_cfg(&cfg_str);
+    sync_limine_cfg(&snapshot);
     serial_println!("[wmos] sysota confirm ok slot={}", snapshot.active.as_str());
     Ok(snapshot)
 }
@@ -383,6 +502,7 @@ pub fn rollback() -> Result<AbState, &'static str> {
         (st.clone(), serialize(st))
     };
     persist_cfg(&cfg_str);
+    sync_limine_cfg(&snapshot);
     serial_println!("[wmos] sysota rollback ok active={}", snapshot.active.as_str());
     Ok(snapshot)
 }

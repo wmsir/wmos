@@ -17,6 +17,8 @@ use crate::fs;
 use crate::serial_println;
 
 const CA_DISK_PATH: &str = "disk/ca_roots.cfg";
+const CA_SYSTEM_IDX_PATH: &str = "disk/certs/roots.idx";
+const CA_CRL_DISK_PATH: &str = "disk/ca_crl.cfg";
 
 /// Built-in commercial WebPKI Root CA SHA-256 DER trust anchors.
 const BUILTIN_ROOTS: [(&str, &str); 4] = [
@@ -54,11 +56,15 @@ pub struct ChainTrustResult {
     pub sig_verified: bool,
     pub sig_alg: &'static str,
     pub chain_len: usize,
+    pub revoked: bool,
+    pub expired: bool,
 }
 
 struct CaStoreLock {
     locked: AtomicBool,
     custom: UnsafeCell<Option<Vec<RootCa>>>,
+    system_roots: UnsafeCell<Option<Vec<RootCa>>>,
+    crl_fps: UnsafeCell<Option<Vec<String>>>,
 }
 
 unsafe impl Sync for CaStoreLock {}
@@ -66,6 +72,8 @@ unsafe impl Sync for CaStoreLock {}
 static CA_STORE: CaStoreLock = CaStoreLock {
     locked: AtomicBool::new(false),
     custom: UnsafeCell::new(None),
+    system_roots: UnsafeCell::new(None),
+    crl_fps: UnsafeCell::new(None),
 };
 
 struct CaGuard<'a> {
@@ -95,6 +103,16 @@ impl<'a> CaGuard<'a> {
         let slot = unsafe { &mut *self.lock.custom.get() };
         slot.get_or_insert_with(Vec::new)
     }
+
+    fn system_mut(&mut self) -> &mut Vec<RootCa> {
+        let slot = unsafe { &mut *self.lock.system_roots.get() };
+        slot.get_or_insert_with(Vec::new)
+    }
+
+    fn crl_mut(&mut self) -> &mut Vec<String> {
+        let slot = unsafe { &mut *self.lock.crl_fps.get() };
+        slot.get_or_insert_with(Vec::new)
+    }
 }
 
 impl Drop for CaGuard<'_> {
@@ -106,41 +124,226 @@ impl Drop for CaGuard<'_> {
     }
 }
 
-/// Loads persisted custom enterprise Root CAs from `/disk/ca_roots.cfg`.
+/// Loads persisted custom enterprise Root CAs (`/disk/ca_roots.cfg`), authoritative Mozilla NSS
+/// system roots (`/disk/certs/roots.idx`), and CRL revocations (`/disk/ca_crl.cfg`).
 pub fn load_from_disk() {
-    let Some(bytes) = fs::read(CA_DISK_PATH) else {
-        return;
-    };
-    let text = String::from_utf8_lossy(&bytes);
-    let mut g = CaGuard::acquire(&CA_STORE);
-    let list = g.custom_mut();
-    list.clear();
+    if let Some(bytes) = fs::read(CA_DISK_PATH) {
+        let text = String::from_utf8_lossy(&bytes);
+        let mut g = CaGuard::acquire(&CA_STORE);
+        let list = g.custom_mut();
+        list.clear();
+        for line in text.lines() {
+            let t = line.trim();
+            if t.is_empty() || t.starts_with('#') {
+                continue;
+            }
+            let mut parts = t.split('|');
+            let Some(name) = parts.next() else { continue };
+            let Some(fp) = parts.next() else { continue };
+            let pub_str = parts.next().unwrap_or("-");
+            let name_c = name.trim();
+            let fp_c = fp.trim().to_ascii_lowercase();
+            if name_c.is_empty() || fp_c.len() != 64 || !fp_c.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            let ed_pub = if pub_str.trim() == "-" || pub_str.trim().is_empty() {
+                None
+            } else {
+                ed25519::parse_hex::<32>(pub_str)
+            };
+            list.push(RootCa {
+                name: String::from(name_c),
+                sha256_hex: fp_c,
+                ed25519_pub: ed_pub,
+                builtin: false,
+            });
+        }
+    }
+
+    let mut sys_count = 0usize;
+    if let Some(bytes) = fs::read(CA_SYSTEM_IDX_PATH) {
+        let text = String::from_utf8_lossy(&bytes);
+        let mut g = CaGuard::acquire(&CA_STORE);
+        let sys = g.system_mut();
+        sys.clear();
+        for line in text.lines() {
+            let t = line.trim();
+            if t.is_empty() || t.starts_with('#') {
+                continue;
+            }
+            let mut parts = t.split('|');
+            let Some(name) = parts.next() else { continue };
+            let Some(fp) = parts.next() else { continue };
+            let name_c = name.trim();
+            let fp_c = fp.trim().to_ascii_lowercase();
+            if name_c.is_empty() || fp_c.len() != 64 || !fp_c.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            if !sys.iter().any(|r| r.sha256_hex == fp_c) {
+                sys.push(RootCa {
+                    name: String::from(name_c),
+                    sha256_hex: fp_c,
+                    ed25519_pub: None,
+                    builtin: true,
+                });
+            }
+        }
+        sys_count = sys.len();
+    }
+    if sys_count > 0 {
+        serial_println!("[wmos] ca system roots loaded count={}", sys_count);
+    }
+
+    if let Some(bytes) = fs::read(CA_CRL_DISK_PATH) {
+        let text = String::from_utf8_lossy(&bytes);
+        let mut g = CaGuard::acquire(&CA_STORE);
+        let crl = g.crl_mut();
+        crl.clear();
+        for line in text.lines() {
+            let fp = line.trim().to_ascii_lowercase();
+            if fp.len() >= 16 && fp.bytes().all(|b| b.is_ascii_hexdigit()) && !crl.contains(&fp) {
+                crl.push(fp);
+            }
+        }
+    }
+}
+
+fn b64_val(b: u8) -> Option<u8> {
+    match b {
+        b'A'..=b'Z' => Some(b - b'A'),
+        b'a'..=b'z' => Some(b - b'a' + 26),
+        b'0'..=b'9' => Some(b - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+fn decode_base64(input: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut acc = 0u32;
+    let mut bits = 0u8;
+    for b in input.bytes() {
+        if b == b'=' {
+            break;
+        }
+        if let Some(v) = b64_val(b) {
+            acc = (acc << 6) | (v as u32);
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                out.push(((acc >> bits) & 0xFF) as u8);
+            }
+        }
+    }
+    out
+}
+
+/// Parses a PEM certificate bundle (`-----BEGIN CERTIFICATE-----`) and imports parsed Root CAs into the system store.
+pub fn load_pem_bundle(path: &str) -> Result<usize, &'static str> {
+    let text = fs::read_to_string(path).ok_or("PEM bundle file not found")?;
+    let mut imported = 0usize;
+    let mut cur = String::new();
+    let mut in_cert = false;
+    let mut parsed_roots = Vec::new();
     for line in text.lines() {
         let t = line.trim();
-        if t.is_empty() || t.starts_with('#') {
-            continue;
+        if t == "-----BEGIN CERTIFICATE-----" {
+            in_cert = true;
+            cur.clear();
+        } else if t == "-----END CERTIFICATE-----" && in_cert {
+            in_cert = false;
+            let der = decode_base64(&cur);
+            if der.len() >= 64 {
+                let info = crate::crypto::x509::parse_der(&der);
+                let name = if !info.subject_cn.is_empty() {
+                    info.subject_cn
+                } else {
+                    String::from("PEM-Root-CA")
+                };
+                parsed_roots.push(RootCa {
+                    name,
+                    sha256_hex: info.fingerprint_sha256,
+                    ed25519_pub: info.ed25519_pubkey,
+                    builtin: true,
+                });
+            }
+        } else if in_cert {
+            cur.push_str(t);
         }
-        let mut parts = t.split('|');
-        let Some(name) = parts.next() else { continue };
-        let Some(fp) = parts.next() else { continue };
-        let pub_str = parts.next().unwrap_or("-");
-        let name_c = name.trim();
-        let fp_c = fp.trim().to_ascii_lowercase();
-        if name_c.is_empty() || fp_c.len() != 64 || !fp_c.bytes().all(|b| b.is_ascii_hexdigit()) {
-            continue;
-        }
-        let ed_pub = if pub_str.trim() == "-" || pub_str.trim().is_empty() {
-            None
-        } else {
-            ed25519::parse_hex::<32>(pub_str)
-        };
-        list.push(RootCa {
-            name: String::from(name_c),
-            sha256_hex: fp_c,
-            ed25519_pub: ed_pub,
-            builtin: false,
-        });
     }
+    {
+        let mut g = CaGuard::acquire(&CA_STORE);
+        let sys = g.system_mut();
+        for r in parsed_roots {
+            if !sys.iter().any(|e| e.sha256_hex == r.sha256_hex) {
+                sys.push(r);
+                imported += 1;
+            }
+        }
+    }
+    serial_println!("[wmos] ca pem loaded path={} imported={}", path, imported);
+    Ok(imported)
+}
+
+fn save_crl_to_disk(crl: &[String]) {
+    if !fs::is_disk_mounted() || fs::is_disk_readonly() {
+        return;
+    }
+    let mut out = String::from("# WMOS WebPKI CRL Revoked Certificate SHA-256 Fingerprints\n");
+    for fp in crl {
+        out.push_str(fp);
+        out.push('\n');
+    }
+    let _ = fs::write(CA_CRL_DISK_PATH, out.as_bytes());
+}
+
+/// Adds a SHA-256 certificate fingerprint (or 16+ hex prefix) to the persistent WebPKI CRL revocation list.
+pub fn crl_add(fp_hex: &str) -> Result<(), &'static str> {
+    let fp = fp_hex.trim().to_ascii_lowercase();
+    if fp.len() < 16 || fp.len() > 64 || !fp.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Usage: ca crl add <16..64-hex-cert-sha256>");
+    }
+    let snapshot = {
+        let mut g = CaGuard::acquire(&CA_STORE);
+        let crl = g.crl_mut();
+        if !crl.contains(&fp) {
+            crl.push(fp.clone());
+        }
+        crl.clone()
+    };
+    save_crl_to_disk(&snapshot);
+    serial_println!("[wmos] ca crl add fp={} count={}", &fp[..16], snapshot.len());
+    Ok(())
+}
+
+/// Removes a certificate fingerprint from the CRL revocation list.
+pub fn crl_remove(fp_hex: &str) -> bool {
+    let fp = fp_hex.trim().to_ascii_lowercase();
+    let (removed, snapshot) = {
+        let mut g = CaGuard::acquire(&CA_STORE);
+        let crl = g.crl_mut();
+        let before = crl.len();
+        crl.retain(|e| e != &fp);
+        (crl.len() < before, crl.clone())
+    };
+    if removed {
+        save_crl_to_disk(&snapshot);
+        serial_println!("[wmos] ca crl rm fp={} count={}", &fp[..fp.len().min(16)], snapshot.len());
+    }
+    removed
+}
+
+/// Lists all revoked certificate fingerprints in the CRL store.
+pub fn crl_list() -> Vec<String> {
+    let mut g = CaGuard::acquire(&CA_STORE);
+    g.crl_mut().clone()
+}
+
+pub fn is_revoked(cert_fp_hex: &str) -> bool {
+    let fp = cert_fp_hex.trim().to_ascii_lowercase();
+    let mut g = CaGuard::acquire(&CA_STORE);
+    g.crl_mut().iter().any(|r| fp.starts_with(r.as_str()))
 }
 
 fn save_to_disk(custom: &[RootCa]) {
@@ -163,9 +366,9 @@ fn save_to_disk(custom: &[RootCa]) {
     let _ = fs::write(CA_DISK_PATH, out.as_bytes());
 }
 
-/// Returns all trusted Root CAs (built-in commercial WebPKI roots + custom enterprise roots).
+/// Returns all trusted Root CAs (built-in commercial WebPKI roots + loaded system Mozilla NSS roots + custom enterprise roots).
 pub fn list() -> Vec<RootCa> {
-    let mut out = Vec::with_capacity(BUILTIN_ROOTS.len() + 4);
+    let mut out = Vec::with_capacity(BUILTIN_ROOTS.len() + 144);
     for (name, fp) in BUILTIN_ROOTS {
         out.push(RootCa {
             name: String::from(name),
@@ -175,6 +378,11 @@ pub fn list() -> Vec<RootCa> {
         });
     }
     let mut g = CaGuard::acquire(&CA_STORE);
+    for sr in g.system_mut().iter() {
+        if !out.iter().any(|r| r.sha256_hex == sr.sha256_hex) {
+            out.push(sr.clone());
+        }
+    }
     out.extend(g.custom_mut().iter().cloned());
     out
 }
@@ -299,7 +507,8 @@ fn verify_cert_sig_with_parent(
     }
 }
 
-/// Verifies a parsed TLS X.509 certificate chain against the trusted WebPKI & Enterprise Root CA store.
+/// Verifies a parsed TLS X.509 certificate chain against the trusted WebPKI & Enterprise Root CA store,
+/// enforcing CRL revocation and RTC wall-clock validity checks.
 pub fn verify_chain(chain: &[X509Info]) -> ChainTrustResult {
     let chain_len = chain.len();
     if chain_len == 0 {
@@ -310,11 +519,52 @@ pub fn verify_chain(chain: &[X509Info]) -> ChainTrustResult {
             sig_verified: false,
             sig_alg: "none",
             chain_len: 0,
+            revoked: false,
+            expired: false,
+        };
+    }
+
+    let leaf = &chain[0];
+    // 0. Enforce CRL revocation check on every certificate in the chain
+    for cert in chain {
+        if is_revoked(&cert.fingerprint_sha256) {
+            serial_println!(
+                "[wmos] ca crl revoked fp={}",
+                &cert.fingerprint_sha256[..cert.fingerprint_sha256.len().min(16)]
+            );
+            return ChainTrustResult {
+                trusted: false,
+                matched_ca: None,
+                sig_verified_ed25519: false,
+                sig_verified: false,
+                sig_alg: "revoked",
+                chain_len,
+                revoked: true,
+                expired: false,
+            };
+        }
+    }
+
+    // Check wall-clock validity window against hardware RTC (with 24h skew margin on notBefore for VM timezone variance)
+    let now_unix = crate::arch::rtc::unix_timestamp();
+    let expired = now_unix >= 1_704_067_200
+        && (leaf.not_after_unix.map_or(false, |na| now_unix > na)
+            || leaf.not_before_unix.map_or(false, |nb| now_unix + 86_400 < nb));
+    if expired {
+        serial_println!("[wmos] ca validity expired cn={}", leaf.subject_cn);
+        return ChainTrustResult {
+            trusted: false,
+            matched_ca: None,
+            sig_verified_ed25519: false,
+            sig_verified: false,
+            sig_alg: "expired",
+            chain_len,
+            revoked: false,
+            expired: true,
         };
     }
 
     let roots = list();
-    let leaf = &chain[0];
 
     // 1. Check if any certificate in the presented chain matches a trusted Root CA SHA-256 fingerprint
     for (idx, cert) in chain.iter().enumerate() {
@@ -333,6 +583,8 @@ pub fn verify_chain(chain: &[X509Info]) -> ChainTrustResult {
                     sig_verified: sig_ok,
                     sig_alg,
                     chain_len,
+                    revoked: false,
+                    expired: false,
                 };
             }
 
@@ -388,6 +640,8 @@ pub fn verify_chain(chain: &[X509Info]) -> ChainTrustResult {
                     sig_verified: any_crypto_sig && all_crypto_ok,
                     sig_alg: leaf_sig_alg,
                     chain_len,
+                    revoked: false,
+                    expired: false,
                 };
             }
         }
@@ -406,6 +660,8 @@ pub fn verify_chain(chain: &[X509Info]) -> ChainTrustResult {
                         sig_verified: true,
                         sig_alg: "ed25519",
                         chain_len,
+                        revoked: false,
+                        expired: false,
                     };
                 }
             }
@@ -419,5 +675,7 @@ pub fn verify_chain(chain: &[X509Info]) -> ChainTrustResult {
         sig_verified: false,
         sig_alg: "none",
         chain_len,
+        revoked: false,
+        expired: false,
     }
 }

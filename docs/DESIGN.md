@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` / 里程碑 `v39.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（**全面完成 Wave 1–Wave 3 核心架构升级**：**`VirtIO-GPU` 320×200 连续 DMA 硬件 Blit + Queue 1 硬件光标 + Virgl 3D 能力探测、Wi-Fi `/disk/firmware/` SHA-256 固件加载器 + 6 状态 IEEE 802.11 MAC 关联状态机、TCP RFC 5681 慢启动/拥塞避免/快速重传/SRTT、`ext4` JBD2 日志头解析与 `e2fsck -fn` 零错误一致性、系统级 A/B 双槽位原子 OTA（`sysota`）、纯 Rust 零浮点 TrueType (`.ttf`) 矢量字体抗锯齿引擎、商用 Ring-3 GUI 组件库 SDK (`<wmos_ui.h>`)、Ed25519 签名 `.wapp` 应用包、内核级 TCC `syscall` `-EACCES` 强制拦截、定时器硬抢占 Ring-3 并发调度器、原生 ELF64 `.so` 动态链接器、硬件 `#PF` 按需分页/文件 `mmap(fd)` 与 `NX`/`SMEP`/`W^X`/`ASLR`**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、真 `.ttf` 矢量字体 + `3,785` 字中文字库与 `183` 条 Shell 命令）。
+**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` / 里程碑 `v40.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（已完成商业化路线图 **Milestone 1（生产级启动/存储/安全基座）** 与全部 Wave 1–3 核心架构升级：**A/B OTA 真实 `limine.conf` 切槽与 3 次失败自动回滚看门狗、全功能 Linux `ext4` 多级目录/512 KiB 多 Extent/删除/重命名/JBD2 事务写入（`e2fsck -fn` 零错误）、内置全量 Mozilla NSS 权威 WebPKI Root CA 库 + PEM 加载 + CRL 吊销拦截、Kernel Panic `WMOSDUMP1` 崩溃转储 + 16 KiB 黑匣子串口环形缓冲、扇区级 ChaCha20-Poly1305 透明块加密卷 FDE、`VirtIO-GPU` 硬件 Blit/光标、Wi-Fi 固件/802.11 MAC、TCP RFC 5681 拥塞控制、TrueType 矢量字体、GUI SDK、Ed25519 `.wapp`、内核 TCC 强拦截、硬抢占 Ring-3 与 ELF64 `.so` 动态链接**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、真 `.ttf` 矢量字体 + `3,785` 字中文字库与 `185` 条 Shell 命令）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -959,6 +959,19 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **`ext4` JBD2 日志超级块审计 + `e2fsck -fn` 零错误检验与系统级 A/B 双槽位原子 OTA（[fs/ext4.rs](../kernel/src/fs/ext4.rs), [ota/ab.rs](../kernel/src/ota/ab.rs), [shell.rs](../kernel/src/shell.rs)）**：
   - `ext4.rs` 新增 Inode 8 JBD2 日志超级块解析（魔数 `0xC03B3998`、序列号、总块数、干净态审计）、BGDT `bg_itable_unused` 同步、CRC-16 `GDT_CSUM` 校验和更新与 256B `i_extra_isize` 写入，写入后通过宿主机 `e2fsck -fn` 零错误体检（`ext4 journal`）；
   - 新增 `ota/ab.rs` 系统级 A/B 双槽位原子 OTA 引擎（持久化 `/disk/boot_ab.cfg`，并在受保护 `/disk/boot/` 之外的 `/disk/ota/wmos-slot-{a,b}.bin` 槽位目录原子写入），完整支持 `sysota [status|stage <url>|switch|confirm|rollback]`，校验 SHA-256 + Ed25519 后原子写入非活动槽位并支持健康确认与一键回滚（Shell 命令总计增至 `183` 条，`sw_vers` 升至 `39.0.0` / `26M3900`）。
+
+### 5.42 商业化 Milestone 1：A/B 真实启动切槽与回滚、全功能 `ext4` + JBD2 事务、权威 Root CA/CRL、崩溃转储与透明块加密 FDE（`v40.0.0`）
+
+- **A/B OTA 真实引导切槽与失败自动回滚（[ota/ab.rs](../kernel/src/ota/ab.rs), [fs/mod.rs](../kernel/src/fs/mod.rs)）**：
+  - 在 `fs/mod.rs` 新增内核内部严格白名单接口 `write_bootloader_cfg("boot/limine/limine.conf", ...)`（外部 Shell/Ring-3 写入 `/disk/boot/` 与 `/disk/EFI/` 仍严格拦截），`sysota switch|confirm|rollback` 实时同步双槽位 `limine.conf`（`default_entry: 1|2`）；
+  - 启动早期 `ota::ab::load_from_disk()` 与 `sysota simfail` 驱动 `apply_boot_watchdog_locked()`，未确认槽位启动计数递减至 0 自动回滚至健康槽位并重写 `limine.conf`。
+- **生产级 `ext4` 全功能读写与 JBD2 事务提交（[fs/ext4.rs](../kernel/src/fs/ext4.rs), [fs/mod.rs](../kernel/src/fs/mod.rs)）**：
+  - 实现多级嵌套路径解析与目录创建（`mkdir` 维护 `.` / `..`、父目录 `i_links_count` 与 `bg_used_dirs_count_lo`）、4-Extent 大文件写入（支持至 512 KiB）、真实文件删除（`unlink` 回收数据块与 inode 位图）、无拷贝重命名（`rename`），以及 Inode 8 JBD2 Descriptor/Commit 块事务写入与 `s_sequence` 推进（`ext4 tx`），全程通过宿主机 `e2fsck -fn` 零错误检验。
+- **内置全量 Mozilla NSS 权威 Root CA 库 + PEM 解析 + CRL 吊销（[crypto/ca.rs](../kernel/src/crypto/ca.rs), [scripts/build-images.sh](../scripts/build-images.sh)）**：
+  - 镜像构建时自动从宿主机提取全部权威 Mozilla NSS Root CA 至 `/disk/certs/roots.idx` 与 `/disk/certs/roots.pem`，开机自动加载百余张公网根证书；新增 Base64 PEM 证书包解析（`ca load-pem`）、持久化 CRL 吊销清单（`/disk/ca_crl.cfg`，`ca crl add|rm|list`）以及 `verify_chain()` 中的强制吊销与 RTC 有效期校验。
+- **Kernel Panic `WMOSDUMP1` 崩溃转储 + 16 KiB 黑匣子缓冲与透明块加密 FDE（[arch/serial.rs](../kernel/src/arch/serial.rs), [arch/crash.rs](../kernel/src/arch/crash.rs), [drivers/fde.rs](../kernel/src/drivers/fde.rs)）**：
+  - COM1 串口新增零堆分配 16 KiB 环形黑匣子缓冲；`arch/crash.rs` 接入 `#[panic_handler]` 与 `crash [status|test|show|clear]`，捕获 `RIP`/`RSP`/`RBP`/`CR2`/`CR3`/`RFLAGS`、帧指针调用栈与最后 4 KiB 黑匣子日志落盘 `/disk/crash/last.dmp` 并在下次冷重启自动检出；
+  - 新增 `drivers/fde.rs`（`fde [status|init|unlock|lock|write|read]`），实现 `WMOSFDE1` PBKDF2-HMAC-SHA256 + 逐扇区 RFC 8439 ChaCha20-Poly1305 AEAD 认证块加密卷（`/disk/fde_vault.img` 零明文落盘），Shell 命令增至 `185` 条，`sw_vers` 升至 `40.0.0` / `26M4000`。
 
 ---
 

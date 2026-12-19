@@ -1,7 +1,9 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::arch::asm;
+use core::cell::UnsafeCell;
 use core::fmt::{self, Write};
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::arch::io::{inb, outb};
 use crate::arch::{cpu, pit};
@@ -11,6 +13,48 @@ const COM1: u16 = 0x3F8;
 const COM2: u16 = 0x2F8;
 const LSR_RX_READY: u8 = 0x01;
 const LSR_TX_EMPTY: u8 = 0x20;
+const RING_CAP: usize = 16 * 1024;
+
+struct SerialRing(UnsafeCell<[u8; RING_CAP]>);
+unsafe impl Sync for SerialRing {}
+
+static RING_BUF: SerialRing = SerialRing(UnsafeCell::new([0u8; RING_CAP]));
+static RING_POS: AtomicUsize = AtomicUsize::new(0);
+static RING_TOTAL: AtomicUsize = AtomicUsize::new(0);
+
+#[inline]
+fn record_ring_byte(b: u8) {
+    let idx = RING_POS.fetch_add(1, Ordering::Relaxed) % RING_CAP;
+    unsafe {
+        (*RING_BUF.0.get())[idx] = b;
+    }
+    RING_TOTAL.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Copies the most recent bytes from the 16 KiB zero-heap serial black-box ring into `out`.
+pub fn snapshot_ring(out: &mut [u8]) -> usize {
+    let total = RING_TOTAL.load(Ordering::Acquire);
+    let avail = total.min(RING_CAP);
+    let take = avail.min(out.len());
+    if take == 0 {
+        return 0;
+    }
+    let end = RING_POS.load(Ordering::Acquire) % RING_CAP;
+    let start = (end + RING_CAP - take) % RING_CAP;
+    let buf = unsafe { &*RING_BUF.0.get() };
+    for (i, dst) in out[..take].iter_mut().enumerate() {
+        *dst = buf[(start + i) % RING_CAP];
+    }
+    take
+}
+
+/// Returns the tail of the serial black-box ring buffer as UTF-8 text.
+pub fn tail_string(max_bytes: usize) -> String {
+    let take = max_bytes.min(RING_CAP);
+    let mut tmp = alloc::vec![0u8; take];
+    let n = snapshot_ring(&mut tmp);
+    String::from(String::from_utf8_lossy(&tmp[..n]))
+}
 
 fn init_uart(base: u16) {
     unsafe {
@@ -54,8 +98,9 @@ fn write_raw_port(base: u16, byte: u8) {
     }
 }
 
-/// Writes a single byte to COM1, translating `'\n'` to `"\r\n"`.
+/// Writes a single byte to COM1, translating `'\n'` to `"\r\n"`, and records into the 16 KiB black-box ring.
 pub fn write_byte(b: u8) {
+    record_ring_byte(b);
     if b == b'\n' {
         write_raw_port(COM1, b'\r');
     }
