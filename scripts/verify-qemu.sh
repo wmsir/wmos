@@ -2208,6 +2208,8 @@ for uefi_marker in \
 do
     if ! grep -qF "${uefi_marker}" "dist/qemu-uefi.log"; then
         echo "ERROR: UEFI log missing interactive marker: ${uefi_marker}" >&2
+        echo "--- tail dist/iot-mock.log ---" >&2
+        tail -n 40 dist/iot-mock.log >&2 || true
         exit 1
     fi
 done

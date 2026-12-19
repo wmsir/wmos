@@ -32,7 +32,7 @@
   - **`VirtIO-GPU` 硬件 Blit & 硬件光标（`virtio_gpu.rs`）**：升级至 320×200 连续 DMA 表面与脏矩形 `blit_rect()`、Queue 1 64×64 BGRA 硬件光标（`UPDATE_CURSOR`/`MOVE_CURSOR`）与 `VIRTIO_GPU_F_VIRGL` 探测，并在 Stage 4 QEMU 实测 `gpu blit` 与 `gpu cursor 420 280`。
   - **Wi-Fi 固件加载器 & 802.11 MAC 状态机（`wifi.rs`）**：新增 `/disk/firmware/` `WMOSFW1` SHA-256 校验固件加载器（预置 `wmos-wifi-ref.fw`）及 6 状态 802.11 Beacon RSN / Auth / Assoc / EAPOL 状态机自检。
   - **TCP RFC 5681 拥塞控制（`net/tcp.rs`）**：实现 Slow Start / Congestion Avoidance / 3-Dup-ACK Fast Retransmit 与整数 Jacobson/Karels SRTT/RTO 动态估算（`tcpstats`）。
-  - **`ext4` JBD2 日志审计 + A/B 原子系统 OTA（`fs/ext4.rs`、`ota/ab.rs`）**：解析 Inode 8 JBD2 超级块（`0xC03B3998`）且写入后通过宿主机 `e2fsck -fn` 零错误体检；实现 `sysota status|stage|switch|confirm|rollback` 全闭环并持久化 `/disk/boot_ab.cfg`。
+  - **`ext4` JBD2 日志审计 + A/B 原子系统 OTA（`fs/ext4.rs`、`ota/ab.rs`）**：解析 Inode 8 JBD2 超级块（`0xC03B3998`）、同步 `bg_itable_unused` / CRC-16 `GDT_CSUM` / `i_extra_isize` 且写入后通过宿主机 `e2fsck -fn` 零错误体检；实现 `sysota status|stage|switch|confirm|rollback` 全闭环（含 `net::poll()` 排空、3 次 HTTP 重试与原始/hex `.sig` 兼容）并持久化 `/disk/boot_ab.cfg`。
 - **验证结果**：
   - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；静态卫生检查 `SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、Python AST 全通过；待 GitHub Actions 7 阶段双架构 CI 与 4 屏视觉审计验收。
 

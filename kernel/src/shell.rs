@@ -6193,6 +6193,7 @@ impl TerminalState {
                             ));
                         }
                         Err(e) => {
+                            crate::serial_println!("[wmos] sysota stage failed err={}", e);
                             out.push((format!("sysota stage error: {}", e), color::DOT_RED));
                             return (out, false, ShellAction::None);
                         }

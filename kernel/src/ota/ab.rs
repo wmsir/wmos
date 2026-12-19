@@ -219,19 +219,62 @@ fn parse_http_url(url: &str) -> Result<([u8; 4], u16, String), &'static str> {
     Ok((ip, port, String::from(path)))
 }
 
+fn fetch_http_retry(ip: [u8; 4], port: u16, path: &str) -> Result<alloc::vec::Vec<u8>, &'static str> {
+    let mut last_err = "HTTP fetch failed";
+    for attempt in 0..3u8 {
+        for _ in 0..32 {
+            crate::net::poll();
+        }
+        match tcp::http_get_body(ip, port, path) {
+            Ok(body) => return Ok(body),
+            Err(e) => {
+                last_err = e;
+                serial_println!(
+                    "[wmos] sysota http retry attempt={} path={} err={}",
+                    attempt + 1,
+                    path,
+                    e
+                );
+            }
+        }
+    }
+    Err(last_err)
+}
+
+fn parse_sig_bytes(raw: &[u8]) -> Option<[u8; 64]> {
+    if raw.len() == 64 {
+        let mut sig = [0u8; 64];
+        sig.copy_from_slice(raw);
+        return Some(sig);
+    }
+    let text = core::str::from_utf8(raw).ok()?;
+    let tok = text.split_whitespace().next()?;
+    ed25519::parse_hex::<64>(tok)
+}
+
 /// Downloads, SHA-256 + Ed25519 verifies, and stages an OTA system payload into the inactive A/B slot.
 pub fn stage(url: &str) -> Result<AbState, &'static str> {
     let trimmed = url.trim();
     if trimmed.is_empty() {
         return Err("Usage: sysota stage <http://host:port/path>");
     }
-    let (ip, port, path) = parse_http_url(trimmed)?;
-    let payload = tcp::http_get_body(ip, port, &path)?;
+    let (ip, port, path) = parse_http_url(trimmed).map_err(|e| {
+        serial_println!("[wmos] sysota stage err step=parse_url url={} reason={}", trimmed, e);
+        e
+    })?;
+    let payload = fetch_http_retry(ip, port, &path).map_err(|e| {
+        serial_println!("[wmos] sysota stage err step=get_payload path={} reason={}", path, e);
+        e
+    })?;
     if payload.is_empty() {
+        serial_println!("[wmos] sysota stage err step=empty_payload");
         return Err("Empty OTA image payload");
     }
     let sha_path = format!("{}.sha256", path);
-    let sha_raw = tcp::http_get_body(ip, port, &sha_path)?;
+    let sha_raw = fetch_http_retry(ip, port, &sha_path).map_err(|e| {
+        serial_println!("[wmos] sysota stage err step=get_sha path={} reason={}", sha_path, e);
+        e
+    })?;
     let expected_sha = String::from_utf8_lossy(&sha_raw)
         .split_whitespace()
         .next()
@@ -244,10 +287,14 @@ pub fn stage(url: &str) -> Result<AbState, &'static str> {
     }
 
     let sig_path = format!("{}.sig", path);
-    let sig_raw = tcp::http_get_body(ip, port, &sig_path)?;
-    let sig_hex = String::from_utf8_lossy(&sig_raw);
-    let sig_tok = sig_hex.split_whitespace().next().unwrap_or("");
-    let sig = ed25519::parse_hex::<64>(sig_tok).ok_or("Malformed Ed25519 .sig file")?;
+    let sig_raw = fetch_http_retry(ip, port, &sig_path).map_err(|e| {
+        serial_println!("[wmos] sysota stage err step=get_sig path={} reason={}", sig_path, e);
+        e
+    })?;
+    let sig = parse_sig_bytes(&sig_raw).ok_or_else(|| {
+        serial_println!("[wmos] sysota stage err step=parse_sig len={}", sig_raw.len());
+        "Malformed Ed25519 .sig file"
+    })?;
     let (pk, _) = ota::active_pubkey();
     if !ed25519::verify(&pk, &payload, &sig) {
         serial_println!("[wmos] sysota stage FAILED (Ed25519 signature invalid)");
@@ -256,7 +303,10 @@ pub fn stage(url: &str) -> Result<AbState, &'static str> {
 
     let target_slot = status().active.other();
     let _ = fs::mkdir("disk/boot");
-    fs::write(target_slot.image_path(), &payload)?;
+    fs::write(target_slot.image_path(), &payload).map_err(|e| {
+        serial_println!("[wmos] sysota stage err step=disk_write path={} reason={}", target_slot.image_path(), e);
+        e
+    })?;
 
     let (snapshot, cfg_str) = {
         let mut g = Guard::acquire(&AB);
