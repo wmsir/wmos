@@ -148,6 +148,7 @@ export WMOS_OTA_EDPUB="$(openssl pkey -in /tmp/wmos-ota.key -pubout -outform DER
 openssl pkeyutl -sign -inkey /tmp/wmos-ota.key -rawin -in dist/hello.elf -out /tmp/wmos-ota.sig
 
 python3 - <<'PY' &
+import gzip
 import hashlib
 import os
 import socket
@@ -220,10 +221,13 @@ def run_http_server() -> None:
             if first_line:
                 log_event(f"HTTP {first_line}")
             host_hdr = ""
+            cookie_hdr = ""
             for hline in hdr_part.split(b"\r\n")[1:]:
-                if hline.lower().startswith(b"host:"):
+                low = hline.lower()
+                if low.startswith(b"host:"):
                     host_hdr = hline.split(b":", 1)[1].decode("utf-8", errors="replace").strip()
-                    break
+                elif low.startswith(b"cookie:"):
+                    cookie_hdr = hline.split(b":", 1)[1].decode("utf-8", errors="replace").strip()
             if host_hdr:
                 log_event(f"HTTP_HOST {host_hdr}")
             parts = first_line.split()
@@ -272,7 +276,7 @@ def run_http_server() -> None:
             elif req_path == "/fleet/signage.txt":
                 body = (
                     b"WMOS Smart Kiosk Display\n"
-                    b"Welcome to WMOS v32.0.0 Apple Unified Commercial OS (Video Stream + C99 Make + WebPKI + Super Device)!\n"
+                    b"Welcome to WMOS v33.0.0 Apple Unified Commercial OS (GB2312 IME + Browser v3 + 4-ch Audio Mixer)!\n"
                     b"macOS Sequoia / iPadOS 18 Stage Manager / iOS 18 Dynamic Island + Zero-Trust online.\n"
                 )
                 hdr = (
@@ -290,17 +294,83 @@ def run_http_server() -> None:
                 ).encode("ascii")
                 resp = hdr + body
             elif req_path == "/sample.txt":
-                body = b"WMOS v32.0.0 Chrome Download Verified OK!\n"
+                body = b"WMOS v33.0.0 Chrome Download Verified OK!\n"
                 hdr = (
                     f"HTTP/1.0 200 OK\r\n"
                     f"Content-Type: text/plain\r\n"
                     f"Content-Length: {len(body)}\r\n\r\n"
                 ).encode("ascii")
                 resp = hdr + body
+            elif req_path == "/gzip.html":
+                plain = b"<!doctype html><html><head><title>WMOS v33 GZIP OK</title></head><body><h1>RFC 1952 GZIP + Chunked Verified</h1><p>Compressed response decoded natively in Rust no_std.</p></body></html>"
+                gz = gzip.compress(plain)
+                half = max(1, len(gz) // 2)
+                c1, c2 = gz[:half], gz[half:]
+                chunked = f"{len(c1):x}\r\n".encode("ascii") + c1 + b"\r\n" + f"{len(c2):x}\r\n".encode("ascii") + c2 + b"\r\n0\r\n\r\n"
+                hdr = (
+                    "HTTP/1.1 200 OK\r\n"
+                    "Content-Type: text/html; charset=utf-8\r\n"
+                    "Content-Encoding: gzip\r\n"
+                    "Transfer-Encoding: chunked\r\n"
+                    "Connection: close\r\n\r\n"
+                ).encode("ascii")
+                resp = hdr + chunked
+            elif req_path == "/login":
+                log_event("HTTP_LOGIN_SET_COOKIE")
+                body = b"<html><head><title>Login OK</title></head><body><h1>Session Cookie Issued</h1></body></html>"
+                hdr = (
+                    f"HTTP/1.1 200 OK\r\n"
+                    f"Content-Type: text/html; charset=utf-8\r\n"
+                    f"Set-Cookie: wmos_sid=ok33; Path=/\r\n"
+                    f"Content-Length: {len(body)}\r\n"
+                    f"Connection: close\r\n\r\n"
+                ).encode("ascii")
+                resp = hdr + body
+            elif req_path == "/profile":
+                if "wmos_sid=ok33" in cookie_hdr:
+                    log_event("HTTP_COOKIE_AUTH_OK")
+                    body = b"<html><head><title>Profile OK</title></head><body><h1>AUTH_COOKIE_OK</h1></body></html>"
+                    status_line = "HTTP/1.1 200 OK"
+                else:
+                    body = b"<html><head><title>403</title></head><body><h1>NO_COOKIE</h1></body></html>"
+                    status_line = "HTTP/1.1 403 Forbidden"
+                hdr = (
+                    f"{status_line}\r\n"
+                    f"Content-Type: text/html; charset=utf-8\r\n"
+                    f"Content-Length: {len(body)}\r\n"
+                    f"Connection: close\r\n\r\n"
+                ).encode("ascii")
+                resp = hdr + body
+            elif req_path == "/api/hello":
+                body = b'{"os":"WMOS v33.0.0","engine":"QuickJS-fetch"}'
+                hdr = (
+                    f"HTTP/1.1 200 OK\r\n"
+                    f"Content-Type: application/json\r\n"
+                    f"Content-Length: {len(body)}\r\n"
+                    f"Connection: close\r\n\r\n"
+                ).encode("ascii")
+                resp = hdr + body
+            elif req_path == "/fetch.html":
+                body = (
+                    b"<!doctype html><html><head><title>WMOS v33 Fetch Test</title></head><body>"
+                    b"<h1>QuickJS Live fetch() Bridge</h1>"
+                    b"<script>"
+                    b"const info = fetch('/api/hello').json();"
+                    b"console.log('FETCH_LIVE:' + info.os + ':' + info.engine);"
+                    b"</script>"
+                    b"</body></html>"
+                )
+                hdr = (
+                    f"HTTP/1.1 200 OK\r\n"
+                    f"Content-Type: text/html; charset=utf-8\r\n"
+                    f"Content-Length: {len(body)}\r\n"
+                    f"Connection: close\r\n\r\n"
+                ).encode("ascii")
+                resp = hdr + body
             elif req_path == "/app.html":
                 body = (
-                    b"<!doctype html><html><head><title>WMOS v32 Web v2 App</title></head><body>"
-                    b"<h1>WMOS v32.0.0 Interactive Web Engine</h1>"
+                    b"<!doctype html><html><head><title>WMOS v33 Web v3 App</title></head><body>"
+                    b"<h1>WMOS v33.0.0 Interactive Web Engine</h1>"
                     b'<div style="background:#1e3a5f;color:#ffffff">Styled CSS Card Rendering OK</div>'
                     b'<img src="/logo.png">'
                     b'<form action="/submit" method="post">'
@@ -724,8 +794,8 @@ def run_https_server() -> None:
                 req_path = parts[1] if len(parts) >= 2 else "/"
                 if req_path == "/secure.html":
                     body = (
-                        b"<!doctype html><html><head><title>WMOS v32.0.0 Apple Unified Commercial HTTPS</title></head><body>"
-                        b"<h1>WMOS v32.0.0 Apple Unified Commercial &amp; Zero-Trust HTTPS (TLS 1.3)</h1>"
+                        b"<!doctype html><html><head><title>WMOS v33.0.0 Apple Unified Commercial HTTPS</title></head><body>"
+                        b"<h1>WMOS v33.0.0 Apple Unified Commercial &amp; Zero-Trust HTTPS (TLS 1.3)</h1>"
                         b"<p>Pure-Rust Ed25519 + WebPKI Root CA Chain, Signed OTA, QQ X25519/ChaCha20 E2EE, xHCI/HDA &amp; SMP.</p>"
                         b"<script>"
                         b"const vals = [2, 3, 4].map(n => n * n);"
@@ -740,7 +810,7 @@ def run_https_server() -> None:
                     )
                     ctype = "text/html; charset=utf-8"
                 else:
-                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"rsa":true,"p256":true,"media":"ffmpeg-universal","os":"WMOS v32.0.0"}\n'
+                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"rsa":true,"p256":true,"media":"ffmpeg-universal","os":"WMOS v33.0.0"}\n'
                     ctype = "application/json"
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
@@ -780,7 +850,7 @@ def run_https_alt_server(port: int, cert_path: str, key_path: str, tag: str, alg
                 first_line = data.split(b"\r\n", 1)[0].decode("utf-8", errors="replace").strip()
                 if first_line:
                     log_event(f"{tag} {first_line}")
-                body = f'{{"status":"ok","tls":"1.3","alg":"{alg}","os":"WMOS v32.0.0"}}\n'.encode("ascii")
+                body = f'{{"status":"ok","tls":"1.3","alg":"{alg}","os":"WMOS v33.0.0"}}\n'.encode("ascii")
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
                     f"Content-Type: application/json\r\n"
@@ -1417,10 +1487,10 @@ if os.path.exists(sock_path):
         # Chrome Web v2, Full WebPKI RSA-2048 & NIST P-256 TLS 1.3, Mission Control Spaces 1..4, Photos Gallery & USB Backup!
         send_and_wait(s, "usb info", "[wmos] usb info ok model=", timeout=10.0)
         send_and_wait(s, "usb cat USB_HELLO.TXT", "[wmos] fs cat usb/USB_HELLO.TXT ok", timeout=10.0)
-        send_and_wait(s, "write /usb/from_wmos.txt wmos-v32-usb-write-ok", "[wmos] fs usb write usb/from_wmos.txt ok", timeout=15.0)
+        send_and_wait(s, "write /usb/from_wmos.txt wmos-v33-usb-write-ok", "[wmos] fs usb write usb/from_wmos.txt ok", timeout=15.0)
         send_and_wait(s, "blktest usb", "[wmos] blktest usb ok", timeout=15.0)
         send_and_wait(s, "acpi", "[wmos] acpi status pm1a=", timeout=10.0)
-        send_and_wait(s, "remind add TestV32Persist", "[wmos] reminder add ok id=", timeout=10.0)
+        send_and_wait(s, "remind add TestV33Persist", "[wmos] reminder add ok id=", timeout=10.0)
         send_and_wait(s, "timer start 300", "[wmos] timer start secs=300", timeout=10.0)
         send_and_wait(s, "timer stop", "[wmos] timer stop", timeout=10.0)
 
@@ -1443,10 +1513,19 @@ if os.path.exists(sock_path):
         send_and_wait(s, "play gallery", "[wmos] player gallery open=true", timeout=10.0)
 
         send_and_wait(s, "chrome load http://10.0.2.2:18080/app.html", "[wmos] chrome img ok src=http://10.0.2.2:18080/logo.png", timeout=15.0)
-        send_and_wait(s, "chrome input msg HelloV32", "[wmos] cmd: chrome input msg HelloV32", timeout=10.0)
+        send_and_wait(s, "chrome input msg HelloV33", "[wmos] cmd: chrome input msg HelloV33", timeout=10.0)
         send_and_wait(s, "chrome click", "[wmos] chrome dom click ok", timeout=15.0)
         send_and_wait(s, "chrome submit", "[wmos] chrome form post ok url=http://10.0.2.2:18080/submit status=200", timeout=15.0)
         send_and_wait(s, "chrome download http://10.0.2.2:18080/sample.txt", "[wmos] chrome download ok file=sample.txt", timeout=15.0)
+
+        # v33.0.0 Phase A: Continuous sentence Pinyin IME, GZIP+Chunked HTTP, Persistent Cookie Jar, QuickJS fetch() & 4-ch PCM Mixer
+        send_and_wait(s, "ime test woshizhongguoren", "[wmos] ime test query=woshizhongguoren matches=", timeout=10.0)
+        send_and_wait(s, "chrome load http://10.0.2.2:18080/gzip.html", "[wmos] http gzip ok raw=", timeout=15.0)
+        send_and_wait(s, "chrome load http://10.0.2.2:18080/login", "[wmos] cookie set host=10.0.2.2 name=wmos_sid", timeout=15.0)
+        send_and_wait(s, "chrome load http://10.0.2.2:18080/profile", "[wmos] chrome open url=http://10.0.2.2:18080/profile", timeout=15.0)
+        send_and_wait(s, "chrome load http://10.0.2.2:18080/fetch.html", "[wmos] chrome fetch dom ok len=", timeout=20.0)
+        send_and_wait(s, "chrome cookies", "[wmos] chrome cookies count=", timeout=10.0)
+        send_and_wait(s, "audio mixtest", "[wmos] audio mixer ok channels=2", timeout=15.0)
 
         # Open WMOS QQ on #world directly (Media Player stays unfocused for keyboard until clicked) and type a live WAN message!
         send_command(s, "qq open #world")
@@ -1932,6 +2011,14 @@ for uefi_marker in \
     "[wmos] usb mount ok files=" \
     "[wmos] backup restore ok path=/usb/wmos-backup.cfg" \
     "[wmos] player gallery open=true" \
+    "[wmos] ime test query=woshizhongguoren matches=" \
+    "top=我是中国人" \
+    "[wmos] http gzip ok raw=" \
+    "[wmos] cookie set host=10.0.2.2 name=wmos_sid" \
+    "[wmos] chrome fetch ok url=http://10.0.2.2:18080/api/hello" \
+    "[wmos] chrome fetch dom ok len=" \
+    "[wmos] chrome cookies count=" \
+    "[wmos] audio mixer ok channels=2" \
     "[wmos] kiosk ro=on" \
     "[wmos] fs write blocked (ro)" \
     "[wmos] kiosk mode=on"
@@ -1992,8 +2079,13 @@ for iot_marker in \
     "HTTPS_P256 GET /p256" \
     "HTTP GET /logo.png" \
     "HTTP GET /app.html" \
-    "HTTP_POST /submit msg=HelloV32" \
-    "HTTP GET /sample.txt"
+    "HTTP_POST /submit msg=HelloV33" \
+    "HTTP GET /sample.txt" \
+    "HTTP GET /gzip.html" \
+    "HTTP_LOGIN_SET_COOKIE" \
+    "HTTP_COOKIE_AUTH_OK" \
+    "HTTP GET /api/hello" \
+    "HTTP GET /fetch.html"
 do
     if ! grep -qF "${iot_marker}" "dist/iot-mock.log"; then
         echo "ERROR: dist/iot-mock.log missing marker: ${iot_marker}" >&2
@@ -2024,19 +2116,25 @@ if ! echo "${mtype_users}" | grep -qF "alice:1001:1001:user:"; then
     exit 1
 fi
 mtype_rem="$(mtype -i dist/wmos-persist-test.img@@2M ::/reminders.cfg)"
-if ! echo "${mtype_rem}" | grep -qF "TestV32Persist"; then
-    echo "ERROR: Persisted reminders.cfg missing 'TestV32Persist'" >&2
+if ! echo "${mtype_rem}" | grep -qF "TestV33Persist"; then
+    echo "ERROR: Persisted reminders.cfg missing 'TestV33Persist'" >&2
+    exit 1
+fi
+mtype_cookies="$(mtype -i dist/wmos-persist-test.img@@2M ::/cookies.cfg 2>/dev/null || mtype -i dist/wmos-persist-test.img@@2M ::/COOKIES.CFG)"
+echo "mtype ::/cookies.cfg => ${mtype_cookies}"
+if ! echo "${mtype_cookies}" | grep -qF "wmos_sid|ok33"; then
+    echo "ERROR: Persisted cookies.cfg missing 'wmos_sid|ok33'" >&2
     exit 1
 fi
 mtype_usb="$(mtype -i dist/usb-test.img ::/from_wmos.txt 2>/dev/null || mtype -i dist/usb-test.img ::/FROM_WMO.TXT)"
 echo "mtype usb ::/from_wmos.txt => ${mtype_usb}"
-if ! echo "${mtype_usb}" | grep -qF "wmos-v32-usb-write-ok"; then
+if ! echo "${mtype_usb}" | grep -qF "wmos-v33-usb-write-ok"; then
     echo "ERROR: USB Mass Storage FAT32 write verification failed for ::/from_wmos.txt" >&2
     exit 1
 fi
 mtype_bak="$(mtype -i dist/usb-test.img ::/wmos-backup.cfg 2>/dev/null || mtype -i dist/usb-test.img ::/WMOS-BAC.CFG)"
 echo "mtype usb ::/wmos-backup.cfg => ${mtype_bak}"
-if ! echo "${mtype_bak}" | grep -qF "VERSION=32.0.0" || ! echo "${mtype_bak}" | grep -qF "TestV32Persist"; then
+if ! echo "${mtype_bak}" | grep -qF "VERSION=33.0.0" || ! echo "${mtype_bak}" | grep -qF "TestV33Persist"; then
     echo "ERROR: USB Backup verification failed for ::/wmos-backup.cfg" >&2
     exit 1
 fi
@@ -2610,7 +2708,7 @@ if grep -qF "[wmos] PANIC" dist/qemu-pc-install.log || grep -qF "[wmos] EXCEPTIO
     exit 1
 fi
 for pc_marker in \
-    "[wmos] boot ok (v32.0.0)" \
+    "[wmos] boot ok (v33.0.0)" \
     "[wmos] usb hid ok kind=keyboard" \
     "[wmos] usb hid ok kind=mouse" \
     "[wmos] rtl8139 ok mac=" \
@@ -2725,7 +2823,7 @@ if grep -qF "[wmos] PANIC" dist/qemu-pc-installed-boot.log || grep -qF "[wmos] E
     exit 1
 fi
 for inst_marker in \
-    "[wmos] boot ok (v32.0.0)" \
+    "[wmos] boot ok (v33.0.0)" \
     "[wmos] ahci ok disks=0" \
     "[wmos] nvme ok" \
     "[wmos] disk fat32 ok" \

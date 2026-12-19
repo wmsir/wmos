@@ -2625,13 +2625,13 @@ fn build_version_blocks(
     };
     let cfg = net::config();
     alloc::vec![
-        PageBlock::Heading(1, String::from("WMOS Chrome v32.0 (MiniHTML+CSS v2 + QuickJS ES2023 + Full WebPKI RSA/P-256 TLS 1.3)")),
+        PageBlock::Heading(1, String::from("WMOS Chrome v33.0 (MiniHTML+CSS v2 + QuickJS ES2023 + Full WebPKI RSA/P-256 TLS 1.3)")),
         PageBlock::Paragraph(String::from(i18n::tr(
             "Pure Rust #![no_std] Chrome-UI browser with CSS card styling, remote HTTP/HTTPS <img> fetching, interactive <form>/<input>/<button onclick> DOM bridge, HTTP/HTTPS POST, Downloads, RFC 8446 TLS 1.3 + WebPKI/Ed25519 CA, and Ring-3 QuickJS ES2023.",
             "纯 Rust #![no_std] Chrome 浏览器，原生支持 CSS 卡片排版、远程 HTTP/HTTPS 图片加载、交互式表单与 QuickJS 点击事件联动、HTTP/HTTPS POST、网页文件下载、RFC 8446 TLS 1.3 / Ed25519 根 CA 与 Ring-3 QuickJS ES2023。"
         ))),
         PageBlock::Code(format!(
-            "HTML Engine: WMOS MiniHTML+CSS v32.0 (Forms/POST/Remote IMG/QuickJS DOM)\n\
+            "HTML Engine: WMOS MiniHTML+CSS v33.0 (Forms/POST/Remote IMG/QuickJS DOM)\n\
              TLS Engine:  Native RFC 8446 TLS 1.3 (X25519, ChaCha20-Poly1305, AES-128-GCM, WebPKI RSA-2048/4096 + P-256 + Ed25519)\n\
              JS Engine:   {}\n\
              Display:     {}x{} ({})\n\
@@ -3160,8 +3160,14 @@ fn parse_css_color(raw: &str) -> Option<Color> {
 }
 
 fn parse_inline_style_colors(style: &str) -> (Option<Color>, Option<Color>) {
+    let (bg, fg, _) = parse_inline_style_box(style);
+    (bg, fg)
+}
+
+fn parse_inline_style_box(style: &str) -> (Option<Color>, Option<Color>, Option<Color>) {
     let mut bg = None;
     let mut fg = None;
+    let mut border = None;
     for decl in style.split(';') {
         if let Some((k, v)) = decl.split_once(':') {
             let kl = k.trim().to_ascii_lowercase();
@@ -3169,10 +3175,117 @@ fn parse_inline_style_colors(style: &str) -> (Option<Color>, Option<Color>) {
                 bg = parse_css_color(v);
             } else if kl == "color" {
                 fg = parse_css_color(v);
+            } else if kl == "border-color" || kl == "border-left-color" {
+                border = parse_css_color(v);
+            } else if kl == "border" || kl == "border-left" {
+                for tok in v.split_whitespace() {
+                    if let Some(c) = parse_css_color(tok) {
+                        border = Some(c);
+                    }
+                }
             }
         }
     }
-    (bg, fg)
+    (bg, fg, border)
+}
+
+fn fetch_url_text(abs_url: &str) -> Option<String> {
+    let parsed = parse_url(abs_url);
+    let bytes = match parsed {
+        ParsedUrl::Http {
+            host, port, path, ..
+        } => {
+            let ip = net::parse_ipv4(&host).or_else(|| net::dns_resolve(&host).ok())?;
+            tcp::http_get_body_host(ip, port, &host, &path).ok()?
+        }
+        ParsedUrl::Https {
+            host, port, path, ..
+        } => tls::https_get_with_meta(&host, port, &path).ok()?.body,
+        ParsedUrl::File(p) => fs::read(&p)?,
+        ParsedUrl::Chrome(_) => return None,
+    };
+    let cap = bytes.len().min(16 * 1024);
+    Some(String::from(String::from_utf8_lossy(&bytes[..cap])))
+}
+
+/// Runs page `<script>` blocks via Ring-3 QuickJS with a live two-pass `fetch(url)` HTTP/HTTPS bridge.
+fn run_dom_scripts_with_fetch(combined: &str, base_url: Option<&str>) -> Option<String> {
+    const FETCH_SHIM: &str = "\
+function fetch(u){\
+  var c = globalThis.__WMOS_FETCH__;\
+  if(c && Object.prototype.hasOwnProperty.call(c, u)){\
+    var b = c[u];\
+    var r = { ok:true, status:200, text:function(){return b;}, json:function(){return JSON.parse(b);} };\
+    r.then = function(cb){ var v = cb(r); return { then:function(cb2){ return cb2 ? cb2(v) : v; } }; };\
+    return r;\
+  }\
+  console.log('__WMOS_FETCH_REQ__:' + u);\
+  return { ok:false, status:0, text:function(){return '';}, json:function(){return {};}, then:function(){return this;} };\
+}\n";
+
+    let pass1_src = format!("globalThis.__WMOS_FETCH__ = {{}};\n{}\n{}", FETCH_SHIM, combined);
+    let out1 = crate::user::js::eval_dom_script(&pass1_src).ok()?;
+
+    let mut reqs: Vec<String> = Vec::new();
+    for line in out1.stdout.lines() {
+        if let Some(u) = line.trim().strip_prefix("__WMOS_FETCH_REQ__:") {
+            let trimmed = u.trim();
+            if !trimmed.is_empty() && !reqs.iter().any(|x| x == trimmed) && reqs.len() < 4 {
+                reqs.push(String::from(trimmed));
+            }
+        }
+    }
+
+    if reqs.is_empty() {
+        let t = out1.stdout.trim();
+        return if t.is_empty() { None } else { Some(String::from(t)) };
+    }
+
+    let mut cache_js = String::from("globalThis.__WMOS_FETCH__ = {");
+    let mut fetched_any = false;
+    for req_u in &reqs {
+        let abs = resolve_href(req_u, base_url);
+        if let Some(body) = fetch_url_text(&abs) {
+            crate::serial_println!(
+                "[wmos] chrome fetch ok url={} bytes={}",
+                abs,
+                body.len()
+            );
+            if fetched_any {
+                cache_js.push(',');
+            }
+            cache_js.push('\'');
+            cache_js.push_str(&escape_js_str(req_u));
+            cache_js.push_str("':'");
+            cache_js.push_str(&escape_js_str(&body));
+            cache_js.push('\'');
+            fetched_any = true;
+        }
+    }
+    cache_js.push_str("};\n");
+
+    if !fetched_any {
+        return None;
+    }
+
+    let pass2_src = format!("{}{}\n{}", cache_js, FETCH_SHIM, combined);
+    let out2 = crate::user::js::eval_dom_script(&pass2_src).ok()?;
+    let mut clean = String::new();
+    for line in out2.stdout.lines() {
+        if !line.trim().starts_with("__WMOS_FETCH_REQ__:") {
+            if !clean.is_empty() {
+                clean.push('\n');
+            }
+            clean.push_str(line);
+        }
+    }
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        crate::serial_println!("[wmos] chrome fetch dom ok len={}", trimmed.len());
+        Some(String::from(trimmed))
+    }
 }
 
 fn escape_js_str(s: &str) -> String {
@@ -3275,7 +3388,7 @@ fn parse_html_full(
     let mut active_href: Option<String> = None;
     let mut active_form: Option<usize> = None;
     let mut active_button: Option<(Option<String>, Option<usize>, Color)> = None;
-    let mut active_card: Option<(Color, Color)> = None;
+    let mut active_card: Option<(Color, Color, Color)> = None;
     let mut remote_img_count: usize = 0;
     let mut collected_scripts: Vec<String> = Vec::new();
 
@@ -3286,7 +3399,7 @@ fn parse_html_full(
                      code_mode: bool,
                      li_mode: bool,
                      href_opt: &Option<String>,
-                     card_opt: &Option<(Color, Color)>,
+                     card_opt: &Option<(Color, Color, Color)>,
                      base: Option<&str>| {
         let raw = if pre_mode {
             b.clone()
@@ -3302,13 +3415,13 @@ fn parse_html_full(
                 text: raw,
                 href: resolve_href(href, base),
             });
-        } else if let Some((bg, fg)) = *card_opt {
+        } else if let Some((bg, fg, accent)) = *card_opt {
             blocks_out.push(PageBlock::StyledCard {
                 title: String::new(),
                 body: raw,
                 bg,
                 fg,
-                accent: Color::rgb(56, 189, 248),
+                accent,
             });
         } else if h_lvl > 0 {
             blocks_out.push(PageBlock::Heading(h_lvl, raw));
@@ -3557,10 +3670,12 @@ fn parse_html_full(
                     if is_closing {
                         active_card = None;
                     } else if let Some(style) = extract_attr(attrs, "style") {
-                        let (bg_opt, fg_opt) = parse_inline_style_colors(&style);
-                        if let Some(bg) = bg_opt {
+                        let (bg_opt, fg_opt, border_opt) = parse_inline_style_box(&style);
+                        if bg_opt.is_some() || border_opt.is_some() {
+                            let bg = bg_opt.unwrap_or(Color::rgb(28, 34, 48));
                             let fg = fg_opt.unwrap_or(color::WHITE);
-                            active_card = Some((bg, fg));
+                            let accent = border_opt.unwrap_or(Color::rgb(56, 189, 248));
+                            active_card = Some((bg, fg, accent));
                         }
                     }
                 }
@@ -3697,16 +3812,13 @@ fn parse_html_full(
             }
             combined.push_str(s);
         }
-        if let Ok(js_out) = crate::user::js::eval_dom_script(&combined) {
-            let trimmed = js_out.stdout.trim();
-            if !trimmed.is_empty() {
-                blocks.push(PageBlock::Rule);
-                blocks.push(PageBlock::Heading(
-                    3,
-                    String::from("QuickJS ES2023 Live Output (Ring-3)"),
-                ));
-                blocks.push(PageBlock::Code(String::from(trimmed)));
-            }
+        if let Some(js_text) = run_dom_scripts_with_fetch(&combined, base_url) {
+            blocks.push(PageBlock::Rule);
+            blocks.push(PageBlock::Heading(
+                3,
+                String::from("QuickJS ES2023 Live Output (Ring-3)"),
+            ));
+            blocks.push(PageBlock::Code(js_text));
         }
     }
 

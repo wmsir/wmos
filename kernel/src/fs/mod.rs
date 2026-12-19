@@ -673,7 +673,7 @@ pub fn init() {
     map.insert(
         String::from("readme.txt"),
         Vec::from(
-            &b"WMOS v32.0.0 Apple Unified Commercial OS (Chunked Video Streaming + Multi-File C99 Make + Full WebPKI RSA/P-256 + Mission Control + Android Super Device APK + Bare-Metal PC Installer)\n\
+            &b"WMOS v33.0.0 Apple Unified Commercial OS (Chunked Video Streaming + Multi-File C99 Make + Full WebPKI RSA/P-256 + Mission Control + Android Super Device APK + Bare-Metal PC Installer)\n\
                Shortcuts: F1 Spotlight | F2 Device/UI | F3 Theme | F4 Home/Desktop | F5 Launchpad | Alt+Tab\n\
                Apps: hwcheck / install / device / mp3 / music / play / codec / cc / gcc / run / js / qq / chrome / ping / telnet.\n"[..],
         ),
@@ -681,7 +681,7 @@ pub fn init() {
     map.insert(
         String::from("motd.txt"),
         Vec::from(
-            &b"Welcome to WMOS v32.0.0 Apple Unified Commercial OS (zh_CN.UTF-8 / en_US.UTF-8)!\n\
+            &b"Welcome to WMOS v33.0.0 Apple Unified Commercial OS (zh_CN.UTF-8 / en_US.UTF-8)!\n\
                Try: hwcheck, install list, device ipad, device iphone, mp3 play /disk/Media/music.mp3, run /home/wmos/Code/hello.c.\n"[..],
         ),
     );
@@ -763,7 +763,7 @@ int main(void) {\n\
     map.insert(
         String::from("home/wmos/Code/project/Makefile"),
         Vec::from(
-            &b"# WMOS v32.0.0 Multi-File C99 Project\n\
+            &b"# WMOS v33.0.0 Multi-File C99 Project\n\
 TARGET = /disk/bin/wmos_calc.elf\n\
 SRCS = math_util.c main.c\n\
 CFLAGS = -I/home/wmos/Code/project\n"[..],
@@ -822,7 +822,7 @@ int main(void) {\n\
     map.insert(
         String::from("home/wmos/Documents/cn_guide.txt"),
         Vec::from(
-            "欢迎使用 WMOS v32.0.0 苹果全形态融合商用操作系统（长视频连续流式播控 + 多文件 C99 Make 构建 + 全算法 WebPKI TLS 1.3 + 安卓原生超级终端伴侣）！\n\
+            "欢迎使用 WMOS v33.0.0 苹果全形态融合商用操作系统（长视频连续流式播控 + 多文件 C99 Make 构建 + 全算法 WebPKI TLS 1.3 + 安卓原生超级终端伴侣）！\n\
              - 物理 Windows PC 实机引导与磁盘安装（hwcheck / install）：原生支持 xHCI USB HID 键盘/鼠标实时轮询、Realtek RTL8168/8111/8139 与 Intel e1000/e1000e 有线网卡，支持 GPT+FAT32 EFI 实机安装到 SATA/NVMe 硬盘并独立 UEFI 冷启动！\n\
              - 苹果三形态自适应外壳（device auto|mac|ipad|iphone|split|island|home）：横屏桌面默认 macOS Sequoia，支持一键切换 iPadOS 18 台前调度与 50/50 双屏分屏，竖屏手机设备自动进入 iOS 18 灵动岛 + SpringBoard 桌面小组件 + 多任务卡片切换器，控制中心支持设备形态切换与 Intel HDA 音量滑块！\n\
              - 开箱直放原生 MP3 音乐与全能影音（mp3 / music / play / codec）：内置零插件 minimp3 解码器与纯 Rust ID3v1/v2 歌名/歌手/内嵌封面解析，支持 Intel HDA 连续流式播控、进度拖动与歌单自动切歌；一键安装 FFmpeg 全能插件更可通吃 H.264 High/HEVC/VP9/MKV/WebM/AAC/Opus/WebP！\n\
@@ -920,7 +920,7 @@ int main(void) {\n\
     );
     map.insert(
         String::from("etc/os-release"),
-        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"32.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v32.0.0 Apple Unified Commercial OS (Video Stream + C99 Make + WebPKI + Super Device)\"\n"[..]),
+        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"33.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v33.0.0 Apple Unified Commercial OS (Video Stream + C99 Make + WebPKI + Super Device)\"\n"[..]),
     );
     map.insert(
         String::from("home/wmos/welcome.txt"),

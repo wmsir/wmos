@@ -9,7 +9,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// High-frequency multi-character Chinese phrases prioritized before single characters.
-const PHRASE_DICT: [(&str, &[&str]); 76] = [
+const PHRASE_DICT: [(&str, &[&str]); 140] = [
     ("nihao", &["你好", "拟好"]),
     ("zhongguo", &["中国"]),
     ("pingguo", &["苹果"]),
@@ -86,6 +86,70 @@ const PHRASE_DICT: [(&str, &[&str]); 76] = [
     ("bizhi", &["壁纸"]),
     ("anquan", &["安全"]),
     ("shuju", &["数据"]),
+    ("shijie", &["世界"]),
+    ("beijing", &["北京"]),
+    ("shanghai", &["上海"]),
+    ("shenzhen", &["深圳"]),
+    ("guangzhou", &["广州"]),
+    ("hangzhou", &["杭州"]),
+    ("chengdu", &["成都"]),
+    ("caozuo", &["操作"]),
+    ("caozuoxitong", &["操作系统"]),
+    ("neihe", &["内核"]),
+    ("qudong", &["驱动"]),
+    ("yingjian", &["硬件"]),
+    ("ruanjian", &["软件"]),
+    ("yingyong", &["应用"]),
+    ("chuangkou", &["窗口"]),
+    ("tubiao", &["图标"]),
+    ("caidan", &["菜单"]),
+    ("sousuo", &["搜索"]),
+    ("xiazai", &["下载"]),
+    ("shangchuan", &["上传"]),
+    ("gengxin", &["更新"]),
+    ("anzhuang", &["安装"]),
+    ("xiezai", &["卸载"]),
+    ("chongqi", &["重启"]),
+    ("guanji", &["关机"]),
+    ("xiumian", &["休眠"]),
+    ("dianchi", &["电池"]),
+    ("chongdian", &["充电"]),
+    ("lanya", &["蓝牙"]),
+    ("wuxian", &["无线"]),
+    ("fuwuqi", &["服务器"]),
+    ("kehuduan", &["客户端"]),
+    ("jiami", &["加密"]),
+    ("jiemi", &["解密"]),
+    ("mima", &["密码"]),
+    ("zhanghao", &["账号"]),
+    ("denglu", &["登录"]),
+    ("tuichu", &["退出"]),
+    ("yunduan", &["云端"]),
+    ("tongbu", &["同步"]),
+    ("beifen", &["备份"]),
+    ("huifu", &["恢复"]),
+    ("bofang", &["播放"]),
+    ("zanting", &["暂停"]),
+    ("tingzhi", &["停止"]),
+    ("kuaijin", &["快进"]),
+    ("quantian", &["全天"]),
+    ("quanping", &["全屏"]),
+    ("xiaoxi", &["消息"]),
+    ("fasong", &["发送"]),
+    ("jieshou", &["接收"]),
+    ("pengyou", &["朋友"]),
+    ("gongsi", &["公司"]),
+    ("xiangmu", &["项目"]),
+    ("renwu", &["任务"]),
+    ("jihua", &["计划"]),
+    ("baogao", &["报告"]),
+    ("wendang", &["文档"]),
+    ("tupian", &["图片"]),
+    ("yinpin", &["音频"]),
+    ("shuru", &["输入"]),
+    ("shurufa", &["输入法"]),
+    ("zhongwen", &["中文"]),
+    ("yingwen", &["英文"]),
 ];
 
 /// Full A-Z common Chinese single-character syllable dictionary.
@@ -464,6 +528,7 @@ pub struct PinyinIme {
     enabled: bool,
     buf: String,
     page: usize,
+    user_freq: Vec<(String, u32)>,
 }
 
 impl PinyinIme {
@@ -472,6 +537,7 @@ impl PinyinIme {
             enabled: false,
             buf: String::new(),
             page: 0,
+            user_freq: Vec::new(),
         }
     }
 
@@ -508,7 +574,7 @@ impl PinyinIme {
     }
 
     pub fn push_char(&mut self, b: u8) -> bool {
-        if !self.enabled || !b.is_ascii_lowercase() || self.buf.len() >= 14 {
+        if !self.enabled || !b.is_ascii_lowercase() || self.buf.len() >= 32 {
             return false;
         }
         self.buf.push(b as char);
@@ -566,7 +632,63 @@ impl PinyinIme {
         None
     }
 
-    /// Collects ranked UTF-8 candidates: exact phrases -> exact single chars -> prefix phrases -> prefix chars.
+    /// Dynamic-programming multi-syllable continuous sentence segmenter (e.g., `woshizhongguoren` -> `我是中国人`).
+    fn segment_sentence(q: &str) -> Option<String> {
+        let n = q.len();
+        if n < 3 || n > 32 || !q.is_ascii() {
+            return None;
+        }
+        let mut dp: Vec<Option<(u32, String)>> = alloc::vec![None; n + 1];
+        dp[0] = Some((0, String::new()));
+
+        for i in 0..n {
+            let Some((base_cost, ref base_str)) = dp[i].clone() else {
+                continue;
+            };
+            let rem = &q[i..];
+            // 1. Try matching multi-character phrases (lowest cost -> preferred over isolated chars)
+            for &(pk, phrases) in PHRASE_DICT.iter() {
+                if rem.starts_with(pk) {
+                    let end = i + pk.len();
+                    let new_cost = base_cost + 6;
+                    let better = dp[end].as_ref().map_or(true, |(c, _)| new_cost < *c);
+                    if better {
+                        let mut s = base_str.clone();
+                        s.push_str(phrases[0]);
+                        dp[end] = Some((new_cost, s));
+                    }
+                }
+            }
+            // 2. Try matching standard Pinyin syllables (length 1..=6)
+            let max_syl = rem.len().min(6);
+            for slen in 1..=max_syl {
+                let sub = &rem[..slen];
+                if let Some(chars) = Self::lookup_syllable(sub) {
+                    if let Some(ch) = chars.chars().next() {
+                        let end = i + slen;
+                        // Slightly reward longer complete syllables (e.g. "zhong" > "z"+"h")
+                        let new_cost = base_cost + 11 - (slen.min(4) as u32);
+                        let better = dp[end].as_ref().map_or(true, |(c, _)| new_cost < *c);
+                        if better {
+                            let mut s = base_str.clone();
+                            s.push(ch);
+                            dp[end] = Some((new_cost, s));
+                        }
+                    }
+                }
+            }
+        }
+        dp[n].as_ref().map(|(_, s)| s.clone())
+    }
+
+    fn freq_score(&self, cand: &str) -> u32 {
+        self.user_freq
+            .iter()
+            .find(|(k, _)| k == cand)
+            .map_or(0, |(_, f)| *f)
+    }
+
+    /// Collects ranked UTF-8 candidates: exact phrases -> sentence segmentation -> exact single chars -> prefix phrases -> prefix chars.
     pub fn all_candidates(&self) -> Vec<String> {
         fn push_unique(out: &mut Vec<String>, s: String) {
             if !out.iter().any(|x| x == &s) && out.len() < 24 {
@@ -587,7 +709,13 @@ impl PinyinIme {
                 }
             }
         }
-        // 2. Exact single-character syllable match
+        // 2. Continuous multi-syllable sentence prediction (e.g. woshizhongguoren -> 我是中国人)
+        if out.is_empty() && Self::lookup_syllable(q).is_none() {
+            if let Some(sent) = Self::segment_sentence(q) {
+                push_unique(&mut out, sent);
+            }
+        }
+        // 3. Exact single-character syllable match
         if let Some(chars) = Self::lookup_syllable(q) {
             for ch in chars.chars() {
                 let mut s = String::new();
@@ -595,7 +723,7 @@ impl PinyinIme {
                 push_unique(&mut out, s);
             }
         }
-        // 3. Prefix phrase predictions (only when query >= 2 letters)
+        // 4. Prefix phrase predictions (only when query >= 2 letters)
         if q.len() >= 2 {
             for &(k, phrases) in PHRASE_DICT.iter() {
                 if k != q && k.starts_with(q) {
@@ -605,7 +733,7 @@ impl PinyinIme {
                 }
             }
         }
-        // 4. Prefix single-character fallback if still few matches
+        // 5. Prefix single-character fallback if still few matches
         if out.len() < 5 {
             if let Some(chars) = Self::prefix_syllable(q) {
                 for ch in chars.chars() {
@@ -614,6 +742,10 @@ impl PinyinIme {
                     push_unique(&mut out, s);
                 }
             }
+        }
+        // 6. Learned user frequency boost (stable reorder within matched candidates)
+        if !self.user_freq.is_empty() && out.len() > 1 {
+            out.sort_by(|a, b| self.freq_score(b).cmp(&self.freq_score(a)));
         }
         out
     }
@@ -634,6 +766,14 @@ impl PinyinIme {
     pub fn select_page_index(&mut self, idx: usize, page_size: usize) -> Option<String> {
         let (page_items, _, _) = self.candidates_page(page_size);
         let picked = page_items.get(idx)?.clone();
+        if let Some(entry) = self.user_freq.iter_mut().find(|(k, _)| k == &picked) {
+            entry.1 = entry.1.saturating_add(1);
+        } else {
+            if self.user_freq.len() >= 128 {
+                self.user_freq.remove(0);
+            }
+            self.user_freq.push((picked.clone(), 1));
+        }
         self.buf.clear();
         self.page = 0;
         crate::serial_println!("[wmos] ime commit len={}", picked.len());

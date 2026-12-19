@@ -841,6 +841,199 @@ impl Drop for StreamGuard<'_> {
     }
 }
 
+struct MixChannel {
+    samples: Vec<i16>,
+    pos: usize,
+    sample_rate: u32,
+    channels: u16,
+    gain_pct: u8,
+    active: bool,
+}
+
+impl MixChannel {
+    const fn empty() -> Self {
+        Self {
+            samples: Vec::new(),
+            pos: 0,
+            sample_rate: 48_000,
+            channels: 1,
+            gain_pct: 100,
+            active: false,
+        }
+    }
+}
+
+struct MixerLock {
+    locked: AtomicBool,
+    channels: UnsafeCell<[MixChannel; 4]>,
+}
+
+unsafe impl Sync for MixerLock {}
+
+static MIXER: MixerLock = MixerLock {
+    locked: AtomicBool::new(false),
+    channels: UnsafeCell::new([
+        MixChannel::empty(),
+        MixChannel::empty(),
+        MixChannel::empty(),
+        MixChannel::empty(),
+    ]),
+};
+
+struct MixerGuard<'a> {
+    lock: &'a MixerLock,
+    saved_if: bool,
+}
+
+impl<'a> MixerGuard<'a> {
+    fn acquire(lock: &'a MixerLock) -> Self {
+        let rflags: u64;
+        unsafe {
+            asm!("pushfq", "pop {}", out(reg) rflags, options(nomem, preserves_flags));
+        }
+        let saved_if = (rflags & 0x200) != 0;
+        cpu::cli();
+        while lock
+            .locked
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        Self { lock, saved_if }
+    }
+
+    fn inner_mut(&mut self) -> &mut [MixChannel; 4] {
+        unsafe { &mut *self.lock.channels.get() }
+    }
+}
+
+impl Drop for MixerGuard<'_> {
+    fn drop(&mut self) {
+        self.lock.locked.store(false, Ordering::Release);
+        if self.saved_if {
+            cpu::sti();
+        }
+    }
+}
+
+/// Queues a PCM audio clip onto the 4-channel software mixer (overlaid on active music/video playback).
+pub fn mix_channel_play(samples: Vec<i16>, sample_rate: u32, channels: u16, gain_pct: u8) -> usize {
+    if samples.is_empty() {
+        return 0;
+    }
+    let mut mg = MixerGuard::acquire(&MIXER);
+    let slots = mg.inner_mut();
+    let idx = slots.iter().position(|c| !c.active).unwrap_or(3);
+    slots[idx] = MixChannel {
+        samples,
+        pos: 0,
+        sample_rate: sample_rate.clamp(8_000, 96_000),
+        channels: if channels >= 2 { 2 } else { 1 },
+        gain_pct: gain_pct.min(100),
+        active: true,
+    };
+    slots.iter().filter(|c| c.active).count()
+}
+
+/// Mixes up to 4 active PCM channels (48 kHz stereo saturating i32 -> i16 accumulation).
+fn mix_overlay_into(dst: &mut [(i32, i32)]) -> usize {
+    let mut mg = MixerGuard::acquire(&MIXER);
+    let slots = mg.inner_mut();
+    let mut mixed_channels = 0usize;
+    for ch in slots.iter_mut() {
+        if !ch.active {
+            continue;
+        }
+        let nch = ch.channels as usize;
+        let total_frames = ch.samples.len() / nch;
+        if ch.pos >= total_frames {
+            ch.active = false;
+            ch.samples.clear();
+            continue;
+        }
+        mixed_channels += 1;
+        let sr = ch.sample_rate as u64;
+        let gain = ch.gain_pct as i32;
+        let mut last_rel = 0usize;
+        for (i, out_pair) in dst.iter_mut().enumerate() {
+            let rel = (((i as u64) * sr) / 48_000) as usize;
+            let src_i = ch.pos + rel;
+            last_rel = rel + 1;
+            if src_i >= total_frames {
+                break;
+            }
+            let sl = (ch.samples[src_i * nch] as i32 * gain) / 100;
+            let sr_v = if nch == 2 {
+                (ch.samples[src_i * 2 + 1] as i32 * gain) / 100
+            } else {
+                sl
+            };
+            out_pair.0 = out_pair.0.saturating_add(sl);
+            out_pair.1 = out_pair.1.saturating_add(sr_v);
+        }
+        ch.pos = ch.pos.saturating_add(last_rel.max(1));
+        if ch.pos >= total_frames {
+            ch.active = false;
+            ch.samples.clear();
+        }
+    }
+    mixed_channels
+}
+
+/// Verifies the 4-channel 16-bit saturating PCM software mixer by mixing 440 Hz + 659 Hz tones.
+pub fn mix_test() -> (usize, usize, i16) {
+    let frames = 2048usize;
+    let mut tone_a = Vec::with_capacity(frames);
+    let mut tone_b = Vec::with_capacity(frames);
+    for i in 0..frames {
+        // 440 Hz triangle wave (period ~109 samples @ 48 kHz)
+        let pa = (i * 440 * 4) / 48_000;
+        let fa = ((i * 440 * 4) % 48_000) as i32;
+        let va = match pa % 4 {
+            0 => (fa * 14_000) / 48_000,
+            1 => 14_000 - (fa * 14_000) / 48_000,
+            2 => -(fa * 14_000) / 48_000,
+            _ => -14_000 + (fa * 14_000) / 48_000,
+        };
+        tone_a.push(va as i16);
+        // 659 Hz triangle wave
+        let pb = (i * 659 * 4) / 48_000;
+        let fb = ((i * 659 * 4) % 48_000) as i32;
+        let vb = match pb % 4 {
+            0 => (fb * 12_000) / 48_000,
+            1 => 12_000 - (fb * 12_000) / 48_000,
+            2 => -(fb * 12_000) / 48_000,
+            _ => -12_000 + (fb * 12_000) / 48_000,
+        };
+        tone_b.push(vb as i16);
+    }
+    let _ = mix_channel_play(tone_a, 48_000, 1, 80);
+    let active_ch = mix_channel_play(tone_b, 48_000, 1, 80);
+    let mut accum = alloc::vec![(0i32, 0i32); frames];
+    let mixed = mix_overlay_into(&mut accum);
+    let mut mixed_pcm = Vec::with_capacity(frames * 2);
+    let mut peak: i16 = 0;
+    for &(l, r) in &accum {
+        let cl = l.clamp(-32767, 32767) as i16;
+        let cr = r.clamp(-32767, 32767) as i16;
+        if cl.saturating_abs() > peak {
+            peak = cl.saturating_abs();
+        }
+        mixed_pcm.push(cl);
+        mixed_pcm.push(cr);
+    }
+    let _ = push_dma_chunk(&mixed_pcm, 0, 48_000, 2);
+    crate::serial_println!(
+        "[wmos] audio mixer ok channels={} active={} samples={} peak={}",
+        mixed,
+        active_ch,
+        frames,
+        peak
+    );
+    (mixed, frames, peak)
+}
+
 fn push_dma_chunk(
     samples: &[i16],
     src_start_frame: usize,
@@ -853,6 +1046,12 @@ fn push_dma_chunk(
         return None;
     }
     let sr = sample_rate.clamp(8_000, 96_000) as u64;
+    let dst_frames = PCM_BYTES / 4; // 4096 stereo 16-bit frames (~85.3 ms @ 48 kHz)
+
+    // Pre-mix active software mixer channels outside the AUDIO hardware lock.
+    let mut mix_buf = alloc::vec![(0i32, 0i32); dst_frames];
+    let _ = mix_overlay_into(&mut mix_buf);
+
     let mut g = Guard::acquire(&AUDIO);
     let st = g.inner_mut().as_mut()?;
 
@@ -863,25 +1062,25 @@ fn push_dma_chunk(
     };
 
     let hhdm = vmm::hhdm_offset();
-    let dst_frames = PCM_BYTES / 4; // 4096 stereo 16-bit frames (~85.3 ms @ 48 kHz)
 
     for idx in 0..dst_frames {
         let rel_src = (((idx as u64) * sr) / 48_000) as usize;
         let src_i = src_start_frame + rel_src;
-        let (l, r) = if src_i < src_frames {
+        let (base_l, base_r) = if src_i < src_frames {
             let sl = samples[src_i * ch] as i32;
             let sr_v = if ch == 2 {
                 samples[src_i * 2 + 1] as i32
             } else {
                 sl
             };
-            (
-                ((sl * vol) / 100).clamp(-32767, 32767) as i16,
-                ((sr_v * vol) / 100).clamp(-32767, 32767) as i16,
-            )
+            (sl, sr_v)
         } else {
-            (0i16, 0i16)
+            (0i32, 0i32)
         };
+        let sum_l = base_l.saturating_add(mix_buf[idx].0);
+        let sum_r = base_r.saturating_add(mix_buf[idx].1);
+        let l = ((sum_l * vol) / 100).clamp(-32767, 32767) as i16;
+        let r = ((sum_r * vol) / 100).clamp(-32767, 32767) as i16;
         let page_idx = (idx * 4) / 4096;
         let byte_off = (idx * 4) % 4096;
         let ptr = (st.pcm_frames[page_idx] + hhdm + byte_off as u64) as *mut i16;

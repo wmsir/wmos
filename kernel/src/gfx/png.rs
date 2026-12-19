@@ -400,6 +400,88 @@ fn inflate_zlib(zlib: &[u8], expected_len: usize) -> Result<Vec<u8>, &'static st
     Ok(out)
 }
 
+/// Decompresses a raw RFC 1951 DEFLATE stream (without zlib/gzip framing).
+pub fn inflate_raw(data: &[u8], max_out: usize) -> Result<Vec<u8>, &'static str> {
+    let mut br = BitReader::new(data);
+    let mut out = Vec::new();
+    loop {
+        let bfinal = br.read_bits(1)?;
+        let btype = br.read_bits(2)?;
+        match btype {
+            0 => {
+                let len = br.read_aligned_u16()? as usize;
+                let nlen = br.read_aligned_u16()?;
+                if (len as u16) != !nlen {
+                    return Err("Corrupt stored DEFLATE block length");
+                }
+                if out.len().saturating_add(len) > max_out {
+                    return Err("Inflated data exceeds limit");
+                }
+                br.read_aligned_bytes(len, &mut out)?;
+            }
+            1 => {
+                let (lit, dist) = fixed_tables()?;
+                inflate_huffman(&mut br, &lit, &dist, &mut out, max_out)?;
+            }
+            2 => {
+                let (lit, dist) = dynamic_tables(&mut br)?;
+                inflate_huffman(&mut br, &lit, &dist, &mut out, max_out)?;
+            }
+            _ => return Err("Reserved DEFLATE block type"),
+        }
+        if bfinal == 1 {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// Decompresses an RFC 1952 GZIP (`1F 8B 08`) stream and verifies its IEEE CRC32 trailer.
+pub fn decompress_gzip(data: &[u8], max_out: usize) -> Result<Vec<u8>, &'static str> {
+    if data.len() < 18 || data[0] != 0x1F || data[1] != 0x8B || data[2] != 0x08 {
+        return Err("Invalid GZIP header");
+    }
+    let flg = data[3];
+    let mut pos = 10usize;
+    if (flg & 0x04) != 0 {
+        if pos + 2 > data.len() {
+            return Err("Truncated GZIP FEXTRA");
+        }
+        let xlen = u16::from_le_bytes([data[pos], data[pos + 1]]) as usize;
+        pos = pos.checked_add(2 + xlen).ok_or("GZIP FEXTRA overflow")?;
+    }
+    if (flg & 0x08) != 0 {
+        while pos < data.len() && data[pos] != 0 {
+            pos += 1;
+        }
+        pos += 1;
+    }
+    if (flg & 0x10) != 0 {
+        while pos < data.len() && data[pos] != 0 {
+            pos += 1;
+        }
+        pos += 1;
+    }
+    if (flg & 0x02) != 0 {
+        pos += 2;
+    }
+    if pos + 8 > data.len() {
+        return Err("Truncated GZIP payload");
+    }
+    let trailer_off = data.len() - 8;
+    let plain = inflate_raw(&data[pos..trailer_off], max_out)?;
+    let expected_crc = u32::from_le_bytes([
+        data[trailer_off],
+        data[trailer_off + 1],
+        data[trailer_off + 2],
+        data[trailer_off + 3],
+    ]);
+    if crc32(&plain) != expected_crc {
+        return Err("GZIP CRC32 mismatch");
+    }
+    Ok(plain)
+}
+
 #[inline]
 fn paeth(a: u8, b: u8, c: u8) -> u8 {
     let ai = a as i32;

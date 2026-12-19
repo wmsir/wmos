@@ -204,42 +204,67 @@ impl TcpStream {
     }
 
     pub(crate) fn send_all(&mut self, data: &[u8]) -> Result<(), &'static str> {
-        let mut offset = 0usize;
+        const MSS: usize = 1440;
+        const WIN_SEGS: usize = 4;
+        const RTO_TICKS: u64 = 60;
+        const MAX_RETRIES: u8 = 3;
+
+        let mut base_off = 0usize;
+        let mut next_off = 0usize;
+        let base_seq0 = self.snd_nxt;
+        let mut last_tx_tick = pit::ticks();
+        let mut retries = 0u8;
         let mut rx_frame = [0u8; 2048];
 
-        while offset < data.len() {
-            let chunk_len = (data.len() - offset).min(1024);
-            let chunk = &data[offset..offset + chunk_len];
-            let seq = self.snd_nxt;
-            let expected_ack = seq.wrapping_add(chunk_len as u32);
+        while base_off < data.len() {
+            // Pipeline up to WIN_SEGS segments (5,760 B) within the sliding window
+            while next_off < data.len() && (next_off - base_off) < MSS * WIN_SEGS {
+                let seg_len = (data.len() - next_off).min(MSS);
+                let seq = base_seq0.wrapping_add(next_off as u32);
+                let is_last = next_off + seg_len >= data.len();
+                let flags = if is_last { TCP_PSH | TCP_ACK } else { TCP_ACK };
+                self.send_segment(flags, seq, self.rcv_nxt, &data[next_off..next_off + seg_len])?;
+                next_off += seg_len;
+                let end_seq = base_seq0.wrapping_add(next_off as u32);
+                if end_seq.wrapping_sub(self.snd_nxt) < 0x8000_0000 {
+                    self.snd_nxt = end_seq;
+                }
+                last_tx_tick = pit::ticks();
+            }
 
-            self.send_segment(TCP_PSH | TCP_ACK, seq, self.rcv_nxt, chunk)?;
-            self.snd_nxt = expected_ack;
-
-            let start = pit::ticks();
-            loop {
-                let mut acked = false;
-                while let Some(seg) = self.poll_rx_frame(&mut rx_frame) {
-                    if (seg.flags & TCP_ACK) != 0
-                        && seg.ack.wrapping_sub(expected_ack) < 0x8000_0000
-                    {
-                        acked = true;
-                    }
-                    self.ingest_segment(&seg, &rx_frame);
-                    if self.peer_closed && !acked {
-                        return Err("TCP connection reset during send");
+            let mut progressed = false;
+            while let Some(seg) = self.poll_rx_frame(&mut rx_frame) {
+                if (seg.flags & TCP_ACK) != 0 {
+                    let acked_rel = seg.ack.wrapping_sub(base_seq0) as usize;
+                    if acked_rel > base_off && acked_rel <= next_off {
+                        base_off = acked_rel;
+                        retries = 0;
+                        last_tx_tick = pit::ticks();
+                        progressed = true;
                     }
                 }
-                if acked {
-                    break;
+                self.ingest_segment(&seg, &rx_frame);
+                if self.peer_closed && base_off < data.len() {
+                    return Err("TCP connection reset during send");
                 }
-                if pit::ticks().wrapping_sub(start) >= 150 {
-                    return Err("TCP send ACK timed out");
+            }
+            if base_off >= data.len() {
+                break;
+            }
+            if !progressed {
+                if pit::ticks().wrapping_sub(last_tx_tick) >= RTO_TICKS {
+                    if retries >= MAX_RETRIES {
+                        return Err("TCP send ACK timed out after retransmits");
+                    }
+                    retries += 1;
+                    // Go-Back-N retransmit of unacknowledged window head
+                    let seg_len = (data.len() - base_off).min(MSS);
+                    let seq = base_seq0.wrapping_add(base_off as u32);
+                    self.send_segment(TCP_PSH | TCP_ACK, seq, self.rcv_nxt, &data[base_off..base_off + seg_len])?;
+                    last_tx_tick = pit::ticks();
                 }
                 net::wait_step();
             }
-
-            offset += chunk_len;
         }
 
         Ok(())
@@ -334,15 +359,76 @@ impl TcpStream {
     }
 }
 
+fn decode_chunked_body(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while pos < raw.len() {
+        let Some(rel_nl) = raw[pos..].windows(2).position(|w| w == b"\r\n") else {
+            break;
+        };
+        let sz_line = core::str::from_utf8(&raw[pos..pos + rel_nl]).unwrap_or("");
+        let hex_part = sz_line.split(';').next().unwrap_or("").trim();
+        let Ok(chunk_len) = usize::from_str_radix(hex_part, 16) else {
+            break;
+        };
+        pos += rel_nl + 2;
+        if chunk_len == 0 || pos + chunk_len > raw.len() {
+            break;
+        }
+        out.extend_from_slice(&raw[pos..pos + chunk_len]);
+        pos += chunk_len;
+        if pos + 2 <= raw.len() && &raw[pos..pos + 2] == b"\r\n" {
+            pos += 2;
+        }
+    }
+    if out.is_empty() {
+        raw.to_vec()
+    } else {
+        out
+    }
+}
+
+fn decode_http_transfer(hdr: &str, raw_body: &[u8]) -> Vec<u8> {
+    let mut is_chunked = false;
+    let mut is_gzip = false;
+    for line in hdr.lines() {
+        if let Some((k, v)) = line.split_once(':') {
+            let kl = k.trim().to_ascii_lowercase();
+            let vl = v.trim().to_ascii_lowercase();
+            if kl == "transfer-encoding" && vl.contains("chunked") {
+                is_chunked = true;
+            } else if kl == "content-encoding" && vl.contains("gzip") {
+                is_gzip = true;
+            }
+        }
+    }
+    let stage1 = if is_chunked {
+        decode_chunked_body(raw_body)
+    } else {
+        raw_body.to_vec()
+    };
+    if is_gzip {
+        if let Ok(plain) = crate::gfx::png::decompress_gzip(&stage1, MAX_HTTP_BYTES) {
+            crate::serial_println!("[wmos] http gzip ok raw={} plain={}", stage1.len(), plain.len());
+            return plain;
+        }
+    }
+    stage1
+}
+
 fn format_http_request(host_header: &str, path: &str) -> String {
     let clean_path = if path.starts_with('/') {
         String::from(path)
     } else {
         format!("/{}", path)
     };
+    let cookie_line = match net::cookie::header_for_host(host_header) {
+        Some(c) => format!("Cookie: {}\r\n", c),
+        None => String::new(),
+    };
     format!(
-        "GET {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: WMOS-Chrome/18.0\r\nConnection: close\r\n\r\n",
-        clean_path, host_header
+        "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: WMOS-Chrome/33.0\r\nAccept-Encoding: gzip, identity\r\n{}Connection: close\r\n\r\n",
+        clean_path, host_header, cookie_line
     )
 }
 
@@ -372,33 +458,58 @@ pub fn http_get(dst_ip: [u8; 4], port: u16, path: &str) -> Result<String, &'stat
     http_get_host(dst_ip, port, &host_ip, path)
 }
 
-/// Performs a synchronous HTTP/1.0 GET request with an explicit `Host` header, verifies HTTP 200, and returns body bytes.
+/// Performs a synchronous HTTP/1.1 GET request with Cookies, GZIP, Chunked & 301/302 redirect support, returning body bytes.
 pub fn http_get_body_host(
     dst_ip: [u8; 4],
     port: u16,
     host_header: &str,
     path: &str,
 ) -> Result<Vec<u8>, &'static str> {
-    let req = format_http_request(host_header, path);
-    let mut stream = TcpStream::connect(dst_ip, port)?;
-    stream.send_all(req.as_bytes())?;
-    let raw = stream.recv_until_close(300);
-    stream.close();
+    let mut cur_path = String::from(path);
+    for _hop in 0..4 {
+        let req = format_http_request(host_header, &cur_path);
+        let mut stream = TcpStream::connect(dst_ip, port)?;
+        stream.send_all(req.as_bytes())?;
+        let raw = stream.recv_until_close(300);
+        stream.close();
 
-    let sep = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or("Malformed HTTP response headers")?;
+        let sep = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .ok_or("Malformed HTTP response headers")?;
 
-    let hdr = String::from_utf8_lossy(&raw[..sep]);
-    let status_line = hdr.lines().next().unwrap_or("");
-    let is_http_200 = status_line.starts_with("HTTP/1.")
-        && status_line.split_whitespace().nth(1) == Some("200");
-    if !is_http_200 {
-        return Err("HTTP server returned non-200 status");
+        let hdr = String::from_utf8_lossy(&raw[..sep]);
+        net::cookie::store_from_headers(host_header, &hdr);
+
+        let status: u16 = hdr
+            .lines()
+            .next()
+            .unwrap_or("")
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if let Some(loc) = hdr.lines().find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                if k.trim().eq_ignore_ascii_case("location") {
+                    Some(v.trim())
+                } else {
+                    None
+                }
+            }) {
+                if loc.starts_with('/') {
+                    cur_path = String::from(loc);
+                    continue;
+                }
+            }
+        }
+        if status != 200 {
+            return Err("HTTP server returned non-200 status");
+        }
+        return Ok(decode_http_transfer(&hdr, &raw[sep + 4..]));
     }
-
-    Ok(raw[sep + 4..].to_vec())
+    Err("Too many HTTP redirects")
 }
 
 /// Performs a synchronous HTTP/1.0 GET request, verifies HTTP 200 status, and returns raw body bytes.
@@ -421,12 +532,17 @@ pub fn http_post_body_host(
     } else {
         format!("/{}", path)
     };
+    let cookie_line = match net::cookie::header_for_host(host_header) {
+        Some(c) => format!("Cookie: {}\r\n", c),
+        None => String::new(),
+    };
     let hdr_req = format!(
-        "POST {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: WMOS-Chrome/30.0\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "POST {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: WMOS-Chrome/33.0\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccept-Encoding: gzip, identity\r\n{}Connection: close\r\n\r\n",
         clean_path,
         host_header,
         content_type,
-        body.len()
+        body.len(),
+        cookie_line
     );
     let mut stream = TcpStream::connect(dst_ip, port)?;
     stream.send_all(hdr_req.as_bytes())?;
@@ -441,6 +557,7 @@ pub fn http_post_body_host(
         .position(|w| w == b"\r\n\r\n")
         .ok_or("Malformed HTTP POST response headers")?;
     let hdr = String::from_utf8_lossy(&raw[..sep]);
+    net::cookie::store_from_headers(host_header, &hdr);
     let status: u16 = hdr
         .lines()
         .next()
@@ -449,7 +566,7 @@ pub fn http_post_body_host(
         .nth(1)
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
-    Ok((status, raw[sep + 4..].to_vec()))
+    Ok((status, decode_http_transfer(&hdr, &raw[sep + 4..])))
 }
 
 /// Active RFC-854 TCP Telnet client session supporting interactive line I/O and IAC negotiation.

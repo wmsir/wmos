@@ -168,7 +168,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v32.0.0 Apple Unified Commercial OS: Video Stream + C99 Make + WebPKI + Super Device)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v33.0.0 Apple Unified Commercial OS: Video Stream + C99 Make + WebPKI + Super Device)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1532,13 +1532,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 32.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 33.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("32.0.0"), color::TERM_GREEN));
+                    out.push((String::from("33.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1549,8 +1549,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 32.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M3200"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 33.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M3300"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1668,7 +1668,7 @@ impl TerminalState {
                     "lsusb" => "lsusb - inspect PCIe USB 3.0 xHCI host controller, USB devices & live HID input stats",
                     "hwcheck" => "hwcheck - audit bare-metal PC hardware readiness (CPU/RAM/GOP/Disks/USB HID/NIC/Wi-Fi/Audio)",
                     "install" => "install [list | <nvme|ahci|virtio-blk> --yes] - format GPT+FAT32 ESP & install bootable WMOS to disk",
-                    "audio" => "audio [info|beep [hz]|chime|vol <0..100>|mute|unmute] - control Intel HDA/AC97 audio",
+                    "audio" => "audio [info|beep [hz]|chime|mixtest|vol <0..100>|mute|unmute] - control Intel HDA/AC97 & 4-ch PCM mixer",
                     "play" | "media" => "play [--decode|--stream] [path|list|gallery] - continuous chunked MP4/MKV/WebM/MP3 & Photos Gallery",
                     "make" => "make [clean] [project_dir] - build multi-file C99 projects from Makefile via TinyCC",
                     "space" => "space [1..4|overview] - switch macOS Virtual Desktops (Spaces 1..4) or open Mission Control (F6)",
@@ -1688,7 +1688,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v32.0.0 x86_64 (Video Stream + C99 Make + WebPKI + Super Device)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v33.0.0 x86_64 (Video Stream + C99 Make + WebPKI + Super Device)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -2102,8 +2102,14 @@ impl TerminalState {
                     "test" => {
                         let q = args.get(1).map(|s| s.as_str()).unwrap_or("nihao");
                         let cands = PinyinIme::query_preview(q);
+                        let top = cands.first().map(|s| s.as_str()).unwrap_or("");
                         let joined = cands.iter().take(6).cloned().collect::<Vec<_>>().join(" ");
-                        crate::serial_println!("[wmos] ime test query={} matches={}", q, cands.len());
+                        crate::serial_println!(
+                            "[wmos] ime test query={} matches={} top={}",
+                            q,
+                            cands.len(),
+                            top
+                        );
                         out.push((format!("IME '{}' -> {}", q, joined), color::TERM_CYAN));
                     }
                     _ => {
@@ -2153,7 +2159,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v32.0.0 | Arch: x86_64 SMP (Chunked Video Stream + Multi-File C99 Make + WebPKI RSA/P-256 + Apple Unified)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v33.0.0 | Arch: x86_64 SMP (Chunked Video Stream + Multi-File C99 Make + WebPKI RSA/P-256 + Apple Unified)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2295,7 +2301,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v32.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v33.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2359,7 +2365,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v32.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v33.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -2436,6 +2442,16 @@ impl TerminalState {
                                 return (out, false, ShellAction::None);
                             }
                         }
+                    }
+                    "mixtest" => {
+                        let (ch_cnt, frames, peak) = audio::mix_test();
+                        out.push((
+                            format!(
+                                "4-ch saturating PCM mixer OK: {} channels mixed, {} stereo frames @ 48 kHz, peak={}",
+                                ch_cnt, frames, peak
+                            ),
+                            color::TERM_GREEN,
+                        ));
                     }
                     "vol" => {
                         if let Some(v) = args.get(1).and_then(|s| s.parse::<u8>().ok()) {
@@ -5454,7 +5470,7 @@ impl TerminalState {
                             .unwrap_or_else(|| String::from(default_dst));
                         let host = self.env.get("HOST").map(|s| s.as_str()).unwrap_or("wmos-mac");
                         let mut body = format!(
-                            "# WMOS v32.0.0 System Backup\nVERSION=32.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
+                            "# WMOS v33.0.0 System Backup\nVERSION=33.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
                             host,
                             i18n::current().code(),
                             self.active_theme.name()
@@ -5686,6 +5702,27 @@ impl TerminalState {
                 if args.is_empty() {
                     out.push((String::from("Launching WMOS Chrome (chrome://newtab)"), color::TERM_GREEN));
                     return (out, true, ShellAction::OpenApp(9));
+                }
+                if args[0] == "cookies" {
+                    if args.get(1).map(|s| s.as_str()) == Some("clear") {
+                        crate::net::cookie::clear();
+                        out.push((String::from("Chrome Cookie Jar cleared (/disk/cookies.cfg)"), color::TERM_AMBER));
+                        return (out, true, ShellAction::None);
+                    }
+                    let list = crate::net::cookie::list();
+                    crate::serial_println!("[wmos] chrome cookies count={}", list.len());
+                    if list.is_empty() {
+                        out.push((String::from("Chrome Cookie Jar: (empty)"), color::TERM_CYAN));
+                    } else {
+                        out.push((format!("Chrome Cookie Jar ({} entries):", list.len()), color::TERM_GREEN));
+                        for c in &list {
+                            out.push((
+                                format!("  {} | {}={}", c.host, c.name, c.value),
+                                color::TEXT_PRIMARY,
+                            ));
+                        }
+                    }
+                    return (out, true, ShellAction::None);
                 }
                 if args[0] == "load" && args.len() >= 2 {
                     let u = args[1].clone();
@@ -6462,7 +6499,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v32.0.0 - Apple Unified Commercial OS (Video Stream + C99 Make + WebPKI + Super Device)"), color::TERM_CYAN));
+                out.push((String::from("wmos v33.0.0 - Apple Unified Commercial OS (Video Stream + C99 Make + WebPKI + Super Device)"), color::TERM_CYAN));
                 out.push((String::from("Continuous Video Streaming | Multi-File C99 Make | RSA/P-256 TLS 1.3 | Mission Control | Android Super Device APK"), color::TEXT_MUTED));
             }
             "reboot" => {

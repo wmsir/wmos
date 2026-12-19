@@ -1,4 +1,5 @@
 pub mod chat;
+pub mod cookie;
 pub mod httpd;
 pub mod superdev;
 pub mod tcp;

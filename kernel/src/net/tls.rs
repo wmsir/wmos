@@ -996,9 +996,13 @@ pub fn https_get_with_meta(
         } else {
             format!("{}:{}", host, port)
         };
+        let cookie_line = match net::cookie::header_for_host(&host) {
+            Some(c) => format!("Cookie: {}\r\n", c),
+            None => String::new(),
+        };
         let req = format!(
-            "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: WMOS-Chrome/30.0 (MiniHTML+CSS v2; QuickJS ES2023; Zero-Trust TLS 1.3)\r\nAccept: text/html,application/json,*/*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
-            path, host_hdr
+            "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: WMOS-Chrome/33.0 (MiniHTML+CSS v3; QuickJS ES2023; Full WebPKI TLS 1.3)\r\nAccept: text/html,application/json,*/*\r\nAccept-Encoding: gzip, identity\r\n{}Connection: close\r\n\r\n",
+            path, host_hdr, cookie_line
         );
         tls.write_all(req.as_bytes())?;
 
@@ -1010,6 +1014,7 @@ pub fn https_get_with_meta(
             return Err("Invalid HTTPS response (missing header delimiter)");
         };
         let hdr_text = String::from_utf8_lossy(&raw[..hdr_end]);
+        net::cookie::store_from_headers(&host, &hdr_text);
         let mut lines = hdr_text.lines();
         let status_line = lines.next().unwrap_or("");
         let status: u16 = status_line
@@ -1019,6 +1024,7 @@ pub fn https_get_with_meta(
             .unwrap_or(0);
 
         let mut is_chunked = false;
+        let mut is_gzip = false;
         let mut location: Option<String> = None;
 
         for line in lines {
@@ -1027,6 +1033,8 @@ pub fn https_get_with_meta(
                 let vt = v.trim();
                 if kl == "transfer-encoding" && vt.to_ascii_lowercase().contains("chunked") {
                     is_chunked = true;
+                } else if kl == "content-encoding" && vt.to_ascii_lowercase().contains("gzip") {
+                    is_gzip = true;
                 } else if kl == "location" {
                     location = Some(String::from(vt));
                 }
@@ -1062,10 +1070,20 @@ pub fn https_get_with_meta(
         }
 
         let raw_body = &raw[hdr_end + 4..];
-        let body = if is_chunked {
+        let stage1 = if is_chunked {
             decode_chunked(raw_body)
         } else {
             raw_body.to_vec()
+        };
+        let body = if is_gzip {
+            if let Ok(plain) = crate::gfx::png::decompress_gzip(&stage1, MAX_HTTPS_BODY_BYTES) {
+                serial_println!("[wmos] http gzip ok raw={} plain={}", stage1.len(), plain.len());
+                plain
+            } else {
+                stage1
+            }
+        } else {
+            stage1
         };
 
         let final_url = if port == 443 {
@@ -1112,12 +1130,17 @@ pub fn https_post_with_meta(
     } else {
         format!("{}:{}", host, port)
     };
+    let cookie_line = match net::cookie::header_for_host(host) {
+        Some(c) => format!("Cookie: {}\r\n", c),
+        None => String::new(),
+    };
     let hdr_req = format!(
-        "POST {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: WMOS-Chrome/30.0 (MiniHTML+CSS v2; QuickJS ES2023; Zero-Trust TLS 1.3)\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+        "POST {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: WMOS-Chrome/33.0 (MiniHTML+CSS v3; QuickJS ES2023; Full WebPKI TLS 1.3)\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccept-Encoding: gzip, identity\r\n{}Connection: close\r\n\r\n",
         path,
         host_hdr,
         content_type,
-        body_bytes.len()
+        body_bytes.len(),
+        cookie_line
     );
     tls.write_all(hdr_req.as_bytes())?;
     if !body_bytes.is_empty() {
@@ -1131,6 +1154,7 @@ pub fn https_post_with_meta(
         return Err("Invalid HTTPS POST response");
     };
     let hdr_text = String::from_utf8_lossy(&raw[..hdr_end]);
+    net::cookie::store_from_headers(host, &hdr_text);
     let mut lines = hdr_text.lines();
     let status: u16 = lines
         .next()
@@ -1139,15 +1163,26 @@ pub fn https_post_with_meta(
         .nth(1)
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
-    let is_chunked = lines.any(|l| {
-        l.to_ascii_lowercase().starts_with("transfer-encoding:")
-            && l.to_ascii_lowercase().contains("chunked")
-    });
+    let mut is_chunked = false;
+    let mut is_gzip = false;
+    for l in lines {
+        let ll = l.to_ascii_lowercase();
+        if ll.starts_with("transfer-encoding:") && ll.contains("chunked") {
+            is_chunked = true;
+        } else if ll.starts_with("content-encoding:") && ll.contains("gzip") {
+            is_gzip = true;
+        }
+    }
     let raw_body = &raw[hdr_end + 4..];
-    let body = if is_chunked {
+    let stage1 = if is_chunked {
         decode_chunked(raw_body)
     } else {
         raw_body.to_vec()
+    };
+    let body = if is_gzip {
+        crate::gfx::png::decompress_gzip(&stage1, MAX_HTTPS_BODY_BYTES).unwrap_or(stage1)
+    } else {
+        stage1
     };
     let final_url = if port == 443 {
         format!("https://{}{}", host, path)

@@ -18,6 +18,25 @@
 
 ---
 
+## [v33.0.0] - 2026-12-19
+
+- **变更类型**：`feat` / `ui` / `net` / `audio` / `media` / `ci` / `docs`
+- **改动文件**：
+  - 全量 GB2312 一级汉字字库（`3,785` 字模）与多音节连续整句拼音 IME + 自学习词频：`tools/gen_cjk_font.ps1`、`kernel/src/gfx/font_cjk.rs`、`kernel/src/gfx/ime.rs`
+  - Chrome v3 持久化 Cookie Jar（`/disk/cookies.cfg`）、RFC 1952 GZIP/Chunked 解码、HTTP 3xx 重定向、TCP 4 段滑动窗口流水线与 RTO 重传、QuickJS `fetch(url)` 实时网络桥接与 CSS Box Model：`kernel/src/net/cookie.rs`（新增）、`kernel/src/net/mod.rs`、`kernel/src/gfx/png.rs`、`kernel/src/net/tcp.rs`、`kernel/src/net/tls.rs`、`kernel/src/gfx/browser.rs`
+  - 4 通道 16-bit 饱和软件混音器与双缓冲视频流预取：`kernel/src/drivers/audio.rs`、`kernel/src/gfx/player.rs`
+  - CLI 扩展（`chrome cookies [clear]`、`audio mixtest`、`ime test` 输出 `top=`）、`kmain` 开机加载 Cookie Jar 与全仓库 `v33.0.0` 同步：`kernel/src/main.rs`、`kernel/src/shell.rs`（`164` 条命令，`sw_vers` `33.0.0` / `26M3300`）、`kernel/src/{installer,arch/syscall,fs/mod,gfx/{apps,calendar,codec,desktop,kiosk,plugin},net/{httpd,superdev},pkg/mod}.rs`、`scripts/{build-images,verify-qemu}.sh`、`tools/*`、`android/wmos-launcher/AndroidManifest.xml`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **GB2312 一级 `3,785` 字中文全字库 + 连续整句拼音（`gen_cjk_font.ps1`、`font_cjk.rs`、`ime.rs`）**：将点阵中文字库由 `1,272` 字扩至 `3,785` 字（覆盖全部 GB2312 一级汉字与 UI 符号）；`PinyinIme` 词库扩至 140 组高频词、缓冲扩至 32 字符，新增动态规划多音节连续整句切分（如 `woshizhongguoren -> 我是中国人`）与内存自学习词频排序。
+  - **Chrome v3 + TCP 滑动窗口 + 持久化 Cookie + GZIP/Chunked + QuickJS `fetch()`（`cookie.rs`、`png.rs`、`tcp.rs`、`tls.rs`、`browser.rs`）**：实现 `/disk/cookies.cfg` 持久化 Cookie Jar（`chrome cookies [clear]`）、RFC 1952 GZIP 与 Chunked 传输自动解码（`[wmos] http gzip ok`）、301/302/303/307/308 自动重定向、4 段滑动窗口流水线 + 60-tick RTO 重传以及 QuickJS 双通道实时 `fetch(url)` HTTP/HTTPS 桥接（`[wmos] chrome fetch ok`、`[wmos] chrome fetch dom ok`）。
+  - **4 通道软件混音器与双缓冲视频流预取（`audio.rs`、`player.rs`）**：在 `push_dma_chunk` 集成 4 通道 48 kHz 16-bit 饱和软件混音并新增 `audio mixtest`（`[wmos] audio mixer ok channels=2`）；`MediaPlayerApp` 新增 `prefetched_window` 在当前窗口播放至中点时预解码下一窗口并实现零等待切换。
+  - **6 阶段 QEMU CI 实测（`verify-qemu.sh`）**：新增 `/gzip.html`（真 `gzip.compress` + `Transfer-Encoding: chunked`）、`/login` + `/profile`（Cookie 鉴权与 `mtools` 回读 `::/cookies.cfg`）、`/api/hello` + `/fetch.html`（QuickJS `fetch()`）、`ime test woshizhongguoren`（断言 `top=我是中国人`）及 `audio mixtest`。
+- **验证结果**：
+  - 本地 `tools/gen_cjk_font.ps1`（`3,785` 字模）+ `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings（`ELF_BYTES=2784040`）；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、`PY_AST=OK`（`VERIFY_PY_BLOCKS_OK=8`）。
+  - GitHub Actions `main` 分支 6 阶段 CI：待推送验证。
+
+---
+
 ## [v32.0.0] - 2026-12-19
 
 - **变更类型**：`feat` / `media` / `toolchain` / `mobile` / `ci` / `docs`

@@ -1,4 +1,4 @@
-# WMOS (`v32.0.0`) 系统设计与架构文档
+# WMOS (`v33.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v32.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 多核微内核**苹果全形态融合商用操作系统**（支持**长视频分块连续流式播控、多文件 C99 `make` 项目构建、安卓 `WMOS-Launcher.apk` 原生内置超级终端 LAN 伴侣、纯 Rust 全算法 RSA-2048/4096 + NIST P-256 + Ed25519 WebPKI TLS 1.3、macOS 调度中心虚拟桌面 Spaces 1..4、USB 3.0 优盘读写与备份还原、Chrome v2 交互网页引擎、苹果原生日历提醒与物理 Windows PC 裸机实机安装**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`1,272` 字中文点阵字库与 `164` 条 Shell 命令）。
+**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v33.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 多核微内核**苹果全形态融合商用操作系统**（支持 **GB2312 一级 `3,785` 字中文全字库 + 多音节连续整句拼音输入法、Chrome v3 浏览器引擎（持久化 Cookie Jar `/disk/cookies.cfg` + RFC 1952 GZIP/Chunked 解码 + QuickJS `fetch()` 实时网络桥接 + CSS Box Model）、TCP 4 段滑动窗口流水线与 RTO 重传、4 通道 16-bit 饱和软件混音器、双缓冲零卡顿视频流预取、长视频分块连续流式播控、多文件 C99 `make` 构建、全算法 WebPKI TLS 1.3 与物理 Windows PC 裸机实机安装**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`3,785` 字中文点阵字库与 `164` 条 Shell 命令）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -867,15 +867,29 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **安卓 `WMOS-Launcher.apk v32.0.0` 原生内置超级终端 LAN 伴侣面板（[MainActivity.java](../android/wmos-launcher/src/com/wmos/launcher/MainActivity.java), [AndroidManifest.xml](../android/wmos-launcher/AndroidManifest.xml)）**：
   - 在零外部依赖纯 Android SDK 启动器内直接集成「超级终端局域网伴侣」卡片（目标 IP 输入框 + `[发现 WMOS]` UDP `:19996` `HELLO`/`HERE` 自动探测 + `[推剪贴板]` UDP `:19996` `CLIP` 实时推送 + `[隔空投送]` SAF 文件选择器直连 TCP `:19997` `WMOS-DROP1` 二进制上传），无需额外脚本即可在零售安卓手机上与 PC 端 WMOS 无线互联。
 
+### 5.35 Phase A 商用日用核心打磨：GB2312 一级全字库、连续整句拼音、Browser v3、TCP 滑动窗口、4 通道软件混音与视频流预取（`v33.0.0`）
+
+- **全 GB2312 一级常用汉字字库与动态规划连续整句拼音 IME（[tools/gen_cjk_font.ps1](../tools/gen_cjk_font.ps1), [gfx/font_cjk.rs](../kernel/src/gfx/font_cjk.rs), [gfx/ime.rs](../kernel/src/gfx/ime.rs)）**：
+  - `gen_cjk_font.ps1` 自动枚举全部 GB2312 一级区位（`0xB0..=0xD7`、`0xA1..=0xFE`）及源码扫描字符，生成 **`3,785`** 枚中文点阵字模（覆盖 99%+ 日常中文阅读与输入需求）；
+  - `PinyinIme` 词库扩充至 `140` 组多字词组、缓冲上限增至 `32` 字母，新增动态规划多音节连续整句切分 `segment_sentence()`（如 `woshizhongguoren -> 我是中国人`）与内存自学习词频提升（`user_freq`），`ime test <query>` 串口输出 `[wmos] ime test query=... matches=... top=...`。
+- **Chrome v3 浏览器引擎：持久化 Cookie Jar、RFC 1952 GZIP/Chunked、3xx 重定向与 QuickJS `fetch()` 网络桥接（[net/cookie.rs](../kernel/src/net/cookie.rs), [gfx/png.rs](../kernel/src/gfx/png.rs), [net/tcp.rs](../kernel/src/net/tcp.rs), [net/tls.rs](../kernel/src/net/tls.rs), [gfx/browser.rs](../kernel/src/gfx/browser.rs)）**：
+  - 新增 IRQ 安全持久化 Cookie 罐 `net/cookie.rs`（落盘 `/disk/cookies.cfg`，开机由 `kmain` 自动加载；支持 `Set-Cookie` 解析、`Cookie` 请求头注入及终端 `chrome cookies [clear]`，串口输出 `[wmos] cookie set host=... name=...`、`[wmos] chrome cookies count=...`）；
+  - `gfx/png.rs` 导出 `inflate_raw()` 与 `decompress_gzip()`（RFC 1952 GZIP 头校验 + DEFLATE + IEEE CRC32）；`tcp.rs` / `tls.rs` 全面支持 `Accept-Encoding: gzip, identity`、`Transfer-Encoding: chunked`、`Content-Encoding: gzip`（`[wmos] http gzip ok raw=... plain=...`）与 `301/302/303/307/308` 自动重定向；
+  - `browser.rs` 新增双通道 QuickJS `fetch(url)` 实时网络桥接（Pass 1 采集脚本请求、内核执行真实 HTTP/HTTPS 抓取并自动携带 Cookie/GZIP 解码、Pass 2 注入 `__WMOS_FETCH__` 输出实时 DOM，串口输出 `[wmos] chrome fetch ok url=... bytes=...` 与 `[wmos] chrome fetch dom ok len=...`）及 CSS `border`/`border-color` 样式卡解析。
+- **TCP 4 段滑动窗口流水线 + RTO 重传、4 通道 16-bit 软件混音器与双缓冲视频流预取（[net/tcp.rs](../kernel/src/net/tcp.rs), [drivers/audio.rs](../kernel/src/drivers/audio.rs), [gfx/player.rs](../kernel/src/gfx/player.rs)）**：
+  - `TcpStream::send_all` 升级为 4 段并发滑动窗口流水线（`MSS = 1440`、`WIN_SEGS = 4`）+ Go-Back-N `60`-tick RTO 自动重传；
+  - `drivers/audio.rs` 新增 IRQ 安全 4 通道 16-bit 饱和 PCM 软件混音器（`MIXER` 在 `push_dma_chunk` 中与主音轨同步重采样叠加防削波）及 `audio mixtest` 诊断自测（混音 440 Hz + 659 Hz 双声道，输出 `[wmos] audio mixer ok channels=2 active=... samples=2048 peak=...`）；
+  - `MediaPlayerApp` 新增 `prefetched_window` 双缓冲视频预取机制：播至当前 16 帧窗口中点时预解码下一时间窗（`[wmos] media prefetch ok`），窗口切换时零等待瞬间切换（`[wmos] media prefetch swap`）。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
 
 - **CI 与自动发布工作流（[.github/workflows/build.yml](../.github/workflows/build.yml)）**：
-  - 在 `ubuntu-latest` 构建签名版 `dist/WMOS-Launcher.apk`（`v32.0.0`），通过 `scripts/build-images.sh` 构建全部 Ring-3 ELF（`qjs`/`proc_test`/`h264dec`/`mp3dec`/`tcc`/`sdk`/`wmos_ffdec`）、多格式磁盘镜像、`dist/wmos-android-kit.tar.gz`、`dist/wmos-pc-installer-kit.tar.gz` 与 `dist/wmos_flash_usb.ps1`，执行 `py_compile`、`bash -n` 与 6 阶段 `./scripts/verify-qemu.sh`，在 `v*` 标签自动发布 `14` 项 Release 资产（含 `WMOS-Launcher.apk`、`wmos_flash_usb.ps1`、`wmos-pc-installer-kit.tar.gz`、`wmos-android-kit.tar.gz` 与 4 张实机截图）。
+  - 在 `ubuntu-latest` 构建签名版 `dist/WMOS-Launcher.apk`（`v33.0.0`），通过 `scripts/build-images.sh` 构建全部 Ring-3 ELF（`qjs`/`proc_test`/`h264dec`/`mp3dec`/`tcc`/`sdk`/`wmos_ffdec`）、多格式磁盘镜像、`dist/wmos-android-kit.tar.gz`、`dist/wmos-pc-installer-kit.tar.gz` 与 `dist/wmos_flash_usb.ps1`，执行 `py_compile`、`bash -n` 与 6 阶段 `./scripts/verify-qemu.sh`，在 `v*` 标签自动发布 `14` 项 Release 资产（含 `WMOS-Launcher.apk`、`wmos_flash_usb.ps1`、`wmos-pc-installer-kit.tar.gz`、`wmos-android-kit.tar.gz` 与 4 张实机截图）。
 - **QEMU 6 阶段硬件与多端全链路校验（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
-  - **`[1/6]` Legacy BIOS**：校验全部启动标记（含 `[wmos] crypto rsa selftest ok`、`[wmos] crypto p256 selftest ok`、`[wmos] acpi fadt ok`）且无 `PANIC`/`EXCEPTION`。
-  - **`[2/6]` UEFI (OVMF) Boot #1（`-smp 4` + AHCI + NVMe + VirtIO-Blk + xHCI 36 MiB FAT32 优盘 + Intel HDA + e1000 + OpenSSL Ed25519 `:18443` / RSA-2048 `:18444` / NIST P-256 `:18445` 三套真实 TLS 1.3 服务端）**：验证全算法 WebPKI（Ed25519 + RSA-PSS-SHA256 + ECDSA-P256-SHA256 均达到 `trust=CA-VERIFIED ca_sig=true cv_sig=true`）、Mission Control Spaces 1..4、Photos Gallery、USB 3.0 优盘读写/备份还原/安全弹出重挂（宿主机 `mtools` 回读 `::/from_wmos.txt` 与 `::/wmos-backup.cfg`）、Chrome v2 远程图片/QuickJS DOM/POST/下载、日历提醒持久化与 Kiosk。
+  - **`[1/6]` Legacy BIOS**：校验全部启动标记（含 `[wmos] boot ok (v33.0.0)`、`[wmos] crypto rsa selftest ok`、`[wmos] crypto p256 selftest ok`、`[wmos] acpi fadt ok`）且无 `PANIC`/`EXCEPTION`。
+  - **`[2/6]` UEFI (OVMF) Boot #1（`-smp 4` + AHCI + NVMe + VirtIO-Blk + xHCI 36 MiB FAT32 优盘 + Intel HDA + e1000 + OpenSSL Ed25519 `:18443` / RSA-2048 `:18444` / NIST P-256 `:18445` 三套真实 TLS 1.3 服务端）**：除既有全量校验外，实测 `ime test woshizhongguoren`（断言 `top=我是中国人`）、`chrome load /gzip.html`（RFC 1952 GZIP + Chunked）、`/login` -> `/profile` Cookie 鉴权与 `mtools` 回读 `::/cookies.cfg`（`wmos_sid|ok33`）、`/fetch.html` QuickJS 实时 `fetch('/api/hello')`、`chrome cookies` 及 `audio mixtest` 4 通道混音器。
   - **`[3/6]` UEFI (OVMF) Boot #2 冷重启持久化与零信任 `:8080`**：验证 `/disk/bin/myhello.elf`、`/disk/codecs.cfg`、`/disk/ca_roots.cfg` 与 FAT32 LFN 跨冷重启恢复及 HMAC-SHA256 `:8080` Agent SDK。
   - **`[4/6]` Cloud/KVM VirtIO-Only Boot（`-smp 2`，零 AHCI / 零 e1000）**：验证 `virtio-blk` FAT32 + `virtio-net` DHCP/ICMP 与 2 核 SMP 跑分。
   - **`[5/6]` Native Portrait Mobile Boot（`-vga none -device bochs-display,edid=on,xres=640,yres=960`）**：真实以 `640×960` 竖屏线性 BAR0 UEFI GOP 引导 WMOS，断言 `[wmos] device form_factor=phone display=640x960 auto_ui=ios`、`[wmos] ui plugin=ios` 与 `[wmos] fb double-buffer ok (640x960`，抓取原生竖屏 iOS 18 灵动岛与 SpringBoard 实机截图 **`ios-preview.png`**。
@@ -885,10 +899,10 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 
 ## 7. 已知边界与后续演进路线
 
-### 当前已知边界（`v32.0.0`）
+### 当前已知边界（`v33.0.0`）
 
-- **物理 PC 无线 Wi-Fi 硬件边界**：现代 PC 无线网卡（Intel AX200/Realtek 8821CE 等 PCI `0x02:0x80`）依赖厂商专有固件与完整 802.11/WPA2/WPA3 协议栈，WMOS 裸机环境尚未内置 Wi-Fi 驱动（`hwcheck` 会主动检出并明确提示），物理机联网请插 RJ45 有线网线；使用老旧仅含 EHCI/UHCI（非 xHCI）主板的 PC 请在 BIOS 开启 Legacy USB Support。
-- **安卓真机硬件边界**：市面零售安卓机采用 ARM64 处理器且 Bootloader 锁定，物理上不可裸刷 `x86_64` 镜像；`WMOS-Launcher.apk`（`v32.0.0`）已集成零 Root Termux/QEMU 竖屏真核启动与原生超级终端 LAN 伴侣，后续大里程碑将面向原生 `aarch64-unknown-none` 内核与 Android 13–15 AVF/pKVM 移植。
+- **物理 PC 无线 Wi-Fi 硬件边界**：现代 PC 无线网卡（Intel AX200/Realtek 8821CE 等 PCI `0x02:0x80`）依赖厂商专有固件与完整 802.11/WPA2/WPA3 协议栈，WMOS 裸机环境当前联网请插 RJ45 有线网线；使用老旧仅含 EHCI/UHCI（非 xHCI）主板的 PC 请在 BIOS 开启 Legacy USB Support。
+- **安卓真机硬件边界**：市面零售安卓机采用 ARM64 处理器且 Bootloader 锁定，物理上不可裸刷 `x86_64` 镜像；`WMOS-Launcher.apk`（`v33.0.0`）已集成零 Root Termux/QEMU 竖屏真核启动与原生超级终端 LAN 伴侣，原生 `aarch64-unknown-none` 内核移植将在 Phase C（`v35.0.0`）交付。
 
 ### 后续演进路线
 

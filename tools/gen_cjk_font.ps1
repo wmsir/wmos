@@ -33,6 +33,22 @@ foreach ($ch in $baseline.ToCharArray()) {
     }
 }
 
+# Include ALL 3,755 standard GB2312 Level-1 Simplified Chinese characters (rows 0xB0..=0xD7, cols 0xA1..=0xFE)
+# so arbitrary Chinese websites, QQ messages, and multi-syllable Pinyin sentences render without missing boxes.
+$gbk = [System.Text.Encoding]::GetEncoding(936)
+for ($row = 0xB0; $row -le 0xD7; $row++) {
+    $maxCol = if ($row -eq 0xD7) { 0xF9 } else { 0xFE }
+    for ($col = 0xA1; $col -le $maxCol; $col++) {
+        $s = $gbk.GetString([byte[]]@([byte]$row, [byte]$col))
+        if ($s.Length -eq 1) {
+            $code = [int][char]$s[0]
+            if ($code -ge 0x4E00 -and $code -le 0x9FFF) {
+                [void]$chars.Add($code)
+            }
+        }
+    }
+}
+
 Get-ChildItem -Path $srcDir -Recurse -Filter "*.rs" | Where-Object { $_.FullName -ne $outPath } | ForEach-Object {
     $txt = [System.IO.File]::ReadAllText($_.FullName, [System.Text.Encoding]::UTF8)
     foreach ($ch in $txt.ToCharArray()) {

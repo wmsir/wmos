@@ -91,6 +91,7 @@ pub struct MediaPlayerApp {
     scroll_idx: usize,
     selected_path: String,
     active: Option<DecodedMedia>,
+    prefetched_window: Option<(String, u32, usize, DecodedMedia)>,
     pending_plugin: Option<PendingPlugin>,
     frame_idx: usize,
     window_start_ms: u32,
@@ -117,6 +118,7 @@ impl MediaPlayerApp {
             scroll_idx: 0,
             selected_path: String::new(),
             active: None,
+            prefetched_window: None,
             pending_plugin: None,
             frame_idx: 0,
             window_start_ms: 0,
@@ -250,6 +252,7 @@ impl MediaPlayerApp {
     pub fn open_path(&mut self, path: &str) -> Result<String, String> {
         self.library = media::list_library();
         self.selected_path = String::from(path);
+        self.prefetched_window = None;
         let decoded = match media::decode_path(path, 28) {
             Ok(d) => {
                 self.pending_plugin = None;
@@ -342,15 +345,30 @@ impl MediaPlayerApp {
         Ok(summary)
     }
 
-    /// Decodes and loads a continuous streaming video window starting at `start_ms`.
+    /// Decodes and loads a continuous streaming video window starting at `start_ms` (using prefetched buffer when ready).
     pub fn load_video_window(&mut self, path: &str, start_ms: u32, chunk_idx: usize) -> Result<usize, String> {
         const CHUNK_FRAMES: usize = 16;
-        let decoded = media::decode_path_ex(path, CHUNK_FRAMES, start_ms).map_err(|e| match e {
-            MediaError::Failed(s) => s,
-            MediaError::PluginRequired { plugin_id, codec_desc, .. } => {
-                format!("Requires plugin '{}': {}", plugin_id, codec_desc)
+        let mut from_prefetch = false;
+        let decoded = if let Some((pp, pms, pch, pdec)) = self.prefetched_window.take() {
+            if pp == path && pms == start_ms && pch == chunk_idx {
+                from_prefetch = true;
+                pdec
+            } else {
+                media::decode_path_ex(path, CHUNK_FRAMES, start_ms).map_err(|e| match e {
+                    MediaError::Failed(s) => s,
+                    MediaError::PluginRequired { plugin_id, codec_desc, .. } => {
+                        format!("Requires plugin '{}': {}", plugin_id, codec_desc)
+                    }
+                })?
             }
-        })?;
+        } else {
+            media::decode_path_ex(path, CHUNK_FRAMES, start_ms).map_err(|e| match e {
+                MediaError::Failed(s) => s,
+                MediaError::PluginRequired { plugin_id, codec_desc, .. } => {
+                    format!("Requires plugin '{}': {}", plugin_id, codec_desc)
+                }
+            })?
+        };
         match decoded {
             DecodedMedia::Video { probe, width, height, frames, audio: aud } => {
                 let fcnt = frames.len();
@@ -378,6 +396,15 @@ impl MediaPlayerApp {
                     end_ms,
                     total_ms
                 );
+                if from_prefetch {
+                    serial_println!(
+                        "[wmos] media prefetch swap path={} start_ms={} frames={} chunk={}",
+                        probe.path,
+                        start_ms,
+                        fcnt,
+                        chunk_idx
+                    );
+                }
                 serial_println!(
                     "[wmos] media stream window path={} start_ms={} end_ms={} total_ms={} frames={} chunk={}",
                     probe.path,
@@ -403,6 +430,8 @@ impl MediaPlayerApp {
     /// Periodic animation ticker called from `DesktopState::handle_tick`. Returns `true` when repaint is needed.
     pub fn tick(&mut self, now_ticks: u64) -> bool {
         let mut advance_req: Option<(String, u32, usize)> = None;
+        let mut prefetch_req: Option<(String, u32, usize)> = None;
+        let has_prefetch = self.prefetched_window.is_some();
         let repainted = {
             let Some(ref media_item) = self.active else {
                 return false;
@@ -421,6 +450,17 @@ impl MediaPlayerApp {
                             self.last_frame_tick = now_ticks;
                             if self.frame_idx + 1 < frames.len() {
                                 self.frame_idx += 1;
+                                if !has_prefetch
+                                    && self.frame_idx == frames.len() / 2
+                                    && codec::has_universal_video()
+                                    && self.window_end_ms.saturating_add(80) < probe.duration_ms
+                                {
+                                    prefetch_req = Some((
+                                        probe.path.clone(),
+                                        self.window_end_ms,
+                                        self.stream_chunk.saturating_add(1),
+                                    ));
+                                }
                             } else if codec::has_universal_video()
                                 && self.window_end_ms.saturating_add(80) < probe.duration_ms
                             {
@@ -483,6 +523,24 @@ impl MediaPlayerApp {
                 }
             }
         };
+        if let Some((path, next_ms, next_chunk)) = prefetch_req {
+            if let Ok(decoded) = media::decode_path_ex(&path, 16, next_ms) {
+                let fcnt = match &decoded {
+                    DecodedMedia::Video { frames, .. } => frames.len(),
+                    _ => 0,
+                };
+                if fcnt > 0 {
+                    serial_println!(
+                        "[wmos] media prefetch ok path={} next_ms={} frames={} chunk={}",
+                        path,
+                        next_ms,
+                        fcnt,
+                        next_chunk
+                    );
+                    self.prefetched_window = Some((path, next_ms, next_chunk, decoded));
+                }
+            }
+        }
         if let Some((path, next_ms, next_chunk)) = advance_req {
             if self.load_video_window(&path, next_ms, next_chunk).is_err() {
                 if self.looping {
