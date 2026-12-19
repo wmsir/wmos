@@ -130,15 +130,32 @@ pub fn version() -> Result<String, &'static str> {
     Ok(String::from(ver))
 }
 
-/// Compiles `src_abs` into a standalone static x86_64 ELF64 executable at `out_abs`.
-pub fn compile_file(
-    src_abs: &str,
+/// Output metadata of a `make` project build.
+pub struct MakeResult {
+    pub dir: String,
+    pub target: String,
+    pub files: usize,
+    pub elf_bytes: usize,
+    pub cleaned: bool,
+    pub diagnostics: String,
+}
+
+/// Compiles one or more C source files (`srcs_abs`) into a standalone static x86_64 ELF64 binary at `out_abs`.
+pub fn compile_multi(
+    srcs_abs: &[String],
     out_abs: &str,
     extra_flags: &[&str],
 ) -> Result<CompileResult, String> {
-    let src_fs = src_abs.trim().trim_start_matches('/');
-    if fs::file_size(src_fs).is_none() {
-        return Err(format!("Source file not found: {}", src_abs));
+    if srcs_abs.is_empty() {
+        return Err(String::from("No C source files provided"));
+    }
+    let mut abs_srcs: Vec<String> = Vec::with_capacity(srcs_abs.len());
+    for s in srcs_abs {
+        let fs_p = s.trim().trim_start_matches('/');
+        if fs::file_size(fs_p).is_none() {
+            return Err(format!("Source file not found: {}", s));
+        }
+        abs_srcs.push(format!("/{}", fs_p));
     }
     if fs::file_size(SDK_CRT0_FS).is_none() || fs::file_size(SDK_LIBWMOS_FS).is_none() {
         return Err(String::from(
@@ -146,25 +163,34 @@ pub fn compile_file(
         ));
     }
     let bin = load_tcc_binary().map_err(String::from)?;
-    let abs_src = format!("/{}", src_fs);
     let out_fs = out_abs.trim().trim_start_matches('/');
     if out_fs.is_empty() {
         return Err(String::from("Invalid output path"));
     }
     let abs_out = format!("/{}", out_fs);
 
-    let mut args: Vec<&str> = Vec::with_capacity(16 + extra_flags.len());
+    // Automatically add -I<dir> for the first source file's directory so local headers resolve cleanly
+    let auto_inc = abs_srcs[0]
+        .rsplit_once('/')
+        .map(|(d, _)| if d.is_empty() { String::from("-I/") } else { format!("-I{}", d) });
+
+    let mut args: Vec<&str> = Vec::with_capacity(18 + extra_flags.len() + abs_srcs.len());
     args.push("tcc");
     args.push("-nostdinc");
     args.push("-nostdlib");
     args.push("-static");
     args.push("-B/disk/sdk");
     args.push("-I/disk/sdk/include");
+    if let Some(ref inc) = auto_inc {
+        args.push(inc.as_str());
+    }
     for &f in extra_flags {
         args.push(f);
     }
     args.push("/disk/sdk/crt0.o");
-    args.push(&abs_src);
+    for s in &abs_srcs {
+        args.push(s.as_str());
+    }
     args.push("/disk/sdk/libwmos.a");
     if fs::file_size(SDK_LIBTCC1_FS).is_some() {
         args.push("/disk/sdk/libtcc1.a");
@@ -190,17 +216,121 @@ pub fn compile_file(
         return Err(format!("Compiled ELF truncated ({} B)", elf_sz));
     }
 
-    serial_println!(
-        "[wmos] cc compile ok src={} out={} bytes={}",
-        abs_src,
-        abs_out,
-        elf_sz
-    );
+    let label = abs_srcs.join(",");
+    if abs_srcs.len() > 1 {
+        serial_println!(
+            "[wmos] cc multi ok files={} out={} bytes={}",
+            abs_srcs.len(),
+            abs_out,
+            elf_sz
+        );
+    } else {
+        serial_println!(
+            "[wmos] cc compile ok src={} out={} bytes={}",
+            abs_srcs[0],
+            abs_out,
+            elf_sz
+        );
+    }
     Ok(CompileResult {
-        src_path: abs_src,
+        src_path: label,
         out_path: abs_out,
         elf_bytes: elf_sz,
         diagnostics: res.stdout,
+    })
+}
+
+/// Compiles `src_abs` into a standalone static x86_64 ELF64 executable at `out_abs`.
+pub fn compile_file(
+    src_abs: &str,
+    out_abs: &str,
+    extra_flags: &[&str],
+) -> Result<CompileResult, String> {
+    let srcs = alloc::vec![String::from(src_abs)];
+    compile_multi(&srcs, out_abs, extra_flags)
+}
+
+/// Parses `<dir_abs>/Makefile` (`TARGET`, `SRCS`, `CFLAGS`) and builds (or cleans) a multi-file C99 project.
+pub fn run_makefile(dir_abs: &str, clean_only: bool) -> Result<MakeResult, String> {
+    let dir_clean = dir_abs.trim().trim_end_matches('/');
+    let dir_norm = if dir_clean.is_empty() { "/" } else { dir_clean };
+    let mk_fs = if dir_norm == "/" {
+        String::from("Makefile")
+    } else {
+        format!("{}/Makefile", dir_norm.trim_start_matches('/'))
+    };
+    let text = fs::read_to_string(&mk_fs)
+        .ok_or_else(|| format!("Makefile not found at /{}", mk_fs))?;
+
+    let mut target = String::new();
+    let mut srcs: Vec<String> = Vec::new();
+    let mut cflags: Vec<String> = Vec::new();
+
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            let key = k.trim();
+            let val = v.trim();
+            if key.eq_ignore_ascii_case("TARGET") || key.eq_ignore_ascii_case("OUT") {
+                target = if val.starts_with('/') {
+                    String::from(val)
+                } else {
+                    format!("{}/{}", dir_norm, val)
+                };
+            } else if key.eq_ignore_ascii_case("SRCS") || key.eq_ignore_ascii_case("SOURCES") {
+                for tok in val.split_whitespace() {
+                    if tok.starts_with('/') {
+                        srcs.push(String::from(tok));
+                    } else {
+                        srcs.push(format!("{}/{}", dir_norm, tok));
+                    }
+                }
+            } else if key.eq_ignore_ascii_case("CFLAGS") || key.eq_ignore_ascii_case("FLAGS") {
+                for tok in val.split_whitespace() {
+                    cflags.push(String::from(tok));
+                }
+            }
+        }
+    }
+
+    if target.is_empty() {
+        return Err(String::from("Makefile missing TARGET=<output.elf>"));
+    }
+    if clean_only {
+        let t_fs = target.trim_start_matches('/');
+        let _ = fs::remove(t_fs);
+        serial_println!("[wmos] make clean ok target={}", target);
+        return Ok(MakeResult {
+            dir: String::from(dir_norm),
+            target,
+            files: 0,
+            elf_bytes: 0,
+            cleaned: true,
+            diagnostics: String::new(),
+        });
+    }
+    if srcs.is_empty() {
+        return Err(String::from("Makefile missing SRCS=<a.c b.c ...>"));
+    }
+    let flag_refs: Vec<&str> = cflags.iter().map(|s| s.as_str()).collect();
+    let comp = compile_multi(&srcs, &target, &flag_refs)?;
+    serial_println!(
+        "[wmos] make ok dir={} target={} files={} bytes={}",
+        dir_norm,
+        comp.out_path,
+        srcs.len(),
+        comp.elf_bytes
+    );
+    Ok(MakeResult {
+        dir: String::from(dir_norm),
+        target: comp.out_path,
+        files: srcs.len(),
+        elf_bytes: comp.elf_bytes,
+        cleaned: false,
+        diagnostics: comp.diagnostics,
     })
 }
 

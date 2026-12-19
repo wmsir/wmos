@@ -33,9 +33,9 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
     fb.fill_rect_alpha(0, TOP_BAR_H, w, 1, Color::rgb(10, 132, 255), 220);
 
     let title_str = if w >= 600 {
-        "WMOS v31.0.0 // APPLE UNIFIED, WEBPKI RSA/P-256, MISSION CONTROL & ZERO-TRUST KIOSK"
+        "WMOS v32.0.0 // APPLE UNIFIED COMMERCIAL OS — VIDEO STREAM, C99 MAKE, WEBPKI & ZERO-TRUST KIOSK"
     } else {
-        "WMOS KIOSK v31.0.0"
+        "WMOS KIOSK v32.0.0"
     };
     fb.draw_str(18, 17, title_str, color::TEXT_PRIMARY, None);
 

@@ -272,7 +272,7 @@ def run_http_server() -> None:
             elif req_path == "/fleet/signage.txt":
                 body = (
                     b"WMOS Smart Kiosk Display\n"
-                    b"Welcome to WMOS v31.0.0 Apple Unified, WebPKI RSA/P-256, Mission Control & USB Backup Signage!\n"
+                    b"Welcome to WMOS v32.0.0 Apple Unified Commercial OS (Video Stream + C99 Make + WebPKI + Super Device)!\n"
                     b"macOS Sequoia / iPadOS 18 Stage Manager / iOS 18 Dynamic Island + Zero-Trust online.\n"
                 )
                 hdr = (
@@ -290,7 +290,7 @@ def run_http_server() -> None:
                 ).encode("ascii")
                 resp = hdr + body
             elif req_path == "/sample.txt":
-                body = b"WMOS v31.0.0 Chrome Download Verified OK!\n"
+                body = b"WMOS v32.0.0 Chrome Download Verified OK!\n"
                 hdr = (
                     f"HTTP/1.0 200 OK\r\n"
                     f"Content-Type: text/plain\r\n"
@@ -299,8 +299,8 @@ def run_http_server() -> None:
                 resp = hdr + body
             elif req_path == "/app.html":
                 body = (
-                    b"<!doctype html><html><head><title>WMOS v31 Web v2 App</title></head><body>"
-                    b"<h1>WMOS v31.0.0 Interactive Web Engine</h1>"
+                    b"<!doctype html><html><head><title>WMOS v32 Web v2 App</title></head><body>"
+                    b"<h1>WMOS v32.0.0 Interactive Web Engine</h1>"
                     b'<div style="background:#1e3a5f;color:#ffffff">Styled CSS Card Rendering OK</div>'
                     b'<img src="/logo.png">'
                     b'<form action="/submit" method="post">'
@@ -724,8 +724,8 @@ def run_https_server() -> None:
                 req_path = parts[1] if len(parts) >= 2 else "/"
                 if req_path == "/secure.html":
                     body = (
-                        b"<!doctype html><html><head><title>WMOS v31.0.0 Apple Unified + WebPKI HTTPS</title></head><body>"
-                        b"<h1>WMOS v31.0.0 Apple Unified, WebPKI RSA/P-256 &amp; Zero-Trust HTTPS (TLS 1.3)</h1>"
+                        b"<!doctype html><html><head><title>WMOS v32.0.0 Apple Unified Commercial HTTPS</title></head><body>"
+                        b"<h1>WMOS v32.0.0 Apple Unified Commercial &amp; Zero-Trust HTTPS (TLS 1.3)</h1>"
                         b"<p>Pure-Rust Ed25519 + WebPKI Root CA Chain, Signed OTA, QQ X25519/ChaCha20 E2EE, xHCI/HDA &amp; SMP.</p>"
                         b"<script>"
                         b"const vals = [2, 3, 4].map(n => n * n);"
@@ -740,7 +740,7 @@ def run_https_server() -> None:
                     )
                     ctype = "text/html; charset=utf-8"
                 else:
-                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"rsa":true,"p256":true,"media":"ffmpeg-universal","os":"WMOS v31.0.0"}\n'
+                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"rsa":true,"p256":true,"media":"ffmpeg-universal","os":"WMOS v32.0.0"}\n'
                     ctype = "application/json"
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
@@ -780,7 +780,7 @@ def run_https_alt_server(port: int, cert_path: str, key_path: str, tag: str, alg
                 first_line = data.split(b"\r\n", 1)[0].decode("utf-8", errors="replace").strip()
                 if first_line:
                     log_event(f"{tag} {first_line}")
-                body = f'{{"status":"ok","tls":"1.3","alg":"{alg}","os":"WMOS v31.0.0"}}\n'.encode("ascii")
+                body = f'{{"status":"ok","tls":"1.3","alg":"{alg}","os":"WMOS v32.0.0"}}\n'.encode("ascii")
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
                     f"Content-Type: application/json\r\n"
@@ -1164,6 +1164,9 @@ if os.path.exists(sock_path):
             ("run /home/wmos/Code/math_io.c", "[wmos] cc run ok src=/home/wmos/Code/math_io.c exit=0"),
             ("cc /home/wmos/Code/hello.c -o /disk/bin/myhello.elf", "[wmos] cc compile ok src=/home/wmos/Code/hello.c out=/disk/bin/myhello.elf"),
             ("myhello custom-cmd", "[wmos] bin exec ok cmd=myhello path=/disk/bin/myhello.elf exit=0"),
+            ("play --stream /disk/Media/high_aac.mp4", "[wmos] media stream ok path=/disk/Media/high_aac.mp4 chunks=2"),
+            ("make /home/wmos/Code/project", "[wmos] make ok dir=/home/wmos/Code/project target=/disk/bin/wmos_calc.elf files=2"),
+            ("wmos_calc", "[wmos] bin exec ok cmd=wmos_calc path=/disk/bin/wmos_calc.elf exit=0"),
         ):
             send_and_wait(s, cmd, marker, timeout=45.0)
 
@@ -1414,10 +1417,10 @@ if os.path.exists(sock_path):
         # Chrome Web v2, Full WebPKI RSA-2048 & NIST P-256 TLS 1.3, Mission Control Spaces 1..4, Photos Gallery & USB Backup!
         send_and_wait(s, "usb info", "[wmos] usb info ok model=", timeout=10.0)
         send_and_wait(s, "usb cat USB_HELLO.TXT", "[wmos] fs cat usb/USB_HELLO.TXT ok", timeout=10.0)
-        send_and_wait(s, "write /usb/from_wmos.txt wmos-v31-usb-write-ok", "[wmos] fs usb write usb/from_wmos.txt ok", timeout=15.0)
+        send_and_wait(s, "write /usb/from_wmos.txt wmos-v32-usb-write-ok", "[wmos] fs usb write usb/from_wmos.txt ok", timeout=15.0)
         send_and_wait(s, "blktest usb", "[wmos] blktest usb ok", timeout=15.0)
         send_and_wait(s, "acpi", "[wmos] acpi status pm1a=", timeout=10.0)
-        send_and_wait(s, "remind add TestV31Persist", "[wmos] reminder add ok id=", timeout=10.0)
+        send_and_wait(s, "remind add TestV32Persist", "[wmos] reminder add ok id=", timeout=10.0)
         send_and_wait(s, "timer start 300", "[wmos] timer start secs=300", timeout=10.0)
         send_and_wait(s, "timer stop", "[wmos] timer stop", timeout=10.0)
 
@@ -1440,7 +1443,7 @@ if os.path.exists(sock_path):
         send_and_wait(s, "play gallery", "[wmos] player gallery open=true", timeout=10.0)
 
         send_and_wait(s, "chrome load http://10.0.2.2:18080/app.html", "[wmos] chrome img ok src=http://10.0.2.2:18080/logo.png", timeout=15.0)
-        send_and_wait(s, "chrome input msg HelloV31", "[wmos] cmd: chrome input msg HelloV31", timeout=10.0)
+        send_and_wait(s, "chrome input msg HelloV32", "[wmos] cmd: chrome input msg HelloV32", timeout=10.0)
         send_and_wait(s, "chrome click", "[wmos] chrome dom click ok", timeout=15.0)
         send_and_wait(s, "chrome submit", "[wmos] chrome form post ok url=http://10.0.2.2:18080/submit status=200", timeout=15.0)
         send_and_wait(s, "chrome download http://10.0.2.2:18080/sample.txt", "[wmos] chrome download ok file=sample.txt", timeout=15.0)
@@ -1861,6 +1864,12 @@ for uefi_marker in \
     "[wmos] cc run ok src=/home/wmos/Code/math_io.c exit=0" \
     "[wmos] cc compile ok src=/home/wmos/Code/hello.c out=/disk/bin/myhello.elf" \
     "[wmos] bin exec ok cmd=myhello path=/disk/bin/myhello.elf exit=0" \
+    "[wmos] media stream window path=/disk/Media/high_aac.mp4" \
+    "[wmos] media stream ok path=/disk/Media/high_aac.mp4 chunks=2" \
+    "[wmos] cc multi ok files=2 out=/disk/bin/wmos_calc.elf" \
+    "[wmos] make ok dir=/home/wmos/Code/project target=/disk/bin/wmos_calc.elf files=2" \
+    "[wmos] user: MultiFile C99 OK gcd=21 fact12=479001600" \
+    "[wmos] bin exec ok cmd=wmos_calc path=/disk/bin/wmos_calc.elf exit=0" \
     "[wmos] player open video path=/disk/Media/high_aac.mp4 codec=H.264 High" \
     "[wmos] media stream ok sr=44100 ch=2" \
     "[wmos] player open audio path=/disk/Media/music.mp3 codec=MP3 sr=44100 ch=2 cover=true" \
@@ -1983,7 +1992,7 @@ for iot_marker in \
     "HTTPS_P256 GET /p256" \
     "HTTP GET /logo.png" \
     "HTTP GET /app.html" \
-    "HTTP_POST /submit msg=HelloV31" \
+    "HTTP_POST /submit msg=HelloV32" \
     "HTTP GET /sample.txt"
 do
     if ! grep -qF "${iot_marker}" "dist/iot-mock.log"; then
@@ -2015,19 +2024,19 @@ if ! echo "${mtype_users}" | grep -qF "alice:1001:1001:user:"; then
     exit 1
 fi
 mtype_rem="$(mtype -i dist/wmos-persist-test.img@@2M ::/reminders.cfg)"
-if ! echo "${mtype_rem}" | grep -qF "TestV31Persist"; then
-    echo "ERROR: Persisted reminders.cfg missing 'TestV31Persist'" >&2
+if ! echo "${mtype_rem}" | grep -qF "TestV32Persist"; then
+    echo "ERROR: Persisted reminders.cfg missing 'TestV32Persist'" >&2
     exit 1
 fi
 mtype_usb="$(mtype -i dist/usb-test.img ::/from_wmos.txt 2>/dev/null || mtype -i dist/usb-test.img ::/FROM_WMO.TXT)"
 echo "mtype usb ::/from_wmos.txt => ${mtype_usb}"
-if ! echo "${mtype_usb}" | grep -qF "wmos-v31-usb-write-ok"; then
+if ! echo "${mtype_usb}" | grep -qF "wmos-v32-usb-write-ok"; then
     echo "ERROR: USB Mass Storage FAT32 write verification failed for ::/from_wmos.txt" >&2
     exit 1
 fi
 mtype_bak="$(mtype -i dist/usb-test.img ::/wmos-backup.cfg 2>/dev/null || mtype -i dist/usb-test.img ::/WMOS-BAC.CFG)"
 echo "mtype usb ::/wmos-backup.cfg => ${mtype_bak}"
-if ! echo "${mtype_bak}" | grep -qF "VERSION=31.0.0" || ! echo "${mtype_bak}" | grep -qF "TestV31Persist"; then
+if ! echo "${mtype_bak}" | grep -qF "VERSION=32.0.0" || ! echo "${mtype_bak}" | grep -qF "TestV32Persist"; then
     echo "ERROR: USB Backup verification failed for ::/wmos-backup.cfg" >&2
     exit 1
 fi
@@ -2601,7 +2610,7 @@ if grep -qF "[wmos] PANIC" dist/qemu-pc-install.log || grep -qF "[wmos] EXCEPTIO
     exit 1
 fi
 for pc_marker in \
-    "[wmos] boot ok (v31.0.0)" \
+    "[wmos] boot ok (v32.0.0)" \
     "[wmos] usb hid ok kind=keyboard" \
     "[wmos] usb hid ok kind=mouse" \
     "[wmos] rtl8139 ok mac=" \
@@ -2716,7 +2725,7 @@ if grep -qF "[wmos] PANIC" dist/qemu-pc-installed-boot.log || grep -qF "[wmos] E
     exit 1
 fi
 for inst_marker in \
-    "[wmos] boot ok (v31.0.0)" \
+    "[wmos] boot ok (v32.0.0)" \
     "[wmos] ahci ok disks=0" \
     "[wmos] nvme ok" \
     "[wmos] disk fat32 ok" \

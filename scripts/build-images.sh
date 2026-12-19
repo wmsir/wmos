@@ -297,10 +297,10 @@ if command -v ffmpeg >/dev/null 2>&1; then
     ffmpeg -loglevel error -y -f lavfi -i sine=frequency=659:duration=0.4:sample_rate=44100 \
         -ac 2 -c:a pcm_s16le dist/media/chime.wav
 
-    # Universal plugin formats: H.264 High Profile + AAC, H.265/HEVC + AAC, Matroska MKV, WebM VP9+Opus, MP3, WebP, Progressive JPEG
-    ffmpeg -loglevel error -y -f lavfi -i testsrc2=duration=1.2:size=320x180:rate=10 \
-        -f lavfi -i sine=frequency=587:duration=0.8:sample_rate=44100 \
-        -c:v libx264 -profile:v high -level 3.1 -pix_fmt yuv420p -bf 2 -preset fast \
+    # Universal plugin formats: H.264 High Profile + AAC (3.6s multi-window streamable), H.265/HEVC + AAC, Matroska MKV, WebM VP9+Opus, MP3, WebP, Progressive JPEG
+    ffmpeg -loglevel error -y -f lavfi -i testsrc2=duration=3.6:size=320x180:rate=10 \
+        -f lavfi -i sine=frequency=587:duration=3.6:sample_rate=44100 \
+        -c:v libx264 -profile:v high -level 3.1 -pix_fmt yuv420p -g 10 -bf 2 -preset fast \
         -c:a aac -b:a 96k -ac 2 -shortest -movflags +faststart dist/media/high_aac.mp4
     ffmpeg -loglevel error -y -f lavfi -i smptebars=duration=1.0:size=240x144:rate=8 \
         -f lavfi -i sine=frequency=440:duration=0.6:sample_rate=44100 \
@@ -321,14 +321,14 @@ if command -v ffmpeg >/dev/null 2>&1; then
         -f lavfi -i "aevalsrc=0.32*sin(2*PI*261.63*t)+0.24*sin(2*PI*329.63*t)+0.20*sin(2*PI*392.00*t)+0.14*sin(2*PI*523.25*t):s=44100:d=2.2" \
         -i dist/media/_cover.jpg \
         -map 0:a -map 1:v -ac 2 -c:a libmp3lame -b:a 128k -c:v copy -id3v2_version 3 \
-        -metadata title="Sequoia Nocturne" -metadata artist="WMOS Studio" -metadata album="WMOS v31 Originals" -metadata date="2026" \
+        -metadata title="Sequoia Nocturne" -metadata artist="WMOS Studio" -metadata album="WMOS v32 Originals" -metadata date="2026" \
         -metadata:s:v title="Album cover" -metadata:s:v comment="Cover (front)" \
         dist/media/music.mp3
     rm -f dist/media/_cover.jpg
     ffmpeg -loglevel error -y \
         -f lavfi -i "aevalsrc=0.30*sin(2*PI*440.0*t)+0.25*sin(2*PI*554.37*t)+0.20*sin(2*PI*659.25*t):s=44100:d=1.6" \
         -ac 2 -c:a libmp3lame -b:a 128k -id3v2_version 3 \
-        -metadata title="Aurora Pulse" -metadata artist="WMOS Synth" -metadata album="WMOS v31 Originals" -metadata date="2026" \
+        -metadata title="Aurora Pulse" -metadata artist="WMOS Synth" -metadata album="WMOS v32 Originals" -metadata date="2026" \
         dist/media/aurora_chill.mp3
     ffmpeg -loglevel error -y -f lavfi -i sine=frequency=523:duration=0.6:sample_rate=48000 \
         -ac 2 -c:a libopus -b:a 64k dist/media/tone.ogg

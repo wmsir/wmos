@@ -93,6 +93,9 @@ pub struct MediaPlayerApp {
     active: Option<DecodedMedia>,
     pending_plugin: Option<PendingPlugin>,
     frame_idx: usize,
+    window_start_ms: u32,
+    window_end_ms: u32,
+    stream_chunk: usize,
     playing: bool,
     looping: bool,
     slideshow: bool,
@@ -116,6 +119,9 @@ impl MediaPlayerApp {
             active: None,
             pending_plugin: None,
             frame_idx: 0,
+            window_start_ms: 0,
+            window_end_ms: 0,
+            stream_chunk: 0,
             playing: true,
             looping: true,
             slideshow: false,
@@ -273,6 +279,10 @@ impl MediaPlayerApp {
                 if let Some(a) = aud {
                     let _ = media::play_audio_track(a);
                 }
+                let span_ms: u32 = frames.iter().map(|f| f.delay_ms.max(30)).sum();
+                self.window_start_ms = 0;
+                self.window_end_ms = span_ms.min(probe.duration_ms.max(span_ms));
+                self.stream_chunk = 0;
                 self.playing = true;
                 self.frame_idx = 0;
                 self.rotation_q = 0;
@@ -332,71 +342,158 @@ impl MediaPlayerApp {
         Ok(summary)
     }
 
+    /// Decodes and loads a continuous streaming video window starting at `start_ms`.
+    pub fn load_video_window(&mut self, path: &str, start_ms: u32, chunk_idx: usize) -> Result<usize, String> {
+        const CHUNK_FRAMES: usize = 16;
+        let decoded = media::decode_path_ex(path, CHUNK_FRAMES, start_ms).map_err(|e| match e {
+            MediaError::Failed(s) => s,
+            MediaError::PluginRequired { plugin_id, codec_desc, .. } => {
+                format!("Requires plugin '{}': {}", plugin_id, codec_desc)
+            }
+        })?;
+        match decoded {
+            DecodedMedia::Video { probe, width, height, frames, audio: aud } => {
+                let fcnt = frames.len();
+                if fcnt == 0 {
+                    return Err(String::from("Stream window decoded 0 frames"));
+                }
+                let span_ms: u32 = frames.iter().map(|f| f.delay_ms.max(30)).sum();
+                let total_ms = probe.duration_ms.max(start_ms.saturating_add(span_ms));
+                let end_ms = start_ms.saturating_add(span_ms).min(total_ms);
+                if let Some(ref a) = aud {
+                    let _ = media::play_audio_track(a);
+                }
+                self.window_start_ms = start_ms;
+                self.window_end_ms = end_ms;
+                self.stream_chunk = chunk_idx;
+                self.frame_idx = 0;
+                self.playing = true;
+                self.last_frame_tick = pit::ticks();
+                self.selected_path = probe.path.clone();
+                self.status_msg = format!(
+                    "{} chunk #{} ({}..{}ms / {}ms)",
+                    probe.codec,
+                    chunk_idx,
+                    start_ms,
+                    end_ms,
+                    total_ms
+                );
+                serial_println!(
+                    "[wmos] media stream window path={} start_ms={} end_ms={} total_ms={} frames={} chunk={}",
+                    probe.path,
+                    start_ms,
+                    end_ms,
+                    total_ms,
+                    fcnt,
+                    chunk_idx
+                );
+                self.active = Some(DecodedMedia::Video {
+                    probe,
+                    width,
+                    height,
+                    frames,
+                    audio: aud,
+                });
+                Ok(fcnt)
+            }
+            _ => Err(String::from("Not a video stream")),
+        }
+    }
+
     /// Periodic animation ticker called from `DesktopState::handle_tick`. Returns `true` when repaint is needed.
     pub fn tick(&mut self, now_ticks: u64) -> bool {
-        let Some(ref media_item) = self.active else {
-            return false;
-        };
-        match media_item {
-            DecodedMedia::Video { frames, .. } => {
-                if !self.playing || frames.len() <= 1 {
-                    return false;
-                }
-                let delay_ms = frames
-                    .get(self.frame_idx)
-                    .map_or(83, |f| f.delay_ms)
-                    .clamp(30, 1500);
-                let delay_ticks = ((delay_ms as u64 * pit::HZ) / 1000).max(3);
-                if now_ticks.wrapping_sub(self.last_frame_tick) >= delay_ticks {
-                    self.last_frame_tick = now_ticks;
-                    if self.frame_idx + 1 < frames.len() {
-                        self.frame_idx += 1;
-                    } else if self.looping {
-                        self.frame_idx = 0;
+        let mut advance_req: Option<(String, u32, usize)> = None;
+        let repainted = {
+            let Some(ref media_item) = self.active else {
+                return false;
+            };
+            match media_item {
+                DecodedMedia::Video { probe, frames, .. } => {
+                    if !self.playing || frames.len() <= 1 {
+                        false
                     } else {
-                        self.playing = false;
+                        let delay_ms = frames
+                            .get(self.frame_idx)
+                            .map_or(83, |f| f.delay_ms)
+                            .clamp(30, 1500);
+                        let delay_ticks = ((delay_ms as u64 * pit::HZ) / 1000).max(3);
+                        if now_ticks.wrapping_sub(self.last_frame_tick) >= delay_ticks {
+                            self.last_frame_tick = now_ticks;
+                            if self.frame_idx + 1 < frames.len() {
+                                self.frame_idx += 1;
+                            } else if codec::has_universal_video()
+                                && self.window_end_ms.saturating_add(80) < probe.duration_ms
+                            {
+                                advance_req = Some((
+                                    probe.path.clone(),
+                                    self.window_end_ms,
+                                    self.stream_chunk.saturating_add(1),
+                                ));
+                            } else if self.looping {
+                                if self.window_start_ms > 0 && codec::has_universal_video() {
+                                    advance_req = Some((probe.path.clone(), 0, 0));
+                                } else {
+                                    self.frame_idx = 0;
+                                }
+                            } else {
+                                self.playing = false;
+                            }
+                            true
+                        } else {
+                            false
+                        }
                     }
-                    return true;
                 }
-                false
-            }
-            DecodedMedia::Audio { .. } => {
-                if !self.playing {
-                    return false;
-                }
-                let st = audio::stream_poll(now_ticks);
-                if st.active {
-                    if st.finished && !self.looping {
-                        self.step_audio_playlist(1);
-                        return true;
+                DecodedMedia::Audio { .. } => {
+                    if !self.playing {
+                        false
+                    } else {
+                        let st = audio::stream_poll(now_ticks);
+                        if st.active {
+                            if st.finished && !self.looping {
+                                self.step_audio_playlist(1);
+                                true
+                            } else if now_ticks.wrapping_sub(self.last_frame_tick) >= 10 {
+                                self.last_frame_tick = now_ticks;
+                                let dur = st.duration_ms.max(1) as usize;
+                                self.frame_idx = ((st.pos_ms as usize * 48) / dur).min(47);
+                                true
+                            } else {
+                                false
+                            }
+                        } else if now_ticks.wrapping_sub(self.last_frame_tick) >= 12 {
+                            self.last_frame_tick = now_ticks;
+                            self.frame_idx = (self.frame_idx + 1) % 48;
+                            true
+                        } else {
+                            false
+                        }
                     }
-                    if now_ticks.wrapping_sub(self.last_frame_tick) >= 10 {
+                }
+                DecodedMedia::Photo { .. } => {
+                    if !self.slideshow {
+                        false
+                    } else if now_ticks.wrapping_sub(self.last_frame_tick) >= 300 {
                         self.last_frame_tick = now_ticks;
-                        let dur = st.duration_ms.max(1) as usize;
-                        self.frame_idx = ((st.pos_ms as usize * 48) / dur).min(47);
-                        return true;
+                        self.step_library(1);
+                        true
+                    } else {
+                        false
                     }
-                    return false;
                 }
-                if now_ticks.wrapping_sub(self.last_frame_tick) >= 12 {
-                    self.last_frame_tick = now_ticks;
-                    self.frame_idx = (self.frame_idx + 1) % 48;
-                    return true;
-                }
-                false
             }
-            DecodedMedia::Photo { .. } => {
-                if !self.slideshow {
-                    return false;
+        };
+        if let Some((path, next_ms, next_chunk)) = advance_req {
+            if self.load_video_window(&path, next_ms, next_chunk).is_err() {
+                if self.looping {
+                    self.frame_idx = 0;
+                } else {
+                    self.playing = false;
                 }
-                if now_ticks.wrapping_sub(self.last_frame_tick) >= 300 {
-                    self.last_frame_tick = now_ticks;
-                    self.step_library(1);
-                    return true;
-                }
-                false
             }
+            return true;
         }
+        repainted
     }
 
     pub fn scroll_by(&mut self, delta: i32) -> bool {
@@ -688,17 +785,33 @@ impl MediaPlayerApp {
             ClickTarget::ScrubBar(bx, bw) => {
                 if bw > 0 {
                     let rel = mx.saturating_sub(bx).min(bw);
-                    if let Some(DecodedMedia::Video { frames, .. }) = &self.active {
+                    let mut seek_req: Option<(String, u32)> = None;
+                    if let Some(DecodedMedia::Video { probe, frames, .. }) = &self.active {
                         if !frames.is_empty() {
-                            self.frame_idx = ((rel * frames.len()) / bw).min(frames.len() - 1);
-                            self.last_frame_tick = pit::ticks();
-                            return (true, PlayerAction::None);
+                            let total_dur = probe.duration_ms.max(1);
+                            let target_ms = ((rel as u64 * total_dur as u64) / bw as u64) as u32;
+                            if codec::has_universal_video()
+                                && (target_ms < self.window_start_ms || target_ms >= self.window_end_ms)
+                            {
+                                seek_req = Some((probe.path.clone(), target_ms));
+                            } else {
+                                let win_span = self.window_end_ms.saturating_sub(self.window_start_ms).max(1);
+                                let local_ms = target_ms.saturating_sub(self.window_start_ms).min(win_span);
+                                self.frame_idx = ((local_ms as usize * frames.len()) / win_span as usize)
+                                    .min(frames.len() - 1);
+                                self.last_frame_tick = pit::ticks();
+                                return (true, PlayerAction::None);
+                            }
                         }
                     } else if let Some(DecodedMedia::Audio { probe, .. }) = &self.active {
                         let target_ms = ((rel as u64 * probe.duration_ms as u64) / bw as u64) as u32;
                         let st = audio::stream_seek_ms(target_ms, pit::ticks());
                         let dur = st.duration_ms.max(1) as usize;
                         self.frame_idx = ((st.pos_ms as usize * 48) / dur).min(47);
+                        return (true, PlayerAction::None);
+                    }
+                    if let Some((path, target_ms)) = seek_req {
+                        let _ = self.load_video_window(&path, target_ms, self.stream_chunk.saturating_add(1));
                         return (true, PlayerAction::None);
                     }
                 }
@@ -1290,16 +1403,21 @@ impl MediaPlayerApp {
         let (progress_pct, time_label) = match &self.active {
             Some(DecodedMedia::Video { probe, frames, .. }) => {
                 let total = frames.len().max(1);
-                let pct = ((self.frame_idx + 1) * 100) / total;
-                let cur_ms = (probe.duration_ms as usize * (self.frame_idx + 1)) / total;
+                let win_span = self.window_end_ms.saturating_sub(self.window_start_ms).max(1) as usize;
+                let total_dur = (probe.duration_ms as usize).max(win_span);
+                let cur_ms = (self.window_start_ms as usize
+                    + (win_span * (self.frame_idx + 1)) / total)
+                    .min(total_dur);
+                let pct = (cur_ms * 100) / total_dur;
                 let lbl = format!(
-                    "F{}/{} {:02}:{:02}/{:02}:{:02}",
+                    "C{} F{}/{} {:02}:{:02}/{:02}:{:02}",
+                    self.stream_chunk + 1,
                     self.frame_idx + 1,
                     total,
                     (cur_ms / 1000) / 60,
                     (cur_ms / 1000) % 60,
-                    (probe.duration_ms / 1000) / 60,
-                    (probe.duration_ms / 1000) % 60
+                    (total_dur / 1000) / 60,
+                    (total_dur / 1000) % 60
                 );
                 (pct.min(100), lbl)
             }

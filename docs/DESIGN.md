@@ -1,4 +1,4 @@
-# WMOS (`v31.0.0`) 系统设计与架构文档
+# WMOS (`v32.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v31.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 多核微内核**苹果全形态融合 + 全算法 WebPKI TLS 1.3（RSA-2048/4096 + NIST P-256 ECDSA + Ed25519）+ 虚拟桌面调度中心 + 相册网格/隔空投送 + USB 3.0 优盘备份还原 + 物理 Windows PC 裸机实机安装商用操作系统**（提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`1,268` 字中文点阵字库与 `163` 条 Shell 命令）。
+**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v32.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 多核微内核**苹果全形态融合商用操作系统**（支持**长视频分块连续流式播控、多文件 C99 `make` 项目构建、安卓 `WMOS-Launcher.apk` 原生内置超级终端 LAN 伴侣、纯 Rust 全算法 RSA-2048/4096 + NIST P-256 + Ed25519 WebPKI TLS 1.3、macOS 调度中心虚拟桌面 Spaces 1..4、USB 3.0 优盘读写与备份还原、Chrome v2 交互网页引擎、苹果原生日历提醒与物理 Windows PC 裸机实机安装**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`1,272` 字中文点阵字库与 `164` 条 Shell 命令）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -856,12 +856,23 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - `player.rs` 顶栏新增 `[相册]` 3 列卡片式照片网格视图（`play gallery` -> `[wmos] player gallery open=true`）与 `[投送]` 一键经局域网超级终端向最近设备隔空投送当前影音/照片（`[wmos] player airdrop ok`）；
   - `fs/mod.rs` 新增 `unmount_usb_fat32()`，终端扩展 `usb eject`（`[wmos] usb eject ok`）与 `usb mount`（`[wmos] usb mount ok files=...`），并新增 `backup save|restore [/usb/wmos-backup.cfg]` 一键将主机名、语言、主题、日历提醒与企业根 CA 备份至优盘/硬盘并可随时还原（`[wmos] backup save ok` / `[wmos] backup restore ok`）；Shell 命令数增至 `163` 条（`sw_vers` 升至 `31.0.0` / `26M3100`）。
 
+### 5.34 长视频分块连续流式播控、多文件 C99 `make` 工程构建与安卓原生超级终端伴侣（`v32.0.0`）
+
+- **突破 32 帧上限的长视频分块连续流式播控与任意时间轴跳转（[user/wmos_ffdec.c](../user/wmos_ffdec.c), [gfx/player.rs](../kernel/src/gfx/player.rs), [shell.rs](../kernel/src/shell.rs)）**：
+  - `wmos_ffdec.c` 在 `av_seek_frame` 后新增视频/音频帧级精确 PTS 过滤（跳过 `< start_ms` 的关键帧前置帧），确保对任意长 MP4/MKV/WebM 按毫秒 `start_ms` 切块无缝衔接；
+  - `MediaPlayerApp` 新增 `window_start_ms`/`window_end_ms`/`stream_chunk` 流式窗口状态与 `load_video_window()`：在 `tick()` 播完当前 16 帧窗口时若 `window_end_ms + 80 < probe.duration_ms` 即自动解码并无缝切换至下一时间窗（输出 `[wmos] media stream window path=... start_ms=... end_ms=... total_ms=... frames=... chunk=...`），时间轴进度条与拖动跳转均基于全局总时长实时寻址；终端新增 `play --stream <path>`（输出 `[wmos] media stream ok path=... chunks=... frames=... total_ms=...`）。
+- **多文件 C99 工程编译与原生 `make` 构建工具（[user/cc.rs](../kernel/src/user/cc.rs), [fs/mod.rs](../kernel/src/fs/mod.rs), [shell.rs](../kernel/src/shell.rs)）**：
+  - `cc.rs` 新增 `compile_multi()`（自动附加源码目录 `-I<dir>` 并将多份 `.c` 文件一并交给 Ring-3 TinyCC 静态链接为独立 ELF64，输出 `[wmos] cc multi ok files=... out=... bytes=...`）与 `run_makefile()`（解析 `TARGET`/`SRCS`/`CFLAGS` 及 `make clean`，输出 `[wmos] make ok dir=... target=... files=... bytes=...`）；
+  - `fs/mod.rs` 预置完整多文件 C99 示例工程 `/home/wmos/Code/project/{Makefile,math_util.h,math_util.c,main.c}`，`shell.rs` 扩展 `cc`/`gcc`/`tcc` 支持多源文件并新增 `make` 命令（总计 `164` 条命令，`sw_vers` 升至 `32.0.0` / `26M3200`）。
+- **安卓 `WMOS-Launcher.apk v32.0.0` 原生内置超级终端 LAN 伴侣面板（[MainActivity.java](../android/wmos-launcher/src/com/wmos/launcher/MainActivity.java), [AndroidManifest.xml](../android/wmos-launcher/AndroidManifest.xml)）**：
+  - 在零外部依赖纯 Android SDK 启动器内直接集成「超级终端局域网伴侣」卡片（目标 IP 输入框 + `[发现 WMOS]` UDP `:19996` `HELLO`/`HERE` 自动探测 + `[推剪贴板]` UDP `:19996` `CLIP` 实时推送 + `[隔空投送]` SAF 文件选择器直连 TCP `:19997` `WMOS-DROP1` 二进制上传），无需额外脚本即可在零售安卓手机上与 PC 端 WMOS 无线互联。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
 
 - **CI 与自动发布工作流（[.github/workflows/build.yml](../.github/workflows/build.yml)）**：
-  - 在 `ubuntu-latest` 构建签名版 `dist/WMOS-Launcher.apk`（`v31.0.0`），通过 `scripts/build-images.sh` 构建全部 Ring-3 ELF（`qjs`/`proc_test`/`h264dec`/`mp3dec`/`tcc`/`sdk`/`wmos_ffdec`）、多格式磁盘镜像、`dist/wmos-android-kit.tar.gz`、`dist/wmos-pc-installer-kit.tar.gz` 与 `dist/wmos_flash_usb.ps1`，执行 `py_compile`、`bash -n` 与 6 阶段 `./scripts/verify-qemu.sh`，在 `v*` 标签自动发布 `14` 项 Release 资产（含 `WMOS-Launcher.apk`、`wmos_flash_usb.ps1`、`wmos-pc-installer-kit.tar.gz`、`wmos-android-kit.tar.gz` 与 4 张实机截图）。
+  - 在 `ubuntu-latest` 构建签名版 `dist/WMOS-Launcher.apk`（`v32.0.0`），通过 `scripts/build-images.sh` 构建全部 Ring-3 ELF（`qjs`/`proc_test`/`h264dec`/`mp3dec`/`tcc`/`sdk`/`wmos_ffdec`）、多格式磁盘镜像、`dist/wmos-android-kit.tar.gz`、`dist/wmos-pc-installer-kit.tar.gz` 与 `dist/wmos_flash_usb.ps1`，执行 `py_compile`、`bash -n` 与 6 阶段 `./scripts/verify-qemu.sh`，在 `v*` 标签自动发布 `14` 项 Release 资产（含 `WMOS-Launcher.apk`、`wmos_flash_usb.ps1`、`wmos-pc-installer-kit.tar.gz`、`wmos-android-kit.tar.gz` 与 4 张实机截图）。
 - **QEMU 6 阶段硬件与多端全链路校验（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
   - **`[1/6]` Legacy BIOS**：校验全部启动标记（含 `[wmos] crypto rsa selftest ok`、`[wmos] crypto p256 selftest ok`、`[wmos] acpi fadt ok`）且无 `PANIC`/`EXCEPTION`。
   - **`[2/6]` UEFI (OVMF) Boot #1（`-smp 4` + AHCI + NVMe + VirtIO-Blk + xHCI 36 MiB FAT32 优盘 + Intel HDA + e1000 + OpenSSL Ed25519 `:18443` / RSA-2048 `:18444` / NIST P-256 `:18445` 三套真实 TLS 1.3 服务端）**：验证全算法 WebPKI（Ed25519 + RSA-PSS-SHA256 + ECDSA-P256-SHA256 均达到 `trust=CA-VERIFIED ca_sig=true cv_sig=true`）、Mission Control Spaces 1..4、Photos Gallery、USB 3.0 优盘读写/备份还原/安全弹出重挂（宿主机 `mtools` 回读 `::/from_wmos.txt` 与 `::/wmos-backup.cfg`）、Chrome v2 远程图片/QuickJS DOM/POST/下载、日历提醒持久化与 Kiosk。
@@ -874,15 +885,14 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 
 ## 7. 已知边界与后续演进路线
 
-### 当前已知边界（`v31.0.0`）
+### 当前已知边界（`v32.0.0`）
 
 - **物理 PC 无线 Wi-Fi 硬件边界**：现代 PC 无线网卡（Intel AX200/Realtek 8821CE 等 PCI `0x02:0x80`）依赖厂商专有固件与完整 802.11/WPA2/WPA3 协议栈，WMOS 裸机环境尚未内置 Wi-Fi 驱动（`hwcheck` 会主动检出并明确提示），物理机联网请插 RJ45 有线网线；使用老旧仅含 EHCI/UHCI（非 xHCI）主板的 PC 请在 BIOS 开启 Legacy USB Support。
-- **安卓真机硬件边界**：市面零售安卓机采用 ARM64 处理器且 Bootloader 锁定，物理上不可裸刷 `x86_64` 镜像；`WMOS-Launcher.apk` + Termux/QEMU/UEFI 提供零 Root 竖屏真核运行，原生 `aarch64-unknown-none` 内核与 Android 13–15 AVF/pKVM 移植为后续大里程碑。
-- **长视频流与多文件工程边界**：当前视频单次解码 32 帧窗口；多文件 C99 `make` 工程构建与安卓启动器内置超级终端 LAN 交互面板安排在 `v32.0.0` 落地。
+- **安卓真机硬件边界**：市面零售安卓机采用 ARM64 处理器且 Bootloader 锁定，物理上不可裸刷 `x86_64` 镜像；`WMOS-Launcher.apk`（`v32.0.0`）已集成零 Root Termux/QEMU 竖屏真核启动与原生超级终端 LAN 伴侣，后续大里程碑将面向原生 `aarch64-unknown-none` 内核与 Android 13–15 AVF/pKVM 移植。
 
 ### 后续演进路线
 
-- **下一阶段（`v32.0.0` 最终商用收官）**：连续分块长视频流自动续播（突破 32 帧窗口上限）、多文件 C99 项目编译与 `make` 工具、安卓 `WMOS-Launcher.apk` 内置原生超级终端 LAN 发现/剪贴板/隔空投送面板。
+- **中长期演进**：抽象 `arch/` HAL 以支持原生 `aarch64-unknown-none`（面向 Apple Silicon / Android AVF / ARM64 UEFI）、VirtIO-GPU 3D 硬件加速合成与 USB Audio/Camera 类驱动。
 
 ---
 

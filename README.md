@@ -1,6 +1,6 @@
-# WMOS (`v31.0.0`) — Apple Unified + Full WebPKI RSA/P-256 TLS 1.3 + Mission Control & USB Backup Rust OS
+# WMOS (`v32.0.0`) — Apple Unified Commercial OS (Video Stream + C99 Make + Full WebPKI + Super Device APK)
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 多核微内核**苹果全形态融合 + 全算法 WebPKI TLS 1.3（RSA-2048/4096 + NIST P-256 ECDSA + Ed25519）+ macOS 调度中心虚拟桌面 + 相册网格/隔空投送 + USB 3.0 优盘备份还原 + 物理 Windows PC 裸机实机安装商用操作系统**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`1,268` 字中文点阵字库与 `163` 条 Shell 命令。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 多核微内核**苹果全形态融合商用操作系统**（支持 **长视频分块连续流式播控、多文件 C99 `make` 工程构建、安卓 `WMOS-Launcher.apk` 原生内置超级终端 LAN 伴侣、纯 Rust 全算法 RSA-2048/4096 + NIST P-256 + Ed25519 WebPKI TLS 1.3、macOS 调度中心虚拟桌面 Spaces 1..4、USB 3.0 优盘读写与备份还原、Chrome v2 交互网页引擎、苹果原生日历提醒与物理 Windows PC 裸机实机安装**），提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`1,272` 字中文点阵字库与 `164` 条 Shell 命令。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -22,9 +22,13 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v31.0.0`）
+## 核心特性（`v32.0.0`）
 
-- **全算法 WebPKI TLS 1.3（RSA-2048/4096 + P-256 ECDSA）、macOS 调度中心虚拟桌面、音量 HUD、相册网格与优盘备份（`v31.0.0` 新增）**：
+- **长视频分块连续流式播控、多文件 C99 `make` 构建与安卓原生超级终端伴侣（`v32.0.0` 新增）**：
+  - **突破 32 帧上限的长视频连续流式播控（`user/wmos_ffdec.c`、`gfx/player.rs`、`play --stream`）**：FFmpeg 插件新增视频/音频帧级精确 `start_ms` PTS 跳转，播放器自动按 16 帧时间窗连续衔接播放任意时长 MP4/MKV/WebM 并支持全局时间轴任意拖动跳转。
+  - **多文件 C99 工程编译与原生 `make` 工具（`user/cc.rs`、`fs/mod.rs`、`make` CLI）**：`cc`/`gcc`/`tcc` 支持多 `.c` 文件联合编译链接；新增 `make [clean] [dir]` 解析 `Makefile`，预置多文件工程 `/home/wmos/Code/project/` 一键编译为 `/disk/bin/wmos_calc.elf` 原生命令。
+  - **安卓 `WMOS-Launcher.apk v32.0.0` 原生内置超级终端 LAN 伴侣（`MainActivity.java`）**：零售安卓手机安装 APK 后即可零依赖直连电脑端 WMOS，支持一键 UDP `:19996` 设备发现、系统剪贴板无线推送与 TCP `:19997` (`WMOS-DROP1`) 文件隔空投送。
+- **全算法 WebPKI TLS 1.3（RSA-2048/4096 + P-256 ECDSA）、macOS 调度中心虚拟桌面、音量 HUD、相册网格与优盘备份（`v31.0.0`）**：
   - **纯 Rust `#![no_std]` RSA-2048/4096（PKCS#1 v1.5 & RSASSA-PSS-SHA256）+ NIST P-256 ECDSA-SHA256 验签（`crypto/{rsa,p256,x509,ca}.rs`、`net/tls.rs`）**：零浮点 CIOS 蒙哥马利模幂与 P-256 Jacobian 射影椭圆曲线验签，完整验证全球真实互联网与企业内网 HTTPS 站点使用的 RSA-2048/4096、ECDSA P-256 与 Ed25519 证书链及 TLS 1.3 `CertificateVerify`，开机自动通过 RFC/NIST 自检与篡改拒收校验。
   - **macOS Sequoia 调度中心（Mission Control Spaces 1..4）与苹果音量 HUD 胶囊（`gfx/{desktop,plugin}.rs`、`space` CLI）**：4 套独立虚拟桌面支持 `F6`、`Ctrl+1..4`、顶栏 `[桌1..桌4]` 徽章与 `space <1..4|overview>` 实时切换与全屏窗口概览；调节音量/静音自动弹出 16 格毛玻璃苹果音量 HUD 胶囊。
   - **影音相册网格、一键隔空投送、优盘一键系统备份还原与安全弹出（`gfx/player.rs`、`fs/mod.rs`、`backup`/`usb` CLI）**：播放器新增 `[相册]` 3 列照片网格（`play gallery`）与 `[投送]` 一键局域网隔空投送；新增 `backup save|restore [/usb/wmos-backup.cfg]` 一键备份还原系统配置/日历提醒/自定义根 CA 及 `usb eject`/`usb mount` 安全弹出与重挂。

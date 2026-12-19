@@ -8,6 +8,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -15,21 +16,33 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.provider.OpenableColumns;
+import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 
 /**
- * WMOS v31.0.0 Zero-Root Android Mobile Launcher.
- * Downloads and launches the real WMOS x86_64 kernel image (wmos.img) via Termux + QEMU + UEFI OVMF.
- * In portrait phone mode (640x960), WMOS auto-detects form_factor=phone and boots into iOS 18
- * (Dynamic Island + Smart Stack Widgets + Global Chinese IME VKB + LAN Super Device AirDrop & Clipboard).
+ * WMOS v32.0.0 Zero-Root Android Mobile Launcher & Native Super Device LAN Companion.
+ * 1) Launches the real WMOS x86_64 kernel image (wmos.img) via Termux + QEMU + UEFI OVMF.
+ * 2) Built-in zero-dependency LAN Super Device Companion (UDP :19996 Discovery & Universal Clipboard,
+ *    TCP :19997 WMOS-DROP1 AirDrop binary file transfer directly from Android to PC WMOS).
  */
 public class MainActivity extends Activity {
 
@@ -38,6 +51,9 @@ public class MainActivity extends Activity {
     private static final String SCRIPT_RAW_URL =
             "https://raw.githubusercontent.com/wmsir/wmos/main/tools/android/wmos_android_launcher.sh";
     private static final int REQ_PICK_IMG = 2601;
+    private static final int REQ_PICK_DROP_FILE = 3201;
+    private static final int SUPERDEV_UDP_PORT = 19996;
+    private static final int SUPERDEV_TCP_PORT = 19997;
 
     private String selectedProfile = "phone";
     private String selectedDisplay = "vnc";
@@ -47,6 +63,8 @@ public class MainActivity extends Activity {
 
     private TextView statusBadge;
     private TextView previewCmd;
+    private EditText peerIpInput;
+    private TextView superdevStatus;
     private TextView[] profileBtns = new TextView[3];
     private TextView[] displayBtns = new TextView[2];
     private TextView[] ramBtns = new TextView[2];
@@ -75,7 +93,7 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         islandLp.gravity = Gravity.CENTER_HORIZONTAL;
         islandLp.bottomMargin = dp(16);
-        TextView islandTxt = label("WMOS v31.0.0  •  WebPKI / 多桌面 / 相册 / 备份", 12, "#E2ECFF", true);
+        TextView islandTxt = label("WMOS v32.0.0  •  超级终端 / 视频流 / Make / WebPKI", 12, "#E2ECFF", true);
         island.addView(islandTxt);
         root.addView(island, islandLp);
 
@@ -177,6 +195,42 @@ public class MainActivity extends Activity {
         subBtns.addView(pickBtn, weightLp(8));
         subBtns.addView(copyBtn, weightLp(0));
         root.addView(subBtns);
+
+        // 4. Built-in Super Device LAN Companion Card (UDP :19996 + TCP :19997 WMOS-DROP1)
+        LinearLayout sdCard = card();
+        sdCard.addView(label("4. 超级终端局域网伴侣 (直连电脑端 WMOS)", 14, "#FFFFFF", true));
+        TextView sdHint = label("UDP :19996 自动发现与通用剪贴板 • TCP :19997 隔空投送文件", 11, "#9AB0D4", false);
+        sdHint.setPadding(0, dp(4), 0, dp(8));
+        sdCard.addView(sdHint);
+
+        peerIpInput = new EditText(this);
+        peerIpInput.setText("192.168.1.100");
+        peerIpInput.setHint("输入电脑 WMOS 局域网 IP (例如 192.168.1.100)");
+        peerIpInput.setHintTextColor(Color.parseColor("#64748B"));
+        peerIpInput.setTextColor(Color.WHITE);
+        peerIpInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        peerIpInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        peerIpInput.setSingleLine(true);
+        peerIpInput.setBackground(roundRect("#0B1120", "#334155", 10));
+        peerIpInput.setPadding(dp(12), dp(10), dp(12), dp(10));
+        sdCard.addView(peerIpInput);
+
+        LinearLayout sdBtns = hRow();
+        TextView discBtn = pillButton("发现 WMOS", true);
+        discBtn.setOnClickListener(v -> runSuperdevDiscover());
+        TextView clipBtn = pillButton("推剪贴板", false);
+        clipBtn.setOnClickListener(v -> runSuperdevPushClip());
+        TextView dropBtn = pillButton("隔空投送", false);
+        dropBtn.setOnClickListener(v -> pickFileForAirDrop());
+        sdBtns.addView(discBtn, weightLp(6));
+        sdBtns.addView(clipBtn, weightLp(6));
+        sdBtns.addView(dropBtn, weightLp(0));
+        sdCard.addView(sdBtns);
+
+        superdevStatus = label("超级终端就绪：请确保手机与 WMOS 处于同一局域网", 11, "#6EE7B7", false);
+        superdevStatus.setPadding(0, dp(8), 0, 0);
+        sdCard.addView(superdevStatus);
+        root.addView(sdCard);
 
         // Command Preview Card
         LinearLayout cmdCard = card();
@@ -284,7 +338,7 @@ public class MainActivity extends Activity {
         try {
             DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
             DownloadManager.Request req = new DownloadManager.Request(Uri.parse(RELEASE_IMG_URL));
-            req.setTitle("WMOS v31.0.0 系统镜像 (wmos.img)");
+            req.setTitle("WMOS v32.0.0 系统镜像 (wmos.img)");
             req.setDescription("正在下载真实 WMOS x86_64 磁盘镜像...");
             req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
             req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "WMOS/wmos.img");
@@ -329,7 +383,171 @@ public class MainActivity extends Activity {
             customImgHint = data.getData().toString();
             Toast.makeText(this, "已选择本地镜像（请确保文件位于 Download/WMOS/wmos.img）", Toast.LENGTH_LONG).show();
             refreshUi();
+        } else if (requestCode == REQ_PICK_DROP_FILE && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            sendFileViaAirDrop(data.getData());
         }
+    }
+
+    private String targetPeerIp() {
+        String ip = peerIpInput != null ? peerIpInput.getText().toString().trim() : "";
+        return ip.isEmpty() ? "255.255.255.255" : ip;
+    }
+
+    private void setSuperdevStatus(final String msg, final String colorHex) {
+        runOnUiThread(() -> {
+            if (superdevStatus != null) {
+                superdevStatus.setText(msg);
+                superdevStatus.setTextColor(Color.parseColor(colorHex));
+            }
+        });
+    }
+
+    private void runSuperdevDiscover() {
+        final String ip = targetPeerIp();
+        setSuperdevStatus("正在局域网发现 WMOS (" + ip + ":19996)...", "#7DD3FC");
+        new Thread(() -> {
+            DatagramSocket sock = null;
+            try {
+                sock = new DatagramSocket();
+                sock.setBroadcast(true);
+                sock.setSoTimeout(2500);
+                String name = Build.MODEL != null ? Build.MODEL.replace('\n', ' ') : "Android-Phone";
+                String hello = "WMOS-SD1\nTYPE:HELLO\nID:AND-APP\nNAME:" + name + "\nFORM:phone\nTCP:" + SUPERDEV_TCP_PORT + "\n";
+                byte[] payload = hello.getBytes(StandardCharsets.UTF_8);
+                InetAddress dst = InetAddress.getByName(ip);
+                sock.send(new DatagramPacket(payload, payload.length, dst, SUPERDEV_UDP_PORT));
+                if (!"255.255.255.255".equals(ip)) {
+                    try {
+                        InetAddress bcast = InetAddress.getByName("255.255.255.255");
+                        sock.send(new DatagramPacket(payload, payload.length, bcast, SUPERDEV_UDP_PORT));
+                    } catch (Exception ignored) {
+                    }
+                }
+                byte[] buf = new byte[1024];
+                DatagramPacket rx = new DatagramPacket(buf, buf.length);
+                sock.receive(rx);
+                String reply = new String(rx.getData(), 0, rx.getLength(), StandardCharsets.UTF_8);
+                final String foundIp = rx.getAddress().getHostAddress();
+                String foundName = "WMOS";
+                for (String line : reply.split("\n")) {
+                    if (line.startsWith("NAME:")) {
+                        foundName = line.substring(5).trim();
+                    }
+                }
+                final String msg = "已发现设备: " + foundName + " (" + foundIp + ")";
+                runOnUiThread(() -> {
+                    if (peerIpInput != null && foundIp != null && !foundIp.isEmpty()) {
+                        peerIpInput.setText(foundIp);
+                    }
+                    setSuperdevStatus(msg, "#6EE7B7");
+                });
+            } catch (Exception ex) {
+                setSuperdevStatus("未收到局域网回复 (" + ip + ")，请确认电脑 WMOS 已联网", "#FBBF24");
+            } finally {
+                if (sock != null) sock.close();
+            }
+        }).start();
+    }
+
+    private void runSuperdevPushClip() {
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        String text = "";
+        if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
+            CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
+            if (cs != null) text = cs.toString();
+        }
+        if (text.trim().isEmpty()) {
+            text = "Hello from Android WMOS Launcher v32.0.0";
+        }
+        final String clipPayload = text.length() > 512 ? text.substring(0, 512) : text;
+        final String ip = targetPeerIp();
+        setSuperdevStatus("正在推送剪贴板至 " + ip + ":19996...", "#7DD3FC");
+        new Thread(() -> {
+            DatagramSocket sock = null;
+            try {
+                sock = new DatagramSocket();
+                String name = Build.MODEL != null ? Build.MODEL.replace('\n', ' ') : "Android-Phone";
+                String pktStr = "WMOS-SD1\nTYPE:CLIP\nFROM:" + name + "\nTEXT:" + clipPayload.replace('\n', ' ') + "\n";
+                byte[] payload = pktStr.getBytes(StandardCharsets.UTF_8);
+                sock.send(new DatagramPacket(payload, payload.length, InetAddress.getByName(ip), SUPERDEV_UDP_PORT));
+                setSuperdevStatus("通用剪贴板已发送至 " + ip + " (" + payload.length + " B)", "#6EE7B7");
+            } catch (Exception ex) {
+                setSuperdevStatus("剪贴板推送失败: " + ex.getMessage(), "#F87171");
+            } finally {
+                if (sock != null) sock.close();
+            }
+        }).start();
+    }
+
+    private void pickFileForAirDrop() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        startActivityForResult(intent, REQ_PICK_DROP_FILE);
+    }
+
+    private String queryDisplayName(Uri uri) {
+        String fallback = "android_drop.bin";
+        Cursor c = null;
+        try {
+            c = getContentResolver().query(uri, null, null, null, null);
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    String n = c.getString(idx);
+                    if (n != null && !n.trim().isEmpty()) {
+                        return n.replace('/', '_').replace('\\', '_').replace('\n', '_');
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return fallback;
+    }
+
+    private void sendFileViaAirDrop(final Uri fileUri) {
+        final String ip = targetPeerIp();
+        final String fileName = queryDisplayName(fileUri);
+        setSuperdevStatus("正在隔空投送 " + fileName + " -> " + ip + ":19997...", "#7DD3FC");
+        new Thread(() -> {
+            Socket tcp = null;
+            try {
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                InputStream in = getContentResolver().openInputStream(fileUri);
+                if (in == null) {
+                    setSuperdevStatus("无法读取选中的文件", "#F87171");
+                    return;
+                }
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) > 0 && baos.size() < 2 * 1024 * 1024) {
+                    baos.write(buf, 0, n);
+                }
+                in.close();
+                byte[] data = baos.toByteArray();
+                String name = Build.MODEL != null ? Build.MODEL.replace('\n', ' ') : "Android-Phone";
+                String hdr = "WMOS-DROP1\nFROM:" + name + "\nFILE:" + fileName + "\nSIZE:" + data.length + "\n\n";
+                tcp = new Socket();
+                tcp.connect(new InetSocketAddress(ip, SUPERDEV_TCP_PORT), 4000);
+                tcp.setSoTimeout(5000);
+                OutputStream out = tcp.getOutputStream();
+                out.write(hdr.getBytes(StandardCharsets.UTF_8));
+                out.write(data);
+                out.flush();
+                byte[] replyBuf = new byte[128];
+                int rlen = tcp.getInputStream().read(replyBuf);
+                String reply = rlen > 0 ? new String(replyBuf, 0, rlen, StandardCharsets.UTF_8).trim() : "OK";
+                setSuperdevStatus("隔空投送成功: " + fileName + " (" + data.length + " B) [" + reply + "]", "#6EE7B7");
+            } catch (Exception ex) {
+                setSuperdevStatus("隔空投送失败: " + ex.getMessage(), "#F87171");
+            } finally {
+                if (tcp != null) {
+                    try { tcp.close(); } catch (Exception ignored) {}
+                }
+            }
+        }).start();
     }
 
     private void copySetupCommand() {

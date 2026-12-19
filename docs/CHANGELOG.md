@@ -18,6 +18,25 @@
 
 ---
 
+## [v32.0.0] - 2026-12-19
+
+- **变更类型**：`feat` / `media` / `toolchain` / `mobile` / `ci` / `docs`
+- **改动文件**：
+  - 长视频分块连续流式播控与帧级精确时间轴跳转：`user/wmos_ffdec.c`、`kernel/src/gfx/player.rs`、`scripts/build-images.sh`
+  - 多文件 C99 工程编译与原生 `make` 构建工具及示例工程：`kernel/src/user/cc.rs`、`kernel/src/fs/mod.rs`、`kernel/src/shell.rs`（`164` 条命令，`sw_vers` `32.0.0` / `26M3200`）
+  - 安卓 `WMOS-Launcher.apk v32.0.0` 原生内置超级终端 LAN 伴侣面板（UDP `:19996` 自动发现/剪贴板 + TCP `:19997` SAF 隔空投送）：`android/wmos-launcher/AndroidManifest.xml`、`android/wmos-launcher/src/com/wmos/launcher/MainActivity.java`
+  - 全仓库 `v32.0.0` 版本同步、6 阶段 CI 实测与文档同步：`kernel/src/{main,installer,arch/syscall,gfx/{apps,browser,calendar,codec,desktop,kiosk,plugin},net/{httpd,superdev},pkg/mod}.rs`、`scripts/verify-qemu.sh`、`tools/*`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **突破 32 帧窗口上限的连续分块长视频流式播控（`wmos_ffdec.c`、`player.rs`、`shell.rs`）**：在 FFmpeg 解码插件增加帧级精确 `start_ms` PTS 跳过；播放器在播完当前 16 帧窗口后自动无缝解码并衔接下一时间窗，支持任意总时长视频连续播放与全局时间轴任意拖动跳转，新增 `play --stream <path>`（输出 `[wmos] media stream window` 与 `[wmos] media stream ok`）。
+  - **多文件 C99 工程编译与原生 `make` 工具（`cc.rs`、`fs/mod.rs`、`shell.rs`）**：升级 `cc`/`gcc`/`tcc` 支持多 `.c` 源文件联合静态编译并自动附加 `-I<dir>`；新增 `make [clean] [dir]` 解析 `Makefile`（`TARGET`/`SRCS`/`CFLAGS`）；预置多文件 C99 工程 `/home/wmos/Code/project/{Makefile,math_util.h,math_util.c,main.c}`，构建产物 `/disk/bin/wmos_calc.elf` 可直接作为系统原生命令运行。
+  - **安卓 `WMOS-Launcher.apk` 原生超级终端 LAN 伴侣（`MainActivity.java`、`AndroidManifest.xml`）**：零外部依赖纯 Android SDK 内置局域网超级终端控制卡，支持一键发现电脑端 WMOS（UDP `:19996`）、推送安卓系统剪贴板至 WMOS 及通过 SAF 文件选择器经 TCP `:19997` (`WMOS-DROP1`) 隔空投送任意文件。
+  - **6 阶段 QEMU CI 全链路验证（`verify-qemu.sh`）**：将 `high_aac.mp4` 扩为 3.6 秒多窗视频并实测 `play --stream /disk/Media/high_aac.mp4` 跨窗解码（`chunks=2`），实测 `make /home/wmos/Code/project` 构建 2 文件工程并运行 `wmos_calc` 验证输出 `MultiFile C99 OK gcd=21 fact12=479001600`，同时构建签名 `WMOS-Launcher.apk v32.0.0`。
+- **验证结果**：
+  - 本地 `tools/gen_cjk_font.ps1`（`1,272` 字模）+ `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、`VERIFY_PY_BLOCKS_OK=8`。
+  - GitHub Actions 6 阶段 CI：待本次推送后自动验证并回填链接。
+
+---
+
 ## [v31.0.0] - 2026-12-19
 
 - **变更类型**：`feat` / `crypto` / `ui` / `fs` / `ci` / `docs`

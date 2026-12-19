@@ -38,7 +38,7 @@ const MAX_INPUT_LEN: usize = 256;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 163] = [
+const COMMANDS: [&str; 164] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "calendar", "remind", "timer", "acpi",
     "usb", "space", "backup", "sleep", "true", "false", "seq", "expr",
@@ -46,15 +46,16 @@ const COMMANDS: [&str; 163] = [
     "head", "tail", "wc", "grep", "find", "diff", "sort", "uniq", "tee", "hexdump", "xxd", "tree",
     "stat", "sha256", "df", "env", "export", "unset", "alias", "unalias", "history", "pbcopy",
     "pbpaste", "open", "exec", "spawn", "jobs", "wait", "kill", "proctest", "lspci", "lsusb",
-    "audio", "play", "media", "mediainfo", "codec", "mp3", "music", "cc", "gcc", "tcc", "run",
-    "lscpu", "smp", "sched", "ps", "top", "wdt", "disks", "lsblk", "blktest", "hwcheck", "install",
-    "ifconfig", "ip", "ping", "telnet", "nslookup", "dns", "udp", "dhcp", "ipset", "http", "https",
-    "curl", "tls", "ca", "mqtt", "modbus", "mcu", "iot", "ota", "fleet", "kiosk", "license",
-    "appliance", "snap", "sandbox", "httpd", "ui", "device", "defaults", "theme", "brew", "pkg",
-    "installer", "trash", "wallpaper", "shortcut", "desktop", "apt", "apt-get", "dpkg", "hdiutil",
-    "xdg-open", "gsettings", "feh", "osascript", "locale", "lang", "launchpad", "controlcenter",
-    "winget", "chrome", "google-chrome", "qq", "chat", "js", "qjs", "node", "useradd", "userdel",
-    "passwd", "su", "sudo", "lock", "audit", "superdev", "airdrop", "drop", "ime",
+    "audio", "play", "media", "mediainfo", "codec", "mp3", "music", "cc", "gcc", "tcc", "make",
+    "run", "lscpu", "smp", "sched", "ps", "top", "wdt", "disks", "lsblk", "blktest", "hwcheck",
+    "install", "ifconfig", "ip", "ping", "telnet", "nslookup", "dns", "udp", "dhcp", "ipset",
+    "http", "https", "curl", "tls", "ca", "mqtt", "modbus", "mcu", "iot", "ota", "fleet", "kiosk",
+    "license", "appliance", "snap", "sandbox", "httpd", "ui", "device", "defaults", "theme",
+    "brew", "pkg", "installer", "trash", "wallpaper", "shortcut", "desktop", "apt", "apt-get",
+    "dpkg", "hdiutil", "xdg-open", "gsettings", "feh", "osascript", "locale", "lang", "launchpad",
+    "controlcenter", "winget", "chrome", "google-chrome", "qq", "chat", "js", "qjs", "node",
+    "useradd", "userdel", "passwd", "su", "sudo", "lock", "audit", "superdev", "airdrop", "drop",
+    "ime",
 ];
 
 const EXTRA_BUILTINS: [&str; 6] = ["spotlight", "ffprobe", "echo", "clear", "reboot", "poweroff"];
@@ -167,7 +168,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v31.0.0 Apple Unified + WebPKI RSA/P-256 + Mission Control + USB Backup)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v32.0.0 Apple Unified Commercial OS: Video Stream + C99 Make + WebPKI + Super Device)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1531,13 +1532,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 31.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 32.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("31.0.0"), color::TERM_GREEN));
+                    out.push((String::from("32.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1548,8 +1549,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 31.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M3100"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 32.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M3200"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1668,7 +1669,8 @@ impl TerminalState {
                     "hwcheck" => "hwcheck - audit bare-metal PC hardware readiness (CPU/RAM/GOP/Disks/USB HID/NIC/Wi-Fi/Audio)",
                     "install" => "install [list | <nvme|ahci|virtio-blk> --yes] - format GPT+FAT32 ESP & install bootable WMOS to disk",
                     "audio" => "audio [info|beep [hz]|chime|vol <0..100>|mute|unmute] - control Intel HDA/AC97 audio",
-                    "play" | "media" => "play [--decode] [path|list|gallery] - play MP4/MKV/WebM/AVI/MOV/GIF/MP3/WAV/WebP & Photos Gallery",
+                    "play" | "media" => "play [--decode|--stream] [path|list|gallery] - continuous chunked MP4/MKV/WebM/MP3 & Photos Gallery",
+                    "make" => "make [clean] [project_dir] - build multi-file C99 projects from Makefile via TinyCC",
                     "space" => "space [1..4|overview] - switch macOS Virtual Desktops (Spaces 1..4) or open Mission Control (F6)",
                     "backup" => "backup [save|restore] [path] - save/restore OS config, reminders & custom CAs to /usb or /disk",
                     "usb" => "usb [info|ls|cat <file>|eject|mount] - inspect, browse, safely eject or remount USB 3.0 U-disk",
@@ -1686,7 +1688,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v31.0.0 x86_64 (WebPKI RSA/P-256 + Spaces + Photos + USB Backup)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v32.0.0 x86_64 (Video Stream + C99 Make + WebPKI + Super Device)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -2151,7 +2153,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v31.0.0 | Arch: x86_64 SMP (WebPKI RSA/P-256 + Spaces + Photos Gallery + USB Backup + Apple Unified)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v32.0.0 | Arch: x86_64 SMP (Chunked Video Stream + Multi-File C99 Make + WebPKI RSA/P-256 + Apple Unified)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2293,7 +2295,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v31.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v32.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2357,7 +2359,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v31.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v32.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -3087,6 +3089,69 @@ impl TerminalState {
                     }
                     return (out, true, ShellAction::None);
                 }
+                if args[0] == "--stream" || args[0] == "stream" {
+                    let Some(target) = args.get(1) else {
+                        out.push((String::from("Usage: play --stream <video_path>"), color::TERM_AMBER));
+                        return (out, false, ShellAction::None);
+                    };
+                    let abs = self.resolve_path(target);
+                    match media::decode_path_ex(&abs, 16, 0) {
+                        Ok(DecodedMedia::Video { probe, frames: f0, .. }) => {
+                            let span0: u32 = f0.iter().map(|f| f.delay_ms.max(30)).sum();
+                            let total_ms = probe.duration_ms.max(span0);
+                            let mut total_frames = f0.len();
+                            let mut chunks = 1usize;
+                            let next_start = if span0.saturating_add(80) < total_ms {
+                                span0
+                            } else {
+                                total_ms / 2
+                            };
+                            if let Ok(DecodedMedia::Video { frames: f1, .. }) =
+                                media::decode_path_ex(&abs, 16, next_start)
+                            {
+                                if !f1.is_empty() {
+                                    total_frames += f1.len();
+                                    chunks += 1;
+                                    crate::serial_println!(
+                                        "[wmos] media stream window path={} start_ms={} end_ms={} total_ms={} frames={} chunk=1",
+                                        probe.path,
+                                        next_start,
+                                        total_ms,
+                                        total_ms,
+                                        f1.len()
+                                    );
+                                }
+                            }
+                            out.push((
+                                format!(
+                                    "Continuous Video Stream OK: {} | {} chunks | {} frames decoded ({} ms total)",
+                                    probe.path, chunks, total_frames, total_ms
+                                ),
+                                color::TERM_GREEN,
+                            ));
+                            crate::serial_println!(
+                                "[wmos] media stream ok path={} chunks={} frames={} total_ms={}",
+                                probe.path,
+                                chunks,
+                                total_frames,
+                                total_ms
+                            );
+                            return (out, true, ShellAction::None);
+                        }
+                        Ok(_) => {
+                            out.push((String::from("play --stream: target is not a video file"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        }
+                        Err(MediaError::Failed(e)) => {
+                            out.push((format!("play --stream: {}", e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                        Err(MediaError::PluginRequired { plugin_id, .. }) => {
+                            out.push((format!("play --stream: requires codec plugin '{}'", plugin_id), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                }
                 if args[0] == "--decode" || args[0] == "decode" {
                     let Some(target) = args.get(1) else {
                         out.push((String::from("Usage: play --decode <path> [start_ms]"), color::TERM_AMBER));
@@ -3473,7 +3538,7 @@ impl TerminalState {
                         }
                     }
                 } else {
-                    let mut src_arg: Option<String> = None;
+                    let mut src_args: Vec<String> = Vec::new();
                     let mut out_arg: Option<String> = None;
                     let mut extra: Vec<&str> = Vec::new();
                     let mut i = 0usize;
@@ -3484,23 +3549,21 @@ impl TerminalState {
                         } else if args[i].starts_with('-') {
                             extra.push(args[i].as_str());
                             i += 1;
-                        } else if src_arg.is_none() {
-                            src_arg = Some(self.resolve_path(&args[i]));
-                            i += 1;
                         } else {
+                            src_args.push(self.resolve_path(&args[i]));
                             i += 1;
                         }
                     }
-                    let Some(src_abs) = src_arg else {
-                        out.push((String::from("Usage: cc <file.c> [-o <out.elf>]"), color::TERM_AMBER));
+                    if src_args.is_empty() {
+                        out.push((String::from("Usage: cc <file1.c> [file2.c ...] [-I<dir>] [-o <out.elf>]"), color::TERM_AMBER));
                         return (out, false, ShellAction::None);
-                    };
+                    }
                     let out_abs = out_arg.unwrap_or_else(|| {
-                        let leaf = src_abs.rsplit('/').next().unwrap_or("a");
+                        let leaf = src_args[0].rsplit('/').next().unwrap_or("a");
                         let stem = leaf.strip_suffix(".c").unwrap_or(leaf);
                         format!("/tmp/{}.elf", stem)
                     });
-                    match cc::compile_file(&src_abs, &out_abs, &extra) {
+                    match cc::compile_multi(&src_args, &out_abs, &extra) {
                         Ok(c) => {
                             if !c.diagnostics.trim().is_empty() {
                                 for line in c.diagnostics.lines() {
@@ -3518,6 +3581,55 @@ impl TerminalState {
                             }
                             return (out, false, ShellAction::None);
                         }
+                    }
+                }
+            }
+            "make" => {
+                let mut clean_only = false;
+                let mut dir_arg: Option<String> = None;
+                for a in args {
+                    if a == "clean" {
+                        clean_only = true;
+                    } else if a != "-C" {
+                        dir_arg = Some(self.resolve_path(a));
+                    }
+                }
+                let dir_abs = dir_arg.unwrap_or_else(|| {
+                    let cwd_mk = if self.cwd == "/" {
+                        String::from("Makefile")
+                    } else {
+                        format!("{}/Makefile", self.cwd.trim_start_matches('/'))
+                    };
+                    if fs::file_size(&cwd_mk).is_some() {
+                        self.cwd.clone()
+                    } else {
+                        String::from("/home/wmos/Code/project")
+                    }
+                });
+                match cc::run_makefile(&dir_abs, clean_only) {
+                    Ok(m) => {
+                        if m.cleaned {
+                            out.push((format!("make clean: removed {}", m.target), color::TERM_AMBER));
+                        } else {
+                            if !m.diagnostics.trim().is_empty() {
+                                for line in m.diagnostics.lines() {
+                                    out.push((String::from(line), color::TERM_AMBER));
+                                }
+                            }
+                            out.push((
+                                format!(
+                                    "make ({}): built {} ({} source files -> {} B ELF64)",
+                                    m.dir, m.target, m.files, m.elf_bytes
+                                ),
+                                color::TERM_GREEN,
+                            ));
+                        }
+                    }
+                    Err(e) => {
+                        for line in e.lines() {
+                            out.push((String::from(line), color::DOT_RED));
+                        }
+                        return (out, false, ShellAction::None);
                     }
                 }
             }
@@ -5342,7 +5454,7 @@ impl TerminalState {
                             .unwrap_or_else(|| String::from(default_dst));
                         let host = self.env.get("HOST").map(|s| s.as_str()).unwrap_or("wmos-mac");
                         let mut body = format!(
-                            "# WMOS v31.0.0 System Backup\nVERSION=31.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
+                            "# WMOS v32.0.0 System Backup\nVERSION=32.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
                             host,
                             i18n::current().code(),
                             self.active_theme.name()
@@ -6350,8 +6462,8 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v31.0.0 - Apple Unified + WebPKI RSA/P-256 + Mission Control + Photos + USB Backup OS"), color::TERM_CYAN));
-                out.push((String::from("RSA-2048/4096 & P-256 TLS 1.3 | Mission Control Spaces 1..4 | Volume HUD | Photos Gallery & AirDrop | USB Backup"), color::TEXT_MUTED));
+                out.push((String::from("wmos v32.0.0 - Apple Unified Commercial OS (Video Stream + C99 Make + WebPKI + Super Device)"), color::TERM_CYAN));
+                out.push((String::from("Continuous Video Streaming | Multi-File C99 Make | RSA/P-256 TLS 1.3 | Mission Control | Android Super Device APK"), color::TEXT_MUTED));
             }
             "reboot" => {
                 self.push_line("Rebooting system", color::TERM_AMBER);

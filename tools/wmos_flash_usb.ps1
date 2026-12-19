@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    WMOS v31.0.0 Safe Windows USB Bootable Disk Flasher (PowerShell 5.1+ / 7+).
+    WMOS v32.0.0 Safe Windows USB Bootable Disk Flasher (PowerShell 5.1+ / 7+).
 
 .DESCRIPTION
     Writes a bootable WMOS GPT+FAT32 raw image (`wmos.img`) onto a removable USB flash drive
@@ -55,7 +55,7 @@ function Get-SafeUsbDisks {
 }
 
 Write-Host "=================================================================" -ForegroundColor Cyan
-Write-Host " WMOS v31.0.0 Windows USB Bootable Disk Flasher (Safe USB Only)  " -ForegroundColor Cyan
+Write-Host " WMOS v32.0.0 Windows USB Bootable Disk Flasher (Safe USB Only)  " -ForegroundColor Cyan
 Write-Host "=================================================================" -ForegroundColor Cyan
 
 $usbDisks = @(Get-SafeUsbDisks)
@@ -216,10 +216,10 @@ try {
         $outStream.Write($buf, 0, $aligned)
         $written += $read
         $pct = [int](($written * 100) / $totalBytes)
-        Write-Progress -Activity "Flashing WMOS v31.0.0 to USB Disk $($targetDisk.Number)" -Status "$pct% ($([Math]::Round($written/1MB,1)) / $([Math]::Round($totalBytes/1MB,1)) MiB)" -PercentComplete $pct
+        Write-Progress -Activity "Flashing WMOS v32.0.0 to USB Disk $($targetDisk.Number)" -Status "$pct% ($([Math]::Round($written/1MB,1)) / $([Math]::Round($totalBytes/1MB,1)) MiB)" -PercentComplete $pct
     }
     $outStream.Flush()
-    Write-Progress -Activity "Flashing WMOS v31.0.0 to USB Disk $($targetDisk.Number)" -Completed
+    Write-Progress -Activity "Flashing WMOS v32.0.0 to USB Disk $($targetDisk.Number)" -Completed
 
     Write-Host "[4/4] 正在回读校验 LBA 0 (Protective MBR) 与 LBA 1 (GPT Header)..." -ForegroundColor Cyan
     $verify = New-Object byte[] 1024
@@ -235,7 +235,7 @@ try {
 }
 
 Write-Host "`n=================================================================" -ForegroundColor Green
-Write-Host " 写入成功！WMOS v31.0.0 启动 U 盘已制作完成！" -ForegroundColor Green
+Write-Host " 写入成功！WMOS v32.0.0 启动 U 盘已制作完成！" -ForegroundColor Green
 Write-Host " 下一步：" -ForegroundColor White
 Write-Host "   1. 将 U 盘插入旧 Windows 电脑，开机按 F12 / F2 / Del 进入 BIOS/UEFI" -ForegroundColor White
 Write-Host "   2. 关闭 Secure Boot，并将硬盘模式设为 AHCI (非 Intel RST/RAID)" -ForegroundColor White

@@ -509,6 +509,15 @@ static int cmd_decode(const char *in_path, const char *out_path, int max_frames,
         if (vctx && pkt->stream_index == vidx && decoded_frames < max_frames) {
             if (avcodec_send_packet(vctx, pkt) >= 0) {
                 while (decoded_frames < max_frames && avcodec_receive_frame(vctx, frame) == 0) {
+                    if (start_ms > 0 && frame->best_effort_timestamp != AV_NOPTS_VALUE) {
+                        AVStream *vs = fmt->streams[vidx];
+                        int64_t den = vs->time_base.den > 0 ? vs->time_base.den : 1;
+                        int64_t pts_ms = (frame->best_effort_timestamp * vs->time_base.num * 1000) / den;
+                        if (pts_ms + 40 < (int64_t)start_ms) {
+                            av_frame_unref(frame);
+                            continue;
+                        }
+                    }
                     if (src_w == 0 || src_h == 0) {
                         src_w = frame->width;
                         src_h = frame->height;
@@ -520,6 +529,15 @@ static int cmd_decode(const char *in_path, const char *out_path, int max_frames,
         } else if (actx && pkt->stream_index == aidx && aud_buf.len < MAX_AUDIO_PCM_BYTES) {
             if (avcodec_send_packet(actx, pkt) >= 0) {
                 while (aud_buf.len < MAX_AUDIO_PCM_BYTES && avcodec_receive_frame(actx, frame) == 0) {
+                    if (start_ms > 0 && frame->best_effort_timestamp != AV_NOPTS_VALUE) {
+                        AVStream *as = fmt->streams[aidx];
+                        int64_t den = as->time_base.den > 0 ? as->time_base.den : 1;
+                        int64_t pts_ms = (frame->best_effort_timestamp * as->time_base.num * 1000) / den;
+                        if (pts_ms + 40 < (int64_t)start_ms) {
+                            av_frame_unref(frame);
+                            continue;
+                        }
+                    }
                     push_audio_frame(frame, actx, &swr, (int)out_sr, (int)out_ch, &aud_buf);
                     av_frame_unref(frame);
                 }
