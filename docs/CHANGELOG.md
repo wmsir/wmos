@@ -30,7 +30,8 @@
   - **裸机硅片驱动与移动电源 HAL（`drivers/silicon_hal.rs`、`siliconhal`）**：交付 4 KiB 粒度 `GttVramAllocator`（Intel/AMD/VirtIO fence 延迟回收）、SHA-256 校验 `S3SleepManager`（ACPI S3 挂起/恢复上下文）、深度 `0..=6` / `40_000 Mbps` `Usb4Topology` 路由与最深优先热拔出回收、`TouchGestureTracker`（Q8 捏合缩放/惯性阻尼）及 `AppNapManager`（墓碑冻结与 IPC 唤醒解冻）。
   - **开机自检与校验契约**：`kmain()` 在 `h6_v52` 之后执行三项自检并输出 `[wmos] h6_v53 selftest ok llm_q8=ok agent_a11y=ok silicon_hal=ok`；`scripts/verify-qemu.sh` 在 UEFI Boot #1 增发 `llm`/`agenta11y`/`siliconhal` 并断言全部 4 条 `v53.0.0` 标记。
 - **验证结果**：
-  - 本地 `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`（`CARGO_TARGET_DIR='C:\Temp\wmos_v53_int'`）：**`X64_RC=0 X64_WARN=0`**（0 errors, 0 warnings）；`SH_CR_TOTAL=0`（`build-images.sh`/`verify-qemu.sh` 均为纯 LF）；`scripts/verify-qemu.sh` 全部 9 段内嵌 Python heredoc `compile()` 通过（`ALL_PY_BLOCKS_OK=9`）；`python tools/wmos_redteam_audit.py audit --repo .`：**`OVERALL VERDICT: PASS`**（197 个 Rust 文件 / 182,146 行，`f32/f64=0`、`Forbidden markers=0`、`Production leaks=0`、`15/15` 解析器通过）；CI 8 阶段双架构运行待推送触发。
+  - 本地 `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**`X64_RC=0 X64_WARN=0`**；`SH_CR_TOTAL=0`；`python tools/wmos_redteam_audit.py audit --repo .`：**`OVERALL VERDICT: PASS`**。
+  - GitHub Actions 8 阶段双架构 CI Run [#50545663673](https://github.com/wmsir/wmos/actions/runs/50545663673)：**首推一次全绿通过（`success`）**（`h6_v53 selftest ok llm_q8=ok agent_a11y=ok silicon_hal=ok`、`llm ok gguf_v3=ok q8_0_kv=ok bpe=ok selftest=true`、`agenta11y ok transparent=true tcc=ok rollback=ok selftest=true`、`siliconhal ok gtt_vram=ok acpi_s3=ok usb4=ok appnap=ok selftest=true`）；独立 5 屏真机视觉 QA：**`VERDICT: SHIP`**。
 
 ---
 
