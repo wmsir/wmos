@@ -527,8 +527,8 @@ PY
 python3 tools/wmos_secureboot_sign.py --self-test
 rm -rf dist/mok_keys
 python3 tools/wmos_secureboot_sign.py --keygen dist/mok_keys
-python3 tools/wmos_secureboot_sign.py --sign limine/BOOTX64.EFI dist/mok_keys/mok.key dist/mok_keys/mok.crt dist/BOOTX64.EFI.signed
-python3 tools/wmos_secureboot_sign.py --verify dist/BOOTX64.EFI.signed dist/mok_keys/mok.crt
+python3 tools/wmos_secureboot_sign.py --sign limine/BOOTX64.EFI dist/mok_keys/MOK.key dist/mok_keys/MOK.crt dist/BOOTX64.EFI.signed
+python3 tools/wmos_secureboot_sign.py --verify dist/BOOTX64.EFI.signed dist/mok_keys/MOK.crt
 rm -rf dist/mok_keys dist/BOOTX64.EFI.signed dist/BOOTX64.EFI.signed.sbsig.json
 
 # Build hybrid BIOS + UEFI ISO (dist/wmos.iso)
