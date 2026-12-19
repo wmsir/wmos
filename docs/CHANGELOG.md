@@ -31,7 +31,8 @@
   - **商用 Ring-3 GUI 组件库 SDK（`wmos_ui.h`、`ui_kit_demo.c`、`syscall.rs`）**：新增 `SYS_WMOS_CLIPBOARD (514)` 与 `SYS_WMOS_WIN_IME (515)`，交付圆角卡片/按钮/滑块/进度条/标签栏/文本框/列表完整 C99 组件库，本机 TinyCC 一键编译运行通过。
   - **Ed25519 签名 `.wapp` 应用包 + 内核 TCC 强制 `-EACCES` 拦截（`pkg/wapp.rs`、`keychain.rs`、`syscall.rs`、`tcc_test.c`）**：实现 `.wapp` 签名打包/验签/安装/沙箱运行全闭环，并在内核 `open`/`unlink`/`rename`/`win_open`/`clipboard` 热路径强制拦截未授权应用返回 `-EACCES (-13)`。
 - **验证结果**：
-  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；静态卫生检查 `SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、Python AST 全通过；待 GitHub Actions 7 阶段双架构 CI 与 4 屏视觉审计验收。
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；静态卫生检查 `SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、Python AST 全通过。
+  - GitHub Actions 7 阶段双架构 CI（[Run #50464999731](https://github.com/wmsir/wmos/actions/runs/50464999731)）：**全绿通过（`13m8s`）**——实测 `ttf ok file=/disk/fonts/system.ttf glyphs=6253 upem=2048 aa_edges=645`、`font render ok px=32 lit=1084 aa=499`、`UI_KIT_PASS win_id=2 widgets=6 clip=ok`、`tcc enforce DENY app=user_elf cap=files`（`errno=13`）→ 放行 `TCC_TEST_ALLOWED bytes=64`、`wapp pack/verify/install/run fibapp`（`res=89`）及 `secapp` 自动权限拦截；独立 4 屏视觉审计签发 **`VERDICT: SHIP`**。
 
 ---
 
