@@ -1,4 +1,5 @@
 /kernel/target/
+/kernel-aarch64/target/
 /dist/
 /limine/
 /musl-v1/
