@@ -1,10 +1,14 @@
 pub mod chat;
 pub mod cloud;
 pub mod cookie;
+pub mod http2;
 pub mod httpd;
+pub mod ipv6;
+pub mod sock;
 pub mod superdev;
 pub mod tcp;
 pub mod tls;
+pub mod wireguard;
 
 use alloc::string::String;
 use alloc::vec::Vec;

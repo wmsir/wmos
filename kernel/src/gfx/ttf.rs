@@ -18,9 +18,75 @@ use crate::gfx::color::Color;
 use crate::gfx::fb::Framebuffer;
 use crate::serial_println;
 
-const MAX_CACHE_ENTRIES: usize = 256;
+const MAX_CACHE_ENTRIES: usize = 512;
 const MAX_GLYPH_DIM: usize = 80;
 const SUB_STEPS: i64 = 6; // Quadratic Bezier integer subdivision segments
+const F2DOT14_ONE: i32 = 16384; // 1.0 in TrueType F2Dot14 fixed-point
+
+#[inline]
+fn is_cjk_codepoint(ch: char) -> bool {
+    ch >= '\u{2E80}'
+}
+
+#[inline]
+fn div_f2dot14(v: i64) -> i32 {
+    if v >= 0 {
+        ((v + (F2DOT14_ONE as i64 / 2)) >> 14) as i32
+    } else {
+        -((-v + (F2DOT14_ONE as i64 / 2)) >> 14) as i32
+    }
+}
+
+/// Pure-integer 2D affine transform (`F2Dot14` 2x2 matrix + FUnit translation) for composite glyphs.
+#[derive(Clone, Copy)]
+struct Affine2x3 {
+    a: i32,  // xscale  (F2Dot14)
+    b: i32,  // scale01 (F2Dot14)
+    c: i32,  // scale10 (F2Dot14)
+    d: i32,  // yscale  (F2Dot14)
+    dx: i32, // x offset in FUnits
+    dy: i32, // y offset in FUnits
+}
+
+impl Affine2x3 {
+    const fn identity() -> Self {
+        Self {
+            a: F2DOT14_ONE,
+            b: 0,
+            c: 0,
+            d: F2DOT14_ONE,
+            dx: 0,
+            dy: 0,
+        }
+    }
+
+    #[inline]
+    fn apply(&self, x: i32, y: i32) -> (i32, i32) {
+        if self.a == F2DOT14_ONE && self.b == 0 && self.c == 0 && self.d == F2DOT14_ONE {
+            return (x.saturating_add(self.dx), y.saturating_add(self.dy));
+        }
+        let nx = div_f2dot14(x as i64 * self.a as i64 + y as i64 * self.c as i64)
+            .saturating_add(self.dx);
+        let ny = div_f2dot14(x as i64 * self.b as i64 + y as i64 * self.d as i64)
+            .saturating_add(self.dy);
+        (nx, ny)
+    }
+
+    /// Composes `outer(inner(p))` in exact integer fixed-point math.
+    #[inline]
+    fn compose(outer: Self, inner: Self) -> Self {
+        Self {
+            a: div_f2dot14(outer.a as i64 * inner.a as i64 + outer.c as i64 * inner.b as i64),
+            b: div_f2dot14(outer.b as i64 * inner.a as i64 + outer.d as i64 * inner.b as i64),
+            c: div_f2dot14(outer.a as i64 * inner.c as i64 + outer.c as i64 * inner.d as i64),
+            d: div_f2dot14(outer.b as i64 * inner.c as i64 + outer.d as i64 * inner.d as i64),
+            dx: div_f2dot14(outer.a as i64 * inner.dx as i64 + outer.c as i64 * inner.dy as i64)
+                .saturating_add(outer.dx),
+            dy: div_f2dot14(outer.b as i64 * inner.dx as i64 + outer.d as i64 * inner.dy as i64)
+                .saturating_add(outer.dy),
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct TtfInfo {
@@ -78,9 +144,104 @@ struct FontTables {
     hmtx_len: usize,
 }
 
+struct CachedGlyph {
+    glyph: RasterGlyph,
+    from_cjk: bool,
+}
+
 struct TtfEngine {
-    font: FontTables,
-    cache: Vec<((char, u16), RasterGlyph)>,
+    font: Option<FontTables>,
+    cjk: Option<FontTables>,
+    cache: Vec<((char, u16), CachedGlyph)>,
+}
+
+impl TtfEngine {
+    fn new(font: Option<FontTables>, cjk: Option<FontTables>) -> Self {
+        Self {
+            font,
+            cjk,
+            cache: Vec::new(),
+        }
+    }
+
+    fn get_glyph_with_source(&mut self, ch: char, px_size: u16) -> Option<(RasterGlyph, bool)> {
+        if let Some((_, cached)) = self
+            .cache
+            .iter()
+            .find(|((c, sz), _)| *c == ch && *sz == px_size)
+        {
+            return Some((cached.glyph.clone(), cached.from_cjk));
+        }
+
+        let resolved = if let Some(ref primary) = self.font {
+            if let Some(glyph) = primary.rasterize_char(ch, px_size) {
+                Some((glyph, false))
+            } else if is_cjk_codepoint(ch) {
+                self.cjk
+                    .as_ref()
+                    .and_then(|cjk_font| cjk_font.rasterize_char(ch, px_size))
+                    .map(|g| (g, true))
+            } else {
+                None
+            }
+        } else if is_cjk_codepoint(ch) {
+            self.cjk
+                .as_ref()
+                .and_then(|cjk_font| cjk_font.rasterize_char(ch, px_size))
+                .map(|g| (g, true))
+        } else {
+            None
+        }?;
+
+        if self.cache.len() >= MAX_CACHE_ENTRIES {
+            self.cache.remove(0);
+        }
+        self.cache.push((
+            (ch, px_size),
+            CachedGlyph {
+                glyph: resolved.0.clone(),
+                from_cjk: resolved.1,
+            },
+        ));
+        Some(resolved)
+    }
+
+    fn render_cjk_metrics_inner(
+        &mut self,
+        text: &str,
+        px: u16,
+    ) -> Option<(usize, usize, usize, usize, bool)> {
+        if self.font.is_none() && self.cjk.is_none() {
+            return None;
+        }
+        let mut pen_x: i32 = 0;
+        let mut lit = 0usize;
+        let mut aa_pixels = 0usize;
+        let mut used_cjk_ttf = false;
+        for ch in text.chars() {
+            if let Some((g, from_cjk)) = self.get_glyph_with_source(ch, px) {
+                if from_cjk {
+                    used_cjk_ttf = true;
+                }
+                for &a in &g.alpha {
+                    if a > 0 {
+                        lit += 1;
+                        if a < 245 {
+                            aa_pixels += 1;
+                        }
+                    }
+                }
+                pen_x += g.advance;
+            } else {
+                pen_x += if is_cjk_codepoint(ch) {
+                    px as i32
+                } else {
+                    (px as i32) / 2
+                };
+            }
+        }
+        Some((pen_x.max(0) as usize, px as usize, lit, aa_pixels, used_cjk_ttf))
+    }
 }
 
 struct TtfLock {
@@ -231,6 +392,18 @@ impl FontTables {
         })
     }
 
+    fn info(&self, cached_glyphs: usize) -> TtfInfo {
+        TtfInfo {
+            path: self.path.clone(),
+            num_glyphs: self.num_glyphs,
+            units_per_em: self.units_per_em,
+            ascent: self.ascent,
+            descent: self.descent,
+            cached_glyphs,
+            bytes: self.data.len(),
+        }
+    }
+
     fn glyph_index(&self, ch: char) -> Option<u16> {
         let cp = ch as u32;
         let cmap = &self.data[self.cmap_off..self.cmap_off + self.cmap_len];
@@ -247,22 +420,56 @@ impl FontTables {
                 continue;
             }
             let fmt = be16(cmap, sub_off)?;
-            if fmt == 12 && (pid == 3 || pid == 0) {
+            if fmt == 12 && ((pid == 3 && eid == 10) || pid == 0) {
                 fmt12_off = Some(sub_off);
-            } else if fmt == 4 && ((pid == 3 && (eid == 1 || eid == 10)) || pid == 0) && fmt4_off.is_none() {
+            } else if fmt == 12 && fmt12_off.is_none() {
+                fmt12_off = Some(sub_off);
+            } else if fmt == 4
+                && ((pid == 3 && (eid == 1 || eid == 10)) || pid == 0)
+                && fmt4_off.is_none()
+            {
                 fmt4_off = Some(sub_off);
             }
         }
 
         if let Some(sub) = fmt12_off {
-            let n_groups = be32(cmap, sub + 12)? as usize;
-            for g in 0..n_groups.min(65536) {
-                let goff = sub + 16 + g * 12;
-                let start = be32(cmap, goff)?;
-                let end = be32(cmap, goff + 4)?;
-                let start_gid = be32(cmap, goff + 8)?;
-                if cp >= start && cp <= end {
-                    return Some((start_gid + (cp - start)) as u16);
+            let n_groups = (be32(cmap, sub + 12)? as usize).min(65536);
+            if n_groups > 0 && sub + 16 + n_groups * 12 <= cmap.len() {
+                if n_groups <= 32 {
+                    for g in 0..n_groups {
+                        let goff = sub + 16 + g * 12;
+                        let start = be32(cmap, goff)?;
+                        let end = be32(cmap, goff + 4)?;
+                        let start_gid = be32(cmap, goff + 8)?;
+                        if cp >= start && cp <= end {
+                            let gid = start_gid.saturating_add(cp - start);
+                            if gid != 0 && gid < self.num_glyphs as u32 {
+                                return Some(gid as u16);
+                            }
+                            return None;
+                        }
+                    }
+                } else {
+                    let mut lo = 0usize;
+                    let mut hi = n_groups;
+                    while lo < hi {
+                        let mid = lo + (hi - lo) / 2;
+                        let goff = sub + 16 + mid * 12;
+                        let start = be32(cmap, goff)?;
+                        let end = be32(cmap, goff + 4)?;
+                        if cp < start {
+                            hi = mid;
+                        } else if cp > end {
+                            lo = mid + 1;
+                        } else {
+                            let start_gid = be32(cmap, goff + 8)?;
+                            let gid = start_gid.saturating_add(cp - start);
+                            if gid != 0 && gid < self.num_glyphs as u32 {
+                                return Some(gid as u16);
+                            }
+                            return None;
+                        }
+                    }
                 }
             }
         }
@@ -300,7 +507,11 @@ impl FontTables {
                         ((raw as i32 + delta) & 0xFFFF) as u16
                     }
                 };
-                return if gid == 0 { None } else { Some(gid) };
+                return if gid == 0 || gid >= self.num_glyphs {
+                    None
+                } else {
+                    Some(gid)
+                };
             }
         }
         None
@@ -330,8 +541,14 @@ impl FontTables {
         Some(&self.data[self.glyf_off + o0..self.glyf_off + o1])
     }
 
-    fn extract_contours(&self, gid: u16, dx_off: i32, dy_off: i32, depth: u8, out: &mut Vec<Vec<OutlinePt>>) {
-        if depth > 3 {
+    fn extract_contours(
+        &self,
+        gid: u16,
+        xform: Affine2x3,
+        depth: u8,
+        out: &mut Vec<Vec<OutlinePt>>,
+    ) {
+        if depth > 4 {
             return;
         }
         let Some(g) = self.glyph_slice(gid) else {
@@ -398,7 +615,7 @@ impl FontTables {
                     pos += 2;
                     cur_x += d as i32;
                 }
-                xs[i] = cur_x + dx_off;
+                xs[i] = cur_x;
             }
 
             let mut ys = vec![0i32; n_pts];
@@ -415,7 +632,7 @@ impl FontTables {
                     pos += 2;
                     cur_y += d as i32;
                 }
-                ys[i] = cur_y + dy_off;
+                ys[i] = cur_y;
             }
 
             let mut start = 0usize;
@@ -425,9 +642,10 @@ impl FontTables {
                 }
                 let mut contour = Vec::with_capacity(end - start + 1);
                 for idx in start..=end {
+                    let (tx, ty) = xform.apply(xs[idx], ys[idx]);
                     contour.push(OutlinePt {
-                        x: xs[idx],
-                        y: ys[idx],
+                        x: tx,
+                        y: ty,
                         on_curve: (flags[idx] & 0x01) != 0,
                     });
                 }
@@ -437,9 +655,9 @@ impl FontTables {
                 start = end + 1;
             }
         } else if n_contours < 0 {
-            // Compound glyph
+            // Compound glyph with full F2Dot14 2x2 affine + offset transforms
             let mut pos = 10usize;
-            for _ in 0..16 {
+            for _ in 0..32 {
                 let (Some(fl), Some(sub_gid)) = (be16(g, pos), be16(g, pos + 2)) else {
                     break;
                 };
@@ -455,14 +673,47 @@ impl FontTables {
                     pos += 2;
                     if (fl & 0x0002) != 0 { (a, b) } else { (0, 0) }
                 };
-                if (fl & 0x0008) != 0 {
+                let (ma, mb, mc, md) = if (fl & 0x0008) != 0 {
+                    let Some(s) = be16i(g, pos) else { break; };
                     pos += 2;
+                    let si = s as i32;
+                    (si, 0, 0, si)
                 } else if (fl & 0x0040) != 0 {
+                    let (Some(sx), Some(sy)) = (be16i(g, pos), be16i(g, pos + 2)) else { break; };
                     pos += 4;
+                    (sx as i32, 0, 0, sy as i32)
                 } else if (fl & 0x0080) != 0 {
+                    let (Some(a), Some(b), Some(c), Some(d)) = (
+                        be16i(g, pos),
+                        be16i(g, pos + 2),
+                        be16i(g, pos + 4),
+                        be16i(g, pos + 6),
+                    ) else {
+                        break;
+                    };
                     pos += 8;
-                }
-                self.extract_contours(sub_gid, dx_off + cdx, dy_off + cdy, depth + 1, out);
+                    (a as i32, b as i32, c as i32, d as i32)
+                } else {
+                    (F2DOT14_ONE, 0, 0, F2DOT14_ONE)
+                };
+                let (eff_dx, eff_dy) = if (fl & 0x0800) != 0 && (fl & 0x1000) == 0 {
+                    (
+                        div_f2dot14(cdx as i64 * ma as i64 + cdy as i64 * mc as i64),
+                        div_f2dot14(cdx as i64 * mb as i64 + cdy as i64 * md as i64),
+                    )
+                } else {
+                    (cdx, cdy)
+                };
+                let comp = Affine2x3 {
+                    a: ma,
+                    b: mb,
+                    c: mc,
+                    d: md,
+                    dx: eff_dx,
+                    dy: eff_dy,
+                };
+                let next_xform = Affine2x3::compose(xform, comp);
+                self.extract_contours(sub_gid, next_xform, depth + 1, out);
                 if (fl & 0x0020) == 0 {
                     break;
                 }
@@ -477,7 +728,7 @@ impl FontTables {
         let adv = ((self.advance_width(gid) as i64 * px + upem / 2) / upem).max(2) as i32;
 
         let mut contours = Vec::new();
-        self.extract_contours(gid, 0, 0, 0, &mut contours);
+        self.extract_contours(gid, Affine2x3::identity(), 0, &mut contours);
         if contours.is_empty() {
             return Some(RasterGlyph {
                 width: 0,
@@ -656,7 +907,8 @@ impl FontTables {
     }
 }
 
-/// Loads `/disk/fonts/system.ttf` (or `/fonts/system.ttf`) and verifies real vector rasterization.
+/// Loads `/disk/fonts/system.ttf` (or `/fonts/system.ttf`) and optional `/disk/fonts/cjk.ttf`,
+/// verifying real vector rasterization.
 pub fn init_from_disk() -> Option<TtfInfo> {
     let candidates = ["disk/fonts/system.ttf", "fonts/system.ttf"];
     let mut loaded = None;
@@ -668,22 +920,37 @@ pub fn init_from_disk() -> Option<TtfInfo> {
             }
         }
     }
+
+    let cjk_candidates = ["disk/fonts/cjk.ttf", "fonts/cjk.ttf"];
+    let mut cjk_loaded = None;
+    for &p in &cjk_candidates {
+        if let Some(bytes) = fs::read(p) {
+            if let Some(tables) = FontTables::parse(p, bytes) {
+                cjk_loaded = Some(tables);
+                break;
+            }
+        }
+    }
+    let cjk_meta = cjk_loaded.as_ref().map(|t| t.info(0));
+
+    if loaded.is_none() {
+        if let Some(cjk_tables) = cjk_loaded {
+            let mut g = Guard::acquire(&TTF);
+            let eng = g
+                .inner_mut()
+                .get_or_insert_with(|| TtfEngine::new(None, None));
+            eng.cjk = Some(cjk_tables);
+            eng.cache.retain(|((c, _), cg)| !is_cjk_codepoint(*c) && !cg.from_cjk);
+        }
+        return None;
+    }
+
     let tables = loaded?;
-    let info = TtfInfo {
-        path: tables.path.clone(),
-        num_glyphs: tables.num_glyphs,
-        units_per_em: tables.units_per_em,
-        ascent: tables.ascent,
-        descent: tables.descent,
-        cached_glyphs: 0,
-        bytes: tables.data.len(),
-    };
+    let info = tables.info(0);
     {
         let mut g = Guard::acquire(&TTF);
-        *g.inner_mut() = Some(TtfEngine {
-            font: tables,
-            cache: Vec::new(),
-        });
+        let prev_cjk = g.inner_mut().take().and_then(|e| e.cjk);
+        *g.inner_mut() = Some(TtfEngine::new(Some(tables), cjk_loaded.or(prev_cjk)));
     }
     let (w, _h, cov, aa_edges) = render_metrics("WMOS v38", 24).unwrap_or((0, 0, 0, 0));
     serial_println!(
@@ -696,59 +963,78 @@ pub fn init_from_disk() -> Option<TtfInfo> {
         cov,
         aa_edges
     );
+    if let Some(ci) = cjk_meta {
+        serial_println!(
+            "[wmos] ttf cjk ok file=/{} glyphs={} upem={} bytes={}",
+            ci.path,
+            ci.num_glyphs,
+            ci.units_per_em,
+            ci.bytes
+        );
+    }
     Some(info)
+}
+
+/// Loads a secondary CJK TrueType font from raw `.ttf` bytes into the fallback CJK slot.
+#[allow(dead_code)]
+pub fn load_cjk_from_bytes(path: &str, data: Vec<u8>) -> Result<TtfInfo, &'static str> {
+    let tables = FontTables::parse(path, data).ok_or("Invalid CJK TrueType font")?;
+    let info = tables.info(0);
+    {
+        let mut g = Guard::acquire(&TTF);
+        let eng = g
+            .inner_mut()
+            .get_or_insert_with(|| TtfEngine::new(None, None));
+        eng.cjk = Some(tables);
+        eng.cache
+            .retain(|((c, _), cg)| !is_cjk_codepoint(*c) && !cg.from_cjk);
+    }
+    Ok(info)
 }
 
 pub fn info() -> Option<TtfInfo> {
     let mut g = Guard::acquire(&TTF);
     let eng = g.inner_mut().as_ref()?;
-    Some(TtfInfo {
-        path: eng.font.path.clone(),
-        num_glyphs: eng.font.num_glyphs,
-        units_per_em: eng.font.units_per_em,
-        ascent: eng.font.ascent,
-        descent: eng.font.descent,
-        cached_glyphs: eng.cache.len(),
-        bytes: eng.font.data.len(),
-    })
+    let primary = eng.font.as_ref()?;
+    let primary_cached = eng.cache.iter().filter(|(_, cg)| !cg.from_cjk).count();
+    Some(primary.info(primary_cached))
+}
+
+#[allow(dead_code)]
+pub fn cjk_info() -> Option<TtfInfo> {
+    let mut g = Guard::acquire(&TTF);
+    let eng = g.inner_mut().as_ref()?;
+    let cjk = eng.cjk.as_ref()?;
+    let cjk_cached = eng.cache.iter().filter(|(_, cg)| cg.from_cjk).count();
+    Some(cjk.info(cjk_cached))
+}
+
+#[allow(dead_code)]
+pub fn has_cjk_ttf() -> bool {
+    let mut g = Guard::acquire(&TTF);
+    g.inner_mut()
+        .as_ref()
+        .map_or(false, |eng| eng.cjk.is_some())
 }
 
 pub fn get_glyph(ch: char, px_size: u16) -> Option<RasterGlyph> {
     let mut g = Guard::acquire(&TTF);
     let eng = g.inner_mut().as_mut()?;
-    if let Some((_, cached)) = eng.cache.iter().find(|((c, sz), _)| *c == ch && *sz == px_size) {
-        return Some(cached.clone());
-    }
-    let glyph = eng.font.rasterize_char(ch, px_size)?;
-    if eng.cache.len() >= MAX_CACHE_ENTRIES {
-        eng.cache.remove(0);
-    }
-    eng.cache.push(((ch, px_size), glyph.clone()));
-    Some(glyph)
+    eng.get_glyph_with_source(ch, px_size).map(|(glyph, _)| glyph)
 }
 
 /// Computes `(total_width, px_height, lit_pixels, anti_aliased_edge_pixels)` for vector text at `px_size`.
 pub fn render_metrics(text: &str, px_size: u16) -> Option<(usize, usize, usize, usize)> {
-    let _ = info()?;
-    let mut pen_x: i32 = 0;
-    let mut lit = 0usize;
-    let mut aa_edges = 0usize;
-    for ch in text.chars() {
-        if let Some(g) = get_glyph(ch, px_size) {
-            for &a in &g.alpha {
-                if a > 0 {
-                    lit += 1;
-                    if a < 245 {
-                        aa_edges += 1;
-                    }
-                }
-            }
-            pen_x += g.advance;
-        } else {
-            pen_x += (px_size as i32) / 2;
-        }
-    }
-    Some((pen_x.max(0) as usize, px_size as usize, lit, aa_edges))
+    let (w, h, lit, aa, _) = render_cjk_metrics(text, px_size)?;
+    Some((w, h, lit, aa))
+}
+
+/// Computes `(width, height, lit_pixels, aa_pixels, used_cjk_ttf)` for mixed Latin/CJK vector text.
+#[allow(dead_code)]
+pub fn render_cjk_metrics(text: &str, px: u16) -> Option<(usize, usize, usize, usize, bool)> {
+    let mut g = Guard::acquire(&TTF);
+    let eng = g.inner_mut().as_mut()?;
+    eng.render_cjk_metrics_inner(text, px)
 }
 
 /// Draws anti-aliased TrueType vector text onto `fb` at `(x, y)` with `px_size`, returning advance width.
@@ -761,7 +1047,7 @@ pub fn draw_str(
     color: Color,
     max_w: usize,
 ) -> usize {
-    if info().is_none() {
+    if info().is_none() && !has_cjk_ttf() {
         fb.draw_str_clipped(x, y, max_w, text, color, None);
         return crate::gfx::font::text_width(text).min(max_w);
     }
@@ -774,34 +1060,32 @@ pub fn draw_str(
         if pen_x >= limit_x {
             break;
         }
-        if ch.is_ascii() {
-            if let Some(g) = get_glyph(ch, px_size) {
-                if pen_x + g.advance > limit_x {
-                    break;
+        if let Some(g) = get_glyph(ch, px_size) {
+            if pen_x + g.advance > limit_x {
+                break;
+            }
+            let gx0 = pen_x + g.offset_x;
+            let gy0 = (y as i32) + g.offset_y;
+            for row in 0..g.height {
+                let dy = gy0 + row as i32;
+                if dy < 0 || dy >= fb_h {
+                    continue;
                 }
-                let gx0 = pen_x + g.offset_x;
-                let gy0 = (y as i32) + g.offset_y;
-                for row in 0..g.height {
-                    let dy = gy0 + row as i32;
-                    if dy < 0 || dy >= fb_h {
+                for col in 0..g.width {
+                    let a = g.alpha[row * g.width + col];
+                    if a == 0 {
                         continue;
                     }
-                    for col in 0..g.width {
-                        let a = g.alpha[row * g.width + col];
-                        if a == 0 {
-                            continue;
-                        }
-                        let dx = gx0 + col as i32;
-                        if dx >= 0 && dx < fb_w && dx < limit_x {
-                            fb.blend_pixel(dx as usize, dy as usize, color, a);
-                        }
+                    let dx = gx0 + col as i32;
+                    if dx >= 0 && dx < fb_w && dx < limit_x {
+                        fb.blend_pixel(dx as usize, dy as usize, color, a);
                     }
                 }
-                pen_x += g.advance;
-                continue;
             }
+            pen_x += g.advance;
+            continue;
         }
-        // Fallback for CJK / missing glyphs
+        // Fallback to bitmap font for missing glyphs
         let s = alloc::format!("{}", ch);
         let rem = (limit_x - pen_x).max(0) as usize;
         if rem < 8 {
@@ -811,4 +1095,309 @@ pub fn draw_str(
         pen_x += crate::gfx::font::text_width(&s) as i32;
     }
     (pen_x - x as i32).max(0) as usize
+}
+
+#[allow(dead_code)]
+fn push_be16(out: &mut Vec<u8>, v: u16) {
+    out.extend_from_slice(&v.to_be_bytes());
+}
+
+#[allow(dead_code)]
+fn push_be32(out: &mut Vec<u8>, v: u32) {
+    out.extend_from_slice(&v.to_be_bytes());
+}
+
+#[allow(dead_code)]
+fn encode_simple_glyph(pts: &[(i16, i16, bool)]) -> Vec<u8> {
+    let mut min_x = i16::MAX;
+    let mut min_y = i16::MAX;
+    let mut max_x = i16::MIN;
+    let mut max_y = i16::MIN;
+    for &(x, y, _) in pts {
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    }
+    let mut g = Vec::new();
+    push_be16(&mut g, 1u16); // numberOfContours = 1
+    push_be16(&mut g, min_x as u16);
+    push_be16(&mut g, min_y as u16);
+    push_be16(&mut g, max_x as u16);
+    push_be16(&mut g, max_y as u16);
+    push_be16(&mut g, (pts.len() - 1) as u16); // endPtsOfContours[0]
+    push_be16(&mut g, 0u16); // instructionLength
+    for &(_, _, on_curve) in pts {
+        g.push(if on_curve { 0x01 } else { 0x00 });
+    }
+    let mut prev_x = 0i16;
+    for &(x, _, _) in pts {
+        push_be16(&mut g, x.wrapping_sub(prev_x) as u16);
+        prev_x = x;
+    }
+    let mut prev_y = 0i16;
+    for &(_, y, _) in pts {
+        push_be16(&mut g, y.wrapping_sub(prev_y) as u16);
+        prev_y = y;
+    }
+    while g.len() % 4 != 0 {
+        g.push(0);
+    }
+    g
+}
+
+#[allow(dead_code)]
+fn assemble_sfnt(tables: &[([u8; 4], Vec<u8>)]) -> Vec<u8> {
+    let num_tables = tables.len() as u16;
+    let header_len = 12 + tables.len() * 16;
+    let mut out = Vec::with_capacity(header_len + 512);
+    push_be32(&mut out, 0x0001_0000);
+    push_be16(&mut out, num_tables);
+    push_be16(&mut out, 64); // searchRange
+    push_be16(&mut out, 2); // entrySelector
+    push_be16(&mut out, 48); // rangeShift
+
+    let mut cur_off = header_len;
+    for (tag, data) in tables {
+        out.extend_from_slice(tag);
+        push_be32(&mut out, 0); // checksum
+        push_be32(&mut out, cur_off as u32);
+        push_be32(&mut out, data.len() as u32);
+        cur_off += (data.len() + 3) & !3;
+    }
+    for (_, data) in tables {
+        out.extend_from_slice(data);
+        while out.len() % 4 != 0 {
+            out.push(0);
+        }
+    }
+    out
+}
+
+#[allow(dead_code)]
+fn build_selftest_ttf_common(
+    num_glyphs: u16,
+    advance: u16,
+    cmap: Vec<u8>,
+    glyphs: &[Vec<u8>],
+) -> Vec<u8> {
+    let mut head = vec![0u8; 54];
+    head[18..20].copy_from_slice(&1000u16.to_be_bytes()); // unitsPerEm = 1000
+    head[50..52].copy_from_slice(&1i16.to_be_bytes()); // indexToLocFormat = long (32-bit)
+
+    let mut maxp = Vec::with_capacity(6);
+    push_be32(&mut maxp, 0x0001_0000);
+    push_be16(&mut maxp, num_glyphs);
+
+    let mut hhea = vec![0u8; 36];
+    hhea[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    hhea[4..6].copy_from_slice(&850i16.to_be_bytes()); // ascent
+    hhea[6..8].copy_from_slice(&(-150i16).to_be_bytes()); // descent
+    hhea[34..36].copy_from_slice(&num_glyphs.to_be_bytes()); // numberOfHMetrics
+
+    let mut hmtx = Vec::with_capacity(num_glyphs as usize * 4);
+    for _ in 0..num_glyphs {
+        push_be16(&mut hmtx, advance);
+        push_be16(&mut hmtx, 0);
+    }
+
+    let mut loca = Vec::with_capacity((num_glyphs as usize + 1) * 4);
+    let mut glyf = Vec::new();
+    for g in glyphs {
+        push_be32(&mut loca, glyf.len() as u32);
+        glyf.extend_from_slice(g);
+    }
+    push_be32(&mut loca, glyf.len() as u32);
+
+    assemble_sfnt(&[
+        (*b"cmap", cmap),
+        (*b"glyf", glyf),
+        (*b"head", head),
+        (*b"hhea", hhea),
+        (*b"hmtx", hmtx),
+        (*b"loca", loca),
+        (*b"maxp", maxp),
+    ])
+}
+
+#[allow(dead_code)]
+fn build_selftest_latin_ttf() -> Vec<u8> {
+    // cmap Format 4 mapping only 'A' (0x0041) -> gid 1
+    let mut cmap = Vec::with_capacity(44);
+    push_be16(&mut cmap, 0); // version
+    push_be16(&mut cmap, 1); // numTables
+    push_be16(&mut cmap, 3); // platformID = Windows
+    push_be16(&mut cmap, 1); // encodingID = Unicode BMP
+    push_be32(&mut cmap, 12); // subtable offset
+    push_be16(&mut cmap, 4); // format = 4
+    push_be16(&mut cmap, 32); // length
+    push_be16(&mut cmap, 0); // language
+    push_be16(&mut cmap, 4); // segCountX2 = 2 * 2
+    push_be16(&mut cmap, 4); // searchRange
+    push_be16(&mut cmap, 1); // entrySelector
+    push_be16(&mut cmap, 0); // rangeShift
+    push_be16(&mut cmap, 0x0041); // endCode[0]
+    push_be16(&mut cmap, 0xFFFF); // endCode[1]
+    push_be16(&mut cmap, 0); // reservedPad
+    push_be16(&mut cmap, 0x0041); // startCode[0]
+    push_be16(&mut cmap, 0xFFFF); // startCode[1]
+    push_be16(&mut cmap, (-0x0040i16) as u16); // idDelta[0]: 0x41 - 0x40 = 1
+    push_be16(&mut cmap, 1); // idDelta[1]: 0xFFFF + 1 = 0
+    push_be16(&mut cmap, 0); // idRangeOffset[0]
+    push_be16(&mut cmap, 0); // idRangeOffset[1]
+
+    let notdef = Vec::new();
+    let glyph_a = encode_simple_glyph(&[
+        (100, 0, true),
+        (500, 0, true),
+        (300, 750, true),
+    ]);
+    build_selftest_ttf_common(2, 600, cmap, &[notdef, glyph_a])
+}
+
+#[allow(dead_code)]
+fn build_selftest_cjk_ttf() -> Vec<u8> {
+    // cmap Format 12 mapping:
+    //   U+4E2D ('中') -> gid 1 (simple square)
+    //   U+56FD ('国') -> gid 2 (composite: 0.5x scale + offset AND 2x2 shear + offset)
+    //   U+20000 (CJK Ext-B non-BMP) -> gid 3 (quadratic Bezier curved glyph)
+    let mut cmap = Vec::with_capacity(64);
+    push_be16(&mut cmap, 0); // version
+    push_be16(&mut cmap, 1); // numTables
+    push_be16(&mut cmap, 3); // platformID = Windows
+    push_be16(&mut cmap, 10); // encodingID = Unicode full repertoire
+    push_be32(&mut cmap, 12); // subtable offset
+    push_be16(&mut cmap, 12); // format = 12
+    push_be16(&mut cmap, 0); // reserved
+    push_be32(&mut cmap, 52); // length = 16 + 3 * 12
+    push_be32(&mut cmap, 0); // language
+    push_be32(&mut cmap, 3); // numGroups
+    // Group 0: '中' (0x4E2D) -> gid 1
+    push_be32(&mut cmap, 0x4E2D);
+    push_be32(&mut cmap, 0x4E2D);
+    push_be32(&mut cmap, 1);
+    // Group 1: '国' (0x56FD) -> gid 2
+    push_be32(&mut cmap, 0x56FD);
+    push_be32(&mut cmap, 0x56FD);
+    push_be32(&mut cmap, 2);
+    // Group 2: U+20000 (non-BMP) -> gid 3
+    push_be32(&mut cmap, 0x20000);
+    push_be32(&mut cmap, 0x20000);
+    push_be32(&mut cmap, 3);
+
+    let notdef = Vec::new();
+    let gid1_square = encode_simple_glyph(&[
+        (0, 0, true),
+        (800, 0, true),
+        (800, 800, true),
+        (0, 800, true),
+    ]);
+
+    // Composite glyph gid 2 referencing gid 1 with scale+offset and 2x2 shear+offset
+    let mut gid2_comp = Vec::new();
+    push_be16(&mut gid2_comp, (-1i16) as u16); // numberOfContours = -1 (composite)
+    push_be16(&mut gid2_comp, 0); // xMin
+    push_be16(&mut gid2_comp, 0); // yMin
+    push_be16(&mut gid2_comp, 1000); // xMax
+    push_be16(&mut gid2_comp, 800); // yMax
+    // Component 1: WE_HAVE_A_SCALE (0.5x) + offset (50, 50) + MORE_COMPONENTS
+    push_be16(&mut gid2_comp, 0x0001 | 0x0002 | 0x0008 | 0x0020);
+    push_be16(&mut gid2_comp, 1); // sub_gid = 1
+    push_be16(&mut gid2_comp, 50i16 as u16); // dx = 50
+    push_be16(&mut gid2_comp, 50i16 as u16); // dy = 50
+    push_be16(&mut gid2_comp, 8192i16 as u16); // scale = 0.5
+    // Component 2: WE_HAVE_A_TWO_BY_TWO [0.5, 0, 0.25, 0.5] + offset (300, 100)
+    push_be16(&mut gid2_comp, 0x0001 | 0x0002 | 0x0080);
+    push_be16(&mut gid2_comp, 1); // sub_gid = 1
+    push_be16(&mut gid2_comp, 300i16 as u16); // dx = 300
+    push_be16(&mut gid2_comp, 100i16 as u16); // dy = 100
+    push_be16(&mut gid2_comp, 8192i16 as u16); // xscale = 0.5
+    push_be16(&mut gid2_comp, 0i16 as u16); // scale01 = 0.0
+    push_be16(&mut gid2_comp, 4096i16 as u16); // scale10 = 0.25
+    push_be16(&mut gid2_comp, 8192i16 as u16); // yscale = 0.5
+    while gid2_comp.len() % 4 != 0 {
+        gid2_comp.push(0);
+    }
+
+    // gid 3: non-BMP CJK glyph with curved quadratic Bezier contour
+    let gid3_curve = encode_simple_glyph(&[
+        (100, 100, true),
+        (900, 100, true),
+        (900, 750, false),
+        (500, 800, true),
+        (100, 750, false),
+    ]);
+
+    build_selftest_ttf_common(4, 1000, cmap, &[notdef, gid1_square, gid2_comp, gid3_curve])
+}
+
+/// Self-test verifying `cmap` Format 12 non-BMP/BMP parsing, composite glyph F2Dot14 affine+offset
+/// transforms, and automatic Latin->CJK fallback routing without mutating live global font state.
+#[allow(dead_code)]
+pub fn ttf_cjk_selftest() -> bool {
+    let Some(latin_font) = FontTables::parse("selftest/latin.ttf", build_selftest_latin_ttf()) else {
+        return false;
+    };
+    let Some(cjk_font) = FontTables::parse("selftest/cjk.ttf", build_selftest_cjk_ttf()) else {
+        return false;
+    };
+
+    // 1. Verify cmap Format 4 (Latin) vs Format 12 (BMP + non-BMP CJK)
+    if latin_font.glyph_index('A') != Some(1) || latin_font.glyph_index('中').is_some() {
+        return false;
+    }
+    if cjk_font.glyph_index('中') != Some(1)
+        || cjk_font.glyph_index('国') != Some(2)
+        || cjk_font.glyph_index('\u{20000}') != Some(3)
+        || cjk_font.glyph_index('A').is_some()
+    {
+        return false;
+    }
+
+    // 2. Verify composite glyph affine + offset transforms numerically
+    let mut comp_contours = Vec::new();
+    cjk_font.extract_contours(2, Affine2x3::identity(), 0, &mut comp_contours);
+    if comp_contours.len() != 2 || comp_contours[0].len() != 4 || comp_contours[1].len() != 4 {
+        return false;
+    }
+    // Component 1: 0.5x scale + (50, 50) transforms (0,0)->(50,50) and (800,800)->(450,450)
+    if comp_contours[0][0].x != 50
+        || comp_contours[0][0].y != 50
+        || comp_contours[0][2].x != 450
+        || comp_contours[0][2].y != 450
+    {
+        return false;
+    }
+    // Component 2: [0.5, 0, 0.25, 0.5] + (300, 100) transforms (800,800)->(900,500), (0,800)->(500,500)
+    if comp_contours[1][2].x != 900
+        || comp_contours[1][2].y != 500
+        || comp_contours[1][3].x != 500
+        || comp_contours[1][3].y != 500
+    {
+        return false;
+    }
+
+    // 3. Verify primary->CJK fallback routing & cache provenance in TtfEngine
+    let mut eng = TtfEngine::new(Some(latin_font), Some(cjk_font));
+    let Some((w_lat, h_lat, lit_lat, _aa_lat, used_cjk_lat)) = eng.render_cjk_metrics_inner("A", 24) else {
+        return false;
+    };
+    if w_lat == 0 || h_lat != 24 || lit_lat == 0 || used_cjk_lat {
+        return false;
+    }
+
+    let Some((w_mix, h_mix, lit_mix, aa_mix, used_cjk_mix)) =
+        eng.render_cjk_metrics_inner("A中国\u{20000}", 24)
+    else {
+        return false;
+    };
+    if w_mix <= w_lat || h_mix != 24 || lit_mix <= lit_lat || aa_mix == 0 || !used_cjk_mix {
+        return false;
+    }
+
+    // 4. Verify cache hit preserves `used_cjk_ttf = true`
+    let Some((_, _, _, _, used_cjk_cached)) = eng.render_cjk_metrics_inner("国", 24) else {
+        return false;
+    };
+    used_cjk_cached
 }

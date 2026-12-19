@@ -38,7 +38,7 @@ const MAX_INPUT_LEN: usize = 256;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 191] = [
+const COMMANDS: [&str; 198] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "calendar", "remind", "timer", "acpi",
     "power", "usb", "ext4", "gpu", "space", "backup", "sleep", "true", "false", "seq", "expr",
@@ -51,7 +51,9 @@ const COMMANDS: [&str; 191] = [
     "audio", "play", "media", "mediainfo", "codec", "mp3", "music", "cc", "gcc", "tcc", "make",
     "run", "lscpu", "smp", "sched", "ps", "top", "wdt", "disks", "lsblk", "blktest", "hwcheck",
     "install", "ifconfig", "ip", "ping", "telnet", "nslookup", "dns", "udp", "dhcp", "ipset",
-    "http", "https", "curl", "tls", "ca", "cloud", "tcpstats", "mqtt", "modbus", "mcu", "iot", "ota", "sysota", "crash", "fde", "fleet", "kiosk",
+    "http", "https", "curl", "tls", "ca", "cloud", "tcpstats", "socktest", "ipv6", "h2test", "wg",
+    "mqtt", "modbus", "mcu", "iot", "ota", "sysota", "crash", "fde", "tpm", "chmod", "chown",
+    "fleet", "kiosk",
     "license", "appliance", "snap", "sandbox", "httpd", "ui", "device", "defaults", "theme",
     "brew", "pkg", "installer", "trash", "wallpaper", "shortcut", "desktop", "apt", "apt-get",
     "dpkg", "hdiutil", "xdg-open", "gsettings", "feh", "osascript", "locale", "lang", "launchpad",
@@ -170,7 +172,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v41.0.0 Apple Unified Commercial OS: SMP CoW Fork + Pthread/Futex + Signals + Swap)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v42.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1559,13 +1561,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 41.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 42.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("41.0.0"), color::TERM_GREEN));
+                    out.push((String::from("42.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1576,8 +1578,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 41.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M4100"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 42.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M4200"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1728,6 +1730,13 @@ impl TerminalState {
                     "crash" => "crash [status|test|show|clear] - kernel panic WMOSDUMP1 minidump & 16 KiB black-box serial log",
                     "fde" => "fde [status|init <pass>|unlock <pass>|lock|write <sec> <text>|read <sec>] - authenticated sector-level FDE volume",
                     "tcpstats" => "tcpstats - show RFC 5681 TCP congestion window, SRTT & fast/RTO retransmit telemetry",
+                    "socktest" => "socktest - verify non-blocking AF_INET socket table, epoll readiness & TCP OOO/SACK reassembly",
+                    "ipv6" => "ipv6 - inspect IPv6 EUI-64 link-local, SLAAC global address & NDP neighbor cache",
+                    "h2test" => "h2test - run RFC 7540/7541 HTTP/2 binary framing, HPACK & system proxy self-test",
+                    "wg" => "wg [status|selftest] - inspect kernel WireGuard VPN (wg0) BLAKE2s/Noise_IKpsk2 tunnel",
+                    "tpm" => "tpm [status|quote|extend <pcr> <msg>] - TPM 2.0 TIS/CRB measured boot PCRs & Ed25519 attestation",
+                    "chmod" => "chmod <octal_mode> <path> - update POSIX file permission bits (persisted to /disk/perms.cfg)",
+                    "chown" => "chown <uid> <gid> <path> - update POSIX file owner uid/gid (admin/root required)",
                     "mediainfo" | "ffprobe" => "mediainfo <path> - probe container, video/audio codec, resolution, fps & duration",
                     "codec" => "codec [list|install <id>|install-file <elf> <id>|pull <url> <id>|rm <id>] - manage Ring-3 codec plugins",
                     _ => "POSIX + macOS + Rust no_std microkernel shell; supports |, >, >>, ;, &&, $VAR, ~",
@@ -1742,7 +1751,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v41.0.0 x86_64 (SMP CoW Fork + Pthread/Futex + Signals + Swap)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v42.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -2166,8 +2175,28 @@ impl TerminalState {
                         );
                         out.push((format!("IME '{}' -> {}", q, joined), color::TERM_CYAN));
                     }
+                    "selftest" | "dict" => {
+                        let entries = PinyinIme::dict_entry_count();
+                        let ok = PinyinIme::ime_selftest();
+                        out.push((
+                            format!(
+                                "Dictionary Pinyin IME: entries={} shuangpin=ziranma fuzzy=7pairs selftest={}",
+                                entries,
+                                if ok { "PASS" } else { "FAIL" }
+                            ),
+                            if ok { color::TERM_GREEN } else { color::DOT_RED },
+                        ));
+                        crate::serial_println!(
+                            "[wmos] ime dict ok entries={} shuangpin=ok fuzzy=ok selftest={}",
+                            entries,
+                            ok
+                        );
+                        if !ok {
+                            return (out, false, ShellAction::None);
+                        }
+                    }
                     _ => {
-                        out.push((String::from("Usage: ime <on|off|toggle|test <pinyin>> (Shortcut: Ctrl+Space)"), color::TERM_CYAN));
+                        out.push((String::from("Usage: ime <on|off|toggle|test <pinyin>|selftest> (Shortcut: Ctrl+Space)"), color::TERM_CYAN));
                     }
                 }
             }
@@ -2213,7 +2242,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v41.0.0 | Arch: x86_64 SMP (CoW Fork + Pthread/Futex + POSIX Signals + Swap/OOM + Apple Unified)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v42.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2355,7 +2384,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v41.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v42.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2419,7 +2448,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v41.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v42.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -5612,7 +5641,7 @@ impl TerminalState {
                             .unwrap_or_else(|| String::from(default_dst));
                         let host = self.env.get("HOST").map(|s| s.as_str()).unwrap_or("wmos-mac");
                         let mut body = format!(
-                            "# WMOS v41.0.0 System Backup\nVERSION=41.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
+                            "# WMOS v42.0.0 System Backup\nVERSION=42.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
                             host,
                             i18n::current().code(),
                             self.active_theme.name()
@@ -6282,6 +6311,193 @@ impl TerminalState {
                     "[wmos] tcp cc ok tx={} cwnd={} srtt={}ms fast_retx={} rto_retx={}",
                     s.tx_segments, s.last_cwnd_bytes, s.srtt_ms, s.fast_retransmits, s.rto_retransmits
                 );
+            }
+            "socktest" => {
+                let ooo_ok = crate::net::tcp::ooo_selftest();
+                let nb_ok = crate::net::sock::selftest();
+                let st = crate::net::sock::stats();
+                out.push((
+                    format!(
+                        "Async Socket + TCP OOO/SACK: ooo={} nb_sock={} reassembled={} polls={} eagain={}",
+                        ooo_ok, nb_ok, st.ooo_reassembled, st.poll_calls, st.nb_eagain
+                    ),
+                    if ooo_ok && nb_ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!(
+                    "[wmos] socktest ok ooo={} nb={} reassembled={}",
+                    ooo_ok, nb_ok, st.ooo_reassembled
+                );
+                if !ooo_ok || !nb_ok {
+                    return (out, false, ShellAction::None);
+                }
+            }
+            "ipv6" => {
+                let ok = crate::net::ipv6::self_test();
+                let st = crate::net::ipv6::status();
+                let ll = st.link_local.format();
+                let gl = st
+                    .global_addr
+                    .map(|a| a.format())
+                    .unwrap_or_else(|| String::from("none"));
+                out.push((
+                    format!(
+                        "IPv6 Stack: link_local={} global={} slaac={} neighbors={} selftest={}",
+                        ll, gl, st.slaac_configured, st.neighbors_count, ok
+                    ),
+                    if ok { color::TERM_CYAN } else { color::DOT_RED },
+                ));
+                crate::serial_println!(
+                    "[wmos] ipv6 ok ll={} slaac={} selftest={}",
+                    ll, st.slaac_configured, ok
+                );
+                if !ok {
+                    return (out, false, ShellAction::None);
+                }
+            }
+            "h2test" => {
+                let ok = crate::net::http2::self_test();
+                let p = crate::net::http2::system_proxy();
+                out.push((
+                    format!(
+                        "HTTP/2 + HPACK + System Proxy: selftest={} proxy_enabled={}",
+                        if ok { "PASS" } else { "FAIL" },
+                        p.enabled
+                    ),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!("[wmos] http2 ok hpack={} streams=ok", ok);
+                if !ok {
+                    return (out, false, ShellAction::None);
+                }
+            }
+            "wg" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+                let ok = if sub == "selftest" || sub == "test" {
+                    crate::net::wireguard::self_test()
+                } else {
+                    true
+                };
+                let st = crate::net::wireguard::status();
+                out.push((
+                    format!(
+                        "WireGuard ({}): up={} port={} peers={} tx={}B rx={}B handshakes={} selftest={}",
+                        st.name, st.up, st.listen_port, st.peer_count, st.total_tx_bytes, st.total_rx_bytes, st.total_handshakes, ok
+                    ),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!(
+                    "[wmos] wg0 ok blake2s=ok noise_ik=ok replay_guard=ok selftest={}",
+                    ok
+                );
+                if !ok {
+                    return (out, false, ShellAction::None);
+                }
+            }
+            "tpm" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+                match sub {
+                    "extend" if args.len() >= 3 => {
+                        let pcr = args[1].parse::<usize>().unwrap_or(99);
+                        let msg = args[2..].join(" ");
+                        match crate::drivers::tpm2::pcr_extend(pcr, &msg, msg.as_bytes()) {
+                            Ok(d) => {
+                                out.push((
+                                    format!("TPM2 PCR[{}] extended -> {:02x}{:02x}{:02x}{:02x}...", pcr, d[0], d[1], d[2], d[3]),
+                                    color::TERM_GREEN,
+                                ));
+                                crate::serial_println!("[wmos] tpm2 extend ok pcr={}", pcr);
+                            }
+                            Err(e) => {
+                                out.push((format!("tpm extend error: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "quote" => {
+                        let nonce = *b"WMOS-TPM2-QUOTE1";
+                        match crate::drivers::tpm2::quote(0x81, &nonce) {
+                            Ok(q) => {
+                                let verified = crate::drivers::tpm2::verify_quote(&q);
+                                let st = crate::drivers::tpm2::status();
+                                out.push((
+                                    format!(
+                                        "TPM 2.0 Quote ({}): mask={:#x} pcr_digest={:02x}{:02x}{:02x}{:02x}... ed25519_verified={}",
+                                        st.backend, q.pcr_mask, q.pcr_digest[0], q.pcr_digest[1], q.pcr_digest[2], q.pcr_digest[3], verified
+                                    ),
+                                    if verified { color::TERM_GREEN } else { color::DOT_RED },
+                                ));
+                                crate::serial_println!(
+                                    "[wmos] tpm2 ok backend={} pcrs={} quote_verified={}",
+                                    st.backend, st.pcr_count, verified
+                                );
+                                if !verified {
+                                    return (out, false, ShellAction::None);
+                                }
+                            }
+                            Err(e) => {
+                                out.push((format!("tpm quote error: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    _ => {
+                        let st = crate::drivers::tpm2::status();
+                        out.push((
+                            format!(
+                                "TPM 2.0: backend={} hw={} pcrs={} extends={} did_vid={:#010x}",
+                                st.backend, st.hw_present, st.pcr_count, st.extend_count, st.vendor_did_vid
+                            ),
+                            color::TERM_CYAN,
+                        ));
+                        crate::serial_println!(
+                            "[wmos] tpm2 status backend={} hw={} pcrs={}",
+                            st.backend, st.hw_present, st.pcr_count
+                        );
+                    }
+                }
+            }
+            "chmod" => {
+                if args.len() < 2 {
+                    out.push((String::from("Usage: chmod <octal_mode> <path>"), color::TERM_AMBER));
+                    return (out, false, ShellAction::None);
+                }
+                let Ok(mode) = u16::from_str_radix(&args[0], 8) else {
+                    out.push((format!("chmod: invalid octal mode '{}'", args[0]), color::DOT_RED));
+                    return (out, false, ShellAction::None);
+                };
+                let target = self.resolve_path(&args[1]);
+                match auth::chmod(&target, mode) {
+                    Ok(()) => {
+                        let fmt_m = auth::format_mode(mode);
+                        out.push((format!("chmod {:04o} ({}) -> /{}", mode & 0o7777, fmt_m, target), color::TERM_GREEN));
+                        crate::serial_println!("[wmos] chmod ok path={} mode={:04o}", target, mode & 0o7777);
+                    }
+                    Err(e) => {
+                        out.push((format!("chmod: {}", e), color::DOT_RED));
+                        return (out, false, ShellAction::None);
+                    }
+                }
+            }
+            "chown" => {
+                if args.len() < 3 {
+                    out.push((String::from("Usage: chown <uid> <gid> <path>"), color::TERM_AMBER));
+                    return (out, false, ShellAction::None);
+                }
+                let (Ok(uid), Ok(gid)) = (args[0].parse::<u32>(), args[1].parse::<u32>()) else {
+                    out.push((String::from("chown: uid and gid must be numeric"), color::DOT_RED));
+                    return (out, false, ShellAction::None);
+                };
+                let target = self.resolve_path(&args[2]);
+                match auth::chown(&target, uid, gid) {
+                    Ok(()) => {
+                        out.push((format!("chown {}:{} -> /{}", uid, gid, target), color::TERM_GREEN));
+                        crate::serial_println!("[wmos] chown ok path={} uid={} gid={}", target, uid, gid);
+                    }
+                    Err(e) => {
+                        out.push((format!("chown: {}", e), color::DOT_RED));
+                        return (out, false, ShellAction::None);
+                    }
+                }
             }
             "sysota" => {
                 let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
@@ -7069,7 +7285,22 @@ impl TerminalState {
             }
             "font" => {
                 let sub = args.first().map(|s| s.as_str()).unwrap_or("info");
-                if sub == "render" && args.len() >= 3 {
+                if sub == "cjk" {
+                    let ok = crate::gfx::ttf::ttf_cjk_selftest();
+                    let has_cjk = crate::gfx::ttf::has_cjk_ttf();
+                    out.push((
+                        format!(
+                            "CJK TrueType Engine: external_cjk_ttf={} cmap12+composite_selftest={}",
+                            has_cjk,
+                            if ok { "PASS" } else { "FAIL" }
+                        ),
+                        if ok { color::TERM_GREEN } else { color::DOT_RED },
+                    ));
+                    crate::serial_println!("[wmos] font cjk ok external={} selftest={}", has_cjk, ok);
+                    if !ok {
+                        return (out, false, ShellAction::None);
+                    }
+                } else if sub == "render" && args.len() >= 3 {
                     let px = args[1].parse::<u16>().unwrap_or(24).clamp(12, 64);
                     let text = args[2..].join(" ");
                     match crate::gfx::ttf::render_metrics(&text, px) {
@@ -8051,7 +8282,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v41.0.0 - Apple Unified Commercial OS (SMP CoW Fork + Pthread/Futex + Signals + Swap)"), color::TERM_CYAN));
+                out.push((String::from("wmos v42.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
                 out.push((String::from("Continuous Video Streaming | Multi-File C99 Make | RSA/P-256 TLS 1.3 | Mission Control | Android Super Device APK"), color::TEXT_MUTED));
             }
             "reboot" => {

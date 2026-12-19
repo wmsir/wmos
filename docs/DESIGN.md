@@ -1,4 +1,4 @@
-# WMOS (`v41.0.0`) 系统设计与架构文档
+# WMOS (`v42.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` / 里程碑 `v41.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（已完成商业化路线图 **Milestone 1–2（生产级可靠性基座 + SMP 细粒度并发/CoW `fork()`/Pthread+Futex/POSIX 信号+PTY/磁盘 Swap+OOM）** 与全部 Wave 1–3 核心架构升级，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、真 `.ttf` 矢量字体 + `3,785` 字中文字库与 `191` 条 Shell 命令）。
+**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` / 里程碑 `v42.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（已完成商业化路线图 **Milestone 1–3（生产级可靠性基座 + SMP/CoW/Pthread/信号/Swap + CJK TrueType/词库双拼 IME/异步 Socket/IPv6/HTTP2/WireGuard VPN/TPM 2.0/Secure Boot/SMAP/POSIX 权限）** 与全部 Wave 1–3 核心架构升级，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、真 `.ttf` 矢量字体 + `3,785` 字中文字库与 `198` 条 Shell 命令）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -986,6 +986,18 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - `user/signal.rs` 与 `arch/syscall.rs` 实现完整 Linux x86_64 ABI `SYS_RT_SIGACTION (13)` / `SYS_RT_SIGPROCMASK (14)` / `SYS_RT_SIGRETURN (15)` / `SYS_KILL (62)` 用户栈帧 `SigTrampolineFrame` 投递与恢复，以及 1024B 双向环形 `PtyPair`（`/disk/bin/sig_test.elf`、`sigtest`）。
 - **磁盘 Swap 交换引擎、LRU 回收与平滑 OOM 评分器（[mem/swap.rs](../kernel/src/mem/swap.rs), [fs/fat32.rs](../kernel/src/fs/fat32.rs), [shell.rs](../kernel/src/shell.rs)）**：
   - 优先在 `/disk/swapfile.bin`（64 × 4 KiB = 256 KiB，只读/无盘环境自动降级 RAMFS `/tmp/swapfile.bin`）按需换出/换入 4 KiB 页面，换入前校验 8 字节 SHA-256 摘要，提供 LRU 淘汰候选与防杀关键系统进程的 `oom_select_victim()` 评分器；同步修复 `fat32::find_or_alloc_dir_slots` 跨簇扩容目录时将旧簇尾部 `0x00` 空闲槽位改写为 `0xE5` 避免后续簇目录项被截断；终端新增 `swap [status|test]`（Shell 命令增至 `191` 条，`sw_vers` 升至 `41.0.0` / `26M4100`）。
+
+### 5.44 商业化 Milestone 3：CJK 矢量字体、词库双拼输入法、异步 Socket/IPv6/HTTP2/WireGuard VPN、TPM 2.0/Secure Boot 与 SMAP/POSIX 权限（`v42.0.0`）
+
+- **CJK TrueType 矢量字体与词库级中文拼音输入法（[gfx/ttf.rs](../kernel/src/gfx/ttf.rs), [gfx/ime.rs](../kernel/src/gfx/ime.rs)）**：
+  - `ttf.rs` 升级双字体槽（主 `system.ttf` + 可选 `/disk/fonts/cjk.ttf`）、大表 `cmap` Format 12 二分查找与 64 位纯整数 `F2Dot14` `Affine2x3` 复合字形变换，支持 CJK 字形自动回退与 512 项缓存；
+  - `ime.rs` 内置词库扩至 238 词条并支持叠加外部词库 `/disk/ime/pinyin.dict`，新增自然码双拼解码、7 组模糊音匹配、`/disk/ime/user_freq.cfg` 自学习词频持久化与多页翻页（`font cjk`、`ime selftest`）。
+- **异步非阻塞 Socket/TCP OOO 重组 + IPv6/HTTP2/WireGuard VPN（[net/sock.rs](../kernel/src/net/sock.rs), [net/tcp.rs](../kernel/src/net/tcp.rs), [net/ipv6.rs](../kernel/src/net/ipv6.rs), [net/http2.rs](../kernel/src/net/http2.rs), [net/wireguard.rs](../kernel/src/net/wireguard.rs)）**：
+  - `net/tcp.rs` 与 `net/sock.rs` 实现 RFC 7323 Window Scale、RFC 2018 SACK、16 段 / 32 KiB 乱序重组器 `OooReassembler` 及 32 槽非阻塞 `AF_INET` 事件就绪表（`socktest`）；
+  - `net/ipv6.rs` 实现 EUI-64 链路本地地址推导、ICMPv6 校验和与 NDP RS/RA/NS/NA SLAAC（`ipv6`）；`net/http2.rs` 实现 RFC 7540/7541 HTTP/2 二进制帧/HPACK 与系统代理（`h2test`）；`net/wireguard.rs` 实现纯 Rust RFC 7693 BLAKE2s-256、`Noise_IKpsk2` 握手与 64 位防重放窗口的 `wg0` 内核 VPN 隧道（`wg`）。
+- **TPM 2.0 + UEFI Secure Boot 签名工具 + `CR4.SMAP`/KASLR + POSIX 权限审计（[drivers/tpm2.rs](../kernel/src/drivers/tpm2.rs), [tools/wmos_secureboot_sign.py](../tools/wmos_secureboot_sign.py), [arch/cpu.rs](../kernel/src/arch/cpu.rs), [auth/mod.rs](../kernel/src/auth/mod.rs)）**：
+  - `drivers/tpm2.rs` 探测 `0xFED4_0000` TIS/CRB MMIO（无硬件时透明降级 24 槽 SHA-256 vTPM PCR 链）并支持 Ed25519 Quote 远程证明（`tpm status|extend|quote`）；`tools/wmos_secureboot_sign.py` 在构建流水线直接对 `BOOTX64.EFI` 执行 PE32+ Authenticode MOK 签名与验签；
+  - `arch/cpu.rs` 新增 `stac()`/`clac()`/`with_user_access()` SMAP 守卫与 28-bit KASLR 熵偏移；`auth/mod.rs` 新增持久化 `/disk/perms.cfg` 多用户 POSIX `rwx` 权限与审计（`chmod`/`chown`，Shell 命令增至 `198` 条，`sw_vers` 升至 `42.0.0` / `26M4200`）。
 
 ---
 

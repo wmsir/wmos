@@ -372,14 +372,14 @@ if command -v ffmpeg >/dev/null 2>&1; then
         -f lavfi -i "aevalsrc=0.32*sin(2*PI*261.63*t)+0.24*sin(2*PI*329.63*t)+0.20*sin(2*PI*392.00*t)+0.14*sin(2*PI*523.25*t):s=44100:d=2.2" \
         -i dist/media/_cover.jpg \
         -map 0:a -map 1:v -ac 2 -c:a libmp3lame -b:a 128k -c:v copy -id3v2_version 3 \
-        -metadata title="Sequoia Nocturne" -metadata artist="WMOS Studio" -metadata album="WMOS v40 Originals" -metadata date="2026" \
+        -metadata title="Sequoia Nocturne" -metadata artist="WMOS Studio" -metadata album="WMOS v42 Originals" -metadata date="2026" \
         -metadata:s:v title="Album cover" -metadata:s:v comment="Cover (front)" \
         dist/media/music.mp3
     rm -f dist/media/_cover.jpg
     ffmpeg -loglevel error -y \
         -f lavfi -i "aevalsrc=0.30*sin(2*PI*440.0*t)+0.25*sin(2*PI*554.37*t)+0.20*sin(2*PI*659.25*t):s=44100:d=1.6" \
         -ac 2 -c:a libmp3lame -b:a 128k -id3v2_version 3 \
-        -metadata title="Aurora Pulse" -metadata artist="WMOS Synth" -metadata album="WMOS v40 Originals" -metadata date="2026" \
+        -metadata title="Aurora Pulse" -metadata artist="WMOS Synth" -metadata album="WMOS v42 Originals" -metadata date="2026" \
         dist/media/aurora_chill.mp3
     ffmpeg -loglevel error -y -f lavfi -i sine=frequency=523:duration=0.6:sample_rate=48000 \
         -ac 2 -c:a libopus -b:a 64k dist/media/tone.ogg
@@ -442,8 +442,8 @@ fi
 # and extract authoritative Mozilla NSS WebPKI Root CA index (/disk/certs/roots.idx + roots.pem)
 python3 - <<'PY'
 import base64, hashlib, os, re, struct
-meta = b"vendor=intel-iwlwifi-ref\nversion=41.0.0\narch=x86_64\n"
-payload = b"WMOS-80211-FW-REF-MICROCODE-TLV-V41" + bytes(range(64))
+meta = b"vendor=intel-iwlwifi-ref\nversion=42.0.0\narch=x86_64\n"
+payload = b"WMOS-80211-FW-REF-MICROCODE-TLV-V42" + bytes(range(64))
 digest = hashlib.sha256(payload).digest()
 blob = b"WMOSFW1\x00" + struct.pack("<II", len(meta), len(payload)) + digest + meta + payload
 with open("dist/wmos-wifi-ref.fw", "wb") as f:
@@ -493,11 +493,47 @@ with open("dist/roots.idx", "w", encoding="utf-8") as f:
 with open("dist/roots.pem", "w", encoding="utf-8") as f:
     f.writelines(pem_sample)
 print(f"Extracted {len(seen)} authoritative WebPKI Root CAs -> dist/roots.idx & dist/roots.pem")
+
+# Generate extended Chinese Pinyin IME disk dictionary (/disk/ime/pinyin.dict)
+ime_dict = [
+    "# WMOS v42.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
+    "shangyong=商用,商业,使用\n",
+    "weimeng=威梦,威梦系统\n",
+    "neicheng=内核,内存\n",
+    "neihe=内核\n",
+    "duohe=多核\n",
+    "xieshi=写时拷贝,写实\n",
+    "jiaohuan=交换,交换分区\n",
+    "jiami=加密,加密卷\n",
+    "qianming=签名,数字签名\n",
+    "anquanqidong=安全启动\n",
+    "shuangpin=双拼,自然码双拼\n",
+    "mohuyin=模糊音\n",
+    "wangguan=网关\n",
+    "suidao=隧道\n",
+    "zhengshu=证书,根证书\n",
+    "dayinji=打印机\n",
+    "shexiangtou=摄像头\n",
+    "chumoban=触摸板\n",
+    "shiliangziti=矢量字体\n",
+    "weifuwu=微服务\n",
+]
+with open("dist/pinyin.dict", "w", encoding="utf-8") as f:
+    f.writelines(ime_dict)
+print(f"Generated dist/pinyin.dict ({len(ime_dict) - 1} extended phrases)")
 PY
+
+# Verify UEFI Secure Boot Authenticode MOK signing tool on real Limine BOOTX64.EFI
+python3 tools/wmos_secureboot_sign.py --self-test
+rm -rf dist/mok_keys
+python3 tools/wmos_secureboot_sign.py --keygen dist/mok_keys
+python3 tools/wmos_secureboot_sign.py --sign limine/BOOTX64.EFI dist/mok_keys/mok.key dist/mok_keys/mok.crt dist/BOOTX64.EFI.signed
+python3 tools/wmos_secureboot_sign.py --verify dist/BOOTX64.EFI.signed dist/mok_keys/mok.crt
+rm -rf dist/mok_keys dist/BOOTX64.EFI.signed dist/BOOTX64.EFI.signed.sbsig.json
 
 # Build hybrid BIOS + UEFI ISO (dist/wmos.iso)
 rm -rf iso_root
-mkdir -p iso_root/boot/limine iso_root/EFI/BOOT iso_root/bin iso_root/lib iso_root/fonts iso_root/firmware iso_root/certs iso_root/plugins iso_root/sdk/include
+mkdir -p iso_root/boot/limine iso_root/EFI/BOOT iso_root/bin iso_root/lib iso_root/fonts iso_root/firmware iso_root/certs iso_root/ime iso_root/plugins iso_root/sdk/include
 
 cp "${KERNEL_BIN}" iso_root/boot/wmos-kernel
 cp boot/limine.conf iso_root/boot/limine/limine.conf
@@ -519,6 +555,7 @@ cp dist/system.ttf iso_root/fonts/system.ttf
 cp dist/wmos-wifi-ref.fw iso_root/firmware/wmos-wifi-ref.fw
 cp dist/roots.idx iso_root/certs/roots.idx
 cp dist/roots.pem iso_root/certs/roots.pem
+cp dist/pinyin.dict iso_root/ime/pinyin.dict
 cp dist/h264dec.elf iso_root/bin/h264dec.elf
 cp dist/mp3dec.elf iso_root/bin/mp3dec.elf
 cp dist/tcc.elf iso_root/bin/tcc.elf
@@ -545,7 +582,7 @@ sgdisk dist/wmos.img \
 ./limine/limine bios-install dist/wmos.img 1
 
 mformat -i dist/wmos.img@@2M -T 122880 -F ::
-mmd -i dist/wmos.img@@2M ::/EFI ::/EFI/BOOT ::/boot ::/boot/limine ::/bin ::/lib ::/fonts ::/firmware ::/certs ::/apps ::/plugins ::/Media ::/sdk ::/sdk/include
+mmd -i dist/wmos.img@@2M ::/EFI ::/EFI/BOOT ::/boot ::/boot/limine ::/bin ::/lib ::/fonts ::/firmware ::/certs ::/ime ::/apps ::/plugins ::/Media ::/sdk ::/sdk/include
 mcopy -i dist/wmos.img@@2M "${KERNEL_BIN}" ::/boot/wmos-kernel
 mcopy -i dist/wmos.img@@2M boot/limine.conf ::/boot/limine/limine.conf
 mcopy -i dist/wmos.img@@2M limine/limine-bios.sys ::/boot/limine/
@@ -566,6 +603,7 @@ mcopy -i dist/wmos.img@@2M dist/system.ttf ::/fonts/system.ttf
 mcopy -i dist/wmos.img@@2M dist/wmos-wifi-ref.fw ::/firmware/wmos-wifi-ref.fw
 mcopy -i dist/wmos.img@@2M dist/roots.idx ::/certs/roots.idx
 mcopy -i dist/wmos.img@@2M dist/roots.pem ::/certs/roots.pem
+mcopy -i dist/wmos.img@@2M dist/pinyin.dict ::/ime/pinyin.dict
 mcopy -i dist/wmos.img@@2M dist/h264dec.elf ::/bin/h264dec.elf
 mcopy -i dist/wmos.img@@2M dist/mp3dec.elf ::/bin/mp3dec.elf
 mcopy -i dist/wmos.img@@2M dist/tcc.elf ::/bin/tcc.elf

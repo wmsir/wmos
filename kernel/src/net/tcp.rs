@@ -1001,3 +1001,457 @@ pub fn modbus_write_single(
 
     Ok(())
 }
+
+// ============================================================================
+// RFC 7323 Window Scaling, RFC 2018 SACK Options & Bounded OOO Reassembly
+// ============================================================================
+
+/// TCP Option Kind: End of Option List (RFC 793).
+#[allow(dead_code)]
+pub const TCP_OPT_EOL: u8 = 0;
+/// TCP Option Kind: No-Operation padding (RFC 793).
+#[allow(dead_code)]
+pub const TCP_OPT_NOP: u8 = 1;
+/// TCP Option Kind: Maximum Segment Size (RFC 793).
+#[allow(dead_code)]
+pub const TCP_OPT_MSS: u8 = 2;
+/// TCP Option Kind: Window Scale shift count (RFC 7323).
+#[allow(dead_code)]
+pub const TCP_OPT_WSCALE: u8 = 3;
+/// TCP Option Kind: SACK-Permitted (RFC 2018).
+#[allow(dead_code)]
+pub const TCP_OPT_SACK_PERM: u8 = 4;
+/// TCP Option Kind: Selective Acknowledgment blocks (RFC 2018).
+#[allow(dead_code)]
+pub const TCP_OPT_SACK: u8 = 5;
+
+/// RFC 7323 §2.3 maximum Window Scale shift count.
+#[allow(dead_code)]
+pub const TCP_MAX_WSCALE: u8 = 14;
+/// RFC 2018 maximum SACK blocks that fit in a 40-byte TCP option area.
+#[allow(dead_code)]
+pub const MAX_SACK_BLOCKS: usize = 4;
+/// Maximum number of non-contiguous out-of-order segments buffered per stream.
+#[allow(dead_code)]
+pub const OOO_MAX_SEGMENTS: usize = 16;
+/// Maximum total out-of-order payload bytes buffered per stream (32 KiB).
+#[allow(dead_code)]
+pub const OOO_MAX_BYTES: usize = 32 * 1024;
+
+/// Parsed RFC 793 / RFC 7323 / RFC 2018 TCP header options.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TcpOptions {
+    pub mss: Option<u16>,
+    pub wscale: Option<u8>,
+    pub sack_permitted: bool,
+    pub sack_blocks: [(u32, u32); MAX_SACK_BLOCKS],
+    pub sack_count: usize,
+}
+
+#[allow(dead_code)]
+impl TcpOptions {
+    pub const fn empty() -> Self {
+        Self {
+            mss: None,
+            wscale: None,
+            sack_permitted: false,
+            sack_blocks: [(0, 0); MAX_SACK_BLOCKS],
+            sack_count: 0,
+        }
+    }
+
+    pub fn sack_slice(&self) -> &[(u32, u32)] {
+        &self.sack_blocks[..self.sack_count]
+    }
+}
+
+/// Parses raw TCP header option bytes (after the 20-byte fixed header) into [`TcpOptions`].
+#[allow(dead_code)]
+pub fn parse_tcp_options(opts: &[u8]) -> TcpOptions {
+    let mut out = TcpOptions::empty();
+    let mut i = 0usize;
+    while i < opts.len() {
+        let kind = opts[i];
+        if kind == TCP_OPT_EOL {
+            break;
+        }
+        if kind == TCP_OPT_NOP {
+            i += 1;
+            continue;
+        }
+        if i + 1 >= opts.len() {
+            break;
+        }
+        let opt_len = opts[i + 1] as usize;
+        if opt_len < 2 || i + opt_len > opts.len() {
+            break;
+        }
+        let data = &opts[i + 2..i + opt_len];
+        match kind {
+            TCP_OPT_MSS if opt_len == 4 => {
+                out.mss = Some(u16::from_be_bytes([data[0], data[1]]));
+            }
+            TCP_OPT_WSCALE if opt_len == 3 => {
+                out.wscale = Some(data[0].min(TCP_MAX_WSCALE));
+            }
+            TCP_OPT_SACK_PERM if opt_len == 2 => {
+                out.sack_permitted = true;
+            }
+            TCP_OPT_SACK if opt_len >= 10 && (opt_len - 2) % 8 == 0 => {
+                let mut off = 0usize;
+                while off + 8 <= data.len() && out.sack_count < MAX_SACK_BLOCKS {
+                    let left = u32::from_be_bytes([
+                        data[off],
+                        data[off + 1],
+                        data[off + 2],
+                        data[off + 3],
+                    ]);
+                    let right = u32::from_be_bytes([
+                        data[off + 4],
+                        data[off + 5],
+                        data[off + 6],
+                        data[off + 7],
+                    ]);
+                    if left != right {
+                        out.sack_blocks[out.sack_count] = (left, right);
+                        out.sack_count += 1;
+                    }
+                    off += 8;
+                }
+            }
+            _ => {}
+        }
+        i += opt_len;
+    }
+    out
+}
+
+/// Encodes 4-byte-aligned SYN options: MSS (RFC 793), Window Scale (RFC 7323), and optional SACK-Permitted (RFC 2018).
+#[allow(dead_code)]
+pub fn build_syn_options(mss: u16, wscale: u8, sack_perm: bool) -> ([u8; 12], usize) {
+    let mut buf = [0u8; 12];
+    let mss_be = mss.to_be_bytes();
+    let shift = wscale.min(TCP_MAX_WSCALE);
+
+    buf[0] = TCP_OPT_MSS;
+    buf[1] = 4;
+    buf[2] = mss_be[0];
+    buf[3] = mss_be[1];
+
+    buf[4] = TCP_OPT_NOP;
+    buf[5] = TCP_OPT_WSCALE;
+    buf[6] = 3;
+    buf[7] = shift;
+
+    if sack_perm {
+        buf[8] = TCP_OPT_SACK_PERM;
+        buf[9] = 2;
+        buf[10] = TCP_OPT_NOP;
+        buf[11] = TCP_OPT_NOP;
+        (buf, 12)
+    } else {
+        (buf, 8)
+    }
+}
+
+/// Encodes up to 4 SACK `(left_edge, right_edge)` blocks into a 4-byte-aligned TCP option buffer (RFC 2018).
+#[allow(dead_code)]
+pub fn build_sack_options(blocks: &[(u32, u32)]) -> ([u8; 36], usize) {
+    let mut buf = [0u8; 36];
+    let count = blocks.len().min(MAX_SACK_BLOCKS);
+    if count == 0 {
+        return (buf, 0);
+    }
+
+    // Two leading NOPs align the 8-byte SACK edge entries on a 32-bit boundary.
+    buf[0] = TCP_OPT_NOP;
+    buf[1] = TCP_OPT_NOP;
+    buf[2] = TCP_OPT_SACK;
+    buf[3] = (2 + count * 8) as u8;
+    let mut off = 4usize;
+    for &(left, right) in blocks.iter().take(count) {
+        buf[off..off + 4].copy_from_slice(&left.to_be_bytes());
+        buf[off + 4..off + 8].copy_from_slice(&right.to_be_bytes());
+        off += 8;
+    }
+    (buf, off)
+}
+
+#[inline]
+fn seq_le(a: u32, b: u32) -> bool {
+    (a.wrapping_sub(b) as i32) <= 0
+}
+
+#[inline]
+fn seq_gt(a: u32, b: u32) -> bool {
+    (a.wrapping_sub(b) as i32) > 0
+}
+
+#[derive(Clone)]
+struct OooSegment {
+    seq: u32,
+    data: Vec<u8>,
+}
+
+#[inline]
+fn seg_rel(base: u32, seg: &OooSegment) -> (u64, u64) {
+    let start = seg.seq.wrapping_sub(base) as u64;
+    (start, start + seg.data.len() as u64)
+}
+
+/// Bounded `#![no_std]` TCP out-of-order segment reassembler (max 16 non-contiguous blocks, 32 KiB).
+///
+/// Invariant: buffered `segments` are strictly ahead of `rcv_nxt`, non-empty, sorted by ascending
+/// modular offset from `rcv_nxt`, and mutually disjoint & non-adjacent (overlaps/adjacencies merge
+/// immediately on insert).
+#[allow(dead_code)]
+pub struct OooReassembler {
+    rcv_nxt: u32,
+    segments: Vec<OooSegment>,
+    buffered_bytes: usize,
+}
+
+#[allow(dead_code)]
+impl OooReassembler {
+    /// Creates a new out-of-order reassembler starting at `initial_rcv_nxt`.
+    pub const fn new(initial_rcv_nxt: u32) -> Self {
+        Self {
+            rcv_nxt: initial_rcv_nxt,
+            segments: Vec::new(),
+            buffered_bytes: 0,
+        }
+    }
+
+    /// Returns the next expected contiguous TCP sequence number.
+    #[inline]
+    pub fn rcv_nxt(&self) -> u32 {
+        self.rcv_nxt
+    }
+
+    /// Returns the number of non-contiguous out-of-order blocks currently buffered.
+    #[inline]
+    pub fn buffered_segments(&self) -> usize {
+        self.segments.len()
+    }
+
+    /// Returns the total payload bytes currently buffered out-of-order.
+    #[inline]
+    pub fn buffered_bytes(&self) -> usize {
+        self.buffered_bytes
+    }
+
+    /// Returns up to 4 merged RFC 2018 SACK `(left_edge, right_edge)` ranges for buffered OOO blocks.
+    pub fn sack_blocks(&self) -> Vec<(u32, u32)> {
+        self.segments
+            .iter()
+            .take(MAX_SACK_BLOCKS)
+            .map(|s| (s.seq, s.seq.wrapping_add(s.data.len() as u32)))
+            .collect()
+    }
+
+    /// Processes a TCP segment `(seq, payload)` and returns any newly contiguous bytes in order.
+    ///
+    /// Handles exact in-order fast path, partial overlap trimming, duplicate dropping,
+    /// coalesced OOO buffering (bounded to 16 segments / 32 KiB), and cascading flush when gaps close.
+    pub fn push_segment(&mut self, seq: u32, payload: &[u8]) -> Vec<u8> {
+        if payload.is_empty() || payload.len() >= 0x4000_0000 {
+            return Vec::new();
+        }
+
+        let seg_end = seq.wrapping_add(payload.len() as u32);
+
+        // Completely stale or duplicate segment.
+        if seq_le(seg_end, self.rcv_nxt) {
+            return Vec::new();
+        }
+
+        // In-order fast path or partial left-overlap with rcv_nxt.
+        if seq_le(seq, self.rcv_nxt) {
+            let trim = self.rcv_nxt.wrapping_sub(seq) as usize;
+            if trim >= payload.len() {
+                return Vec::new();
+            }
+            let fresh = &payload[trim..];
+            self.rcv_nxt = seg_end;
+
+            if self.segments.is_empty() {
+                return fresh.to_vec();
+            }
+
+            let mut out = Vec::with_capacity(fresh.len() + self.buffered_bytes);
+            out.extend_from_slice(fresh);
+
+            while let Some(front) = self.segments.first() {
+                if seq_gt(front.seq, self.rcv_nxt) {
+                    break;
+                }
+                let seg = self.segments.remove(0);
+                self.buffered_bytes = self.buffered_bytes.saturating_sub(seg.data.len());
+                let front_end = seg.seq.wrapping_add(seg.data.len() as u32);
+                if seq_gt(front_end, self.rcv_nxt) {
+                    let skip = self.rcv_nxt.wrapping_sub(seg.seq) as usize;
+                    if skip < seg.data.len() {
+                        out.extend_from_slice(&seg.data[skip..]);
+                    }
+                    self.rcv_nxt = front_end;
+                }
+            }
+
+            return out;
+        }
+
+        // Strictly out-of-order segment ahead of rcv_nxt.
+        let base = self.rcv_nxt;
+        let new_start = seq.wrapping_sub(base) as u64;
+        let new_end = new_start + payload.len() as u64;
+        if new_start == 0 || new_end >= 0x4000_0000 {
+            return Vec::new();
+        }
+
+        let mut first = 0usize;
+        while first < self.segments.len() {
+            let (_, s_end) = seg_rel(base, &self.segments[first]);
+            if s_end >= new_start {
+                break;
+            }
+            first += 1;
+        }
+        let mut last = first;
+        while last < self.segments.len() {
+            let (s_start, _) = seg_rel(base, &self.segments[last]);
+            if s_start > new_end {
+                break;
+            }
+            last += 1;
+        }
+
+        if first == last {
+            if self.segments.len() >= OOO_MAX_SEGMENTS
+                || self.buffered_bytes.saturating_add(payload.len()) > OOO_MAX_BYTES
+            {
+                return Vec::new();
+            }
+            self.segments.insert(
+                first,
+                OooSegment {
+                    seq,
+                    data: payload.to_vec(),
+                },
+            );
+            self.buffered_bytes += payload.len();
+            return Vec::new();
+        }
+
+        let (first_start, _) = seg_rel(base, &self.segments[first]);
+        let (_, last_end) = seg_rel(base, &self.segments[last - 1]);
+        let merged_start = new_start.min(first_start);
+        let merged_end = new_end.max(last_end);
+
+        // Exact or subset duplicate of an already-buffered block.
+        if first + 1 == last && merged_start == first_start && merged_end == last_end {
+            return Vec::new();
+        }
+
+        let merged_len = (merged_end - merged_start) as usize;
+        let old_bytes: usize = self.segments[first..last].iter().map(|s| s.data.len()).sum();
+        let new_total = self.buffered_bytes.saturating_sub(old_bytes).saturating_add(merged_len);
+        if new_total > OOO_MAX_BYTES {
+            return Vec::new();
+        }
+
+        let mut merged = alloc::vec![0u8; merged_len];
+        let new_off = (new_start - merged_start) as usize;
+        merged[new_off..new_off + payload.len()].copy_from_slice(payload);
+        for seg in &self.segments[first..last] {
+            let (s_start, s_end) = seg_rel(base, seg);
+            let s_off = (s_start - merged_start) as usize;
+            let s_len = (s_end - s_start) as usize;
+            merged[s_off..s_off + s_len].copy_from_slice(&seg.data);
+        }
+
+        let merged_seq = base.wrapping_add(merged_start as u32);
+        self.segments.splice(
+            first..last,
+            core::iter::once(OooSegment {
+                seq: merged_seq,
+                data: merged,
+            }),
+        );
+        self.buffered_bytes = new_total;
+        Vec::new()
+    }
+}
+
+/// Self-test for RFC 7323/2018 TCP options and out-of-order segment reassembly.
+#[allow(dead_code)]
+pub fn ooo_selftest() -> bool {
+    // 1. SYN option encode/decode round-trip (mss=1460, wscale=4, sack=true).
+    let (syn_opts, syn_len) = build_syn_options(1460, 4, true);
+    if syn_len == 0 || syn_len > syn_opts.len() || (syn_len % 4) != 0 {
+        return false;
+    }
+    let parsed = parse_tcp_options(&syn_opts[..syn_len]);
+    if parsed.mss != Some(1460) || parsed.wscale != Some(4) || !parsed.sack_permitted {
+        return false;
+    }
+
+    // 2. Receive 3 segments out of order: seg2 @ +5, seg3 @ +10, then seg1 @ +0.
+    let base: u32 = 1000;
+    let mut r = OooReassembler::new(base);
+    if !r.push_segment(base.wrapping_add(5), b"WORLD").is_empty() {
+        return false;
+    }
+    if !r.push_segment(base.wrapping_add(10), b"2026!").is_empty() {
+        return false;
+    }
+    if r.rcv_nxt() != base || r.buffered_bytes() != 10 || r.buffered_segments() != 1 {
+        return false;
+    }
+
+    // Verify SACK blocks report the merged OOO range before gap closure and round-trip cleanly.
+    let sacks = r.sack_blocks();
+    if sacks.len() != 1 || sacks[0] != (base.wrapping_add(5), base.wrapping_add(15)) {
+        return false;
+    }
+    let (sack_raw, sack_len) = build_sack_options(&sacks);
+    let sack_parsed = parse_tcp_options(&sack_raw[..sack_len]);
+    if sack_parsed.sack_slice() != sacks.as_slice() {
+        return false;
+    }
+
+    // Duplicate & partial overlap inside buffered block must not corrupt or inflate bytes.
+    if !r.push_segment(base.wrapping_add(8), b"LD20").is_empty() || r.buffered_bytes() != 10 {
+        return false;
+    }
+
+    // Gap closure via seg1 @ +0 must flush the complete contiguous payload.
+    let assembled = r.push_segment(base, b"HELLO");
+    if assembled.as_slice() != b"HELLOWORLD2026!" {
+        return false;
+    }
+    if r.rcv_nxt() != base.wrapping_add(15)
+        || r.buffered_segments() != 0
+        || r.buffered_bytes() != 0
+        || !r.sack_blocks().is_empty()
+    {
+        return false;
+    }
+
+    // 3. Sequence number wraparound across u32::MAX -> 0.
+    let wrap_base = u32::MAX - 2;
+    let mut w = OooReassembler::new(wrap_base);
+    if !w.push_segment(wrap_base.wrapping_add(5), b"DEF").is_empty() {
+        return false;
+    }
+    let w_sacks = w.sack_blocks();
+    if w_sacks.len() != 1 || w_sacks[0] != (wrap_base.wrapping_add(5), wrap_base.wrapping_add(8)) {
+        return false;
+    }
+    let w_out = w.push_segment(wrap_base, b"ABC12");
+    if w_out.as_slice() != b"ABC12DEF" || w.rcv_nxt() != wrap_base.wrapping_add(8) {
+        return false;
+    }
+
+    true
+}

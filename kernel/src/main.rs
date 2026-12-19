@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v41.0.0)");
+    serial_println!("[wmos] boot ok (v42.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -119,11 +119,13 @@ pub extern "C" fn kmain() -> ! {
 
     let hard = arch::cpu::init_hardening();
     serial_println!(
-        "[wmos] cpu harden nx={} smep={} smap_hw={} umip_hw={} wx=true aslr=true",
+        "[wmos] cpu harden nx={} smep={} smap_hw={} smap_en={} umip_hw={} kaslr_bits={} wx=true aslr=true",
         hard.nx_enabled,
         hard.smep_enabled,
         hard.smap_hw,
-        hard.umip_hw
+        hard.smap_enabled,
+        hard.umip_hw,
+        hard.kaslr_entropy_bits
     );
 
     mem::vmm::init(summary.hhdm_offset);
@@ -186,6 +188,22 @@ pub extern "C" fn kmain() -> ! {
     assert!(user::signal::signal_selftest(), "POSIX SignalState self-test failed");
     assert!(user::signal::pty_selftest(), "POSIX PTY pair self-test failed");
     serial_println!("[wmos] sync+futex+signal+pty selftest ok");
+    let _ = arch::cpu::reseed_kaslr_with_csprng();
+    assert!(arch::cpu::hardening_selftest(), "CPU hardening/KASLR self-test failed");
+    assert!(gfx::ttf::ttf_cjk_selftest(), "CJK TrueType engine self-test failed");
+    assert!(gfx::ime::ime_selftest(), "Dictionary Pinyin IME self-test failed");
+    assert!(net::tcp::ooo_selftest(), "TCP OOO/SACK reassembler self-test failed");
+    assert!(net::sock::selftest(), "Non-blocking socket table self-test failed");
+    assert!(net::ipv6::self_test(), "IPv6 SLAAC/NDP self-test failed");
+    assert!(net::http2::self_test(), "HTTP/2 framing/HPACK self-test failed");
+    assert!(net::wireguard::self_test(), "WireGuard VPN self-test failed");
+    let tpm_st = drivers::tpm2::init();
+    assert!(drivers::tpm2::self_test(), "TPM 2.0 measured-boot self-test failed");
+    serial_println!(
+        "[wmos] m3 selftest ok ttf_cjk=ok ime=ok sock_ooo=ok ipv6=ok h2=ok wg=ok tpm={} pcrs={}",
+        tpm_st.backend,
+        tpm_st.pcr_count
+    );
 
     let rtc_now = arch::rtc::read();
     serial_println!(
@@ -279,6 +297,8 @@ pub extern "C" fn kmain() -> ! {
             drivers::block::active_bus_name()
         );
         let _ = gfx::ttf::init_from_disk();
+        let _ = gfx::ime::load_disk_dict();
+        let _ = gfx::ime::load_user_freq();
     } else {
         serial_println!("[wmos] disk fat32 skipped");
     }
@@ -332,6 +352,7 @@ pub extern "C" fn kmain() -> ! {
     );
     gfx::calendar::init_from_disk();
     auth::init();
+    assert!(auth::posix_perms_selftest(), "POSIX file permissions self-test failed");
     auth::keychain::load_from_disk();
     net::tls::load_pins_from_disk();
     net::cookie::load_from_disk();
@@ -391,6 +412,7 @@ pub extern "C" fn kmain() -> ! {
             drivers::nic::NicKind::None => {}
         }
         net::init();
+        let _ = net::ipv6::init_from_mac(nic.info.mac);
         let cfg = net::config();
         serial_println!(
             "[wmos] net ok ip={}.{}.{}.{} gw={}.{}.{}.{} driver={}",

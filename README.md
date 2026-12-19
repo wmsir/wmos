@@ -1,6 +1,6 @@
-# WMOS (`v41.0.0`) — Apple Unified Commercial OS (Milestone 2: SMP Fine-Grained Locks + CoW `fork()` + Pthread/Futex + POSIX Signals + Swap/OOM)
+# WMOS (`v42.0.0`) — Apple Unified Commercial OS (Milestone 3: CJK TrueType + Dict/Shuangpin IME + Async Socket/OOO + IPv6/HTTP2/WireGuard + TPM 2.0/SMAP/POSIX Perms)
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（已完成商业化路线 **Milestone 1–2（`v40.0.0`–`v41.0.0`）** 及 Wave 1–3 全部核心架构升级：**SMP Per-CPU 调度 + IPI `0xF1` 工作窃取 + `TicketSpinLock`/`RwSpinLock` 死锁检测、物理页引用计数 + 真实 CoW `fork()`/`wait4()`、内核 Futex 等待队列 + `<pthread.h>` 多线程、POSIX `rt_sigaction`/`kill`/`rt_sigreturn` 信号投递与 PTY 伪终端、磁盘 Swap + LRU 回收 + OOM 评分器、A/B OTA 真实 `limine.conf` 切槽自动回滚、全功能 Linux `ext4`/JBD2、权威 Mozilla NSS Root CA/CRL、Crash Minidump 与扇区级 FDE**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、真 `.ttf` 矢量字体 + `3,785` 字中文字库与 `191` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（已完成商业化路线 **Milestone 1–3（`v40.0.0`–`v42.0.0`）** 及 Wave 1–3 全部核心架构升级：**CJK TrueType 矢量字体 + 词库级自然码双拼/模糊音/自学习输入法、异步非阻塞 Socket/epoll/TCP OOO 乱序重组与 SACK、IPv6 SLAAC/NDP + HTTP/2 HPACK/代理 + 内核 WireGuard VPN (`wg0`)、TPM 2.0 硬件/vTPM 度量启动 + UEFI Secure Boot 签名工具 + `CR4.SMAP`/KASLR + POSIX 权限审计、SMP 细粒度锁/CoW `fork()`/Pthread+Futex/POSIX 信号/Swap+OOM、A/B Limine 切槽自动回滚、全功能 Linux `ext4`/JBD2、权威 Mozilla NSS Root CA/CRL、Crash Minidump 与扇区级 FDE**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、真 `.ttf` 矢量字体 + `3,785` 字中文字库与 `198` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -22,9 +22,13 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v41.0.0`）
+## 核心特性（`v42.0.0`）
 
-- **商业化路线 Milestone 2：真多核 SMP 细粒度锁、CoW `fork()`、Pthread/Futex、POSIX 信号/PTY 与磁盘 Swap/OOM（`v41.0.0` 新增）**：
+- **商业化路线 Milestone 3：CJK 矢量字体、词库双拼输入法、异步 Socket/IPv6/HTTP2/WireGuard VPN、TPM 2.0/Secure Boot/SMAP 与 POSIX 权限（`v42.0.0` 新增）**：
+  - **CJK TrueType 矢量字体 + 词库级自然码双拼/模糊音 IME（`gfx/ttf.rs`、`gfx/ime.rs`、`font cjk`、`ime selftest`）**：支持双字体槽（`system.ttf` + 可选 `/disk/fonts/cjk.ttf`）、`cmap` Format 12 二分查找与 64 位整数仿射复合字形；输入法支持外部词库 `/disk/ime/pinyin.dict`、自然码双拼、7 组模糊音、持久自学习词频（`/disk/ime/user_freq.cfg`）与多页翻页。
+  - **异步非阻塞 Socket/TCP OOO 重组 + IPv6/HTTP2/WireGuard VPN（`net/{sock,tcp,ipv6,http2,wireguard}.rs`、`socktest`/`ipv6`/`h2test`/`wg`）**：支持 RFC 7323 Window Scale、RFC 2018 SACK 与 16 段乱序重组、32 槽非阻塞 `AF_INET` 事件就绪表；新增 IPv6 EUI-64 SLAAC/NDP、RFC 7540/7541 HTTP/2 帧/HPACK/系统代理与纯 Rust BLAKE2s-256 + `Noise_IKpsk2` 内核 WireGuard `wg0` 隧道（含 64 位防重放滑动窗口）。
+  - **TPM 2.0 + UEFI Secure Boot + `CR4.SMAP`/KASLR + POSIX 权限审计（`drivers/tpm2.rs`、`tools/wmos_secureboot_sign.py`、`arch/cpu.rs`、`auth/mod.rs`、`tpm`/`chmod`/`chown`）**：支持 `0xFED4_0000` TIS/CRB 探测与 24 槽 SHA-256 PCR 链 + Ed25519 Quote 远程证明、PE32+ Authenticode MOK 签名验签工具、`stac`/`clac` SMAP 守卫与 28-bit KASLR 熵偏移、以及持久化 `/disk/perms.cfg` 多用户 POSIX `rwx` 权限与审计。
+- **商业化路线 Milestone 2：真多核 SMP 细粒度锁、CoW `fork()`、Pthread/Futex、POSIX 信号/PTY 与磁盘 Swap/OOM（`v41.0.0`）**：
   - **SMP 细粒度锁与 IPI `0xF1` 工作窃取调度（`arch/sync.rs`、`arch/smp.rs`、`arch/apic.rs`、`lockstats`/`stresstest`）**：新增 FIFO `TicketSpinLock<T>`、`RwSpinLock<T>`、每核 IRQ 嵌套安全锁层级死锁检测器与 `PerCpuData` / 向量 `0xF1` 重调度 IPI 跨核工作窃取压测。
   - **物理页引用计数与真 Copy-on-Write `fork()`（`mem/pmm.rs`、`mem/vmm.rs`、`arch/syscall.rs`、`user/fork_test.c`、`forktest`）**：PMM 接入 `.bss` 每帧 `AtomicU16` 引用计数，`UserAddressSpace::clone_cow()` 共享用户页并置 `PTE_COW`（bit 9），子进程写入触发硬件 `#PF` 实时拷贝页且父进程内存隔离零污染。
   - **内核 Futex 等待队列 + Freestanding `<pthread.h>` + POSIX 信号与 PTY（`user/futex.rs`、`user/signal.rs`、`user/sdk/include/pthread.h`、`threadtest`/`sigtest`）**：`SYS_FUTEX (202)` 接入 `(cr3, uaddr)` 64 桶等待表，`SYS_CLONE (56)` 支持 `CLONE_SETTLS`（`IA32_FS_BASE`），实现完整 `rt_sigaction`/`rt_sigprocmask`/`kill`/`rt_sigreturn` 用户栈帧投递与 `PtyPair` 双向伪终端环形缓冲。

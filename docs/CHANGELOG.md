@@ -18,6 +18,22 @@
 
 ---
 
+## [v42.0.0] - 2026-12-19
+
+- **变更类型**：`feat` / `gfx` / `net` / `security` / `drivers` / `tools` / `ci` / `docs`
+- **改动文件**：
+  - CJK TrueType 双字体回退/复合仿射字形与词库级双拼/模糊音/自学习 IME：`kernel/src/gfx/{ttf,ime}.rs`
+  - 异步非阻塞 `AF_INET` Socket 表与 TCP RFC 7323/2018 Window Scale/SACK/OOO 乱序重组：`kernel/src/net/sock.rs`（新增）、`kernel/src/net/tcp.rs`
+  - IPv6 SLAAC/NDP + HTTP/2 帧/HPACK/系统代理 + 内核 WireGuard VPN (`wg0`)：`kernel/src/net/{ipv6,http2,wireguard}.rs`（新增）、`kernel/src/net/mod.rs`
+  - TPM 2.0 TIS/CRB & vTPM 24-PCR Ed25519 证明 + UEFI Secure Boot Authenticode MOK 签名工具 + `CR4.SMAP`/KASLR + POSIX `rwx` 权限审计：`kernel/src/drivers/tpm2.rs`（新增）、`kernel/src/drivers/mod.rs`、`tools/wmos_secureboot_sign.py`（新增）、`kernel/src/arch/cpu.rs`、`kernel/src/auth/mod.rs`
+  - 新增 `socktest`/`ipv6`/`h2test`/`wg`/`tpm`/`chmod`/`chown` 与扩展 `font cjk`/`ime selftest` 命令（总计 `198` 条命令，`sw_vers` `42.0.0` / `26M4200`）与全仓库 `v42.0.0` 同步、CI 与文档：`kernel/src/main.rs`、`kernel/src/shell.rs`、`kernel/src/{arch/syscall,arch/crash,installer,drivers/virtio_gpu,gfx/*,net/*,ota/ab,pkg/mod}.rs`、`kernel-aarch64/src/main.rs`、`scripts/{build-images,verify-qemu}.sh`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **商业化 Milestone 3（`M3-1` .. `M3-6` 全部落地，4 路 Swarm 并行开发集成）**：交付 CJK TrueType 双字体槽 + 64 位整数仿射复合字形与词库级自然码双拼/模糊音/自学习输入法（内置 `/disk/ime/pinyin.dict`）；交付异步非阻塞 Socket/epoll 就绪表与 TCP OOO/SACK 重组；交付 IPv6 EUI-64 SLAAC/NDP、HTTP/2 HPACK/代理与纯 Rust BLAKE2s-256 `Noise_IKpsk2` WireGuard `wg0`；交付 TPM 2.0 TIS/CRB + Ed25519 Quote、UEFI Secure Boot `BOOTX64.EFI` 签名验签、`CR4.SMAP` 守卫 + 28-bit KASLR 及多用户 POSIX `chmod`/`chown` 持久化权限审计；同步将示例 MP3 ID3 专辑标签更新为 `WMOS v42 Originals`。
+- **验证结果**：
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、`PY_AST_OK=5`、`wmos_secureboot_sign.py --self-test` 通过；GitHub Actions 7 阶段双架构 CI 与 4 屏独立视觉审计：待推送后补记。
+
+---
+
 ## [v41.0.0] - 2026-12-19
 
 - **变更类型**：`feat` / `arch` / `mem` / `user` / `sdk` / `ci` / `docs`

@@ -12,6 +12,7 @@ pub mod pci;
 pub mod ps2;
 pub mod rtl8139;
 pub mod rtl8169;
+pub mod tpm2;
 pub mod virtio;
 pub mod virtio_blk;
 pub mod virtio_gpu;
