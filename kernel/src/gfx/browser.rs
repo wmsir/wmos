@@ -2625,13 +2625,13 @@ fn build_version_blocks(
     };
     let cfg = net::config();
     alloc::vec![
-        PageBlock::Heading(1, String::from("WMOS Chrome v35.0 (MiniHTML+CSS v2 + QuickJS ES2023 + Full WebPKI RSA/P-256 TLS 1.3)")),
+        PageBlock::Heading(1, String::from("WMOS Chrome v36.0 (MiniHTML+CSS v2 + QuickJS ES2023 + Full WebPKI RSA/P-256 TLS 1.3)")),
         PageBlock::Paragraph(String::from(i18n::tr(
             "Pure Rust #![no_std] Chrome-UI browser with CSS card styling, remote HTTP/HTTPS <img> fetching, interactive <form>/<input>/<button onclick> DOM bridge, HTTP/HTTPS POST, Downloads, RFC 8446 TLS 1.3 + WebPKI/Ed25519 CA, and Ring-3 QuickJS ES2023.",
             "纯 Rust #![no_std] Chrome 浏览器，原生支持 CSS 卡片排版、远程 HTTP/HTTPS 图片加载、交互式表单与 QuickJS 点击事件联动、HTTP/HTTPS POST、网页文件下载、RFC 8446 TLS 1.3 / Ed25519 根 CA 与 Ring-3 QuickJS ES2023。"
         ))),
         PageBlock::Code(format!(
-            "HTML Engine: WMOS MiniHTML+CSS v35.0 (Forms/POST/Remote IMG/QuickJS DOM)\n\
+            "HTML Engine: WMOS MiniHTML+CSS v36.0 (Forms/POST/Remote IMG/QuickJS DOM)\n\
              TLS Engine:  Native RFC 8446 TLS 1.3 (X25519, ChaCha20-Poly1305, AES-128-GCM, WebPKI RSA-2048/4096 + P-256 + Ed25519)\n\
              JS Engine:   {}\n\
              Display:     {}x{} ({})\n\
@@ -3208,8 +3208,12 @@ fn fetch_url_text(abs_url: &str) -> Option<String> {
     Some(String::from(String::from_utf8_lossy(&bytes[..cap])))
 }
 
-/// Runs page `<script>` blocks via Ring-3 QuickJS with a live two-pass `fetch(url)` HTTP/HTTPS bridge.
-fn run_dom_scripts_with_fetch(combined: &str, base_url: Option<&str>) -> Option<String> {
+/// Runs page `<script>` blocks via Ring-3 QuickJS with a live two-pass `fetch(url)` HTTP/HTTPS bridge and `<canvas>` 2D shim.
+fn run_dom_scripts_with_fetch(
+    combined: &str,
+    base_url: Option<&str>,
+    canvas_dims: Option<(usize, usize)>,
+) -> (Option<String>, Option<(usize, usize, Vec<Color>, usize)>) {
     const FETCH_SHIM: &str = "\
 function fetch(u){\
   var c = globalThis.__WMOS_FETCH__;\
@@ -3221,10 +3225,24 @@ function fetch(u){\
   }\
   console.log('__WMOS_FETCH_REQ__:' + u);\
   return { ok:false, status:0, text:function(){return '';}, json:function(){return {};}, then:function(){return this;} };\
-}\n";
+}\n\
+var __wmosOrigGetEl = document.getElementById;\n\
+document.getElementById = function(id){\
+  var el = __wmosOrigGetEl ? __wmosOrigGetEl(id) : { innerText: '' };\
+  el.getContext = function(kind){\
+    if(kind !== '2d') return null;\
+    var ctx = { fillStyle: '#ffffff' };\
+    ctx.fillRect = function(x,y,w,h){ console.log('__WMOS_CANVAS__:rect:' + (x|0) + ':' + (y|0) + ':' + (w|0) + ':' + (h|0) + ':' + ctx.fillStyle); };\
+    ctx.clearRect = function(x,y,w,h){ console.log('__WMOS_CANVAS__:rect:' + (x|0) + ':' + (y|0) + ':' + (w|0) + ':' + (h|0) + ':#101420'); };\
+    return ctx;\
+  };\
+  return el;\
+};\n";
 
     let pass1_src = format!("globalThis.__WMOS_FETCH__ = {{}};\n{}\n{}", FETCH_SHIM, combined);
-    let out1 = crate::user::js::eval_dom_script(&pass1_src).ok()?;
+    let Ok(out1) = crate::user::js::eval_dom_script(&pass1_src) else {
+        return (None, None);
+    };
 
     let mut reqs: Vec<String> = Vec::new();
     for line in out1.stdout.lines() {
@@ -3236,56 +3254,108 @@ function fetch(u){\
         }
     }
 
-    if reqs.is_empty() {
-        let t = out1.stdout.trim();
-        return if t.is_empty() { None } else { Some(String::from(t)) };
-    }
-
-    let mut cache_js = String::from("globalThis.__WMOS_FETCH__ = {");
-    let mut fetched_any = false;
-    for req_u in &reqs {
-        let abs = resolve_href(req_u, base_url);
-        if let Some(body) = fetch_url_text(&abs) {
-            crate::serial_println!(
-                "[wmos] chrome fetch ok url={} bytes={}",
-                abs,
-                body.len()
-            );
-            if fetched_any {
-                cache_js.push(',');
+    let final_stdout = if reqs.is_empty() {
+        out1.stdout
+    } else {
+        let mut cache_js = String::from("globalThis.__WMOS_FETCH__ = {");
+        let mut fetched_any = false;
+        for req_u in &reqs {
+            let abs = resolve_href(req_u, base_url);
+            if let Some(body) = fetch_url_text(&abs) {
+                crate::serial_println!(
+                    "[wmos] chrome fetch ok url={} bytes={}",
+                    abs,
+                    body.len()
+                );
+                if fetched_any {
+                    cache_js.push(',');
+                }
+                cache_js.push('\'');
+                cache_js.push_str(&escape_js_str(req_u));
+                cache_js.push_str("':'");
+                cache_js.push_str(&escape_js_str(&body));
+                cache_js.push('\'');
+                fetched_any = true;
             }
-            cache_js.push('\'');
-            cache_js.push_str(&escape_js_str(req_u));
-            cache_js.push_str("':'");
-            cache_js.push_str(&escape_js_str(&body));
-            cache_js.push('\'');
-            fetched_any = true;
         }
-    }
-    cache_js.push_str("};\n");
+        cache_js.push_str("};\n");
+        if fetched_any {
+            let pass2_src = format!("{}{}\n{}", cache_js, FETCH_SHIM, combined);
+            match crate::user::js::eval_dom_script(&pass2_src) {
+                Ok(out2) => out2.stdout,
+                Err(_) => out1.stdout,
+            }
+        } else {
+            out1.stdout
+        }
+    };
 
-    if !fetched_any {
-        return None;
-    }
-
-    let pass2_src = format!("{}{}\n{}", cache_js, FETCH_SHIM, combined);
-    let out2 = crate::user::js::eval_dom_script(&pass2_src).ok()?;
     let mut clean = String::new();
-    for line in out2.stdout.lines() {
-        if !line.trim().starts_with("__WMOS_FETCH_REQ__:") {
-            if !clean.is_empty() {
-                clean.push('\n');
-            }
-            clean.push_str(line);
+    let mut canvas_ops: Vec<(i32, i32, i32, i32, Color)> = Vec::new();
+    for line in final_stdout.lines() {
+        let t = line.trim();
+        if t.starts_with("__WMOS_FETCH_REQ__:") {
+            continue;
         }
+        if let Some(spec) = t.strip_prefix("__WMOS_CANVAS__:rect:") {
+            let parts: Vec<&str> = spec.splitn(5, ':').collect();
+            if parts.len() == 5 {
+                if let (Ok(x), Ok(y), Ok(w), Ok(h)) = (
+                    parts[0].parse::<i32>(),
+                    parts[1].parse::<i32>(),
+                    parts[2].parse::<i32>(),
+                    parts[3].parse::<i32>(),
+                ) {
+                    let col = parse_css_color(parts[4]).unwrap_or(color::WHITE);
+                    canvas_ops.push((x, y, w, h, col));
+                }
+            }
+            continue;
+        }
+        if !clean.is_empty() {
+            clean.push('\n');
+        }
+        clean.push_str(line);
     }
+
+    let canvas_img = if let Some((cw, ch)) = canvas_dims {
+        if !canvas_ops.is_empty() {
+            let mut pixels = alloc::vec![Color::rgb(16, 20, 32); cw * ch];
+            for &(rx, ry, rw, rh, col) in &canvas_ops {
+                let x0 = rx.max(0) as usize;
+                let y0 = ry.max(0) as usize;
+                let x1 = (rx + rw).clamp(0, cw as i32) as usize;
+                let y1 = (ry + rh).clamp(0, ch as i32) as usize;
+                for yy in y0..y1 {
+                    for xx in x0..x1 {
+                        pixels[yy * cw + xx] = col;
+                    }
+                }
+            }
+            crate::serial_println!(
+                "[wmos] chrome canvas ok w={} h={} ops={}",
+                cw,
+                ch,
+                canvas_ops.len()
+            );
+            Some((cw, ch, pixels, canvas_ops.len()))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     let trimmed = clean.trim();
-    if trimmed.is_empty() {
+    let text_opt = if trimmed.is_empty() {
         None
     } else {
-        crate::serial_println!("[wmos] chrome fetch dom ok len={}", trimmed.len());
+        if !reqs.is_empty() {
+            crate::serial_println!("[wmos] chrome fetch dom ok len={}", trimmed.len());
+        }
         Some(String::from(trimmed))
-    }
+    };
+    (text_opt, canvas_img)
 }
 
 fn escape_js_str(s: &str) -> String {
@@ -3390,6 +3460,7 @@ fn parse_html_full(
     let mut active_button: Option<(Option<String>, Option<usize>, Color)> = None;
     let mut active_card: Option<(Color, Color, Color)> = None;
     let mut remote_img_count: usize = 0;
+    let mut canvas_dims: Option<(usize, usize)> = None;
     let mut collected_scripts: Vec<String> = Vec::new();
 
     let flush_buf = |b: &mut String,
@@ -3772,6 +3843,19 @@ fn parse_html_full(
                         active_href = extract_attr(attrs, "href");
                     }
                 }
+                "canvas" => {
+                    if !is_closing {
+                        let cw = extract_attr(attrs, "width")
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .unwrap_or(240)
+                            .clamp(64, 320);
+                        let ch = extract_attr(attrs, "height")
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .unwrap_or(120)
+                            .clamp(48, 180);
+                        canvas_dims = Some((cw, ch));
+                    }
+                }
                 _ => {}
             }
         } else {
@@ -3812,7 +3896,16 @@ fn parse_html_full(
             }
             combined.push_str(s);
         }
-        if let Some(js_text) = run_dom_scripts_with_fetch(&combined, base_url) {
+        let (js_text_opt, canvas_opt) = run_dom_scripts_with_fetch(&combined, base_url, canvas_dims);
+        if let Some((cw, ch, pixels, _ops)) = canvas_opt {
+            blocks.push(PageBlock::Image {
+                w: cw,
+                h: ch,
+                pixels,
+                source: String::from("canvas://2d"),
+            });
+        }
+        if let Some(js_text) = js_text_opt {
             blocks.push(PageBlock::Rule);
             blocks.push(PageBlock::Heading(
                 3,

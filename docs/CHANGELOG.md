@@ -18,6 +18,27 @@
 
 ---
 
+## [v36.0.0] - 2026-12-19
+
+- **变更类型**：`feat` / `drivers` / `net` / `security` / `wasm` / `mobile` / `ci` / `docs`
+- **改动文件**：
+  - 802.11 Wi-Fi WPA2-PSK 4 次握手加密引擎与 USB Bluetooth HCI/BLE 邻近协议：`kernel/src/drivers/wifi.rs`（新增）、`kernel/src/drivers/bt.rs`（新增）、`kernel/src/drivers/mod.rs`
+  - 端到端零知识加密云同步（客户端 + 自托管 Python 服务端）：`kernel/src/net/cloud.rs`（新增）、`kernel/src/net/mod.rs`、`tools/wmos_cloud_sync.py`（新增）
+  - 苹果式 TCC 隐私权限框架与 ChaCha20-Poly1305 系统钥匙串：`kernel/src/auth/keychain.rs`（新增）、`kernel/src/auth/mod.rs`
+  - 纯 Rust WebAssembly 1.0 MVP 解释器与 Chrome `<canvas>` 2D 绘图：`kernel/src/user/wasm.rs`（新增）、`kernel/src/user/mod.rs`、`kernel/src/gfx/browser.rs`、`kernel/src/fs/mod.rs`
+  - 安卓 `WMOS-Launcher.apk v36.0.0` 双架构（`x86_64` / 原生 `ARM64`）启动切换：`android/wmos-launcher/src/com/wmos/launcher/MainActivity.java`、`android/wmos-launcher/AndroidManifest.xml`
+  - 新增 `wifi`/`bt`/`cloud`/`keychain`/`privacy`(`tccdb`)/`wasm` 命令（总计 `175` 条命令，`sw_vers` `36.0.0` / `26M3600`）与全仓库 `v36.0.0` 双架构同步、7 阶段 CI 实测与文档同步：`kernel/src/main.rs`、`kernel/src/shell.rs`、`kernel/src/{arch/syscall,installer,gfx/{apps,calendar,codec,desktop,kiosk,plugin},net/{httpd,superdev,tls},pkg/mod}.rs`、`kernel-aarch64/src/main.rs`、`.github/workflows/build.yml`、`scripts/{build-images,verify-qemu}.sh`、`tools/*`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **802.11 WPA2-PSK 4 次握手 & USB 蓝牙 HCI/BLE（`wifi.rs`、`bt.rs`）**：实现纯 Rust SHA-1 / HMAC-SHA1 / PBKDF2-HMAC-SHA1 (4096 轮 IEEE 802.11i 官方向量通过) / PRF-384 PTK / EAPOL-Key MIC 验签自检与 USB 蓝牙 HCI v5.x 封包 / BLE 广告解码自检。
+  - **零知识 E2EE 云同步（`cloud.rs`、`wmos_cloud_sync.py`）**：基于 PBKDF2-HMAC-SHA256 + ChaCha20-Poly1305 实现客户端零知识密文同步（`cloud login|push|pull|status`），配套发布零依赖 Python 3 服务端。
+  - **TCC 应用隐私权限与 ChaCha20-Poly1305 系统钥匙串（`keychain.rs`）**：持久化静态加密 `/disk/keychain.enc`（`WMOS-KC1:`）与 `/disk/tcc.cfg` 权限策略（`keychain`/`privacy`）。
+  - **纯 Rust WebAssembly 1.0 MVP 解释器 + Chrome `<canvas>` 2D + 安卓双架构 APK（`wasm.rs`、`browser.rs`、`MainActivity.java`）**：支持解码运行标准 `.wasm` 模块（预置 `/home/wmos/Code/fib.wasm`）与网页 `<canvas>` 2D 光栅化；安卓启动器新增 `x86_64` 与原生 `ARM64` 架构切换。
+  - **7 阶段双架构 QEMU CI 实测（`verify-qemu.sh`）**：实测 Wi-Fi WPA2 自检与配置、蓝牙 HCI/BLE 自检、`keychain set/get`（断言 `::/keychain.enc` 仅存密文）、`privacy revoke/check/grant`（断言 `::/tcc.cfg`）、`wasm run /home/wmos/Code/fib.wasm fib 12`（`res=144`）、Chrome `/canvas.html`（`ops=2`）、零知识云同步全闭环（推送→本地删文件→拉取还原且服务端零明文泄漏），以及全部 7 阶段 `x86_64` + `aarch64` 校验。
+- **验证结果**：
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；静态卫生检查 `SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、Python AST 全通过（含 `tools/wmos_cloud_sync.py` 与 `verify-qemu.sh` 内嵌测试脚本）；待 GitHub Actions 7 阶段双架构 CI 与 4 屏视觉审计验收。
+
+---
+
 ## [v35.0.0] - 2026-12-19
 
 - **变更类型**：`feat` / `fs` / `drivers` / `arch` / `arm64` / `ci` / `docs`

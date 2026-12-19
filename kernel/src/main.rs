@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v35.0.0)");
+    serial_println!("[wmos] boot ok (v36.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -170,6 +170,8 @@ pub extern "C" fn kmain() -> ! {
     serial_println!("[wmos] crypto ed25519 selftest ok");
     serial_println!("[wmos] crypto rsa selftest ok");
     serial_println!("[wmos] crypto p256 selftest ok");
+    assert!(drivers::wifi::wpa2_selftest(), "Wi-Fi WPA2-PSK self-test failed");
+    assert!(user::wasm::self_test(), "WebAssembly 1.0 MVP self-test failed");
 
     let rtc_now = arch::rtc::read();
     serial_println!(
@@ -242,6 +244,7 @@ pub extern "C" fn kmain() -> ! {
             );
         }
     }
+    assert!(drivers::bt::hci_selftest(), "Bluetooth HCI/BLE self-test failed");
 
     if let Some(aud) = drivers::audio::init() {
         serial_println!(
@@ -306,6 +309,7 @@ pub extern "C" fn kmain() -> ! {
     );
     gfx::calendar::init_from_disk();
     auth::init();
+    auth::keychain::load_from_disk();
     net::tls::load_pins_from_disk();
     net::cookie::load_from_disk();
     crypto::ca::load_from_disk();

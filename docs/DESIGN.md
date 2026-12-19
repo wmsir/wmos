@@ -1,4 +1,4 @@
-# WMOS (`v35.0.0`) 系统设计与架构文档
+# WMOS (`v36.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` / 里程碑 `v35.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（支持 **纯 Rust 原生 Linux `ext4` 读写文件系统（`/ext4/`）、`VirtIO-GPU` (`0x1AF4:0x1050`) 2D 硬件显示驱动、真实 CPUID/ACPI 电源配置管理（`power`）、原生 `aarch64-unknown-none` ARM64 微内核移植（`kernel-aarch64/`，通过 `qemu-system-aarch64 -M virt` Stage 7 CI 实机启动验证并发布 `wmos-aarch64.bin` + `wmos-aarch64-avf.tar.gz`）、原生 Ring-3 WindowServer 图形合成 IPC、POSIX `AF_UNIX`/`poll`/`epoll`/`clone`/`futex`、GB2312 一级 `3,785` 字全中文点阵字库 + 连续整句拼音 IME、Chrome v3、全算法 WebPKI TLS 1.3 与物理 Windows PC 裸机实机安装**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`3,785` 字中文点阵字库与 `169` 条 Shell 命令）。
+**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` / 里程碑 `v36.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（全面达成 Phase A–D 全部商业化能力：**IEEE 802.11i WPA2-PSK 4 次握手协议栈与 USB Bluetooth HCI/BLE 邻近协议、端到端零知识加密云同步（ChaCha20-Poly1305 + 自托管 `wmos_cloud_sync.py`）、苹果式 TCC 应用隐私权限与 ChaCha20-Poly1305 系统钥匙串、纯 Rust WebAssembly 1.0 MVP 解释器 + Chrome `<canvas>` 2D 绘图引擎、原生 Linux `ext4` 读写、`VirtIO-GPU` 2D、CPUID/ACPI 电源管理、原生 ARM64 微内核与安卓 `WMOS-Launcher.apk v36.0.0` 双架构启动开关、Ring-3 WindowServer 图形合成 IPC、POSIX `AF_UNIX`/`poll`/`epoll`/`clone`/`futex`、GB2312 一级 `3,785` 字中文全字库 + 连续整句拼音 IME、Chrome v3、全算法 WebPKI TLS 1.3 与物理 Windows PC 裸机实机安装**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`3,785` 字中文点阵字库与 `175` 条 Shell 命令）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -904,17 +904,33 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - 独立 100% Rust Stable `#![no_std]` ARM64 微内核 crate（入口加载地址 `0x40080000`），内置 ARM64 启动汇编、PL011 UART (`0x0900_0000`) 双向串口、ARM64 系统寄存器探测（`CurrentEL`/`MIDR_EL1`/`CNTFRQ_EL0`/`CNTVCT_EL0`）、VirtIO-MMIO 总线扫描（`0x0A00_0000`）、纯 Rust SHA-256 自检、交互式 `wsh-arm64` 命令行（`help`/`uname`/`cpuinfo`/`timer`/`virtio`/`sha256`/`poweroff`）及真实 ARM PSCI `HVC #0` `SYSTEM_OFF (0x8400_0008)` 关机；
   - 由 CI 自动交叉编译产出 **`dist/wmos-aarch64.bin`** 与 **`dist/wmos-aarch64-avf.tar.gz`**（面向 Android 13–15 AVF/pKVM、QEMU ARM64 与 Apple Silicon 虚拟机），并纳入 **Stage 7 (`qemu-system-aarch64 -M virt -cpu cortex-a72`)** 自动化实机启动验证；x86_64 Shell 命令数增至 `169` 条（`sw_vers` 升至 `35.0.0` / `26M3500`）。
 
+### 5.38 Phase D 终极商用收官：802.11 WPA2-PSK / USB 蓝牙 HCI、零知识 E2EE 云同步、TCC + 系统钥匙串、WebAssembly 1.0 + `<canvas>` 2D 与安卓双架构 APK（`v36.0.0`）
+
+- **IEEE 802.11i WPA2-PSK 4 次握手加密栈与 USB Bluetooth HCI/BLE 框架（[drivers/wifi.rs](../kernel/src/drivers/wifi.rs), [drivers/bt.rs](../kernel/src/drivers/bt.rs), [shell.rs](../kernel/src/shell.rs)）**：
+  - `drivers/wifi.rs` 探测 PCI 802.11 无线网卡（`0x02:0x80`），并纯 Rust `#![no_std]` 实现 FIPS 180-4 SHA-1、HMAC-SHA1、RFC 2898 PBKDF2-HMAC-SHA1（4096 轮 IEEE 802.11i 官方向量校验 PMK `f42c6fc52df0ebef...`）、PRF-384 推导 48 字节 PTK（`KCK||KEK||TK`）与 EAPOL-Key Msg2 HMAC-SHA1-128 MIC 构造/验签/防篡改自检（`[wmos] wifi wpa2 selftest ok`），提供 `wifi [status|scan|selftest|connect <ssid> <pass>]`；
+  - `drivers/bt.rs` 探测 xHCI USB 蓝牙 HCI 控制器（`Class 0xE0/0x01/0x01`），实现蓝牙 Core Spec v5.x HCI 命令封包（`HCI_Reset`/`Read_BD_ADDR`/`LE_Set_Scan_Enable`）与 `HCI_LE_Advertising_Report (0x3E/0x02)` BLE 邻近广播解析自检（`[wmos] bt hci ok cmds=3 ble_adv_parsed=true`），提供 `bt [info|scan|selftest]`。
+- **端到端零知识加密云同步（[net/cloud.rs](../kernel/src/net/cloud.rs), [tools/wmos_cloud_sync.py](../tools/wmos_cloud_sync.py), [shell.rs](../kernel/src/shell.rs)）**：
+  - `cloud login <url> <user> <pass>` 本地以 PBKDF2-HMAC-SHA256 派生 256 位主密钥（永不离开终端）；`cloud push` 将本地文档、日历提醒与 Cookie 打包并以随机 Nonce 的 RFC 8439 ChaCha20-Poly1305 加密为 `WMOS-CLOUD1:<hex>` 密文信封上传（`POST /cloud/vault/<user>`）；`cloud pull` 拉取密文本地鉴权解密并完整还原；配套交付零依赖 Python 3 自托管零知识同步服务端 `tools/wmos_cloud_sync.py`。
+- **苹果式 TCC 应用隐私权限数据库与 ChaCha20-Poly1305 系统钥匙串（[auth/keychain.rs](../kernel/src/auth/keychain.rs), [shell.rs](../kernel/src/shell.rs)）**：
+  - 系统钥匙串将 `(service, account, secret)` 以 ChaCha20-Poly1305 加密落盘 `/disk/keychain.enc`（`WMOS-KC1:<hex>`，磁盘严禁出现明文），提供 `keychain [list|set|get|del]`；
+  - TCC 隐私框架按应用与能力（`files`/`network`/`audio`/`usb`/`clipboard`）持久化授权策略至 `/disk/tcc.cfg`，提供 `privacy [list|grant|revoke|check]`（别名 `tccdb`，不与 TinyCC `tcc` 冲突）。
+- **纯 Rust WebAssembly 1.0 MVP 解释器与 Chrome HTML `<canvas>` 2D 引擎（[user/wasm.rs](../kernel/src/user/wasm.rs), [gfx/browser.rs](../kernel/src/gfx/browser.rs), [fs/mod.rs](../kernel/src/fs/mod.rs)）**：
+  - `user/wasm.rs` 完整解码标准 `\0asm` v1 `.wasm` 模块（Type/Function/Memory/Export/Code 段）与纯整数字节码虚拟机（`local.*`/`i32.*`/`i64.*`/`block`/`loop`/`if`/`else`/`br`/`br_if`/`call`/`return`/`i32.load`/`i32.store`），开机自检 `add(17,25)=42` 与 `fib(10)=55`（`[wmos] wasm selftest ok`），预置 `/home/wmos/Code/fib.wasm` 支持 `wasm run /home/wmos/Code/fib.wasm fib 12`（输出 `144`）；
+  - `browser.rs` 新增 `<canvas width="W" height="H">` 与 QuickJS `getContext('2d')`（`fillStyle`/`fillRect`/`clearRect`）实时离屏光栅化渲染（`[wmos] chrome canvas ok w=... h=... ops=...`）；Shell 命令总计增至 `175` 条（`sw_vers` 升至 `36.0.0` / `26M3600`）。
+- **安卓 `WMOS-Launcher.apk v36.0.0` 双架构（`x86_64` / 原生 `ARM64`）启动切换（[MainActivity.java](../android/wmos-launcher/src/com/wmos/launcher/MainActivity.java), [AndroidManifest.xml](../android/wmos-launcher/AndroidManifest.xml)）**：
+  - 新增「`x86_64 完整苹果桌面 (wmos.img)` ↔ `ARM64 原生微内核 (wmos-aarch64 / AVF)`」架构一键切换按钮，自动联动下载源、Termux 初始化命令与 `qemu-system-aarch64` 启动指令。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
 
 - **CI 与自动发布工作流（[.github/workflows/build.yml](../.github/workflows/build.yml)）**：
-  - 在 `ubuntu-latest` 同时编译 `x86_64-unknown-none` 与 `aarch64-unknown-none` 双架构内核（产出 `dist/wmos-aarch64.bin` + `dist/wmos-aarch64-avf.tar.gz`）、签名版 `dist/WMOS-Launcher.apk`（`v35.0.0`）及全部 Ring-3 ELF 与多格式镜像，执行 **7 阶段** `./scripts/verify-qemu.sh`，在 `v*` 标签自动发布 `16` 项 Release 资产。
+  - 在 `ubuntu-latest` 同时编译 `x86_64-unknown-none` 与 `aarch64-unknown-none` 双架构内核（产出 `dist/wmos-aarch64.bin` + `dist/wmos-aarch64-avf.tar.gz`）、签名版 `dist/WMOS-Launcher.apk`（`v36.0.0`）及全部 Ring-3 ELF 与多格式镜像（伴侣套件同时打包 `tools/wmos_cloud_sync.py`），执行 **7 阶段** `./scripts/verify-qemu.sh`，在 `v*` 标签自动发布 `16` 项 Release 资产。
 - **QEMU 7 阶段硬件与双架构全链路校验（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
-  - **`[1/7]` Legacy BIOS**：校验全部启动标记（含 `[wmos] boot ok (v35.0.0)`、`[wmos] power ok`）且无 `PANIC`/`EXCEPTION`。
-  - **`[2/7]` UEFI (OVMF) Boot #1**：新增 8 MiB 真 Linux `mkfs.ext4` 磁盘（预置 `ext4_hello.txt`），实测 `ext4 info`、`ext4 cat ext4_hello.txt`、`write /ext4/from_wmos.txt wmos-v35-ext4-rw-ok` 并于宿主机用 **`debugfs -R "cat /from_wmos.txt"`** 回读校验写盘一致性，同时实测 `power status|perf|balanced`。
+  - **`[1/7]` Legacy BIOS**：校验全部启动标记（含 `[wmos] boot ok (v36.0.0)`、`[wmos] wifi wpa2 selftest ok`、`[wmos] bt hci ok`、`[wmos] wasm selftest ok`）且无 `PANIC`/`EXCEPTION`。
+  - **`[2/7]` UEFI (OVMF) Boot #1**：新增 8 MiB 真 Linux `mkfs.ext4` 读写 + `debugfs` 回读，实测 `wifi connect`、`keychain set/get`（校验 `::/keychain.enc` 仅存 `WMOS-KC1:` 密文零明文）、`privacy revoke/check/grant`（校验 `::/tcc.cfg`）、`wasm run /home/wmos/Code/fib.wasm fib 12`（`res=144`）、Chrome `/canvas.html` `<canvas>` 2D 渲染（`ops=2`），以及零知识云同步全链路（`cloud login` → `cloud push` → 本地删除 `cloud_secret.txt` → `cloud pull` 恢复完整明文，且断言服务端 `dist/cloud-vault.log` 仅含 `WMOS-CLOUD1:` 且绝对不含明文）。
   - **`[4/7]` Cloud/KVM VirtIO-Only Boot**：挂载 `-device virtio-gpu-pci`，实测 `[wmos] virtio-gpu ok scanout=... res_id=1 flush=ok` 与 `gpu flush`（`[wmos] virtio-gpu flush ok=true`）。
-  - **`[7/7]` Native ARM64 Kernel Boot（`qemu-system-aarch64 -M virt -cpu cortex-a72`）**：真机引导 `dist/wmos-aarch64.elf`，交互执行 `uname`/`cpuinfo`/`timer`/`virtio`/`sha256 wmos`/`poweroff`，断言 `[wmos-arm64] boot ok (v35.0.0)`、`el=1`、`timer freq=`、`virtio-mmio ok`、`sha256 self-test ok`、`ready`、`WMOS aarch64 v35.0.0` 与 `[wmos-arm64] psci system_off ok`。
+  - **`[7/7]` Native ARM64 Kernel Boot（`qemu-system-aarch64 -M virt -cpu cortex-a72`）**：真机引导 `dist/wmos-aarch64.elf`，交互执行 `uname`/`cpuinfo`/`timer`/`virtio`/`sha256 wmos`/`poweroff`，断言 `[wmos-arm64] boot ok (v36.0.0)`、`el=1`、`timer freq=`、`virtio-mmio ok`、`sha256 self-test ok`、`ready`、`WMOS aarch64 v36.0.0` 与 `[wmos-arm64] psci system_off ok`。
   - **`[3/6]` UEFI (OVMF) Boot #2 冷重启持久化与零信任 `:8080`**：验证 `/disk/bin/myhello.elf`、`/disk/codecs.cfg`、`/disk/ca_roots.cfg` 与 FAT32 LFN 跨冷重启恢复及 HMAC-SHA256 `:8080` Agent SDK。
   - **`[4/6]` Cloud/KVM VirtIO-Only Boot（`-smp 2`，零 AHCI / 零 e1000）**：验证 `virtio-blk` FAT32 + `virtio-net` DHCP/ICMP 与 2 核 SMP 跑分。
   - **`[5/6]` Native Portrait Mobile Boot（`-vga none -device bochs-display,edid=on,xres=640,yres=960`）**：真实以 `640×960` 竖屏线性 BAR0 UEFI GOP 引导 WMOS，断言 `[wmos] device form_factor=phone display=640x960 auto_ui=ios`、`[wmos] ui plugin=ios` 与 `[wmos] fb double-buffer ok (640x960`，抓取原生竖屏 iOS 18 灵动岛与 SpringBoard 实机截图 **`ios-preview.png`**。
@@ -924,9 +940,10 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 
 ## 7. 已知边界与后续演进路线
 
-### 当前已知边界（`v35.0.0`）
+### 当前已知边界（`v36.0.0`）
 
-- **原生 ARM64 内核演进阶段**：`kernel-aarch64/` 已实现可在 QEMU `virt` 与 Android 13–15 AVF/pKVM 引导的真实裸机 ARM64 微内核（PL011 UART、ARM Generic Timer、VirtIO-MMIO 扫描、SHA-256 与 PSCI 关机）；完整图形桌面目前随 `x86_64` 主内核交付，后续可逐步将 `gfx/` 与 VirtIO-GPU 共享迁移至 `aarch64`。
+- **无线 Wi-Fi/蓝牙射频固件边界**：`drivers/wifi.rs` 与 `drivers/bt.rs` 已实现完整的 PCI/USB 控制器识别、IEEE 802.11i WPA2-PSK 4 次握手加密栈与蓝牙 Core Spec v5.x HCI/BLE 广播封包框架；消费级无线网卡（Intel AX200/Realtek 8821CE 等）需加载数 MB 厂商专有二进制闭源微码（`iwlwifi-*.ucode`）才能开启物理射频收发，裸机物理 PC 联网仍优先推荐 RJ45 有线网线。
+- **原生 ARM64 内核与桌面演进**：`kernel-aarch64/` 已实现可在 QEMU `virt` 与 Android 13–15 AVF/pKVM 引导的真实裸机 ARM64 微内核，且已接入 `WMOS-Launcher.apk v36.0.0` 一键双架构切换；完整图形桌面当前随 `x86_64` 主内核交付。
 
 ### 后续演进路线
 

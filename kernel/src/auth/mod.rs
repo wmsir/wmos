@@ -1,5 +1,7 @@
 //! Commercial multi-user authentication, PBKDF2-HMAC-SHA256 credential store, RBAC, screen lock, and audit log.
 
+pub mod keychain;
+
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;

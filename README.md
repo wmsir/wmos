@@ -1,6 +1,6 @@
-# WMOS (`v35.0.0`) — Apple Unified Commercial OS (Native Linux ext4 + VirtIO-GPU 2D + ACPI Power + Native ARM64 Kernel)
+# WMOS (`v36.0.0`) — Apple Unified Commercial OS (Wi-Fi WPA2 / BT HCI + Zero-Knowledge E2EE Cloud + TCC Keychain + WebAssembly 1.0 + Dual-Arch x86_64/ARM64)
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（支持 **原生纯 Rust Linux `ext4` 读写文件系统（`/ext4/`）、`VirtIO-GPU` 2D 硬件显示驱动、真实 CPUID/ACPI 电源配置管理、原生 `aarch64-unknown-none` ARM64 微内核（`wmos-aarch64.bin` + `wmos-aarch64-avf.tar.gz`，通过 Stage 7 `qemu-system-aarch64` 实机启动验证）、Ring-3 WindowServer 图形合成 IPC、POSIX `AF_UNIX`/`poll`/`epoll`/`clone`/`futex`、GB2312 一级 `3,785` 字全中文点阵字库 + 连续整句拼音 IME、Chrome v3、全算法 WebPKI TLS 1.3 与物理 Windows PC 裸机实机安装**），提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`3,785` 字中文点阵字库与 `169` 条 Shell 命令。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（支持 **IEEE 802.11i WPA2-PSK 4 次握手加密栈与 USB 蓝牙 HCI/BLE 邻近协议、端到端零知识加密云同步（ChaCha20-Poly1305 + `tools/wmos_cloud_sync.py`）、苹果式 TCC 应用隐私权限与系统钥匙串（`/disk/keychain.enc`）、纯 Rust WebAssembly 1.0 MVP 解释器 + Chrome `<canvas>` 2D 引擎、原生 Linux `ext4` 读写、`VirtIO-GPU` 2D、CPUID/ACPI 电源管理、原生 ARM64 微内核（`wmos-aarch64.bin` / `WMOS-Launcher.apk v36.0.0` 双架构一键切换）、Ring-3 WindowServer 图形合成 IPC、POSIX `AF_UNIX`/`poll`/`epoll`/`clone`/`futex`、GB2312 一级 `3,785` 字全中文点阵字库 + 连续整句拼音 IME、Chrome v3、全算法 WebPKI TLS 1.3 与物理 Windows PC 裸机实机安装**），提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`3,785` 字中文点阵字库与 `175` 条 Shell 命令。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -22,9 +22,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v35.0.0`）
+## 核心特性（`v36.0.0`）
 
-- **Phase C 现代硬件与原生 ARM64 架构飞跃：Linux `ext4` 读写、`VirtIO-GPU` 2D、ACPI/CPUID 电源与原生 `aarch64` 微内核（`v35.0.0` 新增）**：
+- **Phase D 商用旗舰收官：Wi-Fi WPA2 / 蓝牙 HCI、零知识 E2EE 云同步、TCC + 系统钥匙串、WebAssembly 1.0 + `<canvas>` 2D 与安卓双架构 APK（`v36.0.0` 新增）**：
+  - **802.11 Wi-Fi WPA2-PSK 4 次握手协议栈 & USB 蓝牙 HCI/BLE（`drivers/wifi.rs`、`drivers/bt.rs`、`wifi`/`bt` CLI）**：纯 Rust 实现 PBKDF2-HMAC-SHA1 (4096 轮 IEEE 官方向量验证)、PRF-384 推导 PTK 与 EAPOL-Key HMAC-SHA1-128 MIC 验签，以及 USB 蓝牙 HCI v5.x 命令封包与 BLE 邻近广播解码。
+  - **零知识端到端加密云同步（`net/cloud.rs`、`tools/wmos_cloud_sync.py`、`cloud` CLI）**：本地 PBKDF2-HMAC-SHA256 派生主密钥并以 ChaCha20-Poly1305 加密文档/日历提醒/Cookie 后推送自托管服务端（服务端零知识不可见明文），支持跨设备拉取解密还原。
+  - **苹果式 TCC 隐私权限与 ChaCha20-Poly1305 系统钥匙串（`auth/keychain.rs`、`keychain`/`privacy` CLI）**：`/disk/keychain.enc` 静态全加密凭证库 + `/disk/tcc.cfg` 按应用/能力细粒度授权控制。
+  - **纯 Rust WebAssembly 1.0 MVP 解释器 + Chrome `<canvas>` 2D + 安卓双架构 APK（`user/wasm.rs`、`gfx/browser.rs`、`MainActivity.java`、`wasm` CLI）**：支持直接解码运行标准 `.wasm` 模块（预置 `/home/wmos/Code/fib.wasm`）与网页 `<canvas>` 2D 绘图渲染；`WMOS-Launcher.apk v36.0.0` 新增 `x86_64` / 原生 `ARM64 (AVF/QEMU)` 架构一键切换。
+- **Phase C 现代硬件与原生 ARM64 架构飞跃：Linux `ext4` 读写、`VirtIO-GPU` 2D、ACPI/CPUID 电源与原生 `aarch64` 微内核（`v35.0.0`）**：
   - **纯 Rust 原生 Linux `ext4` 读写文件系统（`fs/ext4.rs`、`fs/mod.rs`、`ext4` CLI）**：完整实现 Superblock (`0xEF53`)、BGDT、Extent Tree (`0xF30A`) / 直接块、Inode/Block 位图分配与 `ext4_dir_entry_2` 目录读写，自动挂载至 `/ext4/`，支持 `ls /ext4`、`cat /ext4/...`、`write /ext4/...` 并经 Linux `debugfs` 回读校验。
   - **`VirtIO-GPU` (`0x1AF4:0x1050`) 2D 硬件显示驱动与 CPUID/ACPI 电源管理（`drivers/virtio_gpu.rs`、`arch/power.rs`、`gpu`/`power` CLI）**：完整实现 VirtIO-GPU 控制队列 2D 资源创建/绑定/Scanout/Flush 硬件链路；支持 CPUID 温度/HWP/睿频查询与 `power perf|balanced|eco` 电源档位热切换。
   - **原生 `aarch64-unknown-none` ARM64 微内核移植（`kernel-aarch64/`、`wmos-aarch64.bin`、`wmos-aarch64-avf.tar.gz`）**：纯 Rust Stable `#![no_std]` ARM64 内核（PL011 UART、ARM Generic Timer、VirtIO-MMIO 探测、SHA-256、交互式 `wsh-arm64` Shell 与 ARM PSCI `SYSTEM_OFF`），通过 CI Stage 7 `qemu-system-aarch64 -M virt -cpu cortex-a72` 真机引导校验。

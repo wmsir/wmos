@@ -55,7 +55,7 @@ impl CalendarShared {
                     year: dt.year,
                     month: dt.month,
                     day: dt.day,
-                    title: String::from("WMOS v35 商用收官与多端联调"),
+                    title: String::from("WMOS v36 商用收官与多端联调"),
                     done: false,
                 },
                 ReminderItem {

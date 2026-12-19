@@ -38,7 +38,7 @@ const MAX_INPUT_LEN: usize = 256;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 169] = [
+const COMMANDS: [&str; 175] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "calendar", "remind", "timer", "acpi",
     "power", "usb", "ext4", "gpu", "space", "backup", "sleep", "true", "false", "seq", "expr",
@@ -46,17 +46,17 @@ const COMMANDS: [&str; 169] = [
     "head", "tail", "wc", "grep", "find", "diff", "sort", "uniq", "tee", "hexdump", "xxd", "tree",
     "stat", "sha256", "df", "env", "export", "unset", "alias", "unalias", "history", "pbcopy",
     "pbpaste", "open", "exec", "spawn", "jobs", "wait", "kill", "proctest", "ipctest", "winsrv",
-    "lspci", "lsusb",
+    "wasm", "lspci", "lsusb", "wifi", "bt",
     "audio", "play", "media", "mediainfo", "codec", "mp3", "music", "cc", "gcc", "tcc", "make",
     "run", "lscpu", "smp", "sched", "ps", "top", "wdt", "disks", "lsblk", "blktest", "hwcheck",
     "install", "ifconfig", "ip", "ping", "telnet", "nslookup", "dns", "udp", "dhcp", "ipset",
-    "http", "https", "curl", "tls", "ca", "mqtt", "modbus", "mcu", "iot", "ota", "fleet", "kiosk",
+    "http", "https", "curl", "tls", "ca", "cloud", "mqtt", "modbus", "mcu", "iot", "ota", "fleet", "kiosk",
     "license", "appliance", "snap", "sandbox", "httpd", "ui", "device", "defaults", "theme",
     "brew", "pkg", "installer", "trash", "wallpaper", "shortcut", "desktop", "apt", "apt-get",
     "dpkg", "hdiutil", "xdg-open", "gsettings", "feh", "osascript", "locale", "lang", "launchpad",
     "controlcenter", "winget", "chrome", "google-chrome", "qq", "chat", "js", "qjs", "node",
-    "useradd", "userdel", "passwd", "su", "sudo", "lock", "audit", "superdev", "airdrop", "drop",
-    "ime",
+    "useradd", "userdel", "passwd", "su", "sudo", "lock", "audit", "keychain", "privacy", "superdev",
+    "airdrop", "drop", "ime",
 ];
 
 const EXTRA_BUILTINS: [&str; 6] = ["spotlight", "ffprobe", "echo", "clear", "reboot", "poweroff"];
@@ -169,7 +169,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v35.0.0 Apple Unified Commercial OS: Video Stream + C99 Make + WebPKI + Super Device)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v36.0.0 Apple Unified Commercial OS: Video Stream + C99 Make + WebPKI + Super Device)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1558,13 +1558,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 35.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 36.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("35.0.0"), color::TERM_GREEN));
+                    out.push((String::from("36.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1575,8 +1575,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 35.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M3500"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 36.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M3600"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1705,6 +1705,12 @@ impl TerminalState {
                     "ext4" => "ext4 [info|ls|cat <file>] - inspect and read Linux ext4 read/write volume mounted at /ext4/",
                     "power" => "power [status|perf|balanced|eco] - inspect CPU thermal/HWP/MHz, AC/battery & switch power profile",
                     "gpu" => "gpu [info|flush] - inspect VirtIO-GPU 2D hardware display driver and flush scanout frame",
+                    "wifi" => "wifi [status|scan|selftest|connect <ssid> <pass>] - 802.11 PCI probe & WPA2-PSK 4-way handshake crypto",
+                    "bt" => "bt [info|scan|selftest] - USB Bluetooth HCI controller probe & BLE proximity beacon framing",
+                    "cloud" => "cloud [login <url> <user> <pass>|push|pull|status] - zero-knowledge ChaCha20-Poly1305 cloud sync",
+                    "keychain" => "keychain [list|set <srv> <acc> <sec>|get <srv> <acc>|del <srv> <acc>] - encrypted /disk/keychain.enc",
+                    "privacy" | "tccdb" => "privacy [list|grant <app> <cap>|revoke <app> <cap>|check <app> <cap>] - Apple-style TCC app privacy permissions",
+                    "wasm" => "wasm [selftest|run <file.wasm> <fn> [args...]] - pure-Rust WebAssembly 1.0 MVP interpreter",
                     "mediainfo" | "ffprobe" => "mediainfo <path> - probe container, video/audio codec, resolution, fps & duration",
                     "codec" => "codec [list|install <id>|install-file <elf> <id>|pull <url> <id>|rm <id>] - manage Ring-3 codec plugins",
                     _ => "POSIX + macOS + Rust no_std microkernel shell; supports |, >, >>, ;, &&, $VAR, ~",
@@ -1719,7 +1725,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v35.0.0 x86_64 (Video Stream + C99 Make + WebPKI + Super Device)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v36.0.0 x86_64 (Video Stream + C99 Make + WebPKI + Super Device)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -2190,7 +2196,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v35.0.0 | Arch: x86_64 SMP (Chunked Video Stream + Multi-File C99 Make + WebPKI RSA/P-256 + Apple Unified)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v36.0.0 | Arch: x86_64 SMP (Chunked Video Stream + Multi-File C99 Make + WebPKI RSA/P-256 + Apple Unified)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2332,7 +2338,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v35.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v36.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2396,7 +2402,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v35.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v36.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -5589,7 +5595,7 @@ impl TerminalState {
                             .unwrap_or_else(|| String::from(default_dst));
                         let host = self.env.get("HOST").map(|s| s.as_str()).unwrap_or("wmos-mac");
                         let mut body = format!(
-                            "# WMOS v35.0.0 System Backup\nVERSION=35.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
+                            "# WMOS v36.0.0 System Backup\nVERSION=36.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
                             host,
                             i18n::current().code(),
                             self.active_theme.name()
@@ -5944,6 +5950,287 @@ impl TerminalState {
                     }
                 } else {
                     out.push((String::from("GPU: UEFI GOP / Bochs linear framebuffer (no VirtIO-GPU PCI attached)"), color::TERM_CYAN));
+                }
+            }
+            "wifi" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+                match sub {
+                    "selftest" => {
+                        if crate::drivers::wifi::wpa2_selftest() {
+                            out.push((String::from("Wi-Fi WPA2-PSK (PBKDF2-HMAC-SHA1 4096 + PRF-384 PTK + EAPOL-Key MIC): PASS"), color::TERM_GREEN));
+                        } else {
+                            out.push((String::from("Wi-Fi WPA2-PSK self-test FAILED"), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                    "connect" => {
+                        let (Some(ssid), Some(pass)) = (args.get(1), args.get(2)) else {
+                            out.push((String::from("Usage: wifi connect <ssid> <passphrase(8..63)>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        match crate::drivers::wifi::connect_profile(ssid, pass) {
+                            Ok((pmk_pref, n_nic)) => {
+                                out.push((
+                                    format!("WPA2-PSK PMK derived for '{}' (pmk={}...) | PCI 802.11 NICs={}", ssid, pmk_pref, n_nic),
+                                    color::TERM_GREEN,
+                                ));
+                            }
+                            Err(e) => {
+                                out.push((format!("wifi connect: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    _ => {
+                        let snap = crate::drivers::wifi::snapshot();
+                        out.push((
+                            format!(
+                                "802.11 Wi-Fi: {} PCI wireless NIC(s) | WPA2-PSK engine={} | profile={}",
+                                snap.adapters.len(),
+                                if snap.selftest_ok { "verified" } else { "untested" },
+                                snap.connected_ssid.as_deref().unwrap_or("(none)")
+                            ),
+                            color::TERM_CYAN,
+                        ));
+                        for a in &snap.adapters {
+                            out.push((
+                                format!("  PCI {:02x}:{:02x} {:04x}:{:04x} {}", a.bus, a.slot, a.vendor_id, a.device_id, a.vendor_name),
+                                color::TEXT_PRIMARY,
+                            ));
+                        }
+                        if !snap.pmk_prefix.is_empty() {
+                            out.push((format!("  Derived PMK prefix: {}...", snap.pmk_prefix), color::TEXT_MUTED));
+                        }
+                    }
+                }
+            }
+            "bt" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("info");
+                match sub {
+                    "selftest" | "scan" => {
+                        if crate::drivers::bt::hci_selftest() {
+                            out.push((String::from("Bluetooth HCI v5.x framing & BLE Proximity Adv parser: PASS"), color::TERM_GREEN));
+                        } else {
+                            out.push((String::from("Bluetooth HCI self-test FAILED"), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                    _ => {
+                        let devs = crate::drivers::bt::probe_usb_adapters();
+                        out.push((
+                            format!(
+                                "Bluetooth HCI/BLE: {} USB HCI adapter(s) | HCI/BLE parser={}",
+                                devs.len(),
+                                if crate::drivers::bt::is_selftest_ok() { "verified" } else { "untested" }
+                            ),
+                            color::TERM_CYAN,
+                        ));
+                        for d in &devs {
+                            out.push((
+                                format!("  USB port={} slot={} {:04x}:{:04x} (Class E0/01/01)", d.port, d.slot_id, d.vendor_id, d.product_id),
+                                color::TEXT_PRIMARY,
+                            ));
+                        }
+                    }
+                }
+            }
+            "cloud" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+                match sub {
+                    "login" => {
+                        let (Some(url), Some(user), Some(pass)) = (args.get(1), args.get(2), args.get(3)) else {
+                            out.push((String::from("Usage: cloud login <http(s)://host:port> <user> <passphrase>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        match crate::net::cloud::login(url, user, pass) {
+                            Ok(fp) => {
+                                out.push((
+                                    format!("WMOS E2EE Cloud logged in as '{}' @ {} (PBKDF2 key_fp={})", user, url, fp),
+                                    color::TERM_GREEN,
+                                ));
+                            }
+                            Err(e) => {
+                                out.push((format!("cloud login: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "push" => match crate::net::cloud::push() {
+                        Ok((files, plain_b, cipher_b)) => {
+                            out.push((
+                                format!("Zero-Knowledge E2EE push OK: {} files ({} B plain -> {} B ChaCha20-Poly1305)", files, plain_b, cipher_b),
+                                color::TERM_GREEN,
+                            ));
+                        }
+                        Err(e) => {
+                            out.push((format!("cloud push: {}", e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    },
+                    "pull" => match crate::net::cloud::pull() {
+                        Ok((restored, plain_b)) => {
+                            out.push((
+                                format!("Zero-Knowledge E2EE pull OK: decrypted & restored {} files ({} B)", restored, plain_b),
+                                color::TERM_GREEN,
+                            ));
+                        }
+                        Err(e) => {
+                            out.push((format!("cloud pull: {}", e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    },
+                    _ => match crate::net::cloud::status() {
+                        Some(s) => {
+                            out.push((
+                                format!("WMOS E2EE Cloud: user={} | endpoint={} | pushes={} pulls={}", s.user, s.endpoint, s.pushes, s.pulls),
+                                color::TERM_CYAN,
+                            ));
+                        }
+                        None => {
+                            out.push((String::from("WMOS E2EE Cloud: not signed in (use 'cloud login <url> <user> <pass>')"), color::TERM_AMBER));
+                        }
+                    },
+                }
+            }
+            "keychain" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("list");
+                match sub {
+                    "set" => {
+                        let (Some(srv), Some(acc), Some(sec)) = (args.get(1), args.get(2), args.get(3)) else {
+                            out.push((String::from("Usage: keychain set <service> <account> <secret>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        match crate::auth::keychain::keychain_set(srv, acc, sec) {
+                            Ok(()) => out.push((format!("Stored encrypted secret for {}/{} in /disk/keychain.enc", srv, acc), color::TERM_GREEN)),
+                            Err(e) => {
+                                out.push((format!("keychain set: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "get" => {
+                        let (Some(srv), Some(acc)) = (args.get(1), args.get(2)) else {
+                            out.push((String::from("Usage: keychain get <service> <account>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        match crate::auth::keychain::keychain_get(srv, acc) {
+                            Some(sec) => out.push((format!("{}/{} = {}", srv, acc, sec), color::TERM_GREEN)),
+                            None => {
+                                out.push((format!("keychain: {}/{} not found", srv, acc), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "del" => {
+                        let (Some(srv), Some(acc)) = (args.get(1), args.get(2)) else {
+                            out.push((String::from("Usage: keychain del <service> <account>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        if crate::auth::keychain::keychain_del(srv, acc) {
+                            out.push((format!("Removed {}/{} from Keychain", srv, acc), color::TERM_AMBER));
+                        } else {
+                            out.push((format!("keychain: {}/{} not found", srv, acc), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                    _ => {
+                        let items = crate::auth::keychain::keychain_list();
+                        out.push((format!("System Keychain (/disk/keychain.enc, ChaCha20-Poly1305): {} entry(s)", items.len()), color::TERM_CYAN));
+                        for (s, a) in &items {
+                            out.push((format!("  {} / {} = ********", s, a), color::TEXT_PRIMARY));
+                        }
+                    }
+                }
+            }
+            "privacy" | "tccdb" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("list");
+                match sub {
+                    "grant" | "revoke" => {
+                        let (Some(app), Some(cap)) = (args.get(1), args.get(2)) else {
+                            out.push((String::from("Usage: privacy <grant|revoke> <app> <files|network|audio|usb|clipboard>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        let allow = sub == "grant";
+                        crate::auth::keychain::tcc_set(app, cap, allow);
+                        out.push((
+                            format!("TCC {}: app={} cap={} -> {}", sub, app, cap, if allow { "ALLOW" } else { "DENY" }),
+                            if allow { color::TERM_GREEN } else { color::TERM_AMBER },
+                        ));
+                    }
+                    "check" => {
+                        let (Some(app), Some(cap)) = (args.get(1), args.get(2)) else {
+                            out.push((String::from("Usage: privacy check <app> <cap>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        let ok = crate::auth::keychain::tcc_check(app, cap);
+                        out.push((
+                            format!("TCC check {}/{}: {}", app, cap, if ok { "ALLOWED" } else { "DENIED" }),
+                            if ok { color::TERM_GREEN } else { color::DOT_RED },
+                        ));
+                    }
+                    _ => {
+                        let rules = crate::auth::keychain::tcc_list();
+                        out.push((format!("WMOS TCC App Privacy Permissions (/disk/tcc.cfg, {} rules):", rules.len()), color::TERM_CYAN));
+                        for r in &rules {
+                            out.push((
+                                format!("  {:<10} {:<10} {}", r.app, r.cap, if r.allowed { "ALLOW" } else { "DENY " }),
+                                if r.allowed { color::TERM_GREEN } else { color::TERM_AMBER },
+                            ));
+                        }
+                    }
+                }
+            }
+            "wasm" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("selftest");
+                if sub == "selftest" {
+                    if crate::user::wasm::self_test() {
+                        out.push((String::from("WebAssembly 1.0 MVP Interpreter self-test PASS (add(17,25)=42, fib(10)=55)"), color::TERM_GREEN));
+                    } else {
+                        out.push((String::from("WebAssembly 1.0 MVP self-test FAILED"), color::DOT_RED));
+                        return (out, false, ShellAction::None);
+                    }
+                } else if sub == "run" && args.len() >= 2 {
+                    let abs = self.resolve_path(&args[1]);
+                    let fs_p = self.to_fs_path(&abs);
+                    let Some(bytes) = fs::read(fs_p) else {
+                        out.push((format!("wasm: file not found: {}", abs), color::DOT_RED));
+                        return (out, false, ShellAction::None);
+                    };
+                    match crate::user::wasm::WasmModule::parse(&bytes) {
+                        Ok(module) => {
+                            let exports = module.export_names();
+                            let fn_name = args
+                                .get(2)
+                                .map(|s| s.as_str())
+                                .or_else(|| exports.first().map(|s| s.as_str()))
+                                .unwrap_or("main");
+                            let mut wargs = Vec::new();
+                            for a in args.iter().skip(3) {
+                                if let Ok(v) = a.parse::<i64>() {
+                                    wargs.push(v);
+                                }
+                            }
+                            match module.invoke(fn_name, &wargs) {
+                                Ok(res) => {
+                                    out.push((
+                                        format!("Wasm {}({}) -> {} (exports: {})", fn_name, args.iter().skip(3).cloned().collect::<Vec<_>>().join(", "), res, exports.join(", ")),
+                                        color::TERM_GREEN,
+                                    ));
+                                    crate::serial_println!("[wmos] wasm run ok fn={} res={}", fn_name, res);
+                                }
+                                Err(e) => {
+                                    out.push((format!("wasm exec error: {}", e), color::DOT_RED));
+                                    return (out, false, ShellAction::None);
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            out.push((format!("wasm parse error: {}", e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                } else {
+                    out.push((String::from("Usage: wasm [selftest | run <file.wasm> <export_fn> [args...]]"), color::TERM_AMBER));
                 }
             }
             "chrome" | "google-chrome" => {
@@ -6747,7 +7034,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v35.0.0 - Apple Unified Commercial OS (Video Stream + C99 Make + WebPKI + Super Device)"), color::TERM_CYAN));
+                out.push((String::from("wmos v36.0.0 - Apple Unified Commercial OS (Video Stream + C99 Make + WebPKI + Super Device)"), color::TERM_CYAN));
                 out.push((String::from("Continuous Video Streaming | Multi-File C99 Make | RSA/P-256 TLS 1.3 | Mission Control | Android Super Device APK"), color::TEXT_MUTED));
             }
             "reboot" => {

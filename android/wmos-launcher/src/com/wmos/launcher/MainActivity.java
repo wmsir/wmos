@@ -48,6 +48,8 @@ public class MainActivity extends Activity {
 
     private static final String RELEASE_IMG_URL =
             "https://github.com/wmsir/wmos/releases/latest/download/wmos.img";
+    private static final String RELEASE_ARM64_URL =
+            "https://github.com/wmsir/wmos/releases/latest/download/wmos-aarch64-avf.tar.gz";
     private static final String SCRIPT_RAW_URL =
             "https://raw.githubusercontent.com/wmsir/wmos/main/tools/android/wmos_android_launcher.sh";
     private static final int REQ_PICK_IMG = 2601;
@@ -55,6 +57,7 @@ public class MainActivity extends Activity {
     private static final int SUPERDEV_UDP_PORT = 19996;
     private static final int SUPERDEV_TCP_PORT = 19997;
 
+    private String selectedArch = "x86_64";
     private String selectedProfile = "phone";
     private String selectedDisplay = "vnc";
     private String selectedRam = "512";
@@ -65,6 +68,7 @@ public class MainActivity extends Activity {
     private TextView previewCmd;
     private EditText peerIpInput;
     private TextView superdevStatus;
+    private TextView[] archBtns = new TextView[2];
     private TextView[] profileBtns = new TextView[3];
     private TextView[] displayBtns = new TextView[2];
     private TextView[] ramBtns = new TextView[2];
@@ -93,7 +97,7 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         islandLp.gravity = Gravity.CENTER_HORIZONTAL;
         islandLp.bottomMargin = dp(16);
-        TextView islandTxt = label("WMOS v32.0.0  •  超级终端 / 视频流 / Make / WebPKI", 12, "#E2ECFF", true);
+        TextView islandTxt = label("WMOS v36.0.0  •  x86_64 + 原生 ARM64 / E2EE 云同步 / Wasm", 12, "#E2ECFF", true);
         island.addView(islandTxt);
         root.addView(island, islandLp);
 
@@ -120,9 +124,23 @@ public class MainActivity extends Activity {
         envCard.addView(note);
         root.addView(envCard);
 
-        // 1. Apple Device Profile Selector
+        // 1. Kernel Architecture & Apple Device Profile Selector
         LinearLayout profCard = card();
-        profCard.addView(label("1. 选择苹果系统形态 (开机自动匹配分辨率)", 14, "#FFFFFF", true));
+        profCard.addView(label("1. 选择内核架构与苹果系统形态", 14, "#FFFFFF", true));
+        LinearLayout archRow = hRow();
+        String[] archNames = {"x86_64 完整苹果桌面\n(wmos.img)", "ARM64 原生微内核\n(wmos-aarch64 / AVF)"};
+        String[] archKeys = {"x86_64", "aarch64"};
+        for (int i = 0; i < 2; i++) {
+            final String key = archKeys[i];
+            TextView b = pillButton(archNames[i], i == 0);
+            b.setOnClickListener(v -> {
+                selectedArch = key;
+                refreshUi();
+            });
+            archBtns[i] = b;
+            archRow.addView(b, weightLp(i == 0 ? 8 : 0));
+        }
+        profCard.addView(archRow);
         LinearLayout profRow = hRow();
         String[] profNames = {"iPhone\niOS 18", "iPad\niPadOS 18", "Mac\nmacOS"};
         String[] profKeys = {"phone", "tablet", "desktop"};
@@ -256,6 +274,10 @@ public class MainActivity extends Activity {
         statusBadge.setText(status);
         statusBadge.setTextColor(Color.parseColor(hasTermux ? "#6EE7B7" : "#FBBF24"));
 
+        String[] archKeys = {"x86_64", "aarch64"};
+        for (int i = 0; i < 2; i++) {
+            stylePill(archBtns[i], selectedArch.equals(archKeys[i]));
+        }
         String[] profKeys = {"phone", "tablet", "desktop"};
         for (int i = 0; i < 3; i++) {
             stylePill(profileBtns[i], selectedProfile.equals(profKeys[i]));
@@ -283,6 +305,12 @@ public class MainActivity extends Activity {
     }
 
     private String buildBootstrapCommand() {
+        if ("aarch64".equals(selectedArch)) {
+            return "mkdir -p ~/.wmos && cd ~/.wmos && "
+                    + "[ -f wmos-aarch64.elf ] || (curl -fsSL " + RELEASE_ARM64_URL
+                    + " -o wmos-aarch64-avf.tar.gz && tar -xzf wmos-aarch64-avf.tar.gz) && "
+                    + "qemu-system-aarch64 -M virt -cpu cortex-a72 -m 256M -nographic -kernel wmos-aarch64.elf";
+        }
         return "mkdir -p ~/.wmos && "
                 + "[ -x ~/.wmos/wmos_android_launcher.sh ] || curl -fsSL "
                 + SCRIPT_RAW_URL + " -o ~/.wmos/wmos_android_launcher.sh && "
@@ -291,6 +319,9 @@ public class MainActivity extends Activity {
     }
 
     private String buildFirstTimeSetupCommand() {
+        if ("aarch64".equals(selectedArch)) {
+            return "pkg update -y && pkg install -y curl tar qemu-system-aarch64-headless && " + buildBootstrapCommand();
+        }
         return "pkg update -y && pkg install -y curl qemu-system-x86-64-headless qemu-utils edk2-ovmf pulseaudio && "
                 + "mkdir -p ~/.wmos && curl -fsSL " + SCRIPT_RAW_URL
                 + " -o ~/.wmos/wmos_android_launcher.sh && chmod +x ~/.wmos/wmos_android_launcher.sh && "
@@ -336,15 +367,18 @@ public class MainActivity extends Activity {
 
     private void downloadWmosImage() {
         try {
+            boolean isArm64 = "aarch64".equals(selectedArch);
+            String url = isArm64 ? RELEASE_ARM64_URL : RELEASE_IMG_URL;
+            String fileName = isArm64 ? "wmos-aarch64-avf.tar.gz" : "wmos.img";
             DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
-            DownloadManager.Request req = new DownloadManager.Request(Uri.parse(RELEASE_IMG_URL));
-            req.setTitle("WMOS v32.0.0 系统镜像 (wmos.img)");
-            req.setDescription("正在下载真实 WMOS x86_64 磁盘镜像...");
+            DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
+            req.setTitle("WMOS v36.0.0 系统镜像 (" + fileName + ")");
+            req.setDescription(isArm64 ? "正在下载 WMOS 原生 ARM64 微内核镜像..." : "正在下载真实 WMOS x86_64 磁盘镜像...");
             req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "WMOS/wmos.img");
+            req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "WMOS/" + fileName);
             if (dm != null) {
                 dm.enqueue(req);
-                Toast.makeText(this, "已开始后台下载到 Download/WMOS/wmos.img", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "已开始后台下载到 Download/WMOS/" + fileName, Toast.LENGTH_LONG).show();
             }
         } catch (Exception ex) {
             Toast.makeText(this, "下载启动失败: " + ex.getMessage(), Toast.LENGTH_LONG).show();

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-WMOS v35.0.0 Super Device & AirDrop Cross-Platform Companion (stdlib-only).
+WMOS v36.0.0 Super Device & AirDrop Cross-Platform Companion (stdlib-only).
 
 Connects Windows PCs, macOS Macs, Linux desktops, and Android phones (Termux)
 directly to WMOS over LAN UDP :19996 + TCP :19997 for:
@@ -216,7 +216,7 @@ class SuperDeviceCompanion:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="WMOS v35.0.0 Super Device & AirDrop LAN Companion")
+    parser = argparse.ArgumentParser(description="WMOS v36.0.0 Super Device & AirDrop LAN Companion")
     parser.add_argument("--id", default=f"PEER-{os.getpid() % 9999:04d}")
     parser.add_argument("--name", default="Companion-Phone")
     parser.add_argument("--form", choices=["phone", "tablet", "desktop"], default="phone")
