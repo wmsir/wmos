@@ -27,7 +27,8 @@
 - **变更摘要**：
   - **Phase III 长期通用 OS 核心架构（6 路 Swarm 一次性零冲突集成）**：交付统一 4 KiB 页缓存 + 脏页写回 + 2 MiB 大页池；交付 IRQ 驱动多队列异步 I/O 与 EEVDF 大小核调度器；交付 `AF_UNIX SCM_RIGHTS` FD 传递、`memfd_create`、`inotify` 与 `seccomp-bpf` VM；交付 HTML5 DOM/CSS3 级联/盒布局/DisplayList/JS-DOM 现代 Web 引擎 v6；正式抽取 `#![forbid(unsafe_code)]` 跨架构共享 crate `wmos-core` 并由 `kernel/` 与 `kernel-aarch64/` 共同依赖；为原生 ARM64 内核交付 VMSAv8-64 4 级 MMU 页表（硬件 W^X）与 `EM_AARCH64` ELF64 / `SVC #0` EL0 用户态 ABI。
 - **验证结果**：
-  - 本地 `wmos-core` `cargo test` 全通 + `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**0 errors, 0 warnings**；`SH_CR_TOTAL=0`；GitHub Actions 7 阶段双架构 CI 正在运行。
+  - 本地 `wmos-core` `cargo test` 8/8 全通 + `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**0 errors, 0 warnings**；`SH_CR_TOTAL=0`。
+  - GitHub Actions 7 阶段双架构 CI Run [#50519112861](https://github.com/wmsir/wmos/actions/runs/50519112861)：**首推一次全绿通过（`success`）**（`wmos-core` 8/8 单测、`l3 selftest ok pagecache=ok asyncio_eevdf=ok abi_ext=ok webv6=ok wmos_core=ok`、`coretest ok arch=x86_64`、ARM64 `l3 selftest ok wmos_core=ok mmu=ok el0=ok` 与 `mmu`/`el0`/`coretest` 交互全通）；独立 5 屏真机视觉 QA：**`VERDICT: SHIP`**。
 
 ---
 
