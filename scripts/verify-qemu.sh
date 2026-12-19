@@ -1064,25 +1064,27 @@ def send_command(sock: socket.socket, text: str) -> None:
     time.sleep(0.07)
 
 def focus_terminal(sock: socket.socket, log_path: str) -> None:
+    def count_switches(text: str) -> tuple[int, int]:
+        lines = [ln for ln in text.splitlines() if "[wmos] window switch -> " in ln]
+        return len(lines), sum(1 for ln in lines if "Terminal" in ln)
+
     for _ in range(14):
         before_all = 0
         before_term = 0
         if os.path.exists(log_path):
             with open(log_path, "r", encoding="utf-8", errors="replace") as lf:
-                txt = lf.read()
-                before_all = txt.count("[wmos] window switch -> ")
-                before_term = txt.count("[wmos] window switch -> Terminal")
+                before_all, before_term = count_switches(lf.read())
         send_mon(sock, b"sendkey alt-tab")
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline:
             time.sleep(0.06)
             if os.path.exists(log_path):
                 with open(log_path, "r", encoding="utf-8", errors="replace") as lf:
-                    txt = lf.read()
-                    if txt.count("[wmos] window switch -> Terminal") > before_term:
+                    cur_all, cur_term = count_switches(lf.read())
+                    if cur_term > before_term:
                         time.sleep(0.15)
                         return
-                    if txt.count("[wmos] window switch -> ") > before_all:
+                    if cur_all > before_all:
                         break
     raise RuntimeError("focus_terminal: failed to focus Terminal via Alt+Tab")
 
