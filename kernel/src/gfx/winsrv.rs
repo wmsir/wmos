@@ -61,6 +61,7 @@ struct ClientWindow {
     focused: bool,
     frames_presented: u32,
     events: Vec<WinEvent>,
+    ime_queue: Vec<String>,
 }
 
 struct DragState {
@@ -174,6 +175,7 @@ pub fn open_window(owner_pid: u32, title: &str, w: usize, h: usize) -> Result<u3
         focused: true,
         frames_presented: 0,
         events: Vec::new(),
+        ime_queue: Vec::new(),
     });
     drop(g);
 
@@ -221,6 +223,36 @@ pub fn poll_event(win_id: u32) -> Option<WinEvent> {
         None
     } else {
         Some(win.events.remove(0))
+    }
+}
+
+/// Queues committed UTF-8 IME text (e.g. Chinese Pinyin) into the focused Ring-3 GUI window.
+#[allow(dead_code)]
+pub fn push_ime_text(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let mut g = Guard::acquire(&WINSRV);
+    let st = g.state_mut();
+    let Some(win) = st.windows.iter_mut().rev().find(|w| w.focused) else {
+        return false;
+    };
+    if win.ime_queue.len() >= 16 {
+        win.ime_queue.remove(0);
+    }
+    win.ime_queue.push(String::from(text));
+    true
+}
+
+/// Pops the next queued UTF-8 IME string for `win_id` (`SYS_WMOS_WIN_IME`).
+pub fn poll_ime_text(win_id: u32) -> Option<String> {
+    let mut g = Guard::acquire(&WINSRV);
+    let st = g.state_mut();
+    let win = st.windows.iter_mut().find(|w| w.id == win_id)?;
+    if win.ime_queue.is_empty() {
+        None
+    } else {
+        Some(win.ime_queue.remove(0))
     }
 }
 
@@ -294,17 +326,21 @@ pub fn render_all(fb: &mut Framebuffer, pal: ThemePalette, macos_style: bool) {
         };
         frame.draw_themed(fb, pal, macos_style);
 
-        // Draw dynamic client window title centered in the titlebar
+        // Draw dynamic client window title using anti-aliased TrueType vector font when loaded
         let max_title_w = frame_w.saturating_sub(84);
         let tw = font::text_width(&win.title).min(max_title_w);
         let tx = (win.x + frame_w.saturating_sub(tw) / 2).max(win.x + 74);
-        let ty = win.y + (TITLE_BAR_H.saturating_sub(8)) / 2;
+        let ty = win.y + (TITLE_BAR_H.saturating_sub(12)) / 2;
         let title_col = if win.focused {
             pal.text_primary
         } else {
             pal.text_muted
         };
-        fb.draw_str_clipped(tx, ty, max_title_w, &win.title, title_col, None);
+        if crate::gfx::ttf::info().is_some() {
+            crate::gfx::ttf::draw_str(fb, tx, ty, &win.title, 13, title_col, max_title_w);
+        } else {
+            fb.draw_str_clipped(tx, win.y + (TITLE_BAR_H.saturating_sub(8)) / 2, max_title_w, &win.title, title_col, None);
+        }
 
         // Blit Ring-3 client pixel buffer (0x00RRGGBB) directly into the client rectangle
         let cx = win.x + BORDER_W;

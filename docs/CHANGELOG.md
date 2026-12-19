@@ -18,6 +18,23 @@
 
 ---
 
+## [v38.0.0] - 2026-12-19
+
+- **变更类型**：`feat` / `gfx` / `sdk` / `pkg` / `security` / `ci` / `docs`
+- **改动文件**：
+  - 纯 Rust 零浮点 TrueType (`.ttf`) 矢量字体抗锯齿光栅化引擎：`kernel/src/gfx/ttf.rs`（新增）、`kernel/src/gfx/mod.rs`、`kernel/src/gfx/winsrv.rs`、`kernel/src/main.rs`
+  - 商用 Ring-3 GUI 组件库 SDK 与系统剪贴板/IME IPC：`user/sdk/include/wmos_ui.h`（新增）、`user/demos/ui_kit_demo.c`（新增）、`kernel/src/fs/mod.rs`、`kernel/src/arch/syscall.rs`
+  - Ed25519 签名 `.wapp` 商业应用包与内核级 TCC `syscall` 强制权限拦截：`kernel/src/pkg/wapp.rs`（新增）、`kernel/src/pkg/mod.rs`、`kernel/src/auth/keychain.rs`、`kernel/src/user/elf.rs`、`user/tcc_test.c`（新增）
+  - 新增 `font`/`wapp` 命令（总计 `181` 条命令，`sw_vers` `38.0.0` / `26M3800`）与全仓库 `v38.0.0` 同步、CI 与文档：`kernel/src/shell.rs`、`kernel/src/{installer,gfx/*,net/*}.rs`、`kernel-aarch64/src/main.rs`、`android/wmos-launcher/*`、`.github/workflows/build.yml`、`scripts/{build-images,verify-qemu}.sh`、`tools/*`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **纯 Rust 零浮点 TrueType (`.ttf`) 矢量字体引擎（`gfx/ttf.rs`）**：完整解析开源 `.ttf` 字体 `/disk/fonts/system.ttf`，采用 64 位整数二次 Bézier 曲线细分 + 4×4 超采样非零环绕抗锯齿扫描线光栅化，支持 `12px..=64px` 任意字号与 Ring-3 窗口标题矢量渲染（`font info`、`font render 32 WMOS`）。
+  - **商用 Ring-3 GUI 组件库 SDK（`wmos_ui.h`、`ui_kit_demo.c`、`syscall.rs`）**：新增 `SYS_WMOS_CLIPBOARD (514)` 与 `SYS_WMOS_WIN_IME (515)`，交付圆角卡片/按钮/滑块/进度条/标签栏/文本框/列表完整 C99 组件库，本机 TinyCC 一键编译运行通过。
+  - **Ed25519 签名 `.wapp` 应用包 + 内核 TCC 强制 `-EACCES` 拦截（`pkg/wapp.rs`、`keychain.rs`、`syscall.rs`、`tcc_test.c`）**：实现 `.wapp` 签名打包/验签/安装/沙箱运行全闭环，并在内核 `open`/`unlink`/`rename`/`win_open`/`clipboard` 热路径强制拦截未授权应用返回 `-EACCES (-13)`。
+- **验证结果**：
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；静态卫生检查 `SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、Python AST 全通过；待 GitHub Actions 7 阶段双架构 CI 与 4 屏视觉审计验收。
+
+---
+
 ## [v37.0.0] - 2026-12-19
 
 - **变更类型**：`feat` / `arch` / `mem` / `user` / `sched` / `security` / `ci` / `docs`

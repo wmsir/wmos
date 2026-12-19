@@ -97,7 +97,7 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         islandLp.gravity = Gravity.CENTER_HORIZONTAL;
         islandLp.bottomMargin = dp(16);
-        TextView islandTxt = label("WMOS v37.0.0  •  x86_64 + 原生 ARM64 / E2EE 云同步 / Wasm", 12, "#E2ECFF", true);
+        TextView islandTxt = label("WMOS v38.0.0  •  x86_64 + 原生 ARM64 / E2EE 云同步 / Wasm", 12, "#E2ECFF", true);
         island.addView(islandTxt);
         root.addView(island, islandLp);
 
@@ -372,7 +372,7 @@ public class MainActivity extends Activity {
             String fileName = isArm64 ? "wmos-aarch64-avf.tar.gz" : "wmos.img";
             DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
             DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
-            req.setTitle("WMOS v37.0.0 系统镜像 (" + fileName + ")");
+            req.setTitle("WMOS v38.0.0 系统镜像 (" + fileName + ")");
             req.setDescription(isArm64 ? "正在下载 WMOS 原生 ARM64 微内核镜像..." : "正在下载真实 WMOS x86_64 磁盘镜像...");
             req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
             req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "WMOS/" + fileName);

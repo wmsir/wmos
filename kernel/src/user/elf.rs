@@ -945,11 +945,12 @@ pub fn prepare_elf(bytes: &[u8], args: &[&str]) -> Result<PreparedElf, &'static 
     })
 }
 
-/// Validates, dynamically links, and executes an x86_64 `ET_EXEC`/`ET_DYN` ELF64 binary for `pid`/`ppid`.
+/// Validates, dynamically links, and executes an ELF64 binary for `pid`/`ppid` under TCC `app_id`.
 #[allow(clippy::too_many_arguments)]
-pub fn run_elf_for_pid(
+pub fn run_elf_for_app(
     pid: u32,
     ppid: u32,
+    app_id: &str,
     bytes: &[u8],
     args: &[&str],
     stdin: &[u8],
@@ -957,9 +958,10 @@ pub fn run_elf_for_pid(
     log_stdout: bool,
 ) -> Result<ExecOutput, &'static str> {
     let mut prepared = prepare_elf(bytes, args)?;
-    let (exit_code, stdout) = syscall::enter_user_mode_with_io_pid(
+    let (exit_code, stdout) = syscall::enter_user_mode_with_io_app(
         pid,
         ppid,
+        app_id,
         prepared.entry,
         prepared.user_rsp,
         &mut prepared.user_space,
@@ -974,6 +976,20 @@ pub fn run_elf_for_pid(
         serial_println!("[wmos] user elf exit={}", exit_code);
     }
     Ok(ExecOutput { exit_code, stdout })
+}
+
+/// Validates, dynamically links, and executes an x86_64 `ET_EXEC`/`ET_DYN` ELF64 binary for `pid`/`ppid`.
+#[allow(clippy::too_many_arguments)]
+pub fn run_elf_for_pid(
+    pid: u32,
+    ppid: u32,
+    bytes: &[u8],
+    args: &[&str],
+    stdin: &[u8],
+    policy: SandboxPolicy,
+    log_stdout: bool,
+) -> Result<ExecOutput, &'static str> {
+    run_elf_for_app(pid, ppid, "user_elf", bytes, args, stdin, policy, log_stdout)
 }
 
 /// Validates and executes an x86_64 ELF64 binary with `argv`, `stdin`, and `policy`.

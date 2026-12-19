@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` / 里程碑 `v37.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（已完成核心架构升级 Wave 1：**定时器硬抢占 Ring-3 并发调度器（保存/恢复 15 GPR + `CR3` + `FS_BASE` + 512B `FXSAVE`/`FXRSTOR` SSE 状态）、ELF64 动态链接器与 `.so` 共享库加载（`ET_DYN`/`PT_DYNAMIC`/`DT_NEEDED`/`GOT`/`PLT`）、硬件 `#PF` 按需分页（Demand Paging）与文件 `mmap(fd)`、CPU `NX`/`SMEP`/`W^X` 硬件防提权与 CSPRNG ASLR**，并涵盖 IEEE 802.11i WPA2-PSK / USB Bluetooth HCI、端到端零知识云同步、TCC + 系统钥匙串、WebAssembly 1.0 + Chrome `<canvas>` 2D、原生 Linux `ext4` 读写、`VirtIO-GPU` 2D、原生 ARM64 微内核、Ring-3 WindowServer 图形合成 IPC、POSIX `AF_UNIX`/`poll`/`epoll`/`clone`/`futex`、GB2312 一级 `3,785` 字全中文点阵字库 + 连续整句拼音 IME、全算法 WebPKI TLS 1.3 与物理 Windows PC 裸机实机安装，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`3,785` 字中文点阵字库与 `179` 条 Shell 命令）。
+**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` / 里程碑 `v38.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（已完成核心架构升级 Wave 1 + Wave 2：**纯 Rust 零浮点 TrueType (`.ttf`) 矢量字体抗锯齿光栅化引擎、商用 Ring-3 GUI 组件库 SDK (`<wmos_ui.h>`) 与系统剪贴板/IME IPC (`514`/`515`)、Ed25519 数字签名 `.wapp` 商业应用包规范、TCC 内核级 `syscall` 强制权限拦截（`-EACCES`）、定时器硬抢占 Ring-3 并发调度器、ELF64 `.so` 动态链接器、硬件 `#PF` 按需分页/文件 `mmap(fd)` 与 `NX`/`SMEP`/`W^X`/`ASLR`**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`3,785` 字中文点阵字库 + 真 `.ttf` 矢量字体引擎与 `181` 条 Shell 命令）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -933,6 +933,18 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - `cpu::init_hardening()`（及 AP 核 `init_ap_hardening()`）通过 CPUID 探测并开启 `IA32_EFER.NXE` 与 `CR4.SMEP`（输出 `[wmos] cpu harden nx=... smep=... wx=true aslr=true`）；`vmm.rs` 按 `PF_W`/`PF_X` 严格执行 W^X（代码页只读可执行，数据/栈/`mmap` 置 `NO_EXECUTE`），并新增 `protect_user_page`（`SYS_MPROTECT`）与 `unmap_user_page`（`SYS_MUNMAP`）；
   - `elf.rs` 与 `syscall.rs` 基于 CSPRNG 随机化 PIE 基址、`.so` 基址、栈偏移、`AT_RANDOM` 与 `mmap` 起始地址；
   - `SYS_MMAP` 全面支持文件映射 `mmap(fd, offset)`（`[wmos] mmap file ok`）与匿名大块懒分配（`UserVma`），用户态首次读写触发 CPU Vector 14 `#PF` 由 `syscall::try_handle_user_page_fault` 按需分配物理页并透明续跑；新增 `/disk/bin/vm_test.elf` 与 `vmtest` 命令（Shell 总计 `179` 条命令，`sw_vers` 升至 `37.0.0` / `26M3700`）。
+
+### 5.40 核心架构升级 Wave 2：纯 Rust TrueType (`.ttf`) 矢量字体、商用 UI 组件库 SDK、Ed25519 `.wapp` 签名应用包与 TCC 内核强拦截（`v38.0.0`）
+
+- **纯 Rust `#![no_std]` 零浮点 TrueType (`.ttf`) 矢量字体与 4×4 抗锯齿光栅化引擎（[gfx/ttf.rs](../kernel/src/gfx/ttf.rs), [gfx/winsrv.rs](../kernel/src/gfx/winsrv.rs)）**：
+  - 完整解析标准 `sfnt` 表（`head`/`maxp`/`hhea`/`hmtx`/`cmap` Format 4/12、`loca` short/long、`glyf` 简单与复合字形轮廓），纯 64 位整数定点细分二次 Bézier 曲线并通过 4×4 超采样非零环绕扫描线算法输出 17 级平滑抗锯齿 Alpha 字模（`12px..=64px` 任意字号 + 256 项缓存）；
+  - 镜像内嵌开源 TrueType 字体 `/disk/fonts/system.ttf`（`DejaVuSans.ttf`），开机自动加载（`[wmos] ttf ok file=/disk/fonts/system.ttf glyphs=... upem=...`）并直接用于 Ring-3 WindowServer 窗口标题矢量渲染；终端新增 `font [info|render <px> <text>]`。
+- **商用 Ring-3 GUI 组件库 SDK 与系统剪贴板/IME IPC（[user/sdk/include/wmos_ui.h](../user/sdk/include/wmos_ui.h), [user/demos/ui_kit_demo.c](../user/demos/ui_kit_demo.c), [arch/syscall.rs](../kernel/src/arch/syscall.rs), [gfx/winsrv.rs](../kernel/src/gfx/winsrv.rs)）**：
+  - 新增 `SYS_WMOS_CLIPBOARD (514)`（Ring-3 直接读写系统全局剪贴板，受 TCC `clipboard` 约束）与 `SYS_WMOS_WIN_IME (515)`（向聚焦 Ring-3 窗口投递中文拼音 IME UTF-8 上屏文本）；
+  - 随 `/disk/sdk/include/wmos_ui.h` 发布 Sequoia 风格 C99 组件库（圆角卡片、按钮、滑块、进度条、标签栏、文本输入框、列表与内置 5×7 文本绘制），预置 `/home/wmos/Code/ui_kit_demo.c` 支持本机 TinyCC 一键编译运行（`UI_KIT_PASS win_id=... widgets=6 clip=ok`）。
+- **Ed25519 数字签名 `.wapp` 商业应用包与内核级 TCC `syscall` 强制权限拦截（[pkg/wapp.rs](../kernel/src/pkg/wapp.rs), [auth/keychain.rs](../kernel/src/auth/keychain.rs), [arch/syscall.rs](../kernel/src/arch/syscall.rs), [user/tcc_test.c](../user/tcc_test.c)）**：
+  - 定义 `WMOSWAPP`（`WMOS-WAPP1`）签名应用包格式（80 字节头 + RFC 8032 Ed25519 签名 + UTF-8 清单声明 `id`/`name`/`version`/`runtime=elf|wasm`/`permissions` + ELF64/Wasm 载荷），终端新增 `wapp [pack|verify|install|run|list]`（安装时自动验签并向 `/disk/tcc.cfg` 注册应用能力策略，启动时二次验签并以 `app_id` 进入沙箱）；
+  - 将 `keychain::tcc_enforce(&rt.app_id, cap)` 强制织入内核 `SYS_OPEN`/`SYS_OPENAT`/`SYS_UNLINK`/`SYS_RENAME`/`SYS_WMOS_WIN_OPEN`/`SYS_WMOS_CLIPBOARD` 热路径，未授权即返回真实 POSIX **`-EACCES (-13)`** 并输出 `[wmos] tcc enforce DENY app=... cap=...`（Shell 命令总计增至 `181` 条，`sw_vers` 升至 `38.0.0` / `26M3800`）。
 
 ---
 

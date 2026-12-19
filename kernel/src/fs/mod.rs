@@ -806,6 +806,10 @@ int main(int argc, char **argv) {\n\
         ),
     );
     map.insert(
+        String::from("home/wmos/Code/ui_kit_demo.c"),
+        Vec::from(include_bytes!("../../../user/demos/ui_kit_demo.c").as_slice()),
+    );
+    map.insert(
         String::from("home/wmos/Code/fib.wasm"),
         Vec::from(crate::user::wasm::DEMO_WASM_BYTES),
     );

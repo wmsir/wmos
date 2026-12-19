@@ -20,7 +20,7 @@ jobs:
       - name: Install build and virtualization tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y xorriso mtools gdisk e2fsprogs qemu-utils qemu-system-x86 qemu-system-arm binutils-aarch64-linux-gnu ovmf build-essential openssl python3 ffmpeg libjpeg-turbo-progs
+          sudo apt-get install -y xorriso mtools gdisk e2fsprogs qemu-utils qemu-system-x86 qemu-system-arm binutils-aarch64-linux-gnu ovmf build-essential openssl python3 ffmpeg libjpeg-turbo-progs fonts-dejavu-core
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable

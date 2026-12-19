@@ -2625,13 +2625,13 @@ fn build_version_blocks(
     };
     let cfg = net::config();
     alloc::vec![
-        PageBlock::Heading(1, String::from("WMOS Chrome v37.0 (MiniHTML+CSS v2 + QuickJS ES2023 + Full WebPKI RSA/P-256 TLS 1.3)")),
+        PageBlock::Heading(1, String::from("WMOS Chrome v38.0 (MiniHTML+CSS v2 + QuickJS ES2023 + Full WebPKI RSA/P-256 TLS 1.3)")),
         PageBlock::Paragraph(String::from(i18n::tr(
             "Pure Rust #![no_std] Chrome-UI browser with CSS card styling, remote HTTP/HTTPS <img> fetching, interactive <form>/<input>/<button onclick> DOM bridge, HTTP/HTTPS POST, Downloads, RFC 8446 TLS 1.3 + WebPKI/Ed25519 CA, and Ring-3 QuickJS ES2023.",
             "纯 Rust #![no_std] Chrome 浏览器，原生支持 CSS 卡片排版、远程 HTTP/HTTPS 图片加载、交互式表单与 QuickJS 点击事件联动、HTTP/HTTPS POST、网页文件下载、RFC 8446 TLS 1.3 / Ed25519 根 CA 与 Ring-3 QuickJS ES2023。"
         ))),
         PageBlock::Code(format!(
-            "HTML Engine: WMOS MiniHTML+CSS v37.0 (Forms/POST/Remote IMG/QuickJS DOM)\n\
+            "HTML Engine: WMOS MiniHTML+CSS v38.0 (Forms/POST/Remote IMG/QuickJS DOM)\n\
              TLS Engine:  Native RFC 8446 TLS 1.3 (X25519, ChaCha20-Poly1305, AES-128-GCM, WebPKI RSA-2048/4096 + P-256 + Ed25519)\n\
              JS Engine:   {}\n\
              Display:     {}x{} ({})\n\

@@ -20,6 +20,7 @@ pub mod player;
 pub mod plugin;
 pub mod png;
 pub mod shortcuts;
+pub mod ttf;
 pub mod ui;
 pub mod vkb;
 pub mod wallpaper;

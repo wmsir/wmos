@@ -281,7 +281,7 @@ def run_http_server() -> None:
             elif req_path == "/fleet/signage.txt":
                 body = (
                     b"WMOS Smart Kiosk Display\n"
-                    b"Welcome to WMOS v37.0.0 Apple Unified Commercial OS (GB2312 IME + Browser v3 + 4-ch Audio Mixer)!\n"
+                    b"Welcome to WMOS v38.0.0 Apple Unified Commercial OS (GB2312 IME + Browser v3 + 4-ch Audio Mixer)!\n"
                     b"macOS Sequoia / iPadOS 18 Stage Manager / iOS 18 Dynamic Island + Zero-Trust online.\n"
                 )
                 hdr = (
@@ -299,7 +299,7 @@ def run_http_server() -> None:
                 ).encode("ascii")
                 resp = hdr + body
             elif req_path == "/sample.txt":
-                body = b"WMOS v37.0.0 Chrome Download Verified OK!\n"
+                body = b"WMOS v38.0.0 Chrome Download Verified OK!\n"
                 hdr = (
                     f"HTTP/1.0 200 OK\r\n"
                     f"Content-Type: text/plain\r\n"
@@ -307,7 +307,7 @@ def run_http_server() -> None:
                 ).encode("ascii")
                 resp = hdr + body
             elif req_path == "/gzip.html":
-                plain = b"<!doctype html><html><head><title>WMOS v37 GZIP OK</title></head><body><h1>RFC 1952 GZIP + Chunked Verified</h1><p>Compressed response decoded natively in Rust no_std.</p></body></html>"
+                plain = b"<!doctype html><html><head><title>WMOS v38 GZIP OK</title></head><body><h1>RFC 1952 GZIP + Chunked Verified</h1><p>Compressed response decoded natively in Rust no_std.</p></body></html>"
                 gz = gzip.compress(plain)
                 half = max(1, len(gz) // 2)
                 c1, c2 = gz[:half], gz[half:]
@@ -347,7 +347,7 @@ def run_http_server() -> None:
                 ).encode("ascii")
                 resp = hdr + body
             elif req_path == "/api/hello":
-                body = b'{"os":"WMOS v37.0.0","engine":"QuickJS-fetch"}'
+                body = b'{"os":"WMOS v38.0.0","engine":"QuickJS-fetch"}'
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
                     f"Content-Type: application/json\r\n"
@@ -357,7 +357,7 @@ def run_http_server() -> None:
                 resp = hdr + body
             elif req_path == "/fetch.html":
                 body = (
-                    b"<!doctype html><html><head><title>WMOS v37 Fetch Test</title></head><body>"
+                    b"<!doctype html><html><head><title>WMOS v38 Fetch Test</title></head><body>"
                     b"<h1>QuickJS Live fetch() Bridge</h1>"
                     b"<script>"
                     b"const info = fetch('/api/hello').json();"
@@ -374,7 +374,7 @@ def run_http_server() -> None:
                 resp = hdr + body
             elif req_path == "/canvas.html":
                 body = (
-                    b"<!doctype html><html><head><title>WMOS v37 Canvas2D</title></head><body>"
+                    b"<!doctype html><html><head><title>WMOS v38 Canvas2D</title></head><body>"
                     b"<h1>HTML Canvas 2D Engine</h1>"
                     b'<canvas id="c" width="200" height="100"></canvas>'
                     b"<script>"
@@ -419,8 +419,8 @@ def run_http_server() -> None:
                     resp = hdr + blob
             elif req_path == "/app.html":
                 body = (
-                    b"<!doctype html><html><head><title>WMOS v37 Web v3 App</title></head><body>"
-                    b"<h1>WMOS v37.0.0 Interactive Web Engine</h1>"
+                    b"<!doctype html><html><head><title>WMOS v38 Web v3 App</title></head><body>"
+                    b"<h1>WMOS v38.0.0 Interactive Web Engine</h1>"
                     b'<div style="background:#1e3a5f;color:#ffffff">Styled CSS Card Rendering OK</div>'
                     b'<img src="/logo.png">'
                     b'<form action="/submit" method="post">'
@@ -844,8 +844,8 @@ def run_https_server() -> None:
                 req_path = parts[1] if len(parts) >= 2 else "/"
                 if req_path == "/secure.html":
                     body = (
-                        b"<!doctype html><html><head><title>WMOS v37.0.0 Apple Unified Commercial HTTPS</title></head><body>"
-                        b"<h1>WMOS v37.0.0 Apple Unified Commercial &amp; Zero-Trust HTTPS (TLS 1.3)</h1>"
+                        b"<!doctype html><html><head><title>WMOS v38.0.0 Apple Unified Commercial HTTPS</title></head><body>"
+                        b"<h1>WMOS v38.0.0 Apple Unified Commercial &amp; Zero-Trust HTTPS (TLS 1.3)</h1>"
                         b"<p>Pure-Rust Ed25519 + WebPKI Root CA Chain, Signed OTA, QQ X25519/ChaCha20 E2EE, xHCI/HDA &amp; SMP.</p>"
                         b"<script>"
                         b"const vals = [2, 3, 4].map(n => n * n);"
@@ -860,7 +860,7 @@ def run_https_server() -> None:
                     )
                     ctype = "text/html; charset=utf-8"
                 else:
-                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"rsa":true,"p256":true,"media":"ffmpeg-universal","os":"WMOS v37.0.0"}\n'
+                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"rsa":true,"p256":true,"media":"ffmpeg-universal","os":"WMOS v38.0.0"}\n'
                     ctype = "application/json"
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
@@ -900,7 +900,7 @@ def run_https_alt_server(port: int, cert_path: str, key_path: str, tag: str, alg
                 first_line = data.split(b"\r\n", 1)[0].decode("utf-8", errors="replace").strip()
                 if first_line:
                     log_event(f"{tag} {first_line}")
-                body = f'{{"status":"ok","tls":"1.3","alg":"{alg}","os":"WMOS v37.0.0"}}\n'.encode("ascii")
+                body = f'{{"status":"ok","tls":"1.3","alg":"{alg}","os":"WMOS v38.0.0"}}\n'.encode("ascii")
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
                     f"Content-Type: application/json\r\n"
@@ -1537,10 +1537,10 @@ if os.path.exists(sock_path):
         # Chrome Web v2, Full WebPKI RSA-2048 & NIST P-256 TLS 1.3, Mission Control Spaces 1..4, Photos Gallery & USB Backup!
         send_and_wait(s, "usb info", "[wmos] usb info ok model=", timeout=10.0)
         send_and_wait(s, "usb cat USB_HELLO.TXT", "[wmos] fs cat usb/USB_HELLO.TXT ok", timeout=10.0)
-        send_and_wait(s, "write /usb/from_wmos.txt wmos-v37-usb-write-ok", "[wmos] fs usb write usb/from_wmos.txt ok", timeout=15.0)
+        send_and_wait(s, "write /usb/from_wmos.txt wmos-v38-usb-write-ok", "[wmos] fs usb write usb/from_wmos.txt ok", timeout=15.0)
         send_and_wait(s, "blktest usb", "[wmos] blktest usb ok", timeout=15.0)
         send_and_wait(s, "acpi", "[wmos] acpi status pm1a=", timeout=10.0)
-        send_and_wait(s, "remind add TestV37Persist", "[wmos] reminder add ok id=", timeout=10.0)
+        send_and_wait(s, "remind add TestV38Persist", "[wmos] reminder add ok id=", timeout=10.0)
         send_and_wait(s, "timer start 300", "[wmos] timer start secs=300", timeout=10.0)
         send_and_wait(s, "timer stop", "[wmos] timer stop", timeout=10.0)
 
@@ -1563,12 +1563,12 @@ if os.path.exists(sock_path):
         send_and_wait(s, "play gallery", "[wmos] player gallery open=true", timeout=10.0)
 
         send_and_wait(s, "chrome load http://10.0.2.2:18080/app.html", "[wmos] chrome img ok src=http://10.0.2.2:18080/logo.png", timeout=15.0)
-        send_and_wait(s, "chrome input msg HelloV37", "[wmos] cmd: chrome input msg HelloV37", timeout=10.0)
+        send_and_wait(s, "chrome input msg HelloV38", "[wmos] cmd: chrome input msg HelloV38", timeout=10.0)
         send_and_wait(s, "chrome click", "[wmos] chrome dom click ok", timeout=15.0)
         send_and_wait(s, "chrome submit", "[wmos] chrome form post ok url=http://10.0.2.2:18080/submit status=200", timeout=15.0)
         send_and_wait(s, "chrome download http://10.0.2.2:18080/sample.txt", "[wmos] chrome download ok file=sample.txt", timeout=15.0)
 
-        # v37.0.0 Phase A & v37.0.0 Phase B: Continuous Pinyin IME, GZIP+Chunked, Cookies, QuickJS fetch(), 4-ch Mixer,
+        # v38.0.0 Phase A & v38.0.0 Phase B: Continuous Pinyin IME, GZIP+Chunked, Cookies, QuickJS fetch(), 4-ch Mixer,
         # POSIX AF_UNIX/poll/epoll/clone/futex, Async Background Ring-3 Procs & Native Ring-3 WindowServer C99 GUI App!
         send_and_wait(s, "ime test woshizhongguoren", "[wmos] ime test query=woshizhongguoren matches=", timeout=10.0)
         send_and_wait(s, "chrome load http://10.0.2.2:18080/gzip.html", "[wmos] http gzip ok raw=", timeout=15.0)
@@ -1584,35 +1584,53 @@ if os.path.exists(sock_path):
         send_and_wait(s, "winsrv list", "[wmos] winsrv list count=1", timeout=10.0)
         send_and_wait(s, "winsrv close 1", "[wmos] winsrv close id=1", timeout=10.0)
 
-        # v37.0.0 Phase C: Real Linux ext4 Read/Write (/ext4/) + CPUID/ACPI Power Profile Management
+        # v38.0.0 Phase C: Real Linux ext4 Read/Write (/ext4/) + CPUID/ACPI Power Profile Management
         send_and_wait(s, "ext4 info", "[wmos] ext4 info ok label=WMOSEXT4", timeout=10.0)
         send_and_wait(s, "ext4 cat ext4_hello.txt", "[wmos] ext4 cat ok file=ext4_hello.txt", timeout=10.0)
-        send_and_wait(s, "write /ext4/from_wmos.txt wmos-v37-ext4-rw-ok", "[wmos] ext4 write ok path=/ext4/from_wmos.txt", timeout=15.0)
+        send_and_wait(s, "write /ext4/from_wmos.txt wmos-v38-ext4-rw-ok", "[wmos] ext4 write ok path=/ext4/from_wmos.txt", timeout=15.0)
         send_and_wait(s, "power status", "[wmos] power status profile=balanced", timeout=10.0)
         send_and_wait(s, "power perf", "[wmos] power profile=perf", timeout=10.0)
         send_and_wait(s, "power balanced", "[wmos] power profile=balanced", timeout=10.0)
 
-        # v37.0.0 Phase D: Wi-Fi WPA2-PSK, Bluetooth HCI/BLE, Keychain, TCC, WebAssembly 1.0 MVP, Chrome Canvas 2D & Zero-Knowledge Cloud Sync!
-        send_and_wait(s, "wifi connect WMOS-Lab MyStrongPass37", "[wmos] wifi profile ssid=WMOS-Lab", timeout=15.0)
-        send_and_wait(s, "keychain set github wmos ghp_secret37_vault", "[wmos] keychain set ok service=github account=wmos", timeout=10.0)
+        # v38.0.0 Phase D: Wi-Fi WPA2-PSK, Bluetooth HCI/BLE, Keychain, TCC, WebAssembly 1.0 MVP, Chrome Canvas 2D & Zero-Knowledge Cloud Sync!
+        send_and_wait(s, "wifi connect WMOS-Lab MyStrongPass38", "[wmos] wifi profile ssid=WMOS-Lab", timeout=15.0)
+        send_and_wait(s, "keychain set github wmos ghp_secret38_vault", "[wmos] keychain set ok service=github account=wmos", timeout=10.0)
         send_and_wait(s, "keychain get github wmos", "[wmos] keychain get ok service=github account=wmos", timeout=10.0)
         send_and_wait(s, "privacy revoke user_elf files", "[wmos] tcc set app=user_elf cap=files allow=false", timeout=10.0)
         send_and_wait(s, "privacy check user_elf files", "[wmos] tcc check app=user_elf cap=files allow=false", timeout=10.0)
         send_and_wait(s, "privacy grant user_elf files", "[wmos] tcc set app=user_elf cap=files allow=true", timeout=10.0)
         send_and_wait(s, "wasm run /home/wmos/Code/fib.wasm fib 12", "[wmos] wasm run ok fn=fib res=144", timeout=10.0)
         send_and_wait(s, "chrome load http://10.0.2.2:18080/canvas.html", "[wmos] chrome canvas ok w=200 h=100 ops=2", timeout=20.0)
-        send_and_wait(s, "write /home/wmos/Documents/cloud_secret.txt WMOS-E2EE-CLOUD-TOPSECRET-37", "[wmos] cmd: write /home/wmos/Documents/cloud_secret.txt", timeout=10.0)
-        send_and_wait(s, "cloud login http://10.0.2.2:18080 wmos SuperPass37", "[wmos] cloud login ok user=wmos", timeout=15.0)
+        send_and_wait(s, "write /home/wmos/Documents/cloud_secret.txt WMOS-E2EE-CLOUD-TOPSECRET-38", "[wmos] cmd: write /home/wmos/Documents/cloud_secret.txt", timeout=10.0)
+        send_and_wait(s, "cloud login http://10.0.2.2:18080 wmos SuperPass38", "[wmos] cloud login ok user=wmos", timeout=15.0)
         send_and_wait(s, "cloud push", "[wmos] cloud push ok user=wmos", timeout=20.0)
         send_and_wait(s, "rm /home/wmos/Documents/cloud_secret.txt", "[wmos] cmd: rm /home/wmos/Documents/cloud_secret.txt", timeout=10.0)
         send_and_wait(s, "cloud pull", "[wmos] cloud pull ok user=wmos", timeout=20.0)
         send_and_wait(s, "cat /home/wmos/Documents/cloud_secret.txt", "[wmos] fs cat home/wmos/Documents/cloud_secret.txt ok", timeout=10.0)
 
-        # v37.0.0 Core Architecture Wave 1: ELF64 Dynamic Linker (.so), Hardware #PF Demand Paging + File mmap, & Involuntary PIT Ring-3 Preemption!
+        # v38.0.0 Core Architecture Wave 1: ELF64 Dynamic Linker (.so), Hardware #PF Demand Paging + File mmap, & Involuntary PIT Ring-3 Preemption!
         send_and_wait(s, "ldd /disk/bin/dyn_demo.elf", "[wmos] ldd ok path=/disk/bin/dyn_demo.elf dyn=true needed=1", timeout=10.0)
         send_and_wait(s, "dyntest", "[wmos] user: DYN_SO_PASS lib=libwmos_math.so.1 add=42 mul=144 fib10=55", timeout=15.0)
         send_and_wait(s, "vmtest", "[wmos] vmtest ok exit=0", timeout=15.0)
         send_and_wait(s, "preempttest", "[wmos] preempttest ok tasks=2", timeout=25.0)
+
+        # v38.0.0 Core Architecture Wave 2: TrueType Vector Font (.ttf), Commercial UI Toolkit SDK, Kernel TCC Enforcement & Ed25519 Signed .wapp Bundles!
+        send_and_wait(s, "font info", "[wmos] font info ok glyphs=", timeout=10.0)
+        send_and_wait(s, "font render 32 WMOS", "[wmos] font render ok px=32", timeout=15.0)
+        send_and_wait(s, "cc /home/wmos/Code/ui_kit_demo.c -o /disk/bin/ui_kit_demo.elf", "[wmos] cc ok src=", timeout=20.0)
+        send_and_wait(s, "ui_kit_demo", "[wmos] user: UI_KIT_PASS win_id=", timeout=15.0)
+        send_and_wait(s, "winsrv clear", "[wmos] winsrv close_all count=", timeout=10.0)
+        send_and_wait(s, "privacy revoke user_elf files", "[wmos] tcc set app=user_elf cap=files allow=false", timeout=10.0)
+        send_and_wait(s, "exec /disk/bin/tcc_test.elf", "[wmos] user: TCC_TEST_DENIED errno=13", timeout=15.0)
+        send_and_wait(s, "privacy grant user_elf files", "[wmos] tcc set app=user_elf cap=files allow=true", timeout=10.0)
+        send_and_wait(s, "exec /disk/bin/tcc_test.elf", "[wmos] user: TCC_TEST_ALLOWED bytes=", timeout=15.0)
+        send_and_wait(s, "wapp pack fibapp FibStudio files /home/wmos/Code/fib.wasm /disk/apps/fibapp.wapp", "[wmos] wapp pack ok id=fibapp runtime=wasm", timeout=15.0)
+        send_and_wait(s, "wapp verify /disk/apps/fibapp.wapp", "[wmos] wapp verify ok id=fibapp", timeout=15.0)
+        send_and_wait(s, "wapp install /disk/apps/fibapp.wapp", "[wmos] wapp install ok id=fibapp", timeout=15.0)
+        send_and_wait(s, "wapp run fibapp fib 11", "[wmos] wapp run ok id=fibapp runtime=wasm res=89", timeout=15.0)
+        send_and_wait(s, "wapp pack secapp SecApp gui /disk/bin/tcc_test.elf /disk/apps/secapp.wapp", "[wmos] wapp pack ok id=secapp runtime=elf", timeout=15.0)
+        send_and_wait(s, "wapp install /disk/apps/secapp.wapp", "[wmos] wapp install ok id=secapp", timeout=15.0)
+        send_and_wait(s, "wapp run secapp", "[wmos] tcc enforce DENY app=secapp cap=files", timeout=15.0)
 
         # Open WMOS QQ on #world directly (Media Player stays unfocused for keyboard until clicked) and type a live WAN message!
         send_command(s, "qq open #world")
@@ -2149,6 +2167,20 @@ for uefi_marker in \
     "[wmos] r3 preempt batch ok tasks=2" \
     "[wmos] preempttest ok tasks=2" \
     "all_ok=true" \
+    "[wmos] ttf ok file=/disk/fonts/system.ttf" \
+    "[wmos] font info ok glyphs=" \
+    "[wmos] font render ok px=32" \
+    "[wmos] user: UI_KIT_PASS win_id=" \
+    "widgets=6 clip=ok" \
+    "[wmos] tcc enforce DENY app=user_elf cap=files" \
+    "[wmos] user: TCC_TEST_DENIED errno=13" \
+    "[wmos] user: TCC_TEST_ALLOWED bytes=" \
+    "[wmos] wapp pack ok id=fibapp runtime=wasm" \
+    "[wmos] wapp verify ok id=fibapp" \
+    "[wmos] wapp install ok id=fibapp" \
+    "[wmos] wapp run ok id=fibapp runtime=wasm res=89" \
+    "[wmos] wapp install ok id=secapp" \
+    "[wmos] tcc enforce DENY app=secapp cap=files" \
     "[wmos] kiosk ro=on" \
     "[wmos] fs write blocked (ro)" \
     "[wmos] kiosk mode=on"
@@ -2209,7 +2241,7 @@ for iot_marker in \
     "HTTPS_P256 GET /p256" \
     "HTTP GET /logo.png" \
     "HTTP GET /app.html" \
-    "HTTP_POST /submit msg=HelloV37" \
+    "HTTP_POST /submit msg=HelloV38" \
     "HTTP GET /sample.txt" \
     "HTTP GET /gzip.html" \
     "HTTP_LOGIN_SET_COOKIE" \
@@ -2246,8 +2278,8 @@ if ! echo "${mtype_users}" | grep -qF "alice:1001:1001:user:"; then
     exit 1
 fi
 mtype_rem="$(mtype -i dist/wmos-persist-test.img@@2M ::/reminders.cfg)"
-if ! echo "${mtype_rem}" | grep -qF "TestV37Persist"; then
-    echo "ERROR: Persisted reminders.cfg missing 'TestV37Persist'" >&2
+if ! echo "${mtype_rem}" | grep -qF "TestV38Persist"; then
+    echo "ERROR: Persisted reminders.cfg missing 'TestV38Persist'" >&2
     exit 1
 fi
 mtype_cookies="$(mtype -i dist/wmos-persist-test.img@@2M ::/cookies.cfg 2>/dev/null || mtype -i dist/wmos-persist-test.img@@2M ::/COOKIES.CFG)"
@@ -2258,19 +2290,19 @@ if ! echo "${mtype_cookies}" | grep -qF "wmos_sid|ok33"; then
 fi
 mtype_usb="$(mtype -i dist/usb-test.img ::/from_wmos.txt 2>/dev/null || mtype -i dist/usb-test.img ::/FROM_WMO.TXT)"
 echo "mtype usb ::/from_wmos.txt => ${mtype_usb}"
-if ! echo "${mtype_usb}" | grep -qF "wmos-v37-usb-write-ok"; then
+if ! echo "${mtype_usb}" | grep -qF "wmos-v38-usb-write-ok"; then
     echo "ERROR: USB Mass Storage FAT32 write verification failed for ::/from_wmos.txt" >&2
     exit 1
 fi
 mtype_bak="$(mtype -i dist/usb-test.img ::/wmos-backup.cfg 2>/dev/null || mtype -i dist/usb-test.img ::/WMOS-BAC.CFG)"
 echo "mtype usb ::/wmos-backup.cfg => ${mtype_bak}"
-if ! echo "${mtype_bak}" | grep -qF "VERSION=37.0.0" || ! echo "${mtype_bak}" | grep -qF "TestV37Persist"; then
+if ! echo "${mtype_bak}" | grep -qF "VERSION=38.0.0" || ! echo "${mtype_bak}" | grep -qF "TestV38Persist"; then
     echo "ERROR: USB Backup verification failed for ::/wmos-backup.cfg" >&2
     exit 1
 fi
 ext4_back="$(debugfs -R "cat /from_wmos.txt" dist/virtio-test.img 2>/dev/null || true)"
 echo "debugfs ext4 /from_wmos.txt => ${ext4_back}"
-if ! echo "${ext4_back}" | grep -qF "wmos-v37-ext4-rw-ok"; then
+if ! echo "${ext4_back}" | grep -qF "wmos-v38-ext4-rw-ok"; then
     echo "ERROR: Linux ext4 host read-back verification failed for /from_wmos.txt" >&2
     exit 1
 fi
@@ -2278,12 +2310,12 @@ if [[ ! -f "dist/cloud-vault.log" ]] || ! grep -qF "WMOS-CLOUD1:" "dist/cloud-va
     echo "ERROR: Zero-knowledge cloud vault missing WMOS-CLOUD1 ciphertext envelope" >&2
     exit 1
 fi
-if grep -qF "WMOS-E2EE-CLOUD-TOPSECRET-37" "dist/cloud-vault.log"; then
+if grep -qF "WMOS-E2EE-CLOUD-TOPSECRET-38" "dist/cloud-vault.log"; then
     echo "ERROR: Cloud E2EE plaintext leaked to server vault!" >&2
     exit 1
 fi
 mtype_kc="$(mtype -i dist/wmos-persist-test.img@@2M ::/keychain.enc 2>/dev/null || mtype -i dist/wmos-persist-test.img@@2M ::/KEYCHAIN.ENC)"
-if ! echo "${mtype_kc}" | grep -qF "WMOS-KC1:" || echo "${mtype_kc}" | grep -qF "ghp_secret37_vault"; then
+if ! echo "${mtype_kc}" | grep -qF "WMOS-KC1:" || echo "${mtype_kc}" | grep -qF "ghp_secret38_vault"; then
     echo "ERROR: Keychain encryption verification failed for ::/keychain.enc" >&2
     exit 1
 fi
@@ -2867,7 +2899,7 @@ if grep -qF "[wmos] PANIC" dist/qemu-pc-install.log || grep -qF "[wmos] EXCEPTIO
     exit 1
 fi
 for pc_marker in \
-    "[wmos] boot ok (v37.0.0)" \
+    "[wmos] boot ok (v38.0.0)" \
     "[wmos] usb hid ok kind=keyboard" \
     "[wmos] usb hid ok kind=mouse" \
     "[wmos] rtl8139 ok mac=" \
@@ -2982,7 +3014,7 @@ if grep -qF "[wmos] PANIC" dist/qemu-pc-installed-boot.log || grep -qF "[wmos] E
     exit 1
 fi
 for inst_marker in \
-    "[wmos] boot ok (v37.0.0)" \
+    "[wmos] boot ok (v38.0.0)" \
     "[wmos] ahci ok disks=0" \
     "[wmos] nvme ok" \
     "[wmos] disk fat32 ok" \
@@ -3046,13 +3078,13 @@ if grep -qF "[wmos-arm64] KERNEL PANIC" dist/qemu-aarch64.log; then
     exit 1
 fi
 for arm_marker in \
-    "[wmos-arm64] boot ok (v37.0.0)" \
+    "[wmos-arm64] boot ok (v38.0.0)" \
     "[wmos-arm64] el=1" \
     "[wmos-arm64] timer freq=" \
     "[wmos-arm64] virtio-mmio ok slots=" \
     "[wmos-arm64] sha256 self-test ok" \
     "[wmos-arm64] ready" \
-    "WMOS aarch64 v37.0.0" \
+    "WMOS aarch64 v38.0.0" \
     "[wmos-arm64] psci system_off ok"
 do
     if ! grep -qF "${arm_marker}" "dist/qemu-aarch64.log"; then

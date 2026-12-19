@@ -129,8 +129,9 @@ echo "Dynamic ELF check passed: dist/dyn_demo.elf -> DT_NEEDED libwmos_math.so"
 echo "Building Ring-3 VM & Hardware Preemption test binaries -> dist/vm_test.elf & dist/preempt_worker.elf"
 "${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/vm_test.c -o dist/vm_test.elf
 "${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/preempt_worker.c -o dist/preempt_worker.elf
-strip --strip-unneeded dist/vm_test.elf dist/preempt_worker.elf || true
-for v37bin in dist/libwmos_math.so dist/dyn_demo.elf dist/vm_test.elf dist/preempt_worker.elf; do
+"${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/tcc_test.c -o dist/tcc_test.elf
+strip --strip-unneeded dist/vm_test.elf dist/preempt_worker.elf dist/tcc_test.elf || true
+for v37bin in dist/libwmos_math.so dist/dyn_demo.elf dist/vm_test.elf dist/preempt_worker.elf dist/tcc_test.elf; do
     BAD_V37_INSNS="$(objdump -d --no-show-raw-insn "${v37bin}" \
         | awk -F'\t' 'NF>=2 { split($2, a, " "); print a[1] }' \
         | grep -vE '^(verr|verw)$' \
@@ -365,14 +366,14 @@ if command -v ffmpeg >/dev/null 2>&1; then
         -f lavfi -i "aevalsrc=0.32*sin(2*PI*261.63*t)+0.24*sin(2*PI*329.63*t)+0.20*sin(2*PI*392.00*t)+0.14*sin(2*PI*523.25*t):s=44100:d=2.2" \
         -i dist/media/_cover.jpg \
         -map 0:a -map 1:v -ac 2 -c:a libmp3lame -b:a 128k -c:v copy -id3v2_version 3 \
-        -metadata title="Sequoia Nocturne" -metadata artist="WMOS Studio" -metadata album="WMOS v37 Originals" -metadata date="2026" \
+        -metadata title="Sequoia Nocturne" -metadata artist="WMOS Studio" -metadata album="WMOS v38 Originals" -metadata date="2026" \
         -metadata:s:v title="Album cover" -metadata:s:v comment="Cover (front)" \
         dist/media/music.mp3
     rm -f dist/media/_cover.jpg
     ffmpeg -loglevel error -y \
         -f lavfi -i "aevalsrc=0.30*sin(2*PI*440.0*t)+0.25*sin(2*PI*554.37*t)+0.20*sin(2*PI*659.25*t):s=44100:d=1.6" \
         -ac 2 -c:a libmp3lame -b:a 128k -id3v2_version 3 \
-        -metadata title="Aurora Pulse" -metadata artist="WMOS Synth" -metadata album="WMOS v37 Originals" -metadata date="2026" \
+        -metadata title="Aurora Pulse" -metadata artist="WMOS Synth" -metadata album="WMOS v38 Originals" -metadata date="2026" \
         dist/media/aurora_chill.mp3
     ffmpeg -loglevel error -y -f lavfi -i sine=frequency=523:duration=0.6:sample_rate=48000 \
         -ac 2 -c:a libopus -b:a 64k dist/media/tone.ogg
@@ -408,9 +409,32 @@ else
     echo "WARNING: ffmpeg not installed; skipping sample media generation" >&2
 fi
 
+# Locate an open-source TrueType (.ttf) system vector font for WMOS TrueType engine (/disk/fonts/system.ttf)
+SYS_TTF=""
+for cand in \
+    /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf \
+    /usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf \
+    /usr/share/fonts/truetype/freefont/FreeSans.ttf \
+    /usr/share/fonts/TTF/DejaVuSans.ttf; do
+    if [[ -f "${cand}" ]]; then
+        SYS_TTF="${cand}"
+        break
+    fi
+done
+if [[ -z "${SYS_TTF}" ]]; then
+    SYS_TTF="$(find /usr/share/fonts -name '*.ttf' 2>/dev/null | head -n 1 || true)"
+fi
+if [[ -n "${SYS_TTF}" ]]; then
+    cp "${SYS_TTF}" dist/system.ttf
+    echo "Bundled TrueType vector font: ${SYS_TTF} -> dist/system.ttf ($(du -h dist/system.ttf | awk '{print $1}'))"
+else
+    echo "ERROR: No TrueType .ttf font found on host for dist/system.ttf" >&2
+    exit 1
+fi
+
 # Build hybrid BIOS + UEFI ISO (dist/wmos.iso)
 rm -rf iso_root
-mkdir -p iso_root/boot/limine iso_root/EFI/BOOT iso_root/bin iso_root/lib iso_root/plugins iso_root/sdk/include
+mkdir -p iso_root/boot/limine iso_root/EFI/BOOT iso_root/bin iso_root/lib iso_root/fonts iso_root/plugins iso_root/sdk/include
 
 cp "${KERNEL_BIN}" iso_root/boot/wmos-kernel
 cp boot/limine.conf iso_root/boot/limine/limine.conf
@@ -423,7 +447,9 @@ cp dist/ipc_test.elf iso_root/bin/ipc_test.elf
 cp dist/dyn_demo.elf iso_root/bin/dyn_demo.elf
 cp dist/vm_test.elf iso_root/bin/vm_test.elf
 cp dist/preempt_worker.elf iso_root/bin/preempt_worker.elf
+cp dist/tcc_test.elf iso_root/bin/tcc_test.elf
 cp dist/libwmos_math.so iso_root/lib/libwmos_math.so
+cp dist/system.ttf iso_root/fonts/system.ttf
 cp dist/h264dec.elf iso_root/bin/h264dec.elf
 cp dist/mp3dec.elf iso_root/bin/mp3dec.elf
 cp dist/tcc.elf iso_root/bin/tcc.elf
@@ -450,7 +476,7 @@ sgdisk dist/wmos.img \
 ./limine/limine bios-install dist/wmos.img 1
 
 mformat -i dist/wmos.img@@2M -T 122880 -F ::
-mmd -i dist/wmos.img@@2M ::/EFI ::/EFI/BOOT ::/boot ::/boot/limine ::/bin ::/lib ::/plugins ::/Media ::/sdk ::/sdk/include
+mmd -i dist/wmos.img@@2M ::/EFI ::/EFI/BOOT ::/boot ::/boot/limine ::/bin ::/lib ::/fonts ::/apps ::/plugins ::/Media ::/sdk ::/sdk/include
 mcopy -i dist/wmos.img@@2M "${KERNEL_BIN}" ::/boot/wmos-kernel
 mcopy -i dist/wmos.img@@2M boot/limine.conf ::/boot/limine/limine.conf
 mcopy -i dist/wmos.img@@2M limine/limine-bios.sys ::/boot/limine/
@@ -462,7 +488,9 @@ mcopy -i dist/wmos.img@@2M dist/ipc_test.elf ::/bin/ipc_test.elf
 mcopy -i dist/wmos.img@@2M dist/dyn_demo.elf ::/bin/dyn_demo.elf
 mcopy -i dist/wmos.img@@2M dist/vm_test.elf ::/bin/vm_test.elf
 mcopy -i dist/wmos.img@@2M dist/preempt_worker.elf ::/bin/preempt_worker.elf
+mcopy -i dist/wmos.img@@2M dist/tcc_test.elf ::/bin/tcc_test.elf
 mcopy -i dist/wmos.img@@2M dist/libwmos_math.so ::/lib/libwmos_math.so
+mcopy -i dist/wmos.img@@2M dist/system.ttf ::/fonts/system.ttf
 mcopy -i dist/wmos.img@@2M dist/h264dec.elf ::/bin/h264dec.elf
 mcopy -i dist/wmos.img@@2M dist/mp3dec.elf ::/bin/mp3dec.elf
 mcopy -i dist/wmos.img@@2M dist/tcc.elf ::/bin/tcc.elf

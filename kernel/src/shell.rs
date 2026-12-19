@@ -38,7 +38,7 @@ const MAX_INPUT_LEN: usize = 256;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 179] = [
+const COMMANDS: [&str; 181] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "calendar", "remind", "timer", "acpi",
     "power", "usb", "ext4", "gpu", "space", "backup", "sleep", "true", "false", "seq", "expr",
@@ -46,7 +46,7 @@ const COMMANDS: [&str; 179] = [
     "head", "tail", "wc", "grep", "find", "diff", "sort", "uniq", "tee", "hexdump", "xxd", "tree",
     "stat", "sha256", "df", "env", "export", "unset", "alias", "unalias", "history", "pbcopy",
     "pbpaste", "open", "exec", "spawn", "jobs", "wait", "kill", "proctest", "ipctest", "winsrv",
-    "wasm", "ldd", "dyntest", "vmtest", "preempttest", "lspci", "lsusb", "wifi", "bt",
+    "wasm", "ldd", "dyntest", "vmtest", "preempttest", "font", "wapp", "lspci", "lsusb", "wifi", "bt",
     "audio", "play", "media", "mediainfo", "codec", "mp3", "music", "cc", "gcc", "tcc", "make",
     "run", "lscpu", "smp", "sched", "ps", "top", "wdt", "disks", "lsblk", "blktest", "hwcheck",
     "install", "ifconfig", "ip", "ping", "telnet", "nslookup", "dns", "udp", "dhcp", "ipset",
@@ -169,7 +169,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v37.0.0 Apple Unified Commercial OS: Video Stream + C99 Make + WebPKI + Super Device)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v38.0.0 Apple Unified Commercial OS: Video Stream + C99 Make + WebPKI + Super Device)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1558,13 +1558,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 37.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 38.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("37.0.0"), color::TERM_GREEN));
+                    out.push((String::from("38.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1575,8 +1575,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 37.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M3700"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 38.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M3800"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1715,6 +1715,8 @@ impl TerminalState {
                     "dyntest" => "dyntest - run dynamically linked PIE /disk/bin/dyn_demo.elf against /disk/lib/libwmos_math.so",
                     "vmtest" => "vmtest - run Ring-3 hardware #PF demand paging, file mmap(fd), mprotect W^X & ASLR test",
                     "preempttest" => "preempttest - launch 2 CPU-bound Ring-3 workers under involuntary 20ms PIT hardware preemption",
+                    "font" => "font [info|render <px> <text>] - inspect TrueType (.ttf) vector font engine & anti-aliased rasterizer",
+                    "wapp" => "wapp [pack <id> <name> <perms> <bin> <out.wapp>|verify <file>|install <file>|run <id> [args]|list] - signed .wapp bundles",
                     "mediainfo" | "ffprobe" => "mediainfo <path> - probe container, video/audio codec, resolution, fps & duration",
                     "codec" => "codec [list|install <id>|install-file <elf> <id>|pull <url> <id>|rm <id>] - manage Ring-3 codec plugins",
                     _ => "POSIX + macOS + Rust no_std microkernel shell; supports |, >, >>, ;, &&, $VAR, ~",
@@ -1729,7 +1731,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v37.0.0 x86_64 (Video Stream + C99 Make + WebPKI + Super Device)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v38.0.0 x86_64 (Video Stream + C99 Make + WebPKI + Super Device)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -2200,7 +2202,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v37.0.0 | Arch: x86_64 SMP (Chunked Video Stream + Multi-File C99 Make + WebPKI RSA/P-256 + Apple Unified)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v38.0.0 | Arch: x86_64 SMP (Chunked Video Stream + Multi-File C99 Make + WebPKI RSA/P-256 + Apple Unified)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2342,7 +2344,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v37.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v38.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2406,7 +2408,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v37.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v38.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -5599,7 +5601,7 @@ impl TerminalState {
                             .unwrap_or_else(|| String::from(default_dst));
                         let host = self.env.get("HOST").map(|s| s.as_str()).unwrap_or("wmos-mac");
                         let mut body = format!(
-                            "# WMOS v37.0.0 System Backup\nVERSION=37.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
+                            "# WMOS v38.0.0 System Backup\nVERSION=38.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
                             host,
                             i18n::current().code(),
                             self.active_theme.name()
@@ -6425,6 +6427,139 @@ impl TerminalState {
                     }
                 }
             }
+            "font" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("info");
+                if sub == "render" && args.len() >= 3 {
+                    let px = args[1].parse::<u16>().unwrap_or(24).clamp(12, 64);
+                    let text = args[2..].join(" ");
+                    match crate::gfx::ttf::render_metrics(&text, px) {
+                        Some((w, h, cov, aa)) => {
+                            out.push((
+                                format!("TTF Vector Render '{}'@{}px -> {}x{}px lit={} aa_edges={}", text, px, w, h, cov, aa),
+                                color::TERM_GREEN,
+                            ));
+                            crate::serial_println!(
+                                "[wmos] font render ok px={} w={} h={} lit={} aa={}",
+                                px, w, h, cov, aa
+                            );
+                        }
+                        None => {
+                            out.push((String::from("font: TrueType font (/disk/fonts/system.ttf) not loaded"), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                } else {
+                    match crate::gfx::ttf::info() {
+                        Some(fi) => {
+                            out.push((
+                                format!(
+                                    "TrueType Vector Engine: /{} ({} glyphs, upem={}, asc={}, desc={}, {} KiB, cached={})",
+                                    fi.path, fi.num_glyphs, fi.units_per_em, fi.ascent, fi.descent, fi.bytes / 1024, fi.cached_glyphs
+                                ),
+                                color::TERM_CYAN,
+                            ));
+                            crate::serial_println!(
+                                "[wmos] font info ok glyphs={} upem={} cached={}",
+                                fi.num_glyphs, fi.units_per_em, fi.cached_glyphs
+                            );
+                        }
+                        None => {
+                            out.push((String::from("TrueType Vector Engine: no .ttf loaded (expected /disk/fonts/system.ttf)"), color::TERM_AMBER));
+                        }
+                    }
+                }
+            }
+            "wapp" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("list");
+                match sub {
+                    "pack" if args.len() >= 6 => {
+                        let id = &args[1];
+                        let name = &args[2];
+                        let perms = &args[3];
+                        let src_abs = self.resolve_path(&args[4]);
+                        let dst_abs = self.resolve_path(&args[5]);
+                        let src_fs = self.to_fs_path(&src_abs);
+                        let dst_fs = self.to_fs_path(&dst_abs);
+                        match crate::pkg::wapp::pack(id, name, perms, src_fs, dst_fs) {
+                            Ok(meta) => {
+                                out.push((
+                                    format!("Packed signed .wapp -> {} (id={} runtime={} sig={}...)", dst_abs, meta.id, meta.runtime, meta.sig_prefix),
+                                    color::TERM_GREEN,
+                                ));
+                            }
+                            Err(e) => {
+                                out.push((format!("wapp pack error: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "verify" if args.len() >= 2 => {
+                        let abs = self.resolve_path(&args[1]);
+                        let fs_p = self.to_fs_path(&abs);
+                        let Some(raw) = fs::read(fs_p) else {
+                            out.push((format!("wapp: file not found: {}", abs), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        };
+                        match crate::pkg::wapp::verify_bytes(&raw) {
+                            Ok((meta, _)) => {
+                                out.push((
+                                    format!("WAPP VERIFIED [Ed25519 OK]: id={} name={} v{} runtime={} perms=[{}] sig={}...", meta.id, meta.name, meta.version, meta.runtime, meta.permissions.join(","), meta.sig_prefix),
+                                    color::TERM_GREEN,
+                                ));
+                            }
+                            Err(e) => {
+                                out.push((format!("WAPP REJECTED: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "install" if args.len() >= 2 => {
+                        let abs = self.resolve_path(&args[1]);
+                        let fs_p = self.to_fs_path(&abs);
+                        match crate::pkg::wapp::install(fs_p) {
+                            Ok(meta) => {
+                                out.push((
+                                    format!("Installed /disk/apps/{}.wapp (Ed25519 verified, TCC registered: {})", meta.id, meta.permissions.join(",")),
+                                    color::TERM_GREEN,
+                                ));
+                            }
+                            Err(e) => {
+                                out.push((format!("wapp install error: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "run" if args.len() >= 2 => {
+                        let target = &args[1];
+                        let run_args: Vec<&str> = args.iter().skip(2).map(|s| s.as_str()).collect();
+                        match crate::pkg::wapp::run(target, &run_args) {
+                            Ok((code, stdout)) => {
+                                for line in stdout.lines().take(12) {
+                                    out.push((String::from(line), if code == 0 { color::TERM_GREEN } else { color::TERM_AMBER }));
+                                }
+                                out.push((format!("wapp run '{}' exit={}", target, code), color::TERM_CYAN));
+                            }
+                            Err(e) => {
+                                out.push((format!("wapp run error: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    _ => {
+                        let apps = crate::pkg::wapp::list_installed();
+                        out.push((format!("Installed Signed .wapp Bundles (/disk/apps/, {} total):", apps.len()), color::TERM_CYAN));
+                        for a in &apps {
+                            out.push((
+                                format!("  {:<12} {:<16} [{}] perms={} sig={}...", a.id, a.name, a.runtime, a.permissions.join(","), a.sig_prefix),
+                                color::TEXT_PRIMARY,
+                            ));
+                        }
+                        if apps.is_empty() {
+                            out.push((String::from("  (none installed — use 'wapp pack' / 'wapp install')"), color::TEXT_MUTED));
+                        }
+                    }
+                }
+            }
             "chrome" | "google-chrome" => {
                 if args.is_empty() {
                     out.push((String::from("Launching WMOS Chrome (chrome://newtab)"), color::TERM_GREEN));
@@ -7226,7 +7361,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v37.0.0 - Apple Unified Commercial OS (Video Stream + C99 Make + WebPKI + Super Device)"), color::TERM_CYAN));
+                out.push((String::from("wmos v38.0.0 - Apple Unified Commercial OS (Video Stream + C99 Make + WebPKI + Super Device)"), color::TERM_CYAN));
                 out.push((String::from("Continuous Video Streaming | Multi-File C99 Make | RSA/P-256 TLS 1.3 | Mission Control | Android Super Device APK"), color::TEXT_MUTED));
             }
             "reboot" => {

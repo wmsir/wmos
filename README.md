@@ -1,6 +1,6 @@
-# WMOS (`v37.0.0`) — Apple Unified Commercial OS (Preemptive Ring-3 + ELF64 `.so` Dynamic Linker + `#PF` Demand Paging + SMEP/W^X/ASLR + Dual-Arch)
+# WMOS (`v38.0.0`) — Apple Unified Commercial OS (TrueType Vector Font + UI Toolkit SDK + Signed `.wapp` + Kernel TCC Gate + Preemptive Ring-3 + ELF64 `.so`)
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（支持 **定时器硬抢占 Ring-3 并发多进程调度（`CR3` + `FXSAVE`/`FXRSTOR` SSE 隔离）、原生 ELF64 动态链接器与 `.so` 共享库（`DT_NEEDED`/`GOT`/`PLT`）、硬件 `#PF` 按需分页与文件 `mmap(fd)`、`NX`/`SMEP`/`W^X` 与 CSPRNG ASLR、IEEE 802.11i WPA2-PSK / USB 蓝牙 HCI、端到端零知识加密云同步、TCC + ChaCha20-Poly1305 系统钥匙串、纯 Rust WebAssembly 1.0 + Chrome `<canvas>` 2D、原生 Linux `ext4` 读写、`VirtIO-GPU` 2D、原生 ARM64 微内核与安卓 `WMOS-Launcher.apk v37.0.0` 双架构一键切换、Ring-3 WindowServer 图形合成 IPC、POSIX `AF_UNIX`/`poll`/`epoll`/`clone`/`futex`、GB2312 一级 `3,785` 字全中文点阵字库 + 连续整句拼音 IME、Chrome v3、全算法 WebPKI TLS 1.3 与物理 Windows PC 裸机实机安装**），提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`3,785` 字中文点阵字库与 `179` 条 Shell 命令。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（支持 **纯 Rust 零浮点 TrueType (`.ttf`) 矢量字体抗锯齿引擎、商用 Ring-3 GUI 组件库 SDK (`<wmos_ui.h>`) + 剪贴板/IME IPC、Ed25519 数字签名 `.wapp` 应用包、内核级 TCC `syscall` `-EACCES` 强制拦截、定时器硬抢占 Ring-3 并发多进程调度、原生 ELF64 `.so` 动态链接器、硬件 `#PF` 按需分页与文件 `mmap(fd)`、`NX`/`SMEP`/`W^X`/`ASLR`、IEEE 802.11i WPA2-PSK / USB 蓝牙 HCI、端到端零知识云同步、WebAssembly 1.0 + Chrome `<canvas>` 2D、原生 Linux `ext4` 读写、`VirtIO-GPU` 2D、原生 ARM64 微内核、GB2312 一级 `3,785` 字全中文点阵字库 + 连续整句拼音 IME、全算法 WebPKI TLS 1.3 与物理 Windows PC 裸机实机安装**），提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、真 `.ttf` 矢量字体 + `3,785` 字中文字库与 `181` 条 Shell 命令。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -22,9 +22,13 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v37.0.0`）
+## 核心特性（`v38.0.0`）
 
-- **核心架构升级 Wave 1：硬件硬抢占 Ring-3 并发调度、ELF64 `.so` 动态链接器、`#PF` 按需分页/文件 `mmap` 与 `NX`/`SMEP`/`W^X`/`ASLR`（`v37.0.0` 新增）**：
+- **核心架构升级 Wave 2：TrueType (`.ttf`) 矢量字体、商用 UI 组件库 SDK、Ed25519 `.wapp` 签名包与内核 TCC 强拦截（`v38.0.0` 新增）**：
+  - **纯 Rust 零浮点 TrueType (`.ttf`) 矢量字体与 4×4 抗锯齿引擎（`gfx/ttf.rs`、`font` CLI）**：解析 `/disk/fonts/system.ttf` 真矢量轮廓与二次 Bézier 曲线，支持 `12px..=64px` 任意字号 17 级抗锯齿渲染并直驱 Ring-3 窗口标题。
+  - **商用 Ring-3 GUI 组件库 SDK（`user/sdk/include/wmos_ui.h`、`SYS_WMOS_CLIPBOARD 514`、`SYS_WMOS_WIN_IME 515`）**：提供圆角卡片、按钮、滑块、进度条、标签栏、文本框、列表与系统剪贴板/中文 IME 联动，预置 `/home/wmos/Code/ui_kit_demo.c` 本机一键编译开窗。
+  - **Ed25519 数字签名 `.wapp` 商业应用包与内核 TCC 强拦截（`pkg/wapp.rs`、`auth/keychain.rs`、`arch/syscall.rs`、`wapp` CLI）**：实现 `.wapp` 打包/Ed25519 验签/安装/沙箱运行闭环，未获授权的 Ring-3 应用访问用户文件/剪贴板/窗口由内核 `syscall` 直接拦截返回 `-EACCES (-13)`。
+- **核心架构升级 Wave 1：硬件硬抢占 Ring-3 并发调度、ELF64 `.so` 动态链接器、`#PF` 按需分页/文件 `mmap` 与 `NX`/`SMEP`/`W^X`/`ASLR`（`v37.0.0`）**：
   - **定时器硬抢占 Ring-3 多进程并发调度器（`user/r3sched.rs`、`arch/idt.rs`、`preempttest`）**：PIT IRQ0 20 ms 时间片非自愿硬抢占切换独立 `CR3` 进程并完整保存/恢复 15 GPR、`IA32_FS_BASE` 与 512B `FXSAVE`/`FXRSTOR` SSE/x87 上下文（双纯计算 SSE2 进程并发零污染实测通过）。
   - **原生 ELF64 动态链接器与 `.so` 共享库生态（`user/elf.rs`、`/disk/lib/libwmos_math.so`、`ldd`/`dyntest`）**：支持 `ET_DYN` PIE 与共享对象 `DT_NEEDED`、`DT_HASH`/`DT_GNU_HASH`、`R_X86_64_RELATIVE`/`GLOB_DAT`/`JUMP_SLOT`/`64`/`COPY` 动态符号解析与 GOT/PLT 重定位。
   - **硬件 `#PF` 按需分页、文件 `mmap(fd)` 与 `NX`/`SMEP`/`W^X`/`ASLR`（`arch/cpu.rs`、`mem/vmm.rs`、`arch/syscall.rs`、`vmtest`）**：BSP 与全 AP 核开启 `EFER.NXE` 与 `CR4.SMEP`，严格实施 W^X 与 CSPRNG ASLR；支持大块匿名 `mmap` 真 `#PF` 懒分页、`mprotect`/`munmap` 与文件映射 `mmap(fd)`。

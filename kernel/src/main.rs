@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v37.0.0)");
+    serial_println!("[wmos] boot ok (v38.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -273,6 +273,7 @@ pub extern "C" fn kmain() -> ! {
             fat_files,
             drivers::block::active_bus_name()
         );
+        let _ = gfx::ttf::init_from_disk();
     } else {
         serial_println!("[wmos] disk fat32 skipped");
     }

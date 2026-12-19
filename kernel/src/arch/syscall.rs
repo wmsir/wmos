@@ -112,6 +112,8 @@ const SYS_WMOS_WIN_OPEN: u64 = 510;
 const SYS_WMOS_WIN_PRESENT: u64 = 511;
 const SYS_WMOS_WIN_POLL: u64 = 512;
 const SYS_WMOS_WIN_CLOSE: u64 = 513;
+const SYS_WMOS_CLIPBOARD: u64 = 514;
+const SYS_WMOS_WIN_IME: u64 = 515;
 
 const AF_UNIX: u64 = 1;
 const POLLIN: u16 = 0x0001;
@@ -283,6 +285,7 @@ struct EpollEntry {
 pub(crate) struct UserRuntime {
     pub pid: u32,
     pub ppid: u32,
+    pub app_id: String,
     pub active_tid: u32,
     pub next_tid: u32,
     pub in_thread: bool,
@@ -326,6 +329,7 @@ impl UserRuntime {
         Self {
             pid,
             ppid,
+            app_id: String::from("user_elf"),
             active_tid: pid,
             next_tid: pid.saturating_add(1),
             in_thread: false,
@@ -1176,6 +1180,31 @@ fn resolve_user_path(raw: &str) -> Option<String> {
     Some(segs.join("/"))
 }
 
+fn check_tcc_file_access(app_id: &str, norm: &str) -> bool {
+    let is_system_rt = norm.starts_with("disk/lib/")
+        || norm.starts_with("disk/sdk/")
+        || norm.starts_with("disk/bin/")
+        || norm.starts_with("disk/plugins/")
+        || norm.starts_with("disk/fonts/")
+        || norm.starts_with("disk/apps/")
+        || norm.starts_with("etc/")
+        || norm.starts_with("dev/");
+    if is_system_rt {
+        return true;
+    }
+    if norm.starts_with("usb/") && !crate::auth::keychain::tcc_enforce(app_id, "usb") {
+        return false;
+    }
+    if norm.starts_with("home/")
+        || norm.starts_with("disk/")
+        || norm.starts_with("ext4/")
+        || norm.starts_with("usb/")
+    {
+        return crate::auth::keychain::tcc_enforce(app_id, "files");
+    }
+    true
+}
+
 fn handle_sys_open_path(rt: &mut UserRuntime, path_ptr: u64, flags: u64, allow_write: bool) -> i64 {
     let Some(raw_path) = read_user_cstr(path_ptr, 256) else {
         return EFAULT;
@@ -1197,6 +1226,9 @@ fn handle_sys_open_path(rt: &mut UserRuntime, path_ptr: u64, flags: u64, allow_w
         };
         if norm.is_empty() {
             return EINVAL;
+        }
+        if !check_tcc_file_access(&rt.app_id, &norm) {
+            return EACCES;
         }
         let initial = if (flags & O_TRUNC) != 0 {
             if !has_creat && fs::file_size(&norm).is_none() {
@@ -1223,6 +1255,9 @@ fn handle_sys_open_path(rt: &mut UserRuntime, path_ptr: u64, flags: u64, allow_w
         };
         if norm.is_empty() {
             return ENOENT;
+        }
+        if !check_tcc_file_access(&rt.app_id, &norm) {
+            return EACCES;
         }
         let Some(data) = fs::read(&norm) else {
             return ENOENT;
@@ -1308,7 +1343,7 @@ fn handle_sys_access_path(path_ptr: u64) -> i64 {
     }
 }
 
-fn handle_sys_unlink_path(path_ptr: u64, allow_write: bool) -> i64 {
+fn handle_sys_unlink_path(app_id: &str, path_ptr: u64, allow_write: bool) -> i64 {
     if !allow_write {
         return EACCES;
     }
@@ -1321,13 +1356,16 @@ fn handle_sys_unlink_path(path_ptr: u64, allow_write: bool) -> i64 {
     if norm.is_empty() {
         return EINVAL;
     }
+    if !check_tcc_file_access(app_id, &norm) {
+        return EACCES;
+    }
     match fs::remove(&norm) {
         Ok(()) => 0,
         Err(_) => ENOENT,
     }
 }
 
-fn handle_sys_rename_path(old_ptr: u64, new_ptr: u64, allow_write: bool) -> i64 {
+fn handle_sys_rename_path(app_id: &str, old_ptr: u64, new_ptr: u64, allow_write: bool) -> i64 {
     if !allow_write {
         return EACCES;
     }
@@ -1342,6 +1380,9 @@ fn handle_sys_rename_path(old_ptr: u64, new_ptr: u64, allow_write: bool) -> i64 
     };
     if old_norm.is_empty() || new_norm.is_empty() {
         return EINVAL;
+    }
+    if !check_tcc_file_access(app_id, &old_norm) || !check_tcc_file_access(app_id, &new_norm) {
+        return EACCES;
     }
     match fs::rename(&old_norm, &new_norm) {
         Ok(()) => 0,
@@ -1779,7 +1820,7 @@ fn handle_sys_uname(buf_ptr: u64) -> i64 {
     }
     unsafe {
         write_bytes(buf_ptr as *mut u8, 0, 390);
-        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v37.0.0", b"x86_64"];
+        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v38.0.0", b"x86_64"];
         for (i, f) in fields.iter().enumerate() {
             copy_nonoverlapping(f.as_ptr(), (buf_ptr as *mut u8).add(i * 65), f.len());
         }
@@ -2196,11 +2237,58 @@ fn handle_sys_clone(rt: &mut UserRuntime, regs: &SyscallRegs, flags: u64, child_
 }
 
 fn handle_sys_win_open(rt: &UserRuntime, title_ptr: u64, w: u64, h: u64) -> i64 {
+    if !crate::auth::keychain::tcc_enforce(&rt.app_id, "gui") {
+        return EACCES;
+    }
     let title = read_user_cstr(title_ptr, 96).unwrap_or_else(|| String::from("WMOS Ring-3 App"));
     match crate::gfx::winsrv::open_window(rt.pid, &title, w as usize, h as usize) {
         Ok(id) => id as i64,
         Err(_) => ENOMEM,
     }
+}
+
+fn handle_sys_clipboard(rt: &UserRuntime, op: u64, buf_ptr: u64, len: u64) -> i64 {
+    if !crate::auth::keychain::tcc_enforce(&rt.app_id, "clipboard") {
+        return EACCES;
+    }
+    let cap = len.min(4096);
+    if cap == 0 || !verify_user_range(buf_ptr, cap, 4096) {
+        return EFAULT;
+    }
+    if op == 1 {
+        let slice = unsafe { core::slice::from_raw_parts(buf_ptr as *const u8, cap as usize) };
+        let text = String::from_utf8_lossy(slice);
+        crate::gfx::clipboard::set(&text);
+        cap as i64
+    } else {
+        let cur = crate::gfx::clipboard::get();
+        let bytes = cur.as_bytes();
+        let take = bytes.len().min(cap as usize);
+        if take > 0 {
+            unsafe {
+                copy_nonoverlapping(bytes.as_ptr(), buf_ptr as *mut u8, take);
+            }
+        }
+        take as i64
+    }
+}
+
+fn handle_sys_win_ime(win_id: u64, buf_ptr: u64, cap: u64) -> i64 {
+    let lim = cap.min(256);
+    if lim == 0 || !verify_user_range(buf_ptr, lim, 256) {
+        return EFAULT;
+    }
+    let Some(txt) = crate::gfx::winsrv::poll_ime_text(win_id as u32) else {
+        return 0;
+    };
+    let bytes = txt.as_bytes();
+    let take = bytes.len().min(lim as usize);
+    if take > 0 {
+        unsafe {
+            copy_nonoverlapping(bytes.as_ptr(), buf_ptr as *mut u8, take);
+        }
+    }
+    take as i64
 }
 
 fn handle_sys_win_present(win_id: u64, pixels_ptr: u64, count: u64) -> i64 {
@@ -2313,9 +2401,9 @@ pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
         }
         SYS_ACCESS => handle_sys_access_path(a1),
         SYS_FACCESSAT => handle_sys_access_path(a2),
-        SYS_UNLINK => handle_sys_unlink_path(a1, policy.allow_write),
-        SYS_UNLINKAT => handle_sys_unlink_path(a2, policy.allow_write),
-        SYS_RENAME => handle_sys_rename_path(a1, a2, policy.allow_write),
+        SYS_UNLINK => handle_sys_unlink_path(&rt.app_id, a1, policy.allow_write),
+        SYS_UNLINKAT => handle_sys_unlink_path(&rt.app_id, a2, policy.allow_write),
+        SYS_RENAME => handle_sys_rename_path(&rt.app_id, a1, a2, policy.allow_write),
         SYS_CHMOD | SYS_FCHMOD => 0,
         SYS_READLINK | SYS_READLINKAT => EINVAL,
         SYS_PIPE | SYS_PIPE2 => handle_sys_pipe(rt, a1),
@@ -2345,6 +2433,8 @@ pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
         SYS_WMOS_WIN_CLOSE => {
             if crate::gfx::winsrv::close_window(a1 as u32) { 0 } else { EINVAL }
         }
+        SYS_WMOS_CLIPBOARD => handle_sys_clipboard(rt, a1, a2, a3),
+        SYS_WMOS_WIN_IME => handle_sys_win_ime(a1, a2, a3),
         SYS_GETPPID => rt.ppid as i64,
         SYS_GETUID | SYS_GETEUID => rt.uid as i64,
         SYS_GETGID | SYS_GETEGID => rt.gid as i64,
@@ -2499,11 +2589,12 @@ pub fn init() {
     }
 }
 
-/// Enters CPL=3 user mode with nestable per-depth syscall stacks, full POSIX IPC pipes, and PID/PPID tracking.
+/// Enters CPL=3 user mode with nestable per-depth syscall stacks, full POSIX IPC pipes, and TCC `app_id`.
 #[allow(clippy::too_many_arguments)]
-pub fn enter_user_mode_with_io_pid(
+pub fn enter_user_mode_with_io_app(
     pid: u32,
     ppid: u32,
+    app_id: &str,
     entry_rip: u64,
     user_rsp: u64,
     user_space: &mut UserAddressSpace,
@@ -2558,7 +2649,7 @@ pub fn enter_user_mode_with_io_pid(
         *ACTIVE_POLICY.0.get() = policy;
         SYSCALL_COUNT.store(0, Ordering::Release);
         USER_RUNTIME_PTR.store(0, Ordering::Release);
-        *USER_RUNTIME.0.get() = Some(UserRuntime::new_for_process(
+        let mut new_rt = UserRuntime::new_for_process(
             pid,
             ppid,
             cur_user.uid,
@@ -2567,7 +2658,9 @@ pub fn enter_user_mode_with_io_pid(
             brk_base,
             stdin,
             log_stdout,
-        ));
+        );
+        new_rt.app_id = String::from(app_id);
+        *USER_RUNTIME.0.get() = Some(new_rt);
         saved
     };
 
@@ -2597,6 +2690,34 @@ pub fn enter_user_mode_with_io_pid(
     }
 
     (exit_code, stdout)
+}
+
+/// Enters CPL=3 user mode under the default `"user_elf"` TCC app identity.
+#[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
+pub fn enter_user_mode_with_io_pid(
+    pid: u32,
+    ppid: u32,
+    entry_rip: u64,
+    user_rsp: u64,
+    user_space: &mut UserAddressSpace,
+    brk_base: u64,
+    stdin: &[u8],
+    policy: SandboxPolicy,
+    log_stdout: bool,
+) -> (i64, String) {
+    enter_user_mode_with_io_app(
+        pid,
+        ppid,
+        "user_elf",
+        entry_rip,
+        user_rsp,
+        user_space,
+        brk_base,
+        stdin,
+        policy,
+        log_stdout,
+    )
 }
 
 /// Aborts the active Ring-3 process after a CPL=3 CPU fault and returns to the kernel caller.

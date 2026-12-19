@@ -107,7 +107,10 @@ fn default_tcc_rules() -> Vec<TccRule> {
         ("finder", "files", true),
         ("finder", "usb", true),
         ("user_elf", "files", true),
-        ("user_elf", "network", false),
+        ("user_elf", "usb", true),
+        ("user_elf", "clipboard", true),
+        ("user_elf", "gui", true),
+        ("user_elf", "network", true),
     ] {
         r.push(TccRule {
             app: String::from(app),
@@ -365,6 +368,24 @@ pub fn tcc_check(app: &str, cap: &str) -> bool {
         cap_l,
         allow
     );
+    allow
+}
+
+/// Fast-path kernel syscall TCC enforcement gate: logs `[wmos] tcc enforce DENY` only when blocked.
+pub fn tcc_enforce(app: &str, cap: &str) -> bool {
+    let app_l = app.trim().to_ascii_lowercase();
+    let cap_l = cap.trim().to_ascii_lowercase();
+    let mut g = Guard::acquire(&VAULT);
+    let allow = g
+        .state_mut()
+        .tcc
+        .iter()
+        .find(|r| r.app == app_l && r.cap == cap_l)
+        .map_or(false, |r| r.allowed);
+    drop(g);
+    if !allow {
+        serial_println!("[wmos] tcc enforce DENY app={} cap={}", app_l, cap_l);
+    }
     allow
 }
 
