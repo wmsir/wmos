@@ -31,7 +31,7 @@
   - **6 阶段 QEMU CI 全链路验证（`verify-qemu.sh`）**：编译纯 `x86-64-v1` `/disk/bin/ipc_test.elf` 并实测 `ipctest`（验证 `AF_UNIX`/`poll`/`epoll`/`clone`/`futex` 输出 `IPC_TEST_PASS`）、实测 `spawn /disk/bin/hello.elf &` 异步后台完成、实测本机 TinyCC 编译 `cc /home/wmos/Code/gui_demo.c -o /disk/bin/gui_demo.elf` 并运行 `gui_demo` 与 `winsrv list`/`winsrv close 1`。
 - **验证结果**：
   - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、`PY_AST=OK`（`VERIFY_PY_BLOCKS_OK=8`）。
-  - GitHub Actions `main` 分支 6 阶段 CI：待推送验证。
+  - GitHub Actions `main` 分支 6 阶段 CI：修复 `user/ipc_test.c` 在 `musl-1.2.5` 下去除 `<linux/futex.h>` 依赖并改用显式寄存器绑定 `SYS_clone` 后重新触发验证。
 
 ---
 

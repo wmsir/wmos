@@ -19,7 +19,13 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/syscall.h>
-#include <linux/futex.h>
+
+#ifndef FUTEX_WAIT
+#define FUTEX_WAIT 0
+#endif
+#ifndef FUTEX_WAKE
+#define FUTEX_WAKE 1
+#endif
 
 #define CLONE_VM_BIT      0x00000100UL
 #define CLONE_FS_BIT      0x00000200UL
@@ -43,17 +49,16 @@ static void worker_thread_entry(void *arg) {
 }
 
 static long wmos_clone_thread(void *stack_top, void (*fn)(void *), void *arg) {
-    long flags = (long)(CLONE_VM_BIT | CLONE_FS_BIT | CLONE_FILES_BIT | CLONE_SIGHAND_BIT | CLONE_THREAD_BIT);
-    long ret;
+    register long r_rax __asm__("rax") = 56;
+    register long r_rdi __asm__("rdi") =
+        (long)(CLONE_VM_BIT | CLONE_FS_BIT | CLONE_FILES_BIT | CLONE_SIGHAND_BIT | CLONE_THREAD_BIT);
+    register long r_rsi __asm__("rsi") = (long)stack_top;
+    register long r_rdx __asm__("rdx") = 0;
+    register long r_r10 __asm__("r10") = 0;
+    register long r_r8  __asm__("r8")  = 0;
+    register long r_r12 __asm__("r12") = (long)fn;
+    register long r_r13 __asm__("r13") = (long)arg;
     __asm__ volatile(
-        "mov %[fn], %%r12\n\t"
-        "mov %[arg], %%r13\n\t"
-        "mov $56, %%rax\n\t"
-        "mov %[flags], %%rdi\n\t"
-        "mov %[stack], %%rsi\n\t"
-        "xor %%rdx, %%rdx\n\t"
-        "xor %%r10, %%r10\n\t"
-        "xor %%r8, %%r8\n\t"
         "syscall\n\t"
         "test %%rax, %%rax\n\t"
         "jnz 1f\n\t"
@@ -63,12 +68,11 @@ static long wmos_clone_thread(void *stack_top, void (*fn)(void *), void *arg) {
         "mov $60, %%rax\n\t"
         "syscall\n\t"
         "1:\n\t"
-        "mov %%rax, %[ret]\n\t"
-        : [ret] "=r"(ret)
-        : [flags] "r"(flags), [stack] "r"(stack_top), [fn] "r"(fn), [arg] "r"(arg)
-        : "rax", "rcx", "rdx", "rdi", "rsi", "r8", "r10", "r11", "r12", "r13", "memory"
+        : "+r"(r_rax), "+r"(r_rdi)
+        : "r"(r_rsi), "r"(r_rdx), "r"(r_r10), "r"(r_r8), "r"(r_r12), "r"(r_r13)
+        : "rcx", "r11", "memory"
     );
-    return ret;
+    return r_rax;
 }
 
 int main(void) {
