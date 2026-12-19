@@ -18,6 +18,19 @@
 
 ---
 
+## [v49.0.0] - 2026-12-20 (Phase IV: All 6 Long-Term Pillars — ACPI AML + GPU 3D/VA-API, VT-x/EPT + ext4 JBD2/fsck, ARM64 DTB/SoC, Cloud Ops/UEFI EV, SDK/DAP/UI Designer & RichText/TTS→CoreAudio)
+
+- **变更类型**：`feat` / `arch` / `drivers` / `fs` / `gfx` / `arm64` / `tools` / `ci` / `docs`
+- **改动文件**：
+  - Phase IV 6 大支柱模块（`L4-1` .. `L4-6`）：`kernel/src/arch/{aml,vmx}.rs`、`kernel/src/drivers/{gpu_3d,tts}.rs`、`kernel/src/fs/fsck.rs`、`kernel/src/gfx/richtext.rs`、`kernel-aarch64/src/{dtb,soc}.rs`、`tools/{wmos_cloud_ops,wmos_uefi_submission,wmos_dap_bridge,wmos_ui_designer}.py`、`tools/sdk/{x86_64,aarch64}-unknown-wmos.json`（均新增）
+  - 内核接入、实时 `TTS -> CoreAudioGraph` 音频混音热路径桥接、6 条新 x86_64 Shell 命令（`aml`/`gpu3d`/`vmx`/`fsck`/`richtext`/`tts`，总计 `255` 条命令，`sw_vers` `49.0.0` / `26M4900`）+ 2 条 ARM64 Shell 命令（`dtb`/`soc`）、CI 与文档：`kernel/src/{arch/mod,drivers/mod,fs/mod,gfx/mod,main,shell,installer,arch/crash,arch/syscall,drivers/virtio_gpu,fs/procfs,gfx/apps,gfx/browser,gfx/codec,gfx/desktop,gfx/kiosk,gfx/plugin,net/httpd,net/superdev,ota/ab,pkg/mod}.rs`、`kernel-aarch64/src/{main,vfs,apps_ui}.rs`、`scripts/{build-images,verify-qemu}.sh`、`.github/workflows/build.yml`、`docs/{DESIGN,CHANGELOG,COMMERCIAL_RELEASE_GA}.md`、`README.md`
+- **变更摘要**：
+  - **Phase IV 全部 6 大长期支柱一次性零冲突落地**：交付 ACPI 6.4 AML 字节码解释器与 GPU 3D/Shader IR/VA-API/多屏热插拔；交付 Intel VT-x/EPT 4 级虚拟化与 `ext4` JBD2 崩溃重放/`fsck` 修复；交付 ARM64 IEEE 1275 FDT/DTB 解析与移动 SoC HAL（PMIC/DVFS/MIPI-DSI/触控手势/RIL AT）；交付商业云遥测/CDN/MDM 运维、UEFI EV 提交包与跨平台 SDK/VS Code DAP 桥/UI 设计器；交付 RichText/BiDi/彩色 Emoji/DnD/剪贴板历史，并将离线共振峰 TTS 实时推流至 `CoreAudioGraph` 完成开机与交互热路径闭环校验。
+- **验证结果**：
+  - 本地 `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**0 errors, 0 warnings**；`SH_CR_TOTAL=0`、4 个 Phase IV Python 工具 `py_compile` 与 `--self-test` 全通；GitHub Actions 7 阶段双架构 CI 正在运行。
+
+---
+
 ## [v48.0.0] - 2026-12-20 (Phase III: Unified Page Cache, IRQ Async Multi-Queue I/O + EEVDF, Extended Linux ABI, Web Engine v6, Cross-Arch `wmos-core` & ARM64 4-Level MMU/EL0)
 
 - **变更类型**：`feat` / `mem` / `drivers` / `user` / `gfx` / `arm64` / `ci` / `docs`

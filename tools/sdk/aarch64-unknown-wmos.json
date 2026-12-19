@@ -1,0 +1,51 @@
+{
+  "llvm-target": "aarch64-unknown-none-elf",
+  "arch": "aarch64",
+  "cpu": "cortex-a72",
+  "data-layout": "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32",
+  "target-endian": "little",
+  "target-pointer-width": "64",
+  "target-c-int-width": "32",
+  "os": "wmos",
+  "vendor": "unknown",
+  "env": "",
+  "target-family": [
+    "unix"
+  ],
+  "executables": true,
+  "dynamic-linking": true,
+  "position-independent-executables": true,
+  "static-position-independent-executables": true,
+  "relocation-model": "pic",
+  "code-model": "small",
+  "linker-flavor": "gnu-lld",
+  "linker": "rust-lld",
+  "pre-link-args": {
+    "gnu-lld": [
+      "--entry=_start",
+      "-z",
+      "max-page-size=0x1000",
+      "--fix-cortex-a53-843419",
+      "--build-id=none"
+    ]
+  },
+  "panic-strategy": "abort",
+  "disable-redzone": false,
+  "features": "+v8a,+neon,+crc,+crypto",
+  "max-atomic-width": 128,
+  "plt-by-default": false,
+  "relro-level": "full",
+  "has-thread-local": true,
+  "crt-static-default": true,
+  "crt-static-respected": true,
+  "crt-objects-fallback": "false",
+  "stack-probes": {
+    "kind": "inline"
+  },
+  "metadata": {
+    "description": "WMOS EL0 AArch64 (Cortex-A72) ELF64 userspace target",
+    "tier": 3,
+    "host_tools": false,
+    "std": false
+  }
+}

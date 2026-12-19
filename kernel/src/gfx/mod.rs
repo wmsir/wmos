@@ -22,6 +22,7 @@ pub mod oobe;
 pub mod player;
 pub mod plugin;
 pub mod png;
+pub mod richtext;
 pub mod shortcuts;
 pub mod svg;
 pub mod ttf;

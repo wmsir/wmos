@@ -1,4 +1,4 @@
-# WMOS (`v48.0.0`) 系统设计与架构文档
+# WMOS (`v49.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` + 跨架构共享库 `wmos-core` / 里程碑 `v48.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**全形态融合商用操作系统**（涵盖 Commercial GA 1.0、Commercial 2.0 + Universal OS 1.0、Phase II 真机/Lua 5.4.7+SQL/ARM64/3 SKU 与 Phase III 统一页缓存/IRQ 异步多队列 I/O+EEVDF/扩展 Linux ABI/Web v6/`wmos-core` 跨架构共享/ARM64 4 级 MMU+EL0，内置 `249` 条 Shell 命令）。
+**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` + 跨架构共享库 `wmos-core` / 里程碑 `v49.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**全形态融合商用操作系统**（全面落地 Phase IV 6 大长期支柱：ACPI 6.4 AML 解释器 + GPU 3D/VA-API/多屏热插拔、Intel VT-x/EPT 虚拟化 + `ext4` JBD2 崩溃重放/`fsck`、ARM64 IEEE 1275 FDT/DTB + 移动 SoC HAL、商业云后台/UEFI EV 签名包、跨平台 SDK 目标/VS Code DAP/可视化 UI 设计器，以及 RichText/BiDi/Emoji/DnD/剪贴板历史 + 端侧离线 Formant TTS 直连 CoreAudio 混音热路径，内置 `255` 条 Shell 命令）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -1057,6 +1057,14 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **扩展 Linux ABI 深度兼容（[user/linux_abi_ext.rs](../kernel/src/user/linux_abi_ext.rs)）**：实现真实 `AF_UNIX SCM_RIGHTS` 文件描述符传递、`memfd_create` 共享内存密封、`inotify` 事件监控与 `seccomp-bpf` 内核态沙箱字节码虚拟机（`abiext`）。
 - **现代 Web 引擎 v6（[gfx/web_engine.rs](../kernel/src/gfx/web_engine.rs)）**：实现 HTML5 DOM 树、CSS3 级联特异性解析、盒模型布局与点击命中测试、DisplayList 光栅化与 JS-DOM 双向桥接（`webv6`）。
 - **跨架构共享核心库 `wmos-core` 与 ARM64 4 级 MMU / EL0 用户态（[wmos-core/src/lib.rs](../wmos-core/src/lib.rs), [kernel-aarch64/src/{mmu,el0_user}.rs](../kernel-aarch64/src/mmu.rs)）**：抽取 100% 安全 Rust（`#![forbid(unsafe_code)]`）跨架构共享 crate `wmos-core`（HAL Trait、无锁环形缓冲、RFC 网络编解码、ELF64 解析、USTAR VFS）并被 `kernel/` 与 `kernel-aarch64/` 共同依赖调用（`coretest`）；ARM64 落地 VMSAv8-64 4 级页表（`TTBR0_EL1`/`TTBR1_EL1` + 硬件 W^X `AP`/`PXN`/`UXN`）与 `EM_AARCH64` ELF64 + Linux AArch64 `SVC #0` EL0 用户态分发（`mmu`/`el0`；Shell 命令增至 `249` 条，`sw_vers` 升至 `48.0.0` / `26M4800`）。
+
+### 5.51 Phase IV 全 6 大长期支柱与热路径串联（ACPI AML、GPU 3D/VA-API、VT-x/EPT、ext4 JBD2/fsck、ARM64 DTB/SoC、Cloud Ops/SDK/DAP/UI Designer 与 RichText/TTS→CoreAudio，`v49.0.0`）
+
+- **支柱 1 — ACPI 6.4 AML 解释器与 GPU 3D/VA-API/多屏热插拔（[arch/aml.rs](../kernel/src/arch/aml.rs), [drivers/gpu_3d.rs](../kernel/src/drivers/gpu_3d.rs)）**：完整解析 DSDT/AML 命名空间（`_PRT`/`_HID`/`_STA`/`_BST`/`EISAID`、`aml`）；实现 GPU 3D 命令环、Shader IR 校验、VA-API 视频硬解帧提交与 DP-MST 多显示器 HiDPI 热插拔布局（`gpu3d`）。
+- **支柱 2 — Intel VT-x/EPT 硬件虚拟化与 `ext4` JBD2 崩溃重放/`fsck`（[arch/vmx.rs](../kernel/src/arch/vmx.rs), [fs/fsck.rs](../kernel/src/fs/fsck.rs)）**：实现 VMCS 字段编解码、4 级 EPT 物理内存隔离与 Guest Exit 分发（`vmx`）；实现 `ext4` JBD2 日志重放与位图/超级块修复（`fsck`）。
+- **支柱 3 — ARM64 IEEE 1275 FDT/DTB 与移动 SoC HAL（[kernel-aarch64/src/{dtb,soc}.rs](../kernel-aarch64/src/dtb.rs)）**：零分配解析大端 FDT v17 (`0xD00DFEED`) 识别 QEMU/AVF/RK3588/BCM2712/Apple Silicon，交付 PMIC/DVFS、MIPI-DSI、多点触控手势与 3GPP RIL AT 调制解调器状态机（`dtb`/`soc`）。
+- **支柱 4 & 5 — 商业云运维/UEFI EV 提交包与跨平台 SDK/DAP/UI 设计器（[tools/wmos_cloud_ops.py](../tools/wmos_cloud_ops.py), [tools/wmos_uefi_submission.py](../tools/wmos_uefi_submission.py), [tools/wmos_dap_bridge.py](../tools/wmos_dap_bridge.py), [tools/wmos_ui_designer.py](../tools/wmos_ui_designer.py), `tools/sdk/*.json`）**：提供崩溃遥测符号化、CDN/MDM 运维与 Microsoft UEFI CA 提审包生成，以及 `x86_64/aarch64-unknown-wmos` 目标三元组、VS Code DAP↔GDB RSP 调试桥与可视化 `wmos_ui.h` 代码生成器。
+- **支柱 6 — 国际富文本排版、Emoji、拖放剪贴板与端侧离线 TTS→CoreAudio 热路径（[gfx/richtext.rs](../kernel/src/gfx/richtext.rs), [drivers/tts.rs](../kernel/src/drivers/tts.rs)）**：实现字形塑形、BiDi、彩色 Emoji、可变字重、跨窗口 DnD 与剪贴板历史（`richtext`）；离线共振峰语音合成器 `synthesize_speech_pcm()` / `speak_a11y_announcement()` 实时推流至 `CoreAudioGraph::mix_frame_stereo()` 验证非零输出峰值（`tts`；Shell 命令增至 `255` 条，`sw_vers` 升至 `49.0.0` / `26M4900`）。
 
 ---
 

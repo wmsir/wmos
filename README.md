@@ -1,6 +1,6 @@
-# WMOS (`v48.0.0` Phase III Architecture) — Unified Page Cache + IRQ Async I/O & EEVDF + Extended Linux ABI + Web v6 + Shared `wmos-core` + ARM64 4-Level MMU/EL0
+# WMOS (`v49.0.0` Phase IV 6 Pillars) — ACPI AML + GPU 3D/VA-API + VT-x/EPT + ext4 JBD2/fsck + ARM64 DTB/SoC + Cloud Ops/SDK/DAP + RichText/TTS→CoreAudio
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库）多核微内核**全形态融合商用操作系统**（在 Phase II 基础上交付 **统一 4 KiB 页缓存与 2 MiB 大页池、IRQ 驱动多队列异步 I/O 与 EEVDF 大小核调度、`AF_UNIX SCM_RIGHTS`/`memfd`/`inotify`/`seccomp-bpf` 扩展 Linux ABI、HTML5 DOM/CSS3/Layout/JS-DOM Web 引擎 v6、双架构共享 `wmos-core` crate 与 ARM64 VMSAv8-64 4 级 MMU + EL0 用户态 `SVC #0` ABI**，内置 `249` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库）多核微内核**全形态融合商用操作系统**（全面落地 Phase IV 6 大长期支柱：**ACPI 6.4 AML 字节码解释器、GPU 3D/VA-API/多屏热插拔、Intel VT-x/EPT 硬件虚拟化与 `ext4` JBD2 崩溃重放/`fsck`、ARM64 IEEE 1275 FDT/DTB 与移动 SoC HAL、商业云运维/UEFI EV 提交包与跨平台 SDK/DAP/UI 设计器、RichText/BiDi/Emoji/DnD/剪贴板历史及离线 Formant TTS 直连 CoreAudio 实时混音**，内置 `255` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -23,7 +23,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v48.0.0` Phase III 长期通用 OS 架构）
+## 核心特性（`v49.0.0` Phase IV 全 6 大长期支柱）
+
+- **Phase IV 6 大长期支柱与热路径串联（`v49.0.0` 新增）**：
+  - **ACPI 6.4 AML 解释器 & GPU 3D/VA-API/多屏热插拔（`arch/aml.rs`、`drivers/gpu_3d.rs`、`aml`/`gpu3d`）**：解析 DSDT/AML `_PRT`/`_HID`/`_STA`/`_BST`，实现 GPU 3D 命令环、Shader IR 校验、VA-API 硬解与 DP-MST 多屏 HiDPI 布局。
+  - **Intel VT-x/EPT 虚拟化 & `ext4` JBD2 重放/`fsck`（`arch/vmx.rs`、`fs/fsck.rs`、`vmx`/`fsck`）**：VMCS/4 级 EPT 物理内存隔离与 `ext4` 崩溃日志自动重放修复。
+  - **ARM64 FDT/DTB & 移动 SoC HAL（`kernel-aarch64/src/{dtb,soc}.rs`、`dtb`/`soc`）**：大端 FDT v17 (`0xD00DFEED`) 解析 + RK3588/BCM2712/AVF/Apple Silicon PMIC/DVFS/MIPI-DSI/触控手势/RIL AT 状态机。
+  - **商业云运维/UEFI EV 提审 & 跨平台 SDK/DAP/UI 设计器（`tools/{wmos_cloud_ops,wmos_uefi_submission,wmos_dap_bridge,wmos_ui_designer}.py`、`tools/sdk/*.json`）**：遥测符号化、CDN/MDM、UEFI 提交包与 VS Code DAP 调试桥。
+  - **富文本/Emoji/DnD/剪贴板历史 & 离线 Formant TTS→CoreAudio 热路径（`gfx/richtext.rs`、`drivers/tts.rs`、`richtext`/`tts`）**：国际排版塑形/BiDi/彩色 Emoji/DnD，离线 TTS PCM 实时推流至 `CoreAudioGraph`。
 
 - **Phase III 长期通用 OS 核心架构（`v48.0.0` 新增）**：
   - **统一页缓存与 2 MiB 大页池（`mem/pagecache.rs`、`pagecache`）**：4 KiB LRU 缓存、脏页写回与 2 MiB 透明大页池。

@@ -1,4 +1,5 @@
 pub mod acpi;
+pub mod aml;
 pub mod apic;
 pub mod cpu;
 pub mod crash;
@@ -14,3 +15,4 @@ pub mod serial;
 pub mod smp;
 pub mod sync;
 pub mod syscall;
+pub mod vmx;

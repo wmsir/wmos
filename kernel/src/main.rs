@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v48.0.0)");
+    serial_println!("[wmos] boot ok (v49.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -325,6 +325,28 @@ pub extern "C" fn kmain() -> ! {
     assert!(wmos_core::wmos_core_selftest(), "Cross-Arch wmos-core shared crate self-test failed");
     serial_println!(
         "[wmos] l3 selftest ok pagecache=ok asyncio_eevdf=ok abi_ext=ok webv6=ok wmos_core=ok"
+    );
+    assert!(arch::aml::aml_selftest(), "ACPI 6.4 AML bytecode interpreter self-test failed");
+    assert!(drivers::gpu_3d::gpu_3d_selftest(), "GPU 3D/VA-API & Multi-Display hotplug self-test failed");
+    assert!(arch::vmx::vmx_selftest(), "Intel VT-x / EPT hypervisor self-test failed");
+    assert!(fs::fsck::fsck_selftest(), "ext4 JBD2 replay & fsck self-test failed");
+    assert!(gfx::richtext::richtext_selftest(), "RichText/Emoji/DnD/Clipboard self-test failed");
+    assert!(drivers::tts::tts_selftest(), "Offline Formant TTS & wake-word self-test failed");
+    let tts_bridge_ok = {
+        let pcm = drivers::tts::speak_a11y_announcement("button", "WMOS", "Ready");
+        let mut graph = drivers::coreaudio::CoreAudioGraph::new();
+        if let Some(sid) = graph.create_session("VoiceOver-TTS", drivers::coreaudio::AudioRole::System) {
+            let frames = pcm.len().min(512);
+            let mut stereo = alloc::vec![0i16; frames * 2];
+            let m = graph.mix_frame_stereo(&[(sid, &pcm[..frames])], &mut stereo);
+            frames > 0 && m.active_sessions == 1 && m.peak_l > 0
+        } else {
+            false
+        }
+    };
+    assert!(tts_bridge_ok, "Live TTS -> CoreAudioGraph hot-path bridge failed");
+    serial_println!(
+        "[wmos] l4 selftest ok aml=ok gpu3d=ok vmx=ok fsck=ok richtext=ok tts_audio_bridge=ok"
     );
 
     let pci_cnt = drivers::pci::init();
