@@ -265,6 +265,7 @@ pub extern "C" fn kmain() -> ! {
         gfx::winsrv::crash_recovery_selftest(),
         "Window server crash isolation/recovery self-test failed"
     );
+    gfx::winsrv::reset_id_counter_if_empty();
     serial_println!(
         "[wmos] m5 selftest ok ws=ok webv5=ok procfs=ok wayland=ok gdbstub=ok pki_chain=ok crash_rec=ok"
     );

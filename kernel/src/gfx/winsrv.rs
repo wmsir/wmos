@@ -164,6 +164,13 @@ pub fn has_windows() -> bool {
     !g.state_mut().windows.is_empty()
 }
 
+pub fn reset_id_counter_if_empty() {
+    let mut g = Guard::acquire(&WINSRV);
+    if g.state_mut().windows.is_empty() {
+        NEXT_WIN_ID.store(1, Ordering::Release);
+    }
+}
+
 pub fn open_window(owner_pid: u32, title: &str, w: usize, h: usize) -> Result<u32, &'static str> {
     let cw = w.clamp(MIN_WIN_W, MAX_WIN_W);
     let ch = h.clamp(MIN_WIN_H, MAX_WIN_H);
