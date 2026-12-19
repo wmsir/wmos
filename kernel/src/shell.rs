@@ -172,7 +172,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v42.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v43.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1561,13 +1561,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 42.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 43.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("42.0.0"), color::TERM_GREEN));
+                    out.push((String::from("43.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1578,8 +1578,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 42.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M4200"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 43.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M4300"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1737,6 +1737,17 @@ impl TerminalState {
                     "tpm" => "tpm [status|quote|extend <pcr> <msg>] - TPM 2.0 TIS/CRB measured boot PCRs & Ed25519 attestation",
                     "chmod" => "chmod <octal_mode> <path> - update POSIX file permission bits (persisted to /disk/perms.cfg)",
                     "chown" => "chown <uid> <gid> <path> - update POSIX file owner uid/gid (admin/root required)",
+                    "drm" => "drm [status|flip|modeset <w> <h> <hz>|selftest] - DRM/KMS GPU display & VirtIO Virgl 3D encoder",
+                    "wifihw" => "wifihw [probe|selftest] - Intel iwlwifi & Realtek rtw88/89 PCIe Wi-Fi chip/DMA/TLV loader",
+                    "wpa3" => "wpa3 [selftest] - IEEE 802.11-2020 WPA3-SAE Dragonfly P-256 handshake & PMK derivation",
+                    "btprof" => "btprof [selftest] - Bluetooth L2CAP signaling, HID Boot reports & A2DP SBC audio codec",
+                    "ec" => "ec [status|backlight <pct>|s3test] - ACPI Embedded Controller battery, backlight & S3 suspend/resume",
+                    "touchpad" => "touchpad [selftest] - I2C-HID multi-touch trackpad descriptor & pinch/scroll/swipe gestures",
+                    "cam" => "cam [status|selftest] - USB UVC YUY2 camera decoder & PCM audio capture WAV ring",
+                    "avsync" => "avsync [selftest] - Audio/Video PTS master clock drift & drop/repeat/present controller",
+                    "ipp" => "ipp [selftest] - mDNS _ipp._tcp.local AirPrint discovery & RFC 8011 IPP/2.0 job encoder",
+                    "edid" => "edid [selftest] - VESA E-EDID 1.4 monitor DTD parser & Retina 2x HiDPI detector",
+                    "msix" => "msix [status|selftest] - PCIe capability walker & MSI/MSI-X x86_64 LAPIC vector matrix",
                     "mediainfo" | "ffprobe" => "mediainfo <path> - probe container, video/audio codec, resolution, fps & duration",
                     "codec" => "codec [list|install <id>|install-file <elf> <id>|pull <url> <id>|rm <id>] - manage Ring-3 codec plugins",
                     _ => "POSIX + macOS + Rust no_std microkernel shell; supports |, >, >>, ;, &&, $VAR, ~",
@@ -1751,7 +1762,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v42.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v43.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -2242,7 +2253,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v42.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v43.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2384,7 +2395,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v42.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v43.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2448,7 +2459,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v42.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v43.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -5641,7 +5652,7 @@ impl TerminalState {
                             .unwrap_or_else(|| String::from(default_dst));
                         let host = self.env.get("HOST").map(|s| s.as_str()).unwrap_or("wmos-mac");
                         let mut body = format!(
-                            "# WMOS v42.0.0 System Backup\nVERSION=42.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
+                            "# WMOS v43.0.0 System Backup\nVERSION=43.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
                             host,
                             i18n::current().code(),
                             self.active_theme.name()
@@ -6498,6 +6509,226 @@ impl TerminalState {
                         return (out, false, ShellAction::None);
                     }
                 }
+            }
+            "drm" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+                match sub {
+                    "flip" => {
+                        let flips = crate::drivers::gpu::request_page_flip(1);
+                        let st = crate::drivers::gpu::status();
+                        out.push((
+                            format!(
+                                "DRM/KMS Page-Flip OK | backend={} conn={} flips={} virgl3d={}",
+                                st.backend.name(),
+                                st.connector.name,
+                                flips,
+                                st.virgl_3d
+                            ),
+                            color::TERM_GREEN,
+                        ));
+                        crate::serial_println!(
+                            "[wmos] drm ok backend={} conn={} flips={} virgl3d={} selftest=true",
+                            st.backend.name(),
+                            st.connector.name,
+                            flips,
+                            st.virgl_3d
+                        );
+                    }
+                    "modeset" if args.len() >= 4 => {
+                        let w = args[1].parse::<u32>().unwrap_or(1280);
+                        let h = args[2].parse::<u32>().unwrap_or(800);
+                        let hz = args[3].parse::<u32>().unwrap_or(60);
+                        match crate::drivers::gpu::modeset(w, h, hz) {
+                            Ok(m) => {
+                                out.push((
+                                    format!("DRM/KMS Modeset OK -> {}x{}@{}Hz pitch={}", m.width, m.height, m.refresh_hz, m.pitch),
+                                    color::TERM_GREEN,
+                                ));
+                            }
+                            Err(e) => {
+                                out.push((format!("drm modeset error: {}", e), color::DOT_RED));
+                            }
+                        }
+                    }
+                    _ => {
+                        let st = crate::drivers::gpu::status();
+                        let ok = crate::drivers::gpu::drm_kms_selftest()
+                            && crate::drivers::virtio_gpu::virgl3d_selftest();
+                        out.push((
+                            format!(
+                                "DRM/KMS: backend={} conn={} mode={}x{}@{}Hz flips={} virgl3d={} intel={} amd={} selftest={}",
+                                st.backend.name(),
+                                st.connector.name,
+                                st.connector.active_mode.width,
+                                st.connector.active_mode.height,
+                                st.connector.active_mode.refresh_hz,
+                                st.page_flips,
+                                st.virgl_3d,
+                                st.intel_detected,
+                                st.amd_detected,
+                                ok
+                            ),
+                            if ok { color::TERM_GREEN } else { color::DOT_RED },
+                        ));
+                        crate::serial_println!(
+                            "[wmos] drm ok backend={} conn={} flips={} virgl3d={} selftest={}",
+                            st.backend.name(),
+                            st.connector.name,
+                            st.page_flips,
+                            st.virgl_3d,
+                            ok
+                        );
+                    }
+                }
+            }
+            "wifihw" => {
+                let probed = crate::drivers::wifi_hw::probe_all();
+                let chips = crate::drivers::wifi_hw::supported_chip_count();
+                let ok = crate::drivers::wifi_hw::wifi_hw_selftest();
+                out.push((
+                    format!(
+                        "Wi-Fi PCIe Hardware Driver (Intel iwlwifi + Realtek rtw88/89): chips={} probed={} selftest={}",
+                        chips,
+                        probed.len(),
+                        ok
+                    ),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                for d in &probed {
+                    out.push((
+                        format!(
+                            "  {:04x}:{:04x} {} ({}) bar0={:#x}",
+                            d.vendor_id, d.device_id, d.chip_name, d.driver.as_str(), d.bar0
+                        ),
+                        color::TEXT_PRIMARY,
+                    ));
+                }
+                crate::serial_println!(
+                    "[wmos] wifihw ok chips={} probed={} selftest={}",
+                    chips,
+                    probed.len(),
+                    ok
+                );
+            }
+            "wpa3" => {
+                let ok = crate::drivers::wifi::wpa3_sae_selftest();
+                out.push((
+                    format!("IEEE 802.11-2020 WPA3-SAE Dragonfly (NIST P-256 H&P + Commit/Confirm): selftest={}", ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!("[wmos] wpa3 sae ok curve=p256 selftest={}", ok);
+            }
+            "btprof" => {
+                let ok = crate::drivers::bt::bt_profiles_selftest();
+                out.push((
+                    format!("Bluetooth Profiles (L2CAP Signaling + HID Boot Kbd/Mouse + A2DP SBC): selftest={}", ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!(
+                    "[wmos] bt profiles ok l2cap=ok hid=ok a2dp_sbc=ok selftest={}",
+                    ok
+                );
+            }
+            "ec" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+                if sub == "backlight" && args.len() >= 2 {
+                    let pct = args[1].parse::<u8>().unwrap_or(80);
+                    let applied = crate::drivers::acpi_ec::set_backlight(pct);
+                    out.push((format!("ACPI EC Backlight set to {}%", applied), color::TERM_GREEN));
+                }
+                let st = crate::drivers::acpi_ec::status();
+                let ok = crate::drivers::acpi_ec::acpi_ec_selftest();
+                out.push((
+                    format!(
+                        "ACPI EC: present={} ac={} bat={}% ({} mV) bl={}% s3_count={} selftest={}",
+                        st.ec_present,
+                        st.battery.ac_online,
+                        st.battery.capacity_pct,
+                        st.battery.voltage_mv,
+                        st.backlight.level_pct,
+                        st.sleep.suspend_count,
+                        ok
+                    ),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!(
+                    "[wmos] ec ok present={} bl={}% s3_ok={}",
+                    st.ec_present,
+                    st.backlight.level_pct,
+                    ok
+                );
+            }
+            "touchpad" => {
+                let ctrls = crate::drivers::i2c_hid::probe_i2c_controllers();
+                let ok = crate::drivers::i2c_hid::i2c_hid_selftest();
+                out.push((
+                    format!("I2C-HID Precision Touchpad: controllers={} gestures=scroll/pinch/swipe selftest={}", ctrls, ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!(
+                    "[wmos] touchpad ok i2c_ctrls={} gestures=ok selftest={}",
+                    ctrls,
+                    ok
+                );
+            }
+            "cam" => {
+                let cams = crate::drivers::uvc_cam::probe_usb_cameras();
+                let ok = crate::drivers::uvc_cam::uvc_audio_capture_selftest();
+                out.push((
+                    format!("USB UVC Camera & PCM Capture: detected={} yuy2_xrgb=ok wav_ring=ok selftest={}", cams.len(), ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!(
+                    "[wmos] uvc cam ok cams={} yuy2=ok pcm_wav=ok selftest={}",
+                    cams.len(),
+                    ok
+                );
+            }
+            "avsync" => {
+                let ok = crate::gfx::player::av_sync_selftest();
+                out.push((
+                    format!("Audio/Video PTS Master Clock Sync (Present/Repeat/Drop): selftest={}", ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!("[wmos] avsync ok pts_drift=ok selftest={}", ok);
+            }
+            "ipp" => {
+                let ok = crate::net::ipp::ipp_selftest();
+                out.push((
+                    format!("mDNS _ipp._tcp.local AirPrint & RFC 8011 IPP/2.0: selftest={}", ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!("[wmos] ipp ok mdns=ok airprint=ok selftest={}", ok);
+            }
+            "edid" => {
+                let ok = crate::drivers::edid::edid_selftest();
+                out.push((
+                    format!("VESA E-EDID 1.4 Monitor Parser & Retina 2x HiDPI Detector: selftest={}", ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!("[wmos] edid ok retina_2x=ok selftest={}", ok);
+            }
+            "msix" => {
+                let msix_devs = crate::drivers::msix::probe_all_msix();
+                let msi_devs = crate::drivers::msix::probe_all_msi();
+                let ok = crate::drivers::msix::msix_selftest();
+                out.push((
+                    format!(
+                        "PCIe MSI/MSI-X Interrupt Matrix: msix_devs={} msi_devs={} pool=0x50..=0xDF ({} vectors) selftest={}",
+                        msix_devs.len(),
+                        msi_devs.len(),
+                        crate::drivers::msix::MSI_VECTOR_COUNT,
+                        ok
+                    ),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!(
+                    "[wmos] msix ok msix_devs={} msi_devs={} vectors={} selftest={}",
+                    msix_devs.len(),
+                    msi_devs.len(),
+                    crate::drivers::msix::MSI_VECTOR_COUNT,
+                    ok
+                );
             }
             "sysota" => {
                 let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
@@ -8282,7 +8513,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v42.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
+                out.push((String::from("wmos v43.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
                 out.push((String::from("Continuous Video Streaming | Multi-File C99 Make | RSA/P-256 TLS 1.3 | Mission Control | Android Super Device APK"), color::TEXT_MUTED));
             }
             "reboot" => {

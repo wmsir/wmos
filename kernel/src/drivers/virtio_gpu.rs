@@ -1,4 +1,4 @@
-//! VirtIO 1.0 Modern PCI Hardware GPU Display Driver (`0x1AF4:0x1050`) — v42.0.0.
+//! VirtIO 1.0 Modern PCI Hardware GPU Display Driver (`0x1AF4:0x1050`) — v43.0.0.
 //!
 //! Features:
 //! - Probes `virtio-gpu-pci` via VirtIO 1.0 Modern PCI capabilities & negotiates `VIRTIO_GPU_F_VIRGL` when present
@@ -30,6 +30,21 @@ const VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D: u32 = 0x0105;
 const VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING: u32 = 0x0106;
 const VIRTIO_GPU_CMD_UPDATE_CURSOR: u32 = 0x0300;
 const VIRTIO_GPU_CMD_MOVE_CURSOR: u32 = 0x0301;
+
+#[allow(dead_code)]
+pub const VIRTIO_GPU_CMD_CTX_CREATE: u32 = 0x0200;
+#[allow(dead_code)]
+pub const VIRTIO_GPU_CMD_CTX_DESTROY: u32 = 0x0201;
+#[allow(dead_code)]
+pub const VIRTIO_GPU_CMD_CTX_ATTACH_RESOURCE: u32 = 0x0202;
+#[allow(dead_code)]
+pub const VIRTIO_GPU_CMD_RESOURCE_CREATE_3D: u32 = 0x0204;
+#[allow(dead_code)]
+pub const VIRTIO_GPU_CMD_SUBMIT_3D: u32 = 0x0207;
+#[allow(dead_code)]
+pub const VIRGL_CCMD_CLEAR: u32 = 0x0400_0001;
+#[allow(dead_code)]
+pub const VIRGL_CCMD_CREATE_OBJECT: u32 = 0x0001_0000;
 
 const VIRTIO_GPU_RESP_OK_NODATA: u32 = 0x1100;
 const VIRTIO_GPU_RESP_OK_DISPLAY_INFO: u32 = 0x1101;
@@ -63,26 +78,69 @@ pub struct VirtioGpuInfo {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct GpuCtrlHdr {
-    hdr_type: u32,
-    flags: u32,
-    fence_id: u64,
-    ctx_id: u32,
-    ring_idx: u8,
-    padding: [u8; 3],
+pub struct GpuCtrlHdr {
+    pub hdr_type: u32,
+    pub flags: u32,
+    pub fence_id: u64,
+    pub ctx_id: u32,
+    pub ring_idx: u8,
+    pub padding: [u8; 3],
 }
 
 impl GpuCtrlHdr {
-    const fn new(hdr_type: u32) -> Self {
+    pub const fn new(hdr_type: u32) -> Self {
+        Self::with_ctx(hdr_type, 0)
+    }
+
+    #[allow(dead_code)]
+    pub const fn with_ctx(hdr_type: u32, ctx_id: u32) -> Self {
         Self {
             hdr_type,
             flags: 0,
             fence_id: 0,
-            ctx_id: 0,
+            ctx_id,
             ring_idx: 0,
             padding: [0; 3],
         }
     }
+}
+
+#[allow(dead_code)]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GpuCtxCreate {
+    pub hdr: GpuCtrlHdr,
+    pub nlen: u32,
+    pub context_init: u32,
+    pub debug_name: [u8; 64],
+}
+
+#[allow(dead_code)]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GpuResourceCreate3d {
+    pub hdr: GpuCtrlHdr,
+    pub resource_id: u32,
+    pub target: u32,
+    pub format: u32,
+    pub bind: u32,
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
+    pub array_size: u32,
+    pub last_level: u32,
+    pub nr_samples: u32,
+    pub flags: u32,
+    pub padding: u32,
+}
+
+#[allow(dead_code)]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GpuSubmit3dHdr {
+    pub hdr: GpuCtrlHdr,
+    pub size: u32,
+    pub padding: u32,
 }
 
 #[repr(C)]
@@ -696,4 +754,166 @@ pub fn move_cursor(x: u32, y: u32) -> bool {
         st.info.cursor_moves = st.info.cursor_moves.saturating_add(1);
     }
     ok
+}
+
+#[allow(dead_code)]
+fn write_ctrl_hdr(buf: &mut [u8], hdr: &GpuCtrlHdr) {
+    buf[0..4].copy_from_slice(&hdr.hdr_type.to_le_bytes());
+    buf[4..8].copy_from_slice(&hdr.flags.to_le_bytes());
+    buf[8..16].copy_from_slice(&hdr.fence_id.to_le_bytes());
+    buf[16..20].copy_from_slice(&hdr.ctx_id.to_le_bytes());
+    buf[20] = hdr.ring_idx;
+    buf[21..24].copy_from_slice(&hdr.padding);
+}
+
+#[allow(dead_code)]
+const fn u8_to_unorm_ieee754_bits(channel: u8) -> u32 {
+    if channel == 0 {
+        return 0;
+    }
+    if channel == 255 {
+        return 0x3F80_0000;
+    }
+    let scaled40 = ((channel as u64) << 40) / 255u64;
+    let hi32 = (scaled40 >> 8) as u32;
+    let lz = hi32.leading_zeros();
+    let biased_exp = 126u32 - lz;
+    let shifted = scaled40 << lz;
+    let sig24 = ((shifted + (1u64 << 15)) >> 16) as u32;
+    let mantissa = sig24 & 0x007F_FFFF;
+    (biased_exp << 23) | mantissa
+}
+
+/// Encodes a VirtIO-GPU 3D `VIRTIO_GPU_CMD_CTX_CREATE` (`0x0200`) command packet (96 bytes).
+#[allow(dead_code)]
+pub fn encode_ctx_create(ctx_id: u32, name: &str) -> [u8; 96] {
+    let mut out = [0u8; 96];
+    let hdr = GpuCtrlHdr::with_ctx(VIRTIO_GPU_CMD_CTX_CREATE, ctx_id);
+    write_ctrl_hdr(&mut out[0..24], &hdr);
+    let raw = name.as_bytes();
+    let nlen = raw.len().min(64);
+    out[24..28].copy_from_slice(&(nlen as u32).to_le_bytes());
+    out[28..32].copy_from_slice(&0u32.to_le_bytes());
+    out[32..32 + nlen].copy_from_slice(&raw[..nlen]);
+    out
+}
+
+/// Encodes a VirtIO-GPU 3D `VIRTIO_GPU_CMD_SUBMIT_3D` (`0x0207`) packet carrying a 32-byte
+/// Gallium/Virgl `VIRGL_CCMD_CLEAR` command buffer with pure-integer RGBA unorm encoding (64 bytes).
+#[allow(dead_code)]
+pub fn encode_submit_3d_clear(ctx_id: u32, rgba_u32: u32) -> [u8; 64] {
+    let mut out = [0u8; 64];
+    let hdr = GpuCtrlHdr::with_ctx(VIRTIO_GPU_CMD_SUBMIT_3D, ctx_id);
+    write_ctrl_hdr(&mut out[0..24], &hdr);
+    out[24..28].copy_from_slice(&32u32.to_le_bytes());
+    out[28..32].copy_from_slice(&0u32.to_le_bytes());
+
+    let r = u8_to_unorm_ieee754_bits(((rgba_u32 >> 24) & 0xFF) as u8);
+    let g = u8_to_unorm_ieee754_bits(((rgba_u32 >> 16) & 0xFF) as u8);
+    let b = u8_to_unorm_ieee754_bits(((rgba_u32 >> 8) & 0xFF) as u8);
+    let a = u8_to_unorm_ieee754_bits((rgba_u32 & 0xFF) as u8);
+    let clear_buffers: u32 = 0x0000_0007;
+    let depth_one: u32 = 0x3F80_0000;
+    let stencil_zero: u32 = 0;
+
+    out[32..36].copy_from_slice(&VIRGL_CCMD_CLEAR.to_le_bytes());
+    out[36..40].copy_from_slice(&clear_buffers.to_le_bytes());
+    out[40..44].copy_from_slice(&r.to_le_bytes());
+    out[44..48].copy_from_slice(&g.to_le_bytes());
+    out[48..52].copy_from_slice(&b.to_le_bytes());
+    out[52..56].copy_from_slice(&a.to_le_bytes());
+    out[56..60].copy_from_slice(&depth_one.to_le_bytes());
+    out[60..64].copy_from_slice(&stencil_zero.to_le_bytes());
+    out
+}
+
+#[allow(dead_code)]
+fn read_le_u32(buf: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes([
+        buf[offset],
+        buf[offset + 1],
+        buf[offset + 2],
+        buf[offset + 3],
+    ])
+}
+
+/// Self-test verifying VirtIO-GPU 3D (Virgl) wire struct sizes, Gallium/Virgl command packet
+/// layout, context creation encoding, and non-zero clear-color payload encoding.
+#[allow(dead_code)]
+pub fn virgl3d_selftest() -> bool {
+    if core::mem::size_of::<GpuCtrlHdr>() != 24
+        || core::mem::size_of::<GpuCtxCreate>() != 96
+        || core::mem::size_of::<GpuResourceCreate3d>() != 72
+        || core::mem::size_of::<GpuSubmit3dHdr>() != 32
+    {
+        return false;
+    }
+
+    if VIRTIO_GPU_CMD_CTX_CREATE != 0x0200
+        || VIRTIO_GPU_CMD_CTX_DESTROY != 0x0201
+        || VIRTIO_GPU_CMD_CTX_ATTACH_RESOURCE != 0x0202
+        || VIRTIO_GPU_CMD_RESOURCE_CREATE_3D != 0x0204
+        || VIRTIO_GPU_CMD_SUBMIT_3D != 0x0207
+        || VIRGL_CCMD_CLEAR != 0x0400_0001
+        || VIRGL_CCMD_CREATE_OBJECT != 0x0001_0000
+    {
+        return false;
+    }
+
+    let ctx_name = "wmos-virgl3d";
+    let ctx_pkt = encode_ctx_create(7, ctx_name);
+    if read_le_u32(&ctx_pkt, 0) != VIRTIO_GPU_CMD_CTX_CREATE
+        || read_le_u32(&ctx_pkt, 16) != 7
+        || read_le_u32(&ctx_pkt, 24) != ctx_name.len() as u32
+        || read_le_u32(&ctx_pkt, 28) != 0
+        || &ctx_pkt[32..32 + ctx_name.len()] != ctx_name.as_bytes()
+    {
+        return false;
+    }
+    for &pad in &ctx_pkt[32 + ctx_name.len()..96] {
+        if pad != 0 {
+            return false;
+        }
+    }
+
+    let long_name = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdefEXTRA";
+    let clamped_pkt = encode_ctx_create(9, long_name);
+    if read_le_u32(&clamped_pkt, 24) != 64 || &clamped_pkt[32..96] != &long_name.as_bytes()[..64] {
+        return false;
+    }
+
+    let clear_pkt = encode_submit_3d_clear(7, 0x1E3A_8AFF);
+    let submit_type = read_le_u32(&clear_pkt, 0);
+    let submit_ctx = read_le_u32(&clear_pkt, 16);
+    let payload_size = read_le_u32(&clear_pkt, 24);
+    let ccmd = read_le_u32(&clear_pkt, 32);
+    let buffers = read_le_u32(&clear_pkt, 36);
+    let r = read_le_u32(&clear_pkt, 40);
+    let g = read_le_u32(&clear_pkt, 44);
+    let b = read_le_u32(&clear_pkt, 48);
+    let a = read_le_u32(&clear_pkt, 52);
+    let depth = read_le_u32(&clear_pkt, 56);
+    let stencil = read_le_u32(&clear_pkt, 60);
+
+    if submit_type != VIRTIO_GPU_CMD_SUBMIT_3D
+        || submit_ctx != 7
+        || payload_size != 32
+        || ccmd != VIRGL_CCMD_CLEAR
+        || buffers != 0x0000_0007
+        || r == 0
+        || g == 0
+        || b == 0
+        || a != 0x3F80_0000
+        || !(r < g && g < b && b < a)
+        || depth != 0x3F80_0000
+        || stencil != 0
+    {
+        return false;
+    }
+
+    let zero_pkt = encode_submit_3d_clear(7, 0x0000_0000);
+    read_le_u32(&zero_pkt, 40) == 0
+        && read_le_u32(&zero_pkt, 44) == 0
+        && read_le_u32(&zero_pkt, 48) == 0
+        && read_le_u32(&zero_pkt, 52) == 0
 }

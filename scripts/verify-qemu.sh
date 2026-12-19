@@ -282,7 +282,7 @@ def run_http_server() -> None:
             elif req_path == "/fleet/signage.txt":
                 body = (
                     b"WMOS Smart Kiosk Display\n"
-                    b"Welcome to WMOS v42.0.0 Apple Unified Commercial OS (GB2312 IME + Browser v3 + 4-ch Audio Mixer)!\n"
+                    b"Welcome to WMOS v43.0.0 Apple Unified Commercial OS (GB2312 IME + Browser v3 + 4-ch Audio Mixer)!\n"
                     b"macOS Sequoia / iPadOS 18 Stage Manager / iOS 18 Dynamic Island + Zero-Trust online.\n"
                 )
                 hdr = (
@@ -300,7 +300,7 @@ def run_http_server() -> None:
                 ).encode("ascii")
                 resp = hdr + body
             elif req_path == "/sample.txt":
-                body = b"WMOS v42.0.0 Chrome Download Verified OK!\n"
+                body = b"WMOS v43.0.0 Chrome Download Verified OK!\n"
                 hdr = (
                     f"HTTP/1.0 200 OK\r\n"
                     f"Content-Type: text/plain\r\n"
@@ -348,7 +348,7 @@ def run_http_server() -> None:
                 ).encode("ascii")
                 resp = hdr + body
             elif req_path == "/api/hello":
-                body = b'{"os":"WMOS v42.0.0","engine":"QuickJS-fetch"}'
+                body = b'{"os":"WMOS v43.0.0","engine":"QuickJS-fetch"}'
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
                     f"Content-Type: application/json\r\n"
@@ -421,7 +421,7 @@ def run_http_server() -> None:
             elif req_path == "/app.html":
                 body = (
                     b"<!doctype html><html><head><title>WMOS v40 Web v3 App</title></head><body>"
-                    b"<h1>WMOS v42.0.0 Interactive Web Engine</h1>"
+                    b"<h1>WMOS v43.0.0 Interactive Web Engine</h1>"
                     b'<div style="background:#1e3a5f;color:#ffffff">Styled CSS Card Rendering OK</div>'
                     b'<img src="/logo.png">'
                     b'<form action="/submit" method="post">'
@@ -845,8 +845,8 @@ def run_https_server() -> None:
                 req_path = parts[1] if len(parts) >= 2 else "/"
                 if req_path == "/secure.html":
                     body = (
-                        b"<!doctype html><html><head><title>WMOS v42.0.0 Apple Unified Commercial HTTPS</title></head><body>"
-                        b"<h1>WMOS v42.0.0 Apple Unified Commercial &amp; Zero-Trust HTTPS (TLS 1.3)</h1>"
+                        b"<!doctype html><html><head><title>WMOS v43.0.0 Apple Unified Commercial HTTPS</title></head><body>"
+                        b"<h1>WMOS v43.0.0 Apple Unified Commercial &amp; Zero-Trust HTTPS (TLS 1.3)</h1>"
                         b"<p>Pure-Rust Ed25519 + WebPKI Root CA Chain, Signed OTA, QQ X25519/ChaCha20 E2EE, xHCI/HDA &amp; SMP.</p>"
                         b"<script>"
                         b"const vals = [2, 3, 4].map(n => n * n);"
@@ -861,7 +861,7 @@ def run_https_server() -> None:
                     )
                     ctype = "text/html; charset=utf-8"
                 else:
-                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"rsa":true,"p256":true,"media":"ffmpeg-universal","os":"WMOS v42.0.0"}\n'
+                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"rsa":true,"p256":true,"media":"ffmpeg-universal","os":"WMOS v43.0.0"}\n'
                     ctype = "application/json"
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
@@ -901,7 +901,7 @@ def run_https_alt_server(port: int, cert_path: str, key_path: str, tag: str, alg
                 first_line = data.split(b"\r\n", 1)[0].decode("utf-8", errors="replace").strip()
                 if first_line:
                     log_event(f"{tag} {first_line}")
-                body = f'{{"status":"ok","tls":"1.3","alg":"{alg}","os":"WMOS v42.0.0"}}\n'.encode("ascii")
+                body = f'{{"status":"ok","tls":"1.3","alg":"{alg}","os":"WMOS v43.0.0"}}\n'.encode("ascii")
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
                     f"Content-Type: application/json\r\n"
@@ -1677,7 +1677,7 @@ if os.path.exists(sock_path):
         send_and_wait(s, "swap status", "[wmos] swap status slots=", timeout=10.0)
         send_and_wait(s, "swap test", "[wmos] swap selftest ok slots=4 verified=true oom_victim=102", timeout=20.0)
 
-        # v42.0.0 Milestone 3 (Input/Font/Network/Security): CJK TrueType, Dict/Shuangpin/Fuzzy IME, Async Socket/OOO/SACK, IPv6 SLAAC/NDP, HTTP/2+HPACK, WireGuard VPN, TPM 2.0 & POSIX Perms!
+        # v43.0.0 Milestone 3 (Input/Font/Network/Security): CJK TrueType, Dict/Shuangpin/Fuzzy IME, Async Socket/OOO/SACK, IPv6 SLAAC/NDP, HTTP/2+HPACK, WireGuard VPN, TPM 2.0 & POSIX Perms!
         send_and_wait(s, "font cjk", "[wmos] font cjk ok external=", timeout=10.0)
         send_and_wait(s, "ime selftest", "[wmos] ime dict ok entries=", timeout=10.0)
         send_and_wait(s, "socktest", "[wmos] socktest ok ooo=true nb=true", timeout=10.0)
@@ -1688,6 +1688,20 @@ if os.path.exists(sock_path):
         send_and_wait(s, "chown 1000 1000 /disk/persist.txt", "[wmos] chown ok path=/disk/persist.txt uid=1000 gid=1000", timeout=10.0)
         send_and_wait(s, "chmod 600 /disk/persist.txt", "[wmos] chmod ok path=/disk/persist.txt mode=0600", timeout=10.0)
         send_and_wait(s, "chmod 644 /disk/persist.txt", "[wmos] chmod ok path=/disk/persist.txt mode=0644", timeout=10.0)
+
+        # v43.0.0 Milestone 4 (Hardware Drivers, Wireless, EDID/MSI-X & Laptop/Media): DRM/KMS + Virgl3D, Intel/Realtek Wi-Fi HW, WPA3-SAE, BT Profiles, ACPI EC, I2C-HID, UVC Cam, AVSync, IPP, EDID, MSI-X!
+        send_and_wait(s, "drm", "[wmos] drm ok backend=", timeout=10.0)
+        send_and_wait(s, "drm flip", "[wmos] drm ok backend=", timeout=10.0)
+        send_and_wait(s, "wifihw", "[wmos] wifihw ok chips=12", timeout=10.0)
+        send_and_wait(s, "wpa3", "[wmos] wpa3 sae ok curve=p256 selftest=true", timeout=15.0)
+        send_and_wait(s, "btprof", "[wmos] bt profiles ok l2cap=ok hid=ok a2dp_sbc=ok selftest=true", timeout=10.0)
+        send_and_wait(s, "ec", "[wmos] ec ok present=", timeout=10.0)
+        send_and_wait(s, "touchpad", "[wmos] touchpad ok i2c_ctrls=", timeout=10.0)
+        send_and_wait(s, "cam", "[wmos] uvc cam ok cams=", timeout=10.0)
+        send_and_wait(s, "avsync", "[wmos] avsync ok pts_drift=ok selftest=true", timeout=10.0)
+        send_and_wait(s, "ipp", "[wmos] ipp ok mdns=ok airprint=ok selftest=true", timeout=10.0)
+        send_and_wait(s, "edid", "[wmos] edid ok retina_2x=ok selftest=true", timeout=10.0)
+        send_and_wait(s, "msix", "[wmos] msix ok msix_devs=", timeout=10.0)
 
         # Open WMOS QQ on #world directly (Media Player stays unfocused for keyboard until clicked) and type a live WAN message!
         send_command(s, "qq open #world")
@@ -2298,6 +2312,21 @@ for uefi_marker in \
     "[wmos] chown ok path=/disk/persist.txt uid=1000 gid=1000" \
     "[wmos] chmod ok path=/disk/persist.txt mode=0600" \
     "[wmos] chmod ok path=/disk/persist.txt mode=0644" \
+    "[wmos] m4 selftest ok drm=ok virgl3d=ok wifi_hw=12 wpa3_sae=ok bt_prof=ok ec=ok hid=ok uvc=ok ipp=ok avsync=ok edid=ok msix=ok" \
+    "[wmos] acpi ec ok present=" \
+    "[wmos] pcie msix ok msix_devs=" \
+    "[wmos] drm kms ok backend=" \
+    "[wmos] drm ok backend=" \
+    "[wmos] wifihw ok chips=12" \
+    "[wmos] wpa3 sae ok curve=p256 selftest=true" \
+    "[wmos] bt profiles ok l2cap=ok hid=ok a2dp_sbc=ok selftest=true" \
+    "[wmos] ec ok present=" \
+    "[wmos] touchpad ok i2c_ctrls=" \
+    "[wmos] uvc cam ok cams=" \
+    "[wmos] avsync ok pts_drift=ok selftest=true" \
+    "[wmos] ipp ok mdns=ok airprint=ok selftest=true" \
+    "[wmos] edid ok retina_2x=ok selftest=true" \
+    "[wmos] msix ok msix_devs=" \
     "[wmos] kiosk ro=on" \
     "[wmos] fs write blocked (ro)" \
     "[wmos] kiosk mode=on"
@@ -2415,7 +2444,7 @@ if ! echo "${mtype_usb}" | grep -qF "wmos-v40-usb-write-ok"; then
 fi
 mtype_bak="$(mtype -i dist/usb-test.img ::/wmos-backup.cfg 2>/dev/null || mtype -i dist/usb-test.img ::/WMOS-BAC.CFG)"
 echo "mtype usb ::/wmos-backup.cfg => ${mtype_bak}"
-if ! echo "${mtype_bak}" | grep -qF "VERSION=42.0.0" || ! echo "${mtype_bak}" | grep -qF "TestV40Persist"; then
+if ! echo "${mtype_bak}" | grep -qF "VERSION=43.0.0" || ! echo "${mtype_bak}" | grep -qF "TestV40Persist"; then
     echo "ERROR: USB Backup verification failed for ::/wmos-backup.cfg" >&2
     exit 1
 fi
@@ -3068,7 +3097,7 @@ if grep -qF "[wmos] PANIC" dist/qemu-pc-install.log || grep -qF "[wmos] EXCEPTIO
     exit 1
 fi
 for pc_marker in \
-    "[wmos] boot ok (v42.0.0)" \
+    "[wmos] boot ok (v43.0.0)" \
     "[wmos] usb hid ok kind=keyboard" \
     "[wmos] usb hid ok kind=mouse" \
     "[wmos] rtl8139 ok mac=" \
@@ -3183,7 +3212,7 @@ if grep -qF "[wmos] PANIC" dist/qemu-pc-installed-boot.log || grep -qF "[wmos] E
     exit 1
 fi
 for inst_marker in \
-    "[wmos] boot ok (v42.0.0)" \
+    "[wmos] boot ok (v43.0.0)" \
     "[wmos] ahci ok disks=0" \
     "[wmos] nvme ok" \
     "[wmos] disk fat32 ok" \
@@ -3199,15 +3228,46 @@ do
     fi
 done
 
-echo "=== [7/7] Verifying Native ARM64 Kernel (wmos-aarch64.elf) in qemu-system-aarch64 -M virt -cpu cortex-a72 ==="
+echo "=== [7/7] Verifying Native ARM64 Kernel + VirtIO-GPU Desktop (wmos-aarch64.elf) in qemu-system-aarch64 -M virt -cpu cortex-a72 ==="
 if [[ ! -f "dist/wmos-aarch64.elf" ]]; then
     echo "ERROR: dist/wmos-aarch64.elf not found" >&2
     exit 1
 fi
-rm -f dist/qemu-aarch64.log
+rm -f dist/qemu-aarch64.log dist/arm64-preview.ppm dist/arm64-preview.png /tmp/wmos-arm64-mon.sock
 python3 - <<'PY'
+import os
+import socket
 import subprocess
 import time
+
+mon_sock = "/tmp/wmos-arm64-mon.sock"
+
+def capture_arm64_screen(ppm_path: str) -> bool:
+    for _ in range(40):
+        if os.path.exists(mon_sock):
+            break
+        time.sleep(0.05)
+    if not os.path.exists(mon_sock):
+        return False
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(2.0)
+            s.connect(mon_sock)
+            time.sleep(0.15)
+            try:
+                s.recv(4096)
+            except OSError:
+                pass
+            s.sendall(f"screendump {ppm_path}\n".encode("ascii"))
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                if os.path.exists(ppm_path) and os.path.getsize(ppm_path) > 10000:
+                    time.sleep(0.15)
+                    return True
+                time.sleep(0.05)
+    except OSError:
+        return False
+    return os.path.exists(ppm_path) and os.path.getsize(ppm_path) > 10000
 
 proc = subprocess.Popen(
     [
@@ -3215,21 +3275,29 @@ proc = subprocess.Popen(
         "-M", "virt",
         "-cpu", "cortex-a72",
         "-m", "128M",
-        "-nographic",
+        "-display", "none",
+        "-serial", "stdio",
+        "-monitor", f"unix:{mon_sock},server,nowait",
         "-device", "virtio-rng-device",
+        "-device", "virtio-gpu-device",
         "-kernel", "dist/wmos-aarch64.elf",
     ],
     stdin=subprocess.PIPE,
     stdout=subprocess.PIPE,
     stderr=subprocess.STDOUT,
 )
-time.sleep(1.0)
-for cmd in ("uname", "cpuinfo", "timer", "virtio", "sha256 wmos", "poweroff"):
+time.sleep(1.5)
+for cmd in ("uname", "cpuinfo", "timer", "virtio", "gui", "sha256 wmos"):
     if proc.poll() is not None:
         break
     proc.stdin.write((cmd + "\n").encode("ascii"))
     proc.stdin.flush()
-    time.sleep(0.20)
+    time.sleep(0.25)
+time.sleep(0.4)
+capture_arm64_screen("dist/arm64-preview.ppm")
+if proc.poll() is None:
+    proc.stdin.write(b"poweroff\n")
+    proc.stdin.flush()
 try:
     out, _ = proc.communicate(timeout=10)
 except subprocess.TimeoutExpired:
@@ -3239,6 +3307,12 @@ with open("dist/qemu-aarch64.log", "wb") as f:
     f.write(out)
 PY
 
+if [[ -f "dist/arm64-preview.ppm" ]]; then
+    ffmpeg -loglevel error -y -i dist/arm64-preview.ppm dist/arm64-preview.png
+    rm -f dist/arm64-preview.ppm
+    echo "Converted ARM64 VirtIO-GPU screendump -> dist/arm64-preview.png ($(wc -c < dist/arm64-preview.png) bytes)"
+fi
+
 echo "--- Native ARM64 serial log (dist/qemu-aarch64.log) ---"
 cat dist/qemu-aarch64.log
 echo "--- end Native ARM64 serial log ---"
@@ -3247,13 +3321,17 @@ if grep -qF "[wmos-arm64] KERNEL PANIC" dist/qemu-aarch64.log; then
     exit 1
 fi
 for arm_marker in \
-    "[wmos-arm64] boot ok (v42.0.0)" \
+    "[wmos-arm64] boot ok (v43.0.0)" \
     "[wmos-arm64] el=1" \
     "[wmos-arm64] timer freq=" \
     "[wmos-arm64] virtio-mmio ok slots=" \
     "[wmos-arm64] sha256 self-test ok" \
+    "[wmos-arm64] virtio-gpu ok 640x480" \
+    "flush=ok" \
+    "[wmos-arm64] desktop rendered" \
     "[wmos-arm64] ready" \
-    "WMOS aarch64 v42.0.0" \
+    "WMOS aarch64 v43.0.0" \
+    "[wmos-arm64] gui ok 640x480" \
     "[wmos-arm64] psci system_off ok"
 do
     if ! grep -qF "${arm_marker}" "dist/qemu-aarch64.log"; then
@@ -3264,15 +3342,16 @@ done
 
 echo "=== Verification Summary ==="
 echo "BIOS log: PASSED (all 43 required markers present, no PANIC/EXCEPTION)"
-echo "UEFI Boot #1 log: PASSED (all 43 + Apple macOS/iPadOS 18 Split View/iOS 18 Dynamic Island + Built-in minimp3/ID3 + TinyCC C99 + FFmpeg Plugin + Ed25519/WebPKI CA + QQ E2EE + xHCI/HDA + 4-Core SMP + TLS 1.3 + QuickJS + Kiosk markers present)"
+echo "UEFI Boot #1 log: PASSED (all 43 + Apple macOS/iPadOS 18 Split View/iOS 18 Dynamic Island + Built-in minimp3/ID3 + TinyCC C99 + FFmpeg Plugin + Ed25519/WebPKI CA + QQ E2EE + xHCI/HDA + 4-Core SMP + TLS 1.3 + QuickJS + Kiosk + M4 DRM/Wi-Fi/WPA3/BT/EC/HID/UVC/IPP/EDID/MSIX markers present)"
 echo "Mock IoT Hub log: PASSED (Ed25519 CA TLS 1.3, Signed OTA, Zero-Knowledge QQ E2EE ciphertext-only relay, HTTP, DNS A, Telnet, MQTT, Modbus, Fleet signage verified)"
 echo "mtools check: PASSED (::/PERSIST.TXT + nested VFAT LFN ::/projects/commercial_note.txt + ::/users.cfg verified)"
 echo "UEFI Boot #2 (cold reboot + CA persistence + Zero-Trust HMAC :8080 + Python Agent SDK): PASSED (tier=PRO, ca_roots.cfg & FAT32 LFN persisted, 401 deny + HMAC allow verified)"
 echo "UEFI Boot #3 (Cloud/KVM VirtIO-Only, 2-Core SMP, VirtIO-Blk FAT32 + VirtIO-Net DHCP/ICMP, Zero AHCI/e1000): PASSED"
 echo "UEFI Boot #4 (Native Portrait Mobile 640x960 bochs-display -> Auto iOS 18 Dynamic Island + SpringBoard): PASSED"
 echo "UEFI Boot #5 (Bare-Metal PC: Live xHCI USB HID Kbd/Mouse + Realtek RTL8139 DHCP/Ping + hwcheck 6/6 + GPT/FAT32 Self-Install to Blank NVMe -> Detached NVMe UEFI Cold-Boot): PASSED"
-if [[ ! -f dist/boot-preview.png || ! -f dist/kiosk-preview.png || ! -f dist/ipados-preview.png || ! -f dist/ios-preview.png ]]; then
-    echo "ERROR: Expected boot-preview.png, kiosk-preview.png, ipados-preview.png, and ios-preview.png to be generated" >&2
+echo "Native ARM64 Boot #7 (Cortex-A72 VirtIO-GPU-MMIO 640x480 Sequoia/iPadOS Graphical Desktop + PSCI): PASSED"
+if [[ ! -f dist/boot-preview.png || ! -f dist/kiosk-preview.png || ! -f dist/ipados-preview.png || ! -f dist/ios-preview.png || ! -f dist/arm64-preview.png ]]; then
+    echo "ERROR: Expected boot-preview.png, kiosk-preview.png, ipados-preview.png, ios-preview.png, and arm64-preview.png to be generated" >&2
     exit 1
 fi
-echo "Preview PNGs: dist/boot-preview.png, dist/ipados-preview.png, dist/ios-preview.png & dist/kiosk-preview.png generated"
+echo "Preview PNGs: dist/boot-preview.png, dist/ipados-preview.png, dist/ios-preview.png, dist/kiosk-preview.png & dist/arm64-preview.png generated"

@@ -1665,3 +1665,151 @@ fn fit_label_ellipsis(s: &str, max_w: usize) -> String {
     out.push_str("..");
     out
 }
+
+/// Maximum positive/negative A/V sync tolerance (ms) for immediate frame presentation.
+#[allow(dead_code)]
+pub const AV_SYNC_PRESENT_TOLERANCE_MS: i64 = 20;
+/// Negative drift threshold (ms) below which late video frames are dropped to catch up to audio.
+#[allow(dead_code)]
+pub const AV_SYNC_DROP_THRESHOLD_MS: i64 = -25;
+
+/// Presentation scheduling decision returned by [`AvSyncClock::evaluate_video_frame`].
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AvSyncDecision {
+    Present,
+    Hold(u64),
+    DropFrame,
+}
+
+/// Pure-integer audio-master PTS A/V synchronization clock and drift controller.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AvSyncClock {
+    pub audio_pts_ms: u64,
+    pub video_pts_ms: u64,
+    pub drift_ms: i64,
+    pub dropped_frames: u64,
+    pub held_frames: u64,
+    pub presented_frames: u64,
+}
+
+impl AvSyncClock {
+    /// Creates a zeroed A/V sync clock at PTS `0 ms`.
+    #[allow(dead_code)]
+    pub const fn new() -> Self {
+        Self {
+            audio_pts_ms: 0,
+            video_pts_ms: 0,
+            drift_ms: 0,
+            dropped_frames: 0,
+            held_frames: 0,
+            presented_frames: 0,
+        }
+    }
+
+    /// Resets timestamps, drift, and frame counters to zero.
+    #[allow(dead_code)]
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    /// Advances the master audio clock by `samples` frames played at `sample_rate_hz` using pure integer arithmetic.
+    #[allow(dead_code)]
+    pub fn advance_audio_samples(&mut self, samples: u64, sample_rate_hz: u32) {
+        if sample_rate_hz == 0 || samples == 0 {
+            return;
+        }
+        let delta_ms = ((samples as u128).saturating_mul(1000) / (sample_rate_hz as u128)) as u64;
+        self.audio_pts_ms = self.audio_pts_ms.saturating_add(delta_ms);
+    }
+
+    /// Evaluates whether a decoded video frame at `frame_pts_ms` (duration `frame_dur_ms`) should be
+    /// presented (`±20ms` sync window), held (`drift > +frame_dur_ms`), or dropped (`drift < -25ms`).
+    #[allow(dead_code)]
+    pub fn evaluate_video_frame(&mut self, frame_pts_ms: u64, frame_dur_ms: u64) -> AvSyncDecision {
+        let drift: i64 = if frame_pts_ms >= self.audio_pts_ms {
+            let diff = frame_pts_ms - self.audio_pts_ms;
+            diff.min(i64::MAX as u64) as i64
+        } else {
+            let diff = self.audio_pts_ms - frame_pts_ms;
+            -(diff.min(i64::MAX as u64) as i64)
+        };
+
+        self.video_pts_ms = frame_pts_ms;
+        self.drift_ms = drift;
+
+        let hold_threshold = frame_dur_ms
+            .max(AV_SYNC_PRESENT_TOLERANCE_MS as u64)
+            .min(i64::MAX as u64) as i64;
+
+        if drift < AV_SYNC_DROP_THRESHOLD_MS {
+            self.dropped_frames = self.dropped_frames.saturating_add(1);
+            AvSyncDecision::DropFrame
+        } else if drift > hold_threshold {
+            self.held_frames = self.held_frames.saturating_add(1);
+            AvSyncDecision::Hold(drift as u64)
+        } else {
+            self.presented_frames = self.presented_frames.saturating_add(1);
+            AvSyncDecision::Present
+        }
+    }
+}
+
+/// Self-test verifying integer audio sample PTS advancement and Present/Hold/DropFrame A/V sync decisions.
+#[allow(dead_code)]
+pub fn av_sync_selftest() -> bool {
+    let mut clk = AvSyncClock::new();
+
+    // Advance 4800 samples at 48 kHz -> exactly 100 ms master audio clock.
+    clk.advance_audio_samples(4_800, 48_000);
+    if clk.audio_pts_ms != 100 {
+        return false;
+    }
+
+    // Zero-sample-rate guard must be a safe no-op.
+    clk.advance_audio_samples(4_800, 0);
+    if clk.audio_pts_ms != 100 {
+        return false;
+    }
+
+    // 1. Exact sync (drift = 0 ms) -> Present.
+    if clk.evaluate_video_frame(100, 33) != AvSyncDecision::Present || clk.drift_ms != 0 {
+        return false;
+    }
+
+    // 2. Slightly early within ±20 ms (drift = +15 ms) -> Present.
+    if clk.evaluate_video_frame(115, 33) != AvSyncDecision::Present || clk.drift_ms != 15 {
+        return false;
+    }
+
+    // 3. Early beyond +frame_dur (drift = +50 ms > 33 ms) -> Hold(50).
+    if clk.evaluate_video_frame(150, 33) != AvSyncDecision::Hold(50) || clk.drift_ms != 50 {
+        return false;
+    }
+
+    // 4. Late beyond -25 ms (drift = -40 ms) -> DropFrame to catch up.
+    if clk.evaluate_video_frame(60, 33) != AvSyncDecision::DropFrame || clk.drift_ms != -40 {
+        return false;
+    }
+
+    // 5. Advance audio by 50 ms (2400 samples @ 48 kHz -> 150 ms) so previously held frame now presents cleanly.
+    clk.advance_audio_samples(2_400, 48_000);
+    if clk.audio_pts_ms != 150
+        || clk.evaluate_video_frame(150, 33) != AvSyncDecision::Present
+        || clk.presented_frames != 3
+        || clk.held_frames != 1
+        || clk.dropped_frames != 1
+    {
+        return false;
+    }
+
+    serial_println!(
+        "[wmos] av_sync ok audio_pts={}ms presented={} held={} dropped={}",
+        clk.audio_pts_ms,
+        clk.presented_frames,
+        clk.held_frames,
+        clk.dropped_frames
+    );
+    true
+}

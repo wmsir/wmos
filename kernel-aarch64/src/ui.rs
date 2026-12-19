@@ -1,0 +1,995 @@
+//! Native ARM64 Graphical Desktop Renderer (`640x480` `B8G8R8X8`, `#![no_std]`, zero-float, zero-alloc).
+//!
+//! Renders an Apple Sequoia / iPadOS-inspired desktop directly into the static `.bss` framebuffer:
+//! - Multi-stop twilight gradient wallpaper (deep indigo -> royal violet -> warm coral horizon) with glowing orbs
+//! - Top translucent status bar (`h=26`) with Dynamic Island live status pill
+//! - Frosted-glass hero telemetry window (`520x310`) with traffic lights, live ARM64 telemetry cards,
+//!   system capability badges, and CPU/memory bar widgets
+//! - Bottom floating frosted-glass Dock (`340x52`) with 6 colorful geometric app icons
+
+use core::fmt::{self, Write};
+
+pub const FB_W: usize = 640;
+pub const FB_H: usize = 480;
+
+#[derive(Clone, Copy)]
+pub struct DesktopTelemetry {
+    pub el: u64,
+    pub midr: u64,
+    pub timer_mhz: u64,
+    pub virtio_active: usize,
+    pub gpu_res: (u32, u32),
+    pub gpu_ver: u32,
+    pub sha256_ok: bool,
+}
+
+struct FixedBuf<const N: usize> {
+    buf: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> FixedBuf<N> {
+    const fn new() -> Self {
+        Self {
+            buf: [0u8; N],
+            len: 0,
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+}
+
+impl<const N: usize> Write for FixedBuf<N> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        for b in s.bytes() {
+            if self.len < N {
+                self.buf[self.len] = b;
+                self.len += 1;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 8x8 bitmap font covering all 95 printable ASCII characters (`0x20..=0x7E`).
+/// Each glyph is 8 rows top-to-bottom, with bit 7 (`0x80`) as the leftmost pixel.
+const FONT_8X8: [[u8; 8]; 95] = [
+    // 0x20 ' '
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+    // 0x21 '!'
+    [0x18, 0x18, 0x18, 0x18, 0x18, 0x00, 0x18, 0x00],
+    // 0x22 '"'
+    [0x6C, 0x6C, 0x48, 0x00, 0x00, 0x00, 0x00, 0x00],
+    // 0x23 '#'
+    [0x36, 0x36, 0x7F, 0x36, 0x7F, 0x36, 0x36, 0x00],
+    // 0x24 '$'
+    [0x18, 0x3E, 0x60, 0x3C, 0x06, 0x7C, 0x18, 0x00],
+    // 0x25 '%'
+    [0x62, 0x64, 0x08, 0x10, 0x26, 0x46, 0x00, 0x00],
+    // 0x26 '&'
+    [0x38, 0x44, 0x38, 0x54, 0x4A, 0x44, 0x3A, 0x00],
+    // 0x27 '\''
+    [0x18, 0x18, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00],
+    // 0x28 '('
+    [0x0C, 0x18, 0x30, 0x30, 0x30, 0x18, 0x0C, 0x00],
+    // 0x29 ')'
+    [0x30, 0x18, 0x0C, 0x0C, 0x0C, 0x18, 0x30, 0x00],
+    // 0x2A '*'
+    [0x00, 0x66, 0x3C, 0xFF, 0x3C, 0x66, 0x00, 0x00],
+    // 0x2B '+'
+    [0x00, 0x18, 0x18, 0x7E, 0x18, 0x18, 0x00, 0x00],
+    // 0x2C ','
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x30],
+    // 0x2D '-'
+    [0x00, 0x00, 0x00, 0x7E, 0x00, 0x00, 0x00, 0x00],
+    // 0x2E '.'
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x00],
+    // 0x2F '/'
+    [0x06, 0x0C, 0x18, 0x30, 0x60, 0xC0, 0x80, 0x00],
+    // 0x30 '0'
+    [0x3C, 0x66, 0x6E, 0x76, 0x66, 0x66, 0x3C, 0x00],
+    // 0x31 '1'
+    [0x18, 0x38, 0x18, 0x18, 0x18, 0x18, 0x7E, 0x00],
+    // 0x32 '2'
+    [0x3C, 0x66, 0x06, 0x1C, 0x30, 0x60, 0x7E, 0x00],
+    // 0x33 '3'
+    [0x3C, 0x66, 0x06, 0x1C, 0x06, 0x66, 0x3C, 0x00],
+    // 0x34 '4'
+    [0x0C, 0x1C, 0x3C, 0x6C, 0x7E, 0x0C, 0x0C, 0x00],
+    // 0x35 '5'
+    [0x7E, 0x60, 0x7C, 0x06, 0x06, 0x66, 0x3C, 0x00],
+    // 0x36 '6'
+    [0x3C, 0x60, 0x7C, 0x66, 0x66, 0x66, 0x3C, 0x00],
+    // 0x37 '7'
+    [0x7E, 0x06, 0x0C, 0x18, 0x30, 0x30, 0x30, 0x00],
+    // 0x38 '8'
+    [0x3C, 0x66, 0x66, 0x3C, 0x66, 0x66, 0x3C, 0x00],
+    // 0x39 '9'
+    [0x3C, 0x66, 0x66, 0x3E, 0x06, 0x0C, 0x38, 0x00],
+    // 0x3A ':'
+    [0x00, 0x18, 0x18, 0x00, 0x18, 0x18, 0x00, 0x00],
+    // 0x3B ';'
+    [0x00, 0x18, 0x18, 0x00, 0x18, 0x18, 0x30, 0x00],
+    // 0x3C '<'
+    [0x0C, 0x18, 0x30, 0x60, 0x30, 0x18, 0x0C, 0x00],
+    // 0x3D '='
+    [0x00, 0x00, 0x7E, 0x00, 0x7E, 0x00, 0x00, 0x00],
+    // 0x3E '>'
+    [0x30, 0x18, 0x0C, 0x06, 0x0C, 0x18, 0x30, 0x00],
+    // 0x3F '?'
+    [0x3C, 0x66, 0x06, 0x0C, 0x18, 0x00, 0x18, 0x00],
+    // 0x40 '@'
+    [0x3C, 0x66, 0x6E, 0x6E, 0x6C, 0x60, 0x3E, 0x00],
+    // 0x41 'A'
+    [0x18, 0x3C, 0x66, 0x66, 0x7E, 0x66, 0x66, 0x00],
+    // 0x42 'B'
+    [0x7C, 0x66, 0x66, 0x7C, 0x66, 0x66, 0x7C, 0x00],
+    // 0x43 'C'
+    [0x3C, 0x66, 0x60, 0x60, 0x60, 0x66, 0x3C, 0x00],
+    // 0x44 'D'
+    [0x78, 0x6C, 0x66, 0x66, 0x66, 0x6C, 0x78, 0x00],
+    // 0x45 'E'
+    [0x7E, 0x60, 0x60, 0x78, 0x60, 0x60, 0x7E, 0x00],
+    // 0x46 'F'
+    [0x7E, 0x60, 0x60, 0x78, 0x60, 0x60, 0x60, 0x00],
+    // 0x47 'G'
+    [0x3C, 0x66, 0x60, 0x6E, 0x66, 0x66, 0x3E, 0x00],
+    // 0x48 'H'
+    [0x66, 0x66, 0x66, 0x7E, 0x66, 0x66, 0x66, 0x00],
+    // 0x49 'I'
+    [0x3C, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00],
+    // 0x4A 'J'
+    [0x1E, 0x0C, 0x0C, 0x0C, 0x6C, 0x6C, 0x38, 0x00],
+    // 0x4B 'K'
+    [0x66, 0x6C, 0x78, 0x70, 0x78, 0x6C, 0x66, 0x00],
+    // 0x4C 'L'
+    [0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x7E, 0x00],
+    // 0x4D 'M'
+    [0xC6, 0xEE, 0xFE, 0xD6, 0xC6, 0xC6, 0xC6, 0x00],
+    // 0x4E 'N'
+    [0x66, 0x76, 0x7E, 0x7E, 0x6E, 0x66, 0x66, 0x00],
+    // 0x4F 'O'
+    [0x3C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00],
+    // 0x50 'P'
+    [0x7C, 0x66, 0x66, 0x7C, 0x60, 0x60, 0x60, 0x00],
+    // 0x51 'Q'
+    [0x3C, 0x66, 0x66, 0x66, 0x6A, 0x6C, 0x36, 0x00],
+    // 0x52 'R'
+    [0x7C, 0x66, 0x66, 0x7C, 0x6C, 0x66, 0x66, 0x00],
+    // 0x53 'S'
+    [0x3C, 0x66, 0x60, 0x3C, 0x06, 0x66, 0x3C, 0x00],
+    // 0x54 'T'
+    [0x7E, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00],
+    // 0x55 'U'
+    [0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00],
+    // 0x56 'V'
+    [0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x18, 0x00],
+    // 0x57 'W'
+    [0xC6, 0xC6, 0xC6, 0xD6, 0xFE, 0xEE, 0xC6, 0x00],
+    // 0x58 'X'
+    [0x66, 0x66, 0x3C, 0x18, 0x3C, 0x66, 0x66, 0x00],
+    // 0x59 'Y'
+    [0x66, 0x66, 0x66, 0x3C, 0x18, 0x18, 0x18, 0x00],
+    // 0x5A 'Z'
+    [0x7E, 0x06, 0x0C, 0x18, 0x30, 0x60, 0x7E, 0x00],
+    // 0x5B '['
+    [0x3C, 0x30, 0x30, 0x30, 0x30, 0x30, 0x3C, 0x00],
+    // 0x5C '\\'
+    [0xC0, 0x60, 0x30, 0x18, 0x0C, 0x06, 0x02, 0x00],
+    // 0x5D ']'
+    [0x3C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x3C, 0x00],
+    // 0x5E '^'
+    [0x18, 0x3C, 0x66, 0x00, 0x00, 0x00, 0x00, 0x00],
+    // 0x5F '_'
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF],
+    // 0x60 '`'
+    [0x30, 0x18, 0x0C, 0x00, 0x00, 0x00, 0x00, 0x00],
+    // 0x61 'a'
+    [0x00, 0x00, 0x3C, 0x06, 0x3E, 0x66, 0x3E, 0x00],
+    // 0x62 'b'
+    [0x60, 0x60, 0x7C, 0x66, 0x66, 0x66, 0x7C, 0x00],
+    // 0x63 'c'
+    [0x00, 0x00, 0x3C, 0x60, 0x60, 0x60, 0x3C, 0x00],
+    // 0x64 'd'
+    [0x06, 0x06, 0x3E, 0x66, 0x66, 0x66, 0x3E, 0x00],
+    // 0x65 'e'
+    [0x00, 0x00, 0x3C, 0x66, 0x7E, 0x60, 0x3C, 0x00],
+    // 0x66 'f'
+    [0x1C, 0x30, 0x7C, 0x30, 0x30, 0x30, 0x30, 0x00],
+    // 0x67 'g'
+    [0x00, 0x00, 0x3E, 0x66, 0x66, 0x3E, 0x06, 0x3C],
+    // 0x68 'h'
+    [0x60, 0x60, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x00],
+    // 0x69 'i'
+    [0x18, 0x00, 0x38, 0x18, 0x18, 0x18, 0x3C, 0x00],
+    // 0x6A 'j'
+    [0x0C, 0x00, 0x1C, 0x0C, 0x0C, 0x6C, 0x6C, 0x38],
+    // 0x6B 'k'
+    [0x60, 0x60, 0x66, 0x6C, 0x78, 0x6C, 0x66, 0x00],
+    // 0x6C 'l'
+    [0x38, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00],
+    // 0x6D 'm'
+    [0x00, 0x00, 0xEC, 0xFE, 0xD6, 0xC6, 0xC6, 0x00],
+    // 0x6E 'n'
+    [0x00, 0x00, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x00],
+    // 0x6F 'o'
+    [0x00, 0x00, 0x3C, 0x66, 0x66, 0x66, 0x3C, 0x00],
+    // 0x70 'p'
+    [0x00, 0x00, 0x7C, 0x66, 0x66, 0x7C, 0x60, 0x60],
+    // 0x71 'q'
+    [0x00, 0x00, 0x3E, 0x66, 0x66, 0x3E, 0x06, 0x06],
+    // 0x72 'r'
+    [0x00, 0x00, 0x5C, 0x66, 0x60, 0x60, 0x60, 0x00],
+    // 0x73 's'
+    [0x00, 0x00, 0x3E, 0x60, 0x3C, 0x06, 0x7C, 0x00],
+    // 0x74 't'
+    [0x30, 0x30, 0x7C, 0x30, 0x30, 0x34, 0x18, 0x00],
+    // 0x75 'u'
+    [0x00, 0x00, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x00],
+    // 0x76 'v'
+    [0x00, 0x00, 0x66, 0x66, 0x66, 0x3C, 0x18, 0x00],
+    // 0x77 'w'
+    [0x00, 0x00, 0xC6, 0xC6, 0xD6, 0xFE, 0x6C, 0x00],
+    // 0x78 'x'
+    [0x00, 0x00, 0x66, 0x3C, 0x18, 0x3C, 0x66, 0x00],
+    // 0x79 'y'
+    [0x00, 0x00, 0x66, 0x66, 0x66, 0x3E, 0x06, 0x3C],
+    // 0x7A 'z'
+    [0x00, 0x00, 0x7E, 0x0C, 0x18, 0x30, 0x7E, 0x00],
+    // 0x7B '{'
+    [0x1C, 0x30, 0x30, 0x60, 0x30, 0x30, 0x1C, 0x00],
+    // 0x7C '|'
+    [0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00],
+    // 0x7D '}'
+    [0x38, 0x0C, 0x0C, 0x06, 0x0C, 0x0C, 0x38, 0x00],
+    // 0x7E '~'
+    [0x32, 0x4C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+];
+
+const EM_DASH_GLYPH: [u8; 8] = [0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0x00];
+const FALLBACK_GLYPH: [u8; 8] = [0x7E, 0x42, 0x42, 0x42, 0x42, 0x42, 0x7E, 0x00];
+
+#[inline]
+fn glyph_for(ch: char) -> &'static [u8; 8] {
+    match ch {
+        '\u{2014}' | '\u{2013}' => &EM_DASH_GLYPH,
+        _ => {
+            let code = ch as u32;
+            if (0x20..=0x7E).contains(&code) {
+                &FONT_8X8[(code - 0x20) as usize]
+            } else {
+                &FALLBACK_GLYPH
+            }
+        }
+    }
+}
+
+#[inline]
+fn rgb(r: u8, g: u8, b: u8) -> u32 {
+    ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
+}
+
+#[inline]
+fn lerp_u8(a: u8, b: u8, num: usize, den: usize) -> u8 {
+    if den == 0 {
+        return a;
+    }
+    let clamped = num.min(den);
+    let av = a as i32;
+    let bv = b as i32;
+    let res = av + ((bv - av) * (clamped as i32)) / (den as i32);
+    res.clamp(0, 255) as u8
+}
+
+#[inline]
+fn lerp_color(c0: u32, c1: u32, num: usize, den: usize) -> u32 {
+    let r = lerp_u8(((c0 >> 16) & 0xFF) as u8, ((c1 >> 16) & 0xFF) as u8, num, den);
+    let g = lerp_u8(((c0 >> 8) & 0xFF) as u8, ((c1 >> 8) & 0xFF) as u8, num, den);
+    let b = lerp_u8((c0 & 0xFF) as u8, (c1 & 0xFF) as u8, num, den);
+    rgb(r, g, b)
+}
+
+#[inline]
+fn blend_pixel(dst: u32, src: u32, alpha: u8) -> u32 {
+    if alpha == 0 {
+        return dst;
+    }
+    if alpha == 255 {
+        return src & 0x00FF_FFFF;
+    }
+    let a = alpha as u32;
+    let inv = 255 - a;
+    let sr = (src >> 16) & 0xFF;
+    let sg = (src >> 8) & 0xFF;
+    let sb = src & 0xFF;
+    let dr = (dst >> 16) & 0xFF;
+    let dg = (dst >> 8) & 0xFF;
+    let db = dst & 0xFF;
+    let r = (sr * a + dr * inv + 127) / 255;
+    let g = (sg * a + dg * inv + 127) / 255;
+    let b = (sb * a + db * inv + 127) / 255;
+    (r << 16) | (g << 8) | b
+}
+
+#[inline]
+fn put_px(fb: &mut [u32; FB_W * FB_H], x: usize, y: usize, color: u32) {
+    if x < FB_W && y < FB_H {
+        fb[y * FB_W + x] = color & 0x00FF_FFFF;
+    }
+}
+
+#[inline]
+fn blend_px(fb: &mut [u32; FB_W * FB_H], x: usize, y: usize, color: u32, alpha: u8) {
+    if x < FB_W && y < FB_H {
+        let idx = y * FB_W + x;
+        fb[idx] = blend_pixel(fb[idx], color, alpha);
+    }
+}
+
+pub fn fill_rect(fb: &mut [u32; FB_W * FB_H], x: usize, y: usize, w: usize, h: usize, color: u32) {
+    let x1 = x.saturating_add(w).min(FB_W);
+    let y1 = y.saturating_add(h).min(FB_H);
+    let c = color & 0x00FF_FFFF;
+    for py in y..y1 {
+        let row = py * FB_W;
+        for px in x..x1 {
+            fb[row + px] = c;
+        }
+    }
+}
+
+pub fn blend_rect(
+    fb: &mut [u32; FB_W * FB_H],
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    color: u32,
+    alpha: u8,
+) {
+    let x1 = x.saturating_add(w).min(FB_W);
+    let y1 = y.saturating_add(h).min(FB_H);
+    for py in y..y1 {
+        let row = py * FB_W;
+        for px in x..x1 {
+            let idx = row + px;
+            fb[idx] = blend_pixel(fb[idx], color, alpha);
+        }
+    }
+}
+
+#[inline]
+fn rounded_rect_coverage(lx: usize, ly: usize, w: usize, h: usize, r: usize) -> u8 {
+    if r == 0 || w == 0 || h == 0 {
+        return 255;
+    }
+    let rad = r.min(w / 2).min(h / 2);
+    if rad == 0 {
+        return 255;
+    }
+    let dx = if lx < rad {
+        rad - 1 - lx
+    } else if lx >= w - rad {
+        lx - (w - rad)
+    } else {
+        0
+    };
+    let dy = if ly < rad {
+        rad - 1 - ly
+    } else if ly >= h - rad {
+        ly - (h - rad)
+    } else {
+        0
+    };
+    if dx == 0 || dy == 0 {
+        return 255;
+    }
+    let d2 = dx * dx + dy * dy;
+    let r_out = rad * rad;
+    let r_in = (rad - 1) * (rad - 1);
+    if d2 <= r_in {
+        255
+    } else if d2 <= r_out {
+        128
+    } else {
+        0
+    }
+}
+
+pub fn fill_rounded_rect(
+    fb: &mut [u32; FB_W * FB_H],
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    r: usize,
+    color: u32,
+    alpha: u8,
+) {
+    if w == 0 || h == 0 || alpha == 0 {
+        return;
+    }
+    let x1 = x.saturating_add(w).min(FB_W);
+    let y1 = y.saturating_add(h).min(FB_H);
+    for py in y..y1 {
+        let ly = py - y;
+        let row = py * FB_W;
+        for px in x..x1 {
+            let lx = px - x;
+            let cov = rounded_rect_coverage(lx, ly, w, h, r);
+            if cov == 0 {
+                continue;
+            }
+            let eff_a = ((alpha as u32 * cov as u32) / 255) as u8;
+            let idx = row + px;
+            fb[idx] = blend_pixel(fb[idx], color, eff_a);
+        }
+    }
+}
+
+fn fill_rounded_rect_vgrad(
+    fb: &mut [u32; FB_W * FB_H],
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    r: usize,
+    top_color: u32,
+    bot_color: u32,
+) {
+    if w == 0 || h == 0 {
+        return;
+    }
+    let x1 = x.saturating_add(w).min(FB_W);
+    let y1 = y.saturating_add(h).min(FB_H);
+    let den = h.saturating_sub(1).max(1);
+    for py in y..y1 {
+        let ly = py - y;
+        let col = lerp_color(top_color, bot_color, ly, den);
+        let row = py * FB_W;
+        for px in x..x1 {
+            let lx = px - x;
+            let cov = rounded_rect_coverage(lx, ly, w, h, r);
+            if cov == 0 {
+                continue;
+            }
+            let idx = row + px;
+            fb[idx] = blend_pixel(fb[idx], col, cov);
+        }
+    }
+}
+
+fn stroke_rounded_rect(
+    fb: &mut [u32; FB_W * FB_H],
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    r: usize,
+    color: u32,
+    alpha: u8,
+) {
+    if w < 2 || h < 2 || alpha == 0 {
+        return;
+    }
+    let x1 = x.saturating_add(w).min(FB_W);
+    let y1 = y.saturating_add(h).min(FB_H);
+    let inner_r = r.saturating_sub(1);
+    for py in y..y1 {
+        let ly = py - y;
+        let row = py * FB_W;
+        for px in x..x1 {
+            let lx = px - x;
+            let out_cov = rounded_rect_coverage(lx, ly, w, h, r);
+            if out_cov == 0 {
+                continue;
+            }
+            let in_inside = lx >= 1
+                && ly >= 1
+                && lx < w - 1
+                && ly < h - 1
+                && rounded_rect_coverage(lx - 1, ly - 1, w - 2, h - 2, inner_r) == 255;
+            if !in_inside {
+                let eff_a = ((alpha as u32 * out_cov as u32) / 255) as u8;
+                let idx = row + px;
+                fb[idx] = blend_pixel(fb[idx], color, eff_a);
+            }
+        }
+    }
+}
+
+fn fill_circle(
+    fb: &mut [u32; FB_W * FB_H],
+    cx: usize,
+    cy: usize,
+    r: usize,
+    color: u32,
+    alpha: u8,
+) {
+    if r == 0 || alpha == 0 {
+        return;
+    }
+    let x0 = cx.saturating_sub(r);
+    let y0 = cy.saturating_sub(r);
+    let x1 = cx.saturating_add(r + 1).min(FB_W);
+    let y1 = cy.saturating_add(r + 1).min(FB_H);
+    let r2 = (r * r) as isize;
+    let r_in2 = if r > 1 { ((r - 1) * (r - 1)) as isize } else { 0 };
+    for py in y0..y1 {
+        let dy = py as isize - cy as isize;
+        let row = py * FB_W;
+        for px in x0..x1 {
+            let dx = px as isize - cx as isize;
+            let d2 = dx * dx + dy * dy;
+            if d2 <= r_in2 {
+                let idx = row + px;
+                fb[idx] = blend_pixel(fb[idx], color, alpha);
+            } else if d2 <= r2 {
+                let idx = row + px;
+                fb[idx] = blend_pixel(fb[idx], color, alpha / 2);
+            }
+        }
+    }
+}
+
+pub fn draw_text(
+    fb: &mut [u32; FB_W * FB_H],
+    x: usize,
+    y: usize,
+    text: &str,
+    color: u32,
+    scale: usize,
+) {
+    let sc = scale.max(1);
+    let mut cx = x;
+    for ch in text.chars() {
+        let g = glyph_for(ch);
+        for (row_idx, &bits) in g.iter().enumerate() {
+            for col_idx in 0..8usize {
+                if (bits & (0x80 >> col_idx)) != 0 {
+                    let px = cx + col_idx * sc;
+                    let py = y + row_idx * sc;
+                    if sc == 1 {
+                        put_px(fb, px, py, color);
+                    } else {
+                        fill_rect(fb, px, py, sc, sc, color);
+                    }
+                }
+            }
+        }
+        cx = cx.saturating_add(8 * sc);
+        if cx >= FB_W {
+            break;
+        }
+    }
+}
+
+fn draw_wallpaper(fb: &mut [u32; FB_W * FB_H]) {
+    // 4-stop Apple Sequoia twilight palette with diagonal luminance sweep
+    const TOP_L: u32 = 0x0E1234; // deep midnight indigo
+    const TOP_R: u32 = 0x1A2152;
+    const MID_L: u32 = 0x3D2074; // royal violet
+    const MID_R: u32 = 0x6A308C;
+    const HOR_L: u32 = 0xC65476; // warm twilight coral
+    const HOR_R: u32 = 0xF28B60;
+    const BOT_L: u32 = 0x341942; // deep dusk plum
+    const BOT_R: u32 = 0x54264E;
+
+    for y in 0..FB_H {
+        let (left_c, right_c) = if y < 200 {
+            (
+                lerp_color(TOP_L, MID_L, y, 200),
+                lerp_color(TOP_R, MID_R, y, 200),
+            )
+        } else if y < 370 {
+            let t = y - 200;
+            (
+                lerp_color(MID_L, HOR_L, t, 170),
+                lerp_color(MID_R, HOR_R, t, 170),
+            )
+        } else {
+            let t = y - 370;
+            (
+                lerp_color(HOR_L, BOT_L, t, FB_H - 370),
+                lerp_color(HOR_R, BOT_R, t, FB_H - 370),
+            )
+        };
+        let row = y * FB_W;
+        for x in 0..FB_W {
+            fb[row + x] = lerp_color(left_c, right_c, x, FB_W - 1);
+        }
+    }
+
+    // Subtle glowing orb accents (warm horizon sun glow + cool aurora nebula)
+    draw_glow_orb(fb, 495, 290, 175, 0xFFB070, 96);
+    draw_glow_orb(fb, 125, 125, 165, 0x58B4FF, 68);
+
+    // Layered Sequoia twilight mountain ridges along the lower horizon
+    for x in 0..FB_W {
+        let d1 = (x as isize - 170).abs() as usize;
+        let d2 = (x as isize - 465).abs() as usize;
+        let ridge_far = 376 + (d1 * 28 / 260).min(38) - (160usize.saturating_sub(d2) * 26 / 160);
+        let ridge_near = 408 + ((x * 3) % 13) / 6
+            - (190usize.saturating_sub((x as isize - 110).abs() as usize) * 22 / 190)
+            - (210usize.saturating_sub((x as isize - 540).abs() as usize) * 28 / 210);
+
+        for y in ridge_far.min(FB_H)..FB_H {
+            let idx = y * FB_W + x;
+            fb[idx] = blend_pixel(fb[idx], 0x22163D, 148);
+        }
+        for y in ridge_near.min(FB_H)..FB_H {
+            let idx = y * FB_W + x;
+            fb[idx] = blend_pixel(fb[idx], 0x110E26, 175);
+        }
+    }
+}
+
+fn draw_glow_orb(
+    fb: &mut [u32; FB_W * FB_H],
+    cx: usize,
+    cy: usize,
+    radius: usize,
+    color: u32,
+    peak_alpha: u8,
+) {
+    let x0 = cx.saturating_sub(radius);
+    let y0 = cy.saturating_sub(radius);
+    let x1 = cx.saturating_add(radius).min(FB_W);
+    let y1 = cy.saturating_add(radius).min(FB_H);
+    let r2 = (radius * radius) as u64;
+    if r2 == 0 {
+        return;
+    }
+    for py in y0..y1 {
+        let dy = (py as isize - cy as isize) as i64;
+        let dy2 = (dy * dy) as u64;
+        let row = py * FB_W;
+        for px in x0..x1 {
+            let dx = (px as isize - cx as isize) as i64;
+            let d2 = (dx * dx) as u64 + dy2;
+            if d2 >= r2 {
+                continue;
+            }
+            let rem = r2 - d2;
+            // Quadratic falloff: ((r^2 - d^2) / r^2)^2 in pure integer arithmetic
+            let frac = (rem * 255) / r2;
+            let quad = (frac * frac) / 255;
+            let a = ((quad * (peak_alpha as u64)) / 255) as u8;
+            if a > 0 {
+                let idx = row + px;
+                fb[idx] = blend_pixel(fb[idx], color, a);
+            }
+        }
+    }
+}
+
+fn draw_status_bar(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
+    // Top translucent macOS/iPadOS status bar (h=26)
+    blend_rect(fb, 0, 0, FB_W, 26, 0x0A1022, 192);
+    blend_rect(fb, 0, 25, FB_W, 1, 0xFFFFFF, 42);
+
+    // Left brand mark + title
+    fill_circle(fb, 14, 13, 4, 0x38BDF8, 255);
+    fill_circle(fb, 14, 13, 2, 0xE0F2FE, 255);
+    draw_text(fb, 24, 9, "WMOS ARM64", 0xF8FAFC, 1);
+
+    // Centered Dynamic Island pill (w=120, h=18, r=9) with live green status dot
+    let pill_x = (FB_W - 120) / 2;
+    let pill_y = 4;
+    fill_rounded_rect(fb, pill_x, pill_y, 120, 18, 9, 0x04070F, 248);
+    stroke_rounded_rect(fb, pill_x, pill_y, 120, 18, 9, 0x64748B, 115);
+    fill_circle(fb, pill_x + 14, pill_y + 9, 4, 0x22C55E, 95);
+    fill_circle(fb, pill_x + 14, pill_y + 9, 3, 0x4ADE80, 255);
+    draw_text(fb, pill_x + 25, pill_y + 5, "AVF LIVE", 0xE2E8F0, 1);
+
+    // Right status telemetry: "EL1  A72  100%"
+    let mut right = FixedBuf::<24>::new();
+    let _ = write!(right, "EL{}  A72  100%", info.el);
+    let rtxt = right.as_str();
+    let rx = FB_W.saturating_sub(14 + rtxt.len() * 8);
+    draw_text(fb, rx, 9, rtxt, 0xE2E8F0, 1);
+}
+
+fn draw_telemetry_card(
+    fb: &mut [u32; FB_W * FB_H],
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    label: &str,
+    value: &str,
+    val_color: u32,
+) {
+    fill_rounded_rect(fb, x, y, w, h, 7, 0x1A2544, 178);
+    stroke_rounded_rect(fb, x, y, w, h, 7, 0x94A3B8, 48);
+    draw_text(fb, x + 10, y + 10, label, 0x94A3B8, 1);
+    let vx = x + w.saturating_sub(10 + value.len() * 8);
+    draw_text(fb, vx, y + 10, value, val_color, 1);
+}
+
+fn draw_badge(
+    fb: &mut [u32; FB_W * FB_H],
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    text: &str,
+    bg: u32,
+    fg: u32,
+) {
+    fill_rounded_rect(fb, x, y, w, h, 11, bg, 165);
+    stroke_rounded_rect(fb, x, y, w, h, 11, fg, 120);
+    let tw = text.len() * 8;
+    let tx = x + w.saturating_sub(tw) / 2;
+    let ty = y + h.saturating_sub(8) / 2;
+    draw_text(fb, tx, ty, text, fg, 1);
+}
+
+fn draw_meter_bar(
+    fb: &mut [u32; FB_W * FB_H],
+    x: usize,
+    y: usize,
+    w: usize,
+    label: &str,
+    pct_text: &str,
+    pct: usize,
+    c0: u32,
+    c1: u32,
+) {
+    draw_text(fb, x, y, label, 0xCBD5E1, 1);
+    let px = x + w.saturating_sub(pct_text.len() * 8);
+    draw_text(fb, px, y, pct_text, 0xF8FAFC, 1);
+
+    let bar_y = y + 12;
+    fill_rounded_rect(fb, x, bar_y, w, 8, 4, 0x0B1224, 210);
+    let fill_w = ((w * pct.min(100)) / 100).max(8).min(w);
+    for dx in 0..fill_w {
+        let col = lerp_color(c0, c1, dx, fill_w.saturating_sub(1).max(1));
+        for dy in 0..8usize {
+            let cov = rounded_rect_coverage(dx, dy, fill_w, 8, 4);
+            if cov > 0 {
+                blend_px(fb, x + dx, bar_y + dy, col, cov);
+            }
+        }
+    }
+}
+
+fn draw_hero_window(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
+    const WX: usize = 60;
+    const WY: usize = 56;
+    const WW: usize = 520;
+    const WH: usize = 310;
+    const WR: usize = 14;
+
+    // Soft layered drop shadow
+    fill_rounded_rect(fb, WX + 2, WY + 10, WW, WH, WR + 2, 0x040712, 52);
+    fill_rounded_rect(fb, WX + 1, WY + 6, WW, WH, WR + 1, 0x040712, 42);
+
+    // Main frosted-glass window body
+    fill_rounded_rect(fb, WX, WY, WW, WH, WR, 0x101830, 212);
+    stroke_rounded_rect(fb, WX, WY, WW, WH, WR, 0xFFFFFF, 64);
+
+    // Window title bar band (rounded top corners, flush bottom against divider, single-pass blend)
+    for ly in 0..29usize {
+        let py = WY + 1 + ly;
+        let row = py * FB_W;
+        for lx in 0..(WW - 2) {
+            let cov = if ly < WR - 1 {
+                rounded_rect_coverage(lx, ly, WW - 2, WH - 2, WR - 1)
+            } else {
+                255
+            };
+            if cov > 0 {
+                let eff_a = ((150u32 * cov as u32) / 255) as u8;
+                let idx = row + WX + 1 + lx;
+                fb[idx] = blend_pixel(fb[idx], 0x1E2A4A, eff_a);
+            }
+        }
+    }
+    blend_rect(fb, WX + 1, WY + 30, WW - 2, 1, 0xFFFFFF, 34);
+
+    // macOS traffic light buttons
+    fill_circle(fb, WX + 18, WY + 15, 5, 0xFF5F56, 255);
+    fill_circle(fb, WX + 35, WY + 15, 5, 0xFFBD2E, 255);
+    fill_circle(fb, WX + 52, WY + 15, 5, 0x27C93F, 255);
+
+    // Window title
+    draw_text(
+        fb,
+        WX + 76,
+        WY + 12,
+        "WMOS Native ARM64 Desktop \u{2014} Cortex-A72 / AVF",
+        0xF1F5F9,
+        1,
+    );
+
+    // Hero headline + active resolution pill
+    draw_text(fb, WX + 18, WY + 41, "ARM64 Silicon Shell", 0xFFFFFF, 2);
+
+    let mut res_pill = FixedBuf::<24>::new();
+    let _ = write!(res_pill, "{}x{} v{}", info.gpu_res.0, info.gpu_res.1, info.gpu_ver);
+    draw_badge(
+        fb,
+        WX + 388,
+        WY + 40,
+        114,
+        20,
+        res_pill.as_str(),
+        0x0C4A6E,
+        0x7DD3FC,
+    );
+
+    // 2x3 Live ARM64 Hardware Telemetry Cards
+    let mut el_val = FixedBuf::<20>::new();
+    let _ = write!(el_val, "EL{} AArch64", info.el);
+
+    let mut midr_val = FixedBuf::<20>::new();
+    let _ = write!(midr_val, "{:#010x}", info.midr);
+
+    let mut timer_val = FixedBuf::<20>::new();
+    let _ = write!(timer_val, "{} MHz", info.timer_mhz);
+
+    let mut virtio_val = FixedBuf::<20>::new();
+    let _ = write!(virtio_val, "{} active", info.virtio_active);
+
+    let mut gpu_val = FixedBuf::<20>::new();
+    let _ = write!(gpu_val, "{}x{} 2D", info.gpu_res.0, info.gpu_res.1);
+
+    let sha_val = if info.sha256_ok { "FIPS PASS" } else { "FAILED" };
+    let sha_col = if info.sha256_ok { 0x4ADE80 } else { 0xFB7185 };
+
+    draw_telemetry_card(fb, WX + 18, WY + 74, 236, 28, "EXEC LEVEL", el_val.as_str(), 0x38BDF8);
+    draw_telemetry_card(fb, WX + 266, WY + 74, 236, 28, "CPU MIDR", midr_val.as_str(), 0xC084FC);
+    draw_telemetry_card(fb, WX + 18, WY + 108, 236, 28, "ARM TIMER", timer_val.as_str(), 0xFBBF24);
+    draw_telemetry_card(fb, WX + 266, WY + 108, 236, 28, "VIRTIO BUS", virtio_val.as_str(), 0x34D399);
+    draw_telemetry_card(fb, WX + 18, WY + 142, 236, 28, "GPU SCANOUT", gpu_val.as_str(), 0x60A5FA);
+    draw_telemetry_card(fb, WX + 266, WY + 142, 236, 28, "SHA-256", sha_val, sha_col);
+
+    // 4 System Capability Badges
+    let mut el_badge = FixedBuf::<16>::new();
+    let _ = write!(el_badge, "[ARM64 EL{}]", info.el);
+
+    draw_badge(fb, WX + 18, WY + 182, 130, 22, "[VirtIO-GPU 2D]", 0x0C3C5E, 0x7DD3FC);
+    draw_badge(fb, WX + 156, WY + 182, 104, 22, el_badge.as_str(), 0x2E1D5B, 0xC4B5FD);
+    draw_badge(
+        fb,
+        WX + 268,
+        WY + 182,
+        112,
+        22,
+        if info.sha256_ok { "[SHA-256 OK]" } else { "[SHA-256 ER]" },
+        if info.sha256_ok { 0x0B3D2E } else { 0x4C1124 },
+        if info.sha256_ok { 0x6EE7B7 } else { 0xFDA4AF },
+    );
+    draw_badge(fb, WX + 388, WY + 182, 114, 22, "[PSCI Power]", 0x452A0B, 0xFCD34D);
+
+    // Mini CPU & Memory Bar Widgets (y = WY+216..WY+296)
+    fill_rounded_rect(fb, WX + 18, WY + 216, 236, 78, 10, 0x16213D, 185);
+    stroke_rounded_rect(fb, WX + 18, WY + 216, 236, 78, 10, 0xFFFFFF, 38);
+    draw_text(fb, WX + 28, WY + 225, "CPU & GPU PIPELINE", 0x94A3B8, 1);
+    draw_meter_bar(fb, WX + 28, WY + 240, 216, "Cortex-A72", "18%", 18, 0x38BDF8, 0x6366F1);
+    draw_meter_bar(fb, WX + 28, WY + 266, 216, "VirtIO 2D", "100%", 100, 0x10B981, 0x34D399);
+
+    fill_rounded_rect(fb, WX + 266, WY + 216, 236, 78, 10, 0x16213D, 185);
+    stroke_rounded_rect(fb, WX + 266, WY + 216, 236, 78, 10, 0xFFFFFF, 38);
+    draw_text(fb, WX + 276, WY + 225, "STATIC .BSS MEMORY", 0x94A3B8, 1);
+    draw_meter_bar(fb, WX + 276, WY + 240, 216, "FB 1.2 MiB", "1.0%", 12, 0xA855F7, 0xF472B6);
+    draw_meter_bar(fb, WX + 276, WY + 266, 216, "Stack 64K", "6%", 6, 0xF59E0B, 0xFBBF24);
+}
+
+fn draw_dock_icon_finder(fb: &mut [u32; FB_W * FB_H], x: usize, y: usize) {
+    fill_rounded_rect_vgrad(fb, x, y, 38, 38, 10, 0x38BDF8, 0x1D4ED8);
+    // Right half light blue panel
+    blend_rect(fb, x + 19, y + 4, 15, 30, 0xDBEAFE, 110);
+    // Eyes
+    fill_rect(fb, x + 11, y + 12, 3, 6, 0x0F172A);
+    fill_rect(fb, x + 24, y + 12, 3, 6, 0x0F172A);
+    // Nose bridge
+    fill_rect(fb, x + 18, y + 10, 2, 12, 0x0F172A);
+    fill_rect(fb, x + 16, y + 20, 4, 2, 0x0F172A);
+    // Smile arc
+    fill_rect(fb, x + 10, y + 26, 3, 2, 0x0F172A);
+    fill_rect(fb, x + 13, y + 28, 12, 2, 0x0F172A);
+    fill_rect(fb, x + 25, y + 26, 3, 2, 0x0F172A);
+}
+
+fn draw_dock_icon_terminal(fb: &mut [u32; FB_W * FB_H], x: usize, y: usize) {
+    fill_rounded_rect_vgrad(fb, x, y, 38, 38, 10, 0x26324A, 0x0B1120);
+    stroke_rounded_rect(fb, x, y, 38, 38, 10, 0x94A3B8, 110);
+    // Crisp ">_" prompt glyph centered inside 38x38 icon
+    draw_text(fb, x + 3, y + 11, ">_", 0x4ADE80, 2);
+}
+
+fn draw_dock_icon_safari(fb: &mut [u32; FB_W * FB_H], x: usize, y: usize) {
+    fill_rounded_rect_vgrad(fb, x, y, 38, 38, 10, 0x22D3EE, 0x0284C7);
+    let cx = x + 19;
+    let cy = y + 19;
+    fill_circle(fb, cx, cy, 13, 0xFFFFFF, 235);
+    fill_circle(fb, cx, cy, 11, 0x0369A1, 255);
+    // Compass diagonal needle (red NE tip, white SW tail)
+    for i in 0..8usize {
+        fill_rect(fb, cx + i, cy.saturating_sub(i + 1), 2, 2, 0xEF4444);
+        fill_rect(fb, cx.saturating_sub(i + 1), cy + i, 2, 2, 0xF8FAFC);
+    }
+    fill_circle(fb, cx, cy, 2, 0xFFFFFF, 255);
+}
+
+fn draw_dock_icon_photos(fb: &mut [u32; FB_W * FB_H], x: usize, y: usize) {
+    fill_rounded_rect_vgrad(fb, x, y, 38, 38, 10, 0xFBBF24, 0xEA580C);
+    let cx = x + 19;
+    let cy = y + 19;
+    // 4-petal aperture emblem
+    fill_circle(fb, cx, cy - 7, 5, 0xFEF08A, 240);
+    fill_circle(fb, cx + 7, cy, 5, 0xFB7185, 240);
+    fill_circle(fb, cx, cy + 7, 5, 0x38BDF8, 240);
+    fill_circle(fb, cx - 7, cy, 5, 0x4ADE80, 240);
+    fill_circle(fb, cx, cy, 4, 0xFFFFFF, 255);
+}
+
+fn draw_dock_icon_music(fb: &mut [u32; FB_W * FB_H], x: usize, y: usize) {
+    fill_rounded_rect_vgrad(fb, x, y, 38, 38, 10, 0xFB7185, 0xBE123C);
+    // Slanted top beam
+    for dx in 0..14usize {
+        let by = y + 11 - (dx / 5);
+        fill_rect(fb, x + 14 + dx, by, 2, 4, 0xFFFFFF);
+    }
+    // Two stems
+    fill_rect(fb, x + 14, y + 11, 3, 15, 0xFFFFFF);
+    fill_rect(fb, x + 25, y + 9, 3, 15, 0xFFFFFF);
+    // Two note heads
+    fill_circle(fb, x + 13, y + 26, 4, 0xFFFFFF, 255);
+    fill_circle(fb, x + 24, y + 24, 4, 0xFFFFFF, 255);
+}
+
+fn draw_dock_icon_settings(fb: &mut [u32; FB_W * FB_H], x: usize, y: usize) {
+    fill_rounded_rect_vgrad(fb, x, y, 38, 38, 10, 0x94A3B8, 0x334155);
+    let cx = x + 19;
+    let cy = y + 19;
+    // Gear teeth (N, S, E, W + diagonals)
+    fill_rect(fb, cx - 2, cy - 13, 4, 26, 0xE2E8F0);
+    fill_rect(fb, cx - 13, cy - 2, 26, 4, 0xE2E8F0);
+    for d in -9isize..=9 {
+        put_px(fb, (cx as isize + d) as usize, (cy as isize + d) as usize, 0xE2E8F0);
+        put_px(fb, (cx as isize + d + 1) as usize, (cy as isize + d) as usize, 0xE2E8F0);
+        put_px(fb, (cx as isize + d) as usize, (cy as isize - d) as usize, 0xE2E8F0);
+        put_px(fb, (cx as isize + d + 1) as usize, (cy as isize - d) as usize, 0xE2E8F0);
+    }
+    fill_circle(fb, cx, cy, 9, 0xE2E8F0, 255);
+    fill_circle(fb, cx, cy, 4, 0x334155, 255);
+}
+
+fn draw_dock(fb: &mut [u32; FB_W * FB_H]) {
+    const DW: usize = 340;
+    const DH: usize = 52;
+    const DX: usize = (FB_W - DW) / 2; // 150
+    const DY: usize = FB_H - DH - 14; // 414
+
+    // Soft dock drop shadow + frosted glass pill
+    fill_rounded_rect(fb, DX + 1, DY + 5, DW, DH, 16, 0x03060E, 65);
+    fill_rounded_rect(fb, DX, DY, DW, DH, 16, 0x17203C, 192);
+    stroke_rounded_rect(fb, DX, DY, DW, DH, 16, 0xFFFFFF, 78);
+
+    let ix0 = DX + 21; // 171 -> 6 icons * 38 + 5 * 14 = 298px centered in 340px
+    let iy = DY + 6; // 420
+
+    draw_dock_icon_finder(fb, ix0, iy);
+    draw_dock_icon_terminal(fb, ix0 + 52, iy);
+    draw_dock_icon_safari(fb, ix0 + 104, iy);
+    draw_dock_icon_photos(fb, ix0 + 156, iy);
+    draw_dock_icon_music(fb, ix0 + 208, iy);
+    draw_dock_icon_settings(fb, ix0 + 260, iy);
+
+    // Running-app indicator pills cleanly inside dock bottom margin
+    fill_rect(fb, ix0 + 17, DY + DH - 5, 4, 2, 0xE2E8F0);
+    fill_rect(fb, ix0 + 52 + 17, DY + DH - 5, 4, 2, 0x4ADE80);
+}
+
+/// Renders the complete Sequoia/iPadOS ARM64 graphical desktop into `fb` (`640x480` `B8G8R8X8`).
+pub fn render_desktop(fb: &mut [u32; 640 * 480], info: &DesktopTelemetry) {
+    draw_wallpaper(fb);
+    draw_status_bar(fb, info);
+    draw_hero_window(fb, info);
+    draw_dock(fb);
+}

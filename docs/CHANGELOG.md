@@ -18,6 +18,22 @@
 
 ---
 
+## [v43.0.0] - 2026-12-19
+
+- **变更类型**：`feat` / `drivers` / `gfx` / `net` / `arm64` / `ci` / `docs`
+- **改动文件**：
+  - DRM/KMS 统一显示抽象（Intel Gen9-Xe / AMD GCN4-RDNA3 / VirtIO-GPU Virgl 3D）：`kernel/src/drivers/gpu/{mod,intel_kms,amd_kms}.rs`（新增）、`kernel/src/drivers/virtio_gpu.rs`
+  - 消费级 Wi-Fi 硬件驱动矩阵、WPA3-SAE Dragonfly 与蓝牙 L2CAP/HID/A2DP SBC：`kernel/src/drivers/wifi_hw.rs`（新增）、`kernel/src/drivers/{wifi,bt}.rs`
+  - 笔记本 ACPI EC 电源/S3、I2C-HID 多指触控板、USB UVC 摄像头/录音、A/V PTS 同步、mDNS/IPP AirPrint、VESA E-EDID 1.4 与 PCIe MSI/MSI-X：`kernel/src/drivers/{acpi_ec,i2c_hid,uvc_cam,edid,msix}.rs`（新增）、`kernel/src/net/ipp.rs`（新增）、`kernel/src/gfx/player.rs`
+  - 原生 ARM64 VirtIO-GPU-MMIO 驱动与 Sequoia/iPadOS `640×480` 图形桌面：`kernel-aarch64/src/{gpu,ui}.rs`（新增）、`kernel-aarch64/src/main.rs`、`kernel-aarch64/linker.ld`
+  - 内核接入与 11 条新 Shell 命令（`drm`/`wifihw`/`wpa3`/`btprof`/`ec`/`touchpad`/`cam`/`avsync`/`ipp`/`edid`/`msix`，总计 `209` 条命令，`sw_vers` `43.0.0` / `26M4300`）、全仓 `v43.0.0` 同步、CI 阶段 7 ARM64 图形截屏 `dist/arm64-preview.png` 与文档：`kernel/src/{drivers/mod,net/mod,main,shell,installer,arch/crash,arch/syscall,gfx/apps,gfx/codec,gfx/desktop,gfx/kiosk,gfx/plugin,net/httpd,net/superdev,ota/ab,pkg/mod}.rs`、`scripts/{build-images,verify-qemu}.sh`、`.github/workflows/build.yml`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **商业化 Milestone 4（`M4-1` .. `M4-6` + `Deep-M4` 全部落地，5 路 Swarm 并行开发集成）**：交付 DRM/KMS 统一显示层 + Intel/AMD KMS + VirtIO Virgl 3D 编码器；交付 12 款 Intel/Realtek Wi-Fi PCIe 芯片表与 TLV 固件加载器、IEEE 802.11-2020 WPA3-SAE P-256 握手与蓝牙 L2CAP/HID/A2DP SBC；交付 ACPI EC 电池/背光/S3、I2C-HID 多指手势、UVC YUY2/WAV 采集、A/V PTS 主时钟同步、mDNS/IPP/2.0 AirPrint、VESA E-EDID 1.4 Retina 2x 识别与 PCIe MSI-X 144 向量矩阵；交付原生 ARM64 VirtIO-GPU-MMIO `640×480` 图形桌面并在 CI 抓取第 5 张实机截图 `dist/arm64-preview.png`。
+- **验证结果**：
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`；GitHub Actions 7 阶段双架构 CI（含 Stage 7 原生 ARM64 VirtIO-GPU `640×480` 截屏 `dist/arm64-preview.png`）正在运行。
+
+---
+
 ## [v42.0.0] - 2026-12-19
 
 - **变更类型**：`feat` / `gfx` / `net` / `security` / `drivers` / `tools` / `ci` / `docs`

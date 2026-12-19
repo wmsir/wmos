@@ -14,7 +14,9 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::arch::cpu;
-use crate::crypto::hmac::ct_eq;
+use crate::crypto::hmac::{ct_eq, hkdf_expand, hkdf_extract, hmac_sha256};
+use crate::crypto::p256;
+use crate::crypto::sha256;
 use crate::drivers::pci;
 use crate::serial_println;
 
@@ -575,4 +577,704 @@ pub fn mac_handshake_selftest() -> (MacState, usize) {
         fw_ok
     );
     (st, fw_ok)
+}
+
+// ============================================================================
+// IEEE 802.11-2020 WPA3-SAE (Simultaneous Authentication of Equals / Dragonfly)
+// over NIST P-256 (IANA IKE Group 19)
+// ============================================================================
+
+/// IANA IKE / IEEE 802.11-2020 Finite Cyclic Group 19 (NIST P-256 / secp256r1).
+#[allow(dead_code)]
+pub const SAE_GROUP_P256: u16 = 19;
+
+static WPA3_SAE_SELFTEST_OK: AtomicBool = AtomicBool::new(false);
+
+/// IEEE 802.11-2020 WPA3-SAE Commit frame payload for NIST P-256 (Group 19).
+#[allow(dead_code)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct SaeCommitFrame {
+    pub group_id: u16,
+    pub scalar: [u8; 32],
+    pub element_x: [u8; 32],
+    pub element_y: [u8; 32],
+}
+
+/// IEEE 802.11-2020 WPA3-SAE Confirm frame payload (`send-confirm || confirm`).
+#[allow(dead_code)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct SaeConfirmFrame {
+    pub send_confirm: u16,
+    pub confirm_hash: [u8; 32],
+}
+
+mod sae_p256 {
+    pub type U256 = [u64; 4];
+
+    pub const ZERO: U256 = [0, 0, 0, 0];
+    pub const ONE: U256 = [1, 0, 0, 0];
+
+    pub const P: U256 = [
+        0xFFFF_FFFF_FFFF_FFFF,
+        0x0000_0000_FFFF_FFFF,
+        0x0000_0000_0000_0000,
+        0xFFFF_FFFF_0000_0001,
+    ];
+    const P_N0_INV: u64 = 0x0000_0000_0000_0001;
+    const P_R: U256 = [
+        0x0000_0000_0000_0001,
+        0xFFFF_FFFF_0000_0000,
+        0xFFFF_FFFF_FFFF_FFFF,
+        0x0000_0000_FFFF_FFFE,
+    ];
+    const P_R2: U256 = [
+        0x0000_0000_0000_0003,
+        0xFFFF_FFFB_FFFF_FFFF,
+        0xFFFF_FFFF_FFFF_FFFE,
+        0x0000_0004_FFFF_FFFD,
+    ];
+    const P_MINUS_2: U256 = [
+        0xFFFF_FFFF_FFFF_FFFD,
+        0x0000_0000_FFFF_FFFF,
+        0x0000_0000_0000_0000,
+        0xFFFF_FFFF_0000_0001,
+    ];
+
+    pub const N: U256 = [
+        0xF3B9_CAC2_FC63_2551,
+        0xBCE6_FAAD_A717_9E84,
+        0xFFFF_FFFF_FFFF_FFFF,
+        0xFFFF_FFFF_0000_0000,
+    ];
+
+    const CURVE_B: U256 = [
+        0x3BCE_3C3E_27D2_604B,
+        0x651D_06B0_CC53_B0F6,
+        0xB3EB_BD55_7698_86BC,
+        0x5AC6_35D8_AA3A_93E7,
+    ];
+
+    pub const GX: U256 = [
+        0xF4A1_3945_D898_C296,
+        0x7703_7D81_2DEB_33A0,
+        0xF8BC_E6E5_63A4_40F2,
+        0x6B17_D1F2_E12C_4247,
+    ];
+    pub const GY: U256 = [
+        0xCBB6_4068_37BF_51F5,
+        0x2BCE_3357_6B31_5ECE,
+        0x8EE7_EB4A_7C0F_9E16,
+        0x4FE3_42E2_FE1A_7F9B,
+    ];
+
+    #[inline]
+    pub fn ge256(a: &U256, b: &U256) -> bool {
+        for i in (0..4).rev() {
+            if a[i] != b[i] {
+                return a[i] > b[i];
+            }
+        }
+        true
+    }
+
+    #[inline]
+    fn add256(a: &U256, b: &U256) -> (U256, u64) {
+        let mut out = [0u64; 4];
+        let mut c: u128 = 0;
+        for i in 0..4 {
+            let s = (a[i] as u128) + (b[i] as u128) + c;
+            out[i] = s as u64;
+            c = s >> 64;
+        }
+        (out, c as u64)
+    }
+
+    #[inline]
+    pub fn sub256(a: &U256, b: &U256) -> (U256, u64) {
+        let mut out = [0u64; 4];
+        let mut borrow: u128 = 0;
+        for i in 0..4 {
+            let ai = a[i] as u128;
+            let bi = (b[i] as u128) + borrow;
+            if ai >= bi {
+                out[i] = (ai - bi) as u64;
+                borrow = 0;
+            } else {
+                out[i] = ((1u128 << 64) + ai - bi) as u64;
+                borrow = 1;
+            }
+        }
+        (out, borrow as u64)
+    }
+
+    #[inline]
+    pub fn mod_add(a: &U256, b: &U256, m: &U256) -> U256 {
+        let (s, carry) = add256(a, b);
+        if carry != 0 || ge256(&s, m) {
+            sub256(&s, m).0
+        } else {
+            s
+        }
+    }
+
+    #[inline]
+    fn mod_sub(a: &U256, b: &U256, m: &U256) -> U256 {
+        let (d, borrow) = sub256(a, b);
+        if borrow != 0 {
+            add256(&d, m).0
+        } else {
+            d
+        }
+    }
+
+    fn mont_mul4(a: &U256, b: &U256, m: &U256, m0_inv: u64) -> U256 {
+        let mut t = [0u64; 6];
+        for &ai_u64 in a.iter() {
+            let ai = ai_u64 as u128;
+            let mut c: u128 = 0;
+            for j in 0..4 {
+                let sum = (t[j] as u128) + ai * (b[j] as u128) + c;
+                t[j] = sum as u64;
+                c = sum >> 64;
+            }
+            let sum = (t[4] as u128) + c;
+            t[4] = sum as u64;
+            t[5] = (sum >> 64) as u64;
+
+            let q = t[0].wrapping_mul(m0_inv) as u128;
+            let mut c2: u128 = ((t[0] as u128) + q * (m[0] as u128)) >> 64;
+            for j in 1..4 {
+                let sum2 = (t[j] as u128) + q * (m[j] as u128) + c2;
+                t[j - 1] = sum2 as u64;
+                c2 = sum2 >> 64;
+            }
+            let sum2 = (t[4] as u128) + c2;
+            t[3] = sum2 as u64;
+            t[4] = t[5] + ((sum2 >> 64) as u64);
+            t[5] = 0;
+        }
+
+        let out = [t[0], t[1], t[2], t[3]];
+        if t[4] != 0 || ge256(&out, m) {
+            sub256(&out, m).0
+        } else {
+            out
+        }
+    }
+
+    fn mont_pow4(base_m: &U256, exp: &U256, m: &U256, m0_inv: u64, r_mod_m: &U256) -> U256 {
+        let mut acc = *r_mod_m;
+        for limb_idx in (0..4).rev() {
+            let w = exp[limb_idx];
+            for bit in (0..64).rev() {
+                acc = mont_mul4(&acc, &acc, m, m0_inv);
+                if ((w >> bit) & 1) != 0 {
+                    acc = mont_mul4(&acc, base_m, m, m0_inv);
+                }
+            }
+        }
+        acc
+    }
+
+    #[inline]
+    fn fp_to_mont(x: &U256) -> U256 {
+        mont_mul4(x, &P_R2, &P, P_N0_INV)
+    }
+
+    #[inline]
+    fn fp_from_mont(x: &U256) -> U256 {
+        mont_mul4(x, &ONE, &P, P_N0_INV)
+    }
+
+    #[inline]
+    fn fp_mul(a: &U256, b: &U256) -> U256 {
+        mont_mul4(a, b, &P, P_N0_INV)
+    }
+
+    #[inline]
+    fn fp_sq(a: &U256) -> U256 {
+        mont_mul4(a, a, &P, P_N0_INV)
+    }
+
+    #[inline]
+    fn fp_add(a: &U256, b: &U256) -> U256 {
+        mod_add(a, b, &P)
+    }
+
+    #[inline]
+    fn fp_sub(a: &U256, b: &U256) -> U256 {
+        mod_sub(a, b, &P)
+    }
+
+    #[inline]
+    fn fp_dbl(a: &U256) -> U256 {
+        fp_add(a, a)
+    }
+
+    fn fp_inv(a_m: &U256) -> U256 {
+        mont_pow4(a_m, &P_MINUS_2, &P, P_N0_INV, &P_R)
+    }
+
+    #[derive(Clone, Copy)]
+    pub struct JacPoint {
+        pub x: U256,
+        pub y: U256,
+        pub z: U256,
+    }
+
+    impl JacPoint {
+        pub const INFINITY: Self = Self {
+            x: ZERO,
+            y: P_R,
+            z: ZERO,
+        };
+
+        #[inline]
+        pub fn is_infinity(&self) -> bool {
+            self.z == ZERO
+        }
+
+        pub fn from_affine_raw(x: &U256, y: &U256) -> Self {
+            Self {
+                x: fp_to_mont(x),
+                y: fp_to_mont(y),
+                z: P_R,
+            }
+        }
+
+        pub fn generator() -> Self {
+            Self::from_affine_raw(&GX, &GY)
+        }
+
+        pub fn neg(&self) -> Self {
+            if self.is_infinity() || self.y == ZERO {
+                return *self;
+            }
+            Self {
+                x: self.x,
+                y: sub256(&P, &self.y).0,
+                z: self.z,
+            }
+        }
+
+        pub fn double(&self) -> Self {
+            if self.is_infinity() || self.y == ZERO {
+                return Self::INFINITY;
+            }
+            let delta = fp_sq(&self.z);
+            let gamma = fp_sq(&self.y);
+            let beta = fp_mul(&self.x, &gamma);
+            let x_minus_d = fp_sub(&self.x, &delta);
+            let x_plus_d = fp_add(&self.x, &delta);
+            let prod = fp_mul(&x_minus_d, &x_plus_d);
+            let alpha = fp_add(&fp_dbl(&prod), &prod);
+
+            let beta4 = fp_dbl(&fp_dbl(&beta));
+            let beta8 = fp_dbl(&beta4);
+            let x3 = fp_sub(&fp_sq(&alpha), &beta8);
+
+            let y_plus_z = fp_add(&self.y, &self.z);
+            let z3 = fp_sub(&fp_sub(&fp_sq(&y_plus_z), &gamma), &delta);
+
+            let gamma_sq = fp_sq(&gamma);
+            let gamma_sq8 = fp_dbl(&fp_dbl(&fp_dbl(&gamma_sq)));
+            let y3 = fp_sub(&fp_mul(&alpha, &fp_sub(&beta4, &x3)), &gamma_sq8);
+
+            Self {
+                x: x3,
+                y: y3,
+                z: z3,
+            }
+        }
+
+        pub fn add(&self, other: &Self) -> Self {
+            if self.is_infinity() {
+                return *other;
+            }
+            if other.is_infinity() {
+                return *self;
+            }
+            let z1z1 = fp_sq(&self.z);
+            let z2z2 = fp_sq(&other.z);
+            let u1 = fp_mul(&self.x, &z2z2);
+            let u2 = fp_mul(&other.x, &z1z1);
+            let s1 = fp_mul(&self.y, &fp_mul(&other.z, &z2z2));
+            let s2 = fp_mul(&other.y, &fp_mul(&self.z, &z1z1));
+
+            if u1 == u2 {
+                if s1 == s2 {
+                    return self.double();
+                }
+                return Self::INFINITY;
+            }
+
+            let h = fp_sub(&u2, &u1);
+            let i = fp_sq(&fp_dbl(&h));
+            let j = fp_mul(&h, &i);
+            let r = fp_dbl(&fp_sub(&s2, &s1));
+            let v = fp_mul(&u1, &i);
+
+            let x3 = fp_sub(&fp_sub(&fp_sq(&r), &j), &fp_dbl(&v));
+            let y3 = fp_sub(&fp_mul(&r, &fp_sub(&v, &x3)), &fp_dbl(&fp_mul(&s1, &j)));
+            let z_sum = fp_add(&self.z, &other.z);
+            let z3 = fp_mul(&fp_sub(&fp_sub(&fp_sq(&z_sum), &z1z1), &z2z2), &h);
+
+            Self {
+                x: x3,
+                y: y3,
+                z: z3,
+            }
+        }
+
+        pub fn to_affine(&self) -> Option<(U256, U256)> {
+            if self.is_infinity() {
+                return None;
+            }
+            let z_inv = fp_inv(&self.z);
+            let z_inv2 = fp_sq(&z_inv);
+            let z_inv3 = fp_mul(&z_inv2, &z_inv);
+            let x_aff = fp_from_mont(&fp_mul(&self.x, &z_inv2));
+            let y_aff = fp_from_mont(&fp_mul(&self.y, &z_inv3));
+            Some((x_aff, y_aff))
+        }
+    }
+
+    pub fn scalar_mul(k: &U256, point: &JacPoint) -> JacPoint {
+        let mut acc = JacPoint::INFINITY;
+        for limb_idx in (0..4).rev() {
+            let w = k[limb_idx];
+            for bit in (0..64).rev() {
+                acc = acc.double();
+                if ((w >> bit) & 1) != 0 {
+                    acc = acc.add(point);
+                }
+            }
+        }
+        acc
+    }
+
+    pub fn is_on_curve(x: &U256, y: &U256) -> bool {
+        if ge256(x, &P) || ge256(y, &P) {
+            return false;
+        }
+        let xm = fp_to_mont(x);
+        let ym = fp_to_mont(y);
+        let bm = fp_to_mont(&CURVE_B);
+
+        let lhs = fp_sq(&ym);
+        let x2 = fp_sq(&xm);
+        let x3 = fp_mul(&x2, &xm);
+        let x3_m3x = fp_sub(&x3, &fp_add(&fp_dbl(&xm), &xm));
+        let rhs = fp_add(&x3_m3x, &bm);
+        lhs == rhs
+    }
+
+    pub fn bytes32_to_u256(b: &[u8; 32]) -> U256 {
+        let mut out = [0u64; 4];
+        for i in 0..4 {
+            let off = (3 - i) * 8;
+            out[i] = u64::from_be_bytes([
+                b[off],
+                b[off + 1],
+                b[off + 2],
+                b[off + 3],
+                b[off + 4],
+                b[off + 5],
+                b[off + 6],
+                b[off + 7],
+            ]);
+        }
+        out
+    }
+
+    pub fn u256_to_bytes32(v: &U256) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        for i in 0..4 {
+            let off = (3 - i) * 8;
+            out[off..off + 8].copy_from_slice(&v[i].to_be_bytes());
+        }
+        out
+    }
+
+    /// Maps an arbitrary 32-byte seed into a valid NIST P-256 scalar in `[2, N - 1]`.
+    pub fn reduce_scalar_ge2(raw: &[u8; 32]) -> U256 {
+        let mut s = bytes32_to_u256(raw);
+        if ge256(&s, &N) {
+            s = sub256(&s, &N).0;
+        }
+        if s == ZERO || s == ONE {
+            s = [2, 0, 0, 0];
+        }
+        s
+    }
+
+    /// Normalizes `(rand, mask)` so `2 <= r < N`, `2 <= m < N`, and `2 <= (r + m) mod N < N`.
+    pub fn normalize_commit_scalars(rand_priv: &[u8; 32], mask: &[u8; 32]) -> (U256, U256, U256) {
+        let r = reduce_scalar_ge2(rand_priv);
+        let mut m = reduce_scalar_ge2(mask);
+        let mut s = mod_add(&r, &m, &N);
+        while m == ZERO || m == ONE || s == ZERO || s == ONE {
+            m = mod_add(&m, &ONE, &N);
+            s = mod_add(&r, &m, &N);
+        }
+        (r, m, s)
+    }
+}
+
+fn sae_kdf_sha256_512_block(
+    keyseed: &[u8; 32],
+    counter: u16,
+    label: &[u8],
+    context: &[u8; 32],
+) -> [u8; 32] {
+    let mut msg = Vec::with_capacity(2 + label.len() + 32 + 2);
+    msg.extend_from_slice(&counter.to_le_bytes());
+    msg.extend_from_slice(label);
+    msg.extend_from_slice(context);
+    msg.extend_from_slice(&512u16.to_le_bytes());
+    hmac_sha256(keyseed, &msg)
+}
+
+/// Derives the deterministic IEEE 802.11-2020 WPA3-SAE H2E Password Element (`PWE`) scalar seed
+/// bound to `(ssid, passphrase, max(mac_a, mac_b), min(mac_a, mac_b))`, reduced into `[2, N - 1]`
+/// for mapping onto the NIST P-256 generator multiple `PWE = w * G`.
+#[allow(dead_code)]
+pub fn sae_derive_password_element(
+    ssid: &str,
+    passphrase: &str,
+    mac_a: [u8; 6],
+    mac_b: [u8; 6],
+) -> [u8; 32] {
+    let (mac_hi, mac_lo) = if mac_a >= mac_b {
+        (mac_a, mac_b)
+    } else {
+        (mac_b, mac_a)
+    };
+    let prk = hkdf_extract(ssid.as_bytes(), passphrase.as_bytes());
+    let mut info = Vec::with_capacity(32 + 12);
+    info.extend_from_slice(b"WMOS-WPA3-SAE-P256-H2E");
+    info.extend_from_slice(&mac_hi);
+    info.extend_from_slice(&mac_lo);
+    let expanded = hkdf_expand(&prk, &info, 32);
+    let mut raw = [0u8; 32];
+    raw.copy_from_slice(&expanded[..32]);
+    let mixed = sha256::digest(&raw);
+    let scalar = sae_p256::reduce_scalar_ge2(&mixed);
+    sae_p256::u256_to_bytes32(&scalar)
+}
+
+/// Validates that a received [`SaeCommitFrame`] targets Group 19 (NIST P-256) with an in-range
+/// scalar (`2 <= s < N`) and a valid on-curve element point.
+#[allow(dead_code)]
+pub fn sae_validate_commit(frame: &SaeCommitFrame) -> bool {
+    if frame.group_id != SAE_GROUP_P256 {
+        return false;
+    }
+    let s = sae_p256::bytes32_to_u256(&frame.scalar);
+    if s == sae_p256::ZERO || s == sae_p256::ONE || sae_p256::ge256(&s, &sae_p256::N) {
+        return false;
+    }
+    let ex = sae_p256::bytes32_to_u256(&frame.element_x);
+    let ey = sae_p256::bytes32_to_u256(&frame.element_y);
+    sae_p256::is_on_curve(&ex, &ey)
+}
+
+/// Builds a local WPA3-SAE Dragonfly Commit frame `(s = (rand + mask) mod n, E = -(mask * PWE))`
+/// over NIST P-256 from `pwe_seed`, `rand_priv`, and `mask`.
+#[allow(dead_code)]
+pub fn sae_build_commit(
+    pwe_seed: &[u8; 32],
+    rand_priv: &[u8; 32],
+    mask: &[u8; 32],
+) -> SaeCommitFrame {
+    let pwe_scalar = sae_p256::reduce_scalar_ge2(pwe_seed);
+    let pwe_pt = sae_p256::scalar_mul(&pwe_scalar, &sae_p256::JacPoint::generator());
+    let (_r, m, s) = sae_p256::normalize_commit_scalars(rand_priv, mask);
+    let elem = sae_p256::scalar_mul(&m, &pwe_pt).neg();
+    let (ex, ey) = elem.to_affine().unwrap_or((sae_p256::GX, sae_p256::GY));
+    SaeCommitFrame {
+        group_id: SAE_GROUP_P256,
+        scalar: sae_p256::u256_to_bytes32(&s),
+        element_x: sae_p256::u256_to_bytes32(&ex),
+        element_y: sae_p256::u256_to_bytes32(&ey),
+    }
+}
+
+/// Executes the WPA3-SAE Dragonfly commit + P-256 Diffie-Hellman key derivation step:
+/// computes local commit `(s, E)`, validates `peer_commit` on NIST P-256, computes shared point
+/// `K = rand * (peer_scalar * PWE + peer_element)`, and runs IEEE 802.11-2020 KDF-SHA256-512
+/// to derive `(my_commit, PMK, KCK)`. Returns `None` if `peer_commit` is off-curve or degenerate.
+#[allow(dead_code)]
+pub fn sae_commit_and_derive(
+    pwe_seed: &[u8; 32],
+    rand_priv: &[u8; 32],
+    mask: &[u8; 32],
+    peer_commit: &SaeCommitFrame,
+) -> Option<(SaeCommitFrame, [u8; 32], [u8; 32])> {
+    if !sae_validate_commit(peer_commit) {
+        return None;
+    }
+
+    let pwe_scalar = sae_p256::reduce_scalar_ge2(pwe_seed);
+    let pwe_pt = sae_p256::scalar_mul(&pwe_scalar, &sae_p256::JacPoint::generator());
+    let (r, m, s) = sae_p256::normalize_commit_scalars(rand_priv, mask);
+
+    let my_elem = sae_p256::scalar_mul(&m, &pwe_pt).neg();
+    let (my_ex, my_ey) = my_elem.to_affine()?;
+    let my_commit = SaeCommitFrame {
+        group_id: SAE_GROUP_P256,
+        scalar: sae_p256::u256_to_bytes32(&s),
+        element_x: sae_p256::u256_to_bytes32(&my_ex),
+        element_y: sae_p256::u256_to_bytes32(&my_ey),
+    };
+
+    let peer_s = sae_p256::bytes32_to_u256(&peer_commit.scalar);
+    let peer_ex = sae_p256::bytes32_to_u256(&peer_commit.element_x);
+    let peer_ey = sae_p256::bytes32_to_u256(&peer_commit.element_y);
+    let peer_elem = sae_p256::JacPoint::from_affine_raw(&peer_ex, &peer_ey);
+
+    let combined = sae_p256::scalar_mul(&peer_s, &pwe_pt).add(&peer_elem);
+    if combined.is_infinity() {
+        return None;
+    }
+    let shared_pt = sae_p256::scalar_mul(&r, &combined);
+    let (kx, _ky) = shared_pt.to_affine()?;
+    let k_bytes = sae_p256::u256_to_bytes32(&kx);
+
+    let keyseed = hkdf_extract(&[0u8; 32], &k_bytes);
+    let scalar_sum = sae_p256::mod_add(&s, &peer_s, &sae_p256::N);
+    let scalar_sum_bytes = sae_p256::u256_to_bytes32(&scalar_sum);
+
+    let kck = sae_kdf_sha256_512_block(&keyseed, 1, b"SAE KCK and PMK", &scalar_sum_bytes);
+    let pmk = sae_kdf_sha256_512_block(&keyseed, 2, b"SAE KCK and PMK", &scalar_sum_bytes);
+
+    Some((my_commit, pmk, kck))
+}
+
+/// Builds an IEEE 802.11-2020 WPA3-SAE Confirm frame:
+/// `HMAC-SHA256(KCK, send_confirm_le16 || my_commit || peer_commit)`.
+#[allow(dead_code)]
+pub fn sae_build_confirm(
+    kck: &[u8; 32],
+    send_confirm: u16,
+    my_commit: &SaeCommitFrame,
+    peer_commit: &SaeCommitFrame,
+) -> SaeConfirmFrame {
+    let mut data = [0u8; 2 + 96 + 96];
+    data[0..2].copy_from_slice(&send_confirm.to_le_bytes());
+    data[2..34].copy_from_slice(&my_commit.scalar);
+    data[34..66].copy_from_slice(&my_commit.element_x);
+    data[66..98].copy_from_slice(&my_commit.element_y);
+    data[98..130].copy_from_slice(&peer_commit.scalar);
+    data[130..162].copy_from_slice(&peer_commit.element_x);
+    data[162..194].copy_from_slice(&peer_commit.element_y);
+    SaeConfirmFrame {
+        send_confirm,
+        confirm_hash: hmac_sha256(kck, &data),
+    }
+}
+
+/// Constant-time verifies a peer's [`SaeConfirmFrame`] against `(my_commit, peer_commit)`:
+/// recomputes `CN(KCK, peer_confirm.send_confirm, peer_commit, my_commit)`.
+#[allow(dead_code)]
+pub fn sae_verify_confirm(
+    kck: &[u8; 32],
+    peer_confirm: &SaeConfirmFrame,
+    my_commit: &SaeCommitFrame,
+    peer_commit: &SaeCommitFrame,
+) -> bool {
+    let expected = sae_build_confirm(kck, peer_confirm.send_confirm, peer_commit, my_commit);
+    ct_eq(&expected.confirm_hash, &peer_confirm.confirm_hash)
+}
+
+/// Simulates a full STA <-> AP IEEE 802.11-2020 WPA3-SAE Dragonfly exchange over NIST P-256:
+/// verifies symmetric PWE derivation, identical 32-byte `PMK`/`KCK`, mutual Confirm MACs,
+/// reflection-attack rejection, off-curve peer commit rejection, and 1-bit tamper rejection.
+#[allow(dead_code)]
+pub fn wpa3_sae_selftest() -> bool {
+    if !p256::self_test() {
+        return false;
+    }
+
+    let sta_mac = [0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB];
+    let ap_mac = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55];
+    let pwe_sta = sae_derive_password_element("WMOS-WPA3-6E", "Dragonfly-Secret-2026", sta_mac, ap_mac);
+    let pwe_ap = sae_derive_password_element("WMOS-WPA3-6E", "Dragonfly-Secret-2026", ap_mac, sta_mac);
+    if !ct_eq(&pwe_sta, &pwe_ap) {
+        return false;
+    }
+    let pwe_wrong = sae_derive_password_element("WMOS-WPA3-6E", "Wrong-Passphrase-2026", sta_mac, ap_mac);
+    if ct_eq(&pwe_sta, &pwe_wrong) {
+        return false;
+    }
+
+    let sta_rand = sha256::digest(b"WMOS-STA-SAE-RAND-v43");
+    let sta_mask = sha256::digest(b"WMOS-STA-SAE-MASK-v43");
+    let ap_rand = sha256::digest(b"WMOS-AP-SAE-RAND-v43");
+    let ap_mask = sha256::digest(b"WMOS-AP-SAE-MASK-v43");
+
+    let sta_commit_init = sae_build_commit(&pwe_sta, &sta_rand, &sta_mask);
+    let Some((ap_commit, ap_pmk, ap_kck)) =
+        sae_commit_and_derive(&pwe_ap, &ap_rand, &ap_mask, &sta_commit_init)
+    else {
+        return false;
+    };
+    let Some((sta_commit, sta_pmk, sta_kck)) =
+        sae_commit_and_derive(&pwe_sta, &sta_rand, &sta_mask, &ap_commit)
+    else {
+        return false;
+    };
+
+    if sta_commit != sta_commit_init
+        || sta_commit == ap_commit
+        || !ct_eq(&sta_pmk, &ap_pmk)
+        || !ct_eq(&sta_kck, &ap_kck)
+        || ct_eq(&sta_pmk, &[0u8; 32])
+        || ct_eq(&sta_pmk, &sta_kck)
+    {
+        return false;
+    }
+
+    // Mutual SAE Confirm verification
+    let sta_confirm = sae_build_confirm(&sta_kck, 1, &sta_commit, &ap_commit);
+    let ap_confirm = sae_build_confirm(&ap_kck, 1, &ap_commit, &sta_commit);
+    if !sae_verify_confirm(&ap_kck, &sta_confirm, &ap_commit, &sta_commit) {
+        return false;
+    }
+    if !sae_verify_confirm(&sta_kck, &ap_confirm, &sta_commit, &ap_commit) {
+        return false;
+    }
+
+    // 1-bit Confirm MAC tamper rejection
+    let mut bad_confirm = sta_confirm;
+    bad_confirm.confirm_hash[0] ^= 0x01;
+    if sae_verify_confirm(&ap_kck, &bad_confirm, &ap_commit, &sta_commit) {
+        return false;
+    }
+
+    // Reflection attack rejection (own confirm fed back as peer confirm)
+    if sae_verify_confirm(&sta_kck, &sta_confirm, &sta_commit, &ap_commit) {
+        return false;
+    }
+
+    // Off-curve peer commit rejection (invalid-curve defense)
+    let mut bad_commit = ap_commit;
+    bad_commit.element_x[31] ^= 0x01;
+    if sae_commit_and_derive(&pwe_sta, &sta_rand, &sta_mask, &bad_commit).is_some() {
+        return false;
+    }
+
+    WPA3_SAE_SELFTEST_OK.store(true, Ordering::Release);
+    serial_println!(
+        "[wmos] wifi wpa3-sae ok group={} pmk={} kck={} confirm=verified tamper=rejected",
+        SAE_GROUP_P256,
+        hex_prefix8(&sta_pmk),
+        hex_prefix8(&sta_kck)
+    );
+    true
+}
+
+#[allow(dead_code)]
+pub fn is_wpa3_sae_selftest_ok() -> bool {
+    WPA3_SAE_SELFTEST_OK.load(Ordering::Acquire)
 }

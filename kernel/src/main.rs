@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v42.0.0)");
+    serial_println!("[wmos] boot ok (v43.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -204,6 +204,22 @@ pub extern "C" fn kmain() -> ! {
         tpm_st.backend,
         tpm_st.pcr_count
     );
+    assert!(drivers::gpu::drm_kms_selftest(), "DRM/KMS GPU abstraction self-test failed");
+    assert!(drivers::virtio_gpu::virgl3d_selftest(), "VirtIO-GPU Virgl 3D encoder self-test failed");
+    assert!(drivers::wifi_hw::wifi_hw_selftest(), "Intel/Realtek Wi-Fi HW DMA/TLV self-test failed");
+    assert!(drivers::wifi::wpa3_sae_selftest(), "WPA3-SAE Dragonfly P-256 self-test failed");
+    assert!(drivers::bt::bt_profiles_selftest(), "Bluetooth L2CAP/HID/A2DP SBC self-test failed");
+    assert!(drivers::acpi_ec::acpi_ec_selftest(), "ACPI EC battery/backlight/S3 self-test failed");
+    assert!(drivers::i2c_hid::i2c_hid_selftest(), "I2C-HID multi-touch gesture self-test failed");
+    assert!(drivers::uvc_cam::uvc_audio_capture_selftest(), "USB UVC/Audio capture self-test failed");
+    assert!(net::ipp::ipp_selftest(), "mDNS/IPP/2.0 AirPrint self-test failed");
+    assert!(gfx::player::av_sync_selftest(), "A/V PTS drift sync self-test failed");
+    assert!(drivers::edid::edid_selftest(), "VESA E-EDID 1.4 HiDPI self-test failed");
+    assert!(drivers::msix::msix_selftest(), "PCIe MSI/MSI-X interrupt matrix self-test failed");
+    serial_println!(
+        "[wmos] m4 selftest ok drm=ok virgl3d=ok wifi_hw={} wpa3_sae=ok bt_prof=ok ec=ok hid=ok uvc=ok ipp=ok avsync=ok edid=ok msix=ok",
+        drivers::wifi_hw::supported_chip_count()
+    );
 
     let rtc_now = arch::rtc::read();
     serial_println!(
@@ -227,6 +243,21 @@ pub extern "C" fn kmain() -> ! {
 
     let pci_cnt = drivers::pci::init();
     serial_println!("[wmos] pci ok devices={}", pci_cnt);
+    let ec_st = drivers::acpi_ec::init();
+    serial_println!(
+        "[wmos] acpi ec ok present={} ac={} bat={}% bl={}%",
+        ec_st.ec_present,
+        ec_st.battery.ac_online,
+        ec_st.battery.capacity_pct,
+        ec_st.backlight.level_pct
+    );
+    let msix_caps = drivers::msix::probe_all_msix();
+    let msi_caps = drivers::msix::probe_all_msi();
+    serial_println!(
+        "[wmos] pcie msix ok msix_devs={} msi_devs={}",
+        msix_caps.len(),
+        msi_caps.len()
+    );
 
     let blk_rep = drivers::block::init_all();
     if let Some(disk) = blk_rep.ahci {
@@ -502,6 +533,20 @@ pub extern "C" fn kmain() -> ! {
         summary.fb.height,
         summary.fb.bpp,
         summary.fb.pitch
+    );
+    let drm_st = drivers::gpu::init(
+        summary.fb.width as u32,
+        summary.fb.height as u32,
+        summary.fb.bpp as u32,
+    );
+    serial_println!(
+        "[wmos] drm kms ok backend={} conn={} mode={}x{}@{}Hz virgl3d={}",
+        drm_st.backend.name(),
+        drm_st.connector.name,
+        drm_st.connector.active_mode.width,
+        drm_st.connector.active_mode.height,
+        drm_st.connector.active_mode.refresh_hz,
+        drm_st.virgl_3d
     );
 
     let mut desktop = gfx::DesktopState::new(summary, vmm_ok);

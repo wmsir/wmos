@@ -1,6 +1,6 @@
-# WMOS (`v42.0.0`) — Apple Unified Commercial OS (Milestone 3: CJK TrueType + Dict/Shuangpin IME + Async Socket/OOO + IPv6/HTTP2/WireGuard + TPM 2.0/SMAP/POSIX Perms)
+# WMOS (`v43.0.0`) — Apple Unified Commercial OS (Milestone 4: DRM/KMS + Virgl3D + Wi-Fi HW/WPA3-SAE + BT Profiles + ACPI EC/HID/UVC/IPP/EDID/MSI-X + Native ARM64 GUI Desktop)
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（已完成商业化路线 **Milestone 1–3（`v40.0.0`–`v42.0.0`）** 及 Wave 1–3 全部核心架构升级：**CJK TrueType 矢量字体 + 词库级自然码双拼/模糊音/自学习输入法、异步非阻塞 Socket/epoll/TCP OOO 乱序重组与 SACK、IPv6 SLAAC/NDP + HTTP/2 HPACK/代理 + 内核 WireGuard VPN (`wg0`)、TPM 2.0 硬件/vTPM 度量启动 + UEFI Secure Boot 签名工具 + `CR4.SMAP`/KASLR + POSIX 权限审计、SMP 细粒度锁/CoW `fork()`/Pthread+Futex/POSIX 信号/Swap+OOM、A/B Limine 切槽自动回滚、全功能 Linux `ext4`/JBD2、权威 Mozilla NSS Root CA/CRL、Crash Minidump 与扇区级 FDE**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、真 `.ttf` 矢量字体 + `3,785` 字中文字库与 `198` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（已完成商业化路线 **Milestone 1–4（`v40.0.0`–`v43.0.0`）** 及 Wave 1–3 全部核心架构升级：**DRM/KMS 统一显示层 + Intel/AMD KMS + VirtIO Virgl3D、12 款 Intel/Realtek Wi-Fi 硬件矩阵 + WPA3-SAE + 蓝牙 L2CAP/HID/A2DP SBC、ACPI EC 电池/背光/S3 + I2C-HID 触控板 + UVC 摄像头 + A/V PTS 同步 + mDNS/IPP AirPrint + EDID 1.4 Retina + PCIe MSI-X、原生 ARM64 VirtIO-GPU 图形桌面、CJK TrueType/词库双拼 IME、异步 Socket/IPv6/HTTP2/WireGuard VPN、TPM 2.0/Secure Boot/SMAP/POSIX 权限、SMP 细粒度锁/CoW `fork()`/Pthread+Futex/POSIX 信号/Swap+OOM、A/B Limine 切槽回滚与全功能 `ext4`/JBD2**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、真 `.ttf` 矢量字体 + `3,785` 字中文字库与 `209` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -22,9 +22,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v42.0.0`）
+## 核心特性（`v43.0.0`）
 
-- **商业化路线 Milestone 3：CJK 矢量字体、词库双拼输入法、异步 Socket/IPv6/HTTP2/WireGuard VPN、TPM 2.0/Secure Boot/SMAP 与 POSIX 权限（`v42.0.0` 新增）**：
+- **商业化路线 Milestone 4：硬件驱动矩阵、无线安全、笔记本外设/AirPrint/EDID/MSI-X 与原生 ARM64 图形桌面（`v43.0.0` 新增）**：
+  - **DRM/KMS 统一显示层 + Intel/AMD KMS + VirtIO Virgl 3D（`drivers/gpu/{mod,intel_kms,amd_kms}.rs`、`drivers/virtio_gpu.rs`、`drm`）**：统一 CRTC/Connector/双缓冲 `request_page_flip` 与 `modeset`，支持 Intel Gen9–Xe、AMD GCN4–RDNA3 与 VirtIO Virgl 3D 命令编码器。
+  - **Wi-Fi 硬件矩阵 + WPA3-SAE Dragonfly + 蓝牙 Profiles（`drivers/{wifi_hw,wifi,bt}.rs`、`wifihw`/`wpa3`/`btprof`）**：支持 12 款 Intel `iwlwifi` / Realtek `rtw88/89` PCIe 网卡表与 TLV 固件加载、IEEE 802.11-2020 WPA3-SAE P-256 握手及蓝牙 L2CAP/HID Boot/A2DP SBC 协议栈。
+  - **笔记本外设/音画同步/无驱打印 + EDID 1.4 & PCIe MSI-X（`drivers/{acpi_ec,i2c_hid,uvc_cam,edid,msix}.rs`、`net/ipp.rs`、`gfx/player.rs`、`ec`/`touchpad`/`cam`/`avsync`/`ipp`/`edid`/`msix`）**：实现 ACPI EC 电池/背光/S3 休眠恢复、I2C-HID 多指手势、UVC YUY2/WAV 采集、A/V PTS 主时钟漂移校正、mDNS/IPP/2.0 AirPrint、VESA E-EDID 1.4 Retina 2x HiDPI 检测与 PCIe MSI/MSI-X 144 向量矩阵。
+  - **原生 ARM64 VirtIO-GPU-MMIO 图形桌面（`kernel-aarch64/src/{gpu,ui,main}.rs`、`dist/arm64-preview.png`）**：在 `aarch64-unknown-none` 零分配静态 `.bss` 渲染 `640×480` Apple Sequoia/iPadOS 风格实时硬件遥测桌面，CI 阶段 7 自动抓取第 5 张实机截图随 Release 发布。
+- **商业化路线 Milestone 3：CJK 矢量字体、词库双拼输入法、异步 Socket/IPv6/HTTP2/WireGuard VPN、TPM 2.0/Secure Boot/SMAP 与 POSIX 权限（`v42.0.0`）**：
   - **CJK TrueType 矢量字体 + 词库级自然码双拼/模糊音 IME（`gfx/ttf.rs`、`gfx/ime.rs`、`font cjk`、`ime selftest`）**：支持双字体槽（`system.ttf` + 可选 `/disk/fonts/cjk.ttf`）、`cmap` Format 12 二分查找与 64 位整数仿射复合字形；输入法支持外部词库 `/disk/ime/pinyin.dict`、自然码双拼、7 组模糊音、持久自学习词频（`/disk/ime/user_freq.cfg`）与多页翻页。
   - **异步非阻塞 Socket/TCP OOO 重组 + IPv6/HTTP2/WireGuard VPN（`net/{sock,tcp,ipv6,http2,wireguard}.rs`、`socktest`/`ipv6`/`h2test`/`wg`）**：支持 RFC 7323 Window Scale、RFC 2018 SACK 与 16 段乱序重组、32 槽非阻塞 `AF_INET` 事件就绪表；新增 IPv6 EUI-64 SLAAC/NDP、RFC 7540/7541 HTTP/2 帧/HPACK/系统代理与纯 Rust BLAKE2s-256 + `Noise_IKpsk2` 内核 WireGuard `wg0` 隧道（含 64 位防重放滑动窗口）。
   - **TPM 2.0 + UEFI Secure Boot + `CR4.SMAP`/KASLR + POSIX 权限审计（`drivers/tpm2.rs`、`tools/wmos_secureboot_sign.py`、`arch/cpu.rs`、`auth/mod.rs`、`tpm`/`chmod`/`chown`）**：支持 `0xFED4_0000` TIS/CRB 探测与 24 槽 SHA-256 PCR 链 + Ed25519 Quote 远程证明、PE32+ Authenticode MOK 签名验签工具、`stac`/`clac` SMAP 守卫与 28-bit KASLR 熵偏移、以及持久化 `/disk/perms.cfg` 多用户 POSIX `rwx` 权限与审计。

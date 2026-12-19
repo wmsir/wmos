@@ -999,6 +999,17 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - `drivers/tpm2.rs` 探测 `0xFED4_0000` TIS/CRB MMIO（无硬件时透明降级 24 槽 SHA-256 vTPM PCR 链）并支持 Ed25519 Quote 远程证明（`tpm status|extend|quote`）；`tools/wmos_secureboot_sign.py` 在构建流水线直接对 `BOOTX64.EFI` 执行 PE32+ Authenticode MOK 签名与验签；
   - `arch/cpu.rs` 新增 `stac()`/`clac()`/`with_user_access()` SMAP 守卫与 28-bit KASLR 熵偏移；`auth/mod.rs` 新增持久化 `/disk/perms.cfg` 多用户 POSIX `rwx` 权限与审计（`chmod`/`chown`，Shell 命令增至 `198` 条，`sw_vers` 升至 `42.0.0` / `26M4200`）。
 
+### 5.45 商业化 Milestone 4：DRM/KMS + Virgl3D、Intel/Realtek Wi-Fi + WPA3-SAE、蓝牙 Profiles、ACPI EC/触控板/UVC/IPP/EDID/MSI-X 与原生 ARM64 图形桌面（`v43.0.0`）
+
+- **DRM/KMS 统一显示抽象、Intel/AMD KMS 与 VirtIO-GPU Virgl 3D（[drivers/gpu/mod.rs](../kernel/src/drivers/gpu/mod.rs), [drivers/gpu/intel_kms.rs](../kernel/src/drivers/gpu/intel_kms.rs), [drivers/gpu/amd_kms.rs](../kernel/src/drivers/gpu/amd_kms.rs), [drivers/virtio_gpu.rs](../kernel/src/drivers/virtio_gpu.rs)）**：
+  - 统一封装 VirtIO-GPU（2D/Virgl 3D）、Intel Gen9–Xe Display Engine、AMD GCN4–RDNA3 Display Core 与 UEFI GOP 兜底后端（CRTC/Connector/双缓冲 `request_page_flip` 与 `modeset`）；`virtio_gpu.rs` 新增 Virgl 3D 上下文创建与 3D 清除命令编码器（`drm [status|flip|modeset|selftest]`）。
+- **消费级 Wi-Fi 硬件驱动矩阵、WPA3-SAE 与蓝牙高层协议（[drivers/wifi_hw.rs](../kernel/src/drivers/wifi_hw.rs), [drivers/wifi.rs](../kernel/src/drivers/wifi.rs), [drivers/bt.rs](../kernel/src/drivers/bt.rs)）**：
+  - `wifi_hw.rs` 覆盖 12 款主流 Intel `iwlwifi`（AX200/AX201/AX210/BE200 等）与 Realtek `rtw88`/`rtw89` PCIe 网卡表、DMA 环形描述符校验与 `IWL\0` TLV 固件解析器（`wifihw`）；`wifi.rs` 新增 IEEE 802.11-2020 WPA3-SAE Dragonfly（NIST P-256 Hunt-and-Peck + Commit/Confirm，`wpa3`）；`bt.rs` 新增 L2CAP 信令、HID Boot 键鼠报告与 A2DP SBC 帧头/比特率编解码（`btprof`）。
+- **笔记本电源/触控板/摄像头/音视频同步/AirPrint + EDID 1.4 & PCIe MSI-X（[drivers/acpi_ec.rs](../kernel/src/drivers/acpi_ec.rs), [drivers/i2c_hid.rs](../kernel/src/drivers/i2c_hid.rs), [drivers/uvc_cam.rs](../kernel/src/drivers/uvc_cam.rs), [gfx/player.rs](../kernel/src/gfx/player.rs), [net/ipp.rs](../kernel/src/net/ipp.rs), [drivers/edid.rs](../kernel/src/drivers/edid.rs), [drivers/msix.rs](../kernel/src/drivers/msix.rs)）**：
+  - 实现带安全超时的 ACPI EC `0x62/0x66` 电池/背光/S3 休眠恢复（`ec`）、I2C-HID 多指滚动/捏合/轻扫手势识别（`touchpad`）、USB UVC YUY2→XRGB 与 PCM/WAV 采集环（`cam`）、音频主时钟 PTS 音画漂移同步（`avsync`）、mDNS `_ipp._tcp.local` 与 RFC 8011 IPP/2.0 无驱打印（`ipp`）、VESA E-EDID 1.4 物理尺寸/Retina 2x HiDPI 识别（`edid`）及 PCIe 能力链遍历与 `0x50..=0xDF` 144 向量 MSI/MSI-X 分配矩阵（`msix`；Shell 命令增至 `209` 条，`sw_vers` 升至 `43.0.0` / `26M4300`）。
+- **原生 ARM64 VirtIO-GPU-MMIO 图形桌面（[kernel-aarch64/src/gpu.rs](../kernel-aarch64/src/gpu.rs), [kernel-aarch64/src/ui.rs](../kernel-aarch64/src/ui.rs), [kernel-aarch64/src/main.rs](../kernel-aarch64/src/main.rs)）**：
+  - 在 `aarch64-unknown-none` 零分配静态 `.bss` 中实现 VirtIO-MMIO v1/v2 `virtio-gpu-device` 驱动与 `640×480` Apple Sequoia/iPadOS 风格 ARM64 实时硬件遥测桌面（含灵动状态栏、6 张硬件遥测卡片与 6 图标 Dock）；CI 阶段 7 新增 `-device virtio-gpu-device` 并抓取第 5 张实机截图 `dist/arm64-preview.png`（Release 资产增至 `17` 项）。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系

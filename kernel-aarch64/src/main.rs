@@ -1,4 +1,4 @@
-//! WMOS v42.0.0 Native ARM64 (`aarch64-unknown-none`) Bare-Metal Microkernel Port.
+//! WMOS v43.0.0 Native ARM64 (`aarch64-unknown-none`) Bare-Metal Microkernel Port.
 //!
 //! Targets QEMU `virt` (`-M virt -cpu cortex-a72`), Android 13–15 AVF/pKVM virtual machines,
 //! and ARM64 SBCs/Apple Silicon guests with real PL011 UART I/O, ARM64 system register
@@ -8,7 +8,9 @@
 #![no_std]
 #![no_main]
 
+mod gpu;
 mod sha256;
+mod ui;
 
 use core::arch::{asm, global_asm};
 use core::fmt::{self, Write};
@@ -202,10 +204,10 @@ fn exec_cmd(line: &str) {
     uprintln!("[wmos-arm64] cmd: {}", trimmed);
     match cmd {
         "help" => {
-            uprintln!("WMOS ARM64 Shell commands: help | uname | cpuinfo | timer | virtio | sha256 <text> | poweroff");
+            uprintln!("WMOS ARM64 Shell commands: help | uname | cpuinfo | timer | virtio | gui | sha256 <text> | poweroff");
         }
         "uname" => {
-            uprintln!("WMOS aarch64 v42.0.0 Native ARM64-EL{} (AVF/pKVM + QEMU virt)", current_el());
+            uprintln!("WMOS aarch64 v43.0.0 Native ARM64-EL{} (AVF/pKVM + QEMU virt)", current_el());
         }
         "cpuinfo" => {
             let midr = midr_el1();
@@ -229,6 +231,34 @@ fn exec_cmd(line: &str) {
             let (slots, active) = scan_virtio_mmio(true);
             uprintln!("[wmos-arm64] virtio-mmio slots={} active={}", slots, active);
         }
+        "gui" => {
+            if let Some(g) = gpu::info() {
+                let (_, active) = scan_virtio_mmio(false);
+                let telemetry = ui::DesktopTelemetry {
+                    el: current_el(),
+                    midr: midr_el1(),
+                    timer_mhz: cntfrq_el0() / 1_000_000,
+                    virtio_active: active,
+                    gpu_res: (g.width, g.height),
+                    gpu_ver: g.mmio_version,
+                    sha256_ok: sha256::self_test(),
+                };
+                ui::render_desktop(gpu::framebuffer_mut(), &telemetry);
+                let flushed = gpu::flush();
+                uprintln!(
+                    "[wmos-arm64] gui ok {}x{} scanout={}x{} ver={} res_id={} flush={}",
+                    g.width,
+                    g.height,
+                    g.scanout_w,
+                    g.scanout_h,
+                    g.mmio_version,
+                    g.resource_id,
+                    if flushed { "ok" } else { "err" }
+                );
+            } else {
+                uprintln!("[wmos-arm64] virtio-gpu none (gui unavailable)");
+            }
+        }
         "sha256" => {
             let d = sha256::digest(rest.as_bytes());
             uprint!("sha256('{}') = ", rest);
@@ -246,7 +276,7 @@ fn exec_cmd(line: &str) {
 
 #[no_mangle]
 pub extern "C" fn kmain_aarch64() -> ! {
-    uprintln!("[wmos-arm64] boot ok (v42.0.0)");
+    uprintln!("[wmos-arm64] boot ok (v43.0.0)");
     let el = current_el();
     let midr = midr_el1();
     let part = (midr >> 4) & 0xFFF;
@@ -259,10 +289,36 @@ pub extern "C" fn kmain_aarch64() -> ! {
     let (slots, active) = scan_virtio_mmio(false);
     uprintln!("[wmos-arm64] virtio-mmio ok slots={} active={}", slots, active);
 
-    if sha256::self_test() {
+    let sha_ok = sha256::self_test();
+    if sha_ok {
         uprintln!("[wmos-arm64] sha256 self-test ok");
     } else {
         uprintln!("[wmos-arm64] sha256 self-test FAILED");
+    }
+
+    if let Some(g) = gpu::init() {
+        let telemetry = ui::DesktopTelemetry {
+            el,
+            midr,
+            timer_mhz: freq / 1_000_000,
+            virtio_active: active,
+            gpu_res: (g.width, g.height),
+            gpu_ver: g.mmio_version,
+            sha256_ok: sha_ok,
+        };
+        ui::render_desktop(gpu::framebuffer_mut(), &telemetry);
+        let flushed = gpu::flush();
+        uprintln!(
+            "[wmos-arm64] virtio-gpu ok {}x{} ver={} res_id={} flush={}",
+            g.width,
+            g.height,
+            g.mmio_version,
+            g.resource_id,
+            if flushed { "ok" } else { "err" }
+        );
+        uprintln!("[wmos-arm64] desktop rendered");
+    } else {
+        uprintln!("[wmos-arm64] virtio-gpu none");
     }
 
     uprintln!("[wmos-arm64] ready");
