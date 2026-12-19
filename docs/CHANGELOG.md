@@ -31,7 +31,9 @@
 - **变更摘要**：
   - **商业化 Milestone 2（`M2-1` .. `M2-6` 全部落地，4 路 Swarm 并行开发集成）**：交付 SMP Per-CPU 调度 + IPI `0xF1` 工作窃取 + `TicketSpinLock`/`RwSpinLock` 死锁检测器；PMM 物理帧引用计数 + 硬件 `#PF` 真 CoW `SYS_FORK (57)` / `SYS_WAIT4 (61)`；内核 64 桶 `(cr3, uaddr)` Futex 等待表 + `CLONE_SETTLS` + freestanding `<pthread.h>`；POSIX `rt_sigaction`/`rt_sigprocmask`/`kill`/`rt_sigreturn` 用户栈帧投递与 `PtyPair` 双向伪终端；磁盘 `/disk/swapfile.bin`（RAMFS 自动兜底）4 KiB SHA-256 校验 Swap 引擎、LRU 淘汰与 OOM 评分器。
 - **验证结果**：
-  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；GitHub Actions 7 阶段双架构 CI 与 4 屏独立视觉审计：待推送后补记。
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；静态卫生检查 `SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、`PY_AST_OK=4`。
+  - GitHub Actions 7 阶段双架构 CI Run [`#50491107278`](https://github.com/wmsir/wmos/actions/runs/50491107278)：**全绿通过**（实测 4 核 `smp stresstest ok cpus=4 completed=256 steals=5 resched_ipis=3 viol=0`、`FORK_COW_PASS parent=11223344 child_status=42` + `cow_faults=5`、`THREAD_TEST_PASS threads=2 counter=1000 futex=ok`、`SIG_TEST_PASS caught=1 sig=10` + `pty=ok`、`swap selftest ok slots=4 verified=true oom_victim=102`，且 FAT32 多簇目录扩容修复后 Stage 6b 裸机 NVMe 冷启动通过）。
+  - 独立 4 屏视觉审计（macOS Sequoia / iPadOS 18 / iOS 18 竖屏 / Smart Kiosk）：**`VERDICT: SHIP`**（零严重缺陷）。
 
 ---
 
