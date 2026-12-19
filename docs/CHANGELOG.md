@@ -27,7 +27,8 @@
 - **变更摘要**：
   - **全链路深度热路径活接线 + ARM64 硬件 MMU 实机启用**：将 `PageCache`/`fsck`/`exFAT`/VFS 快照、MSI-X/多队列异步 I/O/EEVDF、DoH/`wg0`/Alt-Svc HTTP/3/IPv6 Happy Eyeballs、32×32 脏矩形瓦片合成器 + 6 款交互应用窗口 + 48 kHz HDA TTS 音频管线全部接入内核运行热路径；ARM64 内核在 `qemu-system-aarch64` 开机真实激活 Stage-1 硬件 MMU（`SCTLR_EL1.M=1|C=1|I=1`）并实时解析物理设备树（优先探测 `0x4000_0000`，次选 QEMU 裸机 ELF loader 注入地址 `0x4400_0000`）。
 - **验证结果**：
-  - 本地 `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**0 errors, 0 warnings**；`SH_CR_TOTAL=0`；GitHub Actions 8 阶段双架构 CI 正在运行。
+  - 本地 `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**0 errors, 0 warnings**；`SH_CR_TOTAL=0`。
+  - GitHub Actions 8 阶段双架构 CI Run [#50536671888](https://github.com/wmsir/wmos/actions/runs/50536671888)：**全绿通过（`success`）**（`[wmos-arm64] live_mmu ok enabled=true sctlr=0xc5183d dtb_found=true dtb_size=1048576 dtb_nodes=57 selftest=true`、`[wmos] h6 hotpath selftest ok storage=ok irq_eevdf=ok net_router=ok desktop_dirty_audio=ok`、`[wmos] hotdesk ok dirty_rect=ok apps=6 hda_samples=170496 peak=5811 selftest=true`、Stage 8 真实日志 **10/10 开源软件 + ARM64 7/7 `CERTIFIED`**）；独立 5 屏真机视觉 QA：**`VERDICT: SHIP`**。
 
 ---
 
