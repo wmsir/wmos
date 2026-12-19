@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` + 跨架构共享库 `wmos-core` / 里程碑 `v51.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**全形态融合商用操作系统**（在 `v50.0.0` 全链路商用交付基础上完成 **Phase VI 全链路深度热路径活接线**：统一页缓存/自动 `fsck`/`exFAT`/快照热路径、MSI-X→多队列异步 I/O→EEVDF 调度热路径、DoH/WireGuard `wg0`/Alt-Svc HTTP/3/IPv6 Happy Eyeballs 统一网络路由、32×32 脏矩形瓦片合成器 + 6 款交互 GUI 应用托管 + 48 kHz HDA 语音管线，以及 **ARM64 真机开启硬件 Stage-1 MMU (`SCTLR_EL1.M=1`) + 实时解析 QEMU `0x4000_0000` 物理设备树**，内置 `261` 条 Shell 命令）。
+**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` + 跨架构共享库 `wmos-core` / 里程碑 `v51.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**全形态融合商用操作系统**（在 `v50.0.0` 全链路商用交付基础上完成 **Phase VI 全链路深度热路径活接线**：统一页缓存/自动 `fsck`/`exFAT`/快照热路径、MSI-X→多队列异步 I/O→EEVDF 调度热路径、DoH/WireGuard `wg0`/Alt-Svc HTTP/3/IPv6 Happy Eyeballs 统一网络路由、32×32 脏矩形瓦片合成器 + 6 款交互 GUI 应用托管 + 48 kHz HDA 语音管线，以及 **ARM64 真机开启硬件 Stage-1 MMU (`SCTLR_EL1.M=1`) + 实时解析 QEMU `0x4000_0000`/`0x4400_0000` 物理设备树**，内置 `261` 条 Shell 命令）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -1078,7 +1078,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **存储热路径活接线（[fs/hotpath.rs](../kernel/src/fs/hotpath.rs)）**：将 `PageCache`、`fsck`、`exfat` 与 `TimeMachineStore` 统一整合为全局 IRQ 安全 `StorageHotPath`，支持真实读缓存/脏页写回、挂载前 `ext4` 日志检查、USB `exFAT` 探测与实盘 VFS 去重快照（`hotstorage`）。
 - **中断/EEVDF 与网络热路径（[drivers/irq_hotpath.rs](../kernel/src/drivers/irq_hotpath.rs), [net/net_hotpath.rs](../kernel/src/net/net_hotpath.rs)）**：将 MSI-X 向量 `0x50..=0x5F` 绑定至多队列异步 I/O 与 EEVDF 大小核调度（`hotirq`）；统一 `DoH`、`WireGuard wg0`、`Alt-Svc HTTP/3` 粘性升级与 RFC 8305 IPv6 Happy Eyeballs v2（`hotnet`）。
 - **桌面脏矩形合成、6 应用交互窗口与 48 kHz HDA 音频管线（[gfx/desktop_hotpath.rs](../kernel/src/gfx/desktop_hotpath.rs)）**：交付 32×32 脏矩形瓦片合成器（增量更新节省 >93% 像素）、Docs/Sheets/Mail/Photo/IDE/WebV6 实时交互窗口托管与 VoiceOver→TTS→16kHz-to-48kHz 线性重采样→CoreAudio 立体声 HDA 管线（`hotdesk`）。
-- **ARM64 真机开启硬件 Stage-1 MMU 与物理 DTB 探测（[kernel-aarch64/src/mmu_live.rs](../kernel-aarch64/src/mmu_live.rs)）**：以 8 KiB `.bss` 静态页表（`L1[0]` 1 GiB Device-nGnRnE 映射 GIC/PL011/VirtIO，`L1[1]` 1 GiB Normal WB-RA-WA `PXN=0` 映射 RAM/内核）在 `qemu-system-aarch64` 真实写入 `MAIR_EL1`/`TCR_EL1`/`TTBR0_EL1` 并置位 `SCTLR_EL1.M=1|C=1|I=1`，同时解析 QEMU `0x4000_0000` 物理硬件设备树（`mmulive`；Shell 命令增至 `261` 条，`sw_vers` 升至 `51.0.0` / `26M5100`）。
+- **ARM64 真机开启硬件 Stage-1 MMU 与物理 DTB 探测（[kernel-aarch64/src/mmu_live.rs](../kernel-aarch64/src/mmu_live.rs)）**：以 8 KiB `.bss` 静态页表（`L1[0]` 1 GiB Device-nGnRnE 映射 GIC/PL011/VirtIO，`L1[1]` 1 GiB Normal WB-RA-WA `PXN=0` 映射 RAM/内核）在 `qemu-system-aarch64` 真实写入 `MAIR_EL1`/`TCR_EL1`/`TTBR0_EL1` 并置位 `SCTLR_EL1.M=1|C=1|I=1`，同时解析 QEMU `0x4000_0000` / `0x4400_0000` 物理硬件设备树（`mmulive`；Shell 命令增至 `261` 条，`sw_vers` 升至 `51.0.0` / `26M5100`）。
 
 ---
 

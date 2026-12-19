@@ -25,7 +25,7 @@
   - 4 路全链路深度热路径模块（`H6-1` .. `H6-4`）：`kernel/src/fs/hotpath.rs`、`kernel/src/drivers/irq_hotpath.rs`、`kernel/src/net/net_hotpath.rs`、`kernel/src/gfx/desktop_hotpath.rs`、`kernel-aarch64/src/mmu_live.rs`（均新增）
   - 模块注册、开机活接线与 4 条新 x86_64 Shell 命令（`hotstorage`/`hotirq`/`hotnet`/`hotdesk`，总计 `261` 条命令，`sw_vers` `51.0.0` / `26M5100`）+ ARM64 `mmulive` 命令与硬件 MMU 启动激活：`kernel/src/{fs/mod,drivers/mod,net/mod,gfx/mod,main,shell,installer,arch/crash,arch/syscall,drivers/virtio_gpu,fs/procfs,gfx/apps,gfx/browser,gfx/codec,gfx/desktop,gfx/kiosk,gfx/plugin,net/httpd,net/superdev,ota/ab,pkg/mod}.rs`、`kernel-aarch64/src/{main,vfs,apps_ui}.rs`、`scripts/{build-images,verify-qemu}.sh`、`docs/{DESIGN,CHANGELOG,COMMERCIAL_RELEASE_GA}.md`、`README.md`
 - **变更摘要**：
-  - **全链路深度热路径活接线 + ARM64 硬件 MMU 实机启用**：将 `PageCache`/`fsck`/`exFAT`/VFS 快照、MSI-X/多队列异步 I/O/EEVDF、DoH/`wg0`/Alt-Svc HTTP/3/IPv6 Happy Eyeballs、32×32 脏矩形瓦片合成器 + 6 款交互应用窗口 + 48 kHz HDA TTS 音频管线全部接入内核运行热路径；ARM64 内核在 `qemu-system-aarch64` 开机真实激活 Stage-1 硬件 MMU（`SCTLR_EL1.M=1|C=1|I=1`）并实时解析 `0x4000_0000` 物理设备树。
+  - **全链路深度热路径活接线 + ARM64 硬件 MMU 实机启用**：将 `PageCache`/`fsck`/`exFAT`/VFS 快照、MSI-X/多队列异步 I/O/EEVDF、DoH/`wg0`/Alt-Svc HTTP/3/IPv6 Happy Eyeballs、32×32 脏矩形瓦片合成器 + 6 款交互应用窗口 + 48 kHz HDA TTS 音频管线全部接入内核运行热路径；ARM64 内核在 `qemu-system-aarch64` 开机真实激活 Stage-1 硬件 MMU（`SCTLR_EL1.M=1|C=1|I=1`）并实时解析物理设备树（优先探测 `0x4000_0000`，次选 QEMU 裸机 ELF loader 注入地址 `0x4400_0000`）。
 - **验证结果**：
   - 本地 `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**0 errors, 0 warnings**；`SH_CR_TOTAL=0`；GitHub Actions 8 阶段双架构 CI 正在运行。
 

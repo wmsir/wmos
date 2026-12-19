@@ -3382,8 +3382,19 @@ if [[ ! -f "dist/wmos-aarch64.elf" ]]; then
     echo "ERROR: dist/wmos-aarch64.elf not found" >&2
     exit 1
 fi
-rm -f dist/qemu-aarch64.log dist/arm64-preview.ppm dist/arm64-preview.png /tmp/wmos-arm64-mon.sock /tmp/arm64-blk.img
+rm -f dist/qemu-aarch64.log dist/arm64-preview.ppm dist/arm64-preview.png /tmp/wmos-arm64-mon.sock /tmp/arm64-blk.img /tmp/wmos-arm64-virt.dtb
 dd if=/dev/zero of=/tmp/arm64-blk.img bs=512 count=2048 status=none
+qemu-system-aarch64 \
+    -M virt,dumpdtb=/tmp/wmos-arm64-virt.dtb \
+    -cpu cortex-a72 \
+    -m 128M \
+    -display none \
+    -drive id=armblk,file=/tmp/arm64-blk.img,format=raw,if=none \
+    -device virtio-blk-device,drive=armblk \
+    -netdev user,id=armnet \
+    -device virtio-net-device,netdev=armnet \
+    -device virtio-rng-device \
+    -device virtio-gpu-device >/dev/null 2>&1 || true
 python3 - <<'PY'
 import os
 import socket
@@ -3434,6 +3445,7 @@ proc = subprocess.Popen(
         "-device", "virtio-net-device,netdev=armnet",
         "-device", "virtio-rng-device",
         "-device", "virtio-gpu-device",
+        "-device", "loader,file=/tmp/wmos-arm64-virt.dtb,addr=0x44000000,force-raw=on",
         "-kernel", "dist/wmos-aarch64.elf",
     ],
     stdin=subprocess.PIPE,
@@ -3460,7 +3472,7 @@ except subprocess.TimeoutExpired:
 with open("dist/qemu-aarch64.log", "wb") as f:
     f.write(out)
 PY
-rm -f /tmp/arm64-blk.img
+rm -f /tmp/arm64-blk.img /tmp/wmos-arm64-virt.dtb
 
 if [[ -f "dist/arm64-preview.ppm" ]]; then
     ffmpeg -loglevel error -y -i dist/arm64-preview.ppm dist/arm64-preview.png

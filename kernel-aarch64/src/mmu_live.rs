@@ -73,6 +73,8 @@ pub const DEVICE_BASE_PA: u64 = 0x0000_0000;
 pub const NORMAL_BASE_PA: u64 = 0x4000_0000;
 /// Standard QEMU `virt` hardware DTB address at RAM base.
 pub const QEMU_VIRT_DTB_BASE: usize = 0x4000_0000;
+/// Secondary QEMU `virt` bare-metal ELF loader DTB address (`+64 MiB` into RAM, well clear of the kernel at `0x4008_0000`).
+pub const QEMU_VIRT_DTB_LOADER_BASE: usize = 0x4400_0000;
 /// Upper sanity bound (`2 MiB`) enforced before slicing a hardware DTB from memory.
 pub const MAX_HW_DTB_SIZE: u32 = 2 * 1024 * 1024;
 
@@ -287,6 +289,15 @@ fn probe_hw_dtb_at(base: usize) -> (bool, u32, usize) {
 }
 
 #[cfg(target_arch = "aarch64")]
+fn probe_hw_dtb_default() -> (bool, u32, usize) {
+    let first = probe_hw_dtb_at(QEMU_VIRT_DTB_BASE);
+    if first.0 {
+        return first;
+    }
+    probe_hw_dtb_at(QEMU_VIRT_DTB_LOADER_BASE)
+}
+
+#[cfg(target_arch = "aarch64")]
 #[inline]
 fn read_sctlr_el1() -> u64 {
     let val: u64;
@@ -346,7 +357,7 @@ pub fn enable_live_mmu_and_probe_hw_dtb() -> LiveMmuStatus {
         let existing_sctlr = read_sctlr_el1();
         if (existing_sctlr & SCTLR_M) != 0 {
             LIVE_MMU_ENABLED.store(true, Ordering::Release);
-            let (hw_dtb_found, hw_dtb_size, hw_dtb_nodes) = probe_hw_dtb_at(QEMU_VIRT_DTB_BASE);
+            let (hw_dtb_found, hw_dtb_size, hw_dtb_nodes) = probe_hw_dtb_default();
             return LiveMmuStatus {
                 enabled: true,
                 sctlr_el1: existing_sctlr,
@@ -409,7 +420,7 @@ pub fn enable_live_mmu_and_probe_hw_dtb() -> LiveMmuStatus {
 
         let enabled = (readback & SCTLR_M) != 0;
         LIVE_MMU_ENABLED.store(enabled, Ordering::Release);
-        let (hw_dtb_found, hw_dtb_size, hw_dtb_nodes) = probe_hw_dtb_at(QEMU_VIRT_DTB_BASE);
+        let (hw_dtb_found, hw_dtb_size, hw_dtb_nodes) = probe_hw_dtb_default();
         LiveMmuStatus {
             enabled,
             sctlr_el1: readback,
