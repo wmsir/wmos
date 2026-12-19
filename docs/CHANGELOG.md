@@ -33,7 +33,8 @@
   - **7 阶段 QEMU CI 实测（`verify-qemu.sh`、`.github/workflows/build.yml`）**：UEFI Boot #1 挂载真实 `mkfs.ext4` 镜像校验读写并由宿主机 `debugfs` 回读 `/from_wmos.txt`；Stage 4 挂载 `-device virtio-gpu-pci` 校验 2D 硬件 Flush；新增 Stage 7 使用 `qemu-system-aarch64 -M virt -cpu cortex-a72` 真机引导 `dist/wmos-aarch64.elf` 并交互校验至 PSCI 关机。
 - **验证结果**：
   - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、`PY_AST=OK`（`VERIFY_PY_BLOCKS_OK=9`）。
-  - GitHub Actions `main` 分支 7 阶段 CI：首次推送已一次性通过全部 6 阶段 `x86_64`（含 Linux `ext4` 读写 + `debugfs` 回读、`VirtIO-GPU` 2D 硬件 Flush、CPUID/ACPI 电源配置）与原生 ARM64 引导；在 `kernel-aarch64` `_start` 补充 `CPACR_EL1.FPEN`（`0x300000` + `isb`）防止 LLVM 自动向量化 `q` 寄存器初始化在 EL1 触发 SIMD 陷阱后重新推送验证。
+  - GitHub Actions `main` 分支 7 阶段双架构 CI：[Run #50452454162](https://github.com/wmsir/wmos/actions/runs/50452454162) 全绿通过（实测 Linux `ext4` 读写 + Ubuntu `debugfs` 回读 `/from_wmos.txt`、`VirtIO-GPU` 2D 硬件 `scanout=1280x800 flush=ok` + `gpu flush`、CPUID/ACPI 电源配置管理、Stage 7 `qemu-system-aarch64 -M virt -cpu cortex-a72` 真机引导原生 ARM64 内核 `wmos-aarch64.elf` 执行 `uname`/`cpuinfo`/`timer`/`virtio`/`sha256`/`poweroff` PSCI 关机，并打包发布 `wmos-aarch64.bin` + `wmos-aarch64-avf.tar.gz`）。
+  - 独立只读视觉 QA 终审 4 张 UEFI 实机截图（`boot-preview-v35.png`、`ipados-preview-v35.png`、`ios-preview-v35.png`、`kiosk-preview-v35.png`）：全部零缺字、零错位、零旧版本残留，签发 `VERDICT: SHIP`。
 
 ---
 
