@@ -915,6 +915,17 @@ fn find_or_alloc_dir_slots(
         let _ = free_chain(vol, new_dir_cluster);
         return Err(e);
     }
+    // Per FAT32 spec, 0x00 terminates directory traversal across the entire cluster chain.
+    // Convert trailing free (0x00) slots in existing clusters to 0xE5 (unused/deleted)
+    // before linking the newly allocated directory cluster so entries in it stay visible.
+    let mut del_ent = [0u8; 32];
+    del_ent[0] = 0xE5;
+    for &(sec, off, is_free) in scan.all_slots.iter().rev() {
+        if !is_free {
+            break;
+        }
+        write_dir_entry_slot(vol.bus, sec, off, &del_ent)?;
+    }
     set_fat_entry(vol, scan.last_cluster, new_dir_cluster)?;
 
     let mut out = Vec::with_capacity(needed);

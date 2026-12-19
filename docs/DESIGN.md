@@ -984,8 +984,8 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **内核 Futex 等待队列、`<pthread.h>`、POSIX 信号与 PTY 伪终端（[user/futex.rs](../kernel/src/user/futex.rs), [user/signal.rs](../kernel/src/user/signal.rs), [user/sdk/include/pthread.h](../user/sdk/include/pthread.h), [user/thread_test.c](../user/thread_test.c), [user/sig_test.c](../user/sig_test.c)）**：
   - `user/futex.rs` 实现零堆 64 桶 `(cr3, uaddr)` Futex 等待表并接入 `SYS_FUTEX (202)`；`SYS_CLONE (56)` 新增 `CLONE_SETTLS (0x80000)` `IA32_FS_BASE` 保存/恢复；随 SDK 发布 freestanding `<pthread.h>` 及 `/disk/bin/thread_test.elf`（`threadtest`）；
   - `user/signal.rs` 与 `arch/syscall.rs` 实现完整 Linux x86_64 ABI `SYS_RT_SIGACTION (13)` / `SYS_RT_SIGPROCMASK (14)` / `SYS_RT_SIGRETURN (15)` / `SYS_KILL (62)` 用户栈帧 `SigTrampolineFrame` 投递与恢复，以及 1024B 双向环形 `PtyPair`（`/disk/bin/sig_test.elf`、`sigtest`）。
-- **磁盘 Swap 交换引擎、LRU 回收与平滑 OOM 评分器（[mem/swap.rs](../kernel/src/mem/swap.rs), [shell.rs](../kernel/src/shell.rs)）**：
-  - 优先在 `/disk/swapfile.bin`（64 × 4 KiB = 256 KiB，只读/无盘环境自动降级 RAMFS `/tmp/swapfile.bin`）按需换出/换入 4 KiB 页面，换入前校验 8 字节 SHA-256 摘要，提供 LRU 淘汰候选与防杀关键系统进程的 `oom_select_victim()` 评分器；终端新增 `swap [status|test]`（Shell 命令增至 `191` 条，`sw_vers` 升至 `41.0.0` / `26M4100`）。
+- **磁盘 Swap 交换引擎、LRU 回收与平滑 OOM 评分器（[mem/swap.rs](../kernel/src/mem/swap.rs), [fs/fat32.rs](../kernel/src/fs/fat32.rs), [shell.rs](../kernel/src/shell.rs)）**：
+  - 优先在 `/disk/swapfile.bin`（64 × 4 KiB = 256 KiB，只读/无盘环境自动降级 RAMFS `/tmp/swapfile.bin`）按需换出/换入 4 KiB 页面，换入前校验 8 字节 SHA-256 摘要，提供 LRU 淘汰候选与防杀关键系统进程的 `oom_select_victim()` 评分器；同步修复 `fat32::find_or_alloc_dir_slots` 跨簇扩容目录时将旧簇尾部 `0x00` 空闲槽位改写为 `0xE5` 避免后续簇目录项被截断；终端新增 `swap [status|test]`（Shell 命令增至 `191` 条，`sw_vers` 升至 `41.0.0` / `26M4100`）。
 
 ---
 

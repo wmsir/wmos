@@ -22,6 +22,7 @@
 
 - **变更类型**：`feat` / `arch` / `mem` / `user` / `sdk` / `ci` / `docs`
 - **改动文件**：
+  - FAT32 多簇目录扩容 `0x00` 终止符修复：`kernel/src/fs/fat32.rs`（目录跨簇分配新簇前将旧簇末尾剩余空闲槽位写入 `0xE5`，避免新簇中 LFN 目录项被提前截断）
   - SMP 细粒度锁（`TicketSpinLock` / `RwSpinLock` / 锁层级死锁检测）、Per-CPU 数据与 IPI `0xF1` 工作窃取：`kernel/src/arch/sync.rs`（新增）、`kernel/src/arch/{mod,apic,idt,smp}.rs`
   - 物理页帧引用计数与真 Copy-on-Write `fork()`：`kernel/src/mem/{pmm,vmm}.rs`、`kernel/src/arch/syscall.rs`、`user/fork_test.c`（新增）
   - 内核 Futex 等待队列、`<pthread.h>`、POSIX `rt_sigaction`/`kill`/`rt_sigreturn` 信号投递与 `PtyPair`：`kernel/src/user/{futex,signal}.rs`（新增）、`kernel/src/user/mod.rs`、`user/sdk/include/pthread.h`（新增）、`user/{thread_test,sig_test}.c`（新增）
