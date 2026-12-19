@@ -2399,11 +2399,12 @@ pub fn notepad_upgrade_selftest() -> bool {
         return false;
     }
 
-    // Verify startxref offset points directly to "xref\n"
-    let pdf_str = core::str::from_utf8(&pdf).unwrap_or("");
-    let sx_ok = pdf_str
-        .rsplit_once("startxref\n")
-        .and_then(|(_, tail)| tail.lines().next())
+    // Verify startxref offset points directly to "xref\n" (parse ASCII tail; PDF header contains binary bytes).
+    let sx_ok = pdf
+        .windows(10)
+        .rposition(|w| w == b"startxref\n")
+        .and_then(|pos| core::str::from_utf8(&pdf[pos + 10..]).ok())
+        .and_then(|tail| tail.lines().next())
         .and_then(|n| n.trim().parse::<usize>().ok())
         .map_or(false, |off| pdf.get(off..off + 5) == Some(b"xref\n"));
     if !sx_ok {
