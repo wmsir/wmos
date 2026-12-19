@@ -30,7 +30,8 @@
 - **变更摘要**：
   - **商业化 Milestone 3（`M3-1` .. `M3-6` 全部落地，4 路 Swarm 并行开发集成）**：交付 CJK TrueType 双字体槽 + 64 位整数仿射复合字形与词库级自然码双拼/模糊音/自学习输入法（内置 `/disk/ime/pinyin.dict`）；交付异步非阻塞 Socket/epoll 就绪表与 TCP OOO/SACK 重组；交付 IPv6 EUI-64 SLAAC/NDP、HTTP/2 HPACK/代理与纯 Rust BLAKE2s-256 `Noise_IKpsk2` WireGuard `wg0`；交付 TPM 2.0 TIS/CRB + Ed25519 Quote、UEFI Secure Boot `BOOTX64.EFI` 签名验签、`CR4.SMAP` 守卫 + 28-bit KASLR 及多用户 POSIX `chmod`/`chown` 持久化权限审计；同步将示例 MP3 ID3 专辑标签更新为 `WMOS v42 Originals`。
 - **验证结果**：
-  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、`PY_AST_OK=5`、`wmos_secureboot_sign.py --self-test` 通过；CI `verify-qemu.sh` 对齐 `/disk/persist.txt` 前导斜杠并先执行 `chown 1000 1000` 再验证严格 POSIX `chmod 600/644`；GitHub Actions 7 阶段双架构 CI 正在运行。
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、`PY_AST_OK=5`、`wmos_secureboot_sign.py --self-test` 通过。
+  - GitHub Actions 7 阶段双架构 CI Run [#50497166066](https://github.com/wmsir/wmos/actions/runs/50497166066)：**全部通过（`success`）**（`m3 selftest ok ttf_cjk=ok ime=ok sock_ooo=ok ipv6=ok h2=ok wg=ok tpm=vtpm-sha256 pcrs=24`、`ime dict ok entries=258`、`socktest ok ooo=true nb=true reassembled=2`、`ipv6 ok ll=fe80::5054:ff:fe12:3456`、`http2 ok hpack=true streams=ok`、`wg0 ok blake2s=ok noise_ik=ok replay_guard=ok`、`tpm2 ok backend=vtpm-sha256 pcrs=24 quote_verified=true`、`chown`/`chmod 0600/0644` 持久化权限审计、`BOOTX64.EFI` MOK 签名验签与原生 ARM64 验证全部通过）；4 屏真机视觉 QA（`boot/ipados/ios/kiosk-preview-v42.png`）：**`VERDICT: SHIP`**。
 
 ---
 
