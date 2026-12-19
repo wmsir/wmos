@@ -30,7 +30,8 @@
 - **变更摘要**：
   - **商业化 Milestone 5（`M5-1` .. `M5-5` + `Deep-M5` 全部落地，5 路 Swarm 并行开发集成）**：交付 RFC 6455 WebSocket 与浏览器 v5（CSS Flexbox/Grid + 16.16 定点 Z-Buffer WebGL 3D）；交付实时 `/proc` `/sys` `/dev` 虚拟文件系统与 Wayland 1.x 合成器桥接（内置 `/disk/bin/wl_demo.elf`）；交付 GDB RSP 远程调试桩、`tools/wmos_sdk.py` 与扩展 `wmos_ui.h`；交付两级 Ed25519 应用商店证书链/吊销校验（`tools/wmos_appstore.py`）、应用崩溃窗口回收恢复横幅，以及 34 项 Linux x86_64 系统调用合规测试（`/disk/bin/linux_abi_suite.elf`）与 GUI 帧压测（`/disk/bin/sdk_gui_stress.elf`）。
 - **验证结果**：
-  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、`PY_COMPILE_RC=0`、`wmos_sdk.py --self-test` 与 `wmos_appstore.py --self-test` 均通过；启动自检后重置 `winsrv::NEXT_WIN_ID` 为 `1` 保证首个用户窗口编号一致；GitHub Actions 7 阶段双架构 CI 正在运行。
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、`PY_COMPILE_RC=0`、`wmos_sdk.py --self-test` 与 `wmos_appstore.py --self-test` 均通过；启动自检后重置 `winsrv::NEXT_WIN_ID` 为 `1` 保证首个用户窗口编号一致。
+  - GitHub Actions 7 阶段双架构 CI Run [#50506036487](https://github.com/wmsir/wmos/actions/runs/50506036487)：**全部通过（`success`）**（`m5 selftest ok`、`/proc/version`+`/proc/meminfo`+`/sys/kernel/osrelease`、`wstest`/`webv5`/`wltest`/`gdbstub`/`appstore pki`/`crashrec`、`WL_DEMO_PASS globals=3 surface=4 commits=1 wire_bytes=360`、`LINUX_ABI_PASS checks=22 failed=0`、`GUI_STRESS_PASS frames=16 crc32=04328696` 与 `GUI_DEMO_PASS win_id=1` 全通）；独立 5 屏真机视觉 QA：**`VERDICT: SHIP`**。
 
 ---
 
