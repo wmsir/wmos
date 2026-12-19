@@ -1,0 +1,50 @@
+# syntax=docker/dockerfile:1.7
+# WMOS Commercial Production Cloud Ops, App Store PKI & Enterprise MDM Container
+# Base: Python 3.12 slim (stdlib-only services, zero pip runtime dependencies)
+
+FROM python:3.12-slim
+
+LABEL org.opencontainers.image.title="WMOS Cloud Operations Suite" \
+      org.opencontainers.image.description="Hardened non-root Python 3.12 runtime for WMOS Cloud Ops, App Store PKI, and Enterprise MDM" \
+      org.opencontainers.image.vendor="FWPT.CN (wmsir)" \
+      org.opencontainers.image.version="46.0.0"
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONHASHSEED=random \
+    WMOS_ENV=production \
+    WMOS_HEALTH_URL=http://127.0.0.1:8090/health
+
+RUN set -eux; \
+    apt-get update; \
+    apt-get upgrade -y --no-install-recommends; \
+    rm -rf /var/lib/apt/lists/*; \
+    groupadd --gid 10001 --system wmos; \
+    useradd --uid 10001 --gid 10001 --system --no-create-home --shell /usr/sbin/nologin wmos; \
+    mkdir -p \
+        /app/tools \
+        /var/lib/wmos/cloud-ops \
+        /var/lib/wmos/appstore \
+        /var/lib/wmos/mdm \
+        /var/lib/wmos/ota-deltas; \
+    chown -R 10001:10001 /var/lib/wmos; \
+    chmod 0750 /var/lib/wmos /var/lib/wmos/cloud-ops /var/lib/wmos/appstore /var/lib/wmos/mdm /var/lib/wmos/ota-deltas
+
+WORKDIR /app
+
+COPY --chown=root:root tools/wmos_cloud_ops.py /app/tools/wmos_cloud_ops.py
+COPY --chown=root:root tools/wmos_appstore.py /app/tools/wmos_appstore.py
+COPY --chown=root:root tools/wmos_mdm_server.py /app/tools/wmos_mdm_server.py
+
+RUN chmod 0555 /app /app/tools \
+    && chmod 0444 /app/tools/wmos_cloud_ops.py /app/tools/wmos_appstore.py /app/tools/wmos_mdm_server.py
+
+USER 10001:10001
+
+EXPOSE 8090 8091 8092
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["python3", "-c", "import os, sys, urllib.request; resp = urllib.request.urlopen(os.environ.get('WMOS_HEALTH_URL', 'http://127.0.0.1:8090/health'), timeout=3); sys.exit(0 if 200 <= resp.status < 300 else 1)"]
+
+ENTRYPOINT ["python3"]
+CMD ["/app/tools/wmos_cloud_ops.py", "--serve", "--host", "0.0.0.0", "--port", "8090", "--data-dir", "/var/lib/wmos/cloud-ops"]

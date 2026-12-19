@@ -137,8 +137,9 @@ echo "Building Ring-3 VM, Preemption, CoW fork, Pthread & Signal test binaries"
 "${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/linux_abi_suite.c -o dist/linux_abi_suite.elf
 "${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/sdk_gui_stress.c -o dist/sdk_gui_stress.elf
 "${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/oss_busybox_sql.c -o dist/wmos_sql.elf
-strip --strip-unneeded dist/vm_test.elf dist/preempt_worker.elf dist/tcc_test.elf dist/fork_test.elf dist/thread_test.elf dist/sig_test.elf dist/wl_demo.elf dist/linux_abi_suite.elf dist/sdk_gui_stress.elf dist/wmos_sql.elf || true
-for v37bin in dist/libwmos_math.so dist/dyn_demo.elf dist/vm_test.elf dist/preempt_worker.elf dist/tcc_test.elf dist/fork_test.elf dist/thread_test.elf dist/sig_test.elf dist/wl_demo.elf dist/linux_abi_suite.elf dist/sdk_gui_stress.elf dist/wmos_sql.elf; do
+"${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/oss_posix_cert.c -o dist/oss_posix_cert.elf
+strip --strip-unneeded dist/vm_test.elf dist/preempt_worker.elf dist/tcc_test.elf dist/fork_test.elf dist/thread_test.elf dist/sig_test.elf dist/wl_demo.elf dist/linux_abi_suite.elf dist/sdk_gui_stress.elf dist/wmos_sql.elf dist/oss_posix_cert.elf || true
+for v37bin in dist/libwmos_math.so dist/dyn_demo.elf dist/vm_test.elf dist/preempt_worker.elf dist/tcc_test.elf dist/fork_test.elf dist/thread_test.elf dist/sig_test.elf dist/wl_demo.elf dist/linux_abi_suite.elf dist/sdk_gui_stress.elf dist/wmos_sql.elf dist/oss_posix_cert.elf; do
     BAD_V37_INSNS="$(objdump -d --no-show-raw-insn "${v37bin}" \
         | awk -F'\t' 'NF>=2 { split($2, a, " "); print a[1] }' \
         | grep -vE '^(verr|verw)$' \
@@ -158,6 +159,7 @@ echo "Host smoke-check dist/wl_demo.elf: $(./dist/wl_demo.elf | tr '\n' ' ')"
 echo "Host smoke-check dist/linux_abi_suite.elf: $(./dist/linux_abi_suite.elf | tr '\n' ' ')"
 echo "Host smoke-check dist/sdk_gui_stress.elf: $(./dist/sdk_gui_stress.elf | tr '\n' ' ')"
 echo "Host smoke-check dist/wmos_sql.elf: $(./dist/wmos_sql.elf | tr '\n' ' ')"
+echo "Host smoke-check dist/oss_posix_cert.elf: $(./dist/oss_posix_cert.elf | tr '\n' ' ')"
 
 # Cross-compile real upstream Lua 5.4.7 interpreter (baseline x86-64-v1 static musl) -> dist/lua.elf
 LUA_SRC_DIR=""
@@ -424,14 +426,14 @@ if command -v ffmpeg >/dev/null 2>&1; then
         -f lavfi -i "aevalsrc=0.32*sin(2*PI*261.63*t)+0.24*sin(2*PI*329.63*t)+0.20*sin(2*PI*392.00*t)+0.14*sin(2*PI*523.25*t):s=44100:d=2.2" \
         -i dist/media/_cover.jpg \
         -map 0:a -map 1:v -ac 2 -c:a libmp3lame -b:a 128k -c:v copy -id3v2_version 3 \
-        -metadata title="Sequoia Nocturne" -metadata artist="WMOS Studio" -metadata album="WMOS v49 Originals" -metadata date="2026" \
+        -metadata title="Sequoia Nocturne" -metadata artist="WMOS Studio" -metadata album="WMOS v50 Originals" -metadata date="2026" \
         -metadata:s:v title="Album cover" -metadata:s:v comment="Cover (front)" \
         dist/media/music.mp3
     rm -f dist/media/_cover.jpg
     ffmpeg -loglevel error -y \
         -f lavfi -i "aevalsrc=0.30*sin(2*PI*440.0*t)+0.25*sin(2*PI*554.37*t)+0.20*sin(2*PI*659.25*t):s=44100:d=1.6" \
         -ac 2 -c:a libmp3lame -b:a 128k -id3v2_version 3 \
-        -metadata title="Aurora Pulse" -metadata artist="WMOS Synth" -metadata album="WMOS v49 Originals" -metadata date="2026" \
+        -metadata title="Aurora Pulse" -metadata artist="WMOS Synth" -metadata album="WMOS v50 Originals" -metadata date="2026" \
         dist/media/aurora_chill.mp3
     ffmpeg -loglevel error -y -f lavfi -i sine=frequency=523:duration=0.6:sample_rate=48000 \
         -ac 2 -c:a libopus -b:a 64k dist/media/tone.ogg
@@ -494,7 +496,7 @@ fi
 # and extract authoritative Mozilla NSS WebPKI Root CA index (/disk/certs/roots.idx + roots.pem)
 python3 - <<'PY'
 import base64, hashlib, os, re, struct
-meta = b"vendor=intel-iwlwifi-ref\nversion=49.0.0\narch=x86_64\n"
+meta = b"vendor=intel-iwlwifi-ref\nversion=50.0.0\narch=x86_64\n"
 payload = b"WMOS-80211-FW-REF-MICROCODE-TLV-V42" + bytes(range(64))
 digest = hashlib.sha256(payload).digest()
 blob = b"WMOSFW1\x00" + struct.pack("<II", len(meta), len(payload)) + digest + meta + payload
@@ -548,7 +550,7 @@ print(f"Extracted {len(seen)} authoritative WebPKI Root CAs -> dist/roots.idx & 
 
 # Generate extended Chinese Pinyin IME disk dictionary (/disk/ime/pinyin.dict)
 ime_dict = [
-    "# WMOS v49.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
+    "# WMOS v50.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
     "shangyong=商用,商业,使用\n",
     "weimeng=威梦,威梦系统\n",
     "neicheng=内核,内存\n",
@@ -594,6 +596,13 @@ python3 tools/wmos_cloud_ops.py --self-test
 python3 tools/wmos_uefi_submission.py --self-test
 python3 tools/wmos_dap_bridge.py --self-test
 python3 tools/wmos_ui_designer.py --self-test
+python3 tools/wmos_pdu_burnin.py --self-test
+python3 tools/wmos_oss_certify.py --self-test
+python3 tools/wmos_redteam_audit.py --self-test
+python3 tools/wmos_redteam_audit.py audit --repo .
+python3 tools/wmos_redteam_audit.py generate-sbom dist/wmos-sbom.cdx.json --repo .
+python3 tools/wmos_installer_gui.py --self-test
+python3 tools/wmos_factory_provision.py --self-test
 
 # Build hybrid BIOS + UEFI ISO (dist/wmos.iso)
 rm -rf iso_root
@@ -618,6 +627,7 @@ cp dist/wl_demo.elf iso_root/bin/wl_demo.elf
 cp dist/linux_abi_suite.elf iso_root/bin/linux_abi_suite.elf
 cp dist/sdk_gui_stress.elf iso_root/bin/sdk_gui_stress.elf
 cp dist/wmos_sql.elf iso_root/bin/wmos_sql.elf
+cp dist/oss_posix_cert.elf iso_root/bin/oss_posix_cert.elf
 cp dist/lua.elf iso_root/bin/lua.elf
 cp user/oss_lua_test.lua iso_root/apps/oss_lua_test.lua
 cp dist/libwmos_math.so iso_root/lib/libwmos_math.so
@@ -672,6 +682,7 @@ mcopy -i dist/wmos.img@@2M dist/wl_demo.elf ::/bin/wl_demo.elf
 mcopy -i dist/wmos.img@@2M dist/linux_abi_suite.elf ::/bin/linux_abi_suite.elf
 mcopy -i dist/wmos.img@@2M dist/sdk_gui_stress.elf ::/bin/sdk_gui_stress.elf
 mcopy -i dist/wmos.img@@2M dist/wmos_sql.elf ::/bin/wmos_sql.elf
+mcopy -i dist/wmos.img@@2M dist/oss_posix_cert.elf ::/bin/oss_posix_cert.elf
 mcopy -i dist/wmos.img@@2M dist/lua.elf ::/bin/lua.elf
 mcopy -i dist/wmos.img@@2M user/oss_lua_test.lua ::/apps/oss_lua_test.lua
 mcopy -i dist/wmos.img@@2M dist/libwmos_math.so ::/lib/libwmos_math.so

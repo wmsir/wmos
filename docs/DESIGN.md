@@ -1,4 +1,4 @@
-# WMOS (`v49.0.0`) 系统设计与架构文档
+# WMOS (`v50.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` + 跨架构共享库 `wmos-core` / 里程碑 `v49.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**全形态融合商用操作系统**（全面落地 Phase IV 6 大长期支柱：ACPI 6.4 AML 解释器 + GPU 3D/VA-API/多屏热插拔、Intel VT-x/EPT 虚拟化 + `ext4` JBD2 崩溃重放/`fsck`、ARM64 IEEE 1275 FDT/DTB + 移动 SoC HAL、商业云后台/UEFI EV 签名包、跨平台 SDK 目标/VS Code DAP/可视化 UI 设计器，以及 RichText/BiDi/Emoji/DnD/剪贴板历史 + 端侧离线 Formant TTS 直连 CoreAudio 混音热路径，内置 `255` 条 Shell 命令）。
+**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` + 跨架构共享库 `wmos-core` / 里程碑 `v50.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**全形态融合商用操作系统**（已完成商业化路线 Milestone 1–6 Commercial GA 1.0、Commercial 2.0 + Universal OS 1.0、Phase II、Phase III、Phase IV 及 Phase V 压轴全链路交付：24 款原生商业应用套件内核、真机日志 10/10 开源软件认证 + POSIX 作业/信号/管道认证、红队安全自审 + CycloneDX 1.5 SBOM + 生产级 TLS 1.3 云部署栈、72 小时 PDU 抗掉电老化测试架、跨平台图形一键安全制盘与 GPT 备份还原助手、OEM 产线量产烧录与中英双语手册/SLA，内置 `257` 条 Shell 命令）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -1065,6 +1065,13 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **支柱 3 — ARM64 IEEE 1275 FDT/DTB 与移动 SoC HAL（[kernel-aarch64/src/{dtb,soc}.rs](../kernel-aarch64/src/dtb.rs)）**：零分配解析大端 FDT v17 (`0xD00DFEED`) 识别 QEMU/AVF/RK3588/BCM2712/Apple Silicon，交付 PMIC/DVFS、MIPI-DSI、多点触控手势与 3GPP RIL AT 调制解调器状态机（`dtb`/`soc`）。
 - **支柱 4 & 5 — 商业云运维/UEFI EV 提交包与跨平台 SDK/DAP/UI 设计器（[tools/wmos_cloud_ops.py](../tools/wmos_cloud_ops.py), [tools/wmos_uefi_submission.py](../tools/wmos_uefi_submission.py), [tools/wmos_dap_bridge.py](../tools/wmos_dap_bridge.py), [tools/wmos_ui_designer.py](../tools/wmos_ui_designer.py), `tools/sdk/*.json`）**：提供崩溃遥测符号化、CDN/MDM 运维与 Microsoft UEFI CA 提审包生成，以及 `x86_64/aarch64-unknown-wmos` 目标三元组、VS Code DAP↔GDB RSP 调试桥与可视化 `wmos_ui.h` 代码生成器。
 - **支柱 6 — 国际富文本排版、Emoji、拖放剪贴板与端侧离线 TTS→CoreAudio 热路径（[gfx/richtext.rs](../kernel/src/gfx/richtext.rs), [drivers/tts.rs](../kernel/src/drivers/tts.rs)）**：实现字形塑形、BiDi、彩色 Emoji、可变字重、跨窗口 DnD 与剪贴板历史（`richtext`）；离线共振峰语音合成器 `synthesize_speech_pcm()` / `speak_a11y_announcement()` 实时推流至 `CoreAudioGraph::mix_frame_stereo()` 验证非零输出峰值（`tts`；Shell 命令增至 `255` 条，`sw_vers` 升至 `49.0.0` / `26M4900`）。
+
+### 5.52 Phase V 压轴商用交付全栈（24 款商业应用套件、10/10 真实开源软件认证、红队安全审计/SBOM/云部署、72h PDU 老化架、一键图形制盘器与 OEM 产线烧录，`v50.0.0`）
+
+- **24 款原生商业应用套件内核（[gfx/office_suite.rs](../kernel/src/gfx/office_suite.rs)）**：内置 24 款五大分类原生商业应用目录（`COMMERCIAL_APP_CATALOG`），提供纯整数固定精度公式表格引擎（`Spreadsheet`）、富文本编辑器（`DocsEditor`）、RFC 5322 邮件客户端（`MailBox`）、照片处理管线（`PhotoEditPipeline`）与语法高亮代码 IDE（`office`）。
+- **真实 10 项开源软件认证与 POSIX 作业控制套（[user/oss_posix_cert.c](../user/oss_posix_cert.c), [tools/wmos_oss_certify.py](../tools/wmos_oss_certify.py)）**：Ring-3 `/disk/bin/oss_posix_cert.elf` 验证 5 项 POSIX `fork`/`pipe`/`poll`/`signal`/`waitpid` 契约（`posixcert` -> `OSS_POSIX_CERT_PASS checks=5 failed=0`）；CI Stage 8 在真实 `dist/qemu-uefi.log` 与 `dist/qemu-aarch64.log` 上自动跑通 10/10 开源软件 + ARM64 认证并产出 `dist/oss-cert-report.{json,md}`。
+- **红队安全自审、CycloneDX 1.5 SBOM 与生产级云部署（[tools/wmos_redteam_audit.py](../tools/wmos_redteam_audit.py), `deploy/{Dockerfile.cloud-ops,docker-compose.prod.yml,nginx-cdn.conf}`, [SECURITY_AUDIT_AND_CVE_SLA.md](SECURITY_AUDIT_AND_CVE_SLA.md)）**：CI 自动执行 15 协议解析器硬化审查、零密钥泄漏审计并产出 `dist/wmos-sbom.cdx.json`，配套非 root 只读容器与 TLS 1.3 Nginx CDN 生产部署栈。
+- **72 小时 PDU 抗掉电老化架、图形一键制盘器与 OEM 量产烧录（[tools/wmos_pdu_burnin.py](../tools/wmos_pdu_burnin.py), [tools/wmos_installer_gui.py](../tools/wmos_installer_gui.py), [tools/wmos_factory_provision.py](../tools/wmos_factory_provision.py), [SILICON_BRINGUP_LAB.md](SILICON_BRINGUP_LAB.md), [USER_MANUAL_ZH_EN.md](USER_MANUAL_ZH_EN.md)）**：支持 Shelly/Tasmota/APC/QEMU 硬断电老化测试、安装前 1 MiB MBR/GPT 自动备份与一键无损还原图形制盘助手，以及三大商用 SKU 批量序列号/Ed25519 MDM 引导/防篡改台账产线工具与完整中英双语手册（Shell 命令增至 `257` 条，`sw_vers` 升至 `50.0.0` / `26M5000`）。
 
 ---
 

@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v49.0.0)");
+    serial_println!("[wmos] boot ok (v50.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -347,6 +347,13 @@ pub extern "C" fn kmain() -> ! {
     assert!(tts_bridge_ok, "Live TTS -> CoreAudioGraph hot-path bridge failed");
     serial_println!(
         "[wmos] l4 selftest ok aml=ok gpu3d=ok vmx=ok fsck=ok richtext=ok tts_audio_bridge=ok"
+    );
+    assert!(
+        gfx::office_suite::office_suite_selftest(),
+        "24-App Commercial Suite (Docs/Sheets/Mail/Photo/IDE) self-test failed"
+    );
+    serial_println!(
+        "[wmos] l5 selftest ok office_suite_24=ok docs=ok sheets=ok mail=ok photo=ok ide=ok"
     );
 
     let pci_cnt = drivers::pci::init();

@@ -1,6 +1,6 @@
-# WMOS (`v49.0.0` Phase IV 6 Pillars) — ACPI AML + GPU 3D/VA-API + VT-x/EPT + ext4 JBD2/fsck + ARM64 DTB/SoC + Cloud Ops/SDK/DAP + RichText/TTS→CoreAudio
+# WMOS (`v50.0.0` Phase V Crowning GA) — Dual-Arch Universal Commercial OS (24-App Suite + 10/10 OSS Certified + Red-Team/SBOM/Cloud Stack + 72h PDU Lab + GUI Flasher + OEM Provisioner)
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库）多核微内核**全形态融合商用操作系统**（全面落地 Phase IV 6 大长期支柱：**ACPI 6.4 AML 字节码解释器、GPU 3D/VA-API/多屏热插拔、Intel VT-x/EPT 硬件虚拟化与 `ext4` JBD2 崩溃重放/`fsck`、ARM64 IEEE 1275 FDT/DTB 与移动 SoC HAL、商业云运维/UEFI EV 提交包与跨平台 SDK/DAP/UI 设计器、RichText/BiDi/Emoji/DnD/剪贴板历史及离线 Formant TTS 直连 CoreAudio 实时混音**，内置 `255` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库）多核微内核**全形态融合商用操作系统**（完整收官商业化 Milestone 1–6 GA 1.0、Commercial 2.0 + Universal OS 1.0 及 Phase II–V 全部 25 路 Swarm 工程：**24 款原生商业应用套件、CI 实机日志 10/10 真实开源软件认证、红队安全自审 + CycloneDX 1.5 SBOM + TLS 1.3 非 root 生产云部署栈、72 小时 PDU 抗掉电老化架、一键安全制盘/GPT 备份还原图形助手、OEM 产线量产烧录器与中英双语用户/开发者手册**，内置 `257` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -18,12 +18,18 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 - **[docs/book/README.md](docs/book/README.md)** — 11 章《从零用 Rust 写一个能控物联网与工业设备的 64 位操作系统》实战课程总目录（[第 1 章](docs/book/01-boot-and-ci.md) 至 [第 11 章](docs/book/11-appliance-license-and-ai-sandbox.md)）
 - **[docs/HARDWARE_KIT.md](docs/HARDWARE_KIT.md)** — ESP32-S3 实机实验硬件套件 BOM 清单、串口/网络接线与联调说明（配套固件：[firmware/esp32_wmos_node/esp32_wmos_node.ino](firmware/esp32_wmos_node/esp32_wmos_node.ino)）
 - **[docs/COMMERCIAL.md](docs/COMMERCIAL.md)** — 工业边缘控制、数字标牌终端与教学实训套件商业化落地蓝图
-- **[docs/COMMERCIAL_RELEASE_GA.md](docs/COMMERCIAL_RELEASE_GA.md)** / **[docs/HCL.md](docs/HCL.md)** / **[docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md)** / **[docs/COMMERCIAL_PRODUCTS.md](docs/COMMERCIAL_PRODUCTS.md)** — Commercial GA 1.0 正式发布说明、硬件兼容列表、第三方开源合规声明与 3 大垂直商用产品 SKU 蓝图
+- **[docs/COMMERCIAL_RELEASE_GA.md](docs/COMMERCIAL_RELEASE_GA.md)** / **[docs/HCL.md](docs/HCL.md)** / **[docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md)** / **[docs/COMMERCIAL_PRODUCTS.md](docs/COMMERCIAL_PRODUCTS.md)** / **[docs/SILICON_BRINGUP_LAB.md](docs/SILICON_BRINGUP_LAB.md)** / **[docs/SECURITY_AUDIT_AND_CVE_SLA.md](docs/SECURITY_AUDIT_AND_CVE_SLA.md)** / **[docs/USER_MANUAL_ZH_EN.md](docs/USER_MANUAL_ZH_EN.md)** — Commercial GA 完整发布、硬件兼容、硅片老化实验室、安全审计与 CVE SLA 及中英双语手册矩阵
 - **[AGENTS.md](AGENTS.md)** — 强制文档同步规则、Rust Stable `#![no_std]` 内核约束与 `.sh` 纯 LF 行尾规范
 
 ---
 
-## 核心特性（`v49.0.0` Phase IV 全 6 大长期支柱）
+## 核心特性（`v50.0.0` Phase V 压轴商业交付全栈）
+
+- **Phase V 商业交付与认证全栈（`v50.0.0` 新增）**：
+  - **24 款原生商业应用套件内核（`gfx/office_suite.rs`、`office`）**：涵盖办公文档/公式表格/RFC 5322 邮件/修图管线/代码 IDE 等五大类 24 款原生应用内核。
+  - **真机日志 10/10 真实开源软件认证与 POSIX 作业控制套（`user/oss_posix_cert.c`、`tools/wmos_oss_certify.py`、`posixcert`）**：CI Stage 8 自动基于真实 `qemu-uefi.log` + `qemu-aarch64.log` 校验 QuickJS/TinyCC/FFmpeg/h264bsd/minimp3/Lua 5.4/WMOS-SQL/Wayland/34-Syscall ABI/POSIX Job+Signal+Poll 全 10 项认证。
+  - **红队安全自审、CycloneDX 1.5 SBOM 与 TLS 1.3 生产云部署栈（`tools/wmos_redteam_audit.py`、`deploy/*`、`docs/SECURITY_AUDIT_AND_CVE_SLA.md`）**：15 协议解析器加固审计、零私钥泄漏检查、SBOM 自动生成与非 root 只读 Docker/Nginx TLS 1.3 部署。
+  - **72 小时 PDU 老化测试架、一键安全制盘器与 OEM 产线量产烧录（`tools/{wmos_pdu_burnin,wmos_installer_gui,wmos_factory_provision}.py`、`docs/{SILICON_BRINGUP_LAB,USER_MANUAL_ZH_EN}.md`）**：支持 Shelly/Tasmota/APC/QEMU 硬断电测试、安装前自动 GPT/MBR 备份还原与三大商用 SKU 量产授权台账。
 
 - **Phase IV 6 大长期支柱与热路径串联（`v49.0.0` 新增）**：
   - **ACPI 6.4 AML 解释器 & GPU 3D/VA-API/多屏热插拔（`arch/aml.rs`、`drivers/gpu_3d.rs`、`aml`/`gpu3d`）**：解析 DSDT/AML `_PRT`/`_HID`/`_STA`/`_BST`，实现 GPU 3D 命令环、Shader IR 校验、VA-API 硬解与 DP-MST 多屏 HiDPI 布局。

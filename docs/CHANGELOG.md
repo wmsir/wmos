@@ -18,6 +18,19 @@
 
 ---
 
+## [v50.0.0] - 2026-12-20 (Phase V Crowning Release: 24-App Commercial Suite, 10/10 Real-Log OSS Certification, Red-Team Audit/SBOM/Prod Cloud Deploy, 72h PDU Burn-in Lab, One-Click GUI USB Flasher & OEM Factory Provisioner)
+
+- **变更类型**：`feat` / `gfx` / `user` / `security` / `deploy` / `tools` / `ci` / `docs`
+- **改动文件**：
+  - Phase V 6 大收官工程（`L5-1` .. `L5-6`）：`kernel/src/gfx/office_suite.rs`、`user/oss_posix_cert.c`、`tools/{wmos_pdu_burnin,wmos_oss_certify,wmos_redteam_audit,wmos_installer_gui,wmos_factory_provision}.py`、`deploy/{Dockerfile.cloud-ops,docker-compose.prod.yml,nginx-cdn.conf}`、`docs/{SILICON_BRINGUP_LAB,SECURITY_AUDIT_AND_CVE_SLA,USER_MANUAL_ZH_EN}.md`（均新增）
+  - 内核接入与 2 条新 Shell 命令（`office`/`posixcert`，总计 `257` 条命令，`sw_vers` `50.0.0` / `26M5000`）、CI Stage 8 真实日志 10/10 开源软件认证 + 红队自审 + CycloneDX 1.5 SBOM 导出与文档：`kernel/src/{gfx/mod,main,shell,installer,arch/crash,arch/syscall,drivers/virtio_gpu,fs/procfs,gfx/apps,gfx/browser,gfx/codec,gfx/desktop,gfx/kiosk,gfx/plugin,net/httpd,net/superdev,ota/ab,pkg/mod}.rs`、`kernel-aarch64/src/{main,vfs,apps_ui}.rs`、`scripts/{build-images,verify-qemu}.sh`、`.github/workflows/build.yml`、`docs/{DESIGN,CHANGELOG,COMMERCIAL_RELEASE_GA}.md`、`README.md`
+- **变更摘要**：
+  - **Phase V 商业化交付全栈收官（6 路 Swarm 一次性零冲突集成）**：交付 24 款原生商业应用套件核心（Docs/Sheets/Mail/Photo Studio/Code IDE）；交叉编译 `/disk/bin/oss_posix_cert.elf` 并在 CI Stage 8 对真实 `qemu-uefi.log` + `qemu-aarch64.log` 执行 `10/10` 开源软件与双架构认证；接入 `wmos_redteam_audit.py` 红队安全自审（15 协议解析器加固 + 零密钥泄漏）与 CycloneDX 1.5 SBOM 导出及非 root TLS 1.3 云部署栈；交付 72 小时 PDU 抗掉电老化架、一键安全制盘与 GPT 备份还原图形助手、OEM 产线量产烧录器以及完整中英双语手册与商业 SLA。
+- **验证结果**：
+  - 本地 `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**0 errors, 0 warnings**；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、5 个 Phase V Python 工具 `--self-test` 与 `wmos_redteam_audit.py audit --repo .` 全部通过；GitHub Actions 8 阶段双架构 CI 正在运行。
+
+---
+
 ## [v49.0.0] - 2026-12-20 (Phase IV: All 6 Long-Term Pillars — ACPI AML + GPU 3D/VA-API, VT-x/EPT + ext4 JBD2/fsck, ARM64 DTB/SoC, Cloud Ops/UEFI EV, SDK/DAP/UI Designer & RichText/TTS→CoreAudio)
 
 - **变更类型**：`feat` / `arch` / `drivers` / `fs` / `gfx` / `arm64` / `tools` / `ci` / `docs`

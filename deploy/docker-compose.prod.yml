@@ -1,0 +1,207 @@
+# WMOS Commercial Production Cloud Deployment Stack
+# Services: cloud-ops (:8090), appstore (:8091), mdm (:8092), nginx-cdn (:443/:80)
+
+x-wmos-hardened: &wmos_hardened
+  read_only: true
+  init: true
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=64m
+  pids_limit: 128
+  mem_limit: 512m
+  logging:
+    driver: json-file
+    options:
+      max-size: "20m"
+      max-file: "5"
+
+services:
+  cloud-ops:
+    <<: *wmos_hardened
+    image: wmos/cloud-ops:46.0.0
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.cloud-ops
+    container_name: wmos-cloud-ops
+    user: "10001:10001"
+    command:
+      - /app/tools/wmos_cloud_ops.py
+      - --serve
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8090"
+      - --data-dir
+      - /var/lib/wmos/cloud-ops
+    environment:
+      WMOS_ENV: production
+      WMOS_SERVICE_NAME: cloud-ops
+      WMOS_HEALTH_URL: http://127.0.0.1:8090/health
+      WMOS_OTA_DELTA_DIR: /var/lib/wmos/ota-deltas
+    expose:
+      - "8090"
+    volumes:
+      - wmos_cloud_ops_data:/var/lib/wmos/cloud-ops
+      - wmos_ota_deltas:/var/lib/wmos/ota-deltas
+    networks:
+      - wmos_internal
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - "import sys, urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=3); sys.exit(0 if 200 <= r.status < 300 else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  appstore:
+    <<: *wmos_hardened
+    image: wmos/cloud-ops:46.0.0
+    container_name: wmos-appstore
+    user: "10001:10001"
+    command:
+      - /app/tools/wmos_appstore.py
+      - --serve
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8091"
+      - --catalog
+      - /var/lib/wmos/appstore
+    environment:
+      WMOS_ENV: production
+      WMOS_SERVICE_NAME: appstore
+      WMOS_HEALTH_URL: http://127.0.0.1:8091/v1/health
+    expose:
+      - "8091"
+    volumes:
+      - wmos_appstore_catalog:/var/lib/wmos/appstore
+    networks:
+      - wmos_internal
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - "import sys, urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8091/v1/health', timeout=3); sys.exit(0 if 200 <= r.status < 300 else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  mdm:
+    <<: *wmos_hardened
+    image: wmos/cloud-ops:46.0.0
+    container_name: wmos-mdm
+    user: "10001:10001"
+    command:
+      - /app/tools/wmos_mdm_server.py
+      - --serve
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8092"
+    environment:
+      WMOS_ENV: production
+      WMOS_SERVICE_NAME: mdm
+      WMOS_HEALTH_URL: http://127.0.0.1:8092/v1/mdm/health
+    expose:
+      - "8092"
+    volumes:
+      - wmos_mdm_state:/var/lib/wmos/mdm
+    networks:
+      - wmos_internal
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - "import sys, urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8092/v1/mdm/health', timeout=3); sys.exit(0 if 200 <= r.status < 300 else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  nginx-cdn:
+    image: nginx:1.27-alpine
+    container_name: wmos-nginx-cdn
+    read_only: true
+    init: true
+    restart: unless-stopped
+    entrypoint:
+      - nginx
+      - -g
+      - "daemon off;"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+      - CHOWN
+      - SETGID
+      - SETUID
+    pids_limit: 256
+    mem_limit: 512m
+    ports:
+      - "80:80"
+      - "443:443"
+    tmpfs:
+      - /var/run:rw,noexec,nosuid,nodev,size=16m
+      - /tmp:rw,noexec,nosuid,nodev,size=32m
+    volumes:
+      - ./nginx-cdn.conf:/etc/nginx/nginx.conf:ro
+      - wmos_tls_certs:/etc/nginx/certs:ro
+      - wmos_cdn_cache:/var/cache/nginx
+      - wmos_ota_deltas:/srv/wmos/ota-deltas:ro
+      - wmos_appstore_catalog:/srv/wmos/appstore:ro
+    depends_on:
+      cloud-ops:
+        condition: service_healthy
+      appstore:
+        condition: service_healthy
+      mdm:
+        condition: service_healthy
+    networks:
+      - wmos_edge
+      - wmos_internal
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "wget -q --spider http://127.0.0.1/nginx-health || exit 1"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+
+networks:
+  wmos_edge:
+    driver: bridge
+  wmos_internal:
+    driver: bridge
+    internal: true
+
+volumes:
+  wmos_cloud_ops_data:
+    driver: local
+  wmos_ota_deltas:
+    driver: local
+  wmos_appstore_catalog:
+    driver: local
+  wmos_mdm_state:
+    driver: local
+  wmos_cdn_cache:
+    driver: local
+  wmos_tls_certs:
+    driver: local
