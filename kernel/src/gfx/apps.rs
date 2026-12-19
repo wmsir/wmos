@@ -280,20 +280,849 @@ impl PaintApp {
     }
 }
 
+const NOTEPAD_FIND_BAR_H: usize = 24;
+const NOTEPAD_STATUS_BAR_H: usize = 20;
+const NOTEPAD_GUTTER_W: usize = 34;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NotepadMode {
+    Edit,
+    Preview,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MdLineKind<'a> {
+    Blank,
+    Rule,
+    H1(&'a str),
+    H2(&'a str),
+    H3(&'a str),
+    Bullet(&'a str),
+    Quote(&'a str),
+    CodeFence,
+    CodeLine(&'a str),
+    Body(&'a str),
+}
+
+struct WrappedRow {
+    line_no: usize,
+    is_first: bool,
+    byte_start: usize,
+    byte_end: usize,
+}
+
+struct NotepadBtn {
+    x: usize,
+    w: usize,
+}
+
+impl NotepadBtn {
+    #[inline]
+    fn contains(&self, mx: usize) -> bool {
+        mx >= self.x && mx < self.x.saturating_add(self.w)
+    }
+}
+
+struct NotepadToolbarLayout {
+    by: usize,
+    bh: usize,
+    name_x: usize,
+    name_w: usize,
+    btn_new: NotepadBtn,
+    btn_load: NotepadBtn,
+    btn_save: NotepadBtn,
+    btn_md: NotepadBtn,
+    btn_pdf: NotepadBtn,
+    btn_find: NotepadBtn,
+    buttons_end_x: usize,
+}
+
+struct FindBarLayout {
+    fy: usize,
+    input_x: usize,
+    input_y: usize,
+    input_w: usize,
+    input_h: usize,
+    count_x: usize,
+    count_w: usize,
+    btn_prev: NotepadBtn,
+    btn_next: NotepadBtn,
+    btn_close: NotepadBtn,
+    btn_y: usize,
+    btn_h: usize,
+}
+
+struct StatusBarLayout {
+    sy: usize,
+    ln_x: usize,
+    ln_w: usize,
+    show_ln_btn: bool,
+}
+
+#[inline]
+fn clamp_char_boundary(s: &str, pos: usize) -> usize {
+    let mut p = pos.min(s.len());
+    while p > 0 && !s.is_char_boundary(p) {
+        p -= 1;
+    }
+    p
+}
+
+#[inline]
+fn prev_char_boundary(s: &str, pos: usize) -> usize {
+    let p = clamp_char_boundary(s, pos);
+    if p == 0 {
+        return 0;
+    }
+    let mut prev = p - 1;
+    while prev > 0 && !s.is_char_boundary(prev) {
+        prev -= 1;
+    }
+    prev
+}
+
+#[inline]
+fn next_char_boundary(s: &str, pos: usize) -> usize {
+    let p = clamp_char_boundary(s, pos);
+    if p >= s.len() {
+        return s.len();
+    }
+    let mut next = p + 1;
+    while next < s.len() && !s.is_char_boundary(next) {
+        next += 1;
+    }
+    next
+}
+
+fn line_bounds(s: &str, pos: usize) -> (usize, usize) {
+    let p = clamp_char_boundary(s, pos);
+    let start = s[..p].rfind('\n').map_or(0, |idx| idx + 1);
+    let end = s[p..].find('\n').map_or(s.len(), |rel| p + rel);
+    (start, end)
+}
+
+fn cursor_line_col(s: &str, pos: usize) -> (usize, usize) {
+    let p = clamp_char_boundary(s, pos);
+    let before = &s[..p];
+    let line = before.bytes().filter(|&b| b == b'\n').count() + 1;
+    let ls = before.rfind('\n').map_or(0, |idx| idx + 1);
+    let col = before[ls..].chars().count() + 1;
+    (line, col)
+}
+
+fn count_words(s: &str) -> usize {
+    let mut words = 0usize;
+    let mut in_word = false;
+    for ch in s.chars() {
+        let code = ch as u32;
+        if (0x4E00..=0x9FFF).contains(&code) {
+            if in_word {
+                words += 1;
+                in_word = false;
+            }
+            words += 1;
+        } else if ch.is_whitespace() {
+            if in_word {
+                words += 1;
+                in_word = false;
+            }
+        } else {
+            in_word = true;
+        }
+    }
+    if in_word {
+        words += 1;
+    }
+    words
+}
+
+fn wrap_editor_lines(text: &str, max_text_w: usize) -> Vec<WrappedRow> {
+    let mut rows: Vec<WrappedRow> = Vec::new();
+    let mut line_no = 1usize;
+    let mut is_first = true;
+    let mut row_start = 0usize;
+    let mut cur_w = 0usize;
+    for (bidx, ch) in text.char_indices() {
+        if ch == '\n' {
+            rows.push(WrappedRow {
+                line_no,
+                is_first,
+                byte_start: row_start,
+                byte_end: bidx,
+            });
+            line_no += 1;
+            is_first = true;
+            row_start = bidx + 1;
+            cur_w = 0;
+        } else {
+            let cw_px = font::char_width(ch);
+            if cur_w.saturating_add(cw_px) > max_text_w && bidx > row_start {
+                rows.push(WrappedRow {
+                    line_no,
+                    is_first,
+                    byte_start: row_start,
+                    byte_end: bidx,
+                });
+                is_first = false;
+                row_start = bidx;
+                cur_w = cw_px;
+            } else {
+                cur_w = cur_w.saturating_add(cw_px);
+            }
+        }
+    }
+    rows.push(WrappedRow {
+        line_no,
+        is_first,
+        byte_start: row_start,
+        byte_end: text.len(),
+    });
+    rows
+}
+
+fn find_cursor_row_x(text: &str, rows: &[WrappedRow], cursor_pos: usize) -> (usize, usize) {
+    let cp = clamp_char_boundary(text, cursor_pos);
+    for (idx, row) in rows.iter().enumerate() {
+        if cp >= row.byte_start && cp <= row.byte_end {
+            if cp == row.byte_end {
+                if let Some(next) = rows.get(idx + 1) {
+                    if !next.is_first && next.byte_start == cp {
+                        continue;
+                    }
+                }
+            }
+            let x_px = font::text_width(&text[row.byte_start..cp]);
+            return (idx, x_px);
+        }
+    }
+    let last_idx = rows.len().saturating_sub(1);
+    let last_x = rows
+        .get(last_idx)
+        .map_or(0, |r| font::text_width(&text[r.byte_start..r.byte_end]));
+    (last_idx, last_x)
+}
+
+fn compute_edit_viewport(
+    text: &str,
+    cursor_pos: usize,
+    max_text_w: usize,
+    max_rows: usize,
+    scroll_row: usize,
+    follow_cursor: bool,
+) -> (Vec<WrappedRow>, usize, usize, usize) {
+    let rows = wrap_editor_lines(text, max_text_w);
+    let (cur_row, cur_x) = find_cursor_row_x(text, &rows, cursor_pos);
+    let max_skip = rows.len().saturating_sub(max_rows);
+    let mut skip = scroll_row.min(max_skip);
+    if follow_cursor && max_rows > 0 {
+        if cur_row < skip {
+            skip = cur_row;
+        } else if cur_row >= skip + max_rows {
+            skip = cur_row + 1 - max_rows;
+        }
+    }
+    (rows, skip, cur_row, cur_x)
+}
+
+fn find_all_matches(haystack: &str, needle: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    if needle.is_empty() || haystack.is_empty() {
+        return out;
+    }
+    let needle_chars: Vec<char> = needle.chars().map(|c| c.to_ascii_lowercase()).collect();
+    let nlen = needle_chars.len();
+    let hay: Vec<(usize, char)> = haystack.char_indices().collect();
+    if hay.len() < nlen {
+        return out;
+    }
+    let mut i = 0usize;
+    while i + nlen <= hay.len() {
+        let mut matched = true;
+        for k in 0..nlen {
+            if hay[i + k].1.to_ascii_lowercase() != needle_chars[k] {
+                matched = false;
+                break;
+            }
+        }
+        if matched {
+            let start = hay[i].0;
+            let end = if i + nlen < hay.len() {
+                hay[i + nlen].0
+            } else {
+                haystack.len()
+            };
+            out.push((start, end));
+            i += nlen;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn is_horizontal_rule(line: &str) -> bool {
+    let t = line.trim();
+    if t.len() < 3 {
+        return false;
+    }
+    let mut first: Option<char> = None;
+    for ch in t.chars() {
+        if ch != '-' && ch != '*' && ch != '_' {
+            return false;
+        }
+        match first {
+            None => first = Some(ch),
+            Some(f) if f != ch => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
+fn parse_markdown_lines(text: &str) -> Vec<MdLineKind<'_>> {
+    let mut out = Vec::new();
+    let mut in_code = false;
+    for raw_line in text.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_code = !in_code;
+            out.push(MdLineKind::CodeFence);
+            continue;
+        }
+        if in_code {
+            out.push(MdLineKind::CodeLine(line));
+            continue;
+        }
+        if trimmed.is_empty() {
+            out.push(MdLineKind::Blank);
+        } else if is_horizontal_rule(trimmed) {
+            out.push(MdLineKind::Rule);
+        } else if let Some(rest) = line.strip_prefix("### ") {
+            out.push(MdLineKind::H3(rest));
+        } else if let Some(rest) = line.strip_prefix("## ") {
+            out.push(MdLineKind::H2(rest));
+        } else if let Some(rest) = line.strip_prefix("# ") {
+            out.push(MdLineKind::H1(rest));
+        } else if let Some(rest) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+            out.push(MdLineKind::Bullet(rest));
+        } else if let Some(rest) = line.strip_prefix("> ") {
+            out.push(MdLineKind::Quote(rest));
+        } else {
+            out.push(MdLineKind::Body(line));
+        }
+    }
+    out
+}
+
+fn compute_notepad_toolbar(ox: usize, oy: usize, cw: usize) -> NotepadToolbarLayout {
+    let by = oy + 5;
+    let bh = 18;
+    let (widths, gap, name_x, name_w, bx_start) = if cw >= 460 {
+        let w = [42usize, 44, 44, 38, 38, 44];
+        let total = 42 + 44 + 44 + 38 + 38 + 44 + 4 * 5;
+        let nw = cw.saturating_sub(total + 88).clamp(80, 148);
+        (w, 4usize, ox + 8, nw, ox + 8 + nw + 8)
+    } else if cw >= 350 {
+        let w = [38usize, 40, 40, 36, 36, 40];
+        let total = 38 + 40 + 40 + 36 + 36 + 40 + 3 * 5;
+        let nw = cw.saturating_sub(total + 84).clamp(44, 110);
+        (w, 3usize, ox + 6, nw, ox + 6 + nw + 6)
+    } else {
+        let w = [34usize, 36, 36, 30, 30, 36];
+        (w, 3usize, ox, 0usize, ox + 6)
+    };
+
+    let mut x = bx_start;
+    let btn_new = NotepadBtn { x, w: widths[0] };
+    x += widths[0] + gap;
+    let btn_load = NotepadBtn { x, w: widths[1] };
+    x += widths[1] + gap;
+    let btn_save = NotepadBtn { x, w: widths[2] };
+    x += widths[2] + gap;
+    let btn_md = NotepadBtn { x, w: widths[3] };
+    x += widths[3] + gap;
+    let btn_pdf = NotepadBtn { x, w: widths[4] };
+    x += widths[4] + gap;
+    let btn_find = NotepadBtn { x, w: widths[5] };
+    let buttons_end_x = x + widths[5];
+
+    NotepadToolbarLayout {
+        by,
+        bh,
+        name_x,
+        name_w,
+        btn_new,
+        btn_load,
+        btn_save,
+        btn_md,
+        btn_pdf,
+        btn_find,
+        buttons_end_x,
+    }
+}
+
+fn compute_find_bar(ox: usize, oy: usize, cw: usize) -> FindBarLayout {
+    let fy = oy + TOOLBAR_H;
+    let btn_h = 16usize;
+    let btn_y = fy + 4;
+    let close_x = ox.saturating_add(cw.saturating_sub(26));
+    let next_x = close_x.saturating_sub(23);
+    let prev_x = next_x.saturating_sub(23);
+    let count_w = if cw >= 280 { 44usize } else { 0usize };
+    let count_x = prev_x.saturating_sub(count_w + 4);
+    let input_x = ox + 6;
+    let input_w = count_x.saturating_sub(input_x + 6).max(24);
+    FindBarLayout {
+        fy,
+        input_x,
+        input_y: fy + 3,
+        input_w,
+        input_h: 18,
+        count_x,
+        count_w,
+        btn_prev: NotepadBtn { x: prev_x, w: 20 },
+        btn_next: NotepadBtn { x: next_x, w: 20 },
+        btn_close: NotepadBtn { x: close_x, w: 20 },
+        btn_y,
+        btn_h,
+    }
+}
+
+fn compute_status_bar(ox: usize, oy: usize, cw: usize, ch: usize) -> StatusBarLayout {
+    let sy = oy + ch.saturating_sub(NOTEPAD_STATUS_BAR_H);
+    let ln_w = 24usize;
+    let mode_reserve = 68usize;
+    let show_ln_btn = cw >= 220;
+    let ln_x = ox + cw.saturating_sub(mode_reserve + ln_w + 6);
+    StatusBarLayout {
+        sy,
+        ln_x,
+        ln_w,
+        show_ln_btn,
+    }
+}
+
+fn pdf_export_path(filename: &str) -> String {
+    let base = filename.rsplit('/').next().unwrap_or(filename).trim();
+    let stem = match base.rsplit_once('.') {
+        Some((s, _)) if !s.is_empty() => s,
+        _ => base,
+    };
+    let safe = if stem.is_empty() { "document" } else { stem };
+    format!("home/wmos/Documents/{}.pdf", safe)
+}
+
+fn push_pdf_escaped(out: &mut String, s: &str) {
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '(' => out.push_str("\\("),
+            ')' => out.push_str("\\)"),
+            '\t' => out.push_str("  "),
+            '\r' => {}
+            c if (0x20..=0x7E).contains(&(c as u32)) => out.push(c),
+            _ => out.push('?'),
+        }
+    }
+}
+
+fn wrap_pdf_line(s: &str, max_chars: usize) -> Vec<String> {
+    if max_chars == 0 || s.is_empty() {
+        return alloc::vec![String::new()];
+    }
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut cur_len = 0usize;
+    let mut last_space: Option<usize> = None;
+    for ch in s.chars() {
+        let piece = if ch == '\t' { "  " } else { "" };
+        if ch == '\t' {
+            if cur_len + 2 > max_chars && !cur.is_empty() {
+                out.push(cur);
+                cur = String::new();
+                cur_len = 0;
+            }
+            cur.push_str(piece);
+            cur_len += 2;
+            last_space = Some(cur.len());
+            continue;
+        }
+        let safe_ch = if (0x20..=0x7E).contains(&(ch as u32)) {
+            ch
+        } else {
+            '?'
+        };
+        if cur_len >= max_chars {
+            if let Some(sp_idx) = last_space {
+                let tail = String::from(cur[sp_idx..].trim_start());
+                let head = String::from(cur[..sp_idx].trim_end());
+                out.push(head);
+                cur = tail;
+                cur_len = cur.chars().count();
+                last_space = None;
+            } else {
+                out.push(cur);
+                cur = String::new();
+                cur_len = 0;
+            }
+        }
+        cur.push(safe_ch);
+        cur_len += 1;
+        if safe_ch == ' ' {
+            last_space = Some(cur.len());
+        }
+    }
+    out.push(cur);
+    out
+}
+
+/// Generates a self-contained, valid `%PDF-1.4` byte buffer using pure integer layout math.
+pub fn export_text_to_pdf_bytes(title: &str, body: &str) -> Vec<u8> {
+    const PAGE_W: i32 = 612;
+    const PAGE_H: i32 = 792;
+    const MARGIN_L: i32 = 54;
+    const MARGIN_R: i32 = 558;
+    const TOP_Y: i32 = 738;
+    const BOTTOM_Y: i32 = 68;
+
+    let mut pages: Vec<String> = Vec::new();
+    let mut cur_stream = String::new();
+    let mut y = TOP_Y;
+
+    let push_text = |stream: &mut String, font_key: &str, size: i32, x: i32, py: i32, text: &str| {
+        stream.push_str("BT ");
+        stream.push_str(font_key);
+        stream.push_str(&format!(" {} Tf 1 0 0 1 {} {} Tm (", size, x, py));
+        push_pdf_escaped(stream, text);
+        stream.push_str(") Tj ET\n");
+    };
+
+    let finish_page = |pages: &mut Vec<String>, stream: &mut String, new_y: &mut i32| {
+        let mut done = String::new();
+        core::mem::swap(&mut done, stream);
+        pages.push(done);
+        *new_y = TOP_Y;
+    };
+
+    let clean_title = title.trim();
+    if !clean_title.is_empty() {
+        for wl in wrap_pdf_line(clean_title, 54) {
+            push_text(&mut cur_stream, "/F2", 16, MARGIN_L, y, &wl);
+            y -= 20;
+        }
+        cur_stream.push_str(&format!(
+            "0.7 w {} {} m {} {} l S\n",
+            MARGIN_L,
+            y + 12,
+            MARGIN_R,
+            y + 12
+        ));
+        y -= 8;
+    }
+
+    for kind in parse_markdown_lines(body) {
+        match kind {
+            MdLineKind::CodeFence => {
+                y -= 4;
+            }
+            MdLineKind::Blank => {
+                y -= 8;
+                if y < BOTTOM_Y {
+                    finish_page(&mut pages, &mut cur_stream, &mut y);
+                }
+            }
+            MdLineKind::Rule => {
+                if y < BOTTOM_Y + 12 {
+                    finish_page(&mut pages, &mut cur_stream, &mut y);
+                }
+                cur_stream.push_str(&format!(
+                    "0.6 w {} {} m {} {} l S\n",
+                    MARGIN_L,
+                    y + 4,
+                    MARGIN_R,
+                    y + 4
+                ));
+                y -= 12;
+            }
+            MdLineKind::H1(t) => {
+                for wl in wrap_pdf_line(t, 54) {
+                    if y < BOTTOM_Y + 18 {
+                        finish_page(&mut pages, &mut cur_stream, &mut y);
+                    }
+                    push_text(&mut cur_stream, "/F2", 15, MARGIN_L, y, &wl);
+                    y -= 19;
+                }
+                cur_stream.push_str(&format!(
+                    "0.5 w {} {} m {} {} l S\n",
+                    MARGIN_L,
+                    y + 13,
+                    MARGIN_R,
+                    y + 13
+                ));
+                y -= 4;
+            }
+            MdLineKind::H2(t) => {
+                for wl in wrap_pdf_line(t, 64) {
+                    if y < BOTTOM_Y + 16 {
+                        finish_page(&mut pages, &mut cur_stream, &mut y);
+                    }
+                    push_text(&mut cur_stream, "/F2", 13, MARGIN_L, y, &wl);
+                    y -= 17;
+                }
+            }
+            MdLineKind::H3(t) => {
+                for wl in wrap_pdf_line(t, 70) {
+                    if y < BOTTOM_Y + 14 {
+                        finish_page(&mut pages, &mut cur_stream, &mut y);
+                    }
+                    push_text(&mut cur_stream, "/F2", 12, MARGIN_L, y, &wl);
+                    y -= 15;
+                }
+            }
+            MdLineKind::Bullet(t) => {
+                let wrapped = wrap_pdf_line(t, 78);
+                for (idx, wl) in wrapped.iter().enumerate() {
+                    if y < BOTTOM_Y + 12 {
+                        finish_page(&mut pages, &mut cur_stream, &mut y);
+                    }
+                    if idx == 0 {
+                        push_text(&mut cur_stream, "/F2", 11, MARGIN_L + 4, y, "-");
+                    }
+                    push_text(&mut cur_stream, "/F1", 11, MARGIN_L + 14, y, wl);
+                    y -= 14;
+                }
+            }
+            MdLineKind::Quote(t) => {
+                for wl in wrap_pdf_line(t, 78) {
+                    if y < BOTTOM_Y + 12 {
+                        finish_page(&mut pages, &mut cur_stream, &mut y);
+                    }
+                    cur_stream.push_str(&format!(
+                        "1.5 w {} {} m {} {} l S\n",
+                        MARGIN_L + 4,
+                        y - 2,
+                        MARGIN_L + 4,
+                        y + 10
+                    ));
+                    push_text(&mut cur_stream, "/F1", 11, MARGIN_L + 14, y, &wl);
+                    y -= 14;
+                }
+            }
+            MdLineKind::CodeLine(t) => {
+                for wl in wrap_pdf_line(t, 76) {
+                    if y < BOTTOM_Y + 12 {
+                        finish_page(&mut pages, &mut cur_stream, &mut y);
+                    }
+                    push_text(&mut cur_stream, "/F3", 10, MARGIN_L + 10, y, &wl);
+                    y -= 13;
+                }
+            }
+            MdLineKind::Body(t) => {
+                for wl in wrap_pdf_line(t, 82) {
+                    if y < BOTTOM_Y + 12 {
+                        finish_page(&mut pages, &mut cur_stream, &mut y);
+                    }
+                    push_text(&mut cur_stream, "/F1", 11, MARGIN_L, y, &wl);
+                    y -= 14;
+                }
+            }
+        }
+    }
+
+    if !cur_stream.is_empty() || pages.is_empty() {
+        pages.push(cur_stream);
+    }
+
+    let page_count = pages.len();
+    for (pidx, stream) in pages.iter_mut().enumerate() {
+        let footer = format!("WMOS Document  |  Page {} / {}", pidx + 1, page_count);
+        push_text(stream, "/F1", 9, MARGIN_L, 36, &footer);
+    }
+
+    let total_objs = 5 + page_count * 2;
+    let mut offsets = alloc::vec![0usize; total_objs + 1];
+    let mut out: Vec<u8> = Vec::with_capacity(1024 + body.len() * 2);
+
+    out.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+
+    let mut kids = String::new();
+    for p in 0..page_count {
+        if p > 0 {
+            kids.push(' ');
+        }
+        let page_obj = 7 + p * 2;
+        kids.push_str(&format!("{} 0 R", page_obj));
+    }
+
+    offsets[1] = out.len();
+    out.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+
+    offsets[2] = out.len();
+    out.extend_from_slice(
+        format!(
+            "2 0 obj\n<< /Type /Pages /Kids [ {} ] /Count {} >>\nendobj\n",
+            kids, page_count
+        )
+        .as_bytes(),
+    );
+
+    offsets[3] = out.len();
+    out.extend_from_slice(
+        b"3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj\n",
+    );
+
+    offsets[4] = out.len();
+    out.extend_from_slice(
+        b"4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>\nendobj\n",
+    );
+
+    offsets[5] = out.len();
+    out.extend_from_slice(
+        b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>\nendobj\n",
+    );
+
+    for (p, stream) in pages.iter().enumerate() {
+        let content_id = 6 + p * 2;
+        let page_id = 7 + p * 2;
+        offsets[content_id] = out.len();
+        out.extend_from_slice(
+            format!(
+                "{} 0 obj\n<< /Length {} >>\nstream\n{}endstream\nendobj\n",
+                content_id,
+                stream.len(),
+                stream
+            )
+            .as_bytes(),
+        );
+
+        offsets[page_id] = out.len();
+        out.extend_from_slice(
+            format!(
+                "{} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents {} 0 R >>\nendobj\n",
+                page_id, PAGE_W, PAGE_H, content_id
+            )
+            .as_bytes(),
+        );
+    }
+
+    let xref_offset = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n", total_objs + 1).as_bytes());
+    out.extend_from_slice(b"0000000000 65535 f \n");
+    for &off in &offsets[1..] {
+        out.extend_from_slice(format!("{:010} 00000 n \n", off).as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+            total_objs + 1,
+            xref_offset
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+fn draw_md_inline(
+    fb: &mut Framebuffer,
+    x: usize,
+    y: usize,
+    max_w: usize,
+    text: &str,
+    base_fg: Color,
+    bold_base: bool,
+    find_query: &str,
+) {
+    let matches = if !find_query.is_empty() {
+        find_all_matches(text, find_query)
+    } else {
+        Vec::new()
+    };
+    let mut cx = x;
+    let limit = x.saturating_add(max_w);
+    let mut in_code = false;
+    let mut in_bold = bold_base;
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let (bidx, ch) = chars[i];
+        if !in_code && ch == '*' && i + 1 < chars.len() && chars[i + 1].1 == '*' {
+            in_bold = !in_bold;
+            i += 2;
+            continue;
+        }
+        if ch == '`' {
+            in_code = !in_code;
+            i += 1;
+            continue;
+        }
+        let cw = font::char_width(ch);
+        if cx.saturating_add(cw) > limit {
+            break;
+        }
+        let is_match = matches.iter().any(|&(ms, me)| bidx >= ms && bidx < me);
+        let (fg, bg) = if is_match {
+            (Color::rgb(16, 18, 24), Some(Color::rgb(186, 130, 32)))
+        } else if in_code {
+            (color::TERM_CYAN, Some(Color::rgb(24, 36, 56)))
+        } else {
+            (base_fg, None)
+        };
+        if let Some(bgc) = bg {
+            fb.fill_rect(cx, y.saturating_sub(1), cw, 11, bgc);
+        }
+        fb.draw_char(cx, y, ch, fg, None);
+        if in_bold && !in_code {
+            fb.draw_char(cx.saturating_add(1), y, ch, fg, None);
+        }
+        cx = cx.saturating_add(cw);
+        i += 1;
+    }
+}
+
+const NOTEPAD_UNDO_CAP: usize = 32;
+
 pub struct NotepadApp {
     filename: String,
     read_only: bool,
     text: String,
+    cursor_pos: usize,
+    select_all: bool,
+    untitled_seq: usize,
+    mode: NotepadMode,
+    show_line_nums: bool,
+    find_open: bool,
+    find_focus: bool,
+    find_query: String,
+    find_match_idx: usize,
+    scroll_row: usize,
+    follow_cursor: bool,
+    undo_stack: Vec<(String, usize)>,
+    redo_stack: Vec<(String, usize)>,
     status: &'static str,
 }
 
 impl NotepadApp {
     pub fn new() -> Self {
         let text = fs::read_to_string("notes.txt").unwrap_or_default();
+        let cursor_pos = text.len();
         Self {
             filename: String::from("notes.txt"),
             read_only: false,
             text,
+            cursor_pos,
+            select_all: false,
+            untitled_seq: 1,
+            mode: NotepadMode::Edit,
+            show_line_nums: true,
+            find_open: false,
+            find_focus: false,
+            find_query: String::new(),
+            find_match_idx: 0,
+            scroll_row: 0,
+            follow_cursor: true,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
             status: "Loaded",
         }
     }
@@ -303,60 +1132,547 @@ impl NotepadApp {
         self.filename = String::from(clean);
         self.read_only = is_disk_readonly_path(clean);
         self.text = fs::read_to_string(clean).unwrap_or_default();
+        self.cursor_pos = 0;
+        self.select_all = false;
+        self.mode = NotepadMode::Edit;
+        self.find_open = false;
+        self.find_focus = false;
+        self.find_match_idx = 0;
+        self.scroll_row = 0;
+        self.follow_cursor = true;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
         self.status = if self.read_only { "ReadOnly" } else { "Loaded" };
     }
 
-    pub fn insert_text(&mut self, s: &str) -> bool {
-        if self.read_only || s.is_empty() {
+    /// Scrolls the editor or Markdown preview vertically by `delta` rows, clamped cleanly.
+    #[allow(dead_code)]
+    pub fn scroll_by(&mut self, delta: i32) -> bool {
+        if delta == 0 {
             return false;
         }
-        self.text.push_str(s);
+        let prev = self.scroll_row;
+        if delta < 0 {
+            let step = delta.unsigned_abs() as usize;
+            self.scroll_row = self.scroll_row.saturating_sub(step);
+        } else {
+            let step = delta as usize;
+            let soft_cap = self
+                .text
+                .bytes()
+                .filter(|&b| b == b'\n')
+                .count()
+                .saturating_add(self.text.len() / 16)
+                .saturating_add(16);
+            self.scroll_row = self.scroll_row.saturating_add(step).min(soft_cap);
+        }
+        self.follow_cursor = false;
+        self.scroll_row != prev
+    }
+
+    fn push_undo(&mut self) {
+        let cp = clamp_char_boundary(self.text.as_str(), self.cursor_pos);
+        if let Some((last_text, last_cp)) = self.undo_stack.last() {
+            if *last_text == self.text && *last_cp == cp {
+                self.redo_stack.clear();
+                return;
+            }
+        }
+        if self.undo_stack.len() >= NOTEPAD_UNDO_CAP {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push((self.text.clone(), cp));
+        self.redo_stack.clear();
+    }
+
+    fn undo(&mut self) -> bool {
+        if self.read_only {
+            return false;
+        }
+        let Some((prev_text, prev_cp)) = self.undo_stack.pop() else {
+            return false;
+        };
+        if self.redo_stack.len() >= NOTEPAD_UNDO_CAP {
+            self.redo_stack.remove(0);
+        }
+        let cur_cp = clamp_char_boundary(self.text.as_str(), self.cursor_pos);
+        let cur_text = core::mem::replace(&mut self.text, prev_text);
+        self.redo_stack.push((cur_text, cur_cp));
+        self.cursor_pos = clamp_char_boundary(self.text.as_str(), prev_cp);
+        self.select_all = false;
+        self.follow_cursor = true;
+        self.status = "Undone";
+        true
+    }
+
+    fn redo(&mut self) -> bool {
+        if self.read_only {
+            return false;
+        }
+        let Some((next_text, next_cp)) = self.redo_stack.pop() else {
+            return false;
+        };
+        if self.undo_stack.len() >= NOTEPAD_UNDO_CAP {
+            self.undo_stack.remove(0);
+        }
+        let cur_cp = clamp_char_boundary(self.text.as_str(), self.cursor_pos);
+        let cur_text = core::mem::replace(&mut self.text, next_text);
+        self.undo_stack.push((cur_text, cur_cp));
+        self.cursor_pos = clamp_char_boundary(self.text.as_str(), next_cp);
+        self.select_all = false;
+        self.follow_cursor = true;
+        self.status = "Redone";
+        true
+    }
+
+    fn new_document(&mut self) {
+        let mut chosen = String::new();
+        for _ in 0..999 {
+            let candidate = format!("home/wmos/Documents/untitled-{}.md", self.untitled_seq);
+            self.untitled_seq = self.untitled_seq.saturating_add(1);
+            if fs::file_size(candidate.as_str()).is_none() {
+                chosen = candidate;
+                break;
+            }
+        }
+        if chosen.is_empty() {
+            chosen = String::from("home/wmos/Documents/untitled.md");
+        }
+        self.filename = chosen;
+        self.read_only = false;
+        self.text.clear();
+        self.cursor_pos = 0;
+        self.select_all = false;
+        self.mode = NotepadMode::Edit;
+        self.find_open = false;
+        self.find_focus = false;
+        self.find_match_idx = 0;
+        self.scroll_row = 0;
+        self.follow_cursor = true;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.status = "New";
+    }
+
+    fn save_current(&mut self) {
+        if self.read_only {
+            self.status = "ReadOnly";
+            return;
+        }
+        match fs::write(self.filename.as_str(), self.text.as_bytes()) {
+            Ok(_) => {
+                crate::serial_println!(
+                    "[wmos] notepad saved {} ({} B)",
+                    self.filename,
+                    self.text.len()
+                );
+                self.status = "Saved";
+            }
+            Err(_) => {
+                self.status = "Error";
+            }
+        }
+    }
+
+    fn export_pdf(&mut self) {
+        let short_title = self
+            .filename
+            .rsplit('/')
+            .next()
+            .unwrap_or(self.filename.as_str());
+        let out_path = pdf_export_path(self.filename.as_str());
+        let pdf_bytes = export_text_to_pdf_bytes(short_title, self.text.as_str());
+        match fs::write(out_path.as_str(), &pdf_bytes) {
+            Ok(_) => {
+                crate::serial_println!(
+                    "[wmos] notepad exported pdf {} ({} B)",
+                    out_path,
+                    pdf_bytes.len()
+                );
+                self.status = "PDF OK";
+            }
+            Err(_) => {
+                self.status = "Error";
+            }
+        }
+    }
+
+    fn toggle_preview(&mut self) {
+        self.mode = match self.mode {
+            NotepadMode::Edit => {
+                self.find_focus = false;
+                self.scroll_row = 0;
+                self.status = "Preview";
+                NotepadMode::Preview
+            }
+            NotepadMode::Preview => {
+                self.follow_cursor = true;
+                self.status = "Edit";
+                NotepadMode::Edit
+            }
+        };
+    }
+
+    fn jump_to_match(&mut self, delta: isize) {
+        let matches = find_all_matches(self.text.as_str(), self.find_query.as_str());
+        if matches.is_empty() {
+            self.find_match_idx = 0;
+            self.status = "No match";
+            return;
+        }
+        let len = matches.len();
+        let next = if delta >= 0 {
+            (self.find_match_idx + delta as usize) % len
+        } else {
+            let back = (-delta) as usize % len;
+            (self.find_match_idx + len - back) % len
+        };
+        self.find_match_idx = next;
+        self.cursor_pos = clamp_char_boundary(self.text.as_str(), matches[next].0);
+        self.select_all = false;
+        self.follow_cursor = true;
+        self.status = "Match";
+    }
+
+    fn replace_selection_if_all(&mut self) {
+        if self.select_all {
+            self.text.clear();
+            self.cursor_pos = 0;
+            self.select_all = false;
+        }
+    }
+
+    fn insert_at_cursor(&mut self, s: &str) {
+        self.push_undo();
+        self.replace_selection_if_all();
+        let cp = clamp_char_boundary(self.text.as_str(), self.cursor_pos);
+        self.text.insert_str(cp, s);
+        self.cursor_pos = cp + s.len();
+        self.follow_cursor = true;
         self.status = "Modified";
+    }
+
+    fn move_cursor_vertical(&mut self, down: bool) {
+        let (ls, le) = line_bounds(self.text.as_str(), self.cursor_pos);
+        let col_chars = self.text[ls..clamp_char_boundary(self.text.as_str(), self.cursor_pos)]
+            .chars()
+            .count();
+        if !down {
+            if ls == 0 {
+                self.cursor_pos = 0;
+            } else {
+                let prev_end = ls - 1;
+                let prev_start = self.text[..prev_end].rfind('\n').map_or(0, |idx| idx + 1);
+                let target_slice = &self.text[prev_start..prev_end];
+                let mut pos = prev_start;
+                for (cnt, (rel, _)) in target_slice.char_indices().enumerate() {
+                    if cnt == col_chars {
+                        pos = prev_start + rel;
+                        break;
+                    }
+                    pos = prev_end;
+                }
+                if target_slice.chars().count() <= col_chars {
+                    pos = prev_end;
+                }
+                self.cursor_pos = clamp_char_boundary(self.text.as_str(), pos);
+            }
+        } else if le >= self.text.len() {
+            self.cursor_pos = self.text.len();
+        } else {
+            let next_start = le + 1;
+            let next_end = self.text[next_start..]
+                .find('\n')
+                .map_or(self.text.len(), |rel| next_start + rel);
+            let target_slice = &self.text[next_start..next_end];
+            let mut pos = next_start;
+            for (cnt, (rel, _)) in target_slice.char_indices().enumerate() {
+                if cnt == col_chars {
+                    pos = next_start + rel;
+                    break;
+                }
+                pos = next_end;
+            }
+            if target_slice.chars().count() <= col_chars {
+                pos = next_end;
+            }
+            self.cursor_pos = clamp_char_boundary(self.text.as_str(), pos);
+        }
+        self.follow_cursor = true;
+    }
+
+    pub fn insert_text(&mut self, s: &str) -> bool {
+        if s.is_empty() {
+            return false;
+        }
+        if self.find_open && self.find_focus {
+            self.find_query.push_str(s);
+            self.find_match_idx = 0;
+            self.jump_to_match(0);
+            return true;
+        }
+        if self.read_only {
+            return false;
+        }
+        self.insert_at_cursor(s);
         true
     }
 
     pub fn handle_key(&mut self, ev: KeyEvent) -> bool {
-        if self.read_only {
-            return false;
-        }
+        let in_find = self.find_open && self.find_focus;
         match ev {
-            KeyEvent::Char(b) if (0x20..=0x7E).contains(&b) => {
-                self.text.push(b as char);
-                self.status = "Modified";
+            KeyEvent::Ctrl(b's') => {
+                self.save_current();
                 true
             }
-            KeyEvent::Enter => {
-                self.text.push('\n');
-                self.status = "Modified";
+            KeyEvent::Ctrl(b'n') => {
+                self.new_document();
                 true
             }
-            KeyEvent::Backspace => {
-                if self.text.pop().is_some() {
-                    self.status = "Modified";
-                    true
+            KeyEvent::Ctrl(b'f') => {
+                if !self.find_open {
+                    self.find_open = true;
+                    self.find_focus = true;
+                    self.status = "Find";
                 } else {
-                    false
+                    self.find_open = false;
+                    self.find_focus = false;
+                    self.status = "Ready";
                 }
+                true
             }
-            KeyEvent::Tab => {
-                self.text.push_str("  ");
-                self.status = "Modified";
+            KeyEvent::Ctrl(b'p') => {
+                self.toggle_preview();
+                true
+            }
+            KeyEvent::Ctrl(b'e') => {
+                self.export_pdf();
+                true
+            }
+            KeyEvent::Ctrl(b'z') => self.undo(),
+            KeyEvent::Ctrl(b'y') => self.redo(),
+            KeyEvent::Ctrl(b'u') => self.scroll_by(-8),
+            KeyEvent::Ctrl(b'd') => self.scroll_by(8),
+            KeyEvent::Ctrl(b'l') => {
+                self.show_line_nums = !self.show_line_nums;
+                true
+            }
+            KeyEvent::Ctrl(b'a') => {
+                if in_find {
+                    return false;
+                }
+                self.select_all = !self.text.is_empty();
+                self.cursor_pos = self.text.len();
+                self.status = "All Sel";
                 true
             }
             KeyEvent::Ctrl(b'c') => {
-                clipboard::set(&self.text);
+                if in_find && !self.find_query.is_empty() {
+                    clipboard::set(self.find_query.as_str());
+                } else if self.select_all {
+                    clipboard::set(self.text.as_str());
+                } else {
+                    let (ls, le) = line_bounds(self.text.as_str(), self.cursor_pos);
+                    if ls < le {
+                        clipboard::set(&self.text[ls..le]);
+                    } else {
+                        clipboard::set(self.text.as_str());
+                    }
+                }
                 self.status = "Copied";
                 true
             }
             KeyEvent::Ctrl(b'v') => {
                 let clip = clipboard::get();
                 if clip.is_empty() {
+                    return false;
+                }
+                if in_find {
+                    self.find_query.push_str(clip.as_str());
+                    self.find_match_idx = 0;
+                    self.jump_to_match(0);
+                    return true;
+                }
+                if self.read_only {
+                    self.status = "ReadOnly";
+                    return true;
+                }
+                self.insert_at_cursor(clip.as_str());
+                self.status = "Pasted";
+                true
+            }
+            KeyEvent::Escape => {
+                if self.find_open {
+                    self.find_open = false;
+                    self.find_focus = false;
+                    self.status = "Ready";
+                    true
+                } else if self.select_all {
+                    self.select_all = false;
+                    true
+                } else if self.mode == NotepadMode::Preview {
+                    self.mode = NotepadMode::Edit;
+                    self.status = "Edit";
+                    true
+                } else {
+                    false
+                }
+            }
+            KeyEvent::Tab => {
+                if in_find {
+                    self.find_focus = false;
+                    true
+                } else if self.read_only {
                     false
                 } else {
-                    self.text.push_str(&clip);
-                    self.status = "Pasted";
+                    self.insert_at_cursor("    ");
                     true
                 }
+            }
+            KeyEvent::Left => {
+                self.select_all = false;
+                self.cursor_pos = prev_char_boundary(self.text.as_str(), self.cursor_pos);
+                self.follow_cursor = true;
+                true
+            }
+            KeyEvent::Right => {
+                self.select_all = false;
+                self.cursor_pos = next_char_boundary(self.text.as_str(), self.cursor_pos);
+                self.follow_cursor = true;
+                true
+            }
+            KeyEvent::Home => {
+                self.select_all = false;
+                let (ls, _) = line_bounds(self.text.as_str(), self.cursor_pos);
+                self.cursor_pos = ls;
+                self.follow_cursor = true;
+                true
+            }
+            KeyEvent::End => {
+                self.select_all = false;
+                let (_, le) = line_bounds(self.text.as_str(), self.cursor_pos);
+                self.cursor_pos = le;
+                self.follow_cursor = true;
+                true
+            }
+            KeyEvent::Up => {
+                if self.mode == NotepadMode::Preview {
+                    self.scroll_row = self.scroll_row.saturating_sub(1);
+                    return true;
+                }
+                self.select_all = false;
+                self.move_cursor_vertical(false);
+                true
+            }
+            KeyEvent::Down => {
+                if self.mode == NotepadMode::Preview {
+                    self.scroll_row = self.scroll_row.saturating_add(1);
+                    return true;
+                }
+                self.select_all = false;
+                self.move_cursor_vertical(true);
+                true
+            }
+            KeyEvent::Char(b) if (0x20..=0x7E).contains(&b) => {
+                if in_find {
+                    self.find_query.push(b as char);
+                    self.find_match_idx = 0;
+                    self.jump_to_match(0);
+                    return true;
+                }
+                if self.read_only {
+                    return false;
+                }
+                self.push_undo();
+                self.replace_selection_if_all();
+                let cp = clamp_char_boundary(self.text.as_str(), self.cursor_pos);
+                self.text.insert(cp, b as char);
+                self.cursor_pos = cp + 1;
+                self.follow_cursor = true;
+                self.status = "Modified";
+                true
+            }
+            KeyEvent::Enter => {
+                if in_find {
+                    self.jump_to_match(1);
+                    return true;
+                }
+                if self.read_only {
+                    return false;
+                }
+                self.push_undo();
+                self.replace_selection_if_all();
+                let cp = clamp_char_boundary(self.text.as_str(), self.cursor_pos);
+                self.text.insert(cp, '\n');
+                self.cursor_pos = cp + 1;
+                self.follow_cursor = true;
+                self.status = "Modified";
+                true
+            }
+            KeyEvent::Backspace => {
+                if in_find {
+                    if self.find_query.pop().is_some() {
+                        self.find_match_idx = 0;
+                        if !self.find_query.is_empty() {
+                            self.jump_to_match(0);
+                        } else {
+                            self.status = "Find";
+                        }
+                        return true;
+                    }
+                    return false;
+                }
+                if self.read_only {
+                    return false;
+                }
+                if self.select_all {
+                    self.push_undo();
+                    self.text.clear();
+                    self.cursor_pos = 0;
+                    self.select_all = false;
+                    self.follow_cursor = true;
+                    self.status = "Modified";
+                    return true;
+                }
+                let cp = clamp_char_boundary(self.text.as_str(), self.cursor_pos);
+                if cp == 0 {
+                    return false;
+                }
+                self.push_undo();
+                let prev = prev_char_boundary(self.text.as_str(), cp);
+                self.text.drain(prev..cp);
+                self.cursor_pos = prev;
+                self.follow_cursor = true;
+                self.status = "Modified";
+                true
+            }
+            KeyEvent::Delete => {
+                if in_find {
+                    return false;
+                }
+                if self.read_only {
+                    return false;
+                }
+                if self.select_all {
+                    self.push_undo();
+                    self.text.clear();
+                    self.cursor_pos = 0;
+                    self.select_all = false;
+                    self.follow_cursor = true;
+                    self.status = "Modified";
+                    return true;
+                }
+                let cp = clamp_char_boundary(self.text.as_str(), self.cursor_pos);
+                if cp >= self.text.len() {
+                    return false;
+                }
+                self.push_undo();
+                let next = next_char_boundary(self.text.as_str(), cp);
+                self.text.drain(cp..next);
+                self.cursor_pos = cp;
+                self.follow_cursor = true;
+                self.status = "Modified";
+                true
             }
             _ => false,
         }
@@ -373,48 +1689,153 @@ impl NotepadApp {
             return false;
         }
         let (ox, oy) = win.client_origin();
-        let by = oy + 5;
-        if my < by || my >= by + 18 {
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        if cw < 64 || ch < TOOLBAR_H + NOTEPAD_STATUS_BAR_H + 24 {
             return false;
         }
-        let load_x = ox + 104;
-        let save_x = ox + 154;
-        let clear_x = ox + 204;
 
-        if mx >= load_x && mx < load_x + 44 {
-            self.text = fs::read_to_string(self.filename.as_str()).unwrap_or_default();
-            self.status = if self.read_only { "ReadOnly" } else { "Loaded" };
-            return true;
-        }
-        if mx >= save_x && mx < save_x + 44 {
-            if self.read_only {
-                self.status = "ReadOnly";
+        // Toolbar buttons
+        let tb = compute_notepad_toolbar(ox, oy, cw);
+        if my >= tb.by && my < tb.by + tb.bh {
+            if tb.btn_new.contains(mx) {
+                self.new_document();
                 return true;
             }
-            match fs::write(self.filename.as_str(), self.text.as_bytes()) {
-                Ok(_) => {
-                    crate::serial_println!(
-                        "[wmos] notepad saved {} ({} B)",
-                        self.filename,
-                        self.text.len()
-                    );
-                    self.status = "Saved";
+            if tb.btn_load.contains(mx) {
+                if !self.read_only {
+                    self.push_undo();
                 }
-                Err(_) => {
-                    self.status = "Error";
-                }
-            }
-            return true;
-        }
-        if mx >= clear_x && mx < clear_x + 50 {
-            if self.read_only {
-                self.status = "ReadOnly";
+                self.text = fs::read_to_string(self.filename.as_str()).unwrap_or_default();
+                self.cursor_pos = 0;
+                self.select_all = false;
+                self.scroll_row = 0;
+                self.follow_cursor = true;
+                self.status = if self.read_only { "ReadOnly" } else { "Loaded" };
                 return true;
             }
-            self.text.clear();
-            self.status = "Cleared";
+            if tb.btn_save.contains(mx) {
+                self.save_current();
+                return true;
+            }
+            if tb.btn_md.contains(mx) {
+                self.toggle_preview();
+                return true;
+            }
+            if tb.btn_pdf.contains(mx) {
+                self.export_pdf();
+                return true;
+            }
+            if tb.btn_find.contains(mx) {
+                if !self.find_open {
+                    self.find_open = true;
+                    self.find_focus = true;
+                    self.status = "Find";
+                } else {
+                    self.find_open = false;
+                    self.find_focus = false;
+                    self.status = "Ready";
+                }
+                return true;
+            }
+        }
+
+        // Inline Find bar
+        let find_h = if self.find_open { NOTEPAD_FIND_BAR_H } else { 0 };
+        if self.find_open {
+            let fb_lay = compute_find_bar(ox, oy, cw);
+            if my >= fb_lay.fy && my < fb_lay.fy + NOTEPAD_FIND_BAR_H {
+                if my >= fb_lay.btn_y && my < fb_lay.btn_y + fb_lay.btn_h {
+                    if fb_lay.btn_close.contains(mx) {
+                        self.find_open = false;
+                        self.find_focus = false;
+                        self.status = "Ready";
+                        return true;
+                    }
+                    if fb_lay.btn_prev.contains(mx) {
+                        self.jump_to_match(-1);
+                        return true;
+                    }
+                    if fb_lay.btn_next.contains(mx) {
+                        self.jump_to_match(1);
+                        return true;
+                    }
+                }
+                if mx >= fb_lay.input_x && mx < fb_lay.input_x + fb_lay.input_w {
+                    self.find_focus = true;
+                    return true;
+                }
+                return true;
+            }
+        }
+
+        // Status bar [LN] toggle
+        let sb = compute_status_bar(ox, oy, cw, ch);
+        if my >= sb.sy && my < oy + ch {
+            if sb.show_ln_btn && mx >= sb.ln_x && mx < sb.ln_x + sb.ln_w {
+                self.show_line_nums = !self.show_line_nums;
+                return true;
+            }
+            return false;
+        }
+
+        // Editor area click-to-position cursor
+        let ex = ox + 6;
+        let ey = oy + TOOLBAR_H + find_h + 6;
+        let ew = cw.saturating_sub(12);
+        let eh = ch.saturating_sub(TOOLBAR_H + find_h + NOTEPAD_STATUS_BAR_H + 12);
+        if mx >= ex && mx < ex + ew && my >= ey && my < ey + eh {
+            self.find_focus = false;
+            self.select_all = false;
+            if self.mode == NotepadMode::Preview {
+                return true;
+            }
+            let gutter_w = if self.show_line_nums && ew >= 120 {
+                NOTEPAD_GUTTER_W
+            } else {
+                0
+            };
+            let text_x = ex + gutter_w + 8;
+            let text_y = ey + 8;
+            let max_text_w = ew.saturating_sub(gutter_w + 16);
+            let line_step = 15usize;
+            let max_rows = eh.saturating_sub(12) / line_step;
+            if max_text_w < 16 || max_rows == 0 {
+                return true;
+            }
+            let (rows, skip, _, _) = compute_edit_viewport(
+                self.text.as_str(),
+                self.cursor_pos,
+                max_text_w,
+                max_rows,
+                self.scroll_row,
+                self.follow_cursor,
+            );
+            let click_vis_row = my.saturating_sub(text_y) / line_step;
+            let row_idx = (skip + click_vis_row).min(rows.len().saturating_sub(1));
+            let row = &rows[row_idx];
+            if mx < text_x {
+                self.cursor_pos = row.byte_start;
+            } else {
+                let rel_x = mx - text_x;
+                let slice = &self.text[row.byte_start..row.byte_end];
+                let mut acc_w = 0usize;
+                let mut chosen = row.byte_end;
+                for (rel_b, ch_val) in slice.char_indices() {
+                    let cw_px = font::char_width(ch_val);
+                    if rel_x < acc_w + cw_px / 2 {
+                        chosen = row.byte_start + rel_b;
+                        break;
+                    }
+                    acc_w += cw_px;
+                }
+                self.cursor_pos = clamp_char_boundary(self.text.as_str(), chosen);
+            }
+            self.scroll_row = skip;
+            self.follow_cursor = true;
             return true;
         }
+
         false
     }
 
@@ -422,97 +1843,579 @@ impl NotepadApp {
         let (ox, oy) = win.client_origin();
         let cw = win.w.saturating_sub(BORDER_W * 2);
         let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
-        if cw < 64 || ch < TOOLBAR_H + 24 {
+        if cw < 64 || ch < TOOLBAR_H + NOTEPAD_STATUS_BAR_H + 24 {
             return;
         }
 
+        // Background + toolbar chrome
         fb.fill_rect(ox, oy, cw, ch, color::WIN_BG);
         fb.fill_rect(ox, oy, cw, TOOLBAR_H, color::WIN_TITLE_INACTIVE);
         fb.draw_hline(ox, oy + TOOLBAR_H, cw, color::WIN_BORDER);
 
-        let short_name = self
-            .filename
-            .rsplit('/')
-            .next()
-            .unwrap_or(self.filename.as_str());
-        for (i, ch_val) in short_name.chars().take(11).enumerate() {
-            fb.draw_char(ox + 8 + i * 8, oy + 10, ch_val, color::TERM_CYAN, None);
+        let tb = compute_notepad_toolbar(ox, oy, cw);
+        if tb.name_w > 0 {
+            let short_name = self
+                .filename
+                .rsplit('/')
+                .next()
+                .unwrap_or(self.filename.as_str());
+            fb.draw_str_clipped(tb.name_x, oy + 10, tb.name_w, short_name, color::TERM_CYAN, None);
         }
 
-        let by = oy + 5;
-        if ox + 258 < ox + cw {
-            draw_button(fb, ox + 104, by, 44, 18, i18n::tr("Load", "加载"), color::TASKBAR_TAB_INACTIVE);
-            draw_button(fb, ox + 154, by, 44, 18, i18n::tr("Save", "保存"), color::TASKBAR_TAB_ACTIVE);
-            draw_button(fb, ox + 204, by, 50, 18, i18n::tr("Clear", "清空"), color::TASKBAR_TAB_INACTIVE);
-        }
+        let save_bg = if self.status == "Modified" {
+            Color::rgb(138, 92, 24)
+        } else {
+            color::TASKBAR_TAB_ACTIVE
+        };
+        let md_bg = if self.mode == NotepadMode::Preview {
+            color::ACCENT
+        } else {
+            color::TASKBAR_TAB_INACTIVE
+        };
+        let find_bg = if self.find_open {
+            color::ACCENT
+        } else {
+            color::TASKBAR_TAB_INACTIVE
+        };
+        let pdf_bg = Color::rgb(112, 48, 62);
+
+        draw_button(fb, tb.btn_new.x, tb.by, tb.btn_new.w, tb.bh, i18n::tr("New", "新建"), color::TASKBAR_TAB_INACTIVE);
+        draw_button(fb, tb.btn_load.x, tb.by, tb.btn_load.w, tb.bh, i18n::tr("Load", "加载"), color::TASKBAR_TAB_INACTIVE);
+        draw_button(fb, tb.btn_save.x, tb.by, tb.btn_save.w, tb.bh, i18n::tr("Save", "保存"), save_bg);
+        draw_button(fb, tb.btn_md.x, tb.by, tb.btn_md.w, tb.bh, i18n::tr("MD", "预览"), md_bg);
+        draw_button(fb, tb.btn_pdf.x, tb.by, tb.btn_pdf.w, tb.bh, "PDF", pdf_bg);
+        draw_button(fb, tb.btn_find.x, tb.by, tb.btn_find.w, tb.bh, i18n::tr("Find", "查找"), find_bg);
 
         let status_w = font::text_width(self.status);
-        if cw > 268 + status_w {
+        let right_avail = (ox + cw).saturating_sub(tb.buttons_end_x + 12);
+        if right_avail >= status_w && status_w > 0 {
             let st_col = match self.status {
-                "Saved" => color::TERM_GREEN,
-                "Modified" | "ReadOnly" => color::TERM_AMBER,
+                "Saved" | "PDF OK" => color::TERM_GREEN,
+                "Modified" | "ReadOnly" | "No match" => color::TERM_AMBER,
+                "Error" => color::DOT_RED,
+                "New" | "Copied" | "Pasted" | "Find" | "Preview" | "Match" | "All Sel" => {
+                    color::TERM_CYAN
+                }
                 _ => color::TEXT_MUTED,
             };
-            fb.draw_str(ox + cw - status_w - 8, oy + 10, self.status, st_col, None);
+            fb.draw_str_clipped(
+                ox + cw - status_w - 8,
+                oy + 10,
+                status_w,
+                self.status,
+                st_col,
+                None,
+            );
         }
 
-        let ex = ox + 6;
-        let ey = oy + TOOLBAR_H + 6;
-        let ew = cw.saturating_sub(12);
-        let eh = ch.saturating_sub(TOOLBAR_H + 12);
-        if ew < 24 || eh < 24 {
-            return;
-        }
+        // Inline Find bar
+        let find_h = if self.find_open { NOTEPAD_FIND_BAR_H } else { 0 };
+        let matches = if self.find_open && !self.find_query.is_empty() {
+            find_all_matches(self.text.as_str(), self.find_query.as_str())
+        } else {
+            Vec::new()
+        };
+        let active_match_idx = if matches.is_empty() {
+            0
+        } else {
+            self.find_match_idx % matches.len()
+        };
 
-        fb.fill_rect(ex, ey, ew, eh, color::TERM_BG);
-        fb.draw_rect_outline(ex, ey, ew, eh, 1, color::WIN_BORDER);
+        if self.find_open {
+            let fl = compute_find_bar(ox, oy, cw);
+            fb.fill_rect(ox, fl.fy, cw, NOTEPAD_FIND_BAR_H, Color::rgb(18, 24, 38));
+            fb.draw_hline(ox, fl.fy + NOTEPAD_FIND_BAR_H - 1, cw, color::WIN_BORDER);
 
-        let text_x = ex + 8;
-        let text_y = ey + 8;
-        let max_text_w = ew.saturating_sub(16);
-        let line_step = 15usize;
-        let max_rows = eh.saturating_sub(12) / line_step;
-        if max_text_w < 16 || max_rows == 0 {
-            return;
-        }
-
-        let mut wrapped: Vec<String> = Vec::new();
-        let mut cur = String::new();
-        let mut cur_w = 0usize;
-        for ch_val in self.text.chars() {
-            if ch_val == '\n' {
-                wrapped.push(cur);
-                cur = String::new();
-                cur_w = 0;
+            let input_border = if self.find_focus {
+                color::ACCENT
             } else {
-                let cw_px = font::char_width(ch_val);
-                if cur_w + cw_px > max_text_w && !cur.is_empty() {
-                    wrapped.push(cur);
-                    cur = String::new();
-                    cur_w = 0;
+                color::WIN_BORDER
+            };
+            fb.fill_rounded_rect(fl.input_x, fl.input_y, fl.input_w, fl.input_h, 4, color::TERM_BG);
+            fb.draw_rounded_rect_outline(fl.input_x, fl.input_y, fl.input_w, fl.input_h, 4, input_border);
+
+            let lbl = "Find:";
+            fb.draw_str_clipped(fl.input_x + 5, fl.input_y + 5, 42, lbl, color::TEXT_MUTED, None);
+            let qx = fl.input_x + 48;
+            let qmax = fl.input_w.saturating_sub(56);
+            fb.draw_str_clipped(qx, fl.input_y + 5, qmax, self.find_query.as_str(), color::TEXT_PRIMARY, None);
+            if blink && self.find_focus {
+                let cx = qx + font::text_width(self.find_query.as_str()).min(qmax.saturating_sub(2));
+                fb.fill_rect(cx, fl.input_y + 4, 2, 10, color::TERM_CYAN);
+            }
+
+            if fl.count_w > 0 && !self.find_query.is_empty() {
+                let label = if matches.is_empty() {
+                    String::from("0/0")
+                } else {
+                    format!("{}/{}", active_match_idx + 1, matches.len())
+                };
+                let ccol = if matches.is_empty() {
+                    color::TERM_AMBER
+                } else {
+                    color::TERM_GREEN
+                };
+                fb.draw_str_clipped(fl.count_x, fl.fy + 8, fl.count_w, &label, ccol, None);
+            }
+
+            draw_button(fb, fl.btn_prev.x, fl.btn_y, fl.btn_prev.w, fl.btn_h, "<", color::TASKBAR_TAB_INACTIVE);
+            draw_button(fb, fl.btn_next.x, fl.btn_y, fl.btn_next.w, fl.btn_h, ">", color::TASKBAR_TAB_INACTIVE);
+            draw_button(fb, fl.btn_close.x, fl.btn_y, fl.btn_close.w, fl.btn_h, "X", Color::rgb(96, 44, 52));
+        }
+
+        // Main editor / preview frame
+        let ex = ox + 6;
+        let ey = oy + TOOLBAR_H + find_h + 6;
+        let ew = cw.saturating_sub(12);
+        let eh = ch.saturating_sub(TOOLBAR_H + find_h + NOTEPAD_STATUS_BAR_H + 12);
+        if ew >= 24 && eh >= 20 {
+            fb.fill_rect(ex, ey, ew, eh, color::TERM_BG);
+            fb.draw_rect_outline(ex, ey, ew, eh, 1, color::WIN_BORDER);
+
+            if self.mode == NotepadMode::Preview {
+                self.render_markdown_preview(fb, ex, ey, ew, eh);
+            } else {
+                let gutter_w = if self.show_line_nums && ew >= 120 {
+                    NOTEPAD_GUTTER_W
+                } else {
+                    0
+                };
+                if gutter_w > 0 {
+                    fb.fill_rect(ex + 1, ey + 1, gutter_w - 1, eh.saturating_sub(2), Color::rgb(14, 18, 30));
+                    fb.draw_vline(ex + gutter_w, ey + 1, eh.saturating_sub(2), color::WIN_BORDER);
                 }
-                cur.push(ch_val);
-                cur_w += cw_px;
+
+                let text_x = ex + gutter_w + 8;
+                let text_y = ey + 8;
+                let max_text_w = ew.saturating_sub(gutter_w + 16);
+                let line_step = 15usize;
+                let max_rows = eh.saturating_sub(12) / line_step;
+
+                if max_text_w >= 16 && max_rows > 0 {
+                    let (rows, skip, cur_row, cur_x_px) = compute_edit_viewport(
+                        self.text.as_str(),
+                        self.cursor_pos,
+                        max_text_w,
+                        max_rows,
+                        self.scroll_row,
+                        self.follow_cursor,
+                    );
+                    let active_line_no = rows.get(cur_row).map_or(1, |r| r.line_no);
+
+                    for (vis_i, row) in rows.iter().skip(skip).take(max_rows).enumerate() {
+                        let abs_row = skip + vis_i;
+                        let y = text_y + vis_i * line_step;
+                        if abs_row == cur_row && !self.select_all {
+                            fb.fill_rect(
+                                ex + gutter_w + 1,
+                                y.saturating_sub(2),
+                                ew.saturating_sub(gutter_w + 2),
+                                line_step,
+                                Color::rgb(16, 23, 38),
+                            );
+                        }
+                        if gutter_w > 0 && row.is_first {
+                            let ln_str = format!("{:>3}", row.line_no % 1000);
+                            let gcol = if row.line_no == active_line_no {
+                                color::TERM_CYAN
+                            } else {
+                                color::TEXT_MUTED
+                            };
+                            fb.draw_str_clipped(ex + 5, y, gutter_w.saturating_sub(8), &ln_str, gcol, None);
+                        }
+
+                        let slice = &self.text[row.byte_start..row.byte_end];
+                        let mut cx = text_x;
+                        let limit = text_x.saturating_add(max_text_w);
+                        for (rel_b, ch_val) in slice.char_indices() {
+                            let cw_px = font::char_width(ch_val);
+                            if cx.saturating_add(cw_px) > limit {
+                                break;
+                            }
+                            let abs_b = row.byte_start + rel_b;
+                            let (fg, bg) = if self.select_all {
+                                (color::WHITE, Some(Color::rgb(38, 72, 128)))
+                            } else if let Some((midx, _)) = matches
+                                .iter()
+                                .enumerate()
+                                .find(|&(_, &(ms, me))| abs_b >= ms && abs_b < me)
+                            {
+                                if midx == active_match_idx {
+                                    (Color::rgb(16, 18, 24), Some(Color::rgb(186, 130, 32)))
+                                } else {
+                                    (color::TEXT_PRIMARY, Some(Color::rgb(82, 66, 24)))
+                                }
+                            } else {
+                                (color::TEXT_PRIMARY, None)
+                            };
+                            if let Some(bgc) = bg {
+                                fb.fill_rect(cx, y.saturating_sub(1), cw_px, 11, bgc);
+                            }
+                            fb.draw_char(cx, y, ch_val, fg, None);
+                            cx = cx.saturating_add(cw_px);
+                        }
+
+                        if self.select_all && slice.is_empty() {
+                            fb.fill_rect(text_x, y.saturating_sub(1), 6, 11, Color::rgb(38, 72, 128));
+                        }
+                    }
+
+                    if blink && !self.read_only && !(self.find_open && self.find_focus) {
+                        if cur_row >= skip && cur_row < skip + max_rows {
+                            let vis_cur = cur_row - skip;
+                            let cx = text_x + cur_x_px.min(max_text_w.saturating_sub(2));
+                            let cy = text_y + vis_cur * line_step;
+                            fb.fill_rect(cx, cy.saturating_sub(1), 2, 11, color::TERM_CYAN);
+                        }
+                    }
+                }
             }
         }
-        wrapped.push(cur);
 
-        let skip = wrapped.len().saturating_sub(max_rows);
-        let mut row_idx = 0usize;
-        for (i, line) in wrapped.iter().skip(skip).enumerate() {
-            let y = text_y + i * line_step;
-            fb.draw_str(text_x, y, line.as_str(), color::TEXT_PRIMARY, None);
-            row_idx = i;
+        // Bottom Status Bar
+        let sb = compute_status_bar(ox, oy, cw, ch);
+        fb.fill_rect(ox, sb.sy, cw, NOTEPAD_STATUS_BAR_H, color::WIN_TITLE_INACTIVE);
+        fb.draw_hline(ox, sb.sy, cw, color::WIN_BORDER);
+
+        let (ln, col) = cursor_line_col(self.text.as_str(), self.cursor_pos);
+        let words = count_words(self.text.as_str());
+        let chars_cnt = self.text.chars().count();
+        let left_info = if cw >= 410 {
+            format!("Ln {}, Col {}  |  {} words / {} chars", ln, col, words, chars_cnt)
+        } else if cw >= 290 {
+            format!("Ln {}, Col {}  {}w/{}c", ln, col, words, chars_cnt)
+        } else {
+            format!("L{} C{}", ln, col)
+        };
+        let left_max = if sb.show_ln_btn {
+            sb.ln_x.saturating_sub(ox + 14)
+        } else {
+            cw.saturating_sub(80)
+        };
+        fb.draw_str_clipped(ox + 8, sb.sy + 6, left_max, &left_info, color::TEXT_MUTED, None);
+
+        if sb.show_ln_btn {
+            let ln_bg = if self.show_line_nums {
+                color::TASKBAR_TAB_ACTIVE
+            } else {
+                color::TASKBAR_TAB_INACTIVE
+            };
+            fb.fill_rounded_rect(sb.ln_x, sb.sy + 3, sb.ln_w, 14, 3, ln_bg);
+            fb.draw_str_centered(
+                sb.ln_x,
+                sb.sy + 6,
+                sb.ln_w,
+                "LN",
+                if self.show_line_nums {
+                    color::TERM_CYAN
+                } else {
+                    color::TEXT_MUTED
+                },
+                None,
+            );
         }
 
-        if blink && !self.read_only {
-            if let Some(last_line) = wrapped.last() {
-                let cx = text_x + font::text_width(last_line).min(max_text_w.saturating_sub(8));
-                let cy = text_y + row_idx * line_step;
-                fb.draw_char(cx, cy, '_', color::TERM_CYAN, None);
+        let (mode_lbl, mode_col) = if self.read_only {
+            ("RO", color::TERM_AMBER)
+        } else if self.find_open {
+            ("FIND", color::TERM_AMBER)
+        } else if self.mode == NotepadMode::Preview {
+            ("PREVIEW", color::TERM_CYAN)
+        } else {
+            ("EDIT", color::TERM_GREEN)
+        };
+        let mw = font::text_width(mode_lbl);
+        fb.draw_str_clipped(ox + cw - mw - 8, sb.sy + 6, mw, mode_lbl, mode_col, None);
+    }
+
+    fn render_markdown_preview(
+        &self,
+        fb: &mut Framebuffer,
+        ex: usize,
+        ey: usize,
+        ew: usize,
+        eh: usize,
+    ) {
+        let px = ex + 10;
+        let max_w = ew.saturating_sub(20);
+        if max_w < 24 {
+            return;
+        }
+        let max_y = ey + eh.saturating_sub(8);
+        let fq = if self.find_open {
+            self.find_query.as_str()
+        } else {
+            ""
+        };
+
+        let items = parse_markdown_lines(self.text.as_str());
+        let skip = self.scroll_row.min(items.len().saturating_sub(1));
+        let mut cy = ey + 8;
+        for kind in items.iter().skip(skip) {
+            if cy >= max_y {
+                break;
+            }
+            match *kind {
+                MdLineKind::CodeFence => {
+                    cy += 4;
+                }
+                MdLineKind::Blank => {
+                    cy += 8;
+                }
+                MdLineKind::Rule => {
+                    let ly = cy + 4;
+                    if ly < max_y {
+                        fb.draw_hline(px, ly, max_w, color::WIN_BORDER);
+                    }
+                    cy += 11;
+                }
+                MdLineKind::H1(t) => {
+                    if cy + 16 > max_y {
+                        break;
+                    }
+                    fb.fill_rect(px, cy.saturating_sub(1), 3, 12, color::ACCENT_BRIGHT);
+                    draw_md_inline(fb, px + 8, cy + 1, max_w.saturating_sub(8), t, color::WHITE, true, fq);
+                    fb.draw_hline(px, cy + 14, max_w, color::WIN_BORDER_ACTIVE);
+                    cy += 20;
+                }
+                MdLineKind::H2(t) => {
+                    if cy + 14 > max_y {
+                        break;
+                    }
+                    draw_md_inline(fb, px, cy, max_w, t, color::TERM_CYAN, true, fq);
+                    fb.draw_hline(px, cy + 12, max_w, color::WIN_BORDER);
+                    cy += 17;
+                }
+                MdLineKind::H3(t) => {
+                    if cy + 12 > max_y {
+                        break;
+                    }
+                    draw_md_inline(fb, px, cy, max_w, t, color::TERM_AMBER, true, fq);
+                    cy += 15;
+                }
+                MdLineKind::Bullet(t) => {
+                    if cy + 10 > max_y {
+                        break;
+                    }
+                    fb.fill_rounded_rect(px + 4, cy + 2, 4, 4, 2, color::TERM_CYAN);
+                    draw_md_inline(fb, px + 14, cy, max_w.saturating_sub(14), t, color::TEXT_PRIMARY, false, fq);
+                    cy += 14;
+                }
+                MdLineKind::Quote(t) => {
+                    if cy + 10 > max_y {
+                        break;
+                    }
+                    fb.fill_rect(px + 2, cy.saturating_sub(1), 3, 12, color::ACCENT);
+                    draw_md_inline(fb, px + 10, cy, max_w.saturating_sub(10), t, color::TEXT_MUTED, false, fq);
+                    cy += 14;
+                }
+                MdLineKind::CodeLine(t) => {
+                    if cy + 12 > max_y {
+                        break;
+                    }
+                    fb.fill_rect(px, cy.saturating_sub(2), max_w, 13, Color::rgb(18, 26, 40));
+                    fb.fill_rect(px, cy.saturating_sub(2), 2, 13, color::TERM_GREEN);
+                    fb.draw_str_clipped(px + 7, cy, max_w.saturating_sub(10), t, color::TERM_GREEN, None);
+                    cy += 13;
+                }
+                MdLineKind::Body(t) => {
+                    if cy + 10 > max_y {
+                        break;
+                    }
+                    draw_md_inline(fb, px, cy, max_w, t, color::TEXT_PRIMARY, false, fq);
+                    cy += 14;
+                }
             }
         }
     }
+}
+
+/// Built-in verification for the upgraded `NotepadApp` (cursor ops, Markdown, Find, and `%PDF-1.4`).
+#[allow(dead_code)]
+pub fn notepad_upgrade_selftest() -> bool {
+    let mut app = NotepadApp::new();
+    app.read_only = false;
+    app.text.clear();
+    app.cursor_pos = 0;
+    app.select_all = false;
+    app.mode = NotepadMode::Edit;
+    app.find_open = false;
+    app.find_focus = false;
+
+    // 1. Mid-string cursor insert/delete/arrow + UTF-8 safety
+    if !app.insert_text("Hello World") || app.cursor_pos != 11 {
+        crate::serial_println!("[wmos] notepad_v56 selftest fail: initial insert");
+        return false;
+    }
+    let _ = app.handle_key(KeyEvent::Home);
+    if app.cursor_pos != 0 {
+        crate::serial_println!("[wmos] notepad_v56 selftest fail: Home");
+        return false;
+    }
+    for _ in 0..5 {
+        let _ = app.handle_key(KeyEvent::Right);
+    }
+    if app.cursor_pos != 5 {
+        crate::serial_println!("[wmos] notepad_v56 selftest fail: Right*5");
+        return false;
+    }
+    let _ = app.handle_key(KeyEvent::Char(b','));
+    if app.text != "Hello, World" || app.cursor_pos != 6 {
+        crate::serial_println!("[wmos] notepad_v56 selftest fail: mid-insert");
+        return false;
+    }
+    let _ = app.handle_key(KeyEvent::End);
+    let _ = app.handle_key(KeyEvent::Enter);
+    let _ = app.insert_text("Line2");
+    let _ = app.handle_key(KeyEvent::Up);
+    let _ = app.handle_key(KeyEvent::Home);
+    let _ = app.handle_key(KeyEvent::Delete);
+    let _ = app.handle_key(KeyEvent::End);
+    let _ = app.handle_key(KeyEvent::Backspace);
+    if app.text != "ello, Worl\nLine2" {
+        crate::serial_println!("[wmos] notepad_v56 selftest fail: nav/del/bs got={:?}", app.text);
+        return false;
+    }
+    // Multi-byte UTF-8 boundary check
+    let _ = app.handle_key(KeyEvent::Ctrl(b'a'));
+    let _ = app.handle_key(KeyEvent::Backspace);
+    let _ = app.insert_text("你好");
+    let _ = app.handle_key(KeyEvent::Left);
+    let _ = app.handle_key(KeyEvent::Backspace);
+    if app.text != "好" {
+        crate::serial_println!("[wmos] notepad_v56 selftest fail: utf8 got={:?}", app.text);
+        return false;
+    }
+
+    // 2. Markdown parsing check
+    let md_sample = "# Title\n## Sub\n- item\n`code`\n---\n> quote\n```\nlet x = 1;\n```";
+    let parsed = parse_markdown_lines(md_sample);
+    let md_ok = parsed.len() == 9
+        && matches!(parsed[0], MdLineKind::H1("Title"))
+        && matches!(parsed[1], MdLineKind::H2("Sub"))
+        && matches!(parsed[2], MdLineKind::Bullet("item"))
+        && matches!(parsed[3], MdLineKind::Body("`code`"))
+        && matches!(parsed[4], MdLineKind::Rule)
+        && matches!(parsed[5], MdLineKind::Quote("quote"))
+        && matches!(parsed[6], MdLineKind::CodeFence)
+        && matches!(parsed[7], MdLineKind::CodeLine("let x = 1;"))
+        && matches!(parsed[8], MdLineKind::CodeFence);
+    if !md_ok {
+        crate::serial_println!("[wmos] notepad_v56 selftest fail: markdown parse");
+        return false;
+    }
+
+    // 3. Find match counting & keyboard toggle
+    app.text = String::from("Alpha beta ALPHA\nalpha!");
+    app.cursor_pos = 0;
+    let matches = find_all_matches(app.text.as_str(), "alpha");
+    if matches.len() != 3 || matches[0] != (0, 5) || matches[1] != (11, 16) || matches[2] != (17, 22) {
+        crate::serial_println!("[wmos] notepad_v56 selftest fail: find count={}", matches.len());
+        return false;
+    }
+    let _ = app.handle_key(KeyEvent::Ctrl(b'f'));
+    if !app.find_open || !app.find_focus {
+        crate::serial_println!("[wmos] notepad_v56 selftest fail: find open");
+        return false;
+    }
+    let _ = app.insert_text("alpha");
+    if app.cursor_pos != 0 {
+        crate::serial_println!("[wmos] notepad_v56 selftest fail: find jump0");
+        return false;
+    }
+    let _ = app.handle_key(KeyEvent::Enter);
+    if app.cursor_pos != 11 {
+        crate::serial_println!("[wmos] notepad_v56 selftest fail: find jump1");
+        return false;
+    }
+    let _ = app.handle_key(KeyEvent::Escape);
+    if app.find_open {
+        crate::serial_println!("[wmos] notepad_v56 selftest fail: find close");
+        return false;
+    }
+
+    // 4. Undo/Redo (bounded 32), 4-space Tab, Copy/Paste, and scroll_by assertions
+    app.undo_stack.clear();
+    app.redo_stack.clear();
+    app.text.clear();
+    app.cursor_pos = 0;
+    app.select_all = false;
+    let _ = app.insert_text("first");
+    let _ = app.handle_key(KeyEvent::Enter);
+    let _ = app.handle_key(KeyEvent::Tab);
+    let _ = app.insert_text("second");
+    if app.text != "first\n    second" {
+        crate::serial_println!("[wmos] notepad_v56 selftest fail: tab4 got={:?}", app.text);
+        return false;
+    }
+    if !app.handle_key(KeyEvent::Ctrl(b'z')) || app.text != "first\n    " {
+        crate::serial_println!("[wmos] notepad_v56 selftest fail: undo1");
+        return false;
+    }
+    if !app.handle_key(KeyEvent::Ctrl(b'y')) || app.text != "first\n    second" {
+        crate::serial_println!("[wmos] notepad_v56 selftest fail: redo1");
+        return false;
+    }
+    let prev_clip = clipboard::get();
+    let _ = app.handle_key(KeyEvent::Home);
+    let _ = app.handle_key(KeyEvent::Ctrl(b'c'));
+    let _ = app.handle_key(KeyEvent::End);
+    let _ = app.handle_key(KeyEvent::Enter);
+    let _ = app.handle_key(KeyEvent::Ctrl(b'v'));
+    let clip_ok = app.text == "first\n    second\n    second";
+    clipboard::set(prev_clip.as_str());
+    if !clip_ok {
+        crate::serial_println!("[wmos] notepad_v56 selftest fail: clip got={:?}", app.text);
+        return false;
+    }
+    app.scroll_row = 0;
+    let s1 = app.scroll_by(4);
+    let s2 = app.scroll_row == 4 && !app.follow_cursor;
+    let s3 = app.scroll_by(-10) && app.scroll_row == 0 && !app.scroll_by(-1) && !app.scroll_by(0);
+    if !s1 || !s2 || !s3 {
+        crate::serial_println!("[wmos] notepad_v56 selftest fail: scroll_by");
+        return false;
+    }
+    // Verify undo stack stays bounded at NOTEPAD_UNDO_CAP
+    for _ in 0..(NOTEPAD_UNDO_CAP + 8) {
+        let _ = app.handle_key(KeyEvent::Char(b'x'));
+    }
+    if app.undo_stack.len() > NOTEPAD_UNDO_CAP {
+        crate::serial_println!("[wmos] notepad_v56 selftest fail: undo cap");
+        return false;
+    }
+
+    // 5. Pure-buffer %PDF-1.4 export check (zero dirty VFS files)
+    let pdf = export_text_to_pdf_bytes(
+        "WMOS Document",
+        "# Hello\nBody (escaped) \\ test\n---\n- bullet\n```\ncode()\n```",
+    );
+    let has_hdr = pdf.starts_with(b"%PDF-1.4\n");
+    let has_xref = pdf.windows(6).any(|w| w == b"\nxref\n");
+    let has_eof = pdf.ends_with(b"%%EOF\n") || pdf.ends_with(b"%%EOF");
+    let has_obj1 = pdf.windows(7).any(|w| w == b"1 0 obj");
+    if !has_hdr || !has_xref || !has_eof || !has_obj1 {
+        crate::serial_println!("[wmos] notepad_v56 selftest fail: pdf invalid len={}", pdf.len());
+        return false;
+    }
+
+    // Verify startxref offset points directly to "xref\n"
+    let pdf_str = core::str::from_utf8(&pdf).unwrap_or("");
+    let sx_ok = pdf_str
+        .rsplit_once("startxref\n")
+        .and_then(|(_, tail)| tail.lines().next())
+        .and_then(|n| n.trim().parse::<usize>().ok())
+        .map_or(false, |off| pdf.get(off..off + 5) == Some(b"xref\n"));
+    if !sx_ok {
+        crate::serial_println!("[wmos] notepad_v56 selftest fail: pdf startxref mismatch");
+        return false;
+    }
+
+    crate::serial_println!(
+        "[wmos] notepad_v56 selftest ok cursor=ok md=ok find=ok undo=ok clip=ok scroll=ok pdf_bytes={}",
+        pdf.len()
+    );
+    true
 }
 
 pub enum FilesAction {
@@ -2458,7 +4361,7 @@ impl SettingsApp {
                 ox + 14,
                 oy + ch.saturating_sub(22),
                 110,
-                "WMOS v51.0.0",
+                "WMOS v52.0.0",
                 pal.text_muted,
                 None,
             );
@@ -2669,7 +4572,7 @@ impl SettingsApp {
                 fb.fill_rounded_rect(px, about_y, pw, 64, 8, card_bg);
                 fb.draw_rounded_rect_outline(px, about_y, pw, 64, 8, pal.win_border);
                 let l1 = format!(
-                    "WMOS v51.0.0 Unified OS | {}x{} ({})",
+                    "WMOS v52.0.0 Unified OS | {}x{} ({})",
                     fb.width(),
                     fb.height(),
                     fb.resolution_tier()

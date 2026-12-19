@@ -1,5 +1,6 @@
 pub mod agent_os;
 pub mod cgroup;
+pub mod hardening;
 
 use alloc::collections::BTreeMap;
 use alloc::format;

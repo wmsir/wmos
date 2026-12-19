@@ -1,6 +1,6 @@
-# WMOS (`v51.0.0` Deep Hot-Path + Live ARM64 MMU) — Dual-Arch Universal Commercial OS
+# WMOS (`v52.0.0` Daily-Driver 4-App GUI + Linux ABI v2 + Hardening + CoW FS) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析**）多核微内核**全形态融合商用操作系统**（内置 Storage/IRQ-EEVDF/Net/Dirty-Rect Desktop+48kHz Audio 全链路热路径、24 款商业应用套件与 10/10 开源软件 CI 认证，`261` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析**）多核微内核**全形态融合商用操作系统**（内置升级版浏览器/影音播放器/文档编辑器、Linux ABI v2、安全加固与 CoW 文件系统、10 款 Ring-3 POSIX 核心工具、`266` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -23,7 +23,15 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v51.0.0` 全链路深度热路径与 ARM64 硬件 MMU 实机启用）
+## 核心特性（`v52.0.0` 日常主力桌面应用升级、Linux ABI v2、安全加固与 CoW 文件系统）
+
+- **日常主力 GUI 应用升级与键盘/滚轮路由修复（`v52.0.0` 新增，`dailyapps`）**：
+  - **浏览器升级（`gfx/browser.rs`）**：智能地址栏（Omnibox）、页内查找（`Ctrl+F`）、书签（`Ctrl+D`）、下载管理与标签/刷新快捷键（`Ctrl+L`/`Ctrl+T`/`Ctrl+W`/`Ctrl+R`），修复激活窗口按快捷键误抢焦点到终端的问题。
+  - **影音播放器升级（`gfx/player.rs`）**：倍速控制（`[`/`]`）、SRT 字幕开关（`C`）、播放模式/随机循环（`L`）、音量与静音（`Up`/`Down`/`M`）、快进快退与切歌（`Left`/`Right`/`N`/`P`/`Space`），修复从 Dock 或命令打开后键盘事件被拦截到终端的问题。
+  - **文档编辑器升级（`gfx/apps.rs`）**：光标编辑、Markdown 预览、查找、撤销/重做、剪贴板、PDF 导出与 `desktop.rs` 鼠标滚轮滚动接入（`NotepadApp::scroll_by`）。
+- **Linux ABI v2、Ring-3 POSIX 核心工具、安全加固与 CoW 文件系统（`v52.0.0` 新增）**：
+  - **Linux ABI v2 与 10 工具 Ring-3 POSIX 套件（`user/linux_abi_v2.rs`、`user/oss_unix_utils.c`、`abiv2`/`unixutils`）**：支持 `io_uring`、Netlink、作业控制（`setsid`/`setpgid`/`tcsetpgrp`/`SIGTSTP`/`SIGCONT`）、扩展属性 `xattr`、`dlopen`/`dlsym`/Variant-II TLS 重定位；交叉编译 `/disk/bin/oss_unix_utils.elf`（`WMOS_UNIX_UTILS_PASS tools=10 failed=0`）。
+  - **安全加固与写时拷贝文件系统（`sandbox/hardening.rs`、`fs/cowfs.rs`、`hardening`/`cowfs`）**：强制安全门控（配额/命名空间/seccomp-bpf）、zRAM 压缩交换池、TPM 2.0 PCR 封印 FDE、`dm-verity` Merkle 校验树、多核 RCU 延迟回收，以及 O(1) 零拷贝克隆、快照回滚、双槽原子超级块与静默位翻转校验的 CoW 文件系统。
 
 - **Phase VI Wave 1 全链路热路径与 ARM64 硬件 MMU（`v51.0.0` 新增）**：
   - **存储/中断/网络热路径活接线（`fs/hotpath.rs`、`drivers/irq_hotpath.rs`、`net/net_hotpath.rs`、`hotstorage`/`hotirq`/`hotnet`）**：`PageCache` 读缓存/脏页写回 + `fsck` + `exFAT` + VFS 快照、MSI-X `0x50..=0x5F` 直连多队列异步 I/O 与 EEVDF 大小核调度、`DoH`/`WireGuard wg0`/`Alt-Svc HTTP/3`/`IPv6 Happy Eyeballs` 统一路由。

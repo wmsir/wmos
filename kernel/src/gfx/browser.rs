@@ -19,19 +19,30 @@ const MAX_TABS: usize = 4;
 const TAB_BAR_H: usize = 24;
 const NAV_BAR_H: usize = 26;
 const BOOKMARK_BAR_H: usize = 20;
+const FIND_BAR_H: usize = 24;
 const CHROME_TOP_H: usize = TAB_BAR_H + NAV_BAR_H + BOOKMARK_BAR_H;
 const LINE_SCROLL_PX: usize = 18;
 const MAX_PREVIEW_W: usize = 380;
 const MAX_PREVIEW_H: usize = 220;
 const MAX_OMNIBOX_BYTES: usize = 256;
+const MAX_FIND_BYTES: usize = 96;
+const USER_BOOKMARKS_PATH: &str = "home/wmos/.wmos_bookmarks";
 
-const BOOKMARKS: [(&str, &str, &str); 5] = [
+const BOOKMARKS: [(&str, &str, &str); 7] = [
     ("New Tab", "新标签页", "chrome://newtab"),
     ("Test Web", "测试网页", "http://10.0.2.2:18080/welcome.html"),
     ("4K Photo", "4K相片", "file:///home/wmos/Pictures/sequoia_4k.jpg"),
     ("CN Guide", "中文指南", "file:///home/wmos/Documents/cn_guide.txt"),
+    ("Bookmarks", "书签", "chrome://bookmarks"),
+    ("Downloads", "下载", "chrome://downloads"),
     ("Version", "版本兼容", "chrome://version"),
 ];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BookmarkEntry {
+    title: String,
+    url: String,
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum BrowserAction {
@@ -145,6 +156,13 @@ enum ClickTarget {
     Reload,
     Home,
     FocusOmnibox,
+    ToggleBookmark,
+    RemoveBookmark(String),
+    ToggleReader,
+    FocusFind,
+    FindPrev,
+    FindNext,
+    FindClose,
     Navigate(String),
     SetWallpaper(String),
     OpenFile(String),
@@ -244,6 +262,14 @@ pub struct BrowserApp {
     last_screen_w: usize,
     last_screen_h: usize,
     last_res_tier: &'static str,
+    user_bookmarks: Vec<BookmarkEntry>,
+    reader_mode: bool,
+    find_open: bool,
+    find_focused: bool,
+    find_query: String,
+    find_matches: usize,
+    find_current: usize,
+    pending_find_scroll: bool,
 }
 
 impl BrowserApp {
@@ -261,6 +287,14 @@ impl BrowserApp {
             last_screen_w: 1280,
             last_screen_h: 800,
             last_res_tier: "HD",
+            user_bookmarks: load_user_bookmarks(),
+            reader_mode: false,
+            find_open: false,
+            find_focused: false,
+            find_query: String::new(),
+            find_matches: 0,
+            find_current: 0,
+            pending_find_scroll: false,
         };
         app.load_into_active("chrome://newtab", false);
         app.focus_omnibox();
@@ -268,6 +302,7 @@ impl BrowserApp {
     }
 
     pub fn focus_omnibox(&mut self) {
+        self.find_focused = false;
         self.omnibox_focused = true;
         self.omnibox_selected = true;
         self.omnibox = String::from(self.active_url());
@@ -324,6 +359,23 @@ impl BrowserApp {
     pub fn insert_text(&mut self, text: &str) -> bool {
         if text.is_empty() {
             return false;
+        }
+        if self.find_open && self.find_focused {
+            let mut inserted = false;
+            for ch in text.chars() {
+                if ch == '\r' || ch == '\n' {
+                    continue;
+                }
+                let clen = ch.len_utf8();
+                if self.find_query.len() + clen <= MAX_FIND_BYTES {
+                    self.find_query.push(ch);
+                    inserted = true;
+                }
+            }
+            if inserted {
+                self.recompute_find_matches(true);
+            }
+            return inserted;
         }
         if let Some(bidx) = self.focused_input_block {
             if let Some(tab) = self.tabs.get_mut(self.active_tab) {
@@ -632,7 +684,128 @@ impl BrowserApp {
             leaf,
             bytes.len()
         );
+        if self.active_url() == "chrome://downloads" {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                tab.blocks = build_downloads_blocks();
+            }
+            self.recompute_find_matches(false);
+        }
         Ok((dst, bytes.len()))
+    }
+
+    fn open_find(&mut self) {
+        self.find_open = true;
+        self.find_focused = true;
+        self.omnibox_focused = false;
+        self.omnibox_selected = false;
+        self.focused_input_block = None;
+        self.recompute_find_matches(true);
+    }
+
+    fn close_find(&mut self) {
+        self.find_open = false;
+        self.find_focused = false;
+        self.find_matches = 0;
+        self.find_current = 0;
+        self.pending_find_scroll = false;
+    }
+
+    fn recompute_find_matches(&mut self, reset_and_scroll: bool) {
+        if !self.find_open || self.find_query.is_empty() {
+            self.find_matches = 0;
+            self.find_current = 0;
+            self.pending_find_scroll = false;
+            return;
+        }
+        let count = self
+            .tabs
+            .get(self.active_tab)
+            .map_or(0, |t| count_find_matches_mode(&t.blocks, &self.find_query, self.reader_mode));
+        self.find_matches = count;
+        if count == 0 {
+            self.find_current = 0;
+            self.pending_find_scroll = false;
+        } else if reset_and_scroll {
+            self.find_current = 0;
+            self.pending_find_scroll = true;
+        } else if self.find_current >= count {
+            self.find_current = count - 1;
+        }
+    }
+
+    fn find_next_match(&mut self) {
+        if self.find_matches == 0 {
+            self.recompute_find_matches(true);
+            return;
+        }
+        self.find_current = (self.find_current + 1) % self.find_matches;
+        self.pending_find_scroll = true;
+    }
+
+    fn find_prev_match(&mut self) {
+        if self.find_matches == 0 {
+            self.recompute_find_matches(true);
+            return;
+        }
+        self.find_current = if self.find_current == 0 {
+            self.find_matches - 1
+        } else {
+            self.find_current - 1
+        };
+        self.pending_find_scroll = true;
+    }
+
+    fn is_bookmarked(&self, url: &str) -> bool {
+        self.user_bookmarks.iter().any(|b| b.url == url)
+    }
+
+    fn toggle_active_bookmark(&mut self) {
+        let Some((url, title)) = self
+            .tabs
+            .get(self.active_tab)
+            .map(|t| (t.url.clone(), t.title.clone()))
+        else {
+            return;
+        };
+        if url.is_empty() {
+            return;
+        }
+        if let Some(pos) = self.user_bookmarks.iter().position(|b| b.url == url) {
+            self.user_bookmarks.remove(pos);
+        } else {
+            let clean_title = if title.trim().is_empty() {
+                url.clone()
+            } else {
+                title
+            };
+            self.user_bookmarks.push(BookmarkEntry {
+                title: clean_title,
+                url,
+            });
+        }
+        let _ = save_user_bookmarks(&self.user_bookmarks);
+        if self.active_url() == "chrome://bookmarks" {
+            let list = self.user_bookmarks.clone();
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                tab.blocks = build_bookmarks_blocks(&list);
+            }
+            self.recompute_find_matches(false);
+        }
+    }
+
+    fn remove_bookmark_by_url(&mut self, target_url: &str) {
+        let before = self.user_bookmarks.len();
+        self.user_bookmarks.retain(|b| b.url != target_url);
+        if self.user_bookmarks.len() != before {
+            let _ = save_user_bookmarks(&self.user_bookmarks);
+        }
+        if self.active_url() == "chrome://bookmarks" {
+            let list = self.user_bookmarks.clone();
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                tab.blocks = build_bookmarks_blocks(&list);
+            }
+            self.recompute_find_matches(false);
+        }
     }
 
     pub fn handle_key(&mut self, ev: KeyEvent) -> bool {
@@ -641,7 +814,22 @@ impl BrowserApp {
                 self.focus_omnibox();
                 return true;
             }
+            KeyEvent::Ctrl(b'f') => {
+                if self.find_open {
+                    self.close_find();
+                } else {
+                    self.open_find();
+                }
+                return true;
+            }
+            KeyEvent::Ctrl(b'd') => {
+                self.toggle_active_bookmark();
+                return true;
+            }
             KeyEvent::Ctrl(b'a') => {
+                if self.find_open && self.find_focused {
+                    return true;
+                }
                 if !self.omnibox_focused {
                     self.focus_omnibox();
                 } else {
@@ -651,13 +839,15 @@ impl BrowserApp {
                 return true;
             }
             KeyEvent::Ctrl(b'c') => {
-                let text = if self.omnibox_focused {
+                let text = if self.find_open && self.find_focused {
+                    self.find_query.as_str()
+                } else if self.omnibox_focused {
                     self.omnibox.as_str()
                 } else {
                     self.active_url()
                 };
                 clipboard::set(text);
-                return false;
+                return true;
             }
             KeyEvent::Ctrl(b'v') => {
                 let clip = clipboard::get();
@@ -693,15 +883,24 @@ impl BrowserApp {
                 return true;
             }
             KeyEvent::Escape => {
-                if self.omnibox_focused {
+                if self.find_open {
+                    self.close_find();
+                    return true;
+                }
+                if self.omnibox_focused || self.focused_input_block.is_some() {
                     self.omnibox_focused = false;
                     self.omnibox_selected = false;
+                    self.focused_input_block = None;
                     self.sync_omnibox_from_active();
                     return true;
                 }
                 return false;
             }
             KeyEvent::Enter => {
+                if self.find_open && self.find_focused {
+                    self.find_next_match();
+                    return true;
+                }
                 if let Some(bidx) = self.focused_input_block {
                     let fidx = self
                         .tabs
@@ -728,6 +927,12 @@ impl BrowserApp {
                 }
                 return false;
             }
+            KeyEvent::Backspace if self.find_open && self.find_focused => {
+                if self.find_query.pop().is_some() {
+                    self.recompute_find_matches(true);
+                }
+                return true;
+            }
             KeyEvent::Backspace if self.focused_input_block.is_some() => {
                 if let Some(bidx) = self.focused_input_block {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
@@ -740,6 +945,13 @@ impl BrowserApp {
                 return true;
             }
             KeyEvent::Char(b) if (0x20..=0x7E).contains(&b) => {
+                if self.find_open && self.find_focused {
+                    if self.find_query.len() < MAX_FIND_BYTES {
+                        self.find_query.push(b as char);
+                        self.recompute_find_matches(true);
+                    }
+                    return true;
+                }
                 if let Some(bidx) = self.focused_input_block {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         if let Some(PageBlock::FormInput { value, .. }) = tab.blocks.get_mut(bidx) {
@@ -824,7 +1036,19 @@ impl BrowserApp {
                 }
                 _ => false,
             }
-        } else {
+        } else if self.find_open && self.find_focused {
+            match ev {
+                KeyEvent::Up => {
+                    self.find_prev_match();
+                    true
+                }
+                KeyEvent::Down => {
+                    self.find_next_match();
+                    true
+                }
+                _ => false,
+            }
+        } else if self.focused_input_block.is_none() {
             match ev {
                 KeyEvent::Up => {
                     self.scroll_by(-3);
@@ -834,8 +1058,22 @@ impl BrowserApp {
                     self.scroll_by(3);
                     true
                 }
+                KeyEvent::Home => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        tab.scroll_y = 0;
+                    }
+                    true
+                }
+                KeyEvent::End => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        tab.scroll_y = tab.content_h.saturating_sub(tab.viewport_h);
+                    }
+                    true
+                }
                 _ => false,
             }
+        } else {
+            false
         }
     }
 
@@ -876,9 +1114,10 @@ impl BrowserApp {
             }
         }
 
-        if self.omnibox_focused {
+        if self.omnibox_focused || self.find_focused {
             self.omnibox_focused = false;
             self.omnibox_selected = false;
+            self.find_focused = false;
             self.sync_omnibox_from_active();
             return (true, BrowserAction::None);
         }
@@ -891,7 +1130,9 @@ impl BrowserApp {
                 if idx < self.tabs.len() {
                     self.active_tab = idx;
                     self.omnibox_focused = false;
+                    self.find_focused = false;
                     self.sync_omnibox_from_active();
+                    self.recompute_find_matches(true);
                     return (true, BrowserAction::None);
                 }
                 (false, BrowserAction::None)
@@ -959,33 +1200,71 @@ impl BrowserApp {
             }
             ClickTarget::FocusOmnibox => {
                 self.focused_input_block = None;
+                self.find_focused = false;
                 self.focus_omnibox();
+                (true, BrowserAction::None)
+            }
+            ClickTarget::ToggleBookmark => {
+                self.toggle_active_bookmark();
+                (true, BrowserAction::None)
+            }
+            ClickTarget::RemoveBookmark(url) => {
+                self.remove_bookmark_by_url(&url);
+                (true, BrowserAction::None)
+            }
+            ClickTarget::ToggleReader => {
+                self.reader_mode = !self.reader_mode;
+                self.recompute_find_matches(false);
+                (true, BrowserAction::None)
+            }
+            ClickTarget::FocusFind => {
+                self.omnibox_focused = false;
+                self.omnibox_selected = false;
+                self.focused_input_block = None;
+                self.find_focused = true;
+                (true, BrowserAction::None)
+            }
+            ClickTarget::FindPrev => {
+                self.find_prev_match();
+                (true, BrowserAction::None)
+            }
+            ClickTarget::FindNext => {
+                self.find_next_match();
+                (true, BrowserAction::None)
+            }
+            ClickTarget::FindClose => {
+                self.close_find();
                 (true, BrowserAction::None)
             }
             ClickTarget::Navigate(url) => {
                 self.focused_input_block = None;
+                self.find_focused = false;
                 self.navigate(&url);
                 (true, BrowserAction::None)
             }
             ClickTarget::SetWallpaper(source) => {
                 self.omnibox_focused = false;
                 self.focused_input_block = None;
+                self.find_focused = false;
                 (true, BrowserAction::SetWallpaper(source))
             }
             ClickTarget::OpenFile(path) => {
                 self.omnibox_focused = false;
                 self.focused_input_block = None;
+                self.find_focused = false;
                 (true, BrowserAction::OpenFile(path))
             }
             ClickTarget::FocusInput(bidx) => {
                 self.omnibox_focused = false;
                 self.omnibox_selected = false;
+                self.find_focused = false;
                 self.focused_input_block = Some(bidx);
                 (true, BrowserAction::None)
             }
             ClickTarget::ClickButton(bidx) => {
                 self.omnibox_focused = false;
                 self.omnibox_selected = false;
+                self.find_focused = false;
                 let _ = self.trigger_button(Some(bidx));
                 (true, BrowserAction::None)
             }
@@ -1033,7 +1312,14 @@ impl BrowserApp {
             if mx >= nav_x + 72 && mx < nav_x + 94 {
                 return Some(ClickTarget::Home);
             }
-            if mx >= nav_x + 100 && mx < ox + cw.saturating_sub(8) {
+            let (omni_x, omni_w, star_x, reader_x) = nav_bar_layout(ox, cw);
+            if mx >= star_x && mx < star_x + 22 {
+                return Some(ClickTarget::ToggleBookmark);
+            }
+            if mx >= reader_x && mx < reader_x + 26 {
+                return Some(ClickTarget::ToggleReader);
+            }
+            if mx >= omni_x && mx < omni_x + omni_w {
                 return Some(ClickTarget::FocusOmnibox);
             }
             return None;
@@ -1073,7 +1359,9 @@ impl BrowserApp {
             self.active_tab -= 1;
         }
         self.omnibox_focused = false;
+        self.find_focused = false;
         self.sync_omnibox_from_active();
+        self.recompute_find_matches(true);
     }
 
     fn sync_omnibox_from_active(&mut self) {
@@ -1091,7 +1379,11 @@ impl BrowserApp {
 
         let (title, badge, blocks, forms, is_newtab, is_version) = match &parsed {
             ParsedUrl::Chrome(page) => {
-                match page.as_str() {
+                let (route, query_str) = match page.split_once('?') {
+                    Some((r, q)) => (r, q),
+                    None => (page.as_str(), ""),
+                };
+                match route {
                     "newtab" | "" => (
                         String::from(i18n::tr("New Tab", "新标签页")),
                         UrlBadge::Local,
@@ -1108,14 +1400,42 @@ impl BrowserApp {
                         false,
                         true,
                     ),
-                    "bookmarks" => (
-                        String::from(i18n::tr("Bookmarks", "书签目录")),
+                    "bookmarks" => {
+                        self.user_bookmarks = load_user_bookmarks();
+                        (
+                            String::from(i18n::tr("Bookmarks", "书签管理")),
+                            UrlBadge::Local,
+                            build_bookmarks_blocks(&self.user_bookmarks),
+                            Vec::new(),
+                            false,
+                            false,
+                        )
+                    }
+                    "downloads" => (
+                        String::from(i18n::tr("Downloads", "下载管理")),
                         UrlBadge::Local,
-                        build_bookmarks_blocks(),
+                        build_downloads_blocks(),
                         Vec::new(),
                         false,
                         false,
                     ),
+                    "search" => {
+                        self.user_bookmarks = load_user_bookmarks();
+                        let q = extract_query_param(query_str, "q").unwrap_or_default();
+                        let title = if q.is_empty() {
+                            String::from(i18n::tr("Search", "本地与网页搜索"))
+                        } else {
+                            format!("{}: {}", i18n::tr("Search", "搜索"), q)
+                        };
+                        (
+                            title,
+                            UrlBadge::Local,
+                            build_search_blocks(&q, &self.user_bookmarks),
+                            Vec::new(),
+                            false,
+                            false,
+                        )
+                    }
                     other => (
                         format!("chrome://{}", other),
                         UrlBadge::Local,
@@ -1127,8 +1447,8 @@ impl BrowserApp {
                                     "未知内部页面",
                                 )),
                                 body: String::from(i18n::tr(
-                                    "Supported internal pages: chrome://newtab, chrome://version, chrome://bookmarks",
-                                    "支持的内置页面: chrome://newtab, chrome://version, chrome://bookmarks",
+                                    "Supported internal pages: chrome://newtab, chrome://version, chrome://bookmarks, chrome://downloads, chrome://search?q=...",
+                                    "支持的内置页面: chrome://newtab, chrome://version, chrome://bookmarks, chrome://downloads, chrome://search?q=...",
                                 )),
                                 action_url: Some(String::from("chrome://newtab")),
                             },
@@ -1192,6 +1512,7 @@ impl BrowserApp {
             tab.scroll_y = 0;
         }
         self.sync_omnibox_from_active();
+        self.recompute_find_matches(true);
     }
 
     pub fn render(&mut self, fb: &mut Framebuffer, win: &Window, pal: ThemePalette) {
@@ -1236,7 +1557,14 @@ impl BrowserApp {
         } else {
             Color::rgb(32, 34, 42)
         };
-        let canvas_bg = if is_light {
+        let is_reader = self.reader_mode && !self.tabs.get(self.active_tab).map_or(true, |t| t.is_newtab);
+        let canvas_bg = if is_reader {
+            if is_light {
+                Color::rgb(252, 249, 240)
+            } else {
+                Color::rgb(24, 26, 30)
+            }
+        } else if is_light {
             Color::rgb(255, 255, 255)
         } else {
             Color::rgb(30, 32, 38)
@@ -1252,12 +1580,24 @@ impl BrowserApp {
         } else {
             Color::rgb(28, 30, 36)
         };
-        let text_primary = if is_light {
+        let text_primary = if is_reader {
+            if is_light {
+                Color::rgb(24, 24, 27)
+            } else {
+                Color::rgb(244, 242, 235)
+            }
+        } else if is_light {
             Color::rgb(32, 33, 36)
         } else {
             Color::rgb(236, 238, 244)
         };
-        let text_muted = if is_light {
+        let text_muted = if is_reader {
+            if is_light {
+                Color::rgb(82, 82, 91)
+            } else {
+                Color::rgb(176, 174, 166)
+            }
+        } else if is_light {
             Color::rgb(95, 99, 104)
         } else {
             Color::rgb(154, 160, 172)
@@ -1395,10 +1735,9 @@ impl BrowserApp {
             });
         }
 
-        // Rounded Omnibox pill
-        let omni_x = ox + 106;
+        // Rounded Omnibox pill + Bookmark Star + Reader Mode (Aa) toggle
+        let (omni_x, omni_w, star_x, reader_x) = nav_bar_layout(ox, cw);
         let omni_y = nav_y + 3;
-        let omni_w = (ox + cw).saturating_sub(omni_x + 8);
         let omni_h = 20usize;
         if omni_w >= 64 {
             fb.fill_rounded_rect(omni_x, omni_y, omni_w, omni_h, 10, omnibox_bg);
@@ -1483,6 +1822,51 @@ impl BrowserApp {
             });
         }
 
+        let active_starred = self.is_bookmarked(self.active_url());
+        let star_bg = if active_starred {
+            if is_light {
+                Color::rgb(254, 243, 199)
+            } else {
+                Color::rgb(78, 58, 18)
+            }
+        } else {
+            nav_btn_bg
+        };
+        let star_col = if active_starred {
+            Color::rgb(245, 158, 11)
+        } else {
+            text_muted
+        };
+        fb.fill_rounded_rect(star_x, omni_y, 22, 20, 8, star_bg);
+        draw_star_icon(fb, star_x + 5, omni_y + 4, active_starred, star_col);
+        self.click_regions.push(ClickRegion {
+            x: star_x,
+            y: omni_y,
+            w: 22,
+            h: 20,
+            target: ClickTarget::ToggleBookmark,
+        });
+
+        let reader_bg = if self.reader_mode {
+            Color::rgb(26, 115, 232)
+        } else {
+            nav_btn_bg
+        };
+        let reader_fg = if self.reader_mode {
+            color::WHITE
+        } else {
+            text_primary
+        };
+        fb.fill_rounded_rect(reader_x, omni_y, 26, 20, 8, reader_bg);
+        fb.draw_str_centered(reader_x, omni_y + 6, 26, "Aa", reader_fg, None);
+        self.click_regions.push(ClickRegion {
+            x: reader_x,
+            y: omni_y,
+            w: 26,
+            h: 20,
+            target: ClickTarget::ToggleReader,
+        });
+
         // 3. Bookmarks Bar (20px below nav toolbar)
         let bm_y = nav_y + NAV_BAR_H;
         fb.fill_rect(ox, bm_y, cw, BOOKMARK_BAR_H, toolbar_bg);
@@ -1511,11 +1895,104 @@ impl BrowserApp {
         }
         fb.draw_hline(ox, bm_y + BOOKMARK_BAR_H - 1, cw, hairline);
 
+        // 3b. Optional In-Page Find Bar (Ctrl+F)
+        let mut top_h = CHROME_TOP_H;
+        if self.find_open && ch >= CHROME_TOP_H + FIND_BAR_H + 16 {
+            let fy = oy + CHROME_TOP_H;
+            let find_bg = if is_light {
+                Color::rgb(246, 248, 252)
+            } else {
+                Color::rgb(36, 38, 46)
+            };
+            fb.fill_rect(ox, fy, cw, FIND_BAR_H, find_bg);
+            let lbl = i18n::tr("Find:", "查找:");
+            let lbl_w = font::text_width(lbl);
+            fb.draw_str(ox + 8, fy + 8, lbl, text_muted, None);
+
+            let input_x = ox + 14 + lbl_w;
+            let controls_w = 136usize;
+            let input_w = cw.saturating_sub(14 + lbl_w + controls_w + 8).max(80);
+            let input_bg = if is_light {
+                color::WHITE
+            } else {
+                Color::rgb(22, 24, 30)
+            };
+            let input_border = if self.find_focused {
+                Color::rgb(66, 133, 244)
+            } else {
+                hairline
+            };
+            fb.fill_rounded_rect(input_x, fy + 3, input_w, 18, 6, input_bg);
+            fb.draw_rounded_rect_outline(input_x, fy + 3, input_w, 18, 6, input_border);
+            let q_max = input_w.saturating_sub(12);
+            let (q_slice, q_caret) =
+                visible_omnibox_slice(&self.find_query, self.find_query.len(), q_max);
+            if q_slice.is_empty() && !self.find_focused {
+                fb.draw_str_clipped(
+                    input_x + 6,
+                    fy + 8,
+                    q_max,
+                    i18n::tr("Search page...", "在页面中查找..."),
+                    text_muted,
+                    None,
+                );
+            } else {
+                fb.draw_str_clipped(input_x + 6, fy + 8, q_max, q_slice, text_primary, None);
+                if self.find_focused {
+                    let cx = input_x + 6 + q_caret.min(q_max.saturating_sub(1));
+                    fb.fill_rect(cx, fy + 5, 2, 13, Color::rgb(66, 133, 244));
+                }
+            }
+            self.click_regions.push(ClickRegion {
+                x: input_x,
+                y: fy + 3,
+                w: input_w,
+                h: 18,
+                target: ClickTarget::FocusFind,
+            });
+
+            let count_txt = if self.find_matches == 0 {
+                String::from("0/0")
+            } else {
+                format!("{}/{}", self.find_current + 1, self.find_matches)
+            };
+            let count_fg = if !self.find_query.is_empty() && self.find_matches == 0 {
+                Color::rgb(220, 38, 38)
+            } else {
+                text_muted
+            };
+            let count_x = input_x + input_w + 8;
+            fb.draw_str_clipped(count_x, fy + 8, 52, &count_txt, count_fg, None);
+
+            let btn_y = fy + 3;
+            let prev_x = ox + cw.saturating_sub(74);
+            let next_x = ox + cw.saturating_sub(50);
+            let close_x = ox + cw.saturating_sub(26);
+            let find_btns: [(usize, &str, ClickTarget); 3] = [
+                (prev_x, "<", ClickTarget::FindPrev),
+                (next_x, ">", ClickTarget::FindNext),
+                (close_x, "x", ClickTarget::FindClose),
+            ];
+            for (bx, glyph, target) in find_btns {
+                fb.fill_rounded_rect(bx, btn_y, 20, 18, 6, nav_btn_bg);
+                fb.draw_str_centered(bx, btn_y + 5, 20, glyph, text_primary, None);
+                self.click_regions.push(ClickRegion {
+                    x: bx,
+                    y: btn_y,
+                    w: 20,
+                    h: 18,
+                    target,
+                });
+            }
+            fb.draw_hline(ox, fy + FIND_BAR_H - 1, cw, hairline);
+            top_h += FIND_BAR_H;
+        }
+
         // 4. Content Viewport
         let vp_x = ox;
-        let vp_y = oy + CHROME_TOP_H;
+        let vp_y = oy + top_h;
         let vp_w = cw;
-        let vp_h = ch.saturating_sub(CHROME_TOP_H);
+        let vp_h = ch.saturating_sub(top_h);
         fb.fill_rect(vp_x, vp_y, vp_w, vp_h, canvas_bg);
 
         let is_newtab = self.tabs.get(self.active_tab).map_or(true, |t| t.is_newtab);
@@ -1622,8 +2099,8 @@ impl BrowserApp {
             fb.fill_rounded_rect(search_x, sy, search_w, search_h, 13, pill_bg);
             fb.draw_rounded_rect_outline(search_x, sy, search_w, search_h, 13, hairline);
             let hint = i18n::tr(
-                "Type any URL directly (e.g. http://example.com) + Enter...",
-                "直接键入网址 (如 http://example.com) 并回车访问...",
+                "Type URL, domain (baidu.com), or search terms + Enter...",
+                "键入网址、域名 (如 baidu.com) 或搜索词并回车...",
             );
             fb.draw_str_clipped(
                 search_x + 14,
@@ -1749,19 +2226,77 @@ impl BrowserApp {
         link_col: Color,
         hairline: Color,
     ) {
+        let blocks_len = self.tabs[self.active_tab].blocks.len();
+        let reader_mode = self.reader_mode;
+        let (content_x, content_w) = if reader_mode {
+            let max_col = vp_w.saturating_sub(28);
+            let reader_pad = (vp_w / 8).clamp(24, 72);
+            let cw_col = vp_w
+                .saturating_sub(reader_pad * 2 + 8)
+                .min(640)
+                .max(max_col.min(180));
+            (vp_x + vp_w.saturating_sub(cw_col) / 2, cw_col)
+        } else {
+            let pad_x = 14usize;
+            (vp_x + pad_x, vp_w.saturating_sub(pad_x * 2 + 8))
+        };
+        let find_active = self.find_open && !self.find_query.is_empty();
+        let find_q = if find_active {
+            self.find_query.clone()
+        } else {
+            String::new()
+        };
+        let find_target_idx = self.find_current;
+
+        if self.pending_find_scroll && find_active {
+            let scroll_target = compute_find_match_scroll_y(
+                &self.tabs[self.active_tab].blocks,
+                content_w,
+                reader_mode,
+                &find_q,
+                find_target_idx,
+            );
+            if let Some(match_cy) = scroll_target {
+                let desired = match_cy.saturating_sub(vp_h / 3);
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    tab.scroll_y = desired;
+                }
+            }
+            self.pending_find_scroll = false;
+        }
+
         let Some(tab_scroll) = self.tabs.get(self.active_tab).map(|t| t.scroll_y) else {
             return;
         };
-        let blocks_len = self.tabs[self.active_tab].blocks.len();
-        let pad_x = 14usize;
-        let content_x = vp_x + pad_x;
-        let content_w = vp_w.saturating_sub(pad_x * 2 + 8);
         let clip_top = vp_y;
         let clip_bot = vp_y + vp_h;
         let mut cy = 12usize;
+        let mut match_cursor = 0usize;
+
+        if reader_mode {
+            let r_title = format!(
+                "{}  |  {}",
+                i18n::tr("Reader Mode", "阅读模式"),
+                self.tabs[self.active_tab].title
+            );
+            if let Some(sy) = content_to_screen(vp_y, cy, tab_scroll, 14, clip_top, clip_bot) {
+                fb.draw_str_clipped(content_x, sy, content_w, &r_title, text_muted, None);
+                fb.draw_hline(content_x, sy + 13, content_w, hairline);
+            }
+            cy += 24;
+        }
+
+        let p_step = if reader_mode { 19 } else { 15 };
+        let p_gap = if reader_mode { 10 } else { 5 };
+        let h1_step = if reader_mode { 22 } else { 18 };
+        let h2_step = if reader_mode { 19 } else { 16 };
+        let link_step = if reader_mode { 18 } else { 16 };
 
         for idx in 0..blocks_len {
             let block = self.tabs[self.active_tab].blocks[idx].clone();
+            if reader_mode && block_hidden_in_reader(&block) {
+                continue;
+            }
             match block {
                 PageBlock::Heading(level, text) => {
                     let lines = wrap_text(&text, content_w);
@@ -1770,16 +2305,25 @@ impl BrowserApp {
                         2 => text_primary,
                         _ => text_primary,
                     };
-                    let step = if level == 1 { 18 } else { 16 };
+                    let step = if level == 1 { h1_step } else { h2_step };
                     for line in &lines {
                         if let Some(sy) =
                             content_to_screen(vp_y, cy, tab_scroll, 14, clip_top, clip_bot)
                         {
-                            fb.draw_str_clipped(content_x, sy, content_w, line, fg, None);
-                            // Crisp faux-bold stroke for headings (works on both ASCII & CJK)
-                            if level <= 2 {
-                                fb.draw_str_clipped(content_x + 1, sy, content_w, line, fg, None);
-                            }
+                            draw_line_with_find_highlights(
+                                fb,
+                                content_x,
+                                sy,
+                                content_w,
+                                line,
+                                fg,
+                                level <= 2,
+                                &find_q,
+                                find_target_idx,
+                                &mut match_cursor,
+                            );
+                        } else if !find_q.is_empty() {
+                            match_cursor += count_occurrences_ci(line, &find_q);
                         }
                         cy += step;
                     }
@@ -1800,39 +2344,105 @@ impl BrowserApp {
                         if let Some(sy) =
                             content_to_screen(vp_y, cy, tab_scroll, 14, clip_top, clip_bot)
                         {
-                            fb.draw_str_clipped(
+                            draw_line_with_find_highlights(
+                                fb,
                                 content_x,
                                 sy,
                                 content_w,
                                 line,
                                 text_primary,
-                                None,
+                                false,
+                                &find_q,
+                                find_target_idx,
+                                &mut match_cursor,
                             );
+                        } else if !find_q.is_empty() {
+                            match_cursor += count_occurrences_ci(line, &find_q);
                         }
-                        cy += 15;
+                        cy += p_step;
                     }
-                    cy += 5;
+                    cy += p_gap;
                 }
                 PageBlock::Link { text, href } => {
-                    let lines = wrap_text(&text, content_w);
-                    for line in &lines {
-                        let lw = font::text_width(line).min(content_w);
+                    if let Some(rm_url) = href.strip_prefix("bookmark-rm:") {
+                        let bw = (font::text_width(&text) + 16).clamp(56, content_w);
+                        let bh = 18usize;
+                        let bg = if is_light {
+                            Color::rgb(254, 226, 226)
+                        } else {
+                            Color::rgb(82, 34, 34)
+                        };
+                        let fg = if is_light {
+                            Color::rgb(185, 28, 28)
+                        } else {
+                            Color::rgb(252, 165, 165)
+                        };
                         if let Some(sy) =
-                            content_to_screen(vp_y, cy, tab_scroll, 14, clip_top, clip_bot)
+                            content_to_screen(vp_y, cy, tab_scroll, bh, clip_top, clip_bot)
                         {
-                            fb.draw_str_clipped(content_x, sy, content_w, line, link_col, None);
-                            fb.draw_hline(content_x, sy + 10, lw, link_col);
+                            fb.fill_rounded_rect(content_x, sy, bw, bh, 6, bg);
+                            draw_line_with_find_highlights(
+                                fb,
+                                content_x + 8,
+                                sy + 5,
+                                bw.saturating_sub(12),
+                                &text,
+                                fg,
+                                false,
+                                &find_q,
+                                find_target_idx,
+                                &mut match_cursor,
+                            );
                             self.click_regions.push(ClickRegion {
                                 x: content_x,
                                 y: sy,
-                                w: lw.max(24),
-                                h: 14,
-                                target: ClickTarget::Navigate(href.clone()),
+                                w: bw,
+                                h: bh,
+                                target: ClickTarget::RemoveBookmark(String::from(rm_url)),
                             });
+                        } else if !find_q.is_empty() {
+                            match_cursor += count_occurrences_ci(&text, &find_q);
                         }
-                        cy += 16;
+                        cy += bh + 6;
+                    } else {
+                        let click_target = if let Some(path) = href.strip_prefix("openfile:") {
+                            ClickTarget::OpenFile(String::from(path))
+                        } else {
+                            ClickTarget::Navigate(href.clone())
+                        };
+                        let lines = wrap_text(&text, content_w);
+                        for line in &lines {
+                            let lw = font::text_width(line).min(content_w);
+                            if let Some(sy) =
+                                content_to_screen(vp_y, cy, tab_scroll, 14, clip_top, clip_bot)
+                            {
+                                draw_line_with_find_highlights(
+                                    fb,
+                                    content_x,
+                                    sy,
+                                    content_w,
+                                    line,
+                                    link_col,
+                                    false,
+                                    &find_q,
+                                    find_target_idx,
+                                    &mut match_cursor,
+                                );
+                                fb.draw_hline(content_x, sy + 10, lw, link_col);
+                                self.click_regions.push(ClickRegion {
+                                    x: content_x,
+                                    y: sy,
+                                    w: lw.max(24),
+                                    h: 14,
+                                    target: click_target.clone(),
+                                });
+                            } else if !find_q.is_empty() {
+                                match_cursor += count_occurrences_ci(line, &find_q);
+                            }
+                            cy += link_step;
+                        }
+                        cy += 3;
                     }
-                    cy += 3;
                 }
                 PageBlock::Code(text) => {
                     let code_w = content_w.saturating_sub(16);
@@ -1878,14 +2488,20 @@ impl BrowserApp {
                         if let Some(sy) =
                             content_to_screen(vp_y, ly, tab_scroll, 12, clip_top, clip_bot)
                         {
-                            fb.draw_str_clipped(
+                            draw_line_with_find_highlights(
+                                fb,
                                 content_x + 8,
                                 sy,
                                 code_w,
                                 line,
                                 code_fg,
-                                None,
+                                false,
+                                &find_q,
+                                find_target_idx,
+                                &mut match_cursor,
                             );
+                        } else if !find_q.is_empty() {
+                            match_cursor += count_occurrences_ci(line, &find_q);
                         }
                         ly += 14;
                     }
@@ -2032,22 +2648,40 @@ impl BrowserApp {
                     if let Some(sy) =
                         content_to_screen(vp_y, by, tab_scroll, 14, clip_top, clip_bot)
                     {
-                        fb.draw_str_clipped(content_x + 12, sy, inner_w, &title, accent, None);
-                        fb.draw_str_clipped(content_x + 13, sy, inner_w, &title, accent, None);
+                        draw_line_with_find_highlights(
+                            fb,
+                            content_x + 12,
+                            sy,
+                            inner_w,
+                            &title,
+                            accent,
+                            true,
+                            &find_q,
+                            find_target_idx,
+                            &mut match_cursor,
+                        );
+                    } else if !find_q.is_empty() {
+                        match_cursor += count_occurrences_ci(&title, &find_q);
                     }
                     by += 18;
                     for line in &body_lines {
                         if let Some(sy) =
                             content_to_screen(vp_y, by, tab_scroll, 14, clip_top, clip_bot)
                         {
-                            fb.draw_str_clipped(
+                            draw_line_with_find_highlights(
+                                fb,
                                 content_x + 12,
                                 sy,
                                 inner_w,
                                 line,
                                 text_primary,
-                                None,
+                                false,
+                                &find_q,
+                                find_target_idx,
+                                &mut match_cursor,
                             );
+                        } else if !find_q.is_empty() {
+                            match_cursor += count_occurrences_ci(line, &find_q);
                         }
                         by += 15;
                     }
@@ -2132,7 +2766,20 @@ impl BrowserApp {
                         if let Some(sy) =
                             content_to_screen(vp_y, by, tab_scroll, 14, clip_top, clip_bot)
                         {
-                            fb.draw_str_clipped(content_x + 12, sy, inner_w, &title, accent, None);
+                            draw_line_with_find_highlights(
+                                fb,
+                                content_x + 12,
+                                sy,
+                                inner_w,
+                                &title,
+                                accent,
+                                false,
+                                &find_q,
+                                find_target_idx,
+                                &mut match_cursor,
+                            );
+                        } else if !find_q.is_empty() {
+                            match_cursor += count_occurrences_ci(&title, &find_q);
                         }
                         by += 18;
                     }
@@ -2140,7 +2787,20 @@ impl BrowserApp {
                         if let Some(sy) =
                             content_to_screen(vp_y, by, tab_scroll, 14, clip_top, clip_bot)
                         {
-                            fb.draw_str_clipped(content_x + 12, sy, inner_w, line, fg, None);
+                            draw_line_with_find_highlights(
+                                fb,
+                                content_x + 12,
+                                sy,
+                                inner_w,
+                                line,
+                                fg,
+                                false,
+                                &find_q,
+                                find_target_idx,
+                                &mut match_cursor,
+                            );
+                        } else if !find_q.is_empty() {
+                            match_cursor += count_occurrences_ci(line, &find_q);
                         }
                         by += 15;
                     }
@@ -2508,14 +3168,606 @@ fn wrap_text(s: &str, max_w: usize) -> Vec<String> {
     out
 }
 
-fn parse_url(raw_input: &str) -> ParsedUrl {
+fn nav_bar_layout(ox: usize, cw: usize) -> (usize, usize, usize, usize) {
+    let reader_w = 26usize;
+    let star_w = 22usize;
+    let reader_x = ox + cw.saturating_sub(8 + reader_w);
+    let star_x = reader_x.saturating_sub(4 + star_w);
+    let omni_x = ox + 106;
+    let omni_w = star_x.saturating_sub(omni_x + 6);
+    (omni_x, omni_w, star_x, reader_x)
+}
+
+fn draw_star_icon(fb: &mut Framebuffer, x: usize, y: usize, filled: bool, col: Color) {
+    const FILLED_STAR: [&str; 11] = [
+        ".....#.....",
+        ".....#.....",
+        "....###....",
+        "....###....",
+        "###########",
+        ".#########.",
+        "..#######..",
+        "..#######..",
+        ".####.####.",
+        ".##.....##.",
+        "#.........#",
+    ];
+    const OUTLINE_STAR: [&str; 11] = [
+        ".....#.....",
+        "....#.#....",
+        "....#.#....",
+        "...#...#...",
+        "####...####",
+        ".#.......#.",
+        "..#.....#..",
+        "..#..#..#..",
+        ".#..#.#..#.",
+        ".#.#...#.#.",
+        "#.........#",
+    ];
+    let mask = if filled { &FILLED_STAR } else { &OUTLINE_STAR };
+    for (ry, row) in mask.iter().enumerate() {
+        for (rx, b) in row.bytes().enumerate() {
+            if b == b'#' {
+                fb.put_pixel(x + rx, y + ry, col);
+            }
+        }
+    }
+}
+
+fn serialize_bookmarks(entries: &[BookmarkEntry]) -> String {
+    let mut out = String::new();
+    for entry in entries {
+        let clean_title: String = entry
+            .title
+            .chars()
+            .filter(|&c| c != '\r' && c != '\n')
+            .map(|c| if c == '\t' { ' ' } else { c })
+            .collect();
+        let clean_url: String = entry
+            .url
+            .chars()
+            .filter(|&c| c != '\r' && c != '\n' && c != '\t')
+            .collect();
+        let url_trim = clean_url.trim();
+        if url_trim.is_empty() {
+            continue;
+        }
+        let title_trim = clean_title.trim();
+        let eff_title = if title_trim.is_empty() {
+            url_trim
+        } else {
+            title_trim
+        };
+        out.push_str(eff_title);
+        out.push('\t');
+        out.push_str(url_trim);
+        out.push('\n');
+    }
+    out
+}
+
+fn parse_bookmarks(text: &str) -> Vec<BookmarkEntry> {
+    let mut entries: Vec<BookmarkEntry> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim_matches(|c| c == '\r' || c == '\n');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((raw_title, raw_url)) = trimmed.split_once('\t') else {
+            continue;
+        };
+        let url = raw_url.trim();
+        if url.is_empty() || entries.iter().any(|e| e.url == url) {
+            continue;
+        }
+        let title = raw_title.trim();
+        entries.push(BookmarkEntry {
+            title: String::from(if title.is_empty() { url } else { title }),
+            url: String::from(url),
+        });
+    }
+    entries
+}
+
+fn load_user_bookmarks() -> Vec<BookmarkEntry> {
+    match fs::read_to_string(USER_BOOKMARKS_PATH) {
+        Some(text) => parse_bookmarks(&text),
+        None => Vec::new(),
+    }
+}
+
+fn save_user_bookmarks(entries: &[BookmarkEntry]) -> Result<(), &'static str> {
+    let data = serialize_bookmarks(entries);
+    fs::write(USER_BOOKMARKS_PATH, data.as_bytes()).map(|_| ())
+}
+
+fn is_valid_bare_host(host: &str) -> bool {
+    if host.is_empty() || !host.is_ascii() {
+        return false;
+    }
+    if host.starts_with('.') || host.ends_with('.') || host.contains("..") {
+        return false;
+    }
+    for label in host.split('.') {
+        if label.is_empty() || label.starts_with('-') || label.ends_with('-') {
+            return false;
+        }
+        if !label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn percent_encode_query(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_query(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from(String::from_utf8_lossy(&out))
+}
+
+fn extract_query_param(query: &str, key: &str) -> Option<String> {
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = match pair.split_once('=') {
+            Some((k, v)) => (k, v),
+            None => (pair, ""),
+        };
+        if k.eq_ignore_ascii_case(key) {
+            return Some(percent_decode_query(v));
+        }
+    }
+    None
+}
+
+fn normalize_omnibox_input(raw_input: &str) -> String {
     let trimmed = raw_input.trim();
+    if trimmed.is_empty() {
+        return String::from("chrome://newtab");
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if low.starts_with("chrome://")
+        || low.starts_with("file://")
+        || low.starts_with("http://")
+        || low.starts_with("https://")
+        || trimmed.starts_with('/')
+    {
+        return String::from(trimmed);
+    }
+
+    let has_ws = trimmed.chars().any(char::is_whitespace);
+    if has_ws || !trimmed.is_ascii() {
+        return format!("chrome://search?q={}", percent_encode_query(trimmed));
+    }
+
+    let (authority, path_part) = match trimmed.find(|c| c == '/' || c == '?' || c == '#') {
+        Some(pos) => {
+            let tail = &trimmed[pos..];
+            if tail.starts_with('/') {
+                (&trimmed[..pos], String::from(tail))
+            } else {
+                (&trimmed[..pos], format!("/{}", tail))
+            }
+        }
+        None => (trimmed, String::from("/")),
+    };
+
+    let (host, has_port) = match authority.rsplit_once(':') {
+        Some((h, p_str)) if !h.is_empty() && p_str.parse::<u16>().is_ok() => (h, true),
+        Some(_) => {
+            return format!("chrome://search?q={}", percent_encode_query(trimmed));
+        }
+        None => (authority, false),
+    };
+
+    if !is_valid_bare_host(host) {
+        return format!("chrome://search?q={}", percent_encode_query(trimmed));
+    }
+
+    let is_local_or_ip = host.eq_ignore_ascii_case("localhost") || net::parse_ipv4(host).is_some();
+    if is_local_or_ip || has_port {
+        return format!("http://{}{}", authority, path_part);
+    }
+
+    if let Some((_, last_label)) = host.rsplit_once('.') {
+        if last_label.len() >= 2 && last_label.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return format!("https://{}{}", authority, path_part);
+        }
+    }
+
+    format!("chrome://search?q={}", percent_encode_query(trimmed))
+}
+
+fn contains_ci(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    let h = haystack.to_ascii_lowercase();
+    let n = needle.to_ascii_lowercase();
+    h.contains(n.as_str())
+}
+
+fn find_occurrences_ci(haystack: &str, needle: &str) -> Vec<(usize, usize)> {
+    let mut hits = Vec::new();
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return hits;
+    }
+    let h = haystack.to_ascii_lowercase();
+    let n = needle.to_ascii_lowercase();
+    let nlen = n.len();
+    let mut offset = 0usize;
+    while offset + nlen <= h.len() {
+        if let Some(rel) = h[offset..].find(n.as_str()) {
+            let start = offset + rel;
+            let end = start + nlen;
+            if haystack.is_char_boundary(start) && haystack.is_char_boundary(end) {
+                hits.push((start, end));
+            }
+            offset = end;
+        } else {
+            break;
+        }
+    }
+    hits
+}
+
+fn count_occurrences_ci(haystack: &str, needle: &str) -> usize {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return 0;
+    }
+    let h = haystack.to_ascii_lowercase();
+    let n = needle.to_ascii_lowercase();
+    let nlen = n.len();
+    let mut count = 0usize;
+    let mut offset = 0usize;
+    while offset + nlen <= h.len() {
+        if let Some(rel) = h[offset..].find(n.as_str()) {
+            let start = offset + rel;
+            let end = start + nlen;
+            if haystack.is_char_boundary(start) && haystack.is_char_boundary(end) {
+                count += 1;
+            }
+            offset = end;
+        } else {
+            break;
+        }
+    }
+    count
+}
+
+fn block_hidden_in_reader(block: &PageBlock) -> bool {
+    match block {
+        PageBlock::InfoBanner {
+            title, action_url, ..
+        } => {
+            let is_err = title.contains("Error")
+                || title.contains("Failed")
+                || title.contains("Not Found")
+                || title.contains("失败")
+                || title.contains("未找到");
+            let is_openfile = action_url
+                .as_deref()
+                .map_or(false, |u| u.starts_with("openfile:"));
+            !is_err && !is_openfile
+        }
+        _ => false,
+    }
+}
+
+fn count_find_matches_mode(blocks: &[PageBlock], query: &str, reader_mode: bool) -> usize {
+    if query.is_empty() {
+        return 0;
+    }
+    let mut total = 0usize;
+    for block in blocks {
+        if reader_mode && block_hidden_in_reader(block) {
+            continue;
+        }
+        match block {
+            PageBlock::Heading(_, text) | PageBlock::Paragraph(text) | PageBlock::Code(text) => {
+                total += count_occurrences_ci(text, query);
+            }
+            PageBlock::Link { text, .. } => {
+                total += count_occurrences_ci(text, query);
+            }
+            PageBlock::InfoBanner { title, body, .. } => {
+                total += count_occurrences_ci(title, query);
+                total += count_occurrences_ci(body, query);
+            }
+            PageBlock::StyledCard { title, body, .. } => {
+                if !title.is_empty() {
+                    total += count_occurrences_ci(title, query);
+                }
+                total += count_occurrences_ci(body, query);
+            }
+            PageBlock::Rule
+            | PageBlock::Image { .. }
+            | PageBlock::FormInput { .. }
+            | PageBlock::ActionButton { .. } => {}
+        }
+    }
+    total
+}
+
+fn count_find_matches(blocks: &[PageBlock], query: &str) -> usize {
+    count_find_matches_mode(blocks, query, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_line_with_find_highlights(
+    fb: &mut Framebuffer,
+    x: usize,
+    sy: usize,
+    max_w: usize,
+    line: &str,
+    fg: Color,
+    bold: bool,
+    find_query: &str,
+    active_idx: usize,
+    match_cursor: &mut usize,
+) {
+    fb.draw_str_clipped(x, sy, max_w, line, fg, None);
+    if bold {
+        fb.draw_str_clipped(x + 1, sy, max_w, line, fg, None);
+    }
+    if find_query.is_empty() {
+        return;
+    }
+    let has_non_ascii = !line.is_ascii();
+    let hi_y = sy.saturating_sub(if has_non_ascii { 2 } else { 1 });
+    let hi_h = if has_non_ascii { 13 } else { 11 };
+    for (bs, be) in find_occurrences_ci(line, find_query) {
+        let is_active = *match_cursor == active_idx;
+        *match_cursor += 1;
+        let px_off = font::text_width(&line[..bs]);
+        if px_off >= max_w {
+            continue;
+        }
+        let mw = font::text_width(&line[bs..be]).min(max_w - px_off);
+        let hi_bg = if is_active {
+            Color::rgb(251, 146, 60)
+        } else {
+            Color::rgb(253, 224, 71)
+        };
+        fb.fill_rect(x + px_off, hi_y, mw.max(2), hi_h, hi_bg);
+        fb.draw_str_clipped(
+            x + px_off,
+            sy,
+            mw,
+            &line[bs..be],
+            Color::rgb(17, 24, 39),
+            None,
+        );
+    }
+}
+
+fn compute_find_match_scroll_y(
+    blocks: &[PageBlock],
+    content_w: usize,
+    reader_mode: bool,
+    find_query: &str,
+    target_idx: usize,
+) -> Option<usize> {
+    if find_query.is_empty() {
+        return None;
+    }
+    let mut cy = 12usize;
+    if reader_mode {
+        cy += 24;
+    }
+    let p_step = if reader_mode { 19 } else { 15 };
+    let p_gap = if reader_mode { 10 } else { 5 };
+    let h1_step = if reader_mode { 22 } else { 18 };
+    let h2_step = if reader_mode { 19 } else { 16 };
+    let link_step = if reader_mode { 18 } else { 16 };
+    let mut cursor = 0usize;
+
+    for block in blocks {
+        if reader_mode && block_hidden_in_reader(block) {
+            continue;
+        }
+        match block {
+            PageBlock::Heading(level, text) => {
+                let step = if *level == 1 { h1_step } else { h2_step };
+                for line in wrap_text(text, content_w) {
+                    let hits = count_occurrences_ci(&line, find_query);
+                    if target_idx >= cursor && target_idx < cursor + hits {
+                        return Some(cy);
+                    }
+                    cursor += hits;
+                    cy += step;
+                }
+                cy += if *level == 1 { 8 } else { 4 };
+            }
+            PageBlock::Paragraph(text) => {
+                for line in wrap_text(text, content_w) {
+                    let hits = count_occurrences_ci(&line, find_query);
+                    if target_idx >= cursor && target_idx < cursor + hits {
+                        return Some(cy);
+                    }
+                    cursor += hits;
+                    cy += p_step;
+                }
+                cy += p_gap;
+            }
+            PageBlock::Link { text, href } => {
+                if href.starts_with("bookmark-rm:") {
+                    let hits = count_occurrences_ci(text, find_query);
+                    if target_idx >= cursor && target_idx < cursor + hits {
+                        return Some(cy);
+                    }
+                    cursor += hits;
+                    cy += 24;
+                } else {
+                    for line in wrap_text(text, content_w) {
+                        let hits = count_occurrences_ci(&line, find_query);
+                        if target_idx >= cursor && target_idx < cursor + hits {
+                            return Some(cy);
+                        }
+                        cursor += hits;
+                        cy += link_step;
+                    }
+                    cy += 3;
+                }
+            }
+            PageBlock::Code(text) => {
+                let code_w = content_w.saturating_sub(16);
+                let mut wrapped = Vec::new();
+                for raw_line in text.lines() {
+                    let mut parts = wrap_text(raw_line, code_w);
+                    if parts.is_empty() {
+                        parts.push(String::new());
+                    }
+                    wrapped.extend(parts);
+                }
+                if wrapped.is_empty() {
+                    wrapped.push(String::new());
+                }
+                let mut ly = cy + 6;
+                for line in &wrapped {
+                    let hits = count_occurrences_ci(line, find_query);
+                    if target_idx >= cursor && target_idx < cursor + hits {
+                        return Some(ly);
+                    }
+                    cursor += hits;
+                    ly += 14;
+                }
+                cy += wrapped.len() * 14 + 20;
+            }
+            PageBlock::Rule => cy += 12,
+            PageBlock::Image { w, h, .. } => {
+                let (_, disp_h) = fit_aspect(*w, *h, content_w.min(420), MAX_PREVIEW_H);
+                cy += disp_h + 4 + 8 + 22 + 12;
+            }
+            PageBlock::InfoBanner {
+                title,
+                body,
+                action_url,
+            } => {
+                let inner_w = content_w.saturating_sub(24);
+                let mut body_lines = Vec::new();
+                for raw_l in body.lines() {
+                    body_lines.extend(wrap_text(raw_l, inner_w));
+                }
+                let mut by = cy + 8;
+                let t_hits = count_occurrences_ci(title, find_query);
+                if target_idx >= cursor && target_idx < cursor + t_hits {
+                    return Some(by);
+                }
+                cursor += t_hits;
+                by += 18;
+                for line in &body_lines {
+                    let hits = count_occurrences_ci(line, find_query);
+                    if target_idx >= cursor && target_idx < cursor + hits {
+                        return Some(by);
+                    }
+                    cursor += hits;
+                    by += 15;
+                }
+                let box_h = 10 + 16 + body_lines.len() * 15 + if action_url.is_some() { 30 } else { 8 };
+                cy += box_h + 10;
+            }
+            PageBlock::StyledCard { title, body, .. } => {
+                let inner_w = content_w.saturating_sub(24);
+                let mut body_lines = Vec::new();
+                for raw_l in body.lines() {
+                    body_lines.extend(wrap_text(raw_l, inner_w));
+                }
+                let has_title = !title.is_empty();
+                let mut by = cy + 8;
+                if has_title {
+                    let t_hits = count_occurrences_ci(title, find_query);
+                    if target_idx >= cursor && target_idx < cursor + t_hits {
+                        return Some(by);
+                    }
+                    cursor += t_hits;
+                    by += 18;
+                }
+                for line in &body_lines {
+                    let hits = count_occurrences_ci(line, find_query);
+                    if target_idx >= cursor && target_idx < cursor + hits {
+                        return Some(by);
+                    }
+                    cursor += hits;
+                    by += 15;
+                }
+                let box_h = 12 + if has_title { 18 } else { 0 } + body_lines.len() * 15 + 6;
+                cy += box_h + 8;
+            }
+            PageBlock::FormInput { .. } => cy += 34,
+            PageBlock::ActionButton { .. } => cy += 36,
+        }
+    }
+    None
+}
+
+fn format_bytes(bytes: usize) -> String {
+    if bytes < 1024 {
+        format!("{} B", bytes)
+    } else if bytes < 1024 * 1024 {
+        format!("{} KiB ({}.{} KB)", bytes / 1024, bytes / 1000, (bytes % 1000) / 100)
+    } else {
+        let mb = bytes / (1024 * 1024);
+        let tenths = ((bytes % (1024 * 1024)) * 10) / (1024 * 1024);
+        format!("{}.{} MiB", mb, tenths)
+    }
+}
+
+fn parse_url(raw_input: &str) -> ParsedUrl {
+    let normalized = normalize_omnibox_input(raw_input);
+    let trimmed = normalized.trim();
     if trimmed.is_empty() {
         return ParsedUrl::Chrome(String::from("newtab"));
     }
     let low = trimmed.to_ascii_lowercase();
     if low.starts_with("chrome://") {
-        let rest = trimmed[9..].trim_matches('/').to_ascii_lowercase();
+        let rest_raw = trimmed[9..].trim_matches('/');
+        let rest = match rest_raw.split_once('?') {
+            Some((route, query)) => format!("{}?{}", route.to_ascii_lowercase(), query),
+            None => rest_raw.to_ascii_lowercase(),
+        };
         return ParsedUrl::Chrome(rest);
     }
     if low.starts_with("file://") {
@@ -2689,17 +3941,43 @@ fn build_version_blocks(
     ]
 }
 
-fn build_bookmarks_blocks() -> Vec<PageBlock> {
+fn build_bookmarks_blocks(user_bookmarks: &[BookmarkEntry]) -> Vec<PageBlock> {
     let mut blocks = alloc::vec![
         PageBlock::Heading(
             1,
-            String::from(i18n::tr("WMOS Chrome Bookmarks", "WMOS Chrome 书签目录")),
+            String::from(i18n::tr("WMOS Chrome Bookmarks", "WMOS Chrome 书签管理")),
         ),
-        PageBlock::Paragraph(String::from(i18n::tr(
-            "Click any bookmark below to open local 4K photos, UTF-8 guides, or HTTP web pages:",
-            "点击以下任意书签即可打开本地 4K 相片、中文指南或 HTTP 网页:"
-        ))),
+        PageBlock::Paragraph(format!(
+            "{} ({})",
+            i18n::tr(
+                "Saved user bookmarks in /home/wmos/.wmos_bookmarks",
+                "已保存的用户书签 (/home/wmos/.wmos_bookmarks)",
+            ),
+            user_bookmarks.len()
+        )),
     ];
+    if user_bookmarks.is_empty() {
+        blocks.push(PageBlock::Paragraph(String::from(i18n::tr(
+            "No saved user bookmarks yet. Click the Star button in the navigation bar to bookmark any page.",
+            "暂无用户书签，点击导航栏右侧星标按钮即可收藏当前页面。",
+        ))));
+    } else {
+        for bm in user_bookmarks {
+            blocks.push(PageBlock::Link {
+                text: format!("{}  —  {}", bm.title, bm.url),
+                href: bm.url.clone(),
+            });
+            blocks.push(PageBlock::Link {
+                text: String::from(i18n::tr("Remove Bookmark", "删除书签")),
+                href: format!("bookmark-rm:{}", bm.url),
+            });
+        }
+    }
+    blocks.push(PageBlock::Rule);
+    blocks.push(PageBlock::Heading(
+        2,
+        String::from(i18n::tr("Built-in Bookmarks", "内置快捷书签")),
+    ));
     for &(en, zh, url) in &BOOKMARKS {
         blocks.push(PageBlock::Link {
             text: format!("{}  —  {}", i18n::tr(en, zh), url),
@@ -2723,6 +4001,187 @@ fn build_bookmarks_blocks() -> Vec<PageBlock> {
         text: String::from("Local Loopback Status — http://127.0.0.1/"),
         href: String::from("http://127.0.0.1/"),
     });
+    blocks
+}
+
+fn build_downloads_blocks() -> Vec<PageBlock> {
+    let mut blocks = alloc::vec![
+        PageBlock::Heading(
+            1,
+            String::from(i18n::tr("WMOS Chrome Downloads", "WMOS Chrome 下载管理")),
+        ),
+        PageBlock::Paragraph(String::from(i18n::tr(
+            "Files stored in /home/wmos/Downloads/ (click Open to launch in TextEdit):",
+            "/home/wmos/Downloads/ 目录中的下载文件 (点击 Open 在文本编辑器中打开):",
+        ))),
+    ];
+    let files: Vec<fs::FileEntry> = fs::list()
+        .into_iter()
+        .filter(|e| {
+            e.name
+                .strip_prefix("home/wmos/Downloads/")
+                .map_or(false, |leaf| !leaf.is_empty())
+        })
+        .collect();
+    if files.is_empty() {
+        blocks.push(PageBlock::InfoBanner {
+            title: String::from(i18n::tr("No Downloads Yet", "暂无下载文件")),
+            body: String::from(i18n::tr(
+                "Downloaded files saved to /home/wmos/Downloads/ will appear here automatically.",
+                "下载到 /home/wmos/Downloads/ 的文件会自动显示在这里。",
+            )),
+            action_url: Some(String::from("chrome://newtab")),
+        });
+    } else {
+        for entry in files {
+            let leaf = entry
+                .name
+                .strip_prefix("home/wmos/Downloads/")
+                .unwrap_or(&entry.name);
+            blocks.push(PageBlock::Link {
+                text: format!(
+                    "{}  {}  ({})",
+                    i18n::tr("Open", "打开"),
+                    leaf,
+                    format_bytes(entry.size)
+                ),
+                href: format!("openfile:{}", entry.name),
+            });
+        }
+    }
+    blocks.push(PageBlock::Rule);
+    blocks.push(PageBlock::Link {
+        text: String::from(i18n::tr("Manage Bookmarks -> chrome://bookmarks", "管理书签 -> chrome://bookmarks")),
+        href: String::from("chrome://bookmarks"),
+    });
+    blocks
+}
+
+fn build_search_blocks(query: &str, user_bookmarks: &[BookmarkEntry]) -> Vec<PageBlock> {
+    let q = query.trim();
+    let heading = if q.is_empty() {
+        String::from(i18n::tr("WMOS Search", "WMOS 本地与网页搜索"))
+    } else {
+        format!("{} \"{}\"", i18n::tr("Search results for", "搜索结果:"), q)
+    };
+    let mut blocks = alloc::vec![PageBlock::Heading(1, heading)];
+
+    if q.is_empty() {
+        blocks.push(PageBlock::Paragraph(String::from(i18n::tr(
+            "Type keywords directly in the address bar (e.g. 'wmos guide') to search bookmarks, /home/wmos/Documents/, and /disk/.",
+            "直接在地址栏输入关键词 (如 wmos guide) 即可搜索书签、/home/wmos/Documents/ 与 /disk/。",
+        ))));
+        return blocks;
+    }
+
+    // 1. Matching bookmarks (built-in + persisted user bookmarks)
+    let mut bm_hits = 0usize;
+    blocks.push(PageBlock::Heading(
+        2,
+        String::from(i18n::tr("Bookmarks", "匹配书签")),
+    ));
+    for bm in user_bookmarks {
+        if contains_ci(&bm.title, q) || contains_ci(&bm.url, q) {
+            blocks.push(PageBlock::Link {
+                text: format!("{}  —  {}", bm.title, bm.url),
+                href: bm.url.clone(),
+            });
+            bm_hits += 1;
+        }
+    }
+    for &(en, zh, url) in &BOOKMARKS {
+        let label = i18n::tr(en, zh);
+        if contains_ci(en, q) || contains_ci(zh, q) || contains_ci(url, q) {
+            blocks.push(PageBlock::Link {
+                text: format!("{}  —  {}", label, url),
+                href: String::from(url),
+            });
+            bm_hits += 1;
+        }
+    }
+    if bm_hits == 0 {
+        blocks.push(PageBlock::Paragraph(String::from(i18n::tr(
+            "No matching bookmarks.",
+            "没有匹配的书签。",
+        ))));
+    }
+
+    // 2. /home/wmos/Documents/ (filename + small UTF-8 text content search)
+    let mut doc_hits = 0usize;
+    blocks.push(PageBlock::Heading(
+        2,
+        String::from(i18n::tr("Local Documents (/home/wmos/Documents/)", "本地文档 (/home/wmos/Documents/)")),
+    ));
+    for entry in fs::list() {
+        if !entry.name.starts_with("home/wmos/Documents/") {
+            continue;
+        }
+        let name_hit = contains_ci(&entry.name, q);
+        let content_hit = if !name_hit && entry.size <= 32 * 1024 && !wallpaper::is_image_path(&entry.name) {
+            fs::read_to_string(&entry.name).map_or(false, |txt| contains_ci(&txt, q))
+        } else {
+            false
+        };
+        if name_hit || content_hit {
+            let tag = if content_hit { " [content]" } else { "" };
+            blocks.push(PageBlock::Link {
+                text: format!("/{}  ({}){}", entry.name, format_bytes(entry.size), tag),
+                href: format!("file:///{}", entry.name),
+            });
+            doc_hits += 1;
+        }
+    }
+    if doc_hits == 0 {
+        blocks.push(PageBlock::Paragraph(String::from(i18n::tr(
+            "No matching files in /home/wmos/Documents/.",
+            "/home/wmos/Documents/ 中没有匹配文件。",
+        ))));
+    }
+
+    // 3. /disk/ files (filename/path metadata match)
+    let mut disk_hits = 0usize;
+    blocks.push(PageBlock::Heading(
+        2,
+        String::from(i18n::tr("Disk Storage (/disk/)", "持久化磁盘 (/disk/)")),
+    ));
+    for entry in fs::list_disk() {
+        if contains_ci(&entry.name, q) {
+            blocks.push(PageBlock::Link {
+                text: format!("/{}  ({})", entry.name, format_bytes(entry.size)),
+                href: format!("file:///{}", entry.name),
+            });
+            disk_hits += 1;
+            if disk_hits >= 20 {
+                break;
+            }
+        }
+    }
+    if disk_hits == 0 {
+        blocks.push(PageBlock::Paragraph(String::from(i18n::tr(
+            "No matching files on /disk/.",
+            "/disk/ 中没有匹配文件。",
+        ))));
+    }
+
+    // 4. Direct HTTPS Web Search Engines
+    let enc = percent_encode_query(q);
+    blocks.push(PageBlock::Rule);
+    blocks.push(PageBlock::Heading(
+        2,
+        String::from(i18n::tr("Web Search Engines (HTTPS)", "网页搜索引擎 (HTTPS)")),
+    ));
+    let engines: [(&str, String); 4] = [
+        ("DuckDuckGo", format!("https://duckduckgo.com/?q={}", enc)),
+        ("Bing", format!("https://www.bing.com/search?q={}", enc)),
+        ("Google", format!("https://www.google.com/search?q={}", enc)),
+        ("Baidu", format!("https://www.baidu.com/s?wd={}", enc)),
+    ];
+    for (name, url) in engines {
+        blocks.push(PageBlock::Link {
+            text: format!("{}  —  {}", name, url),
+            href: url,
+        });
+    }
     blocks
 }
 
@@ -4123,7 +5582,7 @@ fn resolve_href(href: &str, base: Option<&str>) -> String {
 }
 
 // ============================================================================
-// WMOS v51.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
+// WMOS v52.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
 // ============================================================================
 
 /// Main-axis orientation for CSS3 Flexbox layout (`layout_flex`).
@@ -4771,4 +6230,136 @@ pub fn web_engine_v5_selftest() -> bool {
     }
 
     true
+}
+
+/// Runs deterministic daily-driver Browser upgrade self-tests (Smart Omnibox, Find, Bookmarks, Downloads).
+#[allow(dead_code)]
+pub fn browser_upgrade_selftest() -> bool {
+    // 1. Smart Omnibox URL normalization
+    let omnibox_ok = normalize_omnibox_input("example.com") == "https://example.com/"
+        && normalize_omnibox_input("baidu.com") == "https://baidu.com/"
+        && normalize_omnibox_input("10.0.2.2:18080") == "http://10.0.2.2:18080/"
+        && normalize_omnibox_input("localhost") == "http://localhost/"
+        && normalize_omnibox_input("127.0.0.1:8080/status") == "http://127.0.0.1:8080/status"
+        && normalize_omnibox_input("hello world") == "chrome://search?q=hello%20world";
+
+    // 2. In-page find match counting on sample PageBlocks
+    let sample_blocks = alloc::vec![
+        PageBlock::Heading(1, String::from("WMOS Browser Guide")),
+        PageBlock::Paragraph(String::from("Welcome to wmos Chrome daily driver on WMOS.")),
+        PageBlock::Code(String::from("let os = \"wmos\";")),
+        PageBlock::InfoBanner {
+            title: String::from("TLS 1.3 Verified"),
+            body: String::from("wmos tls banner"),
+            action_url: None,
+        },
+    ];
+    let find_ok = count_find_matches(&sample_blocks, "WMOS") == 5
+        && count_find_matches_mode(&sample_blocks, "WMOS", true) == 4
+        && count_find_matches(&sample_blocks, "missing-token") == 0
+        && count_find_matches(&sample_blocks, "") == 0;
+
+    // 3. Bookmark serialization/deserialization + clean persistence round-trip
+    let sample_bms = alloc::vec![
+        BookmarkEntry {
+            title: String::from("Example\tHome"),
+            url: String::from("https://example.com/"),
+        },
+        BookmarkEntry {
+            title: String::from("Test Web"),
+            url: String::from("http://10.0.2.2:18080/welcome.html"),
+        },
+    ];
+    let serialized = serialize_bookmarks(&sample_bms);
+    let parsed_mem = parse_bookmarks(&serialized);
+    let mut bookmarks_ok = parsed_mem.len() == 2
+        && parsed_mem[0].title == "Example Home"
+        && parsed_mem[0].url == "https://example.com/"
+        && parsed_mem[1].url == "http://10.0.2.2:18080/welcome.html";
+
+    let prev_bm = fs::read(USER_BOOKMARKS_PATH);
+    if save_user_bookmarks(&parsed_mem).is_ok() {
+        let loaded = load_user_bookmarks();
+        if loaded != parsed_mem {
+            bookmarks_ok = false;
+        }
+    } else {
+        bookmarks_ok = false;
+    }
+
+    // 4. chrome://bookmarks + chrome://downloads + chrome://search page generation
+    let bm_blocks = build_bookmarks_blocks(&parsed_mem);
+    let dl_blocks = build_downloads_blocks();
+    let search_blocks = build_search_blocks("guide", &parsed_mem);
+    let has_bm_rm = bm_blocks.iter().any(|b| {
+        matches!(b, PageBlock::Link { href, .. } if href.starts_with("bookmark-rm:"))
+    });
+    let has_dl_heading = dl_blocks.iter().any(|b| {
+        matches!(b, PageBlock::Heading(1, t) if t.contains("Downloads") || t.contains("下载"))
+    });
+    let has_search_https = search_blocks.iter().any(|b| {
+        matches!(b, PageBlock::Link { href, .. } if href.starts_with("https://duckduckgo.com/?q="))
+    });
+    let downloads_ok = !bm_blocks.is_empty() && has_bm_rm && has_dl_heading && has_search_https;
+
+    // 5. Routine keyboard shortcuts (Ctrl+T, Ctrl+W, Ctrl+L, Ctrl+F, Ctrl+D, scroll keys)
+    let mut app = BrowserApp::new();
+    let t_ok = app.handle_key(KeyEvent::Ctrl(b't')) && app.tabs.len() == 2;
+    let w_ok = app.handle_key(KeyEvent::Ctrl(b'w')) && app.tabs.len() == 1;
+    let l_ok = app.handle_key(KeyEvent::Ctrl(b'l')) && app.omnibox_focused && app.omnibox_selected;
+    let f_open_ok = app.handle_key(KeyEvent::Ctrl(b'f')) && app.find_open && app.find_focused;
+    let f_close_ok = app.handle_key(KeyEvent::Escape) && !app.find_open;
+    let bm_url = String::from(app.active_url());
+    let was_bm = app.is_bookmarked(&bm_url);
+    let d_add_ok = app.handle_key(KeyEvent::Ctrl(b'd')) && app.is_bookmarked(&bm_url) != was_bm;
+    let d_del_ok = app.handle_key(KeyEvent::Ctrl(b'd')) && app.is_bookmarked(&bm_url) == was_bm;
+    app.omnibox_focused = false;
+    app.focused_input_block = None;
+    if let Some(tab) = app.tabs.get_mut(app.active_tab) {
+        tab.scroll_y = 0;
+        tab.content_h = 800;
+        tab.viewport_h = 200;
+    }
+    let down_ok = app.handle_key(KeyEvent::Down) && app.tabs[app.active_tab].scroll_y == 54;
+    let up_ok = app.handle_key(KeyEvent::Up) && app.tabs[app.active_tab].scroll_y == 0;
+    let end_ok = app.handle_key(KeyEvent::End) && app.tabs[app.active_tab].scroll_y == 600;
+    let home_ok = app.handle_key(KeyEvent::Home) && app.tabs[app.active_tab].scroll_y == 0;
+    let shortcuts_ok = t_ok
+        && w_ok
+        && l_ok
+        && f_open_ok
+        && f_close_ok
+        && d_add_ok
+        && d_del_ok
+        && down_ok
+        && up_ok
+        && end_ok
+        && home_ok;
+
+    // Restore original bookmark file state so selftest leaves zero dirty files.
+    match prev_bm {
+        Some(orig) => {
+            let _ = fs::write(USER_BOOKMARKS_PATH, &orig);
+        }
+        None => {
+            let _ = fs::remove(USER_BOOKMARKS_PATH);
+        }
+    }
+
+    let ok = omnibox_ok && find_ok && bookmarks_ok && downloads_ok && shortcuts_ok;
+    if ok {
+        crate::serial_println!(
+            "[wmos] browser_v56 selftest ok omnibox=ok find=ok bookmarks=ok downloads=ok"
+        );
+    } else {
+        crate::serial_println!(
+            "[wmos] browser_v56 selftest fail omnibox={} find={} bookmarks={} downloads={} shortcuts={}",
+            omnibox_ok,
+            find_ok,
+            bookmarks_ok,
+            downloads_ok,
+            shortcuts_ok
+        );
+    }
+    ok
 }

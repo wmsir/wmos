@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 use crate::arch::pit;
 use crate::drivers::audio;
 use crate::drivers::keyboard::KeyEvent;
+use crate::fs;
 use crate::gfx::codec;
 use crate::gfx::color::{self, Color, ThemePalette};
 use crate::gfx::fb::Framebuffer;
@@ -22,6 +23,51 @@ use crate::serial_println;
 const SIDEBAR_W: usize = 202;
 const TOP_HUD_H: usize = 30;
 const CTRL_BAR_H: usize = 54;
+const SPEED_STEPS_Q2: [u8; 4] = [2, 4, 6, 8]; // 0.5x, 1.0x, 1.5x, 2.0x
+const MAX_SRT_BYTES: usize = 262_144;
+const MAX_SRT_CUES: usize = 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlaybackMode {
+    Off,
+    RepeatAll,
+    RepeatOne,
+    Shuffle,
+}
+
+impl PlaybackMode {
+    #[inline]
+    const fn next(self) -> Self {
+        match self {
+            Self::Off => Self::RepeatAll,
+            Self::RepeatAll => Self::RepeatOne,
+            Self::RepeatOne => Self::Shuffle,
+            Self::Shuffle => Self::Off,
+        }
+    }
+
+    #[inline]
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::RepeatAll => "R:All",
+            Self::RepeatOne => "R:1",
+            Self::Shuffle => "Shuf",
+        }
+    }
+
+    #[inline]
+    const fn is_stream_loop(self) -> bool {
+        matches!(self, Self::RepeatOne)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SubtitleCue {
+    start_ms: u32,
+    end_ms: u32,
+    text: String,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LibraryFilter {
@@ -41,11 +87,15 @@ enum ClickTarget {
     PrevItem,
     NextItem,
     TogglePlay,
-    ToggleLoop,
+    CycleMode,
+    CycleSpeed,
+    ToggleCc,
     ToggleSlideshow,
     RotatePhoto,
     SetWallpaper,
     ToggleMute,
+    VolumeStep(i16),
+    VolumeBar(usize, usize), // (bar_x, bar_w)
     ReplayAudio,
     InstallPlugin(&'static str),
     ScrubBar(usize, usize), // (bar_x, bar_w)
@@ -98,10 +148,16 @@ pub struct MediaPlayerApp {
     window_end_ms: u32,
     stream_chunk: usize,
     playing: bool,
-    looping: bool,
+    playback_mode: PlaybackMode,
+    speed_q2: u8, // 2=0.5x, 4=1.0x, 6=1.5x, 8=2.0x
+    shuffle_seed: u64,
+    volume_pct: u8, // 0..=100
+    cc_enabled: bool,
+    subtitles: Vec<SubtitleCue>,
+    subtitle_path: String,
+    eq_phase: u32,
     slideshow: bool,
     rotation_q: u8, // 0, 1 (90°), 2 (180°), 3 (270°)
-    kbd_focused: bool,
     last_frame_tick: u64,
     status_msg: String,
     clicks: Vec<ClickRegion>,
@@ -125,18 +181,20 @@ impl MediaPlayerApp {
             window_end_ms: 0,
             stream_chunk: 0,
             playing: true,
-            looping: true,
+            playback_mode: PlaybackMode::RepeatAll,
+            speed_q2: 4,
+            shuffle_seed: pit::ticks() ^ 0x9E37_79B9_7F4A_7C15,
+            volume_pct: 85,
+            cc_enabled: true,
+            subtitles: Vec::new(),
+            subtitle_path: String::new(),
+            eq_phase: 0,
             slideshow: false,
             rotation_q: 0,
-            kbd_focused: false,
             last_frame_tick: 0,
             status_msg: String::new(),
             clicks: Vec::new(),
         }
-    }
-
-    pub fn set_kbd_focused(&mut self, focused: bool) {
-        self.kbd_focused = focused;
     }
 
     pub fn set_gallery_mode(&mut self, on: bool) {
@@ -146,10 +204,6 @@ impl MediaPlayerApp {
             self.filter = LibraryFilter::Photo;
         }
         serial_println!("[wmos] player gallery open={}", self.gallery_mode);
-    }
-
-    pub fn wants_keyboard(&self) -> bool {
-        self.kbd_focused
     }
 
     pub fn now_playing(&self) -> NowPlayingInfo {
@@ -282,6 +336,7 @@ impl MediaPlayerApp {
                 if let Some(a) = aud {
                     let _ = media::play_audio_track(a);
                 }
+                self.load_subtitles_for_video(&probe.path);
                 let span_ms: u32 = frames.iter().map(|f| f.delay_ms.max(30)).sum();
                 self.window_start_ms = 0;
                 self.window_end_ms = span_ms.min(probe.duration_ms.max(span_ms));
@@ -295,13 +350,14 @@ impl MediaPlayerApp {
                     probe.container, probe.codec, probe.width, probe.height, probe.fps, frames.len()
                 );
                 serial_println!(
-                    "[wmos] player open video path={} codec={} frames={}",
-                    probe.path, probe.codec, frames.len()
+                    "[wmos] player open video path={} codec={} frames={} srt_cues={}",
+                    probe.path, probe.codec, frames.len(), self.subtitles.len()
                 );
                 msg
             }
             DecodedMedia::Photo { probe, .. } => {
                 audio::stream_stop();
+                self.clear_subtitles();
                 self.playing = false;
                 self.frame_idx = 0;
                 self.rotation_q = 0;
@@ -314,9 +370,11 @@ impl MediaPlayerApp {
                 msg
             }
             DecodedMedia::Audio { probe, audio: aud } => {
-                let _ = media::start_audio_stream(aud, self.looping);
+                self.clear_subtitles();
+                let _ = media::start_audio_stream(aud, self.playback_mode.is_stream_loop());
                 self.playing = true;
                 self.frame_idx = 0;
+                self.eq_phase = 0;
                 self.last_frame_tick = pit::ticks();
                 let disp_title = if !aud.meta.title.is_empty() {
                     aud.meta.title.as_str()
@@ -381,6 +439,9 @@ impl MediaPlayerApp {
                 if let Some(ref a) = aud {
                     let _ = media::play_audio_track(a);
                 }
+                if self.selected_path != probe.path || self.subtitle_path.is_empty() {
+                    self.load_subtitles_for_video(&probe.path);
+                }
                 self.window_start_ms = start_ms;
                 self.window_end_ms = end_ms;
                 self.stream_chunk = chunk_idx;
@@ -431,6 +492,8 @@ impl MediaPlayerApp {
     pub fn tick(&mut self, now_ticks: u64) -> bool {
         let mut advance_req: Option<(String, u32, usize)> = None;
         let mut prefetch_req: Option<(String, u32, usize)> = None;
+        let mut video_step_shuffle: Option<bool> = None;
+        let mut audio_finished = false;
         let has_prefetch = self.prefetched_window.is_some();
         let repainted = {
             let Some(ref media_item) = self.active else {
@@ -441,11 +504,12 @@ impl MediaPlayerApp {
                     if !self.playing || frames.len() <= 1 {
                         false
                     } else {
-                        let delay_ms = frames
+                        let base_delay_ms = frames
                             .get(self.frame_idx)
                             .map_or(83, |f| f.delay_ms)
                             .clamp(30, 1500);
-                        let delay_ticks = ((delay_ms as u64 * pit::HZ) / 1000).max(3);
+                        let delay_ms = scaled_delay_ms(base_delay_ms, self.speed_q2);
+                        let delay_ticks = ((delay_ms as u64 * pit::HZ) / 1000).max(1);
                         if now_ticks.wrapping_sub(self.last_frame_tick) >= delay_ticks {
                             self.last_frame_tick = now_ticks;
                             if self.frame_idx + 1 < frames.len() {
@@ -469,14 +533,25 @@ impl MediaPlayerApp {
                                     self.window_end_ms,
                                     self.stream_chunk.saturating_add(1),
                                 ));
-                            } else if self.looping {
-                                if self.window_start_ms > 0 && codec::has_universal_video() {
-                                    advance_req = Some((probe.path.clone(), 0, 0));
-                                } else {
-                                    self.frame_idx = 0;
-                                }
                             } else {
-                                self.playing = false;
+                                match self.playback_mode {
+                                    PlaybackMode::RepeatOne => {
+                                        if self.window_start_ms > 0 && codec::has_universal_video() {
+                                            advance_req = Some((probe.path.clone(), 0, 0));
+                                        } else {
+                                            self.frame_idx = 0;
+                                        }
+                                    }
+                                    PlaybackMode::RepeatAll => {
+                                        video_step_shuffle = Some(false);
+                                    }
+                                    PlaybackMode::Shuffle => {
+                                        video_step_shuffle = Some(true);
+                                    }
+                                    PlaybackMode::Off => {
+                                        self.playing = false;
+                                    }
+                                }
                             }
                             true
                         } else {
@@ -489,21 +564,26 @@ impl MediaPlayerApp {
                         false
                     } else {
                         let st = audio::stream_poll(now_ticks);
+                        let eq_interval = ((10u64 * 4) / (self.speed_q2.max(2) as u64)).max(3);
                         if st.active {
-                            if st.finished && !self.looping {
-                                self.step_audio_playlist(1);
+                            if st.finished && !self.playback_mode.is_stream_loop() {
+                                audio_finished = true;
                                 true
-                            } else if now_ticks.wrapping_sub(self.last_frame_tick) >= 10 {
+                            } else if now_ticks.wrapping_sub(self.last_frame_tick) >= eq_interval {
                                 self.last_frame_tick = now_ticks;
                                 let dur = st.duration_ms.max(1) as usize;
                                 self.frame_idx = ((st.pos_ms as usize * 48) / dur).min(47);
+                                self.eq_phase = self.eq_phase.wrapping_add(1);
                                 true
                             } else {
                                 false
                             }
-                        } else if now_ticks.wrapping_sub(self.last_frame_tick) >= 12 {
+                        } else if now_ticks.wrapping_sub(self.last_frame_tick)
+                            >= eq_interval.saturating_add(2)
+                        {
                             self.last_frame_tick = now_ticks;
                             self.frame_idx = (self.frame_idx + 1) % 48;
+                            self.eq_phase = self.eq_phase.wrapping_add(1);
                             true
                         } else {
                             false
@@ -523,6 +603,14 @@ impl MediaPlayerApp {
                 }
             }
         };
+        if audio_finished {
+            self.step_audio_playlist(1);
+            return true;
+        }
+        if let Some(use_shuffle) = video_step_shuffle {
+            self.step_video_or_loop(use_shuffle);
+            return true;
+        }
         if let Some((path, next_ms, next_chunk)) = prefetch_req {
             if let Ok(decoded) = media::decode_path_ex(&path, 16, next_ms) {
                 let fcnt = match &decoded {
@@ -543,15 +631,115 @@ impl MediaPlayerApp {
         }
         if let Some((path, next_ms, next_chunk)) = advance_req {
             if self.load_video_window(&path, next_ms, next_chunk).is_err() {
-                if self.looping {
-                    self.frame_idx = 0;
-                } else {
+                if self.playback_mode == PlaybackMode::Off {
                     self.playing = false;
+                } else {
+                    self.frame_idx = 0;
                 }
             }
             return true;
         }
         repainted
+    }
+
+    fn clear_subtitles(&mut self) {
+        self.subtitles.clear();
+        self.subtitle_path.clear();
+    }
+
+    fn load_subtitles_for_video(&mut self, video_path: &str) {
+        self.clear_subtitles();
+        let Some(srt_path) = srt_sidecar_path(video_path) else {
+            return;
+        };
+        let Some(sz) = fs::file_size(&srt_path) else {
+            return;
+        };
+        if sz == 0 || sz > MAX_SRT_BYTES {
+            return;
+        }
+        let Some(raw) = fs::read(&srt_path) else {
+            return;
+        };
+        let text = match String::from_utf8(raw) {
+            Ok(s) => s,
+            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+        };
+        let cues = parse_srt(&text);
+        if !cues.is_empty() {
+            serial_println!(
+                "[wmos] player srt loaded path={} cues={}",
+                srt_path,
+                cues.len()
+            );
+            self.subtitles = cues;
+            self.subtitle_path = srt_path;
+        }
+    }
+
+    fn set_volume_pct(&mut self, vol: u8) -> u8 {
+        let clamped = vol.min(100);
+        self.volume_pct = clamped;
+        audio::set_volume(clamped);
+        if clamped == 0 {
+            audio::set_muted(true);
+        } else if audio::mixer_state().1 {
+            audio::set_muted(false);
+        }
+        self.status_msg = format!("Vol {}%", clamped);
+        clamped
+    }
+
+    fn adjust_volume(&mut self, delta: i16) -> u8 {
+        let next = clamp_volume_step(self.volume_pct, delta);
+        self.set_volume_pct(next)
+    }
+
+    fn current_video_pos_ms(&self, probe_duration_ms: u32, frame_count: usize) -> (u32, u32) {
+        let total = frame_count.max(1);
+        let win_span = self.window_end_ms.saturating_sub(self.window_start_ms).max(1);
+        let total_dur = probe_duration_ms.max(win_span);
+        let cur_ms = self
+            .window_start_ms
+            .saturating_add(
+                ((win_span as u64 * (self.frame_idx + 1) as u64) / total as u64) as u32,
+            )
+            .min(total_dur);
+        (cur_ms, total_dur)
+    }
+
+    fn step_video_or_loop(&mut self, use_shuffle: bool) {
+        let vid_idxs: Vec<usize> = self
+            .library
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.kind == MediaKind::Video)
+            .map(|(i, _)| i)
+            .collect();
+        if vid_idxs.len() <= 1 {
+            if self.window_start_ms > 0 && codec::has_universal_video() && !self.selected_path.is_empty() {
+                let path = self.selected_path.clone();
+                if self.load_video_window(&path, 0, 0).is_err() {
+                    self.frame_idx = 0;
+                }
+            } else {
+                self.frame_idx = 0;
+            }
+            return;
+        }
+        let cur = vid_idxs
+            .iter()
+            .position(|&i| self.library[i].path == self.selected_path)
+            .unwrap_or(0);
+        let next = if use_shuffle {
+            pick_shuffle_index(cur, vid_idxs.len(), &mut self.shuffle_seed)
+        } else {
+            (cur + 1) % vid_idxs.len()
+        };
+        let target = self.library[vid_idxs[next]].path.clone();
+        if self.open_path(&target).is_err() {
+            self.frame_idx = 0;
+        }
     }
 
     pub fn scroll_by(&mut self, delta: i32) -> bool {
@@ -585,7 +773,7 @@ impl MediaPlayerApp {
             .filter(|(_, e)| e.kind == MediaKind::Audio)
             .map(|(i, _)| i)
             .collect();
-        if aud_idxs.len() <= 1 {
+        if aud_idxs.is_empty() {
             self.playing = false;
             return;
         }
@@ -593,7 +781,24 @@ impl MediaPlayerApp {
             .iter()
             .position(|&i| self.library[i].path == self.selected_path)
             .unwrap_or(0);
-        let next = if delta >= 0 {
+        if self.playback_mode == PlaybackMode::Off && delta > 0 && cur + 1 >= aud_idxs.len() {
+            self.playing = false;
+            return;
+        }
+        if aud_idxs.len() == 1 || self.playback_mode == PlaybackMode::RepeatOne {
+            if matches!(self.playback_mode, PlaybackMode::RepeatAll | PlaybackMode::RepeatOne | PlaybackMode::Shuffle) {
+                let _ = audio::stream_seek_ms(0, pit::ticks());
+                audio::stream_resume(pit::ticks());
+                self.frame_idx = 0;
+                self.playing = true;
+            } else {
+                self.playing = false;
+            }
+            return;
+        }
+        let next = if self.playback_mode == PlaybackMode::Shuffle && delta > 0 {
+            pick_shuffle_index(cur, aud_idxs.len(), &mut self.shuffle_seed)
+        } else if delta >= 0 {
             (cur + delta as usize) % aud_idxs.len()
         } else {
             (cur + aud_idxs.len() - (delta.unsigned_abs() % aud_idxs.len())) % aud_idxs.len()
@@ -613,15 +818,103 @@ impl MediaPlayerApp {
             .iter()
             .position(|&i| self.library[i].path == self.selected_path)
             .unwrap_or(0);
-        let next_pos = if delta >= 0 {
-            (cur_pos + delta as usize) % idxs.len()
-        } else {
-            (cur_pos + idxs.len() - (delta.unsigned_abs() % idxs.len())) % idxs.len()
-        };
+        let next_pos = next_playlist_index(
+            cur_pos,
+            idxs.len(),
+            delta,
+            self.playback_mode,
+            &mut self.shuffle_seed,
+        );
         let target = self.library[idxs[next_pos]].path.clone();
         if let Err(e) = self.open_path(&target) {
             self.status_msg = e;
         }
+    }
+
+    fn seek_relative_ms(&mut self, delta_ms: i32) -> bool {
+        let mut video_seek_req: Option<(String, u32)> = None;
+        let handled = match &self.active {
+            Some(DecodedMedia::Audio { probe, .. }) => {
+                let st = audio::stream_status();
+                let (cur_ms, dur_ms) = if st.active && st.duration_ms > 0 {
+                    (st.pos_ms, st.duration_ms)
+                } else {
+                    let dur = probe.duration_ms.max(1);
+                    let pos = ((dur as u64 * (self.frame_idx + 1) as u64) / 48) as u32;
+                    (pos, dur)
+                };
+                let target_ms = seek_clamp_ms(cur_ms, dur_ms, delta_ms);
+                let after = audio::stream_seek_ms(target_ms, pit::ticks());
+                let (eff_pos, eff_dur) = if after.active && after.duration_ms > 0 {
+                    (after.pos_ms, after.duration_ms)
+                } else {
+                    (target_ms, dur_ms)
+                };
+                self.frame_idx = ((eff_pos as usize * 48) / eff_dur.max(1) as usize).min(47);
+                self.eq_phase = self.eq_phase.wrapping_add(1);
+                self.status_msg = format!(
+                    "Seek {:02}:{:02}/{:02}:{:02}",
+                    (eff_pos / 1000) / 60,
+                    (eff_pos / 1000) % 60,
+                    (eff_dur / 1000) / 60,
+                    (eff_dur / 1000) % 60
+                );
+                true
+            }
+            Some(DecodedMedia::Video { probe, frames, .. }) => {
+                if frames.is_empty() {
+                    false
+                } else if !self.playing {
+                    if delta_ms < 0 {
+                        self.frame_idx = if self.frame_idx == 0 {
+                            frames.len() - 1
+                        } else {
+                            self.frame_idx - 1
+                        };
+                    } else {
+                        self.frame_idx = (self.frame_idx + 1) % frames.len();
+                    }
+                    true
+                } else {
+                    let (cur_ms, total_dur) = self.current_video_pos_ms(probe.duration_ms, frames.len());
+                    let target_ms = seek_clamp_ms(cur_ms, total_dur, delta_ms);
+                    if codec::has_universal_video()
+                        && (target_ms < self.window_start_ms || target_ms >= self.window_end_ms)
+                    {
+                        video_seek_req = Some((probe.path.clone(), target_ms));
+                    } else {
+                        let win_span = self.window_end_ms.saturating_sub(self.window_start_ms).max(1);
+                        let local_ms = target_ms.saturating_sub(self.window_start_ms).min(win_span);
+                        let mapped = ((local_ms as usize * frames.len()) / win_span as usize)
+                            .min(frames.len() - 1);
+                        // Ensure short clips (<5s) visibly step backward/forward on Arrow keys.
+                        self.frame_idx = if mapped == self.frame_idx && frames.len() > 1 {
+                            if delta_ms < 0 {
+                                self.frame_idx.saturating_sub(1)
+                            } else {
+                                (self.frame_idx + 1).min(frames.len() - 1)
+                            }
+                        } else {
+                            mapped
+                        };
+                        self.last_frame_tick = pit::ticks();
+                    }
+                    self.status_msg = format!(
+                        "Seek {:02}:{:02}/{:02}:{:02}",
+                        (target_ms / 1000) / 60,
+                        (target_ms / 1000) % 60,
+                        (total_dur / 1000) / 60,
+                        (total_dur / 1000) % 60
+                    );
+                    true
+                }
+            }
+            _ => false,
+        };
+        if let Some((path, target_ms)) = video_seek_req {
+            let _ = self.load_video_window(&path, target_ms, self.stream_chunk.saturating_add(1));
+        }
+        handled
     }
 
     pub fn handle_key(&mut self, ev: KeyEvent) -> (bool, PlayerAction) {
@@ -639,32 +932,52 @@ impl MediaPlayerApp {
                 (true, PlayerAction::None)
             }
             KeyEvent::Left => {
-                if let Some(DecodedMedia::Video { frames, .. }) = &self.active {
-                    if !self.playing && !frames.is_empty() {
-                        self.frame_idx = if self.frame_idx == 0 {
-                            frames.len() - 1
-                        } else {
-                            self.frame_idx - 1
-                        };
-                        return (true, PlayerAction::None);
-                    }
+                if !self.seek_relative_ms(-5_000) {
+                    self.step_library(-1);
                 }
-                self.step_library(-1);
                 (true, PlayerAction::None)
             }
             KeyEvent::Right => {
-                if let Some(DecodedMedia::Video { frames, .. }) = &self.active {
-                    if !self.playing && !frames.is_empty() {
-                        self.frame_idx = (self.frame_idx + 1) % frames.len();
-                        return (true, PlayerAction::None);
-                    }
+                if !self.seek_relative_ms(5_000) {
+                    self.step_library(1);
                 }
+                (true, PlayerAction::None)
+            }
+            KeyEvent::Up => {
+                self.adjust_volume(10);
+                (true, PlayerAction::None)
+            }
+            KeyEvent::Down => {
+                self.adjust_volume(-10);
+                (true, PlayerAction::None)
+            }
+            KeyEvent::Char(b'[') => {
+                self.speed_q2 = step_speed_q2(self.speed_q2, -1);
+                self.status_msg = format!("Speed {}", speed_label(self.speed_q2));
+                (true, PlayerAction::None)
+            }
+            KeyEvent::Char(b']') => {
+                self.speed_q2 = step_speed_q2(self.speed_q2, 1);
+                self.status_msg = format!("Speed {}", speed_label(self.speed_q2));
+                (true, PlayerAction::None)
+            }
+            KeyEvent::Char(b'n') | KeyEvent::Char(b'N') => {
                 self.step_library(1);
                 (true, PlayerAction::None)
             }
+            KeyEvent::Char(b'p') | KeyEvent::Char(b'P') => {
+                self.step_library(-1);
+                (true, PlayerAction::None)
+            }
+            KeyEvent::Char(b'c') | KeyEvent::Char(b'C') => {
+                self.cc_enabled = !self.cc_enabled;
+                self.status_msg = String::from(if self.cc_enabled { "CC On" } else { "CC Off" });
+                (true, PlayerAction::None)
+            }
             KeyEvent::Char(b'l') | KeyEvent::Char(b'L') => {
-                self.looping = !self.looping;
-                audio::stream_set_loop(self.looping);
+                self.playback_mode = self.playback_mode.next();
+                audio::stream_set_loop(self.playback_mode.is_stream_loop());
+                self.status_msg = format!("Mode {}", self.playback_mode.label());
                 (true, PlayerAction::None)
             }
             KeyEvent::Char(b'r') | KeyEvent::Char(b'R') => {
@@ -768,9 +1081,20 @@ impl MediaPlayerApp {
                 }
                 (true, PlayerAction::None)
             }
-            ClickTarget::ToggleLoop => {
-                self.looping = !self.looping;
-                audio::stream_set_loop(self.looping);
+            ClickTarget::CycleMode => {
+                self.playback_mode = self.playback_mode.next();
+                audio::stream_set_loop(self.playback_mode.is_stream_loop());
+                self.status_msg = format!("Mode {}", self.playback_mode.label());
+                (true, PlayerAction::None)
+            }
+            ClickTarget::CycleSpeed => {
+                self.speed_q2 = next_speed_q2(self.speed_q2);
+                self.status_msg = format!("Speed {}", speed_label(self.speed_q2));
+                (true, PlayerAction::None)
+            }
+            ClickTarget::ToggleCc => {
+                self.cc_enabled = !self.cc_enabled;
+                self.status_msg = String::from(if self.cc_enabled { "CC On" } else { "CC Off" });
                 (true, PlayerAction::None)
             }
             ClickTarget::ToggleSlideshow => {
@@ -793,15 +1117,34 @@ impl MediaPlayerApp {
                 audio::set_muted(!muted);
                 (true, PlayerAction::None)
             }
+            ClickTarget::VolumeStep(delta) => {
+                self.adjust_volume(delta);
+                (true, PlayerAction::None)
+            }
+            ClickTarget::VolumeBar(bx, bw) => {
+                if bw > 0 {
+                    let rel = mx.saturating_sub(bx).min(bw);
+                    let pct = ((rel * 100) / bw).min(100) as u8;
+                    self.set_volume_pct(pct);
+                    (true, PlayerAction::None)
+                } else {
+                    (false, PlayerAction::None)
+                }
+            }
             ClickTarget::ReplayAudio => {
                 let played = match &self.active {
-                    Some(DecodedMedia::Audio { audio: a, .. }) => media::start_audio_stream(a, self.looping).is_ok(),
-                    Some(DecodedMedia::Video { audio: Some(a), .. }) => media::play_audio_track(a).is_ok(),
+                    Some(DecodedMedia::Audio { audio: a, .. }) => {
+                        media::start_audio_stream(a, self.playback_mode.is_stream_loop()).is_ok()
+                    }
+                    Some(DecodedMedia::Video { audio: Some(a), .. }) => {
+                        media::play_audio_track(a).is_ok()
+                    }
                     _ => audio::play_pcm(523, true).is_ok(),
                 };
                 if played {
                     self.playing = true;
                     self.frame_idx = 0;
+                    self.eq_phase = 0;
                     self.last_frame_tick = pit::ticks();
                 }
                 self.status_msg = String::from(if played {
@@ -864,8 +1207,13 @@ impl MediaPlayerApp {
                     } else if let Some(DecodedMedia::Audio { probe, .. }) = &self.active {
                         let target_ms = ((rel as u64 * probe.duration_ms as u64) / bw as u64) as u32;
                         let st = audio::stream_seek_ms(target_ms, pit::ticks());
-                        let dur = st.duration_ms.max(1) as usize;
-                        self.frame_idx = ((st.pos_ms as usize * 48) / dur).min(47);
+                        let (eff_pos, eff_dur) = if st.active && st.duration_ms > 0 {
+                            (st.pos_ms, st.duration_ms)
+                        } else {
+                            (target_ms, probe.duration_ms.max(1))
+                        };
+                        self.frame_idx = ((eff_pos as usize * 48) / eff_dur.max(1) as usize).min(47);
+                        self.eq_phase = self.eq_phase.wrapping_add(1);
                         return (true, PlayerAction::None);
                     }
                     if let Some((path, target_ms)) = seek_req {
@@ -1058,6 +1406,7 @@ impl MediaPlayerApp {
         hx += gal_w + 8;
 
         let is_photo = matches!(self.active, Some(DecodedMedia::Photo { .. }));
+        let is_video = matches!(self.active, Some(DecodedMedia::Video { .. }));
         let mut right_edge = stage_x + stage_w - 8;
 
         // Right-side AirDrop 1-click LAN Share button
@@ -1105,6 +1454,31 @@ impl MediaPlayerApp {
             });
         }
         right_edge = right_edge.saturating_sub(6);
+
+        if is_video {
+            let cc_lbl = if !self.subtitles.is_empty() { "CC*" } else { "CC" };
+            let cc_w = (font::text_width(cc_lbl) + 12).max(34);
+            right_edge = right_edge.saturating_sub(cc_w);
+            let cc_bg = if self.cc_enabled {
+                if !self.subtitles.is_empty() {
+                    Color::rgb(26, 138, 224)
+                } else {
+                    Color::rgb(52, 82, 132)
+                }
+            } else {
+                Color::rgb(42, 48, 64)
+            };
+            fb.fill_rounded_rect(right_edge, oy + 5, cc_w, 20, 5, cc_bg);
+            fb.draw_str_centered(right_edge, oy + 10, cc_w, cc_lbl, color::WHITE, None);
+            self.clicks.push(ClickRegion {
+                x: right_edge,
+                y: oy + 5,
+                w: cc_w,
+                h: 20,
+                target: ClickTarget::ToggleCc,
+            });
+            right_edge = right_edge.saturating_sub(6);
+        }
 
         if is_photo {
             let bg_lbl = i18n::tr("Set BG", "设为壁纸");
@@ -1286,9 +1660,60 @@ impl MediaPlayerApp {
                 }
             } else {
             match &self.active {
-                Some(DecodedMedia::Video { width, height, frames, .. }) => {
+                Some(DecodedMedia::Video { probe, width, height, frames, .. }) => {
                     if let Some(frame) = frames.get(self.frame_idx.min(frames.len().saturating_sub(1))) {
                         draw_scaled_canvas(fb, vp_x, vp_y, vp_w, vp_h, &frame.pixels, *width, *height, 0);
+                    }
+                    if self.cc_enabled && !self.subtitles.is_empty() && vp_w >= 120 && vp_h >= 60 {
+                        let (cur_ms, _) = self.current_video_pos_ms(probe.duration_ms, frames.len());
+                        if let Some(cue_text) = lookup_subtitle_cue(&self.subtitles, cur_ms) {
+                            let max_text_w = vp_w.saturating_sub(40);
+                            let mut sub_lines: Vec<String> = Vec::new();
+                            let mut widest = 0usize;
+                            for raw_line in cue_text.split('\n').take(2) {
+                                let fitted = fit_label_ellipsis(raw_line.trim(), max_text_w);
+                                let lw = font::text_width(&fitted);
+                                if lw > widest {
+                                    widest = lw;
+                                }
+                                if !fitted.is_empty() {
+                                    sub_lines.push(fitted);
+                                }
+                            }
+                            if !sub_lines.is_empty() {
+                                let cap_w = (widest + 24).clamp(80, vp_w.saturating_sub(16));
+                                let cap_h = sub_lines.len() * 16 + 10;
+                                let cap_x = vp_x + (vp_w.saturating_sub(cap_w)) / 2;
+                                let cap_y = (vp_y + vp_h).saturating_sub(cap_h + 8);
+                                fb.fill_rounded_rect_alpha(
+                                    cap_x,
+                                    cap_y,
+                                    cap_w,
+                                    cap_h,
+                                    7,
+                                    Color::rgb(8, 10, 16),
+                                    204,
+                                );
+                                fb.draw_rounded_rect_outline_alpha(
+                                    cap_x,
+                                    cap_y,
+                                    cap_w,
+                                    cap_h,
+                                    7,
+                                    Color::rgb(120, 140, 176),
+                                    96,
+                                );
+                                for (li, line_s) in sub_lines.iter().enumerate() {
+                                    fb.draw_str_centered_shadowed(
+                                        cap_x + 8,
+                                        cap_y + 7 + li * 16,
+                                        cap_w.saturating_sub(16),
+                                        line_s,
+                                        color::WHITE,
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
                 Some(DecodedMedia::Photo { width, height, pixels, .. }) => {
@@ -1305,15 +1730,15 @@ impl MediaPlayerApp {
                     );
                 }
                 Some(DecodedMedia::Audio { probe, audio: aud }) => {
-                    let card_h = vp_h.min(232);
+                    let card_h = vp_h.min(252);
                     let card_w = vp_w.saturating_sub(24);
                     let card_x = vp_x + 12;
                     let card_y = vp_y + (vp_h.saturating_sub(card_h)) / 2;
                     fb.fill_rounded_rect(card_x, card_y, card_w, card_h, 12, Color::rgb(20, 26, 38));
                     fb.draw_rounded_rect_outline(card_x, card_y, card_w, card_h, 12, Color::rgb(54, 72, 102));
 
-                    // Left 120x120 Album Cover Art (decoded from MP3 ID3 APIC) or Vinyl Disc Visualizer
-                    let art_sz = card_h.saturating_sub(36).clamp(84, 124);
+                    // Left Album Cover Art (decoded from MP3 ID3 APIC) or Vinyl Disc Visualizer
+                    let art_sz = card_h.saturating_sub(42).clamp(80, 126);
                     let art_x = card_x + 16;
                     let art_y = card_y + (card_h.saturating_sub(art_sz)) / 2;
                     if !aud.meta.cover_pixels.is_empty() && aud.meta.cover_w > 0 && aud.meta.cover_h > 0 {
@@ -1340,16 +1765,55 @@ impl MediaPlayerApp {
                         fb.draw_circle_aa(cx2, cy2, 8, Color::rgb(16, 20, 30));
                     }
 
-                    // Right Track ID3 Metadata + Live 48-bar EQ Spectrum
+                    // Right Track ID3 Metadata + Track Index + Status Badges + Synchronized 48-bar EQ
                     let info_x = art_x + art_sz + 16;
                     let info_w = (card_x + card_w).saturating_sub(info_x + 16);
+                    let aud_idxs: Vec<usize> = self
+                        .library
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, e)| e.kind == MediaKind::Audio)
+                        .map(|(i, _)| i)
+                        .collect();
+                    let track_total = aud_idxs.len().max(1);
+                    let track_pos = aud_idxs
+                        .iter()
+                        .position(|&i| self.library[i].path == probe.path)
+                        .map_or(1, |p| p + 1);
+                    let trk_lbl = if zh {
+                        format!("曲目 {}/{}", track_pos, track_total)
+                    } else {
+                        format!("Track {}/{}", track_pos, track_total)
+                    };
+                    let trk_w = (font::text_width(&trk_lbl) + 12).min(info_w / 2);
+                    let rpl_lbl = i18n::tr("Replay", "重播");
+                    let rpl_w = (font::text_width(rpl_lbl) + 12).max(40);
+                    let title_right = (info_x + info_w).saturating_sub(trk_w + rpl_w + 10);
+                    let title_w = title_right.saturating_sub(info_x).max(40);
+
                     let disp_title = if !aud.meta.title.is_empty() {
                         aud.meta.title.as_str()
                     } else {
                         probe.path.rsplit('/').next().unwrap_or("Audio")
                     };
-                    let shown_title = fit_label_ellipsis(disp_title, info_w);
-                    fb.draw_str_clipped(info_x, card_y + 18, info_w, &shown_title, color::WHITE, None);
+                    let shown_title = fit_label_ellipsis(disp_title, title_w);
+                    fb.draw_str_clipped(info_x, card_y + 16, title_w, &shown_title, color::WHITE, None);
+
+                    if info_w >= trk_w + rpl_w + 48 {
+                        let rpl_x = (info_x + info_w).saturating_sub(rpl_w);
+                        fb.fill_rounded_rect(rpl_x, card_y + 13, rpl_w, 18, 5, Color::rgb(42, 52, 74));
+                        fb.draw_str_centered(rpl_x, card_y + 17, rpl_w, rpl_lbl, Color::rgb(212, 226, 248), None);
+                        self.clicks.push(ClickRegion {
+                            x: rpl_x,
+                            y: card_y + 13,
+                            w: rpl_w,
+                            h: 18,
+                            target: ClickTarget::ReplayAudio,
+                        });
+                        let trk_x = rpl_x.saturating_sub(trk_w + 5);
+                        fb.fill_rounded_rect(trk_x, card_y + 13, trk_w, 18, 5, Color::rgb(30, 56, 94));
+                        fb.draw_str_centered(trk_x, card_y + 17, trk_w, &trk_lbl, Color::rgb(138, 212, 255), None);
+                    }
 
                     let sub_line = if !aud.meta.artist.is_empty() && !aud.meta.album.is_empty() {
                         format!("{} - {}", aud.meta.artist, aud.meta.album)
@@ -1359,39 +1823,135 @@ impl MediaPlayerApp {
                         String::from(probe.path.rsplit('/').next().unwrap_or("WMOS Audio"))
                     };
                     let shown_sub = fit_label_ellipsis(&sub_line, info_w);
-                    fb.draw_str_clipped(info_x, card_y + 38, info_w, &shown_sub, Color::rgb(186, 200, 224), None);
+                    fb.draw_str_clipped(info_x, card_y + 36, info_w, &shown_sub, Color::rgb(186, 200, 224), None);
 
-                    let kb_str = if aud.meta.bitrate_kbps > 0 {
-                        format!("{} {}k | ", probe.codec, aud.meta.bitrate_kbps)
+                    // Format / sample-rate + clickable Speed / Mode / Volume badges row
+                    let mut badge_x = info_x;
+                    let badge_y = card_y + 54;
+                    let sr_khz = format_sample_rate_khz(probe.sample_rate);
+                    let fmt_lbl = if aud.meta.bitrate_kbps > 0 {
+                        format!("{} {}k {}", probe.codec, aud.meta.bitrate_kbps, sr_khz)
                     } else {
-                        format!("{} | ", probe.codec)
+                        format!("{} {} {}ch", probe.codec, sr_khz, probe.channels)
                     };
-                    let meta_line = format!(
-                        "{}{} Hz {}ch | HDA Stream",
-                        kb_str, probe.sample_rate, probe.channels
-                    );
-                    let shown_meta = fit_label_ellipsis(&meta_line, info_w);
-                    fb.draw_str_clipped(info_x, card_y + 56, info_w, &shown_meta, Color::rgb(96, 214, 248), None);
+                    let fmt_w = (font::text_width(&fmt_lbl) + 12).min(info_w);
+                    if badge_x + fmt_w <= info_x + info_w {
+                        fb.fill_rounded_rect(badge_x, badge_y, fmt_w, 18, 5, Color::rgb(26, 78, 108));
+                        fb.draw_str_centered(badge_x, badge_y + 4, fmt_w, &fmt_lbl, Color::rgb(148, 232, 255), None);
+                        badge_x += fmt_w + 5;
+                    }
 
-                    // Live 48-bar Waveform / Real-Time EQ Spectrum Visualizer
+                    let sp_lbl = speed_label(self.speed_q2);
+                    let sp_w = font::text_width(sp_lbl) + 10;
+                    if badge_x + sp_w <= info_x + info_w {
+                        let sp_bg = if self.speed_q2 == 4 {
+                            Color::rgb(42, 52, 72)
+                        } else {
+                            Color::rgb(138, 86, 24)
+                        };
+                        fb.fill_rounded_rect(badge_x, badge_y, sp_w, 18, 5, sp_bg);
+                        fb.draw_str_centered(badge_x, badge_y + 4, sp_w, sp_lbl, color::WHITE, None);
+                        self.clicks.push(ClickRegion {
+                            x: badge_x,
+                            y: badge_y,
+                            w: sp_w,
+                            h: 18,
+                            target: ClickTarget::CycleSpeed,
+                        });
+                        badge_x += sp_w + 5;
+                    }
+
+                    let md_lbl = self.playback_mode.label();
+                    let md_w = font::text_width(md_lbl) + 10;
+                    if badge_x + md_w <= info_x + info_w {
+                        let md_bg = match self.playback_mode {
+                            PlaybackMode::Off => Color::rgb(42, 52, 72),
+                            PlaybackMode::RepeatAll => Color::rgb(34, 118, 208),
+                            PlaybackMode::RepeatOne => Color::rgb(28, 152, 112),
+                            PlaybackMode::Shuffle => Color::rgb(156, 78, 218),
+                        };
+                        fb.fill_rounded_rect(badge_x, badge_y, md_w, 18, 5, md_bg);
+                        fb.draw_str_centered(badge_x, badge_y + 4, md_w, md_lbl, color::WHITE, None);
+                        self.clicks.push(ClickRegion {
+                            x: badge_x,
+                            y: badge_y,
+                            w: md_w,
+                            h: 18,
+                            target: ClickTarget::CycleMode,
+                        });
+                        badge_x += md_w + 5;
+                    }
+
+                    let (_, muted, _) = audio::mixer_state();
+                    let vol_lbl = if muted || self.volume_pct == 0 {
+                        String::from("Muted")
+                    } else {
+                        format!("Vol {}%", self.volume_pct)
+                    };
+                    let vol_w = font::text_width(&vol_lbl) + 10;
+                    if badge_x + vol_w <= info_x + info_w {
+                        let vol_bg = if muted || self.volume_pct == 0 {
+                            Color::rgb(142, 48, 62)
+                        } else {
+                            Color::rgb(36, 74, 88)
+                        };
+                        fb.fill_rounded_rect(badge_x, badge_y, vol_w, 18, 5, vol_bg);
+                        fb.draw_str_centered(badge_x, badge_y + 4, vol_w, &vol_lbl, color::WHITE, None);
+                        self.clicks.push(ClickRegion {
+                            x: badge_x,
+                            y: badge_y,
+                            w: vol_w,
+                            h: 18,
+                            target: ClickTarget::ToggleMute,
+                        });
+                    }
+
+                    // Smooth Synchronized 48-bar EQ Spectrum Visualizer (live across seek & pause)
                     let wf_x = info_x;
                     let wf_w = info_w;
-                    let wf_y = card_y + 78;
-                    let wf_h = card_h.saturating_sub(96).max(32);
+                    let wf_y = card_y + 82;
+                    let wf_h = card_h.saturating_sub(100).max(32);
                     let mut live_bars = [0u8; 48];
-                    let use_live = self.playing && audio::stream_live_bars(&mut live_bars);
-                    let bars: &[u8] = if use_live { &live_bars } else { &aud.waveform };
-                    let nbars = bars.len().max(1);
-                    let slot_w = (wf_w / nbars).max(3);
+                    let has_live = audio::stream_live_bars(&mut live_bars);
+                    let base_bars: &[u8] = if has_live { &live_bars } else { &aud.waveform };
+                    let mut shaped = [6u8; 48];
+                    let ph = self.eq_phase;
+                    let gain_pct = if muted { 18u32 } else { (self.volume_pct as u32).max(18) };
+                    for i in 0..48 {
+                        let raw = base_bars.get(i).copied().unwrap_or(10) as u32;
+                        let prev = if i > 0 {
+                            base_bars.get(i - 1).copied().unwrap_or(raw as u8) as u32
+                        } else {
+                            raw
+                        };
+                        let next = if i + 1 < base_bars.len() {
+                            base_bars[i + 1] as u32
+                        } else {
+                            raw
+                        };
+                        let smoothed = (prev + raw * 2 + next) / 4;
+                        let wave = if self.playing {
+                            let tri = ((i as u32).wrapping_mul(7).wrapping_add(ph.wrapping_mul(3))) & 15;
+                            let tri_sym = if tri < 8 { tri } else { 15 - tri };
+                            78u32 + tri_sym * 4 // 78%..106% smooth harmonic motion
+                        } else {
+                            82u32
+                        };
+                        let scaled = (smoothed.saturating_mul(wave).saturating_mul(gain_pct)) / (100 * 100);
+                        shaped[i] = scaled.clamp(6, 100) as u8;
+                    }
+                    let slot_w = (wf_w / 48).max(3);
                     let bar_w = slot_w.saturating_sub(2).max(2);
-                    for (i, &pct) in bars.iter().enumerate() {
+                    for (i, &pct) in shaped.iter().enumerate() {
                         let bx = wf_x + i * slot_w;
                         if bx + bar_w > wf_x + wf_w {
                             break;
                         }
                         let bh = ((wf_h * (pct as usize)) / 100).max(4);
                         let by = wf_y + (wf_h.saturating_sub(bh)) / 2;
-                        let col = if i <= self.frame_idx {
+                        let col = if i == self.frame_idx {
+                            Color::rgb(255, 118, 152)
+                        } else if i < self.frame_idx {
                             Color::rgb(56, 206, 248)
                         } else {
                             Color::rgb(58, 72, 100)
@@ -1461,12 +2021,8 @@ impl MediaPlayerApp {
         let (progress_pct, time_label) = match &self.active {
             Some(DecodedMedia::Video { probe, frames, .. }) => {
                 let total = frames.len().max(1);
-                let win_span = self.window_end_ms.saturating_sub(self.window_start_ms).max(1) as usize;
-                let total_dur = (probe.duration_ms as usize).max(win_span);
-                let cur_ms = (self.window_start_ms as usize
-                    + (win_span * (self.frame_idx + 1)) / total)
-                    .min(total_dur);
-                let pct = (cur_ms * 100) / total_dur;
+                let (cur_ms, total_dur) = self.current_video_pos_ms(probe.duration_ms, total);
+                let pct = ((cur_ms as usize) * 100) / (total_dur.max(1) as usize);
                 let lbl = format!(
                     "C{} F{}/{} {:02}:{:02}/{:02}:{:02}",
                     self.stream_chunk + 1,
@@ -1528,8 +2084,22 @@ impl MediaPlayerApp {
         let by = ctrl_y + 22;
         let bh = 24usize;
         let mut bx = stage_x + 12;
+        let tw = font::text_width(&time_label);
+        let right_time_reserve = tw + 20;
+        let btn_limit = (stage_x + stage_w).saturating_sub(right_time_reserve.min(stage_w / 3));
 
-        let buttons: [(&str, Color, ClickTarget); 5] = [
+        let mode_col = match self.playback_mode {
+            PlaybackMode::Off => Color::rgb(46, 52, 68),
+            PlaybackMode::RepeatAll => Color::rgb(34, 128, 224),
+            PlaybackMode::RepeatOne => Color::rgb(28, 152, 112),
+            PlaybackMode::Shuffle => Color::rgb(156, 78, 218),
+        };
+        let speed_col = if self.speed_q2 == 4 {
+            Color::rgb(46, 52, 68)
+        } else {
+            Color::rgb(164, 96, 24)
+        };
+        let core_buttons: [(&str, Color, ClickTarget); 5] = [
             ("|<", Color::rgb(46, 52, 68), ClickTarget::PrevItem),
             (
                 if self.playing { "||" } else { "|>" },
@@ -1537,36 +2107,13 @@ impl MediaPlayerApp {
                 ClickTarget::TogglePlay,
             ),
             (">|", Color::rgb(46, 52, 68), ClickTarget::NextItem),
-            (
-                if self.looping { "Loop" } else { "Once" },
-                if self.looping { Color::rgb(34, 128, 224) } else { Color::rgb(46, 52, 68) },
-                ClickTarget::ToggleLoop,
-            ),
-            (
-                if is_photo {
-                    if self.slideshow { "Slide*" } else { "Slide" }
-                } else {
-                    let (vol, muted, _) = audio::mixer_state();
-                    if muted { "Mute" } else if vol > 0 { "Aud" } else { "Vol0" }
-                },
-                if is_photo && self.slideshow {
-                    Color::rgb(24, 152, 92)
-                } else {
-                    Color::rgb(46, 52, 68)
-                },
-                if is_photo {
-                    ClickTarget::ToggleSlideshow
-                } else if matches!(self.active, Some(DecodedMedia::Audio { .. })) {
-                    ClickTarget::ReplayAudio
-                } else {
-                    ClickTarget::ToggleMute
-                },
-            ),
+            (self.playback_mode.label(), mode_col, ClickTarget::CycleMode),
+            (speed_label(self.speed_q2), speed_col, ClickTarget::CycleSpeed),
         ];
 
-        for (lbl, col, act) in buttons {
-            let bw = (font::text_width(lbl) + 14).max(32);
-            if bx + bw + 90 > stage_x + stage_w {
+        for (lbl, col, act) in core_buttons {
+            let bw = (font::text_width(lbl) + 12).max(28);
+            if bx + bw > btn_limit {
                 break;
             }
             fb.fill_rounded_rect(bx, by, bw, bh, 6, col);
@@ -1578,11 +2125,106 @@ impl MediaPlayerApp {
                 h: bh,
                 target: act,
             });
-            bx += bw + 6;
+            bx += bw + 5;
+        }
+
+        if is_photo {
+            let sl_lbl = if self.slideshow { "Slide*" } else { "Slide" };
+            let sl_w = (font::text_width(sl_lbl) + 12).max(40);
+            if bx + sl_w <= btn_limit {
+                let sl_col = if self.slideshow {
+                    Color::rgb(24, 152, 92)
+                } else {
+                    Color::rgb(46, 52, 68)
+                };
+                fb.fill_rounded_rect(bx, by, sl_w, bh, 6, sl_col);
+                fb.draw_str_centered(bx, by + 7, sl_w, sl_lbl, color::WHITE, None);
+                self.clicks.push(ClickRegion {
+                    x: bx,
+                    y: by,
+                    w: sl_w,
+                    h: bh,
+                    target: ClickTarget::ToggleSlideshow,
+                });
+                bx += sl_w + 5;
+            }
+        } else {
+            let (_, muted, _) = audio::mixer_state();
+            let mute_lbl = if muted || self.volume_pct == 0 { "Mute" } else { "Vol" };
+            let mute_w = (font::text_width(mute_lbl) + 10).max(32);
+            if bx + mute_w <= btn_limit {
+                let mute_col = if muted || self.volume_pct == 0 {
+                    Color::rgb(148, 48, 64)
+                } else {
+                    Color::rgb(46, 52, 68)
+                };
+                fb.fill_rounded_rect(bx, by, mute_w, bh, 6, mute_col);
+                fb.draw_str_centered(bx, by + 7, mute_w, mute_lbl, color::WHITE, None);
+                self.clicks.push(ClickRegion {
+                    x: bx,
+                    y: by,
+                    w: mute_w,
+                    h: bh,
+                    target: ClickTarget::ToggleMute,
+                });
+                bx += mute_w + 4;
+            }
+            if bx + 20 <= btn_limit {
+                fb.fill_rounded_rect(bx, by, 20, bh, 5, Color::rgb(42, 48, 64));
+                fb.draw_str_centered(bx, by + 7, 20, "-", color::WHITE, None);
+                self.clicks.push(ClickRegion {
+                    x: bx,
+                    y: by,
+                    w: 20,
+                    h: bh,
+                    target: ClickTarget::VolumeStep(-10),
+                });
+                bx += 23;
+            }
+            let vbar_w = 46usize;
+            if bx + vbar_w + 23 <= btn_limit {
+                let vbar_y = by + (bh.saturating_sub(6)) / 2;
+                fb.fill_rounded_rect(bx, vbar_y, vbar_w, 6, 3, Color::rgb(44, 52, 70));
+                let eff_vol = if muted { 0 } else { self.volume_pct as usize };
+                let vfill_w = (vbar_w * eff_vol) / 100;
+                if vfill_w > 0 {
+                    fb.fill_rounded_rect(bx, vbar_y, vfill_w.max(4), 6, 3, Color::rgb(52, 186, 240));
+                }
+                self.clicks.push(ClickRegion {
+                    x: bx,
+                    y: by,
+                    w: vbar_w,
+                    h: bh,
+                    target: ClickTarget::VolumeBar(bx, vbar_w),
+                });
+                bx += vbar_w + 3;
+            }
+            if bx + 20 <= btn_limit {
+                fb.fill_rounded_rect(bx, by, 20, bh, 5, Color::rgb(42, 48, 64));
+                fb.draw_str_centered(bx, by + 7, 20, "+", color::WHITE, None);
+                self.clicks.push(ClickRegion {
+                    x: bx,
+                    y: by,
+                    w: 20,
+                    h: bh,
+                    target: ClickTarget::VolumeStep(10),
+                });
+                bx += 24;
+            }
+            let pct_lbl = format!("{}%", self.volume_pct);
+            let pct_w = font::text_width(&pct_lbl);
+            if bx + pct_w <= btn_limit {
+                let pct_col = if muted || self.volume_pct == 0 {
+                    Color::rgb(176, 118, 128)
+                } else {
+                    Color::rgb(178, 198, 224)
+                };
+                fb.draw_str(bx, by + 7, &pct_lbl, pct_col, None);
+                bx += pct_w + 6;
+            }
         }
 
         // Right-aligned timecode & status
-        let tw = font::text_width(&time_label);
         let tx = (stage_x + stage_w).saturating_sub(tw + 12);
         if tx > bx + 6 {
             fb.draw_str(tx, by + 7, &time_label, Color::rgb(186, 198, 220), None);
@@ -1811,5 +2453,367 @@ pub fn av_sync_selftest() -> bool {
         clk.held_frames,
         clk.dropped_frames
     );
+    true
+}
+
+#[inline]
+fn speed_label(speed_q2: u8) -> &'static str {
+    match speed_q2 {
+        2 => "0.5x",
+        4 => "1.0x",
+        6 => "1.5x",
+        8 => "2.0x",
+        _ => "1.0x",
+    }
+}
+
+#[inline]
+fn next_speed_q2(speed_q2: u8) -> u8 {
+    match speed_q2 {
+        2 => 4,
+        4 => 6,
+        6 => 8,
+        _ => 2,
+    }
+}
+
+#[inline]
+fn step_speed_q2(speed_q2: u8, dir: i8) -> u8 {
+    let idx = match speed_q2 {
+        2 => 0usize,
+        4 => 1,
+        6 => 2,
+        8 => 3,
+        _ => 1,
+    };
+    let next = if dir > 0 {
+        (idx + 1).min(SPEED_STEPS_Q2.len() - 1)
+    } else if dir < 0 {
+        idx.saturating_sub(1)
+    } else {
+        idx
+    };
+    SPEED_STEPS_Q2[next]
+}
+
+#[inline]
+fn scaled_delay_ms(base_delay_ms: u32, speed_q2: u8) -> u32 {
+    let clamped_base = base_delay_ms.clamp(30, 1500);
+    let sp = (speed_q2.max(1)) as u32;
+    ((clamped_base.saturating_mul(4)) / sp).clamp(15, 3000)
+}
+
+#[inline]
+fn lcg_next(state: u64) -> u64 {
+    state
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407)
+}
+
+fn pick_shuffle_index(cur: usize, len: usize, rng_state: &mut u64) -> usize {
+    if len <= 1 {
+        return 0;
+    }
+    *rng_state = lcg_next(*rng_state);
+    let offset = 1 + (((*rng_state >> 33) as usize) % (len - 1));
+    (cur + offset) % len
+}
+
+fn next_playlist_index(
+    cur: usize,
+    len: usize,
+    delta: isize,
+    mode: PlaybackMode,
+    rng_state: &mut u64,
+) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    if mode == PlaybackMode::Shuffle && delta > 0 && len > 1 {
+        pick_shuffle_index(cur, len, rng_state)
+    } else if delta >= 0 {
+        (cur + delta as usize) % len
+    } else {
+        (cur + len - (delta.unsigned_abs() % len)) % len
+    }
+}
+
+#[inline]
+fn seek_clamp_ms(cur_ms: u32, duration_ms: u32, delta_ms: i32) -> u32 {
+    let dur = duration_ms as i64;
+    let target = (cur_ms as i64).saturating_add(delta_ms as i64);
+    target.clamp(0, dur) as u32
+}
+
+#[inline]
+fn clamp_volume_step(vol: u8, delta: i16) -> u8 {
+    (vol as i16 + delta).clamp(0, 100) as u8
+}
+
+fn format_sample_rate_khz(sr_hz: u32) -> String {
+    let khz = sr_hz / 1000;
+    let frac = (sr_hz % 1000) / 100;
+    if frac > 0 {
+        format!("{}.{}kHz", khz, frac)
+    } else {
+        format!("{}kHz", khz)
+    }
+}
+
+fn srt_sidecar_path(video_path: &str) -> Option<String> {
+    let slash = video_path.rfind('/').map_or(0, |i| i + 1);
+    let leaf = &video_path[slash..];
+    let (stem, _ext) = leaf.rsplit_once('.')?;
+    if stem.is_empty() {
+        return None;
+    }
+    Some(format!("{}{}.srt", &video_path[..slash], stem))
+}
+
+fn parse_digits_u32(bytes: &[u8]) -> Option<u32> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut val: u32 = 0;
+    for &b in bytes {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        val = val.checked_mul(10)?.checked_add((b - b'0') as u32)?;
+    }
+    Some(val)
+}
+
+/// Parses `HH:MM:SS,mmm` (also accepting `.` before fractional milliseconds) into integer milliseconds.
+fn parse_srt_timestamp_ms(raw: &str) -> Option<u32> {
+    let s = raw.trim();
+    let mut colon_parts = s.split(':');
+    let h_str = colon_parts.next()?;
+    let m_str = colon_parts.next()?;
+    let sec_ms_str = colon_parts.next()?;
+    if colon_parts.next().is_some() {
+        return None;
+    }
+    let (sec_str, ms_str) = sec_ms_str
+        .split_once(',')
+        .or_else(|| sec_ms_str.split_once('.'))?;
+    let hours = parse_digits_u32(h_str.as_bytes())?;
+    let mins = parse_digits_u32(m_str.as_bytes())?;
+    let secs = parse_digits_u32(sec_str.as_bytes())?;
+    let ms_raw = ms_str.as_bytes();
+    if mins >= 60 || secs >= 60 || ms_raw.is_empty() || ms_raw.len() > 3 {
+        return None;
+    }
+    let mut ms = parse_digits_u32(ms_raw)?;
+    if ms_raw.len() == 1 {
+        ms *= 100;
+    } else if ms_raw.len() == 2 {
+        ms *= 10;
+    }
+    hours
+        .checked_mul(3_600_000)?
+        .checked_add(mins.checked_mul(60_000)?)?
+        .checked_add(secs.checked_mul(1_000)?)?
+        .checked_add(ms)
+}
+
+fn strip_simple_srt_tags(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut in_tag = false;
+    for ch in line.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    String::from(out.trim())
+}
+
+fn parse_srt(input: &str) -> Vec<SubtitleCue> {
+    let mut cues = Vec::new();
+    let trimmed = input.strip_prefix('\u{feff}').unwrap_or(input);
+    let mut lines = trimmed.lines().peekable();
+    while let Some(line) = lines.next() {
+        let l = line.trim().trim_end_matches('\r');
+        if l.is_empty() {
+            continue;
+        }
+        let timing_line = if l.contains("-->") {
+            l
+        } else if parse_digits_u32(l.as_bytes()).is_some() {
+            let Some(next) = lines.next() else {
+                break;
+            };
+            next.trim().trim_end_matches('\r')
+        } else {
+            continue;
+        };
+        let Some((start_s, rest)) = timing_line.split_once("-->") else {
+            continue;
+        };
+        let end_s = rest.trim().split_whitespace().next().unwrap_or("");
+        let (Some(start_ms), Some(end_ms)) = (
+            parse_srt_timestamp_ms(start_s),
+            parse_srt_timestamp_ms(end_s),
+        ) else {
+            continue;
+        };
+        let mut text = String::new();
+        while let Some(&peek_line) = lines.peek() {
+            let tl = peek_line.trim().trim_end_matches('\r');
+            if tl.is_empty() {
+                let _ = lines.next();
+                break;
+            }
+            let _ = lines.next();
+            let cleaned = strip_simple_srt_tags(tl);
+            if cleaned.is_empty() {
+                continue;
+            }
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&cleaned);
+        }
+        if end_ms >= start_ms && !text.is_empty() {
+            cues.push(SubtitleCue {
+                start_ms,
+                end_ms,
+                text,
+            });
+            if cues.len() >= MAX_SRT_CUES {
+                break;
+            }
+        }
+    }
+    cues
+}
+
+fn lookup_subtitle_cue<'a>(cues: &'a [SubtitleCue], pos_ms: u32) -> Option<&'a str> {
+    cues.iter()
+        .find(|c| pos_ms >= c.start_ms && pos_ms <= c.end_ms)
+        .map(|c| c.text.as_str())
+}
+
+/// Self-test verifying speed scaling, `.srt` subtitle parsing & lookup, shuffle/repeat cycling,
+/// and volume clamping (`0..=100`).
+#[allow(dead_code)]
+pub fn player_upgrade_selftest() -> bool {
+    // 1. Fixed-point playback speed scaling (0.5x / 1.0x / 1.5x / 2.0x)
+    if scaled_delay_ms(100, 2) != 200
+        || scaled_delay_ms(100, 4) != 100
+        || scaled_delay_ms(100, 6) != 66
+        || scaled_delay_ms(100, 8) != 50
+    {
+        return false;
+    }
+    if next_speed_q2(2) != 4
+        || next_speed_q2(4) != 6
+        || next_speed_q2(6) != 8
+        || next_speed_q2(8) != 2
+        || step_speed_q2(2, -1) != 2
+        || step_speed_q2(8, 1) != 8
+    {
+        return false;
+    }
+
+    // 2. SRT timestamp parsing, sidecar derivation, cue lookup, and tag stripping
+    if srt_sidecar_path("/disk/Media/foo.mp4").as_deref() != Some("/disk/Media/foo.srt") {
+        return false;
+    }
+    let sample_srt = "1\r\n00:00:01,500 --> 00:00:04,250\r\n<i>Hello WMOS</i>\r\n\r\n2\n00:00:06,000 --> 00:00:08,500\nLine Two\n";
+    let cues = parse_srt(sample_srt);
+    if cues.len() != 2
+        || cues[0].start_ms != 1500
+        || cues[0].end_ms != 4250
+        || lookup_subtitle_cue(&cues, 2500) != Some("Hello WMOS")
+        || lookup_subtitle_cue(&cues, 5000).is_some()
+        || lookup_subtitle_cue(&cues, 6000) != Some("Line Two")
+    {
+        return false;
+    }
+
+    // 3. Shuffle / Repeat mode cycling & deterministic LCG shuffle bounds
+    let m0 = PlaybackMode::Off;
+    let m1 = m0.next();
+    let m2 = m1.next();
+    let m3 = m2.next();
+    let m4 = m3.next();
+    if m1 != PlaybackMode::RepeatAll
+        || m2 != PlaybackMode::RepeatOne
+        || m3 != PlaybackMode::Shuffle
+        || m4 != PlaybackMode::Off
+    {
+        return false;
+    }
+    let mut seed = 0x1234_5678_9ABC_DEF0u64;
+    let mut cur = 0usize;
+    for _ in 0..8 {
+        let nxt = pick_shuffle_index(cur, 5, &mut seed);
+        if nxt >= 5 || nxt == cur {
+            return false;
+        }
+        cur = nxt;
+    }
+
+    // 4. Volume clamping (0..=100) & seek clamping
+    if clamp_volume_step(85, 25) != 100
+        || clamp_volume_step(10, -20) != 0
+        || clamp_volume_step(85, -10) != 75
+        || clamp_volume_step(50, 10) != 60
+        || seek_clamp_ms(2_000, 15_000, -5_000) != 0
+        || seek_clamp_ms(12_000, 15_000, 5_000) != 15_000
+        || seek_clamp_ms(3_000, 15_000, 5_000) != 8_000
+        || format_sample_rate_khz(44_100) != "44.1kHz"
+        || format_sample_rate_khz(48_000) != "48kHz"
+    {
+        return false;
+    }
+
+    // 5. Next/Prev playlist wrapping & keyboard-driven playback controls
+    let mut nav_seed = 0xCAFE_BABE_1234_5678u64;
+    if next_playlist_index(0, 4, 1, PlaybackMode::RepeatAll, &mut nav_seed) != 1
+        || next_playlist_index(3, 4, 1, PlaybackMode::RepeatAll, &mut nav_seed) != 0
+        || next_playlist_index(0, 4, -1, PlaybackMode::RepeatAll, &mut nav_seed) != 3
+    {
+        return false;
+    }
+    let shuf_nxt = next_playlist_index(2, 4, 1, PlaybackMode::Shuffle, &mut nav_seed);
+    if shuf_nxt >= 4 || shuf_nxt == 2 {
+        return false;
+    }
+
+    let (orig_vol, orig_muted, _) = audio::mixer_state();
+    let mut app = MediaPlayerApp::new();
+    let ok_kbd = app.handle_key(KeyEvent::Char(b' ')).0
+        && !app.playing
+        && app.handle_key(KeyEvent::Char(b' ')).0
+        && app.playing
+        && app.handle_key(KeyEvent::Up).0
+        && app.volume_pct == 95
+        && app.handle_key(KeyEvent::Up).0
+        && app.volume_pct == 100
+        && app.handle_key(KeyEvent::Down).0
+        && app.volume_pct == 90
+        && app.handle_key(KeyEvent::Char(b']')).0
+        && app.speed_q2 == 6
+        && app.handle_key(KeyEvent::Char(b'[')).0
+        && app.speed_q2 == 4
+        && app.handle_key(KeyEvent::Char(b'l')).0
+        && app.playback_mode == PlaybackMode::RepeatOne
+        && app.handle_key(KeyEvent::Char(b'c')).0
+        && !app.cc_enabled
+        && app.handle_key(KeyEvent::Char(b'm')).0
+        && app.handle_key(KeyEvent::Char(b'n')).0
+        && app.handle_key(KeyEvent::Char(b'p')).0;
+    audio::set_volume(orig_vol);
+    audio::set_muted(orig_muted);
+    if !ok_kbd {
+        return false;
+    }
+
+    serial_println!("[wmos] player_v56 selftest ok speed=ok srt=ok modes=ok vol=ok");
     true
 }

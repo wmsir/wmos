@@ -5,6 +5,7 @@ pub mod futex;
 pub mod fuzz;
 pub mod js;
 pub mod linux_abi_ext;
+pub mod linux_abi_v2;
 pub mod linux_ext;
 pub mod ml;
 pub mod proc;

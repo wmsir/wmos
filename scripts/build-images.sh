@@ -138,8 +138,9 @@ echo "Building Ring-3 VM, Preemption, CoW fork, Pthread & Signal test binaries"
 "${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/sdk_gui_stress.c -o dist/sdk_gui_stress.elf
 "${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/oss_busybox_sql.c -o dist/wmos_sql.elf
 "${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/oss_posix_cert.c -o dist/oss_posix_cert.elf
-strip --strip-unneeded dist/vm_test.elf dist/preempt_worker.elf dist/tcc_test.elf dist/fork_test.elf dist/thread_test.elf dist/sig_test.elf dist/wl_demo.elf dist/linux_abi_suite.elf dist/sdk_gui_stress.elf dist/wmos_sql.elf dist/oss_posix_cert.elf || true
-for v37bin in dist/libwmos_math.so dist/dyn_demo.elf dist/vm_test.elf dist/preempt_worker.elf dist/tcc_test.elf dist/fork_test.elf dist/thread_test.elf dist/sig_test.elf dist/wl_demo.elf dist/linux_abi_suite.elf dist/sdk_gui_stress.elf dist/wmos_sql.elf dist/oss_posix_cert.elf; do
+"${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/oss_unix_utils.c -o dist/oss_unix_utils.elf
+strip --strip-unneeded dist/vm_test.elf dist/preempt_worker.elf dist/tcc_test.elf dist/fork_test.elf dist/thread_test.elf dist/sig_test.elf dist/wl_demo.elf dist/linux_abi_suite.elf dist/sdk_gui_stress.elf dist/wmos_sql.elf dist/oss_posix_cert.elf dist/oss_unix_utils.elf || true
+for v37bin in dist/libwmos_math.so dist/dyn_demo.elf dist/vm_test.elf dist/preempt_worker.elf dist/tcc_test.elf dist/fork_test.elf dist/thread_test.elf dist/sig_test.elf dist/wl_demo.elf dist/linux_abi_suite.elf dist/sdk_gui_stress.elf dist/wmos_sql.elf dist/oss_posix_cert.elf dist/oss_unix_utils.elf; do
     BAD_V37_INSNS="$(objdump -d --no-show-raw-insn "${v37bin}" \
         | awk -F'\t' 'NF>=2 { split($2, a, " "); print a[1] }' \
         | grep -vE '^(verr|verw)$' \
@@ -160,6 +161,9 @@ echo "Host smoke-check dist/linux_abi_suite.elf: $(./dist/linux_abi_suite.elf | 
 echo "Host smoke-check dist/sdk_gui_stress.elf: $(./dist/sdk_gui_stress.elf | tr '\n' ' ')"
 echo "Host smoke-check dist/wmos_sql.elf: $(./dist/wmos_sql.elf | tr '\n' ' ')"
 echo "Host smoke-check dist/oss_posix_cert.elf: $(./dist/oss_posix_cert.elf | tr '\n' ' ')"
+UNIX_UTILS_OUT="$(./dist/oss_unix_utils.elf | tr '\n' ' ')"
+echo "Host smoke-check dist/oss_unix_utils.elf: ${UNIX_UTILS_OUT}"
+echo "${UNIX_UTILS_OUT}" | grep -qF "WMOS_UNIX_UTILS_PASS tools=10 failed=0"
 
 # Cross-compile real upstream Lua 5.4.7 interpreter (baseline x86-64-v1 static musl) -> dist/lua.elf
 LUA_SRC_DIR=""
@@ -496,7 +500,7 @@ fi
 # and extract authoritative Mozilla NSS WebPKI Root CA index (/disk/certs/roots.idx + roots.pem)
 python3 - <<'PY'
 import base64, hashlib, os, re, struct
-meta = b"vendor=intel-iwlwifi-ref\nversion=51.0.0\narch=x86_64\n"
+meta = b"vendor=intel-iwlwifi-ref\nversion=52.0.0\narch=x86_64\n"
 payload = b"WMOS-80211-FW-REF-MICROCODE-TLV-V42" + bytes(range(64))
 digest = hashlib.sha256(payload).digest()
 blob = b"WMOSFW1\x00" + struct.pack("<II", len(meta), len(payload)) + digest + meta + payload
@@ -550,7 +554,7 @@ print(f"Extracted {len(seen)} authoritative WebPKI Root CAs -> dist/roots.idx & 
 
 # Generate extended Chinese Pinyin IME disk dictionary (/disk/ime/pinyin.dict)
 ime_dict = [
-    "# WMOS v51.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
+    "# WMOS v52.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
     "shangyong=商用,商业,使用\n",
     "weimeng=威梦,威梦系统\n",
     "neicheng=内核,内存\n",
@@ -628,6 +632,7 @@ cp dist/linux_abi_suite.elf iso_root/bin/linux_abi_suite.elf
 cp dist/sdk_gui_stress.elf iso_root/bin/sdk_gui_stress.elf
 cp dist/wmos_sql.elf iso_root/bin/wmos_sql.elf
 cp dist/oss_posix_cert.elf iso_root/bin/oss_posix_cert.elf
+cp dist/oss_unix_utils.elf iso_root/bin/oss_unix_utils.elf
 cp dist/lua.elf iso_root/bin/lua.elf
 cp user/oss_lua_test.lua iso_root/apps/oss_lua_test.lua
 cp dist/libwmos_math.so iso_root/lib/libwmos_math.so
@@ -683,6 +688,7 @@ mcopy -i dist/wmos.img@@2M dist/linux_abi_suite.elf ::/bin/linux_abi_suite.elf
 mcopy -i dist/wmos.img@@2M dist/sdk_gui_stress.elf ::/bin/sdk_gui_stress.elf
 mcopy -i dist/wmos.img@@2M dist/wmos_sql.elf ::/bin/wmos_sql.elf
 mcopy -i dist/wmos.img@@2M dist/oss_posix_cert.elf ::/bin/oss_posix_cert.elf
+mcopy -i dist/wmos.img@@2M dist/oss_unix_utils.elf ::/bin/oss_unix_utils.elf
 mcopy -i dist/wmos.img@@2M dist/lua.elf ::/bin/lua.elf
 mcopy -i dist/wmos.img@@2M user/oss_lua_test.lua ::/apps/oss_lua_test.lua
 mcopy -i dist/wmos.img@@2M dist/libwmos_math.so ::/lib/libwmos_math.so

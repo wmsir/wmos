@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v51.0.0)");
+    serial_println!("[wmos] boot ok (v52.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -363,6 +363,30 @@ pub extern "C" fn kmain() -> ! {
     assert!(gfx::desktop_hotpath::desktop_hotpath_selftest(), "Desktop Dirty-Rect/Office/WebV6/Audio hot-path self-test failed");
     serial_println!(
         "[wmos] h6 hotpath selftest ok storage=ok irq_eevdf=ok net_router=ok desktop_dirty_audio=ok"
+    );
+    let abi_v2_ok = user::linux_abi_v2::linux_abi_v2_selftest();
+    let hardening_ok = sandbox::hardening::hardening_selftest();
+    let cowfs_ok = fs::cowfs::cowfs_selftest();
+    let notepad_ok = gfx::apps::notepad_upgrade_selftest();
+    let player_ok = gfx::player::player_upgrade_selftest();
+    let browser_ok = gfx::browser::browser_upgrade_selftest();
+    let daily_apps_ok = notepad_ok && player_ok && browser_ok;
+    serial_println!(
+        "[wmos] h6_v52 selftest ok abi_v2={} hardening={} cowfs={} daily_apps={}",
+        if abi_v2_ok { "ok" } else { "fail" },
+        if hardening_ok { "ok" } else { "fail" },
+        if cowfs_ok { "ok" } else { "fail" },
+        if daily_apps_ok { "ok" } else { "fail" }
+    );
+    assert!(
+        abi_v2_ok && hardening_ok && cowfs_ok && daily_apps_ok,
+        "v52.0.0 subsystem selftest failed (abi_v2={} hardening={} cowfs={} notepad={} player={} browser={})",
+        abi_v2_ok,
+        hardening_ok,
+        cowfs_ok,
+        notepad_ok,
+        player_ok,
+        browser_ok
     );
 
     let pci_cnt = drivers::pci::init();

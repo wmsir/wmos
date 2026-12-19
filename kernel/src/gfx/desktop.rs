@@ -752,7 +752,7 @@ impl DesktopState {
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
                 return;
             }
-            if self.vis[9] == WindowVis::Open && self.wins[9].active && self.browser.wants_keyboard() {
+            if self.vis[9] == WindowVis::Open && self.wins[9].active {
                 if self.browser.handle_key(ev) {
                     if keyboard::has_pending()
                         && matches!(ev, KeyEvent::Char(_) | KeyEvent::Backspace | KeyEvent::Delete)
@@ -800,7 +800,7 @@ impl DesktopState {
                 }
                 return;
             }
-            if self.vis[11] == WindowVis::Open && self.wins[11].active && self.player.wants_keyboard() {
+            if self.vis[11] == WindowVis::Open && self.wins[11].active {
                 let (changed, pact) = self.player.handle_key(ev);
                 match pact {
                     PlayerAction::SetWallpaper(path) => {
@@ -883,7 +883,6 @@ impl DesktopState {
                 } else if app_idx == 10 {
                     self.chat.sync_wan_input();
                 } else if app_idx == 11 {
-                    self.player.set_kbd_focused(false);
                     self.player.refresh_library();
                 }
                 self.ios_home_active = false;
@@ -897,7 +896,6 @@ impl DesktopState {
                 if self.ui_plugin == UiPluginId::Terminal {
                     self.set_ui_plugin(UiPluginId::MacOs);
                 }
-                self.player.set_kbd_focused(false);
                 if path.is_empty() {
                     self.player.refresh_library();
                 } else if path == "@audio" {
@@ -1400,6 +1398,11 @@ impl DesktopState {
                     2 => {
                         if self.finder.scroll_by(wheel) {
                             dirty_win = Some(2);
+                        }
+                    }
+                    3 => {
+                        if self.notepad.scroll_by(wheel) {
+                            dirty_win = Some(3);
                         }
                     }
                     6 => {
@@ -2066,7 +2069,6 @@ impl DesktopState {
                                             }
                                         }
                                         11 => {
-                                            self.player.set_kbd_focused(true);
                                             let (changed, pact) = self.player.handle_click(mx, my);
                                             match pact {
                                                 PlayerAction::SetWallpaper(path) => {
@@ -2127,7 +2129,6 @@ impl DesktopState {
                             } else {
                                 // Click landed on Desktop icon or bare Wallpaper area
                                 self.calc_kbd_focused = false;
-                                self.player.set_kbd_focused(false);
                                 if let Some(sc) = self.hit_test_desktop_icon(mx, my) {
                                     let now = pit::ticks();
                                     let is_dbl = self.last_icon_click.as_ref().map_or(false, |(prev_id, pt)| {
@@ -2776,9 +2777,6 @@ impl DesktopState {
         if target != 4 {
             self.calc_kbd_focused = false;
         }
-        if target != 11 {
-            self.player.set_kbd_focused(false);
-        }
         if self.z_order[WIN_COUNT - 1] == target && self.wins[target].active {
             return false;
         }
@@ -3136,7 +3134,7 @@ impl DesktopState {
 
         // Top Sequoia / iOS 18 lock screen date & large RTC clock
         let mut date_buf = StackBuf::<40>::new();
-        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v51.0.0", dt.year, dt.month, dt.day);
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v52.0.0", dt.year, dt.month, dt.day);
         self.fb.draw_str_centered_shadowed(
             0,
             h / 7,
@@ -6033,7 +6031,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v51.0.0 (Video Stream + C99 Make + WebPKI + Super Device)",
+        "OS      : wmos v52.0.0 (Video Stream + C99 Make + WebPKI + Super Device)",
         pal.text_primary,
     );
     y += line_step;

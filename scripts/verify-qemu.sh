@@ -282,7 +282,7 @@ def run_http_server() -> None:
             elif req_path == "/fleet/signage.txt":
                 body = (
                     b"WMOS Smart Kiosk Display\n"
-                    b"Welcome to WMOS v51.0.0 Commercial 2.0 + OS 1.0 (Liquid Glass + QUIC/HTTP3 + Passkeys + SoftBus + exFAT)!\n"
+                    b"Welcome to WMOS v52.0.0 Commercial 2.0 + OS 1.0 (Liquid Glass + QUIC/HTTP3 + Passkeys + SoftBus + exFAT)!\n"
                     b"macOS Sequoia / iPadOS 18 Stage Manager / iOS 18 Dynamic Island + Zero-Trust online.\n"
                 )
                 hdr = (
@@ -300,7 +300,7 @@ def run_http_server() -> None:
                 ).encode("ascii")
                 resp = hdr + body
             elif req_path == "/sample.txt":
-                body = b"WMOS v51.0.0 Chrome Download Verified OK!\n"
+                body = b"WMOS v52.0.0 Chrome Download Verified OK!\n"
                 hdr = (
                     f"HTTP/1.0 200 OK\r\n"
                     f"Content-Type: text/plain\r\n"
@@ -348,7 +348,7 @@ def run_http_server() -> None:
                 ).encode("ascii")
                 resp = hdr + body
             elif req_path == "/api/hello":
-                body = b'{"os":"WMOS v51.0.0","engine":"QuickJS-fetch"}'
+                body = b'{"os":"WMOS v52.0.0","engine":"QuickJS-fetch"}'
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
                     f"Content-Type: application/json\r\n"
@@ -421,7 +421,7 @@ def run_http_server() -> None:
             elif req_path == "/app.html":
                 body = (
                     b"<!doctype html><html><head><title>WMOS v40 Web v3 App</title></head><body>"
-                    b"<h1>WMOS v51.0.0 Interactive Web Engine</h1>"
+                    b"<h1>WMOS v52.0.0 Interactive Web Engine</h1>"
                     b'<div style="background:#1e3a5f;color:#ffffff">Styled CSS Card Rendering OK</div>'
                     b'<img src="/logo.png">'
                     b'<form action="/submit" method="post">'
@@ -845,8 +845,8 @@ def run_https_server() -> None:
                 req_path = parts[1] if len(parts) >= 2 else "/"
                 if req_path == "/secure.html":
                     body = (
-                        b"<!doctype html><html><head><title>WMOS v51.0.0 Apple Unified Commercial HTTPS</title></head><body>"
-                        b"<h1>WMOS v51.0.0 Apple Unified Commercial &amp; Zero-Trust HTTPS (TLS 1.3)</h1>"
+                        b"<!doctype html><html><head><title>WMOS v52.0.0 Apple Unified Commercial HTTPS</title></head><body>"
+                        b"<h1>WMOS v52.0.0 Apple Unified Commercial &amp; Zero-Trust HTTPS (TLS 1.3)</h1>"
                         b"<p>Pure-Rust Ed25519 + WebPKI Root CA Chain, Signed OTA, QQ X25519/ChaCha20 E2EE, xHCI/HDA &amp; SMP.</p>"
                         b"<script>"
                         b"const vals = [2, 3, 4].map(n => n * n);"
@@ -861,7 +861,7 @@ def run_https_server() -> None:
                     )
                     ctype = "text/html; charset=utf-8"
                 else:
-                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"rsa":true,"p256":true,"media":"ffmpeg-universal","os":"WMOS v51.0.0"}\n'
+                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"rsa":true,"p256":true,"media":"ffmpeg-universal","os":"WMOS v52.0.0"}\n'
                     ctype = "application/json"
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
@@ -901,7 +901,7 @@ def run_https_alt_server(port: int, cert_path: str, key_path: str, tag: str, alg
                 first_line = data.split(b"\r\n", 1)[0].decode("utf-8", errors="replace").strip()
                 if first_line:
                     log_event(f"{tag} {first_line}")
-                body = f'{{"status":"ok","tls":"1.3","alg":"{alg}","os":"WMOS v51.0.0"}}\n'.encode("ascii")
+                body = f'{{"status":"ok","tls":"1.3","alg":"{alg}","os":"WMOS v52.0.0"}}\n'.encode("ascii")
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
                     f"Content-Type: application/json\r\n"
@@ -1062,6 +1062,29 @@ def send_command(sock: socket.socket, text: str) -> None:
         time.sleep(0.07)
     send_mon(sock, b"sendkey ret")
     time.sleep(0.07)
+
+def focus_terminal(sock: socket.socket, log_path: str) -> None:
+    for _ in range(14):
+        before_all = 0
+        before_term = 0
+        if os.path.exists(log_path):
+            with open(log_path, "r", encoding="utf-8", errors="replace") as lf:
+                txt = lf.read()
+                before_all = txt.count("[wmos] window switch -> ")
+                before_term = txt.count("[wmos] window switch -> Terminal")
+        send_mon(sock, b"sendkey alt-tab")
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            time.sleep(0.06)
+            if os.path.exists(log_path):
+                with open(log_path, "r", encoding="utf-8", errors="replace") as lf:
+                    txt = lf.read()
+                    if txt.count("[wmos] window switch -> Terminal") > before_term:
+                        time.sleep(0.15)
+                        return
+                    if txt.count("[wmos] window switch -> ") > before_all:
+                        break
+    raise RuntimeError("focus_terminal: failed to focus Terminal via Alt+Tab")
 
 if os.path.exists(sock_path):
     for _ in range(40):
@@ -1474,9 +1497,11 @@ if os.path.exists(sock_path):
 
         send_and_wait(s, "play /disk/Media/high_aac.mp4", "[wmos] player open video path=/disk/Media/high_aac.mp4 codec=H.264 High", timeout=30.0)
         time.sleep(0.35)
+        focus_terminal(s, uefi_log_path)
         send_and_wait(s, "mp3 play /disk/Media/music.mp3", "[wmos] player open audio path=/disk/Media/music.mp3 codec=MP3 sr=44100 ch=2 cover=true", timeout=30.0)
         time.sleep(1.0)
         send_mon(s, b"screendump dist/boot-preview.ppm")
+        focus_terminal(s, uefi_log_path)
 
         # Exercise Apple Multi-Device Continuity, iPadOS 18 Split View (50/50 + 65/35), Touch VKB,
         # Notification Center, Real Display Brightness Dimmer, and iOS 18 App Library + Dynamic Island!
@@ -1562,6 +1587,7 @@ if os.path.exists(sock_path):
         send_and_wait(s, "usb mount", "[wmos] usb mount ok files=", timeout=15.0)
         send_and_wait(s, "backup restore /usb/wmos-backup.cfg", "[wmos] backup restore ok path=/usb/wmos-backup.cfg", timeout=15.0)
         send_and_wait(s, "play gallery", "[wmos] player gallery open=true", timeout=10.0)
+        focus_terminal(s, uefi_log_path)
 
         send_and_wait(s, "chrome load http://10.0.2.2:18080/app.html", "[wmos] chrome img ok src=http://10.0.2.2:18080/logo.png", timeout=15.0)
         send_and_wait(s, "chrome input msg HelloV40", "[wmos] cmd: chrome input msg HelloV40", timeout=10.0)
@@ -1677,7 +1703,7 @@ if os.path.exists(sock_path):
         send_and_wait(s, "swap status", "[wmos] swap status slots=", timeout=10.0)
         send_and_wait(s, "swap test", "[wmos] swap selftest ok slots=4 verified=true oom_victim=102", timeout=20.0)
 
-        # v51.0.0 Milestone 3 (Input/Font/Network/Security): CJK TrueType, Dict/Shuangpin/Fuzzy IME, Async Socket/OOO/SACK, IPv6 SLAAC/NDP, HTTP/2+HPACK, WireGuard VPN, TPM 2.0 & POSIX Perms!
+        # v52.0.0 Milestone 3 (Input/Font/Network/Security): CJK TrueType, Dict/Shuangpin/Fuzzy IME, Async Socket/OOO/SACK, IPv6 SLAAC/NDP, HTTP/2+HPACK, WireGuard VPN, TPM 2.0 & POSIX Perms!
         send_and_wait(s, "font cjk", "[wmos] font cjk ok external=", timeout=10.0)
         send_and_wait(s, "ime selftest", "[wmos] ime dict ok entries=", timeout=10.0)
         send_and_wait(s, "socktest", "[wmos] socktest ok ooo=true nb=true", timeout=10.0)
@@ -1689,7 +1715,7 @@ if os.path.exists(sock_path):
         send_and_wait(s, "chmod 600 /disk/persist.txt", "[wmos] chmod ok path=/disk/persist.txt mode=0600", timeout=10.0)
         send_and_wait(s, "chmod 644 /disk/persist.txt", "[wmos] chmod ok path=/disk/persist.txt mode=0644", timeout=10.0)
 
-        # v51.0.0 Milestone 4 (Hardware Drivers, Wireless, EDID/MSI-X & Laptop/Media): DRM/KMS + Virgl3D, Intel/Realtek Wi-Fi HW, WPA3-SAE, BT Profiles, ACPI EC, I2C-HID, UVC Cam, AVSync, IPP, EDID, MSI-X!
+        # v52.0.0 Milestone 4 (Hardware Drivers, Wireless, EDID/MSI-X & Laptop/Media): DRM/KMS + Virgl3D, Intel/Realtek Wi-Fi HW, WPA3-SAE, BT Profiles, ACPI EC, I2C-HID, UVC Cam, AVSync, IPP, EDID, MSI-X!
         send_and_wait(s, "drm", "[wmos] drm ok backend=", timeout=10.0)
         send_and_wait(s, "drm flip", "[wmos] drm ok backend=", timeout=10.0)
         send_and_wait(s, "wifihw", "[wmos] wifihw ok chips=12", timeout=10.0)
@@ -1703,7 +1729,7 @@ if os.path.exists(sock_path):
         send_and_wait(s, "edid", "[wmos] edid ok retina_2x=ok selftest=true", timeout=10.0)
         send_and_wait(s, "msix", "[wmos] msix ok msix_devs=", timeout=10.0)
 
-        # v51.0.0 Milestone 5 (Browser v5, /proc+Wayland, SDK/GDB, App Store PKI, Crash Recovery & 34-Syscall Linux ABI):
+        # v52.0.0 Milestone 5 (Browser v5, /proc+Wayland, SDK/GDB, App Store PKI, Crash Recovery & 34-Syscall Linux ABI):
         send_and_wait(s, "cat /proc/version", "[wmos] fs cat proc/version ok", timeout=10.0)
         send_and_wait(s, "cat /proc/meminfo", "[wmos] fs cat proc/meminfo ok", timeout=10.0)
         send_and_wait(s, "cat /sys/kernel/osrelease", "[wmos] fs cat sys/kernel/osrelease ok", timeout=10.0)
@@ -1717,13 +1743,13 @@ if os.path.exists(sock_path):
         send_and_wait(s, "abitest", "[wmos] abitest ok", timeout=20.0)
         send_and_wait(s, "guistress", "[wmos] guistress ok", timeout=20.0)
 
-        # v51.0.0 Milestone 6 (Commercial GA 1.0): Dual-Boot Installer, 6-Step OOBE, Enterprise MDM & Kernel Fuzz/Leak Suite!
+        # v52.0.0 Milestone 6 (Commercial GA 1.0): Dual-Boot Installer, 6-Step OOBE, Enterprise MDM & Kernel Fuzz/Leak Suite!
         send_and_wait(s, "dualboot", "[wmos] dualboot ok gpt_preserve=ok esp_reuse=ok selftest=true", timeout=10.0)
         send_and_wait(s, "oobe", "[wmos] oobe ok steps=6 selftest=true", timeout=10.0)
         send_and_wait(s, "mdm", "[wmos] mdm ok ed25519_policy=ok canary=ok revocation=ok selftest=true", timeout=15.0)
         send_and_wait(s, "fuzz 48", "[wmos] fuzz ok cases=", timeout=25.0)
 
-        # v51.0.0 Commercial 2.0 + Universal Consumer OS 1.0 Parity (16 modules!):
+        # v52.0.0 Commercial 2.0 + Universal Consumer OS 1.0 Parity (16 modules!):
         send_and_wait(s, "svgtest", "[wmos] svg ok selftest=true", timeout=10.0)
         send_and_wait(s, "blurtest", "[wmos] blur ok liquid_glass=ok selftest=true", timeout=10.0)
         send_and_wait(s, "passkey", "[wmos] passkey ok fido2=ed25519 selftest=true", timeout=15.0)
@@ -1743,7 +1769,7 @@ if os.path.exists(sock_path):
         send_and_wait(s, "location clear", "[wmos] location clear ok", timeout=10.0)
         send_and_wait(s, "location selftest", "[wmos] location selftest ok is_mock_invariant=ok selftest=true", timeout=10.0)
 
-        # v51.0.0 Phase II + 3 Commercial Product SKUs + Real OSS (Lua 5.4.7 & SQL):
+        # v52.0.0 Phase II + 3 Commercial Product SKUs + Real OSS (Lua 5.4.7 & SQL):
         send_and_wait(s, "bringup", "[wmos] bringup ok checks=", timeout=15.0)
         send_and_wait(s, "linuxext", "[wmos] linuxext ok getdents64=ok epoll=ok statx=ok eventfd2=ok getrandom=ok selftest=true", timeout=10.0)
         send_and_wait(s, "agentos", "[wmos] agentos ok ml_risk=ok checkpoint=ok audit_chain=ok selftest=true", timeout=15.0)
@@ -1752,14 +1778,14 @@ if os.path.exists(sock_path):
         send_and_wait(s, "sqltest", "[wmos] sqltest ok pid=", timeout=20.0)
         send_and_wait(s, "luatest", "[wmos] luatest ok pid=", timeout=25.0)
 
-        # v51.0.0 Phase III Long-Term Universal OS Architecture (6 pillars + cross-arch wmos-core):
+        # v52.0.0 Phase III Long-Term Universal OS Architecture (6 pillars + cross-arch wmos-core):
         send_and_wait(s, "pagecache", "[wmos] pagecache ok lru=ok writeback=ok hugepage=ok selftest=true", timeout=15.0)
         send_and_wait(s, "asyncio", "[wmos] asyncio ok multiqueue=ok eevdf=ok pe_core=ok selftest=true", timeout=15.0)
         send_and_wait(s, "abiext", "[wmos] abiext ok scm_rights=ok memfd=ok inotify=ok seccomp=ok selftest=true", timeout=15.0)
         send_and_wait(s, "webv6", "[wmos] webv6 ok dom=ok css3=ok layout=ok js_bridge=ok selftest=true", timeout=15.0)
         send_and_wait(s, "coretest", "[wmos] coretest ok arch=x86_64 wmos_core=ok selftest=true", timeout=10.0)
 
-        # v51.0.0 Phase IV All 6 Remaining Pillars + Live TTS->CoreAudio Hot-Path:
+        # v52.0.0 Phase IV All 6 Remaining Pillars + Live TTS->CoreAudio Hot-Path:
         send_and_wait(s, "aml", "[wmos] aml ok prt=ok bst=ok selftest=true", timeout=15.0)
         send_and_wait(s, "gpu3d", "[wmos] gpu3d ok ring=ok vaapi=ok mst_hotplug=ok selftest=true", timeout=15.0)
         send_and_wait(s, "vmx", "[wmos] vmx ok vmcs=ok ept_4lvl=ok selftest=true", timeout=15.0)
@@ -1767,15 +1793,22 @@ if os.path.exists(sock_path):
         send_and_wait(s, "richtext", "[wmos] richtext ok bidi=ok emoji=ok dnd=ok clip_hist=ok selftest=true", timeout=15.0)
         send_and_wait(s, "tts WMOS Ready", "[wmos] tts ok samples=", timeout=15.0)
 
-        # v51.0.0 Phase V Crowning Release: 24-App Commercial Suite + POSIX Job/Signal/Poll Cert:
+        # v52.0.0 Phase V Crowning Release: 24-App Commercial Suite + POSIX Job/Signal/Poll Cert:
         send_and_wait(s, "office", "[wmos] office ok apps=24 docs=ok sheets=ok mail=ok photo=ok ide=ok selftest=true", timeout=15.0)
         send_and_wait(s, "posixcert", "[wmos] posixcert ok pid=", timeout=20.0)
 
-        # v51.0.0 Deep Hot-Path Integration (Storage/IRQ-EEVDF/Net/Desktop+48kHz HDA):
+        # v52.0.0 Deep Hot-Path Integration (Storage/IRQ-EEVDF/Net/Desktop+48kHz HDA):
         send_and_wait(s, "hotstorage", "[wmos] hotstorage ok snaps=", timeout=15.0)
         send_and_wait(s, "hotirq", "[wmos] hotirq ok vecs=", timeout=15.0)
         send_and_wait(s, "hotnet", "[wmos] hotnet ok doh=ok wg0=ok h3=ok happy_eyeballs=ok selftest=true", timeout=15.0)
         send_and_wait(s, "hotdesk", "[wmos] hotdesk ok dirty_rect=ok apps=6", timeout=20.0)
+
+        # v52.0.0 Daily-Driver 4-App GUI + Linux ABI v2 + Security Hardening + CoW FS + 10-tool POSIX coreutils:
+        send_and_wait(s, "abiv2", "[wmos] abiv2 ok io_uring=ok netlink=ok jobctrl=ok dlopen=ok selftest=true", timeout=15.0)
+        send_and_wait(s, "hardening", "[wmos] hardening ok zram=ok tpm_fde=ok dm_verity=ok rcu=ok selftest=true", timeout=15.0)
+        send_and_wait(s, "cowfs", "[wmos] cowfs ok clone_o1=ok snapshot=ok bitrot_detect=ok selftest=true", timeout=15.0)
+        send_and_wait(s, "unixutils", "[wmos] unixutils ok exit=0", timeout=25.0)
+        send_and_wait(s, "dailyapps", "[wmos] dailyapps ok browser=ok music_video=ok doc_editor=ok selftest=true", timeout=20.0)
 
         # Open WMOS QQ on #world directly (Media Player stays unfocused for keyboard until clicked) and type a live WAN message!
         send_command(s, "qq open #world")
@@ -2476,6 +2509,16 @@ for uefi_marker in \
     "[wmos] hotirq ok vecs=" \
     "[wmos] hotnet ok doh=ok wg0=ok h3=ok happy_eyeballs=ok selftest=true" \
     "[wmos] hotdesk ok dirty_rect=ok apps=6" \
+    "[wmos] h6_v52 selftest ok abi_v2=ok hardening=ok cowfs=ok daily_apps=ok" \
+    "[wmos] abiv2 ok io_uring=ok netlink=ok jobctrl=ok dlopen=ok selftest=true" \
+    "[wmos] hardening ok zram=ok tpm_fde=ok dm_verity=ok rcu=ok selftest=true" \
+    "[wmos] cowfs ok clone_o1=ok snapshot=ok bitrot_detect=ok selftest=true" \
+    "WMOS_UNIX_UTILS_PASS tools=10 failed=0" \
+    "[wmos] unixutils ok exit=0" \
+    "[wmos] dailyapps ok browser=ok music_video=ok doc_editor=ok selftest=true" \
+    "[wmos] notepad_v56 selftest ok" \
+    "[wmos] player_v56 selftest ok" \
+    "[wmos] browser_v56 selftest ok" \
     "[wmos] kiosk ro=on" \
     "[wmos] fs write blocked (ro)" \
     "[wmos] kiosk mode=on"
@@ -2593,7 +2636,7 @@ if ! echo "${mtype_usb}" | grep -qF "wmos-v40-usb-write-ok"; then
 fi
 mtype_bak="$(mtype -i dist/usb-test.img ::/wmos-backup.cfg 2>/dev/null || mtype -i dist/usb-test.img ::/WMOS-BAC.CFG)"
 echo "mtype usb ::/wmos-backup.cfg => ${mtype_bak}"
-if ! echo "${mtype_bak}" | grep -qF "VERSION=51.0.0" || ! echo "${mtype_bak}" | grep -qF "TestV40Persist"; then
+if ! echo "${mtype_bak}" | grep -qF "VERSION=52.0.0" || ! echo "${mtype_bak}" | grep -qF "TestV40Persist"; then
     echo "ERROR: USB Backup verification failed for ::/wmos-backup.cfg" >&2
     exit 1
 fi
@@ -3246,7 +3289,7 @@ if grep -qF "[wmos] PANIC" dist/qemu-pc-install.log || grep -qF "[wmos] EXCEPTIO
     exit 1
 fi
 for pc_marker in \
-    "[wmos] boot ok (v51.0.0)" \
+    "[wmos] boot ok (v52.0.0)" \
     "[wmos] usb hid ok kind=keyboard" \
     "[wmos] usb hid ok kind=mouse" \
     "[wmos] rtl8139 ok mac=" \
@@ -3361,7 +3404,7 @@ if grep -qF "[wmos] PANIC" dist/qemu-pc-installed-boot.log || grep -qF "[wmos] E
     exit 1
 fi
 for inst_marker in \
-    "[wmos] boot ok (v51.0.0)" \
+    "[wmos] boot ok (v52.0.0)" \
     "[wmos] ahci ok disks=0" \
     "[wmos] nvme ok" \
     "[wmos] disk fat32 ok" \
@@ -3488,7 +3531,7 @@ if grep -qF "[wmos-arm64] KERNEL PANIC" dist/qemu-aarch64.log; then
     exit 1
 fi
 for arm_marker in \
-    "[wmos-arm64] boot ok (v51.0.0)" \
+    "[wmos-arm64] boot ok (v52.0.0)" \
     "[wmos-arm64] el=1" \
     "[wmos-arm64] live_mmu ok enabled=true" \
     "dtb_found=true" \
@@ -3505,7 +3548,7 @@ for arm_marker in \
     "flush=ok" \
     "[wmos-arm64] desktop rendered" \
     "[wmos-arm64] ready" \
-    "WMOS aarch64 v51.0.0" \
+    "WMOS aarch64 v52.0.0" \
     "[wmos-arm64] irq ok vbar=true gic=true" \
     "[wmos-arm64] heap ok total=" \
     "[wmos-arm64] cat /proc/version ok" \

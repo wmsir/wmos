@@ -18,6 +18,21 @@
 
 ---
 
+## [v52.0.0] - 2026-12-20 (Daily-Driver 4-App GUI Upgrade, Active-Window Keyboard/Wheel Routing Fixes, Linux ABI v2, Security Hardening, CoW FS & 10-Tool POSIX Suite)
+
+- **变更类型**：`feat` / `fix` / `user` / `sandbox` / `fs` / `gfx` / `ci` / `docs`
+- **改动文件**：
+  - 5 路 Swarm 交付：`kernel/src/user/linux_abi_v2.rs`、`user/oss_unix_utils.c`、`kernel/src/sandbox/hardening.rs`、`kernel/src/fs/cowfs.rs`（均新增）、`kernel/src/gfx/{apps,player,browser}.rs`（升级）
+  - 模块注册、桌面路由修复、开机自检与 5 条新 Shell 命令（`abiv2`/`hardening`/`cowfs`/`unixutils`/`dailyapps`，总计 `266` 条命令，`sw_vers` `52.0.0` / `26M5200`）：`kernel/src/{user/mod,sandbox/mod,fs/mod,main,shell,gfx/desktop,installer,arch/crash,arch/syscall,drivers/virtio_gpu,fs/procfs,gfx/codec,gfx/kiosk,gfx/plugin,net/httpd,net/superdev,ota/ab,pkg/mod}.rs`、`kernel-aarch64/src/{main,vfs,apps_ui}.rs`、`scripts/{build-images,verify-qemu}.sh`、`docs/{DESIGN,CHANGELOG}.md`、`README.md`
+- **变更摘要**：
+  - **Linux ABI v2 & Ring-3 POSIX 核心工具集**：接入 `io_uring`、Netlink、作业控制、`xattr` 与 `dlopen`/Variant-II TLS（`abiv2`），交叉编译静态 x86-64-v1 `/disk/bin/oss_unix_utils.elf`（`unixutils` -> `WMOS_UNIX_UTILS_PASS tools=10 failed=0`）。
+  - **安全加固与 CoW 文件系统**：接入强制安全门控、zRAM 压缩交换池、TPM 2.0 FDE、`dm-verity` Merkle 树与多核 RCU（`hardening`），以及 O(1) 克隆、快照回滚、双槽原子超级块与静默位翻转检测 CoW FS（`cowfs`）。
+  - **日常主力桌面应用升级与焦点/滚轮修复**：合入 Browser（Omnibox/查找/书签/下载）、Media Player（倍速/SRT/模式/音量静音/导航）与 Document Editor（光标编辑/Markdown/查找/撤销重做/剪贴板/PDF 导出，`dailyapps`）；移除 `desktop.rs` 对激活 Browser (`vis[9]`) 与 Media Player (`vis[11]`) 的 `wants_keyboard()` 门控（并清理 `player.rs` 冗余 `kbd_focused`/`set_kbd_focused`/`wants_keyboard`），杜绝快捷键误抢焦点到终端；为 Document Editor (`idx 3`) 接入鼠标滚轮 `notepad.scroll_by(wheel)`；`scripts/verify-qemu.sh` 新增 `focus_terminal`（`Alt+Tab`）并在 UEFI Boot #1 校验全部 `v52.0.0` 标记。
+- **验证结果**：
+  - 本地 `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**`X64_RC=0 X64_WARN=0`**（0 errors, 0 warnings）；`user/oss_unix_utils.c` 经 `gcc -std=c99 -O2 -Wall -Wextra -Werror` 编译运行输出 `WMOS_UNIX_UTILS_PASS tools=10 failed=0`；`SH_CR_TOTAL=0`；`scripts/verify-qemu.sh` 内嵌 Python 块语法校验通过；`python tools/wmos_redteam_audit.py audit --repo .`：**`OVERALL VERDICT: PASS`**（`f32/f64=0`、`Forbidden markers=0`、`Production leaks=0`、`15/15` 解析器通过）；CI 8 阶段双架构运行待推送触发。
+
+---
+
 ## [v51.0.0] - 2026-12-20 (Phase VI Wave 1: Deep Kernel Hot-Path Integration & Live ARM64 Hardware MMU `SCTLR_EL1.M=1` + Real QEMU DTB)
 
 - **变更类型**：`feat` / `fs` / `drivers` / `net` / `gfx` / `arm64` / `ci` / `docs`

@@ -1,3 +1,4 @@
+pub mod cowfs;
 pub mod exfat;
 pub mod ext4;
 pub mod fat32;
