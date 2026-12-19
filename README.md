@@ -1,6 +1,6 @@
-# WMOS (`v36.0.0`) — Apple Unified Commercial OS (Wi-Fi WPA2 / BT HCI + Zero-Knowledge E2EE Cloud + TCC Keychain + WebAssembly 1.0 + Dual-Arch x86_64/ARM64)
+# WMOS (`v37.0.0`) — Apple Unified Commercial OS (Preemptive Ring-3 + ELF64 `.so` Dynamic Linker + `#PF` Demand Paging + SMEP/W^X/ASLR + Dual-Arch)
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（支持 **IEEE 802.11i WPA2-PSK 4 次握手加密栈与 USB 蓝牙 HCI/BLE 邻近协议、端到端零知识加密云同步（ChaCha20-Poly1305 + `tools/wmos_cloud_sync.py`）、苹果式 TCC 应用隐私权限与系统钥匙串（`/disk/keychain.enc`）、纯 Rust WebAssembly 1.0 MVP 解释器 + Chrome `<canvas>` 2D 引擎、原生 Linux `ext4` 读写、`VirtIO-GPU` 2D、CPUID/ACPI 电源管理、原生 ARM64 微内核（`wmos-aarch64.bin` / `WMOS-Launcher.apk v36.0.0` 双架构一键切换）、Ring-3 WindowServer 图形合成 IPC、POSIX `AF_UNIX`/`poll`/`epoll`/`clone`/`futex`、GB2312 一级 `3,785` 字全中文点阵字库 + 连续整句拼音 IME、Chrome v3、全算法 WebPKI TLS 1.3 与物理 Windows PC 裸机实机安装**），提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`3,785` 字中文点阵字库与 `175` 条 Shell 命令。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（支持 **定时器硬抢占 Ring-3 并发多进程调度（`CR3` + `FXSAVE`/`FXRSTOR` SSE 隔离）、原生 ELF64 动态链接器与 `.so` 共享库（`DT_NEEDED`/`GOT`/`PLT`）、硬件 `#PF` 按需分页与文件 `mmap(fd)`、`NX`/`SMEP`/`W^X` 与 CSPRNG ASLR、IEEE 802.11i WPA2-PSK / USB 蓝牙 HCI、端到端零知识加密云同步、TCC + ChaCha20-Poly1305 系统钥匙串、纯 Rust WebAssembly 1.0 + Chrome `<canvas>` 2D、原生 Linux `ext4` 读写、`VirtIO-GPU` 2D、原生 ARM64 微内核与安卓 `WMOS-Launcher.apk v37.0.0` 双架构一键切换、Ring-3 WindowServer 图形合成 IPC、POSIX `AF_UNIX`/`poll`/`epoll`/`clone`/`futex`、GB2312 一级 `3,785` 字全中文点阵字库 + 连续整句拼音 IME、Chrome v3、全算法 WebPKI TLS 1.3 与物理 Windows PC 裸机实机安装**），提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`3,785` 字中文点阵字库与 `179` 条 Shell 命令。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -22,9 +22,13 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v36.0.0`）
+## 核心特性（`v37.0.0`）
 
-- **Phase D 商用旗舰收官：Wi-Fi WPA2 / 蓝牙 HCI、零知识 E2EE 云同步、TCC + 系统钥匙串、WebAssembly 1.0 + `<canvas>` 2D 与安卓双架构 APK（`v36.0.0` 新增）**：
+- **核心架构升级 Wave 1：硬件硬抢占 Ring-3 并发调度、ELF64 `.so` 动态链接器、`#PF` 按需分页/文件 `mmap` 与 `NX`/`SMEP`/`W^X`/`ASLR`（`v37.0.0` 新增）**：
+  - **定时器硬抢占 Ring-3 多进程并发调度器（`user/r3sched.rs`、`arch/idt.rs`、`preempttest`）**：PIT IRQ0 20 ms 时间片非自愿硬抢占切换独立 `CR3` 进程并完整保存/恢复 15 GPR、`IA32_FS_BASE` 与 512B `FXSAVE`/`FXRSTOR` SSE/x87 上下文（双纯计算 SSE2 进程并发零污染实测通过）。
+  - **原生 ELF64 动态链接器与 `.so` 共享库生态（`user/elf.rs`、`/disk/lib/libwmos_math.so`、`ldd`/`dyntest`）**：支持 `ET_DYN` PIE 与共享对象 `DT_NEEDED`、`DT_HASH`/`DT_GNU_HASH`、`R_X86_64_RELATIVE`/`GLOB_DAT`/`JUMP_SLOT`/`64`/`COPY` 动态符号解析与 GOT/PLT 重定位。
+  - **硬件 `#PF` 按需分页、文件 `mmap(fd)` 与 `NX`/`SMEP`/`W^X`/`ASLR`（`arch/cpu.rs`、`mem/vmm.rs`、`arch/syscall.rs`、`vmtest`）**：BSP 与全 AP 核开启 `EFER.NXE` 与 `CR4.SMEP`，严格实施 W^X 与 CSPRNG ASLR；支持大块匿名 `mmap` 真 `#PF` 懒分页、`mprotect`/`munmap` 与文件映射 `mmap(fd)`。
+- **Phase D 商用旗舰收官：Wi-Fi WPA2 / 蓝牙 HCI、零知识 E2EE 云同步、TCC + 系统钥匙串、WebAssembly 1.0 + `<canvas>` 2D 与安卓双架构 APK（`v36.0.0`）**：
   - **802.11 Wi-Fi WPA2-PSK 4 次握手协议栈 & USB 蓝牙 HCI/BLE（`drivers/wifi.rs`、`drivers/bt.rs`、`wifi`/`bt` CLI）**：纯 Rust 实现 PBKDF2-HMAC-SHA1 (4096 轮 IEEE 官方向量验证)、PRF-384 推导 PTK 与 EAPOL-Key HMAC-SHA1-128 MIC 验签，以及 USB 蓝牙 HCI v5.x 命令封包与 BLE 邻近广播解码。
   - **零知识端到端加密云同步（`net/cloud.rs`、`tools/wmos_cloud_sync.py`、`cloud` CLI）**：本地 PBKDF2-HMAC-SHA256 派生主密钥并以 ChaCha20-Poly1305 加密文档/日历提醒/Cookie 后推送自托管服务端（服务端零知识不可见明文），支持跨设备拉取解密还原。
   - **苹果式 TCC 隐私权限与 ChaCha20-Poly1305 系统钥匙串（`auth/keychain.rs`、`keychain`/`privacy` CLI）**：`/disk/keychain.enc` 静态全加密凭证库 + `/disk/tcc.cfg` 按应用/能力细粒度授权控制。

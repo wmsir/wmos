@@ -232,6 +232,7 @@ unsafe extern "C" fn ap_entry(cpu_info: &Cpu) -> ! {
 
     gdt::load_ap_gdt();
     idt::load_idtr();
+    cpu::init_ap_hardening();
     apic::enable_local_apic();
 
     let slot_idx = cpu_info.extra.load(Ordering::Acquire) as usize;

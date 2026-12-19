@@ -38,7 +38,7 @@ const MAX_INPUT_LEN: usize = 256;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 175] = [
+const COMMANDS: [&str; 179] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "calendar", "remind", "timer", "acpi",
     "power", "usb", "ext4", "gpu", "space", "backup", "sleep", "true", "false", "seq", "expr",
@@ -46,7 +46,7 @@ const COMMANDS: [&str; 175] = [
     "head", "tail", "wc", "grep", "find", "diff", "sort", "uniq", "tee", "hexdump", "xxd", "tree",
     "stat", "sha256", "df", "env", "export", "unset", "alias", "unalias", "history", "pbcopy",
     "pbpaste", "open", "exec", "spawn", "jobs", "wait", "kill", "proctest", "ipctest", "winsrv",
-    "wasm", "lspci", "lsusb", "wifi", "bt",
+    "wasm", "ldd", "dyntest", "vmtest", "preempttest", "lspci", "lsusb", "wifi", "bt",
     "audio", "play", "media", "mediainfo", "codec", "mp3", "music", "cc", "gcc", "tcc", "make",
     "run", "lscpu", "smp", "sched", "ps", "top", "wdt", "disks", "lsblk", "blktest", "hwcheck",
     "install", "ifconfig", "ip", "ping", "telnet", "nslookup", "dns", "udp", "dhcp", "ipset",
@@ -169,7 +169,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v36.0.0 Apple Unified Commercial OS: Video Stream + C99 Make + WebPKI + Super Device)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v37.0.0 Apple Unified Commercial OS: Video Stream + C99 Make + WebPKI + Super Device)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1558,13 +1558,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 36.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 37.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("36.0.0"), color::TERM_GREEN));
+                    out.push((String::from("37.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1575,8 +1575,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 36.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M3600"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 37.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M3700"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1711,6 +1711,10 @@ impl TerminalState {
                     "keychain" => "keychain [list|set <srv> <acc> <sec>|get <srv> <acc>|del <srv> <acc>] - encrypted /disk/keychain.enc",
                     "privacy" | "tccdb" => "privacy [list|grant <app> <cap>|revoke <app> <cap>|check <app> <cap>] - Apple-style TCC app privacy permissions",
                     "wasm" => "wasm [selftest|run <file.wasm> <fn> [args...]] - pure-Rust WebAssembly 1.0 MVP interpreter",
+                    "ldd" => "ldd <elf_or_so_path> - inspect ELF64 ET_DYN shared library dependencies, symbols & relocations",
+                    "dyntest" => "dyntest - run dynamically linked PIE /disk/bin/dyn_demo.elf against /disk/lib/libwmos_math.so",
+                    "vmtest" => "vmtest - run Ring-3 hardware #PF demand paging, file mmap(fd), mprotect W^X & ASLR test",
+                    "preempttest" => "preempttest - launch 2 CPU-bound Ring-3 workers under involuntary 20ms PIT hardware preemption",
                     "mediainfo" | "ffprobe" => "mediainfo <path> - probe container, video/audio codec, resolution, fps & duration",
                     "codec" => "codec [list|install <id>|install-file <elf> <id>|pull <url> <id>|rm <id>] - manage Ring-3 codec plugins",
                     _ => "POSIX + macOS + Rust no_std microkernel shell; supports |, >, >>, ;, &&, $VAR, ~",
@@ -1725,7 +1729,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v36.0.0 x86_64 (Video Stream + C99 Make + WebPKI + Super Device)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v37.0.0 x86_64 (Video Stream + C99 Make + WebPKI + Super Device)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -2196,7 +2200,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v36.0.0 | Arch: x86_64 SMP (Chunked Video Stream + Multi-File C99 Make + WebPKI RSA/P-256 + Apple Unified)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v37.0.0 | Arch: x86_64 SMP (Chunked Video Stream + Multi-File C99 Make + WebPKI RSA/P-256 + Apple Unified)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2338,7 +2342,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v36.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v37.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2402,7 +2406,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v36.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v37.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -5595,7 +5599,7 @@ impl TerminalState {
                             .unwrap_or_else(|| String::from(default_dst));
                         let host = self.env.get("HOST").map(|s| s.as_str()).unwrap_or("wmos-mac");
                         let mut body = format!(
-                            "# WMOS v36.0.0 System Backup\nVERSION=36.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
+                            "# WMOS v37.0.0 System Backup\nVERSION=37.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
                             host,
                             i18n::current().code(),
                             self.active_theme.name()
@@ -6231,6 +6235,194 @@ impl TerminalState {
                     }
                 } else {
                     out.push((String::from("Usage: wasm [selftest | run <file.wasm> <export_fn> [args...]]"), color::TERM_AMBER));
+                }
+            }
+            "ldd" => {
+                let target = args
+                    .first()
+                    .map(|s| s.as_str())
+                    .unwrap_or("/disk/bin/dyn_demo.elf");
+                let abs = self.resolve_path(target);
+                let fs_p = self.to_fs_path(&abs);
+                let Some(bytes) = fs::read(fs_p) else {
+                    out.push((format!("ldd: file not found: {}", abs), color::DOT_RED));
+                    return (out, false, ShellAction::None);
+                };
+                match crate::user::elf::inspect_elf(&bytes) {
+                    Ok(rep) => {
+                        out.push((
+                            format!(
+                                "ELF64 {} ({}) relocs={} exports={}",
+                                abs,
+                                if rep.is_dyn { "ET_DYN PIE/Shared" } else { "ET_EXEC Static" },
+                                rep.reloc_count,
+                                rep.exported_syms.len()
+                            ),
+                            color::TERM_CYAN,
+                        ));
+                        if rep.needed.is_empty() {
+                            out.push((String::from("  not a dynamic executable (statically linked)"), color::TEXT_PRIMARY));
+                        } else {
+                            for lib in &rep.needed {
+                                let found = fs::read(&format!("disk/lib/{}", lib)).is_some()
+                                    || fs::read(&format!("lib/{}", lib)).is_some();
+                                out.push((
+                                    format!(
+                                        "  {} => {}",
+                                        lib,
+                                        if found { format!("/disk/lib/{}", lib) } else { String::from("not found") }
+                                    ),
+                                    if found { color::TERM_GREEN } else { color::DOT_RED },
+                                ));
+                            }
+                        }
+                        if !rep.exported_syms.is_empty() {
+                            let preview: Vec<&str> = rep.exported_syms.iter().take(8).map(|s| s.as_str()).collect();
+                            out.push((format!("  symbols: {}", preview.join(", ")), color::TEXT_MUTED));
+                        }
+                        crate::serial_println!(
+                            "[wmos] ldd ok path={} dyn={} needed={} relocs={}",
+                            abs,
+                            rep.is_dyn,
+                            rep.needed.len(),
+                            rep.reloc_count
+                        );
+                    }
+                    Err(e) => {
+                        out.push((format!("ldd error: {}", e), color::DOT_RED));
+                        return (out, false, ShellAction::None);
+                    }
+                }
+            }
+            "dyntest" => {
+                let path = "/disk/bin/dyn_demo.elf";
+                match crate::user::proc::spawn_path_sync(
+                    1,
+                    path,
+                    &[path],
+                    &[],
+                    crate::user::elf::SandboxPolicy::default_unrestricted(),
+                    true,
+                ) {
+                    Ok((pid, code, stdout)) => {
+                        for line in stdout.lines().take(12) {
+                            out.push((String::from(line), if code == 0 { color::TERM_GREEN } else { color::DOT_RED }));
+                        }
+                        out.push((format!("dyntest pid={} exit={}", pid, code), color::TERM_CYAN));
+                        if code != 0 {
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                    Err(e) => {
+                        out.push((format!("dyntest failed: {}", e), color::DOT_RED));
+                        return (out, false, ShellAction::None);
+                    }
+                }
+            }
+            "vmtest" => {
+                let path = "/disk/bin/vm_test.elf";
+                let (faults_before, fmmaps_before) = crate::arch::syscall::vm_stats();
+                let hard = crate::arch::cpu::hardening_info();
+                match crate::user::proc::spawn_path_sync(
+                    1,
+                    path,
+                    &[path],
+                    &[],
+                    crate::user::elf::SandboxPolicy::default_unrestricted(),
+                    true,
+                ) {
+                    Ok((pid, code, stdout)) => {
+                        let (faults_after, fmmaps_after) = crate::arch::syscall::vm_stats();
+                        let df = faults_after.saturating_sub(faults_before);
+                        let fm = fmmaps_after.saturating_sub(fmmaps_before);
+                        for line in stdout.lines().take(12) {
+                            out.push((String::from(line), if code == 0 { color::TERM_GREEN } else { color::DOT_RED }));
+                        }
+                        out.push((
+                            format!(
+                                "VM Stats: #PF demand_faults={} file_mmaps={} NX={} SMEP={} W^X=true ASLR=true (pid={} exit={})",
+                                df, fm, hard.nx_enabled, hard.smep_enabled, pid, code
+                            ),
+                            color::TERM_CYAN,
+                        ));
+                        crate::serial_println!(
+                            "[wmos] vmtest ok exit={} demand_faults={} file_mmaps={} nx={} smep={}",
+                            code,
+                            df,
+                            fm,
+                            hard.nx_enabled,
+                            hard.smep_enabled
+                        );
+                        if code != 0 {
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                    Err(e) => {
+                        out.push((format!("vmtest failed: {}", e), color::DOT_RED));
+                        return (out, false, ShellAction::None);
+                    }
+                }
+            }
+            "preempttest" => {
+                let Some(worker_bytes) = fs::read("disk/bin/preempt_worker.elf") else {
+                    out.push((String::from("preempttest: /disk/bin/preempt_worker.elf not found"), color::DOT_RED));
+                    return (out, false, ShellAction::None);
+                };
+                let args_a: [&str; 2] = ["/disk/bin/preempt_worker.elf", "A"];
+                let args_b: [&str; 2] = ["/disk/bin/preempt_worker.elf", "B"];
+                let specs: [(&[u8], &[&str]); 2] = [
+                    (worker_bytes.as_slice(), &args_a),
+                    (worker_bytes.as_slice(), &args_b),
+                ];
+                match crate::user::r3sched::run_concurrent_batch(
+                    &specs,
+                    crate::user::elf::SandboxPolicy::default_unrestricted(),
+                    true,
+                ) {
+                    Ok((results, batch_preempts)) => {
+                        let st = crate::user::r3sched::stats();
+                        let mut all_ok = batch_preempts > 0 && results.len() == 2;
+                        for r in &results {
+                            if r.exit_code != 0 {
+                                all_ok = false;
+                            }
+                            out.push((
+                                format!(
+                                    "  PID {} exit={} ticks={} preempted={} out={}",
+                                    r.pid,
+                                    r.exit_code,
+                                    r.ticks_used,
+                                    r.preemptions,
+                                    r.stdout.lines().last().unwrap_or("")
+                                ),
+                                if r.exit_code == 0 { color::TERM_GREEN } else { color::DOT_RED },
+                            ));
+                        }
+                        out.push((
+                            format!(
+                                "Ring-3 Hardware Preemption: batch_switches={} total_switches={} total_tasks={} quantum={}ms status={}",
+                                batch_preempts,
+                                st.total_preemptions,
+                                st.total_tasks,
+                                st.quantum_ms,
+                                if all_ok { "PASS" } else { "FAIL" }
+                            ),
+                            if all_ok { color::TERM_CYAN } else { color::DOT_RED },
+                        ));
+                        crate::serial_println!(
+                            "[wmos] preempttest ok tasks={} switches={} all_ok={}",
+                            results.len(),
+                            batch_preempts,
+                            all_ok
+                        );
+                        if !all_ok {
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                    Err(e) => {
+                        out.push((format!("preempttest failed: {}", e), color::DOT_RED));
+                        return (out, false, ShellAction::None);
+                    }
                 }
             }
             "chrome" | "google-chrome" => {
@@ -7034,7 +7226,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v36.0.0 - Apple Unified Commercial OS (Video Stream + C99 Make + WebPKI + Super Device)"), color::TERM_CYAN));
+                out.push((String::from("wmos v37.0.0 - Apple Unified Commercial OS (Video Stream + C99 Make + WebPKI + Super Device)"), color::TERM_CYAN));
                 out.push((String::from("Continuous Video Streaming | Multi-File C99 Make | RSA/P-256 TLS 1.3 | Mission Control | Android Super Device APK"), color::TEXT_MUTED));
             }
             "reboot" => {

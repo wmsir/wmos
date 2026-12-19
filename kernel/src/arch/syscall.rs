@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use core::arch::{asm, global_asm};
 use core::cell::UnsafeCell;
 use core::ptr::{copy_nonoverlapping, write_bytes};
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use crate::arch::{apic, cpu, pit, rtc};
 use crate::auth;
@@ -129,6 +129,8 @@ const ENOTCONN: i64 = -107;
 const ARCH_SET_FS: u64 = 0x1002;
 const ARCH_GET_FS: u64 = 0x1003;
 
+const PROT_WRITE: u64 = 0x2;
+const PROT_EXEC: u64 = 0x4;
 const MAP_FIXED: u64 = 0x10;
 const MAP_ANONYMOUS: u64 = 0x20;
 
@@ -213,9 +215,28 @@ static SYSCALL_STACKS: [SyncCell<SyscallStack>; MAX_NEST_DEPTH] = [
 static NEST_DEPTH: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
 static USER_RUNTIME: SyncCell<Option<UserRuntime>> = SyncCell(UnsafeCell::new(None));
+static USER_RUNTIME_PTR: AtomicUsize = AtomicUsize::new(0);
 static ACTIVE_POLICY: SyncCell<SandboxPolicy> =
     SyncCell(UnsafeCell::new(SandboxPolicy::default_unrestricted()));
 static SYSCALL_COUNT: AtomicU64 = AtomicU64::new(0);
+static TOTAL_DEMAND_FAULTS: AtomicU64 = AtomicU64::new(0);
+static TOTAL_FILE_MMAPS: AtomicU64 = AtomicU64::new(0);
+
+/// Returns cumulative `(demand_page_faults_resolved, file_backed_mmaps)` across Ring-3 processes.
+pub fn vm_stats() -> (u64, u64) {
+    (
+        TOTAL_DEMAND_FAULTS.load(Ordering::Acquire),
+        TOTAL_FILE_MMAPS.load(Ordering::Acquire),
+    )
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct UserVma {
+    pub start: u64,
+    pub end: u64,
+    pub writable: bool,
+    pub executable: bool,
+}
 
 #[derive(Clone)]
 enum OpenFileKind {
@@ -259,34 +280,127 @@ struct EpollEntry {
     data: u64,
 }
 
-struct UserRuntime {
-    pid: u32,
-    ppid: u32,
-    active_tid: u32,
-    next_tid: u32,
-    in_thread: bool,
-    uid: u32,
-    gid: u32,
-    stdout: Vec<u8>,
-    line_buf: Vec<u8>,
-    stdin: Vec<u8>,
-    stdin_pos: usize,
-    user_space: *mut UserAddressSpace,
-    brk_base: u64,
-    brk_cur: u64,
-    mmap_next: u64,
-    dynamic_mapped_bytes: u64,
-    fs_base: u64,
-    prng_state: u64,
+pub(crate) struct UserRuntime {
+    pub pid: u32,
+    pub ppid: u32,
+    pub active_tid: u32,
+    pub next_tid: u32,
+    pub in_thread: bool,
+    pub uid: u32,
+    pub gid: u32,
+    pub stdout: Vec<u8>,
+    pub line_buf: Vec<u8>,
+    pub stdin: Vec<u8>,
+    pub stdin_pos: usize,
+    pub user_space: *mut UserAddressSpace,
+    pub brk_base: u64,
+    pub brk_cur: u64,
+    pub mmap_next: u64,
+    pub dynamic_mapped_bytes: u64,
+    pub fs_base: u64,
+    pub prng_state: u64,
     files: [Option<OpenFile>; MAX_OPEN_FDS],
     pipes: Vec<PipeChannel>,
     unix_socks: Vec<UnixSocket>,
     epolls: Vec<Vec<EpollEntry>>,
-    log_stdout: bool,
+    pub vmas: Vec<UserVma>,
+    pub demand_faults: u64,
+    pub log_stdout: bool,
 }
 
 impl UserRuntime {
-    fn map_range(&mut self, start_va: u64, end_va: u64) -> Result<(), &'static str> {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_for_process(
+        pid: u32,
+        ppid: u32,
+        uid: u32,
+        gid: u32,
+        user_space: *mut UserAddressSpace,
+        brk_base: u64,
+        stdin: &[u8],
+        log_stdout: bool,
+    ) -> Self {
+        let mut rbytes = [0u8; 8];
+        crate::crypto::csprng_fill(&mut rbytes);
+        let jitter = (u64::from_le_bytes(rbytes) % 256) * PAGE_SIZE;
+        Self {
+            pid,
+            ppid,
+            active_tid: pid,
+            next_tid: pid.saturating_add(1),
+            in_thread: false,
+            uid,
+            gid,
+            stdout: Vec::new(),
+            line_buf: Vec::new(),
+            stdin: stdin.to_vec(),
+            stdin_pos: 0,
+            user_space,
+            brk_base,
+            brk_cur: brk_base,
+            mmap_next: USER_MMAP_BASE + jitter,
+            dynamic_mapped_bytes: 0,
+            fs_base: 0,
+            prng_state: 0x574D_4F53_3700_0001 ^ pit::ticks() ^ u64::from_le_bytes(rbytes) ^ (pid as u64),
+            files: [const { None }; MAX_OPEN_FDS],
+            pipes: Vec::new(),
+            unix_socks: Vec::new(),
+            epolls: Vec::new(),
+            vmas: Vec::new(),
+            demand_faults: 0,
+            log_stdout,
+        }
+    }
+
+    pub(crate) fn finish_and_take_stdout(&mut self) -> String {
+        for fd_slot in self.files.iter_mut() {
+            if let Some(OpenFile { kind: OpenFileKind::WriteFile { path, buf }, .. }) = fd_slot.take() {
+                let _ = fs::write(&path, &buf);
+            }
+        }
+        if self.log_stdout && !self.line_buf.is_empty() {
+            let line = String::from_utf8_lossy(&self.line_buf);
+            serial_println!("[wmos] user: {}", line);
+            self.line_buf.clear();
+        }
+        let bytes = core::mem::take(&mut self.stdout);
+        match String::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+        }
+    }
+
+    fn try_fault_vma_page(&mut self, addr: u64, is_write: bool, is_exec: bool) -> bool {
+        if addr < PAGE_SIZE || addr >= USER_ADDR_LIMIT {
+            return false;
+        }
+        let page = addr & !(PAGE_SIZE - 1);
+        let Some(vma) = self.vmas.iter().find(|v| page >= v.start && page < v.end).copied() else {
+            return false;
+        };
+        if (is_write && !vma.writable) || (is_exec && !vma.executable) {
+            return false;
+        }
+        if self.dynamic_mapped_bytes.saturating_add(PAGE_SIZE) > USER_MAX_DYNAMIC_BYTES {
+            return false;
+        }
+        let us = unsafe { &mut *self.user_space };
+        if us.ensure_user_page_perms(page, vma.writable, vma.executable).is_err() {
+            return false;
+        }
+        self.dynamic_mapped_bytes = self.dynamic_mapped_bytes.saturating_add(PAGE_SIZE);
+        self.demand_faults = self.demand_faults.saturating_add(1);
+        TOTAL_DEMAND_FAULTS.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
+    fn map_range_perms(
+        &mut self,
+        start_va: u64,
+        end_va: u64,
+        writable: bool,
+        executable: bool,
+    ) -> Result<(), &'static str> {
         if start_va < PAGE_SIZE || end_va > USER_ADDR_LIMIT || end_va < start_va {
             return Err("Invalid virtual range");
         }
@@ -296,7 +410,7 @@ impl UserRuntime {
         let mut va = page_start;
         let mut newly_mapped: u64 = 0;
         while va < page_end {
-            let was_mapped = vmm::translate(va).is_some();
+            let was_mapped = us.translate_user(va).is_some();
             if !was_mapped {
                 if self
                     .dynamic_mapped_bytes
@@ -308,11 +422,15 @@ impl UserRuntime {
                 }
                 newly_mapped = newly_mapped.saturating_add(PAGE_SIZE);
             }
-            us.ensure_user_page(va, true)?;
+            us.ensure_user_page_perms(va, writable, executable)?;
             va += PAGE_SIZE;
         }
         self.dynamic_mapped_bytes = self.dynamic_mapped_bytes.saturating_add(newly_mapped);
         Ok(())
+    }
+
+    fn map_range(&mut self, start_va: u64, end_va: u64) -> Result<(), &'static str> {
+        self.map_range_perms(start_va, end_va, true, false)
     }
 
     fn next_rand64(&mut self) -> u64 {
@@ -438,6 +556,45 @@ enter_user_thread_trampoline:
     push rdi
     iretq
 
+.global resume_r3_task_trampoline
+resume_r3_task_trampoline:
+    cli
+    mov cr3, rsi
+    fxrstor [rdx]
+    mov rax, rdi
+    push qword ptr [rax + 152]
+    push qword ptr [rax + 144]
+    push qword ptr [rax + 136]
+    push qword ptr [rax + 128]
+    push qword ptr [rax + 120]
+    mov r15, [rax + 0]
+    mov r14, [rax + 8]
+    mov r13, [rax + 16]
+    mov r12, [rax + 24]
+    mov r11, [rax + 32]
+    mov r10, [rax + 40]
+    mov r9,  [rax + 48]
+    mov r8,  [rax + 56]
+    mov rbp, [rax + 64]
+    mov rdi, [rax + 72]
+    mov rsi, [rax + 80]
+    mov rdx, [rax + 88]
+    mov rcx, [rax + 96]
+    mov rbx, [rax + 104]
+    mov rax, [rax + 112]
+    iretq
+
+.global enter_r3_sched_trampoline
+enter_r3_sched_trampoline:
+    push rbp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov [rip + KERNEL_SAVE_RSP], rsp
+    jmp resume_r3_task_trampoline
+
 .global syscall_return_to_kernel
 syscall_return_to_kernel:
     cli
@@ -459,7 +616,132 @@ extern "C" {
     fn syscall_entry();
     fn enter_user_trampoline(entry_rip: u64, user_rsp: u64, user_cr3: u64) -> i64;
     fn enter_user_thread_trampoline(child_rip: u64, child_rsp: u64, regs_ptr: u64) -> i64;
+    fn enter_r3_sched_trampoline(regs_ptr: u64, user_cr3: u64, fx_ptr: u64) -> i64;
+    fn resume_r3_task_trampoline(regs_ptr: u64, user_cr3: u64, fx_ptr: u64) -> !;
     fn syscall_return_to_kernel(code: i64) -> !;
+}
+
+pub(crate) fn init_fx_state(fx_ptr: *mut u8) {
+    unsafe {
+        asm!(
+            "fninit",
+            "ldmxcsr [rip + DEFAULT_MXCSR]",
+            "fxsave [{ptr}]",
+            ptr = in(reg) fx_ptr,
+            options(nostack, preserves_flags)
+        );
+    }
+}
+
+pub(crate) unsafe fn fx_save(fx_ptr: *mut u8) {
+    unsafe {
+        asm!("fxsave [{ptr}]", ptr = in(reg) fx_ptr, options(nostack, preserves_flags));
+    }
+}
+
+pub(crate) unsafe fn fx_restore(fx_ptr: *const u8) {
+    unsafe {
+        asm!("fxrstor [{ptr}]", ptr = in(reg) fx_ptr, options(nostack, preserves_flags));
+    }
+}
+
+pub(crate) fn read_fs_base() -> u64 {
+    unsafe { rdmsr(IA32_FS_BASE) }
+}
+
+pub(crate) fn write_fs_base(val: u64) {
+    unsafe { wrmsr(IA32_FS_BASE, val) }
+}
+
+pub(crate) fn set_active_runtime_ptr(ptr: *mut UserRuntime) {
+    USER_RUNTIME_PTR.store(ptr as usize, Ordering::Release);
+}
+
+#[inline]
+unsafe fn active_runtime_mut<'a>() -> Option<&'a mut UserRuntime> {
+    let raw = USER_RUNTIME_PTR.load(Ordering::Acquire);
+    if raw != 0 {
+        return Some(unsafe { &mut *(raw as *mut UserRuntime) });
+    }
+    unsafe { (*USER_RUNTIME.0.get()).as_mut() }
+}
+
+pub(crate) struct SavedR3NestContext {
+    depth: usize,
+    kernel_save_rsp: u64,
+    kernel_cr3: u64,
+    syscall_stack_top: u64,
+    user_rsp_scratch: u64,
+    fs_base: u64,
+    policy: SandboxPolicy,
+    syscall_count: u64,
+    runtime_ptr: usize,
+    saved_if: bool,
+}
+
+pub(crate) fn begin_r3_sched_context(policy: SandboxPolicy) -> Result<SavedR3NestContext, &'static str> {
+    let depth = NEST_DEPTH.load(Ordering::Acquire);
+    if depth >= MAX_NEST_DEPTH {
+        return Err("Maximum nested process depth exceeded");
+    }
+    let rflags: u64;
+    unsafe {
+        asm!("pushfq", "pop {}", out(reg) rflags, options(nomem, preserves_flags));
+    }
+    let saved_if = (rflags & 0x200) != 0;
+    cpu::cli();
+    let caller_cr3 = vmm::kernel_cr3();
+    let saved = unsafe {
+        let s = SavedR3NestContext {
+            depth,
+            kernel_save_rsp: KERNEL_SAVE_RSP,
+            kernel_cr3: KERNEL_CR3_VAL,
+            syscall_stack_top: SYSCALL_STACK_TOP,
+            user_rsp_scratch: USER_RSP_SCRATCH,
+            fs_base: rdmsr(IA32_FS_BASE),
+            policy: *ACTIVE_POLICY.0.get(),
+            syscall_count: SYSCALL_COUNT.load(Ordering::Acquire),
+            runtime_ptr: USER_RUNTIME_PTR.load(Ordering::Acquire),
+            saved_if,
+        };
+        NEST_DEPTH.store(depth + 1, Ordering::Release);
+        SYSCALL_STACK_TOP = (SYSCALL_STACKS[depth].0.get() as u64) + SYSCALL_STACK_SIZE as u64;
+        KERNEL_CR3_VAL = caller_cr3;
+        wrmsr(IA32_FS_BASE, 0);
+        *ACTIVE_POLICY.0.get() = policy;
+        SYSCALL_COUNT.store(0, Ordering::Release);
+        s
+    };
+    Ok(saved)
+}
+
+pub(crate) fn end_r3_sched_context(saved: SavedR3NestContext) {
+    unsafe {
+        KERNEL_SAVE_RSP = saved.kernel_save_rsp;
+        KERNEL_CR3_VAL = saved.kernel_cr3;
+        SYSCALL_STACK_TOP = saved.syscall_stack_top;
+        USER_RSP_SCRATCH = saved.user_rsp_scratch;
+        wrmsr(IA32_FS_BASE, saved.fs_base);
+        *ACTIVE_POLICY.0.get() = saved.policy;
+        SYSCALL_COUNT.store(saved.syscall_count, Ordering::Release);
+        USER_RUNTIME_PTR.store(saved.runtime_ptr, Ordering::Release);
+        NEST_DEPTH.store(saved.depth, Ordering::Release);
+    }
+    if saved.saved_if {
+        cpu::sti();
+    }
+}
+
+pub(crate) unsafe fn enter_r3_sched(regs_ptr: u64, user_cr3: u64, fx_ptr: u64) -> i64 {
+    unsafe { enter_r3_sched_trampoline(regs_ptr, user_cr3, fx_ptr) }
+}
+
+pub(crate) unsafe fn resume_r3_task(regs_ptr: u64, user_cr3: u64, fx_ptr: u64) -> ! {
+    unsafe { resume_r3_task_trampoline(regs_ptr, user_cr3, fx_ptr) }
+}
+
+pub(crate) unsafe fn return_to_kernel_from_r3(code: i64) -> ! {
+    unsafe { syscall_return_to_kernel(code) }
 }
 
 #[inline]
@@ -525,11 +807,32 @@ fn verify_user_range(ptr: u64, len: u64, max_len: u64) -> bool {
     let mut page = ptr & !0xFFF;
     while page < end {
         if vmm::translate(page).is_none() {
-            return false;
+            let faulted = unsafe {
+                active_runtime_mut().is_some_and(|rt| rt.try_fault_vma_page(page, false, false))
+            };
+            if !faulted {
+                return false;
+            }
         }
         page += PAGE_SIZE;
     }
     true
+}
+
+/// Resolves a Ring-3 hardware `#PF` (vector 14) on a demand-paged anonymous VMA; returns `true` if resumed.
+pub fn try_handle_user_page_fault(cr2: u64, error_code: u64) -> bool {
+    // Bit 0 == 1 means protection violation on a present page (RO write / NX exec): never silently grant!
+    if (error_code & 1) != 0 {
+        return false;
+    }
+    let is_write = (error_code & 2) != 0;
+    let is_exec = (error_code & 16) != 0;
+    unsafe {
+        match active_runtime_mut() {
+            Some(rt) => rt.try_fault_vma_page(cr2, is_write, is_exec),
+            None => false,
+        }
+    }
 }
 
 fn read_user_cstr(ptr: u64, max_len: usize) -> Option<String> {
@@ -1088,14 +1391,25 @@ fn handle_sys_brk(rt: &mut UserRuntime, req: u64) -> i64 {
     rt.brk_cur as i64
 }
 
-fn handle_sys_mmap(rt: &mut UserRuntime, addr: u64, len: u64, flags: u64) -> i64 {
-    if len == 0 || (flags & MAP_ANONYMOUS) == 0 {
+fn handle_sys_mmap(
+    rt: &mut UserRuntime,
+    addr: u64,
+    len: u64,
+    prot: u64,
+    flags: u64,
+    fd: i64,
+    offset: u64,
+) -> i64 {
+    if len == 0 {
         return EINVAL;
     }
     let aligned_len = (len + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
     if aligned_len == 0 || aligned_len > USER_MAX_DYNAMIC_BYTES {
         return ENOMEM;
     }
+    let writable = (prot & PROT_WRITE) != 0;
+    let executable = (prot & PROT_EXEC) != 0;
+    let is_anon = (flags & MAP_ANONYMOUS) != 0;
     let is_fixed = (flags & MAP_FIXED) != 0 && addr >= PAGE_SIZE && (addr & (PAGE_SIZE - 1)) == 0;
     let target = if is_fixed {
         addr
@@ -1104,7 +1418,66 @@ fn handle_sys_mmap(rt: &mut UserRuntime, addr: u64, len: u64, flags: u64) -> i64
         rt.mmap_next = base.saturating_add(aligned_len);
         base
     };
-    if rt.map_range(target, target.saturating_add(aligned_len)).is_err() {
+
+    if !is_anon {
+        if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
+            return EBADF;
+        }
+        let src_bytes: Vec<u8> = match &rt.files[(fd as usize) - 3] {
+            Some(OpenFile { kind: OpenFileKind::Buffer(buf), .. }) => buf.clone(),
+            Some(OpenFile { kind: OpenFileKind::WriteFile { buf, .. }, .. }) => buf.clone(),
+            _ => return EINVAL,
+        };
+        if rt.map_range_perms(target, target.saturating_add(aligned_len), writable, executable).is_err() {
+            return ENOMEM;
+        }
+        let off_usize = offset as usize;
+        if off_usize < src_bytes.len() {
+            let avail = (src_bytes.len() - off_usize).min(len as usize);
+            let hhdm = vmm::hhdm_offset();
+            let us = unsafe { &*rt.user_space };
+            let mut copied = 0usize;
+            while copied < avail {
+                let va = target + copied as u64;
+                if let Some(phys) = us.translate_user(va) {
+                    let page_rem = (PAGE_SIZE - (va & (PAGE_SIZE - 1))) as usize;
+                    let chunk = page_rem.min(avail - copied);
+                    unsafe {
+                        copy_nonoverlapping(
+                            src_bytes.as_ptr().add(off_usize + copied),
+                            (phys + hhdm) as *mut u8,
+                            chunk,
+                        );
+                    }
+                    copied += chunk;
+                } else {
+                    break;
+                }
+            }
+        }
+        TOTAL_FILE_MMAPS.fetch_add(1, Ordering::Relaxed);
+        serial_println!(
+            "[wmos] mmap file ok fd={} off={} len={} addr={:#x}",
+            fd,
+            offset,
+            len,
+            target
+        );
+        return target as i64;
+    }
+
+    // Demand-paged lazy anonymous VMA for non-fixed allocations >= 16 KiB (real hardware #PF fault-in!)
+    if !is_fixed && aligned_len >= 4 * PAGE_SIZE && rt.vmas.len() < 64 {
+        rt.vmas.push(UserVma {
+            start: target,
+            end: target.saturating_add(aligned_len),
+            writable,
+            executable,
+        });
+        return target as i64;
+    }
+
+    if rt.map_range_perms(target, target.saturating_add(aligned_len), writable, executable).is_err() {
         return ENOMEM;
     }
     if is_fixed {
@@ -1115,18 +1488,59 @@ fn handle_sys_mmap(rt: &mut UserRuntime, addr: u64, len: u64, flags: u64) -> i64
     target as i64
 }
 
+fn handle_sys_mprotect(rt: &mut UserRuntime, addr: u64, len: u64, prot: u64) -> i64 {
+    if len == 0 || (addr & (PAGE_SIZE - 1)) != 0 || addr >= USER_ADDR_LIMIT {
+        return EINVAL;
+    }
+    let aligned = (len + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+    let end = addr.saturating_add(aligned);
+    let writable = (prot & PROT_WRITE) != 0;
+    let executable = (prot & PROT_EXEC) != 0;
+    for v in &mut rt.vmas {
+        if v.start < end && v.end > addr {
+            v.writable = writable;
+            v.executable = executable;
+        }
+    }
+    let us = unsafe { &mut *rt.user_space };
+    let mut page = addr;
+    while page < end {
+        us.protect_user_page(page, writable, executable);
+        page += PAGE_SIZE;
+    }
+    0
+}
+
+fn handle_sys_munmap(rt: &mut UserRuntime, addr: u64, len: u64) -> i64 {
+    if len == 0 || (addr & (PAGE_SIZE - 1)) != 0 || addr >= USER_ADDR_LIMIT {
+        return EINVAL;
+    }
+    let aligned = (len + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+    let end = addr.saturating_add(aligned);
+    rt.vmas.retain(|v| v.end <= addr || v.start >= end);
+    let us = unsafe { &mut *rt.user_space };
+    let mut page = addr;
+    while page < end {
+        us.unmap_user_page(page);
+        page += PAGE_SIZE;
+    }
+    0
+}
+
 fn handle_sys_mremap(rt: &mut UserRuntime, old_addr: u64, old_size: u64, new_size: u64) -> i64 {
     if old_addr == 0 || new_size == 0 {
         return EINVAL;
     }
-    let new_addr = handle_sys_mmap(rt, 0, new_size, MAP_ANONYMOUS);
+    let new_addr = handle_sys_mmap(rt, 0, new_size, PROT_WRITE, MAP_ANONYMOUS, -1, 0);
     if new_addr < 0 {
         return new_addr;
     }
     let copy_len = old_size.min(new_size);
     if copy_len > 0 && verify_user_range(old_addr, copy_len, USER_MAX_DYNAMIC_BYTES) {
-        unsafe {
-            copy_nonoverlapping(old_addr as *const u8, new_addr as *mut u8, copy_len as usize);
+        if verify_user_range(new_addr as u64, copy_len, USER_MAX_DYNAMIC_BYTES) {
+            unsafe {
+                copy_nonoverlapping(old_addr as *const u8, new_addr as *mut u8, copy_len as usize);
+            }
         }
     }
     new_addr
@@ -1365,7 +1779,7 @@ fn handle_sys_uname(buf_ptr: u64) -> i64 {
     }
     unsafe {
         write_bytes(buf_ptr as *mut u8, 0, 390);
-        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v36.0.0", b"x86_64"];
+        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v37.0.0", b"x86_64"];
         for (i, f) in fields.iter().enumerate() {
             copy_nonoverlapping(f.as_ptr(), (buf_ptr as *mut u8).add(i * 65), f.len());
         }
@@ -1842,8 +2256,8 @@ pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
     let a2 = regs.rsi;
     let a3 = regs.rdx;
     let a4 = regs.r10;
-    let _a5 = regs.r8;
-    let _a6 = regs.r9;
+    let a5 = regs.r8;
+    let a6 = regs.r9;
 
     if (num == SYS_WRITE || (num == SYS_WRITEV_OR_LEGACY_GETPID && (a1 == 1 || a1 == 2) && a2 != 0))
         && !policy.allow_write
@@ -1857,7 +2271,7 @@ pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
     }
 
     let rt = unsafe {
-        match &mut *USER_RUNTIME.0.get() {
+        match active_runtime_mut() {
             Some(r) => r,
             None => return ENOSYS,
         }
@@ -1877,8 +2291,10 @@ pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
         SYS_NEWFSTATAT => handle_sys_stat_path(a2, a3),
         SYS_POLL | SYS_PPOLL => handle_sys_poll(rt, a1, a2),
         SYS_LSEEK => handle_sys_lseek(rt, a1, a2 as i64, a3),
-        SYS_MMAP => handle_sys_mmap(rt, a1, a2, a4),
-        SYS_MPROTECT | SYS_MUNMAP | SYS_MADVISE => 0,
+        SYS_MMAP => handle_sys_mmap(rt, a1, a2, a3, a4, a5 as i64, a6),
+        SYS_MPROTECT => handle_sys_mprotect(rt, a1, a2, a3),
+        SYS_MUNMAP => handle_sys_munmap(rt, a1, a2),
+        SYS_MADVISE => 0,
         SYS_MREMAP => handle_sys_mremap(rt, a1, a2, a3),
         SYS_BRK => handle_sys_brk(rt, a1),
         SYS_RT_SIGACTION | SYS_RT_SIGPROCMASK | SYS_SIGALTSTACK | SYS_SET_ROBUST_LIST => 0,
@@ -2044,8 +2460,18 @@ pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
             }
             n as i64
         }
-        SYS_EXIT | SYS_EXIT_GROUP => unsafe { syscall_return_to_kernel(a1 as i64) },
-        SYS_TKILL | SYS_TGKILL => unsafe { syscall_return_to_kernel(-6) },
+        SYS_EXIT | SYS_EXIT_GROUP => {
+            if crate::user::r3sched::is_active() {
+                crate::user::r3sched::on_active_task_exit(a1 as i64);
+            }
+            unsafe { syscall_return_to_kernel(a1 as i64) }
+        }
+        SYS_TKILL | SYS_TGKILL => {
+            if crate::user::r3sched::is_active() {
+                crate::user::r3sched::on_active_task_exit(-6);
+            }
+            unsafe { syscall_return_to_kernel(-6) }
+        }
         SYS_STATX | SYS_RSEQ => ENOSYS,
         other => {
             serial_println!("[wmos] user unhandled syscall={}", other);
@@ -2110,6 +2536,7 @@ pub fn enter_user_mode_with_io_pid(
         prev_fs_base,
         prev_policy,
         prev_syscall_count,
+        prev_runtime_ptr,
         prev_runtime,
     ) = unsafe {
         let saved = (
@@ -2120,6 +2547,7 @@ pub fn enter_user_mode_with_io_pid(
             rdmsr(IA32_FS_BASE),
             *ACTIVE_POLICY.0.get(),
             SYSCALL_COUNT.load(Ordering::Acquire),
+            USER_RUNTIME_PTR.load(Ordering::Acquire),
             (*USER_RUNTIME.0.get()).take(),
         );
 
@@ -2129,52 +2557,26 @@ pub fn enter_user_mode_with_io_pid(
         wrmsr(IA32_FS_BASE, 0);
         *ACTIVE_POLICY.0.get() = policy;
         SYSCALL_COUNT.store(0, Ordering::Release);
-        *USER_RUNTIME.0.get() = Some(UserRuntime {
+        USER_RUNTIME_PTR.store(0, Ordering::Release);
+        *USER_RUNTIME.0.get() = Some(UserRuntime::new_for_process(
             pid,
             ppid,
-            active_tid: pid,
-            next_tid: pid.saturating_add(1),
-            in_thread: false,
-            uid: cur_user.uid,
-            gid: cur_user.gid,
-            stdout: Vec::new(),
-            line_buf: Vec::new(),
-            stdin: stdin.to_vec(),
-            stdin_pos: 0,
-            user_space: user_space as *mut UserAddressSpace,
+            cur_user.uid,
+            cur_user.gid,
+            user_space as *mut UserAddressSpace,
             brk_base,
-            brk_cur: brk_base,
-            mmap_next: USER_MMAP_BASE,
-            dynamic_mapped_bytes: 0,
-            fs_base: 0,
-            prng_state: 0x574D_4F53_2000_0001 ^ pit::ticks() ^ (pid as u64),
-            files: [const { None }; MAX_OPEN_FDS],
-            pipes: Vec::new(),
-            unix_socks: Vec::new(),
-            epolls: Vec::new(),
+            stdin,
             log_stdout,
-        });
+        ));
         saved
     };
 
     let exit_code = unsafe { enter_user_trampoline(entry_rip, user_rsp, user_cr3) };
 
-    let stdout_bytes = unsafe {
+    let stdout = unsafe {
         let out = match (*USER_RUNTIME.0.get()).take() {
-            Some(mut rt) => {
-                for fd_slot in rt.files.iter_mut() {
-                    if let Some(OpenFile { kind: OpenFileKind::WriteFile { path, buf }, .. }) = fd_slot.take() {
-                        let _ = fs::write(&path, &buf);
-                    }
-                }
-                if rt.log_stdout && !rt.line_buf.is_empty() {
-                    let line = String::from_utf8_lossy(&rt.line_buf);
-                    serial_println!("[wmos] user: {}", line);
-                    rt.line_buf.clear();
-                }
-                rt.stdout
-            }
-            None => Vec::new(),
+            Some(mut rt) => rt.finish_and_take_stdout(),
+            None => String::new(),
         };
 
         KERNEL_SAVE_RSP = prev_kernel_save_rsp;
@@ -2184,6 +2586,7 @@ pub fn enter_user_mode_with_io_pid(
         wrmsr(IA32_FS_BASE, prev_fs_base);
         *ACTIVE_POLICY.0.get() = prev_policy;
         SYSCALL_COUNT.store(prev_syscall_count, Ordering::Release);
+        USER_RUNTIME_PTR.store(prev_runtime_ptr, Ordering::Release);
         *USER_RUNTIME.0.get() = prev_runtime;
         NEST_DEPTH.store(depth, Ordering::Release);
         out
@@ -2193,15 +2596,13 @@ pub fn enter_user_mode_with_io_pid(
         cpu::sti();
     }
 
-    let stdout = match String::from_utf8(stdout_bytes) {
-        Ok(s) => s,
-        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
-    };
-
     (exit_code, stdout)
 }
 
 /// Aborts the active Ring-3 process after a CPL=3 CPU fault and returns to the kernel caller.
 pub fn abort_user_from_fault(code: i64) -> ! {
+    if crate::user::r3sched::is_active() {
+        crate::user::r3sched::on_active_task_exit(code);
+    }
     unsafe { syscall_return_to_kernel(code) }
 }

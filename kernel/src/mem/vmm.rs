@@ -147,12 +147,13 @@ impl UserAddressSpace {
         Ok(frame)
     }
 
-    /// Maps a 4 KiB user virtual page `virt` to physical frame `phys` and tracks `phys` for cleanup.
-    pub fn map_user_page(
+    /// Maps a 4 KiB user virtual page `virt` to physical frame `phys` with explicit W^X permissions.
+    pub fn map_user_page_perms(
         &mut self,
         virt: u64,
         phys: u64,
         writable: bool,
+        executable: bool,
     ) -> Result<(), &'static str> {
         if (virt & (PAGE_SIZE - 1)) != 0 || (phys & (PAGE_SIZE - 1)) != 0 {
             return Err("User virtual or physical address is not 4 KiB aligned");
@@ -173,7 +174,13 @@ impl UserAddressSpace {
                 return Err("User virtual page already mapped");
             }
 
-            let leaf_flags = PRESENT | USER_ACCESSIBLE | if writable { WRITABLE } else { 0 };
+            let mut leaf_flags = PRESENT | USER_ACCESSIBLE;
+            if writable {
+                leaf_flags |= WRITABLE;
+            }
+            if !executable && cpu::nx_enabled() {
+                leaf_flags |= NO_EXECUTE;
+            }
             pt[i1] = (phys & ADDR_MASK) | leaf_flags;
         }
 
@@ -182,8 +189,24 @@ impl UserAddressSpace {
         Ok(())
     }
 
-    /// Returns the physical frame mapped at `virt`, or allocates and maps a zeroed user frame.
-    pub fn ensure_user_page(&mut self, virt: u64, writable: bool) -> Result<u64, &'static str> {
+    /// Maps a 4 KiB user virtual page `virt` to physical frame `phys` (non-executable by default).
+    #[allow(dead_code)]
+    pub fn map_user_page(
+        &mut self,
+        virt: u64,
+        phys: u64,
+        writable: bool,
+    ) -> Result<(), &'static str> {
+        self.map_user_page_perms(virt, phys, writable, false)
+    }
+
+    /// Returns the physical frame mapped at `virt`, or allocates and maps a zeroed user frame with explicit W^X flags.
+    pub fn ensure_user_page_perms(
+        &mut self,
+        virt: u64,
+        writable: bool,
+        executable: bool,
+    ) -> Result<u64, &'static str> {
         let page_virt = virt & !(PAGE_SIZE - 1);
         let [i4, i3, i2, i1] = indices(page_virt);
 
@@ -200,8 +223,15 @@ impl UserAddressSpace {
                         let pt = table_mut(e2 & ADDR_MASK);
                         let e1 = pt[i1];
                         if (e1 & PRESENT) != 0 {
+                            let mut updated = e1;
                             if writable {
-                                pt[i1] = e1 | WRITABLE;
+                                updated |= WRITABLE;
+                            }
+                            if executable {
+                                updated &= !NO_EXECUTE;
+                            }
+                            if updated != e1 {
+                                pt[i1] = updated;
                                 cpu::invlpg(page_virt);
                             }
                             return Ok(e1 & ADDR_MASK);
@@ -215,11 +245,118 @@ impl UserAddressSpace {
         unsafe {
             core::ptr::write_bytes((phys + hhdm_offset()) as *mut u8, 0, PAGE_SIZE as usize);
         }
-        if let Err(e) = self.map_user_page(page_virt, phys, writable) {
+        if let Err(e) = self.map_user_page_perms(page_virt, phys, writable, executable) {
             pmm::free_frame(phys);
             return Err(e);
         }
         Ok(phys)
+    }
+
+    /// Returns the physical frame mapped at `virt`, or allocates and maps a zeroed non-executable user frame.
+    pub fn ensure_user_page(&mut self, virt: u64, writable: bool) -> Result<u64, &'static str> {
+        self.ensure_user_page_perms(virt, writable, false)
+    }
+
+    /// Updates W^X PTE flags (`WRITABLE` / `NO_EXECUTE`) on an existing user page (for `SYS_MPROTECT`).
+    pub fn protect_user_page(&mut self, virt: u64, writable: bool, executable: bool) -> bool {
+        let page_virt = virt & !(PAGE_SIZE - 1);
+        if page_virt >= 0x0000_8000_0000_0000 {
+            return false;
+        }
+        let [i4, i3, i2, i1] = indices(page_virt);
+        unsafe {
+            let pml4 = table_ref(self.pml4_phys);
+            let e4 = pml4[i4];
+            if (e4 & PRESENT) == 0 {
+                return false;
+            }
+            let pdpt = table_ref(e4 & ADDR_MASK);
+            let e3 = pdpt[i3];
+            if (e3 & PRESENT) == 0 {
+                return false;
+            }
+            let pd = table_ref(e3 & ADDR_MASK);
+            let e2 = pd[i2];
+            if (e2 & PRESENT) == 0 {
+                return false;
+            }
+            let pt = table_mut(e2 & ADDR_MASK);
+            let e1 = pt[i1];
+            if (e1 & PRESENT) == 0 {
+                return false;
+            }
+            let mut next = e1 & !(WRITABLE | NO_EXECUTE);
+            if writable {
+                next |= WRITABLE;
+            }
+            if !executable && cpu::nx_enabled() {
+                next |= NO_EXECUTE;
+            }
+            pt[i1] = next;
+            cpu::invlpg(page_virt);
+            true
+        }
+    }
+
+    /// Unmaps a 4 KiB user virtual page (used by `SYS_MUNMAP`; frame reclaimed on address-space drop).
+    pub fn unmap_user_page(&mut self, virt: u64) -> bool {
+        let page_virt = virt & !(PAGE_SIZE - 1);
+        if page_virt >= 0x0000_8000_0000_0000 {
+            return false;
+        }
+        let [i4, i3, i2, i1] = indices(page_virt);
+        unsafe {
+            let pml4 = table_ref(self.pml4_phys);
+            let e4 = pml4[i4];
+            if (e4 & PRESENT) == 0 {
+                return false;
+            }
+            let pdpt = table_ref(e4 & ADDR_MASK);
+            let e3 = pdpt[i3];
+            if (e3 & PRESENT) == 0 {
+                return false;
+            }
+            let pd = table_ref(e3 & ADDR_MASK);
+            let e2 = pd[i2];
+            if (e2 & PRESENT) == 0 {
+                return false;
+            }
+            let pt = table_mut(e2 & ADDR_MASK);
+            if (pt[i1] & PRESENT) == 0 {
+                return false;
+            }
+            pt[i1] = 0;
+            cpu::invlpg(page_virt);
+            true
+        }
+    }
+
+    /// Translates `virt` in this user address space without needing `CR3` loaded.
+    pub fn translate_user(&self, virt: u64) -> Option<u64> {
+        let [i4, i3, i2, i1] = indices(virt);
+        unsafe {
+            let pml4 = table_ref(self.pml4_phys);
+            let e4 = pml4[i4];
+            if (e4 & PRESENT) == 0 {
+                return None;
+            }
+            let pdpt = table_ref(e4 & ADDR_MASK);
+            let e3 = pdpt[i3];
+            if (e3 & PRESENT) == 0 || (e3 & HUGE_PAGE) != 0 {
+                return None;
+            }
+            let pd = table_ref(e3 & ADDR_MASK);
+            let e2 = pd[i2];
+            if (e2 & PRESENT) == 0 || (e2 & HUGE_PAGE) != 0 {
+                return None;
+            }
+            let pt = table_ref(e2 & ADDR_MASK);
+            let e1 = pt[i1];
+            if (e1 & PRESENT) == 0 {
+                return None;
+            }
+            Some((e1 & ADDR_MASK) | (virt & 0xFFF))
+        }
     }
 }
 

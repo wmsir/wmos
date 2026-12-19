@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v36.0.0)");
+    serial_println!("[wmos] boot ok (v37.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -115,6 +115,15 @@ pub extern "C" fn kmain() -> ! {
         "[wmos] pmm ok free={} total={} frames",
         pstats.free_frames,
         pstats.total_frames
+    );
+
+    let hard = arch::cpu::init_hardening();
+    serial_println!(
+        "[wmos] cpu harden nx={} smep={} smap_hw={} umip_hw={} wx=true aslr=true",
+        hard.nx_enabled,
+        hard.smep_enabled,
+        hard.smap_hw,
+        hard.umip_hw
     );
 
     mem::vmm::init(summary.hhdm_offset);

@@ -272,12 +272,16 @@ extern "C" {
 
 /// Dispatches hardware interrupts and CPU exceptions from [`isr_common`].
 #[no_mangle]
-pub extern "C" fn isr_dispatch(frame: &InterruptFrame) {
+pub extern "C" fn isr_dispatch(frame: &mut InterruptFrame) {
     match frame.vector {
         32 => {
             pit::on_irq();
             pic::send_eoi(0);
-            crate::task::on_timer_irq((frame.cs & 3) == 0);
+            if (frame.cs & 3) == 3 {
+                crate::user::r3sched::on_timer_irq(frame);
+            } else {
+                crate::task::on_timer_irq(true);
+            }
         }
         33 => {
             keyboard::on_irq();
@@ -306,6 +310,9 @@ pub extern "C" fn isr_dispatch(frame: &InterruptFrame) {
                 let cr2: u64;
                 unsafe {
                     asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags));
+                }
+                if frame.vector == 14 && syscall::try_handle_user_page_fault(cr2, frame.error_code) {
+                    return;
                 }
                 let mut op_word: u64 = 0;
                 if frame.rip < 0x0000_7FFF_FFFF_0000

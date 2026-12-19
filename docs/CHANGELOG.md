@@ -18,6 +18,23 @@
 
 ---
 
+## [v37.0.0] - 2026-12-19
+
+- **变更类型**：`feat` / `arch` / `mem` / `user` / `sched` / `security` / `ci` / `docs`
+- **改动文件**：
+  - 硬件定时器硬抢占 Ring-3 多进程调度器：`kernel/src/user/r3sched.rs`（新增）、`kernel/src/arch/idt.rs`、`kernel/src/arch/syscall.rs`、`kernel/src/user/mod.rs`、`user/preempt_worker.c`（新增）
+  - 原生 ELF64 动态链接器与 `.so` 共享库加载 + CSPRNG ASLR：`kernel/src/user/elf.rs`、`user/libwmos_math.c`（新增）、`user/dyn_demo.c`（新增）
+  - 硬件 `#PF` 按需分页（Demand Paging）、文件 `mmap(fd)`、`mprotect`/`munmap` 与 CPU `NX`/`SMEP`/`W^X` 防提权：`kernel/src/arch/cpu.rs`、`kernel/src/arch/smp.rs`、`kernel/src/mem/vmm.rs`、`kernel/src/arch/syscall.rs`、`user/vm_test.c`（新增）
+  - 新增 `ldd`/`dyntest`/`vmtest`/`preempttest` 命令（总计 `179` 条命令，`sw_vers` `37.0.0` / `26M3700`）与全仓库 `v37.0.0` 同步、CI 与文档：`kernel/src/main.rs`、`kernel/src/shell.rs`、`kernel/src/{installer,gfx/*,net/*,pkg/mod}.rs`、`kernel-aarch64/src/main.rs`、`android/wmos-launcher/*`、`scripts/{build-images,verify-qemu}.sh`、`tools/*`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **硬件定时器硬抢占 Ring-3 并发调度（`r3sched.rs`、`idt.rs`、`syscall.rs`）**：实现 PIT IRQ0 20 ms 时间片非自愿 Ring-3 抢占调度（完整保存/恢复 15 GPR、`CR3`、`IA32_FS_BASE` 与 512 字节 `FXSAVE`/`FXRSTOR` SSE 状态），新增 `preempttest` 并发运行双 CPU 密集型 SSE2 进程验证真实硬抢占交错执行与浮点上下文零污染。
+  - **原生 ELF64 动态链接器与 `.so` 加载（`elf.rs`、`libwmos_math.so`、`dyn_demo.elf`）**：支持 `ET_DYN` PIE + `PT_DYNAMIC` + `DT_NEEDED` + `DT_HASH`/`DT_GNU_HASH` + `R_X86_64_RELATIVE`/`GLOB_DAT`/`JUMP_SLOT`/`64`/`COPY` 动态重定位；新增 `ldd` 与 `dyntest`。
+  - **真 `#PF` 按需分页、文件 `mmap(fd)` 与 `NX`/`SMEP`/`W^X`/`ASLR`（`cpu.rs`、`vmm.rs`、`syscall.rs`、`vm_test.elf`）**：BSP 与全 AP 核启用 `EFER.NXE` 与 `CR4.SMEP`（CPUID 探测），Ring-3 全量执行 W^X + CSPRNG ASLR；`SYS_MMAP` 支持文件映射与 16 KiB+ 懒分配 VMA（CPU Vector 14 `#PF` 按需补页）；新增 `vmtest`。
+- **验证结果**：
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；静态卫生检查 `SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、Python AST 全通过；待 GitHub Actions 7 阶段双架构 CI 与 4 屏视觉审计验收。
+
+---
+
 ## [v36.0.0] - 2026-12-19
 
 - **变更类型**：`feat` / `drivers` / `net` / `security` / `wasm` / `mobile` / `ci` / `docs`

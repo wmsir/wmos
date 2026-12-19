@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` / 里程碑 `v36.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（全面达成 Phase A–D 全部商业化能力：**IEEE 802.11i WPA2-PSK 4 次握手协议栈与 USB Bluetooth HCI/BLE 邻近协议、端到端零知识加密云同步（ChaCha20-Poly1305 + 自托管 `wmos_cloud_sync.py`）、苹果式 TCC 应用隐私权限与 ChaCha20-Poly1305 系统钥匙串、纯 Rust WebAssembly 1.0 MVP 解释器 + Chrome `<canvas>` 2D 绘图引擎、原生 Linux `ext4` 读写、`VirtIO-GPU` 2D、CPUID/ACPI 电源管理、原生 ARM64 微内核与安卓 `WMOS-Launcher.apk v36.0.0` 双架构启动开关、Ring-3 WindowServer 图形合成 IPC、POSIX `AF_UNIX`/`poll`/`epoll`/`clone`/`futex`、GB2312 一级 `3,785` 字中文全字库 + 连续整句拼音 IME、Chrome v3、全算法 WebPKI TLS 1.3 与物理 Windows PC 裸机实机安装**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`3,785` 字中文点阵字库与 `175` 条 Shell 命令）。
+**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` / 里程碑 `v37.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（已完成核心架构升级 Wave 1：**定时器硬抢占 Ring-3 并发调度器（保存/恢复 15 GPR + `CR3` + `FS_BASE` + 512B `FXSAVE`/`FXRSTOR` SSE 状态）、ELF64 动态链接器与 `.so` 共享库加载（`ET_DYN`/`PT_DYNAMIC`/`DT_NEEDED`/`GOT`/`PLT`）、硬件 `#PF` 按需分页（Demand Paging）与文件 `mmap(fd)`、CPU `NX`/`SMEP`/`W^X` 硬件防提权与 CSPRNG ASLR**，并涵盖 IEEE 802.11i WPA2-PSK / USB Bluetooth HCI、端到端零知识云同步、TCC + 系统钥匙串、WebAssembly 1.0 + Chrome `<canvas>` 2D、原生 Linux `ext4` 读写、`VirtIO-GPU` 2D、原生 ARM64 微内核、Ring-3 WindowServer 图形合成 IPC、POSIX `AF_UNIX`/`poll`/`epoll`/`clone`/`futex`、GB2312 一级 `3,785` 字全中文点阵字库 + 连续整句拼音 IME、全算法 WebPKI TLS 1.3 与物理 Windows PC 裸机实机安装，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`3,785` 字中文点阵字库与 `179` 条 Shell 命令）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -919,6 +919,20 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - `browser.rs` 新增 `<canvas width="W" height="H">` 与 QuickJS `getContext('2d')`（`fillStyle`/`fillRect`/`clearRect`）实时离屏光栅化渲染（`[wmos] chrome canvas ok w=... h=... ops=...`）；Shell 命令总计增至 `175` 条（`sw_vers` 升至 `36.0.0` / `26M3600`）。
 - **安卓 `WMOS-Launcher.apk v36.0.0` 双架构（`x86_64` / 原生 `ARM64`）启动切换（[MainActivity.java](../android/wmos-launcher/src/com/wmos/launcher/MainActivity.java), [AndroidManifest.xml](../android/wmos-launcher/AndroidManifest.xml)）**：
   - 新增「`x86_64 完整苹果桌面 (wmos.img)` ↔ `ARM64 原生微内核 (wmos-aarch64 / AVF)`」架构一键切换按钮，自动联动下载源、Termux 初始化命令与 `qemu-system-aarch64` 启动指令。
+
+### 5.39 核心架构升级 Wave 1：硬件定时器硬抢占 Ring-3 并发调度、ELF64 `.so` 动态链接器、硬件 `#PF` 按需分页/文件 `mmap` 与 `NX`/`SMEP`/`W^X`/`ASLR`（`v37.0.0`）
+
+- **定时器硬抢占 Ring-3 多进程并发调度器（[user/r3sched.rs](../kernel/src/user/r3sched.rs), [arch/idt.rs](../kernel/src/arch/idt.rs), [arch/syscall.rs](../kernel/src/arch/syscall.rs), [user/preempt_worker.c](../user/preempt_worker.c)）**：
+  - `r3sched.rs` 为每个并发 Ring-3 进程维护独立 `UserAddressSpace`（`CR3`）、`UserRuntime`、15 个 GPR + `RIP`/`RSP`/`RFLAGS` 与 16 字节对齐的 512 字节 `FXSAVE`/`FXRSTOR` SSE/x87 状态块；
+  - `idt.rs` 升级 `isr_dispatch(frame: &mut InterruptFrame)`，在 100 Hz PIT IRQ0（Vector 32）命中 CPL=3 时调用 `r3sched::on_timer_irq(frame)`，在 20 ms 时间片耗尽时**无需进程主动 `yield` 即直接切换 `CR3`、`IA32_FS_BASE`、`FXRSTOR` 与中断栈帧**，由 `iretq` 无缝跳入另一进程指令流；
+  - 新增 `/disk/bin/preempt_worker.elf` 与 `preempttest` 命令并发拉起 2 个纯 CPU 运算 + SSE2 浮点累加进程，验证真实非自愿硬件抢占切换与 XMM 寄存器零污染（`PREEMPT_DONE A/B sse=27.50 ok=1`、`[wmos] preempttest ok tasks=2 switches=... all_ok=true`）。
+- **原生 ELF64 动态链接器与共享库 `.so` 加载（[user/elf.rs](../kernel/src/user/elf.rs), [user/libwmos_math.c](../user/libwmos_math.c), [user/dyn_demo.c](../user/dyn_demo.c)）**：
+  - `elf.rs` 扩展支持 `ET_DYN`（PIE 可执行文件与共享对象 `.so`）、`PT_DYNAMIC` 解析（`DT_NEEDED`/`DT_SYMTAB`/`DT_STRTAB`/`DT_HASH`/`DT_GNU_HASH`/`DT_RELA`/`DT_JMPREL`），自动从 `/disk/lib/` 加载依赖 `.so` 并完成 `R_X86_64_RELATIVE`、`R_X86_64_GLOB_DAT`、`R_X86_64_JUMP_SLOT`、`R_X86_64_64` 与 `R_X86_64_COPY` 符号重定位；
+  - 随镜像交付纯 `x86-64-v1` 共享库 `/disk/lib/libwmos_math.so` 与动态链接 PIE 程序 `/disk/bin/dyn_demo.elf`，新增 `ldd <elf>` 与 `dyntest` 命令（实测 `DYN_SO_PASS lib=libwmos_math.so.1 add=42 mul=144 fib10=55`）。
+- **真硬件 `#PF` 按需分页（Demand Paging）、文件 `mmap(fd)` 与 `NX`/`SMEP`/`W^X`/`ASLR` 硬件防提权（[arch/cpu.rs](../kernel/src/arch/cpu.rs), [mem/vmm.rs](../kernel/src/mem/vmm.rs), [arch/syscall.rs](../kernel/src/arch/syscall.rs), [user/vm_test.c](../user/vm_test.c)）**：
+  - `cpu::init_hardening()`（及 AP 核 `init_ap_hardening()`）通过 CPUID 探测并开启 `IA32_EFER.NXE` 与 `CR4.SMEP`（输出 `[wmos] cpu harden nx=... smep=... wx=true aslr=true`）；`vmm.rs` 按 `PF_W`/`PF_X` 严格执行 W^X（代码页只读可执行，数据/栈/`mmap` 置 `NO_EXECUTE`），并新增 `protect_user_page`（`SYS_MPROTECT`）与 `unmap_user_page`（`SYS_MUNMAP`）；
+  - `elf.rs` 与 `syscall.rs` 基于 CSPRNG 随机化 PIE 基址、`.so` 基址、栈偏移、`AT_RANDOM` 与 `mmap` 起始地址；
+  - `SYS_MMAP` 全面支持文件映射 `mmap(fd, offset)`（`[wmos] mmap file ok`）与匿名大块懒分配（`UserVma`），用户态首次读写触发 CPU Vector 14 `#PF` 由 `syscall::try_handle_user_page_fault` 按需分配物理页并透明续跑；新增 `/disk/bin/vm_test.elf` 与 `vmtest` 命令（Shell 总计 `179` 条命令，`sw_vers` 升至 `37.0.0` / `26M3700`）。
 
 ---
 
