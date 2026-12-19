@@ -1,0 +1,1262 @@
+//! Compositor v2: Pure-integer `#![no_std]` Display-P3/sRGB Color Management,
+//! LCD RGB Subpixel Anti-Aliased Font Rasterizer, Cubic Bézier 2D Path Engine,
+//! and BSP Tiling Window Manager with multi-monitor DPI migration.
+//!
+//! Strictly integer arithmetic throughout (zero floating-point instructions, zero `unsafe`).
+
+use alloc::vec;
+use alloc::vec::Vec;
+
+/// Q14 fixed-point unit (`16384` = `1.0`).
+#[allow(dead_code)]
+pub const COLOR_Q14_ONE: i64 = 1 << 14;
+
+/// Linear Display-P3 -> Linear sRGB 3x3 matrix (D65) in Q14 fixed-point.
+/// Every row sums strictly to `16384` so black, neutral gray, and white are preserved.
+#[allow(dead_code)]
+pub const P3_TO_SRGB_Q14: [[i32; 3]; 3] = [
+    [20069, -3685, 0],
+    [-689, 17073, 0],
+    [-322, -1288, 17994],
+];
+
+/// Linear sRGB -> Linear Display-P3 3x3 matrix (D65) in Q14 fixed-point.
+/// Every row sums strictly to `16384` so black, neutral gray, and white are preserved.
+#[allow(dead_code)]
+pub const SRGB_TO_P3_Q14: [[i32; 3]; 3] = [
+    [13475, 2909, 0],
+    [544, 15840, 0],
+    [280, 1186, 14918],
+];
+
+/// 256-entry sRGB / Display-P3 EOTF (gamma decode) LUT mapping `0..=255` to linear Q14 (`0..=16384`).
+#[allow(dead_code)]
+pub const SRGB_TO_LINEAR_Q14: [u16; 256] = [
+    0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 66, 72, 78,
+    85, 92, 99, 107, 115, 123, 131, 140, 150, 159, 169, 180, 190, 201, 213, 224,
+    237, 249, 262, 275, 289, 303, 318, 332, 348, 363, 379, 396, 413, 430, 448, 466,
+    484, 503, 523, 542, 563, 583, 604, 626, 648, 670, 693, 717, 740, 765, 789, 814,
+    840, 866, 893, 920, 947, 975, 1003, 1032, 1062, 1092, 1122, 1153, 1184, 1216, 1248, 1281,
+    1314, 1348, 1382, 1417, 1453, 1488, 1525, 1562, 1599, 1637, 1675, 1714, 1753, 1793, 1834, 1875,
+    1916, 1959, 2001, 2044, 2088, 2132, 2177, 2222, 2268, 2314, 2361, 2409, 2457, 2506, 2555, 2604,
+    2655, 2706, 2757, 2809, 2861, 2915, 2968, 3022, 3077, 3133, 3189, 3245, 3302, 3360, 3418, 3477,
+    3537, 3597, 3657, 3719, 3780, 3843, 3906, 3970, 4034, 4099, 4164, 4230, 4297, 4364, 4432, 4500,
+    4569, 4639, 4709, 4780, 4852, 4924, 4997, 5070, 5144, 5219, 5294, 5370, 5447, 5524, 5602, 5680,
+    5760, 5839, 5920, 6001, 6082, 6165, 6248, 6331, 6416, 6500, 6586, 6672, 6759, 6847, 6935, 7024,
+    7113, 7203, 7294, 7386, 7478, 7571, 7664, 7758, 7853, 7949, 8045, 8142, 8239, 8338, 8436, 8536,
+    8636, 8737, 8839, 8941, 9044, 9148, 9252, 9357, 9463, 9570, 9677, 9785, 9893, 10002, 10112, 10223,
+    10334, 10446, 10559, 10673, 10787, 10902, 11017, 11134, 11251, 11368, 11487, 11606, 11726, 11847, 11968, 12090,
+    12213, 12336, 12460, 12585, 12711, 12837, 12965, 13092, 13221, 13350, 13481, 13611, 13743, 13875, 14008, 14142,
+    14276, 14412, 14548, 14684, 14822, 14960, 15099, 15239, 15379, 15521, 15663, 15805, 15949, 16093, 16238, 16384,
+];
+
+/// 256-entry linear -> sRGB / Display-P3 OETF (gamma encode) LUT over `0..=255`.
+/// Interpolated linearly for Q14 inputs above the sRGB linear toe (`lin_q14 > 51`).
+#[allow(dead_code)]
+pub const LINEAR_TO_SRGB_U8: [u8; 256] = [
+    0, 13, 22, 28, 34, 38, 42, 46, 50, 53, 56, 59, 61, 64, 66, 69,
+    71, 73, 75, 77, 79, 81, 83, 85, 86, 88, 90, 92, 93, 95, 96, 98,
+    99, 101, 102, 104, 105, 106, 108, 109, 110, 112, 113, 114, 115, 117, 118, 119,
+    120, 121, 122, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136,
+    137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 148, 149, 150, 151,
+    152, 153, 154, 155, 155, 156, 157, 158, 159, 159, 160, 161, 162, 163, 163, 164,
+    165, 166, 167, 167, 168, 169, 170, 170, 171, 172, 173, 173, 174, 175, 175, 176,
+    177, 178, 178, 179, 180, 180, 181, 182, 182, 183, 184, 185, 185, 186, 187, 187,
+    188, 189, 189, 190, 190, 191, 192, 192, 193, 194, 194, 195, 196, 196, 197, 197,
+    198, 199, 199, 200, 200, 201, 202, 202, 203, 203, 204, 205, 205, 206, 206, 207,
+    208, 208, 209, 209, 210, 210, 211, 212, 212, 213, 213, 214, 214, 215, 215, 216,
+    216, 217, 218, 218, 219, 219, 220, 220, 221, 221, 222, 222, 223, 223, 224, 224,
+    225, 226, 226, 227, 227, 228, 228, 229, 229, 230, 230, 231, 231, 232, 232, 233,
+    233, 234, 234, 235, 235, 236, 236, 237, 237, 238, 238, 238, 239, 239, 240, 240,
+    241, 241, 242, 242, 243, 243, 244, 244, 245, 245, 246, 246, 246, 247, 247, 248,
+    248, 249, 249, 250, 250, 251, 251, 251, 252, 252, 253, 253, 254, 254, 255, 255,
+];
+
+#[inline]
+fn linear_q14_to_srgb_u8(lin_q14: i64) -> u8 {
+    if lin_q14 <= 0 {
+        return 0;
+    }
+    if lin_q14 >= COLOR_Q14_ONE {
+        return 255;
+    }
+    // Exact sRGB linear toe below ~0.0031308 (51 / 16384): 12.92 * lin * 255.
+    if lin_q14 <= 51 {
+        return ((lin_q14 * 1292 * 255 + 819_200) / 1_638_400) as u8;
+    }
+    let pos = lin_q14 * 255;
+    let idx = (pos >> 14) as usize;
+    if idx >= 255 {
+        return 255;
+    }
+    let frac = pos & (COLOR_Q14_ONE - 1);
+    let a = LINEAR_TO_SRGB_U8[idx] as i64;
+    let b = LINEAR_TO_SRGB_U8[idx + 1] as i64;
+    let out = (a * (COLOR_Q14_ONE - frac) + b * frac + (COLOR_Q14_ONE >> 1)) >> 14;
+    out.clamp(0, 255) as u8
+}
+
+#[inline]
+fn apply_color_matrix_q14(r: u8, g: u8, b: u8, mat: &[[i32; 3]; 3]) -> (u8, u8, u8) {
+    let lr = SRGB_TO_LINEAR_Q14[r as usize] as i64;
+    let lg = SRGB_TO_LINEAR_Q14[g as usize] as i64;
+    let lb = SRGB_TO_LINEAR_Q14[b as usize] as i64;
+    let half = COLOR_Q14_ONE >> 1;
+
+    let out_r = (mat[0][0] as i64 * lr + mat[0][1] as i64 * lg + mat[0][2] as i64 * lb + half) >> 14;
+    let out_g = (mat[1][0] as i64 * lr + mat[1][1] as i64 * lg + mat[1][2] as i64 * lb + half) >> 14;
+    let out_b = (mat[2][0] as i64 * lr + mat[2][1] as i64 * lg + mat[2][2] as i64 * lb + half) >> 14;
+
+    (
+        linear_q14_to_srgb_u8(out_r),
+        linear_q14_to_srgb_u8(out_g),
+        linear_q14_to_srgb_u8(out_b),
+    )
+}
+
+/// Converts a Display-P3 RGB8 triplet into gamut-clamped sRGB RGB8 via Q14 fixed-point math.
+#[allow(dead_code)]
+#[inline]
+pub fn convert_p3_to_srgb_rgb8(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
+    apply_color_matrix_q14(r, g, b, &P3_TO_SRGB_Q14)
+}
+
+/// Converts an sRGB RGB8 triplet into Display-P3 RGB8 via Q14 fixed-point math.
+#[allow(dead_code)]
+#[inline]
+pub fn convert_srgb_to_p3_rgb8(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
+    apply_color_matrix_q14(r, g, b, &SRGB_TO_P3_Q14)
+}
+
+/// Converts a packed `0xAARRGGBB` pixel (BGRA byte order on little-endian x86_64) from
+/// Display-P3 to sRGB, preserving the upper alpha/X byte.
+#[allow(dead_code)]
+#[inline]
+pub fn convert_p3_to_srgb_u32(pixel: u32) -> u32 {
+    let top = pixel & 0xFF00_0000;
+    let (r, g, b) = convert_p3_to_srgb_rgb8(
+        ((pixel >> 16) & 0xFF) as u8,
+        ((pixel >> 8) & 0xFF) as u8,
+        (pixel & 0xFF) as u8,
+    );
+    top | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
+}
+
+/// Converts a packed `0xAARRGGBB` pixel from sRGB to Display-P3, preserving the upper byte.
+#[allow(dead_code)]
+#[inline]
+pub fn convert_srgb_to_p3_u32(pixel: u32) -> u32 {
+    let top = pixel & 0xFF00_0000;
+    let (r, g, b) = convert_srgb_to_p3_rgb8(
+        ((pixel >> 16) & 0xFF) as u8,
+        ((pixel >> 8) & 0xFF) as u8,
+        (pixel & 0xFF) as u8,
+    );
+    top | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
+}
+
+/// Applies the symmetric 3-tap LCD subpixel FIR filter `[1, 2, 1] / 4` to one horizontal
+/// subpixel coverage row (`3 * glyph_w` bytes) to suppress single-subpixel color fringing.
+#[allow(dead_code)]
+pub fn filter_subpixel_row_fir(src: &[u8], dst: &mut [u8]) {
+    let len = src.len().min(dst.len());
+    for i in 0..len {
+        let prev = if i > 0 { src[i - 1] as u32 } else { 0 };
+        let curr = src[i] as u32;
+        let next = if i + 1 < len { src[i + 1] as u32 } else { 0 };
+        let filtered = (prev + (curr << 1) + next + 2) >> 2;
+        dst[i] = filtered.min(255) as u8;
+    }
+}
+
+#[inline]
+fn blend_channel(fg: u32, dst: u32, cov: u32) -> u32 {
+    if cov == 0 {
+        return dst;
+    }
+    if cov >= 255 {
+        return fg;
+    }
+    (fg * cov + dst * (255 - cov) + 127) / 255
+}
+
+/// Composites an LCD RGB subpixel coverage glyph onto a `u32` BGRA (`0xAARRGGBB` little-endian)
+/// framebuffer using a 3-tap horizontal FIR filter `[1, 2, 1] / 4` across the `3 * glyph_w`
+/// subpixel coverage stream per row.
+///
+/// `coverage_3x` layout: `[R0, G0, B0, R1, G1, B1, ...]` per row, length >= `glyph_w * glyph_h * 3`.
+/// `fg_rgb`: foreground color `0x00RRGGBB`. Upper alpha/X byte of `fb` is preserved.
+#[allow(dead_code, clippy::too_many_arguments)]
+pub fn blend_subpixel_rgb(
+    fb: &mut [u32],
+    fb_w: usize,
+    fb_h: usize,
+    dst_x: usize,
+    dst_y: usize,
+    coverage_3x: &[u8],
+    glyph_w: usize,
+    glyph_h: usize,
+    fg_rgb: u32,
+) {
+    if fb_w == 0 || fb_h == 0 || glyph_w == 0 || glyph_h == 0 {
+        return;
+    }
+    if dst_x >= fb_w || dst_y >= fb_h {
+        return;
+    }
+    let Some(fb_needed) = fb_w.checked_mul(fb_h) else {
+        return;
+    };
+    let Some(row_subpixels) = glyph_w.checked_mul(3) else {
+        return;
+    };
+    let Some(cov_needed) = row_subpixels.checked_mul(glyph_h) else {
+        return;
+    };
+    if fb.len() < fb_needed || coverage_3x.len() < cov_needed {
+        return;
+    }
+
+    let fg_r = (fg_rgb >> 16) & 0xFF;
+    let fg_g = (fg_rgb >> 8) & 0xFF;
+    let fg_b = fg_rgb & 0xFF;
+
+    let max_rows = glyph_h.min(fb_h - dst_y);
+    let max_cols = glyph_w.min(fb_w - dst_x);
+
+    for gy in 0..max_rows {
+        let row_start = gy * row_subpixels;
+        let row = &coverage_3x[row_start..row_start + row_subpixels];
+        let py = dst_y + gy;
+        let fb_row = py * fb_w;
+
+        for gx in 0..max_cols {
+            let s0 = gx * 3;
+            let cov_at = |s: usize| -> u32 {
+                let prev = if s > 0 { row[s - 1] as u32 } else { 0 };
+                let curr = row[s] as u32;
+                let next = if s + 1 < row_subpixels {
+                    row[s + 1] as u32
+                } else {
+                    0
+                };
+                ((prev + (curr << 1) + next + 2) >> 2).min(255)
+            };
+            let cr = cov_at(s0);
+            let cg = cov_at(s0 + 1);
+            let cb = cov_at(s0 + 2);
+            if cr == 0 && cg == 0 && cb == 0 {
+                continue;
+            }
+            let idx = fb_row + dst_x + gx;
+            let dst = fb[idx];
+            let top = dst & 0xFF00_0000;
+            let dr = (dst >> 16) & 0xFF;
+            let dg = (dst >> 8) & 0xFF;
+            let db = dst & 0xFF;
+            let r = blend_channel(fg_r, dr, cr);
+            let g = blend_channel(fg_g, dg, cg);
+            let b = blend_channel(fg_b, db, cb);
+            fb[idx] = top | (r << 16) | (g << 8) | b;
+        }
+    }
+}
+
+/// Fixed-point fractional shift used by [`Path2D`] (`8` bits = `256` subpixels per pixel).
+#[allow(dead_code)]
+pub const PATH_FP_SHIFT: u32 = 8;
+const PATH_FP_ONE: i64 = 1 << PATH_FP_SHIFT;
+const PATH_FP_HALF: i64 = PATH_FP_ONE >> 1;
+/// Two extra guard bits used during De Casteljau midpoint subdivision (Q10).
+const BEZIER_GUARD_SHIFT: u32 = 2;
+/// Maximum iterative De Casteljau subdivision depth.
+const MAX_BEZIER_DEPTH: u8 = 10;
+/// Default flattening tolerance in Q8 (`64` = `0.25` pixel).
+#[allow(dead_code)]
+pub const DEFAULT_FLATNESS_Q8: i64 = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Pt {
+    x: i64,
+    y: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PathCmd {
+    MoveTo(Pt),
+    LineTo(Pt),
+    CubicTo(Pt, Pt, Pt),
+    Close,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Edge {
+    x0: i64,
+    y0: i64,
+    x1: i64,
+    y1: i64,
+    dir: i32,
+}
+
+/// 2D vector path supporting integer `move_to`, `line_to`, `cubic_to`, adaptive integer
+/// De Casteljau flattening, and non-zero winding scanline rasterization onto BGRA buffers.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default)]
+pub struct Path2D {
+    commands: Vec<PathCmd>,
+    flatness_q8: i64,
+}
+
+#[allow(dead_code)]
+impl Path2D {
+    /// Creates an empty path with the default flattening tolerance (`0.25` px in Q8).
+    pub fn new() -> Self {
+        Self {
+            commands: Vec::new(),
+            flatness_q8: DEFAULT_FLATNESS_Q8,
+        }
+    }
+
+    /// Sets the adaptive flattening tolerance in Q8 subpixels (clamped to `>= 8`).
+    pub fn set_flatness_q8(&mut self, tol_q8: i64) {
+        self.flatness_q8 = tol_q8.max(8);
+    }
+
+    /// Clears all recorded path commands.
+    pub fn clear(&mut self) {
+        self.commands.clear();
+    }
+
+    /// Starts a new subpath at integer pixel coordinate `(x, y)`.
+    pub fn move_to(&mut self, x: i32, y: i32) {
+        self.move_to_fp((x as i64) << PATH_FP_SHIFT, (y as i64) << PATH_FP_SHIFT);
+    }
+
+    /// Starts a new subpath at Q8 fixed-point coordinate `(x_q8, y_q8)`.
+    pub fn move_to_fp(&mut self, x_q8: i64, y_q8: i64) {
+        self.commands.push(PathCmd::MoveTo(Pt { x: x_q8, y: y_q8 }));
+    }
+
+    /// Appends a straight line segment to integer pixel coordinate `(x, y)`.
+    pub fn line_to(&mut self, x: i32, y: i32) {
+        self.line_to_fp((x as i64) << PATH_FP_SHIFT, (y as i64) << PATH_FP_SHIFT);
+    }
+
+    /// Appends a straight line segment to Q8 fixed-point coordinate `(x_q8, y_q8)`.
+    pub fn line_to_fp(&mut self, x_q8: i64, y_q8: i64) {
+        self.commands.push(PathCmd::LineTo(Pt { x: x_q8, y: y_q8 }));
+    }
+
+    /// Appends a cubic Bézier curve with control points `(c1x, c1y)`, `(c2x, c2y)` and endpoint `(x, y)`.
+    pub fn cubic_to(&mut self, c1x: i32, c1y: i32, c2x: i32, c2y: i32, x: i32, y: i32) {
+        self.cubic_to_fp(
+            (c1x as i64) << PATH_FP_SHIFT,
+            (c1y as i64) << PATH_FP_SHIFT,
+            (c2x as i64) << PATH_FP_SHIFT,
+            (c2y as i64) << PATH_FP_SHIFT,
+            (x as i64) << PATH_FP_SHIFT,
+            (y as i64) << PATH_FP_SHIFT,
+        );
+    }
+
+    /// Appends a cubic Bézier curve using Q8 fixed-point coordinates.
+    pub fn cubic_to_fp(
+        &mut self,
+        c1x_q8: i64,
+        c1y_q8: i64,
+        c2x_q8: i64,
+        c2y_q8: i64,
+        x_q8: i64,
+        y_q8: i64,
+    ) {
+        self.commands.push(PathCmd::CubicTo(
+            Pt {
+                x: c1x_q8,
+                y: c1y_q8,
+            },
+            Pt {
+                x: c2x_q8,
+                y: c2y_q8,
+            },
+            Pt { x: x_q8, y: y_q8 },
+        ));
+    }
+
+    /// Closes the current subpath back to its initial `move_to` vertex.
+    pub fn close(&mut self) {
+        self.commands.push(PathCmd::Close);
+    }
+
+    /// Flattens all subpaths via iterative integer De Casteljau subdivision into Q8 polylines.
+    pub fn flatten_subpaths(&self) -> Vec<Vec<(i64, i64)>> {
+        let mut subpaths: Vec<Vec<(i64, i64)>> = Vec::new();
+        let mut current: Option<Vec<(i64, i64)>> = None;
+        let mut cur_pt = Pt { x: 0, y: 0 };
+        let mut start_pt = Pt { x: 0, y: 0 };
+        let mut stack: Vec<(Pt, Pt, Pt, Pt, u8)> = Vec::new();
+        let tol_limit = (self.flatness_q8 << BEZIER_GUARD_SHIFT).saturating_mul(4);
+
+        for &cmd in &self.commands {
+            match cmd {
+                PathCmd::MoveTo(p) => {
+                    if let Some(sp) = current.take() {
+                        if sp.len() >= 2 {
+                            subpaths.push(sp);
+                        }
+                    }
+                    cur_pt = p;
+                    start_pt = p;
+                    current = Some(vec![(p.x, p.y)]);
+                }
+                PathCmd::LineTo(p) => {
+                    let sp = current.get_or_insert_with(|| {
+                        start_pt = cur_pt;
+                        vec![(cur_pt.x, cur_pt.y)]
+                    });
+                    sp.push((p.x, p.y));
+                    cur_pt = p;
+                }
+                PathCmd::CubicTo(p1, p2, p3) => {
+                    let sp = current.get_or_insert_with(|| {
+                        start_pt = cur_pt;
+                        vec![(cur_pt.x, cur_pt.y)]
+                    });
+                    stack.clear();
+                    let up = |p: Pt| Pt {
+                        x: p.x << BEZIER_GUARD_SHIFT,
+                        y: p.y << BEZIER_GUARD_SHIFT,
+                    };
+                    stack.push((up(cur_pt), up(p1), up(p2), up(p3), 0));
+
+                    while let Some((a, b, c, d, depth)) = stack.pop() {
+                        // Exact bound: |B(t) - L(t)| <= (1/4) * max(|3b - 2a - d|, |3c - 2d - a|).
+                        let ux = (3 * b.x - 2 * a.x - d.x).unsigned_abs() as i128;
+                        let uy = (3 * b.y - 2 * a.y - d.y).unsigned_abs() as i128;
+                        let vx = (3 * c.x - 2 * d.x - a.x).unsigned_abs() as i128;
+                        let vy = (3 * c.y - 2 * d.y - a.y).unsigned_abs() as i128;
+                        let max_dev = ux.max(uy).max(vx).max(vy);
+
+                        if depth >= MAX_BEZIER_DEPTH || max_dev <= tol_limit as i128 {
+                            let round_dn = |v: i64| (v + (1 << (BEZIER_GUARD_SHIFT - 1))) >> BEZIER_GUARD_SHIFT;
+                            sp.push((round_dn(d.x), round_dn(d.y)));
+                        } else {
+                            let mid = |p: Pt, q: Pt| Pt {
+                                x: (p.x + q.x) >> 1,
+                                y: (p.y + q.y) >> 1,
+                            };
+                            let ab = mid(a, b);
+                            let bc = mid(b, c);
+                            let cd = mid(c, d);
+                            let abc = mid(ab, bc);
+                            let bcd = mid(bc, cd);
+                            let abcd = mid(abc, bcd);
+                            // Push right half first so left half pops next (preserves curve order).
+                            stack.push((abcd, bcd, cd, d, depth + 1));
+                            stack.push((a, ab, abc, abcd, depth + 1));
+                        }
+                    }
+                    cur_pt = p3;
+                }
+                PathCmd::Close => {
+                    if let Some(mut sp) = current.take() {
+                        if let Some(&last) = sp.last() {
+                            if last != (start_pt.x, start_pt.y) {
+                                sp.push((start_pt.x, start_pt.y));
+                            }
+                        }
+                        if sp.len() >= 2 {
+                            subpaths.push(sp);
+                        }
+                    }
+                    cur_pt = start_pt;
+                }
+            }
+        }
+
+        if let Some(sp) = current.take() {
+            if sp.len() >= 2 {
+                subpaths.push(sp);
+            }
+        }
+        subpaths
+    }
+
+    /// Rasterizes the path onto a `u32` BGRA framebuffer using the non-zero winding rule.
+    /// `color_rgb` is `0x00RRGGBB`, `alpha` is `0..=255`.
+    pub fn fill_nonzero(&self, fb: &mut [u32], fb_w: usize, fb_h: usize, color_rgb: u32, alpha: u8) {
+        if fb_w == 0 || fb_h == 0 || alpha == 0 {
+            return;
+        }
+        let Some(fb_needed) = fb_w.checked_mul(fb_h) else {
+            return;
+        };
+        if fb.len() < fb_needed {
+            return;
+        }
+
+        let subpaths = self.flatten_subpaths();
+        let mut edges: Vec<Edge> = Vec::new();
+        let mut min_y_fp = i64::MAX;
+        let mut max_y_fp = i64::MIN;
+
+        for sp in &subpaths {
+            if sp.len() < 2 {
+                continue;
+            }
+            let count = sp.len();
+            let first = sp[0];
+            let last = sp[count - 1];
+            let implicit_close = last != first;
+            let seg_count = if implicit_close { count } else { count - 1 };
+
+            for i in 0..seg_count {
+                let (x0, y0) = sp[i];
+                let (x1, y1) = if i + 1 < count { sp[i + 1] } else { first };
+                if y0 == y1 {
+                    continue;
+                }
+                let dir = if y1 > y0 { 1 } else { -1 };
+                min_y_fp = min_y_fp.min(y0.min(y1));
+                max_y_fp = max_y_fp.max(y0.max(y1));
+                edges.push(Edge {
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    dir,
+                });
+            }
+        }
+
+        if edges.is_empty() || min_y_fp >= max_y_fp {
+            return;
+        }
+
+        let start_y = (min_y_fp >> PATH_FP_SHIFT).max(0);
+        let end_y = ((max_y_fp + PATH_FP_ONE - 1) >> PATH_FP_SHIFT).min(fb_h as i64);
+        if start_y >= end_y {
+            return;
+        }
+
+        let fg_r = (color_rgb >> 16) & 0xFF;
+        let fg_g = (color_rgb >> 8) & 0xFF;
+        let fg_b = color_rgb & 0xFF;
+        let a = alpha as u32;
+        let opaque_px = 0xFF00_0000 | (color_rgb & 0x00FF_FFFF);
+
+        let mut crossings: Vec<(i64, i32)> = Vec::new();
+        for y in start_y..end_y {
+            let sy = (y << PATH_FP_SHIFT) + PATH_FP_HALF;
+            crossings.clear();
+
+            for e in &edges {
+                let active = (e.y0 <= sy && sy < e.y1) || (e.y1 <= sy && sy < e.y0);
+                if !active {
+                    continue;
+                }
+                let num = (sy - e.y0) as i128 * (e.x1 - e.x0) as i128;
+                let den = (e.y1 - e.y0) as i128;
+                let ix = e.x0 + (num / den) as i64;
+                crossings.push((ix, e.dir));
+            }
+            if crossings.len() < 2 {
+                continue;
+            }
+            crossings.sort_unstable_by_key(|c| c.0);
+
+            let row_off = (y as usize) * fb_w;
+            let mut winding = crossings[0].1;
+            let mut span_x0 = crossings[0].0;
+
+            for &(cx, dir) in &crossings[1..] {
+                if winding != 0 && cx > span_x0 {
+                    let sx = (span_x0 + PATH_FP_HALF - 1).div_euclid(PATH_FP_ONE).max(0);
+                    let ex = (cx + PATH_FP_HALF - 1).div_euclid(PATH_FP_ONE).min(fb_w as i64);
+                    if sx < ex {
+                        for x in sx as usize..ex as usize {
+                            let idx = row_off + x;
+                            if a == 255 {
+                                fb[idx] = opaque_px;
+                            } else {
+                                let dst = fb[idx];
+                                let top = dst & 0xFF00_0000;
+                                let r = blend_channel(fg_r, (dst >> 16) & 0xFF, a);
+                                let g = blend_channel(fg_g, (dst >> 8) & 0xFF, a);
+                                let b = blend_channel(fg_b, dst & 0xFF, a);
+                                fb[idx] = top | (r << 16) | (g << 8) | b;
+                            }
+                        }
+                    }
+                }
+                winding += dir;
+                span_x0 = cx;
+            }
+        }
+    }
+}
+
+/// Axis-aligned integer window rectangle.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Rect {
+    #[allow(dead_code)]
+    #[inline]
+    pub const fn new(x: i32, y: i32, w: i32, h: i32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    #[allow(dead_code)]
+    #[inline]
+    pub fn area(self) -> i64 {
+        if self.w <= 0 || self.h <= 0 {
+            return 0;
+        }
+        self.w as i64 * self.h as i64
+    }
+
+    #[allow(dead_code)]
+    #[inline]
+    pub fn overlaps(self, other: Rect) -> bool {
+        if self.w <= 0 || self.h <= 0 || other.w <= 0 || other.h <= 0 {
+            return false;
+        }
+        self.x < other.x + other.w
+            && other.x < self.x + self.w
+            && self.y < other.y + other.h
+            && other.y < self.y + self.h
+    }
+}
+
+/// Split orientation of an internal BSP tiling node.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SplitAxis {
+    Vertical,
+    Horizontal,
+}
+
+impl SplitAxis {
+    #[inline]
+    const fn toggle(self) -> Self {
+        match self {
+            Self::Vertical => Self::Horizontal,
+            Self::Horizontal => Self::Vertical,
+        }
+    }
+}
+
+/// Multi-monitor output descriptor with DPI scale percentage (`100` = 1x, `200` = 2x).
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Monitor {
+    pub id: u32,
+    pub bounds: Rect,
+    pub dpi_scale_pct: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum BspNodeKind {
+    Leaf {
+        win_id: u32,
+    },
+    Split {
+        axis: SplitAxis,
+        ratio_permille: u16,
+        first: usize,
+        second: usize,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BspNode {
+    parent: Option<usize>,
+    kind: BspNodeKind,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct WindowMeta {
+    win_id: u32,
+    monitor_id: u32,
+    dpi_scale_pct: u32,
+}
+
+/// Verifies that `rects` strictly partition `bounds`: every rect lies within `bounds`,
+/// no pair overlaps, and the summed area equals `bounds.area()`.
+#[allow(dead_code)]
+pub fn rects_cover_exact(bounds: Rect, rects: &[Rect]) -> bool {
+    if bounds.w < 0 || bounds.h < 0 {
+        return false;
+    }
+    let bx1 = bounds.x + bounds.w;
+    let by1 = bounds.y + bounds.h;
+    let mut sum_area: i64 = 0;
+
+    for (i, &r) in rects.iter().enumerate() {
+        if r.w < 0 || r.h < 0 {
+            return false;
+        }
+        if r.x < bounds.x || r.y < bounds.y || r.x + r.w > bx1 || r.y + r.h > by1 {
+            return false;
+        }
+        for &other in &rects[i + 1..] {
+            if r.overlaps(other) {
+                return false;
+            }
+        }
+        sum_area += r.area();
+    }
+    sum_area == bounds.area()
+}
+
+/// Scales a rectangle between integer DPI percentages (`100` = 1x, `150` = 1.5x, `200` = 2x).
+#[allow(dead_code)]
+pub fn migrate_dpi_rect(rect: Rect, from_dpi_pct: u32, to_dpi_pct: u32) -> Rect {
+    let from = from_dpi_pct.max(1) as i64;
+    let to = to_dpi_pct.max(1) as i64;
+    let scale = |v: i32| -> i32 {
+        let num = v as i64 * to;
+        let rounded = if num >= 0 {
+            (num + from / 2) / from
+        } else {
+            (num - from / 2) / from
+        };
+        rounded as i32
+    };
+    Rect::new(scale(rect.x), scale(rect.y), scale(rect.w), scale(rect.h))
+}
+
+/// Arena-backed Binary Space Partitioning (BSP) Tiling Window Manager with
+/// per-window monitor/DPI metadata and migration helpers.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default)]
+pub struct BspTilingWm {
+    nodes: Vec<Option<BspNode>>,
+    root: Option<usize>,
+    last_inserted: Option<u32>,
+    window_meta: Vec<WindowMeta>,
+    monitors: Vec<Monitor>,
+}
+
+#[allow(dead_code)]
+impl BspTilingWm {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers or updates a monitor descriptor (idempotent by `monitor.id`).
+    pub fn register_monitor(&mut self, monitor: Monitor) {
+        if let Some(m) = self.monitors.iter_mut().find(|m| m.id == monitor.id) {
+            *m = monitor;
+        } else {
+            self.monitors.push(monitor);
+        }
+    }
+
+    /// Returns the number of tiled windows currently tracked.
+    pub fn window_count(&self) -> usize {
+        self.window_meta.len()
+    }
+
+    fn alloc_node(&mut self, node: BspNode) -> usize {
+        if let Some(idx) = self.nodes.iter().position(|n| n.is_none()) {
+            self.nodes[idx] = Some(node);
+            idx
+        } else {
+            let idx = self.nodes.len();
+            self.nodes.push(Some(node));
+            idx
+        }
+    }
+
+    fn find_leaf(&self, win_id: u32) -> Option<usize> {
+        for (idx, slot) in self.nodes.iter().enumerate() {
+            if let Some(BspNode {
+                kind: BspNodeKind::Leaf { win_id: id },
+                ..
+            }) = slot
+            {
+                if *id == win_id {
+                    return Some(idx);
+                }
+            }
+        }
+        None
+    }
+
+    /// Inserts `win_id` by splitting `target` (or the last inserted window if `target` is `None`).
+    /// Returns `false` if `win_id` already exists or `target` does not exist when non-empty.
+    pub fn insert_window(&mut self, win_id: u32, target: Option<u32>, axis: SplitAxis) -> bool {
+        if self.find_leaf(win_id).is_some() {
+            return false;
+        }
+        let (default_mon, default_dpi) = self
+            .monitors
+            .first()
+            .map_or((0, 100), |m| (m.id, m.dpi_scale_pct.max(1)));
+
+        let Some(root_idx) = self.root else {
+            let leaf = self.alloc_node(BspNode {
+                parent: None,
+                kind: BspNodeKind::Leaf { win_id },
+            });
+            self.root = Some(leaf);
+            self.last_inserted = Some(win_id);
+            self.window_meta.push(WindowMeta {
+                win_id,
+                monitor_id: default_mon,
+                dpi_scale_pct: default_dpi,
+            });
+            return true;
+        };
+
+        let split_target = if let Some(tid) = target {
+            match self.find_leaf(tid) {
+                Some(idx) => idx,
+                None => return false,
+            }
+        } else if let Some(last) = self.last_inserted {
+            self.find_leaf(last).unwrap_or(root_idx)
+        } else {
+            let mut cur = root_idx;
+            loop {
+                match self.nodes[cur] {
+                    Some(BspNode {
+                        kind: BspNodeKind::Split { second, .. },
+                        ..
+                    }) => cur = second,
+                    _ => break cur,
+                }
+            }
+        };
+
+        let Some(target_node) = self.nodes[split_target] else {
+            return false;
+        };
+        let BspNodeKind::Leaf { win_id: old_win_id } = target_node.kind else {
+            return false;
+        };
+        let inherited_meta = self
+            .window_meta
+            .iter()
+            .find(|m| m.win_id == old_win_id)
+            .copied()
+            .unwrap_or(WindowMeta {
+                win_id: old_win_id,
+                monitor_id: default_mon,
+                dpi_scale_pct: default_dpi,
+            });
+
+        let old_leaf_idx = self.alloc_node(BspNode {
+            parent: Some(split_target),
+            kind: BspNodeKind::Leaf { win_id: old_win_id },
+        });
+        let new_leaf_idx = self.alloc_node(BspNode {
+            parent: Some(split_target),
+            kind: BspNodeKind::Leaf { win_id },
+        });
+
+        self.nodes[split_target] = Some(BspNode {
+            parent: target_node.parent,
+            kind: BspNodeKind::Split {
+                axis,
+                ratio_permille: 500,
+                first: old_leaf_idx,
+                second: new_leaf_idx,
+            },
+        });
+        self.last_inserted = Some(win_id);
+        self.window_meta.push(WindowMeta {
+            win_id,
+            monitor_id: inherited_meta.monitor_id,
+            dpi_scale_pct: inherited_meta.dpi_scale_pct,
+        });
+        true
+    }
+
+    /// Removes `win_id` from the BSP tree and promotes its sibling into the parent slot.
+    pub fn close_window(&mut self, win_id: u32) -> bool {
+        let Some(leaf_idx) = self.find_leaf(win_id) else {
+            return false;
+        };
+        let Some(leaf_node) = self.nodes[leaf_idx] else {
+            return false;
+        };
+
+        self.window_meta.retain(|m| m.win_id != win_id);
+        if self.last_inserted == Some(win_id) {
+            self.last_inserted = self.window_meta.last().map(|m| m.win_id);
+        }
+
+        let Some(parent_idx) = leaf_node.parent else {
+            self.nodes[leaf_idx] = None;
+            self.root = None;
+            return true;
+        };
+
+        let Some(parent_node) = self.nodes[parent_idx] else {
+            return false;
+        };
+        let BspNodeKind::Split { first, second, .. } = parent_node.kind else {
+            return false;
+        };
+        let sibling_idx = if first == leaf_idx { second } else { first };
+        let Some(mut promoted) = self.nodes[sibling_idx] else {
+            return false;
+        };
+
+        promoted.parent = parent_node.parent;
+        self.nodes[parent_idx] = Some(promoted);
+        self.nodes[leaf_idx] = None;
+        self.nodes[sibling_idx] = None;
+
+        // Reparent promoted subtree children to point to `parent_idx`.
+        if let BspNodeKind::Split { first: c1, second: c2, .. } = promoted.kind {
+            if let Some(ref mut child1) = self.nodes[c1] {
+                child1.parent = Some(parent_idx);
+            }
+            if let Some(ref mut child2) = self.nodes[c2] {
+                child2.parent = Some(parent_idx);
+            }
+        }
+        true
+    }
+
+    /// Toggles the split axis (`Vertical <-> Horizontal`) of `win_id`'s parent split.
+    pub fn toggle_split_axis(&mut self, win_id: u32) -> bool {
+        let Some(leaf_idx) = self.find_leaf(win_id) else {
+            return false;
+        };
+        let Some(parent_idx) = self.nodes[leaf_idx].and_then(|n| n.parent) else {
+            return false;
+        };
+        if let Some(BspNode {
+            kind: BspNodeKind::Split { ref mut axis, .. },
+            ..
+        }) = self.nodes[parent_idx]
+        {
+            *axis = axis.toggle();
+            return true;
+        }
+        false
+    }
+
+    /// Adjusts `win_id`'s share of its parent split by `delta_permille` (`100..=900` clamped).
+    /// Positive values grow `win_id` relative to its sibling.
+    pub fn resize_ratio(&mut self, win_id: u32, delta_permille: i32) -> bool {
+        let Some(leaf_idx) = self.find_leaf(win_id) else {
+            return false;
+        };
+        let Some(parent_idx) = self.nodes[leaf_idx].and_then(|n| n.parent) else {
+            return false;
+        };
+        if let Some(BspNode {
+            kind:
+                BspNodeKind::Split {
+                    ref mut ratio_permille,
+                    first,
+                    ..
+                },
+            ..
+        }) = self.nodes[parent_idx]
+        {
+            let delta = if first == leaf_idx {
+                delta_permille
+            } else {
+                -delta_permille
+            };
+            let next = (*ratio_permille as i32 + delta).clamp(100, 900);
+            *ratio_permille = next as u16;
+            return true;
+        }
+        false
+    }
+
+    /// Migrates `win_id` onto `target_monitor_id` with `new_dpi_pct`, returning `(old_dpi_pct, new_dpi_pct)`.
+    pub fn migrate_window_monitor(
+        &mut self,
+        win_id: u32,
+        target_monitor_id: u32,
+        new_dpi_pct: u32,
+    ) -> Option<(u32, u32)> {
+        let resolved_dpi = if new_dpi_pct > 0 {
+            new_dpi_pct
+        } else {
+            self.monitors
+                .iter()
+                .find(|m| m.id == target_monitor_id)
+                .map_or(100, |m| m.dpi_scale_pct.max(1))
+        };
+        let meta = self.window_meta.iter_mut().find(|m| m.win_id == win_id)?;
+        let old = meta.dpi_scale_pct;
+        meta.monitor_id = target_monitor_id;
+        meta.dpi_scale_pct = resolved_dpi;
+        Some((old, resolved_dpi))
+    }
+
+    /// Returns `(monitor_id, dpi_scale_pct)` for `win_id` if present.
+    pub fn window_monitor_dpi(&self, win_id: u32) -> Option<(u32, u32)> {
+        self.window_meta
+            .iter()
+            .find(|m| m.win_id == win_id)
+            .map(|m| (m.monitor_id, m.dpi_scale_pct))
+    }
+
+    /// Computes non-overlapping, exact-covering window rectangles within `bounds`.
+    pub fn compute_layout(&self, bounds: Rect) -> Vec<(u32, Rect)> {
+        let mut out = Vec::new();
+        let Some(root_idx) = self.root else {
+            return out;
+        };
+        if bounds.w <= 0 || bounds.h <= 0 {
+            return out;
+        }
+        let mut stack = vec![(root_idx, bounds)];
+        while let Some((idx, rect)) = stack.pop() {
+            let Some(node) = self.nodes[idx] else {
+                continue;
+            };
+            match node.kind {
+                BspNodeKind::Leaf { win_id } => out.push((win_id, rect)),
+                BspNodeKind::Split {
+                    axis,
+                    ratio_permille,
+                    first,
+                    second,
+                } => {
+                    let ratio = ratio_permille as i64;
+                    let (r1, r2) = match axis {
+                        SplitAxis::Vertical => {
+                            let w1 = ((rect.w as i64 * ratio + 500) / 1000).clamp(0, rect.w as i64)
+                                as i32;
+                            let w2 = rect.w - w1;
+                            (
+                                Rect::new(rect.x, rect.y, w1, rect.h),
+                                Rect::new(rect.x + w1, rect.y, w2, rect.h),
+                            )
+                        }
+                        SplitAxis::Horizontal => {
+                            let h1 = ((rect.h as i64 * ratio + 500) / 1000).clamp(0, rect.h as i64)
+                                as i32;
+                            let h2 = rect.h - h1;
+                            (
+                                Rect::new(rect.x, rect.y, rect.w, h1),
+                                Rect::new(rect.x, rect.y + h1, rect.w, h2),
+                            )
+                        }
+                    };
+                    stack.push((second, r2));
+                    stack.push((first, r1));
+                }
+            }
+        }
+        out
+    }
+
+    /// Computes exact-covering physical-pixel layout for `logical_bounds` at `target_dpi_pct`.
+    pub fn compute_scaled_layout(&self, logical_bounds: Rect, target_dpi_pct: u32) -> Vec<(u32, Rect)> {
+        let physical = migrate_dpi_rect(logical_bounds, 100, target_dpi_pct);
+        self.compute_layout(physical)
+    }
+}
+
+/// Self-test verifying Display-P3/sRGB color conversion, LCD RGB subpixel FIR blending,
+/// cubic Bézier adaptive flattening with non-zero winding fill, and BSP tiling invariants.
+#[allow(dead_code)]
+pub fn compositor_v2_selftest() -> bool {
+    // 1. Display-P3 <-> sRGB color management: white, black, neutral gray, gamut clamping.
+    if convert_p3_to_srgb_rgb8(0, 0, 0) != (0, 0, 0)
+        || convert_p3_to_srgb_rgb8(255, 255, 255) != (255, 255, 255)
+        || convert_srgb_to_p3_rgb8(0, 0, 0) != (0, 0, 0)
+        || convert_srgb_to_p3_rgb8(255, 255, 255) != (255, 255, 255)
+    {
+        return false;
+    }
+    if convert_srgb_to_p3_rgb8(128, 128, 128) != (128, 128, 128)
+        || convert_p3_to_srgb_rgb8(128, 128, 128) != (128, 128, 128)
+    {
+        return false;
+    }
+    // sRGB pure red maps into narrower coordinates inside Display-P3, then round-trips to (255,0,0).
+    let p3_red = convert_srgb_to_p3_rgb8(255, 0, 0);
+    if !(p3_red.0 < 250 && p3_red.1 > 30 && p3_red.2 > 20) {
+        return false;
+    }
+    if convert_p3_to_srgb_rgb8(p3_red.0, p3_red.1, p3_red.2) != (255, 0, 0) {
+        return false;
+    }
+    // Out-of-sRGB Display-P3 saturated primaries must clamp cleanly to sRGB boundary.
+    if convert_p3_to_srgb_rgb8(255, 0, 0) != (255, 0, 0)
+        || convert_p3_to_srgb_rgb8(0, 255, 0) != (0, 255, 0)
+        || convert_p3_to_srgb_rgb8(0, 0, 255) != (0, 0, 255)
+    {
+        return false;
+    }
+    if convert_p3_to_srgb_u32(0xABFF_FFFF) != 0xABFF_FFFF {
+        return false;
+    }
+    // Verify monotonic 256-entry LUTs and exact row sums.
+    for row in &P3_TO_SRGB_Q14 {
+        if row[0] + row[1] + row[2] != COLOR_Q14_ONE as i32 {
+            return false;
+        }
+    }
+    for row in &SRGB_TO_P3_Q14 {
+        if row[0] + row[1] + row[2] != COLOR_Q14_ONE as i32 {
+            return false;
+        }
+    }
+    for i in 0..255 {
+        if SRGB_TO_LINEAR_Q14[i] > SRGB_TO_LINEAR_Q14[i + 1]
+            || LINEAR_TO_SRGB_U8[i] > LINEAR_TO_SRGB_U8[i + 1]
+        {
+            return false;
+        }
+    }
+
+    // 2. LCD RGB subpixel 3-tap FIR [1,2,1]/4 filter & framebuffer composite.
+    let impulse = [0u8, 0, 255, 0, 0, 0];
+    let mut filtered = [0u8; 6];
+    filter_subpixel_row_fir(&impulse, &mut filtered);
+    if filtered != [0, 64, 128, 64, 0, 0] {
+        return false;
+    }
+    let mut sub_fb = vec![0xFF00_0000u32; 8 * 4];
+    // 2-pixel-wide, 1-row glyph with impulse on first pixel's B subpixel.
+    blend_subpixel_rgb(&mut sub_fb, 8, 4, 2, 1, &impulse, 2, 1, 0x00FF_FFFF);
+    let p0 = sub_fb[8 + 2];
+    let p1 = sub_fb[8 + 3];
+    if p0 != 0xFF00_4080 || p1 != 0xFF40_0000 {
+        return false;
+    }
+
+    // 3. Cubic Bézier adaptive De Casteljau flattening + non-zero winding fill.
+    let mut curved = Path2D::new();
+    curved.move_to(16, 4);
+    curved.cubic_to(26, 4, 28, 16, 16, 28);
+    curved.cubic_to(4, 16, 6, 4, 16, 4);
+    curved.close();
+    let flattened = curved.flatten_subpaths();
+    if flattened.len() != 1 || flattened[0].len() < 8 {
+        return false;
+    }
+    let mut vec_fb = vec![0xFF00_0000u32; 32 * 32];
+    curved.fill_nonzero(&mut vec_fb, 32, 32, 0x0011_88FF, 255);
+    if vec_fb[16 * 32 + 16] != 0xFF11_88FF || vec_fb[0] != 0xFF00_0000 || vec_fb[31] != 0xFF00_0000 {
+        return false;
+    }
+
+    // Non-zero winding proof: concentric same-direction squares fill interior (+2 != 0).
+    let mut same_dir = Path2D::new();
+    same_dir.move_to(2, 2);
+    same_dir.line_to(28, 2);
+    same_dir.line_to(28, 28);
+    same_dir.line_to(2, 28);
+    same_dir.close();
+    same_dir.move_to(8, 8);
+    same_dir.line_to(22, 8);
+    same_dir.line_to(22, 22);
+    same_dir.line_to(8, 22);
+    same_dir.close();
+    let mut nz_fb = vec![0xFF00_0000u32; 32 * 32];
+    same_dir.fill_nonzero(&mut nz_fb, 32, 32, 0x00FF_4400, 255);
+    if nz_fb[15 * 32 + 15] != 0xFFFF_4400 {
+        return false;
+    }
+
+    // Opposite-direction inner square punches a hole (+1 - 1 = 0).
+    let mut hole = Path2D::new();
+    hole.move_to(2, 2);
+    hole.line_to(28, 2);
+    hole.line_to(28, 28);
+    hole.line_to(2, 28);
+    hole.close();
+    hole.move_to(8, 8);
+    hole.line_to(8, 22);
+    hole.line_to(22, 22);
+    hole.line_to(22, 8);
+    hole.close();
+    let mut hole_fb = vec![0xFF00_0000u32; 32 * 32];
+    hole.fill_nonzero(&mut hole_fb, 32, 32, 0x0000_FF44, 255);
+    if hole_fb[5 * 32 + 15] != 0xFF00_FF44 || hole_fb[15 * 32 + 15] != 0xFF00_0000 {
+        return false;
+    }
+
+    // 4. BSP Tiling Window Manager invariants & multi-monitor DPI migration.
+    let mut wm = BspTilingWm::new();
+    wm.register_monitor(Monitor {
+        id: 1,
+        bounds: Rect::new(0, 0, 1920, 1080),
+        dpi_scale_pct: 100,
+    });
+    wm.register_monitor(Monitor {
+        id: 2,
+        bounds: Rect::new(1920, 0, 3840, 2160),
+        dpi_scale_pct: 200,
+    });
+
+    let bounds = Rect::new(0, 0, 1280, 720);
+    if !wm.insert_window(1, None, SplitAxis::Vertical)
+        || wm.insert_window(1, None, SplitAxis::Vertical)
+        || !wm.insert_window(2, Some(1), SplitAxis::Vertical)
+        || !wm.insert_window(3, Some(2), SplitAxis::Horizontal)
+        || !wm.insert_window(4, Some(1), SplitAxis::Horizontal)
+    {
+        return false;
+    }
+
+    let layout = wm.compute_layout(bounds);
+    let rects: Vec<Rect> = layout.iter().map(|&(_, r)| r).collect();
+    if layout.len() != 4 || !rects_cover_exact(bounds, &rects) {
+        return false;
+    }
+
+    // Resize window 1 upward and toggle split axis of window 3, verifying exact tiling persists.
+    if !wm.resize_ratio(1, 150) || !wm.toggle_split_axis(3) {
+        return false;
+    }
+    let layout2 = wm.compute_layout(bounds);
+    let rects2: Vec<Rect> = layout2.iter().map(|&(_, r)| r).collect();
+    if !rects_cover_exact(bounds, &rects2) {
+        return false;
+    }
+    let r1 = layout2.iter().find(|&&(id, _)| id == 1).map(|&(_, r)| r);
+    let r1_prev = layout.iter().find(|&&(id, _)| id == 1).map(|&(_, r)| r);
+    if match (r1, r1_prev) {
+        (Some(a), Some(b)) => a.h <= b.h,
+        _ => true,
+    } {
+        return false;
+    }
+
+    // Multi-monitor DPI migration: 100% -> 200% doubles physical coordinates cleanly.
+    if wm.migrate_window_monitor(2, 2, 0) != Some((100, 200))
+        || wm.window_monitor_dpi(2) != Some((2, 200))
+    {
+        return false;
+    }
+    let scaled_bounds = Rect::new(0, 0, 2560, 1440);
+    let scaled_layout = wm.compute_scaled_layout(bounds, 200);
+    let scaled_rects: Vec<Rect> = scaled_layout.iter().map(|&(_, r)| r).collect();
+    if !rects_cover_exact(scaled_bounds, &scaled_rects) {
+        return false;
+    }
+
+    // Close inner window and confirm sibling promotion keeps exact coverage.
+    if !wm.close_window(2) || wm.window_count() != 3 {
+        return false;
+    }
+    let layout3 = wm.compute_layout(bounds);
+    let rects3: Vec<Rect> = layout3.iter().map(|&(_, r)| r).collect();
+    if layout3.len() != 3 || !rects_cover_exact(bounds, &rects3) {
+        return false;
+    }
+
+    true
+}

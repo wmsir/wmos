@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v55.0.0)");
+    serial_println!("[wmos] boot ok (v56.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -419,6 +419,34 @@ pub extern "C" fn kmain() -> ! {
         productivity_ok,
         oci_ok,
         webrtc_ok
+    );
+    let dyntls_ok = user::elf_dyn_tls::elf_dyn_tls_selftest();
+    let hwv2_ok = drivers::hw_peripherals_v2::hw_peripherals_v2_selftest();
+    let launchd_ok = task::launchd::launchd_selftest();
+    let ebpf_ok = arch::ebpf::ebpf_selftest();
+    let compv2_ok = gfx::compositor_v2::compositor_v2_selftest();
+    let vnc_ok = net::vnc_rfb::vnc_rfb_selftest();
+    let multimodal_ok = user::ai_multimodal::ai_multimodal_selftest();
+    serial_println!(
+        "[wmos] h8_v56 selftest ok dyntls={} hwv2={} launchd={} ebpf={} compv2={} vnc={} multimodal={}",
+        if dyntls_ok { "ok" } else { "fail" },
+        if hwv2_ok { "ok" } else { "fail" },
+        if launchd_ok { "ok" } else { "fail" },
+        if ebpf_ok { "ok" } else { "fail" },
+        if compv2_ok { "ok" } else { "fail" },
+        if vnc_ok { "ok" } else { "fail" },
+        if multimodal_ok { "ok" } else { "fail" }
+    );
+    assert!(
+        dyntls_ok && hwv2_ok && launchd_ok && ebpf_ok && compv2_ok && vnc_ok && multimodal_ok,
+        "h8_v56 subsystem selftest failed (dyntls={} hwv2={} launchd={} ebpf={} compv2={} vnc={} multimodal={})",
+        dyntls_ok,
+        hwv2_ok,
+        launchd_ok,
+        ebpf_ok,
+        compv2_ok,
+        vnc_ok,
+        multimodal_ok
     );
 
     let pci_cnt = drivers::pci::init();

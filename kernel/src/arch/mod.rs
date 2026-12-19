@@ -3,6 +3,7 @@ pub mod aml;
 pub mod apic;
 pub mod cpu;
 pub mod crash;
+pub mod ebpf;
 pub mod gdbstub;
 pub mod gdt;
 pub mod idt;

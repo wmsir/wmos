@@ -1,6 +1,6 @@
-# WMOS (`v55.0.0` ARM64 EL0 Live Runtime + Productivity + OCI + WebRTC + LTP Stress) — Dual-Arch Universal Commercial OS
+# WMOS (`v56.0.0` Finale — ELF64 Dyn TLS/RELRO + Git VCS + HW v2 + launchd + eBPF + Compositor v2/VNC + Multimodal AI + Enterprise Ops) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时**）多核微内核**全形态融合商用操作系统**（内置 PDF 1.4/Quick Look/XOR+RLE 录屏/MFCC+DTW 离线语音生产力套件、OCI v1.1 容器引擎、WebRTC STUN/ICE/DCEP/SRTP 协议栈、LTP 级并发压测与基准回归追踪器、真实上游 SQLite3 静态 Ring-3 认证套件、Ed25519 签名在线软件仓库及安全双系统助手，`274` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时**）多核微内核**全形态融合商用操作系统**（集成 ELF64 动态 TLS/RELRO 与 POSIX 目录系统调用、Git 兼容 SHA-256 VCS CLI、UAC2/PCIe SR-IOV/BLE GATT/NVMe SMART 外设 v2、`launchd` 守护与 eBPF 验证器/火焰图、Display-P3/次像素/Bézier/BSP 合成器 v2 与 VNC RFB 3.8 服务端、端侧 INT8 视觉/RAG/JSON 文法多模态 AI 及企业灰度与 SOC2/ISO27001 合规打包工具链，`282` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -18,14 +18,23 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 - **[docs/book/README.md](docs/book/README.md)** — 11 章《从零用 Rust 写一个能控物联网与工业设备的 64 位操作系统》实战课程总目录（[第 1 章](docs/book/01-boot-and-ci.md) 至 [第 11 章](docs/book/11-appliance-license-and-ai-sandbox.md)）
 - **[docs/HARDWARE_KIT.md](docs/HARDWARE_KIT.md)** — ESP32-S3 实机实验硬件套件 BOM 清单、串口/网络接线与联调说明（配套固件：[firmware/esp32_wmos_node/esp32_wmos_node.ino](firmware/esp32_wmos_node/esp32_wmos_node.ino)）
 - **[docs/COMMERCIAL.md](docs/COMMERCIAL.md)** — 工业边缘控制、数字标牌终端与教学实训套件商业化落地蓝图
-- **[docs/COMMERCIAL_RELEASE_GA.md](docs/COMMERCIAL_RELEASE_GA.md)** / **[docs/COMMERCIAL_READINESS_V54.md](docs/COMMERCIAL_READINESS_V54.md)** / **[docs/HCL.md](docs/HCL.md)** / **[docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md)** / **[docs/COMMERCIAL_PRODUCTS.md](docs/COMMERCIAL_PRODUCTS.md)** / **[docs/SILICON_BRINGUP_LAB.md](docs/SILICON_BRINGUP_LAB.md)** / **[docs/SECURITY_AUDIT_AND_CVE_SLA.md](docs/SECURITY_AUDIT_AND_CVE_SLA.md)** / **[docs/USER_MANUAL_ZH_EN.md](docs/USER_MANUAL_ZH_EN.md)** — Commercial GA 完整发布、v54 商业化就绪度审计、硬件兼容、硅片老化实验室、安全审计与 CVE SLA 及中英双语手册矩阵
+- **[docs/COMMERCIAL_RELEASE_GA.md](docs/COMMERCIAL_RELEASE_GA.md)** / **[docs/COMMERCIAL_READINESS_V54.md](docs/COMMERCIAL_READINESS_V54.md)** / **[docs/BEYOND_V56_PHYSICAL_FRONTIER.md](docs/BEYOND_V56_PHYSICAL_FRONTIER.md)** / **[docs/HCL.md](docs/HCL.md)** / **[docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md)** / **[docs/COMMERCIAL_PRODUCTS.md](docs/COMMERCIAL_PRODUCTS.md)** / **[docs/SILICON_BRINGUP_LAB.md](docs/SILICON_BRINGUP_LAB.md)** / **[docs/SECURITY_AUDIT_AND_CVE_SLA.md](docs/SECURITY_AUDIT_AND_CVE_SLA.md)** / **[docs/USER_MANUAL_ZH_EN.md](docs/USER_MANUAL_ZH_EN.md)** — Commercial GA 完整发布、v54 商业化就绪度审计、超越 v56 物理世界边界、硬件兼容、硅片老化实验室、安全审计与 CVE SLA 及中英双语手册矩阵
 - **[AGENTS.md](AGENTS.md)** — 强制文档同步规则、Rust Stable `#![no_std]` 内核约束与 `.sh` 纯 LF 行尾规范
 
 ---
 
-## 核心特性（`v55.0.0` ARM64 EL0 实时运行时、生产力套件、OCI 容器、WebRTC 与 LTP 压测/基准追踪）
+## 核心特性（`v56.0.0` Finale：ELF64 Dyn TLS/RELRO、Git VCS、HW v2、`launchd`、eBPF、合成器 v2/VNC、多模态 AI 与企业运维）
 
-- **ARM64 EL0 实时执行运行时与 `wmos-core` 统一服务（`v55.0.0` 新增，`kernel-aarch64/src/el0_live.rs`、`el0live`）**：
+- **ELF64 动态 TLS/RELRO、POSIX 目录系统调用与 Git 兼容 SHA-256 VCS（`v56.0.0` 新增，`kernel/src/user/elf_dyn_tls.rs`、`user/oss_vcs_git.c`、`dyntls`/`gittest`）**：
+  - 纯整数实现 Variant-II TLS（`PT_TLS`）、Full RELRO、`DT_INIT_ARRAY`/`DT_FINI_ARRAY` 与 Lazy PLT 解析；`kernel/src/arch/syscall.rs` 新增 `SYS_MKDIR`/`SYS_MKDIRAT`/`SYS_RMDIR`/`SYS_GETDENTS64`/`AT_REMOVEDIR`/`OpenFileKind::Dir` 以原生支撑 `user/oss_vcs_git.c`（`/disk/bin/wmos_git.elf`，输出 `WMOS_GIT_VCS_PASS commits=2 branches=2 diff=ok`）。
+- **硬件外设 v2、`launchd` 守护与 eBPF 验证器/火焰图（`v56.0.0` 新增，`drivers/hw_peripherals_v2.rs`、`task/launchd.rs`、`arch/ebpf.rs`、`hwv2`/`launchd`/`ebpf`）**：
+  - 覆盖 UAC2 异步音频、PCIe SR-IOV、BLE GATT 服务端与 NVMe SMART 健康 HAL；`launchd` 依赖 DAG/socket 激活/看门狗/退避重启；以及 8 字节 Linux eBPF 静态验证器、11 寄存器纯整数 VM 与 Kprobe 火焰图分析器。
+- **合成器 v2、VNC RFB 3.8 服务端与端侧多模态 AI（`v56.0.0` 新增，`gfx/compositor_v2.rs`、`net/vnc_rfb.rs`、`user/ai_multimodal.rs`、`compv2`/`vnc`/`multimodal`）**：
+  - 纯整数 Display-P3 ↔ sRGB、次像素 FIR 抗锯齿、三次 Bézier 路径与 BSP 平铺窗口管理器；RFC 6143 `RFB 003.008`（DES-ECB 认证 + RRE/CopyRect 编码）；`VisionEncoderInt8`、本地 RAG top-k 检索与确定性 JSON 文法受限解码。
+- **企业灰度发布、合规证据包与超越 `v56` 物理边界（`v56.0.0` 新增，`tools/wmos_enterprise_ops.py`、`docs/BEYOND_V56_PHYSICAL_FRONTIER.md`）**：
+  - 确定性 `CANARY_1 -> EARLY_10 -> BROAD_50 -> GA_100` 分桶灰度编排（崩溃阈值自动回滚）与 Ed25519 + HMAC-SHA256 可复现 SOC2/ISO27001 证据包（`bundle-compliance`/`verify-bundle`/`--self-test` 断言 `WMOS_ENTERPRISE_OPS_SELFTEST_PASS`）；详见 [docs/BEYOND_V56_PHYSICAL_FRONTIER.md](docs/BEYOND_V56_PHYSICAL_FRONTIER.md) 记录的 5 项非软件/外部物理世界门槛。
+
+- **ARM64 EL0 实时执行运行时与 `wmos-core` 统一服务（`v55.0.0`，`kernel-aarch64/src/el0_live.rs`、`el0live`）**：
   - 串联 POSIX USTAR 解包、`wmos_core::elf_header` 与原生 `el0_user` 双重严格 W^X 校验、4 级 `Arm64AddressSpace` RX/RW 页映射及解码执行 AArch64 `MOVZ`/`MOVK`/`NOP`/`SVC #0` 系统调用循环（`SYS_GETPID`/`SYS_UNAME`/`SYS_BRK`/`SYS_WRITE`/`SYS_EXIT`），并校验 `wmos_core::net_proto` ARP/IPv4/ICMP/UDP 往返与篡改拒绝。
 - **纯整数桌面生产力套件（`v55.0.0` 新增，`kernel/src/gfx/productivity.rs`、`productivity`）**：
   - 零浮点实现 PDF 1.4 写入与严格 `xref` 解析、11 格式 Quick Look 通用预览探测、无损 24-bit BMP 与帧间 XOR+RLE 录屏（>70% 压缩节省）以及离线 16 kHz PCM MFCC/DTW 语音命令识别。

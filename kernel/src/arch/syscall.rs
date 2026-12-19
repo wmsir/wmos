@@ -68,6 +68,8 @@ const SYS_UNAME: u64 = 63;
 const SYS_FCNTL: u64 = 72;
 const SYS_GETCWD: u64 = 79;
 const SYS_RENAME: u64 = 82;
+const SYS_MKDIR: u64 = 83;
+const SYS_RMDIR: u64 = 84;
 const SYS_UNLINK: u64 = 87;
 const SYS_READLINK: u64 = 89;
 const SYS_CHMOD: u64 = 90;
@@ -87,6 +89,7 @@ const SYS_TKILL: u64 = 200;
 const SYS_FUTEX: u64 = 202;
 const SYS_SCHED_GETAFFINITY: u64 = 204;
 const SYS_EPOLL_CREATE: u64 = 213;
+const SYS_GETDENTS64: u64 = 217;
 const SYS_SET_TID_ADDRESS: u64 = 218;
 const SYS_CLOCK_GETTIME: u64 = 228;
 const SYS_EXIT_GROUP: u64 = 231;
@@ -94,6 +97,7 @@ const SYS_EPOLL_WAIT: u64 = 232;
 const SYS_EPOLL_CTL: u64 = 233;
 const SYS_TGKILL: u64 = 234;
 const SYS_OPENAT: u64 = 257;
+const SYS_MKDIRAT: u64 = 258;
 const SYS_NEWFSTATAT: u64 = 262;
 const SYS_UNLINKAT: u64 = 263;
 const SYS_READLINKAT: u64 = 267;
@@ -146,10 +150,14 @@ const ECHILD: i64 = -10;
 const EAGAIN: i64 = -11;
 const ENOMEM: i64 = -12;
 const EFAULT: i64 = -14;
+const EEXIST: i64 = -17;
+const ENOTDIR: i64 = -20;
+const EISDIR: i64 = -21;
 const EINVAL: i64 = -22;
 const ENOTTY: i64 = -25;
 const EPIPE: i64 = -32;
 const ENOSYS: i64 = -38;
+const ENOTEMPTY: i64 = -39;
 
 const PAGE_SIZE: u64 = 4096;
 const USER_ADDR_LIMIT: u64 = 0x0000_7FFF_FFFF_0000;
@@ -166,6 +174,8 @@ const O_RDWR: u64 = 0x2;
 const O_CREAT: u64 = 0x40;
 const O_TRUNC: u64 = 0x200;
 const O_APPEND: u64 = 0x400;
+const O_DIRECTORY: u64 = 0x10000;
+const AT_REMOVEDIR: u64 = 0x200;
 const EACCES: i64 = -13;
 
 /// Per-execution Ring-3 syscall quota and write policy.
@@ -247,6 +257,7 @@ pub(crate) struct UserVma {
 enum OpenFileKind {
     Buffer(Vec<u8>),
     WriteFile { path: String, buf: Vec<u8> },
+    Dir { entries: Vec<(String, u8)> },
     DevNull,
     DevRandom,
     PipeRead(usize),
@@ -1128,6 +1139,7 @@ fn handle_sys_read(rt: &mut UserRuntime, fd: u64, ptr: u64, len: u64) -> i64 {
         return EBADF;
     }
     match &mut rt.files[slot] {
+        Some(OpenFile { kind: OpenFileKind::Dir { .. }, .. }) => EISDIR,
         Some(OpenFile { kind: OpenFileKind::DevNull, .. }) => 0,
         Some(OpenFile { kind: OpenFileKind::Buffer(buf), pos })
         | Some(OpenFile { kind: OpenFileKind::WriteFile { buf, .. }, pos }) => {
@@ -1325,16 +1337,24 @@ fn handle_sys_open_path(rt: &mut UserRuntime, path_ptr: u64, flags: u64, allow_w
         let Some(norm) = resolve_user_path(&raw_path) else {
             return ENOENT;
         };
-        if norm.is_empty() {
-            return ENOENT;
-        }
-        if !check_tcc_file_access(&rt.app_id, &norm) {
+        if !norm.is_empty() && !check_tcc_file_access(&rt.app_id, &norm) {
             return EACCES;
         }
-        let Some(data) = fs::read(&norm) else {
+        if norm.is_empty() || fs::is_dir(&norm) {
+            OpenFileKind::Dir {
+                entries: collect_dir_entries(&norm),
+            }
+        } else if (flags & O_DIRECTORY) != 0 {
+            return if fs::file_size(&norm).is_some() {
+                ENOTDIR
+            } else {
+                ENOENT
+            };
+        } else if let Some(data) = fs::read(&norm) {
+            OpenFileKind::Buffer(data)
+        } else {
             return ENOENT;
-        };
-        OpenFileKind::Buffer(data)
+        }
     };
     for (i, slot) in rt.files.iter_mut().enumerate() {
         if slot.is_none() {
@@ -1376,6 +1396,9 @@ fn handle_sys_fstat(rt: &UserRuntime, fd: u64, stat_ptr: u64) -> i64 {
         }
         Some(OpenFile { kind: OpenFileKind::WriteFile { buf, .. }, .. }) => {
             write_linux_stat(stat_ptr, 0o100644, buf.len() as u64)
+        }
+        Some(OpenFile { kind: OpenFileKind::Dir { .. }, .. }) => {
+            write_linux_stat(stat_ptr, 0o040755, 0)
         }
         Some(_) => write_linux_stat(stat_ptr, 0o020666, 0),
         None => EBADF,
@@ -1460,6 +1483,175 @@ fn handle_sys_rename_path(app_id: &str, old_ptr: u64, new_ptr: u64, allow_write:
         Ok(()) => 0,
         Err(_) => ENOENT,
     }
+}
+
+fn collect_dir_entries(norm: &str) -> Vec<(String, u8)> {
+    const DT_DIR: u8 = 4;
+    const DT_REG: u8 = 8;
+    let mut children: Vec<(String, u8)> = Vec::new();
+    let prefix = if norm.is_empty() {
+        String::new()
+    } else {
+        alloc::format!("{}/", norm)
+    };
+    let mut push_entry = |name: &str, dtype: u8| {
+        if name.is_empty() || name == "." || name == ".." {
+            return;
+        }
+        if let Some(existing) = children.iter_mut().find(|(n, _)| n == name) {
+            if dtype == DT_DIR {
+                existing.1 = DT_DIR;
+            }
+        } else {
+            children.push((String::from(name), dtype));
+        }
+    };
+    if norm.is_empty() {
+        if fs::is_disk_mounted() {
+            push_entry("disk", DT_DIR);
+        }
+        if fs::is_usb_mounted() {
+            push_entry("usb", DT_DIR);
+        }
+        if fs::is_ext4_mounted() {
+            push_entry("ext4", DT_DIR);
+        }
+    }
+    for d in fs::list_dirs() {
+        let trimmed = d.trim_matches('/');
+        if norm.is_empty() {
+            if let Some(seg) = trimmed.split('/').next() {
+                push_entry(seg, DT_DIR);
+            }
+        } else if let Some(rest) = trimmed.strip_prefix(prefix.as_str()) {
+            if let Some(seg) = rest.split('/').next() {
+                push_entry(seg, DT_DIR);
+            }
+        }
+    }
+    let mut files = fs::list();
+    if norm == "disk" || norm.starts_with("disk/") {
+        files.extend(fs::list_disk());
+    } else if norm == "usb" || norm.starts_with("usb/") {
+        files.extend(fs::list_usb());
+    } else if norm == "ext4" || norm.starts_with("ext4/") {
+        files.extend(fs::list_ext4());
+    }
+    for f in files {
+        let trimmed = f.name.trim_matches('/');
+        let rel = if norm.is_empty() {
+            Some(trimmed)
+        } else {
+            trimmed.strip_prefix(prefix.as_str())
+        };
+        if let Some(rest) = rel {
+            if let Some((dir_seg, _)) = rest.split_once('/') {
+                push_entry(dir_seg, DT_DIR);
+            } else {
+                push_entry(rest, DT_REG);
+            }
+        }
+    }
+    children.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut out = Vec::with_capacity(children.len() + 2);
+    out.push((String::from("."), DT_DIR));
+    out.push((String::from(".."), DT_DIR));
+    out.extend(children);
+    out
+}
+
+fn handle_sys_mkdir_path(app_id: &str, path_ptr: u64, allow_write: bool) -> i64 {
+    if !allow_write {
+        return EACCES;
+    }
+    let Some(raw) = read_user_cstr(path_ptr, 256) else {
+        return EFAULT;
+    };
+    let Some(norm) = resolve_user_path(&raw) else {
+        return EINVAL;
+    };
+    if norm.is_empty() {
+        return EEXIST;
+    }
+    if !check_tcc_file_access(app_id, &norm) {
+        return EACCES;
+    }
+    if fs::is_dir(&norm) || fs::file_size(&norm).is_some() {
+        return EEXIST;
+    }
+    match fs::mkdir(&norm) {
+        Ok(()) => 0,
+        Err("Read-only kiosk mode") => EACCES,
+        Err("File exists at path") => EEXIST,
+        Err(_) => ENOENT,
+    }
+}
+
+fn handle_sys_rmdir_path(app_id: &str, path_ptr: u64, allow_write: bool) -> i64 {
+    if !allow_write {
+        return EACCES;
+    }
+    let Some(raw) = read_user_cstr(path_ptr, 256) else {
+        return EFAULT;
+    };
+    let Some(norm) = resolve_user_path(&raw) else {
+        return ENOENT;
+    };
+    if norm.is_empty() {
+        return EINVAL;
+    }
+    if !check_tcc_file_access(app_id, &norm) {
+        return EACCES;
+    }
+    match fs::rmdir(&norm) {
+        Ok(()) => 0,
+        Err("Directory not empty") => ENOTEMPTY,
+        Err("Directory not found") => ENOENT,
+        Err(_) => EINVAL,
+    }
+}
+
+fn handle_sys_getdents64(rt: &mut UserRuntime, fd: u64, dirp: u64, count: u64) -> i64 {
+    if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    if count == 0 {
+        return 0;
+    }
+    let max_bytes = count.min(65536);
+    if !verify_user_write_range(dirp, max_bytes, 65536) {
+        return EFAULT;
+    }
+    let slot = (fd as usize) - 3;
+    let Some(OpenFile { kind: OpenFileKind::Dir { entries }, pos }) = &mut rt.files[slot] else {
+        return ENOTDIR;
+    };
+    let mut written = 0usize;
+    let cap = max_bytes as usize;
+    while *pos < entries.len() {
+        let (name, dtype) = &entries[*pos];
+        let name_bytes = name.as_bytes();
+        let reclen = (19 + name_bytes.len() + 1 + 7) & !7;
+        if written + reclen > cap {
+            if written == 0 {
+                return EINVAL;
+            }
+            break;
+        }
+        let base = (dirp as usize + written) as *mut u8;
+        let next_pos = *pos + 1;
+        unsafe {
+            write_bytes(base, 0, reclen);
+            (base as *mut u64).write_unaligned(next_pos as u64);
+            (base.add(8) as *mut i64).write_unaligned(next_pos as i64);
+            (base.add(16) as *mut u16).write_unaligned(reclen as u16);
+            base.add(18).write(*dtype);
+            copy_nonoverlapping(name_bytes.as_ptr(), base.add(19), name_bytes.len());
+        }
+        *pos = next_pos;
+        written += reclen;
+    }
+    written as i64
 }
 
 fn handle_sys_lseek(rt: &mut UserRuntime, fd: u64, offset: i64, whence: u64) -> i64 {
@@ -1892,7 +2084,7 @@ fn handle_sys_uname(buf_ptr: u64) -> i64 {
     }
     unsafe {
         write_bytes(buf_ptr as *mut u8, 0, 390);
-        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v55.0.0", b"x86_64"];
+        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v56.0.0", b"x86_64"];
         for (i, f) in fields.iter().enumerate() {
             copy_nonoverlapping(f.as_ptr(), (buf_ptr as *mut u8).add(i * 65), f.len());
         }
@@ -1997,7 +2189,7 @@ fn fd_ready_mask(rt: &UserRuntime, fd: i32) -> u16 {
             if f.pos < buf.len() { POLLIN } else { 0 }
         }
         OpenFileKind::WriteFile { .. } | OpenFileKind::StdoutDup | OpenFileKind::DevNull => POLLOUT,
-        OpenFileKind::DevRandom => POLLIN,
+        OpenFileKind::Dir { .. } | OpenFileKind::DevRandom => POLLIN,
         OpenFileKind::Epoll(_) => 0,
     }
 }
@@ -2766,7 +2958,17 @@ pub extern "C" fn syscall_dispatch(regs: &mut SyscallRegs) -> i64 {
         SYS_ACCESS => handle_sys_access_path(a1),
         SYS_FACCESSAT => handle_sys_access_path(a2),
         SYS_UNLINK => handle_sys_unlink_path(&rt.app_id, a1, policy.allow_write),
-        SYS_UNLINKAT => handle_sys_unlink_path(&rt.app_id, a2, policy.allow_write),
+        SYS_UNLINKAT => {
+            if (a3 & AT_REMOVEDIR) != 0 {
+                handle_sys_rmdir_path(&rt.app_id, a2, policy.allow_write)
+            } else {
+                handle_sys_unlink_path(&rt.app_id, a2, policy.allow_write)
+            }
+        }
+        SYS_MKDIR => handle_sys_mkdir_path(&rt.app_id, a1, policy.allow_write),
+        SYS_MKDIRAT => handle_sys_mkdir_path(&rt.app_id, a2, policy.allow_write),
+        SYS_RMDIR => handle_sys_rmdir_path(&rt.app_id, a1, policy.allow_write),
+        SYS_GETDENTS64 => handle_sys_getdents64(rt, a1, a2, a3),
         SYS_RENAME => handle_sys_rename_path(&rt.app_id, a1, a2, policy.allow_write),
         SYS_CHMOD | SYS_FCHMOD => 0,
         SYS_READLINK | SYS_READLINKAT => EINVAL,

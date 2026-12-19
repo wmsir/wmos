@@ -13,6 +13,7 @@ pub mod softbus;
 pub mod superdev;
 pub mod tcp;
 pub mod tls;
+pub mod vnc_rfb;
 pub mod webrtc;
 pub mod wireguard;
 pub mod ws;

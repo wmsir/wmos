@@ -1,4 +1,4 @@
-# WMOS (`v55.0.0`) 系统设计与架构文档
+# WMOS (`v56.0.0` Finale) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` + 跨架构共享库 `wmos-core` / 里程碑 `v55.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**全形态融合商用操作系统**（在 `v54.0.0` 真实上游 SQLite3、签名在线包仓库与无损双系统重调助手基础上，合入 **ARM64 EL0 实时执行运行时与 `wmos-core` 统一服务、PDF 1.4/Quick Look/XOR+RLE 录屏/MFCC+DTW 离线语音生产力套件、OCI v1.1 容器引擎与 WebRTC STUN/ICE/DCEP/SRTP 协议栈，以及 LTP 级并发/VM/信号/定时器压力测试与基准回归追踪器**，内置 `274` 条 Shell 命令）。
+**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` + 跨架构共享库 `wmos-core` / 里程碑 `v56.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**全形态融合商用操作系统**（在 `v55.0.0` 基础上收官合入 **ELF64 动态 TLS/RELRO、POSIX 目录系统调用与 Git 兼容 SHA-256 VCS CLI、硬件外设 v2、`launchd` 服务守护、64 位 eBPF 验证器/火焰图、合成器 v2 与 VNC RFB 3.8 服务端、端侧 INT8 多模态 AI 及企业灰度/SOC2/ISO27001 合规打包工具链**，内置 `282` 条 Shell 命令；物理世界边界见 [docs/BEYOND_V56_PHYSICAL_FRONTIER.md](BEYOND_V56_PHYSICAL_FRONTIER.md)）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -1111,6 +1111,25 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - `user/oss_ltp_stress.c`（纯 ISO C99、零浮点）经 baseline `x86-64-v1` `musl-gcc -static -no-pie` 交叉编译、ISA 检查、`strip` 并打入 `iso_root/bin/oss_ltp_stress.elf` 与 `wmos.img` `::/bin/oss_ltp_stress.elf`；实测 4 进程 `fork()`+`pipe()` CoW 隔离（兼容 WMOS `fork()` 子进程独立 FD 表回退本地管线交换 64 条 FNV-1a 校验消息）、32 页 `mmap`/`mprotect`/`munmap` 权限切换零泄漏、16 次 `sigaction(SIGUSR1, SA_NODEFER)` 含嵌套重入以及 200 次 `clock_gettime(CLOCK_MONOTONIC)` 单调递增校验，输出 `WMOS_LTP_STRESS_PASS workers=4 vm_pages=32 sigs=16 iters=200 leaks=0`。
   - `tools/wmos_bench_suite.py`（纯 Python 3 标准库）解析 `dist/qemu-uefi.log` / `dist/qemu-aarch64.log` 与镜像体积，输出 JSON + Markdown 基准报告并支持基线阈值回归阻断（`WMOS_BENCH_SUITE_SELFTEST_PASS`）；`.github/workflows/build.yml` 纳入 `py_compile`、`--self-test` 与 `dist/bench-report.{json,md}` 工件上传，`scripts/verify-qemu.sh` Stage 8 追加 `measure` 生成报告。
 - **启动自检、命令统计与串口契约**：`kernel/src/main.rs` 在 `h6_v53` 后断言并打印 `[wmos] h7_v55 selftest ok productivity=ok oci=ok webrtc=ok`；x86_64 Shell 命令增至 **`274` 条**（新增 `productivity`、`oci`、`webrtc`、`ltpstress` 及对应 `man` 条目），`sw_vers` 升至 **`55.0.0` / `26M5500`**。
+
+### 5.58 ELF64 动态 TLS/RELRO、Git 兼容 VCS、硬件外设 v2、`launchd`、eBPF、合成器 v2/VNC、多模态 AI 与企业运维（`v56.0.0` Finale）
+
+- **ELF64 动态 TLS/RELRO 与 Git 兼容 SHA-256 VCS CLI（[kernel/src/user/elf_dyn_tls.rs](../kernel/src/user/elf_dyn_tls.rs)、[user/oss_vcs_git.c](../user/oss_vcs_git.c)、[kernel/src/arch/syscall.rs](../kernel/src/arch/syscall.rs)、Shell 命令 `dyntls`/`gittest`）**：
+  - `user/elf_dyn_tls.rs`（`1,238` 行，`elf_dyn_tls_selftest`）纯整数实现 Variant-II TLS（`PT_TLS`）布局与 TCB 分配、Full RELRO（`PT_GNU_RELRO`）、`DT_INIT_ARRAY`/`DT_FINI_ARRAY` 生命周期与 Lazy PLT 符号解析。
+  - `user/oss_vcs_git.c`（纯 ISO C99、零浮点）实现 SHA-256 对象库（`repositoryformatversion = 1`、`extensions.objectformat = sha256`、`zlib` stored block + Adler-32），支持 `init`/`hash-object`/`write-tree`/`commit-tree`/`log`/`diff`/`branch`/`checkout` 及默认 `--selftest`（输出 `WMOS_GIT_VCS_PASS commits=2 branches=2 diff=ok`）；经 baseline `x86-64-v1` `musl-gcc -static -no-pie` 交叉编译、ISA 检查、`strip` 并打入 `iso_root/bin/wmos_git.elf` 与 `wmos.img` `::/bin/wmos_git.elf`。
+  - **Ring-3 POSIX 目录系统调用补全（[kernel/src/arch/syscall.rs](../kernel/src/arch/syscall.rs)）**：针对 `oss_vcs_git.c` 依赖的 `mkdir`/`rmdir`/`opendir`/`readdir`/`closedir`，新增 `SYS_MKDIR`（`83`）、`SYS_RMDIR`（`84`）、`SYS_GETDENTS64`（`217`）、`SYS_MKDIRAT`（`258`）、`SYS_UNLINKAT` 的 `AT_REMOVEDIR`（`0x200`）分支、`O_DIRECTORY`（`0x10000`）以及 `OpenFileKind::Dir`（支持 `open`/`fstat`/`getdents64`/`read->EISDIR`/`poll`）与 `EEXIST`/`ENOTDIR`/`EISDIR`/`ENOTEMPTY`，复用 `kernel/src/fs/mod.rs` 的 `fs::mkdir`/`fs::rmdir`/`fs::is_dir`/`fs::list_dirs`/`fs::list`。
+- **硬件外设 v2 协议栈（[kernel/src/drivers/hw_peripherals_v2.rs](../kernel/src/drivers/hw_peripherals_v2.rs)、Shell 命令 `hwv2`）**：`2,459` 行，`hw_peripherals_v2_selftest` 零浮点覆盖 USB Audio Class 2.0（UAC2 描述符解析与 Q16.16 异步反馈）、PCIe SR-IOV、BLE GATT 服务端与 NVMe SMART 健康监测 HAL。
+- **`launchd` 服务守护与 64 位 eBPF 验证器/火焰图（[kernel/src/task/launchd.rs](../kernel/src/task/launchd.rs)、[kernel/src/arch/ebpf.rs](../kernel/src/arch/ebpf.rs)、Shell 命令 `launchd`/`ebpf`）**：
+  - `task/launchd.rs`（`960` 行，`launchd_selftest`）实现 `ServiceUnitSpec` 依赖 DAG 调度、socket 激活、看门狗与指数退避重启策略。
+  - `arch/ebpf.rs`（`965` 行，`ebpf_selftest`）实现 8 字节 Linux eBPF 指令静态验证器、11 寄存器（`R0..R10`）纯整数 VM 解释器与 Kprobe 栈火焰图采样器。
+- **合成器 v2 与 RFC 6143 VNC / RFB 3.8 服务端（[kernel/src/gfx/compositor_v2.rs](../kernel/src/gfx/compositor_v2.rs)、[kernel/src/net/vnc_rfb.rs](../kernel/src/net/vnc_rfb.rs)、Shell 命令 `compv2`/`vnc`）**：
+  - `gfx/compositor_v2.rs`（`1,262` 行，`compositor_v2_selftest`）实现纯整数 Display-P3 ↔ sRGB 广色域转换、LCD RGB 次像素 FIR 抗锯齿、三次 Bézier 2D 路径引擎与 BSP 平铺窗口管理器。
+  - `net/vnc_rfb.rs`（`1,369` 行，`vnc_rfb_selftest`）实现 `RFB 003.008` 握手、FIPS 46-3 DES-ECB 认证质询与 RRE/CopyRect 帧缓冲编码状态机。
+- **端侧纯整数多模态 AI 引擎（[kernel/src/user/ai_multimodal.rs](../kernel/src/user/ai_multimodal.rs)、Shell 命令 `multimodal`）**：`1,660` 行，`ai_multimodal_selftest` 零浮点集成 `VisionEncoderInt8`（`8×8` 空间 patch 特征）、本地 RAG top-k 检索与确定性 JSON 文法受限解码。
+- **企业灰度运维、合规证据包与超越 `v56` 物理边界（[tools/wmos_enterprise_ops.py](../tools/wmos_enterprise_ops.py)、[docs/BEYOND_V56_PHYSICAL_FRONTIER.md](BEYOND_V56_PHYSICAL_FRONTIER.md)）**：
+  - `tools/wmos_enterprise_ops.py` 实现确定性 `CANARY_1 -> EARLY_10 -> BROAD_50 -> GA_100` 分桶灰度编排（崩溃阈值自动回滚）与 Ed25519 + HMAC-SHA256 可复现 SOC2/ISO27001 合规证据包（`bundle-compliance` / `verify-bundle` / `--self-test` 断言 `WMOS_ENTERPRISE_OPS_SELFTEST_PASS`），已接入 `scripts/build-images.sh` 与 `.github/workflows/build.yml`（并上传 `dist/wmos-compliance-bundle.tar.gz`）。
+  - `docs/BEYOND_V56_PHYSICAL_FRONTIER.md` 明确记录 `v1 -> v56.0.0` 全栈软件成就以及软件仓库之外的 5 项非软件/外部物理世界门槛。
+- **启动自检、命令统计与串口契约**：`kernel/src/main.rs` 在 `h7_v55` 后断言并打印 `[wmos] h8_v56 selftest ok dyntls=ok hwv2=ok launchd=ok ebpf=ok compv2=ok vnc=ok multimodal=ok`；x86_64 Shell 命令增至 **`282` 条**（新增 `dyntls`、`hwv2`、`launchd`、`ebpf`、`compv2`、`vnc`、`multimodal`、`gittest` 及对应 `man` 条目），全栈版本升至 **`56.0.0` / `26M5600`**；`scripts/verify-qemu.sh` 在 UEFI Boot #1 增发全部 8 条命令并校验全部串口标记与 `WMOS_GIT_VCS_PASS commits=2 branches=2 diff=ok`。
 
 ---
 

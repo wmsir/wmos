@@ -1,5 +1,7 @@
 //! Priority-weighted preemptive & cooperative kernel task scheduler with hardware timer quanta and watchdog.
 
+pub mod launchd;
+
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;

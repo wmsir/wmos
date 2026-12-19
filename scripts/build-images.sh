@@ -269,6 +269,25 @@ LTP_STRESS_OUT="$(./dist/oss_ltp_stress.elf | tr '\n' ' ')"
 echo "Host smoke-check dist/oss_ltp_stress.elf: ${LTP_STRESS_OUT}"
 echo "${LTP_STRESS_OUT}" | grep -qF "WMOS_LTP_STRESS_PASS"
 
+# Cross-compile Git-compatible SHA-256 content-addressed VCS CLI (dist/wmos_git.elf)
+echo "Building Ring-3 Git-compatible SHA-256 VCS CLI -> dist/wmos_git.elf"
+"${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/oss_vcs_git.c -o dist/wmos_git.elf
+strip --strip-unneeded dist/wmos_git.elf || true
+BAD_GIT_INSNS="$(objdump -d --no-show-raw-insn dist/wmos_git.elf \
+    | awk -F'\t' 'NF>=2 { split($2, a, " "); print a[1] }' \
+    | grep -vE '^(verr|verw)$' \
+    | grep -E '^(v[a-z0-9]+|shrx|shlx|sarx|rorx|mulx|andn|bzhi|bextr|blsi|blsmsk|blsr|lzcnt|popcnt|movbe|pblend[a-z]+|round[sp][sd]|crc32|pcmp[ei]str[im]|pcmpgtq|pinsr[bdq]|pextr[bdq]|pmov[sz]x[a-z]+|pmulld|pmuldq|phadd[a-z]+|phsub[a-z]+|pshufb|palignr|pmaddubsw|pabs[bdw]|psign[bdw])$' \
+    | sort | uniq -c | head -n 20 || true)"
+if [[ -n "${BAD_GIT_INSNS}" ]]; then
+    echo "ERROR: dist/wmos_git.elf contains non-baseline x86-64-v1 instructions:" >&2
+    echo "${BAD_GIT_INSNS}" >&2
+    exit 1
+fi
+echo "ISA check passed: dist/wmos_git.elf is pure x86-64-v1 ($(du -h dist/wmos_git.elf | awk '{print $1}'))"
+GIT_VCS_OUT="$(./dist/wmos_git.elf | tr '\n' ' ')"
+echo "Host smoke-check dist/wmos_git.elf: ${GIT_VCS_OUT}"
+echo "${GIT_VCS_OUT}" | grep -qF "WMOS_GIT_VCS_PASS commits=2 branches=2 diff=ok"
+
 # Cross-compile real ISO/IEC 14496-10 H.264/AVC Baseline MP4/MOV decoder (h264bsd) -> dist/h264dec.elf
 if [[ ! -f "h264bsd/src/h264bsd_decoder.c" ]]; then
     rm -rf h264bsd
@@ -560,7 +579,7 @@ fi
 # and extract authoritative Mozilla NSS WebPKI Root CA index (/disk/certs/roots.idx + roots.pem)
 python3 - <<'PY'
 import base64, hashlib, os, re, struct
-meta = b"vendor=intel-iwlwifi-ref\nversion=55.0.0\narch=x86_64\n"
+meta = b"vendor=intel-iwlwifi-ref\nversion=56.0.0\narch=x86_64\n"
 payload = b"WMOS-80211-FW-REF-MICROCODE-TLV-V42" + bytes(range(64))
 digest = hashlib.sha256(payload).digest()
 blob = b"WMOSFW1\x00" + struct.pack("<II", len(meta), len(payload)) + digest + meta + payload
@@ -614,7 +633,7 @@ print(f"Extracted {len(seen)} authoritative WebPKI Root CAs -> dist/roots.idx & 
 
 # Generate extended Chinese Pinyin IME disk dictionary (/disk/ime/pinyin.dict)
 ime_dict = [
-    "# WMOS v55.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
+    "# WMOS v56.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
     "shangyong=商用,商业,使用\n",
     "weimeng=威梦,威梦系统\n",
     "neicheng=内核,内存\n",
@@ -699,6 +718,7 @@ cp dist/oss_unix_utils.elf iso_root/bin/oss_unix_utils.elf
 cp dist/lua.elf iso_root/bin/lua.elf
 cp dist/sqlite3_cert.elf iso_root/bin/sqlite3_cert.elf
 cp dist/oss_ltp_stress.elf iso_root/bin/oss_ltp_stress.elf
+cp dist/wmos_git.elf iso_root/bin/wmos_git.elf
 cp user/oss_lua_test.lua iso_root/apps/oss_lua_test.lua
 cp dist/libwmos_math.so iso_root/lib/libwmos_math.so
 cp dist/system.ttf iso_root/fonts/system.ttf
@@ -757,6 +777,7 @@ mcopy -i dist/wmos.img@@2M dist/oss_unix_utils.elf ::/bin/oss_unix_utils.elf
 mcopy -i dist/wmos.img@@2M dist/lua.elf ::/bin/lua.elf
 mcopy -i dist/wmos.img@@2M dist/sqlite3_cert.elf ::/bin/sqlite3_cert.elf
 mcopy -i dist/wmos.img@@2M dist/oss_ltp_stress.elf ::/bin/oss_ltp_stress.elf
+mcopy -i dist/wmos.img@@2M dist/wmos_git.elf ::/bin/wmos_git.elf
 mcopy -i dist/wmos.img@@2M user/oss_lua_test.lua ::/apps/oss_lua_test.lua
 mcopy -i dist/wmos.img@@2M dist/libwmos_math.so ::/lib/libwmos_math.so
 mcopy -i dist/wmos.img@@2M dist/system.ttf ::/fonts/system.ttf
@@ -806,6 +827,11 @@ tar -czf dist/wmos-pc-installer-kit.tar.gz \
     tools/wmos_superdevice.py \
     tools/wmos_cloud_sync.py \
     docs/PC_INSTALL_GUIDE.md
+
+# Verify enterprise canary & compliance bundler tooling
+ENT_OPS_OUT="$(python3 tools/wmos_enterprise_ops.py --self-test | tr '\n' ' ')"
+echo "Enterprise Ops self-test: ${ENT_OPS_OUT}"
+echo "${ENT_OPS_OUT}" | grep -qF "WMOS_ENTERPRISE_OPS_SELFTEST_PASS"
 
 # Compute checksums
 (

@@ -1,6 +1,8 @@
+pub mod ai_multimodal;
 pub mod cc;
 pub mod compat_win;
 pub mod elf;
+pub mod elf_dyn_tls;
 pub mod futex;
 pub mod fuzz;
 pub mod js;

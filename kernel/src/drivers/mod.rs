@@ -11,6 +11,7 @@ pub mod edid;
 pub mod fde;
 pub mod gpu;
 pub mod gpu_3d;
+pub mod hw_peripherals_v2;
 pub mod i2c_hid;
 pub mod irq_hotpath;
 pub mod keyboard;

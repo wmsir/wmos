@@ -7,6 +7,7 @@ pub mod chat;
 pub mod clipboard;
 pub mod codec;
 pub mod color;
+pub mod compositor_v2;
 pub mod desktop;
 pub mod desktop_hotpath;
 pub mod fb;
