@@ -33,7 +33,8 @@
   - **6 阶段 QEMU CI 实测（`verify-qemu.sh`）**：新增 `/gzip.html`（真 `gzip.compress` + `Transfer-Encoding: chunked`）、`/login` + `/profile`（Cookie 鉴权与 `mtools` 回读 `::/cookies.cfg`）、`/api/hello` + `/fetch.html`（QuickJS `fetch()`）、`ime test woshizhongguoren`（断言 `top=我是中国人`）及 `audio mixtest`。
 - **验证结果**：
   - 本地 `tools/gen_cjk_font.ps1`（`3,785` 字模）+ `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings（`ELF_BYTES=2784040`）；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、`PY_AST=OK`（`VERIFY_PY_BLOCKS_OK=8`）。
-  - GitHub Actions `main` 分支 6 阶段 CI：待推送验证。
+  - GitHub Actions `main` 分支 6 阶段 CI：[Run #50445421072](https://github.com/wmsir/wmos/actions/runs/50445421072) 首次推送全绿通过（实测 `ime test woshizhongguoren` 输出 `top=我是中国人`、`/gzip.html` RFC 1952 GZIP+Chunked 解码、`/login` -> `/profile` Cookie 鉴权与 `mtools` 回读 `::/cookies.cfg`、`/fetch.html` QuickJS 实时 `fetch('/api/hello')`、`audio mixtest` 4 通道饱和混音器及全 6 阶段 UEFI/BIOS/VirtIO/Portrait/NVMe 校验）。
+  - 独立只读视觉 QA 终审 4 张 UEFI 实机截图（`boot-preview-v33.png`、`ipados-preview-v33.png`、`ios-preview-v33.png`、`kiosk-preview-v33.png`）：全部零缺字、零错位、零旧版本残留，签发 `VERDICT: SHIP`。
 
 ---
 
