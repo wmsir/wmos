@@ -36,7 +36,8 @@
   - **6 阶段 CI 实测（`verify-qemu.sh`）**：将 `usb-test.img` 格式化为真实 36 MiB FAT32 优盘并预置 `USB_HELLO.TXT`，在 QEMU 中验证 xHCI 优盘读/写并经宿主机 `mtools` 回读校验 `::/from_wmos.txt`；实测 `/app.html` 远程 `/logo.png` 加载、QuickJS DOM 按钮点击、HTTP `POST /submit`、`/sample.txt` 下载、`/disk/reminders.cfg` 持久化与 ACPI FADT。
 - **验证结果**：
   - 本地 `tools/gen_cjk_font.ps1`（`1,268` 字模）+ `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`SH_CR_TOTAL=0`。
-  - GitHub Actions `main` 分支 6 阶段 CI：[Run #50426932008](https://github.com/wmsir/wmos/actions/runs/50426932008) 全绿；视觉审查检出 MP3 专辑名残留 `WMOS v29 Originals` 后已同步修正 `scripts/build-images.sh` 与 `desktop.rs` 为 `v30` 并重新触发 CI 终审。
+  - GitHub Actions `main` 分支 6 阶段 CI：[Run #50428416442](https://github.com/wmsir/wmos/actions/runs/50428416442) 全绿通过（实测 xHCI USB 3.0 36 MiB 优盘读写 + `mtools` 回读 `::/from_wmos.txt`、Chrome v2 远程 `/logo.png` + QuickJS DOM 点击 + HTTP `POST /submit` + `/sample.txt` 下载、ACPI FADT、`/disk/reminders.cfg` 冷重启持久化与 Android Launcher APK）。
+  - 独立只读视觉 QA 终审 4 张 UEFI 实机截图（`boot-preview-v30.png`、`ipados-preview-v30.png`、`ios-preview-v30.png`、`kiosk-preview-v30.png`）：全部零缺字、零错位、零旧版本残留，签发 `VERDICT: SHIP`。
 
 ---
 
