@@ -35,7 +35,8 @@
   - **纯 Rust WebAssembly 1.0 MVP 解释器 + Chrome `<canvas>` 2D + 安卓双架构 APK（`wasm.rs`、`browser.rs`、`MainActivity.java`）**：支持解码运行标准 `.wasm` 模块（预置 `/home/wmos/Code/fib.wasm`）与网页 `<canvas>` 2D 光栅化；安卓启动器新增 `x86_64` 与原生 `ARM64` 架构切换。
   - **7 阶段双架构 QEMU CI 实测（`verify-qemu.sh`）**：实测 Wi-Fi WPA2 自检与配置、蓝牙 HCI/BLE 自检、`keychain set/get`（断言 `::/keychain.enc` 仅存密文）、`privacy revoke/check/grant`（断言 `::/tcc.cfg`）、`wasm run /home/wmos/Code/fib.wasm fib 12`（`res=144`）、Chrome `/canvas.html`（`ops=2`）、零知识云同步全闭环（推送→本地删文件→拉取还原且服务端零明文泄漏），以及全部 7 阶段 `x86_64` + `aarch64` 校验。
 - **验证结果**：
-  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；静态卫生检查 `SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、Python AST 全通过（含 `tools/wmos_cloud_sync.py` 与 `verify-qemu.sh` 内嵌测试脚本）；待 GitHub Actions 7 阶段双架构 CI 与 4 屏视觉审计验收。
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；静态卫生检查 `SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、Python AST 全通过（含 `tools/wmos_cloud_sync.py` 与 `verify-qemu.sh` 内嵌脚本）。
+  - GitHub Actions 7 阶段双架构 CI（[Run #50455141891](https://github.com/wmsir/wmos/actions/runs/50455141891)）：**全绿通过（`12m3s`）**——实测 `wifi wpa2 selftest ok pmk=f42c6fc52df0ebef`、`bt hci ok`、`keychain set/get`（`::/keychain.enc` 仅存密文）、`privacy revoke/check/grant`（`::/tcc.cfg`）、`wasm run fib 12 -> 144`、`chrome canvas ok w=200 h=100 ops=2`、`cloud push/pull` 零明文云同步闭环、签名版双架构 `WMOS-Launcher.apk v36.0.0` 及 Stage 7 `qemu-system-aarch64` 原生 ARM64 微内核全流程；独立 4 屏视觉审计签发 **`VERDICT: SHIP`**。
 
 ---
 
