@@ -31,7 +31,8 @@
   - **原生 ELF64 动态链接器与 `.so` 加载（`elf.rs`、`libwmos_math.so`、`dyn_demo.elf`）**：支持 `ET_DYN` PIE + `PT_DYNAMIC` + `DT_NEEDED` + `DT_HASH`/`DT_GNU_HASH` + `R_X86_64_RELATIVE`/`GLOB_DAT`/`JUMP_SLOT`/`64`/`COPY` 动态重定位；新增 `ldd` 与 `dyntest`。
   - **真 `#PF` 按需分页、文件 `mmap(fd)` 与 `NX`/`SMEP`/`W^X`/`ASLR`（`cpu.rs`、`vmm.rs`、`syscall.rs`、`vm_test.elf`）**：BSP 与全 AP 核启用 `EFER.NXE` 与 `CR4.SMEP`（CPUID 探测），Ring-3 全量执行 W^X + CSPRNG ASLR；`SYS_MMAP` 支持文件映射与 16 KiB+ 懒分配 VMA（CPU Vector 14 `#PF` 按需补页）；新增 `vmtest`。
 - **验证结果**：
-  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；静态卫生检查 `SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、Python AST 全通过；待 GitHub Actions 7 阶段双架构 CI 与 4 屏视觉审计验收。
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；静态卫生检查 `SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、Python AST 全通过。
+  - GitHub Actions 7 阶段双架构 CI（[Run #50461193332](https://github.com/wmsir/wmos/actions/runs/50461193332)）：**首跑全绿通过（`11m53s`）**——实测 `cpu harden nx=true wx=true aslr=true`、`ld.so loaded libwmos_math.so` + `DYN_SO_PASS lib=libwmos_math.so.1 add=42 mul=144 fib10=55`、`vmtest ok exit=0 demand_faults=4 file_mmaps=1`、`r3 preempt batch ok tasks=2 preemptions=8 quantum_ms=20`（双 SSE2 进程 `A`/`B` 真实交错硬抢占且 `sse=27.50 ok=1`）；独立 4 屏视觉审计签发 **`VERDICT: SHIP`**。
 
 ---
 
