@@ -206,6 +206,148 @@ pub fn list() -> Vec<ProcInfo> {
     g.table_mut().clone()
 }
 
+struct BgJob {
+    pid: u32,
+    ppid: u32,
+    path: String,
+    args: Vec<String>,
+    policy: SandboxPolicy,
+}
+
+struct BgLock {
+    locked: AtomicBool,
+    queue: UnsafeCell<Option<Vec<BgJob>>>,
+}
+
+unsafe impl Sync for BgLock {}
+
+static BG_JOBS: BgLock = BgLock {
+    locked: AtomicBool::new(false),
+    queue: UnsafeCell::new(None),
+};
+
+struct BgGuard<'a> {
+    lock: &'a BgLock,
+    saved_if: bool,
+}
+
+impl<'a> BgGuard<'a> {
+    fn acquire(lock: &'a BgLock) -> Self {
+        let rflags: u64;
+        unsafe {
+            asm!("pushfq", "pop {}", out(reg) rflags, options(nomem, preserves_flags));
+        }
+        let saved_if = (rflags & 0x200) != 0;
+        cpu::cli();
+        while lock
+            .locked
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        Self { lock, saved_if }
+    }
+
+    fn queue_mut(&mut self) -> &mut Vec<BgJob> {
+        let slot = unsafe { &mut *self.lock.queue.get() };
+        slot.get_or_insert_with(Vec::new)
+    }
+}
+
+impl Drop for BgGuard<'_> {
+    fn drop(&mut self) {
+        self.lock.locked.store(false, Ordering::Release);
+        if self.saved_if {
+            cpu::sti();
+        }
+    }
+}
+
+/// Queues a Ring-3 ELF binary for asynchronous background execution and returns its PID immediately.
+pub fn spawn_bg(
+    ppid: u32,
+    path: &str,
+    args: &[&str],
+    policy: SandboxPolicy,
+) -> Result<u32, &'static str> {
+    let norm = path.trim_start_matches('/');
+    let exists = fs::read(norm).is_some()
+        || norm
+            .strip_prefix("bin/")
+            .and_then(|rest| fs::read(&alloc::format!("disk/bin/{}", rest)))
+            .is_some();
+    if !exists {
+        return Err("ELF binary not found");
+    }
+    let pid = register_start(ppid, path);
+    let mut owned_args: Vec<String> = Vec::with_capacity(args.len().max(1));
+    if args.is_empty() {
+        owned_args.push(String::from(path));
+    } else {
+        for &a in args {
+            owned_args.push(String::from(a));
+        }
+    }
+    {
+        let mut g = BgGuard::acquire(&BG_JOBS);
+        g.queue_mut().push(BgJob {
+            pid,
+            ppid,
+            path: String::from(path),
+            args: owned_args,
+            policy,
+        });
+    }
+    crate::serial_println!("[wmos] proc bg start pid={} prog={}", pid, path);
+    Ok(pid)
+}
+
+/// Returns the number of queued background Ring-3 jobs awaiting execution.
+pub fn bg_pending_count() -> usize {
+    let mut g = BgGuard::acquire(&BG_JOBS);
+    g.queue_mut().len()
+}
+
+/// Polls and runs one queued asynchronous background Ring-3 process per desktop tick.
+pub fn poll_bg_jobs() -> Option<(u32, i64)> {
+    let job = {
+        let mut g = BgGuard::acquire(&BG_JOBS);
+        let q = g.queue_mut();
+        if q.is_empty() {
+            return None;
+        }
+        q.remove(0)
+    };
+    let norm = job.path.trim_start_matches('/');
+    let Some(bytes) = fs::read(norm).or_else(|| {
+        norm.strip_prefix("bin/")
+            .and_then(|rest| fs::read(&alloc::format!("disk/bin/{}", rest)))
+    }) else {
+        mark_exit(job.pid, -1, "ELF binary not found");
+        crate::serial_println!("[wmos] proc bg done pid={} exit=-1", job.pid);
+        return Some((job.pid, -1));
+    };
+    let arg_refs: Vec<&str> = job.args.iter().map(|s| s.as_str()).collect();
+    match elf::run_elf_for_pid(job.pid, job.ppid, &bytes, &arg_refs, &[], job.policy, true) {
+        Ok(out) => {
+            mark_exit(job.pid, out.exit_code, &out.stdout);
+            crate::serial_println!(
+                "[wmos] proc bg done pid={} exit={} bytes={}",
+                job.pid,
+                out.exit_code,
+                out.stdout.len()
+            );
+            Some((job.pid, out.exit_code))
+        }
+        Err(e) => {
+            mark_exit(job.pid, -1, e);
+            crate::serial_println!("[wmos] proc bg done pid={} exit=-1", job.pid);
+            Some((job.pid, -1))
+        }
+    }
+}
+
 /// Resolves an ELF binary path from VFS (`/disk/...` or RAMFS) and executes it as a tracked child PID.
 pub fn spawn_path_sync(
     ppid: u32,

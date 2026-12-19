@@ -594,6 +594,14 @@ impl DesktopState {
             }
             return;
         }
+        if self.ui_plugin != UiPluginId::Terminal
+            && !self.has_glass_overlay()
+            && crate::gfx::winsrv::has_windows()
+            && crate::gfx::winsrv::handle_key(ev)
+        {
+            self.redraw_full_with_cursor();
+            return;
+        }
         if ev == KeyEvent::F1 {
             self.spotlight_open = !self.spotlight_open;
             if self.spotlight_open {
@@ -1759,7 +1767,9 @@ impl DesktopState {
                                 need_full_redraw = true;
                             }
                         } else if self.ui_plugin != UiPluginId::Terminal {
-                            if let Some(idx) = self.topmost_open_hit(mx, my) {
+                            if crate::gfx::winsrv::handle_mouse_down(mx, my) {
+                                need_full_redraw = true;
+                            } else if let Some(idx) = self.topmost_open_hit(mx, my) {
                                 if self.wins[idx].title_bar_hit_test(mx, my) {
                                     match self.wins[idx].button_hit_test(mx, my) {
                                         Some(WindowButton::Close) => {
@@ -2149,6 +2159,7 @@ impl DesktopState {
         } else if !left {
             self.drag = None;
             self.resize = None;
+            crate::gfx::winsrv::handle_mouse_up();
             if let Some(idrag) = self.icon_drag.take() {
                 if self.ui_plugin != UiPluginId::Terminal {
                     let work = plugin::get_plugin(self.ui_plugin).work_area(w, h);
@@ -2215,6 +2226,14 @@ impl DesktopState {
         }
 
         if left {
+            if crate::gfx::winsrv::handle_mouse_move(mx, my, w, h) {
+                self.cursor.restore(&mut self.fb);
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.last_mouse_pos = (mx, my);
+                self.fb.present_all();
+                return;
+            }
             if let Some(rs) = self.resize {
                 let (wx, wy, ww, wh) = plugin::get_plugin(self.ui_plugin).work_area(w, h);
                 let win_x = self.wins[rs.win_idx].x;
@@ -2394,6 +2413,12 @@ impl DesktopState {
 
         let overlay_active = self.has_glass_overlay();
         net_chat::tick_keepalive(ticks);
+        if crate::user::proc::poll_bg_jobs().is_some() || crate::gfx::winsrv::take_dirty() {
+            self.redraw_scene_to_backbuffer();
+            self.cursor.save_and_draw(&mut self.fb, mx, my);
+            self.fb.present_all();
+            return;
+        }
         if let Some(ev) = superdev::take_event() {
             match ev {
                 SuperEvent::ClipboardSync { from, text } => {
@@ -2937,6 +2962,7 @@ impl DesktopState {
                     self.render_window_body(idx);
                 }
             }
+            crate::gfx::winsrv::render_all(&mut self.fb, pal, macos_style);
         }
 
         {
@@ -3110,7 +3136,7 @@ impl DesktopState {
 
         // Top Sequoia / iOS 18 lock screen date & large RTC clock
         let mut date_buf = StackBuf::<40>::new();
-        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v33.0.0", dt.year, dt.month, dt.day);
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v34.0.0", dt.year, dt.month, dt.day);
         self.fb.draw_str_centered_shadowed(
             0,
             h / 7,
@@ -4773,7 +4799,7 @@ impl DesktopState {
                     1 => {
                         let clip = clipboard::get();
                         let txt = if clip.is_empty() {
-                            String::from("WMOS v33 Universal Clipboard")
+                            String::from("WMOS v34 Universal Clipboard")
                         } else {
                             clip
                         };
@@ -6007,7 +6033,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v33.0.0 (Video Stream + C99 Make + WebPKI + Super Device)",
+        "OS      : wmos v34.0.0 (Video Stream + C99 Make + WebPKI + Super Device)",
         pal.text_primary,
     );
     y += line_step;

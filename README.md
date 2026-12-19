@@ -1,6 +1,6 @@
-# WMOS (`v33.0.0`) — Apple Unified Commercial OS (GB2312 CJK IME + Browser v3 + TCP Window + 4-Ch Audio Mixer)
+# WMOS (`v34.0.0`) — Apple Unified Commercial OS (Ring-3 WindowServer GUI SDK + POSIX AF_UNIX/epoll/clone/futex + Async Procs)
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 多核微内核**苹果全形态融合商用操作系统**（支持 **GB2312 一级 `3,785` 字全量中文点阵字库 + 多音节连续整句拼音输入法、Chrome v3（持久化 Cookie Jar + RFC 1952 GZIP/Chunked + 3xx 重定向 + QuickJS `fetch()` 网络桥接 + CSS 盒模型）、TCP 4 段滑动窗口与 RTO 重传、4 通道软件混音器、双缓冲视频流预取、长视频分块流式播控、多文件 C99 `make` 构建、全算法 WebPKI TLS 1.3 与物理 Windows PC 裸机实机安装**），提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`3,785` 字中文点阵字库与 `164` 条 Shell 命令。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 多核微内核**苹果全形态融合商用操作系统**（支持 **原生 Ring-3 WindowServer 图形窗口合成 IPC（`<wmos_gui.h>` C99 GUI App SDK）、完整 POSIX `AF_UNIX`/`poll`/`epoll`/`clone` 共享内存线程/`futex` 与异步后台 Ring-3 进程（`spawn &`）、GB2312 一级 `3,785` 字全中文点阵字库 + 连续整句拼音 IME、Chrome v3（持久化 Cookie Jar + RFC 1952 GZIP/Chunked + QuickJS `fetch()`）、TCP 4 段滑动窗口、4 通道软件混音、全算法 WebPKI TLS 1.3 与物理 Windows PC 裸机实机安装**），提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`3,785` 字中文点阵字库与 `166` 条 Shell 命令。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -22,9 +22,12 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v33.0.0`）
+## 核心特性（`v34.0.0`）
 
-- **Phase A 商用日用核心打磨：GB2312 全字库、连续整句拼音、Chrome v3、TCP 滑动窗口、4 通道混音与视频流预取（`v33.0.0` 新增）**：
+- **Phase B 多任务应用生态基建：Ring-3 WindowServer 图形合成 IPC、C99 GUI SDK 与 POSIX `AF_UNIX`/`epoll`/`clone`/`futex`（`v34.0.0` 新增）**：
+  - **原生 Ring-3 WindowServer 窗口合成器与 C99 GUI App SDK（`gfx/winsrv.rs`、`arch/syscall.rs`、`user/sdk/include/wmos_gui.h`、`winsrv` CLI）**：新增 `SYS_WMOS_WIN_OPEN/PRESENT/POLL/CLOSE (510..=513)`，允许第三方 Ring-3 C99 应用创建带 macOS Sequoia 交通灯标题栏与实时键鼠事件分发的独立原生图形窗口；预置 `/home/wmos/Code/gui_demo.c` 支持本机 TinyCC 编译即开窗运行。
+  - **完整 POSIX IPC、事件循环、共享内存线程与异步后台进程（`arch/syscall.rs`、`user/proc.rs`、`user/ipc_test.c`、`ipctest`）**：实现 `AF_UNIX` 命名套接字与 `socketpair`、`poll`/`ppoll`、`epoll_create1`/`epoll_ctl`/`epoll_wait`/`epoll_pwait`、`futex` 与共享 `CR3` `SYS_clone` 真实 Ring-3 线程；`spawn <elf> &` 支持非阻塞异步后台执行并可通过 `jobs`/`wait` 观测与回收。
+- **Phase A 商用日用核心打磨：GB2312 全字库、连续整句拼音、Chrome v3、TCP 滑动窗口、4 通道混音与视频流预取（`v33.0.0`）**：
   - **GB2312 一级 `3,785` 字中文全字库 + 多音节连续整句拼音 IME（`tools/gen_cjk_font.ps1`、`gfx/font_cjk.rs`、`gfx/ime.rs`）**：自动光栅化全部 GB2312 一级常用汉字与 UI 符号；`PinyinIme` 词库扩至 140 组高频词并新增动态规划连续整句切分（如 `woshizhongguoren -> 我是中国人`）与自学习词频排序。
   - **Chrome v3 浏览器引擎（`net/cookie.rs`、`gfx/png.rs`、`net/{tcp,tls}.rs`、`gfx/browser.rs`）**：原生持久化 Cookie Jar（`/disk/cookies.cfg`，`chrome cookies [clear]`）、RFC 1952 GZIP + `Transfer-Encoding: chunked` 实时解压、`301/302/303/307/308` 自动重定向、CSS `border` 盒模型卡片以及 QuickJS `fetch(url)` 实时双通道 HTTP/HTTPS 网络桥接。
   - **TCP 4 段滑动窗口 + RTO 重传、4 通道 16-bit 饱和混音器与双缓冲视频流预取（`net/tcp.rs`、`drivers/audio.rs`、`gfx/player.rs`）**：TCP 发送支持 4 段流水线与 60-tick RTO 自动重传；音频驱动新增 4 通道 48 kHz 饱和混音（`audio mixtest`）；长视频流播放器新增中点预解码双缓冲零等待无缝切窗。

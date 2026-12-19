@@ -23,5 +23,6 @@ pub mod shortcuts;
 pub mod ui;
 pub mod vkb;
 pub mod wallpaper;
+pub mod winsrv;
 
 pub use desktop::DesktopState;

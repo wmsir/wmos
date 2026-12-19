@@ -38,14 +38,15 @@ const MAX_INPUT_LEN: usize = 256;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 164] = [
+const COMMANDS: [&str; 166] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "calendar", "remind", "timer", "acpi",
     "usb", "space", "backup", "sleep", "true", "false", "seq", "expr",
     "pwd", "cd", "ls", "ll", "mkdir", "rmdir", "cp", "mv", "rm", "touch", "cat", "write", "append",
     "head", "tail", "wc", "grep", "find", "diff", "sort", "uniq", "tee", "hexdump", "xxd", "tree",
     "stat", "sha256", "df", "env", "export", "unset", "alias", "unalias", "history", "pbcopy",
-    "pbpaste", "open", "exec", "spawn", "jobs", "wait", "kill", "proctest", "lspci", "lsusb",
+    "pbpaste", "open", "exec", "spawn", "jobs", "wait", "kill", "proctest", "ipctest", "winsrv",
+    "lspci", "lsusb",
     "audio", "play", "media", "mediainfo", "codec", "mp3", "music", "cc", "gcc", "tcc", "make",
     "run", "lscpu", "smp", "sched", "ps", "top", "wdt", "disks", "lsblk", "blktest", "hwcheck",
     "install", "ifconfig", "ip", "ping", "telnet", "nslookup", "dns", "udp", "dhcp", "ipset",
@@ -168,7 +169,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v33.0.0 Apple Unified Commercial OS: Video Stream + C99 Make + WebPKI + Super Device)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v34.0.0 Apple Unified Commercial OS: Video Stream + C99 Make + WebPKI + Super Device)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1532,13 +1533,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 33.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 34.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("33.0.0"), color::TERM_GREEN));
+                    out.push((String::from("34.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1549,8 +1550,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 33.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M3300"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 34.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M3400"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1665,6 +1666,8 @@ impl TerminalState {
                     "wait" => "wait <pid> - reap a completed Ring-3 process and show its exit status/stdout",
                     "kill" => "kill <pid> [sig] - signal/mark a tracked Ring-3 process terminated",
                     "proctest" => "proctest - run /disk/bin/proc_test.elf verifying POSIX pipe, dup, child spawn & wait4",
+                    "ipctest" => "ipctest - run /disk/bin/ipc_test.elf verifying AF_UNIX sockets, poll, epoll, clone threads & futex",
+                    "winsrv" => "winsrv [list|close <id>|clear] - inspect or close native Ring-3 WindowServer GUI client windows",
                     "lsusb" => "lsusb - inspect PCIe USB 3.0 xHCI host controller, USB devices & live HID input stats",
                     "hwcheck" => "hwcheck - audit bare-metal PC hardware readiness (CPU/RAM/GOP/Disks/USB HID/NIC/Wi-Fi/Audio)",
                     "install" => "install [list | <nvme|ahci|virtio-blk> --yes] - format GPT+FAT32 ESP & install bootable WMOS to disk",
@@ -1688,7 +1691,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v33.0.0 x86_64 (Video Stream + C99 Make + WebPKI + Super Device)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v34.0.0 x86_64 (Video Stream + C99 Make + WebPKI + Super Device)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -2159,7 +2162,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v33.0.0 | Arch: x86_64 SMP (Chunked Video Stream + Multi-File C99 Make + WebPKI RSA/P-256 + Apple Unified)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v34.0.0 | Arch: x86_64 SMP (Chunked Video Stream + Multi-File C99 Make + WebPKI RSA/P-256 + Apple Unified)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2301,7 +2304,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v33.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v34.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2365,7 +2368,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v33.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v34.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -2552,10 +2555,27 @@ impl TerminalState {
             }
             "spawn" => {
                 let Some(path) = args.first() else {
-                    out.push((String::from("Usage: spawn <elf_path> [args...]"), color::TERM_AMBER));
+                    out.push((String::from("Usage: spawn <elf_path> [args...] [&]"), color::TERM_AMBER));
                     return (out, false, ShellAction::None);
                 };
-                let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+                let bg_mode = args.last().map(|s| s.as_str()) == Some("&");
+                let end_idx = if bg_mode { args.len().saturating_sub(1) } else { args.len() };
+                let arg_refs: Vec<&str> = args[..end_idx].iter().map(|s| s.as_str()).collect();
+                if bg_mode {
+                    match proc::spawn_bg(1, path, &arg_refs, SandboxPolicy::default_unrestricted()) {
+                        Ok(pid) => {
+                            out.push((
+                                format!("[BG PID {}] queued asynchronously: {} (use 'jobs' / 'wait {}')", pid, path, pid),
+                                color::TERM_GREEN,
+                            ));
+                        }
+                        Err(e) => {
+                            out.push((format!("spawn &: {}: {}", path, e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                    return (out, true, ShellAction::None);
+                }
                 match proc::spawn_path_sync(
                     1,
                     path,
@@ -2582,11 +2602,13 @@ impl TerminalState {
             }
             "jobs" => {
                 let procs = proc::list();
+                let bg_q = proc::bg_pending_count();
                 let smp_s = smp::summary();
                 out.push((
                     format!(
-                        "POSIX User Processes: {} | SMP Runqueue Jobs: {} (steals={})",
+                        "POSIX User Processes: {} (bg_queued={}) | SMP Runqueue Jobs: {} (steals={})",
                         procs.len(),
+                        bg_q,
                         smp_s.total_jobs,
                         smp_s.total_steals
                     ),
@@ -2693,6 +2715,75 @@ impl TerminalState {
                         out.push((format!("proctest: {} ({})", path, e), color::DOT_RED));
                         crate::serial_println!("[wmos] proctest fail err={}", e);
                         return (out, false, ShellAction::None);
+                    }
+                }
+            }
+            "ipctest" => {
+                let path = "/disk/bin/ipc_test.elf";
+                match proc::spawn_path_sync(
+                    1,
+                    path,
+                    &[path],
+                    &[],
+                    SandboxPolicy::default_unrestricted(),
+                    true,
+                ) {
+                    Ok((pid, code, stdout)) => {
+                        for line in stdout.lines().take(24) {
+                            out.push((String::from(line), color::TEXT_PRIMARY));
+                        }
+                        if code == 0 && stdout.contains("IPC_TEST_PASS") {
+                            out.push((
+                                format!("POSIX AF_UNIX + poll + epoll + clone + futex PASS (pid={}, exit=0)", pid),
+                                color::TERM_GREEN,
+                            ));
+                            crate::serial_println!("[wmos] ipctest ok pid={} exit=0", pid);
+                        } else {
+                            out.push((format!("ipctest failed (pid={}, exit={})", pid, code), color::DOT_RED));
+                            crate::serial_println!("[wmos] ipctest fail pid={} exit={}", pid, code);
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                    Err(e) => {
+                        out.push((format!("ipctest: {} ({})", path, e), color::DOT_RED));
+                        crate::serial_println!("[wmos] ipctest fail err={}", e);
+                        return (out, false, ShellAction::None);
+                    }
+                }
+            }
+            "winsrv" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("list");
+                match sub {
+                    "close" => {
+                        let Some(id) = args.get(1).and_then(|s| s.parse::<u32>().ok()) else {
+                            out.push((String::from("Usage: winsrv close <id>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        if crate::gfx::winsrv::close_window(id) {
+                            out.push((format!("Closed WindowServer client window #{}", id), color::TERM_GREEN));
+                        } else {
+                            out.push((format!("winsrv: window #{} not found", id), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                    "clear" => {
+                        let n = crate::gfx::winsrv::close_all();
+                        out.push((format!("Closed {} Ring-3 client window(s)", n), color::TERM_AMBER));
+                    }
+                    _ => {
+                        let wins = crate::gfx::winsrv::list_windows();
+                        crate::serial_println!("[wmos] winsrv list count={}", wins.len());
+                        if wins.is_empty() {
+                            out.push((String::from("WindowServer: 0 active Ring-3 GUI windows (try 'cc /home/wmos/Code/gui_demo.c -o /disk/bin/gui_demo.elf && gui_demo')"), color::TERM_CYAN));
+                        } else {
+                            out.push((format!("WindowServer Active Ring-3 GUI Windows ({}):", wins.len()), color::TERM_GREEN));
+                            for w in &wins {
+                                out.push((
+                                    format!("  #{} | pid={} | {}x{} @ ({},{}) | frames={} | {}", w.id, w.owner_pid, w.w, w.h, w.x, w.y, w.frames_presented, w.title),
+                                    color::TEXT_PRIMARY,
+                                ));
+                            }
+                        }
                     }
                 }
             }
@@ -5470,7 +5561,7 @@ impl TerminalState {
                             .unwrap_or_else(|| String::from(default_dst));
                         let host = self.env.get("HOST").map(|s| s.as_str()).unwrap_or("wmos-mac");
                         let mut body = format!(
-                            "# WMOS v33.0.0 System Backup\nVERSION=33.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
+                            "# WMOS v34.0.0 System Backup\nVERSION=34.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
                             host,
                             i18n::current().code(),
                             self.active_theme.name()
@@ -6499,7 +6590,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v33.0.0 - Apple Unified Commercial OS (Video Stream + C99 Make + WebPKI + Super Device)"), color::TERM_CYAN));
+                out.push((String::from("wmos v34.0.0 - Apple Unified Commercial OS (Video Stream + C99 Make + WebPKI + Super Device)"), color::TERM_CYAN));
                 out.push((String::from("Continuous Video Streaming | Multi-File C99 Make | RSA/P-256 TLS 1.3 | Mission Control | Android Super Device APK"), color::TEXT_MUTED));
             }
             "reboot" => {

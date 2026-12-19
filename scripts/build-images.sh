@@ -100,6 +100,22 @@ if [[ -n "${BAD_PROC_INSNS}" ]]; then
 fi
 echo "ISA check passed: dist/proc_test.elf is pure x86-64-v1 (SSE2-only)"
 
+# Compile Ring-3 POSIX AF_UNIX / poll / epoll / clone / futex IPC test binary (dist/ipc_test.elf)
+echo "Building Ring-3 POSIX IPC/epoll/clone/futex test binary -> dist/ipc_test.elf"
+"${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/ipc_test.c -o dist/ipc_test.elf
+strip --strip-unneeded dist/ipc_test.elf || true
+BAD_IPC_INSNS="$(objdump -d --no-show-raw-insn dist/ipc_test.elf \
+    | awk -F'\t' 'NF>=2 { split($2, a, " "); print a[1] }' \
+    | grep -vE '^(verr|verw)$' \
+    | grep -E '^(v[a-z0-9]+|shrx|shlx|sarx|rorx|mulx|andn|bzhi|bextr|blsi|blsmsk|blsr|lzcnt|popcnt|movbe|pblend[a-z]+|round[sp][sd]|crc32|pcmp[ei]str[im]|pcmpgtq|pinsr[bdq]|pextr[bdq]|pmov[sz]x[a-z]+|pmulld|pmuldq|phadd[a-z]+|phsub[a-z]+|pshufb|palignr|pmaddubsw|pabs[bdw]|psign[bdw])$' \
+    | sort | uniq -c | head -n 20 || true)"
+if [[ -n "${BAD_IPC_INSNS}" ]]; then
+    echo "ERROR: dist/ipc_test.elf contains non-baseline x86-64-v1 instructions:" >&2
+    echo "${BAD_IPC_INSNS}" >&2
+    exit 1
+fi
+echo "ISA check passed: dist/ipc_test.elf is pure x86-64-v1 (SSE2-only)"
+
 # Cross-compile real ISO/IEC 14496-10 H.264/AVC Baseline MP4/MOV decoder (h264bsd) -> dist/h264dec.elf
 if [[ ! -f "h264bsd/src/h264bsd_decoder.c" ]]; then
     rm -rf h264bsd
@@ -321,14 +337,14 @@ if command -v ffmpeg >/dev/null 2>&1; then
         -f lavfi -i "aevalsrc=0.32*sin(2*PI*261.63*t)+0.24*sin(2*PI*329.63*t)+0.20*sin(2*PI*392.00*t)+0.14*sin(2*PI*523.25*t):s=44100:d=2.2" \
         -i dist/media/_cover.jpg \
         -map 0:a -map 1:v -ac 2 -c:a libmp3lame -b:a 128k -c:v copy -id3v2_version 3 \
-        -metadata title="Sequoia Nocturne" -metadata artist="WMOS Studio" -metadata album="WMOS v33 Originals" -metadata date="2026" \
+        -metadata title="Sequoia Nocturne" -metadata artist="WMOS Studio" -metadata album="WMOS v34 Originals" -metadata date="2026" \
         -metadata:s:v title="Album cover" -metadata:s:v comment="Cover (front)" \
         dist/media/music.mp3
     rm -f dist/media/_cover.jpg
     ffmpeg -loglevel error -y \
         -f lavfi -i "aevalsrc=0.30*sin(2*PI*440.0*t)+0.25*sin(2*PI*554.37*t)+0.20*sin(2*PI*659.25*t):s=44100:d=1.6" \
         -ac 2 -c:a libmp3lame -b:a 128k -id3v2_version 3 \
-        -metadata title="Aurora Pulse" -metadata artist="WMOS Synth" -metadata album="WMOS v33 Originals" -metadata date="2026" \
+        -metadata title="Aurora Pulse" -metadata artist="WMOS Synth" -metadata album="WMOS v34 Originals" -metadata date="2026" \
         dist/media/aurora_chill.mp3
     ffmpeg -loglevel error -y -f lavfi -i sine=frequency=523:duration=0.6:sample_rate=48000 \
         -ac 2 -c:a libopus -b:a 64k dist/media/tone.ogg
@@ -375,6 +391,7 @@ cp limine/BOOTX64.EFI limine/BOOTIA32.EFI iso_root/EFI/BOOT/
 cp dist/hello.elf iso_root/bin/hello.elf
 cp dist/qjs.elf iso_root/bin/qjs.elf
 cp dist/proc_test.elf iso_root/bin/proc_test.elf
+cp dist/ipc_test.elf iso_root/bin/ipc_test.elf
 cp dist/h264dec.elf iso_root/bin/h264dec.elf
 cp dist/mp3dec.elf iso_root/bin/mp3dec.elf
 cp dist/tcc.elf iso_root/bin/tcc.elf
@@ -409,6 +426,7 @@ mcopy -i dist/wmos.img@@2M limine/BOOTX64.EFI limine/BOOTIA32.EFI ::/EFI/BOOT/
 mcopy -i dist/wmos.img@@2M dist/hello.elf ::/bin/hello.elf
 mcopy -i dist/wmos.img@@2M dist/qjs.elf ::/bin/qjs.elf
 mcopy -i dist/wmos.img@@2M dist/proc_test.elf ::/bin/proc_test.elf
+mcopy -i dist/wmos.img@@2M dist/ipc_test.elf ::/bin/ipc_test.elf
 mcopy -i dist/wmos.img@@2M dist/h264dec.elf ::/bin/h264dec.elf
 mcopy -i dist/wmos.img@@2M dist/mp3dec.elf ::/bin/mp3dec.elf
 mcopy -i dist/wmos.img@@2M dist/tcc.elf ::/bin/tcc.elf

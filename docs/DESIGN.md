@@ -1,4 +1,4 @@
-# WMOS (`v33.0.0`) 系统设计与架构文档
+# WMOS (`v34.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v33.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 多核微内核**苹果全形态融合商用操作系统**（支持 **GB2312 一级 `3,785` 字中文全字库 + 多音节连续整句拼音输入法、Chrome v3 浏览器引擎（持久化 Cookie Jar `/disk/cookies.cfg` + RFC 1952 GZIP/Chunked 解码 + QuickJS `fetch()` 实时网络桥接 + CSS Box Model）、TCP 4 段滑动窗口流水线与 RTO 重传、4 通道 16-bit 饱和软件混音器、双缓冲零卡顿视频流预取、长视频分块连续流式播控、多文件 C99 `make` 构建、全算法 WebPKI TLS 1.3 与物理 Windows PC 裸机实机安装**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`3,785` 字中文点阵字库与 `164` 条 Shell 命令）。
+**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v34.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 多核微内核**苹果全形态融合商用操作系统**（支持 **原生 Ring-3 WindowServer 图形窗口合成 IPC（`winsrv.rs` + `SYS_WMOS_WIN_*` + C99 `<wmos_gui.h>` SDK）、真实 POSIX `AF_UNIX` 域套接字 / `poll` / `epoll` / 共享 `CR3` `clone` 线程 / `futex` 与异步后台 Ring-3 进程（`spawn &`）、GB2312 一级 `3,785` 字全中文点阵字库 + 连续整句拼音 IME、Chrome v3（持久化 Cookie Jar + GZIP/Chunked + QuickJS `fetch()`）、TCP 4 段滑动窗口、4 通道软件混音、全算法 WebPKI TLS 1.3 与物理 Windows PC 裸机实机安装**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`3,785` 字中文点阵字库与 `166` 条 Shell 命令）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -881,15 +881,25 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - `drivers/audio.rs` 新增 IRQ 安全 4 通道 16-bit 饱和 PCM 软件混音器（`MIXER` 在 `push_dma_chunk` 中与主音轨同步重采样叠加防削波）及 `audio mixtest` 诊断自测（混音 440 Hz + 659 Hz 双声道，输出 `[wmos] audio mixer ok channels=2 active=... samples=2048 peak=...`）；
   - `MediaPlayerApp` 新增 `prefetched_window` 双缓冲视频预取机制：播至当前 16 帧窗口中点时预解码下一时间窗（`[wmos] media prefetch ok`），窗口切换时零等待瞬间切换（`[wmos] media prefetch swap`）。
 
+### 5.36 Phase B 多任务应用生态基建：POSIX `AF_UNIX`/`poll`/`epoll`/`clone`/`futex`、异步后台进程与原生 Ring-3 WindowServer 图形合成 IPC（`v34.0.0`）
+
+- **真实 POSIX IPC、事件循环、共享地址空间线程与异步后台进程（[arch/syscall.rs](../kernel/src/arch/syscall.rs), [user/proc.rs](../kernel/src/user/proc.rs), [user/ipc_test.c](../user/ipc_test.c), [shell.rs](../kernel/src/shell.rs)）**：
+  - `syscall.rs` 补齐 Linux x86_64 高级 IPC 与并发系统调用：`SYS_SOCKET (41)` / `SYS_CONNECT (42)` / `SYS_ACCEPT (43)` / `SYS_ACCEPT4 (288)` / `SYS_SENDTO (44)` / `SYS_RECVFROM (45)` / `SYS_BIND (49)` / `SYS_LISTEN (50)` / `SYS_SOCKETPAIR (53)`（完整 `AF_UNIX` 命名本地套接字与双向配对通道）、`SYS_POLL (7)` / `SYS_PPOLL (271)`、`SYS_EPOLL_CREATE (213)` / `SYS_EPOLL_CREATE1 (291)` / `SYS_EPOLL_CTL (233)` / `SYS_EPOLL_WAIT (232)` / `SYS_EPOLL_PWAIT (281)`、`SYS_FUTEX (202)`（真实内存字比较 `FUTEX_WAIT`/`FUTEX_WAKE`）以及共享 `CR3` 页表的真实 Ring-3 线程入口 `SYS_CLONE (56)`（`enter_user_thread_trampoline`）；
+  - `user/proc.rs` 新增非阻塞后台作业队列 `BG_JOBS`（`spawn_bg()` / `poll_bg_jobs()`），终端 `spawn <elf> [args...] &` 立即返回 PID 并由桌面主循环异步调度执行（串口输出 `[wmos] proc bg start pid=...` 与 `[wmos] proc bg done pid=... exit=...`）；
+  - 随镜像构建纯 `x86-64-v1` `musl` 实测程序 `/disk/bin/ipc_test.elf`（`ipctest` 命令）端到端校验上述全部 POSIX IPC 与多线程原语。
+- **原生 Ring-3 WindowServer 图形合成 IPC 与 C99 GUI App SDK（[gfx/winsrv.rs](../kernel/src/gfx/winsrv.rs), [gfx/desktop.rs](../kernel/src/gfx/desktop.rs), [user/sdk/include/wmos_gui.h](../user/sdk/include/wmos_gui.h), [user/demos/gui_demo.c](../user/demos/gui_demo.c)）**：
+  - 新增 `kernel/src/gfx/winsrv.rs` 合成服务（最多同时托管 8 个 Ring-3 独立图形窗口，支持 macOS Sequoia 抗锯齿圆角标题栏、交通灯关闭按钮、拖拽移动、聚焦置顶、RGB32 表面直接光栅化与鼠标/键盘事件队列），对应新增 `SYS_WMOS_WIN_OPEN (510)`、`SYS_WMOS_WIN_PRESENT (511)`、`SYS_WMOS_WIN_POLL (512)`、`SYS_WMOS_WIN_CLOSE (513)` 系统调用；
+  - 随 `/disk/sdk/include/wmos_gui.h` 发布零依赖 C99 GUI SDK，并在 `/home/wmos/Code/gui_demo.c` 预置完整图形演示程序（支持本机 TinyCC 直接 `cc /home/wmos/Code/gui_demo.c -o /disk/bin/gui_demo.elf` 编译后直接运行创建真实桌面窗口），终端新增 `winsrv [list|close <id>|clear]` 与 `ipctest` 命令（总计 `166` 条命令，`sw_vers` 升至 `34.0.0` / `26M3400`）。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
 
 - **CI 与自动发布工作流（[.github/workflows/build.yml](../.github/workflows/build.yml)）**：
-  - 在 `ubuntu-latest` 构建签名版 `dist/WMOS-Launcher.apk`（`v33.0.0`），通过 `scripts/build-images.sh` 构建全部 Ring-3 ELF（`qjs`/`proc_test`/`h264dec`/`mp3dec`/`tcc`/`sdk`/`wmos_ffdec`）、多格式磁盘镜像、`dist/wmos-android-kit.tar.gz`、`dist/wmos-pc-installer-kit.tar.gz` 与 `dist/wmos_flash_usb.ps1`，执行 `py_compile`、`bash -n` 与 6 阶段 `./scripts/verify-qemu.sh`，在 `v*` 标签自动发布 `14` 项 Release 资产（含 `WMOS-Launcher.apk`、`wmos_flash_usb.ps1`、`wmos-pc-installer-kit.tar.gz`、`wmos-android-kit.tar.gz` 与 4 张实机截图）。
+  - 在 `ubuntu-latest` 构建签名版 `dist/WMOS-Launcher.apk`（`v34.0.0`），通过 `scripts/build-images.sh` 构建全部 Ring-3 ELF（`qjs`/`proc_test`/`ipc_test`/`h264dec`/`mp3dec`/`tcc`/`sdk`/`wmos_ffdec`）、多格式磁盘镜像、`dist/wmos-android-kit.tar.gz`、`dist/wmos-pc-installer-kit.tar.gz` 与 `dist/wmos_flash_usb.ps1`，执行 `py_compile`、`bash -n` 与 6 阶段 `./scripts/verify-qemu.sh`，在 `v*` 标签自动发布 `14` 项 Release 资产（含 `WMOS-Launcher.apk`、`wmos_flash_usb.ps1`、`wmos-pc-installer-kit.tar.gz`、`wmos-android-kit.tar.gz` 与 4 张实机截图）。
 - **QEMU 6 阶段硬件与多端全链路校验（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
-  - **`[1/6]` Legacy BIOS**：校验全部启动标记（含 `[wmos] boot ok (v33.0.0)`、`[wmos] crypto rsa selftest ok`、`[wmos] crypto p256 selftest ok`、`[wmos] acpi fadt ok`）且无 `PANIC`/`EXCEPTION`。
-  - **`[2/6]` UEFI (OVMF) Boot #1（`-smp 4` + AHCI + NVMe + VirtIO-Blk + xHCI 36 MiB FAT32 优盘 + Intel HDA + e1000 + OpenSSL Ed25519 `:18443` / RSA-2048 `:18444` / NIST P-256 `:18445` 三套真实 TLS 1.3 服务端）**：除既有全量校验外，实测 `ime test woshizhongguoren`（断言 `top=我是中国人`）、`chrome load /gzip.html`（RFC 1952 GZIP + Chunked）、`/login` -> `/profile` Cookie 鉴权与 `mtools` 回读 `::/cookies.cfg`（`wmos_sid|ok33`）、`/fetch.html` QuickJS 实时 `fetch('/api/hello')`、`chrome cookies` 及 `audio mixtest` 4 通道混音器。
+  - **`[1/6]` Legacy BIOS**：校验全部启动标记（含 `[wmos] boot ok (v34.0.0)`、`[wmos] crypto rsa selftest ok`、`[wmos] crypto p256 selftest ok`、`[wmos] acpi fadt ok`）且无 `PANIC`/`EXCEPTION`。
+  - **`[2/6]` UEFI (OVMF) Boot #1（`-smp 4` + AHCI + NVMe + VirtIO-Blk + xHCI 36 MiB FAT32 优盘 + Intel HDA + e1000 + OpenSSL Ed25519 `:18443` / RSA-2048 `:18444` / NIST P-256 `:18445` 三套真实 TLS 1.3 服务端）**：除既有全量校验外，实测 `ipctest`（`AF_UNIX` + `poll` + `epoll` + `clone` + `futex`）、`spawn /disk/bin/hello.elf &`（异步后台 Ring-3 进程）、本机 TinyCC 编译 `cc /home/wmos/Code/gui_demo.c -o /disk/bin/gui_demo.elf` 并运行 `gui_demo` 创建原生 Ring-3 WindowServer 窗口（`winsrv open`/`present`/`list`/`close`）。
   - **`[3/6]` UEFI (OVMF) Boot #2 冷重启持久化与零信任 `:8080`**：验证 `/disk/bin/myhello.elf`、`/disk/codecs.cfg`、`/disk/ca_roots.cfg` 与 FAT32 LFN 跨冷重启恢复及 HMAC-SHA256 `:8080` Agent SDK。
   - **`[4/6]` Cloud/KVM VirtIO-Only Boot（`-smp 2`，零 AHCI / 零 e1000）**：验证 `virtio-blk` FAT32 + `virtio-net` DHCP/ICMP 与 2 核 SMP 跑分。
   - **`[5/6]` Native Portrait Mobile Boot（`-vga none -device bochs-display,edid=on,xres=640,yres=960`）**：真实以 `640×960` 竖屏线性 BAR0 UEFI GOP 引导 WMOS，断言 `[wmos] device form_factor=phone display=640x960 auto_ui=ios`、`[wmos] ui plugin=ios` 与 `[wmos] fb double-buffer ok (640x960`，抓取原生竖屏 iOS 18 灵动岛与 SpringBoard 实机截图 **`ios-preview.png`**。
@@ -899,7 +909,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 
 ## 7. 已知边界与后续演进路线
 
-### 当前已知边界（`v33.0.0`）
+### 当前已知边界（`v34.0.0`）
 
 - **物理 PC 无线 Wi-Fi 硬件边界**：现代 PC 无线网卡（Intel AX200/Realtek 8821CE 等 PCI `0x02:0x80`）依赖厂商专有固件与完整 802.11/WPA2/WPA3 协议栈，WMOS 裸机环境当前联网请插 RJ45 有线网线；使用老旧仅含 EHCI/UHCI（非 xHCI）主板的 PC 请在 BIOS 开启 Legacy USB Support。
 - **安卓真机硬件边界**：市面零售安卓机采用 ARM64 处理器且 Bootloader 锁定，物理上不可裸刷 `x86_64` 镜像；`WMOS-Launcher.apk`（`v33.0.0`）已集成零 Root Termux/QEMU 竖屏真核启动与原生超级终端 LAN 伴侣，原生 `aarch64-unknown-none` 内核移植将在 Phase C（`v35.0.0`）交付。

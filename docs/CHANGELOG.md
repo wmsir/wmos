@@ -18,6 +18,23 @@
 
 ---
 
+## [v34.0.0] - 2026-12-19
+
+- **变更类型**：`feat` / `kernel` / `ipc` / `gfx` / `sdk` / `ci` / `docs`
+- **改动文件**：
+  - 原生 Ring-3 WindowServer 图形合成 IPC、C99 GUI SDK 与示例程序：`kernel/src/gfx/winsrv.rs`（新增）、`kernel/src/gfx/mod.rs`、`kernel/src/gfx/desktop.rs`、`user/sdk/include/wmos_gui.h`（新增）、`user/demos/gui_demo.c`（新增）、`kernel/src/fs/mod.rs`
+  - POSIX `AF_UNIX` 套接字 / `poll` / `epoll` / 共享 `CR3` `SYS_clone` 线程 / `futex` / `SYS_WMOS_WIN_*` 与异步后台进程队列：`kernel/src/arch/syscall.rs`、`kernel/src/user/proc.rs`、`user/ipc_test.c`（新增）
+  - 新增 `ipctest`、`winsrv` 与 `spawn <elf> &` 异步后台语法及全仓库 `v34.0.0` 同步：`kernel/src/shell.rs`（`166` 条命令，`sw_vers` `34.0.0` / `26M3400`）、`kernel/src/{main,installer,gfx/{apps,browser,calendar,codec,kiosk,plugin},net/{httpd,superdev,tls},pkg/mod}.rs`、`scripts/{build-images,verify-qemu}.sh`、`tools/*`、`android/wmos-launcher/AndroidManifest.xml`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **完整 POSIX IPC + 共享 `CR3` 多线程 + 异步后台 Ring-3 进程（`syscall.rs`、`proc.rs`、`ipc_test.c`）**：实现 `AF_UNIX`（`socket`/`bind`/`listen`/`connect`/`accept`/`accept4`/`socketpair`/`sendto`/`recvfrom`）、`poll`/`ppoll`、`epoll_create`/`epoll_create1`/`epoll_ctl`/`epoll_wait`/`epoll_pwait`、`futex` 与 `SYS_clone` 真实 Ring-3 共享地址空间线程（`enter_user_thread_trampoline`）；`spawn <elf> &` 将 Ring-3 进程排入异步后台队列并在桌面事件循环中无阻塞执行（`[wmos] proc bg start/done`）。
+  - **原生 Ring-3 WindowServer 窗口合成器与 C99 GUI App SDK（`winsrv.rs`、`desktop.rs`、`wmos_gui.h`、`gui_demo.c`）**：实现最多 8 窗口的外部 Ring-3 合成器（macOS Sequoia 抗锯齿标题栏、交通灯关闭、拖拽、RGB32 像素表面提交与键鼠事件投递），新增 `510..=513` 系统调用、`/disk/sdk/include/wmos_gui.h` 与 `/home/wmos/Code/gui_demo.c` 及 `winsrv [list|close <id>|clear]` 命令。
+  - **6 阶段 QEMU CI 全链路验证（`verify-qemu.sh`）**：编译纯 `x86-64-v1` `/disk/bin/ipc_test.elf` 并实测 `ipctest`（验证 `AF_UNIX`/`poll`/`epoll`/`clone`/`futex` 输出 `IPC_TEST_PASS`）、实测 `spawn /disk/bin/hello.elf &` 异步后台完成、实测本机 TinyCC 编译 `cc /home/wmos/Code/gui_demo.c -o /disk/bin/gui_demo.elf` 并运行 `gui_demo` 与 `winsrv list`/`winsrv close 1`。
+- **验证结果**：
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、`PY_AST=OK`（`VERIFY_PY_BLOCKS_OK=8`）。
+  - GitHub Actions `main` 分支 6 阶段 CI：待推送验证。
+
+---
+
 ## [v33.0.0] - 2026-12-19
 
 - **变更类型**：`feat` / `ui` / `net` / `audio` / `media` / `ci` / `docs`

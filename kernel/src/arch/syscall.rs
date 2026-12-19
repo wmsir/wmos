@@ -29,6 +29,7 @@ const SYS_CLOSE: u64 = 3;
 const SYS_STAT: u64 = 4;
 const SYS_FSTAT: u64 = 5;
 const SYS_LSTAT: u64 = 6;
+const SYS_POLL: u64 = 7;
 const SYS_LSEEK: u64 = 8;
 const SYS_MMAP: u64 = 9;
 const SYS_MPROTECT: u64 = 10;
@@ -49,6 +50,15 @@ const SYS_MADVISE: u64 = 28;
 const SYS_DUP: u64 = 32;
 const SYS_DUP2: u64 = 33;
 const SYS_GETPID: u64 = 39;
+const SYS_SOCKET: u64 = 41;
+const SYS_CONNECT: u64 = 42;
+const SYS_ACCEPT: u64 = 43;
+const SYS_SENDTO: u64 = 44;
+const SYS_RECVFROM: u64 = 45;
+const SYS_BIND: u64 = 49;
+const SYS_LISTEN: u64 = 50;
+const SYS_SOCKETPAIR: u64 = 53;
+const SYS_CLONE: u64 = 56;
 const SYS_EXIT: u64 = 60;
 const SYS_WAIT4: u64 = 61;
 const SYS_KILL: u64 = 62;
@@ -74,16 +84,23 @@ const SYS_GETTID: u64 = 186;
 const SYS_TKILL: u64 = 200;
 const SYS_FUTEX: u64 = 202;
 const SYS_SCHED_GETAFFINITY: u64 = 204;
+const SYS_EPOLL_CREATE: u64 = 213;
 const SYS_SET_TID_ADDRESS: u64 = 218;
 const SYS_CLOCK_GETTIME: u64 = 228;
 const SYS_EXIT_GROUP: u64 = 231;
+const SYS_EPOLL_WAIT: u64 = 232;
+const SYS_EPOLL_CTL: u64 = 233;
 const SYS_TGKILL: u64 = 234;
 const SYS_OPENAT: u64 = 257;
 const SYS_NEWFSTATAT: u64 = 262;
 const SYS_UNLINKAT: u64 = 263;
 const SYS_READLINKAT: u64 = 267;
 const SYS_FACCESSAT: u64 = 269;
+const SYS_PPOLL: u64 = 271;
 const SYS_SET_ROBUST_LIST: u64 = 273;
+const SYS_EPOLL_PWAIT: u64 = 281;
+const SYS_ACCEPT4: u64 = 288;
+const SYS_EPOLL_CREATE1: u64 = 291;
 const SYS_PIPE2: u64 = 293;
 const SYS_PRLIMIT64: u64 = 302;
 const SYS_SCHED_GETCPU: u64 = 309;
@@ -91,6 +108,23 @@ const SYS_GETRANDOM: u64 = 318;
 const SYS_STATX: u64 = 332;
 const SYS_RSEQ: u64 = 334;
 const SYS_WMOS_SPAWN: u64 = 450;
+const SYS_WMOS_WIN_OPEN: u64 = 510;
+const SYS_WMOS_WIN_PRESENT: u64 = 511;
+const SYS_WMOS_WIN_POLL: u64 = 512;
+const SYS_WMOS_WIN_CLOSE: u64 = 513;
+
+const AF_UNIX: u64 = 1;
+const POLLIN: u16 = 0x0001;
+const POLLOUT: u16 = 0x0004;
+const POLLHUP: u16 = 0x0010;
+const EPOLL_CTL_ADD: u64 = 1;
+const EPOLL_CTL_DEL: u64 = 2;
+const EPOLL_CTL_MOD: u64 = 3;
+const CLONE_VM: u64 = 0x0000_0100;
+const EAFNOSUPPORT: i64 = -97;
+const EADDRINUSE: i64 = -98;
+const ECONNREFUSED: i64 = -111;
+const ENOTCONN: i64 = -107;
 
 const ARCH_SET_FS: u64 = 0x1002;
 const ARCH_GET_FS: u64 = 0x1003;
@@ -191,6 +225,8 @@ enum OpenFileKind {
     DevRandom,
     PipeRead(usize),
     PipeWrite(usize),
+    UnixSocket(usize),
+    Epoll(usize),
     StdoutDup,
 }
 
@@ -207,9 +243,28 @@ struct PipeChannel {
     writers: usize,
 }
 
+struct UnixSocket {
+    bound_path: Option<String>,
+    listening: bool,
+    pending: Vec<usize>,
+    peer: Option<usize>,
+    rx_buf: Vec<u8>,
+    rx_pos: usize,
+    closed: bool,
+}
+
+struct EpollEntry {
+    fd: i32,
+    events: u32,
+    data: u64,
+}
+
 struct UserRuntime {
     pid: u32,
     ppid: u32,
+    active_tid: u32,
+    next_tid: u32,
+    in_thread: bool,
     uid: u32,
     gid: u32,
     stdout: Vec<u8>,
@@ -225,6 +280,8 @@ struct UserRuntime {
     prng_state: u64,
     files: [Option<OpenFile>; MAX_OPEN_FDS],
     pipes: Vec<PipeChannel>,
+    unix_socks: Vec<UnixSocket>,
+    epolls: Vec<Vec<EpollEntry>>,
     log_stdout: bool,
 }
 
@@ -356,6 +413,31 @@ enter_user_trampoline:
     push rdi
     iretq
 
+.global enter_user_thread_trampoline
+enter_user_thread_trampoline:
+    push rbp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov [rip + KERNEL_SAVE_RSP], rsp
+
+    mov rbx, [rdx + 88]
+    mov rbp, [rdx + 96]
+    mov r12, [rdx + 80]
+    mov r13, [rdx + 72]
+    mov r14, [rdx + 64]
+    mov r15, [rdx + 56]
+    xor rax, rax
+
+    push 0x1B
+    push rsi
+    push 0x202
+    push 0x23
+    push rdi
+    iretq
+
 .global syscall_return_to_kernel
 syscall_return_to_kernel:
     cli
@@ -376,6 +458,7 @@ syscall_return_to_kernel:
 extern "C" {
     fn syscall_entry();
     fn enter_user_trampoline(entry_rip: u64, user_rsp: u64, user_cr3: u64) -> i64;
+    fn enter_user_thread_trampoline(child_rip: u64, child_rsp: u64, regs_ptr: u64) -> i64;
     fn syscall_return_to_kernel(code: i64) -> !;
 }
 
@@ -535,6 +618,24 @@ fn handle_sys_write(rt: &mut UserRuntime, fd: u64, ptr: u64, len: u64) -> i64 {
                 EBADF
             }
         }
+        Some(OpenFile { kind: OpenFileKind::UnixSocket(sid), .. }) => {
+            let sid = *sid;
+            let peer_opt = rt.unix_socks.get(sid).and_then(|s| s.peer);
+            let Some(peer_id) = peer_opt else {
+                return ENOTCONN;
+            };
+            if let Some(peer) = rt.unix_socks.get_mut(peer_id) {
+                if peer.closed {
+                    return EPIPE;
+                }
+                let avail_cap = MAX_PIPE_BYTES.saturating_sub(peer.rx_buf.len().saturating_sub(peer.rx_pos));
+                let take = slice.len().min(avail_cap);
+                peer.rx_buf.extend_from_slice(&slice[..take]);
+                take as i64
+            } else {
+                EPIPE
+            }
+        }
         _ => EBADF,
     }
 }
@@ -615,6 +716,33 @@ fn handle_sys_read(rt: &mut UserRuntime, fd: u64, ptr: u64, len: u64) -> i64 {
             if ch.read_pos >= ch.buf.len() {
                 ch.buf.clear();
                 ch.read_pos = 0;
+            }
+            return take as i64;
+        }
+        return EBADF;
+    }
+    let sock_id_opt = match &rt.files[slot] {
+        Some(OpenFile { kind: OpenFileKind::UnixSocket(sid), .. }) => Some(*sid),
+        _ => None,
+    };
+    if let Some(sid) = sock_id_opt {
+        let peer_closed = rt
+            .unix_socks
+            .get(sid)
+            .and_then(|s| s.peer)
+            .and_then(|pid| rt.unix_socks.get(pid))
+            .map_or(true, |p| p.closed);
+        if let Some(sock) = rt.unix_socks.get_mut(sid) {
+            let avail = sock.rx_buf.len().saturating_sub(sock.rx_pos);
+            if avail == 0 {
+                return if peer_closed { 0 } else { EAGAIN };
+            }
+            let take = avail.min(dst.len());
+            dst[..take].copy_from_slice(&sock.rx_buf[sock.rx_pos..sock.rx_pos + take]);
+            sock.rx_pos += take;
+            if sock.rx_pos >= sock.rx_buf.len() {
+                sock.rx_buf.clear();
+                sock.rx_pos = 0;
             }
             return take as i64;
         }
@@ -1071,6 +1199,13 @@ fn close_fd_slot(rt: &mut UserRuntime, fd: u64) {
                         ch.writers = ch.writers.saturating_sub(1);
                     }
                 }
+                OpenFileKind::UnixSocket(sid) => {
+                    if let Some(s) = rt.unix_socks.get_mut(sid) {
+                        s.closed = true;
+                        s.listening = false;
+                        s.bound_path = None;
+                    }
+                }
                 _ => {}
             }
         }
@@ -1230,12 +1365,465 @@ fn handle_sys_uname(buf_ptr: u64) -> i64 {
     }
     unsafe {
         write_bytes(buf_ptr as *mut u8, 0, 390);
-        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v33.0.0", b"x86_64"];
+        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v34.0.0", b"x86_64"];
         for (i, f) in fields.iter().enumerate() {
             copy_nonoverlapping(f.as_ptr(), (buf_ptr as *mut u8).add(i * 65), f.len());
         }
     }
     0
+}
+
+fn new_unix_sock(rt: &mut UserRuntime) -> usize {
+    let id = rt.unix_socks.len();
+    rt.unix_socks.push(UnixSocket {
+        bound_path: None,
+        listening: false,
+        pending: Vec::new(),
+        peer: None,
+        rx_buf: Vec::new(),
+        rx_pos: 0,
+        closed: false,
+    });
+    id
+}
+
+fn read_sockaddr_un_path(addr_ptr: u64, addrlen: u64) -> Option<String> {
+    if addrlen < 3 || addrlen > 256 || !verify_user_range(addr_ptr, addrlen, 256) {
+        return None;
+    }
+    let family = unsafe { *(addr_ptr as *const u16) };
+    if family as u64 != AF_UNIX {
+        return None;
+    }
+    let path_len = (addrlen as usize).saturating_sub(2).min(108);
+    let raw = unsafe { core::slice::from_raw_parts((addr_ptr + 2) as *const u8, path_len) };
+    let nul = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+    if nul == 0 {
+        return None;
+    }
+    Some(String::from(String::from_utf8_lossy(&raw[..nul])))
+}
+
+fn fd_ready_mask(rt: &UserRuntime, fd: i32) -> u16 {
+    if fd < 0 {
+        return 0;
+    }
+    if fd == 0 {
+        return if rt.stdin_pos < rt.stdin.len() { POLLIN } else { 0 };
+    }
+    if fd == 1 || fd == 2 {
+        return POLLOUT;
+    }
+    let idx = (fd as usize).saturating_sub(3);
+    let Some(ref f) = rt.files.get(idx).and_then(|s| s.as_ref()) else {
+        return 0;
+    };
+    match &f.kind {
+        OpenFileKind::PipeRead(pid) => {
+            if let Some(ch) = rt.pipes.get(*pid) {
+                let mut m = 0u16;
+                if ch.read_pos < ch.buf.len() {
+                    m |= POLLIN;
+                }
+                if ch.writers == 0 {
+                    m |= POLLHUP;
+                }
+                m
+            } else {
+                0
+            }
+        }
+        OpenFileKind::PipeWrite(pid) => {
+            if let Some(ch) = rt.pipes.get(*pid) {
+                if ch.readers == 0 {
+                    POLLHUP
+                } else if ch.buf.len().saturating_sub(ch.read_pos) < MAX_PIPE_BYTES {
+                    POLLOUT
+                } else {
+                    0
+                }
+            } else {
+                0
+            }
+        }
+        OpenFileKind::UnixSocket(sid) => {
+            if let Some(s) = rt.unix_socks.get(*sid) {
+                let mut m = 0u16;
+                if s.rx_pos < s.rx_buf.len() || (s.listening && !s.pending.is_empty()) {
+                    m |= POLLIN;
+                }
+                if let Some(peer_id) = s.peer {
+                    if let Some(peer) = rt.unix_socks.get(peer_id) {
+                        if peer.closed {
+                            m |= POLLHUP;
+                        } else if peer.rx_buf.len().saturating_sub(peer.rx_pos) < MAX_PIPE_BYTES {
+                            m |= POLLOUT;
+                        }
+                    }
+                }
+                m
+            } else {
+                0
+            }
+        }
+        OpenFileKind::Buffer(buf) => {
+            if f.pos < buf.len() { POLLIN } else { 0 }
+        }
+        OpenFileKind::WriteFile { .. } | OpenFileKind::StdoutDup | OpenFileKind::DevNull => POLLOUT,
+        OpenFileKind::DevRandom => POLLIN,
+        OpenFileKind::Epoll(_) => 0,
+    }
+}
+
+fn handle_sys_socket(rt: &mut UserRuntime, domain: u64) -> i64 {
+    if domain != AF_UNIX {
+        return EAFNOSUPPORT;
+    }
+    let sid = new_unix_sock(rt);
+    match alloc_fd_slot(
+        rt,
+        OpenFile {
+            kind: OpenFileKind::UnixSocket(sid),
+            pos: 0,
+        },
+    ) {
+        Some(fd) => fd as i64,
+        None => ENOMEM,
+    }
+}
+
+fn handle_sys_socketpair(rt: &mut UserRuntime, domain: u64, sv_ptr: u64) -> i64 {
+    if domain != AF_UNIX {
+        return EAFNOSUPPORT;
+    }
+    if !verify_user_range(sv_ptr, 8, 8) {
+        return EFAULT;
+    }
+    let s0 = new_unix_sock(rt);
+    let s1 = new_unix_sock(rt);
+    rt.unix_socks[s0].peer = Some(s1);
+    rt.unix_socks[s1].peer = Some(s0);
+    let Some(fd0) = alloc_fd_slot(rt, OpenFile { kind: OpenFileKind::UnixSocket(s0), pos: 0 }) else {
+        return ENOMEM;
+    };
+    let Some(fd1) = alloc_fd_slot(rt, OpenFile { kind: OpenFileKind::UnixSocket(s1), pos: 0 }) else {
+        close_fd_slot(rt, fd0 as u64);
+        return ENOMEM;
+    };
+    unsafe {
+        *(sv_ptr as *mut i32) = fd0 as i32;
+        *((sv_ptr + 4) as *mut i32) = fd1 as i32;
+    }
+    0
+}
+
+fn handle_sys_bind(rt: &mut UserRuntime, fd: u64, addr_ptr: u64, addrlen: u64) -> i64 {
+    let Some(path) = read_sockaddr_un_path(addr_ptr, addrlen) else {
+        return EINVAL;
+    };
+    if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    let Some(OpenFile { kind: OpenFileKind::UnixSocket(sid), .. }) = &rt.files[(fd as usize) - 3] else {
+        return EBADF;
+    };
+    let sid = *sid;
+    if rt.unix_socks.iter().any(|s| !s.closed && s.bound_path.as_deref() == Some(path.as_str())) {
+        return EADDRINUSE;
+    }
+    if let Some(s) = rt.unix_socks.get_mut(sid) {
+        s.bound_path = Some(path);
+        0
+    } else {
+        EBADF
+    }
+}
+
+fn handle_sys_listen(rt: &mut UserRuntime, fd: u64) -> i64 {
+    if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    let Some(OpenFile { kind: OpenFileKind::UnixSocket(sid), .. }) = &rt.files[(fd as usize) - 3] else {
+        return EBADF;
+    };
+    let sid = *sid;
+    if let Some(s) = rt.unix_socks.get_mut(sid) {
+        s.listening = true;
+        0
+    } else {
+        EBADF
+    }
+}
+
+fn handle_sys_connect(rt: &mut UserRuntime, fd: u64, addr_ptr: u64, addrlen: u64) -> i64 {
+    let Some(path) = read_sockaddr_un_path(addr_ptr, addrlen) else {
+        return EINVAL;
+    };
+    if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    let Some(OpenFile { kind: OpenFileKind::UnixSocket(cli_sid), .. }) = &rt.files[(fd as usize) - 3] else {
+        return EBADF;
+    };
+    let cli_sid = *cli_sid;
+    let Some(srv_sid) = rt
+        .unix_socks
+        .iter()
+        .position(|s| !s.closed && s.listening && s.bound_path.as_deref() == Some(path.as_str()))
+    else {
+        return ECONNREFUSED;
+    };
+    let acc_sid = new_unix_sock(rt);
+    rt.unix_socks[cli_sid].peer = Some(acc_sid);
+    rt.unix_socks[acc_sid].peer = Some(cli_sid);
+    rt.unix_socks[srv_sid].pending.push(acc_sid);
+    0
+}
+
+fn handle_sys_accept(rt: &mut UserRuntime, fd: u64) -> i64 {
+    if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    let Some(OpenFile { kind: OpenFileKind::UnixSocket(srv_sid), .. }) = &rt.files[(fd as usize) - 3] else {
+        return EBADF;
+    };
+    let srv_sid = *srv_sid;
+    let acc_sid = match rt.unix_socks.get_mut(srv_sid) {
+        Some(s) if s.listening && !s.pending.is_empty() => s.pending.remove(0),
+        Some(s) if s.listening => return EAGAIN,
+        _ => return EINVAL,
+    };
+    match alloc_fd_slot(
+        rt,
+        OpenFile {
+            kind: OpenFileKind::UnixSocket(acc_sid),
+            pos: 0,
+        },
+    ) {
+        Some(new_fd) => new_fd as i64,
+        None => ENOMEM,
+    }
+}
+
+fn handle_sys_poll(rt: &UserRuntime, fds_ptr: u64, nfds: u64) -> i64 {
+    if nfds == 0 {
+        return 0;
+    }
+    if nfds > 64 || !verify_user_range(fds_ptr, nfds * 8, 512) {
+        return EFAULT;
+    }
+    let mut ready = 0i64;
+    for i in 0..nfds {
+        let base = fds_ptr + i * 8;
+        let fd = unsafe { *(base as *const i32) };
+        let events = unsafe { *((base + 4) as *const u16) };
+        let mask = fd_ready_mask(rt, fd);
+        let revents = (mask & events) | (mask & POLLHUP);
+        unsafe {
+            *((base + 6) as *mut u16) = revents;
+        }
+        if revents != 0 {
+            ready += 1;
+        }
+    }
+    ready
+}
+
+fn handle_sys_epoll_create(rt: &mut UserRuntime) -> i64 {
+    let id = rt.epolls.len();
+    rt.epolls.push(Vec::new());
+    match alloc_fd_slot(rt, OpenFile { kind: OpenFileKind::Epoll(id), pos: 0 }) {
+        Some(fd) => fd as i64,
+        None => ENOMEM,
+    }
+}
+
+fn handle_sys_epoll_ctl(rt: &mut UserRuntime, epfd: u64, op: u64, target_fd: i32, ev_ptr: u64) -> i64 {
+    if epfd < 3 || (epfd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    let Some(OpenFile { kind: OpenFileKind::Epoll(eid), .. }) = &rt.files[(epfd as usize) - 3] else {
+        return EINVAL;
+    };
+    let eid = *eid;
+    let Some(list) = rt.epolls.get_mut(eid) else {
+        return EBADF;
+    };
+    match op {
+        EPOLL_CTL_ADD | EPOLL_CTL_MOD => {
+            if !verify_user_range(ev_ptr, 12, 12) {
+                return EFAULT;
+            }
+            let events = unsafe { core::ptr::read_unaligned(ev_ptr as *const u32) };
+            let data = unsafe { core::ptr::read_unaligned((ev_ptr + 4) as *const u64) };
+            if let Some(existing) = list.iter_mut().find(|e| e.fd == target_fd) {
+                existing.events = events;
+                existing.data = data;
+            } else {
+                list.push(EpollEntry {
+                    fd: target_fd,
+                    events,
+                    data,
+                });
+            }
+            0
+        }
+        EPOLL_CTL_DEL => {
+            list.retain(|e| e.fd != target_fd);
+            0
+        }
+        _ => EINVAL,
+    }
+}
+
+fn handle_sys_epoll_wait(rt: &UserRuntime, epfd: u64, events_ptr: u64, maxevents: i32) -> i64 {
+    if maxevents <= 0 {
+        return EINVAL;
+    }
+    let cap = (maxevents as u64).min(64);
+    if !verify_user_range(events_ptr, cap * 12, 768) {
+        return EFAULT;
+    }
+    if epfd < 3 || (epfd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    let Some(OpenFile { kind: OpenFileKind::Epoll(eid), .. }) = &rt.files[(epfd as usize) - 3] else {
+        return EINVAL;
+    };
+    let Some(list) = rt.epolls.get(*eid) else {
+        return EBADF;
+    };
+    let mut count = 0u64;
+    for entry in list {
+        if count >= cap {
+            break;
+        }
+        let mask = fd_ready_mask(rt, entry.fd) as u32;
+        let hit = (mask & entry.events) | (mask & (POLLHUP as u32));
+        if hit != 0 {
+            let dst = events_ptr + count * 12;
+            unsafe {
+                core::ptr::write_unaligned(dst as *mut u32, hit);
+                core::ptr::write_unaligned((dst + 4) as *mut u64, entry.data);
+            }
+            count += 1;
+        }
+    }
+    count as i64
+}
+
+fn handle_sys_futex(uaddr: u64, op: u64, val: u32) -> i64 {
+    if uaddr == 0 || !verify_user_range(uaddr, 4, 4) {
+        return EFAULT;
+    }
+    let cmd = op & 0x7F;
+    match cmd {
+        0 => {
+            // FUTEX_WAIT
+            let cur = unsafe { core::ptr::read_volatile(uaddr as *const u32) };
+            if cur != val {
+                EAGAIN
+            } else {
+                task::yield_now();
+                0
+            }
+        }
+        1 => {
+            // FUTEX_WAKE
+            val.min(1) as i64
+        }
+        _ => 0,
+    }
+}
+
+fn handle_sys_clone(rt: &mut UserRuntime, regs: &SyscallRegs, flags: u64, child_stack: u64) -> i64 {
+    if (flags & CLONE_VM) == 0 || child_stack < PAGE_SIZE || child_stack >= USER_ADDR_LIMIT {
+        return EINVAL;
+    }
+    let depth = NEST_DEPTH.load(Ordering::Acquire);
+    if depth >= MAX_NEST_DEPTH {
+        return EAGAIN;
+    }
+    let child_tid = rt.next_tid;
+    rt.next_tid = rt.next_tid.saturating_add(1);
+    let prev_tid = rt.active_tid;
+    let prev_in_thread = rt.in_thread;
+    let user_cr3 = unsafe { (*rt.user_space).pml4_phys() };
+
+    let (saved_kernel_rsp, saved_kernel_cr3, saved_stack_top, saved_user_rsp) = unsafe {
+        let saved = (
+            KERNEL_SAVE_RSP,
+            KERNEL_CR3_VAL,
+            SYSCALL_STACK_TOP,
+            USER_RSP_SCRATCH,
+        );
+        NEST_DEPTH.store(depth + 1, Ordering::Release);
+        SYSCALL_STACK_TOP = (SYSCALL_STACKS[depth].0.get() as u64) + SYSCALL_STACK_SIZE as u64;
+        KERNEL_CR3_VAL = user_cr3;
+        saved
+    };
+
+    rt.active_tid = child_tid;
+    rt.in_thread = true;
+    let _child_exit = unsafe {
+        enter_user_thread_trampoline(regs.rcx, child_stack, regs as *const SyscallRegs as u64)
+    };
+    rt.active_tid = prev_tid;
+    rt.in_thread = prev_in_thread;
+
+    unsafe {
+        KERNEL_SAVE_RSP = saved_kernel_rsp;
+        KERNEL_CR3_VAL = saved_kernel_cr3;
+        SYSCALL_STACK_TOP = saved_stack_top;
+        USER_RSP_SCRATCH = saved_user_rsp;
+        NEST_DEPTH.store(depth, Ordering::Release);
+    }
+    child_tid as i64
+}
+
+fn handle_sys_win_open(rt: &UserRuntime, title_ptr: u64, w: u64, h: u64) -> i64 {
+    let title = read_user_cstr(title_ptr, 96).unwrap_or_else(|| String::from("WMOS Ring-3 App"));
+    match crate::gfx::winsrv::open_window(rt.pid, &title, w as usize, h as usize) {
+        Ok(id) => id as i64,
+        Err(_) => ENOMEM,
+    }
+}
+
+fn handle_sys_win_present(win_id: u64, pixels_ptr: u64, count: u64) -> i64 {
+    let max_px = (crate::gfx::winsrv::MAX_WIN_W * crate::gfx::winsrv::MAX_WIN_H) as u64;
+    if count == 0 || count > max_px {
+        return EINVAL;
+    }
+    let byte_len = count.saturating_mul(4);
+    if !verify_user_range(pixels_ptr, byte_len, max_px * 4) {
+        return EFAULT;
+    }
+    let slice = unsafe { core::slice::from_raw_parts(pixels_ptr as *const u32, count as usize) };
+    match crate::gfx::winsrv::present_pixels(win_id as u32, slice) {
+        Ok(n) => n as i64,
+        Err(_) => EINVAL,
+    }
+}
+
+fn handle_sys_win_poll(win_id: u64, ev_ptr: u64) -> i64 {
+    if !verify_user_range(ev_ptr, 12, 12) {
+        return EFAULT;
+    }
+    if let Some(ev) = crate::gfx::winsrv::poll_event(win_id as u32) {
+        unsafe {
+            *(ev_ptr as *mut u32) = ev.kind;
+            *((ev_ptr + 4) as *mut i32) = ev.a;
+            *((ev_ptr + 8) as *mut i32) = ev.b;
+        }
+        1
+    } else {
+        unsafe {
+            *(ev_ptr as *mut u32) = 0;
+            *((ev_ptr + 4) as *mut i32) = 0;
+            *((ev_ptr + 8) as *mut i32) = 0;
+        }
+        0
+    }
 }
 
 /// Dispatches Ring-3 `syscall` requests under the active [`SandboxPolicy`].
@@ -1287,6 +1875,7 @@ pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
         SYS_STAT | SYS_LSTAT => handle_sys_stat_path(a1, a2),
         SYS_FSTAT => handle_sys_fstat(rt, a1, a2),
         SYS_NEWFSTATAT => handle_sys_stat_path(a2, a3),
+        SYS_POLL | SYS_PPOLL => handle_sys_poll(rt, a1, a2),
         SYS_LSEEK => handle_sys_lseek(rt, a1, a2 as i64, a3),
         SYS_MMAP => handle_sys_mmap(rt, a1, a2, a4),
         SYS_MPROTECT | SYS_MUNMAP | SYS_MADVISE => 0,
@@ -1320,7 +1909,26 @@ pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
         }
         SYS_DUP => handle_sys_dup(rt, a1),
         SYS_DUP2 => handle_sys_dup2(rt, a1, a2),
-        SYS_GETPID | SYS_GETTID | SYS_SET_TID_ADDRESS => rt.pid as i64,
+        SYS_GETPID | SYS_SET_TID_ADDRESS => rt.pid as i64,
+        SYS_GETTID => rt.active_tid as i64,
+        SYS_SOCKET => handle_sys_socket(rt, a1),
+        SYS_CONNECT => handle_sys_connect(rt, a1, a2, a3),
+        SYS_ACCEPT | SYS_ACCEPT4 => handle_sys_accept(rt, a1),
+        SYS_SENDTO => handle_sys_write(rt, a1, a2, a3),
+        SYS_RECVFROM => handle_sys_read(rt, a1, a2, a3),
+        SYS_BIND => handle_sys_bind(rt, a1, a2, a3),
+        SYS_LISTEN => handle_sys_listen(rt, a1),
+        SYS_SOCKETPAIR => handle_sys_socketpair(rt, a1, a4),
+        SYS_CLONE => handle_sys_clone(rt, regs, a1, a2),
+        SYS_EPOLL_CREATE | SYS_EPOLL_CREATE1 => handle_sys_epoll_create(rt),
+        SYS_EPOLL_CTL => handle_sys_epoll_ctl(rt, a1, a2, a3 as i32, a4),
+        SYS_EPOLL_WAIT | SYS_EPOLL_PWAIT => handle_sys_epoll_wait(rt, a1, a2, a3 as i32),
+        SYS_WMOS_WIN_OPEN => handle_sys_win_open(rt, a1, a2, a3),
+        SYS_WMOS_WIN_PRESENT => handle_sys_win_present(a1, a2, a3),
+        SYS_WMOS_WIN_POLL => handle_sys_win_poll(a1, a2),
+        SYS_WMOS_WIN_CLOSE => {
+            if crate::gfx::winsrv::close_window(a1 as u32) { 0 } else { EINVAL }
+        }
         SYS_GETPPID => rt.ppid as i64,
         SYS_GETUID | SYS_GETEUID => rt.uid as i64,
         SYS_GETGID | SYS_GETEGID => rt.gid as i64,
@@ -1400,10 +2008,7 @@ pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
             }
             _ => EINVAL,
         },
-        SYS_FUTEX => {
-            let op = a2 & 0x7F;
-            if op == 0 { EAGAIN } else { 0 }
-        }
+        SYS_FUTEX => handle_sys_futex(a1, a2, a3 as u32),
         SYS_SCHED_GETAFFINITY => {
             if a2 < 8 || !verify_user_range(a3, 8, 4096) {
                 return EINVAL;
@@ -1527,6 +2132,9 @@ pub fn enter_user_mode_with_io_pid(
         *USER_RUNTIME.0.get() = Some(UserRuntime {
             pid,
             ppid,
+            active_tid: pid,
+            next_tid: pid.saturating_add(1),
+            in_thread: false,
             uid: cur_user.uid,
             gid: cur_user.gid,
             stdout: Vec::new(),
@@ -1542,6 +2150,8 @@ pub fn enter_user_mode_with_io_pid(
             prng_state: 0x574D_4F53_2000_0001 ^ pit::ticks() ^ (pid as u64),
             files: [const { None }; MAX_OPEN_FDS],
             pipes: Vec::new(),
+            unix_socks: Vec::new(),
+            epolls: Vec::new(),
             log_stdout,
         });
         saved
