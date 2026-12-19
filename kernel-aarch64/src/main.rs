@@ -1,4 +1,4 @@
-//! WMOS v50.0.0 Native ARM64 (`aarch64-unknown-none`) Bare-Metal Microkernel Port.
+//! WMOS v51.0.0 Native ARM64 (`aarch64-unknown-none`) Bare-Metal Microkernel Port.
 //!
 //! Targets QEMU `virt` (`-M virt -cpu cortex-a72`), Android 13–15 AVF/pKVM virtual machines,
 //! and ARM64 SBCs/Apple Silicon guests with real PL011 UART I/O, ARM64 system register
@@ -18,6 +18,7 @@ mod exc;
 mod gic;
 mod gpu;
 mod mmu;
+mod mmu_live;
 mod sha256;
 mod soc;
 mod ui;
@@ -220,10 +221,15 @@ fn exec_cmd(line: &str) {
     uprintln!("[wmos-arm64] cmd: {}", trimmed);
     match cmd {
         "help" => {
-            uprintln!("WMOS ARM64 Shell commands: help | uname | cpuinfo | timer | irq | heap | ls [dir] | cat <path> | blk | net | mmu | el0 | dtb | soc | coretest | virtio | gui | ui <desktop|tablet|phone> | sha256 <text> | poweroff");
+            uprintln!("WMOS ARM64 Shell commands: help | uname | cpuinfo | timer | irq | heap | ls [dir] | cat <path> | blk | net | mmu | mmulive | el0 | dtb | soc | coretest | virtio | gui | ui <desktop|tablet|phone> | sha256 <text> | poweroff");
         }
         "uname" => {
-            uprintln!("WMOS aarch64 v50.0.0 Native ARM64-EL{} (AVF/pKVM + QEMU virt)", current_el());
+            uprintln!("WMOS aarch64 v51.0.0 Native ARM64-EL{} (AVF/pKVM + QEMU virt)", current_el());
+        }
+        "mmulive" => {
+            let ok = mmu_live::mmu_live_selftest();
+            let en = mmu_live::is_mmu_enabled();
+            uprintln!("[wmos-arm64] mmulive ok enabled={} selftest={}", en, ok);
         }
         "dtb" => {
             let ok = dtb::dtb_selftest();
@@ -326,12 +332,12 @@ fn exec_cmd(line: &str) {
             if let Some(g) = gpu::info() {
                 let hst = alloc_heap::stats();
                 let term_lines: [&str; 3] = [
-                    "WMOS v50.0.0 ARM64 Unified Shell",
+                    "WMOS v51.0.0 ARM64 Unified Shell",
                     "GICv2 + 4MiB Heap + VFS + VirtIO-Blk/Net",
                     "Multi-Form Desktop/Tablet/Phone Engine",
                 ];
                 let view = apps_ui::ArmShellView {
-                    version: "v50.0.0",
+                    version: "v51.0.0",
                     form_factor: form,
                     active_app: apps_ui::ArmActiveApp::Overview,
                     el: current_el(),
@@ -431,13 +437,24 @@ fn exec_cmd(line: &str) {
 
 #[no_mangle]
 pub extern "C" fn kmain_aarch64() -> ! {
-    uprintln!("[wmos-arm64] boot ok (v50.0.0)");
+    uprintln!("[wmos-arm64] boot ok (v51.0.0)");
     let el = current_el();
     let midr = midr_el1();
     let part = (midr >> 4) & 0xFFF;
     uprintln!("[wmos-arm64] el={} midr={:#010x} part={:#05x}", el, midr, part);
 
     alloc_heap::init();
+    let live_mmu = mmu_live::enable_live_mmu_and_probe_hw_dtb();
+    let live_mmu_st = mmu_live::mmu_live_selftest();
+    uprintln!(
+        "[wmos-arm64] live_mmu ok enabled={} sctlr={:#x} dtb_found={} dtb_size={} dtb_nodes={} selftest={}",
+        live_mmu.enabled,
+        live_mmu.sctlr_el1,
+        live_mmu.hw_dtb_found,
+        live_mmu.hw_dtb_size,
+        live_mmu.hw_dtb_nodes,
+        live_mmu_st
+    );
     gic::init();
     gic::init_vtimer_hz(100);
     exc::init();

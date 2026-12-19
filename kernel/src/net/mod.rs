@@ -6,6 +6,7 @@ pub mod http2;
 pub mod httpd;
 pub mod ipp;
 pub mod ipv6;
+pub mod net_hotpath;
 pub mod quic;
 pub mod sock;
 pub mod softbus;

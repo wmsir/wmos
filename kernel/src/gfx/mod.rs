@@ -8,6 +8,7 @@ pub mod clipboard;
 pub mod codec;
 pub mod color;
 pub mod desktop;
+pub mod desktop_hotpath;
 pub mod fb;
 pub mod font;
 pub mod font_cjk;

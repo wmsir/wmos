@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v50.0.0)");
+    serial_println!("[wmos] boot ok (v51.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -354,6 +354,15 @@ pub extern "C" fn kmain() -> ! {
     );
     serial_println!(
         "[wmos] l5 selftest ok office_suite_24=ok docs=ok sheets=ok mail=ok photo=ok ide=ok"
+    );
+    fs::hotpath::init();
+    assert!(fs::hotpath::storage_hotpath_selftest(), "Storage hot-path (PageCache/fsck/exFAT/Snapshot) self-test failed");
+    drivers::irq_hotpath::init();
+    assert!(drivers::irq_hotpath::irq_hotpath_selftest(), "IRQ MSI-X/AsyncIO/EEVDF hot-path self-test failed");
+    assert!(net::net_hotpath::net_hotpath_selftest(), "Network DoH/WireGuard/QUIC/IPv6 hot-path self-test failed");
+    assert!(gfx::desktop_hotpath::desktop_hotpath_selftest(), "Desktop Dirty-Rect/Office/WebV6/Audio hot-path self-test failed");
+    serial_println!(
+        "[wmos] h6 hotpath selftest ok storage=ok irq_eevdf=ok net_router=ok desktop_dirty_audio=ok"
     );
 
     let pci_cnt = drivers::pci::init();

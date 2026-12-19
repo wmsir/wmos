@@ -1,4 +1,4 @@
-# WMOS (`v50.0.0`) 系统设计与架构文档
+# WMOS (`v51.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` + 跨架构共享库 `wmos-core` / 里程碑 `v50.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**全形态融合商用操作系统**（已完成商业化路线 Milestone 1–6 Commercial GA 1.0、Commercial 2.0 + Universal OS 1.0、Phase II、Phase III、Phase IV 及 Phase V 压轴全链路交付：24 款原生商业应用套件内核、真机日志 10/10 开源软件认证 + POSIX 作业/信号/管道认证、红队安全自审 + CycloneDX 1.5 SBOM + 生产级 TLS 1.3 云部署栈、72 小时 PDU 抗掉电老化测试架、跨平台图形一键安全制盘与 GPT 备份还原助手、OEM 产线量产烧录与中英双语手册/SLA，内置 `257` 条 Shell 命令）。
+**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` + 跨架构共享库 `wmos-core` / 里程碑 `v51.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**全形态融合商用操作系统**（在 `v50.0.0` 全链路商用交付基础上完成 **Phase VI 全链路深度热路径活接线**：统一页缓存/自动 `fsck`/`exFAT`/快照热路径、MSI-X→多队列异步 I/O→EEVDF 调度热路径、DoH/WireGuard `wg0`/Alt-Svc HTTP/3/IPv6 Happy Eyeballs 统一网络路由、32×32 脏矩形瓦片合成器 + 6 款交互 GUI 应用托管 + 48 kHz HDA 语音管线，以及 **ARM64 真机开启硬件 Stage-1 MMU (`SCTLR_EL1.M=1`) + 实时解析 QEMU `0x4000_0000` 物理设备树**，内置 `261` 条 Shell 命令）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -1072,6 +1072,13 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **真实 10 项开源软件认证与 POSIX 作业控制套（[user/oss_posix_cert.c](../user/oss_posix_cert.c), [tools/wmos_oss_certify.py](../tools/wmos_oss_certify.py)）**：Ring-3 `/disk/bin/oss_posix_cert.elf` 验证 5 项 POSIX `fork`/`pipe`/`poll`/`signal`/`waitpid` 契约（`posixcert` -> `OSS_POSIX_CERT_PASS checks=5 failed=0`）；CI Stage 8 在真实 `dist/qemu-uefi.log` 与 `dist/qemu-aarch64.log` 上自动跑通 10/10 开源软件 + ARM64 认证并产出 `dist/oss-cert-report.{json,md}`。
 - **红队安全自审、CycloneDX 1.5 SBOM 与生产级云部署（[tools/wmos_redteam_audit.py](../tools/wmos_redteam_audit.py), `deploy/{Dockerfile.cloud-ops,docker-compose.prod.yml,nginx-cdn.conf}`, [SECURITY_AUDIT_AND_CVE_SLA.md](SECURITY_AUDIT_AND_CVE_SLA.md)）**：CI 自动执行 15 协议解析器硬化审查、零密钥泄漏审计并产出 `dist/wmos-sbom.cdx.json`，配套非 root 只读容器与 TLS 1.3 Nginx CDN 生产部署栈。
 - **72 小时 PDU 抗掉电老化架、图形一键制盘器与 OEM 量产烧录（[tools/wmos_pdu_burnin.py](../tools/wmos_pdu_burnin.py), [tools/wmos_installer_gui.py](../tools/wmos_installer_gui.py), [tools/wmos_factory_provision.py](../tools/wmos_factory_provision.py), [SILICON_BRINGUP_LAB.md](SILICON_BRINGUP_LAB.md), [USER_MANUAL_ZH_EN.md](USER_MANUAL_ZH_EN.md)）**：支持 Shelly/Tasmota/APC/QEMU 硬断电老化测试、安装前 1 MiB MBR/GPT 自动备份与一键无损还原图形制盘助手，以及三大商用 SKU 批量序列号/Ed25519 MDM 引导/防篡改台账产线工具与完整中英双语手册（Shell 命令增至 `257` 条，`sw_vers` 升至 `50.0.0` / `26M5000`）。
+
+### 5.53 Phase VI 全链路深度热路径活接线与 ARM64 硬件 Stage-1 MMU 实机启用（`v51.0.0`）
+
+- **存储热路径活接线（[fs/hotpath.rs](../kernel/src/fs/hotpath.rs)）**：将 `PageCache`、`fsck`、`exfat` 与 `TimeMachineStore` 统一整合为全局 IRQ 安全 `StorageHotPath`，支持真实读缓存/脏页写回、挂载前 `ext4` 日志检查、USB `exFAT` 探测与实盘 VFS 去重快照（`hotstorage`）。
+- **中断/EEVDF 与网络热路径（[drivers/irq_hotpath.rs](../kernel/src/drivers/irq_hotpath.rs), [net/net_hotpath.rs](../kernel/src/net/net_hotpath.rs)）**：将 MSI-X 向量 `0x50..=0x5F` 绑定至多队列异步 I/O 与 EEVDF 大小核调度（`hotirq`）；统一 `DoH`、`WireGuard wg0`、`Alt-Svc HTTP/3` 粘性升级与 RFC 8305 IPv6 Happy Eyeballs v2（`hotnet`）。
+- **桌面脏矩形合成、6 应用交互窗口与 48 kHz HDA 音频管线（[gfx/desktop_hotpath.rs](../kernel/src/gfx/desktop_hotpath.rs)）**：交付 32×32 脏矩形瓦片合成器（增量更新节省 >93% 像素）、Docs/Sheets/Mail/Photo/IDE/WebV6 实时交互窗口托管与 VoiceOver→TTS→16kHz-to-48kHz 线性重采样→CoreAudio 立体声 HDA 管线（`hotdesk`）。
+- **ARM64 真机开启硬件 Stage-1 MMU 与物理 DTB 探测（[kernel-aarch64/src/mmu_live.rs](../kernel-aarch64/src/mmu_live.rs)）**：以 8 KiB `.bss` 静态页表（`L1[0]` 1 GiB Device-nGnRnE 映射 GIC/PL011/VirtIO，`L1[1]` 1 GiB Normal WB-RA-WA `PXN=0` 映射 RAM/内核）在 `qemu-system-aarch64` 真实写入 `MAIR_EL1`/`TCR_EL1`/`TTBR0_EL1` 并置位 `SCTLR_EL1.M=1|C=1|I=1`，同时解析 QEMU `0x4000_0000` 物理硬件设备树（`mmulive`；Shell 命令增至 `261` 条，`sw_vers` 升至 `51.0.0` / `26M5100`）。
 
 ---
 
