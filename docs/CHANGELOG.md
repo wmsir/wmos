@@ -30,7 +30,8 @@
 - **变更摘要**：
   - **Phase II + 3 大垂直商用产品 SKU（7 路 Swarm 一次性零冲突集成）**：交付裸机 10 项体检与 `WMOSFW01` 固件打包；交叉编译真实上游 **Lua 5.4.7**（`/disk/bin/lua.elf`）与纯整数关系型 SQL 引擎（`/disk/bin/wmos_sql.elf`）并扩展 `getdents64`/`epoll`/`statx`/`eventfd2`/`getrandom`；将原生 ARM64 内核升级至具备 `VBAR_EL1` 异常向量、GICv2+CNTV 定时中断、4 MiB 全局堆、`BTreeMap` VFS + `/proc/*`、VirtIO-Blk/Net 真驱动与 Desktop/Tablet/Phone 三形态 UI；同步落地 AI Agent 安全沙箱 OS、工业边缘/数字标牌 Kiosk OS 与商业化软硬一体 DevKit 3 大垂直商用 SKU。
 - **验证结果**：
-  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**0 errors, 0 warnings**；`SH_CR_TOTAL=0`、`PY_COMPILE_RC=0`、4 个新 Python 伴侣工具 `--self-test` 全部通过；GitHub Actions 7 阶段双架构 CI 正在运行。
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**0 errors, 0 warnings**；`SH_CR_TOTAL=0`、`PY_COMPILE_RC=0`、4 个新 Python 伴侣工具 `--self-test` 全部通过。
+  - GitHub Actions 7 阶段双架构 CI Run [#50516708022](https://github.com/wmsir/wmos/actions/runs/50516708022)：**首推一次全绿通过（`success`）**（`p2 selftest ok`、`LUA54_OSS_PASS fib20=6765 coro=3 meta=42`、`WMOS_SQL_PASS rows=4 sum=1050 query=ok`、`bringup ok checks=17 ready=12`、ARM64 真机 `irq ok vbar=true gic=true irqs=250 ticks=250 faults=0`、`virtio-blk ok sectors=2048 read0=true`、`virtio-net ok`、`ui ok form=desktop/tablet/phone` 全通）；独立 5 屏真机视觉 QA：**`VERDICT: SHIP`**。
 
 ---
 
