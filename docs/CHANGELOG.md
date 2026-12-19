@@ -33,7 +33,8 @@
   - **6 阶段 QEMU CI 全链路实测（`verify-qemu.sh`）**：新增 OpenSSL RSA-2048 CA+Leaf TLS 1.3 服务端（`:18444`）与 NIST P-256 CA+Leaf TLS 1.3 服务端（`:18445`），真机实测 `ca verify` 与 `curl https://` 均输出 `trust=CA-VERIFIED ca_sig=true cv_sig=true`（`sig_alg=rsa-pss-sha256` / `sig_alg=ecdsa-p256-sha256`），并端到端实测 `space 2`/`space overview`/`space 1`、`play gallery`、`backup save /usb/wmos-backup.cfg`、`usb eject`/`usb mount`、`backup restore` 及宿主机 `mtools` 回读 `::/wmos-backup.cfg`。
 - **验证结果**：
   - 本地 `tools/gen_cjk_font.ps1`（`1,268` 字模）+ `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、`PY_AST=OK`。
-  - GitHub Actions 6 阶段 CI：待本次推送后自动验证并回填链接。
+  - GitHub Actions `main` 分支 6 阶段 CI：[Run #50432022454](https://github.com/wmsir/wmos/actions/runs/50432022454) 首次推送全绿通过（实测 OpenSSL RSA-2048 `:18444` 与 NIST P-256 `:18445` TLS 1.3 `trust=CA-VERIFIED ca_sig=true cv_sig=true`、Mission Control 虚拟桌面 `space 1..2/overview`、相册网格 `play gallery`、`backup save/restore /usb/wmos-backup.cfg`、`usb eject/mount` 及宿主机 `mtools` 回读校验）。
+  - 独立只读视觉 QA 终审 4 张 UEFI 实机截图（`boot-preview-v31.png`、`ipados-preview-v31.png`、`ios-preview-v31.png`、`kiosk-preview-v31.png`）：全部零缺字、零错位、零旧版本残留，签发 `VERDICT: SHIP`。
 
 ---
 
