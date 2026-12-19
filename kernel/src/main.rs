@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v45.0.0)");
+    serial_println!("[wmos] boot ok (v46.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -287,6 +287,28 @@ pub extern "C" fn kmain() -> ! {
     );
     serial_println!(
         "[wmos] m6 ga selftest ok dualboot=ok oobe=ok mdm=ok fuzz=ok"
+    );
+    assert!(gfx::svg::svg_selftest(), "Vector SVG rasterizer self-test failed");
+    assert!(gfx::blur::blur_selftest(), "Liquid Glass 3-pass blur/shadow self-test failed");
+    assert!(auth::passkey::passkey_selftest(), "FIDO2/WebAuthn Passkey self-test failed");
+    assert!(sandbox::cgroup::cgroup_selftest(), "Cgroup v2 & container namespace self-test failed");
+    assert!(net::quic::quic_selftest(), "QUIC v1 / HTTP/3 self-test failed");
+    assert!(net::doh::doh_selftest(), "RFC 8484 DoH DNS cache self-test failed");
+    assert!(user::ml::ml_selftest(), "Pure-integer INT8 Neural ML engine self-test failed");
+    assert!(ota::delta::delta_ota_selftest(), "WMOSDLT1 Delta OTA self-test failed");
+    serial_println!(
+        "[wmos] c2 selftest ok svg=ok blur=ok passkey=ok cgroup=ok quic=ok doh=ok ml=ok delta_ota=ok"
+    );
+    assert!(fs::snapshot::timemachine_selftest(), "Time Machine dedup snapshot self-test failed");
+    assert!(fs::exfat::exfat_selftest(), "Microsoft exFAT filesystem self-test failed");
+    assert!(drivers::coreaudio::coreaudio_selftest(), "CoreAudio spatial audio graph self-test failed");
+    assert!(gfx::a11y::a11y_selftest(), "Accessibility VoiceOver/Daltonizer self-test failed");
+    assert!(net::softbus::softbus_selftest(), "HarmonyOS SoftBus & AirPlay mirror self-test failed");
+    assert!(user::compat_win::winpe_selftest(), "Windows PE32+ / Win32 compat loader self-test failed");
+    assert!(fs::spotlight::spotlight_selftest(), "Spotlight full-text search index self-test failed");
+    assert!(drivers::location::location_selftest(), "CoreLocation & developer mock simulator self-test failed");
+    serial_println!(
+        "[wmos] os1 selftest ok timemachine=ok exfat=ok coreaudio=ok a11y=ok softbus=ok winpe=ok spotlight=ok location=ok"
     );
 
     let pci_cnt = drivers::pci::init();

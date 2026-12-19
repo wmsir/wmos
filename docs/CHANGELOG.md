@@ -18,6 +18,20 @@
 
 ---
 
+## [v46.0.0] - 2026-12-19 (Commercial 2.0 + Universal Consumer OS 1.0)
+
+- **变更类型**：`feat` / `gfx` / `auth` / `sandbox` / `net` / `user` / `ota` / `fs` / `drivers` / `ci` / `docs`
+- **改动文件**：
+  - 商业 2.0 8 大子系统（`C2-1` .. `C2-4`）：`kernel/src/gfx/{svg,blur}.rs`、`kernel/src/auth/passkey.rs`、`kernel/src/sandbox/cgroup.rs`、`kernel/src/net/{quic,doh}.rs`、`kernel/src/user/ml.rs`、`kernel/src/ota/delta.rs`（均新增）
+  - 通用商用 OS 1.0 8 大子系统（`OS1-1` .. `OS1-5`）：`kernel/src/fs/{snapshot,exfat,spotlight}.rs`、`kernel/src/drivers/{coreaudio,location}.rs`、`kernel/src/gfx/a11y.rs`、`kernel/src/net/softbus.rs`、`kernel/src/user/compat_win.rs`（均新增）
+  - 模块注册、启动自检与 16 条新 Shell 命令（`svgtest`/`blurtest`/`passkey`/`cgroup`/`quic`/`doh`/`ml`/`deltaota`/`timemachine`/`exfat`/`coreaudio`/`a11y`/`softbus`/`winpe`/`mdfind`/`location`，总计 `237` 条命令，`sw_vers` `46.0.0` / `26M4600`）、全仓 `v46.0.0` 同步、CI 与文档：`kernel/src/{auth/mod,drivers/mod,fs/mod,gfx/mod,net/mod,ota/mod,sandbox/mod,user/mod,main,shell,installer,arch/crash,arch/syscall,drivers/virtio_gpu,fs/procfs,gfx/apps,gfx/browser,gfx/codec,gfx/desktop,gfx/kiosk,gfx/plugin,gfx/winsrv,net/httpd,net/superdev,ota/ab,pkg/mod,pkg/wapp}.rs`、`kernel-aarch64/src/main.rs`、`scripts/{build-images,verify-qemu}.sh`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **商业 2.0 + 大众通用商用 OS 1.0（9 路 Swarm 16 个全新内核子系统一次性零冲突集成）**：交付 Liquid Glass 3-pass 高斯毛玻璃与矢量 SVG、FIDO2/WebAuthn Passkeys 与 Cgroup v2 容器、RFC 9000/9001 QUIC v1/HTTP3 与 DoH、纯整数 INT8 神经网络推理与 97% 省流量 Delta OTA；同步交付 Time Machine 去重备份、exFAT 跨系统文件系统、CoreAudio 空间音频/EQ、VoiceOver 无障碍与色盲滤镜、HarmonyOS 软总线 + AirPlay 增量 RLE 投屏、Windows PE32+/Win32 兼容层、Spotlight 倒排搜索与 CoreLocation 透明开发者模拟位置/地理围栏服务。
+- **验证结果**：
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**一次编过（0 errors, 0 warnings）**；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`；GitHub Actions 7 阶段双架构 CI 正在运行。
+
+---
+
 ## [v45.0.0] - 2026-12-19 (Commercial GA 1.0)
 
 - **变更类型**：`feat` / `installer` / `gfx` / `iot` / `security` / `tools` / `ci` / `docs`

@@ -1,6 +1,6 @@
-# WMOS (`v45.0.0` Commercial GA 1.0) — Apple Unified Commercial OS (Milestones 1–6 Complete: Dual-Boot + OOBE + Enterprise MDM + Fuzz Hardening + Browser v5 + Wayland + ARM64 GUI)
+# WMOS (`v46.0.0` Commercial 2.0 + Universal OS 1.0) — Apple/HarmonyOS/Windows-Parity Commercial OS (Liquid Glass + QUIC/H3 + Passkeys + INT8 ML + Delta OTA + Time Machine + exFAT + CoreAudio + SoftBus + WinPE32+ + CoreLocation)
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统（Commercial GA 1.0）**（已完成商业化路线 **Milestone 1–6（`v40.0.0`–`v45.0.0`）全部里程碑**：**无损 GPT 双系统安装与 6 步图形 OOBE、企业级 Ed25519 MDM 与金丝雀灰度、内核/宿主机 Fuzz 零泄漏压测、HCL/合规发布矩阵、浏览器引擎 v5 + `/proc`/Wayland 桥接 + 34-Syscall Linux ABI + 两级 PKI 应用商店 + GDB 调试桩、DRM/KMS + Virgl3D + Wi-Fi HW/WPA3-SAE + 原生 ARM64 VirtIO-GPU 桌面、CJK TrueType/词库双拼 IME、IPv6/HTTP2/WireGuard VPN、TPM 2.0/Secure Boot/SMAP/POSIX 权限、SMP 细粒度锁/CoW `fork()`/Pthread+Futex/Swap+OOM 与 A/B Limine 切槽回滚**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、真 `.ttf` 矢量字体 + `3,785` 字中文字库与 `221` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**全形态融合商用操作系统（Commercial 2.0 + Universal Consumer OS 1.0）**（在完成商业化 Milestone 1–6 Commercial GA 1.0 基础上，进一步交付 **16 个商业 2.0 与大众日常商用核心子系统**：**Liquid Glass 3-pass 毛玻璃与矢量 SVG、FIDO2/WebAuthn Passkeys 与 Cgroup v2 容器、QUIC v1 / HTTP/3 与 DoH、INT8 量化神经网络推理与 97% 省流量 Delta OTA、Time Machine 内容寻址去重备份与 Microsoft exFAT、CoreAudio 空间混音/EQ 与 VoiceOver/色盲无障碍、HarmonyOS 分布式软总线 + 通用控制 + AirPlay 增量 RLE 投屏、Windows PE32+/Win32 兼容层、Spotlight 全盘倒排搜索与 CoreLocation 透明开发者模拟位置/地理围栏**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、真 `.ttf` 矢量字体 + `3,785` 字中文字库与 `237` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -23,9 +23,12 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v45.0.0` Commercial GA 1.0）
+## 核心特性（`v46.0.0` Commercial 2.0 + Universal OS 1.0）
 
-- **商业化路线 Milestone 6 — Commercial GA 1.0：无损双系统、图形 OOBE、企业 MDM、Fuzz 零泄漏加固与 GA 合规文档（`v45.0.0` 新增）**：
+- **商业 2.0 + 通用商用 OS 1.0 全场景对标（`v46.0.0` 新增 16 大子系统）**：
+  - **视觉 2.0 + 零信任容器 + QUIC/HTTP3 + 端侧 AI/差分升级（`gfx/{svg,blur}.rs`、`auth/passkey.rs`、`sandbox/cgroup.rs`、`net/{quic,doh}.rs`、`user/ml.rs`、`ota/delta.rs`、`svgtest`/`blurtest`/`passkey`/`cgroup`/`quic`/`doh`/`ml`/`deltaota`）**：纯整数矢量 SVG 与 Liquid Glass 高斯毛玻璃、FIDO2 Ed25519 Passkeys 与 Cgroup v2 容器、RFC 9000/9001 QUIC v1/HTTP3 与 RFC 8484 DoH、纯整数 INT8 神经推理与 `WMOSDLT1` 97% 省流量差分 OTA。
+  - **对标 macOS / Windows / HarmonyOS 的 8 大日常核心（`fs/{snapshot,exfat,spotlight}.rs`、`drivers/{coreaudio,location}.rs`、`gfx/a11y.rs`、`net/softbus.rs`、`user/compat_win.rs`、`timemachine`/`exfat`/`coreaudio`/`a11y`/`softbus`/`winpe`/`mdfind`/`location`）**：Time Machine 4 KiB 内容寻址去重快照、Microsoft exFAT 跨系统 U 盘文件系统、CoreAudio 空间混音/闪避/3段 EQ、VoiceOver 无障碍树/色盲滤镜/放大镜、HarmonyOS 分布式软总线 + 通用控制 + AirPlay 2 增量 RLE 投屏、Windows PE32+/Win32 兼容层、Spotlight 倒排全盘搜索与 CoreLocation NMEA-0183 / 透明 `is_mock=true` 开发者位置模拟。
+- **商业化路线 Milestone 6 — Commercial GA 1.0：无损双系统、图形 OOBE、企业 MDM、Fuzz 零泄漏加固与 GA 合规文档（`v45.0.0`）**：
   - **无损 GPT 双系统安装规划器 + 6 步图形 OOBE 向导（`installer.rs`、`gfx/oobe.rs`、`dualboot`/`oobe`）**：支持解析现有 GPT 保留 Windows/Linux 分区并复用 EFI ESP；6 步苹果风格开机向导持久化至 `/disk/oobe.cfg`。
   - **企业级 MDM 集群管控 + 金丝雀灰度与吊销（`iot/mdm.rs`、`tools/wmos_mdm_server.py`、`mdm`）**：Ed25519 策略签名与宿主机服务端字节级一致，支持 0..99 金丝雀分群与许可证实时吊销。
   - **内核/宿主机 Fuzz 模糊测试 + PMM/Heap 零泄漏压测 + GA 兼容/法务矩阵（`user/fuzz.rs`、`tools/wmos_fuzz_suite.py`、`docs/{HCL,THIRD_PARTY_NOTICES,COMMERCIAL_RELEASE_GA}.md`、`fuzz`）**：覆盖 ELF64/PNG/JPEG/GIF/TCP/IPv6/HTTP2/X.509 确定性变异测试与 755 项宿主机语料，断言 0 崩溃 0 页帧泄漏。

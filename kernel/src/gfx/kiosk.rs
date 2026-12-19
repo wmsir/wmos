@@ -33,9 +33,9 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
     fb.fill_rect_alpha(0, TOP_BAR_H, w, 1, Color::rgb(10, 132, 255), 220);
 
     let title_str = if w >= 600 {
-        "WMOS v45.0.0 // COMMERCIAL GA 1.0 — BROWSER V5, WAYLAND, DUAL-BOOT, MDM & ZERO-TRUST KIOSK"
+        "WMOS v46.0.0 // COMMERCIAL 2.0 + OS 1.0 — LIQUID GLASS, QUIC/H3, PASSKEYS, SOFTBUS & EXFAT"
     } else {
-        "WMOS KIOSK v45.0.0"
+        "WMOS KIOSK v46.0.0"
     };
     fb.draw_str(18, 17, title_str, color::TEXT_PRIMARY, None);
 

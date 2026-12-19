@@ -172,7 +172,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v45.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v46.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1561,13 +1561,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 45.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 46.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("45.0.0"), color::TERM_GREEN));
+                    out.push((String::from("46.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1578,8 +1578,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 45.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M4500"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 46.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M4600"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1760,6 +1760,22 @@ impl TerminalState {
                     "oobe" => "oobe [selftest] - 6-step Apple Setup Assistant graphical OOBE onboarding wizard",
                     "mdm" => "mdm [status|selftest] - enterprise Ed25519 MDM policy, Canary cohort & license revocation",
                     "fuzz" => "fuzz [rounds] - in-kernel deterministic parser fuzzer & PMM/Heap zero-leak stress suite",
+                    "svgtest" => "svgtest - verify pure-integer vector SVG parser & anti-aliased rasterizer",
+                    "blurtest" => "blurtest - verify Liquid Glass 3-pass Gaussian blur & soft drop-shadow engine",
+                    "passkey" => "passkey - verify FIDO2/WebAuthn Ed25519 passwordless Passkey attestation & sign-count",
+                    "cgroup" => "cgroup - verify Cgroup v2 CPU/memory/PID quotas & container namespace isolation",
+                    "quic" => "quic - verify RFC 9000/9001 QUIC v1 Initial keys & RFC 9114 HTTP/3 framing",
+                    "doh" => "doh - verify RFC 8484 DNS-over-HTTPS wire codec & 32-entry TTL cache",
+                    "ml" => "ml - verify pure-integer INT8 quantized neural engine (MatMul/ReLU/Softmax)",
+                    "deltaota" => "deltaota - verify WMOSDLT1 binary delta OTA diff/patch & SHA-256 verification",
+                    "timemachine" => "timemachine - verify content-addressed 4 KiB deduplicated Time Machine snapshots",
+                    "exfat" => "exfat - verify Microsoft exFAT cross-OS USB/SD filesystem format/mount/UTF-16LE R/W",
+                    "coreaudio" => "coreaudio - verify CoreAudio multi-app spatial mixer, auto-ducking & 3-band EQ",
+                    "a11y" => "a11y - verify VoiceOver accessibility tree, color-blind Daltonizer & magnifier",
+                    "softbus" => "softbus - verify HarmonyOS SoftBus X25519, Universal Control & AirPlay delta-RLE mirror",
+                    "winpe" => "winpe - verify Windows PE32+ (.exe) parser & Win32-to-WMOS syscall compatibility shim",
+                    "mdfind" => "mdfind [query|--selftest] - Spotlight full-text inverted search index over files & apps",
+                    "location" => "location [status|mock <lat_e6> <lon_e6>|clear|selftest] - CoreLocation & transparent dev test simulator",
                     "mediainfo" | "ffprobe" => "mediainfo <path> - probe container, video/audio codec, resolution, fps & duration",
                     "codec" => "codec [list|install <id>|install-file <elf> <id>|pull <url> <id>|rm <id>] - manage Ring-3 codec plugins",
                     _ => "POSIX + macOS + Rust no_std microkernel shell; supports |, >, >>, ;, &&, $VAR, ~",
@@ -1774,7 +1790,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v45.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v46.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -2265,7 +2281,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v45.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v46.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2407,7 +2423,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v45.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v46.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2471,7 +2487,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v45.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v46.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -5664,7 +5680,7 @@ impl TerminalState {
                             .unwrap_or_else(|| String::from(default_dst));
                         let host = self.env.get("HOST").map(|s| s.as_str()).unwrap_or("wmos-mac");
                         let mut body = format!(
-                            "# WMOS v45.0.0 System Backup\nVERSION=45.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
+                            "# WMOS v46.0.0 System Backup\nVERSION=46.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
                             host,
                             i18n::current().code(),
                             self.active_theme.name()
@@ -6914,6 +6930,178 @@ impl TerminalState {
                     rep.pmm_leak_frames,
                     rep.passed
                 );
+            }
+            "svgtest" => {
+                let ok = crate::gfx::svg::svg_selftest();
+                out.push((
+                    format!("Vector SVG Parser & Anti-Aliased Rasterizer: selftest={}", ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!("[wmos] svg ok selftest={}", ok);
+            }
+            "blurtest" => {
+                let ok = crate::gfx::blur::blur_selftest();
+                out.push((
+                    format!("Liquid Glass 3-Pass Gaussian Blur & Soft Shadow Engine: selftest={}", ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!("[wmos] blur ok liquid_glass=ok selftest={}", ok);
+            }
+            "passkey" => {
+                let ok = crate::auth::passkey::passkey_selftest();
+                out.push((
+                    format!("FIDO2/WebAuthn Ed25519 Passkeys (Attestation + Sign-Count Guard): selftest={}", ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!("[wmos] passkey ok fido2=ed25519 selftest={}", ok);
+            }
+            "cgroup" => {
+                let ok = crate::sandbox::cgroup::cgroup_selftest();
+                out.push((
+                    format!("Cgroup v2 Quotas & Container Namespace Isolation: selftest={}", ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!("[wmos] cgroup ok v2=ok ns=ok selftest={}", ok);
+            }
+            "quic" => {
+                let ok = crate::net::quic::quic_selftest();
+                out.push((
+                    format!("RFC 9000/9001 QUIC v1 & RFC 9114 HTTP/3 Transport: selftest={}", ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!("[wmos] quic ok v1=ok http3=ok selftest={}", ok);
+            }
+            "doh" => {
+                let ok = crate::net::doh::doh_selftest();
+                out.push((
+                    format!("RFC 8484 DNS-over-HTTPS (DoH) & 32-Entry TTL Cache: selftest={}", ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!("[wmos] doh ok rfc8484=ok cache=ok selftest={}", ok);
+            }
+            "ml" => {
+                let ok = crate::user::ml::ml_selftest();
+                out.push((
+                    format!("Pure-Integer INT8 Quantized Neural ML Inference Engine: selftest={}", ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!("[wmos] ml ok int8=ok selftest={}", ok);
+            }
+            "deltaota" => {
+                let ok = crate::ota::delta::delta_ota_selftest();
+                out.push((
+                    format!("WMOSDLT1 Binary Delta OTA Diff/Patch Engine: selftest={}", ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!("[wmos] deltaota ok wmosdlt1=ok selftest={}", ok);
+            }
+            "timemachine" => {
+                let ok = crate::fs::snapshot::timemachine_selftest();
+                out.push((
+                    format!("Time Machine Content-Addressed 4 KiB Deduplicated Snapshots: selftest={}", ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!("[wmos] timemachine ok dedup=ok selftest={}", ok);
+            }
+            "exfat" => {
+                let ok = crate::fs::exfat::exfat_selftest();
+                out.push((
+                    format!("Microsoft exFAT Cross-OS USB/SD Filesystem (UTF-16LE + Checksums): selftest={}", ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!("[wmos] exfat ok utf16=ok selftest={}", ok);
+            }
+            "coreaudio" => {
+                let ok = crate::drivers::coreaudio::coreaudio_selftest();
+                out.push((
+                    format!("CoreAudio Spatial Audio Graph (Multi-App Mixer + Ducking + 3-Band EQ): selftest={}", ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!("[wmos] coreaudio ok spatial=ok eq=ok selftest={}", ok);
+            }
+            "a11y" => {
+                let ok = crate::gfx::a11y::a11y_selftest();
+                out.push((
+                    format!("System Accessibility (VoiceOver Tree + Color-Blind Daltonizer + Magnifier): selftest={}", ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!("[wmos] a11y ok voiceover=ok daltonizer=ok selftest={}", ok);
+            }
+            "softbus" => {
+                let ok = crate::net::softbus::softbus_selftest();
+                out.push((
+                    format!("HarmonyOS SoftBus + Apple Universal Control + AirPlay 2 Delta-RLE Mirror: selftest={}", ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!("[wmos] softbus ok x25519=ok airplay_rle=ok selftest={}", ok);
+            }
+            "winpe" => {
+                let ok = crate::user::compat_win::winpe_selftest();
+                out.push((
+                    format!("Windows PE32+ (.exe) Loader & Win32 API Compatibility Shim: selftest={}", ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!("[wmos] winpe ok pe32plus=ok win32_shim=ok selftest={}", ok);
+            }
+            "mdfind" => {
+                let ok = crate::fs::spotlight::spotlight_selftest();
+                let st = crate::fs::spotlight::rebuild_index();
+                if let Some(q) = args.first().filter(|a| *a != "--selftest") {
+                    let hits = crate::fs::spotlight::search(q, 8);
+                    out.push((
+                        format!("Spotlight Index ({} docs, {} tokens): {} hit(s) for '{}'", st.doc_count, st.token_count, hits.len(), q),
+                        color::TERM_CYAN,
+                    ));
+                    for h in &hits {
+                        out.push((format!("  [{}] {} (score={})", h.category, h.path, h.score), color::TEXT_PRIMARY));
+                    }
+                } else {
+                    out.push((
+                        format!("Spotlight Full-Text Index: docs={} tokens={} selftest={}", st.doc_count, st.token_count, ok),
+                        if ok { color::TERM_GREEN } else { color::DOT_RED },
+                    ));
+                }
+                crate::serial_println!(
+                    "[wmos] mdfind ok docs={} tokens={} selftest={}",
+                    st.doc_count,
+                    st.token_count,
+                    ok
+                );
+            }
+            "location" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("selftest");
+                match sub {
+                    "mock" if args.len() >= 3 => {
+                        let lat = args[1].parse::<i32>().unwrap_or(39_904_200);
+                        let lon = args[2].parse::<i32>().unwrap_or(116_407_400);
+                        match crate::drivers::location::set_mock_location(lat, lon, 450, 5) {
+                            Ok(fix) => {
+                                out.push((
+                                    format!("CoreLocation Developer Test Mock SET: lat_e6={} lon_e6={} is_mock={} (transparent)", fix.lat_e6, fix.lon_e6, fix.is_mock),
+                                    color::TERM_GREEN,
+                                ));
+                                crate::serial_println!("[wmos] location mock ok lat_e6={} lon_e6={} is_mock={}", fix.lat_e6, fix.lon_e6, fix.is_mock);
+                            }
+                            Err(e) => {
+                                out.push((format!("location mock error: {}", e), color::DOT_RED));
+                            }
+                        }
+                    }
+                    "clear" => {
+                        crate::drivers::location::clear_mock_location();
+                        out.push((String::from("CoreLocation Developer Test Mock CLEARED (restored real fix)"), color::TERM_CYAN));
+                        crate::serial_println!("[wmos] location clear ok");
+                    }
+                    _ => {
+                        let ok = crate::drivers::location::location_selftest();
+                        let st = crate::drivers::location::status();
+                        out.push((
+                            format!("CoreLocation & Developer Simulator: mock_active={} audit={} selftest={}", st.mock_enabled, st.mock_audit_count, ok),
+                            if ok { color::TERM_GREEN } else { color::DOT_RED },
+                        ));
+                        crate::serial_println!("[wmos] location selftest ok is_mock_invariant=ok selftest={}", ok);
+                    }
+                }
             }
             "sysota" => {
                 let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
@@ -8698,7 +8886,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v45.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
+                out.push((String::from("wmos v46.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
                 out.push((String::from("Continuous Video Streaming | Multi-File C99 Make | RSA/P-256 TLS 1.3 | Mission Control | Android Super Device APK"), color::TEXT_MUTED));
             }
             "reboot" => {

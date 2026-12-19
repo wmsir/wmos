@@ -1,11 +1,14 @@
 pub mod chat;
 pub mod cloud;
 pub mod cookie;
+pub mod doh;
 pub mod http2;
 pub mod httpd;
 pub mod ipp;
 pub mod ipv6;
+pub mod quic;
 pub mod sock;
+pub mod softbus;
 pub mod superdev;
 pub mod tcp;
 pub mod tls;

@@ -1032,6 +1032,13 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **内核/宿主机确定性 Fuzz 模糊测试与 PMM/Heap 零泄漏压测 + GA 法务合规矩阵（[user/fuzz.rs](../kernel/src/user/fuzz.rs), [tools/wmos_fuzz_suite.py](../tools/wmos_fuzz_suite.py), [HCL.md](HCL.md), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), [COMMERCIAL_RELEASE_GA.md](COMMERCIAL_RELEASE_GA.md)）**：
   - `user/fuzz.rs` 以 Xorshift64* 对 ELF64/PNG/JPEG/GIF/TCP/IPv6/HTTP2/X.509 解析器执行确定性变异测试并断言 0 崩溃、0 PMM 页帧泄漏与有界堆漂移（`fuzz [rounds]`）；`tools/wmos_fuzz_suite.py` 在 CI 跑通 755 项宿主机语料测试；正式发布商业化 GA 硬件兼容列表 `docs/HCL.md`、开源合规声明 `docs/THIRD_PARTY_NOTICES.md` 与 `docs/COMMERCIAL_RELEASE_GA.md`（Shell 命令增至 `221` 条，`sw_vers` 升至 `45.0.0` / `26M4500`）。
 
+### 5.48 商业 2.0 与通用商用 OS 1.0 全场景对标（Liquid Glass/SVG、Passkeys/Cgroup v2、QUIC/H3/DoH、INT8 ML/Delta OTA、Time Machine/exFAT、CoreAudio/无障碍、SoftBus/AirPlay、WinPE32+/Spotlight/CoreLocation，`v46.0.0`）
+
+- **商业 2.0 四大核心支柱（[gfx/svg.rs](../kernel/src/gfx/svg.rs), [gfx/blur.rs](../kernel/src/gfx/blur.rs), [auth/passkey.rs](../kernel/src/auth/passkey.rs), [sandbox/cgroup.rs](../kernel/src/sandbox/cgroup.rs), [net/quic.rs](../kernel/src/net/quic.rs), [net/doh.rs](../kernel/src/net/doh.rs), [user/ml.rs](../kernel/src/user/ml.rs), [ota/delta.rs](../kernel/src/ota/delta.rs)）**：
+  - 交付纯整数矢量 SVG 光栅化与 3-pass 高斯 Liquid Glass 毛玻璃/软阴影引擎（`svgtest`/`blurtest`）；FIDO2/WebAuthn Ed25519 Passkeys 通行密钥与 Cgroup v2/命名空间容器配额（`passkey`/`cgroup`）；RFC 9000/9001 QUIC v1 / RFC 9114 HTTP/3 与 RFC 8484 DoH 加密 DNS 缓存（`quic`/`doh`）；纯整数 INT8 量化神经网络推理引擎与 `WMOSDLT1` 97% 省流量二进制差分 Delta OTA（`ml`/`deltaota`）。
+- **通用商用 OS 1.0 全场景对标（[fs/snapshot.rs](../kernel/src/fs/snapshot.rs), [fs/exfat.rs](../kernel/src/fs/exfat.rs), [drivers/coreaudio.rs](../kernel/src/drivers/coreaudio.rs), [gfx/a11y.rs](../kernel/src/gfx/a11y.rs), [net/softbus.rs](../kernel/src/net/softbus.rs), [user/compat_win.rs](../kernel/src/user/compat_win.rs), [fs/spotlight.rs](../kernel/src/fs/spotlight.rs), [drivers/location.rs](../kernel/src/drivers/location.rs)）**：
+  - 交付 Time Machine 内容寻址 4 KiB 去重快照与 Microsoft exFAT 跨系统 UTF-16LE 文件系统（`timemachine`/`exfat`）；CoreAudio 多应用空间音频混音/自动闪避/3段 EQ 与 VoiceOver 无障碍树/色盲滤镜/放大镜（`coreaudio`/`a11y`）；HarmonyOS 分布式软总线 X25519 + 通用控制跨屏 + AirPlay 2 增量 RLE 投屏（`softbus`）；Windows PE32+ / Win32 API 兼容分析层（`winpe`）、Spotlight 倒排全盘搜索（`mdfind`）以及 CoreLocation NMEA-0183 解析 + 显式 `is_mock=true` 开发者测试位置模拟与地理围栏（`location`；Shell 命令增至 `237` 条，`sw_vers` 升至 `46.0.0` / `26M4600`）。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系

@@ -1,4 +1,6 @@
+pub mod a11y;
 pub mod apps;
+pub mod blur;
 pub mod browser;
 pub mod calendar;
 pub mod chat;
@@ -21,6 +23,7 @@ pub mod player;
 pub mod plugin;
 pub mod png;
 pub mod shortcuts;
+pub mod svg;
 pub mod ttf;
 pub mod ui;
 pub mod vkb;
