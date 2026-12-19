@@ -33,6 +33,11 @@ global_asm!(
 .section .text.boot,"ax"
 .global _start
 _start:
+    /* Enable EL1 FP/SIMD (CPACR_EL1.FPEN = 0b11) before Rust entry */
+    mov  x0, #0x300000
+    msr  cpacr_el1, x0
+    isb
+
     /* Set up 64 KiB kernel stack */
     adrp x0, __stack_top
     add  x0, x0, :lo12:__stack_top
