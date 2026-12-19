@@ -27,7 +27,8 @@
 - **变更摘要**：
   - **Phase IV 全部 6 大长期支柱一次性零冲突落地**：交付 ACPI 6.4 AML 字节码解释器与 GPU 3D/Shader IR/VA-API/多屏热插拔；交付 Intel VT-x/EPT 4 级虚拟化与 `ext4` JBD2 崩溃重放/`fsck` 修复；交付 ARM64 IEEE 1275 FDT/DTB 解析与移动 SoC HAL（PMIC/DVFS/MIPI-DSI/触控手势/RIL AT）；交付商业云遥测/CDN/MDM 运维、UEFI EV 提交包与跨平台 SDK/VS Code DAP 桥/UI 设计器；交付 RichText/BiDi/彩色 Emoji/DnD/剪贴板历史，并将离线共振峰 TTS 实时推流至 `CoreAudioGraph` 完成开机与交互热路径闭环校验。
 - **验证结果**：
-  - 本地 `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**0 errors, 0 warnings**；`SH_CR_TOTAL=0`、4 个 Phase IV Python 工具 `py_compile` 与 `--self-test` 全通；GitHub Actions 7 阶段双架构 CI 正在运行。
+  - 本地 `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**0 errors, 0 warnings**；`SH_CR_TOTAL=0`、4 个 Phase IV Python 工具 `py_compile` 与 `--self-test` 全通。
+  - GitHub Actions 7 阶段双架构 CI Run [#50521302965](https://github.com/wmsir/wmos/actions/runs/50521302965)：**首推一次全绿通过（`success`）**（`l4 selftest ok aml=ok gpu3d=ok vmx=ok fsck=ok richtext=ok tts_audio_bridge=ok`、`tts ok samples=8672 mixed_peak=2627`、ARM64 `l4 selftest ok dtb=ok soc=ok` 及全部 4 个 Phase IV Python 工具 `--self-test` 全通）；独立 5 屏真机视觉 QA：**`VERDICT: SHIP`**。
 
 ---
 
