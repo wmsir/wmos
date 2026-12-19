@@ -2326,7 +2326,7 @@ for reboot_marker in \
     "[wmos] fs cat disk/projects/commercial_note.txt ok" \
     "[wmos] bin exec ok cmd=myhello path=/disk/bin/myhello.elf exit=0" \
     "[wmos] locale ok lang=zh_CN.UTF-8" \
-    "[wmos] pkg ok catalog=12 installed=5" \
+    "[wmos] pkg ok catalog=13 installed=5" \
     "[wmos] codec ok catalog=4 installed=2" \
     "[wmos] wallpaper ok source=home/wmos/Pictures/sequoia_4k.jpg" \
     "[wmos] shortcuts ok built_in=4 user=3" \

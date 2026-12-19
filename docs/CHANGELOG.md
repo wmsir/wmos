@@ -36,7 +36,7 @@
   - **6 阶段 CI 实测（`verify-qemu.sh`）**：将 `usb-test.img` 格式化为真实 36 MiB FAT32 优盘并预置 `USB_HELLO.TXT`，在 QEMU 中验证 xHCI 优盘读/写并经宿主机 `mtools` 回读校验 `::/from_wmos.txt`；实测 `/app.html` 远程 `/logo.png` 加载、QuickJS DOM 按钮点击、HTTP `POST /submit`、`/sample.txt` 下载、`/disk/reminders.cfg` 持久化与 ACPI FADT。
 - **验证结果**：
   - 本地 `tools/gen_cjk_font.ps1`（`1,268` 字模）+ `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`SH_CR_TOTAL=0`。
-  - GitHub Actions `main` 分支 6 阶段 CI：待本次推送完成后回填运行链接与视觉验收结论。
+  - GitHub Actions `main` 分支 6 阶段 CI：同步修正冷重启断言 `catalog=13`（含新增 `Calendar.app`），待本次推送完成后回填全绿运行链接与实机视觉验收结论。
 
 ---
 
