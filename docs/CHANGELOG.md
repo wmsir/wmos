@@ -27,7 +27,8 @@
 - **变更摘要**：
   - **Phase V 商业化交付全栈收官（6 路 Swarm 一次性零冲突集成）**：交付 24 款原生商业应用套件核心（Docs/Sheets/Mail/Photo Studio/Code IDE）；交叉编译 `/disk/bin/oss_posix_cert.elf` 并在 CI Stage 8 对真实 `qemu-uefi.log` + `qemu-aarch64.log` 执行 `10/10` 开源软件与双架构认证；接入 `wmos_redteam_audit.py` 红队安全自审（15 协议解析器加固 + 零密钥泄漏）与 CycloneDX 1.5 SBOM 导出及非 root TLS 1.3 云部署栈；交付 72 小时 PDU 抗掉电老化架、一键安全制盘与 GPT 备份还原图形助手、OEM 产线量产烧录器以及完整中英双语手册与商业 SLA。
 - **验证结果**：
-  - 本地 `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**0 errors, 0 warnings**；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、5 个 Phase V Python 工具 `--self-test` 与 `wmos_redteam_audit.py audit --repo .` 全部通过；GitHub Actions 8 阶段双架构 CI 正在运行。
+  - 本地 `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**0 errors, 0 warnings**；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、5 个 Phase V Python 工具 `--self-test` 与 `wmos_redteam_audit.py audit --repo .`（`OVERALL VERDICT: PASS`）全部通过。
+  - GitHub Actions 8 阶段双架构 CI Run [#50523870066](https://github.com/wmsir/wmos/actions/runs/50523870066)：**首推一次全绿通过（`success`）**（`l5 selftest ok office_suite_24=ok`、`office ok apps=24`、`OSS_POSIX_CERT_PASS checks=5 failed=0`、Stage 8 真实日志 **10/10 开源软件 + ARM64 7/7 `CERTIFIED`**、CycloneDX 1.5 SBOM `17` 项组件）；独立 5 屏真机视觉 QA：**`VERDICT: SHIP`**。
 
 ---
 
