@@ -1685,9 +1685,9 @@ if os.path.exists(sock_path):
         send_and_wait(s, "h2test", "[wmos] http2 ok hpack=true streams=ok", timeout=10.0)
         send_and_wait(s, "wg selftest", "[wmos] wg0 ok blake2s=ok noise_ik=ok replay_guard=ok selftest=true", timeout=15.0)
         send_and_wait(s, "tpm quote", "[wmos] tpm2 ok backend=", timeout=15.0)
-        send_and_wait(s, "chown 1000 1000 /disk/persist.txt", "[wmos] chown ok path=disk/persist.txt uid=1000 gid=1000", timeout=10.0)
-        send_and_wait(s, "chmod 600 /disk/persist.txt", "[wmos] chmod ok path=disk/persist.txt mode=0600", timeout=10.0)
-        send_and_wait(s, "chmod 644 /disk/persist.txt", "[wmos] chmod ok path=disk/persist.txt mode=0644", timeout=10.0)
+        send_and_wait(s, "chown 1000 1000 /disk/persist.txt", "[wmos] chown ok path=/disk/persist.txt uid=1000 gid=1000", timeout=10.0)
+        send_and_wait(s, "chmod 600 /disk/persist.txt", "[wmos] chmod ok path=/disk/persist.txt mode=0600", timeout=10.0)
+        send_and_wait(s, "chmod 644 /disk/persist.txt", "[wmos] chmod ok path=/disk/persist.txt mode=0644", timeout=10.0)
 
         # Open WMOS QQ on #world directly (Media Player stays unfocused for keyboard until clicked) and type a live WAN message!
         send_command(s, "qq open #world")
@@ -2295,9 +2295,9 @@ for uefi_marker in \
     "[wmos] wg0 ok blake2s=ok noise_ik=ok replay_guard=ok selftest=true" \
     "[wmos] tpm2 ok backend=" \
     "quote_verified=true" \
-    "[wmos] chown ok path=disk/persist.txt uid=1000 gid=1000" \
-    "[wmos] chmod ok path=disk/persist.txt mode=0600" \
-    "[wmos] chmod ok path=disk/persist.txt mode=0644" \
+    "[wmos] chown ok path=/disk/persist.txt uid=1000 gid=1000" \
+    "[wmos] chmod ok path=/disk/persist.txt mode=0600" \
+    "[wmos] chmod ok path=/disk/persist.txt mode=0644" \
     "[wmos] kiosk ro=on" \
     "[wmos] fs write blocked (ro)" \
     "[wmos] kiosk mode=on"

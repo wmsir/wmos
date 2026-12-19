@@ -30,7 +30,7 @@
 - **变更摘要**：
   - **商业化 Milestone 3（`M3-1` .. `M3-6` 全部落地，4 路 Swarm 并行开发集成）**：交付 CJK TrueType 双字体槽 + 64 位整数仿射复合字形与词库级自然码双拼/模糊音/自学习输入法（内置 `/disk/ime/pinyin.dict`）；交付异步非阻塞 Socket/epoll 就绪表与 TCP OOO/SACK 重组；交付 IPv6 EUI-64 SLAAC/NDP、HTTP/2 HPACK/代理与纯 Rust BLAKE2s-256 `Noise_IKpsk2` WireGuard `wg0`；交付 TPM 2.0 TIS/CRB + Ed25519 Quote、UEFI Secure Boot `BOOTX64.EFI` 签名验签、`CR4.SMAP` 守卫 + 28-bit KASLR 及多用户 POSIX `chmod`/`chown` 持久化权限审计；同步将示例 MP3 ID3 专辑标签更新为 `WMOS v42 Originals`。
 - **验证结果**：
-  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、`PY_AST_OK=5`、`wmos_secureboot_sign.py --self-test` 通过；CI `verify-qemu.sh` 先执行 `chown 1000 1000` 再验证严格 POSIX `chmod 600/644`；GitHub Actions 7 阶段双架构 CI 正在运行。
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、`PY_AST_OK=5`、`wmos_secureboot_sign.py --self-test` 通过；CI `verify-qemu.sh` 对齐 `/disk/persist.txt` 前导斜杠并先执行 `chown 1000 1000` 再验证严格 POSIX `chmod 600/644`；GitHub Actions 7 阶段双架构 CI 正在运行。
 
 ---
 
