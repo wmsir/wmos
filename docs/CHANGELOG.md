@@ -33,7 +33,8 @@
   - **6 阶段 QEMU CI 全链路验证（`verify-qemu.sh`）**：将 `high_aac.mp4` 扩为 3.6 秒多窗视频并实测 `play --stream /disk/Media/high_aac.mp4` 跨窗解码（`chunks=2`），实测 `make /home/wmos/Code/project` 构建 2 文件工程并运行 `wmos_calc` 验证输出 `MultiFile C99 OK gcd=21 fact12=479001600`，同时构建签名 `WMOS-Launcher.apk v32.0.0`。
 - **验证结果**：
   - 本地 `tools/gen_cjk_font.ps1`（`1,272` 字模）+ `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、`VERIFY_PY_BLOCKS_OK=8`。
-  - GitHub Actions 6 阶段 CI：待本次推送后自动验证并回填链接。
+  - GitHub Actions `main` 分支 6 阶段 CI：[Run #50434490816](https://github.com/wmsir/wmos/actions/runs/50434490816) 首次推送全绿通过（实测 `play --stream /disk/Media/high_aac.mp4` 连续多窗流式解码 `chunks=2`、`make /home/wmos/Code/project` 多文件 C99 构建并原生运行 `wmos_calc` 输出 `MultiFile C99 OK gcd=21 fact12=479001600`、构建签名 `WMOS-Launcher.apk v32.0.0` 及全部 6 阶段 UEFI/BIOS/VirtIO/Portrait/Bare-Metal NVMe 校验）。
+  - 独立只读视觉 QA 终审 4 张 UEFI 实机截图（`boot-preview-v32.png`、`ipados-preview-v32.png`、`ios-preview-v32.png`、`kiosk-preview-v32.png`）：全部零缺字、零错位、零旧版本残留，签发 `VERDICT: SHIP`。
 
 ---
 
