@@ -34,7 +34,9 @@
   - **TCP RFC 5681 拥塞控制（`net/tcp.rs`）**：实现 Slow Start / Congestion Avoidance / 3-Dup-ACK Fast Retransmit 与整数 Jacobson/Karels SRTT/RTO 动态估算（`tcpstats`）。
   - **`ext4` JBD2 日志审计 + A/B 原子系统 OTA（`fs/ext4.rs`、`ota/ab.rs`）**：解析 Inode 8 JBD2 超级块（`0xC03B3998`）、同步 `bg_itable_unused` / CRC-16 `GDT_CSUM` / `i_extra_isize` 且写入后通过宿主机 `e2fsck -fn` 零错误体检；实现 `sysota status|stage|switch|confirm|rollback` 全闭环（槽位载荷写入 `/disk/ota/wmos-slot-{a,b}.bin`，保持 `/disk/boot/` 引导区只读保护）并持久化 `/disk/boot_ab.cfg`。
 - **验证结果**：
-  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；静态卫生检查 `SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、Python AST 全通过；待 GitHub Actions 7 阶段双架构 CI 与 4 屏视觉审计验收。
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；静态卫生检查 `SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、`PY_AST_OK=14`。
+  - GitHub Actions 7 阶段双架构 CI Run [`#50472126608`](https://github.com/wmsir/wmos/actions/runs/50472126608)：**全绿通过**（实测 `virtio-gpu ok scanout=1280x800 surf=320x200 res_id=1 cursor=ok`、`virtio-gpu blit ok w=320 h=200 blits=3`、`virtio-gpu cursor ok x=420 y=280 ok=true`、`wifi mac+fw ok states=6 state=CONNECTED rsn=ccmp-psk fw_verified=1`、`tcp cc ok tx=67 cwnd=5915 srtt=10ms`、`ext4 journal ok magic=0xc03b3998 ino=8 seq=1 blocks=1024 clean=true` + 宿主机 `e2fsck -fn` 零错误、`sysota stage/switch/confirm/rollback` 全闭环 + 宿主机 `mtype ::/boot_ab.cfg` 校验通过）。
+  - 独立 4 屏视觉审计（macOS Sequoia / iPadOS 18 / iOS 18 竖屏 / Smart Kiosk）：**`VERDICT: SHIP`**（零严重缺陷）。
 
 ---
 
