@@ -6,6 +6,7 @@ pub mod idt;
 pub mod io;
 pub mod pic;
 pub mod pit;
+pub mod power;
 pub mod rtc;
 pub mod serial;
 pub mod smp;

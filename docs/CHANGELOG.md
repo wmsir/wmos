@@ -18,6 +18,25 @@
 
 ---
 
+## [v35.0.0] - 2026-12-19
+
+- **变更类型**：`feat` / `fs` / `drivers` / `arch` / `arm64` / `ci` / `docs`
+- **改动文件**：
+  - 原生纯 Rust Linux `ext4` 读写文件系统（`/ext4/`）：`kernel/src/fs/ext4.rs`（新增）、`kernel/src/fs/mod.rs`
+  - `VirtIO-GPU` (`0x1AF4:0x1050`) 2D 硬件显示驱动与 CPUID/ACPI 电源管理：`kernel/src/drivers/virtio_gpu.rs`（新增）、`kernel/src/drivers/mod.rs`、`kernel/src/arch/power.rs`（新增）、`kernel/src/arch/mod.rs`、`kernel/src/main.rs`
+  - 原生 `aarch64-unknown-none` ARM64 微内核 crate：`kernel-aarch64/{Cargo.toml,.cargo/config.toml,linker.ld,src/main.rs,src/sha256.rs}`（新增）
+  - 新增 `ext4`、`power`、`gpu` 命令（总计 `169` 条命令，`sw_vers` `35.0.0` / `26M3500`）与全仓库 `v35.0.0` 同步、7 阶段 CI 实测与文档同步：`kernel/src/shell.rs`、`kernel/src/{arch/syscall,installer,gfx/{apps,browser,calendar,codec,desktop,kiosk,plugin},net/{httpd,superdev,tls},pkg/mod}.rs`、`.github/workflows/build.yml`、`scripts/{build-images,verify-qemu}.sh`、`tools/*`、`android/wmos-launcher/AndroidManifest.xml`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **纯 Rust `#![no_std]` Linux `ext4` 读写文件系统（`fs/ext4.rs`、`fs/mod.rs`）**：完整支持 `ext4` Superblock (`0xEF53`)、BGDT、Extent Tree (`0xF30A`)、Inode/Block 位图分配、目录项拆分追加与 `/ext4/` 自动挂载及 `ext4 [info|ls|cat]` 命令。
+  - **`VirtIO-GPU` 2D 硬件显示驱动与 CPUID/ACPI 电源管理（`virtio_gpu.rs`、`power.rs`）**：实现 `GET_DISPLAY_INFO` → `RESOURCE_CREATE_2D` → `RESOURCE_ATTACH_BACKING` → `SET_SCANOUT` → `TRANSFER_TO_HOST_2D` → `RESOURCE_FLUSH` 硬件链路及 `gpu [info|flush]`、`power [status|perf|balanced|eco]` 命令。
+  - **原生 `aarch64-unknown-none` ARM64 微内核（`kernel-aarch64/`）**：交付支持 PL011 UART、ARM Generic Timer、VirtIO-MMIO 探测、纯 Rust SHA-256、交互式 `wsh-arm64` Shell 与 ARM PSCI `SYSTEM_OFF` 关机的真实 ARM64 内核，CI 自动打包发布 `wmos-aarch64.bin` 与 `wmos-aarch64-avf.tar.gz`（Release 资产增至 `16` 项）。
+  - **7 阶段 QEMU CI 实测（`verify-qemu.sh`、`.github/workflows/build.yml`）**：UEFI Boot #1 挂载真实 `mkfs.ext4` 镜像校验读写并由宿主机 `debugfs` 回读 `/from_wmos.txt`；Stage 4 挂载 `-device virtio-gpu-pci` 校验 2D 硬件 Flush；新增 Stage 7 使用 `qemu-system-aarch64 -M virt -cpu cortex-a72` 真机引导 `dist/wmos-aarch64.elf` 并交互校验至 PSCI 关机。
+- **验证结果**：
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、`PY_AST=OK`（`VERIFY_PY_BLOCKS_OK=9`）。
+  - GitHub Actions `main` 分支 7 阶段 CI（含 `aarch64-unknown-none` 编译与 `qemu-system-aarch64` 启动）：待推送验证。
+
+---
+
 ## [v34.0.0] - 2026-12-19
 
 - **变更类型**：`feat` / `kernel` / `ipc` / `gfx` / `sdk` / `ci` / `docs`

@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v34.0.0)");
+    serial_println!("[wmos] boot ok (v35.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -275,6 +275,35 @@ pub extern "C" fn kmain() -> ! {
             );
         }
     }
+    if let Some((einfo, efiles)) = fs::mount_ext4_disk() {
+        serial_println!(
+            "[wmos] ext4 ok bus={} label={} blocks={} block_size={} files={}",
+            einfo.bus.name(),
+            einfo.label,
+            einfo.blocks_count,
+            einfo.block_size,
+            efiles
+        );
+    }
+    if let Some(gpu) = drivers::virtio_gpu::init() {
+        serial_println!(
+            "[wmos] virtio-gpu ok scanout={}x{} res_id={} flush={}",
+            gpu.scanout_w,
+            gpu.scanout_h,
+            gpu.resource_id,
+            if gpu.flush_ok { "ok" } else { "err" }
+        );
+    }
+    let pwr_st = arch::power::status();
+    serial_println!(
+        "[wmos] power ok profile={} ac={} bat={}% mhz={} dts={} hwp={}",
+        pwr_st.profile.as_str(),
+        pwr_st.ac_online,
+        pwr_st.battery_pct,
+        pwr_st.cpu_base_mhz,
+        pwr_st.has_dts,
+        pwr_st.has_hwp
+    );
     gfx::calendar::init_from_disk();
     auth::init();
     net::tls::load_pins_from_disk();

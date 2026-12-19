@@ -38,10 +38,10 @@ const MAX_INPUT_LEN: usize = 256;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 166] = [
+const COMMANDS: [&str; 169] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "calendar", "remind", "timer", "acpi",
-    "usb", "space", "backup", "sleep", "true", "false", "seq", "expr",
+    "power", "usb", "ext4", "gpu", "space", "backup", "sleep", "true", "false", "seq", "expr",
     "pwd", "cd", "ls", "ll", "mkdir", "rmdir", "cp", "mv", "rm", "touch", "cat", "write", "append",
     "head", "tail", "wc", "grep", "find", "diff", "sort", "uniq", "tee", "hexdump", "xxd", "tree",
     "stat", "sha256", "df", "env", "export", "unset", "alias", "unalias", "history", "pbcopy",
@@ -169,7 +169,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v34.0.0 Apple Unified Commercial OS: Video Stream + C99 Make + WebPKI + Super Device)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v35.0.0 Apple Unified Commercial OS: Video Stream + C99 Make + WebPKI + Super Device)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -970,6 +970,25 @@ impl TerminalState {
                             color::TERM_CYAN,
                         ));
                     }
+                } else if target_abs == "/ext4" {
+                    let ext_entries = fs::list_ext4();
+                    if ext_entries.is_empty() {
+                        out.push((String::from("/ext4/ (not mounted or empty)"), color::TERM_AMBER));
+                    } else {
+                        for e in &ext_entries {
+                            let name = e.name.strip_prefix("ext4/").unwrap_or(&e.name);
+                            let line = if long {
+                                format!("-rw-r--r-- {:8} {}", e.size, name)
+                            } else {
+                                format!("  {:24} {} B", name, e.size)
+                            };
+                            out.push((line, color::TEXT_PRIMARY));
+                        }
+                        out.push((
+                            format!("{} file(s) on Linux ext4 /ext4/", ext_entries.len()),
+                            color::TERM_CYAN,
+                        ));
+                    }
                 } else {
                     let target_fs = self.to_fs_path(&target_abs);
                     if !target_fs.is_empty() && !fs::is_dir(target_fs) {
@@ -992,6 +1011,12 @@ impl TerminalState {
                         let mut shown_dirs = Vec::new();
                         if target_fs.is_empty() {
                             shown_dirs.push(String::from("disk/"));
+                            if fs::is_usb_mounted() {
+                                shown_dirs.push(String::from("usb/"));
+                            }
+                            if fs::is_ext4_mounted() {
+                                shown_dirs.push(String::from("ext4/"));
+                            }
                         }
                         for d in fs::list_dirs() {
                             if let Some(rest) = d.strip_prefix(&prefix) {
@@ -1533,13 +1558,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 34.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 35.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("34.0.0"), color::TERM_GREEN));
+                    out.push((String::from("35.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1550,8 +1575,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 34.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M3400"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 35.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M3500"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1677,6 +1702,9 @@ impl TerminalState {
                     "space" => "space [1..4|overview] - switch macOS Virtual Desktops (Spaces 1..4) or open Mission Control (F6)",
                     "backup" => "backup [save|restore] [path] - save/restore OS config, reminders & custom CAs to /usb or /disk",
                     "usb" => "usb [info|ls|cat <file>|eject|mount] - inspect, browse, safely eject or remount USB 3.0 U-disk",
+                    "ext4" => "ext4 [info|ls|cat <file>] - inspect and read Linux ext4 read/write volume mounted at /ext4/",
+                    "power" => "power [status|perf|balanced|eco] - inspect CPU thermal/HWP/MHz, AC/battery & switch power profile",
+                    "gpu" => "gpu [info|flush] - inspect VirtIO-GPU 2D hardware display driver and flush scanout frame",
                     "mediainfo" | "ffprobe" => "mediainfo <path> - probe container, video/audio codec, resolution, fps & duration",
                     "codec" => "codec [list|install <id>|install-file <elf> <id>|pull <url> <id>|rm <id>] - manage Ring-3 codec plugins",
                     _ => "POSIX + macOS + Rust no_std microkernel shell; supports |, >, >>, ;, &&, $VAR, ~",
@@ -1691,7 +1719,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v34.0.0 x86_64 (Video Stream + C99 Make + WebPKI + Super Device)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v35.0.0 x86_64 (Video Stream + C99 Make + WebPKI + Super Device)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -2162,7 +2190,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v34.0.0 | Arch: x86_64 SMP (Chunked Video Stream + Multi-File C99 Make + WebPKI RSA/P-256 + Apple Unified)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v35.0.0 | Arch: x86_64 SMP (Chunked Video Stream + Multi-File C99 Make + WebPKI RSA/P-256 + Apple Unified)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2304,7 +2332,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v34.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v35.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2368,7 +2396,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v34.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v35.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -5561,7 +5589,7 @@ impl TerminalState {
                             .unwrap_or_else(|| String::from(default_dst));
                         let host = self.env.get("HOST").map(|s| s.as_str()).unwrap_or("wmos-mac");
                         let mut body = format!(
-                            "# WMOS v34.0.0 System Backup\nVERSION=34.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
+                            "# WMOS v35.0.0 System Backup\nVERSION=35.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
                             host,
                             i18n::current().code(),
                             self.active_theme.name()
@@ -5787,6 +5815,135 @@ impl TerminalState {
                     );
                 } else {
                     out.push((String::from("ACPI FADT not discovered (QEMU/Bochs port fallback active)"), color::TERM_AMBER));
+                }
+            }
+            "ext4" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("info");
+                match sub {
+                    "ls" => {
+                        let entries = fs::list_ext4();
+                        if !fs::is_ext4_mounted() {
+                            out.push((String::from("ext4: no ext4 volume mounted at /ext4/"), color::TERM_AMBER));
+                        } else {
+                            for e in &entries {
+                                let name = e.name.strip_prefix("ext4/").unwrap_or(&e.name);
+                                out.push((format!("  {:24} {} B", name, e.size), color::TEXT_PRIMARY));
+                            }
+                            out.push((format!("{} file(s) on /ext4/", entries.len()), color::TERM_CYAN));
+                            crate::serial_println!("[wmos] ext4 ls count={}", entries.len());
+                        }
+                    }
+                    "cat" => {
+                        let Some(fname) = args.get(1) else {
+                            out.push((String::from("Usage: ext4 cat <filename>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        let path = format!("ext4/{}", fname.trim_start_matches('/'));
+                        match fs::read_to_string(&path) {
+                            Some(txt) => {
+                                for line in txt.lines().take(32) {
+                                    out.push((String::from(line), color::TEXT_PRIMARY));
+                                }
+                                crate::serial_println!("[wmos] ext4 cat ok file={}", fname.trim_start_matches('/'));
+                            }
+                            None => {
+                                out.push((format!("ext4: file not found: /{}", path), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    _ => {
+                        if let Some(info) = fs::ext4_info() {
+                            let cnt = fs::list_ext4().len();
+                            out.push((
+                                format!(
+                                    "Linux ext4 Mounted at /ext4/: label='{}' | bus={} | block={}B inode={}B | blocks={}/{} free | inodes={}/{} free | files={}",
+                                    info.label,
+                                    info.bus.name(),
+                                    info.block_size,
+                                    info.inode_size,
+                                    info.free_blocks,
+                                    info.blocks_count,
+                                    info.free_inodes,
+                                    info.inodes_count,
+                                    cnt
+                                ),
+                                color::TERM_GREEN,
+                            ));
+                            crate::serial_println!(
+                                "[wmos] ext4 info ok label={} bus={} block_size={} files={}",
+                                info.label,
+                                info.bus.name(),
+                                info.block_size,
+                                cnt
+                            );
+                        } else {
+                            out.push((String::from("ext4: no Linux ext4 disk detected"), color::TERM_AMBER));
+                        }
+                    }
+                }
+            }
+            "power" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+                if let Some(prof) = crate::arch::power::PowerProfile::from_str(sub) {
+                    crate::arch::power::set_profile(prof);
+                    out.push((
+                        format!("Power profile switched to '{}'", prof.as_str()),
+                        color::TERM_GREEN,
+                    ));
+                } else {
+                    let st = crate::arch::power::status();
+                    out.push((
+                        format!(
+                            "Power: profile={} | AC={} | Battery={}% | CPU base/max={}/{} MHz | DTS={} Turbo={} HWP={} | ACPI S5={} (PM1a={:#x})",
+                            st.profile.as_str(),
+                            if st.ac_online { "online" } else { "battery" },
+                            st.battery_pct,
+                            st.cpu_base_mhz,
+                            st.cpu_max_mhz,
+                            st.has_dts,
+                            st.has_turbo,
+                            st.has_hwp,
+                            st.has_acpi_s5,
+                            st.pm1a_cnt_blk
+                        ),
+                        color::TERM_GREEN,
+                    ));
+                    crate::serial_println!(
+                        "[wmos] power status profile={} ac={} bat={} cpu_mhz={} dts={} hwp={}",
+                        st.profile.as_str(),
+                        st.ac_online,
+                        st.battery_pct,
+                        st.cpu_base_mhz,
+                        st.has_dts,
+                        st.has_hwp
+                    );
+                }
+            }
+            "gpu" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("info");
+                if let Some(g) = crate::drivers::virtio_gpu::info() {
+                    if sub == "flush" {
+                        let ok = crate::drivers::virtio_gpu::flush_frame();
+                        out.push((
+                            format!("VirtIO-GPU 2D flush res_id={} -> {}", g.resource_id, if ok { "OK" } else { "ERR" }),
+                            if ok { color::TERM_GREEN } else { color::DOT_RED },
+                        ));
+                        crate::serial_println!("[wmos] virtio-gpu flush ok={}", ok);
+                    } else {
+                        out.push((
+                            format!(
+                                "VirtIO-GPU 1.0 (0x1AF4:0x1050): scanout={}x{} | res_id={} | 2D flush={}",
+                                g.scanout_w,
+                                g.scanout_h,
+                                g.resource_id,
+                                if g.flush_ok { "ok" } else { "err" }
+                            ),
+                            color::TERM_GREEN,
+                        ));
+                    }
+                } else {
+                    out.push((String::from("GPU: UEFI GOP / Bochs linear framebuffer (no VirtIO-GPU PCI attached)"), color::TERM_CYAN));
                 }
             }
             "chrome" | "google-chrome" => {
@@ -6590,7 +6747,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v34.0.0 - Apple Unified Commercial OS (Video Stream + C99 Make + WebPKI + Super Device)"), color::TERM_CYAN));
+                out.push((String::from("wmos v35.0.0 - Apple Unified Commercial OS (Video Stream + C99 Make + WebPKI + Super Device)"), color::TERM_CYAN));
                 out.push((String::from("Continuous Video Streaming | Multi-File C99 Make | RSA/P-256 TLS 1.3 | Mission Control | Android Super Device APK"), color::TEXT_MUTED));
             }
             "reboot" => {

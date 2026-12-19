@@ -1,4 +1,4 @@
-# WMOS (`v34.0.0`) 系统设计与架构文档
+# WMOS (`v35.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v34.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 多核微内核**苹果全形态融合商用操作系统**（支持 **原生 Ring-3 WindowServer 图形窗口合成 IPC（`winsrv.rs` + `SYS_WMOS_WIN_*` + C99 `<wmos_gui.h>` SDK）、真实 POSIX `AF_UNIX` 域套接字 / `poll` / `epoll` / 共享 `CR3` `clone` 线程 / `futex` 与异步后台 Ring-3 进程（`spawn &`）、GB2312 一级 `3,785` 字全中文点阵字库 + 连续整句拼音 IME、Chrome v3（持久化 Cookie Jar + GZIP/Chunked + QuickJS `fetch()`）、TCP 4 段滑动窗口、4 通道软件混音、全算法 WebPKI TLS 1.3 与物理 Windows PC 裸机实机安装**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`3,785` 字中文点阵字库与 `166` 条 Shell 命令）。
+**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` / 里程碑 `v35.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（支持 **纯 Rust 原生 Linux `ext4` 读写文件系统（`/ext4/`）、`VirtIO-GPU` (`0x1AF4:0x1050`) 2D 硬件显示驱动、真实 CPUID/ACPI 电源配置管理（`power`）、原生 `aarch64-unknown-none` ARM64 微内核移植（`kernel-aarch64/`，通过 `qemu-system-aarch64 -M virt` Stage 7 CI 实机启动验证并发布 `wmos-aarch64.bin` + `wmos-aarch64-avf.tar.gz`）、原生 Ring-3 WindowServer 图形合成 IPC、POSIX `AF_UNIX`/`poll`/`epoll`/`clone`/`futex`、GB2312 一级 `3,785` 字全中文点阵字库 + 连续整句拼音 IME、Chrome v3、全算法 WebPKI TLS 1.3 与物理 Windows PC 裸机实机安装**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`3,785` 字中文点阵字库与 `169` 条 Shell 命令）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -891,15 +891,30 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - 新增 `kernel/src/gfx/winsrv.rs` 合成服务（最多同时托管 8 个 Ring-3 独立图形窗口，支持 macOS Sequoia 抗锯齿圆角标题栏、交通灯关闭按钮、拖拽移动、聚焦置顶、RGB32 表面直接光栅化与鼠标/键盘事件队列），对应新增 `SYS_WMOS_WIN_OPEN (510)`、`SYS_WMOS_WIN_PRESENT (511)`、`SYS_WMOS_WIN_POLL (512)`、`SYS_WMOS_WIN_CLOSE (513)` 系统调用；
   - 随 `/disk/sdk/include/wmos_gui.h` 发布零依赖 C99 GUI SDK，并在 `/home/wmos/Code/gui_demo.c` 预置完整图形演示程序（支持本机 TinyCC 直接 `cc /home/wmos/Code/gui_demo.c -o /disk/bin/gui_demo.elf` 编译后直接运行创建真实桌面窗口），终端新增 `winsrv [list|close <id>|clear]` 与 `ipctest` 命令（总计 `166` 条命令，`sw_vers` 升至 `34.0.0` / `26M3400`）。
 
+### 5.37 Phase C 现代硬件与原生 ARM64 架构飞跃：Linux `ext4` 读写、`VirtIO-GPU` 2D、ACPI/CPUID 电源与原生 `aarch64-unknown-none` 内核（`v35.0.0`）
+
+- **纯 Rust `#![no_std]` 原生 Linux `ext4` 读写文件系统（[fs/ext4.rs](../kernel/src/fs/ext4.rs), [fs/mod.rs](../kernel/src/fs/mod.rs), [shell.rs](../kernel/src/shell.rs)）**：
+  - 完整解析 `ext4` Superblock（魔数 `0xEF53`）、块组描述符表（BGDT）、Inode 表、Extent Tree（`EXT4_EXTENTS_FL` `0x80000` / 魔数 `0xF30A`）及直接块与 `ext4_dir_entry_2` 目录项；支持真实文件创建与改写（Group 0 Inode/Block 位图分配、Extent 写入、目录尾记录切分插入及 BGDT/Superblock 空闲计数同步）；
+  - 开机自动扫描非 FAT32 块设备挂载至 `/ext4/`（输出 `[wmos] ext4 ok bus=... label=... blocks=... block_size=... files=...`），打通 `ls /ext4`、`cat /ext4/...`、`write /ext4/...` 与 `ext4 [info|ls|cat <file>]` 命令。
+- **VirtIO 1.0 Modern PCI `VirtIO-GPU` (`0x1AF4:0x1050`) 2D 硬件显示驱动（[drivers/virtio_gpu.rs](../kernel/src/drivers/virtio_gpu.rs), [shell.rs](../kernel/src/shell.rs)）**：
+  - 复用 `VirtioTransport` 与 `SplitVirtqueue` 控制队列（Queue 0），完整执行 `GET_DISPLAY_INFO (0x0100)` → `RESOURCE_CREATE_2D (0x0101)` → `RESOURCE_ATTACH_BACKING (0x0106)` → `SET_SCANOUT (0x0103)` → `TRANSFER_TO_HOST_2D (0x0105)` → `RESOURCE_FLUSH (0x0104)` 硬件显存提交链路，开机输出 `[wmos] virtio-gpu ok scanout=... res_id=1 flush=ok`，终端新增 `gpu [info|flush]`（`[wmos] virtio-gpu flush ok=true`）。
+- **真实 CPUID/ACPI 电源与性能档位管理（[arch/power.rs](../kernel/src/arch/power.rs), [shell.rs](../kernel/src/shell.rs)）**：
+  - 实时读取 CPUID `0x06`（DTS/Turbo/HWP）、CPUID `0x16`（CPU 基准/睿频 MHz）与 ACPI FADT 状态，支持 `power [status|perf|balanced|eco]` 动态切换系统性能/均衡/省电档位（`[wmos] power ok`、`[wmos] power status`、`[wmos] power profile=...`）。
+- **真实原生 `aarch64-unknown-none` ARM64 微内核移植（[kernel-aarch64/](../kernel-aarch64/)）**：
+  - 独立 100% Rust Stable `#![no_std]` ARM64 微内核 crate（入口加载地址 `0x40080000`），内置 ARM64 启动汇编、PL011 UART (`0x0900_0000`) 双向串口、ARM64 系统寄存器探测（`CurrentEL`/`MIDR_EL1`/`CNTFRQ_EL0`/`CNTVCT_EL0`）、VirtIO-MMIO 总线扫描（`0x0A00_0000`）、纯 Rust SHA-256 自检、交互式 `wsh-arm64` 命令行（`help`/`uname`/`cpuinfo`/`timer`/`virtio`/`sha256`/`poweroff`）及真实 ARM PSCI `HVC #0` `SYSTEM_OFF (0x8400_0008)` 关机；
+  - 由 CI 自动交叉编译产出 **`dist/wmos-aarch64.bin`** 与 **`dist/wmos-aarch64-avf.tar.gz`**（面向 Android 13–15 AVF/pKVM、QEMU ARM64 与 Apple Silicon 虚拟机），并纳入 **Stage 7 (`qemu-system-aarch64 -M virt -cpu cortex-a72`)** 自动化实机启动验证；x86_64 Shell 命令数增至 `169` 条（`sw_vers` 升至 `35.0.0` / `26M3500`）。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
 
 - **CI 与自动发布工作流（[.github/workflows/build.yml](../.github/workflows/build.yml)）**：
-  - 在 `ubuntu-latest` 构建签名版 `dist/WMOS-Launcher.apk`（`v34.0.0`），通过 `scripts/build-images.sh` 构建全部 Ring-3 ELF（`qjs`/`proc_test`/`ipc_test`/`h264dec`/`mp3dec`/`tcc`/`sdk`/`wmos_ffdec`）、多格式磁盘镜像、`dist/wmos-android-kit.tar.gz`、`dist/wmos-pc-installer-kit.tar.gz` 与 `dist/wmos_flash_usb.ps1`，执行 `py_compile`、`bash -n` 与 6 阶段 `./scripts/verify-qemu.sh`，在 `v*` 标签自动发布 `14` 项 Release 资产（含 `WMOS-Launcher.apk`、`wmos_flash_usb.ps1`、`wmos-pc-installer-kit.tar.gz`、`wmos-android-kit.tar.gz` 与 4 张实机截图）。
-- **QEMU 6 阶段硬件与多端全链路校验（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
-  - **`[1/6]` Legacy BIOS**：校验全部启动标记（含 `[wmos] boot ok (v34.0.0)`、`[wmos] crypto rsa selftest ok`、`[wmos] crypto p256 selftest ok`、`[wmos] acpi fadt ok`）且无 `PANIC`/`EXCEPTION`。
-  - **`[2/6]` UEFI (OVMF) Boot #1（`-smp 4` + AHCI + NVMe + VirtIO-Blk + xHCI 36 MiB FAT32 优盘 + Intel HDA + e1000 + OpenSSL Ed25519 `:18443` / RSA-2048 `:18444` / NIST P-256 `:18445` 三套真实 TLS 1.3 服务端）**：除既有全量校验外，实测 `ipctest`（`AF_UNIX` + `poll` + `epoll` + `clone` + `futex`）、`spawn /disk/bin/hello.elf &`（异步后台 Ring-3 进程）、本机 TinyCC 编译 `cc /home/wmos/Code/gui_demo.c -o /disk/bin/gui_demo.elf` 并运行 `gui_demo` 创建原生 Ring-3 WindowServer 窗口（`winsrv open`/`present`/`list`/`close`）。
+  - 在 `ubuntu-latest` 同时编译 `x86_64-unknown-none` 与 `aarch64-unknown-none` 双架构内核（产出 `dist/wmos-aarch64.bin` + `dist/wmos-aarch64-avf.tar.gz`）、签名版 `dist/WMOS-Launcher.apk`（`v35.0.0`）及全部 Ring-3 ELF 与多格式镜像，执行 **7 阶段** `./scripts/verify-qemu.sh`，在 `v*` 标签自动发布 `16` 项 Release 资产。
+- **QEMU 7 阶段硬件与双架构全链路校验（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
+  - **`[1/7]` Legacy BIOS**：校验全部启动标记（含 `[wmos] boot ok (v35.0.0)`、`[wmos] power ok`）且无 `PANIC`/`EXCEPTION`。
+  - **`[2/7]` UEFI (OVMF) Boot #1**：新增 8 MiB 真 Linux `mkfs.ext4` 磁盘（预置 `ext4_hello.txt`），实测 `ext4 info`、`ext4 cat ext4_hello.txt`、`write /ext4/from_wmos.txt wmos-v35-ext4-rw-ok` 并于宿主机用 **`debugfs -R "cat /from_wmos.txt"`** 回读校验写盘一致性，同时实测 `power status|perf|balanced`。
+  - **`[4/7]` Cloud/KVM VirtIO-Only Boot**：挂载 `-device virtio-gpu-pci`，实测 `[wmos] virtio-gpu ok scanout=... res_id=1 flush=ok` 与 `gpu flush`（`[wmos] virtio-gpu flush ok=true`）。
+  - **`[7/7]` Native ARM64 Kernel Boot（`qemu-system-aarch64 -M virt -cpu cortex-a72`）**：真机引导 `dist/wmos-aarch64.elf`，交互执行 `uname`/`cpuinfo`/`timer`/`virtio`/`sha256 wmos`/`poweroff`，断言 `[wmos-arm64] boot ok (v35.0.0)`、`el=1`、`timer freq=`、`virtio-mmio ok`、`sha256 self-test ok`、`ready`、`WMOS aarch64 v35.0.0` 与 `[wmos-arm64] psci system_off ok`。
   - **`[3/6]` UEFI (OVMF) Boot #2 冷重启持久化与零信任 `:8080`**：验证 `/disk/bin/myhello.elf`、`/disk/codecs.cfg`、`/disk/ca_roots.cfg` 与 FAT32 LFN 跨冷重启恢复及 HMAC-SHA256 `:8080` Agent SDK。
   - **`[4/6]` Cloud/KVM VirtIO-Only Boot（`-smp 2`，零 AHCI / 零 e1000）**：验证 `virtio-blk` FAT32 + `virtio-net` DHCP/ICMP 与 2 核 SMP 跑分。
   - **`[5/6]` Native Portrait Mobile Boot（`-vga none -device bochs-display,edid=on,xres=640,yres=960`）**：真实以 `640×960` 竖屏线性 BAR0 UEFI GOP 引导 WMOS，断言 `[wmos] device form_factor=phone display=640x960 auto_ui=ios`、`[wmos] ui plugin=ios` 与 `[wmos] fb double-buffer ok (640x960`，抓取原生竖屏 iOS 18 灵动岛与 SpringBoard 实机截图 **`ios-preview.png`**。
@@ -909,10 +924,9 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 
 ## 7. 已知边界与后续演进路线
 
-### 当前已知边界（`v34.0.0`）
+### 当前已知边界（`v35.0.0`）
 
-- **物理 PC 无线 Wi-Fi 硬件边界**：现代 PC 无线网卡（Intel AX200/Realtek 8821CE 等 PCI `0x02:0x80`）依赖厂商专有固件与完整 802.11/WPA2/WPA3 协议栈，WMOS 裸机环境当前联网请插 RJ45 有线网线；使用老旧仅含 EHCI/UHCI（非 xHCI）主板的 PC 请在 BIOS 开启 Legacy USB Support。
-- **安卓真机硬件边界**：市面零售安卓机采用 ARM64 处理器且 Bootloader 锁定，物理上不可裸刷 `x86_64` 镜像；`WMOS-Launcher.apk`（`v33.0.0`）已集成零 Root Termux/QEMU 竖屏真核启动与原生超级终端 LAN 伴侣，原生 `aarch64-unknown-none` 内核移植将在 Phase C（`v35.0.0`）交付。
+- **原生 ARM64 内核演进阶段**：`kernel-aarch64/` 已实现可在 QEMU `virt` 与 Android 13–15 AVF/pKVM 引导的真实裸机 ARM64 微内核（PL011 UART、ARM Generic Timer、VirtIO-MMIO 扫描、SHA-256 与 PSCI 关机）；完整图形桌面目前随 `x86_64` 主内核交付，后续可逐步将 `gfx/` 与 VirtIO-GPU 共享迁移至 `aarch64`。
 
 ### 后续演进路线
 

@@ -1,3 +1,4 @@
+pub mod ext4;
 pub mod fat32;
 
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -9,6 +10,7 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::arch::cpu;
+use crate::fs::ext4::{Ext4Info, Ext4Volume};
 use crate::fs::fat32::Fat32Volume;
 
 /// Metadata for a file stored in RAMFS or the FAT32 disk mount.
@@ -47,6 +49,11 @@ static DISKFS: FsLock<Option<Fat32Volume>> = FsLock {
 };
 
 static USBFS: FsLock<Option<Fat32Volume>> = FsLock {
+    locked: AtomicBool::new(false),
+    inner: UnsafeCell::new(None),
+};
+
+static EXT4FS: FsLock<Option<Ext4Volume>> = FsLock {
     locked: AtomicBool::new(false),
     inner: UnsafeCell::new(None),
 };
@@ -223,13 +230,13 @@ pub fn rmdir(path: &str) -> Result<(), &'static str> {
 /// Returns `true` if `path` refers to `/`, `/disk`, `/usb`, or a registered directory.
 pub fn is_dir(path: &str) -> bool {
     let trimmed = path.trim().trim_matches('/');
-    if trimmed.is_empty() || trimmed == "." || trimmed == "disk" || trimmed == "usb" {
+    if trimmed.is_empty() || trimmed == "." || trimmed == "disk" || trimmed == "usb" || trimmed == "ext4" {
         return true;
     }
     let Ok(norm) = normalize_name(trimmed) else {
         return false;
     };
-    if norm == "disk" || norm == "usb" {
+    if norm == "disk" || norm == "usb" || norm == "ext4" {
         return true;
     }
     if norm.starts_with("disk/") {
@@ -673,7 +680,7 @@ pub fn init() {
     map.insert(
         String::from("readme.txt"),
         Vec::from(
-            &b"WMOS v34.0.0 Apple Unified Commercial OS (Chunked Video Streaming + Multi-File C99 Make + Full WebPKI RSA/P-256 + Mission Control + Android Super Device APK + Bare-Metal PC Installer)\n\
+            &b"WMOS v35.0.0 Apple Unified Commercial OS (Chunked Video Streaming + Multi-File C99 Make + Full WebPKI RSA/P-256 + Mission Control + Android Super Device APK + Bare-Metal PC Installer)\n\
                Shortcuts: F1 Spotlight | F2 Device/UI | F3 Theme | F4 Home/Desktop | F5 Launchpad | Alt+Tab\n\
                Apps: hwcheck / install / device / mp3 / music / play / codec / cc / gcc / run / js / qq / chrome / ping / telnet.\n"[..],
         ),
@@ -681,7 +688,7 @@ pub fn init() {
     map.insert(
         String::from("motd.txt"),
         Vec::from(
-            &b"Welcome to WMOS v34.0.0 Apple Unified Commercial OS (zh_CN.UTF-8 / en_US.UTF-8)!\n\
+            &b"Welcome to WMOS v35.0.0 Apple Unified Commercial OS (zh_CN.UTF-8 / en_US.UTF-8)!\n\
                Try: hwcheck, install list, device ipad, device iphone, mp3 play /disk/Media/music.mp3, run /home/wmos/Code/hello.c.\n"[..],
         ),
     );
@@ -801,7 +808,7 @@ int main(int argc, char **argv) {\n\
     map.insert(
         String::from("home/wmos/Code/project/Makefile"),
         Vec::from(
-            &b"# WMOS v34.0.0 Multi-File C99 Project\n\
+            &b"# WMOS v35.0.0 Multi-File C99 Project\n\
 TARGET = /disk/bin/wmos_calc.elf\n\
 SRCS = math_util.c main.c\n\
 CFLAGS = -I/home/wmos/Code/project\n"[..],
@@ -860,7 +867,7 @@ int main(void) {\n\
     map.insert(
         String::from("home/wmos/Documents/cn_guide.txt"),
         Vec::from(
-            "欢迎使用 WMOS v34.0.0 苹果全形态融合商用操作系统（长视频连续流式播控 + 多文件 C99 Make 构建 + 全算法 WebPKI TLS 1.3 + 安卓原生超级终端伴侣）！\n\
+            "欢迎使用 WMOS v35.0.0 苹果全形态融合商用操作系统（长视频连续流式播控 + 多文件 C99 Make 构建 + 全算法 WebPKI TLS 1.3 + 安卓原生超级终端伴侣）！\n\
              - 物理 Windows PC 实机引导与磁盘安装（hwcheck / install）：原生支持 xHCI USB HID 键盘/鼠标实时轮询、Realtek RTL8168/8111/8139 与 Intel e1000/e1000e 有线网卡，支持 GPT+FAT32 EFI 实机安装到 SATA/NVMe 硬盘并独立 UEFI 冷启动！\n\
              - 苹果三形态自适应外壳（device auto|mac|ipad|iphone|split|island|home）：横屏桌面默认 macOS Sequoia，支持一键切换 iPadOS 18 台前调度与 50/50 双屏分屏，竖屏手机设备自动进入 iOS 18 灵动岛 + SpringBoard 桌面小组件 + 多任务卡片切换器，控制中心支持设备形态切换与 Intel HDA 音量滑块！\n\
              - 开箱直放原生 MP3 音乐与全能影音（mp3 / music / play / codec）：内置零插件 minimp3 解码器与纯 Rust ID3v1/v2 歌名/歌手/内嵌封面解析，支持 Intel HDA 连续流式播控、进度拖动与歌单自动切歌；一键安装 FFmpeg 全能插件更可通吃 H.264 High/HEVC/VP9/MKV/WebM/AAC/Opus/WebP！\n\
@@ -958,7 +965,7 @@ int main(void) {\n\
     );
     map.insert(
         String::from("etc/os-release"),
-        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"34.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v34.0.0 Apple Unified Commercial OS (Video Stream + C99 Make + WebPKI + Super Device)\"\n"[..]),
+        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"35.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v35.0.0 Apple Unified Commercial OS (Video Stream + C99 Make + WebPKI + Super Device)\"\n"[..]),
     );
     map.insert(
         String::from("home/wmos/welcome.txt"),
@@ -1034,6 +1041,58 @@ pub fn list_usb() -> Vec<FileEntry> {
     }
 }
 
+/// Scans attached non-FAT32 block buses (VirtIO-Blk, NVMe, AHCI, USB) and mounts the first `ext4` volume under `ext4/`.
+pub fn mount_ext4_disk() -> Option<(Ext4Info, usize)> {
+    let buses = [
+        crate::drivers::block::BlockBus::VirtioBlk,
+        crate::drivers::block::BlockBus::Nvme,
+        crate::drivers::block::BlockBus::Ahci,
+        crate::drivers::block::BlockBus::Usb,
+    ];
+    let disks = crate::drivers::block::list_disks();
+    for bus in buses {
+        if !disks.iter().any(|d| d.bus == bus && !d.has_fat32) {
+            continue;
+        }
+        if let Some(vol) = Ext4Volume::mount(bus) {
+            let info = vol.info();
+            let files = vol.list_root().len();
+            let mut guard = IrqGuard::acquire(&EXT4FS);
+            *guard.inner_mut() = Some(vol);
+            return Some((info, files));
+        }
+    }
+    None
+}
+
+/// Returns `true` if a Linux `ext4` volume is mounted at `/ext4/`.
+pub fn is_ext4_mounted() -> bool {
+    let mut guard = IrqGuard::acquire(&EXT4FS);
+    guard.inner_mut().is_some()
+}
+
+/// Returns mounted `ext4` volume metadata if present.
+pub fn ext4_info() -> Option<Ext4Info> {
+    let mut guard = IrqGuard::acquire(&EXT4FS);
+    guard.inner_mut().as_ref().map(Ext4Volume::info)
+}
+
+/// Lists all root entries in the mounted `/ext4/` filesystem prefixed with `ext4/`.
+pub fn list_ext4() -> Vec<FileEntry> {
+    let mut guard = IrqGuard::acquire(&EXT4FS);
+    match guard.inner_mut() {
+        Some(vol) => vol
+            .list_root()
+            .into_iter()
+            .map(|e| FileEntry {
+                name: format!("ext4/{}", e.name),
+                size: e.size,
+            })
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
 /// Returns all RAMFS entries sorted by filename.
 pub fn list() -> Vec<FileEntry> {
     let mut guard = IrqGuard::acquire(&RAMFS);
@@ -1069,6 +1128,15 @@ pub fn file_size(name: &str) -> Option<usize> {
             .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(&norm)))?;
         return Some(rec.size);
     }
+    if let Some(rel) = norm.strip_prefix("ext4/") {
+        let mut guard = IrqGuard::acquire(&EXT4FS);
+        let vol = guard.inner_mut().as_ref()?;
+        return vol
+            .list_root()
+            .into_iter()
+            .find(|e| e.name == rel)
+            .map(|e| e.size);
+    }
     let mut guard = IrqGuard::acquire(&RAMFS);
     let map = guard.inner_mut().get_or_insert_with(BTreeMap::new);
     map.get(&norm).map(|v| v.len())
@@ -1097,6 +1165,11 @@ pub fn read(name: &str) -> Option<Vec<u8>> {
         };
         return fat32::read_file_region_on(meta.0, meta.1, meta.2, meta.3, meta.4, meta.5);
     }
+    if let Some(rel) = norm.strip_prefix("ext4/") {
+        let mut guard = IrqGuard::acquire(&EXT4FS);
+        let vol = guard.inner_mut().as_ref()?;
+        return vol.read_file(rel);
+    }
     if norm.starts_with("usb/") {
         let meta = {
             let mut guard = IrqGuard::acquire(&USBFS);
@@ -1116,6 +1189,11 @@ pub fn read(name: &str) -> Option<Vec<u8>> {
             )
         };
         return fat32::read_file_region_on(meta.0, meta.1, meta.2, meta.3, meta.4, meta.5);
+    }
+    if let Some(rel) = norm.strip_prefix("ext4/") {
+        let mut guard = IrqGuard::acquire(&EXT4FS);
+        let vol = guard.inner_mut().as_ref()?;
+        return vol.read_file(rel);
     }
 
     let mut guard = IrqGuard::acquire(&RAMFS);
@@ -1161,6 +1239,16 @@ pub fn write(name: &str, data: &[u8]) -> Result<usize, &'static str> {
             fat32::write_path(vol, rel, data)?
         };
         crate::serial_println!("[wmos] fs usb write {} ok ({} B)", norm, written);
+        return Ok(written);
+    }
+    if let Some(rel) = norm.strip_prefix("ext4/") {
+        if is_disk_readonly() {
+            crate::serial_println!("[wmos] fs write blocked (ro)");
+            return Err("Read-only kiosk mode");
+        }
+        let mut guard = IrqGuard::acquire(&EXT4FS);
+        let vol = guard.inner_mut().as_mut().ok_or("No ext4 disk mounted")?;
+        let written = vol.write_file(rel, data)?;
         return Ok(written);
     }
 

@@ -59,7 +59,11 @@ echo "Using OVMF firmware: ${OVMF_CODE}"
 
 cp dist/wmos.img dist/wmos-persist-test.img
 dd if=/dev/zero of=dist/nvme-test.img bs=1M count=4 status=none
-dd if=/dev/zero of=dist/virtio-test.img bs=1M count=4 status=none
+dd if=/dev/zero of=dist/virtio-test.img bs=1M count=8 status=none
+mkfs.ext4 -q -F -b 4096 -O ^metadata_csum,^64bit,extent -L WMOSEXT4 dist/virtio-test.img
+printf 'Hello from Real Linux ext4 Filesystem on WMOS!\n' > /tmp/wmos_ext4_hello.txt
+debugfs -w -R "write /tmp/wmos_ext4_hello.txt ext4_hello.txt" dist/virtio-test.img >/dev/null 2>&1
+rm -f /tmp/wmos_ext4_hello.txt
 dd if=/dev/zero of=dist/usb-test.img bs=1M count=36 status=none
 mkfs.vfat -F 32 -n WMOSUSB dist/usb-test.img >/dev/null
 printf 'Hello from Real xHCI USB 3.0 Flash Drive!\n' > /tmp/wmos_usb_hello.txt
@@ -276,7 +280,7 @@ def run_http_server() -> None:
             elif req_path == "/fleet/signage.txt":
                 body = (
                     b"WMOS Smart Kiosk Display\n"
-                    b"Welcome to WMOS v34.0.0 Apple Unified Commercial OS (GB2312 IME + Browser v3 + 4-ch Audio Mixer)!\n"
+                    b"Welcome to WMOS v35.0.0 Apple Unified Commercial OS (GB2312 IME + Browser v3 + 4-ch Audio Mixer)!\n"
                     b"macOS Sequoia / iPadOS 18 Stage Manager / iOS 18 Dynamic Island + Zero-Trust online.\n"
                 )
                 hdr = (
@@ -294,7 +298,7 @@ def run_http_server() -> None:
                 ).encode("ascii")
                 resp = hdr + body
             elif req_path == "/sample.txt":
-                body = b"WMOS v34.0.0 Chrome Download Verified OK!\n"
+                body = b"WMOS v35.0.0 Chrome Download Verified OK!\n"
                 hdr = (
                     f"HTTP/1.0 200 OK\r\n"
                     f"Content-Type: text/plain\r\n"
@@ -302,7 +306,7 @@ def run_http_server() -> None:
                 ).encode("ascii")
                 resp = hdr + body
             elif req_path == "/gzip.html":
-                plain = b"<!doctype html><html><head><title>WMOS v34 GZIP OK</title></head><body><h1>RFC 1952 GZIP + Chunked Verified</h1><p>Compressed response decoded natively in Rust no_std.</p></body></html>"
+                plain = b"<!doctype html><html><head><title>WMOS v35 GZIP OK</title></head><body><h1>RFC 1952 GZIP + Chunked Verified</h1><p>Compressed response decoded natively in Rust no_std.</p></body></html>"
                 gz = gzip.compress(plain)
                 half = max(1, len(gz) // 2)
                 c1, c2 = gz[:half], gz[half:]
@@ -342,7 +346,7 @@ def run_http_server() -> None:
                 ).encode("ascii")
                 resp = hdr + body
             elif req_path == "/api/hello":
-                body = b'{"os":"WMOS v34.0.0","engine":"QuickJS-fetch"}'
+                body = b'{"os":"WMOS v35.0.0","engine":"QuickJS-fetch"}'
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
                     f"Content-Type: application/json\r\n"
@@ -352,7 +356,7 @@ def run_http_server() -> None:
                 resp = hdr + body
             elif req_path == "/fetch.html":
                 body = (
-                    b"<!doctype html><html><head><title>WMOS v34 Fetch Test</title></head><body>"
+                    b"<!doctype html><html><head><title>WMOS v35 Fetch Test</title></head><body>"
                     b"<h1>QuickJS Live fetch() Bridge</h1>"
                     b"<script>"
                     b"const info = fetch('/api/hello').json();"
@@ -369,8 +373,8 @@ def run_http_server() -> None:
                 resp = hdr + body
             elif req_path == "/app.html":
                 body = (
-                    b"<!doctype html><html><head><title>WMOS v34 Web v3 App</title></head><body>"
-                    b"<h1>WMOS v34.0.0 Interactive Web Engine</h1>"
+                    b"<!doctype html><html><head><title>WMOS v35 Web v3 App</title></head><body>"
+                    b"<h1>WMOS v35.0.0 Interactive Web Engine</h1>"
                     b'<div style="background:#1e3a5f;color:#ffffff">Styled CSS Card Rendering OK</div>'
                     b'<img src="/logo.png">'
                     b'<form action="/submit" method="post">'
@@ -794,8 +798,8 @@ def run_https_server() -> None:
                 req_path = parts[1] if len(parts) >= 2 else "/"
                 if req_path == "/secure.html":
                     body = (
-                        b"<!doctype html><html><head><title>WMOS v34.0.0 Apple Unified Commercial HTTPS</title></head><body>"
-                        b"<h1>WMOS v34.0.0 Apple Unified Commercial &amp; Zero-Trust HTTPS (TLS 1.3)</h1>"
+                        b"<!doctype html><html><head><title>WMOS v35.0.0 Apple Unified Commercial HTTPS</title></head><body>"
+                        b"<h1>WMOS v35.0.0 Apple Unified Commercial &amp; Zero-Trust HTTPS (TLS 1.3)</h1>"
                         b"<p>Pure-Rust Ed25519 + WebPKI Root CA Chain, Signed OTA, QQ X25519/ChaCha20 E2EE, xHCI/HDA &amp; SMP.</p>"
                         b"<script>"
                         b"const vals = [2, 3, 4].map(n => n * n);"
@@ -810,7 +814,7 @@ def run_https_server() -> None:
                     )
                     ctype = "text/html; charset=utf-8"
                 else:
-                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"rsa":true,"p256":true,"media":"ffmpeg-universal","os":"WMOS v34.0.0"}\n'
+                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"rsa":true,"p256":true,"media":"ffmpeg-universal","os":"WMOS v35.0.0"}\n'
                     ctype = "application/json"
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
@@ -850,7 +854,7 @@ def run_https_alt_server(port: int, cert_path: str, key_path: str, tag: str, alg
                 first_line = data.split(b"\r\n", 1)[0].decode("utf-8", errors="replace").strip()
                 if first_line:
                     log_event(f"{tag} {first_line}")
-                body = f'{{"status":"ok","tls":"1.3","alg":"{alg}","os":"WMOS v34.0.0"}}\n'.encode("ascii")
+                body = f'{{"status":"ok","tls":"1.3","alg":"{alg}","os":"WMOS v35.0.0"}}\n'.encode("ascii")
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
                     f"Content-Type: application/json\r\n"
@@ -1487,10 +1491,10 @@ if os.path.exists(sock_path):
         # Chrome Web v2, Full WebPKI RSA-2048 & NIST P-256 TLS 1.3, Mission Control Spaces 1..4, Photos Gallery & USB Backup!
         send_and_wait(s, "usb info", "[wmos] usb info ok model=", timeout=10.0)
         send_and_wait(s, "usb cat USB_HELLO.TXT", "[wmos] fs cat usb/USB_HELLO.TXT ok", timeout=10.0)
-        send_and_wait(s, "write /usb/from_wmos.txt wmos-v34-usb-write-ok", "[wmos] fs usb write usb/from_wmos.txt ok", timeout=15.0)
+        send_and_wait(s, "write /usb/from_wmos.txt wmos-v35-usb-write-ok", "[wmos] fs usb write usb/from_wmos.txt ok", timeout=15.0)
         send_and_wait(s, "blktest usb", "[wmos] blktest usb ok", timeout=15.0)
         send_and_wait(s, "acpi", "[wmos] acpi status pm1a=", timeout=10.0)
-        send_and_wait(s, "remind add TestV34Persist", "[wmos] reminder add ok id=", timeout=10.0)
+        send_and_wait(s, "remind add TestV35Persist", "[wmos] reminder add ok id=", timeout=10.0)
         send_and_wait(s, "timer start 300", "[wmos] timer start secs=300", timeout=10.0)
         send_and_wait(s, "timer stop", "[wmos] timer stop", timeout=10.0)
 
@@ -1513,12 +1517,12 @@ if os.path.exists(sock_path):
         send_and_wait(s, "play gallery", "[wmos] player gallery open=true", timeout=10.0)
 
         send_and_wait(s, "chrome load http://10.0.2.2:18080/app.html", "[wmos] chrome img ok src=http://10.0.2.2:18080/logo.png", timeout=15.0)
-        send_and_wait(s, "chrome input msg HelloV34", "[wmos] cmd: chrome input msg HelloV34", timeout=10.0)
+        send_and_wait(s, "chrome input msg HelloV35", "[wmos] cmd: chrome input msg HelloV35", timeout=10.0)
         send_and_wait(s, "chrome click", "[wmos] chrome dom click ok", timeout=15.0)
         send_and_wait(s, "chrome submit", "[wmos] chrome form post ok url=http://10.0.2.2:18080/submit status=200", timeout=15.0)
         send_and_wait(s, "chrome download http://10.0.2.2:18080/sample.txt", "[wmos] chrome download ok file=sample.txt", timeout=15.0)
 
-        # v34.0.0 Phase A & v34.0.0 Phase B: Continuous Pinyin IME, GZIP+Chunked, Cookies, QuickJS fetch(), 4-ch Mixer,
+        # v35.0.0 Phase A & v35.0.0 Phase B: Continuous Pinyin IME, GZIP+Chunked, Cookies, QuickJS fetch(), 4-ch Mixer,
         # POSIX AF_UNIX/poll/epoll/clone/futex, Async Background Ring-3 Procs & Native Ring-3 WindowServer C99 GUI App!
         send_and_wait(s, "ime test woshizhongguoren", "[wmos] ime test query=woshizhongguoren matches=", timeout=10.0)
         send_and_wait(s, "chrome load http://10.0.2.2:18080/gzip.html", "[wmos] http gzip ok raw=", timeout=15.0)
@@ -1533,6 +1537,14 @@ if os.path.exists(sock_path):
         send_and_wait(s, "gui_demo", "[wmos] winsrv present id=1", timeout=20.0)
         send_and_wait(s, "winsrv list", "[wmos] winsrv list count=1", timeout=10.0)
         send_and_wait(s, "winsrv close 1", "[wmos] winsrv close id=1", timeout=10.0)
+
+        # v35.0.0 Phase C: Real Linux ext4 Read/Write (/ext4/) + CPUID/ACPI Power Profile Management
+        send_and_wait(s, "ext4 info", "[wmos] ext4 info ok label=WMOSEXT4", timeout=10.0)
+        send_and_wait(s, "ext4 cat ext4_hello.txt", "[wmos] ext4 cat ok file=ext4_hello.txt", timeout=10.0)
+        send_and_wait(s, "write /ext4/from_wmos.txt wmos-v35-ext4-rw-ok", "[wmos] ext4 write ok path=/ext4/from_wmos.txt", timeout=15.0)
+        send_and_wait(s, "power status", "[wmos] power status profile=balanced", timeout=10.0)
+        send_and_wait(s, "power perf", "[wmos] power profile=perf", timeout=10.0)
+        send_and_wait(s, "power balanced", "[wmos] power profile=balanced", timeout=10.0)
 
         # Open WMOS QQ on #world directly (Media Player stays unfocused for keyboard until clicked) and type a live WAN message!
         send_command(s, "qq open #world")
@@ -2035,6 +2047,13 @@ for uefi_marker in \
     "[wmos] user: GUI_DEMO_PASS win_id=1" \
     "[wmos] winsrv list count=1" \
     "[wmos] winsrv close id=1" \
+    "[wmos] ext4 ok bus=virtio-blk label=WMOSEXT4" \
+    "[wmos] ext4 info ok label=WMOSEXT4" \
+    "[wmos] ext4 cat ok file=ext4_hello.txt" \
+    "[wmos] ext4 write ok path=/ext4/from_wmos.txt" \
+    "[wmos] power ok profile=balanced" \
+    "[wmos] power status profile=balanced" \
+    "[wmos] power profile=perf" \
     "[wmos] kiosk ro=on" \
     "[wmos] fs write blocked (ro)" \
     "[wmos] kiosk mode=on"
@@ -2095,7 +2114,7 @@ for iot_marker in \
     "HTTPS_P256 GET /p256" \
     "HTTP GET /logo.png" \
     "HTTP GET /app.html" \
-    "HTTP_POST /submit msg=HelloV34" \
+    "HTTP_POST /submit msg=HelloV35" \
     "HTTP GET /sample.txt" \
     "HTTP GET /gzip.html" \
     "HTTP_LOGIN_SET_COOKIE" \
@@ -2132,8 +2151,8 @@ if ! echo "${mtype_users}" | grep -qF "alice:1001:1001:user:"; then
     exit 1
 fi
 mtype_rem="$(mtype -i dist/wmos-persist-test.img@@2M ::/reminders.cfg)"
-if ! echo "${mtype_rem}" | grep -qF "TestV34Persist"; then
-    echo "ERROR: Persisted reminders.cfg missing 'TestV34Persist'" >&2
+if ! echo "${mtype_rem}" | grep -qF "TestV35Persist"; then
+    echo "ERROR: Persisted reminders.cfg missing 'TestV35Persist'" >&2
     exit 1
 fi
 mtype_cookies="$(mtype -i dist/wmos-persist-test.img@@2M ::/cookies.cfg 2>/dev/null || mtype -i dist/wmos-persist-test.img@@2M ::/COOKIES.CFG)"
@@ -2144,14 +2163,20 @@ if ! echo "${mtype_cookies}" | grep -qF "wmos_sid|ok33"; then
 fi
 mtype_usb="$(mtype -i dist/usb-test.img ::/from_wmos.txt 2>/dev/null || mtype -i dist/usb-test.img ::/FROM_WMO.TXT)"
 echo "mtype usb ::/from_wmos.txt => ${mtype_usb}"
-if ! echo "${mtype_usb}" | grep -qF "wmos-v34-usb-write-ok"; then
+if ! echo "${mtype_usb}" | grep -qF "wmos-v35-usb-write-ok"; then
     echo "ERROR: USB Mass Storage FAT32 write verification failed for ::/from_wmos.txt" >&2
     exit 1
 fi
 mtype_bak="$(mtype -i dist/usb-test.img ::/wmos-backup.cfg 2>/dev/null || mtype -i dist/usb-test.img ::/WMOS-BAC.CFG)"
 echo "mtype usb ::/wmos-backup.cfg => ${mtype_bak}"
-if ! echo "${mtype_bak}" | grep -qF "VERSION=34.0.0" || ! echo "${mtype_bak}" | grep -qF "TestV34Persist"; then
+if ! echo "${mtype_bak}" | grep -qF "VERSION=35.0.0" || ! echo "${mtype_bak}" | grep -qF "TestV35Persist"; then
     echo "ERROR: USB Backup verification failed for ::/wmos-backup.cfg" >&2
+    exit 1
+fi
+ext4_back="$(debugfs -R "cat /from_wmos.txt" dist/virtio-test.img 2>/dev/null || true)"
+echo "debugfs ext4 /from_wmos.txt => ${ext4_back}"
+if ! echo "${ext4_back}" | grep -qF "wmos-v35-ext4-rw-ok"; then
+    echo "ERROR: Linux ext4 host read-back verification failed for /from_wmos.txt" >&2
     exit 1
 fi
 
@@ -2291,6 +2316,7 @@ qemu-system-x86_64 \
     -device "virtio-blk-pci,drive=vroot" \
     -netdev user,id=vnet0 \
     -device "virtio-net-pci,netdev=vnet0" \
+    -device "virtio-gpu-pci" \
     -vga std \
     -display none \
     -serial file:dist/qemu-virtio.log \
@@ -2369,6 +2395,7 @@ if os.path.exists(sock_path):
             "dhcp",
             "ping -c 2 10.0.2.2",
             "cat /disk/boot/limine/limine.conf",
+            "gpu flush",
             "smp bench",
         ):
             for ch in cmd:
@@ -2547,6 +2574,9 @@ for virtio_marker in \
     "bus=virtio-blk" \
     "[wmos] disk fat32 ok" \
     "[wmos] virtio-net ok mac=" \
+    "[wmos] virtio-gpu ok scanout=" \
+    "flush=ok" \
+    "[wmos] virtio-gpu flush ok=true" \
     "driver=virtio-net" \
     "[wmos] net ok ip=10.0.2.15" \
     "[wmos] smp ok cpus=2/2" \
@@ -2724,7 +2754,7 @@ if grep -qF "[wmos] PANIC" dist/qemu-pc-install.log || grep -qF "[wmos] EXCEPTIO
     exit 1
 fi
 for pc_marker in \
-    "[wmos] boot ok (v34.0.0)" \
+    "[wmos] boot ok (v35.0.0)" \
     "[wmos] usb hid ok kind=keyboard" \
     "[wmos] usb hid ok kind=mouse" \
     "[wmos] rtl8139 ok mac=" \
@@ -2839,7 +2869,7 @@ if grep -qF "[wmos] PANIC" dist/qemu-pc-installed-boot.log || grep -qF "[wmos] E
     exit 1
 fi
 for inst_marker in \
-    "[wmos] boot ok (v34.0.0)" \
+    "[wmos] boot ok (v35.0.0)" \
     "[wmos] ahci ok disks=0" \
     "[wmos] nvme ok" \
     "[wmos] disk fat32 ok" \
@@ -2851,6 +2881,69 @@ for inst_marker in \
 do
     if ! grep -qF "${inst_marker}" "dist/qemu-pc-installed-boot.log"; then
         echo "ERROR: Installed NVMe Cold-Boot log missing marker: ${inst_marker}" >&2
+        exit 1
+    fi
+done
+
+echo "=== [7/7] Verifying Native ARM64 Kernel (wmos-aarch64.elf) in qemu-system-aarch64 -M virt -cpu cortex-a72 ==="
+if [[ ! -f "dist/wmos-aarch64.elf" ]]; then
+    echo "ERROR: dist/wmos-aarch64.elf not found" >&2
+    exit 1
+fi
+rm -f dist/qemu-aarch64.log
+python3 - <<'PY'
+import subprocess
+import time
+
+proc = subprocess.Popen(
+    [
+        "qemu-system-aarch64",
+        "-M", "virt",
+        "-cpu", "cortex-a72",
+        "-m", "128M",
+        "-nographic",
+        "-device", "virtio-rng-device",
+        "-kernel", "dist/wmos-aarch64.elf",
+    ],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.STDOUT,
+)
+time.sleep(1.0)
+for cmd in ("uname", "cpuinfo", "timer", "virtio", "sha256 wmos", "poweroff"):
+    if proc.poll() is not None:
+        break
+    proc.stdin.write((cmd + "\n").encode("ascii"))
+    proc.stdin.flush()
+    time.sleep(0.20)
+try:
+    out, _ = proc.communicate(timeout=10)
+except subprocess.TimeoutExpired:
+    proc.kill()
+    out, _ = proc.communicate()
+with open("dist/qemu-aarch64.log", "wb") as f:
+    f.write(out)
+PY
+
+echo "--- Native ARM64 serial log (dist/qemu-aarch64.log) ---"
+cat dist/qemu-aarch64.log
+echo "--- end Native ARM64 serial log ---"
+if grep -qF "[wmos-arm64] KERNEL PANIC" dist/qemu-aarch64.log; then
+    echo "ERROR: ARM64 kernel log contains KERNEL PANIC" >&2
+    exit 1
+fi
+for arm_marker in \
+    "[wmos-arm64] boot ok (v35.0.0)" \
+    "[wmos-arm64] el=1" \
+    "[wmos-arm64] timer freq=" \
+    "[wmos-arm64] virtio-mmio ok slots=" \
+    "[wmos-arm64] sha256 self-test ok" \
+    "[wmos-arm64] ready" \
+    "WMOS aarch64 v35.0.0" \
+    "[wmos-arm64] psci system_off ok"
+do
+    if ! grep -qF "${arm_marker}" "dist/qemu-aarch64.log"; then
+        echo "ERROR: ARM64 kernel log missing marker: ${arm_marker}" >&2
         exit 1
     fi
 done
