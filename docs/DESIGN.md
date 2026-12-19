@@ -1,4 +1,4 @@
-# WMOS (`v54.0.0`) 系统设计与架构文档
+# WMOS (`v55.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` + 跨架构共享库 `wmos-core` / 里程碑 `v54.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**全形态融合商用操作系统**（在 `v53.0.0` 端侧 Q8_0 GGUF LLM、合规 Agentic 无障碍协议与硅片/电源 HAL 基础上，合入 **真实上游 SQLite3 静态 Ring-3 认证套件、Ed25519 签名在线软件仓库与依赖解析器、无损双系统 GPT/ESP 重调助手与 `v54` 商业化就绪度审计报告**，内置 `270` 条 Shell 命令）。
+**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` + 跨架构共享库 `wmos-core` / 里程碑 `v55.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**全形态融合商用操作系统**（在 `v54.0.0` 真实上游 SQLite3、签名在线包仓库与无损双系统重调助手基础上，合入 **ARM64 EL0 实时执行运行时与 `wmos-core` 统一服务、PDF 1.4/Quick Look/XOR+RLE 录屏/MFCC+DTW 离线语音生产力套件、OCI v1.1 容器引擎与 WebRTC STUN/ICE/DCEP/SRTP 协议栈，以及 LTP 级并发/VM/信号/定时器压力测试与基准回归追踪器**，内置 `274` 条 Shell 命令）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -1099,6 +1099,18 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **Ed25519 签名在线软件仓库与统一依赖解析器（[tools/wmos_pkg_repo.py](../tools/wmos_pkg_repo.py)）**：纯 Python 3 标准库实现，统一 `wapp`/`brew`/`apt` 三类后端的签名仓库格式（`wmos-pkg-repo-index-v1`、`wmos-pkg-repo-sig-v1`、`wmos-pkg-repo-delta-v1`）、纯 Python RFC 8032 Ed25519 签名验签、`WMOSWAPP` 二进制 `.wapp` 打包与 SHA-256 校验、SemVer 区间解析（`SemVer` / `VersionRange`）、回溯依赖与冲突求解（`resolve_install_plan`，检测 `CircularDependencyError`、`VersionConflictError`、`PackageConflictError` 并拓扑排序）、增量 delta 同步及 `ThreadingHTTPServer` 服务端点（`/v1/repo/index.json`、`/v1/repo/index.sig`、`/v1/repo/delta.json`、`/v1/repo/pkg/<name>/<ver>.wapp`、`/v1/repo/health`）；自检断言 `WMOS_PKG_REPO_SELFTEST_PASS`。
 - **安全无损双系统分区重调与 ESP 引导管理器（[tools/wmos_dualboot_assistant.py](../tools/wmos_dualboot_assistant.py)）**：纯 Python 3 标准库实现，校验 Protective MBR（`0xEE` / `0x55AA`）及主/备 GPT（`EFI PART` 与 IEEE 802.3 CRC32），识别 Windows Basic Data/NTFS、Linux Filesystem/ext4 与 FAT16/FAT32 ESP，按 1 MiB 对齐计算缩小方案（`plan_dualboot_shrink`，强制保留 `MIN_HEADROOM_RATIO = 0.20` 宿主机余量并抛出 `UnsafeShrinkError` 拒绝不安全操作），在修改任何磁盘元数据前生成 SHA-256 封存回滚包（`gpt_before.bin` + `esp_before.json` + `rollback_seal.sha256`），通过 `_FatVolume` 无损写入 Limine/UEFI 引导项并支持 `uninstall_and_restore` 字节级恢复；自检断言 `WMOS_DUALBOOT_ASSISTANT_SELFTEST_PASS`。
 - **商业化就绪度全景审计报告（[docs/COMMERCIAL_READINESS_V54.md](COMMERCIAL_READINESS_V54.md)）**：基于仓库 `v50.0.0`（`9a50d81`，CI Run `#50523870066`）核验基线与新增 `tools/wmos_dualboot_assistant.py` 编制中英双语七维度就绪度审计，明确区分已落地软件/CI 门禁与剩余物理硬件、第三方认证及商业实体交付项；CI 工作流 [.github/workflows/build.yml](../.github/workflows/build.yml) 增装 `unzip` 并纳入两款新工具的 `py_compile` 与 `--self-test` 校验。
+
+### 5.57 ARM64 EL0 实时运行时、生产力套件、OCI 容器、WebRTC 与 LTP 压测/基准追踪（`v55.0.0`）
+
+- **ARM64 EL0 实时执行运行时与 `wmos-core` 统一服务（[kernel-aarch64/src/el0_live.rs](../kernel-aarch64/src/el0_live.rs)、[kernel-aarch64/src/main.rs](../kernel-aarch64/src/main.rs)）**：串联 `wmos_core::tar_vfs`（POSIX USTAR 解包）、`wmos_core::elf_header::parse_elf64_with_policy` 与 `el0_user::parse_aarch64_elf`（严格 W^X 与 `EM_AARCH64` 双校验）、4 级 `Arm64AddressSpace` EL0 RX/RW 页映射以及解码执行的 AArch64 `MOVZ`/`MOVK`/`NOP`/`SVC #0` 系统调用循环（覆盖 `SYS_GETPID`、`SYS_UNAME`、`SYS_BRK`、`SYS_WRITE`、`SYS_EXIT`），并附带 `arm64_unified_net_probe()` 校验 `wmos_core::net_proto` 的 Ethernet II/ARP/IPv4/ICMP Echo/UDP 伪首部校验和往返与篡改拒绝；开机输出 `[wmos-arm64] el0_live selftest ok elf=ok svc=ok net=ok`，新增 ARM64 Shell 命令 `el0live`（打印 `[wmos-arm64] el0live ok selftest=true`）。
+- **纯整数桌面生产力套件（[kernel/src/gfx/productivity.rs](../kernel/src/gfx/productivity.rs)、Shell 命令 `productivity`）**：零浮点实现 4 个自包含引擎——① PDF 1.4 写入与严格解析器（`PdfDocument`/`encode_pdf14`/`parse_pdf14`，含 `xref`/`startxref` 校验与损坏拒绝）；② 11 格式 Quick Look 通用预览探测器（`quick_look_probe`，覆盖 PDF/Markdown/JSON/CSV/PNG/JPEG/SVG/ELF64/GGUF/USTAR/PlainText）；③ 无损 24-bit BMP 编解码与帧间 XOR+RLE 录屏引擎（`ScreenRecorder`，压缩节省 >70%）；④ 离线 16 kHz PCM MFCC/DTW 语音命令解码器（`VoiceCommandDecoder`/`dtw_distance`，支持静音拒绝与变速/增益不变性）。
+- **OCI v1.1 容器引擎与 WebRTC 实时通信协议栈（[kernel/src/user/oci_runtime.rs](../kernel/src/user/oci_runtime.rs)、[kernel/src/net/webrtc.rs](../kernel/src/net/webrtc.rs)、Shell 命令 `oci`/`webrtc`）**：
+  - `user/oci_runtime.rs` 实现 OCI Runtime Spec v1.1 JSON 配置解析、基于 `wmos_core::tar_vfs` 的多层 overlayfs（支持 copy-up 隔离、`.wh.` / `.wh..wh..opq` 白化遮蔽、只读 rootfs 返回 `EACCES=-13` 与路径穿越拦截）以及 `Created -> Running -> Paused -> Stopped -> Deleted` 严格状态机与配额/seccomp 允许表检查。
+  - `net/webrtc.rs` 实现 STUN（RFC 5389/8489 20 字节报文、`XOR-MAPPED-ADDRESS` 与常量时间 HMAC-SHA256 `MESSAGE-INTEGRITY-SHA256`）、ICE（RFC 8445 候选优先级排序与 `Frozen -> Waiting -> InProgress -> Succeeded` 状态机）、RFC 8832 DCEP `OPEN`/`ACK` 以及 SRTP（RFC 3550 RTP 头 + ChaCha20-Poly1305 AEAD 与 64 包防重放滑窗、ROC 卷绕处理）。
+- **LTP 级 Ring-3 并发压测套件与 CI 基准回归追踪器（[user/oss_ltp_stress.c](../user/oss_ltp_stress.c)、[tools/wmos_bench_suite.py](../tools/wmos_bench_suite.py)、Shell 命令 `ltpstress`）**：
+  - `user/oss_ltp_stress.c`（纯 ISO C99、零浮点）经 baseline `x86-64-v1` `musl-gcc -static -no-pie` 交叉编译、ISA 检查、`strip` 并打入 `iso_root/bin/oss_ltp_stress.elf` 与 `wmos.img` `::/bin/oss_ltp_stress.elf`；实测 4 进程 `fork()`+`pipe()` CoW 隔离（兼容 WMOS `fork()` 子进程独立 FD 表回退本地管线交换 64 条 FNV-1a 校验消息）、32 页 `mmap`/`mprotect`/`munmap` 权限切换零泄漏、16 次 `sigaction(SIGUSR1, SA_NODEFER)` 含嵌套重入以及 200 次 `clock_gettime(CLOCK_MONOTONIC)` 单调递增校验，输出 `WMOS_LTP_STRESS_PASS workers=4 vm_pages=32 sigs=16 iters=200 leaks=0`。
+  - `tools/wmos_bench_suite.py`（纯 Python 3 标准库）解析 `dist/qemu-uefi.log` / `dist/qemu-aarch64.log` 与镜像体积，输出 JSON + Markdown 基准报告并支持基线阈值回归阻断（`WMOS_BENCH_SUITE_SELFTEST_PASS`）；`.github/workflows/build.yml` 纳入 `py_compile`、`--self-test` 与 `dist/bench-report.{json,md}` 工件上传，`scripts/verify-qemu.sh` Stage 8 追加 `measure` 生成报告。
+- **启动自检、命令统计与串口契约**：`kernel/src/main.rs` 在 `h6_v53` 后断言并打印 `[wmos] h7_v55 selftest ok productivity=ok oci=ok webrtc=ok`；x86_64 Shell 命令增至 **`274` 条**（新增 `productivity`、`oci`、`webrtc`、`ltpstress` 及对应 `man` 条目），`sw_vers` 升至 **`55.0.0` / `26M5500`**。
 
 ---
 

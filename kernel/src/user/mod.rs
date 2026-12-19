@@ -9,6 +9,7 @@ pub mod linux_abi_v2;
 pub mod linux_ext;
 pub mod llm;
 pub mod ml;
+pub mod oci_runtime;
 pub mod proc;
 pub mod r3sched;
 pub mod signal;

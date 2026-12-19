@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v54.0.0)");
+    serial_println!("[wmos] boot ok (v55.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -403,6 +403,22 @@ pub extern "C" fn kmain() -> ! {
         llm_ok,
         agent_a11y_ok,
         silicon_hal_ok
+    );
+    let productivity_ok = gfx::productivity::productivity_selftest();
+    let oci_ok = user::oci_runtime::oci_runtime_selftest();
+    let webrtc_ok = net::webrtc::webrtc_selftest();
+    serial_println!(
+        "[wmos] h7_v55 selftest ok productivity={} oci={} webrtc={}",
+        if productivity_ok { "ok" } else { "fail" },
+        if oci_ok { "ok" } else { "fail" },
+        if webrtc_ok { "ok" } else { "fail" }
+    );
+    assert!(
+        productivity_ok && oci_ok && webrtc_ok,
+        "h7_v55 subsystem selftest failed (productivity={} oci={} webrtc={})",
+        productivity_ok,
+        oci_ok,
+        webrtc_ok
     );
 
     let pci_cnt = drivers::pci::init();

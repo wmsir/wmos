@@ -18,6 +18,23 @@
 
 ---
 
+## [v55.0.0] - 2026-12-20 (ARM64 EL0 Live Runtime, Productivity Suite, OCI v1.1 Containers, WebRTC Stack & LTP Stress/Bench Suite)
+
+- **变更类型**：`feat` / `aarch64` / `gfx` / `user` / `net` / `tools` / `ci` / `docs`
+- **改动文件**：
+  - H7-1 / H7-2 / H7-3 / H7-4 交付（均新增）：`kernel-aarch64/src/el0_live.rs`、`kernel/src/gfx/productivity.rs`、`kernel/src/user/oci_runtime.rs`、`kernel/src/net/webrtc.rs`、`user/oss_ltp_stress.c`、`tools/wmos_bench_suite.py`
+  - 模块注册、开机自检、4 条新 x86_64 Shell 命令（`productivity`/`oci`/`webrtc`/`ltpstress`，总计 `274` 条命令，`sw_vers` `55.0.0` / `26M5500`）、1 条新 ARM64 Shell 命令（`el0live`）、CI 工作流与全栈版本号同步：`kernel/src/{main,shell,installer,arch/crash,arch/syscall,drivers/virtio_gpu,fs/procfs,gfx/mod,gfx/apps,gfx/browser,gfx/codec,gfx/desktop,gfx/kiosk,gfx/plugin,net/mod,net/httpd,net/superdev,ota/ab,pkg/mod,user/mod}.rs`、`kernel-aarch64/src/{apps_ui,main,vfs}.rs`、`.github/workflows/build.yml`、`scripts/{build-images,verify-qemu}.sh`、`docs/{DESIGN,CHANGELOG}.md`、`README.md`
+- **变更摘要**：
+  - **ARM64 EL0 实时执行运行时与 `wmos-core` 统一服务（`kernel-aarch64/src/el0_live.rs`、`kernel-aarch64/src/main.rs`、`el0live`）**：串联 `wmos_core::tar_vfs`（USTAR 解包）、`wmos_core::elf_header::parse_elf64_with_policy` 与原生 `el0_user::parse_aarch64_elf`（严格 W^X 与 `EM_AARCH64` 双重校验）、4 级 `Arm64AddressSpace` RX/RW 页映射与解码执行的 `MOVZ`/`MOVK`/`NOP`/`SVC #0` 系统调用循环（`SYS_GETPID`/`SYS_UNAME`/`SYS_BRK`/`SYS_WRITE`/`SYS_EXIT`），并校验 `wmos_core::net_proto` ARP/IPv4/ICMP/UDP 往返与篡改拒绝；ARM64 开机输出 `[wmos-arm64] el0_live selftest ok elf=ok svc=ok net=ok`，新增命令 `el0live` 输出 `[wmos-arm64] el0live ok selftest=true`。
+  - **纯整数桌面生产力套件（`kernel/src/gfx/productivity.rs`、`productivity`）**：零浮点实现 PDF 1.4 写入与严格 `xref`/`startxref` 解析器、11 格式 Quick Look 通用预览探测器、无损 24-bit BMP 与帧间 XOR+RLE 录屏引擎（压缩节省 >70%）以及离线 16 kHz PCM MFCC/DTW 语音命令识别器（静音拒绝与变速/增益不变性）。
+  - **OCI v1.1 容器引擎与 WebRTC 协议栈（`kernel/src/user/oci_runtime.rs`、`kernel/src/net/webrtc.rs`、`oci`/`webrtc`）**：实现 OCI v1.1 JSON 解析、基于 `wmos_core::tar_vfs` 的多层 overlayfs（copy-up、`.wh.` / `.wh..wh..opq` 白化、只读 rootfs 返回 `EACCES=-13` 与路径穿越拦截）与严格状态机；实现 STUN（RFC 5389/8489 `XOR-MAPPED-ADDRESS` 与 HMAC-SHA256 `MESSAGE-INTEGRITY-SHA256`）、ICE（RFC 8445 优先级排序与连通性状态机）、RFC 8832 DCEP `OPEN`/`ACK` 及 SRTP（ChaCha20-Poly1305 AEAD + 64 包防重放窗与 ROC 卷绕）。
+  - **LTP 级 Ring-3 并发压测与 CI 基准回归追踪器（`user/oss_ltp_stress.c`、`tools/wmos_bench_suite.py`、`ltpstress`）**：纯 ISO C99 零浮点压测二进制经 baseline `x86-64-v1` `musl-gcc -static -no-pie` 交叉编译、ISA 校验、`strip` 后打包至 `iso_root/bin/oss_ltp_stress.elf` 与 `wmos.img` `::/bin/oss_ltp_stress.elf`（涵盖 4 进程 `fork()`+`pipe()` CoW 隔离、32 页 `mmap`/`mprotect`/`munmap` 零泄漏、16 次 `sigaction(SIGUSR1, SA_NODEFER)` 嵌套重入与 200 次 `CLOCK_MONOTONIC` 单调校验，核验与 `syscall.rs`/`signal.rs`/`vmm.rs` 兼容）；`tools/wmos_bench_suite.py` 基于真实 QEMU 串口日志与镜像体积生成 `dist/bench-report.{json,md}` 并支持基线回归阻断。
+  - **开机自检、CI 与校验契约联动**：`kernel/src/main.rs` 在 `h6_v53` 后断言并打印 `[wmos] h7_v55 selftest ok productivity=ok oci=ok webrtc=ok`；`.github/workflows/build.yml` 将 `tools/wmos_bench_suite.py` 纳入 `py_compile`、`--self-test`（断言 `WMOS_BENCH_SUITE_SELFTEST_PASS`）与 `dist/bench-report.{json,md}` 工件上传；`scripts/verify-qemu.sh` 在 UEFI Boot #1 增发 `productivity`/`oci`/`webrtc`/`ltpstress`（`timeout=30.0`），在 ARM64 Boot #7 增发 `el0live`，Stage 8 追加 `wmos_bench_suite.py measure`；全栈版本升至 `55.0.0` / `26M5500`。
+- **验证结果**：
+  - 本地 `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`（`CARGO_TARGET_DIR='C:\Temp\wmos_v55_int'`）：**`X64_RC=0 X64_WARN=0`**（1m 35s，0 errors, 0 warnings）；`kernel-aarch64` 未安装本地 `aarch64-unknown-none` target，已完成 `el0_live.rs` 全部导入、签名与单次定义静态核验（0 未用定义，对齐 `el0_user.rs`/`mmu.rs`/`wmos-core`）；`gcc -std=c99 -O2 -Wall -Wextra -Werror user/oss_ltp_stress.c` 宿主冒烟通过（`WMOS_LTP_STRESS_HOST_SMOKE platform=win32 msgs_verified=64`）；`python -m py_compile tools/wmos_bench_suite.py`：**`PY_COMPILE_RC=0`**；`python tools/wmos_bench_suite.py --self-test`：**`WMOS_BENCH_SUITE_SELFTEST_PASS positive=ok negative_q8_kv=ok negative_mem_gfx_iso=ok negative_panic=ok`**；`SH_CR_TOTAL=0`（`build-images.sh`/`verify-qemu.sh` 纯 LF）；`ALL_PY_BLOCKS_OK=9`（`verify-qemu.sh`）、`BUILD_IMAGES_PY_BLOCKS_OK=1`；`STALE_COUNT=0`（零残留 `54.0.0`/`26M5400`）；`python tools/wmos_redteam_audit.py audit --repo .`：**`OVERALL VERDICT: PASS`**（201 个 Rust 文件 / 188,587 行，`f32/f64=0`、`Forbidden markers=0`、`Production leaks=0`、`15/15` 解析器通过）；CI 8 阶段双架构、`aarch64-unknown-none` 编译及真实 `musl` 交叉编译运行待推送触发。
+
+---
+
 ## [v54.0.0] - 2026-12-20 (Real Upstream SQLite3 Ring-3 Certification, Signed Online Package Repo & Safe Dual-Boot Resizer)
 
 - **变更类型**：`feat` / `user` / `tools` / `ci` / `docs`

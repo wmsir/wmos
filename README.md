@@ -1,6 +1,6 @@
-# WMOS (`v54.0.0` Real Upstream SQLite3 + Signed Online Pkg Repo + Safe Dual-Boot Resizer) — Dual-Arch Universal Commercial OS
+# WMOS (`v55.0.0` ARM64 EL0 Live Runtime + Productivity + OCI + WebRTC + LTP Stress) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析**）多核微内核**全形态融合商用操作系统**（内置真实上游 SQLite3 静态 Ring-3 认证套件、Ed25519 签名在线软件仓库与依赖解析器、安全无损双系统 GPT/ESP 重调助手、端侧纯整数 Q8_0 GGUF v3 LLM 引擎、透明可审计 Agentic 无障碍协议与硅片 GTT/S3/USB4/AppNap HAL，`270` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时**）多核微内核**全形态融合商用操作系统**（内置 PDF 1.4/Quick Look/XOR+RLE 录屏/MFCC+DTW 离线语音生产力套件、OCI v1.1 容器引擎、WebRTC STUN/ICE/DCEP/SRTP 协议栈、LTP 级并发压测与基准回归追踪器、真实上游 SQLite3 静态 Ring-3 认证套件、Ed25519 签名在线软件仓库及安全双系统助手，`274` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -23,13 +23,22 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v54.0.0` 真实上游 SQLite3、签名在线软件仓库与无损双系统重调助手）
+## 核心特性（`v55.0.0` ARM64 EL0 实时运行时、生产力套件、OCI 容器、WebRTC 与 LTP 压测/基准追踪）
 
-- **真实上游 SQLite3 静态 Ring-3 认证套件（`v54.0.0` 新增，`user/oss_sqlite3_test.c`、`sqlite3test`）**：
+- **ARM64 EL0 实时执行运行时与 `wmos-core` 统一服务（`v55.0.0` 新增，`kernel-aarch64/src/el0_live.rs`、`el0live`）**：
+  - 串联 POSIX USTAR 解包、`wmos_core::elf_header` 与原生 `el0_user` 双重严格 W^X 校验、4 级 `Arm64AddressSpace` RX/RW 页映射及解码执行 AArch64 `MOVZ`/`MOVK`/`NOP`/`SVC #0` 系统调用循环（`SYS_GETPID`/`SYS_UNAME`/`SYS_BRK`/`SYS_WRITE`/`SYS_EXIT`），并校验 `wmos_core::net_proto` ARP/IPv4/ICMP/UDP 往返与篡改拒绝。
+- **纯整数桌面生产力套件（`v55.0.0` 新增，`kernel/src/gfx/productivity.rs`、`productivity`）**：
+  - 零浮点实现 PDF 1.4 写入与严格 `xref` 解析、11 格式 Quick Look 通用预览探测、无损 24-bit BMP 与帧间 XOR+RLE 录屏（>70% 压缩节省）以及离线 16 kHz PCM MFCC/DTW 语音命令识别。
+- **OCI v1.1 容器运行时与 WebRTC 协议栈（`v55.0.0` 新增，`kernel/src/user/oci_runtime.rs`、`kernel/src/net/webrtc.rs`、`oci`/`webrtc`）**：
+  - 支持 OCI v1.1 JSON 配置、基于 `wmos_core::tar_vfs` 的多层 overlayfs（copy-up、`.wh.` 白化、只读 rootfs `EACCES=-13`）与严格生命周期状态机；同步实现 STUN（RFC 5389/8489 `XOR-MAPPED-ADDRESS` 与 HMAC-SHA256）、ICE（RFC 8445）、DCEP（RFC 8832）与 SRTP（ChaCha20-Poly1305 AEAD + 64 包防重放窗）。
+- **LTP 级 Ring-3 并发压测套件与 CI 基准回归追踪器（`v55.0.0` 新增，`user/oss_ltp_stress.c`、`tools/wmos_bench_suite.py`、`ltpstress`）**：
+  - 纯 ISO C99 静态 `musl` Ring-3 测试二进制打包至 `/disk/bin/oss_ltp_stress.elf`，覆盖 4 进程 `fork()`+`pipe()` CoW 隔离、32 页 `mmap`/`mprotect`/`munmap` 零泄漏、16 次 `sigaction(SIGUSR1, SA_NODEFER)` 含重入与 200 次 `CLOCK_MONOTONIC` 单调校验；`tools/wmos_bench_suite.py` 基于真实 QEMU 串口日志与产物尺寸生成 `dist/bench-report.{json,md}` 并支持基线回归检查（`WMOS_BENCH_SUITE_SELFTEST_PASS`）。
+
+- **真实上游 SQLite3 静态 Ring-3 认证套件（`v54.0.0`，`user/oss_sqlite3_test.c`、`sqlite3test`）**：
   - 在 `scripts/build-images.sh` 中下载并交叉编译官方上游 SQLite3 amalgamation（`3.47.2`，备选 `3.49.1`；纯 `x86-64-v1` 静态 `musl`，`objdump` ISA 校验并打包至 `/disk/bin/sqlite3_cert.elf` 与 ISO），验证 `:memory:` 与临时文件库回退、外键/唯一/CHECK 约束、`SAVEPOINT` 与 `ROLLBACK`、`INNER JOIN`/`GROUP BY` 参数化查询与触发器审计日志（`SQLITE3_OSS_PASS`、`rows=3 total=900 acid=ok trigger=ok`）。
-- **Ed25519 签名在线软件仓库与依赖解析器（`v54.0.0` 新增，`tools/wmos_pkg_repo.py`）**：
+- **Ed25519 签名在线软件仓库与依赖解析器（`v54.0.0`，`tools/wmos_pkg_repo.py`）**：
   - 纯 Python 3 标准库实现 `wapp`/`brew`/`apt` 统一签名仓库（RFC 8032 Ed25519、`WMOSWAPP` `.wapp` 打包、SemVer 区间与回溯依赖/冲突/环检测求解、增量 delta 同步与 HTTP 服务，`WMOS_PKG_REPO_SELFTEST_PASS`）。
-- **安全无损双系统分区重调与 ESP 引导管理器（`v54.0.0` 新增，`tools/wmos_dualboot_assistant.py`、`docs/COMMERCIAL_READINESS_V54.md`）**：
+- **安全无损双系统分区重调与 ESP 引导管理器（`v54.0.0`，`tools/wmos_dualboot_assistant.py`、`docs/COMMERCIAL_READINESS_V54.md`）**：
   - 校验 Protective MBR 与主/备 GPT CRC32，探测 NTFS/ext4/FAT16/FAT32 ESP，1 MiB 对齐保留 `>= 20%` 宿主机空间，修改前生成 SHA-256 封存回滚包，无损安装 Limine/UEFI 引导项并支持一键字节级卸载还原（`WMOS_DUALBOOT_ASSISTANT_SELFTEST_PASS`）；同步交付中英双语七维度商业化就绪度审计报告。
 
 - **端侧纯整数 Q8_0 GGUF v3 LLM 引擎（`v53.0.0`，`user/llm.rs`、`llm`）**：
