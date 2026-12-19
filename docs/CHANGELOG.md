@@ -30,7 +30,8 @@
 - **变更摘要**：
   - **商业化路线 Milestone 6 — Commercial GA 1.0（`M6-1` .. `M6-4` 全部落地，4 路 Swarm 并行开发集成）**：交付无损 GPT 双系统共存安装规划器与 6 步苹果风格图形 OOBE 开机向导；交付 Ed25519 签名企业级 MDM 集群管控、金丝雀灰度与吊销服务端；交付内核/宿主机多解析器 Fuzz 模糊测试与 PMM/Heap 零泄漏压测套件；正式发布 `docs/HCL.md`、`docs/THIRD_PARTY_NOTICES.md` 与 `docs/COMMERCIAL_RELEASE_GA.md` 商业发布文档；同步刷新 Kiosk 顶部与标牌文案为 `Commercial GA 1.0`。
 - **验证结果**：
-  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、`PY_COMPILE_RC=0`、`tools/wmos_mdm_server.py --self-test` 与 `tools/wmos_fuzz_suite.py --rounds 100 --self-test`（755 项用例 0 崩溃）均通过；GitHub Actions 7 阶段双架构 CI 正在运行。
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、`PY_COMPILE_RC=0`、`tools/wmos_mdm_server.py --self-test` 与 `tools/wmos_fuzz_suite.py --rounds 100 --self-test`（755 项用例 0 崩溃）均通过。
+  - GitHub Actions 7 阶段双架构 CI Run [#50508436172](https://github.com/wmsir/wmos/actions/runs/50508436172)：**首推一次全绿通过（`success`）**（`m6 ga selftest ok`、开机 512 用例 + 交互 384 用例内核 Fuzz 压测 `crashes=0 pmm_leak=0 passed=true`、`dualboot`/`oobe`/`mdm` 全通）；独立 5 屏真机视觉 QA（确认 Kiosk `COMMERCIAL GA 1.0` & `Browser v5` 文案刷新）：**`VERDICT: SHIP`**。
 
 ---
 
