@@ -1,4 +1,4 @@
-//! WMOS v46.0.0 Native ARM64 (`aarch64-unknown-none`) Bare-Metal Microkernel Port.
+//! WMOS v47.0.0 Native ARM64 (`aarch64-unknown-none`) Bare-Metal Microkernel Port.
 //!
 //! Targets QEMU `virt` (`-M virt -cpu cortex-a72`), Android 13–15 AVF/pKVM virtual machines,
 //! and ARM64 SBCs/Apple Silicon guests with real PL011 UART I/O, ARM64 system register
@@ -8,9 +8,21 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
+mod alloc_heap;
+mod apps_ui;
+mod exc;
+mod gic;
 mod gpu;
 mod sha256;
 mod ui;
+mod vfs;
+mod virtio_blk;
+mod virtio_net;
+
+#[global_allocator]
+static ALLOCATOR: alloc_heap::LockedArm64Heap = alloc_heap::LockedArm64Heap::new();
 
 use core::arch::{asm, global_asm};
 use core::fmt::{self, Write};
@@ -204,10 +216,129 @@ fn exec_cmd(line: &str) {
     uprintln!("[wmos-arm64] cmd: {}", trimmed);
     match cmd {
         "help" => {
-            uprintln!("WMOS ARM64 Shell commands: help | uname | cpuinfo | timer | virtio | gui | sha256 <text> | poweroff");
+            uprintln!("WMOS ARM64 Shell commands: help | uname | cpuinfo | timer | irq | heap | ls [dir] | cat <path> | blk | net | virtio | gui | ui <desktop|tablet|phone> | sha256 <text> | poweroff");
         }
         "uname" => {
-            uprintln!("WMOS aarch64 v46.0.0 Native ARM64-EL{} (AVF/pKVM + QEMU virt)", current_el());
+            uprintln!("WMOS aarch64 v47.0.0 Native ARM64-EL{} (AVF/pKVM + QEMU virt)", current_el());
+        }
+        "irq" => {
+            uprintln!(
+                "[wmos-arm64] irq ok vbar={} gic={} irqs={} ticks={} faults={} uptime_ms={}",
+                exc::is_initialized(),
+                gic::is_initialized(),
+                exc::irq_count(),
+                gic::ticks(),
+                exc::sync_fault_count(),
+                gic::uptime_ms()
+            );
+        }
+        "heap" => {
+            let st = alloc_heap::stats();
+            uprintln!(
+                "[wmos-arm64] heap ok total={} used={} free={} allocs={} frees={}",
+                st.total_bytes,
+                st.used_bytes,
+                st.free_bytes,
+                st.alloc_count,
+                st.free_count
+            );
+        }
+        "ls" => {
+            let dir = if rest.is_empty() { "/" } else { rest };
+            let entries = vfs::list_dir(dir);
+            uprintln!("[wmos-arm64] ls {} entries={}", dir, entries.len());
+            for (name, sz, is_dir) in entries {
+                if is_dir {
+                    uprintln!("  {}/", name);
+                } else {
+                    uprintln!("  {} ({} B)", name, sz);
+                }
+            }
+        }
+        "cat" => {
+            if let Some(bytes) = vfs::read(rest) {
+                if let Ok(text) = core::str::from_utf8(&bytes) {
+                    uprint!("{}", text);
+                    if !text.ends_with('\n') {
+                        uprintln!("");
+                    }
+                }
+                uprintln!("[wmos-arm64] cat {} ok bytes={}", rest, bytes.len());
+            } else {
+                uprintln!("[wmos-arm64] cat {} err=ENOENT", rest);
+            }
+        }
+        "blk" => {
+            if let Some(b) = virtio_blk::info() {
+                let mut sec = [0u8; 512];
+                let rd = virtio_blk::read_sector(0, &mut sec);
+                uprintln!(
+                    "[wmos-arm64] blk ok sectors={} ver={} read0={}",
+                    b.sectors,
+                    b.mmio_version,
+                    rd
+                );
+            } else {
+                uprintln!("[wmos-arm64] blk none");
+            }
+        }
+        "net" => {
+            if let Some(n) = virtio_net::info() {
+                uprintln!(
+                    "[wmos-arm64] net ok mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} ver={}",
+                    n.mac[0], n.mac[1], n.mac[2], n.mac[3], n.mac[4], n.mac[5],
+                    n.mmio_version
+                );
+            } else {
+                uprintln!("[wmos-arm64] net none");
+            }
+        }
+        "ui" => {
+            let (form, form_name) = match rest {
+                "tablet" => (apps_ui::ArmFormFactor::Tablet, "tablet"),
+                "phone" => (apps_ui::ArmFormFactor::Phone, "phone"),
+                _ => (apps_ui::ArmFormFactor::Desktop, "desktop"),
+            };
+            if let Some(g) = gpu::info() {
+                let hst = alloc_heap::stats();
+                let term_lines: [&str; 3] = [
+                    "WMOS v47.0.0 ARM64 Unified Shell",
+                    "GICv2 + 4MiB Heap + VFS + VirtIO-Blk/Net",
+                    "Multi-Form Desktop/Tablet/Phone Engine",
+                ];
+                let view = apps_ui::ArmShellView {
+                    version: "v47.0.0",
+                    form_factor: form,
+                    active_app: apps_ui::ArmActiveApp::Overview,
+                    el: current_el(),
+                    midr: midr_el1(),
+                    timer_mhz: cntfrq_el0() / 1_000_000,
+                    uptime_ms: gic::uptime_ms(),
+                    irq_ticks: gic::ticks(),
+                    heap_used_kib: hst.used_bytes / 1024,
+                    heap_total_kib: hst.total_bytes / 1024,
+                    vfs_files: vfs::list_dir("/etc").len() + vfs::list_dir("/proc").len(),
+                    virtio_blk_sectors: virtio_blk::info().map(|b| b.sectors).unwrap_or(0),
+                    virtio_net_mac: virtio_net::info().map(|n| n.mac),
+                    terminal_lines: &term_lines,
+                };
+                apps_ui::render_unified_ui(
+                    gpu::framebuffer_mut(),
+                    g.width as usize,
+                    g.height as usize,
+                    &view,
+                );
+                let flushed = gpu::flush();
+                uprintln!(
+                    "[wmos-arm64] ui ok form={} {}x{} flush={}",
+                    form_name,
+                    g.width,
+                    g.height,
+                    if flushed { "ok" } else { "err" }
+                );
+            } else {
+                uprintln!("[wmos-arm64] ui unavailable (no virtio-gpu)");
+            }
         }
         "cpuinfo" => {
             let midr = midr_el1();
@@ -276,11 +407,49 @@ fn exec_cmd(line: &str) {
 
 #[no_mangle]
 pub extern "C" fn kmain_aarch64() -> ! {
-    uprintln!("[wmos-arm64] boot ok (v46.0.0)");
+    uprintln!("[wmos-arm64] boot ok (v47.0.0)");
     let el = current_el();
     let midr = midr_el1();
     let part = (midr >> 4) & 0xFFF;
     uprintln!("[wmos-arm64] el={} midr={:#010x} part={:#05x}", el, midr, part);
+
+    alloc_heap::init();
+    gic::init();
+    gic::init_vtimer_hz(100);
+    exc::init();
+    vfs::init();
+
+    let heap_ok = alloc_heap::heap_selftest();
+    let gic_ok = gic::gic_selftest();
+    let vfs_ok = vfs::vfs_selftest();
+    let blk_st_ok = virtio_blk::virtio_blk_selftest();
+    let net_st_ok = virtio_net::virtio_net_selftest();
+    let ui_st_ok = apps_ui::apps_ui_selftest();
+    uprintln!(
+        "[wmos-arm64] p2 selftest ok exc={} gic={} heap={} vfs={} blk_st={} net_st={} apps_ui={}",
+        if exc::is_initialized() { "ok" } else { "err" },
+        if gic_ok { "ok" } else { "err" },
+        if heap_ok { "ok" } else { "err" },
+        if vfs_ok { "ok" } else { "err" },
+        if blk_st_ok { "ok" } else { "err" },
+        if net_st_ok { "ok" } else { "err" },
+        if ui_st_ok { "ok" } else { "err" }
+    );
+
+    if let Some(b) = virtio_blk::init() {
+        uprintln!(
+            "[wmos-arm64] virtio-blk ok sectors={} ver={}",
+            b.sectors,
+            b.mmio_version
+        );
+    }
+    if let Some(n) = virtio_net::init() {
+        uprintln!(
+            "[wmos-arm64] virtio-net ok mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} ver={}",
+            n.mac[0], n.mac[1], n.mac[2], n.mac[3], n.mac[4], n.mac[5],
+            n.mmio_version
+        );
+    }
 
     let freq = cntfrq_el0();
     let t0 = cntvct_el0();

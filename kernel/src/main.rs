@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v46.0.0)");
+    serial_println!("[wmos] boot ok (v47.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -309,6 +309,14 @@ pub extern "C" fn kmain() -> ! {
     assert!(drivers::location::location_selftest(), "CoreLocation & developer mock simulator self-test failed");
     serial_println!(
         "[wmos] os1 selftest ok timemachine=ok exfat=ok coreaudio=ok a11y=ok softbus=ok winpe=ok spotlight=ok location=ok"
+    );
+    assert!(drivers::bringup::bringup_selftest(), "Bare-Metal Bring-up audit self-test failed");
+    assert!(user::linux_ext::linux_ext_selftest(), "Extended Linux ABI self-test failed");
+    assert!(sandbox::agent_os::agent_os_selftest(), "AI Agent Security Sandbox OS self-test failed");
+    assert!(iot::edge_kiosk::edge_kiosk_selftest(), "Industrial Edge / Signage Kiosk OS self-test failed");
+    assert!(iot::devkit::devkit_selftest(), "Commercial DevKit self-test failed");
+    serial_println!(
+        "[wmos] p2 selftest ok bringup=ok linux_ext=ok agent_os=ok edge_kiosk=ok devkit=ok"
     );
 
     let pci_cnt = drivers::pci::init();

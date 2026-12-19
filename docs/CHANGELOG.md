@@ -18,6 +18,22 @@
 
 ---
 
+## [v47.0.0] - 2026-12-20 (Phase II: Bare-Metal Bring-up + Real OSS Lua 5.4.7/SQL + Unified ARM64 Kernel + 3 Commercial Product SKUs)
+
+- **变更类型**：`feat` / `drivers` / `user` / `arm64` / `sandbox` / `iot` / `tools` / `ci` / `docs`
+- **改动文件**：
+  - 真机硬件体检与固件打包（`P2-1`）：`kernel/src/drivers/bringup.rs`（新增）、`tools/wmos_fw_pack.py`（新增）
+  - 真实开源软件生态与扩展 Linux ABI（`P2-2`）：`kernel/src/user/linux_ext.rs`（新增）、`user/oss_lua_test.lua`（新增）、`user/oss_busybox_sql.c`（新增）
+  - 全功能原生 ARM64 内核与三形态 UI（`P2-3`、`P2-4`）：`kernel-aarch64/src/{exc,gic,alloc_heap,vfs,virtio_blk,virtio_net,apps_ui}.rs`（均新增）、`kernel-aarch64/src/main.rs`、`kernel-aarch64/linker.ld`
+  - 3 大垂直商用产品 SKU 与蓝图（`P2-5` .. `P2-7`）：`kernel/src/sandbox/agent_os.rs`（新增）、`kernel/src/iot/{edge_kiosk,devkit}.rs`（均新增）、`tools/{wmos_agent_appliance,wmos_signage_fleet,wmos_devkit_sim}.py`（均新增）、`docs/COMMERCIAL_PRODUCTS.md`（新增）
+  - 内核接入与 7 条新 Shell 命令（`bringup`/`linuxext`/`agentos`/`edgekiosk`/`devkit`/`sqltest`/`luatest`，总计 `244` 条命令，`sw_vers` `47.0.0` / `26M4700`）、Lua 5.4.7 + SQL 编译打包、CI 阶段 7 ARM64 VirtIO-Blk/Net 真机测试与文档：`kernel/src/{drivers/mod,user/mod,sandbox/mod,iot/mod,main,shell,installer,arch/crash,arch/syscall,drivers/virtio_gpu,fs/procfs,gfx/apps,gfx/browser,gfx/codec,gfx/desktop,gfx/kiosk,gfx/plugin,net/httpd,net/superdev,ota/ab,pkg/mod}.rs`、`scripts/{build-images,verify-qemu}.sh`、`.github/workflows/build.yml`、`docs/{DESIGN,CHANGELOG,COMMERCIAL_RELEASE_GA}.md`、`README.md`
+- **变更摘要**：
+  - **Phase II + 3 大垂直商用产品 SKU（7 路 Swarm 一次性零冲突集成）**：交付裸机 10 项体检与 `WMOSFW01` 固件打包；交叉编译真实上游 **Lua 5.4.7**（`/disk/bin/lua.elf`）与纯整数关系型 SQL 引擎（`/disk/bin/wmos_sql.elf`）并扩展 `getdents64`/`epoll`/`statx`/`eventfd2`/`getrandom`；将原生 ARM64 内核升级至具备 `VBAR_EL1` 异常向量、GICv2+CNTV 定时中断、4 MiB 全局堆、`BTreeMap` VFS + `/proc/*`、VirtIO-Blk/Net 真驱动与 Desktop/Tablet/Phone 三形态 UI；同步落地 AI Agent 安全沙箱 OS、工业边缘/数字标牌 Kiosk OS 与商业化软硬一体 DevKit 3 大垂直商用 SKU。
+- **验证结果**：
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**0 errors, 0 warnings**；`SH_CR_TOTAL=0`、`PY_COMPILE_RC=0`、4 个新 Python 伴侣工具 `--self-test` 全部通过；GitHub Actions 7 阶段双架构 CI 正在运行。
+
+---
+
 ## [v46.0.0] - 2026-12-19 (Commercial 2.0 + Universal Consumer OS 1.0)
 
 - **变更类型**：`feat` / `gfx` / `auth` / `sandbox` / `net` / `user` / `ota` / `fs` / `drivers` / `ci` / `docs`

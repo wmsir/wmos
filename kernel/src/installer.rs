@@ -507,7 +507,7 @@ pub fn install_to_disk(
 
     // Write bare-metal installation receipt marker for post-reboot verification.
     let receipt = format!(
-        "WMOS v46.0.0 Bare-Metal Installation Receipt\n\
+        "WMOS v47.0.0 Bare-Metal Installation Receipt\n\
          target_bus={}\n\
          target_model={}\n\
          target_sectors={}\n\
@@ -573,7 +573,7 @@ pub fn run_hwcheck(summary: &BootSummary) -> Vec<String> {
     let total = 6usize;
 
     lines.push(String::from(
-        "WMOS v46.0.0 Bare-Metal PC Hardware Readiness Audit",
+        "WMOS v47.0.0 Bare-Metal PC Hardware Readiness Audit",
     ));
     lines.push(String::from(
         "---------------------------------------------------",

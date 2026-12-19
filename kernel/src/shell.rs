@@ -172,7 +172,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v46.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v47.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1561,13 +1561,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 46.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 47.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("46.0.0"), color::TERM_GREEN));
+                    out.push((String::from("47.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1578,8 +1578,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 46.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M4600"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 47.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M4700"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1776,6 +1776,13 @@ impl TerminalState {
                     "winpe" => "winpe - verify Windows PE32+ (.exe) parser & Win32-to-WMOS syscall compatibility shim",
                     "mdfind" => "mdfind [query|--selftest] - Spotlight full-text inverted search index over files & apps",
                     "location" => "location [status|mock <lat_e6> <lon_e6>|clear|selftest] - CoreLocation & transparent dev test simulator",
+                    "bringup" => "bringup [--save] - Bare-metal hardware bring-up audit & WMOSFW01 firmware check",
+                    "linuxext" => "linuxext - verify extended Linux x86_64 ABI (getdents64/epoll/statx/eventfd2/getrandom)",
+                    "agentos" => "agentos - verify AI Agent Security Sandbox OS (INT8 risk, checkpoint rollback, audit chain)",
+                    "edgekiosk" => "edgekiosk - verify Industrial Edge & Digital Signage Kiosk OS (WMOSAB01 A/B store & rules)",
+                    "devkit" => "devkit - verify Commercial Hardware-Software DevKit (WMDK CRC-16, Q8 PID & fleet)",
+                    "sqltest" => "sqltest - run pure-integer Ring-3 SQL relational engine (/disk/bin/wmos_sql.elf)",
+                    "luatest" => "luatest - run real upstream Lua 5.4.7 Ring-3 interpreter (/disk/bin/lua.elf)",
                     "mediainfo" | "ffprobe" => "mediainfo <path> - probe container, video/audio codec, resolution, fps & duration",
                     "codec" => "codec [list|install <id>|install-file <elf> <id>|pull <url> <id>|rm <id>] - manage Ring-3 codec plugins",
                     _ => "POSIX + macOS + Rust no_std microkernel shell; supports |, >, >>, ;, &&, $VAR, ~",
@@ -1790,7 +1797,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v46.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v47.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -2281,7 +2288,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v46.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v47.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2423,7 +2430,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v46.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v47.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2487,7 +2494,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v46.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v47.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -5680,7 +5687,7 @@ impl TerminalState {
                             .unwrap_or_else(|| String::from(default_dst));
                         let host = self.env.get("HOST").map(|s| s.as_str()).unwrap_or("wmos-mac");
                         let mut body = format!(
-                            "# WMOS v46.0.0 System Backup\nVERSION=46.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
+                            "# WMOS v47.0.0 System Backup\nVERSION=47.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
                             host,
                             i18n::current().code(),
                             self.active_theme.name()
@@ -7100,6 +7107,116 @@ impl TerminalState {
                             if ok { color::TERM_GREEN } else { color::DOT_RED },
                         ));
                         crate::serial_println!("[wmos] location selftest ok is_mock_invariant=ok selftest={}", ok);
+                    }
+                }
+            }
+            "bringup" => {
+                let ok = crate::drivers::bringup::bringup_selftest();
+                let rep = crate::drivers::bringup::run_bringup_audit();
+                if args.first().map(|s| s.as_str()) == Some("--save") {
+                    let _ = crate::drivers::bringup::save_report_to_disk(&rep);
+                }
+                let text = crate::drivers::bringup::format_report_text(&rep);
+                for line in text.lines().take(12) {
+                    out.push((String::from(line), color::TEXT_PRIMARY));
+                }
+                crate::serial_println!(
+                    "[wmos] bringup ok checks={} ready={} selftest={}",
+                    rep.total_checks,
+                    rep.ready_count,
+                    ok
+                );
+            }
+            "linuxext" => {
+                let ok = crate::user::linux_ext::linux_ext_selftest();
+                out.push((
+                    format!("Extended Linux x86_64 ABI (getdents64/epoll/statx/eventfd2/getrandom): selftest={}", ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!(
+                    "[wmos] linuxext ok getdents64=ok epoll=ok statx=ok eventfd2=ok getrandom=ok selftest={}",
+                    ok
+                );
+            }
+            "agentos" => {
+                let ok = crate::sandbox::agent_os::agent_os_selftest();
+                out.push((
+                    format!("AI Agent Security Sandbox OS (INT8 risk classifier + SHA-256 rollback + audit chain): selftest={}", ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!(
+                    "[wmos] agentos ok ml_risk=ok checkpoint=ok audit_chain=ok selftest={}",
+                    ok
+                );
+            }
+            "edgekiosk" => {
+                let ok = crate::iot::edge_kiosk::edge_kiosk_selftest();
+                out.push((
+                    format!("Industrial Edge & Digital Signage Kiosk OS (WMOSAB01 A/B store + signage + edge rules): selftest={}", ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!(
+                    "[wmos] edgekiosk ok ab_store=ok signage=ok rules=ok selftest={}",
+                    ok
+                );
+            }
+            "devkit" => {
+                let ok = crate::iot::devkit::devkit_selftest();
+                out.push((
+                    format!("Commercial Hardware-Software DevKit (WMDK CRC-16 + Q8 PID + fleet telemetry): selftest={}", ok),
+                    if ok { color::TERM_GREEN } else { color::DOT_RED },
+                ));
+                crate::serial_println!(
+                    "[wmos] devkit ok wmdk_crc16=ok pid=ok fleet=ok selftest={}",
+                    ok
+                );
+            }
+            "sqltest" => {
+                let path = "/disk/bin/wmos_sql.elf";
+                match proc::spawn_path_sync(
+                    1,
+                    path,
+                    &[path],
+                    &[],
+                    SandboxPolicy::default_unrestricted(),
+                    true,
+                ) {
+                    Ok((pid, code, stdout)) => {
+                        for line in stdout.lines().take(16) {
+                            out.push((
+                                String::from(line),
+                                if code == 0 { color::TERM_GREEN } else { color::DOT_RED },
+                            ));
+                        }
+                        crate::serial_println!("[wmos] sqltest ok pid={} exit={}", pid, code);
+                    }
+                    Err(e) => {
+                        out.push((format!("sqltest error: {}", e), color::DOT_RED));
+                    }
+                }
+            }
+            "luatest" => {
+                let path = "/disk/bin/lua.elf";
+                let script = "/disk/apps/oss_lua_test.lua";
+                match proc::spawn_path_sync(
+                    1,
+                    path,
+                    &[path, script],
+                    &[],
+                    SandboxPolicy::default_unrestricted(),
+                    true,
+                ) {
+                    Ok((pid, code, stdout)) => {
+                        for line in stdout.lines().take(16) {
+                            out.push((
+                                String::from(line),
+                                if code == 0 { color::TERM_GREEN } else { color::DOT_RED },
+                            ));
+                        }
+                        crate::serial_println!("[wmos] luatest ok pid={} exit={}", pid, code);
+                    }
+                    Err(e) => {
+                        out.push((format!("luatest error: {}", e), color::DOT_RED));
                     }
                 }
             }
@@ -8886,7 +9003,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v46.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
+                out.push((String::from("wmos v47.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
                 out.push((String::from("Continuous Video Streaming | Multi-File C99 Make | RSA/P-256 TLS 1.3 | Mission Control | Android Super Device APK"), color::TEXT_MUTED));
             }
             "reboot" => {

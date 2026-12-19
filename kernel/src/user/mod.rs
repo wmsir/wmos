@@ -4,6 +4,7 @@ pub mod elf;
 pub mod futex;
 pub mod fuzz;
 pub mod js;
+pub mod linux_ext;
 pub mod ml;
 pub mod proc;
 pub mod r3sched;

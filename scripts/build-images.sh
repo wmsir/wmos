@@ -136,8 +136,9 @@ echo "Building Ring-3 VM, Preemption, CoW fork, Pthread & Signal test binaries"
 "${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/wl_demo.c -o dist/wl_demo.elf
 "${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/linux_abi_suite.c -o dist/linux_abi_suite.elf
 "${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/sdk_gui_stress.c -o dist/sdk_gui_stress.elf
-strip --strip-unneeded dist/vm_test.elf dist/preempt_worker.elf dist/tcc_test.elf dist/fork_test.elf dist/thread_test.elf dist/sig_test.elf dist/wl_demo.elf dist/linux_abi_suite.elf dist/sdk_gui_stress.elf || true
-for v37bin in dist/libwmos_math.so dist/dyn_demo.elf dist/vm_test.elf dist/preempt_worker.elf dist/tcc_test.elf dist/fork_test.elf dist/thread_test.elf dist/sig_test.elf dist/wl_demo.elf dist/linux_abi_suite.elf dist/sdk_gui_stress.elf; do
+"${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/oss_busybox_sql.c -o dist/wmos_sql.elf
+strip --strip-unneeded dist/vm_test.elf dist/preempt_worker.elf dist/tcc_test.elf dist/fork_test.elf dist/thread_test.elf dist/sig_test.elf dist/wl_demo.elf dist/linux_abi_suite.elf dist/sdk_gui_stress.elf dist/wmos_sql.elf || true
+for v37bin in dist/libwmos_math.so dist/dyn_demo.elf dist/vm_test.elf dist/preempt_worker.elf dist/tcc_test.elf dist/fork_test.elf dist/thread_test.elf dist/sig_test.elf dist/wl_demo.elf dist/linux_abi_suite.elf dist/sdk_gui_stress.elf dist/wmos_sql.elf; do
     BAD_V37_INSNS="$(objdump -d --no-show-raw-insn "${v37bin}" \
         | awk -F'\t' 'NF>=2 { split($2, a, " "); print a[1] }' \
         | grep -vE '^(verr|verw)$' \
@@ -156,6 +157,51 @@ echo "Host smoke-check dist/sig_test.elf: $(./dist/sig_test.elf | tr '\n' ' ')"
 echo "Host smoke-check dist/wl_demo.elf: $(./dist/wl_demo.elf | tr '\n' ' ')"
 echo "Host smoke-check dist/linux_abi_suite.elf: $(./dist/linux_abi_suite.elf | tr '\n' ' ')"
 echo "Host smoke-check dist/sdk_gui_stress.elf: $(./dist/sdk_gui_stress.elf | tr '\n' ' ')"
+echo "Host smoke-check dist/wmos_sql.elf: $(./dist/wmos_sql.elf | tr '\n' ' ')"
+
+# Cross-compile real upstream Lua 5.4.7 interpreter (baseline x86-64-v1 static musl) -> dist/lua.elf
+LUA_SRC_DIR=""
+if [[ -f "lua-5.4.7/src/lua.c" ]]; then
+    LUA_SRC_DIR="lua-5.4.7/src"
+elif [[ -f "lua-5.4.7/lua.c" ]]; then
+    LUA_SRC_DIR="lua-5.4.7"
+else
+    rm -rf lua-5.4.7
+    if curl -fsSL --retry 3 https://www.lua.org/ftp/lua-5.4.7.tar.gz -o /tmp/lua-5.4.7.tar.gz; then
+        tar -xzf /tmp/lua-5.4.7.tar.gz
+        rm -f /tmp/lua-5.4.7.tar.gz
+        LUA_SRC_DIR="lua-5.4.7/src"
+    else
+        git clone --branch v5.4.7 --depth 1 https://github.com/lua/lua.git lua-5.4.7
+        LUA_SRC_DIR="lua-5.4.7"
+    fi
+fi
+echo "Building real upstream Lua 5.4.7 Ring-3 interpreter (${LUA_SRC_DIR}) -> dist/lua.elf"
+LUA_SRCS=(
+    lapi.c lcode.c lctype.c ldebug.c ldo.c ldump.c lfunc.c lgc.c llex.c lmem.c
+    lobject.c lopcodes.c lparser.c lstate.c lstring.c ltable.c ltm.c lundump.c lvm.c lzio.c
+    lauxlib.c lbaselib.c lcorolib.c ldblib.c liolib.c lmathlib.c loadlib.c loslib.c
+    lstrlib.c ltablib.c lutf8lib.c linit.c lua.c
+)
+LUA_SRC_PATHS=()
+for lf in "${LUA_SRCS[@]}"; do
+    LUA_SRC_PATHS+=("${LUA_SRC_DIR}/${lf}")
+done
+"${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie -DLUA_USE_POSIX \
+    -I"${LUA_SRC_DIR}" "${LUA_SRC_PATHS[@]}" -lm -o dist/lua.elf
+strip --strip-unneeded dist/lua.elf || true
+BAD_LUA_INSNS="$(objdump -d --no-show-raw-insn dist/lua.elf \
+    | awk -F'\t' 'NF>=2 { split($2, a, " "); print a[1] }' \
+    | grep -vE '^(verr|verw)$' \
+    | grep -E '^(v[a-z0-9]+|shrx|shlx|sarx|rorx|mulx|andn|bzhi|bextr|blsi|blsmsk|blsr|lzcnt|popcnt|movbe|pblend[a-z]+|round[sp][sd]|crc32|pcmp[ei]str[im]|pcmpgtq|pinsr[bdq]|pextr[bdq]|pmov[sz]x[a-z]+|pmulld|pmuldq|phadd[a-z]+|phsub[a-z]+|pshufb|palignr|pmaddubsw|pabs[bdw]|psign[bdw])$' \
+    | sort | uniq -c | head -n 20 || true)"
+if [[ -n "${BAD_LUA_INSNS}" ]]; then
+    echo "ERROR: dist/lua.elf contains non-baseline x86-64-v1 instructions:" >&2
+    echo "${BAD_LUA_INSNS}" >&2
+    exit 1
+fi
+echo "ISA check passed: dist/lua.elf is pure x86-64-v1 ($(du -h dist/lua.elf | awk '{print $1}'))"
+echo "Host smoke-check dist/lua.elf: $(./dist/lua.elf user/oss_lua_test.lua | tr '\n' ' ')"
 
 # Cross-compile real ISO/IEC 14496-10 H.264/AVC Baseline MP4/MOV decoder (h264bsd) -> dist/h264dec.elf
 if [[ ! -f "h264bsd/src/h264bsd_decoder.c" ]]; then
@@ -378,14 +424,14 @@ if command -v ffmpeg >/dev/null 2>&1; then
         -f lavfi -i "aevalsrc=0.32*sin(2*PI*261.63*t)+0.24*sin(2*PI*329.63*t)+0.20*sin(2*PI*392.00*t)+0.14*sin(2*PI*523.25*t):s=44100:d=2.2" \
         -i dist/media/_cover.jpg \
         -map 0:a -map 1:v -ac 2 -c:a libmp3lame -b:a 128k -c:v copy -id3v2_version 3 \
-        -metadata title="Sequoia Nocturne" -metadata artist="WMOS Studio" -metadata album="WMOS v46 Originals" -metadata date="2026" \
+        -metadata title="Sequoia Nocturne" -metadata artist="WMOS Studio" -metadata album="WMOS v47 Originals" -metadata date="2026" \
         -metadata:s:v title="Album cover" -metadata:s:v comment="Cover (front)" \
         dist/media/music.mp3
     rm -f dist/media/_cover.jpg
     ffmpeg -loglevel error -y \
         -f lavfi -i "aevalsrc=0.30*sin(2*PI*440.0*t)+0.25*sin(2*PI*554.37*t)+0.20*sin(2*PI*659.25*t):s=44100:d=1.6" \
         -ac 2 -c:a libmp3lame -b:a 128k -id3v2_version 3 \
-        -metadata title="Aurora Pulse" -metadata artist="WMOS Synth" -metadata album="WMOS v46 Originals" -metadata date="2026" \
+        -metadata title="Aurora Pulse" -metadata artist="WMOS Synth" -metadata album="WMOS v47 Originals" -metadata date="2026" \
         dist/media/aurora_chill.mp3
     ffmpeg -loglevel error -y -f lavfi -i sine=frequency=523:duration=0.6:sample_rate=48000 \
         -ac 2 -c:a libopus -b:a 64k dist/media/tone.ogg
@@ -448,7 +494,7 @@ fi
 # and extract authoritative Mozilla NSS WebPKI Root CA index (/disk/certs/roots.idx + roots.pem)
 python3 - <<'PY'
 import base64, hashlib, os, re, struct
-meta = b"vendor=intel-iwlwifi-ref\nversion=46.0.0\narch=x86_64\n"
+meta = b"vendor=intel-iwlwifi-ref\nversion=47.0.0\narch=x86_64\n"
 payload = b"WMOS-80211-FW-REF-MICROCODE-TLV-V42" + bytes(range(64))
 digest = hashlib.sha256(payload).digest()
 blob = b"WMOSFW1\x00" + struct.pack("<II", len(meta), len(payload)) + digest + meta + payload
@@ -502,7 +548,7 @@ print(f"Extracted {len(seen)} authoritative WebPKI Root CAs -> dist/roots.idx & 
 
 # Generate extended Chinese Pinyin IME disk dictionary (/disk/ime/pinyin.dict)
 ime_dict = [
-    "# WMOS v46.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
+    "# WMOS v47.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
     "shangyong=商用,商业,使用\n",
     "weimeng=威梦,威梦系统\n",
     "neicheng=内核,内存\n",
@@ -540,10 +586,14 @@ python3 tools/wmos_sdk.py --self-test
 python3 tools/wmos_appstore.py --self-test
 python3 tools/wmos_mdm_server.py --self-test
 python3 tools/wmos_fuzz_suite.py --rounds 100 --self-test
+python3 tools/wmos_fw_pack.py --self-test
+python3 tools/wmos_agent_appliance.py --self-test
+python3 tools/wmos_signage_fleet.py --self-test
+python3 tools/wmos_devkit_sim.py --self-test
 
 # Build hybrid BIOS + UEFI ISO (dist/wmos.iso)
 rm -rf iso_root
-mkdir -p iso_root/boot/limine iso_root/EFI/BOOT iso_root/bin iso_root/lib iso_root/fonts iso_root/firmware iso_root/certs iso_root/ime iso_root/plugins iso_root/sdk/include
+mkdir -p iso_root/boot/limine iso_root/EFI/BOOT iso_root/bin iso_root/lib iso_root/fonts iso_root/firmware iso_root/certs iso_root/ime iso_root/apps iso_root/plugins iso_root/sdk/include
 
 cp "${KERNEL_BIN}" iso_root/boot/wmos-kernel
 cp boot/limine.conf iso_root/boot/limine/limine.conf
@@ -563,6 +613,9 @@ cp dist/sig_test.elf iso_root/bin/sig_test.elf
 cp dist/wl_demo.elf iso_root/bin/wl_demo.elf
 cp dist/linux_abi_suite.elf iso_root/bin/linux_abi_suite.elf
 cp dist/sdk_gui_stress.elf iso_root/bin/sdk_gui_stress.elf
+cp dist/wmos_sql.elf iso_root/bin/wmos_sql.elf
+cp dist/lua.elf iso_root/bin/lua.elf
+cp user/oss_lua_test.lua iso_root/apps/oss_lua_test.lua
 cp dist/libwmos_math.so iso_root/lib/libwmos_math.so
 cp dist/system.ttf iso_root/fonts/system.ttf
 cp dist/wmos-wifi-ref.fw iso_root/firmware/wmos-wifi-ref.fw
@@ -614,6 +667,9 @@ mcopy -i dist/wmos.img@@2M dist/sig_test.elf ::/bin/sig_test.elf
 mcopy -i dist/wmos.img@@2M dist/wl_demo.elf ::/bin/wl_demo.elf
 mcopy -i dist/wmos.img@@2M dist/linux_abi_suite.elf ::/bin/linux_abi_suite.elf
 mcopy -i dist/wmos.img@@2M dist/sdk_gui_stress.elf ::/bin/sdk_gui_stress.elf
+mcopy -i dist/wmos.img@@2M dist/wmos_sql.elf ::/bin/wmos_sql.elf
+mcopy -i dist/wmos.img@@2M dist/lua.elf ::/bin/lua.elf
+mcopy -i dist/wmos.img@@2M user/oss_lua_test.lua ::/apps/oss_lua_test.lua
 mcopy -i dist/wmos.img@@2M dist/libwmos_math.so ::/lib/libwmos_math.so
 mcopy -i dist/wmos.img@@2M dist/system.ttf ::/fonts/system.ttf
 mcopy -i dist/wmos.img@@2M dist/wmos-wifi-ref.fw ::/firmware/wmos-wifi-ref.fw

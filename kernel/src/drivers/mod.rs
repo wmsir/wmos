@@ -2,6 +2,7 @@ pub mod acpi_ec;
 pub mod ahci;
 pub mod audio;
 pub mod block;
+pub mod bringup;
 pub mod bt;
 pub mod coreaudio;
 pub mod e1000;

@@ -1,6 +1,6 @@
-# WMOS (`v46.0.0` Commercial 2.0 + Universal OS 1.0) — Apple/HarmonyOS/Windows-Parity Commercial OS (Liquid Glass + QUIC/H3 + Passkeys + INT8 ML + Delta OTA + Time Machine + exFAT + CoreAudio + SoftBus + WinPE32+ + CoreLocation)
+# WMOS (`v47.0.0` Phase II + 3 Commercial Product SKUs) — Dual-Arch Universal OS + Real OSS (Lua 5.4.7 / SQL) + Unified ARM64 Kernel + AI Agent / Edge Kiosk / DevKit SKUs
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**全形态融合商用操作系统（Commercial 2.0 + Universal Consumer OS 1.0）**（在完成商业化 Milestone 1–6 Commercial GA 1.0 基础上，进一步交付 **16 个商业 2.0 与大众日常商用核心子系统**：**Liquid Glass 3-pass 毛玻璃与矢量 SVG、FIDO2/WebAuthn Passkeys 与 Cgroup v2 容器、QUIC v1 / HTTP/3 与 DoH、INT8 量化神经网络推理与 97% 省流量 Delta OTA、Time Machine 内容寻址去重备份与 Microsoft exFAT、CoreAudio 空间混音/EQ 与 VoiceOver/色盲无障碍、HarmonyOS 分布式软总线 + 通用控制 + AirPlay 增量 RLE 投屏、Windows PE32+/Win32 兼容层、Spotlight 全盘倒排搜索与 CoreLocation 透明开发者模拟位置/地理围栏**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、真 `.ttf` 矢量字体 + `3,785` 字中文字库与 `237` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**全形态融合商用操作系统**（在 Commercial GA 1.0 与 Commercial 2.0 + Universal Consumer OS 1.0 基础上，进一步交付 **Phase II 真机硬件体检与 `WMOSFW01` 固件打包、真实上游 Lua 5.4.7 解释器 + 纯整数关系型 SQL 引擎 + 扩展 Linux ABI、具备 `VBAR_EL1`/GICv2/4 MiB 堆/VFS/VirtIO-Blk+Net/三形态 UI 的全功能 ARM64 内核，以及 AI Agent 安全沙箱 OS / 工业边缘标牌 Kiosk OS / 商业化软硬一体 DevKit 3 大垂直商用 SKU**，内置 `244` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -18,12 +18,18 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 - **[docs/book/README.md](docs/book/README.md)** — 11 章《从零用 Rust 写一个能控物联网与工业设备的 64 位操作系统》实战课程总目录（[第 1 章](docs/book/01-boot-and-ci.md) 至 [第 11 章](docs/book/11-appliance-license-and-ai-sandbox.md)）
 - **[docs/HARDWARE_KIT.md](docs/HARDWARE_KIT.md)** — ESP32-S3 实机实验硬件套件 BOM 清单、串口/网络接线与联调说明（配套固件：[firmware/esp32_wmos_node/esp32_wmos_node.ino](firmware/esp32_wmos_node/esp32_wmos_node.ino)）
 - **[docs/COMMERCIAL.md](docs/COMMERCIAL.md)** — 工业边缘控制、数字标牌终端与教学实训套件商业化落地蓝图
-- **[docs/COMMERCIAL_RELEASE_GA.md](docs/COMMERCIAL_RELEASE_GA.md)** / **[docs/HCL.md](docs/HCL.md)** / **[docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md)** — Commercial GA 1.0 正式发布说明、硬件兼容列表（32 PCI IDs）与第三方开源法务合规声明
+- **[docs/COMMERCIAL_RELEASE_GA.md](docs/COMMERCIAL_RELEASE_GA.md)** / **[docs/HCL.md](docs/HCL.md)** / **[docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md)** / **[docs/COMMERCIAL_PRODUCTS.md](docs/COMMERCIAL_PRODUCTS.md)** — Commercial GA 1.0 正式发布说明、硬件兼容列表、第三方开源合规声明与 3 大垂直商用产品 SKU 蓝图
 - **[AGENTS.md](AGENTS.md)** — 强制文档同步规则、Rust Stable `#![no_std]` 内核约束与 `.sh` 纯 LF 行尾规范
 
 ---
 
-## 核心特性（`v46.0.0` Commercial 2.0 + Universal OS 1.0）
+## 核心特性（`v47.0.0` Phase II + 3 Commercial Product SKUs）
+
+- **Phase II 真机点亮体检、真实开源软件生态、全功能 ARM64 内核与 3 大垂直商用 SKU（`v47.0.0` 新增）**：
+  - **真机裸机点亮体检与 `WMOSFW01` 固件打包（`drivers/bringup.rs`、`tools/wmos_fw_pack.py`、`bringup`）**：10 项硬件子系统就绪度审计与哈希签名固件打包器。
+  - **真实上游开源软件生态与扩展 Linux ABI（`user/linux_ext.rs`、`user/oss_lua_test.lua`、`user/oss_busybox_sql.c`、`linuxext`/`sqltest`/`luatest`）**：交叉编译真实上游 **Lua 5.4.7**（`/disk/bin/lua.elf`）与纯整数关系型 SQL 引擎（`/disk/bin/wmos_sql.elf`），扩展 `getdents64`/`epoll`/`statx`/`eventfd2`/`getrandom`。
+  - **全功能 ARM64 统一内核与三形态 UI（`kernel-aarch64/src/{exc,gic,alloc_heap,vfs,virtio_blk,virtio_net,apps_ui}.rs`）**：原生 `aarch64` 支持 `VBAR_EL1` 异常向量、GICv2+CNTV 定时器中断、4 MiB 全局堆、`BTreeMap` VFS + `/proc/*`、VirtIO-Blk/Net 真驱动与 Desktop/Tablet/Phone 三形态 UI。
+  - **3 大垂直商用产品 SKU（`sandbox/agent_os.rs`、`iot/{edge_kiosk,devkit}.rs`、`tools/{wmos_agent_appliance,wmos_signage_fleet,wmos_devkit_sim}.py`、`agentos`/`edgekiosk`/`devkit`）**：AI Agent 安全沙箱 OS（INT8 风险评估 + 秒级快照回滚 + 哈希链审计）、工业边缘/数字标牌 Kiosk OS（`WMOSAB01` 抗掉电 A/B 存储 + 离线标牌调度）与商业化软硬一体 DevKit（`WMDK` CRC-16 + Q8 PID 闭环控制）。
 
 - **商业 2.0 + 通用商用 OS 1.0 全场景对标（`v46.0.0` 新增 16 大子系统）**：
   - **视觉 2.0 + 零信任容器 + QUIC/HTTP3 + 端侧 AI/差分升级（`gfx/{svg,blur}.rs`、`auth/passkey.rs`、`sandbox/cgroup.rs`、`net/{quic,doh}.rs`、`user/ml.rs`、`ota/delta.rs`、`svgtest`/`blurtest`/`passkey`/`cgroup`/`quic`/`doh`/`ml`/`deltaota`）**：纯整数矢量 SVG 与 Liquid Glass 高斯毛玻璃、FIDO2 Ed25519 Passkeys 与 Cgroup v2 容器、RFC 9000/9001 QUIC v1/HTTP3 与 RFC 8484 DoH、纯整数 INT8 神经推理与 `WMOSDLT1` 97% 省流量差分 OTA。

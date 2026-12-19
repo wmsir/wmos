@@ -1,3 +1,4 @@
+pub mod agent_os;
 pub mod cgroup;
 
 use alloc::collections::BTreeMap;

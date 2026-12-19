@@ -1,3 +1,5 @@
+pub mod devkit;
+pub mod edge_kiosk;
 pub mod fleet;
 pub mod mdm;
 

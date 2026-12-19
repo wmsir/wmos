@@ -1,4 +1,4 @@
-# WMOS (`v42.0.0`) 系统设计与架构文档
+# WMOS (`v47.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` / 里程碑 `v42.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（已完成商业化路线图 **Milestone 1–3（生产级可靠性基座 + SMP/CoW/Pthread/信号/Swap + CJK TrueType/词库双拼 IME/异步 Socket/IPv6/HTTP2/WireGuard VPN/TPM 2.0/Secure Boot/SMAP/POSIX 权限）** 与全部 Wave 1–3 核心架构升级，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、真 `.ttf` 矢量字体 + `3,785` 字中文字库与 `198` 条 Shell 命令）。
+**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` / 里程碑 `v47.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**全形态融合商用操作系统**（已完成商业化路线图 Milestone 1–6 Commercial GA 1.0、Commercial 2.0 + Universal Consumer OS 1.0，以及 Phase II 真机硬件体检/固件打包、真实开源软件生态 Lua 5.4.7 + SQL、全功能 ARM64 异常向量/GICv2/4 MiB 堆/VFS/VirtIO-Blk+Net/三形态 UI 与 3 大垂直商用 SKU，内置 `244` 条 Shell 命令）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -1038,6 +1038,17 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - 交付纯整数矢量 SVG 光栅化与 3-pass 高斯 Liquid Glass 毛玻璃/软阴影引擎（`svgtest`/`blurtest`）；FIDO2/WebAuthn Ed25519 Passkeys 通行密钥与 Cgroup v2/命名空间容器配额（`passkey`/`cgroup`）；RFC 9000/9001 QUIC v1 / RFC 9114 HTTP/3 与 RFC 8484 DoH 加密 DNS 缓存（`quic`/`doh`）；纯整数 INT8 量化神经网络推理引擎与 `WMOSDLT1` 97% 省流量二进制差分 Delta OTA（`ml`/`deltaota`）。
 - **通用商用 OS 1.0 全场景对标（[fs/snapshot.rs](../kernel/src/fs/snapshot.rs), [fs/exfat.rs](../kernel/src/fs/exfat.rs), [drivers/coreaudio.rs](../kernel/src/drivers/coreaudio.rs), [gfx/a11y.rs](../kernel/src/gfx/a11y.rs), [net/softbus.rs](../kernel/src/net/softbus.rs), [user/compat_win.rs](../kernel/src/user/compat_win.rs), [fs/spotlight.rs](../kernel/src/fs/spotlight.rs), [drivers/location.rs](../kernel/src/drivers/location.rs)）**：
   - 交付 Time Machine 内容寻址 4 KiB 去重快照与 Microsoft exFAT 跨系统 UTF-16LE 文件系统（`timemachine`/`exfat`）；CoreAudio 多应用空间音频混音/自动闪避/3段 EQ 与 VoiceOver 无障碍树/色盲滤镜/放大镜（`coreaudio`/`a11y`）；HarmonyOS 分布式软总线 X25519 + 通用控制跨屏 + AirPlay 2 增量 RLE 投屏（`softbus`）；Windows PE32+ / Win32 API 兼容分析层（`winpe`）、Spotlight 倒排全盘搜索（`mdfind`）以及 CoreLocation NMEA-0183 解析 + 显式 `is_mock=true` 开发者测试位置模拟与地理围栏（`location`；Shell 命令增至 `237` 条，`sw_vers` 升至 `46.0.0` / `26M4600`）。
+
+### 5.49 Phase II 真机硬件点亮体检、真实开源软件生态、全功能 ARM64 内核与 3 大垂直商用 SKU（`v47.0.0`）
+
+- **真机裸机点亮审计与 `WMOSFW01` 固件打包（[drivers/bringup.rs](../kernel/src/drivers/bringup.rs), [tools/wmos_fw_pack.py](../tools/wmos_fw_pack.py)）**：
+  - 实现 10 项裸机子系统就绪度审计（PCIe/GOP/ACPI/存储/网卡/Wi-Fi 固件/USB HID/音频/TPM2/RTC）、`WMOSFW01` SHA-256 固件容器校验与宿主机无痛打包工具（`bringup [--save]`）。
+- **真实开源软件生态与扩展 Linux ABI（[user/linux_ext.rs](../kernel/src/user/linux_ext.rs), [user/oss_lua_test.lua](../user/oss_lua_test.lua), [user/oss_busybox_sql.c](../user/oss_busybox_sql.c)）**：
+  - 扩展 Linux x86_64 ABI（`getdents64`/`epoll`/`statx`/`eventfd2`/`getrandom`，`linuxext`）；`scripts/build-images.sh` 交叉编译真实上游 **Lua 5.4.7** 静态 `x86-64-v1` 解释器 `/disk/bin/lua.elf` 与纯整数关系型 SQL 引擎 `/disk/bin/wmos_sql.elf`，QEMU 实机运行 `luatest`（`LUA54_OSS_PASS fib20=6765 coro=3 meta=42`）与 `sqltest`（`WMOS_SQL_PASS rows=4 sum=1050 query=ok`）。
+- **全功能 ARM64 统一内核与三形态 UI（[kernel-aarch64/src/{exc,gic,alloc_heap,vfs,virtio_blk,virtio_net,apps_ui,main}.rs](../kernel-aarch64/src/main.rs)）**：
+  - 新增 2048B 对齐 `VBAR_EL1` 16 槽异常向量表、GICv2 分发器与 CNTV 虚拟定时器 PPI 27、4 MiB IRQ 安全全局堆 `LockedArm64Heap`、`BTreeMap` 内存 VFS + 实时 `/proc/{version,cpuinfo,meminfo,uptime}`、VirtIO-MMIO Blk/Net v1/v2 真机驱动以及 Desktop/Tablet/Phone 三形态 ARM64 图形引擎；CI Stage 7 挂载真实 `virtio-blk-device` 与 `virtio-net-device` 验证 `irq`/`heap`/`ls /proc`/`cat /proc/version`/`blk`/`net`/`ui desktop|tablet|phone`。
+- **3 大垂直商用产品 SKU 与蓝图（[sandbox/agent_os.rs](../kernel/src/sandbox/agent_os.rs), [iot/edge_kiosk.rs](../kernel/src/iot/edge_kiosk.rs), [iot/devkit.rs](../kernel/src/iot/devkit.rs), [tools/wmos_agent_appliance.py](../tools/wmos_agent_appliance.py), [tools/wmos_signage_fleet.py](../tools/wmos_signage_fleet.py), [tools/wmos_devkit_sim.py](../tools/wmos_devkit_sim.py), [COMMERCIAL_PRODUCTS.md](COMMERCIAL_PRODUCTS.md)）**：
+  - 交付 **AI Agent 安全沙箱专用 OS**（INT8 风险评估 + SHA-256 秒级快照回滚 + 哈希链审计，`agentos`）、**工业边缘/数字标牌 Kiosk 商用终端 OS**（`WMOSAB01` 抗掉电 A/B 存储 + 离线标牌调度 + 边缘规则，`edgekiosk`）以及 **商业化软硬一体开发套件**（`WMDK` CRC-16/CCITT 帧协议 + Q8 整数 PID 闭环控制 + 多节点集群，`devkit`；Shell 命令增至 `244` 条，`sw_vers` 升至 `47.0.0` / `26M4700`）。
 
 ---
 
