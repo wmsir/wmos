@@ -4633,7 +4633,7 @@ impl DesktopState {
                     1 => {
                         let clip = clipboard::get();
                         let txt = if clip.is_empty() {
-                            String::from("WMOS v29 Universal Clipboard")
+                            String::from("WMOS v30 Universal Clipboard")
                         } else {
                             clip
                         };
