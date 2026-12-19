@@ -29,7 +29,8 @@
   - **安全加固与 CoW 文件系统**：接入强制安全门控、zRAM 压缩交换池、TPM 2.0 FDE、`dm-verity` Merkle 树与多核 RCU（`hardening`），以及 O(1) 克隆、快照回滚、双槽原子超级块与静默位翻转检测 CoW FS（`cowfs`）。
   - **日常主力桌面应用升级与焦点/滚轮修复**：合入 Browser（Omnibox/查找/书签/下载）、Media Player（倍速/SRT/模式/音量静音/导航）与 Document Editor（光标编辑/Markdown/查找/撤销重做/剪贴板/PDF 导出，`dailyapps`）；移除 `desktop.rs` 对激活 Browser (`vis[9]`) 与 Media Player (`vis[11]`) 的 `wants_keyboard()` 门控（并清理 `player.rs` 冗余 `kbd_focused`/`set_kbd_focused`/`wants_keyboard`），杜绝快捷键误抢焦点到终端；为 Document Editor (`idx 3`) 接入鼠标滚轮 `notepad.scroll_by(wheel)`；`scripts/verify-qemu.sh` 新增 `focus_terminal`（`Alt+Tab`）并在 UEFI Boot #1 校验全部 `v52.0.0` 标记。
 - **验证结果**：
-  - 本地 `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**`X64_RC=0 X64_WARN=0`**（0 errors, 0 warnings）；`user/oss_unix_utils.c` 经 `gcc -std=c99 -O2 -Wall -Wextra -Werror` 编译运行输出 `WMOS_UNIX_UTILS_PASS tools=10 failed=0`；`SH_CR_TOTAL=0`；`scripts/verify-qemu.sh` 内嵌 Python 块语法校验通过；`python tools/wmos_redteam_audit.py audit --repo .`：**`OVERALL VERDICT: PASS`**（`f32/f64=0`、`Forbidden markers=0`、`Production leaks=0`、`15/15` 解析器通过）；CI 8 阶段双架构运行待推送触发。
+  - 本地 `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**`X64_RC=0 X64_WARN=0`**（0 errors, 0 warnings）；`user/oss_unix_utils.c` 经 `gcc -std=c99 -O2 -Wall -Wextra -Werror` 编译运行输出 `WMOS_UNIX_UTILS_PASS tools=10 failed=0`；`SH_CR_TOTAL=0`；`python tools/wmos_redteam_audit.py audit --repo .`：**`OVERALL VERDICT: PASS`**。
+  - GitHub Actions 8 阶段双架构 CI Run [#50543059888](https://github.com/wmsir/wmos/actions/runs/50543059888)：**全绿通过（`success`）**（`notepad_v56 pdf_bytes=1281`、`player_v56 speed/srt/modes/vol=ok`、`browser_v56 omnibox/find/bookmarks/downloads=ok`、`h6_v52 selftest ok abi_v2=ok hardening=ok cowfs=ok daily_apps=ok`、`WMOS_UNIX_UTILS_PASS tools=10 failed=0`、`dailyapps ok`）；独立 5 屏真机视觉 QA：**`VERDICT: SHIP`**。
 
 ---
 
