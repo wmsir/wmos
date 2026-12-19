@@ -958,7 +958,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - `TcpStream::send_all` 升级为动态拥塞窗口（`IW=4*MSS`，`MAX_CWND=24*MSS`）、慢启动（Slow Start）、拥塞避免（Congestion Avoidance）、3 重复 ACK 快速重传/快速恢复与纯整数 SRTT/RTTVAR 动态 RTO 估算；新增 `tcpstats` 遥测命令。
 - **`ext4` JBD2 日志超级块审计 + `e2fsck -fn` 零错误检验与系统级 A/B 双槽位原子 OTA（[fs/ext4.rs](../kernel/src/fs/ext4.rs), [ota/ab.rs](../kernel/src/ota/ab.rs), [shell.rs](../kernel/src/shell.rs)）**：
   - `ext4.rs` 新增 Inode 8 JBD2 日志超级块解析（魔数 `0xC03B3998`、序列号、总块数、干净态审计）、BGDT `bg_itable_unused` 同步、CRC-16 `GDT_CSUM` 校验和更新与 256B `i_extra_isize` 写入，写入后通过宿主机 `e2fsck -fn` 零错误体检（`ext4 journal`）；
-  - 新增 `ota/ab.rs` 系统级 A/B 双槽位原子 OTA 引擎（持久化 `/disk/boot_ab.cfg`），完整支持 `sysota [status|stage <url>|switch|confirm|rollback]`，校验 SHA-256 + Ed25519 后原子写入非活动槽位并支持健康确认与一键回滚（Shell 命令总计增至 `183` 条，`sw_vers` 升至 `39.0.0` / `26M3900`）。
+  - 新增 `ota/ab.rs` 系统级 A/B 双槽位原子 OTA 引擎（持久化 `/disk/boot_ab.cfg`，并在受保护 `/disk/boot/` 之外的 `/disk/ota/wmos-slot-{a,b}.bin` 槽位目录原子写入），完整支持 `sysota [status|stage <url>|switch|confirm|rollback]`，校验 SHA-256 + Ed25519 后原子写入非活动槽位并支持健康确认与一键回滚（Shell 命令总计增至 `183` 条，`sw_vers` 升至 `39.0.0` / `26M3900`）。
 
 ---
 

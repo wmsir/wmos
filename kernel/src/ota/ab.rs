@@ -3,7 +3,7 @@
 //! Persists slot state in `/disk/boot_ab.cfg`:
 //!   - Active slot (`A` / `B`), pending switch slot, boot retry counter (`boot_tries`),
 //!     health confirmation (`confirmed`), and staged slot SHA-256 + Ed25519 verification.
-//!   - Staging writes atomically to `/disk/boot/wmos-slot-<inactive>.bin` only after BOTH
+//!   - Staging writes atomically to `/disk/ota/wmos-slot-<inactive>.bin` only after BOTH
 //!     FIPS 180-4 SHA-256 and RFC 8032 Ed25519 verification succeed against `ota::active_pubkey()`.
 
 use alloc::format;
@@ -44,8 +44,8 @@ impl BootSlot {
 
     pub const fn image_path(self) -> &'static str {
         match self {
-            Self::A => "disk/boot/wmos-slot-a.bin",
-            Self::B => "disk/boot/wmos-slot-b.bin",
+            Self::A => "disk/ota/wmos-slot-a.bin",
+            Self::B => "disk/ota/wmos-slot-b.bin",
         }
     }
 }
@@ -302,7 +302,7 @@ pub fn stage(url: &str) -> Result<AbState, &'static str> {
     }
 
     let target_slot = status().active.other();
-    let _ = fs::mkdir("disk/boot");
+    let _ = fs::mkdir("disk/ota");
     fs::write(target_slot.image_path(), &payload).map_err(|e| {
         serial_println!("[wmos] sysota stage err step=disk_write path={} reason={}", target_slot.image_path(), e);
         e
