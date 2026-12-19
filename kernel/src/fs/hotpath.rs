@@ -563,7 +563,7 @@ pub fn storage_hotpath_selftest() -> bool {
     let backing_reads = core::cell::Cell::new(0u64);
     let mut backing_read = |ino: u64, pg: u64, dst: &mut [u8; CACHE_PAGE_SIZE]| {
         backing_reads.set(backing_reads.get() + 1);
-        let seed = ((ino >> 32) as u8).wrapping_add(pg as u8);
+        let seed = (((ino >> 48) ^ (ino >> 32)) as u8).wrapping_add(pg as u8);
         fill_pattern(dst, seed);
         true
     };

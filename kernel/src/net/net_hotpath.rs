@@ -529,13 +529,17 @@ pub fn net_hotpath_selftest() -> bool {
             initiator.private,
         );
     }
-    let peer_idx = wireguard::add_peer(
-        responder.public,
-        [203, 0, 113, 10],
-        wireguard::WG_DEFAULT_PORT,
-        [10, 99, 0, 0],
-        24,
-    );
+    let peer_idx = if let Some(existing) = wireguard::lookup_peer_for_ip(tun_dst) {
+        existing
+    } else {
+        wireguard::add_peer(
+            responder.public,
+            [203, 0, 113, 10],
+            wireguard::WG_DEFAULT_PORT,
+            [10, 99, 0, 0],
+            24,
+        )
+    };
     if !wireguard::install_peer_session(peer_idx, init_sess) {
         return false;
     }
