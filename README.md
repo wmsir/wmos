@@ -1,6 +1,6 @@
-# WMOS (`v53.0.0` On-Device Q8_0 GGUF LLM + Compliant Agentic A11y + Silicon HAL) — Dual-Arch Universal Commercial OS
+# WMOS (`v54.0.0` Real Upstream SQLite3 + Signed Online Pkg Repo + Safe Dual-Boot Resizer) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析**）多核微内核**全形态融合商用操作系统**（内置端侧纯整数 Q8_0 GGUF v3 LLM 引擎、透明可审计 Agentic 无障碍协议、硅片 GTT/S3/USB4/AppNap HAL、日常主力 GUI 升级、Linux ABI v2、安全加固与 CoW 文件系统，`269` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析**）多核微内核**全形态融合商用操作系统**（内置真实上游 SQLite3 静态 Ring-3 认证套件、Ed25519 签名在线软件仓库与依赖解析器、安全无损双系统 GPT/ESP 重调助手、端侧纯整数 Q8_0 GGUF v3 LLM 引擎、透明可审计 Agentic 无障碍协议与硅片 GTT/S3/USB4/AppNap HAL，`270` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -18,18 +18,25 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 - **[docs/book/README.md](docs/book/README.md)** — 11 章《从零用 Rust 写一个能控物联网与工业设备的 64 位操作系统》实战课程总目录（[第 1 章](docs/book/01-boot-and-ci.md) 至 [第 11 章](docs/book/11-appliance-license-and-ai-sandbox.md)）
 - **[docs/HARDWARE_KIT.md](docs/HARDWARE_KIT.md)** — ESP32-S3 实机实验硬件套件 BOM 清单、串口/网络接线与联调说明（配套固件：[firmware/esp32_wmos_node/esp32_wmos_node.ino](firmware/esp32_wmos_node/esp32_wmos_node.ino)）
 - **[docs/COMMERCIAL.md](docs/COMMERCIAL.md)** — 工业边缘控制、数字标牌终端与教学实训套件商业化落地蓝图
-- **[docs/COMMERCIAL_RELEASE_GA.md](docs/COMMERCIAL_RELEASE_GA.md)** / **[docs/HCL.md](docs/HCL.md)** / **[docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md)** / **[docs/COMMERCIAL_PRODUCTS.md](docs/COMMERCIAL_PRODUCTS.md)** / **[docs/SILICON_BRINGUP_LAB.md](docs/SILICON_BRINGUP_LAB.md)** / **[docs/SECURITY_AUDIT_AND_CVE_SLA.md](docs/SECURITY_AUDIT_AND_CVE_SLA.md)** / **[docs/USER_MANUAL_ZH_EN.md](docs/USER_MANUAL_ZH_EN.md)** — Commercial GA 完整发布、硬件兼容、硅片老化实验室、安全审计与 CVE SLA 及中英双语手册矩阵
+- **[docs/COMMERCIAL_RELEASE_GA.md](docs/COMMERCIAL_RELEASE_GA.md)** / **[docs/COMMERCIAL_READINESS_V54.md](docs/COMMERCIAL_READINESS_V54.md)** / **[docs/HCL.md](docs/HCL.md)** / **[docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md)** / **[docs/COMMERCIAL_PRODUCTS.md](docs/COMMERCIAL_PRODUCTS.md)** / **[docs/SILICON_BRINGUP_LAB.md](docs/SILICON_BRINGUP_LAB.md)** / **[docs/SECURITY_AUDIT_AND_CVE_SLA.md](docs/SECURITY_AUDIT_AND_CVE_SLA.md)** / **[docs/USER_MANUAL_ZH_EN.md](docs/USER_MANUAL_ZH_EN.md)** — Commercial GA 完整发布、v54 商业化就绪度审计、硬件兼容、硅片老化实验室、安全审计与 CVE SLA 及中英双语手册矩阵
 - **[AGENTS.md](AGENTS.md)** — 强制文档同步规则、Rust Stable `#![no_std]` 内核约束与 `.sh` 纯 LF 行尾规范
 
 ---
 
-## 核心特性（`v53.0.0` 端侧 Q8_0 GGUF LLM、合规 Agentic 无障碍协议与硅片/电源 HAL）
+## 核心特性（`v54.0.0` 真实上游 SQLite3、签名在线软件仓库与无损双系统重调助手）
 
-- **端侧纯整数 Q8_0 GGUF v3 LLM 引擎（`v53.0.0` 新增，`user/llm.rs`、`llm`）**：
+- **真实上游 SQLite3 静态 Ring-3 认证套件（`v54.0.0` 新增，`user/oss_sqlite3_test.c`、`sqlite3test`）**：
+  - 在 `scripts/build-images.sh` 中下载并交叉编译官方上游 SQLite3 amalgamation（`3.47.2`，备选 `3.49.1`；纯 `x86-64-v1` 静态 `musl`，`objdump` ISA 校验并打包至 `/disk/bin/sqlite3_cert.elf` 与 ISO），验证 `:memory:` 与临时文件库回退、外键/唯一/CHECK 约束、`SAVEPOINT` 与 `ROLLBACK`、`INNER JOIN`/`GROUP BY` 参数化查询与触发器审计日志（`SQLITE3_OSS_PASS`、`rows=3 total=900 acid=ok trigger=ok`）。
+- **Ed25519 签名在线软件仓库与依赖解析器（`v54.0.0` 新增，`tools/wmos_pkg_repo.py`）**：
+  - 纯 Python 3 标准库实现 `wapp`/`brew`/`apt` 统一签名仓库（RFC 8032 Ed25519、`WMOSWAPP` `.wapp` 打包、SemVer 区间与回溯依赖/冲突/环检测求解、增量 delta 同步与 HTTP 服务，`WMOS_PKG_REPO_SELFTEST_PASS`）。
+- **安全无损双系统分区重调与 ESP 引导管理器（`v54.0.0` 新增，`tools/wmos_dualboot_assistant.py`、`docs/COMMERCIAL_READINESS_V54.md`）**：
+  - 校验 Protective MBR 与主/备 GPT CRC32，探测 NTFS/ext4/FAT16/FAT32 ESP，1 MiB 对齐保留 `>= 20%` 宿主机空间，修改前生成 SHA-256 封存回滚包，无损安装 Limine/UEFI 引导项并支持一键字节级卸载还原（`WMOS_DUALBOOT_ASSISTANT_SELFTEST_PASS`）；同步交付中英双语七维度商业化就绪度审计报告。
+
+- **端侧纯整数 Q8_0 GGUF v3 LLM 引擎（`v53.0.0`，`user/llm.rs`、`llm`）**：
   - 零浮点实现 `parse_gguf_v3`/`build_gguf_v3`（含畸形包与对齐边界检查）、34 字节 Q8_0 量化与 `dot_q8_i16`、整数 `rmsnorm_q15`、256 项 Q15 查表 `apply_rope_q15`、持久化 KV-cache 分组查询注意力（GQA）、`SwiGluFfn`、字节回退 + BPE 分词器、`sample_greedy`/`sample_top_k` 及语义余弦相似度 `cosine_sim_q15`。
-- **合规 Agentic 无障碍协议（`v53.0.0` 新增，`sandbox/agent_a11y.rs`、`agenta11y`）**：
+- **合规 Agentic 无障碍协议（`v53.0.0`，`sandbox/agent_a11y.rs`、`agenta11y`）**：
   - 强制 `IS_AUTOMATED_INVARIANT = true`（拒绝伪造 `is_automated = false`）、显式 TCC 作用域授权 `ConsentGrant`（缺权/撤销/过期 fail-closed）、变更前 SHA-256 校验快照（覆盖 `A11yTree` 与文件映射，支持一键回滚）及防篡改 SHA-256 审计哈希链。
-- **硅片驱动与移动电源 HAL（`v53.0.0` 新增，`drivers/silicon_hal.rs`、`siliconhal`）**：
+- **硅片驱动与移动电源 HAL（`v53.0.0`，`drivers/silicon_hal.rs`、`siliconhal`）**：
   - 集成 4 KiB 粒度 GTT/TTM VRAM aperture 分配与 fence 延迟回收、SHA-256 校验 ACPI S3 挂起/恢复上下文、`0..=6` 级 USB4/TB4 路由树与 `40_000 Mbps` 隧道带宽热拔出管理、Q8 多点触控捏合缩放/惯性阻尼以及后台 App-Nap 墓碑冻结与 IPC 唤醒解冻。
 
 - **日常主力 GUI 应用升级与键盘/滚轮路由修复（`v52.0.0`，`dailyapps`）**：

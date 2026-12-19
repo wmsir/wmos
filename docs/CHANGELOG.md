@@ -18,6 +18,22 @@
 
 ---
 
+## [v54.0.0] - 2026-12-20 (Real Upstream SQLite3 Ring-3 Certification, Signed Online Package Repo & Safe Dual-Boot Resizer)
+
+- **变更类型**：`feat` / `user` / `tools` / `ci` / `docs`
+- **改动文件**：
+  - H6-9 / H6-10 交付（均新增）：`user/oss_sqlite3_test.c`、`tools/wmos_pkg_repo.py`、`tools/wmos_dualboot_assistant.py`、`docs/COMMERCIAL_READINESS_V54.md`
+  - SQLite3 交叉编译/打包、Shell 命令（`sqlite3test`，总计 `270` 条命令，`sw_vers` `54.0.0` / `26M5400`）、CI 工作流与全栈版本号同步：`kernel/src/{main,shell,installer,arch/crash,arch/syscall,drivers/virtio_gpu,fs/procfs,gfx/apps,gfx/browser,gfx/codec,gfx/desktop,gfx/kiosk,gfx/plugin,net/httpd,net/superdev,ota/ab,pkg/mod}.rs`、`kernel-aarch64/src/{apps_ui,main,vfs}.rs`、`.github/workflows/build.yml`、`scripts/{build-images,verify-qemu}.sh`、`docs/{DESIGN,CHANGELOG}.md`、`README.md`
+- **变更摘要**：
+  - **真实上游 SQLite3 静态 Ring-3 认证（`user/oss_sqlite3_test.c`、`scripts/build-images.sh`、`sqlite3test`）**：纯 ISO C99（零浮点）直接链接官方上游 SQLite3 amalgamation（主源 `3470200` / 备源 `3490100`；`-DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_SHARED_CACHE -DSQLITE_OMIT_WAL -DSQLITE_TEMP_STORE=3 -DSQLITE_DQS=0`），经 baseline `x86-64-v1` `musl-gcc -static -no-pie` 交叉编译、ISA 校验、`strip` 与宿主冒烟后打入 `iso_root/bin/sqlite3_cert.elf` 与 `wmos.img` `::/bin/sqlite3_cert.elf`（同步打印 FAT32 剩余空间）；测试覆盖 `:memory:` 与 `/tmp/wmos_sqlite3_cert.db`（只读/不可用自动回退 `:memory:`）、外键/唯一索引/CHECK 约束、`BEGIN`/`SAVEPOINT`/`ROLLBACK TO SAVEPOINT`/`RELEASE`/`COMMIT`/完整 `ROLLBACK`、参数化 `INNER JOIN`/`GROUP BY`/`SUM`/`COUNT` 及 `AFTER INSERT` 触发器审计日志。
+  - **Ed25519 签名在线软件仓库与依赖解析器（`tools/wmos_pkg_repo.py`）**：纯 Python 3 标准库实现统一 `wapp`/`brew`/`apt` 签名仓库格式（RFC 8032 Ed25519、`WMOSWAPP` `.wapp` 打包与 SHA-256 校验、SemVer 区间、回溯依赖/冲突/环检测拓扑排序、增量 delta 同步及 HTTP 服务端点），提供 `init`/`publish`/`resolve`/`serve`/`--self-test`。
+  - **安全无损双系统分区重调与商业化就绪度审计（`tools/wmos_dualboot_assistant.py`、`docs/COMMERCIAL_READINESS_V54.md`）**：校验 Protective MBR 与主/备 GPT CRC32，探测 NTFS/ext4/FAT16/FAT32 ESP，1 MiB 对齐规划且保留 `>= 20%` 宿主机余量（否则抛出 `UnsafeShrinkError`），修改前生成 SHA-256 封存回滚包并支持无损写入 Limine/UEFI 与一键字节级还原；同步合入中英双语七维度商业化就绪度审计报告（基线注明为 `v50.0.0` `9a50d81` / CI `#50523870066`）。
+  - **CI 与校验契约联动**：`.github/workflows/build.yml` 增装 `unzip`，将 `tools/wmos_pkg_repo.py` 与 `tools/wmos_dualboot_assistant.py` 纳入 `py_compile` 并断言 `WMOS_PKG_REPO_SELFTEST_PASS` / `WMOS_DUALBOOT_ASSISTANT_SELFTEST_PASS`；`scripts/verify-qemu.sh` 在 UEFI Boot #1 增发 `sqlite3test`（`timeout=30.0`）并断言 `SQLITE3_OSS_PASS`、`rows=3 total=900 acid=ok trigger=ok` 与 `[wmos] sqlite3test ok exit=0`；全栈版本升至 `54.0.0` / `26M5400`。
+- **验证结果**：
+  - 本地 `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`（`CARGO_TARGET_DIR='C:\Temp\wmos_v54_int'`）：**`X64_RC=0 X64_WARN=0`**（0 errors, 0 warnings）；`python -m py_compile tools/wmos_pkg_repo.py tools/wmos_dualboot_assistant.py`：**`PY_COMPILE_RC=0`**；`python tools/wmos_pkg_repo.py --self-test`：**`WMOS_PKG_REPO_SELFTEST_PASS`**；`python tools/wmos_dualboot_assistant.py --self-test`：**`WMOS_DUALBOOT_ASSISTANT_SELFTEST_PASS`**；`SH_CR_TOTAL=0`（`build-images.sh`/`verify-qemu.sh` 均为纯 LF）；`scripts/verify-qemu.sh` 全部 9 段内嵌 Python heredoc `compile()` 通过（`ALL_PY_BLOCKS_OK=9`）；`STALE_COUNT=0`（`kernel/`、`kernel-aarch64/`、`scripts/`、`.github/` 零残留 `53.0.0`/`26M5300`）；`python tools/wmos_redteam_audit.py audit --repo .`：**`OVERALL VERDICT: PASS`**（197 个 Rust 文件 / 182,171 行，`f32/f64=0`、`Forbidden markers=0`、`Production leaks=0`、`15/15` 解析器通过）；CI 8 阶段双架构与真实 SQLite3 交叉编译运行待推送触发。
+
+---
+
 ## [v53.0.0] - 2026-12-20 (On-Device Q8_0 GGUF v3 LLM Engine, Compliant Agentic A11y OS & Bare-Metal Silicon/Power HAL)
 
 - **变更类型**：`feat` / `user` / `sandbox` / `drivers` / `ci` / `docs`

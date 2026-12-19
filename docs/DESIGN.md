@@ -1,4 +1,4 @@
-# WMOS (`v53.0.0`) 系统设计与架构文档
+# WMOS (`v54.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` + 跨架构共享库 `wmos-core` / 里程碑 `v53.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**全形态融合商用操作系统**（在 `v52.0.0` 日常主力应用升级、Linux ABI v2、安全加固与 CoW 文件系统基础上，合入 **端侧纯整数 Q8_0 GGUF v3 Transformer LLM 引擎、透明可审计 Agentic 无障碍协议与裸机硅片/电源 HAL**，内置 `269` 条 Shell 命令）。
+**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` + 跨架构共享库 `wmos-core` / 里程碑 `v54.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**全形态融合商用操作系统**（在 `v53.0.0` 端侧 Q8_0 GGUF LLM、合规 Agentic 无障碍协议与硅片/电源 HAL 基础上，合入 **真实上游 SQLite3 静态 Ring-3 认证套件、Ed25519 签名在线软件仓库与依赖解析器、无损双系统 GPT/ESP 重调助手与 `v54` 商业化就绪度审计报告**，内置 `270` 条 Shell 命令）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -1092,6 +1092,13 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **端侧纯整数 Q8_0 GGUF v3 Transformer LLM 引擎（[user/llm.rs](../kernel/src/user/llm.rs)）**：100% `#![no_std]` 零浮点实现严格边界校验的 `parse_gguf_v3` / `build_gguf_v3` 容器解析与构造器、34 字节 Q8_0 块量化（2B Q15 scale + 32 `i8` quants）与 `dot_q8_i16`、整数平方根 `isqrt_u64`/`isqrt_u128` 与 `rmsnorm_q15`、256 项 Q15 sin/cos 查表 `apply_rope_q15`、带持久化 `KvCache` 的 `GroupedQueryAttention`、`SwiGluFfn`（`silu_q15`/`swiglu_q15`）、字节回退 + BPE 合并分词器 `LlmTokenizer`、贪心与确定性 `sample_top_k` 采样及 `cosine_sim_q15` 语义相似度；`llm_selftest()` 验证 GGUF 畸形拒绝、6 步自回归 KV 缓存与无缓存逐位一致及语义排序（Shell 命令 `llm`）。
 - **透明、用户授权、可审计的 Agentic 无障碍协议（[sandbox/agent_a11y.rs](../kernel/src/sandbox/agent_a11y.rs)）**：强制三条不可违背不变量——① `IS_AUTOMATED_INVARIANT = true`（所有 `AgentUiEvent` 与 `AgentA11yAuditEntry` 标注 `is_automated = true`，拒绝伪造事件）；② 显式 TCC 授权 `ConsentGrant`（按 `agent_id`、`target_app`、`allowed_actions_mask` 与过期 tick 校验，缺失/撤销/越权统一返回 `Err("TCC_CONSENT_DENIED")`）；③ 变更前 SHA-256 校验 `PreActionSnapshot`（覆盖 `A11yTree` 与工作区文件映射，支持一键回滚）及防篡改 SHA-256 哈希链审计日志（`agent_a11y_selftest()`，Shell 命令 `agenta11y`）。
 - **裸机硅片驱动与移动电源 HAL（[drivers/silicon_hal.rs](../kernel/src/drivers/silicon_hal.rs)）**：包含 4 个纯整数 `#![no_std]` 硬件抽象子系统——`GttVramAllocator`（4 KiB 粒度 Intel Gen9-Xe / AMD RDNA / VirtIO Virgl GTT/TTM aperture 分配与基于 fence 的延迟回收）、`S3SleepManager`（ACPI S3 挂起/恢复上下文保存与 SHA-256 校验，覆盖 PCI/LAPIC/GOP/NIC/xHCI）、`Usb4Topology`（USB4/Thunderbolt 4 深度 `0..=6` 路由树、`40_000 Mbps` 隧道带宽预算与最深优先热拔出回收）以及 `TouchGestureTracker` / `AppNapManager`（Q8 双指捏合缩放/惯性滑动阻尼与后台进程墓碑冻结及 IPC 唤醒解冻）；开机输出 `[wmos] h6_v53 selftest ok llm_q8=ok agent_a11y=ok silicon_hal=ok`，Shell 命令增至 `269` 条，`sw_vers` 升至 `53.0.0` / `26M5300`（`siliconhal`）。
+
+### 5.56 真实上游 SQLite3 认证套件、签名在线包仓库与无损双系统重调助手（`v54.0.0`）
+
+- **真实上游 SQLite3 静态 Ring-3 认证（[user/oss_sqlite3_test.c](../user/oss_sqlite3_test.c)、[scripts/build-images.sh](../scripts/build-images.sh)、Shell 命令 `sqlite3test`）**：纯 ISO C99（零浮点）直接链接官方上游 SQLite3 amalgamation（`sqlite-amalgamation-3470200.zip` 主源，`3490100` 备源；构建选项 `-DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_SHARED_CACHE -DSQLITE_OMIT_WAL -DSQLITE_TEMP_STORE=3 -DSQLITE_DQS=0`），经 baseline `x86-64-v1` `musl-gcc -static -no-pie` 交叉编译、反汇编 ISA 门禁校验与 `strip` 后生成 `dist/sqlite3_cert.elf`，同时打入 `iso_root/bin/sqlite3_cert.elf` 与 `wmos.img` `::/bin/sqlite3_cert.elf`。测试覆盖 `:memory:` 与 `/tmp/wmos_sqlite3_cert.db`（只读或不可用时自动回退 `:memory:`），验证 `PRAGMA foreign_keys = ON`、主键/唯一索引/CHECK/外键约束、`BEGIN`/`SAVEPOINT`/`ROLLBACK TO SAVEPOINT`/`RELEASE`/`COMMIT`/完整 `ROLLBACK`、参数化 `INNER JOIN + GROUP BY + SUM/COUNT + ORDER BY` 与 `AFTER INSERT` 触发器审计日志，输出 `SQLITE3_OSS_PASS version=<ver> rows=3 total=900 acid=ok trigger=ok`；Shell 命令增至 `270` 条，`sw_vers` 升至 `54.0.0` / `26M5400`，`verify-qemu.sh` 在 UEFI Boot #1 增发 `sqlite3test`（`timeout=30.0`）并断言 `SQLITE3_OSS_PASS`、`rows=3 total=900 acid=ok trigger=ok` 与 `[wmos] sqlite3test ok exit=0`。
+- **Ed25519 签名在线软件仓库与统一依赖解析器（[tools/wmos_pkg_repo.py](../tools/wmos_pkg_repo.py)）**：纯 Python 3 标准库实现，统一 `wapp`/`brew`/`apt` 三类后端的签名仓库格式（`wmos-pkg-repo-index-v1`、`wmos-pkg-repo-sig-v1`、`wmos-pkg-repo-delta-v1`）、纯 Python RFC 8032 Ed25519 签名验签、`WMOSWAPP` 二进制 `.wapp` 打包与 SHA-256 校验、SemVer 区间解析（`SemVer` / `VersionRange`）、回溯依赖与冲突求解（`resolve_install_plan`，检测 `CircularDependencyError`、`VersionConflictError`、`PackageConflictError` 并拓扑排序）、增量 delta 同步及 `ThreadingHTTPServer` 服务端点（`/v1/repo/index.json`、`/v1/repo/index.sig`、`/v1/repo/delta.json`、`/v1/repo/pkg/<name>/<ver>.wapp`、`/v1/repo/health`）；自检断言 `WMOS_PKG_REPO_SELFTEST_PASS`。
+- **安全无损双系统分区重调与 ESP 引导管理器（[tools/wmos_dualboot_assistant.py](../tools/wmos_dualboot_assistant.py)）**：纯 Python 3 标准库实现，校验 Protective MBR（`0xEE` / `0x55AA`）及主/备 GPT（`EFI PART` 与 IEEE 802.3 CRC32），识别 Windows Basic Data/NTFS、Linux Filesystem/ext4 与 FAT16/FAT32 ESP，按 1 MiB 对齐计算缩小方案（`plan_dualboot_shrink`，强制保留 `MIN_HEADROOM_RATIO = 0.20` 宿主机余量并抛出 `UnsafeShrinkError` 拒绝不安全操作），在修改任何磁盘元数据前生成 SHA-256 封存回滚包（`gpt_before.bin` + `esp_before.json` + `rollback_seal.sha256`），通过 `_FatVolume` 无损写入 Limine/UEFI 引导项并支持 `uninstall_and_restore` 字节级恢复；自检断言 `WMOS_DUALBOOT_ASSISTANT_SELFTEST_PASS`。
+- **商业化就绪度全景审计报告（[docs/COMMERCIAL_READINESS_V54.md](COMMERCIAL_READINESS_V54.md)）**：基于仓库 `v50.0.0`（`9a50d81`，CI Run `#50523870066`）核验基线与新增 `tools/wmos_dualboot_assistant.py` 编制中英双语七维度就绪度审计，明确区分已落地软件/CI 门禁与剩余物理硬件、第三方认证及商业实体交付项；CI 工作流 [.github/workflows/build.yml](../.github/workflows/build.yml) 增装 `unzip` 并纳入两款新工具的 `py_compile` 与 `--self-test` 校验。
 
 ---
 

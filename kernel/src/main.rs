@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v53.0.0)");
+    serial_println!("[wmos] boot ok (v54.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -399,7 +399,7 @@ pub extern "C" fn kmain() -> ! {
     );
     assert!(
         llm_ok && agent_a11y_ok && silicon_hal_ok,
-        "v53.0.0 subsystem selftest failed (llm_q8={} agent_a11y={} silicon_hal={})",
+        "h6_v53 subsystem selftest failed (llm_q8={} agent_a11y={} silicon_hal={})",
         llm_ok,
         agent_a11y_ok,
         silicon_hal_ok

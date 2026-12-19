@@ -209,6 +209,47 @@ fi
 echo "ISA check passed: dist/lua.elf is pure x86-64-v1 ($(du -h dist/lua.elf | awk '{print $1}'))"
 echo "Host smoke-check dist/lua.elf: $(./dist/lua.elf user/oss_lua_test.lua | tr '\n' ' ')"
 
+# Cross-compile real upstream SQLite3 amalgamation + Ring-3 certification harness (dist/sqlite3_cert.elf)
+SQLITE_DIR="dist/sqlite3-src"
+mkdir -p "${SQLITE_DIR}"
+if [[ ! -f "${SQLITE_DIR}/sqlite3.c" ]]; then
+    if ! curl -fsSL --retry 3 https://www.sqlite.org/2024/sqlite-amalgamation-3470200.zip -o /tmp/sqlite3-amalg.zip; then
+        curl -fsSL --retry 3 https://www.sqlite.org/2025/sqlite-amalgamation-3490100.zip -o /tmp/sqlite3-amalg.zip
+    fi
+    rm -rf "${SQLITE_DIR}"/sqlite-amalgamation-*
+    unzip -qo /tmp/sqlite3-amalg.zip -d "${SQLITE_DIR}"
+    mv "${SQLITE_DIR}"/sqlite-amalgamation-*/* "${SQLITE_DIR}/"
+    rm -rf "${SQLITE_DIR}"/sqlite-amalgamation-* /tmp/sqlite3-amalg.zip
+fi
+echo "Building real upstream SQLite3 Ring-3 certification binary (${SQLITE_DIR}) -> dist/sqlite3_cert.elf"
+"${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie \
+    -DSQLITE_THREADSAFE=0 \
+    -DSQLITE_OMIT_LOAD_EXTENSION \
+    -DSQLITE_OMIT_SHARED_CACHE \
+    -DSQLITE_OMIT_WAL \
+    -DSQLITE_TEMP_STORE=3 \
+    -DSQLITE_DQS=0 \
+    -I"${SQLITE_DIR}" \
+    "${SQLITE_DIR}/sqlite3.c" \
+    user/oss_sqlite3_test.c \
+    -o dist/sqlite3_cert.elf
+strip --strip-unneeded dist/sqlite3_cert.elf || true
+BAD_SQLITE_INSNS="$(objdump -d --no-show-raw-insn dist/sqlite3_cert.elf \
+    | awk -F'\t' 'NF>=2 { split($2, a, " "); print a[1] }' \
+    | grep -vE '^(verr|verw)$' \
+    | grep -E '^(v[a-z0-9]+|shrx|shlx|sarx|rorx|mulx|andn|bzhi|bextr|blsi|blsmsk|blsr|lzcnt|popcnt|movbe|pblend[a-z]+|round[sp][sd]|crc32|pcmp[ei]str[im]|pcmpgtq|pinsr[bdq]|pextr[bdq]|pmov[sz]x[a-z]+|pmulld|pmuldq|phadd[a-z]+|phsub[a-z]+|pshufb|palignr|pmaddubsw|pabs[bdw]|psign[bdw])$' \
+    | sort | uniq -c | head -n 20 || true)"
+if [[ -n "${BAD_SQLITE_INSNS}" ]]; then
+    echo "ERROR: dist/sqlite3_cert.elf contains non-baseline x86-64-v1 instructions:" >&2
+    echo "${BAD_SQLITE_INSNS}" >&2
+    exit 1
+fi
+echo "ISA check passed: dist/sqlite3_cert.elf is pure x86-64-v1 ($(du -h dist/sqlite3_cert.elf | awk '{print $1}'))"
+SQLITE_OUT="$(./dist/sqlite3_cert.elf | tr '\n' ' ')"
+echo "Host smoke-check dist/sqlite3_cert.elf: ${SQLITE_OUT}"
+echo "${SQLITE_OUT}" | grep -qF "SQLITE3_OSS_PASS"
+echo "${SQLITE_OUT}" | grep -qF "rows=3 total=900 acid=ok trigger=ok"
+
 # Cross-compile real ISO/IEC 14496-10 H.264/AVC Baseline MP4/MOV decoder (h264bsd) -> dist/h264dec.elf
 if [[ ! -f "h264bsd/src/h264bsd_decoder.c" ]]; then
     rm -rf h264bsd
@@ -500,7 +541,7 @@ fi
 # and extract authoritative Mozilla NSS WebPKI Root CA index (/disk/certs/roots.idx + roots.pem)
 python3 - <<'PY'
 import base64, hashlib, os, re, struct
-meta = b"vendor=intel-iwlwifi-ref\nversion=53.0.0\narch=x86_64\n"
+meta = b"vendor=intel-iwlwifi-ref\nversion=54.0.0\narch=x86_64\n"
 payload = b"WMOS-80211-FW-REF-MICROCODE-TLV-V42" + bytes(range(64))
 digest = hashlib.sha256(payload).digest()
 blob = b"WMOSFW1\x00" + struct.pack("<II", len(meta), len(payload)) + digest + meta + payload
@@ -554,7 +595,7 @@ print(f"Extracted {len(seen)} authoritative WebPKI Root CAs -> dist/roots.idx & 
 
 # Generate extended Chinese Pinyin IME disk dictionary (/disk/ime/pinyin.dict)
 ime_dict = [
-    "# WMOS v53.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
+    "# WMOS v54.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
     "shangyong=商用,商业,使用\n",
     "weimeng=威梦,威梦系统\n",
     "neicheng=内核,内存\n",
@@ -607,6 +648,8 @@ python3 tools/wmos_redteam_audit.py audit --repo .
 python3 tools/wmos_redteam_audit.py generate-sbom dist/wmos-sbom.cdx.json --repo .
 python3 tools/wmos_installer_gui.py --self-test
 python3 tools/wmos_factory_provision.py --self-test
+python3 tools/wmos_pkg_repo.py --self-test
+python3 tools/wmos_dualboot_assistant.py --self-test
 
 # Build hybrid BIOS + UEFI ISO (dist/wmos.iso)
 rm -rf iso_root
@@ -634,6 +677,7 @@ cp dist/wmos_sql.elf iso_root/bin/wmos_sql.elf
 cp dist/oss_posix_cert.elf iso_root/bin/oss_posix_cert.elf
 cp dist/oss_unix_utils.elf iso_root/bin/oss_unix_utils.elf
 cp dist/lua.elf iso_root/bin/lua.elf
+cp dist/sqlite3_cert.elf iso_root/bin/sqlite3_cert.elf
 cp user/oss_lua_test.lua iso_root/apps/oss_lua_test.lua
 cp dist/libwmos_math.so iso_root/lib/libwmos_math.so
 cp dist/system.ttf iso_root/fonts/system.ttf
@@ -690,6 +734,7 @@ mcopy -i dist/wmos.img@@2M dist/wmos_sql.elf ::/bin/wmos_sql.elf
 mcopy -i dist/wmos.img@@2M dist/oss_posix_cert.elf ::/bin/oss_posix_cert.elf
 mcopy -i dist/wmos.img@@2M dist/oss_unix_utils.elf ::/bin/oss_unix_utils.elf
 mcopy -i dist/wmos.img@@2M dist/lua.elf ::/bin/lua.elf
+mcopy -i dist/wmos.img@@2M dist/sqlite3_cert.elf ::/bin/sqlite3_cert.elf
 mcopy -i dist/wmos.img@@2M user/oss_lua_test.lua ::/apps/oss_lua_test.lua
 mcopy -i dist/wmos.img@@2M dist/libwmos_math.so ::/lib/libwmos_math.so
 mcopy -i dist/wmos.img@@2M dist/system.ttf ::/fonts/system.ttf
@@ -714,6 +759,8 @@ if [[ -f "dist/media/demo_h264.mp4" ]]; then
         fi
     done
 fi
+echo "wmos.img FAT32 free space:"
+mdir -i dist/wmos.img@@2M ::/ | tail -n 1 || true
 
 # Convert raw disk image to VM formats
 qemu-img convert -f raw -O qcow2 dist/wmos.img dist/wmos.qcow2

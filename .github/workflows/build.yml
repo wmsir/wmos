@@ -20,7 +20,7 @@ jobs:
       - name: Install build and virtualization tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y xorriso mtools gdisk e2fsprogs qemu-utils qemu-system-x86 qemu-system-arm binutils-aarch64-linux-gnu ovmf build-essential openssl python3 ffmpeg libjpeg-turbo-progs fonts-dejavu-core
+          sudo apt-get install -y xorriso mtools gdisk e2fsprogs qemu-utils qemu-system-x86 qemu-system-arm binutils-aarch64-linux-gnu ovmf build-essential openssl unzip python3 ffmpeg libjpeg-turbo-progs fonts-dejavu-core
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -83,7 +83,9 @@ jobs:
       - name: Verify Python tooling and SDK syntax
         run: |
           python3 --version
-          python3 -m py_compile tools/wmos_agent_sdk.py tools/wmos_chat_relay.py tools/wmos_superdevice.py tools/wmos_cloud_sync.py tools/wmos_secureboot_sign.py tools/wmos_sdk.py tools/wmos_appstore.py tools/wmos_mdm_server.py tools/wmos_fuzz_suite.py tools/wmos_fw_pack.py tools/wmos_agent_appliance.py tools/wmos_signage_fleet.py tools/wmos_devkit_sim.py tools/wmos_cloud_ops.py tools/wmos_uefi_submission.py tools/wmos_dap_bridge.py tools/wmos_ui_designer.py tools/wmos_pdu_burnin.py tools/wmos_oss_certify.py tools/wmos_redteam_audit.py tools/wmos_installer_gui.py tools/wmos_factory_provision.py
+          python3 -m py_compile tools/wmos_agent_sdk.py tools/wmos_chat_relay.py tools/wmos_superdevice.py tools/wmos_cloud_sync.py tools/wmos_secureboot_sign.py tools/wmos_sdk.py tools/wmos_appstore.py tools/wmos_mdm_server.py tools/wmos_fuzz_suite.py tools/wmos_fw_pack.py tools/wmos_agent_appliance.py tools/wmos_signage_fleet.py tools/wmos_devkit_sim.py tools/wmos_cloud_ops.py tools/wmos_uefi_submission.py tools/wmos_dap_bridge.py tools/wmos_ui_designer.py tools/wmos_pdu_burnin.py tools/wmos_oss_certify.py tools/wmos_redteam_audit.py tools/wmos_installer_gui.py tools/wmos_factory_provision.py tools/wmos_pkg_repo.py tools/wmos_dualboot_assistant.py
+          python3 tools/wmos_pkg_repo.py --self-test | tee /tmp/pkg_repo_selftest.log && grep -qF "WMOS_PKG_REPO_SELFTEST_PASS" /tmp/pkg_repo_selftest.log
+          python3 tools/wmos_dualboot_assistant.py --self-test | tee /tmp/dualboot_selftest.log && grep -qF "WMOS_DUALBOOT_ASSISTANT_SELFTEST_PASS" /tmp/dualboot_selftest.log
 
       - name: Verify images in QEMU (BIOS and UEFI)
         run: ./scripts/verify-qemu.sh
