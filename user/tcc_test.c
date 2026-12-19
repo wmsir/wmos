@@ -9,7 +9,7 @@
 #include <unistd.h>
 
 int main(void) {
-    int fd = open("/home/wmos/Documents/notes.txt", O_RDONLY);
+    int fd = open("/home/wmos/Code/hello.c", O_RDONLY);
     if (fd < 0) {
         printf("TCC_TEST_DENIED errno=%d\n", errno);
         return (errno == EACCES) ? 13 : 2;
