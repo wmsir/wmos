@@ -28,7 +28,8 @@
 - **变更摘要**：
   - **商业 2.0 + 大众通用商用 OS 1.0（9 路 Swarm 16 个全新内核子系统一次性零冲突集成）**：交付 Liquid Glass 3-pass 高斯毛玻璃与矢量 SVG、FIDO2/WebAuthn Passkeys 与 Cgroup v2 容器、RFC 9000/9001 QUIC v1/HTTP3 与 DoH、纯整数 INT8 神经网络推理与 97% 省流量 Delta OTA；同步交付 Time Machine 去重备份、exFAT 跨系统文件系统、CoreAudio 空间音频/EQ、VoiceOver 无障碍与色盲滤镜、HarmonyOS 软总线 + AirPlay 增量 RLE 投屏、Windows PE32+/Win32 兼容层、Spotlight 倒排搜索与 CoreLocation 透明开发者模拟位置/地理围栏服务。
 - **验证结果**：
-  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**一次编过（0 errors, 0 warnings）**；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`；GitHub Actions 7 阶段双架构 CI 正在运行。
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**一次编过（0 errors, 0 warnings）**；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`。
+  - GitHub Actions 7 阶段双架构 CI Run [#50511661397](https://github.com/wmsir/wmos/actions/runs/50511661397)：**首推一次全绿通过（`success`）**（`c2 selftest ok`、`os1 selftest ok`、`mdfind ok docs=197 tokens=3078`、`location mock ok ... is_mock=true`、`location clear ok`、`location selftest ok is_mock_invariant=ok` 全通）；独立 5 屏真机视觉 QA：**`VERDICT: SHIP`**。
 
 ---
 
