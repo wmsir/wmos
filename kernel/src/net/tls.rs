@@ -930,7 +930,7 @@ pub fn https_get_with_meta(
             format!("{}:{}", host, port)
         };
         let req = format!(
-            "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: WMOS-Chrome/22.0 (QuickJS ES2023; Zero-Trust TLS 1.3)\r\nAccept: text/html,application/json,*/*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+            "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: WMOS-Chrome/30.0 (MiniHTML+CSS v2; QuickJS ES2023; Zero-Trust TLS 1.3)\r\nAccept: text/html,application/json,*/*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
             path, host_hdr
         );
         tls.write_all(req.as_bytes())?;
@@ -1023,4 +1023,80 @@ pub fn https_get_with_meta(
     }
 
     Err("Too many HTTPS redirects")
+}
+
+/// Performs an HTTP/1.1 POST over RFC 8446 TLS 1.3 (`https://`).
+pub fn https_post_with_meta(
+    host: &str,
+    port: u16,
+    raw_path: &str,
+    content_type: &str,
+    body_bytes: &[u8],
+) -> Result<HttpsResponse, &'static str> {
+    let path = if raw_path.starts_with('/') {
+        String::from(raw_path)
+    } else {
+        format!("/{}", raw_path)
+    };
+    let (_, ip, _) = net::resolve_host(host)?;
+    let mut tls = TlsStream::connect(ip, port, host)?;
+    let host_hdr = if port == 443 {
+        String::from(host)
+    } else {
+        format!("{}:{}", host, port)
+    };
+    let hdr_req = format!(
+        "POST {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: WMOS-Chrome/30.0 (MiniHTML+CSS v2; QuickJS ES2023; Zero-Trust TLS 1.3)\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+        path,
+        host_hdr,
+        content_type,
+        body_bytes.len()
+    );
+    tls.write_all(hdr_req.as_bytes())?;
+    if !body_bytes.is_empty() {
+        tls.write_all(body_bytes)?;
+    }
+    let raw = tls.read_to_end(MAX_HTTPS_BODY_BYTES, 280);
+    let tls_info = tls.info.clone();
+    tls.close();
+
+    let Some(hdr_end) = find_subslice(&raw, b"\r\n\r\n") else {
+        return Err("Invalid HTTPS POST response");
+    };
+    let hdr_text = String::from_utf8_lossy(&raw[..hdr_end]);
+    let mut lines = hdr_text.lines();
+    let status: u16 = lines
+        .next()
+        .unwrap_or("")
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let is_chunked = lines.any(|l| {
+        l.to_ascii_lowercase().starts_with("transfer-encoding:")
+            && l.to_ascii_lowercase().contains("chunked")
+    });
+    let raw_body = &raw[hdr_end + 4..];
+    let body = if is_chunked {
+        decode_chunked(raw_body)
+    } else {
+        raw_body.to_vec()
+    };
+    let final_url = if port == 443 {
+        format!("https://{}{}", host, path)
+    } else {
+        format!("https://{}:{}{}", host, port, path)
+    };
+    serial_println!(
+        "[wmos] https post ok status={} url={} bytes={}",
+        status,
+        final_url,
+        body.len()
+    );
+    Ok(HttpsResponse {
+        status,
+        body,
+        tls: tls_info,
+        final_url,
+    })
 }

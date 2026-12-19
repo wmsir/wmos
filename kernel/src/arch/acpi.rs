@@ -12,6 +12,7 @@ use core::ptr::copy_nonoverlapping;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::arch::cpu;
+use crate::arch::io::{outb, outw};
 use crate::mem::vmm;
 
 const ACPI_SCRATCH_VIRT: u64 = 0xFFFF_B007_0000_0000;
@@ -41,6 +42,20 @@ pub struct IrqOverride {
     pub flags: u16,
 }
 
+/// Parsed ACPI FADT (`"FACP"`) + DSDT `_S5` hardware power management descriptor.
+#[derive(Clone, Copy)]
+pub struct FadtPowerInfo {
+    pub pm1a_cnt_blk: u16,
+    pub pm1b_cnt_blk: u16,
+    pub slp_typa: u8,
+    pub slp_typb: u8,
+    pub has_s5: bool,
+    pub reset_reg_addr: u64,
+    pub reset_reg_space: u8,
+    pub reset_val: u8,
+    pub dsdt_phys: u64,
+}
+
 /// Parsed ACPI MADT topology summary.
 #[derive(Clone)]
 pub struct MadtInfo {
@@ -54,6 +69,7 @@ pub struct MadtInfo {
 struct AcpiLock {
     locked: AtomicBool,
     inner: UnsafeCell<Option<MadtInfo>>,
+    power: UnsafeCell<Option<FadtPowerInfo>>,
 }
 
 unsafe impl Sync for AcpiLock {}
@@ -61,6 +77,7 @@ unsafe impl Sync for AcpiLock {}
 static ACPI: AcpiLock = AcpiLock {
     locked: AtomicBool::new(false),
     inner: UnsafeCell::new(None),
+    power: UnsafeCell::new(None),
 };
 
 struct Guard<'a> {
@@ -250,7 +267,119 @@ fn try_load_madt_at(phys: u64, revision: u8) -> Option<MadtInfo> {
     parse_madt_bytes(&full, revision)
 }
 
-/// Parses the ACPI RSDP (provided by Limine) to extract the MADT (`"APIC"`) topology.
+fn parse_aml_byte_int(b: &[u8], pos: &mut usize) -> Option<u8> {
+    if *pos >= b.len() {
+        return None;
+    }
+    let op = b[*pos];
+    *pos += 1;
+    match op {
+        0x00 => Some(0), // ZeroOp
+        0x01 => Some(1), // OneOp
+        0x0A => {
+            // BytePrefix
+            let v = *b.get(*pos)?;
+            *pos += 1;
+            Some(v)
+        }
+        0x0B => {
+            // WordPrefix
+            let v = *b.get(*pos)?;
+            *pos += 2;
+            Some(v)
+        }
+        0x0C => {
+            // DWordPrefix
+            let v = *b.get(*pos)?;
+            *pos += 4;
+            Some(v)
+        }
+        _ => Some(op),
+    }
+}
+
+fn scan_dsdt_s5(dsdt_phys: u64) -> Option<(u8, u8)> {
+    let hdr = read_phys_bytes(dsdt_phys, 36)?;
+    if &hdr[0..4] != b"DSDT" {
+        return None;
+    }
+    let total_len = (le_u32(&hdr, 4) as usize).min(ACPI_MAX_TABLE_BYTES);
+    if total_len <= 36 {
+        return None;
+    }
+    let full = read_phys_bytes(dsdt_phys, total_len)?;
+    let mut i = 36usize;
+    while i + 8 < full.len() {
+        if &full[i..i + 4] == b"_S5_" {
+            // Look ahead a few bytes for PackageOp (0x12)
+            let mut p = i + 4;
+            while p < full.len().min(i + 12) && full[p] != 0x12 {
+                p += 1;
+            }
+            if p + 4 < full.len() && full[p] == 0x12 {
+                p += 1; // skip PackageOp
+                let pkg_lead = full[p];
+                let pkg_len_bytes = ((pkg_lead >> 6) & 0x03) as usize + 1;
+                p += pkg_len_bytes;
+                if p < full.len() {
+                    p += 1; // skip NumElements
+                    if let Some(a) = parse_aml_byte_int(&full, &mut p) {
+                        let b = parse_aml_byte_int(&full, &mut p).unwrap_or(a);
+                        return Some((a & 0x07, b & 0x07));
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn try_load_fadt_at(phys: u64) -> Option<FadtPowerInfo> {
+    let hdr = read_phys_bytes(phys, 36)?;
+    if &hdr[0..4] != b"FACP" {
+        return None;
+    }
+    let total_len = le_u32(&hdr, 4) as usize;
+    if total_len < 116 || total_len > ACPI_MAX_TABLE_BYTES {
+        return None;
+    }
+    let full = read_phys_bytes(phys, total_len)?;
+    if !acpi_checksum(&full) {
+        return None;
+    }
+    let dsdt32 = le_u32(&full, 40) as u64;
+    let x_dsdt = if total_len >= 148 {
+        le_u64(&full, 140)
+    } else {
+        0
+    };
+    let dsdt_phys = if x_dsdt != 0 { x_dsdt } else { dsdt32 };
+    let pm1a_cnt_blk = le_u32(&full, 64) as u16;
+    let pm1b_cnt_blk = le_u32(&full, 68) as u16;
+    let (reset_reg_space, reset_reg_addr, reset_val) = if total_len >= 129 {
+        (full[116], le_u64(&full, 120), full[128])
+    } else {
+        (0, 0, 0)
+    };
+    let (slp_typa, slp_typb, has_s5) = match scan_dsdt_s5(dsdt_phys) {
+        Some((a, b)) => (a, b, true),
+        None => (0, 0, false),
+    };
+    Some(FadtPowerInfo {
+        pm1a_cnt_blk,
+        pm1b_cnt_blk,
+        slp_typa,
+        slp_typb,
+        has_s5,
+        reset_reg_addr,
+        reset_reg_space,
+        reset_val,
+        dsdt_phys,
+    })
+}
+
+/// Parses the ACPI RSDP (provided by Limine) to extract MADT (`"APIC"`) and FADT (`"FACP"`) tables.
 pub fn init(rsdp_addr: Option<usize>) -> Option<MadtInfo> {
     let raw_addr = rsdp_addr? as u64;
     if raw_addr == 0 {
@@ -270,6 +399,7 @@ pub fn init(rsdp_addr: Option<usize>) -> Option<MadtInfo> {
 
     let revision = rsdp[15];
     let mut found_madt: Option<MadtInfo> = None;
+    let mut found_fadt: Option<FadtPowerInfo> = None;
 
     if revision >= 2 {
         let ext_len = (le_u32(&rsdp, 20) as usize).min(64);
@@ -290,8 +420,17 @@ pub fn init(rsdp_addr: Option<usize>) -> Option<MadtInfo> {
                                     let count = (sdt_len - 36) / 8;
                                     for i in 0..count {
                                         let ent_phys = le_u64(&xsdt, 36 + i * 8);
-                                        if let Some(m) = try_load_madt_at(ent_phys, revision) {
-                                            found_madt = Some(m);
+                                        if found_madt.is_none() {
+                                            if let Some(m) = try_load_madt_at(ent_phys, revision) {
+                                                found_madt = Some(m);
+                                            }
+                                        }
+                                        if found_fadt.is_none() {
+                                            if let Some(f) = try_load_fadt_at(ent_phys) {
+                                                found_fadt = Some(f);
+                                            }
+                                        }
+                                        if found_madt.is_some() && found_fadt.is_some() {
                                             break;
                                         }
                                     }
@@ -304,7 +443,7 @@ pub fn init(rsdp_addr: Option<usize>) -> Option<MadtInfo> {
         }
     }
 
-    if found_madt.is_none() {
+    if found_madt.is_none() || found_fadt.is_none() {
         let rsdt_phys = le_u32(&rsdp, 16) as u64;
         if let Some(hdr) = read_phys_bytes(rsdt_phys, 36) {
             let sdt_len = le_u32(&hdr, 4) as usize;
@@ -314,8 +453,17 @@ pub fn init(rsdp_addr: Option<usize>) -> Option<MadtInfo> {
                         let count = (sdt_len - 36) / 4;
                         for i in 0..count {
                             let ent_phys = le_u32(&rsdt, 36 + i * 4) as u64;
-                            if let Some(m) = try_load_madt_at(ent_phys, revision) {
-                                found_madt = Some(m);
+                            if found_madt.is_none() {
+                                if let Some(m) = try_load_madt_at(ent_phys, revision) {
+                                    found_madt = Some(m);
+                                }
+                            }
+                            if found_fadt.is_none() {
+                                if let Some(f) = try_load_fadt_at(ent_phys) {
+                                    found_fadt = Some(f);
+                                }
+                            }
+                            if found_madt.is_some() && found_fadt.is_some() {
                                 break;
                             }
                         }
@@ -325,10 +473,15 @@ pub fn init(rsdp_addr: Option<usize>) -> Option<MadtInfo> {
         }
     }
 
-    if let Some(ref info) = found_madt {
+    {
         let _g = Guard::acquire(&ACPI);
         unsafe {
-            *ACPI.inner.get() = Some(info.clone());
+            if let Some(ref info) = found_madt {
+                *ACPI.inner.get() = Some(info.clone());
+            }
+            if let Some(pwr) = found_fadt {
+                *ACPI.power.get() = Some(pwr);
+            }
         }
     }
     found_madt
@@ -338,4 +491,57 @@ pub fn init(rsdp_addr: Option<usize>) -> Option<MadtInfo> {
 pub fn info() -> Option<MadtInfo> {
     let _g = Guard::acquire(&ACPI);
     unsafe { (*ACPI.inner.get()).clone() }
+}
+
+/// Returns parsed ACPI FADT + DSDT `_S5` hardware power registers, if discovered.
+pub fn power_info() -> Option<FadtPowerInfo> {
+    let _g = Guard::acquire(&ACPI);
+    unsafe { *ACPI.power.get() }
+}
+
+/// Executes a real hardware ACPI S5 soft power-off via FADT `PM1a_CNT_BLK` with QEMU/Bochs fallbacks.
+pub fn shutdown() -> ! {
+    crate::serial_println!("[wmos] acpi poweroff");
+    let pwr = power_info();
+    cpu::cli();
+    unsafe {
+        if let Some(p) = pwr {
+            if p.pm1a_cnt_blk != 0 && p.has_s5 {
+                let val_a = ((p.slp_typa as u16) << 10) | (1 << 13);
+                outw(p.pm1a_cnt_blk, val_a);
+                if p.pm1b_cnt_blk != 0 {
+                    let val_b = ((p.slp_typb as u16) << 10) | (1 << 13);
+                    outw(p.pm1b_cnt_blk, val_b);
+                }
+            }
+        }
+        // QEMU Q35 / i440FX / Bochs / VirtualBox hardware S5 power-off ports
+        outw(0x0604, 0x2000);
+        outw(0xB004, 0x2000);
+        outw(0x4004, 0x3400);
+    }
+    loop {
+        cpu::hlt();
+    }
+}
+
+/// Executes a real hardware system reset via ACPI FADT `RESET_REG`, PCI `0xCF9`, or 8042 KBC.
+pub fn reboot() -> ! {
+    crate::serial_println!("[wmos] acpi reboot");
+    let pwr = power_info();
+    cpu::cli();
+    unsafe {
+        if let Some(p) = pwr {
+            if p.reset_reg_space == 1 && p.reset_reg_addr != 0 && p.reset_reg_addr <= 0xFFFF {
+                outb(p.reset_reg_addr as u16, p.reset_val);
+            }
+        }
+        // Standard PCI Reset Control Register (0xCF9) full reset
+        outb(0x0CF9, 0x06);
+        // Classic 8042 keyboard controller CPU reset pulse
+        outb(0x0064, 0xFE);
+    }
+    loop {
+        cpu::hlt();
+    }
 }

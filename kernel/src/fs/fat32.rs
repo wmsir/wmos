@@ -8,6 +8,9 @@ use crate::drivers::block;
 const EFI_SYSTEM_PART_GUID: [u8; 16] = [
     0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B,
 ];
+const MS_BASIC_DATA_GUID: [u8; 16] = [
+    0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7,
+];
 
 const MAX_DIR_DEPTH: usize = 4;
 const MAX_FAT_FILES: usize = 256;
@@ -26,6 +29,7 @@ pub struct FatFileRecord {
 /// Mounted FAT32 partition metadata, file index, and directory index.
 pub struct Fat32Volume {
     pub bus: block::BlockBus,
+    pub mount_prefix: &'static str,
     pub sectors_per_cluster: u64,
     pub fat_start_lba: u64,
     pub data_start_lba: u64,
@@ -66,7 +70,8 @@ fn find_fat32_partition_lba(bus: block::BlockBus) -> Option<u64> {
                     cur_sec = sec;
                 }
                 let off = (idx % per_sector) * entry_size;
-                if &sector[off..off + 16] == &EFI_SYSTEM_PART_GUID {
+                let guid = &sector[off..off + 16];
+                if guid == &EFI_SYSTEM_PART_GUID || guid == &MS_BASIC_DATA_GUID {
                     let first_lba = u64::from_le_bytes([
                         sector[off + 32],
                         sector[off + 33],
@@ -78,7 +83,15 @@ fn find_fat32_partition_lba(bus: block::BlockBus) -> Option<u64> {
                         sector[off + 39],
                     ]);
                     if first_lba > 0 {
-                        return Some(first_lba);
+                        let mut psec = [0u8; 512];
+                        if block::read_bus_sectors(bus, first_lba, 1, &mut psec).is_ok()
+                            && &psec[82..87] == b"FAT32"
+                        {
+                            return Some(first_lba);
+                        }
+                        if guid == &EFI_SYSTEM_PART_GUID {
+                            return Some(first_lba);
+                        }
                     }
                 }
             }
@@ -86,8 +99,31 @@ fn find_fat32_partition_lba(bus: block::BlockBus) -> Option<u64> {
     }
 
     block::read_bus_sectors(bus, 0, 1, &mut sector).ok()?;
-    if sector[510] == 0x55 && sector[511] == 0xAA && &sector[82..87] == b"FAT32" {
-        return Some(0);
+    if sector[510] == 0x55 && sector[511] == 0xAA {
+        if &sector[82..87] == b"FAT32" {
+            return Some(0);
+        }
+        // Standard MBR Partition Table (common on Windows/Rufus USB flash drives)
+        for p in 0..4usize {
+            let off = 446 + p * 16;
+            let ptype = sector[off + 4];
+            if matches!(ptype, 0x0B | 0x0C | 0x0E) {
+                let first_lba = u32::from_le_bytes([
+                    sector[off + 8],
+                    sector[off + 9],
+                    sector[off + 10],
+                    sector[off + 11],
+                ]) as u64;
+                if first_lba > 0 {
+                    let mut psec = [0u8; 512];
+                    if block::read_bus_sectors(bus, first_lba, 1, &mut psec).is_ok()
+                        && &psec[82..87] == b"FAT32"
+                    {
+                        return Some(first_lba);
+                    }
+                }
+            }
+        }
     }
 
     None
@@ -600,6 +636,7 @@ fn build_lfn_entries(name: &str, short: &[u8; 11]) -> Vec<[u8; 32]> {
 
 fn walk_dir(
     bus: block::BlockBus,
+    mount_prefix: &str,
     fat_start_lba: u64,
     data_start_lba: u64,
     sectors_per_cluster: u64,
@@ -679,7 +716,7 @@ fn walk_dir(
         let size = u32::from_le_bytes([ent[28], ent[29], ent[30], ent[31]]) as usize;
 
         let full_path = if prefix.is_empty() {
-            format!("disk/{}", name)
+            format!("{}/{}", mount_prefix, name)
         } else {
             format!("{}/{}", prefix, name)
         };
@@ -689,6 +726,7 @@ fn walk_dir(
                 dirs.push(full_path.clone());
                 walk_dir(
                     bus,
+                    mount_prefix,
                     fat_start_lba,
                     data_start_lba,
                     sectors_per_cluster,
@@ -990,6 +1028,7 @@ fn refresh_index(vol: &mut Fat32Volume) {
     vol.dirs.clear();
     walk_dir(
         vol.bus,
+        vol.mount_prefix,
         vol.fat_start_lba,
         vol.data_start_lba,
         vol.sectors_per_cluster,
@@ -1009,8 +1048,16 @@ pub fn scan_disk() -> Option<Fat32Volume> {
     scan_bus(bus)
 }
 
-/// Scans a specific storage bus (`ahci`, `nvme`, or `virtio-blk`) for a GPT EFI/FAT32 partition.
+/// Scans a specific storage bus (`ahci`, `nvme`, `virtio-blk`, or `usb`) for a FAT32 partition.
 pub fn scan_bus(bus: block::BlockBus) -> Option<Fat32Volume> {
+    scan_bus_with_prefix(bus, "disk")
+}
+
+/// Scans a specific storage bus for a GPT/MBR/superfloppy FAT32 partition mounted under `mount_prefix`.
+pub fn scan_bus_with_prefix(
+    bus: block::BlockBus,
+    mount_prefix: &'static str,
+) -> Option<Fat32Volume> {
     let part_lba = find_fat32_partition_lba(bus)?;
     let mut bpb = [0u8; 512];
     block::read_bus_sectors(bus, part_lba, 1, &mut bpb).ok()?;
@@ -1052,6 +1099,7 @@ pub fn scan_bus(bus: block::BlockBus) -> Option<Fat32Volume> {
 
     let mut vol = Fat32Volume {
         bus,
+        mount_prefix,
         sectors_per_cluster,
         fat_start_lba,
         data_start_lba,
@@ -1065,18 +1113,6 @@ pub fn scan_bus(bus: block::BlockBus) -> Option<Fat32Volume> {
     refresh_index(&mut vol);
 
     Some(vol)
-}
-
-/// Reads a FAT32 file cluster chain from raw volume parameters on the active disk.
-pub fn read_file_region(
-    fat_start_lba: u64,
-    data_start_lba: u64,
-    sectors_per_cluster: u64,
-    start_cluster: u32,
-    size: usize,
-) -> Option<Vec<u8>> {
-    let bus = block::active_disk()?.bus;
-    read_file_region_on(bus, fat_start_lba, data_start_lba, sectors_per_cluster, start_cluster, size)
 }
 
 /// Reads a FAT32 file cluster chain from raw volume parameters on a specific block bus.

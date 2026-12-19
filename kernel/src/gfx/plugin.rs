@@ -8,10 +8,10 @@ use crate::gfx::wallpaper;
 use crate::gfx::{font, i18n, icons};
 use crate::net::{self, httpd};
 
-pub const APP_COUNT: usize = 12;
+pub const APP_COUNT: usize = 13;
 pub const TAB_LABELS: [&str; APP_COUNT] = [
     "Monitor", "Term", "Finder", "Notes", "Calc", "Paint", "Store", "Settings", "IoT", "Chrome",
-    "QQ", "Media",
+    "QQ", "Media", "Calendar",
 ];
 
 pub const MACOS_MENU_BAR_H: usize = 26;
@@ -41,7 +41,8 @@ pub fn short_app_label(idx: usize) -> &'static str {
             8 => "物联",
             9 => "浏览器",
             10 => "企鹅聊",
-            _ => "影音",
+            11 => "影音",
+            _ => "日历",
         }
     } else {
         TAB_LABELS.get(idx).copied().unwrap_or("App")
@@ -632,7 +633,7 @@ impl UiShellPlugin for MacOsPlugin {
             ctx.pal.desktop_bottom,
         );
         if ctx.screen_w >= 640 && ctx.screen_h >= 460 {
-            let brand = "WMOS v29.0.0 Apple Unified & Super Device OS // F1 Find | F2 Device | F3 Theme | F4 Desktop | F5 Apps";
+            let brand = "WMOS v30.0.0 Apple Unified & USB 3.0 OS // F1 Find | F2 Device | F3 Theme | F4 Desktop | F5 Apps";
             let bw = font::text_width(brand);
             let bx = ctx.screen_w.saturating_sub(bw) / 2;
             fb.draw_str_shadowed(bx, MACOS_MENU_BAR_H + 8, bw, brand, ctx.pal.text_muted);
@@ -1613,6 +1614,29 @@ pub fn draw_ios_statusbar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) 
         let max_t = iw.saturating_sub(38);
         let t_fit = fit_str_px(ctx.island_alert_title, max_t);
         fb.draw_str_clipped(ix + 28, iy + 10, max_t, t_fit.as_str(), color::WHITE, None);
+    } else if {
+        let (_, t_run, _, _) = crate::gfx::calendar::live_timer_state();
+        t_run
+    } {
+        // Compact Dynamic Island: Live Focus Countdown Timer Activity
+        let (t_str, _, _, _) = crate::gfx::calendar::live_timer_state();
+        fb.draw_circle_aa((ix + 16) as isize * 2, (iy + 14) as isize * 2, 11, Color::rgb(255, 159, 10));
+        fb.draw_char(ix + 12, iy + 10, 'T', Color::rgb(20, 24, 34), None);
+        fb.draw_str_clipped(
+            ix + 28,
+            iy + 10,
+            iw.saturating_sub(78),
+            i18n::tr("Focus", "专注计时"),
+            Color::rgb(255, 224, 178),
+            None,
+        );
+        fb.draw_str(
+            ix + iw.saturating_sub(46),
+            iy + 10,
+            &t_str,
+            Color::rgb(255, 188, 66),
+            None,
+        );
     } else if ctx.now_playing_active {
         // Compact Dynamic Island: Active Live Music Waveform + Track Name
         fb.draw_circle_aa((ix + 16) as isize * 2, (iy + 14) as isize * 2, 12, Color::rgb(255, 69, 98));
@@ -1692,11 +1716,16 @@ fn draw_ios_springboard(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>, vx: usi
                 Color::rgb(220, 238, 255),
                 None,
             );
-            let mut cal_s = StackBuf::<24>::new();
-            let _ = write!(cal_s, "{:04}-{:02}-{:02}", dt.year, dt.month, dt.day);
             let badge_y = wy0 + g.widget_h.saturating_sub(28);
             fb.fill_rounded_rect_alpha(wx0 + 10, badge_y, g.widget_w.saturating_sub(20), 18, 9, color::WHITE, 36);
-            fb.draw_str_centered(wx0 + 10, badge_y + 5, g.widget_w.saturating_sub(20), cal_s.as_str(), color::WHITE, None);
+            if let Some(rem) = crate::gfx::calendar::next_upcoming_summary() {
+                let fit = fit_str_px(&rem, g.widget_w.saturating_sub(30));
+                fb.draw_str_centered(wx0 + 10, badge_y + 5, g.widget_w.saturating_sub(20), fit.as_str(), color::WHITE, None);
+            } else {
+                let mut cal_s = StackBuf::<24>::new();
+                let _ = write!(cal_s, "{:04}-{:02}-{:02}", dt.year, dt.month, dt.day);
+                fb.draw_str_centered(wx0 + 10, badge_y + 5, g.widget_w.saturating_sub(20), cal_s.as_str(), color::WHITE, None);
+            }
         }
         2 => {
             fb.fill_rounded_gradient_v(
@@ -1894,7 +1923,7 @@ fn draw_ios_springboard(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>, vx: usi
 
     // 2. Rows 2-4: Page 0 = 4x3 SpringBoard App Grid (customizable order + Edit Mode) | Page 1 = iOS 18 App Library & Continuity Hub
     if ctx.ios_page == 0 {
-        for slot in 0..APP_COUNT {
+        for slot in 0..12.min(APP_COUNT) {
             let idx = ctx.ios_order[slot].min(APP_COUNT - 1);
             let col = slot % 4;
             let row = slot / 4;
@@ -1956,7 +1985,7 @@ fn draw_ios_springboard(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>, vx: usi
         // Page 1: iOS 18 App Library Categorized Folders + Multi-Device Continuity Card
         let cats: [(&str, [usize; 4]); 3] = [
             (i18n::tr("Media & Web", "影音与互联"), [9, 10, 11, 6]),
-            (i18n::tr("Productivity", "效率与创作"), [2, 3, 4, 5]),
+            (i18n::tr("Productivity", "效率与日历"), [12, 2, 3, 5]),
             (i18n::tr("System & Dev", "系统与开发"), [1, 0, 7, 8]),
         ];
         let f_gap = 12usize;
@@ -2393,7 +2422,7 @@ impl UiShellPlugin for IosPlugin {
                 let col = ((rx - g.pad) / g.cell_w).min(3);
                 let row = ((ry - g.grid_y) / g.cell_h).min(2);
                 let slot = row * 4 + col;
-                if slot < APP_COUNT {
+                if slot < 12.min(APP_COUNT) {
                     if ctx.ios_edit_mode {
                         return ChromeHit::SpringBoardEditSlot(slot);
                     }
@@ -2403,7 +2432,7 @@ impl UiShellPlugin for IosPlugin {
             }
         } else {
             // Page 1: App Library Folder Mini-Icons & Continuity Device Switcher Card
-            let cats: [[usize; 4]; 3] = [[9, 10, 11, 6], [2, 3, 4, 5], [1, 0, 7, 8]];
+            let cats: [[usize; 4]; 3] = [[9, 10, 11, 6], [12, 2, 3, 5], [1, 0, 7, 8]];
             let f_gap = 12usize;
             let f_w = (vw.saturating_sub(g.pad * 2 + f_gap)) / 2;
             let f_h = 136usize.min((g.spot_y.saturating_sub(g.grid_y + 24)) / 2);
@@ -2480,7 +2509,7 @@ impl UiShellPlugin for ClassicPlugin {
             fb.draw_str(
                 24,
                 14,
-                "WMOS v29.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop",
+                "WMOS v30.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop",
                 ctx.pal.text_muted,
                 None,
             );
@@ -2644,7 +2673,7 @@ impl UiShellPlugin for TerminalPlugin {
         fb.draw_str(
             10,
             by + 7,
-            "WMOS v29.0.0 TTY | F2: Switch UI (macOS/iPadOS/iOS/Classic) | cmd: superdev / ime / device",
+            "WMOS v30.0.0 TTY | F2: Switch UI (macOS/iPadOS/iOS/Classic) | cmd: usb / calendar / superdev / device",
             ctx.pal.text_muted,
             None,
         );

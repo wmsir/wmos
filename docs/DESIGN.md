@@ -828,6 +828,19 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - iOS 18 左上角 2×2 小组件升级为 **3 卡片交互式智能叠放（Smart Stack）**：点击依次切换「时钟 & SMP 监控」→「晴朗天气 22°C & 日历」→「超级终端实时在线设备雷达」（右侧附 3 点竖向指示器）；
   - 支持主屏左右滑动手势切换「第 1 页 SpringBoard ↔ 第 2 页 App 资源库」、顶栏右/左边缘下拉手势分别呼出控制中心与通知中心、底部上滑回主屏；支持右键或 `device edit` 进入主屏图标编辑重排模式（点击两个图标即可互换位置）。
 
+### 5.32 PCIe USB 3.0 U 盘直读直写（`/usb/`）、Chrome v2 交互式网页引擎、原生日历提醒与 ACPI FADT 电源控制（`v30.0.0`）
+
+- **真实 PCIe xHCI USB 3.0 Mass Storage（BOT/SCSI）与即插即用 `/usb/` FAT32 优盘（[drivers/xhci.rs](../kernel/src/drivers/xhci.rs), [drivers/block.rs](../kernel/src/drivers/block.rs), [fs/fat32.rs](../kernel/src/fs/fat32.rs), [fs/mod.rs](../kernel/src/fs/mod.rs), [gfx/apps.rs](../kernel/src/gfx/apps.rs)）**：
+  - `xhci.rs` 扩展配置描述符解析识别 USB Mass Storage Class（`0x08/0x06/0x50`），为 Bulk OUT（`EP Type=2`）与 Bulk IN（`EP Type=6`）分配独立传输环与 4 KiB DMA 缓冲并下发 `CONFIGURE_ENDPOINT`，完整实现同步 Bulk-Only Transport（31B CBW -> Data -> 13B CSW，等待期间无缝分发共享事件环中的并发 USB HID 键鼠事件）与 SCSI `INQUIRY`、`TEST UNIT READY`/`REQUEST SENSE`、`READ CAPACITY(10)`、`READ(10)`、`WRITE(10)`（输出 `[wmos] usb msc ok slot=... ep_in=... ep_out=... sectors=... model=...`）。
+  - `block.rs` 新增 `BlockBus::Usb` 与 `register_usb_disk()`；`fat32.rs` 补齐标准 MBR 分区表（`0x0B/0x0C/0x0E`）与 GPT Microsoft Basic Data GUID 识别，支持多挂载前缀（`disk` / `usb`）；`fs/mod.rs` 新增 `USBFS` 并打通 `/usb/` 全套读/写/创建目录/删除，开机自动挂载并输出 `[wmos] usb fat32 ok files=...`，Finder 左侧栏新增 `USB 优盘`（`FINDER_SIDEBAR_ITEMS = 11`），终端新增 `usb [info|ls|cat]` 及 `blktest usb`、`ls /usb`、`df`。
+- **真实 ACPI FADT（`"FACP"`）与 DSDT `_S5` 硬件电源管理（[arch/acpi.rs](../kernel/src/arch/acpi.rs), [arch/cpu.rs](../kernel/src/arch/cpu.rs), [shell.rs](../kernel/src/shell.rs)）**：
+  - `acpi.rs` 同步解析 XSDT/RSDT 中的 FADT（提取 `PM1a_CNT_BLK`、`PM1b_CNT_BLK`、`X_DSDT`/`DSDT` 与 `RESET_REG`）并扫描 DSDT AML `_S5_` 包解码 `SLP_TYPa`，开机输出 `[wmos] acpi fadt ok pm1a=... slp5=... s5=... reset=...`；`cpu::shutdown()` 与 `cpu::reboot()` 统一委托给 `acpi::shutdown()`/`acpi::reboot()`（优先写入 FADT `PM1a_CNT_BLK` / `RESET_REG`，并保留 PCI `0xCF9`、8042 `0x64` 与 QEMU/Bochs 端口回退）；终端新增 `acpi` 诊断命令。
+- **苹果原生 `日历与提醒 Calendar`（Dock #13，`Calendar.app`）与灵动岛实时倒计时（[gfx/calendar.rs](../kernel/src/gfx/calendar.rs), [gfx/icons.rs](../kernel/src/gfx/icons.rs), [gfx/plugin.rs](../kernel/src/gfx/plugin.rs), [gfx/desktop.rs](../kernel/src/gfx/desktop.rs), [pkg/mod.rs](../kernel/src/pkg/mod.rs)）**：
+  - `APP_COUNT` 扩至 `13`（`CATALOG = 13`），`icons.rs` 新增动态展示当日 CMOS RTC 日期数字的红顶白底苹果日历 Squircle 图标；`calendar.rs` 基于纯整数 Gregorian/Sakamoto 日历算法提供月历网格、今天高亮、待办事件圆点、支持全局中文拼音输入且持久化至 `/disk/reminders.cfg` 的提醒清单，以及 `25m`/`5m` 专注番茄计时器；
+  - 实时双向联动系统外壳：专注计时运行期间 **iOS 18 灵动岛** 自动切换为琥珀色实时倒计时胶囊（结束自动响铃并弹窗），**iOS 18 智能叠放卡 2** 与 **通知中心** 实时展示下一条未完成待办；iOS 18 主屏保持 4×3 12 格无溢出（默认把日历放在第 1 屏，全部 13 应用可在第 2 页 App 资源库访问）；新增 `calendar`、`remind [list|add|done|del]`、`timer [start|toggle|stop|status]` 命令（共 `161` 条命令，`sw_vers` 升至 `30.0.0` / `26M3000`，字库 `1,268` 字模）。
+- **Chrome 浏览器 v2 引擎：CSS 样式卡片、远程 `<img>`、交互式表单/QuickJS DOM 事件、HTTP/HTTPS `POST` 与网页下载（[gfx/browser.rs](../kernel/src/gfx/browser.rs), [net/tcp.rs](../kernel/src/net/tcp.rs), [net/tls.rs](../kernel/src/net/tls.rs)）**：
+  - `net/tcp.rs` 新增 `http_post_body_host`，`net/tls.rs` 新增 `https_post_with_meta`；`browser.rs` 扩展 `PageBlock::{StyledCard, FormInput, ActionButton}` 与内联 CSS 颜色解析（`#RRGGBB`/`#RGB`/颜色名），支持拉取并内联渲染远程 HTTP/HTTPS `<img src="...">`（`[wmos] chrome img ok`），支持点击网页 `<input>` 输入（含全局中文拼音 IME）、`<button onclick="...">` 注入实时 `document.getElementById(id).value` 至 Ring-3 QuickJS 执行（`[wmos] chrome dom click ok`）、`<form method="post|get">` 真实提交（`[wmos] chrome form post ok`）以及 `chrome download <url>` 直存 `/home/wmos/Downloads/`（`[wmos] chrome download ok`）。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
@@ -846,7 +859,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 
 ## 7. 已知边界与后续演进路线
 
-### 当前已知边界（`v29.0.0`）
+### 当前已知边界（`v30.0.0`）
 
 - **物理 PC 无线 Wi-Fi 硬件边界**：现代 PC 无线网卡（Intel AX200/Realtek 8821CE 等 PCI `0x02:0x80`）依赖厂商专有固件与完整 802.11/WPA2/WPA3 协议栈，WMOS 裸机环境尚未内置 Wi-Fi 驱动（`hwcheck` 会主动检出并明确提示），物理机联网请插 RJ45 有线网线；使用老旧仅含 EHCI/UHCI（非 xHCI）主板的 PC 请在 BIOS 开启 Legacy USB Support。
 - **安卓真机硬件边界**：市面零售安卓机采用 ARM64 处理器且 Bootloader 锁定，物理上不可裸刷 `x86_64` 镜像；`WMOS-Launcher.apk` + Termux/QEMU/UEFI 提供零 Root 竖屏真核运行，原生 `aarch64-unknown-none` 内核与 Android 13–15 AVF/pKVM 移植为后续大里程碑。

@@ -46,6 +46,11 @@ static DISKFS: FsLock<Option<Fat32Volume>> = FsLock {
     inner: UnsafeCell::new(None),
 };
 
+static USBFS: FsLock<Option<Fat32Volume>> = FsLock {
+    locked: AtomicBool::new(false),
+    inner: UnsafeCell::new(None),
+};
+
 static TRASH_ORIG: FsLock<Option<BTreeMap<String, String>>> = FsLock {
     locked: AtomicBool::new(false),
     inner: UnsafeCell::new(None),
@@ -128,13 +133,17 @@ fn ensure_parent_dirs(norm: &str) {
             prefix.push('/');
         }
         prefix.push_str(seg);
-        if prefix != "disk" && !prefix.starts_with("disk/") {
+        if prefix != "disk"
+            && !prefix.starts_with("disk/")
+            && prefix != "usb"
+            && !prefix.starts_with("usb/")
+        {
             dirs.insert(prefix.clone());
         }
     }
 }
 
-/// Creates a directory (and missing parents) in RAMFS or on mounted FAT32 `/disk/`.
+/// Creates a directory (and missing parents) in RAMFS or on mounted FAT32 `/disk/` / `/usb/`.
 pub fn mkdir(path: &str) -> Result<(), &'static str> {
     let norm = normalize_name(path)?;
     if is_disk_path(&norm) {
@@ -149,6 +158,20 @@ pub fn mkdir(path: &str) -> Result<(), &'static str> {
             fat32::mkdir_path(vol, rel)?;
         }
         crate::serial_println!("[wmos] fs disk mkdir {} ok", norm);
+        return Ok(());
+    }
+    if is_usb_path(&norm) {
+        if is_disk_readonly() {
+            crate::serial_println!("[wmos] fs write blocked (ro)");
+            return Err("Read-only kiosk mode");
+        }
+        let rel = split_usb_rel(&norm)?;
+        {
+            let mut guard = IrqGuard::acquire(&USBFS);
+            let vol = guard.inner_mut().as_mut().ok_or("No USB FAT32 drive mounted")?;
+            fat32::mkdir_path(vol, rel)?;
+        }
+        crate::serial_println!("[wmos] fs usb mkdir {} ok", norm);
         return Ok(());
     }
     {
@@ -174,8 +197,8 @@ pub fn mkdir(path: &str) -> Result<(), &'static str> {
 /// Removes an empty virtual directory from RAMFS.
 pub fn rmdir(path: &str) -> Result<(), &'static str> {
     let norm = normalize_name(path)?;
-    if is_disk_path(&norm) {
-        return Err("Cannot remove /disk directory");
+    if is_disk_path(&norm) || is_usb_path(&norm) {
+        return Err("Cannot remove /disk or /usb directory");
     }
     let child_prefix = format!("{}/", norm);
     {
@@ -197,16 +220,16 @@ pub fn rmdir(path: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Returns `true` if `path` refers to `/`, `/disk`, or a registered RAMFS directory.
+/// Returns `true` if `path` refers to `/`, `/disk`, `/usb`, or a registered directory.
 pub fn is_dir(path: &str) -> bool {
     let trimmed = path.trim().trim_matches('/');
-    if trimmed.is_empty() || trimmed == "." || trimmed == "disk" {
+    if trimmed.is_empty() || trimmed == "." || trimmed == "disk" || trimmed == "usb" {
         return true;
     }
     let Ok(norm) = normalize_name(trimmed) else {
         return false;
     };
-    if norm == "disk" {
+    if norm == "disk" || norm == "usb" {
         return true;
     }
     if norm.starts_with("disk/") {
@@ -219,12 +242,22 @@ pub fn is_dir(path: &str) -> bool {
         }
         return false;
     }
+    if norm.starts_with("usb/") {
+        let mut uguard = IrqGuard::acquire(&USBFS);
+        if let Some(vol) = uguard.inner_mut().as_ref() {
+            return vol
+                .dirs
+                .iter()
+                .any(|d| d == &norm || d.eq_ignore_ascii_case(&norm));
+        }
+        return false;
+    }
     let mut guard = IrqGuard::acquire(&RAMDIRS);
     let dirs = guard.inner_mut().get_or_insert_with(BTreeSet::new);
     dirs.contains(&norm)
 }
 
-/// Lists all virtual directories registered in RAMFS plus mounted FAT32 `/disk/` subdirectories.
+/// Lists all virtual directories registered in RAMFS plus mounted FAT32 `/disk/` and `/usb/` subdirectories.
 pub fn list_dirs() -> Vec<String> {
     let mut out: Vec<String> = {
         let mut guard = IrqGuard::acquire(&RAMDIRS);
@@ -234,6 +267,12 @@ pub fn list_dirs() -> Vec<String> {
     {
         let mut dguard = IrqGuard::acquire(&DISKFS);
         if let Some(vol) = dguard.inner_mut().as_ref() {
+            out.extend(vol.dirs.iter().cloned());
+        }
+    }
+    {
+        let mut uguard = IrqGuard::acquire(&USBFS);
+        if let Some(vol) = uguard.inner_mut().as_ref() {
             out.extend(vol.dirs.iter().cloned());
         }
     }
@@ -257,8 +296,8 @@ pub fn rename(src: &str, dst: &str) -> Result<(), &'static str> {
 /// Recursively deletes a RAMFS directory tree (files and subdirectories).
 pub fn remove_tree(dir_path: &str) -> Result<usize, &'static str> {
     let norm = normalize_name(dir_path)?;
-    if is_disk_path(&norm) {
-        return Err("Cannot recursively delete FAT32 /disk");
+    if is_disk_path(&norm) || is_usb_path(&norm) {
+        return Err("Cannot recursively delete FAT32 /disk or /usb");
     }
     let prefix = format!("{}/", norm);
     let mut removed_files = 0usize;
@@ -321,8 +360,8 @@ pub fn move_to_trash(path: &str) -> Result<String, &'static str> {
     if norm.starts_with(".Trash/") || norm == ".Trash" {
         return Err("Already in Trash");
     }
-    if is_disk_path(&norm) && norm == "disk" {
-        return Err("Cannot trash /disk mount");
+    if (is_disk_path(&norm) && norm == "disk") || (is_usb_path(&norm) && norm == "usb") {
+        return Err("Cannot trash /disk or /usb mount");
     }
     if matches!(
         norm.as_str(),
@@ -532,6 +571,21 @@ fn is_disk_path(norm: &str) -> bool {
     norm == "disk" || norm.starts_with("disk/")
 }
 
+#[inline]
+fn is_usb_path(norm: &str) -> bool {
+    norm == "usb" || norm.starts_with("usb/")
+}
+
+fn split_usb_rel(norm: &str) -> Result<&str, &'static str> {
+    let Some(rest) = norm.strip_prefix("usb/") else {
+        return Err("Invalid /usb path");
+    };
+    if rest.is_empty() {
+        return Err("Invalid /usb path");
+    }
+    Ok(rest)
+}
+
 fn split_disk_rel(norm: &str) -> Result<&str, &'static str> {
     let Some(rest) = norm.strip_prefix("disk/") else {
         return Err("Invalid /disk path");
@@ -619,7 +673,7 @@ pub fn init() {
     map.insert(
         String::from("readme.txt"),
         Vec::from(
-            &b"WMOS v29.0.0 Apple Unified, Super Device & Global Chinese IME OS (macOS Sequoia + iPadOS 18 + iOS 18 Smart Stack + Global Pinyin IME & VKB + LAN Super Device AirDrop/Universal Clipboard/Handoff + Bare-Metal PC Installer + Zero-Root Android Kit)\n\
+            &b"WMOS v30.0.0 Apple Unified, USB 3.0 U-Disk, Chrome Web v2 & Calendar OS (macOS Sequoia + iPadOS 18 + iOS 18 Smart Stack/Live Timer + Global Pinyin IME + LAN Super Device + Bare-Metal PC Installer + Zero-Root Android Kit)\n\
                Shortcuts: F1 Spotlight | F2 Device/UI | F3 Theme | F4 Home/Desktop | F5 Launchpad | Alt+Tab\n\
                Apps: hwcheck / install / device / mp3 / music / play / codec / cc / gcc / run / js / qq / chrome / ping / telnet.\n"[..],
         ),
@@ -627,7 +681,7 @@ pub fn init() {
     map.insert(
         String::from("motd.txt"),
         Vec::from(
-            &b"Welcome to WMOS v29.0.0 Apple Unified, Super Device & Global Chinese IME OS (zh_CN.UTF-8 / en_US.UTF-8)!\n\
+            &b"Welcome to WMOS v30.0.0 Apple Unified, USB 3.0 U-Disk, Chrome Web v2 & Calendar OS (zh_CN.UTF-8 / en_US.UTF-8)!\n\
                Try: hwcheck, install list, device ipad, device iphone, mp3 play /disk/Media/music.mp3, run /home/wmos/Code/hello.c.\n"[..],
         ),
     );
@@ -720,7 +774,7 @@ int main(void) {\n\
     map.insert(
         String::from("home/wmos/Documents/cn_guide.txt"),
         Vec::from(
-            "欢迎使用 WMOS v29.0.0 苹果全形态融合 + 鸿蒙式超级终端（隔空投送/通用剪贴板/任务流转）+ 全局拼音输入法操作系统！\n\
+            "欢迎使用 WMOS v30.0.0 苹果全形态融合 + USB 3.0 优盘即插即用 + Chrome v2 交互网页 + 原生日历提醒操作系统！\n\
              - 物理 Windows PC 实机引导与磁盘安装（hwcheck / install）：原生支持 xHCI USB HID 键盘/鼠标实时轮询、Realtek RTL8168/8111/8139 与 Intel e1000/e1000e 有线网卡，支持 GPT+FAT32 EFI 实机安装到 SATA/NVMe 硬盘并独立 UEFI 冷启动！\n\
              - 苹果三形态自适应外壳（device auto|mac|ipad|iphone|split|island|home）：横屏桌面默认 macOS Sequoia，支持一键切换 iPadOS 18 台前调度与 50/50 双屏分屏，竖屏手机设备自动进入 iOS 18 灵动岛 + SpringBoard 桌面小组件 + 多任务卡片切换器，控制中心支持设备形态切换与 Intel HDA 音量滑块！\n\
              - 开箱直放原生 MP3 音乐与全能影音（mp3 / music / play / codec）：内置零插件 minimp3 解码器与纯 Rust ID3v1/v2 歌名/歌手/内嵌封面解析，支持 Intel HDA 连续流式播控、进度拖动与歌单自动切歌；一键安装 FFmpeg 全能插件更可通吃 H.264 High/HEVC/VP9/MKV/WebM/AAC/Opus/WebP！\n\
@@ -818,7 +872,7 @@ int main(void) {\n\
     );
     map.insert(
         String::from("etc/os-release"),
-        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"29.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v29.0.0 Apple Unified, Super Device & Global Chinese IME OS\"\n"[..]),
+        Vec::from(&b"NAME=\"WMOS\"\nVERSION=\"30.0.0\"\nID=wmos\nPRETTY_NAME=\"WMOS v30.0.0 Apple Unified, USB 3.0 U-Disk, Chrome Web v2 & Calendar OS\"\n"[..]),
     );
     map.insert(
         String::from("home/wmos/welcome.txt"),
@@ -857,6 +911,37 @@ pub fn list_disk() -> Vec<FileEntry> {
     }
 }
 
+/// Scans the attached xHCI USB 3.0 Mass Storage drive for a FAT32 partition and mounts under `usb/`.
+pub fn mount_usb_fat32() -> usize {
+    let vol = fat32::scan_bus_with_prefix(crate::drivers::block::BlockBus::Usb, "usb");
+    let count = vol.as_ref().map_or(0, |v| v.files.len());
+    let mut guard = IrqGuard::acquire(&USBFS);
+    *guard.inner_mut() = vol;
+    count
+}
+
+/// Returns `true` if a USB Mass Storage FAT32 drive is mounted under `usb/`.
+pub fn is_usb_mounted() -> bool {
+    let mut guard = IrqGuard::acquire(&USBFS);
+    guard.inner_mut().is_some()
+}
+
+/// Returns all mounted USB FAT32 files prefixed with `usb/`.
+pub fn list_usb() -> Vec<FileEntry> {
+    let mut guard = IrqGuard::acquire(&USBFS);
+    match guard.inner_mut() {
+        Some(vol) => vol
+            .files
+            .iter()
+            .map(|f| FileEntry {
+                name: f.path.clone(),
+                size: f.size,
+            })
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
 /// Returns all RAMFS entries sorted by filename.
 pub fn list() -> Vec<FileEntry> {
     let mut guard = IrqGuard::acquire(&RAMFS);
@@ -882,12 +967,22 @@ pub fn file_size(name: &str) -> Option<usize> {
             .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(&norm)))?;
         return Some(rec.size);
     }
+    if norm.starts_with("usb/") {
+        let mut guard = IrqGuard::acquire(&USBFS);
+        let vol = guard.inner_mut().as_ref()?;
+        let rec = vol
+            .files
+            .iter()
+            .find(|f| f.path == norm)
+            .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(&norm)))?;
+        return Some(rec.size);
+    }
     let mut guard = IrqGuard::acquire(&RAMFS);
     let map = guard.inner_mut().get_or_insert_with(BTreeMap::new);
     map.get(&norm).map(|v| v.len())
 }
 
-/// Reads the raw bytes of `name` from either the mounted FAT32 `disk/` or RAMFS.
+/// Reads the raw bytes of `name` from mounted FAT32 `disk/`, USB `usb/`, or RAMFS.
 pub fn read(name: &str) -> Option<Vec<u8>> {
     let norm = normalize_name(name).ok()?;
     if norm.starts_with("disk/") {
@@ -900,6 +995,7 @@ pub fn read(name: &str) -> Option<Vec<u8>> {
                 .find(|f| f.path == norm)
                 .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(&norm)))?;
             (
+                vol.bus,
                 vol.fat_start_lba,
                 vol.data_start_lba,
                 vol.sectors_per_cluster,
@@ -907,7 +1003,27 @@ pub fn read(name: &str) -> Option<Vec<u8>> {
                 rec.size,
             )
         };
-        return fat32::read_file_region(meta.0, meta.1, meta.2, meta.3, meta.4);
+        return fat32::read_file_region_on(meta.0, meta.1, meta.2, meta.3, meta.4, meta.5);
+    }
+    if norm.starts_with("usb/") {
+        let meta = {
+            let mut guard = IrqGuard::acquire(&USBFS);
+            let vol = guard.inner_mut().as_ref()?;
+            let rec = vol
+                .files
+                .iter()
+                .find(|f| f.path == norm)
+                .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(&norm)))?;
+            (
+                vol.bus,
+                vol.fat_start_lba,
+                vol.data_start_lba,
+                vol.sectors_per_cluster,
+                rec.start_cluster,
+                rec.size,
+            )
+        };
+        return fat32::read_file_region_on(meta.0, meta.1, meta.2, meta.3, meta.4, meta.5);
     }
 
     let mut guard = IrqGuard::acquire(&RAMFS);
@@ -941,6 +1057,20 @@ pub fn write(name: &str, data: &[u8]) -> Result<usize, &'static str> {
         crate::serial_println!("[wmos] fs disk write {} ok ({} B)", norm, written);
         return Ok(written);
     }
+    if is_usb_path(&norm) {
+        if is_disk_readonly() {
+            crate::serial_println!("[wmos] fs write blocked (ro)");
+            return Err("Read-only kiosk mode");
+        }
+        let rel = split_usb_rel(&norm)?;
+        let written = {
+            let mut guard = IrqGuard::acquire(&USBFS);
+            let vol = guard.inner_mut().as_mut().ok_or("No USB FAT32 drive mounted")?;
+            fat32::write_path(vol, rel, data)?
+        };
+        crate::serial_println!("[wmos] fs usb write {} ok ({} B)", norm, written);
+        return Ok(written);
+    }
 
     ensure_parent_dirs(&norm);
     let mut guard = IrqGuard::acquire(&RAMFS);
@@ -972,6 +1102,28 @@ pub fn append(name: &str, data: &[u8]) -> Result<usize, &'static str> {
             fat32::write_path(vol, rel, &combined)?
         };
         crate::serial_println!("[wmos] fs disk write {} ok ({} B)", norm, total);
+        return Ok(data.len());
+    }
+    if is_usb_path(&norm) {
+        if is_disk_readonly() {
+            crate::serial_println!("[wmos] fs write blocked (ro)");
+            return Err("Read-only kiosk mode");
+        }
+        let rel = split_usb_rel(&norm)?;
+        let total = {
+            let mut guard = IrqGuard::acquire(&USBFS);
+            let vol = guard.inner_mut().as_mut().ok_or("No USB FAT32 drive mounted")?;
+            let mut combined = vol
+                .files
+                .iter()
+                .find(|f| f.path == norm)
+                .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(&norm)))
+                .and_then(|rec| fat32::read_file(vol, rec))
+                .unwrap_or_default();
+            combined.extend_from_slice(data);
+            fat32::write_path(vol, rel, &combined)?
+        };
+        crate::serial_println!("[wmos] fs usb write {} ok ({} B)", norm, total);
         return Ok(data.len());
     }
 
@@ -1010,6 +1162,30 @@ pub fn touch(name: &str) -> Result<(), &'static str> {
         }
         return Ok(());
     }
+    if is_usb_path(&norm) {
+        if is_disk_readonly() {
+            crate::serial_println!("[wmos] fs write blocked (ro)");
+            return Err("Read-only kiosk mode");
+        }
+        let rel = split_usb_rel(&norm)?;
+        let mut created = false;
+        {
+            let mut guard = IrqGuard::acquire(&USBFS);
+            let vol = guard.inner_mut().as_mut().ok_or("No USB FAT32 drive mounted")?;
+            let exists = vol
+                .files
+                .iter()
+                .any(|f| f.path == norm || f.path.eq_ignore_ascii_case(&norm));
+            if !exists {
+                fat32::write_path(vol, rel, &[])?;
+                created = true;
+            }
+        }
+        if created {
+            crate::serial_println!("[wmos] fs usb write {} ok (0 B)", norm);
+        }
+        return Ok(());
+    }
 
     ensure_parent_dirs(&norm);
     let mut guard = IrqGuard::acquire(&RAMFS);
@@ -1033,6 +1209,20 @@ pub fn remove(name: &str) -> Result<(), &'static str> {
             fat32::delete_path(vol, rel)?;
         }
         crate::serial_println!("[wmos] fs disk rm {} ok", norm);
+        return Ok(());
+    }
+    if is_usb_path(&norm) {
+        if is_disk_readonly() {
+            crate::serial_println!("[wmos] fs write blocked (ro)");
+            return Err("Read-only kiosk mode");
+        }
+        let rel = split_usb_rel(&norm)?;
+        {
+            let mut guard = IrqGuard::acquire(&USBFS);
+            let vol = guard.inner_mut().as_mut().ok_or("No USB FAT32 drive mounted")?;
+            fat32::delete_path(vol, rel)?;
+        }
+        crate::serial_println!("[wmos] fs usb rm {} ok", norm);
         return Ok(());
     }
 

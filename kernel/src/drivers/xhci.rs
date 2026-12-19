@@ -97,6 +97,26 @@ impl UsbDeviceInfo {
     }
 }
 
+/// Enumerated USB Mass Storage (BOT/SCSI) drive metadata.
+#[derive(Clone, Copy)]
+pub struct UsbStorageInfo {
+    pub slot_id: u8,
+    pub port: u8,
+    pub ep_in: u8,
+    pub ep_out: u8,
+    pub sectors: u64,
+    pub lba_bytes: u32,
+    pub model: [u8; 40],
+}
+
+impl UsbStorageInfo {
+    pub fn model_str(&self) -> &str {
+        core::str::from_utf8(&self.model)
+            .unwrap_or("USB Mass Storage")
+            .trim_end()
+    }
+}
+
 /// Active xHCI host controller topology summary.
 #[derive(Clone)]
 pub struct XhciInfo {
@@ -108,6 +128,7 @@ pub struct XhciInfo {
     pub noop_ok: bool,
     pub hid_keyboards: usize,
     pub hid_mice: usize,
+    pub msc_drives: usize,
     pub devices: Vec<UsbDeviceInfo>,
 }
 
@@ -139,10 +160,28 @@ struct HidEndpoint {
     logged_active: bool,
 }
 
+struct BulkRing {
+    dci: u8,
+    ring_phys: u64,
+    ring_idx: usize,
+    ring_cycle: u32,
+}
+
+struct MscDevice {
+    info: UsbStorageInfo,
+    slot_id: u8,
+    out_ring: BulkRing,
+    in_ring: BulkRing,
+    cbw_phys: u64,
+    data_phys: u64,
+    next_tag: u32,
+}
+
 struct XhciRuntime {
     info: XhciInfo,
     ctx: RingCtx,
     hid_eps: Vec<HidEndpoint>,
+    msc: Option<MscDevice>,
 }
 
 struct XhciLock {
@@ -606,13 +645,472 @@ fn configure_hid_endpoint(
     Some(ep)
 }
 
+struct MscDescFound {
+    config_val: u8,
+    ep_in: u8,
+    in_max_pkt: u16,
+    ep_out: u8,
+    out_max_pkt: u16,
+}
+
+fn parse_msc_from_config(buf: &[u8]) -> Option<MscDescFound> {
+    if buf.len() < 9 || buf[1] != 2 {
+        return None;
+    }
+    let config_val = buf[5].max(1);
+    let mut off = 0usize;
+    let mut in_msc = false;
+    let mut ep_in = 0u8;
+    let mut in_max_pkt = 512u16;
+    let mut ep_out = 0u8;
+    let mut out_max_pkt = 512u16;
+
+    while off + 2 <= buf.len() {
+        let len = buf[off] as usize;
+        let dtype = buf[off + 1];
+        if len < 2 || off + len > buf.len() {
+            break;
+        }
+        if dtype == 4 && len >= 9 {
+            let cls = buf[off + 5];
+            let sub = buf[off + 6];
+            let proto = buf[off + 7];
+            in_msc = cls == 0x08 && (sub == 0x06 || sub == 0x05) && proto == 0x50;
+            if in_msc {
+                ep_in = 0;
+                ep_out = 0;
+            }
+        } else if dtype == 5 && len >= 7 && in_msc {
+            let ep_addr = buf[off + 2];
+            let attrs = buf[off + 3];
+            let max_pkt = u16::from_le_bytes([buf[off + 4], buf[off + 5]]) & 0x07FF;
+            if (attrs & 0x03) == 2 {
+                // Bulk endpoint
+                let ep_num = ep_addr & 0x0F;
+                if ep_num >= 1 && ep_num <= 15 {
+                    if (ep_addr & 0x80) != 0 {
+                        ep_in = ep_num;
+                        in_max_pkt = max_pkt.clamp(64, 1024);
+                    } else {
+                        ep_out = ep_num;
+                        out_max_pkt = max_pkt.clamp(64, 1024);
+                    }
+                    if ep_in != 0 && ep_out != 0 {
+                        return Some(MscDescFound {
+                            config_val,
+                            ep_in,
+                            in_max_pkt,
+                            ep_out,
+                            out_max_pkt,
+                        });
+                    }
+                }
+            }
+        }
+        off += len;
+    }
+    None
+}
+
+fn push_bulk_trb(
+    ring: &mut BulkRing,
+    ctx: &RingCtx,
+    slot_id: u8,
+    dma_phys: u64,
+    len: u32,
+    is_in: bool,
+) {
+    let hhdm = vmm::hhdm_offset();
+    let base = (ring.ring_phys + hhdm) as *mut Trb;
+    let isp = if is_in { 1u32 << 2 } else { 0 };
+    let ctrl = (TRB_NORMAL << 10) | (1 << 5) | isp | ring.ring_cycle; // IOC (+ ISP on IN)
+    unsafe {
+        write_volatile(
+            base.add(ring.ring_idx),
+            Trb {
+                param: dma_phys,
+                status: len,
+                control: ctrl,
+            },
+        );
+    }
+    ring.ring_idx += 1;
+    if ring.ring_idx >= 120 {
+        unsafe {
+            write_volatile(
+                base.add(120),
+                Trb {
+                    param: ring.ring_phys,
+                    status: 0,
+                    control: (TRB_LINK << 10) | (1 << 1) | ring.ring_cycle,
+                },
+            );
+        }
+        ring.ring_idx = 0;
+        ring.ring_cycle ^= 1;
+    }
+    ctx.ring_doorbell(slot_id, ring.dci as u32);
+}
+
+fn dispatch_single_hid_event(hid_eps: &mut [HidEndpoint], ctx: &RingCtx, ev: Trb) {
+    let cc = ((ev.status >> 24) & 0xFF) as u8;
+    let slot_id = ((ev.control >> 24) & 0xFF) as u8;
+    let ep_id = ((ev.control >> 16) & 0x1F) as u8;
+    let hhdm = vmm::hhdm_offset();
+
+    for ep in hid_eps.iter_mut() {
+        if ep.slot_id == slot_id && ep.dci == ep_id {
+            if cc == 1 || cc == 13 {
+                let raw = unsafe {
+                    core::slice::from_raw_parts((ep.buf_phys + hhdm) as *const u8, 8)
+                };
+                match ep.kind {
+                    UsbHidKind::Keyboard => {
+                        let mut rep = [0u8; 8];
+                        rep.copy_from_slice(raw);
+                        keyboard::inject_usb_hid_report(&rep);
+                        HID_KBD_EVENTS.fetch_add(1, Ordering::Relaxed);
+                        if !ep.logged_active {
+                            ep.logged_active = true;
+                            serial_println!("[wmos] usb hid active kind=keyboard");
+                        }
+                    }
+                    UsbHidKind::Mouse => {
+                        let buttons = raw[0] & 0x07;
+                        let dx = raw[1] as i8 as i32;
+                        let dy = raw[2] as i8 as i32;
+                        let dz = if ep.xfer_len >= 4 {
+                            raw[3] as i8 as i32
+                        } else {
+                            0
+                        };
+                        mouse::inject_relative(dx, dy, buttons, dz);
+                        HID_MOUSE_EVENTS.fetch_add(1, Ordering::Relaxed);
+                        if !ep.logged_active {
+                            ep.logged_active = true;
+                            serial_println!("[wmos] usb hid active kind=mouse");
+                        }
+                    }
+                    UsbHidKind::None => {}
+                }
+            }
+            queue_hid_trb(ep, ctx);
+            break;
+        }
+    }
+}
+
+fn wait_bulk_transfer(
+    ctx: &mut RingCtx,
+    hid_eps: &mut [HidEndpoint],
+    want_slot: u8,
+    want_dci: u8,
+) -> Option<u8> {
+    for _ in 0..8_000_000 {
+        if let Some(ev) = ctx.pop_event_nonblocking() {
+            let ty = (ev.control >> 10) & 0x3F;
+            if ty == TRB_TRANSFER_EVENT {
+                let slot_id = ((ev.control >> 24) & 0xFF) as u8;
+                let ep_id = ((ev.control >> 16) & 0x1F) as u8;
+                if slot_id == want_slot && ep_id == want_dci {
+                    return Some(((ev.status >> 24) & 0xFF) as u8);
+                }
+                dispatch_single_hid_event(hid_eps, ctx, ev);
+            }
+        }
+        core::hint::spin_loop();
+    }
+    None
+}
+
+/// Executes a synchronous USB Bulk-Only Transport (CBW -> optional Data -> CSW) SCSI command.
+fn bot_scsi_cmd(
+    ctx: &mut RingCtx,
+    hid_eps: &mut [HidEndpoint],
+    msc: &mut MscDevice,
+    cdb: &[u8],
+    data_in: bool,
+    data_buf: &mut [u8],
+) -> Result<u8, &'static str> {
+    if cdb.is_empty() || cdb.len() > 16 || data_buf.len() > 4096 {
+        return Err("Invalid USB BOT SCSI command parameters");
+    }
+    let hhdm = vmm::hhdm_offset();
+    let tag = msc.next_tag;
+    msc.next_tag = msc.next_tag.wrapping_add(1).max(1);
+
+    let cbw_ptr = (msc.cbw_phys + hhdm) as *mut u8;
+    let csw_phys = msc.cbw_phys + 64;
+    let csw_ptr = (csw_phys + hhdm) as *mut u8;
+    let data_ptr = (msc.data_phys + hhdm) as *mut u8;
+
+    let mut cbw = [0u8; 31];
+    cbw[0..4].copy_from_slice(&0x4342_5355u32.to_le_bytes()); // "USBC"
+    cbw[4..8].copy_from_slice(&tag.to_le_bytes());
+    cbw[8..12].copy_from_slice(&(data_buf.len() as u32).to_le_bytes());
+    cbw[12] = if data_in { 0x80 } else { 0x00 };
+    cbw[13] = 0; // LUN 0
+    cbw[14] = cdb.len() as u8;
+    cbw[15..15 + cdb.len()].copy_from_slice(cdb);
+
+    unsafe {
+        copy_nonoverlapping(cbw.as_ptr(), cbw_ptr, 31);
+        write_bytes(csw_ptr, 0, 13);
+        if !data_in && !data_buf.is_empty() {
+            copy_nonoverlapping(data_buf.as_ptr(), data_ptr, data_buf.len());
+        } else if data_in && !data_buf.is_empty() {
+            write_bytes(data_ptr, 0, data_buf.len());
+        }
+    }
+
+    // 1. CBW phase (Bulk OUT)
+    push_bulk_trb(&mut msc.out_ring, ctx, msc.slot_id, msc.cbw_phys, 31, false);
+    let cbw_cc = wait_bulk_transfer(ctx, hid_eps, msc.slot_id, msc.out_ring.dci)
+        .ok_or("USB BOT CBW timeout")?;
+    if cbw_cc != 1 && cbw_cc != 13 {
+        return Err("USB BOT CBW failed");
+    }
+
+    // 2. Optional Data phase
+    if !data_buf.is_empty() {
+        let ring = if data_in {
+            &mut msc.in_ring
+        } else {
+            &mut msc.out_ring
+        };
+        push_bulk_trb(
+            ring,
+            ctx,
+            msc.slot_id,
+            msc.data_phys,
+            data_buf.len() as u32,
+            data_in,
+        );
+        let d_cc = wait_bulk_transfer(ctx, hid_eps, msc.slot_id, ring.dci)
+            .ok_or("USB BOT data transfer timeout")?;
+        if d_cc != 1 && d_cc != 13 {
+            return Err("USB BOT data transfer failed");
+        }
+        if data_in {
+            fence(Ordering::Acquire);
+            unsafe {
+                copy_nonoverlapping(data_ptr, data_buf.as_mut_ptr(), data_buf.len());
+            }
+        }
+    }
+
+    // 3. CSW phase (Bulk IN)
+    push_bulk_trb(&mut msc.in_ring, ctx, msc.slot_id, csw_phys, 13, true);
+    let csw_cc = wait_bulk_transfer(ctx, hid_eps, msc.slot_id, msc.in_ring.dci)
+        .ok_or("USB BOT CSW timeout")?;
+    if csw_cc != 1 && csw_cc != 13 {
+        return Err("USB BOT CSW failed");
+    }
+
+    fence(Ordering::Acquire);
+    let mut csw = [0u8; 13];
+    unsafe {
+        copy_nonoverlapping(csw_ptr, csw.as_mut_ptr(), 13);
+    }
+    let sig = u32::from_le_bytes([csw[0], csw[1], csw[2], csw[3]]);
+    let csw_tag = u32::from_le_bytes([csw[4], csw[5], csw[6], csw[7]]);
+    if sig != 0x5342_5355 || csw_tag != tag {
+        return Err("USB BOT CSW signature/tag mismatch");
+    }
+    Ok(csw[12])
+}
+
+fn configure_msc_device(
+    ctx: &mut RingCtx,
+    ep0: &mut Ep0Ring,
+    dev_ctx_phys: u64,
+    in_ctx_phys: u64,
+    ctx_size: usize,
+    slot_id: u8,
+    port_id: u8,
+    msc: &MscDescFound,
+) -> Option<MscDevice> {
+    // 1. SET_CONFIGURATION(config_val)
+    if !ep0.control_transfer(ctx, slot_id, 0x00, 0x09, msc.config_val as u16, 0, 0, 0) {
+        return None;
+    }
+
+    let out_ring_phys = alloc_zero_frame()?;
+    let in_ring_phys = alloc_zero_frame()?;
+    let cbw_phys = alloc_zero_frame()?;
+    let data_phys = alloc_zero_frame()?;
+    let out_dci = msc.ep_out * 2;
+    let in_dci = msc.ep_in * 2 + 1;
+    let hhdm = vmm::hhdm_offset();
+
+    unsafe {
+        write_bytes((in_ctx_phys + hhdm) as *mut u8, 0, 4096);
+        let icc = (in_ctx_phys + hhdm) as *mut u32;
+        write_volatile(
+            icc.add(1),
+            1u32 | (1u32 << (out_dci as u32)) | (1u32 << (in_dci as u32)),
+        );
+
+        copy_nonoverlapping(
+            (dev_ctx_phys + hhdm) as *const u8,
+            (in_ctx_phys + (ctx_size as u64) + hhdm) as *mut u8,
+            ctx_size,
+        );
+        let slot_ctx = (in_ctx_phys + (ctx_size as u64) + hhdm) as *mut u32;
+        let old_dw0 = read_volatile(slot_ctx.add(0));
+        let cur_entries = (old_dw0 >> 27) & 0x1F;
+        let new_entries = cur_entries.max(out_dci as u32).max(in_dci as u32);
+        write_volatile(
+            slot_ctx.add(0),
+            (old_dw0 & !(0x1F << 27)) | (new_entries << 27),
+        );
+
+        // Bulk OUT Endpoint Context (Type = 2)
+        let out_ep_ctx =
+            (in_ctx_phys + ((1 + out_dci as usize) * ctx_size) as u64 + hhdm) as *mut u32;
+        let out_dw1 = (3u32 << 1) | (2u32 << 3) | ((msc.out_max_pkt as u32) << 16);
+        let out_deq = out_ring_phys | 1;
+        write_volatile(out_ep_ctx.add(0), 0);
+        write_volatile(out_ep_ctx.add(1), out_dw1);
+        write_volatile(out_ep_ctx.add(2), (out_deq & 0xFFFF_FFFF) as u32);
+        write_volatile(out_ep_ctx.add(3), (out_deq >> 32) as u32);
+        write_volatile(out_ep_ctx.add(4), 512);
+
+        // Bulk IN Endpoint Context (Type = 6)
+        let in_ep_ctx =
+            (in_ctx_phys + ((1 + in_dci as usize) * ctx_size) as u64 + hhdm) as *mut u32;
+        let in_dw1 = (3u32 << 1) | (6u32 << 3) | ((msc.in_max_pkt as u32) << 16);
+        let in_deq = in_ring_phys | 1;
+        write_volatile(in_ep_ctx.add(0), 0);
+        write_volatile(in_ep_ctx.add(1), in_dw1);
+        write_volatile(in_ep_ctx.add(2), (in_deq & 0xFFFF_FFFF) as u32);
+        write_volatile(in_ep_ctx.add(3), (in_deq >> 32) as u32);
+        write_volatile(in_ep_ctx.add(4), 512);
+    }
+
+    ctx.push_cmd(
+        in_ctx_phys,
+        0,
+        TRB_CONFIGURE_ENDPOINT,
+        (slot_id as u32) << 24,
+    );
+    let (cc, _) = ctx.wait_cmd_completion()?;
+    if cc != 1 {
+        return None;
+    }
+
+    let mut dev = MscDevice {
+        info: UsbStorageInfo {
+            slot_id,
+            port: port_id,
+            ep_in: msc.ep_in,
+            ep_out: msc.ep_out,
+            sectors: 0,
+            lba_bytes: 512,
+            model: [b' '; 40],
+        },
+        slot_id,
+        out_ring: BulkRing {
+            dci: out_dci,
+            ring_phys: out_ring_phys,
+            ring_idx: 0,
+            ring_cycle: 1,
+        },
+        in_ring: BulkRing {
+            dci: in_dci,
+            ring_phys: in_ring_phys,
+            ring_idx: 0,
+            ring_cycle: 1,
+        },
+        cbw_phys,
+        data_phys,
+        next_tag: 1,
+    };
+
+    // 2. SCSI INQUIRY (0x12)
+    let mut inq = [0u8; 36];
+    let inq_cdb = [0x12u8, 0, 0, 0, 36, 0];
+    if bot_scsi_cmd(ctx, &mut [], &mut dev, &inq_cdb, true, &mut inq).ok() == Some(0) {
+        let vend = core::str::from_utf8(&inq[8..16]).unwrap_or("USB").trim();
+        let prod = core::str::from_utf8(&inq[16..32]).unwrap_or("Flash Drive").trim();
+        let mut idx = 0usize;
+        for &b in vend.as_bytes() {
+            if idx < 40 {
+                dev.info.model[idx] = b;
+                idx += 1;
+            }
+        }
+        if !vend.is_empty() && !prod.is_empty() && idx < 40 {
+            dev.info.model[idx] = b' ';
+            idx += 1;
+        }
+        for &b in prod.as_bytes() {
+            if idx < 40 {
+                dev.info.model[idx] = b;
+                idx += 1;
+            }
+        }
+    } else {
+        let fallback = b"USB Mass Storage";
+        dev.info.model[..fallback.len()].copy_from_slice(fallback);
+    }
+
+    // 3. SCSI TEST UNIT READY (0x00) + REQUEST SENSE (0x03) clear unit attention
+    let tur_cdb = [0x00u8, 0, 0, 0, 0, 0];
+    let sense_cdb = [0x03u8, 0, 0, 0, 18, 0];
+    for _ in 0..3 {
+        match bot_scsi_cmd(ctx, &mut [], &mut dev, &tur_cdb, true, &mut []) {
+            Ok(0) => break,
+            Ok(_) => {
+                let mut sense = [0u8; 18];
+                let _ = bot_scsi_cmd(ctx, &mut [], &mut dev, &sense_cdb, true, &mut sense);
+            }
+            Err(_) => break,
+        }
+    }
+
+    // 4. SCSI READ CAPACITY (10) (0x25)
+    let cap_cdb = [0x25u8, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let mut cap = [0u8; 8];
+    let cap_ok = match bot_scsi_cmd(ctx, &mut [], &mut dev, &cap_cdb, true, &mut cap) {
+        Ok(0) => true,
+        _ => {
+            let mut sense = [0u8; 18];
+            let _ = bot_scsi_cmd(ctx, &mut [], &mut dev, &sense_cdb, true, &mut sense);
+            bot_scsi_cmd(ctx, &mut [], &mut dev, &cap_cdb, true, &mut cap).ok() == Some(0)
+        }
+    };
+    if !cap_ok {
+        return None;
+    }
+
+    let last_lba = u32::from_be_bytes([cap[0], cap[1], cap[2], cap[3]]) as u64;
+    let blk_len = u32::from_be_bytes([cap[4], cap[5], cap[6], cap[7]]);
+    if blk_len != 512 {
+        return None;
+    }
+    dev.info.sectors = last_lba.saturating_add(1);
+    dev.info.lba_bytes = blk_len;
+
+    serial_println!(
+        "[wmos] usb msc ok slot={} ep_in={} ep_out={} sectors={} model={}",
+        dev.info.slot_id,
+        dev.info.ep_in,
+        dev.info.ep_out,
+        dev.info.sectors,
+        dev.info.model_str()
+    );
+    Some(dev)
+}
+
 fn enumerate_port_device(
     ctx: &mut RingCtx,
     dcbaa_phys: u64,
     ctx_size: usize,
     port_id: u8,
     speed_id: u8,
-) -> Option<(UsbDeviceInfo, Option<HidEndpoint>)> {
+    allow_msc: bool,
+) -> Option<(UsbDeviceInfo, Option<HidEndpoint>, Option<MscDevice>)> {
     // 1. ENABLE_SLOT command
     ctx.push_cmd(0, 0, TRB_ENABLE_SLOT, 0);
     let (cc, slot_id) = ctx.wait_cmd_completion()?;
@@ -692,12 +1190,14 @@ fn enumerate_port_device(
     let vendor_id = u16::from_le_bytes([desc[8], desc[9]]);
     let product_id = u16::from_le_bytes([desc[10], desc[11]]);
 
-    // 5. Probe Configuration Descriptor for USB HID Boot Keyboard / Mouse interfaces
+    // 5. Probe Configuration Descriptor for USB HID Boot Keyboard/Mouse & Mass Storage BOT
     let mut hid_ep: Option<HidEndpoint> = None;
     let mut hid_kind = UsbHidKind::None;
     let mut hid_ep_num = 0u8;
+    let mut msc_dev: Option<MscDevice> = None;
+    let mut resolved_class = device_class;
 
-    if device_class == 0x00 || device_class == 0x03 {
+    if device_class == 0x00 || device_class == 0x03 || device_class == 0x08 {
         let cfg_dma_phys = desc_dma_phys + 256;
         if ep0.control_transfer(ctx, slot_id, 0x80, 0x06, 0x0200, 0, 9, cfg_dma_phys) {
             let hdr = unsafe { core::slice::from_raw_parts((cfg_dma_phys + hhdm) as *const u8, 9) };
@@ -721,6 +1221,20 @@ fn enumerate_port_device(
                         hid_ep_num = found.ep_num;
                         hid_ep = Some(ep);
                     }
+                } else if allow_msc {
+                    if let Some(found_msc) = parse_msc_from_config(cfg) {
+                        resolved_class = 0x08;
+                        msc_dev = configure_msc_device(
+                            ctx,
+                            &mut ep0,
+                            dev_ctx_phys,
+                            in_ctx_phys,
+                            ctx_size,
+                            slot_id,
+                            port_id,
+                            &found_msc,
+                        );
+                    }
                 }
             }
         }
@@ -734,13 +1248,14 @@ fn enumerate_port_device(
             vendor_id,
             product_id,
             bcd_usb,
-            device_class,
+            device_class: resolved_class,
             device_subclass,
             device_protocol,
             hid_kind,
             hid_ep: hid_ep_num,
         },
         hid_ep,
+        msc_dev,
     ))
 }
 
@@ -894,11 +1409,12 @@ pub fn init() -> Option<XhciInfo> {
     ctx.push_cmd(0, 0, TRB_NO_OP_CMD, 0);
     let noop_ok = matches!(ctx.wait_cmd_completion(), Some((1, _)));
 
-    // 4. Enumerate connected Root Hub USB ports & arm USB HID Boot endpoints
+    // 4. Enumerate connected Root Hub USB ports & arm USB HID Boot + Mass Storage endpoints
     let mut devices = Vec::new();
     let mut hid_eps = Vec::new();
     let mut hid_keyboards = 0usize;
     let mut hid_mice = 0usize;
+    let mut msc_dev: Option<MscDevice> = None;
 
     for port in 1..=(max_ports.min(16) as u8) {
         let portsc_addr = op_base + 0x400 + ((port as u64) - 1) * 0x10;
@@ -925,9 +1441,14 @@ pub fn init() -> Option<XhciInfo> {
         }
         let speed_id = ((p_after >> 10) & 0xF) as u8;
         if (p_after & (1 << 1)) != 0 {
-            if let Some((usb_dev, hid_opt)) =
-                enumerate_port_device(&mut ctx, dcbaa_phys, ctx_size, port, speed_id)
-            {
+            if let Some((usb_dev, hid_opt, msc_opt)) = enumerate_port_device(
+                &mut ctx,
+                dcbaa_phys,
+                ctx_size,
+                port,
+                speed_id,
+                msc_dev.is_none(),
+            ) {
                 if let Some(ep) = hid_opt {
                     match ep.kind {
                         UsbHidKind::Keyboard => hid_keyboards += 1,
@@ -935,6 +1456,11 @@ pub fn init() -> Option<XhciInfo> {
                         UsbHidKind::None => {}
                     }
                     hid_eps.push(ep);
+                }
+                if msc_dev.is_none() {
+                    if let Some(m) = msc_opt {
+                        msc_dev = Some(m);
+                    }
                 }
                 devices.push(usb_dev);
             }
@@ -952,6 +1478,7 @@ pub fn init() -> Option<XhciInfo> {
         noop_ok,
         hid_keyboards,
         hid_mice,
+        msc_drives: usize::from(msc_dev.is_some()),
         devices,
     };
 
@@ -961,6 +1488,7 @@ pub fn init() -> Option<XhciInfo> {
             info: info.clone(),
             ctx,
             hid_eps,
+            msc: msc_dev,
         });
     }
     Some(info)
@@ -976,7 +1504,6 @@ pub fn poll_hid() {
         return;
     };
 
-    let hhdm = vmm::hhdm_offset();
     for _ in 0..16 {
         let Some(ev) = rt.ctx.pop_event_nonblocking() else {
             break;
@@ -985,51 +1512,112 @@ pub fn poll_hid() {
         if ty != TRB_TRANSFER_EVENT {
             continue;
         }
-        let cc = ((ev.status >> 24) & 0xFF) as u8;
-        let slot_id = ((ev.control >> 24) & 0xFF) as u8;
-        let ep_id = ((ev.control >> 16) & 0x1F) as u8;
-
-        for ep in &mut rt.hid_eps {
-            if ep.slot_id == slot_id && ep.dci == ep_id {
-                if cc == 1 || cc == 13 {
-                    let raw = unsafe {
-                        core::slice::from_raw_parts((ep.buf_phys + hhdm) as *const u8, 8)
-                    };
-                    match ep.kind {
-                        UsbHidKind::Keyboard => {
-                            let mut rep = [0u8; 8];
-                            rep.copy_from_slice(raw);
-                            keyboard::inject_usb_hid_report(&rep);
-                            HID_KBD_EVENTS.fetch_add(1, Ordering::Relaxed);
-                            if !ep.logged_active {
-                                ep.logged_active = true;
-                                serial_println!("[wmos] usb hid active kind=keyboard");
-                            }
-                        }
-                        UsbHidKind::Mouse => {
-                            let buttons = raw[0] & 0x07;
-                            let dx = raw[1] as i8 as i32;
-                            let dy = raw[2] as i8 as i32;
-                            let dz = if ep.xfer_len >= 4 {
-                                raw[3] as i8 as i32
-                            } else {
-                                0
-                            };
-                            mouse::inject_relative(dx, dy, buttons, dz);
-                            HID_MOUSE_EVENTS.fetch_add(1, Ordering::Relaxed);
-                            if !ep.logged_active {
-                                ep.logged_active = true;
-                                serial_println!("[wmos] usb hid active kind=mouse");
-                            }
-                        }
-                        UsbHidKind::None => {}
-                    }
-                }
-                queue_hid_trb(ep, &rt.ctx);
-                break;
-            }
-        }
+        dispatch_single_hid_event(&mut rt.hid_eps, &rt.ctx, ev);
     }
+}
+
+/// Returns metadata for the active USB 3.0 Mass Storage (BOT/SCSI) flash drive, if attached.
+pub fn usb_storage_info() -> Option<UsbStorageInfo> {
+    let _g = Guard::acquire(&XHCI);
+    unsafe {
+        (*XHCI.inner.get())
+            .as_ref()
+            .and_then(|rt| rt.msc.as_ref().map(|m| m.info))
+    }
+}
+
+/// Reads `count` 512-byte sectors from the attached USB Mass Storage drive via SCSI `READ (10)`.
+pub fn usb_read_sectors(lba: u64, count: u16, out: &mut [u8]) -> Result<(), &'static str> {
+    let total_bytes = (count as usize).saturating_mul(512);
+    if count == 0 {
+        return Ok(());
+    }
+    if out.len() < total_bytes {
+        return Err("USB read buffer too small");
+    }
+
+    let _g = Guard::acquire(&XHCI);
+    let rt = unsafe { (*XHCI.inner.get()).as_mut() }.ok_or("xHCI not initialized")?;
+    let msc = rt.msc.as_mut().ok_or("No USB Mass Storage drive attached")?;
+    if lba.saturating_add(count as u64) > msc.info.sectors {
+        return Err("USB LBA out of range");
+    }
+
+    let mut rem = count as usize;
+    let mut cur_lba = lba;
+    let mut off = 0usize;
+    while rem > 0 {
+        let chunk = rem.min(8); // up to 4 KiB per BOT transfer
+        let bytes = chunk * 512;
+        let lba32 = (cur_lba as u32).to_be_bytes();
+        let cnt16 = (chunk as u16).to_be_bytes();
+        let cdb = [
+            0x28u8, 0, lba32[0], lba32[1], lba32[2], lba32[3], 0, cnt16[0], cnt16[1], 0,
+        ];
+        let st = bot_scsi_cmd(
+            &mut rt.ctx,
+            &mut rt.hid_eps,
+            msc,
+            &cdb,
+            true,
+            &mut out[off..off + bytes],
+        )?;
+        if st != 0 {
+            return Err("USB SCSI READ(10) returned non-zero CSW status");
+        }
+        cur_lba += chunk as u64;
+        off += bytes;
+        rem -= chunk;
+    }
+    Ok(())
+}
+
+/// Writes `count` 512-byte sectors to the attached USB Mass Storage drive via SCSI `WRITE (10)`.
+pub fn usb_write_sectors(lba: u64, count: u16, data: &[u8]) -> Result<(), &'static str> {
+    let total_bytes = (count as usize).saturating_mul(512);
+    if count == 0 {
+        return Ok(());
+    }
+    if data.len() < total_bytes {
+        return Err("USB write buffer too small");
+    }
+
+    let _g = Guard::acquire(&XHCI);
+    let rt = unsafe { (*XHCI.inner.get()).as_mut() }.ok_or("xHCI not initialized")?;
+    let msc = rt.msc.as_mut().ok_or("No USB Mass Storage drive attached")?;
+    if lba.saturating_add(count as u64) > msc.info.sectors {
+        return Err("USB LBA out of range");
+    }
+
+    let mut rem = count as usize;
+    let mut cur_lba = lba;
+    let mut off = 0usize;
+    let mut tmp = [0u8; 4096];
+    while rem > 0 {
+        let chunk = rem.min(8);
+        let bytes = chunk * 512;
+        tmp[..bytes].copy_from_slice(&data[off..off + bytes]);
+        let lba32 = (cur_lba as u32).to_be_bytes();
+        let cnt16 = (chunk as u16).to_be_bytes();
+        let cdb = [
+            0x2Au8, 0, lba32[0], lba32[1], lba32[2], lba32[3], 0, cnt16[0], cnt16[1], 0,
+        ];
+        let st = bot_scsi_cmd(
+            &mut rt.ctx,
+            &mut rt.hid_eps,
+            msc,
+            &cdb,
+            false,
+            &mut tmp[..bytes],
+        )?;
+        if st != 0 {
+            return Err("USB SCSI WRITE(10) returned non-zero CSW status");
+        }
+        cur_lba += chunk as u64;
+        off += bytes;
+        rem -= chunk;
+    }
+    Ok(())
 }
 
 /// Returns `(hid_keyboards, hid_mice, kbd_reports, mouse_reports)`.

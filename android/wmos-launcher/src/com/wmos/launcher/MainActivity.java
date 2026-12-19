@@ -26,7 +26,7 @@ import android.widget.Toast;
 import java.io.File;
 
 /**
- * WMOS v29.0.0 Zero-Root Android Mobile Launcher.
+ * WMOS v30.0.0 Zero-Root Android Mobile Launcher.
  * Downloads and launches the real WMOS x86_64 kernel image (wmos.img) via Termux + QEMU + UEFI OVMF.
  * In portrait phone mode (640x960), WMOS auto-detects form_factor=phone and boots into iOS 18
  * (Dynamic Island + Smart Stack Widgets + Global Chinese IME VKB + LAN Super Device AirDrop & Clipboard).
@@ -75,7 +75,7 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         islandLp.gravity = Gravity.CENTER_HORIZONTAL;
         islandLp.bottomMargin = dp(16);
-        TextView islandTxt = label("WMOS v29.0.0  •  iOS 18 / Super Device / 中文输入法", 12, "#E2ECFF", true);
+        TextView islandTxt = label("WMOS v30.0.0  •  iOS 18 / USB 3.0 / Chrome v2 / 日历", 12, "#E2ECFF", true);
         island.addView(islandTxt);
         root.addView(island, islandLp);
 
@@ -284,7 +284,7 @@ public class MainActivity extends Activity {
         try {
             DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
             DownloadManager.Request req = new DownloadManager.Request(Uri.parse(RELEASE_IMG_URL));
-            req.setTitle("WMOS v29.0.0 系统镜像 (wmos.img)");
+            req.setTitle("WMOS v30.0.0 系统镜像 (wmos.img)");
             req.setDescription("正在下载真实 WMOS x86_64 磁盘镜像...");
             req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
             req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "WMOS/wmos.img");

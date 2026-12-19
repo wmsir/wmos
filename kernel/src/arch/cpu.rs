@@ -1,13 +1,5 @@
 use core::arch::asm;
 
-use crate::arch::io::{inb, io_wait, outb, outw};
-
-#[repr(C, packed)]
-struct NullIdtr {
-    limit: u16,
-    base: u64,
-}
-
 /// Disables maskable hardware interrupts on the current CPU.
 #[inline]
 pub fn cli() {
@@ -83,38 +75,12 @@ pub fn invlpg(addr: u64) {
     }
 }
 
-/// Attempts a hardware reset via the 8042 PS/2 controller, falling back to a triple fault.
+/// Attempts a hardware reset via ACPI FADT RESET_REG, PCI 0xCF9, and 8042 PS/2 controller.
 pub fn reboot() -> ! {
-    cli();
-    unsafe {
-        for _ in 0..100_000 {
-            if (inb(0x64) & 0x02) == 0 {
-                break;
-            }
-            core::hint::spin_loop();
-        }
-        outb(0x64, 0xFE);
-        for _ in 0..10_000 {
-            io_wait();
-        }
-
-        let null_idtr = NullIdtr { limit: 0, base: 0 };
-        asm!(
-            "lidt [{}]",
-            "int3",
-            in(reg) &null_idtr,
-            options(nostack, noreturn)
-        );
-    }
+    crate::arch::acpi::reboot();
 }
 
-/// Powers off the virtual machine via QEMU/Bochs/VirtualBox ACPI I/O ports, falling back to halt.
+/// Powers off the machine via ACPI FADT PM1a_CNT_BLK (`_S5`) with QEMU/Bochs/VirtualBox fallbacks.
 pub fn shutdown() -> ! {
-    cli();
-    unsafe {
-        outw(0x604, 0x2000);
-        outw(0xB004, 0x2000);
-        outw(0x4004, 0x3400);
-    }
-    halt_loop();
+    crate::arch::acpi::shutdown();
 }

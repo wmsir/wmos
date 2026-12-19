@@ -51,7 +51,7 @@ pub fn draw_squircle_base(
     fb.draw_rounded_rect_outline_alpha(x, y, size, size, r, color::WHITE, 54);
 }
 
-/// Renders one of the 12 built-in macOS-style glossy squircle application icons.
+/// Renders one of the 13 built-in macOS-style glossy squircle application icons.
 pub fn draw_dock_icon(fb: &mut Framebuffer, x: usize, y: usize, size: usize, app_idx: usize) {
     match app_idx {
         0 => draw_icon_monitor(fb, x, y, size),
@@ -65,7 +65,8 @@ pub fn draw_dock_icon(fb: &mut Framebuffer, x: usize, y: usize, size: usize, app
         8 => draw_icon_iot(fb, x, y, size),
         9 => draw_icon_chrome(fb, x, y, size),
         10 => draw_icon_qq(fb, x, y, size),
-        _ => draw_icon_media(fb, x, y, size),
+        11 => draw_icon_media(fb, x, y, size),
+        _ => draw_icon_calendar(fb, x, y, size),
     }
 }
 
@@ -77,6 +78,7 @@ pub fn draw_pkg_icon(fb: &mut Framebuffer, x: usize, y: usize, size: usize, pkg_
         "wmos-media" | "media" | "player" | "codec-ffmpeg" | "ffmpeg-universal" => {
             draw_icon_media(fb, x, y, size)
         }
+        "wmos-calendar" | "calendar" | "cal" => draw_icon_calendar(fb, x, y, size),
         "worldclock" => {
             draw_squircle_base(
                 fb,
@@ -1057,6 +1059,69 @@ pub fn draw_icon_media(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
                 fb.blend_pixel(px, py, color::WHITE, alpha);
             }
         }
+    }
+}
+
+/// Renders an Apple macOS/iOS-style Calendar squircle icon displaying today's live CMOS RTC day.
+pub fn draw_icon_calendar(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
+    draw_squircle_base(
+        fb,
+        x,
+        y,
+        size,
+        Color::rgb(252, 253, 255),
+        Color::rgb(230, 235, 244),
+        true,
+    );
+    if size < 14 {
+        return;
+    }
+    let r = (size * 22 / 100).max(5);
+    let hdr_h = sc(12, size).max(6);
+    fb.fill_top_rounded_gradient_v(
+        x,
+        y,
+        size,
+        hdr_h,
+        r,
+        Color::rgb(245, 76, 66),
+        Color::rgb(218, 44, 38),
+    );
+    // Subtle header divider & twin calendar binding rings
+    fb.fill_rect(x + 2, y + hdr_h, size.saturating_sub(4), 1, Color::rgb(208, 214, 224));
+    let pin_w = sc(3, size).max(2);
+    let pin_h = sc(5, size).max(3);
+    fb.fill_rounded_rect(x + sc(10, size), y + sc(2, size), pin_w, pin_h, 1, Color::rgb(255, 232, 230));
+    fb.fill_rounded_rect(
+        x + size.saturating_sub(sc(10, size) + pin_w),
+        y + sc(2, size),
+        pin_w,
+        pin_h,
+        1,
+        Color::rgb(255, 232, 230),
+    );
+    // Dynamic live day number from CMOS RTC
+    let dt = crate::arch::rtc::read();
+    let d = dt.day.clamp(1, 31);
+    let mut buf = [0u8; 2];
+    let day_str = if d >= 10 {
+        buf[0] = b'0' + (d / 10);
+        buf[1] = b'0' + (d % 10);
+        core::str::from_utf8(&buf).unwrap_or("18")
+    } else {
+        buf[0] = b'0' + d;
+        core::str::from_utf8(&buf[..1]).unwrap_or("1")
+    };
+    let body_y = y + hdr_h + 1;
+    let body_h = size.saturating_sub(hdr_h + 2);
+    if size >= 34 {
+        let tw = day_str.len() * 16;
+        let tx = x + size.saturating_sub(tw) / 2;
+        let ty = body_y + body_h.saturating_sub(16) / 2;
+        fb.draw_str_scaled(tx, ty, day_str, Color::rgb(28, 32, 42), None, 2);
+    } else {
+        let ty = body_y + body_h.saturating_sub(8) / 2;
+        fb.draw_str_centered(x, ty, size, day_str, Color::rgb(28, 32, 42), None);
     }
 }
 

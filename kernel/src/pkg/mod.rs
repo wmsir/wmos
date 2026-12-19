@@ -35,7 +35,7 @@ pub struct PkgSpec {
     pub launch_app_idx: Option<usize>,
 }
 
-pub const CATALOG: [PkgSpec; 12] = [
+pub const CATALOG: [PkgSpec; 13] = [
     PkgSpec {
         id: "hello-cli",
         bundle_name: "HelloApp.app",
@@ -191,6 +191,19 @@ pub const CATALOG: [PkgSpec; 12] = [
         description_zh: "全能 H.264 High/HEVC/VP9/MKV/WebM/AAC/MP3/WebP 解码插件",
         kind: PkgKind::Utility,
         launch_app_idx: Some(11),
+    },
+    PkgSpec {
+        id: "wmos-calendar",
+        bundle_name: "Calendar.app",
+        display_name: "Calendar & Reminders",
+        display_name_zh: "日历与提醒 Calendar",
+        version: "30.0.0",
+        category: "Productivity",
+        size_kb: 24,
+        description: "Apple-style calendar, persistent reminders & Dynamic Island focus timer",
+        description_zh: "苹果风格日历、持久化待办提醒与灵动岛专注计时器",
+        kind: PkgKind::BuiltinApp,
+        launch_app_idx: Some(12),
     },
 ];
 

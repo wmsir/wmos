@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v29.0.0)");
+    serial_println!("[wmos] boot ok (v30.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -137,6 +137,15 @@ pub extern "C" fn kmain() -> ! {
         );
     } else {
         serial_println!("[wmos] acpi madt skipped");
+    }
+    if let Some(pwr) = arch::acpi::power_info() {
+        serial_println!(
+            "[wmos] acpi fadt ok pm1a={:#x} slp5={} s5={} reset={:#x}",
+            pwr.pm1a_cnt_blk,
+            pwr.slp_typa,
+            pwr.has_s5,
+            pwr.reset_reg_addr
+        );
     }
 
     let lapic_hint = madt.as_ref().map(|m| m.lapic_phys).unwrap_or(0xFEE0_0000);
@@ -253,6 +262,18 @@ pub extern "C" fn kmain() -> ! {
     } else {
         serial_println!("[wmos] disk fat32 skipped");
     }
+    if let Some(udisk) = drivers::block::register_usb_disk() {
+        let usb_files = fs::mount_usb_fat32();
+        if fs::is_usb_mounted() {
+            serial_println!(
+                "[wmos] usb fat32 ok files={} sectors={} model={}",
+                usb_files,
+                udisk.sectors,
+                udisk.model_str()
+            );
+        }
+    }
+    gfx::calendar::init_from_disk();
     auth::init();
     net::tls::load_pins_from_disk();
     crypto::ca::load_from_disk();

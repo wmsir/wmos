@@ -18,6 +18,28 @@
 
 ---
 
+## [v30.0.0] - 2026-12-19
+
+- **变更类型**：`feat` / `drivers` / `ui` / `net` / `ci` / `docs`
+- **改动文件**：
+  - 真实 PCIe xHCI USB 3.0 Mass Storage（BOT/SCSI）驱动与即插即用 `/usb/` FAT32 优盘：`kernel/src/drivers/xhci.rs`、`kernel/src/drivers/block.rs`、`kernel/src/fs/fat32.rs`、`kernel/src/fs/mod.rs`、`kernel/src/gfx/apps.rs`
+  - 真实 ACPI FADT（`"FACP"`）+ DSDT `_S5` 硬件电源控制：`kernel/src/arch/acpi.rs`、`kernel/src/arch/cpu.rs`、`kernel/src/main.rs`
+  - 原生苹果 `日历与提醒 Calendar`（Dock #13，`Calendar.app`）、`/disk/reminders.cfg` 持久化与灵动岛实时倒计时：`kernel/src/gfx/calendar.rs`（新增）、`kernel/src/gfx/mod.rs`、`kernel/src/gfx/icons.rs`、`kernel/src/gfx/plugin.rs`、`kernel/src/gfx/desktop.rs`、`kernel/src/gfx/shortcuts.rs`、`kernel/src/pkg/mod.rs`、`kernel/src/gfx/font_cjk.rs`（`1,268` 字模）
+  - Chrome 浏览器 v2 引擎（CSS 样式卡片 + 远程 `<img>` + 交互式 `<form>`/`<input>`/`<button onclick>` QuickJS DOM 联动 + HTTP/HTTPS `POST` + 网页文件下载）：`kernel/src/gfx/browser.rs`、`kernel/src/net/tcp.rs`、`kernel/src/net/tls.rs`
+  - 新增 `usb`/`calendar`/`remind`/`timer`/`acpi` 及 `chrome load|input|click|submit|download` 命令与全仓库 `v30.0.0` 同步：`kernel/src/shell.rs`（`161` 条命令，`sw_vers` `30.0.0` / `26M3000`）、`kernel/src/arch/syscall.rs`、`kernel/src/gfx/{codec,kiosk}.rs`、`kernel/src/net/{httpd,superdev}.rs`、`kernel/src/installer.rs`、`user/wmos_qjs.c`、`tools/*`、`android/wmos-launcher/*`
+  - 6 阶段 QEMU CI 真机对联校验与文档同步：`scripts/verify-qemu.sh`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **PCIe USB 3.0 优盘即插即用（`xhci.rs`、`block.rs`、`fat32.rs`、`fs/mod.rs`）**：完整实现 xHCI Bulk-Only Transport（CBW/Data/CSW）与 SCSI `INQUIRY`/`READ CAPACITY(10)`/`READ(10)`/`WRITE(10)`，补齐 MBR/GPT Basic Data/超级软盘 FAT32 自动挂载至 `/usb/`，Finder 侧栏新增「USB 优盘」，终端新增 `usb`/`blktest usb`/`ls /usb`。
+  - **ACPI FADT + DSDT `_S5` 硬件电源管理（`acpi.rs`、`cpu.rs`）**：真实解析 FADT `PM1a_CNT_BLK`、DSDT `_S5` 与 `RESET_REG`，让物理 PC 与 QEMU 均支持硬件级关机/重启及 `acpi` 诊断。
+  - **苹果原生 `日历 Calendar`（Dock #13）与灵动岛实时专注计时（`calendar.rs`、`icons.rs`、`plugin.rs`、`desktop.rs`）**：动态日期图标、纯整数月历、支持全局中文拼音与 `/disk/reminders.cfg` 持久化的提醒事项、实时联动 iOS 18 灵动岛的番茄专注倒计时与智能叠放/通知中心待办同步。
+  - **Chrome 浏览器 v2 引擎（`browser.rs`、`tcp.rs`、`tls.rs`）**：支持内联 CSS 卡片、远程 HTTP/HTTPS `<img src>` 实时拉取渲染、可编辑 `<input>`（支持全局拼音）、`<button onclick>` Ring-3 QuickJS DOM 回调、真实 HTTP/HTTPS `POST` 表单提交与 `/home/wmos/Downloads/` 网页下载。
+  - **6 阶段 CI 实测（`verify-qemu.sh`）**：将 `usb-test.img` 格式化为真实 36 MiB FAT32 优盘并预置 `USB_HELLO.TXT`，在 QEMU 中验证 xHCI 优盘读/写并经宿主机 `mtools` 回读校验 `::/from_wmos.txt`；实测 `/app.html` 远程 `/logo.png` 加载、QuickJS DOM 按钮点击、HTTP `POST /submit`、`/sample.txt` 下载、`/disk/reminders.cfg` 持久化与 ACPI FADT。
+- **验证结果**：
+  - 本地 `tools/gen_cjk_font.ps1`（`1,268` 字模）+ `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`SH_CR_TOTAL=0`。
+  - GitHub Actions `main` 分支 6 阶段 CI：待本次推送完成后回填运行链接与视觉验收结论。
+
+---
+
 ## [v29.0.0] - 2026-12-18
 
 - **变更类型**：`feat` / `ui` / `net` / `mobile` / `ci` / `docs`

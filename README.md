@@ -1,6 +1,6 @@
-# WMOS (`v29.0.0`) — Apple Unified + Super Device (HarmonyOS-Style) & Global Chinese IME Rust OS
+# WMOS (`v30.0.0`) — Apple Unified + USB 3.0 U-Disk + Chrome Web v2 + Calendar & Super Device Rust OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 多核微内核**苹果全形态融合 + 鸿蒙式超级终端（隔空投送/通用剪贴板/任务流转）+ 全局中文拼音输入法与软键盘 + 物理 Windows PC 裸机实机安装商用操作系统**（支持**系统级全局中文拼音输入法 `gfx/ime.rs` + 触控虚拟软键盘中文候选条（QQ/Chrome/便签/Finder/Spotlight 全域打汉字）、真实 IPv4 局域网超级终端总线 `net/superdev.rs`（UDP `:19996` 发现/通用剪贴板/任务流转 + TCP `:19997` 双向隔空投送）+ 跨平台 PC/安卓伴侣端 `tools/wmos_superdevice.py`、iOS 18 交互式 3 卡片智能叠放小组件（时钟/天气日历/超级终端雷达）、滑动手势与图标编辑重排**、**旧 Windows PC U 盘启动、`hwcheck`、`install <nvme|ahci|virtio-blk> --yes` 独立 UEFI 冷启动**、**零 Root 安卓启动器 `WMOS-Launcher.apk` 竖屏 `640×960` 真核启动**、**零插件原生 MP3/ID3、内置 TinyCC C99、FFmpeg 7.1 全能解码插件、纯 Rust 零信任 Ed25519/WebPKI CA/TLS 1.3/QQ E2EE/HMAC `:8080`、PCIe xHCI/HDA/NVMe/VirtIO/SMP**），提供 `6` 套热插拔 UI 外壳、`12` 款应用商店、`12` 图标 Dock、`4` 套可插拔编解码插件包、`1,266` 字中文点阵字库与 `156` 条 Shell 命令。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 多核微内核**苹果全形态融合 + USB 3.0 优盘即插即用 + Chrome v2 交互网页引擎 + 原生日历提醒 + 鸿蒙式超级终端 + 物理 Windows PC 裸机实机安装商用操作系统**（支持 **PCIe xHCI USB 3.0 Mass Storage BOT/SCSI 与 `/usb/` FAT32 优盘即插即用读写、Chrome v2 内联 CSS 卡片 + 远程 HTTP/HTTPS `<img>` + `<form>`/`<input>`/`<button onclick>` QuickJS DOM 联动 + HTTP/HTTPS `POST` + 网页下载、原生苹果 `日历与提醒 Calendar`（动态日期图标 + `/disk/reminders.cfg` 持久化 + iOS 18 灵动岛实时专注倒计时）、ACPI FADT + DSDT `_S5` 硬件电源管理**、**系统级全局中文拼音输入法与软键盘中文候选条、真实 IPv4 局域网超级终端总线与双向隔空投送**、**旧 Windows PC 裸机实机安装与零 Root 安卓竖屏真核启动**、**零插件原生 MP3/ID3、TinyCC C99、FFmpeg 7.1 插件、零信任 Ed25519/WebPKI CA/TLS 1.3/QQ E2EE**），提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`1,268` 字中文点阵字库与 `161` 条 Shell 命令。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -22,9 +22,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v29.0.0`）
+## 核心特性（`v30.0.0`）
 
-- **全局中文拼音输入法、真·局域网超级终端（隔空投送/通用剪贴板/任务流转）与智能交互（`v29.0.0` 新增）**：
+- **真实 PCIe USB 3.0 优盘、Chrome v2 交互网页引擎、苹果原生日历与 ACPI FADT 电源控制（`v30.0.0` 新增）**：
+  - **PCIe xHCI USB 3.0 Mass Storage（BOT/SCSI）与 `/usb/` 即插即用 FAT32（`drivers/xhci.rs`、`drivers/block.rs`、`fs/fat32.rs`、`usb` CLI）**：完整实现 USB Bulk-Only Transport（CBW/Data/CSW）与 SCSI `INQUIRY`/`READ CAPACITY(10)`/`READ(10)`/`WRITE(10)`，自动识别 GPT/MBR/超级软盘 FAT32 优盘并挂载为 `/usb/`；Finder 侧栏新增「USB 优盘」，影音/浏览器/文本编辑/TinyCC/终端（`usb info|ls|cat`、`ls /usb`、`blktest usb`）均可直接读写物理 U 盘文件。
+  - **Chrome 浏览器 v2 引擎（`gfx/browser.rs`、`net/{tcp,tls}.rs`）**：新增内联 CSS 卡片颜色解析、远程 HTTP/HTTPS `<img src="...">` 实时解码渲染、可点击编辑网页 `<input>`（兼容全局中文拼音 IME）、`<button onclick="...">` Ring-3 QuickJS DOM 实时事件回调、`<form method="post|get">` 真实 HTTP/HTTPS `POST` 提交与 `chrome download <url>` 直存 `/home/wmos/Downloads/`。
+  - **原生苹果 `日历与提醒 Calendar`（Dock #13，`gfx/calendar.rs`、`icons.rs`）**：动态显示当日 CMOS RTC 日期的红顶苹果图标、纯整数月历网格、支持全局中文拼音与 `/disk/reminders.cfg` 持久化的提醒清单、以及实时联动 **iOS 18 灵动岛** 与 **智能叠放/通知中心** 的番茄专注倒计时（`calendar`/`remind`/`timer`）。
+  - **真实 ACPI FADT（`"FACP"`）与 DSDT `_S5` 硬件电源管理（`arch/acpi.rs`、`arch/cpu.rs`、`acpi` CLI）**：解析主板 FADT `PM1a_CNT_BLK`、DSDT `_S5` 与 `RESET_REG`，实现物理 PC 硬件级软关机与重启。
+- **全局中文拼音输入法、真·局域网超级终端（隔空投送/通用剪贴板/任务流转）与智能交互（`v29.0.0`）**：
   - **系统级全局中文拼音输入法 + 触控软键盘内置候选条（`gfx/ime.rs`、`gfx/vkb.rs`、`ime` CLI）**：内置 76 组高频多字词组与 350+ 完整 A–Z 单音节（字库扩至 `1,266` 字模），按 `Ctrl+Space` 或点击触控软键盘 `[中/EN]` 即可在 **QQ、Chrome、便签、Finder 重命名与 Spotlight** 全域输入汉字并支持 UTF-8 剪贴板粘贴；实体键盘弹出浮动毛玻璃选词条，手机/平板触控软键盘顶部集成 iOS 风格中文候选条，macOS 顶栏同步亮起翡翠绿 `[拼]` 指示徽章。
   - **真·局域网超级终端 & 隔空投送（`net/superdev.rs`、`tools/wmos_superdevice.py`、`superdev`/`airdrop`/`drop`）**：基于真实 IPv4 UDP `:19996` + 双向 TCP `:19997` 实现局域网自动发现附近设备、**双向通用剪贴板同步**、**双向二进制文件隔空投送（WMOS Drop）** 与 **跨设备任务流转（Handoff）**；配备鸿蒙式毛玻璃 **超级终端雷达面板** 及零依赖跨平台 Python 伴侣脚本 `tools/wmos_superdevice.py`（可直接运行于 Windows/macOS/Android Termux 与 WMOS 互联）。
   - **iOS 18 智能叠放小组件、触摸滑动手势与主屏图标编辑重排（`gfx/plugin.rs`、`gfx/desktop.rs`）**：左上角 2×2 小组件支持点按切换「时钟 SMP 监控 / 天气日历 22°C / 超级终端实时雷达」；支持主屏左右滑切第 1/2 页、顶边下拉呼出控制中心/通知中心、底边上滑回主屏，以及右键/`device edit` 进入主屏图标互换整理模式。

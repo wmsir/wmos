@@ -407,6 +407,51 @@ pub fn http_get_body(dst_ip: [u8; 4], port: u16, path: &str) -> Result<Vec<u8>, 
     http_get_body_host(dst_ip, port, &host_ip, path)
 }
 
+/// Performs a synchronous HTTP/1.0 POST request with explicit `Host` & `Content-Type`, returning `(status, body)`.
+pub fn http_post_body_host(
+    dst_ip: [u8; 4],
+    port: u16,
+    host_header: &str,
+    path: &str,
+    content_type: &str,
+    body: &[u8],
+) -> Result<(u16, Vec<u8>), &'static str> {
+    let clean_path = if path.starts_with('/') {
+        String::from(path)
+    } else {
+        format!("/{}", path)
+    };
+    let hdr_req = format!(
+        "POST {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: WMOS-Chrome/30.0\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        clean_path,
+        host_header,
+        content_type,
+        body.len()
+    );
+    let mut stream = TcpStream::connect(dst_ip, port)?;
+    stream.send_all(hdr_req.as_bytes())?;
+    if !body.is_empty() {
+        stream.send_all(body)?;
+    }
+    let raw = stream.recv_until_close(300);
+    stream.close();
+
+    let sep = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or("Malformed HTTP POST response headers")?;
+    let hdr = String::from_utf8_lossy(&raw[..sep]);
+    let status: u16 = hdr
+        .lines()
+        .next()
+        .unwrap_or("")
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    Ok((status, raw[sep + 4..].to_vec()))
+}
+
 /// Active RFC-854 TCP Telnet client session supporting interactive line I/O and IAC negotiation.
 pub struct TelnetSession {
     stream: TcpStream,

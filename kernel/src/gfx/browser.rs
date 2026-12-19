@@ -49,6 +49,27 @@ pub enum PageBlock {
     Rule,
     Image { w: usize, h: usize, pixels: Vec<Color>, source: String },
     InfoBanner { title: String, body: String, action_url: Option<String> },
+    StyledCard { title: String, body: String, bg: Color, fg: Color, accent: Color },
+    FormInput {
+        id: String,
+        name: String,
+        placeholder: String,
+        value: String,
+        form_idx: usize,
+        is_password: bool,
+    },
+    ActionButton {
+        label: String,
+        onclick_js: Option<String>,
+        form_idx: Option<usize>,
+        bg: Color,
+    },
+}
+
+#[derive(Clone)]
+struct FormMeta {
+    action: String,
+    method: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -127,6 +148,8 @@ enum ClickTarget {
     Navigate(String),
     SetWallpaper(String),
     OpenFile(String),
+    FocusInput(usize),
+    ClickButton(usize),
 }
 
 #[derive(Clone)]
@@ -171,6 +194,7 @@ struct BrowserTab {
     title: String,
     badge: UrlBadge,
     blocks: Vec<PageBlock>,
+    forms: Vec<FormMeta>,
     is_newtab: bool,
     is_version: bool,
     scroll_y: usize,
@@ -187,6 +211,7 @@ impl BrowserTab {
             title: String::from("New Tab"),
             badge: UrlBadge::Local,
             blocks: Vec::new(),
+            forms: Vec::new(),
             is_newtab: true,
             is_version: false,
             scroll_y: 0,
@@ -213,6 +238,7 @@ pub struct BrowserApp {
     omnibox_cursor: usize,
     omnibox_focused: bool,
     omnibox_selected: bool,
+    focused_input_block: Option<usize>,
     proxy: Option<([u8; 4], u16)>,
     click_regions: Vec<ClickRegion>,
     last_screen_w: usize,
@@ -229,6 +255,7 @@ impl BrowserApp {
             omnibox_cursor: "chrome://newtab".len(),
             omnibox_focused: true,
             omnibox_selected: true,
+            focused_input_block: None,
             proxy: None,
             click_regions: Vec::new(),
             last_screen_w: 1280,
@@ -298,6 +325,19 @@ impl BrowserApp {
         if text.is_empty() {
             return false;
         }
+        if let Some(bidx) = self.focused_input_block {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                if let Some(PageBlock::FormInput { value, .. }) = tab.blocks.get_mut(bidx) {
+                    for ch in text.chars() {
+                        if ch != '\r' && ch != '\n' && value.len() + ch.len_utf8() <= 160 {
+                            value.push(ch);
+                        }
+                    }
+                    return true;
+                }
+            }
+            self.focused_input_block = None;
+        }
         if !self.omnibox_focused || self.omnibox_selected {
             self.omnibox.clear();
             self.omnibox_cursor = 0;
@@ -318,6 +358,281 @@ impl BrowserApp {
             }
         }
         inserted
+    }
+
+    pub fn set_input_value(&mut self, key: &str, new_val: &str) -> bool {
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else {
+            return false;
+        };
+        for blk in &mut tab.blocks {
+            if let PageBlock::FormInput {
+                id, name, value, ..
+            } = blk
+            {
+                if key.is_empty() || id.eq_ignore_ascii_case(key) || name.eq_ignore_ascii_case(key) {
+                    *value = String::from(new_val);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn trigger_button(&mut self, block_idx: Option<usize>) -> Result<String, &'static str> {
+        let target_idx = if let Some(bi) = block_idx {
+            bi
+        } else {
+            let tab = self.tabs.get(self.active_tab).ok_or("No active tab")?;
+            tab.blocks
+                .iter()
+                .position(|b| matches!(b, PageBlock::ActionButton { .. }))
+                .ok_or("No button found on current page")?
+        };
+        let (onclick_js, form_idx) = {
+            let tab = self.tabs.get(self.active_tab).ok_or("No active tab")?;
+            match tab.blocks.get(target_idx) {
+                Some(PageBlock::ActionButton {
+                    onclick_js,
+                    form_idx,
+                    ..
+                }) => (onclick_js.clone(), *form_idx),
+                _ => return Err("Target block is not a button"),
+            }
+        };
+        if let Some(js_code) = onclick_js {
+            return self.eval_dom_event_js(&js_code);
+        }
+        if let Some(fi) = form_idx {
+            return self.submit_form(fi);
+        }
+        Err("Button has no onclick handler or parent form")
+    }
+
+    fn eval_dom_event_js(&mut self, js_code: &str) -> Result<String, &'static str> {
+        if !crate::user::js::is_available() {
+            return Err("QuickJS Ring-3 engine not available");
+        }
+        let mut preamble = String::from("const __inputs = {};\n");
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            for blk in &tab.blocks {
+                if let PageBlock::FormInput { id, name, value, .. } = blk {
+                    let esc = escape_js_str(value);
+                    if !id.is_empty() {
+                        preamble.push_str(&format!("__inputs['{}'] = '{}';\n", escape_js_str(id), esc));
+                    }
+                    if !name.is_empty() {
+                        preamble.push_str(&format!("__inputs['{}'] = '{}';\n", escape_js_str(name), esc));
+                    }
+                }
+            }
+        }
+        preamble.push_str(
+            "const __origGet = document.getElementById;\n\
+             document.getElementById = function(id) {\n\
+               const el = __origGet(id);\n\
+               if (Object.prototype.hasOwnProperty.call(__inputs, id)) el.value = __inputs[id];\n\
+               return el;\n\
+             };\n",
+        );
+        preamble.push_str(js_code);
+        let res = crate::user::js::eval_dom_script(&preamble)?;
+        let out = String::from(res.stdout.trim());
+        crate::serial_println!("[wmos] chrome dom click ok bytes={}", out.len());
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.blocks.push(PageBlock::StyledCard {
+                title: String::from(i18n::tr(
+                    "QuickJS DOM Event Result",
+                    "QuickJS 页面事件实时响应",
+                )),
+                body: if out.is_empty() {
+                    String::from("(executed with exit=0)")
+                } else {
+                    out.clone()
+                },
+                bg: Color::rgb(18, 52, 42),
+                fg: Color::rgb(220, 252, 231),
+                accent: Color::rgb(52, 211, 153),
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn submit_form(&mut self, form_idx: usize) -> Result<String, &'static str> {
+        let (base_url, form_meta, fields) = {
+            let tab = self.tabs.get(self.active_tab).ok_or("No active tab")?;
+            let meta = tab
+                .forms
+                .get(form_idx)
+                .cloned()
+                .unwrap_or(FormMeta {
+                    action: tab.url.clone(),
+                    method: String::from("get"),
+                });
+            let mut kv = Vec::new();
+            for blk in &tab.blocks {
+                if let PageBlock::FormInput {
+                    name,
+                    id,
+                    value,
+                    form_idx: fi,
+                    ..
+                } = blk
+                {
+                    if *fi == form_idx {
+                        let key = if !name.is_empty() { name.as_str() } else { id.as_str() };
+                        if !key.is_empty() {
+                            kv.push((String::from(key), value.clone()));
+                        }
+                    }
+                }
+            }
+            (tab.url.clone(), meta, kv)
+        };
+
+        let target_url = if form_meta.action.is_empty() {
+            base_url.clone()
+        } else {
+            resolve_href(&form_meta.action, Some(&base_url))
+        };
+        let encoded = url_encode_form(&fields);
+
+        if form_meta.method.eq_ignore_ascii_case("post") {
+            let parsed = parse_url(&target_url);
+            match parsed {
+                ParsedUrl::Http {
+                    raw,
+                    host,
+                    port,
+                    path,
+                } => {
+                    let ip = if let Some(ip) = net::parse_ipv4(&host) {
+                        ip
+                    } else {
+                        net::dns_resolve(&host)?
+                    };
+                    let (status, body) = tcp::http_post_body_host(
+                        ip,
+                        port,
+                        &host,
+                        &path,
+                        "application/x-www-form-urlencoded",
+                        encoded.as_bytes(),
+                    )?;
+                    crate::serial_println!(
+                        "[wmos] chrome form post ok url={} status={} bytes={}",
+                        raw,
+                        status,
+                        body.len()
+                    );
+                    let (title, blocks, forms) = render_http_payload(&raw, &path, &body);
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        tab.url = raw.clone();
+                        tab.title = title;
+                        tab.badge = UrlBadge::Http;
+                        tab.blocks = blocks;
+                        tab.forms = forms;
+                        tab.is_newtab = false;
+                        tab.is_version = false;
+                        tab.scroll_y = 0;
+                    }
+                    self.focused_input_block = None;
+                    self.sync_omnibox_from_active();
+                    Ok(format!("POST {} -> HTTP {} ({} B)", raw, status, body.len()))
+                }
+                ParsedUrl::Https {
+                    raw,
+                    host,
+                    port,
+                    path,
+                    ..
+                } => {
+                    let resp = tls::https_post_with_meta(
+                        &host,
+                        port,
+                        &path,
+                        "application/x-www-form-urlencoded",
+                        encoded.as_bytes(),
+                    )?;
+                    crate::serial_println!(
+                        "[wmos] chrome form post ok url={} status={} bytes={}",
+                        resp.final_url,
+                        resp.status,
+                        resp.body.len()
+                    );
+                    let (title, blocks, forms) =
+                        render_http_payload(&resp.final_url, &path, &resp.body);
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        tab.url = resp.final_url.clone();
+                        tab.title = title;
+                        tab.badge = UrlBadge::HttpsCa;
+                        tab.blocks = blocks;
+                        tab.forms = forms;
+                        tab.is_newtab = false;
+                        tab.is_version = false;
+                        tab.scroll_y = 0;
+                    }
+                    self.focused_input_block = None;
+                    self.sync_omnibox_from_active();
+                    Ok(format!(
+                        "POST {} -> HTTPS {} ({} B)",
+                        raw,
+                        resp.status,
+                        resp.body.len()
+                    ))
+                }
+                _ => Err("POST requires http:// or https:// form action"),
+            }
+        } else {
+            let get_url = if encoded.is_empty() {
+                target_url
+            } else if target_url.contains('?') {
+                format!("{}&{}", target_url, encoded)
+            } else {
+                format!("{}?{}", target_url, encoded)
+            };
+            self.navigate(&get_url);
+            Ok(format!("GET {}", get_url))
+        }
+    }
+
+    pub fn download_url(&mut self, raw_url: &str) -> Result<(String, usize), &'static str> {
+        let parsed = parse_url(raw_url);
+        let (path_str, bytes) = match parsed {
+            ParsedUrl::Http {
+                host, port, path, ..
+            } => {
+                let ip = if let Some(ip) = net::parse_ipv4(&host) {
+                    ip
+                } else {
+                    net::dns_resolve(&host)?
+                };
+                let data = tcp::http_get_body_host(ip, port, &host, &path)?;
+                (path, data)
+            }
+            ParsedUrl::Https {
+                host, port, path, ..
+            } => {
+                let resp = tls::https_get_with_meta(&host, port, &path)?;
+                (path, resp.body)
+            }
+            _ => return Err("Download requires http:// or https:// URL"),
+        };
+        let leaf = path_str
+            .split('?')
+            .next()
+            .unwrap_or(&path_str)
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("download.bin");
+        let dst = format!("home/wmos/Downloads/{}", leaf);
+        fs::write(&dst, &bytes)?;
+        crate::serial_println!(
+            "[wmos] chrome download ok file={} bytes={}",
+            leaf,
+            bytes.len()
+        );
+        Ok((dst, bytes.len()))
     }
 
     pub fn handle_key(&mut self, ev: KeyEvent) -> bool {
@@ -387,6 +702,19 @@ impl BrowserApp {
                 return false;
             }
             KeyEvent::Enter => {
+                if let Some(bidx) = self.focused_input_block {
+                    let fidx = self
+                        .tabs
+                        .get(self.active_tab)
+                        .and_then(|t| match t.blocks.get(bidx) {
+                            Some(PageBlock::FormInput { form_idx, .. }) => Some(*form_idx),
+                            _ => None,
+                        });
+                    if let Some(fi) = fidx {
+                        let _ = self.submit_form(fi);
+                        return true;
+                    }
+                }
                 if self.omnibox_focused {
                     let target = String::from(self.omnibox.trim());
                     if !target.is_empty() {
@@ -400,7 +728,29 @@ impl BrowserApp {
                 }
                 return false;
             }
+            KeyEvent::Backspace if self.focused_input_block.is_some() => {
+                if let Some(bidx) = self.focused_input_block {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        if let Some(PageBlock::FormInput { value, .. }) = tab.blocks.get_mut(bidx) {
+                            value.pop();
+                            return true;
+                        }
+                    }
+                }
+                return true;
+            }
             KeyEvent::Char(b) if (0x20..=0x7E).contains(&b) => {
+                if let Some(bidx) = self.focused_input_block {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        if let Some(PageBlock::FormInput { value, .. }) = tab.blocks.get_mut(bidx) {
+                            if value.len() < 160 {
+                                value.push(b as char);
+                            }
+                            return true;
+                        }
+                    }
+                    self.focused_input_block = None;
+                }
                 if !self.omnibox_focused || self.omnibox_selected {
                     self.omnibox.clear();
                     self.omnibox_cursor = 0;
@@ -608,20 +958,36 @@ impl BrowserApp {
                 (true, BrowserAction::None)
             }
             ClickTarget::FocusOmnibox => {
+                self.focused_input_block = None;
                 self.focus_omnibox();
                 (true, BrowserAction::None)
             }
             ClickTarget::Navigate(url) => {
+                self.focused_input_block = None;
                 self.navigate(&url);
                 (true, BrowserAction::None)
             }
             ClickTarget::SetWallpaper(source) => {
                 self.omnibox_focused = false;
+                self.focused_input_block = None;
                 (true, BrowserAction::SetWallpaper(source))
             }
             ClickTarget::OpenFile(path) => {
                 self.omnibox_focused = false;
+                self.focused_input_block = None;
                 (true, BrowserAction::OpenFile(path))
+            }
+            ClickTarget::FocusInput(bidx) => {
+                self.omnibox_focused = false;
+                self.omnibox_selected = false;
+                self.focused_input_block = Some(bidx);
+                (true, BrowserAction::None)
+            }
+            ClickTarget::ClickButton(bidx) => {
+                self.omnibox_focused = false;
+                self.omnibox_selected = false;
+                let _ = self.trigger_button(Some(bidx));
+                (true, BrowserAction::None)
             }
         }
     }
@@ -723,12 +1089,13 @@ impl BrowserApp {
         let screen_h = self.last_screen_h;
         let res_tier = self.last_res_tier;
 
-        let (title, badge, blocks, is_newtab, is_version) = match &parsed {
+        let (title, badge, blocks, forms, is_newtab, is_version) = match &parsed {
             ParsedUrl::Chrome(page) => {
                 match page.as_str() {
                     "newtab" | "" => (
                         String::from(i18n::tr("New Tab", "新标签页")),
                         UrlBadge::Local,
+                        Vec::new(),
                         Vec::new(),
                         true,
                         false,
@@ -737,6 +1104,7 @@ impl BrowserApp {
                         String::from(i18n::tr("Chrome Version", "版本与兼容")),
                         UrlBadge::Local,
                         build_version_blocks(screen_w, screen_h, res_tier, proxy_cfg),
+                        Vec::new(),
                         false,
                         true,
                     ),
@@ -744,6 +1112,7 @@ impl BrowserApp {
                         String::from(i18n::tr("Bookmarks", "书签目录")),
                         UrlBadge::Local,
                         build_bookmarks_blocks(),
+                        Vec::new(),
                         false,
                         false,
                     ),
@@ -764,6 +1133,7 @@ impl BrowserApp {
                                 action_url: Some(String::from("chrome://newtab")),
                             },
                         ],
+                        Vec::new(),
                         false,
                         false,
                     ),
@@ -771,7 +1141,7 @@ impl BrowserApp {
             }
             ParsedUrl::File(vfs_path) => {
                 let (t, b) = load_file_url(vfs_path);
-                (t, UrlBadge::File, b, false, false)
+                (t, UrlBadge::File, b, Vec::new(), false, false)
             }
             ParsedUrl::Https {
                 raw,
@@ -782,10 +1152,10 @@ impl BrowserApp {
             } => {
                 if let Some((pip, pport)) = proxy_cfg {
                     let (t, b) = load_http_via_proxy(pip, pport, raw);
-                    (t, UrlBadge::Http, b, false, false)
+                    (t, UrlBadge::Http, b, Vec::new(), false, false)
                 } else {
-                    let (t, badge, b) = load_https_url(raw, host, *port, path, fallback_http);
-                    (t, badge, b, false, false)
+                    let (t, badge, b, f) = load_https_url(raw, host, *port, path, fallback_http);
+                    (t, badge, b, f, false, false)
                 }
             }
             ParsedUrl::Http {
@@ -794,11 +1164,12 @@ impl BrowserApp {
                 port,
                 path,
             } => {
-                let (t, badge, b) = load_http_url(raw, host, *port, path, proxy_cfg);
-                (t, badge, b, false, false)
+                let (t, badge, b, f) = load_http_url(raw, host, *port, path, proxy_cfg);
+                (t, badge, b, f, false, false)
             }
         };
 
+        self.focused_input_block = None;
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             if push_history {
                 let same_as_current = tab
@@ -815,6 +1186,7 @@ impl BrowserApp {
             tab.title = title;
             tab.badge = badge;
             tab.blocks = blocks;
+            tab.forms = forms;
             tab.is_newtab = is_newtab;
             tab.is_version = is_version;
             tab.scroll_y = 0;
@@ -1716,6 +2088,151 @@ impl BrowserApp {
                     }
                     cy += box_h + 10;
                 }
+                PageBlock::StyledCard {
+                    title,
+                    body,
+                    bg,
+                    fg,
+                    accent,
+                } => {
+                    let inner_w = content_w.saturating_sub(24);
+                    let mut body_lines = Vec::new();
+                    for raw_l in body.lines() {
+                        body_lines.extend(wrap_text(raw_l, inner_w));
+                    }
+                    let has_title = !title.is_empty();
+                    let box_h = 12 + if has_title { 18 } else { 0 } + body_lines.len() * 15 + 6;
+                    draw_clipped_box(
+                        fb,
+                        content_x,
+                        vp_y,
+                        cy,
+                        tab_scroll,
+                        content_w,
+                        box_h,
+                        bg,
+                        accent,
+                        clip_top,
+                        clip_bot,
+                    );
+                    draw_clipped_bar(
+                        fb,
+                        content_x,
+                        vp_y,
+                        cy,
+                        tab_scroll,
+                        4,
+                        box_h,
+                        accent,
+                        clip_top,
+                        clip_bot,
+                    );
+                    let mut by = cy + 8;
+                    if has_title {
+                        if let Some(sy) =
+                            content_to_screen(vp_y, by, tab_scroll, 14, clip_top, clip_bot)
+                        {
+                            fb.draw_str_clipped(content_x + 12, sy, inner_w, &title, accent, None);
+                        }
+                        by += 18;
+                    }
+                    for line in &body_lines {
+                        if let Some(sy) =
+                            content_to_screen(vp_y, by, tab_scroll, 14, clip_top, clip_bot)
+                        {
+                            fb.draw_str_clipped(content_x + 12, sy, inner_w, line, fg, None);
+                        }
+                        by += 15;
+                    }
+                    cy += box_h + 8;
+                }
+                PageBlock::FormInput {
+                    placeholder,
+                    value,
+                    is_password,
+                    ..
+                } => {
+                    let box_w = content_w.min(340);
+                    let box_h = 26usize;
+                    let is_foc = self.focused_input_block == Some(idx);
+                    let bg = if is_light {
+                        color::WHITE
+                    } else {
+                        Color::rgb(24, 28, 38)
+                    };
+                    let border = if is_foc {
+                        Color::rgb(26, 115, 232)
+                    } else {
+                        hairline
+                    };
+                    if let Some(sy) =
+                        content_to_screen(vp_y, cy, tab_scroll, box_h, clip_top, clip_bot)
+                    {
+                        fb.fill_rounded_rect(content_x, sy, box_w, box_h, 6, bg);
+                        fb.draw_rounded_rect_outline(content_x, sy, box_w, box_h, 6, border);
+                        if value.is_empty() {
+                            let ph = if placeholder.is_empty() {
+                                i18n::tr("Type text...", "请输入内容...")
+                            } else {
+                                placeholder.as_str()
+                            };
+                            fb.draw_str_clipped(
+                                content_x + 8,
+                                sy + 8,
+                                box_w.saturating_sub(16),
+                                ph,
+                                text_muted,
+                                None,
+                            );
+                        } else {
+                            let shown = if is_password {
+                                "*".repeat(value.chars().count().min(32))
+                            } else {
+                                value.clone()
+                            };
+                            fb.draw_str_clipped(
+                                content_x + 8,
+                                sy + 8,
+                                box_w.saturating_sub(16),
+                                &shown,
+                                text_primary,
+                                None,
+                            );
+                            if is_foc {
+                                let cx = content_x
+                                    + 8
+                                    + font::text_width(&shown).min(box_w.saturating_sub(18));
+                                fb.fill_rect(cx, sy + 6, 2, 14, Color::rgb(26, 115, 232));
+                            }
+                        }
+                        self.click_regions.push(ClickRegion {
+                            x: content_x,
+                            y: sy,
+                            w: box_w,
+                            h: box_h,
+                            target: ClickTarget::FocusInput(idx),
+                        });
+                    }
+                    cy += box_h + 8;
+                }
+                PageBlock::ActionButton { label, bg, .. } => {
+                    let bw = (font::text_width(&label) + 24).clamp(76, content_w);
+                    let bh = 26usize;
+                    if let Some(sy) =
+                        content_to_screen(vp_y, cy, tab_scroll, bh, clip_top, clip_bot)
+                    {
+                        fb.fill_rounded_rect(content_x, sy, bw, bh, 8, bg);
+                        fb.draw_str_centered(content_x, sy + 8, bw, &label, color::WHITE, None);
+                        self.click_regions.push(ClickRegion {
+                            x: content_x,
+                            y: sy,
+                            w: bw,
+                            h: bh,
+                            target: ClickTarget::ClickButton(idx),
+                        });
+                    }
+                    cy += bh + 10;
+                }
             }
         }
 
@@ -2108,13 +2625,13 @@ fn build_version_blocks(
     };
     let cfg = net::config();
     alloc::vec![
-        PageBlock::Heading(1, String::from("WMOS Chrome v22.0 (MiniHTML + QuickJS ES2023 + Zero-Trust TLS 1.3)")),
+        PageBlock::Heading(1, String::from("WMOS Chrome v30.0 (MiniHTML+CSS v2 + QuickJS ES2023 + Zero-Trust TLS 1.3)")),
         PageBlock::Paragraph(String::from(i18n::tr(
-            "Pure Rust #![no_std] Chrome-UI browser with native RFC 8446 TLS 1.3 (X25519 + ChaCha20-Poly1305 / AES-128-GCM), WebPKI Root CA & Ed25519 certificate verification, and real Bellard QuickJS ES2023 in hardware-isolated Ring-3.",
-            "纯 Rust #![no_std] Chrome 浏览器，原生内置 RFC 8446 TLS 1.3 加密传输栈、WebPKI 根 CA 链与 Ed25519 签名验证，以及硬件隔离 Ring-3 真实 QuickJS ES2023 引擎。"
+            "Pure Rust #![no_std] Chrome-UI browser with CSS card styling, remote HTTP/HTTPS <img> fetching, interactive <form>/<input>/<button onclick> DOM bridge, HTTP/HTTPS POST, Downloads, RFC 8446 TLS 1.3 + WebPKI/Ed25519 CA, and Ring-3 QuickJS ES2023.",
+            "纯 Rust #![no_std] Chrome 浏览器，原生支持 CSS 卡片排版、远程 HTTP/HTTPS 图片加载、交互式表单与 QuickJS 点击事件联动、HTTP/HTTPS POST、网页文件下载、RFC 8446 TLS 1.3 / Ed25519 根 CA 与 Ring-3 QuickJS ES2023。"
         ))),
         PageBlock::Code(format!(
-            "HTML Engine: WMOS MiniHTML v22.0 (x86_64 no_std, NOT Blink)\n\
+            "HTML Engine: WMOS MiniHTML+CSS v30.0 (Forms/POST/Remote IMG/QuickJS DOM)\n\
              TLS Engine:  Native RFC 8446 TLS 1.3 (X25519, ChaCha20-Poly1305, AES-128-GCM, WebPKI CA, Ed25519, Pinning)\n\
              JS Engine:   {}\n\
              Display:     {}x{} ({})\n\
@@ -2312,7 +2829,8 @@ fn load_http_via_proxy(proxy_ip: [u8; 4], proxy_port: u16, full_url: &str) -> (S
     match tcp::http_get_body(proxy_ip, proxy_port, full_url) {
         Ok(bytes) => {
             crate::serial_println!("[wmos] chrome fetch ok url={} bytes={}", full_url, bytes.len());
-            render_http_payload(full_url, full_url, &bytes)
+            let (title, blocks, _) = render_http_payload(full_url, full_url, &bytes);
+            (title, blocks)
         }
         Err(err) => (
             String::from("Proxy Error"),
@@ -2340,7 +2858,7 @@ fn load_http_url(
     port: u16,
     path: &str,
     proxy: Option<([u8; 4], u16)>,
-) -> (String, UrlBadge, Vec<PageBlock>) {
+) -> (String, UrlBadge, Vec<PageBlock>, Vec<FormMeta>) {
     if host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" {
         let cfg = net::config();
         let blocks = alloc::vec![
@@ -2370,12 +2888,12 @@ fn load_http_url(
                 href: String::from("chrome://newtab"),
             },
         ];
-        return (String::from("localhost"), UrlBadge::Local, blocks);
+        return (String::from("localhost"), UrlBadge::Local, blocks, Vec::new());
     }
 
     if let Some((pip, pport)) = proxy {
         let (title, blocks) = load_http_via_proxy(pip, pport, raw_url);
-        return (title, UrlBadge::Http, blocks);
+        return (title, UrlBadge::Http, blocks, Vec::new());
     }
 
     let target_ip = if let Some(ip) = net::parse_ipv4(host) {
@@ -2399,6 +2917,7 @@ fn load_http_url(
                             action_url: Some(String::from(raw_url)),
                         },
                     ],
+                    Vec::new(),
                 );
             }
         }
@@ -2407,8 +2926,8 @@ fn load_http_url(
     match tcp::http_get_body_host(target_ip, port, host, path) {
         Ok(bytes) => {
             crate::serial_println!("[wmos] chrome fetch ok url={} bytes={}", raw_url, bytes.len());
-            let (title, blocks) = render_http_payload(raw_url, path, &bytes);
-            (title, UrlBadge::Http, blocks)
+            let (title, blocks, forms) = render_http_payload(raw_url, path, &bytes);
+            (title, UrlBadge::Http, blocks, forms)
         }
         Err(err) => (
             String::from(host),
@@ -2428,6 +2947,7 @@ fn load_http_url(
                     href: String::from(raw_url),
                 },
             ],
+            Vec::new(),
         ),
     }
 }
@@ -2461,7 +2981,7 @@ fn load_https_url(
     port: u16,
     path: &str,
     fallback_http: &str,
-) -> (String, UrlBadge, Vec<PageBlock>) {
+) -> (String, UrlBadge, Vec<PageBlock>, Vec<FormMeta>) {
     match tls::https_get_with_meta(host, port, path) {
         Ok(resp) => {
             crate::serial_println!(
@@ -2471,7 +2991,8 @@ fn load_https_url(
                 resp.body.len()
             );
             crate::auth::record_audit("HTTPS", &resp.final_url);
-            let (title, mut page_blocks) = render_http_payload(&resp.final_url, path, &resp.body);
+            let (title, mut page_blocks, forms) =
+                render_http_payload(&resp.final_url, path, &resp.body);
             let fp_short = if resp.tls.cert.fingerprint_sha256.len() >= 16 {
                 &resp.tls.cert.fingerprint_sha256[..16]
             } else {
@@ -2522,7 +3043,7 @@ fn load_https_url(
             let mut combined = Vec::with_capacity(page_blocks.len() + 1);
             combined.push(sec_banner);
             combined.append(&mut page_blocks);
-            (title, badge, combined)
+            (title, badge, combined, forms)
         }
         Err(err) => (
             String::from(host),
@@ -2546,11 +3067,16 @@ fn load_https_url(
                     href: String::from(fallback_http),
                 },
             ],
+            Vec::new(),
         ),
     }
 }
 
-fn render_http_payload(raw_url: &str, path: &str, bytes: &[u8]) -> (String, Vec<PageBlock>) {
+fn render_http_payload(
+    raw_url: &str,
+    path: &str,
+    bytes: &[u8],
+) -> (String, Vec<PageBlock>, Vec<FormMeta>) {
     let filename = path
         .split('?')
         .next()
@@ -2586,13 +3112,14 @@ fn render_http_payload(raw_url: &str, path: &str, bytes: &[u8]) -> (String, Vec<
                         source: saved_path,
                     },
                 ],
+                Vec::new(),
             );
         }
     }
 
     let text = String::from_utf8_lossy(bytes);
-    let (title_opt, blocks) = parse_html(&text, Some(raw_url));
-    (title_opt.unwrap_or_else(|| String::from(filename)), blocks)
+    let (title_opt, blocks, forms) = parse_html_full(&text, Some(raw_url));
+    (title_opt.unwrap_or_else(|| String::from(filename)), blocks, forms)
 }
 
 fn looks_like_image(bytes: &[u8]) -> bool {
@@ -2603,13 +3130,140 @@ fn looks_like_image(bytes: &[u8]) -> bool {
         || (bytes.len() >= 2 && &bytes[0..2] == b"P6")
 }
 
+fn parse_css_color(raw: &str) -> Option<Color> {
+    let t = raw.trim().to_ascii_lowercase();
+    if let Some(hex) = t.strip_prefix('#') {
+        if hex.len() == 6 {
+            let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+            return Some(Color::rgb(r, g, b));
+        }
+        if hex.len() == 3 {
+            let r = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
+            let g = u8::from_str_radix(&hex[1..2], 16).ok()? * 17;
+            let b = u8::from_str_radix(&hex[2..3], 16).ok()? * 17;
+            return Some(Color::rgb(r, g, b));
+        }
+    }
+    match t.as_str() {
+        "red" | "crimson" => Some(Color::rgb(220, 38, 38)),
+        "green" | "emerald" => Some(Color::rgb(16, 185, 129)),
+        "blue" | "royalblue" => Some(Color::rgb(37, 99, 235)),
+        "navy" | "midnightblue" => Some(Color::rgb(24, 38, 72)),
+        "purple" | "indigo" => Some(Color::rgb(99, 102, 241)),
+        "orange" | "amber" => Some(Color::rgb(234, 88, 12)),
+        "white" => Some(Color::rgb(248, 250, 252)),
+        "black" | "slate" => Some(Color::rgb(22, 26, 36)),
+        _ => None,
+    }
+}
+
+fn parse_inline_style_colors(style: &str) -> (Option<Color>, Option<Color>) {
+    let mut bg = None;
+    let mut fg = None;
+    for decl in style.split(';') {
+        if let Some((k, v)) = decl.split_once(':') {
+            let kl = k.trim().to_ascii_lowercase();
+            if kl == "background" || kl == "background-color" {
+                bg = parse_css_color(v);
+            } else if kl == "color" {
+                fg = parse_css_color(v);
+            }
+        }
+    }
+    (bg, fg)
+}
+
+fn escape_js_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '\n' => out.push_str("\\n"),
+            '\r' => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn url_encode_form(fields: &[(String, String)]) -> String {
+    let mut out = String::new();
+    for (i, (k, v)) in fields.iter().enumerate() {
+        if i > 0 {
+            out.push('&');
+        }
+        for &b in k.as_bytes() {
+            if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' {
+                out.push(b as char);
+            } else if b == b' ' {
+                out.push('+');
+            } else {
+                out.push_str(&format!("%{:02X}", b));
+            }
+        }
+        out.push('=');
+        for &b in v.as_bytes() {
+            if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' {
+                out.push(b as char);
+            } else if b == b' ' {
+                out.push('+');
+            } else {
+                out.push_str(&format!("%{:02X}", b));
+            }
+        }
+    }
+    out
+}
+
+fn fetch_remote_image(abs_url: &str) -> Option<(usize, usize, Vec<Color>)> {
+    let parsed = parse_url(abs_url);
+    let bytes = match parsed {
+        ParsedUrl::Http {
+            host, port, path, ..
+        } => {
+            let ip = net::parse_ipv4(&host).or_else(|| net::dns_resolve(&host).ok())?;
+            tcp::http_get_body_host(ip, port, &host, &path).ok()?
+        }
+        ParsedUrl::Https {
+            host, port, path, ..
+        } => tls::https_get_with_meta(&host, port, &path).ok()?.body,
+        ParsedUrl::File(p) => fs::read(&p)?,
+        ParsedUrl::Chrome(_) => return None,
+    };
+    if bytes.is_empty() || bytes.len() > 512 * 1024 {
+        return None;
+    }
+    let img = wallpaper::decode_image(&bytes).ok()?;
+    let (pw, ph, preview) =
+        downsample_image(img.width, img.height, &img.pixels, MAX_PREVIEW_W, MAX_PREVIEW_H);
+    crate::serial_println!(
+        "[wmos] chrome img ok src={} w={} h={}",
+        abs_url,
+        img.src_width,
+        img.src_height
+    );
+    Some((pw, ph, preview))
+}
+
 fn parse_html(html: &str, base_url: Option<&str>) -> (Option<String>, Vec<PageBlock>) {
+    let (t, b, _) = parse_html_full(html, base_url);
+    (t, b)
+}
+
+fn parse_html_full(
+    html: &str,
+    base_url: Option<&str>,
+) -> (Option<String>, Vec<PageBlock>, Vec<FormMeta>) {
     let bytes = html.as_bytes();
     let len = bytes.len();
     let mut pos = 0usize;
 
     let mut page_title: Option<String> = None;
     let mut blocks: Vec<PageBlock> = Vec::new();
+    let mut forms: Vec<FormMeta> = Vec::new();
     let mut buf = String::new();
 
     let mut in_style = false;
@@ -2619,6 +3273,10 @@ fn parse_html(html: &str, base_url: Option<&str>) -> (Option<String>, Vec<PageBl
     let mut heading_level: u8 = 0;
     let mut in_list_item = false;
     let mut active_href: Option<String> = None;
+    let mut active_form: Option<usize> = None;
+    let mut active_button: Option<(Option<String>, Option<usize>, Color)> = None;
+    let mut active_card: Option<(Color, Color)> = None;
+    let mut remote_img_count: usize = 0;
     let mut collected_scripts: Vec<String> = Vec::new();
 
     let flush_buf = |b: &mut String,
@@ -2628,6 +3286,7 @@ fn parse_html(html: &str, base_url: Option<&str>) -> (Option<String>, Vec<PageBl
                      code_mode: bool,
                      li_mode: bool,
                      href_opt: &Option<String>,
+                     card_opt: &Option<(Color, Color)>,
                      base: Option<&str>| {
         let raw = if pre_mode {
             b.clone()
@@ -2642,6 +3301,14 @@ fn parse_html(html: &str, base_url: Option<&str>) -> (Option<String>, Vec<PageBl
             blocks_out.push(PageBlock::Link {
                 text: raw,
                 href: resolve_href(href, base),
+            });
+        } else if let Some((bg, fg)) = *card_opt {
+            blocks_out.push(PageBlock::StyledCard {
+                title: String::new(),
+                body: raw,
+                bg,
+                fg,
+                accent: Color::rgb(56, 189, 248),
             });
         } else if h_lvl > 0 {
             blocks_out.push(PageBlock::Heading(h_lvl, raw));
@@ -2727,6 +3394,135 @@ fn parse_html(html: &str, base_url: Option<&str>) -> (Option<String>, Vec<PageBl
                         in_title = false;
                     }
                 }
+                "img" => {
+                    if !is_closing && remote_img_count < 4 {
+                        flush_buf(
+                            &mut buf,
+                            &mut blocks,
+                            heading_level,
+                            in_pre,
+                            in_code,
+                            in_list_item,
+                            &active_href,
+                            &active_card,
+                            base_url,
+                        );
+                        if let Some(src) = extract_attr(attrs, "src") {
+                            let abs = resolve_href(&src, base_url);
+                            if let Some((pw, ph, pixels)) = fetch_remote_image(&abs) {
+                                remote_img_count += 1;
+                                blocks.push(PageBlock::Image {
+                                    w: pw,
+                                    h: ph,
+                                    pixels,
+                                    source: abs,
+                                });
+                            }
+                        }
+                    }
+                }
+                "form" => {
+                    flush_buf(
+                        &mut buf,
+                        &mut blocks,
+                        heading_level,
+                        in_pre,
+                        in_code,
+                        in_list_item,
+                        &active_href,
+                        &active_card,
+                        base_url,
+                    );
+                    if is_closing {
+                        active_form = None;
+                    } else {
+                        let action = extract_attr(attrs, "action").unwrap_or_default();
+                        let method = extract_attr(attrs, "method").unwrap_or_else(|| String::from("get"));
+                        let fidx = forms.len();
+                        forms.push(FormMeta { action, method });
+                        active_form = Some(fidx);
+                    }
+                }
+                "input" => {
+                    if !is_closing {
+                        flush_buf(
+                            &mut buf,
+                            &mut blocks,
+                            heading_level,
+                            in_pre,
+                            in_code,
+                            in_list_item,
+                            &active_href,
+                            &active_card,
+                            base_url,
+                        );
+                        let itype = extract_attr(attrs, "type")
+                            .unwrap_or_else(|| String::from("text"))
+                            .to_ascii_lowercase();
+                        if itype == "submit" || itype == "button" {
+                            let label = extract_attr(attrs, "value")
+                                .unwrap_or_else(|| String::from("Submit"));
+                            let onclick = extract_attr(attrs, "onclick");
+                            blocks.push(PageBlock::ActionButton {
+                                label,
+                                onclick_js: onclick,
+                                form_idx: active_form,
+                                bg: Color::rgb(26, 115, 232),
+                            });
+                        } else if itype != "hidden" {
+                            let id = extract_attr(attrs, "id").unwrap_or_default();
+                            let name = extract_attr(attrs, "name").unwrap_or_else(|| id.clone());
+                            let placeholder = extract_attr(attrs, "placeholder").unwrap_or_default();
+                            let value = extract_attr(attrs, "value").unwrap_or_default();
+                            blocks.push(PageBlock::FormInput {
+                                id,
+                                name,
+                                placeholder,
+                                value,
+                                form_idx: active_form.unwrap_or(0),
+                                is_password: itype == "password",
+                            });
+                        }
+                    }
+                }
+                "button" => {
+                    if !is_closing {
+                        flush_buf(
+                            &mut buf,
+                            &mut blocks,
+                            heading_level,
+                            in_pre,
+                            in_code,
+                            in_list_item,
+                            &active_href,
+                            &active_card,
+                            base_url,
+                        );
+                        let onclick = extract_attr(attrs, "onclick");
+                        let btype = extract_attr(attrs, "type")
+                            .unwrap_or_else(|| String::from("submit"))
+                            .to_ascii_lowercase();
+                        let style_bg = extract_attr(attrs, "style")
+                            .and_then(|s| parse_inline_style_colors(&s).0)
+                            .unwrap_or(Color::rgb(26, 115, 232));
+                        let fidx = if btype == "button" { None } else { active_form };
+                        active_button = Some((onclick, fidx, style_bg));
+                        buf.clear();
+                    } else if let Some((onclick, fidx, bg)) = active_button.take() {
+                        let lbl = collapse_whitespace(&buf);
+                        buf.clear();
+                        blocks.push(PageBlock::ActionButton {
+                            label: if lbl.is_empty() {
+                                String::from("Button")
+                            } else {
+                                lbl
+                            },
+                            onclick_js: onclick,
+                            form_idx: fidx,
+                            bg,
+                        });
+                    }
+                }
                 "h1" | "h2" | "h3" => {
                     let lvl = match tag_name.as_str() {
                         "h1" => 1,
@@ -2741,6 +3537,7 @@ fn parse_html(html: &str, base_url: Option<&str>) -> (Option<String>, Vec<PageBl
                         in_code,
                         in_list_item,
                         &active_href,
+                        &active_card,
                         base_url,
                     );
                     heading_level = if is_closing { 0 } else { lvl };
@@ -2754,8 +3551,18 @@ fn parse_html(html: &str, base_url: Option<&str>) -> (Option<String>, Vec<PageBl
                         in_code,
                         in_list_item,
                         &active_href,
+                        &active_card,
                         base_url,
                     );
+                    if is_closing {
+                        active_card = None;
+                    } else if let Some(style) = extract_attr(attrs, "style") {
+                        let (bg_opt, fg_opt) = parse_inline_style_colors(&style);
+                        if let Some(bg) = bg_opt {
+                            let fg = fg_opt.unwrap_or(color::WHITE);
+                            active_card = Some((bg, fg));
+                        }
+                    }
                 }
                 "li" => {
                     flush_buf(
@@ -2766,6 +3573,7 @@ fn parse_html(html: &str, base_url: Option<&str>) -> (Option<String>, Vec<PageBl
                         in_code,
                         in_list_item,
                         &active_href,
+                        &active_card,
                         base_url,
                     );
                     in_list_item = !is_closing;
@@ -2779,6 +3587,7 @@ fn parse_html(html: &str, base_url: Option<&str>) -> (Option<String>, Vec<PageBl
                         in_code,
                         in_list_item,
                         &active_href,
+                        &active_card,
                         base_url,
                     );
                     in_pre = !is_closing;
@@ -2793,6 +3602,7 @@ fn parse_html(html: &str, base_url: Option<&str>) -> (Option<String>, Vec<PageBl
                             in_code,
                             in_list_item,
                             &active_href,
+                            &active_card,
                             base_url,
                         );
                         in_code = !is_closing;
@@ -2807,6 +3617,7 @@ fn parse_html(html: &str, base_url: Option<&str>) -> (Option<String>, Vec<PageBl
                         in_code,
                         in_list_item,
                         &active_href,
+                        &active_card,
                         base_url,
                     );
                     blocks.push(PageBlock::Rule);
@@ -2823,6 +3634,7 @@ fn parse_html(html: &str, base_url: Option<&str>) -> (Option<String>, Vec<PageBl
                             in_code,
                             in_list_item,
                             &active_href,
+                            &active_card,
                             base_url,
                         );
                     }
@@ -2836,6 +3648,7 @@ fn parse_html(html: &str, base_url: Option<&str>) -> (Option<String>, Vec<PageBl
                         in_code,
                         in_list_item,
                         &active_href,
+                        &active_card,
                         base_url,
                     );
                     if is_closing {
@@ -2868,6 +3681,7 @@ fn parse_html(html: &str, base_url: Option<&str>) -> (Option<String>, Vec<PageBl
             in_code,
             in_list_item,
             &active_href,
+            &active_card,
             base_url,
         );
     }
@@ -2903,7 +3717,7 @@ fn parse_html(html: &str, base_url: Option<&str>) -> (Option<String>, Vec<PageBl
         }
     }
 
-    (page_title, blocks)
+    (page_title, blocks, forms)
 }
 
 fn extract_until_close_script(html: &str, start: usize) -> (&str, usize) {
@@ -3060,6 +3874,21 @@ fn resolve_href(href: &str, base: Option<&str>) -> String {
     let Some(base_str) = base else {
         return String::from(h);
     };
+    if let Some(rest) = base_str.strip_prefix("https://") {
+        let authority = rest.split('/').next().unwrap_or("");
+        if h.starts_with('/') {
+            return format!("https://{}{}", authority, h);
+        }
+        let dir = match base_str.rfind('/') {
+            Some(idx) if idx > 8 => &base_str[..=idx],
+            _ => base_str,
+        };
+        return if dir.ends_with('/') {
+            format!("{}{}", dir, h)
+        } else {
+            format!("{}/{}", dir, h)
+        };
+    }
     if let Some(rest) = base_str.strip_prefix("http://") {
         let authority = rest.split('/').next().unwrap_or("");
         if h.starts_with('/') {

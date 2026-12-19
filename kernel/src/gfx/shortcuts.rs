@@ -216,7 +216,7 @@ fn write_lnk_file(sc: &DesktopShortcut) {
         ShortcutTarget::BuiltinApp(idx) => {
             let names = [
                 "monitor", "term", "finder", "notes", "calc", "paint", "store", "settings", "iot",
-                "chrome", "qq", "media",
+                "chrome", "qq", "media", "calendar",
             ];
             format!("open {}", names[(*idx).min(APP_COUNT - 1)])
         }

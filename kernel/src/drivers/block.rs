@@ -12,7 +12,7 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::arch::cpu;
-use crate::drivers::{ahci, nvme, virtio_blk};
+use crate::drivers::{ahci, nvme, virtio_blk, xhci};
 
 /// Hardware storage transport bus.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -20,6 +20,7 @@ pub enum BlockBus {
     Ahci,
     Nvme,
     VirtioBlk,
+    Usb,
 }
 
 impl BlockBus {
@@ -29,6 +30,7 @@ impl BlockBus {
             Self::Ahci => "ahci",
             Self::Nvme => "nvme",
             Self::VirtioBlk => "virtio-blk",
+            Self::Usb => "usb",
         }
     }
 }
@@ -127,14 +129,51 @@ fn probe_has_gpt_or_fat32(bus: BlockBus) -> bool {
     if read_bus_sectors(bus, 1, 1, &mut sec).is_ok() && &sec[0..8] == b"EFI PART" {
         return true;
     }
-    if read_bus_sectors(bus, 0, 1, &mut sec).is_ok()
-        && sec[510] == 0x55
-        && sec[511] == 0xAA
-        && &sec[82..87] == b"FAT32"
-    {
-        return true;
+    if read_bus_sectors(bus, 0, 1, &mut sec).is_ok() && sec[510] == 0x55 && sec[511] == 0xAA {
+        if &sec[82..87] == b"FAT32" {
+            return true;
+        }
+        for p in 0..4usize {
+            let off = 446 + p * 16;
+            let ptype = sec[off + 4];
+            if matches!(ptype, 0x0B | 0x0C | 0x0E) {
+                let start_lba = u32::from_le_bytes([
+                    sec[off + 8],
+                    sec[off + 9],
+                    sec[off + 10],
+                    sec[off + 11],
+                ]) as u64;
+                if start_lba > 0 {
+                    let mut psec = [0u8; 512];
+                    if read_bus_sectors(bus, start_lba, 1, &mut psec).is_ok()
+                        && &psec[82..87] == b"FAT32"
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
     }
     false
+}
+
+/// Registers an enumerated xHCI USB 3.0 Mass Storage drive into the unified block device list.
+pub fn register_usb_disk() -> Option<BlockDisk> {
+    let u = xhci::usb_storage_info()?;
+    let has_fat32 = probe_has_gpt_or_fat32(BlockBus::Usb);
+    let disk = BlockDisk {
+        bus: BlockBus::Usb,
+        sectors: u.sectors,
+        lba_bytes: u.lba_bytes,
+        model: u.model,
+        has_fat32,
+    };
+    let mut guard = IrqGuard::acquire(&BLOCK);
+    if let Some(st) = guard.inner_mut().as_mut() {
+        st.disks.retain(|d| d.bus != BlockBus::Usb);
+        st.disks.push(disk);
+    }
+    Some(disk)
 }
 
 /// Probes AHCI, NVMe 1.4, and VirtIO 1.0 Block controllers and selects the active FAT32 system disk.
@@ -227,6 +266,7 @@ pub fn read_bus_sectors(
         BlockBus::Ahci => ahci::read_sectors(lba, count, buf),
         BlockBus::Nvme => nvme::read_sectors(lba, count, buf),
         BlockBus::VirtioBlk => virtio_blk::read_sectors(lba, count, buf),
+        BlockBus::Usb => xhci::usb_read_sectors(lba, count, buf),
     }
 }
 
@@ -241,6 +281,7 @@ pub fn write_bus_sectors(
         BlockBus::Ahci => ahci::write_sectors(lba, count, buf),
         BlockBus::Nvme => nvme::write_sectors(lba, count, buf),
         BlockBus::VirtioBlk => virtio_blk::write_sectors(lba, count, buf),
+        BlockBus::Usb => xhci::usb_write_sectors(lba, count, buf),
     }
 }
 

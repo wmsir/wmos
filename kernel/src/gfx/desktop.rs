@@ -14,6 +14,7 @@ use crate::gfx::apps::{
     PaintAction, PaintApp, SettingsAction, SettingsApp,
 };
 use crate::gfx::browser::{BrowserAction, BrowserApp};
+use crate::gfx::calendar::{self, CalendarApp};
 use crate::gfx::chat::{ChatAction, ChatApp};
 use crate::gfx::clipboard;
 use crate::gfx::color::{self, Color, Theme, ThemePalette};
@@ -170,6 +171,7 @@ pub struct DesktopState {
     browser: BrowserApp,
     chat: ChatApp,
     player: MediaPlayerApp,
+    calendar: CalendarApp,
     menu_open: Option<usize>,
     spotlight_open: bool,
     spotlight_query: String,
@@ -259,6 +261,7 @@ impl DesktopState {
             WindowVis::Closed,
             WindowVis::Closed,
             WindowVis::Closed,
+            WindowVis::Closed,
         ];
         let mut desktop = Self {
             fb,
@@ -272,7 +275,7 @@ impl DesktopState {
             maximized: [false; WIN_COUNT],
             saved_rects: default_rects,
             default_rects,
-            z_order: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1],
+            z_order: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0, 1],
             cursor: CursorLayer::new(),
             terminal,
             finder: FilesApp::new(),
@@ -285,6 +288,7 @@ impl DesktopState {
             browser: BrowserApp::new(),
             chat: ChatApp::new(),
             player: MediaPlayerApp::new(),
+            calendar: CalendarApp::new(),
             menu_open: None,
             spotlight_open: false,
             spotlight_query: String::new(),
@@ -298,7 +302,7 @@ impl DesktopState {
             ios_widget_page: 0,
             ios_edit_mode: false,
             ios_edit_selected: None,
-            ios_order: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+            ios_order: [12, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 0, 5],
             dynamic_island_expanded: false,
             ios_switcher_open: false,
             ipados_split_active: false,
@@ -748,6 +752,16 @@ impl DesktopState {
                 }
                 return;
             }
+            if self.vis[12] == WindowVis::Open && self.wins[12].active {
+                if self.calendar.handle_key(ev) {
+                    let pal = self.theme.palette();
+                    self.calendar.draw(&mut self.fb, &self.wins[12], pal);
+                    self.present_window_dirty(12, mx, my);
+                } else {
+                    self.cursor.save_and_draw(&mut self.fb, mx, my);
+                }
+                return;
+            }
             if self.vis[11] == WindowVis::Open && self.wins[11].active && self.player.wants_keyboard() {
                 let (changed, pact) = self.player.handle_key(ev);
                 match pact {
@@ -850,6 +864,52 @@ impl DesktopState {
                 self.browser.navigate(&url);
                 crate::serial_println!("[wmos] chrome open url={}", self.browser.active_url());
                 self.open_and_focus(9);
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+            }
+            ShellAction::ChromeLoadSilent(url) => {
+                self.browser.navigate(&url);
+                crate::serial_println!("[wmos] chrome open url={}", self.browser.active_url());
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+            }
+            ShellAction::ChromeInput(key, val) => {
+                let _ = self.browser.set_input_value(&key, &val);
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+            }
+            ShellAction::ChromeClick => {
+                if let Err(e) = self.browser.trigger_button(None) {
+                    self.notify(i18n::tr("Chrome Click", "浏览器点击"), e);
+                }
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+            }
+            ShellAction::ChromeSubmit => {
+                if let Err(e) = self.browser.submit_form(0) {
+                    self.notify(i18n::tr("Chrome Submit", "表单提交失败"), e);
+                }
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+            }
+            ShellAction::ChromeDownload(url) => {
+                match self.browser.download_url(&url) {
+                    Ok((dst, bytes)) => {
+                        self.finder.refresh();
+                        self.notify(
+                            i18n::tr("Download Complete", "网页下载完成"),
+                            &format!("/{} ({} B)", dst, bytes),
+                        );
+                    }
+                    Err(e) => {
+                        self.notify(i18n::tr("Download Failed", "下载失败"), e);
+                    }
+                }
                 self.redraw_scene_to_backbuffer();
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
                 self.fb.present_all();
@@ -1918,6 +1978,11 @@ impl DesktopState {
                                                 PlayerAction::None => {}
                                             }
                                         }
+                                        12 => {
+                                            if self.calendar.handle_click(&self.wins[12], mx, my) {
+                                                dirty_win = Some(12);
+                                            }
+                                        }
                                         _ => {}
                                     }
                                 }
@@ -2250,6 +2315,27 @@ impl DesktopState {
                 self.fb
                     .present_rect(self.wins[10].x, self.wins[10].y, self.wins[10].w, self.wins[10].h);
             }
+        }
+        let (timer_changed, timer_done) = calendar::timer_poll_tick();
+        if timer_done {
+            let _ = audio::play_pcm(523, true);
+            self.notify(
+                i18n::tr("Focus Timer Done", "专注计时完成"),
+                i18n::tr("Time for a break!", "番茄专注已结束，休息一下吧"),
+            );
+            self.redraw_scene_to_backbuffer();
+            self.cursor.save_and_draw(&mut self.fb, mx, my);
+            self.fb.present_all();
+            return;
+        }
+        if (timer_changed || calendar::take_dirty())
+            && self.ui_plugin != UiPluginId::Terminal
+            && (self.vis[12] == WindowVis::Open || self.ui_plugin == UiPluginId::Ios)
+        {
+            self.redraw_scene_to_backbuffer();
+            self.cursor.save_and_draw(&mut self.fb, mx, my);
+            self.fb.present_all();
+            return;
         }
         let player_ticked = self.player.tick(ticks);
         if self.ui_plugin != UiPluginId::Terminal
@@ -2885,7 +2971,7 @@ impl DesktopState {
 
         // Top Sequoia / iOS 18 lock screen date & large RTC clock
         let mut date_buf = StackBuf::<40>::new();
-        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v29.0.0", dt.year, dt.month, dt.day);
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v30.0.0", dt.year, dt.month, dt.day);
         self.fb.draw_str_centered_shadowed(
             0,
             h / 7,
@@ -3175,6 +3261,7 @@ impl DesktopState {
             9 => self.browser.render(&mut self.fb, &self.wins[9], pal),
             10 => self.chat.render(&mut self.fb, &self.wins[10], pal),
             11 => self.player.render(&mut self.fb, &self.wins[11], pal),
+            12 => self.calendar.draw(&mut self.fb, &self.wins[12], pal),
             _ => {}
         }
     }
@@ -3338,6 +3425,7 @@ impl DesktopState {
             "Google Chrome",
             "WMOS QQ",
             "Media Player",
+            "Calendar",
         ];
         const TITLES_ZH: [&str; WIN_COUNT] = [
             "活动监视器",
@@ -3352,6 +3440,7 @@ impl DesktopState {
             "谷歌浏览器 Chrome",
             "企鹅聊 QQ",
             "影音播放 Media",
+            "日历 Calendar",
         ];
         let zh = i18n::is_zh();
         for i in 0..WIN_COUNT {
@@ -3470,11 +3559,21 @@ impl DesktopState {
                 i18n::tr("Continuity OFF", "多端接力已关")
             }
         );
-        let tel2 = format!(
-            "NIC {} | Disk {}",
-            nic::active_kind().name(),
-            block::active_bus_name()
-        );
+        let tel2 = if let Some(rem) = calendar::next_upcoming_summary() {
+            format!(
+                "{}: {} | USB:{}",
+                i18n::tr("Next", "待办"),
+                rem,
+                if fs::is_usb_mounted() { "ON" } else { "-" }
+            )
+        } else {
+            format!(
+                "NIC {} | Disk {} | USB:{}",
+                nic::active_kind().name(),
+                block::active_bus_name(),
+                if fs::is_usb_mounted() { "ON" } else { "-" }
+            )
+        };
         self.fb
             .draw_str_clipped(cx + pad + 10, ty + 9, full_w.saturating_sub(20), &tel1, color::TERM_GREEN, None);
         self.fb
@@ -4154,6 +4253,9 @@ impl DesktopState {
         if self.vis[10] == WindowVis::Open && self.wins[10].active && self.chat.wants_keyboard() {
             return true;
         }
+        if self.vis[12] == WindowVis::Open && self.wins[12].active {
+            return true;
+        }
         false
     }
 
@@ -4180,6 +4282,8 @@ impl DesktopState {
             let _ = self.browser.insert_text(text);
         } else if self.vis[10] == WindowVis::Open && self.wins[10].active && self.chat.wants_keyboard() {
             let _ = self.chat.insert_text(text);
+        } else if self.vis[12] == WindowVis::Open && self.wins[12].active {
+            let _ = self.calendar.insert_text(text);
         }
     }
 
@@ -5469,6 +5573,15 @@ fn compute_initial_windows(
     };
     let r11 = (mx_w, wy + 18, mw, mh);
 
+    let cal_w = 560usize.min(ww.saturating_sub(left_strip + 24));
+    let cal_h = 376usize.min(wh.saturating_sub(24));
+    let r12 = (
+        wx + ww.saturating_sub(cal_w) / 2,
+        wy + wh.saturating_sub(cal_h) / 2,
+        cal_w,
+        cal_h,
+    );
+
     let wins = [
         Window { x: r0.0, y: r0.1, w: r0.2, h: r0.3, title: "Activity Monitor", active: false },
         Window { x: r1.0, y: r1.1, w: r1.2, h: r1.3, title: "Terminal", active: true },
@@ -5482,9 +5595,10 @@ fn compute_initial_windows(
         Window { x: r9.0, y: r9.1, w: r9.2, h: r9.3, title: "Google Chrome", active: false },
         Window { x: r10.0, y: r10.1, w: r10.2, h: r10.3, title: "WMOS QQ", active: false },
         Window { x: r11.0, y: r11.1, w: r11.2, h: r11.3, title: "Media Player", active: false },
+        Window { x: r12.0, y: r12.1, w: r12.2, h: r12.3, title: "Calendar", active: false },
     ];
 
-    (wins, [r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11])
+    (wins, [r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12])
 }
 
 fn draw_clipped_line(
@@ -5530,7 +5644,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v29.0.0 (Apple Unified + Super Device & Global Chinese IME)",
+        "OS      : wmos v30.0.0 (Apple Unified + USB 3.0 U-Disk + Web v2 + Calendar)",
         pal.text_primary,
     );
     y += line_step;

@@ -541,7 +541,7 @@ struct FinderItem {
 
 const FINDER_SIDEBAR_W: usize = 96;
 const FINDER_PREVIEW_H: usize = 46;
-const FINDER_SIDEBAR_ITEMS: [(&str, &str); 10] = [
+const FINDER_SIDEBAR_ITEMS: [(&str, &str); 11] = [
     ("All Root", ""),
     ("Desktop", "home/wmos/Desktop"),
     ("Home", "home/wmos"),
@@ -551,6 +551,7 @@ const FINDER_SIDEBAR_ITEMS: [(&str, &str); 10] = [
     ("Downloads", "home/wmos/Downloads"),
     ("Apps", "Applications"),
     ("Disk", "disk"),
+    ("USB Drive", "usb"),
     ("Trash", ".Trash"),
 ];
 
@@ -706,6 +707,21 @@ impl FilesApp {
         if self.cwd == "disk" {
             for entry in fs::list_disk() {
                 let short = entry.name.strip_prefix("disk/").unwrap_or(&entry.name);
+                let is_img = wallpaper::is_image_path(short);
+                self.entries.push(FinderItem {
+                    name: String::from(short),
+                    full_path: entry.name,
+                    is_disk: true,
+                    is_dir: false,
+                    is_app: false,
+                    is_img,
+                    is_lnk: false,
+                    size: entry.size,
+                });
+            }
+        } else if self.cwd == "usb" {
+            for entry in fs::list_usb() {
+                let short = entry.name.strip_prefix("usb/").unwrap_or(&entry.name);
                 let is_img = wallpaper::is_image_path(short);
                 self.entries.push(FinderItem {
                     name: String::from(short),
@@ -1217,7 +1233,7 @@ impl FilesApp {
         fb.draw_vline(ox + FINDER_SIDEBAR_W, sb_y, sb_h, pal.win_border);
         fb.draw_str(ox + 8, sb_y + 4, i18n::tr("Favorites", "常用位置"), pal.text_muted, None);
         const FINDER_SIDEBAR_ZH: [&str; FINDER_SIDEBAR_ITEMS.len()] = [
-            "根目录", "桌面", "个人主目录", "文稿", "图片壁纸", "影片视频", "下载", "应用程序", "SATA 磁盘", "废纸篓",
+            "根目录", "桌面", "个人主目录", "文稿", "图片壁纸", "影片视频", "下载", "应用程序", "系统磁盘", "USB 优盘", "废纸篓",
         ];
         for (i, &(label, target)) in FINDER_SIDEBAR_ITEMS.iter().enumerate() {
             let iy = sb_y + 18 + i * 20;
@@ -2442,7 +2458,7 @@ impl SettingsApp {
                 ox + 14,
                 oy + ch.saturating_sub(22),
                 110,
-                "WMOS v29.0.0",
+                "WMOS v30.0.0",
                 pal.text_muted,
                 None,
             );
@@ -2653,7 +2669,7 @@ impl SettingsApp {
                 fb.fill_rounded_rect(px, about_y, pw, 64, 8, card_bg);
                 fb.draw_rounded_rect_outline(px, about_y, pw, 64, 8, pal.win_border);
                 let l1 = format!(
-                    "WMOS v29.0.0 Unified OS | {}x{} ({})",
+                    "WMOS v30.0.0 Unified OS | {}x{} ({})",
                     fb.width(),
                     fb.height(),
                     fb.resolution_tier()

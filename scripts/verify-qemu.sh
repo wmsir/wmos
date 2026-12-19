@@ -60,7 +60,11 @@ echo "Using OVMF firmware: ${OVMF_CODE}"
 cp dist/wmos.img dist/wmos-persist-test.img
 dd if=/dev/zero of=dist/nvme-test.img bs=1M count=4 status=none
 dd if=/dev/zero of=dist/virtio-test.img bs=1M count=4 status=none
-dd if=/dev/zero of=dist/usb-test.img bs=1M count=2 status=none
+dd if=/dev/zero of=dist/usb-test.img bs=1M count=36 status=none
+mkfs.vfat -F 32 -n WMOSUSB dist/usb-test.img >/dev/null
+printf 'Hello from Real xHCI USB 3.0 Flash Drive!\n' > /tmp/wmos_usb_hello.txt
+mcopy -i dist/usb-test.img /tmp/wmos_usb_hello.txt ::/USB_HELLO.TXT
+rm -f /tmp/wmos_usb_hello.txt
 
 QEMU_PID=""
 MOCK_PID=""
@@ -123,6 +127,21 @@ import ssl
 import struct
 import threading
 import time
+import zlib
+
+def make_sample_png() -> bytes:
+    w, h = 16, 16
+    raw = bytearray()
+    for y in range(h):
+        raw.append(0)
+        for x in range(w):
+            raw.extend((32 + x * 12, 96 + y * 9, 232))
+    def chunk(tag: bytes, payload: bytes) -> bytes:
+        return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw))) + chunk(b"IEND", b"")
+
+SAMPLE_PNG = make_sample_png()
 
 log_path = "dist/iot-mock.log"
 log_lock = threading.Lock()
@@ -151,13 +170,29 @@ def run_http_server() -> None:
                     if not chunk:
                         break
                     data += chunk
+                hdr_end = data.find(b"\r\n\r\n")
+                if hdr_end >= 0:
+                    clen = 0
+                    for hl in data[:hdr_end].split(b"\r\n")[1:]:
+                        if hl.lower().startswith(b"content-length:"):
+                            try:
+                                clen = int(hl.split(b":", 1)[1].strip())
+                            except ValueError:
+                                clen = 0
+                    while len(data) < hdr_end + 4 + min(clen, 4096):
+                        chunk = conn.recv(1024)
+                        if not chunk:
+                            break
+                        data += chunk
             except OSError:
                 pass
-            first_line = data.split(b"\r\n", 1)[0].decode("utf-8", errors="replace").strip()
+            hdr_part = data.split(b"\r\n\r\n", 1)[0]
+            body_part = data.split(b"\r\n\r\n", 1)[1] if b"\r\n\r\n" in data else b""
+            first_line = hdr_part.split(b"\r\n", 1)[0].decode("utf-8", errors="replace").strip()
             if first_line:
                 log_event(f"HTTP {first_line}")
             host_hdr = ""
-            for hline in data.split(b"\r\n")[1:]:
+            for hline in hdr_part.split(b"\r\n")[1:]:
                 if hline.lower().startswith(b"host:"):
                     host_hdr = hline.split(b":", 1)[1].decode("utf-8", errors="replace").strip()
                     break
@@ -209,12 +244,57 @@ def run_http_server() -> None:
             elif req_path == "/fleet/signage.txt":
                 body = (
                     b"WMOS Smart Kiosk Display\n"
-                    b"Welcome to WMOS v29.0.0 Apple Unified, Super Device & Global Chinese IME Signage!\n"
+                    b"Welcome to WMOS v30.0.0 Apple Unified, USB 3.0 U-Disk, Chrome Web v2 & Calendar Signage!\n"
                     b"macOS Sequoia / iPadOS 18 Stage Manager / iOS 18 Dynamic Island + Zero-Trust online.\n"
                 )
                 hdr = (
                     f"HTTP/1.0 200 OK\r\n"
                     f"Content-Type: text/plain\r\n"
+                    f"Content-Length: {len(body)}\r\n\r\n"
+                ).encode("ascii")
+                resp = hdr + body
+            elif req_path == "/logo.png":
+                body = SAMPLE_PNG
+                hdr = (
+                    f"HTTP/1.0 200 OK\r\n"
+                    f"Content-Type: image/png\r\n"
+                    f"Content-Length: {len(body)}\r\n\r\n"
+                ).encode("ascii")
+                resp = hdr + body
+            elif req_path == "/sample.txt":
+                body = b"WMOS v30.0.0 Chrome Download Verified OK!\n"
+                hdr = (
+                    f"HTTP/1.0 200 OK\r\n"
+                    f"Content-Type: text/plain\r\n"
+                    f"Content-Length: {len(body)}\r\n\r\n"
+                ).encode("ascii")
+                resp = hdr + body
+            elif req_path == "/app.html":
+                body = (
+                    b"<!doctype html><html><head><title>WMOS v30 Web v2 App</title></head><body>"
+                    b"<h1>WMOS v30.0.0 Interactive Web Engine</h1>"
+                    b'<div style="background:#1e3a5f;color:#ffffff">Styled CSS Card Rendering OK</div>'
+                    b'<img src="/logo.png">'
+                    b'<form action="/submit" method="post">'
+                    b'<input id="msg" name="msg" placeholder="Enter message">'
+                    b'<button type="button" onclick="document.write(\'DOM_CLICK:\' + document.getElementById(\'msg\').value)">RunJS</button>'
+                    b'<input type="submit" value="SubmitForm">'
+                    b"</form>"
+                    b"</body></html>"
+                )
+                hdr = (
+                    f"HTTP/1.0 200 OK\r\n"
+                    f"Content-Type: text/html; charset=utf-8\r\n"
+                    f"Content-Length: {len(body)}\r\n\r\n"
+                ).encode("ascii")
+                resp = hdr + body
+            elif req_path == "/submit":
+                post_txt = body_part.decode("utf-8", errors="replace").strip()
+                log_event(f"HTTP_POST /submit {post_txt}")
+                body = f"<html><head><title>POST OK</title></head><body><h1>Submitted</h1><p>{post_txt}</p></body></html>".encode("utf-8")
+                hdr = (
+                    f"HTTP/1.0 200 OK\r\n"
+                    f"Content-Type: text/html; charset=utf-8\r\n"
                     f"Content-Length: {len(body)}\r\n\r\n"
                 ).encode("ascii")
                 resp = hdr + body
@@ -616,8 +696,8 @@ def run_https_server() -> None:
                 req_path = parts[1] if len(parts) >= 2 else "/"
                 if req_path == "/secure.html":
                     body = (
-                        b"<!doctype html><html><head><title>WMOS v29.0.0 Apple Unified + Super Device HTTPS</title></head><body>"
-                        b"<h1>WMOS v29.0.0 Apple Unified, Super Device &amp; Zero-Trust HTTPS (TLS 1.3)</h1>"
+                        b"<!doctype html><html><head><title>WMOS v30.0.0 Apple Unified + USB 3.0 HTTPS</title></head><body>"
+                        b"<h1>WMOS v30.0.0 Apple Unified, USB 3.0 U-Disk &amp; Zero-Trust HTTPS (TLS 1.3)</h1>"
                         b"<p>Pure-Rust Ed25519 + WebPKI Root CA Chain, Signed OTA, QQ X25519/ChaCha20 E2EE, xHCI/HDA &amp; SMP.</p>"
                         b"<script>"
                         b"const vals = [2, 3, 4].map(n => n * n);"
@@ -632,7 +712,7 @@ def run_https_server() -> None:
                     )
                     ctype = "text/html; charset=utf-8"
                 else:
-                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"media":"ffmpeg-universal","os":"WMOS v29.0.0"}\n'
+                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"media":"ffmpeg-universal","os":"WMOS v30.0.0"}\n'
                     ctype = "application/json"
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
@@ -1257,6 +1337,22 @@ if os.path.exists(sock_path):
                         break
             time.sleep(0.1)
 
+        # Exercise v30.0.0 Real xHCI USB 3.0 Mass Storage (/usb/ FAT32), ACPI FADT, Apple Calendar/Reminders/Timer & Chrome Web v2!
+        send_and_wait(s, "usb info", "[wmos] usb info ok model=", timeout=10.0)
+        send_and_wait(s, "usb cat USB_HELLO.TXT", "[wmos] fs cat usb/USB_HELLO.TXT ok", timeout=10.0)
+        send_and_wait(s, "write /usb/from_wmos.txt wmos-v30-usb-write-ok", "[wmos] fs usb write usb/from_wmos.txt ok", timeout=15.0)
+        send_and_wait(s, "blktest usb", "[wmos] blktest usb ok", timeout=15.0)
+        send_and_wait(s, "acpi", "[wmos] acpi status pm1a=", timeout=10.0)
+        send_and_wait(s, "remind add TestV30Persist", "[wmos] reminder add ok id=", timeout=10.0)
+        send_and_wait(s, "timer start 300", "[wmos] timer start secs=300", timeout=10.0)
+        send_and_wait(s, "timer stop", "[wmos] timer stop", timeout=10.0)
+
+        send_and_wait(s, "chrome load http://10.0.2.2:18080/app.html", "[wmos] chrome img ok src=http://10.0.2.2:18080/logo.png", timeout=15.0)
+        send_and_wait(s, "chrome input msg HelloV30", "[wmos] cmd: chrome input msg HelloV30", timeout=10.0)
+        send_and_wait(s, "chrome click", "[wmos] chrome dom click ok", timeout=15.0)
+        send_and_wait(s, "chrome submit", "[wmos] chrome form post ok url=http://10.0.2.2:18080/submit status=200", timeout=15.0)
+        send_and_wait(s, "chrome download http://10.0.2.2:18080/sample.txt", "[wmos] chrome download ok file=sample.txt", timeout=15.0)
+
         # Open WMOS QQ on #world directly (Media Player stays unfocused for keyboard until clicked) and type a live WAN message!
         send_command(s, "qq open #world")
         qq_open_deadline = time.monotonic() + 10.0
@@ -1432,6 +1528,7 @@ assert_log() {
         "[wmos] heap ok"
         "[wmos] heap self-test ok"
         "[wmos] acpi madt ok"
+        "[wmos] acpi fadt ok pm1a="
         "[wmos] apic ok"
         "[wmos] sha256 self-test ok"
         "[wmos] crypto tls13 selftest ok"
@@ -1454,6 +1551,7 @@ assert_log() {
         "[wmos] httpd standby (personal mode)"
         "[wmos] qq ok uin="
         "[wmos] superdev ok id="
+        "[wmos] calendar ok reminders="
         "[wmos] device form_factor="
         "[wmos] ui plugin=macos"
         "[wmos] com2 mcu uart ok"
@@ -1703,6 +1801,20 @@ for uefi_marker in \
     "[wmos] superdev handoff send ok to=10.0.2.2 target=app:chrome" \
     "[wmos] superdev hub open=true" \
     "[wmos] superdev hub open=false" \
+    "[wmos] usb msc ok slot=" \
+    "[wmos] usb fat32 ok files=" \
+    "[wmos] usb info ok model=" \
+    "[wmos] fs cat usb/USB_HELLO.TXT ok" \
+    "[wmos] fs usb write usb/from_wmos.txt ok" \
+    "[wmos] blktest usb ok" \
+    "[wmos] acpi status pm1a=" \
+    "[wmos] reminder add ok id=" \
+    "[wmos] timer start secs=300" \
+    "[wmos] timer stop" \
+    "[wmos] chrome img ok src=http://10.0.2.2:18080/logo.png" \
+    "[wmos] chrome dom click ok" \
+    "[wmos] chrome form post ok url=http://10.0.2.2:18080/submit status=200" \
+    "[wmos] chrome download ok file=sample.txt" \
     "[wmos] kiosk ro=on" \
     "[wmos] fs write blocked (ro)" \
     "[wmos] kiosk mode=on"
@@ -1758,7 +1870,11 @@ for iot_marker in \
     "QQ_WAN_E2EE #world E2EE:" \
     "QQ_WAN_MSG #world hi-from-qq-gui" \
     "HTTPS GET /api/status" \
-    "HTTPS GET /secure.html"
+    "HTTPS GET /secure.html" \
+    "HTTP GET /logo.png" \
+    "HTTP GET /app.html" \
+    "HTTP_POST /submit msg=HelloV30" \
+    "HTTP GET /sample.txt"
 do
     if ! grep -qF "${iot_marker}" "dist/iot-mock.log"; then
         echo "ERROR: dist/iot-mock.log missing marker: ${iot_marker}" >&2
@@ -1786,6 +1902,17 @@ fi
 mtype_users="$(mtype -i dist/wmos-persist-test.img@@2M ::/users.cfg)"
 if ! echo "${mtype_users}" | grep -qF "alice:1001:1001:user:"; then
     echo "ERROR: Persisted PBKDF2 users.cfg missing 'alice:1001:1001:user:'" >&2
+    exit 1
+fi
+mtype_rem="$(mtype -i dist/wmos-persist-test.img@@2M ::/reminders.cfg)"
+if ! echo "${mtype_rem}" | grep -qF "TestV30Persist"; then
+    echo "ERROR: Persisted reminders.cfg missing 'TestV30Persist'" >&2
+    exit 1
+fi
+mtype_usb="$(mtype -i dist/usb-test.img ::/from_wmos.txt 2>/dev/null || mtype -i dist/usb-test.img ::/FROM_WMO.TXT)"
+echo "mtype usb ::/from_wmos.txt => ${mtype_usb}"
+if ! echo "${mtype_usb}" | grep -qF "wmos-v30-usb-write-ok"; then
+    echo "ERROR: USB Mass Storage FAT32 write verification failed for ::/from_wmos.txt" >&2
     exit 1
 fi
 
@@ -2358,7 +2485,7 @@ if grep -qF "[wmos] PANIC" dist/qemu-pc-install.log || grep -qF "[wmos] EXCEPTIO
     exit 1
 fi
 for pc_marker in \
-    "[wmos] boot ok (v29.0.0)" \
+    "[wmos] boot ok (v30.0.0)" \
     "[wmos] usb hid ok kind=keyboard" \
     "[wmos] usb hid ok kind=mouse" \
     "[wmos] rtl8139 ok mac=" \
@@ -2473,7 +2600,7 @@ if grep -qF "[wmos] PANIC" dist/qemu-pc-installed-boot.log || grep -qF "[wmos] E
     exit 1
 fi
 for inst_marker in \
-    "[wmos] boot ok (v29.0.0)" \
+    "[wmos] boot ok (v30.0.0)" \
     "[wmos] ahci ok disks=0" \
     "[wmos] nvme ok" \
     "[wmos] disk fat32 ok" \
