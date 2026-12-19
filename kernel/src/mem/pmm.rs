@@ -1,6 +1,6 @@
 use core::arch::asm;
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 
 use limine::memory_map::EntryType;
 use limine::response::MemoryMapResponse;
@@ -34,6 +34,9 @@ struct PmmLock {
 }
 
 unsafe impl Sync for PmmLock {}
+
+const ZERO_REF: AtomicU16 = AtomicU16::new(0);
+static FRAME_REFCNT: [AtomicU16; MAX_FRAMES] = [ZERO_REF; MAX_FRAMES];
 
 static PMM: PmmLock = PmmLock {
     locked: AtomicBool::new(false),
@@ -93,6 +96,26 @@ const fn align_down(addr: u64, align: u64) -> u64 {
     addr & !(align - 1)
 }
 
+#[inline]
+const fn frame_index(phys: u64) -> Option<usize> {
+    if (phys & (PAGE_SIZE - 1)) != 0 || phys >= MAX_PHYS || phys < MIN_USABLE_PHYS {
+        return None;
+    }
+    Some((phys / PAGE_SIZE) as usize)
+}
+
+fn release_frame_locked(inner: &mut PmmInner, frame: usize) {
+    let word_idx = frame / 64;
+    let bit = frame % 64;
+    if (inner.bitmap[word_idx] & (1u64 << bit)) != 0 {
+        inner.bitmap[word_idx] &= !(1u64 << bit);
+        inner.free_frames += 1;
+        if word_idx < inner.next_hint {
+            inner.next_hint = word_idx;
+        }
+    }
+}
+
 /// Initializes the 4 KiB physical page frame bitmap from Limine's memory map.
 pub fn init(memmap: &MemoryMapResponse) {
     let mut guard = IrqGuard::acquire(&PMM);
@@ -131,6 +154,7 @@ pub fn init(memmap: &MemoryMapResponse) {
                     let bit = frame % 64;
                     if (inner.bitmap[word] & (1u64 << bit)) != 0 {
                         inner.bitmap[word] &= !(1u64 << bit);
+                        FRAME_REFCNT[frame].store(0, Ordering::Relaxed);
                         inner.free_frames += 1;
                     }
                     addr += PAGE_SIZE;
@@ -161,6 +185,7 @@ pub fn alloc_frame() -> Option<u64> {
             inner.free_frames -= 1;
             inner.next_hint = word_idx;
             let frame = word_idx * 64 + free_bit;
+            FRAME_REFCNT[frame].store(1, Ordering::Release);
             return Some((frame as u64) * PAGE_SIZE);
         }
     }
@@ -192,6 +217,7 @@ pub fn alloc_contiguous_frames(count: usize) -> Option<u64> {
             if run_len == count {
                 for f in run_start..run_start + count {
                     inner.bitmap[f / 64] |= 1u64 << (f % 64);
+                    FRAME_REFCNT[f].store(1, Ordering::Release);
                 }
                 inner.free_frames -= count;
                 return Some((run_start as u64) * PAGE_SIZE);
@@ -203,26 +229,67 @@ pub fn alloc_contiguous_frames(count: usize) -> Option<u64> {
     None
 }
 
-/// Frees a previously allocated 4 KiB physical page frame.
-pub fn free_frame(phys: u64) {
-    if (phys & (PAGE_SIZE - 1)) != 0 || phys >= MAX_PHYS || phys < MIN_USABLE_PHYS {
-        return;
-    }
+/// Returns the current atomic reference count for the 4 KiB physical frame at `phys`.
+pub fn ref_count(phys: u64) -> u16 {
+    let Some(frame) = frame_index(phys) else {
+        return 0;
+    };
+    FRAME_REFCNT[frame].load(Ordering::Acquire)
+}
 
-    let frame = (phys / PAGE_SIZE) as usize;
-    let word_idx = frame / 64;
-    let bit = frame % 64;
-
-    let mut guard = IrqGuard::acquire(&PMM);
-    let inner = guard.inner_mut();
-
-    if (inner.bitmap[word_idx] & (1u64 << bit)) != 0 {
-        inner.bitmap[word_idx] &= !(1u64 << bit);
-        inner.free_frames += 1;
-        if word_idx < inner.next_hint {
-            inner.next_hint = word_idx;
+/// Atomically increments the reference count of an allocated 4 KiB physical frame.
+/// Returns the updated reference count, or `0` if `phys` is invalid or unallocated.
+pub fn inc_ref(phys: u64) -> u16 {
+    let Some(frame) = frame_index(phys) else {
+        return 0;
+    };
+    let slot = &FRAME_REFCNT[frame];
+    let mut cur = slot.load(Ordering::Acquire);
+    loop {
+        if cur == 0 {
+            return 0;
+        }
+        if cur == u16::MAX {
+            return u16::MAX;
+        }
+        let next = cur + 1;
+        match slot.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return next,
+            Err(actual) => cur = actual,
         }
     }
+}
+
+/// Atomically decrements the reference count of an allocated 4 KiB physical frame,
+/// returning the updated count and releasing the frame to the free bitmap when it reaches `0`.
+pub fn dec_ref(phys: u64) -> u16 {
+    let Some(frame) = frame_index(phys) else {
+        return 0;
+    };
+    let slot = &FRAME_REFCNT[frame];
+    let mut cur = slot.load(Ordering::Acquire);
+    loop {
+        if cur == 0 {
+            return 0;
+        }
+        let next = cur - 1;
+        match slot.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => {
+                if next == 0 {
+                    let mut guard = IrqGuard::acquire(&PMM);
+                    let inner = guard.inner_mut();
+                    release_frame_locked(inner, frame);
+                }
+                return next;
+            }
+            Err(actual) => cur = actual,
+        }
+    }
+}
+
+/// Decrements a 4 KiB physical page frame's reference count and frees it when the count reaches `0`.
+pub fn free_frame(phys: u64) {
+    let _ = dec_ref(phys);
 }
 
 /// Returns current physical frame statistics.

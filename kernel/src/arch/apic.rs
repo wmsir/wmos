@@ -25,6 +25,7 @@ const REG_TIMER_DIV: u64 = 0x3E0;
 
 pub const VEC_APIC_TIMER: u8 = 64; // 0x40
 pub const VEC_SMP_IPI: u8 = 65; // 0x41
+pub const VEC_RESCHEDULE_IPI: u8 = 0xF1; // 241
 pub const VEC_APIC_SPURIOUS: u8 = 255; // 0xFF
 
 static LAPIC_READY: AtomicBool = AtomicBool::new(false);
@@ -224,4 +225,11 @@ pub fn send_ipi(dest_lapic_id: u32, vector: u8) {
             core::hint::spin_loop();
         }
     }
+}
+
+/// Sends a reschedule Inter-Processor Interrupt (`VEC_RESCHEDULE_IPI = 0xF1`) to `dest_lapic_id`.
+#[allow(dead_code)]
+#[inline]
+pub fn send_reschedule_ipi(dest_lapic_id: u32) {
+    send_ipi(dest_lapic_id, VEC_RESCHEDULE_IPI);
 }

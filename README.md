@@ -1,6 +1,6 @@
-# WMOS (`v40.0.0`) — Apple Unified Commercial OS (Milestone 1: A/B Limine Boot + Full ext4/JBD2 + Mozilla NSS Root CA/CRL + Crash Minidump + FDE)
+# WMOS (`v41.0.0`) — Apple Unified Commercial OS (Milestone 2: SMP Fine-Grained Locks + CoW `fork()` + Pthread/Futex + POSIX Signals + Swap/OOM)
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（已完成商业化路线 **Milestone 1（`v40.0.0`）** 及 Wave 1–3 全部核心架构升级：**A/B OTA 真实 `limine.conf` 切槽与失败自动回滚、全功能 Linux `ext4`（多级目录/多 Extent 大文件/删除/重命名/JBD2 事务，`e2fsck -fn` 零错误）、内置权威 Mozilla NSS Root CA 库 + CRL 吊销、Kernel Panic `WMOSDUMP1` 崩溃转储 + 16 KiB 黑匣子串口缓冲、扇区级 ChaCha20-Poly1305 透明块加密 FDE、`VirtIO-GPU` 硬件 Blit/光标、Wi-Fi 固件/802.11 MAC、TCP RFC 5681 拥塞控制、TrueType 矢量字体、GUI SDK、Ed25519 `.wapp`、内核 TCC 强拦截、硬抢占 Ring-3 与 ELF64 `.so` 动态链接**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、真 `.ttf` 矢量字体 + `3,785` 字中文字库与 `185` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（已完成商业化路线 **Milestone 1–2（`v40.0.0`–`v41.0.0`）** 及 Wave 1–3 全部核心架构升级：**SMP Per-CPU 调度 + IPI `0xF1` 工作窃取 + `TicketSpinLock`/`RwSpinLock` 死锁检测、物理页引用计数 + 真实 CoW `fork()`/`wait4()`、内核 Futex 等待队列 + `<pthread.h>` 多线程、POSIX `rt_sigaction`/`kill`/`rt_sigreturn` 信号投递与 PTY 伪终端、磁盘 Swap + LRU 回收 + OOM 评分器、A/B OTA 真实 `limine.conf` 切槽自动回滚、全功能 Linux `ext4`/JBD2、权威 Mozilla NSS Root CA/CRL、Crash Minidump 与扇区级 FDE**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、真 `.ttf` 矢量字体 + `3,785` 字中文字库与 `191` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -22,9 +22,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v40.0.0`）
+## 核心特性（`v41.0.0`）
 
-- **商业化路线 Milestone 1：生产级启动链、存储可靠性、权威 WebPKI、崩溃转储与透明块加密（`v40.0.0` 新增）**：
+- **商业化路线 Milestone 2：真多核 SMP 细粒度锁、CoW `fork()`、Pthread/Futex、POSIX 信号/PTY 与磁盘 Swap/OOM（`v41.0.0` 新增）**：
+  - **SMP 细粒度锁与 IPI `0xF1` 工作窃取调度（`arch/sync.rs`、`arch/smp.rs`、`arch/apic.rs`、`lockstats`/`stresstest`）**：新增 FIFO `TicketSpinLock<T>`、`RwSpinLock<T>`、每核 IRQ 嵌套安全锁层级死锁检测器与 `PerCpuData` / 向量 `0xF1` 重调度 IPI 跨核工作窃取压测。
+  - **物理页引用计数与真 Copy-on-Write `fork()`（`mem/pmm.rs`、`mem/vmm.rs`、`arch/syscall.rs`、`user/fork_test.c`、`forktest`）**：PMM 接入 `.bss` 每帧 `AtomicU16` 引用计数，`UserAddressSpace::clone_cow()` 共享用户页并置 `PTE_COW`（bit 9），子进程写入触发硬件 `#PF` 实时拷贝页且父进程内存隔离零污染。
+  - **内核 Futex 等待队列 + Freestanding `<pthread.h>` + POSIX 信号与 PTY（`user/futex.rs`、`user/signal.rs`、`user/sdk/include/pthread.h`、`threadtest`/`sigtest`）**：`SYS_FUTEX (202)` 接入 `(cr3, uaddr)` 64 桶等待表，`SYS_CLONE (56)` 支持 `CLONE_SETTLS`（`IA32_FS_BASE`），实现完整 `rt_sigaction`/`rt_sigprocmask`/`kill`/`rt_sigreturn` 用户栈帧投递与 `PtyPair` 双向伪终端环形缓冲。
+  - **磁盘 Swap 交换引擎 + LRU 回收 + OOM 评分器（`mem/swap.rs`、`swap [status|test]`）**：支持 `/disk/swapfile.bin`（64 × 4 KiB = 256 KiB，RAMFS 自动兜底）、每页 8B SHA-256 完整性校验、LRU 淘汰候选与防杀关键系统进程的平滑 OOM 评分器。
+- **商业化路线 Milestone 1：生产级启动链、存储可靠性、权威 WebPKI、崩溃转储与透明块加密（`v40.0.0`）**：
   - **A/B OTA 真实引导切槽与自动回滚（`ota/ab.rs`、`sysota switch|simfail`）**：切换/确认/回滚时通过受控内核白名单原子重写 `/disk/boot/limine/limine.conf`（`default_entry: 1|2`），启动计数耗尽自动回滚至健康槽位。
   - **生产级全功能 Linux `ext4` + JBD2 事务写入（`fs/ext4.rs`、`ext4 mkdir|ls|bigtest|mv|rm|tx`）**：支持多级嵌套目录、至 512 KiB 4-Extent 大文件、真实 `unlink`/`rename` 与 JBD2 Descriptor/Commit 块提交，全程通过宿主机 `e2fsck -fn` 零错误检验。
   - **内置全量 Mozilla NSS 权威 Root CA + CRL 吊销校验（`crypto/ca.rs`、`ca list|load-pem|crl`）**：开机自动加载百余张公网根证书，支持 PEM 导入与持久化 CRL 吊销/有效期强制拦截。

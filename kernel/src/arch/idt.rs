@@ -165,6 +165,7 @@ isr_stub_unknown:
 
 ISR_NOERR 64
 ISR_NOERR 65
+ISR_NOERR 241
 ISR_NOERR 255
 
 isr_common:
@@ -263,11 +264,12 @@ isr_stub_table:
     .quad isr_stub_64
     .quad isr_stub_65
     .quad isr_stub_255
+    .quad isr_stub_241
 "#
 );
 
 extern "C" {
-    static isr_stub_table: [u64; 52];
+    static isr_stub_table: [u64; 53];
 }
 
 /// Dispatches hardware interrupts and CPU exceptions from [`isr_common`].
@@ -300,6 +302,10 @@ pub extern "C" fn isr_dispatch(frame: &mut InterruptFrame) {
         }
         65 => {
             crate::arch::smp::on_ipi_irq();
+            crate::arch::apic::eoi();
+        }
+        241 => {
+            crate::arch::smp::on_reschedule_ipi();
             crate::arch::apic::eoi();
         }
         255 => {
@@ -365,6 +371,7 @@ pub fn init() {
         table[64] = IdtEntry::new(stubs[49], 0);
         table[65] = IdtEntry::new(stubs[50], 0);
         table[255] = IdtEntry::new(stubs[51], 0);
+        table[crate::arch::apic::VEC_RESCHEDULE_IPI as usize] = IdtEntry::new(stubs[52], 0);
 
         load_idtr();
     }

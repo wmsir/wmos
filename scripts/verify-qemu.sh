@@ -282,7 +282,7 @@ def run_http_server() -> None:
             elif req_path == "/fleet/signage.txt":
                 body = (
                     b"WMOS Smart Kiosk Display\n"
-                    b"Welcome to WMOS v40.0.0 Apple Unified Commercial OS (GB2312 IME + Browser v3 + 4-ch Audio Mixer)!\n"
+                    b"Welcome to WMOS v41.0.0 Apple Unified Commercial OS (GB2312 IME + Browser v3 + 4-ch Audio Mixer)!\n"
                     b"macOS Sequoia / iPadOS 18 Stage Manager / iOS 18 Dynamic Island + Zero-Trust online.\n"
                 )
                 hdr = (
@@ -300,7 +300,7 @@ def run_http_server() -> None:
                 ).encode("ascii")
                 resp = hdr + body
             elif req_path == "/sample.txt":
-                body = b"WMOS v40.0.0 Chrome Download Verified OK!\n"
+                body = b"WMOS v41.0.0 Chrome Download Verified OK!\n"
                 hdr = (
                     f"HTTP/1.0 200 OK\r\n"
                     f"Content-Type: text/plain\r\n"
@@ -348,7 +348,7 @@ def run_http_server() -> None:
                 ).encode("ascii")
                 resp = hdr + body
             elif req_path == "/api/hello":
-                body = b'{"os":"WMOS v40.0.0","engine":"QuickJS-fetch"}'
+                body = b'{"os":"WMOS v41.0.0","engine":"QuickJS-fetch"}'
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
                     f"Content-Type: application/json\r\n"
@@ -421,7 +421,7 @@ def run_http_server() -> None:
             elif req_path == "/app.html":
                 body = (
                     b"<!doctype html><html><head><title>WMOS v40 Web v3 App</title></head><body>"
-                    b"<h1>WMOS v40.0.0 Interactive Web Engine</h1>"
+                    b"<h1>WMOS v41.0.0 Interactive Web Engine</h1>"
                     b'<div style="background:#1e3a5f;color:#ffffff">Styled CSS Card Rendering OK</div>'
                     b'<img src="/logo.png">'
                     b'<form action="/submit" method="post">'
@@ -845,8 +845,8 @@ def run_https_server() -> None:
                 req_path = parts[1] if len(parts) >= 2 else "/"
                 if req_path == "/secure.html":
                     body = (
-                        b"<!doctype html><html><head><title>WMOS v40.0.0 Apple Unified Commercial HTTPS</title></head><body>"
-                        b"<h1>WMOS v40.0.0 Apple Unified Commercial &amp; Zero-Trust HTTPS (TLS 1.3)</h1>"
+                        b"<!doctype html><html><head><title>WMOS v41.0.0 Apple Unified Commercial HTTPS</title></head><body>"
+                        b"<h1>WMOS v41.0.0 Apple Unified Commercial &amp; Zero-Trust HTTPS (TLS 1.3)</h1>"
                         b"<p>Pure-Rust Ed25519 + WebPKI Root CA Chain, Signed OTA, QQ X25519/ChaCha20 E2EE, xHCI/HDA &amp; SMP.</p>"
                         b"<script>"
                         b"const vals = [2, 3, 4].map(n => n * n);"
@@ -861,7 +861,7 @@ def run_https_server() -> None:
                     )
                     ctype = "text/html; charset=utf-8"
                 else:
-                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"rsa":true,"p256":true,"media":"ffmpeg-universal","os":"WMOS v40.0.0"}\n'
+                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"rsa":true,"p256":true,"media":"ffmpeg-universal","os":"WMOS v41.0.0"}\n'
                     ctype = "application/json"
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
@@ -901,7 +901,7 @@ def run_https_alt_server(port: int, cert_path: str, key_path: str, tag: str, alg
                 first_line = data.split(b"\r\n", 1)[0].decode("utf-8", errors="replace").strip()
                 if first_line:
                     log_event(f"{tag} {first_line}")
-                body = f'{{"status":"ok","tls":"1.3","alg":"{alg}","os":"WMOS v40.0.0"}}\n'.encode("ascii")
+                body = f'{{"status":"ok","tls":"1.3","alg":"{alg}","os":"WMOS v41.0.0"}}\n'.encode("ascii")
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
                     f"Content-Type: application/json\r\n"
@@ -1668,6 +1668,15 @@ if os.path.exists(sock_path):
         send_and_wait(s, "fde unlock SuperVault40", "[wmos] fde unlock ok sectors=64", timeout=15.0)
         send_and_wait(s, "fde read 1", "[wmos] fde read ok sector=1 bytes=22", timeout=10.0)
 
+        # v41.0.0 Milestone 2 (Commercial Concurrency & Core POSIX): SMP Fine-Grained Locks + IPI 0xF1 Work-Stealing, CoW fork(), Pthread+Futex, POSIX Signals+PTY, & Disk Swap/LRU/OOM!
+        send_and_wait(s, "lockstats", "[wmos] lockstats acq=", timeout=10.0)
+        send_and_wait(s, "stresstest 256", "[wmos] smp stresstest ok cpus=", timeout=20.0)
+        send_and_wait(s, "forktest", "[wmos] forktest ok exit=0 cow_faults=", timeout=15.0)
+        send_and_wait(s, "threadtest", "[wmos] threadtest ok exit=0", timeout=15.0)
+        send_and_wait(s, "sigtest", "[wmos] sigtest ok exit=0 pty=ok", timeout=15.0)
+        send_and_wait(s, "swap status", "[wmos] swap status slots=", timeout=10.0)
+        send_and_wait(s, "swap test", "[wmos] swap selftest ok slots=4 verified=true oom_victim=102", timeout=20.0)
+
         # Open WMOS QQ on #world directly (Media Player stays unfocused for keyboard until clicked) and type a live WAN message!
         send_command(s, "qq open #world")
         qq_open_deadline = time.monotonic() + 10.0
@@ -2251,6 +2260,19 @@ for uefi_marker in \
     "[wmos] fde locked" \
     "[wmos] fde unlock ok sectors=64" \
     "[wmos] fde read ok sector=1 bytes=22" \
+    "[wmos] sync+futex+signal+pty selftest ok" \
+    "[wmos] lockstats acq=" \
+    "[wmos] smp stresstest ok cpus=" \
+    "completed=256" \
+    "viol=0" \
+    "[wmos] user: FORK_COW_PASS parent=11223344 child_status=42" \
+    "[wmos] forktest ok exit=0 cow_faults=" \
+    "[wmos] user: THREAD_TEST_PASS threads=2 counter=1000 futex=ok" \
+    "[wmos] threadtest ok exit=0" \
+    "[wmos] user: SIG_TEST_PASS caught=1 sig=10" \
+    "[wmos] sigtest ok exit=0 pty=ok" \
+    "[wmos] swap status slots=" \
+    "[wmos] swap selftest ok slots=4 verified=true oom_victim=102" \
     "[wmos] kiosk ro=on" \
     "[wmos] fs write blocked (ro)" \
     "[wmos] kiosk mode=on"
@@ -2368,7 +2390,7 @@ if ! echo "${mtype_usb}" | grep -qF "wmos-v40-usb-write-ok"; then
 fi
 mtype_bak="$(mtype -i dist/usb-test.img ::/wmos-backup.cfg 2>/dev/null || mtype -i dist/usb-test.img ::/WMOS-BAC.CFG)"
 echo "mtype usb ::/wmos-backup.cfg => ${mtype_bak}"
-if ! echo "${mtype_bak}" | grep -qF "VERSION=40.0.0" || ! echo "${mtype_bak}" | grep -qF "TestV40Persist"; then
+if ! echo "${mtype_bak}" | grep -qF "VERSION=41.0.0" || ! echo "${mtype_bak}" | grep -qF "TestV40Persist"; then
     echo "ERROR: USB Backup verification failed for ::/wmos-backup.cfg" >&2
     exit 1
 fi
@@ -2654,6 +2676,7 @@ if os.path.exists(sock_path):
             "gpu blit",
             "gpu cursor 420 280",
             "smp bench",
+            "stresstest 256",
         ):
             for ch in cmd:
                 send_mon(s, b"sendkey " + map_key(ch))
@@ -2671,6 +2694,7 @@ if os.path.exists(sock_path):
                         and "[wmos] ping 10.0.2.2 ok" in content
                         and "[wmos] fs cat disk/boot/limine/limine.conf ok" in content
                         and "[wmos] smp bench ok cpus=2 workers=2" in content
+                        and "[wmos] smp stresstest ok cpus=" in content
                     ):
                         break
             time.sleep(0.15)
@@ -2843,7 +2867,10 @@ for virtio_marker in \
     "[wmos] dhcp ok ip=10.0.2.15" \
     "[wmos] ping 10.0.2.2 ok" \
     "[wmos] fs cat disk/boot/limine/limine.conf ok" \
-    "[wmos] smp bench ok cpus=2 workers=2"
+    "[wmos] smp bench ok cpus=2 workers=2" \
+    "[wmos] smp stresstest ok cpus=" \
+    "completed=256" \
+    "viol=0"
 do
     if ! grep -qF "${virtio_marker}" "dist/qemu-virtio.log"; then
         echo "ERROR: Cloud/KVM VirtIO-only log missing marker: ${virtio_marker}" >&2
@@ -3016,7 +3043,7 @@ if grep -qF "[wmos] PANIC" dist/qemu-pc-install.log || grep -qF "[wmos] EXCEPTIO
     exit 1
 fi
 for pc_marker in \
-    "[wmos] boot ok (v40.0.0)" \
+    "[wmos] boot ok (v41.0.0)" \
     "[wmos] usb hid ok kind=keyboard" \
     "[wmos] usb hid ok kind=mouse" \
     "[wmos] rtl8139 ok mac=" \
@@ -3131,7 +3158,7 @@ if grep -qF "[wmos] PANIC" dist/qemu-pc-installed-boot.log || grep -qF "[wmos] E
     exit 1
 fi
 for inst_marker in \
-    "[wmos] boot ok (v40.0.0)" \
+    "[wmos] boot ok (v41.0.0)" \
     "[wmos] ahci ok disks=0" \
     "[wmos] nvme ok" \
     "[wmos] disk fat32 ok" \
@@ -3195,13 +3222,13 @@ if grep -qF "[wmos-arm64] KERNEL PANIC" dist/qemu-aarch64.log; then
     exit 1
 fi
 for arm_marker in \
-    "[wmos-arm64] boot ok (v40.0.0)" \
+    "[wmos-arm64] boot ok (v41.0.0)" \
     "[wmos-arm64] el=1" \
     "[wmos-arm64] timer freq=" \
     "[wmos-arm64] virtio-mmio ok slots=" \
     "[wmos-arm64] sha256 self-test ok" \
     "[wmos-arm64] ready" \
-    "WMOS aarch64 v40.0.0" \
+    "WMOS aarch64 v41.0.0" \
     "[wmos-arm64] psci system_off ok"
 do
     if ! grep -qF "${arm_marker}" "dist/qemu-aarch64.log"; then

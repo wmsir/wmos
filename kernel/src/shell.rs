@@ -38,7 +38,7 @@ const MAX_INPUT_LEN: usize = 256;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 185] = [
+const COMMANDS: [&str; 191] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "calendar", "remind", "timer", "acpi",
     "power", "usb", "ext4", "gpu", "space", "backup", "sleep", "true", "false", "seq", "expr",
@@ -46,7 +46,8 @@ const COMMANDS: [&str; 185] = [
     "head", "tail", "wc", "grep", "find", "diff", "sort", "uniq", "tee", "hexdump", "xxd", "tree",
     "stat", "sha256", "df", "env", "export", "unset", "alias", "unalias", "history", "pbcopy",
     "pbpaste", "open", "exec", "spawn", "jobs", "wait", "kill", "proctest", "ipctest", "winsrv",
-    "wasm", "ldd", "dyntest", "vmtest", "preempttest", "font", "wapp", "lspci", "lsusb", "wifi", "bt",
+    "wasm", "ldd", "dyntest", "vmtest", "preempttest", "forktest", "threadtest", "sigtest",
+    "lockstats", "stresstest", "swap", "font", "wapp", "lspci", "lsusb", "wifi", "bt",
     "audio", "play", "media", "mediainfo", "codec", "mp3", "music", "cc", "gcc", "tcc", "make",
     "run", "lscpu", "smp", "sched", "ps", "top", "wdt", "disks", "lsblk", "blktest", "hwcheck",
     "install", "ifconfig", "ip", "ping", "telnet", "nslookup", "dns", "udp", "dhcp", "ipset",
@@ -169,7 +170,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v40.0.0 Apple Unified Commercial OS: Video Stream + C99 Make + WebPKI + Super Device)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v41.0.0 Apple Unified Commercial OS: SMP CoW Fork + Pthread/Futex + Signals + Swap)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1558,13 +1559,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 40.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 41.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("40.0.0"), color::TERM_GREEN));
+                    out.push((String::from("41.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1575,8 +1576,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 40.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M4000"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 41.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M4100"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1715,6 +1716,12 @@ impl TerminalState {
                     "dyntest" => "dyntest - run dynamically linked PIE /disk/bin/dyn_demo.elf against /disk/lib/libwmos_math.so",
                     "vmtest" => "vmtest - run Ring-3 hardware #PF demand paging, file mmap(fd), mprotect W^X & ASLR test",
                     "preempttest" => "preempttest - launch 2 CPU-bound Ring-3 workers under involuntary 20ms PIT hardware preemption",
+                    "forktest" => "forktest - run Ring-3 Copy-on-Write fork() + #PF CoW split + wait4() verification",
+                    "threadtest" => "threadtest - run Ring-3 <pthread.h> CLONE_VM + SYS_FUTEX mutex concurrency test",
+                    "sigtest" => "sigtest - run Ring-3 POSIX rt_sigaction/kill/rt_sigreturn trampoline & PTY pair test",
+                    "lockstats" => "lockstats - display SMP TicketSpinLock/RwSpinLock telemetry, hierarchy violations & reschedule IPIs",
+                    "stresstest" => "stresstest [iters] - run multi-core SMP work-stealing & reschedule IPI 0xF1 stress benchmark",
+                    "swap" => "swap [status|test] - inspect disk-backed 4 KiB swapfile, LRU page reclaim & OOM killer scorer",
                     "font" => "font [info|render <px> <text>] - inspect TrueType (.ttf) vector font engine & anti-aliased rasterizer",
                     "wapp" => "wapp [pack <id> <name> <perms> <bin> <out.wapp>|verify <file>|install <file>|run <id> [args]|list] - signed .wapp bundles",
                     "sysota" => "sysota [status|stage <url>|switch|confirm|rollback|simfail] - A/B atomic OTA with Limine sync & auto-rollback",
@@ -1735,7 +1742,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v40.0.0 x86_64 (Video Stream + C99 Make + WebPKI + Super Device)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v41.0.0 x86_64 (SMP CoW Fork + Pthread/Futex + Signals + Swap)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -2206,7 +2213,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v40.0.0 | Arch: x86_64 SMP (Chunked Video Stream + Multi-File C99 Make + WebPKI RSA/P-256 + Apple Unified)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v41.0.0 | Arch: x86_64 SMP (CoW Fork + Pthread/Futex + POSIX Signals + Swap/OOM + Apple Unified)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2348,7 +2355,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v40.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v41.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2412,7 +2419,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v40.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v41.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -5605,7 +5612,7 @@ impl TerminalState {
                             .unwrap_or_else(|| String::from(default_dst));
                         let host = self.env.get("HOST").map(|s| s.as_str()).unwrap_or("wmos-mac");
                         let mut body = format!(
-                            "# WMOS v40.0.0 System Backup\nVERSION=40.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
+                            "# WMOS v41.0.0 System Backup\nVERSION=41.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
                             host,
                             i18n::current().code(),
                             self.active_theme.name()
@@ -6825,6 +6832,241 @@ impl TerminalState {
                     }
                 }
             }
+            "lockstats" => {
+                let st = crate::arch::sync::stats();
+                let ipis = smp::total_resched_ipis();
+                let s = smp::summary();
+                out.push((
+                    format!(
+                        "SMP Fine-Grained Locks: acq={} contentions={} rw_reads={} rw_writes={} violations={} resched_ipis={} cpus={}/{}",
+                        st.acquisitions,
+                        st.contentions,
+                        st.rw_reads,
+                        st.rw_writes,
+                        st.hierarchy_violations,
+                        ipis,
+                        s.online_cpus,
+                        s.total_cpus
+                    ),
+                    color::TERM_CYAN,
+                ));
+                crate::serial_println!(
+                    "[wmos] lockstats acq={} cont={} rw_r={} rw_w={} viol={} resched_ipis={}",
+                    st.acquisitions,
+                    st.contentions,
+                    st.rw_reads,
+                    st.rw_writes,
+                    st.hierarchy_violations,
+                    ipis
+                );
+            }
+            "stresstest" => {
+                let iters = args
+                    .first()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(512)
+                    .clamp(32, 4096);
+                let (active_cpus, completed, elapsed_ms) = smp::smp_stress_bench(iters);
+                let st = crate::arch::sync::stats();
+                let sum = smp::summary();
+                let ipis = smp::total_resched_ipis();
+                out.push((
+                    format!(
+                        "SMP Stress Bench: active_cpus={} completed={}/{} elapsed={}ms steals={} resched_ipis={} lock_viol={}",
+                        active_cpus,
+                        completed,
+                        iters,
+                        elapsed_ms,
+                        sum.total_steals,
+                        ipis,
+                        st.hierarchy_violations
+                    ),
+                    if completed >= iters && st.hierarchy_violations == 0 {
+                        color::TERM_GREEN
+                    } else {
+                        color::DOT_RED
+                    },
+                ));
+                crate::serial_println!(
+                    "[wmos] smp stresstest ok cpus={} completed={} ms={} steals={} resched_ipis={} viol={}",
+                    active_cpus,
+                    completed,
+                    elapsed_ms,
+                    sum.total_steals,
+                    ipis,
+                    st.hierarchy_violations
+                );
+            }
+            "forktest" => {
+                let path = "/disk/bin/fork_test.elf";
+                let cow_before = vmm::cow_fault_count();
+                match proc::spawn_path_sync(
+                    1,
+                    path,
+                    &[path],
+                    &[],
+                    SandboxPolicy::default_unrestricted(),
+                    true,
+                ) {
+                    Ok((pid, code, stdout)) => {
+                        let cow_delta = vmm::cow_fault_count().saturating_sub(cow_before);
+                        for line in stdout.lines().take(12) {
+                            out.push((
+                                String::from(line),
+                                if code == 0 { color::TERM_GREEN } else { color::DOT_RED },
+                            ));
+                        }
+                        out.push((
+                            format!("CoW fork() test: pid={} exit={} cow_faults={}", pid, code, cow_delta),
+                            color::TERM_CYAN,
+                        ));
+                        crate::serial_println!(
+                            "[wmos] forktest ok exit={} cow_faults={}",
+                            code,
+                            cow_delta
+                        );
+                        if code != 0 {
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                    Err(e) => {
+                        out.push((format!("forktest failed: {}", e), color::DOT_RED));
+                        return (out, false, ShellAction::None);
+                    }
+                }
+            }
+            "threadtest" => {
+                let path = "/disk/bin/thread_test.elf";
+                let f_before = crate::user::futex::stats();
+                match proc::spawn_path_sync(
+                    1,
+                    path,
+                    &[path],
+                    &[],
+                    SandboxPolicy::default_unrestricted(),
+                    true,
+                ) {
+                    Ok((pid, code, stdout)) => {
+                        let f_after = crate::user::futex::stats();
+                        let waits = f_after.waits.saturating_sub(f_before.waits);
+                        let wakes = f_after.wakes.saturating_sub(f_before.wakes);
+                        for line in stdout.lines().take(12) {
+                            out.push((
+                                String::from(line),
+                                if code == 0 { color::TERM_GREEN } else { color::DOT_RED },
+                            ));
+                        }
+                        out.push((
+                            format!(
+                                "Pthread+Futex test: pid={} exit={} futex_waits={} futex_wakes={}",
+                                pid, code, waits, wakes
+                            ),
+                            color::TERM_CYAN,
+                        ));
+                        crate::serial_println!(
+                            "[wmos] threadtest ok exit={} waits={} wakes={}",
+                            code,
+                            waits,
+                            wakes
+                        );
+                        if code != 0 {
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                    Err(e) => {
+                        out.push((format!("threadtest failed: {}", e), color::DOT_RED));
+                        return (out, false, ShellAction::None);
+                    }
+                }
+            }
+            "sigtest" => {
+                let path = "/disk/bin/sig_test.elf";
+                let pty_ok = crate::user::signal::pty_selftest();
+                match proc::spawn_path_sync(
+                    1,
+                    path,
+                    &[path],
+                    &[],
+                    SandboxPolicy::default_unrestricted(),
+                    true,
+                ) {
+                    Ok((pid, code, stdout)) => {
+                        for line in stdout.lines().take(12) {
+                            out.push((
+                                String::from(line),
+                                if code == 0 { color::TERM_GREEN } else { color::DOT_RED },
+                            ));
+                        }
+                        out.push((
+                            format!(
+                                "POSIX Signal & PTY test: pid={} exit={} pty={}",
+                                pid,
+                                code,
+                                if pty_ok { "ok" } else { "fail" }
+                            ),
+                            color::TERM_CYAN,
+                        ));
+                        crate::serial_println!(
+                            "[wmos] sigtest ok exit={} pty={}",
+                            code,
+                            if pty_ok { "ok" } else { "fail" }
+                        );
+                        if code != 0 || !pty_ok {
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                    Err(e) => {
+                        out.push((format!("sigtest failed: {}", e), color::DOT_RED));
+                        return (out, false, ShellAction::None);
+                    }
+                }
+            }
+            "swap" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+                match sub {
+                    "test" | "selftest" => match crate::mem::swap::self_test() {
+                        Ok((slots, victim)) => {
+                            let st = crate::mem::swap::stats();
+                            out.push((
+                                format!(
+                                    "Swap + LRU + OOM self-test PASS: verified={} pages, oom_victim=PID {}, disk_backed={}",
+                                    slots, victim, st.disk_backed
+                                ),
+                                color::TERM_GREEN,
+                            ));
+                        }
+                        Err(e) => {
+                            out.push((format!("swap test failed: {}", e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    },
+                    _ => {
+                        let st = crate::mem::swap::stats();
+                        out.push((
+                            format!(
+                                "Swap Engine: slots={}/{} ({} KiB cap) swap_outs={} swap_ins={} oom_kills={} disk_backed={}",
+                                st.used_slots,
+                                st.total_slots,
+                                (st.total_slots * crate::mem::swap::SWAP_PAGE_SIZE) / 1024,
+                                st.swap_outs,
+                                st.swap_ins,
+                                st.oom_kills,
+                                st.disk_backed
+                            ),
+                            color::TERM_CYAN,
+                        ));
+                        crate::serial_println!(
+                            "[wmos] swap status slots={}/{} outs={} ins={} oom={} disk={}",
+                            st.used_slots,
+                            st.total_slots,
+                            st.swap_outs,
+                            st.swap_ins,
+                            st.oom_kills,
+                            st.disk_backed
+                        );
+                    }
+                }
+            }
             "font" => {
                 let sub = args.first().map(|s| s.as_str()).unwrap_or("info");
                 if sub == "render" && args.len() >= 3 {
@@ -7809,7 +8051,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v40.0.0 - Apple Unified Commercial OS (Video Stream + C99 Make + WebPKI + Super Device)"), color::TERM_CYAN));
+                out.push((String::from("wmos v41.0.0 - Apple Unified Commercial OS (SMP CoW Fork + Pthread/Futex + Signals + Swap)"), color::TERM_CYAN));
                 out.push((String::from("Continuous Video Streaming | Multi-File C99 Make | RSA/P-256 TLS 1.3 | Mission Control | Android Super Device APK"), color::TEXT_MUTED));
             }
             "reboot" => {

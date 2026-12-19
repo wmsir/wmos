@@ -18,6 +18,22 @@
 
 ---
 
+## [v41.0.0] - 2026-12-19
+
+- **变更类型**：`feat` / `arch` / `mem` / `user` / `sdk` / `ci` / `docs`
+- **改动文件**：
+  - SMP 细粒度锁（`TicketSpinLock` / `RwSpinLock` / 锁层级死锁检测）、Per-CPU 数据与 IPI `0xF1` 工作窃取：`kernel/src/arch/sync.rs`（新增）、`kernel/src/arch/{mod,apic,idt,smp}.rs`
+  - 物理页帧引用计数与真 Copy-on-Write `fork()`：`kernel/src/mem/{pmm,vmm}.rs`、`kernel/src/arch/syscall.rs`、`user/fork_test.c`（新增）
+  - 内核 Futex 等待队列、`<pthread.h>`、POSIX `rt_sigaction`/`kill`/`rt_sigreturn` 信号投递与 `PtyPair`：`kernel/src/user/{futex,signal}.rs`（新增）、`kernel/src/user/mod.rs`、`user/sdk/include/pthread.h`（新增）、`user/{thread_test,sig_test}.c`（新增）
+  - 磁盘 Swap 交换引擎、LRU 回收与 OOM 评分器：`kernel/src/mem/swap.rs`（新增）、`kernel/src/mem/mod.rs`
+  - 新增 `lockstats`/`stresstest`/`forktest`/`threadtest`/`sigtest`/`swap` 命令（总计 `191` 条命令，`sw_vers` `41.0.0` / `26M4100`）与全仓库 `v41.0.0` 同步、7 阶段 CI 与文档：`kernel/src/main.rs`、`kernel/src/shell.rs`、`kernel/src/{installer,arch/crash,drivers/virtio_gpu,gfx/*,net/*,ota/ab,pkg/mod}.rs`、`kernel-aarch64/src/main.rs`、`scripts/{build-images,verify-qemu}.sh`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **商业化 Milestone 2（`M2-1` .. `M2-6` 全部落地，4 路 Swarm 并行开发集成）**：交付 SMP Per-CPU 调度 + IPI `0xF1` 工作窃取 + `TicketSpinLock`/`RwSpinLock` 死锁检测器；PMM 物理帧引用计数 + 硬件 `#PF` 真 CoW `SYS_FORK (57)` / `SYS_WAIT4 (61)`；内核 64 桶 `(cr3, uaddr)` Futex 等待表 + `CLONE_SETTLS` + freestanding `<pthread.h>`；POSIX `rt_sigaction`/`rt_sigprocmask`/`kill`/`rt_sigreturn` 用户栈帧投递与 `PtyPair` 双向伪终端；磁盘 `/disk/swapfile.bin`（RAMFS 自动兜底）4 KiB SHA-256 校验 Swap 引擎、LRU 淘汰与 OOM 评分器。
+- **验证结果**：
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；GitHub Actions 7 阶段双架构 CI 与 4 屏独立视觉审计：待推送后补记。
+
+---
+
 ## [v40.0.0] - 2026-12-19
 
 - **变更类型**：`feat` / `fs` / `ota` / `security` / `drivers` / `ci` / `docs`

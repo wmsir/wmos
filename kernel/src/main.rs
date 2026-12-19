@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v40.0.0)");
+    serial_println!("[wmos] boot ok (v41.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -181,6 +181,11 @@ pub extern "C" fn kmain() -> ! {
     serial_println!("[wmos] crypto p256 selftest ok");
     assert!(drivers::wifi::wpa2_selftest(), "Wi-Fi WPA2-PSK self-test failed");
     assert!(user::wasm::self_test(), "WebAssembly 1.0 MVP self-test failed");
+    assert!(arch::sync::self_test(), "SMP TicketSpinLock/RwSpinLock self-test failed");
+    assert!(user::futex::futex_selftest(), "Kernel Futex wait-queue self-test failed");
+    assert!(user::signal::signal_selftest(), "POSIX SignalState self-test failed");
+    assert!(user::signal::pty_selftest(), "POSIX PTY pair self-test failed");
+    serial_println!("[wmos] sync+futex+signal+pty selftest ok");
 
     let rtc_now = arch::rtc::read();
     serial_println!(
@@ -314,6 +319,7 @@ pub extern "C" fn kmain() -> ! {
     let _ = drivers::wifi::mac_handshake_selftest();
     ota::ab::load_from_disk();
     arch::crash::check_previous_crash();
+    let _ = mem::swap::init_swapfile();
     let pwr_st = arch::power::status();
     serial_println!(
         "[wmos] power ok profile={} ac={} bat={}% mhz={} dts={} hwp={}",

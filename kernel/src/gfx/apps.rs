@@ -2458,7 +2458,7 @@ impl SettingsApp {
                 ox + 14,
                 oy + ch.saturating_sub(22),
                 110,
-                "WMOS v40.0.0",
+                "WMOS v41.0.0",
                 pal.text_muted,
                 None,
             );
@@ -2669,7 +2669,7 @@ impl SettingsApp {
                 fb.fill_rounded_rect(px, about_y, pw, 64, 8, card_bg);
                 fb.draw_rounded_rect_outline(px, about_y, pw, 64, 8, pal.win_border);
                 let l1 = format!(
-                    "WMOS v40.0.0 Unified OS | {}x{} ({})",
+                    "WMOS v41.0.0 Unified OS | {}x{} ({})",
                     fb.width(),
                     fb.height(),
                     fb.resolution_tier()

@@ -1,6 +1,5 @@
-use alloc::vec::Vec;
 use core::arch::asm;
-use core::ptr::{read_volatile, write_volatile};
+use core::ptr::{copy_nonoverlapping, read_volatile, write_volatile};
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::arch::cpu;
@@ -11,6 +10,8 @@ pub const WRITABLE: u64 = 1 << 1;
 pub const USER_ACCESSIBLE: u64 = 1 << 2;
 pub const WRITE_THROUGH: u64 = 1 << 3;
 pub const CACHE_DISABLE: u64 = 1 << 4;
+/// OS-available x86_64 PTE bit 9 marking a Copy-on-Write shared user leaf page.
+pub const PTE_COW: u64 = 1 << 9;
 #[allow(dead_code)]
 pub const NO_EXECUTE: u64 = 1 << 63;
 
@@ -19,10 +20,18 @@ const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
 const PAGE_SIZE: u64 = 4096;
 
 static HHDM_OFFSET: AtomicU64 = AtomicU64::new(0);
+static COW_FAULTS: AtomicU64 = AtomicU64::new(0);
 
 /// Initializes the virtual memory manager with Limine's HHDM offset.
 pub fn init(hhdm_offset: u64) {
     HHDM_OFFSET.store(hhdm_offset, Ordering::Release);
+}
+
+/// Returns the total number of Copy-on-Write page faults resolved since boot.
+#[allow(dead_code)]
+#[inline]
+pub fn cow_fault_count() -> u64 {
+    COW_FAULTS.load(Ordering::Acquire)
 }
 
 /// Returns the active Limine Higher-Half Direct Map physical-to-virtual offset.
@@ -90,7 +99,6 @@ unsafe fn next_table_or_alloc(table: &mut [u64; 512], idx: usize) -> Result<u64,
 /// Isolated per-process 4-level page table space sharing the kernel higher half (`256..512`).
 pub struct UserAddressSpace {
     pml4_phys: u64,
-    owned_frames: Vec<u64>,
 }
 
 impl UserAddressSpace {
@@ -110,13 +118,7 @@ impl UserAddressSpace {
             }
         }
 
-        let mut owned_frames = Vec::new();
-        owned_frames.push(pml4_phys);
-
-        Ok(Self {
-            pml4_phys,
-            owned_frames,
-        })
+        Ok(Self { pml4_phys })
     }
 
     /// Returns the physical address of this user address space's PML4 table.
@@ -128,7 +130,6 @@ impl UserAddressSpace {
     unsafe fn next_user_table_or_alloc(
         table_phys: u64,
         idx: usize,
-        owned_frames: &mut Vec<u64>,
     ) -> Result<u64, &'static str> {
         let table = unsafe { table_mut(table_phys) };
         let entry = table[idx];
@@ -143,7 +144,6 @@ impl UserAddressSpace {
         let child = unsafe { table_mut(frame) };
         child.fill(0);
         table[idx] = frame | PRESENT | WRITABLE | USER_ACCESSIBLE;
-        owned_frames.push(frame);
         Ok(frame)
     }
 
@@ -164,10 +164,9 @@ impl UserAddressSpace {
 
         let [i4, i3, i2, i1] = indices(virt);
         unsafe {
-            let pdpt_phys =
-                Self::next_user_table_or_alloc(self.pml4_phys, i4, &mut self.owned_frames)?;
-            let pd_phys = Self::next_user_table_or_alloc(pdpt_phys, i3, &mut self.owned_frames)?;
-            let pt_phys = Self::next_user_table_or_alloc(pd_phys, i2, &mut self.owned_frames)?;
+            let pdpt_phys = Self::next_user_table_or_alloc(self.pml4_phys, i4)?;
+            let pd_phys = Self::next_user_table_or_alloc(pdpt_phys, i3)?;
+            let pt_phys = Self::next_user_table_or_alloc(pd_phys, i2)?;
             let pt = table_mut(pt_phys);
 
             if (pt[i1] & PRESENT) != 0 {
@@ -184,7 +183,6 @@ impl UserAddressSpace {
             pt[i1] = (phys & ADDR_MASK) | leaf_flags;
         }
 
-        self.owned_frames.push(phys);
         cpu::invlpg(virt);
         Ok(())
     }
@@ -210,34 +208,78 @@ impl UserAddressSpace {
         let page_virt = virt & !(PAGE_SIZE - 1);
         let [i4, i3, i2, i1] = indices(page_virt);
 
-        unsafe {
+        let existing = unsafe {
             let pml4 = table_ref(self.pml4_phys);
             let e4 = pml4[i4];
-            if (e4 & PRESENT) != 0 {
+            if (e4 & PRESENT) != 0 && (e4 & HUGE_PAGE) == 0 {
                 let pdpt = table_ref(e4 & ADDR_MASK);
                 let e3 = pdpt[i3];
-                if (e3 & PRESENT) != 0 {
+                if (e3 & PRESENT) != 0 && (e3 & HUGE_PAGE) == 0 {
                     let pd = table_ref(e3 & ADDR_MASK);
                     let e2 = pd[i2];
-                    if (e2 & PRESENT) != 0 {
-                        let pt = table_mut(e2 & ADDR_MASK);
-                        let e1 = pt[i1];
+                    if (e2 & PRESENT) != 0 && (e2 & HUGE_PAGE) == 0 {
+                        let pt_phys = e2 & ADDR_MASK;
+                        let e1 = table_ref(pt_phys)[i1];
                         if (e1 & PRESENT) != 0 {
-                            let mut updated = e1;
-                            if writable {
-                                updated |= WRITABLE;
-                            }
-                            if executable {
-                                updated &= !NO_EXECUTE;
-                            }
-                            if updated != e1 {
-                                pt[i1] = updated;
-                                cpu::invlpg(page_virt);
-                            }
-                            return Ok(e1 & ADDR_MASK);
+                            Some((pt_phys, e1))
+                        } else {
+                            None
                         }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
+        if let Some((pt_phys, e1)) = existing {
+            if writable && ((e1 & PTE_COW) != 0 || pmm::ref_count(e1 & ADDR_MASK) > 1) {
+                if (e1 & PTE_COW) == 0 {
+                    unsafe {
+                        table_mut(pt_phys)[i1] = (e1 & !WRITABLE) | PTE_COW;
                     }
                 }
+                if !self.handle_cow_fault(page_virt) {
+                    if (e1 & PTE_COW) == 0 {
+                        unsafe {
+                            table_mut(pt_phys)[i1] = e1;
+                        }
+                    }
+                    return Err("Out of physical frames resolving CoW page");
+                }
+                unsafe {
+                    let pt = table_mut(pt_phys);
+                    let resolved = pt[i1];
+                    let mut updated = resolved;
+                    if executable {
+                        updated &= !NO_EXECUTE;
+                    }
+                    if updated != resolved {
+                        pt[i1] = updated;
+                        cpu::invlpg(page_virt);
+                    }
+                    return Ok(resolved & ADDR_MASK);
+                }
+            }
+
+            unsafe {
+                let pt = table_mut(pt_phys);
+                let mut updated = e1;
+                if writable {
+                    updated |= WRITABLE;
+                }
+                if executable {
+                    updated &= !NO_EXECUTE;
+                }
+                if updated != e1 {
+                    pt[i1] = updated;
+                    cpu::invlpg(page_virt);
+                }
+                return Ok(e1 & ADDR_MASK);
             }
         }
 
@@ -267,17 +309,17 @@ impl UserAddressSpace {
         unsafe {
             let pml4 = table_ref(self.pml4_phys);
             let e4 = pml4[i4];
-            if (e4 & PRESENT) == 0 {
+            if (e4 & PRESENT) == 0 || (e4 & HUGE_PAGE) != 0 {
                 return false;
             }
             let pdpt = table_ref(e4 & ADDR_MASK);
             let e3 = pdpt[i3];
-            if (e3 & PRESENT) == 0 {
+            if (e3 & PRESENT) == 0 || (e3 & HUGE_PAGE) != 0 {
                 return false;
             }
             let pd = table_ref(e3 & ADDR_MASK);
             let e2 = pd[i2];
-            if (e2 & PRESENT) == 0 {
+            if (e2 & PRESENT) == 0 || (e2 & HUGE_PAGE) != 0 {
                 return false;
             }
             let pt = table_mut(e2 & ADDR_MASK);
@@ -285,9 +327,14 @@ impl UserAddressSpace {
             if (e1 & PRESENT) == 0 {
                 return false;
             }
-            let mut next = e1 & !(WRITABLE | NO_EXECUTE);
+            let phys = e1 & ADDR_MASK;
+            let mut next = e1 & !(WRITABLE | PTE_COW | NO_EXECUTE);
             if writable {
-                next |= WRITABLE;
+                if pmm::ref_count(phys) > 1 {
+                    next |= PTE_COW;
+                } else {
+                    next |= WRITABLE;
+                }
             }
             if !executable && cpu::nx_enabled() {
                 next |= NO_EXECUTE;
@@ -298,7 +345,7 @@ impl UserAddressSpace {
         }
     }
 
-    /// Unmaps a 4 KiB user virtual page (used by `SYS_MUNMAP`; frame reclaimed on address-space drop).
+    /// Unmaps a 4 KiB user virtual page and decrements its physical frame reference count.
     pub fn unmap_user_page(&mut self, virt: u64) -> bool {
         let page_virt = virt & !(PAGE_SIZE - 1);
         if page_virt >= 0x0000_8000_0000_0000 {
@@ -308,25 +355,189 @@ impl UserAddressSpace {
         unsafe {
             let pml4 = table_ref(self.pml4_phys);
             let e4 = pml4[i4];
-            if (e4 & PRESENT) == 0 {
+            if (e4 & PRESENT) == 0 || (e4 & HUGE_PAGE) != 0 {
                 return false;
             }
             let pdpt = table_ref(e4 & ADDR_MASK);
             let e3 = pdpt[i3];
-            if (e3 & PRESENT) == 0 {
+            if (e3 & PRESENT) == 0 || (e3 & HUGE_PAGE) != 0 {
                 return false;
             }
             let pd = table_ref(e3 & ADDR_MASK);
             let e2 = pd[i2];
-            if (e2 & PRESENT) == 0 {
+            if (e2 & PRESENT) == 0 || (e2 & HUGE_PAGE) != 0 {
                 return false;
             }
             let pt = table_mut(e2 & ADDR_MASK);
-            if (pt[i1] & PRESENT) == 0 {
+            let e1 = pt[i1];
+            if (e1 & PRESENT) == 0 {
                 return false;
             }
             pt[i1] = 0;
             cpu::invlpg(page_virt);
+            pmm::dec_ref(e1 & ADDR_MASK);
+            true
+        }
+    }
+
+    /// Clones this user address space using Copy-on-Write semantics for `fork()`.
+    ///
+    /// Copies kernel upper-half PML4 entries (`256..512`), deep-copies user page-table
+    /// levels (PDPT/PD/PT), clears [`WRITABLE`] and sets [`PTE_COW`] on every writable
+    /// user leaf page in both parent and child, increments PMM reference counts on all
+    /// shared leaf frames, and flushes the parent's TLB when active.
+    #[allow(dead_code)]
+    pub fn clone_cow(&mut self) -> Option<UserAddressSpace> {
+        let child = UserAddressSpace::create_user_space().ok()?;
+        let mut ok = true;
+
+        unsafe {
+            let p_pml4 = table_ref(self.pml4_phys);
+            let c_pml4 = table_mut(child.pml4_phys);
+
+            'outer: for i4 in 0..256 {
+                let e4 = p_pml4[i4];
+                if (e4 & PRESENT) == 0 || (e4 & HUGE_PAGE) != 0 {
+                    continue;
+                }
+                let Some(c_pdpt_phys) = pmm::alloc_frame() else {
+                    ok = false;
+                    break 'outer;
+                };
+                table_mut(c_pdpt_phys).fill(0);
+                c_pml4[i4] = c_pdpt_phys | (e4 & !ADDR_MASK);
+
+                let p_pdpt = table_ref(e4 & ADDR_MASK);
+                let c_pdpt = table_mut(c_pdpt_phys);
+
+                for i3 in 0..512 {
+                    let e3 = p_pdpt[i3];
+                    if (e3 & PRESENT) == 0 || (e3 & HUGE_PAGE) != 0 {
+                        continue;
+                    }
+                    let Some(c_pd_phys) = pmm::alloc_frame() else {
+                        ok = false;
+                        break 'outer;
+                    };
+                    table_mut(c_pd_phys).fill(0);
+                    c_pdpt[i3] = c_pd_phys | (e3 & !ADDR_MASK);
+
+                    let p_pd = table_ref(e3 & ADDR_MASK);
+                    let c_pd = table_mut(c_pd_phys);
+
+                    for i2 in 0..512 {
+                        let e2 = p_pd[i2];
+                        if (e2 & PRESENT) == 0 || (e2 & HUGE_PAGE) != 0 {
+                            continue;
+                        }
+                        let Some(c_pt_phys) = pmm::alloc_frame() else {
+                            ok = false;
+                            break 'outer;
+                        };
+                        table_mut(c_pt_phys).fill(0);
+                        c_pd[i2] = c_pt_phys | (e2 & !ADDR_MASK);
+
+                        let p_pt = table_mut(e2 & ADDR_MASK);
+                        let c_pt = table_mut(c_pt_phys);
+
+                        for i1 in 0..512 {
+                            let e1 = p_pt[i1];
+                            if (e1 & PRESENT) == 0 {
+                                continue;
+                            }
+                            let phys = e1 & ADDR_MASK;
+                            if pmm::ref_count(phys) == u16::MAX {
+                                ok = false;
+                                break 'outer;
+                            }
+                            let shared_e1 = if (e1 & WRITABLE) != 0 {
+                                (e1 & !WRITABLE) | PTE_COW
+                            } else {
+                                e1
+                            };
+                            if shared_e1 != e1 {
+                                p_pt[i1] = shared_e1;
+                            }
+                            c_pt[i1] = shared_e1;
+                            pmm::inc_ref(phys);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (cpu::read_cr3() & ADDR_MASK) == self.pml4_phys {
+            unsafe {
+                write_cr3(self.pml4_phys);
+            }
+        }
+
+        if !ok {
+            drop(child);
+            return None;
+        }
+
+        Some(child)
+    }
+
+    /// Resolves a Ring-3 write `#PF` on a present [`PTE_COW`] leaf page at `fault_addr`.
+    ///
+    /// When `pmm::ref_count(old_phys) > 1`, allocates a fresh physical frame, copies
+    /// 4096 bytes via HHDM, maps the new frame writable without [`PTE_COW`], invalidates
+    /// the TLB entry, decrements the old frame's refcount, and increments `COW_FAULTS`.
+    /// When `ref_count == 1`, restores [`WRITABLE`] and clears [`PTE_COW`] in place.
+    #[allow(dead_code)]
+    pub fn handle_cow_fault(&mut self, fault_addr: u64) -> bool {
+        let page_virt = fault_addr & !(PAGE_SIZE - 1);
+        if page_virt >= 0x0000_8000_0000_0000 {
+            return false;
+        }
+
+        let [i4, i3, i2, i1] = indices(page_virt);
+        unsafe {
+            let pml4 = table_ref(self.pml4_phys);
+            let e4 = pml4[i4];
+            if (e4 & PRESENT) == 0 || (e4 & HUGE_PAGE) != 0 {
+                return false;
+            }
+            let pdpt = table_ref(e4 & ADDR_MASK);
+            let e3 = pdpt[i3];
+            if (e3 & PRESENT) == 0 || (e3 & HUGE_PAGE) != 0 {
+                return false;
+            }
+            let pd = table_ref(e3 & ADDR_MASK);
+            let e2 = pd[i2];
+            if (e2 & PRESENT) == 0 || (e2 & HUGE_PAGE) != 0 {
+                return false;
+            }
+            let pt = table_mut(e2 & ADDR_MASK);
+            let e1 = pt[i1];
+            if (e1 & PRESENT) == 0 || (e1 & PTE_COW) == 0 {
+                return false;
+            }
+
+            let old_phys = e1 & ADDR_MASK;
+            let new_flags = (e1 & !ADDR_MASK & !PTE_COW) | WRITABLE;
+
+            if pmm::ref_count(old_phys) > 1 {
+                let Some(new_phys) = pmm::alloc_frame() else {
+                    return false;
+                };
+                let hhdm = hhdm_offset();
+                copy_nonoverlapping(
+                    (old_phys + hhdm) as *const u8,
+                    (new_phys + hhdm) as *mut u8,
+                    PAGE_SIZE as usize,
+                );
+                pt[i1] = (new_phys & ADDR_MASK) | new_flags;
+                cpu::invlpg(page_virt);
+                pmm::dec_ref(old_phys);
+            } else {
+                pt[i1] = (old_phys & ADDR_MASK) | new_flags;
+                cpu::invlpg(page_virt);
+            }
+
+            COW_FAULTS.fetch_add(1, Ordering::Release);
             true
         }
     }
@@ -362,8 +573,50 @@ impl UserAddressSpace {
 
 impl Drop for UserAddressSpace {
     fn drop(&mut self) {
-        for &phys in &self.owned_frames {
-            pmm::free_frame(phys);
+        unsafe {
+            {
+                let pml4 = table_ref(self.pml4_phys);
+                for i4 in 0..256 {
+                    let e4 = pml4[i4];
+                    if (e4 & PRESENT) == 0 || (e4 & HUGE_PAGE) != 0 {
+                        continue;
+                    }
+                    let pdpt_phys = e4 & ADDR_MASK;
+                    {
+                        let pdpt = table_ref(pdpt_phys);
+                        for i3 in 0..512 {
+                            let e3 = pdpt[i3];
+                            if (e3 & PRESENT) == 0 || (e3 & HUGE_PAGE) != 0 {
+                                continue;
+                            }
+                            let pd_phys = e3 & ADDR_MASK;
+                            {
+                                let pd = table_ref(pd_phys);
+                                for i2 in 0..512 {
+                                    let e2 = pd[i2];
+                                    if (e2 & PRESENT) == 0 || (e2 & HUGE_PAGE) != 0 {
+                                        continue;
+                                    }
+                                    let pt_phys = e2 & ADDR_MASK;
+                                    {
+                                        let pt = table_ref(pt_phys);
+                                        for i1 in 0..512 {
+                                            let e1 = pt[i1];
+                                            if (e1 & PRESENT) != 0 {
+                                                pmm::free_frame(e1 & ADDR_MASK);
+                                            }
+                                        }
+                                    }
+                                    pmm::free_frame(pt_phys);
+                                }
+                            }
+                            pmm::free_frame(pd_phys);
+                        }
+                    }
+                    pmm::free_frame(pdpt_phys);
+                }
+            }
+            pmm::free_frame(self.pml4_phys);
         }
     }
 }

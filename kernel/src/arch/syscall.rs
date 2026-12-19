@@ -37,6 +37,7 @@ const SYS_MUNMAP: u64 = 11;
 const SYS_BRK: u64 = 12;
 const SYS_RT_SIGACTION: u64 = 13;
 const SYS_RT_SIGPROCMASK: u64 = 14;
+const SYS_RT_SIGRETURN: u64 = 15;
 const SYS_IOCTL: u64 = 16;
 const SYS_PREAD64: u64 = 17;
 const SYS_PWRITE64: u64 = 18;
@@ -59,6 +60,7 @@ const SYS_BIND: u64 = 49;
 const SYS_LISTEN: u64 = 50;
 const SYS_SOCKETPAIR: u64 = 53;
 const SYS_CLONE: u64 = 56;
+const SYS_FORK: u64 = 57;
 const SYS_EXIT: u64 = 60;
 const SYS_WAIT4: u64 = 61;
 const SYS_KILL: u64 = 62;
@@ -123,6 +125,7 @@ const EPOLL_CTL_ADD: u64 = 1;
 const EPOLL_CTL_DEL: u64 = 2;
 const EPOLL_CTL_MOD: u64 = 3;
 const CLONE_VM: u64 = 0x0000_0100;
+const CLONE_SETTLS: u64 = 0x0008_0000;
 const EAFNOSUPPORT: i64 = -97;
 const EADDRINUSE: i64 = -98;
 const ECONNREFUSED: i64 = -111;
@@ -307,6 +310,7 @@ pub(crate) struct UserRuntime {
     unix_socks: Vec<UnixSocket>,
     epolls: Vec<Vec<EpollEntry>>,
     pub vmas: Vec<UserVma>,
+    pub signals: crate::user::signal::SignalState,
     pub demand_faults: u64,
     pub log_stdout: bool,
 }
@@ -351,6 +355,7 @@ impl UserRuntime {
             unix_socks: Vec::new(),
             epolls: Vec::new(),
             vmas: Vec::new(),
+            signals: crate::user::signal::SignalState::new(),
             demand_faults: 0,
             log_stdout,
         }
@@ -560,6 +565,43 @@ enter_user_thread_trampoline:
     push rdi
     iretq
 
+.global enter_user_fork_trampoline
+enter_user_fork_trampoline:
+    push rbp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov [rip + KERNEL_SAVE_RSP], rsp
+
+    mov cr3, rcx
+
+    mov r11, [rdx + 104]
+    or r11, 0x200
+    and r11, ~0x3000
+
+    push 0x1B
+    push rsi
+    push r11
+    push 0x23
+    push rdi
+
+    mov rbx, [rdx + 88]
+    mov rbp, [rdx + 96]
+    mov r12, [rdx + 80]
+    mov r13, [rdx + 72]
+    mov r14, [rdx + 64]
+    mov r15, [rdx + 56]
+    mov r8,  [rdx + 32]
+    mov r9,  [rdx + 40]
+    mov r10, [rdx + 48]
+    mov rsi, [rdx + 24]
+    mov rdi, [rdx + 8]
+    mov rdx, [rdx + 16]
+    xor rax, rax
+    iretq
+
 .global resume_r3_task_trampoline
 resume_r3_task_trampoline:
     cli
@@ -620,6 +662,12 @@ extern "C" {
     fn syscall_entry();
     fn enter_user_trampoline(entry_rip: u64, user_rsp: u64, user_cr3: u64) -> i64;
     fn enter_user_thread_trampoline(child_rip: u64, child_rsp: u64, regs_ptr: u64) -> i64;
+    fn enter_user_fork_trampoline(
+        child_rip: u64,
+        child_rsp: u64,
+        regs_ptr: u64,
+        child_cr3: u64,
+    ) -> i64;
     fn enter_r3_sched_trampoline(regs_ptr: u64, user_cr3: u64, fx_ptr: u64) -> i64;
     fn resume_r3_task_trampoline(regs_ptr: u64, user_cr3: u64, fx_ptr: u64) -> !;
     fn syscall_return_to_kernel(code: i64) -> !;
@@ -795,7 +843,7 @@ fn enable_user_fpu_sse() {
     }
 }
 
-fn verify_user_range(ptr: u64, len: u64, max_len: u64) -> bool {
+fn verify_user_range_ex(ptr: u64, len: u64, max_len: u64, for_write: bool) -> bool {
     if len == 0 {
         return true;
     }
@@ -812,10 +860,18 @@ fn verify_user_range(ptr: u64, len: u64, max_len: u64) -> bool {
     while page < end {
         if vmm::translate(page).is_none() {
             let faulted = unsafe {
-                active_runtime_mut().is_some_and(|rt| rt.try_fault_vma_page(page, false, false))
+                active_runtime_mut().is_some_and(|rt| rt.try_fault_vma_page(page, for_write, false))
             };
             if !faulted {
                 return false;
+            }
+        } else if for_write {
+            unsafe {
+                if let Some(rt) = active_runtime_mut() {
+                    if !rt.user_space.is_null() {
+                        let _ = (&mut *rt.user_space).handle_cow_fault(page);
+                    }
+                }
             }
         }
         page += PAGE_SIZE;
@@ -823,14 +879,30 @@ fn verify_user_range(ptr: u64, len: u64, max_len: u64) -> bool {
     true
 }
 
-/// Resolves a Ring-3 hardware `#PF` (vector 14) on a demand-paged anonymous VMA; returns `true` if resumed.
+fn verify_user_range(ptr: u64, len: u64, max_len: u64) -> bool {
+    verify_user_range_ex(ptr, len, max_len, false)
+}
+
+fn verify_user_write_range(ptr: u64, len: u64, max_len: u64) -> bool {
+    verify_user_range_ex(ptr, len, max_len, true)
+}
+
+/// Resolves a Ring-3 hardware `#PF` (vector 14) on either a CoW-shared page or a demand-paged anonymous VMA.
 pub fn try_handle_user_page_fault(cr2: u64, error_code: u64) -> bool {
-    // Bit 0 == 1 means protection violation on a present page (RO write / NX exec): never silently grant!
-    if (error_code & 1) != 0 {
-        return false;
-    }
+    let is_present = (error_code & 1) != 0;
     let is_write = (error_code & 2) != 0;
     let is_exec = (error_code & 16) != 0;
+    if is_present {
+        // Only resolve write-protection faults on explicit PTE_COW pages (never silently grant RO/NX).
+        if is_write && !is_exec {
+            return unsafe {
+                active_runtime_mut().is_some_and(|rt| {
+                    !rt.user_space.is_null() && (&mut *rt.user_space).handle_cow_fault(cr2)
+                })
+            };
+        }
+        return false;
+    }
     unsafe {
         match active_runtime_mut() {
             Some(rt) => rt.try_fault_vma_page(cr2, is_write, is_exec),
@@ -979,7 +1051,7 @@ fn handle_sys_read(rt: &mut UserRuntime, fd: u64, ptr: u64, len: u64) -> i64 {
         return 0;
     }
     let max_read = len.min(65536);
-    if !verify_user_range(ptr, max_read, 65536) {
+    if !verify_user_write_range(ptr, max_read, 65536) {
         return EFAULT;
     }
     let dst = unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, max_read as usize) };
@@ -1079,7 +1151,7 @@ fn handle_sys_pread64(rt: &mut UserRuntime, fd: u64, ptr: u64, len: u64, off: i6
         return 0;
     }
     let max_read = len.min(65536);
-    if !verify_user_range(ptr, max_read, 65536) {
+    if !verify_user_write_range(ptr, max_read, 65536) {
         return EFAULT;
     }
     if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
@@ -1763,7 +1835,7 @@ fn handle_sys_wait4(rt: &UserRuntime, target_pid: i32, status_ptr: u64) -> i64 {
         return ECHILD;
     };
     if status_ptr != 0 {
-        if !verify_user_range(status_ptr, 4, 4) {
+        if !verify_user_write_range(status_ptr, 4, 4) {
             return EFAULT;
         }
         let wstatus: i32 = if code < 0 {
@@ -1815,12 +1887,12 @@ fn handle_sys_spawn_child(path_ptr: u64, argv_ptr: u64, policy: SandboxPolicy) -
 }
 
 fn handle_sys_uname(buf_ptr: u64) -> i64 {
-    if !verify_user_range(buf_ptr, 390, 390) {
+    if !verify_user_write_range(buf_ptr, 390, 390) {
         return EFAULT;
     }
     unsafe {
         write_bytes(buf_ptr as *mut u8, 0, 390);
-        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v40.0.0", b"x86_64"];
+        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v41.0.0", b"x86_64"];
         for (i, f) in fields.iter().enumerate() {
             copy_nonoverlapping(f.as_ptr(), (buf_ptr as *mut u8).add(i * 65), f.len());
         }
@@ -2167,31 +2239,311 @@ fn handle_sys_epoll_wait(rt: &UserRuntime, epfd: u64, events_ptr: u64, maxevents
     count as i64
 }
 
-fn handle_sys_futex(uaddr: u64, op: u64, val: u32) -> i64 {
+fn handle_sys_futex(rt: &UserRuntime, uaddr: u64, op: u64, val: u32) -> i64 {
     if uaddr == 0 || !verify_user_range(uaddr, 4, 4) {
         return EFAULT;
     }
-    let cmd = op & 0x7F;
-    match cmd {
-        0 => {
-            // FUTEX_WAIT
-            let cur = unsafe { core::ptr::read_volatile(uaddr as *const u32) };
-            if cur != val {
-                EAGAIN
-            } else {
-                task::yield_now();
-                0
+    let user_cr3 = unsafe { (*rt.user_space).pml4_phys() };
+    let cmd = op & crate::user::futex::FUTEX_CMD_MASK;
+    let cur = if cmd == crate::user::futex::FUTEX_WAIT {
+        unsafe { core::ptr::read_volatile(uaddr as *const u32) }
+    } else {
+        0
+    };
+    crate::user::futex::futex_dispatch(user_cr3, uaddr, op, val, cur)
+}
+
+fn handle_sys_fork(rt: &mut UserRuntime, regs: &SyscallRegs) -> i64 {
+    let depth = NEST_DEPTH.load(Ordering::Acquire);
+    if depth >= MAX_NEST_DEPTH {
+        return EAGAIN;
+    }
+    let Some(mut child_space) = (unsafe { (*rt.user_space).clone_cow() }) else {
+        return ENOMEM;
+    };
+    let parent_cr3 = unsafe { (*rt.user_space).pml4_phys() };
+    let child_cr3 = child_space.pml4_phys();
+    let child_pid = proc::register_start(rt.pid, "fork-child");
+
+    let mut child_rt = UserRuntime::new_for_process(
+        child_pid,
+        rt.pid,
+        rt.uid,
+        rt.gid,
+        &mut child_space as *mut UserAddressSpace,
+        rt.brk_base,
+        &[],
+        rt.log_stdout,
+    );
+    child_rt.app_id = rt.app_id.clone();
+    child_rt.brk_cur = rt.brk_cur;
+    child_rt.mmap_next = rt.mmap_next;
+    child_rt.dynamic_mapped_bytes = rt.dynamic_mapped_bytes;
+    child_rt.fs_base = rt.fs_base;
+    child_rt.vmas = rt.vmas.clone();
+    child_rt.signals = rt.signals;
+
+    let (
+        saved_kernel_rsp,
+        saved_kernel_cr3,
+        saved_stack_top,
+        saved_user_rsp,
+        saved_fs_base,
+        saved_runtime_ptr,
+    ) = unsafe {
+        let saved = (
+            KERNEL_SAVE_RSP,
+            KERNEL_CR3_VAL,
+            SYSCALL_STACK_TOP,
+            USER_RSP_SCRATCH,
+            rdmsr(IA32_FS_BASE),
+            USER_RUNTIME_PTR.load(Ordering::Acquire),
+        );
+        NEST_DEPTH.store(depth + 1, Ordering::Release);
+        SYSCALL_STACK_TOP = (SYSCALL_STACKS[depth].0.get() as u64) + SYSCALL_STACK_SIZE as u64;
+        KERNEL_CR3_VAL = parent_cr3;
+        USER_RUNTIME_PTR.store(&mut child_rt as *mut UserRuntime as usize, Ordering::Release);
+        wrmsr(IA32_FS_BASE, child_rt.fs_base);
+        saved
+    };
+
+    let child_exit = unsafe {
+        enter_user_fork_trampoline(
+            regs.rcx,
+            regs.user_rsp,
+            regs as *const SyscallRegs as u64,
+            child_cr3,
+        )
+    };
+
+    unsafe {
+        KERNEL_SAVE_RSP = saved_kernel_rsp;
+        KERNEL_CR3_VAL = saved_kernel_cr3;
+        SYSCALL_STACK_TOP = saved_stack_top;
+        USER_RSP_SCRATCH = saved_user_rsp;
+        wrmsr(IA32_FS_BASE, saved_fs_base);
+        USER_RUNTIME_PTR.store(saved_runtime_ptr, Ordering::Release);
+        NEST_DEPTH.store(depth, Ordering::Release);
+    }
+
+    let _ = crate::user::futex::clear_address_space(child_cr3);
+    let child_out = child_rt.finish_and_take_stdout();
+    if !child_out.is_empty() && rt.stdout.len() < MAX_USER_STDOUT_BYTES {
+        let remain = MAX_USER_STDOUT_BYTES - rt.stdout.len();
+        let bytes = child_out.as_bytes();
+        rt.stdout.extend_from_slice(&bytes[..bytes.len().min(remain)]);
+    }
+    proc::mark_exit(child_pid, child_exit, &child_out);
+    drop(child_space);
+    child_pid as i64
+}
+
+fn deliver_pending_signal(
+    rt: &mut UserRuntime,
+    regs: &mut SyscallRegs,
+    syscall_ret: i64,
+) -> Option<i64> {
+    use crate::user::signal::{SigTrampolineFrame, SignalState, SIG_DFL, SIG_IGN};
+
+    loop {
+        let (sig, act) = rt.signals.pop_pending()?;
+        if act.handler == SIG_IGN {
+            continue;
+        }
+        if act.handler == SIG_DFL {
+            if SignalState::is_default_fatal(sig) {
+                if crate::user::r3sched::is_active() {
+                    crate::user::r3sched::on_active_task_exit(-(sig as i64));
+                }
+                unsafe { syscall_return_to_kernel(-(sig as i64)) }
             }
+            continue;
         }
-        1 => {
-            // FUTEX_WAKE
-            val.min(1) as i64
+        if act.handler < PAGE_SIZE
+            || act.handler >= USER_ADDR_LIMIT
+            || act.restorer < PAGE_SIZE
+            || act.restorer >= USER_ADDR_LIMIT
+        {
+            return None;
         }
-        _ => 0,
+        let frame_size = core::mem::size_of::<SigTrampolineFrame>() as u64;
+        // Skip the 128-byte System V red zone and align `frame_base % 16 == 8` so handler entry
+        // matches `call` stack alignment (`(%rsp + 8) % 16 == 0`) with `restorer_ret` at `[%rsp]`.
+        let aligned_top = regs
+            .user_rsp
+            .saturating_sub(128)
+            .saturating_sub(frame_size)
+            & !15;
+        let frame_base = aligned_top.saturating_sub(8);
+        if frame_base < PAGE_SIZE || !verify_user_write_range(frame_base, frame_size, frame_size) {
+            return None;
+        }
+
+        let frame = SigTrampolineFrame {
+            restorer_ret: act.restorer,
+            signum: sig as u64,
+            old_blocked_mask: rt.signals.blocked_mask,
+            saved_rip: regs.rcx,
+            saved_rsp: regs.user_rsp,
+            saved_rflags: regs.r11,
+            saved_rax: syscall_ret as u64,
+            saved_rbx: regs.rbx,
+            saved_rcx: regs.rcx,
+            saved_rdx: regs.rdx,
+            saved_rsi: regs.rsi,
+            saved_rdi: regs.rdi,
+            saved_rbp: regs.rbp,
+            saved_r8: regs.r8,
+            saved_r9: regs.r9,
+            saved_r10: regs.r10,
+            saved_r11: regs.r11,
+            saved_r12: regs.r12,
+            saved_r13: regs.r13,
+            saved_r14: regs.r14,
+            saved_r15: regs.r15,
+        };
+        unsafe {
+            core::ptr::write(frame_base as *mut SigTrampolineFrame, frame);
+        }
+        rt.signals.blocked_mask = rt.signals.handler_mask(sig, act);
+        regs.rcx = act.handler;
+        regs.user_rsp = frame_base;
+        regs.rdi = sig as u64;
+        regs.rsi = 0;
+        regs.rdx = 0;
+        return Some(0);
     }
 }
 
-fn handle_sys_clone(rt: &mut UserRuntime, regs: &SyscallRegs, flags: u64, child_stack: u64) -> i64 {
+fn handle_sys_rt_sigaction(
+    rt: &mut UserRuntime,
+    sig: u64,
+    act_ptr: u64,
+    oldact_ptr: u64,
+    sigsetsize: u64,
+) -> i64 {
+    use crate::user::signal::SigAction;
+
+    if sigsetsize != 8 {
+        return EINVAL;
+    }
+    let act_size = core::mem::size_of::<SigAction>() as u64;
+    if oldact_ptr != 0 {
+        let old = match rt.signals.get_action(sig as u32) {
+            Ok(a) => a,
+            Err(e) => return e,
+        };
+        if !verify_user_write_range(oldact_ptr, act_size, act_size) {
+            return EFAULT;
+        }
+        unsafe {
+            core::ptr::write(oldact_ptr as *mut SigAction, old);
+        }
+    }
+    if act_ptr != 0 {
+        if !verify_user_range(act_ptr, act_size, act_size) {
+            return EFAULT;
+        }
+        let act = unsafe { core::ptr::read(act_ptr as *const SigAction) };
+        if let Err(e) = rt.signals.set_action(sig as u32, act) {
+            return e;
+        }
+    }
+    0
+}
+
+fn handle_sys_rt_sigprocmask(
+    rt: &mut UserRuntime,
+    regs: &mut SyscallRegs,
+    how: u64,
+    set_ptr: u64,
+    oldset_ptr: u64,
+    sigsetsize: u64,
+) -> i64 {
+    if sigsetsize != 8 {
+        return EINVAL;
+    }
+    let old = rt.signals.blocked_mask;
+    if oldset_ptr != 0 {
+        if !verify_user_write_range(oldset_ptr, 8, 8) {
+            return EFAULT;
+        }
+        unsafe {
+            *(oldset_ptr as *mut u64) = old;
+        }
+    }
+    if set_ptr != 0 {
+        if !verify_user_range(set_ptr, 8, 8) {
+            return EFAULT;
+        }
+        let set_val = unsafe { *(set_ptr as *const u64) };
+        if let Err(e) = rt.signals.set_procmask(how, set_val) {
+            return e;
+        }
+        if rt.signals.has_deliverable() {
+            if let Some(ret) = deliver_pending_signal(rt, regs, 0) {
+                return ret;
+            }
+        }
+    }
+    0
+}
+
+fn handle_sys_rt_sigreturn(rt: &mut UserRuntime, regs: &mut SyscallRegs) -> i64 {
+    use crate::user::signal::SigTrampolineFrame;
+
+    let frame_size = core::mem::size_of::<SigTrampolineFrame>() as u64;
+    // Handler `ret` popped `restorer_ret` (8 bytes), so `frame_ptr = user_rsp - 8`.
+    let frame_ptr = regs.user_rsp.wrapping_sub(8);
+    if frame_ptr < PAGE_SIZE || !verify_user_range(frame_ptr, frame_size, frame_size) {
+        return EFAULT;
+    }
+    let frame = unsafe { core::ptr::read(frame_ptr as *const SigTrampolineFrame) };
+    rt.signals.blocked_mask = frame.old_blocked_mask;
+    regs.rcx = frame.saved_rip;
+    regs.user_rsp = frame.saved_rsp;
+    regs.r11 = (frame.saved_rflags | 0x200) & !0x3000;
+    regs.rbx = frame.saved_rbx;
+    regs.rbp = frame.saved_rbp;
+    regs.rdx = frame.saved_rdx;
+    regs.rsi = frame.saved_rsi;
+    regs.rdi = frame.saved_rdi;
+    regs.r8 = frame.saved_r8;
+    regs.r9 = frame.saved_r9;
+    regs.r10 = frame.saved_r10;
+    regs.r12 = frame.saved_r12;
+    regs.r13 = frame.saved_r13;
+    regs.r14 = frame.saved_r14;
+    regs.r15 = frame.saved_r15;
+    frame.saved_rax as i64
+}
+
+fn handle_sys_kill(rt: &mut UserRuntime, regs: &mut SyscallRegs, target_pid: i32, sig: u32) -> i64 {
+    if target_pid as u32 == rt.pid {
+        if sig == 0 {
+            return 0;
+        }
+        if let Err(e) = rt.signals.queue_signal(sig) {
+            return e;
+        }
+        if let Some(ret) = deliver_pending_signal(rt, regs, 0) {
+            return ret;
+        }
+        return 0;
+    }
+    match proc::kill_pid(target_pid as u32, sig as i32) {
+        Ok(()) => 0,
+        Err(_) => ESRCH,
+    }
+}
+
+fn handle_sys_clone(
+    rt: &mut UserRuntime,
+    regs: &SyscallRegs,
+    flags: u64,
+    child_stack: u64,
+    tls_ptr: u64,
+) -> i64 {
     if (flags & CLONE_VM) == 0 || child_stack < PAGE_SIZE || child_stack >= USER_ADDR_LIMIT {
         return EINVAL;
     }
@@ -2203,20 +2555,27 @@ fn handle_sys_clone(rt: &mut UserRuntime, regs: &SyscallRegs, flags: u64, child_
     rt.next_tid = rt.next_tid.saturating_add(1);
     let prev_tid = rt.active_tid;
     let prev_in_thread = rt.in_thread;
+    let prev_rt_fs_base = rt.fs_base;
     let user_cr3 = unsafe { (*rt.user_space).pml4_phys() };
 
-    let (saved_kernel_rsp, saved_kernel_cr3, saved_stack_top, saved_user_rsp) = unsafe {
-        let saved = (
-            KERNEL_SAVE_RSP,
-            KERNEL_CR3_VAL,
-            SYSCALL_STACK_TOP,
-            USER_RSP_SCRATCH,
-        );
-        NEST_DEPTH.store(depth + 1, Ordering::Release);
-        SYSCALL_STACK_TOP = (SYSCALL_STACKS[depth].0.get() as u64) + SYSCALL_STACK_SIZE as u64;
-        KERNEL_CR3_VAL = user_cr3;
-        saved
-    };
+    let (saved_kernel_rsp, saved_kernel_cr3, saved_stack_top, saved_user_rsp, saved_fs_base) =
+        unsafe {
+            let saved = (
+                KERNEL_SAVE_RSP,
+                KERNEL_CR3_VAL,
+                SYSCALL_STACK_TOP,
+                USER_RSP_SCRATCH,
+                rdmsr(IA32_FS_BASE),
+            );
+            NEST_DEPTH.store(depth + 1, Ordering::Release);
+            SYSCALL_STACK_TOP = (SYSCALL_STACKS[depth].0.get() as u64) + SYSCALL_STACK_SIZE as u64;
+            KERNEL_CR3_VAL = user_cr3;
+            if (flags & CLONE_SETTLS) != 0 && tls_ptr != 0 {
+                rt.fs_base = tls_ptr;
+                wrmsr(IA32_FS_BASE, tls_ptr);
+            }
+            saved
+        };
 
     rt.active_tid = child_tid;
     rt.in_thread = true;
@@ -2225,12 +2584,14 @@ fn handle_sys_clone(rt: &mut UserRuntime, regs: &SyscallRegs, flags: u64, child_
     };
     rt.active_tid = prev_tid;
     rt.in_thread = prev_in_thread;
+    rt.fs_base = prev_rt_fs_base;
 
     unsafe {
         KERNEL_SAVE_RSP = saved_kernel_rsp;
         KERNEL_CR3_VAL = saved_kernel_cr3;
         SYSCALL_STACK_TOP = saved_stack_top;
         USER_RSP_SCRATCH = saved_user_rsp;
+        wrmsr(IA32_FS_BASE, saved_fs_base);
         NEST_DEPTH.store(depth, Ordering::Release);
     }
     child_tid as i64
@@ -2330,7 +2691,7 @@ fn handle_sys_win_poll(win_id: u64, ev_ptr: u64) -> i64 {
 
 /// Dispatches Ring-3 `syscall` requests under the active [`SandboxPolicy`].
 #[no_mangle]
-pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
+pub extern "C" fn syscall_dispatch(regs: &mut SyscallRegs) -> i64 {
     let policy = unsafe { *ACTIVE_POLICY.0.get() };
     let count = SYSCALL_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
 
@@ -2385,7 +2746,10 @@ pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
         SYS_MADVISE => 0,
         SYS_MREMAP => handle_sys_mremap(rt, a1, a2, a3),
         SYS_BRK => handle_sys_brk(rt, a1),
-        SYS_RT_SIGACTION | SYS_RT_SIGPROCMASK | SYS_SIGALTSTACK | SYS_SET_ROBUST_LIST => 0,
+        SYS_RT_SIGACTION => handle_sys_rt_sigaction(rt, a1, a2, a3, a4),
+        SYS_RT_SIGPROCMASK => handle_sys_rt_sigprocmask(rt, regs, a1, a2, a3, a4),
+        SYS_RT_SIGRETURN => handle_sys_rt_sigreturn(rt, regs),
+        SYS_SIGALTSTACK | SYS_SET_ROBUST_LIST => 0,
         SYS_IOCTL => ENOTTY,
         SYS_PREAD64 => handle_sys_pread64(rt, a1, a2, a3, a4 as i64),
         SYS_PWRITE64 => handle_sys_pwrite64(rt, a1, a2, a3, a4 as i64),
@@ -2423,7 +2787,8 @@ pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
         SYS_BIND => handle_sys_bind(rt, a1, a2, a3),
         SYS_LISTEN => handle_sys_listen(rt, a1),
         SYS_SOCKETPAIR => handle_sys_socketpair(rt, a1, a4),
-        SYS_CLONE => handle_sys_clone(rt, regs, a1, a2),
+        SYS_CLONE => handle_sys_clone(rt, regs, a1, a2, a5),
+        SYS_FORK => handle_sys_fork(rt, regs),
         SYS_EPOLL_CREATE | SYS_EPOLL_CREATE1 => handle_sys_epoll_create(rt),
         SYS_EPOLL_CTL => handle_sys_epoll_ctl(rt, a1, a2, a3 as i32, a4),
         SYS_EPOLL_WAIT | SYS_EPOLL_PWAIT => handle_sys_epoll_wait(rt, a1, a2, a3 as i32),
@@ -2439,12 +2804,7 @@ pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
         SYS_GETUID | SYS_GETEUID => rt.uid as i64,
         SYS_GETGID | SYS_GETEGID => rt.gid as i64,
         SYS_WAIT4 => handle_sys_wait4(rt, a1 as i32, a2),
-        SYS_KILL => {
-            match proc::kill_pid(a1 as u32, a2 as i32) {
-                Ok(()) => 0,
-                Err(_) => ESRCH,
-            }
-        }
+        SYS_KILL => handle_sys_kill(rt, regs, a1 as i32, a2 as u32),
         SYS_SCHED_GETCPU => {
             if a1 != 0 && verify_user_range(a1, 4, 4) {
                 unsafe {
@@ -2514,7 +2874,7 @@ pub extern "C" fn syscall_dispatch(regs: &SyscallRegs) -> i64 {
             }
             _ => EINVAL,
         },
-        SYS_FUTEX => handle_sys_futex(a1, a2, a3 as u32),
+        SYS_FUTEX => handle_sys_futex(rt, a1, a2, a3 as u32),
         SYS_SCHED_GETAFFINITY => {
             if a2 < 8 || !verify_user_range(a3, 8, 4096) {
                 return EINVAL;
@@ -2665,6 +3025,7 @@ pub fn enter_user_mode_with_io_app(
     };
 
     let exit_code = unsafe { enter_user_trampoline(entry_rip, user_rsp, user_cr3) };
+    let _ = crate::user::futex::clear_address_space(user_cr3);
 
     let stdout = unsafe {
         let out = match (*USER_RUNTIME.0.get()).take() {

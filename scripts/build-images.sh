@@ -125,13 +125,16 @@ gcc ${BASELINE_CFLAGS} -fPIC -pie -nostdlib -ffreestanding -fno-stack-protector 
 readelf -d dist/dyn_demo.elf | grep -qF "libwmos_math.so"
 echo "Dynamic ELF check passed: dist/dyn_demo.elf -> DT_NEEDED libwmos_math.so"
 
-# Compile Ring-3 Virtual Memory (#PF Demand Paging + File mmap) & Hardware Preemption Workers
-echo "Building Ring-3 VM & Hardware Preemption test binaries -> dist/vm_test.elf & dist/preempt_worker.elf"
+# Compile Ring-3 Virtual Memory (#PF Demand Paging + File mmap), Hardware Preemption, CoW fork(), Pthread+Futex & POSIX Signals
+echo "Building Ring-3 VM, Preemption, CoW fork, Pthread & Signal test binaries"
 "${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/vm_test.c -o dist/vm_test.elf
 "${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/preempt_worker.c -o dist/preempt_worker.elf
 "${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/tcc_test.c -o dist/tcc_test.elf
-strip --strip-unneeded dist/vm_test.elf dist/preempt_worker.elf dist/tcc_test.elf || true
-for v37bin in dist/libwmos_math.so dist/dyn_demo.elf dist/vm_test.elf dist/preempt_worker.elf dist/tcc_test.elf; do
+"${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/fork_test.c -o dist/fork_test.elf
+"${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie -DWMOS_HOST_MUSL user/thread_test.c -o dist/thread_test.elf
+"${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/sig_test.c -o dist/sig_test.elf
+strip --strip-unneeded dist/vm_test.elf dist/preempt_worker.elf dist/tcc_test.elf dist/fork_test.elf dist/thread_test.elf dist/sig_test.elf || true
+for v37bin in dist/libwmos_math.so dist/dyn_demo.elf dist/vm_test.elf dist/preempt_worker.elf dist/tcc_test.elf dist/fork_test.elf dist/thread_test.elf dist/sig_test.elf; do
     BAD_V37_INSNS="$(objdump -d --no-show-raw-insn "${v37bin}" \
         | awk -F'\t' 'NF>=2 { split($2, a, " "); print a[1] }' \
         | grep -vE '^(verr|verw)$' \
@@ -144,6 +147,9 @@ for v37bin in dist/libwmos_math.so dist/dyn_demo.elf dist/vm_test.elf dist/preem
     fi
     echo "ISA check passed: ${v37bin} is pure x86-64-v1"
 done
+echo "Host smoke-check dist/fork_test.elf: $(./dist/fork_test.elf | tr '\n' ' ')"
+echo "Host smoke-check dist/thread_test.elf: $(./dist/thread_test.elf | tr '\n' ' ')"
+echo "Host smoke-check dist/sig_test.elf: $(./dist/sig_test.elf | tr '\n' ' ')"
 
 # Cross-compile real ISO/IEC 14496-10 H.264/AVC Baseline MP4/MOV decoder (h264bsd) -> dist/h264dec.elf
 if [[ ! -f "h264bsd/src/h264bsd_decoder.c" ]]; then
@@ -436,8 +442,8 @@ fi
 # and extract authoritative Mozilla NSS WebPKI Root CA index (/disk/certs/roots.idx + roots.pem)
 python3 - <<'PY'
 import base64, hashlib, os, re, struct
-meta = b"vendor=intel-iwlwifi-ref\nversion=40.0.0\narch=x86_64\n"
-payload = b"WMOS-80211-FW-REF-MICROCODE-TLV-V40" + bytes(range(64))
+meta = b"vendor=intel-iwlwifi-ref\nversion=41.0.0\narch=x86_64\n"
+payload = b"WMOS-80211-FW-REF-MICROCODE-TLV-V41" + bytes(range(64))
 digest = hashlib.sha256(payload).digest()
 blob = b"WMOSFW1\x00" + struct.pack("<II", len(meta), len(payload)) + digest + meta + payload
 with open("dist/wmos-wifi-ref.fw", "wb") as f:
@@ -505,6 +511,9 @@ cp dist/dyn_demo.elf iso_root/bin/dyn_demo.elf
 cp dist/vm_test.elf iso_root/bin/vm_test.elf
 cp dist/preempt_worker.elf iso_root/bin/preempt_worker.elf
 cp dist/tcc_test.elf iso_root/bin/tcc_test.elf
+cp dist/fork_test.elf iso_root/bin/fork_test.elf
+cp dist/thread_test.elf iso_root/bin/thread_test.elf
+cp dist/sig_test.elf iso_root/bin/sig_test.elf
 cp dist/libwmos_math.so iso_root/lib/libwmos_math.so
 cp dist/system.ttf iso_root/fonts/system.ttf
 cp dist/wmos-wifi-ref.fw iso_root/firmware/wmos-wifi-ref.fw
@@ -549,6 +558,9 @@ mcopy -i dist/wmos.img@@2M dist/dyn_demo.elf ::/bin/dyn_demo.elf
 mcopy -i dist/wmos.img@@2M dist/vm_test.elf ::/bin/vm_test.elf
 mcopy -i dist/wmos.img@@2M dist/preempt_worker.elf ::/bin/preempt_worker.elf
 mcopy -i dist/wmos.img@@2M dist/tcc_test.elf ::/bin/tcc_test.elf
+mcopy -i dist/wmos.img@@2M dist/fork_test.elf ::/bin/fork_test.elf
+mcopy -i dist/wmos.img@@2M dist/thread_test.elf ::/bin/thread_test.elf
+mcopy -i dist/wmos.img@@2M dist/sig_test.elf ::/bin/sig_test.elf
 mcopy -i dist/wmos.img@@2M dist/libwmos_math.so ::/lib/libwmos_math.so
 mcopy -i dist/wmos.img@@2M dist/system.ttf ::/fonts/system.ttf
 mcopy -i dist/wmos.img@@2M dist/wmos-wifi-ref.fw ::/firmware/wmos-wifi-ref.fw

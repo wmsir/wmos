@@ -11,4 +11,5 @@ pub mod power;
 pub mod rtc;
 pub mod serial;
 pub mod smp;
+pub mod sync;
 pub mod syscall;

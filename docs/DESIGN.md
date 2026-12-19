@@ -1,4 +1,4 @@
-# WMOS (`v36.0.0`) 系统设计与架构文档
+# WMOS (`v41.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` / 里程碑 `v40.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（已完成商业化路线图 **Milestone 1（生产级启动/存储/安全基座）** 与全部 Wave 1–3 核心架构升级：**A/B OTA 真实 `limine.conf` 切槽与 3 次失败自动回滚看门狗、全功能 Linux `ext4` 多级目录/512 KiB 多 Extent/删除/重命名/JBD2 事务写入（`e2fsck -fn` 零错误）、内置全量 Mozilla NSS 权威 WebPKI Root CA 库 + PEM 加载 + CRL 吊销拦截、Kernel Panic `WMOSDUMP1` 崩溃转储 + 16 KiB 黑匣子串口环形缓冲、扇区级 ChaCha20-Poly1305 透明块加密卷 FDE、`VirtIO-GPU` 硬件 Blit/光标、Wi-Fi 固件/802.11 MAC、TCP RFC 5681 拥塞控制、TrueType 矢量字体、GUI SDK、Ed25519 `.wapp`、内核 TCC 强拦截、硬抢占 Ring-3 与 ELF64 `.so` 动态链接**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、真 `.ttf` 矢量字体 + `3,785` 字中文字库与 `185` 条 Shell 命令）。
+**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` / 里程碑 `v41.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**苹果全形态融合商用操作系统**（已完成商业化路线图 **Milestone 1–2（生产级可靠性基座 + SMP 细粒度并发/CoW `fork()`/Pthread+Futex/POSIX 信号+PTY/磁盘 Swap+OOM）** 与全部 Wave 1–3 核心架构升级，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、真 `.ttf` 矢量字体 + `3,785` 字中文字库与 `191` 条 Shell 命令）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -972,6 +972,20 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **Kernel Panic `WMOSDUMP1` 崩溃转储 + 16 KiB 黑匣子缓冲与透明块加密 FDE（[arch/serial.rs](../kernel/src/arch/serial.rs), [arch/crash.rs](../kernel/src/arch/crash.rs), [drivers/fde.rs](../kernel/src/drivers/fde.rs)）**：
   - COM1 串口新增零堆分配 16 KiB 环形黑匣子缓冲；`arch/crash.rs` 接入 `#[panic_handler]` 与 `crash [status|test|show|clear]`，捕获 `RIP`/`RSP`/`RBP`/`CR2`/`CR3`/`RFLAGS`、帧指针调用栈与最后 4 KiB 黑匣子日志落盘 `/disk/crash/last.dmp` 并在下次冷重启自动检出；
   - 新增 `drivers/fde.rs`（`fde [status|init|unlock|lock|write|read]`），实现 `WMOSFDE1` PBKDF2-HMAC-SHA256 + 逐扇区 RFC 8439 ChaCha20-Poly1305 AEAD 认证块加密卷（`/disk/fde_vault.img` 零明文落盘），Shell 命令增至 `185` 条，`sw_vers` 升至 `40.0.0` / `26M4000`。
+
+### 5.43 商业化 Milestone 2：真多核 SMP 细粒度锁、CoW `fork()`、Pthread/Futex、POSIX 信号/PTY 与磁盘 Swap/OOM（`v41.0.0`）
+
+- **SMP Per-CPU 调度、IPI `0xF1` 工作窃取与细粒度无死锁原语（[arch/sync.rs](../kernel/src/arch/sync.rs), [arch/smp.rs](../kernel/src/arch/smp.rs), [arch/apic.rs](../kernel/src/arch/apic.rs), [arch/idt.rs](../kernel/src/arch/idt.rs)）**：
+  - `arch/sync.rs` 实现 FIFO 公平 `TicketSpinLock<T>` 与多读单写 `RwSpinLock<T>`、每核 IRQ 嵌套安全 `!Send` 守卫以及 8 级锁序死锁检测器（`LOCK_LEVEL_UNORDERED..LEAF`）；
+  - `arch/apic.rs` 与 `arch/idt.rs` 接入重调度 IPI 向量 `0xF1`（Vector 241，`isr_stub_table[52]`），`arch/smp.rs` 维护 64B 缓存行对齐的 `PerCpuData` 描述符数组与跨核工作窃取压测 `smp_stress_bench()`；终端新增 `lockstats` 与 `stresstest [iters]`。
+- **物理页帧引用计数与真 Copy-on-Write `fork()`（[mem/pmm.rs](../kernel/src/mem/pmm.rs), [mem/vmm.rs](../kernel/src/mem/vmm.rs), [arch/syscall.rs](../kernel/src/arch/syscall.rs), [user/fork_test.c](../user/fork_test.c)）**：
+  - `mem/pmm.rs` 为全部物理页帧提供静态 `.bss` `AtomicU16` 引用计数（`ref_count`/`inc_ref`/`dec_ref`）；`mem/vmm.rs` 定义 `PTE_COW = 1 << 9`，实现 `UserAddressSpace::clone_cow()` 共享映射与 `handle_cow_fault()`（`ref_count > 1` 分配拷贝 + 减引用，`ref_count == 1` 就地提权可写）；
+  - `arch/syscall.rs` 新增 `SYS_FORK (57)`、`enter_user_fork_trampoline`、硬件 `#PF` CoW 处理与 Ring-0 写入前 `verify_user_write_range()` CoW 分裂，随镜像内置 `/disk/bin/fork_test.elf` 与 `forktest` 命令。
+- **内核 Futex 等待队列、`<pthread.h>`、POSIX 信号与 PTY 伪终端（[user/futex.rs](../kernel/src/user/futex.rs), [user/signal.rs](../kernel/src/user/signal.rs), [user/sdk/include/pthread.h](../user/sdk/include/pthread.h), [user/thread_test.c](../user/thread_test.c), [user/sig_test.c](../user/sig_test.c)）**：
+  - `user/futex.rs` 实现零堆 64 桶 `(cr3, uaddr)` Futex 等待表并接入 `SYS_FUTEX (202)`；`SYS_CLONE (56)` 新增 `CLONE_SETTLS (0x80000)` `IA32_FS_BASE` 保存/恢复；随 SDK 发布 freestanding `<pthread.h>` 及 `/disk/bin/thread_test.elf`（`threadtest`）；
+  - `user/signal.rs` 与 `arch/syscall.rs` 实现完整 Linux x86_64 ABI `SYS_RT_SIGACTION (13)` / `SYS_RT_SIGPROCMASK (14)` / `SYS_RT_SIGRETURN (15)` / `SYS_KILL (62)` 用户栈帧 `SigTrampolineFrame` 投递与恢复，以及 1024B 双向环形 `PtyPair`（`/disk/bin/sig_test.elf`、`sigtest`）。
+- **磁盘 Swap 交换引擎、LRU 回收与平滑 OOM 评分器（[mem/swap.rs](../kernel/src/mem/swap.rs), [shell.rs](../kernel/src/shell.rs)）**：
+  - 优先在 `/disk/swapfile.bin`（64 × 4 KiB = 256 KiB，只读/无盘环境自动降级 RAMFS `/tmp/swapfile.bin`）按需换出/换入 4 KiB 页面，换入前校验 8 字节 SHA-256 摘要，提供 LRU 淘汰候选与防杀关键系统进程的 `oom_select_victim()` 评分器；终端新增 `swap [status|test]`（Shell 命令增至 `191` 条，`sw_vers` 升至 `41.0.0` / `26M4100`）。
 
 ---
 
