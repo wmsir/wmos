@@ -31,7 +31,9 @@
 - **变更摘要**：
   - **商业化 Milestone 1（`M1-1` .. `M1-5` 全部落地）**：实现 A/B 双槽位 `limine.conf` 自动同步与 3 次失败自动回滚看门狗；`ext4` 升级支持多级目录、96 KiB+ 多 Extent 大文件、真实 `unlink`/`rename` 与 JBD2 事务写入且 `e2fsck -fn` 零错误；镜像预置全部 Mozilla NSS 权威 Root CA 并启用 CRL 吊销与有效期强校验；内核接入零堆黑匣子串口缓冲与 `WMOSDUMP1` 崩溃转储落盘；新增 `WMOSFDE1` 扇区级认证加密数据卷。
 - **验证结果**：
-  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；静态卫生检查 `SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、`PY_AST_OK=14`；待 7 阶段双架构 CI 与独立 4 屏视觉审计验收。
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；静态卫生检查 `SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、`PY_AST_OK=14`。
+  - GitHub Actions 7 阶段双架构 CI Run [`#50485397370`](https://github.com/wmsir/wmos/actions/runs/50485397370)：**一次全绿通过**（实测加载 `112` 张 Mozilla NSS Root CA + CRL 强制吊销、`ext4` 嵌套目录/96 KiB 大文件/rename/unlink/JBD2 事务 + `e2fsck -fn` 零错误、A/B `limine.conf` 自动切槽与 3 次失败自动回滚、`WMOSDUMP1` 崩溃转储跨重启检出、`WMOSFDE1` 扇区级加密零明文泄露）。
+  - 独立 4 屏视觉审计（macOS Sequoia / iPadOS 18 / iOS 18 竖屏 / Smart Kiosk）：**`VERDICT: SHIP`**（零严重缺陷）。
 
 ---
 
