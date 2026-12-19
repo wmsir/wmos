@@ -30,7 +30,8 @@
 - **变更摘要**：
   - **商业化 Milestone 4（`M4-1` .. `M4-6` + `Deep-M4` 全部落地，5 路 Swarm 并行开发集成）**：交付 DRM/KMS 统一显示层 + Intel/AMD KMS + VirtIO Virgl 3D 编码器；交付 12 款 Intel/Realtek Wi-Fi PCIe 芯片表与 TLV 固件加载器、IEEE 802.11-2020 WPA3-SAE P-256 握手与蓝牙 L2CAP/HID/A2DP SBC；交付 ACPI EC 电池/背光/S3、I2C-HID 多指手势、UVC YUY2/WAV 采集、A/V PTS 主时钟同步、mDNS/IPP/2.0 AirPrint、VESA E-EDID 1.4 Retina 2x 识别与 PCIe MSI-X 144 向量矩阵；交付原生 ARM64 VirtIO-GPU-MMIO `640×480` 图形桌面并在 CI 抓取第 5 张实机截图 `dist/arm64-preview.png`。
 - **验证结果**：
-  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`；GitHub Actions 7 阶段双架构 CI（含 Stage 7 原生 ARM64 VirtIO-GPU `640×480` 截屏 `dist/arm64-preview.png`）正在运行。
+  - 本地 `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：**通过（0 errors, 0 warnings）**；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`。
+  - GitHub Actions 7 阶段双架构 CI Run [#50499799196](https://github.com/wmsir/wmos/actions/runs/50499799196)：**首推一次全绿通过（`success`）**（`m4 selftest ok drm=ok virgl3d=ok wifi_hw=12 wpa3_sae=ok bt_prof=ok ec=ok hid=ok uvc=ok ipp=ok avsync=ok edid=ok msix=ok`、实机 PCIe 探测 `msix_devs=3 msi_devs=2`、11 条 M4 交互命令全通；Stage 7 原生 ARM64 实测 `virtio-gpu ok 640x480 ver=1 res_id=1 flush=ok`、`desktop rendered` 并抓取第 5 张实机截屏 `dist/arm64-preview.png`）；独立 5 屏真机视觉 QA（含 `arm64-preview-v43.png`）：**`VERDICT: SHIP`**。
 
 ---
 
