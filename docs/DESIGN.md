@@ -1,4 +1,4 @@
-# WMOS (`v47.0.0`) 系统设计与架构文档
+# WMOS (`v48.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` / 里程碑 `v47.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**全形态融合商用操作系统**（已完成商业化路线图 Milestone 1–6 Commercial GA 1.0、Commercial 2.0 + Universal Consumer OS 1.0，以及 Phase II 真机硬件体检/固件打包、真实开源软件生态 Lua 5.4.7 + SQL、全功能 ARM64 异常向量/GICv2/4 MiB 堆/VFS/VirtIO-Blk+Net/三形态 UI 与 3 大垂直商用 SKU，内置 `244` 条 Shell 命令）。
+**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` + 跨架构共享库 `wmos-core` / 里程碑 `v48.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**全形态融合商用操作系统**（涵盖 Commercial GA 1.0、Commercial 2.0 + Universal OS 1.0、Phase II 真机/Lua 5.4.7+SQL/ARM64/3 SKU 与 Phase III 统一页缓存/IRQ 异步多队列 I/O+EEVDF/扩展 Linux ABI/Web v6/`wmos-core` 跨架构共享/ARM64 4 级 MMU+EL0，内置 `249` 条 Shell 命令）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -1049,6 +1049,14 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - 新增 2048B 对齐 `VBAR_EL1` 16 槽异常向量表、GICv2 分发器与 CNTV 虚拟定时器 PPI 27、4 MiB IRQ 安全全局堆 `LockedArm64Heap`、`BTreeMap` 内存 VFS + 实时 `/proc/{version,cpuinfo,meminfo,uptime}`、VirtIO-MMIO Blk/Net v1/v2 真机驱动以及 Desktop/Tablet/Phone 三形态 ARM64 图形引擎；CI Stage 7 挂载真实 `virtio-blk-device` 与 `virtio-net-device` 验证 `irq`/`heap`/`ls /proc`/`cat /proc/version`/`blk`/`net`/`ui desktop|tablet|phone`。
 - **3 大垂直商用产品 SKU 与蓝图（[sandbox/agent_os.rs](../kernel/src/sandbox/agent_os.rs), [iot/edge_kiosk.rs](../kernel/src/iot/edge_kiosk.rs), [iot/devkit.rs](../kernel/src/iot/devkit.rs), [tools/wmos_agent_appliance.py](../tools/wmos_agent_appliance.py), [tools/wmos_signage_fleet.py](../tools/wmos_signage_fleet.py), [tools/wmos_devkit_sim.py](../tools/wmos_devkit_sim.py), [COMMERCIAL_PRODUCTS.md](COMMERCIAL_PRODUCTS.md)）**：
   - 交付 **AI Agent 安全沙箱专用 OS**（INT8 风险评估 + SHA-256 秒级快照回滚 + 哈希链审计，`agentos`）、**工业边缘/数字标牌 Kiosk 商用终端 OS**（`WMOSAB01` 抗掉电 A/B 存储 + 离线标牌调度 + 边缘规则，`edgekiosk`）以及 **商业化软硬一体开发套件**（`WMDK` CRC-16/CCITT 帧协议 + Q8 整数 PID 闭环控制 + 多节点集群，`devkit`；Shell 命令增至 `244` 条，`sw_vers` 升至 `47.0.0` / `26M4700`）。
+
+### 5.50 Phase III 长期通用 OS 核心架构（统一页缓存、IRQ 异步多队列 I/O + EEVDF、扩展 Linux ABI、Web v6、跨架构 `wmos-core` 与 ARM64 4 级 MMU/EL0，`v48.0.0`）
+
+- **统一页缓存与 2 MiB 大页池（[mem/pagecache.rs](../kernel/src/mem/pagecache.rs)）**：实现 `(inode_id, page_idx)` 4 KiB LRU 缓存、脏页追踪/按块写回与 2 MiB 透明大页分配器（`pagecache`）。
+- **IRQ 驱动多队列异步 I/O 与 EEVDF 大小核调度器（[drivers/async_io.rs](../kernel/src/drivers/async_io.rs)）**：实现每核 SQ/CQ 异步 I/O 队列、MSI-X 完成分发与基于整数虚拟截止时间（EEVDF）的 P/E-Core 能效调度（`asyncio`）。
+- **扩展 Linux ABI 深度兼容（[user/linux_abi_ext.rs](../kernel/src/user/linux_abi_ext.rs)）**：实现真实 `AF_UNIX SCM_RIGHTS` 文件描述符传递、`memfd_create` 共享内存密封、`inotify` 事件监控与 `seccomp-bpf` 内核态沙箱字节码虚拟机（`abiext`）。
+- **现代 Web 引擎 v6（[gfx/web_engine.rs](../kernel/src/gfx/web_engine.rs)）**：实现 HTML5 DOM 树、CSS3 级联特异性解析、盒模型布局与点击命中测试、DisplayList 光栅化与 JS-DOM 双向桥接（`webv6`）。
+- **跨架构共享核心库 `wmos-core` 与 ARM64 4 级 MMU / EL0 用户态（[wmos-core/src/lib.rs](../wmos-core/src/lib.rs), [kernel-aarch64/src/{mmu,el0_user}.rs](../kernel-aarch64/src/mmu.rs)）**：抽取 100% 安全 Rust（`#![forbid(unsafe_code)]`）跨架构共享 crate `wmos-core`（HAL Trait、无锁环形缓冲、RFC 网络编解码、ELF64 解析、USTAR VFS）并被 `kernel/` 与 `kernel-aarch64/` 共同依赖调用（`coretest`）；ARM64 落地 VMSAv8-64 4 级页表（`TTBR0_EL1`/`TTBR1_EL1` + 硬件 W^X `AP`/`PXN`/`UXN`）与 `EM_AARCH64` ELF64 + Linux AArch64 `SVC #0` EL0 用户态分发（`mmu`/`el0`；Shell 命令增至 `249` 条，`sw_vers` 升至 `48.0.0` / `26M4800`）。
 
 ---
 

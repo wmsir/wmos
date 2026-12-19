@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 limine = "0.5"
+wmos-core = { path = "../wmos-core" }
 
 [profile.dev]
 panic = "abort"

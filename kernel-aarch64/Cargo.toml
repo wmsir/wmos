@@ -3,6 +3,9 @@ name = "wmos-kernel-aarch64"
 version = "0.1.0"
 edition = "2021"
 
+[dependencies]
+wmos-core = { path = "../wmos-core" }
+
 [profile.dev]
 panic = "abort"
 

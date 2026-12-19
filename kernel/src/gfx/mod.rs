@@ -29,6 +29,7 @@ pub mod ui;
 pub mod vkb;
 pub mod wallpaper;
 pub mod wayland;
+pub mod web_engine;
 pub mod winsrv;
 
 pub use desktop::DesktopState;

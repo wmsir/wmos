@@ -40,6 +40,10 @@ jobs:
             ffmpeg-v1/out
           key: ${{ runner.os }}-wmos-musl125-ffmpeg71-v1
 
+      - name: Test cross-arch shared crate (wmos-core)
+        working-directory: wmos-core
+        run: cargo test
+
       - name: Build wmos kernel
         working-directory: kernel
         run: cargo build --release

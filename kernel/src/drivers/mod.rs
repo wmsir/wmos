@@ -1,5 +1,6 @@
 pub mod acpi_ec;
 pub mod ahci;
+pub mod async_io;
 pub mod audio;
 pub mod block;
 pub mod bringup;

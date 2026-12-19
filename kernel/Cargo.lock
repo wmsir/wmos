@@ -18,8 +18,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wmos-core"
+version = "0.1.0"
+
+[[package]]
 name = "wmos-kernel"
 version = "0.1.0"
 dependencies = [
  "limine",
+ "wmos-core",
 ]

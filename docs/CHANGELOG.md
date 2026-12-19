@@ -18,6 +18,19 @@
 
 ---
 
+## [v48.0.0] - 2026-12-20 (Phase III: Unified Page Cache, IRQ Async Multi-Queue I/O + EEVDF, Extended Linux ABI, Web Engine v6, Cross-Arch `wmos-core` & ARM64 4-Level MMU/EL0)
+
+- **变更类型**：`feat` / `mem` / `drivers` / `user` / `gfx` / `arm64` / `ci` / `docs`
+- **改动文件**：
+  - Phase III 6 大长期架构模块（`L3-1` .. `L3-6`）：`kernel/src/mem/pagecache.rs`、`kernel/src/drivers/async_io.rs`、`kernel/src/user/linux_abi_ext.rs`、`kernel/src/gfx/web_engine.rs`、`wmos-core/{Cargo.toml,src/{lib,hal,ringbuf,net_proto,elf_header,tar_vfs}.rs}`、`kernel-aarch64/src/{mmu,el0_user}.rs`（均新增）
+  - 双架构共享依赖接入与 5 条新 x86_64 Shell 命令（`pagecache`/`asyncio`/`abiext`/`webv6`/`coretest`，总计 `249` 条命令，`sw_vers` `48.0.0` / `26M4800`）+ 3 条 ARM64 Shell 命令（`mmu`/`el0`/`coretest`）：`kernel/Cargo.toml`、`kernel-aarch64/Cargo.toml`、`kernel/src/{mem/mod,drivers/mod,user/mod,gfx/mod,main,shell,installer,arch/crash,arch/syscall,drivers/virtio_gpu,fs/procfs,gfx/apps,gfx/browser,gfx/codec,gfx/desktop,gfx/kiosk,gfx/plugin,net/httpd,net/superdev,ota/ab,pkg/mod}.rs`、`kernel-aarch64/src/{main,vfs,apps_ui}.rs`、`.gitignore`、`scripts/{build-images,verify-qemu}.sh`、`.github/workflows/build.yml`、`docs/{DESIGN,CHANGELOG,COMMERCIAL_RELEASE_GA}.md`、`README.md`
+- **变更摘要**：
+  - **Phase III 长期通用 OS 核心架构（6 路 Swarm 一次性零冲突集成）**：交付统一 4 KiB 页缓存 + 脏页写回 + 2 MiB 大页池；交付 IRQ 驱动多队列异步 I/O 与 EEVDF 大小核调度器；交付 `AF_UNIX SCM_RIGHTS` FD 传递、`memfd_create`、`inotify` 与 `seccomp-bpf` VM；交付 HTML5 DOM/CSS3 级联/盒布局/DisplayList/JS-DOM 现代 Web 引擎 v6；正式抽取 `#![forbid(unsafe_code)]` 跨架构共享 crate `wmos-core` 并由 `kernel/` 与 `kernel-aarch64/` 共同依赖；为原生 ARM64 内核交付 VMSAv8-64 4 级 MMU 页表（硬件 W^X）与 `EM_AARCH64` ELF64 / `SVC #0` EL0 用户态 ABI。
+- **验证结果**：
+  - 本地 `wmos-core` `cargo test` 全通 + `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**0 errors, 0 warnings**；`SH_CR_TOTAL=0`；GitHub Actions 7 阶段双架构 CI 正在运行。
+
+---
+
 ## [v47.0.0] - 2026-12-20 (Phase II: Bare-Metal Bring-up + Real OSS Lua 5.4.7/SQL + Unified ARM64 Kernel + 3 Commercial Product SKUs)
 
 - **变更类型**：`feat` / `drivers` / `user` / `arm64` / `sandbox` / `iot` / `tools` / `ci` / `docs`

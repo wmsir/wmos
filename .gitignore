@@ -1,5 +1,7 @@
 /kernel/target/
 /kernel-aarch64/target/
+/wmos-core/target/
+/lua-5.4.7/
 /dist/
 /limine/
 /musl-v1/

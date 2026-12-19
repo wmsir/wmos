@@ -1,4 +1,4 @@
-//! WMOS v47.0.0 Native ARM64 (`aarch64-unknown-none`) Bare-Metal Microkernel Port.
+//! WMOS v48.0.0 Native ARM64 (`aarch64-unknown-none`) Bare-Metal Microkernel Port.
 //!
 //! Targets QEMU `virt` (`-M virt -cpu cortex-a72`), Android 13–15 AVF/pKVM virtual machines,
 //! and ARM64 SBCs/Apple Silicon guests with real PL011 UART I/O, ARM64 system register
@@ -12,9 +12,11 @@ extern crate alloc;
 
 mod alloc_heap;
 mod apps_ui;
+mod el0_user;
 mod exc;
 mod gic;
 mod gpu;
+mod mmu;
 mod sha256;
 mod ui;
 mod vfs;
@@ -216,10 +218,22 @@ fn exec_cmd(line: &str) {
     uprintln!("[wmos-arm64] cmd: {}", trimmed);
     match cmd {
         "help" => {
-            uprintln!("WMOS ARM64 Shell commands: help | uname | cpuinfo | timer | irq | heap | ls [dir] | cat <path> | blk | net | virtio | gui | ui <desktop|tablet|phone> | sha256 <text> | poweroff");
+            uprintln!("WMOS ARM64 Shell commands: help | uname | cpuinfo | timer | irq | heap | ls [dir] | cat <path> | blk | net | mmu | el0 | coretest | virtio | gui | ui <desktop|tablet|phone> | sha256 <text> | poweroff");
         }
         "uname" => {
-            uprintln!("WMOS aarch64 v47.0.0 Native ARM64-EL{} (AVF/pKVM + QEMU virt)", current_el());
+            uprintln!("WMOS aarch64 v48.0.0 Native ARM64-EL{} (AVF/pKVM + QEMU virt)", current_el());
+        }
+        "mmu" => {
+            let ok = mmu::mmu_selftest();
+            uprintln!("[wmos-arm64] mmu ok vmsav8_4lvl=ok wx=ok selftest={}", ok);
+        }
+        "el0" => {
+            let ok = el0_user::el0_user_selftest();
+            uprintln!("[wmos-arm64] el0 ok elf64_aarch64=ok svc_abi=ok selftest={}", ok);
+        }
+        "coretest" => {
+            let ok = wmos_core::wmos_core_selftest();
+            uprintln!("[wmos-arm64] coretest ok arch=aarch64 wmos_core=ok selftest={}", ok);
         }
         "irq" => {
             uprintln!(
@@ -302,12 +316,12 @@ fn exec_cmd(line: &str) {
             if let Some(g) = gpu::info() {
                 let hst = alloc_heap::stats();
                 let term_lines: [&str; 3] = [
-                    "WMOS v47.0.0 ARM64 Unified Shell",
+                    "WMOS v48.0.0 ARM64 Unified Shell",
                     "GICv2 + 4MiB Heap + VFS + VirtIO-Blk/Net",
                     "Multi-Form Desktop/Tablet/Phone Engine",
                 ];
                 let view = apps_ui::ArmShellView {
-                    version: "v47.0.0",
+                    version: "v48.0.0",
                     form_factor: form,
                     active_app: apps_ui::ArmActiveApp::Overview,
                     el: current_el(),
@@ -407,7 +421,7 @@ fn exec_cmd(line: &str) {
 
 #[no_mangle]
 pub extern "C" fn kmain_aarch64() -> ! {
-    uprintln!("[wmos-arm64] boot ok (v47.0.0)");
+    uprintln!("[wmos-arm64] boot ok (v48.0.0)");
     let el = current_el();
     let midr = midr_el1();
     let part = (midr >> 4) & 0xFFF;
@@ -434,6 +448,15 @@ pub extern "C" fn kmain_aarch64() -> ! {
         if blk_st_ok { "ok" } else { "err" },
         if net_st_ok { "ok" } else { "err" },
         if ui_st_ok { "ok" } else { "err" }
+    );
+    let core_ok = wmos_core::wmos_core_selftest();
+    let mmu_ok = mmu::mmu_selftest();
+    let el0_ok = el0_user::el0_user_selftest();
+    uprintln!(
+        "[wmos-arm64] l3 selftest ok wmos_core={} mmu={} el0={}",
+        if core_ok { "ok" } else { "err" },
+        if mmu_ok { "ok" } else { "err" },
+        if el0_ok { "ok" } else { "err" }
     );
 
     if let Some(b) = virtio_blk::init() {

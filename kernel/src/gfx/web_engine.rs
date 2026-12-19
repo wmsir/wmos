@@ -1,0 +1,2520 @@
+//! Modern Web Engine Core v6 (`gfx/web_engine.rs`).
+//!
+//! Pure-integer `#![no_std]` web engine pipeline featuring:
+//! 1. HTML5 tokenizer & arena-backed DOM tree (`DomDocument`, `DomNode`, `DomNodeKind`).
+//! 2. CSS3 stylesheet parser & W3C specificity cascade (`Stylesheet`, `Specificity`, `ComputedStyle`).
+//! 3. Integer box layout tree (`Block`, `FlexRow`, `FlexCol`, `None`), hit-testing & DisplayList rasterizer.
+//! 4. JS-to-DOM mutation bridge (`DomBridgeOp`, `apply_js_mutations`).
+
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::cmp::Ordering;
+
+// ============================================================================
+// 1. HTML5 Tokenizer & Arena DOM Tree
+// ============================================================================
+
+/// Arena index uniquely identifying a node inside [`DomDocument`].
+pub type DomNodeId = usize;
+
+/// Payload kind for a DOM arena node.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DomNodeKind {
+    Document,
+    Element {
+        tag: String,
+        id: String,
+        classes: Vec<String>,
+        inline_style: String,
+        attrs: Vec<(String, String)>,
+    },
+    Text(String),
+}
+
+/// Arena-allocated DOM tree node.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DomNode {
+    pub id: DomNodeId,
+    pub parent: Option<DomNodeId>,
+    pub children: Vec<DomNodeId>,
+    pub kind: DomNodeKind,
+}
+
+/// Arena-backed HTML5 DOM document.
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct DomDocument {
+    pub nodes: Vec<DomNode>,
+    pub root: DomNodeId,
+}
+
+const VOID_ELEMENTS: &[&str] = &[
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
+    "source", "track", "wbr",
+];
+
+fn is_void_element(tag: &str) -> bool {
+    VOID_ELEMENTS.iter().any(|&v| v == tag)
+}
+
+fn is_raw_text_element(tag: &str) -> bool {
+    tag == "style" || tag == "script"
+}
+
+fn is_non_rendered_element(tag: &str) -> bool {
+    matches!(tag, "head" | "style" | "script" | "meta" | "title" | "link")
+}
+
+fn to_ascii_lower(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        out.push(ch.to_ascii_lowercase());
+    }
+    out
+}
+
+fn decode_html_entities(input: &str) -> String {
+    if !input.contains('&') {
+        return String::from(input);
+    }
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'&' {
+            if let Some(rel_semi) = input[i..].find(';') {
+                let entity = &input[i + 1..i + rel_semi];
+                let decoded = match entity {
+                    "amp" => Some('&'),
+                    "lt" => Some('<'),
+                    "gt" => Some('>'),
+                    "quot" => Some('"'),
+                    "apos" => Some('\''),
+                    "nbsp" => Some(' '),
+                    _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                        u32::from_str_radix(&entity[2..], 16)
+                            .ok()
+                            .and_then(char::from_u32)
+                    }
+                    _ if entity.starts_with('#') => entity[1..]
+                        .parse::<u32>()
+                        .ok()
+                        .and_then(char::from_u32),
+                    _ => None,
+                };
+                if let Some(ch) = decoded {
+                    out.push(ch);
+                    i += rel_semi + 1;
+                    continue;
+                }
+            }
+        }
+        let ch = input[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn collapse_html_whitespace(raw: &str) -> String {
+    let mut out = String::new();
+    let mut in_ws = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_whitespace() {
+            if !in_ws && !out.is_empty() {
+                out.push(' ');
+                in_ws = true;
+            }
+        } else {
+            out.push(ch);
+            in_ws = false;
+        }
+    }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+fn split_classes(class_list: &str) -> Vec<String> {
+    let mut classes = Vec::new();
+    for tok in class_list.split_ascii_whitespace() {
+        if !tok.is_empty() {
+            classes.push(String::from(tok));
+        }
+    }
+    classes
+}
+
+fn parse_tag_attributes(attr_src: &str) -> Vec<(String, String)> {
+    let bytes = attr_src.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut attrs = Vec::new();
+
+    while i < len {
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= len || bytes[i] == b'/' {
+            break;
+        }
+
+        let name_start = i;
+        while i < len
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'/'
+            && bytes[i] != b'>'
+        {
+            i += 1;
+        }
+        if i == name_start {
+            i += 1;
+            continue;
+        }
+        let name = to_ascii_lower(&attr_src[name_start..i]);
+
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+
+        let value = if i < len && bytes[i] == b'=' {
+            i += 1;
+            while i < len && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < len && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                let quote = bytes[i];
+                i += 1;
+                let val_start = i;
+                while i < len && bytes[i] != quote {
+                    i += 1;
+                }
+                let raw_val = &attr_src[val_start..i];
+                if i < len {
+                    i += 1;
+                }
+                decode_html_entities(raw_val)
+            } else {
+                let val_start = i;
+                while i < len
+                    && !bytes[i].is_ascii_whitespace()
+                    && bytes[i] != b'>'
+                    && bytes[i] != b'/'
+                {
+                    i += 1;
+                }
+                decode_html_entities(&attr_src[val_start..i])
+            }
+        } else {
+            String::new()
+        };
+
+        attrs.push((name, value));
+    }
+
+    attrs
+}
+
+fn find_closing_raw_tag(html: &str, start: usize, tag: &str) -> Option<(usize, usize)> {
+    let bytes = html.as_bytes();
+    let tag_bytes = tag.as_bytes();
+    let mut i = start;
+    while i + 2 + tag_bytes.len() < bytes.len() {
+        if bytes[i] == b'<' && bytes[i + 1] == b'/' {
+            let name_start = i + 2;
+            let name_end = name_start + tag_bytes.len();
+            if name_end <= bytes.len() {
+                let mut matched = true;
+                for k in 0..tag_bytes.len() {
+                    if bytes[name_start + k].to_ascii_lowercase() != tag_bytes[k] {
+                        matched = false;
+                        break;
+                    }
+                }
+                if matched {
+                    let mut j = name_end;
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j < bytes.len() && bytes[j] == b'>' {
+                        return Some((i, j + 1));
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn find_tag_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut i = start;
+    let mut quote: u8 = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote != 0 {
+            if b == quote {
+                quote = 0;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = b;
+        } else if b == b'>' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+impl DomDocument {
+    /// Creates an empty DOM document containing only the root `Document` node.
+    #[allow(dead_code)]
+    pub fn new() -> Self {
+        let root_node = DomNode {
+            id: 0,
+            parent: None,
+            children: Vec::new(),
+            kind: DomNodeKind::Document,
+        };
+        Self {
+            nodes: vec![root_node],
+            root: 0,
+        }
+    }
+
+    fn alloc_node(&mut self, parent: Option<DomNodeId>, kind: DomNodeKind) -> DomNodeId {
+        let id = self.nodes.len();
+        self.nodes.push(DomNode {
+            id,
+            parent,
+            children: Vec::new(),
+            kind,
+        });
+        if let Some(pid) = parent {
+            if pid < self.nodes.len() {
+                self.nodes[pid].children.push(id);
+            }
+        }
+        id
+    }
+
+    /// Tokenizes and parses an HTML5 document (including `<style>` blocks, comments,
+    /// void elements, self-closing tags, and entity decoding) into an arena DOM tree.
+    #[allow(dead_code)]
+    pub fn parse_html(html: &str) -> Self {
+        let mut doc = Self::new();
+        let mut stack: Vec<DomNodeId> = vec![doc.root];
+        let bytes = html.as_bytes();
+        let len = bytes.len();
+        let mut i = 0usize;
+
+        while i < len {
+            if bytes[i] == b'<' {
+                // HTML comment: <!-- ... -->
+                if html[i..].starts_with("<!--") {
+                    if let Some(end_rel) = html[i + 4..].find("-->") {
+                        i = i + 4 + end_rel + 3;
+                    } else {
+                        break;
+                    }
+                    continue;
+                }
+
+                // Declaration / DOCTYPE / Processing instruction: <!...> or <?...>
+                if i + 1 < len && (bytes[i + 1] == b'!' || bytes[i + 1] == b'?') {
+                    if let Some(gt) = find_tag_end(bytes, i + 2) {
+                        i = gt + 1;
+                    } else {
+                        break;
+                    }
+                    continue;
+                }
+
+                let Some(gt) = find_tag_end(bytes, i + 1) else {
+                    break;
+                };
+                let inside = html[i + 1..gt].trim();
+                i = gt + 1;
+
+                if inside.is_empty() {
+                    continue;
+                }
+
+                // Closing tag </tag>
+                if let Some(rest) = inside.strip_prefix('/') {
+                    let close_name = to_ascii_lower(
+                        rest.split_ascii_whitespace().next().unwrap_or(""),
+                    );
+                    if !close_name.is_empty() {
+                        let mut match_pos = None;
+                        for idx in (1..stack.len()).rev() {
+                            if let DomNodeKind::Element { ref tag, .. } = doc.nodes[stack[idx]].kind {
+                                if *tag == close_name {
+                                    match_pos = Some(idx);
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some(pos) = match_pos {
+                            stack.truncate(pos);
+                        }
+                    }
+                    continue;
+                }
+
+                // Opening or self-closing tag
+                let self_closing = inside.ends_with('/');
+                let body = if self_closing {
+                    inside[..inside.len() - 1].trim_end()
+                } else {
+                    inside
+                };
+
+                let mut split_idx = body.len();
+                for (b_idx, ch) in body.char_indices() {
+                    if ch.is_ascii_whitespace() {
+                        split_idx = b_idx;
+                        break;
+                    }
+                }
+                let tag = to_ascii_lower(&body[..split_idx]);
+                if tag.is_empty() {
+                    continue;
+                }
+                let attr_part = if split_idx < body.len() {
+                    &body[split_idx..]
+                } else {
+                    ""
+                };
+                let attrs = parse_tag_attributes(attr_part);
+
+                let mut el_id = String::new();
+                let mut classes = Vec::new();
+                let mut inline_style = String::new();
+                for (k, v) in &attrs {
+                    if k == "id" {
+                        el_id = v.clone();
+                    } else if k == "class" {
+                        classes = split_classes(v);
+                    } else if k == "style" {
+                        inline_style = v.clone();
+                    }
+                }
+
+                let parent = *stack.last().unwrap_or(&doc.root);
+                let node_id = doc.alloc_node(
+                    Some(parent),
+                    DomNodeKind::Element {
+                        tag: tag.clone(),
+                        id: el_id,
+                        classes,
+                        inline_style,
+                        attrs,
+                    },
+                );
+
+                if is_raw_text_element(&tag) && !self_closing {
+                    if let Some((close_start, close_after)) = find_closing_raw_tag(html, i, &tag) {
+                        let raw_text = &html[i..close_start];
+                        if !raw_text.is_empty() {
+                            doc.alloc_node(Some(node_id), DomNodeKind::Text(String::from(raw_text)));
+                        }
+                        i = close_after;
+                    } else {
+                        let raw_text = &html[i..];
+                        if !raw_text.is_empty() {
+                            doc.alloc_node(Some(node_id), DomNodeKind::Text(String::from(raw_text)));
+                        }
+                        i = len;
+                    }
+                } else if !self_closing && !is_void_element(&tag) {
+                    stack.push(node_id);
+                }
+            } else {
+                let text_start = i;
+                while i < len && bytes[i] != b'<' {
+                    i += 1;
+                }
+                let raw = &html[text_start..i];
+                let decoded = decode_html_entities(raw);
+                let parent = *stack.last().unwrap_or(&doc.root);
+                let preserve_ws = match doc.nodes[parent].kind {
+                    DomNodeKind::Element { ref tag, .. } => tag == "pre" || tag == "code",
+                    _ => false,
+                };
+                let final_text = if preserve_ws {
+                    decoded
+                } else {
+                    collapse_html_whitespace(&decoded)
+                };
+                if !final_text.is_empty() {
+                    doc.alloc_node(Some(parent), DomNodeKind::Text(final_text));
+                }
+            }
+        }
+
+        doc
+    }
+
+    /// Collects all reachable DOM node IDs in document preorder (DFS).
+    fn preorder_nodes(&self) -> Vec<DomNodeId> {
+        let mut order = Vec::with_capacity(self.nodes.len());
+        let mut stack = vec![self.root];
+        while let Some(nid) = stack.pop() {
+            if nid >= self.nodes.len() {
+                continue;
+            }
+            order.push(nid);
+            let children = &self.nodes[nid].children;
+            for &cid in children.iter().rev() {
+                stack.push(cid);
+            }
+        }
+        order
+    }
+
+    /// Returns the first element in document order whose `id` attribute equals `id`.
+    #[allow(dead_code)]
+    pub fn get_element_by_id(&self, id: &str) -> Option<DomNodeId> {
+        if id.is_empty() {
+            return None;
+        }
+        for nid in self.preorder_nodes() {
+            if let DomNodeKind::Element { id: ref el_id, .. } = self.nodes[nid].kind {
+                if el_id == id {
+                    return Some(nid);
+                }
+            }
+        }
+        None
+    }
+
+    /// Returns the first element matching a CSS selector (`#id`, `.class`, `tag`,
+    /// compound `tag.class`, descendant `A B`, child `A > B`, or comma-separated list).
+    #[allow(dead_code)]
+    pub fn query_selector(&self, sel: &str) -> Option<DomNodeId> {
+        let parsed = parse_selector_list(sel);
+        if parsed.is_empty() {
+            return None;
+        }
+        for nid in self.preorder_nodes() {
+            if matches!(self.nodes[nid].kind, DomNodeKind::Element { .. })
+                && parsed.iter().any(|s| selector_matches(self, nid, s))
+            {
+                return Some(nid);
+            }
+        }
+        None
+    }
+
+    /// Returns all elements in document order matching a CSS selector list.
+    #[allow(dead_code)]
+    pub fn query_selector_all(&self, sel: &str) -> Vec<DomNodeId> {
+        let parsed = parse_selector_list(sel);
+        if parsed.is_empty() {
+            return Vec::new();
+        }
+        let mut hits = Vec::new();
+        for nid in self.preorder_nodes() {
+            if matches!(self.nodes[nid].kind, DomNodeKind::Element { .. })
+                && parsed.iter().any(|s| selector_matches(self, nid, s))
+            {
+                hits.push(nid);
+            }
+        }
+        hits
+    }
+
+    /// Replaces the text content of an element or text node.
+    #[allow(dead_code)]
+    pub fn set_text_content(&mut self, id: DomNodeId, text: &str) -> bool {
+        if id >= self.nodes.len() {
+            return false;
+        }
+        match self.nodes[id].kind {
+            DomNodeKind::Text(ref mut s) => {
+                *s = String::from(text);
+                true
+            }
+            DomNodeKind::Element { .. } => {
+                let old_children = core::mem::take(&mut self.nodes[id].children);
+                for cid in old_children {
+                    if cid < self.nodes.len() {
+                        self.nodes[cid].parent = None;
+                    }
+                }
+                if !text.is_empty() {
+                    self.alloc_node(Some(id), DomNodeKind::Text(String::from(text)));
+                }
+                true
+            }
+            DomNodeKind::Document => false,
+        }
+    }
+
+    /// Updates an element's inline `style` declarations (merging new declarations over
+    /// existing inline properties, or clearing inline styles if `css_decl` is empty).
+    #[allow(dead_code)]
+    pub fn set_inline_style(&mut self, id: DomNodeId, css_decl: &str) -> bool {
+        if id >= self.nodes.len() {
+            return false;
+        }
+        let merged = match self.nodes[id].kind {
+            DomNodeKind::Element {
+                ref inline_style, ..
+            } => {
+                if css_decl.trim().is_empty() {
+                    String::new()
+                } else {
+                    merge_inline_declarations(inline_style, css_decl)
+                }
+            }
+            _ => return false,
+        };
+
+        if let DomNodeKind::Element {
+            ref mut inline_style,
+            ref mut attrs,
+            ..
+        } = self.nodes[id].kind
+        {
+            *inline_style = merged.clone();
+            if let Some((_, val)) = attrs.iter_mut().find(|(k, _)| k == "style") {
+                *val = merged;
+            } else if !merged.is_empty() {
+                attrs.push((String::from("style"), merged));
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Appends a new element child to `parent` and returns its allocated [`DomNodeId`].
+    #[allow(dead_code)]
+    pub fn append_element(
+        &mut self,
+        parent: DomNodeId,
+        tag: &str,
+        id: &str,
+        class_list: &str,
+    ) -> Option<DomNodeId> {
+        if parent >= self.nodes.len() {
+            return None;
+        }
+        if matches!(self.nodes[parent].kind, DomNodeKind::Text(_)) {
+            return None;
+        }
+        let norm_tag = to_ascii_lower(tag.trim());
+        if norm_tag.is_empty() {
+            return None;
+        }
+        let classes = split_classes(class_list);
+        let mut attrs = Vec::new();
+        if !id.is_empty() {
+            attrs.push((String::from("id"), String::from(id)));
+        }
+        if !class_list.trim().is_empty() {
+            attrs.push((String::from("class"), String::from(class_list.trim())));
+        }
+        let cid = self.alloc_node(
+            Some(parent),
+            DomNodeKind::Element {
+                tag: norm_tag,
+                id: String::from(id),
+                classes,
+                inline_style: String::new(),
+                attrs,
+            },
+        );
+        Some(cid)
+    }
+
+    /// Recursively collects all descendant text content of node `id` in document order.
+    #[allow(dead_code)]
+    pub fn text_content(&self, id: DomNodeId) -> String {
+        if id >= self.nodes.len() {
+            return String::new();
+        }
+        let mut out = String::new();
+        let mut stack = vec![id];
+        while let Some(nid) = stack.pop() {
+            if nid >= self.nodes.len() {
+                continue;
+            }
+            match self.nodes[nid].kind {
+                DomNodeKind::Text(ref s) => out.push_str(s),
+                DomNodeKind::Document | DomNodeKind::Element { .. } => {
+                    for &cid in self.nodes[nid].children.iter().rev() {
+                        stack.push(cid);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Extracts concatenated CSS text from all `<style>` elements in document order.
+    #[allow(dead_code)]
+    pub fn extract_style_css(&self) -> String {
+        let mut css = String::new();
+        for nid in self.preorder_nodes() {
+            if let DomNodeKind::Element { ref tag, .. } = self.nodes[nid].kind {
+                if tag == "style" {
+                    let block = self.text_content(nid);
+                    if !block.is_empty() {
+                        css.push_str(&block);
+                        css.push('\n');
+                    }
+                }
+            }
+        }
+        css
+    }
+
+    /// Concatenates only direct `Text` children of an element node.
+    fn direct_text(&self, id: DomNodeId) -> String {
+        if id >= self.nodes.len() {
+            return String::new();
+        }
+        let mut out = String::new();
+        for &cid in &self.nodes[id].children {
+            if cid < self.nodes.len() {
+                if let DomNodeKind::Text(ref s) = self.nodes[cid].kind {
+                    if !s.is_empty() {
+                        if !out.is_empty() {
+                            out.push(' ');
+                        }
+                        out.push_str(s);
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+impl Default for DomDocument {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn merge_inline_declarations(existing: &str, added: &str) -> String {
+    let mut entries: Vec<(String, String)> = Vec::new();
+    for raw_src in [existing, added] {
+        for part in raw_src.split(';') {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(colon) = trimmed.find(':') {
+                let prop = to_ascii_lower(trimmed[..colon].trim());
+                let val = trimmed[colon + 1..].trim();
+                if prop.is_empty() || val.is_empty() {
+                    continue;
+                }
+                if let Some((_, slot)) = entries.iter_mut().find(|(p, _)| *p == prop) {
+                    *slot = String::from(val);
+                } else {
+                    entries.push((prop, String::from(val)));
+                }
+            }
+        }
+    }
+    let mut out = String::new();
+    for (idx, (prop, val)) in entries.iter().enumerate() {
+        if idx > 0 {
+            out.push_str("; ");
+        }
+        out.push_str(prop);
+        out.push_str(": ");
+        out.push_str(val);
+    }
+    out
+}
+
+// ============================================================================
+// 2. CSS3 Stylesheet Parser & W3C Specificity Cascade Engine
+// ============================================================================
+
+/// W3C CSS Selectors Level 3 specificity tuple `(ids, classes, tags)`.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Specificity(pub u16, pub u16, pub u16);
+
+/// Supported CSS display layout modes.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayMode {
+    Block,
+    FlexRow,
+    FlexCol,
+    None,
+}
+
+/// Pure-integer computed style properties for a DOM node.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ComputedStyle {
+    pub display: DisplayMode,
+    pub color: u32,
+    pub bg_color: Option<u32>,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+    pub padding: i32,
+    pub margin: i32,
+    pub gap: i32,
+    pub border_radius: i32,
+    pub font_size: i32,
+}
+
+impl Default for ComputedStyle {
+    fn default() -> Self {
+        Self {
+            display: DisplayMode::Block,
+            color: 0xFF11_1827,
+            bg_color: None,
+            width: None,
+            height: None,
+            padding: 0,
+            margin: 0,
+            gap: 0,
+            border_radius: 0,
+            font_size: 16,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Combinator {
+    Descendant,
+    Child,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SimpleSelector {
+    tag: Option<String>,
+    ids: Vec<String>,
+    classes: Vec<String>,
+}
+
+impl SimpleSelector {
+    fn specificity(&self) -> Specificity {
+        let id_c = self.ids.len().min(u16::MAX as usize) as u16;
+        let cls_c = self.classes.len().min(u16::MAX as usize) as u16;
+        let tag_c = if self.tag.is_some() { 1 } else { 0 };
+        Specificity(id_c, cls_c, tag_c)
+    }
+
+    fn matches_node(&self, node: &DomNode) -> bool {
+        let DomNodeKind::Element {
+            ref tag,
+            ref id,
+            ref classes,
+            ..
+        } = node.kind
+        else {
+            return false;
+        };
+
+        if let Some(ref req_tag) = self.tag {
+            if tag != req_tag {
+                return false;
+            }
+        }
+        for req_id in &self.ids {
+            if id != req_id {
+                return false;
+            }
+        }
+        for req_cls in &self.classes {
+            if !classes.iter().any(|c| c == req_cls) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ComplexSelector {
+    /// Sequence of simple selectors paired with the combinator leading from the previous part.
+    parts: Vec<(Option<Combinator>, SimpleSelector)>,
+    specificity: Specificity,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CssDeclaration {
+    name: String,
+    value: String,
+    important: bool,
+}
+
+#[derive(Clone, Debug)]
+struct CssRule {
+    selectors: Vec<ComplexSelector>,
+    declarations: Vec<CssDeclaration>,
+}
+
+/// Parsed CSS3 stylesheet containing ordered rule blocks.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default)]
+pub struct Stylesheet {
+    rules: Vec<CssRule>,
+}
+
+fn strip_css_comments(css: &str) -> String {
+    let bytes = css.as_bytes();
+    let mut out = String::with_capacity(css.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            if i + 1 < bytes.len() {
+                i += 2;
+            } else {
+                break;
+            }
+        } else {
+            let ch = css[i..].chars().next().unwrap_or(' ');
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn parse_simple_selector(token: &str) -> Option<SimpleSelector> {
+    let s = token.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    let mut tag = None;
+    let mut ids = Vec::new();
+    let mut classes = Vec::new();
+
+    if bytes[0] == b'*' {
+        i = 1;
+    } else if bytes[0] != b'#' && bytes[0] != b'.' && bytes[0] != b':' {
+        let start = i;
+        while i < bytes.len() && bytes[i] != b'#' && bytes[i] != b'.' && bytes[i] != b':' {
+            i += 1;
+        }
+        let raw_tag = &s[start..i];
+        if !raw_tag.is_empty() {
+            tag = Some(to_ascii_lower(raw_tag));
+        }
+    }
+
+    while i < bytes.len() {
+        let marker = bytes[i];
+        i += 1;
+        let start = i;
+        while i < bytes.len() && bytes[i] != b'#' && bytes[i] != b'.' && bytes[i] != b':' {
+            i += 1;
+        }
+        let ident = &s[start..i];
+        if ident.is_empty() {
+            continue;
+        }
+        match marker {
+            b'#' => ids.push(String::from(ident)),
+            b'.' => classes.push(String::from(ident)),
+            _ => {}
+        }
+    }
+
+    Some(SimpleSelector { tag, ids, classes })
+}
+
+fn parse_complex_selector(src: &str) -> Option<ComplexSelector> {
+    let trimmed = src.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let mut spaced = String::with_capacity(trimmed.len() + 8);
+    for ch in trimmed.chars() {
+        if ch == '>' {
+            spaced.push_str(" > ");
+        } else {
+            spaced.push(ch);
+        }
+    }
+
+    let mut parts: Vec<(Option<Combinator>, SimpleSelector)> = Vec::new();
+    let mut pending_comb: Option<Combinator> = None;
+
+    for tok in spaced.split_ascii_whitespace() {
+        if tok == ">" {
+            pending_comb = Some(Combinator::Child);
+            continue;
+        }
+        let simple = parse_simple_selector(tok)?;
+        let comb = if parts.is_empty() {
+            None
+        } else {
+            Some(pending_comb.unwrap_or(Combinator::Descendant))
+        };
+        pending_comb = None;
+        parts.push((comb, simple));
+    }
+
+    if parts.is_empty() {
+        return None;
+    }
+
+    let mut spec = Specificity(0, 0, 0);
+    for (_, simple) in &parts {
+        let s = simple.specificity();
+        spec.0 = spec.0.saturating_add(s.0);
+        spec.1 = spec.1.saturating_add(s.1);
+        spec.2 = spec.2.saturating_add(s.2);
+    }
+
+    Some(ComplexSelector {
+        parts,
+        specificity: spec,
+    })
+}
+
+fn parse_selector_list(src: &str) -> Vec<ComplexSelector> {
+    let mut out = Vec::new();
+    for piece in src.split(',') {
+        if let Some(sel) = parse_complex_selector(piece) {
+            out.push(sel);
+        }
+    }
+    out
+}
+
+fn selector_matches(doc: &DomDocument, node_id: DomNodeId, sel: &ComplexSelector) -> bool {
+    if node_id >= doc.nodes.len() || sel.parts.is_empty() {
+        return false;
+    }
+    selector_matches_at(doc, node_id, sel, sel.parts.len() - 1)
+}
+
+fn selector_matches_at(
+    doc: &DomDocument,
+    node_id: DomNodeId,
+    sel: &ComplexSelector,
+    part_idx: usize,
+) -> bool {
+    if node_id >= doc.nodes.len() {
+        return false;
+    }
+    let (comb, ref simple) = sel.parts[part_idx];
+    if !simple.matches_node(&doc.nodes[node_id]) {
+        return false;
+    }
+    if part_idx == 0 {
+        return true;
+    }
+
+    match comb.unwrap_or(Combinator::Descendant) {
+        Combinator::Child => {
+            if let Some(pid) = doc.nodes[node_id].parent {
+                selector_matches_at(doc, pid, sel, part_idx - 1)
+            } else {
+                false
+            }
+        }
+        Combinator::Descendant => {
+            let mut cur = doc.nodes[node_id].parent;
+            while let Some(anc) = cur {
+                if selector_matches_at(doc, anc, sel, part_idx - 1) {
+                    return true;
+                }
+                cur = if anc < doc.nodes.len() {
+                    doc.nodes[anc].parent
+                } else {
+                    None
+                };
+            }
+            false
+        }
+    }
+}
+
+fn parse_declarations(block: &str) -> Vec<CssDeclaration> {
+    let mut decls = Vec::new();
+    for part in block.split(';') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some(colon) = trimmed.find(':') else {
+            continue;
+        };
+        let name = to_ascii_lower(trimmed[..colon].trim());
+        let raw_val = trimmed[colon + 1..].trim();
+        if name.is_empty() || raw_val.is_empty() {
+            continue;
+        }
+
+        let (val_str, important) = if let Some(stripped) = strip_important_suffix(raw_val) {
+            (stripped, true)
+        } else {
+            (raw_val, false)
+        };
+
+        decls.push(CssDeclaration {
+            name,
+            value: String::from(val_str),
+            important,
+        });
+    }
+    decls
+}
+
+fn strip_important_suffix(val: &str) -> Option<&str> {
+    let lower = to_ascii_lower(val);
+    if lower.ends_with("!important") {
+        let cut = val.len().saturating_sub("!important".len());
+        Some(val[..cut].trim_end())
+    } else {
+        None
+    }
+}
+
+impl Stylesheet {
+    /// Creates an empty stylesheet.
+    #[allow(dead_code)]
+    pub fn new() -> Self {
+        Self { rules: Vec::new() }
+    }
+
+    /// Parses CSS3 stylesheet rules (`selector { prop: val; }`).
+    #[allow(dead_code)]
+    pub fn parse_css(css: &str) -> Self {
+        let mut sheet = Self::new();
+        sheet.append_css(css);
+        sheet
+    }
+
+    /// Extracts all `<style>` blocks from a parsed [`DomDocument`] and parses them.
+    #[allow(dead_code)]
+    pub fn from_document(doc: &DomDocument) -> Self {
+        let css = doc.extract_style_css();
+        Self::parse_css(&css)
+    }
+
+    /// Appends additional CSS rules into this stylesheet.
+    #[allow(dead_code)]
+    pub fn append_css(&mut self, css: &str) {
+        let cleaned = strip_css_comments(css);
+        let bytes = cleaned.as_bytes();
+        let len = bytes.len();
+        let mut i = 0usize;
+
+        while i < len {
+            while i < len && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= len {
+                break;
+            }
+
+            // Skip @-rules safely (e.g. @charset ...; or @media ... { ... })
+            if bytes[i] == b'@' {
+                let mut depth = 0usize;
+                while i < len {
+                    if bytes[i] == b';' && depth == 0 {
+                        i += 1;
+                        break;
+                    } else if bytes[i] == b'{' {
+                        depth += 1;
+                        i += 1;
+                    } else if bytes[i] == b'}' {
+                        i += 1;
+                        if depth <= 1 {
+                            break;
+                        }
+                        depth -= 1;
+                    } else {
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+
+            let sel_start = i;
+            while i < len && bytes[i] != b'{' {
+                i += 1;
+            }
+            if i >= len {
+                break;
+            }
+            let sel_str = &cleaned[sel_start..i];
+            i += 1; // skip '{'
+
+            let decl_start = i;
+            let mut brace_depth = 1usize;
+            while i < len && brace_depth > 0 {
+                if bytes[i] == b'{' {
+                    brace_depth += 1;
+                } else if bytes[i] == b'}' {
+                    brace_depth -= 1;
+                    if brace_depth == 0 {
+                        break;
+                    }
+                }
+                i += 1;
+            }
+            let decl_str = &cleaned[decl_start..i];
+            if i < len && bytes[i] == b'}' {
+                i += 1;
+            }
+
+            let selectors = parse_selector_list(sel_str);
+            let declarations = parse_declarations(decl_str);
+            if !selectors.is_empty() && !declarations.is_empty() {
+                self.rules.push(CssRule {
+                    selectors,
+                    declarations,
+                });
+            }
+        }
+    }
+
+    /// Returns the number of parsed CSS rule blocks.
+    #[allow(dead_code)]
+    pub fn rule_count(&self) -> usize {
+        self.rules.len()
+    }
+}
+
+fn parse_px_value(val: &str) -> Option<i32> {
+    let tok = val.split_ascii_whitespace().next()?;
+    let lower = to_ascii_lower(tok);
+    if lower == "auto" || lower == "none" {
+        return None;
+    }
+    let num_str = lower.strip_suffix("px").unwrap_or(&lower);
+    num_str.parse::<i32>().ok()
+}
+
+fn parse_alpha_component(raw: &str) -> Option<u8> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(dot) = s.find('.') {
+        let int_part = s[..dot].parse::<u32>().ok()?;
+        let frac_str = &s[dot + 1..];
+        let mut scale = 1u32;
+        let mut frac = 0u32;
+        for b in frac_str.bytes().take(4) {
+            if !b.is_ascii_digit() {
+                return None;
+            }
+            frac = frac * 10 + u32::from(b - b'0');
+            scale *= 10;
+        }
+        let total = int_part.saturating_mul(scale).saturating_add(frac);
+        if total >= scale {
+            return Some(255);
+        }
+        let alpha = (total.saturating_mul(255) + scale / 2) / scale;
+        Some(alpha.min(255) as u8)
+    } else {
+        let n = s.parse::<u32>().ok()?;
+        if n == 0 {
+            Some(0)
+        } else if n == 1 {
+            Some(255)
+        } else {
+            Some(n.min(255) as u8)
+        }
+    }
+}
+
+fn parse_hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn parse_css_color(raw: &str) -> Option<Option<u32>> {
+    let lower = to_ascii_lower(raw.trim());
+    let first_tok = lower.split_ascii_whitespace().next().unwrap_or("");
+    if first_tok == "transparent" || first_tok == "none" {
+        return Some(None);
+    }
+
+    if let Some(hex) = first_tok.strip_prefix('#') {
+        let b = hex.as_bytes();
+        let argb = match b.len() {
+            3 => {
+                let r = parse_hex_nibble(b[0])? * 17;
+                let g = parse_hex_nibble(b[1])? * 17;
+                let bl = parse_hex_nibble(b[2])? * 17;
+                0xFF00_0000 | (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(bl)
+            }
+            4 => {
+                let r = parse_hex_nibble(b[0])? * 17;
+                let g = parse_hex_nibble(b[1])? * 17;
+                let bl = parse_hex_nibble(b[2])? * 17;
+                let a = parse_hex_nibble(b[3])? * 17;
+                (u32::from(a) << 24) | (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(bl)
+            }
+            6 => {
+                let rgb = u32::from_str_radix(hex, 16).ok()?;
+                0xFF00_0000 | rgb
+            }
+            8 => {
+                let rgba = u32::from_str_radix(hex, 16).ok()?;
+                let r = (rgba >> 24) & 0xFF;
+                let g = (rgba >> 16) & 0xFF;
+                let bl = (rgba >> 8) & 0xFF;
+                let a = rgba & 0xFF;
+                (a << 24) | (r << 16) | (g << 8) | bl
+            }
+            _ => return None,
+        };
+        return Some(Some(argb));
+    }
+
+    if let Some(inner) = lower
+        .strip_prefix("rgb(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let mut parts = inner.split(',').map(|p| p.trim());
+        let r = parts.next()?.parse::<u32>().ok()?.min(255);
+        let g = parts.next()?.parse::<u32>().ok()?.min(255);
+        let b = parts.next()?.parse::<u32>().ok()?.min(255);
+        return Some(Some(0xFF00_0000 | (r << 16) | (g << 8) | b));
+    }
+
+    if let Some(inner) = lower
+        .strip_prefix("rgba(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let mut parts = inner.split(',').map(|p| p.trim());
+        let r = parts.next()?.parse::<u32>().ok()?.min(255);
+        let g = parts.next()?.parse::<u32>().ok()?.min(255);
+        let b = parts.next()?.parse::<u32>().ok()?.min(255);
+        let a = u32::from(parse_alpha_component(parts.next()?)?);
+        return Some(Some((a << 24) | (r << 16) | (g << 8) | b));
+    }
+
+    let named = match first_tok {
+        "black" => 0xFF00_0000,
+        "white" => 0xFFFF_FFFF,
+        "red" => 0xFFFF_0000,
+        "green" => 0xFF00_8000,
+        "lime" => 0xFF00_FF00,
+        "blue" => 0xFF00_00FF,
+        "yellow" => 0xFFFF_FF00,
+        "cyan" | "aqua" => 0xFF00_FFFF,
+        "magenta" | "fuchsia" => 0xFFFF_00FF,
+        "gray" | "grey" => 0xFF80_8080,
+        "silver" => 0xFFC0_C0C0,
+        "orange" => 0xFFFF_A500,
+        "purple" => 0xFF80_0080,
+        "navy" => 0xFF00_0080,
+        "teal" => 0xFF00_8080,
+        "maroon" => 0xFF80_0000,
+        "olive" => 0xFF80_8000,
+        "pink" => 0xFFFF_C0CB,
+        "slate" => 0xFF47_5569,
+        _ => return None,
+    };
+    Some(Some(named))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CascadePriority {
+    important: bool,
+    inline: bool,
+    specificity: Specificity,
+    order: u32,
+}
+
+impl Ord for CascadePriority {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.important
+            .cmp(&other.important)
+            .then_with(|| self.inline.cmp(&other.inline))
+            .then_with(|| self.specificity.cmp(&other.specificity))
+            .then_with(|| self.order.cmp(&other.order))
+    }
+}
+
+impl PartialOrd for CascadePriority {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RawDisplay {
+    Block,
+    Flex,
+    FlexRow,
+    FlexCol,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FlexDir {
+    Row,
+    Column,
+}
+
+#[derive(Default)]
+struct CascadeState {
+    display: Option<(CascadePriority, RawDisplay)>,
+    flex_dir: Option<(CascadePriority, FlexDir)>,
+    color: Option<(CascadePriority, u32)>,
+    bg_color: Option<(CascadePriority, Option<u32>)>,
+    width: Option<(CascadePriority, Option<i32>)>,
+    height: Option<(CascadePriority, Option<i32>)>,
+    padding: Option<(CascadePriority, i32)>,
+    margin: Option<(CascadePriority, i32)>,
+    gap: Option<(CascadePriority, i32)>,
+    border_radius: Option<(CascadePriority, i32)>,
+    font_size: Option<(CascadePriority, i32)>,
+}
+
+fn update_slot<T>(slot: &mut Option<(CascadePriority, T)>, prio: CascadePriority, val: T) {
+    let should_replace = match slot {
+        None => true,
+        Some((prev, _)) => prio >= *prev,
+    };
+    if should_replace {
+        *slot = Some((prio, val));
+    }
+}
+
+fn apply_declaration_to_state(state: &mut CascadeState, decl: &CssDeclaration, prio: CascadePriority) {
+    match decl.name.as_str() {
+        "display" => {
+            let v = to_ascii_lower(decl.value.trim());
+            let parsed = match v.as_str() {
+                "block" | "inline" | "inline-block" => Some(RawDisplay::Block),
+                "flex" => Some(RawDisplay::Flex),
+                "flex-row" => Some(RawDisplay::FlexRow),
+                "flex-col" | "flex-column" => Some(RawDisplay::FlexCol),
+                "none" => Some(RawDisplay::None),
+                _ => None,
+            };
+            if let Some(d) = parsed {
+                update_slot(&mut state.display, prio, d);
+            }
+        }
+        "flex-direction" => {
+            let v = to_ascii_lower(decl.value.trim());
+            match v.as_str() {
+                "row" | "row-reverse" => update_slot(&mut state.flex_dir, prio, FlexDir::Row),
+                "column" | "col" | "column-reverse" => {
+                    update_slot(&mut state.flex_dir, prio, FlexDir::Column)
+                }
+                _ => {}
+            }
+        }
+        "color" => {
+            if let Some(Some(argb)) = parse_css_color(&decl.value) {
+                update_slot(&mut state.color, prio, argb);
+            }
+        }
+        "background-color" | "background" => {
+            if let Some(opt_argb) = parse_css_color(&decl.value) {
+                update_slot(&mut state.bg_color, prio, opt_argb);
+            }
+        }
+        "width" => {
+            let trimmed = to_ascii_lower(decl.value.trim());
+            if trimmed == "auto" {
+                update_slot(&mut state.width, prio, None);
+            } else if let Some(px) = parse_px_value(&decl.value) {
+                update_slot(&mut state.width, prio, Some(px.max(0)));
+            }
+        }
+        "height" => {
+            let trimmed = to_ascii_lower(decl.value.trim());
+            if trimmed == "auto" {
+                update_slot(&mut state.height, prio, None);
+            } else if let Some(px) = parse_px_value(&decl.value) {
+                update_slot(&mut state.height, prio, Some(px.max(0)));
+            }
+        }
+        "padding" => {
+            if let Some(px) = parse_px_value(&decl.value) {
+                update_slot(&mut state.padding, prio, px.max(0));
+            }
+        }
+        "margin" => {
+            if let Some(px) = parse_px_value(&decl.value) {
+                update_slot(&mut state.margin, prio, px.max(0));
+            }
+        }
+        "gap" => {
+            if let Some(px) = parse_px_value(&decl.value) {
+                update_slot(&mut state.gap, prio, px.max(0));
+            }
+        }
+        "border-radius" => {
+            if let Some(px) = parse_px_value(&decl.value) {
+                update_slot(&mut state.border_radius, prio, px.max(0));
+            }
+        }
+        "font-size" => {
+            if let Some(px) = parse_px_value(&decl.value) {
+                update_slot(&mut state.font_size, prio, px.clamp(6, 96));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Computes cascaded and inherited [`ComputedStyle`] for every node in `doc`.
+///
+/// Automatically extracts embedded `<style>` blocks from `doc`, layers `sheet` rules
+/// using W3C specificity `(ids, classes, tags)` + source order, applies inline `style="..."`
+/// with highest author specificity, and inherits `color` and `font_size` from parent nodes.
+#[allow(dead_code)]
+pub fn compute_styles(doc: &DomDocument, sheet: &Stylesheet) -> Vec<ComputedStyle> {
+    let mut styles = vec![ComputedStyle::default(); doc.nodes.len()];
+    let embedded = Stylesheet::from_document(doc);
+
+    // Build combined ordered rule view (embedded <style> rules followed by external sheet rules)
+    let mut combined_rules: Vec<&CssRule> =
+        Vec::with_capacity(embedded.rules.len() + sheet.rules.len());
+    for r in &embedded.rules {
+        combined_rules.push(r);
+    }
+    for r in &sheet.rules {
+        combined_rules.push(r);
+    }
+
+    for nid in doc.preorder_nodes() {
+        let parent_style = doc.nodes[nid]
+            .parent
+            .and_then(|pid| styles.get(pid).copied());
+
+        let mut base = ComputedStyle::default();
+        if let Some(ps) = parent_style {
+            base.color = ps.color;
+            base.font_size = ps.font_size;
+        }
+
+        match doc.nodes[nid].kind {
+            DomNodeKind::Document => {
+                base.display = DisplayMode::Block;
+                styles[nid] = base;
+            }
+            DomNodeKind::Text(_) => {
+                if let Some(ps) = parent_style {
+                    if ps.display == DisplayMode::None {
+                        base.display = DisplayMode::None;
+                    }
+                }
+                styles[nid] = base;
+            }
+            DomNodeKind::Element {
+                ref tag,
+                ref inline_style,
+                ..
+            } => {
+                if is_non_rendered_element(tag) {
+                    base.display = DisplayMode::None;
+                }
+
+                let mut cascade = CascadeState::default();
+                let mut decl_order: u32 = 0;
+
+                for rule in &combined_rules {
+                    let mut best_spec: Option<Specificity> = None;
+                    for sel in &rule.selectors {
+                        if selector_matches(doc, nid, sel) {
+                            best_spec = match best_spec {
+                                None => Some(sel.specificity),
+                                Some(prev) => Some(prev.max(sel.specificity)),
+                            };
+                        }
+                    }
+                    if let Some(spec) = best_spec {
+                        for decl in &rule.declarations {
+                            decl_order = decl_order.saturating_add(1);
+                            let prio = CascadePriority {
+                                important: decl.important,
+                                inline: false,
+                                specificity: spec,
+                                order: decl_order,
+                            };
+                            apply_declaration_to_state(&mut cascade, decl, prio);
+                        }
+                    }
+                }
+
+                if !inline_style.is_empty() {
+                    let inline_decls = parse_declarations(inline_style);
+                    for decl in &inline_decls {
+                        decl_order = decl_order.saturating_add(1);
+                        let prio = CascadePriority {
+                            important: decl.important,
+                            inline: true,
+                            specificity: Specificity(u16::MAX, u16::MAX, u16::MAX),
+                            order: decl_order,
+                        };
+                        apply_declaration_to_state(&mut cascade, decl, prio);
+                    }
+                }
+
+                if let Some((_, raw_disp)) = cascade.display {
+                    base.display = match raw_disp {
+                        RawDisplay::Block => DisplayMode::Block,
+                        RawDisplay::None => DisplayMode::None,
+                        RawDisplay::Flex => match cascade.flex_dir {
+                            Some((_, FlexDir::Column)) => DisplayMode::FlexCol,
+                            _ => DisplayMode::FlexRow,
+                        },
+                        RawDisplay::FlexRow => match cascade.flex_dir {
+                            Some((_, FlexDir::Column)) => DisplayMode::FlexCol,
+                            _ => DisplayMode::FlexRow,
+                        },
+                        RawDisplay::FlexCol => match cascade.flex_dir {
+                            Some((_, FlexDir::Row)) => DisplayMode::FlexRow,
+                            _ => DisplayMode::FlexCol,
+                        },
+                    };
+                }
+
+                if let Some((_, c)) = cascade.color {
+                    base.color = c;
+                }
+                if let Some((_, bg)) = cascade.bg_color {
+                    base.bg_color = bg;
+                }
+                if let Some((_, w)) = cascade.width {
+                    base.width = w;
+                }
+                if let Some((_, h)) = cascade.height {
+                    base.height = h;
+                }
+                if let Some((_, p)) = cascade.padding {
+                    base.padding = p;
+                }
+                if let Some((_, m)) = cascade.margin {
+                    base.margin = m;
+                }
+                if let Some((_, g)) = cascade.gap {
+                    base.gap = g;
+                }
+                if let Some((_, r)) = cascade.border_radius {
+                    base.border_radius = r;
+                }
+                if let Some((_, fs)) = cascade.font_size {
+                    base.font_size = fs;
+                }
+
+                styles[nid] = base;
+            }
+        }
+    }
+
+    styles
+}
+
+// ============================================================================
+// 3. Pure-Integer Box Layout Tree, Hit-Testing & DisplayList Rasterizer
+// ============================================================================
+
+/// Axis-aligned integer bounding rectangle in viewport pixel coordinates.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LayoutRect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl LayoutRect {
+    /// Returns `true` if integer point `(px, py)` falls inside `[x, x + w) x [y, y + h)`.
+    #[allow(dead_code)]
+    pub fn contains(&self, px: i32, py: i32) -> bool {
+        if self.w <= 0 || self.h <= 0 {
+            return false;
+        }
+        px >= self.x
+            && py >= self.y
+            && px < self.x.saturating_add(self.w)
+            && py < self.y.saturating_add(self.h)
+    }
+}
+
+/// Laid-out DOM element box with resolved pixel rect and computed style.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LayoutBox {
+    pub node: DomNodeId,
+    pub rect: LayoutRect,
+    pub style: ComputedStyle,
+}
+
+const MAX_LAYOUT_DEPTH: usize = 128;
+
+fn style_for(styles: &[ComputedStyle], id: DomNodeId) -> ComputedStyle {
+    styles.get(id).copied().unwrap_or_default()
+}
+
+fn glyph_scale(font_size: i32) -> i32 {
+    (font_size.max(8) / 8).max(1)
+}
+
+fn measure_text_px(text: &str, font_size: i32) -> (i32, i32) {
+    if text.is_empty() {
+        return (0, 0);
+    }
+    let scale = glyph_scale(font_size);
+    let cell = 8i32.saturating_mul(scale);
+    let mut max_cols: i32 = 0;
+    let mut cur_cols: i32 = 0;
+    let mut lines: i32 = 1;
+    for ch in text.chars() {
+        if ch == '\n' {
+            if cur_cols > max_cols {
+                max_cols = cur_cols;
+            }
+            cur_cols = 0;
+            lines = lines.saturating_add(1);
+        } else {
+            cur_cols = cur_cols.saturating_add(1);
+        }
+    }
+    if cur_cols > max_cols {
+        max_cols = cur_cols;
+    }
+    let w = max_cols.saturating_mul(cell);
+    let h = lines.saturating_mul(cell.max(font_size.max(8)));
+    (w, h)
+}
+
+fn is_visible_element(doc: &DomDocument, styles: &[ComputedStyle], nid: DomNodeId) -> bool {
+    if nid >= doc.nodes.len() {
+        return false;
+    }
+    match doc.nodes[nid].kind {
+        DomNodeKind::Element { ref tag, .. } => {
+            !is_non_rendered_element(tag) && style_for(styles, nid).display != DisplayMode::None
+        }
+        _ => false,
+    }
+}
+
+fn intrinsic_element_width(
+    doc: &DomDocument,
+    styles: &[ComputedStyle],
+    nid: DomNodeId,
+    max_w: i32,
+    depth: usize,
+) -> i32 {
+    if depth >= MAX_LAYOUT_DEPTH || !is_visible_element(doc, styles, nid) {
+        return 0;
+    }
+    let st = style_for(styles, nid);
+    if let Some(explicit_w) = st.width {
+        return explicit_w.max(0);
+    }
+
+    let direct_txt = doc.direct_text(nid);
+    let (txt_w, _) = measure_text_px(&direct_txt, st.font_size);
+
+    let mut children_w: i32 = 0;
+    let mut visible_count: i32 = 0;
+    for &cid in &doc.nodes[nid].children {
+        if !is_visible_element(doc, styles, cid) {
+            continue;
+        }
+        let cst = style_for(styles, cid);
+        let cw = intrinsic_element_width(doc, styles, cid, max_w, depth + 1);
+        let outer_w = cw.saturating_add(cst.margin.saturating_mul(2));
+        if st.display == DisplayMode::FlexRow {
+            if visible_count > 0 {
+                children_w = children_w.saturating_add(st.gap);
+            }
+            children_w = children_w.saturating_add(outer_w);
+        } else if outer_w > children_w {
+            children_w = outer_w;
+        }
+        visible_count = visible_count.saturating_add(1);
+    }
+
+    let inner_w = txt_w.max(children_w);
+    let total = inner_w.saturating_add(st.padding.saturating_mul(2));
+    if max_w > 0 && total > max_w {
+        max_w
+    } else {
+        total
+    }
+}
+
+fn layout_element(
+    doc: &DomDocument,
+    styles: &[ComputedStyle],
+    nid: DomNodeId,
+    x: i32,
+    y: i32,
+    w: i32,
+    out: &mut Vec<LayoutBox>,
+    depth: usize,
+) -> LayoutRect {
+    if depth >= MAX_LAYOUT_DEPTH || !is_visible_element(doc, styles, nid) {
+        return LayoutRect { x, y, w: 0, h: 0 };
+    }
+
+    let st = style_for(styles, nid);
+    let box_w = w.max(0);
+    let my_idx = out.len();
+    out.push(LayoutBox {
+        node: nid,
+        rect: LayoutRect {
+            x,
+            y,
+            w: box_w,
+            h: 0,
+        },
+        style: st,
+    });
+
+    let pad = st.padding.max(0);
+    let content_x = x.saturating_add(pad);
+    let content_y = y.saturating_add(pad);
+    let content_w = (box_w - pad.saturating_mul(2)).max(0);
+
+    let direct_txt = doc.direct_text(nid);
+    let (_, txt_h) = measure_text_px(&direct_txt, st.font_size);
+
+    let visible_children: Vec<DomNodeId> = doc.nodes[nid]
+        .children
+        .iter()
+        .copied()
+        .filter(|&cid| is_visible_element(doc, styles, cid))
+        .collect();
+
+    let text_block_h = if txt_h > 0 && !visible_children.is_empty() {
+        txt_h.saturating_add(st.gap.max(2))
+    } else {
+        txt_h
+    };
+
+    let content_h = match st.display {
+        DisplayMode::FlexRow => {
+            let mut cur_x = content_x;
+            let row_y = content_y.saturating_add(text_block_h);
+            let mut max_child_outer_h: i32 = 0;
+
+            for (idx, &cid) in visible_children.iter().enumerate() {
+                let cst = style_for(styles, cid);
+                if idx > 0 {
+                    cur_x = cur_x.saturating_add(st.gap.max(0));
+                }
+                let cm = cst.margin.max(0);
+                cur_x = cur_x.saturating_add(cm);
+                let child_w = match cst.width {
+                    Some(ew) => ew.max(0),
+                    None => intrinsic_element_width(doc, styles, cid, content_w, depth + 1),
+                };
+                let child_y = row_y.saturating_add(cm);
+                let crect = layout_element(doc, styles, cid, cur_x, child_y, child_w, out, depth + 1);
+                cur_x = cur_x.saturating_add(crect.w).saturating_add(cm);
+                let outer_h = crect.h.saturating_add(cm.saturating_mul(2));
+                if outer_h > max_child_outer_h {
+                    max_child_outer_h = outer_h;
+                }
+            }
+            text_block_h.saturating_add(max_child_outer_h)
+        }
+        DisplayMode::Block | DisplayMode::FlexCol => {
+            let mut cur_y = content_y.saturating_add(text_block_h);
+            for (idx, &cid) in visible_children.iter().enumerate() {
+                let cst = style_for(styles, cid);
+                if idx > 0 && st.display == DisplayMode::FlexCol {
+                    cur_y = cur_y.saturating_add(st.gap.max(0));
+                }
+                let cm = cst.margin.max(0);
+                cur_y = cur_y.saturating_add(cm);
+                let child_x = content_x.saturating_add(cm);
+                let avail_w = (content_w - cm.saturating_mul(2)).max(0);
+                let child_w = cst.width.unwrap_or(avail_w).max(0);
+                let crect = layout_element(doc, styles, cid, child_x, cur_y, child_w, out, depth + 1);
+                cur_y = cur_y.saturating_add(crect.h).saturating_add(cm);
+            }
+            (cur_y - content_y).max(txt_h)
+        }
+        DisplayMode::None => 0,
+    };
+
+    let auto_h = content_h.saturating_add(pad.saturating_mul(2));
+    let final_h = st.height.unwrap_or(auto_h).max(0);
+    out[my_idx].rect.h = final_h;
+    out[my_idx].rect
+}
+
+/// Computes pure-integer box layout in painter's preorder (`parent` before `children`).
+///
+/// Handles `Block`, `FlexRow`, `FlexCol`, `DisplayMode::None`, `padding`, `margin`, and `gap`.
+#[allow(dead_code)]
+pub fn compute_layout(
+    doc: &DomDocument,
+    styles: &[ComputedStyle],
+    viewport_w: i32,
+    viewport_h: i32,
+) -> Vec<LayoutBox> {
+    let vp_w = viewport_w.max(0);
+    let _vp_h = viewport_h.max(0);
+    let mut boxes = Vec::new();
+    if doc.root >= doc.nodes.len() {
+        return boxes;
+    }
+
+    let mut cur_y: i32 = 0;
+    let top_children = doc.nodes[doc.root].children.clone();
+    for cid in top_children {
+        if !is_visible_element(doc, styles, cid) {
+            continue;
+        }
+        let cst = style_for(styles, cid);
+        let cm = cst.margin.max(0);
+        cur_y = cur_y.saturating_add(cm);
+        let child_x = cm;
+        let avail_w = (vp_w - cm.saturating_mul(2)).max(0);
+        let child_w = cst.width.unwrap_or(avail_w).max(0);
+        let crect = layout_element(doc, styles, cid, child_x, cur_y, child_w, &mut boxes, 0);
+        cur_y = cur_y.saturating_add(crect.h).saturating_add(cm);
+    }
+
+    boxes
+}
+
+/// Returns the deepest / last-painted [`DomNodeId`] whose layout box contains `(x, y)`.
+#[allow(dead_code)]
+pub fn hit_test(boxes: &[LayoutBox], x: i32, y: i32) -> Option<DomNodeId> {
+    for b in boxes.iter().rev() {
+        if b.rect.contains(x, y) {
+            return Some(b.node);
+        }
+    }
+    None
+}
+
+/// Display list paint primitive for software ARGB rasterization.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DisplayCommand {
+    FillRect {
+        rect: LayoutRect,
+        color: u32,
+        radius: i32,
+    },
+    DrawText {
+        x: i32,
+        y: i32,
+        text: String,
+        color: u32,
+        size: i32,
+    },
+}
+
+/// Converts a laid-out box tree and DOM document into an ordered display list.
+#[allow(dead_code)]
+pub fn build_display_list(doc: &DomDocument, boxes: &[LayoutBox]) -> Vec<DisplayCommand> {
+    let mut cmds = Vec::new();
+    for b in boxes {
+        if let Some(bg) = b.style.bg_color {
+            if b.rect.w > 0 && b.rect.h > 0 && ((bg >> 24) & 0xFF) != 0 {
+                cmds.push(DisplayCommand::FillRect {
+                    rect: b.rect,
+                    color: bg,
+                    radius: b.style.border_radius.max(0),
+                });
+            }
+        }
+        let txt = doc.direct_text(b.node);
+        if !txt.is_empty() && ((b.style.color >> 24) & 0xFF) != 0 {
+            let pad = b.style.padding.max(0);
+            cmds.push(DisplayCommand::DrawText {
+                x: b.rect.x.saturating_add(pad),
+                y: b.rect.y.saturating_add(pad),
+                text: txt,
+                color: b.style.color,
+                size: b.style.font_size.max(8),
+            });
+        }
+    }
+    cmds
+}
+
+/// Self-contained 8x8 ASCII bitmap font (0x20..=0x7E) for standalone `#![no_std]` rasterization.
+const WEB_FONT_8X8: [[u8; 8]; 95] = [
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], // ' '
+    [0x18, 0x18, 0x18, 0x18, 0x18, 0x00, 0x18, 0x00], // '!'
+    [0x6C, 0x6C, 0x48, 0x00, 0x00, 0x00, 0x00, 0x00], // '"'
+    [0x36, 0x36, 0x7F, 0x36, 0x7F, 0x36, 0x36, 0x00], // '#'
+    [0x18, 0x3E, 0x60, 0x3C, 0x06, 0x7C, 0x18, 0x00], // '$'
+    [0x62, 0x64, 0x08, 0x10, 0x26, 0x46, 0x00, 0x00], // '%'
+    [0x38, 0x44, 0x38, 0x54, 0x4A, 0x44, 0x3A, 0x00], // '&'
+    [0x18, 0x18, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00], // '\''
+    [0x0C, 0x18, 0x30, 0x30, 0x30, 0x18, 0x0C, 0x00], // '('
+    [0x30, 0x18, 0x0C, 0x0C, 0x0C, 0x18, 0x30, 0x00], // ')'
+    [0x00, 0x66, 0x3C, 0xFF, 0x3C, 0x66, 0x00, 0x00], // '*'
+    [0x00, 0x18, 0x18, 0x7E, 0x18, 0x18, 0x00, 0x00], // '+'
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x30], // ','
+    [0x00, 0x00, 0x00, 0x7E, 0x00, 0x00, 0x00, 0x00], // '-'
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x00], // '.'
+    [0x06, 0x0C, 0x18, 0x30, 0x60, 0xC0, 0x80, 0x00], // '/'
+    [0x3C, 0x66, 0x6E, 0x76, 0x66, 0x66, 0x3C, 0x00], // '0'
+    [0x18, 0x38, 0x18, 0x18, 0x18, 0x18, 0x7E, 0x00], // '1'
+    [0x3C, 0x66, 0x06, 0x1C, 0x30, 0x60, 0x7E, 0x00], // '2'
+    [0x3C, 0x66, 0x06, 0x1C, 0x06, 0x66, 0x3C, 0x00], // '3'
+    [0x0C, 0x1C, 0x3C, 0x6C, 0x7E, 0x0C, 0x0C, 0x00], // '4'
+    [0x7E, 0x60, 0x7C, 0x06, 0x06, 0x66, 0x3C, 0x00], // '5'
+    [0x3C, 0x60, 0x7C, 0x66, 0x66, 0x66, 0x3C, 0x00], // '6'
+    [0x7E, 0x06, 0x0C, 0x18, 0x30, 0x30, 0x30, 0x00], // '7'
+    [0x3C, 0x66, 0x66, 0x3C, 0x66, 0x66, 0x3C, 0x00], // '8'
+    [0x3C, 0x66, 0x66, 0x3E, 0x06, 0x0C, 0x38, 0x00], // '9'
+    [0x00, 0x18, 0x18, 0x00, 0x18, 0x18, 0x00, 0x00], // ':'
+    [0x00, 0x18, 0x18, 0x00, 0x18, 0x18, 0x30, 0x00], // ';'
+    [0x0C, 0x18, 0x30, 0x60, 0x30, 0x18, 0x0C, 0x00], // '<'
+    [0x00, 0x00, 0x7E, 0x00, 0x7E, 0x00, 0x00, 0x00], // '='
+    [0x30, 0x18, 0x0C, 0x06, 0x0C, 0x18, 0x30, 0x00], // '>'
+    [0x3C, 0x66, 0x06, 0x0C, 0x18, 0x00, 0x18, 0x00], // '?'
+    [0x3C, 0x66, 0x6E, 0x6E, 0x6C, 0x60, 0x3E, 0x00], // '@'
+    [0x18, 0x3C, 0x66, 0x66, 0x7E, 0x66, 0x66, 0x00], // 'A'
+    [0x7C, 0x66, 0x66, 0x7C, 0x66, 0x66, 0x7C, 0x00], // 'B'
+    [0x3C, 0x66, 0x60, 0x60, 0x60, 0x66, 0x3C, 0x00], // 'C'
+    [0x78, 0x6C, 0x66, 0x66, 0x66, 0x6C, 0x78, 0x00], // 'D'
+    [0x7E, 0x60, 0x60, 0x78, 0x60, 0x60, 0x7E, 0x00], // 'E'
+    [0x7E, 0x60, 0x60, 0x78, 0x60, 0x60, 0x60, 0x00], // 'F'
+    [0x3C, 0x66, 0x60, 0x6E, 0x66, 0x66, 0x3E, 0x00], // 'G'
+    [0x66, 0x66, 0x66, 0x7E, 0x66, 0x66, 0x66, 0x00], // 'H'
+    [0x3C, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00], // 'I'
+    [0x1E, 0x0C, 0x0C, 0x0C, 0x6C, 0x6C, 0x38, 0x00], // 'J'
+    [0x66, 0x6C, 0x78, 0x70, 0x78, 0x6C, 0x66, 0x00], // 'K'
+    [0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x7E, 0x00], // 'L'
+    [0xC6, 0xEE, 0xFE, 0xD6, 0xC6, 0xC6, 0xC6, 0x00], // 'M'
+    [0x66, 0x76, 0x7E, 0x7E, 0x6E, 0x66, 0x66, 0x00], // 'N'
+    [0x3C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00], // 'O'
+    [0x7C, 0x66, 0x66, 0x7C, 0x60, 0x60, 0x60, 0x00], // 'P'
+    [0x3C, 0x66, 0x66, 0x66, 0x6A, 0x6C, 0x36, 0x00], // 'Q'
+    [0x7C, 0x66, 0x66, 0x7C, 0x6C, 0x66, 0x66, 0x00], // 'R'
+    [0x3C, 0x66, 0x60, 0x3C, 0x06, 0x66, 0x3C, 0x00], // 'S'
+    [0x7E, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00], // 'T'
+    [0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00], // 'U'
+    [0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x18, 0x00], // 'V'
+    [0xC6, 0xC6, 0xC6, 0xD6, 0xFE, 0xEE, 0xC6, 0x00], // 'W'
+    [0x66, 0x66, 0x3C, 0x18, 0x3C, 0x66, 0x66, 0x00], // 'X'
+    [0x66, 0x66, 0x66, 0x3C, 0x18, 0x18, 0x18, 0x00], // 'Y'
+    [0x7E, 0x06, 0x0C, 0x18, 0x30, 0x60, 0x7E, 0x00], // 'Z'
+    [0x3C, 0x30, 0x30, 0x30, 0x30, 0x30, 0x3C, 0x00], // '['
+    [0xC0, 0x60, 0x30, 0x18, 0x0C, 0x06, 0x02, 0x00], // '\\'
+    [0x3C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x3C, 0x00], // ']'
+    [0x18, 0x3C, 0x66, 0x00, 0x00, 0x00, 0x00, 0x00], // '^'
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF], // '_'
+    [0x30, 0x18, 0x0C, 0x00, 0x00, 0x00, 0x00, 0x00], // '`'
+    [0x00, 0x00, 0x3C, 0x06, 0x3E, 0x66, 0x3E, 0x00], // 'a'
+    [0x60, 0x60, 0x7C, 0x66, 0x66, 0x66, 0x7C, 0x00], // 'b'
+    [0x00, 0x00, 0x3C, 0x60, 0x60, 0x60, 0x3C, 0x00], // 'c'
+    [0x06, 0x06, 0x3E, 0x66, 0x66, 0x66, 0x3E, 0x00], // 'd'
+    [0x00, 0x00, 0x3C, 0x66, 0x7E, 0x60, 0x3C, 0x00], // 'e'
+    [0x1C, 0x30, 0x7C, 0x30, 0x30, 0x30, 0x30, 0x00], // 'f'
+    [0x00, 0x00, 0x3E, 0x66, 0x66, 0x3E, 0x06, 0x3C], // 'g'
+    [0x60, 0x60, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x00], // 'h'
+    [0x18, 0x00, 0x38, 0x18, 0x18, 0x18, 0x3C, 0x00], // 'i'
+    [0x0C, 0x00, 0x1C, 0x0C, 0x0C, 0x6C, 0x6C, 0x38], // 'j'
+    [0x60, 0x60, 0x66, 0x6C, 0x78, 0x6C, 0x66, 0x00], // 'k'
+    [0x38, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00], // 'l'
+    [0x00, 0x00, 0xEC, 0xFE, 0xD6, 0xC6, 0xC6, 0x00], // 'm'
+    [0x00, 0x00, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x00], // 'n'
+    [0x00, 0x00, 0x3C, 0x66, 0x66, 0x66, 0x3C, 0x00], // 'o'
+    [0x00, 0x00, 0x7C, 0x66, 0x66, 0x7C, 0x60, 0x60], // 'p'
+    [0x00, 0x00, 0x3E, 0x66, 0x66, 0x3E, 0x06, 0x06], // 'q'
+    [0x00, 0x00, 0x5C, 0x66, 0x60, 0x60, 0x60, 0x00], // 'r'
+    [0x00, 0x00, 0x3E, 0x60, 0x3C, 0x06, 0x7C, 0x00], // 's'
+    [0x30, 0x30, 0x7C, 0x30, 0x30, 0x34, 0x18, 0x00], // 't'
+    [0x00, 0x00, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x00], // 'u'
+    [0x00, 0x00, 0x66, 0x66, 0x66, 0x3C, 0x18, 0x00], // 'v'
+    [0x00, 0x00, 0xC6, 0xC6, 0xD6, 0xFE, 0x6C, 0x00], // 'w'
+    [0x00, 0x00, 0x66, 0x3C, 0x18, 0x3C, 0x66, 0x00], // 'x'
+    [0x00, 0x00, 0x66, 0x66, 0x66, 0x3E, 0x06, 0x3C], // 'y'
+    [0x00, 0x00, 0x7E, 0x0C, 0x18, 0x30, 0x7E, 0x00], // 'z'
+    [0x1C, 0x30, 0x30, 0x60, 0x30, 0x30, 0x1C, 0x00], // '{'
+    [0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00], // '|'
+    [0x38, 0x0C, 0x0C, 0x06, 0x0C, 0x0C, 0x38, 0x00], // '}'
+    [0x32, 0x4C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], // '~'
+];
+
+const FALLBACK_GLYPH: [u8; 8] = [0x7E, 0x42, 0x42, 0x42, 0x42, 0x42, 0x7E, 0x00];
+
+fn glyph_for(ch: char) -> &'static [u8; 8] {
+    let code = ch as u32;
+    if (0x20..=0x7E).contains(&code) {
+        &WEB_FONT_8X8[(code - 0x20) as usize]
+    } else {
+        &FALLBACK_GLYPH
+    }
+}
+
+#[inline]
+fn blend_argb(dst: u32, src: u32) -> u32 {
+    let a = (src >> 24) & 0xFF;
+    if a == 0 {
+        return dst;
+    }
+    if a == 255 {
+        return src;
+    }
+    let inv = 255 - a;
+    let sr = (src >> 16) & 0xFF;
+    let sg = (src >> 8) & 0xFF;
+    let sb = src & 0xFF;
+    let dr = (dst >> 16) & 0xFF;
+    let dg = (dst >> 8) & 0xFF;
+    let db = dst & 0xFF;
+    let r = (sr * a + dr * inv + 127) / 255;
+    let g = (sg * a + dg * inv + 127) / 255;
+    let b = (sb * a + db * inv + 127) / 255;
+    0xFF00_0000 | (r << 16) | (g << 8) | b
+}
+
+#[inline]
+fn inside_rounded_rect(lx: i32, ly: i32, w: i32, h: i32, r: i32) -> bool {
+    if r <= 0 {
+        return true;
+    }
+    let r64 = i64::from(r);
+    let r2 = r64 * r64;
+
+    let (dx, dy) = if lx < r && ly < r {
+        (i64::from(r - 1 - lx), i64::from(r - 1 - ly))
+    } else if lx >= w - r && ly < r {
+        (i64::from(lx - (w - r)), i64::from(r - 1 - ly))
+    } else if lx < r && ly >= h - r {
+        (i64::from(r - 1 - lx), i64::from(ly - (h - r)))
+    } else if lx >= w - r && ly >= h - r {
+        (i64::from(lx - (w - r)), i64::from(ly - (h - r)))
+    } else {
+        return true;
+    };
+    dx * dx + dy * dy <= r2
+}
+
+/// Rasterizes a display list into a 32-bit ARGB framebuffer (`fb_w * fb_h`).
+///
+/// Returns the total number of painted pixels written.
+#[allow(dead_code)]
+pub fn rasterize_display_list(
+    cmds: &[DisplayCommand],
+    fb: &mut [u32],
+    fb_w: usize,
+    fb_h: usize,
+) -> usize {
+    if fb_w == 0 || fb_h == 0 || fb.is_empty() {
+        return 0;
+    }
+    let max_rows = fb_h.min(fb.len() / fb_w);
+    if max_rows == 0 {
+        return 0;
+    }
+    let max_w_i32 = fb_w.min(i32::MAX as usize) as i32;
+    let max_h_i32 = max_rows.min(i32::MAX as usize) as i32;
+    let mut painted: usize = 0;
+
+    for cmd in cmds {
+        match cmd {
+            DisplayCommand::FillRect {
+                rect,
+                color,
+                radius,
+            } => {
+                if rect.w <= 0 || rect.h <= 0 || ((*color >> 24) & 0xFF) == 0 {
+                    continue;
+                }
+                let x0 = rect.x.max(0);
+                let y0 = rect.y.max(0);
+                let x1 = rect.x.saturating_add(rect.w).min(max_w_i32);
+                let y1 = rect.y.saturating_add(rect.h).min(max_h_i32);
+                if x0 >= x1 || y0 >= y1 {
+                    continue;
+                }
+                let r = (*radius).max(0).min(rect.w / 2).min(rect.h / 2);
+                for py in y0..y1 {
+                    let ly = py - rect.y;
+                    let row_base = (py as usize) * fb_w;
+                    for px in x0..x1 {
+                        let lx = px - rect.x;
+                        if r > 0 && !inside_rounded_rect(lx, ly, rect.w, rect.h, r) {
+                            continue;
+                        }
+                        let idx = row_base + (px as usize);
+                        fb[idx] = blend_argb(fb[idx], *color);
+                        painted = painted.saturating_add(1);
+                    }
+                }
+            }
+            DisplayCommand::DrawText {
+                x,
+                y,
+                text,
+                color,
+                size,
+            } => {
+                if ((*color >> 24) & 0xFF) == 0 || text.is_empty() {
+                    continue;
+                }
+                let scale = glyph_scale(*size);
+                let adv = 8i32.saturating_mul(scale);
+                let mut pen_x = *x;
+                let mut pen_y = *y;
+
+                for ch in text.chars() {
+                    if ch == '\n' {
+                        pen_x = *x;
+                        pen_y = pen_y.saturating_add(adv);
+                        continue;
+                    }
+                    let bitmap = glyph_for(ch);
+                    for (gy, &row_bits) in bitmap.iter().enumerate() {
+                        if row_bits == 0 {
+                            continue;
+                        }
+                        for gx in 0..8usize {
+                            if (row_bits & (0x80u8 >> gx)) == 0 {
+                                continue;
+                            }
+                            let base_px = pen_x.saturating_add((gx as i32) * scale);
+                            let base_py = pen_y.saturating_add((gy as i32) * scale);
+                            for sy in 0..scale {
+                                let py = base_py.saturating_add(sy);
+                                if py < 0 || py >= max_h_i32 {
+                                    continue;
+                                }
+                                let row_off = (py as usize) * fb_w;
+                                for sx in 0..scale {
+                                    let px = base_px.saturating_add(sx);
+                                    if px < 0 || px >= max_w_i32 {
+                                        continue;
+                                    }
+                                    let idx = row_off + (px as usize);
+                                    fb[idx] = blend_argb(fb[idx], *color);
+                                    painted = painted.saturating_add(1);
+                                }
+                            }
+                        }
+                    }
+                    pen_x = pen_x.saturating_add(adv);
+                }
+            }
+        }
+    }
+
+    painted
+}
+
+// ============================================================================
+// 4. JS <-> DOM Mutation Bridge
+// ============================================================================
+
+/// Scriptable DOM mutation operation dispatched from JS runtime into [`DomDocument`].
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DomBridgeOp {
+    SetText {
+        id: String,
+        text: String,
+    },
+    SetStyle {
+        id: String,
+        decl: String,
+    },
+    AppendChild {
+        parent_id: String,
+        tag: String,
+        new_id: String,
+        class_name: String,
+        text: String,
+    },
+}
+
+/// Applies a batch of JS-to-DOM mutation operations and returns the count applied.
+#[allow(dead_code)]
+pub fn apply_js_mutations(doc: &mut DomDocument, ops: &[DomBridgeOp]) -> usize {
+    let mut applied = 0usize;
+    for op in ops {
+        match op {
+            DomBridgeOp::SetText { id, text } => {
+                if let Some(nid) = doc.get_element_by_id(id) {
+                    if doc.set_text_content(nid, text) {
+                        applied += 1;
+                    }
+                }
+            }
+            DomBridgeOp::SetStyle { id, decl } => {
+                if let Some(nid) = doc.get_element_by_id(id) {
+                    if doc.set_inline_style(nid, decl) {
+                        applied += 1;
+                    }
+                }
+            }
+            DomBridgeOp::AppendChild {
+                parent_id,
+                tag,
+                new_id,
+                class_name,
+                text,
+            } => {
+                if let Some(pid) = doc.get_element_by_id(parent_id) {
+                    if let Some(cid) = doc.append_element(pid, tag, new_id, class_name) {
+                        if !text.is_empty() {
+                            let _ = doc.set_text_content(cid, text);
+                        }
+                        applied += 1;
+                    }
+                }
+            }
+        }
+    }
+    applied
+}
+
+// ============================================================================
+// 5. Self-Test Suite
+// ============================================================================
+
+/// Runs an end-to-end verification of HTML5 parsing, CSS3 specificity & inheritance,
+/// integer flex/block layout, hit-testing, JS-DOM mutations, and ARGB rasterization.
+#[allow(dead_code)]
+pub fn web_engine_v6_selftest() -> bool {
+    // Verify Specificity Ord contract: #id > tag.class > .class > tag
+    if !(Specificity(1, 0, 0) > Specificity(0, 1, 1)
+        && Specificity(0, 1, 1) > Specificity(0, 1, 0)
+        && Specificity(0, 1, 0) > Specificity(0, 0, 1))
+    {
+        return false;
+    }
+
+    let html = r#"<!DOCTYPE html>
+<html>
+<head>
+  <title>WMOS Web v6</title>
+  <style>
+    /* Base document styles with inherited color & font-size */
+    body { margin: 0; padding: 4px; background-color: #0f172a; color: #f8fafc; font-size: 8px; }
+    header { padding: 4px; margin: 2px; background-color: #1e293b; border-radius: 2px; }
+    .toolbar { display: flex; gap: 6px; padding: 4px; margin: 2px; background-color: #334155; }
+    button { background-color: #475569; padding: 4px; border-radius: 3px; }
+    .btn { background-color: #64748b; }
+    button.btn { background-color: #2563eb; }
+    #submit-btn { background-color: #16a34a; width: 68px; height: 20px; }
+    #inline-btn { background-color: #9333ea; }
+    .modal { display: none; padding: 6px; margin: 2px; background-color: #1e1b4b; border-radius: 4px; }
+    .notice { background-color: #0284c7; padding: 3px; }
+  </style>
+</head>
+<body>
+  <header id="hdr" class="banner">WMOS Engine v6</header>
+  <div id="toolbar" class="toolbar">
+    <button id="plain-btn">Tag</button>
+    <button id="class-btn" class="btn">Cls</button>
+    <button id="submit-btn" class="btn">Submit</button>
+    <button id="inline-btn" class="btn" style="background-color: #dc2626;">Stop</button>
+  </div>
+  <div id="modal" class="modal">Dialog</div>
+</body>
+</html>"#;
+
+    let mut doc = DomDocument::parse_html(html);
+    let extra_sheet = Stylesheet::parse_css(".banner { border-radius: 4px; }");
+
+    let Some(hdr_id) = doc.get_element_by_id("hdr") else {
+        return false;
+    };
+    let Some(plain_btn_id) = doc.get_element_by_id("plain-btn") else {
+        return false;
+    };
+    let Some(class_btn_id) = doc.get_element_by_id("class-btn") else {
+        return false;
+    };
+    let Some(submit_btn_id) = doc.get_element_by_id("submit-btn") else {
+        return false;
+    };
+    let Some(inline_btn_id) = doc.get_element_by_id("inline-btn") else {
+        return false;
+    };
+    let Some(modal_id) = doc.get_element_by_id("modal") else {
+        return false;
+    };
+
+    // Selector queries
+    if doc.query_selector("#toolbar > button#submit-btn") != Some(submit_btn_id) {
+        return false;
+    }
+    if doc.query_selector_all("button.btn").len() != 3 {
+        return false;
+    }
+
+    // Compute styles and verify CSS3 specificity cascade + inheritance
+    let styles_before = compute_styles(&doc, &extra_sheet);
+    // tag (0,0,1) -> #475569
+    if styles_before[plain_btn_id].bg_color != Some(0xFF47_5569) {
+        return false;
+    }
+    // compound tag.class (0,1,1) beats .class (0,1,0) and tag (0,0,1) -> #2563eb
+    if styles_before[class_btn_id].bg_color != Some(0xFF25_63EB) {
+        return false;
+    }
+    // #id (1,0,0) beats tag.class (0,1,1) -> #16a34a
+    if styles_before[submit_btn_id].bg_color != Some(0xFF16_A34A) {
+        return false;
+    }
+    // inline style beats #id -> #dc2626
+    if styles_before[inline_btn_id].bg_color != Some(0xFFDC_2626) {
+        return false;
+    }
+    // Inherited color & font_size from body, plus external sheet rule on .banner
+    if styles_before[hdr_id].color != 0xFFF8_FAFC
+        || styles_before[hdr_id].font_size != 8
+        || styles_before[hdr_id].border_radius != 4
+    {
+        return false;
+    }
+    // Hidden modal starts with DisplayMode::None
+    if styles_before[modal_id].display != DisplayMode::None {
+        return false;
+    }
+
+    // Initial layout on 256x160 viewport
+    let boxes_before = compute_layout(&doc, &styles_before, 256, 160);
+    if boxes_before.iter().any(|b| b.node == modal_id) {
+        return false;
+    }
+
+    let Some(plain_box) = boxes_before.iter().find(|b| b.node == plain_btn_id) else {
+        return false;
+    };
+    let Some(class_box) = boxes_before.iter().find(|b| b.node == class_btn_id) else {
+        return false;
+    };
+    let Some(submit_box) = boxes_before.iter().find(|b| b.node == submit_btn_id) else {
+        return false;
+    };
+    let Some(inline_box) = boxes_before.iter().find(|b| b.node == inline_btn_id) else {
+        return false;
+    };
+
+    // Verify FlexRow horizontal X progression with gap=6
+    if !(plain_box.rect.x + plain_box.rect.w + 6 == class_box.rect.x
+        && class_box.rect.x + class_box.rect.w + 6 == submit_box.rect.x
+        && submit_box.rect.x + submit_box.rect.w + 6 == inline_box.rect.x)
+    {
+        return false;
+    }
+    if submit_box.rect.w != 68 || submit_box.rect.h != 20 {
+        return false;
+    }
+
+    // Verify deepest hit-test lands on #submit-btn
+    let hit_x = submit_box.rect.x + submit_box.rect.w / 2;
+    let hit_y = submit_box.rect.y + submit_box.rect.h / 2;
+    if hit_test(&boxes_before, hit_x, hit_y) != Some(submit_btn_id) {
+        return false;
+    }
+
+    // Apply JS <-> DOM mutations: change button text, reveal modal, append child
+    let ops = [
+        DomBridgeOp::SetText {
+            id: String::from("submit-btn"),
+            text: String::from("Done!"),
+        },
+        DomBridgeOp::SetStyle {
+            id: String::from("modal"),
+            decl: String::from("display: block; background-color: #312e81;"),
+        },
+        DomBridgeOp::AppendChild {
+            parent_id: String::from("modal"),
+            tag: String::from("p"),
+            new_id: String::from("modal-msg"),
+            class_name: String::from("notice"),
+            text: String::from("Saved OK"),
+        },
+    ];
+    if apply_js_mutations(&mut doc, &ops) != 3 {
+        return false;
+    }
+    if doc.text_content(submit_btn_id) != "Done!" {
+        return false;
+    }
+    let Some(msg_id) = doc.get_element_by_id("modal-msg") else {
+        return false;
+    };
+    if doc.text_content(msg_id) != "Saved OK" {
+        return false;
+    }
+
+    // Recompute styles & layout after mutation
+    let styles_after = compute_styles(&doc, &extra_sheet);
+    if styles_after[modal_id].display != DisplayMode::Block
+        || styles_after[modal_id].bg_color != Some(0xFF31_2E81)
+    {
+        return false;
+    }
+    let boxes_after = compute_layout(&doc, &styles_after, 256, 160);
+    if boxes_after.len() != boxes_before.len() + 2 {
+        return false;
+    }
+    let Some(msg_box) = boxes_after.iter().find(|b| b.node == msg_id) else {
+        return false;
+    };
+    if hit_test(
+        &boxes_after,
+        msg_box.rect.x + 2,
+        msg_box.rect.y + 2,
+    ) != Some(msg_id)
+    {
+        return false;
+    }
+
+    // Build display list and rasterize into 256x160 ARGB framebuffer
+    let cmds = build_display_list(&doc, &boxes_after);
+    if cmds.is_empty() {
+        return false;
+    }
+    let mut fb = vec![0u32; 256 * 160];
+    let painted_pixels = rasterize_display_list(&cmds, &mut fb, 256, 160);
+    if painted_pixels == 0 {
+        return false;
+    }
+
+    // Confirm real pixels were written at #submit-btn background corner interior
+    let sample_x = (submit_box.rect.x + submit_box.rect.w - 4) as usize;
+    let sample_y = (submit_box.rect.y + submit_box.rect.h - 4) as usize;
+    if fb[sample_y * 256 + sample_x] != 0xFF16_A34A {
+        return false;
+    }
+
+    crate::serial_println!(
+        "[wmos] web_engine_v6 selftest ok nodes={} boxes={} cmds={} pixels={}",
+        doc.nodes.len(),
+        boxes_after.len(),
+        cmds.len(),
+        painted_pixels
+    );
+    true
+}

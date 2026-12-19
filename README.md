@@ -1,6 +1,6 @@
-# WMOS (`v47.0.0` Phase II + 3 Commercial Product SKUs) — Dual-Arch Universal OS + Real OSS (Lua 5.4.7 / SQL) + Unified ARM64 Kernel + AI Agent / Edge Kiosk / DevKit SKUs
+# WMOS (`v48.0.0` Phase III Architecture) — Unified Page Cache + IRQ Async I/O & EEVDF + Extended Linux ABI + Web v6 + Shared `wmos-core` + ARM64 4-Level MMU/EL0
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**全形态融合商用操作系统**（在 Commercial GA 1.0 与 Commercial 2.0 + Universal Consumer OS 1.0 基础上，进一步交付 **Phase II 真机硬件体检与 `WMOSFW01` 固件打包、真实上游 Lua 5.4.7 解释器 + 纯整数关系型 SQL 引擎 + 扩展 Linux ABI、具备 `VBAR_EL1`/GICv2/4 MiB 堆/VFS/VirtIO-Blk+Net/三形态 UI 的全功能 ARM64 内核，以及 AI Agent 安全沙箱 OS / 工业边缘标牌 Kiosk OS / 商业化软硬一体 DevKit 3 大垂直商用 SKU**，内置 `244` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库）多核微内核**全形态融合商用操作系统**（在 Phase II 基础上交付 **统一 4 KiB 页缓存与 2 MiB 大页池、IRQ 驱动多队列异步 I/O 与 EEVDF 大小核调度、`AF_UNIX SCM_RIGHTS`/`memfd`/`inotify`/`seccomp-bpf` 扩展 Linux ABI、HTML5 DOM/CSS3/Layout/JS-DOM Web 引擎 v6、双架构共享 `wmos-core` crate 与 ARM64 VMSAv8-64 4 级 MMU + EL0 用户态 `SVC #0` ABI**，内置 `249` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -23,7 +23,13 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v47.0.0` Phase II + 3 Commercial Product SKUs）
+## 核心特性（`v48.0.0` Phase III 长期通用 OS 架构）
+
+- **Phase III 长期通用 OS 核心架构（`v48.0.0` 新增）**：
+  - **统一页缓存与 2 MiB 大页池（`mem/pagecache.rs`、`pagecache`）**：4 KiB LRU 缓存、脏页写回与 2 MiB 透明大页池。
+  - **IRQ 异步多队列 I/O 与 EEVDF 大小核调度（`drivers/async_io.rs`、`asyncio`）**：每核 SQ/CQ 异步环、MSI-X 完成回调与 P/E-Core 能效调度。
+  - **扩展 Linux ABI 与 Web 引擎 v6（`user/linux_abi_ext.rs`、`gfx/web_engine.rs`、`abiext`/`webv6`）**：`AF_UNIX SCM_RIGHTS` FD 传递、`memfd_create`、`inotify`、`seccomp-bpf` VM 与 HTML5 DOM/CSS3/盒布局/JS-DOM 引擎。
+  - **双架构共享 `wmos-core` 与 ARM64 4 级 MMU / EL0（`wmos-core/`、`kernel-aarch64/src/{mmu,el0_user}.rs`、`coretest`/`mmu`/`el0`）**：`#![forbid(unsafe_code)]` 共享核心库直连 `x86_64` 与 `aarch64` 双内核，ARM64 落地 4 级页表 W^X 与 `EM_AARCH64` ELF64 `SVC #0` 用户态分发。
 
 - **Phase II 真机点亮体检、真实开源软件生态、全功能 ARM64 内核与 3 大垂直商用 SKU（`v47.0.0` 新增）**：
   - **真机裸机点亮体检与 `WMOSFW01` 固件打包（`drivers/bringup.rs`、`tools/wmos_fw_pack.py`、`bringup`）**：10 项硬件子系统就绪度审计与哈希签名固件打包器。

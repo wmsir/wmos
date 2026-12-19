@@ -1,0 +1,7 @@
+[package]
+name = "wmos-core"
+version = "0.1.0"
+edition = "2021"
+description = "Architecture-independent shared kernel core crate for WMOS (x86_64 and aarch64)"
+
+[dependencies]

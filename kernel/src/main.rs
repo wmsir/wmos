@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v47.0.0)");
+    serial_println!("[wmos] boot ok (v48.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -317,6 +317,14 @@ pub extern "C" fn kmain() -> ! {
     assert!(iot::devkit::devkit_selftest(), "Commercial DevKit self-test failed");
     serial_println!(
         "[wmos] p2 selftest ok bringup=ok linux_ext=ok agent_os=ok edge_kiosk=ok devkit=ok"
+    );
+    assert!(mem::pagecache::pagecache_selftest(), "Unified Page Cache & writeback self-test failed");
+    assert!(drivers::async_io::async_io_selftest(), "IRQ Async Multi-Queue I/O & EEVDF self-test failed");
+    assert!(user::linux_abi_ext::linux_abi_ext_selftest(), "Extended Linux ABI (SCM_RIGHTS/memfd/inotify/seccomp) self-test failed");
+    assert!(gfx::web_engine::web_engine_v6_selftest(), "Modern Web Engine v6 (DOM/CSSOM/Layout/JS-Bridge) self-test failed");
+    assert!(wmos_core::wmos_core_selftest(), "Cross-Arch wmos-core shared crate self-test failed");
+    serial_println!(
+        "[wmos] l3 selftest ok pagecache=ok asyncio_eevdf=ok abi_ext=ok webv6=ok wmos_core=ok"
     );
 
     let pci_cnt = drivers::pci::init();
