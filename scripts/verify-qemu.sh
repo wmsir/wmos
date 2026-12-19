@@ -721,7 +721,7 @@ def run_qq_wan_server() -> None:
         conn, _ = srv.accept()
         def _handle(c: socket.socket) -> None:
             with c:
-                c.settimeout(180.0)
+                c.settimeout(600.0)
                 buf = bytearray()
                 nick = "Guest"
                 try:
