@@ -12,8 +12,10 @@ use crate::arch::{cpu, rtc};
 use crate::crypto::ca;
 use crate::crypto::ed25519;
 use crate::crypto::hmac::{ct_eq, hkdf_expand_label, hkdf_extract, hmac_sha256};
+use crate::crypto::p256;
+use crate::crypto::rsa;
 use crate::crypto::sha256::Sha256;
-use crate::crypto::x509::{self, X509Info};
+use crate::crypto::x509::{self, CertSigAlg, X509Info};
 use crate::crypto::{aes_gcm, chacha20, csprng_fill, x25519};
 use crate::fs;
 use crate::net;
@@ -85,6 +87,9 @@ pub struct TlsSessionInfo {
     pub trusted_ca: Option<String>,
     pub ed25519_sig_ok: bool,
     pub cert_verify_ed25519_ok: bool,
+    pub ca_sig_ok: bool,
+    pub cert_verify_ok: bool,
+    pub sig_alg: &'static str,
 }
 
 /// Complete HTTPS/1.1 response with TLS 1.3 security metadata.
@@ -487,24 +492,22 @@ fn parse_certificate_chain(body: &[u8]) -> Vec<X509Info> {
     chain
 }
 
-fn verify_tls13_cert_verify_ed25519(
+/// Verifies RFC 8446 §4.4.3 server `CertificateVerify` for Ed25519, RSA-PSS-SHA256, RSA-PKCS1-SHA256, and ECDSA-P256-SHA256.
+/// Returns `Ok((verified, alg_name, is_ed25519))`, or `Err(...)` if a supported signature fails cryptographic verification.
+fn verify_tls13_cert_verify(
     leaf: &X509Info,
     transcript_hash: &[u8; 32],
     cv_body: &[u8],
-) -> Result<bool, &'static str> {
+) -> Result<(bool, &'static str, bool), &'static str> {
     if cv_body.len() < 4 {
-        return Ok(false);
+        return Ok((false, "none", false));
     }
     let alg = u16::from_be_bytes([cv_body[0], cv_body[1]]);
     let sig_len = u16::from_be_bytes([cv_body[2], cv_body[3]]) as usize;
-    if alg != 0x0807 || sig_len != 64 || cv_body.len() < 4 + 64 {
-        return Ok(false);
+    if cv_body.len() < 4 + sig_len || sig_len == 0 {
+        return Ok((false, "none", false));
     }
-    let Some(pk) = leaf.ed25519_pubkey else {
-        return Ok(false);
-    };
-    let mut sig = [0u8; 64];
-    sig.copy_from_slice(&cv_body[4..68]);
+    let sig_slice = &cv_body[4..4 + sig_len];
 
     // RFC 8446 §4.4.3 server CertificateVerify signed content
     let mut content = Vec::with_capacity(64 + 34 + 32);
@@ -514,10 +517,54 @@ fn verify_tls13_cert_verify_ed25519(
     content.extend_from_slice(b"TLS 1.3, server CertificateVerify\0");
     content.extend_from_slice(transcript_hash);
 
-    if !ed25519::verify(&pk, &content, &sig) {
-        return Err("TLS 1.3 Ed25519 CertificateVerify signature invalid");
+    match alg {
+        // ed25519
+        0x0807 => {
+            if sig_len != 64 {
+                return Err("TLS 1.3 Ed25519 CertificateVerify length invalid");
+            }
+            let Some(pk) = leaf.ed25519_pubkey else {
+                return Ok((false, "ed25519", false));
+            };
+            let mut sig = [0u8; 64];
+            sig.copy_from_slice(sig_slice);
+            if !ed25519::verify(&pk, &content, &sig) {
+                return Err("TLS 1.3 Ed25519 CertificateVerify signature invalid");
+            }
+            Ok((true, "ed25519", true))
+        }
+        // rsa_pss_rsae_sha256 (0x0804) / rsa_pss_pss_sha256 (0x0809)
+        0x0804 | 0x0809 => {
+            let Some((ref n, ref e)) = leaf.rsa_pubkey else {
+                return Ok((false, "rsa-pss-sha256", false));
+            };
+            if !rsa::verify_pss_sha256(n, e, &content, sig_slice) {
+                return Err("TLS 1.3 RSA-PSS-SHA256 CertificateVerify signature invalid");
+            }
+            Ok((true, "rsa-pss-sha256", false))
+        }
+        // rsa_pkcs1_sha256 (0x0401)
+        0x0401 => {
+            let Some((ref n, ref e)) = leaf.rsa_pubkey else {
+                return Ok((false, "rsa-pkcs1-sha256", false));
+            };
+            if !rsa::verify_pkcs1v15_sha256(n, e, &content, sig_slice) {
+                return Err("TLS 1.3 RSA-PKCS1-SHA256 CertificateVerify signature invalid");
+            }
+            Ok((true, "rsa-pkcs1-sha256", false))
+        }
+        // ecdsa_secp256r1_sha256 (0x0403)
+        0x0403 => {
+            let Some(ref pk) = leaf.p256_pubkey else {
+                return Ok((false, "ecdsa-p256-sha256", false));
+            };
+            if !p256::verify_ecdsa_sha256(pk, &content, sig_slice) {
+                return Err("TLS 1.3 ECDSA-P256-SHA256 CertificateVerify signature invalid");
+            }
+            Ok((true, "ecdsa-p256-sha256", false))
+        }
+        _ => Ok((false, "other", false)),
     }
-    Ok(true)
 }
 
 fn read_tls_record(stream: &mut TcpStream, timeout_ticks: u64) -> Result<([u8; 5], Vec<u8>), &'static str> {
@@ -634,6 +681,8 @@ impl TlsStream {
         let mut enc_hs_buf = Vec::new();
         let mut cert_chain: Vec<X509Info> = Vec::new();
         let mut cert_verify_ed25519_ok = false;
+        let mut cert_verify_ok = false;
+        let mut cv_sig_alg: &'static str = "none";
         let mut got_server_finished = false;
 
         while !got_server_finished {
@@ -675,9 +724,12 @@ impl TlsStream {
                 } else if msg_type == 0x0F {
                     if let Some(leaf) = cert_chain.first() {
                         let t_before_cv = transcript.clone().finalize();
-                        match verify_tls13_cert_verify_ed25519(leaf, &t_before_cv, &msg_bytes[4..])
-                        {
-                            Ok(ok) => cert_verify_ed25519_ok = ok,
+                        match verify_tls13_cert_verify(leaf, &t_before_cv, &msg_bytes[4..]) {
+                            Ok((ok, alg_name, is_ed)) => {
+                                cert_verify_ok = ok;
+                                cv_sig_alg = alg_name;
+                                cert_verify_ed25519_ok = ok && is_ed;
+                            }
                             Err(e) => {
                                 tcp.close();
                                 return Err(e);
@@ -716,6 +768,9 @@ impl TlsStream {
             fingerprint_sha256: String::new(),
             pubkey_alg: String::from("Unknown"),
             ed25519_pubkey: None,
+            rsa_pubkey: None,
+            p256_pubkey: None,
+            sig_alg: CertSigAlg::Unknown,
             sig_alg_ed25519: false,
             tbs_der: Vec::new(),
             sig_bytes: Vec::new(),
@@ -773,8 +828,14 @@ impl TlsStream {
         let hostname_match = cert.matches_hostname(host);
         let time_valid = cert.is_valid_at(rtc::unix_timestamp());
 
+        let sig_alg = if cv_sig_alg != "none" {
+            cv_sig_alg
+        } else {
+            chain_trust.sig_alg
+        };
+
         serial_println!(
-            "[wmos] tls13 handshake ok host={} cipher={} cn={} trust={} chain={} ed25519_ca={} ed25519_cv={} fp={}",
+            "[wmos] tls13 handshake ok host={} cipher={} cn={} trust={} chain={} ed25519_ca={} ed25519_cv={} fp={} ca_sig={} cv_sig={} sig_alg={}",
             host,
             cipher.name(),
             if cert.subject_cn.is_empty() { "-" } else { cert.subject_cn.as_str() },
@@ -786,7 +847,10 @@ impl TlsStream {
                 &cert.fingerprint_sha256[..16]
             } else {
                 "-"
-            }
+            },
+            chain_trust.sig_verified,
+            cert_verify_ok,
+            sig_alg
         );
 
         Ok(Self {
@@ -804,6 +868,9 @@ impl TlsStream {
                 trusted_ca: chain_trust.matched_ca,
                 ed25519_sig_ok: chain_trust.sig_verified_ed25519,
                 cert_verify_ed25519_ok,
+                ca_sig_ok: chain_trust.sig_verified,
+                cert_verify_ok,
+                sig_alg,
             },
             peer_closed: false,
         })

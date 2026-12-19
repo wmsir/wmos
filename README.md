@@ -1,6 +1,6 @@
-# WMOS (`v30.0.0`) — Apple Unified + USB 3.0 U-Disk + Chrome Web v2 + Calendar & Super Device Rust OS
+# WMOS (`v31.0.0`) — Apple Unified + Full WebPKI RSA/P-256 TLS 1.3 + Mission Control & USB Backup Rust OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 多核微内核**苹果全形态融合 + USB 3.0 优盘即插即用 + Chrome v2 交互网页引擎 + 原生日历提醒 + 鸿蒙式超级终端 + 物理 Windows PC 裸机实机安装商用操作系统**（支持 **PCIe xHCI USB 3.0 Mass Storage BOT/SCSI 与 `/usb/` FAT32 优盘即插即用读写、Chrome v2 内联 CSS 卡片 + 远程 HTTP/HTTPS `<img>` + `<form>`/`<input>`/`<button onclick>` QuickJS DOM 联动 + HTTP/HTTPS `POST` + 网页下载、原生苹果 `日历与提醒 Calendar`（动态日期图标 + `/disk/reminders.cfg` 持久化 + iOS 18 灵动岛实时专注倒计时）、ACPI FADT + DSDT `_S5` 硬件电源管理**、**系统级全局中文拼音输入法与软键盘中文候选条、真实 IPv4 局域网超级终端总线与双向隔空投送**、**旧 Windows PC 裸机实机安装与零 Root 安卓竖屏真核启动**、**零插件原生 MP3/ID3、TinyCC C99、FFmpeg 7.1 插件、零信任 Ed25519/WebPKI CA/TLS 1.3/QQ E2EE**），提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`1,268` 字中文点阵字库与 `161` 条 Shell 命令。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 与 Limine 引导协议构建的独立 `x86_64` 多核微内核**苹果全形态融合 + 全算法 WebPKI TLS 1.3（RSA-2048/4096 + NIST P-256 ECDSA + Ed25519）+ macOS 调度中心虚拟桌面 + 相册网格/隔空投送 + USB 3.0 优盘备份还原 + 物理 Windows PC 裸机实机安装商用操作系统**，提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`1,268` 字中文点阵字库与 `163` 条 Shell 命令。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -22,9 +22,13 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v30.0.0`）
+## 核心特性（`v31.0.0`）
 
-- **真实 PCIe USB 3.0 优盘、Chrome v2 交互网页引擎、苹果原生日历与 ACPI FADT 电源控制（`v30.0.0` 新增）**：
+- **全算法 WebPKI TLS 1.3（RSA-2048/4096 + P-256 ECDSA）、macOS 调度中心虚拟桌面、音量 HUD、相册网格与优盘备份（`v31.0.0` 新增）**：
+  - **纯 Rust `#![no_std]` RSA-2048/4096（PKCS#1 v1.5 & RSASSA-PSS-SHA256）+ NIST P-256 ECDSA-SHA256 验签（`crypto/{rsa,p256,x509,ca}.rs`、`net/tls.rs`）**：零浮点 CIOS 蒙哥马利模幂与 P-256 Jacobian 射影椭圆曲线验签，完整验证全球真实互联网与企业内网 HTTPS 站点使用的 RSA-2048/4096、ECDSA P-256 与 Ed25519 证书链及 TLS 1.3 `CertificateVerify`，开机自动通过 RFC/NIST 自检与篡改拒收校验。
+  - **macOS Sequoia 调度中心（Mission Control Spaces 1..4）与苹果音量 HUD 胶囊（`gfx/{desktop,plugin}.rs`、`space` CLI）**：4 套独立虚拟桌面支持 `F6`、`Ctrl+1..4`、顶栏 `[桌1..桌4]` 徽章与 `space <1..4|overview>` 实时切换与全屏窗口概览；调节音量/静音自动弹出 16 格毛玻璃苹果音量 HUD 胶囊。
+  - **影音相册网格、一键隔空投送、优盘一键系统备份还原与安全弹出（`gfx/player.rs`、`fs/mod.rs`、`backup`/`usb` CLI）**：播放器新增 `[相册]` 3 列照片网格（`play gallery`）与 `[投送]` 一键局域网隔空投送；新增 `backup save|restore [/usb/wmos-backup.cfg]` 一键备份还原系统配置/日历提醒/自定义根 CA 及 `usb eject`/`usb mount` 安全弹出与重挂。
+- **真实 PCIe USB 3.0 优盘、Chrome v2 交互网页引擎、苹果原生日历与 ACPI FADT 电源控制（`v30.0.0`）**：
   - **PCIe xHCI USB 3.0 Mass Storage（BOT/SCSI）与 `/usb/` 即插即用 FAT32（`drivers/xhci.rs`、`drivers/block.rs`、`fs/fat32.rs`、`usb` CLI）**：完整实现 USB Bulk-Only Transport（CBW/Data/CSW）与 SCSI `INQUIRY`/`READ CAPACITY(10)`/`READ(10)`/`WRITE(10)`，自动识别 GPT/MBR/超级软盘 FAT32 优盘并挂载为 `/usb/`；Finder 侧栏新增「USB 优盘」，影音/浏览器/文本编辑/TinyCC/终端（`usb info|ls|cat`、`ls /usb`、`blktest usb`）均可直接读写物理 U 盘文件。
   - **Chrome 浏览器 v2 引擎（`gfx/browser.rs`、`net/{tcp,tls}.rs`）**：新增内联 CSS 卡片颜色解析、远程 HTTP/HTTPS `<img src="...">` 实时解码渲染、可点击编辑网页 `<input>`（兼容全局中文拼音 IME）、`<button onclick="...">` Ring-3 QuickJS DOM 实时事件回调、`<form method="post|get">` 真实 HTTP/HTTPS `POST` 提交与 `chrome download <url>` 直存 `/home/wmos/Downloads/`。
   - **原生苹果 `日历与提醒 Calendar`（Dock #13，`gfx/calendar.rs`、`icons.rs`）**：动态显示当日 CMOS RTC 日期的红顶苹果图标、纯整数月历网格、支持全局中文拼音与 `/disk/reminders.cfg` 持久化的提醒清单、以及实时联动 **iOS 18 灵动岛** 与 **智能叠放/通知中心** 的番茄专注倒计时（`calendar`/`remind`/`timer`）。

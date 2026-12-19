@@ -25,8 +25,8 @@ use crate::gfx::kiosk;
 use crate::gfx::media;
 use crate::gfx::player::{MediaPlayerApp, NowPlayingInfo, PlayerAction};
 use crate::gfx::plugin::{
-    self, APP_COUNT, ChromeHit, IPADOS_STATUS_H, IOS_STATUS_H, MACOS_MENU_BAR_H, TAB_LABELS,
-    UiChromeContext, UiPluginId,
+    self, APP_COUNT, ChromeHit, IPADOS_STATUS_H, IOS_STATUS_H, MACOS_DOCK_AREA_H,
+    MACOS_MENU_BAR_H, TAB_LABELS, UiChromeContext, UiPluginId,
 };
 use crate::gfx::shortcuts::{self, DesktopShortcut, ShortcutTarget};
 use crate::gfx::ui::{
@@ -74,6 +74,8 @@ macro_rules! make_chrome_ctx {
             $s.control_center_open,
             $s.notif_center_open,
             $s.superdev_open,
+            $s.mission_control_open,
+            $s.active_space,
             $s.vkb.visible,
             $s.ime.is_enabled(),
             $s.ios_home_active,
@@ -178,6 +180,10 @@ pub struct DesktopState {
     control_center_open: bool,
     notif_center_open: bool,
     superdev_open: bool,
+    mission_control_open: bool,
+    active_space: usize,
+    space_vis: [[WindowVis; WIN_COUNT]; 4],
+    volume_hud_until: u64,
     notif_history: Vec<(String, String, String)>,
     launchpad_open: bool,
     ios_home_active: bool,
@@ -295,6 +301,15 @@ impl DesktopState {
             control_center_open: false,
             notif_center_open: false,
             superdev_open: false,
+            mission_control_open: false,
+            active_space: 0,
+            space_vis: [
+                init_vis,
+                [WindowVis::Closed; WIN_COUNT],
+                [WindowVis::Closed; WIN_COUNT],
+                [WindowVis::Closed; WIN_COUNT],
+            ],
+            volume_hud_until: 0,
             notif_history: Vec::new(),
             launchpad_open: false,
             ios_home_active: initial_plugin == UiPluginId::Ios,
@@ -357,6 +372,7 @@ impl DesktopState {
         self.control_center_open = false;
         self.notif_center_open = false;
         self.superdev_open = false;
+        self.mission_control_open = false;
         self.launchpad_open = false;
         self.dynamic_island_expanded = false;
         self.ios_switcher_open = false;
@@ -549,6 +565,18 @@ impl DesktopState {
             self.redraw_full_with_cursor();
             return;
         }
+        if ev == KeyEvent::F6 && self.ui_plugin != UiPluginId::Kiosk && self.ui_plugin != UiPluginId::Terminal {
+            self.toggle_mission_control();
+            self.redraw_full_with_cursor();
+            return;
+        }
+        if let KeyEvent::Ctrl(b @ b'1'..=b'4') = ev {
+            if self.ui_plugin != UiPluginId::Kiosk && self.ui_plugin != UiPluginId::Terminal {
+                self.switch_space((b - b'1') as usize);
+                self.redraw_full_with_cursor();
+                return;
+            }
+        }
         if ev == KeyEvent::AltTab && self.ui_plugin != UiPluginId::Kiosk && self.ui_plugin != UiPluginId::Terminal {
             if self.ui_plugin == UiPluginId::Ios {
                 self.ios_switcher_open = !self.ios_switcher_open;
@@ -583,6 +611,7 @@ impl DesktopState {
                 || self.control_center_open
                 || self.notif_center_open
                 || self.superdev_open
+                || self.mission_control_open
                 || self.ios_switcher_open
                 || self.ios_edit_mode
                 || self.dynamic_island_expanded
@@ -592,6 +621,7 @@ impl DesktopState {
             self.control_center_open = false;
             self.notif_center_open = false;
             self.superdev_open = false;
+            self.mission_control_open = false;
             self.ios_switcher_open = false;
             self.ios_edit_mode = false;
             self.ios_edit_selected = None;
@@ -768,6 +798,36 @@ impl DesktopState {
                     PlayerAction::SetWallpaper(path) => {
                         if wallpaper::set_from_path(&path).is_ok() {
                             self.notify(i18n::tr("Wallpaper Updated", "桌面壁纸已更新"), &path);
+                        }
+                        self.redraw_scene_to_backbuffer();
+                        self.cursor.save_and_draw(&mut self.fb, mx, my);
+                        self.fb.present_all();
+                    }
+                    PlayerAction::AirDropFile(path) => {
+                        let snap = superdev::snapshot();
+                        if let Some(peer) = snap.peers.first() {
+                            match superdev::drop_send_file(peer.ip, peer.tcp_port, &path) {
+                                Ok((_, bytes)) => {
+                                    crate::serial_println!(
+                                        "[wmos] player airdrop ok file={} peer={} bytes={}",
+                                        path,
+                                        peer.name,
+                                        bytes
+                                    );
+                                    self.notify(
+                                        i18n::tr("AirDrop Sent", "隔空投送已发送"),
+                                        &format!("{} -> {}", path, peer.name),
+                                    );
+                                }
+                                Err(e) => {
+                                    self.notify(i18n::tr("AirDrop Failed", "隔空投送失败"), e);
+                                }
+                            }
+                        } else {
+                            self.notify(
+                                i18n::tr("AirDrop", "隔空投送"),
+                                i18n::tr("No LAN peer found (run superdev discover)", "未发现局域网设备，请先发现超级终端"),
+                            );
                         }
                         self.redraw_scene_to_backbuffer();
                         self.cursor.save_and_draw(&mut self.fb, mx, my);
@@ -1109,11 +1169,40 @@ impl DesktopState {
             ShellAction::ToggleLaunchpad => {
                 self.launchpad_open = !self.launchpad_open;
                 self.control_center_open = false;
+                self.mission_control_open = false;
                 self.menu_open = None;
                 crate::serial_println!(
                     "[wmos] launchpad {}",
                     if self.launchpad_open { "open" } else { "close" }
                 );
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+            }
+            ShellAction::SwitchSpace(idx) => {
+                self.switch_space(idx);
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+            }
+            ShellAction::ToggleMissionControl => {
+                self.toggle_mission_control();
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+            }
+            ShellAction::ShowVolumeHud => {
+                self.show_volume_hud();
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+            }
+            ShellAction::PlayerGallery(on) => {
+                if self.ui_plugin == UiPluginId::Terminal {
+                    self.set_ui_plugin(UiPluginId::MacOs);
+                }
+                self.player.set_gallery_mode(on);
+                self.open_and_focus(11);
                 self.redraw_scene_to_backbuffer();
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
                 self.fb.present_all();
@@ -1427,6 +1516,10 @@ impl DesktopState {
                 self.redraw_full_with_cursor();
                 self.last_mouse_pos = (mx, my);
                 return;
+            } else if self.mission_control_open && self.handle_mission_control_click(mx, my) {
+                self.redraw_full_with_cursor();
+                self.last_mouse_pos = (mx, my);
+                return;
             } else if self.launchpad_open && self.handle_launchpad_click(mx, my) {
                 self.redraw_full_with_cursor();
                 self.last_mouse_pos = (mx, my);
@@ -1503,9 +1596,14 @@ impl DesktopState {
                         self.spotlight_open = false;
                         self.control_center_open = false;
                         self.notif_center_open = false;
+                        self.mission_control_open = false;
                         self.ios_switcher_open = false;
                         self.superdev_open = !self.superdev_open;
                         crate::serial_println!("[wmos] superdev hub open={}", self.superdev_open);
+                        need_full_redraw = true;
+                    }
+                    ChromeHit::MissionControlToggle => {
+                        self.toggle_mission_control();
                         need_full_redraw = true;
                     }
                     ChromeHit::ImeToggle => {
@@ -1898,12 +1996,14 @@ impl DesktopState {
                                                     SettingsAction::SetVolume(pct) => {
                                                         audio::set_muted(false);
                                                         audio::set_volume(pct);
-                                                        dirty_win = Some(7);
+                                                        self.show_volume_hud();
+                                                        need_full_redraw = true;
                                                     }
                                                     SettingsAction::ToggleMute => {
                                                         let (_, muted, _) = audio::mixer_state();
                                                         audio::set_muted(!muted);
-                                                        dirty_win = Some(7);
+                                                        self.show_volume_hud();
+                                                        need_full_redraw = true;
                                                     }
                                                     SettingsAction::PlayTestChime => {
                                                         let _ = audio::play_pcm(523, true);
@@ -1964,6 +2064,34 @@ impl DesktopState {
                                                         self.notify(
                                                             i18n::tr("Wallpaper Updated", "桌面壁纸已更新"),
                                                             &path,
+                                                        );
+                                                    }
+                                                    need_full_redraw = true;
+                                                }
+                                                PlayerAction::AirDropFile(path) => {
+                                                    let snap = superdev::snapshot();
+                                                    if let Some(peer) = snap.peers.first() {
+                                                        match superdev::drop_send_file(peer.ip, peer.tcp_port, &path) {
+                                                            Ok((_, bytes)) => {
+                                                                crate::serial_println!(
+                                                                    "[wmos] player airdrop ok file={} peer={} bytes={}",
+                                                                    path,
+                                                                    peer.name,
+                                                                    bytes
+                                                                );
+                                                                self.notify(
+                                                                    i18n::tr("AirDrop Sent", "隔空投送已发送"),
+                                                                    &format!("{} -> {}", path, peer.name),
+                                                                );
+                                                            }
+                                                            Err(e) => {
+                                                                self.notify(i18n::tr("AirDrop Failed", "隔空投送失败"), e);
+                                                            }
+                                                        }
+                                                    } else {
+                                                        self.notify(
+                                                            i18n::tr("AirDrop", "隔空投送"),
+                                                            i18n::tr("No LAN peer found (run superdev discover)", "未发现局域网设备，请先发现超级终端"),
                                                         );
                                                     }
                                                     need_full_redraw = true;
@@ -2423,6 +2551,11 @@ impl DesktopState {
                 return;
             }
         }
+        if self.volume_hud_until != 0 && ticks >= self.volume_hud_until {
+            self.volume_hud_until = 0;
+            self.redraw_full_with_cursor();
+            return;
+        }
         let np = self.player.now_playing();
         let ctx = make_chrome_ctx!(self, &np);
         if self.ui_plugin == UiPluginId::MacOs {
@@ -2838,11 +2971,17 @@ impl DesktopState {
         if self.superdev_open {
             self.draw_superdev_overlay();
         }
+        if self.mission_control_open {
+            self.draw_mission_control_overlay();
+        }
         if self.launchpad_open {
             self.draw_launchpad_overlay();
         }
         if self.spotlight_open {
             self.draw_spotlight_overlay();
+        }
+        if self.volume_hud_until != 0 {
+            self.draw_volume_hud_overlay();
         }
         if self.vkb.visible {
             self.vkb.render(&mut self.fb, w, h, self.ui_plugin, self.theme, pal, &self.ime);
@@ -2971,7 +3110,7 @@ impl DesktopState {
 
         // Top Sequoia / iOS 18 lock screen date & large RTC clock
         let mut date_buf = StackBuf::<40>::new();
-        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v30.0.0", dt.year, dt.month, dt.day);
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v31.0.0", dt.year, dt.month, dt.day);
         self.fb.draw_str_centered_shadowed(
             0,
             h / 7,
@@ -4150,6 +4289,7 @@ impl DesktopState {
                 audio::set_muted(false);
                 audio::set_volume(pct);
             }
+            self.show_volume_hud();
             return true;
         }
         // Row 5: Display Brightness Slider
@@ -4633,7 +4773,7 @@ impl DesktopState {
                     1 => {
                         let clip = clipboard::get();
                         let txt = if clip.is_empty() {
-                            String::from("WMOS v30 Universal Clipboard")
+                            String::from("WMOS v31 Universal Clipboard")
                         } else {
                             clip
                         };
@@ -4766,6 +4906,225 @@ impl DesktopState {
             }
         }
         true
+    }
+
+    fn show_volume_hud(&mut self) {
+        self.volume_hud_until = pit::ticks().wrapping_add(160);
+    }
+
+    fn switch_space(&mut self, target: usize) {
+        let t = target.min(3);
+        self.space_vis[self.active_space] = self.vis;
+        self.active_space = t;
+        self.vis = self.space_vis[t];
+        self.mission_control_open = false;
+        self.menu_open = None;
+        self.focus_next_open();
+        crate::serial_println!("[wmos] space switch id={}", t + 1);
+    }
+
+    fn toggle_mission_control(&mut self) {
+        self.mission_control_open = !self.mission_control_open;
+        if self.mission_control_open {
+            self.space_vis[self.active_space] = self.vis;
+            self.menu_open = None;
+            self.spotlight_open = false;
+            self.control_center_open = false;
+            self.notif_center_open = false;
+            self.superdev_open = false;
+            self.launchpad_open = false;
+        }
+        crate::serial_println!("[wmos] mission control open={}", self.mission_control_open);
+    }
+
+    fn draw_mission_control_overlay(&mut self) {
+        let w = self.fb.width();
+        let h = self.fb.height();
+        let pal = self.theme.palette();
+        let zh = i18n::is_zh();
+        self.fb.fill_rect_alpha(0, MACOS_MENU_BAR_H, w, h.saturating_sub(MACOS_MENU_BAR_H), Color::rgb(8, 12, 22), 196);
+
+        let title = if zh {
+            "调度中心 Mission Control — 虚拟桌面 Spaces 1..4 (Ctrl+1..4 / 点击切换)"
+        } else {
+            "Mission Control — Virtual Desktops Spaces 1..4 (Ctrl+1..4 / Click to Switch)"
+        };
+        self.fb.draw_str_centered_shadowed(0, MACOS_MENU_BAR_H + 14, w, title, color::WHITE);
+
+        let card_gap = 16usize;
+        let strip_w = w.saturating_sub(64).min(860);
+        let card_w = (strip_w.saturating_sub(card_gap * 3)) / 4;
+        let card_h = 84usize;
+        let sx0 = (w.saturating_sub(strip_w)) / 2;
+        let sy0 = MACOS_MENU_BAR_H + 38;
+
+        for sp in 0..4 {
+            let cx = sx0 + sp * (card_w + card_gap);
+            let active = sp == self.active_space;
+            let vis_arr = if active { &self.vis } else { &self.space_vis[sp] };
+            let open_cnt = vis_arr.iter().filter(|&&v| v == WindowVis::Open).count();
+            let bg = if active { Color::rgb(26, 56, 110) } else { Color::rgb(24, 30, 44) };
+            self.fb.draw_soft_shadow(cx, sy0, card_w, card_h, 12, 8, 4, 110);
+            self.fb.fill_rounded_rect(cx, sy0, card_w, card_h, 12, bg);
+            self.fb.draw_rounded_rect_outline(
+                cx,
+                sy0,
+                card_w,
+                card_h,
+                12,
+                if active { Color::rgb(64, 172, 255) } else { Color::rgb(68, 78, 102) },
+            );
+            let lbl = if zh {
+                format!("桌面 {}", sp + 1)
+            } else {
+                format!("Desktop {}", sp + 1)
+            };
+            self.fb.draw_str_centered(cx, sy0 + 14, card_w, &lbl, color::WHITE, None);
+            let sub = if zh {
+                format!("{} 个打开窗口", open_cnt)
+            } else {
+                format!("{} open window(s)", open_cnt)
+            };
+            self.fb.draw_str_centered(cx, sy0 + 36, card_w, &sub, Color::rgb(186, 206, 236), None);
+            // Mini window pills
+            let mut px = cx + 12;
+            for idx in 0..WIN_COUNT {
+                if vis_arr[idx] == WindowVis::Open && px + 14 <= cx + card_w - 10 {
+                    self.fb.fill_rounded_rect(px, sy0 + 58, 12, 12, 3, pal.accent_bright);
+                    px += 16;
+                }
+            }
+        }
+
+        // Open windows in current Space below the strip
+        let open_wins: Vec<usize> = self
+            .z_order
+            .iter()
+            .rev()
+            .copied()
+            .filter(|&i| self.vis[i] == WindowVis::Open)
+            .take(6)
+            .collect();
+        let wy0 = sy0 + card_h + 28;
+        let sub_hdr = if zh {
+            format!("当前桌面 {} 窗口概览 ({} 个)", self.active_space + 1, open_wins.len())
+        } else {
+            format!("Active Space {} Windows ({})", self.active_space + 1, open_wins.len())
+        };
+        self.fb.draw_str_centered(0, wy0, w, &sub_hdr, Color::rgb(174, 194, 224), None);
+
+        let cols = 3usize;
+        let wcard_w = (strip_w.saturating_sub(card_gap * 2)) / cols;
+        let wcard_h = 92usize;
+        for (slot, &idx) in open_wins.iter().enumerate() {
+            let col = slot % cols;
+            let row = slot / cols;
+            let wx = sx0 + col * (wcard_w + card_gap);
+            let wy = wy0 + 24 + row * (wcard_h + 14);
+            if wy + wcard_h + 24 > h {
+                break;
+            }
+            self.fb.fill_rounded_rect(wx, wy, wcard_w, wcard_h, 12, Color::rgb(26, 32, 46));
+            self.fb.draw_rounded_rect_outline(wx, wy, wcard_w, wcard_h, 12, Color::rgb(78, 92, 124));
+            icons::draw_dock_icon(&mut self.fb, wx + 14, wy + 22, 44, idx);
+            self.fb.draw_str_clipped(wx + 68, wy + 26, wcard_w.saturating_sub(80), self.wins[idx].title, color::WHITE, None);
+            let dim = format!("{}x{}", self.wins[idx].w, self.wins[idx].h);
+            self.fb.draw_str_clipped(wx + 68, wy + 48, wcard_w.saturating_sub(80), &dim, pal.text_muted, None);
+        }
+    }
+
+    fn handle_mission_control_click(&mut self, mx: usize, my: usize) -> bool {
+        let w = self.fb.width();
+        let card_gap = 16usize;
+        let strip_w = w.saturating_sub(64).min(860);
+        let card_w = (strip_w.saturating_sub(card_gap * 3)) / 4;
+        let card_h = 84usize;
+        let sx0 = (w.saturating_sub(strip_w)) / 2;
+        let sy0 = MACOS_MENU_BAR_H + 38;
+
+        for sp in 0..4 {
+            let cx = sx0 + sp * (card_w + card_gap);
+            if mx >= cx && mx < cx + card_w && my >= sy0 && my < sy0 + card_h {
+                self.switch_space(sp);
+                return true;
+            }
+        }
+
+        let open_wins: Vec<usize> = self
+            .z_order
+            .iter()
+            .rev()
+            .copied()
+            .filter(|&i| self.vis[i] == WindowVis::Open)
+            .take(6)
+            .collect();
+        let wy0 = sy0 + card_h + 28;
+        let cols = 3usize;
+        let wcard_w = (strip_w.saturating_sub(card_gap * 2)) / cols;
+        let wcard_h = 92usize;
+        for (slot, &idx) in open_wins.iter().enumerate() {
+            let col = slot % cols;
+            let row = slot / cols;
+            let wx = sx0 + col * (wcard_w + card_gap);
+            let wy = wy0 + 24 + row * (wcard_h + 14);
+            if mx >= wx && mx < wx + wcard_w && my >= wy && my < wy + wcard_h {
+                self.mission_control_open = false;
+                self.focus_window(idx);
+                return true;
+            }
+        }
+
+        self.mission_control_open = false;
+        true
+    }
+
+    fn draw_volume_hud_overlay(&mut self) {
+        let (vol, muted, _) = audio::mixer_state();
+        let w = self.fb.width();
+        let h = self.fb.height();
+        let hw = 224usize.min(w.saturating_sub(24));
+        let hh = 46usize;
+        let hx = (w.saturating_sub(hw)) / 2;
+        let hy = h.saturating_sub(MACOS_DOCK_AREA_H + hh + 22);
+        let pal = self.theme.palette();
+        let is_light = pal.dock_bg.r > 180;
+        self.fb.draw_soft_shadow(hx, hy, hw, hh, 16, 10, 4, 118);
+        self.fb.draw_glass_panel(
+            hx,
+            hy,
+            hw,
+            hh,
+            16,
+            pal.dock_bg,
+            if is_light { 212 } else { 202 },
+            color::WHITE,
+            if is_light { 145 } else { 72 },
+            true,
+        );
+        let lbl = if muted {
+            i18n::tr("Muted", "已静音")
+        } else {
+            i18n::tr("Volume", "音量")
+        };
+        let pct_str = if muted { String::from("0%") } else { format!("{}%", vol) };
+        self.fb.draw_str_clipped(hx + 14, hy + 10, 64, lbl, pal.text_primary, None);
+        self.fb.draw_str_clipped(hx + hw.saturating_sub(44), hy + 10, 36, &pct_str, pal.accent_bright, None);
+
+        let segs = 16usize;
+        let bar_x = hx + 14;
+        let bar_w = hw.saturating_sub(28);
+        let seg_gap = 2usize;
+        let seg_w = (bar_w.saturating_sub(seg_gap * (segs - 1))) / segs;
+        let filled = if muted { 0 } else { ((vol as usize) * segs + 50) / 100 };
+        for i in 0..segs {
+            let sx = bar_x + i * (seg_w + seg_gap);
+            let col = if i < filled {
+                pal.accent_bright
+            } else {
+                Color::rgb(78, 86, 106)
+            };
+            self.fb.fill_rounded_rect(sx, hy + 28, seg_w.max(4), 7, 3, col);
+        }
     }
 
     fn draw_toast_overlay(&mut self) {
@@ -5408,6 +5767,8 @@ fn build_chrome_ctx<'a>(
     control_center_open: bool,
     notif_center_open: bool,
     superdev_open: bool,
+    mission_control_open: bool,
+    active_space: usize,
     vkb_open: bool,
     ime_enabled: bool,
     ios_home_active: bool,
@@ -5454,6 +5815,8 @@ fn build_chrome_ctx<'a>(
         control_center_open,
         notif_center_open,
         superdev_open,
+        mission_control_open,
+        active_space,
         vkb_open,
         ime_enabled,
         ios_home_active,
@@ -5644,7 +6007,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v30.0.0 (Apple Unified + USB 3.0 U-Disk + Web v2 + Calendar)",
+        "OS      : wmos v31.0.0 (WebPKI RSA/P-256 + Spaces + Photos + USB Backup)",
         pal.text_primary,
     );
     y += line_step;

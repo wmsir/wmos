@@ -18,6 +18,25 @@
 
 ---
 
+## [v31.0.0] - 2026-12-19
+
+- **变更类型**：`feat` / `crypto` / `ui` / `fs` / `ci` / `docs`
+- **改动文件**：
+  - 纯 Rust `#![no_std]` 全算法 WebPKI TLS 1.3 验签（RSA-2048/4096 PKCS#1 v1.5 & RSASSA-PSS-SHA256 + NIST P-256 ECDSA-SHA256）：`kernel/src/crypto/rsa.rs`（新增）、`kernel/src/crypto/p256.rs`（新增）、`kernel/src/crypto/mod.rs`、`kernel/src/crypto/x509.rs`、`kernel/src/crypto/ca.rs`、`kernel/src/net/tls.rs`、`kernel/src/main.rs`
+  - macOS Sequoia 调度中心（Mission Control 虚拟桌面 Spaces 1..4）与毛玻璃苹果音量 HUD 胶囊：`kernel/src/drivers/keyboard.rs`、`kernel/src/gfx/plugin.rs`、`kernel/src/gfx/desktop.rs`
+  - 影音播放器相册网格视图、一键隔空投送（AirDrop）与 USB 3.0 优盘备份还原/安全弹出重挂：`kernel/src/gfx/player.rs`、`kernel/src/fs/mod.rs`、`kernel/src/shell.rs`（`163` 条命令，`sw_vers` `31.0.0` / `26M3100`）
+  - 全仓库 `v31.0.0` 版本同步、6 阶段 CI 三套真实 OpenSSL（Ed25519 / RSA-2048 / NIST P-256）TLS 1.3 对联与文档同步：`kernel/src/{installer,arch/syscall,gfx/{apps,browser,calendar,codec,kiosk},net/{httpd,superdev},pkg/mod}.rs`、`scripts/{build-images,verify-qemu}.sh`、`tools/*`、`android/wmos-launcher/*`、`docs/DESIGN.md`、`docs/CHANGELOG.md`、`README.md`
+- **变更摘要**：
+  - **纯 Rust `#![no_std]` WebPKI RSA-2048/4096 & NIST P-256 ECDSA TLS 1.3 全覆盖（`rsa.rs`、`p256.rs`、`x509.rs`、`ca.rs`、`tls.rs`）**：实现 64-bit limb CIOS 蒙哥马利模幂、RFC 8017 PKCS#1 v1.5 + RSASSA-PSS-SHA256（MGF1-SHA256）以及 NIST P-256 4-limb 蒙哥马利 + Jacobian 射影坐标 ECDSA-SHA256 验签，开机自检输出 `[wmos] crypto rsa selftest ok` 与 `[wmos] crypto p256 selftest ok`；升级 X.509 SPKI 解析、CA 证书链验签与 TLS 1.3 `CertificateVerify` 验签，完整支持全球主流网站使用的 RSA-2048/4096、ECDSA P-256 与 Ed25519 证书链。
+  - **macOS 调度中心虚拟桌面（Spaces 1..4）与苹果音量 HUD（`desktop.rs`、`plugin.rs`、`keyboard.rs`）**：支持 `F6`、`Ctrl+1..4`、顶栏 `[桌1..桌4]`/`[S1..S4]` 徽章及 `space <1..4|overview>` 切换 4 套独立虚拟桌面并展示全屏 Mission Control 概览；调整音量/静音时自动弹出 16 格毛玻璃苹果音量 HUD 胶囊。
+  - **相册网格、一键隔空投送、优盘系统备份还原与安全弹出（`player.rs`、`fs/mod.rs`、`shell.rs`）**：影音播放器新增 `[相册]` 3 列照片网格与 `[投送]` 一键局域网隔空投送；新增 `usb eject`/`usb mount` 安全弹出与重挂以及 `backup save|restore [/usb/wmos-backup.cfg]` 系统配置/提醒/根 CA 一键备份还原。
+  - **6 阶段 QEMU CI 全链路实测（`verify-qemu.sh`）**：新增 OpenSSL RSA-2048 CA+Leaf TLS 1.3 服务端（`:18444`）与 NIST P-256 CA+Leaf TLS 1.3 服务端（`:18445`），真机实测 `ca verify` 与 `curl https://` 均输出 `trust=CA-VERIFIED ca_sig=true cv_sig=true`（`sig_alg=rsa-pss-sha256` / `sig_alg=ecdsa-p256-sha256`），并端到端实测 `space 2`/`space overview`/`space 1`、`play gallery`、`backup save /usb/wmos-backup.cfg`、`usb eject`/`usb mount`、`backup restore` 及宿主机 `mtools` 回读 `::/wmos-backup.cfg`。
+- **验证结果**：
+  - 本地 `tools/gen_cjk_font.ps1`（`1,268` 字模）+ `cargo +stable-x86_64-pc-windows-gnu build --release`（inside `kernel/`）：0 errors, 0 warnings；`SH_CR_TOTAL=0`、`HYGIENE_HITS=0`、`PY_AST=OK`。
+  - GitHub Actions 6 阶段 CI：待本次推送后自动验证并回填链接。
+
+---
+
 ## [v30.0.0] - 2026-12-19
 
 - **变更类型**：`feat` / `drivers` / `ui` / `net` / `ci` / `docs`

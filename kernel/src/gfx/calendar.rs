@@ -55,7 +55,7 @@ impl CalendarShared {
                     year: dt.year,
                     month: dt.month,
                     day: dt.day,
-                    title: String::from("WMOS v30 超级终端与优盘联调"),
+                    title: String::from("WMOS v31 WebPKI 与多桌面联调"),
                     done: false,
                 },
                 ReminderItem {

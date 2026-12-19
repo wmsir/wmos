@@ -11,8 +11,8 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::arch::cpu;
-use crate::crypto::ed25519;
-use crate::crypto::x509::X509Info;
+use crate::crypto::{ed25519, p256, rsa};
+use crate::crypto::x509::{CertSigAlg, X509Info};
 use crate::fs;
 use crate::serial_println;
 
@@ -51,6 +51,8 @@ pub struct ChainTrustResult {
     pub trusted: bool,
     pub matched_ca: Option<String>,
     pub sig_verified_ed25519: bool,
+    pub sig_verified: bool,
+    pub sig_alg: &'static str,
     pub chain_len: usize,
 }
 
@@ -257,6 +259,46 @@ fn verify_ed25519_cert_sig(child: &X509Info, issuer_pub: &[u8; 32]) -> bool {
     ed25519::verify(issuer_pub, &child.tbs_der, &sig)
 }
 
+/// Cryptographically verifies `child`'s X.509 signature using `parent`'s SPKI (Ed25519, RSA-PKCS1/PSS-SHA256, or ECDSA-P256-SHA256).
+/// Returns `Some((alg_name, ok))` if a matching issuer public key is available, or `None` if unsupported.
+fn verify_cert_sig_with_parent(
+    child: &X509Info,
+    parent: &X509Info,
+    ca_ed25519: Option<[u8; 32]>,
+) -> Option<(&'static str, bool)> {
+    if child.tbs_der.is_empty() || child.sig_bytes.is_empty() {
+        return None;
+    }
+    match child.sig_alg {
+        CertSigAlg::Ed25519 => {
+            let pk = ca_ed25519.or(parent.ed25519_pubkey)?;
+            Some(("ed25519", verify_ed25519_cert_sig(child, &pk)))
+        }
+        CertSigAlg::RsaPkcs1Sha256 => {
+            let (ref n, ref e) = parent.rsa_pubkey.as_ref()?;
+            Some((
+                "rsa-pkcs1-sha256",
+                rsa::verify_pkcs1v15_sha256(n, e, &child.tbs_der, &child.sig_bytes),
+            ))
+        }
+        CertSigAlg::RsaPssSha256 => {
+            let (ref n, ref e) = parent.rsa_pubkey.as_ref()?;
+            Some((
+                "rsa-pss-sha256",
+                rsa::verify_pss_sha256(n, e, &child.tbs_der, &child.sig_bytes),
+            ))
+        }
+        CertSigAlg::EcdsaP256Sha256 => {
+            let pk = parent.p256_pubkey.as_ref()?;
+            Some((
+                "ecdsa-p256-sha256",
+                p256::verify_ecdsa_sha256(pk, &child.tbs_der, &child.sig_bytes),
+            ))
+        }
+        CertSigAlg::Unknown => None,
+    }
+}
+
 /// Verifies a parsed TLS X.509 certificate chain against the trusted WebPKI & Enterprise Root CA store.
 pub fn verify_chain(chain: &[X509Info]) -> ChainTrustResult {
     let chain_len = chain.len();
@@ -265,6 +307,8 @@ pub fn verify_chain(chain: &[X509Info]) -> ChainTrustResult {
             trusted: false,
             matched_ca: None,
             sig_verified_ed25519: false,
+            sig_verified: false,
+            sig_alg: "none",
             chain_len: 0,
         };
     }
@@ -280,22 +324,25 @@ pub fn verify_chain(chain: &[X509Info]) -> ChainTrustResult {
         {
             if idx == 0 {
                 // Leaf itself is a trusted root anchor
-                let sig_ok = ca
-                    .ed25519_pub
-                    .or(cert.ed25519_pubkey)
-                    .map_or(false, |pk| verify_ed25519_cert_sig(leaf, &pk));
+                let (sig_alg, sig_ok) =
+                    verify_cert_sig_with_parent(leaf, cert, ca.ed25519_pub).unwrap_or(("none", false));
                 return ChainTrustResult {
                     trusted: true,
                     matched_ca: Some(ca.name.clone()),
-                    sig_verified_ed25519: sig_ok,
+                    sig_verified_ed25519: sig_alg == "ed25519" && sig_ok,
+                    sig_verified: sig_ok,
+                    sig_alg,
                     chain_len,
                 };
             }
 
-            // Validate issuer-to-subject linkage and cryptographic Ed25519 signatures along chain[0..=idx]
+            // Validate issuer-to-subject linkage and cryptographic signatures (Ed25519 / RSA / P-256) along chain[0..=idx]
             let mut chain_ok = true;
             let mut all_ed_ok = true;
             let mut any_ed_sig = false;
+            let mut all_crypto_ok = true;
+            let mut any_crypto_sig = false;
+            let mut leaf_sig_alg = "none";
 
             for step in 0..idx {
                 let child = &chain[step];
@@ -307,24 +354,29 @@ pub fn verify_chain(chain: &[X509Info]) -> ChainTrustResult {
                     chain_ok = false;
                     break;
                 }
-                let parent_ed = if step + 1 == idx {
-                    ca.ed25519_pub.or(parent.ed25519_pubkey)
-                } else {
-                    parent.ed25519_pubkey
-                };
-                if child.sig_alg_ed25519 {
-                    if let Some(pk) = parent_ed {
-                        any_ed_sig = true;
-                        if !verify_ed25519_cert_sig(child, &pk) {
+                let ca_ed = if step + 1 == idx { ca.ed25519_pub } else { None };
+                match verify_cert_sig_with_parent(child, parent, ca_ed) {
+                    Some((alg, ok)) => {
+                        any_crypto_sig = true;
+                        if step == 0 {
+                            leaf_sig_alg = alg;
+                        }
+                        if alg == "ed25519" {
+                            any_ed_sig = true;
+                        } else {
+                            all_ed_ok = false;
+                        }
+                        if !ok {
                             chain_ok = false;
+                            all_crypto_ok = false;
                             all_ed_ok = false;
                             break;
                         }
-                    } else {
+                    }
+                    None => {
+                        all_crypto_ok = false;
                         all_ed_ok = false;
                     }
-                } else {
-                    all_ed_ok = false;
                 }
             }
 
@@ -333,6 +385,8 @@ pub fn verify_chain(chain: &[X509Info]) -> ChainTrustResult {
                     trusted: true,
                     matched_ca: Some(ca.name.clone()),
                     sig_verified_ed25519: any_ed_sig && all_ed_ok,
+                    sig_verified: any_crypto_sig && all_crypto_ok,
+                    sig_alg: leaf_sig_alg,
                     chain_len,
                 };
             }
@@ -349,6 +403,8 @@ pub fn verify_chain(chain: &[X509Info]) -> ChainTrustResult {
                         trusted: true,
                         matched_ca: Some(ca.name.clone()),
                         sig_verified_ed25519: true,
+                        sig_verified: true,
+                        sig_alg: "ed25519",
                         chain_len,
                     };
                 }
@@ -360,6 +416,8 @@ pub fn verify_chain(chain: &[X509Info]) -> ChainTrustResult {
         trusted: false,
         matched_ca: None,
         sig_verified_ed25519: false,
+        sig_verified: false,
+        sig_alg: "none",
         chain_len,
     }
 }

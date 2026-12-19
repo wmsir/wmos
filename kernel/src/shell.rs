@@ -38,10 +38,10 @@ const MAX_INPUT_LEN: usize = 256;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 161] = [
+const COMMANDS: [&str; 163] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "calendar", "remind", "timer", "acpi",
-    "usb", "sleep", "true", "false", "seq", "expr",
+    "usb", "space", "backup", "sleep", "true", "false", "seq", "expr",
     "pwd", "cd", "ls", "ll", "mkdir", "rmdir", "cp", "mv", "rm", "touch", "cat", "write", "append",
     "head", "tail", "wc", "grep", "find", "diff", "sort", "uniq", "tee", "hexdump", "xxd", "tree",
     "stat", "sha256", "df", "env", "export", "unset", "alias", "unalias", "history", "pbcopy",
@@ -100,6 +100,10 @@ pub enum ShellAction {
     CycleIosWidget,
     ToggleIosEdit,
     ToggleLaunchpad,
+    SwitchSpace(usize),
+    ToggleMissionControl,
+    ShowVolumeHud,
+    PlayerGallery(bool),
     TileWindow(u8),
     Notify(String, String),
     RefreshDesktop,
@@ -163,7 +167,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v30.0.0 Apple Unified + USB 3.0 U-Disk + Chrome Web v2 + Calendar OS)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v31.0.0 Apple Unified + WebPKI RSA/P-256 + Mission Control + USB Backup)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -512,6 +516,7 @@ impl TerminalState {
                 crate::serial_println!("[wmos] cmd: {}", cmd);
                 self.execute_line(cmd, summary)
             }
+            KeyEvent::F6 => ShellAction::ToggleMissionControl,
         }
     }
 
@@ -1526,13 +1531,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 30.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 31.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("30.0.0"), color::TERM_GREEN));
+                    out.push((String::from("31.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1543,8 +1548,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 30.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M3000"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 31.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M3100"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1663,7 +1668,10 @@ impl TerminalState {
                     "hwcheck" => "hwcheck - audit bare-metal PC hardware readiness (CPU/RAM/GOP/Disks/USB HID/NIC/Wi-Fi/Audio)",
                     "install" => "install [list | <nvme|ahci|virtio-blk> --yes] - format GPT+FAT32 ESP & install bootable WMOS to disk",
                     "audio" => "audio [info|beep [hz]|chime|vol <0..100>|mute|unmute] - control Intel HDA/AC97 audio",
-                    "play" | "media" => "play [--decode] [path|list] - play MP4/MKV/WebM/AVI/MOV/GIF/MP3/WAV/WebP & 4K photos",
+                    "play" | "media" => "play [--decode] [path|list|gallery] - play MP4/MKV/WebM/AVI/MOV/GIF/MP3/WAV/WebP & Photos Gallery",
+                    "space" => "space [1..4|overview] - switch macOS Virtual Desktops (Spaces 1..4) or open Mission Control (F6)",
+                    "backup" => "backup [save|restore] [path] - save/restore OS config, reminders & custom CAs to /usb or /disk",
+                    "usb" => "usb [info|ls|cat <file>|eject|mount] - inspect, browse, safely eject or remount USB 3.0 U-disk",
                     "mediainfo" | "ffprobe" => "mediainfo <path> - probe container, video/audio codec, resolution, fps & duration",
                     "codec" => "codec [list|install <id>|install-file <elf> <id>|pull <url> <id>|rm <id>] - manage Ring-3 codec plugins",
                     _ => "POSIX + macOS + Rust no_std microkernel shell; supports |, >, >>, ;, &&, $VAR, ~",
@@ -1678,7 +1686,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v30.0.0 x86_64 (Apple Unified + USB 3.0 U-Disk + Chrome v2 + Calendar)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v31.0.0 x86_64 (WebPKI RSA/P-256 + Spaces + Photos + USB Backup)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -2143,7 +2151,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v30.0.0 | Arch: x86_64 SMP (Apple Unified + USB 3.0 Mass Storage + Chrome Web v2 + Calendar + Super Device)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v31.0.0 | Arch: x86_64 SMP (WebPKI RSA/P-256 + Spaces + Photos Gallery + USB Backup + Apple Unified)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2285,7 +2293,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v30.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v31.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2349,7 +2357,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v30.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v31.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -2432,6 +2440,7 @@ impl TerminalState {
                             let nv = audio::set_volume(v);
                             out.push((format!("Audio volume set to {}%", nv), color::TERM_GREEN));
                             crate::serial_println!("[wmos] audio vol={}", nv);
+                            return (out, true, ShellAction::ShowVolumeHud);
                         } else {
                             let (vol, muted, _) = audio::mixer_state();
                             out.push((format!("Volume: {}% (muted={})", vol, muted), color::TERM_CYAN));
@@ -2440,10 +2449,12 @@ impl TerminalState {
                     "mute" => {
                         audio::set_muted(true);
                         out.push((String::from("Audio muted"), color::TERM_AMBER));
+                        return (out, true, ShellAction::ShowVolumeHud);
                     }
                     "unmute" => {
                         audio::set_muted(false);
                         out.push((String::from("Audio unmuted"), color::TERM_GREEN));
+                        return (out, true, ShellAction::ShowVolumeHud);
                     }
                     _ => {
                         let (vol, muted, plays) = audio::mixer_state();
@@ -3052,6 +3063,10 @@ impl TerminalState {
                 if args.is_empty() {
                     out.push((String::from("Opening WMOS Media Player (MP4/AVI/MOV/GIF/WAV + 4K Photos)"), color::TERM_GREEN));
                     return (out, true, ShellAction::OpenMedia(String::new()));
+                }
+                if args[0] == "gallery" || args[0] == "photos" {
+                    out.push((String::from("Opening WMOS Photos Gallery Grid"), color::TERM_GREEN));
+                    return (out, true, ShellAction::PlayerGallery(true));
                 }
                 if args[0] == "list" || args[0] == "ls" {
                     let items = media::list_library();
@@ -5239,6 +5254,26 @@ impl TerminalState {
                             return (out, false, ShellAction::None);
                         }
                     }
+                    "eject" | "unmount" => {
+                        if fs::unmount_usb_fat32() {
+                            out.push((String::from("USB FAT32 safely ejected (/usb/ unmounted)"), color::TERM_GREEN));
+                            crate::serial_println!("[wmos] usb eject ok");
+                            return (out, true, ShellAction::RefreshDesktop);
+                        } else {
+                            out.push((String::from("USB /usb/ is already unmounted"), color::TERM_AMBER));
+                        }
+                    }
+                    "mount" => {
+                        let cnt = fs::mount_usb_fat32();
+                        if fs::is_usb_mounted() {
+                            out.push((format!("USB FAT32 mounted at /usb/ ({} files)", cnt), color::TERM_GREEN));
+                            crate::serial_println!("[wmos] usb mount ok files={}", cnt);
+                            return (out, true, ShellAction::RefreshDesktop);
+                        } else {
+                            out.push((String::from("No FAT32 filesystem found on USB drive"), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
                     _ => {
                         if let Some(u) = xhci::usb_storage_info() {
                             let mib = (u.sectors * (u.lba_bytes as u64)) / (1024 * 1024);
@@ -5272,6 +5307,163 @@ impl TerminalState {
                         } else {
                             out.push((String::from("No USB Mass Storage drive attached"), color::TERM_AMBER));
                         }
+                    }
+                }
+            }
+            "space" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("overview");
+                match sub {
+                    "1" | "2" | "3" | "4" => {
+                        let id = (sub.as_bytes()[0] - b'1') as usize;
+                        out.push((format!("Switched to Virtual Desktop Space {}", id + 1), color::TERM_GREEN));
+                        return (out, true, ShellAction::SwitchSpace(id));
+                    }
+                    "overview" | "mc" | "mission" => {
+                        out.push((String::from("Toggling macOS Mission Control (Spaces 1..4)"), color::TERM_CYAN));
+                        return (out, true, ShellAction::ToggleMissionControl);
+                    }
+                    _ => {
+                        out.push((String::from("Spaces 1..4 ready — Usage: space <1|2|3|4|overview> (or F6 / Ctrl+1..4)"), color::TERM_CYAN));
+                    }
+                }
+            }
+            "backup" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("save");
+                let default_dst = if fs::is_usb_mounted() {
+                    "usb/wmos-backup.cfg"
+                } else {
+                    "disk/wmos-backup.cfg"
+                };
+                match sub {
+                    "save" => {
+                        let target = args
+                            .get(1)
+                            .map(|s| String::from(s.trim_start_matches('/')))
+                            .unwrap_or_else(|| String::from(default_dst));
+                        let host = self.env.get("HOST").map(|s| s.as_str()).unwrap_or("wmos-mac");
+                        let mut body = format!(
+                            "# WMOS v31.0.0 System Backup\nVERSION=31.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
+                            host,
+                            i18n::current().code(),
+                            self.active_theme.name()
+                        );
+                        let rems = calendar::list_reminders();
+                        for r in &rems {
+                            let clean: String = r
+                                .title
+                                .chars()
+                                .map(|c| if c == '\n' || c == '\r' || c == '|' { ' ' } else { c })
+                                .collect();
+                            body.push_str(&format!(
+                                "REMINDER={:04}|{:02}|{:02}|{}|{}\n",
+                                r.year,
+                                r.month,
+                                r.day,
+                                if r.done { 1 } else { 0 },
+                                clean
+                            ));
+                        }
+                        let custom_cas: Vec<_> = ca::list().into_iter().filter(|c| !c.builtin).collect();
+                        for c in &custom_cas {
+                            let ed = c
+                                .ed25519_pub
+                                .map(|pk| ed25519::hex_encode(&pk))
+                                .unwrap_or_else(|| String::from("-"));
+                            body.push_str(&format!("CA={}|{}|{}\n", c.name, c.sha256_hex, ed));
+                        }
+                        match fs::write(&target, body.as_bytes()) {
+                            Ok(_) => {
+                                out.push((
+                                    format!(
+                                        "Backup saved to /{} ({} B, {} reminders, {} custom CAs)",
+                                        target,
+                                        body.len(),
+                                        rems.len(),
+                                        custom_cas.len()
+                                    ),
+                                    color::TERM_GREEN,
+                                ));
+                                crate::serial_println!(
+                                    "[wmos] backup save ok path=/{} bytes={} reminders={} cas={}",
+                                    target,
+                                    body.len(),
+                                    rems.len(),
+                                    custom_cas.len()
+                                );
+                                return (out, true, ShellAction::RefreshDesktop);
+                            }
+                            Err(e) => {
+                                out.push((format!("backup save failed: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "restore" => {
+                        let target = args
+                            .get(1)
+                            .map(|s| String::from(s.trim_start_matches('/')))
+                            .unwrap_or_else(|| String::from(default_dst));
+                        let Some(txt) = fs::read_to_string(&target) else {
+                            out.push((format!("backup restore: /{} not found", target), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        };
+                        let mut restored = 0usize;
+                        let mut next_theme: Option<Theme> = None;
+                        let existing_rems = calendar::list_reminders();
+                        for line in txt.lines() {
+                            let t = line.trim();
+                            if let Some(v) = t.strip_prefix("HOSTNAME=") {
+                                if !v.is_empty() {
+                                    self.env.insert(String::from("HOST"), String::from(v));
+                                    restored += 1;
+                                }
+                            } else if let Some(v) = t.strip_prefix("LOCALE=") {
+                                if let Some(loc) = Locale::from_str(v) {
+                                    i18n::set(loc);
+                                    restored += 1;
+                                }
+                            } else if let Some(v) = t.strip_prefix("THEME=") {
+                                if let Some(th) = Theme::from_name(v) {
+                                    next_theme = Some(th);
+                                    restored += 1;
+                                }
+                            } else if let Some(v) = t.strip_prefix("REMINDER=") {
+                                let parts: Vec<&str> = v.splitn(5, '|').collect();
+                                if parts.len() == 5 {
+                                    let yr = parts[0].parse::<u16>().unwrap_or(2026);
+                                    let mo = parts[1].parse::<u8>().unwrap_or(1);
+                                    let dy = parts[2].parse::<u8>().unwrap_or(1);
+                                    let title = parts[4];
+                                    if !existing_rems.iter().any(|r| r.title == title) {
+                                        let _ = calendar::add_reminder(yr, mo, dy, title);
+                                    }
+                                    restored += 1;
+                                }
+                            } else if let Some(v) = t.strip_prefix("CA=") {
+                                let parts: Vec<&str> = v.splitn(3, '|').collect();
+                                if parts.len() == 3 {
+                                    let ed_opt = if parts[2] == "-" { None } else { Some(parts[2]) };
+                                    let _ = ca::add_custom(parts[0], parts[1], ed_opt);
+                                    restored += 1;
+                                }
+                            }
+                        }
+                        out.push((
+                            format!("Backup restored from /{} ({} item(s))", target, restored),
+                            color::TERM_GREEN,
+                        ));
+                        crate::serial_println!(
+                            "[wmos] backup restore ok path=/{} restored={}",
+                            target,
+                            restored
+                        );
+                        if let Some(th) = next_theme {
+                            return (out, true, ShellAction::SetTheme(th));
+                        }
+                        return (out, true, ShellAction::RefreshDesktop);
+                    }
+                    _ => {
+                        out.push((String::from("Usage: backup <save|restore> [/usb/wmos-backup.cfg]"), color::TERM_AMBER));
                     }
                 }
             }
@@ -5996,23 +6188,27 @@ impl TerminalState {
                                 let trusted = info.trust_level == tls::TrustLevel::VerifiedCa
                                     || info.trust_level == tls::TrustLevel::Pinned;
                                 crate::serial_println!(
-                                    "[wmos] ca verify host={} trust={} ca={} ed25519_ca={} ed25519_cv={}",
+                                    "[wmos] ca verify host={} trust={} ca={} ed25519_ca={} ed25519_cv={} ca_sig={} cv_sig={} sig_alg={}",
                                     host,
                                     info.trust_level.as_str(),
                                     info.trusted_ca.as_deref().unwrap_or("-"),
                                     info.ed25519_sig_ok,
-                                    info.cert_verify_ed25519_ok
+                                    info.cert_verify_ed25519_ok,
+                                    info.ca_sig_ok,
+                                    info.cert_verify_ok,
+                                    info.sig_alg
                                 );
                                 out.push((
                                     format!(
-                                        "CA Verify {}:{} -> {} (CA={} | chain={} | Ed25519 CA={} CV={})",
+                                        "CA Verify {}:{} -> {} (CA={} | chain={} | alg={} CA={} CV={})",
                                         host,
                                         port,
                                         info.trust_level.as_str(),
                                         info.trusted_ca.as_deref().unwrap_or("none"),
                                         info.chain_len,
-                                        info.ed25519_sig_ok,
-                                        info.cert_verify_ed25519_ok
+                                        info.sig_alg,
+                                        info.ca_sig_ok,
+                                        info.cert_verify_ok
                                     ),
                                     if trusted { color::TERM_GREEN } else { color::TERM_AMBER },
                                 ));
@@ -6154,8 +6350,8 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v30.0.0 - Apple Unified + USB 3.0 U-Disk + Chrome Web v2 + Calendar OS"), color::TERM_CYAN));
-                out.push((String::from("USB HID & Mass Storage xHCI | ACPI FADT Power | Chrome CSS/Forms/POST | Calendar & Reminders | macOS/iPadOS/iOS"), color::TEXT_MUTED));
+                out.push((String::from("wmos v31.0.0 - Apple Unified + WebPKI RSA/P-256 + Mission Control + Photos + USB Backup OS"), color::TERM_CYAN));
+                out.push((String::from("RSA-2048/4096 & P-256 TLS 1.3 | Mission Control Spaces 1..4 | Volume HUD | Photos Gallery & AirDrop | USB Backup"), color::TEXT_MUTED));
             }
             "reboot" => {
                 self.push_line("Rebooting system", color::TERM_AMBER);

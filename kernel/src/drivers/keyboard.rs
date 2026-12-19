@@ -23,6 +23,7 @@ pub enum KeyEvent {
     F3,
     F4,
     F5,
+    F6,
     AltTab,
     CtrlSpace,
     Ctrl(u8),
@@ -120,7 +121,11 @@ fn usb_usage_to_event(usage: u8, shift: bool, ctrl: bool, alt: bool, caps: bool)
             const DIGITS: [u8; 10] = *b"1234567890";
             const SHIFTS: [u8; 10] = *b"!@#$%^&*()";
             let i = (usage - 0x1E) as usize;
-            Some(KeyEvent::Char(if shift { SHIFTS[i] } else { DIGITS[i] }))
+            if ctrl && i < 4 {
+                Some(KeyEvent::Ctrl(DIGITS[i]))
+            } else {
+                Some(KeyEvent::Char(if shift { SHIFTS[i] } else { DIGITS[i] }))
+            }
         }
         0x28 => Some(KeyEvent::Enter),
         0x29 => Some(KeyEvent::Escape),
@@ -143,6 +148,7 @@ fn usb_usage_to_event(usage: u8, shift: bool, ctrl: bool, alt: bool, caps: bool)
         0x3C => Some(KeyEvent::F3),
         0x3D => Some(KeyEvent::F4),
         0x3E => Some(KeyEvent::F5),
+        0x3F => Some(KeyEvent::F6),
         0x4A => Some(KeyEvent::Home),
         0x4C => Some(KeyEvent::Delete),
         0x4D => Some(KeyEvent::End),
@@ -289,6 +295,7 @@ pub fn on_irq() {
         0x3D => push_event(KeyEvent::F3),
         0x3E => push_event(KeyEvent::F4),
         0x3F => push_event(KeyEvent::F5),
+        0x40 => push_event(KeyEvent::F6),
         0x39 if LEFT_CTRL.load(Ordering::Relaxed) => push_event(KeyEvent::CtrlSpace),
         code => {
             let idx = code as usize;
@@ -298,7 +305,7 @@ pub fn on_irq() {
                 let caps = CAPS_LOCK.load(Ordering::Relaxed);
                 let base_ch = NORMAL_MAP[idx];
                 if base_ch != 0 {
-                    if ctrl && base_ch.is_ascii_lowercase() {
+                    if ctrl && (base_ch.is_ascii_lowercase() || matches!(base_ch, b'1'..=b'4')) {
                         push_event(KeyEvent::Ctrl(base_ch));
                         return;
                     }

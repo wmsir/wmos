@@ -161,6 +161,8 @@ pub struct UiChromeContext<'a> {
     pub control_center_open: bool,
     pub notif_center_open: bool,
     pub superdev_open: bool,
+    pub mission_control_open: bool,
+    pub active_space: usize,
     pub vkb_open: bool,
     pub ime_enabled: bool,
     pub ios_home_active: bool,
@@ -196,6 +198,7 @@ pub enum ChromeHit {
     ControlCenterToggle,
     NotifCenterToggle,
     SuperDeviceToggle,
+    MissionControlToggle,
     VkbToggle,
     ImeToggle,
     LocaleToggle,
@@ -352,6 +355,8 @@ struct TrayLayout {
     lang_x: usize,
     lang_w: usize,
     wifi_x: usize,
+    space_x: usize,
+    space_w: usize,
 }
 
 fn macos_tray_layout(w: usize) -> TrayLayout {
@@ -366,6 +371,8 @@ fn macos_tray_layout(w: usize) -> TrayLayout {
     let lang_w = 26usize;
     let lang_x = dt_x.saturating_sub(lang_w + 5);
     let wifi_x = lang_x.saturating_sub(22);
+    let space_w = 30usize;
+    let space_x = wifi_x.saturating_sub(space_w + 8);
     TrayLayout {
         clock_x,
         cc_x,
@@ -377,6 +384,8 @@ fn macos_tray_layout(w: usize) -> TrayLayout {
         lang_x,
         lang_w,
         wifi_x,
+        space_x,
+        space_w,
     }
 }
 
@@ -490,6 +499,46 @@ pub fn draw_macos_menubar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) 
     }
 
     let min_left = slots[4].0 + slots[4].1 + 8;
+    if tray.space_x > min_left {
+        let icon_col = if is_light {
+            pal.text_primary
+        } else {
+            color::WHITE
+        };
+        fb.fill_rounded_rect_alpha(
+            tray.space_x,
+            4,
+            tray.space_w,
+            MACOS_MENU_BAR_H - 8,
+            5,
+            if ctx.mission_control_open {
+                pal.accent
+            } else if is_light {
+                Color::rgb(0, 0, 0)
+            } else {
+                color::WHITE
+            },
+            if ctx.mission_control_open { 230 } else if is_light { 24 } else { 32 },
+        );
+        let sp_lbl = match (i18n::is_zh(), ctx.active_space) {
+            (true, 0) => "桌1",
+            (true, 1) => "桌2",
+            (true, 2) => "桌3",
+            (true, _) => "桌4",
+            (false, 0) => "S1",
+            (false, 1) => "S2",
+            (false, 2) => "S3",
+            (false, _) => "S4",
+        };
+        fb.draw_str_centered(
+            tray.space_x,
+            9,
+            tray.space_w,
+            sp_lbl,
+            if ctx.mission_control_open { color::WHITE } else { icon_col },
+            None,
+        );
+    }
     if tray.wifi_x > min_left {
         let icon_col = if is_light {
             pal.text_primary
@@ -633,7 +682,7 @@ impl UiShellPlugin for MacOsPlugin {
             ctx.pal.desktop_bottom,
         );
         if ctx.screen_w >= 640 && ctx.screen_h >= 460 {
-            let brand = "WMOS v30.0.0 Apple Unified & USB 3.0 OS // F1 Find | F2 Device | F3 Theme | F4 Desktop | F5 Apps";
+            let brand = "WMOS v31.0.0 Apple Unified + WebPKI RSA/P256 + Spaces // F1 Find | F2 Device | F3 Theme | F4 Desktop | F5 Apps | F6 Spaces";
             let bw = font::text_width(brand);
             let bx = ctx.screen_w.saturating_sub(bw) / 2;
             fb.draw_str_shadowed(bx, MACOS_MENU_BAR_H + 8, bw, brand, ctx.pal.text_muted);
@@ -762,6 +811,9 @@ impl UiShellPlugin for MacOsPlugin {
             let min_left = slots[4].0 + slots[4].1 + 8;
             if tray.clock_x > min_left && mx >= tray.clock_x.saturating_sub(4) {
                 return ChromeHit::NotifCenterToggle;
+            }
+            if tray.space_x > min_left && mx >= tray.space_x && mx < tray.space_x + tray.space_w {
+                return ChromeHit::MissionControlToggle;
             }
             if tray.wifi_x > min_left {
                 if mx >= tray.lang_x && mx < tray.lang_x + tray.lang_w {
@@ -2509,7 +2561,7 @@ impl UiShellPlugin for ClassicPlugin {
             fb.draw_str(
                 24,
                 14,
-                "WMOS v30.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop",
+                "WMOS v31.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop | F6 Spaces",
                 ctx.pal.text_muted,
                 None,
             );
@@ -2673,7 +2725,7 @@ impl UiShellPlugin for TerminalPlugin {
         fb.draw_str(
             10,
             by + 7,
-            "WMOS v30.0.0 TTY | F2: Switch UI (macOS/iPadOS/iOS/Classic) | cmd: usb / calendar / superdev / device",
+            "WMOS v31.0.0 TTY | F2: Switch UI (macOS/iPadOS/iOS/Classic) | cmd: space / backup / ca / usb / calendar",
             ctx.pal.text_muted,
             None,
         );

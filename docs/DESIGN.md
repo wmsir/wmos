@@ -1,4 +1,4 @@
-# WMOS (`v29.0.0`) 系统设计与架构文档
+# WMOS (`v31.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v29.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 多核微内核**苹果全形态融合 + 鸿蒙式超级终端（隔空投送/通用剪贴板/跨设备任务流转）+ 全局中文拼音输入法与软键盘 + 物理 Windows PC 裸机实机安装商用操作系统**（支持**系统级全局中文拼音输入法 `gfx/ime.rs` + 触控虚拟软键盘内嵌中文候选条、真实 IPv4 局域网超级终端总线 `net/superdev.rs`（UDP `:19996` 设备发现/通用剪贴板/任务流转 + TCP `:19997` 双向隔空投送 `WMOS-DROP1`）、跨平台 PC/安卓伴侣端 `tools/wmos_superdevice.py`、iOS 18 交互式 3 卡片智能叠放小组件（时钟/天气日历/超级终端雷达）、滑动手势与桌面图标编辑重排**、**xHCI USB HID 键鼠、Realtek/Intel 有线网卡、`hwcheck`、`install <nvme|ahci|virtio-blk> --yes`、`WMOS-Launcher.apk`、原生 MP3/ID3、内置 TinyCC C99、FFmpeg 7.1 插件、零信任 Ed25519/WebPKI CA/TLS 1.3/QQ E2EE**，以及 `156` 条跨生态 POSIX 命令与 `1,266` 字中文点阵字库）。
+**WMOS**（crate `wmos-kernel` v0.1.0 / 里程碑 `v31.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 与 **Limine v10 引导协议** 构建的独立 `x86_64` 多核微内核**苹果全形态融合 + 全算法 WebPKI TLS 1.3（RSA-2048/4096 + NIST P-256 ECDSA + Ed25519）+ 虚拟桌面调度中心 + 相册网格/隔空投送 + USB 3.0 优盘备份还原 + 物理 Windows PC 裸机实机安装商用操作系统**（提供 `6` 套热插拔 UI 外壳、`13` 款应用商店、`13` 图标 Dock、`4` 套可插拔编解码插件包、`1,268` 字中文点阵字库与 `163` 条 Shell 命令）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -147,7 +147,9 @@ flowchart TD
 | [kernel/src/license/mod.rs](../kernel/src/license/mod.rs) | 硬件绑定 SHA-256 离线授权（`LicenseTier`、`ApplianceMode`、`generate_key`、`activate`、`/disk/license.key`） |
 | [kernel/src/sandbox/mod.rs](../kernel/src/sandbox/mod.rs) | `CAP_*` 能力位掩码、RAMFS 快照（`snap_*`）、不可变审计日志与 JSON-RPC 调度 `handle_agent_json` |
 | [kernel/src/auth/mod.rs](../kernel/src/auth/mod.rs) | 商业多用户认证、PBKDF2-HMAC-SHA256 口令存储（`/disk/users.cfg` 持久化）、RBAC 权限（`root`/`wmos`/动态用户）、Sequoia 锁屏状态与硬件 RTC 安全审计日志 |
-| [kernel/src/crypto/mod.rs](../kernel/src/crypto/mod.rs) | 商业密码学子系统导出（`sha256`/`sha512`/`ed25519`/`ca`/`hmac`/`x25519`/`chacha20`/`aes_gcm`/`x509`）、SHA-256 CTR `csprng_fill` 与开机全套 RFC/NIST 自检 `self_test_all` |
+| [kernel/src/crypto/mod.rs](../kernel/src/crypto/mod.rs) | 商业密码学子系统导出（`sha256`/`sha512`/`ed25519`/`rsa`/`p256`/`ca`/`hmac`/`x25519`/`chacha20`/`aes_gcm`/`x509`）、SHA-256 CTR `csprng_fill` 与开机全套 RFC/NIST 自检 `self_test_all` |
+| [kernel/src/crypto/rsa.rs](../kernel/src/crypto/rsa.rs) | 纯 Rust `#![no_std]` RSA-2048/4096 64-bit CIOS 蒙哥马利模幂与 RFC 8017 RSASSA-PKCS1-v1_5 (`SHA-256`) + RSASSA-PSS (`SHA-256` / MGF1-SHA256) 验签及开机自检（`[wmos] crypto rsa selftest ok`） |
+| [kernel/src/crypto/p256.rs](../kernel/src/crypto/p256.rs) | 纯 Rust `#![no_std]` NIST P-256 (`secp256r1` / `prime256v1`) 4-limb CIOS 蒙哥马利域与 Jacobian 射影坐标 ECDSA-SHA256 ASN.1 DER 验签及开机自检（`[wmos] crypto p256 selftest ok`） |
 | [kernel/src/crypto/sha256.rs](../kernel/src/crypto/sha256.rs) | 纯 Rust `#![no_std]` FIPS 180-4 SHA-256 流式摘要实现（`pub struct Sha256`、`digest`、`hex`、`hex_of`、`self_test`） |
 | [kernel/src/crypto/sha512.rs](../kernel/src/crypto/sha512.rs) | 纯 Rust `#![no_std]` FIPS 180-4 SHA-512 流式摘要与测试向量自检 |
 | [kernel/src/crypto/ed25519.rs](../kernel/src/crypto/ed25519.rs) | 纯 Rust `#![no_std]` RFC 8032 Ed25519 数字签名（5-limb radix-$2^{51}$ GF($2^{255}-19$) 扭曲爱德华兹曲线 `public_key`/`sign`/`verify` 与 §7.1 官方向量自检） |
@@ -841,15 +843,28 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **Chrome 浏览器 v2 引擎：CSS 样式卡片、远程 `<img>`、交互式表单/QuickJS DOM 事件、HTTP/HTTPS `POST` 与网页下载（[gfx/browser.rs](../kernel/src/gfx/browser.rs), [net/tcp.rs](../kernel/src/net/tcp.rs), [net/tls.rs](../kernel/src/net/tls.rs)）**：
   - `net/tcp.rs` 新增 `http_post_body_host`，`net/tls.rs` 新增 `https_post_with_meta`；`browser.rs` 扩展 `PageBlock::{StyledCard, FormInput, ActionButton}` 与内联 CSS 颜色解析（`#RRGGBB`/`#RGB`/颜色名），支持拉取并内联渲染远程 HTTP/HTTPS `<img src="...">`（`[wmos] chrome img ok`），支持点击网页 `<input>` 输入（含全局中文拼音 IME）、`<button onclick="...">` 注入实时 `document.getElementById(id).value` 至 Ring-3 QuickJS 执行（`[wmos] chrome dom click ok`）、`<form method="post|get">` 真实提交（`[wmos] chrome form post ok`）以及 `chrome download <url>` 直存 `/home/wmos/Downloads/`（`[wmos] chrome download ok`）。
 
+### 5.33 全算法 WebPKI TLS 1.3（RSA-2048/4096 + NIST P-256 ECDSA）、macOS 虚拟桌面调度中心、音量 HUD、相册网格/投送与优盘备份还原（`v31.0.0`）
+
+- **纯 Rust `#![no_std]` RSA-2048/4096（PKCS#1 v1.5 + RSASSA-PSS-SHA256）与 NIST P-256 ECDSA-SHA256 全栈 WebPKI 验签（[crypto/rsa.rs](../kernel/src/crypto/rsa.rs), [crypto/p256.rs](../kernel/src/crypto/p256.rs), [crypto/x509.rs](../kernel/src/crypto/x509.rs), [crypto/ca.rs](../kernel/src/crypto/ca.rs), [net/tls.rs](../kernel/src/net/tls.rs)）**：
+  - `rsa.rs` 采用零浮点 64-bit limb CIOS 蒙哥马利模幂实现 `modpow_be`、`verify_pkcs1v15_sha256`（X.509 `1.2.840.113549.1.1.11` 与 TLS `0x0401`）及 `verify_pss_sha256`（MGF1-SHA256，`saltLen=32`，对应 TLS 1.3 `rsa_pss_rsae_sha256` `0x0804`），开机通过真实 RSA-2048 验签与篡改拒收自检（`[wmos] crypto rsa selftest ok`）；
+  - `p256.rs` 实现 NIST `secp256r1` 4-limb CIOS 蒙哥马利 `Fp`/`Fn` 运算、曲线点验证、Jacobian 射影坐标倍点/加点与 Shamir `u1*G + u2*Q` 同步标量乘、ASN.1 DER `(r, s)` 解析及 `verify_ecdsa_sha256`（X.509 `1.2.840.10045.4.3.2` 与 TLS 1.3 `ecdsa_secp256r1_sha256` `0x0403`），开机通过 P-256 验签与篡改拒收自检（`[wmos] crypto p256 selftest ok`）；
+  - `x509.rs` 扩展解析 `CertSigAlg`、RSA SPKI `(n, e)` 与 P-256 `65B` 非压缩公钥；`ca.rs` `verify_chain` 现对 Ed25519、RSA-PKCS1/PSS-SHA256 与 ECDSA-P256-SHA256 全算法执行链式密码学验签并在验签失败时强制拒绝；`tls.rs` `verify_tls13_cert_verify` 完整覆盖 `0x0807` / `0x0804` / `0x0809` / `0x0401` / `0x0403` 并在串口输出追加 `ca_sig=... cv_sig=... sig_alg=...`。
+- **macOS Sequoia 调度中心（Mission Control 虚拟桌面 Spaces 1..4）与实时苹果音量 HUD 胶囊（[gfx/desktop.rs](../kernel/src/gfx/desktop.rs), [gfx/plugin.rs](../kernel/src/gfx/plugin.rs), [drivers/keyboard.rs](../kernel/src/drivers/keyboard.rs)）**：
+  - 新增 4 组独立虚拟桌面窗口可见态（`active_space` / `space_vis`），支持 `F6`、顶栏紧凑毛玻璃 `[桌1..桌4]`/`[S1..S4]` 徽章、快捷键 `Ctrl+1..4` 或终端 `space <1..4|overview>` 实时切换桌面与打开全屏调度中心概览（`[wmos] space switch id=<1..4>`、`[wmos] mission control open=true|false`）；
+  - 音量调节（控制中心、系统设置、`audio vol|mute|unmute`）实时在底栏上方弹出 16 格毛玻璃苹果音量 HUD 胶囊并在 ~1.6s 后自动淡出。
+- **影音播放器相册网格（`Photos`）、一键隔空投送（`AirDrop`）与优盘备份还原/安全弹出（[gfx/player.rs](../kernel/src/gfx/player.rs), [fs/mod.rs](../kernel/src/fs/mod.rs), [shell.rs](../kernel/src/shell.rs)）**：
+  - `player.rs` 顶栏新增 `[相册]` 3 列卡片式照片网格视图（`play gallery` -> `[wmos] player gallery open=true`）与 `[投送]` 一键经局域网超级终端向最近设备隔空投送当前影音/照片（`[wmos] player airdrop ok`）；
+  - `fs/mod.rs` 新增 `unmount_usb_fat32()`，终端扩展 `usb eject`（`[wmos] usb eject ok`）与 `usb mount`（`[wmos] usb mount ok files=...`），并新增 `backup save|restore [/usb/wmos-backup.cfg]` 一键将主机名、语言、主题、日历提醒与企业根 CA 备份至优盘/硬盘并可随时还原（`[wmos] backup save ok` / `[wmos] backup restore ok`）；Shell 命令数增至 `163` 条（`sw_vers` 升至 `31.0.0` / `26M3100`）。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
 
 - **CI 与自动发布工作流（[.github/workflows/build.yml](../.github/workflows/build.yml)）**：
-  - 在 `ubuntu-latest` 构建签名版 `dist/WMOS-Launcher.apk`（`v28.0.0`），通过 `scripts/build-images.sh` 构建全部 Ring-3 ELF（`qjs`/`proc_test`/`h264dec`/`mp3dec`/`tcc`/`sdk`/`wmos_ffdec`）、多格式磁盘镜像、`dist/wmos-android-kit.tar.gz`、`dist/wmos-pc-installer-kit.tar.gz` 与 `dist/wmos_flash_usb.ps1`，执行 `py_compile`、`bash -n` 与 6 阶段 `./scripts/verify-qemu.sh`，在 `v*` 标签自动发布 `14` 项 Release 资产（含 `WMOS-Launcher.apk`、`wmos_flash_usb.ps1`、`wmos-pc-installer-kit.tar.gz`、`wmos-android-kit.tar.gz` 与 4 张实机截图）。
+  - 在 `ubuntu-latest` 构建签名版 `dist/WMOS-Launcher.apk`（`v31.0.0`），通过 `scripts/build-images.sh` 构建全部 Ring-3 ELF（`qjs`/`proc_test`/`h264dec`/`mp3dec`/`tcc`/`sdk`/`wmos_ffdec`）、多格式磁盘镜像、`dist/wmos-android-kit.tar.gz`、`dist/wmos-pc-installer-kit.tar.gz` 与 `dist/wmos_flash_usb.ps1`，执行 `py_compile`、`bash -n` 与 6 阶段 `./scripts/verify-qemu.sh`，在 `v*` 标签自动发布 `14` 项 Release 资产（含 `WMOS-Launcher.apk`、`wmos_flash_usb.ps1`、`wmos-pc-installer-kit.tar.gz`、`wmos-android-kit.tar.gz` 与 4 张实机截图）。
 - **QEMU 6 阶段硬件与多端全链路校验（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
-  - **`[1/6]` Legacy BIOS**：校验全部 `43` 项启动标记（含 `[wmos] device form_factor=`）且无 `PANIC`/`EXCEPTION`。
-  - **`[2/6]` UEFI (OVMF) Boot #1（`-smp 4` + AHCI + NVMe + VirtIO-Blk + xHCI + Intel HDA + e1000 + OpenSSL Ed25519 CA TLS 1.3）**：验证全格式多媒体/MP3/TinyCC/零信任安全后，实测 `device ipad`（断言 `[wmos] continuity handoff from=macos to=ipados`）+ `device split` 50/50 抓取 **`ipados-preview.png`** + 二次 `device split`（断言 `ratio=65/35`）+ `device kb` 开关 + `device notif` 开关 + `device brightness 85`/`100` + `device iphone`（`from=ipados to=ios`）+ `device page 2`/`1` + `device island` + `device mac`（`from=ios to=macos`），最后完成 QQ 与 Kiosk 校验。
+  - **`[1/6]` Legacy BIOS**：校验全部启动标记（含 `[wmos] crypto rsa selftest ok`、`[wmos] crypto p256 selftest ok`、`[wmos] acpi fadt ok`）且无 `PANIC`/`EXCEPTION`。
+  - **`[2/6]` UEFI (OVMF) Boot #1（`-smp 4` + AHCI + NVMe + VirtIO-Blk + xHCI 36 MiB FAT32 优盘 + Intel HDA + e1000 + OpenSSL Ed25519 `:18443` / RSA-2048 `:18444` / NIST P-256 `:18445` 三套真实 TLS 1.3 服务端）**：验证全算法 WebPKI（Ed25519 + RSA-PSS-SHA256 + ECDSA-P256-SHA256 均达到 `trust=CA-VERIFIED ca_sig=true cv_sig=true`）、Mission Control Spaces 1..4、Photos Gallery、USB 3.0 优盘读写/备份还原/安全弹出重挂（宿主机 `mtools` 回读 `::/from_wmos.txt` 与 `::/wmos-backup.cfg`）、Chrome v2 远程图片/QuickJS DOM/POST/下载、日历提醒持久化与 Kiosk。
   - **`[3/6]` UEFI (OVMF) Boot #2 冷重启持久化与零信任 `:8080`**：验证 `/disk/bin/myhello.elf`、`/disk/codecs.cfg`、`/disk/ca_roots.cfg` 与 FAT32 LFN 跨冷重启恢复及 HMAC-SHA256 `:8080` Agent SDK。
   - **`[4/6]` Cloud/KVM VirtIO-Only Boot（`-smp 2`，零 AHCI / 零 e1000）**：验证 `virtio-blk` FAT32 + `virtio-net` DHCP/ICMP 与 2 核 SMP 跑分。
   - **`[5/6]` Native Portrait Mobile Boot（`-vga none -device bochs-display,edid=on,xres=640,yres=960`）**：真实以 `640×960` 竖屏线性 BAR0 UEFI GOP 引导 WMOS，断言 `[wmos] device form_factor=phone display=640x960 auto_ui=ios`、`[wmos] ui plugin=ios` 与 `[wmos] fb double-buffer ok (640x960`，抓取原生竖屏 iOS 18 灵动岛与 SpringBoard 实机截图 **`ios-preview.png`**。
@@ -859,15 +874,15 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 
 ## 7. 已知边界与后续演进路线
 
-### 当前已知边界（`v30.0.0`）
+### 当前已知边界（`v31.0.0`）
 
 - **物理 PC 无线 Wi-Fi 硬件边界**：现代 PC 无线网卡（Intel AX200/Realtek 8821CE 等 PCI `0x02:0x80`）依赖厂商专有固件与完整 802.11/WPA2/WPA3 协议栈，WMOS 裸机环境尚未内置 Wi-Fi 驱动（`hwcheck` 会主动检出并明确提示），物理机联网请插 RJ45 有线网线；使用老旧仅含 EHCI/UHCI（非 xHCI）主板的 PC 请在 BIOS 开启 Legacy USB Support。
 - **安卓真机硬件边界**：市面零售安卓机采用 ARM64 处理器且 Bootloader 锁定，物理上不可裸刷 `x86_64` 镜像；`WMOS-Launcher.apk` + Termux/QEMU/UEFI 提供零 Root 竖屏真核运行，原生 `aarch64-unknown-none` 内核与 Android 13–15 AVF/pKVM 移植为后续大里程碑。
-- **多媒体与 C99 工具链边界**：视频采用单次最多 32 帧窗口帧包 + `start_ms` 跳转；内置 TinyCC (`tcc.elf`) 支持标准 C89/C99 单文件程序，多文件 `make`/动态 `.so`/C++ STL 留待后续迭代。
+- **长视频流与多文件工程边界**：当前视频单次解码 32 帧窗口；多文件 C99 `make` 工程构建与安卓启动器内置超级终端 LAN 交互面板安排在 `v32.0.0` 落地。
 
 ### 后续演进路线
 
-- **中长期方向（原生 ARM64 HAL + USB Mass Storage + 流式音画同步 + 双向 mTLS）**：抽象 `arch/` HAL 以支持 `aarch64-unknown-none`（面向 Android AVF/pKVM 与 ARM64 UEFI）、在 `xhci.rs` 扩展 USB BOT/UASP 大容量 U 盘直读驱动、升级共享内存环连续视频流解码与大整数 RSA/P-256 验签。
+- **下一阶段（`v32.0.0` 最终商用收官）**：连续分块长视频流自动续播（突破 32 帧窗口上限）、多文件 C99 项目编译与 `make` 工具、安卓 `WMOS-Launcher.apk` 内置原生超级终端 LAN 发现/剪贴板/隔空投送面板。
 
 ---
 

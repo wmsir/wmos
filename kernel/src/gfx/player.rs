@@ -35,6 +35,8 @@ enum LibraryFilter {
 enum ClickTarget {
     SetFilter(LibraryFilter),
     ToggleSidebar,
+    ToggleGallery,
+    AirDropShare,
     SelectItem(usize),
     PrevItem,
     NextItem,
@@ -67,6 +69,7 @@ struct ClickRegion {
 pub enum PlayerAction {
     None,
     SetWallpaper(String),
+    AirDropFile(String),
     Notify(String, String),
 }
 
@@ -84,6 +87,7 @@ pub struct MediaPlayerApp {
     filter: LibraryFilter,
     sidebar_open: bool,
     sidebar_user_toggled: bool,
+    gallery_mode: bool,
     scroll_idx: usize,
     selected_path: String,
     active: Option<DecodedMedia>,
@@ -106,6 +110,7 @@ impl MediaPlayerApp {
             filter: LibraryFilter::All,
             sidebar_open: true,
             sidebar_user_toggled: false,
+            gallery_mode: false,
             scroll_idx: 0,
             selected_path: String::new(),
             active: None,
@@ -124,6 +129,15 @@ impl MediaPlayerApp {
 
     pub fn set_kbd_focused(&mut self, focused: bool) {
         self.kbd_focused = focused;
+    }
+
+    pub fn set_gallery_mode(&mut self, on: bool) {
+        self.refresh_library();
+        self.gallery_mode = on;
+        if on {
+            self.filter = LibraryFilter::Photo;
+        }
+        serial_println!("[wmos] player gallery open={}", self.gallery_mode);
     }
 
     pub fn wants_keyboard(&self) -> bool {
@@ -539,9 +553,25 @@ impl MediaPlayerApp {
                 self.sidebar_open = !self.sidebar_open;
                 (true, PlayerAction::None)
             }
+            ClickTarget::ToggleGallery => {
+                self.gallery_mode = !self.gallery_mode;
+                if self.gallery_mode {
+                    self.refresh_library();
+                    self.filter = LibraryFilter::Photo;
+                }
+                serial_println!("[wmos] player gallery open={}", self.gallery_mode);
+                (true, PlayerAction::None)
+            }
+            ClickTarget::AirDropShare => {
+                if !self.selected_path.is_empty() {
+                    return (true, PlayerAction::AirDropFile(self.selected_path.clone()));
+                }
+                (false, PlayerAction::None)
+            }
             ClickTarget::SelectItem(lib_idx) => {
                 if let Some(entry) = self.library.get(lib_idx) {
                     let path = entry.path.clone();
+                    self.gallery_mode = false;
                     match self.open_path(&path) {
                         Ok(_) => (true, PlayerAction::None),
                         Err(e) => {
@@ -834,10 +864,47 @@ impl MediaPlayerApp {
             h: 20,
             target: ClickTarget::ToggleSidebar,
         });
-        hx += lib_w + 8;
+        hx += lib_w + 6;
+
+        let gal_lbl = i18n::tr("Photos", "相册");
+        let gal_w = (font::text_width(gal_lbl) + 12).max(40);
+        fb.fill_rounded_rect(
+            hx,
+            oy + 5,
+            gal_w,
+            20,
+            5,
+            if self.gallery_mode { Color::rgb(10, 132, 255) } else { Color::rgb(42, 48, 64) },
+        );
+        fb.draw_str_centered(hx, oy + 10, gal_w, gal_lbl, color::WHITE, None);
+        self.clicks.push(ClickRegion {
+            x: hx,
+            y: oy + 5,
+            w: gal_w,
+            h: 20,
+            target: ClickTarget::ToggleGallery,
+        });
+        hx += gal_w + 8;
 
         let is_photo = matches!(self.active, Some(DecodedMedia::Photo { .. }));
         let mut right_edge = stage_x + stage_w - 8;
+
+        // Right-side AirDrop 1-click LAN Share button
+        if !self.selected_path.is_empty() && !self.gallery_mode {
+            let drop_lbl = i18n::tr("Drop", "投送");
+            let drop_w = (font::text_width(drop_lbl) + 12).max(40);
+            right_edge = right_edge.saturating_sub(drop_w);
+            fb.fill_rounded_rect(right_edge, oy + 5, drop_w, 20, 5, Color::rgb(10, 132, 255));
+            fb.draw_str_centered(right_edge, oy + 10, drop_w, drop_lbl, color::WHITE, None);
+            self.clicks.push(ClickRegion {
+                x: right_edge,
+                y: oy + 5,
+                w: drop_w,
+                h: 20,
+                target: ClickTarget::AirDropShare,
+            });
+            right_edge = right_edge.saturating_sub(6);
+        }
 
         // Right-side Codec Plugin status / 1-click install badge
         let has_ff = codec::has_universal_video();
@@ -981,6 +1048,72 @@ impl MediaPlayerApp {
         let vp_w = stage_w.saturating_sub(16);
 
         if vp_w >= 40 && vp_h >= 40 {
+            if self.gallery_mode {
+                let photos: Vec<usize> = self
+                    .library
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| e.kind == MediaKind::Photo)
+                    .map(|(i, _)| i)
+                    .collect();
+                let header_s = if zh {
+                    format!("相册网格 ({} 张照片 — 点击大图预览 / 设壁纸 / 隔空投送)", photos.len())
+                } else {
+                    format!("Photo Gallery ({} photos — click to view / wallpaper / AirDrop)", photos.len())
+                };
+                fb.draw_str_clipped(vp_x + 4, vp_y + 4, vp_w.saturating_sub(8), &header_s, Color::rgb(210, 224, 246), None);
+                let cols = if vp_w >= 420 { 3usize } else { 2usize };
+                let gap = 10usize;
+                let cell_w = (vp_w.saturating_sub(gap * (cols + 1))) / cols;
+                let cell_h = 84usize;
+                let g_y0 = vp_y + 24;
+                for (slot, &lib_idx) in photos.iter().take(9).enumerate() {
+                    let row = slot / cols;
+                    let col = slot % cols;
+                    let cx = vp_x + gap + col * (cell_w + gap);
+                    let cy = g_y0 + row * (cell_h + gap);
+                    if cy + cell_h > vp_y + vp_h {
+                        break;
+                    }
+                    let e = &self.library[lib_idx];
+                    let sel = e.path == self.selected_path;
+                    let hue_bg = match slot % 6 {
+                        0 => Color::rgb(28, 72, 138),
+                        1 => Color::rgb(82, 46, 132),
+                        2 => Color::rgb(24, 108, 92),
+                        3 => Color::rgb(138, 66, 38),
+                        4 => Color::rgb(46, 86, 128),
+                        _ => Color::rgb(112, 42, 86),
+                    };
+                    fb.fill_rounded_rect(cx, cy, cell_w, cell_h, 10, Color::rgb(24, 29, 42));
+                    fb.fill_rounded_rect(cx + 6, cy + 6, cell_w.saturating_sub(12), 44, 7, hue_bg);
+                    let ext_up = e.ext.to_ascii_uppercase();
+                    fb.fill_rounded_rect(cx + 12, cy + 12, 40, 16, 4, Color::rgb(14, 18, 28));
+                    fb.draw_str_centered(cx + 12, cy + 16, 40, &ext_up, color::WHITE, None);
+                    let sz_lbl = format!("{} KB", (e.size / 1024).max(1));
+                    fb.draw_str_clipped(cx + 58, cy + 16, cell_w.saturating_sub(68), &sz_lbl, Color::rgb(228, 238, 255), None);
+                    let shown = fit_label_ellipsis(&e.name, cell_w.saturating_sub(14));
+                    fb.draw_str_clipped(cx + 7, cy + 56, cell_w.saturating_sub(14), &shown, color::WHITE, None);
+                    let src_lbl = if e.path.starts_with("usb/") {
+                        "USB"
+                    } else if e.path.starts_with("disk/") {
+                        "Disk"
+                    } else {
+                        "Photos"
+                    };
+                    fb.draw_str_clipped(cx + 7, cy + 69, cell_w.saturating_sub(14), src_lbl, pal.text_muted, None);
+                    if sel {
+                        fb.draw_rounded_rect_outline(cx, cy, cell_w, cell_h, 10, Color::rgb(46, 160, 255));
+                    }
+                    self.clicks.push(ClickRegion {
+                        x: cx,
+                        y: cy,
+                        w: cell_w,
+                        h: cell_h,
+                        target: ClickTarget::SelectItem(lib_idx),
+                    });
+                }
+            } else {
             match &self.active {
                 Some(DecodedMedia::Video { width, height, frames, .. }) => {
                     if let Some(frame) = frames.get(self.frame_idx.min(frames.len().saturating_sub(1))) {
@@ -1140,6 +1273,7 @@ impl MediaPlayerApp {
                         fb.draw_str_centered(vp_x, vp_y + vp_h / 2 - 6, vp_w, hint, Color::rgb(148, 160, 184), None);
                     }
                 }
+            }
             }
         }
 

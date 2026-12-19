@@ -1,9 +1,20 @@
 //! Minimal ASN.1 DER X.509 certificate metadata parser and hostname/validity verifier.
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::crypto::sha256;
+
+/// Recognized X.509 outer signature algorithm OIDs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CertSigAlg {
+    Ed25519,
+    RsaPkcs1Sha256,
+    RsaPssSha256,
+    EcdsaP256Sha256,
+    Unknown,
+}
 
 /// Parsed metadata and signature fields extracted from an X.509 DER certificate.
 #[derive(Clone)]
@@ -16,6 +27,9 @@ pub struct X509Info {
     pub fingerprint_sha256: String,
     pub pubkey_alg: String,
     pub ed25519_pubkey: Option<[u8; 32]>,
+    pub rsa_pubkey: Option<(Vec<u8>, Vec<u8>)>,
+    pub p256_pubkey: Option<[u8; 65]>,
+    pub sig_alg: CertSigAlg,
     pub sig_alg_ed25519: bool,
     pub tbs_der: Vec<u8>,
     pub sig_bytes: Vec<u8>,
@@ -107,8 +121,16 @@ const OID_SAN: [u8; 3] = [0x55, 0x1D, 0x11];
 const OID_ED25519: [u8; 3] = [0x2B, 0x65, 0x70];
 /// OID `1.2.840.10045.2.1` (id-ecPublicKey).
 const OID_EC_PUBKEY: [u8; 7] = [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01];
+/// OID `1.2.840.10045.3.1.7` (prime256v1 / secp256r1).
+const OID_PRIME256V1: [u8; 8] = [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07];
 /// OID `1.2.840.113549.1.1.1` (rsaEncryption).
 const OID_RSA_ENC: [u8; 9] = [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01];
+/// OID `1.2.840.113549.1.1.11` (sha256WithRSAEncryption).
+const OID_SHA256_WITH_RSA: [u8; 9] = [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0B];
+/// OID `1.2.840.113549.1.1.10` (id-RSASSA-PSS).
+const OID_RSASSA_PSS: [u8; 9] = [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0A];
+/// OID `1.2.840.10045.4.3.2` (ecdsa-with-SHA256).
+const OID_ECDSA_SHA256: [u8; 8] = [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x02];
 
 fn extract_cn(name_der: &[u8]) -> String {
     let mut rem = name_der;
@@ -227,6 +249,9 @@ pub fn parse_der(der: &[u8]) -> X509Info {
         fingerprint_sha256,
         pubkey_alg: String::from("Unknown"),
         ed25519_pubkey: None,
+        rsa_pubkey: None,
+        p256_pubkey: None,
+        sig_alg: CertSigAlg::Unknown,
         sig_alg_ed25519: false,
         tbs_der: Vec::new(),
         sig_bytes: Vec::new(),
@@ -244,7 +269,14 @@ pub fn parse_der(der: &[u8]) -> X509Info {
     if let Some((0x30, sig_alg_val, after_sig_alg)) = read_tlv(after_tbs) {
         if let Some((0x06, oid, _)) = read_tlv(sig_alg_val) {
             if oid == OID_ED25519 {
+                info.sig_alg = CertSigAlg::Ed25519;
                 info.sig_alg_ed25519 = true;
+            } else if oid == OID_SHA256_WITH_RSA {
+                info.sig_alg = CertSigAlg::RsaPkcs1Sha256;
+            } else if oid == OID_RSASSA_PSS {
+                info.sig_alg = CertSigAlg::RsaPssSha256;
+            } else if oid == OID_ECDSA_SHA256 {
+                info.sig_alg = CertSigAlg::EcdsaP256Sha256;
             }
         }
         if let Some((0x03, bit_str, _)) = read_tlv(after_sig_alg) {
@@ -294,7 +326,7 @@ pub fn parse_der(der: &[u8]) -> X509Info {
         return info;
     };
     if let Some((0x30, alg_seq, after_alg)) = read_tlv(spki_val) {
-        if let Some((0x06, oid, _)) = read_tlv(alg_seq) {
+        if let Some((0x06, oid, alg_params)) = read_tlv(alg_seq) {
             if oid == OID_ED25519 {
                 info.pubkey_alg = String::from("Ed25519");
                 if let Some((0x03, bits, _)) = read_tlv(after_alg) {
@@ -305,9 +337,50 @@ pub fn parse_der(der: &[u8]) -> X509Info {
                     }
                 }
             } else if oid == OID_EC_PUBKEY {
-                info.pubkey_alg = String::from("ECDSA");
+                let is_p256 = read_tlv(alg_params)
+                    .map(|(t, poid, _)| t == 0x06 && poid == OID_PRIME256V1)
+                    .unwrap_or(false);
+                if is_p256 {
+                    info.pubkey_alg = String::from("ECDSA-P256");
+                    if let Some((0x03, bits, _)) = read_tlv(after_alg) {
+                        if bits.len() == 66 && bits[0] == 0 && bits[1] == 0x04 {
+                            let mut pk = [0u8; 65];
+                            pk.copy_from_slice(&bits[1..66]);
+                            info.p256_pubkey = Some(pk);
+                        }
+                    }
+                } else {
+                    info.pubkey_alg = String::from("ECDSA");
+                }
             } else if oid == OID_RSA_ENC {
                 info.pubkey_alg = String::from("RSA");
+                if let Some((0x03, bits, _)) = read_tlv(after_alg) {
+                    if bits.len() > 4 && bits[0] == 0 {
+                        if let Some((0x30, rsa_seq, _)) = read_tlv(&bits[1..]) {
+                            if let Some((0x02, n_raw, after_n)) = read_tlv(rsa_seq) {
+                                if let Some((0x02, e_raw, _)) = read_tlv(after_n) {
+                                    let n_trim = if n_raw.len() > 1 && n_raw[0] == 0 {
+                                        &n_raw[1..]
+                                    } else {
+                                        n_raw
+                                    };
+                                    let e_trim = if e_raw.len() > 1 && e_raw[0] == 0 {
+                                        &e_raw[1..]
+                                    } else {
+                                        e_raw
+                                    };
+                                    if !n_trim.is_empty() && !e_trim.is_empty() {
+                                        let bit_len = (n_trim.len() - 1) * 8
+                                            + (8 - n_trim[0].leading_zeros() as usize);
+                                        info.pubkey_alg = format!("RSA-{}", bit_len);
+                                        info.rsa_pubkey =
+                                            Some((n_trim.to_vec(), e_trim.to_vec()));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

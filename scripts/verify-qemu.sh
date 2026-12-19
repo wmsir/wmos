@@ -95,6 +95,8 @@ cleanup_all() {
     stop_mock
     rm -f dist/wmos-persist-test.img dist/wmos-virtio-test.img dist/wmos-mobile-test.img dist/nvme-test.img dist/virtio-test.img dist/usb-test.img \
         /tmp/wmos-ca.key /tmp/wmos-ca.crt /tmp/wmos-ca.srl /tmp/wmos-tls.key /tmp/wmos-tls.csr /tmp/wmos-tls.ext /tmp/wmos-leaf.crt /tmp/wmos-tls.crt \
+        /tmp/wmos-rsa-ca.key /tmp/wmos-rsa-ca.crt /tmp/wmos-rsa-ca.srl /tmp/wmos-rsa-tls.key /tmp/wmos-rsa-tls.csr /tmp/wmos-rsa-leaf.crt /tmp/wmos-rsa-tls.crt \
+        /tmp/wmos-p256-ca.key /tmp/wmos-p256-ca.crt /tmp/wmos-p256-ca.srl /tmp/wmos-p256-tls.key /tmp/wmos-p256-tls.csr /tmp/wmos-p256-leaf.crt /tmp/wmos-p256-tls.crt \
         /tmp/wmos-ota.key /tmp/wmos-ota.sig
 }
 trap cleanup_all EXIT
@@ -113,6 +115,32 @@ openssl x509 -req -in /tmp/wmos-tls.csr -CA /tmp/wmos-ca.crt -CAkey /tmp/wmos-ca
 cat /tmp/wmos-leaf.crt /tmp/wmos-ca.crt > /tmp/wmos-tls.crt
 export WMOS_CA_SHA256="$(openssl x509 -in /tmp/wmos-ca.crt -outform DER | sha256sum | awk '{print $1}')"
 export WMOS_CA_EDPUB="$(openssl pkey -in /tmp/wmos-ca.key -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n')"
+
+# Generate real RSA-2048 Root CA + RSA-2048 Leaf Server Certificate (v31.0.0 WebPKI RSA-PKCS1/PSS TLS 1.3 verification)
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /tmp/wmos-rsa-ca.key 2>/dev/null
+openssl req -x509 -new -key /tmp/wmos-rsa-ca.key -sha256 -out /tmp/wmos-rsa-ca.crt -days 365 \
+    -subj "/CN=WMOS-RSA-Root-CA" \
+    -addext "basicConstraints=critical,CA:TRUE" 2>/dev/null
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /tmp/wmos-rsa-tls.key 2>/dev/null
+openssl req -new -key /tmp/wmos-rsa-tls.key -out /tmp/wmos-rsa-tls.csr \
+    -subj "/CN=wmos.test" 2>/dev/null
+openssl x509 -req -in /tmp/wmos-rsa-tls.csr -CA /tmp/wmos-rsa-ca.crt -CAkey /tmp/wmos-rsa-ca.key \
+    -CAcreateserial -sha256 -out /tmp/wmos-rsa-leaf.crt -days 365 -extfile /tmp/wmos-tls.ext 2>/dev/null
+cat /tmp/wmos-rsa-leaf.crt /tmp/wmos-rsa-ca.crt > /tmp/wmos-rsa-tls.crt
+export WMOS_RSA_CA_SHA256="$(openssl x509 -in /tmp/wmos-rsa-ca.crt -outform DER | sha256sum | awk '{print $1}')"
+
+# Generate real NIST P-256 (prime256v1) Root CA + ECDSA P-256 Leaf Server Certificate (v31.0.0 WebPKI P-256 TLS 1.3 verification)
+openssl ecparam -name prime256v1 -genkey -noout -out /tmp/wmos-p256-ca.key 2>/dev/null
+openssl req -x509 -new -key /tmp/wmos-p256-ca.key -sha256 -out /tmp/wmos-p256-ca.crt -days 365 \
+    -subj "/CN=WMOS-P256-Root-CA" \
+    -addext "basicConstraints=critical,CA:TRUE" 2>/dev/null
+openssl ecparam -name prime256v1 -genkey -noout -out /tmp/wmos-p256-tls.key 2>/dev/null
+openssl req -new -key /tmp/wmos-p256-tls.key -out /tmp/wmos-p256-tls.csr \
+    -subj "/CN=wmos.test" 2>/dev/null
+openssl x509 -req -in /tmp/wmos-p256-tls.csr -CA /tmp/wmos-p256-ca.crt -CAkey /tmp/wmos-p256-ca.key \
+    -CAcreateserial -sha256 -out /tmp/wmos-p256-leaf.crt -days 365 -extfile /tmp/wmos-tls.ext 2>/dev/null
+cat /tmp/wmos-p256-leaf.crt /tmp/wmos-p256-ca.crt > /tmp/wmos-p256-tls.crt
+export WMOS_P256_CA_SHA256="$(openssl x509 -in /tmp/wmos-p256-ca.crt -outform DER | sha256sum | awk '{print $1}')"
 
 # Generate real Ed25519 OTA signing keypair and detached signature over dist/hello.elf
 openssl genpkey -algorithm ED25519 -out /tmp/wmos-ota.key 2>/dev/null
@@ -244,7 +272,7 @@ def run_http_server() -> None:
             elif req_path == "/fleet/signage.txt":
                 body = (
                     b"WMOS Smart Kiosk Display\n"
-                    b"Welcome to WMOS v30.0.0 Apple Unified, USB 3.0 U-Disk, Chrome Web v2 & Calendar Signage!\n"
+                    b"Welcome to WMOS v31.0.0 Apple Unified, WebPKI RSA/P-256, Mission Control & USB Backup Signage!\n"
                     b"macOS Sequoia / iPadOS 18 Stage Manager / iOS 18 Dynamic Island + Zero-Trust online.\n"
                 )
                 hdr = (
@@ -262,7 +290,7 @@ def run_http_server() -> None:
                 ).encode("ascii")
                 resp = hdr + body
             elif req_path == "/sample.txt":
-                body = b"WMOS v30.0.0 Chrome Download Verified OK!\n"
+                body = b"WMOS v31.0.0 Chrome Download Verified OK!\n"
                 hdr = (
                     f"HTTP/1.0 200 OK\r\n"
                     f"Content-Type: text/plain\r\n"
@@ -271,8 +299,8 @@ def run_http_server() -> None:
                 resp = hdr + body
             elif req_path == "/app.html":
                 body = (
-                    b"<!doctype html><html><head><title>WMOS v30 Web v2 App</title></head><body>"
-                    b"<h1>WMOS v30.0.0 Interactive Web Engine</h1>"
+                    b"<!doctype html><html><head><title>WMOS v31 Web v2 App</title></head><body>"
+                    b"<h1>WMOS v31.0.0 Interactive Web Engine</h1>"
                     b'<div style="background:#1e3a5f;color:#ffffff">Styled CSS Card Rendering OK</div>'
                     b'<img src="/logo.png">'
                     b'<form action="/submit" method="post">'
@@ -696,8 +724,8 @@ def run_https_server() -> None:
                 req_path = parts[1] if len(parts) >= 2 else "/"
                 if req_path == "/secure.html":
                     body = (
-                        b"<!doctype html><html><head><title>WMOS v30.0.0 Apple Unified + USB 3.0 HTTPS</title></head><body>"
-                        b"<h1>WMOS v30.0.0 Apple Unified, USB 3.0 U-Disk &amp; Zero-Trust HTTPS (TLS 1.3)</h1>"
+                        b"<!doctype html><html><head><title>WMOS v31.0.0 Apple Unified + WebPKI HTTPS</title></head><body>"
+                        b"<h1>WMOS v31.0.0 Apple Unified, WebPKI RSA/P-256 &amp; Zero-Trust HTTPS (TLS 1.3)</h1>"
                         b"<p>Pure-Rust Ed25519 + WebPKI Root CA Chain, Signed OTA, QQ X25519/ChaCha20 E2EE, xHCI/HDA &amp; SMP.</p>"
                         b"<script>"
                         b"const vals = [2, 3, 4].map(n => n * n);"
@@ -712,7 +740,7 @@ def run_https_server() -> None:
                     )
                     ctype = "text/html; charset=utf-8"
                 else:
-                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"media":"ffmpeg-universal","os":"WMOS v30.0.0"}\n'
+                    body = b'{"status":"ok","tls":"1.3","ed25519":true,"rsa":true,"p256":true,"media":"ffmpeg-universal","os":"WMOS v31.0.0"}\n'
                     ctype = "application/json"
                 hdr = (
                     f"HTTP/1.1 200 OK\r\n"
@@ -727,7 +755,52 @@ def run_https_server() -> None:
             except OSError:
                 pass
 
-for fn in (run_http_server, run_https_server, run_modbus_server, run_mqtt_server, run_udp_server, run_dns_server, run_telnet_server, run_qq_lan_server, run_qq_wan_server, run_mcu_client):
+def run_https_alt_server(port: int, cert_path: str, key_path: str, tag: str, alg: str) -> None:
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.load_cert_chain(certfile=cert_path, keyfile=key_path)
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", port))
+    srv.listen(8)
+    while True:
+        raw_conn, _ = srv.accept()
+        try:
+            raw_conn.settimeout(5.0)
+            with ctx.wrap_socket(raw_conn, server_side=True) as conn:
+                data = b""
+                try:
+                    while b"\r\n\r\n" not in data and len(data) < 4096:
+                        chunk = conn.recv(1024)
+                        if not chunk:
+                            break
+                        data += chunk
+                except OSError:
+                    pass
+                first_line = data.split(b"\r\n", 1)[0].decode("utf-8", errors="replace").strip()
+                if first_line:
+                    log_event(f"{tag} {first_line}")
+                body = f'{{"status":"ok","tls":"1.3","alg":"{alg}","os":"WMOS v31.0.0"}}\n'.encode("ascii")
+                hdr = (
+                    f"HTTP/1.1 200 OK\r\n"
+                    f"Content-Type: application/json\r\n"
+                    f"Content-Length: {len(body)}\r\n"
+                    f"Connection: close\r\n\r\n"
+                ).encode("ascii")
+                conn.sendall(hdr + body)
+        except OSError:
+            try:
+                raw_conn.close()
+            except OSError:
+                pass
+
+def run_https_rsa_server() -> None:
+    run_https_alt_server(18444, "/tmp/wmos-rsa-tls.crt", "/tmp/wmos-rsa-tls.key", "HTTPS_RSA", "rsa-2048")
+
+def run_https_p256_server() -> None:
+    run_https_alt_server(18445, "/tmp/wmos-p256-tls.crt", "/tmp/wmos-p256-tls.key", "HTTPS_P256", "ecdsa-p256")
+
+for fn in (run_http_server, run_https_server, run_https_rsa_server, run_https_p256_server, run_modbus_server, run_mqtt_server, run_udp_server, run_dns_server, run_telnet_server, run_qq_lan_server, run_qq_wan_server, run_mcu_client):
     t = threading.Thread(target=fn, daemon=True)
     t.start()
 
@@ -1337,18 +1410,37 @@ if os.path.exists(sock_path):
                         break
             time.sleep(0.1)
 
-        # Exercise v30.0.0 Real xHCI USB 3.0 Mass Storage (/usb/ FAT32), ACPI FADT, Apple Calendar/Reminders/Timer & Chrome Web v2!
+        # Exercise v30.0.0 & v31.0.0: Real xHCI USB 3.0 Mass Storage (/usb/ FAT32), ACPI FADT, Apple Calendar,
+        # Chrome Web v2, Full WebPKI RSA-2048 & NIST P-256 TLS 1.3, Mission Control Spaces 1..4, Photos Gallery & USB Backup!
         send_and_wait(s, "usb info", "[wmos] usb info ok model=", timeout=10.0)
         send_and_wait(s, "usb cat USB_HELLO.TXT", "[wmos] fs cat usb/USB_HELLO.TXT ok", timeout=10.0)
-        send_and_wait(s, "write /usb/from_wmos.txt wmos-v30-usb-write-ok", "[wmos] fs usb write usb/from_wmos.txt ok", timeout=15.0)
+        send_and_wait(s, "write /usb/from_wmos.txt wmos-v31-usb-write-ok", "[wmos] fs usb write usb/from_wmos.txt ok", timeout=15.0)
         send_and_wait(s, "blktest usb", "[wmos] blktest usb ok", timeout=15.0)
         send_and_wait(s, "acpi", "[wmos] acpi status pm1a=", timeout=10.0)
-        send_and_wait(s, "remind add TestV30Persist", "[wmos] reminder add ok id=", timeout=10.0)
+        send_and_wait(s, "remind add TestV31Persist", "[wmos] reminder add ok id=", timeout=10.0)
         send_and_wait(s, "timer start 300", "[wmos] timer start secs=300", timeout=10.0)
         send_and_wait(s, "timer stop", "[wmos] timer stop", timeout=10.0)
 
+        # v31.0.0 Full WebPKI RSA-2048 & NIST P-256 TLS 1.3 real OpenSSL verification
+        send_and_wait(s, f"ca add WMOSRsaRoot {os.environ['WMOS_RSA_CA_SHA256']}", "[wmos] ca add name=WMOSRsaRoot", timeout=10.0)
+        send_and_wait(s, "ca verify wmos.test 18444", "[wmos] ca verify host=wmos.test trust=CA-VERIFIED ca=WMOSRsaRoot ed25519_ca=false ed25519_cv=false ca_sig=true cv_sig=true sig_alg=rsa-pss-sha256", timeout=20.0)
+        send_and_wait(s, "curl https://wmos.test:18444/rsa", "[wmos] https get ok status=200 url=https://wmos.test:18444/rsa", timeout=20.0)
+        send_and_wait(s, f"ca add WMOSP256Root {os.environ['WMOS_P256_CA_SHA256']}", "[wmos] ca add name=WMOSP256Root", timeout=10.0)
+        send_and_wait(s, "ca verify wmos.test 18445", "[wmos] ca verify host=wmos.test trust=CA-VERIFIED ca=WMOSP256Root ed25519_ca=false ed25519_cv=false ca_sig=true cv_sig=true sig_alg=ecdsa-p256-sha256", timeout=20.0)
+        send_and_wait(s, "curl https://wmos.test:18445/p256", "[wmos] https get ok status=200 url=https://wmos.test:18445/p256", timeout=20.0)
+
+        # v31.0.0 Mission Control Virtual Desktops (Spaces 1..4), Photos Gallery, USB Backup/Restore & Safe Eject/Remount
+        send_and_wait(s, "space 2", "[wmos] space switch id=2", timeout=10.0)
+        send_and_wait(s, "space overview", "[wmos] mission control open=true", timeout=10.0)
+        send_and_wait(s, "space 1", "[wmos] space switch id=1", timeout=10.0)
+        send_and_wait(s, "backup save /usb/wmos-backup.cfg", "[wmos] backup save ok path=/usb/wmos-backup.cfg", timeout=15.0)
+        send_and_wait(s, "usb eject", "[wmos] usb eject ok", timeout=10.0)
+        send_and_wait(s, "usb mount", "[wmos] usb mount ok files=", timeout=15.0)
+        send_and_wait(s, "backup restore /usb/wmos-backup.cfg", "[wmos] backup restore ok path=/usb/wmos-backup.cfg", timeout=15.0)
+        send_and_wait(s, "play gallery", "[wmos] player gallery open=true", timeout=10.0)
+
         send_and_wait(s, "chrome load http://10.0.2.2:18080/app.html", "[wmos] chrome img ok src=http://10.0.2.2:18080/logo.png", timeout=15.0)
-        send_and_wait(s, "chrome input msg HelloV30", "[wmos] cmd: chrome input msg HelloV30", timeout=10.0)
+        send_and_wait(s, "chrome input msg HelloV31", "[wmos] cmd: chrome input msg HelloV31", timeout=10.0)
         send_and_wait(s, "chrome click", "[wmos] chrome dom click ok", timeout=15.0)
         send_and_wait(s, "chrome submit", "[wmos] chrome form post ok url=http://10.0.2.2:18080/submit status=200", timeout=15.0)
         send_and_wait(s, "chrome download http://10.0.2.2:18080/sample.txt", "[wmos] chrome download ok file=sample.txt", timeout=15.0)
@@ -1533,6 +1625,8 @@ assert_log() {
         "[wmos] sha256 self-test ok"
         "[wmos] crypto tls13 selftest ok"
         "[wmos] crypto ed25519 selftest ok"
+        "[wmos] crypto rsa selftest ok"
+        "[wmos] crypto p256 selftest ok"
         "[wmos] rtc ok"
         "[wmos] fs ok"
         "[wmos] pci ok"
@@ -1815,6 +1909,20 @@ for uefi_marker in \
     "[wmos] chrome dom click ok" \
     "[wmos] chrome form post ok url=http://10.0.2.2:18080/submit status=200" \
     "[wmos] chrome download ok file=sample.txt" \
+    "[wmos] ca add name=WMOSRsaRoot" \
+    "[wmos] ca verify host=wmos.test trust=CA-VERIFIED ca=WMOSRsaRoot ed25519_ca=false ed25519_cv=false ca_sig=true cv_sig=true sig_alg=rsa-pss-sha256" \
+    "[wmos] https get ok status=200 url=https://wmos.test:18444/rsa" \
+    "[wmos] ca add name=WMOSP256Root" \
+    "[wmos] ca verify host=wmos.test trust=CA-VERIFIED ca=WMOSP256Root ed25519_ca=false ed25519_cv=false ca_sig=true cv_sig=true sig_alg=ecdsa-p256-sha256" \
+    "[wmos] https get ok status=200 url=https://wmos.test:18445/p256" \
+    "[wmos] space switch id=2" \
+    "[wmos] mission control open=true" \
+    "[wmos] space switch id=1" \
+    "[wmos] backup save ok path=/usb/wmos-backup.cfg" \
+    "[wmos] usb eject ok" \
+    "[wmos] usb mount ok files=" \
+    "[wmos] backup restore ok path=/usb/wmos-backup.cfg" \
+    "[wmos] player gallery open=true" \
     "[wmos] kiosk ro=on" \
     "[wmos] fs write blocked (ro)" \
     "[wmos] kiosk mode=on"
@@ -1871,9 +1979,11 @@ for iot_marker in \
     "QQ_WAN_MSG #world hi-from-qq-gui" \
     "HTTPS GET /api/status" \
     "HTTPS GET /secure.html" \
+    "HTTPS_RSA GET /rsa" \
+    "HTTPS_P256 GET /p256" \
     "HTTP GET /logo.png" \
     "HTTP GET /app.html" \
-    "HTTP_POST /submit msg=HelloV30" \
+    "HTTP_POST /submit msg=HelloV31" \
     "HTTP GET /sample.txt"
 do
     if ! grep -qF "${iot_marker}" "dist/iot-mock.log"; then
@@ -1905,14 +2015,20 @@ if ! echo "${mtype_users}" | grep -qF "alice:1001:1001:user:"; then
     exit 1
 fi
 mtype_rem="$(mtype -i dist/wmos-persist-test.img@@2M ::/reminders.cfg)"
-if ! echo "${mtype_rem}" | grep -qF "TestV30Persist"; then
-    echo "ERROR: Persisted reminders.cfg missing 'TestV30Persist'" >&2
+if ! echo "${mtype_rem}" | grep -qF "TestV31Persist"; then
+    echo "ERROR: Persisted reminders.cfg missing 'TestV31Persist'" >&2
     exit 1
 fi
 mtype_usb="$(mtype -i dist/usb-test.img ::/from_wmos.txt 2>/dev/null || mtype -i dist/usb-test.img ::/FROM_WMO.TXT)"
 echo "mtype usb ::/from_wmos.txt => ${mtype_usb}"
-if ! echo "${mtype_usb}" | grep -qF "wmos-v30-usb-write-ok"; then
+if ! echo "${mtype_usb}" | grep -qF "wmos-v31-usb-write-ok"; then
     echo "ERROR: USB Mass Storage FAT32 write verification failed for ::/from_wmos.txt" >&2
+    exit 1
+fi
+mtype_bak="$(mtype -i dist/usb-test.img ::/wmos-backup.cfg 2>/dev/null || mtype -i dist/usb-test.img ::/WMOS-BAC.CFG)"
+echo "mtype usb ::/wmos-backup.cfg => ${mtype_bak}"
+if ! echo "${mtype_bak}" | grep -qF "VERSION=31.0.0" || ! echo "${mtype_bak}" | grep -qF "TestV31Persist"; then
+    echo "ERROR: USB Backup verification failed for ::/wmos-backup.cfg" >&2
     exit 1
 fi
 
@@ -2021,7 +2137,7 @@ if os.path.exists(sock_path):
                         "[wmos] fs cat disk/persist.txt ok" in content
                         and "[wmos] fs cat disk/projects/commercial_note.txt ok" in content
                         and "[wmos] bin exec ok cmd=myhello path=/disk/bin/myhello.elf exit=0" in content
-                        and "[wmos] ca list count=5" in content
+                        and "[wmos] ca list count=7" in content
                         and "[wmos] httpd auth=on" in content
                         and "[wmos] httpd started port=8080" in content
                     ):
@@ -2330,7 +2446,7 @@ for reboot_marker in \
     "[wmos] codec ok catalog=4 installed=2" \
     "[wmos] wallpaper ok source=home/wmos/Pictures/sequoia_4k.jpg" \
     "[wmos] shortcuts ok built_in=4 user=3" \
-    "[wmos] ca list count=5" \
+    "[wmos] ca list count=7" \
     "[wmos] httpd token set fp=" \
     "[wmos] httpd auth=on" \
     "[wmos] httpd started port=8080" \
@@ -2485,7 +2601,7 @@ if grep -qF "[wmos] PANIC" dist/qemu-pc-install.log || grep -qF "[wmos] EXCEPTIO
     exit 1
 fi
 for pc_marker in \
-    "[wmos] boot ok (v30.0.0)" \
+    "[wmos] boot ok (v31.0.0)" \
     "[wmos] usb hid ok kind=keyboard" \
     "[wmos] usb hid ok kind=mouse" \
     "[wmos] rtl8139 ok mac=" \
@@ -2600,7 +2716,7 @@ if grep -qF "[wmos] PANIC" dist/qemu-pc-installed-boot.log || grep -qF "[wmos] E
     exit 1
 fi
 for inst_marker in \
-    "[wmos] boot ok (v30.0.0)" \
+    "[wmos] boot ok (v31.0.0)" \
     "[wmos] ahci ok disks=0" \
     "[wmos] nvme ok" \
     "[wmos] disk fat32 ok" \
