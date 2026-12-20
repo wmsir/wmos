@@ -18,6 +18,26 @@
 
 ---
 
+## [v58.0.0] - 2026-12-20 (Out-of-the-Box VMware & Bare-Metal Auto-Networking: Boot Auto-DHCP, PCnet32 vlance Driver, and e1000/e1000e Hardening)
+
+- **变更类型**：`feat` / `fix` / `drivers` / `net` / `shell` / `ci` / `docs`
+- **改动文件**：
+  - 新增：`kernel/src/drivers/pcnet.rs`
+  - 核心修改：`kernel/src/drivers/{pci,e1000,mod,nic}.rs`、`kernel/src/net/mod.rs`、`kernel/src/{main,shell,installer}.rs`、`scripts/verify-qemu.sh`
+  - 版本与文档同步：`kernel/src/{arch/crash,arch/syscall,drivers/virtio_gpu,fs/procfs,gfx/apps,gfx/browser,gfx/codec,gfx/desktop,gfx/kiosk,gfx/plugin,net/httpd,net/superdev,ota/ab,pkg/mod}.rs`、`kernel-aarch64/src/{apps_ui,main,vfs}.rs`、`scripts/build-images.sh`、`docs/{DESIGN,CHANGELOG}.md`、`README.md`
+- **变更摘要**：
+  - **PCI I/O + Bus Master 与 Intel `e1000`/`e1000e` 硬件加固**：新增 `pci::enable_io_and_bus_master`（`0x0005`）；修复 `e1000::read_eeprom_word`（经典 `8254x` `addr << 8`/bit 4 vs `e1000e` `addr << 2`/bit 1）；新增 `is_e1000e_device`、`encode_ral_rah`（置位 `RAH0.AV = 1 << 31`）与 `e1000_hw_selftest()`，并在 `e1000::init()` 显式回写 `RAL0`/`RAH0`。
+  - **AMD PCnet-PCI II (`vlance`, `0x1022:0x2000`/`0x2001`) 真驱动**：新增 32-bit DWIO (`SWSTYLE = 2`, `BCR20 = 0x0102`) 轮询驱动 `kernel/src/drivers/pcnet.rs`（16 项 RX/TX 描述符、`< 4 GiB` DMA 页校验、FCS 剥离、最小 `60` B 补齐、`pcnet_layout_selftest()`），接入 `NicKind::Pcnet` 并输出 `[wmos] pcnet ok mac=...`。
+  - **开机自动 DHCP、部分 `DHCPACK` 合并与自愈 DNS**：`parse_dhcp_reply` 去除硬编码 `10.0.2.2`/`10.0.2.3`；新增 `merge_dhcp_lease` 与 `dhcp_parse_and_merge_selftest()`；`dhcp_acquire_ex` 在 `DISCOVER`/`REQUEST` 均携带 Option 55（`1,3,6,15`），支持重试、`DHCPNAK` 拦截、Gratuitous ARP 与 `IF=0` 有界自旋保护；`main.rs` 在 `pit::init()` 与 `smp::init()` 后的 `sti()` 窗口（抢占关闭）运行 `dhcp_acquire_boot()`（`2 × 80` ticks = 最长 `1.6s`），输出 `[wmos] auto_dhcp ok ip=...`（或 `fallback`）与 `[wmos] net ok ip=...`；`dns_resolve()` 新增 `223.5.5.5` 备选并支持未绑定时自动补做一次 `dhcp_acquire_boot()` 重试。
+  - **自检、命令与 QEMU 真机 PCnet32 验证**：`main.rs` 新增 `[wmos] h10_v58 selftest ok auto_dhcp=ok e1000_hw=ok pcnet=ok`；`shell.rs` 新增 `netauto` 命令与 `man netauto`（总命令数 `283 -> 284`）；`scripts/verify-qemu.sh` 在 UEFI Boot #1 断言 `h10_v58`/`auto_dhcp`/`netauto`，并新增阶段 **`[6c/6]` VMware PCnet32 + Boot Auto-DHCP + live `ping -c 1 10.0.2.2`** 实机测试；全栈版本升至 `58.0.0` / `26M5800`。
+- **验证结果**：
+  - 本地 `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`（`CARGO_TARGET_DIR=C:\Temp\wmos_v58_int`）：**`X64_RC=0 X64_WARN=0`**。
+  - 脚本与静态检查：`SH_CR_TOTAL=0`（`build-images.sh`/`verify-qemu.sh` 均纯 LF）、`EMBEDDED_PY_OK=5`、`STALE_COUNT=0`（活跃代码/脚本无残留 `57.0.0`/`26M5700`）。
+  - `python tools/wmos_redteam_audit.py audit --repo .`：**`OVERALL VERDICT: PASS`**（210 个 Rust 文件 / 202,016 行，`f32/f64=0`，`Forbidden markers=0`，`Production leaks=0`，15/15 协议解析器 PASS）。
+  - 说明：按协作流程本分支仅完成本地提交，未执行 `git push` 与远程 QEMU CI。
+
+---
+
 ## [v57.0.0] - 2026-12-20 (Image Open & Edit Studio across Paint, Media Player, Finder, and Shell)
 
 - **变更类型**：`feat` / `gfx` / `shell` / `ci` / `docs`

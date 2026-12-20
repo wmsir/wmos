@@ -507,7 +507,7 @@ pub fn install_to_disk(
 
     // Write bare-metal installation receipt marker for post-reboot verification.
     let receipt = format!(
-        "WMOS v57.0.0 Bare-Metal Installation Receipt\n\
+        "WMOS v58.0.0 Bare-Metal Installation Receipt\n\
          target_bus={}\n\
          target_model={}\n\
          target_sectors={}\n\
@@ -573,7 +573,7 @@ pub fn run_hwcheck(summary: &BootSummary) -> Vec<String> {
     let total = 6usize;
 
     lines.push(String::from(
-        "WMOS v57.0.0 Bare-Metal PC Hardware Readiness Audit",
+        "WMOS v58.0.0 Bare-Metal PC Hardware Readiness Audit",
     ));
     lines.push(String::from(
         "---------------------------------------------------",
@@ -694,7 +694,7 @@ pub fn run_hwcheck(summary: &BootSummary) -> Vec<String> {
         ));
     } else {
         lines.push(String::from(
-            "[WARN] Network   : No supported wired NIC (Intel e1000/e1000e, Realtek RTL8168/8111/8139, VirtIO)",
+            "[WARN] Network   : No supported wired NIC (Intel e1000/e1000e, Realtek RTL8168/8111/8139, VirtIO, AMD PCnet32)",
         ));
     }
 

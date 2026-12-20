@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v57.0.0)");
+    serial_println!("[wmos] boot ok (v58.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -455,6 +455,23 @@ pub extern "C" fn kmain() -> ! {
     );
     assert!(imgedit_ok, "h9_v57 subsystem selftest failed (imgedit={})", imgedit_ok);
 
+    let auto_dhcp_ok = net::dhcp_parse_and_merge_selftest();
+    let e1000_hw_ok = drivers::e1000::e1000_hw_selftest();
+    let pcnet_ok = drivers::pcnet::pcnet_layout_selftest();
+    serial_println!(
+        "[wmos] h10_v58 selftest ok auto_dhcp={} e1000_hw={} pcnet={}",
+        if auto_dhcp_ok { "ok" } else { "fail" },
+        if e1000_hw_ok { "ok" } else { "fail" },
+        if pcnet_ok { "ok" } else { "fail" }
+    );
+    assert!(
+        auto_dhcp_ok && e1000_hw_ok && pcnet_ok,
+        "h10_v58 subsystem selftest failed (auto_dhcp={} e1000_hw={} pcnet={})",
+        auto_dhcp_ok,
+        e1000_hw_ok,
+        pcnet_ok
+    );
+
     let pci_cnt = drivers::pci::init();
     serial_println!("[wmos] pci ok devices={}", pci_cnt);
     let ec_st = drivers::acpi_ec::init();
@@ -654,23 +671,21 @@ pub extern "C" fn kmain() -> ! {
                     nic.info.mac[5]
                 );
             }
+            drivers::nic::NicKind::Pcnet => {
+                serial_println!(
+                    "[wmos] pcnet ok mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                    nic.info.mac[0],
+                    nic.info.mac[1],
+                    nic.info.mac[2],
+                    nic.info.mac[3],
+                    nic.info.mac[4],
+                    nic.info.mac[5]
+                );
+            }
             drivers::nic::NicKind::None => {}
         }
         net::init();
         let _ = net::ipv6::init_from_mac(nic.info.mac);
-        let cfg = net::config();
-        serial_println!(
-            "[wmos] net ok ip={}.{}.{}.{} gw={}.{}.{}.{} driver={}",
-            cfg.ip[0],
-            cfg.ip[1],
-            cfg.ip[2],
-            cfg.ip[3],
-            cfg.gateway[0],
-            cfg.gateway[1],
-            cfg.gateway[2],
-            cfg.gateway[3],
-            nic.kind.name()
-        );
     } else {
         serial_println!("[wmos] e1000 skipped");
     }
@@ -717,11 +732,54 @@ pub extern "C" fn kmain() -> ! {
     );
 
     // PIT IRQ0 is now armed while preemption stays disabled: briefly unmask IRQs to
-    // calibrate the Local APIC periodic timer and wake all Limine MP Application Processors.
+    // calibrate the Local APIC periodic timer, wake all Limine MP Application Processors,
+    // and run bounded boot-time auto-DHCP with live 100 Hz PIT timing.
     arch::cpu::sti();
     let apic_20ms = arch::apic::calibrate_timer_with_pit();
     let smp_sum = arch::smp::init(MP_REQUEST.get_response());
+    let auto_dhcp_res = if net::is_up() {
+        Some(net::dhcp_acquire_boot())
+    } else {
+        None
+    };
     arch::cpu::cli();
+    if let Some(res) = auto_dhcp_res {
+        match res {
+            Ok(dcfg) => {
+                serial_println!(
+                    "[wmos] auto_dhcp ok ip={}.{}.{}.{} gw={}.{}.{}.{} dns={}.{}.{}.{}",
+                    dcfg.ip[0],
+                    dcfg.ip[1],
+                    dcfg.ip[2],
+                    dcfg.ip[3],
+                    dcfg.gateway[0],
+                    dcfg.gateway[1],
+                    dcfg.gateway[2],
+                    dcfg.gateway[3],
+                    dcfg.dns[0],
+                    dcfg.dns[1],
+                    dcfg.dns[2],
+                    dcfg.dns[3]
+                );
+            }
+            Err(e) => {
+                serial_println!("[wmos] auto_dhcp fallback reason={}", e);
+            }
+        }
+        let cfg = net::config();
+        serial_println!(
+            "[wmos] net ok ip={}.{}.{}.{} gw={}.{}.{}.{} driver={}",
+            cfg.ip[0],
+            cfg.ip[1],
+            cfg.ip[2],
+            cfg.ip[3],
+            cfg.gateway[0],
+            cfg.gateway[1],
+            cfg.gateway[2],
+            cfg.gateway[3],
+            drivers::nic::active_kind().name()
+        );
+    }
     serial_println!(
         "[wmos] smp ok cpus={}/{} bsp={} apic_20ms={}",
         smp_sum.online_cpus,

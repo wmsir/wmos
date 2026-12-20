@@ -148,6 +148,14 @@ pub fn enable_mem_and_bus_master(bus: u8, dev: u8, func: u8) {
     write_u32(bus, dev, func, 0x04, updated as u32);
 }
 
+/// Enables PCI I/O Space (`bit 0`) and Bus Master (`bit 2`) in the Command register (`0x04`).
+pub fn enable_io_and_bus_master(bus: u8, dev: u8, func: u8) {
+    let cmd = read_u16(bus, dev, func, 0x04);
+    let updated = cmd | 0x0005;
+    // Upper 16 bits are Status (RW1C), so writing 0 preserves all hardware status bits.
+    write_u32(bus, dev, func, 0x04, updated as u32);
+}
+
 fn read_device(bus: u8, dev: u8, func: u8) -> Option<PciDevice> {
     let reg00 = read_u32(bus, dev, func, 0x00);
     let vendor_id = (reg00 & 0xFFFF) as u16;

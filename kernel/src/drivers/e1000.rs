@@ -138,12 +138,34 @@ unsafe fn mmio_write(base: u64, reg: u64, val: u32) {
     unsafe { write_volatile((base + reg) as *mut u32, val) }
 }
 
-fn read_eeprom_word(mmio_base: u64, addr: u8) -> Option<u16> {
+/// Returns `true` for Intel `e1000e` / PCH / I210 / I211 / I217 / I218 / I219 devices that use the
+/// `EERD` shifted register format (`addr << 2`, DONE = bit 1).
+#[inline]
+pub const fn is_e1000e_device(device_id: u16) -> bool {
+    matches!(device_id, 0x10D3 | 0x10EA | 0x10EF)
+        || (device_id & 0xFF00) == 0x1500
+        || (device_id & 0xFF00) == 0x0D00
+}
+
+/// Encodes a 6-byte MAC address into Intel `RAL0` and `RAH0` register values with `RAH0.AV` (bit 31) set.
+#[inline]
+pub const fn encode_ral_rah(mac: [u8; 6]) -> (u32, u32) {
+    let ral = u32::from_le_bytes([mac[0], mac[1], mac[2], mac[3]]);
+    let rah = u32::from_le_bytes([mac[4], mac[5], 0, 0]) | (1u32 << 31);
+    (ral, rah)
+}
+
+fn read_eeprom_word(mmio_base: u64, addr: u8, is_e1000e: bool) -> Option<u16> {
+    let (cmd, done_mask) = if is_e1000e {
+        (((addr as u32) << 2) | 1, 0x02u32)
+    } else {
+        (((addr as u32) << 8) | 1, 0x10u32)
+    };
     unsafe {
-        mmio_write(mmio_base, REG_EERD, ((addr as u32) << 8) | 1);
+        mmio_write(mmio_base, REG_EERD, cmd);
         for _ in 0..100_000 {
             let val = mmio_read(mmio_base, REG_EERD);
-            if (val & 0x10) != 0 {
+            if (val & done_mask) != 0 {
                 return Some((val >> 16) as u16);
             }
             core::hint::spin_loop();
@@ -152,7 +174,7 @@ fn read_eeprom_word(mmio_base: u64, addr: u8) -> Option<u16> {
     None
 }
 
-fn read_mac(mmio_base: u64) -> [u8; 6] {
+fn read_mac(mmio_base: u64, is_e1000e: bool) -> [u8; 6] {
     let ral = unsafe { mmio_read(mmio_base, REG_RAL0) };
     let rah = unsafe { mmio_read(mmio_base, REG_RAH0) };
 
@@ -167,7 +189,7 @@ fn read_mac(mmio_base: u64) -> [u8; 6] {
 
     if mac == [0; 6] || mac == [0xFF; 6] {
         for word in 0..3u8 {
-            if let Some(w) = read_eeprom_word(mmio_base, word) {
+            if let Some(w) = read_eeprom_word(mmio_base, word, is_e1000e) {
                 mac[(word as usize) * 2] = (w & 0xFF) as u8;
                 mac[(word as usize) * 2 + 1] = ((w >> 8) & 0xFF) as u8;
             }
@@ -175,6 +197,31 @@ fn read_mac(mmio_base: u64) -> [u8; 6] {
     }
 
     mac
+}
+
+/// Verifies `e1000`/`e1000e` `EERD` family classification and `RAL0`/`RAH0.AV` encoding.
+pub fn e1000_hw_selftest() -> bool {
+    let classic_ok = !is_e1000e_device(0x100E)
+        && !is_e1000e_device(0x100F)
+        && !is_e1000e_device(0x1004);
+    let e1000e_ok = is_e1000e_device(0x10D3)
+        && is_e1000e_device(0x10EA)
+        && is_e1000e_device(0x10EF)
+        && is_e1000e_device(0x153A)
+        && is_e1000e_device(0x15B8)
+        && is_e1000e_device(0x0D4E);
+    let sample_mac = [0x00, 0x0C, 0x29, 0xAA, 0xBB, 0xCC];
+    let (ral, rah) = encode_ral_rah(sample_mac);
+    let av_set = (rah & (1u32 << 31)) != 0;
+    let decoded = [
+        (ral & 0xFF) as u8,
+        ((ral >> 8) & 0xFF) as u8,
+        ((ral >> 16) & 0xFF) as u8,
+        ((ral >> 24) & 0xFF) as u8,
+        (rah & 0xFF) as u8,
+        ((rah >> 8) & 0xFF) as u8,
+    ];
+    classic_ok && e1000e_ok && av_set && decoded == sample_mac
 }
 
 fn free_frames(frames: &[u64]) {
@@ -255,7 +302,14 @@ pub fn init() -> Option<NicInfo> {
         }
     }
 
-    let mac = read_mac(mmio_base);
+    let is_e1000e = is_e1000e_device(dev.device_id);
+    let mac = read_mac(mmio_base, is_e1000e);
+    let (ral0, rah0) = encode_ral_rah(mac);
+    unsafe {
+        // Explicitly program RAL0/RAH0 with AV=1 so VMware e1000/e1000e and bare-metal Intel NICs accept unicast RX.
+        mmio_write(mmio_base, REG_RAL0, ral0);
+        mmio_write(mmio_base, REG_RAH0, rah0);
+    }
 
     let rx_ring_phys = pmm::alloc_frame()?;
     let Some(tx_ring_phys) = pmm::alloc_frame() else {

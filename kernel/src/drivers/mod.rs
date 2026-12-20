@@ -21,6 +21,7 @@ pub mod msix;
 pub mod nic;
 pub mod nvme;
 pub mod pci;
+pub mod pcnet;
 pub mod ps2;
 pub mod rtl8139;
 pub mod rtl8169;

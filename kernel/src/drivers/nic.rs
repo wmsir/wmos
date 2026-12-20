@@ -1,10 +1,10 @@
 //! Unified commercial Ethernet NIC facade routing `net/` over Intel e1000/e1000e,
-//! Realtek RTL8168/8111/8169/8125, Realtek RTL8139, or VirtIO 1.0 Net.
+//! Realtek RTL8168/8111/8169/8125, Realtek RTL8139, VirtIO 1.0 Net, or AMD PCnet-PCI II (`vlance`).
 
 use core::sync::atomic::{AtomicU8, Ordering};
 
 use crate::drivers::e1000::{self, NicInfo};
-use crate::drivers::{rtl8139, rtl8169, virtio_net};
+use crate::drivers::{pcnet, rtl8139, rtl8169, virtio_net};
 
 /// Active network adapter backend.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -14,6 +14,7 @@ pub enum NicKind {
     Rtl8169,
     Rtl8139,
     VirtioNet,
+    Pcnet,
 }
 
 impl NicKind {
@@ -25,6 +26,7 @@ impl NicKind {
             Self::Rtl8169 => "rtl8169",
             Self::Rtl8139 => "rtl8139",
             Self::VirtioNet => "virtio-net",
+            Self::Pcnet => "pcnet",
         }
     }
 }
@@ -41,10 +43,11 @@ const KIND_E1000: u8 = 1;
 const KIND_RTL8169: u8 = 2;
 const KIND_RTL8139: u8 = 3;
 const KIND_VIRTIO: u8 = 4;
+const KIND_PCNET: u8 = 5;
 
 static ACTIVE_KIND: AtomicU8 = AtomicU8::new(KIND_NONE);
 
-/// Probes Intel e1000/e1000e, Realtek RTL8168/8111/8169, Realtek RTL8139, and VirtIO 1.0 Net.
+/// Probes Intel e1000/e1000e, Realtek RTL8168/8111/8169, Realtek RTL8139, VirtIO 1.0 Net, and AMD PCnet-PCI II.
 pub fn init() -> Option<ActiveNic> {
     if let Some(info) = e1000::init() {
         ACTIVE_KIND.store(KIND_E1000, Ordering::Release);
@@ -78,6 +81,14 @@ pub fn init() -> Option<ActiveNic> {
         });
     }
 
+    if let Some(info) = pcnet::init() {
+        ACTIVE_KIND.store(KIND_PCNET, Ordering::Release);
+        return Some(ActiveNic {
+            kind: NicKind::Pcnet,
+            info,
+        });
+    }
+
     ACTIVE_KIND.store(KIND_NONE, Ordering::Release);
     None
 }
@@ -90,6 +101,7 @@ pub fn active_kind() -> NicKind {
         KIND_RTL8169 => NicKind::Rtl8169,
         KIND_RTL8139 => NicKind::Rtl8139,
         KIND_VIRTIO => NicKind::VirtioNet,
+        KIND_PCNET => NicKind::Pcnet,
         _ => NicKind::None,
     }
 }
@@ -101,6 +113,7 @@ pub fn info() -> Option<NicInfo> {
         NicKind::Rtl8169 => rtl8169::info(),
         NicKind::Rtl8139 => rtl8139::info(),
         NicKind::VirtioNet => virtio_net::info(),
+        NicKind::Pcnet => pcnet::info(),
         NicKind::None => None,
     }
 }
@@ -112,6 +125,7 @@ pub fn send_frame(frame: &[u8]) -> Result<(), &'static str> {
         NicKind::Rtl8169 => rtl8169::send_frame(frame),
         NicKind::Rtl8139 => rtl8139::send_frame(frame),
         NicKind::VirtioNet => virtio_net::send_frame(frame),
+        NicKind::Pcnet => pcnet::send_frame(frame),
         NicKind::None => Err("No active Ethernet NIC"),
     }
 }
@@ -123,6 +137,7 @@ pub fn poll_recv(buf: &mut [u8]) -> Option<usize> {
         NicKind::Rtl8169 => rtl8169::poll_recv(buf),
         NicKind::Rtl8139 => rtl8139::poll_recv(buf),
         NicKind::VirtioNet => virtio_net::poll_recv(buf),
+        NicKind::Pcnet => pcnet::poll_recv(buf),
         NicKind::None => None,
     }
 }
@@ -134,6 +149,7 @@ pub fn stats() -> (u64, u64) {
         NicKind::Rtl8169 => rtl8169::stats(),
         NicKind::Rtl8139 => rtl8139::stats(),
         NicKind::VirtioNet => virtio_net::stats(),
+        NicKind::Pcnet => pcnet::stats(),
         NicKind::None => (0, 0),
     }
 }

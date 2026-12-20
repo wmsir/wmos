@@ -1,4 +1,4 @@
-# WMOS (`v57.0.0`) 系统设计与架构文档
+# WMOS (`v58.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` + 跨架构共享库 `wmos-core` / 里程碑 `v57.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**全形态融合商用操作系统**（在 `v56.0.0` 基础上合入 **纯整数 Image Open & Edit Studio（`kernel/src/gfx/image_editor.rs`）并贯通 Paint/Media Player/Finder/Shell 四大入口**，内置 `283` 条 Shell 命令；物理世界边界见 [docs/BEYOND_V56_PHYSICAL_FRONTIER.md](BEYOND_V56_PHYSICAL_FRONTIER.md)）。
+**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` + 跨架构共享库 `wmos-core` / 里程碑 `v58.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**全形态融合商用操作系统**（在 `v57.0.0` 基础上合入 **VMware / 实体机开箱自动联网：开机自动 DHCP、AMD PCnet32 (`vlance`) 真驱动与 Intel `e1000`/`e1000e` `RAL0.AV`/`EERD` 硬件加固**，内置 `284` 条 Shell 命令；物理世界边界见 [docs/BEYOND_V56_PHYSICAL_FRONTIER.md](BEYOND_V56_PHYSICAL_FRONTIER.md)）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -1145,6 +1145,26 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - **Finder (`apps.rs`)**：新增 `FilesAction::EditImage(String)`，图片预览栏提供 `Edit`/`编辑` 按钮（位于 `Set BG` 左侧）。
   - **Shell (`shell.rs`)**：新增 `ShellAction::EditImage(String)` 与 `imgedit` 命令（别名 `paint`），支持 `imgedit selftest`、`imgedit <path>` 与无参启动；x86_64 Shell 命令总数增至 **`283` 条**（含 `man imgedit`）。
 - **启动自检、版本号与串口契约**：`kernel/src/main.rs` 在 `h8_v56` 后断言并打印 `[wmos] h9_v57 selftest ok imgedit=ok`；`image_editor_selftest()` 验证绘图/BFS 填充/吸管、旋转/翻转/裁剪、7 种滤镜、撤销/重做、PNG/BMP 编解码往返与 VFS JPEG 读取，输出 `[wmos] imgedit selftest ok open=ok tools=ok filters=ok transform=ok crop=ok undo=ok save_png=ok`；全栈版本升至 **`57.0.0` / `26M5700`**；`scripts/verify-qemu.sh` 在 UEFI Boot #1 `gittest` 后、`qq open #world` 前执行 `imgedit selftest`、`imgedit /home/wmos/Pictures/sequoia_4k.jpg` 与 `focus_terminal()`。
+
+### 5.60 VMware / 实体机开箱自动联网（`v58.0.0`）
+
+- **PCI I/O + Bus Master 辅助函数（[kernel/src/drivers/pci.rs](../kernel/src/drivers/pci.rs)）**：新增 `enable_io_and_bus_master(bus, dev, func)`，写入 PCI Command 寄存器 `0x04` 位 `0`（I/O Space）与位 `2`（Bus Master）（`0x0005`），高 16 位 Status 保持 `0` 以避免误清 RW1C 状态位。
+- **Intel `e1000` / `e1000e` 硬件加固（[kernel/src/drivers/e1000.rs](../kernel/src/drivers/e1000.rs)）**：
+  - 新增 `is_e1000e_device(device_id)`（区分经典 `8254x` `0x100E`/`0x100F`/`0x1004` 与 `e1000e` `0x10D3`/`0x10EA`/`0x10EF`/`0x15xx`/`0x0Dxx`）与 `encode_ral_rah(mac)`（置位 `RAH0` bit 31 `AV = 1 << 31`）。
+  - 修复 `read_eeprom_word(mmio_base, addr, is_e1000e)`：经典 `8254x` 使用 `((addr as u32) << 8) | 1` 并轮询 bit `4`（`0x10`）；`e1000e` 使用 `((addr as u32) << 2) | 1` 并轮询 bit `1`（`0x02`）。
+  - 在 `e1000::init()` 读取 MAC 后显式将 `encode_ral_rah(mac)` 回写 `REG_RAL0` / `REG_RAH0`，确保 VMware `e1000`/`e1000e` 与实体 Intel 网卡稳定置位 `AV=1` 接收单播帧；新增 `e1000_hw_selftest()`。
+- **AMD PCnet-PCI II (`vlance`) 真驱动（[kernel/src/drivers/pcnet.rs](../kernel/src/drivers/pcnet.rs)、[kernel/src/drivers/mod.rs](../kernel/src/drivers/mod.rs)、[kernel/src/drivers/nic.rs](../kernel/src/drivers/nic.rs)）**：
+  - 探测 PCI `0x1022:0x2000` / `0x2001`（Ethernet 类 `0x02`/`0x00`），通过 `pci::read_u32(..., 0x10)` 校验 I/O BAR0 并调用 `pci::enable_io_and_bus_master`；软件复位兼容 16-bit WIO / 32-bit DWIO（`inl(io + 0x18)`、`inw(io + 0x14)`），复位后读取 APROM MAC，写入 `outl(io + 0x10, 0)` 切入 32 位 DWIO 并配置 `BCR20 = 0x0102`（`SWSTYLE = 2`, `SSIZE32 = 1`）与 `BCR2 |= 0x0002`（`ASEL`）。
+  - 全部 DMA 页经 `pmm::alloc_contiguous_frames(1)` 分配并显式校验 `< 4 GiB`（失败释放零泄漏）；构建 `28` 字节 `#[repr(C, packed)]` `PcnetInitBlock32` 及各 `16` 项、`16` 字节 `PcnetRxDesc32` / `PcnetTxDesc32`（`2048` B 缓冲，`RX flags = 0x8000_F000 | bcnt`，`TX flags = 0x8300_F000 | bcnt`）；配置 `CSR1`/`CSR2`、`CSR4 |= (1 << 11) | (1 << 12)`（`APAD_XMT` + `MFCOM`），执行 `CSR0 = 0x0001` 轮询 `IDON` 后写入 `CSR0 = 0x0102` 启动收发（屏蔽中断）。
+  - `send_frame` 自动补齐最小 `60` B 并触发 `CSR0 = 0x0008`（`TDMD`）；`poll_recv` 校验 `!ERR`、`mcnt >= 18` 后剥离 4 字节 FCS 并重挂描述符；接入 `NicKind::Pcnet`（`KIND_PCNET = 5`，`"pcnet"`，探测顺序位于 `e1000` -> `rtl8169` -> `rtl8139` -> `virtio_net` 之后），启动日志输出 `[wmos] pcnet ok mac=...`；新增 `pcnet_layout_selftest()`。
+- **开机自动 DHCP、部分 `DHCPACK` 合并与自愈 DNS（[kernel/src/net/mod.rs](../kernel/src/net/mod.rs)、[kernel/src/main.rs](../kernel/src/main.rs)）**：
+  - `parse_dhcp_reply` 不再硬编码 `10.0.2.2`/`10.0.2.3`，缺失选项保持 `[0; 4]`；新增 `merge_dhcp_lease` 在 `DHCPACK` 省略 Option 1/3/6 时保留 `DHCPOFFER` 字段（回落链：`gateway -> server_id`，`dns -> gateway -> 223.5.5.5`）；追踪 `dhcp_bound: bool`（`is_dhcp_bound()`）。
+  - `dhcp_acquire_ex(attempts, wait_ticks_per_try)` 在 `DHCPDISCOVER` 与 `DHCPREQUEST` 均携带 Option 55（`[55, 4, 1, 3, 6, 15]`），支持 `DISCOVER` 重试、`REQUEST` 双次重试、`DHCPNAK` 拦截、中断屏蔽下的有界自旋保护、绑定后发送 Gratuitous ARP 与网关 ARP；对外暴露 `dhcp_acquire()`（`2 × 120` ticks）与 `dhcp_acquire_boot()`（`2 × 80` ticks，离线最长 `1.6s`）。
+  - `kernel/src/main.rs` 在 `arch::pit::init()` 与 `arch::smp::init()` 后的 `sti()` 窗口（抢占关闭、100 Hz PIT 实时走时）内调用 `net::dhcp_acquire_boot()`，打印 `[wmos] auto_dhcp ok ip=... gw=... dns=...`（或 `auto_dhcp fallback reason=...`）与 `[wmos] net ok ip=... gw=... driver=...`。
+  - `dns_resolve()` 在候选列表加入 `[223, 5, 5, 5]:53`（位于主配置 `cfg.dns:cfg.dns_port` 与 `10.0.2.3:53` 之后，不干扰 CI 本地 DNS），且当所有候选失败且 `is_up() && !is_dhcp_bound()` 时自动触发一次 `dhcp_acquire_boot()` 并用新 DNS 重试。
+- **启动自检、`netauto` 命令与 QEMU 真机 PCnet32 验收**：
+  - `kernel/src/main.rs` 在 `h9_v57` 后断言并打印 `[wmos] h10_v58 selftest ok auto_dhcp=ok e1000_hw=ok pcnet=ok`；`kernel/src/shell.rs` 新增 `netauto` 命令与 `man netauto`（`COMMANDS` `198 -> 199`，总命令数增至 **`284` 条**），输出 `[wmos] netauto ok auto_dhcp=ok e1000_hw=ok pcnet=ok selftest=true`；全栈版本升至 **`58.0.0` / `26M5800`**。
+  - `scripts/verify-qemu.sh` 在 UEFI Boot #1 断言 `h10_v58`、`auto_dhcp ok ip=` 并执行 `netauto`；新增阶段 **`[6c/6]` VMware PCnet32 (`-device pcnet,netdev=pnet0`) + 开机自动 DHCP 实机测试**（零手动 `dhcp`，直接断言 `[wmos] pcnet ok mac=`、`[wmos] auto_dhcp ok ip=10.0.2.15`、`driver=pcnet` 与实时 `ping -c 1 10.0.2.2` -> `[wmos] ping 10.0.2.2 ok`）。
 
 ---
 

@@ -1,6 +1,6 @@
-# WMOS (`v57.0.0` — Image Open & Edit Studio + ELF64 Dyn TLS/RELRO + Git VCS + HW v2 + launchd + eBPF + Compositor v2/VNC + Multimodal AI) — Dual-Arch Universal Commercial OS
+# WMOS (`v58.0.0` — VMware/Bare-Metal Auto-Networking + Image Open & Edit Studio + ELF64 Dyn TLS/RELRO + Git VCS + HW v2 + launchd + eBPF + Compositor v2/VNC + Multimodal AI) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时**）多核微内核**全形态融合商用操作系统**（新增纯整数 Image Open & Edit Studio 贯通 Paint / Media Player / Finder / Shell 四大入口；集成 ELF64 动态 TLS/RELRO 与 POSIX 目录系统调用、Git 兼容 SHA-256 VCS CLI、UAC2/PCIe SR-IOV/BLE GATT/NVMe SMART 外设 v2、`launchd` 守护与 eBPF 验证器/火焰图、Display-P3/次像素/Bézier/BSP 合成器 v2 与 VNC RFB 3.8 服务端、端侧 INT8 视觉/RAG/JSON 文法多模态 AI 及企业灰度与 SOC2/ISO27001 合规打包工具链，`283` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时**）多核微内核**全形态融合商用操作系统**（新增 VMware / 实体机开箱自动联网：开机自动 DHCP、AMD PCnet32 `vlance` 真驱动与 Intel `e1000`/`e1000e` `RAL0.AV`/`EERD` 硬件加固；内置纯整数 Image Open & Edit Studio、ELF64 动态 TLS/RELRO 与 POSIX 目录系统调用、Git 兼容 SHA-256 VCS CLI、UAC2/PCIe SR-IOV/BLE GATT/NVMe SMART 外设 v2、`launchd` 守护与 eBPF 验证器/火焰图、Display-P3/次像素/Bézier/BSP 合成器 v2 与 VNC RFB 3.8 服务端、端侧 INT8 视觉/RAG/JSON 文法多模态 AI 及企业灰度与 SOC2/ISO27001 合规打包工具链，`284` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -23,9 +23,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v57.0.0`：Image Open & Edit Studio 图片打开与编辑工作室 + 全栈商用微内核）
+## 核心特性（`v58.0.0`：VMware / 实体机开箱自动联网 + 全栈商用微内核）
 
-- **纯整数图片打开与编辑工作室（`v57.0.0` 新增，`kernel/src/gfx/image_editor.rs`、`imgedit`/`paint`）**：
+- **VMware / 实体机开箱自动联网（`v58.0.0` 新增，`kernel/src/drivers/{pci,e1000,pcnet,nic}.rs`、`kernel/src/net/mod.rs`、`netauto`）**：
+  - **AMD PCnet-PCI II (`vlance`, `0x1022:0x2000`/`0x2001`) 真驱动**：32 位 DWIO（`SWSTYLE = 2`, `BCR20 = 0x0102`）与 `< 4 GiB` DMA 收发环，开箱适配 VMware Workstation `vlance`、VirtualBox PCnet 与 QEMU `-device pcnet`（经 `scripts/verify-qemu.sh` `[6c/6]` 实测自动 DHCP 与 ICMP `ping`）。
+  - **Intel `e1000`/`e1000e` 硬件加固**：区分经典 `8254x`（`addr << 8`/bit 4）与 `e1000e`（`addr << 2`/bit 1）EEPROM 读取格式，并在初始化时显式写入 `RAL0`/`RAH0`（置位 `AV = 1 << 31`）确保单播接收正常。
+  - **开机自动 DHCP 与自愈 DNS**：`pit::init()` 与 `smp::init()` 完成后自动运行有界 `dhcp_acquire_boot()`（`DISCOVER`/`REQUEST` 均带 Option 55、部分 `DHCPACK` 与 `DHCPOFFER` 自动合并、移除硬编码 `10.0.2.2`/`10.0.2.3`、发送 Gratuitous ARP），`dns_resolve()` 增加 `223.5.5.5` 备选及未绑定自动重获租约重试；新增 `netauto` 命令自检。
+
+- **纯整数图片打开与编辑工作室（`v57.0.0`，`kernel/src/gfx/image_editor.rs`、`imgedit`/`paint`）**：
   - 支持打开 `.jpg`/`.jpeg`/`.png`/`.gif`/`.bmp`/`.tga`/`.ppm` 及 `.webp`（经 `wallpaper::decode_image` 与 `media::decode_path` 回退），超 `640×480` 纯整数双线性等比降采样；内置 `Open` 图片选择器（`Ctrl+O`）、12 色调色板与吸管取色、画笔/橡皮/直线/矩形/椭圆/非递归 BFS 填充/裁剪（最小 `8×8`）与实时拖拽预览、顺时针 `90°` 旋转/水平垂直镜像/亮度/对比度/灰度/复古/反色/3×3 模糊与锐化、`Fit`/`100%`/`200%` 缩放平移、12 步撤销/重做（`Ctrl+Z`/`Ctrl+Y`）及 PNG/BMP 保存与一键设为壁纸；已贯通 Dock `Paint`、`Media Player`（`Edit`/`编辑` + `E` 键）、`Finder`（图片行 `Edit`/`编辑`）与 Shell `imgedit <path>` / `imgedit selftest`。
 
 ## 既有核心特性（`v56.0.0` Finale：ELF64 Dyn TLS/RELRO、Git VCS、HW v2、`launchd`、eBPF、合成器 v2/VNC、多模态 AI 与企业运维）

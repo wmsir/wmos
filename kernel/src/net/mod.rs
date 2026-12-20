@@ -76,6 +76,7 @@ struct DhcpReply {
 
 struct NetState {
     up: bool,
+    dhcp_bound: bool,
     local_mac: [u8; 6],
     cfg: NetConfig,
     arp_cache: [ArpEntry; ARP_CACHE_SIZE],
@@ -97,6 +98,7 @@ static NET: NetLock = NetLock {
     locked: AtomicBool::new(false),
     inner: UnsafeCell::new(NetState {
         up: false,
+        dhcp_bound: false,
         local_mac: [0; 6],
         cfg: NetConfig {
             ip: [10, 0, 2, 15],
@@ -339,9 +341,9 @@ fn parse_dhcp_reply(bootp: &[u8]) -> Option<DhcpReply> {
     }
 
     let yiaddr = [bootp[16], bootp[17], bootp[18], bootp[19]];
-    let mut netmask = [255, 255, 255, 0];
-    let mut gateway = [10, 0, 2, 2];
-    let mut dns = [10, 0, 2, 3];
+    let mut netmask = [0u8; 4];
+    let mut gateway = [0u8; 4];
+    let mut dns = [0u8; 4];
     let mut server_id = [0u8; 4];
     let mut msg_type = 0u8;
 
@@ -390,6 +392,120 @@ fn parse_dhcp_reply(bootp: &[u8]) -> Option<DhcpReply> {
         dns,
         server_id,
     })
+}
+
+fn merge_dhcp_lease(offer: &DhcpReply, ack: &DhcpReply) -> ([u8; 4], [u8; 4], [u8; 4], [u8; 4]) {
+    let ip = if ack.yiaddr != [0; 4] {
+        ack.yiaddr
+    } else {
+        offer.yiaddr
+    };
+    let netmask = if ack.netmask != [0; 4] {
+        ack.netmask
+    } else if offer.netmask != [0; 4] {
+        offer.netmask
+    } else {
+        [255, 255, 255, 0]
+    };
+    let gateway = if ack.gateway != [0; 4] {
+        ack.gateway
+    } else if offer.gateway != [0; 4] {
+        offer.gateway
+    } else if ack.server_id != [0; 4] {
+        ack.server_id
+    } else {
+        offer.server_id
+    };
+    let dns = if ack.dns != [0; 4] {
+        ack.dns
+    } else if offer.dns != [0; 4] {
+        offer.dns
+    } else if gateway != [0; 4] {
+        gateway
+    } else {
+        [223, 5, 5, 5]
+    };
+    (ip, netmask, gateway, dns)
+}
+
+/// Verifies DHCP option parsing has no hardcoded QEMU defaults and merges partial `DHCPACK` replies
+/// cleanly with `DHCPOFFER` values (falling back `dns -> gateway`).
+pub fn dhcp_parse_and_merge_selftest() -> bool {
+    let build_pkt = |msg_type: u8, yiaddr: [u8; 4], opts: &[u8]| -> [u8; 300] {
+        let mut pkt = [0u8; 300];
+        pkt[0] = 2; // BOOTREPLY
+        pkt[4..8].copy_from_slice(&DHCP_XID.to_be_bytes());
+        pkt[16..20].copy_from_slice(&yiaddr);
+        pkt[236..240].copy_from_slice(&[99, 130, 83, 99]);
+        pkt[240] = 53;
+        pkt[241] = 1;
+        pkt[242] = msg_type;
+        let end = 243 + opts.len();
+        pkt[243..end].copy_from_slice(opts);
+        pkt[end] = 255;
+        pkt
+    };
+
+    let offer_pkt = build_pkt(
+        2,
+        [192, 168, 6, 128],
+        &[
+            1, 4, 255, 255, 255, 0,
+            3, 4, 192, 168, 6, 2,
+            6, 4, 192, 168, 6, 2,
+            54, 4, 192, 168, 6, 254,
+        ],
+    );
+    let ack_partial_pkt = build_pkt(
+        5,
+        [192, 168, 6, 128],
+        &[
+            1, 4, 255, 255, 255, 0,
+            54, 4, 192, 168, 6, 254,
+        ],
+    );
+    let (Some(offer), Some(ack_partial)) =
+        (parse_dhcp_reply(&offer_pkt), parse_dhcp_reply(&ack_partial_pkt))
+    else {
+        return false;
+    };
+    if ack_partial.gateway != [0; 4] || ack_partial.dns != [0; 4] {
+        return false;
+    }
+    let (ip, mask, gw, dns) = merge_dhcp_lease(&offer, &ack_partial);
+    let partial_ok = ip == [192, 168, 6, 128]
+        && mask == [255, 255, 255, 0]
+        && gw == [192, 168, 6, 2]
+        && dns == [192, 168, 6, 2];
+
+    let offer_no_dns_pkt = build_pkt(
+        2,
+        [192, 168, 1, 55],
+        &[
+            1, 4, 255, 255, 255, 0,
+            3, 4, 192, 168, 1, 1,
+        ],
+    );
+    let ack_zero_dns_pkt = build_pkt(
+        5,
+        [192, 168, 1, 55],
+        &[
+            3, 4, 192, 168, 1, 1,
+            6, 4, 0, 0, 0, 0,
+        ],
+    );
+    let (Some(offer2), Some(ack2)) =
+        (parse_dhcp_reply(&offer_no_dns_pkt), parse_dhcp_reply(&ack_zero_dns_pkt))
+    else {
+        return false;
+    };
+    let (ip2, mask2, gw2, dns2) = merge_dhcp_lease(&offer2, &ack2);
+    let zero_dns_ok = ip2 == [192, 168, 1, 55]
+        && mask2 == [255, 255, 255, 0]
+        && gw2 == [192, 168, 1, 1]
+        && dns2 == [192, 168, 1, 1];
+
+    partial_ok && zero_dns_ok
 }
 
 pub(crate) fn handle_non_tcp_frame(frame: &[u8]) {
@@ -593,6 +709,7 @@ pub fn init() -> bool {
         let mut guard = IrqGuard::acquire(&NET);
         let st = guard.state_mut();
         st.up = true;
+        st.dhcp_bound = false;
         st.local_mac = nic_info.mac;
         st.arp_cache = [ArpEntry::empty(); ARP_CACHE_SIZE];
         st.arp_next_slot = 0;
@@ -611,6 +728,12 @@ pub fn init() -> bool {
 pub fn is_up() -> bool {
     let mut guard = IrqGuard::acquire(&NET);
     guard.state_mut().up
+}
+
+/// Returns `true` if an IPv4 lease has been bound via DHCP.
+pub fn is_dhcp_bound() -> bool {
+    let mut guard = IrqGuard::acquire(&NET);
+    guard.state_mut().dhcp_bound
 }
 
 /// Returns the active IPv4 configuration.
@@ -695,88 +818,123 @@ fn send_dhcp_packet(options: &[u8]) -> Result<(), &'static str> {
     )
 }
 
-/// Acquires an IPv4 lease via DHCPDISCOVER/DHCPOFFER/DHCPREQUEST/DHCPACK and applies it.
-pub fn dhcp_acquire() -> Result<NetConfig, &'static str> {
+fn wait_dhcp_reply(want_type: u8, wait_ticks: u64) -> Result<Option<DhcpReply>, &'static str> {
+    let start = pit::ticks();
+    let max_spins = wait_ticks.saturating_mul(2_000_000);
+    let mut spins = 0u64;
+    loop {
+        poll();
+        let taken = {
+            let mut guard = IrqGuard::acquire(&NET);
+            let st = guard.state_mut();
+            match st.last_dhcp_reply.as_ref() {
+                Some(r) if r.msg_type == want_type => st.last_dhcp_reply.take(),
+                Some(r) if want_type == 5 && r.msg_type == 6 => {
+                    st.last_dhcp_reply = None;
+                    return Err("DHCP nak received");
+                }
+                _ => None,
+            }
+        };
+        if let Some(msg) = taken {
+            return Ok(Some(msg));
+        }
+        if pit::ticks().wrapping_sub(start) >= wait_ticks {
+            return Ok(None);
+        }
+        spins = spins.saturating_add(1);
+        let rflags: u64;
+        unsafe {
+            asm!("pushfq", "pop {}", out(reg) rflags, options(nomem, preserves_flags));
+        }
+        if (rflags & 0x200) == 0 && spins >= max_spins {
+            return Ok(None);
+        }
+        wait_step();
+    }
+}
+
+/// Acquires an IPv4 lease via `DHCPDISCOVER`/`DHCPOFFER`/`DHCPREQUEST`/`DHCPACK` with retries,
+/// Option 55 parameter request list in both stages, partial-ACK merging, and Gratuitous ARP.
+pub fn dhcp_acquire_ex(attempts: usize, wait_ticks_per_try: u64) -> Result<NetConfig, &'static str> {
     if !is_up() {
         return Err("Network interface is down");
     }
 
+    let tries = attempts.max(1);
+    let wait_ticks = wait_ticks_per_try.max(10);
+    let discover_opts = [53u8, 1, 1, 55, 4, 1, 3, 6, 15, 255];
+
+    let mut offer: Option<DhcpReply> = None;
+    for _ in 0..tries {
+        {
+            let mut guard = IrqGuard::acquire(&NET);
+            guard.state_mut().last_dhcp_reply = None;
+        }
+        send_dhcp_packet(&discover_opts)?;
+        if let Some(off) = wait_dhcp_reply(2, wait_ticks)? {
+            offer = Some(off);
+            break;
+        }
+    }
+    let offer = offer.ok_or("DHCP offer timed out")?;
+
+    let mut req_opts = [0u8; 24];
+    let mut rlen = 0usize;
+    req_opts[rlen..rlen + 3].copy_from_slice(&[53, 1, 3]);
+    rlen += 3;
+    req_opts[rlen..rlen + 2].copy_from_slice(&[50, 4]);
+    rlen += 2;
+    req_opts[rlen..rlen + 4].copy_from_slice(&offer.yiaddr);
+    rlen += 4;
+    if offer.server_id != [0; 4] {
+        req_opts[rlen..rlen + 2].copy_from_slice(&[54, 4]);
+        rlen += 2;
+        req_opts[rlen..rlen + 4].copy_from_slice(&offer.server_id);
+        rlen += 4;
+    }
+    req_opts[rlen..rlen + 6].copy_from_slice(&[55, 4, 1, 3, 6, 15]);
+    rlen += 6;
+    req_opts[rlen] = 255;
+    rlen += 1;
+
+    let mut ack: Option<DhcpReply> = None;
+    for _ in 0..2 {
+        {
+            let mut guard = IrqGuard::acquire(&NET);
+            guard.state_mut().last_dhcp_reply = None;
+        }
+        send_dhcp_packet(&req_opts[..rlen])?;
+        if let Some(ack_msg) = wait_dhcp_reply(5, wait_ticks)? {
+            ack = Some(ack_msg);
+            break;
+        }
+    }
+    let ack = ack.ok_or("DHCP ack timed out")?;
+
+    let (ip, netmask, gateway, dns) = merge_dhcp_lease(&offer, &ack);
+    set_config(ip, netmask, gateway);
+    set_dns(dns, 53);
     {
         let mut guard = IrqGuard::acquire(&NET);
-        guard.state_mut().last_dhcp_reply = None;
+        guard.state_mut().dhcp_bound = true;
     }
-
-    let discover_opts = [53u8, 1, 1, 55, 3, 1, 3, 6, 255];
-    send_dhcp_packet(&discover_opts)?;
-
-    let start = pit::ticks();
-    let offer = loop {
-        poll();
-        let taken = {
-            let mut guard = IrqGuard::acquire(&NET);
-            let st = guard.state_mut();
-            if matches!(st.last_dhcp_reply.as_ref(), Some(r) if r.msg_type == 2) {
-                st.last_dhcp_reply.take()
-            } else {
-                None
-            }
-        };
-        if let Some(off) = taken {
-            break off;
-        }
-        if pit::ticks().wrapping_sub(start) >= 200 {
-            return Err("DHCP offer timed out");
-        }
-        wait_step();
-    };
-
-    let req_opts = [
-        53u8,
-        1,
-        3,
-        50,
-        4,
-        offer.yiaddr[0],
-        offer.yiaddr[1],
-        offer.yiaddr[2],
-        offer.yiaddr[3],
-        54,
-        4,
-        offer.server_id[0],
-        offer.server_id[1],
-        offer.server_id[2],
-        offer.server_id[3],
-        255,
-    ];
-    send_dhcp_packet(&req_opts)?;
-
-    let req_start = pit::ticks();
-    let ack = loop {
-        poll();
-        let taken = {
-            let mut guard = IrqGuard::acquire(&NET);
-            let st = guard.state_mut();
-            if matches!(st.last_dhcp_reply.as_ref(), Some(r) if r.msg_type == 5) {
-                st.last_dhcp_reply.take()
-            } else {
-                None
-            }
-        };
-        if let Some(ack_msg) = taken {
-            break ack_msg;
-        }
-        if pit::ticks().wrapping_sub(req_start) >= 200 {
-            return Err("DHCP ack timed out");
-        }
-        wait_step();
-    };
-
-    set_config(ack.yiaddr, ack.netmask, ack.gateway);
-    if ack.dns != [0; 4] {
-        set_dns(ack.dns, 53);
+    // Announce our bound IP via Gratuitous ARP and warm the gateway MAC entry.
+    let _ = send_arp_packet([0xFF; 6], 1, [0; 6], ip);
+    if gateway != [0; 4] {
+        let _ = send_arp_packet([0xFF; 6], 1, [0; 6], gateway);
     }
-    let _ = send_arp_packet([0xFF; 6], 1, [0; 6], ack.gateway);
     Ok(config())
+}
+
+/// Acquires an IPv4 lease via DHCPDISCOVER/DHCPOFFER/DHCPREQUEST/DHCPACK and applies it.
+pub fn dhcp_acquire() -> Result<NetConfig, &'static str> {
+    dhcp_acquire_ex(2, 120)
+}
+
+/// Fast boot-time DHCP acquisition (`2` attempts × `80` ticks = max `1.6s` offline).
+pub fn dhcp_acquire_boot() -> Result<NetConfig, &'static str> {
+    dhcp_acquire_ex(2, 80)
 }
 
 /// Sends an ICMP Echo Request to `target_ip` and waits for the matching reply, returning RTT in ms.
@@ -1054,7 +1212,8 @@ pub fn dns_resolve_via(
     Err("No IPv4 A record in DNS response")
 }
 
-/// Resolves a hostname using the configured DNS server with automatic fallback (`10.0.2.3`, `1.1.1.1`, `8.8.8.8`).
+/// Resolves a hostname using the configured DNS server with automatic fallback
+/// (`10.0.2.3`, `223.5.5.5`, `1.1.1.1`, `8.8.8.8`) and one self-healing DHCP retry if unbound.
 pub fn dns_resolve(host: &str) -> Result<[u8; 4], &'static str> {
     let host_clean = host.trim().trim_end_matches('.');
     if let Some(ip) = parse_ipv4(host_clean) {
@@ -1068,9 +1227,10 @@ pub fn dns_resolve(host: &str) -> Result<[u8; 4], &'static str> {
     }
 
     let cfg = config();
-    let candidates: [([u8; 4], u16); 4] = [
+    let candidates: [([u8; 4], u16); 5] = [
         (cfg.dns, cfg.dns_port),
         ([10, 0, 2, 3], 53),
+        ([223, 5, 5, 5], 53),
         ([1, 1, 1, 1], 53),
         ([8, 8, 8, 8], 53),
     ];
@@ -1086,6 +1246,14 @@ pub fn dns_resolve(host: &str) -> Result<[u8; 4], &'static str> {
         match dns_resolve_via(host_clean, srv_ip, srv_port) {
             Ok(ip) => return Ok(ip),
             Err(e) => last_err = e,
+        }
+    }
+
+    if is_up() && !is_dhcp_bound() {
+        if let Ok(new_cfg) = dhcp_acquire_boot() {
+            if new_cfg.dns != [0; 4] && new_cfg.dns_port != 0 {
+                return dns_resolve_via(host_clean, new_cfg.dns, new_cfg.dns_port);
+            }
         }
     }
     Err(last_err)

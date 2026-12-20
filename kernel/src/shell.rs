@@ -38,7 +38,7 @@ const MAX_INPUT_LEN: usize = 256;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 198] = [
+const COMMANDS: [&str; 199] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "calendar", "remind", "timer", "acpi",
     "power", "usb", "ext4", "gpu", "space", "backup", "sleep", "true", "false", "seq", "expr",
@@ -50,7 +50,7 @@ const COMMANDS: [&str; 198] = [
     "lockstats", "stresstest", "swap", "font", "wapp", "lspci", "lsusb", "wifi", "bt",
     "audio", "play", "media", "mediainfo", "codec", "mp3", "music", "cc", "gcc", "tcc", "make",
     "run", "lscpu", "smp", "sched", "ps", "top", "wdt", "disks", "lsblk", "blktest", "hwcheck",
-    "install", "ifconfig", "ip", "ping", "telnet", "nslookup", "dns", "udp", "dhcp", "ipset",
+    "install", "ifconfig", "ip", "ping", "telnet", "nslookup", "dns", "udp", "dhcp", "netauto", "ipset",
     "http", "https", "curl", "tls", "ca", "cloud", "tcpstats", "socktest", "ipv6", "h2test", "wg",
     "mqtt", "modbus", "mcu", "iot", "ota", "sysota", "crash", "fde", "tpm", "chmod", "chown",
     "fleet", "kiosk",
@@ -173,7 +173,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v57.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v58.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1562,13 +1562,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 57.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 58.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("57.0.0"), color::TERM_GREEN));
+                    out.push((String::from("58.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1579,8 +1579,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 57.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M5700"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 58.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M5800"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1823,6 +1823,7 @@ impl TerminalState {
                     "multimodal" => "multimodal - verify on-device INT8 vision, local RAG top-k & JSON grammar-constrained decoder",
                     "gittest" => "gittest - run Git-compatible SHA-256 VCS CLI selftest (/disk/bin/wmos_git.elf)",
                     "imgedit" | "paint" => "imgedit [selftest|<path>] - open Image Open & Edit Studio (alias: paint)",
+                    "netauto" => "netauto - verify auto-DHCP parsing/merging, e1000/e1000e RAL0/EERD, and PCnet32 DWIO layout",
                     "mediainfo" | "ffprobe" => "mediainfo <path> - probe container, video/audio codec, resolution, fps & duration",
                     "codec" => "codec [list|install <id>|install-file <elf> <id>|pull <url> <id>|rm <id>] - manage Ring-3 codec plugins",
                     _ => "POSIX + macOS + Rust no_std microkernel shell; supports |, >, >>, ;, &&, $VAR, ~",
@@ -1837,7 +1838,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v57.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v58.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -2328,7 +2329,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v57.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v58.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2470,7 +2471,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v57.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v58.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2534,7 +2535,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v57.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v58.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -5027,6 +5028,22 @@ impl TerminalState {
                     }
                 }
             }
+            "netauto" => {
+                let auto_dhcp_ok = net::dhcp_parse_and_merge_selftest();
+                let e1000_hw_ok = crate::drivers::e1000::e1000_hw_selftest();
+                let pcnet_ok = crate::drivers::pcnet::pcnet_layout_selftest();
+                let ok = auto_dhcp_ok && e1000_hw_ok && pcnet_ok;
+                let line = format!(
+                    "[wmos] netauto ok auto_dhcp={} e1000_hw={} pcnet={} selftest={}",
+                    if auto_dhcp_ok { "ok" } else { "fail" },
+                    if e1000_hw_ok { "ok" } else { "fail" },
+                    if pcnet_ok { "ok" } else { "fail" },
+                    ok
+                );
+                crate::serial_println!("{}", line);
+                out.push((line, if ok { color::TERM_GREEN } else { color::DOT_RED }));
+                return (out, ok, ShellAction::None);
+            }
             "ipset" => {
                 if args.len() >= 2 {
                     if let (Some(ip), Some(gw)) = (net::parse_ipv4(&args[0]), net::parse_ipv4(&args[1])) {
@@ -5727,7 +5744,7 @@ impl TerminalState {
                             .unwrap_or_else(|| String::from(default_dst));
                         let host = self.env.get("HOST").map(|s| s.as_str()).unwrap_or("wmos-mac");
                         let mut body = format!(
-                            "# WMOS v57.0.0 System Backup\nVERSION=57.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
+                            "# WMOS v58.0.0 System Backup\nVERSION=58.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
                             host,
                             i18n::current().code(),
                             self.active_theme.name()
@@ -9617,7 +9634,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v57.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
+                out.push((String::from("wmos v58.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
                 out.push((String::from("Continuous Video Streaming | Multi-File C99 Make | RSA/P-256 TLS 1.3 | Mission Control | Android Super Device APK"), color::TEXT_MUTED));
             }
             "reboot" => {
