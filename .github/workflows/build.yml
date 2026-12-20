@@ -125,6 +125,7 @@ jobs:
             dist/qemu-mobile.log
             dist/qemu-pc-install.log
             dist/qemu-pc-installed-boot.log
+            dist/qemu-microvm.log
             dist/qemu-aarch64.log
             dist/oss-cert-report.json
             dist/oss-cert-report.md

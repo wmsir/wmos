@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v58.0.0)");
+    serial_println!("[wmos] boot ok (v59.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -473,6 +473,41 @@ pub extern "C" fn kmain() -> ! {
         e1000_hw_ok,
         pcnet_ok,
         tls12_ok
+    );
+
+    let linux_boot_ok = arch::linux_boot::linux_boot_selftest();
+    let microvm_dev_ok = arch::microvm_dev::microvm_dev_selftest();
+    let demo_h11 = arch::chrome_microvm::run_hw_microvm_chrome_demo("https://qq.com/");
+    let vmx_hw_ok = demo_h11.ept_or_npt_built
+        && (demo_h11.backend == arch::vmx_hw::HwVirtBackend::None
+            || (demo_h11.hw_executed && demo_h11.guest_out.contains("HELLO_FROM_HW_MICROVM")));
+    let chrome_shm_ok = demo_h11.ok;
+    if vmx_hw_ok && linux_boot_ok && microvm_dev_ok && chrome_shm_ok {
+        serial_println!(
+            "[wmos] chrome_microvm selftest ok backend={} hw_exec={} linux_boot=ok dev=ok shm_chrome=ok",
+            demo_h11.backend.as_str(),
+            demo_h11.hw_executed
+        );
+    }
+    serial_println!(
+        "[wmos] h11_v59 selftest {} vmx_hw={} linux_boot={} microvm_dev={} chrome_shm={}",
+        if vmx_hw_ok && linux_boot_ok && microvm_dev_ok && chrome_shm_ok {
+            "ok"
+        } else {
+            "fail"
+        },
+        if vmx_hw_ok { "ok" } else { "fail" },
+        if linux_boot_ok { "ok" } else { "fail" },
+        if microvm_dev_ok { "ok" } else { "fail" },
+        if chrome_shm_ok { "ok" } else { "fail" }
+    );
+    assert!(
+        vmx_hw_ok && linux_boot_ok && microvm_dev_ok && chrome_shm_ok,
+        "h11_v59 subsystem selftest failed (vmx_hw={} linux_boot={} microvm_dev={} chrome_shm={})",
+        vmx_hw_ok,
+        linux_boot_ok,
+        microvm_dev_ok,
+        chrome_shm_ok
     );
 
     let pci_cnt = drivers::pci::init();

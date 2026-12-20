@@ -114,7 +114,7 @@ fn build_initial_tree() -> BTreeMap<String, VfsNode> {
     tree.insert(
         String::from("/etc/os-release"),
         VfsNode::File(
-            b"NAME=\"WMOS ARM64 Unified OS\"\nID=wmos-arm64\nVERSION=\"58.0.0\"\nARCH=aarch64\nPRETTY_NAME=\"WMOS ARM64 Unified OS\"\n"
+            b"NAME=\"WMOS ARM64 Unified OS\"\nID=wmos-arm64\nVERSION=\"59.0.0\"\nARCH=aarch64\nPRETTY_NAME=\"WMOS ARM64 Unified OS\"\n"
                 .to_vec(),
         ),
     );
@@ -195,7 +195,7 @@ fn cpu_identity() -> (u64, u64, u64) {
 fn read_proc_virtual(norm: &str) -> Option<Vec<u8>> {
     match norm {
         "/proc/version" => Some(
-            b"WMOS version 58.0.0-aarch64 (WMOS ARM64 Unified OS, Rust stable no_std) #1 SMP PREEMPT\n"
+            b"WMOS version 59.0.0-aarch64 (WMOS ARM64 Unified OS, Rust stable no_std) #1 SMP PREEMPT\n"
                 .to_vec(),
         ),
         "/proc/cpuinfo" => {

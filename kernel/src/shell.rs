@@ -38,7 +38,7 @@ const MAX_INPUT_LEN: usize = 256;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 199] = [
+const COMMANDS: [&str; 200] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "calendar", "remind", "timer", "acpi",
     "power", "usb", "ext4", "gpu", "space", "backup", "sleep", "true", "false", "seq", "expr",
@@ -59,7 +59,7 @@ const COMMANDS: [&str; 199] = [
     "dpkg", "hdiutil", "xdg-open", "gsettings", "feh", "osascript", "locale", "lang", "launchpad",
     "controlcenter", "winget", "chrome", "google-chrome", "qq", "chat", "js", "qjs", "node",
     "useradd", "userdel", "passwd", "su", "sudo", "lock", "audit", "keychain", "privacy", "superdev",
-    "airdrop", "drop", "ime",
+    "airdrop", "drop", "ime", "microvm",
 ];
 
 const EXTRA_BUILTINS: [&str; 6] = ["spotlight", "ffprobe", "echo", "clear", "reboot", "poweroff"];
@@ -77,6 +77,7 @@ pub enum ShellAction {
     OpenMedia(String),
     EditImage(String),
     OpenChromeUrl(String),
+    OpenLinuxChrome(Option<String>),
     ChromeLoadSilent(String),
     ChromeInput(String, String),
     ChromeClick,
@@ -173,7 +174,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v58.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v59.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1562,13 +1563,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 58.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 59.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("58.0.0"), color::TERM_GREEN));
+                    out.push((String::from("59.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1579,8 +1580,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 58.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M5800"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 59.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M5900"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1824,6 +1825,7 @@ impl TerminalState {
                     "gittest" => "gittest - run Git-compatible SHA-256 VCS CLI selftest (/disk/bin/wmos_git.elf)",
                     "imgedit" | "paint" => "imgedit [selftest|<path>] - open Image Open & Edit Studio (alias: paint)",
                     "netauto" => "netauto - verify auto-DHCP, e1000/e1000e RAL0/EERD, PCnet32 DWIO, and TLS 1.2 fallback",
+                    "microvm" => "microvm [status|test|chrome [url]|boot] - real HW VT-x/AMD-V Linux Chrome MicroVM",
                     "mediainfo" | "ffprobe" => "mediainfo <path> - probe container, video/audio codec, resolution, fps & duration",
                     "codec" => "codec [list|install <id>|install-file <elf> <id>|pull <url> <id>|rm <id>] - manage Ring-3 codec plugins",
                     _ => "POSIX + macOS + Rust no_std microkernel shell; supports |, >, >>, ;, &&, $VAR, ~",
@@ -1838,7 +1840,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v58.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v59.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -2329,7 +2331,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v58.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v59.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2471,7 +2473,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v58.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v59.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2535,7 +2537,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v58.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v59.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -5046,6 +5048,89 @@ impl TerminalState {
                 out.push((line, if ok { color::TERM_GREEN } else { color::DOT_RED }));
                 return (out, ok, ShellAction::None);
             }
+            "microvm" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+                match sub {
+                    "status" => {
+                        let snap = crate::arch::chrome_microvm::status_snapshot();
+                        let ept_npt = snap.caps.intel_ept_usable || snap.caps.amd_npt_usable;
+                        let line = format!(
+                            "[wmos] microvm status backend={} vmx={} svm={} ept_npt={} disk_ready={}",
+                            snap.caps.backend.as_str(),
+                            snap.caps.intel_vmx_usable,
+                            snap.caps.amd_svm_usable,
+                            ept_npt,
+                            snap.assets.is_ready()
+                        );
+                        crate::serial_println!("{}", line);
+                        out.push((line, color::TERM_CYAN));
+                        out.push((
+                            format!(
+                                "  state={} seq={} url={} guest_out={}",
+                                snap.boot_state.as_str(),
+                                snap.frame_seq,
+                                snap.active_url,
+                                snap.last_guest_out.trim_end_matches('\n')
+                            ),
+                            color::TEXT_PRIMARY,
+                        ));
+                        return (out, true, ShellAction::None);
+                    }
+                    "test" => {
+                        let linux_ok = crate::arch::linux_boot::linux_boot_selftest();
+                        let dev_ok = crate::arch::microvm_dev::microvm_dev_selftest();
+                        let demo = crate::arch::chrome_microvm::run_hw_microvm_chrome_demo("https://qq.com/");
+                        let ok = linux_ok && dev_ok && demo.ok;
+                        let line = format!(
+                            "[wmos] microvm test {} backend={} hw_exec={} linux_boot={} dev={} shm_chrome={} selftest={}",
+                            if ok { "ok" } else { "fail" },
+                            demo.backend.as_str(),
+                            demo.hw_executed,
+                            if linux_ok { "ok" } else { "fail" },
+                            if dev_ok { "ok" } else { "fail" },
+                            if demo.ok { "ok" } else { "fail" },
+                            ok
+                        );
+                        crate::serial_println!("{}", line);
+                        out.push((line, if ok { color::TERM_GREEN } else { color::DOT_RED }));
+                        return (out, ok, ShellAction::None);
+                    }
+                    "chrome" => {
+                        let url_opt = args.get(1).cloned();
+                        let target = url_opt.as_deref().unwrap_or("https://qq.com/");
+                        out.push((
+                            format!("Opening WMOS Chrome in Linux MicroVM mode -> {}", target),
+                            color::TERM_GREEN,
+                        ));
+                        return (out, true, ShellAction::OpenLinuxChrome(url_opt));
+                    }
+                    "boot" => {
+                        match crate::arch::chrome_microvm::boot_linux_bzimage() {
+                            Ok(msg) => {
+                                crate::serial_println!("[wmos] microvm boot ok {}", msg);
+                                out.push((msg, color::TERM_GREEN));
+                                return (out, true, ShellAction::None);
+                            }
+                            Err(err) => {
+                                crate::serial_println!("[wmos] microvm boot skipped err={}", err);
+                                out.push((format!("microvm boot: {}", err), color::TERM_AMBER));
+                                out.push((
+                                    String::from("Build offline image with tools/wmos_build_linux_chrome_disk.sh and copy to /disk/linux/"),
+                                    color::TEXT_MUTED,
+                                ));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    _ => {
+                        out.push((
+                            String::from("Usage: microvm [status | test | chrome [url] | boot]"),
+                            color::TERM_AMBER,
+                        ));
+                        return (out, false, ShellAction::None);
+                    }
+                }
+            }
             "ipset" => {
                 if args.len() >= 2 {
                     if let (Some(ip), Some(gw)) = (net::parse_ipv4(&args[0]), net::parse_ipv4(&args[1])) {
@@ -5746,7 +5831,7 @@ impl TerminalState {
                             .unwrap_or_else(|| String::from(default_dst));
                         let host = self.env.get("HOST").map(|s| s.as_str()).unwrap_or("wmos-mac");
                         let mut body = format!(
-                            "# WMOS v58.0.0 System Backup\nVERSION=58.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
+                            "# WMOS v59.0.0 System Backup\nVERSION=59.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
                             host,
                             i18n::current().code(),
                             self.active_theme.name()
@@ -8790,6 +8875,15 @@ impl TerminalState {
                     out.push((String::from("Launching WMOS Chrome (chrome://newtab)"), color::TERM_GREEN));
                     return (out, true, ShellAction::OpenApp(9));
                 }
+                if args[0] == "linux" {
+                    let url_opt = args.get(1).cloned();
+                    let target = url_opt.as_deref().unwrap_or("https://qq.com/");
+                    out.push((
+                        format!("Opening WMOS Chrome in Linux MicroVM mode -> {}", target),
+                        color::TERM_GREEN,
+                    ));
+                    return (out, true, ShellAction::OpenLinuxChrome(url_opt));
+                }
                 if args[0] == "cookies" {
                     if args.get(1).map(|s| s.as_str()) == Some("clear") {
                         crate::net::cookie::clear();
@@ -9636,7 +9730,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v58.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
+                out.push((String::from("wmos v59.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
                 out.push((String::from("Continuous Video Streaming | Multi-File C99 Make | RSA/P-256 TLS 1.3 | Mission Control | Android Super Device APK"), color::TEXT_MUTED));
             }
             "reboot" => {

@@ -1,6 +1,6 @@
-# WMOS (`v58.0.0` — VMware/Bare-Metal Auto-Networking + Image Open & Edit Studio + ELF64 Dyn TLS/RELRO + Git VCS + HW v2 + launchd + eBPF + Compositor v2/VNC + Multimodal AI) — Dual-Arch Universal Commercial OS
+# WMOS (`v59.0.0` — HW VT-x/AMD-V Linux Chrome MicroVM + Auto-Networking + Image Studio + ELF64 Dyn TLS/RELRO + Git VCS + HW v2 + launchd + eBPF + Compositor v2/VNC + Multimodal AI) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时**）多核微内核**全形态融合商用操作系统**（新增 VMware / 实体机开箱自动联网：开机自动 DHCP、AMD PCnet32 `vlance` 真驱动与 Intel `e1000`/`e1000e` `RAL0.AV`/`EERD` 硬件加固；内置纯整数 Image Open & Edit Studio、ELF64 动态 TLS/RELRO 与 POSIX 目录系统调用、Git 兼容 SHA-256 VCS CLI、UAC2/PCIe SR-IOV/BLE GATT/NVMe SMART 外设 v2、`launchd` 守护与 eBPF 验证器/火焰图、Display-P3/次像素/Bézier/BSP 合成器 v2 与 VNC RFB 3.8 服务端、端侧 INT8 视觉/RAG/JSON 文法多模态 AI 及企业灰度与 SOC2/ISO27001 合规打包工具链，`284` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时**）多核微内核**全形态融合商用操作系统**（新增真实硬件 **Intel VT-x/EPT 与 AMD-V SVM/NPT Linux Chrome MicroVM**：`bzImage` 直接启动、VirtIO-MMIO Blk/Net、`WMFB`/`WMIN` 共享显存与输入环、桌面 Browser `Linux` 模式及离线镜像构建链；内置 VMware / 实体机开箱自动联网、Image Open & Edit Studio、ELF64 动态 TLS/RELRO 与 POSIX 目录系统调用、Git 兼容 SHA-256 VCS CLI、UAC2/PCIe SR-IOV/BLE GATT/NVMe SMART 外设 v2、`launchd` 守护与 eBPF 验证器/火焰图、Display-P3/次像素/Bézier/BSP 合成器 v2 与 VNC RFB 3.8 服务端、端侧 INT8 视觉/RAG/JSON 文法多模态 AI 及企业灰度与 SOC2/ISO27001 合规打包工具链，`285` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -12,6 +12,7 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 - **[docs/DESIGN.md](docs/DESIGN.md)** — 完整系统架构、内存/MMIO 映射、启动时序与串口契约、硬件授权/AI 沙箱/`HTTP :8080`/OTA/Modbus/RTOS WDT/Kiosk/Ring-3 子系统设计、镜像构建及 QEMU 校验体系
 - **[docs/CHANGELOG.md](docs/CHANGELOG.md)** — 版本里程碑与每次变更的代码级追踪记录
+- **[docs/LINUX_CHROME_MICROVM.md](docs/LINUX_CHROME_MICROVM.md)** — 硬件 VT-x / AMD-V 离线双内核 Linux Chrome MicroVM 架构、`WMFB`/`WMIN` 协议、VMware/BIOS 配置与离线磁盘镜像构建指南
 - **[docs/PC_INSTALL_GUIDE.md](docs/PC_INSTALL_GUIDE.md)** — 旧 Windows PC 制作启动 U 盘（`tools/wmos_flash_usb.ps1`）、关闭 Secure Boot、`hwcheck` 体检与实机硬盘安装指南
 - **[docs/ANDROID_GUIDE.md](docs/ANDROID_GUIDE.md)** — 安卓手机零 Root 安装 `WMOS-Launcher.apk` 与竖屏 iOS 18 真核启动指南
 - **[docs/APPLIANCE_AND_SANDBOX.md](docs/APPLIANCE_AND_SANDBOX.md)** — 垂直行业设备 OS 商业授权与 AI Agent 安全沙箱 API / Python SDK 落地指南
@@ -23,9 +24,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v58.0.0`：VMware / 实体机开箱自动联网 + 全栈商用微内核）
+## 核心特性（`v59.0.0`：硬件 VT-x / AMD-V Linux Chrome MicroVM + 全栈商用微内核）
 
-- **VMware / 实体机开箱自动联网（`v58.0.0` 新增，`kernel/src/drivers/{pci,e1000,pcnet,nic}.rs`、`kernel/src/net/mod.rs`、`netauto`）**：
+- **硬件 VT-x / AMD-V Linux Chrome MicroVM（`v59.0.0` 新增，`kernel/src/arch/{vmx_hw,linux_boot,microvm_dev,chrome_microvm}.rs`、`tools/wmos_chrome_microvm_guest.c`、`tools/wmos_build_linux_chrome_disk.sh`、`microvm`）**：
+  - **真实硬件 VT-x/EPT 与 AMD-V SVM/NPT 执行**：`vmx_hw.rs` 安全探测硬件虚拟化与锁位 MSR，构建真实 PMM 支撑的 4 级 EPT/NPT，经 `wmos_vmx_run`/`wmos_svm_run` 汇编跳板执行真实 `VMLAUNCH`/`VMRESUME` 与 `VMRUN`（含 `scripts/verify-qemu.sh` Stage `[6d/6]` 在 KVM 或 TCG AMD-V `-cpu max,+svm` 下实测 `hw_exec=true` + `HELLO_FROM_HW_MICROVM`）。
+  - **Linux `bzImage` 直启与 VirtIO-MMIO 设备**：`linux_boot.rs` 解析 `bzImage`、构建 E820 `boot_params` / 64 位 GDT / 4 GiB 2 MiB 大页恒等映射；`microvm_dev.rs` 提供 COM1 UART `16550`、VirtIO-MMIO v2 Blk/Net 与 `WMFB`/`WMIN` 共享显存与 64 项 SPSC 输入环/URL 邮箱桥接。
+  - **桌面 Browser `Linux` 模式与离线构建链**：Chrome 工具栏 `Aa` 右侧新增 **`Linux`** 切换按钮（`open_linux_chrome_mode`）与 `microvm [status|test|chrome [url]|boot]` 命令（及 `chrome linux [url]`），地址栏/点击/滚轮/键盘直通 `WMIN`；配套纯整数 C99 Guest 守护进程 `tools/wmos_chrome_microvm_guest.c` 与离线镜像脚本 `tools/wmos_build_linux_chrome_disk.sh`（输出到 `/disk/linux/` 或 `/usb/linux/`），详见 [docs/LINUX_CHROME_MICROVM.md](docs/LINUX_CHROME_MICROVM.md)。
+
+- **VMware / 实体机开箱自动联网（`v58.0.0`，`kernel/src/drivers/{pci,e1000,pcnet,nic}.rs`、`kernel/src/net/mod.rs`、`netauto`）**：
   - **AMD PCnet-PCI II (`vlance`, `0x1022:0x2000`/`0x2001`) 真驱动**：32 位 DWIO（`SWSTYLE = 2`, `BCR20 = 0x0102`）与 `< 4 GiB` DMA 收发环，开箱适配 VMware Workstation `vlance`、VirtualBox PCnet 与 QEMU `-device pcnet`（经 `scripts/verify-qemu.sh` `[6c/6]` 实测自动 DHCP 与 ICMP `ping`）。
   - **Intel `e1000`/`e1000e` 硬件加固**：区分经典 `8254x`（`addr << 8`/bit 4）与 `e1000e`（`addr << 2`/bit 1）EEPROM 读取格式，并在初始化时显式写入 `RAL0`/`RAH0`（置位 `AV = 1 << 31`）确保单播接收正常。
   - **开机自动 DHCP、自愈 DNS 与完整 TLS 1.2 握手回退（`crypto/p256.rs`、`net/tls.rs`）**：`pit::init()` 与 `smp::init()` 完成后自动运行有界 `dhcp_acquire_boot()`（`DISCOVER`/`REQUEST` 均带 Option 55、部分 `DHCPACK` 与 `DHCPOFFER` 自动合并、移除硬编码 `10.0.2.2`/`10.0.2.3`、发送 Gratuitous ARP），`dns_resolve()` 增加 `223.5.5.5` 备选及未绑定自动重获租约重试；同步补齐 RFC 5246/5288/7905/8422 **TLS 1.2 握手回退**与纯整数 **P-256 ECDHE**（支持 `0xC02F`/`0xC02B`/`0xCCA8`/`0xCCA9` 与 Alert 70 自动重连，原生直连 `https://qq.com/`、`https://www.baidu.com/` 等仅支持 TLS 1.2 的站点）；新增 `netauto` 命令自检。
@@ -326,6 +332,8 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 │   ├── wmos_flash_usb.ps1        # Windows 安全 USB 启动盘写盘脚本（仅限 BusType=USB 非系统盘 + GPT/SHA-256 校验）
 │   ├── android/wmos_android_launcher.sh  # 安卓 Termux + QEMU + UEFI 竖屏真核一键启动脚本
 │   ├── wmos_agent_sdk.py         # 纯标准库 Python 3 AI Agent 沙箱客户端与 --smoke-test 套件
+│   ├── wmos_chrome_microvm_guest.c   # 纯整数 C99 Linux Chrome MicroVM Guest 守护进程（Xvfb + WMFB/WMIN 桥接与 --self-test）
+│   ├── wmos_build_linux_chrome_disk.sh # 离线 Linux Chrome MicroVM 镜像构建脚本（dry-run / alpine-chromium / debian-chrome）
 │   └── wmos_chat_relay.py        # 纯标准库 Python 3 WMOS QQ 局域网 UDP :19999 / 广域网 TCP :19998 中继服务端与 CLI 客户端
 ├── scripts/
 │   ├── build-images.sh           # 构建 Ring-3 ELF、ISO / RAW / QCOW2 / VMDK / VHD、wmos-android-kit.tar.gz、wmos-pc-installer-kit.tar.gz、wmos_flash_usb.ps1 与 SHA256SUMS.txt

@@ -579,7 +579,7 @@ fi
 # and extract authoritative Mozilla NSS WebPKI Root CA index (/disk/certs/roots.idx + roots.pem)
 python3 - <<'PY'
 import base64, hashlib, os, re, struct
-meta = b"vendor=intel-iwlwifi-ref\nversion=58.0.0\narch=x86_64\n"
+meta = b"vendor=intel-iwlwifi-ref\nversion=59.0.0\narch=x86_64\n"
 payload = b"WMOS-80211-FW-REF-MICROCODE-TLV-V42" + bytes(range(64))
 digest = hashlib.sha256(payload).digest()
 blob = b"WMOSFW1\x00" + struct.pack("<II", len(meta), len(payload)) + digest + meta + payload
@@ -633,7 +633,7 @@ print(f"Extracted {len(seen)} authoritative WebPKI Root CAs -> dist/roots.idx & 
 
 # Generate extended Chinese Pinyin IME disk dictionary (/disk/ime/pinyin.dict)
 ime_dict = [
-    "# WMOS v58.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
+    "# WMOS v59.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
     "shangyong=商用,商业,使用\n",
     "weimeng=威梦,威梦系统\n",
     "neicheng=内核,内存\n",
@@ -689,6 +689,17 @@ python3 tools/wmos_factory_provision.py --self-test
 python3 tools/wmos_pkg_repo.py --self-test
 python3 tools/wmos_dualboot_assistant.py --self-test
 python3 tools/wmos_bench_suite.py --self-test
+
+# Verify Linux Chrome MicroVM guest daemon (WMFB/WMIN C99) and offline disk builder script
+gcc -std=c99 -O2 -Wall -Wextra -Werror tools/wmos_chrome_microvm_guest.c -o dist/wmos_chrome_microvm_guest_test
+GUEST_TEST_OUT="$(./dist/wmos_chrome_microvm_guest_test --self-test)"
+echo "Chrome MicroVM guest daemon self-test: ${GUEST_TEST_OUT}"
+echo "${GUEST_TEST_OUT}" | grep -qF "WMOS_CHROME_MICROVM_GUEST_PASS fb_magic=WMFB seq=2 events=7 url=https://qq.com/"
+rm -f dist/wmos_chrome_microvm_guest_test
+bash -n tools/wmos_build_linux_chrome_disk.sh
+DISK_BUILD_OUT="$(bash tools/wmos_build_linux_chrome_disk.sh --mode dry-run | tr '\n' ' ')"
+echo "Chrome MicroVM disk builder dry-run: ${DISK_BUILD_OUT}"
+echo "${DISK_BUILD_OUT}" | grep -qF "WMOS_BUILD_LINUX_CHROME_DRY_RUN_OK"
 
 # Build hybrid BIOS + UEFI ISO (dist/wmos.iso)
 rm -rf iso_root
@@ -826,6 +837,9 @@ tar -czf dist/wmos-pc-installer-kit.tar.gz \
     tools/wmos_flash_usb.ps1 \
     tools/wmos_superdevice.py \
     tools/wmos_cloud_sync.py \
+    tools/wmos_chrome_microvm_guest.c \
+    tools/wmos_build_linux_chrome_disk.sh \
+    docs/LINUX_CHROME_MICROVM.md \
     docs/PC_INSTALL_GUIDE.md
 
 # Verify enterprise canary & compliance bundler tooling

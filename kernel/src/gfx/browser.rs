@@ -159,6 +159,8 @@ enum ClickTarget {
     ToggleBookmark,
     RemoveBookmark(String),
     ToggleReader,
+    ToggleLinuxChrome,
+    StartLinuxMicroVm,
     FocusFind,
     FindPrev,
     FindNext,
@@ -264,6 +266,7 @@ pub struct BrowserApp {
     last_res_tier: &'static str,
     user_bookmarks: Vec<BookmarkEntry>,
     reader_mode: bool,
+    linux_chrome_mode: bool,
     find_open: bool,
     find_focused: bool,
     find_query: String,
@@ -289,6 +292,7 @@ impl BrowserApp {
             last_res_tier: "HD",
             user_bookmarks: load_user_bookmarks(),
             reader_mode: false,
+            linux_chrome_mode: false,
             find_open: false,
             find_focused: false,
             find_query: String::new(),
@@ -313,6 +317,26 @@ impl BrowserApp {
         self.load_into_active(url, true);
         self.omnibox_focused = false;
         self.omnibox_selected = false;
+    }
+
+    pub fn open_linux_chrome_mode(&mut self, url: Option<&str>) {
+        self.linux_chrome_mode = true;
+        self.omnibox_focused = false;
+        self.omnibox_selected = false;
+        self.find_focused = false;
+        self.focused_input_block = None;
+        let target = url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("https://qq.com/");
+        self.omnibox = String::from(target);
+        self.omnibox_cursor = self.omnibox.len();
+        let snap = crate::arch::chrome_microvm::status_snapshot();
+        if snap.frame_seq == 0 {
+            let _ = crate::arch::chrome_microvm::run_hw_microvm_chrome_demo(target);
+        } else {
+            let _ = crate::arch::chrome_microvm::navigate_url(target);
+        }
     }
 
     pub fn set_proxy(&mut self, ip: [u8; 4], port: u16) {
@@ -341,6 +365,12 @@ impl BrowserApp {
     }
 
     pub fn scroll_by(&mut self, delta_lines: isize) {
+        if self.linux_chrome_mode {
+            let _ = crate::arch::chrome_microvm::push_input_event(
+                crate::arch::microvm_dev::SharedInputEvent::mouse_wheel(delta_lines as i32, 0, 0),
+            );
+            return;
+        }
         let Some(tab) = self.tabs.get_mut(self.active_tab) else {
             return;
         };
@@ -916,6 +946,14 @@ impl BrowserApp {
                 }
                 if self.omnibox_focused {
                     let target = String::from(self.omnibox.trim());
+                    if self.linux_chrome_mode {
+                        if !target.is_empty() {
+                            let _ = crate::arch::chrome_microvm::navigate_url(&target);
+                        }
+                        self.omnibox_focused = false;
+                        self.omnibox_selected = false;
+                        return true;
+                    }
                     if !target.is_empty() {
                         self.navigate(&target);
                     } else {
@@ -925,12 +963,24 @@ impl BrowserApp {
                     }
                     return true;
                 }
+                if self.linux_chrome_mode {
+                    let _ = crate::arch::chrome_microvm::push_input_event(
+                        crate::arch::microvm_dev::SharedInputEvent::key_special(0x0D),
+                    );
+                    return true;
+                }
                 return false;
             }
             KeyEvent::Backspace if self.find_open && self.find_focused => {
                 if self.find_query.pop().is_some() {
                     self.recompute_find_matches(true);
                 }
+                return true;
+            }
+            KeyEvent::Backspace if self.linux_chrome_mode && !self.omnibox_focused => {
+                let _ = crate::arch::chrome_microvm::push_input_event(
+                    crate::arch::microvm_dev::SharedInputEvent::key_special(0x08),
+                );
                 return true;
             }
             KeyEvent::Backspace if self.focused_input_block.is_some() => {
@@ -945,6 +995,12 @@ impl BrowserApp {
                 return true;
             }
             KeyEvent::Char(b) if (0x20..=0x7E).contains(&b) => {
+                if self.linux_chrome_mode && !self.omnibox_focused && !(self.find_open && self.find_focused) {
+                    let _ = crate::arch::chrome_microvm::push_input_event(
+                        crate::arch::microvm_dev::SharedInputEvent::key_char(b as char),
+                    );
+                    return true;
+                }
                 if self.find_open && self.find_focused {
                     if self.find_query.len() < MAX_FIND_BYTES {
                         self.find_query.push(b as char);
@@ -1121,6 +1177,20 @@ impl BrowserApp {
             self.sync_omnibox_from_active();
             return (true, BrowserAction::None);
         }
+        if self.linux_chrome_mode && my >= oy + CHROME_TOP_H + 28 {
+            let vp_y = oy + CHROME_TOP_H + 28;
+            let vp_h = ch.saturating_sub(CHROME_TOP_H + 28).max(1);
+            let snap = crate::arch::chrome_microvm::status_snapshot();
+            let sx = ((mx - ox) as u64 * snap.surface_w as u64 / cw.max(1) as u64) as i32;
+            let sy = ((my - vp_y) as u64 * snap.surface_h as u64 / vp_h as u64) as i32;
+            let _ = crate::arch::chrome_microvm::push_input_event(
+                crate::arch::microvm_dev::SharedInputEvent::mouse_move(sx, sy),
+            );
+            let _ = crate::arch::chrome_microvm::push_input_event(
+                crate::arch::microvm_dev::SharedInputEvent::mouse_down(1, sx, sy),
+            );
+            return (true, BrowserAction::None);
+        }
         (false, BrowserAction::None)
     }
 
@@ -1215,6 +1285,34 @@ impl BrowserApp {
             ClickTarget::ToggleReader => {
                 self.reader_mode = !self.reader_mode;
                 self.recompute_find_matches(false);
+                (true, BrowserAction::None)
+            }
+            ClickTarget::ToggleLinuxChrome => {
+                self.linux_chrome_mode = !self.linux_chrome_mode;
+                if self.linux_chrome_mode {
+                    let url = if self.omnibox.trim().is_empty() || self.omnibox.starts_with("chrome://") {
+                        String::from("https://qq.com/")
+                    } else {
+                        self.omnibox.clone()
+                    };
+                    self.open_linux_chrome_mode(Some(&url));
+                } else {
+                    self.sync_omnibox_from_active();
+                }
+                (true, BrowserAction::None)
+            }
+            ClickTarget::StartLinuxMicroVm => {
+                let assets = crate::arch::chrome_microvm::probe_offline_assets();
+                if assets.has_kernel() {
+                    let _ = crate::arch::chrome_microvm::boot_linux_bzimage();
+                } else {
+                    let url = if self.omnibox.trim().is_empty() || self.omnibox.starts_with("chrome://") {
+                        "https://qq.com/"
+                    } else {
+                        self.omnibox.trim()
+                    };
+                    let _ = crate::arch::chrome_microvm::run_hw_microvm_chrome_demo(url);
+                }
                 (true, BrowserAction::None)
             }
             ClickTarget::FocusFind => {
@@ -1312,7 +1410,10 @@ impl BrowserApp {
             if mx >= nav_x + 72 && mx < nav_x + 94 {
                 return Some(ClickTarget::Home);
             }
-            let (omni_x, omni_w, star_x, reader_x) = nav_bar_layout(ox, cw);
+            let (omni_x, omni_w, star_x, reader_x, linux_x) = nav_bar_layout(ox, cw);
+            if mx >= linux_x && mx < linux_x + 38 {
+                return Some(ClickTarget::ToggleLinuxChrome);
+            }
             if mx >= star_x && mx < star_x + 22 {
                 return Some(ClickTarget::ToggleBookmark);
             }
@@ -1735,8 +1836,8 @@ impl BrowserApp {
             });
         }
 
-        // Rounded Omnibox pill + Bookmark Star + Reader Mode (Aa) toggle
-        let (omni_x, omni_w, star_x, reader_x) = nav_bar_layout(ox, cw);
+        // Rounded Omnibox pill + Bookmark Star + Reader Mode (Aa) + Linux MicroVM toggle
+        let (omni_x, omni_w, star_x, reader_x, linux_x) = nav_bar_layout(ox, cw);
         let omni_y = nav_y + 3;
         let omni_h = 20usize;
         if omni_w >= 64 {
@@ -1865,6 +1966,26 @@ impl BrowserApp {
             w: 26,
             h: 20,
             target: ClickTarget::ToggleReader,
+        });
+
+        let linux_bg = if self.linux_chrome_mode {
+            Color::rgb(16, 185, 129)
+        } else {
+            nav_btn_bg
+        };
+        let linux_fg = if self.linux_chrome_mode {
+            color::WHITE
+        } else {
+            text_primary
+        };
+        fb.fill_rounded_rect(linux_x, omni_y, 38, 20, 8, linux_bg);
+        fb.draw_str_centered(linux_x, omni_y + 6, 38, "Linux", linux_fg, None);
+        self.click_regions.push(ClickRegion {
+            x: linux_x,
+            y: omni_y,
+            w: 38,
+            h: 20,
+            target: ClickTarget::ToggleLinuxChrome,
         });
 
         // 3. Bookmarks Bar (20px below nav toolbar)
@@ -1996,7 +2117,19 @@ impl BrowserApp {
         fb.fill_rect(vp_x, vp_y, vp_w, vp_h, canvas_bg);
 
         let is_newtab = self.tabs.get(self.active_tab).map_or(true, |t| t.is_newtab);
-        if is_newtab {
+        if self.linux_chrome_mode {
+            self.render_linux_chrome_viewport(
+                fb,
+                vp_x,
+                vp_y,
+                vp_w,
+                vp_h,
+                is_light,
+                text_primary,
+                text_muted,
+                hairline,
+            );
+        } else if is_newtab {
             let content_h = self.render_newtab(
                 fb,
                 vp_x,
@@ -2027,6 +2160,125 @@ impl BrowserApp {
                 link_col,
                 hairline,
             );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_linux_chrome_viewport(
+        &mut self,
+        fb: &mut Framebuffer,
+        vp_x: usize,
+        vp_y: usize,
+        vp_w: usize,
+        vp_h: usize,
+        is_light: bool,
+        text_primary: Color,
+        text_muted: Color,
+        hairline: Color,
+    ) {
+        let snap = crate::arch::chrome_microvm::status_snapshot();
+        let strip_h = 28usize.min(vp_h);
+        let strip_bg = if is_light {
+            Color::rgb(236, 242, 248)
+        } else {
+            Color::rgb(20, 26, 38)
+        };
+        fb.fill_rect(vp_x, vp_y, vp_w, strip_h, strip_bg);
+        fb.draw_hline(vp_x, vp_y + strip_h.saturating_sub(1), vp_w, hairline);
+
+        let backend_lbl = match snap.caps.backend {
+            crate::arch::vmx_hw::HwVirtBackend::IntelVmx if snap.caps.intel_ept_usable => "Intel VT-x EPT",
+            crate::arch::vmx_hw::HwVirtBackend::IntelVmx => "Intel VT-x (no EPT)",
+            crate::arch::vmx_hw::HwVirtBackend::AmdSvm if snap.caps.amd_npt_usable => "AMD-V SVM NPT",
+            crate::arch::vmx_hw::HwVirtBackend::AmdSvm => "AMD-V SVM (no NPT)",
+            crate::arch::vmx_hw::HwVirtBackend::None => "VT-x Disabled",
+        };
+        let disk_lbl = if snap.assets.is_ready() {
+            i18n::tr("Disk: Ready", "磁盘: 就绪")
+        } else {
+            i18n::tr("Disk: Missing (/disk/linux/)", "磁盘: 未安装 (/disk/linux/)")
+        };
+        let status_txt = format!("{} | {} | seq={}", backend_lbl, disk_lbl, snap.frame_seq);
+        let btn_w = 104usize;
+        let btn_x = vp_x + vp_w.saturating_sub(btn_w + 8);
+        let btn_y = vp_y + 4;
+        let btn_label = if snap.assets.has_kernel() {
+            i18n::tr("Start MicroVM", "启动 MicroVM")
+        } else {
+            i18n::tr("Demo Frame", "运行硬件演示")
+        };
+        if vp_w > btn_w + 80 {
+            fb.draw_str_clipped(vp_x + 10, vp_y + 9, vp_w.saturating_sub(btn_w + 26), &status_txt, text_primary, None);
+        }
+        fb.fill_rounded_rect(btn_x, btn_y, btn_w, 20, 6, Color::rgb(16, 185, 129));
+        fb.draw_str_centered(btn_x, btn_y + 6, btn_w, btn_label, color::WHITE, None);
+        self.click_regions.push(ClickRegion {
+            x: btn_x,
+            y: btn_y,
+            w: btn_w,
+            h: 20,
+            target: ClickTarget::StartLinuxMicroVm,
+        });
+
+        let body_y = vp_y + strip_h;
+        let body_h = vp_h.saturating_sub(strip_h);
+        if body_h < 24 {
+            return;
+        }
+        let footer_h = if !snap.assets.is_ready() && body_h >= 84 { 34 } else { 0 };
+        let frame_h = body_h.saturating_sub(footer_h);
+        if snap.frame_seq > 0 {
+            let _ = crate::arch::chrome_microvm::blit_surface(fb, vp_x, body_y, vp_w, frame_h);
+        } else {
+            let card_w = vp_w.saturating_sub(40).min(560);
+            let card_x = vp_x + (vp_w.saturating_sub(card_w)) / 2;
+            let card_y = body_y + 20;
+            let card_h = frame_h.saturating_sub(40).min(180);
+            let card_bg = if is_light { Color::rgb(245, 247, 250) } else { Color::rgb(26, 32, 44) };
+            fb.fill_rounded_rect(card_x, card_y, card_w, card_h, 10, card_bg);
+            fb.draw_rounded_rect_outline(card_x, card_y, card_w, card_h, 10, hairline);
+            fb.draw_str_clipped(
+                card_x + 16,
+                card_y + 18,
+                card_w.saturating_sub(32),
+                i18n::tr("Linux Chrome MicroVM (Hardware VT-x / AMD-V)", "Linux Chrome MicroVM（硬件 VT-x / AMD-V）"),
+                text_primary,
+                None,
+            );
+            fb.draw_str_clipped(
+                card_x + 16,
+                card_y + 42,
+                card_w.saturating_sub(32),
+                i18n::tr("1. Enable VT-x/EPT or AMD-V/SVM in VMware or PC BIOS.", "1. 在 VMware 或实体机 BIOS 中开启 VT-x/EPT 或 AMD-V/SVM。"),
+                text_muted,
+                None,
+            );
+            fb.draw_str_clipped(
+                card_x + 16,
+                card_y + 62,
+                card_w.saturating_sub(32),
+                i18n::tr("2. Build disk with tools/wmos_build_linux_chrome_disk.sh", "2. 运行 tools/wmos_build_linux_chrome_disk.sh 构建离线镜像"),
+                text_muted,
+                None,
+            );
+            fb.draw_str_clipped(
+                card_x + 16,
+                card_y + 82,
+                card_w.saturating_sub(32),
+                i18n::tr("3. Copy vmlinuz + initramfs.cpio.gz + chrome-rootfs.ext4 to /disk/linux/", "3. 将 vmlinuz + initramfs.cpio.gz + chrome-rootfs.ext4 放入 /disk/linux/"),
+                text_muted,
+                None,
+            );
+        }
+        if footer_h > 0 {
+            let fy = vp_y + vp_h.saturating_sub(footer_h);
+            fb.fill_rect(vp_x, fy, vp_w, footer_h, strip_bg);
+            fb.draw_hline(vp_x, fy, vp_w, hairline);
+            let hint = i18n::tr(
+                "Offline Setup: Enable VT-x/SVM, run tools/wmos_build_linux_chrome_disk.sh, copy to /disk/linux/ (or /usb/linux/).",
+                "离线部署: 开启 VT-x/SVM，运行 tools/wmos_build_linux_chrome_disk.sh 并放入 /disk/linux/（或 /usb/linux/）。",
+            );
+            fb.draw_str_clipped(vp_x + 10, fy + 12, vp_w.saturating_sub(20), hint, text_muted, None);
         }
     }
 
@@ -3168,14 +3420,16 @@ fn wrap_text(s: &str, max_w: usize) -> Vec<String> {
     out
 }
 
-fn nav_bar_layout(ox: usize, cw: usize) -> (usize, usize, usize, usize) {
+fn nav_bar_layout(ox: usize, cw: usize) -> (usize, usize, usize, usize, usize) {
+    let linux_w = 38usize;
     let reader_w = 26usize;
     let star_w = 22usize;
-    let reader_x = ox + cw.saturating_sub(8 + reader_w);
+    let linux_x = ox + cw.saturating_sub(8 + linux_w);
+    let reader_x = linux_x.saturating_sub(4 + reader_w);
     let star_x = reader_x.saturating_sub(4 + star_w);
     let omni_x = ox + 106;
     let omni_w = star_x.saturating_sub(omni_x + 6);
-    (omni_x, omni_w, star_x, reader_x)
+    (omni_x, omni_w, star_x, reader_x, linux_x)
 }
 
 fn draw_star_icon(fb: &mut Framebuffer, x: usize, y: usize, filled: bool, col: Color) {
@@ -5582,7 +5836,7 @@ fn resolve_href(href: &str, base: Option<&str>) -> String {
 }
 
 // ============================================================================
-// WMOS v58.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
+// WMOS v59.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
 // ============================================================================
 
 /// Main-axis orientation for CSS3 Flexbox layout (`layout_flex`).
