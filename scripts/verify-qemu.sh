@@ -921,7 +921,48 @@ def run_https_rsa_server() -> None:
 def run_https_p256_server() -> None:
     run_https_alt_server(18445, "/tmp/wmos-p256-tls.crt", "/tmp/wmos-p256-tls.key", "HTTPS_P256", "ecdsa-p256")
 
-for fn in (run_http_server, run_https_server, run_https_rsa_server, run_https_p256_server, run_modbus_server, run_mqtt_server, run_udp_server, run_dns_server, run_telnet_server, run_qq_lan_server, run_qq_wan_server, run_mcu_client):
+def run_https_tls12_server() -> None:
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+    ctx.set_ciphers("ECDHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-CHACHA20-POLY1305")
+    ctx.load_cert_chain(certfile="/tmp/wmos-rsa-tls.crt", keyfile="/tmp/wmos-rsa-tls.key")
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 18446))
+    srv.listen(8)
+    while True:
+        raw_conn, _ = srv.accept()
+        try:
+            raw_conn.settimeout(5.0)
+            with ctx.wrap_socket(raw_conn, server_side=True) as conn:
+                data = b""
+                try:
+                    while b"\r\n\r\n" not in data and len(data) < 4096:
+                        chunk = conn.recv(1024)
+                        if not chunk:
+                            break
+                        data += chunk
+                except OSError:
+                    pass
+                first_line = data.split(b"\r\n", 1)[0].decode("utf-8", errors="replace").strip()
+                if first_line:
+                    log_event(f"HTTPS_TLS12 {first_line}")
+                body = b'{"status":"ok","tls":"1.2","alg":"ecdhe-rsa-aes128-gcm","os":"WMOS v58.0.0"}\n'
+                hdr = (
+                    f"HTTP/1.1 200 OK\r\n"
+                    f"Content-Type: application/json\r\n"
+                    f"Content-Length: {len(body)}\r\n"
+                    f"Connection: close\r\n\r\n"
+                ).encode("ascii")
+                conn.sendall(hdr + body)
+        except OSError:
+            try:
+                raw_conn.close()
+            except OSError:
+                pass
+
+for fn in (run_http_server, run_https_server, run_https_rsa_server, run_https_p256_server, run_https_tls12_server, run_modbus_server, run_mqtt_server, run_udp_server, run_dns_server, run_telnet_server, run_qq_lan_server, run_qq_wan_server, run_mcu_client):
     t = threading.Thread(target=fn, daemon=True)
     t.start()
 
@@ -1579,6 +1620,8 @@ if os.path.exists(sock_path):
         send_and_wait(s, f"ca add WMOSP256Root {os.environ['WMOS_P256_CA_SHA256']}", "[wmos] ca add name=WMOSP256Root", timeout=10.0)
         send_and_wait(s, "ca verify wmos.test 18445", "[wmos] ca verify host=wmos.test trust=CA-VERIFIED ca=WMOSP256Root ed25519_ca=false ed25519_cv=false ca_sig=true cv_sig=true sig_alg=ecdsa-p256-sha256", timeout=20.0)
         send_and_wait(s, "curl https://wmos.test:18445/p256", "[wmos] https get ok status=200 url=https://wmos.test:18445/p256", timeout=20.0)
+        # v58.0.0 Genuine RFC 5246/5288 TLS 1.2-only OpenSSL fallback verification (e.g. qq.com / baidu.com)
+        send_and_wait(s, "curl https://wmos.test:18446/tls12", "[wmos] https get ok status=200 url=https://wmos.test:18446/tls12", timeout=20.0)
 
         # v31.0.0 Mission Control Virtual Desktops (Spaces 1..4), Photos Gallery, USB Backup/Restore & Safe Eject/Remount
         send_and_wait(s, "space 2", "[wmos] space switch id=2", timeout=10.0)
@@ -1837,7 +1880,7 @@ if os.path.exists(sock_path):
         send_and_wait(s, "gittest", "[wmos] gittest ok exit=0", timeout=30.0)
 
         # v58.0.0: VMware / Bare-Metal Out-of-the-Box Auto-Networking (auto-DHCP, e1000/e1000e RAL0/EERD, PCnet32 DWIO):
-        send_and_wait(s, "netauto", "[wmos] netauto ok auto_dhcp=ok e1000_hw=ok pcnet=ok selftest=true", timeout=15.0)
+        send_and_wait(s, "netauto", "[wmos] netauto ok auto_dhcp=ok e1000_hw=ok pcnet=ok tls12=ok selftest=true", timeout=15.0)
 
         # v58.0.0: Image Open & Edit Studio (selftest + live open in Paint + refocus Terminal for QQ):
         send_and_wait(s, "imgedit selftest", "[wmos] imgedit ok open=ok tools=ok filters=ok transform=ok crop=ok undo=ok save_png=ok selftest=true", timeout=15.0)
@@ -2322,6 +2365,9 @@ for uefi_marker in \
     "[wmos] ca add name=WMOSP256Root" \
     "[wmos] ca verify host=wmos.test trust=CA-VERIFIED ca=WMOSP256Root ed25519_ca=false ed25519_cv=false ca_sig=true cv_sig=true sig_alg=ecdsa-p256-sha256" \
     "[wmos] https get ok status=200 url=https://wmos.test:18445/p256" \
+    "[wmos] tls12 handshake ok" \
+    "[wmos] https get ok status=200 url=https://wmos.test:18446/tls12" \
+    "[wmos] tls12 selftest ok prf=ok aead_gcm=ok aead_chacha=ok p256_ecdh=ok" \
     "[wmos] space switch id=2" \
     "[wmos] mission control open=true" \
     "[wmos] space switch id=1" \
@@ -2578,8 +2624,8 @@ for uefi_marker in \
     "WMOS_GIT_VCS_PASS commits=2 branches=2 diff=ok" \
     "[wmos] gittest ok exit=0" \
     "[wmos] h9_v57 selftest ok imgedit=ok" \
-    "[wmos] h10_v58 selftest ok auto_dhcp=ok e1000_hw=ok pcnet=ok" \
-    "[wmos] netauto ok auto_dhcp=ok e1000_hw=ok pcnet=ok selftest=true" \
+    "[wmos] h10_v58 selftest ok auto_dhcp=ok e1000_hw=ok pcnet=ok tls12=ok" \
+    "[wmos] netauto ok auto_dhcp=ok e1000_hw=ok pcnet=ok tls12=ok selftest=true" \
     "[wmos] imgedit selftest ok open=ok tools=ok filters=ok transform=ok crop=ok undo=ok save_png=ok" \
     "[wmos] imgedit ok open=ok tools=ok filters=ok transform=ok crop=ok undo=ok save_png=ok selftest=true" \
     "[wmos] imgedit open path=/home/wmos/Pictures/sequoia_4k.jpg" \
@@ -2643,6 +2689,7 @@ for iot_marker in \
     "HTTPS GET /secure.html" \
     "HTTPS_RSA GET /rsa" \
     "HTTPS_P256 GET /p256" \
+    "HTTPS_TLS12 GET /tls12" \
     "HTTP GET /logo.png" \
     "HTTP GET /app.html" \
     "HTTP_POST /submit msg=HelloV40" \
@@ -3582,7 +3629,7 @@ if grep -qF "[wmos] PANIC" dist/qemu-pcnet.log || grep -qF "[wmos] EXCEPTION" di
 fi
 for pcnet_marker in \
     "[wmos] boot ok (v58.0.0)" \
-    "[wmos] h10_v58 selftest ok auto_dhcp=ok e1000_hw=ok pcnet=ok" \
+    "[wmos] h10_v58 selftest ok auto_dhcp=ok e1000_hw=ok pcnet=ok tls12=ok" \
     "[wmos] pcnet ok mac=" \
     "[wmos] auto_dhcp ok ip=10.0.2.15" \
     "[wmos] net ok ip=10.0.2.15" \

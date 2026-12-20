@@ -1,4 +1,4 @@
-//! Pure-Rust `#![no_std]` NIST P-256 (`secp256r1` / `prime256v1`) ECDSA-SHA256 verification.
+//! Pure-Rust `#![no_std]` NIST P-256 (`secp256r1` / `prime256v1`) ECDSA-SHA256 verification and ECDHE key exchange.
 //!
 //! Uses 4-limb (`[u64; 4]`) CIOS Montgomery arithmetic over both the curve field `Fp`
 //! and scalar order field `Fn`, with Jacobian projective coordinates (`a = -3 mod p`).
@@ -381,6 +381,30 @@ fn mul_add(u1: &U256, g: &JacPoint, u2: &U256, q: &JacPoint) -> JacPoint {
     acc
 }
 
+/// Computes `k * p` in Jacobian coordinates over `Fp`.
+fn scalar_mul(k: &U256, p: &JacPoint) -> JacPoint {
+    let mut acc = JacPoint::INFINITY;
+    for limb_idx in (0..4).rev() {
+        let w = k[limb_idx];
+        for bit in (0..64).rev() {
+            acc = acc.double();
+            if ((w >> bit) & 1) != 0 {
+                acc = acc.add(p);
+            }
+        }
+    }
+    acc
+}
+
+fn u256_to_bytes32(v: &U256) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    for i in 0..4 {
+        let off = (3 - i) * 8;
+        out[off..off + 8].copy_from_slice(&v[i].to_be_bytes());
+    }
+    out
+}
+
 fn bytes32_to_u256(b: &[u8]) -> U256 {
     let mut out = [0u64; 4];
     for i in 0..4 {
@@ -483,6 +507,56 @@ fn is_on_p256_curve(x: &U256, y: &U256) -> bool {
     lhs == rhs
 }
 
+/// Computes the uncompressed SEC1 NIST P-256 public key `0x04 || X || Y` for `priv_scalar * G`.
+/// Returns `None` if `priv_scalar` is `0` or `>= n`.
+pub fn ecdh_public_key(priv_scalar: &[u8; 32]) -> Option<[u8; 65]> {
+    let k = bytes32_to_u256(priv_scalar);
+    if k == ZERO || ge256(&k, &N) {
+        return None;
+    }
+    let g = JacPoint::from_affine_raw(&GX, &GY);
+    let pt = scalar_mul(&k, &g);
+    if pt.is_infinity() {
+        return None;
+    }
+    let z_inv = fp_inv(&pt.z);
+    let z_inv2 = fp_sq(&z_inv);
+    let z_inv3 = fp_mul(&z_inv2, &z_inv);
+    let x_aff = fp_from_mont(&fp_mul(&pt.x, &z_inv2));
+    let y_aff = fp_from_mont(&fp_mul(&pt.y, &z_inv3));
+    if !is_on_p256_curve(&x_aff, &y_aff) {
+        return None;
+    }
+    let mut out = [0u8; 65];
+    out[0] = 0x04;
+    out[1..33].copy_from_slice(&u256_to_bytes32(&x_aff));
+    out[33..65].copy_from_slice(&u256_to_bytes32(&y_aff));
+    Some(out)
+}
+
+/// Computes the NIST P-256 ECDHE shared secret (affine X coordinate, 32-byte big-endian)
+/// for `priv_scalar * peer_pub65`, validating that `peer_pub65` is an uncompressed point on P-256.
+pub fn ecdh_shared_secret(priv_scalar: &[u8; 32], peer_pub65: &[u8; 65]) -> Option<[u8; 32]> {
+    let k = bytes32_to_u256(priv_scalar);
+    if k == ZERO || ge256(&k, &N) || peer_pub65[0] != 0x04 {
+        return None;
+    }
+    let qx = bytes32_to_u256(&peer_pub65[1..33]);
+    let qy = bytes32_to_u256(&peer_pub65[33..65]);
+    if !is_on_p256_curve(&qx, &qy) {
+        return None;
+    }
+    let q = JacPoint::from_affine_raw(&qx, &qy);
+    let pt = scalar_mul(&k, &q);
+    if pt.is_infinity() {
+        return None;
+    }
+    let z_inv = fp_inv(&pt.z);
+    let z_inv2 = fp_sq(&z_inv);
+    let x_aff = fp_from_mont(&fp_mul(&pt.x, &z_inv2));
+    Some(u256_to_bytes32(&x_aff))
+}
+
 /// Verifies a NIST P-256 (`secp256r1`) ECDSA-SHA256 ASN.1 DER signature against an uncompressed 65-byte public key.
 pub fn verify_ecdsa_sha256(pubkey65: &[u8; 65], msg: &[u8], der_sig: &[u8]) -> bool {
     if pubkey65[0] != 0x04 {
@@ -548,7 +622,7 @@ fn hex_to_vec(hex: &str, out: &mut [u8]) {
     }
 }
 
-/// Boot-time NIST P-256 ECDSA-SHA256 verification and tamper-rejection self-test.
+/// Boot-time NIST P-256 ECDSA-SHA256 verification, tamper-rejection, and ECDHE commutativity self-test.
 pub fn self_test() -> bool {
     const PUB65_HEX: &str = "0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6\
         7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299";
@@ -563,5 +637,52 @@ pub fn self_test() -> bool {
     let msg = b"WMOS v31 WebPKI P-256 ECDSA-SHA256 self-test";
     let bad_msg = b"WMOS v31 WebPKI P-256 ECDSA-SHA256 tampered!";
 
-    verify_ecdsa_sha256(&pub65, msg, &der_sig) && !verify_ecdsa_sha256(&pub65, bad_msg, &der_sig)
+    if !verify_ecdsa_sha256(&pub65, msg, &der_sig) || verify_ecdsa_sha256(&pub65, bad_msg, &der_sig)
+    {
+        return false;
+    }
+
+    // ECDHE commutativity & boundary validation: a*(b*G) == b*(a*G)
+    let priv_a: [u8; 32] = [
+        0xC9, 0xAF, 0xA9, 0xD8, 0x45, 0xBA, 0x75, 0x16, 0x6B, 0x5C, 0x21, 0x57, 0x67, 0xB1, 0xD6,
+        0x93, 0x4E, 0x50, 0xC3, 0xDB, 0x36, 0xE8, 0x9B, 0x12, 0x7B, 0x8A, 0x62, 0x2B, 0x12, 0x0F,
+        0x67, 0x21,
+    ];
+    let priv_b: [u8; 32] = [
+        0x51, 0x9B, 0x42, 0x3D, 0x71, 0x5F, 0x8B, 0x58, 0x1F, 0x4F, 0xA8, 0xEE, 0x59, 0xF4, 0x77,
+        0x1A, 0x5B, 0x44, 0xC8, 0x13, 0x0B, 0x4E, 0x3E, 0xAC, 0xCA, 0x54, 0xA5, 0x6D, 0xDA, 0x72,
+        0xB4, 0x64,
+    ];
+    let (Some(pub_a), Some(pub_b)) = (ecdh_public_key(&priv_a), ecdh_public_key(&priv_b)) else {
+        return false;
+    };
+    let (Some(s_ab), Some(s_ba)) = (
+        ecdh_shared_secret(&priv_a, &pub_b),
+        ecdh_shared_secret(&priv_b, &pub_a),
+    ) else {
+        return false;
+    };
+    if s_ab != s_ba || s_ab == [0u8; 32] {
+        return false;
+    }
+    const EXPECTED_SHARED_HEX: &str =
+        "874cc88baf56772eba61b4ccb240ed93d96f2345b346d0e7f9d58a3a555535d0";
+    let mut expected_shared = [0u8; 32];
+    hex_to_vec(EXPECTED_SHARED_HEX, &mut expected_shared);
+    if pub_a != pub65 || s_ab != expected_shared {
+        return false;
+    }
+
+    // Reject zero/out-of-range scalars, compressed prefix, and off-curve points
+    let zero_scalar = [0u8; 32];
+    let n_scalar = u256_to_bytes32(&N);
+    let mut bad_prefix = pub_b;
+    bad_prefix[0] = 0x02;
+    let mut off_curve = pub_b;
+    off_curve[64] ^= 0x01;
+
+    ecdh_public_key(&zero_scalar).is_none()
+        && ecdh_public_key(&n_scalar).is_none()
+        && ecdh_shared_secret(&priv_a, &bad_prefix).is_none()
+        && ecdh_shared_secret(&priv_a, &off_curve).is_none()
 }

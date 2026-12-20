@@ -458,18 +458,21 @@ pub extern "C" fn kmain() -> ! {
     let auto_dhcp_ok = net::dhcp_parse_and_merge_selftest();
     let e1000_hw_ok = drivers::e1000::e1000_hw_selftest();
     let pcnet_ok = drivers::pcnet::pcnet_layout_selftest();
+    let tls12_ok = net::tls::tls12_selftest();
     serial_println!(
-        "[wmos] h10_v58 selftest ok auto_dhcp={} e1000_hw={} pcnet={}",
+        "[wmos] h10_v58 selftest ok auto_dhcp={} e1000_hw={} pcnet={} tls12={}",
         if auto_dhcp_ok { "ok" } else { "fail" },
         if e1000_hw_ok { "ok" } else { "fail" },
-        if pcnet_ok { "ok" } else { "fail" }
+        if pcnet_ok { "ok" } else { "fail" },
+        if tls12_ok { "ok" } else { "fail" }
     );
     assert!(
-        auto_dhcp_ok && e1000_hw_ok && pcnet_ok,
-        "h10_v58 subsystem selftest failed (auto_dhcp={} e1000_hw={} pcnet={})",
+        auto_dhcp_ok && e1000_hw_ok && pcnet_ok && tls12_ok,
+        "h10_v58 subsystem selftest failed (auto_dhcp={} e1000_hw={} pcnet={} tls12={})",
         auto_dhcp_ok,
         e1000_hw_ok,
-        pcnet_ok
+        pcnet_ok,
+        tls12_ok
     );
 
     let pci_cnt = drivers::pci::init();

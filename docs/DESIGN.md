@@ -1162,9 +1162,12 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - `dhcp_acquire_ex(attempts, wait_ticks_per_try)` 在 `DHCPDISCOVER` 与 `DHCPREQUEST` 均携带 Option 55（`[55, 4, 1, 3, 6, 15]`），支持 `DISCOVER` 重试、`REQUEST` 双次重试、`DHCPNAK` 拦截、中断屏蔽下的有界自旋保护、绑定后发送 Gratuitous ARP 与网关 ARP；对外暴露 `dhcp_acquire()`（`2 × 120` ticks）与 `dhcp_acquire_boot()`（`2 × 80` ticks，离线最长 `1.6s`）。
   - `kernel/src/main.rs` 在 `arch::pit::init()` 与 `arch::smp::init()` 后的 `sti()` 窗口（抢占关闭、100 Hz PIT 实时走时）内调用 `net::dhcp_acquire_boot()`，打印 `[wmos] auto_dhcp ok ip=... gw=... dns=...`（或 `auto_dhcp fallback reason=...`）与 `[wmos] net ok ip=... gw=... driver=...`。
   - `dns_resolve()` 在候选列表加入 `[223, 5, 5, 5]:53`（位于主配置 `cfg.dns:cfg.dns_port` 与 `10.0.2.3:53` 之后，不干扰 CI 本地 DNS），且当所有候选失败且 `is_up() && !is_dhcp_bound()` 时自动触发一次 `dhcp_acquire_boot()` 并用新 DNS 重试。
-- **启动自检、`netauto` 命令与 QEMU 真机 PCnet32 验收**：
-  - `kernel/src/main.rs` 在 `h9_v57` 后断言并打印 `[wmos] h10_v58 selftest ok auto_dhcp=ok e1000_hw=ok pcnet=ok`；`kernel/src/shell.rs` 新增 `netauto` 命令与 `man netauto`（`COMMANDS` `198 -> 199`，总命令数增至 **`284` 条**），输出 `[wmos] netauto ok auto_dhcp=ok e1000_hw=ok pcnet=ok selftest=true`；全栈版本升至 **`58.0.0` / `26M5800`**。
-  - `scripts/verify-qemu.sh` 在 UEFI Boot #1 断言 `h10_v58`、`auto_dhcp ok ip=` 并执行 `netauto`；新增阶段 **`[6c/6]` VMware PCnet32 (`-device pcnet,netdev=pnet0`) + 开机自动 DHCP 实机测试**（零手动 `dhcp`，直接断言 `[wmos] pcnet ok mac=`、`[wmos] auto_dhcp ok ip=10.0.2.15`、`driver=pcnet` 与实时 `ping -c 1 10.0.2.2` -> `[wmos] ping 10.0.2.2 ok`）。
+- **RFC 5246/5288/7905/8422 TLS 1.2 握手回退与 P-256 ECDHE（[kernel/src/crypto/p256.rs](../kernel/src/crypto/p256.rs)、[kernel/src/net/tls.rs](../kernel/src/net/tls.rs)）**：
+  - `p256.rs` 新增纯整数 `ecdh_public_key` / `ecdh_shared_secret`（校验 `0x04` 前缀、`is_on_p256_curve` 与非无穷远点，并在 `p256::self_test()` 验证交换律）；
+  - `tls.rs` 扩展 `ClientHello` 同时通告 TLS 1.3 + TLS 1.2、X25519 + P-256、`ec_point_formats`、`extended_master_secret` 与 4 套 TLS 1.2 AEAD 套件（`0xC02F` `ECDHE-RSA-AES128-GCM-SHA256`、`0xC02B`、`0xCCA8`、`0xCCA9`），支持 `ServerKeyExchange` 验签、Extended Master Secret、`P_SHA256` PRF、AES-GCM 8 字节显式 nonce 与 ChaCha20-Poly1305 XOR nonce 记录加解密，遇到老服务端返回 `protocol_version (70)` 致命告警自动纯 TLS 1.2 重连，直接兼容 `https://qq.com/`、`https://www.baidu.com/` 等仅支持 TLS 1.2 的站点（`tls12_selftest()`，且 CI 增设真实 OpenSSL 纯 TLS 1.2 服务端 `:18446` 实机联调）。
+- **启动自检、`netauto` 命令与 QEMU 真机 PCnet32 + TLS 1.2 验收**：
+  - `kernel/src/main.rs` 在 `h9_v57` 后断言并打印 `[wmos] h10_v58 selftest ok auto_dhcp=ok e1000_hw=ok pcnet=ok tls12=ok`；`kernel/src/shell.rs` 新增 `netauto` 命令与 `man netauto`（`COMMANDS` `198 -> 199`，总命令数增至 **`284` 条**），输出 `[wmos] netauto ok auto_dhcp=ok e1000_hw=ok pcnet=ok tls12=ok selftest=true`；全栈版本升至 **`58.0.0` / `26M5800`**。
+  - `scripts/verify-qemu.sh` 在 UEFI Boot #1 断言 `h10_v58`、`auto_dhcp ok ip=`、`tls12 handshake ok`、`curl https://wmos.test:18446/tls12` (`status=200`) 并执行 `netauto`；新增阶段 **`[6c/6]` VMware PCnet32 (`-device pcnet,netdev=pnet0`) + 开机自动 DHCP 实机测试**（零手动 `dhcp`，直接断言 `[wmos] pcnet ok mac=`、`[wmos] auto_dhcp ok ip=10.0.2.15`、`driver=pcnet` 与实时 `ping -c 1 10.0.2.2` -> `[wmos] ping 10.0.2.2 ok`）。
 
 ---
 

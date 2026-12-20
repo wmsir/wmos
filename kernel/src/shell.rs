@@ -1823,7 +1823,7 @@ impl TerminalState {
                     "multimodal" => "multimodal - verify on-device INT8 vision, local RAG top-k & JSON grammar-constrained decoder",
                     "gittest" => "gittest - run Git-compatible SHA-256 VCS CLI selftest (/disk/bin/wmos_git.elf)",
                     "imgedit" | "paint" => "imgedit [selftest|<path>] - open Image Open & Edit Studio (alias: paint)",
-                    "netauto" => "netauto - verify auto-DHCP parsing/merging, e1000/e1000e RAL0/EERD, and PCnet32 DWIO layout",
+                    "netauto" => "netauto - verify auto-DHCP, e1000/e1000e RAL0/EERD, PCnet32 DWIO, and TLS 1.2 fallback",
                     "mediainfo" | "ffprobe" => "mediainfo <path> - probe container, video/audio codec, resolution, fps & duration",
                     "codec" => "codec [list|install <id>|install-file <elf> <id>|pull <url> <id>|rm <id>] - manage Ring-3 codec plugins",
                     _ => "POSIX + macOS + Rust no_std microkernel shell; supports |, >, >>, ;, &&, $VAR, ~",
@@ -5032,12 +5032,14 @@ impl TerminalState {
                 let auto_dhcp_ok = net::dhcp_parse_and_merge_selftest();
                 let e1000_hw_ok = crate::drivers::e1000::e1000_hw_selftest();
                 let pcnet_ok = crate::drivers::pcnet::pcnet_layout_selftest();
-                let ok = auto_dhcp_ok && e1000_hw_ok && pcnet_ok;
+                let tls12_ok = net::tls::tls12_selftest();
+                let ok = auto_dhcp_ok && e1000_hw_ok && pcnet_ok && tls12_ok;
                 let line = format!(
-                    "[wmos] netauto ok auto_dhcp={} e1000_hw={} pcnet={} selftest={}",
+                    "[wmos] netauto ok auto_dhcp={} e1000_hw={} pcnet={} tls12={} selftest={}",
                     if auto_dhcp_ok { "ok" } else { "fail" },
                     if e1000_hw_ok { "ok" } else { "fail" },
                     if pcnet_ok { "ok" } else { "fail" },
+                    if tls12_ok { "ok" } else { "fail" },
                     ok
                 );
                 crate::serial_println!("{}", line);
