@@ -18,6 +18,24 @@
 
 ---
 
+## [v60.0.0] - 2026-12-20 (Real Upstream Linux `bzImage` Live Boot + Zero-Copy PMM `WMFB`/`WMIN` + Live Linux Console)
+
+- **变更类型**：`feat` / `arch` / `gfx` / `shell` / `ci` / `docs`
+- **改动文件**：
+  - 新增：`kernel/src/arch/microvm_io.rs`
+  - 核心修改：`kernel/src/arch/{mod,vmx_hw,linux_boot,microvm_dev,chrome_microvm}.rs`、`kernel/src/gfx/browser.rs`、`kernel/src/{main,shell}.rs`、`scripts/verify-qemu.sh`
+  - 版本与文档同步：`kernel/src/{arch/crash,arch/syscall,drivers/virtio_gpu,fs/procfs,gfx/apps,gfx/codec,gfx/desktop,gfx/kiosk,gfx/plugin,installer,net/httpd,net/superdev,ota/ab,pkg/mod}.rs`、`kernel-aarch64/src/{apps_ui,main,vfs}.rs`、`scripts/build-images.sh`、`docs/{DESIGN,CHANGELOG,LINUX_CHROME_MICROVM}.md`、`README.md`
+- **变更摘要**：
+  - **MicroVM 芯片组、MSR、CPUID、LAPIC 与 MMIO 指令解码（`microvm_io.rs`）**：实现 `GuestMsrBank`（隐藏 `SVME` 位）、`sanitize_cpuid()`、`VirtualChipset`（PIC/PIT/Port `0x61`/CMOS RTC/PCI stub/复位）、`VirtualLapic`（`0xFEE0_0000`）与纯整数 x86-64 `MOV`/`MOVZX` 解码器 `decode_mmio_insn()`，输出 `[wmos] microvm_io selftest ok msr=ok cpuid=ok chipset=ok lapic=ok mmio_dec=ok`。
+  - **零拷贝 EPT/NPT 外部帧映射与单步 VM-Exit 引擎（`vmx_hw.rs`）**：升级 `HwMicroVm::{new_with_config, step_once, guest_cr3, sync_guest_msr, inject_external_irq}`、`HwGuestMemory::{map_external_frames, walk_guest_pt, read_guest_va, write_guest_va}` 与 `HwVmExit::{IoString, Rdmsr, Wrmsr, NpfOrEpt}`；自检直写 `0xE000_0000` 校验 `shm_zc=true`；公开 `cpuid_raw()` 供编排器复用。
+  - **PMM 零拷贝 `WMFB`/`WMIN` 与分页 VirtIO 队列（`microvm_dev.rs`、`linux_boot.rs`）**：`ChromeMicroVmSurface::new_pmm_backed()`、`VirtualUart16550::flush_pending()` 与 `GuestMemoryAccess` + `VirtioMmioDevice::{process_blk_queue_mem, process_net_tx_mem}`；`linux_boot.rs` 扩展 `BzImageInfo::{pref_address, init_size, xloadflags}`、`GUEST_TSS_GPA` 与零冲突 `compute_initrd_gpa()`。
+  - **真实上游 Linux `bzImage` 直启与桌面控制台（`chrome_microvm.rs`、`browser.rs`、`shell.rs`）**：`ChromeMicroVmRuntime` 优先分配 PMM 零拷贝表面，`boot_linux_bzimage_from_vfs()` 按 `pref_address`（`0x0100_0000`）加载真实 `bzImage`、零拷贝映射 `0xE000_0000`/`0xE100_0000`、在仅带 initramfs 时自动使用 `rdinit=/init`，并以 `250_000` exits / `2500` PIT ticks（25 s）运行完整 VM-Exit 循环，输出 `[wmos] linux_microvm boot start/done`；Browser `Linux` 模式新增 **`ZC-SHM`** 徽章与 `frame_seq == 0` 时的实时深色 Linux 启动控制台视图；`microvm status/test` 同步显示 `io` 与 `shm_zc`。
+  - **自检、版本与 Stage `[6d/6]` 上游 Alpine `vmlinuz-virt` 实机验收**：保留 `h11_v59` 并新增 `[wmos] h12_v60 selftest ok microvm_io=ok shm_zc=ok linux_boot=ok`；全栈版本升至 `60.0.0` / `26M6000`；`scripts/verify-qemu.sh` Stage `[6d/6]` 下载真实 Alpine Linux `v3.21` `vmlinuz-virt` + 构建迷你 `initramfs.cpio.gz` 装入 48 MiB FAT32 磁盘，以 `-m 512M` 引导并自动发送 `microvm boot`，强制断言 `shm_zc=true`、`linux_microvm boot start/done` 与真实 **`Linux version `** 输出。
+- **验证结果**：
+  - 本地验证结果见本次提交汇报（未推送至远端，等待合入后触发 GitHub Actions CI）。
+
+---
+
 ## [v59.0.0] - 2026-12-20 (Real Hardware VT-x / AMD-V Linux Chrome MicroVM + VirtIO-MMIO + Offline Guest Bridge)
 
 - **变更类型**：`feat` / `arch` / `gfx` / `shell` / `tools` / `ci` / `docs`

@@ -602,7 +602,7 @@ struct DescriptorTablePtr {
 }
 
 #[inline]
-fn cpuid_raw(leaf: u32, subleaf: u32) -> (u32, u32, u32, u32) {
+pub fn cpuid_raw(leaf: u32, subleaf: u32) -> (u32, u32, u32, u32) {
     let eax: u32;
     let ebx: u32;
     let ecx: u32;

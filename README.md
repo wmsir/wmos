@@ -1,6 +1,6 @@
-# WMOS (`v59.0.0` — HW VT-x/AMD-V Linux Chrome MicroVM + Auto-Networking + Image Studio + ELF64 Dyn TLS/RELRO + Git VCS + HW v2 + launchd + eBPF + Compositor v2/VNC + Multimodal AI) — Dual-Arch Universal Commercial OS
+# WMOS (`v60.0.0` — Live Upstream Linux `bzImage` MicroVM + Zero-Copy PMM `WMFB`/`WMIN` + Auto-Networking + Image Studio + ELF64 Dyn TLS/RELRO + Git VCS + HW v2 + launchd + eBPF + Compositor v2/VNC + Multimodal AI) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时**）多核微内核**全形态融合商用操作系统**（新增真实硬件 **Intel VT-x/EPT 与 AMD-V SVM/NPT Linux Chrome MicroVM**：`bzImage` 直接启动、VirtIO-MMIO Blk/Net、`WMFB`/`WMIN` 共享显存与输入环、桌面 Browser `Linux` 模式及离线镜像构建链；内置 VMware / 实体机开箱自动联网、Image Open & Edit Studio、ELF64 动态 TLS/RELRO 与 POSIX 目录系统调用、Git 兼容 SHA-256 VCS CLI、UAC2/PCIe SR-IOV/BLE GATT/NVMe SMART 外设 v2、`launchd` 守护与 eBPF 验证器/火焰图、Display-P3/次像素/Bézier/BSP 合成器 v2 与 VNC RFB 3.8 服务端、端侧 INT8 视觉/RAG/JSON 文法多模态 AI 及企业灰度与 SOC2/ISO27001 合规打包工具链，`285` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时**）多核微内核**全形态融合商用操作系统**（新增真实上游 **Linux `x86_64` `bzImage` 在 WMOS 硬件 VT-x/EPT 与 AMD-V SVM/NPT MicroVM 内直接启动**：`microvm_io.rs` 芯片组/MSR/CPUID/LAPIC/MMIO 解码器、PMM 零拷贝 `WMFB`/`WMIN` 外部页框映射、`ZC-SHM` 徽章与桌面 Browser 实时 Linux 启动控制台；内置 VMware / 实体机开箱自动联网、Image Open & Edit Studio、ELF64 动态 TLS/RELRO 与 POSIX 目录系统调用、Git 兼容 SHA-256 VCS CLI、UAC2/PCIe SR-IOV/BLE GATT/NVMe SMART 外设 v2、`launchd` 守护与 eBPF 验证器/火焰图、Display-P3/次像素/Bézier/BSP 合成器 v2 与 VNC RFB 3.8 服务端、端侧 INT8 视觉/RAG/JSON 文法多模态 AI 及企业灰度与 SOC2/ISO27001 合规打包工具链，`285` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -24,12 +24,12 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v59.0.0`：硬件 VT-x / AMD-V Linux Chrome MicroVM + 全栈商用微内核）
+## 核心特性（`v60.0.0`：真实上游 Linux `bzImage` MicroVM 直启 + 零拷贝 PMM `WMFB`/`WMIN` + 全栈商用微内核）
 
-- **硬件 VT-x / AMD-V Linux Chrome MicroVM（`v59.0.0` 新增，`kernel/src/arch/{vmx_hw,linux_boot,microvm_dev,chrome_microvm}.rs`、`tools/wmos_chrome_microvm_guest.c`、`tools/wmos_build_linux_chrome_disk.sh`、`microvm`）**：
-  - **真实硬件 VT-x/EPT 与 AMD-V SVM/NPT 执行**：`vmx_hw.rs` 安全探测硬件虚拟化与锁位 MSR，构建真实 PMM 支撑的 4 级 EPT/NPT，经 `wmos_vmx_run`/`wmos_svm_run` 汇编跳板执行真实 `VMLAUNCH`/`VMRESUME` 与 `VMRUN`（含 `scripts/verify-qemu.sh` Stage `[6d/6]` 在 KVM 或 TCG AMD-V `-cpu max,+svm` 下实测 `hw_exec=true` + `HELLO_FROM_HW_MICROVM`）。
-  - **Linux `bzImage` 直启与 VirtIO-MMIO 设备**：`linux_boot.rs` 解析 `bzImage`、构建 E820 `boot_params` / 64 位 GDT / 4 GiB 2 MiB 大页恒等映射；`microvm_dev.rs` 提供 COM1 UART `16550`、VirtIO-MMIO v2 Blk/Net 与 `WMFB`/`WMIN` 共享显存与 64 项 SPSC 输入环/URL 邮箱桥接。
-  - **桌面 Browser `Linux` 模式与离线构建链**：Chrome 工具栏 `Aa` 右侧新增 **`Linux`** 切换按钮（`open_linux_chrome_mode`）与 `microvm [status|test|chrome [url]|boot]` 命令（及 `chrome linux [url]`），地址栏/点击/滚轮/键盘直通 `WMIN`；配套纯整数 C99 Guest 守护进程 `tools/wmos_chrome_microvm_guest.c` 与离线镜像脚本 `tools/wmos_build_linux_chrome_disk.sh`（输出到 `/disk/linux/` 或 `/usb/linux/`），详见 [docs/LINUX_CHROME_MICROVM.md](docs/LINUX_CHROME_MICROVM.md)。
+- **真实上游 Linux `bzImage` Live Boot 与零拷贝 PMM `WMFB`/`WMIN`（`v60.0.0` 新增/升级，`kernel/src/arch/{microvm_io,vmx_hw,linux_boot,microvm_dev,chrome_microvm}.rs`、`kernel/src/gfx/browser.rs`、`tools/wmos_chrome_microvm_guest.c`、`tools/wmos_build_linux_chrome_disk.sh`、`microvm`）**：
+  - **完整芯片组与零拷贝超管引擎**：新增 `microvm_io.rs`（`GuestMsrBank`、`sanitize_cpuid()`、`VirtualChipset`、`VirtualLapic` 与纯整数 `MOV`/`MOVZX` 解码器 `decode_mmio_insn()`）；`vmx_hw.rs` 支持 `HwGuestMemory::map_external_frames()` 零拷贝映射 PMM 支撑的 `WMFB`（`0xE000_0000`）/`WMIN`（`0xE100_0000`）、单步 `step_once()`、`walk_guest_pt()` 跨页读写、`IoString`/`MSR`/`MMIO` 退出与硬件中断注入（`shm_zc=true`）。
+  - **真实 `bzImage` 直启与 Stage `[6d/6]` 验收**：`chrome_microvm.rs` 按 `pref_address`（`0x0100_0000`）零重定位装载真实 Linux `bzImage`、以 `compute_initrd_gpa()` 避让 initramfs、自动切换 `rdinit=/init`，并通过分页 `VirtioMmioDevice::{process_blk_queue_mem, process_net_tx_mem}` 运行完整 VM-Exit 循环；`scripts/verify-qemu.sh` Stage `[6d/6]` 自动下载上游 Alpine `v3.21` `vmlinuz-virt` + 迷你 `initramfs.cpio.gz` 实测 `microvm boot` 与真实 **`Linux version `** 串口输出。
+  - **桌面 Browser `Linux` 模式实时控制台**：`BrowserApp` `Linux` 模式新增 **`ZC-SHM`** 零拷贝徽章，在 Guest 尚未向 `WMFB` 提交 `frame_seq > 0` 前直接渲染 `[microvm]` 实时深色 Linux 启动控制台日志；Shell `microvm status/test/chrome [url]/boot`（及 `chrome linux [url]`）同步报告 `io=` 与 `shm_zc=`；详见 [docs/LINUX_CHROME_MICROVM.md](docs/LINUX_CHROME_MICROVM.md)。
 
 - **VMware / 实体机开箱自动联网（`v58.0.0`，`kernel/src/drivers/{pci,e1000,pcnet,nic}.rs`、`kernel/src/net/mod.rs`、`netauto`）**：
   - **AMD PCnet-PCI II (`vlance`, `0x1022:0x2000`/`0x2001`) 真驱动**：32 位 DWIO（`SWSTYLE = 2`, `BCR20 = 0x0102`）与 `< 4 GiB` DMA 收发环，开箱适配 VMware Workstation `vlance`、VirtualBox PCnet 与 QEMU `-device pcnet`（经 `scripts/verify-qemu.sh` `[6c/6]` 实测自动 DHCP 与 ICMP `ping`）。

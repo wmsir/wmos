@@ -1,6 +1,7 @@
 # WMOS Linux Chrome MicroVM 技术架构与离线使用指南 / Architecture & Offline User Guide
 
-> **适用组件 / Components**: `kernel/src/arch/vmx_hw.rs`, `kernel/src/arch/linux_boot.rs`, `kernel/src/arch/microvm_dev.rs`, `kernel/src/arch/chrome_microvm.rs`, `tools/wmos_chrome_microvm_guest.c`, `tools/wmos_build_linux_chrome_disk.sh`  
+> **适用组件 / Components**: `kernel/src/arch/vmx_hw.rs`, `kernel/src/arch/microvm_io.rs`, `kernel/src/arch/linux_boot.rs`, `kernel/src/arch/microvm_dev.rs`, `kernel/src/arch/chrome_microvm.rs`, `tools/wmos_chrome_microvm_guest.c`, `tools/wmos_build_linux_chrome_disk.sh`  
+> **版本 / Release**: `v60.0.0`（支持真实上游 Linux `bzImage` 直接启动、PMM 零拷贝 `WMFB`/`WMIN` 与 Browser 实时启动控制台）  
 > **运行模式 / Mode**: 100% 离线双内核硬件虚拟化（Intel VT-x / AMD-V MicroVM） / 100% Offline Dual-Kernel Hardware Virtualization
 
 ---
@@ -50,12 +51,14 @@ To run **unmodified Linux Google Chrome / Chromium** (full Blink, V8, WebAssembl
 
 | Guest 物理地址 (GPA) | 大小 / Size | 用途 / Component | 说明 / Details |
 | :--- | :--- | :--- | :--- |
+| `0x0000_6100` (`0x6100`) | `104 B` | 64 位 Guest TSS | GDT 选择子 `0x18` 对应的最小任务状态段（`GUEST_TSS_GPA`） |
 | `0x0000_7000` (`0x7000`) | `4 KiB` | Linux `boot_params` | x86_64 Linux 零页启动参数（e820 内存图、命令行指针、initrd 基址/长度） |
-| `0x0010_0000` (`0x100000`) | 可变 / Variable | Linux `bzImage` (`vmlinuz`) | 64 位保护模式/长模式内核镜像加载入口 |
+| `0x0100_0000` (`16 MiB`) | 可变 / Variable | Linux `bzImage` (`vmlinuz`) | 优先按 `pref_address` 零重定位加载（不足时回落 `0x0020_0000` / `0x0010_0000`） |
 | `0xD000_0000` | `4 KiB` | **VirtIO-Blk MMIO** | 挂载离线磁盘镜像 `chrome-rootfs.ext4` 为 Guest `/dev/vda` |
 | `0xD000_1000` | `4 KiB` | **VirtIO-Net MMIO** | Guest 网络设备（支持离线回环及可选 WMOS 主机 NAT 桥接） |
-| `0xE000_0000` | `64 B + W*H*4` | **Shared Framebuffer (`WMFB`)** | `SharedFbHeader` (64 字节) + `width * height` 个 `uint32_t` BGRA (`0x00RRGGBB`) 像素 |
-| `0xE100_0000` | `4 KiB` | **Shared Input Ring (`WMIN`)** | `SharedInputRing`（32 字节头 + 64 项 × 16 字节 SPSC 环 + 256 字节 URL 邮箱） |
+| `0xE000_0000` | `64 B + W*H*4` | **Shared Framebuffer (`WMFB`)** | PMM 零拷贝外部帧映射：`SharedFbHeader` (64 字节) + BGRA (`0x00RRGGBB`) 像素 |
+| `0xE100_0000` | `4 KiB` | **Shared Input Ring (`WMIN`)** | PMM 零拷贝外部帧映射：`SharedInputRing`（SPSC 环 + URL 邮箱） |
+| `0xFEE0_0000` | `4 KiB` | **Virtual LAPIC MMIO** | `microvm_io::VirtualLapic` 寄存器仿真窗口 |
 
 **标准内核启动命令行 / Standard Kernel Command Line**:
 

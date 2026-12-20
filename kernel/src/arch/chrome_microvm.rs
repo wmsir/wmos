@@ -1,9 +1,10 @@
-//! End-to-end WMOS Hardware VT-x / AMD-V Linux Chrome MicroVM Orchestrator (`v59.0.0`).
+//! End-to-end WMOS Hardware VT-x / AMD-V Linux Chrome MicroVM Orchestrator (`v60.0.0`).
 //!
 //! Wires together:
-//! - [`crate::arch::vmx_hw`]: Real Intel VT-x/EPT and AMD-V SVM/NPT hypervisor execution.
+//! - [`crate::arch::vmx_hw`]: Real Intel VT-x/EPT and AMD-V SVM/NPT hypervisor execution with zero-copy external frames.
 //! - [`crate::arch::linux_boot`]: Linux `x86_64` `bzImage` parser, `boot_params`, GDT, and 4 GiB identity paging.
-//! - [`crate::arch::microvm_dev`]: Virtual COM1 UART 16550, VirtIO-MMIO v2 Blk/Net, and `WMFB`/`WMIN` Chrome bridge.
+//! - [`crate::arch::microvm_io`]: Guest MSR bank, CPUID sanitizer, legacy PC chipset, virtual LAPIC, and MMIO decoder.
+//! - [`crate::arch::microvm_dev`]: Virtual COM1 UART 16550, VirtIO-MMIO v2 Blk/Net, and PMM-backed `WMFB`/`WMIN` bridge.
 //! - [`crate::fs`] & [`crate::drivers::nic`]: Offline `/disk/linux/` or `/usb/linux/` discovery and NIC MAC binding.
 
 #![allow(dead_code)]
@@ -15,22 +16,29 @@ use alloc::vec::Vec;
 use crate::arch::linux_boot::{
     self, build_boot_params, build_cmdline_bytes, build_default_chrome_cmdline,
     build_guest_gdt_bytes, build_guest_identity_pt_4gib, parse_bzimage_header, BOOT_PARAMS_GPA,
-    CMDLINE_GPA, DEFAULT_INITRD_GPA, GDT_GPA, KERNEL_LOAD_GPA,
+    CMDLINE_GPA, GDT_GPA, GUEST_TSS_GPA, KERNEL_LOAD_GPA,
 };
 use crate::arch::microvm_dev::{
-    ChromeMicroVmSurface, ChromeState, InputEventKind, SharedInputEvent, VirtualUart16550,
-    VirtioMmioDevice, SHARED_FB_MAGIC, VIRTIO_BLK_GPA, VIRTIO_BLK_IRQ, VIRTIO_NET_GPA,
-    VIRTIO_NET_IRQ,
+    ChromeMicroVmSurface, ChromeState, GuestMemoryAccess, InputEventKind, SharedInputEvent,
+    VirtualUart16550, VirtioMmioDevice, SHARED_FB_GPA, SHARED_FB_MAGIC, SHARED_INPUT_GPA,
+    VIRTIO_BLK_GPA, VIRTIO_BLK_IRQ, VIRTIO_MMIO_SIZE, VIRTIO_NET_GPA, VIRTIO_NET_IRQ,
 };
+use crate::arch::microvm_io::{
+    self, GuestMsrBank, VirtualChipset, VirtualLapic, LAPIC_GPA, LAPIC_SIZE,
+};
+use crate::arch::pit;
 use crate::arch::sync::{TicketSpinLock, LOCK_LEVEL_SUBSYSTEM};
-use crate::arch::vmx_hw::{self, HwMicroVm, HwMicroVmReport, HwVirtBackend, HwVirtCaps};
+use crate::arch::vmx_hw::{
+    self, HwGuestConfig, HwGuestMemory, HwGuestRegs, HwMicroVm, HwMicroVmReport, HwVirtBackend,
+    HwVirtCaps, HwVmExit,
+};
 use crate::drivers::nic;
 use crate::fs;
 use crate::gfx::fb::Framebuffer;
 use crate::mem::pmm;
 use crate::serial_println;
 
-/// Shared framebuffer dimensions allocated inside the kernel heap for the MicroVM Chrome surface.
+/// Shared framebuffer dimensions allocated for the MicroVM Chrome surface.
 pub const CHROME_SURFACE_W: u32 = 320;
 pub const CHROME_SURFACE_H: u32 = 200;
 
@@ -40,10 +48,101 @@ const LINUX_ENTRY_RSP: u64 = 0x0009_0000;
 const LINUX_DEFAULT_RAM_MIB: u64 = 128;
 /// Minimum host PMM frame reserve kept untouched when allocating guest RAM.
 const HOST_PMM_RESERVE_FRAMES: usize = 2048;
-/// Minimum guest RAM allowed to attempt a direct Linux `bzImage` boot (16 MiB).
-const LINUX_MIN_RAM_FRAMES: usize = 4096;
+/// Minimum guest RAM allowed to attempt a direct real compressed Linux `bzImage` boot (24 MiB).
+const LINUX_MIN_RAM_FRAMES: usize = 6144;
+/// Maximum VM-exit budget and wall-clock PIT tick cap (~25 s at 100 Hz) for direct Linux boot.
+const MAX_LINUX_EXITS: u64 = 250_000;
+const MAX_LINUX_TICKS: u64 = 25 * pit::HZ;
+const MAX_STRING_IO_STEPS: u64 = 4096;
+const IRQ_PIT_TIMER: u8 = 0x20;
+const IRQ_VIRTIO_BLK: u8 = 0x25;
+const IRQ_VIRTIO_NET: u8 = 0x26;
+const MAX_CONSOLE_LINES: usize = 24;
 /// Default MAC address assigned to the MicroVM VirtIO-Net device when no host NIC is present.
-const DEFAULT_GUEST_MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x59, 0x00, 0x01];
+const DEFAULT_GUEST_MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x60, 0x00, 0x01];
+
+impl GuestMemoryAccess for HwGuestMemory {
+    fn read_bytes(&self, gpa: u64, buf: &mut [u8]) -> Result<(), &'static str> {
+        self.read_guest(gpa, buf)
+    }
+
+    fn write_bytes(&mut self, gpa: u64, data: &[u8]) -> Result<(), &'static str> {
+        self.write_guest(gpa, data)
+    }
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn regs_to_gpr_array(regs: &HwGuestRegs) -> [u64; 16] {
+    [
+        regs.rax, regs.rcx, regs.rdx, regs.rbx, regs.rsp, regs.rbp, regs.rsi, regs.rdi, regs.r8,
+        regs.r9, regs.r10, regs.r11, regs.r12, regs.r13, regs.r14, regs.r15,
+    ]
+}
+
+fn gpr_array_to_regs(arr: &[u64; 16], regs: &mut HwGuestRegs) {
+    regs.rax = arr[0];
+    regs.rcx = arr[1];
+    regs.rdx = arr[2];
+    regs.rbx = arr[3];
+    regs.rsp = arr[4];
+    regs.rbp = arr[5];
+    regs.rsi = arr[6];
+    regs.rdi = arr[7];
+    regs.r8 = arr[8];
+    regs.r9 = arr[9];
+    regs.r10 = arr[10];
+    regs.r11 = arr[11];
+    regs.r12 = arr[12];
+    regs.r13 = arr[13];
+    regs.r14 = arr[14];
+    regs.r15 = arr[15];
+}
+
+fn read_insn_bytes(mem: &HwGuestMemory, guest_cr3: u64, rip: u64, buf: &mut [u8; 15]) -> usize {
+    if mem.read_guest_va(guest_cr3, rip, buf).is_ok() {
+        return buf.len();
+    }
+    let page_rem = (4096u64 - (rip & 0xFFF)) as usize;
+    let first_len = page_rem.min(buf.len());
+    if first_len > 0 && mem.read_guest_va(guest_cr3, rip, &mut buf[..first_len]).is_ok() {
+        return first_len;
+    }
+    0
+}
+
+fn size_mask(size: u8) -> u32 {
+    match size {
+        1 => 0xFF,
+        2 => 0xFFFF,
+        _ => 0xFFFF_FFFF,
+    }
+}
+
+fn virtio_mmio_read_sized(dev: &VirtioMmioDevice, offset: u64, size: u8) -> u32 {
+    let raw = if offset >= 0x100 {
+        dev.mmio_read(offset)
+    } else {
+        let aligned = offset & !3;
+        let shift = ((offset & 3) * 8) as u32;
+        dev.mmio_read(aligned) >> shift
+    };
+    raw & size_mask(size)
+}
+
+fn virtio_mmio_write_sized(dev: &mut VirtioMmioDevice, offset: u64, size: u8, val: u32) {
+    let masked = val & size_mask(size);
+    if offset >= 0x100 {
+        dev.mmio_write(offset, masked);
+    } else {
+        dev.mmio_write(offset & !3, masked);
+    }
+}
 
 /// High-level lifecycle state of the integrated Linux Chrome MicroVM runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +197,7 @@ pub struct ChromeDemoStatus {
     pub backend: HwVirtBackend,
     pub hw_executed: bool,
     pub ept_or_npt_built: bool,
+    pub shm_zc_ok: bool,
     pub exits: u64,
     pub guest_out: String,
     pub url: String,
@@ -121,8 +221,10 @@ pub struct MicroVmStatusSnapshot {
     pub last_backend: HwVirtBackend,
     pub last_hw_executed: bool,
     pub last_ept_or_npt_built: bool,
+    pub shm_zc_ok: bool,
     pub last_exits: u64,
     pub last_guest_out: String,
+    pub recent_console: Vec<String>,
     pub input_events_pushed: u64,
 }
 
@@ -135,13 +237,15 @@ pub struct ChromeMicroVmRuntime {
     active_url: String,
     boot_state: ChromeBootState,
     last_report: Option<HwMicroVmReport>,
+    last_console_lines: Vec<String>,
     input_events_pushed: u64,
 }
 
 impl ChromeMicroVmRuntime {
-    /// Initializes a new MicroVM runtime with default COM1, VirtIO-Blk/Net, and shared Chrome surface.
+    /// Initializes a new MicroVM runtime with PMM-backed zero-copy `WMFB`/`WMIN` when available.
     pub fn new() -> Result<Self, &'static str> {
-        let surface = ChromeMicroVmSurface::new(CHROME_SURFACE_W, CHROME_SURFACE_H)?;
+        let surface = ChromeMicroVmSurface::new_pmm_backed(CHROME_SURFACE_W, CHROME_SURFACE_H)
+            .or_else(|_| ChromeMicroVmSurface::new(CHROME_SURFACE_W, CHROME_SURFACE_H))?;
         let mut uart = VirtualUart16550::new();
         uart.set_forward_serial(true);
         let mac = nic::info()
@@ -155,8 +259,14 @@ impl ChromeMicroVmRuntime {
             active_url: String::from("https://qq.com/"),
             boot_state: ChromeBootState::Idle,
             last_report: None,
+            last_console_lines: Vec::new(),
             input_events_pushed: 0,
         })
+    }
+
+    /// Returns the most recent Linux MicroVM serial console lines captured during boot.
+    pub fn console_lines(&self) -> Vec<String> {
+        self.last_console_lines.clone()
     }
 
     /// Reads offline Linux `bzImage` (plus optional initramfs & rootfs) from VFS and executes direct 64-bit boot.
@@ -190,22 +300,37 @@ impl ChromeMicroVmRuntime {
         let ram_bytes = ram_frames * 4096;
         let ram_mib = (ram_bytes as u64) / (1024 * 1024);
 
-        let initrd_gpa = if initrd.is_empty() {
-            0
+        let need_span = (info.init_size as u64).max(info.payload_len as u64);
+        let load_gpa = if info.pref_address >= 0x0100_0000
+            && info.pref_address.saturating_add(need_span) <= ram_bytes as u64
+        {
+            info.pref_address
+        } else if 0x0020_0000u64.saturating_add(info.payload_len as u64) <= ram_bytes as u64 {
+            0x0020_0000
         } else {
-            DEFAULT_INITRD_GPA
+            KERNEL_LOAD_GPA
         };
-        let initrd_end = initrd_gpa.saturating_add(initrd.len() as u64);
-        if !initrd.is_empty() && initrd_end > ram_bytes as u64 {
-            return Err("Initramfs exceeds allocated MicroVM guest RAM");
-        }
-
-        let payload_end = KERNEL_LOAD_GPA.saturating_add(info.payload_len as u64);
-        if payload_end > ram_bytes as u64 {
+        if load_gpa.saturating_add(info.payload_len as u64) > ram_bytes as u64 {
             return Err("Linux bzImage payload exceeds allocated MicroVM guest RAM");
         }
 
-        let cmdline = build_default_chrome_cmdline(ram_mib);
+        let initrd_gpa = linux_boot::compute_initrd_gpa(ram_bytes as u64, initrd.len() as u64)
+            .unwrap_or(0);
+        if !initrd.is_empty() && initrd_gpa == 0 {
+            return Err("Initramfs exceeds allocated MicroVM guest RAM");
+        }
+        if !initrd.is_empty()
+            && initrd_gpa < load_gpa.saturating_add(info.payload_len as u64)
+        {
+            return Err("Initramfs overlaps Linux bzImage payload");
+        }
+
+        let base_cmdline = build_default_chrome_cmdline(ram_mib);
+        let cmdline = if rootfs.is_empty() && !initrd.is_empty() {
+            base_cmdline.replace("root=/dev/vda rw init=/sbin/wmos-chrome-init", "rdinit=/init")
+        } else {
+            base_cmdline
+        };
         let boot_params = build_boot_params(
             ram_bytes as u64,
             &cmdline,
@@ -216,9 +341,21 @@ impl ChromeMicroVmRuntime {
         let cmdline_bytes = build_cmdline_bytes(&cmdline);
         let gdt_bytes = build_guest_gdt_bytes();
         let pt4g = build_guest_identity_pt_4gib();
-        let entry_rip = KERNEL_LOAD_GPA.saturating_add(info.entry_64_offset);
+        let entry_rip = load_gpa.saturating_add(info.entry_64_offset);
+        let shm_zc = self.surface.is_pmm_backed();
 
-        let mut vm = HwMicroVm::new(ram_bytes, linux_boot::PML4_GPA, entry_rip, LINUX_ENTRY_RSP)?;
+        let mut vm = HwMicroVm::new_with_config(HwGuestConfig {
+            ram_bytes,
+            guest_cr3: linux_boot::PML4_GPA,
+            entry_rip,
+            entry_rsp: LINUX_ENTRY_RSP,
+            entry_rsi: BOOT_PARAMS_GPA,
+            gdtr_base: GDT_GPA,
+            gdtr_limit: 0x27,
+            tr_base: GUEST_TSS_GPA,
+            tr_limit: 0x67,
+            intercept_msrs: true,
+        })?;
         {
             let mem = vm.memory_mut();
             mem.write_guest(BOOT_PARAMS_GPA, &boot_params)?;
@@ -229,14 +366,19 @@ impl ChromeMicroVmRuntime {
                 }
             }
             mem.write_guest(CMDLINE_GPA, &cmdline_bytes)?;
-            mem.write_guest(KERNEL_LOAD_GPA, &bzimage[info.payload_offset..])?;
+            mem.write_guest(load_gpa, &bzimage[info.payload_offset..])?;
             if !initrd.is_empty() {
-                mem.write_guest(DEFAULT_INITRD_GPA, &initrd)?;
+                mem.write_guest(initrd_gpa, &initrd)?;
+            }
+            if shm_zc {
+                mem.map_external_frames(SHARED_FB_GPA, self.surface.fb_phys_frames())?;
+                mem.map_external_frames(SHARED_INPUT_GPA, self.surface.input_phys_frames())?;
             }
         }
 
         self.uart = VirtualUart16550::new();
         self.uart.set_forward_serial(true);
+        self.last_console_lines.clear();
         let mac = nic::info()
             .map(|i| i.mac)
             .unwrap_or(DEFAULT_GUEST_MAC);
@@ -245,15 +387,26 @@ impl ChromeMicroVmRuntime {
         self.boot_state = ChromeBootState::LinuxBooting;
         self.surface.set_chrome_state(ChromeState::Booting);
 
-        let report = vm.run_until_halt(1024);
+        serial_println!(
+            "[wmos] linux_microvm boot start path={} size={} ram={}MiB load=0x{:x} entry=0x{:x} initrd={}B shm_zc={}",
+            kernel_path,
+            bzimage.len(),
+            ram_mib,
+            load_gpa,
+            entry_rip,
+            initrd.len(),
+            shm_zc
+        );
+
+        let (report, reason) = self.run_linux_vm_loop(&mut vm, shm_zc);
         let summary = format!(
-            "Linux bzImage booted backend={} hw_exec={} exits={} ram={}MiB initrd={}B guest_out={}",
+            "Linux bzImage booted backend={} hw_exec={} exits={} uart={}B shm_zc={} reason={}",
             report.backend.as_str(),
             report.hw_executed,
             report.exits,
-            ram_mib,
-            initrd.len(),
-            report.guest_out.trim_end_matches('\n')
+            self.uart.tx_bytes().len(),
+            shm_zc,
+            reason
         );
         self.boot_state = if report.error.is_none() {
             ChromeBootState::LinuxRunning
@@ -267,6 +420,318 @@ impl ChromeMicroVmRuntime {
         }
         self.last_report = Some(report);
         Ok(summary)
+    }
+
+    fn run_linux_vm_loop(&mut self, vm: &mut HwMicroVm, shm_zc: bool) -> (HwMicroVmReport, &'static str) {
+        let mut msrs = GuestMsrBank::new();
+        let mut chipset = VirtualChipset::new();
+        let mut lapic = VirtualLapic::new();
+        let start_ticks = pit::ticks();
+
+        let mut exits = 0u64;
+        let mut cpuid_exits = 0u64;
+        let mut io_exits = 0u64;
+        let mut hypercalls = 0u64;
+        let mut halted = false;
+        let mut idle_hlts = 0u64;
+        let mut last_uart_bytes = 0usize;
+        let mut uart_idle_exits = 0u64;
+        let mut pending_irq: Option<u8> = None;
+        let mut reason: &'static str = "exit-budget";
+        let mut error: Option<&'static str> = None;
+
+        while exits < MAX_LINUX_EXITS {
+            if pit::ticks().wrapping_sub(start_ticks) >= MAX_LINUX_TICKS {
+                reason = "time-limit";
+                break;
+            }
+
+            let (exit, next_rip) = match vm.step_once() {
+                Ok(pair) => pair,
+                Err(msg) => {
+                    reason = "vmrun-error";
+                    error = Some(msg);
+                    break;
+                }
+            };
+            exits = exits.saturating_add(1);
+
+            match exit {
+                HwVmExit::Cpuid => {
+                    cpuid_exits = cpuid_exits.saturating_add(1);
+                    let leaf = vm.regs().rax as u32;
+                    let subleaf = vm.regs().rcx as u32;
+                    let raw = vmx_hw::cpuid_raw(leaf, subleaf);
+                    let (a, b, c, d) = microvm_io::sanitize_cpuid(leaf, subleaf, raw);
+                    let regs = vm.regs_mut();
+                    regs.rax = a as u64;
+                    regs.rbx = b as u64;
+                    regs.rcx = c as u64;
+                    regs.rdx = d as u64;
+                    regs.rip = next_rip;
+                }
+                HwVmExit::Rdmsr { msr } => {
+                    let v = msrs.read_msr(msr);
+                    let regs = vm.regs_mut();
+                    regs.rax = v & 0xFFFF_FFFF;
+                    regs.rdx = v >> 32;
+                    regs.rip = next_rip;
+                }
+                HwVmExit::Wrmsr { msr, val } => {
+                    msrs.write_msr(msr, val);
+                    vm.sync_guest_msr(msr, val);
+                    vm.regs_mut().rip = next_rip;
+                }
+                HwVmExit::IoOut { port, size, val } => {
+                    io_exits = io_exits.saturating_add(1);
+                    chipset.io_out(port, size, val, &mut self.uart);
+                    vm.regs_mut().rip = next_rip;
+                    if chipset.reboot_requested {
+                        reason = "guest-reboot";
+                        halted = true;
+                        break;
+                    }
+                }
+                HwVmExit::IoIn { port, size } => {
+                    io_exits = io_exits.saturating_add(1);
+                    let v = chipset.io_in(port, size, &mut self.uart) as u64;
+                    let regs = vm.regs_mut();
+                    match size {
+                        1 => regs.rax = (regs.rax & !0xFF) | (v & 0xFF),
+                        2 => regs.rax = (regs.rax & !0xFFFF) | (v & 0xFFFF),
+                        _ => regs.rax = v & 0xFFFF_FFFF,
+                    }
+                    regs.rip = next_rip;
+                }
+                HwVmExit::IoString {
+                    port,
+                    size,
+                    is_in,
+                    rep,
+                    addr_size,
+                } => {
+                    io_exits = io_exits.saturating_add(1);
+                    let addr_mask = match addr_size {
+                        2 => 0xFFFFu64,
+                        4 => 0xFFFF_FFFFu64,
+                        _ => u64::MAX,
+                    };
+                    let count = if rep {
+                        (vm.regs().rcx & addr_mask).min(MAX_STRING_IO_STEPS)
+                    } else {
+                        1
+                    };
+                    let step = size as u64;
+                    let df = (vm.regs().rflags & (1 << 10)) != 0;
+                    let cr3 = vm.guest_cr3();
+                    let mut io_err = None;
+                    for _ in 0..count {
+                        if is_in {
+                            let v = chipset.io_in(port, size, &mut self.uart);
+                            let raw = v.to_le_bytes();
+                            let ptr = vm.regs().rdi & addr_mask;
+                            if let Err(msg) =
+                                vm.memory_mut().write_guest_va(cr3, ptr, &raw[..size as usize])
+                            {
+                                io_err = Some(msg);
+                                break;
+                            }
+                            let next_ptr = if df {
+                                ptr.wrapping_sub(step)
+                            } else {
+                                ptr.wrapping_add(step)
+                            } & addr_mask;
+                            let regs = vm.regs_mut();
+                            regs.rdi = (regs.rdi & !addr_mask) | next_ptr;
+                        } else {
+                            let mut raw = [0u8; 4];
+                            let ptr = vm.regs().rsi & addr_mask;
+                            if let Err(msg) =
+                                vm.memory().read_guest_va(cr3, ptr, &mut raw[..size as usize])
+                            {
+                                io_err = Some(msg);
+                                break;
+                            }
+                            chipset.io_out(port, size, u32::from_le_bytes(raw), &mut self.uart);
+                            let next_ptr = if df {
+                                ptr.wrapping_sub(step)
+                            } else {
+                                ptr.wrapping_add(step)
+                            } & addr_mask;
+                            let regs = vm.regs_mut();
+                            regs.rsi = (regs.rsi & !addr_mask) | next_ptr;
+                            if chipset.reboot_requested {
+                                break;
+                            }
+                        }
+                        if rep {
+                            let regs = vm.regs_mut();
+                            let next_rcx = (regs.rcx & addr_mask).wrapping_sub(1) & addr_mask;
+                            regs.rcx = (regs.rcx & !addr_mask) | next_rcx;
+                        }
+                    }
+                    if let Some(msg) = io_err {
+                        reason = "string-io-fault";
+                        error = Some(msg);
+                        break;
+                    }
+                    vm.regs_mut().rip = next_rip;
+                    if chipset.reboot_requested {
+                        reason = "guest-reboot";
+                        halted = true;
+                        break;
+                    }
+                }
+                HwVmExit::NpfOrEpt { gpa, .. } => {
+                    let mut insn_buf = [0u8; 15];
+                    let cr3 = vm.guest_cr3();
+                    let rip = vm.regs().rip;
+                    let insn_len = read_insn_bytes(vm.memory(), cr3, rip, &mut insn_buf);
+                    let Some(insn) = microvm_io::decode_mmio_insn(&insn_buf[..insn_len]) else {
+                        serial_println!(
+                            "[wmos] linux_microvm mmio-decode-fail rip=0x{:x} gpa=0x{:x} len={}",
+                            rip,
+                            gpa,
+                            insn_len
+                        );
+                        reason = "mmio-decode-fail";
+                        error = Some("Failed to decode guest MMIO instruction");
+                        break;
+                    };
+
+                    let mut gprs = regs_to_gpr_array(vm.regs());
+                    if insn.is_write {
+                        let wval = match insn.imm {
+                            Some(imm) => imm,
+                            None => microvm_io::gpr_read(&gprs, insn.reg) as u32,
+                        };
+                        if (VIRTIO_BLK_GPA..VIRTIO_BLK_GPA + VIRTIO_MMIO_SIZE).contains(&gpa) {
+                            virtio_mmio_write_sized(&mut self.vblk, gpa - VIRTIO_BLK_GPA, insn.size, wval);
+                            if self.vblk.take_pending_notify().is_some() {
+                                let n = self.vblk.process_blk_queue_mem(vm.memory_mut());
+                                if n > 0 {
+                                    pending_irq = Some(IRQ_VIRTIO_BLK);
+                                }
+                            }
+                        } else if (VIRTIO_NET_GPA..VIRTIO_NET_GPA + VIRTIO_MMIO_SIZE).contains(&gpa) {
+                            virtio_mmio_write_sized(&mut self.vnet, gpa - VIRTIO_NET_GPA, insn.size, wval);
+                            if self.vnet.take_pending_notify().is_some() {
+                                let n = self.vnet.process_net_tx_mem(vm.memory_mut());
+                                if n > 0 {
+                                    pending_irq = Some(IRQ_VIRTIO_NET);
+                                }
+                            }
+                        } else if (LAPIC_GPA..LAPIC_GPA + LAPIC_SIZE).contains(&gpa) {
+                            lapic.write(gpa - LAPIC_GPA, wval);
+                        }
+                    } else {
+                        let rval = if (VIRTIO_BLK_GPA..VIRTIO_BLK_GPA + VIRTIO_MMIO_SIZE).contains(&gpa) {
+                            virtio_mmio_read_sized(&self.vblk, gpa - VIRTIO_BLK_GPA, insn.size)
+                        } else if (VIRTIO_NET_GPA..VIRTIO_NET_GPA + VIRTIO_MMIO_SIZE).contains(&gpa) {
+                            virtio_mmio_read_sized(&self.vnet, gpa - VIRTIO_NET_GPA, insn.size)
+                        } else if (LAPIC_GPA..LAPIC_GPA + LAPIC_SIZE).contains(&gpa) {
+                            lapic.read(gpa - LAPIC_GPA) & size_mask(insn.size)
+                        } else {
+                            0
+                        };
+                        let dst_size = if insn.zero_extend { 4 } else { insn.size };
+                        microvm_io::gpr_write(&mut gprs, insn.reg, dst_size, rval as u64);
+                        gpr_array_to_regs(&gprs, vm.regs_mut());
+                    }
+                    vm.regs_mut().rip = rip.wrapping_add(insn.len as u64);
+                }
+                HwVmExit::Hypercall => {
+                    hypercalls = hypercalls.saturating_add(1);
+                    let regs = vm.regs_mut();
+                    if regs.rax == 0 {
+                        regs.rax = 0x0006_0000;
+                    }
+                    regs.rip = next_rip;
+                }
+                HwVmExit::Hlt => {
+                    if (vm.regs().rflags & (1 << 9)) != 0 {
+                        vm.regs_mut().rip = next_rip;
+                        idle_hlts = idle_hlts.saturating_add(1);
+                        let vec = pending_irq.take().unwrap_or(IRQ_PIT_TIMER);
+                        let _ = vm.inject_external_irq(vec);
+                        let linux_banner = contains_bytes(self.uart.tx_bytes(), b"Linux version ");
+                        if idle_hlts >= 64 || (linux_banner && idle_hlts >= 8 && uart_idle_exits >= 16) {
+                            halted = true;
+                            reason = "guest-idle";
+                            break;
+                        }
+                    } else {
+                        halted = true;
+                        reason = "guest-hlt";
+                        break;
+                    }
+                }
+                HwVmExit::Shutdown => {
+                    reason = "guest-shutdown";
+                    error = Some("Linux guest triple-faulted (shutdown VM-exit)");
+                    break;
+                }
+                HwVmExit::Other { code } => {
+                    serial_println!("[wmos] linux_microvm unhandled-exit code=0x{:x} rip=0x{:x}", code, vm.regs().rip);
+                    reason = "unhandled-exit";
+                    error = Some("Unhandled hardware VM-exit during Linux boot");
+                    break;
+                }
+            }
+
+            let cur_uart_bytes = self.uart.tx_bytes().len();
+            if cur_uart_bytes != last_uart_bytes {
+                last_uart_bytes = cur_uart_bytes;
+                uart_idle_exits = 0;
+            } else {
+                uart_idle_exits = uart_idle_exits.saturating_add(1);
+            }
+
+            if (exits & 0xFF) == 0 && (vm.regs().rflags & (1 << 9)) != 0 {
+                let vec = pending_irq.take().unwrap_or(IRQ_PIT_TIMER);
+                let _ = vm.inject_external_irq(vec);
+            }
+        }
+
+        self.uart.flush_pending();
+        let tx = self.uart.tx_bytes();
+        let uart_bytes = tx.len();
+        let linux_banner = contains_bytes(tx, b"Linux version ");
+        self.last_console_lines = self.uart.recent_lines(MAX_CONSOLE_LINES);
+        let last_rip = vm.regs().rip;
+
+        serial_println!(
+            "[wmos] linux_microvm boot done backend={} exits={} uart_bytes={} linux_banner={} shm_zc={} rip=0x{:x} reason={}",
+            vm.backend().as_str(),
+            exits,
+            uart_bytes,
+            linux_banner,
+            shm_zc,
+            last_rip,
+            reason
+        );
+
+        let guest_out = self
+            .last_console_lines
+            .last()
+            .cloned()
+            .unwrap_or_default();
+
+        let report = HwMicroVmReport {
+            backend: vm.backend(),
+            hw_executed: exits > 0 && error.is_none(),
+            ept_or_npt_built: true,
+            ept_or_npt_root: vm.ept_or_npt_root(),
+            exits,
+            cpuid_exits,
+            io_exits,
+            hypercalls,
+            halted,
+            shm_zc_ok: shm_zc,
+            guest_out,
+            error,
+        };
+        (report, reason)
     }
 
     /// Writes `url` into the `WMIN` URL mailbox, triggers navigation, and repaints demo surface when active.
@@ -353,7 +818,7 @@ pub fn status_snapshot() -> MicroVmStatusSnapshot {
     let caps = vmx_hw::probe_hw_virt();
     let assets = probe_offline_assets();
     let rt = with_runtime(|r| {
-        let (last_backend, last_hw_executed, last_ept_or_npt_built, last_exits, last_guest_out) =
+        let (last_backend, last_hw_executed, last_ept_or_npt_built, last_exits, last_guest_out, rep_zc) =
             match &r.last_report {
                 Some(rep) => (
                     rep.backend,
@@ -361,9 +826,11 @@ pub fn status_snapshot() -> MicroVmStatusSnapshot {
                     rep.ept_or_npt_built,
                     rep.exits,
                     rep.guest_out.clone(),
+                    rep.shm_zc_ok,
                 ),
-                None => (caps.backend, false, false, 0, String::new()),
+                None => (caps.backend, false, false, 0, String::new(), false),
             };
+        let shm_zc_ok = r.surface.is_pmm_backed() && rep_zc;
         (
             r.boot_state,
             r.surface.header().frame_seq,
@@ -373,8 +840,10 @@ pub fn status_snapshot() -> MicroVmStatusSnapshot {
             last_backend,
             last_hw_executed,
             last_ept_or_npt_built,
+            shm_zc_ok,
             last_exits,
             last_guest_out,
+            r.last_console_lines.clone(),
             r.input_events_pushed,
         )
     });
@@ -389,8 +858,10 @@ pub fn status_snapshot() -> MicroVmStatusSnapshot {
             last_backend,
             last_hw_executed,
             last_ept_or_npt_built,
+            shm_zc_ok,
             last_exits,
             last_guest_out,
+            recent_console,
             input_events_pushed,
         )) => MicroVmStatusSnapshot {
             caps,
@@ -403,8 +874,10 @@ pub fn status_snapshot() -> MicroVmStatusSnapshot {
             last_backend,
             last_hw_executed,
             last_ept_or_npt_built,
+            shm_zc_ok,
             last_exits,
             last_guest_out,
+            recent_console,
             input_events_pushed,
         },
         None => MicroVmStatusSnapshot {
@@ -418,11 +891,18 @@ pub fn status_snapshot() -> MicroVmStatusSnapshot {
             last_backend: caps.backend,
             last_hw_executed: false,
             last_ept_or_npt_built: false,
+            shm_zc_ok: false,
             last_exits: 0,
             last_guest_out: String::new(),
+            recent_console: Vec::new(),
             input_events_pushed: 0,
         },
     }
+}
+
+/// Returns recent Linux MicroVM serial console lines captured during boot.
+pub fn console_lines() -> Vec<String> {
+    with_runtime(|r| r.console_lines()).unwrap_or_default()
 }
 
 /// Forwards a URL navigation into the `WMIN` URL mailbox and refreshes the active demo frame if running.
@@ -506,6 +986,7 @@ pub fn run_hw_microvm_chrome_demo(url: &str) -> ChromeDemoStatus {
         backend: hw_report.backend,
         hw_executed: hw_report.hw_executed,
         ept_or_npt_built: hw_report.ept_or_npt_built,
+        shm_zc_ok: hw_report.shm_zc_ok,
         exits: hw_report.exits,
         guest_out: hw_report.guest_out,
         url: String::from(target_url),
@@ -517,25 +998,30 @@ pub fn run_hw_microvm_chrome_demo(url: &str) -> ChromeDemoStatus {
     }
 }
 
-/// Runs end-to-end MicroVM self-tests across `linux_boot`, `microvm_dev`, `vmx_hw`, and `WMFB`/`WMIN` bridge.
+/// Runs end-to-end MicroVM self-tests across `linux_boot`, `microvm_dev`, `microvm_io`, `vmx_hw`, and `WMFB`/`WMIN` bridge.
 pub fn chrome_microvm_selftest() -> bool {
     let linux_ok = linux_boot::linux_boot_selftest();
     let dev_ok = crate::arch::microvm_dev::microvm_dev_selftest();
+    let io_ok = microvm_io::microvm_io_selftest();
     let demo = run_hw_microvm_chrome_demo("https://qq.com/");
-    let ok = linux_ok && dev_ok && demo.ok;
+    let zc_ok = demo.backend == HwVirtBackend::None || demo.shm_zc_ok;
+    let ok = linux_ok && dev_ok && io_ok && demo.ok && zc_ok;
     if ok {
         serial_println!(
-            "[wmos] chrome_microvm selftest ok backend={} hw_exec={} linux_boot=ok dev=ok shm_chrome=ok",
+            "[wmos] chrome_microvm selftest ok backend={} hw_exec={} linux_boot=ok dev=ok io=ok shm_zc={} shm_chrome=ok",
             demo.backend.as_str(),
-            demo.hw_executed
+            demo.hw_executed,
+            demo.shm_zc_ok
         );
     } else {
         serial_println!(
-            "[wmos] chrome_microvm selftest fail backend={} hw_exec={} linux_boot={} dev={} shm_chrome={}",
+            "[wmos] chrome_microvm selftest fail backend={} hw_exec={} linux_boot={} dev={} io={} shm_zc={} shm_chrome={}",
             demo.backend.as_str(),
             demo.hw_executed,
             if linux_ok { "ok" } else { "fail" },
             if dev_ok { "ok" } else { "fail" },
+            if io_ok { "ok" } else { "fail" },
+            demo.shm_zc_ok,
             if demo.ok { "ok" } else { "fail" }
         );
     }

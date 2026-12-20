@@ -343,6 +343,11 @@ impl VirtualUart16550 {
         self.line_buf.clear();
     }
 
+    /// Flushes any partial line currently buffered without waiting for a trailing newline.
+    pub fn flush_pending(&mut self) {
+        self.flush_line();
+    }
+
     /// Returns the number of unread bytes waiting in the RX FIFO.
     pub fn rx_len(&self) -> usize {
         self.rx_fifo.len()
@@ -415,6 +420,12 @@ pub struct VirtioMmioDevice {
     pending_notify: Option<u16>,
     blk_disk: Vec<u8>,
     net_tx_outbox: VecDeque<Vec<u8>>,
+}
+
+/// Abstract paged guest physical memory access used by VirtIO split-virtqueue processors.
+pub trait GuestMemoryAccess {
+    fn read_bytes(&self, gpa: u64, buf: &mut [u8]) -> Result<(), &'static str>;
+    fn write_bytes(&mut self, gpa: u64, data: &[u8]) -> Result<(), &'static str>;
 }
 
 impl VirtioMmioDevice {
@@ -832,6 +843,191 @@ impl VirtioMmioDevice {
         true
     }
 
+    /// Processes pending VirtIO-Blk queue 0 requests through a paged guest physical memory backend.
+    pub fn process_blk_queue_mem<M: GuestMemoryAccess>(&mut self, mem: &mut M) -> usize {
+        if self.device_id != VIRTIO_DEV_BLK {
+            return 0;
+        }
+        let q = self.queues[0];
+        if !q.ready || q.num == 0 || q.num > VIRTIO_MMIO_QUEUE_NUM_MAX {
+            return 0;
+        }
+        let Some(avail_idx) = guest_read_u16_mem(mem, q.driver_addr + 2) else {
+            return 0;
+        };
+
+        let mut processed = 0usize;
+        let mut last_avail = q.last_avail_idx;
+        let mut used_idx = q.used_idx;
+
+        while last_avail != avail_idx {
+            let slot = (last_avail as u32 % q.num) as u64;
+            let Some(head) = guest_read_u16_mem(mem, q.driver_addr + 4 + slot * 2) else {
+                break;
+            };
+            let chain = read_desc_chain_mem(mem, q.desc_addr, q.num, head);
+            let used_len = self.handle_blk_chain_mem(mem, &chain);
+            if !push_used_elem_mem(mem, q.device_addr, q.num, &mut used_idx, head as u32, used_len) {
+                break;
+            }
+            last_avail = last_avail.wrapping_add(1);
+            processed += 1;
+        }
+
+        self.queues[0].last_avail_idx = last_avail;
+        self.queues[0].used_idx = used_idx;
+        if processed > 0 {
+            self.interrupt_status |= 0x01;
+        }
+        processed
+    }
+
+    /// Processes pending VirtIO-Net TX queue 1 frames through a paged guest physical memory backend.
+    pub fn process_net_tx_mem<M: GuestMemoryAccess>(&mut self, mem: &mut M) -> usize {
+        if self.device_id != VIRTIO_DEV_NET {
+            return 0;
+        }
+        let q = self.queues[1];
+        if !q.ready || q.num == 0 || q.num > VIRTIO_MMIO_QUEUE_NUM_MAX {
+            return 0;
+        }
+        let Some(avail_idx) = guest_read_u16_mem(mem, q.driver_addr + 2) else {
+            return 0;
+        };
+
+        let mut processed = 0usize;
+        let mut last_avail = q.last_avail_idx;
+        let mut used_idx = q.used_idx;
+
+        while last_avail != avail_idx {
+            let slot = (last_avail as u32 % q.num) as u64;
+            let Some(head) = guest_read_u16_mem(mem, q.driver_addr + 4 + slot * 2) else {
+                break;
+            };
+            let chain = read_desc_chain_mem(mem, q.desc_addr, q.num, head);
+            let mut pkt = Vec::new();
+            let mut valid = !chain.is_empty();
+            for desc in &chain {
+                if (desc.flags & VIRTQ_DESC_F_WRITE) != 0 {
+                    continue;
+                }
+                let len = desc.len as usize;
+                if pkt.len().saturating_add(len) > VIRTIO_NET_HDR_LEN + MAX_ETH_FRAME_LEN {
+                    valid = false;
+                    break;
+                }
+                let start = pkt.len();
+                pkt.resize(start + len, 0);
+                if mem.read_bytes(desc.addr, &mut pkt[start..start + len]).is_err() {
+                    valid = false;
+                    break;
+                }
+            }
+            if valid && pkt.len() > VIRTIO_NET_HDR_LEN {
+                let frame = pkt[VIRTIO_NET_HDR_LEN..].to_vec();
+                if self.net_tx_outbox.len() >= MAX_NET_TX_QUEUE {
+                    self.net_tx_outbox.pop_front();
+                }
+                self.net_tx_outbox.push_back(frame);
+            }
+            if !push_used_elem_mem(mem, q.device_addr, q.num, &mut used_idx, head as u32, 0) {
+                break;
+            }
+            last_avail = last_avail.wrapping_add(1);
+            processed += 1;
+        }
+
+        self.queues[1].last_avail_idx = last_avail;
+        self.queues[1].used_idx = used_idx;
+        if processed > 0 {
+            self.interrupt_status |= 0x01;
+        }
+        processed
+    }
+
+    fn handle_blk_chain_mem<M: GuestMemoryAccess>(
+        &mut self,
+        mem: &mut M,
+        chain: &[SplitDesc],
+    ) -> u32 {
+        if chain.len() < 2 || chain[0].len < 16 {
+            return 0;
+        }
+        let mut hdr = [0u8; 16];
+        if mem.read_bytes(chain[0].addr, &mut hdr).is_err() {
+            return 0;
+        }
+        let req_type = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
+        let sector = u64::from_le_bytes([
+            hdr[8], hdr[9], hdr[10], hdr[11], hdr[12], hdr[13], hdr[14], hdr[15],
+        ]);
+        let status_desc = chain[chain.len() - 1];
+        if (status_desc.flags & VIRTQ_DESC_F_WRITE) == 0 || status_desc.len < 1 {
+            return 0;
+        }
+        let data_descs = &chain[1..chain.len() - 1];
+
+        let (status, bytes_written) = match req_type {
+            VIRTIO_BLK_T_IN => {
+                let mut disk_off = match (sector as usize).checked_mul(512) {
+                    Some(v) => v,
+                    None => {
+                        let _ = mem.write_bytes(status_desc.addr, &[VIRTIO_BLK_S_IOERR]);
+                        return 1;
+                    }
+                };
+                let mut written = 0u32;
+                let mut st = VIRTIO_BLK_S_OK;
+                for desc in data_descs {
+                    if (desc.flags & VIRTQ_DESC_F_WRITE) == 0 {
+                        st = VIRTIO_BLK_S_IOERR;
+                        break;
+                    }
+                    let len = desc.len as usize;
+                    let Some(end) = disk_off.checked_add(len) else {
+                        st = VIRTIO_BLK_S_IOERR;
+                        break;
+                    };
+                    if end > self.blk_disk.len() || mem.write_bytes(desc.addr, &self.blk_disk[disk_off..end]).is_err() {
+                        st = VIRTIO_BLK_S_IOERR;
+                        break;
+                    }
+                    disk_off = end;
+                    written = written.saturating_add(len as u32);
+                }
+                (st, written)
+            }
+            VIRTIO_BLK_T_OUT => {
+                let mut disk_off = match (sector as usize).checked_mul(512) {
+                    Some(v) => v,
+                    None => {
+                        let _ = mem.write_bytes(status_desc.addr, &[VIRTIO_BLK_S_IOERR]);
+                        return 1;
+                    }
+                };
+                let mut st = VIRTIO_BLK_S_OK;
+                for desc in data_descs {
+                    let len = desc.len as usize;
+                    let Some(end) = disk_off.checked_add(len) else {
+                        st = VIRTIO_BLK_S_IOERR;
+                        break;
+                    };
+                    if end > self.blk_disk.len() || mem.read_bytes(desc.addr, &mut self.blk_disk[disk_off..end]).is_err() {
+                        st = VIRTIO_BLK_S_IOERR;
+                        break;
+                    }
+                    disk_off = end;
+                }
+                (st, 0)
+            }
+            VIRTIO_BLK_T_FLUSH => (VIRTIO_BLK_S_OK, 0),
+            _ => (VIRTIO_BLK_S_UNSUPP, 0),
+        };
+
+        let _ = mem.write_bytes(status_desc.addr, &[status]);
+        bytes_written.saturating_add(1)
+    }
+
     fn handle_blk_chain(&mut self, guest_ram: &mut [u8], chain: &[SplitDesc]) -> u32 {
         if chain.len() < 2 || chain[0].len < 16 {
             return 0;
@@ -1016,6 +1212,71 @@ fn push_used_elem(
         return false;
     };
     idx_bytes.copy_from_slice(&next_idx.to_le_bytes());
+    *used_idx = next_idx;
+    true
+}
+
+fn guest_read_u16_mem<M: GuestMemoryAccess>(mem: &M, gpa: u64) -> Option<u16> {
+    let mut b = [0u8; 2];
+    mem.read_bytes(gpa, &mut b).ok()?;
+    Some(u16::from_le_bytes(b))
+}
+
+fn read_desc_chain_mem<M: GuestMemoryAccess>(
+    mem: &M,
+    desc_table_gpa: u64,
+    qnum: u32,
+    head: u16,
+) -> Vec<SplitDesc> {
+    let mut chain = Vec::new();
+    let mut idx = head;
+    for _ in 0..qnum {
+        if (idx as u32) >= qnum {
+            break;
+        }
+        let base = desc_table_gpa + (idx as u64) * 16;
+        let mut raw = [0u8; 16];
+        if mem.read_bytes(base, &mut raw).is_err() {
+            break;
+        }
+        let addr = u64::from_le_bytes([raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7]]);
+        let len = u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]);
+        let flags = u16::from_le_bytes([raw[12], raw[13]]);
+        let next = u16::from_le_bytes([raw[14], raw[15]]);
+        chain.push(SplitDesc {
+            addr,
+            len,
+            flags,
+            next,
+        });
+        if (flags & VIRTQ_DESC_F_NEXT) == 0 {
+            break;
+        }
+        idx = next;
+    }
+    chain
+}
+
+fn push_used_elem_mem<M: GuestMemoryAccess>(
+    mem: &mut M,
+    used_ring_gpa: u64,
+    qnum: u32,
+    used_idx: &mut u16,
+    id: u32,
+    len: u32,
+) -> bool {
+    let slot = (*used_idx as u32 % qnum) as u64;
+    let elem_gpa = used_ring_gpa + 4 + slot * 8;
+    let mut elem = [0u8; 8];
+    elem[0..4].copy_from_slice(&id.to_le_bytes());
+    elem[4..8].copy_from_slice(&len.to_le_bytes());
+    if mem.write_bytes(elem_gpa, &elem).is_err() {
+        return false;
+    }
+    let next_idx = used_idx.wrapping_add(1);
+    if mem.write_bytes(used_ring_gpa + 2, &next_idx.to_le_bytes()).is_err() {
+        return false;
+    }
     *used_idx = next_idx;
     true
 }

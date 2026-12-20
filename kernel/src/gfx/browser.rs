@@ -2198,7 +2198,8 @@ impl BrowserApp {
         } else {
             i18n::tr("Disk: Missing (/disk/linux/)", "磁盘: 未安装 (/disk/linux/)")
         };
-        let status_txt = format!("{} | {} | seq={}", backend_lbl, disk_lbl, snap.frame_seq);
+        let zc_tag = if snap.shm_zc_ok { " | ZC-SHM" } else { "" };
+        let status_txt = format!("{} | {}{} | seq={}", backend_lbl, disk_lbl, zc_tag, snap.frame_seq);
         let btn_w = 104usize;
         let btn_x = vp_x + vp_w.saturating_sub(btn_w + 8);
         let btn_y = vp_y + 4;
@@ -2229,6 +2230,36 @@ impl BrowserApp {
         let frame_h = body_h.saturating_sub(footer_h);
         if snap.frame_seq > 0 {
             let _ = crate::arch::chrome_microvm::blit_surface(fb, vp_x, body_y, vp_w, frame_h);
+        } else if !snap.recent_console.is_empty() {
+            fb.fill_rect(vp_x, body_y, vp_w, frame_h, Color::rgb(12, 16, 23));
+            let pad = 10usize;
+            let header_line = format!(
+                "[microvm] Live Linux Console ({}{})",
+                snap.last_backend.as_str(),
+                if snap.shm_zc_ok { " ZC-SHM" } else { "" }
+            );
+            fb.draw_str_clipped(
+                vp_x + pad,
+                body_y + 8,
+                vp_w.saturating_sub(pad * 2),
+                &header_line,
+                Color::rgb(110, 231, 183),
+                None,
+            );
+            let line_h = 12usize;
+            let top_y = body_y + 26;
+            let max_rows = frame_h.saturating_sub(34) / line_h;
+            let start = snap.recent_console.len().saturating_sub(max_rows);
+            for (row, line) in snap.recent_console[start..].iter().enumerate() {
+                fb.draw_str_clipped(
+                    vp_x + pad,
+                    top_y + row * line_h,
+                    vp_w.saturating_sub(pad * 2),
+                    line,
+                    Color::rgb(226, 232, 240),
+                    None,
+                );
+            }
         } else {
             let card_w = vp_w.saturating_sub(40).min(560);
             let card_x = vp_x + (vp_w.saturating_sub(card_w)) / 2;
@@ -5836,7 +5867,7 @@ fn resolve_href(href: &str, base: Option<&str>) -> String {
 }
 
 // ============================================================================
-// WMOS v59.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
+// WMOS v60.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
 // ============================================================================
 
 /// Main-axis orientation for CSS3 Flexbox layout (`layout_flex`).

@@ -1190,6 +1190,26 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - **WindowServer 焦点释放加固（[kernel/src/gfx/winsrv.rs](../kernel/src/gfx/winsrv.rs)、[kernel/src/user/elf.rs](../kernel/src/user/elf.rs)、[kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs)）**：新增 `winsrv::unfocus_by_pid(pid)`（Ring-3 GUI 进程正常退出后保留窗口画面但立即释放键盘焦点，根治退出后的静态窗口劫持终端键盘输入的问题）与 `winsrv::unfocus_all()`（`Desktop::focus_window()` 切换原生桌面窗口焦点时同步释放 Ring-3 窗口焦点）。
   - `scripts/verify-qemu.sh` 在 UEFI Boot #1 执行 `microvm status`、`microvm test`、`microvm chrome https://qq.com/` 与 `focus_terminal()`；新增阶段 **`[6d/6]` Real Hardware VT-x / AMD-V MicroVM Live Execution Boot**（若 `/dev/kvm` 可读写则使用 `-enable-kvm -cpu host`，否则使用 TCG AMD-V SVM `-cpu max,+svm`），采集 `dist/qemu-microvm.log` 并强制断言 `[wmos] boot ok (v59.0.0)`、`[wmos] hw_microvm ok backend=`、`hw_exec=true`、`HELLO_FROM_HW_MICROVM` 与 `h11_v59 selftest ok`。
 
+### 5.62 真实上游 Linux `bzImage` 直启与零拷贝 PMM `WMFB`/`WMIN`（`v60.0.0`）
+
+- **芯片组、MSR、CPUID、LAPIC 与 MMIO 指令解码（[kernel/src/arch/microvm_io.rs](../kernel/src/arch/microvm_io.rs)）**：
+  - `GuestMsrBank`：仿真 `EFER`（屏蔽 `SVME` 位 `1 << 12`）、`APIC_BASE`、`PAT`、`MISC_ENABLE`、`MTRR_DEF_TYPE`、`SYSENTER_*`、`STAR`/`LSTAR`/`CSTAR`/`SFMASK`、`FS_BASE`/`GS_BASE`/`KERNEL_GS_BASE`/`TSC_AUX`、`TSC` 与 KVM 时钟 stub MSR。
+  - `sanitize_cpuid()`：暴露单 vCPU `x86-64-v1` + `WMOSMicroVM\0` 签名（`0x4000_0000`/`0x4000_0001`），屏蔽 `VMX`/`SVM`/`XSAVE`/`AVX`/`X2APIC` 等透传冲突特性。
+  - `VirtualChipset`（8259 PIC IMR、TSC 驱动 8254 PIT、Port `0x61` 快速翻位、静态 BCD CMOS RTC、PCI `0xCF8..0xCFF` stub、`0x64`/`0xCF9` 复位检测）、`VirtualLapic`（`LAPIC_GPA = 0xFEE0_0000`、`LAPIC_SIZE = 0x1000`）与纯整数 x86-64 `MOV`/`MOVZX` `decode_mmio_insn()` + `gpr_read()`/`gpr_write()`；`microvm_io_selftest()` 输出 `[wmos] microvm_io selftest ok msr=ok cpuid=ok chipset=ok lapic=ok mmio_dec=ok`。
+- **零拷贝 EPT/NPT、客户机页表走查与单步 VM-Exit 引擎（[kernel/src/arch/vmx_hw.rs](../kernel/src/arch/vmx_hw.rs)）**：
+  - 新增 `HwGuestConfig`、`HwMicroVm::new_with_config()`、`step_once()`、`guest_cr3()`、`sync_guest_msr()`、`inject_external_irq()` 与扩展 `HwVmExit::{IoString, Rdmsr, Wrmsr, NpfOrEpt}`；`HwGuestMemory::map_external_frames(base_gpa, frames)` 将宿主物理页框零拷贝映射至 4 级 EPT/NPT（不接管释放），并支持 `walk_guest_pt()` / `read_guest_va()` / `write_guest_va()`（1 GiB / 2 MiB / 4 KiB 页）跨页读写。
+  - `hw_microvm_selftest()` 通过零拷贝外部页框在客户机内直写 `0xE000_0000` `"WMFB"` 标记并回读校验 `HwMicroVmReport::shm_zc_ok`，输出 `[wmos] hw_microvm ok backend=<...> hw_exec=<...> exits=<...> shm_zc=<...> guest_out=<...>`；同时将 `cpuid_raw()` 设为 `pub` 供编排器复用。
+- **PMM 共享表面与分页 VirtIO 队列（[kernel/src/arch/microvm_dev.rs](../kernel/src/arch/microvm_dev.rs)、[kernel/src/arch/linux_boot.rs](../kernel/src/arch/linux_boot.rs)）**：
+  - `ChromeMicroVmSurface::new_pmm_backed(w, h)` 按 4 KiB PMM 页分配 `WMFB`/`WMIN`（经 `fb_phys_frames()` / `input_phys_frames()` / `is_pmm_backed()` 暴露物理页框数组）；新增 `VirtualUart16550::flush_pending()` 与 `GuestMemoryAccess` + `VirtioMmioDevice::{process_blk_queue_mem, process_net_tx_mem}` 支撑分页 `HwGuestMemory` 队列处理。
+  - `linux_boot.rs` 扩展 `BzImageInfo::{pref_address, init_size, xloadflags}`、`GUEST_TSS_GPA = 0x0000_6100` 与零冲突 `compute_initrd_gpa(ram_bytes, initrd_len)`。
+- **真实上游 Linux `bzImage` VM-Exit 编排与桌面实时控制台（[kernel/src/arch/chrome_microvm.rs](../kernel/src/arch/chrome_microvm.rs)、[kernel/src/gfx/browser.rs](../kernel/src/gfx/browser.rs)、[kernel/src/shell.rs](../kernel/src/shell.rs)）**：
+  - `ChromeMicroVmRuntime::new()` 优先分配 PMM 零拷贝 `WMFB`/`WMIN`；`boot_linux_bzimage_from_vfs()` 支持 `128 MiB` 默认客户机 RAM（最小 `LINUX_MIN_RAM_FRAMES = 6144` / `24 MiB`），按 `pref_address`（`0x0100_0000`）零重定位加载 `bzImage`、以 `compute_initrd_gpa()` 放置 initramfs、在仅提供 initramfs 时自动切换 `rdinit=/init`，并在开启 PMM 支撑时零拷贝映射 `SHARED_FB_GPA`（`0xE000_0000`）与 `SHARED_INPUT_GPA`（`0xE100_0000`）。
+  - `run_linux_vm_loop()` 以 `MAX_LINUX_EXITS = 250_000` 与 `MAX_LINUX_TICKS = 25 * pit::HZ`（2500 ticks ≈ 25 s）为双边界执行完整 `CPUID`/`RDMSR`/`WRMSR`/`IO`/`IO String`/`MMIO`（VirtIO-Blk、VirtIO-Net、LAPIC）/中断注入循环，输出 `[wmos] linux_microvm boot start ...` 与 `[wmos] linux_microvm boot done ...`；保留并缓存最新 `24` 行控制台日志（`console_lines()` / `MicroVmStatusSnapshot::recent_console`）。
+  - `BrowserApp` `Linux` 模式在 `snap.shm_zc_ok` 时展示 **`ZC-SHM`** 徽章，在 `frame_seq == 0 && !snap.recent_console.is_empty()` 时渲染实时深色 Linux 启动控制台视图；`microvm status` / `microvm test` 同步输出 `io=` 与 `shm_zc=` 状态。
+- **启动自检与 Stage `[6d/6]` 上游 Alpine Linux `bzImage` 实机启动验收**：
+  - `kernel/src/main.rs` 保持 `[wmos] h11_v59 selftest ok ...` 零回归并新增 `[wmos] h12_v60 selftest ok microvm_io=ok shm_zc=ok linux_boot=ok`；全栈版本升至 **`60.0.0` / `26M6000`**。
+  - `scripts/verify-qemu.sh` 阶段 **`[6d/6]`** 自动拉取上游 Alpine Linux `v3.21` `x86_64` `vmlinuz-virt`（回退 `v3.20` / `/boot/vmlinuz-*`），构建迷你 `initramfs.cpio.gz` 并封装 48 MiB FAT32 `/tmp/wmos-linux-microvm.img`，以 `-m 512M` 与监控套接字启动 QEMU、自动键入 `microvm boot`，最多等待 90 s 并强制断言 `[wmos] boot ok (v60.0.0)`、`[wmos] microvm_io selftest ok ...`、`shm_zc=true`、`h12_v60 selftest ok`、`[wmos] linux_microvm boot start`、`[wmos] linux_microvm boot done` 与真实 Linux 内核输出 **`Linux version `**。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系

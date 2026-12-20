@@ -174,7 +174,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v59.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v60.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1563,13 +1563,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 59.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 60.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("59.0.0"), color::TERM_GREEN));
+                    out.push((String::from("60.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1580,8 +1580,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 59.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M5900"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 60.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M6000"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1840,7 +1840,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v59.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v60.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -2331,7 +2331,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v59.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v60.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2473,7 +2473,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v59.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v60.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2537,7 +2537,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v59.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v60.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -5055,11 +5055,12 @@ impl TerminalState {
                         let snap = crate::arch::chrome_microvm::status_snapshot();
                         let ept_npt = snap.caps.intel_ept_usable || snap.caps.amd_npt_usable;
                         let line = format!(
-                            "[wmos] microvm status backend={} vmx={} svm={} ept_npt={} disk_ready={}",
+                            "[wmos] microvm status backend={} vmx={} svm={} ept_npt={} shm_zc={} disk_ready={}",
                             snap.caps.backend.as_str(),
                             snap.caps.intel_vmx_usable,
                             snap.caps.amd_svm_usable,
                             ept_npt,
+                            snap.shm_zc_ok,
                             snap.assets.is_ready()
                         );
                         crate::serial_println!("{}", line);
@@ -5079,15 +5080,19 @@ impl TerminalState {
                     "test" => {
                         let linux_ok = crate::arch::linux_boot::linux_boot_selftest();
                         let dev_ok = crate::arch::microvm_dev::microvm_dev_selftest();
+                        let io_ok = crate::arch::microvm_io::microvm_io_selftest();
                         let demo = crate::arch::chrome_microvm::run_hw_microvm_chrome_demo("https://qq.com/");
-                        let ok = linux_ok && dev_ok && demo.ok;
+                        let zc_ok = demo.backend == crate::arch::vmx_hw::HwVirtBackend::None || demo.shm_zc_ok;
+                        let ok = linux_ok && dev_ok && io_ok && demo.ok && zc_ok;
                         let line = format!(
-                            "[wmos] microvm test {} backend={} hw_exec={} linux_boot={} dev={} shm_chrome={} selftest={}",
+                            "[wmos] microvm test {} backend={} hw_exec={} linux_boot={} dev={} io={} shm_zc={} shm_chrome={} selftest={}",
                             if ok { "ok" } else { "fail" },
                             demo.backend.as_str(),
                             demo.hw_executed,
                             if linux_ok { "ok" } else { "fail" },
                             if dev_ok { "ok" } else { "fail" },
+                            if io_ok { "ok" } else { "fail" },
+                            demo.shm_zc_ok,
                             if demo.ok { "ok" } else { "fail" },
                             ok
                         );
@@ -5831,7 +5836,7 @@ impl TerminalState {
                             .unwrap_or_else(|| String::from(default_dst));
                         let host = self.env.get("HOST").map(|s| s.as_str()).unwrap_or("wmos-mac");
                         let mut body = format!(
-                            "# WMOS v59.0.0 System Backup\nVERSION=59.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
+                            "# WMOS v60.0.0 System Backup\nVERSION=60.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
                             host,
                             i18n::current().code(),
                             self.active_theme.name()
@@ -9730,7 +9735,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v59.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
+                out.push((String::from("wmos v60.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
                 out.push((String::from("Continuous Video Streaming | Multi-File C99 Make | RSA/P-256 TLS 1.3 | Mission Control | Android Super Device APK"), color::TEXT_MUTED));
             }
             "reboot" => {
