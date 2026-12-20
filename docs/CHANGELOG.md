@@ -37,7 +37,8 @@
   - Guest 守护进程编译与自检（`gcc -std=c99 -O2 -Wall -Wextra -Werror tools/wmos_chrome_microvm_guest.c`）：**`WMOS_CHROME_MICROVM_GUEST_PASS fb_magic=WMFB seq=2 events=7 url=https://qq.com/`**（`GUEST_RC=0`）。
   - 脚本与静态检查：`SH_CR_TOTAL=0`（`scripts/build-images.sh`、`scripts/verify-qemu.sh`、`tools/wmos_build_linux_chrome_disk.sh` 均纯 LF）、`EMBEDDED_PY_OK=5`、`STALE_COUNT=0`（活跃代码与脚本无残留 `58.0.0`/`26M5800`）。
   - `python tools/wmos_redteam_audit.py audit --repo .`：**`OVERALL VERDICT: PASS`**（`214` 个 Rust 文件 / `208864` 行，`f32/f64=0`，`Forbidden markers=0`，`Production leaks=0`，`15/15` 协议解析器 PASS）。
-  - 说明：按协作流程本分支仅完成本地提交，未执行 `git push` 与远程 QEMU CI。
+  - GitHub Actions 8 阶段双架构 CI（含 Stage `[6d/6]` 实机 AMD-V SVM `VMRUN` + 4 级 NPT 执行，Run [#50604177823](https://github.com/wmsir/wmos/actions/runs/50604177823)）：**`success`**（`[wmos] hw_microvm ok backend=amd-svm hw_exec=true exits=25 guest_out=HELLO_FROM_HW_MICROVM`、`h11_v59 selftest ok`）。
+  - 5 屏 CI 截图视觉审查（`boot-preview-v59.png` / `ipados-preview-v59.png` / `ios-preview-v59.png` / `kiosk-preview-v59.png` / `arm64-preview-v59.png`）：**`VERDICT: SHIP`**。
 
 ---
 
