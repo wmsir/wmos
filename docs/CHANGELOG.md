@@ -32,10 +32,8 @@
   - **完整 RFC 5246/5288/7905/8422 TLS 1.2 握手回退与 P-256 ECDHE**：`p256.rs` 新增纯整数 `ecdh_public_key`/`ecdh_shared_secret`；`tls.rs` 扩展 TLS 1.3 + TLS 1.2 双协议协商（`0xC02F`/`0xC02B`/`0xCCA8`/`0xCCA9`、X25519+P-256、Extended Master Secret、`P_SHA256` PRF、AES-128-GCM 显式 nonce 与 ChaCha20-Poly1305 XOR nonce、Alert 70 自动纯 TLS 1.2 重连），全面支持 `https://qq.com/`、`https://www.baidu.com/` 等仅支持 TLS 1.2 的公网站点；在 `verify-qemu.sh` 新增真实 OpenSSL 纯 TLS 1.2 服务端（`:18446`）实机握手与 HTTPS GET 验收。
   - **自检、命令与 QEMU 真机 PCnet32 + TLS 1.2 验证**：`main.rs` 新增 `[wmos] h10_v58 selftest ok auto_dhcp=ok e1000_hw=ok pcnet=ok tls12=ok`；`shell.rs` 新增 `netauto` 命令与 `man netauto`（总命令数 `283 -> 284`）；`scripts/verify-qemu.sh` 在 UEFI Boot #1 断言 `h10_v58`/`auto_dhcp`/`tls12 handshake ok`/`curl https://wmos.test:18446/tls12`/`netauto`，并新增阶段 **`[6c/6]` VMware PCnet32 + Boot Auto-DHCP + live `ping -c 1 10.0.2.2`** 实机测试；全栈版本升至 `58.0.0` / `26M5800`。
 - **验证结果**：
-  - 本地 `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`（`CARGO_TARGET_DIR=C:\Temp\wmos_v58_int`）：**`X64_RC=0 X64_WARN=0`**。
-  - 脚本与静态检查：`SH_CR_TOTAL=0`（`build-images.sh`/`verify-qemu.sh` 均纯 LF）、`EMBEDDED_PY_OK=5`、`STALE_COUNT=0`（活跃代码/脚本无残留 `57.0.0`/`26M5700`）。
-  - `python tools/wmos_redteam_audit.py audit --repo .`：**`OVERALL VERDICT: PASS`**（210 个 Rust 文件 / 202,016 行，`f32/f64=0`，`Forbidden markers=0`，`Production leaks=0`，15/15 协议解析器 PASS）。
-  - 说明：按协作流程本分支仅完成本地提交，未执行 `git push` 与远程 QEMU CI。
+  - 本地 `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**`X64_RC=0 X64_WARN=0`**；`SH_CR_TOTAL=0`；`python tools/wmos_redteam_audit.py audit --repo .`：**`OVERALL VERDICT: PASS`**（210 个 Rust 文件 / 203,492 行）。
+  - GitHub Actions 8 阶段双架构 CI Run [#50596900533](https://github.com/wmsir/wmos/actions/runs/50596900533)：**首推一次全绿通过（`success`）**（`[wmos] auto_dhcp ok ip=10.0.2.15`、阶段 `[6c/6]` 真实 `-device pcnet` 自动 DHCP + `ping 10.0.2.2 ok`、真实 OpenSSL 纯 TLS 1.2 服务器 `:18446` 实机握手 `TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 ems=true proto=TLS 1.2` -> `status=200`、`netauto ok ... tls12=ok selftest=true`）；独立 5 屏真机视觉 QA：**`VERDICT: SHIP`**。
 
 ---
 
