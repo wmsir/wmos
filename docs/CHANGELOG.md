@@ -32,7 +32,9 @@
   - **真实上游 Linux `bzImage` 直启与宿主中断抢占（`chrome_microvm.rs`、`vmx_hw.rs`、`microvm_io.rs`、`linux_boot.rs`、`browser.rs`、`shell.rs`）**：`ChromeMicroVmRuntime` 优先分配 PMM 零拷贝表面，`boot_linux_bzimage()` 在移出 IRQ 禁断自旋锁（保持宿主 `IF=1`）后运行 `run_linux_vm_loop()`；开启 AMD `SVM_INT3_INTR` / Intel `PIN_EXT_INTR_EXITING` 硬件外部中断抢占（`HwVmExit::ExternalInterrupt`），结合 8259A PIC ICW1–ICW4 状态机（`is_irq_unmasked(0)`）实现零 spurious IRQ 的实时 100 Hz 时钟中断注入，并加入 `lpj=1000000 reboot=k` 命令行参数（上限 `250_000` exits / `2000` PIT ticks ≈ 20 s / `2500` ext IRQs），输出 `[wmos] linux_microvm boot start/done`；Browser `Linux` 模式新增 **`ZC-SHM`** 徽章与 `frame_seq == 0` 时的实时深色 Linux 启动控制台视图；`microvm status/test` 同步显示 `io` 与 `shm_zc`。
   - **自检、版本与 Stage `[6d/6]` 上游 Alpine `vmlinuz-virt` 实机验收**：保留 `h11_v59` 并新增 `[wmos] h12_v60 selftest ok microvm_io=ok shm_zc=ok linux_boot=ok`；全栈版本升至 `60.0.0` / `26M6000`；`scripts/verify-qemu.sh` Stage `[6d/6]` 下载真实 Alpine Linux `v3.21` `vmlinuz-virt` + 构建迷你 `initramfs.cpio.gz` 装入 48 MiB FAT32 磁盘，以 `-m 512M` 引导并自动发送 `microvm boot`，强制断言 `shm_zc=true`、`linux_microvm boot start/done` 与真实 **`Linux version `** 输出。
 - **验证结果**：
-  - 本地验证结果见本次提交汇报（未推送至远端，等待合入后触发 GitHub Actions CI）。
+  - 本地 `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**`X64_RC=0 X64_WARN=0`**；`SH_CR_TOTAL=0`、`EMBEDDED_PY_OK=6`、`STALE_COUNT=0`、`wmos_redteam_audit.py` **`OVERALL VERDICT: PASS`**（`215` 个 Rust 文件 / `211823` 行，`f32/f64=0`）。
+  - GitHub Actions 8 阶段双架构 CI（Run [#50612670399](https://github.com/wmsir/wmos/actions/runs/50612670399)）：**`success`**！Stage `[6d/6]` 在 WMOS 自身硬件 AMD-V SVM 超管内实机完整冷启动 `11.7 MB` 真实上游 **Alpine Linux `6.12.115-0-virt`** 内核（`exits=94617`、`uart_bytes=14223`、`shm_zc=true`、注册两台 VirtIO-MMIO `0xd0000000`/`0xd0001000`、完成 `rodata_test` 与 `Freeing unused kernel image` 并抵达 `Run /init as init process`，以 `reason=guest-reboot` 干净退出，零 PANIC / 零 EXCEPTION）。
+  - 5 屏 CI 截图视觉审查（`boot-preview-v60.png` / `ipados-preview-v60.png` / `ios-preview-v60.png` / `kiosk-preview-v60.png` / `arm64-preview-v60.png`）：**`VERDICT: SHIP`**。
 
 ---
 
