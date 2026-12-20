@@ -18,6 +18,21 @@
 
 ---
 
+## [v57.0.0] - 2026-12-20 (Image Open & Edit Studio across Paint, Media Player, Finder, and Shell)
+
+- **变更类型**：`feat` / `gfx` / `shell` / `ci` / `docs`
+- **改动文件**：
+  - 新增：`kernel/src/gfx/image_editor.rs`
+  - 集成与版本同步：`kernel/src/gfx/{mod,apps,desktop,player,browser,codec,kiosk,plugin}.rs`、`kernel/src/{main,shell,installer,arch/crash,arch/syscall,drivers/virtio_gpu,fs/procfs,net/httpd,net/superdev,ota/ab,pkg/mod}.rs`、`kernel-aarch64/src/{apps_ui,main,vfs}.rs`、`scripts/{build-images,verify-qemu}.sh`、`docs/{DESIGN,CHANGELOG}.md`、`README.md`
+- **变更摘要**：
+  - **纯整数图片打开与编辑工作室（`kernel/src/gfx/image_editor.rs`）**：支持打开 `.jpg/.jpeg/.png/.gif/.bmp/.tga/.ppm`（经 `wallpaper::decode_image`）及 `.webp`/渐进 JPEG（经 `media::decode_path(path, 1)` 回退），超 `640×480` 纯整数双线性等比降采样；内置 `Open` 图片选择器（`Ctrl+O`）、12 色调色板与实时色块、`1px/3px/6px` 画笔、8 种工具（`Brush`/`Eraser`/`Line`/`Rect`/`Circle`/`Fill`/`Crop`/`Eyedropper`，拖拽实时预览、释放提交、非递归 BFS 填充、最小 `8×8` 裁剪）、几何变换与滤镜（`Rot90`/`FlipH`/`FlipV`/`Br+`/`Br-`/`Con+`/`Gray`/`Sepia`/`Inv`/`Blur`/`Sharp`）、`Fit`/`100%`/`200%` 缩放平移、12 步撤销/重做（`Ctrl+Z`/`Ctrl+Y`）、底部状态栏以及 PNG/BMP 导出与 `SetBG` 壁纸设置。
+  - **四大入口打通**：升级 Dock `Paint`（`wins[5]` 默认 `620×460`，接入键盘/鼠标释放/滚轮与 `PaintAction`）、`Media Player` 图片顶栏 `Edit`/`编辑` 按钮与 `E` 键（`PlayerAction::EditImage`）、`Finder` 图片预览栏 `Edit`/`编辑` 按钮（`FilesAction::EditImage`），以及 Shell `imgedit`（别名 `paint`，支持 `imgedit selftest`、`imgedit <path>` 与无参启动，`ShellAction::EditImage`，总计 `283` 条命令）。
+  - **启动自检、版本号与串口校验**：`kernel/src/main.rs` 断言并打印 `[wmos] h9_v57 selftest ok imgedit=ok`；`scripts/verify-qemu.sh` 在 UEFI Boot #1 增发 `imgedit selftest`、`imgedit /home/wmos/Pictures/sequoia_4k.jpg` 与 `focus_terminal()` 并校验全部 4 个 `imgedit`/`h9_v57` 标记；全栈版本升至 `57.0.0` / `26M5700`。
+- **验证结果**：
+  - 本地 `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`（`CARGO_TARGET_DIR='C:\Temp\wmos_v57_int'`）：**`X64_RC=0 X64_WARN=0`**；`SH_CR_TOTAL=0`；`STALE_COUNT=0`；`PY_BLOCKS_OK=4/4`；`python tools/wmos_redteam_audit.py audit --repo .`：**`OVERALL VERDICT: PASS`**（209 个 Rust 文件 / 201,185 行，待 CI Run 完成后补记链接）。
+
+---
+
 ## [v56.0.0] - 2026-12-20 (Finale: ELF64 Dyn TLS/RELRO, Git VCS CLI, HW v2, launchd, eBPF, Compositor v2/VNC, Multimodal AI & Enterprise Ops)
 
 - **变更类型**：`feat` / `arch` / `drivers` / `task` / `gfx` / `net` / `user` / `tools` / `ci` / `docs`

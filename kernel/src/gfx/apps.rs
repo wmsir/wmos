@@ -10,10 +10,10 @@ use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
 use crate::gfx::{font, i18n, icons};
 use crate::gfx::plugin::UiPluginId;
-use crate::gfx::png;
 use crate::gfx::shortcuts;
 use crate::gfx::ui::{BORDER_W, Window};
 use crate::gfx::wallpaper::{self, WallpaperImage};
+pub use crate::gfx::image_editor::{PaintAction, PaintApp};
 use crate::iot::{self, DeviceKind};
 use crate::license;
 use crate::net::{self, httpd};
@@ -21,20 +21,7 @@ use crate::pkg::{self, LaunchResult};
 
 const TOOLBAR_H: usize = 28;
 
-pub const PAINT_CANVAS_W: usize = 360;
-pub const PAINT_CANVAS_H: usize = 220;
-const PAINT_BG: Color = Color::rgb(245, 247, 250);
-
-const SWATCH_COLORS: [Color; 6] = [
-    Color::rgb(24, 28, 38),
-    color::DOT_RED,
-    color::DOT_YELLOW,
-    color::DOT_GREEN,
-    color::TERM_CYAN,
-    color::ACCENT,
-];
-
-fn is_disk_readonly_path(name: &str) -> bool {
+pub(crate) fn is_disk_readonly_path(name: &str) -> bool {
     let norm = name.trim().trim_start_matches('/');
     if norm == "disk" {
         return true;
@@ -43,240 +30,6 @@ fn is_disk_readonly_path(name: &str) -> bool {
         rest.is_empty() || rest.contains('/')
     } else {
         false
-    }
-}
-
-pub enum PaintAction {
-    SetWallpaper(String),
-}
-
-pub struct PaintApp {
-    canvas: Vec<Color>,
-    active_swatch: usize,
-    brush_radius: usize,
-    last_pt: Option<(isize, isize)>,
-}
-
-impl PaintApp {
-    pub fn new() -> Self {
-        Self {
-            canvas: alloc::vec![PAINT_BG; PAINT_CANVAS_W * PAINT_CANVAS_H],
-            active_swatch: 5,
-            brush_radius: 1,
-            last_pt: None,
-        }
-    }
-
-    fn clear_canvas(&mut self) {
-        self.canvas.fill(PAINT_BG);
-    }
-
-    fn plot_canvas_brush(&mut self, cx: isize, cy: isize, radius: isize, col: Color) {
-        for oy in (cy - radius)..=(cy + radius) {
-            if oy < 0 || oy >= PAINT_CANVAS_H as isize {
-                continue;
-            }
-            for ox in (cx - radius)..=(cx + radius) {
-                if ox < 0 || ox >= PAINT_CANVAS_W as isize {
-                    continue;
-                }
-                self.canvas[oy as usize * PAINT_CANVAS_W + ox as usize] = col;
-            }
-        }
-    }
-
-    fn stroke_canvas(
-        &mut self,
-        x0: isize,
-        y0: isize,
-        x1: isize,
-        y1: isize,
-        radius: usize,
-        col: Color,
-    ) {
-        let dx = (x1 - x0).abs();
-        let sx = if x0 < x1 { 1 } else { -1 };
-        let dy = -(y1 - y0).abs();
-        let sy = if y0 < y1 { 1 } else { -1 };
-        let mut err = dx + dy;
-        let mut x = x0;
-        let mut y = y0;
-        let r = radius as isize;
-
-        loop {
-            self.plot_canvas_brush(x, y, r, col);
-            if x == x1 && y == y1 {
-                break;
-            }
-            let e2 = 2 * err;
-            if e2 >= dy {
-                err += dy;
-                x += sx;
-            }
-            if e2 <= dx {
-                err += dx;
-                y += sy;
-            }
-        }
-    }
-
-    fn canvas_viewport(win: &Window) -> Option<(usize, usize, usize, usize)> {
-        let (ox, oy) = win.client_origin();
-        let cx = ox + 8;
-        let cy = oy + TOOLBAR_H + 6;
-        let max_w = win.w.saturating_sub(BORDER_W * 2 + 16);
-        let max_h = (win.y + win.h).saturating_sub(cy + 8);
-        let vw = PAINT_CANVAS_W.min(max_w);
-        let vh = PAINT_CANVAS_H.min(max_h);
-        if vw < 16 || vh < 16 {
-            None
-        } else {
-            Some((cx, cy, vw, vh))
-        }
-    }
-
-    pub fn render(&self, fb: &mut Framebuffer, win: &Window) {
-        let (ox, oy) = win.client_origin();
-        let cw = win.w.saturating_sub(BORDER_W * 2);
-        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
-        if cw < 32 || ch < TOOLBAR_H + 16 {
-            return;
-        }
-
-        fb.fill_rect(ox, oy, cw, ch, color::WIN_BG);
-        fb.fill_rect(ox, oy, cw, TOOLBAR_H, color::WIN_TITLE_INACTIVE);
-        fb.draw_hline(ox, oy + TOOLBAR_H, cw, color::WIN_BORDER);
-
-        for (i, &col) in SWATCH_COLORS.iter().enumerate() {
-            let sx = ox + 8 + i * 24;
-            let sy = oy + 5;
-            if sx + 18 >= ox + cw {
-                break;
-            }
-            fb.fill_rect(sx, sy, 18, 18, col);
-            let border = if i == self.active_swatch {
-                color::TEXT_PRIMARY
-            } else {
-                color::WIN_BORDER
-            };
-            fb.draw_rect_outline(sx, sy, 18, 18, 1, border);
-        }
-
-        let size_x = ox + 158;
-        let size_y = oy + 5;
-        if size_x + 36 < ox + cw {
-            let size_label = if self.brush_radius <= 1 { "[S]" } else { "[L]" };
-            draw_button(fb, size_x, size_y, 32, 18, size_label, color::TASKBAR_TAB_ACTIVE);
-        }
-
-        let clr_x = ox + 198;
-        if clr_x + 56 < ox + cw {
-            draw_button(fb, clr_x, size_y, 52, 18, "Clear", color::TASKBAR_TAB_INACTIVE);
-        }
-
-        let save_x = ox + 256;
-        if save_x + 44 < ox + cw {
-            draw_button(fb, save_x, size_y, 42, 18, "Save", color::ACCENT);
-        }
-
-        let bg_x = ox + 302;
-        if bg_x + 54 < ox + cw {
-            draw_button(fb, bg_x, size_y, 52, 18, "SetBG", color::DOT_GREEN);
-        }
-
-        if let Some((cx, cy, vw, vh)) = Self::canvas_viewport(win) {
-            fb.draw_rect_outline(cx - 1, cy - 1, vw + 2, vh + 2, 1, color::WIN_BORDER);
-            for py in 0..vh {
-                let row_off = py * PAINT_CANVAS_W;
-                for px in 0..vw {
-                    fb.put_pixel(cx + px, cy + py, self.canvas[row_off + px]);
-                }
-            }
-        }
-    }
-
-    pub fn handle_mouse(
-        &mut self,
-        win: &Window,
-        mx: usize,
-        my: usize,
-        left: bool,
-        right: bool,
-        just_pressed: bool,
-    ) -> (bool, Option<PaintAction>) {
-        if !left && !right {
-            self.last_pt = None;
-            return (false, None);
-        }
-
-        let (ox, oy) = win.client_origin();
-        if just_pressed && left && my >= oy && my < oy + TOOLBAR_H {
-            for i in 0..SWATCH_COLORS.len() {
-                let sx = ox + 8 + i * 24;
-                let sy = oy + 5;
-                if mx >= sx && mx < sx + 18 && my >= sy && my < sy + 18 {
-                    self.active_swatch = i;
-                    return (true, None);
-                }
-            }
-            let size_x = ox + 158;
-            let size_y = oy + 5;
-            if mx >= size_x && mx < size_x + 32 && my >= size_y && my < size_y + 18 {
-                self.brush_radius = if self.brush_radius <= 1 { 3 } else { 1 };
-                return (true, None);
-            }
-            let clr_x = ox + 198;
-            if mx >= clr_x && mx < clr_x + 52 && my >= size_y && my < size_y + 18 {
-                self.clear_canvas();
-                return (true, None);
-            }
-            let save_x = ox + 256;
-            if mx >= save_x && mx < save_x + 42 && my >= size_y && my < size_y + 18 {
-                let bmp = wallpaper::encode_bmp_24(PAINT_CANVAS_W, PAINT_CANVAS_H, &self.canvas);
-                let _ = fs::write("home/wmos/Pictures/paint.bmp", &bmp);
-                let p_bytes = png::encode_png_rgb(PAINT_CANVAS_W, PAINT_CANVAS_H, &self.canvas);
-                let _ = fs::write("home/wmos/Pictures/paint.png", &p_bytes);
-                if fs::is_disk_mounted() && !fs::is_disk_readonly() {
-                    let _ = fs::write("/disk/paint.bmp", &bmp);
-                    let _ = fs::write("/disk/paint.png", &p_bytes);
-                }
-                return (true, None);
-            }
-            let bg_x = ox + 302;
-            if mx >= bg_x && mx < bg_x + 52 && my >= size_y && my < size_y + 18 {
-                let p_bytes = png::encode_png_rgb(PAINT_CANVAS_W, PAINT_CANVAS_H, &self.canvas);
-                let _ = fs::write("home/wmos/Pictures/paint.png", &p_bytes);
-                if fs::is_disk_mounted() && !fs::is_disk_readonly() {
-                    let _ = fs::write("/disk/paint.png", &p_bytes);
-                }
-                return (
-                    true,
-                    Some(PaintAction::SetWallpaper(String::from(
-                        "home/wmos/Pictures/paint.png",
-                    ))),
-                );
-            }
-        }
-
-        if let Some((cx, cy, vw, vh)) = Self::canvas_viewport(win) {
-            if mx >= cx && mx < cx + vw && my >= cy && my < cy + vh {
-                let lx = (mx - cx) as isize;
-                let ly = (my - cy) as isize;
-                let col = if right {
-                    PAINT_BG
-                } else {
-                    SWATCH_COLORS[self.active_swatch]
-                };
-                let rad = if right { 3 } else { self.brush_radius };
-                let (px0, py0) = self.last_pt.unwrap_or((lx, ly));
-                self.stroke_canvas(px0, py0, lx, ly, rad, col);
-                self.last_pt = Some((lx, ly));
-                return (true, None);
-            }
-        }
-
-        self.last_pt = None;
-        (false, None)
     }
 }
 
@@ -2422,6 +2175,7 @@ pub fn notepad_upgrade_selftest() -> bool {
 pub enum FilesAction {
     OpenFile(String),
     OpenMedia(String),
+    EditImage(String),
     LaunchPkg(String),
     ExecElf(String),
     SetWallpaper(String),
@@ -3006,6 +2760,14 @@ impl FilesApp {
                     self.status = format!("BG -> {}", item.name);
                     return (true, Some(FilesAction::SetWallpaper(item.full_path)));
                 }
+                if item.is_img
+                    && ew >= 170
+                    && mx >= ex + ew.saturating_sub(118)
+                    && mx < ex + ew.saturating_sub(68)
+                {
+                    self.status = format!("Edit -> {}", item.name);
+                    return (true, Some(FilesAction::EditImage(item.full_path)));
+                }
                 if !item.is_img && self.cwd != ".Trash" && mx >= ex + ew.saturating_sub(56) && mx < ex + ew - 6 {
                     let target_spec = if item.is_app {
                         item.name
@@ -3276,7 +3038,7 @@ impl FilesApp {
                     }
                 }
                 let btn_reserve = if item.is_img {
-                    70
+                    if ew >= 170 { 122 } else { 70 }
                 } else if self.cwd != ".Trash" {
                     60
                 } else {
@@ -3319,6 +3081,17 @@ impl FilesApp {
                 }
 
                 if item.is_img && ew >= 120 {
+                    if ew >= 170 {
+                        draw_button(
+                            fb,
+                            ex + ew - 118,
+                            py + 9,
+                            48,
+                            22,
+                            i18n::tr("Edit", "编辑"),
+                            Color::rgb(52, 148, 96),
+                        );
+                    }
                     draw_button(fb, ex + ew - 64, py + 9, 58, 22, i18n::tr("Set BG", "设壁纸"), pal.accent);
                 } else if !item.is_img && self.cwd != ".Trash" && ew >= 120 {
                     draw_button(fb, ex + ew - 54, py + 9, 48, 22, i18n::tr("+DT", "+桌面"), pal.accent);
@@ -4362,7 +4135,7 @@ impl SettingsApp {
                 ox + 14,
                 oy + ch.saturating_sub(22),
                 110,
-                "WMOS v56.0.0",
+                "WMOS v57.0.0",
                 pal.text_muted,
                 None,
             );
@@ -4573,7 +4346,7 @@ impl SettingsApp {
                 fb.fill_rounded_rect(px, about_y, pw, 64, 8, card_bg);
                 fb.draw_rounded_rect_outline(px, about_y, pw, 64, 8, pal.win_border);
                 let l1 = format!(
-                    "WMOS v56.0.0 Unified OS | {}x{} ({})",
+                    "WMOS v57.0.0 Unified OS | {}x{} ({})",
                     fb.width(),
                     fb.height(),
                     fb.resolution_tier()

@@ -92,6 +92,7 @@ enum ClickTarget {
     ToggleCc,
     ToggleSlideshow,
     RotatePhoto,
+    EditInPaint,
     SetWallpaper,
     ToggleMute,
     VolumeStep(i16),
@@ -119,6 +120,7 @@ struct ClickRegion {
 pub enum PlayerAction {
     None,
     SetWallpaper(String),
+    EditImage(String),
     AirDropFile(String),
     Notify(String, String),
 }
@@ -984,6 +986,15 @@ impl MediaPlayerApp {
                 self.rotation_q = (self.rotation_q + 1) % 4;
                 (true, PlayerAction::None)
             }
+            KeyEvent::Char(b'e') | KeyEvent::Char(b'E') => {
+                if matches!(self.active, Some(DecodedMedia::Photo { .. }))
+                    && !self.selected_path.is_empty()
+                {
+                    (true, PlayerAction::EditImage(self.selected_path.clone()))
+                } else {
+                    (false, PlayerAction::None)
+                }
+            }
             KeyEvent::Char(b's') | KeyEvent::Char(b'S') => {
                 self.slideshow = !self.slideshow;
                 self.last_frame_tick = pit::ticks();
@@ -1105,6 +1116,12 @@ impl MediaPlayerApp {
             ClickTarget::RotatePhoto => {
                 self.rotation_q = (self.rotation_q + 1) % 4;
                 (true, PlayerAction::None)
+            }
+            ClickTarget::EditInPaint => {
+                if !self.selected_path.is_empty() {
+                    return (true, PlayerAction::EditImage(self.selected_path.clone()));
+                }
+                (false, PlayerAction::None)
             }
             ClickTarget::SetWallpaper => {
                 if !self.selected_path.is_empty() {
@@ -1506,6 +1523,20 @@ impl MediaPlayerApp {
                 w: rot_w,
                 h: 20,
                 target: ClickTarget::RotatePhoto,
+            });
+            right_edge = right_edge.saturating_sub(6);
+
+            let edit_lbl = i18n::tr("Edit", "编辑");
+            let edit_w = (font::text_width(edit_lbl) + 12).max(40);
+            right_edge = right_edge.saturating_sub(edit_w);
+            fb.fill_rounded_rect(right_edge, oy + 5, edit_w, 20, 5, Color::rgb(48, 118, 224));
+            fb.draw_str_centered(right_edge, oy + 10, edit_w, edit_lbl, color::WHITE, None);
+            self.clicks.push(ClickRegion {
+                x: right_edge,
+                y: oy + 5,
+                w: edit_w,
+                h: 20,
+                target: ClickTarget::EditInPaint,
             });
             right_edge = right_edge.saturating_sub(8);
         }

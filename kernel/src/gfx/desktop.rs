@@ -800,6 +800,39 @@ impl DesktopState {
                 }
                 return;
             }
+            if self.vis[5] == WindowVis::Open && self.wins[5].active {
+                let (changed, pact) = self.paint.handle_key(ev);
+                match pact {
+                    Some(PaintAction::SetWallpaper(path)) => {
+                        let _ = wallpaper::set_from_path(&path);
+                        self.finder.refresh();
+                        self.redraw_scene_to_backbuffer();
+                        self.cursor.save_and_draw(&mut self.fb, mx, my);
+                        self.fb.present_all();
+                    }
+                    Some(PaintAction::Saved(path)) => {
+                        self.finder.refresh();
+                        self.notify(i18n::tr("Image Saved", "图片已保存"), &path);
+                        self.redraw_scene_to_backbuffer();
+                        self.cursor.save_and_draw(&mut self.fb, mx, my);
+                        self.fb.present_all();
+                    }
+                    Some(PaintAction::Notify(t, b)) => {
+                        self.notify(&t, &b);
+                        self.redraw_scene_to_backbuffer();
+                        self.cursor.save_and_draw(&mut self.fb, mx, my);
+                        self.fb.present_all();
+                    }
+                    None if changed => {
+                        self.paint.render(&mut self.fb, &self.wins[5]);
+                        self.present_window_dirty(5, mx, my);
+                    }
+                    None => {
+                        self.cursor.save_and_draw(&mut self.fb, mx, my);
+                    }
+                }
+                return;
+            }
             if self.vis[11] == WindowVis::Open && self.wins[11].active {
                 let (changed, pact) = self.player.handle_key(ev);
                 match pact {
@@ -807,6 +840,15 @@ impl DesktopState {
                         if wallpaper::set_from_path(&path).is_ok() {
                             self.notify(i18n::tr("Wallpaper Updated", "桌面壁纸已更新"), &path);
                         }
+                        self.redraw_scene_to_backbuffer();
+                        self.cursor.save_and_draw(&mut self.fb, mx, my);
+                        self.fb.present_all();
+                    }
+                    PlayerAction::EditImage(path) => {
+                        if let Err(e) = self.paint.open_file(&path) {
+                            self.notify(i18n::tr("Image Editor", "图片编辑"), &e);
+                        }
+                        self.open_and_focus(5);
                         self.redraw_scene_to_backbuffer();
                         self.cursor.save_and_draw(&mut self.fb, mx, my);
                         self.fb.present_all();
@@ -908,6 +950,22 @@ impl DesktopState {
                 self.ios_home_active = false;
                 self.ios_switcher_open = false;
                 self.open_and_focus(11);
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+            }
+            ShellAction::EditImage(path) => {
+                if self.ui_plugin == UiPluginId::Terminal {
+                    self.set_ui_plugin(UiPluginId::MacOs);
+                }
+                if !path.is_empty() {
+                    if let Err(e) = self.paint.open_file(&path) {
+                        self.notify(i18n::tr("Image Editor", "图片编辑"), &e);
+                    }
+                }
+                self.ios_home_active = false;
+                self.ios_switcher_open = false;
+                self.open_and_focus(5);
                 self.redraw_scene_to_backbuffer();
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
                 self.fb.present_all();
@@ -1405,6 +1463,11 @@ impl DesktopState {
                             dirty_win = Some(3);
                         }
                     }
+                    5 => {
+                        if self.paint.scroll_by(wheel) {
+                            dirty_win = Some(5);
+                        }
+                    }
                     6 => {
                         if self.store.scroll_by(wheel) {
                             dirty_win = Some(6);
@@ -1430,6 +1493,29 @@ impl DesktopState {
         }
 
         if !left && prev_left {
+            if self.vis[5] == WindowVis::Open {
+                let (changed, pact) = self.paint.handle_mouse_release(&self.wins[5], mx, my);
+                match pact {
+                    Some(PaintAction::SetWallpaper(path)) => {
+                        let _ = wallpaper::set_from_path(&path);
+                        self.finder.refresh();
+                        need_full_redraw = true;
+                    }
+                    Some(PaintAction::Saved(path)) => {
+                        self.finder.refresh();
+                        self.notify(i18n::tr("Image Saved", "图片已保存"), &path);
+                        need_full_redraw = true;
+                    }
+                    Some(PaintAction::Notify(t, b)) => {
+                        self.notify(&t, &b);
+                        need_full_redraw = true;
+                    }
+                    None if changed => {
+                        dirty_win = Some(5);
+                    }
+                    None => {}
+                }
+            }
             if let Some((sx, sy)) = self.touch_swipe_start.take() {
                 let dx = mx as isize - sx as isize;
                 let dy = my as isize - sy as isize;
@@ -1832,6 +1918,13 @@ impl DesktopState {
                                                     self.open_and_focus(11);
                                                     need_full_redraw = true;
                                                 }
+                                                Some(FilesAction::EditImage(path)) => {
+                                                    if let Err(e) = self.paint.open_file(&path) {
+                                                        self.notify(i18n::tr("Image Editor", "图片编辑"), &e);
+                                                    }
+                                                    self.open_and_focus(5);
+                                                    need_full_redraw = true;
+                                                }
                                                 Some(FilesAction::LaunchPkg(bundle)) => {
                                                     if let Ok(res) = pkg::launch(&bundle) {
                                                         self.apply_launch_result(res);
@@ -1913,12 +2006,25 @@ impl DesktopState {
                                         5 => {
                                             let (changed, pact) =
                                                 self.paint.handle_mouse(&self.wins[5], mx, my, true, right, true);
-                                            if let Some(PaintAction::SetWallpaper(path)) = pact {
-                                                let _ = wallpaper::set_from_path(&path);
-                                                self.finder.refresh();
-                                                need_full_redraw = true;
-                                            } else if changed {
-                                                dirty_win = Some(5);
+                                            match pact {
+                                                Some(PaintAction::SetWallpaper(path)) => {
+                                                    let _ = wallpaper::set_from_path(&path);
+                                                    self.finder.refresh();
+                                                    need_full_redraw = true;
+                                                }
+                                                Some(PaintAction::Saved(path)) => {
+                                                    self.finder.refresh();
+                                                    self.notify(i18n::tr("Image Saved", "图片已保存"), &path);
+                                                    need_full_redraw = true;
+                                                }
+                                                Some(PaintAction::Notify(t, b)) => {
+                                                    self.notify(&t, &b);
+                                                    need_full_redraw = true;
+                                                }
+                                                None if changed => {
+                                                    dirty_win = Some(5);
+                                                }
+                                                None => {}
                                             }
                                         }
                                         6 => {
@@ -2078,6 +2184,13 @@ impl DesktopState {
                                                             &path,
                                                         );
                                                     }
+                                                    need_full_redraw = true;
+                                                }
+                                                PlayerAction::EditImage(path) => {
+                                                    if let Err(e) = self.paint.open_file(&path) {
+                                                        self.notify(i18n::tr("Image Editor", "图片编辑"), &e);
+                                                    }
+                                                    self.open_and_focus(5);
                                                     need_full_redraw = true;
                                                 }
                                                 PlayerAction::AirDropFile(path) => {
@@ -3134,7 +3247,7 @@ impl DesktopState {
 
         // Top Sequoia / iOS 18 lock screen date & large RTC clock
         let mut date_buf = StackBuf::<40>::new();
-        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v56.0.0", dt.year, dt.month, dt.day);
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v57.0.0", dt.year, dt.month, dt.day);
         self.fb.draw_str_centered_shadowed(
             0,
             h / 7,
@@ -5917,9 +6030,9 @@ fn compute_initial_windows(
     let ch = 300usize.min(wh.saturating_sub(24));
     let r4 = (wx + ww.saturating_sub(cw + 48) / 2, wy + 34, cw, ch);
 
-    let pw = 400usize.min(ww.saturating_sub(32));
-    let ph = 300usize.min(wh.saturating_sub(24));
-    let r5 = (wx + left_strip + 36, wy + 28, pw, ph);
+    let pw = 620usize.min(ww.saturating_sub(left_strip + 24));
+    let ph = 460usize.min(wh.saturating_sub(20));
+    let r5 = (wx + left_strip + 24, wy + 18, pw, ph);
 
     let sw = 544usize.min(ww.saturating_sub(24));
     let sh = 380usize.min(wh.saturating_sub(20));
@@ -6031,7 +6144,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v56.0.0 (Video Stream + C99 Make + WebPKI + Super Device)",
+        "OS      : wmos v57.0.0 (Video Stream + C99 Make + WebPKI + Super Device)",
         pal.text_primary,
     );
     y += line_step;

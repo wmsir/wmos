@@ -1,6 +1,6 @@
-# WMOS (`v56.0.0` Finale — ELF64 Dyn TLS/RELRO + Git VCS + HW v2 + launchd + eBPF + Compositor v2/VNC + Multimodal AI + Enterprise Ops) — Dual-Arch Universal Commercial OS
+# WMOS (`v57.0.0` — Image Open & Edit Studio + ELF64 Dyn TLS/RELRO + Git VCS + HW v2 + launchd + eBPF + Compositor v2/VNC + Multimodal AI) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时**）多核微内核**全形态融合商用操作系统**（集成 ELF64 动态 TLS/RELRO 与 POSIX 目录系统调用、Git 兼容 SHA-256 VCS CLI、UAC2/PCIe SR-IOV/BLE GATT/NVMe SMART 外设 v2、`launchd` 守护与 eBPF 验证器/火焰图、Display-P3/次像素/Bézier/BSP 合成器 v2 与 VNC RFB 3.8 服务端、端侧 INT8 视觉/RAG/JSON 文法多模态 AI 及企业灰度与 SOC2/ISO27001 合规打包工具链，`282` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时**）多核微内核**全形态融合商用操作系统**（新增纯整数 Image Open & Edit Studio 贯通 Paint / Media Player / Finder / Shell 四大入口；集成 ELF64 动态 TLS/RELRO 与 POSIX 目录系统调用、Git 兼容 SHA-256 VCS CLI、UAC2/PCIe SR-IOV/BLE GATT/NVMe SMART 外设 v2、`launchd` 守护与 eBPF 验证器/火焰图、Display-P3/次像素/Bézier/BSP 合成器 v2 与 VNC RFB 3.8 服务端、端侧 INT8 视觉/RAG/JSON 文法多模态 AI 及企业灰度与 SOC2/ISO27001 合规打包工具链，`283` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -23,7 +23,12 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v56.0.0` Finale：ELF64 Dyn TLS/RELRO、Git VCS、HW v2、`launchd`、eBPF、合成器 v2/VNC、多模态 AI 与企业运维）
+## 核心特性（`v57.0.0`：Image Open & Edit Studio 图片打开与编辑工作室 + 全栈商用微内核）
+
+- **纯整数图片打开与编辑工作室（`v57.0.0` 新增，`kernel/src/gfx/image_editor.rs`、`imgedit`/`paint`）**：
+  - 支持打开 `.jpg`/`.jpeg`/`.png`/`.gif`/`.bmp`/`.tga`/`.ppm` 及 `.webp`（经 `wallpaper::decode_image` 与 `media::decode_path` 回退），超 `640×480` 纯整数双线性等比降采样；内置 `Open` 图片选择器（`Ctrl+O`）、12 色调色板与吸管取色、画笔/橡皮/直线/矩形/椭圆/非递归 BFS 填充/裁剪（最小 `8×8`）与实时拖拽预览、顺时针 `90°` 旋转/水平垂直镜像/亮度/对比度/灰度/复古/反色/3×3 模糊与锐化、`Fit`/`100%`/`200%` 缩放平移、12 步撤销/重做（`Ctrl+Z`/`Ctrl+Y`）及 PNG/BMP 保存与一键设为壁纸；已贯通 Dock `Paint`、`Media Player`（`Edit`/`编辑` + `E` 键）、`Finder`（图片行 `Edit`/`编辑`）与 Shell `imgedit <path>` / `imgedit selftest`。
+
+## 既有核心特性（`v56.0.0` Finale：ELF64 Dyn TLS/RELRO、Git VCS、HW v2、`launchd`、eBPF、合成器 v2/VNC、多模态 AI 与企业运维）
 
 - **ELF64 动态 TLS/RELRO、POSIX 目录系统调用与 Git 兼容 SHA-256 VCS（`v56.0.0` 新增，`kernel/src/user/elf_dyn_tls.rs`、`user/oss_vcs_git.c`、`dyntls`/`gittest`）**：
   - 纯整数实现 Variant-II TLS（`PT_TLS`）、Full RELRO、`DT_INIT_ARRAY`/`DT_FINI_ARRAY` 与 Lazy PLT 解析；`kernel/src/arch/syscall.rs` 新增 `SYS_MKDIR`/`SYS_MKDIRAT`/`SYS_RMDIR`/`SYS_GETDENTS64`/`AT_REMOVEDIR`/`OpenFileKind::Dir` 以原生支撑 `user/oss_vcs_git.c`（`/disk/bin/wmos_git.elf`，输出 `WMOS_GIT_VCS_PASS commits=2 branches=2 diff=ok`）。

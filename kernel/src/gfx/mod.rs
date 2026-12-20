@@ -16,6 +16,7 @@ pub mod font_cjk;
 pub mod gif;
 pub mod i18n;
 pub mod icons;
+pub mod image_editor;
 pub mod ime;
 pub mod jpeg;
 pub mod kiosk;

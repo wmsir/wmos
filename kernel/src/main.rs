@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v56.0.0)");
+    serial_println!("[wmos] boot ok (v57.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -448,6 +448,12 @@ pub extern "C" fn kmain() -> ! {
         vnc_ok,
         multimodal_ok
     );
+    let imgedit_ok = gfx::image_editor::image_editor_selftest();
+    serial_println!(
+        "[wmos] h9_v57 selftest ok imgedit={}",
+        if imgedit_ok { "ok" } else { "fail" }
+    );
+    assert!(imgedit_ok, "h9_v57 subsystem selftest failed (imgedit={})", imgedit_ok);
 
     let pci_cnt = drivers::pci::init();
     serial_println!("[wmos] pci ok devices={}", pci_cnt);

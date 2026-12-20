@@ -1,4 +1,4 @@
-# WMOS (`v56.0.0` Finale) 系统设计与架构文档
+# WMOS (`v57.0.0`) 系统设计与架构文档
 
 > 本文档严格对应仓库当前实现代码，所有地址、常数、数据结构、中断向量、串口标记与构建/验证流程均以实际源码为准。
 
@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与工程定位
 
-**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` + 跨架构共享库 `wmos-core` / 里程碑 `v56.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**全形态融合商用操作系统**（在 `v55.0.0` 基础上收官合入 **ELF64 动态 TLS/RELRO、POSIX 目录系统调用与 Git 兼容 SHA-256 VCS CLI、硬件外设 v2、`launchd` 服务守护、64 位 eBPF 验证器/火焰图、合成器 v2 与 VNC RFB 3.8 服务端、端侧 INT8 多模态 AI 及企业灰度/SOC2/ISO27001 合规打包工具链**，内置 `282` 条 Shell 命令；物理世界边界见 [docs/BEYOND_V56_PHYSICAL_FRONTIER.md](BEYOND_V56_PHYSICAL_FRONTIER.md)）。
+**WMOS**（crate `wmos-kernel` v0.1.0 + 原生 ARM64 crate `wmos-kernel-aarch64` + 跨架构共享库 `wmos-core` / 里程碑 `v57.0.0`）是一个基于 **Rust Stable (`#![no_std]`, `#![no_main]`, `edition = "2021"`)** 构建的独立 `x86_64` + **`aarch64` 双架构**多核微内核**全形态融合商用操作系统**（在 `v56.0.0` 基础上合入 **纯整数 Image Open & Edit Studio（`kernel/src/gfx/image_editor.rs`）并贯通 Paint/Media Player/Finder/Shell 四大入口**，内置 `283` 条 Shell 命令；物理世界边界见 [docs/BEYOND_V56_PHYSICAL_FRONTIER.md](BEYOND_V56_PHYSICAL_FRONTIER.md)）。
 
 - **工程与工具链约束**：
   - 锁定工具链 `channel = "stable"`，目标三元组 `x86_64-unknown-none`（见 [rust-toolchain.toml](../rust-toolchain.toml)）。
@@ -231,7 +231,8 @@ flowchart TD
 | [kernel/src/gfx/vkb.rs](../kernel/src/gfx/vkb.rs) | 苹果风格毛玻璃触控虚拟软键盘（QWERTY/`123` 符号/Shift/Del/Space/Return/Hide，实时注入 `KeyEvent` 并为 iOS 单应用自动避让高度） |
 | [kernel/src/gfx/kiosk.rs](../kernel/src/gfx/kiosk.rs) | 全屏 Kiosk 数字标牌看板视图（`v28.0.0` 深色圆角柔和阴影玻璃卡片、`DISK RO`/`DISK RW` 胶囊徽章、2x 时钟与 Fleet 公告卡） |
 | [kernel/src/gfx/ui.rs](../kernel/src/gfx/ui.rs) | `StackBuf<N>`、`Window::draw_themed`（`28px` 渐变高光标题栏、`12x12` 抗锯齿交通灯、多层柔影与右下角缩放手柄）与 `13x19` 黑底白边 macOS `CursorLayer` |
-| [kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs) | 桌面应用：双语 Sequoia `Finder`、`TextEdit`（拼音 IME）、`CalculatorApp`、`PaintApp`、`12` 款商店 `AppStoreApp`、苹果自适应 4 分类侧栏/顶栏卡片式 `SettingsApp`（外观形态/多端接力/声音显示/硬件装机）与 `IotApp` |
+| [kernel/src/gfx/image_editor.rs](../kernel/src/gfx/image_editor.rs) | 纯整数 `#![no_std]` 图片打开与编辑工作室（`PaintApp`/`ImageEditorApp`）：多格式解码（含 `media::decode_path` 回退）、双线性降采样、8 种绘图/裁剪/吸管/BFS 填充工具、旋转/翻转/亮度/对比度/灰度/复古/反色/模糊/锐化、缩放/平移、12 步撤销重做、内置图片选择器与 PNG/BMP 导出 |
+| [kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs) | 桌面应用：双语 Sequoia `Finder`（图片行支持 `Edit` 直达画板编辑）、`TextEdit`（拼音 IME）、`CalculatorApp`、重导出 `PaintApp`/`PaintAction`、`12` 款商店 `AppStoreApp`、苹果自适应 4 分类侧栏/顶栏卡片式 `SettingsApp`（外观形态/多端接力/声音显示/硬件装机）与 `IotApp` |
 | [kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs) | `DesktopState` 12 窗口合成器（苹果多端接力 Continuity、通知中心与小组件抽屉、控制中心音量+亮度双滑块与触控工具行、触控可解锁毛玻璃锁屏、窄屏终端软换行 `collect_wrapped_terminal_rows`、自适应 Launchpad 与全局屏幕亮度调光） |
 
 ---
@@ -1130,6 +1131,20 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - `tools/wmos_enterprise_ops.py` 实现确定性 `CANARY_1 -> EARLY_10 -> BROAD_50 -> GA_100` 分桶灰度编排（崩溃阈值自动回滚）与 Ed25519 + HMAC-SHA256 可复现 SOC2/ISO27001 合规证据包（`bundle-compliance` / `verify-bundle` / `--self-test` 断言 `WMOS_ENTERPRISE_OPS_SELFTEST_PASS`），已接入 `scripts/build-images.sh` 与 `.github/workflows/build.yml`（并上传 `dist/wmos-compliance-bundle.tar.gz`）。
   - `docs/BEYOND_V56_PHYSICAL_FRONTIER.md` 明确记录 `v1 -> v56.0.0` 全栈软件成就以及软件仓库之外的 5 项非软件/外部物理世界门槛。
 - **启动自检、命令统计与串口契约**：`kernel/src/main.rs` 在 `h7_v55` 后断言并打印 `[wmos] h8_v56 selftest ok dyntls=ok hwv2=ok launchd=ok ebpf=ok compv2=ok vnc=ok multimodal=ok`；x86_64 Shell 命令增至 **`282` 条**（新增 `dyntls`、`hwv2`、`launchd`、`ebpf`、`compv2`、`vnc`、`multimodal`、`gittest` 及对应 `man` 条目），全栈版本升至 **`56.0.0` / `26M5600`**；`scripts/verify-qemu.sh` 在 UEFI Boot #1 增发全部 8 条命令并校验全部串口标记与 `WMOS_GIT_VCS_PASS commits=2 branches=2 diff=ok`。
+
+### 5.59 Image Open & Edit Studio（`v57.0.0`）
+
+- **纯整数图片打开与编辑工作室（[kernel/src/gfx/image_editor.rs](../kernel/src/gfx/image_editor.rs)）**：
+  - `PaintApp`（别名 `ImageEditorApp`，由 `kernel/src/gfx/apps.rs` 重导出以保持兼容）迁移为动态尺寸画布工作室（默认 `480×320`，打开大图超 `640×480` 自动经纯整数双线性重采样等比降采样，默认窗口 `wins[5]` 扩大至 `620×460`）。
+  - **多格式打开与内置选择器**：`open_file()` 支持 `.jpg`/`.jpeg`/`.png`/`.gif`/`.bmp`/`.tga`/`.ppm`（`wallpaper::decode_image`），并在失败时自动回退 `media::decode_path(path, 1)`（支持 `.webp` / 渐进 JPEG 取第 0 帧）；日志输出 `[wmos] imgedit open path=<abs> w=<w> h=<h>`。内置 `Open` 弹窗（`Ctrl+O`）聚合 `wallpaper::list_available()`、`media::list_library()` 及 `fs::list`/`list_disk`/`list_usb` 图片列表并支持键盘上下选择/`Enter` 打开/`Escape` 取消。
+  - **绘图、修图、变换与滤镜**：提供 `12` 色调色板与实时取色预览、`1px/3px/6px` 画笔尺寸、`8` 种工具（`Brush`/`Eraser`/`Line`/`Rect`/`Circle`/`Fill`/`Crop`/`Eyedropper`，拖拽时绘制实时预览线框且释放鼠标 `handle_mouse_release` 时提交；`Fill` 为纯整数队列 BFS 泛洪填充，容差 `24`，零递归；`Crop` 选区最小 `8×8` 并支持 `Apply`/`Enter` 提交），以及 `Rot90`/`FlipH`/`FlipV`/`Br+`/`Br-`/`Con+`/`Gray`/`Sepia`/`Inv`/`Blur`/`Sharp` 一键纯整数变换与滤镜。
+  - **缩放/平移、撤销/重做与导出**：支持 `Fit`/`100%`/`200%` 缩放模式、滚轮缩放与方向键平移、`screen_to_canvas` 双向精确映射、上限 `12` 步（及堆保护）撤销/重做（`Ctrl+Z`/`Ctrl+Y`）与底部状态栏；`save_current()` 对可写 `.png`/`.bmp` 原路径保存，对其余格式或只读 `/disk/Media/...` 另存为 `home/wmos/Pictures/<stem>_edited.png`（默认空白画布同步导出 `paint.png`/`paint.bmp`），输出 `[wmos] imgedit save path=<abs> w=<w> h=<h> bytes=<n>`；`SetBG` 保存 `paint.png` 并触发 `PaintAction::SetWallpaper`。
+- **四大入口贯通（[kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs)、[kernel/src/gfx/player.rs](../kernel/src/gfx/player.rs)、[kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs)、[kernel/src/shell.rs](../kernel/src/shell.rs)）**：
+  - **Dock Paint (`wins[5]`)**：桌面接入 `handle_key`、`handle_mouse_release`、`scroll_by` 及 `PaintAction::{SetWallpaper, Saved, Notify}`。
+  - **Media Player (`player.rs`)**：新增 `PlayerAction::EditImage(String)` 与 `ClickTarget::EditInPaint`，查看照片时顶栏显示 `Edit`/`编辑` 按钮并支持快捷键 `E`。
+  - **Finder (`apps.rs`)**：新增 `FilesAction::EditImage(String)`，图片预览栏提供 `Edit`/`编辑` 按钮（位于 `Set BG` 左侧）。
+  - **Shell (`shell.rs`)**：新增 `ShellAction::EditImage(String)` 与 `imgedit` 命令（别名 `paint`），支持 `imgedit selftest`、`imgedit <path>` 与无参启动；x86_64 Shell 命令总数增至 **`283` 条**（含 `man imgedit`）。
+- **启动自检、版本号与串口契约**：`kernel/src/main.rs` 在 `h8_v56` 后断言并打印 `[wmos] h9_v57 selftest ok imgedit=ok`；`image_editor_selftest()` 验证绘图/BFS 填充/吸管、旋转/翻转/裁剪、7 种滤镜、撤销/重做、PNG/BMP 编解码往返与 VFS JPEG 读取，输出 `[wmos] imgedit selftest ok open=ok tools=ok filters=ok transform=ok crop=ok undo=ok save_png=ok`；全栈版本升至 **`57.0.0` / `26M5700`**；`scripts/verify-qemu.sh` 在 UEFI Boot #1 `gittest` 后、`qq open #world` 前执行 `imgedit selftest`、`imgedit /home/wmos/Pictures/sequoia_4k.jpg` 与 `focus_terminal()`。
 
 ---
 
