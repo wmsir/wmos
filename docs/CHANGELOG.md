@@ -29,7 +29,8 @@
   - **四大入口打通**：升级 Dock `Paint`（`wins[5]` 默认 `620×460`，接入键盘/鼠标释放/滚轮与 `PaintAction`）、`Media Player` 图片顶栏 `Edit`/`编辑` 按钮与 `E` 键（`PlayerAction::EditImage`）、`Finder` 图片预览栏 `Edit`/`编辑` 按钮（`FilesAction::EditImage`），以及 Shell `imgedit`（别名 `paint`，支持 `imgedit selftest`、`imgedit <path>` 与无参启动，`ShellAction::EditImage`，总计 `283` 条命令）。
   - **启动自检、版本号与串口校验**：`kernel/src/main.rs` 断言并打印 `[wmos] h9_v57 selftest ok imgedit=ok`；`scripts/verify-qemu.sh` 在 UEFI Boot #1 增发 `imgedit selftest`、`imgedit /home/wmos/Pictures/sequoia_4k.jpg` 与 `focus_terminal()` 并校验全部 4 个 `imgedit`/`h9_v57` 标记；全栈版本升至 `57.0.0` / `26M5700`。
 - **验证结果**：
-  - 本地 `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`（`CARGO_TARGET_DIR='C:\Temp\wmos_v57_int'`）：**`X64_RC=0 X64_WARN=0`**；`SH_CR_TOTAL=0`；`STALE_COUNT=0`；`PY_BLOCKS_OK=4/4`；`python tools/wmos_redteam_audit.py audit --repo .`：**`OVERALL VERDICT: PASS`**（209 个 Rust 文件 / 201,185 行，待 CI Run 完成后补记链接）。
+  - 本地 `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**`X64_RC=0 X64_WARN=0`**；`SH_CR_TOTAL=0`；`STALE_COUNT=0`；`python tools/wmos_redteam_audit.py audit --repo .`：**`OVERALL VERDICT: PASS`**（209 个 Rust 文件 / 201,185 行）。
+  - GitHub Actions 8 阶段双架构 CI Run [#50558318082](https://github.com/wmsir/wmos/actions/runs/50558318082)：**首推一次全绿通过（`success`）**（`[wmos] h9_v57 selftest ok imgedit=ok`、`[wmos] imgedit selftest ok open=ok tools=ok filters=ok transform=ok crop=ok undo=ok save_png=ok`、`[wmos] imgedit open path=/home/wmos/Pictures/sequoia_4k.jpg w=640 h=360`）；独立 5 屏真机视觉 QA：**`VERDICT: SHIP`**。
 
 ---
 
