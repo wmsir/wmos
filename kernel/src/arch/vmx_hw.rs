@@ -76,6 +76,7 @@ const EPTP_WALK_LEN_4: u64 = 3 << 3;
 const NPT_RWU: u64 = 0x07;
 
 // Intel VMX control bits.
+const PIN_EXT_INTR_EXITING: u32 = 1 << 0;
 const CPU_HLT_EXITING: u32 = 1 << 7;
 const CPU_UNCOND_IO_EXITING: u32 = 1 << 24;
 const CPU_ACTIVATE_SECONDARY: u32 = 1 << 31;
@@ -185,6 +186,7 @@ const VMCS_HOST_SYSENTER_ESP: u32 = 0x6C10;
 const VMCS_HOST_SYSENTER_EIP: u32 = 0x6C12;
 
 // Intel VMX basic exit reasons.
+const VMX_EXIT_EXT_INTR: u32 = 1;
 const VMX_EXIT_CPUID: u32 = 10;
 const VMX_EXIT_HLT: u32 = 12;
 const VMX_EXIT_VMCALL: u32 = 18;
@@ -244,6 +246,7 @@ const VMCB_SYSENTER_EIP: usize = 0x638;
 const VMCB_G_PAT: usize = 0x6A8;
 
 // AMD SVM intercept bits and exit codes.
+const SVM_INT3_INTR: u32 = 1 << 0;
 const SVM_INT3_CPUID: u32 = 1 << 18;
 const SVM_INT3_HLT: u32 = 1 << 24;
 const SVM_INT3_IOIO_PROT: u32 = 1 << 27;
@@ -252,6 +255,7 @@ const SVM_INT3_SHUTDOWN: u32 = 1 << 31;
 const SVM_INT4_VMRUN: u32 = 1 << 0;
 const SVM_INT4_VMMCALL: u32 = 1 << 1;
 
+const SVM_EXIT_INTR: u64 = 0x60;
 const SVM_EXIT_CPUID: u64 = 0x72;
 const SVM_EXIT_HLT: u64 = 0x78;
 const SVM_EXIT_IOIO: u64 = 0x7B;
@@ -567,6 +571,7 @@ pub enum HwVmExit {
         val: u64,
     },
     Hypercall,
+    ExternalInterrupt,
     NpfOrEpt {
         gpa: u64,
         qual: u64,
@@ -1505,7 +1510,7 @@ impl SvmVcpu {
 
             let mut int3 = SVM_INT3_CPUID | SVM_INT3_HLT | SVM_INT3_IOIO_PROT | SVM_INT3_SHUTDOWN;
             if let Some(msrpm) = msrpm_phys {
-                int3 |= SVM_INT3_MSR_PROT;
+                int3 |= SVM_INT3_MSR_PROT | SVM_INT3_INTR;
                 vmcb_write_u64(guest_vmcb_phys, VMCB_MSRPM_BASE_PA, msrpm & PAGE_MASK);
             }
             let int4 = SVM_INT4_VMRUN | SVM_INT4_VMMCALL;
@@ -1639,7 +1644,9 @@ impl SvmVcpu {
                 return Err("SVM VMRUN failed with VMEXIT_INVALID");
             }
 
-            let next_rip = if self.has_nrip_save && nrip != 0 && nrip != regs.rip {
+            let next_rip = if exitcode == SVM_EXIT_INTR {
+                regs.rip
+            } else if self.has_nrip_save && nrip != 0 && nrip != regs.rip {
                 nrip
             } else if exitcode == SVM_EXIT_IOIO && exitinfo2 != 0 && exitinfo2 != regs.rip {
                 exitinfo2
@@ -1655,6 +1662,7 @@ impl SvmVcpu {
             };
 
             let exit = match exitcode {
+                SVM_EXIT_INTR => HwVmExit::ExternalInterrupt,
                 SVM_EXIT_CPUID => HwVmExit::Cpuid,
                 SVM_EXIT_HLT => HwVmExit::Hlt,
                 SVM_EXIT_VMMCALL => HwVmExit::Hypercall,
@@ -1855,7 +1863,12 @@ impl VmxVcpu {
                 )
             };
 
-            let pin_ctls = adjust_vmx_ctl(pin_msr, 0);
+            let desired_pin = if cfg.intercept_msrs {
+                PIN_EXT_INTR_EXITING
+            } else {
+                0
+            };
+            let pin_ctls = adjust_vmx_ctl(pin_msr, desired_pin);
             let proc_ctls = adjust_vmx_ctl(
                 proc_msr,
                 CPU_HLT_EXITING | CPU_UNCOND_IO_EXITING | CPU_ACTIVATE_SECONDARY,
@@ -2172,7 +2185,11 @@ impl VmxVcpu {
                 let reason = (vmread(VMCS_EXIT_REASON) & 0xFFFF) as u32;
                 let instr_len = vmread(VMCS_EXIT_INSTR_LEN);
                 let qual = vmread(VMCS_EXIT_QUALIFICATION);
-                let next_rip = regs.rip.wrapping_add(instr_len);
+                let next_rip = if reason == VMX_EXIT_EXT_INTR {
+                    regs.rip
+                } else {
+                    regs.rip.wrapping_add(instr_len)
+                };
 
                 if internal_steps < MAX_INTERNAL_VMX_EXITS {
                     if reason == VMX_EXIT_CR_ACCESS && self.handle_cr_access(regs, qual) {
@@ -2189,6 +2206,7 @@ impl VmxVcpu {
                 }
 
                 let exit = match reason {
+                    VMX_EXIT_EXT_INTR => HwVmExit::ExternalInterrupt,
                     VMX_EXIT_CPUID => HwVmExit::Cpuid,
                     VMX_EXIT_HLT => HwVmExit::Hlt,
                     VMX_EXIT_VMCALL => HwVmExit::Hypercall,
@@ -2545,6 +2563,7 @@ impl HwMicroVm {
                     }
                     self.regs.rip = next_rip;
                 }
+                HwVmExit::ExternalInterrupt => {}
                 HwVmExit::Hlt => {
                     halted = true;
                     break;

@@ -50,9 +50,10 @@ const LINUX_DEFAULT_RAM_MIB: u64 = 128;
 const HOST_PMM_RESERVE_FRAMES: usize = 2048;
 /// Minimum guest RAM allowed to attempt a direct real compressed Linux `bzImage` boot (24 MiB).
 const LINUX_MIN_RAM_FRAMES: usize = 6144;
-/// Maximum VM-exit budget and wall-clock PIT tick cap (~25 s at 100 Hz) for direct Linux boot.
+/// Maximum VM-exit budget and wall-clock PIT tick cap (~20 s at 100 Hz) for direct Linux boot.
 const MAX_LINUX_EXITS: u64 = 250_000;
-const MAX_LINUX_TICKS: u64 = 25 * pit::HZ;
+const MAX_LINUX_TICKS: u64 = 20 * pit::HZ;
+const MAX_LINUX_EXT_IRQS: u64 = 2500;
 const MAX_STRING_IO_STEPS: u64 = 4096;
 const IRQ_PIT_TIMER: u8 = 0x20;
 const IRQ_VIRTIO_BLK: u8 = 0x25;
@@ -434,6 +435,8 @@ impl ChromeMicroVmRuntime {
         let mut hypercalls = 0u64;
         let mut halted = false;
         let mut idle_hlts = 0u64;
+        let mut ext_irqs = 0u64;
+        let mut last_injected_tick = start_ticks;
         let mut last_uart_bytes = 0usize;
         let mut uart_idle_exits = 0u64;
         let mut pending_irq: Option<u8> = None;
@@ -441,7 +444,9 @@ impl ChromeMicroVmRuntime {
         let mut error: Option<&'static str> = None;
 
         while exits < MAX_LINUX_EXITS {
-            if pit::ticks().wrapping_sub(start_ticks) >= MAX_LINUX_TICKS {
+            if pit::ticks().wrapping_sub(start_ticks) >= MAX_LINUX_TICKS
+                || ext_irqs >= MAX_LINUX_EXT_IRQS
+            {
                 reason = "time-limit";
                 break;
             }
@@ -648,12 +653,26 @@ impl ChromeMicroVmRuntime {
                     }
                     regs.rip = next_rip;
                 }
+                HwVmExit::ExternalInterrupt => {
+                    ext_irqs = ext_irqs.saturating_add(1);
+                    core::hint::spin_loop();
+                    let cur_ticks = pit::ticks();
+                    if cur_ticks != last_injected_tick {
+                        last_injected_tick = cur_ticks;
+                        if pending_irq.is_none() && chipset.is_irq_unmasked(0) {
+                            pending_irq = Some(IRQ_PIT_TIMER);
+                        }
+                    }
+                }
                 HwVmExit::Hlt => {
                     if (vm.regs().rflags & (1 << 9)) != 0 {
                         vm.regs_mut().rip = next_rip;
                         idle_hlts = idle_hlts.saturating_add(1);
-                        let vec = pending_irq.take().unwrap_or(IRQ_PIT_TIMER);
-                        let _ = vm.inject_external_irq(vec);
+                        if let Some(vec) = pending_irq.take() {
+                            let _ = vm.inject_external_irq(vec);
+                        } else if chipset.is_irq_unmasked(0) {
+                            let _ = vm.inject_external_irq(IRQ_PIT_TIMER);
+                        }
                         let linux_banner = contains_bytes(self.uart.tx_bytes(), b"Linux version ");
                         if idle_hlts >= 64 || (linux_banner && idle_hlts >= 8 && uart_idle_exits >= 16) {
                             halted = true;
@@ -687,9 +706,14 @@ impl ChromeMicroVmRuntime {
                 uart_idle_exits = uart_idle_exits.saturating_add(1);
             }
 
-            if (exits & 0xFF) == 0 && (vm.regs().rflags & (1 << 9)) != 0 {
-                let vec = pending_irq.take().unwrap_or(IRQ_PIT_TIMER);
-                let _ = vm.inject_external_irq(vec);
+            if (vm.regs().rflags & (1 << 9)) != 0 {
+                if let Some(vec) = pending_irq.take() {
+                    if !vm.inject_external_irq(vec) {
+                        pending_irq = Some(vec);
+                    }
+                } else if (exits & 0xFF) == 0 && chipset.is_irq_unmasked(0) {
+                    let _ = vm.inject_external_irq(IRQ_PIT_TIMER);
+                }
             }
         }
 
@@ -935,9 +959,23 @@ pub fn blit_surface(fb: &mut Framebuffer, x: usize, y: usize, w: usize, h: usize
 }
 
 /// Attempts direct 64-bit boot of `/disk/linux/vmlinuz` (or `/usb/linux/vmlinuz`) inside the hardware MicroVM.
+///
+/// Moves the runtime out of `CHROME_MICROVM_RT` before entering `VMRUN`/`VMLAUNCH` so the
+/// IRQ-disabling `TicketSpinLock` is NOT held during guest execution, allowing host 100 Hz PIT
+/// interrupts to preempt the guest (`SVM_EXIT_INTR`/`VMX_EXIT_EXT_INTR`) and deliver virtual timer ticks.
 pub fn boot_linux_bzimage() -> Result<String, &'static str> {
-    with_runtime(|r| r.boot_linux_bzimage_from_vfs())
-        .unwrap_or(Err("Failed to initialize ChromeMicroVmRuntime"))
+    let mut rt = {
+        let mut guard = CHROME_MICROVM_RT.lock();
+        if guard.is_none() {
+            *guard = ChromeMicroVmRuntime::new().ok();
+        }
+        guard.take()
+    }
+    .ok_or("Failed to initialize ChromeMicroVmRuntime")?;
+
+    let res = rt.boot_linux_bzimage_from_vfs();
+    *CHROME_MICROVM_RT.lock() = Some(rt);
+    res
 }
 
 /// Runs the real hardware VT-x / AMD-V MicroVM selftest and commits a live `WMFB` + `WMIN` Chrome frame.

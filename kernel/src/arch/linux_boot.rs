@@ -531,7 +531,7 @@ pub fn compute_initrd_gpa(ram_bytes: u64, initrd_len: u64) -> Option<u64> {
 pub fn build_default_chrome_cmdline(ram_mib: u64) -> String {
     let clamped_mib = ram_mib.max(64);
     format!(
-        "console=ttyS0,115200n8 earlycon=uart,io,0x3f8,115200n8 nokaslr noapic nolapic acpi=off pci=off tsc=reliable reboot=t panic=-1 mem={}M root=/dev/vda rw init=/sbin/wmos-chrome-init virtio_mmio.device=4K@0xd0000000:5 virtio_mmio.device=4K@0xd0001000:6 wmos_fb=0xe0000000 wmos_in=0xe1000000",
+        "console=ttyS0,115200n8 earlycon=uart,io,0x3f8,115200n8 nokaslr noapic nolapic acpi=off pci=off tsc=reliable lpj=1000000 reboot=k panic=-1 mem={}M root=/dev/vda rw init=/sbin/wmos-chrome-init virtio_mmio.device=4K@0xd0000000:5 virtio_mmio.device=4K@0xd0001000:6 wmos_fb=0xe0000000 wmos_in=0xe1000000",
         clamped_mib
     )
 }
@@ -615,7 +615,8 @@ pub fn linux_boot_selftest() -> bool {
         || !cmdline.contains("nokaslr")
         || !cmdline.contains("nolapic")
         || !cmdline.contains("tsc=reliable")
-        || !cmdline.contains("reboot=t")
+        || !cmdline.contains("lpj=1000000")
+        || !cmdline.contains("reboot=k")
         || !cmdline.contains("panic=-1")
         || !cmdline.contains("root=/dev/vda rw")
         || !cmdline.contains("virtio_mmio.device=4K@0xd0000000:5")

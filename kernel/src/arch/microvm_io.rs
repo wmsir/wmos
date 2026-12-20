@@ -356,6 +356,9 @@ impl VirtualLapic {
 pub struct VirtualChipset {
     pub pic_master_imr: u8,
     pub pic_slave_imr: u8,
+    pic_master_icw_left: u8,
+    pic_slave_icw_left: u8,
+    pic_master_ready: bool,
     pub pit_ch0_reload: u16,
     pub pit_ch2_reload: u16,
     pub pit_ch2_start_tsc: u64,
@@ -382,6 +385,9 @@ impl VirtualChipset {
         Self {
             pic_master_imr: 0xFF,
             pic_slave_imr: 0xFF,
+            pic_master_icw_left: 0,
+            pic_slave_icw_left: 0,
+            pic_master_ready: false,
             pit_ch0_reload: 0,
             pit_ch2_reload: 0,
             pit_ch2_start_tsc: now,
@@ -417,14 +423,47 @@ impl VirtualChipset {
         }
     }
 
+    /// Returns `true` after Linux completes 8259A master PIC init and unmasks legacy `irq` (`0..8`).
+    pub fn is_irq_unmasked(&self, irq: u8) -> bool {
+        self.pic_master_ready && irq < 8 && (self.pic_master_imr & (1u8 << irq)) == 0
+    }
+
     /// Handles a guest `OUT` instruction on legacy PC I/O ports.
     pub fn io_out(&mut self, port: u16, _size: u8, val: u32, uart: &mut VirtualUart16550) {
+        let b = (val & 0xFF) as u8;
         match port {
-            UART_COM1_BASE..=UART_COM1_END => uart.write_port(port, (val & 0xFF) as u8),
-            0x20 | 0xA0 => {}
-            0x21 => self.pic_master_imr = (val & 0xFF) as u8,
-            0xA1 => self.pic_slave_imr = (val & 0xFF) as u8,
-            0x40..=0x43 => self.write_pit(port, (val & 0xFF) as u8),
+            UART_COM1_BASE..=UART_COM1_END => uart.write_port(port, b),
+            0x20 => {
+                if (b & 0x10) != 0 {
+                    self.pic_master_icw_left = if (b & 0x01) != 0 { 3 } else { 2 };
+                    self.pic_master_ready = false;
+                    self.pic_master_imr = 0xFF;
+                }
+            }
+            0xA0 => {
+                if (b & 0x10) != 0 {
+                    self.pic_slave_icw_left = if (b & 0x01) != 0 { 3 } else { 2 };
+                    self.pic_slave_imr = 0xFF;
+                }
+            }
+            0x21 => {
+                if self.pic_master_icw_left > 0 {
+                    self.pic_master_icw_left -= 1;
+                    if self.pic_master_icw_left == 0 {
+                        self.pic_master_ready = true;
+                    }
+                } else {
+                    self.pic_master_imr = b;
+                }
+            }
+            0xA1 => {
+                if self.pic_slave_icw_left > 0 {
+                    self.pic_slave_icw_left -= 1;
+                } else {
+                    self.pic_slave_imr = b;
+                }
+            }
+            0x40..=0x43 => self.write_pit(port, b),
             0x61 => {
                 let prev = self.port61;
                 self.port61 = (val & 0x0F) as u8;
