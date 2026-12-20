@@ -13,12 +13,14 @@
 
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem::size_of;
 use core::sync::atomic::{fence, Ordering};
 
 use crate::gfx::color::Color;
 use crate::gfx::fb::Framebuffer;
+use crate::mem::{pmm, vmm};
 
 /// Virtual 16550A COM1 I/O port range.
 pub const UART_COM1_BASE: u16 = 0x3F8;
@@ -313,6 +315,26 @@ impl VirtualUart16550 {
     /// Returns the captured guest TX console bytes (bounded to 16 KiB).
     pub fn tx_bytes(&self) -> &[u8] {
         &self.tx_ring
+    }
+
+    /// Returns up to `max_lines` of the latest non-empty trimmed guest console lines.
+    pub fn recent_lines(&self, max_lines: usize) -> Vec<String> {
+        if max_lines == 0 {
+            return Vec::new();
+        }
+        let mut lines = Vec::new();
+        for raw in self.tx_ring.split(|&b| b == b'\n') {
+            let line = String::from_utf8_lossy(raw);
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                lines.push(String::from(trimmed));
+            }
+        }
+        if lines.len() > max_lines {
+            let drop_n = lines.len() - max_lines;
+            lines.drain(0..drop_n);
+        }
+        lines
     }
 
     /// Clears captured TX bytes and the pending line accumulator.
@@ -1244,15 +1266,31 @@ impl SharedInputRing {
 }
 
 /// Combined host-side handle for the guest Chrome shared framebuffer (`0xE000_0000`) and input ring (`0xE100_0000`).
+///
+/// Supports both kernel-heap backing ([`Self::new`]) and zero-copy PMM page backing ([`Self::new_pmm_backed`])
+/// for direct EPT/NPT mapping into a running hardware MicroVM guest.
 pub struct ChromeMicroVmSurface {
     header: SharedFbHeader,
     pixels: Vec<u32>,
-    input_ring: Box<SharedInputRing>,
+    input_ring: Option<Box<SharedInputRing>>,
+    fb_pmm_frames: Vec<u64>,
+    input_pmm_frames: Vec<u64>,
+    hhdm: u64,
+}
+
+impl Drop for ChromeMicroVmSurface {
+    fn drop(&mut self) {
+        for &phys in &self.fb_pmm_frames {
+            pmm::free_frame(phys);
+        }
+        for &phys in &self.input_pmm_frames {
+            pmm::free_frame(phys);
+        }
+    }
 }
 
 impl ChromeMicroVmSurface {
-    /// Allocates a new shared framebuffer (`<= 1024x768`) and 4 KiB SPSC input ring on the kernel heap.
-    pub fn new(width: u32, height: u32) -> Result<Self, &'static str> {
+    fn validate_dims(width: u32, height: u32) -> Result<usize, &'static str> {
         if width == 0
             || height == 0
             || width > SHARED_FB_MAX_WIDTH
@@ -1260,110 +1298,309 @@ impl ChromeMicroVmSurface {
         {
             return Err("shared framebuffer dimensions out of bounds (1..=1024 x 1..=768)");
         }
-        let count = (width as usize)
+        (width as usize)
             .checked_mul(height as usize)
-            .ok_or("shared framebuffer pixel count overflow")?;
+            .ok_or("shared framebuffer pixel count overflow")
+    }
 
+    fn default_header(width: u32, height: u32) -> SharedFbHeader {
+        SharedFbHeader {
+            magic: SHARED_FB_MAGIC,
+            version: SHARED_FB_VERSION,
+            width,
+            height,
+            stride: width,
+            frame_seq: 0,
+            dirty_x: 0,
+            dirty_y: 0,
+            dirty_w: width,
+            dirty_h: height,
+            chrome_state: CHROME_STATE_BOOTING,
+            reserved: [0; 5],
+        }
+    }
+
+    /// Allocates a new shared framebuffer (`<= 1024x768`) and 4 KiB SPSC input ring on the kernel heap.
+    pub fn new(width: u32, height: u32) -> Result<Self, &'static str> {
+        let count = Self::validate_dims(width, height)?;
         Ok(Self {
-            header: SharedFbHeader {
-                magic: SHARED_FB_MAGIC,
-                version: SHARED_FB_VERSION,
-                width,
-                height,
-                stride: width,
-                frame_seq: 0,
-                dirty_x: 0,
-                dirty_y: 0,
-                dirty_w: width,
-                dirty_h: height,
-                chrome_state: CHROME_STATE_BOOTING,
-                reserved: [0; 5],
-            },
+            header: Self::default_header(width, height),
             pixels: alloc::vec![0u32; count],
-            input_ring: Box::new(SharedInputRing::new()),
+            input_ring: Some(Box::new(SharedInputRing::new())),
+            fb_pmm_frames: Vec::new(),
+            input_pmm_frames: Vec::new(),
+            hhdm: 0,
         })
     }
 
-    pub fn header(&self) -> &SharedFbHeader {
-        &self.header
+    /// Allocates zero-copy PMM-backed 4 KiB frames for the shared framebuffer (`WMFB`) and input ring (`WMIN`).
+    ///
+    /// Frames are allocated individually so fragmented physical memory never fails contiguity checks;
+    /// header and pixel reads/writes translate page-by-page across `fb_pmm_frames` using HHDM.
+    pub fn new_pmm_backed(width: u32, height: u32) -> Result<Self, &'static str> {
+        let pixel_count = Self::validate_dims(width, height)?;
+        let hhdm = vmm::hhdm_offset();
+        if hhdm == 0 {
+            return Err("HHDM offset not initialized for PMM-backed shared surface");
+        }
+        let fb_bytes = pixel_count
+            .checked_mul(4)
+            .and_then(|b| b.checked_add(size_of::<SharedFbHeader>()))
+            .ok_or("shared framebuffer byte size overflow")?;
+        let fb_frame_count = fb_bytes.div_ceil(4096);
+        let input_frame_count = size_of::<SharedInputRing>().div_ceil(4096);
+
+        let mut fb_pmm_frames = Vec::with_capacity(fb_frame_count);
+        for _ in 0..fb_frame_count {
+            let Some(phys) = pmm::alloc_frame() else {
+                for f in fb_pmm_frames {
+                    pmm::free_frame(f);
+                }
+                return Err("out of PMM frames for shared Chrome framebuffer");
+            };
+            unsafe {
+                core::ptr::write_bytes((phys + hhdm) as *mut u8, 0, 4096);
+            }
+            fb_pmm_frames.push(phys);
+        }
+
+        let mut input_pmm_frames = Vec::with_capacity(input_frame_count);
+        for _ in 0..input_frame_count {
+            let Some(phys) = pmm::alloc_frame() else {
+                for f in input_pmm_frames {
+                    pmm::free_frame(f);
+                }
+                for f in fb_pmm_frames {
+                    pmm::free_frame(f);
+                }
+                return Err("out of PMM frames for shared Chrome input ring");
+            };
+            unsafe {
+                core::ptr::write_bytes((phys + hhdm) as *mut u8, 0, 4096);
+            }
+            input_pmm_frames.push(phys);
+        }
+
+        let hdr = Self::default_header(width, height);
+        unsafe {
+            core::ptr::write((fb_pmm_frames[0] + hhdm) as *mut SharedFbHeader, hdr);
+            core::ptr::write(
+                (input_pmm_frames[0] + hhdm) as *mut SharedInputRing,
+                SharedInputRing::new(),
+            );
+        }
+
+        Ok(Self {
+            header: hdr,
+            pixels: Vec::new(),
+            input_ring: None,
+            fb_pmm_frames,
+            input_pmm_frames,
+            hhdm,
+        })
     }
 
+    /// Returns `true` when backed by raw PMM 4 KiB pages suitable for zero-copy EPT/NPT mapping.
+    pub fn is_pmm_backed(&self) -> bool {
+        !self.fb_pmm_frames.is_empty() && !self.input_pmm_frames.is_empty()
+    }
+
+    /// Returns the physical addresses of the 4 KiB PMM frames backing `WMFB` (empty if heap-backed).
+    pub fn fb_phys_frames(&self) -> &[u64] {
+        &self.fb_pmm_frames
+    }
+
+    /// Returns the physical addresses of the 4 KiB PMM frames backing `WMIN` (empty if heap-backed).
+    pub fn input_phys_frames(&self) -> &[u64] {
+        &self.input_pmm_frames
+    }
+
+    pub fn header(&self) -> &SharedFbHeader {
+        if let Some(&phys0) = self.fb_pmm_frames.first() {
+            unsafe { &*((phys0 + self.hhdm) as *const SharedFbHeader) }
+        } else {
+            &self.header
+        }
+    }
+
+    fn header_mut(&mut self) -> &mut SharedFbHeader {
+        if let Some(&phys0) = self.fb_pmm_frames.first() {
+            unsafe { &mut *((phys0 + self.hhdm) as *mut SharedFbHeader) }
+        } else {
+            &mut self.header
+        }
+    }
+
+    fn input_ring_ref(&self) -> &SharedInputRing {
+        if let Some(&phys0) = self.input_pmm_frames.first() {
+            unsafe { &*((phys0 + self.hhdm) as *const SharedInputRing) }
+        } else {
+            self.input_ring
+                .as_deref()
+                .expect("heap-backed surface missing input ring")
+        }
+    }
+
+    fn input_ring_mut(&mut self) -> &mut SharedInputRing {
+        if let Some(&phys0) = self.input_pmm_frames.first() {
+            unsafe { &mut *((phys0 + self.hhdm) as *mut SharedInputRing) }
+        } else {
+            self.input_ring
+                .as_deref_mut()
+                .expect("heap-backed surface missing input ring")
+        }
+    }
+
+    #[inline]
+    fn fb_byte_ptr(&self, offset: usize) -> Option<*mut u8> {
+        let &phys = self.fb_pmm_frames.get(offset / 4096)?;
+        Some((phys + self.hhdm + (offset % 4096) as u64) as *mut u8)
+    }
+
+    #[inline]
+    fn read_pixel_raw(&self, idx: usize) -> u32 {
+        if self.fb_pmm_frames.is_empty() {
+            return self.pixels.get(idx).copied().unwrap_or(0);
+        }
+        let Some(byte_off) = idx
+            .checked_mul(4)
+            .and_then(|b| b.checked_add(size_of::<SharedFbHeader>()))
+        else {
+            return 0;
+        };
+        let Some(ptr) = self.fb_byte_ptr(byte_off) else {
+            return 0;
+        };
+        unsafe { core::ptr::read_volatile(ptr as *const u32) }
+    }
+
+    #[inline]
+    fn write_pixel_raw(&mut self, idx: usize, bgra: u32) {
+        let masked = bgra & 0x00FF_FFFF;
+        if self.fb_pmm_frames.is_empty() {
+            if let Some(px) = self.pixels.get_mut(idx) {
+                *px = masked;
+            }
+            return;
+        }
+        let Some(byte_off) = idx
+            .checked_mul(4)
+            .and_then(|b| b.checked_add(size_of::<SharedFbHeader>()))
+        else {
+            return;
+        };
+        let Some(ptr) = self.fb_byte_ptr(byte_off) else {
+            return;
+        };
+        unsafe { core::ptr::write_volatile(ptr as *mut u32, masked) }
+    }
+
+    /// Returns contiguous heap pixels (empty when [`Self::is_pmm_backed`] is `true`).
     pub fn pixels(&self) -> &[u32] {
         &self.pixels
     }
 
+    /// Returns contiguous mutable heap pixels (empty when [`Self::is_pmm_backed`] is `true`).
     pub fn pixels_mut(&mut self) -> &mut [u32] {
         &mut self.pixels
     }
 
     pub fn chrome_state(&self) -> Option<ChromeState> {
-        ChromeState::from_raw(self.header.chrome_state)
+        ChromeState::from_raw(self.header().chrome_state)
     }
 
     pub fn set_chrome_state(&mut self, state: ChromeState) {
-        self.header.chrome_state = state as u32;
+        self.header_mut().chrome_state = state as u32;
     }
 
     pub fn validate_header(&self) -> bool {
-        if self.header.magic != SHARED_FB_MAGIC
-            || self.header.version != SHARED_FB_VERSION
-            || self.header.width == 0
-            || self.header.height == 0
-            || self.header.width > SHARED_FB_MAX_WIDTH
-            || self.header.height > SHARED_FB_MAX_HEIGHT
-            || self.header.stride < self.header.width
+        let hdr = self.header();
+        if hdr.magic != SHARED_FB_MAGIC
+            || hdr.version != SHARED_FB_VERSION
+            || hdr.width == 0
+            || hdr.height == 0
+            || hdr.width > SHARED_FB_MAX_WIDTH
+            || hdr.height > SHARED_FB_MAX_HEIGHT
+            || hdr.stride < hdr.width
         {
             return false;
         }
-        let Some(required) = (self.header.stride as usize).checked_mul(self.header.height as usize)
-        else {
+        let Some(required) = (hdr.stride as usize).checked_mul(hdr.height as usize) else {
             return false;
         };
-        required <= self.pixels.len()
+        if self.fb_pmm_frames.is_empty() {
+            required <= self.pixels.len()
+        } else {
+            let Some(required_bytes) = required
+                .checked_mul(4)
+                .and_then(|b| b.checked_add(size_of::<SharedFbHeader>()))
+            else {
+                return false;
+            };
+            required_bytes <= self.fb_pmm_frames.len().saturating_mul(4096)
+        }
+    }
+
+    /// Prepares the surface for a new frame write cycle before pixel updates and [`Self::commit_frame`].
+    pub fn begin_frame(&mut self) {
+        let hdr = self.header_mut();
+        hdr.dirty_x = hdr.width;
+        hdr.dirty_y = hdr.height;
+        hdr.dirty_w = 0;
+        hdr.dirty_h = 0;
     }
 
     pub fn set_pixel(&mut self, x: u32, y: u32, bgra: u32) {
-        if x >= self.header.width || y >= self.header.height {
+        let (width, height, stride) = {
+            let hdr = self.header();
+            (hdr.width, hdr.height, hdr.stride)
+        };
+        if x >= width || y >= height {
             return;
         }
-        let idx = (y as usize) * (self.header.stride as usize) + (x as usize);
-        if let Some(px) = self.pixels.get_mut(idx) {
-            *px = bgra & 0x00FF_FFFF;
-        }
+        let idx = (y as usize) * (stride as usize) + (x as usize);
+        self.write_pixel_raw(idx, bgra);
+    }
+
+    /// Alias for [`Self::set_pixel`] matching the shared framebuffer drawing contract.
+    pub fn put_pixel(&mut self, x: u32, y: u32, bgra: u32) {
+        self.set_pixel(x, y, bgra);
     }
 
     pub fn commit_frame(&mut self, dirty_x: u32, dirty_y: u32, dirty_w: u32, dirty_h: u32) {
-        let x = dirty_x.min(self.header.width);
-        let y = dirty_y.min(self.header.height);
-        self.header.dirty_x = x;
-        self.header.dirty_y = y;
-        self.header.dirty_w = dirty_w.min(self.header.width - x);
-        self.header.dirty_h = dirty_h.min(self.header.height - y);
-        self.header.frame_seq = self.header.frame_seq.wrapping_add(1);
+        fence(Ordering::Release);
+        let hdr = self.header_mut();
+        let x = dirty_x.min(hdr.width);
+        let y = dirty_y.min(hdr.height);
+        hdr.dirty_x = x;
+        hdr.dirty_y = y;
+        hdr.dirty_w = dirty_w.min(hdr.width - x);
+        hdr.dirty_h = dirty_h.min(hdr.height - y);
+        hdr.frame_seq = hdr.frame_seq.wrapping_add(1);
     }
 
     pub fn push_input_event(&mut self, ev: SharedInputEvent) -> bool {
-        self.input_ring.push(ev)
+        self.input_ring_mut().push(ev)
     }
 
     pub fn pop_input_event(&mut self) -> Option<SharedInputEvent> {
-        self.input_ring.pop()
+        self.input_ring_mut().pop()
     }
 
     pub fn input_dropped(&self) -> u32 {
-        self.input_ring.dropped
+        self.input_ring_ref().dropped
     }
 
     pub fn write_url_and_navigate(&mut self, slot_idx: usize, url: &str) -> bool {
-        if !self.input_ring.write_url_slot(slot_idx, url) {
+        let ring = self.input_ring_mut();
+        if !ring.write_url_slot(slot_idx, url) {
             return false;
         }
-        self.input_ring
-            .push(SharedInputEvent::navigate_url(slot_idx as u32))
+        ring.push(SharedInputEvent::navigate_url(slot_idx as u32))
     }
 
     pub fn read_url_slot(&self, slot_idx: usize) -> Option<&str> {
-        self.input_ring.read_url_slot(slot_idx)
+        self.input_ring_ref().read_url_slot(slot_idx)
     }
 
     /// Blits the shared Chrome framebuffer into a WMOS [`Framebuffer`] using pure-integer nearest scaling.
@@ -1385,9 +1622,10 @@ impl ChromeMicroVmSurface {
             return;
         }
 
-        let src_w = self.header.width as usize;
-        let src_h = self.header.height as usize;
-        let src_stride = self.header.stride as usize;
+        let (src_w, src_h, src_stride) = {
+            let hdr = self.header();
+            (hdr.width as usize, hdr.height as usize, hdr.stride as usize)
+        };
         let is_bgra8888 = info.red_mask_size == 8
             && info.green_mask_size == 8
             && info.blue_mask_size == 8
@@ -1400,7 +1638,7 @@ impl ChromeMicroVmSurface {
             let src_row = sy * src_stride;
             for dx in 0..copy_w {
                 let sx = scale_index(dx, src_w, win_w);
-                let bgra = self.pixels[src_row + sx];
+                let bgra = self.read_pixel_raw(src_row + sx);
                 let raw = if is_bgra8888 {
                     bgra & 0x00FF_FFFF
                 } else {
@@ -1433,9 +1671,10 @@ impl ChromeMicroVmSurface {
         if copy_w == 0 || copy_h == 0 {
             return;
         }
-        let src_w = self.header.width as usize;
-        let src_h = self.header.height as usize;
-        let src_stride = self.header.stride as usize;
+        let (src_w, src_h, src_stride) = {
+            let hdr = self.header();
+            (hdr.width as usize, hdr.height as usize, hdr.stride as usize)
+        };
 
         for dy in 0..copy_h {
             let sy = scale_index(dy, src_h, win_h);
@@ -1444,7 +1683,7 @@ impl ChromeMicroVmSurface {
             for dx in 0..copy_w {
                 let sx = scale_index(dx, src_w, win_w);
                 if let Some(out) = dst.get_mut(dst_row + win_x + dx) {
-                    *out = self.pixels[src_row + sx] & 0x00FF_FFFF;
+                    *out = self.read_pixel_raw(src_row + sx) & 0x00FF_FFFF;
                 }
             }
         }
@@ -1511,6 +1750,15 @@ pub fn microvm_dev_selftest() -> bool {
     uart.write_port(UART_COM1_BASE + 4, UART_MCR_LOOPBACK);
     uart.write_port(UART_COM1_BASE, b'Z');
     if uart.read_port(UART_COM1_BASE) != b'Z' {
+        return false;
+    }
+    let mut uart_lines = VirtualUart16550::new();
+    uart_lines.set_forward_serial(false);
+    for &b in b"  first \r\n\nsecond\n  third  \n" {
+        uart_lines.write_port(UART_COM1_BASE, b);
+    }
+    let latest = uart_lines.recent_lines(2);
+    if latest.len() != 2 || latest[0] != "second" || latest[1] != "third" {
         return false;
     }
 
@@ -1750,6 +1998,42 @@ pub fn microvm_dev_selftest() -> bool {
     if surf.pop_input_event().is_some() {
         return false;
     }
+
+    // 6. PMM-backed zero-copy Chrome surface (multi-frame boundary + input ring round-trip).
+    let Ok(mut pmm_surf) = ChromeMicroVmSurface::new_pmm_backed(64, 64) else {
+        return false;
+    };
+    if !pmm_surf.is_pmm_backed()
+        || pmm_surf.fb_phys_frames().len() != 5
+        || pmm_surf.input_phys_frames().len() != 1
+        || !pmm_surf.validate_header()
+        || pmm_surf.chrome_state() != Some(ChromeState::Booting)
+    {
+        return false;
+    }
+    pmm_surf.begin_frame();
+    pmm_surf.put_pixel(0, 0, 0x0012_3456);
+    pmm_surf.put_pixel(63, 63, 0x0065_4321);
+    pmm_surf.set_chrome_state(ChromeState::Ready);
+    pmm_surf.commit_frame(0, 0, 64, 64);
+    let mut pmm_dst = alloc::vec![0u32; 64 * 64];
+    pmm_surf.blit_to_bgra_slice(&mut pmm_dst, 64, 64, 0, 0, 64, 64);
+    if pmm_surf.header().frame_seq != 1
+        || pmm_surf.chrome_state() != Some(ChromeState::Ready)
+        || pmm_dst[0] != 0x0012_3456
+        || pmm_dst[63 * 64 + 63] != 0x0065_4321
+    {
+        return false;
+    }
+    let pmm_url = "https://wmos.local/";
+    if !pmm_surf.write_url_and_navigate(1, pmm_url)
+        || pmm_surf.pop_input_event().and_then(|e| e.decode())
+            != Some(InputEventKind::NavigateUrl { slot_idx: 1 })
+        || pmm_surf.read_url_slot(1) != Some(pmm_url)
+    {
+        return false;
+    }
+    drop(pmm_surf);
 
     crate::serial_println!(
         "[wmos] microvm_dev selftest ok uart=ok vblk=ok vnet=ok shm_fb=ok input_ring=ok"

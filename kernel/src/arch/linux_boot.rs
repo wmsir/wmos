@@ -58,6 +58,7 @@ const OFF_EXT_RAMDISK_SIZE: usize = 0x0C4;
 const OFF_EXT_CMD_LINE_PTR: usize = 0x0C8;
 const OFF_E820_ENTRIES: usize = 0x1E8;
 const OFF_SETUP_SECTS: usize = 0x1F1;
+const OFF_VID_MODE: usize = 0x1FA;
 const OFF_BOOT_FLAG: usize = 0x1FE;
 const OFF_HEADER_MAGIC: usize = 0x202;
 const OFF_VERSION: usize = 0x206;
@@ -67,7 +68,10 @@ const OFF_RAMDISK_IMAGE: usize = 0x218;
 const OFF_RAMDISK_SIZE: usize = 0x21C;
 const OFF_HEAP_END_PTR: usize = 0x224;
 const OFF_CMD_LINE_PTR: usize = 0x228;
+const OFF_KERNEL_ALIGNMENT: usize = 0x230;
+const OFF_RELOCATABLE_KERNEL: usize = 0x234;
 const OFF_XLOADFLAGS: usize = 0x236;
+const OFF_CMDLINE_SIZE: usize = 0x238;
 const OFF_PREF_ADDRESS: usize = 0x258;
 const OFF_INIT_SIZE: usize = 0x260;
 const OFF_SETUP_HDR_END: usize = 0x290;
@@ -107,6 +111,9 @@ pub struct BzImageInfo {
     pub setup_sects: u8,
     pub protocol_version: u16,
     pub loadflags: u8,
+    pub kernel_alignment: u32,
+    pub relocatable_kernel: u8,
+    pub cmdline_size: u32,
     pub xloadflags: u16,
     pub pref_address: u64,
     pub init_size: u32,
@@ -315,6 +322,9 @@ pub fn parse_bzimage_header(image: &[u8]) -> Result<BzImageInfo, &'static str> {
     }
 
     let loadflags = image[OFF_LOADFLAGS];
+    let kernel_alignment = read_u32_le(image, OFF_KERNEL_ALIGNMENT).unwrap_or(0);
+    let relocatable_kernel = image[OFF_RELOCATABLE_KERNEL];
+    let cmdline_size = read_u32_le(image, OFF_CMDLINE_SIZE).unwrap_or(0);
     let xloadflags = if protocol_version >= 0x020C {
         read_u16_le(image, OFF_XLOADFLAGS).unwrap_or(0)
     } else {
@@ -340,6 +350,9 @@ pub fn parse_bzimage_header(image: &[u8]) -> Result<BzImageInfo, &'static str> {
         setup_sects,
         protocol_version,
         loadflags,
+        kernel_alignment,
+        relocatable_kernel,
+        cmdline_size,
         xloadflags,
         pref_address,
         init_size,
@@ -373,6 +386,7 @@ pub fn build_boot_params(
 
     params[OFF_TYPE_OF_LOADER] = TYPE_OF_LOADER_UNDEFINED;
     params[OFF_LOADFLAGS] |= LOADFLAG_LOADED_HIGH | LOADFLAG_CAN_USE_HEAP;
+    write_u16_le(&mut params, OFF_VID_MODE, 0);
     write_u16_le(&mut params, OFF_HEAP_END_PTR, DEFAULT_HEAP_END_PTR);
 
     if !cmdline.is_empty() {
@@ -382,6 +396,7 @@ pub fn build_boot_params(
             OFF_EXT_CMD_LINE_PTR,
             (CMDLINE_GPA >> 32) as u32,
         );
+        write_u32_le(&mut params, OFF_CMDLINE_SIZE, (cmdline.len() as u32).max(256));
     }
 
     write_u32_le(&mut params, OFF_RAMDISK_IMAGE, initrd_gpa as u32);
@@ -491,11 +506,32 @@ pub fn build_guest_identity_pt_4gib() -> GuestIdentityPt4G {
     }
 }
 
+/// Computes the highest 4 KiB-aligned guest physical address for an initramfs image.
+///
+/// Places the image below `ram_bytes.min(0x3000_0000)` while ensuring it stays at or above
+/// `0x0200_0000` (32 MiB) when `ram_bytes >= 48 MiB`, or at or above [`KERNEL_LOAD_GPA`] otherwise.
+pub fn compute_initrd_gpa(ram_bytes: u64, initrd_len: u64) -> Option<u64> {
+    if initrd_len == 0 {
+        return None;
+    }
+    let aligned_len = initrd_len.checked_add(4095)? & !4095;
+    let top = ram_bytes.min(0x3000_0000) & !4095;
+    let gpa = top.checked_sub(aligned_len)? & !4095;
+    if ram_bytes >= 0x0300_0000 {
+        if gpa < 0x0200_0000 {
+            return None;
+        }
+    } else if gpa < KERNEL_LOAD_GPA {
+        return None;
+    }
+    Some(gpa)
+}
+
 /// Returns the default Linux kernel command line for booting WMOS's Chrome MicroVM.
 pub fn build_default_chrome_cmdline(ram_mib: u64) -> String {
     let clamped_mib = ram_mib.max(64);
     format!(
-        "console=ttyS0,115200n8 earlycon=uart,io,0x3f8,115200n8 noapic acpi=off pci=off reboot=k panic=1 mem={}M virtio_mmio.device=4K@0xd0000000:5 virtio_mmio.device=4K@0xd0001000:6 virtio_mmio.device=4K@0xd0002000:7 wmos_fb=0xe0000000 wmos_in=0xe1000000 init=/sbin/wmos-chrome-init",
+        "console=ttyS0,115200n8 earlycon=uart,io,0x3f8,115200n8 nokaslr noapic nolapic acpi=off pci=off tsc=reliable reboot=t panic=-1 mem={}M root=/dev/vda rw init=/sbin/wmos-chrome-init virtio_mmio.device=4K@0xd0000000:5 virtio_mmio.device=4K@0xd0001000:6 wmos_fb=0xe0000000 wmos_in=0xe1000000",
         clamped_mib
     )
 }
@@ -511,7 +547,11 @@ pub fn linux_boot_selftest() -> bool {
     write_u32_le(&mut img, OFF_HEADER_MAGIC, LINUX_BOOT_MAGIC);
     write_u16_le(&mut img, OFF_VERSION, 0x020F);
     img[OFF_LOADFLAGS] = LOADFLAG_LOADED_HIGH;
+    write_u16_le(&mut img, OFF_VID_MODE, 0xFFFF);
+    write_u32_le(&mut img, OFF_KERNEL_ALIGNMENT, 0x0020_0000);
+    img[OFF_RELOCATABLE_KERNEL] = 1;
     write_u16_le(&mut img, OFF_XLOADFLAGS, XLF_KERNEL_64);
+    write_u32_le(&mut img, OFF_CMDLINE_SIZE, 2048);
     write_u64_le(&mut img, OFF_PREF_ADDRESS, KERNEL_LOAD_GPA);
     write_u32_le(&mut img, OFF_INIT_SIZE, 0x0100_0000);
     for (i, b) in img[payload_off..].iter_mut().enumerate() {
@@ -523,6 +563,9 @@ pub fn linux_boot_selftest() -> bool {
     };
     if info.setup_sects != 4
         || info.protocol_version != 0x020F
+        || info.kernel_alignment != 0x0020_0000
+        || info.relocatable_kernel != 1
+        || info.cmdline_size != 2048
         || info.pref_address != KERNEL_LOAD_GPA
         || info.init_size != 0x0100_0000
         || info.payload_offset != payload_off
@@ -569,9 +612,14 @@ pub fn linux_boot_selftest() -> bool {
     let initrd_size = 8u64 * 1024 * 1024;
     let cmdline = build_default_chrome_cmdline(256);
     if !cmdline.contains("console=ttyS0,115200n8")
+        || !cmdline.contains("nokaslr")
+        || !cmdline.contains("nolapic")
+        || !cmdline.contains("tsc=reliable")
+        || !cmdline.contains("reboot=t")
+        || !cmdline.contains("panic=-1")
+        || !cmdline.contains("root=/dev/vda rw")
         || !cmdline.contains("virtio_mmio.device=4K@0xd0000000:5")
         || !cmdline.contains("virtio_mmio.device=4K@0xd0001000:6")
-        || !cmdline.contains("virtio_mmio.device=4K@0xd0002000:7")
         || !cmdline.contains("wmos_fb=0xe0000000")
         || !cmdline.contains("wmos_in=0xe1000000")
         || !cmdline.contains("init=/sbin/wmos-chrome-init")
@@ -579,10 +627,21 @@ pub fn linux_boot_selftest() -> bool {
         return false;
     }
 
+    if compute_initrd_gpa(ram_size, 0).is_some()
+        || compute_initrd_gpa(ram_size, initrd_size) != Some(ram_size - initrd_size)
+        || compute_initrd_gpa(0x4000_0000, 0x0010_0001) != Some(0x3000_0000 - 0x0010_1000)
+        || compute_initrd_gpa(0x0300_0000, 0x0140_0000).is_some()
+        || compute_initrd_gpa(0x0200_0000, 0x0040_0000) != Some(0x01C0_0000)
+    {
+        return false;
+    }
+
     let params = build_boot_params(ram_size, &cmdline, DEFAULT_INITRD_GPA, initrd_size, &img);
     if params[OFF_TYPE_OF_LOADER] != TYPE_OF_LOADER_UNDEFINED
         || (params[OFF_LOADFLAGS] & 0x81) != 0x81
+        || read_u16_le(&params, OFF_VID_MODE) != Some(0)
         || read_u32_le(&params, OFF_CMD_LINE_PTR) != Some(CMDLINE_GPA as u32)
+        || read_u32_le(&params, OFF_CMDLINE_SIZE).unwrap_or(0) < cmdline.len() as u32
         || read_u32_le(&params, OFF_RAMDISK_IMAGE) != Some(DEFAULT_INITRD_GPA as u32)
         || read_u32_le(&params, OFF_RAMDISK_SIZE) != Some(initrd_size as u32)
         || params[OFF_E820_ENTRIES] != 3
