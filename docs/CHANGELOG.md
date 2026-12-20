@@ -23,9 +23,10 @@
 - **变更类型**：`feat` / `arch` / `gfx` / `shell` / `tools` / `ci` / `docs`
 - **改动文件**：
   - 新增：`kernel/src/arch/{vmx_hw,linux_boot,microvm_dev,chrome_microvm}.rs`、`tools/wmos_chrome_microvm_guest.c`、`tools/wmos_build_linux_chrome_disk.sh`、`docs/LINUX_CHROME_MICROVM.md`
-  - 核心修改：`kernel/src/arch/mod.rs`、`kernel/src/gfx/{browser,desktop}.rs`、`kernel/src/{main,shell}.rs`、`scripts/{build-images,verify-qemu}.sh`、`.github/workflows/build.yml`
+  - 核心修改：`kernel/src/arch/mod.rs`、`kernel/src/gfx/{browser,desktop,winsrv}.rs`、`kernel/src/user/elf.rs`、`kernel/src/{main,shell}.rs`、`scripts/{build-images,verify-qemu}.sh`、`.github/workflows/build.yml`
   - 版本与文档同步：`kernel/src/{arch/crash,arch/syscall,drivers/virtio_gpu,fs/procfs,gfx/apps,gfx/codec,gfx/kiosk,gfx/plugin,installer,net/httpd,net/superdev,ota/ab,pkg/mod}.rs`、`kernel-aarch64/src/{apps_ui,main,vfs}.rs`、`docs/{DESIGN,CHANGELOG}.md`、`README.md`
 - **变更摘要**：
+  - **WindowServer 焦点释放根治修复（`winsrv.rs`、`elf.rs`、`desktop.rs`）**：新增 `winsrv::unfocus_by_pid(pid)` 与 `winsrv::unfocus_all()`，在 Ring-3 GUI 进程退出后立即释放窗口键盘焦点并在 `Desktop::focus_window()` 切换原生窗口时同步取消 Ring-3 窗口聚焦，彻底消除 `gui_demo` 退出后在 Toast 过期时劫持全部键盘输入的偶发死锁。
   - **真实硬件 VT-x / AMD-V 超管引擎（`vmx_hw.rs`）**：安全探测 Intel VT-x/EPT 与 AMD-V SVM/NPT（`probe_hw_virt()`），基于 PMM 分配隔离客户机内存并按需构建 4 级 EPT/NPT；通过 `global_asm!` 跳板 `wmos_vmx_run`/`wmos_svm_run` 执行真实 `VMLAUNCH`/`VMRESUME` 与 `VMRUN`（`EFER.SVME`、`VM_HSAVE_PA`、`IOPM_BASE_PA`、`NRIP` 回退长度、`Drop` 完整恢复），输出 `[wmos] hw_microvm ok backend=... hw_exec=... exits=... guest_out=...`。
   - **Linux `bzImage` 启动器与 VirtIO MicroVM 设备（`linux_boot.rs`、`microvm_dev.rs`）**：解析真实 `bzImage`（`0xAA55` / `"HdrS"` / 协议 `>= 0x0206`）、构造 E820 `boot_params`（`0x7000`）、GDT（`0x6000`）与 4 GiB 2 MiB 大页恒等页表（`0x9000`）；实现 `VirtualUart16550`（`0x3F8`）、VirtIO-MMIO v2 Blk/Net（`0xD000_0000`/`0xD000_1000`）与共享内存 Chrome 帧缓冲/SPSC 输入环协议（`WMFB` @ `0xE000_0000`、`WMIN` @ `0xE100_0000`）。
   - **端到端编排器、Browser `Linux` 模式与 `microvm` 命令（`chrome_microvm.rs`、`browser.rs`、`desktop.rs`、`shell.rs`）**：`ChromeMicroVmRuntime` 自动探测 `/disk/linux/` 与 `/usb/linux/` 离线资产，提供 `boot_linux_bzimage_from_vfs()` 与 `run_hw_microvm_chrome_demo(url)`（`320×200` `WMFB` 演示帧 + `WMIN` URL 邮箱回环）；Browser 工具栏 `Aa` 旁新增 **`Linux`** 切换按钮与 **`Start MicroVM`/`Demo Frame`** 按钮，直通地址栏/鼠标/滚轮/键盘事件；Shell 新增 `microvm` 命令（`status`/`test`/`chrome [url]`/`boot`，总命令数 `284 -> 285`）与 `chrome linux [url]` 别名。

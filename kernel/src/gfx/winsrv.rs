@@ -324,6 +324,41 @@ pub fn close_all() -> usize {
     cnt
 }
 
+/// Releases keyboard focus from windows owned by an exited Ring-3 process while keeping
+/// their last presented frame visible for inspection (`winsrv list` / `winsrv close`).
+pub fn unfocus_by_pid(pid: u32) {
+    let mut g = Guard::acquire(&WINSRV);
+    let st = g.state_mut();
+    let mut changed = false;
+    for w in &mut st.windows {
+        if w.owner_pid == pid && w.focused {
+            w.focused = false;
+            changed = true;
+        }
+    }
+    drop(g);
+    if changed {
+        DIRTY.store(true, Ordering::Release);
+    }
+}
+
+/// Releases keyboard focus from all Ring-3 WindowServer windows when a native desktop window is focused.
+pub fn unfocus_all() {
+    let mut g = Guard::acquire(&WINSRV);
+    let st = g.state_mut();
+    let mut changed = false;
+    for w in &mut st.windows {
+        if w.focused {
+            w.focused = false;
+            changed = true;
+        }
+    }
+    drop(g);
+    if changed {
+        DIRTY.store(true, Ordering::Release);
+    }
+}
+
 pub fn list_windows() -> Vec<ClientWindowMeta> {
     let mut g = Guard::acquire(&WINSRV);
     g.state_mut()

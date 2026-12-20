@@ -2899,6 +2899,7 @@ impl DesktopState {
     }
 
     fn focus_window(&mut self, target: usize) -> bool {
+        crate::gfx::winsrv::unfocus_all();
         if target != 4 {
             self.calc_kbd_focused = false;
         }

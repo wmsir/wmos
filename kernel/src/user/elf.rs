@@ -971,6 +971,7 @@ pub fn run_elf_for_app(
         log_stdout,
     );
     drop(prepared);
+    crate::gfx::winsrv::unfocus_by_pid(pid);
 
     if log_stdout {
         serial_println!("[wmos] user elf exit={}", exit_code);
