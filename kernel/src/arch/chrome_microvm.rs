@@ -59,8 +59,10 @@ const LINUX_DEFAULT_ROOTFS_RAM_MIB: u64 = 1024;
 /// Allowed guest RAM bounds (MiB) on the session boot path.
 const LINUX_MIN_RAM_MIB: u64 = 64;
 const LINUX_MAX_RAM_MIB: u64 = 2048;
-/// Host PMM frame reserve kept untouched on the session path (65536 * 4 KiB = 256 MiB).
+/// Host PMM frame reserve kept untouched on the rootfs session path (65536 * 4 KiB = 256 MiB).
 const HOST_PMM_RESERVE_FRAMES_SESSION: usize = 65536;
+/// Host PMM frame reserve for lightweight initramfs-only boots (2048 * 4 KiB = 8 MiB, matches v62).
+const HOST_PMM_RESERVE_FRAMES_INITRD: usize = 2048;
 /// Minimum guest RAM allowed to attempt a direct real compressed Linux `bzImage` boot (24 MiB).
 const LINUX_MIN_RAM_FRAMES: usize = 6144;
 /// Maximum VM-exits executed per host event-loop slice before yielding back to WMOS.
@@ -303,9 +305,12 @@ fn compute_session_ram_mib(
     has_rootfs: bool,
 ) -> Result<(usize, u64), &'static str> {
     let pmm_stats = pmm::stats();
-    let usable_frames = pmm_stats
-        .free_frames
-        .saturating_sub(HOST_PMM_RESERVE_FRAMES_SESSION);
+    let reserve_frames = if has_rootfs {
+        HOST_PMM_RESERVE_FRAMES_SESSION
+    } else {
+        HOST_PMM_RESERVE_FRAMES_INITRD
+    };
+    let usable_frames = pmm_stats.free_frames.saturating_sub(reserve_frames);
     let usable_mib = ((usable_frames as u64) * 4096) / (1024 * 1024);
     let default_mib = if has_rootfs {
         LINUX_DEFAULT_ROOTFS_RAM_MIB.min(usable_mib)
