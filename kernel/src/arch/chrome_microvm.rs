@@ -70,9 +70,6 @@ const SESSION_SLICE_MAX_EXITS: u64 = 4096;
 /// Wall-clock PIT tick cap (~60 s at 100 Hz) for synchronous `microvm boot`.
 const SYNC_BOOT_MAX_TICKS: u64 = 60 * pit::HZ;
 const MAX_STRING_IO_STEPS: u64 = 4096;
-const IRQ_PIT_TIMER: u8 = 0x20;
-const IRQ_VIRTIO_BLK: u8 = 0x25;
-const IRQ_VIRTIO_NET: u8 = 0x26;
 const MAX_CONSOLE_LINES: usize = 24;
 /// Default MAC address assigned to the MicroVM VirtIO-Net device when no host NIC is present.
 const DEFAULT_GUEST_MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x60, 0x00, 0x01];
@@ -840,7 +837,7 @@ impl ChromeMicroVmRuntime {
                         let injected = inject_pending_irq(s, false);
                         if s.is_sync_boot {
                             if !injected && s.chipset.is_irq_unmasked(0) {
-                                let _ = s.vm.inject_external_irq(IRQ_PIT_TIMER);
+                                let _ = s.vm.inject_external_irq(s.chipset.irq_vector(0));
                             }
                             let linux_banner =
                                 contains_bytes(self.uart.tx_bytes(), b"Linux version ");
@@ -1060,28 +1057,32 @@ impl ChromeMicroVmRuntime {
 
 fn inject_pending_irq(s: &mut LinuxVmSession, allow_periodic_timer: bool) -> bool {
     if s.pending_blk_irq && s.chipset.is_irq_unmasked(VIRTIO_BLK_IRQ as u8) {
-        if s.vm.inject_external_irq(IRQ_VIRTIO_BLK) {
+        if s.vm
+            .inject_external_irq(s.chipset.irq_vector(VIRTIO_BLK_IRQ as u8))
+        {
             s.pending_blk_irq = false;
             return true;
         }
         return false;
     }
     if s.pending_net_irq && s.chipset.is_irq_unmasked(VIRTIO_NET_IRQ as u8) {
-        if s.vm.inject_external_irq(IRQ_VIRTIO_NET) {
+        if s.vm
+            .inject_external_irq(s.chipset.irq_vector(VIRTIO_NET_IRQ as u8))
+        {
             s.pending_net_irq = false;
             return true;
         }
         return false;
     }
     if s.pending_timer_irq && s.chipset.is_irq_unmasked(0) {
-        if s.vm.inject_external_irq(IRQ_PIT_TIMER) {
+        if s.vm.inject_external_irq(s.chipset.irq_vector(0)) {
             s.pending_timer_irq = false;
             return true;
         }
         return false;
     }
     if allow_periodic_timer && s.chipset.is_irq_unmasked(0) {
-        return s.vm.inject_external_irq(IRQ_PIT_TIMER);
+        return s.vm.inject_external_irq(s.chipset.irq_vector(0));
     }
     false
 }

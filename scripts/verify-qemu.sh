@@ -3847,15 +3847,17 @@ do
 done
 
 echo "=== [6e/6] Persistent Linux MicroVM + Streamed ext4 Rootfs Probe ==="
-rm -f dist/qemu-microvm-rootfs.log /tmp/wmos-probe-vmlinuz /tmp/wmos-probe-initramfs-virt /tmp/wmos-alpine-minirootfs.tar.gz /tmp/wmos-linux-probe.img /tmp/wmos-probe-mon.sock
+rm -f dist/qemu-microvm-rootfs.log /tmp/wmos-probe-vmlinuz /tmp/wmos-probe-initramfs-virt /tmp/wmos-probe-modloop-virt /tmp/wmos-alpine-minirootfs.tar.gz /tmp/wmos-linux-probe.img /tmp/wmos-probe-mon.sock
 rm -rf /tmp/wmos-linux-probe
 
 ALPINE_EXPECT_PREFIX="[wmos-guest-rootfs] probe ok root=/dev/vda alpine=3.21"
 if curl -fsSL --retry 3 --max-time 60 -o /tmp/wmos-probe-vmlinuz \
     "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/netboot/vmlinuz-virt" \
     && curl -fsSL --retry 3 --max-time 90 -o /tmp/wmos-probe-initramfs-virt \
-    "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/netboot/initramfs-virt"; then
-    echo "Downloaded matching Alpine v3.21 vmlinuz-virt + initramfs-virt"
+    "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/netboot/initramfs-virt" \
+    && curl -fsSL --retry 3 --max-time 120 -o /tmp/wmos-probe-modloop-virt \
+    "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/netboot/modloop-virt"; then
+    echo "Downloaded matching Alpine v3.21 vmlinuz-virt + initramfs-virt + modloop-virt"
     if ! curl -fsSL --retry 3 --max-time 60 -o /tmp/wmos-alpine-minirootfs.tar.gz \
         "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/alpine-minirootfs-3.21.3-x86_64.tar.gz"; then
         echo "ERROR: Failed to download Alpine v3.21.3 minirootfs" >&2
@@ -3864,8 +3866,10 @@ if curl -fsSL --retry 3 --max-time 60 -o /tmp/wmos-probe-vmlinuz \
 elif curl -fsSL --retry 3 --max-time 60 -o /tmp/wmos-probe-vmlinuz \
     "https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/x86_64/netboot/vmlinuz-virt" \
     && curl -fsSL --retry 3 --max-time 90 -o /tmp/wmos-probe-initramfs-virt \
-    "https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/x86_64/netboot/initramfs-virt"; then
-    echo "Downloaded matching Alpine v3.20 vmlinuz-virt + initramfs-virt (fallback)"
+    "https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/x86_64/netboot/initramfs-virt" \
+    && curl -fsSL --retry 3 --max-time 120 -o /tmp/wmos-probe-modloop-virt \
+    "https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/x86_64/netboot/modloop-virt"; then
+    echo "Downloaded matching Alpine v3.20 vmlinuz-virt + initramfs-virt + modloop-virt (fallback)"
     ALPINE_EXPECT_PREFIX="[wmos-guest-rootfs] probe ok root=/dev/vda alpine=3.20"
     if curl -fsSL --retry 3 --max-time 60 -o /tmp/wmos-alpine-minirootfs.tar.gz \
         "https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/x86_64/alpine-minirootfs-3.20.6-x86_64.tar.gz"; then
@@ -3878,7 +3882,7 @@ elif curl -fsSL --retry 3 --max-time 60 -o /tmp/wmos-probe-vmlinuz \
         exit 1
     fi
 else
-    echo "ERROR: Failed to download matching Alpine vmlinuz-virt + initramfs-virt pair" >&2
+    echo "ERROR: Failed to download matching Alpine vmlinuz-virt + initramfs-virt + modloop-virt set" >&2
     exit 1
 fi
 
@@ -3886,11 +3890,13 @@ if [[ -x "${PWD}/musl-v1/out/bin/musl-gcc" ]]; then
     WMOS_MUSL_GCC="${PWD}/musl-v1/out/bin/musl-gcc" bash tools/wmos_build_linux_chrome_disk.sh \
         --build-probe-bundle /tmp/wmos-linux-probe \
         --kernel-initramfs /tmp/wmos-probe-initramfs-virt \
+        --kernel-modloop /tmp/wmos-probe-modloop-virt \
         --minirootfs /tmp/wmos-alpine-minirootfs.tar.gz
 else
     bash tools/wmos_build_linux_chrome_disk.sh \
         --build-probe-bundle /tmp/wmos-linux-probe \
         --kernel-initramfs /tmp/wmos-probe-initramfs-virt \
+        --kernel-modloop /tmp/wmos-probe-modloop-virt \
         --minirootfs /tmp/wmos-alpine-minirootfs.tar.gz
 fi
 
@@ -3909,7 +3915,7 @@ mcopy -i /tmp/wmos-linux-probe.img /tmp/wmos-probe-vmlinuz ::/linux/vmlinuz
 mcopy -i /tmp/wmos-linux-probe.img /tmp/wmos-linux-probe/initramfs.cpio.gz ::/linux/initramfs.cpio.gz
 mcopy -i /tmp/wmos-linux-probe.img /tmp/wmos-linux-probe/chrome-rootfs.ext4 ::/linux/chrome-rootfs.ext4
 
-trap 'stop_qemu; rm -f /tmp/wmos-probe-vmlinuz /tmp/wmos-probe-initramfs-virt /tmp/wmos-alpine-minirootfs.tar.gz /tmp/wmos-linux-probe.img /tmp/wmos-probe-mon.sock; rm -rf /tmp/wmos-linux-probe' EXIT
+trap 'stop_qemu; rm -f /tmp/wmos-probe-vmlinuz /tmp/wmos-probe-initramfs-virt /tmp/wmos-probe-modloop-virt /tmp/wmos-alpine-minirootfs.tar.gz /tmp/wmos-linux-probe.img /tmp/wmos-probe-mon.sock; rm -rf /tmp/wmos-linux-probe' EXIT
 qemu-system-x86_64 \
     -M q35 \
     -m 1536M \
@@ -4006,11 +4012,16 @@ if os.path.exists(sock_path):
             wait_for("[wmos] microvm session state=running", 15.0)
             send_cmd(s, "microvm stop")
             wait_for("[wmos] linux_microvm session stopped", 20.0)
+        else:
+            send_cmd(s, "microvm status")
+            wait_for("[wmos] microvm session state=", 15.0)
+            send_cmd(s, "microvm stop")
+            wait_for("[wmos] linux_microvm session stopped", 20.0)
 PY
 fi
 
 stop_qemu
-rm -f /tmp/wmos-probe-vmlinuz /tmp/wmos-probe-initramfs-virt /tmp/wmos-alpine-minirootfs.tar.gz /tmp/wmos-linux-probe.img /tmp/wmos-probe-mon.sock
+rm -f /tmp/wmos-probe-vmlinuz /tmp/wmos-probe-initramfs-virt /tmp/wmos-probe-modloop-virt /tmp/wmos-alpine-minirootfs.tar.gz /tmp/wmos-linux-probe.img /tmp/wmos-probe-mon.sock
 rm -rf /tmp/wmos-linux-probe
 trap - EXIT
 

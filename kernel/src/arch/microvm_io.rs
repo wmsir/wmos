@@ -356,8 +356,12 @@ impl VirtualLapic {
 pub struct VirtualChipset {
     pub pic_master_imr: u8,
     pub pic_slave_imr: u8,
+    pic_master_vector_base: u8,
+    pic_slave_vector_base: u8,
     pic_master_icw_left: u8,
     pic_slave_icw_left: u8,
+    pic_master_icw_idx: u8,
+    pic_slave_icw_idx: u8,
     pic_master_ready: bool,
     pub pit_ch0_reload: u16,
     pub pit_ch2_reload: u16,
@@ -385,8 +389,12 @@ impl VirtualChipset {
         Self {
             pic_master_imr: 0xFF,
             pic_slave_imr: 0xFF,
+            pic_master_vector_base: 0x20,
+            pic_slave_vector_base: 0x28,
             pic_master_icw_left: 0,
             pic_slave_icw_left: 0,
+            pic_master_icw_idx: 0,
+            pic_slave_icw_idx: 0,
             pic_master_ready: false,
             pit_ch0_reload: 0,
             pit_ch2_reload: 0,
@@ -428,6 +436,15 @@ impl VirtualChipset {
         self.pic_master_ready && irq < 8 && (self.pic_master_imr & (1u8 << irq)) == 0
     }
 
+    /// Returns the guest interrupt vector programmed via 8259A ICW2 for legacy `irq` (`0..16`).
+    pub fn irq_vector(&self, irq: u8) -> u8 {
+        if irq < 8 {
+            self.pic_master_vector_base.wrapping_add(irq)
+        } else {
+            self.pic_slave_vector_base.wrapping_add(irq.saturating_sub(8) & 0x07)
+        }
+    }
+
     /// Handles a guest `OUT` instruction on legacy PC I/O ports.
     pub fn io_out(&mut self, port: u16, _size: u8, val: u32, uart: &mut VirtualUart16550) {
         let b = (val & 0xFF) as u8;
@@ -436,6 +453,7 @@ impl VirtualChipset {
             0x20 => {
                 if (b & 0x10) != 0 {
                     self.pic_master_icw_left = if (b & 0x01) != 0 { 3 } else { 2 };
+                    self.pic_master_icw_idx = 2;
                     self.pic_master_ready = false;
                     self.pic_master_imr = 0xFF;
                 }
@@ -443,14 +461,20 @@ impl VirtualChipset {
             0xA0 => {
                 if (b & 0x10) != 0 {
                     self.pic_slave_icw_left = if (b & 0x01) != 0 { 3 } else { 2 };
+                    self.pic_slave_icw_idx = 2;
                     self.pic_slave_imr = 0xFF;
                 }
             }
             0x21 => {
                 if self.pic_master_icw_left > 0 {
+                    if self.pic_master_icw_idx == 2 {
+                        self.pic_master_vector_base = b & 0xF8;
+                    }
+                    self.pic_master_icw_idx = self.pic_master_icw_idx.saturating_add(1);
                     self.pic_master_icw_left -= 1;
                     if self.pic_master_icw_left == 0 {
                         self.pic_master_ready = true;
+                        self.pic_master_icw_idx = 0;
                     }
                 } else {
                     self.pic_master_imr = b;
@@ -458,7 +482,14 @@ impl VirtualChipset {
             }
             0xA1 => {
                 if self.pic_slave_icw_left > 0 {
+                    if self.pic_slave_icw_idx == 2 {
+                        self.pic_slave_vector_base = b & 0xF8;
+                    }
+                    self.pic_slave_icw_idx = self.pic_slave_icw_idx.saturating_add(1);
                     self.pic_slave_icw_left -= 1;
+                    if self.pic_slave_icw_left == 0 {
+                        self.pic_slave_icw_idx = 0;
+                    }
                 } else {
                     self.pic_slave_imr = b;
                 }
@@ -868,6 +899,19 @@ pub fn microvm_io_selftest() -> bool {
     chip.reboot_requested = false;
     chip.io_out(0xCF9, 1, 0x06, &mut uart);
     if !chip.reboot_requested {
+        return false;
+    }
+    // Verify 8259A ICW1..ICW4 vector base remapping (Linux uses master 0x30, slave 0x38).
+    chip.io_out(0x20, 1, 0x11, &mut uart);
+    chip.io_out(0x21, 1, 0x30, &mut uart);
+    chip.io_out(0x21, 1, 0x04, &mut uart);
+    chip.io_out(0x21, 1, 0x01, &mut uart);
+    chip.io_out(0x21, 1, 0xDE, &mut uart);
+    if chip.irq_vector(0) != 0x30
+        || chip.irq_vector(5) != 0x35
+        || !chip.is_irq_unmasked(0)
+        || !chip.is_irq_unmasked(5)
+    {
         return false;
     }
 

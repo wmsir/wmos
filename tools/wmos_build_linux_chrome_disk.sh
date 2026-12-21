@@ -23,6 +23,7 @@ OUT_DIR="${REPO_ROOT}/dist/wmos-linux-chrome"
 MINI_INITRAMFS_DIR=""
 PROBE_BUNDLE_DIR=""
 KERNEL_INITRAMFS_PATH=""
+KERNEL_MODLOOP_PATH=""
 MINIROOTFS_TAR_PATH=""
 LOCAL_KERNEL=""
 DISPLAY_WIDTH="1024"
@@ -46,6 +47,7 @@ Options:
   --build-mini-initramfs <dir>    Compile wmos-chrome-guest and build minimal initramfs.cpio.gz
   --build-probe-bundle <dir>      Build stage-1 initramfs.cpio.gz + chrome-rootfs.ext4 probe bundle
   --kernel-initramfs <path>       Alpine initramfs-virt matching vmlinuz-virt (for module extraction)
+  --kernel-modloop <path>         Alpine modloop-virt squashfs matching vmlinuz-virt (for ext4 closure)
   --minirootfs <tar.gz>           Alpine minirootfs tarball (for probe ext4 rootfs)
   --out-dir <dir>                 Output directory (default: dist/wmos-linux-chrome)
   --kernel <path>                 Use an existing local x86_64 bzImage as vmlinuz
@@ -112,6 +114,14 @@ parse_args() {
                     exit 1
                 fi
                 KERNEL_INITRAMFS_PATH="$2"
+                shift 2
+                ;;
+            --kernel-modloop)
+                if [[ $# -lt 2 ]]; then
+                    log_err "--kernel-modloop requires a file path"
+                    exit 1
+                fi
+                KERNEL_MODLOOP_PATH="$2"
                 shift 2
                 ;;
             --minirootfs)
@@ -443,7 +453,8 @@ EOF
 extract_modules_closure() {
     local initramfs_virt="$1"
     local stage_rootfs="$2"
-    local tmp_mod
+    local modloop_path="${3:-}"
+    local tmp_mod tmp_modloop=""
 
     if [[ ! -f "${initramfs_virt}" ]]; then
         log_err "Alpine initramfs-virt not found: ${initramfs_virt}"
@@ -473,25 +484,63 @@ extract_modules_closure() {
         (cd "${tmp_mod}" && gzip -dc "${initramfs_virt}" | cpio -idmu --quiet 2>/dev/null || true)
     fi
 
+    if [[ -n "${modloop_path}" ]]; then
+        if [[ ! -f "${modloop_path}" ]]; then
+            rm -rf "${tmp_mod}"
+            log_err "Alpine modloop-virt not found: ${modloop_path}"
+            return 1
+        fi
+        if ! command -v unsquashfs >/dev/null 2>&1; then
+            rm -rf "${tmp_mod}"
+            log_err "unsquashfs (squashfs-tools) is required to extract ${modloop_path}"
+            return 1
+        fi
+        tmp_modloop="$(mktemp -d)"
+        log_info "Extracting full kernel module tree from ${modloop_path}..."
+        unsquashfs -f -d "${tmp_modloop}/root" "${modloop_path}" >/dev/null
+    fi
+
     local py_rc=0
-    python3 - "${tmp_mod}" "${stage_rootfs}" <<'PYEOF' || py_rc=$?
+    python3 - "${tmp_mod}" "${stage_rootfs}" "${tmp_modloop}" <<'PYEOF' || py_rc=$?
 import gzip, os, shutil, subprocess, sys
 
 tmp_mod = sys.argv[1]
 stage_rootfs = sys.argv[2]
+tmp_modloop = sys.argv[3] if len(sys.argv) > 3 else ""
 mod_out_dir = os.path.join(stage_rootfs, "lib", "modules")
 os.makedirs(mod_out_dir, exist_ok=True)
 
-modules_root = os.path.join(tmp_mod, "lib", "modules")
-if not os.path.isdir(modules_root):
+initrd_mod_root = os.path.join(tmp_mod, "lib", "modules")
+if not os.path.isdir(initrd_mod_root):
     raise SystemExit("[wmos-linux-chrome] ERROR: lib/modules missing in extracted initramfs-virt")
 
-kvers = sorted(d for d in os.listdir(modules_root) if os.path.isdir(os.path.join(modules_root, d)))
+kvers = sorted(d for d in os.listdir(initrd_mod_root) if os.path.isdir(os.path.join(initrd_mod_root, d)))
 if not kvers:
     raise SystemExit("[wmos-linux-chrome] ERROR: no kernel version directory under lib/modules")
 
-kver_dir = os.path.join(modules_root, kvers[0])
-print(f"[wmos-linux-chrome] Using kernel modules dir: lib/modules/{kvers[0]}")
+initrd_kver = kvers[0]
+initrd_kver_dir = os.path.join(initrd_mod_root, initrd_kver)
+print(f"[wmos-linux-chrome] Initramfs kernel modules dir: lib/modules/{initrd_kver}")
+
+kver_dir = initrd_kver_dir
+if tmp_modloop:
+    ml_root = os.path.join(tmp_modloop, "root")
+    ml_base = None
+    for cand in (os.path.join(ml_root, "modules"), os.path.join(ml_root, "lib", "modules")):
+        if os.path.isdir(cand):
+            ml_base = cand
+            break
+    if ml_base is None:
+        raise SystemExit("[wmos-linux-chrome] ERROR: modules/ not found in extracted modloop-virt")
+    ml_kvers = sorted(d for d in os.listdir(ml_base) if os.path.isdir(os.path.join(ml_base, d)))
+    if not ml_kvers:
+        raise SystemExit("[wmos-linux-chrome] ERROR: no kernel version directory under modloop-virt")
+    if initrd_kver not in ml_kvers:
+        raise SystemExit(
+            f"[wmos-linux-chrome] ERROR: modloop-virt kernel version {ml_kvers} does not match initramfs-virt {initrd_kver}"
+        )
+    kver_dir = os.path.join(ml_base, initrd_kver)
+    print(f"[wmos-linux-chrome] Using modloop-virt kernel modules dir: {initrd_kver}")
 
 def norm_name(path_or_name: str) -> str:
     base = os.path.basename(path_or_name.strip())
@@ -501,20 +550,21 @@ def norm_name(path_or_name: str) -> str:
             break
     return base.replace("-", "_")
 
-builtin = set()
-builtin_path = os.path.join(kver_dir, "modules.builtin")
-if os.path.isfile(builtin_path):
-    with open(builtin_path, "r", encoding="utf-8", errors="replace") as f:
-        for line in f:
-            line = line.strip()
-            if line:
-                builtin.add(norm_name(line))
-
-dep_path = os.path.join(kver_dir, "modules.dep")
-deps_by_rel = {}
-rel_by_norm = {}
-if os.path.isfile(dep_path):
-    with open(dep_path, "r", encoding="utf-8", errors="replace") as f:
+def load_builtin_and_deps(mdir: str):
+    bset = set()
+    bpath = os.path.join(mdir, "modules.builtin")
+    if os.path.isfile(bpath):
+        with open(bpath, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    bset.add(norm_name(line))
+    dmap = {}
+    rmap = {}
+    dpath = os.path.join(mdir, "modules.dep")
+    if not os.path.isfile(dpath):
+        raise SystemExit(f"[wmos-linux-chrome] ERROR: modules.dep not found in {mdir}")
+    with open(dpath, "r", encoding="utf-8", errors="replace") as f:
         for line in f:
             line = line.strip()
             if not line or ":" not in line:
@@ -522,23 +572,27 @@ if os.path.isfile(dep_path):
             mod_rel, rest = line.split(":", 1)
             mod_rel = mod_rel.strip()
             deps = [d.strip() for d in rest.split() if d.strip()]
-            deps_by_rel[mod_rel] = deps
-            rel_by_norm[norm_name(mod_rel)] = mod_rel
-else:
-    raise SystemExit(f"[wmos-linux-chrome] ERROR: modules.dep not found in {kver_dir}")
+            dmap[mod_rel] = deps
+            rmap[norm_name(mod_rel)] = mod_rel
+    for dp, _, fns in os.walk(mdir):
+        for fn in fns:
+            if fn.endswith((".ko", ".ko.gz", ".ko.zst", ".ko.xz")):
+                rel = os.path.relpath(os.path.join(dp, fn), mdir).replace("\\", "/")
+                n = norm_name(fn)
+                if n not in rmap:
+                    rmap[n] = rel
+    return bset, dmap, rmap
 
-# Scan filesystem in case a compressed module isn't keyed identically
-for dp, _, fns in os.walk(kver_dir):
-    for fn in fns:
-        if fn.endswith((".ko", ".ko.gz", ".ko.zst", ".ko.xz")):
-            rel = os.path.relpath(os.path.join(dp, fn), kver_dir).replace("\\", "/")
-            n = norm_name(fn)
-            if n not in rel_by_norm:
-                rel_by_norm[n] = rel
+builtin, deps_by_rel, rel_by_norm = load_builtin_and_deps(kver_dir)
+
+ext4_norm = norm_name("ext4")
+if ext4_norm not in builtin and ext4_norm not in rel_by_norm:
+    raise SystemExit(
+        "[wmos-linux-chrome] ERROR: ext4 module not found in initramfs-virt or modloop-virt"
+    )
 
 roots = ["virtio_mmio", "virtio_blk", "ext4"]
-optional_roots = ["crc32c_generic"]
-for r in optional_roots:
+for r in ("crc32c_generic", "crc32c-intel"):
     rn = norm_name(r)
     if rn in rel_by_norm and rn not in builtin:
         roots.append(r)
@@ -617,6 +671,9 @@ with open(order_path, "w", encoding="utf-8", newline="\n") as f:
 print(f"[wmos-linux-chrome] Module closure count={len(order_lines)}: " + ", ".join(order_lines))
 PYEOF
     rm -rf "${tmp_mod}"
+    if [[ -n "${tmp_modloop}" ]]; then
+        rm -rf "${tmp_modloop}"
+    fi
     return "${py_rc}"
 }
 
@@ -648,6 +705,7 @@ build_probe_bundle() {
     local out_ext4="${target_dir}/chrome-rootfs.ext4"
     local dl_dir="${target_dir}/.downloads"
     local initramfs_virt="${KERNEL_INITRAMFS_PATH}"
+    local modloop_virt="${KERNEL_MODLOOP_PATH}"
     local minirootfs_tar="${MINIROOTFS_TAR_PATH}"
     local size_mb="${ROOTFS_MB:-48}"
 
@@ -662,6 +720,11 @@ build_probe_bundle() {
         log_info "Downloading Alpine ${ALPINE_BRANCH} initramfs-virt..."
         download_file "${ALPINE_MIRROR}/${ALPINE_BRANCH}/releases/x86_64/netboot/initramfs-virt" "${initramfs_virt}"
     fi
+    if [[ -z "${modloop_virt}" ]]; then
+        modloop_virt="${dl_dir}/modloop-virt"
+        log_info "Downloading Alpine ${ALPINE_BRANCH} modloop-virt..."
+        download_file "${ALPINE_MIRROR}/${ALPINE_BRANCH}/releases/x86_64/netboot/modloop-virt" "${modloop_virt}"
+    fi
     if [[ -z "${minirootfs_tar}" ]]; then
         minirootfs_tar="${dl_dir}/alpine-minirootfs-${ALPINE_MINIROOTFS_VER}-x86_64.tar.gz"
         log_info "Downloading Alpine ${ALPINE_MINIROOTFS_VER} x86_64 minirootfs..."
@@ -672,7 +735,7 @@ build_probe_bundle() {
     cp "${stage1_dir}/usr/bin/wmos-chrome-guest" "${stage1_dir}/init"
     chmod 0755 "${stage1_dir}/init" "${stage1_dir}/usr/bin/wmos-chrome-guest"
 
-    extract_modules_closure "${initramfs_virt}" "${stage1_dir}"
+    extract_modules_closure "${initramfs_virt}" "${stage1_dir}" "${modloop_virt}"
     pack_cpio_gz "${stage1_dir}" "${out_cpio}"
 
     tar -xzf "${minirootfs_tar}" -C "${ext4_dir}"
@@ -864,13 +927,20 @@ build_alpine_chromium() {
         download_file "${ALPINE_MIRROR}/${ALPINE_BRANCH}/releases/x86_64/netboot/initramfs-virt" "${alpine_initramfs}"
     fi
 
+    local alpine_modloop="${KERNEL_MODLOOP_PATH}"
+    if [[ -z "${alpine_modloop}" ]]; then
+        alpine_modloop="${work_dir}/modloop-virt"
+        log_info "Downloading Alpine ${ALPINE_BRANCH} modloop-virt..."
+        download_file "${ALPINE_MIRROR}/${ALPINE_BRANCH}/releases/x86_64/netboot/modloop-virt" "${alpine_modloop}"
+    fi
+
     mkdir -p "${initramfs_dir}/bin" "${initramfs_dir}/sbin" "${initramfs_dir}/usr/bin" \
              "${initramfs_dir}/proc" "${initramfs_dir}/sys" "${initramfs_dir}/dev" \
              "${initramfs_dir}/tmp" "${initramfs_dir}/mnt/root" "${initramfs_dir}/lib/modules"
     cp "${rootfs}/usr/bin/wmos-chrome-guest" "${initramfs_dir}/usr/bin/wmos-chrome-guest"
     cp "${rootfs}/usr/bin/wmos-chrome-guest" "${initramfs_dir}/init"
     chmod 0755 "${initramfs_dir}/init" "${initramfs_dir}/usr/bin/wmos-chrome-guest"
-    extract_modules_closure "${alpine_initramfs}" "${initramfs_dir}"
+    extract_modules_closure "${alpine_initramfs}" "${initramfs_dir}" "${alpine_modloop}"
     pack_cpio_gz "${initramfs_dir}" "${OUT_DIR}/initramfs.cpio.gz"
 
     log_info "Creating ${size_mb} MiB ext4 rootfs image..."
