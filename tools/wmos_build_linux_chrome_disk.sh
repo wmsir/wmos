@@ -159,7 +159,11 @@ parse_args() {
 }
 
 detect_cc() {
-    if command -v musl-gcc >/dev/null 2>&1; then
+    if [[ -n "${WMOS_MUSL_GCC:-}" && -x "${WMOS_MUSL_GCC}" ]]; then
+        printf '%s' "${WMOS_MUSL_GCC}"
+    elif [[ -x "${REPO_ROOT}/musl-v1/out/bin/musl-gcc" ]]; then
+        printf '%s' "${REPO_ROOT}/musl-v1/out/bin/musl-gcc"
+    elif command -v musl-gcc >/dev/null 2>&1; then
         printf 'musl-gcc'
     elif command -v x86_64-linux-musl-gcc >/dev/null 2>&1; then
         printf 'x86_64-linux-musl-gcc'
@@ -187,11 +191,12 @@ compile_guest_daemon() {
     fi
 
     mkdir -p "$(dirname "${out_bin}")"
-    if "${cc_bin}" -std=c99 -O2 -Wall -Wextra -Werror -march=x86-64 -mno-avx -mno-avx2 -static "${GUEST_SRC}" -o "${out_bin}"; then
-        log_info "Compiled static guest daemon (${cc_bin}): ${out_bin}"
+    local v1_flags="-march=x86-64 -mtune=generic -msse2 -mno-sse3 -mno-ssse3 -mno-sse4.1 -mno-sse4.2 -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma -mno-popcnt -mno-lzcnt -mno-movbe -fcf-protection=none"
+    if "${cc_bin}" -std=c99 -O2 -Wall -Wextra -Werror ${v1_flags} -static -no-pie "${GUEST_SRC}" -o "${out_bin}"; then
+        log_info "Compiled static x86-64-v1 guest daemon (${cc_bin}): ${out_bin}"
     else
         log_info "WARNING: static link failed with ${cc_bin}; falling back to dynamic ELF (install musl-gcc for standalone PID 1 initramfs)"
-        "${cc_bin}" -std=c99 -O2 -Wall -Wextra -Werror -march=x86-64 -mno-avx -mno-avx2 "${GUEST_SRC}" -o "${out_bin}"
+        "${cc_bin}" -std=c99 -O2 -Wall -Wextra -Werror ${v1_flags} "${GUEST_SRC}" -o "${out_bin}"
         log_info "Compiled dynamic guest daemon (${cc_bin}): ${out_bin}"
     fi
 }

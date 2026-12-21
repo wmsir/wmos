@@ -3697,7 +3697,11 @@ if [[ "${VMLINUZ_BYTES}" -le 1048576 ]]; then
 fi
 echo "Linux bzImage ready: /tmp/wmos-linux-vmlinuz (${VMLINUZ_BYTES} bytes)"
 
-bash tools/wmos_build_linux_chrome_disk.sh --build-mini-initramfs /tmp/wmos-linux-stage
+if [[ -x "${PWD}/musl-v1/out/bin/musl-gcc" ]]; then
+    WMOS_MUSL_GCC="${PWD}/musl-v1/out/bin/musl-gcc" bash tools/wmos_build_linux_chrome_disk.sh --build-mini-initramfs /tmp/wmos-linux-stage
+else
+    bash tools/wmos_build_linux_chrome_disk.sh --build-mini-initramfs /tmp/wmos-linux-stage
+fi
 
 dd if=/dev/zero of=/tmp/wmos-linux-microvm.img bs=1M count=48 status=none
 mformat -i /tmp/wmos-linux-microvm.img -F -v WMOSLINUX ::

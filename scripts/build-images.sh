@@ -701,8 +701,18 @@ echo "Chrome MicroVM guest daemon self-test: ${GUEST_TEST_OUT}"
 echo "${GUEST_TEST_OUT}" | grep -qF "WMOS_CHROME_MICROVM_GUEST_PASS fb_magic=WMFB in_ver=2 seq=2"
 echo "${GUEST_TEST_OUT}" | grep -qF "events=11 url=https://qq.com/"
 rm -f dist/wmos_chrome_microvm_guest_test
-if command -v musl-gcc >/dev/null 2>&1; then
-    musl-gcc -std=c99 -O2 -Wall -Wextra -Werror -march=x86-64 -mno-avx -mno-avx2 -static tools/wmos_chrome_microvm_guest.c -o dist/wmos_chrome_microvm_guest_static_test
+if [[ -x "${MUSL_GCC}" ]]; then
+    "${MUSL_GCC}" -std=c99 -O2 -Wall -Wextra -Werror ${BASELINE_CFLAGS} -static -no-pie tools/wmos_chrome_microvm_guest.c -o dist/wmos_chrome_microvm_guest_static_test
+    GUEST_BAD_INSNS="$(objdump -d --no-show-raw-insn dist/wmos_chrome_microvm_guest_static_test \
+        | awk -F'\t' 'NF>=2 { split($2, a, " "); print a[1] }' \
+        | grep -vE '^(verr|verw)$' \
+        | grep -E '^(v[a-z0-9]+|shrx|shlx|sarx|rorx|mulx|andn|bzhi|bextr|blsi|blsmsk|blsr|lzcnt|popcnt|movbe|pblend[a-z]+|round[sp][sd]|crc32|pcmp[ei]str[im]|pcmpgtq|pinsr[bdq]|pextr[bdq]|pmov[sz]x[a-z]+|pmulld|pmuldq|phadd[a-z]+|phsub[a-z]+|pshufb|palignr|pmaddubsw|pabs[bdw]|psign[bdw])$' \
+        | sort | uniq -c | head -n 20 || true)"
+    if [[ -n "${GUEST_BAD_INSNS}" ]]; then
+        echo "ERROR: dist/wmos_chrome_microvm_guest_static_test contains non-baseline x86-64-v1 instructions:" >&2
+        echo "${GUEST_BAD_INSNS}" >&2
+        exit 1
+    fi
     GUEST_STATIC_OUT="$(./dist/wmos_chrome_microvm_guest_static_test --self-test)"
     echo "Chrome MicroVM static musl guest daemon self-test: ${GUEST_STATIC_OUT}"
     echo "${GUEST_STATIC_OUT}" | grep -qF "WMOS_CHROME_MICROVM_GUEST_PASS fb_magic=WMFB in_ver=2 seq=2"
