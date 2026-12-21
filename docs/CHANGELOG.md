@@ -31,7 +31,9 @@
   - **商用图标、窗口边框、高精度光标与去黑框浮字（`icons.rs`、`ui.rs`、`plugin.rs`、`desktop.rs`、`player.rs`、`kernel-aarch64`）**：全面升级 `draw_squircle_base` 与 13 枚 Dock/桌面图标（Finder S 型曲线与 AA 微笑、Terminal/Monitor AA 描绘、Notes 缝线与铅笔、Calculator 渐变键帽、Paint 3D 颜料滴、App Store 叠层 AA `A`、Settings 12 齿 AA 齿轮、IoT 暖光窗、Media AA 镜头环、Calendar TTF 日期、Photos 八瓣风车花）与菜单栏 AA 微图标；窗口升级 `radius=12`、更深柔和阴影、径向渐变红黄绿灯、TTF 居中标题与 `16×22` 带阴影抗锯齿指针；macOS/iPadOS/iOS 菜单栏/Dock/组件/搜索栏大幅减弱生硬白框，移除 iOS SpringBoard 图标文字黑底胶囊与压角绿点，改为双层柔阴影浮字；ARM64 桌面同步升级 4×4 Bayer 抖动天空、平滑山脊与柔和 Dock 玻璃边框。
   - **自检、首轮截图精修与版本**：新增 `[wmos] visual_v61 selftest ok art_4k=ok squircle=ok` 并在 `scripts/verify-qemu.sh` 断言；基于首轮 CI 截图审查升级 `draw_wifi_icon` 为 `4×4` 同心圆弧 AA 图标、将 iPadOS 台前调度分屏按钮改为磨砂强调玻璃胶囊、增大 Dock 与底部 Home 条呼吸间距（`IPADOS_DOCK_AREA_H=82`）、优化 Media 侧栏格式徽章垂直居中与 `投送` 右边距、柔和接力通知玻璃，并在 `browser.rs` `load_http_url()` 增加单次自动 TCP 重试以消除偶发网络抖动；全栈版本升至 `61.0.0` / `26M6100`。
 - **验证结果**：
-  - 待本地编译检查与 GitHub Actions 8 阶段双架构 CI + `v60` vs `v61` 并排 5 屏视觉审查回填。
+  - 本地 `kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**`X64_RC=0 X64_WARN=0`**；`SH_CR_TOTAL=0`、`STALE_COUNT=0`、`EMBEDDED_PY_OK=6`、`wmos_redteam_audit.py` **`OVERALL VERDICT: PASS`**（`215` 个 Rust 文件 / `212839` 行，`f32/f64=0`）。
+  - GitHub Actions 8 阶段双架构 CI（Run [#50713797550](https://github.com/wmsir/wmos/actions/runs/50713797550)）：**`success`**（`14m02s`）！全部阶段通过 `[wmos] visual_v61 selftest ok art_4k=ok squircle=ok`、`sequoia_4k.jpg (1920x1080 src=3840x2160 JPEG)`、`music.mp3 ... cover=true`、`[wmos] chrome canvas ok w=200 h=100 ops=2`、Stage `[6d/6]` 上游 Alpine Linux `6.12` MicroVM 冷启动（`exits=94577`、`linux_banner=true`、`shm_zc=true`）与 `[wmos-arm64] boot ok (v61.0.0)`。
+  - 5 屏 `v60` vs `v61` 并排视觉审查（`boot-preview-v61.png` / `ipados-preview-v61.png` / `ios-preview-v61.png` / `kiosk-preview-v61.png` / `arm64-preview-v61.png`）：**`VERDICT: SHIP`**（`5/5 PASS`）。
 
 ---
 
