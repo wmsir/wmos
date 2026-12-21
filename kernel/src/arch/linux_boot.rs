@@ -536,6 +536,22 @@ pub fn build_default_chrome_cmdline(ram_mib: u64) -> String {
     )
 }
 
+/// Builds the WMOS v63 persistent session kernel command line.
+///
+/// Always boots via initramfs (`rdinit=/init`), appending `wmos_root=/dev/vda`
+/// only when a streamed ext4 rootfs image is attached.
+pub fn build_session_cmdline(ram_mib: u64, has_rootfs: bool) -> String {
+    let clamped_mib = ram_mib.clamp(64, 2048);
+    let mut cmdline = format!(
+        "console=ttyS0,115200n8 earlycon=uart,io,0x3f8,115200n8 nokaslr noapic nolapic acpi=off pci=off tsc=reliable lpj=1000000 reboot=k panic=-1 iomem=relaxed mem={}M rdinit=/init virtio_mmio.device=4K@0xd0000000:5 virtio_mmio.device=4K@0xd0001000:6 wmos_fb=0xe0000000 wmos_in=0xe1000000",
+        clamped_mib
+    );
+    if has_rootfs {
+        cmdline.push_str(" wmos_root=/dev/vda");
+    }
+    cmdline
+}
+
 /// Self-tests `bzImage` parsing, E820 `boot_params` assembly, guest GDT, and 4 GiB identity paging.
 pub fn linux_boot_selftest() -> bool {
     let setup_sects = 4u8;

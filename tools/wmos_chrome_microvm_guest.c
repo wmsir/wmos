@@ -44,7 +44,11 @@
 #ifdef __linux__
 #include <sys/mount.h>
 #include <sys/reboot.h>
+#include <sys/syscall.h>
 #include <sys/sysmacros.h>
+#if !defined(SYS_finit_module) && defined(__x86_64__)
+#define SYS_finit_module 313
+#endif
 #endif
 
 /* -------------------------------------------------------------------------- */
@@ -189,16 +193,31 @@ static void magic_to_str(uint32_t magic, char out[5]) {
     out[4] = '\0';
 }
 
+static uint32_t g_crc32_table[256];
+static int g_crc32_table_ready = 0;
+
+static void crc32_init_table(void) {
+    uint32_t i;
+    uint32_t b;
+    for (i = 0U; i < 256U; i++) {
+        uint32_t c = i;
+        for (b = 0U; b < 8U; b++) {
+            uint32_t poly = (c & 1U) ? 0xEDB88320U : 0U;
+            c = (c >> 1) ^ poly;
+        }
+        g_crc32_table[i] = c;
+    }
+    g_crc32_table_ready = 1;
+}
+
 static uint32_t crc32_ieee(const uint8_t *data, size_t len) {
     uint32_t crc = 0xFFFFFFFFU;
     size_t i;
-    uint32_t b;
+    if (!g_crc32_table_ready) {
+        crc32_init_table();
+    }
     for (i = 0U; i < len; i++) {
-        crc ^= (uint32_t)data[i];
-        for (b = 0U; b < 8U; b++) {
-            uint32_t poly = (crc & 1U) ? 0xEDB88320U : 0U;
-            crc = (crc >> 1) ^ poly;
-        }
+        crc = (crc >> 8) ^ g_crc32_table[(crc ^ (uint32_t)data[i]) & 0xFFU];
     }
     return ~crc;
 }
@@ -817,6 +836,7 @@ typedef struct {
     uint32_t height;
     uint32_t max_frames;
     int self_test;
+    int rootfs_probe;
 } GuestConfig;
 
 #ifndef _WIN32
@@ -937,6 +957,7 @@ static pid_t spawn_chrome(const GuestConfig *cfg) {
             (char *)cfg->chrome_bin,
             "--no-sandbox",
             "--disable-gpu",
+            "--kiosk",
             "--disable-dev-shm-usage",
             "--no-first-run",
             "--no-default-browser-check",
@@ -1445,6 +1466,401 @@ do_reboot:
     }
     return 0;
 }
+
+static int read_small_file(const char *path, char *buf, size_t cap) {
+    int fd;
+    size_t total = 0U;
+    ssize_t n;
+    if (path == NULL || buf == NULL || cap < 2U) {
+        return -1;
+    }
+    fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        return -1;
+    }
+    while (total + 1U < cap) {
+        n = read(fd, buf + total, (cap - 1U) - total);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            close(fd);
+            return -1;
+        }
+        if (n == 0) {
+            break;
+        }
+        total += (size_t)n;
+    }
+    close(fd);
+    buf[total] = '\0';
+    return (int)total;
+}
+
+static void trim_ascii_whitespace(char *s) {
+    size_t len;
+    size_t start = 0U;
+    if (s == NULL) {
+        return;
+    }
+    len = strlen(s);
+    while (len > 0U && (s[len - 1U] == '\n' || s[len - 1U] == '\r' ||
+                        s[len - 1U] == ' ' || s[len - 1U] == '\t')) {
+        s[--len] = '\0';
+    }
+    while (s[start] == ' ' || s[start] == '\t' || s[start] == '\r' || s[start] == '\n') {
+        start++;
+    }
+    if (start > 0U) {
+        memmove(s, s + start, strlen(s + start) + 1U);
+    }
+}
+
+static int extract_cmdline_param(const char *cmdline, const char *key, char *out, size_t out_cap) {
+    const char *p = cmdline;
+    size_t key_len;
+    if (cmdline == NULL || key == NULL || out == NULL || out_cap < 2U) {
+        return 0;
+    }
+    key_len = strlen(key);
+    while (*p != '\0') {
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') {
+            p++;
+        }
+        if (*p == '\0') {
+            break;
+        }
+        if (strncmp(p, key, key_len) == 0) {
+            const char *val = p + key_len;
+            size_t n = 0U;
+            while (*val != '\0' && *val != ' ' && *val != '\t' && *val != '\n' && *val != '\r') {
+                if (n + 1U < out_cap) {
+                    out[n++] = *val;
+                }
+                val++;
+            }
+            out[n] = '\0';
+            return (n > 0U) ? 1 : 0;
+        }
+        while (*p != '\0' && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r') {
+            p++;
+        }
+    }
+    return 0;
+}
+
+static uint32_t parse_memtotal_mib(const char *meminfo) {
+    const char *p = meminfo;
+    uint32_t kb = 0U;
+    if (meminfo == NULL) {
+        return 0U;
+    }
+    while (*p != '\0') {
+        if (strncmp(p, "MemTotal:", 9U) == 0) {
+            p += 9U;
+            while (*p == ' ' || *p == '\t') {
+                p++;
+            }
+            while (*p >= '0' && *p <= '9') {
+                uint32_t d = (uint32_t)(*p - '0');
+                if (kb <= 0xFFFFFFFFU / 10U) {
+                    kb = kb * 10U + d;
+                }
+                p++;
+            }
+            return kb / 1024U;
+        }
+        while (*p != '\0' && *p != '\n') {
+            p++;
+        }
+        if (*p == '\n') {
+            p++;
+        }
+    }
+    return 0U;
+}
+
+static void stage1_fail_reboot(int kmsg_fd, const char *step, int err) {
+    char log_buf[320];
+    snprintf(log_buf, sizeof(log_buf),
+             "[wmos-guest-init] stage1 error=%s errno=%d",
+             step, err);
+    pid1_kmsg_log(kmsg_fd, log_buf);
+    if (kmsg_fd >= 0) {
+        close(kmsg_fd);
+    }
+    fflush(stdout);
+    fflush(stderr);
+    (void)reboot(0x01234567); /* LINUX_REBOOT_CMD_RESTART */
+    for (;;) {
+        (void)pause();
+    }
+}
+
+static int run_linux_stage1_init(const char *root_dev) {
+    int kmsg_fd = -1;
+    char order_buf[4096];
+    char log_buf[320];
+    uint32_t loaded = 0U;
+    uint32_t waited;
+    struct stat st;
+    int dev_ready = 0;
+    int last_err = ENOENT;
+    char *init_argv[2];
+
+    (void)mkdir("/proc", 0755);
+    if (mount("proc", "/proc", "proc", 0, NULL) != 0 && errno != EBUSY) {
+        last_err = errno;
+    }
+    (void)mkdir("/sys", 0755);
+    if (mount("sysfs", "/sys", "sysfs", 0, NULL) != 0 && errno != EBUSY) {
+        last_err = errno;
+    }
+    (void)mkdir("/dev", 0755);
+    if (mount("devtmpfs", "/dev", "devtmpfs", 0, NULL) != 0 && errno != EBUSY) {
+        last_err = errno;
+    }
+    if (access("/dev/kmsg", F_OK) != 0) {
+        (void)mknod("/dev/kmsg", (mode_t)(S_IFCHR | 0600), makedev(1, 11));
+    }
+    kmsg_fd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
+
+    if (read_small_file("/lib/modules/wmos.order", order_buf, sizeof(order_buf)) > 0) {
+        char *line = order_buf;
+        while (*line != '\0') {
+            char *next = strchr(line, '\n');
+            if (next != NULL) {
+                *next = '\0';
+                next++;
+            } else {
+                next = line + strlen(line);
+            }
+            trim_ascii_whitespace(line);
+            if (line[0] != '\0' && line[0] != '#') {
+                int mfd = open(line, O_RDONLY | O_CLOEXEC);
+                if (mfd < 0) {
+                    stage1_fail_reboot(kmsg_fd, "open_module", errno);
+                }
+                if (syscall(SYS_finit_module, mfd, "", 0) != 0) {
+                    int ferr = errno;
+                    close(mfd);
+                    if (ferr != EEXIST) {
+                        stage1_fail_reboot(kmsg_fd, "finit_module", ferr);
+                    }
+                } else {
+                    close(mfd);
+                    loaded++;
+                }
+            }
+            line = next;
+        }
+    }
+
+    snprintf(log_buf, sizeof(log_buf), "[wmos-guest-init] modules loaded=%u", loaded);
+    pid1_kmsg_log(kmsg_fd, log_buf);
+
+    /* Poll for root block device up to 15 s (300 x 50 ms). */
+    for (waited = 0U; waited < 300U; waited++) {
+        if (stat(root_dev, &st) == 0 && S_ISBLK(st.st_mode)) {
+            dev_ready = 1;
+            break;
+        }
+        last_err = errno;
+        sleep_ms(50U);
+    }
+    if (!dev_ready) {
+        stage1_fail_reboot(kmsg_fd, "wait_root_dev", last_err);
+    }
+
+    (void)mkdir("/mnt", 0755);
+    (void)mkdir("/mnt/root", 0755);
+    if (mount(root_dev, "/mnt/root", "ext4", MS_RDONLY, NULL) != 0) {
+        stage1_fail_reboot(kmsg_fd, "mount_root", errno);
+    }
+
+    snprintf(log_buf, sizeof(log_buf),
+             "[wmos-guest-init] rootfs mounted dev=%s fstype=ext4 ro=1",
+             root_dev);
+    pid1_kmsg_log(kmsg_fd, log_buf);
+
+    if (mount("/dev", "/mnt/root/dev", NULL, MS_MOVE, NULL) != 0) {
+        stage1_fail_reboot(kmsg_fd, "move_dev", errno);
+    }
+    if (mount("/proc", "/mnt/root/proc", NULL, MS_MOVE, NULL) != 0) {
+        stage1_fail_reboot(kmsg_fd, "move_proc", errno);
+    }
+    if (mount("/sys", "/mnt/root/sys", NULL, MS_MOVE, NULL) != 0) {
+        stage1_fail_reboot(kmsg_fd, "move_sys", errno);
+    }
+    if (chdir("/mnt/root") != 0) {
+        stage1_fail_reboot(kmsg_fd, "chdir_root", errno);
+    }
+    if (mount(".", "/", NULL, MS_MOVE, NULL) != 0) {
+        stage1_fail_reboot(kmsg_fd, "move_newroot", errno);
+    }
+    if (chroot(".") != 0) {
+        stage1_fail_reboot(kmsg_fd, "chroot", errno);
+    }
+    if (chdir("/") != 0) {
+        stage1_fail_reboot(kmsg_fd, "chdir_slash", errno);
+    }
+
+    init_argv[0] = "/sbin/wmos-chrome-init";
+    init_argv[1] = NULL;
+    execv("/sbin/wmos-chrome-init", init_argv);
+    stage1_fail_reboot(kmsg_fd, "execv", errno);
+    return 1;
+}
+
+static int run_rootfs_probe(const GuestConfig *cfg) {
+    const uint32_t w = 640U;
+    const uint32_t h = 400U;
+    const uint32_t pixel_count = w * h;
+    const size_t fb_bytes = sizeof(SharedFbHeader) + (size_t)pixel_count * sizeof(uint32_t);
+    const size_t fb_map_bytes = ((fb_bytes + WMOS_PAGE_SIZE - 1U) / WMOS_PAGE_SIZE) * WMOS_PAGE_SIZE;
+    const size_t in_map_bytes = WMOS_PAGE_SIZE;
+
+    int kmsg_fd = -1;
+    int fd = -1;
+    void *fb_map = MAP_FAILED;
+    void *in_map = MAP_FAILED;
+    SharedFbHeader *hdr = NULL;
+    uint32_t *shm_pixels = NULL;
+    SharedInputRing *ring = NULL;
+    char alpine_rel[64];
+    char meminfo_buf[1024];
+    char log_buf[360];
+    char url_buf[WMOS_URL_MAILBOX_CAP];
+    char clip_ack[320];
+    uint32_t mem_mib = 0U;
+    uint32_t frame_count = 0U;
+    int rc = 1;
+
+    if (access("/dev/kmsg", F_OK) != 0) {
+        (void)mknod("/dev/kmsg", (mode_t)(S_IFCHR | 0600), makedev(1, 11));
+    }
+    kmsg_fd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
+
+    if (read_small_file("/etc/alpine-release", alpine_rel, sizeof(alpine_rel)) > 0) {
+        trim_ascii_whitespace(alpine_rel);
+        if (alpine_rel[0] == '\0') {
+            (void)copy_cstr_buf(alpine_rel, sizeof(alpine_rel), "unknown");
+        }
+    } else {
+        (void)copy_cstr_buf(alpine_rel, sizeof(alpine_rel), "unknown");
+    }
+
+    if (read_small_file("/proc/meminfo", meminfo_buf, sizeof(meminfo_buf)) > 0) {
+        mem_mib = parse_memtotal_mib(meminfo_buf);
+    }
+
+    if (access(cfg->fb_dev, F_OK) != 0 && strcmp(cfg->fb_dev, "/dev/mem") == 0) {
+        (void)mknod("/dev/mem", (mode_t)(S_IFCHR | 0600), makedev(1, 1));
+    }
+    fd = open(cfg->fb_dev, O_RDWR | O_SYNC);
+    if (fd < 0) {
+        snprintf(log_buf, sizeof(log_buf),
+                 "[wmos-guest-rootfs] open %s failed errno=%d", cfg->fb_dev, errno);
+        pid1_kmsg_log(kmsg_fd, log_buf);
+        goto cleanup;
+    }
+
+    fb_map = mmap(NULL, fb_map_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)cfg->fb_phys);
+    in_map = mmap(NULL, in_map_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)cfg->in_phys);
+    if (fb_map == MAP_FAILED || in_map == MAP_FAILED) {
+        snprintf(log_buf, sizeof(log_buf),
+                 "[wmos-guest-rootfs] mmap failed errno=%d", errno);
+        pid1_kmsg_log(kmsg_fd, log_buf);
+        goto cleanup;
+    }
+
+    hdr = (SharedFbHeader *)fb_map;
+    shm_pixels = (uint32_t *)((uint8_t *)fb_map + sizeof(SharedFbHeader));
+    ring = (SharedInputRing *)in_map;
+
+    if (ring->magic != WMOS_IN_MAGIC) {
+        snprintf(log_buf, sizeof(log_buf),
+                 "[wmos-guest-rootfs] WMIN magic mismatch got=0x%08x", ring->magic);
+        pid1_kmsg_log(kmsg_fd, log_buf);
+        goto cleanup;
+    }
+
+    snprintf(log_buf, sizeof(log_buf),
+             "[wmos-guest-rootfs] probe ok root=/dev/vda alpine=%s mem_mib=%u",
+             alpine_rel, mem_mib);
+    pid1_kmsg_log(kmsg_fd, log_buf);
+
+    fb_header_init(hdr, w, h);
+    hdr->chrome_state = WMOS_CHROME_READY;
+    wmos_memory_barrier();
+
+    signal(SIGINT, handle_stop_signal);
+    signal(SIGTERM, handle_stop_signal);
+
+    while (!g_stop_requested) {
+        SharedInputEvent ev;
+        uint32_t processed = 0U;
+        uint32_t bar_w = 240U;
+        uint32_t pos;
+        uint32_t crc;
+
+        while (processed < WMOS_INPUT_RING_CAP && input_ring_pop(ring, &ev) == 0) {
+            processed++;
+            if (ev.type == WMOS_EVT_NAVIGATE_URL) {
+                memset(url_buf, 0, sizeof(url_buf));
+                if (input_ring_read_url(ring, ev.a, url_buf, sizeof(url_buf)) == 0) {
+                    snprintf(log_buf, sizeof(log_buf),
+                             "[wmos-guest-rootfs] nav_ack url=%s", url_buf);
+                    pid1_kmsg_log(kmsg_fd, log_buf);
+                    snprintf(clip_ack, sizeof(clip_ack),
+                             "WMOS_GUEST_NAV_ACK:%s", url_buf);
+                    (void)input_ring_write_guest_clipboard(ring, clip_ack);
+                    wmos_memory_barrier();
+                }
+            }
+        }
+
+        render_test_chrome_frame(shm_pixels, w, h, 2);
+        pos = (frame_count * 12U) % (bar_w - 32U);
+        fill_rect(shm_pixels, w, w, h, 38U, 212U, bar_w, 14U, 0x00DCE1E8U);
+        fill_rect(shm_pixels, w, w, h, 38U + pos, 212U, 32U, 14U, 0x001A73E8U);
+        fill_rect(shm_pixels, w, w, h, w - 60U, 94U, 24U, 24U,
+                  ((frame_count & 1U) == 0U) ? 0x00188038U : 0x0034A853U);
+
+        wmos_memory_barrier();
+        crc = crc32_ieee((const uint8_t *)shm_pixels, (size_t)pixel_count * 4U);
+        hdr->reserved[0] = crc;
+        hdr->chrome_state = WMOS_CHROME_READY;
+        wmos_memory_barrier();
+        fb_commit_dirty(hdr, 0U, 0U, w, h);
+
+        frame_count++;
+        if ((frame_count % 50U) == 0U) {
+            snprintf(log_buf, sizeof(log_buf),
+                     "[wmos-guest-rootfs] frames=%u", frame_count);
+            pid1_kmsg_log(kmsg_fd, log_buf);
+        }
+
+        sleep_ms(100U);
+    }
+
+    rc = 0;
+
+cleanup:
+    if (fb_map != MAP_FAILED) {
+        munmap(fb_map, fb_map_bytes);
+    }
+    if (in_map != MAP_FAILED) {
+        munmap(in_map, in_map_bytes);
+    }
+    if (fd >= 0) {
+        close(fd);
+    }
+    if (kmsg_fd >= 0) {
+        close(kmsg_fd);
+    }
+    return rc;
+}
 #endif
 
 static int run_linux_guest(const GuestConfig *cfg) {
@@ -1605,6 +2021,14 @@ cleanup:
 
 #else
 
+static int run_rootfs_probe(const GuestConfig *cfg) {
+    (void)cfg;
+    fprintf(stderr,
+            "wmos-chrome-guest: --rootfs-probe requires Linux; "
+            "run with --self-test on Windows.\n");
+    return 1;
+}
+
 static int run_linux_guest(const GuestConfig *cfg) {
     (void)cfg;
     fprintf(stderr,
@@ -1622,6 +2046,7 @@ static int run_linux_guest(const GuestConfig *cfg) {
 static void print_usage(const char *prog) {
     printf("Usage: %s [OPTIONS]\n", prog);
     printf("  --self-test             Run offline C99 protocol self-test (Windows & Linux)\n");
+    printf("  --rootfs-probe          Run live ext4 rootfs WMFB/WMIN probe loop (Linux)\n");
     printf("  --fb-dev <path>         Shared physical memory device (default: /dev/mem)\n");
     printf("  --shm-file <path>       File-backed shared memory for non-root CI testing\n");
     printf("  --fb-phys <addr>        Framebuffer physical address (default: 0xe0000000)\n");
@@ -1652,10 +2077,13 @@ int main(int argc, char **argv) {
     cfg.height = WMOS_DEFAULT_HEIGHT;
     cfg.max_frames = 0U;
     cfg.self_test = 0;
+    cfg.rootfs_probe = 0;
 
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--self-test") == 0) {
             cfg.self_test = 1;
+        } else if (strcmp(argv[i], "--rootfs-probe") == 0) {
+            cfg.rootfs_probe = 1;
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             print_usage(argv[0]);
             return 0;
@@ -1709,11 +2137,26 @@ int main(int argc, char **argv) {
         return run_self_test();
     }
 
+    if (cfg.rootfs_probe) {
+        return run_rootfs_probe(&cfg);
+    }
+
 #ifdef __linux__
     if (argc == 1 && getpid() == 1 &&
         access("/usr/bin/chromium", X_OK) != 0 &&
+        access("/usr/bin/chromium-browser", X_OK) != 0 &&
         access("/usr/bin/google-chrome-stable", X_OK) != 0 &&
         access("/mnt/root/usr/bin/wmos-chrome-guest", X_OK) != 0) {
+        char cmdline_buf[1024];
+        char root_dev[128];
+        (void)mkdir("/proc", 0755);
+        (void)mount("proc", "/proc", "proc", 0, NULL);
+        memset(cmdline_buf, 0, sizeof(cmdline_buf));
+        memset(root_dev, 0, sizeof(root_dev));
+        if (read_small_file("/proc/cmdline", cmdline_buf, sizeof(cmdline_buf)) > 0 &&
+            extract_cmdline_param(cmdline_buf, "wmos_root=", root_dev, sizeof(root_dev))) {
+            return run_linux_stage1_init(root_dev);
+        }
         return run_linux_pid1_init();
     }
 #endif

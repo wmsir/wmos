@@ -583,7 +583,7 @@ fi
 # and extract authoritative Mozilla NSS WebPKI Root CA index (/disk/certs/roots.idx + roots.pem)
 python3 - <<'PY'
 import base64, hashlib, os, re, struct
-meta = b"vendor=intel-iwlwifi-ref\nversion=62.0.0\narch=x86_64\n"
+meta = b"vendor=intel-iwlwifi-ref\nversion=63.0.0\narch=x86_64\n"
 payload = b"WMOS-80211-FW-REF-MICROCODE-TLV-V42" + bytes(range(64))
 digest = hashlib.sha256(payload).digest()
 blob = b"WMOSFW1\x00" + struct.pack("<II", len(meta), len(payload)) + digest + meta + payload
@@ -637,7 +637,7 @@ print(f"Extracted {len(seen)} authoritative WebPKI Root CAs -> dist/roots.idx & 
 
 # Generate extended Chinese Pinyin IME disk dictionary (/disk/ime/pinyin.dict)
 ime_dict = [
-    "# WMOS v62.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
+    "# WMOS v63.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
     "shangyong=商用,商业,使用\n",
     "weimeng=威梦,威梦系统\n",
     "neicheng=内核,内存\n",

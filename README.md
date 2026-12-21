@@ -1,6 +1,6 @@
-# WMOS (`v62.0.0` — Bidirectional `WMIN v2` Chrome MicroVM + 0-Disk ISO TrueType/`GlassCache` + 2.5GbE NIC Matrix + GUI Installer + Android APK v62) — Dual-Arch Universal Commercial OS
+# WMOS (`v63.0.0` — Persistent Linux MicroVM + Streamed ext4 Rootfs + Stage-1 Modules + `WMIN v2` + 0-Disk ISO TrueType/`GlassCache` + 2.5GbE NIC Matrix) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时**）多核微内核**全形态融合商用操作系统**（新增双向 **`WMIN v2` 共享输入环 + Linux PID 1 实时 `WMFB` 双帧 Chrome 视口渲染 + IEEE CRC32 校验**、**0-盘 Live ISO `boot():/fonts/system.ttf` TrueType 引导模块与 `< 4 MiB` 12 槽液态玻璃模糊缓存 `GlassCache`**、**Intel I219 Gen 10–14 / I225 / I226 与 Realtek RTL8125/8126/Killer E2600 2.5GbE 网卡矩阵**、**跨平台 4 标签 GUI 安装向导与 Windows `wmos_install_wizard.ps1` 一键启动器** 及 **`WMOS-Launcher.apk v62.0.0`**；同步集成 4K 工作室摄影壁纸、真 `n=4` Squircle、两遍液态玻璃、VMware/实体机开箱自动联网、TLS 1.2 回退、Image Studio、ELF64 动态 TLS/RELRO、Git 兼容 SHA-256 VCS CLI 与企业运维套件，`285` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时**）多核微内核**全形态融合商用操作系统**（新增**持续运行 Linux Chrome MicroVM 会话** `LinuxVmSession`：FAT32 Extent 流式只读 `ext4` rootfs、`VIRTIO_BLK_F_RO`、最高 `1024 MiB` 客户机内存、`microvm start/stop/nav` 时间片无上限调度、PID 1 `SYS_finit_module` Stage-1 模块加载与 `--rootfs-probe`/`--mode alpine-chromium` 统一镜像构建；同时保留双向 `WMIN v2` + IEEE CRC32、0-盘 Live ISO TrueType 与 `< 4 MiB` `GlassCache`、Intel/Realtek 2.5GbE 网卡矩阵、GUI 安装向导、`WMOS-Launcher.apk v63.0.0`、4K 工作室摄影壁纸、开箱自动联网与 TLS 1.2 回退，`285` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -24,7 +24,12 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v62.0.0`：双向 `WMIN v2` MicroVM + 0-盘 ISO TTF/`GlassCache` + 2.5GbE 网卡矩阵 + 一键安装向导）
+## 核心特性（`v63.0.0`：持续运行 Linux MicroVM 会话 + 流式只读 ext4 rootfs + Stage-1 模块加载）
+
+- **持续运行 Linux Chrome MicroVM（`v63.0.0` 新增，`fat32.rs`、`microvm_dev.rs`、`linux_boot.rs`、`chrome_microvm.rs`、`browser.rs`、`tools/wmos_chrome_microvm_guest.c`、`tools/wmos_build_linux_chrome_disk.sh`）**：
+  - **FAT32 流式 Extent 与只读 `VirtIO-Blk`**：`file_extents_with_bus()` + `BlkBackend::HostExtents`（64 扇区缓存 + `VIRTIO_BLK_F_RO`），无需将数百 MiB `chrome-rootfs.ext4` 读入堆内存；PMM 共享表面容量扩展至 `1024×768`。
+  - **时间片无上限会话与命令**：新增 `microvm start [ram_mib]`（最高 `1024 MiB` 默认，异步不阻塞）、`microvm nav <url>`、`microvm stop`、`microvm status` 会话状态行；保持宿主 `IF=1`，`Browser` `Linux` 模式改为非阻塞启动。
+  - **PID 1 Stage-1 与统一构建器**：自动 `SYS_finit_module` 加载 `virtio_mmio`/`virtio_blk`/`ext4` 传递依赖、`MS_RDONLY` 挂载 `/dev/vda` 并 `chroot` 至 `/sbin/wmos-chrome-init`；CI Stage `[6e/6]` 以 Alpine `--rootfs-probe` 端到端实测完整生命周期（真实 Chromium 可通过 `--mode alpine-chromium` 在 Linux/WSL 构建后在 VMware/物理机 VT-x 上运行，客户机 NAT 网络桥接将于后续版本补齐）。
 
 - **商业化三线齐发（`v62.0.0` 新增）**：
   - **双向 `WMIN v2` 与 Linux PID 1 实时 `WMFB` 视口（`microvm_dev.rs`、`linux_boot.rs`、`chrome_microvm.rs`、`browser.rs`、`tools/wmos_chrome_microvm_guest.c`）**：新增 `INPUT_EV_IME_UTF8=8`/`CLIPBOARD_SYNC=9`/`MOUSE_RIGHT=10`/`AUDIO_CTL=11` 与 IEEE CRC32；Linux 6.12 命令行启用 `iomem=relaxed`，静态 C99 PID 1 `/init` 实机 `mmap` `/dev/mem` 渲染双帧 `320×200` Chrome 视口并回写剪贴板确认；Browser `Linux` 模式显示 `ZC-SHM`、`IME+Clip` 与 `Seq#N`。

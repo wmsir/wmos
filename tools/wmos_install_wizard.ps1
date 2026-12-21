@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    WMOS v62.0.0 One-Click Native Windows Installation Wizard Launcher.
+    WMOS v63.0.0 One-Click Native Windows Installation Wizard Launcher.
 
 .DESCRIPTION
     Checks for Python 3 and tkinter, optionally offers UAC elevation before raw USB
@@ -28,7 +28,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$WizardVersion = "62.0.0"
+$WizardVersion = "63.0.0"
 $ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $GuiScript = Join-Path $ScriptDir "wmos_installer_gui.py"
 $UsbFallbackScript = Join-Path $ScriptDir "wmos_flash_usb.ps1"

@@ -109,7 +109,7 @@ pub fn write_minidump(reason: &str, rip_hint: Option<u64>, cr2_hint: Option<u64>
 
     let mut report = format!(
         "WMOSDUMP1\n\
-         version=62.0.0\n\
+         version=63.0.0\n\
          timestamp={:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z\n\
          uptime_ticks={}\n\
          reason={}\n\

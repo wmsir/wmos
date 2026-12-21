@@ -1252,6 +1252,28 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 
 ---
 
+### 5.65 持续运行 Linux MicroVM 会话、FAT32 流式只读 ext4 rootfs 与 Stage-1 模块加载（`v63.0.0`）
+
+- **FAT32 流式 Extent 与只读 VirtIO-Blk 后端（[kernel/src/fs/fat32.rs](../kernel/src/fs/fat32.rs)、[kernel/src/fs/mod.rs](../kernel/src/fs/mod.rs)、[kernel/src/arch/microvm_dev.rs](../kernel/src/arch/microvm_dev.rs)）**：
+  - `fat32::cluster_chain_extents()` 与 `fs::file_extents_with_bus()` / `fs::file_extents()` 将连续 FAT32 簇合并为 `(lba_start, sector_count)` Extent 列表（带 FAT 扇区缓存与总容量校验），彻底告别将数百 MiB `chrome-rootfs.ext4` 读入堆内存。
+  - `VirtioMmioDevice` 将 `blk_disk: Vec<u8>` 升级为 `enum BlkBackend { Memory(Vec<u8>), HostExtents { ... } }`，`HostExtents` 通过 `drivers::block::read_sectors()` 按 `<= 128` 扇区流式读取并配备 64 扇区（`32 KiB`）单块缓存，向客户机通告 **`VIRTIO_BLK_F_RO` (`1 << 5`)**（写入返回 `VIRTIO_BLK_S_IOERR`）。
+  - `ChromeMicroVmSurface::new_pmm_backed_with_cap()` 预分配 `1024×768` 零拷贝 PMM 页帧容量并允许客户机动态调整 `hdr.width`/`hdr.height`（如 `320×200`、`640×400`、`1024×640`）。
+- **时间片化无上限 `LinuxVmSession` 与主循环调度（[kernel/src/arch/linux_boot.rs](../kernel/src/arch/linux_boot.rs)、[kernel/src/arch/chrome_microvm.rs](../kernel/src/arch/chrome_microvm.rs)、[kernel/src/main.rs](../kernel/src/main.rs)、[kernel/src/shell.rs](../kernel/src/shell.rs)、[kernel/src/gfx/browser.rs](../kernel/src/gfx/browser.rs)）**：
+  - `linux_boot::build_session_cmdline(ram_mib, has_rootfs)` 统一使用 `rdinit=/init`，仅在挂载 rootfs 时追加 `wmos_root=/dev/vda`，并将内存钳位在 `[64, 2048]` MiB（有 rootfs 时默认 `min(1024, usable_mib)`，宿主保留 `65536` 帧 / `256 MiB`；纯 initramfs 默认 `128 MiB`）。
+  - `LinuxVmSession` 将 VM 状态持久化于 `ChromeMicroVmRuntime`，`session_run_slice(max_exits = 4096)` 在 PIT tick 推进或配额用尽时返回 `SliceOutcome`，无总退出/时间上限；`service_tick()` 使用 `RT_CHECKED_OUT` 标志将运行时移出自旋锁（保持宿主 `IF=1`），并在 `main.rs` 主循环中持续驱动（活跃期间跳过 `cli`/`hlt` 空闲休眠）。
+  - 独立维护 `pending_blk_irq`、`pending_net_irq` 与 `pending_timer_irq`（优先级 BLK IRQ 5 > NET IRQ 6 > PIT IRQ 0），严格受 `chipset.is_irq_unmasked()` 门控。
+  - Shell 新增异步 `microvm start [ram_mib]`、`microvm stop`、`microvm nav <url>`，增强 `microvm status` 输出 `[wmos] microvm session state=<running|idle> exits={} frame_seq={} ram={}MiB`；`microvm boot` 同步包装会话并保持全部 `v62` 标记逐字兼容；桌面 `Browser` `Linux` 模式改为非阻塞 `start_session(None)` 并提供 `take_linux_frame_dirty()`。
+- **PID 1 Stage-1 内核模块加载、ext4 挂载与 `--rootfs-probe`（[tools/wmos_chrome_microvm_guest.c](../tools/wmos_chrome_microvm_guest.c)、[tools/wmos_build_linux_chrome_disk.sh](../tools/wmos_build_linux_chrome_disk.sh)）**：
+  - PID 1 读取 `/proc/cmdline`：不含 `wmos_root=` 时原样执行 `v62` `run_linux_pid1_init()`；含 `wmos_root=` 时挂载 `/proc`/`/sys`/`/dev` 并经 `SYS_finit_module`（忽略 `EEXIST`）按 `/lib/modules/wmos.order` 加载模块，轮询 `/dev/vda`（最长 `15 s`），以 `MS_RDONLY` 挂载 `ext4` 至 `/mnt/root`，`MS_MOVE` + `chroot` 后 `execv("/sbin/wmos-chrome-init")`。
+  - `/sbin/wmos-chrome-init` 挂载可写 `tmpfs`（`/tmp`、`/run`、`/var/tmp`、`/dev/shm`），检测存在 `chromium`/`chromium-browser` 时以 `--no-sandbox --disable-gpu --kiosk` 启动 Xvfb + Chromium，否则启动 `--rootfs-probe` 持续每 ~100 ms 渲染动态 `640×400` BGRA 帧并响应 `WMIN` `NAVIGATE_URL`（回写 `WMOS_GUEST_NAV_ACK:<url>`，CRC32 升级为 256 项纯整数查表）。
+  - `wmos_build_linux_chrome_disk.sh` 新增 `--build-probe-bundle` 与 `extract_modules_closure()`（自动解析 `virtio_mmio`/`virtio_blk`/`ext4` 传递依赖并解压 `.ko.{gz,zst,xz}`），同步升级 `--mode alpine-chromium` 共用 Stage-1 与 `/sbin/wmos-chrome-init`。
+- **启动自检与 Stage `[6e/6]` 端到端 CI 校验（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)、[.github/workflows/build.yml](../.github/workflows/build.yml)）**：
+  - 新增 `[wmos] microvm_v63 selftest ok extents=ok blk_ro=ok session=ok cmdline=ok` 与 `[wmos] h14_v63 selftest ok microvm_session=ok`；`.github/workflows/build.yml` 增装 `cpio zstd xz-utils` 并收集 `dist/qemu-microvm-rootfs.log`。
+  - Stage `[6e/6]` 拉取同版本 Alpine `vmlinuz-virt` + `initramfs-virt` + `alpine-minirootfs`，构建 128 MiB FAT32 镜像并在 `-m 1536M` QEMU 下实测 `microvm start 512` → `probe ok` → `frames=` → `microvm nav https://example.org/` → `nav_ack` → `microvm status` → `microvm stop`。
+  - **诚实边界**：CI（无 `/dev/kvm`，TCG 嵌套 AMD-V）使用轻量 `probe` rootfs 验证完整 Stage-1 + ext4 + 会话链路；真实 Chromium 通过 `--mode alpine-chromium` 与 VMware/物理机 VT-x 手工步骤交付，客户机 NAT 网络桥接将在后续版本补齐（当前离线打开欢迎页）。
+
+---
+
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
 
 - **CI 与自动发布工作流（[.github/workflows/build.yml](../.github/workflows/build.yml)）**：

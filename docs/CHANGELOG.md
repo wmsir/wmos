@@ -18,6 +18,23 @@
 
 ---
 
+## [v63.0.0] - 2026-12-21 (Persistent Linux MicroVM Session, FAT32-Streamed Read-Only ext4 Rootfs, Stage-1 `finit_module` & Stage `[6e/6]` Probe CI)
+
+- **变更类型**：`feat` / `arch` / `fs` / `gfx` / `shell` / `tools` / `ci` / `docs`
+- **改动文件**：
+  - 宿主会话：`kernel/src/fs/{fat32,mod}.rs`、`kernel/src/arch/{linux_boot,microvm_dev,chrome_microvm}.rs`、`kernel/src/{main,shell}.rs`、`kernel/src/gfx/browser.rs`
+  - Guest、构建与 CI：`tools/wmos_chrome_microvm_guest.c`、`tools/wmos_build_linux_chrome_disk.sh`、`scripts/verify-qemu.sh`、`.github/workflows/build.yml`
+  - 版本与文档：`android/wmos-launcher/{AndroidManifest.xml,src/com/wmos/launcher/MainActivity.java}`、`docs/{DESIGN,CHANGELOG,LINUX_CHROME_MICROVM}.md`、`README.md` 及全栈版本常量同步至 `63.0.0` / `26M6300`
+- **变更摘要**：
+  - **FAT32 流式 Extent 与只读 `VirtIO-Blk`（`fat32.rs`、`fs/mod.rs`、`microvm_dev.rs`）**：新增 `cluster_chain_extents()` / `file_extents_with_bus()`；`BlkBackend::HostExtents` 按 `<= 128` 扇区流式读盘（含 64 扇区缓存）并通告 `VIRTIO_BLK_F_RO`；`ChromeMicroVmSurface::new_pmm_backed_with_cap()` 支持 `1024×768` 容量与动态分辨率缩放。
+  - **持续时间片会话与命令（`linux_boot.rs`、`chrome_microvm.rs`、`main.rs`、`shell.rs`、`browser.rs`）**：`build_session_cmdline()` 统一 `rdinit=/init` 并按需追加 `wmos_root=/dev/vda`；`LinuxVmSession` 支持无总退出/时间上限时间片调度（`RT_CHECKED_OUT` 保持宿主 `IF=1`、按 PIC 屏蔽位注入 IRQ 5/6/0），默认 rootfs 客户机内存最高 `1024 MiB`（宿主保留 `256 MiB`）；新增 `microvm start [ram_mib]`、`microvm stop`、`microvm nav <url>`、`microvm status` 会话行、`microvm_v63_selftest()` 与 `h14_v63`。
+  - **Stage-1 模块加载、`--rootfs-probe` 与构建器（`tools/wmos_chrome_microvm_guest.c`、`tools/wmos_build_linux_chrome_disk.sh`）**：PID 1 根据 `wmos_root=` 分发 Stage-1（`SYS_finit_module` 加载 `/lib/modules/wmos.order`、`15 s` 轮询 `/dev/vda`、`MS_RDONLY` 挂载 ext4、`MS_MOVE` + `chroot` + `execv("/sbin/wmos-chrome-init")`）；无 Chromium 时运行 `--rootfs-probe` 持续每 ~100 ms 渲染 `640×400` 帧并响应 `NAVIGATE_URL`（CRC32 改用 256 项查表）；Chromium 启动新增 `--kiosk`；Builder 新增 `--build-probe-bundle` 与 `extract_modules_closure()` 并同步升级 `--mode alpine-chromium`。
+  - **Stage `[6e/6]` CI（`scripts/verify-qemu.sh`、`.github/workflows/build.yml`）**：增装 `cpio zstd xz-utils`，上传 `dist/qemu-microvm-rootfs.log`，以 `-m 1536M` 端到端验证 `microvm start 512` → `modules loaded=` → `rootfs mounted dev=/dev/vda fstype=ext4 ro=1` → `probe ok` → `frames=` → `nav_ack` → `session state=running` → `session stopped`。
+- **验证结果**：
+  - 待本地构建门禁、8 阶段双架构 CI（含 Stage `[6d/6]` 与 Stage `[6e/6]`）与 5 屏 `v62` vs `v63` 并排视觉 QA 完成后回填。
+
+---
+
 ## [v62.0.0] - 2026-12-21 (Bidirectional `WMIN v2` + Live PID 1 Chrome MicroVM, 0-Disk ISO TrueType + `GlassCache`, 2.5GbE NIC Matrix, GUI Installer Wizard & Android APK v62)
 
 - **变更类型**：`feat` / `arch` / `gfx` / `drivers` / `tools` / `android` / `ci` / `docs`

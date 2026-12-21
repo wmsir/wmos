@@ -1150,6 +1150,80 @@ pub fn read_file_region_on(
     )
 }
 
+/// Walks a FAT32 cluster chain and returns coalesced `(lba_start, sector_count)` extents
+/// covering at least `size` bytes without reading file payloads into memory.
+pub fn cluster_chain_extents(
+    bus: block::BlockBus,
+    fat_start_lba: u64,
+    data_start_lba: u64,
+    sectors_per_cluster: u64,
+    start_cluster: u32,
+    size: u64,
+) -> Option<Vec<(u64, u64)>> {
+    if size == 0 {
+        return Some(Vec::new());
+    }
+    if start_cluster < 2 || sectors_per_cluster == 0 {
+        return None;
+    }
+
+    let cluster_bytes = sectors_per_cluster.checked_mul(512)?;
+    let needed_clusters = size.div_ceil(cluster_bytes);
+    let max_hops = needed_clusters.min(1_048_576) as usize;
+
+    let mut cached_fat_sec: u64 = u64::MAX;
+    let mut fat_sec = [0u8; 512];
+    let mut next_cluster_cached = |cluster_idx: u32| -> Option<u32> {
+        let fat_offset = (cluster_idx as u64) * 4;
+        let sec_lba = fat_start_lba + (fat_offset / 512);
+        let ent_offset = (fat_offset % 512) as usize;
+        if sec_lba != cached_fat_sec {
+            block::read_bus_sectors(bus, sec_lba, 1, &mut fat_sec).ok()?;
+            cached_fat_sec = sec_lba;
+        }
+        let val = u32::from_le_bytes([
+            fat_sec[ent_offset],
+            fat_sec[ent_offset + 1],
+            fat_sec[ent_offset + 2],
+            fat_sec[ent_offset + 3],
+        ]) & 0x0FFF_FFFF;
+        if (2..0x0FFF_FFF8).contains(&val) {
+            Some(val)
+        } else {
+            None
+        }
+    };
+
+    let mut extents: Vec<(u64, u64)> = Vec::new();
+    let mut covered_sectors: u64 = 0;
+    let mut cur = Some(start_cluster);
+    let mut hops = 0usize;
+
+    while let Some(c) = cur {
+        if covered_sectors.saturating_mul(512) >= size || hops >= max_hops {
+            break;
+        }
+        let lba = cluster_to_lba(data_start_lba, sectors_per_cluster, c);
+        if let Some(last) = extents.last_mut() {
+            if last.0.saturating_add(last.1) == lba {
+                last.1 = last.1.saturating_add(sectors_per_cluster);
+            } else {
+                extents.push((lba, sectors_per_cluster));
+            }
+        } else {
+            extents.push((lba, sectors_per_cluster));
+        }
+        covered_sectors = covered_sectors.saturating_add(sectors_per_cluster);
+        hops += 1;
+        cur = next_cluster_cached(c);
+    }
+
+    if extents.is_empty() || covered_sectors.saturating_mul(512) < size {
+        return None;
+    }
+    Some(extents)
+}
+
 /// Reads the contents of an indexed FAT32 file from disk via block DMA.
 pub fn read_file(vol: &Fat32Volume, rec: &FatFileRecord) -> Option<Vec<u8>> {
     read_file_region_on(

@@ -10,6 +10,7 @@
 #   --mode alpine-chromium          Build lightweight ~260 MB Alpine + Chromium + Noto CJK image (default)
 #   --mode debian-chrome            Build ~380 MB Debian + official google-chrome-stable image
 #   --build-mini-initramfs <dir>    Compile wmos-chrome-guest & pack a tiny verification initramfs
+#   --build-probe-bundle <dir>      Build stage-1 initramfs (w/ kernel modules) + 48 MiB ext4 probe rootfs
 
 set -euo pipefail
 
@@ -20,6 +21,9 @@ GUEST_SRC="${REPO_ROOT}/tools/wmos_chrome_microvm_guest.c"
 MODE="alpine-chromium"
 OUT_DIR="${REPO_ROOT}/dist/wmos-linux-chrome"
 MINI_INITRAMFS_DIR=""
+PROBE_BUNDLE_DIR=""
+KERNEL_INITRAMFS_PATH=""
+MINIROOTFS_TAR_PATH=""
 LOCAL_KERNEL=""
 DISPLAY_WIDTH="1024"
 DISPLAY_HEIGHT="768"
@@ -28,7 +32,7 @@ ALPINE_MIRROR="https://dl-cdn.alpinelinux.org/alpine"
 ALPINE_BRANCH="v3.21"
 ALPINE_MINIROOTFS_VER="3.21.3"
 
-WMOS_KERNEL_CMDLINE="console=ttyS0,115200 root=/dev/vda rw quiet iomem=relaxed wmos_fb=0xe0000000 wmos_in=0xe1000000"
+WMOS_KERNEL_CMDLINE="console=ttyS0,115200n8 earlycon=uart,io,0x3f8,115200n8 nokaslr noapic nolapic acpi=off pci=off tsc=reliable lpj=1000000 reboot=k panic=-1 iomem=relaxed mem=512M rdinit=/init virtio_mmio.device=4K@0xd0000000:5 virtio_mmio.device=4K@0xd0001000:6 wmos_fb=0xe0000000 wmos_in=0xe1000000 wmos_root=/dev/vda"
 
 usage() {
     cat <<EOF
@@ -40,6 +44,9 @@ Options:
   --mode <dry-run|alpine-chromium|debian-chrome>
                                   Build mode (default: alpine-chromium)
   --build-mini-initramfs <dir>    Compile wmos-chrome-guest and build minimal initramfs.cpio.gz
+  --build-probe-bundle <dir>      Build stage-1 initramfs.cpio.gz + chrome-rootfs.ext4 probe bundle
+  --kernel-initramfs <path>       Alpine initramfs-virt matching vmlinuz-virt (for module extraction)
+  --minirootfs <tar.gz>           Alpine minirootfs tarball (for probe ext4 rootfs)
   --out-dir <dir>                 Output directory (default: dist/wmos-linux-chrome)
   --kernel <path>                 Use an existing local x86_64 bzImage as vmlinuz
   --width <px>                    MicroVM display width (default: 1024)
@@ -89,6 +96,30 @@ parse_args() {
                     exit 1
                 fi
                 MINI_INITRAMFS_DIR="$2"
+                shift 2
+                ;;
+            --build-probe-bundle)
+                if [[ $# -lt 2 ]]; then
+                    log_err "--build-probe-bundle requires an output directory"
+                    exit 1
+                fi
+                PROBE_BUNDLE_DIR="$2"
+                shift 2
+                ;;
+            --kernel-initramfs)
+                if [[ $# -lt 2 ]]; then
+                    log_err "--kernel-initramfs requires a file path"
+                    exit 1
+                fi
+                KERNEL_INITRAMFS_PATH="$2"
+                shift 2
+                ;;
+            --minirootfs)
+                if [[ $# -lt 2 ]]; then
+                    log_err "--minirootfs requires a tarball path"
+                    exit 1
+                fi
+                MINIROOTFS_TAR_PATH="$2"
                 shift 2
                 ;;
             --out-dir)
@@ -339,6 +370,256 @@ PYEOF
     fi
 }
 
+write_rootfs_chrome_init() {
+    local init_path="$1"
+
+    mkdir -p "$(dirname "${init_path}")"
+    cat > "${init_path}" <<'EOF'
+#!/bin/sh
+# WMOS MicroVM ext4 rootfs init (/sbin/wmos-chrome-init)
+set -eu
+
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+mkdir -p /tmp /run /var/tmp /dev/shm
+mount -t tmpfs tmpfs /tmp 2>/dev/null || true
+mount -t tmpfs tmpfs /run 2>/dev/null || true
+mount -t tmpfs tmpfs /var/tmp 2>/dev/null || true
+mount -t tmpfs tmpfs /dev/shm 2>/dev/null || true
+mkdir -p /tmp/home /tmp/wmos-xvfb /tmp/wmos-chrome-profile
+chmod 1777 /tmp /var/tmp /dev/shm 2>/dev/null || true
+export HOME=/tmp/home
+
+if [ -x /usr/bin/chromium-browser ]; then
+    exec /usr/bin/wmos-chrome-guest \
+        --fb-dev /dev/mem \
+        --width 1024 \
+        --height 640 \
+        --chrome-bin /usr/bin/chromium-browser \
+        --url file:///usr/share/wmos/welcome.html
+elif [ -x /usr/bin/chromium ]; then
+    exec /usr/bin/wmos-chrome-guest \
+        --fb-dev /dev/mem \
+        --width 1024 \
+        --height 640 \
+        --chrome-bin /usr/bin/chromium \
+        --url file:///usr/share/wmos/welcome.html
+else
+    exec /usr/bin/wmos-chrome-guest --rootfs-probe
+fi
+EOF
+    chmod 0755 "${init_path}"
+}
+
+write_welcome_html() {
+    local html_path="$1"
+
+    mkdir -p "$(dirname "${html_path}")"
+    cat > "${html_path}" <<'EOF'
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>WMOS Linux Chrome MicroVM</title>
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; display: flex; min-height: 100vh; align-items: center; justify-content: center; }
+  .card { max-width: 560px; padding: 32px; border-radius: 16px; background: #1e293b; border: 1px solid #334155; }
+  h1 { margin: 0 0 12px; font-size: 24px; color: #38bdf8; }
+  p { margin: 0 0 10px; line-height: 1.5; color: #cbd5e1; }
+  code { background: #0f172a; padding: 2px 6px; border-radius: 4px; color: #93c5fd; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>WMOS Linux Chrome MicroVM</h1>
+    <p>Persistent Alpine Linux ext4 rootfs mounted read-only at <code>/dev/vda</code>.</p>
+    <p>Shared framebuffer: <code>WMFB @ 0xE0000000</code> | Input ring: <code>WMIN @ 0xE1000000</code></p>
+  </div>
+</body>
+</html>
+EOF
+}
+
+extract_modules_closure() {
+    local initramfs_virt="$1"
+    local stage_rootfs="$2"
+    local tmp_mod
+
+    if [[ ! -f "${initramfs_virt}" ]]; then
+        log_err "Alpine initramfs-virt not found: ${initramfs_virt}"
+        return 1
+    fi
+
+    tmp_mod="$(mktemp -d)"
+
+    mkdir -p "${stage_rootfs}/lib/modules"
+    log_info "Extracting kernel modules from ${initramfs_virt}..."
+
+    local magic
+    magic="$(python3 -c 'import sys; d=open(sys.argv[1],"rb").read(6); print(d.hex())' "${initramfs_virt}")"
+    if [[ "${magic}" == 1f8b* ]]; then
+        if command -v cpio >/dev/null 2>&1; then
+            (cd "${tmp_mod}" && gzip -dc "${initramfs_virt}" | cpio -idmu --quiet 2>/dev/null || true)
+        else
+            rm -rf "${tmp_mod}"
+            log_err "cpio is required to extract ${initramfs_virt}"
+            return 1
+        fi
+    elif [[ "${magic}" == 28b52ffd* ]]; then
+        (cd "${tmp_mod}" && zstd -dc "${initramfs_virt}" | cpio -idmu --quiet 2>/dev/null || true)
+    elif [[ "${magic}" == fd377a585a00* ]]; then
+        (cd "${tmp_mod}" && xz -dc "${initramfs_virt}" | cpio -idmu --quiet 2>/dev/null || true)
+    else
+        (cd "${tmp_mod}" && gzip -dc "${initramfs_virt}" | cpio -idmu --quiet 2>/dev/null || true)
+    fi
+
+    local py_rc=0
+    python3 - "${tmp_mod}" "${stage_rootfs}" <<'PYEOF' || py_rc=$?
+import gzip, os, shutil, subprocess, sys
+
+tmp_mod = sys.argv[1]
+stage_rootfs = sys.argv[2]
+mod_out_dir = os.path.join(stage_rootfs, "lib", "modules")
+os.makedirs(mod_out_dir, exist_ok=True)
+
+modules_root = os.path.join(tmp_mod, "lib", "modules")
+if not os.path.isdir(modules_root):
+    raise SystemExit("[wmos-linux-chrome] ERROR: lib/modules missing in extracted initramfs-virt")
+
+kvers = sorted(d for d in os.listdir(modules_root) if os.path.isdir(os.path.join(modules_root, d)))
+if not kvers:
+    raise SystemExit("[wmos-linux-chrome] ERROR: no kernel version directory under lib/modules")
+
+kver_dir = os.path.join(modules_root, kvers[0])
+print(f"[wmos-linux-chrome] Using kernel modules dir: lib/modules/{kvers[0]}")
+
+def norm_name(path_or_name: str) -> str:
+    base = os.path.basename(path_or_name.strip())
+    for ext in (".ko.zst", ".ko.xz", ".ko.gz", ".ko"):
+        if base.endswith(ext):
+            base = base[:-len(ext)]
+            break
+    return base.replace("-", "_")
+
+builtin = set()
+builtin_path = os.path.join(kver_dir, "modules.builtin")
+if os.path.isfile(builtin_path):
+    with open(builtin_path, "r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                builtin.add(norm_name(line))
+
+dep_path = os.path.join(kver_dir, "modules.dep")
+deps_by_rel = {}
+rel_by_norm = {}
+if os.path.isfile(dep_path):
+    with open(dep_path, "r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.strip()
+            if not line or ":" not in line:
+                continue
+            mod_rel, rest = line.split(":", 1)
+            mod_rel = mod_rel.strip()
+            deps = [d.strip() for d in rest.split() if d.strip()]
+            deps_by_rel[mod_rel] = deps
+            rel_by_norm[norm_name(mod_rel)] = mod_rel
+else:
+    raise SystemExit(f"[wmos-linux-chrome] ERROR: modules.dep not found in {kver_dir}")
+
+# Scan filesystem in case a compressed module isn't keyed identically
+for dp, _, fns in os.walk(kver_dir):
+    for fn in fns:
+        if fn.endswith((".ko", ".ko.gz", ".ko.zst", ".ko.xz")):
+            rel = os.path.relpath(os.path.join(dp, fn), kver_dir).replace("\\", "/")
+            n = norm_name(fn)
+            if n not in rel_by_norm:
+                rel_by_norm[n] = rel
+
+roots = ["virtio_mmio", "virtio_blk", "ext4"]
+optional_roots = ["crc32c_generic"]
+for r in optional_roots:
+    rn = norm_name(r)
+    if rn in rel_by_norm and rn not in builtin:
+        roots.append(r)
+
+ordered_rels = []
+visited = set()
+visiting = set()
+
+def visit(rel: str) -> None:
+    if rel in visited or rel in visiting:
+        return
+    n = norm_name(rel)
+    if n in builtin:
+        return
+    visiting.add(rel)
+    for d in deps_by_rel.get(rel, []):
+        dn = norm_name(d)
+        if dn in builtin:
+            continue
+        target = d if d in deps_by_rel else rel_by_norm.get(dn, d)
+        visit(target)
+    visiting.remove(rel)
+    visited.add(rel)
+    ordered_rels.append(rel)
+
+for r in roots:
+    rn = norm_name(r)
+    if rn in builtin:
+        print(f"[wmos-linux-chrome] Module '{r}' is built-in (skipping)")
+        continue
+    rel = rel_by_norm.get(rn)
+    if rel is None:
+        print(f"[wmos-linux-chrome] WARNING: module '{r}' not in modules.dep or modules.builtin")
+        continue
+    visit(rel)
+
+def decompress_module(src: str, dst: str) -> None:
+    if src.endswith(".ko"):
+        shutil.copy2(src, dst)
+    elif src.endswith(".ko.gz"):
+        with gzip.open(src, "rb") as fin, open(dst, "wb") as fout:
+            shutil.copyfileobj(fin, fout)
+    elif src.endswith(".ko.zst"):
+        if shutil.which("zstd") is None:
+            raise SystemExit(f"[wmos-linux-chrome] ERROR: zstd required to decompress {src}")
+        with open(dst, "wb") as fout:
+            subprocess.check_call(["zstd", "-dc", src], stdout=fout)
+    elif src.endswith(".ko.xz"):
+        if shutil.which("xz") is None:
+            raise SystemExit(f"[wmos-linux-chrome] ERROR: xz required to decompress {src}")
+        with open(dst, "wb") as fout:
+            subprocess.check_call(["xz", "-dc", src], stdout=fout)
+    else:
+        raise SystemExit(f"[wmos-linux-chrome] ERROR: unsupported module suffix: {src}")
+
+order_lines = []
+for rel in ordered_rels:
+    src = os.path.join(kver_dir, rel)
+    if not os.path.isfile(src):
+        raise SystemExit(f"[wmos-linux-chrome] ERROR: module file missing: {src}")
+    base = os.path.basename(rel)
+    for ext in (".ko.zst", ".ko.xz", ".ko.gz"):
+        if base.endswith(ext):
+            base = base[:-len(ext)] + ".ko"
+            break
+    dst = os.path.join(mod_out_dir, base)
+    decompress_module(src, dst)
+    os.chmod(dst, 0o644)
+    order_lines.append(f"/lib/modules/{base}")
+
+order_path = os.path.join(mod_out_dir, "wmos.order")
+with open(order_path, "w", encoding="utf-8", newline="\n") as f:
+    for line in order_lines:
+        f.write(line + "\n")
+
+print(f"[wmos-linux-chrome] Module closure count={len(order_lines)}: " + ", ".join(order_lines))
+PYEOF
+    rm -rf "${tmp_mod}"
+    return "${py_rc}"
+}
+
 build_mini_initramfs() {
     local target_dir="$1"
     local rootfs="${target_dir}/rootfs"
@@ -357,6 +638,60 @@ build_mini_initramfs() {
     local bytes
     bytes="$(wc -c < "${out_cpio}" | tr -d ' ')"
     log_info "Built minimal verification initramfs: ${out_cpio} (${bytes} bytes)"
+}
+
+build_probe_bundle() {
+    local target_dir="$1"
+    local stage1_dir="${target_dir}/stage1"
+    local ext4_dir="${target_dir}/ext4-root"
+    local out_cpio="${target_dir}/initramfs.cpio.gz"
+    local out_ext4="${target_dir}/chrome-rootfs.ext4"
+    local dl_dir="${target_dir}/.downloads"
+    local initramfs_virt="${KERNEL_INITRAMFS_PATH}"
+    local minirootfs_tar="${MINIROOTFS_TAR_PATH}"
+    local size_mb="${ROOTFS_MB:-48}"
+
+    rm -rf "${stage1_dir}" "${ext4_dir}"
+    mkdir -p "${target_dir}" "${stage1_dir}/bin" "${stage1_dir}/sbin" "${stage1_dir}/usr/bin" \
+             "${stage1_dir}/proc" "${stage1_dir}/sys" "${stage1_dir}/dev" \
+             "${stage1_dir}/tmp" "${stage1_dir}/mnt/root" "${stage1_dir}/lib/modules" \
+             "${ext4_dir}" "${dl_dir}"
+
+    if [[ -z "${initramfs_virt}" ]]; then
+        initramfs_virt="${dl_dir}/initramfs-virt"
+        log_info "Downloading Alpine ${ALPINE_BRANCH} initramfs-virt..."
+        download_file "${ALPINE_MIRROR}/${ALPINE_BRANCH}/releases/x86_64/netboot/initramfs-virt" "${initramfs_virt}"
+    fi
+    if [[ -z "${minirootfs_tar}" ]]; then
+        minirootfs_tar="${dl_dir}/alpine-minirootfs-${ALPINE_MINIROOTFS_VER}-x86_64.tar.gz"
+        log_info "Downloading Alpine ${ALPINE_MINIROOTFS_VER} x86_64 minirootfs..."
+        download_file "${ALPINE_MIRROR}/${ALPINE_BRANCH}/releases/x86_64/alpine-minirootfs-${ALPINE_MINIROOTFS_VER}-x86_64.tar.gz" "${minirootfs_tar}"
+    fi
+
+    compile_guest_daemon "${stage1_dir}/usr/bin/wmos-chrome-guest"
+    cp "${stage1_dir}/usr/bin/wmos-chrome-guest" "${stage1_dir}/init"
+    chmod 0755 "${stage1_dir}/init" "${stage1_dir}/usr/bin/wmos-chrome-guest"
+
+    extract_modules_closure "${initramfs_virt}" "${stage1_dir}"
+    pack_cpio_gz "${stage1_dir}" "${out_cpio}"
+
+    tar -xzf "${minirootfs_tar}" -C "${ext4_dir}"
+    mkdir -p "${ext4_dir}/dev" "${ext4_dir}/proc" "${ext4_dir}/sys" \
+             "${ext4_dir}/tmp" "${ext4_dir}/run" "${ext4_dir}/var/tmp" \
+             "${ext4_dir}/dev/shm" "${ext4_dir}/sbin" "${ext4_dir}/usr/bin" \
+             "${ext4_dir}/usr/share/wmos"
+    cp "${stage1_dir}/usr/bin/wmos-chrome-guest" "${ext4_dir}/usr/bin/wmos-chrome-guest"
+    chmod 0755 "${ext4_dir}/usr/bin/wmos-chrome-guest"
+    write_rootfs_chrome_init "${ext4_dir}/sbin/wmos-chrome-init"
+    write_welcome_html "${ext4_dir}/usr/share/wmos/welcome.html"
+
+    log_info "Creating ${size_mb} MiB ext4 probe rootfs image..."
+    create_ext4_from_dir "${ext4_dir}" "${out_ext4}" "${size_mb}"
+
+    local cpio_bytes ext4_bytes
+    cpio_bytes="$(wc -c < "${out_cpio}" | tr -d ' ')"
+    ext4_bytes="$(wc -c < "${out_ext4}" | tr -d ' ')"
+    log_info "Probe bundle ready: ${out_cpio} (${cpio_bytes} bytes), ${out_ext4} (${ext4_bytes} bytes)"
 }
 
 download_file() {
@@ -434,8 +769,10 @@ run_dry_run() {
     printf 'Default resolution  : %sx%s (BGRA 0x00RRGGBB)\n' "${DISPLAY_WIDTH}" "${DISPLAY_HEIGHT}"
     printf '\n--- Host Prerequisites ---\n'
     printf '  C compiler        : %s\n' "${cc_bin:-missing (install gcc or musl-gcc)}"
-    printf '  cpio              : %s\n' "$(command -v cpio || echo 'missing (python3 fallback available)')"
+    printf '  cpio              : %s\n' "$(command -v cpio || echo 'missing (install cpio)')"
     printf '  gzip              : %s\n' "$(command -v gzip || echo 'missing')"
+    printf '  zstd              : %s\n' "$(command -v zstd || echo 'missing (optional for .ko.zst)')"
+    printf '  xz                : %s\n' "$(command -v xz || echo 'missing (optional for .ko.xz)')"
     printf '  curl / wget       : %s\n' "$(command -v curl || command -v wget || echo 'missing')"
     printf '  tar               : %s\n' "$(command -v tar || echo 'missing')"
     printf '  mke2fs / mkfs.ext4: %s\n' "$(command -v mke2fs || command -v mkfs.ext4 || echo 'missing (install e2fsprogs)')"
@@ -503,6 +840,11 @@ build_alpine_chromium() {
         dbus nss mesa-dri-gallium mesa-gl linux-virt
 
     compile_guest_daemon "${rootfs}/usr/bin/wmos-chrome-guest"
+    mkdir -p "${rootfs}/dev" "${rootfs}/proc" "${rootfs}/sys" \
+             "${rootfs}/tmp" "${rootfs}/run" "${rootfs}/var/tmp" \
+             "${rootfs}/dev/shm" "${rootfs}/sbin" "${rootfs}/usr/share/wmos"
+    write_rootfs_chrome_init "${rootfs}/sbin/wmos-chrome-init"
+    write_welcome_html "${rootfs}/usr/share/wmos/welcome.html"
 
     if [[ -n "${LOCAL_KERNEL}" ]]; then
         cp "${LOCAL_KERNEL}" "${OUT_DIR}/vmlinuz"
@@ -513,19 +855,22 @@ build_alpine_chromium() {
         exit 1
     fi
 
+    local alpine_initramfs="${KERNEL_INITRAMFS_PATH}"
+    if [[ -z "${alpine_initramfs}" && -f "${rootfs}/boot/initramfs-virt" ]]; then
+        alpine_initramfs="${rootfs}/boot/initramfs-virt"
+    fi
+    if [[ -z "${alpine_initramfs}" ]]; then
+        alpine_initramfs="${work_dir}/initramfs-virt"
+        download_file "${ALPINE_MIRROR}/${ALPINE_BRANCH}/releases/x86_64/netboot/initramfs-virt" "${alpine_initramfs}"
+    fi
+
     mkdir -p "${initramfs_dir}/bin" "${initramfs_dir}/sbin" "${initramfs_dir}/usr/bin" \
              "${initramfs_dir}/proc" "${initramfs_dir}/sys" "${initramfs_dir}/dev" \
-             "${initramfs_dir}/tmp" "${initramfs_dir}/mnt/root"
-    if [[ -x "${rootfs}/bin/busybox" ]]; then
-        cp "${rootfs}/bin/busybox" "${initramfs_dir}/bin/busybox"
-        ln -sf busybox "${initramfs_dir}/bin/sh"
-        ln -sf busybox "${initramfs_dir}/bin/mount"
-        ln -sf busybox "${initramfs_dir}/bin/mkdir"
-        ln -sf busybox "${initramfs_dir}/bin/chmod"
-        ln -sf busybox "${initramfs_dir}/sbin/chroot"
-    fi
+             "${initramfs_dir}/tmp" "${initramfs_dir}/mnt/root" "${initramfs_dir}/lib/modules"
     cp "${rootfs}/usr/bin/wmos-chrome-guest" "${initramfs_dir}/usr/bin/wmos-chrome-guest"
-    write_wmos_chrome_init "${initramfs_dir}/init" "/usr/bin/chromium"
+    cp "${rootfs}/usr/bin/wmos-chrome-guest" "${initramfs_dir}/init"
+    chmod 0755 "${initramfs_dir}/init" "${initramfs_dir}/usr/bin/wmos-chrome-guest"
+    extract_modules_closure "${alpine_initramfs}" "${initramfs_dir}"
     pack_cpio_gz "${initramfs_dir}" "${OUT_DIR}/initramfs.cpio.gz"
 
     log_info "Creating ${size_mb} MiB ext4 rootfs image..."
@@ -598,6 +943,11 @@ main() {
 
     if [[ -n "${MINI_INITRAMFS_DIR}" ]]; then
         build_mini_initramfs "${MINI_INITRAMFS_DIR}"
+        exit 0
+    fi
+
+    if [[ -n "${PROBE_BUNDLE_DIR}" ]]; then
+        build_probe_bundle "${PROBE_BUNDLE_DIR}"
         exit 0
     fi
 

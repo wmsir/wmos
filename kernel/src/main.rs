@@ -72,7 +72,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v62.0.0)");
+    serial_println!("[wmos] boot ok (v63.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -535,7 +535,7 @@ pub extern "C" fn kmain() -> ! {
         linux_boot_ok
     );
 
-    // v62.0.0 Commercial Visual Fidelity Selftest: studio 4K SOF0 JPEGs + n=4 squircle symmetry
+    // v63.0.0 Commercial Visual Fidelity Selftest: studio 4K SOF0 JPEGs + n=4 squircle symmetry
     let studio_4k = gfx::wallpaper::STUDIO_SEQUOIA_4K_JPG;
     let studio_silk = gfx::wallpaper::STUDIO_IOS18_SILK_JPG;
     let studio_sonoma = gfx::wallpaper::STUDIO_SONOMA_JPG;
@@ -599,7 +599,7 @@ pub extern "C" fn kmain() -> ! {
         sq_sym
     );
 
-    // v62.0.0 Commercial Readiness Wave Selftest: WMIN v2 + GlassCache + 0-disk TTF + Intel/Realtek 2.5G NIC matrix
+    // v63.0.0 Commercial Readiness Wave Selftest: WMIN v2 + GlassCache + 0-disk TTF + Intel/Realtek 2.5G NIC matrix
     let microvm_v2_ok = arch::chrome_microvm::microvm_v62_selftest();
     let glass_cache_ok = gfx::fb::glass_cache_selftest();
     let ttf_iso_ok = gfx::ttf::ttf_v62_selftest();
@@ -623,6 +623,19 @@ pub extern "C" fn kmain() -> ! {
         glass_cache_ok,
         ttf_iso_ok,
         nic_hw_ok
+    );
+
+    // v63.0.0 Persistent Linux MicroVM Session Selftest
+    let microvm_v63_ok = arch::chrome_microvm::microvm_v63_selftest();
+    serial_println!(
+        "[wmos] h14_v63 selftest {} microvm_session={}",
+        if microvm_v63_ok { "ok" } else { "fail" },
+        if microvm_v63_ok { "ok" } else { "fail" }
+    );
+    assert!(
+        microvm_v63_ok,
+        "h14_v63 selftest failed (microvm_session={})",
+        microvm_v63_ok
     );
 
     let pci_cnt = drivers::pci::init();
@@ -1021,6 +1034,7 @@ pub extern "C" fn kmain() -> ! {
             let ms = drivers::mouse::state();
             desktop.handle_mouse(ms);
         }
+        arch::chrome_microvm::service_tick();
         let now = arch::pit::ticks();
         if now.wrapping_sub(last_ui_tick) >= 20 {
             last_ui_tick = now;
@@ -1031,7 +1045,8 @@ pub extern "C" fn kmain() -> ! {
             task::yield_now();
         }
         arch::cpu::cli();
-        if !drivers::keyboard::has_pending()
+        if !arch::chrome_microvm::session_active()
+            && !drivers::keyboard::has_pending()
             && !drivers::mouse::is_dirty()
             && arch::pit::ticks().wrapping_sub(last_ui_tick) < 20
         {

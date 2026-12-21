@@ -1222,6 +1222,59 @@ pub fn file_size(name: &str) -> Option<usize> {
     map.get(&norm).map(|v| v.len())
 }
 
+/// Returns `(bus, extents, file_size)` for a mounted FAT32 `/disk/` or `/usb/` file without loading payloads.
+pub fn file_extents_with_bus(
+    path: &str,
+) -> Option<(crate::drivers::block::BlockBus, Vec<(u64, u64)>, u64)> {
+    let norm = normalize_name(path).ok()?;
+    let meta = if norm.starts_with("disk/") {
+        let mut guard = IrqGuard::acquire(&DISKFS);
+        let vol = guard.inner_mut().as_ref()?;
+        let rec = vol
+            .files
+            .iter()
+            .find(|f| f.path == norm)
+            .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(&norm)))?;
+        (
+            vol.bus,
+            vol.fat_start_lba,
+            vol.data_start_lba,
+            vol.sectors_per_cluster,
+            rec.start_cluster,
+            rec.size as u64,
+        )
+    } else if norm.starts_with("usb/") {
+        let mut guard = IrqGuard::acquire(&USBFS);
+        let vol = guard.inner_mut().as_ref()?;
+        let rec = vol
+            .files
+            .iter()
+            .find(|f| f.path == norm)
+            .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(&norm)))?;
+        (
+            vol.bus,
+            vol.fat_start_lba,
+            vol.data_start_lba,
+            vol.sectors_per_cluster,
+            rec.start_cluster,
+            rec.size as u64,
+        )
+    } else {
+        return None;
+    };
+
+    let extents = fat32::cluster_chain_extents(meta.0, meta.1, meta.2, meta.3, meta.4, meta.5)?;
+    Some((meta.0, extents, meta.5))
+}
+
+/// Returns `(extents, file_size)` for a mounted FAT32 `/disk/` or `/usb/` file with contiguous clusters coalesced.
+/// Each extent is `(lba_start, sector_count)`.
+#[allow(dead_code)]
+pub fn file_extents(path: &str) -> Option<(Vec<(u64, u64)>, u64)> {
+    let (_, extents, size) = file_extents_with_bus(path)?;
+    Some((extents, size))
+}
+
 /// Reads the raw bytes of `name` from mounted FAT32 `disk/`, USB `usb/`, or RAMFS.
 pub fn read(name: &str) -> Option<Vec<u8>> {
     let norm = normalize_name(name).ok()?;

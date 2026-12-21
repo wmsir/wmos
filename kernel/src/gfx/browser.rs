@@ -268,6 +268,7 @@ pub struct BrowserApp {
     reader_mode: bool,
     linux_chrome_mode: bool,
     last_linux_mouse: Option<(i32, i32)>,
+    last_linux_frame_seq: u32,
     find_open: bool,
     find_focused: bool,
     find_query: String,
@@ -295,6 +296,7 @@ impl BrowserApp {
             reader_mode: false,
             linux_chrome_mode: false,
             last_linux_mouse: None,
+            last_linux_frame_seq: 0,
             find_open: false,
             find_focused: false,
             find_query: String::new(),
@@ -335,9 +337,30 @@ impl BrowserApp {
         self.omnibox_cursor = self.omnibox.len();
         let snap = crate::arch::chrome_microvm::status_snapshot();
         if snap.frame_seq == 0 {
-            let _ = crate::arch::chrome_microvm::run_hw_microvm_chrome_demo(target);
+            if snap.assets.has_kernel() {
+                if !snap.session_running {
+                    let _ = crate::arch::chrome_microvm::start_session(None);
+                }
+            } else {
+                let _ = crate::arch::chrome_microvm::run_hw_microvm_chrome_demo(target);
+            }
         } else {
             let _ = crate::arch::chrome_microvm::navigate_url(target);
+        }
+    }
+
+    /// Returns `true` when the MicroVM shared framebuffer published a newer `frame_seq` since last render.
+    #[allow(dead_code)]
+    pub fn take_linux_frame_dirty(&mut self) -> bool {
+        if !self.linux_chrome_mode {
+            return false;
+        }
+        let seq = crate::arch::chrome_microvm::current_frame_seq();
+        if seq != self.last_linux_frame_seq {
+            self.last_linux_frame_seq = seq;
+            true
+        } else {
+            false
         }
     }
 
@@ -1388,7 +1411,7 @@ impl BrowserApp {
             ClickTarget::StartLinuxMicroVm => {
                 let assets = crate::arch::chrome_microvm::probe_offline_assets();
                 if assets.has_kernel() {
-                    let _ = crate::arch::chrome_microvm::boot_linux_bzimage();
+                    let _ = crate::arch::chrome_microvm::start_session(None);
                 } else {
                     let url = if self.omnibox.trim().is_empty() || self.omnibox.starts_with("chrome://") {
                         "https://qq.com/"
@@ -2261,6 +2284,7 @@ impl BrowserApp {
         hairline: Color,
     ) {
         let snap = crate::arch::chrome_microvm::status_snapshot();
+        self.last_linux_frame_seq = snap.frame_seq;
         let strip_h = 28usize.min(vp_h);
         let strip_bg = if is_light {
             Color::rgb(236, 242, 248)
@@ -5998,7 +6022,7 @@ fn resolve_href(href: &str, base: Option<&str>) -> String {
 }
 
 // ============================================================================
-// WMOS v62.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
+// WMOS v63.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
 // ============================================================================
 
 /// Main-axis orientation for CSS3 Flexbox layout (`layout_flex`).

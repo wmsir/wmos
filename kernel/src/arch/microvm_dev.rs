@@ -82,6 +82,7 @@ const MMIO_CONFIG_LEN: usize = 256;
 
 /// VirtIO feature flags & split virtqueue descriptor flags.
 pub const VIRTIO_F_VERSION_1: u64 = 1 << 32;
+pub const VIRTIO_BLK_F_RO: u64 = 1 << 5;
 pub const VIRTIO_BLK_F_FLUSH: u64 = 1 << 9;
 pub const VIRTIO_NET_F_MAC: u64 = 1 << 5;
 pub const VIRTIO_NET_F_STATUS: u64 = 1 << 16;
@@ -416,6 +417,138 @@ struct SplitDesc {
 }
 
 /// Authentic VirtIO 1.2 MMIO v2 device hosting either VirtIO-Blk or VirtIO-Net.
+const BLK_EXTENT_CACHE_SECTORS: usize = 64;
+const BLK_EXTENT_MAX_CHUNK_SECTORS: u64 = 128;
+
+/// Maps a guest-relative sector offset into a `(phys_lba, avail_sectors)` slice within coalesced host extents.
+///
+/// Returned `avail_sectors` is clamped to `max_sectors` and `BLK_EXTENT_MAX_CHUNK_SECTORS` (`128`).
+pub fn map_extent_read(
+    extents: &[(u64, u64)],
+    guest_sector: u64,
+    max_sectors: u64,
+) -> Option<(u64, u64)> {
+    if max_sectors == 0 {
+        return None;
+    }
+    let mut logical_base: u64 = 0;
+    for &(lba_start, sec_count) in extents {
+        if sec_count == 0 {
+            continue;
+        }
+        let logical_end = logical_base.saturating_add(sec_count);
+        if guest_sector >= logical_base && guest_sector < logical_end {
+            let delta = guest_sector - logical_base;
+            let phys_lba = lba_start.checked_add(delta)?;
+            let avail = (sec_count - delta)
+                .min(max_sectors)
+                .min(BLK_EXTENT_MAX_CHUNK_SECTORS);
+            return Some((phys_lba, avail));
+        }
+        logical_base = logical_end;
+    }
+    None
+}
+
+enum BlkBackend {
+    Memory(Vec<u8>),
+    HostExtents {
+        bus: crate::drivers::block::BlockBus,
+        extents: Vec<(u64, u64)>,
+        total_bytes: u64,
+        cache_lba: u64,
+        cache_valid_sectors: usize,
+        cache_data: Vec<u8>,
+    },
+}
+
+impl BlkBackend {
+    fn total_bytes(&self) -> u64 {
+        match self {
+            BlkBackend::Memory(buf) => buf.len() as u64,
+            BlkBackend::HostExtents { total_bytes, .. } => *total_bytes,
+        }
+    }
+
+    fn is_read_only(&self) -> bool {
+        matches!(self, BlkBackend::HostExtents { .. })
+    }
+
+    fn read_at(&mut self, offset: u64, dst: &mut [u8]) -> Result<(), &'static str> {
+        let len = dst.len() as u64;
+        let end = offset.checked_add(len).ok_or("blk read overflow")?;
+        if end > self.total_bytes() {
+            return Err("blk read out of range");
+        }
+        if dst.is_empty() {
+            return Ok(());
+        }
+        match self {
+            BlkBackend::Memory(buf) => {
+                dst.copy_from_slice(&buf[offset as usize..end as usize]);
+                Ok(())
+            }
+            BlkBackend::HostExtents {
+                bus,
+                extents,
+                cache_lba,
+                cache_valid_sectors,
+                cache_data,
+                ..
+            } => {
+                let mut cur_off = offset;
+                let mut dst_pos = 0usize;
+                let mut rem = dst.len();
+                while rem > 0 {
+                    let guest_sec = cur_off / 512;
+                    let sec_in_off = (cur_off % 512) as usize;
+                    let need_secs = (rem + sec_in_off).div_ceil(512) as u64;
+                    let (phys_lba, avail_secs) =
+                        map_extent_read(extents, guest_sec, need_secs)
+                            .ok_or("blk extent map out of range")?;
+
+                    let cache_end_lba = cache_lba.saturating_add(*cache_valid_sectors as u64);
+                    let in_cache = *cache_valid_sectors > 0
+                        && phys_lba >= *cache_lba
+                        && phys_lba < cache_end_lba;
+
+                    if !in_cache {
+                        let fetch_secs = avail_secs.min(BLK_EXTENT_CACHE_SECTORS as u64).max(1);
+                        let fetch_bytes = (fetch_secs as usize) * 512;
+                        if cache_data.len() < fetch_bytes {
+                            cache_data.resize(fetch_bytes, 0);
+                        }
+                        crate::drivers::block::read_bus_sectors(
+                            *bus,
+                            phys_lba,
+                            fetch_secs as u16,
+                            &mut cache_data[..fetch_bytes],
+                        )?;
+                        *cache_lba = phys_lba;
+                        *cache_valid_sectors = fetch_secs as usize;
+                    }
+
+                    let rel_sec = (phys_lba - *cache_lba) as usize;
+                    let rel_byte = rel_sec * 512 + sec_in_off;
+                    let avail_cache_secs = (*cache_valid_sectors - rel_sec) as u64;
+                    let usable_secs = avail_cache_secs.min(avail_secs);
+                    let usable_bytes = (usable_secs as usize * 512).saturating_sub(sec_in_off);
+                    let take = rem.min(usable_bytes);
+                    if take == 0 {
+                        return Err("blk zero-progress read");
+                    }
+                    dst[dst_pos..dst_pos + take]
+                        .copy_from_slice(&cache_data[rel_byte..rel_byte + take]);
+                    cur_off += take as u64;
+                    dst_pos += take;
+                    rem -= take;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 pub struct VirtioMmioDevice {
     base_gpa: u64,
     irq: u32,
@@ -431,7 +564,7 @@ pub struct VirtioMmioDevice {
     config_gen: u32,
     config: [u8; MMIO_CONFIG_LEN],
     pending_notify: Option<u16>,
-    blk_disk: Vec<u8>,
+    blk_backend: BlkBackend,
     net_tx_outbox: VecDeque<Vec<u8>>,
 }
 
@@ -463,7 +596,46 @@ impl VirtioMmioDevice {
             config_gen: 0,
             config,
             pending_notify: None,
-            blk_disk: disk_image,
+            blk_backend: BlkBackend::Memory(disk_image),
+            net_tx_outbox: VecDeque::new(),
+        }
+    }
+
+    /// Creates a read-only VirtIO-Blk (`device_id = 2`) MMIO v2 device streaming directly from host FAT32 extents.
+    pub fn new_blk_extents(
+        base_gpa: u64,
+        irq: u32,
+        bus: crate::drivers::block::BlockBus,
+        extents: Vec<(u64, u64)>,
+        total_bytes: u64,
+    ) -> Self {
+        let capacity_sectors = total_bytes / 512;
+        let mut config = [0u8; MMIO_CONFIG_LEN];
+        config[0..8].copy_from_slice(&capacity_sectors.to_le_bytes());
+
+        Self {
+            base_gpa,
+            irq,
+            device_id: VIRTIO_DEV_BLK,
+            device_features: VIRTIO_F_VERSION_1 | VIRTIO_BLK_F_RO | VIRTIO_BLK_F_FLUSH,
+            device_features_sel: 0,
+            driver_features: 0,
+            driver_features_sel: 0,
+            queue_sel: 0,
+            queues: [VirtqueueState::default(); MAX_VIRTQUEUES],
+            interrupt_status: 0,
+            status: 0,
+            config_gen: 0,
+            config,
+            pending_notify: None,
+            blk_backend: BlkBackend::HostExtents {
+                bus,
+                extents,
+                total_bytes,
+                cache_lba: u64::MAX,
+                cache_valid_sectors: 0,
+                cache_data: Vec::new(),
+            },
             net_tx_outbox: VecDeque::new(),
         }
     }
@@ -489,7 +661,7 @@ impl VirtioMmioDevice {
             config_gen: 0,
             config,
             pending_notify: None,
-            blk_disk: Vec::new(),
+            blk_backend: BlkBackend::Memory(Vec::new()),
             net_tx_outbox: VecDeque::new(),
         }
     }
@@ -522,8 +694,19 @@ impl VirtioMmioDevice {
         self.queues.get(index).copied()
     }
 
+    pub fn is_read_only(&self) -> bool {
+        self.blk_backend.is_read_only()
+    }
+
+    pub fn blk_total_bytes(&self) -> u64 {
+        self.blk_backend.total_bytes()
+    }
+
     pub fn disk_bytes(&self) -> &[u8] {
-        &self.blk_disk
+        match &self.blk_backend {
+            BlkBackend::Memory(buf) => buf.as_slice(),
+            BlkBackend::HostExtents { .. } => &[],
+        }
     }
 
     /// Pops the oldest Ethernet frame transmitted by the guest Linux `eth0` driver.
@@ -982,7 +1165,7 @@ impl VirtioMmioDevice {
 
         let (status, bytes_written) = match req_type {
             VIRTIO_BLK_T_IN => {
-                let mut disk_off = match (sector as usize).checked_mul(512) {
+                let mut disk_off = match sector.checked_mul(512) {
                     Some(v) => v,
                     None => {
                         let _ = mem.write_bytes(status_desc.addr, &[VIRTIO_BLK_S_IOERR]);
@@ -991,18 +1174,35 @@ impl VirtioMmioDevice {
                 };
                 let mut written = 0u32;
                 let mut st = VIRTIO_BLK_S_OK;
+                let mut tmp = [0u8; 4096];
                 for desc in data_descs {
                     if (desc.flags & VIRTQ_DESC_F_WRITE) == 0 {
                         st = VIRTIO_BLK_S_IOERR;
                         break;
                     }
                     let len = desc.len as usize;
-                    let Some(end) = disk_off.checked_add(len) else {
+                    let Some(end) = disk_off.checked_add(len as u64) else {
                         st = VIRTIO_BLK_S_IOERR;
                         break;
                     };
-                    if end > self.blk_disk.len() || mem.write_bytes(desc.addr, &self.blk_disk[disk_off..end]).is_err() {
+                    if end > self.blk_backend.total_bytes() {
                         st = VIRTIO_BLK_S_IOERR;
+                        break;
+                    }
+                    let mut rem = len;
+                    let mut desc_off = 0usize;
+                    while rem > 0 {
+                        let take = rem.min(tmp.len());
+                        if self.blk_backend.read_at(disk_off + desc_off as u64, &mut tmp[..take]).is_err()
+                            || mem.write_bytes(desc.addr + desc_off as u64, &tmp[..take]).is_err()
+                        {
+                            st = VIRTIO_BLK_S_IOERR;
+                            break;
+                        }
+                        desc_off += take;
+                        rem -= take;
+                    }
+                    if st != VIRTIO_BLK_S_OK {
                         break;
                     }
                     disk_off = end;
@@ -1011,27 +1211,33 @@ impl VirtioMmioDevice {
                 (st, written)
             }
             VIRTIO_BLK_T_OUT => {
-                let mut disk_off = match (sector as usize).checked_mul(512) {
-                    Some(v) => v,
-                    None => {
-                        let _ = mem.write_bytes(status_desc.addr, &[VIRTIO_BLK_S_IOERR]);
-                        return 1;
-                    }
-                };
-                let mut st = VIRTIO_BLK_S_OK;
-                for desc in data_descs {
-                    let len = desc.len as usize;
-                    let Some(end) = disk_off.checked_add(len) else {
-                        st = VIRTIO_BLK_S_IOERR;
-                        break;
+                if self.blk_backend.is_read_only() {
+                    (VIRTIO_BLK_S_IOERR, 0)
+                } else if let BlkBackend::Memory(ref mut buf) = self.blk_backend {
+                    let mut disk_off = match (sector as usize).checked_mul(512) {
+                        Some(v) => v,
+                        None => {
+                            let _ = mem.write_bytes(status_desc.addr, &[VIRTIO_BLK_S_IOERR]);
+                            return 1;
+                        }
                     };
-                    if end > self.blk_disk.len() || mem.read_bytes(desc.addr, &mut self.blk_disk[disk_off..end]).is_err() {
-                        st = VIRTIO_BLK_S_IOERR;
-                        break;
+                    let mut st = VIRTIO_BLK_S_OK;
+                    for desc in data_descs {
+                        let len = desc.len as usize;
+                        let Some(end) = disk_off.checked_add(len) else {
+                            st = VIRTIO_BLK_S_IOERR;
+                            break;
+                        };
+                        if end > buf.len() || mem.read_bytes(desc.addr, &mut buf[disk_off..end]).is_err() {
+                            st = VIRTIO_BLK_S_IOERR;
+                            break;
+                        }
+                        disk_off = end;
                     }
-                    disk_off = end;
+                    (st, 0)
+                } else {
+                    (VIRTIO_BLK_S_IOERR, 0)
                 }
-                (st, 0)
             }
             VIRTIO_BLK_T_FLUSH => (VIRTIO_BLK_S_OK, 0),
             _ => (VIRTIO_BLK_S_UNSUPP, 0),
@@ -1073,12 +1279,12 @@ impl VirtioMmioDevice {
     }
 
     fn blk_read(
-        &self,
+        &mut self,
         guest_ram: &mut [u8],
         sector: u64,
         data_descs: &[SplitDesc],
     ) -> (u8, u32) {
-        let Some(mut disk_off) = (sector as usize).checked_mul(512) else {
+        let Some(mut disk_off) = sector.checked_mul(512) else {
             return (VIRTIO_BLK_S_IOERR, 0);
         };
         let mut written = 0u32;
@@ -1088,16 +1294,18 @@ impl VirtioMmioDevice {
                 return (VIRTIO_BLK_S_IOERR, written);
             }
             let len = desc.len as usize;
-            let Some(end) = disk_off.checked_add(len) else {
+            let Some(end) = disk_off.checked_add(len as u64) else {
                 return (VIRTIO_BLK_S_IOERR, written);
             };
-            if end > self.blk_disk.len() {
+            if end > self.blk_backend.total_bytes() {
                 return (VIRTIO_BLK_S_IOERR, written);
             }
             let Some(dst) = guest_write_slice(guest_ram, desc.addr, len) else {
                 return (VIRTIO_BLK_S_IOERR, written);
             };
-            dst.copy_from_slice(&self.blk_disk[disk_off..end]);
+            if self.blk_backend.read_at(disk_off, dst).is_err() {
+                return (VIRTIO_BLK_S_IOERR, written);
+            }
             disk_off = end;
             written = written.saturating_add(len as u32);
         }
@@ -1111,6 +1319,9 @@ impl VirtioMmioDevice {
         sector: u64,
         data_descs: &[SplitDesc],
     ) -> (u8, u32) {
+        let BlkBackend::Memory(ref mut buf) = self.blk_backend else {
+            return (VIRTIO_BLK_S_IOERR, 0);
+        };
         let Some(mut disk_off) = (sector as usize).checked_mul(512) else {
             return (VIRTIO_BLK_S_IOERR, 0);
         };
@@ -1120,13 +1331,13 @@ impl VirtioMmioDevice {
             let Some(end) = disk_off.checked_add(len) else {
                 return (VIRTIO_BLK_S_IOERR, 0);
             };
-            if end > self.blk_disk.len() {
+            if end > buf.len() {
                 return (VIRTIO_BLK_S_IOERR, 0);
             }
             let Some(src) = guest_read_slice(guest_ram, desc.addr, len) else {
                 return (VIRTIO_BLK_S_IOERR, 0);
             };
-            self.blk_disk[disk_off..end].copy_from_slice(src);
+            buf[disk_off..end].copy_from_slice(src);
             disk_off = end;
         }
 
@@ -1766,9 +1977,22 @@ impl ChromeMicroVmSurface {
 
     /// Allocates a new shared framebuffer (`<= 1024x768`) and 4 KiB SPSC input ring on the kernel heap.
     pub fn new(width: u32, height: u32) -> Result<Self, &'static str> {
-        let count = Self::validate_dims(width, height)?;
+        Self::new_with_cap(width, height, width, height)
+    }
+
+    /// Allocates a heap-backed shared framebuffer sized for `max_w x max_h` with header dims set to `init_w x init_h`.
+    pub fn new_with_cap(
+        init_w: u32,
+        init_h: u32,
+        max_w: u32,
+        max_h: u32,
+    ) -> Result<Self, &'static str> {
+        Self::validate_dims(init_w, init_h)?;
+        let cap_w = max_w.max(init_w);
+        let cap_h = max_h.max(init_h);
+        let count = Self::validate_dims(cap_w, cap_h)?;
         Ok(Self {
-            header: Self::default_header(width, height),
+            header: Self::default_header(init_w, init_h),
             pixels: alloc::vec![0u32; count],
             input_ring: Some(Box::new(SharedInputRing::new())),
             fb_pmm_frames: Vec::new(),
@@ -1782,7 +2006,20 @@ impl ChromeMicroVmSurface {
     /// Frames are allocated individually so fragmented physical memory never fails contiguity checks;
     /// header and pixel reads/writes translate page-by-page across `fb_pmm_frames` using HHDM.
     pub fn new_pmm_backed(width: u32, height: u32) -> Result<Self, &'static str> {
-        let pixel_count = Self::validate_dims(width, height)?;
+        Self::new_pmm_backed_with_cap(width, height, width, height)
+    }
+
+    /// Allocates zero-copy PMM-backed frames sized for `max_w x max_h` while initializing header dims to `init_w x init_h`.
+    pub fn new_pmm_backed_with_cap(
+        init_w: u32,
+        init_h: u32,
+        max_w: u32,
+        max_h: u32,
+    ) -> Result<Self, &'static str> {
+        Self::validate_dims(init_w, init_h)?;
+        let cap_w = max_w.max(init_w);
+        let cap_h = max_h.max(init_h);
+        let pixel_count = Self::validate_dims(cap_w, cap_h)?;
         let hhdm = vmm::hhdm_offset();
         if hhdm == 0 {
             return Err("HHDM offset not initialized for PMM-backed shared surface");
@@ -1825,7 +2062,7 @@ impl ChromeMicroVmSurface {
             input_pmm_frames.push(phys);
         }
 
-        let hdr = Self::default_header(width, height);
+        let hdr = Self::default_header(init_w, init_h);
         unsafe {
             core::ptr::write((fb_pmm_frames[0] + hhdm) as *mut SharedFbHeader, hdr);
             core::ptr::write(
@@ -2071,15 +2308,38 @@ impl ChromeMicroVmSurface {
         let (width, height, stride) = {
             let hdr = self.header();
             (
-                unsafe { core::ptr::read_volatile(&hdr.width) } as usize,
-                unsafe { core::ptr::read_volatile(&hdr.height) } as usize,
-                unsafe { core::ptr::read_volatile(&hdr.stride) } as usize,
+                unsafe { core::ptr::read_volatile(&hdr.width) },
+                unsafe { core::ptr::read_volatile(&hdr.height) },
+                unsafe { core::ptr::read_volatile(&hdr.stride) },
             )
         };
+        if width == 0
+            || height == 0
+            || width > SHARED_FB_MAX_WIDTH
+            || height > SHARED_FB_MAX_HEIGHT
+            || stride < width
+        {
+            return 0;
+        }
+        let Some(required) = (stride as usize).checked_mul(height as usize) else {
+            return 0;
+        };
+        let fits = if self.fb_pmm_frames.is_empty() {
+            required <= self.pixels.len()
+        } else {
+            required
+                .checked_mul(4)
+                .and_then(|b| b.checked_add(size_of::<SharedFbHeader>()))
+                .is_some_and(|b| b <= self.fb_pmm_frames.len().saturating_mul(4096))
+        };
+        if !fits {
+            return 0;
+        }
+        let (w, h, s) = (width as usize, height as usize, stride as usize);
         let mut crc = 0xFFFF_FFFFu32;
-        for y in 0..height {
-            let row = y * stride;
-            for x in 0..width {
+        for y in 0..h {
+            let row = y * s;
+            for x in 0..w {
                 let px = self.read_pixel_raw(row + x);
                 crc = crc32_update(crc, &px.to_le_bytes());
             }
@@ -2163,9 +2423,47 @@ impl ChromeMicroVmSurface {
         win_w: usize,
         win_h: usize,
     ) {
-        if !self.validate_header() || win_w == 0 || win_h == 0 {
+        if win_w == 0 || win_h == 0 {
             return;
         }
+        fence(Ordering::Acquire);
+        let (magic, version, w_u32, h_u32, s_u32) = {
+            let hdr = self.header();
+            unsafe {
+                (
+                    core::ptr::read_volatile(&hdr.magic),
+                    core::ptr::read_volatile(&hdr.version),
+                    core::ptr::read_volatile(&hdr.width),
+                    core::ptr::read_volatile(&hdr.height),
+                    core::ptr::read_volatile(&hdr.stride),
+                )
+            }
+        };
+        if magic != SHARED_FB_MAGIC
+            || version != SHARED_FB_VERSION
+            || w_u32 == 0
+            || h_u32 == 0
+            || w_u32 > SHARED_FB_MAX_WIDTH
+            || h_u32 > SHARED_FB_MAX_HEIGHT
+            || s_u32 < w_u32
+        {
+            return;
+        }
+        let Some(required) = (s_u32 as usize).checked_mul(h_u32 as usize) else {
+            return;
+        };
+        let fits = if self.fb_pmm_frames.is_empty() {
+            required <= self.pixels.len()
+        } else {
+            required
+                .checked_mul(4)
+                .and_then(|b| b.checked_add(size_of::<SharedFbHeader>()))
+                .is_some_and(|b| b <= self.fb_pmm_frames.len().saturating_mul(4096))
+        };
+        if !fits {
+            return;
+        }
+
         let info = dst_fb.info();
         let copy_w = win_w.min(info.width.saturating_sub(win_x));
         let copy_h = win_h.min(info.height.saturating_sub(win_y));
@@ -2173,10 +2471,7 @@ impl ChromeMicroVmSurface {
             return;
         }
 
-        let (src_w, src_h, src_stride) = {
-            let hdr = self.header();
-            (hdr.width as usize, hdr.height as usize, hdr.stride as usize)
-        };
+        let (src_w, src_h, src_stride) = (w_u32 as usize, h_u32 as usize, s_u32 as usize);
         let is_bgra8888 = info.red_mask_size == 8
             && info.green_mask_size == 8
             && info.blue_mask_size == 8

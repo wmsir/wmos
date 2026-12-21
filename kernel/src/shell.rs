@@ -174,7 +174,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v62.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v63.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1563,13 +1563,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 62.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 63.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("62.0.0"), color::TERM_GREEN));
+                    out.push((String::from("63.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1580,8 +1580,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 62.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M6200"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 63.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M6300"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1825,7 +1825,7 @@ impl TerminalState {
                     "gittest" => "gittest - run Git-compatible SHA-256 VCS CLI selftest (/disk/bin/wmos_git.elf)",
                     "imgedit" | "paint" => "imgedit [selftest|<path>] - open Image Open & Edit Studio (alias: paint)",
                     "netauto" => "netauto - verify auto-DHCP, e1000/e1000e RAL0/EERD, PCnet32 DWIO, and TLS 1.2 fallback",
-                    "microvm" => "microvm [status|test|chrome [url]|boot] - real HW VT-x/AMD-V Linux Chrome MicroVM",
+                    "microvm" => "microvm [status|test|chrome [url]|boot|start [ram_mib]|stop|nav <url>] - real HW VT-x/AMD-V Linux Chrome MicroVM",
                     "mediainfo" | "ffprobe" => "mediainfo <path> - probe container, video/audio codec, resolution, fps & duration",
                     "codec" => "codec [list|install <id>|install-file <elf> <id>|pull <url> <id>|rm <id>] - manage Ring-3 codec plugins",
                     _ => "POSIX + macOS + Rust no_std microkernel shell; supports |, >, >>, ;, &&, $VAR, ~",
@@ -1840,7 +1840,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v62.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v63.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -2331,7 +2331,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v62.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v63.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2473,7 +2473,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v62.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v63.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2537,7 +2537,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v62.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v63.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -5065,6 +5065,15 @@ impl TerminalState {
                         );
                         crate::serial_println!("{}", line);
                         out.push((line, color::TERM_CYAN));
+                        let sess_line = format!(
+                            "[wmos] microvm session state={} exits={} frame_seq={} ram={}MiB",
+                            if snap.session_running { "running" } else { "idle" },
+                            snap.last_exits,
+                            snap.frame_seq,
+                            snap.session_ram_mib
+                        );
+                        crate::serial_println!("{}", sess_line);
+                        out.push((sess_line, color::TERM_CYAN));
                         out.push((
                             format!(
                                 "  state={} seq={} url={} guest_out={}",
@@ -5127,9 +5136,57 @@ impl TerminalState {
                             }
                         }
                     }
+                    "start" => {
+                        let ram_opt = match args.get(1) {
+                            Some(s) => match s.parse::<u64>() {
+                                Ok(v) => Some(v),
+                                Err(_) => {
+                                    out.push((
+                                        format!("microvm start: invalid ram_mib '{}'", s),
+                                        color::TERM_AMBER,
+                                    ));
+                                    return (out, false, ShellAction::None);
+                                }
+                            },
+                            None => None,
+                        };
+                        match crate::arch::chrome_microvm::start_session(ram_opt) {
+                            Ok(msg) => {
+                                out.push((format!("MicroVM session started ({})", msg), color::TERM_GREEN));
+                                return (out, true, ShellAction::None);
+                            }
+                            Err(err) => {
+                                crate::serial_println!("[wmos] microvm start failed err={}", err);
+                                out.push((format!("microvm start: {}", err), color::TERM_AMBER));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "stop" => {
+                        if crate::arch::chrome_microvm::stop_session("user-stop") {
+                            out.push((String::from("MicroVM session stopped"), color::TERM_GREEN));
+                            return (out, true, ShellAction::None);
+                        } else {
+                            out.push((String::from("No active MicroVM session"), color::TEXT_MUTED));
+                            return (out, true, ShellAction::None);
+                        }
+                    }
+                    "nav" => {
+                        let Some(url) = args.get(1) else {
+                            out.push((String::from("Usage: microvm nav <url>"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        if crate::arch::chrome_microvm::queue_nav(url) {
+                            out.push((format!("Queued MicroVM navigation -> {}", url), color::TERM_GREEN));
+                            return (out, true, ShellAction::None);
+                        } else {
+                            out.push((format!("microvm nav failed for {}", url), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
                     _ => {
                         out.push((
-                            String::from("Usage: microvm [status | test | chrome [url] | boot]"),
+                            String::from("Usage: microvm [status | test | chrome [url] | boot | start [ram_mib] | stop | nav <url>]"),
                             color::TERM_AMBER,
                         ));
                         return (out, false, ShellAction::None);
@@ -5836,7 +5893,7 @@ impl TerminalState {
                             .unwrap_or_else(|| String::from(default_dst));
                         let host = self.env.get("HOST").map(|s| s.as_str()).unwrap_or("wmos-mac");
                         let mut body = format!(
-                            "# WMOS v62.0.0 System Backup\nVERSION=62.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
+                            "# WMOS v63.0.0 System Backup\nVERSION=63.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
                             host,
                             i18n::current().code(),
                             self.active_theme.name()
@@ -9735,7 +9792,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v62.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
+                out.push((String::from("wmos v63.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
                 out.push((String::from("Continuous Video Streaming | Multi-File C99 Make | RSA/P-256 TLS 1.3 | Mission Control | Android Super Device APK"), color::TEXT_MUTED));
             }
             "reboot" => {

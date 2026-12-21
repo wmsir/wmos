@@ -1,7 +1,7 @@
 # WMOS Linux Chrome MicroVM 技术架构与离线使用指南 / Architecture & Offline User Guide
 
 > **适用组件 / Components**: `kernel/src/arch/vmx_hw.rs`, `kernel/src/arch/microvm_io.rs`, `kernel/src/arch/linux_boot.rs`, `kernel/src/arch/microvm_dev.rs`, `kernel/src/arch/chrome_microvm.rs`, `tools/wmos_chrome_microvm_guest.c`, `tools/wmos_build_linux_chrome_disk.sh`  
-> **版本 / Release**: `v62.0.0`（支持双向 `WMIN v2` UTF-8 IME/剪贴板/右键/音频、IEEE CRC32 校验、Linux 6.12 PID 1 实时 `WMFB` 双帧 Chrome 视口渲染与 `iomem=relaxed`）  
+> **版本 / Release**: `v63.0.0`（支持持续运行 `LinuxVmSession`、FAT32 Extent 流式只读 `ext4` rootfs、`SYS_finit_module` Stage-1 模块加载、`microvm start/stop/nav` 与 `--build-probe-bundle` / `--mode alpine-chromium`）  
 > **运行模式 / Mode**: 100% 离线双内核硬件虚拟化（Intel VT-x / AMD-V MicroVM） / 100% Offline Dual-Kernel Hardware Virtualization
 
 ---
@@ -60,11 +60,13 @@ To run **unmodified Linux Google Chrome / Chromium** (full Blink, V8, WebAssembl
 | `0xE100_0000` | `4 KiB` | **Shared Input Ring (`WMIN`)** | PMM 零拷贝外部帧映射：`SharedInputRing`（SPSC 环 + URL 邮箱） |
 | `0xFEE0_0000` | `4 KiB` | **Virtual LAPIC MMIO** | `microvm_io::VirtualLapic` 寄存器仿真窗口 |
 
-**标准内核启动命令行 / Standard Kernel Command Line**:
+**标准会话内核命令行 / Standard Session Kernel Command Line**（`linux_boot::build_session_cmdline(ram_mib, has_rootfs)`）：
 
 ```text
-console=ttyS0,115200 root=/dev/vda rw quiet iomem=relaxed wmos_fb=0xe0000000 wmos_in=0xe1000000
+console=ttyS0,115200n8 earlycon=uart,io,0x3f8,115200n8 nokaslr noapic nolapic acpi=off pci=off tsc=reliable lpj=1000000 reboot=k panic=-1 iomem=relaxed mem=<ram>M rdinit=/init virtio_mmio.device=4K@0xd0000000:5 virtio_mmio.device=4K@0xd0001000:6 wmos_fb=0xe0000000 wmos_in=0xe1000000 [wmos_root=/dev/vda]
 ```
+
+> 仅当挂载 `chrome-rootfs.ext4` 时追加 `wmos_root=/dev/vda`；不含 `wmos_root=` 时 PID 1 自动执行轻量双帧自检模式（Stage `[6d/6]`），包含时进入 Stage-1：`SYS_finit_module` 按 `/lib/modules/wmos.order` 加载 `virtio_mmio`/`virtio_blk`/`ext4` 模块 → 轮询 `/dev/vda` → 以 `MS_RDONLY` 挂载至 `/mnt/root` → `MS_MOVE` + `chroot` + `execv("/sbin/wmos-chrome-init")`。
 
 ---
 
@@ -120,7 +122,7 @@ console=ttyS0,115200 root=/dev/vda rw quiet iomem=relaxed wmos_fb=0xe0000000 wmo
 1. 关闭 WMOS 虚拟机（Power Off，不能处于挂起状态）。
 2. 打开虚拟机设置 **VM Settings -> Hardware -> Processors**。
 3. 勾选 **Virtualize Intel VT-x/EPT or AMD-V/RVI**（中文界面：**虚拟化 Intel VT-x/EPT 或 AMD-V/RVI**）。
-4. 建议分配 **至少 2 vCPU** 与 **2048 MiB 以上内存**（1 GiB 给 WMOS，512 MiB–1024 MiB 给 Linux Chrome MicroVM）。
+4. 建议分配 **至少 2 vCPU** 与 **3072 MiB（3 GiB）以上内存**（用于真实 Chromium rootfs 时建议分配 >= 3 GiB，以便给 Linux Chrome MicroVM 提供 `1024 MiB` 客户机内存并保留宿主 `256 MiB` 以上）。
 5. 可选：在虚拟机 `.vmx` 配置文件中确认包含：
    ```ini
    vhv.enable = "TRUE"
@@ -149,10 +151,20 @@ console=ttyS0,115200 root=/dev/vda rw quiet iomem=relaxed wmos_fb=0xe0000000 wmo
 
 在任意联网的 Linux 主机（Ubuntu / Debian / Alpine，含 `gcc`、`e2fsprogs`、`curl`、`tar`、`gzip`、`cpio`）上执行构建脚本，生成**可 100% 离线携带**的三件套镜像：
 
-### 6.1 方案 A：Alpine + Chromium 轻量离线镜像（约 260 MB，推荐）
+### 6.1 方案 A：Alpine + Chromium 轻量离线镜像（约 260 MB，推荐；在 Linux 或 WSL2 上构建）
 
 ```bash
 bash tools/wmos_build_linux_chrome_disk.sh --mode alpine-chromium --out-dir dist/wmos-linux-chrome
+```
+
+该模式与 CI `--build-probe-bundle` 共用完全相同的 **Stage-1 `initramfs.cpio.gz`**（静态 `x86-64-v1` `musl` `/init` + 自动解析的 `virtio_mmio`/`virtio_blk`/`ext4` 模块闭包与 `/lib/modules/wmos.order`）和 `/sbin/wmos-chrome-init`。
+
+### 6.1b 快速验证 Probe 镜像包（无需 Chromium，CI Stage `[6e/6]` 同款）
+
+```bash
+bash tools/wmos_build_linux_chrome_disk.sh --build-probe-bundle /tmp/wmos-linux-probe \
+  --kernel-initramfs /path/to/initramfs-virt \
+  --minirootfs /path/to/alpine-minirootfs-3.21.3-x86_64.tar.gz
 ```
 
 ### 6.2 方案 B：Debian Bookworm + 官方 `google-chrome-stable`（约 380 MB）
@@ -190,11 +202,19 @@ bash tools/wmos_build_linux_chrome_disk.sh --build-mini-initramfs /tmp/wmos-mini
 
 ## 7. 在 WMOS 桌面切换为 Linux Chrome (MicroVM) 模式 / Switching WMOS Chrome to MicroVM Mode
 
-1. 确保硬件虚拟化已就绪（VMware 开启嵌套 VT-x/AMD-V，或实体机 BIOS 开启 VT-x/SVM），且 `/disk/linux/` 或 `/usb/linux/` 中已存放 `vmlinuz`、`initramfs.cpio.gz` 与 `chrome-rootfs.ext4`。
-2. 在 WMOS 桌面 Dock 栏点击打开 **Chrome** 浏览器窗口。
-3. 在浏览器顶栏菜单或版本切换入口选择 **Linux Chrome (MicroVM)** 模式（或在地址栏/WMOS Shell 启动 MicroVM 后端）。
-4. MicroVM 启动期间，`SharedFbHeader.chrome_state` 为 `0` (`booting`)；约 2–5 秒后 Linux `wmos-chrome-init` 挂载 `/dev/vda` 并拉起 `Xvfb :99` + `chromium`/`google-chrome-stable`，状态切换为 `1` (`ready`)。
-5. 此后你在 WMOS Chrome 地址栏输入 URL、滚动页面、点击网页表单或输入文字，都会通过 `0xE100_0000` (`WMIN`) 实时转发给真正的 Linux Chrome，画面经 `0xE000_0000` (`WMFB`) 增量同步回 WMOS 桌面窗口。
+1. 确保硬件虚拟化已就绪（VMware 开启嵌套 VT-x/AMD-V 且内存 >= 3 GiB，或实体机 BIOS 开启 VT-x/SVM），且 `/disk/linux/` 或 `/usb/linux/` 中已存放 `vmlinuz`、`initramfs.cpio.gz` 与 `chrome-rootfs.ext4`。
+2. 在 WMOS Shell 中异步启动持久化会话（**不阻塞终端或桌面**）：
+   ```text
+   microvm start 1024
+   microvm status
+   microvm nav https://example.org/
+   microvm stop
+   ```
+   （也可在 Dock 打开 **Chrome** 浏览器窗口，切换到 **Linux** 模式点击 **Start MicroVM** 非阻塞启动。）
+3. 启动过程中 Stage-1 `/init` 加载 `virtio_blk`/`ext4` 模块、以 `MS_RDONLY` 流式挂载 `/dev/vda`，`/sbin/wmos-chrome-init` 挂载可写 `tmpfs`（`/tmp`、`/run`、`/var/tmp`、`/dev/shm`）并拉起 `Xvfb :99` + `chromium --no-sandbox --disable-gpu --kiosk`（若 rootfs 未包含 Chromium，则自动运行 `--rootfs-probe` 动态渲染 `640×400` 帧）。
+4. 此后 WMOS Chrome 地址栏、鼠标、滚轮、键盘、UTF-8 IME 与双向剪贴板均通过 `0xE100_0000` (`WMIN v2`) 实时转发给 Linux Guest，画面经 `0xE000_0000` (`WMFB`) 同步回窗口画布。
+
+> **当前诚实边界（`v63.0.0`）**：CI 运行环境无 `/dev/kvm`（使用 TCG 嵌套 AMD-V），因此自动化 Stage `[6e/6]` 使用轻量 Alpine `--rootfs-probe` rootfs 验证完整 Stage-1、只读 ext4、持续渲染、`nav_ack` 与停止链路；完整真实 Chromium 需通过上述 `--mode alpine-chromium` 在 Linux/WSL 构建并在 VMware/物理机 VT-x 上手动启动。此外，**Guest 客户机 NAT 网络桥接尚未接通**，因此当前离线启动的 Chromium 仅打开内置离线欢迎页 `file:///usr/share/wmos/welcome.html`。
 
 ---
 
