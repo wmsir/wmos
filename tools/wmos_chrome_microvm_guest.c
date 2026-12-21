@@ -1286,6 +1286,28 @@ static int read_xwd_frame(
 }
 
 #ifdef __linux__
+static void pid1_kmsg_log(int kmsg_fd, const char *msg) {
+    char line[384];
+    int n;
+    if (msg == NULL) {
+        return;
+    }
+    if (kmsg_fd >= 0) {
+        n = snprintf(line, sizeof(line), "<3>%s\n", msg);
+        if (n > 0) {
+            size_t len = (size_t)n;
+            ssize_t wr;
+            if (len >= sizeof(line)) {
+                len = sizeof(line) - 1U;
+            }
+            wr = write(kmsg_fd, line, len);
+            (void)wr;
+        }
+    }
+    printf("%s\n", msg);
+    fflush(stdout);
+}
+
 static int run_linux_pid1_init(void) {
     const uint32_t w = 320U;
     const uint32_t h = 200U;
@@ -1294,6 +1316,7 @@ static int run_linux_pid1_init(void) {
     const size_t fb_map_bytes = ((fb_bytes + WMOS_PAGE_SIZE - 1U) / WMOS_PAGE_SIZE) * WMOS_PAGE_SIZE;
     const size_t in_map_bytes = WMOS_PAGE_SIZE;
 
+    int kmsg_fd = -1;
     int fd = -1;
     void *fb_map = MAP_FAILED;
     void *in_map = MAP_FAILED;
@@ -1307,29 +1330,38 @@ static int run_linux_pid1_init(void) {
     char url_buf[WMOS_URL_MAILBOX_CAP];
     char clip_ack[320];
     char tmp_buf[WMOS_MAILBOX_CAP];
+    char log_buf[360];
 
     memset(url_buf, 0, sizeof(url_buf));
-    printf("[wmos-guest-init] pid=1 linux_ring3_ok=true\n");
-    fflush(stdout);
 
     (void)mkdir("/dev", 0755);
     (void)mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
+    if (access("/dev/kmsg", F_OK) != 0) {
+        (void)mknod("/dev/kmsg", (mode_t)(S_IFCHR | 0600), makedev(1, 11));
+    }
+    kmsg_fd = open("/dev/kmsg", O_WRONLY);
+    pid1_kmsg_log(kmsg_fd, "[wmos-guest-init] pid=1 linux_ring3_ok=true");
+
     if (access("/dev/mem", F_OK) != 0) {
         (void)mknod("/dev/mem", (mode_t)(S_IFCHR | 0600), makedev(1, 1));
     }
 
     fd = open("/dev/mem", O_RDWR | O_SYNC);
     if (fd < 0) {
-        printf("[wmos-guest-init] open /dev/mem failed errno=%d (%s)\n", errno, strerror(errno));
-        fflush(stdout);
+        snprintf(log_buf, sizeof(log_buf),
+                 "[wmos-guest-init] open /dev/mem failed errno=%d (%s)",
+                 errno, strerror(errno));
+        pid1_kmsg_log(kmsg_fd, log_buf);
         goto do_reboot;
     }
 
     fb_map = mmap(NULL, fb_map_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)WMOS_FB_PHYS_DEFAULT);
     in_map = mmap(NULL, in_map_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)WMOS_IN_PHYS_DEFAULT);
     if (fb_map == MAP_FAILED || in_map == MAP_FAILED) {
-        printf("[wmos-guest-init] mmap failed errno=%d (%s)\n", errno, strerror(errno));
-        fflush(stdout);
+        snprintf(log_buf, sizeof(log_buf),
+                 "[wmos-guest-init] mmap failed errno=%d (%s)",
+                 errno, strerror(errno));
+        pid1_kmsg_log(kmsg_fd, log_buf);
         goto do_reboot;
     }
 
@@ -1338,8 +1370,9 @@ static int run_linux_pid1_init(void) {
     ring = (SharedInputRing *)in_map;
 
     if (ring->magic != WMOS_IN_MAGIC) {
-        printf("[wmos-guest-init] WMIN magic mismatch got=0x%08x\n", ring->magic);
-        fflush(stdout);
+        snprintf(log_buf, sizeof(log_buf),
+                 "[wmos-guest-init] WMIN magic mismatch got=0x%08x", ring->magic);
+        pid1_kmsg_log(kmsg_fd, log_buf);
         goto do_reboot;
     }
 
@@ -1386,9 +1419,10 @@ static int run_linux_pid1_init(void) {
     wmos_memory_barrier();
     fb_commit_dirty(hdr, 36U, 160U, 196U, 24U);
 
-    printf("[wmos-guest-init] wmfb_live seq=%u crc32=0x%08x wmin_acked=%u url=%s\n",
-           hdr->frame_seq, crc, wmin_acked, url_buf);
-    fflush(stdout);
+    snprintf(log_buf, sizeof(log_buf),
+             "[wmos-guest-init] wmfb_live seq=%u crc32=0x%08x wmin_acked=%u url=%s",
+             hdr->frame_seq, crc, wmin_acked, url_buf);
+    pid1_kmsg_log(kmsg_fd, log_buf);
 
 do_reboot:
     if (fb_map != MAP_FAILED) {
@@ -1399,6 +1433,9 @@ do_reboot:
     }
     if (fd >= 0) {
         close(fd);
+    }
+    if (kmsg_fd >= 0) {
+        close(kmsg_fd);
     }
     fflush(stdout);
     fflush(stderr);
