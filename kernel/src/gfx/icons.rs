@@ -15,7 +15,68 @@ fn sc_i(v: isize, size: usize) -> isize {
     (v * size as isize + 21) / 42
 }
 
-/// Draws a macOS glossy squircle icon container with subtle shadow, vertical gradient, and glass rim.
+/// Draws a pure-integer anti-aliased capsule segment (thick smooth line with round caps).
+#[allow(clippy::too_many_arguments)]
+fn draw_line_aa(
+    fb: &mut Framebuffer,
+    x0: i64,
+    y0: i64,
+    x1: i64,
+    y1: i64,
+    half_thick_q4: i64,
+    color: Color,
+    alpha: u8,
+) {
+    if alpha == 0 {
+        return;
+    }
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let len_sq = dx * dx + dy * dy;
+    let pad = ((half_thick_q4 + 15) / 16) + 2;
+    let min_x = (x0.min(x1) - pad).max(0) as usize;
+    let max_x = ((x0.max(x1) + pad).min(fb.width() as i64 - 1)).max(0) as usize;
+    let min_y = (y0.min(y1) - pad).max(0) as usize;
+    let max_y = ((y0.max(y1) + pad).min(fb.height() as i64 - 1)).max(0) as usize;
+    let r4 = half_thick_q4;
+    let r4_sq = (r4 * r4).max(1);
+    for py in min_y..=max_y {
+        let py4 = (py as i64) * 16 + 8;
+        for px in min_x..=max_x {
+            let px4 = (px as i64) * 16 + 8;
+            let mut hits = 0u16;
+            for sy in 0..2i64 {
+                let qy = py4 - 4 + sy * 8;
+                for sx in 0..2i64 {
+                    let qx = px4 - 4 + sx * 8;
+                    let sx_diff = qx - x0 * 16;
+                    let sy_diff = qy - y0 * 16;
+                    let (cx_q, cy_q) = if len_sq == 0 {
+                        (x0 * 16, y0 * 16)
+                    } else {
+                        let num = sx_diff * dx + sy_diff * dy;
+                        let t_num = num.clamp(0, len_sq * 16);
+                        (x0 * 16 + (dx * t_num) / len_sq, y0 * 16 + (dy * t_num) / len_sq)
+                    };
+                    let ddx = qx - cx_q;
+                    let ddy = qy - cy_q;
+                    if ddx * ddx + ddy * ddy <= r4_sq {
+                        hits += 1;
+                    }
+                }
+            }
+            if hits > 0 {
+                let eff = (((hits as u32) * (alpha as u32) + 2) / 4) as u8;
+                if eff > 0 {
+                    fb.blend_pixel(px, py, color, eff);
+                }
+            }
+        }
+    }
+}
+
+/// Draws a macOS Sequoia true `n=4` superellipse squircle icon container with soft dual shadow,
+/// smooth vertical gradient, subtle top glass sheen, and ultra-delicate hairline rim.
 pub fn draw_squircle_base(
     fb: &mut Framebuffer,
     x: usize,
@@ -25,30 +86,29 @@ pub fn draw_squircle_base(
     bottom: Color,
     with_shadow: bool,
 ) {
-    let r = (size * 22 / 100).max(5);
+    let r = (size * 24 / 100).max(5);
     if with_shadow {
-        fb.fill_rounded_rect_alpha(
+        fb.fill_squircle_alpha(
             x.saturating_sub(1),
             y + 3,
             size + 2,
             size,
             r + 1,
             Color::rgb(0, 0, 0),
-            44,
+            36,
         );
-        fb.fill_rounded_rect_alpha(x, y + 2, size, size, r, Color::rgb(0, 0, 0), 86);
+        fb.fill_squircle_alpha(x, y + 2, size, size, r, Color::rgb(0, 0, 0), 74);
     }
-    fb.fill_rounded_gradient_v(x, y, size, size, r, top, bottom);
-    // Subtle glossy top specular inner sheen
+    fb.fill_squircle_gradient_v(x, y, size, size, r, top, bottom);
     if size >= 24 {
-        let inset = (r / 2).max(3);
+        let inset = (r * 3 / 5).max(4);
         let span = size.saturating_sub(inset * 2);
         if span > 0 {
-            fb.fill_rect_alpha(x + inset, y + 1, span, 1, color::WHITE, 64);
-            fb.fill_rect_alpha(x + inset + 1, y + 2, span.saturating_sub(2), 1, color::WHITE, 26);
+            fb.fill_rect_alpha(x + inset, y + 1, span, 1, color::WHITE, 46);
+            fb.fill_rect_alpha(x + inset + 1, y + 2, span.saturating_sub(2), 1, color::WHITE, 18);
         }
     }
-    fb.draw_rounded_rect_outline_alpha(x, y, size, size, r, color::WHITE, 54);
+    fb.draw_squircle_rim_aa(x, y, size, size, r, color::WHITE, 30);
 }
 
 /// Renders one of the 13 built-in macOS-style glossy squircle application icons.
@@ -448,7 +508,7 @@ fn draw_icon_monitor(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
             38,
         );
     }
-    // Crisp EKG pulse polyline
+    // Crisp anti-aliased glowing EKG pulse polyline
     let pts: [(usize, usize); 7] = [
         (5, 22),
         (13, 22),
@@ -459,12 +519,13 @@ fn draw_icon_monitor(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
         (37, 22),
     ];
     let glow = Color::rgb(16, 185, 129);
-    let core = Color::rgb(134, 239, 172);
+    let core = Color::rgb(167, 243, 208);
+    let thick = (sc(2, size).max(1) as i64) * 10;
     for pair in pts.windows(2) {
-        let (x0, y0) = (x + sc(pair[0].0, size), y + sc(pair[0].1, size));
-        let (x1, y1) = (x + sc(pair[1].0, size), y + sc(pair[1].1, size));
-        fb.draw_line(x0 as isize, y0 as isize, x1 as isize, y1 as isize, 1, glow);
-        fb.draw_line(x0 as isize, y0 as isize, x1 as isize, y1 as isize, 0, core);
+        let (x0, y0) = ((x + sc(pair[0].0, size)) as i64, (y + sc(pair[0].1, size)) as i64);
+        let (x1, y1) = ((x + sc(pair[1].0, size)) as i64, (y + sc(pair[1].1, size)) as i64);
+        draw_line_aa(fb, x0, y0, x1, y1, thick + 16, glow, 92);
+        draw_line_aa(fb, x0, y0, x1, y1, thick, core, 255);
     }
 }
 
@@ -491,60 +552,62 @@ fn draw_icon_terminal(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
         Color::rgb(34, 37, 44),
         Color::rgb(16, 18, 22),
     );
-    // Crisp `>_` vector strokes
-    let gx0 = (x + sc(10, size)) as isize;
-    let gy0 = (y + sc(13, size)) as isize;
-    let gx1 = (x + sc(17, size)) as isize;
-    let gy1 = (y + sc(18, size)) as isize;
-    let gy2 = (y + sc(23, size)) as isize;
-    fb.draw_line(gx0, gy0, gx1, gy1, 0, color::WHITE);
-    fb.draw_line(gx0, gy0 + 1, gx1, gy1 + 1, 0, color::WHITE);
-    fb.draw_line(gx0, gy2, gx1, gy1, 0, color::WHITE);
-    fb.draw_line(gx0, gy2 + 1, gx1, gy1 + 1, 0, color::WHITE);
-    fb.fill_rounded_rect(
-        x + sc(20, size),
-        y + sc(23, size),
-        sc(10, size).max(5),
-        sc(3, size).max(2),
-        1,
+    // Crisp anti-aliased `>_` vector strokes
+    let gx0 = (x + sc(10, size)) as i64;
+    let gy0 = (y + sc(13, size)) as i64;
+    let gx1 = (x + sc(17, size)) as i64;
+    let gy1 = (y + sc(18, size)) as i64;
+    let gy2 = (y + sc(23, size)) as i64;
+    let st = (sc(2, size).max(1) as i64) * 12;
+    draw_line_aa(fb, gx0, gy0, gx1, gy1, st, color::WHITE, 250);
+    draw_line_aa(fb, gx0, gy2, gx1, gy1, st, color::WHITE, 250);
+    draw_line_aa(
+        fb,
+        (x + sc(20, size)) as i64,
+        (y + sc(24, size)) as i64,
+        (x + sc(29, size)) as i64,
+        (y + sc(24, size)) as i64,
+        st,
         Color::rgb(125, 211, 252),
+        250,
     );
 }
 
 fn draw_icon_finder(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
-    // Iconic macOS two-tone Finder smiling face
+    // Iconic macOS Sequoia two-tone Finder smiling face inside n=4 squircle
     draw_squircle_base(
         fb,
         x,
         y,
         size,
-        Color::rgb(72, 182, 255),
-        Color::rgb(24, 118, 245),
+        Color::rgb(78, 190, 255),
+        Color::rgb(20, 114, 244),
         true,
     );
-    let r = (size * 22 / 100).max(5);
+    let r = (size * 24 / 100).max(5);
     let half = size / 2;
-    // Right pale ice-porcelain face half with curved S-nose profile
+    // Right pale ice-porcelain face half with smooth curved S-nose profile
     for row in 1..size.saturating_sub(1) {
         let py = y + row;
-        let nose_shift = if row < size * 30 / 100 {
-            1isize
-        } else if row < size * 58 / 100 {
-            -2isize
-        } else if row < size * 66 / 100 {
-            2isize
+        let t_q = (row as i64 * 100) / size.max(1) as i64;
+        let nose_shift: isize = if t_q < 22 {
+            (sc(2, size) as isize).max(1)
+        } else if t_q < 56 {
+            let u = t_q - 22;
+            let curve = (u * (34 - u)) / 100;
+            -(((curve as isize) * sc(3, size) as isize) / 3).min(sc(4, size) as isize) + 1
+        } else if t_q < 64 {
+            (sc(2, size) as isize).max(1)
         } else {
-            1isize
+            1
         };
         let split_x = ((half as isize) + nose_shift).max(3) as usize;
         let right_end = if row < r || row + r >= size {
             let ly = if row < r { row } else { size - 1 - row };
             let mut end = size.saturating_sub(1);
-            while end > split_x && end > size.saturating_sub(r) {
+            while end > split_x && end + r > size {
                 let lx = size - 1 - end;
-                let dx = r.saturating_sub(lx);
-                let dy = r.saturating_sub(ly);
-                if dx * dx + dy * dy <= r * r {
+                if crate::gfx::fb::squircle_corner_cov_4x4(r, lx, ly) >= 128 {
                     break;
                 }
                 end -= 1;
@@ -555,36 +618,53 @@ fn draw_icon_finder(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
         };
         if right_end > split_x {
             let t = ((row * 255) / size.max(1)) as u8;
-            let col = Color::rgb(242, 249, 255).lerp(Color::rgb(208, 230, 252), t);
+            let col = Color::rgb(246, 251, 255).lerp(Color::rgb(206, 228, 252), t);
             fb.fill_rect(x + split_x, py, right_end - split_x, 1, col);
         }
-        // Subtle nose crease shadow
-        fb.blend_pixel(x + split_x, py, Color::rgb(16, 62, 142), 140);
+        // Soft anti-aliased nose ridge contour
+        fb.blend_pixel(x + split_x, py, Color::rgb(12, 58, 138), 115);
+        fb.blend_pixel(x + split_x.saturating_sub(1), py, Color::rgb(16, 72, 162), 45);
     }
-    // Horizontal nose bottom notch
-    let ny = y + size * 58 / 100;
-    fb.fill_rect(x + half.saturating_sub(2), ny, 5, 2, Color::rgb(16, 62, 142));
+    // Smooth nose bottom hook
+    draw_line_aa(
+        fb,
+        (x + half.saturating_sub(sc(2, size))) as i64,
+        (y + size * 58 / 100) as i64,
+        (x + half + sc(2, size)) as i64,
+        (y + size * 58 / 100) as i64,
+        12,
+        Color::rgb(14, 58, 134),
+        150,
+    );
 
-    // Two expressive navy eyes
-    let eye_col = Color::rgb(20, 42, 82);
-    let eye_h = sc(6, size).max(3);
-    let eye_w = sc(3, size).max(2);
-    fb.fill_rounded_rect(x + sc(11, size), y + sc(12, size), eye_w, eye_h, 1, eye_col);
-    fb.fill_rounded_rect(x + sc(28, size), y + sc(12, size), eye_w, eye_h, 1, eye_col);
+    // Two expressive AA vertical pill eyes
+    let eye_col = Color::rgb(18, 38, 76);
+    let ex_l = (x + sc(12, size)) as i64;
+    let ex_r = (x + sc(30, size)) as i64;
+    let ey0 = (y + sc(12, size)) as i64;
+    let ey1 = (y + sc(17, size)) as i64;
+    let eye_t = (sc(2, size).max(1) as i64) * 10;
+    draw_line_aa(fb, ex_l, ey0, ex_l, ey1, eye_t, eye_col, 248);
+    draw_line_aa(fb, ex_r, ey0, ex_r, ey1, eye_t, eye_col, 248);
 
-    // Warm curved smile across lower face
-    let smile_y = y + sc(29, size);
-    let sx0 = x + sc(11, size);
-    let sx1 = x + sc(31, size);
+    // Smooth anti-aliased warm smile arc across lower face
+    let segs = 6usize;
+    let sx0 = x + sc(10, size);
+    let sx1 = x + sc(32, size);
     let span = sx1.saturating_sub(sx0).max(1);
-    for dx in 0..=span {
-        let mid = span / 2;
-        let off = dx.abs_diff(mid);
-        let curve = (off * off * sc(4, size)) / (mid * mid).max(1);
-        let py = smile_y.saturating_sub(curve);
-        fb.fill_rect(sx0 + dx, py, 2, 2, eye_col);
+    let base_sy = y + sc(29, size);
+    let smile_t = (sc(2, size).max(1) as i64) * 9;
+    for i in 0..segs {
+        let px0 = sx0 + (span * i) / segs;
+        let px1 = sx0 + (span * (i + 1)) / segs;
+        let d0 = px0.abs_diff(sx0 + span / 2);
+        let d1 = px1.abs_diff(sx0 + span / 2);
+        let mid2 = ((span / 2) * (span / 2)).max(1);
+        let py0 = base_sy.saturating_sub((d0 * d0 * sc(5, size)) / mid2);
+        let py1 = base_sy.saturating_sub((d1 * d1 * sc(5, size)) / mid2);
+        draw_line_aa(fb, px0 as i64, py0 as i64, px1 as i64, py1 as i64, smile_t, eye_col, 245);
     }
-    fb.draw_rounded_rect_outline_alpha(x, y, size, size, r, color::WHITE, 64);
+    fb.draw_squircle_rim_aa(x, y, size, size, r, color::WHITE, 34);
 }
 
 fn draw_icon_notes(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
@@ -621,14 +701,21 @@ fn draw_icon_notes(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
             );
         }
     }
-    // Mini angled pencil on bottom-right
-    let px0 = (x + sc(25, size)) as isize;
-    let py0 = (y + sc(33, size)) as isize;
-    let px1 = (x + sc(34, size)) as isize;
-    let py1 = (y + sc(24, size)) as isize;
-    fb.draw_line(px0, py0, px1, py1, 1, Color::rgb(245, 158, 11));
-    fb.put_pixel(px0 as usize, py0 as usize, Color::rgb(42, 46, 56));
-    fb.draw_rounded_rect_outline_alpha(x, y, size, size, r, color::WHITE, 56);
+    // Warm AA stitched rule + mini pencil with eraser, ferrule, body, wood tip, and graphite
+    for dx in (4..size.saturating_sub(4)).step_by(4) {
+        fb.fill_rect_alpha(x + dx, y + cap_h + 2, 2, 1, Color::rgb(186, 152, 86), 90);
+    }
+    let px0 = (x + sc(23, size)) as i64;
+    let py0 = (y + sc(34, size)) as i64;
+    let px1 = (x + sc(34, size)) as i64;
+    let py1 = (y + sc(23, size)) as i64;
+    let p_thick = (sc(2, size).max(1) as i64) * 14;
+    draw_line_aa(fb, px0 + 1, py0 + 2, px1 + 1, py1 + 2, p_thick, Color::rgb(0, 0, 0), 56);
+    draw_line_aa(fb, px0, py0, px1, py1, p_thick, Color::rgb(245, 158, 11), 255);
+    draw_line_aa(fb, px1 - 2, py1 + 2, px1, py1, p_thick, Color::rgb(244, 114, 182), 255);
+    draw_line_aa(fb, px0, py0, px0 + 3, py0 - 3, p_thick - 4, Color::rgb(252, 211, 160), 255);
+    draw_line_aa(fb, px0 - 1, py0 + 1, px0 + 1, py0 - 1, 10, Color::rgb(32, 36, 48), 255);
+    fb.draw_squircle_rim_aa(x, y, size, size, r, color::WHITE, 30);
 }
 
 fn draw_icon_calculator(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
@@ -657,7 +744,7 @@ fn draw_icon_calculator(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
         2,
         Color::rgb(226, 232, 240),
     );
-    // 3x3 keycap grid with iconic Apple Calculator orange right column
+    // 3x3 shaded keycap grid with subtle top highlights and orange operator pills
     let kw = sc(8, size).max(4);
     let kh = sc(6, size).max(3);
     let gap_x = sc(2, size).max(1);
@@ -668,14 +755,17 @@ fn draw_icon_calculator(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
         for c_i in 0..3usize {
             let bx = gx0 + c_i * (kw + gap_x);
             let by = gy0 + r_i * (kh + gap_y);
-            let col = if c_i == 2 {
-                Color::rgb(255, 159, 10)
+            let (top_c, bot_c) = if c_i == 2 {
+                (Color::rgb(255, 182, 56), Color::rgb(238, 134, 8))
             } else if r_i == 0 {
-                Color::rgb(132, 136, 146)
+                (Color::rgb(156, 162, 174), Color::rgb(112, 118, 130))
             } else {
-                Color::rgb(90, 94, 104)
+                (Color::rgb(108, 112, 124), Color::rgb(74, 78, 88))
             };
-            fb.fill_rounded_rect(bx, by, kw, kh, 2, col);
+            fb.fill_rounded_gradient_v(bx, by, kw, kh, 2, top_c, bot_c);
+            if kw > 4 {
+                fb.fill_rect_alpha(bx + 1, by, kw - 2, 1, color::WHITE, 46);
+            }
         }
     }
 }
@@ -700,16 +790,27 @@ fn draw_icon_paint(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
         sc_i(6, size),
         Color::rgb(148, 72, 224),
     );
-    // 4 colorful paint dollops
-    let dots: [(isize, isize, Color); 4] = [
-        (-10, -8, Color::rgb(239, 68, 68)),
-        (0, -12, Color::rgb(250, 204, 21)),
-        (10, -7, Color::rgb(34, 197, 94)),
-        (-11, 5, Color::rgb(14, 165, 233)),
+    // 4 glossy 3D radial-shaded paint dollops + AA wooden brush
+    let dots: [(isize, isize, Color, Color); 4] = [
+        (-10, -8, Color::rgb(255, 126, 126), Color::rgb(220, 38, 38)),
+        (0, -12, Color::rgb(254, 240, 138), Color::rgb(234, 179, 8)),
+        (10, -7, Color::rgb(110, 231, 183), Color::rgb(16, 185, 129)),
+        (-11, 5, Color::rgb(125, 211, 252), Color::rgb(14, 116, 200)),
     ];
-    for &(dx, dy, col) in &dots {
-        fb.draw_circle_aa(cx2 + sc_i(dx, size), cy2 + sc_i(dy, size), sc_i(5, size).max(3), col);
+    for &(dx, dy, inner, outer) in &dots {
+        let r_d = sc_i(5, size).max(3);
+        fb.draw_circle_radial_aa(cx2 + sc_i(dx, size), cy2 + sc_i(dy, size), r_d, inner, outer, 255);
     }
+    draw_line_aa(
+        fb,
+        (x + sc(22, size)) as i64,
+        (y + sc(28, size)) as i64,
+        (x + sc(34, size)) as i64,
+        (y + sc(12, size)) as i64,
+        (sc(2, size).max(1) as i64) * 10,
+        Color::rgb(120, 74, 42),
+        245,
+    );
 }
 
 fn draw_icon_appstore(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
@@ -722,17 +823,17 @@ fn draw_icon_appstore(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
         Color::rgb(24, 86, 224),
         true,
     );
-    // Iconic Apple App Store white crossed 'A' frame
-    let cx = (x + size / 2) as isize;
-    let top_y = (y + sc(9, size)) as isize;
-    let bot_y = (y + sc(31, size)) as isize;
-    let left_x = (x + sc(10, size)) as isize;
-    let right_x = (x + sc(32, size)) as isize;
-    let bar_y = (y + sc(25, size)) as isize;
-    let stroke = if size >= 36 { 1 } else { 0 };
-    fb.draw_line(cx, top_y, left_x, bot_y, stroke, color::WHITE);
-    fb.draw_line(cx, top_y, right_x, bot_y, stroke, color::WHITE);
-    fb.draw_line(left_x - 1, bar_y, right_x + 1, bar_y, stroke, color::WHITE);
+    // Iconic Apple App Store 3 overlapping AA rounded bars forming 'A'
+    let cx = (x + size / 2) as i64;
+    let top_y = (y + sc(9, size)) as i64;
+    let bot_y = (y + sc(32, size)) as i64;
+    let left_x = (x + sc(10, size)) as i64;
+    let right_x = (x + sc(32, size)) as i64;
+    let bar_y = (y + sc(25, size)) as i64;
+    let st = (sc(3, size).max(2) as i64) * 12;
+    draw_line_aa(fb, cx - 1, top_y, left_x, bot_y, st, color::WHITE, 250);
+    draw_line_aa(fb, cx + 1, top_y, right_x, bot_y, st, Color::rgb(224, 242, 255), 245);
+    draw_line_aa(fb, left_x - 1, bar_y, right_x + 1, bar_y, st, color::WHITE, 250);
 }
 
 fn draw_icon_settings(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
@@ -747,30 +848,46 @@ fn draw_icon_settings(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
     );
     let cx2 = (x * 2 + size) as isize;
     let cy2 = (y * 2 + size) as isize;
-    let gear_col = Color::rgb(54, 60, 72);
-    // 8 gear teeth around circumference
-    let teeth: [(isize, isize); 8] = [
-        (0, -24),
-        (17, -17),
-        (24, 0),
-        (17, 17),
-        (0, 24),
-        (-17, 17),
-        (-24, 0),
-        (-17, -17),
+    // 12 crisp AA radial gear teeth + layered brushed aluminum bevel rings
+    let gear_col = Color::rgb(58, 66, 78);
+    let teeth: [(isize, isize); 12] = [
+        (0, -25), (12, -22), (22, -12), (25, 0),
+        (22, 12), (12, 22), (0, 25), (-12, 22),
+        (-22, 12), (-25, 0), (-22, -12), (-12, -22),
     ];
     for &(tx, ty) in &teeth {
         fb.draw_circle_aa(
             cx2 + sc_i(tx, size),
             cy2 + sc_i(ty, size),
-            sc_i(6, size).max(3),
+            sc_i(5, size).max(3),
             gear_col,
         );
     }
-    fb.draw_circle_aa(cx2, cy2, sc_i(22, size), gear_col);
-    fb.draw_circle_aa(cx2, cy2, sc_i(14, size), Color::rgb(176, 184, 196));
-    fb.draw_circle_aa(cx2, cy2, sc_i(8, size), Color::rgb(72, 80, 94));
-    fb.draw_circle_aa(cx2, cy2, sc_i(4, size), Color::rgb(230, 236, 244));
+    fb.draw_circle_radial_aa(
+        cx2,
+        cy2,
+        sc_i(23, size),
+        Color::rgb(98, 108, 124),
+        Color::rgb(48, 54, 66),
+        255,
+    );
+    fb.draw_circle_radial_aa(
+        cx2,
+        cy2,
+        sc_i(16, size),
+        Color::rgb(218, 224, 234),
+        Color::rgb(154, 162, 176),
+        255,
+    );
+    fb.draw_ring_aa(cx2, cy2, sc_i(11, size), sc_i(8, size), Color::rgb(68, 76, 90), 235);
+    fb.draw_circle_radial_aa(
+        cx2,
+        cy2,
+        sc_i(7, size),
+        Color::rgb(246, 249, 255),
+        Color::rgb(186, 194, 208),
+        255,
+    );
 }
 
 fn draw_icon_iot(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
@@ -797,19 +914,14 @@ fn draw_icon_iot(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
         2,
         color::WHITE,
     );
-    // Gabled roof
-    let s = if size >= 36 { 1 } else { 0 };
-    fb.draw_line(cx, roof_y, lx, eave_y, s, color::WHITE);
-    fb.draw_line(cx, roof_y, rx, eave_y, s, color::WHITE);
-    // Warm amber glowing smart window
-    fb.fill_rounded_rect(
-        x + sc(18, size),
-        y + sc(25, size),
-        sc(6, size).max(4),
-        sc(6, size).max(4),
-        1,
-        Color::rgb(251, 191, 36),
-    );
+    // Layered AA gabled roof eaves + warm glowing smart home window
+    let s = (sc(2, size).max(1) as i64) * 14;
+    draw_line_aa(fb, cx as i64, roof_y as i64, lx as i64, eave_y as i64, s, color::WHITE, 255);
+    draw_line_aa(fb, cx as i64, roof_y as i64, rx as i64, eave_y as i64, s, color::WHITE, 255);
+    // Warm amber radial glowing smart window
+    let wx = (x + sc(21, size)) as isize * 2;
+    let wy = (y + sc(28, size)) as isize * 2;
+    fb.draw_circle_radial_aa(wx, wy, sc_i(7, size).max(3), Color::rgb(254, 240, 138), Color::rgb(245, 158, 11), 245);
 }
 
 /// Draws a crisp Apple-style glossy squircle icon containing a pure-integer 4-color Google Chrome wheel.
@@ -938,62 +1050,184 @@ pub fn draw_icon_chrome(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
     );
 }
 
-/// Renders a pure-integer glossy QQ-style Penguin Squircle icon (sky-blue tile + black penguin + red scarf).
+/// Draws crisp anti-aliased rounded-stroke vector digits (`'0'..='9'` and `':'`) using pure integer math.
+/// Used as a high-clarity fallback on 0-disk Live ISO boots when `/disk/fonts/system.ttf` is absent.
+pub fn draw_vector_digits_aa(
+    fb: &mut Framebuffer,
+    x: usize,
+    y: usize,
+    text: &str,
+    digit_h: usize,
+    color: Color,
+) {
+    let h = digit_h.max(10) as i64;
+    let w = (h * 58 / 100).max(6);
+    let half_h = h / 2;
+    let gap = (h / 5).max(3);
+    let thick = ((h * 11 / 100).max(1)) * 11;
+    let mut cx = x as i64;
+    let cy0 = y as i64 + 1;
+    let cy1 = cy0 + half_h;
+    let cy2 = cy0 + h - 2;
+
+    for ch in text.chars() {
+        if ch == ':' {
+            let dot_x = cx + (h / 8).max(2);
+            let r2 = ((h / 11).max(2) as isize) * 2;
+            fb.draw_circle_aa(dot_x as isize * 2, (cy0 + half_h / 2) as isize * 2, r2, color);
+            fb.draw_circle_aa(dot_x as isize * 2, (cy1 + half_h / 2) as isize * 2, r2, color);
+            cx += (h / 4).max(4) + gap;
+            continue;
+        }
+        let segs: u8 = match ch {
+            '0' => 0b0111_111,
+            '1' => 0b0000_110,
+            '2' => 0b1011_011,
+            '3' => 0b1001_111,
+            '4' => 0b1100_110,
+            '5' => 0b1101_101,
+            '6' => 0b1111_101,
+            '7' => 0b0000_111,
+            '8' => 0b1111_111,
+            '9' => 0b1101_111,
+            _ => {
+                cx += w / 2 + gap;
+                continue;
+            }
+        };
+        let lx = cx + 1;
+        let rx = cx + w - 1;
+        // a (top), b (top-right), c (bottom-right), d (bottom), e (bottom-left), f (top-left), g (mid)
+        if (segs & 0b0000_001) != 0 {
+            draw_line_aa(fb, lx + 1, cy0, rx - 1, cy0, thick, color, 252);
+        }
+        if (segs & 0b0000_010) != 0 {
+            draw_line_aa(fb, rx, cy0 + 1, rx, cy1 - 1, thick, color, 252);
+        }
+        if (segs & 0b0000_100) != 0 {
+            draw_line_aa(fb, rx, cy1 + 1, rx, cy2 - 1, thick, color, 252);
+        }
+        if (segs & 0b0001_000) != 0 {
+            draw_line_aa(fb, lx + 1, cy2, rx - 1, cy2, thick, color, 252);
+        }
+        if (segs & 0b0010_000) != 0 {
+            draw_line_aa(fb, lx, cy1 + 1, lx, cy2 - 1, thick, color, 252);
+        }
+        if (segs & 0b0100_000) != 0 {
+            draw_line_aa(fb, lx, cy0 + 1, lx, cy1 - 1, thick, color, 252);
+        }
+        if (segs & 0b1000_000) != 0 {
+            draw_line_aa(fb, lx + 1, cy1, rx - 1, cy1, thick, color, 252);
+        }
+        cx += w + gap;
+    }
+}
+
+/// Renders a pure-integer glossy QQ-style Penguin Squircle icon (radial-shaded penguin + crimson scarf).
 pub fn draw_icon_qq(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
     draw_squircle_base(
         fb,
         x,
         y,
         size,
-        Color::rgb(26, 178, 255),
-        Color::rgb(10, 108, 232),
+        Color::rgb(32, 188, 255),
+        Color::rgb(8, 102, 228),
         true,
     );
     let cx2 = (x * 2 + size) as isize;
-    // Black penguin body + head
-    fb.draw_circle_aa(cx2, (y + sc(26, size)) as isize * 2, sc_i(22, size).max(8), Color::rgb(22, 25, 32));
-    fb.draw_circle_aa(cx2, (y + sc(16, size)) as isize * 2, sc_i(17, size).max(6), Color::rgb(22, 25, 32));
-    // White belly
-    fb.draw_circle_aa(cx2, (y + sc(28, size)) as isize * 2, sc_i(14, size).max(5), Color::rgb(248, 251, 255));
-    // Two bright white eyes with dark pupils
+    // Soft radial-shaded penguin body + head
+    fb.draw_circle_radial_aa(
+        cx2,
+        (y + sc(26, size)) as isize * 2,
+        sc_i(22, size).max(8),
+        Color::rgb(46, 52, 66),
+        Color::rgb(14, 16, 22),
+        255,
+    );
+    fb.draw_circle_radial_aa(
+        cx2,
+        (y + sc(16, size)) as isize * 2,
+        sc_i(17, size).max(6),
+        Color::rgb(54, 60, 76),
+        Color::rgb(16, 18, 24),
+        255,
+    );
+    // Crisp radial-shaded pearl-white belly
+    fb.draw_circle_radial_aa(
+        cx2,
+        (y + sc(28, size)) as isize * 2,
+        sc_i(14, size).max(5),
+        Color::rgb(255, 255, 255),
+        Color::rgb(220, 232, 248),
+        255,
+    );
+    // Two bright white eyes with glossy dark pupils and white specular catchlights
     let eye_y2 = (y + sc(14, size)) as isize * 2;
     let eye_dx = sc_i(5, size).max(2);
     let eye_r = sc_i(5, size).max(3);
     fb.draw_circle_aa(cx2 - eye_dx * 2, eye_y2, eye_r, color::WHITE);
     fb.draw_circle_aa(cx2 + eye_dx * 2, eye_y2, eye_r, color::WHITE);
-    fb.draw_circle_aa(cx2 - eye_dx * 2 + 1, eye_y2, (eye_r / 2).max(1), Color::rgb(18, 22, 30));
-    fb.draw_circle_aa(cx2 + eye_dx * 2 - 1, eye_y2, (eye_r / 2).max(1), Color::rgb(18, 22, 30));
-    // Golden penguin beak
-    let beak_w = sc(10, size).max(4);
-    let beak_h = sc(4, size).max(2);
-    fb.fill_rounded_rect(
-        x + (size.saturating_sub(beak_w)) / 2,
-        y + sc(17, size),
-        beak_w,
-        beak_h,
-        2,
-        Color::rgb(255, 178, 24),
+    fb.draw_circle_aa(cx2 - eye_dx * 2 + 1, eye_y2, (eye_r / 2).max(1), Color::rgb(16, 20, 28));
+    fb.draw_circle_aa(cx2 + eye_dx * 2 - 1, eye_y2, (eye_r / 2).max(1), Color::rgb(16, 20, 28));
+    fb.draw_circle_aa_alpha(cx2 - eye_dx * 2, eye_y2 - 2, 1, color::WHITE, 210);
+    fb.draw_circle_aa_alpha(cx2 + eye_dx * 2 - 2, eye_y2 - 2, 1, color::WHITE, 210);
+    // Smooth rounded teardrop golden beak
+    let beak_cx = (x + size / 2) as isize * 2;
+    let beak_cy = (y + sc(19, size)) as isize * 2;
+    fb.draw_circle_radial_aa(
+        beak_cx,
+        beak_cy,
+        sc_i(5, size).max(3),
+        Color::rgb(255, 214, 72),
+        Color::rgb(245, 152, 12),
+        255,
     );
-    // Iconic vibrant red QQ scarf across neck + trailing tail
+    // Iconic vibrant crimson QQ scarf with subtle drop shadow & trailing ribbon
     let scarf_w = sc(20, size).max(8);
     let scarf_h = sc(4, size).max(2);
     let scarf_x = x + (size.saturating_sub(scarf_w)) / 2;
     let scarf_y = y + sc(21, size);
-    fb.fill_rounded_rect(scarf_x, scarf_y, scarf_w, scarf_h, 2, Color::rgb(238, 44, 54));
-    fb.fill_rounded_rect(
+    fb.fill_rounded_rect_alpha(scarf_x, scarf_y + 1, scarf_w, scarf_h, 2, Color::rgb(0, 0, 0), 72);
+    fb.fill_rounded_gradient_v(
+        scarf_x,
+        scarf_y,
+        scarf_w,
+        scarf_h,
+        2,
+        Color::rgb(255, 76, 82),
+        Color::rgb(208, 28, 38),
+    );
+    fb.fill_rounded_gradient_v(
         scarf_x + scarf_w.saturating_sub(sc(5, size).max(3)),
         scarf_y + scarf_h.saturating_sub(1),
         sc(4, size).max(2),
         sc(6, size).max(3),
         1,
-        Color::rgb(212, 30, 42),
+        Color::rgb(232, 42, 52),
+        Color::rgb(176, 20, 30),
     );
-    // Golden feet at bottom
+    // Softly shaded golden feet
     let foot_w = sc(6, size).max(3);
     let foot_h = sc(3, size).max(2);
     let foot_y = y + sc(35, size);
-    fb.fill_rounded_rect(x + sc(12, size), foot_y, foot_w, foot_h, 1, Color::rgb(255, 168, 20));
-    fb.fill_rounded_rect(x + sc(24, size), foot_y, foot_w, foot_h, 1, Color::rgb(255, 168, 20));
+    fb.fill_rounded_gradient_v(
+        x + sc(12, size),
+        foot_y,
+        foot_w,
+        foot_h,
+        1,
+        Color::rgb(255, 204, 64),
+        Color::rgb(238, 146, 10),
+    );
+    fb.fill_rounded_gradient_v(
+        x + sc(24, size),
+        foot_y,
+        foot_w,
+        foot_h,
+        1,
+        Color::rgb(255, 204, 64),
+        Color::rgb(238, 146, 10),
+    );
 }
 
 /// Renders an Apple TV / QuickTime-inspired glossy coral-magenta-violet Media Player squircle icon.
@@ -1013,10 +1247,17 @@ pub fn draw_icon_media(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
 
     let cx2 = (x * 2 + size) as isize;
     let cy2 = (y * 2 + size) as isize;
-    // Translucent outer cinema lens halo
+    // Translucent layered cinema lens ring via smooth 4x4 AA ring primitive
     let ring_r2 = ((size * 34) / 50).max(8) as isize;
-    fb.draw_circle_aa(cx2, cy2, ring_r2, Color::rgb(255, 220, 232));
-    fb.draw_circle_aa(cx2, cy2, (ring_r2 - 3).max(4), Color::rgb(196, 54, 152));
+    fb.draw_ring_aa(cx2, cy2, ring_r2, (ring_r2 - 4).max(4), color::WHITE, 210);
+    fb.draw_circle_radial_aa(
+        cx2,
+        cy2,
+        (ring_r2 - 4).max(4),
+        Color::rgb(232, 86, 156),
+        Color::rgb(142, 42, 188),
+        160,
+    );
 
     // Crisp 4x4 supersampled right-pointing play triangle (pure integer math)
     let left_x = (x + sc(16, size)) as i64;
@@ -1114,11 +1355,20 @@ pub fn draw_icon_calendar(fb: &mut Framebuffer, x: usize, y: usize, size: usize)
     };
     let body_y = y + hdr_h + 1;
     let body_h = size.saturating_sub(hdr_h + 2);
-    if size >= 34 {
-        let tw = day_str.len() * 16;
+    if size >= 30 && (crate::gfx::ttf::info().is_some() || crate::gfx::ttf::has_cjk_ttf()) {
+        let px_s = ((size * 44) / 100).clamp(14, 24) as u16;
+        let tw = crate::gfx::ttf::text_width_px(day_str, px_s);
         let tx = x + size.saturating_sub(tw) / 2;
-        let ty = body_y + body_h.saturating_sub(16) / 2;
-        fb.draw_str_scaled(tx, ty, day_str, Color::rgb(28, 32, 42), None, 2);
+        let ty = body_y + body_h.saturating_sub(px_s as usize) / 2;
+        crate::gfx::ttf::draw_str(fb, tx, ty, day_str, px_s, Color::rgb(28, 32, 42), size);
+    } else if size >= 30 {
+        let dh = ((size * 38) / 100).clamp(12, 20);
+        let dw = (dh * 58 / 100).max(6);
+        let gap = (dh / 5).max(3);
+        let tw = day_str.len() * (dw + gap) - gap;
+        let tx = x + size.saturating_sub(tw) / 2;
+        let ty = body_y + body_h.saturating_sub(dh) / 2;
+        draw_vector_digits_aa(fb, tx, ty, day_str, dh, Color::rgb(28, 32, 42));
     } else {
         let ty = body_y + body_h.saturating_sub(8) / 2;
         fb.draw_str_centered(x, ty, size, day_str, Color::rgb(28, 32, 42), None);
@@ -1170,48 +1420,35 @@ fn draw_icon_disk(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
 }
 
 fn draw_icon_pictures(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
-    // Classic macOS Photos alpine sunset gallery tile
+    // Iconic macOS / iOS Photos translucent 8-petal rainbow pinwheel flower
     draw_squircle_base(
         fb,
         x,
         y,
         size,
-        Color::rgb(248, 250, 255),
-        Color::rgb(220, 226, 238),
+        Color::rgb(255, 255, 255),
+        Color::rgb(238, 242, 248),
         true,
     );
-    let pad = (size / 11).max(2);
-    let iw = size.saturating_sub(pad * 2);
-    let ih = size.saturating_sub(pad * 2);
-    let ix = x + pad;
-    let iy = y + pad;
-    fb.fill_rounded_gradient_v(
-        ix,
-        iy,
-        iw,
-        ih,
-        4,
-        Color::rgb(56, 42, 118),
-        Color::rgb(244, 146, 94),
-    );
-    // Golden sun disc
-    fb.draw_circle_aa(
-        (ix + iw * 68 / 100) as isize * 2,
-        (iy + ih * 36 / 100) as isize * 2,
-        sc_i(8, size).max(4),
-        Color::rgb(254, 240, 138),
-    );
-    // Layered mountain silhouettes
-    for px in 0..iw {
-        let p1 = ih * 55 / 100 + ((px * 2).abs_diff(iw / 2) * ih) / (iw * 2).max(1);
-        let p2 = ih * 64 / 100 + (px.abs_diff((iw * 3) / 4) * ih) / (iw * 2).max(1);
-        if p1 < ih {
-            fb.fill_rect(ix + px, iy + p1, 1, ih - p1, Color::rgb(78, 52, 112));
-        }
-        if p2 < ih {
-            fb.fill_rect(ix + px, iy + p2, 1, ih - p2, Color::rgb(28, 22, 48));
-        }
+    let cx2 = (x * 2 + size) as isize;
+    let cy2 = (y * 2 + size) as isize;
+    let dist = sc_i(13, size).max(6);
+    let d_diag = (dist * 707) / 1000;
+    let pr = sc_i(9, size).max(4);
+    let petals: [(isize, isize, Color); 8] = [
+        (0, -dist, Color::rgb(255, 149, 0)),      // Top orange
+        (d_diag, -d_diag, Color::rgb(255, 204, 0)), // Top-right amber
+        (dist, 0, Color::rgb(163, 230, 53)),       // Right lime
+        (d_diag, d_diag, Color::rgb(52, 199, 89)), // Bottom-right emerald
+        (0, dist, Color::rgb(50, 173, 230)),       // Bottom cyan
+        (-d_diag, d_diag, Color::rgb(0, 122, 255)),// Bottom-left blue
+        (-dist, 0, Color::rgb(175, 82, 222)),      // Left violet
+        (-d_diag, -d_diag, Color::rgb(255, 55, 95)), // Top-left coral
+    ];
+    for &(dx, dy, col) in &petals {
+        fb.draw_circle_aa_alpha(cx2 + dx, cy2 + dy, pr, col, 185);
     }
+    fb.draw_circle_aa_alpha(cx2, cy2, (pr / 2).max(2), color::WHITE, 210);
 }
 
 fn draw_icon_trash(fb: &mut Framebuffer, x: usize, y: usize, size: usize, filled: bool) {
@@ -1381,39 +1618,21 @@ pub fn draw_wmos_emblem(fb: &mut Framebuffer, x: usize, y: usize, col: Color) {
     }
 }
 
-/// Authentic macOS Control Center double toggle-slider micro-icon (`14x12`).
+/// Authentic macOS Control Center double toggle-slider micro-icon (`14x12`, crisp AA).
 pub fn draw_cc_icon(fb: &mut Framebuffer, x: usize, y: usize, col: Color) {
-    // Top pill track + left knob
-    fb.draw_rounded_rect_outline_alpha(x, y + 1, 13, 5, 2, col, 210);
-    fb.fill_rounded_rect(x + 1, y + 2, 4, 3, 1, col);
-    // Bottom pill track + right knob
-    fb.draw_rounded_rect_outline_alpha(x, y + 7, 13, 5, 2, col, 210);
-    fb.fill_rounded_rect(x + 8, y + 8, 4, 3, 1, col);
+    fb.draw_rounded_rect_outline_alpha(x, y + 1, 13, 5, 2, col, 225);
+    fb.draw_circle_aa((x + 3) as isize * 2 + 1, (y + 3) as isize * 2 + 1, 3, col);
+    fb.draw_rounded_rect_outline_alpha(x, y + 7, 13, 5, 2, col, 225);
+    fb.draw_circle_aa((x + 9) as isize * 2 + 1, (y + 9) as isize * 2 + 1, 3, col);
 }
 
-/// Authentic macOS Spotlight magnifying glass micro-icon (`12x12`, transparent lens).
+/// Authentic macOS Spotlight magnifying glass micro-icon (`12x12`, smooth AA ring + angled handle).
 pub fn draw_search_icon(fb: &mut Framebuffer, x: usize, y: usize, col: Color) {
-    const RING: [u16; 11] = [
-        0b0011_1000_000,
-        0b0100_0100_000,
-        0b1000_0010_000,
-        0b1000_0010_000,
-        0b1000_0010_000,
-        0b0100_0100_000,
-        0b0011_1010_000,
-        0b0000_0001_100,
-        0b0000_0000_110,
-        0b0000_0000_011,
-        0b0000_0000_001,
-    ];
-    for (row, &bits) in RING.iter().enumerate() {
-        for c in 0..11usize {
-            if (bits & (0x0400 >> c)) != 0 {
-                fb.blend_pixel(x + c, y + row + 1, Color::rgb(0, 0, 0), 95);
-                fb.put_pixel(x + c, y + row, col);
-            }
-        }
-    }
+    let cx2 = (x + 4) as isize * 2 + 1;
+    let cy2 = (y + 4) as isize * 2 + 1;
+    fb.draw_ring_aa(cx2, cy2 + 2, 9, 6, Color::rgb(0, 0, 0), 75);
+    fb.draw_ring_aa(cx2, cy2, 9, 6, col, 240);
+    draw_line_aa(fb, (x + 7) as i64, (y + 7) as i64, (x + 11) as i64, (y + 11) as i64, 12, col, 240);
 }
 
 /// Sleek mini desktop monitor micro-icon (`14x11`) for Show Desktop button.
@@ -1423,16 +1642,16 @@ pub fn draw_desktop_mini_icon(fb: &mut Framebuffer, x: usize, y: usize, col: Col
     fb.fill_rect(x + 4, y + 10, 5, 1, col);
 }
 
-/// Crisp 3-arc Wi-Fi / Network signal micro-icon (`13x10`).
+/// Crisp anti-aliased 3-arc Wi-Fi / Network signal micro-icon (`13x10`).
 pub fn draw_wifi_icon(fb: &mut Framebuffer, x: usize, y: usize, active: bool, col: Color) {
-    let alpha = if active { 235 } else { 95 };
-    fb.fill_rect_alpha(x + 2, y + 1, 9, 1, col, alpha);
-    fb.blend_pixel(x + 1, y + 2, col, alpha);
-    fb.blend_pixel(x + 11, y + 2, col, alpha);
-    fb.fill_rect_alpha(x + 4, y + 4, 5, 1, col, alpha);
-    fb.blend_pixel(x + 3, y + 5, col, alpha);
-    fb.blend_pixel(x + 9, y + 5, col, alpha);
-    fb.fill_rect_alpha(x + 5, y + 7, 3, 2, col, alpha);
+    let alpha = if active { 238 } else { 95 };
+    let cx = (x + 6) as i64;
+    let cy = (y + 8) as i64;
+    draw_line_aa(fb, cx - 5, cy - 6, cx, cy - 8, 9, col, alpha);
+    draw_line_aa(fb, cx, cy - 8, cx + 5, cy - 6, 9, col, alpha);
+    draw_line_aa(fb, cx - 3, cy - 3, cx, cy - 5, 9, col, alpha);
+    draw_line_aa(fb, cx, cy - 5, cx + 3, cy - 3, 9, col, alpha);
+    fb.draw_circle_aa_alpha(cx as isize * 2, (y + 8) as isize * 2, 3, col, alpha);
 }
 
 /// Miniature window tiling diagram (`14x10`) for Control Center (`0=Left`, `1=Right`, `2=Full`).

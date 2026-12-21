@@ -1,4 +1,4 @@
-//! End-to-end WMOS Hardware VT-x / AMD-V Linux Chrome MicroVM Orchestrator (`v60.0.0`).
+//! End-to-end WMOS Hardware VT-x / AMD-V Linux Chrome MicroVM Orchestrator (`v61.0.0`).
 //!
 //! Wires together:
 //! - [`crate::arch::vmx_hw`]: Real Intel VT-x/EPT and AMD-V SVM/NPT hypervisor execution with zero-copy external frames.

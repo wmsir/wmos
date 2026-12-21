@@ -680,7 +680,18 @@ fn draw_wallpaper(c: &mut Canvas<'_>, form: ArmFormFactor) {
         };
         let row = y * c.stride;
         for x in 0..w {
-            c.fb[row + x] = lerp_color(lc, rc, x, den_x);
+            let base_c = lerp_color(lc, rc, x, den_x);
+            const BAYER4: [i16; 16] = [
+                -8, 0, -6, 2,
+                4, -4, 6, -2,
+                -5, 3, -7, 1,
+                7, -1, 5, -3,
+            ];
+            let d = (BAYER4[(y & 3) * 4 + (x & 3)] / 2) as i16;
+            let r = (((base_c >> 16) & 0xFF) as i16 + d).clamp(0, 255) as u32;
+            let g = (((base_c >> 8) & 0xFF) as i16 + d).clamp(0, 255) as u32;
+            let b = ((base_c & 0xFF) as i16 + d).clamp(0, 255) as u32;
+            c.fb[row + x] = (r << 16) | (g << 8) | b;
         }
     }
 
@@ -769,7 +780,9 @@ fn draw_app_icon(
     }
 
     if active {
-        c.stroke_rounded_rect(x, y, size, size, rad, 0xFFFFFF, 190);
+        c.stroke_rounded_rect(x, y, size, size, rad, 0xFFFFFF, 84);
+    } else {
+        c.stroke_rounded_rect(x, y, size, size, rad, 0xFFFFFF, 34);
     }
 }
 
@@ -1043,8 +1056,8 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
 
     // 1. Sequoia Top Menu Bar
     let bar_h = (h / 18).clamp(18, 26);
-    c.blend_rect(0, 0, w, bar_h, 0x091024, 198);
-    c.blend_rect(0, bar_h.saturating_sub(1), w, 1, 0xFFFFFF, 44);
+    c.blend_rect(0, 0, w, bar_h, 0x091024, 156);
+    c.blend_rect(0, bar_h.saturating_sub(1), w, 1, 0xFFFFFF, 32);
 
     let cy = bar_h / 2;
     c.fill_circle(11, cy, 4, 0x38BDF8, 255);
@@ -1079,9 +1092,9 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
 
     if win_w >= 80 && win_h >= 60 {
         let wr = 12usize.min(win_w / 10).min(win_h / 10).max(4);
-        c.fill_rounded_rect(win_x + 2, win_y + 6, win_w, win_h, wr, 0x03060E, 64);
+        c.fill_rounded_rect(win_x + 2, win_y + 6, win_w, win_h, wr, 0x03060E, 96);
         c.fill_rounded_rect(win_x, win_y, win_w, win_h, wr, 0x101830, 212);
-        c.stroke_rounded_rect(win_x, win_y, win_w, win_h, wr, 0xFFFFFF, 62);
+        c.stroke_rounded_rect(win_x, win_y, win_w, win_h, wr, 0xFFFFFF, 36);
 
         // Title bar + traffic lights
         let tb_h = (win_h / 11).clamp(16, 26);
@@ -1174,8 +1187,8 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
     let dock_x = w.saturating_sub(dock_w) / 2;
 
     c.fill_rounded_rect(dock_x + 1, dock_y + 4, dock_w, dock_h, 14, 0x03060E, 68);
-    c.fill_rounded_rect(dock_x, dock_y, dock_w, dock_h, 14, 0x17203C, 198);
-    c.stroke_rounded_rect(dock_x, dock_y, dock_w, dock_h, 14, 0xFFFFFF, 78);
+    c.fill_rounded_rect(dock_x, dock_y, dock_w, dock_h, 14, 0x17203C, 152);
+    c.stroke_rounded_rect(dock_x, dock_y, dock_w, dock_h, 14, 0xFFFFFF, 38);
 
     let total_icons_w = apps.len() * icon_sz + (apps.len() - 1) * icon_gap;
     let ix0 = dock_x + dock_w.saturating_sub(total_icons_w) / 2;
@@ -1570,13 +1583,13 @@ fn measure_frame_stats(fb: &[u32], w: usize, h: usize) -> (u64, usize, u32) {
 /// and panic-free bounds handling on degenerate/truncated framebuffers.
 pub fn apps_ui_selftest() -> bool {
     let lines: [&str; 4] = [
-        "[wmos-arm64] boot ok (v60.0.0)",
+        "[wmos-arm64] boot ok (v61.0.0)",
         "[wmos-arm64] virtio-blk ok sectors=2048",
         "[wmos-arm64] virtio-net ok mac=52:54:00:12:34:56",
         "ready for unified multi-form UI",
     ];
     let mut view = ArmShellView {
-        version: "v60.0.0",
+        version: "v61.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Overview,
         el: 1,

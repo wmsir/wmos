@@ -3260,7 +3260,7 @@ impl DesktopState {
 
         // Top Sequoia / iOS 18 lock screen date & large RTC clock
         let mut date_buf = StackBuf::<40>::new();
-        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v60.0.0", dt.year, dt.month, dt.day);
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v61.0.0", dt.year, dt.month, dt.day);
         self.fb.draw_str_centered_shadowed(
             0,
             h / 7,
@@ -5752,8 +5752,8 @@ impl DesktopState {
                 self.fb.fill_rounded_rect(px, py, pill_w, 16, 6, pal.accent);
                 self.fb.draw_str_clipped(px + 5, py + 4, lw, &disp_label, color::WHITE, None);
             } else {
-                self.fb.fill_rounded_rect_alpha(px, py, pill_w, 16, 6, Color::rgb(0, 0, 0), 118);
-                self.fb.draw_str_shadowed(px + 5, py + 4, lw, &disp_label, color::WHITE);
+                // Clean floating macOS Sequoia desktop label with soft dual-tap ambient shadow
+                self.fb.draw_str_shadowed_soft(px + 5, py + 4, lw, &disp_label, color::WHITE);
             }
         }
     }
@@ -6157,7 +6157,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v60.0.0 (Video Stream + C99 Make + WebPKI + Super Device)",
+        "OS      : wmos v61.0.0 (Video Stream + C99 Make + WebPKI + Super Device)",
         pal.text_primary,
     );
     y += line_step;

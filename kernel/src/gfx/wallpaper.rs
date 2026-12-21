@@ -18,8 +18,14 @@ pub const MAX_SRC_H: usize = 4096;
 /// Default decoded wallpaper cap on standard displays; scales up to 4K `3840x2160` on 4K displays.
 pub const MAX_IMG_W: usize = 1920;
 pub const MAX_IMG_H: usize = 1080;
-pub const PRESET_W: usize = 240;
-pub const PRESET_H: usize = 150;
+/// Studio-grade embedded Baseline SOF0 JPEGs (available even on 0-disk Live ISO boots).
+pub static STUDIO_SEQUOIA_4K_JPG: &[u8] = include_bytes!("../../assets/sequoia_4k.jpg");
+pub static STUDIO_IOS18_SILK_JPG: &[u8] = include_bytes!("../../assets/ios18_silk.jpg");
+pub static STUDIO_SONOMA_JPG: &[u8] = include_bytes!("../../assets/sonoma_horizon.jpg");
+pub static STUDIO_AURORA_JPG: &[u8] = include_bytes!("../../assets/aurora_borealis.jpg");
+
+pub const PRESET_W: usize = 320;
+pub const PRESET_H: usize = 200;
 
 pub const PRESETS: [&str; 8] = [
     "sequoia",
@@ -240,10 +246,49 @@ fn triangle_wave(x: usize, period: usize) -> usize {
 }
 
 #[inline]
+fn hermite_smooth_q12(t_q12: i64) -> i64 {
+    let t = t_q12.clamp(0, 4096);
+    (t * t * (3 * 4096 - 2 * t)) / (4096 * 4096)
+}
+
+#[inline]
+fn hash_1d(i: i64, seed: u32) -> i64 {
+    let mut h = (i as u32).wrapping_mul(374_761_393).wrapping_add(seed.wrapping_mul(668_265_263));
+    h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+    h ^= h >> 16;
+    (h & 0x0FFF) as i64
+}
+
+#[inline]
 fn smooth_ridge(x: usize, base: usize, p1: usize, ph1: usize, a1: usize, p2: usize, ph2: usize, a2: usize) -> usize {
-    let w1 = (triangle_wave(x + ph1, p1) * a1) / (p1 / 2).max(1);
-    let w2 = (triangle_wave(x + ph2, p2) * a2) / (p2 / 2).max(1);
-    base + w1 + w2
+    let sample_wave = |period: usize, phase: usize, amp: usize, seed: u32| -> usize {
+        let span = (period / 2).max(4) as i64;
+        let u = (x + phase) as i64;
+        let cell = u / span;
+        let frac_q12 = ((u % span) * 4096) / span;
+        let s = hermite_smooth_q12(frac_q12);
+        let v0 = hash_1d(cell, seed);
+        let v1 = hash_1d(cell + 1, seed);
+        let v = v0 + ((v1 - v0) * s) / 4096;
+        ((v * amp as i64) / 4095) as usize
+    };
+    base + sample_wave(p1, ph1, a1, 17) + sample_wave(p2, ph2, a2, 53)
+}
+
+#[inline]
+fn bayer4_dither(c: Color, x: usize, y: usize) -> Color {
+    const BAYER4: [i16; 16] = [
+        -8, 0, -6, 2,
+        4, -4, 6, -2,
+        -5, 3, -7, 1,
+        7, -1, 5, -3,
+    ];
+    let d = (BAYER4[(y & 3) * 4 + (x & 3)] / 2) as i16;
+    Color::rgb(
+        (c.r as i16 + d).clamp(0, 255) as u8,
+        (c.g as i16 + d).clamp(0, 255) as u8,
+        (c.b as i16 + d).clamp(0, 255) as u8,
+    )
 }
 
 fn generate_sequoia_image() -> WallpaperImage {
@@ -308,7 +353,7 @@ fn generate_sequoia_image() -> WallpaperImage {
                 let base = lerp_col(Color::rgb(122, 72, 112), Color::rgb(84, 52, 92), d, (h - r_dist).max(1));
                 c = base.blend(c, 220);
             }
-            pixels.push(c);
+            pixels.push(bayer4_dither(c, x, y));
         }
     }
     WallpaperImage { width: w, height: h, src_width: w, src_height: h, format: "BMP", pixels }
@@ -344,7 +389,7 @@ fn generate_sonoma_image() -> WallpaperImage {
             } else {
                 sky
             };
-            pixels.push(c);
+            pixels.push(bayer4_dither(c, x, y));
         }
     }
     WallpaperImage { width: w, height: h, src_width: w, src_height: h, format: "BMP", pixels }
@@ -394,7 +439,7 @@ fn generate_aurora_image() -> WallpaperImage {
                     lerp_col(Color::rgb(18, 26, 46), Color::rgb(8, 12, 22), d, (h - peak).max(1))
                 };
             }
-            pixels.push(c);
+            pixels.push(bayer4_dither(c, x, y));
         }
     }
     WallpaperImage { width: w, height: h, src_width: w, src_height: h, format: "BMP", pixels }
@@ -478,13 +523,14 @@ fn generate_cupertino_image() -> WallpaperImage {
                 let base = lerp_col(Color::rgb(78, 152, 148), Color::rgb(48, 112, 116), d, (h - ridge0).max(1));
                 c = base.blend(c, 210);
             }
-            pixels.push(c);
+            pixels.push(bayer4_dither(c, x, y));
         }
     }
     WallpaperImage { width: w, height: h, src_width: w, src_height: h, format: "PNG", pixels }
 }
 
 /// Generates a rich macOS Mojave/Alpine golden-hour photo for Baseline `.jpg` encoding.
+#[allow(dead_code)]
 fn generate_alpine_jpg_image() -> WallpaperImage {
     let w = PRESET_W;
     let h = PRESET_H;
@@ -532,6 +578,7 @@ fn generate_alpine_jpg_image() -> WallpaperImage {
 }
 
 /// Generates a `480x270` macroblock painting encoded as a real `3840x2160` (4K UHD) `.jpg` wallpaper.
+#[allow(dead_code)]
 fn generate_sequoia_4k_grid() -> Vec<Color> {
     let gw = 480usize;
     let gh = 270usize;
@@ -1017,6 +1064,8 @@ fn resolve_preset_or_path(raw: &str) -> Option<String> {
         "ocean" => Some(String::from("home/wmos/Pictures/ocean.bmp")),
         "cupertino" => Some(String::from("home/wmos/Pictures/cupertino.png")),
         "alpine" | "jpg" | "jpeg" => Some(String::from("home/wmos/Pictures/alpine_sunset.jpg")),
+        "silk" | "ios18" | "ios" => Some(String::from("home/wmos/Pictures/ios18_silk.jpg")),
+        "aurora_hd" | "aurorahd" | "fjord" => Some(String::from("home/wmos/Pictures/aurora_hd.jpg")),
         "4k" | "uhd" | "sequoia4k" | "sequoia_4k" => Some(String::from("home/wmos/Pictures/sequoia_4k.jpg")),
         "gif" | "wave" => Some(String::from("home/wmos/Pictures/ocean_wave.gif")),
         "paint" => Some(String::from("home/wmos/Pictures/paint.bmp")),
@@ -1108,14 +1157,12 @@ pub fn init() {
     let _ = fs::write("System/Library/Desktop Pictures/Sequoia.png", &cup_png);
     let _ = fs::write("usr/share/backgrounds/wmos-linux.png", &cup_png);
 
-    let alp = generate_alpine_jpg_image();
-    let alp_jpg = jpeg::encode_jpeg_baseline(alp.width, alp.height, &alp.pixels);
-    let _ = fs::write("home/wmos/Pictures/alpine_sunset.jpg", &alp_jpg);
-
-    let grid_4k = generate_sequoia_4k_grid();
-    let uhd_jpg = jpeg::encode_jpeg_4k_from_grid(&grid_4k);
-    let _ = fs::write("home/wmos/Pictures/sequoia_4k.jpg", &uhd_jpg);
-    let _ = fs::write("System/Library/Desktop Pictures/Sequoia4K.jpg", &uhd_jpg);
+    // Seed studio photorealistic Baseline SOF0 JPEG wallpapers directly (works even on 0-disk Live ISO boots).
+    let _ = fs::write("home/wmos/Pictures/alpine_sunset.jpg", STUDIO_SONOMA_JPG);
+    let _ = fs::write("home/wmos/Pictures/ios18_silk.jpg", STUDIO_IOS18_SILK_JPG);
+    let _ = fs::write("home/wmos/Pictures/aurora_hd.jpg", STUDIO_AURORA_JPG);
+    let _ = fs::write("home/wmos/Pictures/sequoia_4k.jpg", STUDIO_SEQUOIA_4K_JPG);
+    let _ = fs::write("System/Library/Desktop Pictures/Sequoia4K.jpg", STUDIO_SEQUOIA_4K_JPG);
 
     let wave_gif = generate_ocean_gif();
     let _ = fs::write("home/wmos/Pictures/ocean_wave.gif", &wave_gif);

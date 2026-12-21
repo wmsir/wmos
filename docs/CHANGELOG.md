@@ -18,6 +18,23 @@
 
 ---
 
+## [v61.0.0] - 2026-12-21 (Commercial-Grade Visual Polish: Studio 4K Wallpapers, True `n=4` Squircles, Liquid Glass Vibrancy, AA Icons, TTF Chrome & ARM64 Parity)
+
+- **变更类型**：`feat` / `gfx` / `ui` / `arm64` / `ci` / `docs`
+- **改动文件**：
+  - 新增工作室美术资产（Baseline SOF0 JPEG，总计 `573.2 KiB`，`0`-盘 Live ISO 可直接显示）：`kernel/assets/{sequoia_4k,ios18_silk,sonoma_horizon,aurora_borealis,album_sequoia_nocturne}.jpg`
+  - 核心图形与外壳：`kernel/src/gfx/{jpeg,wallpaper,fb,ttf,icons,ui,plugin,desktop,player}.rs`、`kernel/src/main.rs`、`kernel-aarch64/src/{ui,apps_ui}.rs`
+  - 构建/验证与文档：`scripts/{build-images,verify-qemu}.sh`、`docs/{DESIGN,CHANGELOG}.md`、`README.md` 及版本常量同步至 `61.0.0` / `26M6100`
+- **变更摘要**：
+  - **4K 工作室摄影壁纸与专辑封面内嵌（`kernel/assets/*.jpg`、`wallpaper.rs`、`build-images.sh`）**：彻底替换原有的 `480×270` `triangle_wave` 程序化宏块壁纸与 `ffmpeg testsrc2` 彩虹条封面，内嵌 5 张无水印原创工作室 Baseline SOF0 (`FF C0`, 零 `FF C2`) JPEG（`sequoia_4k.jpg` `3840×2160`、`ios18_silk.jpg`/`sonoma_horizon.jpg`/`aurora_borealis.jpg` `1280×800`、`album_sequoia_nocturne.jpg` `320×320`）；兼容 0-盘 `wmos.iso` VMware Live 启动；`jpeg.rs` 跳过不可见 MCU 行的 `idct_8x8` 提升 4K 解码效率；旧 BMP/PNG 生成器升级为纯整数三次 Hermite 噪声 + 4×4 Bayer 抖动（`320×200`）；`music.mp3` APIC 封面切换为 `album_sequoia_nocturne.jpg` 与 `"WMOS Studio Originals"` 元数据。
+  - **真 `n=4` 超椭圆 Squircle、两遍液态玻璃与 4×4 AA 基元（`fb.rs`、`ttf.rs`）**：`draw_rounded_rect_outline_alpha` 改为 4×4 超采样 AA 圆环（消除 `corner_inset` 锯齿）；新增 `i128` `squircle_corner_cov_4x4`、`fill_squircle_alpha`、`fill_squircle_gradient_v`、`draw_squircle_rim_aa`、`draw_capsule_aa`、`draw_circle_radial_aa`、`draw_ring_aa` 与 `draw_str_shadowed_soft`；`draw_glass_panel` 升级为两遍可分离模糊（`br=5` → `br=3`）+ `+12%` 整数色彩饱和度提升（Vibrancy）+ 柔和高光；`draw_soft_shadow` 扩至 6 层阴影；`ttf.rs` 新增 `text_width_px` 与 `draw_str_shadowed` 并对齐中英文回退基线。
+  - **商用图标、窗口边框、高精度光标与去黑框浮字（`icons.rs`、`ui.rs`、`plugin.rs`、`desktop.rs`、`player.rs`、`kernel-aarch64`）**：全面升级 `draw_squircle_base` 与 13 枚 Dock/桌面图标（Finder S 型曲线与 AA 微笑、Terminal/Monitor AA 描绘、Notes 缝线与铅笔、Calculator 渐变键帽、Paint 3D 颜料滴、App Store 叠层 AA `A`、Settings 12 齿 AA 齿轮、IoT 暖光窗、Media AA 镜头环、Calendar TTF 日期、Photos 八瓣风车花）与菜单栏 AA 微图标；窗口升级 `radius=12`、更深柔和阴影、径向渐变红黄绿灯、TTF 居中标题与 `16×22` 带阴影抗锯齿指针；macOS/iPadOS/iOS 菜单栏/Dock/组件/搜索栏大幅减弱生硬白框，移除 iOS SpringBoard 图标文字黑底胶囊与压角绿点，改为双层柔阴影浮字；ARM64 桌面同步升级 4×4 Bayer 抖动天空、平滑山脊与柔和 Dock 玻璃边框。
+  - **自检与版本**：新增 `[wmos] visual_v61 selftest ok art_4k=ok squircle=ok` 并在 `scripts/verify-qemu.sh` 断言；全栈版本升至 `61.0.0` / `26M6100`。
+- **验证结果**：
+  - 待本地编译检查与 GitHub Actions 8 阶段双架构 CI + `v60` vs `v61` 并排 5 屏视觉审查回填。
+
+---
+
 ## [v60.0.0] - 2026-12-20 (Real Upstream Linux `bzImage` Live Boot + Zero-Copy PMM `WMFB`/`WMIN` + Live Linux Console)
 
 - **变更类型**：`feat` / `arch` / `gfx` / `shell` / `ci` / `docs`

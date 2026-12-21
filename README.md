@@ -1,4 +1,4 @@
-# WMOS (`v60.0.0` — Live Upstream Linux `bzImage` MicroVM + Zero-Copy PMM `WMFB`/`WMIN` + Auto-Networking + Image Studio + ELF64 Dyn TLS/RELRO + Git VCS + HW v2 + launchd + eBPF + Compositor v2/VNC + Multimodal AI) — Dual-Arch Universal Commercial OS
+# WMOS (`v61.0.0` — Live Upstream Linux `bzImage` MicroVM + Zero-Copy PMM `WMFB`/`WMIN` + Auto-Networking + Image Studio + ELF64 Dyn TLS/RELRO + Git VCS + HW v2 + launchd + eBPF + Compositor v2/VNC + Multimodal AI) — Dual-Arch Universal Commercial OS
 
 基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时**）多核微内核**全形态融合商用操作系统**（新增真实上游 **Linux `x86_64` `bzImage` 在 WMOS 硬件 VT-x/EPT 与 AMD-V SVM/NPT MicroVM 内直接启动**：`microvm_io.rs` 芯片组/MSR/CPUID/LAPIC/MMIO 解码器、PMM 零拷贝 `WMFB`/`WMIN` 外部页框映射、`ZC-SHM` 徽章与桌面 Browser 实时 Linux 启动控制台；内置 VMware / 实体机开箱自动联网、Image Open & Edit Studio、ELF64 动态 TLS/RELRO 与 POSIX 目录系统调用、Git 兼容 SHA-256 VCS CLI、UAC2/PCIe SR-IOV/BLE GATT/NVMe SMART 外设 v2、`launchd` 守护与 eBPF 验证器/火焰图、Display-P3/次像素/Bézier/BSP 合成器 v2 与 VNC RFB 3.8 服务端、端侧 INT8 视觉/RAG/JSON 文法多模态 AI 及企业灰度与 SOC2/ISO27001 合规打包工具链，`285` 条 Shell 命令）。
 
@@ -24,7 +24,11 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v60.0.0`：真实上游 Linux `bzImage` MicroVM 直启 + 零拷贝 PMM `WMFB`/`WMIN` + 全栈商用微内核）
+## 核心特性（`v61.0.0`：商用级视觉精修 + 真实上游 Linux `bzImage` MicroVM 直启 + 全栈商用微内核）
+
+- **商用级视觉精修（`v61.0.0` 新增，`kernel/assets/*.jpg`、`kernel/src/gfx/{wallpaper,jpeg,fb,ttf,icons,ui,plugin,desktop,player}.rs`、`kernel-aarch64/src/{ui,apps_ui}.rs`）**：
+  - **工作室级 4K 原创壁纸与专辑封面**：内嵌 5 张无水印 Baseline SOF0 (`FF C0`) JPEG（`sequoia_4k.jpg` `3840×2160`、`ios18_silk.jpg`/`sonoma_horizon.jpg`/`aurora_borealis.jpg` `1280×800`、`album_sequoia_nocturne.jpg` `320×320`，合计 `573.2 KiB`），0-盘 Live ISO (`wmos.iso`) 启动即可呈现高精摄影壁纸与全新 MP3 封面。
+  - **真 `n=4` Squircle、两遍液态玻璃与高精 AA 图标/字体**：纯整数 `i128` 超椭圆 Squircle、两遍模糊（`br=5`→`br=3`）+ `+12%` Vibrancy 玻璃、6 层窗口投影、径向渐变红黄绿灯、`16×22` 带阴影指针、TTF 抗锯齿菜单栏/窗口标题/iOS 时钟与去黑框柔阴影浮字；ARM64 同步升级 Bayer 抖动与平滑山脊。
 
 - **真实上游 Linux `bzImage` Live Boot 与零拷贝 PMM `WMFB`/`WMIN`（`v60.0.0` 新增/升级，`kernel/src/arch/{microvm_io,vmx_hw,linux_boot,microvm_dev,chrome_microvm}.rs`、`kernel/src/gfx/browser.rs`、`tools/wmos_chrome_microvm_guest.c`、`tools/wmos_build_linux_chrome_disk.sh`、`microvm`）**：
   - **完整芯片组与零拷贝超管引擎**：新增 `microvm_io.rs`（`GuestMsrBank`、`sanitize_cpuid()`、`VirtualChipset`、`VirtualLapic` 与纯整数 `MOV`/`MOVZX` 解码器 `decode_mmio_insn()`）；`vmx_hw.rs` 支持 `HwGuestMemory::map_external_frames()` 零拷贝映射 PMM 支撑的 `WMFB`（`0xE000_0000`）/`WMIN`（`0xE100_0000`）、单步 `step_once()`、`walk_guest_pt()` 跨页读写、`IoString`/`MSR`/`MMIO` 退出与硬件中断注入（`shm_zc=true`）。

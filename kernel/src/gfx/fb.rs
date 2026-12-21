@@ -915,7 +915,7 @@ impl Framebuffer {
         self.draw_rounded_rect_outline_alpha(x, y, w, h, radius, color, 255);
     }
 
-    /// Draws a translucent 1px rounded outline (`alpha` in `0..=255`) for glass & hairline rims.
+    /// Draws a translucent 1px anti-aliased rounded outline (`alpha` in `0..=255`) for glass & hairline rims.
     pub fn draw_rounded_rect_outline_alpha(
         &mut self,
         x: usize,
@@ -939,34 +939,330 @@ impl Framebuffer {
             }
             return;
         }
-        let r2 = (2 * r) * (2 * r);
-        let mut prev_inset = r;
-        for row in 0..h {
-            let inset = if row < r {
-                let dy = 2 * (r - row) - 1;
-                corner_inset(r, dy, r2)
-            } else if row >= h - r {
-                let dy = 2 * (row - (h - r)) + 1;
-                corner_inset(r, dy, r2)
-            } else {
-                0
-            };
-            if row == 0 || row + 1 == h {
-                let span = w.saturating_sub(inset * 2);
-                if span > 0 {
-                    self.fill_rect_alpha(x + inset, y + row, span, 1, color, alpha);
+        let mid_w = w.saturating_sub(r * 2);
+        if mid_w > 0 {
+            self.fill_rect_alpha(x + r, y, mid_w, 1, color, alpha);
+            self.fill_rect_alpha(x + r, y + h - 1, mid_w, 1, color, alpha);
+        }
+        if h > r * 2 {
+            self.fill_rect_alpha(x, y + r, 1, h - r * 2, color, alpha);
+            self.fill_rect_alpha(x + w - 1, y + r, 1, h - r * 2, color, alpha);
+        }
+        // Smooth 4x4 subpixel anti-aliased ring coverage in the 4 corners
+        let r_out = r as isize;
+        let r_in = (r_out - 1).max(0);
+        for ly in 0..r {
+            let top_y = y + ly;
+            let bot_y = y + h - 1 - ly;
+            for lx in 0..r {
+                let c_out = corner_cov_4x4(r, lx, ly);
+                if c_out == 0 {
+                    continue;
                 }
+                let c_in = if r_in > 0 && lx >= 1 && ly >= 1 {
+                    corner_cov_4x4(r_in as usize, lx - 1, ly - 1)
+                } else {
+                    0
+                };
+                let ring = c_out.saturating_sub(c_in);
+                if ring == 0 {
+                    continue;
+                }
+                let eff = (((ring as u16) * (alpha as u16) + 127) / 255) as u8;
+                if eff == 0 {
+                    continue;
+                }
+                let left_x = x + lx;
+                let right_x = x + w - 1 - lx;
+                self.blend_pixel(left_x, top_y, color, eff);
+                self.blend_pixel(right_x, top_y, color, eff);
+                self.blend_pixel(left_x, bot_y, color, eff);
+                self.blend_pixel(right_x, bot_y, color, eff);
+            }
+        }
+    }
+
+    /// Fills a continuous-curvature Apple-style `n=4` superellipse squircle with `alpha` blending.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_squircle_alpha(
+        &mut self,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        r: usize,
+        color: Color,
+        alpha: u8,
+    ) {
+        if w == 0 || h == 0 || alpha == 0 {
+            return;
+        }
+        let rad = r.min(w / 2).min(h / 2).max(1);
+        let inset = rad;
+        if h > inset * 2 {
+            self.fill_rect_alpha(x, y + inset, w, h - inset * 2, color, alpha);
+        }
+        if w > inset * 2 {
+            self.fill_rect_alpha(x + inset, y, w - inset * 2, inset, color, alpha);
+            self.fill_rect_alpha(x + inset, y + h - inset, w - inset * 2, inset, color, alpha);
+        }
+        for ly in 0..inset {
+            let ty = y + ly;
+            let by = y + h - 1 - ly;
+            for lx in 0..inset {
+                let cov = squircle_corner_cov_4x4(rad, lx, ly);
+                if cov == 0 {
+                    continue;
+                }
+                let eff = (((cov as u16) * (alpha as u16) + 127) / 255) as u8;
+                if eff == 0 {
+                    continue;
+                }
+                let lx_p = x + lx;
+                let rx_p = x + w - 1 - lx;
+                self.blend_pixel(lx_p, ty, color, eff);
+                self.blend_pixel(rx_p, ty, color, eff);
+                self.blend_pixel(lx_p, by, color, eff);
+                self.blend_pixel(rx_p, by, color, eff);
+            }
+        }
+    }
+
+    /// Fills a vertical gradient clipped smoothly inside an `n=4` superellipse squircle.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_squircle_gradient_v(
+        &mut self,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        r: usize,
+        top: Color,
+        bottom: Color,
+    ) {
+        if w == 0 || h == 0 {
+            return;
+        }
+        let rad = r.min(w / 2).min(h / 2).max(1);
+        let denom = h.saturating_sub(1);
+        for row in 0..h {
+            let col = if denom == 0 {
+                top
             } else {
-                let min_i = inset.min(prev_inset);
-                let max_i = inset.max(prev_inset);
-                for i in min_i..=max_i {
-                    if i * 2 < w {
-                        self.blend_pixel(x + i, y + row, color, alpha);
-                        self.blend_pixel(x + w - 1 - i, y + row, color, alpha);
+                Color::rgb(
+                    lerp_u8(top.r, bottom.r, row, denom),
+                    lerp_u8(top.g, bottom.g, row, denom),
+                    lerp_u8(top.b, bottom.b, row, denom),
+                )
+            };
+            let py = y + row;
+            if row >= rad && row + rad < h {
+                self.fill_rect(x, py, w, 1, col);
+            } else {
+                let ly = if row < rad { row } else { h - 1 - row };
+                if w > rad * 2 {
+                    self.fill_rect(x + rad, py, w - rad * 2, 1, col);
+                }
+                for lx in 0..rad {
+                    let cov = squircle_corner_cov_4x4(rad, lx, ly);
+                    if cov > 0 {
+                        self.blend_pixel(x + lx, py, col, cov);
+                        self.blend_pixel(x + w - 1 - lx, py, col, cov);
                     }
                 }
             }
-            prev_inset = inset;
+        }
+    }
+
+    /// Draws an anti-aliased 1px specular rim following an `n=4` superellipse squircle perimeter.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_squircle_rim_aa(
+        &mut self,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        r: usize,
+        color: Color,
+        alpha: u8,
+    ) {
+        if w < 3 || h < 3 || alpha == 0 {
+            return;
+        }
+        let rad = r.min(w / 2).min(h / 2).max(1);
+        let mid_w = w.saturating_sub(rad * 2);
+        if mid_w > 0 {
+            self.fill_rect_alpha(x + rad, y, mid_w, 1, color, alpha);
+            self.fill_rect_alpha(x + rad, y + h - 1, mid_w, 1, color, alpha / 2);
+        }
+        if h > rad * 2 {
+            let side_a = ((alpha as u16) * 72 / 100) as u8;
+            self.fill_rect_alpha(x, y + rad, 1, h - rad * 2, color, side_a);
+            self.fill_rect_alpha(x + w - 1, y + rad, 1, h - rad * 2, color, side_a);
+        }
+        let inner_rad = rad.saturating_sub(1);
+        for ly in 0..rad {
+            let ty = y + ly;
+            let by = y + h - 1 - ly;
+            let top_fade = alpha;
+            let bot_fade = alpha / 2;
+            for lx in 0..rad {
+                let c_out = squircle_corner_cov_4x4(rad, lx, ly);
+                if c_out == 0 {
+                    continue;
+                }
+                let c_in = if inner_rad > 0 && lx >= 1 && ly >= 1 {
+                    squircle_corner_cov_4x4(inner_rad, lx - 1, ly - 1)
+                } else {
+                    0
+                };
+                let ring = c_out.saturating_sub(c_in);
+                if ring == 0 {
+                    continue;
+                }
+                let eff_top = (((ring as u16) * (top_fade as u16) + 127) / 255) as u8;
+                let eff_bot = (((ring as u16) * (bot_fade as u16) + 127) / 255) as u8;
+                let lx_p = x + lx;
+                let rx_p = x + w - 1 - lx;
+                if eff_top > 0 {
+                    self.blend_pixel(lx_p, ty, color, eff_top);
+                    self.blend_pixel(rx_p, ty, color, eff_top);
+                }
+                if eff_bot > 0 {
+                    self.blend_pixel(lx_p, by, color, eff_bot);
+                    self.blend_pixel(rx_p, by, color, eff_bot);
+                }
+            }
+        }
+    }
+
+    /// Draws an anti-aliased horizontal capsule (pill shape) with rounded end caps.
+    #[allow(dead_code)]
+    pub fn draw_capsule_aa(
+        &mut self,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        color: Color,
+        alpha: u8,
+    ) {
+        if w == 0 || h == 0 || alpha == 0 {
+            return;
+        }
+        let r = (h / 2).min(w / 2);
+        self.fill_rounded_rect_alpha(x, y, w, h, r, color, alpha);
+    }
+
+    /// Draws a 4x4 anti-aliased circle with smooth radial interpolation from `inner` to `outer`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_circle_radial_aa(
+        &mut self,
+        cx_2: isize,
+        cy_2: isize,
+        r_2: isize,
+        inner: Color,
+        outer: Color,
+        alpha: u8,
+    ) {
+        if r_2 <= 0 || alpha == 0 {
+            return;
+        }
+        let cx8 = cx_2 * 4;
+        let cy8 = cy_2 * 4;
+        let r8 = r_2 * 4;
+        let r8_sq = (r8 as i64) * (r8 as i64);
+
+        let min_x = ((cx_2 - r_2) / 2 - 1).max(0) as usize;
+        let max_x = (((cx_2 + r_2) / 2 + 1).min(self.info.width as isize - 1)).max(0) as usize;
+        let min_y = ((cy_2 - r_2) / 2 - 1).max(0) as usize;
+        let max_y = (((cy_2 + r_2) / 2 + 1).min(self.info.height as isize - 1)).max(0) as usize;
+
+        for py in min_y..=max_y {
+            let py8 = (py as isize) * 8;
+            for px in min_x..=max_x {
+                let px8 = (px as isize) * 8;
+                let mut hits = 0u16;
+                for sy in 0..4isize {
+                    let dy = (py8 + sy * 2 + 1 - cy8) as i64;
+                    let dy2 = dy * dy;
+                    for sx in 0..4isize {
+                        let dx = (px8 + sx * 2 + 1 - cx8) as i64;
+                        if dx * dx + dy2 <= r8_sq {
+                            hits += 1;
+                        }
+                    }
+                }
+                if hits > 0 {
+                    let dx_c = (px8 + 4 - cx8) as i64;
+                    let dy_c = (py8 + 4 - cy8) as i64;
+                    let d2 = (dx_c * dx_c + dy_c * dy_c).min(r8_sq);
+                    let t = ((d2 * 255) / r8_sq.max(1)) as usize;
+                    let col = Color::rgb(
+                        lerp_u8(inner.r, outer.r, t, 255),
+                        lerp_u8(inner.g, outer.g, t, 255),
+                        lerp_u8(inner.b, outer.b, t, 255),
+                    );
+                    let cov = ((hits * 255 + 8) / 16) as u16;
+                    let eff = ((cov * alpha as u16 + 127) / 255) as u8;
+                    if eff > 0 {
+                        self.blend_pixel(px, py, col, eff);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Draws an anti-aliased hollow ring between `r_inner_2` and `r_outer_2` (half-pixel units).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_ring_aa(
+        &mut self,
+        cx_2: isize,
+        cy_2: isize,
+        r_outer_2: isize,
+        r_inner_2: isize,
+        color: Color,
+        alpha: u8,
+    ) {
+        if r_outer_2 <= 0 || alpha == 0 {
+            return;
+        }
+        let cx8 = cx_2 * 4;
+        let cy8 = cy_2 * 4;
+        let ro8 = r_outer_2 * 4;
+        let ri8 = r_inner_2.max(0) * 4;
+        let ro_sq = (ro8 as i64) * (ro8 as i64);
+        let ri_sq = (ri8 as i64) * (ri8 as i64);
+
+        let min_x = ((cx_2 - r_outer_2) / 2 - 1).max(0) as usize;
+        let max_x = (((cx_2 + r_outer_2) / 2 + 1).min(self.info.width as isize - 1)).max(0) as usize;
+        let min_y = ((cy_2 - r_outer_2) / 2 - 1).max(0) as usize;
+        let max_y = (((cy_2 + r_outer_2) / 2 + 1).min(self.info.height as isize - 1)).max(0) as usize;
+
+        for py in min_y..=max_y {
+            let py8 = (py as isize) * 8;
+            for px in min_x..=max_x {
+                let px8 = (px as isize) * 8;
+                let mut hits = 0u16;
+                for sy in 0..4isize {
+                    let dy = (py8 + sy * 2 + 1 - cy8) as i64;
+                    let dy2 = dy * dy;
+                    for sx in 0..4isize {
+                        let dx = (px8 + sx * 2 + 1 - cx8) as i64;
+                        let d2 = dx * dx + dy2;
+                        if d2 <= ro_sq && d2 >= ri_sq {
+                            hits += 1;
+                        }
+                    }
+                }
+                if hits > 0 {
+                    let cov = ((hits * 255 + 8) / 16) as u16;
+                    let eff = ((cov * alpha as u16 + 127) / 255) as u8;
+                    if eff > 0 {
+                        self.blend_pixel(px, py, color, eff);
+                    }
+                }
+            }
         }
     }
 
@@ -1049,10 +1345,12 @@ impl Framebuffer {
         let hole_y1 = y.saturating_add(h).saturating_sub(r);
         let has_hole = hole_x0 < hole_x1 && hole_y0 < hole_y1;
 
-        let layers: [(usize, usize, u8); 4] = [
-            (spread, offset_y + spread / 2, max_alpha / 6),
-            ((spread * 2) / 3, offset_y + spread / 3, max_alpha / 4),
-            (spread / 3, offset_y + 2, max_alpha / 3),
+        let layers: [(usize, usize, u8); 6] = [
+            (spread, offset_y + spread / 2, max_alpha / 10),
+            ((spread * 4) / 5, offset_y + (spread * 2) / 5, max_alpha / 7),
+            ((spread * 3) / 5, offset_y + spread / 4, max_alpha / 5),
+            ((spread * 2) / 5, offset_y + 3, max_alpha / 4),
+            (spread / 5, offset_y + 2, max_alpha / 3),
             (1, offset_y.min(2), max_alpha / 2),
         ];
         let black = Color::rgb(0, 0, 0);
@@ -1246,61 +1544,62 @@ impl Framebuffer {
             }
         }
 
-        let br = 3usize;
-        let diam = (br * 2 + 1) as u32;
-        let half = diam / 2;
+        // Two-pass separable box blur (br=5 then br=3) for Apple-style Gaussian liquid-glass frost
         let mut tr = alloc::vec![0u8; count];
         let mut tg = alloc::vec![0u8; count];
         let mut tb = alloc::vec![0u8; count];
 
-        // Horizontal separable blur pass
-        for ry in 0..bh {
-            let row = ry * bw;
-            let mut acc_r = 0u32;
-            let mut acc_g = 0u32;
-            let mut acc_b = 0u32;
-            for k in 0..=(br * 2) {
-                let sx = k.saturating_sub(br).min(bw - 1);
-                acc_r += sr[row + sx] as u32;
-                acc_g += sg[row + sx] as u32;
-                acc_b += sb[row + sx] as u32;
-            }
-            for rx in 0..bw {
-                tr[row + rx] = ((acc_r + half) / diam) as u8;
-                tg[row + rx] = ((acc_g + half) / diam) as u8;
-                tb[row + rx] = ((acc_b + half) / diam) as u8;
-                let out_x = rx.saturating_sub(br);
-                let in_x = (rx + br + 1).min(bw - 1);
-                acc_r = acc_r + sr[row + in_x] as u32 - sr[row + out_x] as u32;
-                acc_g = acc_g + sg[row + in_x] as u32 - sg[row + out_x] as u32;
-                acc_b = acc_b + sb[row + in_x] as u32 - sb[row + out_x] as u32;
-            }
-        }
-
-        // Vertical separable blur pass
-        for rx in 0..bw {
-            let mut acc_r = 0u32;
-            let mut acc_g = 0u32;
-            let mut acc_b = 0u32;
-            for k in 0..=(br * 2) {
-                let sy = k.saturating_sub(br).min(bh - 1);
-                let idx = sy * bw + rx;
-                acc_r += tr[idx] as u32;
-                acc_g += tg[idx] as u32;
-                acc_b += tb[idx] as u32;
-            }
+        for &br in &[5usize, 3usize] {
+            let diam = (br * 2 + 1) as u32;
+            let half = diam / 2;
+            // Horizontal pass
             for ry in 0..bh {
-                let idx = ry * bw + rx;
-                sr[idx] = ((acc_r + half) / diam) as u8;
-                sg[idx] = ((acc_g + half) / diam) as u8;
-                sb[idx] = ((acc_b + half) / diam) as u8;
-                let out_y = ry.saturating_sub(br);
-                let in_y = (ry + br + 1).min(bh - 1);
-                let out_idx = out_y * bw + rx;
-                let in_idx = in_y * bw + rx;
-                acc_r = acc_r + tr[in_idx] as u32 - tr[out_idx] as u32;
-                acc_g = acc_g + tg[in_idx] as u32 - tg[out_idx] as u32;
-                acc_b = acc_b + tb[in_idx] as u32 - tb[out_idx] as u32;
+                let row = ry * bw;
+                let mut acc_r = 0u32;
+                let mut acc_g = 0u32;
+                let mut acc_b = 0u32;
+                for k in 0..=(br * 2) {
+                    let sx = k.saturating_sub(br).min(bw - 1);
+                    acc_r += sr[row + sx] as u32;
+                    acc_g += sg[row + sx] as u32;
+                    acc_b += sb[row + sx] as u32;
+                }
+                for rx in 0..bw {
+                    tr[row + rx] = ((acc_r + half) / diam) as u8;
+                    tg[row + rx] = ((acc_g + half) / diam) as u8;
+                    tb[row + rx] = ((acc_b + half) / diam) as u8;
+                    let out_x = rx.saturating_sub(br);
+                    let in_x = (rx + br + 1).min(bw - 1);
+                    acc_r = acc_r + sr[row + in_x] as u32 - sr[row + out_x] as u32;
+                    acc_g = acc_g + sg[row + in_x] as u32 - sg[row + out_x] as u32;
+                    acc_b = acc_b + sb[row + in_x] as u32 - sb[row + out_x] as u32;
+                }
+            }
+            // Vertical pass
+            for rx in 0..bw {
+                let mut acc_r = 0u32;
+                let mut acc_g = 0u32;
+                let mut acc_b = 0u32;
+                for k in 0..=(br * 2) {
+                    let sy = k.saturating_sub(br).min(bh - 1);
+                    let idx = sy * bw + rx;
+                    acc_r += tr[idx] as u32;
+                    acc_g += tg[idx] as u32;
+                    acc_b += tb[idx] as u32;
+                }
+                for ry in 0..bh {
+                    let idx = ry * bw + rx;
+                    sr[idx] = ((acc_r + half) / diam) as u8;
+                    sg[idx] = ((acc_g + half) / diam) as u8;
+                    sb[idx] = ((acc_b + half) / diam) as u8;
+                    let out_y = ry.saturating_sub(br);
+                    let in_y = (ry + br + 1).min(bh - 1);
+                    let out_idx = out_y * bw + rx;
+                    let in_idx = in_y * bw + rx;
+                    acc_r = acc_r + tr[in_idx] as u32 - tr[out_idx] as u32;
+                    acc_g = acc_g + tg[in_idx] as u32 - tg[out_idx] as u32;
+                    acc_b = acc_b + tb[in_idx] as u32 - tb[out_idx] as u32;
+                }
             }
         }
 
@@ -1327,10 +1626,18 @@ impl Framebuffer {
                 if cov == 0 {
                     continue;
                 }
-                let blurred = Color::rgb(sr[row + rx], sg[row + rx], sb[row + rx]);
+                // +12% Apple vibrancy saturation lift (pure integer math)
+                let br_r = sr[row + rx] as i32;
+                let br_g = sg[row + rx] as i32;
+                let br_b = sb[row + rx] as i32;
+                let luma = (br_r * 77 + br_g * 150 + br_b * 29) >> 8;
+                let vib_r = (luma + ((br_r - luma) * 112) / 100).clamp(0, 255) as u8;
+                let vib_g = (luma + ((br_g - luma) * 112) / 100).clamp(0, 255) as u8;
+                let vib_b = (luma + ((br_b - luma) * 112) / 100).clamp(0, 255) as u8;
+                let blurred = Color::rgb(vib_r, vib_g, vib_b);
                 let mut col = tint.blend(blurred, tint_alpha);
                 if specular_top && ry == 1 && rx >= r && rx + r < w {
-                    col = Color::rgb(255, 255, 255).blend(col, 42);
+                    col = Color::rgb(255, 255, 255).blend(col, 32);
                 }
                 if cov == 255 {
                     self.put_pixel(x + rx, py, col);
@@ -1506,6 +1813,26 @@ impl Framebuffer {
         }
     }
 
+    /// Draws UTF-8 text with a soft 2-tap ambient drop shadow for floating labels over wallpapers.
+    pub fn draw_str_shadowed_soft(&mut self, x: usize, y: usize, max_w: usize, s: &str, fg: Color) {
+        let mut cx = x;
+        let limit = x.saturating_add(max_w);
+        let shadow = Color::rgb(0, 0, 0);
+        for ch in s.chars() {
+            if ch == '\n' {
+                break;
+            }
+            let cw = font::char_width(ch);
+            if cx.saturating_add(cw) > limit {
+                break;
+            }
+            self.draw_char_alpha(cx, y + 1, ch, shadow, 155);
+            self.draw_char_alpha(cx + 1, y + 1, ch, shadow, 70);
+            self.draw_char(cx, y, ch, fg, None);
+            cx = cx.saturating_add(cw);
+        }
+    }
+
     /// Draws centered shadowed UTF-8 text within `[x, x + w)`.
     #[allow(dead_code)]
     pub fn draw_str_centered_shadowed(&mut self, x: usize, y: usize, w: usize, s: &str, fg: Color) {
@@ -1581,19 +1908,33 @@ impl Framebuffer {
     }
 }
 
+/// Pure-integer 4x4 subpixel supersampled `n=4` superellipse squircle corner coverage (`0..=255`).
+/// Uses `i128` fourth-power arithmetic (`dx^4 + dy^4 <= r^4`) for Apple continuous-curvature icons.
 #[inline]
-fn corner_inset(r: usize, dy: usize, r2: usize) -> usize {
-    let dy2 = dy * dy;
-    let mut inset = 0usize;
-    for cx in 0..r {
-        let dx = 2 * (r - cx) - 1;
-        if dx * dx + dy2 > r2 {
-            inset = cx + 1;
-        } else {
-            break;
+pub fn squircle_corner_cov_4x4(r: usize, lx: usize, ly: usize) -> u8 {
+    let r8 = (r as i128) * 8;
+    if r8 <= 0 {
+        return 255;
+    }
+    let r4 = r8 * r8;
+    let r4_sq = r4 * r4;
+    let base_x = (lx as i128) * 8;
+    let base_y = (ly as i128) * 8;
+    let mut hits = 0u16;
+    for sy in 0..4i128 {
+        let dy = r8 - (base_y + sy * 2 + 1);
+        let dy2 = dy * dy;
+        let dy4 = dy2 * dy2;
+        for sx in 0..4i128 {
+            let dx = r8 - (base_x + sx * 2 + 1);
+            let dx2 = dx * dx;
+            let dx4 = dx2 * dx2;
+            if dx4 + dy4 <= r4_sq {
+                hits += 1;
+            }
         }
     }
-    inset
+    ((hits * 255 + 8) / 16) as u8
 }
 
 /// Pure-integer 4x4 subpixel supersampled corner coverage (`0..=255`) for rounded rectangles.

@@ -68,7 +68,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v60.0.0)");
+    serial_println!("[wmos] boot ok (v61.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -529,6 +529,70 @@ pub extern "C" fn kmain() -> ! {
         microvm_io_ok,
         shm_zc_ok,
         linux_boot_ok
+    );
+
+    // v61.0.0 Commercial Visual Fidelity Selftest: studio 4K SOF0 JPEGs + n=4 squircle symmetry
+    let studio_4k = gfx::wallpaper::STUDIO_SEQUOIA_4K_JPG;
+    let studio_silk = gfx::wallpaper::STUDIO_IOS18_SILK_JPG;
+    let studio_sonoma = gfx::wallpaper::STUDIO_SONOMA_JPG;
+    let studio_aurora = gfx::wallpaper::STUDIO_AURORA_JPG;
+    let check_sof0 = |bytes: &[u8], ew: u16, eh: u16| -> bool {
+        if bytes.len() < 32 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+            return false;
+        }
+        let mut i = 2usize;
+        let mut matched = false;
+        while i + 1 < bytes.len() {
+            if bytes[i] != 0xFF {
+                i += 1;
+                continue;
+            }
+            while i < bytes.len() && bytes[i] == 0xFF {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let m = bytes[i];
+            i += 1;
+            if m == 0xD8 || m == 0xD9 || (0xD0..=0xD7).contains(&m) {
+                continue;
+            }
+            if m == 0xDA || i + 2 > bytes.len() {
+                break;
+            }
+            let len = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
+            if m == 0xC2 {
+                return false; // Progressive JPEG disallowed
+            }
+            if m == 0xC0 && i + 7 <= bytes.len() {
+                let h = u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]);
+                let w = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]);
+                matched = w == ew && h == eh;
+            }
+            i = i.saturating_add(len);
+        }
+        matched
+    };
+    let art_ok = check_sof0(studio_4k, 3840, 2160)
+        && check_sof0(studio_silk, 1280, 800)
+        && check_sof0(studio_sonoma, 1280, 800)
+        && check_sof0(studio_aurora, 1280, 800);
+    let sq_sym = gfx::fb::squircle_corner_cov_4x4(12, 3, 7)
+        == gfx::fb::squircle_corner_cov_4x4(12, 7, 3)
+        && gfx::fb::squircle_corner_cov_4x4(12, 0, 0) == 0
+        && gfx::fb::squircle_corner_cov_4x4(12, 11, 11) == 255;
+    serial_println!(
+        "[wmos] visual_v61 selftest {} art_4k={} squircle={}",
+        if art_ok && sq_sym { "ok" } else { "fail" },
+        if art_ok { "ok" } else { "fail" },
+        if sq_sym { "ok" } else { "fail" }
+    );
+    assert!(
+        art_ok && sq_sym,
+        "visual_v61 selftest failed (art_ok={} sq_sym={})",
+        art_ok,
+        sq_sym
     );
 
     let pci_cnt = drivers::pci::init();

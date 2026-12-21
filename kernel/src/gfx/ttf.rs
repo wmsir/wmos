@@ -1085,13 +1085,108 @@ pub fn draw_str(
             pen_x += g.advance;
             continue;
         }
-        // Fallback to bitmap font for missing glyphs
+        // Fallback to bitmap font for missing glyphs with vertical baseline alignment
         let s = alloc::format!("{}", ch);
         let rem = (limit_x - pen_x).max(0) as usize;
         if rem < 8 {
             break;
         }
-        fb.draw_str_clipped(pen_x as usize, y, rem, &s, color, None);
+        let bm_y = if (ch as u32) > 0x7E {
+            y.saturating_add((px_size as usize).saturating_sub(12) / 2)
+        } else {
+            y.saturating_add((px_size as usize).saturating_sub(8) / 2)
+        };
+        fb.draw_str_clipped(pen_x as usize, bm_y, rem, &s, color, None);
+        pen_x += crate::gfx::font::text_width(&s) as i32;
+    }
+    (pen_x - x as i32).max(0) as usize
+}
+
+/// Measures the rendered pixel width of `text` at `px_size` using TrueType metrics (with bitmap fallback).
+pub fn text_width_px(text: &str, px_size: u16) -> usize {
+    if info().is_none() && !has_cjk_ttf() {
+        return crate::gfx::font::text_width(text);
+    }
+    let mut w = 0i32;
+    for ch in text.chars() {
+        if let Some(g) = get_glyph(ch, px_size) {
+            w += g.advance;
+        } else {
+            w += crate::gfx::font::char_width(ch) as i32;
+        }
+    }
+    w.max(0) as usize
+}
+
+/// Draws anti-aliased TrueType text with a soft translucent drop shadow for crisp legibility over glass/wallpapers.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_str_shadowed(
+    fb: &mut Framebuffer,
+    x: usize,
+    y: usize,
+    text: &str,
+    px_size: u16,
+    color: Color,
+    shadow_alpha: u8,
+    max_w: usize,
+) -> usize {
+    if info().is_none() && !has_cjk_ttf() {
+        fb.draw_str_shadowed_soft(x, y, max_w, text, color);
+        return crate::gfx::font::text_width(text).min(max_w);
+    }
+    let shadow = Color::rgb(0, 0, 0);
+    let sa = shadow_alpha.min(200);
+    let sa_soft = ((sa as u16) * 45 / 100) as u8;
+    let mut pen_x = x as i32;
+    let limit_x = (x + max_w) as i32;
+    let fb_w = fb.width() as i32;
+    let fb_h = fb.height() as i32;
+
+    for ch in text.chars() {
+        if pen_x >= limit_x {
+            break;
+        }
+        if let Some(g) = get_glyph(ch, px_size) {
+            if pen_x + g.advance > limit_x {
+                break;
+            }
+            let gx0 = pen_x + g.offset_x;
+            let gy0 = (y as i32) + g.offset_y;
+            for row in 0..g.height {
+                let dy = gy0 + row as i32;
+                for col in 0..g.width {
+                    let a = g.alpha[row * g.width + col];
+                    if a == 0 {
+                        continue;
+                    }
+                    let dx = gx0 + col as i32;
+                    let s1 = (((a as u16) * (sa as u16) + 127) / 255) as u8;
+                    if s1 > 0 && dx >= 0 && dx < fb_w && dy + 1 >= 0 && dy + 1 < fb_h {
+                        fb.blend_pixel(dx as usize, (dy + 1) as usize, shadow, s1);
+                    }
+                    let s2 = (((a as u16) * (sa_soft as u16) + 127) / 255) as u8;
+                    if s2 > 0 && dx + 1 >= 0 && dx + 1 < fb_w && dy + 1 >= 0 && dy + 1 < fb_h {
+                        fb.blend_pixel((dx + 1) as usize, (dy + 1) as usize, shadow, s2);
+                    }
+                    if dy >= 0 && dy < fb_h && dx >= 0 && dx < fb_w && dx < limit_x {
+                        fb.blend_pixel(dx as usize, dy as usize, color, a);
+                    }
+                }
+            }
+            pen_x += g.advance;
+            continue;
+        }
+        let s = alloc::format!("{}", ch);
+        let rem = (limit_x - pen_x).max(0) as usize;
+        if rem < 8 {
+            break;
+        }
+        let bm_y = if (ch as u32) > 0x7E {
+            y.saturating_add((px_size as usize).saturating_sub(12) / 2)
+        } else {
+            y.saturating_add((px_size as usize).saturating_sub(8) / 2)
+        };
+        fb.draw_str_shadowed_soft(pen_x as usize, bm_y, rem, &s, color);
         pen_x += crate::gfx::font::text_width(&s) as i32;
     }
     (pen_x - x as i32).max(0) as usize

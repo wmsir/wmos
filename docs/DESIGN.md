@@ -1210,6 +1210,25 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - `kernel/src/main.rs` 保持 `[wmos] h11_v59 selftest ok ...` 零回归并新增 `[wmos] h12_v60 selftest ok microvm_io=ok shm_zc=ok linux_boot=ok`；全栈版本升至 **`60.0.0` / `26M6000`**。
   - `scripts/verify-qemu.sh` 阶段 **`[6d/6]`** 自动拉取上游 Alpine Linux `v3.21` `x86_64` `vmlinuz-virt`（回退 `v3.20` / `/boot/vmlinuz-*`），构建迷你 `initramfs.cpio.gz` 并封装 48 MiB FAT32 `/tmp/wmos-linux-microvm.img`，以 `-m 512M` 与监控套接字启动 QEMU、自动键入 `microvm boot`，最多等待 90 s 并强制断言 `[wmos] boot ok (v60.0.0)`、`[wmos] microvm_io selftest ok ...`、`shm_zc=true`、`h12_v60 selftest ok`、`[wmos] linux_microvm boot start`、`[wmos] linux_microvm boot done` 与真实 Linux 内核输出 **`Linux version `**。
 
+### 5.63 商用级视觉精修：4K 工作室壁纸、真 `n=4` Squircle、两遍液态玻璃与高精 AA 图标/字体（`v61.0.0`）
+
+- **原创工作室 Baseline SOF0 JPEG 资产内嵌（`kernel/assets/*.jpg`、[kernel/src/gfx/wallpaper.rs](../kernel/src/gfx/wallpaper.rs)、[scripts/build-images.sh](../scripts/build-images.sh)）**：
+  - 新增 5 张无水印工作室 Baseline SOF0（`FF C0`，零 `FF C2` Progressive）JPEG 资产并合计控制在 `573.2 KiB`：`sequoia_4k.jpg`（`3840×2160`，`337.8 KiB`）、`ios18_silk.jpg`（`1280×800`，`52.8 KiB`）、`sonoma_horizon.jpg`（`1280×800`，`97.1 KiB`）、`aurora_borealis.jpg`（`1280×800`，`79.7 KiB`）与 `album_sequoia_nocturne.jpg`（`320×320`，`5.6 KiB`）。
+  - `wallpaper.rs` 通过 `include_bytes!` 直接内嵌前 4 张壁纸（保障 `0`-盘 Live ISO `wmos.iso` 在 VMware/实机启动即可渲染 4K 摄影级壁纸），保留全部 8 组历史预设别名与路径并新增 `"silk"`/`"ios18"`/`"aurora_hd"`；旧 BMP/PNG 回退生成器升级为 `320×200` 三次 Hermite 噪声 + `4×4` Bayer 抖动。
+  - `scripts/build-images.sh` 将 `music.mp3` 的 ID3v2.3 `APIC` 封面由 `ffmpeg testsrc2` 彩虹条替换为 `kernel/assets/album_sequoia_nocturne.jpg` 并更新专辑元数据为 `"WMOS Studio Originals"`。
+- **JPEG 4K 解码提速（[kernel/src/gfx/jpeg.rs](../kernel/src/gfx/jpeg.rs)）**：
+  - 在 `oy0 >= oy1` 的不可见 MCU 行仅保留 Huffman 熵解码以同步 `dc_pred`，跳过 `idct_8x8` 与 `comp_buf` 拷贝，显著缩短 QEMU TCG 下 4K 解码耗时。
+- **纯整数 AA 图形基元、真 `n=4` 超椭圆 Squircle 与两遍液态玻璃（[kernel/src/gfx/fb.rs](../kernel/src/gfx/fb.rs)、[kernel/src/gfx/ttf.rs](../kernel/src/gfx/ttf.rs)）**：
+  - `draw_rounded_rect_outline_alpha` 改为 `4×4` 超采样 AA 圆环；新增纯 `i128` 四次幂 `squircle_corner_cov_4x4`、`fill_squircle_alpha`、`fill_squircle_gradient_v`、`draw_squircle_rim_aa`、`draw_capsule_aa`、`draw_circle_radial_aa`、`draw_ring_aa` 与 `draw_str_shadowed_soft`（双点柔阴影）。
+  - `draw_glass_panel` 升级为两遍可分离方框模糊（`br=5` → `br=3`）+ `+12%` 纯整数 Vibrancy 饱和度提升 + 柔和高光；`draw_soft_shadow` 扩至 6 层投影。
+  - `ttf.rs` 新增 `text_width_px`、`draw_str_shadowed` 并对齐 Latin/CJK 位图回退基线。
+- **商用图标、窗口边框、高精光标、外壳去黑框与 ARM64 同步（[kernel/src/gfx/icons.rs](../kernel/src/gfx/icons.rs)、[kernel/src/gfx/ui.rs](../kernel/src/gfx/ui.rs)、[kernel/src/gfx/plugin.rs](../kernel/src/gfx/plugin.rs)、[kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs)、[kernel/src/gfx/player.rs](../kernel/src/gfx/player.rs)、[kernel-aarch64/src/ui.rs](../kernel-aarch64/src/ui.rs)、[kernel-aarch64/src/apps_ui.rs](../kernel-aarch64/src/apps_ui.rs)）**：
+  - `icons.rs` 切换 `draw_squircle_base` 至真 `n=4` Squircle 与 `draw_line_aa` 抗锯齿胶囊笔触，精修全部 13 枚 Dock/桌面图标（含 Photos 八瓣风车花、Settings 12 齿齿轮、Calendar TTF 日期）与菜单栏微图标。
+  - `ui.rs` 升级 `radius=12`、更深柔和阴影、径向渐变红黄绿灯、TTF `13px` 居中窗口标题与 `16×22` 带阴影抗锯齿指针。
+  - `plugin.rs` / `desktop.rs` / `player.rs` 大幅柔和菜单栏/Dock/组件/搜索栏玻璃边框，移除 iOS SpringBoard 图标文字黑底胶囊与压角绿点，桌面未选中图标改为柔阴影浮字，Media Player 专辑封面卡片增加柔和投影与 TTF `15px` 标题；ARM64 同步升级 `4×4` Bayer 抖动天空、平滑山脊与柔和 Dock 玻璃边框。
+- **启动自检与校验契约（[kernel/src/main.rs](../kernel/src/main.rs)、[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
+  - 新增 `[wmos] visual_v61 selftest ok art_4k=ok squircle=ok`，校验 4 张内嵌工作室 JPEG 均符合 SOF0 精确尺寸且无 SOF2，并校验 `squircle_corner_cov_4x4` 对称性与角点边界；`scripts/verify-qemu.sh` 同步断言该标记，全栈版本升至 **`61.0.0` / `26M6100`**。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系

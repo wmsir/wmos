@@ -1765,15 +1765,16 @@ impl MediaPlayerApp {
                     let card_w = vp_w.saturating_sub(24);
                     let card_x = vp_x + 12;
                     let card_y = vp_y + (vp_h.saturating_sub(card_h)) / 2;
-                    fb.fill_rounded_rect(card_x, card_y, card_w, card_h, 12, Color::rgb(20, 26, 38));
-                    fb.draw_rounded_rect_outline(card_x, card_y, card_w, card_h, 12, Color::rgb(54, 72, 102));
+                    fb.draw_soft_shadow(card_x, card_y, card_w, card_h, 14, 12, 5, 118);
+                    fb.fill_rounded_rect_alpha(card_x, card_y, card_w, card_h, 14, Color::rgb(18, 24, 38), 220);
+                    fb.draw_rounded_rect_outline_alpha(card_x, card_y, card_w, card_h, 14, color::WHITE, 38);
 
-                    // Left Album Cover Art (decoded from MP3 ID3 APIC) or Vinyl Disc Visualizer
+                    // Left Album Cover Art (decoded from MP3 ID3 APIC) with soft drop shadow
                     let art_sz = card_h.saturating_sub(42).clamp(80, 126);
                     let art_x = card_x + 16;
                     let art_y = card_y + (card_h.saturating_sub(art_sz)) / 2;
                     if !aud.meta.cover_pixels.is_empty() && aud.meta.cover_w > 0 && aud.meta.cover_h > 0 {
-                        fb.fill_rounded_rect(art_x.saturating_sub(2), art_y.saturating_sub(2), art_sz + 4, art_sz + 4, 8, Color::rgb(64, 82, 118));
+                        fb.draw_soft_shadow(art_x, art_y, art_sz, art_sz, 10, 8, 4, 130);
                         draw_scaled_canvas(
                             fb,
                             art_x,
@@ -1785,6 +1786,7 @@ impl MediaPlayerApp {
                             aud.meta.cover_h,
                             0,
                         );
+                        fb.draw_rounded_rect_outline_alpha(art_x, art_y, art_sz, art_sz, 4, color::WHITE, 48);
                     } else {
                         fb.fill_rounded_rect(art_x, art_y, art_sz, art_sz, 10, Color::rgb(14, 18, 28));
                         let cx2 = ((art_x + art_sz / 2) as isize) * 2;
@@ -1828,7 +1830,11 @@ impl MediaPlayerApp {
                         probe.path.rsplit('/').next().unwrap_or("Audio")
                     };
                     let shown_title = fit_label_ellipsis(disp_title, title_w);
-                    fb.draw_str_clipped(info_x, card_y + 16, title_w, &shown_title, color::WHITE, None);
+                    if crate::gfx::ttf::info().is_some() || crate::gfx::ttf::has_cjk_ttf() {
+                        crate::gfx::ttf::draw_str_shadowed(fb, info_x, card_y + 13, &shown_title, 15, color::WHITE, 90, title_w);
+                    } else {
+                        fb.draw_str_clipped(info_x, card_y + 16, title_w, &shown_title, color::WHITE, None);
+                    }
 
                     if info_w >= trk_w + rpl_w + 48 {
                         let rpl_x = (info_x + info_w).saturating_sub(rpl_w);
@@ -2147,7 +2153,8 @@ impl MediaPlayerApp {
             if bx + bw > btn_limit {
                 break;
             }
-            fb.fill_rounded_rect(bx, by, bw, bh, 6, col);
+            fb.fill_rounded_rect_alpha(bx, by, bw, bh, 8, col, 224);
+            fb.draw_rounded_rect_outline_alpha(bx, by, bw, bh, 8, color::WHITE, 34);
             fb.draw_str_centered(bx, by + 7, bw, lbl, color::WHITE, None);
             self.clicks.push(ClickRegion {
                 x: bx,

@@ -575,13 +575,15 @@ pub fn decode_jpeg(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
                             k += 1;
                         }
 
-                        let mut block_px = [0u8; 64];
-                        idct_8x8(&coeff, has_ac, &mut block_px);
-                        for py in 0..8usize {
-                            let dst_row = (bv * 8 + py) * plane_w + bh * 8;
-                            let src_row = py * 8;
-                            comp_buf[ci][dst_row..dst_row + 8]
-                                .copy_from_slice(&block_px[src_row..src_row + 8]);
+                        if oy0 < oy1 {
+                            let mut block_px = [0u8; 64];
+                            idct_8x8(&coeff, has_ac, &mut block_px);
+                            for py in 0..8usize {
+                                let dst_row = (bv * 8 + py) * plane_w + bh * 8;
+                                let src_row = py * 8;
+                                comp_buf[ci][dst_row..dst_row + 8]
+                                    .copy_from_slice(&block_px[src_row..src_row + 8]);
+                            }
                         }
                     }
                 }
@@ -799,6 +801,7 @@ fn write_jfif_headers(out: &mut Vec<u8>, w: usize, h: usize, subsampling_420: bo
     out.extend_from_slice(&[0xFF, 0xDA, 0x00, 12, 3, 1, 0x00, 2, 0x11, 3, 0x11, 0x00, 0x3F, 0x00]);
 }
 
+#[allow(dead_code)]
 #[inline]
 fn encode_dc_only_block(
     bw: &mut JpegBitWriter,
@@ -910,6 +913,7 @@ pub fn encode_jpeg_baseline(w: usize, h: usize, pixels: &[Color]) -> Vec<u8> {
 
 /// Generates a standards-compliant **`3840x2160` (4K UHD)** Baseline 4:2:0 JFIF `.jpg` photo
 /// from a `480x270` macroblock-grid painting (compact ~130 KiB file, decodes fast in 4K).
+#[allow(dead_code)]
 pub fn encode_jpeg_4k_from_grid(grid_480x270: &[Color]) -> Vec<u8> {
     let w = 3840usize;
     let h = 2160usize;

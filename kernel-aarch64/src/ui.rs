@@ -566,15 +566,29 @@ pub fn draw_text(
     }
 }
 
+fn bayer4_u32(c: u32, x: usize, y: usize) -> u32 {
+    const BAYER4: [i16; 16] = [
+        -8, 0, -6, 2,
+        4, -4, 6, -2,
+        -5, 3, -7, 1,
+        7, -1, 5, -3,
+    ];
+    let d = (BAYER4[(y & 3) * 4 + (x & 3)] / 2) as i16;
+    let r = (((c >> 16) & 0xFF) as i16 + d).clamp(0, 255) as u32;
+    let g = (((c >> 8) & 0xFF) as i16 + d).clamp(0, 255) as u32;
+    let b = ((c & 0xFF) as i16 + d).clamp(0, 255) as u32;
+    (r << 16) | (g << 8) | b
+}
+
 fn draw_wallpaper(fb: &mut [u32; FB_W * FB_H]) {
-    // 4-stop Apple Sequoia twilight palette with diagonal luminance sweep
-    const TOP_L: u32 = 0x0E1234; // deep midnight indigo
+    // 4-stop Apple Sequoia twilight palette with diagonal sweep & 4x4 Bayer dithering
+    const TOP_L: u32 = 0x0E1234;
     const TOP_R: u32 = 0x1A2152;
-    const MID_L: u32 = 0x3D2074; // royal violet
+    const MID_L: u32 = 0x3D2074;
     const MID_R: u32 = 0x6A308C;
-    const HOR_L: u32 = 0xC65476; // warm twilight coral
+    const HOR_L: u32 = 0xC65476;
     const HOR_R: u32 = 0xF28B60;
-    const BOT_L: u32 = 0x341942; // deep dusk plum
+    const BOT_L: u32 = 0x341942;
     const BOT_R: u32 = 0x54264E;
 
     for y in 0..FB_H {
@@ -598,30 +612,36 @@ fn draw_wallpaper(fb: &mut [u32; FB_W * FB_H]) {
         };
         let row = y * FB_W;
         for x in 0..FB_W {
-            fb[row + x] = lerp_color(left_c, right_c, x, FB_W - 1);
+            fb[row + x] = bayer4_u32(lerp_color(left_c, right_c, x, FB_W - 1), x, y);
         }
     }
 
     // Subtle glowing orb accents (warm horizon sun glow + cool aurora nebula)
-    draw_glow_orb(fb, 495, 290, 175, 0xFFB070, 96);
-    draw_glow_orb(fb, 125, 125, 165, 0x58B4FF, 68);
+    draw_glow_orb(fb, 495, 290, 185, 0xFFB070, 96);
+    draw_glow_orb(fb, 125, 125, 175, 0x58B4FF, 70);
 
-    // Layered Sequoia twilight mountain ridges along the lower horizon
+    // Smooth cubic-interpolated layered Sequoia mountain silhouettes along lower horizon
     for x in 0..FB_W {
-        let d1 = (x as isize - 170).abs() as usize;
-        let d2 = (x as isize - 465).abs() as usize;
-        let ridge_far = 376 + (d1 * 28 / 260).min(38) - (160usize.saturating_sub(d2) * 26 / 160);
-        let ridge_near = 408 + ((x * 3) % 13) / 6
-            - (190usize.saturating_sub((x as isize - 110).abs() as usize) * 22 / 190)
-            - (210usize.saturating_sub((x as isize - 540).abs() as usize) * 28 / 210);
+        let t_x = (x as i64 * 100) / FB_W as i64;
+        let ridge_far = (368i64
+            - ((t_x - 28).abs() * (t_x - 28).abs() / 64).min(24)
+            + (if t_x < 55 { (55 - t_x) * (55 - t_x) / 96 } else { (t_x - 55) * (t_x - 55) / 140 })
+            - ((100 - (t_x - 78).abs() * 2).max(0) * 18 / 100))
+            .clamp(315, 430) as usize;
+        let ridge_near = (408i64
+            - ((45 - (t_x - 18).abs() * 2).max(0) * 28 / 45)
+            - ((48 - (t_x - 84).abs() * 2).max(0) * 32 / 48)
+            + ((t_x - 50).abs() * 6 / 50))
+            .clamp(355, 455) as usize;
 
         for y in ridge_far.min(FB_H)..FB_H {
             let idx = y * FB_W + x;
-            fb[idx] = blend_pixel(fb[idx], 0x22163D, 148);
+            let haze = if y < ridge_far + 14 { 92 } else { 152 };
+            fb[idx] = blend_pixel(fb[idx], 0x281B4A, haze);
         }
         for y in ridge_near.min(FB_H)..FB_H {
             let idx = y * FB_W + x;
-            fb[idx] = blend_pixel(fb[idx], 0x110E26, 175);
+            fb[idx] = blend_pixel(fb[idx], 0x100D24, 184);
         }
     }
 }
@@ -966,10 +986,10 @@ fn draw_dock(fb: &mut [u32; FB_W * FB_H]) {
     const DX: usize = (FB_W - DW) / 2; // 150
     const DY: usize = FB_H - DH - 14; // 414
 
-    // Soft dock drop shadow + frosted glass pill
-    fill_rounded_rect(fb, DX + 1, DY + 5, DW, DH, 16, 0x03060E, 65);
-    fill_rounded_rect(fb, DX, DY, DW, DH, 16, 0x17203C, 192);
-    stroke_rounded_rect(fb, DX, DY, DW, DH, 16, 0xFFFFFF, 78);
+    // Softer frosted glass dock pill with subtle hairline rim
+    fill_rounded_rect(fb, DX + 1, DY + 5, DW, DH, 18, 0x03060E, 78);
+    fill_rounded_rect(fb, DX, DY, DW, DH, 18, 0x17203C, 152);
+    stroke_rounded_rect(fb, DX, DY, DW, DH, 18, 0xFFFFFF, 42);
 
     let ix0 = DX + 21; // 171 -> 6 icons * 38 + 5 * 14 = 298px centered in 340px
     let iy = DY + 6; // 420
