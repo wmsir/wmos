@@ -1583,13 +1583,13 @@ fn measure_frame_stats(fb: &[u32], w: usize, h: usize) -> (u64, usize, u32) {
 /// and panic-free bounds handling on degenerate/truncated framebuffers.
 pub fn apps_ui_selftest() -> bool {
     let lines: [&str; 4] = [
-        "[wmos-arm64] boot ok (v61.0.0)",
+        "[wmos-arm64] boot ok (v62.0.0)",
         "[wmos-arm64] virtio-blk ok sectors=2048",
         "[wmos-arm64] virtio-net ok mac=52:54:00:12:34:56",
         "ready for unified multi-form UI",
     ];
     let mut view = ArmShellView {
-        version: "v61.0.0",
+        version: "v62.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Overview,
         el: 1,

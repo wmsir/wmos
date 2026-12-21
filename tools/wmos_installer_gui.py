@@ -45,6 +45,7 @@ import ctypes
 import datetime
 import hashlib
 import hmac
+import importlib.util
 import json
 import os
 import pathlib
@@ -64,9 +65,14 @@ import zlib
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 
-WMOS_INSTALLER_VERSION = "47.0.0"
+WMOS_INSTALLER_VERSION = "62.0.0"
 BACKUP_SCHEMA_VERSION = "wmos-gpt-backup-v1"
 BACKUP_MANIFEST_NAME = "wmos_gpt_backup.json"
+SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parent
+DUALBOOT_ASSISTANT_PATH = SCRIPT_DIR / "wmos_dualboot_assistant.py"
+USB_FLASH_PS1_PATH = SCRIPT_DIR / "wmos_flash_usb.ps1"
+LINUX_CHROME_SCRIPT_PATH = SCRIPT_DIR / "wmos_build_linux_chrome_disk.sh"
 
 SECTOR_SIZE = 512
 PRIMARY_METADATA_BYTES = 1024 * 1024  # 1 MiB: MBR + Primary GPT + Bootloader Gap
@@ -1334,7 +1340,419 @@ def list_target_disks() -> List[Dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
-# 3. Cross-Platform Apple-Inspired Dark-Mode Graphical Wizard (--gui)
+# Cross-Platform Hardware Compatibility Probe & Wizard Command Builders
+# ---------------------------------------------------------------------------
+
+_WIFI_KEYWORDS = (
+    "wi-fi",
+    "wifi",
+    "wireless",
+    "wlan",
+    "802.11",
+    "bluetooth",
+    "centrino",
+    "ax200",
+    "ax201",
+    "ax210",
+    "ax211",
+    "be200",
+)
+
+
+def _split_nic_wifi(entries: List[str]) -> Tuple[List[str], List[str]]:
+    wired: List[str] = []
+    wifi: List[str] = []
+    for raw in entries:
+        low = raw.lower()
+        if "bluetooth" in low:
+            continue
+        if any(k in low for k in _WIFI_KEYWORDS):
+            wifi.append(raw)
+        else:
+            wired.append(raw)
+    return wired, wifi
+
+
+def probe_host_hardware(include_disks: bool = True) -> Dict[str, Any]:
+    """
+    Probe host PC hardware readiness (CPU, VT-x/AMD-V, RAM, UEFI/Secure Boot,
+    GPUs, wired NICs, Wi-Fi adapters, and target disks) using stdlib only.
+    Never raises on restricted/headless environments.
+    """
+    sys_name = platform.system()
+    sys_low = sys_name.lower()
+    arch = platform.machine() or "unknown"
+    cpu_model = platform.processor() or "Unknown CPU"
+    cpu_cores = os.cpu_count() or 1
+    hw_virt = "Unknown"
+    ram_bytes = 0
+    uefi_boot: Any = "Unknown"
+    secure_boot: Any = "Unknown"
+    gpus: List[str] = []
+    nics: List[str] = []
+    wifi: List[str] = []
+    notes: List[str] = []
+
+    if sys_low == "windows":
+        ps_script = (
+            "$ErrorActionPreference='SilentlyContinue';"
+            "$cpu = Get-CimInstance Win32_Processor | Select-Object -First 1 Name,NumberOfLogicalProcessors,VirtualizationFirmwareEnabled;"
+            "$cs = Get-CimInstance Win32_ComputerSystem | Select-Object -First 1 TotalPhysicalMemory;"
+            "$gpus = @(Get-CimInstance Win32_VideoController | ForEach-Object { \"$($_.Name) [$($_.PNPDeviceID)]\".Trim() });"
+            "$nics = @(Get-CimInstance Win32_NetworkAdapter | Where-Object { $_.PhysicalAdapter -eq $true } | ForEach-Object { \"$($_.Name) [$($_.PNPDeviceID)]\".Trim() });"
+            "$sb = 'unknown'; $uefi = 'unknown';"
+            "try { $v = Confirm-SecureBootUEFI -ErrorAction Stop; $sb = [bool]$v; $uefi = $true } "
+            "catch { if ($_.Exception.Message -match 'not supported on this platform') { $uefi = $false; $sb = $false } };"
+            "if ($uefi -eq 'unknown' -and $env:firmware_type) { $uefi = ($env:firmware_type -eq 'UEFI') };"
+            "[PSCustomObject]@{cpu_name=$cpu.Name;cpu_cores=$cpu.NumberOfLogicalProcessors;"
+            "virt=$cpu.VirtualizationFirmwareEnabled;ram_bytes=$cs.TotalPhysicalMemory;"
+            "gpus=$gpus;nics=$nics;secure_boot=$sb;uefi=$uefi} | ConvertTo-Json -Compress -Depth 3"
+        )
+        try:
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_script],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                data = json.loads(proc.stdout.strip())
+                if data.get("cpu_name"):
+                    cpu_model = str(data["cpu_name"]).strip()
+                if data.get("cpu_cores"):
+                    cpu_cores = max(1, int(data["cpu_cores"]))
+                virt_flag = data.get("virt")
+                if virt_flag is True:
+                    hw_virt = "VT-x/AMD-V Enabled"
+                elif virt_flag is False:
+                    hw_virt = "Disabled in BIOS/UEFI"
+                if data.get("ram_bytes"):
+                    ram_bytes = max(0, int(data["ram_bytes"]))
+                if isinstance(data.get("uefi"), bool):
+                    uefi_boot = data["uefi"]
+                if isinstance(data.get("secure_boot"), bool):
+                    secure_boot = data["secure_boot"]
+                raw_gpus = data.get("gpus") or []
+                if isinstance(raw_gpus, str):
+                    raw_gpus = [raw_gpus]
+                gpus = [str(g) for g in raw_gpus if str(g).strip()]
+                raw_nics = data.get("nics") or []
+                if isinstance(raw_nics, str):
+                    raw_nics = [raw_nics]
+                nics, wifi = _split_nic_wifi([str(n) for n in raw_nics if str(n).strip()])
+        except (OSError, subprocess.SubprocessError, ValueError):
+            notes.append("PowerShell WMI probe partially unavailable; using fallback CPU info.")
+
+    elif sys_low == "linux":
+        try:
+            cpuinfo = pathlib.Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="replace")
+            flags_seen = ""
+            for line in cpuinfo.splitlines():
+                if ":" not in line:
+                    continue
+                k, v = [p.strip() for p in line.split(":", 1)]
+                if k == "model name" and cpu_model in ("", "Unknown CPU", platform.processor()):
+                    cpu_model = v
+                elif k == "flags" and not flags_seen:
+                    flags_seen = v
+            flag_set = set(flags_seen.split())
+            if "vmx" in flag_set:
+                hw_virt = "Intel VT-x (vmx)"
+            elif "svm" in flag_set:
+                hw_virt = "AMD-V (svm)"
+            elif "hypervisor" in flag_set:
+                hw_virt = "Hypervisor Guest"
+        except OSError:
+            pass
+
+        try:
+            meminfo = pathlib.Path("/proc/meminfo").read_text(encoding="utf-8", errors="replace")
+            for line in meminfo.splitlines():
+                if line.startswith("MemTotal:"):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        ram_bytes = int(parts[1]) * 1024
+                    break
+        except (OSError, ValueError):
+            pass
+
+        efi_dir = pathlib.Path("/sys/firmware/efi")
+        uefi_boot = efi_dir.is_dir()
+        if uefi_boot:
+            efivars = efi_dir / "efivars"
+            sb_files = list(efivars.glob("SecureBoot-*")) if efivars.is_dir() else []
+            if sb_files:
+                try:
+                    raw = sb_files[0].read_bytes()
+                    if len(raw) >= 5:
+                        secure_boot = raw[4] == 1
+                except OSError:
+                    pass
+
+        if shutil.which("lspci"):
+            try:
+                proc = subprocess.run(
+                    ["lspci", "-nn"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                if proc.returncode == 0:
+                    raw_net: List[str] = []
+                    for line in proc.stdout.splitlines():
+                        low = line.lower()
+                        if "vga compatible controller" in low or "3d controller" in low or "display controller" in low:
+                            gpus.append(line.strip())
+                        elif "ethernet controller" in low:
+                            nics.append(line.strip())
+                        elif "network controller" in low:
+                            raw_net.append(line.strip())
+                    w_extra, wifi = _split_nic_wifi(raw_net)
+                    nics.extend(w_extra)
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+    elif sys_low == "darwin":
+        try:
+            proc = subprocess.run(
+                ["sysctl", "-n", "machdep.cpu.brand_string", "hw.ncpu", "hw.memsize"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if proc.returncode == 0:
+                lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+                if len(lines) >= 1:
+                    cpu_model = lines[0]
+                if len(lines) >= 2 and lines[1].isdigit():
+                    cpu_cores = max(1, int(lines[1]))
+                if len(lines) >= 3 and lines[2].isdigit():
+                    ram_bytes = int(lines[2])
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+        try:
+            feat = subprocess.run(
+                ["sysctl", "-n", "machdep.cpu.features"],
+                capture_output=True,
+                text=True,
+                timeout=4,
+                check=False,
+            )
+            if feat.returncode == 0 and "VMX" in feat.stdout.upper():
+                hw_virt = "Intel VT-x (VMX)"
+            elif "arm" in arch.lower():
+                hw_virt = "Apple Hypervisor.framework (ARM64)"
+        except (OSError, subprocess.SubprocessError):
+            pass
+        uefi_boot = "x86_64" in arch.lower()
+        secure_boot = "Apple Secure Boot" if "arm" in arch.lower() else "Unknown"
+
+    disks = list_target_disks() if include_disks else []
+
+    if secure_boot is True:
+        notes.append("Secure Boot is ENABLED; disable it in BIOS/UEFI or enroll WMOS MOK before booting.")
+    if wifi:
+        notes.append("Wi-Fi adapter detected; bare-metal WMOS recommends wired RJ45 Ethernet.")
+
+    checks = [
+        cpu_cores >= 2,
+        ram_bytes == 0 or ram_bytes >= 512 * 1024 * 1024,
+        uefi_boot is not False,
+        secure_boot is not True,
+        len(disks) > 0 if include_disks else True,
+        len(nics) > 0 or not (shutil.which("lspci") or sys_low == "windows"),
+    ]
+    passed = sum(1 for c in checks if c)
+    return {
+        "platform": sys_name,
+        "arch": arch,
+        "cpu_model": cpu_model,
+        "cpu_cores": cpu_cores,
+        "hw_virt": hw_virt,
+        "ram_total_bytes": ram_bytes,
+        "ram_total_human": format_bytes(ram_bytes) if ram_bytes > 0 else "Unknown",
+        "uefi_boot": uefi_boot,
+        "secure_boot": secure_boot,
+        "gpus": gpus,
+        "nics": nics,
+        "wifi": wifi,
+        "disks": disks,
+        "compatibility_score": f"{passed}/{len(checks)}",
+        "notes": notes,
+    }
+
+
+def build_usb_flash_command(
+    image_path: str,
+    target_device: str,
+    sums_path: str = "",
+    system: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Build a safe preview/launch command for flashing a WMOS image onto a removable USB drive."""
+    sys_low = (system or platform.system()).lower()
+    img = image_path.strip() or "wmos.img"
+    dev = target_device.strip()
+
+    if sys_low == "windows":
+        m = re.search(r"PhysicalDrive(\d+)", dev, re.IGNORECASE)
+        argv = [
+            "powershell",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(USB_FLASH_PS1_PATH),
+            "-ImagePath",
+            img,
+        ]
+        if m:
+            argv.extend(["-DiskNumber", m.group(1)])
+        cmd = " ".join(f'"{a}"' if " " in a else a for a in argv)
+        note = "Auto-verifies sibling SHA256SUMS.txt and GPT signature; requires Administrator UAC."
+        if sums_path.strip():
+            note += f" (SHA256SUMS: {sums_path.strip()})"
+        return {
+            "system": "Windows",
+            "command": cmd,
+            "argv": argv,
+            "requires_elevation": True,
+            "note": note,
+        }
+
+    if sys_low == "darwin":
+        out_dev = dev or "/dev/rdiskN"
+        base_disk = out_dev.replace("/dev/r", "/dev/")
+        cmd = (
+            f'diskutil unmountDisk "{base_disk}" && '
+            f'sudo dd if="{img}" of="{out_dev}" bs=4m status=progress && sync'
+        )
+        return {
+            "system": "macOS",
+            "command": cmd,
+            "argv": ["sh", "-c", cmd],
+            "requires_elevation": True,
+            "note": "Double-check disk identifier via `diskutil list external` before running dd.",
+        }
+
+    out_dev = dev or "/dev/sdX"
+    cmd = f'sudo dd if="{img}" of="{out_dev}" bs=4M status=progress conv=fsync'
+    return {
+        "system": "Linux",
+        "command": cmd,
+        "argv": ["dd", f"if={img}", f"of={out_dev}", "bs=4M", "status=progress", "conv=fsync"],
+        "requires_elevation": True,
+        "note": "Unmount mounted partitions on target USB drive before writing.",
+    }
+
+
+def load_dualboot_assistant_status() -> Dict[str, Any]:
+    """Verify integration bridge to `tools/wmos_dualboot_assistant.py` (stdlib-only import)."""
+    if not DUALBOOT_ASSISTANT_PATH.is_file():
+        return {
+            "available": False,
+            "path": str(DUALBOOT_ASSISTANT_PATH),
+            "functions": [],
+            "error": "wmos_dualboot_assistant.py not found",
+        }
+    required = ("analyze_disk", "plan_dualboot_shrink", "apply_plan", "uninstall_and_restore")
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "wmos_dualboot_assistant_bridge",
+            str(DUALBOOT_ASSISTANT_PATH),
+        )
+        if spec is None or spec.loader is None:
+            raise ImportError("Failed to create module spec")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        present = [fn for fn in required if callable(getattr(mod, fn, None))]
+        return {
+            "available": len(present) == len(required),
+            "path": str(DUALBOOT_ASSISTANT_PATH),
+            "functions": present,
+            "schema": getattr(mod, "ROLLBACK_SCHEMA_VERSION", ""),
+            "error": None if len(present) == len(required) else "Missing expected functions",
+        }
+    except Exception as exc:
+        return {
+            "available": False,
+            "path": str(DUALBOOT_ASSISTANT_PATH),
+            "functions": [],
+            "error": str(exc),
+        }
+
+
+def build_dualboot_command(
+    action: str,
+    disk_path: str,
+    backup_dir: str = "",
+    wmos_mib: int = 2048,
+) -> str:
+    """Build exact CLI invocation for `wmos_dualboot_assistant.py` or rollback restore."""
+    py = "python3" if os.name != "nt" else "python"
+    script = str(DUALBOOT_ASSISTANT_PATH)
+    disk = disk_path.strip() or "<disk_or_img>"
+    bdir = backup_dir.strip() or "<backup_dir>"
+    size_mib = max(64, int(wmos_mib))
+
+    if action == "analyze":
+        return f'{py} "{script}" analyze "{disk}"'
+    if action == "plan":
+        return f'{py} "{script}" plan "{disk}" --wmos-mib {size_mib}'
+    if action == "apply":
+        return f'{py} "{script}" apply "{disk}" --backup-dir "{bdir}" --wmos-mib {size_mib}'
+    if action == "uninstall":
+        return f'{py} "{script}" uninstall "{disk}" --backup-dir "{bdir}"'
+    if action == "restore-gpt":
+        return f'{py} "{pathlib.Path(__file__).resolve()}" restore "{disk}" "{bdir}"'
+    raise ValueError(f"Unsupported dual-boot action: {action}")
+
+
+def build_linux_chrome_command(
+    mode: str = "alpine-chromium",
+    out_dir: str = "dist/wmos-linux-chrome",
+    width: int = 1024,
+    height: int = 768,
+    rootfs_mb: Optional[int] = None,
+    kernel_path: str = "",
+) -> Dict[str, Any]:
+    """Validate parameters and build a command invoking `tools/wmos_build_linux_chrome_disk.sh`."""
+    if mode not in ("dry-run", "alpine-chromium", "debian-chrome"):
+        raise ValueError(f"Unsupported mode: {mode}")
+    w = max(320, int(width))
+    h = max(240, int(height))
+    out = out_dir.strip() or "dist/wmos-linux-chrome"
+
+    argv = [
+        "bash",
+        str(LINUX_CHROME_SCRIPT_PATH),
+        "--mode",
+        mode,
+        "--out-dir",
+        out,
+        "--width",
+        str(w),
+        "--height",
+        str(h),
+    ]
+    if rootfs_mb is not None and int(rootfs_mb) > 0:
+        argv.extend(["--rootfs-mb", str(int(rootfs_mb))])
+    if kernel_path.strip():
+        argv.extend(["--kernel", kernel_path.strip()])
+
+    cmd = " ".join(f'"{a}"' if " " in a else a for a in argv)
+    return {
+        "script_exists": LINUX_CHROME_SCRIPT_PATH.is_file(),
+        "script_path": str(LINUX_CHROME_SCRIPT_PATH),
+        "mode": mode,
+        "argv": argv,
+        "command": cmd,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 3. Cross-Platform Apple-Inspired Dark-Mode 4-Tab Graphical Wizard (--gui)
 #    `tkinter` is imported LAZILY inside `launch_gui()` only!
 # ---------------------------------------------------------------------------
 
@@ -1344,7 +1762,7 @@ def launch_gui(
     initial_target: str = "",
     initial_backup_dir: str = "",
 ) -> int:
-    """Launch the Apple-inspired dark-mode 4-step tkinter USB Flasher & Dual-Boot Wizard."""
+    """Launch the dark macOS-inspired 4-tab tkinter WMOS v62.0.0 Installation Wizard."""
     try:
         import tkinter as tk
         from tkinter import filedialog, messagebox, ttk
@@ -1355,7 +1773,6 @@ def launch_gui(
         )
         return 1
 
-    # Apple macOS Dark Mode HIG-inspired design tokens
     PALETTE = {
         "bg": "#1C1C1E",
         "card": "#2C2C2E",
@@ -1386,16 +1803,14 @@ def launch_gui(
     class WMOSInstallerWizard:
         def __init__(self, root: Any) -> None:
             self.root = root
-            self.root.title(f"WMOS v{WMOS_INSTALLER_VERSION} USB Flasher & Safe Dual-Boot Assistant")
-            self.root.geometry("940x720")
-            self.root.minsize(840, 640)
+            self.root.title(f"WMOS v{WMOS_INSTALLER_VERSION} Installation Wizard & Dual-Boot Studio")
+            self.root.geometry("980x760")
+            self.root.minsize(860, 660)
             self.root.configure(bg=PALETTE["bg"])
 
-            self.current_step = 0
             self.busy = False
             self.verified_ok = False
             self.backup_done = False
-            self.last_backup_manifest: Optional[Dict[str, Any]] = None
             self.detected_disks: List[Dict[str, Any]] = []
 
             self.image_path_var = tk.StringVar(value=initial_image)
@@ -1403,6 +1818,7 @@ def launch_gui(
             self.expected_sha_var = tk.StringVar(value="")
             self.actual_sha_var = tk.StringVar(value="Not computed yet")
             self.verify_status_var = tk.StringVar(value="Pending verification")
+            self.image_meta_var = tk.StringVar(value="Select a WMOS wmos.img or wmos.iso artifact.")
 
             self.target_disk_var = tk.StringVar(value=initial_target)
             default_bdir = initial_backup_dir or os.path.join(
@@ -1410,14 +1826,27 @@ def launch_gui(
             )
             self.backup_dir_var = tk.StringVar(value=default_bdir)
             self.backup_status_var = tk.StringVar(value="No backup created in this session")
+            self.wmos_mib_var = tk.StringVar(value="2048")
             self.dry_run_var = tk.BooleanVar(value=True)
             self.progress_var = tk.DoubleVar(value=0.0)
-            self.progress_label_var = tk.StringVar(value="Idle — Ready to flash or restore")
-            self.image_meta_var = tk.StringVar(value="Select a WMOS wmos.img or wmos.iso artifact.")
+            self.progress_label_var = tk.StringVar(value="Idle — Ready")
+            self.usb_cmd_var = tk.StringVar(value="")
+            self.dualboot_cmd_var = tk.StringVar(value="")
+
+            self.chrome_mode_var = tk.StringVar(value="dry-run")
+            self.chrome_out_var = tk.StringVar(value=str(REPO_ROOT / "dist" / "wmos-linux-chrome"))
+            self.chrome_width_var = tk.StringVar(value="1024")
+            self.chrome_height_var = tk.StringVar(value="768")
+            self.chrome_rootfs_mb_var = tk.StringVar(value="")
+            self.chrome_kernel_var = tk.StringVar(value="")
+            self.chrome_cmd_var = tk.StringVar(value="")
 
             self._configure_styles()
             self._build_layout()
-            self._show_step(0)
+            self._update_usb_cmd_preview()
+            self._update_dualboot_cmd_preview("plan")
+            self._update_chrome_cmd_preview()
+            self._refresh_hw_probe_async()
             self._refresh_disks_async()
 
         def _configure_styles(self) -> None:
@@ -1426,7 +1855,19 @@ def launch_gui(
                 style.theme_use("clam")
             except tk.TclError:
                 pass
-
+            style.configure("Dark.TNotebook", background=PALETTE["bg"], borderwidth=0)
+            style.configure(
+                "Dark.TNotebook.Tab",
+                background=PALETTE["card"],
+                foreground=PALETTE["text_sec"],
+                padding=(14, 9),
+                font=(ui_font, 10, "bold"),
+            )
+            style.map(
+                "Dark.TNotebook.Tab",
+                background=[("selected", PALETTE["accent"])],
+                foreground=[("selected", PALETTE["text"])],
+            )
             style.configure(
                 "Dark.Horizontal.TProgressbar",
                 troughcolor=PALETTE["surface"],
@@ -1453,11 +1894,10 @@ def launch_gui(
             bg: str = PALETTE["surface"],
             fg: str = PALETTE["text"],
             active_bg: str = PALETTE["border"],
-            padx: int = 16,
-            pady: int = 8,
+            padx: int = 14,
+            pady: int = 7,
             bold: bool = False,
         ) -> Any:
-            weight = "bold" if bold else "normal"
             return tk.Button(
                 parent,
                 text=text,
@@ -1471,24 +1911,55 @@ def launch_gui(
                 cursor="hand2",
                 padx=padx,
                 pady=pady,
-                font=(ui_font, 10, weight),
+                font=(ui_font, 10, "bold" if bold else "normal"),
             )
 
-        def _build_layout(self) -> None:
-            # Header
-            header = tk.Frame(self.root, bg=PALETTE["bg"], padx=24, pady=18)
-            header.pack(fill="x")
+        def _make_card(self, parent: Any) -> Any:
+            return tk.Frame(
+                parent,
+                bg=PALETTE["card"],
+                padx=18,
+                pady=16,
+                highlightthickness=1,
+                highlightbackground=PALETTE["border"],
+            )
 
+        def _make_textbox(self, parent: Any, height: int = 8) -> Any:
+            return tk.Text(
+                parent,
+                height=height,
+                bg=PALETTE["surface"],
+                fg=PALETTE["text"],
+                insertbackground=PALETTE["text"],
+                relief="flat",
+                bd=0,
+                padx=12,
+                pady=9,
+                font=(mono_font, 9),
+                state="disabled",
+            )
+
+        def _set_textbox(self, widget: Any, text: str) -> None:
+            def _update() -> None:
+                widget.configure(state="normal")
+                widget.delete("1.0", "end")
+                widget.insert("1.0", text)
+                widget.configure(state="disabled")
+
+            self.root.after(0, _update)
+
+        def _build_layout(self) -> None:
+            header = tk.Frame(self.root, bg=PALETTE["bg"], padx=22, pady=14)
+            header.pack(fill="x")
             title_row = tk.Frame(header, bg=PALETTE["bg"])
             title_row.pack(fill="x")
             tk.Label(
                 title_row,
-                text="WMOS USB Flasher & Safe Dual-Boot Assistant",
+                text="WMOS 一键安装向导 & 双系统工具箱",
                 bg=PALETTE["bg"],
                 fg=PALETTE["text"],
                 font=(ui_font, 18, "bold"),
             ).pack(side="left")
-
             tk.Label(
                 title_row,
                 text=f"v{WMOS_INSTALLER_VERSION} • {platform.system()}",
@@ -1498,59 +1969,35 @@ def launch_gui(
                 pady=4,
                 font=(ui_font, 9, "bold"),
             ).pack(side="right")
-
             tk.Label(
                 header,
-                text="1-Click SHA-256 verification, pre-install GPT/MBR backup, aligned 1 MiB flashing & instant undo restore.",
+                text="硬件体检 • U 盘安全写入与 SHA-256 校验 • 无损双系统 GPT/ESP 备份回滚 • 离线 Linux Chrome MicroVM 构建",
                 bg=PALETTE["bg"],
                 fg=PALETTE["text_sec"],
                 font=(ui_font, 10),
             ).pack(anchor="w", pady=(4, 0))
 
-            # 4-Step Pill Stepper
-            stepper = tk.Frame(self.root, bg=PALETTE["bg"], padx=24, pady=6)
-            stepper.pack(fill="x")
+            notebook_wrap = tk.Frame(self.root, bg=PALETTE["bg"], padx=22, pady=4)
+            notebook_wrap.pack(fill="both", expand=True)
+            self.notebook = ttk.Notebook(notebook_wrap, style="Dark.TNotebook")
+            self.notebook.pack(fill="both", expand=True)
 
-            step_labels = [
-                "1. Select WMOS Image",
-                "2. Verify SHA-256",
-                "3. Backup GPT/MBR",
-                "4. Flash & Restore",
-            ]
-            self.step_buttons: List[Any] = []
-            for idx, label in enumerate(step_labels):
-                btn = tk.Button(
-                    stepper,
-                    text=label,
-                    command=lambda i=idx: self._show_step(i),
-                    bg=PALETTE["card"],
-                    fg=PALETTE["text_sec"],
-                    activebackground=PALETTE["surface"],
-                    activeforeground=PALETTE["text"],
-                    relief="flat",
-                    bd=0,
-                    cursor="hand2",
-                    padx=14,
-                    pady=9,
-                    font=(ui_font, 10, "bold"),
-                )
-                btn.pack(side="left", expand=True, fill="x", padx=(0 if idx == 0 else 8, 0))
-                self.step_buttons.append(btn)
+            tab1 = tk.Frame(self.notebook, bg=PALETTE["bg"], pady=10)
+            tab2 = tk.Frame(self.notebook, bg=PALETTE["bg"], pady=10)
+            tab3 = tk.Frame(self.notebook, bg=PALETTE["bg"], pady=10)
+            tab4 = tk.Frame(self.notebook, bg=PALETTE["bg"], pady=10)
+            self._build_tab1_hwprobe(tab1)
+            self._build_tab2_usb_flash(tab2)
+            self._build_tab3_dualboot(tab3)
+            self._build_tab4_linux_chrome(tab4)
 
-            # Main Card Container
-            self.card_container = tk.Frame(self.root, bg=PALETTE["bg"], padx=24, pady=10)
-            self.card_container.pack(fill="both", expand=True)
+            self.notebook.add(tab1, text="1. 本机硬件兼容性体检")
+            self.notebook.add(tab2, text="2. 一键制作启动 U 盘")
+            self.notebook.add(tab3, text="3. 无损双系统安装 & 一键回滚")
+            self.notebook.add(tab4, text="4. 离线 Linux Chrome MicroVM 镜像向导")
 
-            self.step_frames: List[Any] = [
-                self._build_step1_select_image(),
-                self._build_step2_verify_sha256(),
-                self._build_step3_backup_gpt(),
-                self._build_step4_flash_restore(),
-            ]
-
-            # Compact Activity Console
-            console_frame = tk.Frame(self.root, bg=PALETTE["bg"], padx=24, pady=(0, 8))
-            console_frame.pack(fill="x")
+            console_frame = tk.Frame(self.root, bg=PALETTE["bg"], padx=22, pady=(4, 14))
+            console_frame.pack(fill="x", side="bottom")
             tk.Label(
                 console_frame,
                 text="ACTIVITY LOG",
@@ -1558,7 +2005,6 @@ def launch_gui(
                 fg=PALETTE["text_muted"],
                 font=(ui_font, 8, "bold"),
             ).pack(anchor="w", pady=(0, 4))
-
             self.log_text = tk.Text(
                 console_frame,
                 height=5,
@@ -1574,383 +2020,279 @@ def launch_gui(
             )
             self.log_text.pack(fill="x")
 
-            # Bottom Navigation Bar
-            nav = tk.Frame(self.root, bg=PALETTE["card"], padx=24, pady=12)
-            nav.pack(fill="x", side="bottom")
-
-            self.btn_back = self._make_button(nav, "← Back", self._prev_step)
-            self.btn_back.pack(side="left")
-
-            self.step_hint_label = tk.Label(
-                nav,
-                text="Step 1 of 4",
+        def _build_tab1_hwprobe(self, parent: Any) -> None:
+            card = self._make_card(parent)
+            card.pack(fill="both", expand=True)
+            top = tk.Frame(card, bg=PALETTE["card"])
+            top.pack(fill="x", pady=(0, 10))
+            tk.Label(
+                top,
+                text="本机硬件兼容性体检 (CPU / VT-x / AMD-V / RAM / UEFI / Disks / GPU / NIC)",
                 bg=PALETTE["card"],
-                fg=PALETTE["text_muted"],
-                font=(ui_font, 9),
-            )
-            self.step_hint_label.pack(side="left", padx=16)
-
-            self.btn_next = self._make_button(
-                nav,
-                "Continue →",
-                self._next_step,
+                fg=PALETTE["text"],
+                font=(ui_font, 13, "bold"),
+            ).pack(side="left")
+            self._make_button(
+                top,
+                "重新体检",
+                self._refresh_hw_probe_async,
                 bg=PALETTE["accent"],
                 active_bg=PALETTE["accent_hover"],
                 bold=True,
-            )
-            self.btn_next.pack(side="right")
+            ).pack(side="right")
 
-        def _make_card(self) -> Any:
-            return tk.Frame(
-                self.card_container,
-                bg=PALETTE["card"],
-                padx=24,
-                pady=20,
-                highlightthickness=1,
-                highlightbackground=PALETTE["border"],
-            )
+            self.hw_report_text = self._make_textbox(card, height=18)
+            self.hw_report_text.pack(fill="both", expand=True)
 
-        def _build_step1_select_image(self) -> Any:
-            card = self._make_card()
+        def _build_tab2_usb_flash(self, parent: Any) -> None:
+            card = self._make_card(parent)
+            card.pack(fill="both", expand=True)
+
             tk.Label(
                 card,
-                text="Step 1 — Select WMOS Bootable Image",
+                text="镜像文件 (wmos.img / wmos.iso) 与 SHA256SUMS.txt 校验",
                 bg=PALETTE["card"],
                 fg=PALETTE["text"],
-                font=(ui_font, 14, "bold"),
+                font=(ui_font, 12, "bold"),
             ).pack(anchor="w")
-            tk.Label(
-                card,
-                text="Choose a WMOS raw GPT/UEFI disk image (wmos.img) or hybrid ISO (wmos.iso).",
-                bg=PALETTE["card"],
-                fg=PALETTE["text_sec"],
-                font=(ui_font, 10),
-            ).pack(anchor="w", pady=(4, 16))
-
-            row = tk.Frame(card, bg=PALETTE["card"])
-            row.pack(fill="x", pady=(0, 12))
-            entry = tk.Entry(
-                row,
+            row_img = tk.Frame(card, bg=PALETTE["card"])
+            row_img.pack(fill="x", pady=(6, 6))
+            tk.Entry(
+                row_img,
                 textvariable=self.image_path_var,
                 bg=PALETTE["surface"],
                 fg=PALETTE["text"],
                 insertbackground=PALETTE["text"],
                 relief="flat",
                 font=(mono_font, 10),
-            )
-            entry.pack(side="left", fill="x", expand=True, ipady=8, padx=(0, 10))
+            ).pack(side="left", fill="x", expand=True, ipady=6, padx=(0, 8))
             self._make_button(
-                row,
-                "Browse Image...",
+                row_img,
+                "选择镜像...",
                 self._browse_image,
                 bg=PALETTE["accent"],
                 active_bg=PALETTE["accent_hover"],
                 bold=True,
-            ).pack(side="right")
+            ).pack(side="left")
 
-            info_box = tk.Frame(card, bg=PALETTE["surface"], padx=16, pady=14)
-            info_box.pack(fill="x", pady=(8, 0))
-            tk.Label(
-                info_box,
-                text="IMAGE INSPECTION",
-                bg=PALETTE["surface"],
-                fg=PALETTE["text_muted"],
-                font=(ui_font, 8, "bold"),
-            ).pack(anchor="w")
-            tk.Label(
-                info_box,
-                textvariable=self.image_meta_var,
-                bg=PALETTE["surface"],
-                fg=PALETTE["text"],
-                justify="left",
-                font=(mono_font, 9),
-            ).pack(anchor="w", pady=(6, 0))
-
-            return card
-
-        def _build_step2_verify_sha256(self) -> Any:
-            card = self._make_card()
-            tk.Label(
-                card,
-                text="Step 2 — Verify Image SHA-256 Integrity",
-                bg=PALETTE["card"],
-                fg=PALETTE["text"],
-                font=(ui_font, 14, "bold"),
-            ).pack(anchor="w")
-            tk.Label(
-                card,
-                text="Load SHA256SUMS.txt or paste an expected 64-character SHA-256 digest before writing.",
-                bg=PALETTE["card"],
-                fg=PALETTE["text_sec"],
-                font=(ui_font, 10),
-            ).pack(anchor="w", pady=(4, 14))
-
-            tk.Label(
-                card,
-                text="SHA256SUMS.txt File (optional — auto-detected next to image):",
-                bg=PALETTE["card"],
-                fg=PALETTE["text_sec"],
-                font=(ui_font, 9),
-            ).pack(anchor="w")
-            row1 = tk.Frame(card, bg=PALETTE["card"])
-            row1.pack(fill="x", pady=(4, 12))
+            row_sha = tk.Frame(card, bg=PALETTE["card"])
+            row_sha.pack(fill="x", pady=(0, 6))
             tk.Entry(
-                row1,
+                row_sha,
                 textvariable=self.sums_path_var,
                 bg=PALETTE["surface"],
                 fg=PALETTE["text"],
                 insertbackground=PALETTE["text"],
                 relief="flat",
-                font=(mono_font, 10),
-            ).pack(side="left", fill="x", expand=True, ipady=7, padx=(0, 10))
-            self._make_button(row1, "Browse SHA256SUMS...", self._browse_sums).pack(side="right")
-
-            tk.Label(
-                card,
-                text="Expected SHA-256 Hex Digest:",
-                bg=PALETTE["card"],
-                fg=PALETTE["text_sec"],
-                font=(ui_font, 9),
-            ).pack(anchor="w")
-            tk.Entry(
-                card,
-                textvariable=self.expected_sha_var,
-                bg=PALETTE["surface"],
-                fg=PALETTE["text"],
-                insertbackground=PALETTE["text"],
-                relief="flat",
-                font=(mono_font, 10),
-            ).pack(fill="x", ipady=7, pady=(4, 12))
-
-            btn_row = tk.Frame(card, bg=PALETTE["card"])
-            btn_row.pack(fill="x", pady=(0, 12))
-            self._make_button(
-                btn_row,
-                "Verify SHA-256 Now",
-                self._run_verify_sha256,
-                bg=PALETTE["accent"],
-                active_bg=PALETTE["accent_hover"],
-                bold=True,
-            ).pack(side="left")
-
-            self.verify_badge = tk.Label(
-                btn_row,
-                textvariable=self.verify_status_var,
-                bg=PALETTE["card"],
-                fg=PALETTE["warning"],
-                font=(ui_font, 10, "bold"),
-            )
-            self.verify_badge.pack(side="left", padx=16)
-
-            res_box = tk.Frame(card, bg=PALETTE["surface"], padx=16, pady=12)
-            res_box.pack(fill="x")
-            tk.Label(
-                res_box,
-                text="COMPUTED SHA-256",
-                bg=PALETTE["surface"],
-                fg=PALETTE["text_muted"],
-                font=(ui_font, 8, "bold"),
-            ).pack(anchor="w")
-            tk.Label(
-                res_box,
-                textvariable=self.actual_sha_var,
-                bg=PALETTE["surface"],
-                fg=PALETTE["text"],
                 font=(mono_font, 9),
-            ).pack(anchor="w", pady=(4, 0))
+            ).pack(side="left", fill="x", expand=True, ipady=5, padx=(0, 8))
+            self._make_button(row_sha, "SHA256SUMS...", self._browse_sums, padx=10, pady=5).pack(side="left", padx=(0, 6))
+            self._make_button(row_sha, "校验 SHA-256", self._run_verify_sha256, padx=10, pady=5).pack(side="left")
 
-            return card
+            meta_row = tk.Frame(card, bg=PALETTE["card"])
+            meta_row.pack(fill="x", pady=(2, 10))
+            tk.Label(meta_row, textvariable=self.image_meta_var, bg=PALETTE["card"], fg=PALETTE["text_sec"], font=(mono_font, 9)).pack(side="left")
+            self.verify_badge = tk.Label(meta_row, textvariable=self.verify_status_var, bg=PALETTE["card"], fg=PALETTE["warning"], font=(ui_font, 9, "bold"))
+            self.verify_badge.pack(side="right")
 
-        def _build_step3_backup_gpt(self) -> Any:
-            card = self._make_card()
             tk.Label(
                 card,
-                text="Step 3 — Select Target Disk & Backup Existing GPT/MBR",
+                text="目标可移动 USB U 盘 (已标记 [SAFE USB]):",
                 bg=PALETTE["card"],
                 fg=PALETTE["text"],
-                font=(ui_font, 14, "bold"),
+                font=(ui_font, 11, "bold"),
             ).pack(anchor="w")
-            tk.Label(
-                card,
-                text="Captures first 1 MiB (MBR + primary GPT) & last 32 KiB (backup GPT) with SHA-256 digests for 1-click undo.",
-                bg=PALETTE["card"],
-                fg=PALETTE["text_sec"],
-                font=(ui_font, 10),
-            ).pack(anchor="w", pady=(4, 12))
-
-            tk.Label(
-                card,
-                text="Target Disk or Raw Image Path:",
-                bg=PALETTE["card"],
-                fg=PALETTE["text_sec"],
-                font=(ui_font, 9),
-            ).pack(anchor="w")
-            disk_row = tk.Frame(card, bg=PALETTE["card"])
-            disk_row.pack(fill="x", pady=(4, 10))
+            row_disk = tk.Frame(card, bg=PALETTE["card"])
+            row_disk.pack(fill="x", pady=(6, 8))
             self.disk_combo = ttk.Combobox(
-                disk_row,
+                row_disk,
                 textvariable=self.target_disk_var,
                 style="Dark.TCombobox",
-                font=(mono_font, 10),
+                font=(mono_font, 9),
             )
             self.disk_combo.pack(side="left", fill="x", expand=True, ipady=5, padx=(0, 8))
-            self._make_button(disk_row, "Refresh Disks", self._refresh_disks_async, padx=10, pady=6).pack(
-                side="left", padx=(0, 6)
-            )
-            self._make_button(disk_row, "Pick .img File", self._browse_target_file, padx=10, pady=6).pack(
-                side="left"
-            )
+            self._make_button(row_disk, "刷新磁盘", self._refresh_disks_async, padx=10, pady=5).pack(side="left", padx=(0, 6))
+            self._make_button(row_disk, "选择 .img", self._browse_target_file, padx=10, pady=5).pack(side="left")
 
-            tk.Label(
-                card,
-                text="Backup Bundle Directory (saves wmos_gpt_backup.json + .bin):",
-                bg=PALETTE["card"],
-                fg=PALETTE["text_sec"],
-                font=(ui_font, 9),
-            ).pack(anchor="w")
-            b_row = tk.Frame(card, bg=PALETTE["card"])
-            b_row.pack(fill="x", pady=(4, 12))
-            tk.Entry(
-                b_row,
-                textvariable=self.backup_dir_var,
-                bg=PALETTE["surface"],
-                fg=PALETTE["text"],
-                insertbackground=PALETTE["text"],
-                relief="flat",
-                font=(mono_font, 10),
-            ).pack(side="left", fill="x", expand=True, ipady=7, padx=(0, 10))
-            self._make_button(b_row, "Choose Folder...", self._browse_backup_dir).pack(side="right")
-
-            act_row = tk.Frame(card, bg=PALETTE["card"])
-            act_row.pack(fill="x", pady=(0, 10))
-            self._make_button(
-                act_row,
-                "Backup Existing GPT/MBR Now",
-                self._run_backup_gpt,
-                bg=PALETTE["success"],
-                fg="#0A0A0C",
-                active_bg="#5CE07D",
-                bold=True,
-            ).pack(side="left")
-            self._make_button(
-                act_row,
-                "Inspect Disk GPT/MBR",
-                self._run_inspect_target,
-            ).pack(side="left", padx=(10, 0))
-
-            self.backup_badge = tk.Label(
-                act_row,
-                textvariable=self.backup_status_var,
-                bg=PALETTE["card"],
-                fg=PALETTE["text_sec"],
-                font=(ui_font, 9, "bold"),
-            )
-            self.backup_badge.pack(side="left", padx=14)
-
-            self.disk_inspect_text = tk.Text(
-                card,
-                height=6,
-                bg=PALETTE["surface"],
-                fg=PALETTE["text"],
-                relief="flat",
-                bd=0,
-                padx=12,
-                pady=8,
-                font=(mono_font, 9),
-                state="disabled",
-            )
-            self.disk_inspect_text.pack(fill="both", expand=True)
-
-            return card
-
-        def _build_step4_flash_restore(self) -> Any:
-            card = self._make_card()
-            tk.Label(
-                card,
-                text="Step 4 — Flash WMOS / Dual-Boot Write & One-Click Restore",
-                bg=PALETTE["card"],
-                fg=PALETTE["text"],
-                font=(ui_font, 14, "bold"),
-            ).pack(anchor="w")
-            tk.Label(
-                card,
-                text="Streams 1 MiB chunks with post-write SHA-256 read-back verification. Undo anytime with 1-Click Restore.",
-                bg=PALETTE["card"],
-                fg=PALETTE["text_sec"],
-                font=(ui_font, 10),
-            ).pack(anchor="w", pady=(4, 14))
-
-            summary = tk.Frame(card, bg=PALETTE["surface"], padx=16, pady=12)
-            summary.pack(fill="x", pady=(0, 14))
-            self.summary_label = tk.Label(
-                summary,
-                text="",
-                bg=PALETTE["surface"],
-                fg=PALETTE["text"],
-                justify="left",
-                font=(mono_font, 9),
-            )
-            self.summary_label.pack(anchor="w")
-
-            opt_row = tk.Frame(card, bg=PALETTE["card"])
-            opt_row.pack(fill="x", pady=(0, 14))
             tk.Checkbutton(
-                opt_row,
-                text="Dry-Run Rehearsal Mode (validates & hashes without modifying target disk)",
+                card,
+                text="Dry-Run 演练模式（仅计算哈希并校验，不改动目标磁盘）",
                 variable=self.dry_run_var,
                 bg=PALETTE["card"],
                 fg=PALETTE["text"],
                 selectcolor=PALETTE["surface"],
                 activebackground=PALETTE["card"],
                 activeforeground=PALETTE["text"],
-                font=(ui_font, 10),
-            ).pack(side="left")
+                font=(ui_font, 9),
+            ).pack(anchor="w", pady=(0, 6))
 
-            btn_row = tk.Frame(card, bg=PALETTE["card"])
-            btn_row.pack(fill="x", pady=(0, 16))
-            self.btn_flash = self._make_button(
-                btn_row,
-                "Flash WMOS Image to Target",
+            tk.Label(card, text="系统原生写入命令预览 (wmos_flash_usb.ps1 / dd):", bg=PALETTE["card"], fg=PALETTE["text_muted"], font=(ui_font, 8, "bold")).pack(anchor="w")
+            tk.Entry(
+                card,
+                textvariable=self.usb_cmd_var,
+                bg=PALETTE["console_bg"],
+                fg="#7DD3FC",
+                relief="flat",
+                font=(mono_font, 9),
+            ).pack(fill="x", ipady=6, pady=(4, 10))
+
+            act_row = tk.Frame(card, bg=PALETTE["card"])
+            act_row.pack(fill="x", pady=(0, 10))
+            self._make_button(
+                act_row,
+                "内置 1 MiB 对齐校验写入",
                 self._run_flash,
                 bg=PALETTE["accent"],
                 active_bg=PALETTE["accent_hover"],
-                padx=20,
-                pady=11,
                 bold=True,
-            )
-            self.btn_flash.pack(side="left")
+            ).pack(side="left", padx=(0, 8))
+            self._make_button(
+                act_row,
+                "启动外部刷盘脚本 (wmos_flash_usb.ps1 / dd)",
+                self._launch_external_usb_flasher,
+            ).pack(side="left")
 
-            self.btn_restore = self._make_button(
-                btn_row,
-                "1-Click Restore GPT/MBR Backup",
-                self._run_restore_gpt,
-                bg=PALETTE["danger"],
-                active_bg="#FF6961",
-                padx=18,
-                pady=11,
-                bold=True,
-            )
-            self.btn_restore.pack(side="right")
-
-            self.progress_bar = ttk.Progressbar(
+            ttk.Progressbar(
                 card,
                 orient="horizontal",
                 mode="determinate",
                 maximum=100.0,
                 variable=self.progress_var,
                 style="Dark.Horizontal.TProgressbar",
-            )
-            self.progress_bar.pack(fill="x", pady=(0, 8))
+            ).pack(fill="x", pady=(0, 6))
+            tk.Label(card, textvariable=self.progress_label_var, bg=PALETTE["card"], fg=PALETTE["text_sec"], font=(mono_font, 9)).pack(anchor="w")
 
+        def _build_tab3_dualboot(self, parent: Any) -> None:
+            card = self._make_card(parent)
+            card.pack(fill="both", expand=True)
+            bridge = load_dualboot_assistant_status()
+            bridge_txt = f"已连接 ({bridge['path']})" if bridge["available"] else f"不可用 ({bridge.get('error')})"
             tk.Label(
                 card,
-                textvariable=self.progress_label_var,
+                text=f"无损双系统安装 & 一键回滚 — wmos_dualboot_assistant.py: {bridge_txt}",
                 bg=PALETTE["card"],
-                fg=PALETTE["text_sec"],
-                font=(mono_font, 9),
-            ).pack(anchor="w")
+                fg=PALETTE["success"] if bridge["available"] else PALETTE["warning"],
+                font=(ui_font, 10, "bold"),
+            ).pack(anchor="w", pady=(0, 10))
 
-            return card
+            row_b = tk.Frame(card, bg=PALETTE["card"])
+            row_b.pack(fill="x", pady=(0, 8))
+            tk.Label(row_b, text="备份目录:", bg=PALETTE["card"], fg=PALETTE["text_sec"], font=(ui_font, 9)).pack(side="left", padx=(0, 6))
+            tk.Entry(
+                row_b,
+                textvariable=self.backup_dir_var,
+                bg=PALETTE["surface"],
+                fg=PALETTE["text"],
+                insertbackground=PALETTE["text"],
+                relief="flat",
+                font=(mono_font, 9),
+            ).pack(side="left", fill="x", expand=True, ipady=5, padx=(0, 8))
+            self._make_button(row_b, "选择目录...", self._browse_backup_dir, padx=10, pady=5).pack(side="left", padx=(0, 10))
+            tk.Label(row_b, text="WMOS MiB:", bg=PALETTE["card"], fg=PALETTE["text_sec"], font=(ui_font, 9)).pack(side="left", padx=(0, 4))
+            tk.Entry(
+                row_b,
+                textvariable=self.wmos_mib_var,
+                width=7,
+                bg=PALETTE["surface"],
+                fg=PALETTE["text"],
+                insertbackground=PALETTE["text"],
+                relief="flat",
+                font=(mono_font, 9),
+            ).pack(side="left", ipady=5)
+
+            btn_row = tk.Frame(card, bg=PALETTE["card"])
+            btn_row.pack(fill="x", pady=(0, 8))
+            self._make_button(btn_row, "预览 GPT/ESP 布局", self._run_inspect_target).pack(side="left", padx=(0, 6))
+            self._make_button(
+                btn_row,
+                "备份 GPT/ESP/BCD",
+                self._run_backup_gpt,
+                bg=PALETTE["success"],
+                fg="#0A0A0C",
+                active_bg="#5CE07D",
+                bold=True,
+            ).pack(side="left", padx=(0, 6))
+            self._make_button(btn_row, "生成安装命令", lambda: self._update_dualboot_cmd_preview("apply")).pack(side="left", padx=(0, 6))
+            self._make_button(btn_row, "生成回滚命令", lambda: self._update_dualboot_cmd_preview("uninstall")).pack(side="left", padx=(0, 6))
+            self._make_button(
+                btn_row,
+                "一键恢复 GPT/MBR",
+                self._run_restore_gpt,
+                bg=PALETTE["danger"],
+                active_bg="#FF6961",
+                bold=True,
+            ).pack(side="right")
+
+            self.backup_badge = tk.Label(card, textvariable=self.backup_status_var, bg=PALETTE["card"], fg=PALETTE["text_sec"], font=(ui_font, 9, "bold"))
+            self.backup_badge.pack(anchor="w", pady=(0, 4))
+
+            tk.Entry(
+                card,
+                textvariable=self.dualboot_cmd_var,
+                bg=PALETTE["console_bg"],
+                fg="#7DD3FC",
+                relief="flat",
+                font=(mono_font, 9),
+            ).pack(fill="x", ipady=6, pady=(0, 8))
+
+            self.disk_inspect_text = self._make_textbox(card, height=11)
+            self.disk_inspect_text.pack(fill="both", expand=True)
+
+        def _build_tab4_linux_chrome(self, parent: Any) -> None:
+            card = self._make_card(parent)
+            card.pack(fill="both", expand=True)
+            tk.Label(
+                card,
+                text="离线 Linux Chrome MicroVM 镜像构建向导 (wmos_build_linux_chrome_disk.sh)",
+                bg=PALETTE["card"],
+                fg=PALETTE["text"],
+                font=(ui_font, 13, "bold"),
+            ).pack(anchor="w", pady=(0, 10))
+
+            form = tk.Frame(card, bg=PALETTE["card"])
+            form.pack(fill="x", pady=(0, 8))
+            tk.Label(form, text="构建模式:", bg=PALETTE["card"], fg=PALETTE["text_sec"], font=(ui_font, 9)).grid(row=0, column=0, sticky="w", pady=4)
+            mode_combo = ttk.Combobox(
+                form,
+                textvariable=self.chrome_mode_var,
+                values=("dry-run", "alpine-chromium", "debian-chrome"),
+                state="readonly",
+                style="Dark.TCombobox",
+                width=20,
+            )
+            mode_combo.grid(row=0, column=1, sticky="w", padx=8, pady=4)
+            mode_combo.bind("<<ComboboxSelected>>", lambda _e: self._update_chrome_cmd_preview())
+
+            tk.Label(form, text="输出目录:", bg=PALETTE["card"], fg=PALETTE["text_sec"], font=(ui_font, 9)).grid(row=1, column=0, sticky="w", pady=4)
+            tk.Entry(form, textvariable=self.chrome_out_var, bg=PALETTE["surface"], fg=PALETTE["text"], relief="flat", font=(mono_font, 9), width=54).grid(row=1, column=1, columnspan=3, sticky="we", padx=8, pady=4, ipady=4)
+
+            tk.Label(form, text="分辨率 (W×H):", bg=PALETTE["card"], fg=PALETTE["text_sec"], font=(ui_font, 9)).grid(row=2, column=0, sticky="w", pady=4)
+            tk.Entry(form, textvariable=self.chrome_width_var, bg=PALETTE["surface"], fg=PALETTE["text"], relief="flat", font=(mono_font, 9), width=8).grid(row=2, column=1, sticky="w", padx=(8, 4), pady=4, ipady=4)
+            tk.Entry(form, textvariable=self.chrome_height_var, bg=PALETTE["surface"], fg=PALETTE["text"], relief="flat", font=(mono_font, 9), width=8).grid(row=2, column=2, sticky="w", padx=4, pady=4, ipady=4)
+            tk.Label(form, text="Rootfs MB (可选):", bg=PALETTE["card"], fg=PALETTE["text_sec"], font=(ui_font, 9)).grid(row=2, column=3, sticky="e", padx=4)
+            tk.Entry(form, textvariable=self.chrome_rootfs_mb_var, bg=PALETTE["surface"], fg=PALETTE["text"], relief="flat", font=(mono_font, 9), width=8).grid(row=2, column=4, sticky="w", padx=4, pady=4, ipady=4)
+
+            tk.Label(form, text="本地 bzImage (可选):", bg=PALETTE["card"], fg=PALETTE["text_sec"], font=(ui_font, 9)).grid(row=3, column=0, sticky="w", pady=4)
+            tk.Entry(form, textvariable=self.chrome_kernel_var, bg=PALETTE["surface"], fg=PALETTE["text"], relief="flat", font=(mono_font, 9), width=54).grid(row=3, column=1, columnspan=3, sticky="we", padx=8, pady=4, ipady=4)
+            form.columnconfigure(1, weight=1)
+
+            tk.Label(card, text="预览命令:", bg=PALETTE["card"], fg=PALETTE["text_muted"], font=(ui_font, 8, "bold")).pack(anchor="w", pady=(8, 2))
+            tk.Entry(card, textvariable=self.chrome_cmd_var, bg=PALETTE["console_bg"], fg="#7DD3FC", relief="flat", font=(mono_font, 9)).pack(fill="x", ipady=6, pady=(0, 10))
+
+            row_act = tk.Frame(card, bg=PALETTE["card"])
+            row_act.pack(fill="x", pady=(0, 10))
+            self._make_button(row_act, "刷新命令预览", self._update_chrome_cmd_preview).pack(side="left", padx=(0, 8))
+            self._make_button(
+                row_act,
+                "执行构建 / Dry-Run",
+                self._run_linux_chrome_build,
+                bg=PALETTE["accent"],
+                active_bg=PALETTE["accent_hover"],
+                bold=True,
+            ).pack(side="left")
+
+            self.chrome_output_text = self._make_textbox(card, height=9)
+            self.chrome_output_text.pack(fill="both", expand=True)
 
         def _log(self, message: str) -> None:
             ts = datetime.datetime.now().strftime("%H:%M:%S")
@@ -1964,111 +2306,109 @@ def launch_gui(
 
             self.root.after(0, _append)
 
-        def _set_inspect_box(self, text: str) -> None:
-            def _update() -> None:
-                self.disk_inspect_text.configure(state="normal")
-                self.disk_inspect_text.delete("1.0", "end")
-                self.disk_inspect_text.insert("1.0", text)
-                self.disk_inspect_text.configure(state="disabled")
-
-            self.root.after(0, _update)
-
-        def _show_step(self, step_idx: int) -> None:
-            self.current_step = max(0, min(3, step_idx))
-            for idx, frame in enumerate(self.step_frames):
-                if idx == self.current_step:
-                    frame.pack(fill="both", expand=True)
-                else:
-                    frame.pack_forget()
-
-            for idx, btn in enumerate(self.step_buttons):
-                if idx == self.current_step:
-                    btn.configure(bg=PALETTE["accent"], fg=PALETTE["text"])
-                elif idx < self.current_step:
-                    btn.configure(bg=PALETTE["surface"], fg=PALETTE["success"])
-                else:
-                    btn.configure(bg=PALETTE["card"], fg=PALETTE["text_sec"])
-
-            self.step_hint_label.configure(text=f"Step {self.current_step + 1} of 4")
-            self.btn_back.configure(state="normal" if self.current_step > 0 else "disabled")
-            self.btn_next.configure(state="normal" if self.current_step < 3 else "disabled")
-            if self.current_step == 3:
-                self._refresh_summary()
-
-        def _prev_step(self) -> None:
-            if self.current_step > 0:
-                self._show_step(self.current_step - 1)
-
-        def _next_step(self) -> None:
-            if self.current_step < 3:
-                self._show_step(self.current_step + 1)
-
-        def _refresh_summary(self) -> None:
-            img = self.image_path_var.get().strip() or "(not selected)"
-            tgt = self._selected_target_path() or "(not selected)"
-            bdir = self.backup_dir_var.get().strip() or "(not set)"
-            v_str = "PASS" if self.verified_ok else "NOT VERIFIED"
-            b_str = "READY" if self.backup_done else "NOT YET BACKED UP"
-            self.summary_label.configure(
-                text=(
-                    f"Source Image : {img}\n"
-                    f"SHA-256 Check: {v_str}\n"
-                    f"Target Disk  : {tgt}\n"
-                    f"Backup Folder: {bdir} ({b_str})"
-                )
-            )
-
         def _selected_target_path(self) -> str:
             raw = self.target_disk_var.get().strip()
-            if " | " in raw:
-                return raw.split(" | ", 1)[0].strip()
-            return raw
+            return raw.split(" | ", 1)[0].strip() if " | " in raw else raw
+
+        def _update_usb_cmd_preview(self) -> None:
+            info = build_usb_flash_command(
+                self.image_path_var.get(),
+                self._selected_target_path(),
+                self.sums_path_var.get(),
+            )
+            self.usb_cmd_var.set(info["command"])
+
+        def _update_dualboot_cmd_preview(self, action: str) -> None:
+            try:
+                mib = int(self.wmos_mib_var.get().strip() or "2048")
+            except ValueError:
+                mib = 2048
+            cmd = build_dualboot_command(
+                action,
+                self._selected_target_path(),
+                self.backup_dir_var.get(),
+                wmos_mib=mib,
+            )
+            self.dualboot_cmd_var.set(cmd)
+            self._log(f"Dual-boot command ({action}): {cmd}")
+
+        def _update_chrome_cmd_preview(self) -> None:
+            try:
+                w = int(self.chrome_width_var.get().strip() or "1024")
+                h = int(self.chrome_height_var.get().strip() or "768")
+                rmb_raw = self.chrome_rootfs_mb_var.get().strip()
+                rmb = int(rmb_raw) if rmb_raw else None
+                info = build_linux_chrome_command(
+                    mode=self.chrome_mode_var.get().strip() or "dry-run",
+                    out_dir=self.chrome_out_var.get(),
+                    width=w,
+                    height=h,
+                    rootfs_mb=rmb,
+                    kernel_path=self.chrome_kernel_var.get(),
+                )
+                self.chrome_cmd_var.set(info["command"])
+            except ValueError as exc:
+                self.chrome_cmd_var.set(f"Invalid option: {exc}")
+
+        def _refresh_hw_probe_async(self) -> None:
+            self._set_textbox(self.hw_report_text, "正在扫描本机硬件配置...")
+
+            def _worker() -> None:
+                rep = probe_host_hardware(include_disks=True)
+                lines = [
+                    f"Compatibility Score : {rep['compatibility_score']}",
+                    f"OS / Architecture   : {rep['platform']} ({rep['arch']})",
+                    f"CPU                 : {rep['cpu_model']} ({rep['cpu_cores']} logical cores)",
+                    f"Hardware Virt       : {rep['hw_virt']}",
+                    f"Memory (RAM)        : {rep['ram_total_human']}",
+                    f"UEFI Boot           : {rep['uefi_boot']}",
+                    f"Secure Boot         : {rep['secure_boot']}",
+                    "",
+                    f"GPUs ({len(rep['gpus'])}):",
+                ]
+                lines.extend([f"  - {g}" for g in rep["gpus"]] or ["  - (none detected)"])
+                lines.append(f"\nWired NICs ({len(rep['nics'])}):")
+                lines.extend([f"  - {n}" for n in rep["nics"]] or ["  - (none detected)"])
+                lines.append(f"\nWi-Fi Adapters ({len(rep['wifi'])}):")
+                lines.extend([f"  - {w}" for w in rep["wifi"]] or ["  - (none detected)"])
+                lines.append(f"\nDisks ({len(rep['disks'])}):")
+                for d in rep["disks"]:
+                    tag = "SAFE USB" if d["safe_usb"] else ("SYS/BOOT" if d["is_system_or_boot"] else "INTERNAL")
+                    lines.append(f"  - [{tag}] {d['device']}  {d['model']} ({d['size_human']}, {d['bus_type']})")
+                if rep["notes"]:
+                    lines.append("\nRecommendations:")
+                    lines.extend([f"  * {n}" for n in rep["notes"]])
+                self._set_textbox(self.hw_report_text, "\n".join(lines))
+                self._log(f"Hardware probe complete: score={rep['compatibility_score']} ({rep['hw_virt']})")
+
+            threading.Thread(target=_worker, daemon=True).start()
 
         def _browse_image(self) -> None:
             path = filedialog.askopenfilename(
                 title="Select WMOS Image",
-                filetypes=[
-                    ("WMOS Disk Images", "*.img *.iso *.raw"),
-                    ("All Files", "*.*"),
-                ],
+                filetypes=[("WMOS Disk Images", "*.img *.iso *.raw"), ("All Files", "*.*")],
             )
             if not path:
                 return
             self.image_path_var.set(path)
             self.verified_ok = False
             self.verify_status_var.set("Pending verification")
-            self._log(f"Selected image: {path}")
-
             sibling_sums = os.path.join(os.path.dirname(path), "SHA256SUMS.txt")
             if os.path.isfile(sibling_sums):
                 self.sums_path_var.set(sibling_sums)
                 try:
-                    sums_map = parse_sha256sums(sibling_sums)
-                    exp = find_expected_sha256(sums_map, path)
+                    exp = find_expected_sha256(parse_sha256sums(sibling_sums), path)
                     if exp:
                         self.expected_sha_var.set(exp)
-                        self._log(f"Auto-loaded expected SHA-256 from {sibling_sums}")
                 except OSError:
                     pass
-
             try:
                 sz = os.path.getsize(path)
-                meta_lines = [f"File: {os.path.basename(path)}", f"Size: {format_bytes(sz)} ({sz:,} bytes)"]
-                try:
-                    insp = inspect_disk_gpt_mbr(path)
-                    mbr_ok = insp["mbr"]["valid"]
-                    gpt_ok = insp["primary_gpt"]["valid"]
-                    crc_ok = insp["primary_gpt"]["header_crc_valid"]
-                    meta_lines.append(
-                        f"MBR Signature (0x55AA): {'VALID' if mbr_ok else 'ABSENT'} | "
-                        f"Primary GPT ('EFI PART'): {'VALID' if gpt_ok else 'ABSENT'} "
-                        f"(CRC32={'OK' if crc_ok else 'N/A'})"
-                    )
-                except (OSError, ValueError):
-                    meta_lines.append("Note: Hybrid ISO / non-GPT container or small image.")
-                self.image_meta_var.set("\n".join(meta_lines))
+                self.image_meta_var.set(f"{os.path.basename(path)} ({format_bytes(sz)})")
             except OSError as exc:
-                self.image_meta_var.set(f"Error reading image: {exc}")
+                self.image_meta_var.set(f"Error: {exc}")
+            self._update_usb_cmd_preview()
+            self._log(f"Selected image: {path}")
 
         def _browse_sums(self) -> None:
             path = filedialog.askopenfilename(
@@ -2078,19 +2418,14 @@ def launch_gui(
             if not path:
                 return
             self.sums_path_var.set(path)
+            self._update_usb_cmd_preview()
             try:
                 sums_map = parse_sha256sums(path)
                 img = self.image_path_var.get().strip()
                 exp = find_expected_sha256(sums_map, img) if img else None
                 if exp:
                     self.expected_sha_var.set(exp)
-                    self._log(f"Loaded expected digest for {os.path.basename(img)} from {path}")
-                elif len(sums_map) == 1:
-                    only_val = next(iter(sums_map.values()))
-                    self.expected_sha_var.set(only_val)
-                    self._log(f"Loaded single digest entry from {path}")
-                else:
-                    self._log(f"Parsed {len(sums_map)} entries from {path}; select image to match.")
+                    self._log(f"Loaded expected SHA-256 from {path}")
             except OSError as exc:
                 messagebox.showerror("Checksum Load Error", str(exc))
 
@@ -2101,28 +2436,31 @@ def launch_gui(
             )
             if path:
                 self.target_disk_var.set(path)
-                self._log(f"Selected target raw image: {path}")
+                self._update_usb_cmd_preview()
+                self._update_dualboot_cmd_preview("plan")
+                self._log(f"Selected target: {path}")
 
         def _browse_backup_dir(self) -> None:
             d = filedialog.askdirectory(title="Select GPT/MBR Backup Directory")
             if d:
                 self.backup_dir_var.set(d)
+                self._update_dualboot_cmd_preview("uninstall")
 
         def _refresh_disks_async(self) -> None:
             def _worker() -> None:
                 found = list_target_disks()
                 self.detected_disks = found
-                options: List[str] = []
-                for d in found:
-                    tag = "[SAFE USB]" if d["safe_usb"] else ("[SYSTEM/BOOT]" if d["is_system_or_boot"] else "[INTERNAL]")
-                    options.append(f"{d['device']} | {tag} {d['model']} ({d['size_human']})")
+                options = [
+                    f"{d['device']} | {'[SAFE USB]' if d['safe_usb'] else ('[SYSTEM/BOOT]' if d['is_system_or_boot'] else '[INTERNAL]')} {d['model']} ({d['size_human']})"
+                    for d in found
+                ]
 
                 def _apply() -> None:
                     self.disk_combo["values"] = options
                     if not self.target_disk_var.get().strip() and options:
                         usb_first = [o for o in options if "[SAFE USB]" in o]
                         self.target_disk_var.set(usb_first[0] if usb_first else options[0])
-                    self._log(f"Detected {len(found)} physical disk(s).")
+                    self._update_usb_cmd_preview()
 
                 self.root.after(0, _apply)
 
@@ -2134,84 +2472,76 @@ def launch_gui(
             img = self.image_path_var.get().strip()
             expected = self.expected_sha_var.get().strip()
             if not img or not os.path.isfile(img):
-                messagebox.showwarning("Missing Image", "Select a valid WMOS image in Step 1 first.")
+                messagebox.showwarning("Missing Image", "Select a valid WMOS image first.")
                 return
             if not expected and os.path.isfile(self.sums_path_var.get().strip()):
-                sums_map = parse_sha256sums(self.sums_path_var.get().strip())
-                expected = find_expected_sha256(sums_map, img) or ""
+                expected = find_expected_sha256(parse_sha256sums(self.sums_path_var.get().strip()), img) or ""
                 self.expected_sha_var.set(expected)
-
             self.busy = True
             self.verify_status_var.set("Computing SHA-256...")
-            self.verify_badge.configure(fg=PALETTE["accent"])
-            self._log(f"Hashing {img} ...")
 
             def _worker() -> None:
                 try:
                     actual, _ = compute_file_sha256(img)
-                    if expected:
-                        ok = verify_image_sha256(img, expected)
-                    else:
-                        ok = False
+                    ok = verify_image_sha256(img, expected) if expected else False
 
                     def _done() -> None:
                         self.busy = False
                         self.actual_sha_var.set(actual)
                         if not expected:
-                            self.verified_ok = False
-                            self.verify_status_var.set("Computed (provide expected digest to verify)")
+                            self.verify_status_var.set("Computed (no expected hash)")
                             self.verify_badge.configure(fg=PALETTE["warning"])
-                            self._log(f"SHA-256 computed: {actual}")
                         elif ok:
                             self.verified_ok = True
                             self.verify_status_var.set("SHA-256 VERIFIED ✓")
                             self.verify_badge.configure(fg=PALETTE["success"])
-                            self._log(f"SHA-256 VERIFIED MATCH: {actual}")
                         else:
                             self.verified_ok = False
                             self.verify_status_var.set("SHA-256 MISMATCH ✗")
                             self.verify_badge.configure(fg=PALETTE["danger"])
-                            self._log(f"SHA-256 MISMATCH! expected={expected} actual={actual}")
+                        self._log(f"SHA-256: {actual} (match={ok})")
 
                     self.root.after(0, _done)
                 except OSError as exc:
-                    def _err() -> None:
-                        self.busy = False
-                        self.verify_status_var.set("Error")
-                        self.verify_badge.configure(fg=PALETTE["danger"])
-                        self._log(f"SHA-256 error: {exc}")
-                        messagebox.showerror("Verification Error", str(exc))
-
-                    self.root.after(0, _err)
+                    self.root.after(0, lambda: (setattr(self, "busy", False), messagebox.showerror("Error", str(exc))))
 
             threading.Thread(target=_worker, daemon=True).start()
+
+        def _launch_external_usb_flasher(self) -> None:
+            info = build_usb_flash_command(
+                self.image_path_var.get(),
+                self._selected_target_path(),
+                self.sums_path_var.get(),
+            )
+            self.usb_cmd_var.set(info["command"])
+            self._log(f"External flasher command ready: {info['command']}")
+            if platform.system().lower() == "windows" and USB_FLASH_PS1_PATH.is_file():
+                if messagebox.askyesno("Launch PowerShell USB Flasher", f"Launch external script?\n\n{info['command']}"):
+                    subprocess.Popen(info["argv"])
+            else:
+                messagebox.showinfo("USB Flash Command", f"{info['command']}\n\n{info['note']}")
 
         def _run_inspect_target(self) -> None:
             target = self._selected_target_path()
             if not target:
-                messagebox.showwarning("No Target", "Select a target disk or raw image first.")
+                messagebox.showwarning("No Target", "Select a target disk or raw image in Tab 2 first.")
                 return
 
             def _worker() -> None:
                 try:
                     info = inspect_disk_gpt_mbr(target)
                     lines = [
-                        f"Target: {target} ({format_bytes(info['disk_size_bytes'])}, {info['total_lbas']} LBAs)",
-                        f"MBR: valid={info['mbr']['valid']} protective={info['mbr']['is_protective_mbr']} sig=0x{info['mbr']['boot_signature']}",
+                        f"Target     : {target} ({format_bytes(info['disk_size_bytes'])}, {info['total_lbas']} LBAs)",
+                        f"MBR        : valid={info['mbr']['valid']} protective={info['mbr']['is_protective_mbr']}",
                         f"Primary GPT: valid={info['primary_gpt']['valid']} crc_ok={info['primary_gpt']['header_crc_valid']} guid={info['primary_gpt'].get('disk_guid')}",
                         f"Backup  GPT: valid={info['backup_gpt']['valid']} crc_ok={info['backup_gpt']['header_crc_valid']}",
                     ]
-                    parts = info["primary_gpt"].get("partitions", [])
-                    if parts:
-                        lines.append(f"Partitions ({len(parts)}):")
-                        for p in parts[:6]:
-                            lines.append(
-                                f"  #{p['index']} {p['name'] or '(unnamed)'} — {p['type_label']} ({format_bytes(p['size_bytes'])})"
-                            )
-                    self._set_inspect_box("\n".join(lines))
+                    for p in info["primary_gpt"].get("partitions", []):
+                        lines.append(f"  #{p['index']} {p['name'] or '(unnamed)'} — {p['type_label']} ({format_bytes(p['size_bytes'])})")
+                    self._set_textbox(self.disk_inspect_text, "\n".join(lines))
                     self._log(f"Inspected GPT/MBR on {target}")
                 except Exception as exc:
-                    self._set_inspect_box(f"Inspection error: {exc}")
+                    self._set_textbox(self.disk_inspect_text, f"Inspection error: {exc}")
                     self._log(f"Inspection failed on {target}: {exc}")
 
             threading.Thread(target=_worker, daemon=True).start()
@@ -2222,12 +2552,10 @@ def launch_gui(
             target = self._selected_target_path()
             bdir = self.backup_dir_var.get().strip()
             if not target or not bdir:
-                messagebox.showwarning("Missing Fields", "Specify both a target disk/image and backup folder.")
+                messagebox.showwarning("Missing Fields", "Specify target disk/image and backup folder.")
                 return
-
             self.busy = True
             self.backup_status_var.set("Backing up GPT/MBR...")
-            self._log(f"Backing up 1 MiB primary + 32 KiB backup GPT/MBR from {target} -> {bdir}")
 
             def _worker() -> None:
                 try:
@@ -2236,18 +2564,16 @@ def launch_gui(
                     def _done() -> None:
                         self.busy = False
                         self.backup_done = True
-                        self.last_backup_manifest = manifest
                         self.backup_status_var.set(f"Backup Saved ✓ ({manifest['bundle_id']})")
                         self.backup_badge.configure(fg=PALETTE["success"])
-                        self._set_inspect_box(
-                            f"Bundle ID : {manifest['bundle_id']}\n"
-                            f"Manifest  : {manifest['manifest_path']}\n"
-                            f"Primary   : {manifest['primary']['file']} (sha256={manifest['primary']['sha256'][:24]}...)\n"
-                            f"Backup    : {manifest['backup']['file']} (sha256={manifest['backup']['sha256'][:24]}...)\n"
-                            f"Partitions: {manifest['inspection']['partition_count']} | "
-                            f"Primary GPT OK={manifest['inspection']['primary_gpt_valid']}"
+                        self._set_textbox(
+                            self.disk_inspect_text,
+                            f"Bundle  : {manifest['bundle_id']}\n"
+                            f"Manifest: {manifest['manifest_path']}\n"
+                            f"Primary : {manifest['primary']['file']} ({manifest['primary']['sha256'][:20]}...)\n"
+                            f"Backup  : {manifest['backup']['file']} ({manifest['backup']['sha256'][:20]}...)",
                         )
-                        self._log(f"GPT/MBR backup saved successfully: {manifest['manifest_path']}")
+                        self._log(f"Backup saved: {manifest['manifest_path']}")
 
                     self.root.after(0, _done)
                 except Exception as exc:
@@ -2255,7 +2581,6 @@ def launch_gui(
                         self.busy = False
                         self.backup_status_var.set("Backup Failed ✗")
                         self.backup_badge.configure(fg=PALETTE["danger"])
-                        self._log(f"Backup failed: {exc}")
                         messagebox.showerror("Backup Error", str(exc))
 
                     self.root.after(0, _err)
@@ -2268,82 +2593,28 @@ def launch_gui(
             src = self.image_path_var.get().strip()
             dst = self._selected_target_path()
             dry = bool(self.dry_run_var.get())
-            if not src or not os.path.isfile(src):
-                messagebox.showwarning("Missing Source", "Select a WMOS image in Step 1 first.")
+            if not src or not os.path.isfile(src) or not dst:
+                messagebox.showwarning("Missing Fields", "Select a valid image and target disk/file.")
                 return
-            if not dst:
-                messagebox.showwarning("Missing Target", "Select a target disk or raw image in Step 3 first.")
+            if not dry and not messagebox.askyesno("Confirm Flash", f"Write {src} -> {dst}?\nExisting data will be overwritten.", icon="warning"):
                 return
-
-            if not dry:
-                confirmed = messagebox.askyesno(
-                    "Confirm Destructive Disk Flash",
-                    f"About to write:\n  {src}\n\nOnto target:\n  {dst}\n\n"
-                    "All existing data on the target will be overwritten. Continue?",
-                    icon="warning",
-                )
-                if not confirmed:
-                    return
-
             self.busy = True
             self.progress_var.set(0.0)
-            mode_tag = "DRY-RUN" if dry else "FLASH"
-            self.progress_label_var.set(f"[{mode_tag}] Starting...")
-            self._log(f"Starting {mode_tag}: {src} -> {dst}")
+            self._log(f"Starting {'DRY-RUN' if dry else 'FLASH'}: {src} -> {dst}")
 
             def _progress(phase: str, done: int, total: int) -> None:
                 pct = (done / total) * 100.0 if total > 0 else 0.0
-                if phase == "write":
-                    ui_pct = pct * 0.5
-                    label = f"Writing 1 MiB chunks: {format_bytes(done)} / {format_bytes(total)} ({pct:.1f}%)"
-                elif phase == "verify":
-                    ui_pct = 50.0 + pct * 0.5
-                    label = f"Verifying read-back SHA-256: {format_bytes(done)} / {format_bytes(total)} ({pct:.1f}%)"
-                else:
-                    ui_pct = pct
-                    label = f"Dry-Run hashing source image: {format_bytes(done)} / {format_bytes(total)} ({pct:.1f}%)"
-
-                def _upd() -> None:
-                    self.progress_var.set(ui_pct)
-                    self.progress_label_var.set(label)
-
-                self.root.after(0, _upd)
+                ui_pct = pct * 0.5 if phase == "write" else (50.0 + pct * 0.5 if phase == "verify" else pct)
+                lbl = f"[{phase}] {format_bytes(done)} / {format_bytes(total)} ({pct:.1f}%)"
+                self.root.after(0, lambda: (self.progress_var.set(ui_pct), self.progress_label_var.set(lbl)))
 
             def _worker() -> None:
                 try:
                     res = flash_image_to_target(src, dst, dry_run=dry, progress_cb=_progress)
-
-                    def _done() -> None:
-                        self.busy = False
-                        self.progress_var.set(100.0)
-                        if dry:
-                            msg = (
-                                f"Dry-Run complete ({res['throughput_mib_s']} MiB/s) — "
-                                f"src_sha256={res['src_sha256'][:20]}..."
-                            )
-                        elif res["verified"]:
-                            msg = (
-                                f"Flash & Read-Back SHA-256 VERIFIED ✓ ({res['throughput_mib_s']} MiB/s) — "
-                                f"{res['readback_sha256'][:20]}..."
-                            )
-                        else:
-                            msg = "Flash read-back SHA-256 MISMATCH ✗ — Use 1-Click Restore!"
-                        self.progress_label_var.set(msg)
-                        self._log(msg)
-                        if res["ok"]:
-                            messagebox.showinfo("WMOS Flasher", msg)
-                        else:
-                            messagebox.showerror("Verification Failed", msg)
-
-                    self.root.after(0, _done)
+                    msg = f"{'Dry-Run' if dry else 'Flash'} OK={res['ok']} ({res['throughput_mib_s']} MiB/s)"
+                    self.root.after(0, lambda: (setattr(self, "busy", False), self.progress_var.set(100.0), self.progress_label_var.set(msg), self._log(msg)))
                 except Exception as exc:
-                    def _err() -> None:
-                        self.busy = False
-                        self.progress_label_var.set(f"Flash failed: {exc}")
-                        self._log(f"Flash error: {exc}")
-                        messagebox.showerror("Flash Error", str(exc))
-
-                    self.root.after(0, _err)
+                    self.root.after(0, lambda: (setattr(self, "busy", False), messagebox.showerror("Flash Error", str(exc))))
 
             threading.Thread(target=_worker, daemon=True).start()
 
@@ -2353,40 +2624,50 @@ def launch_gui(
             dst = self._selected_target_path()
             bdir = self.backup_dir_var.get().strip()
             if not dst or not bdir:
-                messagebox.showwarning(
-                    "Missing Restore Parameters",
-                    "Ensure Target Disk and Backup Directory are set in Step 3.",
-                )
+                messagebox.showwarning("Missing Fields", "Set Target Disk and Backup Directory first.")
                 return
-
-            confirmed = messagebox.askyesno(
-                "Confirm 1-Click GPT/MBR Restore",
-                f"Verify SHA-256 integrity of backup in:\n  {bdir}\n\n"
-                f"And restore exact primary 1 MiB + backup 32 KiB GPT/MBR onto:\n  {dst}?",
-                icon="warning",
-            )
-            if not confirmed:
+            if not messagebox.askyesno("Confirm Restore", f"Restore GPT/MBR from {bdir} -> {dst}?", icon="warning"):
                 return
-
             self.busy = True
-            self.progress_var.set(25.0)
-            self.progress_label_var.set("Verifying backup SHA-256 & restoring GPT/MBR...")
-            self._log(f"1-Click Restore started: {bdir} -> {dst}")
 
             def _worker() -> None:
                 ok, detail = restore_disk_metadata_detailed(dst, bdir)
+                self.root.after(0, lambda: (setattr(self, "busy", False), self._log(detail), messagebox.showinfo("Restore" if ok else "Restore Failed", detail)))
 
-                def _done() -> None:
-                    self.busy = False
-                    self.progress_var.set(100.0 if ok else 0.0)
-                    self.progress_label_var.set(detail)
-                    self._log(("RESTORE OK: " if ok else "RESTORE FAILED: ") + detail)
-                    if ok:
-                        messagebox.showinfo("Restore Complete", detail)
-                    else:
-                        messagebox.showerror("Restore Aborted / Failed", detail)
+            threading.Thread(target=_worker, daemon=True).start()
 
-                self.root.after(0, _done)
+        def _run_linux_chrome_build(self) -> None:
+            if self.busy:
+                return
+            try:
+                info = build_linux_chrome_command(
+                    mode=self.chrome_mode_var.get().strip() or "dry-run",
+                    out_dir=self.chrome_out_var.get(),
+                    width=int(self.chrome_width_var.get().strip() or "1024"),
+                    height=int(self.chrome_height_var.get().strip() or "768"),
+                    rootfs_mb=int(self.chrome_rootfs_mb_var.get().strip()) if self.chrome_rootfs_mb_var.get().strip() else None,
+                    kernel_path=self.chrome_kernel_var.get(),
+                )
+            except ValueError as exc:
+                messagebox.showerror("Invalid Parameters", str(exc))
+                return
+            self.chrome_cmd_var.set(info["command"])
+            if not info["script_exists"] or not shutil.which("bash"):
+                self._set_textbox(self.chrome_output_text, f"bash or script not available locally.\nRun in Linux/WSL:\n\n{info['command']}")
+                return
+            self.busy = True
+            self._set_textbox(self.chrome_output_text, f"Running:\n{info['command']}\n")
+
+            def _worker() -> None:
+                try:
+                    proc = subprocess.run(info["argv"], capture_output=True, text=True, timeout=600, check=False)
+                    out = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
+                    self._set_textbox(self.chrome_output_text, out.strip() or f"Exited with code {proc.returncode}")
+                    self._log(f"Linux Chrome MicroVM builder exited rc={proc.returncode}")
+                except Exception as exc:
+                    self._set_textbox(self.chrome_output_text, f"Execution error: {exc}")
+                finally:
+                    self.root.after(0, lambda: setattr(self, "busy", False))
 
             threading.Thread(target=_worker, daemon=True).start()
 
@@ -2548,6 +2829,48 @@ def run_self_test() -> bool:
         flashed_prefix = pathlib.Path(flash_target_path).read_bytes()[: len(src_payload)]
         assert flashed_prefix == src_payload
 
+        # 9. Cross-platform hardware compatibility probe (headless, zero tkinter)
+        hw = probe_host_hardware(include_disks=False)
+        for key in (
+            "platform",
+            "arch",
+            "cpu_model",
+            "cpu_cores",
+            "hw_virt",
+            "ram_total_bytes",
+            "uefi_boot",
+            "secure_boot",
+            "gpus",
+            "nics",
+            "wifi",
+            "compatibility_score",
+        ):
+            assert key in hw, f"Missing hw probe field: {key}"
+        assert int(hw["cpu_cores"]) >= 1
+        assert isinstance(hw["gpus"], list) and isinstance(hw["nics"], list)
+
+        # 10. USB flash command builders across Windows, Linux, and macOS
+        win_cmd = build_usb_flash_command(src_img_path, r"\\.\PhysicalDrive3", system="Windows")
+        assert "wmos_flash_usb.ps1" in win_cmd["command"] and "-DiskNumber 3" in win_cmd["command"]
+        lin_cmd = build_usb_flash_command(src_img_path, "/dev/sdb", system="Linux")
+        assert "dd " in lin_cmd["command"] and 'of="/dev/sdb"' in lin_cmd["command"]
+        mac_cmd = build_usb_flash_command(src_img_path, "/dev/rdisk4", system="Darwin")
+        assert "diskutil unmountDisk" in mac_cmd["command"] and 'of="/dev/rdisk4"' in mac_cmd["command"]
+
+        # 11. Dual-boot assistant bridge & 1-click rollback command builder
+        db_status = load_dualboot_assistant_status()
+        assert db_status["available"] is True, f"Dual-boot bridge failed: {db_status}"
+        rb_cmd = build_dualboot_command("uninstall", disk_path, backup_dir)
+        assert "wmos_dualboot_assistant.py" in rb_cmd and "uninstall" in rb_cmd
+        ap_cmd = build_dualboot_command("apply", disk_path, backup_dir, wmos_mib=1024)
+        assert "apply" in ap_cmd and "--wmos-mib 1024" in ap_cmd
+
+        # 12. Offline Linux Chrome MicroVM builder command generator
+        chrome_cmd = build_linux_chrome_command(mode="dry-run", out_dir=str(tmp / "chrome_out"), width=1280, height=720)
+        assert chrome_cmd["script_exists"] is True
+        assert "wmos_build_linux_chrome_disk.sh" in chrome_cmd["command"]
+        assert "--mode dry-run" in chrome_cmd["command"] and "--width 1280" in chrome_cmd["command"]
+
     assert sys.modules.get("tkinter") is None, "tkinter must remain unimported after headless self-test"
     print("WMOS_INSTALLER_GUI_SELFTEST_PASS")
     return True
@@ -2696,6 +3019,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "list-disks",
         help="List candidate target disks across Windows/Linux/macOS (tags safe USB devices).",
     )
+    subparsers.add_parser(
+        "hwprobe",
+        help="Probe host PC CPU/VT-x/AMD-V, RAM, UEFI/Secure Boot, GPU, NIC, Wi-Fi, and disks.",
+    )
+    p_chrome = subparsers.add_parser(
+        "chrome-cmd",
+        help="Preview command for tools/wmos_build_linux_chrome_disk.sh.",
+    )
+    p_chrome.add_argument("--mode", choices=("dry-run", "alpine-chromium", "debian-chrome"), default="dry-run")
+    p_chrome.add_argument("--out-dir", default="dist/wmos-linux-chrome")
+    p_chrome.add_argument("--width", type=int, default=1024)
+    p_chrome.add_argument("--height", type=int, default=768)
 
     return parser
 
@@ -2727,6 +3062,22 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 1
     if args.command == "list-disks":
         print(json.dumps(list_target_disks(), indent=2))
+        return 0
+    if args.command == "hwprobe":
+        print(json.dumps(probe_host_hardware(include_disks=True), indent=2))
+        return 0
+    if args.command == "chrome-cmd":
+        print(
+            json.dumps(
+                build_linux_chrome_command(
+                    mode=args.mode,
+                    out_dir=args.out_dir,
+                    width=args.width,
+                    height=args.height,
+                ),
+                indent=2,
+            )
+        )
         return 0
 
     parser.print_help()

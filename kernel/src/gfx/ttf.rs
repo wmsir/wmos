@@ -907,23 +907,66 @@ impl FontTables {
     }
 }
 
-/// Loads `/disk/fonts/system.ttf` (or `/fonts/system.ttf`) and optional `/disk/fonts/cjk.ttf`,
-/// verifying real vector rasterization.
-pub fn init_from_disk() -> Option<TtfInfo> {
-    let candidates = ["disk/fonts/system.ttf", "fonts/system.ttf"];
-    let mut loaded = None;
-    for &p in &candidates {
-        if let Some(bytes) = fs::read(p) {
-            if let Some(tables) = FontTables::parse(p, bytes) {
-                loaded = Some(tables);
-                break;
-            }
-        }
-    }
+const PRIMARY_FONT_PATHS: [&str; 2] = ["disk/fonts/system.ttf", "fonts/system.ttf"];
+const CJK_FONT_PATHS: [&str; 2] = ["disk/fonts/cjk.ttf", "fonts/cjk.ttf"];
 
-    let cjk_candidates = ["disk/fonts/cjk.ttf", "fonts/cjk.ttf"];
+fn install_primary(tables: FontTables, cjk_loaded: Option<FontTables>) -> TtfInfo {
+    let info = tables.info(0);
+    {
+        let mut g = Guard::acquire(&TTF);
+        let prev_cjk = g.inner_mut().take().and_then(|e| e.cjk);
+        *g.inner_mut() = Some(TtfEngine::new(Some(tables), cjk_loaded.or(prev_cjk)));
+    }
+    let (w, _h, cov, aa_edges) = render_metrics("WMOS v38", 24).unwrap_or((0, 0, 0, 0));
+    let log_path = info.path.trim_start_matches('/');
+    serial_println!(
+        "[wmos] ttf ok file=/{} glyphs={} upem={} bytes={} px24_w={} cov={} aa_edges={}",
+        log_path,
+        info.num_glyphs,
+        info.units_per_em,
+        info.bytes,
+        w,
+        cov,
+        aa_edges
+    );
+    info
+}
+
+fn log_cjk_loaded(ci: &TtfInfo) {
+    let log_path = ci.path.trim_start_matches('/');
+    serial_println!(
+        "[wmos] ttf cjk ok file=/{} glyphs={} upem={} bytes={}",
+        log_path,
+        ci.num_glyphs,
+        ci.units_per_em,
+        ci.bytes
+    );
+}
+
+/// Loads the primary TrueType font from raw `.ttf` bytes (for example, a Limine boot module).
+#[allow(dead_code)]
+pub fn load_primary_from_bytes(path: &str, data: Vec<u8>) -> Option<TtfInfo> {
+    let tables = FontTables::parse(path, data)?;
+    Some(install_primary(tables, None))
+}
+
+/// Loads `/disk/fonts/system.ttf` first, falling back to RAMFS `/fonts/system.ttf` (populated
+/// from the Limine boot module on 0-disk Live ISO boots) without clobbering an already-loaded
+/// boot module primary font. Also loads optional `/disk/fonts/cjk.ttf` or `/fonts/cjk.ttf`.
+pub fn init_from_disk() -> Option<TtfInfo> {
+    let disk_loaded = fs::read(PRIMARY_FONT_PATHS[0])
+        .and_then(|bytes| FontTables::parse(PRIMARY_FONT_PATHS[0], bytes));
+    let loaded = if disk_loaded.is_some() {
+        disk_loaded
+    } else if info().is_some() {
+        None
+    } else {
+        fs::read(PRIMARY_FONT_PATHS[1])
+            .and_then(|bytes| FontTables::parse(PRIMARY_FONT_PATHS[1], bytes))
+    };
+
     let mut cjk_loaded = None;
-    for &p in &cjk_candidates {
+    for &p in &CJK_FONT_PATHS {
         if let Some(bytes) = fs::read(p) {
             if let Some(tables) = FontTables::parse(p, bytes) {
                 cjk_loaded = Some(tables);
@@ -933,46 +976,27 @@ pub fn init_from_disk() -> Option<TtfInfo> {
     }
     let cjk_meta = cjk_loaded.as_ref().map(|t| t.info(0));
 
-    if loaded.is_none() {
-        if let Some(cjk_tables) = cjk_loaded {
-            let mut g = Guard::acquire(&TTF);
-            let eng = g
-                .inner_mut()
-                .get_or_insert_with(|| TtfEngine::new(None, None));
-            eng.cjk = Some(cjk_tables);
-            eng.cache.retain(|((c, _), cg)| !is_cjk_codepoint(*c) && !cg.from_cjk);
+    if let Some(tables) = loaded {
+        let info = install_primary(tables, cjk_loaded);
+        if let Some(ci) = cjk_meta {
+            log_cjk_loaded(&ci);
         }
-        return None;
+        return Some(info);
     }
 
-    let tables = loaded?;
-    let info = tables.info(0);
-    {
+    if let Some(cjk_tables) = cjk_loaded {
         let mut g = Guard::acquire(&TTF);
-        let prev_cjk = g.inner_mut().take().and_then(|e| e.cjk);
-        *g.inner_mut() = Some(TtfEngine::new(Some(tables), cjk_loaded.or(prev_cjk)));
+        let eng = g
+            .inner_mut()
+            .get_or_insert_with(|| TtfEngine::new(None, None));
+        eng.cjk = Some(cjk_tables);
+        eng.cache
+            .retain(|((c, _), cg)| !is_cjk_codepoint(*c) && !cg.from_cjk);
+        if let Some(ci) = cjk_meta {
+            log_cjk_loaded(&ci);
+        }
     }
-    let (w, _h, cov, aa_edges) = render_metrics("WMOS v38", 24).unwrap_or((0, 0, 0, 0));
-    serial_println!(
-        "[wmos] ttf ok file=/{} glyphs={} upem={} bytes={} px24_w={} cov={} aa_edges={}",
-        info.path,
-        info.num_glyphs,
-        info.units_per_em,
-        info.bytes,
-        w,
-        cov,
-        aa_edges
-    );
-    if let Some(ci) = cjk_meta {
-        serial_println!(
-            "[wmos] ttf cjk ok file=/{} glyphs={} upem={} bytes={}",
-            ci.path,
-            ci.num_glyphs,
-            ci.units_per_em,
-            ci.bytes
-        );
-    }
-    Some(info)
+    info()
 }
 
 /// Loads a secondary CJK TrueType font from raw `.ttf` bytes into the fallback CJK slot.
@@ -1495,4 +1519,82 @@ pub fn ttf_cjk_selftest() -> bool {
         return false;
     };
     used_cjk_cached
+}
+
+/// Self-test for v62 TrueType boot-module parsing, `text_width_px`, bounds-safe `draw_str_shadowed`,
+/// and disk/RAMFS fallback readiness without mutating live global font state.
+#[allow(dead_code)]
+pub fn ttf_v62_selftest() -> bool {
+    // 1. Verify boot-module / RAMFS candidate ordering and non-destructive parse path
+    if PRIMARY_FONT_PATHS != ["disk/fonts/system.ttf", "fonts/system.ttf"] {
+        return false;
+    }
+    if FontTables::parse("fonts/system.ttf", vec![0xDE, 0xAD, 0xBE, 0xEF]).is_some() {
+        return false;
+    }
+    let Some(latin_font) = FontTables::parse("fonts/system.ttf", build_selftest_latin_ttf()) else {
+        return false;
+    };
+    let mut eng = TtfEngine::new(Some(latin_font), None);
+    let Some((g_a, from_cjk)) = eng.get_glyph_with_source('A', 16) else {
+        return false;
+    };
+    if from_cjk || g_a.width == 0 || g_a.height == 0 || g_a.advance <= 0 {
+        return false;
+    }
+    if eng.get_glyph_with_source('B', 16).is_some() {
+        return false;
+    }
+    let mut empty_eng = TtfEngine::new(None, None);
+    if empty_eng.get_glyph_with_source('A', 16).is_some() {
+        return false;
+    }
+
+    // 2. Verify `text_width_px` in both active-TTF and bitmap-fallback modes
+    if text_width_px("", 16) != 0 || text_width_px("WMOS", 16) == 0 {
+        return false;
+    }
+
+    // 3. Verify `draw_str_shadowed` renders pixels and respects tight/zero bounds safely
+    let w = 64usize;
+    let h = 24usize;
+    let mut vram = vec![0u32; w * h];
+    let fb_info = crate::boot_info::FramebufferInfo {
+        addr: vram.as_mut_ptr() as *mut u8,
+        width: w,
+        height: h,
+        pitch: w * 4,
+        bpp: 32,
+        red_mask_size: 8,
+        red_mask_shift: 16,
+        green_mask_size: 8,
+        green_mask_shift: 8,
+        blue_mask_size: 8,
+        blue_mask_shift: 0,
+    };
+    let mut fb = Framebuffer::new(fb_info);
+    let adv = draw_str_shadowed(&mut fb, 2, 4, "WMOS", 16, Color::rgb(255, 255, 255), 140, 60);
+    if adv == 0 {
+        return false;
+    }
+    let mut lit = false;
+    for py in 0..h {
+        for px in 0..w {
+            if fb.get_pixel_raw(px, py) != 0 {
+                lit = true;
+                break;
+            }
+        }
+        if lit {
+            break;
+        }
+    }
+    if !lit {
+        return false;
+    }
+    if draw_str_shadowed(&mut fb, 60, 20, "CLIP", 16, Color::rgb(255, 255, 255), 140, 0) != 0 {
+        return false;
+    }
+    let _ = draw_str_shadowed(&mut fb, 62, 22, "EDGE", 16, Color::rgb(255, 255, 255), 140, 8);
+    true
 }

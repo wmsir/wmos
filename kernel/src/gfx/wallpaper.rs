@@ -2,7 +2,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use crate::fs;
 use crate::gfx::color::Color;
@@ -40,6 +40,13 @@ pub const PRESETS: [&str; 8] = [
 
 static ACTIVE_FB_W: AtomicUsize = AtomicUsize::new(1280);
 static ACTIVE_FB_H: AtomicUsize = AtomicUsize::new(800);
+static WALL_GEN: AtomicU64 = AtomicU64::new(1);
+
+/// Returns the monotonically increasing wallpaper generation counter (bumped on wallpaper or fit changes).
+#[allow(dead_code)]
+pub fn generation() -> u64 {
+    WALL_GEN.load(Ordering::Acquire)
+}
 
 /// Informs the photo decoder of the active display resolution so 4K screens preserve full 4K pixels.
 pub fn set_display_dims(w: usize, h: usize) {
@@ -1090,6 +1097,7 @@ fn apply_resolved(resolved: &str, persist: bool) -> Result<WallpaperInfo, &'stat
             st.image = None;
             st.cache = None;
             st.source = String::from("gradient");
+            WALL_GEN.fetch_add(1, Ordering::Release);
             WallpaperInfo {
                 source: st.source.clone(),
                 is_image: false,
@@ -1120,6 +1128,7 @@ fn apply_resolved(resolved: &str, persist: bool) -> Result<WallpaperInfo, &'stat
         st.image = Some(img);
         st.cache = None;
         st.source = String::from(resolved);
+        WALL_GEN.fetch_add(1, Ordering::Release);
         WallpaperInfo {
             source: st.source.clone(),
             is_image: true,
@@ -1252,6 +1261,7 @@ pub fn set_fit(fit: WallpaperFit) {
         let st = g.state_mut();
         st.fit = fit;
         st.cache = None;
+        WALL_GEN.fetch_add(1, Ordering::Release);
         st.source.clone()
     };
     save_wall_cfg(&source, fit);

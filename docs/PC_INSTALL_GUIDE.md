@@ -1,6 +1,6 @@
-# WMOS v27.0.0 物理 Windows PC 实机启动与硬盘安装指南 (`PC_INSTALL_GUIDE.md`)
+# WMOS v62.0.0 物理 Windows PC 实机启动与硬盘安装指南 (`PC_INSTALL_GUIDE.md`)
 
-本指南说明如何把 **WMOS v27.0.0** 写入 U 盘，在你几年前的闲置/旧 Windows 电脑上**直接实机裸机启动（UEFI 64-bit / Legacy BIOS）**，并使用内置安装器将 WMOS **永久安装到电脑内置 SATA/NVMe 硬盘**并独立冷启动。
+本指南说明如何把 **WMOS v62.0.0** 写入 U 盘，在你几年前的闲置/旧 Windows 电脑上**直接实机裸机启动（UEFI 64-bit / Legacy BIOS）**，并使用内置安装器或跨平台 GUI 向导将 WMOS **永久安装到电脑内置 SATA/NVMe 硬盘**并独立冷启动。
 
 > 如需在**安卓手机**上零 Root 启动 WMOS（原生竖屏 iOS 18 灵动岛桌面），请阅读配套文档：[docs/ANDROID_GUIDE.md](ANDROID_GUIDE.md)。
 
@@ -15,7 +15,7 @@
 | **显卡 / 显示屏** | UEFI GOP / VBE 线性帧缓冲（Intel 核显 / AMD / NVIDIA 通用） | 无需专用 GPU 闭源驱动；自动按屏幕分辨率适配 `macOS Sequoia` / `iPadOS 18` / `iOS 18` |
 | **硬盘控制器** | **SATA AHCI**（主板常规硬盘/SSD）+ **PCIe NVMe 1.4**（M.2 SSD）+ **VirtIO-Blk** | BIOS 中硬盘模式须为 **AHCI**（不要选 Intel RST / Optane RAID） |
 | **键盘 / 鼠标** | **USB 3.0/2.0 xHCI HID 键盘与鼠标（实时轮询）** + **PS/2 笔记本内置键盘/触控板** | v27.0.0 新增完整 xHCI USB HID Boot 协议中断 IN 轮询，支持现代无 PS/2 接口的 PC 外接 USB 键鼠 |
-| **有线网卡 (RJ45)** | **Intel e1000 / e1000e** (`I217/I218/I219/82577/82579/I210/I211`) + **Realtek RTL8168/8111/8169/8136/8125** + **Realtek RTL8139** + **VirtIO-Net** | 覆盖绝大多数台式机/笔记本主板板载千兆/百兆网口，支持 `dhcp` 自动获取 IP、TLS 1.3 HTTPS、Chrome 与 QQ |
+| **有线网卡 (RJ45)** | **Intel e1000 / e1000e** (`I217/I218/I219 Gen 10–14/I225/I226 2.5GbE/82577/82579/I210/I211`) + **Realtek RTL8168/8111/8169/8136/8125/8126/Killer E2600** + **Realtek RTL8139** + **AMD PCnet32** + **VirtIO-Net** | 覆盖绝大多数台式机/笔记本主板板载千兆及 2.5GbE 网口，开机自动 `dhcp` 获取 IP、TLS 1.3/1.2 HTTPS、Chrome 与 QQ |
 | **声卡音频** | **Intel HDA** + **AC97**（48 kHz 立体声 PCM DMA） | 支持原生 MP3 播放、视频伴音与控制中心音量调节 |
 | **无线网卡 (Wi-Fi)** | **暂未内置裸机 Wi-Fi 固件驱动**（`hwcheck` 会诚实检测并提示 PCI Wi-Fi 型号） | 裸机环境下请使用 **RJ45 有线网线**连接路由器；若仅用于体验也可在 Windows 上通过 QEMU/VirtualBox/VMware 桥接 Wi-Fi |
 
@@ -25,7 +25,15 @@
 
 准备一个 **容量 >= 128 MB（常见 4GB~64GB 均可）的空 U 盘**（制作过程会清空该 U 盘上的所有数据，请先备份 U 盘文件）。
 
-### 方式 A（推荐）：使用仓库自带安全脚本 `tools/wmos_flash_usb.ps1`
+### 方式 A0（图形界面一键向导，v62.0.0 推荐）：`tools/wmos_install_wizard.ps1` / `tools/wmos_installer_gui.py`
+
+在 Windows 上直接运行 `tools/wmos_install_wizard.ps1`（自动检测 Python + `tkinter` 并请求 UAC 提权，无 `tkinter` 时回退到命令行 `tools/wmos_flash_usb.ps1`），打开 **4 标签深色图形安装向导**（硬件兼容性探测、安全 USB 制盘、无损双系统分区与回滚、离线 Linux Chrome MicroVM 磁盘构建）。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\wmos_install_wizard.ps1
+```
+
+### 方式 A（命令行安全脚本）：使用仓库自带安全脚本 `tools/wmos_flash_usb.ps1`
 
 该脚本内置**强安全防误刷机制**：仅列出 `BusType=USB` 且非系统启动盘的可移动 U 盘，彻底屏蔽所有电脑内置 C/D 盘，并自动验证 `wmos.img` 的 GPT 签名与 `SHA256SUMS.txt` 校验和。
 

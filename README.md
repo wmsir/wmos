@@ -1,6 +1,6 @@
-# WMOS (`v61.0.0` — Live Upstream Linux `bzImage` MicroVM + Zero-Copy PMM `WMFB`/`WMIN` + Auto-Networking + Image Studio + ELF64 Dyn TLS/RELRO + Git VCS + HW v2 + launchd + eBPF + Compositor v2/VNC + Multimodal AI) — Dual-Arch Universal Commercial OS
+# WMOS (`v62.0.0` — Bidirectional `WMIN v2` Chrome MicroVM + 0-Disk ISO TrueType/`GlassCache` + 2.5GbE NIC Matrix + GUI Installer + Android APK v62) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时**）多核微内核**全形态融合商用操作系统**（新增真实上游 **Linux `x86_64` `bzImage` 在 WMOS 硬件 VT-x/EPT 与 AMD-V SVM/NPT MicroVM 内直接启动**：`microvm_io.rs` 芯片组/MSR/CPUID/LAPIC/MMIO 解码器、PMM 零拷贝 `WMFB`/`WMIN` 外部页框映射、`ZC-SHM` 徽章与桌面 Browser 实时 Linux 启动控制台；内置 VMware / 实体机开箱自动联网、Image Open & Edit Studio、ELF64 动态 TLS/RELRO 与 POSIX 目录系统调用、Git 兼容 SHA-256 VCS CLI、UAC2/PCIe SR-IOV/BLE GATT/NVMe SMART 外设 v2、`launchd` 守护与 eBPF 验证器/火焰图、Display-P3/次像素/Bézier/BSP 合成器 v2 与 VNC RFB 3.8 服务端、端侧 INT8 视觉/RAG/JSON 文法多模态 AI 及企业灰度与 SOC2/ISO27001 合规打包工具链，`285` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时**）多核微内核**全形态融合商用操作系统**（新增双向 **`WMIN v2` 共享输入环 + Linux PID 1 实时 `WMFB` 双帧 Chrome 视口渲染 + IEEE CRC32 校验**、**0-盘 Live ISO `boot():/fonts/system.ttf` TrueType 引导模块与 `< 4 MiB` 12 槽液态玻璃模糊缓存 `GlassCache`**、**Intel I219 Gen 10–14 / I225 / I226 与 Realtek RTL8125/8126/Killer E2600 2.5GbE 网卡矩阵**、**跨平台 4 标签 GUI 安装向导与 Windows `wmos_install_wizard.ps1` 一键启动器** 及 **`WMOS-Launcher.apk v62.0.0`**；同步集成 4K 工作室摄影壁纸、真 `n=4` Squircle、两遍液态玻璃、VMware/实体机开箱自动联网、TLS 1.2 回退、Image Studio、ELF64 动态 TLS/RELRO、Git 兼容 SHA-256 VCS CLI 与企业运维套件，`285` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -24,7 +24,12 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v61.0.0`：商用级视觉精修 + 真实上游 Linux `bzImage` MicroVM 直启 + 全栈商用微内核）
+## 核心特性（`v62.0.0`：双向 `WMIN v2` MicroVM + 0-盘 ISO TTF/`GlassCache` + 2.5GbE 网卡矩阵 + 一键安装向导）
+
+- **商业化三线齐发（`v62.0.0` 新增）**：
+  - **双向 `WMIN v2` 与 Linux PID 1 实时 `WMFB` 视口（`microvm_dev.rs`、`linux_boot.rs`、`chrome_microvm.rs`、`browser.rs`、`tools/wmos_chrome_microvm_guest.c`）**：新增 `INPUT_EV_IME_UTF8=8`/`CLIPBOARD_SYNC=9`/`MOUSE_RIGHT=10`/`AUDIO_CTL=11` 与 IEEE CRC32；Linux 6.12 命令行启用 `iomem=relaxed`，静态 C99 PID 1 `/init` 实机 `mmap` `/dev/mem` 渲染双帧 `320×200` Chrome 视口并回写剪贴板确认；Browser `Linux` 模式显示 `ZC-SHM`、`IME+Clip` 与 `Seq#N`。
+  - **0-盘 Live ISO TrueType 与液态玻璃缓存（`boot/limine.conf`、`main.rs`、`wallpaper.rs`、`ttf.rs`、`fb.rs`）**：通过 Limine `ModuleRequest` 直接载入 `boot():/fonts/system.ttf`，0-盘 ISO 首帧即启用真 TrueType；`GlassCache`（12 槽、`< 4 MiB`、16 点 FNV-1a 背景采样键 + `WALL_GEN` 代次）与持久化模糊缓冲消除每帧重复分配与重算。
+  - **2.5GbE 网卡矩阵、GUI 安装向导与 Android APK v62（`e1000.rs`、`rtl8169.rs`、`installer.rs`、`tools/wmos_installer_gui.py`、`tools/wmos_install_wizard.ps1`、`android/wmos-launcher/`）**：补全 Intel I219 Gen 10–14 / I225 / I226（`EXTCNF_CTRL.SWFLAG`）及 Realtek RTL8125/8126/Killer E2600；升级 4 标签图形安装向导与 Windows 一键启动脚本；`WMOS-Launcher.apk v62.0.0` 新增设备硬件兼容与 AVF 就绪度卡片。
 
 - **商用级视觉精修（`v61.0.0` 新增，`kernel/assets/*.jpg`、`kernel/src/gfx/{wallpaper,jpeg,fb,ttf,icons,ui,plugin,desktop,player}.rs`、`kernel-aarch64/src/{ui,apps_ui}.rs`）**：
   - **工作室级 4K 原创壁纸与专辑封面**：内嵌 5 张无水印 Baseline SOF0 (`FF C0`) JPEG（`sequoia_4k.jpg` `3840×2160`、`ios18_silk.jpg`/`sonoma_horizon.jpg`/`aurora_borealis.jpg` `1280×800`、`album_sequoia_nocturne.jpg` `320×320`，合计 `573.2 KiB`），0-盘 Live ISO (`wmos.iso`) 启动即可呈现高精摄影壁纸与全新 MP3 封面。

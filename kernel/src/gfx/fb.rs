@@ -1,15 +1,127 @@
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::boot_info::FramebufferInfo;
 use crate::gfx::color::Color;
-use crate::gfx::{font, font_cjk};
+use crate::gfx::{font, font_cjk, wallpaper};
 
 // Supports up to full DCI 4K (4096x2160) & UHD 4K (3840x2160) double-buffered framebuffers.
 const MAX_BACKBUFFER_PIXELS: usize = 8_847_360;
+const MAX_GLASS_CACHE_SLOTS: usize = 12;
+const MAX_GLASS_CACHE_PANEL_PIXELS: usize = 128_000;
+// Cap combined cached pixel buffers at 960,000 u32s (~3.66 MiB < 4 MiB total).
+const MAX_GLASS_CACHE_TOTAL_PIXELS: usize = 960_000;
+
+static GLASS_CACHE_HITS: AtomicU64 = AtomicU64::new(0);
+static GLASS_CACHE_MISSES: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct GlassCacheKey {
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    bw: usize,
+    bh: usize,
+    radius: usize,
+    tint_raw: u32,
+    tint_alpha: u8,
+    specular_top: bool,
+    wall_gen: u64,
+    bg_sample_hash: u64,
+}
+
+struct GlassCacheSlot {
+    key: Option<GlassCacheKey>,
+    pixels: Vec<u32>,
+}
+
+impl GlassCacheSlot {
+    const fn empty() -> Self {
+        Self {
+            key: None,
+            pixels: Vec::new(),
+        }
+    }
+}
+
+struct GlassCache {
+    slots: [GlassCacheSlot; MAX_GLASS_CACHE_SLOTS],
+    next_slot: usize,
+}
+
+impl GlassCache {
+    const fn new() -> Self {
+        Self {
+            slots: [const { GlassCacheSlot::empty() }; MAX_GLASS_CACHE_SLOTS],
+            next_slot: 0,
+        }
+    }
+
+    fn find(&self, key: &GlassCacheKey) -> Option<usize> {
+        for (i, slot) in self.slots.iter().enumerate() {
+            if slot.key.as_ref() == Some(key) {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    fn allocate_slot(&mut self, count: usize) -> usize {
+        let idx = self.next_slot;
+        self.next_slot = (idx + 1) % MAX_GLASS_CACHE_SLOTS;
+        self.slots[idx].key = None;
+
+        let mut total_other: usize = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|&(i, s)| i != idx && s.key.is_some())
+            .map(|(_, s)| s.pixels.len())
+            .sum();
+
+        let mut evict = self.next_slot;
+        for _ in 0..(MAX_GLASS_CACHE_SLOTS - 1) {
+            if total_other.saturating_add(count) <= MAX_GLASS_CACHE_TOTAL_PIXELS {
+                break;
+            }
+            if evict != idx && self.slots[evict].key.is_some() {
+                total_other = total_other.saturating_sub(self.slots[evict].pixels.len());
+                self.slots[evict].key = None;
+                self.slots[evict].pixels = Vec::new();
+            }
+            evict = (evict + 1) % MAX_GLASS_CACHE_SLOTS;
+        }
+
+        let buf = &mut self.slots[idx].pixels;
+        if buf.capacity() > count.saturating_mul(2).saturating_add(4096) {
+            *buf = Vec::new();
+        }
+        buf.clear();
+        buf.resize(count, 0);
+        idx
+    }
+}
+
+/// Returns `(hits, misses)` accumulated by the liquid-glass blur cache.
+#[allow(dead_code)]
+pub fn glass_cache_stats() -> (u64, u64) {
+    (
+        GLASS_CACHE_HITS.load(Ordering::Relaxed),
+        GLASS_CACHE_MISSES.load(Ordering::Relaxed),
+    )
+}
 
 pub struct Framebuffer {
     info: FramebufferInfo,
     backbuffer: Option<Vec<u32>>,
+    blur_sr: Vec<u8>,
+    blur_sg: Vec<u8>,
+    blur_sb: Vec<u8>,
+    blur_tr: Vec<u8>,
+    blur_tg: Vec<u8>,
+    blur_tb: Vec<u8>,
+    glass_cache: GlassCache,
 }
 
 impl Framebuffer {
@@ -31,7 +143,17 @@ impl Framebuffer {
             }
             _ => None,
         };
-        Self { info, backbuffer }
+        Self {
+            info,
+            backbuffer,
+            blur_sr: Vec::new(),
+            blur_sg: Vec::new(),
+            blur_sb: Vec::new(),
+            blur_tr: Vec::new(),
+            blur_tg: Vec::new(),
+            blur_tb: Vec::new(),
+            glass_cache: GlassCache::new(),
+        }
     }
 
     pub fn width(&self) -> usize {
@@ -1517,9 +1639,58 @@ impl Framebuffer {
             return;
         }
 
-        let mut sr = alloc::vec![0u8; count];
-        let mut sg = alloc::vec![0u8; count];
-        let mut sb = alloc::vec![0u8; count];
+        let r = radius.min(w / 2).min(h / 2).min(24);
+        let tint_raw = tint.pack(&info);
+        let cacheable = count <= MAX_GLASS_CACHE_PANEL_PIXELS;
+        let key = if cacheable {
+            Some(GlassCacheKey {
+                x,
+                y,
+                w,
+                h,
+                bw,
+                bh,
+                radius: r,
+                tint_raw,
+                tint_alpha,
+                specular_top,
+                wall_gen: wallpaper::generation(),
+                bg_sample_hash: self.hash_glass_bg(x, y, bw, bh),
+            })
+        } else {
+            None
+        };
+
+        if let Some(ref k) = key {
+            if let Some(hit_idx) = self.glass_cache.find(k) {
+                GLASS_CACHE_HITS.fetch_add(1, Ordering::Relaxed);
+                let cached = &self.glass_cache.slots[hit_idx].pixels;
+                blit_cached_glass(&info, &mut self.backbuffer, x, y, w, h, bw, bh, r, cached);
+                if border_alpha > 0 {
+                    self.draw_rounded_rect_outline_alpha(x, y, w, h, radius, border, border_alpha);
+                }
+                return;
+            }
+        }
+
+        GLASS_CACHE_MISSES.fetch_add(1, Ordering::Relaxed);
+
+        self.blur_sr.clear();
+        self.blur_sr.resize(count, 0);
+        self.blur_sg.clear();
+        self.blur_sg.resize(count, 0);
+        self.blur_sb.clear();
+        self.blur_sb.resize(count, 0);
+        self.blur_tr.clear();
+        self.blur_tr.resize(count, 0);
+        self.blur_tg.clear();
+        self.blur_tg.resize(count, 0);
+        self.blur_tb.clear();
+        self.blur_tb.resize(count, 0);
+
+        let sr = &mut self.blur_sr;
+        let sg = &mut self.blur_sg;
+        let sb = &mut self.blur_sb;
         if let Some(ref bb) = self.backbuffer {
             let fb_w = info.width;
             for ry in 0..bh {
@@ -1536,7 +1707,8 @@ impl Framebuffer {
             for ry in 0..bh {
                 let dst_row = ry * bw;
                 for rx in 0..bw {
-                    let c = self.get_pixel(x + rx, y + ry);
+                    let raw = read_vram_raw_info(&info, x + rx, y + ry);
+                    let c = Color::unpack(raw, &info);
                     sr[dst_row + rx] = c.r;
                     sg[dst_row + rx] = c.g;
                     sb[dst_row + rx] = c.b;
@@ -1545,9 +1717,9 @@ impl Framebuffer {
         }
 
         // Two-pass separable box blur (br=5 then br=3) for Apple-style Gaussian liquid-glass frost
-        let mut tr = alloc::vec![0u8; count];
-        let mut tg = alloc::vec![0u8; count];
-        let mut tb = alloc::vec![0u8; count];
+        let tr = &mut self.blur_tr;
+        let tg = &mut self.blur_tg;
+        let tb = &mut self.blur_tb;
 
         for &br in &[5usize, 3usize] {
             let diam = (br * 2 + 1) as u32;
@@ -1603,46 +1775,89 @@ impl Framebuffer {
             }
         }
 
-        let r = radius.min(w / 2).min(h / 2).min(24);
-        for ry in 0..bh {
-            let py = y + ry;
-            let row = ry * bw;
-            let in_top = r > 1 && ry < r;
-            let in_bot = r > 1 && ry + r >= h;
-            let ly = if in_top {
-                ry
-            } else if in_bot {
-                h - 1 - ry
-            } else {
-                r
-            };
-            for rx in 0..bw {
-                let cov = if (in_top || in_bot) && (rx < r || rx + r >= w) {
-                    let lx = if rx < r { rx } else { w - 1 - rx };
-                    corner_cov_4x4(r, lx, ly)
+        if let Some(k) = key {
+            let slot_idx = self.glass_cache.allocate_slot(count);
+            let cached = &mut self.glass_cache.slots[slot_idx].pixels;
+            for ry in 0..bh {
+                let row = ry * bw;
+                let in_top = r > 1 && ry < r;
+                let in_bot = r > 1 && ry + r >= h;
+                let ly = if in_top {
+                    ry
+                } else if in_bot {
+                    h - 1 - ry
                 } else {
-                    255
+                    r
                 };
-                if cov == 0 {
-                    continue;
+                for rx in 0..bw {
+                    let cov = if (in_top || in_bot) && (rx < r || rx + r >= w) {
+                        let lx = if rx < r { rx } else { w - 1 - rx };
+                        corner_cov_4x4(r, lx, ly)
+                    } else {
+                        255
+                    };
+                    if cov == 0 {
+                        continue;
+                    }
+                    // +12% Apple vibrancy saturation lift (pure integer math)
+                    let br_r = sr[row + rx] as i32;
+                    let br_g = sg[row + rx] as i32;
+                    let br_b = sb[row + rx] as i32;
+                    let luma = (br_r * 77 + br_g * 150 + br_b * 29) >> 8;
+                    let vib_r = (luma + ((br_r - luma) * 112) / 100).clamp(0, 255) as u8;
+                    let vib_g = (luma + ((br_g - luma) * 112) / 100).clamp(0, 255) as u8;
+                    let vib_b = (luma + ((br_b - luma) * 112) / 100).clamp(0, 255) as u8;
+                    let blurred = Color::rgb(vib_r, vib_g, vib_b);
+                    let mut col = tint.blend(blurred, tint_alpha);
+                    if specular_top && ry == 1 && rx >= r && rx + r < w {
+                        col = Color::rgb(255, 255, 255).blend(col, 32);
+                    }
+                    cached[row + rx] = col.pack(&info);
                 }
-                // +12% Apple vibrancy saturation lift (pure integer math)
-                let br_r = sr[row + rx] as i32;
-                let br_g = sg[row + rx] as i32;
-                let br_b = sb[row + rx] as i32;
-                let luma = (br_r * 77 + br_g * 150 + br_b * 29) >> 8;
-                let vib_r = (luma + ((br_r - luma) * 112) / 100).clamp(0, 255) as u8;
-                let vib_g = (luma + ((br_g - luma) * 112) / 100).clamp(0, 255) as u8;
-                let vib_b = (luma + ((br_b - luma) * 112) / 100).clamp(0, 255) as u8;
-                let blurred = Color::rgb(vib_r, vib_g, vib_b);
-                let mut col = tint.blend(blurred, tint_alpha);
-                if specular_top && ry == 1 && rx >= r && rx + r < w {
-                    col = Color::rgb(255, 255, 255).blend(col, 32);
-                }
-                if cov == 255 {
-                    self.put_pixel(x + rx, py, col);
+            }
+            self.glass_cache.slots[slot_idx].key = Some(k);
+            blit_cached_glass(&info, &mut self.backbuffer, x, y, w, h, bw, bh, r, cached);
+        } else {
+            for ry in 0..bh {
+                let py = y + ry;
+                let row = ry * bw;
+                let in_top = r > 1 && ry < r;
+                let in_bot = r > 1 && ry + r >= h;
+                let ly = if in_top {
+                    ry
+                } else if in_bot {
+                    h - 1 - ry
                 } else {
-                    self.blend_pixel(x + rx, py, col, cov);
+                    r
+                };
+                for rx in 0..bw {
+                    let cov = if (in_top || in_bot) && (rx < r || rx + r >= w) {
+                        let lx = if rx < r { rx } else { w - 1 - rx };
+                        corner_cov_4x4(r, lx, ly)
+                    } else {
+                        255
+                    };
+                    if cov == 0 {
+                        continue;
+                    }
+                    let br_r = sr[row + rx] as i32;
+                    let br_g = sg[row + rx] as i32;
+                    let br_b = sb[row + rx] as i32;
+                    let luma = (br_r * 77 + br_g * 150 + br_b * 29) >> 8;
+                    let vib_r = (luma + ((br_r - luma) * 112) / 100).clamp(0, 255) as u8;
+                    let vib_g = (luma + ((br_g - luma) * 112) / 100).clamp(0, 255) as u8;
+                    let vib_b = (luma + ((br_b - luma) * 112) / 100).clamp(0, 255) as u8;
+                    let blurred = Color::rgb(vib_r, vib_g, vib_b);
+                    let mut col = tint.blend(blurred, tint_alpha);
+                    if specular_top && ry == 1 && rx >= r && rx + r < w {
+                        col = Color::rgb(255, 255, 255).blend(col, 32);
+                    }
+                    let raw = col.pack(&info);
+                    if cov == 255 {
+                        write_pixel_raw_disjoint(&info, &mut self.backbuffer, x + rx, py, raw);
+                    } else {
+                        blend_pixel_disjoint(&info, &mut self.backbuffer, x + rx, py, col, cov);
+                    }
                 }
             }
         }
@@ -1650,6 +1865,48 @@ impl Framebuffer {
         if border_alpha > 0 {
             self.draw_rounded_rect_outline_alpha(x, y, w, h, radius, border, border_alpha);
         }
+    }
+
+    fn hash_glass_bg(&self, x: usize, y: usize, bw: usize, bh: usize) -> u64 {
+        const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+        const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+        let max_x = bw.saturating_sub(1);
+        let max_y = bh.saturating_sub(1);
+        let xs = [
+            x + (bw / 8).min(max_x),
+            x + ((bw * 3) / 8).min(max_x),
+            x + (bw / 2).min(max_x),
+            x + ((bw * 7) / 8).min(max_x),
+        ];
+        let ys = [
+            y + (bh / 6).min(max_y),
+            y + (bh / 2).min(max_y),
+            y + ((bh * 2) / 3).min(max_y),
+            y + ((bh * 5) / 6).min(max_y),
+        ];
+        let mut h = FNV_OFFSET;
+        if let Some(ref bb) = self.backbuffer {
+            let fb_w = self.info.width;
+            for &sy in &ys {
+                let row = sy * fb_w;
+                for &sx in &xs {
+                    for b in bb[row + sx].to_le_bytes() {
+                        h ^= b as u64;
+                        h = h.wrapping_mul(FNV_PRIME);
+                    }
+                }
+            }
+        } else {
+            for &sy in &ys {
+                for &sx in &xs {
+                    for b in read_vram_raw_info(&self.info, sx, sy).to_le_bytes() {
+                        h ^= b as u64;
+                        h = h.wrapping_mul(FNV_PRIME);
+                    }
+                }
+            }
+        }
+        h
     }
 
     #[allow(dead_code)]
@@ -2017,6 +2274,242 @@ fn build_bilinear_lut(
         lut.push(sample_bilinear_axis(px, dst_w, crop_x, crop_w, img_w));
     }
     lut
+}
+
+#[inline]
+fn read_vram_raw_info(info: &FramebufferInfo, x: usize, y: usize) -> u32 {
+    if info.addr.is_null() || x >= info.width || y >= info.height {
+        return 0;
+    }
+    let bpp_bytes = match info.bpp {
+        32 => 4usize,
+        24 => 3usize,
+        _ => return 0,
+    };
+    let Some(offset) = y
+        .checked_mul(info.pitch)
+        .and_then(|r| x.checked_mul(bpp_bytes).and_then(|dx| r.checked_add(dx)))
+    else {
+        return 0;
+    };
+    unsafe {
+        let p = info.addr.add(offset);
+        match info.bpp {
+            32 => {
+                if (p as usize) & 3 == 0 {
+                    p.cast::<u32>().read_volatile()
+                } else {
+                    u32::from_le_bytes([
+                        p.add(0).read_volatile(),
+                        p.add(1).read_volatile(),
+                        p.add(2).read_volatile(),
+                        p.add(3).read_volatile(),
+                    ])
+                }
+            }
+            24 => u32::from_le_bytes([
+                p.add(0).read_volatile(),
+                p.add(1).read_volatile(),
+                p.add(2).read_volatile(),
+                0,
+            ]),
+            _ => 0,
+        }
+    }
+}
+
+#[inline]
+fn write_pixel_raw_disjoint(
+    info: &FramebufferInfo,
+    backbuffer: &mut Option<Vec<u32>>,
+    x: usize,
+    y: usize,
+    raw: u32,
+) {
+    if x >= info.width || y >= info.height {
+        return;
+    }
+    if let Some(ref mut bb) = backbuffer {
+        bb[y * info.width + x] = raw;
+        return;
+    }
+    if info.addr.is_null() {
+        return;
+    }
+    let bpp_bytes = match info.bpp {
+        32 => 4usize,
+        24 => 3usize,
+        _ => return,
+    };
+    if let Some(offset) = y
+        .checked_mul(info.pitch)
+        .and_then(|r| x.checked_mul(bpp_bytes).and_then(|dx| r.checked_add(dx)))
+    {
+        unsafe {
+            Framebuffer::write_vram_raw_at(info.addr, info.bpp, offset, raw);
+        }
+    }
+}
+
+#[inline]
+fn blend_pixel_disjoint(
+    info: &FramebufferInfo,
+    backbuffer: &mut Option<Vec<u32>>,
+    x: usize,
+    y: usize,
+    color: Color,
+    alpha: u8,
+) {
+    if alpha == 0 || x >= info.width || y >= info.height {
+        return;
+    }
+    if alpha == 255 {
+        write_pixel_raw_disjoint(info, backbuffer, x, y, color.pack(info));
+        return;
+    }
+    if let Some(ref mut bb) = backbuffer {
+        let idx = y * info.width + x;
+        let dst = Color::unpack(bb[idx], info);
+        bb[idx] = color.blend(dst, alpha).pack(info);
+        return;
+    }
+    let dst = Color::unpack(read_vram_raw_info(info, x, y), info);
+    write_pixel_raw_disjoint(info, backbuffer, x, y, color.blend(dst, alpha).pack(info));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn blit_cached_glass(
+    info: &FramebufferInfo,
+    backbuffer: &mut Option<Vec<u32>>,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    bw: usize,
+    bh: usize,
+    r: usize,
+    cached: &[u32],
+) {
+    let left_end = r.min(bw);
+    let right_start = w.saturating_sub(r).min(bw);
+    for ry in 0..bh {
+        let py = y + ry;
+        let src_row = ry * bw;
+        let in_top = r > 1 && ry < r;
+        let in_bot = r > 1 && ry + r >= h;
+        if !in_top && !in_bot {
+            if let Some(ref mut bb) = backbuffer {
+                let dst_row = py * info.width + x;
+                bb[dst_row..dst_row + bw].copy_from_slice(&cached[src_row..src_row + bw]);
+            } else {
+                for rx in 0..bw {
+                    write_pixel_raw_disjoint(info, backbuffer, x + rx, py, cached[src_row + rx]);
+                }
+            }
+            continue;
+        }
+        let ly = if in_top { ry } else { h - 1 - ry };
+        for rx in 0..left_end {
+            let cov = corner_cov_4x4(r, rx, ly);
+            if cov == 255 {
+                write_pixel_raw_disjoint(info, backbuffer, x + rx, py, cached[src_row + rx]);
+            } else if cov > 0 {
+                let col = Color::unpack(cached[src_row + rx], info);
+                blend_pixel_disjoint(info, backbuffer, x + rx, py, col, cov);
+            }
+        }
+        if right_start > left_end {
+            if let Some(ref mut bb) = backbuffer {
+                let dst_row = py * info.width + x + left_end;
+                bb[dst_row..dst_row + (right_start - left_end)]
+                    .copy_from_slice(&cached[src_row + left_end..src_row + right_start]);
+            } else {
+                for rx in left_end..right_start {
+                    write_pixel_raw_disjoint(info, backbuffer, x + rx, py, cached[src_row + rx]);
+                }
+            }
+        }
+        for rx in right_start..bw {
+            let lx = w - 1 - rx;
+            let cov = corner_cov_4x4(r, lx, ly);
+            if cov == 255 {
+                write_pixel_raw_disjoint(info, backbuffer, x + rx, py, cached[src_row + rx]);
+            } else if cov > 0 {
+                let col = Color::unpack(cached[src_row + rx], info);
+                blend_pixel_disjoint(info, backbuffer, x + rx, py, col, cov);
+            }
+        }
+    }
+}
+
+/// Self-test verifying liquid-glass blur cache miss, bit-exact hit, and background-change invalidation.
+#[allow(dead_code)]
+pub fn glass_cache_selftest() -> bool {
+    let w = 64usize;
+    let h = 48usize;
+    let mut vram = alloc::vec![0u32; w * h];
+    let info = FramebufferInfo {
+        addr: vram.as_mut_ptr() as *mut u8,
+        width: w,
+        height: h,
+        pitch: w * 4,
+        bpp: 32,
+        red_mask_size: 8,
+        red_mask_shift: 16,
+        green_mask_size: 8,
+        green_mask_shift: 8,
+        blue_mask_size: 8,
+        blue_mask_shift: 0,
+    };
+    let mut fb = Framebuffer::new(info);
+    let paint_bg = |f: &mut Framebuffer| {
+        f.fill_gradient_v(0, 0, w, h, Color::rgb(24, 56, 128), Color::rgb(220, 128, 84));
+    };
+    let snapshot = |f: &Framebuffer| -> Vec<u32> {
+        let mut out = Vec::with_capacity(w * h);
+        for py in 0..h {
+            for px in 0..w {
+                out.push(f.get_pixel_raw(px, py));
+            }
+        }
+        out
+    };
+
+    let tint = Color::rgb(28, 34, 52);
+    let border = Color::rgb(255, 255, 255);
+    let (h0, m0) = glass_cache_stats();
+
+    // 1. First call populates the slot (cache miss).
+    paint_bg(&mut fb);
+    fb.draw_glass_panel(8, 8, 48, 32, 8, tint, 140, border, 80, true);
+    let (h1, m1) = glass_cache_stats();
+    if h1 != h0 || m1 != m0 + 1 {
+        return false;
+    }
+    let pass1 = snapshot(&fb);
+
+    // 2. Identical background + parameters hits cache and produces bit-exact output.
+    paint_bg(&mut fb);
+    fb.draw_glass_panel(8, 8, 48, 32, 8, tint, 140, border, 80, true);
+    let (h2, m2) = glass_cache_stats();
+    if h2 != h1 + 1 || m2 != m1 {
+        return false;
+    }
+    let pass2 = snapshot(&fb);
+    if pass1 != pass2 {
+        return false;
+    }
+
+    // 3. Modifying a sampled background pixel inside the panel invalidates the slot.
+    paint_bg(&mut fb);
+    fb.put_pixel(8 + 48 / 2, 8 + 32 / 2, Color::rgb(255, 48, 24));
+    fb.draw_glass_panel(8, 8, 48, 32, 8, tint, 140, border, 80, true);
+    let (h3, m3) = glass_cache_stats();
+    if h3 != h2 || m3 != m2 + 1 {
+        return false;
+    }
+    let pass3 = snapshot(&fb);
+    pass3 != pass1
 }
 
 #[inline]

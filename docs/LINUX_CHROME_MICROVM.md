@@ -1,7 +1,7 @@
 # WMOS Linux Chrome MicroVM 技术架构与离线使用指南 / Architecture & Offline User Guide
 
 > **适用组件 / Components**: `kernel/src/arch/vmx_hw.rs`, `kernel/src/arch/microvm_io.rs`, `kernel/src/arch/linux_boot.rs`, `kernel/src/arch/microvm_dev.rs`, `kernel/src/arch/chrome_microvm.rs`, `tools/wmos_chrome_microvm_guest.c`, `tools/wmos_build_linux_chrome_disk.sh`  
-> **版本 / Release**: `v60.0.0`（支持真实上游 Linux `bzImage` 直接启动、PMM 零拷贝 `WMFB`/`WMIN` 与 Browser 实时启动控制台）  
+> **版本 / Release**: `v62.0.0`（支持双向 `WMIN v2` UTF-8 IME/剪贴板/右键/音频、IEEE CRC32 校验、Linux 6.12 PID 1 实时 `WMFB` 双帧 Chrome 视口渲染与 `iomem=relaxed`）  
 > **运行模式 / Mode**: 100% 离线双内核硬件虚拟化（Intel VT-x / AMD-V MicroVM） / 100% Offline Dual-Kernel Hardware Virtualization
 
 ---
@@ -63,7 +63,7 @@ To run **unmodified Linux Google Chrome / Chromium** (full Blink, V8, WebAssembl
 **标准内核启动命令行 / Standard Kernel Command Line**:
 
 ```text
-console=ttyS0,115200 root=/dev/vda rw quiet wmos_fb=0xe0000000 wmos_in=0xe1000000
+console=ttyS0,115200 root=/dev/vda rw quiet iomem=relaxed wmos_fb=0xe0000000 wmos_in=0xe1000000
 ```
 
 ---
@@ -80,19 +80,19 @@ console=ttyS0,115200 root=/dev/vda rw quiet wmos_fb=0xe0000000 wmos_in=0xe100000
 | `0x04` | `version` | `1` |
 | `0x08` | `width` | 画面宽度（默认 `1024`） / Framebuffer width in pixels |
 | `0x0C` | `height` | 画面高度（默认 `768`） / Framebuffer height in pixels |
-| `0x10` | `stride` | 每行字节数（`width * 4`） / Scanline stride in bytes |
+| `0x10` | `stride` | 每行像素数（`width`，与 Guest C99 `SharedFbHeader` 严格一致） / Scanline stride in pixels |
 | `0x14` | `frame_seq` | 单调递增帧序号（每次脏矩形更新后 `+1`） / Monotonic sequence counter |
 | `0x18` | `dirty_x` | 本帧脏矩形左上角 X / Dirty bounding box X |
 | `0x1C` | `dirty_y` | 本帧脏矩形左上角 Y / Dirty bounding box Y |
 | `0x20` | `dirty_w` | 本帧脏矩形宽度 / Dirty bounding box width |
 | `0x24` | `dirty_h` | 本帧脏矩形高度 / Dirty bounding box height |
 | `0x28` | `chrome_state` | `0=booting`, `1=ready`, `2=navigating`, `3=crashed` |
-| `0x2C..0x3C` | `reserved[5]` | 保留置 `0` / Reserved (`0`) |
+| `0x2C..0x3C` | `reserved[5]` | `reserved[0]` 存放帧像素 IEEE 802.3 CRC32 校验值（其余保留置 `0`） / `reserved[0]` holds IEEE CRC32 |
 | `0x40..` | `pixels[]` | `width * height` 个 `uint32_t` BGRA (`0x00RRGGBB`) 像素 |
 
-### 3.2 `SharedInputRing` (`0xE100_0000`, 1312 bytes in 4 KiB page)
+### 3.2 `SharedInputRing` (`0xE100_0000`, exact `4096` bytes `WMIN v2`)
 
-- **Header (32 bytes)**: `magic = 0x574D494E` (`"WMIN"`), `version = 1`, `head`（Host 写入单调索引）, `tail`（Guest 读取单调索引）, `reserved[4]`.
+- **Header (32 bytes)**: `magic = 0x574D494E` (`"WMIN"`), `version = 2`（向后兼容 `v1`）, `head`（Host 写入单调索引）, `tail`（Guest 读取单调索引）, `reserved[4]`.
 - **Events (`events[64]`, 64 × 16 bytes)**: 每条 `SharedInputEvent` 包含 `{ uint32_t type, uint32_t a, uint32_t b, uint32_t c }`：
 
 | `type` | Name | `a` | `b` | `c` | Guest 行为 / Guest Action |
@@ -104,8 +104,12 @@ console=ttyS0,115200 root=/dev/vda rw quiet wmos_fb=0xe0000000 wmos_in=0xe100000
 | `5` | `KeyChar` | ASCII `ch` | `0` | `0` | 注入可打印字符 / Return / Tab / BackSpace |
 | `6` | `KeySpecial` | `code` | `0` | `0` | 功能键（方向键、F1–F6、Home/End、Ctrl+键） |
 | `7` | `NavigateUrl` | `len` (`1..255`) | `0` | `0` | 从 `url_mailbox[0..len]` 读取 URL，`Ctrl+L` 输入并回车 |
+| `8` | `ImeUtf8` | `len` | `0` | `0` | 从 `ime_mailbox` 读取 UTF-8 文本注入 Guest |
+| `9` | `ClipboardSync` | `dir` | `len` | `0` | 双向同步 `clipboard_host` / `clipboard_guest`（`xclip` 或 PID 1 ACK） |
+| `10` | `MouseRight` | `x` | `y` | `0` | 右键菜单点击（`xdotool click 3`） |
+| `11` | `AudioCtl` | `cmd` | `val` | `0` | Guest 音频静音/音量控制 |
 
-- **URL Mailbox (`url_mailbox[256]`)**: 256 字节零结尾 ASCII URL 缓冲区（Host 在写入 `NavigateUrl` 事件前先写 `url_mailbox`）。
+- **Mailboxes**: 包含 `url_mailbox[256]` 与 `v2` 新增的 `clipboard_host`、`clipboard_guest` 与 `ime_mailbox` 双向邮箱缓冲区，整体精确占满 `4096` 字节物理页。
 
 ---
 

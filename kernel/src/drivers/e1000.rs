@@ -16,6 +16,8 @@ const REG_IMC: u64 = 0x00D8;
 const REG_RCTL: u64 = 0x0100;
 const REG_TCTL: u64 = 0x0400;
 const REG_TIPG: u64 = 0x0410;
+const REG_EXTCNF_CTRL: u64 = 0x0F00;
+const EXTCNF_CTRL_SWFLAG: u32 = 1 << 5;
 const REG_RDBAL: u64 = 0x2800;
 const REG_RDBAH: u64 = 0x2804;
 const REG_RDLEN: u64 = 0x2808;
@@ -138,13 +140,49 @@ unsafe fn mmio_write(base: u64, reg: u64, val: u32) {
     unsafe { write_volatile((base + reg) as *mut u32, val) }
 }
 
-/// Returns `true` for Intel `e1000e` / PCH / I210 / I211 / I217 / I218 / I219 devices that use the
-/// `EERD` shifted register format (`addr << 2`, DONE = bit 1).
+/// Returns `true` for Intel `e1000e` / PCH / I210 / I211 / I217 / I218 / I219 (Gen 10–14)
+/// and I225-V / I226-V 2.5GbE devices that use the `EERD` shifted register format (`addr << 2`, DONE = bit 1).
 #[inline]
 pub const fn is_e1000e_device(device_id: u16) -> bool {
-    matches!(device_id, 0x10D3 | 0x10EA | 0x10EF)
-        || (device_id & 0xFF00) == 0x1500
+    matches!(
+        device_id,
+        0x10D3
+            | 0x10EA
+            | 0x10EF
+            | 0x0D4E..=0x0D55
+            | 0x15F9..=0x15FC
+            | 0x1A1C..=0x1A1F
+            | 0x550A..=0x550D
+            | 0x15F2..=0x15F3
+            | 0x125B..=0x125C
+    ) || (device_id & 0xFF00) == 0x1500
         || (device_id & 0xFF00) == 0x0D00
+}
+
+/// Acquires the ICH/PCH `EXTCNF_CTRL.SWFLAG` (bit 5) semaphore with a bounded poll loop.
+/// Returns `true` when software ownership of the semaphore is confirmed by read-back.
+fn acquire_swflag_e1000e(mmio_base: u64) -> bool {
+    for _ in 0..50_000 {
+        unsafe {
+            let ctrl = mmio_read(mmio_base, REG_EXTCNF_CTRL);
+            if (ctrl & EXTCNF_CTRL_SWFLAG) == 0 {
+                mmio_write(mmio_base, REG_EXTCNF_CTRL, ctrl | EXTCNF_CTRL_SWFLAG);
+                if (mmio_read(mmio_base, REG_EXTCNF_CTRL) & EXTCNF_CTRL_SWFLAG) != 0 {
+                    return true;
+                }
+            }
+        }
+        core::hint::spin_loop();
+    }
+    false
+}
+
+/// Releases the ICH/PCH `EXTCNF_CTRL.SWFLAG` (bit 5) semaphore.
+fn release_swflag_e1000e(mmio_base: u64) {
+    unsafe {
+        let ctrl = mmio_read(mmio_base, REG_EXTCNF_CTRL);
+        mmio_write(mmio_base, REG_EXTCNF_CTRL, ctrl & !EXTCNF_CTRL_SWFLAG);
+    }
 }
 
 /// Encodes a 6-byte MAC address into Intel `RAL0` and `RAH0` register values with `RAH0.AV` (bit 31) set.
@@ -188,28 +226,44 @@ fn read_mac(mmio_base: u64, is_e1000e: bool) -> [u8; 6] {
     ];
 
     if mac == [0; 6] || mac == [0xFF; 6] {
+        // Acquire ICH/PCH EXTCNF_CTRL.SWFLAG before touching NVM/EEPROM on laptop PCH NICs.
+        let swflag_held = if is_e1000e {
+            acquire_swflag_e1000e(mmio_base)
+        } else {
+            false
+        };
         for word in 0..3u8 {
             if let Some(w) = read_eeprom_word(mmio_base, word, is_e1000e) {
                 mac[(word as usize) * 2] = (w & 0xFF) as u8;
                 mac[(word as usize) * 2 + 1] = ((w >> 8) & 0xFF) as u8;
             }
         }
+        if swflag_held {
+            release_swflag_e1000e(mmio_base);
+        }
     }
 
     mac
 }
 
-/// Verifies `e1000`/`e1000e` `EERD` family classification and `RAL0`/`RAH0.AV` encoding.
+/// Verifies `e1000`/`e1000e` `EERD` family classification (including I219 Gen 10–14 & I225/I226),
+/// `EXTCNF_CTRL` offset, and `RAL0`/`RAH0.AV` encoding.
 pub fn e1000_hw_selftest() -> bool {
     let classic_ok = !is_e1000e_device(0x100E)
         && !is_e1000e_device(0x100F)
         && !is_e1000e_device(0x1004);
-    let e1000e_ok = is_e1000e_device(0x10D3)
+    let legacy_e1000e_ok = is_e1000e_device(0x10D3)
         && is_e1000e_device(0x10EA)
         && is_e1000e_device(0x10EF)
         && is_e1000e_device(0x153A)
-        && is_e1000e_device(0x15B8)
-        && is_e1000e_device(0x0D4E);
+        && is_e1000e_device(0x15B8);
+    let i219_gen10_14_ok = (0x0D4E..=0x0D55).all(is_e1000e_device)
+        && (0x15F9..=0x15FC).all(is_e1000e_device)
+        && (0x1A1C..=0x1A1F).all(is_e1000e_device)
+        && (0x550A..=0x550D).all(is_e1000e_device);
+    let i225_i226_ok = (0x15F2..=0x15F3).all(is_e1000e_device)
+        && (0x125B..=0x125C).all(is_e1000e_device);
+    let swflag_const_ok = REG_EXTCNF_CTRL == 0x0F00 && EXTCNF_CTRL_SWFLAG == (1u32 << 5);
     let sample_mac = [0x00, 0x0C, 0x29, 0xAA, 0xBB, 0xCC];
     let (ral, rah) = encode_ral_rah(sample_mac);
     let av_set = (rah & (1u32 << 31)) != 0;
@@ -221,7 +275,13 @@ pub fn e1000_hw_selftest() -> bool {
         (rah & 0xFF) as u8,
         ((rah >> 8) & 0xFF) as u8,
     ];
-    classic_ok && e1000e_ok && av_set && decoded == sample_mac
+    classic_ok
+        && legacy_e1000e_ok
+        && i219_gen10_14_ok
+        && i225_i226_ok
+        && swflag_const_ok
+        && av_set
+        && decoded == sample_mac
 }
 
 fn free_frames(frames: &[u64]) {
@@ -232,7 +292,7 @@ fn free_frames(frames: &[u64]) {
     }
 }
 
-/// Probes PCI for an Intel e1000/e1000e NIC (QEMU + real PC I217/I218/I219/82577/82579/I210/I211),
+/// Probes PCI for an Intel e1000/e1000e/I225/I226 NIC (QEMU + real PC I217/I218/I219 Gen 10–14/82577/82579/I210/I211/I225/I226),
 /// maps MMIO, initializes RX/TX rings, and returns [`NicInfo`].
 pub fn init() -> Option<NicInfo> {
     let dev = pci::devices().into_iter().find(|d| {
@@ -264,8 +324,12 @@ pub fn init() -> Option<NicInfo> {
                     | 0x15D7
                     | 0x15D8
                     | 0x15E3
-                    | 0x0D4E
-                    | 0x0D4F
+                    | 0x0D4E..=0x0D55
+                    | 0x15F9..=0x15FC
+                    | 0x1A1C..=0x1A1F
+                    | 0x550A..=0x550D
+                    | 0x15F2..=0x15F3
+                    | 0x125B..=0x125C
             )
     })?;
 

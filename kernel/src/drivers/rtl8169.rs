@@ -1,4 +1,5 @@
-//! Realtek PCIe Gigabit Ethernet driver (`RTL8168` / `RTL8111` / `RTL8169` / `RTL8101E` / `RTL8125`).
+//! Realtek PCIe Gigabit/2.5GbE/5GbE Ethernet driver (`RTL8168` / `RTL8111` / `RTL8169` /
+//! `RTL8101E` / `RTL8125` / `RTL8126` / `Killer E2600`).
 //!
 //! Covers the vast majority of consumer x86_64 Windows PC motherboards (`vendor=0x10EC`).
 
@@ -26,11 +27,16 @@ const REG_ISR: u64 = 0x3E;
 const REG_TCR: u64 = 0x40;
 const REG_RCR: u64 = 0x44;
 const REG_CFG9346: u64 = 0x50;
+const REG_PHYSTAT: u64 = 0x6C;
 const REG_RMS: u64 = 0xDA;
 const REG_CPCR: u64 = 0xE0;
 const REG_RDSAR_LO: u64 = 0xE4;
 const REG_RDSAR_HI: u64 = 0xE8;
 const REG_MTPS: u64 = 0xEC;
+
+const PHYSTAT_LINK_UP: u8 = 1 << 1;
+const RX_MAX_SIZE_CLASSIC: u16 = 0x0600;
+const RX_MAX_SIZE_RTL8125: u16 = 0x3FFF;
 
 const DESC_OWN: u32 = 1 << 31;
 const DESC_EOR: u32 = 1 << 30;
@@ -126,15 +132,57 @@ unsafe fn w32(base: u64, off: u64, v: u32) {
     unsafe { write_volatile((base + off) as *mut u32, v) }
 }
 
-/// Probes PCI for Realtek RTL8168/8111/8169/8101E/8125 Gigabit Ethernet controllers.
+/// Returns `true` for Realtek 2.5GbE/5GbE (`RTL8125`, `RTL8126`, and `Killer E2600`) controllers.
+#[inline]
+pub const fn is_rtl8125_family(device_id: u16) -> bool {
+    matches!(device_id, 0x8125 | 0x8126 | 0x2600)
+}
+
+/// Returns `true` for any PCI device ID supported by this Realtek driver (`vendor=0x10EC`).
+#[inline]
+pub const fn is_supported_device(device_id: u16) -> bool {
+    matches!(
+        device_id,
+        0x8136 | 0x8161 | 0x8162 | 0x8167 | 0x8168 | 0x8169 | 0x8125 | 0x8126 | 0x2600
+    )
+}
+
+/// Returns the safe `REG_RMS` (`0xDA`) receive maximum size for `device_id`.
+/// RTL8125/8126/E2600 MACs expect the safe `0x3FFF` register ceiling while RX descriptors remain bounded to `BUF_SIZE`.
+#[inline]
+pub const fn rx_max_size_for_device(device_id: u16) -> u16 {
+    if is_rtl8125_family(device_id) {
+        RX_MAX_SIZE_RTL8125
+    } else {
+        RX_MAX_SIZE_CLASSIC
+    }
+}
+
+/// Verifies Realtek PCI match table, RTL8125/8126/Killer E2600 classification,
+/// `REG_RMS` (`0x3FFF` vs `0x0600`) selection, and `REG_PHYSTAT` offset.
+#[allow(dead_code)]
+pub fn rtl8169_hw_selftest() -> bool {
+    let classic_ids = [0x8136u16, 0x8161, 0x8162, 0x8167, 0x8168, 0x8169];
+    let rtl8125_ids = [0x8125u16, 0x8126, 0x2600];
+    let classic_ok = classic_ids.iter().all(|&id| {
+        is_supported_device(id)
+            && !is_rtl8125_family(id)
+            && rx_max_size_for_device(id) == RX_MAX_SIZE_CLASSIC
+    });
+    let r25_ok = rtl8125_ids.iter().all(|&id| {
+        is_supported_device(id)
+            && is_rtl8125_family(id)
+            && rx_max_size_for_device(id) == RX_MAX_SIZE_RTL8125
+    });
+    let neg_ok = !is_supported_device(0x8139) && !is_rtl8125_family(0x8139);
+    classic_ok && r25_ok && neg_ok && REG_PHYSTAT == 0x6C
+}
+
+/// Probes PCI for Realtek RTL8168/8111/8169/8101E/8125/8126 and Killer E2600 Ethernet controllers.
 pub fn init() -> Option<NicInfo> {
-    let dev = pci::devices().into_iter().find(|d| {
-        d.vendor_id == 0x10EC
-            && matches!(
-                d.device_id,
-                0x8168 | 0x8169 | 0x8136 | 0x8167 | 0x8161 | 0x8162 | 0x8125
-            )
-    })?;
+    let dev = pci::devices()
+        .into_iter()
+        .find(|d| d.vendor_id == 0x10EC && is_supported_device(d.device_id))?;
 
     // PCIe RTL8168/8111 exposes MMIO on BAR2 (0x18); PCI RTL8169 uses BAR0/BAR1.
     let mut bar_phys = 0u64;
@@ -226,10 +274,11 @@ pub fn init() -> Option<NicInfo> {
         }
 
         // Unlock configuration registers, program DMA descriptors & RX/TX rules
+        let rms = rx_max_size_for_device(dev.device_id);
         w8(mmio, REG_CFG9346, 0xC0);
         w16(mmio, REG_IMR, 0x0000);
         w16(mmio, REG_ISR, 0xFFFF);
-        w16(mmio, REG_RMS, 0x0600); // 1536 bytes max RX
+        w16(mmio, REG_RMS, rms);
         w8(mmio, REG_MTPS, 0x3F); // Max TX packet size
         w16(mmio, REG_CPCR, 0x0000);
         w32(mmio, REG_RDSAR_LO, (rx_ring_phys & 0xFFFF_FFFF) as u32);
@@ -242,6 +291,18 @@ pub fn init() -> Option<NicInfo> {
         w8(mmio, REG_CMD, 0x0C); // Enable TX + RX
         w8(mmio, REG_CFG9346, 0x00); // Lock config registers
     }
+    let link_up = (unsafe { r8(mmio, REG_PHYSTAT) } & PHYSTAT_LINK_UP) != 0;
+    crate::serial_println!(
+        "[wmos] rtl8169 init dev={:#06x} family={} rms={:#06x} link={}",
+        dev.device_id,
+        if is_rtl8125_family(dev.device_id) {
+            "rtl8125"
+        } else {
+            "rtl8169"
+        },
+        rx_max_size_for_device(dev.device_id),
+        if link_up { "up" } else { "down" }
+    );
 
     let info = NicInfo {
         mac,

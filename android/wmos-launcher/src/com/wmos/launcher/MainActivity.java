@@ -18,6 +18,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.provider.OpenableColumns;
 import android.text.InputType;
+import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -39,13 +40,15 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 
 /**
- * WMOS v32.0.0 Zero-Root Android Mobile Launcher & Native Super Device LAN Companion.
- * 1) Launches the real WMOS x86_64 kernel image (wmos.img) via Termux + QEMU + UEFI OVMF.
- * 2) Built-in zero-dependency LAN Super Device Companion (UDP :19996 Discovery & Universal Clipboard,
+ * WMOS v62.0.0 Zero-Root Android Mobile Launcher & Native Super Device LAN Companion.
+ * 1) Live hardware compatibility probe (ABI, API level, Android 13+ ARM64 AVF/pKVM, display DPI).
+ * 2) Launches WMOS via 1-tap Native ARM64 AVF or x86_64 iOS 18 (Termux + QEMU + UEFI OVMF).
+ * 3) Built-in zero-dependency LAN Super Device Companion (UDP :19996 Discovery & Universal Clipboard,
  *    TCP :19997 WMOS-DROP1 AirDrop binary file transfer directly from Android to PC WMOS).
  */
 public class MainActivity extends Activity {
 
+    private static final String WMOS_VERSION = "62.0.0";
     private static final String RELEASE_IMG_URL =
             "https://github.com/wmsir/wmos/releases/latest/download/wmos.img";
     private static final String RELEASE_ARM64_URL =
@@ -63,8 +66,13 @@ public class MainActivity extends Activity {
     private String selectedRam = "512";
     private String selectedCpus = "2";
     private String customImgHint = "";
+    private boolean avfReady = false;
+    private String recommendedArch = "x86_64";
+    private String recommendedProfile = "phone";
 
     private TextView statusBadge;
+    private TextView compatSummary;
+    private TextView modeHintLabel;
     private TextView previewCmd;
     private EditText peerIpInput;
     private TextView superdevStatus;
@@ -97,50 +105,66 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         islandLp.gravity = Gravity.CENTER_HORIZONTAL;
         islandLp.bottomMargin = dp(16);
-        TextView islandTxt = label("WMOS v40.0.0  •  x86_64 + 原生 ARM64 / E2EE 云同步 / Wasm", 12, "#E2ECFF", true);
+        TextView islandTxt = label("WMOS v" + WMOS_VERSION + "  •  ARM64 AVF + x86_64 iOS 18 / 超级终端", 12, "#E2ECFF", true);
         island.addView(islandTxt);
         root.addView(island, islandLp);
 
         // Title + Subtitle
-        TextView title = label("WMOS 移动启动器", 24, "#FFFFFF", true);
+        TextView title = label("WMOS v" + WMOS_VERSION + " 移动启动器", 24, "#FFFFFF", true);
         title.setGravity(Gravity.CENTER);
         root.addView(title);
 
-        String abi = Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
-        TextView sub = label("零 Root 真核启动 • " + Build.MODEL + " (" + abi + ")", 13, "#9AB0D4", false);
+        String primaryAbi = Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
+        TextView sub = label("零 Root 真核启动 • " + Build.MODEL + " (" + primaryAbi + ", API " + Build.VERSION.SDK_INT + ")", 13, "#9AB0D4", false);
         sub.setGravity(Gravity.CENTER);
         sub.setPadding(0, dp(4), 0, dp(14));
         root.addView(sub);
 
-        // Live Environment Card
+        // Compute live device hardware compatibility before building cards
+        String compatText = probeDeviceCompatibility();
+        selectedArch = recommendedArch;
+        selectedProfile = recommendedProfile;
+
+        // Live Environment & Device Hardware Compatibility Card
         LinearLayout envCard = card();
-        statusBadge = label("", 13, "#6EE7B7", true);
+        envCard.addView(label("设备硬件兼容性体检", 14, "#FFFFFF", true));
+        statusBadge = label("", 12, "#6EE7B7", true);
+        statusBadge.setPadding(0, dp(6), 0, 0);
         envCard.addView(statusBadge);
+        compatSummary = label(compatText, 12, "#C7D7F5", false);
+        compatSummary.setTypeface(Typeface.MONOSPACE);
+        compatSummary.setPadding(0, dp(8), 0, 0);
+        envCard.addView(compatSummary);
         TextView note = label(
-                "说明：零售安卓机 Bootloader 锁定且为 ARM64 架构，本启动器通过零 Root Termux + QEMU/UEFI "
-                        + "以 640×960 竖屏直接引导真实 wmos.img 内核，开机直入 iOS 18 灵动岛桌面，内置中文拼音软键盘与超级终端隔空投送。",
-                12, "#A8B8D8", false);
-        note.setPadding(0, dp(6), 0, 0);
+                "说明：支持 Android 13+ ARM64 AVF/pKVM 原生微内核模式，或通过零 Root Termux + QEMU/UEFI 启动完整 x86_64 wmos.img（竖屏自动进入 iOS 18 灵动岛桌面）。",
+                11, "#A8B8D8", false);
+        note.setPadding(0, dp(8), 0, 0);
         envCard.addView(note);
         root.addView(envCard);
 
-        // 1. Kernel Architecture & Apple Device Profile Selector
+        // 1. 1-Tap Mode Selector (Native ARM64 AVF vs x86_64 iOS 18) & Profile
         LinearLayout profCard = card();
-        profCard.addView(label("1. 选择内核架构与苹果系统形态", 14, "#FFFFFF", true));
+        profCard.addView(label("1. 一键运行模式与苹果系统形态", 14, "#FFFFFF", true));
         LinearLayout archRow = hRow();
-        String[] archNames = {"x86_64 完整苹果桌面\n(wmos.img)", "ARM64 原生微内核\n(wmos-aarch64 / AVF)"};
+        String[] archNames = {"x86_64 iOS 18\n(Termux + QEMU)", "Native ARM64 AVF\n(pKVM 原生微内核)"};
         String[] archKeys = {"x86_64", "aarch64"};
         for (int i = 0; i < 2; i++) {
             final String key = archKeys[i];
-            TextView b = pillButton(archNames[i], i == 0);
+            TextView b = pillButton(archNames[i], key.equals(selectedArch));
             b.setOnClickListener(v -> {
                 selectedArch = key;
+                if ("x86_64".equals(key)) {
+                    selectedProfile = "phone";
+                }
                 refreshUi();
             });
             archBtns[i] = b;
             archRow.addView(b, weightLp(i == 0 ? 8 : 0));
         }
         profCard.addView(archRow);
+        modeHintLabel = label("", 11, "#7DD3FC", false);
+        modeHintLabel.setPadding(0, dp(8), 0, 0);
+        profCard.addView(modeHintLabel);
         LinearLayout profRow = hRow();
         String[] profNames = {"iPhone\niOS 18", "iPad\niPadOS 18", "Mac\nmacOS"};
         String[] profKeys = {"phone", "tablet", "desktop"};
@@ -263,6 +287,67 @@ public class MainActivity extends Activity {
         refreshUi();
     }
 
+    private String probeDeviceCompatibility() {
+        StringBuilder abiList = new StringBuilder();
+        boolean isArm64 = false;
+        String[] abis = Build.SUPPORTED_ABIS;
+        for (int i = 0; i < abis.length; i++) {
+            if (i > 0) abiList.append(", ");
+            abiList.append(abis[i]);
+            if ("arm64-v8a".equals(abis[i])) {
+                isArm64 = true;
+            }
+        }
+        if (abiList.length() == 0) {
+            abiList.append("unknown");
+        }
+
+        int sdk = Build.VERSION.SDK_INT;
+        boolean isAndroid13Plus = sdk >= 33;
+        boolean hasAvfFeature = getPackageManager().hasSystemFeature("android.software.virtualization_framework");
+        boolean hasKvmNode = new File("/dev/kvm").exists();
+        avfReady = isArm64 && isAndroid13Plus && (hasAvfFeature || hasKvmNode);
+
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        int widthPx = dm.widthPixels;
+        int heightPx = dm.heightPixels;
+        int dpi = dm.densityDpi > 0 ? dm.densityDpi : 160;
+        int minPx = Math.min(widthPx, heightPx);
+        int maxPx = Math.max(widthPx, heightPx);
+        int swDp = (minPx * 160) / dpi;
+
+        if (swDp >= 600) {
+            recommendedProfile = "tablet";
+        } else if (maxPx >= 1600 && dpi <= 240) {
+            recommendedProfile = "desktop";
+        } else {
+            recommendedProfile = "phone";
+        }
+        recommendedArch = avfReady ? "aarch64" : "x86_64";
+
+        String avfStatus;
+        if (avfReady) {
+            avfStatus = "READY (AVF=" + hasAvfFeature + ", /dev/kvm=" + hasKvmNode + ")";
+        } else if (isArm64 && isAndroid13Plus) {
+            avfStatus = "API 33+ ARM64 (firmware pKVM disabled/hidden)";
+        } else {
+            avfStatus = "Unavailable (requires Android 13+ & arm64-v8a)";
+        }
+
+        String recProfileLabel = "tablet".equals(recommendedProfile)
+                ? "iPadOS 18 (960x640)"
+                : ("desktop".equals(recommendedProfile) ? "macOS (1280x800)" : "iOS 18 (640x960)");
+        String recModeLabel = "aarch64".equals(recommendedArch)
+                ? "Native ARM64 AVF"
+                : "x86_64 iOS 18";
+
+        return "ABI     : " + abiList + "\n"
+                + "Android : " + Build.VERSION.RELEASE + " (API " + sdk + ")\n"
+                + "AVF/pKVM: " + avfStatus + "\n"
+                + "Display : " + widthPx + "x" + heightPx + " px @ " + dpi + " dpi (sw=" + swDp + "dp)\n"
+                + "Auto Rec: " + recModeLabel + " / " + recProfileLabel;
+    }
+
     private void refreshUi() {
         boolean hasTermux = isInstalled("com.termux");
         File dlImg = new File(Environment.getExternalStoragePublicDirectory(
@@ -270,9 +355,22 @@ public class MainActivity extends Activity {
         boolean hasImg = dlImg.exists() || !customImgHint.isEmpty();
 
         String status = "Termux: " + (hasTermux ? "已安装" : "未安装 (请先从 F-Droid 安装)")
-                + "  |  wmos.img: " + (hasImg ? "就绪" : "待下载");
+                + "  |  wmos.img: " + (hasImg ? "就绪" : "待下载")
+                + "  |  AVF: " + (avfReady ? "就绪" : "兼容模式");
         statusBadge.setText(status);
-        statusBadge.setTextColor(Color.parseColor(hasTermux ? "#6EE7B7" : "#FBBF24"));
+        statusBadge.setTextColor(Color.parseColor(hasTermux || avfReady ? "#6EE7B7" : "#FBBF24"));
+
+        if (modeHintLabel != null) {
+            if ("aarch64".equals(selectedArch)) {
+                modeHintLabel.setText(avfReady
+                        ? "当前模式：Native ARM64 AVF（本机已具备 Android 13+ ARM64 虚拟化能力）"
+                        : "当前模式：Native ARM64 AVF（未检测到 pKVM，Termux 将以 qemu-system-aarch64 兼容运行）");
+                modeHintLabel.setTextColor(Color.parseColor(avfReady ? "#6EE7B7" : "#FBBF24"));
+            } else {
+                modeHintLabel.setText("当前模式：x86_64 iOS 18（引导完整 wmos.img，竖屏自动启用灵动岛桌面）");
+                modeHintLabel.setTextColor(Color.parseColor("#7DD3FC"));
+            }
+        }
 
         String[] archKeys = {"x86_64", "aarch64"};
         for (int i = 0; i < 2; i++) {
@@ -372,7 +470,7 @@ public class MainActivity extends Activity {
             String fileName = isArm64 ? "wmos-aarch64-avf.tar.gz" : "wmos.img";
             DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
             DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
-            req.setTitle("WMOS v40.0.0 系统镜像 (" + fileName + ")");
+            req.setTitle("WMOS v" + WMOS_VERSION + " 系统镜像 (" + fileName + ")");
             req.setDescription(isArm64 ? "正在下载 WMOS 原生 ARM64 微内核镜像..." : "正在下载真实 WMOS x86_64 磁盘镜像...");
             req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
             req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "WMOS/" + fileName);
@@ -491,7 +589,7 @@ public class MainActivity extends Activity {
             if (cs != null) text = cs.toString();
         }
         if (text.trim().isEmpty()) {
-            text = "Hello from Android WMOS Launcher v32.0.0";
+            text = "Hello from Android WMOS Launcher v" + WMOS_VERSION;
         }
         final String clipPayload = text.length() > 512 ? text.substring(0, 512) : text;
         final String ip = targetPeerIp();

@@ -39,7 +39,7 @@ bash ~/.wmos/wmos_android_launcher.sh --download --profile phone
 
 ### 第 3 步：连接画面进入 WMOS iOS 18
 - 启动后打开 **AVNC**（或在 `WMOS Launcher` 中点击 **「打开 VNC / Termux:X11 画面」**），连接地址 **`127.0.0.1:5901`**；
-- 数秒后即可看到 **WMOS v26.0.0 iOS 18 竖屏主屏幕**：
+- 数秒后即可看到 **WMOS v62.0.0 iOS 18 竖屏主屏幕**（`WMOS-Launcher.apk v62.0.0` / `versionCode=6200` 内置本机硬件兼容度、AVF/pKVM 就绪度检测卡片及 `Native ARM64 AVF` / `x86_64 iOS 18` 架构切换器）：
   - 点击顶部 **灵动岛（Dynamic Island）** 可展开/收起实时音乐播控卡片；
   - 点击右上角状态栏可下拉 **控制中心**（随时切换 `Mac / iPad / iPhone` 形态与调节系统音量）；
   - 点击底部 **Home 指示条** 或应用内 `< 主屏幕` 即可返回桌面，点击 `多任务` 打开卡片切换器。

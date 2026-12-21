@@ -583,7 +583,7 @@ fi
 # and extract authoritative Mozilla NSS WebPKI Root CA index (/disk/certs/roots.idx + roots.pem)
 python3 - <<'PY'
 import base64, hashlib, os, re, struct
-meta = b"vendor=intel-iwlwifi-ref\nversion=61.0.0\narch=x86_64\n"
+meta = b"vendor=intel-iwlwifi-ref\nversion=62.0.0\narch=x86_64\n"
 payload = b"WMOS-80211-FW-REF-MICROCODE-TLV-V42" + bytes(range(64))
 digest = hashlib.sha256(payload).digest()
 blob = b"WMOSFW1\x00" + struct.pack("<II", len(meta), len(payload)) + digest + meta + payload
@@ -637,7 +637,7 @@ print(f"Extracted {len(seen)} authoritative WebPKI Root CAs -> dist/roots.idx & 
 
 # Generate extended Chinese Pinyin IME disk dictionary (/disk/ime/pinyin.dict)
 ime_dict = [
-    "# WMOS v61.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
+    "# WMOS v62.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
     "shangyong=商用,商业,使用\n",
     "weimeng=威梦,威梦系统\n",
     "neicheng=内核,内存\n",
@@ -834,17 +834,25 @@ tar -czf dist/wmos-android-kit.tar.gz \
     android/wmos-launcher \
     docs/ANDROID_GUIDE.md
 
-# Package Bare-Metal Windows PC USB Installer Kit (including Cross-Platform Super Device & Cloud Sync Companion)
+# Package Bare-Metal Windows PC USB Installer Kit (including Cross-Platform GUI Wizard, Dual-Boot, Super Device & Cloud Sync)
 cp tools/wmos_flash_usb.ps1 dist/wmos_flash_usb.ps1
 rm -f dist/wmos-pc-installer-kit.tar.gz
 tar -czf dist/wmos-pc-installer-kit.tar.gz \
     tools/wmos_flash_usb.ps1 \
+    tools/wmos_install_wizard.ps1 \
+    tools/wmos_installer_gui.py \
+    tools/wmos_dualboot_assistant.py \
     tools/wmos_superdevice.py \
     tools/wmos_cloud_sync.py \
     tools/wmos_chrome_microvm_guest.c \
     tools/wmos_build_linux_chrome_disk.sh \
     docs/LINUX_CHROME_MICROVM.md \
     docs/PC_INSTALL_GUIDE.md
+
+# Verify cross-platform GUI installer wizard headless self-test
+GUI_INST_OUT="$(python3 tools/wmos_installer_gui.py --self-test | tr '\n' ' ')"
+echo "Installer GUI self-test: ${GUI_INST_OUT}"
+echo "${GUI_INST_OUT}" | grep -qF "WMOS_INSTALLER_GUI_SELFTEST_PASS"
 
 # Verify enterprise canary & compliance bundler tooling
 ENT_OPS_OUT="$(python3 tools/wmos_enterprise_ops.py --self-test | tr '\n' ' ')"

@@ -18,9 +18,13 @@
 
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
+#ifdef __linux__
+#define _DEFAULT_SOURCE
+#endif
 #endif
 
 #include <errno.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,6 +41,12 @@
 #include <unistd.h>
 #endif
 
+#ifdef __linux__
+#include <sys/mount.h>
+#include <sys/reboot.h>
+#include <sys/sysmacros.h>
+#endif
+
 /* -------------------------------------------------------------------------- */
 /* WMOS MicroVM Shared-Memory Protocol Constants                              */
 /* -------------------------------------------------------------------------- */
@@ -47,9 +57,12 @@
 #define WMOS_FB_MAGIC          0x574D4642U /* "WMFB" */
 #define WMOS_IN_MAGIC          0x574D494EU /* "WMIN" */
 #define WMOS_PROTO_VERSION     1U
+#define WMOS_IN_VERSION        2U
 
 #define WMOS_INPUT_RING_CAP    64U
 #define WMOS_URL_MAILBOX_CAP   256U
+#define WMOS_URL_SLOTS         4U
+#define WMOS_MAILBOX_CAP       256U
 #define WMOS_PAGE_SIZE         4096U
 
 #define WMOS_CHROME_BOOTING    0U
@@ -57,13 +70,26 @@
 #define WMOS_CHROME_NAVIGATING 2U
 #define WMOS_CHROME_CRASHED    3U
 
-#define WMOS_EVT_MOUSE_MOVE    1U
-#define WMOS_EVT_MOUSE_DOWN    2U
-#define WMOS_EVT_MOUSE_UP      3U
-#define WMOS_EVT_MOUSE_WHEEL   4U
-#define WMOS_EVT_KEY_CHAR      5U
-#define WMOS_EVT_KEY_SPECIAL   6U
-#define WMOS_EVT_NAVIGATE_URL  7U
+#define WMOS_EVT_MOUSE_MOVE      1U
+#define WMOS_EVT_MOUSE_DOWN      2U
+#define WMOS_EVT_MOUSE_UP        3U
+#define WMOS_EVT_MOUSE_WHEEL     4U
+#define WMOS_EVT_KEY_CHAR        5U
+#define WMOS_EVT_KEY_SPECIAL     6U
+#define WMOS_EVT_NAVIGATE_URL    7U
+#define WMOS_EVT_IME_UTF8        8U
+#define WMOS_EVT_CLIPBOARD_SYNC  9U
+#define WMOS_EVT_MOUSE_RIGHT     10U
+#define WMOS_EVT_AUDIO_CTL       11U
+
+#define WMOS_CLIP_HOST_TO_GUEST  0U
+#define WMOS_CLIP_GUEST_TO_HOST  1U
+#define WMOS_MOUSE_RIGHT_CLICK   0U
+#define WMOS_MOUSE_RIGHT_DOWN    1U
+#define WMOS_MOUSE_RIGHT_UP      2U
+#define WMOS_AUDIO_MUTE          0U
+#define WMOS_AUDIO_UNMUTE        1U
+#define WMOS_AUDIO_SET_VOLUME    2U
 
 /* WMOS KeySpecial codes aligned with kernel/src/drivers/keyboard.rs */
 #define WMOS_KEY_BACKSPACE     1U
@@ -123,17 +149,27 @@ typedef struct {
     uint32_t version;
     uint32_t head;
     uint32_t tail;
-    uint32_t reserved[4];
+    uint32_t cap;
+    uint32_t dropped;
+    uint32_t url_lens[WMOS_URL_SLOTS];
+    uint32_t reserved[6]; /* [0]=clip_host_len, [1]=clip_guest_len, [2]=ime_len */
     SharedInputEvent events[WMOS_INPUT_RING_CAP];
-    char url_mailbox[WMOS_URL_MAILBOX_CAP];
+    char url_mailbox[WMOS_URL_SLOTS][WMOS_URL_MAILBOX_CAP];
+    char clipboard_host[WMOS_MAILBOX_CAP];
+    char clipboard_guest[WMOS_MAILBOX_CAP];
+    char ime_mailbox[WMOS_MAILBOX_CAP];
+    uint8_t pad[1216];
 } SharedInputRing;
 
-/* Compile-time ISO C99 wire-layout assertions */
+/* Compile-time ISO C99 wire-layout assertions (byte-for-byte with microvm_dev.rs) */
 typedef char wmos_assert_fb_hdr_64[sizeof(SharedFbHeader) == 64U ? 1 : -1];
 typedef char wmos_assert_in_evt_16[sizeof(SharedInputEvent) == 16U ? 1 : -1];
-typedef char wmos_assert_in_ring_sz[
-    sizeof(SharedInputRing) == (32U + WMOS_INPUT_RING_CAP * 16U + WMOS_URL_MAILBOX_CAP) ? 1 : -1
-];
+typedef char wmos_assert_in_ring_4096[sizeof(SharedInputRing) == 4096U ? 1 : -1];
+typedef char wmos_assert_off_events[offsetof(SharedInputRing, events) == 64U ? 1 : -1];
+typedef char wmos_assert_off_url[offsetof(SharedInputRing, url_mailbox) == 1088U ? 1 : -1];
+typedef char wmos_assert_off_clip_h[offsetof(SharedInputRing, clipboard_host) == 2112U ? 1 : -1];
+typedef char wmos_assert_off_clip_g[offsetof(SharedInputRing, clipboard_guest) == 2368U ? 1 : -1];
+typedef char wmos_assert_off_ime[offsetof(SharedInputRing, ime_mailbox) == 2624U ? 1 : -1];
 
 /* -------------------------------------------------------------------------- */
 /* Memory Barrier & String / Integer Helpers                                  */
@@ -151,6 +187,20 @@ static void magic_to_str(uint32_t magic, char out[5]) {
     out[2] = (char)((magic >> 8) & 0xFFU);
     out[3] = (char)(magic & 0xFFU);
     out[4] = '\0';
+}
+
+static uint32_t crc32_ieee(const uint8_t *data, size_t len) {
+    uint32_t crc = 0xFFFFFFFFU;
+    size_t i;
+    uint32_t b;
+    for (i = 0U; i < len; i++) {
+        crc ^= (uint32_t)data[i];
+        for (b = 0U; b < 8U; b++) {
+            uint32_t poly = (crc & 1U) ? 0xEDB88320U : 0U;
+            crc = (crc >> 1) ^ poly;
+        }
+    }
+    return ~crc;
 }
 
 static uint32_t fnv1a_pixels(const uint32_t *pixels, uint32_t count) {
@@ -210,7 +260,7 @@ static void fb_header_init(SharedFbHeader *hdr, uint32_t width, uint32_t height)
     hdr->version = WMOS_PROTO_VERSION;
     hdr->width = width;
     hdr->height = height;
-    hdr->stride = width * 4U;
+    hdr->stride = width; /* stride in pixels, matching microvm_dev.rs */
     hdr->frame_seq = 0U;
     hdr->dirty_x = 0U;
     hdr->dirty_y = 0U;
@@ -233,13 +283,24 @@ static void fb_commit_dirty(SharedFbHeader *hdr, uint32_t dx, uint32_t dy, uint3
     wmos_memory_barrier();
 }
 
+static int input_ring_is_valid(const SharedInputRing *ring) {
+    return (ring->magic == WMOS_IN_MAGIC &&
+            (ring->version == 1U || ring->version == WMOS_IN_VERSION) &&
+            ring->cap == WMOS_INPUT_RING_CAP);
+}
+
 static void input_ring_init(SharedInputRing *ring) {
     uint32_t i;
     ring->magic = WMOS_IN_MAGIC;
-    ring->version = WMOS_PROTO_VERSION;
+    ring->version = WMOS_IN_VERSION;
     ring->head = 0U;
     ring->tail = 0U;
-    for (i = 0U; i < 4U; i++) {
+    ring->cap = WMOS_INPUT_RING_CAP;
+    ring->dropped = 0U;
+    for (i = 0U; i < WMOS_URL_SLOTS; i++) {
+        ring->url_lens[i] = 0U;
+    }
+    for (i = 0U; i < 6U; i++) {
         ring->reserved[i] = 0U;
     }
     for (i = 0U; i < WMOS_INPUT_RING_CAP; i++) {
@@ -248,7 +309,11 @@ static void input_ring_init(SharedInputRing *ring) {
         ring->events[i].b = 0U;
         ring->events[i].c = 0U;
     }
-    memset(ring->url_mailbox, 0, WMOS_URL_MAILBOX_CAP);
+    memset(ring->url_mailbox, 0, sizeof(ring->url_mailbox));
+    memset(ring->clipboard_host, 0, sizeof(ring->clipboard_host));
+    memset(ring->clipboard_guest, 0, sizeof(ring->clipboard_guest));
+    memset(ring->ime_mailbox, 0, sizeof(ring->ime_mailbox));
+    memset(ring->pad, 0, sizeof(ring->pad));
     wmos_memory_barrier();
 }
 
@@ -256,13 +321,14 @@ static int input_ring_push(SharedInputRing *ring, const SharedInputEvent *ev) {
     uint32_t head;
     uint32_t tail;
     uint32_t slot;
-    if (ring->magic != WMOS_IN_MAGIC) {
+    if (!input_ring_is_valid(ring)) {
         return -1;
     }
     head = ring->head;
     wmos_memory_barrier();
     tail = ring->tail;
     if ((head - tail) >= WMOS_INPUT_RING_CAP) {
+        ring->dropped = ring->dropped + 1U;
         return -1;
     }
     slot = head & (WMOS_INPUT_RING_CAP - 1U);
@@ -279,7 +345,7 @@ static int input_ring_pop(SharedInputRing *ring, SharedInputEvent *out) {
     uint32_t head;
     uint32_t tail;
     uint32_t slot;
-    if (ring->magic != WMOS_IN_MAGIC) {
+    if (!input_ring_is_valid(ring)) {
         return -1;
     }
     tail = ring->tail;
@@ -298,33 +364,117 @@ static int input_ring_pop(SharedInputRing *ring, SharedInputEvent *out) {
     return 0;
 }
 
-static int input_ring_write_url(SharedInputRing *ring, const char *url, uint32_t *out_len) {
-    size_t len = strlen(url);
+static uint32_t copy_cstr_buf(char *dst, size_t dst_cap, const char *src) {
+    size_t len = 0U;
+    size_t max_len;
+    if (dst_cap == 0U) {
+        return 0U;
+    }
+    max_len = dst_cap - 1U;
+    memset(dst, 0, dst_cap);
+    if (src != NULL) {
+        len = strlen(src);
+        if (len > max_len) {
+            len = max_len;
+            while (len > 0U && (((unsigned char)src[len]) & 0xC0U) == 0x80U) {
+                len--;
+            }
+        }
+        if (len > 0U) {
+            memcpy(dst, src, len);
+        }
+    }
+    dst[len] = '\0';
+    return (uint32_t)len;
+}
+
+static size_t read_cstr_buf(const char *src, size_t src_cap, uint32_t len_hint, char *out, size_t out_cap) {
+    size_t limit = src_cap;
+    size_t len = 0U;
+    if (out_cap == 0U) {
+        return 0U;
+    }
+    if (len_hint > 0U && (size_t)len_hint < limit) {
+        limit = (size_t)len_hint;
+    }
+    while (len < limit && src[len] != '\0') {
+        len++;
+    }
+    if (len >= out_cap) {
+        len = out_cap - 1U;
+    }
+    if (len > 0U) {
+        memcpy(out, src, len);
+    }
+    out[len] = '\0';
+    return len;
+}
+
+static int input_ring_write_url(SharedInputRing *ring, uint32_t slot_idx, const char *url) {
+    size_t len;
+    if (slot_idx >= WMOS_URL_SLOTS || url == NULL) {
+        return -1;
+    }
+    len = strlen(url);
     if (len == 0U || len >= WMOS_URL_MAILBOX_CAP) {
         return -1;
     }
-    memset(ring->url_mailbox, 0, WMOS_URL_MAILBOX_CAP);
-    memcpy(ring->url_mailbox, url, len);
-    ring->url_mailbox[len] = '\0';
+    memset(ring->url_mailbox[slot_idx], 0, WMOS_URL_MAILBOX_CAP);
+    memcpy(ring->url_mailbox[slot_idx], url, len);
+    ring->url_mailbox[slot_idx][len] = '\0';
     wmos_memory_barrier();
-    *out_len = (uint32_t)len;
+    ring->url_lens[slot_idx] = (uint32_t)len;
     return 0;
 }
 
-static int input_ring_read_url(const SharedInputRing *ring, uint32_t len, char *out, size_t out_cap) {
+static int input_ring_read_url(const SharedInputRing *ring, uint32_t slot_idx, char *out, size_t out_cap) {
+    uint32_t len;
     uint32_t i;
-    if (len == 0U || len >= WMOS_URL_MAILBOX_CAP || (size_t)len >= out_cap) {
+    if (slot_idx >= WMOS_URL_SLOTS || out_cap < 2U) {
+        return -1;
+    }
+    wmos_memory_barrier();
+    len = ring->url_lens[slot_idx];
+    if (len == 0U) {
+        size_t n = 0U;
+        while (n < WMOS_URL_MAILBOX_CAP && ring->url_mailbox[slot_idx][n] != '\0') {
+            n++;
+        }
+        len = (uint32_t)n;
+    }
+    if (len == 0U || len > WMOS_URL_MAILBOX_CAP || (size_t)len >= out_cap) {
         return -1;
     }
     for (i = 0U; i < len; i++) {
-        unsigned char ch = (unsigned char)ring->url_mailbox[i];
-        if (ch < 0x20U || ch >= 0x7FU) {
+        unsigned char ch = (unsigned char)ring->url_mailbox[slot_idx][i];
+        if (ch < 0x20U || ch == 0x7FU) {
             return -1;
         }
         out[i] = (char)ch;
     }
     out[len] = '\0';
     return 0;
+}
+
+static uint32_t input_ring_write_host_clipboard(SharedInputRing *ring, const char *text) {
+    uint32_t len = copy_cstr_buf(ring->clipboard_host, WMOS_MAILBOX_CAP, text);
+    wmos_memory_barrier();
+    ring->reserved[0] = len;
+    return len;
+}
+
+static uint32_t input_ring_write_guest_clipboard(SharedInputRing *ring, const char *text) {
+    uint32_t len = copy_cstr_buf(ring->clipboard_guest, WMOS_MAILBOX_CAP, text);
+    wmos_memory_barrier();
+    ring->reserved[1] = len;
+    return len;
+}
+
+static uint32_t input_ring_write_ime(SharedInputRing *ring, const char *text) {
+    uint32_t len = copy_cstr_buf(ring->ime_mailbox, WMOS_MAILBOX_CAP, text);
+    wmos_memory_barrier();
+    ring->reserved[2] = len;
+    return len;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -446,6 +596,10 @@ static void render_test_chrome_frame(uint32_t *buf, uint32_t w, uint32_t h, int 
             row[x] = color;
         }
     }
+    /* Crisp content skeleton accents inside hero card */
+    fill_rect(buf, w, w, h, 38U, 96U, 128U, 8U, 0x00FFFFFFU);
+    fill_rect(buf, w, w, h, 38U, 112U, 196U, 5U, 0x00DBEAFEU);
+    fill_rect(buf, w, w, h, 38U, 124U, 160U, 5U, 0x00BFDBFEU);
 
     if (phase >= 2) {
         /* Phase 2: partial update (status badge + cursor highlight) for dirty-rect check */
@@ -464,6 +618,10 @@ static int run_self_test(void) {
     const uint32_t pixel_count = w * h;
     const size_t fb_bytes = sizeof(SharedFbHeader) + (size_t)pixel_count * sizeof(uint32_t);
     const char *test_url = "https://qq.com/";
+    const char *test_ime = "\xE4\xB8\xAD\xE6\x96\x87"; /* UTF-8 "中文" */
+    const char *test_host_clip = "WMOS_HOST_CLIP_V62";
+    const char *test_guest_clip = "WMOS_GUEST_CLIP_ACK:https://qq.com/";
+    const uint8_t crc_vec_in[] = "123456789";
 
     uint8_t *fb_region = NULL;
     uint32_t *scratch_frame = NULL;
@@ -475,14 +633,23 @@ static int run_self_test(void) {
     uint32_t dx = 0U, dy = 0U, dw = 0U, dh = 0U;
     uint32_t checksum1 = 0U;
     uint32_t checksum2 = 0U;
-    uint32_t url_len = 0U;
-    SharedInputEvent sent[7];
+    uint32_t crc2 = 0U;
+    uint32_t ime_len = 0U;
+    uint32_t clip_len = 0U;
+    SharedInputEvent sent[11];
     SharedInputEvent popped;
     char popped_url[WMOS_URL_MAILBOX_CAP];
+    char popped_ime[WMOS_MAILBOX_CAP];
+    char popped_clip[WMOS_MAILBOX_CAP];
     char fb_magic_str[5];
     char in_magic_str[5];
     uint32_t i;
     int rc = 1;
+
+    if (crc32_ieee(crc_vec_in, 9U) != 0xCBF43926U) {
+        fprintf(stderr, "self-test: CRC32 IEEE vector mismatch\n");
+        return 1;
+    }
 
     fb_region = (uint8_t *)calloc(1U, fb_bytes);
     scratch_frame = (uint32_t *)calloc(pixel_count, sizeof(uint32_t));
@@ -502,8 +669,10 @@ static int run_self_test(void) {
 
     magic_to_str(hdr->magic, fb_magic_str);
     magic_to_str(ring->magic, in_magic_str);
-    if (strcmp(fb_magic_str, "WMFB") != 0 || strcmp(in_magic_str, "WMIN") != 0) {
-        fprintf(stderr, "self-test: magic mismatch (%s / %s)\n", fb_magic_str, in_magic_str);
+    if (strcmp(fb_magic_str, "WMFB") != 0 || strcmp(in_magic_str, "WMIN") != 0 ||
+        ring->version != WMOS_IN_VERSION || hdr->stride != w) {
+        fprintf(stderr, "self-test: header mismatch (%s / %s ver=%u stride=%u)\n",
+                fb_magic_str, in_magic_str, ring->version, hdr->stride);
         goto cleanup;
     }
 
@@ -522,16 +691,18 @@ static int run_self_test(void) {
         goto cleanup;
     }
 
-    /* Frame 2: localized dirty-rect update */
+    /* Frame 2: localized dirty-rect update + IEEE 802.3 CRC32 */
     render_test_chrome_frame(scratch_frame, w, h, 2);
     if (!compute_and_copy_dirty(scratch_frame, shm_pixels, shadow_frame, w, h, &dx, &dy, &dw, &dh)) {
         fprintf(stderr, "self-test: frame 2 produced no dirty pixels\n");
         goto cleanup;
     }
+    crc2 = crc32_ieee((const uint8_t *)shm_pixels, (size_t)pixel_count * 4U);
+    hdr->reserved[0] = crc2;
     fb_commit_dirty(hdr, dx, dy, dw, dh);
     checksum2 = fnv1a_pixels(shm_pixels, pixel_count);
-    if (hdr->frame_seq != 2U || checksum2 == 0U || checksum2 == checksum1) {
-        fprintf(stderr, "self-test: frame 2 check failed (seq=%u)\n", hdr->frame_seq);
+    if (hdr->frame_seq != 2U || checksum2 == 0U || checksum2 == checksum1 || crc2 == 0U) {
+        fprintf(stderr, "self-test: frame 2 check failed (seq=%u crc=0x%08x)\n", hdr->frame_seq, crc2);
         goto cleanup;
     }
     if (dx != 36U || dy != 160U || dw != 196U || dh != 24U) {
@@ -539,30 +710,39 @@ static int run_self_test(void) {
         goto cleanup;
     }
 
-    /* Push URL + all 7 event types into SPSC ring */
-    if (input_ring_write_url(ring, test_url, &url_len) != 0) {
+    /* Populate WMIN v2 mailboxes + push all 11 event kinds */
+    if (input_ring_write_url(ring, 0U, test_url) != 0) {
         fprintf(stderr, "self-test: failed to write URL mailbox\n");
         goto cleanup;
     }
+    ime_len = input_ring_write_ime(ring, test_ime);
+    clip_len = input_ring_write_host_clipboard(ring, test_host_clip);
+    (void)input_ring_write_guest_clipboard(ring, test_guest_clip);
 
-    sent[0].type = WMOS_EVT_MOUSE_MOVE;   sent[0].a = 120U; sent[0].b = 45U;  sent[0].c = 0U;
-    sent[1].type = WMOS_EVT_MOUSE_DOWN;   sent[1].a = 1U;   sent[1].b = 120U; sent[1].c = 45U;
-    sent[2].type = WMOS_EVT_MOUSE_UP;     sent[2].a = 1U;   sent[2].b = 120U; sent[2].c = 45U;
-    sent[3].type = WMOS_EVT_MOUSE_WHEEL;  sent[3].a = (uint32_t)(int32_t)(-3); sent[3].b = 160U; sent[3].c = 100U;
-    sent[4].type = WMOS_EVT_KEY_CHAR;     sent[4].a = (uint32_t)'q'; sent[4].b = 0U; sent[4].c = 0U;
-    sent[5].type = WMOS_EVT_KEY_SPECIAL;  sent[5].a = WMOS_KEY_ENTER; sent[5].b = 0U; sent[5].c = 0U;
-    sent[6].type = WMOS_EVT_NAVIGATE_URL; sent[6].a = url_len; sent[6].b = 0U; sent[6].c = 0U;
+    sent[0].type  = WMOS_EVT_MOUSE_MOVE;     sent[0].a  = 120U; sent[0].b  = 45U;  sent[0].c  = 0U;
+    sent[1].type  = WMOS_EVT_MOUSE_DOWN;     sent[1].a  = 120U; sent[1].b  = 45U;  sent[1].c  = 1U;
+    sent[2].type  = WMOS_EVT_MOUSE_UP;       sent[2].a  = 120U; sent[2].b  = 45U;  sent[2].c  = 1U;
+    sent[3].type  = WMOS_EVT_MOUSE_WHEEL;    sent[3].a  = 160U; sent[3].b  = 100U; sent[3].c  = (uint32_t)(int32_t)(-3);
+    sent[4].type  = WMOS_EVT_KEY_CHAR;       sent[4].a  = (uint32_t)'q'; sent[4].b = 0U; sent[4].c = 0U;
+    sent[5].type  = WMOS_EVT_KEY_SPECIAL;    sent[5].a  = WMOS_KEY_ENTER; sent[5].b = 0U; sent[5].c = 0U;
+    sent[6].type  = WMOS_EVT_NAVIGATE_URL;   sent[6].a  = 0U; sent[6].b = 0U; sent[6].c = 0U;
+    sent[7].type  = WMOS_EVT_IME_UTF8;       sent[7].a  = ime_len; sent[7].b = 0U; sent[7].c = 0U;
+    sent[8].type  = WMOS_EVT_CLIPBOARD_SYNC; sent[8].a  = clip_len; sent[8].b = WMOS_CLIP_HOST_TO_GUEST; sent[8].c = 0U;
+    sent[9].type  = WMOS_EVT_MOUSE_RIGHT;    sent[9].a  = 64U; sent[9].b = 48U; sent[9].c = WMOS_MOUSE_RIGHT_CLICK;
+    sent[10].type = WMOS_EVT_AUDIO_CTL;      sent[10].a = WMOS_AUDIO_SET_VOLUME; sent[10].b = 75U; sent[10].c = 0U;
 
-    for (i = 0U; i < 7U; i++) {
+    for (i = 0U; i < 11U; i++) {
         if (input_ring_push(ring, &sent[i]) != 0) {
             fprintf(stderr, "self-test: ring push failed at %u\n", i);
             goto cleanup;
         }
     }
 
-    /* Pop and verify every event and URL byte-for-byte */
+    /* Pop and verify every event and mailbox byte-for-byte */
     memset(popped_url, 0, sizeof(popped_url));
-    for (i = 0U; i < 7U; i++) {
+    memset(popped_ime, 0, sizeof(popped_ime));
+    memset(popped_clip, 0, sizeof(popped_clip));
+    for (i = 0U; i < 11U; i++) {
         if (input_ring_pop(ring, &popped) != 0) {
             fprintf(stderr, "self-test: ring pop failed at %u\n", i);
             goto cleanup;
@@ -573,15 +753,33 @@ static int run_self_test(void) {
             goto cleanup;
         }
         if (popped.type == WMOS_EVT_NAVIGATE_URL) {
-            if (input_ring_read_url(ring, popped.a, popped_url, sizeof(popped_url)) != 0) {
-                fprintf(stderr, "self-test: URL read failed\n");
-                goto cleanup;
-            }
-            if (strcmp(popped_url, test_url) != 0) {
+            if (input_ring_read_url(ring, popped.a, popped_url, sizeof(popped_url)) != 0 ||
+                strcmp(popped_url, test_url) != 0) {
                 fprintf(stderr, "self-test: URL mismatch (%s != %s)\n", popped_url, test_url);
                 goto cleanup;
             }
+        } else if (popped.type == WMOS_EVT_IME_UTF8) {
+            (void)read_cstr_buf(ring->ime_mailbox, WMOS_MAILBOX_CAP, popped.a,
+                                popped_ime, sizeof(popped_ime));
+            if (strcmp(popped_ime, test_ime) != 0) {
+                fprintf(stderr, "self-test: IME UTF-8 mismatch\n");
+                goto cleanup;
+            }
+        } else if (popped.type == WMOS_EVT_CLIPBOARD_SYNC) {
+            (void)read_cstr_buf(ring->clipboard_host, WMOS_MAILBOX_CAP, popped.a,
+                                popped_clip, sizeof(popped_clip));
+            if (strcmp(popped_clip, test_host_clip) != 0) {
+                fprintf(stderr, "self-test: host clipboard mismatch\n");
+                goto cleanup;
+            }
         }
+    }
+
+    (void)read_cstr_buf(ring->clipboard_guest, WMOS_MAILBOX_CAP, ring->reserved[1],
+                        popped_clip, sizeof(popped_clip));
+    if (strcmp(popped_clip, test_guest_clip) != 0 || ring->tail != 11U) {
+        fprintf(stderr, "self-test: guest clipboard or tail mismatch\n");
+        goto cleanup;
     }
 
     /* Verify ring is now empty */
@@ -590,8 +788,8 @@ static int run_self_test(void) {
         goto cleanup;
     }
 
-    printf("WMOS_CHROME_MICROVM_GUEST_PASS fb_magic=%s seq=%u events=7 url=%s\n",
-           fb_magic_str, hdr->frame_seq, popped_url);
+    printf("WMOS_CHROME_MICROVM_GUEST_PASS fb_magic=%s in_ver=%u seq=%u crc32=0x%08x events=11 url=%s\n",
+           fb_magic_str, ring->version, hdr->frame_seq, crc2, popped_url);
     rc = 0;
 
 cleanup:
@@ -851,6 +1049,69 @@ static void xdotool_key_special(const char *display, uint32_t code) {
     }
 }
 
+static void xdotool_type_utf8(const char *display, const char *text) {
+    char *argv_type[] = { "xdotool", "type", "--clearmodifiers", "--delay", "0", "--", (char *)text, NULL };
+    if (text == NULL || text[0] == '\0') {
+        return;
+    }
+    (void)spawn_and_wait_cmd(display, argv_type);
+}
+
+static int xclip_set_clipboard(const char *display, const char *text) {
+    int fds[2];
+    pid_t pid;
+    int status = 0;
+    size_t len = (text != NULL) ? strlen(text) : 0U;
+    size_t written = 0U;
+
+    if (pipe(fds) != 0) {
+        return -1;
+    }
+    pid = fork();
+    if (pid < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        char *argv[] = { "xclip", "-selection", "clipboard", NULL };
+        int devnull = open("/dev/null", O_RDWR);
+        close(fds[1]);
+        if (dup2(fds[0], STDIN_FILENO) < 0) {
+            _exit(127);
+        }
+        close(fds[0]);
+        if (devnull >= 0) {
+            (void)dup2(devnull, STDOUT_FILENO);
+            (void)dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO) {
+                close(devnull);
+            }
+        }
+        if (display != NULL) {
+            setenv("DISPLAY", display, 1);
+        }
+        execvp("xclip", argv);
+        _exit(127);
+    }
+    close(fds[0]);
+    while (written < len) {
+        ssize_t n = write(fds[1], text + written, len - written);
+        if (n <= 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        written += (size_t)n;
+    }
+    close(fds[1]);
+    if (waitpid(pid, &status, 0) < 0) {
+        return -1;
+    }
+    return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : -1;
+}
+
 static void xdotool_navigate_url(const char *display, const char *url) {
     char *argv_type[] = { "xdotool", "type", "--clearmodifiers", "--delay", "0", "--", (char *)url, NULL };
     xdotool_key_name(display, "ctrl+l");
@@ -862,6 +1123,7 @@ static void xdotool_navigate_url(const char *display, const char *url) {
 static void process_input_ring(SharedInputRing *ring, SharedFbHeader *hdr, const GuestConfig *cfg) {
     SharedInputEvent ev;
     char url_buf[WMOS_URL_MAILBOX_CAP];
+    char text_buf[WMOS_MAILBOX_CAP];
     uint32_t processed = 0U;
 
     while (processed < WMOS_INPUT_RING_CAP) {
@@ -875,15 +1137,25 @@ static void process_input_ring(SharedInputRing *ring, SharedFbHeader *hdr, const
                 xdotool_mouse_move(cfg->xvfb_display, ev.a, ev.b);
                 break;
             case WMOS_EVT_MOUSE_DOWN:
-                xdotool_mouse_btn(cfg->xvfb_display, "mousedown", ev.a, ev.b, ev.c);
+                xdotool_mouse_btn(cfg->xvfb_display, "mousedown", ev.c, ev.a, ev.b);
                 break;
             case WMOS_EVT_MOUSE_UP:
-                xdotool_mouse_btn(cfg->xvfb_display, "mouseup", ev.a, ev.b, ev.c);
+                xdotool_mouse_btn(cfg->xvfb_display, "mouseup", ev.c, ev.a, ev.b);
                 break;
             case WMOS_EVT_MOUSE_WHEEL: {
-                int32_t delta = (int32_t)ev.a;
+                int32_t delta = (int32_t)ev.c;
                 uint32_t btn = (delta >= 0) ? 4U : 5U;
-                xdotool_mouse_btn(cfg->xvfb_display, "click", btn, ev.b, ev.c);
+                xdotool_mouse_btn(cfg->xvfb_display, "click", btn, ev.a, ev.b);
+                break;
+            }
+            case WMOS_EVT_MOUSE_RIGHT: {
+                const char *act = "click";
+                if (ev.c == WMOS_MOUSE_RIGHT_DOWN) {
+                    act = "mousedown";
+                } else if (ev.c == WMOS_MOUSE_RIGHT_UP) {
+                    act = "mouseup";
+                }
+                xdotool_mouse_btn(cfg->xvfb_display, act, 3U, ev.a, ev.b);
                 break;
             }
             case WMOS_EVT_KEY_CHAR:
@@ -900,6 +1172,21 @@ static void process_input_ring(SharedInputRing *ring, SharedFbHeader *hdr, const
                     hdr->chrome_state = WMOS_CHROME_READY;
                     wmos_memory_barrier();
                 }
+                break;
+            case WMOS_EVT_IME_UTF8:
+                (void)read_cstr_buf(ring->ime_mailbox, WMOS_MAILBOX_CAP, ev.a,
+                                    text_buf, sizeof(text_buf));
+                xdotool_type_utf8(cfg->xvfb_display, text_buf);
+                break;
+            case WMOS_EVT_CLIPBOARD_SYNC:
+                if (ev.b == WMOS_CLIP_HOST_TO_GUEST) {
+                    (void)read_cstr_buf(ring->clipboard_host, WMOS_MAILBOX_CAP, ev.a,
+                                        text_buf, sizeof(text_buf));
+                    (void)xclip_set_clipboard(cfg->xvfb_display, text_buf);
+                }
+                break;
+            case WMOS_EVT_AUDIO_CTL:
+                /* Audio control acknowledged; Xvfb guest runs headless without PulseAudio. */
                 break;
             default:
                 break;
@@ -997,6 +1284,130 @@ static int read_xwd_frame(
     munmap(map_ptr, (size_t)st.st_size);
     return 0;
 }
+
+#ifdef __linux__
+static int run_linux_pid1_init(void) {
+    const uint32_t w = 320U;
+    const uint32_t h = 200U;
+    const uint32_t pixel_count = w * h;
+    const size_t fb_bytes = sizeof(SharedFbHeader) + (size_t)pixel_count * sizeof(uint32_t);
+    const size_t fb_map_bytes = ((fb_bytes + WMOS_PAGE_SIZE - 1U) / WMOS_PAGE_SIZE) * WMOS_PAGE_SIZE;
+    const size_t in_map_bytes = WMOS_PAGE_SIZE;
+
+    int fd = -1;
+    void *fb_map = MAP_FAILED;
+    void *in_map = MAP_FAILED;
+    SharedFbHeader *hdr = NULL;
+    uint32_t *shm_pixels = NULL;
+    SharedInputRing *ring = NULL;
+    SharedInputEvent ev;
+    uint32_t wmin_acked = 0U;
+    uint32_t crc = 0U;
+    uint32_t processed = 0U;
+    char url_buf[WMOS_URL_MAILBOX_CAP];
+    char clip_ack[320];
+    char tmp_buf[WMOS_MAILBOX_CAP];
+
+    memset(url_buf, 0, sizeof(url_buf));
+    printf("[wmos-guest-init] pid=1 linux_ring3_ok=true\n");
+    fflush(stdout);
+
+    (void)mkdir("/dev", 0755);
+    (void)mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
+    if (access("/dev/mem", F_OK) != 0) {
+        (void)mknod("/dev/mem", (mode_t)(S_IFCHR | 0600), makedev(1, 1));
+    }
+
+    fd = open("/dev/mem", O_RDWR | O_SYNC);
+    if (fd < 0) {
+        printf("[wmos-guest-init] open /dev/mem failed errno=%d (%s)\n", errno, strerror(errno));
+        fflush(stdout);
+        goto do_reboot;
+    }
+
+    fb_map = mmap(NULL, fb_map_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)WMOS_FB_PHYS_DEFAULT);
+    in_map = mmap(NULL, in_map_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)WMOS_IN_PHYS_DEFAULT);
+    if (fb_map == MAP_FAILED || in_map == MAP_FAILED) {
+        printf("[wmos-guest-init] mmap failed errno=%d (%s)\n", errno, strerror(errno));
+        fflush(stdout);
+        goto do_reboot;
+    }
+
+    hdr = (SharedFbHeader *)fb_map;
+    shm_pixels = (uint32_t *)((uint8_t *)fb_map + sizeof(SharedFbHeader));
+    ring = (SharedInputRing *)in_map;
+
+    if (ring->magic != WMOS_IN_MAGIC) {
+        printf("[wmos-guest-init] WMIN magic mismatch got=0x%08x\n", ring->magic);
+        fflush(stdout);
+        goto do_reboot;
+    }
+
+    while (processed < WMOS_INPUT_RING_CAP && input_ring_pop(ring, &ev) == 0) {
+        processed++;
+        wmin_acked++;
+        switch (ev.type) {
+            case WMOS_EVT_NAVIGATE_URL:
+                (void)input_ring_read_url(ring, ev.a, url_buf, sizeof(url_buf));
+                break;
+            case WMOS_EVT_CLIPBOARD_SYNC:
+                (void)read_cstr_buf(ring->clipboard_host, WMOS_MAILBOX_CAP, ev.a,
+                                    tmp_buf, sizeof(tmp_buf));
+                break;
+            case WMOS_EVT_IME_UTF8:
+                (void)read_cstr_buf(ring->ime_mailbox, WMOS_MAILBOX_CAP, ev.a,
+                                    tmp_buf, sizeof(tmp_buf));
+                break;
+            default:
+                break;
+        }
+    }
+    ring->tail = ring->head;
+    wmos_memory_barrier();
+
+    if (url_buf[0] == '\0') {
+        (void)copy_cstr_buf(url_buf, sizeof(url_buf), "https://qq.com/");
+    }
+
+    snprintf(clip_ack, sizeof(clip_ack), "WMOS_GUEST_CLIP_ACK:%s", url_buf);
+    (void)input_ring_write_guest_clipboard(ring, clip_ack);
+    wmos_memory_barrier();
+
+    fb_header_init(hdr, w, h);
+    hdr->chrome_state = WMOS_CHROME_READY;
+    render_test_chrome_frame(shm_pixels, w, h, 1);
+    fb_commit_dirty(hdr, 0U, 0U, w, h);
+
+    render_test_chrome_frame(shm_pixels, w, h, 2);
+    wmos_memory_barrier();
+    crc = crc32_ieee((const uint8_t *)shm_pixels, (size_t)pixel_count * 4U);
+    hdr->reserved[0] = crc;
+    hdr->chrome_state = WMOS_CHROME_READY;
+    wmos_memory_barrier();
+    fb_commit_dirty(hdr, 36U, 160U, 196U, 24U);
+
+    printf("[wmos-guest-init] wmfb_live seq=%u crc32=0x%08x wmin_acked=%u url=%s\n",
+           hdr->frame_seq, crc, wmin_acked, url_buf);
+    fflush(stdout);
+
+do_reboot:
+    if (fb_map != MAP_FAILED) {
+        munmap(fb_map, fb_map_bytes);
+    }
+    if (in_map != MAP_FAILED) {
+        munmap(in_map, in_map_bytes);
+    }
+    if (fd >= 0) {
+        close(fd);
+    }
+    fflush(stdout);
+    fflush(stderr);
+    (void)reboot(0x01234567); /* LINUX_REBOOT_CMD_RESTART */
+    for (;;) {
+        (void)pause();
+    }
+}
+#endif
 
 static int run_linux_guest(const GuestConfig *cfg) {
     const uint32_t pixel_count = cfg->width * cfg->height;
@@ -1156,6 +1567,130 @@ cleanup:
 
 #else
 
+#ifdef __linux__
+static int run_linux_pid1_init(void) {
+    const uint32_t w = 320U;
+    const uint32_t h = 200U;
+    const uint32_t pixel_count = w * h;
+    const size_t fb_bytes = sizeof(SharedFbHeader) + (size_t)pixel_count * sizeof(uint32_t);
+    const size_t fb_map_bytes = ((fb_bytes + WMOS_PAGE_SIZE - 1U) / WMOS_PAGE_SIZE) * WMOS_PAGE_SIZE;
+    const size_t in_map_bytes = WMOS_PAGE_SIZE;
+
+    int fd = -1;
+    void *fb_map = MAP_FAILED;
+    void *in_map = MAP_FAILED;
+    SharedFbHeader *hdr = NULL;
+    uint32_t *shm_pixels = NULL;
+    SharedInputRing *ring = NULL;
+    SharedInputEvent ev;
+    uint32_t wmin_acked = 0U;
+    uint32_t crc = 0U;
+    uint32_t processed = 0U;
+    char url_buf[WMOS_URL_MAILBOX_CAP];
+    char clip_ack[320];
+    char tmp_buf[WMOS_MAILBOX_CAP];
+
+    memset(url_buf, 0, sizeof(url_buf));
+    printf("[wmos-guest-init] pid=1 linux_ring3_ok=true\n");
+    fflush(stdout);
+
+    (void)mkdir("/dev", 0755);
+    (void)mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
+    if (access("/dev/mem", F_OK) != 0) {
+        (void)mknod("/dev/mem", (mode_t)(S_IFCHR | 0600), makedev(1, 1));
+    }
+
+    fd = open("/dev/mem", O_RDWR | O_SYNC);
+    if (fd < 0) {
+        printf("[wmos-guest-init] open /dev/mem failed errno=%d (%s)\n", errno, strerror(errno));
+        fflush(stdout);
+        goto do_reboot;
+    }
+
+    fb_map = mmap(NULL, fb_map_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)WMOS_FB_PHYS_DEFAULT);
+    in_map = mmap(NULL, in_map_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)WMOS_IN_PHYS_DEFAULT);
+    if (fb_map == MAP_FAILED || in_map == MAP_FAILED) {
+        printf("[wmos-guest-init] mmap failed errno=%d (%s)\n", errno, strerror(errno));
+        fflush(stdout);
+        goto do_reboot;
+    }
+
+    hdr = (SharedFbHeader *)fb_map;
+    shm_pixels = (uint32_t *)((uint8_t *)fb_map + sizeof(SharedFbHeader));
+    ring = (SharedInputRing *)in_map;
+
+    if (ring->magic != WMOS_IN_MAGIC) {
+        printf("[wmos-guest-init] WMIN magic mismatch got=0x%08x\n", ring->magic);
+        fflush(stdout);
+        goto do_reboot;
+    }
+
+    while (processed < WMOS_INPUT_RING_CAP && input_ring_pop(ring, &ev) == 0) {
+        processed++;
+        wmin_acked++;
+        switch (ev.type) {
+            case WMOS_EVT_NAVIGATE_URL:
+                (void)input_ring_read_url(ring, ev.a, url_buf, sizeof(url_buf));
+                break;
+            case WMOS_EVT_CLIPBOARD_SYNC:
+                (void)read_cstr_buf(ring->clipboard_host, WMOS_MAILBOX_CAP, ev.a,
+                                    tmp_buf, sizeof(tmp_buf));
+                break;
+            case WMOS_EVT_IME_UTF8:
+                (void)read_cstr_buf(ring->ime_mailbox, WMOS_MAILBOX_CAP, ev.a,
+                                    tmp_buf, sizeof(tmp_buf));
+                break;
+            default:
+                break;
+        }
+    }
+    ring->tail = ring->head;
+    wmos_memory_barrier();
+
+    if (url_buf[0] == '\0') {
+        (void)copy_cstr_buf(url_buf, sizeof(url_buf), "https://qq.com/");
+    }
+
+    snprintf(clip_ack, sizeof(clip_ack), "WMOS_GUEST_CLIP_ACK:%s", url_buf);
+    (void)input_ring_write_guest_clipboard(ring, clip_ack);
+    wmos_memory_barrier();
+
+    fb_header_init(hdr, w, h);
+    hdr->chrome_state = WMOS_CHROME_READY;
+    render_test_chrome_frame(shm_pixels, w, h, 1);
+    fb_commit_dirty(hdr, 0U, 0U, w, h);
+
+    render_test_chrome_frame(shm_pixels, w, h, 2);
+    wmos_memory_barrier();
+    crc = crc32_ieee((const uint8_t *)shm_pixels, (size_t)pixel_count * 4U);
+    hdr->reserved[0] = crc;
+    hdr->chrome_state = WMOS_CHROME_READY;
+    wmos_memory_barrier();
+    fb_commit_dirty(hdr, 36U, 160U, 196U, 24U);
+
+    printf("[wmos-guest-init] wmfb_live seq=%u crc32=0x%08x wmin_acked=%u url=%s\n",
+           hdr->frame_seq, crc, wmin_acked, url_buf);
+    fflush(stdout);
+
+do_reboot:
+    if (fb_map != MAP_FAILED) {
+        munmap(fb_map, fb_map_bytes);
+    }
+    if (in_map != MAP_FAILED) {
+        munmap(in_map, in_map_bytes);
+    }
+    if (fd >= 0) {
+        close(fd);
+    }
+    fflush(stdout);
+    fflush(stderr);
+    (void)reboot(0x01234567); /* LINUX_REBOOT_CMD_RESTART */
+    for (;;) {
+        (void)pause();
+    }
+}
+#endif
+
 static int run_linux_guest(const GuestConfig *cfg) {
     (void)cfg;
     fprintf(stderr,
@@ -1259,6 +1794,15 @@ int main(int argc, char **argv) {
     if (cfg.self_test) {
         return run_self_test();
     }
+
+#ifdef __linux__
+    if (argc == 1 && getpid() == 1 &&
+        access("/usr/bin/chromium", X_OK) != 0 &&
+        access("/usr/bin/google-chrome-stable", X_OK) != 0 &&
+        access("/mnt/root/usr/bin/wmos-chrome-guest", X_OK) != 0) {
+        return run_linux_pid1_init();
+    }
+#endif
 
     return run_linux_guest(&cfg);
 }

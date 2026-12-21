@@ -267,6 +267,7 @@ pub struct BrowserApp {
     user_bookmarks: Vec<BookmarkEntry>,
     reader_mode: bool,
     linux_chrome_mode: bool,
+    last_linux_mouse: Option<(i32, i32)>,
     find_open: bool,
     find_focused: bool,
     find_query: String,
@@ -293,6 +294,7 @@ impl BrowserApp {
             user_bookmarks: load_user_bookmarks(),
             reader_mode: false,
             linux_chrome_mode: false,
+            last_linux_mouse: None,
             find_open: false,
             find_focused: false,
             find_query: String::new(),
@@ -389,6 +391,13 @@ impl BrowserApp {
     pub fn insert_text(&mut self, text: &str) -> bool {
         if text.is_empty() {
             return false;
+        }
+        if self.linux_chrome_mode
+            && !self.omnibox_focused
+            && !(self.find_open && self.find_focused)
+            && self.focused_input_block.is_none()
+        {
+            return crate::arch::chrome_microvm::push_ime_utf8(text);
         }
         if self.find_open && self.find_focused {
             let mut inserted = false;
@@ -869,6 +878,18 @@ impl BrowserApp {
                 return true;
             }
             KeyEvent::Ctrl(b'c') => {
+                if self.linux_chrome_mode
+                    && !self.omnibox_focused
+                    && !(self.find_open && self.find_focused)
+                {
+                    let gclip = crate::arch::chrome_microvm::guest_clipboard();
+                    if !gclip.is_empty() {
+                        clipboard::set(&gclip);
+                    } else {
+                        clipboard::set(self.active_url());
+                    }
+                    return true;
+                }
                 let text = if self.find_open && self.find_focused {
                     self.find_query.as_str()
                 } else if self.omnibox_focused {
@@ -883,6 +904,16 @@ impl BrowserApp {
                 let clip = clipboard::get();
                 if clip.is_empty() {
                     return false;
+                }
+                if self.linux_chrome_mode
+                    && !self.omnibox_focused
+                    && !(self.find_open && self.find_focused)
+                {
+                    let synced = crate::arch::chrome_microvm::sync_clipboard_to_guest(&clip);
+                    let _ = crate::arch::chrome_microvm::push_input_event(
+                        crate::arch::microvm_dev::SharedInputEvent::key_special(0x100 + b'v' as u32),
+                    );
+                    return synced;
                 }
                 return self.insert_text(&clip);
             }
@@ -1133,6 +1164,62 @@ impl BrowserApp {
         }
     }
 
+    fn map_linux_viewport_coords(
+        &self,
+        win: &Window,
+        mx: usize,
+        my: usize,
+    ) -> Option<(i32, i32)> {
+        if !self.linux_chrome_mode {
+            return None;
+        }
+        let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        let vp_y = oy + CHROME_TOP_H + 28;
+        if mx < ox || mx >= ox + cw || my < vp_y || my >= oy + ch {
+            return None;
+        }
+        let vp_h = ch.saturating_sub(CHROME_TOP_H + 28).max(1);
+        let snap = crate::arch::chrome_microvm::status_snapshot();
+        let sx = ((mx - ox) as u64 * snap.surface_w as u64 / cw.max(1) as u64) as i32;
+        let sy = ((my - vp_y) as u64 * snap.surface_h as u64 / vp_h as u64) as i32;
+        Some((sx, sy))
+    }
+
+    pub fn handle_mouse_move(&mut self, win: &Window, mx: usize, my: usize) -> bool {
+        let Some((sx, sy)) = self.map_linux_viewport_coords(win, mx, my) else {
+            return false;
+        };
+        if self.last_linux_mouse == Some((sx, sy)) {
+            return false;
+        }
+        self.last_linux_mouse = Some((sx, sy));
+        crate::arch::chrome_microvm::push_input_event(
+            crate::arch::microvm_dev::SharedInputEvent::mouse_move(sx, sy),
+        )
+    }
+
+    #[allow(dead_code)]
+    pub fn handle_mouse_right(
+        &mut self,
+        win: &Window,
+        mx: usize,
+        my: usize,
+        action: u32,
+    ) -> bool {
+        let Some((sx, sy)) = self.map_linux_viewport_coords(win, mx, my) else {
+            return false;
+        };
+        self.last_linux_mouse = Some((sx, sy));
+        let _ = crate::arch::chrome_microvm::push_input_event(
+            crate::arch::microvm_dev::SharedInputEvent::mouse_move(sx, sy),
+        );
+        crate::arch::chrome_microvm::push_input_event(
+            crate::arch::microvm_dev::SharedInputEvent::mouse_right(sx, sy, action),
+        )
+    }
+
     pub fn handle_mouse(
         &mut self,
         win: &Window,
@@ -1141,6 +1228,7 @@ impl BrowserApp {
         just_pressed: bool,
     ) -> (bool, BrowserAction) {
         if !just_pressed {
+            let _ = self.handle_mouse_move(win, mx, my);
             return (false, BrowserAction::None);
         }
 
@@ -1177,12 +1265,8 @@ impl BrowserApp {
             self.sync_omnibox_from_active();
             return (true, BrowserAction::None);
         }
-        if self.linux_chrome_mode && my >= oy + CHROME_TOP_H + 28 {
-            let vp_y = oy + CHROME_TOP_H + 28;
-            let vp_h = ch.saturating_sub(CHROME_TOP_H + 28).max(1);
-            let snap = crate::arch::chrome_microvm::status_snapshot();
-            let sx = ((mx - ox) as u64 * snap.surface_w as u64 / cw.max(1) as u64) as i32;
-            let sy = ((my - vp_y) as u64 * snap.surface_h as u64 / vp_h as u64) as i32;
+        if let Some((sx, sy)) = self.map_linux_viewport_coords(win, mx, my) {
+            self.last_linux_mouse = Some((sx, sy));
             let _ = crate::arch::chrome_microvm::push_input_event(
                 crate::arch::microvm_dev::SharedInputEvent::mouse_move(sx, sy),
             );
@@ -2198,8 +2282,7 @@ impl BrowserApp {
         } else {
             i18n::tr("Disk: Missing (/disk/linux/)", "磁盘: 未安装 (/disk/linux/)")
         };
-        let zc_tag = if snap.shm_zc_ok { " | ZC-SHM" } else { "" };
-        let status_txt = format!("{} | {}{} | seq={}", backend_lbl, disk_lbl, zc_tag, snap.frame_seq);
+        let status_txt = format!("{} | {}", backend_lbl, disk_lbl);
         let btn_w = 104usize;
         let btn_x = vp_x + vp_w.saturating_sub(btn_w + 8);
         let btn_y = vp_y + 4;
@@ -2208,8 +2291,54 @@ impl BrowserApp {
         } else {
             i18n::tr("Demo Frame", "运行硬件演示")
         };
-        if vp_w > btn_w + 80 {
-            fb.draw_str_clipped(vp_x + 10, vp_y + 9, vp_w.saturating_sub(btn_w + 26), &status_txt, text_primary, None);
+
+        // Compact WMIN v2 / zero-copy telemetry pills aligned left of the action button.
+        let seq_lbl = format!("Seq#{}", snap.frame_seq);
+        let pills: [(&str, Color, Color); 3] = [
+            (
+                seq_lbl.as_str(),
+                if is_light { Color::rgb(219, 234, 254) } else { Color::rgb(30, 58, 138) },
+                if is_light { Color::rgb(29, 78, 216) } else { Color::rgb(147, 197, 253) },
+            ),
+            (
+                "IME+Clip",
+                if is_light { Color::rgb(237, 233, 254) } else { Color::rgb(76, 29, 149) },
+                if is_light { Color::rgb(109, 40, 217) } else { Color::rgb(196, 181, 253) },
+            ),
+            (
+                "ZC-SHM",
+                if snap.shm_zc_ok {
+                    if is_light { Color::rgb(209, 250, 229) } else { Color::rgb(6, 78, 59) }
+                } else if is_light {
+                    Color::rgb(226, 232, 240)
+                } else {
+                    Color::rgb(51, 65, 85)
+                },
+                if snap.shm_zc_ok {
+                    if is_light { Color::rgb(4, 120, 87) } else { Color::rgb(110, 231, 183) }
+                } else if is_light {
+                    Color::rgb(71, 85, 105)
+                } else {
+                    Color::rgb(203, 213, 225)
+                },
+            ),
+        ];
+        let mut right_edge = btn_x.saturating_sub(6);
+        let min_status_room = vp_x + 110;
+        for (lbl, pbg, pfg) in pills {
+            let pw = font::text_width(lbl) + 12;
+            if right_edge < min_status_room + pw + 6 {
+                break;
+            }
+            let px = right_edge - pw;
+            fb.fill_rounded_rect(px, btn_y + 1, pw, 18, 6, pbg);
+            fb.draw_str_centered(px, btn_y + 6, pw, lbl, pfg, None);
+            right_edge = px.saturating_sub(5);
+        }
+
+        let max_status_w = right_edge.saturating_sub(vp_x + 16);
+        if max_status_w > 24 {
+            fb.draw_str_clipped(vp_x + 10, vp_y + 9, max_status_w, &status_txt, text_primary, None);
         }
         fb.fill_rounded_rect(btn_x, btn_y, btn_w, 20, 6, Color::rgb(16, 185, 129));
         fb.draw_str_centered(btn_x, btn_y + 6, btn_w, btn_label, color::WHITE, None);
@@ -5869,7 +5998,7 @@ fn resolve_href(href: &str, base: Option<&str>) -> String {
 }
 
 // ============================================================================
-// WMOS v61.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
+// WMOS v62.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
 // ============================================================================
 
 /// Main-axis orientation for CSS3 Flexbox layout (`layout_flex`).

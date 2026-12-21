@@ -25,8 +25,8 @@ mod user;
 use core::panic::PanicInfo;
 
 use limine::request::{
-    FramebufferRequest, HhdmRequest, MemoryMapRequest, MpRequest, RequestsEndMarker,
-    RequestsStartMarker, RsdpRequest,
+    FramebufferRequest, HhdmRequest, MemoryMapRequest, ModuleRequest, MpRequest,
+    RequestsEndMarker, RequestsStartMarker, RsdpRequest,
 };
 use limine::BaseRevision;
 
@@ -61,6 +61,10 @@ static RSDP_REQUEST: RsdpRequest = RsdpRequest::new();
 static MP_REQUEST: MpRequest = MpRequest::new();
 
 #[used]
+#[link_section = ".requests"]
+static MODULE_REQUEST: ModuleRequest = ModuleRequest::new();
+
+#[used]
 #[link_section = ".requests_end_marker"]
 static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 
@@ -68,7 +72,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v61.0.0)");
+    serial_println!("[wmos] boot ok (v62.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -531,7 +535,7 @@ pub extern "C" fn kmain() -> ! {
         linux_boot_ok
     );
 
-    // v61.0.0 Commercial Visual Fidelity Selftest: studio 4K SOF0 JPEGs + n=4 squircle symmetry
+    // v62.0.0 Commercial Visual Fidelity Selftest: studio 4K SOF0 JPEGs + n=4 squircle symmetry
     let studio_4k = gfx::wallpaper::STUDIO_SEQUOIA_4K_JPG;
     let studio_silk = gfx::wallpaper::STUDIO_IOS18_SILK_JPG;
     let studio_sonoma = gfx::wallpaper::STUDIO_SONOMA_JPG;
@@ -593,6 +597,32 @@ pub extern "C" fn kmain() -> ! {
         "visual_v61 selftest failed (art_ok={} sq_sym={})",
         art_ok,
         sq_sym
+    );
+
+    // v62.0.0 Commercial Readiness Wave Selftest: WMIN v2 + GlassCache + 0-disk TTF + Intel/Realtek 2.5G NIC matrix
+    let microvm_v2_ok = arch::chrome_microvm::microvm_v62_selftest();
+    let glass_cache_ok = gfx::fb::glass_cache_selftest();
+    let ttf_iso_ok = gfx::ttf::ttf_v62_selftest();
+    let nic_hw_ok = drivers::e1000::e1000_hw_selftest() && drivers::rtl8169::rtl8169_hw_selftest();
+    serial_println!(
+        "[wmos] h13_v62 selftest {} microvm_v2={} glass_cache={} ttf_iso={} nic_hw={}",
+        if microvm_v2_ok && glass_cache_ok && ttf_iso_ok && nic_hw_ok {
+            "ok"
+        } else {
+            "fail"
+        },
+        if microvm_v2_ok { "ok" } else { "fail" },
+        if glass_cache_ok { "ok" } else { "fail" },
+        if ttf_iso_ok { "ok" } else { "fail" },
+        if nic_hw_ok { "ok" } else { "fail" }
+    );
+    assert!(
+        microvm_v2_ok && glass_cache_ok && ttf_iso_ok && nic_hw_ok,
+        "h13_v62 selftest failed (microvm_v2={} glass_cache={} ttf_iso={} nic_hw={})",
+        microvm_v2_ok,
+        glass_cache_ok,
+        ttf_iso_ok,
+        nic_hw_ok
     );
 
     let pci_cnt = drivers::pci::init();
@@ -674,6 +704,30 @@ pub extern "C" fn kmain() -> ! {
         );
     }
 
+    // Ingest Limine boot modules (e.g. /fonts/system.ttf for crisp 0-disk Live ISO TrueType UI)
+    if let Some(mod_resp) = MODULE_REQUEST.get_response() {
+        for m in mod_resp.modules() {
+            let path_s = m.path().to_str().unwrap_or("");
+            let label_s = m.string().to_str().unwrap_or("");
+            let size = m.size() as usize;
+            let addr = m.addr();
+            if addr.is_null() || size == 0 || size > 16 * 1024 * 1024 {
+                continue;
+            }
+            let bytes = unsafe { core::slice::from_raw_parts(addr, size) }.to_vec();
+            let is_primary_ttf = path_s.ends_with("system.ttf") || label_s == "system.ttf";
+            let is_cjk_ttf = path_s.ends_with("cjk.ttf") || label_s == "cjk.ttf";
+            if is_primary_ttf {
+                let _ = fs::write("fonts/system.ttf", &bytes);
+                let _ = gfx::ttf::load_primary_from_bytes("fonts/system.ttf", bytes);
+                serial_println!("[wmos] limine module ok path=fonts/system.ttf bytes={}", size);
+            } else if is_cjk_ttf {
+                let _ = fs::write("fonts/cjk.ttf", &bytes);
+                serial_println!("[wmos] limine module ok path=fonts/cjk.ttf bytes={}", size);
+            }
+        }
+    }
+
     let fat_files = fs::mount_fat32_disk();
     if fs::is_disk_mounted() {
         serial_println!(
@@ -681,12 +735,13 @@ pub extern "C" fn kmain() -> ! {
             fat_files,
             drivers::block::active_bus_name()
         );
-        let _ = gfx::ttf::init_from_disk();
         let _ = gfx::ime::load_disk_dict();
         let _ = gfx::ime::load_user_freq();
     } else {
         serial_println!("[wmos] disk fat32 skipped");
     }
+    // Always initialize TrueType (disk font preferred, preserving Limine 0-disk boot module fallback)
+    let _ = gfx::ttf::init_from_disk();
     if let Some(udisk) = drivers::block::register_usb_disk() {
         let usb_files = fs::mount_usb_fat32();
         if fs::is_usb_mounted() {

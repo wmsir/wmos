@@ -2,7 +2,7 @@
 # WMOS Offline Linux Chrome MicroVM Disk Image Builder
 # Builds a standalone offline-bootable Linux x86_64 MicroVM package:
 #   - vmlinuz             (Linux x86_64 bzImage kernel)
-#   - initramfs.cpio.gz   (minimal initramfs with /init = wmos-chrome-init)
+#   - initramfs.cpio.gz   (minimal initramfs with static ELF /init for PID 1 or wmos-chrome-init)
 #   - chrome-rootfs.ext4  (Alpine Chromium or Debian google-chrome-stable + wmos-chrome-guest)
 #
 # Modes:
@@ -28,7 +28,7 @@ ALPINE_MIRROR="https://dl-cdn.alpinelinux.org/alpine"
 ALPINE_BRANCH="v3.21"
 ALPINE_MINIROOTFS_VER="3.21.3"
 
-WMOS_KERNEL_CMDLINE="console=ttyS0,115200 root=/dev/vda rw quiet wmos_fb=0xe0000000 wmos_in=0xe1000000"
+WMOS_KERNEL_CMDLINE="console=ttyS0,115200 root=/dev/vda rw quiet iomem=relaxed wmos_fb=0xe0000000 wmos_in=0xe1000000"
 
 usage() {
     cat <<EOF
@@ -187,10 +187,11 @@ compile_guest_daemon() {
     fi
 
     mkdir -p "$(dirname "${out_bin}")"
-    if "${cc_bin}" -std=c99 -O2 -Wall -Wextra -Werror -static "${GUEST_SRC}" -o "${out_bin}" 2>/dev/null; then
+    if "${cc_bin}" -std=c99 -O2 -Wall -Wextra -Werror -march=x86-64 -mno-avx -mno-avx2 -static "${GUEST_SRC}" -o "${out_bin}" 2>/dev/null; then
         log_info "Compiled static guest daemon (${cc_bin}): ${out_bin}"
     else
-        "${cc_bin}" -std=c99 -O2 -Wall -Wextra -Werror "${GUEST_SRC}" -o "${out_bin}"
+        log_info "WARNING: static link failed with ${cc_bin}; falling back to dynamic ELF (install musl-gcc for standalone PID 1 initramfs)"
+        "${cc_bin}" -std=c99 -O2 -Wall -Wextra -Werror -march=x86-64 -mno-avx -mno-avx2 "${GUEST_SRC}" -o "${out_bin}"
         log_info "Compiled dynamic guest daemon (${cc_bin}): ${out_bin}"
     fi
 }
@@ -344,7 +345,8 @@ build_mini_initramfs() {
              "${rootfs}/tmp" "${rootfs}/mnt/root"
 
     compile_guest_daemon "${rootfs}/usr/bin/wmos-chrome-guest"
-    write_wmos_chrome_init "${rootfs}/init" "/usr/bin/chromium"
+    cp "${rootfs}/usr/bin/wmos-chrome-guest" "${rootfs}/init"
+    chmod 0755 "${rootfs}/init" "${rootfs}/usr/bin/wmos-chrome-guest"
     pack_cpio_gz "${rootfs}" "${out_cpio}"
 
     local bytes
@@ -439,7 +441,7 @@ run_dry_run() {
     printf '  0xD0000000        : VirtIO-Blk MMIO -> /dev/vda (chrome-rootfs.ext4)\n'
     printf '  0xD0001000        : VirtIO-Net MMIO -> eth0\n'
     printf '  0xE0000000        : SharedFbHeader (WMFB, 64B) + BGRA pixels\n'
-    printf '  0xE1000000        : SharedInputRing (WMIN, 64-entry SPSC + 256B URL mailbox)\n'
+    printf '  0xE1000000        : SharedInputRing (WMIN v2, 4096B: 64-entry SPSC + URL/Clip/IME mailboxes)\n'
     printf '\n--- Kernel Command Line ---\n'
     printf '  %s\n' "${WMOS_KERNEL_CMDLINE}"
     printf '\n--- Offline Target Disk Layout ---\n'

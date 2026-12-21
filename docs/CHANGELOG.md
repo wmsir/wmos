@@ -18,6 +18,24 @@
 
 ---
 
+## [v62.0.0] - 2026-12-21 (Bidirectional `WMIN v2` + Live PID 1 Chrome MicroVM, 0-Disk ISO TrueType + `GlassCache`, 2.5GbE NIC Matrix, GUI Installer Wizard & Android APK v62)
+
+- **变更类型**：`feat` / `arch` / `gfx` / `drivers` / `tools` / `android` / `ci` / `docs`
+- **改动文件**：
+  - `P1-MicroVM`：`kernel/src/arch/{microvm_dev,linux_boot,chrome_microvm}.rs`、`kernel/src/gfx/browser.rs`、`tools/wmos_chrome_microvm_guest.c`、`tools/wmos_build_linux_chrome_disk.sh`
+  - `P2-FontGlass`：`boot/limine.conf`、`kernel/src/gfx/{wallpaper,ttf,fb}.rs`
+  - `P3-HardwareGUI`：`kernel/src/drivers/{e1000,rtl8169}.rs`、`kernel/src/installer.rs`、`tools/wmos_installer_gui.py`、新增 `tools/wmos_install_wizard.ps1`、`android/wmos-launcher/{AndroidManifest.xml,src/com/wmos/launcher/MainActivity.java}`
+  - 集成、校验与文档：`kernel/src/main.rs`、`scripts/{build-images,verify-qemu}.sh`、`docs/{DESIGN,CHANGELOG,LINUX_CHROME_MICROVM,PC_INSTALL_GUIDE,ANDROID_GUIDE}.md`、`README.md` 及全栈版本常量同步至 `62.0.0` / `26M6200`
+- **变更摘要**：
+  - **双向 `WMIN v2`、`WMFB` IEEE CRC32 与 Linux PID 1 实时渲染**：`microvm_dev.rs` 升级 `WMIN v2`（`4096 B` 兼容 `v1`/`v2`），新增 `IME_UTF8=8`、`CLIPBOARD_SYNC=9`、`MOUSE_RIGHT=10`、`AUDIO_CTL=11` 与 IEEE CRC32 校验；`linux_boot.rs` 与 `wmos_build_linux_chrome_disk.sh` 启用 `iomem=relaxed` 与 `-march=x86-64 -mno-avx -mno-avx2` 静态 `/init`；`wmos_chrome_microvm_guest.c` 修复 `SharedFbHeader::stride` 单位一致并新增 `#ifdef __linux__` PID 1 实时 `/dev/mem` `mmap` 双帧 Chrome 视口渲染 + `WMIN` 回环确认；`browser.rs` 新增 `IME+Clip` 与 `Seq#N` 胶囊。
+  - **0-盘 Live ISO TrueType 引导与液态玻璃模糊缓存**：`boot/limine.conf` 挂载 `boot():/fonts/system.ttf` 引导模块，`main.rs` 通过 `ModuleRequest` 写入 RAMFS 并无条件调用 `gfx::ttf::init_from_disk()`；`wallpaper.rs` 增 `WALL_GEN` 代次，`fb.rs` 实现持久化模糊缓冲与 12 槽有界 `GlassCache`（`< 4 MiB`，16 点 FNV-1a 背景采样键，命中零分配）。
+  - **Intel/Realtek 2.5GbE 网卡矩阵、GUI 安装向导与 Android APK v62**：`e1000.rs` 扩展 I219 Gen 10–14 / I225 / I226 及 `EXTCNF_CTRL.SWFLAG` 信号量；`rtl8169.rs` 扩展 RTL8125/8126/Killer E2600 及 `REG_PHYSTAT`；`installer.rs` 自动回填 `fonts/system.ttf` 并丰富 `hwcheck` PCI ID；升级 4 标签 `tools/wmos_installer_gui.py`、新增 Windows 一键启动器 `tools/wmos_install_wizard.ps1` 并打包进 `wmos-pc-installer-kit.tar.gz`；升级 `WMOS-Launcher.apk` `v62.0.0`（`versionCode=6200`）含硬件兼容与 AVF 就绪卡片。
+  - **自检与校验**：`main.rs` 新增 `[wmos] h13_v62 selftest ok microvm_v2=ok glass_cache=ok ttf_iso=ok nic_hw=ok`；`verify-qemu.sh` 断言 Legacy BIOS 0-盘 TTF、Stage `[6d/6]` PID 1 `linux_ring3_ok=true`/`wmfb_live`/`crc_match=true` 与 `h13_v62`；全栈版本升至 `62.0.0` / `26M6200`。
+- **验证结果**：
+  - 待本地构建门禁、8 阶段双架构 CI 与 5 屏 `v61` vs `v62` 并排视觉 QA 完成后回填。
+
+---
+
 ## [v61.0.0] - 2026-12-21 (Commercial-Grade Visual Polish: Studio 4K Wallpapers, True `n=4` Squircles, Liquid Glass Vibrancy, AA Icons, TTF Chrome & ARM64 Parity)
 
 - **变更类型**：`feat` / `gfx` / `ui` / `arm64` / `ci` / `docs`

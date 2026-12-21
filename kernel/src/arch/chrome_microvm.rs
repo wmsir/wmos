@@ -1,4 +1,4 @@
-//! End-to-end WMOS Hardware VT-x / AMD-V Linux Chrome MicroVM Orchestrator (`v61.0.0`).
+//! End-to-end WMOS Hardware VT-x / AMD-V Linux Chrome MicroVM Orchestrator (`v62.0.0`).
 //!
 //! Wires together:
 //! - [`crate::arch::vmx_hw`]: Real Intel VT-x/EPT and AMD-V SVM/NPT hypervisor execution with zero-copy external frames.
@@ -20,8 +20,10 @@ use crate::arch::linux_boot::{
 };
 use crate::arch::microvm_dev::{
     ChromeMicroVmSurface, ChromeState, GuestMemoryAccess, InputEventKind, SharedInputEvent,
-    VirtualUart16550, VirtioMmioDevice, SHARED_FB_GPA, SHARED_FB_MAGIC, SHARED_INPUT_GPA,
-    VIRTIO_BLK_GPA, VIRTIO_BLK_IRQ, VIRTIO_MMIO_SIZE, VIRTIO_NET_GPA, VIRTIO_NET_IRQ,
+    SharedInputRing, VirtualUart16550, VirtioMmioDevice, SHARED_AUDIO_SET_VOLUME,
+    SHARED_CLIPBOARD_DIR_HOST_TO_GUEST, SHARED_FB_GPA, SHARED_FB_MAGIC, SHARED_INPUT_GPA,
+    SHARED_INPUT_VERSION, SHARED_MOUSE_RIGHT_CLICK, VIRTIO_BLK_GPA, VIRTIO_BLK_IRQ,
+    VIRTIO_MMIO_SIZE, VIRTIO_NET_GPA, VIRTIO_NET_IRQ,
 };
 use crate::arch::microvm_io::{
     self, GuestMsrBank, VirtualChipset, VirtualLapic, LAPIC_GPA, LAPIC_SIZE,
@@ -386,7 +388,14 @@ impl ChromeMicroVmRuntime {
         self.vblk = VirtioMmioDevice::new_blk(VIRTIO_BLK_GPA, VIRTIO_BLK_IRQ, rootfs);
         self.vnet = VirtioMmioDevice::new_net(VIRTIO_NET_GPA, VIRTIO_NET_IRQ, mac);
         self.boot_state = ChromeBootState::LinuxBooting;
-        self.surface.set_chrome_state(ChromeState::Booting);
+        self.surface.reset_frame_state();
+        self.surface.reset_input_ring();
+        let wmin_tail_before = self.surface.guest_wmin_tail();
+        let _ = self.surface.write_url_and_navigate(0, "https://qq.com/");
+        let _ = self.surface.set_host_clipboard("WMOS_HOST_CLIP_V62");
+        let _ = self.surface.push_ime_utf8("中文");
+        self.active_url = String::from("https://qq.com/");
+        self.input_events_pushed = self.input_events_pushed.saturating_add(3);
 
         serial_println!(
             "[wmos] linux_microvm boot start path={} size={} ram={}MiB load=0x{:x} entry=0x{:x} initrd={}B shm_zc={}",
@@ -400,23 +409,53 @@ impl ChromeMicroVmRuntime {
         );
 
         let (report, reason) = self.run_linux_vm_loop(&mut vm, shm_zc);
-        let summary = format!(
-            "Linux bzImage booted backend={} hw_exec={} exits={} uart={}B shm_zc={} reason={}",
-            report.backend.as_str(),
-            report.hw_executed,
-            report.exits,
-            self.uart.tx_bytes().len(),
-            shm_zc,
-            reason
-        );
-        self.boot_state = if report.error.is_none() {
-            ChromeBootState::LinuxRunning
+        let frame_seq = self.surface.frame_seq();
+        let recorded_crc = self.surface.fb_recorded_crc32();
+        let calc_crc = self.surface.fb_crc32_ieee();
+        let crc_match = frame_seq > 0 && recorded_crc != 0 && recorded_crc == calc_crc;
+        let wmin_acked = self.surface.guest_wmin_tail().wrapping_sub(wmin_tail_before);
+        let guest_clip = self.surface.guest_clipboard();
+        let guest_live = frame_seq >= 2 && crc_match && wmin_acked >= 1;
+
+        let summary = if guest_live {
+            format!(
+                "Linux bzImage booted backend={} hw_exec={} exits={} uart={}B shm_zc={} seq={} crc32=0x{:08x} wmin_acked={} guest_live=true reason={}",
+                report.backend.as_str(),
+                report.hw_executed,
+                report.exits,
+                self.uart.tx_bytes().len(),
+                shm_zc,
+                frame_seq,
+                calc_crc,
+                wmin_acked,
+                reason
+            )
         } else {
-            ChromeBootState::Idle
+            format!(
+                "Linux bzImage booted backend={} hw_exec={} exits={} uart={}B shm_zc={} reason={}",
+                report.backend.as_str(),
+                report.hw_executed,
+                report.exits,
+                self.uart.tx_bytes().len(),
+                shm_zc,
+                reason
+            )
         };
-        if report.error.is_none() {
+        if guest_live {
+            self.boot_state = ChromeBootState::LinuxRunning;
+            self.surface.set_chrome_state(ChromeState::Ready);
+            serial_println!(
+                "[wmos] linux_microvm guest_live ok seq={} crc_match={} wmin_acked={} clip={}",
+                frame_seq,
+                crc_match,
+                wmin_acked,
+                guest_clip
+            );
+        } else if report.error.is_none() {
+            self.boot_state = ChromeBootState::LinuxRunning;
             self.surface.set_chrome_state(ChromeState::Ready);
         } else {
+            self.boot_state = ChromeBootState::Idle;
             self.surface.set_chrome_state(ChromeState::Crashed);
         }
         self.last_report = Some(report);
@@ -946,6 +985,124 @@ pub fn push_input_event(ev: SharedInputEvent) -> bool {
     .unwrap_or(false)
 }
 
+/// Forwards a committed UTF-8 IME string to the Linux guest via `WMIN` v2 `ime_mailbox`.
+pub fn push_ime_utf8(text: &str) -> bool {
+    with_runtime(|r| {
+        let ok = r.surface.push_ime_utf8(text);
+        if ok {
+            r.input_events_pushed = r.input_events_pushed.saturating_add(1);
+        }
+        ok
+    })
+    .unwrap_or(false)
+}
+
+/// Synchronizes host clipboard text into the Linux guest via `WMIN` v2 `clipboard_host`.
+pub fn sync_clipboard_to_guest(text: &str) -> bool {
+    with_runtime(|r| {
+        let ok = r.surface.set_host_clipboard(text);
+        if ok {
+            r.input_events_pushed = r.input_events_pushed.saturating_add(1);
+        }
+        ok
+    })
+    .unwrap_or(false)
+}
+
+/// Returns the latest UTF-8 text published by the guest inside `WMIN` v2 `clipboard_guest`.
+pub fn guest_clipboard() -> String {
+    with_runtime(|r| r.surface.guest_clipboard()).unwrap_or_default()
+}
+
+/// Verifies `v62.0.0` `WMIN` v2 mailboxes, IME/clipboard events, IEEE CRC32, and `iomem=relaxed`.
+pub fn microvm_v62_selftest() -> bool {
+    let size_ok = core::mem::size_of::<SharedInputRing>() == 4096
+        && SHARED_INPUT_VERSION == 2;
+    let cmdline_ok = linux_boot::build_default_chrome_cmdline(128).contains("iomem=relaxed");
+
+    let mut surf = match ChromeMicroVmSurface::new_pmm_backed(32, 16)
+        .or_else(|_| ChromeMicroVmSurface::new(32, 16))
+    {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+
+    let tail0 = surf.guest_wmin_tail();
+    let clip_push_ok = surf.set_host_clipboard("WMOS_HOST_CLIP_V62");
+    let ime_push_ok = surf.push_ime_utf8("中文");
+    let right_push_ok =
+        surf.push_input_event(SharedInputEvent::mouse_right(64, 48, SHARED_MOUSE_RIGHT_CLICK));
+    let audio_push_ok =
+        surf.push_input_event(SharedInputEvent::audio_ctl(SHARED_AUDIO_SET_VOLUME, 75));
+
+    let clip_pop_ok = surf.pop_input_event().and_then(|e| e.decode())
+        == Some(InputEventKind::ClipboardSync {
+            len: 18,
+            dir: SHARED_CLIPBOARD_DIR_HOST_TO_GUEST,
+        })
+        && surf.host_clipboard() == "WMOS_HOST_CLIP_V62";
+    let ime_pop_ok = surf.pop_input_event().and_then(|e| e.decode())
+        == Some(InputEventKind::ImeUtf8 { len: 6 })
+        && surf.ime_utf8_text() == "中文";
+    let right_pop_ok = surf.pop_input_event().and_then(|e| e.decode())
+        == Some(InputEventKind::MouseRight {
+            x: 64,
+            y: 48,
+            action: SHARED_MOUSE_RIGHT_CLICK,
+        });
+    let audio_pop_ok = surf.pop_input_event().and_then(|e| e.decode())
+        == Some(InputEventKind::AudioCtl {
+            cmd: SHARED_AUDIO_SET_VOLUME,
+            volume: 75,
+        });
+    let tail_ok = surf.guest_wmin_tail() == tail0.wrapping_add(4);
+
+    let ack = "WMOS_GUEST_CLIP_ACK:https://qq.com/";
+    surf.set_guest_clipboard(ack);
+    let guest_clip_ok = surf.guest_clipboard() == ack;
+
+    surf.set_pixel(0, 0, 0x001A_73E8);
+    surf.set_pixel(31, 15, 0x0010_B981);
+    let crc1 = surf.fb_crc32_ieee();
+    surf.set_fb_recorded_crc32(crc1);
+    surf.commit_frame(0, 0, 32, 16);
+    let crc2 = surf.fb_crc32_ieee();
+    let crc_ok = crc1 != 0 && crc1 == crc2 && surf.fb_recorded_crc32() == crc1;
+
+    let ok = size_ok
+        && cmdline_ok
+        && clip_push_ok
+        && ime_push_ok
+        && right_push_ok
+        && audio_push_ok
+        && clip_pop_ok
+        && ime_pop_ok
+        && right_pop_ok
+        && audio_pop_ok
+        && tail_ok
+        && guest_clip_ok
+        && crc_ok;
+
+    if ok {
+        serial_println!(
+            "[wmos] microvm_v62 selftest ok wmin_v2=ok ime=ok clip=ok crc32=ok iomem=relaxed"
+        );
+    } else {
+        serial_println!(
+            "[wmos] microvm_v62 selftest fail size={} cmdline={} clip={} ime={} right={} audio={} tail={} crc={}",
+            size_ok,
+            cmdline_ok,
+            clip_push_ok && clip_pop_ok && guest_clip_ok,
+            ime_push_ok && ime_pop_ok,
+            right_push_ok && right_pop_ok,
+            audio_push_ok && audio_pop_ok,
+            tail_ok,
+            crc_ok
+        );
+    }
+    ok
+}
+
 /// Blits the shared `WMFB` Chrome framebuffer into a WMOS [`Framebuffer`] rectangle and returns `frame_seq`.
 pub fn blit_surface(fb: &mut Framebuffer, x: usize, y: usize, w: usize, h: usize) -> u32 {
     with_runtime(|r| {
@@ -1209,6 +1366,8 @@ fn render_demo_frame(
     draw_text(surf, 22, 150, "SHM 0XE0000000 -> WMOS CHROME", 0x00CB_D5E1, 46);
     draw_text(surf, 22, 166, "PUT VMLINUZ + ROOTFS IN /DISK/LINUX/", 0x0094_A3B8, 46);
 
+    let crc = surf.fb_crc32_ieee();
+    surf.set_fb_recorded_crc32(crc);
     surf.set_chrome_state(ChromeState::Ready);
     surf.commit_frame(0, 0, w, h);
 }

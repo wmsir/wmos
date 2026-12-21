@@ -107,10 +107,19 @@ pub const SHARED_FB_VERSION: u32 = 1;
 pub const SHARED_FB_MAX_WIDTH: u32 = 1024;
 pub const SHARED_FB_MAX_HEIGHT: u32 = 768;
 pub const SHARED_INPUT_MAGIC: u32 = 0x574D_494E; // "WMIN"
-pub const SHARED_INPUT_VERSION: u32 = 1;
+pub const SHARED_INPUT_VERSION: u32 = 2;
 pub const SHARED_INPUT_RING_CAP: usize = 64;
 pub const SHARED_URL_MAILBOX_CAP: usize = 256;
 pub const SHARED_URL_SLOTS: usize = 4;
+pub const SHARED_MAILBOX_CAP: usize = 256;
+pub const SHARED_CLIPBOARD_DIR_HOST_TO_GUEST: u32 = 0;
+pub const SHARED_CLIPBOARD_DIR_GUEST_TO_HOST: u32 = 1;
+pub const SHARED_MOUSE_RIGHT_CLICK: u32 = 0;
+pub const SHARED_MOUSE_RIGHT_DOWN: u32 = 1;
+pub const SHARED_MOUSE_RIGHT_UP: u32 = 2;
+pub const SHARED_AUDIO_MUTE: u32 = 0;
+pub const SHARED_AUDIO_UNMUTE: u32 = 1;
+pub const SHARED_AUDIO_SET_VOLUME: u32 = 2;
 
 /// `SharedFbHeader::chrome_state` values.
 pub const CHROME_STATE_BOOTING: u32 = 0;
@@ -118,7 +127,7 @@ pub const CHROME_STATE_READY: u32 = 1;
 pub const CHROME_STATE_NAVIGATING: u32 = 2;
 pub const CHROME_STATE_CRASHED: u32 = 3;
 
-/// `SharedInputEvent::kind` discriminants.
+/// `SharedInputEvent::kind` discriminants (protocol v1 + v2).
 pub const INPUT_EV_MOUSE_MOVE: u32 = 1;
 pub const INPUT_EV_MOUSE_DOWN: u32 = 2;
 pub const INPUT_EV_MOUSE_UP: u32 = 3;
@@ -126,6 +135,10 @@ pub const INPUT_EV_MOUSE_WHEEL: u32 = 4;
 pub const INPUT_EV_KEY_CHAR: u32 = 5;
 pub const INPUT_EV_KEY_SPECIAL: u32 = 6;
 pub const INPUT_EV_NAVIGATE_URL: u32 = 7;
+pub const INPUT_EV_IME_UTF8: u32 = 8;
+pub const INPUT_EV_CLIPBOARD_SYNC: u32 = 9;
+pub const INPUT_EV_MOUSE_RIGHT: u32 = 10;
+pub const INPUT_EV_AUDIO_CTL: u32 = 11;
 
 /// High-level lifecycle state of the guest Linux Chromium/Chrome instance.
 #[repr(u32)]
@@ -1319,6 +1332,10 @@ pub enum InputEventKind {
     KeyChar(u32),
     KeySpecial(u32),
     NavigateUrl { slot_idx: u32 },
+    ImeUtf8 { len: u32 },
+    ClipboardSync { len: u32, dir: u32 },
+    MouseRight { x: i32, y: i32, action: u32 },
+    AudioCtl { cmd: u32, volume: u32 },
 }
 
 impl SharedInputEvent {
@@ -1385,6 +1402,42 @@ impl SharedInputEvent {
         }
     }
 
+    pub const fn ime_utf8(len: u32) -> Self {
+        Self {
+            kind: INPUT_EV_IME_UTF8,
+            p0: len as i32,
+            p1: 0,
+            p2: 0,
+        }
+    }
+
+    pub const fn clipboard_sync(len: u32, dir: u32) -> Self {
+        Self {
+            kind: INPUT_EV_CLIPBOARD_SYNC,
+            p0: len as i32,
+            p1: dir as i32,
+            p2: 0,
+        }
+    }
+
+    pub const fn mouse_right(x: i32, y: i32, action: u32) -> Self {
+        Self {
+            kind: INPUT_EV_MOUSE_RIGHT,
+            p0: x,
+            p1: y,
+            p2: action,
+        }
+    }
+
+    pub const fn audio_ctl(cmd: u32, volume: u32) -> Self {
+        Self {
+            kind: INPUT_EV_AUDIO_CTL,
+            p0: cmd as i32,
+            p1: volume as i32,
+            p2: 0,
+        }
+    }
+
     pub const fn decode(self) -> Option<InputEventKind> {
         match self.kind {
             INPUT_EV_MOUSE_MOVE => Some(InputEventKind::MouseMove {
@@ -1411,12 +1464,32 @@ impl SharedInputEvent {
             INPUT_EV_NAVIGATE_URL => Some(InputEventKind::NavigateUrl {
                 slot_idx: self.p0 as u32,
             }),
+            INPUT_EV_IME_UTF8 => Some(InputEventKind::ImeUtf8 {
+                len: self.p0 as u32,
+            }),
+            INPUT_EV_CLIPBOARD_SYNC => Some(InputEventKind::ClipboardSync {
+                len: self.p0 as u32,
+                dir: self.p1 as u32,
+            }),
+            INPUT_EV_MOUSE_RIGHT => Some(InputEventKind::MouseRight {
+                x: self.p0,
+                y: self.p1,
+                action: self.p2,
+            }),
+            INPUT_EV_AUDIO_CTL => Some(InputEventKind::AudioCtl {
+                cmd: self.p0 as u32,
+                volume: self.p1 as u32,
+            }),
             _ => None,
         }
     }
 }
 
-/// 4 KiB SPSC lock-free input ring & 4-slot 256-byte URL mailbox placed at [`SHARED_INPUT_GPA`].
+/// 4 KiB SPSC lock-free input ring & WMIN v2 mailboxes placed at [`SHARED_INPUT_GPA`].
+///
+/// `reserved[0]`: `clipboard_host` byte length (`0..=255`).
+/// `reserved[1]`: `clipboard_guest` byte length (`0..=255`).
+/// `reserved[2]`: `ime_mailbox` byte length (`0..=255`).
 #[repr(C)]
 pub struct SharedInputRing {
     pub magic: u32,
@@ -1429,12 +1502,80 @@ pub struct SharedInputRing {
     pub reserved: [u32; 6],
     pub events: [SharedInputEvent; SHARED_INPUT_RING_CAP],
     pub url_mailbox: [[u8; SHARED_URL_MAILBOX_CAP]; SHARED_URL_SLOTS],
-    pub pad: [u8; 1984],
+    pub clipboard_host: [u8; SHARED_MAILBOX_CAP],
+    pub clipboard_guest: [u8; SHARED_MAILBOX_CAP],
+    pub ime_mailbox: [u8; SHARED_MAILBOX_CAP],
+    pub pad: [u8; 1216],
 }
 
 const _: () = assert!(size_of::<SharedFbHeader>() == 64);
 const _: () = assert!(size_of::<SharedInputEvent>() == 16);
 const _: () = assert!(size_of::<SharedInputRing>() == 4096);
+
+const fn build_crc32_ieee_table() -> [u32; 256] {
+    let mut table = [0u32; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        let mut crc = i as u32;
+        let mut b = 0u32;
+        while b < 8 {
+            crc = if (crc & 1) != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+            b += 1;
+        }
+        table[i] = crc;
+        i += 1;
+    }
+    table
+}
+
+const CRC32_IEEE_TABLE: [u32; 256] = build_crc32_ieee_table();
+
+#[inline]
+fn crc32_update(mut crc: u32, bytes: &[u8]) -> u32 {
+    for &b in bytes {
+        let idx = ((crc ^ (b as u32)) & 0xFF) as usize;
+        crc = (crc >> 8) ^ CRC32_IEEE_TABLE[idx];
+    }
+    crc
+}
+
+fn copy_utf8_cstr(dst: &mut [u8; SHARED_MAILBOX_CAP], text: &str) -> usize {
+    dst.fill(0);
+    let max_len = SHARED_MAILBOX_CAP - 1;
+    let mut end = text.len().min(max_len);
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end > 0 {
+        dst[..end].copy_from_slice(&text.as_bytes()[..end]);
+    }
+    dst[end] = 0;
+    end
+}
+
+fn read_utf8_cstr(src: &[u8; SHARED_MAILBOX_CAP], len_hint: u32) -> String {
+    let mut raw = [0u8; SHARED_MAILBOX_CAP];
+    for (i, dst) in raw.iter_mut().enumerate() {
+        *dst = unsafe { core::ptr::read_volatile(&src[i]) };
+    }
+    let hinted = len_hint as usize;
+    let len = if hinted > 0 && hinted < SHARED_MAILBOX_CAP {
+        raw[..hinted].iter().position(|&b| b == 0).unwrap_or(hinted)
+    } else {
+        raw.iter().position(|&b| b == 0).unwrap_or(SHARED_MAILBOX_CAP - 1)
+    };
+    String::from(core::str::from_utf8(&raw[..len]).unwrap_or_else(|_| {
+        let end = raw[..len]
+            .iter()
+            .position(|&b| b >= 0x80)
+            .unwrap_or(0);
+        core::str::from_utf8(&raw[..end]).unwrap_or("")
+    }))
+}
 
 impl Default for SharedInputRing {
     fn default() -> Self {
@@ -1460,13 +1601,16 @@ impl SharedInputRing {
                 p2: 0,
             }; SHARED_INPUT_RING_CAP],
             url_mailbox: [[0; SHARED_URL_MAILBOX_CAP]; SHARED_URL_SLOTS],
-            pad: [0; 1984],
+            clipboard_host: [0; SHARED_MAILBOX_CAP],
+            clipboard_guest: [0; SHARED_MAILBOX_CAP],
+            ime_mailbox: [0; SHARED_MAILBOX_CAP],
+            pad: [0; 1216],
         }
     }
 
     pub fn is_valid(&self) -> bool {
         self.magic == SHARED_INPUT_MAGIC
-            && self.version == SHARED_INPUT_VERSION
+            && (self.version == 1 || self.version == SHARED_INPUT_VERSION)
             && self.cap == SHARED_INPUT_RING_CAP as u32
     }
 
@@ -1523,6 +1667,45 @@ impl SharedInputRing {
         }
         fence(Ordering::Acquire);
         core::str::from_utf8(&self.url_mailbox[slot_idx][..len]).ok()
+    }
+
+    pub fn write_ime_utf8(&mut self, text: &str) -> usize {
+        let len = copy_utf8_cstr(&mut self.ime_mailbox, text);
+        fence(Ordering::Release);
+        self.reserved[2] = len as u32;
+        len
+    }
+
+    pub fn read_ime_utf8(&self) -> String {
+        fence(Ordering::Acquire);
+        let len_hint = unsafe { core::ptr::read_volatile(&self.reserved[2]) };
+        read_utf8_cstr(&self.ime_mailbox, len_hint)
+    }
+
+    pub fn write_host_clipboard(&mut self, text: &str) -> usize {
+        let len = copy_utf8_cstr(&mut self.clipboard_host, text);
+        fence(Ordering::Release);
+        self.reserved[0] = len as u32;
+        len
+    }
+
+    pub fn read_host_clipboard(&self) -> String {
+        fence(Ordering::Acquire);
+        let len_hint = unsafe { core::ptr::read_volatile(&self.reserved[0]) };
+        read_utf8_cstr(&self.clipboard_host, len_hint)
+    }
+
+    pub fn write_guest_clipboard(&mut self, text: &str) -> usize {
+        let len = copy_utf8_cstr(&mut self.clipboard_guest, text);
+        fence(Ordering::Release);
+        self.reserved[1] = len as u32;
+        len
+    }
+
+    pub fn read_guest_clipboard(&self) -> String {
+        fence(Ordering::Acquire);
+        let len_hint = unsafe { core::ptr::read_volatile(&self.reserved[1]) };
+        read_utf8_cstr(&self.clipboard_guest, len_hint)
     }
 }
 
@@ -1862,6 +2045,113 @@ impl ChromeMicroVmSurface {
 
     pub fn read_url_slot(&self, slot_idx: usize) -> Option<&str> {
         self.input_ring_ref().read_url_slot(slot_idx)
+    }
+
+    /// Reads `frame_seq` directly from shared header memory using volatile semantics.
+    pub fn frame_seq(&self) -> u32 {
+        fence(Ordering::Acquire);
+        unsafe { core::ptr::read_volatile(&self.header().frame_seq) }
+    }
+
+    /// Reads the guest-recorded IEEE 802.3 CRC32 stored in `SharedFbHeader::reserved[0]`.
+    pub fn fb_recorded_crc32(&self) -> u32 {
+        fence(Ordering::Acquire);
+        unsafe { core::ptr::read_volatile(&self.header().reserved[0]) }
+    }
+
+    /// Stores an IEEE 802.3 CRC32 checksum in `SharedFbHeader::reserved[0]`.
+    pub fn set_fb_recorded_crc32(&mut self, crc: u32) {
+        unsafe { core::ptr::write_volatile(&mut self.header_mut().reserved[0], crc) };
+        fence(Ordering::Release);
+    }
+
+    /// Computes standard IEEE 802.3 CRC32 (`0xEDB8_8320`) over `width * height * 4` BGRA pixel bytes.
+    pub fn fb_crc32_ieee(&self) -> u32 {
+        fence(Ordering::Acquire);
+        let (width, height, stride) = {
+            let hdr = self.header();
+            (
+                unsafe { core::ptr::read_volatile(&hdr.width) } as usize,
+                unsafe { core::ptr::read_volatile(&hdr.height) } as usize,
+                unsafe { core::ptr::read_volatile(&hdr.stride) } as usize,
+            )
+        };
+        let mut crc = 0xFFFF_FFFFu32;
+        for y in 0..height {
+            let row = y * stride;
+            for x in 0..width {
+                let px = self.read_pixel_raw(row + x);
+                crc = crc32_update(crc, &px.to_le_bytes());
+            }
+        }
+        !crc
+    }
+
+    /// Writes UTF-8 IME text into `ime_mailbox` (NUL-terminated) and enqueues `INPUT_EV_IME_UTF8`.
+    pub fn push_ime_utf8(&mut self, text: &str) -> bool {
+        if text.is_empty() {
+            return false;
+        }
+        let ring = self.input_ring_mut();
+        let len = ring.write_ime_utf8(text);
+        if len == 0 {
+            return false;
+        }
+        ring.push(SharedInputEvent::ime_utf8(len as u32))
+    }
+
+    /// Reads the latest UTF-8 text from `ime_mailbox`.
+    pub fn ime_utf8_text(&self) -> String {
+        self.input_ring_ref().read_ime_utf8()
+    }
+
+    /// Writes host clipboard text into `clipboard_host` and enqueues `INPUT_EV_CLIPBOARD_SYNC`.
+    pub fn set_host_clipboard(&mut self, text: &str) -> bool {
+        let ring = self.input_ring_mut();
+        let len = ring.write_host_clipboard(text);
+        ring.push(SharedInputEvent::clipboard_sync(
+            len as u32,
+            SHARED_CLIPBOARD_DIR_HOST_TO_GUEST,
+        ))
+    }
+
+    /// Reads the latest UTF-8 text stored in `clipboard_host`.
+    pub fn host_clipboard(&self) -> String {
+        self.input_ring_ref().read_host_clipboard()
+    }
+
+    /// Writes guest clipboard text into `clipboard_guest` (used by loopback/self-tests).
+    pub fn set_guest_clipboard(&mut self, text: &str) -> usize {
+        self.input_ring_mut().write_guest_clipboard(text)
+    }
+
+    /// Reads the latest guest-written UTF-8 text from `clipboard_guest`.
+    pub fn guest_clipboard(&self) -> String {
+        self.input_ring_ref().read_guest_clipboard()
+    }
+
+    /// Returns the guest-updated `WMIN` consumer `tail` index via volatile read.
+    pub fn guest_wmin_tail(&self) -> u32 {
+        fence(Ordering::Acquire);
+        unsafe { core::ptr::read_volatile(&self.input_ring_ref().tail) }
+    }
+
+    /// Resets the shared `WMIN` ring header, queue pointers, and mailboxes to a clean v2 state.
+    pub fn reset_input_ring(&mut self) {
+        let ring = self.input_ring_mut();
+        *ring = SharedInputRing::new();
+        fence(Ordering::Release);
+    }
+
+    /// Resets `WMFB` sequence counter, CRC32 slot, and state before booting a fresh Linux guest.
+    pub fn reset_frame_state(&mut self) {
+        let hdr = self.header_mut();
+        unsafe {
+            core::ptr::write_volatile(&mut hdr.frame_seq, 0);
+            core::ptr::write_volatile(&mut hdr.reserved[0], 0);
+            core::ptr::write_volatile(&mut hdr.chrome_state, CHROME_STATE_BOOTING);
+        }
+        fence(Ordering::Release);
     }
 
     /// Blits the shared Chrome framebuffer into a WMOS [`Framebuffer`] using pure-integer nearest scaling.
@@ -2296,8 +2586,76 @@ pub fn microvm_dev_selftest() -> bool {
     }
     drop(pmm_surf);
 
+    // 7. WMIN v2 layout offsets, IME UTF-8, host/guest clipboard, right-click, audio ctl, and CRC32.
+    let mut v2_surf = match ChromeMicroVmSurface::new(32, 16) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    let ring_base = v2_surf.input_ring_ref() as *const SharedInputRing as usize;
+    let ring_ref = v2_surf.input_ring_ref();
+    let off_events = (&ring_ref.events as *const _ as usize) - ring_base;
+    let off_url = (&ring_ref.url_mailbox as *const _ as usize) - ring_base;
+    let off_clip_h = (&ring_ref.clipboard_host as *const _ as usize) - ring_base;
+    let off_clip_g = (&ring_ref.clipboard_guest as *const _ as usize) - ring_base;
+    let off_ime = (&ring_ref.ime_mailbox as *const _ as usize) - ring_base;
+    if off_events != 64
+        || off_url != 1088
+        || off_clip_h != 2112
+        || off_clip_g != 2368
+        || off_ime != 2624
+    {
+        return false;
+    }
+    let crc_vec = !crc32_update(0xFFFF_FFFFu32, b"123456789");
+    if crc_vec != 0xCBF4_3926 {
+        return false;
+    }
+    let tail0 = v2_surf.guest_wmin_tail();
+    if !v2_surf.push_ime_utf8("中文")
+        || !v2_surf.set_host_clipboard("WMOS_HOST_CLIP_V62")
+        || !v2_surf.push_input_event(SharedInputEvent::mouse_right(10, 20, SHARED_MOUSE_RIGHT_CLICK))
+        || !v2_surf.push_input_event(SharedInputEvent::audio_ctl(SHARED_AUDIO_SET_VOLUME, 75))
+    {
+        return false;
+    }
+    if v2_surf.pop_input_event().and_then(|e| e.decode()) != Some(InputEventKind::ImeUtf8 { len: 6 })
+        || v2_surf.ime_utf8_text() != "中文"
+        || v2_surf.pop_input_event().and_then(|e| e.decode())
+            != Some(InputEventKind::ClipboardSync {
+                len: 18,
+                dir: SHARED_CLIPBOARD_DIR_HOST_TO_GUEST,
+            })
+        || v2_surf.host_clipboard() != "WMOS_HOST_CLIP_V62"
+        || v2_surf.pop_input_event().and_then(|e| e.decode())
+            != Some(InputEventKind::MouseRight {
+                x: 10,
+                y: 20,
+                action: SHARED_MOUSE_RIGHT_CLICK,
+            })
+        || v2_surf.pop_input_event().and_then(|e| e.decode())
+            != Some(InputEventKind::AudioCtl {
+                cmd: SHARED_AUDIO_SET_VOLUME,
+                volume: 75,
+            })
+        || v2_surf.guest_wmin_tail() != tail0.wrapping_add(4)
+    {
+        return false;
+    }
+    v2_surf.set_guest_clipboard("WMOS_GUEST_CLIP_ACK:https://qq.com/");
+    if v2_surf.guest_clipboard() != "WMOS_GUEST_CLIP_ACK:https://qq.com/" {
+        return false;
+    }
+    v2_surf.set_pixel(1, 1, 0x0012_3456);
+    let crc1 = v2_surf.fb_crc32_ieee();
+    v2_surf.set_fb_recorded_crc32(crc1);
+    v2_surf.set_pixel(2, 1, 0x00AA_BBCC);
+    let crc2 = v2_surf.fb_crc32_ieee();
+    if crc1 == 0 || crc1 != v2_surf.fb_recorded_crc32() || crc1 == crc2 {
+        return false;
+    }
+
     crate::serial_println!(
-        "[wmos] microvm_dev selftest ok uart=ok vblk=ok vnet=ok shm_fb=ok input_ring=ok"
+        "[wmos] microvm_dev selftest ok uart=ok vblk=ok vnet=ok shm_fb=ok input_ring=ok wmin_v2=ok"
     );
     true
 }

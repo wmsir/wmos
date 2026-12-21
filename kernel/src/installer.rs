@@ -10,7 +10,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::arch::{apic, pit, rtc, smp};
+use crate::arch::{apic, pit, rtc, smp, vmx_hw};
 use crate::boot_info::BootSummary;
 use crate::drivers::{audio, block, keyboard, mouse, nic, pci, xhci};
 use crate::fs::fat32;
@@ -493,6 +493,7 @@ pub fn install_to_disk(
     let mut files_copied = 0usize;
     let mut bytes_copied = 0usize;
 
+    let mut font_copied = false;
     for rec in &src_vol.files {
         let rel = rec.path.strip_prefix("disk/").unwrap_or(rec.path.as_str());
         if rel.is_empty() {
@@ -500,14 +501,27 @@ pub fn install_to_disk(
         }
         let data = fat32::read_file(&src_vol, rec).ok_or("Failed reading file from source disk")?;
         fat32::write_path(&mut dst_vol, rel, &data)?;
+        if rel.eq_ignore_ascii_case("fonts/system.ttf") {
+            font_copied = true;
+        }
         files_copied += 1;
         bytes_copied = bytes_copied.saturating_add(data.len());
         task::wdt_kick();
     }
 
+    // Guarantee boot():/fonts/system.ttf exists after detached NVMe/AHCI cold-boot for Limine & TrueType UI.
+    if !font_copied {
+        if let Some(font_data) = crate::fs::read("fonts/system.ttf") {
+            fat32::write_path(&mut dst_vol, "fonts/system.ttf", &font_data)?;
+            files_copied += 1;
+            bytes_copied = bytes_copied.saturating_add(font_data.len());
+            task::wdt_kick();
+        }
+    }
+
     // Write bare-metal installation receipt marker for post-reboot verification.
     let receipt = format!(
-        "WMOS v61.0.0 Bare-Metal Installation Receipt\n\
+        "WMOS v62.0.0 Bare-Metal Installation Receipt\n\
          target_bus={}\n\
          target_model={}\n\
          target_sectors={}\n\
@@ -573,13 +587,13 @@ pub fn run_hwcheck(summary: &BootSummary) -> Vec<String> {
     let total = 6usize;
 
     lines.push(String::from(
-        "WMOS v61.0.0 Bare-Metal PC Hardware Readiness Audit",
+        "WMOS v62.0.0 Bare-Metal PC Hardware Readiness Audit",
     ));
     lines.push(String::from(
         "---------------------------------------------------",
     ));
 
-    // 1. CPU & SMP
+    // 1. CPU, SMP & Hardware Virtualization (VT-x / AMD-V)
     let smp_s = smp::summary();
     let apic_str = if apic::version() != 0 {
         "APIC+IOAPIC"
@@ -590,6 +604,25 @@ pub fn run_hwcheck(summary: &BootSummary) -> Vec<String> {
     lines.push(format!(
         "[PASS] CPU/SMP   : x86_64 {}/{} cores online (BSP APIC #{}, {})",
         smp_s.online_cpus, smp_s.total_cpus, smp_s.bsp_lapic_id, apic_str
+    ));
+    let virt = vmx_hw::probe_hw_virt();
+    let virt_str = if virt.intel_vmx_usable && virt.intel_ept_usable {
+        "Intel VT-x + EPT"
+    } else if virt.intel_vmx_usable {
+        "Intel VT-x (no EPT)"
+    } else if virt.amd_svm_usable && virt.amd_npt_usable {
+        "AMD-V (SVM) + NPT"
+    } else if virt.amd_svm_usable {
+        "AMD-V (SVM, no NPT)"
+    } else {
+        "none / firmware-locked"
+    };
+    lines.push(format!(
+        "[INFO] Virt      : {} (backend={}, unrestricted_guest={}, nrip_save={})",
+        virt_str,
+        virt.backend.as_str(),
+        virt.intel_unrestricted_guest,
+        virt.amd_nrip_save
     ));
 
     // 2. RAM
@@ -619,6 +652,31 @@ pub fn run_hwcheck(summary: &BootSummary) -> Vec<String> {
         ff.name(),
         ff.form_factor_name()
     ));
+
+    let pci_devs = pci::devices();
+    let gpu_devs: Vec<&pci::PciDevice> = pci_devs
+        .iter()
+        .filter(|d| d.class_code == 0x03)
+        .collect();
+    if gpu_devs.is_empty() {
+        lines.push(String::from(
+            "[INFO] GPU PCI   : No PCI display controller enumerated (using GOP framebuffer)",
+        ));
+    } else {
+        for g in gpu_devs {
+            lines.push(format!(
+                "[INFO] GPU PCI   : {:04x}:{:04x} ({}, class={:02x}:{:02x}, bdf={:02x}:{:02x}.{})",
+                g.vendor_id,
+                g.device_id,
+                pci::vendor_name(g.vendor_id),
+                g.class_code,
+                g.subclass,
+                g.bus,
+                g.device,
+                g.function
+            ));
+        }
+    }
 
     // 4. Storage Controllers
     let disks = block::list_disks();
@@ -683,8 +741,10 @@ pub fn run_hwcheck(summary: &BootSummary) -> Vec<String> {
     if let Some(nic_hw) = nic::info() {
         passed += 1;
         lines.push(format!(
-            "[PASS] Network   : Wired NIC driver={} mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+            "[PASS] Network   : Wired NIC driver={} pci={:04x}:{:04x} mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
             nic_name,
+            nic_hw.vendor_id,
+            nic_hw.device_id,
             nic_hw.mac[0],
             nic_hw.mac[1],
             nic_hw.mac[2],
@@ -694,20 +754,37 @@ pub fn run_hwcheck(summary: &BootSummary) -> Vec<String> {
         ));
     } else {
         lines.push(String::from(
-            "[WARN] Network   : No supported wired NIC (Intel e1000/e1000e, Realtek RTL8168/8111/8139, VirtIO, AMD PCnet32)",
+            "[WARN] Network   : No supported wired NIC (Intel e1000/e1000e/I219/I225/I226, Realtek RTL8168/8111/8125/8126/8139/E2600, VirtIO, AMD PCnet32)",
+        ));
+    }
+
+    for eth in pci_devs
+        .iter()
+        .filter(|d| d.class_code == 0x02 && d.subclass == 0x00)
+    {
+        lines.push(format!(
+            "[INFO] NIC PCI   : {:04x}:{:04x} ({}, bdf={:02x}:{:02x}.{})",
+            eth.vendor_id,
+            eth.device_id,
+            pci::vendor_name(eth.vendor_id),
+            eth.bus,
+            eth.device,
+            eth.function
         ));
     }
 
     // Honest Wi-Fi detection (PCI class 0x02, subclass 0x80)
-    let wifi_devs: Vec<pci::PciDevice> = pci::devices()
-        .into_iter()
+    let wifi_devs: Vec<&pci::PciDevice> = pci_devs
+        .iter()
         .filter(|d| d.class_code == 0x02 && d.subclass == 0x80)
         .collect();
     if !wifi_devs.is_empty() {
         for w in &wifi_devs {
             lines.push(format!(
-                "[NOTE] Wi-Fi PCI : {:04x}:{:04x} detected — bare-metal Wi-Fi firmware not bundled; use RJ45 Ethernet",
-                w.vendor_id, w.device_id
+                "[NOTE] Wi-Fi PCI : {:04x}:{:04x} ({}) detected — bare-metal Wi-Fi firmware not bundled; use RJ45 Ethernet",
+                w.vendor_id,
+                w.device_id,
+                pci::vendor_name(w.vendor_id)
             ));
         }
     }
