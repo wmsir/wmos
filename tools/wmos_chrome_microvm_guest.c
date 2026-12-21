@@ -1406,6 +1406,7 @@ do_reboot:
     for (;;) {
         (void)pause();
     }
+    return 0;
 }
 #endif
 
@@ -1566,130 +1567,6 @@ cleanup:
 }
 
 #else
-
-#ifdef __linux__
-static int run_linux_pid1_init(void) {
-    const uint32_t w = 320U;
-    const uint32_t h = 200U;
-    const uint32_t pixel_count = w * h;
-    const size_t fb_bytes = sizeof(SharedFbHeader) + (size_t)pixel_count * sizeof(uint32_t);
-    const size_t fb_map_bytes = ((fb_bytes + WMOS_PAGE_SIZE - 1U) / WMOS_PAGE_SIZE) * WMOS_PAGE_SIZE;
-    const size_t in_map_bytes = WMOS_PAGE_SIZE;
-
-    int fd = -1;
-    void *fb_map = MAP_FAILED;
-    void *in_map = MAP_FAILED;
-    SharedFbHeader *hdr = NULL;
-    uint32_t *shm_pixels = NULL;
-    SharedInputRing *ring = NULL;
-    SharedInputEvent ev;
-    uint32_t wmin_acked = 0U;
-    uint32_t crc = 0U;
-    uint32_t processed = 0U;
-    char url_buf[WMOS_URL_MAILBOX_CAP];
-    char clip_ack[320];
-    char tmp_buf[WMOS_MAILBOX_CAP];
-
-    memset(url_buf, 0, sizeof(url_buf));
-    printf("[wmos-guest-init] pid=1 linux_ring3_ok=true\n");
-    fflush(stdout);
-
-    (void)mkdir("/dev", 0755);
-    (void)mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
-    if (access("/dev/mem", F_OK) != 0) {
-        (void)mknod("/dev/mem", (mode_t)(S_IFCHR | 0600), makedev(1, 1));
-    }
-
-    fd = open("/dev/mem", O_RDWR | O_SYNC);
-    if (fd < 0) {
-        printf("[wmos-guest-init] open /dev/mem failed errno=%d (%s)\n", errno, strerror(errno));
-        fflush(stdout);
-        goto do_reboot;
-    }
-
-    fb_map = mmap(NULL, fb_map_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)WMOS_FB_PHYS_DEFAULT);
-    in_map = mmap(NULL, in_map_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)WMOS_IN_PHYS_DEFAULT);
-    if (fb_map == MAP_FAILED || in_map == MAP_FAILED) {
-        printf("[wmos-guest-init] mmap failed errno=%d (%s)\n", errno, strerror(errno));
-        fflush(stdout);
-        goto do_reboot;
-    }
-
-    hdr = (SharedFbHeader *)fb_map;
-    shm_pixels = (uint32_t *)((uint8_t *)fb_map + sizeof(SharedFbHeader));
-    ring = (SharedInputRing *)in_map;
-
-    if (ring->magic != WMOS_IN_MAGIC) {
-        printf("[wmos-guest-init] WMIN magic mismatch got=0x%08x\n", ring->magic);
-        fflush(stdout);
-        goto do_reboot;
-    }
-
-    while (processed < WMOS_INPUT_RING_CAP && input_ring_pop(ring, &ev) == 0) {
-        processed++;
-        wmin_acked++;
-        switch (ev.type) {
-            case WMOS_EVT_NAVIGATE_URL:
-                (void)input_ring_read_url(ring, ev.a, url_buf, sizeof(url_buf));
-                break;
-            case WMOS_EVT_CLIPBOARD_SYNC:
-                (void)read_cstr_buf(ring->clipboard_host, WMOS_MAILBOX_CAP, ev.a,
-                                    tmp_buf, sizeof(tmp_buf));
-                break;
-            case WMOS_EVT_IME_UTF8:
-                (void)read_cstr_buf(ring->ime_mailbox, WMOS_MAILBOX_CAP, ev.a,
-                                    tmp_buf, sizeof(tmp_buf));
-                break;
-            default:
-                break;
-        }
-    }
-    ring->tail = ring->head;
-    wmos_memory_barrier();
-
-    if (url_buf[0] == '\0') {
-        (void)copy_cstr_buf(url_buf, sizeof(url_buf), "https://qq.com/");
-    }
-
-    snprintf(clip_ack, sizeof(clip_ack), "WMOS_GUEST_CLIP_ACK:%s", url_buf);
-    (void)input_ring_write_guest_clipboard(ring, clip_ack);
-    wmos_memory_barrier();
-
-    fb_header_init(hdr, w, h);
-    hdr->chrome_state = WMOS_CHROME_READY;
-    render_test_chrome_frame(shm_pixels, w, h, 1);
-    fb_commit_dirty(hdr, 0U, 0U, w, h);
-
-    render_test_chrome_frame(shm_pixels, w, h, 2);
-    wmos_memory_barrier();
-    crc = crc32_ieee((const uint8_t *)shm_pixels, (size_t)pixel_count * 4U);
-    hdr->reserved[0] = crc;
-    hdr->chrome_state = WMOS_CHROME_READY;
-    wmos_memory_barrier();
-    fb_commit_dirty(hdr, 36U, 160U, 196U, 24U);
-
-    printf("[wmos-guest-init] wmfb_live seq=%u crc32=0x%08x wmin_acked=%u url=%s\n",
-           hdr->frame_seq, crc, wmin_acked, url_buf);
-    fflush(stdout);
-
-do_reboot:
-    if (fb_map != MAP_FAILED) {
-        munmap(fb_map, fb_map_bytes);
-    }
-    if (in_map != MAP_FAILED) {
-        munmap(in_map, in_map_bytes);
-    }
-    if (fd >= 0) {
-        close(fd);
-    }
-    fflush(stdout);
-    fflush(stderr);
-    (void)reboot(0x01234567); /* LINUX_REBOOT_CMD_RESTART */
-    for (;;) {
-        (void)pause();
-    }
-}
-#endif
 
 static int run_linux_guest(const GuestConfig *cfg) {
     (void)cfg;

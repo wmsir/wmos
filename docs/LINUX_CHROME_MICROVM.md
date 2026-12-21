@@ -210,7 +210,7 @@ gcc -std=c99 -O2 -Wall -Wextra -Werror tools/wmos_chrome_microvm_guest.c -o /tmp
 预期输出 / Expected output：
 
 ```text
-WMOS_CHROME_MICROVM_GUEST_PASS fb_magic=WMFB seq=2 events=7 url=https://qq.com/
+WMOS_CHROME_MICROVM_GUEST_PASS fb_magic=WMFB in_ver=2 seq=2 crc32=0x72ba73f3 events=11 url=https://qq.com/
 ```
 
 ### 8.2 常见问题排查 / Troubleshooting

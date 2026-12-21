@@ -3789,12 +3789,18 @@ if os.path.exists(sock_path):
         recv_prompt(s, timeout=1.0)
         send_cmd(s, "microvm boot")
         deadline = time.monotonic() + 90.0
+        done_at = None
         while time.monotonic() < deadline:
             if os.path.exists(log_path):
                 with open(log_path, "r", encoding="utf-8", errors="replace") as lf:
                     data = lf.read()
-                    if "[wmos] linux_microvm boot done" in data or "[wmos] microvm boot skipped" in data:
+                    if "[wmos] linux_microvm guest_live" in data or "[wmos] microvm boot skipped" in data:
                         break
+                    if "[wmos] linux_microvm boot done" in data:
+                        if done_at is None:
+                            done_at = time.monotonic()
+                        elif time.monotonic() - done_at >= 2.5:
+                            break
             time.sleep(0.25)
 PY
 fi

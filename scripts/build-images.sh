@@ -698,8 +698,16 @@ python3 tools/wmos_bench_suite.py --self-test
 gcc -std=c99 -O2 -Wall -Wextra -Werror tools/wmos_chrome_microvm_guest.c -o dist/wmos_chrome_microvm_guest_test
 GUEST_TEST_OUT="$(./dist/wmos_chrome_microvm_guest_test --self-test)"
 echo "Chrome MicroVM guest daemon self-test: ${GUEST_TEST_OUT}"
-echo "${GUEST_TEST_OUT}" | grep -qF "WMOS_CHROME_MICROVM_GUEST_PASS fb_magic=WMFB seq=2 events=7 url=https://qq.com/"
+echo "${GUEST_TEST_OUT}" | grep -qF "WMOS_CHROME_MICROVM_GUEST_PASS fb_magic=WMFB in_ver=2 seq=2"
+echo "${GUEST_TEST_OUT}" | grep -qF "events=11 url=https://qq.com/"
 rm -f dist/wmos_chrome_microvm_guest_test
+if command -v musl-gcc >/dev/null 2>&1; then
+    musl-gcc -std=c99 -O2 -Wall -Wextra -Werror -march=x86-64 -mno-avx -mno-avx2 -static tools/wmos_chrome_microvm_guest.c -o dist/wmos_chrome_microvm_guest_static_test
+    GUEST_STATIC_OUT="$(./dist/wmos_chrome_microvm_guest_static_test --self-test)"
+    echo "Chrome MicroVM static musl guest daemon self-test: ${GUEST_STATIC_OUT}"
+    echo "${GUEST_STATIC_OUT}" | grep -qF "WMOS_CHROME_MICROVM_GUEST_PASS fb_magic=WMFB in_ver=2 seq=2"
+    rm -f dist/wmos_chrome_microvm_guest_static_test
+fi
 bash -n tools/wmos_build_linux_chrome_disk.sh
 DISK_BUILD_OUT="$(bash tools/wmos_build_linux_chrome_disk.sh --mode dry-run | tr '\n' ' ')"
 echo "Chrome MicroVM disk builder dry-run: ${DISK_BUILD_OUT}"

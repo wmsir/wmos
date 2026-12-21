@@ -187,7 +187,7 @@ compile_guest_daemon() {
     fi
 
     mkdir -p "$(dirname "${out_bin}")"
-    if "${cc_bin}" -std=c99 -O2 -Wall -Wextra -Werror -march=x86-64 -mno-avx -mno-avx2 -static "${GUEST_SRC}" -o "${out_bin}" 2>/dev/null; then
+    if "${cc_bin}" -std=c99 -O2 -Wall -Wextra -Werror -march=x86-64 -mno-avx -mno-avx2 -static "${GUEST_SRC}" -o "${out_bin}"; then
         log_info "Compiled static guest daemon (${cc_bin}): ${out_bin}"
     else
         log_info "WARNING: static link failed with ${cc_bin}; falling back to dynamic ELF (install musl-gcc for standalone PID 1 initramfs)"
