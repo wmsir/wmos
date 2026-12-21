@@ -17,7 +17,7 @@ pub const TAB_LABELS: [&str; APP_COUNT] = [
 pub const MACOS_MENU_BAR_H: usize = 26;
 pub const MACOS_DOCK_AREA_H: usize = 68;
 pub const IPADOS_STATUS_H: usize = 26;
-pub const IPADOS_DOCK_AREA_H: usize = 78;
+pub const IPADOS_DOCK_AREA_H: usize = 82;
 pub const IPADOS_STAGE_W: usize = 108;
 pub const IOS_STATUS_H: usize = 42;
 pub const IOS_APP_HEADER_H: usize = 30;
@@ -919,7 +919,7 @@ fn ipados_dock_geom(w: usize, h: usize) -> (usize, usize, usize, usize, usize, u
     let dock_w = APP_COUNT * tile + (APP_COUNT - 1) * gap + DOCK_SEP_W + pad * 2;
     let dock_h = tile + 14;
     let dock_x = w.saturating_sub(dock_w) / 2;
-    let dock_y = h.saturating_sub(dock_h + 14);
+    let dock_y = h.saturating_sub(dock_h + 18);
     (dock_x, dock_y, dock_w, dock_h, tile, gap)
 }
 
@@ -1259,8 +1259,19 @@ impl UiShellPlugin for IpadOsPlugin {
             // Stage Manager Split View action button below cards
             let btn_y = start_y + 4 * (card_h + gap) + 4;
             if btn_y + 28 < h.saturating_sub(IPADOS_DOCK_AREA_H) {
-                fb.fill_rounded_rect_alpha(card_x, btn_y, card_w, 28, 10, pal.accent, 215);
-                fb.draw_rounded_rect_outline_alpha(card_x, btn_y, card_w, 28, 10, color::WHITE, 42);
+                fb.draw_soft_shadow(card_x, btn_y, card_w, 28, 10, 6, 3, 92);
+                fb.draw_glass_panel(
+                    card_x,
+                    btn_y,
+                    card_w,
+                    28,
+                    10,
+                    pal.accent.blend(pal.dock_bg, 90),
+                    168,
+                    color::WHITE,
+                    46,
+                    true,
+                );
                 let btn_lbl = if ctx.ipados_split_active && ctx.ipados_split_ratio_wide {
                     "65 / 35"
                 } else if ctx.ipados_split_active {
@@ -1406,7 +1417,7 @@ impl UiShellPlugin for IpadOsPlugin {
         let bar_w = 148usize.min(w.saturating_sub(40));
         let bar_x = w.saturating_sub(bar_w) / 2;
         let bar_y = h.saturating_sub(7);
-        fb.fill_rounded_rect_alpha(bar_x, bar_y, bar_w, 4, 2, color::WHITE, 210);
+        fb.fill_rounded_rect_alpha(bar_x, bar_y, bar_w, 4, 2, color::WHITE, 185);
     }
 
     fn hit_test_chrome(&self, mx: usize, my: usize, ctx: &UiChromeContext<'_>) -> ChromeHit {

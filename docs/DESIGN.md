@@ -1225,7 +1225,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **商用图标、窗口边框、高精光标、外壳去黑框与 ARM64 同步（[kernel/src/gfx/icons.rs](../kernel/src/gfx/icons.rs)、[kernel/src/gfx/ui.rs](../kernel/src/gfx/ui.rs)、[kernel/src/gfx/plugin.rs](../kernel/src/gfx/plugin.rs)、[kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs)、[kernel/src/gfx/player.rs](../kernel/src/gfx/player.rs)、[kernel-aarch64/src/ui.rs](../kernel-aarch64/src/ui.rs)、[kernel-aarch64/src/apps_ui.rs](../kernel-aarch64/src/apps_ui.rs)）**：
   - `icons.rs` 切换 `draw_squircle_base` 至真 `n=4` Squircle 与 `draw_line_aa` 抗锯齿胶囊笔触，精修全部 13 枚 Dock/桌面图标（含 Photos 八瓣风车花、Settings 12 齿齿轮、Calendar TTF 日期）与菜单栏微图标。
   - `ui.rs` 升级 `radius=12`、更深柔和阴影、径向渐变红黄绿灯、TTF `13px` 居中窗口标题与 `16×22` 带阴影抗锯齿指针。
-  - `plugin.rs` / `desktop.rs` / `player.rs` 大幅柔和菜单栏/Dock/组件/搜索栏玻璃边框，移除 iOS SpringBoard 图标文字黑底胶囊与压角绿点，桌面未选中图标改为柔阴影浮字，Media Player 专辑封面卡片增加柔和投影与 TTF `15px` 标题；ARM64 同步升级 `4×4` Bayer 抖动天空、平滑山脊与柔和 Dock 玻璃边框。
+  - `plugin.rs` / `desktop.rs` / `player.rs` 大幅柔和菜单栏/Dock/组件/搜索栏玻璃边框，移除 iOS SpringBoard 图标文字黑底胶囊与压角绿点，桌面未选中图标改为柔阴影浮字，Media Player 专辑封面卡片增加柔和投影与 TTF `15px` 标题；并基于首轮渲染截图审查进一步将 `draw_wifi_icon` 升级为 `4×4` 同心圆弧 AA 图标、将 iPadOS 台前调度分屏按钮改为磨砂强调玻璃胶囊、拉开 Dock 与 Home 条间距（`IPADOS_DOCK_AREA_H=82`）、优化 Media 侧栏徽章居中与工具栏右边距、柔和接力通知玻璃并加固 `browser.rs` `load_http_url()` 单次自动 TCP 重试；ARM64 同步升级 `4×4` Bayer 抖动天空、平滑山脊与柔和 Dock 玻璃边框。
 - **启动自检与校验契约（[kernel/src/main.rs](../kernel/src/main.rs)、[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
   - 新增 `[wmos] visual_v61 selftest ok art_4k=ok squircle=ok`，校验 4 张内嵌工作室 JPEG 均符合 SOF0 精确尺寸且无 SOF2，并校验 `squircle_corner_cov_4x4` 对称性与角点边界；`scripts/verify-qemu.sh` 同步断言该标记，全栈版本升至 **`61.0.0` / `26M6100`**。
 

@@ -1642,16 +1642,47 @@ pub fn draw_desktop_mini_icon(fb: &mut Framebuffer, x: usize, y: usize, col: Col
     fb.fill_rect(x + 4, y + 10, 5, 1, col);
 }
 
-/// Crisp anti-aliased 3-arc Wi-Fi / Network signal micro-icon (`13x10`).
+/// Crisp anti-aliased concentric-arc Wi-Fi signal micro-icon (`13x10`, pure integer math).
 pub fn draw_wifi_icon(fb: &mut Framebuffer, x: usize, y: usize, active: bool, col: Color) {
     let alpha = if active { 238 } else { 95 };
-    let cx = (x + 6) as i64;
-    let cy = (y + 8) as i64;
-    draw_line_aa(fb, cx - 5, cy - 6, cx, cy - 8, 9, col, alpha);
-    draw_line_aa(fb, cx, cy - 8, cx + 5, cy - 6, 9, col, alpha);
-    draw_line_aa(fb, cx - 3, cy - 3, cx, cy - 5, 9, col, alpha);
-    draw_line_aa(fb, cx, cy - 5, cx + 3, cy - 3, 9, col, alpha);
-    fb.draw_circle_aa_alpha(cx as isize * 2, (y + 8) as isize * 2, 3, col, alpha);
+    let cx8 = ((x + 6) as i64) * 8 + 4;
+    let cy8 = ((y + 8) as i64) * 8 + 4;
+    // Two smooth 4x4 supersampled curved upper arcs (outer r=6.8..8.0, inner r=3.8..5.0)
+    let bands: [(i64, i64); 2] = [(54 * 54, 64 * 64), (30 * 30, 40 * 40)];
+    for py in y.saturating_sub(1)..=(y + 9) {
+        let py8 = (py as i64) * 8;
+        for px in x.saturating_sub(1)..=(x + 13) {
+            let px8 = (px as i64) * 8;
+            let mut hits = 0u16;
+            for sy in 0..4i64 {
+                let dy = py8 + sy * 2 + 1 - cy8;
+                if dy >= 0 {
+                    continue;
+                }
+                let max_dx = (-dy * 11) / 10;
+                let dy2 = dy * dy;
+                for sx in 0..4i64 {
+                    let dx = px8 + sx * 2 + 1 - cx8;
+                    if dx.abs() > max_dx {
+                        continue;
+                    }
+                    let d2 = dx * dx + dy2;
+                    if (d2 >= bands[0].0 && d2 <= bands[0].1)
+                        || (d2 >= bands[1].0 && d2 <= bands[1].1)
+                    {
+                        hits += 1;
+                    }
+                }
+            }
+            if hits > 0 {
+                let eff = (((hits as u32) * (alpha as u32) + 8) / 16) as u8;
+                if eff > 0 {
+                    fb.blend_pixel(px, py, col, eff);
+                }
+            }
+        }
+    }
+    fb.draw_circle_aa_alpha((x + 6) as isize * 2 + 1, (y + 8) as isize * 2 + 1, 3, col, alpha);
 }
 
 /// Miniature window tiling diagram (`14x10`) for Control Center (`0=Left`, `1=Right`, `2=Full`).

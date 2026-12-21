@@ -1345,7 +1345,7 @@ impl MediaPlayerApp {
                 };
                 let ext_up = e.ext.to_ascii_uppercase();
                 let ext_lbl = if ext_up.len() > 4 { &ext_up[..4] } else { ext_up.as_str() };
-                fb.fill_rounded_rect(ox + 10, ry + 6, 38, 16, 4, badge_col);
+                fb.fill_rounded_rect(ox + 10, ry + 5, 38, 17, 4, badge_col);
                 fb.draw_str_centered(ox + 10, ry + 10, 38, ext_lbl, color::WHITE, None);
 
                 let fg = if sel { color::WHITE } else { pal.text_primary };
@@ -1424,7 +1424,7 @@ impl MediaPlayerApp {
 
         let is_photo = matches!(self.active, Some(DecodedMedia::Photo { .. }));
         let is_video = matches!(self.active, Some(DecodedMedia::Video { .. }));
-        let mut right_edge = stage_x + stage_w - 8;
+        let mut right_edge = stage_x + stage_w - 14;
 
         // Right-side AirDrop 1-click LAN Share button
         if !self.selected_path.is_empty() && !self.gallery_mode {

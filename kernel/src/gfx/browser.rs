@@ -4667,7 +4667,9 @@ fn load_http_url(
         }
     };
 
-    match tcp::http_get_body_host(target_ip, port, host, path) {
+    match tcp::http_get_body_host(target_ip, port, host, path)
+        .or_else(|_| tcp::http_get_body_host(target_ip, port, host, path))
+    {
         Ok(bytes) => {
             crate::serial_println!("[wmos] chrome fetch ok url={} bytes={}", raw_url, bytes.len());
             let (title, blocks, forms) = render_http_payload(raw_url, path, &bytes);

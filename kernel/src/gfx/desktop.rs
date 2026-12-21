@@ -5295,9 +5295,9 @@ impl DesktopState {
             th,
             12,
             pal.dock_bg,
-            if is_light { 205 } else { 188 },
+            if is_light { 176 } else { 154 },
             color::WHITE,
-            if is_light { 135 } else { 68 },
+            if is_light { 96 } else { 40 },
             true,
         );
         icons::draw_dock_icon(&mut self.fb, tx + 10, ty + 11, 32, 7);
