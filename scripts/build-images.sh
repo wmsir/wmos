@@ -517,16 +517,46 @@ if command -v ffmpeg >/dev/null 2>&1; then
         -metadata:s:v title="Album cover" -metadata:s:v comment="Cover (front)" \
         dist/media/music.mp3
     rm -f dist/media/_cover.jpg
-    ffmpeg -loglevel error -y \
-        -f lavfi -i "aevalsrc=0.30*sin(2*PI*440.0*t)+0.25*sin(2*PI*554.37*t)+0.20*sin(2*PI*659.25*t):s=44100:d=1.6" \
-        -ac 2 -c:a libmp3lame -b:a 128k -id3v2_version 3 \
-        -metadata title="Aurora Pulse" -metadata artist="WMOS Synth" -metadata album="WMOS Studio Originals" -metadata date="2026" \
-        dist/media/aurora_chill.mp3
+    if [ -f kernel/assets/aurora_borealis.jpg ]; then
+        ffmpeg -loglevel error -y -i kernel/assets/aurora_borealis.jpg \
+            -vf "scale=640:640:force_original_aspect_ratio=increase:flags=lanczos,crop=640:640" \
+            -frames:v 1 -q:v 3 dist/media/_cover_aurora.jpg
+        ffmpeg -loglevel error -y \
+            -f lavfi -i "aevalsrc=0.30*sin(2*PI*440.0*t)+0.25*sin(2*PI*554.37*t)+0.20*sin(2*PI*659.25*t):s=44100:d=1.6" \
+            -i dist/media/_cover_aurora.jpg \
+            -map 0:a -map 1:v -ac 2 -c:a libmp3lame -b:a 128k -c:v copy -id3v2_version 3 \
+            -metadata title="Aurora Pulse" -metadata artist="WMOS Synth" -metadata album="WMOS Studio Originals" -metadata date="2026" \
+            -metadata:s:v title="Album cover" -metadata:s:v comment="Cover (front)" \
+            dist/media/aurora_chill.mp3
+        rm -f dist/media/_cover_aurora.jpg
+    else
+        ffmpeg -loglevel error -y \
+            -f lavfi -i "aevalsrc=0.30*sin(2*PI*440.0*t)+0.25*sin(2*PI*554.37*t)+0.20*sin(2*PI*659.25*t):s=44100:d=1.6" \
+            -ac 2 -c:a libmp3lame -b:a 128k -id3v2_version 3 \
+            -metadata title="Aurora Pulse" -metadata artist="WMOS Synth" -metadata album="WMOS Studio Originals" -metadata date="2026" \
+            dist/media/aurora_chill.mp3
+    fi
     ffmpeg -loglevel error -y -f lavfi -i sine=frequency=523:duration=0.6:sample_rate=48000 \
         -ac 2 -c:a libopus -b:a 64k dist/media/tone.ogg
-    ffmpeg -loglevel error -y -f lavfi -i testsrc2=duration=0.2:size=320x180:rate=5 -vframes 1 \
-        -c:v libwebp -quality 82 dist/media/photo_pro.webp
-    if command -v cjpeg >/dev/null 2>&1; then
+    if [ -f kernel/assets/ocean_pacific.jpg ]; then
+        ffmpeg -loglevel error -y -i kernel/assets/ocean_pacific.jpg \
+            -vf "scale=1280:720:flags=lanczos" -frames:v 1 \
+            -c:v libwebp -quality 90 dist/media/photo_pro.webp
+    else
+        ffmpeg -loglevel error -y -f lavfi -i testsrc2=duration=0.2:size=320x180:rate=5 -vframes 1 \
+            -c:v libwebp -quality 82 dist/media/photo_pro.webp
+    fi
+    if [ -f kernel/assets/cupertino_alpine.jpg ]; then
+        if command -v cjpeg >/dev/null 2>&1; then
+            ffmpeg -loglevel error -y -i kernel/assets/cupertino_alpine.jpg \
+                -vf "scale=1280:720:flags=lanczos" -frames:v 1 \
+                -f image2pipe -vcodec ppm - | cjpeg -progressive -quality 90 > dist/media/prog_photo.jpg
+        else
+            ffmpeg -loglevel error -y -i kernel/assets/cupertino_alpine.jpg \
+                -vf "scale=1280:720:flags=lanczos" -frames:v 1 \
+                -q:v 3 dist/media/prog_photo.jpg
+        fi
+    elif command -v cjpeg >/dev/null 2>&1; then
         ffmpeg -loglevel error -y -f lavfi -i smptebars=duration=0.2:size=320x180:rate=5 -vframes 1 \
             -f image2pipe -vcodec ppm - | cjpeg -progressive -quality 85 > dist/media/prog_photo.jpg
     else
@@ -583,7 +613,7 @@ fi
 # and extract authoritative Mozilla NSS WebPKI Root CA index (/disk/certs/roots.idx + roots.pem)
 python3 - <<'PY'
 import base64, hashlib, os, re, struct
-meta = b"vendor=intel-iwlwifi-ref\nversion=64.0.0\narch=x86_64\n"
+meta = b"vendor=intel-iwlwifi-ref\nversion=65.0.0\narch=x86_64\n"
 payload = b"WMOS-80211-FW-REF-MICROCODE-TLV-V42" + bytes(range(64))
 digest = hashlib.sha256(payload).digest()
 blob = b"WMOSFW1\x00" + struct.pack("<II", len(meta), len(payload)) + digest + meta + payload
@@ -637,7 +667,7 @@ print(f"Extracted {len(seen)} authoritative WebPKI Root CAs -> dist/roots.idx & 
 
 # Generate extended Chinese Pinyin IME disk dictionary (/disk/ime/pinyin.dict)
 ime_dict = [
-    "# WMOS v64.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
+    "# WMOS v65.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
     "shangyong=商用,商业,使用\n",
     "weimeng=威梦,威梦系统\n",
     "neicheng=内核,内存\n",

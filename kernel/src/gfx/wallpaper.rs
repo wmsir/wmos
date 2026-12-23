@@ -18,14 +18,19 @@ pub const MAX_SRC_H: usize = 4096;
 /// Default decoded wallpaper cap on standard displays; scales up to 4K `3840x2160` on 4K displays.
 pub const MAX_IMG_W: usize = 1920;
 pub const MAX_IMG_H: usize = 1080;
-/// Studio-grade embedded Baseline SOF0 JPEGs (available even on 0-disk Live ISO boots).
+/// Studio-grade embedded Baseline SOF0 JPEGs & photographic PNG/GIF assets
+/// (100% CC0 / NASA Public Domain optical photography; available even on 0-disk Live ISO boots).
 pub static STUDIO_SEQUOIA_4K_JPG: &[u8] = include_bytes!("../../assets/sequoia_4k.jpg");
 pub static STUDIO_IOS18_SILK_JPG: &[u8] = include_bytes!("../../assets/ios18_silk.jpg");
 pub static STUDIO_SONOMA_JPG: &[u8] = include_bytes!("../../assets/sonoma_horizon.jpg");
 pub static STUDIO_AURORA_JPG: &[u8] = include_bytes!("../../assets/aurora_borealis.jpg");
+pub static STUDIO_OCEAN_JPG: &[u8] = include_bytes!("../../assets/ocean_pacific.jpg");
+pub static STUDIO_CUPERTINO_JPG: &[u8] = include_bytes!("../../assets/cupertino_alpine.jpg");
+pub static STUDIO_CUPERTINO_PNG: &[u8] = include_bytes!("../../assets/cupertino_photo.png");
+pub static STUDIO_OCEAN_WAVE_GIF: &[u8] = include_bytes!("../../assets/ocean_wave.gif");
 
 pub const PRESET_W: usize = 320;
-pub const PRESET_H: usize = 200;
+pub const PRESET_H: usize = 180;
 
 pub const PRESETS: [&str; 8] = [
     "sequoia",
@@ -33,7 +38,7 @@ pub const PRESETS: [&str; 8] = [
     "aurora",
     "ocean",
     "cupertino",
-    "alpine",
+    "silk",
     "4k",
     "gradient",
 ];
@@ -64,10 +69,10 @@ pub fn target_dims_for(src_w: usize, src_h: usize) -> (usize, usize) {
     let free = heap::stats().free_bytes;
     let (cap_w, cap_h) = if (fb_w >= 2560 || fb_h >= 1440) && free >= 48 * 1024 * 1024 {
         (3840usize, 2160usize)
-    } else if free >= 24 * 1024 * 1024 {
+    } else if free >= 16 * 1024 * 1024 {
         (MAX_IMG_W, MAX_IMG_H)
     } else {
-        (1280usize, 800usize)
+        (1600usize, 1000usize)
     };
     if src_w <= cap_w && src_h <= cap_h {
         return (src_w.max(1), src_h.max(1));
@@ -172,6 +177,7 @@ struct WallpaperInner {
     source: String,
     fit: WallpaperFit,
     cache: Option<ScreenCache>,
+    preset_thumbs: [Option<WallpaperImage>; 7],
 }
 
 struct WallLock {
@@ -214,6 +220,7 @@ impl<'a> IrqGuard<'a> {
                 source: String::from("gradient"),
                 fit: WallpaperFit::Cover,
                 cache: None,
+                preset_thumbs: [None, None, None, None, None, None, None],
             })
         }
     }
@@ -225,467 +232,87 @@ impl Drop for IrqGuard<'_> {
     }
 }
 
-#[inline]
-fn lerp_col(a: Color, b: Color, num: usize, den: usize) -> Color {
-    if den == 0 {
-        return a;
-    }
-    let ch = |c0: u8, c1: u8| -> u8 {
-        let a64 = c0 as i64;
-        let b64 = c1 as i64;
-        (a64 + ((b64 - a64) * (num as i64)) / (den as i64)).clamp(0, 255) as u8
-    };
-    Color::rgb(ch(a.r, b.r), ch(a.g, b.g), ch(a.b, b.b))
-}
+/// Downscales an already-decoded [`WallpaperImage`] using pure-integer area/box averaging.
+fn box_downscale_image(src: &WallpaperImage, out_w: usize, out_h: usize) -> WallpaperImage {
+    let ow = out_w.min(src.width).max(1);
+    let oh = out_h.min(src.height).max(1);
+    let len = ow * oh;
+    let mut acc_r = alloc::vec![0u32; len];
+    let mut acc_g = alloc::vec![0u32; len];
+    let mut acc_b = alloc::vec![0u32; len];
+    let mut acc_c = alloc::vec![0u32; len];
 
-#[inline]
-fn triangle_wave(x: usize, period: usize) -> usize {
-    if period == 0 {
-        return 0;
-    }
-    let half = (period / 2).max(1);
-    let m = x % period;
-    if m < half {
-        m
-    } else {
-        period - m
-    }
-}
-
-#[inline]
-fn hermite_smooth_q12(t_q12: i64) -> i64 {
-    let t = t_q12.clamp(0, 4096);
-    (t * t * (3 * 4096 - 2 * t)) / (4096 * 4096)
-}
-
-#[inline]
-fn hash_1d(i: i64, seed: u32) -> i64 {
-    let mut h = (i as u32).wrapping_mul(374_761_393).wrapping_add(seed.wrapping_mul(668_265_263));
-    h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
-    h ^= h >> 16;
-    (h & 0x0FFF) as i64
-}
-
-#[inline]
-fn smooth_ridge(x: usize, base: usize, p1: usize, ph1: usize, a1: usize, p2: usize, ph2: usize, a2: usize) -> usize {
-    let sample_wave = |period: usize, phase: usize, amp: usize, seed: u32| -> usize {
-        let span = (period / 2).max(4) as i64;
-        let u = (x + phase) as i64;
-        let cell = u / span;
-        let frac_q12 = ((u % span) * 4096) / span;
-        let s = hermite_smooth_q12(frac_q12);
-        let v0 = hash_1d(cell, seed);
-        let v1 = hash_1d(cell + 1, seed);
-        let v = v0 + ((v1 - v0) * s) / 4096;
-        ((v * amp as i64) / 4095) as usize
-    };
-    base + sample_wave(p1, ph1, a1, 17) + sample_wave(p2, ph2, a2, 53)
-}
-
-#[inline]
-fn bayer4_dither(c: Color, x: usize, y: usize) -> Color {
-    const BAYER4: [i16; 16] = [
-        -8, 0, -6, 2,
-        4, -4, 6, -2,
-        -5, 3, -7, 1,
-        7, -1, 5, -3,
-    ];
-    let d = (BAYER4[(y & 3) * 4 + (x & 3)] / 2) as i16;
-    Color::rgb(
-        (c.r as i16 + d).clamp(0, 255) as u8,
-        (c.g as i16 + d).clamp(0, 255) as u8,
-        (c.b as i16 + d).clamp(0, 255) as u8,
-    )
-}
-
-fn generate_sequoia_image() -> WallpaperImage {
-    let w = PRESET_W;
-    let h = PRESET_H;
-    let mut pixels = Vec::with_capacity(w * h);
-    let sun_x = (w * 64) / 100;
-    let sun_y = (h * 41) / 100;
-
-    for y in 0..h {
-        for x in 0..w {
-            // Rich 4-stop macOS Sequoia twilight sky
-            let sky = if y < 44 {
-                lerp_col(Color::rgb(20, 24, 62), Color::rgb(82, 46, 108), y, 44)
-            } else if y < 80 {
-                lerp_col(Color::rgb(82, 46, 108), Color::rgb(186, 86, 104), y - 44, 36)
-            } else if y < 112 {
-                lerp_col(Color::rgb(186, 86, 104), Color::rgb(244, 152, 84), y - 80, 32)
-            } else {
-                lerp_col(Color::rgb(244, 152, 84), Color::rgb(252, 206, 128), y - 112, h - 112)
-            };
-
-            // Warm atmospheric solar glow
-            let dx = x.abs_diff(sun_x);
-            let dy = y.abs_diff(sun_y);
-            let dist2 = dx * dx + dy * dy * 2;
-            let mut c = if dist2 < 420 {
-                lerp_col(Color::rgb(255, 242, 194), Color::rgb(255, 214, 134), dist2, 420)
-            } else if dist2 < 4800 {
-                lerp_col(Color::rgb(252, 174, 102), sky, dist2 - 420, 4380)
-            } else {
-                sky
-            };
-
-            // Subtle high wispy dusk clouds
-            let cloud_band = y.abs_diff(32 + triangle_wave(x + 18, 92) / 5);
-            if cloud_band < 8 && x > 24 && x < w - 20 {
-                let cw = ((8 - cloud_band) * 52) / 8;
-                c = Color::rgb(242, 178, 168).blend(c, cw as u8);
-            }
-
-            // 4 layered Sierra mountain ridges with atmospheric haze
-            let r_dist = smooth_ridge(x, 70, 128, 18, 16, 61, 7, 6);
-            let r_far = smooth_ridge(x, 84, 104, 48, 18, 49, 21, 7);
-            let r_mid = smooth_ridge(x, 100, 86, 12, 16, 43, 33, 6);
-            let r_near = smooth_ridge(x, 118, 72, 29, 13, 37, 11, 5);
-
-            if y >= r_near {
-                c = lerp_col(Color::rgb(24, 18, 38), Color::rgb(10, 10, 20), y - r_near, (h - r_near).max(1));
-            } else if y >= r_mid {
-                let d = y - r_mid;
-                let base = lerp_col(Color::rgb(46, 30, 66), Color::rgb(26, 20, 44), d, (h - r_mid).max(1));
-                let mist = if d < 9 { ((9 - d) * 44) / 9 } else { 0 };
-                c = Color::rgb(188, 116, 128).blend(base, mist as u8);
-            } else if y >= r_far {
-                let d = y - r_far;
-                let base = lerp_col(Color::rgb(82, 48, 92), Color::rgb(48, 32, 68), d, (h - r_far).max(1));
-                let mist = if d < 10 { ((10 - d) * 56) / 10 } else { 0 };
-                c = Color::rgb(226, 142, 124).blend(base, mist as u8);
-            } else if y >= r_dist {
-                let d = y - r_dist;
-                let base = lerp_col(Color::rgb(122, 72, 112), Color::rgb(84, 52, 92), d, (h - r_dist).max(1));
-                c = base.blend(c, 220);
-            }
-            pixels.push(bayer4_dither(c, x, y));
+    for sy in 0..src.height {
+        let oy = (((sy as u64) * (oh as u64)) / (src.height as u64)).min((oh - 1) as u64) as usize;
+        let srow = sy * src.width;
+        let drow = oy * ow;
+        for sx in 0..src.width {
+            let ox = (((sx as u64) * (ow as u64)) / (src.width as u64)).min((ow - 1) as u64) as usize;
+            let c = src.pixels[srow + sx];
+            let idx = drow + ox;
+            acc_r[idx] += c.r as u32;
+            acc_g[idx] += c.g as u32;
+            acc_b[idx] += c.b as u32;
+            acc_c[idx] += 1;
         }
     }
-    WallpaperImage { width: w, height: h, src_width: w, src_height: h, format: "BMP", pixels }
+
+    let mut pixels = Vec::with_capacity(len);
+    for i in 0..len {
+        let cnt = acc_c[i].max(1);
+        let half = cnt >> 1;
+        pixels.push(Color::rgb(
+            ((acc_r[i] + half) / cnt).min(255) as u8,
+            ((acc_g[i] + half) / cnt).min(255) as u8,
+            ((acc_b[i] + half) / cnt).min(255) as u8,
+        ));
+    }
+    WallpaperImage {
+        width: ow,
+        height: oh,
+        src_width: ow,
+        src_height: oh,
+        format: "BMP",
+        pixels,
+    }
 }
 
-fn generate_sonoma_image() -> WallpaperImage {
-    let w = PRESET_W;
-    let h = PRESET_H;
-    let mut pixels = Vec::with_capacity(w * h);
-    for y in 0..h {
-        for x in 0..w {
-            let sky = if y < 68 {
-                lerp_col(Color::rgb(16, 62, 108), Color::rgb(78, 166, 196), y, 68)
-            } else {
-                lerp_col(Color::rgb(78, 166, 196), Color::rgb(244, 204, 138), y - 68, h - 68)
-            };
-            let h1 = smooth_ridge(x, 66, 160, 26, 16, 78, 14, 5);
-            let h2 = smooth_ridge(x, 86, 136, 84, 18, 64, 32, 6);
-            let h3 = smooth_ridge(x, 108, 116, 14, 16, 54, 9, 5);
-            let h4 = smooth_ridge(x, 126, 98, 52, 12, 46, 22, 4);
-
-            let c = if y >= h4 {
-                lerp_col(Color::rgb(12, 62, 54), Color::rgb(6, 32, 30), y - h4, (h - h4).max(1))
-            } else if y >= h3 {
-                lerp_col(Color::rgb(22, 92, 74), Color::rgb(12, 56, 48), y - h3, (h - h3).max(1))
-            } else if y >= h2 {
-                let d = y - h2;
-                let base = lerp_col(Color::rgb(42, 128, 98), Color::rgb(24, 88, 70), d, (h - h2).max(1));
-                let mist = if d < 9 { ((9 - d) * 52) / 9 } else { 0 };
-                Color::rgb(186, 224, 206).blend(base, mist as u8)
-            } else if y >= h1 {
-                lerp_col(Color::rgb(74, 158, 128), Color::rgb(46, 118, 98), y - h1, (h - h1).max(1))
-            } else {
-                sky
-            };
-            pixels.push(bayer4_dither(c, x, y));
+/// Maps built-in wallpaper preset paths to their full-resolution embedded studio JPEG master
+/// so desktop rendering always uses native FHD/4K optical photography.
+fn studio_master_for_builtin(resolved: &str) -> Option<&'static [u8]> {
+    match resolved {
+        "home/wmos/Pictures/sequoia.bmp" | "home/wmos/Pictures/sequoia_4k.jpg" => {
+            Some(STUDIO_SEQUOIA_4K_JPG)
         }
+        "home/wmos/Pictures/sonoma.bmp"
+        | "home/wmos/Pictures/sonoma_horizon.jpg"
+        | "home/wmos/Pictures/alpine_sunset.jpg" => Some(STUDIO_SONOMA_JPG),
+        "home/wmos/Pictures/aurora.bmp" | "home/wmos/Pictures/aurora_hd.jpg" => {
+            Some(STUDIO_AURORA_JPG)
+        }
+        "home/wmos/Pictures/ocean.bmp" | "home/wmos/Pictures/ocean_pacific.jpg" => {
+            Some(STUDIO_OCEAN_JPG)
+        }
+        "home/wmos/Pictures/cupertino.png"
+        | "home/wmos/Pictures/cupertino_alpine.jpg"
+        | "System/Library/Desktop Pictures/Sequoia.png"
+        | "usr/share/backgrounds/wmos-linux.png" => Some(STUDIO_CUPERTINO_JPG),
+        "home/wmos/Pictures/ios18_silk.jpg" => Some(STUDIO_IOS18_SILK_JPG),
+        _ => None,
     }
-    WallpaperImage { width: w, height: h, src_width: w, src_height: h, format: "BMP", pixels }
 }
 
-fn generate_aurora_image() -> WallpaperImage {
-    let w = PRESET_W;
-    let h = PRESET_H;
-    let mut pixels = Vec::with_capacity(w * h);
-    for y in 0..h {
-        for x in 0..w {
-            let mut c = lerp_col(Color::rgb(6, 10, 24), Color::rgb(16, 30, 58), y, h);
-
-            // Crisp stars in upper night sky
-            if y < 92 {
-                let hash = ((x as u32).wrapping_mul(374_761_393)
-                    ^ (y as u32).wrapping_mul(668_265_263))
-                .wrapping_mul(1_274_126_177);
-                if (hash & 0x1FF) == 0x7A {
-                    c = Color::rgb(230, 242, 255);
-                }
-            }
-
-            // Dual glowing northern aurora curtains
-            let band1 = 36 + triangle_wave(x + y / 2, 112) / 3;
-            let dist1 = y.abs_diff(band1);
-            if dist1 < 26 {
-                let ribbon = lerp_col(Color::rgb(44, 248, 188), Color::rgb(124, 92, 250), x, w);
-                let alpha = (((26 - dist1) * 180) / 26) as u8;
-                c = ribbon.blend(c, alpha);
-            }
-            let band2 = 58 + triangle_wave(x + 48 + y / 3, 98) / 3;
-            let dist2 = y.abs_diff(band2);
-            if dist2 < 18 {
-                let ribbon2 = lerp_col(Color::rgb(56, 189, 248), Color::rgb(192, 132, 252), x, w);
-                let alpha = (((18 - dist2) * 120) / 18) as u8;
-                c = ribbon2.blend(c, alpha);
-            }
-
-            // Snow-dusted alpine peaks
-            let peak = smooth_ridge(x, 102, 92, 21, 22, 45, 11, 8);
-            if y >= peak {
-                let d = y - peak;
-                c = if d < 4 {
-                    lerp_col(Color::rgb(176, 206, 232), Color::rgb(62, 82, 116), d, 4)
-                } else {
-                    lerp_col(Color::rgb(18, 26, 46), Color::rgb(8, 12, 22), d, (h - peak).max(1))
-                };
-            }
-            pixels.push(bayer4_dither(c, x, y));
-        }
+fn preset_thumb_slot(preset: &str) -> Option<(usize, &'static [u8])> {
+    match preset {
+        "sequoia" => Some((0, STUDIO_SEQUOIA_4K_JPG)),
+        "sonoma" | "alpine" => Some((1, STUDIO_SONOMA_JPG)),
+        "aurora" => Some((2, STUDIO_AURORA_JPG)),
+        "ocean" => Some((3, STUDIO_OCEAN_JPG)),
+        "cupertino" => Some((4, STUDIO_CUPERTINO_JPG)),
+        "silk" | "ios18" | "cosmic" => Some((5, STUDIO_IOS18_SILK_JPG)),
+        "4k" => Some((6, STUDIO_SEQUOIA_4K_JPG)),
+        _ => None,
     }
-    WallpaperImage { width: w, height: h, src_width: w, src_height: h, format: "BMP", pixels }
-}
-
-fn generate_ocean_image() -> WallpaperImage {
-    let w = PRESET_W;
-    let h = PRESET_H;
-    let mut pixels = Vec::with_capacity(w * h);
-    let horizon = 68;
-    for y in 0..h {
-        for x in 0..w {
-            let mut c = if y < horizon {
-                lerp_col(Color::rgb(14, 54, 104), Color::rgb(126, 204, 234), y, horizon)
-            } else {
-                lerp_col(Color::rgb(14, 128, 162), Color::rgb(6, 30, 66), y - horizon, h - horizon)
-            };
-            if y >= horizon {
-                let depth = y - horizon;
-                let wave_phase = triangle_wave(x + depth * 3, 62);
-                if wave_phase < 5 && (depth % 6 == 0 || depth % 6 == 1) {
-                    let a = (((5 - wave_phase) * 120) / 5) as u8;
-                    c = Color::rgb(192, 240, 255).blend(c, a);
-                }
-            }
-            pixels.push(c);
-        }
-    }
-    WallpaperImage { width: w, height: h, src_width: w, src_height: h, format: "BMP", pixels }
-}
-
-fn generate_cupertino_image() -> WallpaperImage {
-    let w = PRESET_W;
-    let h = PRESET_H;
-    let mut pixels = Vec::with_capacity(w * h);
-    let sun_x = (w * 72) / 100;
-    let sun_y = (h * 30) / 100;
-
-    for y in 0..h {
-        for x in 0..w {
-            // Iconic macOS Monterey/Cupertino alpine blue-teal to warm sunset gold sky
-            let sky = if y < 56 {
-                lerp_col(Color::rgb(14, 42, 82), Color::rgb(38, 128, 168), y, 56)
-            } else if y < 92 {
-                lerp_col(Color::rgb(38, 128, 168), Color::rgb(132, 184, 186), y - 56, 36)
-            } else {
-                lerp_col(Color::rgb(132, 184, 186), Color::rgb(246, 198, 134), y - 92, h - 92)
-            };
-
-            let sun_dx = x.abs_diff(sun_x);
-            let sun_dy = y.abs_diff(sun_y);
-            let d2 = sun_dx * sun_dx + sun_dy * sun_dy;
-            let mut c = if d2 < 240 {
-                lerp_col(Color::rgb(255, 246, 206), Color::rgb(255, 224, 152), d2, 240)
-            } else if d2 < 3600 {
-                lerp_col(Color::rgb(252, 206, 136), sky, d2 - 240, 3360)
-            } else {
-                sky
-            };
-
-            // Soft horizon glow ribbon
-            let ridge0 = smooth_ridge(x, 68, 148, 30, 14, 72, 9, 5);
-            let ridge1 = smooth_ridge(x, 82, 120, 16, 16, 58, 24, 6);
-            let ridge2 = smooth_ridge(x, 100, 96, 44, 18, 48, 13, 6);
-            let ridge3 = smooth_ridge(x, 118, 82, 9, 14, 40, 29, 5);
-
-            if y >= ridge3 {
-                c = lerp_col(Color::rgb(12, 54, 52), Color::rgb(6, 24, 30), y - ridge3, (h - ridge3).max(1));
-            } else if y >= ridge2 {
-                let d = y - ridge2;
-                let base = lerp_col(Color::rgb(22, 88, 86), Color::rgb(12, 52, 56), d, (h - ridge2).max(1));
-                let mist = if d < 9 { ((9 - d) * 48) / 9 } else { 0 };
-                c = Color::rgb(176, 220, 212).blend(base, mist as u8);
-            } else if y >= ridge1 {
-                let d = y - ridge1;
-                let base = lerp_col(Color::rgb(42, 126, 118), Color::rgb(24, 82, 84), d, (h - ridge1).max(1));
-                let mist = if d < 10 { ((10 - d) * 58) / 10 } else { 0 };
-                c = Color::rgb(232, 216, 182).blend(base, mist as u8);
-            } else if y >= ridge0 {
-                let d = y - ridge0;
-                let base = lerp_col(Color::rgb(78, 152, 148), Color::rgb(48, 112, 116), d, (h - ridge0).max(1));
-                c = base.blend(c, 210);
-            }
-            pixels.push(bayer4_dither(c, x, y));
-        }
-    }
-    WallpaperImage { width: w, height: h, src_width: w, src_height: h, format: "PNG", pixels }
-}
-
-/// Generates a rich macOS Mojave/Alpine golden-hour photo for Baseline `.jpg` encoding.
-#[allow(dead_code)]
-fn generate_alpine_jpg_image() -> WallpaperImage {
-    let w = PRESET_W;
-    let h = PRESET_H;
-    let mut pixels = Vec::with_capacity(w * h);
-    let sun_x = (w * 32) / 100;
-    let sun_y = (h * 34) / 100;
-    for y in 0..h {
-        for x in 0..w {
-            let sky = if y < 52 {
-                lerp_col(Color::rgb(16, 26, 68), Color::rgb(64, 72, 142), y, 52)
-            } else if y < 96 {
-                lerp_col(Color::rgb(64, 72, 142), Color::rgb(218, 126, 118), y - 52, 44)
-            } else {
-                lerp_col(Color::rgb(218, 126, 118), Color::rgb(252, 202, 134), y - 96, h - 96)
-            };
-            let dx = x.abs_diff(sun_x);
-            let dy = y.abs_diff(sun_y);
-            let d2 = dx * dx + dy * dy;
-            let mut c = if d2 < 260 {
-                Color::rgb(255, 246, 208)
-            } else if d2 < 3400 {
-                lerp_col(Color::rgb(254, 198, 134), sky, d2 - 260, 3140)
-            } else {
-                sky
-            };
-            let r1 = smooth_ridge(x, 76, 134, 42, 18, 62, 12, 6);
-            let r2 = smooth_ridge(x, 96, 108, 14, 18, 48, 28, 7);
-            let r3 = smooth_ridge(x, 118, 86, 36, 15, 42, 7, 5);
-            if y >= r3 {
-                c = lerp_col(Color::rgb(18, 22, 44), Color::rgb(8, 12, 26), y - r3, (h - r3).max(1));
-            } else if y >= r2 {
-                let d = y - r2;
-                let base = lerp_col(Color::rgb(46, 48, 88), Color::rgb(22, 28, 56), d, (h - r2).max(1));
-                let mist = if d < 9 { ((9 - d) * 52) / 9 } else { 0 };
-                c = Color::rgb(232, 168, 158).blend(base, mist as u8);
-            } else if y >= r1 {
-                let d = y - r1;
-                let base = lerp_col(Color::rgb(96, 82, 126), Color::rgb(58, 56, 98), d, (h - r1).max(1));
-                c = base.blend(c, 225);
-            }
-            pixels.push(c);
-        }
-    }
-    WallpaperImage { width: w, height: h, src_width: w, src_height: h, format: "JPEG", pixels }
-}
-
-/// Generates a `480x270` macroblock painting encoded as a real `3840x2160` (4K UHD) `.jpg` wallpaper.
-#[allow(dead_code)]
-fn generate_sequoia_4k_grid() -> Vec<Color> {
-    let gw = 480usize;
-    let gh = 270usize;
-    let mut grid = Vec::with_capacity(gw * gh);
-    let sun_x = (gw * 68) / 100;
-    let sun_y = (gh * 36) / 100;
-    for y in 0..gh {
-        for x in 0..gw {
-            let sky = if y < 78 {
-                lerp_col(Color::rgb(12, 22, 58), Color::rgb(52, 44, 108), y, 78)
-            } else if y < 146 {
-                lerp_col(Color::rgb(52, 44, 108), Color::rgb(196, 88, 114), y - 78, 68)
-            } else if y < 204 {
-                lerp_col(Color::rgb(196, 88, 114), Color::rgb(246, 156, 88), y - 146, 58)
-            } else {
-                lerp_col(Color::rgb(246, 156, 88), Color::rgb(252, 210, 138), y - 204, gh - 204)
-            };
-            let dx = x.abs_diff(sun_x);
-            let dy = y.abs_diff(sun_y);
-            let d2 = dx * dx + dy * dy * 2;
-            let mut c = if d2 < 900 {
-                Color::rgb(255, 244, 198)
-            } else if d2 < 14_000 {
-                lerp_col(Color::rgb(254, 184, 112), sky, d2 - 900, 13_100)
-            } else {
-                sky
-            };
-            let r0 = smooth_ridge(x, 122, 260, 44, 28, 118, 19, 10);
-            let r1 = smooth_ridge(x, 152, 210, 96, 32, 96, 41, 12);
-            let r2 = smooth_ridge(x, 184, 174, 24, 28, 82, 63, 10);
-            let r3 = smooth_ridge(x, 214, 146, 58, 22, 70, 17, 9);
-            if y >= r3 {
-                c = lerp_col(Color::rgb(16, 18, 36), Color::rgb(6, 10, 22), y - r3, (gh - r3).max(1));
-            } else if y >= r2 {
-                let d = y - r2;
-                let base = lerp_col(Color::rgb(38, 30, 68), Color::rgb(18, 20, 44), d, (gh - r2).max(1));
-                let mist = if d < 16 { ((16 - d) * 52) / 16 } else { 0 };
-                c = Color::rgb(206, 132, 146).blend(base, mist as u8);
-            } else if y >= r1 {
-                let d = y - r1;
-                let base = lerp_col(Color::rgb(78, 52, 98), Color::rgb(42, 32, 70), d, (gh - r1).max(1));
-                let mist = if d < 18 { ((18 - d) * 60) / 18 } else { 0 };
-                c = Color::rgb(236, 156, 136).blend(base, mist as u8);
-            } else if y >= r0 {
-                let d = y - r0;
-                let base = lerp_col(Color::rgb(118, 76, 120), Color::rgb(74, 52, 94), d, (gh - r0).max(1));
-                c = base.blend(c, 220);
-            }
-            grid.push(c);
-        }
-    }
-    grid
-}
-
-/// Generates a compact 16-color ocean sunset GIF89a sample (`120x75`).
-fn generate_ocean_gif() -> Vec<u8> {
-    let w = 120usize;
-    let h = 75usize;
-    let pal: [Color; 16] = [
-        Color::rgb(12, 34, 72),
-        Color::rgb(22, 58, 108),
-        Color::rgb(38, 92, 148),
-        Color::rgb(64, 134, 184),
-        Color::rgb(108, 174, 212),
-        Color::rgb(172, 206, 222),
-        Color::rgb(246, 198, 138),
-        Color::rgb(254, 228, 168),
-        Color::rgb(18, 98, 134),
-        Color::rgb(14, 78, 114),
-        Color::rgb(10, 58, 92),
-        Color::rgb(8, 42, 74),
-        Color::rgb(6, 28, 56),
-        Color::rgb(148, 218, 238),
-        Color::rgb(214, 240, 250),
-        Color::rgb(255, 248, 214),
-    ];
-    let mut idx = Vec::with_capacity(w * h);
-    let horizon = 38usize;
-    for y in 0..h {
-        for x in 0..w {
-            let v = if y < horizon {
-                let dx = x.abs_diff(76);
-                let dy = y.abs_diff(24);
-                if dx * dx + dy * dy < 36 {
-                    15u8
-                } else {
-                    ((y * 7) / horizon).min(7) as u8
-                }
-            } else {
-                let d = y - horizon;
-                if (x + d * 2) % 19 < 2 && d % 4 == 0 {
-                    13u8
-                } else {
-                    (8 + ((d * 4) / (h - horizon).max(1)).min(4)) as u8
-                }
-            };
-            idx.push(v);
-        }
-    }
-    gif::encode_gif_16(w, h, &pal, &idx)
 }
 
 /// Encodes RGB `Color` pixels into a standard uncompressed 24-bit Windows BMP buffer.
@@ -1071,8 +698,12 @@ fn resolve_preset_or_path(raw: &str) -> Option<String> {
         "ocean" => Some(String::from("home/wmos/Pictures/ocean.bmp")),
         "cupertino" => Some(String::from("home/wmos/Pictures/cupertino.png")),
         "alpine" | "jpg" | "jpeg" => Some(String::from("home/wmos/Pictures/alpine_sunset.jpg")),
-        "silk" | "ios18" | "ios" => Some(String::from("home/wmos/Pictures/ios18_silk.jpg")),
+        "silk" | "ios18" | "ios" | "cosmic" | "nebula" => {
+            Some(String::from("home/wmos/Pictures/ios18_silk.jpg"))
+        }
         "aurora_hd" | "aurorahd" | "fjord" => Some(String::from("home/wmos/Pictures/aurora_hd.jpg")),
+        "pacific" | "coast" => Some(String::from("home/wmos/Pictures/ocean_pacific.jpg")),
+        "dolomites" | "tekapo" => Some(String::from("home/wmos/Pictures/cupertino_alpine.jpg")),
         "4k" | "uhd" | "sequoia4k" | "sequoia_4k" => Some(String::from("home/wmos/Pictures/sequoia_4k.jpg")),
         "gif" | "wave" => Some(String::from("home/wmos/Pictures/ocean_wave.gif")),
         "paint" => Some(String::from("home/wmos/Pictures/paint.bmp")),
@@ -1115,8 +746,12 @@ fn apply_resolved(resolved: &str, persist: bool) -> Result<WallpaperInfo, &'stat
         return Ok(info);
     }
 
-    let bytes = fs::read(resolved).ok_or("Wallpaper file not found")?;
-    let img = decode_image(&bytes)?;
+    let img = if let Some(master_jpg) = studio_master_for_builtin(resolved) {
+        jpeg::decode_jpeg(master_jpg)?
+    } else {
+        let bytes = fs::read(resolved).ok_or("Wallpaper file not found")?;
+        decode_image(&bytes)?
+    };
     let w = img.width;
     let h = img.height;
     let sw = img.src_width;
@@ -1146,36 +781,26 @@ fn apply_resolved(resolved: &str, persist: bool) -> Result<WallpaperInfo, &'stat
     Ok(info)
 }
 
-/// Seeds built-in multi-format wallpapers (`.bmp`, `.png`, `.jpg`, `3840x2160` 4K `.jpg`, `.gif`) and restores `/disk/wall.cfg`.
+/// Seeds built-in studio photographic wallpapers (`.jpg` 4K/FHD, `.png`, `.gif`, `.bmp`)
+/// and restores `/disk/wall.cfg`. Zero procedural cartoons.
 pub fn init() {
-    let presets: [(&str, fn() -> WallpaperImage); 4] = [
-        ("home/wmos/Pictures/sequoia.bmp", generate_sequoia_image),
-        ("home/wmos/Pictures/sonoma.bmp", generate_sonoma_image),
-        ("home/wmos/Pictures/aurora.bmp", generate_aurora_image),
-        ("home/wmos/Pictures/ocean.bmp", generate_ocean_image),
-    ];
-    for (path, gen_fn) in presets {
-        let img = gen_fn();
-        let bmp = encode_bmp_24(img.width, img.height, &img.pixels);
-        let _ = fs::write(path, &bmp);
-    }
-
-    let cup = generate_cupertino_image();
-    let cup_png = png::encode_png_rgb(cup.width, cup.height, &cup.pixels);
-    let _ = fs::write("home/wmos/Pictures/cupertino.png", &cup_png);
-    let _ = fs::write("System/Library/Desktop Pictures/Sequoia.png", &cup_png);
-    let _ = fs::write("usr/share/backgrounds/wmos-linux.png", &cup_png);
-
-    // Seed studio photorealistic Baseline SOF0 JPEG wallpapers directly (works even on 0-disk Live ISO boots).
-    let _ = fs::write("home/wmos/Pictures/alpine_sunset.jpg", STUDIO_SONOMA_JPG);
-    let _ = fs::write("home/wmos/Pictures/ios18_silk.jpg", STUDIO_IOS18_SILK_JPG);
-    let _ = fs::write("home/wmos/Pictures/aurora_hd.jpg", STUDIO_AURORA_JPG);
+    // 1. Seed native 4K UHD & Full HD Baseline SOF0 studio photography (available even on 0-disk Live ISO)
     let _ = fs::write("home/wmos/Pictures/sequoia_4k.jpg", STUDIO_SEQUOIA_4K_JPG);
     let _ = fs::write("System/Library/Desktop Pictures/Sequoia4K.jpg", STUDIO_SEQUOIA_4K_JPG);
+    let _ = fs::write("home/wmos/Pictures/sonoma_horizon.jpg", STUDIO_SONOMA_JPG);
+    let _ = fs::write("home/wmos/Pictures/alpine_sunset.jpg", STUDIO_SONOMA_JPG);
+    let _ = fs::write("home/wmos/Pictures/aurora_hd.jpg", STUDIO_AURORA_JPG);
+    let _ = fs::write("home/wmos/Pictures/ocean_pacific.jpg", STUDIO_OCEAN_JPG);
+    let _ = fs::write("home/wmos/Pictures/cupertino_alpine.jpg", STUDIO_CUPERTINO_JPG);
+    let _ = fs::write("home/wmos/Pictures/ios18_silk.jpg", STUDIO_IOS18_SILK_JPG);
 
-    let wave_gif = generate_ocean_gif();
-    let _ = fs::write("home/wmos/Pictures/ocean_wave.gif", &wave_gif);
+    // 2. Seed genuine photographic 256-color PNG & GIF89a samples (no synthetic cartoons)
+    let _ = fs::write("home/wmos/Pictures/cupertino.png", STUDIO_CUPERTINO_PNG);
+    let _ = fs::write("System/Library/Desktop Pictures/Sequoia.png", STUDIO_CUPERTINO_PNG);
+    let _ = fs::write("usr/share/backgrounds/wmos-linux.png", STUDIO_CUPERTINO_PNG);
+    let _ = fs::write("home/wmos/Pictures/ocean_wave.gif", STUDIO_OCEAN_WAVE_GIF);
 
+    // 3. Seed crisp photographic 24-bit BMPs downsampled via box filter from real studio JPEGs
     let mut cfg_src = String::from("home/wmos/Pictures/sequoia_4k.jpg");
     let mut cfg_fit = WallpaperFit::Cover;
     if let Some(cfg) = fs::read_to_string("/disk/wall.cfg") {
@@ -1199,6 +824,33 @@ pub fn init() {
 
     if apply_resolved(&cfg_src, false).is_err() {
         let _ = apply_resolved("home/wmos/Pictures/sequoia_4k.jpg", false);
+    }
+
+    // Encode `sequoia.bmp` from the already-decoded active wallpaper (or box-downscaled master) in <2ms,
+    // and seed photographic `sonoma.bmp`, `aurora.bmp`, `ocean.bmp` from the real studio masters.
+    let seq_bmp_img = {
+        let mut g = IrqGuard::acquire(&WALL);
+        let st = g.state_mut();
+        if st.source.ends_with("sequoia_4k.jpg") {
+            st.image.as_ref().map(|im| box_downscale_image(im, PRESET_W, PRESET_H))
+        } else {
+            None
+        }
+    };
+    if let Some(im) = seq_bmp_img.or_else(|| jpeg::decode_jpeg_to_dims(STUDIO_SEQUOIA_4K_JPG, PRESET_W, PRESET_H).ok()) {
+        let bmp = encode_bmp_24(im.width, im.height, &im.pixels);
+        let _ = fs::write("home/wmos/Pictures/sequoia.bmp", &bmp);
+    }
+    let bmp_masters: [(&str, &[u8]); 3] = [
+        ("home/wmos/Pictures/sonoma.bmp", STUDIO_SONOMA_JPG),
+        ("home/wmos/Pictures/aurora.bmp", STUDIO_AURORA_JPG),
+        ("home/wmos/Pictures/ocean.bmp", STUDIO_OCEAN_JPG),
+    ];
+    for (path, jpg_bytes) in bmp_masters {
+        if let Ok(im) = jpeg::decode_jpeg_to_dims(jpg_bytes, PRESET_W, PRESET_H) {
+            let bmp = encode_bmp_24(im.width, im.height, &im.pixels);
+            let _ = fs::write(path, &bmp);
+        }
     }
 
     let cur = info();
@@ -1281,9 +933,9 @@ pub fn cycle_preset() -> WallpaperInfo {
         2
     } else if cur.source.ends_with("ocean.bmp") {
         3
-    } else if cur.source.ends_with("cupertino.png") {
+    } else if cur.source.ends_with("cupertino.png") || cur.source.ends_with("cupertino_alpine.jpg") {
         4
-    } else if cur.source.ends_with("alpine_sunset.jpg") {
+    } else if cur.source.ends_with("ios18_silk.jpg") || cur.source.ends_with("alpine_sunset.jpg") {
         5
     } else if cur.source.ends_with("sequoia_4k.jpg") {
         6
@@ -1314,26 +966,30 @@ pub fn info() -> WallpaperInfo {
     }
 }
 
-/// Draws a fast miniature gradient-and-ridge preview swatch for a built-in wallpaper preset card.
+/// Draws a crisp lazily-cached real photographic miniature thumbnail for a built-in wallpaper card.
 pub fn render_preset_swatch(fb: &mut Framebuffer, preset: &str, x: usize, y: usize, w: usize, h: usize) {
-    let (top, bot, ridge) = match preset {
-        "sequoia" => (Color::rgb(32, 28, 72), Color::rgb(242, 146, 86), Color::rgb(26, 20, 44)),
-        "sonoma" => (Color::rgb(20, 74, 120), Color::rgb(240, 198, 134), Color::rgb(20, 86, 68)),
-        "aurora" => (Color::rgb(8, 16, 36), Color::rgb(52, 214, 184), Color::rgb(16, 26, 48)),
-        "ocean" => (Color::rgb(18, 66, 120), Color::rgb(24, 148, 182), Color::rgb(8, 42, 82)),
-        "cupertino" => (Color::rgb(18, 52, 92), Color::rgb(242, 196, 132), Color::rgb(18, 76, 74)),
-        "alpine" => (Color::rgb(28, 38, 92), Color::rgb(248, 182, 132), Color::rgb(28, 34, 68)),
-        "4k" => (Color::rgb(18, 28, 72), Color::rgb(248, 152, 92), Color::rgb(22, 18, 42)),
-        _ => (Color::rgb(26, 34, 62), Color::rgb(64, 48, 96), Color::rgb(18, 22, 36)),
-    };
-    fb.fill_rounded_gradient_v(x, y, w, h, 5, top, bot);
-    if preset != "gradient" && h >= 16 {
-        let base_y = y + (h * 58) / 100;
-        for px in 0..w {
-            let off = triangle_wave(px + 9, (w / 2).max(12)) / 3;
-            let ry = (base_y + off).min(y + h - 2);
-            fb.fill_rect(x + px, ry, 1, (y + h).saturating_sub(ry + 1), ridge);
+    if let Some((slot, jpg_bytes)) = preset_thumb_slot(preset) {
+        let mut g = IrqGuard::acquire(&WALL);
+        let st = g.state_mut();
+        if st.preset_thumbs[slot].is_none() {
+            if let Ok(thumb) = jpeg::decode_jpeg_to_dims(jpg_bytes, 96, 54) {
+                st.preset_thumbs[slot] = Some(thumb);
+            }
         }
+        if let Some(ref thumb) = st.preset_thumbs[slot] {
+            fb.blit_rgb_thumbnail(x, y, w, h, thumb.width, thumb.height, &thumb.pixels);
+            return;
+        }
+    }
+    // Gradient preset (or fallback)
+    fb.fill_rounded_gradient_v(x, y, w, h, 5, Color::rgb(22, 30, 60), Color::rgb(68, 44, 98));
+}
+
+/// Self-test verifying `v65.0.0` studio photographic preset thumbnail decode & caching.
+pub fn gallery_thumb_selftest() -> bool {
+    match jpeg::decode_jpeg_to_dims(STUDIO_OCEAN_JPG, 96, 54) {
+        Ok(im) => im.width == 96 && im.height == 54 && im.pixels.len() == 96 * 54,
+        Err(_) => false,
     }
 }
 

@@ -566,22 +566,491 @@ pub fn draw_text(
     }
 }
 
-fn bayer4_u32(c: u32, x: usize, y: usize) -> u32 {
-    const BAYER4: [i16; 16] = [
-        -8, 0, -6, 2,
-        4, -4, 6, -2,
-        -5, 3, -7, 1,
-        7, -1, 5, -3,
-    ];
-    let d = (BAYER4[(y & 3) * 4 + (x & 3)] / 2) as i16;
-    let r = (((c >> 16) & 0xFF) as i16 + d).clamp(0, 255) as u32;
-    let g = (((c >> 8) & 0xFF) as i16 + d).clamp(0, 255) as u32;
-    let b = ((c & 0xFF) as i16 + d).clamp(0, 255) as u32;
+/// Embedded 640x480 Baseline SOF0 studio photograph (CC0 36MP Milky Way Lake master).
+static ARM64_STUDIO_WALLPAPER_JPG: &[u8] = include_bytes!("../../kernel/assets/arm64_sequoia_640x480.jpg");
+
+const JPEG_ZIGZAG: [usize; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
+    13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59,
+    52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+];
+
+const JPEG_DCT_BASIS: [[i32; 8]; 8] = [
+    [1448, 1448, 1448, 1448, 1448, 1448, 1448, 1448],
+    [2009, 1703, 1138, 400, -400, -1138, -1703, -2009],
+    [1892, 784, -784, -1892, -1892, -784, 784, 1892],
+    [1703, -400, -2009, -1138, 1138, 2009, 400, -1703],
+    [1448, -1448, -1448, 1448, 1448, -1448, -1448, 1448],
+    [1138, -2009, 400, 1703, -1703, -400, 2009, -1138],
+    [784, -1892, 1892, -784, -784, 1892, -1892, 784],
+    [400, -1138, 1703, -2009, 2009, -1703, 1138, -400],
+];
+
+#[derive(Clone, Copy)]
+struct Arm64JpegHuff {
+    valid: bool,
+    counts: [u16; 16],
+    vals: [u8; 256],
+    val_len: usize,
+}
+
+impl Arm64JpegHuff {
+    const fn empty() -> Self {
+        Self {
+            valid: false,
+            counts: [0; 16],
+            vals: [0; 256],
+            val_len: 0,
+        }
+    }
+
+    fn decode(&self, br: &mut Arm64BitReader<'_>) -> Option<u8> {
+        if !self.valid {
+            return None;
+        }
+        let mut code: i32 = 0;
+        let mut first: i32 = 0;
+        let mut idx: i32 = 0;
+        for bits in 0..16usize {
+            let b = br.read_bit()? as i32;
+            code = (code << 1) | b;
+            let cnt = self.counts[bits] as i32;
+            if code - cnt < first {
+                let slot = (idx + (code - first)) as usize;
+                return if slot < self.val_len { Some(self.vals[slot]) } else { None };
+            }
+            idx += cnt;
+            first = (first + cnt) << 1;
+        }
+        None
+    }
+}
+
+struct Arm64BitReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+    bit_buf: u32,
+    bit_cnt: u8,
+}
+
+impl<'a> Arm64BitReader<'a> {
+    fn new(data: &'a [u8], pos: usize) -> Self {
+        Self { data, pos, bit_buf: 0, bit_cnt: 0 }
+    }
+
+    #[inline]
+    fn fill_byte(&mut self) {
+        if self.pos >= self.data.len() {
+            self.bit_buf <<= 8;
+            self.bit_cnt += 8;
+            return;
+        }
+        let b = self.data[self.pos];
+        self.pos += 1;
+        if b == 0xFF {
+            if self.pos < self.data.len() && self.data[self.pos] == 0x00 {
+                self.pos += 1;
+            } else {
+                self.pos = self.pos.saturating_sub(1);
+                self.bit_buf <<= 8;
+                self.bit_cnt += 8;
+                return;
+            }
+        }
+        self.bit_buf = (self.bit_buf << 8) | (b as u32);
+        self.bit_cnt += 8;
+    }
+
+    #[inline]
+    fn read_bit(&mut self) -> Option<u32> {
+        if self.bit_cnt == 0 {
+            self.fill_byte();
+        }
+        self.bit_cnt -= 1;
+        Some((self.bit_buf >> self.bit_cnt) & 1)
+    }
+
+    #[inline]
+    fn read_bits(&mut self, n: u8) -> Option<u32> {
+        let mut out = 0u32;
+        for _ in 0..n {
+            out = (out << 1) | self.read_bit()?;
+        }
+        Some(out)
+    }
+
+    fn consume_restart(&mut self) {
+        self.bit_buf = 0;
+        self.bit_cnt = 0;
+        while self.pos + 1 < self.data.len() {
+            if self.data[self.pos] == 0xFF {
+                let m = self.data[self.pos + 1];
+                if (0xD0..=0xD7).contains(&m) {
+                    self.pos += 2;
+                    return;
+                }
+                if m == 0xFF {
+                    self.pos += 1;
+                    continue;
+                }
+                return;
+            }
+            self.pos += 1;
+        }
+    }
+}
+
+#[inline]
+fn arm64_extend_sign(val: u32, bits: u8) -> i32 {
+    if bits == 0 {
+        return 0;
+    }
+    let threshold = 1u32 << (bits - 1);
+    if val < threshold {
+        (val as i32) - ((1i32 << bits) - 1)
+    } else {
+        val as i32
+    }
+}
+
+fn arm64_idct_8x8(block: &[i32; 64], has_ac: bool, out: &mut [u8; 64]) {
+    if !has_ac {
+        let v = (((block[0] + 4) >> 3) + 128).clamp(0, 255) as u8;
+        for px in out.iter_mut() {
+            *px = v;
+        }
+        return;
+    }
+    let mut tmp = [0i32; 64];
+    for y in 0..8usize {
+        let row = y * 8;
+        for x in 0..8usize {
+            let mut sum = 0i32;
+            for u in 0..8usize {
+                let c = block[row + u];
+                if c != 0 {
+                    sum += c * JPEG_DCT_BASIS[u][x];
+                }
+            }
+            tmp[row + x] = (sum + 256) >> 9;
+        }
+    }
+    for x in 0..8usize {
+        for y in 0..8usize {
+            let mut sum = 0i32;
+            for v in 0..8usize {
+                let c = tmp[v * 8 + x];
+                if c != 0 {
+                    sum += c * JPEG_DCT_BASIS[v][y];
+                }
+            }
+            out[y * 8 + x] = (((sum + 16_384) >> 15) + 128).clamp(0, 255) as u8;
+        }
+    }
+}
+
+#[inline]
+fn arm64_ycbcr_to_u32(y: u8, cb: u8, cr: u8) -> u32 {
+    let yi = y as i32;
+    let cbi = cb as i32 - 128;
+    let cri = cr as i32 - 128;
+    let r = (yi + ((359 * cri + 128) >> 8)).clamp(0, 255) as u32;
+    let g = (yi - ((88 * cbi + 183 * cri + 128) >> 8)).clamp(0, 255) as u32;
+    let b = (yi + ((454 * cbi + 128) >> 8)).clamp(0, 255) as u32;
     (r << 16) | (g << 8) | b
 }
 
+/// Zero-allocation pure-integer Baseline SOF0 JPEG decoder writing directly into the `640x480` ARM64 framebuffer.
+fn decode_jpeg_wallpaper_640x480(bytes: &[u8], fb: &mut [u32; FB_W * FB_H]) -> bool {
+    if bytes.len() < 32 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return false;
+    }
+    let mut quants = [[16u16; 64]; 4];
+    let mut dc_huffs = [Arm64JpegHuff::empty(); 4];
+    let mut ac_huffs = [Arm64JpegHuff::empty(); 4];
+    let mut width = 0usize;
+    let mut height = 0usize;
+    let mut ncomp = 0usize;
+    let mut comp_id = [0u8; 3];
+    let mut h_samp = [1usize; 3];
+    let mut v_samp = [1usize; 3];
+    let mut q_idx = [0usize; 3];
+    let mut dc_tbl = [0usize; 3];
+    let mut ac_tbl = [0usize; 3];
+    let mut dc_pred = [0i32; 3];
+    let mut restart_interval = 0usize;
+    let mut pos = 2usize;
+    let mut scan_start = None;
+
+    while pos + 1 < bytes.len() {
+        while pos < bytes.len() && bytes[pos] != 0xFF {
+            pos += 1;
+        }
+        while pos < bytes.len() && bytes[pos] == 0xFF {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            break;
+        }
+        let marker = bytes[pos];
+        pos += 1;
+        if marker == 0xD9 {
+            break;
+        }
+        if marker == 0xD8 || (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
+            continue;
+        }
+        if pos + 2 > bytes.len() {
+            return false;
+        }
+        let seg_len = u16::from_be_bytes([bytes[pos], bytes[pos + 1]]) as usize;
+        if seg_len < 2 || pos + seg_len > bytes.len() {
+            return false;
+        }
+        let seg = &bytes[pos + 2..pos + seg_len];
+        pos += seg_len;
+
+        match marker {
+            0xDB => {
+                let mut p = 0usize;
+                while p < seg.len() {
+                    let pq_tq = seg[p];
+                    p += 1;
+                    let prec = (pq_tq >> 4) & 0x0F;
+                    let tq = (pq_tq & 0x0F) as usize;
+                    if tq >= 4 || prec != 0 || p + 64 > seg.len() {
+                        return false;
+                    }
+                    for i in 0..64usize {
+                        quants[tq][JPEG_ZIGZAG[i]] = (seg[p + i] as u16).max(1);
+                    }
+                    p += 64;
+                }
+            }
+            0xC0 => {
+                if seg.len() < 6 || seg[0] != 8 {
+                    return false;
+                }
+                height = u16::from_be_bytes([seg[1], seg[2]]) as usize;
+                width = u16::from_be_bytes([seg[3], seg[4]]) as usize;
+                ncomp = seg[5] as usize;
+                if width != FB_W || height != FB_H || (ncomp != 1 && ncomp != 3) || seg.len() < 6 + ncomp * 3 {
+                    return false;
+                }
+                for c in 0..ncomp {
+                    let base = 6 + c * 3;
+                    comp_id[c] = seg[base];
+                    let hv = seg[base + 1];
+                    h_samp[c] = ((hv >> 4) as usize).clamp(1, 2);
+                    v_samp[c] = ((hv & 0x0F) as usize).clamp(1, 2);
+                    q_idx[c] = (seg[base + 2] as usize).min(3);
+                }
+            }
+            0xC4 => {
+                let mut p = 0usize;
+                while p + 17 <= seg.len() {
+                    let tc_th = seg[p];
+                    p += 1;
+                    let tc = (tc_th >> 4) & 0x0F;
+                    let th = (tc_th & 0x0F) as usize;
+                    if th >= 4 || tc > 1 {
+                        return false;
+                    }
+                    let mut tbl = Arm64JpegHuff::empty();
+                    let mut total = 0usize;
+                    for i in 0..16usize {
+                        let c = seg[p + i] as usize;
+                        tbl.counts[i] = c as u16;
+                        total += c;
+                    }
+                    p += 16;
+                    if total > 256 || p + total > seg.len() {
+                        return false;
+                    }
+                    tbl.vals[..total].copy_from_slice(&seg[p..p + total]);
+                    tbl.val_len = total;
+                    tbl.valid = true;
+                    p += total;
+                    if tc == 0 {
+                        dc_huffs[th] = tbl;
+                    } else {
+                        ac_huffs[th] = tbl;
+                    }
+                }
+            }
+            0xDD => {
+                if seg.len() >= 2 {
+                    restart_interval = u16::from_be_bytes([seg[0], seg[1]]) as usize;
+                }
+            }
+            0xDA => {
+                if seg.is_empty() {
+                    return false;
+                }
+                let ns = seg[0] as usize;
+                if seg.len() < 1 + ns * 2 {
+                    return false;
+                }
+                for s in 0..ns {
+                    let cid = seg[1 + s * 2];
+                    let td_ta = seg[2 + s * 2];
+                    for c in 0..ncomp {
+                        if comp_id[c] == cid {
+                            dc_tbl[c] = ((td_ta >> 4) as usize).min(3);
+                            ac_tbl[c] = ((td_ta & 0x0F) as usize).min(3);
+                        }
+                    }
+                }
+                scan_start = Some(pos);
+                break;
+            }
+            _ => {}
+        }
+    }
+
+    let Some(scan_off) = scan_start else {
+        return false;
+    };
+    if width != FB_W || height != FB_H || ncomp == 0 {
+        return false;
+    }
+
+    let mut max_h = 1usize;
+    let mut max_v = 1usize;
+    for c in 0..ncomp {
+        if h_samp[c] > max_h {
+            max_h = h_samp[c];
+        }
+        if v_samp[c] > max_v {
+            max_v = v_samp[c];
+        }
+    }
+    let mcu_w = max_h * 8;
+    let mcu_h = max_v * 8;
+    let mcus_x = (width + mcu_w - 1) / mcu_w;
+    let mcus_y = (height + mcu_h - 1) / mcu_h;
+
+    let mut br = Arm64BitReader::new(bytes, scan_off);
+    let mut mcu_count = 0usize;
+    let mut comp_buf = [[128u8; 256]; 3];
+
+    for my in 0..mcus_y {
+        let y_base = my * mcu_h;
+        let y_end = (y_base + mcu_h).min(height);
+        for mx in 0..mcus_x {
+            if restart_interval > 0 && mcu_count > 0 && (mcu_count % restart_interval) == 0 {
+                br.consume_restart();
+                dc_pred = [0; 3];
+            }
+            mcu_count += 1;
+
+            for ci in 0..ncomp {
+                let hs = h_samp[ci];
+                let vs = v_samp[ci];
+                let qi = q_idx[ci];
+                let dt = dc_tbl[ci];
+                let at = ac_tbl[ci];
+                let pw = hs * 8;
+
+                for bv in 0..vs {
+                    for bh in 0..hs {
+                        let mut coeff = [0i32; 64];
+                        let Some(dc_cat) = dc_huffs[dt].decode(&mut br) else {
+                            return false;
+                        };
+                        if dc_cat > 11 {
+                            return false;
+                        }
+                        let dc_diff = if dc_cat > 0 {
+                            let Some(bits) = br.read_bits(dc_cat) else {
+                                return false;
+                            };
+                            arm64_extend_sign(bits, dc_cat)
+                        } else {
+                            0
+                        };
+                        dc_pred[ci] += dc_diff;
+                        coeff[0] = dc_pred[ci] * (quants[qi][0] as i32);
+
+                        let mut k = 1usize;
+                        let mut has_ac = false;
+                        while k < 64 {
+                            let Some(sym) = ac_huffs[at].decode(&mut br) else {
+                                return false;
+                            };
+                            if sym == 0x00 {
+                                break;
+                            }
+                            let run = (sym >> 4) as usize;
+                            let size = sym & 0x0F;
+                            if sym == 0xF0 {
+                                k += 16;
+                                continue;
+                            }
+                            k += run;
+                            if k >= 64 {
+                                break;
+                            }
+                            let val = if size > 0 {
+                                let Some(bits) = br.read_bits(size) else {
+                                    return false;
+                                };
+                                arm64_extend_sign(bits, size)
+                            } else {
+                                0
+                            };
+                            if val != 0 {
+                                let zz = JPEG_ZIGZAG[k];
+                                coeff[zz] = val * (quants[qi][zz] as i32);
+                                has_ac = true;
+                            }
+                            k += 1;
+                        }
+
+                        let mut block_px = [0u8; 64];
+                        arm64_idct_8x8(&coeff, has_ac, &mut block_px);
+                        for py in 0..8usize {
+                            let dst_row = (bv * 8 + py) * pw + bh * 8;
+                            let src_row = py * 8;
+                            comp_buf[ci][dst_row..dst_row + 8]
+                                .copy_from_slice(&block_px[src_row..src_row + 8]);
+                        }
+                    }
+                }
+            }
+
+            let x_base = mx * mcu_w;
+            let x_end = (x_base + mcu_w).min(width);
+            for sy in y_base..y_end {
+                let ly = sy - y_base;
+                let row0 = ((ly * v_samp[0]) / max_v) * (h_samp[0] * 8);
+                let row1 = if ncomp == 3 { ((ly * v_samp[1]) / max_v) * (h_samp[1] * 8) } else { 0 };
+                let row2 = if ncomp == 3 { ((ly * v_samp[2]) / max_v) * (h_samp[2] * 8) } else { 0 };
+                let fb_row = sy * FB_W;
+                for sx in x_base..x_end {
+                    let lx = sx - x_base;
+                    let yv = comp_buf[0][row0 + (lx * h_samp[0]) / max_h];
+                    fb[fb_row + sx] = if ncomp == 1 {
+                        let g = yv as u32;
+                        (g << 16) | (g << 8) | g
+                    } else {
+                        let cb = comp_buf[1][row1 + (lx * h_samp[1]) / max_h];
+                        let cr = comp_buf[2][row2 + (lx * h_samp[2]) / max_h];
+                        arm64_ycbcr_to_u32(yv, cb, cr)
+                    };
+                }
+            }
+        }
+    }
+    true
+}
+
 fn draw_wallpaper(fb: &mut [u32; FB_W * FB_H]) {
-    // 4-stop Apple Sequoia twilight palette with diagonal sweep & 4x4 Bayer dithering
+    if decode_jpeg_wallpaper_640x480(ARM64_STUDIO_WALLPAPER_JPG, fb) {
+        return;
+    }
+
+    // Fallback smooth twilight sky gradient (zero horizontal staircase quantization)
     const TOP_L: u32 = 0x0E1234;
     const TOP_R: u32 = 0x1A2152;
     const MID_L: u32 = 0x3D2074;
@@ -593,50 +1062,47 @@ fn draw_wallpaper(fb: &mut [u32; FB_W * FB_H]) {
 
     for y in 0..FB_H {
         let (left_c, right_c) = if y < 200 {
-            (
-                lerp_color(TOP_L, MID_L, y, 200),
-                lerp_color(TOP_R, MID_R, y, 200),
-            )
+            (lerp_color(TOP_L, MID_L, y, 200), lerp_color(TOP_R, MID_R, y, 200))
         } else if y < 370 {
             let t = y - 200;
-            (
-                lerp_color(MID_L, HOR_L, t, 170),
-                lerp_color(MID_R, HOR_R, t, 170),
-            )
+            (lerp_color(MID_L, HOR_L, t, 170), lerp_color(MID_R, HOR_R, t, 170))
         } else {
             let t = y - 370;
-            (
-                lerp_color(HOR_L, BOT_L, t, FB_H - 370),
-                lerp_color(HOR_R, BOT_R, t, FB_H - 370),
-            )
+            (lerp_color(HOR_L, BOT_L, t, FB_H - 370), lerp_color(HOR_R, BOT_R, t, FB_H - 370))
         };
         let row = y * FB_W;
         for x in 0..FB_W {
-            fb[row + x] = bayer4_u32(lerp_color(left_c, right_c, x, FB_W - 1), x, y);
+            fb[row + x] = lerp_color(left_c, right_c, x, FB_W - 1);
         }
     }
 
-    // Subtle glowing orb accents (warm horizon sun glow + cool aurora nebula)
     draw_glow_orb(fb, 495, 290, 185, 0xFFB070, 96);
     draw_glow_orb(fb, 125, 125, 175, 0x58B4FF, 70);
 
-    // Smooth cubic-interpolated layered Sequoia mountain silhouettes along lower horizon
+    // Per-pixel high-precision Q10 mountain ridges (zero horizontal staircase)
     for x in 0..FB_W {
-        let t_x = (x as i64 * 100) / FB_W as i64;
+        let tx = (x as i64 * 1024) / FB_W as i64;
+        let d28 = (tx - 287).abs();
+        let d55 = (tx - 563).abs();
+        let d78 = (tx - 799).abs();
         let ridge_far = (368i64
-            - ((t_x - 28).abs() * (t_x - 28).abs() / 64).min(24)
-            + (if t_x < 55 { (55 - t_x) * (55 - t_x) / 96 } else { (t_x - 55) * (t_x - 55) / 140 })
-            - ((100 - (t_x - 78).abs() * 2).max(0) * 18 / 100))
+            - ((d28 * d28) / 6710).min(24)
+            + (if tx < 563 { (d55 * d55) / 10066 } else { (d55 * d55) / 14680 })
+            - ((1024 - d78 * 2).max(0) * 18 / 1024))
             .clamp(315, 430) as usize;
+        let d18 = (tx - 184).abs();
+        let d84 = (tx - 860).abs();
+        let d50 = (tx - 512).abs();
         let ridge_near = (408i64
-            - ((45 - (t_x - 18).abs() * 2).max(0) * 28 / 45)
-            - ((48 - (t_x - 84).abs() * 2).max(0) * 32 / 48)
-            + ((t_x - 50).abs() * 6 / 50))
+            - ((461 - d18 * 2).max(0) * 28 / 461)
+            - ((492 - d84 * 2).max(0) * 32 / 492)
+            + (d50 * 6 / 512))
             .clamp(355, 455) as usize;
 
         for y in ridge_far.min(FB_H)..FB_H {
             let idx = y * FB_W + x;
-            let haze = if y < ridge_far + 14 { 92 } else { 152 };
+            let depth = (y - ridge_far).min(24);
+            let haze = (76 + (depth * 76) / 24) as u8;
             fb[idx] = blend_pixel(fb[idx], 0x281B4A, haze);
         }
         for y in ridge_near.min(FB_H)..FB_H {

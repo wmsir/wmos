@@ -73,7 +73,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v64.0.0)");
+    serial_println!("[wmos] boot ok (v65.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -536,11 +536,13 @@ pub extern "C" fn kmain() -> ! {
         linux_boot_ok
     );
 
-    // v64.0.0 Commercial Visual Fidelity Selftest: studio 4K SOF0 JPEGs + n=4 squircle symmetry
+    // v65.0.0 Commercial Visual Fidelity Selftest: studio 4K/FHD SOF0 JPEGs + n=4 squircle + JPEG box/chroma quality
     let studio_4k = gfx::wallpaper::STUDIO_SEQUOIA_4K_JPG;
     let studio_silk = gfx::wallpaper::STUDIO_IOS18_SILK_JPG;
     let studio_sonoma = gfx::wallpaper::STUDIO_SONOMA_JPG;
     let studio_aurora = gfx::wallpaper::STUDIO_AURORA_JPG;
+    let studio_ocean = gfx::wallpaper::STUDIO_OCEAN_JPG;
+    let studio_cupertino = gfx::wallpaper::STUDIO_CUPERTINO_JPG;
     let check_sof0 = |bytes: &[u8], ew: u16, eh: u16| -> bool {
         if bytes.len() < 32 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
             return false;
@@ -580,9 +582,11 @@ pub extern "C" fn kmain() -> ! {
         matched
     };
     let art_ok = check_sof0(studio_4k, 3840, 2160)
-        && check_sof0(studio_silk, 1280, 800)
-        && check_sof0(studio_sonoma, 1280, 800)
-        && check_sof0(studio_aurora, 1280, 800);
+        && check_sof0(studio_silk, 1920, 1200)
+        && check_sof0(studio_sonoma, 1920, 1080)
+        && check_sof0(studio_aurora, 1920, 1080)
+        && check_sof0(studio_ocean, 1920, 1080)
+        && check_sof0(studio_cupertino, 1920, 1080);
     let sq_sym = gfx::fb::squircle_corner_cov_4x4(12, 3, 7)
         == gfx::fb::squircle_corner_cov_4x4(12, 7, 3)
         && gfx::fb::squircle_corner_cov_4x4(12, 0, 0) == 0
@@ -599,8 +603,29 @@ pub extern "C" fn kmain() -> ! {
         art_ok,
         sq_sym
     );
+    let jpeg_v65_ok = gfx::jpeg::jpeg_v65_quality_selftest();
+    let gallery_v65_ok = gfx::wallpaper::gallery_thumb_selftest();
+    let png_gif_ok = gfx::wallpaper::STUDIO_CUPERTINO_PNG.starts_with(b"\x89PNG\r\n\x1a\n")
+        && gfx::wallpaper::STUDIO_OCEAN_WAVE_GIF.starts_with(b"GIF89a");
+    let visual_v65_ok = art_ok && jpeg_v65_ok && gallery_v65_ok && png_gif_ok;
+    serial_println!(
+        "[wmos] visual_v65 selftest {} studio_hd={} jpeg_box_chroma={} gallery_thumb={} png_gif={}",
+        if visual_v65_ok { "ok" } else { "fail" },
+        if art_ok { "ok" } else { "fail" },
+        if jpeg_v65_ok { "ok" } else { "fail" },
+        if gallery_v65_ok { "ok" } else { "fail" },
+        if png_gif_ok { "ok" } else { "fail" }
+    );
+    assert!(
+        visual_v65_ok,
+        "visual_v65 selftest failed (art={} jpeg={} gallery={} png_gif={})",
+        art_ok,
+        jpeg_v65_ok,
+        gallery_v65_ok,
+        png_gif_ok
+    );
 
-    // v64.0.0 Commercial Readiness Wave Selftest: WMIN v2 + GlassCache + 0-disk TTF + Intel/Realtek 2.5G NIC matrix
+    // v65.0.0 Commercial Readiness Wave Selftest: WMIN v2 + GlassCache + 0-disk TTF + Intel/Realtek 2.5G NIC matrix
     let microvm_v2_ok = arch::chrome_microvm::microvm_v62_selftest();
     let glass_cache_ok = gfx::fb::glass_cache_selftest();
     let ttf_iso_ok = gfx::ttf::ttf_v62_selftest();
@@ -626,7 +651,7 @@ pub extern "C" fn kmain() -> ! {
         nic_hw_ok
     );
 
-    // v64.0.0 Persistent Linux MicroVM Session Selftest
+    // v65.0.0 Persistent Linux MicroVM Session Selftest
     let microvm_v63_ok = arch::chrome_microvm::microvm_v63_selftest();
     serial_println!(
         "[wmos] h14_v63 selftest {} microvm_session={}",
@@ -639,7 +664,7 @@ pub extern "C" fn kmain() -> ! {
         microvm_v63_ok
     );
 
-    // v64.0.0 Commercial OS Foundation Selftest: MicroVM NAT + Persistent Prefs + Desktop Right-Click/Assoc + Live AppStore + Crash UX
+    // v65.0.0 Commercial OS Foundation Selftest: MicroVM NAT + Persistent Prefs + Desktop Right-Click/Assoc + Live AppStore + Crash UX
     let nat_ok = arch::chrome_microvm::microvm_v64_nat_selftest();
     let prefs_ok = prefs::prefs_selftest();
     let desktop_v64_ok = gfx::desktop::desktop_v64_selftest();

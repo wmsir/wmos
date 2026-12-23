@@ -18,6 +18,22 @@
 
 ---
 
+## [v65.0.0] - 2026-12-23 (Studio-Grade 4K/FHD CC0 Optical Photography Wallpapers & Photos, Anti-Aliased JPEG Box-Filter & Bilinear Chroma Decoder, Sub-LSB Sky Dithering, Real Gallery Thumbnails & ARM64 Photorealistic Desktop)
+
+- **变更类型**：`feat` / `gfx` / `arm64` / `assets` / `build` / `docs`
+- **改动文件**：
+  - 原生高码率光学摄影资产（100% CC0 / NASA Public Domain，总计 `2.74 MiB`）：`kernel/assets/{sequoia_4k,sonoma_horizon,aurora_borealis,ocean_pacific,cupertino_alpine,ios18_silk,album_sequoia_nocturne,arm64_sequoia_640x480}.jpg`、`kernel/assets/{cupertino_photo.png,ocean_wave.gif}`
+  - 图形管线与双架构桌面：`kernel/src/gfx/{jpeg,fb,wallpaper,apps}.rs`、`kernel/src/main.rs`、`kernel-aarch64/src/ui.rs`
+  - 构建、验证与文档：`scripts/{build-images,verify-qemu}.sh`、`android/wmos-launcher/{AndroidManifest.xml,src/com/wmos/launcher/MainActivity.java}`、`docs/{DESIGN,CHANGELOG,THIRD_PARTY_NOTICES}.md`、`README.md` 及全栈版本常量同步至 `65.0.0` / `26M6500`
+- **变更摘要**：
+  - **全量替换低质壁纸与测试彩条相片（`kernel/assets/*`、`wallpaper.rs`、`build-images.sh`）**：彻底移除 `1344×756` 放大壁纸、全部 `320×200` 程序化卡通壁纸生成函数、`120×75` 玩具 GIF 与 `/disk/Media/` `320×180` FFmpeg `testsrc2`/`smptebars` 彩条相片；全线采用 9MP–36MP 真实单反与 NASA JWST 原片 Lanczos 超采样压制的 `3840×2160` 4K UHD（3× 码率）及 5 幅 `1920×1080`/`1920×1200` `4:4:4` 光学摄影、`640×640` 双 MP3 高清专辑封面、真实 `640×360` PNG/GIF 摄影与 `1280×720` 实景 WebP/Progressive JPEG 媒体样本。
+  - **内核 JPEG 解码器与缩放器画质跃升（`jpeg.rs`、`fb.rs`、`wallpaper.rs`、`apps.rs`）**：`decode_jpeg()` 升级为流式 MCU 区域盒式平均降采样 + Q8 双线性 `4:2:0`/`4:2:2` 色度升采样（消除 4K 降采样走样与 2×2 色块阶梯）；`fb.rs` `pack_bilinear_rgb_image()` 加入 4×4 子 LSB `BAYER4_Q16` 有序抖动消除天空色带；`target_dims_for()` 提高竖屏分辨率保底消除 `640×960` iOS 纵向拉伸；Settings 壁纸图库 `render_preset_swatch()` 升级为惰性缓存 `96×54` 真实摄影缩略图；新增 `visual_v65` 质量自检。
+  - **ARM64 实景摄影桌面（`kernel-aarch64/src/ui.rs`）**：内嵌 `arm64_sequoia_640x480.jpg` 并新增零堆分配 `#![no_std]` Baseline SOF0 JPEG 解码器直接渲染至 `640×480` 帧缓冲，彻底替代原锯齿程序化山脉背景。
+- **验证结果**：
+  - 待本地全套门禁、GitHub Actions 8 阶段双架构 CI 与 5 屏 `v64` vs `v65` 视觉画质审查完成后回填。
+
+---
+
 ## [v64.0.0] - 2026-12-23 (Foundational Commercial Release Polish: MicroVM VirtIO-Net NAT Gateway, Persistent System Prefs & Liquid Glass Context Menus, Live Ed25519 `.wapp` App Store & Settings Update/Crash UX)
 
 - **变更类型**：`feat` / `arch` / `net` / `gfx` / `pkg` / `shell` / `tools` / `ci` / `docs`

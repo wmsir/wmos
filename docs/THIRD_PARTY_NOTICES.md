@@ -77,6 +77,19 @@ WMOS separates copyleft or weak-copyleft userland tools from the Ring-0 microker
 - **DejaVu Sans (`/fonts/system.ttf`)**: GitHub Actions installs `fonts-dejavu-core` ([.github/workflows/build.yml](../.github/workflows/build.yml)), so official builds always bundle `DejaVuSans.ttf`. The DejaVu / Bitstream Vera license permits free commercial redistribution and modification provided copyright notices are preserved and modified fonts do not reuse the reserved Bitstream Vera or DejaVu names. If building locally on a host lacking `DejaVuSans.ttf`, verify which fallback font [scripts/build-images.sh](../scripts/build-images.sh) copied (`LiberationSans-Regular.ttf` uses `OFL-1.1`; `FreeSans.ttf` uses `GPL-3.0-or-later WITH Font-exception-2.0`).
 - **Mozilla NSS Root CA Certificates (`/certs/roots.idx`, `/certs/roots.pem`)**: Derived from Mozilla NSS `certdata.txt` packaged by Debian/Ubuntu `ca-certificates` under **MPL-2.0** (`https://spdx.org/licenses/MPL-2.0.html`). MPL-2.0 is file-scoped; bundling the certificate index and PEM data does not extend copyleft to WMOS kernel or userland source files. Keep Mozilla NSS source availability information in distribution notices.
 
+### 3.5 Optical Photography Wallpapers & Media Assets (`kernel/assets/`, `v65.0.0`)
+
+All bundled desktop wallpapers, album covers, and sample photographs in `kernel/assets/` (and derived `/disk/Media/photo_pro.webp`, `/disk/Media/prog_photo.jpg`) are mastered from **CC0 1.0 Universal** or **NASA Public Domain** optical photography with zero copyleft or commercial distribution restrictions:
+
+| Asset Path | Derived Resolution | Upstream Source | License |
+| :--- | :--- | :--- | :--- |
+| `kernel/assets/sequoia_4k.jpg` & `arm64_sequoia_640x480.jpg` | `3840×2160` / `640×480` | Wikimedia Commons `File:Milky Way Lake Mountains (Unsplash).jpg` (`7360×4912`) | `CC0-1.0` |
+| `kernel/assets/sonoma_horizon.jpg` & `album_sequoia_nocturne.jpg` | `1920×1080` / `640×640` | Wikimedia Commons `File:Sunset over Yosemite (Unsplash).jpg` (`5184×3456`) | `CC0-1.0` |
+| `kernel/assets/aurora_borealis.jpg` | `1920×1080` | Wikimedia Commons `File:Lofoten, Norway (Unsplash).jpg` (`5059×3373`) | `CC0-1.0` |
+| `kernel/assets/ocean_pacific.jpg` & `ocean_wave.gif` | `1920×1080` / `640×360` | Wikimedia Commons `File:BlackSandBeach(byJEWaider).jpg` (`5840×3899`) | `CC0-1.0` |
+| `kernel/assets/cupertino_alpine.jpg` & `cupertino_photo.png` | `1920×1080` / `640×360` | Wikimedia Commons `File:Spring. Lake Tekapo. NZ. (49962004662).jpg` (`3799×2370`) | `CC0-1.0` |
+| `kernel/assets/ios18_silk.jpg` | `1920×1200` | NASA / ESA / CSA / STScI James Webb Space Telescope Carina Nebula ("Cosmic Cliffs") | `Public Domain` (NASA) |
+
 ---
 
 ## 4. Build-time and verification host tools (not shipped in WMOS images)

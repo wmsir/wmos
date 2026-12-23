@@ -1,6 +1,6 @@
-# WMOS (`v64.0.0` — MicroVM VirtIO-Net NAT + Persistent Prefs & Right-Click + Live Ed25519 App Store + Settings OTA/Crash UX) — Dual-Arch Universal Commercial OS
+# WMOS (`v65.0.0` — 4K/FHD Optical DSLR Wallpapers & Photos + Anti-Aliased JPEG Box/Chroma Pipeline + ARM64 Photorealistic Desktop + MicroVM NAT + Persistent Prefs & Live Ed25519 App Store) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时**）多核微内核**全形态融合商用操作系统**（新增 **MicroVM VirtIO-Net 虚拟 NAT 网关** `10.0.20.1/24` <-> `10.0.20.2/24` 与 `virtio_net.ko` 自动联网、**持久化系统偏好引擎** `/disk/wmos-prefs.cfg`、**全局液态玻璃右键菜单**与 Finder 全能文件关联、**6 款 Ed25519 签名 `.wapp` 实时应用商店** `/disk/apps/registry.cfg`、`crash::human_summary()` 与 **Settings `Update` 标签页**（A/B OTA 预检 + 崩溃恢复）；同时保留持续运行 `LinuxVmSession` 流式只读 `ext4` rootfs、双向 `WMIN v2` + IEEE CRC32、0-盘 Live ISO TrueType 与 `< 4 MiB` `GlassCache`、Intel/Realtek 2.5GbE 网卡矩阵、GUI 安装向导、`WMOS-Launcher.apk v64.0.0`、4K 工作室摄影壁纸、开箱自动联网与 TLS 1.2 回退，`286` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时 + 零分配原生 JPEG 实景摄影桌面**）多核微内核**全形态融合商用操作系统**（全面升级 **100% CC0 / NASA Public Domain 9MP–36MP 原生光学 4K/FHD 摄影壁纸与相片资产**、**纯整数 JPEG 区域盒式降采样 + 双线性色度插值 + 子 LSB 天空抖动**与 Settings 实景摄影缩略图图库，彻底移除程序化卡通壁纸与彩条测试相片；同时保留 MicroVM VirtIO-Net NAT 网关、持久化偏好 `/disk/wmos-prefs.cfg`、全局液态玻璃右键菜单、Ed25519 签名 `.wapp` 应用商店、Settings `Update` 更新/崩溃恢复、持续运行 `LinuxVmSession` 流式只读 `ext4` rootfs、`WMIN v2`、0-盘 Live ISO TrueType 与 `< 4 MiB` `GlassCache`、Intel/Realtek 2.5GbE 网卡矩阵、`WMOS-Launcher.apk v65.0.0`、开箱自动联网与 TLS 1.2 回退，`286` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -24,7 +24,11 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v64.0.0`：MicroVM VirtIO-Net NAT 联网 + 持久化偏好与右键菜单 + Ed25519 签名商店 + Settings 更新/崩溃恢复）
+## 核心特性（`v65.0.0`：原生 4K/FHD 光学摄影壁纸与相片 + 无锯齿 JPEG 盒式/双线性管线 + ARM64 实景摄影桌面）
+
+- **全栈工作室级光学摄影壁纸、相片与内核高画质图像管线（`v65.0.0` 新增，`kernel/assets/*`、`jpeg.rs`、`fb.rs`、`wallpaper.rs`、`apps.rs`、`kernel-aarch64/src/ui.rs`、`scripts/build-images.sh`）**：
+  - **100% 真光学摄影零放大**：全部内置壁纸、`/home/wmos/Pictures/`（`.jpg`/`.png`/`.gif`/`.bmp`）、`/disk/Media/`（`photo_pro.webp`/`prog_photo.jpg`）与双 MP3 专辑封面（`640×640`）均升级为 9MP–36MP CC0 / NASA Public Domain 真实单反与韦伯望远镜超采样母版（`3840×2160` 4K UHD + 5 幅 `1920×1080`/`1920×1200` `4:4:4` 摄影），彻底移除 `320×200` 卡通山脊与 FFmpeg 彩条相片。
+  - **内核 JPEG 与合成器画质精修**：`jpeg.rs` 升级流式 MCU 区域盒式平均降采样与 Q8 双线性色度插值；`fb.rs` 启用 4×4 子 LSB `BAYER4_Q16` 有序抖动消除天空色带；`wallpaper.rs` 提高竖屏分辨率保底并在 Settings 壁纸图库渲染真实摄影缩略图；`kernel-aarch64/src/ui.rs` 新增零分配 `#![no_std]` Baseline SOF0 JPEG 解码器直接渲染 `640×480` 实景摄影桌面。
 
 - **商业化基础核心三线补齐（`v64.0.0` 新增，`microvm_nat.rs`、`prefs.rs`、`pkg/store_live.rs`、`desktop.rs`、`apps.rs`、`crash.rs`）**：
   - **MicroVM VirtIO-Net 虚拟 NAT 网关（`microvm_nat.rs`、`net/tcp.rs`、`microvm_dev.rs`、`chrome_microvm.rs`、`tools/wmos_build_linux_chrome_disk.sh`）**：纯整数实现 `10.0.20.1/24` <-> `10.0.20.2/24` 虚拟网关（ARP/DHCP/ICMP/UDP DNS + `wmos.local`/TCP NAT `MAX_NAT_TCP=16` + 本地 `10.0.20.1:80` 与外部 `NatTcpSocket` 宿主代理）、自动打包 `virtio_net.ko` 与 `eth0` 初始化、修复实时 `microvm status` `exits` 计数，并通过 CI Stage `[6e/6]` 端到端客户机 DNS+TCP 实测（`net_nat ok`）。

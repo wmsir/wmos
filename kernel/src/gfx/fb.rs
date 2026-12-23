@@ -652,12 +652,22 @@ impl Framebuffer {
         let (crop_x, crop_y, crop_w, crop_h) = compute_fit_crop(dw, dh, img_w, img_h, fit);
         let x_lut = build_bilinear_lut(dw, dw, crop_x, crop_w, img_w);
 
+        // Sub-LSB 4x4 Bayer ordered rounding thresholds in Q16 (2048..=63488, mean 32768 = 0.5 LSB):
+        // preserves solid colors bit-identically while eliminating 8-bit sky gradient banding.
+        const BAYER4_Q16: [u32; 16] = [
+             2_048, 34_816, 10_240, 43_008,
+            51_200, 18_432, 59_392, 26_624,
+            14_336, 47_104,  6_144, 38_912,
+            63_488, 30_720, 55_296, 22_528,
+        ];
+
         for py in 0..dh {
             let (y0, y1, fy) = sample_bilinear_axis(py, dh, crop_y, crop_h, img_h);
             let inv_y = 256 - fy;
             let row0 = y0 * img_w;
             let row1 = y1 * img_w;
             let dst_row = py * dw;
+            let bayer_row = (py & 3) * 4;
             for (px, &(x0, x1, fx)) in x_lut.iter().enumerate() {
                 let inv_x = 256 - fx;
                 let w00 = inv_x * inv_y;
@@ -668,24 +678,28 @@ impl Framebuffer {
                 let c10 = pixels[row0 + x1];
                 let c01 = pixels[row1 + x0];
                 let c11 = pixels[row1 + x1];
+                let dith = BAYER4_Q16[bayer_row + (px & 3)];
                 let r = ((c00.r as u32 * w00
                     + c10.r as u32 * w10
                     + c01.r as u32 * w01
                     + c11.r as u32 * w11
-                    + 32_768)
-                    >> 16) as u8;
+                    + dith)
+                    >> 16)
+                    .min(255) as u8;
                 let g = ((c00.g as u32 * w00
                     + c10.g as u32 * w10
                     + c01.g as u32 * w01
                     + c11.g as u32 * w11
-                    + 32_768)
-                    >> 16) as u8;
+                    + dith)
+                    >> 16)
+                    .min(255) as u8;
                 let b = ((c00.b as u32 * w00
                     + c10.b as u32 * w10
                     + c01.b as u32 * w01
                     + c11.b as u32 * w11
-                    + 32_768)
-                    >> 16) as u8;
+                    + dith)
+                    >> 16)
+                    .min(255) as u8;
                 out[dst_row + px] = Color::rgb(r, g, b).pack(&info);
             }
         }

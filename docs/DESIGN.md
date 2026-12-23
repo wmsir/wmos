@@ -1293,6 +1293,29 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 
 ---
 
+### 5.67 原生 4K/FHD 光学摄影壁纸体系、无锯齿 JPEG 盒式降采样/双线性色度与 ARM64 实景桌面（`v65.0.0`）
+
+- **全套 100% CC0 / NASA Public Domain 原生光学摄影母版（`kernel/assets/*`、[docs/THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）**：
+  - 彻底淘汰原有的 `1344×756` 放大壁纸、`320×200` 程序化卡通山脊生成函数、`120×75` 16 色玩具 GIF 与 `320×180` FFmpeg 彩条测试相片，全部替换为由 `9MP–36MP` 原生光学单反与 NASA JWST 原片经 Lanczos 超采样压制的 Baseline SOF0 高码率资产（`4:4:4` 无色度抽样 + 4K 3× 码率，总计 `2.74 MiB`）：
+    - `sequoia_4k.jpg`（`3840×2160` 4K UHD，`1008 KiB`，源自 36MP CC0 银河高山湖）
+    - `sonoma_horizon.jpg`（`1920×1080` `4:4:4`，`230 KiB`，源自 18MP CC0 优胜美地半圆顶日落）
+    - `aurora_borealis.jpg`（`1920×1080` `4:4:4`，`201 KiB`，源自 17MP CC0 挪威罗弗敦极光峡湾）
+    - `ocean_pacific.jpg`（`1920×1080` `4:4:4`，`242 KiB`，源自 23MP CC0 玄武岩海崖巨浪，带顶部微暗角提升菜单栏白字对比度）
+    - `cupertino_alpine.jpg`（`1920×1080` `4:4:4`，`330 KiB`，源自 9MP CC0 新西兰特卡波冰川湖雪峰）
+    - `ios18_silk.jpg`（`1920×1200` `4:4:4`，`372 KiB`，NASA 韦伯望远镜船底座星云宇宙悬崖 Public Domain）
+    - `album_sequoia_nocturne.jpg`（`640×640` `4:4:4`，`69 KiB`，12× 码率专辑封面）、`arm64_sequoia_640x480.jpg`（`640×480` `4:4:4`，`62 KiB`）、`cupertino_photo.png`（`640×360` 256 色实景 PNG，`160 KiB`）与 `ocean_wave.gif`（`640×360` 256 色 Floyd-Steinberg 实景 GIF89a，`128 KiB`）。
+- **纯整数 JPEG 盒式区域降采样、双线性色度插值与子 LSB 有序抖动（[kernel/src/gfx/jpeg.rs](../kernel/src/gfx/jpeg.rs)、[kernel/src/gfx/fb.rs](../kernel/src/gfx/fb.rs)）**：
+  - `jpeg.rs` 将 `decode_jpeg()` 原先丢弃 75–89% 像素的最近邻点抽样升级为**流式 MCU 区域盒式平均降采样**（环形行累加器 `strip_rows * out_w`，100% 保留全部源像素消除松针/山脊走样），并将 `4:2:0`/`4:2:2` 色度升采样升级为 **`sample_chroma_bilinear()` 纯整数 Q8 双线性插值**（等价 libjpeg-turbo Fancy Upsampling `[9,3,3,1]` 权重，消除 2×2 色块阶梯）；新增 `decode_jpeg_to_dims()` 与 `jpeg_v65_quality_selftest()`。
+  - `fb.rs` 在 `pack_bilinear_rgb_image()` 引入 **`BAYER4_Q16` 4×4 子 LSB 有序舍入抖动**（范围 `2048..=63488`，纯色零噪点、渐变彻底消除 8-bit 色彩断层）。
+- **壁纸全实景化、设置图库真实缩略图与竖屏分辨率保底（[kernel/src/gfx/wallpaper.rs](../kernel/src/gfx/wallpaper.rs)、[kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs)）**：
+  - 删除全部程序化卡通壁纸生成器；`target_dims_for()` 将低堆保底从 `1280×800` 提至 `1920×1080`（`>= 16 MiB` 空闲）/`1600×1000`，根治 `640×960` 竖屏 iOS 纵向拉伸；`apply_resolved()` 对全部内置预设路径（含 `.bmp`/`.png` 兼容路径）均直解对应全分辨率 `4K`/`1080p` 光学母版，`init()` 以盒式降采样实景生成 `/home/wmos/Pictures/*.bmp` 并写入真摄影 `cupertino.png`/`ocean_wave.gif`；`render_preset_swatch()` 在 `Settings` 壁纸图库中按需惰性缓存 `96×54` 真实摄影缩略图（零开机耗时），新增 `gallery_thumb_selftest()`。
+- **ARM64 零分配原生 Baseline JPEG 实景桌面与 `/disk/Media/` 实景相片（[kernel-aarch64/src/ui.rs](../kernel-aarch64/src/ui.rs)、[scripts/build-images.sh](../scripts/build-images.sh)、[kernel/src/main.rs](../kernel/src/main.rs)、[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
+  - `kernel-aarch64/src/ui.rs` 内嵌 `arm64_sequoia_640x480.jpg` 并新增零堆分配、纯整数 `#![no_std]` `decode_jpeg_wallpaper_640x480()` 直接解码写入 `640×480` 帧缓冲，同时修复回落路径去除 `/ 100` 水平阶梯量化。
+  - `scripts/build-images.sh` 将 `/disk/Media/photo_pro.webp` 与 `/disk/Media/prog_photo.jpg` 从 `ffmpeg testsrc2/smptebars` 替换为 `1280×720` 真摄影（`ocean_pacific.jpg` / `cupertino_alpine.jpg`），并为 `aurora_chill.mp3` 补齐 `640×640` 极光专辑封面（与 `music.mp3` `640×640` 优胜美地封面并列）。
+  - `main.rs` 扩展 `visual_v61` 校验全部 6 幅 4K/FHD SOF0 母版并新增 `[wmos] visual_v65 selftest ok studio_hd=ok jpeg_box_chroma=ok gallery_thumb=ok png_gif=ok`（同步纳入 `verify-qemu.sh` 断言）；全栈版本升至 **`65.0.0` / `26M6500`**。
+
+---
+
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
 
 - **CI 与自动发布工作流（[.github/workflows/build.yml](../.github/workflows/build.yml)）**：

@@ -276,8 +276,69 @@ struct Component {
     dc_pred: i32,
 }
 
-/// Decodes a Baseline DCT JPEG (`.jpg` / `.jpeg`, up to 4K `4096x4096`) with streaming downsampling.
+#[inline]
+fn sample_chroma_bilinear(
+    plane: &[u8; 256],
+    c_h: usize,
+    c_v: usize,
+    max_h: usize,
+    max_v: usize,
+    lx: usize,
+    ly: usize,
+) -> u8 {
+    let cw = c_h * 8;
+    if c_h == max_h && c_v == max_v {
+        return plane[ly * cw + lx];
+    }
+    let ch = c_v * 8;
+    let cx_raw = (((lx * 2 + 1) * c_h * 128) / max_h) as isize - 128;
+    let cy_raw = (((ly * 2 + 1) * c_v * 128) / max_v) as isize - 128;
+    let max_cx = ((cw.saturating_sub(1)) << 8) as isize;
+    let max_cy = ((ch.saturating_sub(1)) << 8) as isize;
+    let cx = cx_raw.clamp(0, max_cx) as usize;
+    let cy = cy_raw.clamp(0, max_cy) as usize;
+
+    let x0 = cx >> 8;
+    let x1 = (x0 + 1).min(cw - 1);
+    let fx = (cx & 0xFF) as u32;
+    let inv_x = 256 - fx;
+
+    let y0 = cy >> 8;
+    let y1 = (y0 + 1).min(ch - 1);
+    let fy = (cy & 0xFF) as u32;
+    let inv_y = 256 - fy;
+
+    let p00 = plane[y0 * cw + x0] as u32;
+    let p10 = plane[y0 * cw + x1] as u32;
+    let p01 = plane[y1 * cw + x0] as u32;
+    let p11 = plane[y1 * cw + x1] as u32;
+    let num = p00 * (inv_x * inv_y)
+        + p10 * (fx * inv_y)
+        + p01 * (inv_x * fy)
+        + p11 * (fx * fy)
+        + 32_768;
+    (num >> 16).min(255) as u8
+}
+
+/// Decodes a Baseline DCT JPEG (`.jpg` / `.jpeg`, up to 4K `4096x4096`) with area-averaged
+/// streaming downsampling and bilinear 4:2:0/4:2:2 chroma upsampling.
 pub fn decode_jpeg(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
+    decode_jpeg_inner(bytes, None)
+}
+
+/// Decodes a Baseline DCT JPEG into aspect-preserving box-filtered dimensions fitting within `(cap_w, cap_h)`.
+pub fn decode_jpeg_to_dims(
+    bytes: &[u8],
+    cap_w: usize,
+    cap_h: usize,
+) -> Result<WallpaperImage, &'static str> {
+    decode_jpeg_inner(bytes, Some((cap_w.max(1), cap_h.max(1))))
+}
+
+fn decode_jpeg_inner(
+    bytes: &[u8],
+    explicit_cap: Option<(usize, usize)>,
+) -> Result<WallpaperImage, &'static str> {
     if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
         return Err("Invalid JPEG signature (expected SOI 0xFFD8)");
     }
@@ -484,19 +545,54 @@ pub fn decode_jpeg(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
     let mcus_x = (width + mcu_w - 1) / mcu_w;
     let mcus_y = (height + mcu_h - 1) / mcu_h;
 
-    let (out_w, out_h) = wallpaper::target_dims_for(width, height);
+    let (out_w, out_h) = match explicit_cap {
+        Some((cw, ch)) => {
+            if width <= cw && height <= ch {
+                (width, height)
+            } else if (width as u64) * (ch as u64) >= (cw as u64) * (height as u64) {
+                let ow = cw.max(1);
+                let oh = (((height as u64) * (ow as u64)) / (width as u64).max(1)).max(1) as usize;
+                (ow, oh.min(ch))
+            } else {
+                let oh = ch.max(1);
+                let ow = (((width as u64) * (oh as u64)) / (height as u64).max(1)).max(1) as usize;
+                (ow.min(cw), oh)
+            }
+        }
+        None => wallpaper::target_dims_for(width, height),
+    };
+    let out_w = out_w.min(width).max(1);
+    let out_h = out_h.min(height).max(1);
     let mut pixels = alloc::vec![Color::rgb(0, 0, 0); out_w.saturating_mul(out_h)];
+    let is_downscale = out_w < width || out_h < height;
 
-    // Precompute source-pixel -> output-pixel range bounds for fast streaming 4K downsampling
-    let mut ox_for_sx = Vec::with_capacity(out_w);
-    for ox in 0..out_w {
-        let sx = ((ox as u64 * width as u64) / out_w as u64) as usize;
-        ox_for_sx.push(sx.min(width - 1));
-    }
-    let mut oy_for_sy = Vec::with_capacity(out_h);
-    for oy in 0..out_h {
-        let sy = ((oy as u64 * height as u64) / out_h as u64) as usize;
-        oy_for_sy.push(sy.min(height - 1));
+    // Area-averaged box-filter strip accumulators for anti-aliased 4K -> FHD/thumb downscaling
+    let mut src_to_ox: Vec<usize> = Vec::new();
+    let mut src_to_oy: Vec<usize> = Vec::new();
+    let mut strip_rows = 1usize;
+    let mut acc_r: Vec<u32> = Vec::new();
+    let mut acc_g: Vec<u32> = Vec::new();
+    let mut acc_b: Vec<u32> = Vec::new();
+    let mut acc_cnt: Vec<u32> = Vec::new();
+    let mut flushed_oy = 0usize;
+
+    if is_downscale {
+        src_to_ox.reserve(width);
+        for sx in 0..width {
+            let ox = (((sx as u64) * (out_w as u64)) / (width as u64)) as usize;
+            src_to_ox.push(ox.min(out_w - 1));
+        }
+        src_to_oy.reserve(height);
+        for sy in 0..height {
+            let oy = (((sy as u64) * (out_h as u64)) / (height as u64)) as usize;
+            src_to_oy.push(oy.min(out_h - 1));
+        }
+        strip_rows = (((mcu_h * out_h) / height.max(1)) + 4).max(4);
+        let strip_len = strip_rows.saturating_mul(out_w);
+        acc_r = alloc::vec![0u32; strip_len];
+        acc_g = alloc::vec![0u32; strip_len];
+        acc_b = alloc::vec![0u32; strip_len];
+        acc_cnt = alloc::vec![0u32; strip_len];
     }
 
     let mut br = JpegBitReader::new(bytes, scan_off);
@@ -504,12 +600,15 @@ pub fn decode_jpeg(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
     // Per-MCU decoded component pixel planes (up to 16x16 per component)
     let mut comp_buf = [[128u8; 256]; 3];
 
+    let is_gray = comps.len() == 1;
+    let (c0_h, c0_v) = (comps[0].h_samp, comps[0].v_samp);
+    let (c1_h, c1_v) = if is_gray { (1, 1) } else { (comps[1].h_samp, comps[1].v_samp) };
+    let (c2_h, c2_v) = if is_gray { (1, 1) } else { (comps[2].h_samp, comps[2].v_samp) };
+    let y_stride = c0_h * 8;
+
     for my in 0..mcus_y {
         let y_base = my * mcu_h;
         let y_end = (y_base + mcu_h).min(height);
-        // Find range of output rows whose sampled `sy` lies in `[y_base, y_end)`
-        let oy0 = oy_for_sy.partition_point(|&sy| sy < y_base);
-        let oy1 = oy_for_sy.partition_point(|&sy| sy < y_end);
 
         for mx in 0..mcus_x {
             if restart_interval > 0 && mcu_count > 0 && (mcu_count % restart_interval) == 0 {
@@ -575,54 +674,97 @@ pub fn decode_jpeg(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
                             k += 1;
                         }
 
-                        if oy0 < oy1 {
-                            let mut block_px = [0u8; 64];
-                            idct_8x8(&coeff, has_ac, &mut block_px);
-                            for py in 0..8usize {
-                                let dst_row = (bv * 8 + py) * plane_w + bh * 8;
-                                let src_row = py * 8;
-                                comp_buf[ci][dst_row..dst_row + 8]
-                                    .copy_from_slice(&block_px[src_row..src_row + 8]);
-                            }
+                        let mut block_px = [0u8; 64];
+                        idct_8x8(&coeff, has_ac, &mut block_px);
+                        for py in 0..8usize {
+                            let dst_row = (bv * 8 + py) * plane_w + bh * 8;
+                            let src_row = py * 8;
+                            comp_buf[ci][dst_row..dst_row + 8]
+                                .copy_from_slice(&block_px[src_row..src_row + 8]);
                         }
                     }
                 }
             }
 
-            if oy0 >= oy1 {
-                continue;
-            }
             let x_base = mx * mcu_w;
             let x_end = (x_base + mcu_w).min(width);
-            let ox0 = ox_for_sx.partition_point(|&sx| sx < x_base);
-            let ox1 = ox_for_sx.partition_point(|&sx| sx < x_end);
-            if ox0 >= ox1 {
-                continue;
-            }
+            let h_lim = y_end.saturating_sub(y_base);
+            let w_lim = x_end.saturating_sub(x_base);
 
-            let is_gray = comps.len() == 1;
-            let (c0_h, c0_v) = (comps[0].h_samp, comps[0].v_samp);
-            let (c1_h, c1_v) = if is_gray { (1, 1) } else { (comps[1].h_samp, comps[1].v_samp) };
-            let (c2_h, c2_v) = if is_gray { (1, 1) } else { (comps[2].h_samp, comps[2].v_samp) };
-
-            for oy in oy0..oy1 {
-                let ly = oy_for_sy[oy] - y_base;
-                let y_r0 = ((ly * c0_v) / max_v) * (c0_h * 8);
-                let y_r1 = ((ly * c1_v) / max_v) * (c1_h * 8);
-                let y_r2 = ((ly * c2_v) / max_v) * (c2_h * 8);
-                let dst_row = oy * out_w;
-                for ox in ox0..ox1 {
-                    let lx = ox_for_sx[ox] - x_base;
-                    let yv = comp_buf[0][y_r0 + (lx * c0_h) / max_h];
-                    let col = if is_gray {
-                        Color::rgb(yv, yv, yv)
-                    } else {
-                        let cb = comp_buf[1][y_r1 + (lx * c1_h) / max_h];
-                        let cr = comp_buf[2][y_r2 + (lx * c2_h) / max_h];
-                        ycbcr_to_rgb(yv, cb, cr)
-                    };
-                    pixels[dst_row + ox] = col;
+            if is_downscale {
+                for ly in 0..h_lim {
+                    let sy = y_base + ly;
+                    let oy = src_to_oy[sy];
+                    let row_slot = (oy % strip_rows) * out_w;
+                    let y_r0 = ((ly * c0_v) / max_v) * y_stride;
+                    for lx in 0..w_lim {
+                        let yv = comp_buf[0][y_r0 + (lx * c0_h) / max_h];
+                        let col = if is_gray {
+                            Color::rgb(yv, yv, yv)
+                        } else {
+                            let cb = sample_chroma_bilinear(
+                                &comp_buf[1], c1_h, c1_v, max_h, max_v, lx, ly,
+                            );
+                            let cr = sample_chroma_bilinear(
+                                &comp_buf[2], c2_h, c2_v, max_h, max_v, lx, ly,
+                            );
+                            ycbcr_to_rgb(yv, cb, cr)
+                        };
+                        let slot = row_slot + src_to_ox[x_base + lx];
+                        acc_r[slot] += col.r as u32;
+                        acc_g[slot] += col.g as u32;
+                        acc_b[slot] += col.b as u32;
+                        acc_cnt[slot] += 1;
+                    }
                 }
+            } else {
+                for ly in 0..h_lim {
+                    let dst_row = (y_base + ly) * out_w + x_base;
+                    let y_r0 = ((ly * c0_v) / max_v) * y_stride;
+                    for lx in 0..w_lim {
+                        let yv = comp_buf[0][y_r0 + (lx * c0_h) / max_h];
+                        let col = if is_gray {
+                            Color::rgb(yv, yv, yv)
+                        } else {
+                            let cb = sample_chroma_bilinear(
+                                &comp_buf[1], c1_h, c1_v, max_h, max_v, lx, ly,
+                            );
+                            let cr = sample_chroma_bilinear(
+                                &comp_buf[2], c2_h, c2_v, max_h, max_v, lx, ly,
+                            );
+                            ycbcr_to_rgb(yv, cb, cr)
+                        };
+                        pixels[dst_row + lx] = col;
+                    }
+                }
+            }
+        }
+
+        if is_downscale {
+            let flush_until = if y_end >= height {
+                out_h
+            } else {
+                src_to_oy[y_end]
+            };
+            while flushed_oy < flush_until {
+                let row_slot = (flushed_oy % strip_rows) * out_w;
+                let dst_row = flushed_oy * out_w;
+                for ox in 0..out_w {
+                    let slot = row_slot + ox;
+                    let cnt = acc_cnt[slot];
+                    if cnt > 0 {
+                        let half = cnt >> 1;
+                        let r = ((acc_r[slot] + half) / cnt).min(255) as u8;
+                        let g = ((acc_g[slot] + half) / cnt).min(255) as u8;
+                        let b = ((acc_b[slot] + half) / cnt).min(255) as u8;
+                        pixels[dst_row + ox] = Color::rgb(r, g, b);
+                        acc_r[slot] = 0;
+                        acc_g[slot] = 0;
+                        acc_b[slot] = 0;
+                        acc_cnt[slot] = 0;
+                    }
+                }
+                flushed_oy += 1;
             }
         }
     }
@@ -984,4 +1126,42 @@ pub fn self_test() -> bool {
     let c0 = dec.pixels[0];
     let c1 = dec.pixels[15 * 16 + 15];
     c0.r < 32 && c0.g < 32 && c1.r > 200 && c1.g > 200
+}
+
+/// Verifies `v65.0.0` box-filter area downsampling (zero checkerboard aliasing) and
+/// bilinear 4:2:0 chroma upsampling (smooth intermediate chroma values).
+pub fn jpeg_v65_quality_selftest() -> bool {
+    // 1. Box-filter anti-aliasing check: 16x16 high-contrast 2x2 striped blocks -> 8x8 averages to mid-gray
+    let mut stripe = Vec::with_capacity(16 * 16);
+    for y in 0..16usize {
+        for x in 0..16usize {
+            let v = if ((x + y) & 1) == 0 { 220u8 } else { 36u8 };
+            stripe.push(Color::rgb(v, v, v));
+        }
+    }
+    let jpg = encode_jpeg_baseline(16, 16, &stripe);
+    let box_ok = match decode_jpeg_to_dims(&jpg, 8, 8) {
+        Ok(img) if img.width == 8 && img.height == 8 => {
+            let mid = img.pixels[4 * 8 + 4];
+            (96..=160).contains(&mid.r)
+                && (96..=160).contains(&mid.g)
+                && (96..=160).contains(&mid.b)
+        }
+        _ => false,
+    };
+
+    // 2. Bilinear 4:2:0 chroma upsampling check: step from 40 to 200 across x=0..1 -> smooth 80 & 160 transitions
+    let mut plane = [40u8; 256];
+    for y in 0..8usize {
+        for x in 1..8usize {
+            plane[y * 8 + x] = 200;
+        }
+    }
+    let s0 = sample_chroma_bilinear(&plane, 1, 1, 2, 2, 0, 0);
+    let s1 = sample_chroma_bilinear(&plane, 1, 1, 2, 2, 1, 0);
+    let s2 = sample_chroma_bilinear(&plane, 1, 1, 2, 2, 2, 0);
+    let s3 = sample_chroma_bilinear(&plane, 1, 1, 2, 2, 3, 0);
+    let chroma_ok = s0 == 40 && s1 == 80 && s2 == 160 && s3 == 200;
+
+    box_ok && chroma_ok
 }

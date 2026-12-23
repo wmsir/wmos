@@ -4371,7 +4371,7 @@ impl SettingsApp {
                 ox + 14,
                 oy + ch.saturating_sub(22),
                 110,
-                "WMOS v64.0.0",
+                "WMOS v65.0.0",
                 pal.text_muted,
                 None,
             );
@@ -4471,7 +4471,7 @@ impl SettingsApp {
                 let card_w = (pw.saturating_sub(card_gap * 3) / 4).clamp(52, 108);
                 let card_h = 28usize;
                 let wp_y = py + 114;
-                let wp_labels = ["Sequoia", "Sonoma", "Aurora", "Ocean", "Cupertino", "Alpine", "4K UHD", "Gradient"];
+                let wp_labels = ["Sequoia", "Yosemite", "Aurora", "Ocean", "Alpine", "Cosmic", "4K UHD", "Gradient"];
                 for (idx, &preset) in wallpaper::PRESETS.iter().enumerate() {
                     let col = idx % 4;
                     let row = idx / 4;
@@ -4484,7 +4484,11 @@ impl SettingsApp {
                             || wp_info.source.ends_with(&format!("{}.png", preset))
                             || wp_info.source.ends_with(&format!("{}.jpg", preset))
                             || (preset == "4k" && wp_info.source.ends_with("sequoia_4k.jpg"))
-                            || (preset == "alpine" && wp_info.source.ends_with("alpine_sunset.jpg"))
+                            || (preset == "silk" && wp_info.source.ends_with("ios18_silk.jpg"))
+                            || (preset == "sonoma" && (wp_info.source.ends_with("sonoma_horizon.jpg") || wp_info.source.ends_with("alpine_sunset.jpg")))
+                            || (preset == "aurora" && wp_info.source.ends_with("aurora_hd.jpg"))
+                            || (preset == "ocean" && wp_info.source.ends_with("ocean_pacific.jpg"))
+                            || (preset == "cupertino" && wp_info.source.ends_with("cupertino_alpine.jpg"))
                     };
                     wallpaper::render_preset_swatch(fb, preset, x0 + 1, y0 + 1, card_w - 2, card_h - 2);
                     fb.fill_rect_alpha(x0 + 2, y0 + card_h - 13, card_w - 4, 11, Color::rgb(10, 14, 22), 165);
@@ -4589,7 +4593,7 @@ impl SettingsApp {
                 fb.fill_rounded_rect(px, about_y, pw, 64, 8, card_bg);
                 fb.draw_rounded_rect_outline(px, about_y, pw, 64, 8, pal.win_border);
                 let l1 = format!(
-                    "WMOS v64.0.0 Unified OS | {}x{} ({})",
+                    "WMOS v65.0.0 Unified OS | {}x{} ({})",
                     fb.width(),
                     fb.height(),
                     fb.resolution_tier()
