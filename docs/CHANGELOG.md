@@ -30,7 +30,9 @@
   - **内核 JPEG 解码器与缩放器画质跃升（`jpeg.rs`、`fb.rs`、`wallpaper.rs`、`apps.rs`）**：`decode_jpeg()` 升级为流式 MCU 区域盒式平均降采样 + Q8 双线性 `4:2:0`/`4:2:2` 色度升采样（消除 4K 降采样走样与 2×2 色块阶梯）；`fb.rs` `pack_bilinear_rgb_image()` 加入 4×4 子 LSB `BAYER4_Q16` 有序抖动消除天空色带；`target_dims_for()` 提高竖屏分辨率保底消除 `640×960` iOS 纵向拉伸；Settings 壁纸图库 `render_preset_swatch()` 升级为惰性缓存 `96×54` 真实摄影缩略图；新增 `visual_v65` 质量自检。
   - **ARM64 实景摄影桌面（`kernel-aarch64/src/ui.rs`）**：内嵌 `arm64_sequoia_640x480.jpg` 并新增零堆分配 `#![no_std]` Baseline SOF0 JPEG 解码器直接渲染至 `640×480` 帧缓冲，彻底替代原锯齿程序化山脉背景。
 - **验证结果**：
-  - 待本地全套门禁、GitHub Actions 8 阶段双架构 CI 与 5 屏 `v64` vs `v65` 视觉画质审查完成后回填。
+  - 本地构建与自检：`kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**`X64_RC=0 X64_WARN=0 X64_ERR=0`**；`SH_CR_TOTAL=0`、`BASH_N=0`、`EMBEDDED_PY_OK`（`7/7` + `1/1`）、`STALE_COUNT=0`、`WMOS_INSTALLER_GUI_SELFTEST_PASS`；`wmos_redteam_audit.py` **`OVERALL VERDICT: PASS`**（`218` 个 Rust 文件 / `220063` 行，`f32/f64=0`，`15/15` 协议解析器 PASS）。
+  - GitHub Actions 8 阶段双架构 CI（Run [#51376440533](https://github.com/wmsir/wmos/actions/runs/51376440533)）：**`success`**（`17m05s`）！通过 `wmos-core`、`x86_64`/`aarch64` 双架构编译、`WMOS-Launcher.apk v65.0.0`（`versionCode=6500`）、`0` 回归（`dist/wmos.iso = 23.47 MiB`、`dist/wmos-aarch64.bin = 0.32 MiB`）；全线通过 `[wmos] visual_v61 selftest ok art_4k=ok squircle=ok`、`[wmos] visual_v65 selftest ok studio_hd=ok jpeg_box_chroma=ok gallery_thumb=ok png_gif=ok`、全部 `1920×1080`/`3840×2160` 光学摄影壁纸切换、`640×960` 竖屏零拉伸（`1920x1080 src=3840x2160`）、双 MP3 高清封面（`Sequoia Nocturne cover=true` 与 `Aurora Pulse cover=true`）、`1280×720` 实景 WebP/Progressive JPEG 解码以及 ARM64 原生实景桌面渲染（`arm64-preview.png` 由 `109 KiB` 跃升至 `223 KiB`）。
+  - 5 屏 `v64` vs `v65` 高分辨率并排视觉审查（`boot-preview-v65.png` / `ipados-preview-v65.png` / `ios-preview-v65.png` / `kiosk-preview-v65.png` / `arm64-preview-v65.png`）：**`VERDICT: SHIP`**（`5/5 PASS`，`Defects: None`，零天空色带、零 JPEG 块效应、ARM64 零阶梯锯齿）。
 
 ---
 
