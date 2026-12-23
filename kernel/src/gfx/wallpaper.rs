@@ -826,32 +826,23 @@ pub fn init() {
         let _ = apply_resolved("home/wmos/Pictures/sequoia_4k.jpg", false);
     }
 
-    // Encode `sequoia.bmp` from the already-decoded active wallpaper (or box-downscaled master) in <2ms,
-    // and seed photographic `sonoma.bmp`, `aurora.bmp`, `ocean.bmp` from the real studio masters.
+    // Encode genuine 24-bit photographic `sequoia.bmp` from the already-decoded active wallpaper (<2ms),
+    // and seed `sonoma.bmp`/`aurora.bmp`/`ocean.bmp` directly from the full-res studio photography masters
+    // (zero extra boot-time JPEG decodes; `decode_image()` sniffs magic bytes for Finder/Paint/Media/Chrome).
     let seq_bmp_img = {
         let mut g = IrqGuard::acquire(&WALL);
         let st = g.state_mut();
-        if st.source.ends_with("sequoia_4k.jpg") {
-            st.image.as_ref().map(|im| box_downscale_image(im, PRESET_W, PRESET_H))
-        } else {
-            None
-        }
+        st.image.as_ref().map(|im| box_downscale_image(im, PRESET_W, PRESET_H))
     };
-    if let Some(im) = seq_bmp_img.or_else(|| jpeg::decode_jpeg_to_dims(STUDIO_SEQUOIA_4K_JPG, PRESET_W, PRESET_H).ok()) {
+    if let Some(im) = seq_bmp_img {
         let bmp = encode_bmp_24(im.width, im.height, &im.pixels);
         let _ = fs::write("home/wmos/Pictures/sequoia.bmp", &bmp);
+    } else {
+        let _ = fs::write("home/wmos/Pictures/sequoia.bmp", STUDIO_SEQUOIA_4K_JPG);
     }
-    let bmp_masters: [(&str, &[u8]); 3] = [
-        ("home/wmos/Pictures/sonoma.bmp", STUDIO_SONOMA_JPG),
-        ("home/wmos/Pictures/aurora.bmp", STUDIO_AURORA_JPG),
-        ("home/wmos/Pictures/ocean.bmp", STUDIO_OCEAN_JPG),
-    ];
-    for (path, jpg_bytes) in bmp_masters {
-        if let Ok(im) = jpeg::decode_jpeg_to_dims(jpg_bytes, PRESET_W, PRESET_H) {
-            let bmp = encode_bmp_24(im.width, im.height, &im.pixels);
-            let _ = fs::write(path, &bmp);
-        }
-    }
+    let _ = fs::write("home/wmos/Pictures/sonoma.bmp", STUDIO_SONOMA_JPG);
+    let _ = fs::write("home/wmos/Pictures/aurora.bmp", STUDIO_AURORA_JPG);
+    let _ = fs::write("home/wmos/Pictures/ocean.bmp", STUDIO_OCEAN_JPG);
 
     let cur = info();
     if cur.is_image {

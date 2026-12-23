@@ -224,12 +224,27 @@ fn idct_8x8(block: &[i32; 64], has_ac: bool, out: &mut [u8; 64]) {
         return;
     }
     let mut tmp = [0i32; 64];
-    // Horizontal pass (rows)
+    // Horizontal pass (rows) — skip all-zero DCT rows and DC-only rows for 2-3x faster decode
     for y in 0..8usize {
         let row = y * 8;
+        let c0 = block[row];
+        let ac_or = block[row + 1]
+            | block[row + 2]
+            | block[row + 3]
+            | block[row + 4]
+            | block[row + 5]
+            | block[row + 6]
+            | block[row + 7];
+        if ac_or == 0 {
+            if c0 != 0 {
+                let dc_val = (c0 * 1448 + 256) >> 9;
+                tmp[row..row + 8].fill(dc_val);
+            }
+            continue;
+        }
         for x in 0..8usize {
-            let mut sum = 0i32;
-            for u in 0..8usize {
+            let mut sum = c0 * 1448;
+            for u in 1..8usize {
                 let c = block[row + u];
                 if c != 0 {
                     sum += c * DCT_BASIS[u][x];
@@ -566,7 +581,25 @@ fn decode_jpeg_inner(
     let mut pixels = alloc::vec![Color::rgb(0, 0, 0); out_w.saturating_mul(out_h)];
     let is_downscale = out_w < width || out_h < height;
 
-    // Area-averaged box-filter strip accumulators for anti-aliased 4K -> FHD/thumb downscaling
+    let is_gray = comps.len() == 1;
+    let (c0_h, c0_v) = (comps[0].h_samp, comps[0].v_samp);
+    let (c1_h, c1_v) = if is_gray { (1, 1) } else { (comps[1].h_samp, comps[1].v_samp) };
+    let (c2_h, c2_v) = if is_gray { (1, 1) } else { (comps[2].h_samp, comps[2].v_samp) };
+    let y_stride = c0_h * 8;
+    let is_444 = !is_gray && c0_h == max_h && c0_v == max_v && c1_h == max_h && c1_v == max_v && c2_h == max_h && c2_v == max_v;
+    // Exact 2x2 box-filter fast path for 4K 4:2:0 -> FHD 1920x1080: averages each 2x2 luma quad directly with its 1x1 chroma sample
+    let is_exact_2x_420 = !is_gray
+        && c0_h == 2
+        && c0_v == 2
+        && c1_h == 1
+        && c1_v == 1
+        && c2_h == 1
+        && c2_v == 1
+        && width == out_w.saturating_mul(2)
+        && height == out_h.saturating_mul(2);
+    let use_strip_box = is_downscale && !is_exact_2x_420;
+
+    // Area-averaged box-filter strip accumulators for general downscaling
     let mut src_to_ox: Vec<usize> = Vec::new();
     let mut src_to_oy: Vec<usize> = Vec::new();
     let mut strip_rows = 1usize;
@@ -576,7 +609,7 @@ fn decode_jpeg_inner(
     let mut acc_cnt: Vec<u32> = Vec::new();
     let mut flushed_oy = 0usize;
 
-    if is_downscale {
+    if use_strip_box {
         src_to_ox.reserve(width);
         for sx in 0..width {
             let ox = (((sx as u64) * (out_w as u64)) / (width as u64)) as usize;
@@ -599,12 +632,6 @@ fn decode_jpeg_inner(
     let mut mcu_count = 0usize;
     // Per-MCU decoded component pixel planes (up to 16x16 per component)
     let mut comp_buf = [[128u8; 256]; 3];
-
-    let is_gray = comps.len() == 1;
-    let (c0_h, c0_v) = (comps[0].h_samp, comps[0].v_samp);
-    let (c1_h, c1_v) = if is_gray { (1, 1) } else { (comps[1].h_samp, comps[1].v_samp) };
-    let (c2_h, c2_v) = if is_gray { (1, 1) } else { (comps[2].h_samp, comps[2].v_samp) };
-    let y_stride = c0_h * 8;
 
     for my in 0..mcus_y {
         let y_base = my * mcu_h;
@@ -691,7 +718,30 @@ fn decode_jpeg_inner(
             let h_lim = y_end.saturating_sub(y_base);
             let w_lim = x_end.saturating_sub(x_base);
 
-            if is_downscale {
+            if is_exact_2x_420 {
+                let oy_base = my * 8;
+                let ox_base = mx * 8;
+                let cy_lim = (h_lim / 2).min(out_h.saturating_sub(oy_base));
+                let cx_lim = (w_lim / 2).min(out_w.saturating_sub(ox_base));
+                for cy in 0..cy_lim {
+                    let yrow0 = (cy * 2) * 16;
+                    let yrow1 = yrow0 + 16;
+                    let crow = cy * 8;
+                    let drow = (oy_base + cy) * out_w + ox_base;
+                    for cx in 0..cx_lim {
+                        let lx = cx * 2;
+                        let y_avg = ((comp_buf[0][yrow0 + lx] as u32
+                            + comp_buf[0][yrow0 + lx + 1] as u32
+                            + comp_buf[0][yrow1 + lx] as u32
+                            + comp_buf[0][yrow1 + lx + 1] as u32
+                            + 2)
+                            >> 2) as u8;
+                        let cb = comp_buf[1][crow + cx];
+                        let cr = comp_buf[2][crow + cx];
+                        pixels[drow + cx] = ycbcr_to_rgb(y_avg, cb, cr);
+                    }
+                }
+            } else if use_strip_box {
                 for ly in 0..h_lim {
                     let sy = y_base + ly;
                     let oy = src_to_oy[sy];
@@ -701,6 +751,9 @@ fn decode_jpeg_inner(
                         let yv = comp_buf[0][y_r0 + (lx * c0_h) / max_h];
                         let col = if is_gray {
                             Color::rgb(yv, yv, yv)
+                        } else if is_444 {
+                            let idx = y_r0 + lx;
+                            ycbcr_to_rgb(yv, comp_buf[1][idx], comp_buf[2][idx])
                         } else {
                             let cb = sample_chroma_bilinear(
                                 &comp_buf[1], c1_h, c1_v, max_h, max_v, lx, ly,
@@ -725,6 +778,9 @@ fn decode_jpeg_inner(
                         let yv = comp_buf[0][y_r0 + (lx * c0_h) / max_h];
                         let col = if is_gray {
                             Color::rgb(yv, yv, yv)
+                        } else if is_444 {
+                            let idx = y_r0 + lx;
+                            ycbcr_to_rgb(yv, comp_buf[1][idx], comp_buf[2][idx])
                         } else {
                             let cb = sample_chroma_bilinear(
                                 &comp_buf[1], c1_h, c1_v, max_h, max_v, lx, ly,
@@ -740,7 +796,7 @@ fn decode_jpeg_inner(
             }
         }
 
-        if is_downscale {
+        if use_strip_box {
             let flush_until = if y_end >= height {
                 out_h
             } else {
