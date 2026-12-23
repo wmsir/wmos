@@ -795,7 +795,7 @@ impl DesktopState {
 
         if ev == KeyEvent::F2 {
             let next = self.ui_plugin.next_desktop();
-            self.set_ui_plugin(next);
+            self.apply_ui_plugin_internal(next, false);
             return;
         }
         if ev == KeyEvent::F3 {
