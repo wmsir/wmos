@@ -400,6 +400,18 @@ mkdir -p /tmp/home /tmp/wmos-xvfb /tmp/wmos-chrome-profile
 chmod 1777 /tmp /var/tmp /dev/shm 2>/dev/null || true
 export HOME=/tmp/home
 
+ip link set lo up 2>/dev/null || ifconfig lo 127.0.0.1 up 2>/dev/null || true
+if [ -d /sys/class/net/eth0 ]; then
+    (ip link set eth0 up && ip addr add 10.0.20.2/24 dev eth0 && ip route add default via 10.0.20.1) 2>/dev/null || \
+    (ifconfig eth0 10.0.20.2 netmask 255.255.255.0 up && route add default gw 10.0.20.1) 2>/dev/null || true
+fi
+printf 'nameserver 10.0.20.1\n' > /tmp/resolv.conf 2>/dev/null || true
+if [ -w /etc/resolv.conf ]; then
+    cp /tmp/resolv.conf /etc/resolv.conf 2>/dev/null || true
+elif [ -e /etc/resolv.conf ]; then
+    mount --bind /tmp/resolv.conf /etc/resolv.conf 2>/dev/null || true
+fi
+
 if [ -x /usr/bin/chromium-browser ]; then
     exec /usr/bin/wmos-chrome-guest \
         --fb-dev /dev/mem \
@@ -591,7 +603,7 @@ if ext4_norm not in builtin and ext4_norm not in rel_by_norm:
         "[wmos-linux-chrome] ERROR: ext4 module not found in initramfs-virt or modloop-virt"
     )
 
-roots = ["virtio_mmio", "virtio_blk", "ext4"]
+roots = ["virtio_mmio", "virtio_blk", "virtio_net", "ext4"]
 for r in ("crc32c_generic", "crc32c-intel"):
     rn = norm_name(r)
     if rn in rel_by_norm and rn not in builtin:
@@ -747,6 +759,8 @@ build_probe_bundle() {
     chmod 0755 "${ext4_dir}/usr/bin/wmos-chrome-guest"
     write_rootfs_chrome_init "${ext4_dir}/sbin/wmos-chrome-init"
     write_welcome_html "${ext4_dir}/usr/share/wmos/welcome.html"
+    mkdir -p "${ext4_dir}/etc"
+    printf 'nameserver 10.0.20.1\n' > "${ext4_dir}/etc/resolv.conf"
 
     log_info "Creating ${size_mb} MiB ext4 probe rootfs image..."
     create_ext4_from_dir "${ext4_dir}" "${out_ext4}" "${size_mb}"

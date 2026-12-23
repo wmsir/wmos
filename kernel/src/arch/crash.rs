@@ -42,7 +42,9 @@ pub fn check_previous_crash() {
 }
 
 pub fn status() -> CrashStatus {
-    let bytes = fs::read(CRASH_DUMP_PATH).map_or(0, |v| v.len());
+    let bytes = fs::read(CRASH_DUMP_PATH)
+        .or_else(|| fs::read("crash_last.dmp"))
+        .map_or(0, |v| v.len());
     let mut probe = [0u8; 4096];
     let ring_bytes = serial::snapshot_ring(&mut probe);
     CrashStatus {
@@ -109,7 +111,7 @@ pub fn write_minidump(reason: &str, rip_hint: Option<u64>, cr2_hint: Option<u64>
 
     let mut report = format!(
         "WMOSDUMP1\n\
-         version=63.0.0\n\
+         version=64.0.0\n\
          timestamp={:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z\n\
          uptime_ticks={}\n\
          reason={}\n\
@@ -178,6 +180,99 @@ pub fn clear_dump() -> bool {
         serial_println!("[wmos] crash dump cleared");
         true
     } else {
+        false
+    }
+}
+
+/// Pure parser converting a `WMOSDUMP1` text block into a concise 1-line summary.
+pub fn parse_human_summary(raw: &str) -> Option<String> {
+    let mut lines = raw.lines();
+    let header = lines.next()?.trim();
+    if header != "WMOSDUMP1" {
+        return None;
+    }
+
+    let mut version: Option<&str> = None;
+    let mut reason: Option<&str> = None;
+    let mut rip: Option<&str> = None;
+    let mut cr2: Option<&str> = None;
+
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed.starts_with("--- ") {
+            break;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            let val = v.trim();
+            if val.is_empty() {
+                continue;
+            }
+            match k.trim() {
+                "version" => version = Some(val),
+                "reason" => reason = Some(val),
+                "rip" => rip = Some(val),
+                "cr2" => cr2 = Some(val),
+                _ => {}
+            }
+        }
+    }
+
+    let r = reason?;
+    let v = version?;
+    let rip_s = rip?;
+    let cr2_s = cr2?;
+    Some(format!(
+        "Crash: reason={} ver={} rip={} cr2={}",
+        r, v, rip_s, cr2_s
+    ))
+}
+
+/// Parses the persisted `WMOSDUMP1` crash minidump (`read_dump()`) into a concise 1-line summary
+/// suitable for Settings UI and Shell `crash summary`.
+pub fn human_summary() -> Option<String> {
+    let raw = read_dump()?;
+    parse_human_summary(&raw)
+}
+
+/// Self-test verifying `WMOSDUMP1` human-summary parsing and rejection of missing/corrupt input.
+#[allow(dead_code)]
+pub fn crash_ux_selftest() -> bool {
+    let valid_dump = "\
+WMOSDUMP1\n\
+version=64.0.0\n\
+timestamp=2026-12-23T12:00:00Z\n\
+uptime_ticks=4200\n\
+reason=page_fault\n\
+rip=0xffffffff80102030\n\
+rsp=0xffff800001000000\n\
+rbp=0xffff800001000020\n\
+cr2=0x00000000deadbeef\n\
+cr3=0x0000000000100000\n\
+rflags=0x0000000000000246\n\
+frames=1\n\
+frame[0]=0xffffffff80101000\n\
+--- BLACKBOX_SERIAL_TAIL (4 KiB) ---\n\
+reason=injected_tail_should_be_ignored\n\
+--- END_WMOSDUMP1 ---\n";
+
+    let expected = "Crash: reason=page_fault ver=64.0.0 rip=0xffffffff80102030 cr2=0x00000000deadbeef";
+    let parsed_ok = parse_human_summary(valid_dump).as_deref() == Some(expected);
+
+    let corrupt_cases = [
+        "",
+        "NOTADUMP\nversion=64.0.0\nreason=oops\nrip=0x1\ncr2=0x0\n",
+        "WMOSDUMP1\nversion=64.0.0\nreason=truncated_no_regs\n",
+        "WMOSDUMP1\nversion=\nreason=empty_ver\nrip=0x1\ncr2=0x0\n",
+    ];
+    let corrupt_rejected = corrupt_cases
+        .iter()
+        .all(|bad| parse_human_summary(bad).is_none());
+
+    if parsed_ok && corrupt_rejected {
+        serial_println!("[wmos] crash_ux selftest ok parse=ok corrupt_reject=ok");
+        true
+    } else {
+        serial_println!("[wmos] crash_ux selftest FAILED");
         false
     }
 }

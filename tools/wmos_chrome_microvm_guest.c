@@ -42,10 +42,14 @@
 #endif
 
 #ifdef __linux__
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
+#include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
+#include <sys/time.h>
 #if !defined(SYS_finit_module) && defined(__x86_64__)
 #define SYS_finit_module 313
 #endif
@@ -1712,6 +1716,187 @@ static int run_linux_stage1_init(const char *root_dev) {
     return 1;
 }
 
+static int dns_response_has_a_record(const uint8_t *resp, size_t len,
+                                     uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3) {
+    uint16_t qdcount;
+    uint16_t ancount;
+    size_t pos = 12U;
+    uint16_t idx;
+
+    if (len < 16U) {
+        return 0;
+    }
+    if (resp[0] != 0x57U || resp[1] != 0x4DU) {
+        return 0;
+    }
+    if ((resp[2] & 0x80U) == 0U || (resp[3] & 0x0FU) != 0U) {
+        return 0;
+    }
+    qdcount = (uint16_t)(((uint16_t)resp[4] << 8) | (uint16_t)resp[5]);
+    ancount = (uint16_t)(((uint16_t)resp[6] << 8) | (uint16_t)resp[7]);
+    if (ancount == 0U) {
+        return 0;
+    }
+
+    for (idx = 0U; idx < qdcount; idx++) {
+        uint32_t hops = 0U;
+        while (pos < len && hops < 64U) {
+            uint8_t lab = resp[pos];
+            hops++;
+            if (lab == 0U) {
+                pos++;
+                break;
+            }
+            if ((lab & 0xC0U) == 0xC0U) {
+                if (pos + 2U > len) {
+                    return 0;
+                }
+                pos += 2U;
+                break;
+            }
+            if (pos + 1U + (size_t)lab > len) {
+                return 0;
+            }
+            pos += 1U + (size_t)lab;
+        }
+        if (pos + 4U > len) {
+            return 0;
+        }
+        pos += 4U;
+    }
+
+    for (idx = 0U; idx < ancount; idx++) {
+        uint16_t rtype;
+        uint16_t rclass;
+        uint16_t rdlen;
+        uint32_t hops = 0U;
+        while (pos < len && hops < 64U) {
+            uint8_t lab = resp[pos];
+            hops++;
+            if (lab == 0U) {
+                pos++;
+                break;
+            }
+            if ((lab & 0xC0U) == 0xC0U) {
+                if (pos + 2U > len) {
+                    return 0;
+                }
+                pos += 2U;
+                break;
+            }
+            if (pos + 1U + (size_t)lab > len) {
+                return 0;
+            }
+            pos += 1U + (size_t)lab;
+        }
+        if (pos + 10U > len) {
+            return 0;
+        }
+        rtype = (uint16_t)(((uint16_t)resp[pos] << 8) | (uint16_t)resp[pos + 1U]);
+        rclass = (uint16_t)(((uint16_t)resp[pos + 2U] << 8) | (uint16_t)resp[pos + 3U]);
+        rdlen = (uint16_t)(((uint16_t)resp[pos + 8U] << 8) | (uint16_t)resp[pos + 9U]);
+        pos += 10U;
+        if (pos + (size_t)rdlen > len) {
+            return 0;
+        }
+        if (rtype == 1U && rclass == 1U && rdlen == 4U &&
+            resp[pos] == ip0 && resp[pos + 1U] == ip1 &&
+            resp[pos + 2U] == ip2 && resp[pos + 3U] == ip3) {
+            return 1;
+        }
+        pos += (size_t)rdlen;
+    }
+    return 0;
+}
+
+static void probe_guest_nat_network(int kmsg_fd) {
+    static const uint8_t dns_query[28] = {
+        0x57U, 0x4DU, 0x01U, 0x00U, 0x00U, 0x01U, 0x00U, 0x00U,
+        0x00U, 0x00U, 0x00U, 0x00U,
+        0x04U, (uint8_t)'w', (uint8_t)'m', (uint8_t)'o', (uint8_t)'s',
+        0x05U, (uint8_t)'l', (uint8_t)'o', (uint8_t)'c', (uint8_t)'a', (uint8_t)'l',
+        0x00U, 0x00U, 0x01U, 0x00U, 0x01U
+    };
+    static const char http_req[] = "GET / HTTP/1.0\r\nHost: wmos.local\r\n\r\n";
+
+    int dns_ok = 0;
+    int tcp_ok = 0;
+    int udp_fd = -1;
+    int tcp_fd = -1;
+    struct timeval tv;
+    struct sockaddr_in dst;
+    uint8_t dns_resp[256];
+    char http_resp[1024];
+    char log_buf[320];
+    int attempt;
+
+    tv.tv_sec = 2;
+    tv.tv_usec = 0;
+
+    /* 1. Bounded UDP DNS probe for wmos.local against gateway 10.0.20.1:53. */
+    udp_fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (udp_fd >= 0) {
+        (void)setsockopt(udp_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, (socklen_t)sizeof(tv));
+        (void)setsockopt(udp_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, (socklen_t)sizeof(tv));
+        memset(&dst, 0, sizeof(dst));
+        dst.sin_family = AF_INET;
+        dst.sin_port = htons(53U);
+        dst.sin_addr.s_addr = htonl(0x0A001401U); /* 10.0.20.1 */
+
+        for (attempt = 0; attempt < 2 && !dns_ok; attempt++) {
+            ssize_t sent = sendto(udp_fd, dns_query, sizeof(dns_query), 0,
+                                  (const struct sockaddr *)&dst, (socklen_t)sizeof(dst));
+            if (sent == (ssize_t)sizeof(dns_query)) {
+                ssize_t got = recvfrom(udp_fd, dns_resp, sizeof(dns_resp), 0, NULL, NULL);
+                if (got > 0 &&
+                    dns_response_has_a_record(dns_resp, (size_t)got, 10U, 0U, 20U, 1U)) {
+                    dns_ok = 1;
+                }
+            }
+        }
+        close(udp_fd);
+    }
+
+    /* 2. Bounded TCP HTTP GET probe against gateway 10.0.20.1:80. */
+    tcp_fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (tcp_fd >= 0) {
+        (void)setsockopt(tcp_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, (socklen_t)sizeof(tv));
+        (void)setsockopt(tcp_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, (socklen_t)sizeof(tv));
+        memset(&dst, 0, sizeof(dst));
+        dst.sin_family = AF_INET;
+        dst.sin_port = htons(80U);
+        dst.sin_addr.s_addr = htonl(0x0A001401U); /* 10.0.20.1 */
+
+        if (connect(tcp_fd, (const struct sockaddr *)&dst, (socklen_t)sizeof(dst)) == 0) {
+            size_t req_len = sizeof(http_req) - 1U;
+            ssize_t sent = send(tcp_fd, http_req, req_len, 0);
+            if (sent == (ssize_t)req_len) {
+                size_t total = 0U;
+                while (total + 1U < sizeof(http_resp)) {
+                    ssize_t n = recv(tcp_fd, http_resp + total,
+                                     sizeof(http_resp) - 1U - total, 0);
+                    if (n <= 0) {
+                        break;
+                    }
+                    total += (size_t)n;
+                }
+                http_resp[total] = '\0';
+                if (strstr(http_resp, "HTTP/1.1 200 OK") != NULL) {
+                    tcp_ok = 1;
+                }
+            }
+        }
+        close(tcp_fd);
+    }
+
+    snprintf(log_buf, sizeof(log_buf),
+             "[wmos-guest-rootfs] net_nat %s ip=10.0.20.2 gw=10.0.20.1 dns=%s tcp=%s",
+             (dns_ok && tcp_ok) ? "ok" : "fail",
+             dns_ok ? "ok" : "fail",
+             tcp_ok ? "ok" : "fail");
+    pid1_kmsg_log(kmsg_fd, log_buf);
+}
+
 static int run_rootfs_probe(const GuestConfig *cfg) {
     const uint32_t w = 640U;
     const uint32_t h = 400U;
@@ -1789,6 +1974,8 @@ static int run_rootfs_probe(const GuestConfig *cfg) {
              "[wmos-guest-rootfs] probe ok root=/dev/vda alpine=%s mem_mib=%u",
              alpine_rel, mem_mib);
     pid1_kmsg_log(kmsg_fd, log_buf);
+
+    probe_guest_nat_network(kmsg_fd);
 
     fb_header_init(hdr, w, h);
     hdr->chrome_state = WMOS_CHROME_READY;

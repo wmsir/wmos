@@ -350,7 +350,6 @@ impl BrowserApp {
     }
 
     /// Returns `true` when the MicroVM shared framebuffer published a newer `frame_seq` since last render.
-    #[allow(dead_code)]
     pub fn take_linux_frame_dirty(&mut self) -> bool {
         if !self.linux_chrome_mode {
             return false;
@@ -1223,7 +1222,6 @@ impl BrowserApp {
         )
     }
 
-    #[allow(dead_code)]
     pub fn handle_mouse_right(
         &mut self,
         win: &Window,
@@ -6022,7 +6020,7 @@ fn resolve_href(href: &str, base: Option<&str>) -> String {
 }
 
 // ============================================================================
-// WMOS v63.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
+// WMOS v64.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
 // ============================================================================
 
 /// Main-axis orientation for CSS3 Flexbox layout (`layout_flex`).

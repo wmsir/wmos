@@ -17,6 +17,7 @@ mod mem;
 mod net;
 mod ota;
 pub mod pkg;
+pub mod prefs;
 pub mod sandbox;
 mod shell;
 mod task;
@@ -72,7 +73,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v63.0.0)");
+    serial_println!("[wmos] boot ok (v64.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -535,7 +536,7 @@ pub extern "C" fn kmain() -> ! {
         linux_boot_ok
     );
 
-    // v63.0.0 Commercial Visual Fidelity Selftest: studio 4K SOF0 JPEGs + n=4 squircle symmetry
+    // v64.0.0 Commercial Visual Fidelity Selftest: studio 4K SOF0 JPEGs + n=4 squircle symmetry
     let studio_4k = gfx::wallpaper::STUDIO_SEQUOIA_4K_JPG;
     let studio_silk = gfx::wallpaper::STUDIO_IOS18_SILK_JPG;
     let studio_sonoma = gfx::wallpaper::STUDIO_SONOMA_JPG;
@@ -599,7 +600,7 @@ pub extern "C" fn kmain() -> ! {
         sq_sym
     );
 
-    // v63.0.0 Commercial Readiness Wave Selftest: WMIN v2 + GlassCache + 0-disk TTF + Intel/Realtek 2.5G NIC matrix
+    // v64.0.0 Commercial Readiness Wave Selftest: WMIN v2 + GlassCache + 0-disk TTF + Intel/Realtek 2.5G NIC matrix
     let microvm_v2_ok = arch::chrome_microvm::microvm_v62_selftest();
     let glass_cache_ok = gfx::fb::glass_cache_selftest();
     let ttf_iso_ok = gfx::ttf::ttf_v62_selftest();
@@ -625,7 +626,7 @@ pub extern "C" fn kmain() -> ! {
         nic_hw_ok
     );
 
-    // v63.0.0 Persistent Linux MicroVM Session Selftest
+    // v64.0.0 Persistent Linux MicroVM Session Selftest
     let microvm_v63_ok = arch::chrome_microvm::microvm_v63_selftest();
     serial_println!(
         "[wmos] h14_v63 selftest {} microvm_session={}",
@@ -636,6 +637,35 @@ pub extern "C" fn kmain() -> ! {
         microvm_v63_ok,
         "h14_v63 selftest failed (microvm_session={})",
         microvm_v63_ok
+    );
+
+    // v64.0.0 Commercial OS Foundation Selftest: MicroVM NAT + Persistent Prefs + Desktop Right-Click/Assoc + Live AppStore + Crash UX
+    let nat_ok = arch::chrome_microvm::microvm_v64_nat_selftest();
+    let prefs_ok = prefs::prefs_selftest();
+    let desktop_v64_ok = gfx::desktop::desktop_v64_selftest();
+    let store_ok = pkg::store_live::store_live_selftest();
+    let crash_ux_ok = arch::crash::crash_ux_selftest();
+    serial_println!(
+        "[wmos] h15_v64 selftest {} nat={} prefs={} desktop={} store={} crash_ux={}",
+        if nat_ok && prefs_ok && desktop_v64_ok && store_ok && crash_ux_ok {
+            "ok"
+        } else {
+            "fail"
+        },
+        if nat_ok { "ok" } else { "fail" },
+        if prefs_ok { "ok" } else { "fail" },
+        if desktop_v64_ok { "ok" } else { "fail" },
+        if store_ok { "ok" } else { "fail" },
+        if crash_ux_ok { "ok" } else { "fail" }
+    );
+    assert!(
+        nat_ok && prefs_ok && desktop_v64_ok && store_ok && crash_ux_ok,
+        "h15_v64 selftest failed (nat={} prefs={} desktop={} store={} crash_ux={})",
+        nat_ok,
+        prefs_ok,
+        desktop_v64_ok,
+        store_ok,
+        crash_ux_ok
     );
 
     let pci_cnt = drivers::pci::init();

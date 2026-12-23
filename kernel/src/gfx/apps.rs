@@ -17,7 +17,7 @@ pub use crate::gfx::image_editor::{PaintAction, PaintApp};
 use crate::iot::{self, DeviceKind};
 use crate::license;
 use crate::net::{self, httpd};
-use crate::pkg::{self, LaunchResult};
+use crate::pkg::{self, LaunchResult, store_live};
 
 const TOOLBAR_H: usize = 28;
 
@@ -3109,26 +3109,48 @@ pub enum AppStoreAction {
     RefreshDesktop,
 }
 
-/// Visual macOS App Store & `.app`/`.desktop` bundle installer UI.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StoreView {
+    Discover,
+    Installed,
+    Bundles,
+}
+
+/// Visual Commercial `.wapp` App Store backed by live Ed25519 PKI verification and `/disk/apps/` persistence.
 pub struct AppStoreApp {
-    show_installed_only: bool,
-    auto_shortcut: bool,
+    view: StoreView,
     scroll: usize,
     status_line: String,
+    status_is_error: bool,
 }
 
 impl AppStoreApp {
     pub fn new() -> Self {
         Self {
-            show_installed_only: false,
-            auto_shortcut: false,
+            view: StoreView::Discover,
             scroll: 0,
-            status_line: String::from("GET/.deb/.dmg | [+DT] pins Desktop (.app + .desktop)"),
+            status_line: String::from("Signed .wapp Store | Root CA Ed25519 verified | /disk/apps/"),
+            status_is_error: false,
+        }
+    }
+
+    fn draw_store_icon(fb: &mut Framebuffer, x: usize, y: usize, size: usize, app_id: &str) {
+        match app_id {
+            "wmos-calc-pro" => icons::draw_dock_icon(fb, x, y, size, 4),
+            "wmos-hex-inspect" => icons::draw_pkg_icon(fb, x, y, size, "devtools"),
+            "wmos-net-bench" => icons::draw_pkg_icon(fb, x, y, size, "sysbench"),
+            "wmos-sys-diag" => icons::draw_pkg_icon(fb, x, y, size, "hello-cli"),
+            "wmos-md-viewer" => icons::draw_pkg_icon(fb, x, y, size, "marknote"),
+            "wmos-audio-tone" => icons::draw_pkg_icon(fb, x, y, size, "wmos-media"),
+            _ => icons::draw_pkg_icon(fb, x, y, size, app_id),
         }
     }
 
     pub fn scroll_by(&mut self, delta: i32) -> bool {
-        let total = pkg::catalog().len();
+        let total = match self.view {
+            StoreView::Discover | StoreView::Installed => store_live::catalog().len(),
+            StoreView::Bundles => pkg::catalog().len(),
+        };
         if delta == 0 || total == 0 {
             return false;
         }
@@ -3160,23 +3182,21 @@ impl AppStoreApp {
         let cw = win.w.saturating_sub(BORDER_W * 2);
         let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
 
-        // Tabs row: [Discover] [Installed] [Auto DT: OFF/ON]
+        // Tabs row: [Discover] [Installed] [Bundles]
         if my >= oy + 5 && my < oy + 23 {
-            if mx >= ox + 8 && mx < ox + 80 {
-                self.show_installed_only = false;
+            if mx >= ox + 8 && mx < ox + 78 {
+                self.view = StoreView::Discover;
+                self.scroll = 0;
                 return (true, None);
             }
-            if mx >= ox + 84 && mx < ox + 162 {
-                self.show_installed_only = true;
+            if mx >= ox + 82 && mx < ox + 158 {
+                self.view = StoreView::Installed;
+                self.scroll = 0;
                 return (true, None);
             }
-            if mx >= ox + 166 && mx < ox + 266 {
-                self.auto_shortcut = !self.auto_shortcut;
-                self.status_line = String::from(if self.auto_shortcut {
-                    "Auto-create Desktop shortcut on GET: ON"
-                } else {
-                    "Auto-create Desktop shortcut on GET: OFF"
-                });
+            if mx >= ox + 162 && mx < ox + 228 {
+                self.view = StoreView::Bundles;
+                self.scroll = 0;
                 return (true, None);
             }
         }
@@ -3187,11 +3207,117 @@ impl AppStoreApp {
         let card_h = 44usize;
         let max_cards = ch.saturating_sub(TOOLBAR_H + 46) / card_h;
 
-        let catalog = pkg::catalog();
+        if self.view == StoreView::Bundles {
+            let mut shown_idx = 0usize;
+            for spec in pkg::catalog().iter().skip(self.scroll) {
+                if shown_idx >= max_cards {
+                    break;
+                }
+                let inst = pkg::is_installed(spec.id);
+                let cy = card_y0 + shown_idx * card_h;
+                shown_idx += 1;
+                let btn_y = cy + 10;
+                if my >= btn_y && my < btn_y + 20 {
+                    if !inst {
+                        let gx = card_x + card_w.saturating_sub(60);
+                        if mx >= gx && mx < gx + 52 {
+                            match pkg::install(spec.id) {
+                                Ok(p) => {
+                                    self.status_is_error = false;
+                                    self.status_line = format!("Installed /{}", p.bundle_path);
+                                    return (true, Some(AppStoreAction::RefreshDesktop));
+                                }
+                                Err(e) => {
+                                    self.status_is_error = true;
+                                    self.status_line = String::from(e);
+                                    return (true, None);
+                                }
+                            }
+                        }
+                    } else {
+                        let ox_open = card_x + card_w.saturating_sub(146);
+                        let ox_dt = card_x + card_w.saturating_sub(94);
+                        let ox_del = card_x + card_w.saturating_sub(42);
+                        if mx >= ox_open && mx < ox_open + 46 {
+                            match pkg::launch(spec.id) {
+                                Ok(LaunchResult::Output(txt)) => {
+                                    let first = txt.lines().next().unwrap_or("Launched");
+                                    self.status_is_error = false;
+                                    self.status_line = String::from(first);
+                                    return (true, None);
+                                }
+                                Ok(LaunchResult::OpenApp(app_idx)) => {
+                                    self.status_is_error = false;
+                                    self.status_line = format!("Opened {}", spec.display_name);
+                                    return (true, Some(AppStoreAction::OpenApp(app_idx)));
+                                }
+                                Ok(LaunchResult::OpenFile(f)) => {
+                                    self.status_is_error = false;
+                                    self.status_line = format!("Opening {}", f);
+                                    return (true, Some(AppStoreAction::OpenFile(f)));
+                                }
+                                Err(e) => {
+                                    self.status_is_error = true;
+                                    self.status_line = String::from(e);
+                                    return (true, None);
+                                }
+                            }
+                        }
+                        if mx >= ox_dt && mx < ox_dt + 46 {
+                            if shortcuts::has_package_shortcut(spec.id) {
+                                match shortcuts::remove(spec.id) {
+                                    Ok(()) => {
+                                        self.status_is_error = false;
+                                        self.status_line = format!("Unpinned {} from Desktop", spec.id);
+                                        return (true, Some(AppStoreAction::RefreshDesktop));
+                                    }
+                                    Err(e) => {
+                                        self.status_is_error = true;
+                                        self.status_line = String::from(e);
+                                        return (true, None);
+                                    }
+                                }
+                            } else {
+                                match shortcuts::add_package(spec.id, None) {
+                                    Ok(_) => {
+                                        self.status_is_error = false;
+                                        self.status_line = format!("Pinned {} -> Desktop", spec.display_name);
+                                        return (true, Some(AppStoreAction::RefreshDesktop));
+                                    }
+                                    Err(e) => {
+                                        self.status_is_error = true;
+                                        self.status_line = String::from(e);
+                                        return (true, None);
+                                    }
+                                }
+                            }
+                        }
+                        if mx >= ox_del && mx < ox_del + 36 {
+                            match pkg::remove(spec.id) {
+                                Ok(()) => {
+                                    self.status_is_error = false;
+                                    self.status_line = format!("Removed {}", spec.bundle_name);
+                                    return (true, Some(AppStoreAction::RefreshDesktop));
+                                }
+                                Err(e) => {
+                                    self.status_is_error = true;
+                                    self.status_line = String::from(e);
+                                    return (true, None);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return (false, None);
+        }
+
+        let installed_only = self.view == StoreView::Installed;
+        let catalog = store_live::catalog();
         let mut shown_idx = 0usize;
-        for spec in catalog.iter().skip(self.scroll) {
-            let inst = pkg::is_installed(spec.id);
-            if self.show_installed_only && !inst {
+        for item in catalog.iter().skip(self.scroll) {
+            let inst = store_live::is_installed(item.id);
+            if installed_only && !inst {
                 continue;
             }
             if shown_idx >= max_cards {
@@ -3202,80 +3328,53 @@ impl AppStoreApp {
             let btn_y = cy + 10;
             if my >= btn_y && my < btn_y + 20 {
                 if !inst {
-                    let gx = card_x + card_w - 60;
-                    if mx >= gx && mx < gx + 52 {
-                        match pkg::install(spec.id) {
-                            Ok(p) => {
-                                if self.auto_shortcut {
-                                    let _ = shortcuts::add_package(spec.id, None);
-                                }
-                                self.status_line = format!("Installed /{}", p.bundle_path);
+                    let gx = card_x + card_w.saturating_sub(64);
+                    if mx >= gx && mx < gx + 56 {
+                        match store_live::install_catalog_app(item.id) {
+                            Ok(rec) => {
+                                let short_sha = &rec.sha256_hex[..12.min(rec.sha256_hex.len())];
+                                self.status_is_error = false;
+                                self.status_line = format!(
+                                    "Installed {} v{} [Ed25519 {}..]",
+                                    rec.id, rec.version, short_sha
+                                );
                                 return (true, Some(AppStoreAction::RefreshDesktop));
                             }
                             Err(e) => {
-                                self.status_line = String::from(e);
+                                self.status_is_error = true;
+                                self.status_line = format!("Install failed: {}", e);
                                 return (true, None);
                             }
                         }
                     }
                 } else {
-                    let ox_open = card_x + card_w - 146;
-                    let ox_dt = card_x + card_w - 94;
-                    let ox_del = card_x + card_w - 42;
-                    if mx >= ox_open && mx < ox_open + 46 {
-                        match pkg::launch(spec.id) {
-                            Ok(LaunchResult::Output(txt)) => {
-                                let first = txt.lines().next().unwrap_or("Launched");
-                                self.status_line = String::from(first);
+                    let ox_open = card_x + card_w.saturating_sub(118);
+                    let ox_del = card_x + card_w.saturating_sub(60);
+                    if mx >= ox_open && mx < ox_open + 52 {
+                        match store_live::launch_app(item.id) {
+                            Ok(out) => {
+                                let first = out.lines().next().unwrap_or("Launched");
+                                self.status_is_error = false;
+                                self.status_line = format!("Run: {}", first);
                                 return (true, None);
-                            }
-                            Ok(LaunchResult::OpenApp(app_idx)) => {
-                                self.status_line = format!("Opened {}", spec.display_name);
-                                return (true, Some(AppStoreAction::OpenApp(app_idx)));
-                            }
-                            Ok(LaunchResult::OpenFile(f)) => {
-                                self.status_line = format!("Opening {}", f);
-                                return (true, Some(AppStoreAction::OpenFile(f)));
                             }
                             Err(e) => {
-                                self.status_line = String::from(e);
+                                self.status_is_error = true;
+                                self.status_line = format!("Launch failed: {}", e);
                                 return (true, None);
                             }
                         }
                     }
-                    if mx >= ox_dt && mx < ox_dt + 46 {
-                        if shortcuts::has_package_shortcut(spec.id) {
-                            match shortcuts::remove(spec.id) {
-                                Ok(()) => {
-                                    self.status_line = format!("Unpinned {} from Desktop", spec.id);
-                                    return (true, Some(AppStoreAction::RefreshDesktop));
-                                }
-                                Err(e) => {
-                                    self.status_line = String::from(e);
-                                    return (true, None);
-                                }
-                            }
-                        } else {
-                            match shortcuts::add_package(spec.id, None) {
-                                Ok(_) => {
-                                    self.status_line = format!("Pinned {} -> Desktop", spec.display_name);
-                                    return (true, Some(AppStoreAction::RefreshDesktop));
-                                }
-                                Err(e) => {
-                                    self.status_line = String::from(e);
-                                    return (true, None);
-                                }
-                            }
-                        }
-                    }
-                    if mx >= ox_del && mx < ox_del + 36 {
-                        match pkg::remove(spec.id) {
+                    if mx >= ox_del && mx < ox_del + 52 {
+                        match store_live::uninstall_app(item.id) {
                             Ok(()) => {
-                                self.status_line = format!("Removed {}", spec.bundle_name);
+                                self.status_is_error = false;
+                                self.status_line = format!("Uninstalled {} (/disk/apps synced)", item.id);
                                 return (true, Some(AppStoreAction::RefreshDesktop));
                             }
                             Err(e) => {
-                                self.status_line = String::from(e);
+                                self.status_is_error = true;
+                                self.status_line = format!("Uninstall failed: {}", e);
                                 return (true, None);
                             }
                         }
@@ -3302,40 +3401,57 @@ impl AppStoreApp {
             fb,
             ox + 8,
             oy + 5,
-            72,
+            70,
             18,
             i18n::tr("Discover", "精选"),
-            if !self.show_installed_only { pal.accent } else { pal.surface_alt },
+            if self.view == StoreView::Discover { pal.accent } else { pal.surface_alt },
         );
         draw_button(
             fb,
-            ox + 84,
+            ox + 82,
             oy + 5,
-            78,
+            76,
             18,
             i18n::tr("Installed", "已安装"),
-            if self.show_installed_only { pal.accent } else { pal.surface_alt },
+            if self.view == StoreView::Installed { pal.accent } else { pal.surface_alt },
         );
-        if cw >= 290 {
+        if cw >= 260 {
             draw_button(
                 fb,
-                ox + 166,
+                ox + 162,
                 oy + 5,
-                100,
+                66,
                 18,
-                if self.auto_shortcut {
-                    i18n::tr("AutoDT: ON", "自动桌面:开")
-                } else {
-                    i18n::tr("AutoDT: OFF", "自动桌面:关")
-                },
-                if self.auto_shortcut { color::DOT_GREEN } else { pal.surface_alt },
+                i18n::tr("Bundles", "套件"),
+                if self.view == StoreView::Bundles { pal.accent } else { pal.surface_alt },
             );
         }
 
-        let badge = format!("{}/{}", pkg::installed().len(), pkg::catalog().len());
+        let installed_records = store_live::list_installed_persistent();
+        let catalog = store_live::catalog();
+        let badge = if self.view == StoreView::Bundles {
+            format!("{}/{}", pkg::installed().len(), pkg::catalog().len())
+        } else {
+            format!("{}/{}", installed_records.len(), catalog.len())
+        };
         let bw = badge.len() * 8;
-        if cw > 276 + bw {
-            fb.draw_str(ox + cw - bw - 8, oy + 10, &badge, pal.accent_bright, None);
+
+        // Real Ed25519 Verified trust badge in toolbar
+        if cw >= 390 + bw {
+            let pill_x = ox + 234;
+            let pill_w = 140usize;
+            fb.fill_rounded_rect(pill_x, oy + 5, pill_w, 18, 9, Color::rgb(16, 128, 84));
+            fb.draw_rounded_rect_outline_alpha(pill_x, oy + 5, pill_w, 18, 9, color::WHITE, 48);
+            fb.draw_str_centered(pill_x, oy + 10, pill_w, "Ed25519 Verified", color::WHITE, None);
+        } else if cw >= 306 + bw {
+            let pill_x = ox + 234;
+            let pill_w = 64usize;
+            fb.fill_rounded_rect(pill_x, oy + 5, pill_w, 18, 9, Color::rgb(16, 128, 84));
+            fb.draw_str_centered(pill_x, oy + 10, pill_w, "Ed25519", color::WHITE, None);
+        }
+
+        if cw > 236 + bw {
+            fb.draw_str(ox + cw - bw - 10, oy + 10, &badge, pal.accent_bright, None);
         }
 
         let card_x = ox + 8;
@@ -3344,54 +3460,149 @@ impl AppStoreApp {
         let card_h = 44usize;
         let max_cards = ch.saturating_sub(TOOLBAR_H + 46) / card_h;
 
-        let mut shown = 0usize;
-        for spec in pkg::catalog().iter().skip(self.scroll) {
-            let inst = pkg::is_installed(spec.id);
-            if self.show_installed_only && !inst {
-                continue;
+        if self.view == StoreView::Bundles {
+            let mut shown = 0usize;
+            for spec in pkg::catalog().iter().skip(self.scroll) {
+                if shown >= max_cards {
+                    break;
+                }
+                let inst = pkg::is_installed(spec.id);
+                let cy = card_y0 + shown * card_h;
+                shown += 1;
+
+                fb.fill_rounded_rect(card_x, cy, card_w, card_h - 4, 8, pal.surface_alt);
+                fb.draw_rounded_rect_outline_alpha(card_x, cy, card_w, card_h - 4, 8, color::WHITE, 28);
+                icons::draw_pkg_icon(fb, card_x + 7, cy + 4, 32, spec.id);
+
+                let disp = if i18n::is_zh() { spec.display_name_zh } else { spec.display_name };
+                let desc = if i18n::is_zh() { spec.description_zh } else { spec.description };
+                let title = format!("{} v{} [{}]", disp, spec.version, spec.category);
+                let reserve = if inst { 200 } else { 114 };
+                let max_title_w = card_w.saturating_sub(reserve);
+                fb.draw_str_clipped(card_x + 46, cy + 7, max_title_w, &title, pal.text_primary, None);
+                fb.draw_str_clipped(card_x + 46, cy + 23, max_title_w, desc, pal.text_muted, None);
+
+                if !inst {
+                    draw_button(fb, card_x + card_w.saturating_sub(60), cy + 10, 52, 20, i18n::tr("GET", "获取"), pal.accent);
+                } else {
+                    let pinned = shortcuts::has_package_shortcut(spec.id);
+                    draw_button(fb, card_x + card_w.saturating_sub(146), cy + 10, 46, 20, i18n::tr("OPEN", "打开"), color::DOT_GREEN);
+                    draw_button(
+                        fb,
+                        card_x + card_w.saturating_sub(94),
+                        cy + 10,
+                        46,
+                        20,
+                        if pinned { i18n::tr("ON DT", "已钉") } else { i18n::tr("+DT", "+桌面") },
+                        if pinned { color::TERM_AMBER } else { pal.accent },
+                    );
+                    draw_button(fb, card_x + card_w.saturating_sub(42), cy + 10, 36, 20, i18n::tr("DEL", "卸载"), color::DOT_RED);
+                }
             }
-            if shown >= max_cards {
-                break;
-            }
-            let cy = card_y0 + shown * card_h;
-            shown += 1;
+        } else {
+            let installed_only = self.view == StoreView::Installed;
+            let mut shown = 0usize;
+            for item in catalog.iter().skip(self.scroll) {
+                let inst = store_live::is_installed(item.id);
+                if installed_only && !inst {
+                    continue;
+                }
+                if shown >= max_cards {
+                    break;
+                }
+                let cy = card_y0 + shown * card_h;
+                shown += 1;
 
-            fb.fill_rounded_rect(card_x, cy, card_w, card_h - 4, 8, pal.surface_alt);
-            fb.draw_rounded_rect_outline_alpha(card_x, cy, card_w, card_h - 4, 8, color::WHITE, 28);
+                fb.fill_rounded_rect(card_x, cy, card_w, card_h - 4, 8, pal.surface_alt);
+                fb.draw_rounded_rect_outline_alpha(card_x, cy, card_w, card_h - 4, 8, color::WHITE, 28);
 
-            icons::draw_pkg_icon(fb, card_x + 7, cy + 4, 32, spec.id);
+                Self::draw_store_icon(fb, card_x + 7, cy + 4, 32, item.id);
 
-            let disp = if i18n::is_zh() { spec.display_name_zh } else { spec.display_name };
-            let desc = if i18n::is_zh() { spec.description_zh } else { spec.description };
-            let title = format!("{} v{} [{}]", disp, spec.version, spec.category);
-            let reserve = if inst { 200 } else { 114 };
-            let max_title_w = card_w.saturating_sub(reserve);
-            fb.draw_str_clipped(card_x + 46, cy + 7, max_title_w, &title, pal.text_primary, None);
-            fb.draw_str_clipped(card_x + 46, cy + 23, max_title_w, desc, pal.text_muted, None);
-
-            if !inst {
-                draw_button(fb, card_x + card_w - 60, cy + 10, 52, 20, i18n::tr("GET", "获取"), pal.accent);
-            } else {
-                let pinned = shortcuts::has_package_shortcut(spec.id);
-                draw_button(fb, card_x + card_w - 146, cy + 10, 46, 20, i18n::tr("OPEN", "打开"), color::DOT_GREEN);
-                draw_button(
-                    fb,
-                    card_x + card_w - 94,
-                    cy + 10,
-                    46,
-                    20,
-                    if pinned { i18n::tr("ON DT", "已钉") } else { i18n::tr("+DT", "+桌面") },
-                    if pinned { color::TERM_AMBER } else { pal.accent },
+                let title = format!("{} v{} [{}]", item.name, item.version, item.category);
+                let sub = if inst {
+                    format!("Ed25519 Verified | {} | {}", item.developer, item.description)
+                } else {
+                    format!("{} | {} KB | {}", item.developer, item.size_kb, item.description)
+                };
+                let reserve = if inst { 174 } else { 118 };
+                let max_title_w = card_w.saturating_sub(reserve);
+                fb.draw_str_clipped(card_x + 46, cy + 7, max_title_w, &title, pal.text_primary, None);
+                fb.draw_str_clipped(
+                    card_x + 46,
+                    cy + 23,
+                    max_title_w,
+                    &sub,
+                    if inst { color::TERM_GREEN } else { pal.text_muted },
+                    None,
                 );
-                draw_button(fb, card_x + card_w - 42, cy + 10, 36, 20, i18n::tr("DEL", "卸载"), color::DOT_RED);
+
+                if !inst {
+                    draw_button(
+                        fb,
+                        card_x + card_w.saturating_sub(64),
+                        cy + 10,
+                        56,
+                        20,
+                        i18n::tr("GET", "安装"),
+                        pal.accent,
+                    );
+                } else {
+                    draw_button(
+                        fb,
+                        card_x + card_w.saturating_sub(118),
+                        cy + 10,
+                        52,
+                        20,
+                        i18n::tr("OPEN", "运行"),
+                        color::DOT_GREEN,
+                    );
+                    draw_button(
+                        fb,
+                        card_x + card_w.saturating_sub(60),
+                        cy + 10,
+                        52,
+                        20,
+                        i18n::tr("DEL", "卸载"),
+                        color::DOT_RED,
+                    );
+                }
+            }
+
+            if shown == 0 && installed_only {
+                fb.draw_str_clipped(
+                    card_x + 10,
+                    card_y0 + 18,
+                    card_w.saturating_sub(20),
+                    i18n::tr(
+                        "No signed .wapp apps installed yet. Open Discover to install.",
+                        "暂未安装签名 .wapp 应用，请切换到“精选”点击安装。",
+                    ),
+                    pal.text_muted,
+                    None,
+                );
             }
         }
 
-        // Live output strip
+        // Live status feedback banner
         let fy = oy + ch.saturating_sub(32);
         fb.fill_rounded_rect(ox + 8, fy, cw.saturating_sub(16), 24, 6, pal.term_bg);
-        fb.draw_rounded_rect_outline_alpha(ox + 8, fy, cw.saturating_sub(16), 24, 6, pal.win_border, 180);
-        fb.draw_str_clipped(ox + 14, fy + 8, cw.saturating_sub(28), &self.status_line, color::TERM_CYAN, None);
+        fb.draw_rounded_rect_outline_alpha(
+            ox + 8,
+            fy,
+            cw.saturating_sub(16),
+            24,
+            6,
+            if self.status_is_error { color::DOT_RED } else { pal.win_border },
+            200,
+        );
+        fb.draw_str_clipped(
+            ox + 14,
+            fy + 8,
+            cw.saturating_sub(28),
+            &self.status_line,
+            if self.status_is_error { color::DOT_RED } else { color::TERM_CYAN },
+            None,
+        );
     }
 }
 
@@ -3907,11 +4118,15 @@ pub enum SettingsAction {
 /// Adaptive Apple System Settings (Sidebar + Grouped Inset Cards on PC/Tablet, compact top tabs on narrow viewports).
 pub struct SettingsApp {
     tab: u8,
+    health_notice: Option<String>,
 }
 
 impl SettingsApp {
     pub fn new() -> Self {
-        Self { tab: 0 }
+        Self {
+            tab: 0,
+            health_notice: None,
+        }
     }
 
     fn content_geom(win: &Window) -> (bool, usize, usize, usize, usize, usize, usize, usize) {
@@ -3945,8 +4160,8 @@ impl SettingsApp {
 
         // Category navigation (Left Sidebar or Top Tab Strip)
         if use_sidebar {
-            if mx >= ox + 8 && mx < ox + 124 && my >= oy + 14 && my < oy + 14 + 4 * 34 {
-                let idx = ((my - (oy + 14)) / 34).min(3) as u8;
+            if mx >= ox + 8 && mx < ox + 124 && my >= oy + 14 && my < oy + 14 + 5 * 34 {
+                let idx = ((my - (oy + 14)) / 34).min(4) as u8;
                 if self.tab != idx {
                     self.tab = idx;
                     return Some(SettingsAction::Redraw);
@@ -3954,8 +4169,8 @@ impl SettingsApp {
                 return None;
             }
         } else if my >= oy + 6 && my < oy + 28 && mx >= ox + 8 && mx < ox + cw - 8 {
-            let tw = (cw.saturating_sub(16) / 4).max(1);
-            let idx = ((mx - (ox + 8)) / tw).min(3) as u8;
+            let tw = (cw.saturating_sub(16) / 5).max(1);
+            let idx = ((mx - (ox + 8)) / tw).min(4) as u8;
             if self.tab != idx {
                 self.tab = idx;
                 return Some(SettingsAction::Redraw);
@@ -4065,10 +4280,30 @@ impl SettingsApp {
                     }
                 }
             }
-            _ => {
+            3 => {
                 // Tab 3: Bare-Metal PC Hardware Readiness & HTTP :8080 Service
                 if my >= py + 144 && my < py + 168 && mx >= px && mx < px + 220 {
                     return Some(SettingsAction::ToggleHttpd);
+                }
+            }
+            _ => {
+                // Tab 4: Software Update (A/B OTA Preflight) & Crash Recovery
+                let crash_card_y = py + 146;
+                let clear_btn_x = px + 10;
+                let clear_btn_y = crash_card_y + 62;
+                let clear_btn_w = 156usize.min(pw.saturating_sub(20));
+                if crate::arch::crash::status().has_dump
+                    && mx >= clear_btn_x
+                    && mx < clear_btn_x + clear_btn_w
+                    && my >= clear_btn_y
+                    && my < clear_btn_y + 22
+                {
+                    if crate::arch::crash::clear_dump() {
+                        self.health_notice = Some(String::from("Crash dump cleared (/disk/crash/last.dmp)"));
+                    } else {
+                        self.health_notice = Some(String::from("No crash dump remained to clear"));
+                    }
+                    return Some(SettingsAction::Redraw);
                 }
             }
         }
@@ -4110,6 +4345,7 @@ impl SettingsApp {
             i18n::tr("Continuity", "多端接力"),
             i18n::tr("Sound", "声音显示"),
             i18n::tr("Hardware", "硬件装机"),
+            i18n::tr("Update", "系统更新"),
         ];
 
         if use_sidebar {
@@ -4135,13 +4371,20 @@ impl SettingsApp {
                 ox + 14,
                 oy + ch.saturating_sub(22),
                 110,
-                "WMOS v63.0.0",
+                "WMOS v64.0.0",
                 pal.text_muted,
                 None,
             );
         } else {
-            let tw = (cw.saturating_sub(16) / 4).max(1);
-            for (i, &lbl) in nav_labels.iter().enumerate() {
+            let tw = (cw.saturating_sub(16) / 5).max(1);
+            let compact_labels = [
+                i18n::tr("Disp", "外观"),
+                i18n::tr("Gen", "通用"),
+                i18n::tr("Sound", "声音"),
+                i18n::tr("HW", "硬件"),
+                i18n::tr("OTA", "更新"),
+            ];
+            for (i, &lbl) in compact_labels.iter().enumerate() {
                 let tx = ox + 8 + i * tw;
                 let sel = self.tab as usize == i;
                 fb.fill_rounded_rect(
@@ -4346,7 +4589,7 @@ impl SettingsApp {
                 fb.fill_rounded_rect(px, about_y, pw, 64, 8, card_bg);
                 fb.draw_rounded_rect_outline(px, about_y, pw, 64, 8, pal.win_border);
                 let l1 = format!(
-                    "WMOS v63.0.0 Unified OS | {}x{} ({})",
+                    "WMOS v64.0.0 Unified OS | {}x{} ({})",
                     fb.width(),
                     fb.height(),
                     fb.resolution_tier()
@@ -4423,7 +4666,7 @@ impl SettingsApp {
                 let bl = format!("{}%", brightness_pct);
                 fb.draw_str_clipped(bar_x + bar_w + 8, py + 122, 36, &bl, pal.text_primary, None);
             }
-            _ => {
+            3 => {
                 // Tab 3: Bare-Metal PC Hardware Readiness & Services
                 let smp_s = crate::arch::smp::summary();
                 let (hid_k, hid_m, _, _) = crate::drivers::xhci::hid_stats();
@@ -4475,6 +4718,142 @@ impl SettingsApp {
                     if httpd_on { color::WHITE } else { pal.text_primary },
                     None,
                 );
+            }
+            _ => {
+                // Tab 4: Software Update (A/B OTA Preflight) & Crash Recovery
+                let ab = crate::ota::ab::status();
+                let (ota_pk, custom_key) = crate::ota::active_pubkey();
+                let pk_hex = crate::crypto::ed25519::hex_encode(&ota_pk);
+                let disk_rw = fs::is_disk_mounted() && !fs::is_disk_readonly();
+                let nic_name = crate::drivers::nic::active_kind().name();
+                let nic_ready = nic_name != "none";
+                let preflight_ready = disk_rw && nic_ready;
+
+                fb.draw_str_clipped(
+                    px,
+                    py + 4,
+                    pw,
+                    i18n::tr("Software Update & A/B OTA Preflight:", "系统软件更新与 A/B OTA 预检:"),
+                    pal.text_primary,
+                    None,
+                );
+                let ota_card_y = py + 22;
+                let ota_card_h = 98usize;
+                fb.fill_rounded_rect(px, ota_card_y, pw, ota_card_h, 8, card_bg);
+                fb.draw_rounded_rect_outline(px, ota_card_y, pw, ota_card_h, 8, pal.win_border);
+
+                let slot_line = format!(
+                    "Active Slot: {} ({}) | Pending: {} | Tries: {}",
+                    ab.active.as_str(),
+                    if ab.confirmed { "Confirmed" } else { "Unconfirmed" },
+                    ab.pending.map_or("None", |s| s.as_str()),
+                    ab.boot_tries
+                );
+                let ver_line = format!(
+                    "Slot A: v{} | Slot B: v{}",
+                    ab.slot_a_ver, ab.slot_b_ver
+                );
+                let preflight_line = if preflight_ready {
+                    format!(
+                        "Preflight: READY (Disk RW + NIC={} + Ed25519)",
+                        nic_name
+                    )
+                } else {
+                    format!(
+                        "Preflight: HOLD (Disk={} NIC={})",
+                        if disk_rw { "RW" } else { "RO/None" },
+                        nic_name
+                    )
+                };
+                let key_line = if ab.staged_bytes > 0 {
+                    let sha_s = &ab.staged_sha256[..12.min(ab.staged_sha256.len())];
+                    format!("Staged: {} B sha256={}.. | Key={}..", ab.staged_bytes, sha_s, &pk_hex[..10])
+                } else {
+                    format!(
+                        "Ed25519 Key: {}.. ({}) | Strict: {}",
+                        &pk_hex[..12],
+                        if custom_key { "Custom" } else { "Default" },
+                        if crate::ota::is_strict() { "ON" } else { "OFF" }
+                    )
+                };
+
+                let text_w = pw.saturating_sub(20);
+                fb.draw_str_clipped(
+                    px + 10,
+                    ota_card_y + 10,
+                    text_w,
+                    &slot_line,
+                    if ab.confirmed { color::TERM_GREEN } else { color::TERM_AMBER },
+                    None,
+                );
+                fb.draw_str_clipped(px + 10, ota_card_y + 30, text_w, &ver_line, pal.text_primary, None);
+                fb.draw_str_clipped(
+                    px + 10,
+                    ota_card_y + 50,
+                    text_w,
+                    &preflight_line,
+                    if preflight_ready { pal.accent_bright } else { color::TERM_AMBER },
+                    None,
+                );
+                fb.draw_str_clipped(px + 10, ota_card_y + 70, text_w, &key_line, pal.text_muted, None);
+
+                // Crash Recovery & System Health section
+                fb.draw_str_clipped(
+                    px,
+                    py + 128,
+                    pw,
+                    i18n::tr("Crash Recovery & System Health:", "崩溃恢复与黑匣子健康状态:"),
+                    pal.text_primary,
+                    None,
+                );
+                let crash_card_y = py + 146;
+                let crash_card_h = 96usize;
+                fb.fill_rounded_rect(px, crash_card_y, pw, crash_card_h, 8, card_bg);
+                fb.draw_rounded_rect_outline(px, crash_card_y, pw, crash_card_h, 8, pal.win_border);
+
+                let cst = crate::arch::crash::status();
+                let csum = crate::arch::crash::human_summary();
+                if cst.has_dump {
+                    let hdr = format!(
+                        "Crash Dump Present ({} B | prev_boot={})",
+                        cst.bytes,
+                        if cst.previous_on_boot { "yes" } else { "no" }
+                    );
+                    let detail = csum.unwrap_or_else(|| {
+                        String::from("Dump present at /disk/crash/last.dmp (run `crash show`)")
+                    });
+                    fb.draw_str_clipped(px + 10, crash_card_y + 12, text_w, &hdr, color::TERM_AMBER, None);
+                    fb.draw_str_clipped(px + 10, crash_card_y + 34, text_w, &detail, pal.text_primary, None);
+
+                    let btn_w = 156usize.min(text_w);
+                    draw_button(
+                        fb,
+                        px + 10,
+                        crash_card_y + 62,
+                        btn_w,
+                        22,
+                        i18n::tr("Clear Crash Dump", "清除崩溃转储"),
+                        color::DOT_RED,
+                    );
+                } else {
+                    let hdr = i18n::tr(
+                        "System Healthy - Clean Boot (No Crash Dump)",
+                        "系统健康 - 正常启动 (无崩溃转储)",
+                    );
+                    let ring_line = format!(
+                        "Black-Box Ring: {} B buffered | Path: /disk/crash/last.dmp",
+                        cst.ring_bytes
+                    );
+                    fb.draw_str_clipped(px + 10, crash_card_y + 12, text_w, hdr, color::TERM_GREEN, None);
+                    fb.draw_str_clipped(px + 10, crash_card_y + 34, text_w, &ring_line, pal.text_primary, None);
+                    let note = self.health_notice.as_deref().unwrap_or_else(|| {
+                        i18n::tr(
+                            "Shell: `crash summary` / `sysota status`",
+                            "终端命令: `crash summary` / `sysota status`",
+                        )
+                    });
+                    fb.draw_str_clipped(px + 10, crash_card_y + 58, text_w, note, pal.text_muted, None);
+                }
             }
         }
     }

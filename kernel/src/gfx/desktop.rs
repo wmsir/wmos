@@ -20,7 +20,7 @@ use crate::gfx::clipboard;
 use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
 use crate::gfx::ime::PinyinIme;
-use crate::gfx::{font, i18n, icons};
+use crate::gfx::{font, i18n, icons, ttf};
 use crate::gfx::kiosk;
 use crate::gfx::media;
 use crate::gfx::player::{MediaPlayerApp, NowPlayingInfo, PlayerAction};
@@ -39,6 +39,7 @@ use crate::license;
 use crate::mem::{heap, pmm};
 use crate::net::{self, chat as net_chat, httpd, superdev::{self, SuperEvent}};
 use crate::pkg::{self, LaunchResult};
+use crate::prefs;
 use crate::sandbox;
 use crate::shell::{ShellAction, TerminalState};
 use crate::task;
@@ -120,11 +121,166 @@ struct ResizeState {
     orig_h: usize,
 }
 
-#[derive(Clone)]
-struct DesktopContextMenu {
-    x: usize,
-    y: usize,
-    icon_id: Option<String>,
+const CTX_MENU_ITEM_H: usize = 26;
+const CTX_MENU_PAD_Y: usize = 6;
+const CTX_MENU_WIDTH: usize = 196;
+
+/// Target category for the frosted Liquid Glass right-click context menu.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ContextMenuKind {
+    Desktop,
+    WindowText,
+}
+
+/// Active state of the desktop / window right-click Liquid Glass context menu.
+#[derive(Clone, Debug)]
+pub struct ContextMenuState {
+    pub visible: bool,
+    pub x: usize,
+    pub y: usize,
+    pub kind: ContextMenuKind,
+    pub target_win: Option<usize>,
+    pub icon_id: Option<String>,
+    pub hovered_idx: Option<usize>,
+}
+
+impl ContextMenuState {
+    pub const fn hidden() -> Self {
+        Self {
+            visible: false,
+            x: 0,
+            y: 0,
+            kind: ContextMenuKind::Desktop,
+            target_win: None,
+            icon_id: None,
+            hovered_idx: None,
+        }
+    }
+
+    pub fn clamped_rect(
+        &self,
+        screen_w: usize,
+        screen_h: usize,
+        count: usize,
+    ) -> (usize, usize, usize, usize) {
+        let mw = CTX_MENU_WIDTH.min(screen_w.saturating_sub(16).max(64));
+        let mh = count
+            .saturating_mul(CTX_MENU_ITEM_H)
+            .saturating_add(CTX_MENU_PAD_Y * 2);
+        let max_x = screen_w.saturating_sub(mw.saturating_add(8));
+        let max_y = screen_h.saturating_sub(mh.saturating_add(8));
+        let min_x = if max_x >= 4 { 4 } else { 0 };
+        let min_y = if max_y >= 4 { 4 } else { 0 };
+        let gx = self.x.clamp(min_x, max_x.max(min_x));
+        let gy = self.y.clamp(min_y, max_y.max(min_y));
+        (gx, gy, mw, mh)
+    }
+
+    pub fn open_at(
+        &mut self,
+        x: usize,
+        y: usize,
+        kind: ContextMenuKind,
+        target_win: Option<usize>,
+        icon_id: Option<String>,
+        screen_w: usize,
+        screen_h: usize,
+    ) {
+        self.visible = true;
+        self.kind = kind;
+        self.target_win = target_win;
+        self.icon_id = icon_id;
+        self.hovered_idx = None;
+        self.x = x;
+        self.y = y;
+        let count = DesktopState::ctx_menu_entries(self).len();
+        let (gx, gy, _, _) = self.clamped_rect(screen_w, screen_h, count);
+        self.x = gx;
+        self.y = gy;
+    }
+
+    pub fn dismiss(&mut self) {
+        self.visible = false;
+        self.target_win = None;
+        self.icon_id = None;
+        self.hovered_idx = None;
+    }
+
+    pub fn hit_test_item(
+        &self,
+        mx: usize,
+        my: usize,
+        screen_w: usize,
+        screen_h: usize,
+        count: usize,
+    ) -> Option<usize> {
+        if !self.visible || count == 0 {
+            return None;
+        }
+        let (gx, gy, gw, gh) = self.clamped_rect(screen_w, screen_h, count);
+        if mx < gx
+            || mx >= gx + gw
+            || my < gy + CTX_MENU_PAD_Y
+            || my >= gy + gh - CTX_MENU_PAD_Y
+        {
+            return None;
+        }
+        let idx = (my - (gy + CTX_MENU_PAD_Y)) / CTX_MENU_ITEM_H;
+        if idx < count { Some(idx) } else { None }
+    }
+}
+
+/// Default application target resolved from a file path extension.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FileAssoc {
+    Notes,
+    Paint,
+    Media,
+    Chrome,
+}
+
+/// Classifies a file path by extension to its default WMOS desktop application.
+pub fn classify_file_assoc(path: &str) -> FileAssoc {
+    let ext = media::file_ext_lower(path);
+    match ext.as_str() {
+        "jpg" | "jpeg" | "png" | "bmp" | "gif" | "tga" | "ppm" => FileAssoc::Paint,
+        "mp3" | "mp4" | "wav" | "avi" | "mkv" | "mov" | "m4v" | "webm" | "flac" | "ogg"
+        | "m4a" | "aac" | "opus" => FileAssoc::Media,
+        "html" | "htm" => FileAssoc::Chrome,
+        "txt" | "md" | "c" | "h" | "rs" | "cfg" | "json" | "log" | "sh" => FileAssoc::Notes,
+        _ => FileAssoc::Notes,
+    }
+}
+
+fn theme_pref_str(theme: Theme) -> &'static str {
+    match theme {
+        Theme::Dark => "dark",
+        Theme::Light => "light",
+        Theme::Ocean => "ocean",
+        Theme::Amber => "amber",
+    }
+}
+
+fn wallpaper_pref_value(source: &str) -> &str {
+    if source.ends_with("sequoia_4k.jpg") {
+        "sequoia_4k"
+    } else if source.ends_with("sonoma.bmp") {
+        "sonoma"
+    } else if source.ends_with("aurora.bmp") {
+        "aurora"
+    } else if source.ends_with("ios18_silk.jpg") {
+        "silk"
+    } else if source.ends_with("sequoia.bmp") {
+        "sequoia"
+    } else if source.ends_with("ocean.bmp") {
+        "ocean"
+    } else if source.ends_with("cupertino.png") {
+        "cupertino"
+    } else if source.ends_with("alpine_sunset.jpg") {
+        "alpine"
+    } else {
+        source
+    }
 }
 
 #[derive(Clone)]
@@ -207,14 +363,15 @@ pub struct DesktopState {
     selected_icon: Option<String>,
     last_icon_click: Option<(String, u64)>,
     icon_drag: Option<IconDragState>,
-    ctx_menu: Option<DesktopContextMenu>,
+    ctx_menu: ContextMenuState,
     desktop_revealed: bool,
     pre_reveal_vis: [WindowVis; WIN_COUNT],
-    next_desk_dir_id: usize,
     next_desk_note_id: usize,
     drag: Option<DragState>,
     resize: Option<ResizeState>,
     prev_buttons: u8,
+    prev_right_btn: bool,
+    initialized: bool,
     mouse_logged: bool,
     last_cursor_blink: bool,
     last_mouse_pos: (usize, usize),
@@ -333,14 +490,15 @@ impl DesktopState {
             selected_icon: None,
             last_icon_click: None,
             icon_drag: None,
-            ctx_menu: None,
+            ctx_menu: ContextMenuState::hidden(),
             desktop_revealed: false,
             pre_reveal_vis: init_vis,
-            next_desk_dir_id: 1,
             next_desk_note_id: 1,
             drag: None,
             resize: None,
             prev_buttons: 0,
+            prev_right_btn: false,
+            initialized: false,
             mouse_logged: false,
             last_cursor_blink: true,
             last_mouse_pos: (init_mx, init_my),
@@ -349,6 +507,7 @@ impl DesktopState {
         };
 
         desktop.sync_window_titles();
+        desktop.apply_persisted_prefs();
         crate::serial_println!("[wmos] ui plugin={}", desktop.ui_plugin.id());
 
         if !summary.fb.addr.is_null() && w > 0 && h > 0 {
@@ -356,11 +515,101 @@ impl DesktopState {
             desktop.cursor.save_and_draw(&mut desktop.fb, init_mx, init_my);
             desktop.fb.present_all();
         }
+        desktop.initialized = true;
 
         desktop
     }
 
+    fn persist_pref(key: &str, value: &str) {
+        if fs::is_disk_mounted() && !fs::is_disk_readonly() {
+            let _ = prefs::set_field(key, value);
+        }
+    }
+
+    fn set_wallpaper_and_persist(
+        &mut self,
+        path_or_preset: &str,
+    ) -> Result<wallpaper::WallpaperInfo, &'static str> {
+        let info = wallpaper::set_from_path(path_or_preset)?;
+        Self::persist_pref("wallpaper", wallpaper_pref_value(&info.source));
+        Ok(info)
+    }
+
+    fn cycle_wallpaper_and_persist(&mut self) -> wallpaper::WallpaperInfo {
+        let info = wallpaper::cycle_preset();
+        Self::persist_pref("wallpaper", wallpaper_pref_value(&info.source));
+        info
+    }
+
+    fn open_file_by_association(&mut self, path: &str) {
+        match classify_file_assoc(path) {
+            FileAssoc::Notes => {
+                self.notepad.open_file(path);
+                self.open_and_focus(3);
+            }
+            FileAssoc::Paint => {
+                if let Err(e) = self.paint.open_file(path) {
+                    self.notify(i18n::tr("Image Editor", "图片编辑"), &e);
+                }
+                self.open_and_focus(5);
+            }
+            FileAssoc::Media => {
+                if let Err(e) = self.player.open_path(path) {
+                    self.notify(i18n::tr("Media Player", "影音播放"), &e);
+                }
+                self.open_and_focus(11);
+            }
+            FileAssoc::Chrome => {
+                let url = format!("file:///{}", path.trim_start_matches('/'));
+                self.browser.navigate(&url);
+                self.open_and_focus(9);
+            }
+        }
+    }
+
+    /// Loads `/disk/wmos-prefs.cfg` (if a disk is mounted and the file exists) and applies
+    /// persisted `theme`, non-default `wallpaper`, `locale`, `volume`, and non-`"auto"` `ui_plugin`.
+    pub fn apply_persisted_prefs(&mut self) {
+        if !fs::is_disk_mounted() || !prefs::load_from_disk() {
+            return;
+        }
+        let p = prefs::get();
+        if let Some(th) = Theme::from_name(&p.theme) {
+            self.theme = th;
+            self.terminal.set_active_theme(th);
+        }
+        if !p.wallpaper.is_empty() && p.wallpaper != "sequoia_4k" {
+            let _ = wallpaper::set_from_path(&p.wallpaper);
+        }
+        if let Some(loc) = i18n::Locale::from_str(&p.locale) {
+            if loc != i18n::current() {
+                i18n::set(loc);
+            }
+            self.sync_window_titles();
+        }
+        audio::set_volume(p.volume);
+        if p.ui_plugin != "auto" {
+            if let Some(pid) = UiPluginId::from_str(&p.ui_plugin) {
+                if pid != self.ui_plugin {
+                    self.apply_ui_plugin_internal(pid, false);
+                    return;
+                }
+            }
+        }
+        if self.initialized
+            && !self.summary.fb.addr.is_null()
+            && self.fb.width() > 0
+            && self.fb.height() > 0
+        {
+            self.redraw_full_with_cursor();
+        }
+    }
+
     pub fn set_ui_plugin(&mut self, id: UiPluginId) {
+        self.apply_ui_plugin_internal(id, true);
+    }
+
+    fn apply_ui_plugin_internal(&mut self, id: UiPluginId, persist: bool) {
         let prev = self.ui_plugin;
         if prev != UiPluginId::Kiosk {
             self.prev_non_kiosk_plugin = prev;
@@ -368,6 +617,7 @@ impl DesktopState {
         self.ui_plugin = id;
         self.terminal.set_active_ui(id);
         self.menu_open = None;
+        self.ctx_menu.dismiss();
         self.spotlight_open = false;
         self.control_center_open = false;
         self.notif_center_open = false;
@@ -386,6 +636,14 @@ impl DesktopState {
         self.ios_home_active = id == UiPluginId::Ios;
         self.drag = None;
         superdev::set_self_form(id.form_factor_name());
+        if persist
+            && matches!(
+                id,
+                UiPluginId::MacOs | UiPluginId::IpadOs | UiPluginId::Ios | UiPluginId::Classic
+            )
+        {
+            Self::persist_pref("ui_plugin", id.id());
+        }
 
         if prev != UiPluginId::Kiosk && id == UiPluginId::Kiosk {
             crate::serial_println!("[wmos] kiosk mode=on");
@@ -438,7 +696,7 @@ impl DesktopState {
             self.clamp_windows_to_work_area(work_rect);
         }
 
-        if self.summary.fb.addr.is_null() || w == 0 || h == 0 {
+        if !self.initialized || self.summary.fb.addr.is_null() || w == 0 || h == 0 {
             return;
         }
         let (mx, my) = self.cursor.position();
@@ -456,8 +714,13 @@ impl DesktopState {
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
         self.terminal.set_active_theme(theme);
+        Self::persist_pref("theme", theme_pref_str(theme));
         crate::serial_println!("[wmos] ui theme={}", theme.name());
-        if self.summary.fb.addr.is_null() || self.fb.width() == 0 || self.fb.height() == 0 {
+        if !self.initialized
+            || self.summary.fb.addr.is_null()
+            || self.fb.width() == 0
+            || self.fb.height() == 0
+        {
             return;
         }
         let (mx, my) = self.cursor.position();
@@ -615,7 +878,8 @@ impl DesktopState {
             return;
         }
         if ev == KeyEvent::Escape
-            && (self.launchpad_open
+            && (self.ctx_menu.visible
+                || self.launchpad_open
                 || self.control_center_open
                 || self.notif_center_open
                 || self.superdev_open
@@ -625,6 +889,7 @@ impl DesktopState {
                 || self.dynamic_island_expanded
                 || self.vkb.visible)
         {
+            self.ctx_menu.dismiss();
             self.launchpad_open = false;
             self.control_center_open = false;
             self.notif_center_open = false;
@@ -804,7 +1069,7 @@ impl DesktopState {
                 let (changed, pact) = self.paint.handle_key(ev);
                 match pact {
                     Some(PaintAction::SetWallpaper(path)) => {
-                        let _ = wallpaper::set_from_path(&path);
+                        let _ = self.set_wallpaper_and_persist(&path);
                         self.finder.refresh();
                         self.redraw_scene_to_backbuffer();
                         self.cursor.save_and_draw(&mut self.fb, mx, my);
@@ -837,7 +1102,7 @@ impl DesktopState {
                 let (changed, pact) = self.player.handle_key(ev);
                 match pact {
                     PlayerAction::SetWallpaper(path) => {
-                        if wallpaper::set_from_path(&path).is_ok() {
+                        if self.set_wallpaper_and_persist(&path).is_ok() {
                             self.notify(i18n::tr("Wallpaper Updated", "桌面壁纸已更新"), &path);
                         }
                         self.redraw_scene_to_backbuffer();
@@ -1074,6 +1339,7 @@ impl DesktopState {
             ShellAction::SetTheme(new_theme) => {
                 self.theme = new_theme;
                 self.terminal.set_active_theme(new_theme);
+                Self::persist_pref("theme", theme_pref_str(new_theme));
                 crate::serial_println!("[wmos] ui theme={}", new_theme.name());
                 self.redraw_scene_to_backbuffer();
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
@@ -1095,7 +1361,8 @@ impl DesktopState {
             ShellAction::AutoDetectUi => {
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
                 let auto = UiPluginId::detect_for_display(self.fb.width(), self.fb.height());
-                self.set_ui_plugin(auto);
+                self.apply_ui_plugin_internal(auto, false);
+                Self::persist_pref("ui_plugin", "auto");
             }
             ShellAction::IpadSplitView => {
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
@@ -1142,6 +1409,7 @@ impl DesktopState {
             }
             ShellAction::SetLocale(loc) => {
                 i18n::set(loc);
+                Self::persist_pref("locale", if i18n::is_zh() { "zh-CN" } else { "en-US" });
                 self.sync_window_titles();
                 self.redraw_scene_to_backbuffer();
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
@@ -1306,6 +1574,7 @@ impl DesktopState {
                 self.lock_password.clear();
                 self.lock_error = None;
                 self.menu_open = None;
+                self.ctx_menu.dismiss();
                 self.spotlight_open = false;
                 self.control_center_open = false;
                 self.notif_center_open = false;
@@ -1372,6 +1641,7 @@ impl DesktopState {
 
         if self.ui_plugin == UiPluginId::Kiosk {
             self.prev_buttons = ms.buttons;
+            self.prev_right_btn = (ms.buttons & 0x02) != 0;
             self.last_mouse_pos = (mx, my);
             return;
         }
@@ -1381,6 +1651,7 @@ impl DesktopState {
             let prev_left = (self.prev_buttons & 1) != 0;
             let left_just = left && !prev_left;
             self.prev_buttons = ms.buttons;
+            self.prev_right_btn = (ms.buttons & 0x02) != 0;
             let (old_mx, old_my) = self.cursor.position();
             self.cursor.restore(&mut self.fb);
             if left_just {
@@ -1441,13 +1712,13 @@ impl DesktopState {
         }
 
         let left = (ms.buttons & 1) != 0;
-        let right = (ms.buttons & 2) != 0;
+        let right_down = (ms.buttons & 0x02) != 0;
         let prev_left = (self.prev_buttons & 1) != 0;
-        let prev_right = (self.prev_buttons & 2) != 0;
         let wheel = mouse::take_wheel();
         let left_just = left && !prev_left;
-        let right_just = right && !prev_right;
+        let right_just = right_down && !self.prev_right_btn;
         self.prev_buttons = ms.buttons;
+        self.prev_right_btn = right_down;
 
         let (old_mx, old_my) = self.cursor.position();
         let mut need_full_redraw = false;
@@ -1509,7 +1780,7 @@ impl DesktopState {
                 let (changed, pact) = self.paint.handle_mouse_release(&self.wins[5], mx, my);
                 match pact {
                     Some(PaintAction::SetWallpaper(path)) => {
-                        let _ = wallpaper::set_from_path(&path);
+                        let _ = self.set_wallpaper_and_persist(&path);
                         self.finder.refresh();
                         need_full_redraw = true;
                     }
@@ -1644,7 +1915,7 @@ impl DesktopState {
             } else if self.spotlight_open {
                 self.spotlight_open = false;
                 need_full_redraw = true;
-            } else if self.ctx_menu.is_some() && self.handle_ctx_menu_click(mx, my) {
+            } else if self.ctx_menu.visible && self.handle_ctx_menu_click(mx, my) {
                 self.redraw_full_with_cursor();
                 self.last_mouse_pos = (mx, my);
                 return;
@@ -1656,7 +1927,7 @@ impl DesktopState {
                 self.fb.present_all();
                 return;
             } else {
-                self.ctx_menu = None;
+                self.ctx_menu.dismiss();
                 let hit = {
                     let np = self.player.now_playing();
                     let ctx = make_chrome_ctx!(self, &np);
@@ -1757,6 +2028,7 @@ impl DesktopState {
                     ChromeHit::LocaleToggle => {
                         self.menu_open = None;
                         i18n::toggle();
+                        Self::persist_pref("locale", if i18n::is_zh() { "zh-CN" } else { "en-US" });
                         self.sync_window_titles();
                         need_full_redraw = true;
                     }
@@ -1919,15 +2191,11 @@ impl DesktopState {
                                                 self.finder.handle_mouse(&self.wins[2], mx, my, true);
                                             match action {
                                                 Some(FilesAction::OpenFile(name)) => {
-                                                    self.notepad.open_file(name.as_str());
-                                                    self.open_and_focus(3);
+                                                    self.open_file_by_association(&name);
                                                     need_full_redraw = true;
                                                 }
                                                 Some(FilesAction::OpenMedia(path)) => {
-                                                    if let Err(e) = self.player.open_path(&path) {
-                                                        self.notify(i18n::tr("Media Player", "影音播放"), &e);
-                                                    }
-                                                    self.open_and_focus(11);
+                                                    self.open_file_by_association(&path);
                                                     need_full_redraw = true;
                                                 }
                                                 Some(FilesAction::EditImage(path)) => {
@@ -1962,7 +2230,7 @@ impl DesktopState {
                                                     }
                                                 }
                                                 Some(FilesAction::SetWallpaper(path)) => {
-                                                    let _ = wallpaper::set_from_path(&path);
+                                                    let _ = self.set_wallpaper_and_persist(&path);
                                                     need_full_redraw = true;
                                                 }
                                                 Some(FilesAction::PinShortcut(spec)) => {
@@ -2017,10 +2285,10 @@ impl DesktopState {
                                         }
                                         5 => {
                                             let (changed, pact) =
-                                                self.paint.handle_mouse(&self.wins[5], mx, my, true, right, true);
+                                                self.paint.handle_mouse(&self.wins[5], mx, my, true, right_down, true);
                                             match pact {
                                                 Some(PaintAction::SetWallpaper(path)) => {
-                                                    let _ = wallpaper::set_from_path(&path);
+                                                    let _ = self.set_wallpaper_and_persist(&path);
                                                     self.finder.refresh();
                                                     need_full_redraw = true;
                                                 }
@@ -2077,7 +2345,8 @@ impl DesktopState {
                                                             self.fb.width(),
                                                             self.fb.height(),
                                                         );
-                                                        self.set_ui_plugin(auto);
+                                                        self.apply_ui_plugin_internal(auto, false);
+                                                        Self::persist_pref("ui_plugin", "auto");
                                                         return;
                                                     }
                                                     SettingsAction::SetTheme(th) => {
@@ -2085,7 +2354,7 @@ impl DesktopState {
                                                         return;
                                                     }
                                                     SettingsAction::SetWallpaper(preset) => {
-                                                        let _ = wallpaper::set_from_path(preset);
+                                                        let _ = self.set_wallpaper_and_persist(preset);
                                                         need_full_redraw = true;
                                                     }
                                                     SettingsAction::CycleWallpaperFit => {
@@ -2095,6 +2364,7 @@ impl DesktopState {
                                                     }
                                                     SettingsAction::ToggleLocale => {
                                                         i18n::toggle();
+                                                        Self::persist_pref("locale", if i18n::is_zh() { "zh-CN" } else { "en-US" });
                                                         self.sync_window_titles();
                                                         need_full_redraw = true;
                                                     }
@@ -2126,7 +2396,8 @@ impl DesktopState {
                                                     }
                                                     SettingsAction::SetVolume(pct) => {
                                                         audio::set_muted(false);
-                                                        audio::set_volume(pct);
+                                                        let actual = audio::set_volume(pct);
+                                                        Self::persist_pref("volume", &format!("{}", actual));
                                                         self.show_volume_hud();
                                                         need_full_redraw = true;
                                                     }
@@ -2153,7 +2424,7 @@ impl DesktopState {
                                                 self.browser.handle_mouse(&self.wins[9], mx, my, true);
                                             match bact {
                                                 BrowserAction::SetWallpaper(path) => {
-                                                    if wallpaper::set_from_path(&path).is_ok() {
+                                                    if self.set_wallpaper_and_persist(&path).is_ok() {
                                                         self.notify(
                                                             i18n::tr("Wallpaper Updated", "桌面壁纸已更新"),
                                                             &path,
@@ -2162,8 +2433,7 @@ impl DesktopState {
                                                     need_full_redraw = true;
                                                 }
                                                 BrowserAction::OpenFile(path) => {
-                                                    self.notepad.open_file(&path);
-                                                    self.open_and_focus(3);
+                                                    self.open_file_by_association(&path);
                                                     need_full_redraw = true;
                                                 }
                                                 BrowserAction::None if changed => {
@@ -2190,7 +2460,7 @@ impl DesktopState {
                                             let (changed, pact) = self.player.handle_click(mx, my);
                                             match pact {
                                                 PlayerAction::SetWallpaper(path) => {
-                                                    if wallpaper::set_from_path(&path).is_ok() {
+                                                    if self.set_wallpaper_and_persist(&path).is_ok() {
                                                         self.notify(
                                                             i18n::tr("Wallpaper Updated", "桌面壁纸已更新"),
                                                             &path,
@@ -2321,9 +2591,49 @@ impl DesktopState {
             }
         }
 
-        if right_just && self.ui_plugin != UiPluginId::Terminal && !self.spotlight_open {
-            if let Some(top_idx) = self.topmost_open_hit(mx, my) {
-                if top_idx == 5 && !self.wins[5].title_bar_hit_test(mx, my) {
+        if right_just && !self.spotlight_open {
+            if self.ui_plugin == UiPluginId::Terminal {
+                self.menu_open = None;
+                self.ctx_menu.open_at(
+                    mx,
+                    my,
+                    ContextMenuKind::WindowText,
+                    Some(1),
+                    None,
+                    w,
+                    h,
+                );
+                need_full_redraw = true;
+            } else if let Some(top_idx) = self.topmost_open_hit(mx, my) {
+                if top_idx == 9 && !self.wins[9].title_bar_hit_test(mx, my) {
+                    if self.focus_window(9) {
+                        need_full_redraw = true;
+                    }
+                    let bwin = self.effective_window_rect(9);
+                    if self.browser.handle_mouse_right(&bwin, mx, my, 0) {
+                        if self.ctx_menu.visible {
+                            self.ctx_menu.dismiss();
+                            need_full_redraw = true;
+                        }
+                        dirty_win = Some(9);
+                    } else {
+                        self.menu_open = None;
+                        self.ctx_menu.open_at(
+                            mx,
+                            my,
+                            ContextMenuKind::WindowText,
+                            Some(9),
+                            None,
+                            w,
+                            h,
+                        );
+                        need_full_redraw = true;
+                    }
+                } else if top_idx == 5 && !self.wins[5].title_bar_hit_test(mx, my) {
+                    if self.ctx_menu.visible {
+                        self.ctx_menu.dismiss();
+                        need_full_redraw = true;
+                    }
                     if self.focus_window(5) {
                         need_full_redraw = true;
                     }
@@ -2332,8 +2642,34 @@ impl DesktopState {
                     if changed {
                         dirty_win = Some(5);
                     }
+                } else if (top_idx == 1 || top_idx == 3) && !self.wins[top_idx].title_bar_hit_test(mx, my) {
+                    let _ = self.focus_window(top_idx);
+                    self.menu_open = None;
+                    self.ctx_menu.open_at(
+                        mx,
+                        my,
+                        ContextMenuKind::WindowText,
+                        Some(top_idx),
+                        None,
+                        w,
+                        h,
+                    );
+                    need_full_redraw = true;
+                } else {
+                    self.menu_open = None;
+                    self.ctx_menu.open_at(
+                        mx,
+                        my,
+                        ContextMenuKind::Desktop,
+                        None,
+                        None,
+                        w,
+                        h,
+                    );
+                    need_full_redraw = true;
                 }
             } else if self.ui_plugin == UiPluginId::Ios && self.ios_home_active {
+                self.ctx_menu.dismiss();
                 self.ios_edit_mode = !self.ios_edit_mode;
                 self.ios_edit_selected = None;
                 crate::serial_println!("[wmos] ios edit={}", self.ios_edit_mode);
@@ -2342,11 +2678,15 @@ impl DesktopState {
                 self.menu_open = None;
                 let hit_icon = self.hit_test_desktop_icon(mx, my);
                 self.selected_icon = hit_icon.as_ref().map(|s| s.id.clone());
-                self.ctx_menu = Some(DesktopContextMenu {
-                    x: mx,
-                    y: my,
-                    icon_id: hit_icon.map(|s| s.id),
-                });
+                self.ctx_menu.open_at(
+                    mx,
+                    my,
+                    ContextMenuKind::Desktop,
+                    None,
+                    hit_icon.map(|s| s.id),
+                    w,
+                    h,
+                );
                 need_full_redraw = true;
             }
         }
@@ -2403,13 +2743,13 @@ impl DesktopState {
                 if let Some(top_idx) = self.topmost_open_hit(mx, my) {
                     if top_idx == 5
                         && !self.wins[5].title_bar_hit_test(mx, my)
-                        && self.paint.handle_mouse(&self.wins[5], mx, my, true, right, false).0
+                        && self.paint.handle_mouse(&self.wins[5], mx, my, true, right_down, false).0
                     {
                         dirty_win = Some(5);
                     }
                 }
             }
-        } else if right && !right_just && self.vis[5] == WindowVis::Open {
+        } else if right_down && !right_just && self.vis[5] == WindowVis::Open {
             if let Some(top_idx) = self.topmost_open_hit(mx, my) {
                 if top_idx == 5 && !self.wins[5].title_bar_hit_test(mx, my) {
                     if self.focus_window(5) {
@@ -2423,6 +2763,15 @@ impl DesktopState {
                         dirty_win = Some(5);
                     }
                 }
+            }
+        }
+
+        if self.ctx_menu.visible && !left_just && !right_just {
+            let count = Self::ctx_menu_entries(&self.ctx_menu).len();
+            let cur_hover = self.ctx_menu.hit_test_item(mx, my, w, h, count);
+            if cur_hover != self.ctx_menu.hovered_idx {
+                self.ctx_menu.hovered_idx = cur_hover;
+                need_full_redraw = true;
             }
         }
 
@@ -2615,6 +2964,22 @@ impl DesktopState {
             self.cursor.save_and_draw(&mut self.fb, mx, my);
             self.fb.present_all();
             return;
+        }
+        if self.ui_plugin != UiPluginId::Terminal
+            && !(self.ui_plugin == UiPluginId::Ios && self.ios_home_active)
+            && self.vis[9] == WindowVis::Open
+            && self.browser.take_linux_frame_dirty()
+        {
+            if overlay_active || self.any_higher_overlap(9) {
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+                return;
+            } else {
+                let bwin = self.effective_window_rect(9);
+                self.browser.render(&mut self.fb, &bwin, pal);
+                self.fb.present_rect(bwin.x, bwin.y, bwin.w, bwin.h);
+            }
         }
         let player_ticked = self.player.tick(ticks);
         if self.ui_plugin != UiPluginId::Terminal
@@ -2811,7 +3176,7 @@ impl DesktopState {
             || self.vkb.visible
             || self.ime.has_composition()
             || self.menu_open.is_some()
-            || self.ctx_menu.is_some()
+            || self.ctx_menu.visible
             || self.toast.is_some()
     }
 
@@ -2827,7 +3192,7 @@ impl DesktopState {
         if self.spotlight_open
             || self.launchpad_open
             || self.menu_open.is_some()
-            || self.ctx_menu.is_some()
+            || self.ctx_menu.visible
         {
             return true;
         }
@@ -3106,9 +3471,6 @@ impl DesktopState {
         if self.menu_open.is_some() {
             self.draw_open_menu();
         }
-        if self.ctx_menu.is_some() {
-            self.draw_ctx_menu();
-        }
         if self.ios_switcher_open {
             self.draw_ios_switcher_overlay();
         }
@@ -3147,6 +3509,9 @@ impl DesktopState {
             && !self.ios_switcher_open
         {
             self.draw_toast_overlay();
+        }
+        if self.ctx_menu.visible {
+            self.draw_ctx_menu();
         }
         self.apply_brightness_dimmer();
     }
@@ -3260,7 +3625,7 @@ impl DesktopState {
 
         // Top Sequoia / iOS 18 lock screen date & large RTC clock
         let mut date_buf = StackBuf::<40>::new();
-        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v63.0.0", dt.year, dt.month, dt.day);
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v64.0.0", dt.year, dt.month, dt.day);
         self.fb.draw_str_centered_shadowed(
             0,
             h / 7,
@@ -4399,6 +4764,7 @@ impl DesktopState {
         if my >= y_row2 && my < y_row2 + tile_h {
             if mx >= cx + pad && mx < cx + pad + half_w {
                 i18n::toggle();
+                Self::persist_pref("locale", if i18n::is_zh() { "zh-CN" } else { "en-US" });
                 self.sync_window_titles();
                 return true;
             }
@@ -4437,7 +4803,8 @@ impl DesktopState {
                 let rel = mx.saturating_sub(bar_x).min(bar_w);
                 let pct = ((rel * 100) / bar_w).min(100) as u8;
                 audio::set_muted(false);
-                audio::set_volume(pct);
+                let actual = audio::set_volume(pct);
+                Self::persist_pref("volume", &format!("{}", actual));
             }
             self.show_volume_hud();
             return true;
@@ -4460,7 +4827,7 @@ impl DesktopState {
         let y_wall = y_lum + lum_h + gap;
         let wall_h = 50usize;
         if my >= y_wall && my < y_wall + wall_h && mx >= cx + pad && mx < cx + pad + full_w {
-            let _ = wallpaper::cycle_preset();
+            let _ = self.cycle_wallpaper_and_persist();
             return true;
         }
         // Row 7: Tiling + Launchpad
@@ -5389,7 +5756,7 @@ impl DesktopState {
             (3, 2) => self.set_theme(Theme::Ocean),
             (3, 3) => self.set_theme(Theme::Amber),
             (3, 4) => {
-                let _ = wallpaper::cycle_preset();
+                let _ = self.cycle_wallpaper_and_persist();
             }
             (3, 5) => self.toggle_show_desktop(),
             (4, 0) => self.set_ui_plugin(UiPluginId::MacOs),
@@ -5502,7 +5869,7 @@ impl DesktopState {
                     return;
                 }
                 SpotlightTarget::Wallpaper(preset) => {
-                    let _ = wallpaper::set_from_path(&preset);
+                    let _ = self.set_wallpaper_and_persist(&preset);
                     self.redraw_full_with_cursor();
                     return;
                 }
@@ -5510,13 +5877,7 @@ impl DesktopState {
                     if self.ui_plugin == UiPluginId::Terminal {
                         self.set_ui_plugin(UiPluginId::MacOs);
                     }
-                    if media::is_media_file(&name) {
-                        let _ = self.player.open_path(&name);
-                        self.open_and_focus(11);
-                    } else {
-                        self.notepad.open_file(name.as_str());
-                        self.open_and_focus(3);
-                    }
+                    self.open_file_by_association(&name);
                 }
             }
         }
@@ -5661,9 +6022,6 @@ impl DesktopState {
                     if let Some(sub) = shortcuts::parse_lnk_file(path) {
                         self.activate_shortcut_target(&sub);
                     }
-                } else if media::is_media_file(path) {
-                    let _ = self.player.open_path(path);
-                    self.open_and_focus(11);
                 } else if path.ends_with(".elf") {
                     if let Some(bytes) = fs::read(path) {
                         match elf::run_elf(&bytes) {
@@ -5681,8 +6039,7 @@ impl DesktopState {
                         self.open_and_focus(1);
                     }
                 } else {
-                    self.notepad.open_file(path);
-                    self.open_and_focus(3);
+                    self.open_file_by_association(path);
                 }
             }
             _ => {}
@@ -5758,116 +6115,153 @@ impl DesktopState {
         }
     }
 
-    fn ctx_menu_entries(icon_id: Option<&str>) -> Vec<(&'static str, usize)> {
+    fn ctx_menu_entries(menu: &ContextMenuState) -> Vec<(&'static str, usize)> {
         let mut items = Vec::new();
-        if let Some(iid) = icon_id {
-            items.push((i18n::tr("Open", "打开"), 10));
-            if let Some(sc) = shortcuts::list().into_iter().find(|s| s.id == iid) {
-                if let ShortcutTarget::File(ref p) = sc.target {
-                    if wallpaper::is_image_path(p) {
-                        items.push((i18n::tr("Set as Wallpaper", "设为桌面壁纸"), 11));
+        match menu.kind {
+            ContextMenuKind::WindowText => {
+                items.push((i18n::tr("Copy", "复制"), 20));
+                items.push((i18n::tr("Paste", "粘贴"), 21));
+                items.push((i18n::tr("Info", "全选"), 22));
+                items.push((i18n::tr("Cancel", "关闭菜单"), 23));
+            }
+            ContextMenuKind::Desktop => {
+                if let Some(ref iid) = menu.icon_id {
+                    items.push((i18n::tr("Open", "打开"), 10));
+                    if let Some(sc) = shortcuts::list().into_iter().find(|s| s.id == *iid) {
+                        if let ShortcutTarget::File(ref p) = sc.target {
+                            if wallpaper::is_image_path(p) {
+                                items.push((i18n::tr("Set as Wallpaper", "设为桌面壁纸"), 11));
+                            }
+                        }
+                        if iid == "trash" {
+                            items.push((i18n::tr("Empty Trash", "清空废纸篓"), 13));
+                        }
+                        if !sc.is_builtin {
+                            items.push((i18n::tr("Remove Shortcut", "移除快捷方式"), 12));
+                        }
                     }
-                }
-                if iid == "trash" {
-                    items.push((i18n::tr("Empty Trash", "清空废纸篓"), 13));
-                }
-                if !sc.is_builtin {
-                    items.push((i18n::tr("Remove Shortcut", "移除快捷方式"), 12));
+                    items.push((i18n::tr("Refresh Desktop", "刷新桌面"), 5));
+                } else {
+                    items.push((i18n::tr("New Note", "新建文本文档"), 1));
+                    items.push((i18n::tr("Next Wallpaper", "切换下一张壁纸"), 2));
+                    items.push((i18n::tr("Open Terminal", "打开终端"), 3));
+                    items.push((i18n::tr("System Settings", "系统设置"), 4));
+                    items.push((i18n::tr("Refresh Desktop", "刷新桌面"), 5));
                 }
             }
-            items.push((i18n::tr("Clean Up Icons", "整理桌面图标"), 6));
-        } else {
-            items.push((i18n::tr("New Desktop Folder", "新建桌面文件夹"), 1));
-            items.push((i18n::tr("New Desktop Note", "新建桌面便签"), 2));
-            items.push((i18n::tr("Next Wallpaper", "切换下一张壁纸"), 3));
-            items.push((i18n::tr("Wallpaper Settings", "壁纸与语言设置"), 4));
-            items.push((i18n::tr("Open Launchpad (F5)", "打开 Launchpad 启动台"), 8));
-            items.push((i18n::tr("Open App Store", "打开应用商店"), 5));
-            items.push((i18n::tr("Show Desktop (F4)", "显示桌面 (F4)"), 7));
-            items.push((i18n::tr("Clean Up Icons", "整理桌面图标"), 6));
         }
         items
     }
 
-    fn ctx_menu_geom(&self, menu: &DesktopContextMenu) -> (usize, usize, usize, usize, Vec<(&'static str, usize)>) {
-        let entries = Self::ctx_menu_entries(menu.icon_id.as_deref());
-        let mw = 164usize;
-        let mh = entries.len() * 20 + 8;
-        let mx = menu.x.min(self.fb.width().saturating_sub(mw + 8));
-        let my = menu.y.min(self.fb.height().saturating_sub(mh + 8));
+    fn ctx_menu_geom(
+        &self,
+        menu: &ContextMenuState,
+    ) -> (usize, usize, usize, usize, Vec<(&'static str, usize)>) {
+        let entries = Self::ctx_menu_entries(menu);
+        let (mx, my, mw, mh) = menu.clamped_rect(self.fb.width(), self.fb.height(), entries.len());
         (mx, my, mw, mh, entries)
     }
 
     fn draw_ctx_menu(&mut self) {
-        let Some(ref menu) = self.ctx_menu else {
+        if !self.ctx_menu.visible {
             return;
-        };
-        let (mx, my, mw, mh, entries) = self.ctx_menu_geom(menu);
+        }
+        let menu_snap = self.ctx_menu.clone();
+        let (mx, my, mw, mh, entries) = self.ctx_menu_geom(&menu_snap);
         let pal = self.theme.palette();
         let is_light = pal.dock_bg.r > 180;
-        self.fb.draw_soft_shadow(mx, my, mw, mh, 9, 9, 4, 108);
+        self.fb.draw_soft_shadow(mx, my, mw, mh, 11, 14, 6, 128);
         self.fb.draw_glass_panel(
             mx,
             my,
             mw,
             mh,
-            9,
+            11,
             pal.dock_bg,
-            if is_light { 212 } else { 196 },
+            if is_light { 222 } else { 206 },
             color::WHITE,
-            if is_light { 125 } else { 66 },
+            if is_light { 140 } else { 78 },
             true,
         );
+        let sep_color = if is_light {
+            Color::rgb(120, 126, 140)
+        } else {
+            color::WHITE
+        };
         for (i, (lbl, act)) in entries.iter().enumerate() {
-            let iy = my + 4 + i * 20;
-            let fg = if *act == 12 { color::TERM_AMBER } else { pal.text_primary };
-            self.fb.draw_str(mx + 10, iy + 6, lbl, fg, None);
+            let iy = my + CTX_MENU_PAD_Y + i * CTX_MENU_ITEM_H;
+            if i + 1 == entries.len() && entries.len() > 1 {
+                self.fb.fill_rect_alpha(
+                    mx + 10,
+                    iy.saturating_sub(1),
+                    mw.saturating_sub(20),
+                    1,
+                    sep_color,
+                    if is_light { 44 } else { 32 },
+                );
+            }
+            let hovered = menu_snap.hovered_idx == Some(i);
+            if hovered {
+                self.fb.fill_rounded_rect_alpha(
+                    mx + 5,
+                    iy + 1,
+                    mw.saturating_sub(10),
+                    CTX_MENU_ITEM_H.saturating_sub(2),
+                    7,
+                    pal.accent,
+                    215,
+                );
+            }
+            let fg = if hovered {
+                color::WHITE
+            } else if *act == 12 {
+                color::TERM_AMBER
+            } else {
+                pal.text_primary
+            };
+            ttf::draw_str(
+                &mut self.fb,
+                mx + 14,
+                iy + 6,
+                lbl,
+                13,
+                fg,
+                mw.saturating_sub(24),
+            );
         }
     }
 
     fn handle_ctx_menu_click(&mut self, mx: usize, my: usize) -> bool {
-        let Some(menu) = self.ctx_menu.take() else {
+        if !self.ctx_menu.visible {
             return false;
-        };
-        let (gx, gy, gw, gh, entries) = self.ctx_menu_geom(&menu);
-        if mx < gx || mx >= gx + gw || my < gy + 4 || my >= gy + gh - 4 {
-            return true;
         }
-        let idx = (my - (gy + 4)) / 20;
+        let menu = self.ctx_menu.clone();
+        self.ctx_menu.dismiss();
+        let entries = Self::ctx_menu_entries(&menu);
+        let Some(idx) = menu.hit_test_item(mx, my, self.fb.width(), self.fb.height(), entries.len())
+        else {
+            return true;
+        };
         let Some((_, act)) = entries.get(idx).copied() else {
             return true;
         };
         match act {
             1 => {
-                let path = format!("home/wmos/Desktop/Folder_{}", self.next_desk_dir_id);
-                self.next_desk_dir_id += 1;
-                let _ = fs::mkdir(&path);
+                let path = format!("home/wmos/Desktop/Note_{}.txt", self.next_desk_note_id);
+                self.next_desk_note_id += 1;
+                let _ = fs::write(&path, b"New note\n");
                 let _ = shortcuts::add_target(&path, None);
+                self.notepad.open_file(&path);
+                self.open_and_focus(3);
                 self.finder.refresh();
             }
             2 => {
-                let path = format!("home/wmos/Desktop/Note_{}.txt", self.next_desk_note_id);
-                self.next_desk_note_id += 1;
-                let _ = fs::write(&path, b"Desktop note\n");
-                let _ = shortcuts::add_target(&path, None);
-                self.finder.refresh();
+                let _ = self.cycle_wallpaper_and_persist();
             }
-            3 => {
-                let _ = wallpaper::cycle_preset();
-            }
+            3 => self.open_and_focus(1),
             4 => self.open_and_focus(7),
-            5 => self.open_and_focus(6),
-            6 => {
-                let work = plugin::get_plugin(self.ui_plugin).work_area(self.fb.width(), self.fb.height());
-                let max_rows = (work.3.saturating_sub(16) / ICON_CELL_H).max(1);
-                shortcuts::clean_up_grid(max_rows);
-            }
-            7 => {
-                self.toggle_show_desktop();
-            }
-            8 => {
-                self.launchpad_open = true;
-                crate::serial_println!("[wmos] launchpad open");
+            5 => {
+                self.finder.refresh();
             }
             10 => {
                 if let Some(ref iid) = menu.icon_id {
@@ -5880,7 +6274,7 @@ impl DesktopState {
                 if let Some(ref iid) = menu.icon_id {
                     if let Some(sc) = shortcuts::list().into_iter().find(|s| &s.id == iid) {
                         if let ShortcutTarget::File(ref p) = sc.target {
-                            let _ = wallpaper::set_from_path(p);
+                            let _ = self.set_wallpaper_and_persist(p);
                         }
                     }
                 }
@@ -5898,7 +6292,77 @@ impl DesktopState {
                 let _ = fs::empty_trash();
                 self.finder.refresh();
             }
-            _ => {}
+            20 => match menu.target_win {
+                Some(1) => {
+                    let txt = if !self.terminal.input_str().is_empty() {
+                        String::from(self.terminal.input_str())
+                    } else if self.terminal.line_count() > 0 {
+                        self.terminal
+                            .line(self.terminal.line_count() - 1)
+                            .map(|(s, _)| String::from(s))
+                            .unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    if !txt.is_empty() {
+                        clipboard::set(&txt);
+                        self.notify(
+                            i18n::tr("Clipboard", "剪贴板"),
+                            i18n::tr("Copied from Terminal", "已从终端复制"),
+                        );
+                    }
+                }
+                Some(3) => {
+                    let _ = self.notepad.handle_key(KeyEvent::Ctrl(b'c'));
+                }
+                Some(9) => {
+                    let _ = self.browser.handle_key(KeyEvent::Ctrl(b'c'));
+                }
+                _ => {}
+            },
+            21 => match menu.target_win {
+                Some(1) => {
+                    let clip = clipboard::get();
+                    for b in clip.bytes().take(200) {
+                        if b == b'\n' || b == b'\r' {
+                            break;
+                        }
+                        if (0x20..=0x7E).contains(&b) {
+                            let _ = self.terminal.handle_key(
+                                KeyEvent::Char(b),
+                                &self.summary,
+                                self.vmm_ok,
+                            );
+                        }
+                    }
+                }
+                Some(3) => {
+                    let _ = self.notepad.handle_key(KeyEvent::Ctrl(b'v'));
+                }
+                Some(9) => {
+                    let _ = self.browser.handle_key(KeyEvent::Ctrl(b'v'));
+                }
+                _ => {}
+            },
+            22 => match menu.target_win {
+                Some(1) => {
+                    let clip = clipboard::get();
+                    let info = format!(
+                        "Lines: {} | Clip: {} B",
+                        self.terminal.line_count(),
+                        clip.len()
+                    );
+                    self.notify(i18n::tr("Terminal Info", "终端信息"), &info);
+                }
+                Some(3) => {
+                    let _ = self.notepad.handle_key(KeyEvent::Ctrl(b'a'));
+                }
+                Some(9) => {
+                    let _ = self.browser.handle_key(KeyEvent::Ctrl(b'a'));
+                }
+                _ => {}
+            },
+            23 | _ => {}
         }
         true
     }
@@ -6157,7 +6621,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v63.0.0 (Video Stream + C99 Make + WebPKI + Super Device)",
+        "OS      : wmos v64.0.0 (Video Stream + C99 Make + WebPKI + Super Device)",
         pal.text_primary,
     );
     y += line_step;
@@ -6544,4 +7008,96 @@ fn render_terminal_prompt_only(
 
     fb.fill_rect(x, y, max_w, 10, pal.term_bg);
     draw_prompt_line(fb, x, y, max_w, max_y, term, blink_on, pal);
+}
+
+/// Self-test for v64.0.0 Desktop features: Liquid Glass ContextMenu clamping & hit-testing,
+/// Finder file extension associations, and SystemPrefs config round-trip.
+#[allow(dead_code)]
+pub fn desktop_v64_selftest() -> bool {
+    let mut cm = ContextMenuState::hidden();
+    let starts_hidden = !cm.visible;
+
+    cm.open_at(1270, 790, ContextMenuKind::Desktop, None, None, 1280, 800);
+    let desk_entries = DesktopState::ctx_menu_entries(&cm);
+    let (gx, gy, gw, gh) = cm.clamped_rect(1280, 800, desk_entries.len());
+    let desk_clamped = cm.visible
+        && desk_entries.len() == 5
+        && gx >= 4
+        && gy >= 4
+        && gx + gw <= 1280
+        && gy + gh <= 800;
+    let desk_hit_ok = cm.hit_test_item(gx + 20, gy + CTX_MENU_PAD_Y + 4, 1280, 800, 5) == Some(0)
+        && cm.hit_test_item(
+            gx + 20,
+            gy + CTX_MENU_PAD_Y + 4 * CTX_MENU_ITEM_H + 4,
+            1280,
+            800,
+            5,
+        ) == Some(4)
+        && cm.hit_test_item(gx.saturating_sub(2), gy + 10, 1280, 800, 5).is_none()
+        && cm.hit_test_item(gx + gw + 2, gy + 10, 1280, 800, 5).is_none();
+
+    cm.open_at(240, 180, ContextMenuKind::WindowText, Some(3), None, 1280, 800);
+    let text_entries = DesktopState::ctx_menu_entries(&cm);
+    let (tx, ty, _, _) = cm.clamped_rect(1280, 800, text_entries.len());
+    let text_hit_ok = text_entries.len() == 4
+        && cm.hit_test_item(tx + 12, ty + CTX_MENU_PAD_Y + 2, 1280, 800, 4) == Some(0)
+        && cm.hit_test_item(
+            tx + 12,
+            ty + CTX_MENU_PAD_Y + 3 * CTX_MENU_ITEM_H + 2,
+            1280,
+            800,
+            4,
+        ) == Some(3)
+        && cm.hit_test_item(
+            tx + 12,
+            ty + CTX_MENU_PAD_Y + 4 * CTX_MENU_ITEM_H + 2,
+            1280,
+            800,
+            4,
+        )
+        .is_none();
+
+    cm.dismiss();
+    let context_menu_ok = starts_hidden && desk_clamped && desk_hit_ok && text_hit_ok && !cm.visible;
+
+    let file_assoc_ok = classify_file_assoc("notes.md") == FileAssoc::Notes
+        && classify_file_assoc("/disk/README.TXT") == FileAssoc::Notes
+        && classify_file_assoc("src/main.rs") == FileAssoc::Notes
+        && classify_file_assoc("/disk/wmos-prefs.cfg") == FileAssoc::Notes
+        && classify_file_assoc("init.sh") == FileAssoc::Notes
+        && classify_file_assoc("photo.jpg") == FileAssoc::Paint
+        && classify_file_assoc("banner.PNG") == FileAssoc::Paint
+        && classify_file_assoc("anim.gif") == FileAssoc::Paint
+        && classify_file_assoc("frame.ppm") == FileAssoc::Paint
+        && classify_file_assoc("song.mp3") == FileAssoc::Media
+        && classify_file_assoc("clip.mp4") == FileAssoc::Media
+        && classify_file_assoc("tone.wav") == FileAssoc::Media
+        && classify_file_assoc("video.mkv") == FileAssoc::Media
+        && classify_file_assoc("index.html") == FileAssoc::Chrome
+        && classify_file_assoc("docs/page.HTM") == FileAssoc::Chrome;
+
+    let sample = prefs::SystemPrefs {
+        theme: String::from("light"),
+        wallpaper: String::from("sonoma"),
+        locale: String::from("en-US"),
+        ui_plugin: String::from("macos"),
+        volume: 88,
+        hostname: String::from("wmos-pro"),
+        dns_ip: [8, 8, 8, 8],
+        dns_port: 53,
+        auto_dhcp: false,
+        oobe_done: true,
+        microvm_ram_mib: 1024,
+    };
+    let prefs_ok = prefs::SystemPrefs::from_cfg_text(&sample.to_cfg_text()) == sample;
+
+    if context_menu_ok && file_assoc_ok && prefs_ok {
+        crate::serial_println!(
+            "[wmos] desktop_v64 selftest ok context_menu=ok file_assoc=ok prefs=ok"
+        );
+        true
+    } else {
+        false
+    }
 }

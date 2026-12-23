@@ -38,7 +38,7 @@ const MAX_INPUT_LEN: usize = 256;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 200] = [
+const COMMANDS: [&str; 201] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "calendar", "remind", "timer", "acpi",
     "power", "usb", "ext4", "gpu", "space", "backup", "sleep", "true", "false", "seq", "expr",
@@ -59,7 +59,7 @@ const COMMANDS: [&str; 200] = [
     "dpkg", "hdiutil", "xdg-open", "gsettings", "feh", "osascript", "locale", "lang", "launchpad",
     "controlcenter", "winget", "chrome", "google-chrome", "qq", "chat", "js", "qjs", "node",
     "useradd", "userdel", "passwd", "su", "sudo", "lock", "audit", "keychain", "privacy", "superdev",
-    "airdrop", "drop", "ime", "microvm",
+    "airdrop", "drop", "ime", "microvm", "prefs",
 ];
 
 const EXTRA_BUILTINS: [&str; 6] = ["spotlight", "ffprobe", "echo", "clear", "reboot", "poweroff"];
@@ -174,7 +174,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v63.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v64.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1563,13 +1563,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 63.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        String::from("WMOS wmos-mac 64.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("63.0.0"), color::TERM_GREEN));
+                    out.push((String::from("64.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1580,8 +1580,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 63.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M6300"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 64.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M6400"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1729,7 +1729,7 @@ impl TerminalState {
                     "font" => "font [info|render <px> <text>] - inspect TrueType (.ttf) vector font engine & anti-aliased rasterizer",
                     "wapp" => "wapp [pack <id> <name> <perms> <bin> <out.wapp>|verify <file>|install <file>|run <id> [args]|list] - signed .wapp bundles",
                     "sysota" => "sysota [status|stage <url>|switch|confirm|rollback|simfail] - A/B atomic OTA with Limine sync & auto-rollback",
-                    "crash" => "crash [status|test|show|clear] - kernel panic WMOSDUMP1 minidump & 16 KiB black-box serial log",
+                    "crash" => "crash [status|summary|test|show|clear] - kernel panic WMOSDUMP1 minidump & 16 KiB black-box serial log",
                     "fde" => "fde [status|init <pass>|unlock <pass>|lock|write <sec> <text>|read <sec>] - authenticated sector-level FDE volume",
                     "tcpstats" => "tcpstats - show RFC 5681 TCP congestion window, SRTT & fast/RTO retransmit telemetry",
                     "socktest" => "socktest - verify non-blocking AF_INET socket table, epoll readiness & TCP OOO/SACK reassembly",
@@ -1754,7 +1754,7 @@ impl TerminalState {
                     "webv5" => "webv5 - verify Browser v5 CSS Flexbox/Grid layout & 16.16 depth-buffered WebGL 3D",
                     "wltest" => "wltest - verify Wayland 1.x binary wire protocol bridge to winsrv compositor",
                     "gdbtest" => "gdbtest - verify GDB Remote Serial Protocol (RSP) packet framing & SW breakpoints",
-                    "appstore" => "appstore [selftest] - verify two-tier Ed25519 App Store Root->Dev PKI chain & revocation",
+                    "appstore" => "appstore [selftest|list|installed|install <id|path>|uninstall <id>|run <id>] - signed Ed25519 .wapp App Store & PKI",
                     "crashrec" => "crashrec [status|selftest] - verify Ring-3 crash window cleanup & recovery banner",
                     "abitest" => "abitest - run Ring-3 34-syscall Linux x86_64 ABI compliance suite (/disk/bin/linux_abi_suite.elf)",
                     "guistress" => "guistress - run Ring-3 16-frame 256x128 ARGB8888 GUI blit/alpha/CRC32 benchmark",
@@ -1826,6 +1826,7 @@ impl TerminalState {
                     "imgedit" | "paint" => "imgedit [selftest|<path>] - open Image Open & Edit Studio (alias: paint)",
                     "netauto" => "netauto - verify auto-DHCP, e1000/e1000e RAL0/EERD, PCnet32 DWIO, and TLS 1.2 fallback",
                     "microvm" => "microvm [status|test|chrome [url]|boot|start [ram_mib]|stop|nav <url>] - real HW VT-x/AMD-V Linux Chrome MicroVM",
+            "prefs" => "prefs [show|set <key> <value>|reset|selftest] - persistent system preferences (/disk/wmos-prefs.cfg)",
                     "mediainfo" | "ffprobe" => "mediainfo <path> - probe container, video/audio codec, resolution, fps & duration",
                     "codec" => "codec [list|install <id>|install-file <elf> <id>|pull <url> <id>|rm <id>] - manage Ring-3 codec plugins",
                     _ => "POSIX + macOS + Rust no_std microkernel shell; supports |, >, >>, ;, &&, $VAR, ~",
@@ -1840,7 +1841,7 @@ impl TerminalState {
                 let secs = pit::uptime_secs();
                 out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v63.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v64.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -2331,7 +2332,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v63.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v64.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2473,7 +2474,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v63.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v64.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2537,7 +2538,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v63.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v64.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -5893,7 +5894,7 @@ impl TerminalState {
                             .unwrap_or_else(|| String::from(default_dst));
                         let host = self.env.get("HOST").map(|s| s.as_str()).unwrap_or("wmos-mac");
                         let mut body = format!(
-                            "# WMOS v63.0.0 System Backup\nVERSION=63.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
+                            "# WMOS v64.0.0 System Backup\nVERSION=64.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
                             host,
                             i18n::current().code(),
                             self.active_theme.name()
@@ -7004,19 +7005,154 @@ impl TerminalState {
                 crate::serial_println!("[wmos] gdbstub ok rsp=ok breakpoints=ok selftest={}", ok);
             }
             "appstore" => {
-                let ok = crate::pkg::wapp::pki_chain_selftest();
-                let revoked = crate::pkg::wapp::revoked_devs().len();
-                out.push((
-                    format!(
-                        "WMOS App Store PKI (Two-Tier Ed25519 Root CA -> Dev Cert + Revocation): revoked={} selftest={}",
-                        revoked, ok
-                    ),
-                    if ok { color::TERM_GREEN } else { color::DOT_RED },
-                ));
-                crate::serial_println!(
-                    "[wmos] appstore pki ok root_ca=ed25519 dev_cert=ok revocation=ok selftest={}",
-                    ok
-                );
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("selftest");
+                match sub {
+                    "list" | "catalog" => {
+                        let cat = crate::pkg::store_live::catalog();
+                        out.push((
+                            format!("WMOS App Store Catalog ({} Ed25519-signed apps):", cat.len()),
+                            color::TERM_CYAN,
+                        ));
+                        for item in cat {
+                            let inst = if crate::pkg::store_live::is_installed(item.id) {
+                                "[installed]"
+                            } else {
+                                "[available]"
+                            };
+                            out.push((
+                                format!("  {} {} v{} ({} KiB) {} - {}", item.id, item.name, item.version, item.size_kb, inst, item.description),
+                                color::TEXT_PRIMARY,
+                            ));
+                        }
+                        crate::serial_println!("[wmos] appstore catalog count={}", cat.len());
+                    }
+                    "installed" => {
+                        let recs = crate::pkg::store_live::list_installed_persistent();
+                        out.push((
+                            format!("Installed Signed .wapp Apps ({}):", recs.len()),
+                            color::TERM_CYAN,
+                        ));
+                        for r in &recs {
+                            out.push((
+                                format!("  {} v{} verified={} sha256={}", r.id, r.version, r.verified, r.sha256_hex),
+                                color::TERM_GREEN,
+                            ));
+                        }
+                        let ids: Vec<&str> = recs.iter().map(|r| r.id.as_str()).collect();
+                        crate::serial_println!(
+                            "[wmos] appstore installed count={} ids={}",
+                            recs.len(),
+                            ids.join(",")
+                        );
+                    }
+                    "install" if args.len() >= 2 => {
+                        let target = args[1].as_str();
+                        let res = if target.contains('/') || target.ends_with(".wapp") {
+                            crate::pkg::store_live::install_from_path(target)
+                        } else {
+                            crate::pkg::store_live::install_catalog_app(target)
+                        };
+                        match res {
+                            Ok(rec) => out.push((
+                                format!("Installed {} v{} (Ed25519 verified, sha256={})", rec.id, rec.version, rec.sha256_hex),
+                                color::TERM_GREEN,
+                            )),
+                            Err(e) => out.push((format!("appstore install error: {}", e), color::DOT_RED)),
+                        }
+                    }
+                    "uninstall" | "remove" if args.len() >= 2 => {
+                        match crate::pkg::store_live::uninstall_app(args[1].as_str()) {
+                            Ok(()) => out.push((format!("Uninstalled {}", args[1]), color::TERM_GREEN)),
+                            Err(e) => out.push((format!("appstore uninstall error: {}", e), color::DOT_RED)),
+                        }
+                    }
+                    "run" | "launch" if args.len() >= 2 => {
+                        match crate::pkg::store_live::launch_app(args[1].as_str()) {
+                            Ok(msg) => out.push((msg, color::TERM_GREEN)),
+                            Err(e) => out.push((format!("appstore launch error: {}", e), color::DOT_RED)),
+                        }
+                    }
+                    _ => {
+                        let ok = crate::pkg::wapp::pki_chain_selftest();
+                        let revoked = crate::pkg::wapp::revoked_devs().len();
+                        out.push((
+                            format!(
+                                "WMOS App Store PKI (Two-Tier Ed25519 Root CA -> Dev Cert + Revocation): revoked={} selftest={}",
+                                revoked, ok
+                            ),
+                            if ok { color::TERM_GREEN } else { color::DOT_RED },
+                        ));
+                        crate::serial_println!(
+                            "[wmos] appstore pki ok root_ca=ed25519 dev_cert=ok revocation=ok selftest={}",
+                            ok
+                        );
+                    }
+                }
+            }
+            "prefs" => {
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("show");
+                match sub {
+                    "set" if args.len() >= 3 => {
+                        let key = args[1].as_str();
+                        let val = args[2..].join(" ");
+                        match crate::prefs::set_field(key, &val) {
+                            Ok(p) => out.push((
+                                format!(
+                                    "Saved preference {}={} (theme={} locale={} vol={} host={} ram={}MiB)",
+                                    key, val, p.theme, p.locale, p.volume, p.hostname, p.microvm_ram_mib
+                                ),
+                                color::TERM_GREEN,
+                            )),
+                            Err(e) => out.push((format!("prefs set error: {}", e), color::DOT_RED)),
+                        }
+                    }
+                    "reset" => match crate::prefs::reset_defaults() {
+                        Ok(n) => {
+                            out.push((format!("Preferences reset to defaults ({} B written)", n), color::TERM_GREEN));
+                            crate::serial_println!("[wmos] prefs reset ok bytes={}", n);
+                        }
+                        Err(e) => out.push((format!("prefs reset error: {}", e), color::DOT_RED)),
+                    },
+                    "selftest" => {
+                        let ok = crate::prefs::prefs_selftest();
+                        out.push((
+                            format!("prefs selftest: {}", if ok { "PASS" } else { "FAIL" }),
+                            if ok { color::TERM_GREEN } else { color::DOT_RED },
+                        ));
+                    }
+                    _ => {
+                        let p = crate::prefs::get();
+                        out.push((
+                            format!(
+                                "WMOS Persistent Prefs ({}): theme={} wallpaper={} locale={} ui={} vol={} host={} dns={}.{}.{}.{}:{} auto_dhcp={} oobe={} microvm_ram={}MiB",
+                                crate::prefs::PREFS_PATH,
+                                p.theme,
+                                p.wallpaper,
+                                p.locale,
+                                p.ui_plugin,
+                                p.volume,
+                                p.hostname,
+                                p.dns_ip[0],
+                                p.dns_ip[1],
+                                p.dns_ip[2],
+                                p.dns_ip[3],
+                                p.dns_port,
+                                p.auto_dhcp,
+                                p.oobe_done,
+                                p.microvm_ram_mib
+                            ),
+                            color::TERM_CYAN,
+                        ));
+                        crate::serial_println!(
+                            "[wmos] prefs show theme={} locale={} vol={} host={} ram={}MiB",
+                            p.theme,
+                            p.locale,
+                            p.volume,
+                            p.hostname,
+                            p.microvm_ram_mib
+                        );
+                    }
+                }
             }
             "crashrec" => {
                 let ok = crate::gfx::winsrv::crash_recovery_selftest();
@@ -8120,6 +8256,16 @@ impl TerminalState {
                             }
                         }
                         None => out.push((String::from("No crash minidump present on disk"), color::TERM_AMBER)),
+                    },
+                    "summary" => match crate::arch::crash::human_summary() {
+                        Some(s) => {
+                            out.push((s.clone(), color::TERM_AMBER));
+                            crate::serial_println!("[wmos] crash summary ok {}", s);
+                        }
+                        None => {
+                            out.push((String::from("No crash minidump summary available"), color::TERM_GREEN));
+                            crate::serial_println!("[wmos] crash summary none");
+                        }
                     },
                     "clear" => {
                         let ok = crate::arch::crash::clear_dump();
@@ -9792,7 +9938,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v63.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
+                out.push((String::from("wmos v64.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
                 out.push((String::from("Continuous Video Streaming | Multi-File C99 Make | RSA/P-256 TLS 1.3 | Mission Control | Android Super Device APK"), color::TEXT_MUTED));
             }
             "reboot" => {

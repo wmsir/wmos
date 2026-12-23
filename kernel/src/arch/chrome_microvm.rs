@@ -1,4 +1,4 @@
-//! End-to-end WMOS Hardware VT-x / AMD-V Linux Chrome MicroVM Orchestrator (`v63.0.0`).
+//! End-to-end WMOS Hardware VT-x / AMD-V Linux Chrome MicroVM Orchestrator (`v64.0.0`).
 //!
 //! Wires together:
 //! - [`crate::arch::vmx_hw`]: Real Intel VT-x/EPT and AMD-V SVM/NPT hypervisor execution with zero-copy external frames.
@@ -9,6 +9,7 @@
 
 #![allow(dead_code)]
 
+use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -34,6 +35,7 @@ use crate::arch::microvm_dev::{
 use crate::arch::microvm_io::{
     self, GuestMsrBank, VirtualChipset, VirtualLapic, LAPIC_GPA, LAPIC_SIZE,
 };
+use crate::arch::microvm_nat::{self, MicroVmNat};
 use crate::arch::pit;
 use crate::arch::sync::{TicketSpinLock, LOCK_LEVEL_SUBSYSTEM};
 use crate::arch::vmx_hw::{
@@ -71,6 +73,7 @@ const SESSION_SLICE_MAX_EXITS: u64 = 4096;
 const SYNC_BOOT_MAX_TICKS: u64 = 60 * pit::HZ;
 const MAX_STRING_IO_STEPS: u64 = 4096;
 const MAX_CONSOLE_LINES: usize = 24;
+const MAX_PENDING_RX_FRAMES: usize = 32;
 /// Default MAC address assigned to the MicroVM VirtIO-Net device when no host NIC is present.
 const DEFAULT_GUEST_MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x60, 0x00, 0x01];
 
@@ -268,6 +271,8 @@ struct LinuxVmSession {
     pending_blk_irq: bool,
     pending_net_irq: bool,
     pending_timer_irq: bool,
+    nat: MicroVmNat,
+    pending_rx_frames: VecDeque<Vec<u8>>,
     error: Option<&'static str>,
     ram_mib: u64,
     rootfs_bytes: u64,
@@ -569,6 +574,8 @@ impl ChromeMicroVmRuntime {
             pending_blk_irq: false,
             pending_net_irq: false,
             pending_timer_irq: false,
+            nat: MicroVmNat::with_guest_mac(mac),
+            pending_rx_frames: VecDeque::new(),
             error: None,
             ram_mib,
             rootfs_bytes,
@@ -591,6 +598,15 @@ impl ChromeMicroVmRuntime {
     }
 
     fn session_run_slice(&mut self, max_exits: u64) -> SliceOutcome {
+        let outcome = self.session_run_slice_inner(max_exits);
+        if let Some(ref s) = self.session {
+            LAST_EXITS.store(s.exits, Ordering::Release);
+        }
+        LAST_FRAME_SEQ.store(self.surface.frame_seq(), Ordering::Release);
+        outcome
+    }
+
+    fn session_run_slice_inner(&mut self, max_exits: u64) -> SliceOutcome {
         let Some(s) = self.session.as_mut() else {
             return SliceOutcome::Ended("no-session");
         };
@@ -787,7 +803,14 @@ impl ChromeMicroVmRuntime {
                                 let n = self.vnet.process_net_tx_mem(s.vm.memory_mut());
                                 if n > 0 {
                                     s.pending_net_irq = true;
+                                    while let Some(frame) = self.vnet.pop_net_tx_frame() {
+                                        let replies = s.nat.handle_guest_frame(&frame);
+                                        enqueue_nat_rx(&mut s.pending_rx_frames, replies);
+                                    }
                                 }
+                                let polled = s.nat.poll_rx();
+                                enqueue_nat_rx(&mut s.pending_rx_frames, polled);
+                                drain_nat_rx_to_guest(&mut self.vnet, s);
                             }
                         } else if (LAPIC_GPA..LAPIC_GPA + LAPIC_SIZE).contains(&gpa) {
                             s.lapic.write(gpa - LAPIC_GPA, wval);
@@ -834,6 +857,11 @@ impl ChromeMicroVmRuntime {
                     if (s.vm.regs().rflags & (1 << 9)) != 0 {
                         s.vm.regs_mut().rip = next_rip;
                         s.idle_hlts = s.idle_hlts.saturating_add(1);
+                        if s.nat.has_active_external() || !s.pending_rx_frames.is_empty() {
+                            let polled = s.nat.poll_rx();
+                            enqueue_nat_rx(&mut s.pending_rx_frames, polled);
+                            drain_nat_rx_to_guest(&mut self.vnet, s);
+                        }
                         let injected = inject_pending_irq(s, false);
                         if s.is_sync_boot {
                             if !injected && s.chipset.is_irq_unmasked(0) {
@@ -876,6 +904,12 @@ impl ChromeMicroVmRuntime {
                 s.uart_idle_exits = 0;
             } else {
                 s.uart_idle_exits = s.uart_idle_exits.saturating_add(1);
+            }
+
+            if (s.exits & 0x0F) == 0 {
+                let polled = s.nat.poll_rx();
+                enqueue_nat_rx(&mut s.pending_rx_frames, polled);
+                drain_nat_rx_to_guest(&mut self.vnet, s);
             }
 
             if (s.vm.regs().rflags & (1 << 9)) != 0 {
@@ -1055,6 +1089,33 @@ impl ChromeMicroVmRuntime {
     }
 }
 
+fn enqueue_nat_rx(pending: &mut VecDeque<Vec<u8>>, frames: Vec<Vec<u8>>) {
+    for f in frames {
+        if pending.len() >= MAX_PENDING_RX_FRAMES {
+            pending.pop_front();
+        }
+        pending.push_back(f);
+    }
+}
+
+fn drain_nat_rx_to_guest(vnet: &mut VirtioMmioDevice, s: &mut LinuxVmSession) {
+    let mut injected = false;
+    while !s.pending_rx_frames.is_empty() && vnet.has_net_rx_avail(s.vm.memory()) {
+        let Some(frame) = s.pending_rx_frames.front() else {
+            break;
+        };
+        if vnet.inject_net_rx_mem(s.vm.memory_mut(), frame) {
+            let _ = s.pending_rx_frames.pop_front();
+            injected = true;
+        } else {
+            break;
+        }
+    }
+    if injected {
+        s.pending_net_irq = true;
+    }
+}
+
 fn inject_pending_irq(s: &mut LinuxVmSession, allow_periodic_timer: bool) -> bool {
     if s.pending_blk_irq && s.chipset.is_irq_unmasked(VIRTIO_BLK_IRQ as u8) {
         if s.vm
@@ -1181,16 +1242,27 @@ pub fn status_snapshot() -> MicroVmStatusSnapshot {
     let assets = probe_offline_assets();
     let rt = with_runtime(|r| {
         let (last_backend, last_hw_executed, last_ept_or_npt_built, last_exits, last_guest_out, rep_zc) =
-            match &r.last_report {
-                Some(rep) => (
-                    rep.backend,
-                    rep.hw_executed,
-                    rep.ept_or_npt_built,
-                    rep.exits,
-                    rep.guest_out.clone(),
-                    rep.shm_zc_ok,
-                ),
-                None => (caps.backend, false, false, 0, String::new(), false),
+            if let Some(ref s) = r.session {
+                (
+                    s.vm.backend(),
+                    s.exits > 0 && s.error.is_none(),
+                    true,
+                    s.exits,
+                    r.last_console_lines.last().cloned().unwrap_or_default(),
+                    s.shm_zc,
+                )
+            } else {
+                match &r.last_report {
+                    Some(rep) => (
+                        rep.backend,
+                        rep.hw_executed,
+                        rep.ept_or_npt_built,
+                        rep.exits,
+                        rep.guest_out.clone(),
+                        rep.shm_zc_ok,
+                    ),
+                    None => (caps.backend, false, false, 0, String::new(), false),
+                }
             };
         let shm_zc_ok = r.surface.is_pmm_backed() && rep_zc;
         let session_running = r.session.is_some();
@@ -1329,7 +1401,12 @@ pub fn service_tick() -> bool {
         return session_active();
     };
     if rt.session.is_some() {
-        if let SliceOutcome::Ended(reason) = rt.session_run_slice(SESSION_SLICE_MAX_EXITS) {
+        let outcome = rt.session_run_slice(SESSION_SLICE_MAX_EXITS);
+        if let Some(ref s) = rt.session {
+            LAST_EXITS.store(s.exits, Ordering::Release);
+        }
+        LAST_FRAME_SEQ.store(rt.surface.frame_seq(), Ordering::Release);
+        if let SliceOutcome::Ended(reason) = outcome {
             let _ = rt.finish_session(reason);
         }
     }
@@ -1379,7 +1456,7 @@ pub fn guest_clipboard() -> String {
     with_runtime(|r| r.surface.guest_clipboard()).unwrap_or_default()
 }
 
-/// Verifies `v63.0.0` `WMIN` v2 mailboxes, IME/clipboard events, IEEE CRC32, and `iomem=relaxed`.
+/// Verifies `v64.0.0` `WMIN` v2 mailboxes, IME/clipboard events, IEEE CRC32, and `iomem=relaxed`.
 pub fn microvm_v62_selftest() -> bool {
     let size_ok = core::mem::size_of::<SharedInputRing>() == 4096
         && SHARED_INPUT_VERSION == 2;
@@ -1468,7 +1545,7 @@ pub fn microvm_v62_selftest() -> bool {
     ok
 }
 
-/// Verifies `v63.0.0` extent mapping, read-only VirtIO-Blk, session lifecycle, resizable surface, and session cmdline.
+/// Verifies `v64.0.0` extent mapping, read-only VirtIO-Blk, session lifecycle, resizable surface, and session cmdline.
 pub fn microvm_v63_selftest() -> bool {
     // 1. Extent mapping & coalesced boundary math.
     let exts = [(100u64, 4u64), (200u64, 6u64)];
@@ -1585,6 +1662,117 @@ pub fn microvm_v63_selftest() -> bool {
             blk_ro_ok,
             session_ok,
             cmdline_ok
+        );
+    }
+    ok
+}
+
+/// Verifies `v64.0.0` MicroVM Virtual NAT gateway protocols and paged VirtIO-Net `inject_net_rx_mem` round-trip.
+pub fn microvm_v64_nat_selftest() -> bool {
+    let nat_ok = microvm_nat::microvm_nat_selftest();
+
+    struct FlatGuestMem(Vec<u8>);
+    impl GuestMemoryAccess for FlatGuestMem {
+        fn read_bytes(&self, gpa: u64, buf: &mut [u8]) -> Result<(), &'static str> {
+            let start = gpa as usize;
+            let end = start.checked_add(buf.len()).ok_or("oob")?;
+            if end > self.0.len() {
+                return Err("oob");
+            }
+            buf.copy_from_slice(&self.0[start..end]);
+            Ok(())
+        }
+        fn write_bytes(&mut self, gpa: u64, data: &[u8]) -> Result<(), &'static str> {
+            let start = gpa as usize;
+            let end = start.checked_add(data.len()).ok_or("oob")?;
+            if end > self.0.len() {
+                return Err("oob");
+            }
+            self.0[start..end].copy_from_slice(data);
+            Ok(())
+        }
+    }
+
+    let guest_mac = DEFAULT_GUEST_MAC;
+    let mut vnet = VirtioMmioDevice::new_net(VIRTIO_NET_GPA, VIRTIO_NET_IRQ, guest_mac);
+    // Queue 0 (RX)
+    vnet.mmio_write(MMIO_REG_QUEUE_SEL, 0);
+    vnet.mmio_write(MMIO_REG_QUEUE_NUM, 8);
+    vnet.mmio_write(MMIO_REG_QUEUE_DESC_LOW, 0x0000);
+    vnet.mmio_write(MMIO_REG_QUEUE_DRIVER_LOW, 0x0200);
+    vnet.mmio_write(MMIO_REG_QUEUE_DEVICE_LOW, 0x0400);
+    vnet.mmio_write(MMIO_REG_QUEUE_READY, 1);
+    // Queue 1 (TX)
+    vnet.mmio_write(MMIO_REG_QUEUE_SEL, 1);
+    vnet.mmio_write(MMIO_REG_QUEUE_NUM, 8);
+    vnet.mmio_write(MMIO_REG_QUEUE_DESC_LOW, 0x0600);
+    vnet.mmio_write(MMIO_REG_QUEUE_DRIVER_LOW, 0x0800);
+    vnet.mmio_write(MMIO_REG_QUEUE_DEVICE_LOW, 0x0A00);
+    vnet.mmio_write(MMIO_REG_QUEUE_READY, 1);
+    vnet.mmio_write(MMIO_REG_STATUS, 0x0F);
+
+    let mut mem = FlatGuestMem(alloc::vec![0u8; 8192]);
+    let write_desc = |buf: &mut [u8], table: usize, idx: usize, addr: u64, len: u32, flags: u16| {
+        let off = table + idx * 16;
+        buf[off..off + 8].copy_from_slice(&addr.to_le_bytes());
+        buf[off + 8..off + 12].copy_from_slice(&len.to_le_bytes());
+        buf[off + 12..off + 14].copy_from_slice(&flags.to_le_bytes());
+        buf[off + 14..off + 16].copy_from_slice(&0u16.to_le_bytes());
+    };
+
+    // Place a guest ARP request for 10.0.20.1 into TX queue 1 and a 256-byte RX buffer into queue 0.
+    let mut arp_req = alloc::vec![0u8; 42];
+    arp_req[0..6].fill(0xFF);
+    arp_req[6..12].copy_from_slice(&guest_mac);
+    arp_req[12..14].copy_from_slice(&0x0806u16.to_be_bytes());
+    arp_req[14..16].copy_from_slice(&1u16.to_be_bytes());
+    arp_req[16..18].copy_from_slice(&0x0800u16.to_be_bytes());
+    arp_req[18] = 6;
+    arp_req[19] = 4;
+    arp_req[20..22].copy_from_slice(&1u16.to_be_bytes());
+    arp_req[22..28].copy_from_slice(&guest_mac);
+    arp_req[28..32].copy_from_slice(&microvm_nat::NAT_GUEST_IP);
+    arp_req[38..42].copy_from_slice(&microvm_nat::NAT_GATEWAY_IP);
+
+    mem.0[0x0C0C..0x0C0C + arp_req.len()].copy_from_slice(&arp_req);
+    write_desc(&mut mem.0, 0x0600, 0, 0x0C00, (12 + arp_req.len()) as u32, 0);
+    mem.0[0x0802..0x0804].copy_from_slice(&1u16.to_le_bytes());
+    mem.0[0x0804..0x0806].copy_from_slice(&0u16.to_le_bytes());
+
+    write_desc(&mut mem.0, 0x0000, 0, 0x0E00, 256, 2); // VIRTQ_DESC_F_WRITE = 2
+    mem.0[0x0202..0x0204].copy_from_slice(&1u16.to_le_bytes());
+    mem.0[0x0204..0x0206].copy_from_slice(&0u16.to_le_bytes());
+
+    let mut nat = MicroVmNat::with_guest_mac(guest_mac);
+    let tx_cnt = vnet.process_net_tx_mem(&mut mem);
+    let mut rx_mem_ok = false;
+    if tx_cnt == 1 {
+        if let Some(tx_frame) = vnet.pop_net_tx_frame() {
+            let replies = nat.handle_guest_frame(&tx_frame);
+            if replies.len() == 1
+                && vnet.has_net_rx_avail(&mem)
+                && vnet.inject_net_rx_mem(&mut mem, &replies[0])
+                && !vnet.has_net_rx_avail(&mem)
+            {
+                let used_idx = u16::from_le_bytes([mem.0[0x0402], mem.0[0x0403]]);
+                let num_bufs = u16::from_le_bytes([mem.0[0x0E0A], mem.0[0x0E0B]]);
+                let rx_slice = &mem.0[0x0E0C..0x0E0C + replies[0].len()];
+                rx_mem_ok = used_idx == 1
+                    && num_bufs == 1
+                    && rx_slice == replies[0].as_slice()
+                    && rx_slice[22..28] == microvm_nat::NAT_GATEWAY_MAC;
+            }
+        }
+    }
+
+    let ok = nat_ok && rx_mem_ok;
+    if ok {
+        serial_println!("[wmos] microvm_v64_nat selftest ok nat=ok rx_mem=ok");
+    } else {
+        serial_println!(
+            "[wmos] microvm_v64_nat selftest fail nat={} rx_mem={}",
+            nat_ok,
+            rx_mem_ok
         );
     }
     ok

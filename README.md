@@ -1,6 +1,6 @@
-# WMOS (`v63.0.0` — Persistent Linux MicroVM + Streamed ext4 Rootfs + Stage-1 Modules + `WMIN v2` + 0-Disk ISO TrueType/`GlassCache` + 2.5GbE NIC Matrix) — Dual-Arch Universal Commercial OS
+# WMOS (`v64.0.0` — MicroVM VirtIO-Net NAT + Persistent Prefs & Right-Click + Live Ed25519 App Store + Settings OTA/Crash UX) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时**）多核微内核**全形态融合商用操作系统**（新增**持续运行 Linux Chrome MicroVM 会话** `LinuxVmSession`：FAT32 Extent 流式只读 `ext4` rootfs、`VIRTIO_BLK_F_RO`、最高 `1024 MiB` 客户机内存、`microvm start/stop/nav` 时间片无上限调度、PID 1 `SYS_finit_module` Stage-1 模块加载与 `--rootfs-probe`/`--mode alpine-chromium` 统一镜像构建；同时保留双向 `WMIN v2` + IEEE CRC32、0-盘 Live ISO TrueType 与 `< 4 MiB` `GlassCache`、Intel/Realtek 2.5GbE 网卡矩阵、GUI 安装向导、`WMOS-Launcher.apk v63.0.0`、4K 工作室摄影壁纸、开箱自动联网与 TLS 1.2 回退，`285` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时**）多核微内核**全形态融合商用操作系统**（新增 **MicroVM VirtIO-Net 虚拟 NAT 网关** `10.0.20.1/24` <-> `10.0.20.2/24` 与 `virtio_net.ko` 自动联网、**持久化系统偏好引擎** `/disk/wmos-prefs.cfg`、**全局液态玻璃右键菜单**与 Finder 全能文件关联、**6 款 Ed25519 签名 `.wapp` 实时应用商店** `/disk/apps/registry.cfg`、`crash::human_summary()` 与 **Settings `Update` 标签页**（A/B OTA 预检 + 崩溃恢复）；同时保留持续运行 `LinuxVmSession` 流式只读 `ext4` rootfs、双向 `WMIN v2` + IEEE CRC32、0-盘 Live ISO TrueType 与 `< 4 MiB` `GlassCache`、Intel/Realtek 2.5GbE 网卡矩阵、GUI 安装向导、`WMOS-Launcher.apk v64.0.0`、4K 工作室摄影壁纸、开箱自动联网与 TLS 1.2 回退，`286` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -24,12 +24,17 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v63.0.0`：持续运行 Linux MicroVM 会话 + 流式只读 ext4 rootfs + Stage-1 模块加载）
+## 核心特性（`v64.0.0`：MicroVM VirtIO-Net NAT 联网 + 持久化偏好与右键菜单 + Ed25519 签名商店 + Settings 更新/崩溃恢复）
+
+- **商业化基础核心三线补齐（`v64.0.0` 新增，`microvm_nat.rs`、`prefs.rs`、`pkg/store_live.rs`、`desktop.rs`、`apps.rs`、`crash.rs`）**：
+  - **MicroVM VirtIO-Net 虚拟 NAT 网关（`microvm_nat.rs`、`net/tcp.rs`、`microvm_dev.rs`、`chrome_microvm.rs`、`tools/wmos_build_linux_chrome_disk.sh`）**：纯整数实现 `10.0.20.1/24` <-> `10.0.20.2/24` 虚拟网关（ARP/DHCP/ICMP/UDP DNS + `wmos.local`/TCP NAT `MAX_NAT_TCP=16` + 本地 `10.0.20.1:80` 与外部 `NatTcpSocket` 宿主代理）、自动打包 `virtio_net.ko` 与 `eth0` 初始化、修复实时 `microvm status` `exits` 计数，并通过 CI Stage `[6e/6]` 端到端客户机 DNS+TCP 实测（`net_nat ok`）。
+  - **持久化偏好、液态玻璃右键菜单与全能文件关联（`prefs.rs`、`desktop.rs`、`browser.rs`、`shell.rs`）**：新增 `/disk/wmos-prefs.cfg` 与 `prefs [show|set|reset|selftest]` 跨冷重启恢复主题/语言/音量/主机名/DNS；桌面接入 MicroVM 新帧实时重绘、桌面 5 项与应用 4 项液态玻璃右键菜单（Chrome Linux 模式直通右键事件）及 Finder 文本/图片/影音/网页通用关联打开。
+  - **实时 Ed25519 签名 `.wapp` 应用商店与 Settings `Update` 标签页（`pkg/store_live.rs`、`arch/crash.rs`、`gfx/apps.rs`）**：内置 6 款 Ed25519 签名 `.wapp` 应用与 `/disk/apps/registry.cfg` 持久化注册表（拒绝篡改与吊销密钥），`AppStoreApp` 支持实时安装/启动/卸载；`SettingsApp` 新增第 5 个 `Update` 标签页集成 A/B OTA 预检与 `crash::human_summary()` 可读崩溃摘要/一键清理（扩展 `appstore`/`crash` Shell 命令，总计 `286` 条）。
 
 - **持续运行 Linux Chrome MicroVM（`v63.0.0` 新增，`fat32.rs`、`microvm_dev.rs`、`linux_boot.rs`、`chrome_microvm.rs`、`browser.rs`、`tools/wmos_chrome_microvm_guest.c`、`tools/wmos_build_linux_chrome_disk.sh`）**：
   - **FAT32 流式 Extent 与只读 `VirtIO-Blk`**：`file_extents_with_bus()` + `BlkBackend::HostExtents`（64 扇区缓存 + `VIRTIO_BLK_F_RO`），无需将数百 MiB `chrome-rootfs.ext4` 读入堆内存；PMM 共享表面容量扩展至 `1024×768`。
   - **时间片无上限会话与命令**：新增 `microvm start [ram_mib]`（最高 `1024 MiB` 默认，异步不阻塞）、`microvm nav <url>`、`microvm stop`、`microvm status` 会话状态行；保持宿主 `IF=1`，`Browser` `Linux` 模式改为非阻塞启动。
-  - **PID 1 Stage-1 与统一构建器**：自动 `SYS_finit_module` 加载 `virtio_mmio`/`virtio_blk`/`ext4` 传递依赖、`MS_RDONLY` 挂载 `/dev/vda` 并 `chroot` 至 `/sbin/wmos-chrome-init`；CI Stage `[6e/6]` 以 Alpine `--rootfs-probe` 端到端实测完整生命周期（真实 Chromium 可通过 `--mode alpine-chromium` 在 Linux/WSL 构建后在 VMware/物理机 VT-x 上运行，客户机 NAT 网络桥接将于后续版本补齐）。
+  - **PID 1 Stage-1 与统一构建器**：自动 `SYS_finit_module` 加载 `virtio_mmio`/`virtio_blk`/`virtio_net`/`ext4` 传递依赖、`MS_RDONLY` 挂载 `/dev/vda` 并 `chroot` 至 `/sbin/wmos-chrome-init`；CI Stage `[6e/6]` 以 Alpine `--rootfs-probe` 端到端实测完整生命周期与 NAT 联网（真实 Chromium 可通过 `--mode alpine-chromium` 在 Linux/WSL 构建后在 VMware/物理机 VT-x 上运行）。
 
 - **商业化三线齐发（`v62.0.0` 新增）**：
   - **双向 `WMIN v2` 与 Linux PID 1 实时 `WMFB` 视口（`microvm_dev.rs`、`linux_boot.rs`、`chrome_microvm.rs`、`browser.rs`、`tools/wmos_chrome_microvm_guest.c`）**：新增 `INPUT_EV_IME_UTF8=8`/`CLIPBOARD_SYNC=9`/`MOUSE_RIGHT=10`/`AUDIO_CTL=11` 与 IEEE CRC32；Linux 6.12 命令行启用 `iomem=relaxed`，静态 C99 PID 1 `/init` 实机 `mmap` `/dev/mem` 渲染双帧 `320×200` Chrome 视口并回写剪贴板确认；Browser `Linux` 模式显示 `ZC-SHM`、`IME+Clip` 与 `Seq#N`。

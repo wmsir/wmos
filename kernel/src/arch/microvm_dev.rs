@@ -1141,6 +1141,81 @@ impl VirtioMmioDevice {
         processed
     }
 
+    /// Non-mutating check returning `true` when VirtIO-Net RX queue 0 has at least one available buffer.
+    pub fn has_net_rx_avail<M: GuestMemoryAccess>(&self, mem: &M) -> bool {
+        if self.device_id != VIRTIO_DEV_NET {
+            return false;
+        }
+        let q = self.queues[0];
+        if !q.ready || q.num == 0 || q.num > VIRTIO_MMIO_QUEUE_NUM_MAX {
+            return false;
+        }
+        let Some(avail_idx) = guest_read_u16_mem(mem, q.driver_addr + 2) else {
+            return false;
+        };
+        q.last_avail_idx != avail_idx
+    }
+
+    /// Injects an incoming Ethernet frame with a 12-byte `virtio_net_hdr_v1` into RX queue 0
+    /// through a paged [`GuestMemoryAccess`] backend.
+    pub fn inject_net_rx_mem<M: GuestMemoryAccess>(&mut self, mem: &mut M, frame: &[u8]) -> bool {
+        if self.device_id != VIRTIO_DEV_NET || frame.is_empty() || frame.len() > MAX_ETH_FRAME_LEN {
+            return false;
+        }
+        let q = self.queues[0];
+        if !q.ready || q.num == 0 || q.num > VIRTIO_MMIO_QUEUE_NUM_MAX {
+            return false;
+        }
+
+        let Some(avail_idx) = guest_read_u16_mem(mem, q.driver_addr + 2) else {
+            return false;
+        };
+        if q.last_avail_idx == avail_idx {
+            return false;
+        }
+        let slot = (q.last_avail_idx as u32 % q.num) as u64;
+        let Some(head) = guest_read_u16_mem(mem, q.driver_addr + 4 + slot * 2) else {
+            return false;
+        };
+        let chain = read_desc_chain_mem(mem, q.desc_addr, q.num, head);
+
+        let total_len = VIRTIO_NET_HDR_LEN + frame.len();
+        let mut writable_cap = 0usize;
+        for desc in &chain {
+            if (desc.flags & VIRTQ_DESC_F_WRITE) != 0 {
+                writable_cap = writable_cap.saturating_add(desc.len as usize);
+            }
+        }
+        if writable_cap < total_len {
+            return false;
+        }
+
+        let mut pkt = [0u8; VIRTIO_NET_HDR_LEN + MAX_ETH_FRAME_LEN];
+        pkt[10..12].copy_from_slice(&1u16.to_le_bytes()); // num_buffers = 1
+        pkt[VIRTIO_NET_HDR_LEN..total_len].copy_from_slice(frame);
+
+        let mut cursor = 0usize;
+        for desc in &chain {
+            if (desc.flags & VIRTQ_DESC_F_WRITE) == 0 || cursor >= total_len {
+                continue;
+            }
+            let take = (desc.len as usize).min(total_len - cursor);
+            if mem.write_bytes(desc.addr, &pkt[cursor..cursor + take]).is_err() {
+                return false;
+            }
+            cursor += take;
+        }
+
+        let mut used_idx = q.used_idx;
+        if !push_used_elem_mem(mem, q.device_addr, q.num, &mut used_idx, head as u32, total_len as u32) {
+            return false;
+        }
+        self.queues[0].last_avail_idx = q.last_avail_idx.wrapping_add(1);
+        self.queues[0].used_idx = used_idx;
+        self.interrupt_status |= 0x01;
+        true
+    }
+
     fn handle_blk_chain_mem<M: GuestMemoryAccess>(
         &mut self,
         mem: &mut M,
@@ -2751,6 +2826,47 @@ pub fn microvm_dev_selftest() -> bool {
         || u16::from_le_bytes([net_ram[0x0E0A], net_ram[0x0E0B]]) != 1
         || &net_ram[0x0E0C..0x0E0C + rx_frame.len()] != rx_frame
         || read_used_idx(&net_ram, 0x0400) != 1
+    {
+        return false;
+    }
+
+    struct SliceMem<'a>(&'a mut [u8]);
+    impl GuestMemoryAccess for SliceMem<'_> {
+        fn read_bytes(&self, gpa: u64, buf: &mut [u8]) -> Result<(), &'static str> {
+            let start = gpa as usize;
+            let end = start.checked_add(buf.len()).ok_or("oob")?;
+            if end > self.0.len() {
+                return Err("oob");
+            }
+            buf.copy_from_slice(&self.0[start..end]);
+            Ok(())
+        }
+        fn write_bytes(&mut self, gpa: u64, data: &[u8]) -> Result<(), &'static str> {
+            let start = gpa as usize;
+            let end = start.checked_add(data.len()).ok_or("oob")?;
+            if end > self.0.len() {
+                return Err("oob");
+            }
+            self.0[start..end].copy_from_slice(data);
+            Ok(())
+        }
+    }
+
+    let rx_frame_mem = b"\x52\x54\x00\x12\x34\x56\x52\x54\x00\x60\x00\xFE\x08\x00WMOS-ETH-MEM";
+    write_desc(&mut net_ram, 0x0000, 1, 0x1000, 256, VIRTQ_DESC_F_WRITE, 0);
+    write_avail(&mut net_ram, 0x0200, 1, 1, 2);
+    {
+        let mut smem = SliceMem(&mut net_ram);
+        if !vnet.has_net_rx_avail(&smem)
+            || !vnet.inject_net_rx_mem(&mut smem, rx_frame_mem)
+            || vnet.has_net_rx_avail(&smem)
+        {
+            return false;
+        }
+    }
+    if u16::from_le_bytes([net_ram[0x100A], net_ram[0x100B]]) != 1
+        || &net_ram[0x100C..0x100C + rx_frame_mem.len()] != rx_frame_mem
+        || read_used_idx(&net_ram, 0x0400) != 2
     {
         return false;
     }

@@ -1455,3 +1455,282 @@ pub fn ooo_selftest() -> bool {
 
     true
 }
+
+const NAT_TCP_MSS: usize = 1440;
+const NAT_TCP_BUF_CAP: usize = 64 * 1024;
+const NAT_SYN_RETRY_TICKS: u64 = 100;
+const NAT_SYN_TIMEOUT_TICKS: u64 = 300;
+
+/// Connection state for a non-blocking host-side NAT TCP proxy socket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NatTcpState {
+    SynSent,
+    Established,
+    Closed,
+}
+
+/// Non-blocking host TCP socket used by the MicroVM NAT gateway to bridge external connections.
+pub struct NatTcpSocket {
+    dst_ip: [u8; 4],
+    dst_mac: [u8; 6],
+    src_port: u16,
+    dst_port: u16,
+    syn_seq: u32,
+    snd_nxt: u32,
+    rcv_nxt: u32,
+    state: NatTcpState,
+    rx_buf: Vec<u8>,
+    tx_pending: Vec<u8>,
+    peer_fin: bool,
+    peer_rst: bool,
+    open_tick: u64,
+    syn_retried: bool,
+}
+
+impl NatTcpSocket {
+    /// Initiates a non-blocking host TCP handshake (`SYN`) to `dst_ip:dst_port`.
+    pub fn open(dst_ip: [u8; 4], dst_port: u16) -> Result<Self, &'static str> {
+        if !net::is_up() {
+            return Err("Network interface is down");
+        }
+        let dst_mac = net::resolve_next_hop_mac(dst_ip)?;
+        let src_port = 50000 + (EPHEMERAL_TCP.fetch_add(1, Ordering::Relaxed) % 10000);
+        let isn = ((pit::ticks() as u32).wrapping_mul(2_654_435_761))
+            ^ 0x574D_6400
+            ^ ((src_port as u32) << 16);
+        let now = pit::ticks();
+
+        let sock = Self {
+            dst_ip,
+            dst_mac,
+            src_port,
+            dst_port,
+            syn_seq: isn,
+            snd_nxt: isn.wrapping_add(1),
+            rcv_nxt: 0,
+            state: NatTcpState::SynSent,
+            rx_buf: Vec::new(),
+            tx_pending: Vec::new(),
+            peer_fin: false,
+            peer_rst: false,
+            open_tick: now,
+            syn_retried: false,
+        };
+        sock.send_raw(TCP_SYN, isn, 0, &[])?;
+        Ok(sock)
+    }
+
+    pub fn is_established(&self) -> bool {
+        self.state == NatTcpState::Established
+    }
+
+    pub fn peer_fin(&self) -> bool {
+        self.peer_fin
+    }
+
+    pub fn peer_rst(&self) -> bool {
+        self.peer_rst
+    }
+
+    fn send_raw(&self, flags: u8, seq: u32, ack: u32, payload: &[u8]) -> Result<(), &'static str> {
+        let tcp_len = 20 + payload.len();
+        if tcp_len > 1480 {
+            return Err("NAT TCP segment exceeds IPv4 MTU");
+        }
+        let src_ip = net::config().ip;
+        let mut buf = [0u8; 1480];
+        buf[0..2].copy_from_slice(&self.src_port.to_be_bytes());
+        buf[2..4].copy_from_slice(&self.dst_port.to_be_bytes());
+        buf[4..8].copy_from_slice(&seq.to_be_bytes());
+        buf[8..12].copy_from_slice(&ack.to_be_bytes());
+        buf[12] = 0x50;
+        buf[13] = flags;
+        buf[14..16].copy_from_slice(&32768u16.to_be_bytes());
+        buf[16..18].copy_from_slice(&[0, 0]);
+        buf[18..20].copy_from_slice(&[0, 0]);
+        if !payload.is_empty() {
+            buf[20..tcp_len].copy_from_slice(payload);
+        }
+        let csum = net::pseudo_header_checksum(src_ip, self.dst_ip, IP_PROTO_TCP, &buf[..tcp_len]);
+        buf[16..18].copy_from_slice(&csum.to_be_bytes());
+        net::send_ipv4_packet(self.dst_mac, self.dst_ip, IP_PROTO_TCP, &buf[..tcp_len])
+    }
+
+    fn transmit_payload(&mut self, data: &[u8]) -> Result<(), &'static str> {
+        let mut off = 0usize;
+        while off < data.len() {
+            let chunk_len = (data.len() - off).min(NAT_TCP_MSS);
+            let flags = if off + chunk_len >= data.len() {
+                TCP_PSH | TCP_ACK
+            } else {
+                TCP_ACK
+            };
+            self.send_raw(flags, self.snd_nxt, self.rcv_nxt, &data[off..off + chunk_len])?;
+            self.snd_nxt = self.snd_nxt.wrapping_add(chunk_len as u32);
+            TCP_TX_SEGMENTS.fetch_add(1, Ordering::Relaxed);
+            off += chunk_len;
+        }
+        Ok(())
+    }
+
+    /// Sends payload bytes immediately when established, or queues them until `SYN+ACK` completes.
+    pub fn send(&mut self, data: &[u8]) -> Result<(), &'static str> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        match self.state {
+            NatTcpState::SynSent => {
+                let avail = NAT_TCP_BUF_CAP.saturating_sub(self.tx_pending.len());
+                let take = data.len().min(avail);
+                self.tx_pending.extend_from_slice(&data[..take]);
+                Ok(())
+            }
+            NatTcpState::Established => self.transmit_payload(data),
+            NatTcpState::Closed => Err("NAT TCP socket is closed"),
+        }
+    }
+
+    /// Inspects one raw host Ethernet frame; returns `true` if it belonged to this socket.
+    pub fn feed_host_frame(&mut self, frame: &[u8]) -> bool {
+        if self.state == NatTcpState::Closed || frame.len() < 34 {
+            return false;
+        }
+        if u16::from_be_bytes([frame[12], frame[13]]) != 0x0800 {
+            return false;
+        }
+        let ip = &frame[14..];
+        let ihl = ((ip[0] & 0x0F) as usize) * 4;
+        if (ip[0] >> 4) != 4 || ihl < 20 || ip.len() < ihl || ip[9] != IP_PROTO_TCP {
+            return false;
+        }
+        let total_len = (u16::from_be_bytes([ip[2], ip[3]]) as usize).min(ip.len());
+        if total_len < ihl + 20 {
+            return false;
+        }
+        let src_ip = [ip[12], ip[13], ip[14], ip[15]];
+        let dst_ip = [ip[16], ip[17], ip[18], ip[19]];
+        if src_ip != self.dst_ip || dst_ip != net::config().ip {
+            return false;
+        }
+        let tcp = &ip[ihl..total_len];
+        let sp = u16::from_be_bytes([tcp[0], tcp[1]]);
+        let dp = u16::from_be_bytes([tcp[2], tcp[3]]);
+        if sp != self.dst_port || dp != self.src_port {
+            return false;
+        }
+        let data_off = ((tcp[12] >> 4) as usize) * 4;
+        if data_off < 20 || tcp.len() < data_off {
+            return true;
+        }
+        let flags = tcp[13];
+        let seq = u32::from_be_bytes([tcp[4], tcp[5], tcp[6], tcp[7]]);
+        let ack = u32::from_be_bytes([tcp[8], tcp[9], tcp[10], tcp[11]]);
+        let payload = &tcp[data_off..];
+
+        if (flags & TCP_RST) != 0 {
+            self.peer_rst = true;
+            self.state = NatTcpState::Closed;
+            return true;
+        }
+
+        match self.state {
+            NatTcpState::SynSent => {
+                if (flags & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK) && ack == self.snd_nxt {
+                    self.rcv_nxt = seq.wrapping_add(1);
+                    self.state = NatTcpState::Established;
+                    let _ = self.send_raw(TCP_ACK, self.snd_nxt, self.rcv_nxt, &[]);
+                    if !self.tx_pending.is_empty() {
+                        let queued = core::mem::take(&mut self.tx_pending);
+                        let _ = self.transmit_payload(&queued);
+                    }
+                }
+            }
+            NatTcpState::Established => {
+                let mut need_ack = false;
+                if !payload.is_empty() && seq == self.rcv_nxt {
+                    let avail = NAT_TCP_BUF_CAP.saturating_sub(self.rx_buf.len());
+                    let take = payload.len().min(avail);
+                    if take > 0 {
+                        self.rx_buf.extend_from_slice(&payload[..take]);
+                        self.rcv_nxt = self.rcv_nxt.wrapping_add(take as u32);
+                        need_ack = true;
+                    }
+                } else if !payload.is_empty() && seq.wrapping_sub(self.rcv_nxt) >= 0x8000_0000 {
+                    need_ack = true;
+                }
+                if (flags & TCP_FIN) != 0 {
+                    if seq.wrapping_add(payload.len() as u32) == self.rcv_nxt {
+                        self.rcv_nxt = self.rcv_nxt.wrapping_add(1);
+                    }
+                    self.peer_fin = true;
+                    need_ack = true;
+                }
+                if need_ack {
+                    let _ = self.send_raw(TCP_ACK, self.snd_nxt, self.rcv_nxt, &[]);
+                }
+            }
+            NatTcpState::Closed => {}
+        }
+
+        true
+    }
+
+    /// Retries a pending `SYN` once and marks the socket reset if the handshake times out.
+    pub fn tick_retransmit(&mut self) {
+        if self.state != NatTcpState::SynSent {
+            return;
+        }
+        let elapsed = pit::ticks().wrapping_sub(self.open_tick);
+        if elapsed >= NAT_SYN_TIMEOUT_TICKS {
+            self.peer_rst = true;
+            self.state = NatTcpState::Closed;
+        } else if !self.syn_retried && elapsed >= NAT_SYN_RETRY_TICKS {
+            self.syn_retried = true;
+            let _ = self.send_raw(TCP_SYN, self.syn_seq, 0, &[]);
+        }
+    }
+
+    /// Drains up to `max_len` received payload bytes from the host TCP buffer.
+    pub fn take_rx(&mut self, max_len: usize) -> Vec<u8> {
+        if self.rx_buf.is_empty() || max_len == 0 {
+            return Vec::new();
+        }
+        let take = self.rx_buf.len().min(max_len);
+        self.rx_buf.drain(..take).collect()
+    }
+
+    /// Sends a graceful `FIN+ACK` to the remote host and marks the socket closed.
+    pub fn close(&mut self) {
+        if self.state == NatTcpState::Established {
+            let _ = self.send_raw(TCP_FIN | TCP_ACK, self.snd_nxt, self.rcv_nxt, &[]);
+            self.snd_nxt = self.snd_nxt.wrapping_add(1);
+        }
+        self.state = NatTcpState::Closed;
+    }
+
+    /// Sends a `RST+ACK` to abort the host-side TCP connection.
+    pub fn reset(&mut self) {
+        if self.state != NatTcpState::Closed {
+            let _ = self.send_raw(TCP_RST | TCP_ACK, self.snd_nxt, self.rcv_nxt, &[]);
+            self.state = NatTcpState::Closed;
+        }
+    }
+}
+
+/// Polls up to `max_frames` Ethernet frames from the host NIC, offering each to `dispatch`.
+/// Frames not claimed by any NAT socket are forwarded to `crate::net::handle_non_tcp_frame`.
+pub fn poll_nat_rx<F: FnMut(&[u8]) -> bool>(max_frames: usize, mut dispatch: F) {
+    if !net::is_up() {
+        return;
+    }
+    let mut rx_buf = [0u8; 2048];
+    for _ in 0..max_frames {
+        let Some(len) = nic::poll_recv(&mut rx_buf) else {
+            break;
+        };
+        let frame = &rx_buf[..len];
+        if !dispatch(frame) {
+            net::handle_non_tcp_frame(frame);
+        }
+    }
+}

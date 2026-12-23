@@ -12,6 +12,7 @@ pub mod io;
 pub mod linux_boot;
 pub mod microvm_dev;
 pub mod microvm_io;
+pub mod microvm_nat;
 pub mod pic;
 pub mod pit;
 pub mod power;

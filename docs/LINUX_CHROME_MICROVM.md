@@ -1,7 +1,7 @@
 # WMOS Linux Chrome MicroVM 技术架构与离线使用指南 / Architecture & Offline User Guide
 
-> **适用组件 / Components**: `kernel/src/arch/vmx_hw.rs`, `kernel/src/arch/microvm_io.rs`, `kernel/src/arch/linux_boot.rs`, `kernel/src/arch/microvm_dev.rs`, `kernel/src/arch/chrome_microvm.rs`, `tools/wmos_chrome_microvm_guest.c`, `tools/wmos_build_linux_chrome_disk.sh`  
-> **版本 / Release**: `v63.0.0`（支持持续运行 `LinuxVmSession`、FAT32 Extent 流式只读 `ext4` rootfs、`SYS_finit_module` Stage-1 模块加载、`microvm start/stop/nav` 与 `--build-probe-bundle` / `--mode alpine-chromium`）  
+> **适用组件 / Components**: `kernel/src/arch/vmx_hw.rs`, `kernel/src/arch/microvm_io.rs`, `kernel/src/arch/linux_boot.rs`, `kernel/src/arch/microvm_dev.rs`, `kernel/src/arch/microvm_nat.rs`, `kernel/src/arch/chrome_microvm.rs`, `tools/wmos_chrome_microvm_guest.c`, `tools/wmos_build_linux_chrome_disk.sh`  
+> **版本 / Release**: `v64.0.0`（支持持续运行 `LinuxVmSession`、FAT32 Extent 流式只读 `ext4` rootfs、`SYS_finit_module` Stage-1 模块加载含 `virtio_net.ko`、纯整数 **VirtIO-Net 虚拟 NAT 网关 `10.0.20.1/24` <-> `10.0.20.2/24`**、`microvm start/stop/nav` 与 `--build-probe-bundle` / `--mode alpine-chromium`）  
 > **运行模式 / Mode**: 100% 离线双内核硬件虚拟化（Intel VT-x / AMD-V MicroVM） / 100% Offline Dual-Kernel Hardware Virtualization
 
 ---
@@ -55,7 +55,7 @@ To run **unmodified Linux Google Chrome / Chromium** (full Blink, V8, WebAssembl
 | `0x0000_7000` (`0x7000`) | `4 KiB` | Linux `boot_params` | x86_64 Linux 零页启动参数（e820 内存图、命令行指针、initrd 基址/长度） |
 | `0x0100_0000` (`16 MiB`) | 可变 / Variable | Linux `bzImage` (`vmlinuz`) | 优先按 `pref_address` 零重定位加载（不足时回落 `0x0020_0000` / `0x0010_0000`） |
 | `0xD000_0000` | `4 KiB` | **VirtIO-Blk MMIO** | 挂载离线磁盘镜像 `chrome-rootfs.ext4` 为 Guest `/dev/vda` |
-| `0xD000_1000` | `4 KiB` | **VirtIO-Net MMIO** | Guest 网络设备（支持离线回环及可选 WMOS 主机 NAT 桥接） |
+| `0xD000_1000` | `4 KiB` | **VirtIO-Net MMIO** | `MicroVmNat` 虚拟 NAT 网关（`10.0.20.1/24` <-> Guest `eth0` `10.0.20.2/24`，ARP/DHCP/ICMP/DNS/TCP 代理与 `10.0.20.1:80` 健康页） |
 | `0xE000_0000` | `64 B + W*H*4` | **Shared Framebuffer (`WMFB`)** | PMM 零拷贝外部帧映射：`SharedFbHeader` (64 字节) + BGRA (`0x00RRGGBB`) 像素 |
 | `0xE100_0000` | `4 KiB` | **Shared Input Ring (`WMIN`)** | PMM 零拷贝外部帧映射：`SharedInputRing`（SPSC 环 + URL 邮箱） |
 | `0xFEE0_0000` | `4 KiB` | **Virtual LAPIC MMIO** | `microvm_io::VirtualLapic` 寄存器仿真窗口 |
@@ -66,7 +66,7 @@ To run **unmodified Linux Google Chrome / Chromium** (full Blink, V8, WebAssembl
 console=ttyS0,115200n8 earlycon=uart,io,0x3f8,115200n8 nokaslr noapic nolapic acpi=off pci=off tsc=reliable lpj=1000000 reboot=k panic=-1 iomem=relaxed mem=<ram>M rdinit=/init virtio_mmio.device=4K@0xd0000000:5 virtio_mmio.device=4K@0xd0001000:6 wmos_fb=0xe0000000 wmos_in=0xe1000000 [wmos_root=/dev/vda]
 ```
 
-> 仅当挂载 `chrome-rootfs.ext4` 时追加 `wmos_root=/dev/vda`；不含 `wmos_root=` 时 PID 1 自动执行轻量双帧自检模式（Stage `[6d/6]`），包含时进入 Stage-1：`SYS_finit_module` 按 `/lib/modules/wmos.order` 加载 `virtio_mmio`/`virtio_blk`/`ext4` 模块 → 轮询 `/dev/vda` → 以 `MS_RDONLY` 挂载至 `/mnt/root` → `MS_MOVE` + `chroot` + `execv("/sbin/wmos-chrome-init")`。
+> 仅当挂载 `chrome-rootfs.ext4` 时追加 `wmos_root=/dev/vda`；不含 `wmos_root=` 时 PID 1 自动执行轻量双帧自检模式（Stage `[6d/6]`），包含时进入 Stage-1：`SYS_finit_module` 按 `/lib/modules/wmos.order` 加载 `virtio_mmio`/`virtio_blk`/`virtio_net`/`ext4` 模块 → 轮询 `/dev/vda` → 以 `MS_RDONLY` 挂载至 `/mnt/root` → `MS_MOVE` + `chroot` + `execv("/sbin/wmos-chrome-init")`。
 
 ---
 
@@ -157,7 +157,7 @@ console=ttyS0,115200n8 earlycon=uart,io,0x3f8,115200n8 nokaslr noapic nolapic ac
 bash tools/wmos_build_linux_chrome_disk.sh --mode alpine-chromium --out-dir dist/wmos-linux-chrome
 ```
 
-该模式与 CI `--build-probe-bundle` 共用完全相同的 **Stage-1 `initramfs.cpio.gz`**（静态 `x86-64-v1` `musl` `/init` + 自动解析的 `virtio_mmio`/`virtio_blk`/`ext4` 模块闭包与 `/lib/modules/wmos.order`）和 `/sbin/wmos-chrome-init`。
+该模式与 CI `--build-probe-bundle` 共用完全相同的 **Stage-1 `initramfs.cpio.gz`**（静态 `x86-64-v1` `musl` `/init` + 自动解析的 `virtio_mmio`/`virtio_blk`/`virtio_net`/`ext4` 模块闭包与 `/lib/modules/wmos.order`）和 `/sbin/wmos-chrome-init`（自动配置 `eth0=10.0.20.2/24`、默认网关 `10.0.20.1` 与 DNS `/tmp/resolv.conf`）。
 
 ### 6.1b 快速验证 Probe 镜像包（无需 Chromium，CI Stage `[6e/6]` 同款）
 
@@ -211,10 +211,10 @@ bash tools/wmos_build_linux_chrome_disk.sh --build-mini-initramfs /tmp/wmos-mini
    microvm stop
    ```
    （也可在 Dock 打开 **Chrome** 浏览器窗口，切换到 **Linux** 模式点击 **Start MicroVM** 非阻塞启动。）
-3. 启动过程中 Stage-1 `/init` 加载 `virtio_blk`/`ext4` 模块、以 `MS_RDONLY` 流式挂载 `/dev/vda`，`/sbin/wmos-chrome-init` 挂载可写 `tmpfs`（`/tmp`、`/run`、`/var/tmp`、`/dev/shm`）并拉起 `Xvfb :99` + `chromium --no-sandbox --disable-gpu --kiosk`（若 rootfs 未包含 Chromium，则自动运行 `--rootfs-probe` 动态渲染 `640×400` 帧）。
-4. 此后 WMOS Chrome 地址栏、鼠标、滚轮、键盘、UTF-8 IME 与双向剪贴板均通过 `0xE100_0000` (`WMIN v2`) 实时转发给 Linux Guest，画面经 `0xE000_0000` (`WMFB`) 同步回窗口画布。
+3. 启动过程中 Stage-1 `/init` 加载 `virtio_blk`/`virtio_net`/`ext4` 模块、以 `MS_RDONLY` 流式挂载 `/dev/vda`，`/sbin/wmos-chrome-init` 挂载可写 `tmpfs`（`/tmp`、`/run`、`/var/tmp`、`/dev/shm`）、自动配置 `eth0`（`10.0.20.2/24`，网关/DNS `10.0.20.1`）并拉起 `Xvfb :99` + `chromium --no-sandbox --disable-gpu --kiosk`（若 rootfs 未包含 Chromium，则自动运行 `--rootfs-probe` 执行 `10.0.20.1` UDP DNS + TCP HTTP 探针并持续动态渲染 `640×400` 帧）。
+4. 此后 WMOS Chrome 地址栏、鼠标（含右键直通 `MOUSE_RIGHT`）、滚轮、键盘、UTF-8 IME 与双向剪贴板均通过 `0xE100_0000` (`WMIN v2`) 实时转发给 Linux Guest，画面经 `0xE000_0000` (`WMFB`) 自动驱动桌面重绘；客户机网络经 `MicroVmNat` 转发至本地 `10.0.20.1` 或宿主网络栈（已连网时支持外部 DNS/ICMP/TCP 代理）。
 
-> **当前诚实边界（`v63.0.0`）**：CI 运行环境无 `/dev/kvm`（使用 TCG 嵌套 AMD-V），因此自动化 Stage `[6e/6]` 使用轻量 Alpine `--rootfs-probe` rootfs 验证完整 Stage-1、只读 ext4、持续渲染、`nav_ack` 与停止链路；完整真实 Chromium 需通过上述 `--mode alpine-chromium` 在 Linux/WSL 构建并在 VMware/物理机 VT-x 上手动启动。此外，**Guest 客户机 NAT 网络桥接尚未接通**，因此当前离线启动的 Chromium 仅打开内置离线欢迎页 `file:///usr/share/wmos/welcome.html`。
+> **当前诚实边界（`v64.0.0`）**：CI 运行环境无 `/dev/kvm`（使用 TCG 嵌套 AMD-V），因此自动化 Stage `[6e/6]` 使用轻量 Alpine `--rootfs-probe` rootfs 验证完整 Stage-1、只读 ext4、`virtio_net.ko` + `10.0.20.1` 虚拟 NAT（`net_nat ok`）、持续渲染、`nav_ack` 与停止链路；完整真实 Chromium 需通过上述 `--mode alpine-chromium` 在 Linux/WSL 构建并在 VMware/物理机 VT-x 上手动启动；在宿主物理网卡已通过 DHCP 联网的实体机/VMware 中，Guest Chromium 可经 `MicroVmNat` 代理访问外部站点（离线时仍可直接打开内置欢迎页与 `http://10.0.20.1/`）。
 
 ---
 
