@@ -32,7 +32,9 @@
   - **原生 ARM64 零分配文本编辑器（`kernel-aarch64/src/{apps_ui,main}.rs`）**：新增 `ArmActiveApp::TextEditor` 与 `.bss` 静态 4 KiB 编辑器缓冲、Liquid Glass 编辑面板（行号槽+语法着色+状态栏）及 `edit`/`nano`/`editor`/`ui editor` 实时 VFS 读写命令，开机自检输出 `[wmos-arm64] editor_v70 selftest ok vfs_edit=ok render=ok`。
   - **集成自检与 CI 覆盖（`main.rs`、`verify-qemu.sh`）**：新增 `h20_v70` 聚合自检（`text_editor` + `desktop_editor`）与 ARM64 `editor_v70` 标记，全线纳入 UEFI Boot #1、冷重启 Boot #2、Stage `[6e/6]` 与 ARM64 校验。
 - **验证结果**：
-  - 本地构建与自检：待本地编译审计与 GitHub Actions 8 阶段双架构 CI 实测后回填。
+  - 本地构建与自检：`kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**`X64_RC=0 X64_WARN=0 X64_ERR=0`**；`SH_CR_TOTAL=0`、`BASH_N=0`、`EMBEDDED_PY_OK`（`7/7` + `1/1`）、`STALE_COUNT=0`、`WMOS_INSTALLER_GUI_SELFTEST_PASS`；`wmos_redteam_audit.py` **`OVERALL VERDICT: PASS`**（`218` 个 Rust 文件 / `249,104` 行，`f32/f64=0`，`15/15` 协议解析器 PASS）。
+  - GitHub Actions 8 阶段双架构 CI（Run [#51670570000](https://github.com/wmsir/wmos/actions/runs/51670570000)）：**`success`**（`19m15s`）！一次通过 `wmos-core`、`x86_64`/`aarch64` 双架构编译、`WMOS-Launcher.apk v70.0.0`（`versionCode=7000`）、`10/10 CERTIFIED` 开源软件认证（`0` 回归、`dist/wmos.iso = 24.72 MiB`、`dist/wmos-aarch64.bin = 0.41 MiB`、`Ring-3 exit=0 Count = 64`）；全线通过 `[wmos] text_editor_v70 selftest ok tabs=ok selection=ok syntax=ok save_open=ok goto=ok`、`[wmos] editor_v70_desktop selftest ok shift_keys=ok shell_edit=ok drag_sel=ok`、`[wmos] h20_v70 selftest ok text_editor=ok desktop_editor=ok` 与 `[wmos] kiosk rendered`；Stage `[6e/6]` 实时输出 `net_nat ok ip=10.0.20.2 gw=10.0.20.1 dns=ok tcp=ok` 与 `microvm session state=running exits=425076 frame_seq=59 ram=512MiB nat_tx=12 nat_rx=6 nat_dns=1 nat_tcp=0`；ARM64 一次通过 `[wmos-arm64] boot ok (v70.0.0)`、`[wmos-arm64] editor_v70 selftest ok vfs_edit=ok render=ok`、`mmulive ok` 与 `el0live ok`。
+  - 5 屏 `v69` vs `v70` 高分辨率并排视觉审查（`boot-preview-v70.png` / `ipados-preview-v70.png` / `ios-preview-v70.png` / `kiosk-preview-v70.png` / `arm64-preview-v70.png`；实测验证 iOS 首屏 `文本编辑器` 居中清晰零裁切与 ARM64 `640x480 · v70.0`）：**`VERDICT: SHIP`**（`5/5 PASS`，零缺陷、零回归）。
 
 ---
 
