@@ -1,6 +1,6 @@
-# WMOS (`v68.0.0` — Apple Golden Master Polish: All Daily-Driver Apps & OOBE/VKB Overhaul + Global Shortcuts & IBeam Cursor + iPadOS/iOS/Kiosk/ARM64 Pixel Perfection) — Dual-Arch Universal Commercial OS
+# WMOS (`v69.0.0` — Apple-Parity Built-In Apps Pro Suite: Calendar/Clock/SmartReminders + Fixed-Point Sci/Prog Calc + Notes/Finder/Settings/AppStore/Home + Safari/Messages/Music/Photos Pro + Live Activity Monitor) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时 + `.bss` 零分配真毛玻璃模糊与 Golden Master 实景桌面**）多核微内核**全形态融合商用操作系统**（将 **Browser / Chat / Calendar / Paint / IoT Hub / VKB / OOBE / Pinyin IME 全部日常交互面升级至 TrueType + 浅/深色全主题 + 悬浮可拖拽苹果滚动条 + 悬停高亮 + `IBeam` 文本光标**，修复多字节中文 UTF-8 切片与浅色输入框缺陷，打通全局 **`Ctrl+W/M/H/N/Tab` 与 `PageUp/PageDown`**，实现 **iPadOS 顶中接力横幅零遮挡、iOS 3×3 无重复网格与蓝文件夹图标、Kiosk 2×2 能力看板与 ARM64 清晰 `V`/`v` 字形对齐**；完整保留 Sequoia 7 槽菜单/拖边吸附/`Alt+Tab` HUD、开机网络偏好与 MicroVM 实时 NAT 遥测、100% CC0/NASA 4K/FHD 光学摄影壁纸、Ed25519 签名 `.wapp` 应用商店、持续运行 `LinuxVmSession`、`WMOS-Launcher.apk v68.0.0`、开箱自动联网与 TLS 1.2 回退，`286` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时 + `.bss` 零分配真毛玻璃模糊与实景桌面**）多核微内核**全形态融合商用操作系统**（将 **日历/时钟/提醒事项、计算器、备忘录、访达、系统设置、应用商店、家庭、Safari 浏览器、信息、音乐/照片播放器、照片修图/预览标注与实时活动监视器** 全套 12 款默认系统应用全面升级对标 Apple macOS Sequoia / iPadOS 18 / iOS 18；完整保留 Liquid Glass 视觉体系、全局苹果快捷键、开机网络偏好与 MicroVM 实时 NAT 遥测、100% CC0/NASA 4K/FHD 光学摄影壁纸、Ed25519 签名 `.wapp` 应用商店、持续运行 `LinuxVmSession`、`WMOS-Launcher.apk v69.0.0`、开箱自动联网与 TLS 1.2 回退，`286` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -24,9 +24,15 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v68.0.0`：Golden Master 日常应用全面翻新、全局苹果快捷键与五屏像素清零）
+## 核心特性（`v69.0.0`：全套默认内置应用全面对标 Apple macOS / iPadOS / iOS）
 
-- **全线日常应用与交互面苹果 Golden Master 精修（`v68.0.0` 新增，`browser.rs`、`chat.rs`、`calendar.rs`、`image_editor.rs`、`vkb.rs`、`oobe.rs`、`icons.rs`、`kiosk.rs`、`player.rs`、`keyboard.rs`、`plugin.rs`、`desktop.rs`、`apps.rs`、`kernel-aarch64/src/{ui,apps_ui}.rs`）**：
+- **全套 12 款默认内置应用 Apple Pro 升级（`v69.0.0` 新增，`calendar.rs`、`apps.rs`、`browser.rs`、`chat.rs`、`player.rs`、`image_editor.rs`、`desktop.rs`、`kernel-aarch64/src/apps_ui.rs`）**：
+  - **日历、时钟与提醒事项 Pro（`calendar.rs`）**：分段 **`Month` / `Week` / `Day` / `Clock`** 四视图、定时日程智能输入解析（`09:30` / `14:00-15:30 !2`）、4 色分类与日/周/月自动滚推重复、周/日视图苹果红实时当前时间线与方向键/`T` 日期导航、**`Day`/`Today`/`Sched`/`All`/`Done` 智能提醒列表**与内联编辑，以及完整苹果时钟套件（AA 进度环专注计时器、100 Hz PIT 计次秒表与 5 城世界时钟）。
+  - **六大生产力内置应用 Pro（`apps.rs`）**：计算器升级 `i128` 9 位纯整数定点小数 + `Basic | Sci | Prog` 模式 + 16 条可点击历史纸带；备忘录新增可折叠 `[Notes]` 侧栏、Markdown 格式条、可点击勾选清单、查找替换（`Ctrl+H`）与未保存保护；访达新增列排序、`Space`/`[Info]` Quick Look 简介面板与 `Ctrl+C/X/V/D/N`/`F2`/`Delete` 快捷键；系统设置新增侧栏搜索、内联 `Hostname`/`DNS`/`Renew DHCP`、存储分类条与滚动；应用商店新增实时搜索/分类胶囊/Ed25519 详情信任页；家庭新增 HomeKit 场景栏、房间过滤、传感器瓦片与亮度/空调控制。
+  - **四大媒体与通讯默认应用 Pro（`browser.rs`、`chat.rs`、`player.rs`、`image_editor.rs`）**：浏览器新增书签/历史/下载侧栏、单页 `75%–150%` 缩放、`Aa` 四主题阅读器弹层、6 标签/固定标签/恢复关闭标签；信息新增会话消息搜索、置顶会话、Apple Tapback 反应、引用回复与 `Delivered`/`Read HH:MM` 回执；音乐/照片新增 `Up Next` 队列、`Bars`/`Mirror`/`Peak`/`Vinyl` 四模式频谱、`Mini` 迷你播放器、照片 `i` EXIF/缩放/幻灯片间隔与收藏红心；修图新增无损 6 档苹果滤镜 + `Compare`、比例裁剪 + 三分线、64 柱直方图 + 一键 `Auto` 增强与 `Arrow`/`Text` 标注工具。
+  - **实时活动监视器 Pro 与 ARM64 同步精修（`desktop.rs`、`kernel-aarch64/src/apps_ui.rs`）**：升级 `CPU | Memory | Disk | Network` 四标签活动监视器（48 采样滚动折线图、Ring-3 + Ring-0 实时合并进程表、安全 `Force Quit` 与内核任务保护），严格基于 `wants_keyboard()` 路由键入与拼音且不抢占终端；ARM64 同步升级 `SysMon` 与 `Files` 列头斑马纹（新增 `h19_v69` 聚合自检）。
+
+- **全线日常应用与交互面苹果 Golden Master 精修（`v68.0.0`，`browser.rs`、`chat.rs`、`calendar.rs`、`image_editor.rs`、`vkb.rs`、`oobe.rs`、`icons.rs`、`kiosk.rs`、`player.rs`、`keyboard.rs`、`plugin.rs`、`desktop.rs`、`apps.rs`、`kernel-aarch64/src/{ui,apps_ui}.rs`）**：
   - **七大日常应用与输入面全面升级**：Browser、Chat、Calendar、Paint、IoT Hub（Apple HomeKit 卡片+拨片）、触控键盘 VKB、中英双语 OOBE 向导与壳感知拼音浮窗全面升级 TrueType 排版、浅/深色全主题适配、悬浮滚动条与悬停高亮；同步根除 `chat.rs` 中文 UTF-8 切片 Panic 隐患与 `calendar.rs` 浅色输入框黑底黑字缺陷。
   - **全局苹果快捷键与系统微交互闭环**：`keyboard.rs` 新增 `CtrlTab`/`PageUp`/`PageDown` 与右 Ctrl/Alt，全局打通 `Ctrl+W`/`Ctrl+M`/`Ctrl+H`/`Ctrl+N`/`Ctrl+Tab`/`PageUp`/`PageDown`；覆盖 `2..=12` 全部应用悬停与移出自动清理、全局 `CursorStyle::IBeam` 文本光标、Terminal 圆角滚动条与 Finder/TextEdit/App Store/IoT 滚动条点击拖拽。
   - **五屏像素级微瑕清零**：修复日历图标 `▪DEC▪` 白点并新增 iOS 珠光蓝文件夹图标；iPadOS 接力 Toast 改置顶中横幅彻底避让分屏影音栏并抬高 Dock 间距；iOS 首屏去重呈对称 3×3 网格并统一 `96%` 电量与实时曲目；Kiosk 右卡补齐 2×2 能力矩阵消除留白并修正单复数；ARM64 重绘锐利 `V`/`v` 字形、UTF-8 宽度对齐、居中标题与单 Terminal 活跃点（新增 `h18_v68` 聚合自检）。

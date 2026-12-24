@@ -18,6 +18,26 @@
 
 ---
 
+## [v69.0.0] - 2026-12-24 (Apple-Parity Default Built-In Apps Pro Suite: Calendar/Week/Day/Clock/Stopwatch/WorldClock/SmartReminders, Fixed-Point Sci/Prog Calculator, Apple Notes/Finder/Settings/AppStore/Home, Safari/Messages/Music/Photos Pro & Live Activity Monitor)
+
+- **变更类型**：`feat` / `gfx` / `ui` / `arm64` / `ci` / `docs`
+- **改动文件**：
+  - `T1-Calendar-Clock-Reminders-Pro`：`kernel/src/gfx/calendar.rs`
+  - `T2-Productivity-Apps-Suite`：`kernel/src/gfx/apps.rs`
+  - `T3-Safari-Messages-Music-Photos-Pro`：`kernel/src/gfx/{browser,chat,player,image_editor}.rs`
+  - `T4-ActivityMonitor-Desktop-ARM64`：`kernel/src/gfx/desktop.rs`、`kernel-aarch64/src/apps_ui.rs`
+  - 集成、校验与文档：`kernel/src/main.rs`、`scripts/{build-images,verify-qemu}.sh`、`tools/wmos_installer_gui.py`、`android/wmos-launcher/{AndroidManifest.xml,src/com/wmos/launcher/MainActivity.java}`、`docs/{DESIGN,CHANGELOG}.md`、`README.md` 及全栈版本常量同步至 `69.0.0` / `26M6900`
+- **变更摘要**：
+  - **日历、时钟与提醒事项 Pro（`calendar.rs`）**：扩展 `ReminderItem`（定时 `start_min`/`duration_min`、4 色分类、优先级、日/周/月重复滚推，向后兼容 11/6/4 列 `/disk/reminders.cfg`），新增智能快捷解析（`09:30`/`14:00-15:30 !2`）、**月/周/日/时钟**四视图分段切换、周/日视图实时苹果红当前时间线与点击排期、方向键与 `T` 跨月/闰年导航、**`Day`/`Today`/`Sched`/`All`/`Done` 智能提醒列表**与内联编辑，以及完整苹果时钟套件（AA 进度环专注计时器、100 Hz PIT 计次秒表、5 城世界时钟，新增 `calendar_v69_selftest()`）。
+  - **六大生产力默认应用升级（`apps.rs`）**：`CalculatorApp` 升级 `i128` 9 位纯整数定点小数、`.` 小数键、千分位、一元 `%`、`Basic | Sci | Prog` 模式与 16 条可点击历史纸带；`NotepadApp` 新增可折叠 `[Notes]` 侧栏、Markdown 格式条、可点击勾选清单、智能回车续写、查找替换（`Ctrl+H`）与未保存确认条；`FilesApp` 新增列排序、`Space`/`[Info]` Quick Look 简介面板与 `Ctrl+C/X/V/D/N`/`F2`/`Delete` 访达快捷键；`SettingsApp` 新增侧栏搜索、内联 `Hostname`/`DNS` + `Renew DHCP`、存储分类条与纵轴滚动；`AppStoreApp` 新增实时搜索、分类筛选与 Ed25519 信任详情页；`IotApp` 新增 HomeKit 场景栏、房间过滤、4 传感器瓦片、亮度/温度调节与自动化规则（新增 `productivity_apps_v69_selftest()`）。
+  - **浏览器、信息、音乐照片与修图预览 Pro（`browser.rs`、`chat.rs`、`player.rs`、`image_editor.rs`）**：`browser.rs` 新增书签/历史/下载左侧栏、单页 `75%–150%` 缩放、`Aa` 四主题阅读器弹层、6 标签上限、固定标签与关闭恢复；`chat.rs` 新增会话/消息搜索、置顶会话、`+1`/`♥`/`HA`/`!`/`?` Apple Tapback 反应、引用回复与 `Delivered`/`Read HH:MM` 回执；`player.rs` 新增 `Up Next` 队列抽屉、专辑/年份元信息、`Bars`/`Mirror`/`Peak`/`Vinyl` 四模式频谱、`Mini` 模式、照片 `i` EXIF/缩放/幻灯片间隔与收藏红心；`image_editor.rs` 新增无损原图 6 档苹果滤镜 + `Compare`、比例裁剪 + 三分线、64 柱实时直方图 + 一键 `Auto` 增强与 `Arrow`/`Text` 标注工具（新增 `media_comms_v69_selftest()`）。
+  - **活动监视器 Pro、桌面路由与 ARM64 同步精修（`desktop.rs`、`kernel-aarch64/src/apps_ui.rs`）**：0 号窗口重构为 `CPU | Memory | Disk | Network` 四标签活动监视器（48 采样滚动折线图、Ring-3 + Ring-0 实时合并可排序/可过滤进程表、安全 `Force Quit` 与内核任务保护，新增 `monitor_v69_selftest()`）；按 `wants_keyboard()` 严格隔离路由键盘与中文拼音输入（保留 CLI `open calc` 不劫持终端）并在 `handle_tick` 驱动监视器采样与日历秒表；ARM64 同步精修 `SysMon` 与 `Files` 列头斑马纹。
+  - **集成自检与 CI 覆盖（`main.rs`、`verify-qemu.sh`）**：新增 `h19_v69` 聚合自检（`calendar` + `productivity` + `media_comms` + `monitor`），全线纳入 UEFI Boot #1、冷重启 Boot #2 与 Stage `[6e/6]` 断言。
+- **验证结果**：
+  - 本地构建与自检：待本地与 GitHub Actions 8 阶段双架构 CI 实测后回填。
+
+---
+
 ## [v68.0.0] - 2026-12-24 (Apple Golden Master Polish: All 7 Daily-Driver Apps & Input/OOBE Overhaul, Global Shortcuts & IBeam Cursor, iPadOS/iOS/Kiosk/ARM64 Pixel Perfection & UTF-8/Light-Mode Bug Fixes)
 
 - **变更类型**：`feat` / `fix` / `gfx` / `ui` / `drivers` / `arm64` / `ci` / `docs`

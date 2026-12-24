@@ -52,7 +52,10 @@ pub(crate) fn is_disk_readonly_path(name: &str) -> bool {
     }
 }
 
-const NOTEPAD_FIND_BAR_H: usize = 24;
+const NOTEPAD_FIND_BAR_H: usize = 44;
+const NOTEPAD_FMT_BAR_H: usize = 22;
+const NOTEPAD_UNSAVED_BAR_H: usize = 24;
+const NOTEPAD_SIDEBAR_W: usize = 136;
 const NOTEPAD_STATUS_BAR_H: usize = 20;
 const NOTEPAD_GUTTER_W: usize = 34;
 
@@ -63,12 +66,26 @@ enum NotepadMode {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum NotepadFindFocus {
+    None,
+    Find,
+    Replace,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum PendingNoteAction {
+    NewDoc,
+    OpenFile(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum MdLineKind<'a> {
     Blank,
     Rule,
     H1(&'a str),
     H2(&'a str),
     H3(&'a str),
+    Check(bool, &'a str),
     Bullet(&'a str),
     Quote(&'a str),
     CodeFence,
@@ -100,6 +117,7 @@ struct NotepadToolbarLayout {
     bh: usize,
     name_x: usize,
     name_w: usize,
+    btn_notes: NotepadBtn,
     btn_new: NotepadBtn,
     btn_load: NotepadBtn,
     btn_save: NotepadBtn,
@@ -115,6 +133,7 @@ struct FindBarLayout {
     input_y: usize,
     input_w: usize,
     input_h: usize,
+    btn_case: NotepadBtn,
     count_x: usize,
     count_w: usize,
     btn_prev: NotepadBtn,
@@ -122,6 +141,11 @@ struct FindBarLayout {
     btn_close: NotepadBtn,
     btn_y: usize,
     btn_h: usize,
+    rep_y: usize,
+    rep_input_x: usize,
+    rep_input_w: usize,
+    btn_rep: NotepadBtn,
+    btn_all: NotepadBtn,
 }
 
 struct StatusBarLayout {
@@ -296,12 +320,16 @@ fn compute_edit_viewport(
     (rows, skip, cur_row, cur_x)
 }
 
-fn find_all_matches(haystack: &str, needle: &str) -> Vec<(usize, usize)> {
+fn find_all_matches_ex(haystack: &str, needle: &str, case_sensitive: bool) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     if needle.is_empty() || haystack.is_empty() {
         return out;
     }
-    let needle_chars: Vec<char> = needle.chars().map(|c| c.to_ascii_lowercase()).collect();
+    let needle_chars: Vec<char> = if case_sensitive {
+        needle.chars().collect()
+    } else {
+        needle.chars().map(|c| c.to_ascii_lowercase()).collect()
+    };
     let nlen = needle_chars.len();
     let hay: Vec<(usize, char)> = haystack.char_indices().collect();
     if hay.len() < nlen {
@@ -311,7 +339,12 @@ fn find_all_matches(haystack: &str, needle: &str) -> Vec<(usize, usize)> {
     while i + nlen <= hay.len() {
         let mut matched = true;
         for k in 0..nlen {
-            if hay[i + k].1.to_ascii_lowercase() != needle_chars[k] {
+            let hc = if case_sensitive {
+                hay[i + k].1
+            } else {
+                hay[i + k].1.to_ascii_lowercase()
+            };
+            if hc != needle_chars[k] {
                 matched = false;
                 break;
             }
@@ -330,6 +363,10 @@ fn find_all_matches(haystack: &str, needle: &str) -> Vec<(usize, usize)> {
         }
     }
     out
+}
+
+fn find_all_matches(haystack: &str, needle: &str) -> Vec<(usize, usize)> {
+    find_all_matches_ex(haystack, needle, false)
 }
 
 fn is_horizontal_rule(line: &str) -> bool {
@@ -376,6 +413,15 @@ fn parse_markdown_lines(text: &str) -> Vec<MdLineKind<'_>> {
             out.push(MdLineKind::H2(rest));
         } else if let Some(rest) = line.strip_prefix("# ") {
             out.push(MdLineKind::H1(rest));
+        } else if let Some(rest) = line.strip_prefix("- [ ] ").or_else(|| line.strip_prefix("* [ ] ")) {
+            out.push(MdLineKind::Check(false, rest));
+        } else if let Some(rest) = line
+            .strip_prefix("- [x] ")
+            .or_else(|| line.strip_prefix("- [X] "))
+            .or_else(|| line.strip_prefix("* [x] "))
+            .or_else(|| line.strip_prefix("* [X] "))
+        {
+            out.push(MdLineKind::Check(true, rest));
         } else if let Some(rest) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
             out.push(MdLineKind::Bullet(rest));
         } else if let Some(rest) = line.strip_prefix("> ") {
@@ -390,40 +436,43 @@ fn parse_markdown_lines(text: &str) -> Vec<MdLineKind<'_>> {
 fn compute_notepad_toolbar(ox: usize, oy: usize, cw: usize) -> NotepadToolbarLayout {
     let by = oy + 5;
     let bh = 18;
-    let (widths, gap, name_x, name_w, bx_start) = if cw >= 460 {
-        let w = [42usize, 44, 44, 38, 38, 44];
-        let total = 42 + 44 + 44 + 38 + 38 + 44 + 4 * 5;
-        let nw = cw.saturating_sub(total + 88).clamp(80, 148);
+    let (widths, gap, name_x, name_w, bx_start) = if cw >= 510 {
+        let w = [48usize, 38, 40, 42, 34, 34, 40];
+        let total: usize = w.iter().sum::<usize>() + 4 * 6;
+        let nw = cw.saturating_sub(total + 84).clamp(64, 134);
         (w, 4usize, ox + 8, nw, ox + 8 + nw + 8)
-    } else if cw >= 350 {
-        let w = [38usize, 40, 40, 36, 36, 40];
-        let total = 38 + 40 + 40 + 36 + 36 + 40 + 3 * 5;
-        let nw = cw.saturating_sub(total + 84).clamp(44, 110);
+    } else if cw >= 370 {
+        let w = [44usize, 34, 36, 38, 30, 30, 36];
+        let total: usize = w.iter().sum::<usize>() + 3 * 6;
+        let nw = cw.saturating_sub(total + 68).clamp(36, 92);
         (w, 3usize, ox + 6, nw, ox + 6 + nw + 6)
     } else {
-        let w = [34usize, 36, 36, 30, 30, 36];
-        (w, 3usize, ox, 0usize, ox + 6)
+        let w = [40usize, 30, 32, 34, 28, 28, 34];
+        (w, 2usize, ox, 0usize, ox + 6)
     };
 
     let mut x = bx_start;
-    let btn_new = NotepadBtn { x, w: widths[0] };
+    let btn_notes = NotepadBtn { x, w: widths[0] };
     x += widths[0] + gap;
-    let btn_load = NotepadBtn { x, w: widths[1] };
+    let btn_new = NotepadBtn { x, w: widths[1] };
     x += widths[1] + gap;
-    let btn_save = NotepadBtn { x, w: widths[2] };
+    let btn_load = NotepadBtn { x, w: widths[2] };
     x += widths[2] + gap;
-    let btn_md = NotepadBtn { x, w: widths[3] };
+    let btn_save = NotepadBtn { x, w: widths[3] };
     x += widths[3] + gap;
-    let btn_pdf = NotepadBtn { x, w: widths[4] };
+    let btn_md = NotepadBtn { x, w: widths[4] };
     x += widths[4] + gap;
-    let btn_find = NotepadBtn { x, w: widths[5] };
-    let buttons_end_x = x + widths[5];
+    let btn_pdf = NotepadBtn { x, w: widths[5] };
+    x += widths[5] + gap;
+    let btn_find = NotepadBtn { x, w: widths[6] };
+    let buttons_end_x = x + widths[6];
 
     NotepadToolbarLayout {
         by,
         bh,
         name_x,
         name_w,
+        btn_notes,
         btn_new,
         btn_load,
         btn_save,
@@ -437,20 +486,32 @@ fn compute_notepad_toolbar(ox: usize, oy: usize, cw: usize) -> NotepadToolbarLay
 fn compute_find_bar(ox: usize, oy: usize, cw: usize) -> FindBarLayout {
     let fy = oy + TOOLBAR_H;
     let btn_h = 16usize;
-    let btn_y = fy + 4;
-    let close_x = ox.saturating_add(cw.saturating_sub(26));
-    let next_x = close_x.saturating_sub(23);
-    let prev_x = next_x.saturating_sub(23);
-    let count_w = if cw >= 280 { 44usize } else { 0usize };
-    let count_x = prev_x.saturating_sub(count_w + 4);
+    let btn_y = fy + 3;
+    let close_x = ox.saturating_add(cw.saturating_sub(24));
+    let next_x = close_x.saturating_sub(22);
+    let prev_x = next_x.saturating_sub(22);
+    let case_w = 24usize;
+    let case_x = prev_x.saturating_sub(case_w + 3);
+    let count_w = if cw >= 310 { 38usize } else { 0usize };
+    let count_x = case_x.saturating_sub(count_w + 4);
     let input_x = ox + 6;
-    let input_w = count_x.saturating_sub(input_x + 6).max(24);
+    let input_w = count_x.saturating_sub(input_x + 5).max(24);
+
+    let rep_y = fy + 23;
+    let all_w = 34usize;
+    let rep_w = 34usize;
+    let all_x = ox.saturating_add(cw.saturating_sub(all_w + 6));
+    let rep_x = all_x.saturating_sub(rep_w + 4);
+    let rep_input_x = ox + 6;
+    let rep_input_w = rep_x.saturating_sub(rep_input_x + 6).max(24);
+
     FindBarLayout {
         fy,
         input_x,
-        input_y: fy + 3,
+        input_y: fy + 2,
         input_w,
         input_h: 18,
+        btn_case: NotepadBtn { x: case_x, w: case_w },
         count_x,
         count_w,
         btn_prev: NotepadBtn { x: prev_x, w: 20 },
@@ -458,6 +519,11 @@ fn compute_find_bar(ox: usize, oy: usize, cw: usize) -> FindBarLayout {
         btn_close: NotepadBtn { x: close_x, w: 20 },
         btn_y,
         btn_h,
+        rep_y,
+        rep_input_x,
+        rep_input_w,
+        btn_rep: NotepadBtn { x: rep_x, w: rep_w },
+        btn_all: NotepadBtn { x: all_x, w: all_w },
     }
 }
 
@@ -652,6 +718,26 @@ pub fn export_text_to_pdf_bytes(title: &str, body: &str) -> Vec<u8> {
                     y -= 15;
                 }
             }
+            MdLineKind::Check(done, t) => {
+                let wrapped = wrap_pdf_line(t, 74);
+                for (idx, wl) in wrapped.iter().enumerate() {
+                    if y < BOTTOM_Y + 12 {
+                        finish_page(&mut pages, &mut cur_stream, &mut y);
+                    }
+                    if idx == 0 {
+                        push_text(
+                            &mut cur_stream,
+                            "/F2",
+                            11,
+                            MARGIN_L + 4,
+                            y,
+                            if done { "[x]" } else { "[ ]" },
+                        );
+                    }
+                    push_text(&mut cur_stream, "/F1", 11, MARGIN_L + 24, y, wl);
+                    y -= 14;
+                }
+            }
             MdLineKind::Bullet(t) => {
                 let wrapped = wrap_pdf_line(t, 78);
                 for (idx, wl) in wrapped.iter().enumerate() {
@@ -804,9 +890,10 @@ fn draw_md_inline(
     base_fg: Color,
     bold_base: bool,
     find_query: &str,
+    case_sensitive: bool,
 ) {
     let matches = if !find_query.is_empty() {
-        find_all_matches(text, find_query)
+        find_all_matches_ex(text, find_query, case_sensitive)
     } else {
         Vec::new()
     };
@@ -863,10 +950,17 @@ pub struct NotepadApp {
     untitled_seq: usize,
     mode: NotepadMode,
     show_line_nums: bool,
+    sidebar_open: bool,
+    sidebar_scroll: usize,
+    hover_sidebar: Option<usize>,
     find_open: bool,
     find_focus: bool,
+    find_field: NotepadFindFocus,
     find_query: String,
+    replace_query: String,
+    find_case_sensitive: bool,
     find_match_idx: usize,
+    pending_action: Option<PendingNoteAction>,
     scroll_row: usize,
     follow_cursor: bool,
     dirty: bool,
@@ -889,10 +983,17 @@ impl NotepadApp {
             untitled_seq: 1,
             mode: NotepadMode::Edit,
             show_line_nums: true,
+            sidebar_open: false,
+            sidebar_scroll: 0,
+            hover_sidebar: None,
             find_open: false,
             find_focus: false,
+            find_field: NotepadFindFocus::None,
             find_query: String::new(),
+            replace_query: String::new(),
+            find_case_sensitive: false,
             find_match_idx: 0,
+            pending_action: None,
             scroll_row: 0,
             follow_cursor: true,
             dirty: false,
@@ -913,13 +1014,313 @@ impl NotepadApp {
         self.mode = NotepadMode::Edit;
         self.find_open = false;
         self.find_focus = false;
+        self.find_field = NotepadFindFocus::None;
         self.find_match_idx = 0;
+        self.pending_action = None;
         self.scroll_row = 0;
         self.follow_cursor = true;
         self.dirty = false;
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.status = if self.read_only { "ReadOnly" } else { "Loaded" };
+    }
+
+    fn list_sidebar_notes(&self) -> Vec<(String, String, String)> {
+        let mut out: Vec<(String, String, String)> = Vec::new();
+        let mut seen_cur = false;
+        let mut paths: Vec<String> = Vec::new();
+        for entry in fs::list() {
+            let low = entry.name.to_ascii_lowercase();
+            let is_doc_ext = low.ends_with(".md") || low.ends_with(".txt");
+            if is_doc_ext
+                && (entry.name.starts_with("home/wmos/Documents/") || entry.name == "notes.txt")
+            {
+                if entry.name == self.filename {
+                    seen_cur = true;
+                }
+                paths.push(entry.name);
+            }
+        }
+        if !seen_cur && !self.filename.is_empty() {
+            paths.insert(0, self.filename.clone());
+        }
+        for path in paths {
+            let title = String::from(path.rsplit('/').next().unwrap_or(path.as_str()));
+            let raw = if path == self.filename {
+                self.text.clone()
+            } else {
+                fs::read_to_string(path.as_str()).unwrap_or_default()
+            };
+            let snippet = raw
+                .lines()
+                .map(|l| l.trim())
+                .find(|l| !l.is_empty())
+                .map(|l| {
+                    l.trim_start_matches('#')
+                        .trim_start_matches('-')
+                        .trim_start_matches("[ ]")
+                        .trim_start_matches("[x]")
+                        .trim_start_matches("[X]")
+                        .trim()
+                })
+                .unwrap_or("Empty note");
+            out.push((path, title, String::from(snippet)));
+        }
+        out
+    }
+
+    fn request_new_document(&mut self) {
+        if self.dirty {
+            self.pending_action = Some(PendingNoteAction::NewDoc);
+            self.status = "Unsaved";
+        } else {
+            self.new_document();
+        }
+    }
+
+    fn request_open_file(&mut self, path: String) {
+        if path == self.filename {
+            return;
+        }
+        if self.dirty {
+            self.pending_action = Some(PendingNoteAction::OpenFile(path));
+            self.status = "Unsaved";
+        } else {
+            self.open_file(&path);
+        }
+    }
+
+    fn execute_pending_action(&mut self, save_first: bool) {
+        let Some(action) = self.pending_action.take() else {
+            return;
+        };
+        if save_first {
+            self.save_current();
+        }
+        match action {
+            PendingNoteAction::NewDoc => self.new_document(),
+            PendingNoteAction::OpenFile(path) => self.open_file(&path),
+        }
+    }
+
+    fn apply_format_pill(&mut self, pill_idx: usize) -> bool {
+        if self.read_only || self.mode != NotepadMode::Edit {
+            return false;
+        }
+        match pill_idx {
+            0 => {
+                self.push_undo();
+                if self.select_all {
+                    let wrapped = format!("**{}**", self.text);
+                    self.text = wrapped;
+                    self.cursor_pos = self.text.len();
+                    self.select_all = false;
+                } else {
+                    let cp = clamp_char_boundary(self.text.as_str(), self.cursor_pos);
+                    self.text.insert_str(cp, "**bold**");
+                    self.cursor_pos = cp + 6;
+                }
+                self.follow_cursor = true;
+                self.dirty = true;
+                self.status = "Formatted";
+                true
+            }
+            1 | 2 | 3 | 4 => {
+                let prefix = match pill_idx {
+                    1 => "# ",
+                    2 => "## ",
+                    3 => "- ",
+                    _ => "- [ ] ",
+                };
+                self.push_undo();
+                self.select_all = false;
+                let (ls, _) = line_bounds(self.text.as_str(), self.cursor_pos);
+                let cp = clamp_char_boundary(self.text.as_str(), self.cursor_pos);
+                if self.text[ls..].starts_with(prefix) {
+                    self.text.drain(ls..ls + prefix.len());
+                    self.cursor_pos = cp.saturating_sub(prefix.len()).max(ls);
+                } else {
+                    self.text.insert_str(ls, prefix);
+                    self.cursor_pos = cp + prefix.len();
+                }
+                self.follow_cursor = true;
+                self.dirty = true;
+                self.status = "Formatted";
+                true
+            }
+            5 => {
+                self.push_undo();
+                if self.select_all {
+                    let wrapped = format!("`{}`", self.text);
+                    self.text = wrapped;
+                    self.cursor_pos = self.text.len();
+                    self.select_all = false;
+                } else {
+                    let cp = clamp_char_boundary(self.text.as_str(), self.cursor_pos);
+                    self.text.insert_str(cp, "`code`");
+                    self.cursor_pos = cp + 5;
+                }
+                self.follow_cursor = true;
+                self.dirty = true;
+                self.status = "Formatted";
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn toggle_checklist_at_line(&mut self, target_line: usize) -> bool {
+        if self.read_only {
+            return false;
+        }
+        let mut cur_line = 0usize;
+        let mut line_start = 0usize;
+        let bytes = self.text.as_bytes();
+        while cur_line < target_line && line_start <= bytes.len() {
+            if let Some(rel) = self.text[line_start..].find('\n') {
+                line_start += rel + 1;
+                cur_line += 1;
+            } else {
+                return false;
+            }
+        }
+        if cur_line != target_line || line_start >= self.text.len() {
+            return false;
+        }
+        let rest = &self.text[line_start..];
+        let replacement = if rest.starts_with("- [ ] ") {
+            Some((6usize, "- [x] "))
+        } else if rest.starts_with("- [x] ") || rest.starts_with("- [X] ") {
+            Some((6usize, "- [ ] "))
+        } else if rest.starts_with("* [ ] ") {
+            Some((6usize, "* [x] "))
+        } else if rest.starts_with("* [x] ") || rest.starts_with("* [X] ") {
+            Some((6usize, "* [ ] "))
+        } else {
+            None
+        };
+        let Some((plen, next_prefix)) = replacement else {
+            return false;
+        };
+        self.push_undo();
+        self.text.replace_range(line_start..line_start + plen, next_prefix);
+        self.dirty = true;
+        self.status = "Toggled";
+        true
+    }
+
+    fn replace_current_match(&mut self) -> bool {
+        if self.read_only || self.find_query.is_empty() {
+            return false;
+        }
+        let matches = find_all_matches_ex(
+            self.text.as_str(),
+            self.find_query.as_str(),
+            self.find_case_sensitive,
+        );
+        if matches.is_empty() {
+            self.status = "No match";
+            return false;
+        }
+        let idx = self.find_match_idx % matches.len();
+        let (ms, me) = matches[idx];
+        self.push_undo();
+        self.text.replace_range(ms..me, self.replace_query.as_str());
+        self.cursor_pos = clamp_char_boundary(self.text.as_str(), ms + self.replace_query.len());
+        self.select_all = false;
+        self.follow_cursor = true;
+        self.dirty = true;
+        let next_matches = find_all_matches_ex(
+            self.text.as_str(),
+            self.find_query.as_str(),
+            self.find_case_sensitive,
+        );
+        if next_matches.is_empty() {
+            self.find_match_idx = 0;
+        } else {
+            self.find_match_idx = idx % next_matches.len();
+        }
+        self.status = "Replaced";
+        true
+    }
+
+    fn replace_all_matches(&mut self) -> usize {
+        if self.read_only || self.find_query.is_empty() {
+            return 0;
+        }
+        let matches = find_all_matches_ex(
+            self.text.as_str(),
+            self.find_query.as_str(),
+            self.find_case_sensitive,
+        );
+        if matches.is_empty() {
+            self.status = "No match";
+            return 0;
+        }
+        self.push_undo();
+        let mut rebuilt = String::with_capacity(self.text.len());
+        let mut last = 0usize;
+        for &(ms, me) in &matches {
+            rebuilt.push_str(&self.text[last..ms]);
+            rebuilt.push_str(self.replace_query.as_str());
+            last = me;
+        }
+        rebuilt.push_str(&self.text[last..]);
+        let count = matches.len();
+        self.text = rebuilt;
+        self.cursor_pos = clamp_char_boundary(self.text.as_str(), self.cursor_pos);
+        self.select_all = false;
+        self.follow_cursor = true;
+        self.dirty = true;
+        self.find_match_idx = 0;
+        self.status = "Replaced All";
+        count
+    }
+
+    fn set_find_field(&mut self, field: NotepadFindFocus) {
+        self.find_field = field;
+        self.find_focus = field != NotepadFindFocus::None;
+    }
+
+    fn preview_row_height(kind: MdLineKind<'_>) -> usize {
+        match kind {
+            MdLineKind::CodeFence => 4,
+            MdLineKind::Blank => 8,
+            MdLineKind::Rule => 11,
+            MdLineKind::H1(_) => 20,
+            MdLineKind::H2(_) => 17,
+            MdLineKind::H3(_) => 15,
+            MdLineKind::Check(_, _) => 15,
+            MdLineKind::Bullet(_) => 14,
+            MdLineKind::Quote(_) => 14,
+            MdLineKind::CodeLine(_) => 13,
+            MdLineKind::Body(_) => 14,
+        }
+    }
+
+    fn notepad_editor_bounds(&self, ox: usize, oy: usize, cw: usize, ch: usize) -> (usize, usize, usize, usize, usize) {
+        let side_w = if self.sidebar_open && cw >= 320 {
+            NOTEPAD_SIDEBAR_W
+        } else {
+            0
+        };
+        let find_h = if self.find_open { NOTEPAD_FIND_BAR_H } else { 0 };
+        let fmt_h = if self.mode == NotepadMode::Edit && ch >= 140 {
+            NOTEPAD_FMT_BAR_H
+        } else {
+            0
+        };
+        let unsaved_h = if self.pending_action.is_some() {
+            NOTEPAD_UNSAVED_BAR_H
+        } else {
+            0
+        };
+        let top_h = TOOLBAR_H + find_h + fmt_h + unsaved_h;
+        let ex = ox + side_w + 6;
+        let ey = oy + top_h + 6;
+        let ew = cw.saturating_sub(side_w + 12);
+        let eh = ch.saturating_sub(top_h + NOTEPAD_STATUS_BAR_H + 12);
+        (side_w, ex, ey, ew, eh)
     }
 
     /// Scrolls the editor or Markdown preview vertically by `delta` rows, clamped cleanly.
@@ -1025,7 +1426,9 @@ impl NotepadApp {
         self.mode = NotepadMode::Edit;
         self.find_open = false;
         self.find_focus = false;
+        self.find_field = NotepadFindFocus::None;
         self.find_match_idx = 0;
+        self.pending_action = None;
         self.scroll_row = 0;
         self.follow_cursor = true;
         self.dirty = false;
@@ -1081,7 +1484,7 @@ impl NotepadApp {
     fn toggle_preview(&mut self) {
         self.mode = match self.mode {
             NotepadMode::Edit => {
-                self.find_focus = false;
+                self.set_find_field(NotepadFindFocus::None);
                 self.scroll_row = 0;
                 self.status = "Preview";
                 NotepadMode::Preview
@@ -1095,7 +1498,11 @@ impl NotepadApp {
     }
 
     fn jump_to_match(&mut self, delta: isize) {
-        let matches = find_all_matches(self.text.as_str(), self.find_query.as_str());
+        let matches = find_all_matches_ex(
+            self.text.as_str(),
+            self.find_query.as_str(),
+            self.find_case_sensitive,
+        );
         if matches.is_empty() {
             self.find_match_idx = 0;
             self.status = "No match";
@@ -1187,7 +1594,11 @@ impl NotepadApp {
         if s.is_empty() {
             return false;
         }
-        if self.find_open && self.find_focus {
+        if self.find_open && self.find_field == NotepadFindFocus::Replace {
+            self.replace_query.push_str(s);
+            return true;
+        }
+        if self.find_open && (self.find_field == NotepadFindFocus::Find || self.find_focus) {
             self.find_query.push_str(s);
             self.find_match_idx = 0;
             self.jump_to_match(0);
@@ -1201,26 +1612,37 @@ impl NotepadApp {
     }
 
     pub fn handle_key(&mut self, ev: KeyEvent) -> bool {
-        let in_find = self.find_open && self.find_focus;
+        let in_replace = self.find_open && self.find_field == NotepadFindFocus::Replace;
+        let in_find = self.find_open && !in_replace && (self.find_field == NotepadFindFocus::Find || self.find_focus);
         match ev {
             KeyEvent::Ctrl(b's') => {
                 self.save_current();
                 true
             }
             KeyEvent::Ctrl(b'n') => {
-                self.new_document();
+                self.request_new_document();
                 true
             }
             KeyEvent::Ctrl(b'f') => {
                 if !self.find_open {
                     self.find_open = true;
-                    self.find_focus = true;
+                    self.set_find_field(NotepadFindFocus::Find);
                     self.status = "Find";
                 } else {
                     self.find_open = false;
-                    self.find_focus = false;
+                    self.set_find_field(NotepadFindFocus::None);
                     self.status = "Ready";
                 }
+                true
+            }
+            KeyEvent::Ctrl(b'h') => {
+                self.find_open = true;
+                if self.find_query.is_empty() {
+                    self.set_find_field(NotepadFindFocus::Find);
+                } else {
+                    self.set_find_field(NotepadFindFocus::Replace);
+                }
+                self.status = "Replace";
                 true
             }
             KeyEvent::Ctrl(b'p') => {
@@ -1240,7 +1662,7 @@ impl NotepadApp {
                 true
             }
             KeyEvent::Ctrl(b'a') => {
-                if in_find {
+                if in_find || in_replace {
                     return false;
                 }
                 self.select_all = !self.text.is_empty();
@@ -1249,7 +1671,9 @@ impl NotepadApp {
                 true
             }
             KeyEvent::Ctrl(b'c') => {
-                if in_find && !self.find_query.is_empty() {
+                if in_replace && !self.replace_query.is_empty() {
+                    clipboard::set(self.replace_query.as_str());
+                } else if in_find && !self.find_query.is_empty() {
                     clipboard::set(self.find_query.as_str());
                 } else if self.select_all {
                     clipboard::set(self.text.as_str());
@@ -1265,6 +1689,15 @@ impl NotepadApp {
                 true
             }
             KeyEvent::Ctrl(b'x') => {
+                if in_replace {
+                    if self.replace_query.is_empty() {
+                        return false;
+                    }
+                    clipboard::set(self.replace_query.as_str());
+                    self.replace_query.clear();
+                    self.status = "Cut";
+                    return true;
+                }
                 if in_find {
                     if self.find_query.is_empty() {
                         return false;
@@ -1309,6 +1742,10 @@ impl NotepadApp {
                 if clip.is_empty() {
                     return false;
                 }
+                if in_replace {
+                    self.replace_query.push_str(clip.as_str());
+                    return true;
+                }
                 if in_find {
                     self.find_query.push_str(clip.as_str());
                     self.find_match_idx = 0;
@@ -1319,14 +1756,37 @@ impl NotepadApp {
                     self.status = "ReadOnly";
                     return true;
                 }
+                // Smart paste: avoid doubling auto-inserted leading spaces on an otherwise empty line
+                if !self.select_all {
+                    let cp = clamp_char_boundary(self.text.as_str(), self.cursor_pos);
+                    let (ls, le) = line_bounds(self.text.as_str(), cp);
+                    let before = &self.text[ls..cp];
+                    if cp == le
+                        && !before.is_empty()
+                        && before.bytes().all(|b| b == b' ')
+                        && clip.starts_with(before)
+                    {
+                        self.push_undo();
+                        self.text.replace_range(ls..cp, clip.as_str());
+                        self.cursor_pos = ls + clip.len();
+                        self.follow_cursor = true;
+                        self.dirty = true;
+                        self.status = "Pasted";
+                        return true;
+                    }
+                }
                 self.insert_at_cursor(clip.as_str());
                 self.status = "Pasted";
                 true
             }
             KeyEvent::Escape => {
-                if self.find_open {
+                if self.pending_action.is_some() {
+                    self.pending_action = None;
+                    self.status = "Cancelled";
+                    true
+                } else if self.find_open {
                     self.find_open = false;
-                    self.find_focus = false;
+                    self.set_find_field(NotepadFindFocus::None);
                     self.status = "Ready";
                     true
                 } else if self.select_all {
@@ -1342,7 +1802,10 @@ impl NotepadApp {
             }
             KeyEvent::Tab => {
                 if in_find {
-                    self.find_focus = false;
+                    self.set_find_field(NotepadFindFocus::Replace);
+                    true
+                } else if in_replace {
+                    self.set_find_field(NotepadFindFocus::None);
                     true
                 } else if self.read_only {
                     false
@@ -1396,6 +1859,10 @@ impl NotepadApp {
                 true
             }
             KeyEvent::Char(b) if (0x20..=0x7E).contains(&b) => {
+                if in_replace {
+                    self.replace_query.push(b as char);
+                    return true;
+                }
                 if in_find {
                     self.find_query.push(b as char);
                     self.find_match_idx = 0;
@@ -1416,6 +1883,10 @@ impl NotepadApp {
                 true
             }
             KeyEvent::Enter => {
+                if in_replace {
+                    let _ = self.replace_current_match();
+                    return true;
+                }
                 if in_find {
                     self.jump_to_match(1);
                     return true;
@@ -1426,14 +1897,56 @@ impl NotepadApp {
                 self.push_undo();
                 self.replace_selection_if_all();
                 let cp = clamp_char_boundary(self.text.as_str(), self.cursor_pos);
-                self.text.insert(cp, '\n');
-                self.cursor_pos = cp + 1;
+                let (ls, le) = line_bounds(self.text.as_str(), cp);
+                let before = &self.text[ls..cp];
+                let indent_len = before.bytes().take_while(|&b| b == b' ' || b == b'\t').count();
+                let indent = String::from(&before[..indent_len]);
+                let after_indent = &before[indent_len..];
+
+                let list_prefix = if after_indent.starts_with("- [ ] ")
+                    || after_indent.starts_with("- [x] ")
+                    || after_indent.starts_with("- [X] ")
+                {
+                    Some((6usize, "- [ ] "))
+                } else if after_indent.starts_with("* [ ] ")
+                    || after_indent.starts_with("* [x] ")
+                    || after_indent.starts_with("* [X] ")
+                {
+                    Some((6usize, "* [ ] "))
+                } else if after_indent.starts_with("- ") {
+                    Some((2usize, "- "))
+                } else if after_indent.starts_with("* ") {
+                    Some((2usize, "* "))
+                } else {
+                    None
+                };
+
+                if let Some((orig_len, cont_prefix)) = list_prefix {
+                    if after_indent.len() == orig_len && cp == le {
+                        self.text.drain(ls..cp);
+                        self.cursor_pos = ls;
+                    } else {
+                        let ins = format!("\n{}{}", indent, cont_prefix);
+                        self.text.insert_str(cp, ins.as_str());
+                        self.cursor_pos = cp + ins.len();
+                    }
+                } else if !indent.is_empty() {
+                    let ins = format!("\n{}", indent);
+                    self.text.insert_str(cp, ins.as_str());
+                    self.cursor_pos = cp + ins.len();
+                } else {
+                    self.text.insert(cp, '\n');
+                    self.cursor_pos = cp + 1;
+                }
                 self.follow_cursor = true;
                 self.dirty = true;
                 self.status = "Modified";
                 true
             }
             KeyEvent::Backspace => {
+                if in_replace {
+                    return self.replace_query.pop().is_some();
+                }
                 if in_find {
                     if self.find_query.pop().is_some() {
                         self.find_match_idx = 0;
@@ -1473,7 +1986,7 @@ impl NotepadApp {
                 true
             }
             KeyEvent::Delete => {
-                if in_find {
+                if in_find || in_replace {
                     return false;
                 }
                 if self.read_only {
@@ -1526,8 +2039,13 @@ impl NotepadApp {
         // Toolbar buttons
         let tb = compute_notepad_toolbar(ox, oy, cw);
         if my >= tb.by && my < tb.by + tb.bh {
+            if tb.btn_notes.contains(mx) {
+                self.sidebar_open = !self.sidebar_open;
+                self.sidebar_scroll = 0;
+                return true;
+            }
             if tb.btn_new.contains(mx) {
-                self.new_document();
+                self.request_new_document();
                 return true;
             }
             if tb.btn_load.contains(mx) {
@@ -1537,6 +2055,7 @@ impl NotepadApp {
                 self.text = fs::read_to_string(self.filename.as_str()).unwrap_or_default();
                 self.cursor_pos = 0;
                 self.select_all = false;
+                self.pending_action = None;
                 self.scroll_row = 0;
                 self.follow_cursor = true;
                 self.dirty = false;
@@ -1558,40 +2077,129 @@ impl NotepadApp {
             if tb.btn_find.contains(mx) {
                 if !self.find_open {
                     self.find_open = true;
-                    self.find_focus = true;
+                    self.set_find_field(NotepadFindFocus::Find);
                     self.status = "Find";
                 } else {
                     self.find_open = false;
-                    self.find_focus = false;
+                    self.set_find_field(NotepadFindFocus::None);
                     self.status = "Ready";
                 }
                 return true;
             }
         }
 
-        // Inline Find bar
+        // Inline Find & Replace bar
         let find_h = if self.find_open { NOTEPAD_FIND_BAR_H } else { 0 };
         if self.find_open {
             let fb_lay = compute_find_bar(ox, oy, cw);
             if my >= fb_lay.fy && my < fb_lay.fy + NOTEPAD_FIND_BAR_H {
-                if my >= fb_lay.btn_y && my < fb_lay.btn_y + fb_lay.btn_h {
-                    if fb_lay.btn_close.contains(mx) {
-                        self.find_open = false;
-                        self.find_focus = false;
-                        self.status = "Ready";
+                if my < fb_lay.rep_y {
+                    if my >= fb_lay.btn_y && my < fb_lay.btn_y + fb_lay.btn_h {
+                        if fb_lay.btn_close.contains(mx) {
+                            self.find_open = false;
+                            self.set_find_field(NotepadFindFocus::None);
+                            self.status = "Ready";
+                            return true;
+                        }
+                        if fb_lay.btn_prev.contains(mx) {
+                            self.jump_to_match(-1);
+                            return true;
+                        }
+                        if fb_lay.btn_next.contains(mx) {
+                            self.jump_to_match(1);
+                            return true;
+                        }
+                        if fb_lay.btn_case.contains(mx) {
+                            self.find_case_sensitive = !self.find_case_sensitive;
+                            self.find_match_idx = 0;
+                            if !self.find_query.is_empty() {
+                                self.jump_to_match(0);
+                            }
+                            return true;
+                        }
+                    }
+                    if mx >= fb_lay.input_x && mx < fb_lay.input_x + fb_lay.input_w {
+                        self.set_find_field(NotepadFindFocus::Find);
                         return true;
                     }
-                    if fb_lay.btn_prev.contains(mx) {
-                        self.jump_to_match(-1);
+                } else {
+                    if fb_lay.btn_rep.contains(mx) {
+                        let _ = self.replace_current_match();
                         return true;
                     }
-                    if fb_lay.btn_next.contains(mx) {
-                        self.jump_to_match(1);
+                    if fb_lay.btn_all.contains(mx) {
+                        let _ = self.replace_all_matches();
+                        return true;
+                    }
+                    if mx >= fb_lay.rep_input_x && mx < fb_lay.rep_input_x + fb_lay.rep_input_w {
+                        self.set_find_field(NotepadFindFocus::Replace);
                         return true;
                     }
                 }
-                if mx >= fb_lay.input_x && mx < fb_lay.input_x + fb_lay.input_w {
-                    self.find_focus = true;
+                return true;
+            }
+        }
+
+        let sb = compute_status_bar(ox, oy, cw, ch);
+        let (side_w, ex, ey, ew, eh) = self.notepad_editor_bounds(ox, oy, cw, ch);
+
+        // Collapsible Apple Notes Sidebar hit test
+        if side_w > 0 && mx >= ox && mx < ox + side_w && my >= oy + TOOLBAR_H + find_h && my < sb.sy {
+            let sby = oy + TOOLBAR_H + find_h;
+            if my >= sby + 4 && my < sby + 22 && mx >= ox + side_w.saturating_sub(48) && mx < ox + side_w - 6 {
+                self.request_new_document();
+                return true;
+            }
+            let list_y = sby + 26;
+            if my >= list_y {
+                let row = (my - list_y) / 34;
+                let notes = self.list_sidebar_notes();
+                if let Some((path, _, _)) = notes.get(self.sidebar_scroll + row) {
+                    self.request_open_file(path.clone());
+                    return true;
+                }
+            }
+            return true;
+        }
+
+        // Formatting Toolbar Strip (Edit mode)
+        let fmt_h = if self.mode == NotepadMode::Edit && ch >= 140 {
+            NOTEPAD_FMT_BAR_H
+        } else {
+            0
+        };
+        let fmt_y = oy + TOOLBAR_H + find_h;
+        if fmt_h > 0 && my >= fmt_y && my < fmt_y + fmt_h && mx >= ox + side_w {
+            let mut px = ox + side_w + 8;
+            let pill_widths = [24usize, 26, 26, 24, 26, 24];
+            for (idx, &pw_b) in pill_widths.iter().enumerate() {
+                if mx >= px && mx < px + pw_b {
+                    return self.apply_format_pill(idx);
+                }
+                px += pw_b + 5;
+            }
+            return true;
+        }
+
+        // Unsaved Changes Confirmation Banner
+        if self.pending_action.is_some() {
+            let uy = oy + TOOLBAR_H + find_h + fmt_h;
+            if my >= uy && my < uy + NOTEPAD_UNSAVED_BAR_H && mx >= ox + side_w {
+                let right = ox + cw - 8;
+                let cancel_x = right.saturating_sub(48);
+                let discard_x = cancel_x.saturating_sub(56);
+                let save_x = discard_x.saturating_sub(46);
+                if mx >= save_x && mx < save_x + 42 {
+                    self.execute_pending_action(true);
+                    return true;
+                }
+                if mx >= discard_x && mx < discard_x + 52 {
+                    self.execute_pending_action(false);
+                    return true;
+                }
+                if mx >= cancel_x && mx < cancel_x + 48 {
+                    self.pending_action = None;
+                    self.status = "Cancelled";
                     return true;
                 }
                 return true;
@@ -1599,7 +2207,6 @@ impl NotepadApp {
         }
 
         // Status bar [LN] toggle
-        let sb = compute_status_bar(ox, oy, cw, ch);
         if my >= sb.sy && my < oy + ch {
             if sb.show_ln_btn && mx >= sb.ln_x && mx < sb.ln_x + sb.ln_w {
                 self.show_line_nums = !self.show_line_nums;
@@ -1608,13 +2215,9 @@ impl NotepadApp {
             return false;
         }
 
-        // Editor area click-to-position cursor & interactive scrollbar track scrub
-        let ex = ox + 6;
-        let ey = oy + TOOLBAR_H + find_h + 6;
-        let ew = cw.saturating_sub(12);
-        let eh = ch.saturating_sub(TOOLBAR_H + find_h + NOTEPAD_STATUS_BAR_H + 12);
+        // Editor area click-to-position cursor, Preview checklist toggle & scrollbar scrub
         if mx >= ex && mx < ex + ew && my >= ey && my < ey + eh {
-            self.find_focus = false;
+            self.set_find_field(NotepadFindFocus::None);
             self.select_all = false;
             let line_step = 15usize;
             let max_rows = eh.saturating_sub(12) / line_step;
@@ -1646,6 +2249,27 @@ impl NotepadApp {
                 }
             }
             if self.mode == NotepadMode::Preview {
+                let items = parse_markdown_lines(self.text.as_str());
+                let skip = self.scroll_row.min(items.len().saturating_sub(1));
+                let mut cy = ey + 8;
+                let max_y = ey + eh.saturating_sub(8);
+                let mut hit_line: Option<usize> = None;
+                for (offset, kind) in items.iter().skip(skip).enumerate() {
+                    if cy >= max_y {
+                        break;
+                    }
+                    let rh = Self::preview_row_height(*kind);
+                    if my >= cy && my < cy + rh {
+                        if matches!(*kind, MdLineKind::Check(_, _)) {
+                            hit_line = Some(skip + offset);
+                        }
+                        break;
+                    }
+                    cy += rh;
+                }
+                if let Some(line_idx) = hit_line {
+                    let _ = self.toggle_checklist_at_line(line_idx);
+                }
                 return true;
             }
             let gutter_w = if self.show_line_nums && ew >= 120 {
@@ -1699,32 +2323,36 @@ impl NotepadApp {
         let (ox, oy) = win.client_origin();
         let cw = win.w.saturating_sub(BORDER_W * 2);
         let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        let (side_w, ex, ey, ew, eh) = self.notepad_editor_bounds(ox, oy, cw, ch);
         let find_h = if self.find_open { NOTEPAD_FIND_BAR_H } else { 0 };
-        let ex = ox + 6;
-        let ey = oy + TOOLBAR_H + find_h + 6;
-        let ew = cw.saturating_sub(12);
-        let eh = ch.saturating_sub(TOOLBAR_H + find_h + NOTEPAD_STATUS_BAR_H + 12);
+        let sb = compute_status_bar(ox, oy, cw, ch);
         let over_sb = ew >= 24
             && eh >= 20
             && mx >= ex + ew.saturating_sub(12)
             && mx < ex + ew
             && my >= ey
             && my < ey + eh;
-        if over_sb != self.hover_scrollbar {
-            self.hover_scrollbar = over_sb;
-            true
+        let new_side = if side_w > 0
+            && mx >= ox
+            && mx < ox + side_w
+            && my >= oy + TOOLBAR_H + find_h + 26
+            && my < sb.sy
+        {
+            Some((my - (oy + TOOLBAR_H + find_h + 26)) / 34)
         } else {
-            false
-        }
+            None
+        };
+        let changed = over_sb != self.hover_scrollbar || new_side != self.hover_sidebar;
+        self.hover_scrollbar = over_sb;
+        self.hover_sidebar = new_side;
+        changed
     }
 
     pub fn clear_hover(&mut self) -> bool {
-        if self.hover_scrollbar {
-            self.hover_scrollbar = false;
-            true
-        } else {
-            false
-        }
+        let changed = self.hover_scrollbar || self.hover_sidebar.is_some();
+        self.hover_scrollbar = false;
+        self.hover_sidebar = None;
+        changed
     }
 
     #[allow(dead_code)]
@@ -1794,6 +2422,11 @@ impl NotepadApp {
             ttf::draw_str(fb, nx, oy + 7, short_name, 12, pal.accent_bright, nw);
         }
 
+        let notes_bg = if self.sidebar_open {
+            pal.accent
+        } else {
+            btn_idle
+        };
         let save_bg = if self.dirty || self.status == "Modified" {
             Color::rgb(214, 132, 24)
         } else {
@@ -1811,6 +2444,7 @@ impl NotepadApp {
         };
         let pdf_bg = Color::rgb(148, 56, 76);
 
+        draw_button(fb, tb.btn_notes.x, tb.by, tb.btn_notes.w, tb.bh, i18n::tr("Notes", "笔记"), notes_bg);
         draw_button(fb, tb.btn_new.x, tb.by, tb.btn_new.w, tb.bh, i18n::tr("New", "新建"), btn_idle);
         draw_button(fb, tb.btn_load.x, tb.by, tb.btn_load.w, tb.bh, i18n::tr("Load", "加载"), btn_idle);
         draw_button(fb, tb.btn_save.x, tb.by, tb.btn_save.w, tb.bh, i18n::tr("Save", "保存"), save_bg);
@@ -1822,10 +2456,10 @@ impl NotepadApp {
         let right_avail = (ox + cw).saturating_sub(tb.buttons_end_x + 12);
         if right_avail >= status_w && status_w > 0 {
             let st_col = match self.status {
-                "Saved" | "PDF OK" => Color::rgb(34, 168, 76),
-                "Modified" | "ReadOnly" | "No match" => Color::rgb(208, 128, 16),
+                "Saved" | "PDF OK" | "Replaced" | "Replaced All" | "Toggled" => Color::rgb(34, 168, 76),
+                "Modified" | "ReadOnly" | "No match" | "Unsaved" => Color::rgb(208, 128, 16),
                 "Error" => color::DOT_RED,
-                "New" | "Copied" | "Cut" | "Pasted" | "Find" | "Preview" | "Match" | "All Sel" => {
+                "New" | "Copied" | "Cut" | "Pasted" | "Find" | "Replace" | "Preview" | "Match" | "All Sel" | "Formatted" => {
                     pal.accent_bright
                 }
                 _ => pal.text_muted,
@@ -1840,10 +2474,14 @@ impl NotepadApp {
             );
         }
 
-        // Inline Find bar
+        // Inline Find & Replace bar
         let find_h = if self.find_open { NOTEPAD_FIND_BAR_H } else { 0 };
         let matches = if self.find_open && !self.find_query.is_empty() {
-            find_all_matches(self.text.as_str(), self.find_query.as_str())
+            find_all_matches_ex(
+                self.text.as_str(),
+                self.find_query.as_str(),
+                self.find_case_sensitive,
+            )
         } else {
             Vec::new()
         };
@@ -1858,20 +2496,18 @@ impl NotepadApp {
             fb.fill_rect(ox, fl.fy, cw, NOTEPAD_FIND_BAR_H, find_bg_bar);
             fb.draw_hline(ox, fl.fy + NOTEPAD_FIND_BAR_H - 1, cw, pal.win_border);
 
-            let input_border = if self.find_focus {
-                pal.accent
-            } else {
-                pal.win_border
-            };
+            let find_focused = self.find_field == NotepadFindFocus::Find || (self.find_focus && self.find_field != NotepadFindFocus::Replace);
+            let rep_focused = self.find_field == NotepadFindFocus::Replace;
+
+            let input_border = if find_focused { pal.accent } else { pal.win_border };
             fb.fill_rounded_rect(fl.input_x, fl.input_y, fl.input_w, fl.input_h, 5, editor_bg);
             fb.draw_rounded_rect_outline(fl.input_x, fl.input_y, fl.input_w, fl.input_h, 5, input_border);
 
-            let lbl = "Find:";
-            fb.draw_str_clipped(fl.input_x + 5, fl.input_y + 5, 42, lbl, pal.text_muted, None);
+            fb.draw_str_clipped(fl.input_x + 5, fl.input_y + 5, 42, "Find:", pal.text_muted, None);
             let qx = fl.input_x + 48;
-            let qmax = fl.input_w.saturating_sub(56);
+            let qmax = fl.input_w.saturating_sub(54);
             fb.draw_str_clipped(qx, fl.input_y + 5, qmax, self.find_query.as_str(), pal.text_primary, None);
-            if blink && self.find_focus {
+            if blink && find_focused {
                 let cx = qx + font::text_width(self.find_query.as_str()).min(qmax.saturating_sub(2));
                 fb.fill_rect(cx, fl.input_y + 4, 2, 10, pal.accent);
             }
@@ -1887,19 +2523,163 @@ impl NotepadApp {
                 } else {
                     Color::rgb(34, 168, 76)
                 };
-                fb.draw_str_clipped(fl.count_x, fl.fy + 8, fl.count_w, &label, ccol, None);
+                fb.draw_str_clipped(fl.count_x, fl.fy + 7, fl.count_w, &label, ccol, None);
             }
 
+            draw_button(
+                fb,
+                fl.btn_case.x,
+                fl.btn_y,
+                fl.btn_case.w,
+                fl.btn_h,
+                "Aa",
+                if self.find_case_sensitive { pal.accent } else { btn_idle },
+            );
             draw_button(fb, fl.btn_prev.x, fl.btn_y, fl.btn_prev.w, fl.btn_h, "<", btn_idle);
             draw_button(fb, fl.btn_next.x, fl.btn_y, fl.btn_next.w, fl.btn_h, ">", btn_idle);
             draw_button(fb, fl.btn_close.x, fl.btn_y, fl.btn_close.w, fl.btn_h, "X", Color::rgb(138, 54, 64));
+
+            // Row 2: Replace input + [Rep] + [All]
+            let rep_border = if rep_focused { pal.accent } else { pal.win_border };
+            fb.fill_rounded_rect(fl.rep_input_x, fl.rep_y, fl.rep_input_w, 18, 5, editor_bg);
+            fb.draw_rounded_rect_outline(fl.rep_input_x, fl.rep_y, fl.rep_input_w, 18, 5, rep_border);
+            fb.draw_str_clipped(fl.rep_input_x + 5, fl.rep_y + 5, 36, "Rep:", pal.text_muted, None);
+            let rx = fl.rep_input_x + 42;
+            let rmax = fl.rep_input_w.saturating_sub(48);
+            fb.draw_str_clipped(rx, fl.rep_y + 5, rmax, self.replace_query.as_str(), pal.text_primary, None);
+            if blink && rep_focused {
+                let cx = rx + font::text_width(self.replace_query.as_str()).min(rmax.saturating_sub(2));
+                fb.fill_rect(cx, fl.rep_y + 4, 2, 10, pal.accent);
+            }
+            draw_button(fb, fl.btn_rep.x, fl.rep_y + 1, fl.btn_rep.w, 16, "Rep", pal.accent);
+            draw_button(fb, fl.btn_all.x, fl.rep_y + 1, fl.btn_all.w, 16, "All", Color::rgb(38, 148, 92));
+        }
+
+        let sb = compute_status_bar(ox, oy, cw, ch);
+        let (side_w, ex, ey, ew, eh) = self.notepad_editor_bounds(ox, oy, cw, ch);
+
+        // Collapsible Apple Notes Sidebar
+        if side_w > 0 {
+            let sby = oy + TOOLBAR_H + find_h;
+            let sbh = sb.sy.saturating_sub(sby);
+            let side_bg = if is_light {
+                Color::rgb(238, 240, 246)
+            } else {
+                Color::rgb(22, 26, 36)
+            };
+            fb.fill_rect(ox, sby, side_w, sbh, side_bg);
+            fb.draw_vline(ox + side_w, sby, sbh, pal.win_border);
+            ttf::draw_str(fb, ox + 8, sby + 6, i18n::tr("All Notes", "全部笔记"), 11, pal.text_muted, 72);
+            draw_button(fb, ox + side_w.saturating_sub(48), sby + 4, 42, 16, "+ New", pal.accent);
+            fb.draw_hline(ox, sby + 23, side_w, pal.win_border);
+
+            let notes = self.list_sidebar_notes();
+            let list_y = sby + 26;
+            let max_vis = sbh.saturating_sub(28) / 34;
+            for (slot, (path, title, snippet)) in notes.iter().skip(self.sidebar_scroll).take(max_vis).enumerate() {
+                let ry = list_y + slot * 34;
+                let active = *path == self.filename;
+                let hov = !active && self.hover_sidebar == Some(slot);
+                if active {
+                    fb.fill_rounded_rect(ox + 4, ry, side_w - 8, 30, 6, pal.accent);
+                } else if hov {
+                    fb.fill_rounded_rect(ox + 4, ry, side_w - 8, 30, 6, pal.surface_alt);
+                }
+                let tcol = if active { color::WHITE } else { pal.text_primary };
+                let scol = if active { Color::rgb(224, 238, 255) } else { pal.text_muted };
+                ttf::draw_str(fb, ox + 9, ry + 3, title, 11, tcol, side_w - 18);
+                ttf::draw_str(fb, ox + 9, ry + 16, snippet, 10, scol, side_w - 18);
+            }
+        }
+
+        // Formatting Toolbar Strip (Edit mode)
+        let fmt_h = if self.mode == NotepadMode::Edit && ch >= 140 {
+            NOTEPAD_FMT_BAR_H
+        } else {
+            0
+        };
+        if fmt_h > 0 {
+            let fy = oy + TOOLBAR_H + find_h;
+            let fx = ox + side_w;
+            let fw = cw.saturating_sub(side_w);
+            fb.fill_rect(fx, fy, fw, fmt_h, find_bg_bar);
+            fb.draw_hline(fx, fy + fmt_h - 1, fw, pal.win_border);
+            let mut px = fx + 8;
+            let pills: [(&str, usize); 6] = [
+                ("B", 24),
+                ("H1", 26),
+                ("H2", 26),
+                ("*", 24),
+                ("[x]", 26),
+                ("`", 24),
+            ];
+            for (idx, &(lbl, pw_b)) in pills.iter().enumerate() {
+                if px + pw_b > fx + fw - 6 {
+                    break;
+                }
+                fb.fill_rounded_rect(px, fy + 3, pw_b, 16, 4, btn_idle);
+                fb.draw_rounded_rect_outline(px, fy + 3, pw_b, 16, 4, pal.win_border);
+                if idx == 3 {
+                    fb.draw_circle_aa((px + pw_b / 2) as isize * 2, (fy + 11) as isize * 2, 5, pal.accent_bright);
+                } else if idx == 4 {
+                    let cx2 = (px + pw_b / 2) as isize * 2;
+                    let cy2 = (fy + 11) as isize * 2;
+                    fb.draw_circle_aa(cx2, cy2, 10, pal.accent);
+                    fb.draw_line_aa((px + pw_b / 2 - 3) as i64, (fy + 11) as i64, (px + pw_b / 2 - 1) as i64, (fy + 13) as i64, 12, color::WHITE, 240);
+                    fb.draw_line_aa((px + pw_b / 2 - 1) as i64, (fy + 13) as i64, (px + pw_b / 2 + 3) as i64, (fy + 9) as i64, 12, color::WHITE, 240);
+                } else {
+                    fb.draw_str_centered(px, fy + 7, pw_b, lbl, pal.text_primary, None);
+                }
+                px += pw_b + 5;
+            }
+            let tip_x = px + 8;
+            let tip_w = (fx + fw).saturating_sub(tip_x + 8);
+            if tip_w >= 80 {
+                fb.draw_str_clipped(
+                    tip_x,
+                    fy + 7,
+                    tip_w,
+                    i18n::tr("Ctrl+H Replace | MD Checklists", "Ctrl+H 替换 | 支持复选框"),
+                    pal.text_muted,
+                    None,
+                );
+            }
+        }
+
+        // Unsaved Changes Confirmation Banner
+        if self.pending_action.is_some() {
+            let uy = oy + TOOLBAR_H + find_h + fmt_h;
+            let ux = ox + side_w;
+            let uw = cw.saturating_sub(side_w);
+            let warn_bg = if is_light {
+                Color::rgb(255, 244, 214)
+            } else {
+                Color::rgb(68, 48, 16)
+            };
+            fb.fill_rect(ux, uy, uw, NOTEPAD_UNSAVED_BAR_H, warn_bg);
+            fb.draw_hline(ux, uy + NOTEPAD_UNSAVED_BAR_H - 1, uw, Color::rgb(214, 132, 24));
+            let right = ox + cw - 8;
+            let cancel_x = right.saturating_sub(48);
+            let discard_x = cancel_x.saturating_sub(56);
+            let save_x = discard_x.saturating_sub(46);
+            let msg_w = save_x.saturating_sub(ux + 12);
+            if msg_w >= 40 {
+                ttf::draw_str(
+                    fb,
+                    ux + 8,
+                    uy + 6,
+                    i18n::tr("Save unsaved changes?", "是否保存未保存的更改?"),
+                    11,
+                    Color::rgb(235, 164, 34),
+                    msg_w,
+                );
+            }
+            draw_button(fb, save_x, uy + 3, 42, 18, i18n::tr("Save", "保存"), Color::rgb(34, 168, 76));
+            draw_button(fb, discard_x, uy + 3, 52, 18, i18n::tr("Discard", "放弃"), color::DOT_RED);
+            draw_button(fb, cancel_x, uy + 3, 48, 18, i18n::tr("Cancel", "取消"), btn_idle);
         }
 
         // Main editor / preview frame
-        let ex = ox + 6;
-        let ey = oy + TOOLBAR_H + find_h + 6;
-        let ew = cw.saturating_sub(12);
-        let eh = ch.saturating_sub(TOOLBAR_H + find_h + NOTEPAD_STATUS_BAR_H + 12);
         if ew >= 24 && eh >= 20 {
             fb.fill_rounded_rect(ex, ey, ew, eh, 6, editor_bg);
             fb.draw_rounded_rect_outline(ex, ey, ew, eh, 6, pal.win_border);
@@ -2131,7 +2911,7 @@ impl NotepadApp {
                         break;
                     }
                     fb.fill_rect(px, cy.saturating_sub(1), 3, 12, pal.accent_bright);
-                    draw_md_inline(fb, px + 8, cy + 1, max_w.saturating_sub(8), t, pal.text_primary, true, fq);
+                    draw_md_inline(fb, px + 8, cy + 1, max_w.saturating_sub(8), t, pal.text_primary, true, fq, self.find_case_sensitive);
                     fb.draw_hline(px, cy + 14, max_w, pal.win_border_active);
                     cy += 20;
                 }
@@ -2139,7 +2919,7 @@ impl NotepadApp {
                     if cy + 14 > max_y {
                         break;
                     }
-                    draw_md_inline(fb, px, cy, max_w, t, pal.accent_bright, true, fq);
+                    draw_md_inline(fb, px, cy, max_w, t, pal.accent_bright, true, fq, self.find_case_sensitive);
                     fb.draw_hline(px, cy + 12, max_w, pal.win_border);
                     cy += 17;
                 }
@@ -2147,7 +2927,24 @@ impl NotepadApp {
                     if cy + 12 > max_y {
                         break;
                     }
-                    draw_md_inline(fb, px, cy, max_w, t, Color::rgb(208, 128, 16), true, fq);
+                    draw_md_inline(fb, px, cy, max_w, t, Color::rgb(208, 128, 16), true, fq, self.find_case_sensitive);
+                    cy += 15;
+                }
+                MdLineKind::Check(done, t) => {
+                    if cy + 12 > max_y {
+                        break;
+                    }
+                    let cx2 = (px + 7) as isize * 2;
+                    let cy2 = (cy + 5) as isize * 2;
+                    if done {
+                        fb.draw_circle_aa(cx2, cy2, 11, pal.accent);
+                        fb.draw_line_aa((px + 4) as i64, (cy + 5) as i64, (px + 6) as i64, (cy + 8) as i64, 14, color::WHITE, 245);
+                        fb.draw_line_aa((px + 6) as i64, (cy + 8) as i64, (px + 10) as i64, (cy + 3) as i64, 14, color::WHITE, 245);
+                    } else {
+                        fb.draw_ring_aa(cx2, cy2, 11, 8, pal.text_muted, 230);
+                    }
+                    let fg = if done { pal.text_muted } else { pal.text_primary };
+                    draw_md_inline(fb, px + 18, cy, max_w.saturating_sub(18), t, fg, false, fq, self.find_case_sensitive);
                     cy += 15;
                 }
                 MdLineKind::Bullet(t) => {
@@ -2155,7 +2952,7 @@ impl NotepadApp {
                         break;
                     }
                     fb.fill_rounded_rect(px + 4, cy + 2, 4, 4, 2, pal.accent_bright);
-                    draw_md_inline(fb, px + 14, cy, max_w.saturating_sub(14), t, pal.text_primary, false, fq);
+                    draw_md_inline(fb, px + 14, cy, max_w.saturating_sub(14), t, pal.text_primary, false, fq, self.find_case_sensitive);
                     cy += 14;
                 }
                 MdLineKind::Quote(t) => {
@@ -2163,7 +2960,7 @@ impl NotepadApp {
                         break;
                     }
                     fb.fill_rect(px + 2, cy.saturating_sub(1), 3, 12, pal.accent);
-                    draw_md_inline(fb, px + 10, cy, max_w.saturating_sub(10), t, pal.text_muted, false, fq);
+                    draw_md_inline(fb, px + 10, cy, max_w.saturating_sub(10), t, pal.text_muted, false, fq, self.find_case_sensitive);
                     cy += 14;
                 }
                 MdLineKind::CodeLine(t) => {
@@ -2179,7 +2976,7 @@ impl NotepadApp {
                     if cy + 10 > max_y {
                         break;
                     }
-                    draw_md_inline(fb, px, cy, max_w, t, pal.text_primary, false, fq);
+                    draw_md_inline(fb, px, cy, max_w, t, pal.text_primary, false, fq, self.find_case_sensitive);
                     cy += 14;
                 }
             }
@@ -2400,6 +3197,13 @@ pub enum FilesAction {
     OpenDesktop(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FinderSortCol {
+    Name,
+    Size,
+    Type,
+}
+
 #[derive(Clone)]
 struct FinderItem {
     name: String,
@@ -2414,8 +3218,10 @@ struct FinderItem {
 
 const FINDER_SIDEBAR_W: usize = 96;
 const FINDER_CRUMB_H: usize = 20;
+const FINDER_COL_HDR_H: usize = 18;
 const FINDER_PREVIEW_H: usize = 44;
 const FINDER_STATUS_H: usize = 20;
+const FINDER_INSPECTOR_W: usize = 166;
 const FINDER_SIDEBAR_ITEMS: [(&str, &str); 11] = [
     ("All Root", ""),
     ("Desktop", "home/wmos/Desktop"),
@@ -2440,7 +3246,11 @@ pub struct FilesApp {
     scroll: usize,
     visible_rows: core::cell::Cell<usize>,
     view_grid: bool,
+    sort_col: FinderSortCol,
+    sort_asc: bool,
+    quick_look_open: bool,
     clipboard_src: Option<String>,
+    clipboard_cut: bool,
     renaming: bool,
     rename_buf: String,
     filter_active: bool,
@@ -2468,7 +3278,11 @@ impl FilesApp {
             scroll: 0,
             visible_rows: core::cell::Cell::new(10),
             view_grid: false,
+            sort_col: FinderSortCol::Name,
+            sort_asc: true,
+            quick_look_open: false,
             clipboard_src: None,
+            clipboard_cut: false,
             renaming: false,
             rename_buf: String::new(),
             filter_active: false,
@@ -2485,6 +3299,275 @@ impl FilesApp {
         };
         app.refresh();
         app
+    }
+
+    fn item_type_label(item: &FinderItem) -> &'static str {
+        if item.is_app {
+            return "App Bundle";
+        }
+        if item.is_dir {
+            return "Folder";
+        }
+        if item.is_img {
+            return "Image";
+        }
+        if item.is_lnk {
+            return "Shortcut";
+        }
+        let low = item.name.to_ascii_lowercase();
+        if low.ends_with(".wapp") {
+            "WAPP Pkg"
+        } else if low.ends_with(".md") {
+            "Markdown"
+        } else if low.ends_with(".txt") {
+            "Text"
+        } else if low.ends_with(".pdf") {
+            "PDF Doc"
+        } else if low.ends_with(".elf") || low.ends_with(".wasm") {
+            "Executable"
+        } else if low.ends_with(".cfg") || low.ends_with(".json") || low.ends_with(".toml") {
+            "Config"
+        } else if low.ends_with(".rs") || low.ends_with(".sh") {
+            "Source"
+        } else if item.is_disk {
+            "FAT32 File"
+        } else {
+            "File"
+        }
+    }
+
+    fn item_type_sort_key(item: &FinderItem) -> String {
+        if item.is_app {
+            String::from("0_app")
+        } else if item.is_dir {
+            String::from("0_dir")
+        } else if let Some((_, ext)) = item.name.rsplit_once('.') {
+            ext.to_ascii_lowercase()
+        } else {
+            String::from("zzz_file")
+        }
+    }
+
+    fn item_is_readonly(item: &FinderItem) -> bool {
+        is_disk_readonly_path(&item.full_path) || (item.is_disk && fs::is_disk_readonly())
+    }
+
+    fn list_area_width(&self, ew: usize) -> usize {
+        if self.quick_look_open && ew >= 320 {
+            ew.saturating_sub(FINDER_INSPECTOR_W + 6)
+        } else {
+            ew
+        }
+    }
+
+    fn cycle_sort(&mut self) {
+        match (self.sort_col, self.sort_asc) {
+            (FinderSortCol::Name, true) => {
+                self.sort_col = FinderSortCol::Name;
+                self.sort_asc = false;
+            }
+            (FinderSortCol::Name, false) => {
+                self.sort_col = FinderSortCol::Size;
+                self.sort_asc = false;
+            }
+            (FinderSortCol::Size, _) => {
+                self.sort_col = FinderSortCol::Type;
+                self.sort_asc = true;
+            }
+            (FinderSortCol::Type, _) => {
+                self.sort_col = FinderSortCol::Name;
+                self.sort_asc = true;
+            }
+        }
+        self.apply_filter();
+        let dir = if self.sort_asc { "Asc" } else { "Desc" };
+        let col = match self.sort_col {
+            FinderSortCol::Name => "Name",
+            FinderSortCol::Size => "Size",
+            FinderSortCol::Type => "Type",
+        };
+        self.status = format!("Sort: {} {}", col, dir);
+    }
+
+    fn toggle_sort_col(&mut self, col: FinderSortCol) {
+        if self.sort_col == col {
+            self.sort_asc = !self.sort_asc;
+        } else {
+            self.sort_col = col;
+            self.sort_asc = true;
+        }
+        self.apply_filter();
+    }
+
+    fn start_rename_selected(&mut self) -> bool {
+        let Some(idx) = self.selected else {
+            return false;
+        };
+        let Some(item) = self.entries.get(idx).cloned() else {
+            return false;
+        };
+        if self.cwd == ".Trash" || item.is_app || item.name == "disk" {
+            return false;
+        }
+        if item.is_disk && Self::item_is_readonly(&item) {
+            self.status = String::from("Protected");
+            return true;
+        }
+        if item.is_dir && item.is_disk {
+            return false;
+        }
+        self.renaming = true;
+        self.rename_buf = item.name;
+        self.status = String::from("Renaming...");
+        true
+    }
+
+    fn create_new_folder(&mut self, enter_rename: bool) -> bool {
+        if self.cwd == "disk" || self.cwd == "usb" || self.cwd == ".Trash" {
+            return false;
+        }
+        loop {
+            let leaf = format!("folder_{}", self.next_dir_id);
+            let cand = if self.cwd.is_empty() {
+                leaf.clone()
+            } else {
+                format!("{}/{}", self.cwd, leaf)
+            };
+            self.next_dir_id += 1;
+            if !fs::is_dir(&cand) {
+                let _ = fs::mkdir(&cand);
+                self.refresh();
+                if let Some(pos) = self.entries.iter().position(|e| e.name == leaf) {
+                    self.selected = Some(pos);
+                    self.ensure_selected_visible();
+                }
+                if enter_rename {
+                    self.renaming = true;
+                    self.rename_buf = leaf;
+                    self.status = String::from("Name new folder...");
+                } else {
+                    self.status = String::from("Dir created");
+                }
+                return true;
+            }
+        }
+    }
+
+    fn duplicate_selected(&mut self) -> bool {
+        if self.cwd == ".Trash" || (self.cwd == "disk" && fs::is_disk_readonly()) {
+            return false;
+        }
+        let Some(idx) = self.selected else {
+            return false;
+        };
+        let Some(item) = self.entries.get(idx).cloned() else {
+            return false;
+        };
+        if item.is_dir || item.is_app {
+            return false;
+        }
+        let (stem, ext_opt) = match item.name.rsplit_once('.') {
+            Some((s, e)) if !s.is_empty() => (s, Some(e)),
+            _ => (item.name.as_str(), None),
+        };
+        let mut seq = 1usize;
+        loop {
+            let dup_leaf = match (ext_opt, seq) {
+                (Some(ext), 1) => format!("{}_copy.{}", stem, ext),
+                (Some(ext), n) => format!("{}_copy_{}.{}", stem, n, ext),
+                (None, 1) => format!("{}_copy", stem),
+                (None, n) => format!("{}_copy_{}", stem, n),
+            };
+            let dst = if self.cwd.is_empty() {
+                dup_leaf.clone()
+            } else {
+                format!("{}/{}", self.cwd, dup_leaf)
+            };
+            if fs::file_size(&dst).is_none() {
+                match fs::copy(&item.full_path, &dst) {
+                    Ok(_) => {
+                        self.refresh();
+                        if let Some(pos) = self.entries.iter().position(|e| e.name == dup_leaf) {
+                            self.selected = Some(pos);
+                            self.ensure_selected_visible();
+                        }
+                        self.status = format!("Duplicated {}", dup_leaf);
+                    }
+                    Err(e) => self.status = String::from(e),
+                }
+                return true;
+            }
+            seq += 1;
+            if seq > 999 {
+                return false;
+            }
+        }
+    }
+
+    fn paste_clipboard(&mut self) -> bool {
+        if self.cwd == ".Trash" {
+            let n = fs::empty_trash();
+            self.refresh();
+            self.status = format!("Emptied {}", n);
+            return true;
+        }
+        let Some(src) = self.clipboard_src.clone() else {
+            return false;
+        };
+        let base = src.rsplit('/').next().unwrap_or("copy.txt");
+        let mut dst = if self.cwd.is_empty() {
+            String::from(base)
+        } else {
+            format!("{}/{}", self.cwd, base)
+        };
+        if dst == src {
+            if self.clipboard_cut {
+                self.clipboard_cut = false;
+                self.clipboard_src = None;
+                self.status = String::from("Same folder");
+                return true;
+            }
+            dst = if self.cwd.is_empty() {
+                format!("copy_{}", base)
+            } else {
+                format!("{}/copy_{}", self.cwd, base)
+            };
+        }
+        match fs::copy(&src, &dst) {
+            Ok(_) => {
+                if self.clipboard_cut {
+                    let _ = fs::remove(&src);
+                    self.clipboard_src = None;
+                    self.clipboard_cut = false;
+                    self.status = format!("Moved {}", base);
+                } else {
+                    self.status = format!("Pasted {}", base);
+                }
+                self.refresh();
+            }
+            Err(e) => self.status = String::from(e),
+        }
+        true
+    }
+
+    fn rename_ramfs_dir(src: &str, dst: &str) -> Result<(), &'static str> {
+        if fs::is_dir(dst) {
+            return Err("Target dir exists");
+        }
+        fs::mkdir(dst)?;
+        let prefix = format!("{}/", src);
+        for d in fs::list_dirs() {
+            if let Some(rel) = d.strip_prefix(&prefix) {
+                let _ = fs::mkdir(&format!("{}/{}", dst, rel));
+            }
+        }
+        for f in fs::list() {
+            if let Some(rel) = f.name.strip_prefix(&prefix) {
+                let _ = fs::copy(&f.name, &format!("{}/{}", dst, rel));
+            }
+        }
+        let _ = fs::remove_tree(src);
+        Ok(())
     }
 
     #[inline]
@@ -2613,12 +3696,13 @@ impl FilesApp {
     }
 
     fn hit_test_entry(&self, ex: usize, ey: usize, ew: usize, eh: usize, mx: usize, my: usize) -> Option<usize> {
-        let list_w = ew.saturating_sub(10);
+        let area_w = self.list_area_width(ew);
+        let list_w = area_w.saturating_sub(10);
         if mx < ex || mx >= ex + list_w || my < ey + 4 || my >= ey + eh {
             return None;
         }
         if self.view_grid {
-            let cols = Self::grid_cols(ew);
+            let cols = Self::grid_cols(area_w);
             let cell_w = (list_w.saturating_sub(8) / cols).max(1);
             let cell_h = 56usize;
             let col = (mx.saturating_sub(ex + 4)) / cell_w;
@@ -2630,7 +3714,11 @@ impl FilesApp {
                 None
             }
         } else {
-            let row = (my.saturating_sub(ey + 4)) / 18;
+            let rows_y = ey + FINDER_COL_HDR_H + 2;
+            if my < rows_y {
+                return None;
+            }
+            let row = (my.saturating_sub(rows_y)) / 18;
             let idx = self.scroll + row;
             if idx < self.entries.len() {
                 Some(idx)
@@ -2661,10 +3749,11 @@ impl FilesApp {
             None
         };
         let new_item = self.hit_test_entry(ex, ey, ew, eh, mx, my);
-        let new_sbar = ew >= 24
+        let area_w = self.list_area_width(ew);
+        let new_sbar = area_w >= 24
             && eh >= 20
-            && mx >= ex + ew.saturating_sub(11)
-            && mx < ex + ew
+            && mx >= ex + area_w.saturating_sub(11)
+            && mx < ex + area_w
             && my >= ey
             && my < ey + eh;
         let changed = new_sb != self.hover_sidebar
@@ -2939,6 +4028,30 @@ impl FilesApp {
                 .cloned()
                 .collect();
         }
+        let sort_col = self.sort_col;
+        let sort_asc = self.sort_asc;
+        self.entries.sort_by(|a, b| {
+            // Keep folders grouped ahead of files (consistent with macOS Finder & desktop_v66_ux_selftest)
+            let dir_ord = b.is_dir.cmp(&a.is_dir);
+            if dir_ord != core::cmp::Ordering::Equal {
+                return dir_ord;
+            }
+            let ord = match sort_col {
+                FinderSortCol::Name => a
+                    .name
+                    .to_ascii_lowercase()
+                    .cmp(&b.name.to_ascii_lowercase())
+                    .then_with(|| a.name.cmp(&b.name)),
+                FinderSortCol::Size => a
+                    .size
+                    .cmp(&b.size)
+                    .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase())),
+                FinderSortCol::Type => Self::item_type_sort_key(a)
+                    .cmp(&Self::item_type_sort_key(b))
+                    .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase())),
+            };
+            if sort_asc { ord } else { ord.reverse() }
+        });
         if self.entries.is_empty() {
             self.selected = None;
             self.scroll = 0;
@@ -3121,16 +4234,27 @@ impl FilesApp {
                     let new_leaf = self.rename_buf.trim();
                     if let Some(idx) = self.selected {
                         if let Some(item) = self.entries.get(idx).cloned() {
-                            if !new_leaf.is_empty() && !new_leaf.contains('/') && !item.is_dir && !item.is_disk {
+                            if !new_leaf.is_empty() && !new_leaf.contains('/') && new_leaf != item.name {
                                 let dst = if self.cwd.is_empty() {
                                     String::from(new_leaf)
                                 } else {
                                     format!("{}/{}", self.cwd, new_leaf)
                                 };
-                                match fs::rename(&item.full_path, &dst) {
+                                let res = if item.is_dir && !item.is_disk && !item.is_app {
+                                    Self::rename_ramfs_dir(&item.full_path, &dst)
+                                } else if !item.is_dir && !Self::item_is_readonly(&item) {
+                                    fs::rename(&item.full_path, &dst)
+                                } else {
+                                    Err("Protected")
+                                };
+                                match res {
                                     Ok(()) => {
-                                        self.status = format!("Renamed -> {}", new_leaf);
+                                        let target_leaf = String::from(new_leaf);
+                                        self.status = format!("Renamed -> {}", target_leaf);
                                         self.refresh();
+                                        if let Some(pos) = self.entries.iter().position(|e| e.name == target_leaf) {
+                                            self.selected = Some(pos);
+                                        }
                                     }
                                     Err(e) => {
                                         self.status = String::from(e);
@@ -3200,10 +4324,51 @@ impl FilesApp {
                 self.status = String::from("Filter...");
                 (true, None)
             }
+            KeyEvent::Char(b' ') => {
+                self.quick_look_open = !self.quick_look_open;
+                self.status = String::from(if self.quick_look_open {
+                    "Quick Look Open"
+                } else {
+                    "Quick Look Closed"
+                });
+                (true, None)
+            }
+            KeyEvent::Ctrl(b'c') => {
+                if let Some(item) = self.selected.and_then(|i| self.entries.get(i)) {
+                    if !item.is_dir {
+                        self.clipboard_src = Some(item.full_path.clone());
+                        self.clipboard_cut = false;
+                        self.status = format!("Copied {}", item.name);
+                        return (true, None);
+                    }
+                }
+                (false, None)
+            }
+            KeyEvent::Ctrl(b'x') => {
+                if let Some(item) = self.selected.and_then(|i| self.entries.get(i)) {
+                    if !item.is_dir && self.cwd != ".Trash" && !Self::item_is_readonly(item) {
+                        self.clipboard_src = Some(item.full_path.clone());
+                        self.clipboard_cut = true;
+                        self.status = format!("Cut {}", item.name);
+                        return (true, None);
+                    }
+                }
+                (false, None)
+            }
+            KeyEvent::Ctrl(b'v') => (self.paste_clipboard(), None),
+            KeyEvent::Ctrl(b'd') => (self.duplicate_selected(), None),
+            KeyEvent::Ctrl(b'n') => (self.create_new_folder(true), None),
+            KeyEvent::F2 => (self.start_rename_selected(), None),
+            KeyEvent::Delete => (self.trash_selected(), None),
             KeyEvent::Escape if !self.filter_buf.is_empty() => {
                 self.filter_buf.clear();
                 self.apply_filter();
                 self.status = String::from("Filter cleared");
+                (true, None)
+            }
+            KeyEvent::Escape if self.quick_look_open => {
+                self.quick_look_open = false;
+                self.status = String::from("Quick Look Closed");
                 (true, None)
             }
             KeyEvent::Up => {
@@ -3279,23 +4444,7 @@ impl FilesApp {
             }
             // [+Dir]
             if mx >= ox + 94 && mx < ox + 130 {
-                if self.cwd != "disk" && self.cwd != ".Trash" {
-                    loop {
-                        let cand = if self.cwd.is_empty() {
-                            format!("folder_{}", self.next_dir_id)
-                        } else {
-                            format!("{}/folder_{}", self.cwd, self.next_dir_id)
-                        };
-                        self.next_dir_id += 1;
-                        if !fs::is_dir(&cand) {
-                            let _ = fs::mkdir(&cand);
-                            self.refresh();
-                            self.status = String::from("Dir created");
-                            return (true, None);
-                        }
-                    }
-                }
-                return (false, None);
+                return (self.create_new_folder(false), None);
             }
             // [+New]
             if mx >= ox + 134 && mx < ox + 170 {
@@ -3323,6 +4472,7 @@ impl FilesApp {
                     if let Some(item) = self.entries.get(idx) {
                         if !item.is_dir {
                             self.clipboard_src = Some(item.full_path.clone());
+                            self.clipboard_cut = false;
                             self.status = format!("Copied {}", item.name);
                             return (true, None);
                         }
@@ -3332,65 +4482,39 @@ impl FilesApp {
             }
             // [Paste] or [Empty] in Trash
             if mx >= ox + 214 && mx < ox + 256 {
-                if self.cwd == ".Trash" {
-                    let n = fs::empty_trash();
-                    self.refresh();
-                    self.status = format!("Emptied {}", n);
-                    return (true, None);
-                } else if let Some(ref src) = self.clipboard_src.clone() {
-                    let base = src.rsplit('/').next().unwrap_or("copy.txt");
-                    let mut dst = if self.cwd.is_empty() {
-                        String::from(base)
-                    } else {
-                        format!("{}/{}", self.cwd, base)
-                    };
-                    if &dst == src {
-                        dst = if self.cwd.is_empty() {
-                            format!("copy_{}", base)
-                        } else {
-                            format!("{}/copy_{}", self.cwd, base)
-                        };
-                    }
-                    match fs::copy(src, &dst) {
-                        Ok(_) => {
-                            self.refresh();
-                            self.status = format!("Pasted {}", base);
-                        }
-                        Err(e) => self.status = String::from(e),
-                    }
-                    return (true, None);
-                }
-                return (false, None);
+                return (self.paste_clipboard(), None);
             }
             // [Ren]
             if mx >= ox + 260 && mx < ox + 292 {
-                if let Some(idx) = self.selected {
-                    if let Some(item) = self.entries.get(idx) {
-                        if !item.is_dir && !item.is_disk && self.cwd != ".Trash" {
-                            self.renaming = true;
-                            self.rename_buf = item.name.clone();
-                            self.status = String::from("Renaming...");
-                            return (true, None);
-                        }
-                    }
-                }
-                return (false, None);
+                return (self.start_rename_selected(), None);
             }
             // [Trash] or [Rest]
             if mx >= ox + 296 && mx < ox + 340 {
                 return (self.trash_selected(), None);
             }
-            // [Grid/List]
+            // [Grid/List], [Info], [Sort]
             let view_x = ox + cw.saturating_sub(50);
             if mx >= view_x && mx < view_x + 44 {
                 self.view_grid = !self.view_grid;
                 self.status = String::from(if self.view_grid { "Grid view" } else { "List view" });
                 return (true, None);
             }
+            let info_x = view_x.saturating_sub(42);
+            if cw >= 420 && mx >= info_x && mx < info_x + 38 {
+                self.quick_look_open = !self.quick_look_open;
+                self.status = String::from(if self.quick_look_open { "Quick Look Open" } else { "Quick Look Closed" });
+                return (true, None);
+            }
+            let sort_x = info_x.saturating_sub(44);
+            if cw >= 470 && mx >= sort_x && mx < sort_x + 40 {
+                self.cycle_sort();
+                return (true, None);
+            }
             // Compact filter chip click in toolbar
-            if (self.filter_active || !self.filter_buf.is_empty()) && view_x > ox + 394 {
+            let right_edge = if cw >= 470 { sort_x } else if cw >= 420 { info_x } else { view_x };
+            if (self.filter_active || !self.filter_buf.is_empty()) && right_edge > ox + 394 {
                 let chip_x = ox + 344;
-                let chip_w = view_x.saturating_sub(chip_x + 4);
+                let chip_w = right_edge.saturating_sub(chip_x + 4);
                 if mx >= chip_x && mx < chip_x + chip_w {
                     if !self.filter_buf.is_empty() && mx >= chip_x + chip_w.saturating_sub(18) {
                         self.filter_active = false;
@@ -3457,12 +4581,39 @@ impl FilesApp {
             }
         }
 
+        // Quick Look right inspector [X] close button hit test
+        let area_w = self.list_area_width(ew);
+        if self.quick_look_open && ew >= 320 {
+            let ql_x = ex + area_w + 6;
+            let ql_w = ew.saturating_sub(area_w + 6);
+            if mx >= ql_x + ql_w.saturating_sub(24) && mx < ql_x + ql_w - 4 && my >= ey + 4 && my < ey + 20 {
+                self.quick_look_open = false;
+                self.status = String::from("Quick Look Closed");
+                return (true, None);
+            }
+        }
+
+        // List View Sortable Column Headers (`Name` / `Type` / `Size`)
+        if !self.view_grid && mx >= ex && mx < ex + area_w && my >= ey && my < ey + FINDER_COL_HDR_H {
+            let list_w = area_w.saturating_sub(10);
+            let type_x = ex + (list_w * 58) / 100;
+            let size_x = ex + (list_w * 78) / 100;
+            if mx >= size_x {
+                self.toggle_sort_col(FinderSortCol::Size);
+            } else if mx >= type_x {
+                self.toggle_sort_col(FinderSortCol::Type);
+            } else {
+                self.toggle_sort_col(FinderSortCol::Name);
+            }
+            return (true, None);
+        }
+
         // Interactive right-edge overlay scrollbar track click/scrub
-        let track_y = ey + 4;
-        let track_h = eh.saturating_sub(8);
-        if ew >= 24 && mx >= ex + ew.saturating_sub(11) && mx < ex + ew && my >= track_y && my < track_y + track_h {
+        let track_y = ey + if self.view_grid { 4 } else { FINDER_COL_HDR_H + 2 };
+        let track_h = eh.saturating_sub(if self.view_grid { 8 } else { FINDER_COL_HDR_H + 6 });
+        if area_w >= 24 && mx >= ex + area_w.saturating_sub(11) && mx < ex + area_w && my >= track_y && my < track_y + track_h {
             if self.view_grid {
-                let cols = Self::grid_cols(ew);
+                let cols = Self::grid_cols(area_w);
                 let max_rows = (track_h / 56).max(1);
                 let total_rows = (self.entries.len() + cols - 1) / cols;
                 if let Some(row_off) = scrollbar_click_to_offset(my, track_y, track_h, max_rows, total_rows) {
@@ -3591,9 +4742,12 @@ impl FilesApp {
         );
         if cw >= 398 {
             let view_x = ox + cw.saturating_sub(50);
-            if (self.filter_active || !self.filter_buf.is_empty()) && view_x > ox + 394 {
+            let info_x = view_x.saturating_sub(42);
+            let sort_x = info_x.saturating_sub(44);
+            let right_edge = if cw >= 470 { sort_x } else if cw >= 420 { info_x } else { view_x };
+            if (self.filter_active || !self.filter_buf.is_empty()) && right_edge > ox + 394 {
                 let chip_x = ox + 344;
-                let chip_w = view_x.saturating_sub(chip_x + 4);
+                let chip_w = right_edge.saturating_sub(chip_x + 4);
                 let chip_bg = if self.filter_active {
                     pal.accent
                 } else {
@@ -3613,6 +4767,25 @@ impl FilesApp {
                     &chip_txt,
                     color::WHITE,
                     None,
+                );
+            }
+            if cw >= 470 {
+                let s_lbl = match self.sort_col {
+                    FinderSortCol::Name => if self.sort_asc { "Nm^" } else { "Nmv" },
+                    FinderSortCol::Size => if self.sort_asc { "Sz^" } else { "Szv" },
+                    FinderSortCol::Type => if self.sort_asc { "Ty^" } else { "Tyv" },
+                };
+                draw_button(fb, sort_x, by, 40, 18, s_lbl, pal.surface_alt);
+            }
+            if cw >= 420 {
+                draw_button(
+                    fb,
+                    info_x,
+                    by,
+                    38,
+                    18,
+                    i18n::tr("Info", "简介"),
+                    if self.quick_look_open { pal.accent } else { pal.surface_alt },
                 );
             }
             draw_button(
@@ -3677,21 +4850,83 @@ impl FilesApp {
             }
         }
 
-        // Main file area
+        // Main file area (+ optional right-side Quick Look Inspector pane)
         if ew < 48 || eh < 32 {
             return;
         }
-        fb.fill_rounded_rect(ex, ey, ew, eh, 6, canvas_bg);
-        fb.draw_rounded_rect_outline(ex, ey, ew, eh, 6, pal.win_border);
+        let area_w = self.list_area_width(ew);
+        fb.fill_rounded_rect(ex, ey, area_w, eh, 6, canvas_bg);
+        fb.draw_rounded_rect_outline(ex, ey, area_w, eh, 6, pal.win_border);
 
-        let list_w = ew.saturating_sub(10);
+        let list_w = area_w.saturating_sub(10);
+        if !self.view_grid && area_w >= 80 && eh >= FINDER_COL_HDR_H + 10 {
+            let hdr_bg = if is_light {
+                Color::rgb(240, 243, 249)
+            } else {
+                Color::rgb(26, 31, 43)
+            };
+            fb.fill_rect(ex + 1, ey + 1, area_w.saturating_sub(2), FINDER_COL_HDR_H - 1, hdr_bg);
+            fb.draw_hline(ex + 1, ey + FINDER_COL_HDR_H, area_w.saturating_sub(2), pal.win_border);
+            let type_x = ex + (list_w * 58) / 100;
+            let size_x = ex + (list_w * 78) / 100;
+            let arrow = if self.sort_asc { " ^" } else { " v" };
+            let nm_lbl = if self.sort_col == FinderSortCol::Name {
+                format!("{}{}", i18n::tr("Name", "名称"), arrow)
+            } else {
+                String::from(i18n::tr("Name", "名称"))
+            };
+            let ty_lbl = if self.sort_col == FinderSortCol::Type {
+                format!("{}{}", i18n::tr("Type", "种类"), arrow)
+            } else {
+                String::from(i18n::tr("Type", "种类"))
+            };
+            let sz_lbl = if self.sort_col == FinderSortCol::Size {
+                format!("{}{}", i18n::tr("Size", "大小"), arrow)
+            } else {
+                String::from(i18n::tr("Size", "大小"))
+            };
+            ttf::draw_str(
+                fb,
+                ex + 8,
+                ey + 3,
+                &nm_lbl,
+                11,
+                if self.sort_col == FinderSortCol::Name { pal.accent_bright } else { pal.text_muted },
+                type_x.saturating_sub(ex + 12),
+            );
+            if list_w >= 160 {
+                fb.draw_vline(type_x.saturating_sub(4), ey + 3, FINDER_COL_HDR_H - 6, pal.win_border);
+                ttf::draw_str(
+                    fb,
+                    type_x,
+                    ey + 3,
+                    &ty_lbl,
+                    11,
+                    if self.sort_col == FinderSortCol::Type { pal.accent_bright } else { pal.text_muted },
+                    size_x.saturating_sub(type_x + 4),
+                );
+            }
+            if list_w >= 120 {
+                fb.draw_vline(size_x.saturating_sub(4), ey + 3, FINDER_COL_HDR_H - 6, pal.win_border);
+                ttf::draw_str(
+                    fb,
+                    size_x,
+                    ey + 3,
+                    &sz_lbl,
+                    11,
+                    if self.sort_col == FinderSortCol::Size { pal.accent_bright } else { pal.text_muted },
+                    (ex + list_w).saturating_sub(size_x),
+                );
+            }
+        }
+
         if self.entries.is_empty() {
             let empty_msg = if !self.filter_buf.is_empty() {
                 i18n::tr("No matching items", "无匹配项")
             } else {
                 i18n::tr("This folder is empty", "此文件夹为空")
             };
-            let cx_mid = ex + ew / 2;
+            let cx_mid = ex + area_w / 2;
             let cy_mid = ey + eh / 2;
             fb.fill_rounded_rect_alpha(
                 cx_mid.saturating_sub(16),
@@ -3711,18 +4946,18 @@ impl FilesApp {
                 pal.text_muted,
                 54,
             );
-            let tw = ttf::text_width_px(empty_msg, 13).min(ew.saturating_sub(16));
+            let tw = ttf::text_width_px(empty_msg, 13).min(area_w.saturating_sub(16));
             ttf::draw_str(
                 fb,
-                ex + ew.saturating_sub(tw) / 2,
+                ex + area_w.saturating_sub(tw) / 2,
                 cy_mid + 4,
                 empty_msg,
                 13,
                 pal.text_muted,
-                ew.saturating_sub(16),
+                area_w.saturating_sub(16),
             );
         } else if self.view_grid {
-            let cols = Self::grid_cols(ew);
+            let cols = Self::grid_cols(area_w);
             let cell_w = (list_w.saturating_sub(8) / cols).max(32);
             let cell_h = 56usize;
             let max_rows = (eh.saturating_sub(8) / cell_h).max(1);
@@ -3765,7 +5000,7 @@ impl FilesApp {
             let total_rows = (self.entries.len() + cols - 1) / cols;
             let scroll_row = self.scroll / cols;
             fb.draw_apple_scrollbar(
-                ex + ew.saturating_sub(9),
+                ex + area_w.saturating_sub(9),
                 ey + 4,
                 eh.saturating_sub(8),
                 scroll_row,
@@ -3776,8 +5011,12 @@ impl FilesApp {
             );
         } else {
             let row_h = 18usize;
-            let max_rows = (eh.saturating_sub(8) / row_h).max(1);
+            let rows_y = ey + FINDER_COL_HDR_H + 2;
+            let rows_h = eh.saturating_sub(FINDER_COL_HDR_H + 6);
+            let max_rows = (rows_h / row_h).max(1);
             self.visible_rows.set(max_rows);
+            let type_x = ex + (list_w * 58) / 100;
+            let size_x = ex + (list_w * 78) / 100;
             for (r, item) in self
                 .entries
                 .iter()
@@ -3786,7 +5025,7 @@ impl FilesApp {
                 .enumerate()
             {
                 let idx = self.scroll + r;
-                let ry = ey + 4 + r * row_h;
+                let ry = rows_y + r * row_h;
                 let is_sel = self.selected == Some(idx);
                 let is_hov = !is_sel && self.hover_item == Some(idx);
                 if is_sel {
@@ -3827,15 +5066,29 @@ impl FilesApp {
                 } else {
                     format!("{}B", item.size)
                 };
-                let size_cols = size_str.len();
-                let name_max_w = list_w.saturating_sub(70 + size_cols * 8);
                 let name_fg = if is_sel { color::WHITE } else { pal.text_primary };
                 let size_fg = if is_sel { Color::rgb(228, 240, 255) } else { pal.text_muted };
-                fb.draw_str_clipped(ex + 62, ry + 5, name_max_w, &item.name, name_fg, None);
-                if list_w > (size_cols + 2) * 8 {
-                    fb.draw_str(
-                        ex + list_w - (size_cols + 1) * 8,
+                let name_limit = if list_w >= 160 {
+                    type_x.saturating_sub(ex + 66)
+                } else {
+                    size_x.saturating_sub(ex + 66)
+                };
+                fb.draw_str_clipped(ex + 62, ry + 5, name_limit, &item.name, name_fg, None);
+                if list_w >= 160 {
+                    fb.draw_str_clipped(
+                        type_x,
                         ry + 5,
+                        size_x.saturating_sub(type_x + 4),
+                        Self::item_type_label(item),
+                        size_fg,
+                        None,
+                    );
+                }
+                if list_w >= 120 {
+                    fb.draw_str_clipped(
+                        size_x,
+                        ry + 5,
+                        (ex + list_w).saturating_sub(size_x + 2),
                         size_str.as_str(),
                         size_fg,
                         None,
@@ -3843,15 +5096,90 @@ impl FilesApp {
                 }
             }
             fb.draw_apple_scrollbar(
-                ex + ew.saturating_sub(9),
-                ey + 4,
-                eh.saturating_sub(8),
+                ex + area_w.saturating_sub(9),
+                rows_y,
+                rows_h,
                 self.scroll,
                 max_rows,
                 self.entries.len(),
                 self.hover_scrollbar,
                 !is_light,
             );
+        }
+
+        // Apple Quick Look / Get Info Inspector Panel (Right Pane)
+        if self.quick_look_open && ew >= 320 {
+            let ql_x = ex + area_w + 6;
+            let ql_w = ew.saturating_sub(area_w + 6);
+            fb.fill_rounded_rect(ql_x, ey, ql_w, eh, 6, pal.surface_alt);
+            fb.draw_rounded_rect_outline(ql_x, ey, ql_w, eh, 6, pal.win_border);
+            ttf::draw_str(fb, ql_x + 8, ey + 6, i18n::tr("Quick Look", "快速查看"), 11, pal.accent_bright, ql_w.saturating_sub(32));
+            draw_button(fb, ql_x + ql_w.saturating_sub(24), ey + 4, 18, 16, "X", pal.title_inactive);
+            fb.draw_hline(ql_x + 1, ey + 23, ql_w.saturating_sub(2), pal.win_border);
+
+            if let Some(item) = self.selected.and_then(|i| self.entries.get(i)) {
+                let ix = ql_x + 8;
+                let iw = ql_w.saturating_sub(16);
+                let mut iy = ey + 28;
+                icons::draw_finder_item_icon(
+                    fb,
+                    ix,
+                    iy,
+                    item.is_app,
+                    item.is_img,
+                    item.is_lnk,
+                    item.is_dir,
+                    item.is_disk,
+                );
+                ttf::draw_str(fb, ix + 30, iy + 2, &item.name, 12, pal.text_primary, iw.saturating_sub(32));
+                ttf::draw_str(fb, ix + 30, iy + 16, Self::item_type_label(item), 10, pal.text_muted, iw.saturating_sub(32));
+                iy += 32;
+
+                let ro = Self::item_is_readonly(item);
+                let badge_col = if ro { Color::rgb(208, 128, 16) } else { Color::rgb(34, 168, 76) };
+                fb.fill_rounded_rect(ix, iy, 68, 14, 7, badge_col);
+                fb.draw_str_centered(ix, iy + 3, 68, if ro { "ReadOnly" } else { "Writable" }, color::WHITE, None);
+                iy += 18;
+
+                let p_str = format!("/{}", item.full_path);
+                fb.draw_str_clipped(ix, iy, iw, &p_str, pal.accent_bright, None);
+                iy += 12;
+                let sz_str = if item.is_dir {
+                    String::from("Size: <Directory>")
+                } else {
+                    format!("Size: {} B", item.size)
+                };
+                fb.draw_str_clipped(ix, iy, iw, &sz_str, pal.text_primary, None);
+                iy += 14;
+                fb.draw_hline(ix, iy, iw, pal.win_border);
+                iy += 6;
+
+                if item.is_img {
+                    if let Some((ref cpath, ref img)) = self.thumb_cache {
+                        if cpath == &item.full_path && iy + 52 <= ey + eh - 4 {
+                            let tw = iw.min(120);
+                            fb.blit_rgb_thumbnail(ix, iy, tw, 48, img.width, img.height, &img.pixels);
+                            fb.draw_rect_outline(ix, iy, tw, 48, 1, pal.win_border);
+                            iy += 54;
+                            let dim = format!("{}x{} {}", img.src_width, img.src_height, img.format);
+                            fb.draw_str_clipped(ix, iy, iw, &dim, pal.text_muted, None);
+                        }
+                    }
+                } else if !item.is_dir {
+                    let body = fs::read_to_string(&item.full_path).unwrap_or_else(|| String::from("(binary data)"));
+                    for line in body.lines().take(6) {
+                        if iy + 11 > ey + eh - 4 {
+                            break;
+                        }
+                        fb.draw_str_clipped(ix, iy, iw, line, pal.text_muted, None);
+                        iy += 12;
+                    }
+                } else {
+                    fb.draw_str_clipped(ix, iy, iw, "Folder contents:", pal.text_muted, None);
+                }
+            } else {
+                ttf::draw_str(fb, ql_x + 8, ey + 34, i18n::tr("No item selected", "未选择项目"), 11, pal.text_muted, ql_w.saturating_sub(16));
+            }
         }
 
         // Quick Look Preview Bar
@@ -4003,9 +5331,69 @@ enum StoreView {
     Bundles,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StoreCategory {
+    All,
+    Productivity,
+    Developer,
+    Network,
+    Utilities,
+    Multimedia,
+}
+
+impl StoreCategory {
+    const ALL: [StoreCategory; 6] = [
+        StoreCategory::All,
+        StoreCategory::Productivity,
+        StoreCategory::Developer,
+        StoreCategory::Network,
+        StoreCategory::Utilities,
+        StoreCategory::Multimedia,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            StoreCategory::All => "All",
+            StoreCategory::Productivity => "Productivity",
+            StoreCategory::Developer => "Developer",
+            StoreCategory::Network => "Network",
+            StoreCategory::Utilities => "Utilities",
+            StoreCategory::Multimedia => "Multimedia",
+        }
+    }
+
+    fn matches(self, cat: &str) -> bool {
+        match self {
+            StoreCategory::All => true,
+            StoreCategory::Productivity => {
+                cat.eq_ignore_ascii_case("Productivity") || cat.eq_ignore_ascii_case("Office") || cat.eq_ignore_ascii_case("Docs")
+            }
+            StoreCategory::Developer => {
+                cat.eq_ignore_ascii_case("Developer") || cat.eq_ignore_ascii_case("Dev") || cat.eq_ignore_ascii_case("DevTools")
+            }
+            StoreCategory::Network => {
+                cat.eq_ignore_ascii_case("Network") || cat.eq_ignore_ascii_case("Net")
+            }
+            StoreCategory::Utilities => {
+                cat.eq_ignore_ascii_case("Utilities") || cat.eq_ignore_ascii_case("System") || cat.eq_ignore_ascii_case("Bench")
+            }
+            StoreCategory::Multimedia => {
+                cat.eq_ignore_ascii_case("Multimedia") || cat.eq_ignore_ascii_case("Media") || cat.eq_ignore_ascii_case("Audio")
+            }
+        }
+    }
+}
+
+const STORE_CAT_BAR_H: usize = 24;
+
 /// Visual Commercial `.wapp` App Store backed by live Ed25519 PKI verification and `/disk/apps/` persistence.
 pub struct AppStoreApp {
     view: StoreView,
+    category: StoreCategory,
+    search_query: String,
+    search_focused: bool,
+    detail_app_id: Option<String>,
+    last_launch_log: Option<(String, String)>,
     scroll: usize,
     status_line: String,
     status_is_error: bool,
@@ -4019,6 +5407,11 @@ impl AppStoreApp {
     pub fn new() -> Self {
         Self {
             view: StoreView::Discover,
+            category: StoreCategory::All,
+            search_query: String::new(),
+            search_focused: false,
+            detail_app_id: None,
+            last_launch_log: None,
             scroll: 0,
             status_line: String::from("Signed .wapp Store | Root CA Ed25519 verified | /disk/apps/"),
             status_is_error: false,
@@ -4029,9 +5422,225 @@ impl AppStoreApp {
         }
     }
 
+    #[allow(dead_code)]
+    pub fn wants_keyboard(&self) -> bool {
+        self.search_focused
+    }
+
+    #[allow(dead_code)]
+    pub fn handle_key(&mut self, ev: KeyEvent) -> (bool, Option<AppStoreAction>) {
+        match ev {
+            KeyEvent::Escape => {
+                if self.search_focused || !self.search_query.is_empty() {
+                    self.search_focused = false;
+                    self.search_query.clear();
+                    self.scroll = 0;
+                    return (true, None);
+                }
+                if self.detail_app_id.is_some() {
+                    self.detail_app_id = None;
+                    return (true, None);
+                }
+                (false, None)
+            }
+            _ if !self.search_focused => (false, None),
+            KeyEvent::Enter => {
+                self.search_focused = false;
+                (true, None)
+            }
+            KeyEvent::Backspace => {
+                if self.search_query.pop().is_some() {
+                    self.scroll = 0;
+                    (true, None)
+                } else {
+                    self.search_focused = false;
+                    (true, None)
+                }
+            }
+            KeyEvent::Char(b) if (0x20..=0x7E).contains(&b) && self.search_query.len() < 32 => {
+                self.search_query.push(b as char);
+                self.scroll = 0;
+                self.detail_app_id = None;
+                (true, None)
+            }
+            _ => (false, None),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn insert_text(&mut self, s: &str) -> bool {
+        if !self.search_focused || s.is_empty() {
+            return false;
+        }
+        let mut added = false;
+        for ch in s.chars() {
+            if ch == '\r' || ch == '\n' {
+                continue;
+            }
+            if self.search_query.len() + ch.len_utf8() <= 32 {
+                self.search_query.push(ch);
+                added = true;
+            }
+        }
+        if added {
+            self.scroll = 0;
+            self.detail_app_id = None;
+        }
+        added
+    }
+
+    fn filtered_store_items(&self) -> Vec<&'static store_live::StoreCatalogItem> {
+        let installed_only = self.view == StoreView::Installed;
+        let q = self.search_query.trim().to_ascii_lowercase();
+        store_live::catalog()
+            .iter()
+            .filter(|it| {
+                if installed_only && !store_live::is_installed(it.id) {
+                    return false;
+                }
+                if !self.category.matches(it.category) {
+                    return false;
+                }
+                if !q.is_empty() {
+                    let hit = it.name.to_ascii_lowercase().contains(&q)
+                        || it.description.to_ascii_lowercase().contains(&q)
+                        || it.developer.to_ascii_lowercase().contains(&q)
+                        || it.id.to_ascii_lowercase().contains(&q)
+                        || it.category.to_ascii_lowercase().contains(&q);
+                    if !hit {
+                        return false;
+                    }
+                }
+                true
+            })
+            .collect()
+    }
+
+    fn filtered_bundle_items(&self) -> Vec<&'static pkg::PkgSpec> {
+        let q = self.search_query.trim().to_ascii_lowercase();
+        pkg::catalog()
+            .iter()
+            .filter(|spec| {
+                if !self.category.matches(spec.category) {
+                    return false;
+                }
+                if !q.is_empty() {
+                    let hit = spec.display_name.to_ascii_lowercase().contains(&q)
+                        || spec.description.to_ascii_lowercase().contains(&q)
+                        || spec.id.to_ascii_lowercase().contains(&q)
+                        || spec.category.to_ascii_lowercase().contains(&q);
+                    if !hit {
+                        return false;
+                    }
+                }
+                true
+            })
+            .collect()
+    }
+
+    fn search_box_rect(ox: usize, oy: usize, cw: usize) -> Option<(usize, usize, usize, usize)> {
+        let sx = ox + 234;
+        let right_reserve = 50usize;
+        if cw < 320 || sx + 74 + right_reserve > ox + cw {
+            return None;
+        }
+        let sw = (ox + cw).saturating_sub(sx + right_reserve).min(176);
+        Some((sx, oy + 5, sw, 18))
+    }
+
+    fn category_chip_rects(ox: usize, oy: usize, cw: usize) -> Vec<(StoreCategory, usize, usize, usize, usize)> {
+        let mut out = Vec::new();
+        let cy = oy + TOOLBAR_H + 4;
+        let mut cx = ox + 8;
+        let limit = ox + cw.saturating_sub(8);
+        for &cat in &StoreCategory::ALL {
+            let lbl = cat.label();
+            let w = (ttf::text_width_px(lbl, 11) + 14).clamp(32, 92);
+            if cx + w > limit {
+                break;
+            }
+            out.push((cat, cx, cy, w, 18));
+            cx += w + 5;
+        }
+        out
+    }
+
+    fn perform_store_action(&mut self, item_id: &str, item_name: &str, act_kind: u8) -> (bool, Option<AppStoreAction>) {
+        match act_kind {
+            0 => match store_live::install_catalog_app(item_id) {
+                Ok(rec) => {
+                    let short_sha = &rec.sha256_hex[..12.min(rec.sha256_hex.len())];
+                    self.status_is_error = false;
+                    self.status_line = format!(
+                        "Installed {} v{} [Ed25519 {}..]",
+                        rec.id, rec.version, short_sha
+                    );
+                    (true, Some(AppStoreAction::RefreshDesktop))
+                }
+                Err(e) => {
+                    self.status_is_error = true;
+                    self.status_line = format!("Install failed: {}", e);
+                    (true, None)
+                }
+            },
+            1 => match store_live::launch_app(item_id) {
+                Ok(out) => {
+                    let first = out.lines().next().unwrap_or("Launched");
+                    self.status_is_error = false;
+                    self.status_line = format!("Run: {}", first);
+                    self.last_launch_log = Some((String::from(item_id), out));
+                    (true, None)
+                }
+                Err(e) => {
+                    self.status_is_error = true;
+                    self.status_line = format!("Launch failed: {}", e);
+                    (true, None)
+                }
+            },
+            2 => {
+                if shortcuts::has_package_shortcut(item_id) {
+                    if shortcuts::remove_by_target_pkg(item_id) {
+                        self.status_is_error = false;
+                        self.status_line = format!("Unpinned {} from Desktop", item_id);
+                        return (true, Some(AppStoreAction::RefreshDesktop));
+                    }
+                    self.status_is_error = true;
+                    self.status_line = String::from("Desktop shortcut not found");
+                    (true, None)
+                } else {
+                    match shortcuts::add_package(item_id, None) {
+                        Ok(_) => {
+                            self.status_is_error = false;
+                            self.status_line = format!("Pinned {} -> Desktop", item_name);
+                            (true, Some(AppStoreAction::RefreshDesktop))
+                        }
+                        Err(e) => {
+                            self.status_is_error = true;
+                            self.status_line = String::from(e);
+                            (true, None)
+                        }
+                    }
+                }
+            }
+            _ => match store_live::uninstall_app(item_id) {
+                Ok(()) => {
+                    shortcuts::remove_for_package(item_id);
+                    self.status_is_error = false;
+                    self.status_line = format!("Uninstalled {} (/disk/apps synced)", item_id);
+                    (true, Some(AppStoreAction::RefreshDesktop))
+                }
+                Err(e) => {
+                    self.status_is_error = true;
+                    self.status_line = format!("Uninstall failed: {}", e);
+                    (true, None)
+                }
+            },
+        }
+    }
+
     #[inline]
     fn card_height(ch: usize) -> usize {
-        if ch >= 220 { 50 } else { 44 }
+        if ch >= 240 { 50 } else { 44 }
     }
 
     pub fn update_hover(&mut self, win: &Window, mx: usize, my: usize) -> bool {
@@ -4053,12 +5662,13 @@ impl AppStoreApp {
         };
         let card_x = ox + 8;
         let card_w = cw.saturating_sub(24);
-        let card_y0 = oy + TOOLBAR_H + 8;
+        let card_y0 = oy + TOOLBAR_H + STORE_CAT_BAR_H + 6;
         let card_h = Self::card_height(ch);
-        let max_cards = ch.saturating_sub(TOOLBAR_H + 46) / card_h;
+        let list_h = ch.saturating_sub(TOOLBAR_H + STORE_CAT_BAR_H + 44);
+        let max_cards = list_h / card_h;
         let mut new_card = None;
         let mut new_btn = None;
-        if mx >= card_x && mx < card_x + card_w && my >= card_y0 && max_cards > 0 {
+        if self.detail_app_id.is_none() && mx >= card_x && mx < card_x + card_w && my >= card_y0 && max_cards > 0 {
             let slot = (my - card_y0) / card_h;
             let cy = card_y0 + slot * card_h;
             if slot < max_cards && my < cy + card_h.saturating_sub(6) {
@@ -4077,8 +5687,8 @@ impl AppStoreApp {
                 }
             }
         }
-        let list_h = ch.saturating_sub(TOOLBAR_H + 46);
-        let new_sb = mx >= ox + cw.saturating_sub(12)
+        let new_sb = self.detail_app_id.is_none()
+            && mx >= ox + cw.saturating_sub(12)
             && mx < ox + cw
             && my >= card_y0
             && my < card_y0 + list_h;
@@ -4123,9 +5733,12 @@ impl AppStoreApp {
     }
 
     pub fn scroll_by(&mut self, delta: i32) -> bool {
+        if self.detail_app_id.is_some() {
+            return false;
+        }
         let total = match self.view {
-            StoreView::Discover | StoreView::Installed => store_live::catalog().len(),
-            StoreView::Bundles => pkg::catalog().len(),
+            StoreView::Discover | StoreView::Installed => self.filtered_store_items().len(),
+            StoreView::Bundles => self.filtered_bundle_items().len(),
         };
         if delta == 0 || total == 0 {
             return false;
@@ -4158,20 +5771,85 @@ impl AppStoreApp {
         let cw = win.w.saturating_sub(BORDER_W * 2);
         let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
 
+        // Toolbar Search Bar hit test
+        if let Some((sx, sy, sw, sh)) = Self::search_box_rect(ox, oy, cw) {
+            if mx >= sx && mx < sx + sw && my >= sy && my < sy + sh {
+                if !self.search_query.is_empty() && mx >= sx + sw.saturating_sub(16) {
+                    self.search_query.clear();
+                    self.search_focused = false;
+                    self.scroll = 0;
+                } else {
+                    self.search_focused = true;
+                }
+                return (true, None);
+            }
+        }
+        self.search_focused = false;
+
         // Tabs row: [Discover] [Installed] [Bundles]
         if my >= oy + 5 && my < oy + 23 {
             if mx >= ox + 8 && mx < ox + 78 {
                 self.view = StoreView::Discover;
+                self.detail_app_id = None;
                 self.scroll = 0;
                 return (true, None);
             }
             if mx >= ox + 82 && mx < ox + 158 {
                 self.view = StoreView::Installed;
+                self.detail_app_id = None;
                 self.scroll = 0;
                 return (true, None);
             }
             if mx >= ox + 162 && mx < ox + 228 {
                 self.view = StoreView::Bundles;
+                self.detail_app_id = None;
+                self.scroll = 0;
+                return (true, None);
+            }
+        }
+
+        // Inline App Detail & Ed25519 Trust Sheet hit test
+        if let Some(detail_id) = self.detail_app_id.clone() {
+            let sheet_y = oy + TOOLBAR_H + 6;
+            if mx >= ox + 10 && mx < ox + 74 && my >= sheet_y && my < sheet_y + 20 {
+                self.detail_app_id = None;
+                return (true, None);
+            }
+            if let Some(item) = store_live::catalog().iter().find(|i| i.id == detail_id.as_str()) {
+                let hdr_y = sheet_y + 26;
+                let btn_y = hdr_y + 18;
+                let card_x = ox + 10;
+                let card_w = cw.saturating_sub(20);
+                if my >= btn_y && my < btn_y + 22 {
+                    let inst = store_live::is_installed(item.id);
+                    if !inst {
+                        let gx = card_x + card_w.saturating_sub(68);
+                        if mx >= gx && mx < gx + 60 {
+                            return self.perform_store_action(item.id, item.name, 0);
+                        }
+                    } else {
+                        let ox_open = card_x + card_w.saturating_sub(152);
+                        let ox_dt = card_x + card_w.saturating_sub(100);
+                        let ox_del = card_x + card_w.saturating_sub(48);
+                        if mx >= ox_open && mx < ox_open + 46 {
+                            return self.perform_store_action(item.id, item.name, 1);
+                        }
+                        if mx >= ox_dt && mx < ox_dt + 46 {
+                            return self.perform_store_action(item.id, item.name, 2);
+                        }
+                        if mx >= ox_del && mx < ox_del + 38 {
+                            return self.perform_store_action(item.id, item.name, 3);
+                        }
+                    }
+                }
+            }
+            return (false, None);
+        }
+
+        // Category Filter Chips hit test
+        for (cat, cx, cy, cw_chip, ch_chip) in Self::category_chip_rects(ox, oy, cw) {
+            if mx >= cx && mx < cx + cw_chip && my >= cy && my < cy + ch_chip {
+                self.category = cat;
                 self.scroll = 0;
                 return (true, None);
             }
@@ -4179,20 +5857,16 @@ impl AppStoreApp {
 
         let card_x = ox + 8;
         let card_w = cw.saturating_sub(24);
-        let card_y0 = oy + TOOLBAR_H + 8;
+        let card_y0 = oy + TOOLBAR_H + STORE_CAT_BAR_H + 6;
         let card_h = Self::card_height(ch);
-        let max_cards = ch.saturating_sub(TOOLBAR_H + 46) / card_h;
-        let list_h = ch.saturating_sub(TOOLBAR_H + 46);
+        let list_h = ch.saturating_sub(TOOLBAR_H + STORE_CAT_BAR_H + 44);
+        let max_cards = list_h / card_h;
 
         // Interactive right-edge overlay scrollbar track click/scrub
         if mx >= ox + cw.saturating_sub(12) && mx < ox + cw && my >= card_y0 && my < card_y0 + list_h {
             let total = match self.view {
-                StoreView::Bundles => pkg::catalog().len(),
-                StoreView::Discover => store_live::catalog().len(),
-                StoreView::Installed => store_live::catalog()
-                    .iter()
-                    .filter(|it| store_live::is_installed(it.id))
-                    .count(),
+                StoreView::Bundles => self.filtered_bundle_items().len(),
+                StoreView::Discover | StoreView::Installed => self.filtered_store_items().len(),
             };
             if let Some(ns) = scrollbar_click_to_offset(my, card_y0, list_h, max_cards.max(1), total) {
                 self.scroll = ns;
@@ -4201,8 +5875,9 @@ impl AppStoreApp {
         }
 
         if self.view == StoreView::Bundles {
+            let filtered = self.filtered_bundle_items();
             let mut shown_idx = 0usize;
-            for spec in pkg::catalog().iter().skip(self.scroll) {
+            for spec in filtered.iter().skip(self.scroll) {
                 if shown_idx >= max_cards {
                     break;
                 }
@@ -4305,101 +5980,42 @@ impl AppStoreApp {
             return (false, None);
         }
 
-        let installed_only = self.view == StoreView::Installed;
-        let catalog = store_live::catalog();
+        let filtered = self.filtered_store_items();
         let mut shown_idx = 0usize;
-        for item in catalog.iter().skip(self.scroll) {
-            let inst = store_live::is_installed(item.id);
-            if installed_only && !inst {
-                continue;
-            }
+        for item in filtered.iter().skip(self.scroll) {
             if shown_idx >= max_cards {
                 break;
             }
+            let inst = store_live::is_installed(item.id);
             let cy = card_y0 + shown_idx * card_h;
+            let card_body_h = card_h.saturating_sub(6);
             shown_idx += 1;
             let btn_y = cy + (card_h.saturating_sub(26)) / 2;
             if my >= btn_y && my < btn_y + 22 {
                 if !inst {
                     let gx = card_x + card_w.saturating_sub(66);
                     if mx >= gx && mx < gx + 58 {
-                        match store_live::install_catalog_app(item.id) {
-                            Ok(rec) => {
-                                let short_sha = &rec.sha256_hex[..12.min(rec.sha256_hex.len())];
-                                self.status_is_error = false;
-                                self.status_line = format!(
-                                    "Installed {} v{} [Ed25519 {}..]",
-                                    rec.id, rec.version, short_sha
-                                );
-                                return (true, Some(AppStoreAction::RefreshDesktop));
-                            }
-                            Err(e) => {
-                                self.status_is_error = true;
-                                self.status_line = format!("Install failed: {}", e);
-                                return (true, None);
-                            }
-                        }
+                        return self.perform_store_action(item.id, item.name, 0);
                     }
                 } else {
                     let ox_open = card_x + card_w.saturating_sub(148);
                     let ox_dt = card_x + card_w.saturating_sub(96);
                     let ox_del = card_x + card_w.saturating_sub(44);
                     if mx >= ox_open && mx < ox_open + 46 {
-                        match store_live::launch_app(item.id) {
-                            Ok(out) => {
-                                let first = out.lines().next().unwrap_or("Launched");
-                                self.status_is_error = false;
-                                self.status_line = format!("Run: {}", first);
-                                return (true, None);
-                            }
-                            Err(e) => {
-                                self.status_is_error = true;
-                                self.status_line = format!("Launch failed: {}", e);
-                                return (true, None);
-                            }
-                        }
+                        return self.perform_store_action(item.id, item.name, 1);
                     }
                     if mx >= ox_dt && mx < ox_dt + 46 {
-                        if shortcuts::has_package_shortcut(item.id) {
-                            if shortcuts::remove_by_target_pkg(item.id) {
-                                self.status_is_error = false;
-                                self.status_line = format!("Unpinned {} from Desktop", item.id);
-                                return (true, Some(AppStoreAction::RefreshDesktop));
-                            }
-                            self.status_is_error = true;
-                            self.status_line = String::from("Desktop shortcut not found");
-                            return (true, None);
-                        } else {
-                            match shortcuts::add_package(item.id, None) {
-                                Ok(_) => {
-                                    self.status_is_error = false;
-                                    self.status_line = format!("Pinned {} -> Desktop", item.name);
-                                    return (true, Some(AppStoreAction::RefreshDesktop));
-                                }
-                                Err(e) => {
-                                    self.status_is_error = true;
-                                    self.status_line = String::from(e);
-                                    return (true, None);
-                                }
-                            }
-                        }
+                        return self.perform_store_action(item.id, item.name, 2);
                     }
                     if mx >= ox_del && mx < ox_del + 38 {
-                        match store_live::uninstall_app(item.id) {
-                            Ok(()) => {
-                                shortcuts::remove_for_package(item.id);
-                                self.status_is_error = false;
-                                self.status_line = format!("Uninstalled {} (/disk/apps synced)", item.id);
-                                return (true, Some(AppStoreAction::RefreshDesktop));
-                            }
-                            Err(e) => {
-                                self.status_is_error = true;
-                                self.status_line = format!("Uninstall failed: {}", e);
-                                return (true, None);
-                            }
-                        }
+                        return self.perform_store_action(item.id, item.name, 3);
                     }
                 }
+            }
+            // Clicking card body opens inline App Detail & Ed25519 Trust Sheet
+            if mx >= card_x && mx < card_x + card_w && my >= cy && my < cy + card_body_h {
+                self.detail_app_id = Some(String::from(item.id));
+                return (true, None);
             }
         }
         (false, None)
@@ -4413,11 +6029,7 @@ impl AppStoreApp {
             return;
         }
         let is_light = pal.win_bg.r > 180;
-        let card_tint = if is_light {
-            Color::rgb(255, 255, 255)
-        } else {
-            Color::rgb(255, 255, 255)
-        };
+        let card_tint = color::WHITE;
         let status_bg = if is_light {
             Color::rgb(236, 239, 246)
         } else {
@@ -4443,6 +6055,35 @@ impl AppStoreApp {
             draw_button(fb, ox + 162, oy + 5, 66, 18, i18n::tr("Bundles", "套件"), tab_bg(self.view == StoreView::Bundles, 2));
         }
 
+        // Live Search Bar in Toolbar
+        if let Some((sx, sy, sw, sh)) = Self::search_box_rect(ox, oy, cw) {
+            let s_bg = if is_light { color::WHITE } else { pal.term_bg };
+            fb.fill_rounded_rect(sx, sy, sw, sh, 9, s_bg);
+            fb.draw_rounded_rect_outline(
+                sx,
+                sy,
+                sw,
+                sh,
+                9,
+                if self.search_focused { pal.accent } else { pal.win_border },
+            );
+            icons::draw_search_icon(fb, sx + 5, sy + 3, pal.text_muted);
+            let txt_max = sw.saturating_sub(if self.search_query.is_empty() { 24 } else { 36 });
+            if self.search_query.is_empty() && !self.search_focused {
+                ttf::draw_str(fb, sx + 20, sy + 3, i18n::tr("Search apps...", "搜索应用..."), 11, pal.text_muted, txt_max);
+            } else {
+                let disp = if self.search_focused {
+                    format!("{}_", self.search_query)
+                } else {
+                    self.search_query.clone()
+                };
+                ttf::draw_str(fb, sx + 20, sy + 3, &disp, 11, pal.text_primary, txt_max);
+            }
+            if !self.search_query.is_empty() {
+                fb.draw_str(sx + sw.saturating_sub(12), sy + 5, "x", pal.text_muted, None);
+            }
+        }
+
         let installed_records = store_live::list_installed_persistent();
         let catalog = store_live::catalog();
         let badge = if self.view == StoreView::Bundles {
@@ -4451,36 +6092,163 @@ impl AppStoreApp {
             format!("{}/{}", installed_records.len(), catalog.len())
         };
         let bw = badge.len() * 8;
-
-        // Real Ed25519 Verified trust badge in toolbar
-        if cw >= 390 + bw {
-            let pill_x = ox + 234;
-            let pill_w = 140usize;
-            fb.fill_rounded_rect(pill_x, oy + 5, pill_w, 18, 9, Color::rgb(22, 148, 92));
-            fb.draw_rounded_rect_outline_alpha(pill_x, oy + 5, pill_w, 18, 9, color::WHITE, 52);
-            fb.draw_str_centered(pill_x, oy + 10, pill_w, "Ed25519 Verified", color::WHITE, None);
-        } else if cw >= 306 + bw {
-            let pill_x = ox + 234;
-            let pill_w = 64usize;
-            fb.fill_rounded_rect(pill_x, oy + 5, pill_w, 18, 9, Color::rgb(22, 148, 92));
-            fb.draw_str_centered(pill_x, oy + 10, pill_w, "Ed25519", color::WHITE, None);
-        }
-
         if cw > 236 + bw {
             fb.draw_str(ox + cw - bw - 10, oy + 10, &badge, pal.accent_bright, None);
         }
 
+        // Inline App Detail & Ed25519 Trust Sheet
+        if let Some(ref detail_id) = self.detail_app_id {
+            if let Some(item) = catalog.iter().find(|it| it.id == detail_id.as_str()) {
+                let sheet_y = oy + TOOLBAR_H + 6;
+                let card_x = ox + 10;
+                let card_w = cw.saturating_sub(20);
+                let bottom_limit = oy + ch.saturating_sub(38);
+
+                draw_pill_button(fb, card_x, sheet_y, 64, 20, i18n::tr("< Back", "< 返回"), pal.surface_alt);
+                fb.fill_rounded_rect(card_x + 72, sheet_y + 1, 134, 18, 9, Color::rgb(22, 148, 92));
+                fb.draw_str_centered(card_x + 72, sheet_y + 6, 134, "Ed25519 Root CA", color::WHITE, None);
+
+                let inst_rec = installed_records.iter().find(|r| r.id == item.id);
+                let inst = inst_rec.is_some() || store_live::is_installed(item.id);
+
+                // Header Card
+                let hdr_y = sheet_y + 26;
+                let hdr_h = 60usize;
+                let card_alpha = if is_light { 232 } else { 24 };
+                fb.fill_rounded_rect_alpha(card_x, hdr_y, card_w, hdr_h, 12, card_tint, card_alpha);
+                fb.draw_rounded_rect_outline_alpha(card_x, hdr_y, card_w, hdr_h, 12, pal.win_border, 160);
+                Self::draw_store_icon(fb, card_x + 10, hdr_y + 8, 44, item.id);
+
+                let btn_reserve = if inst { 164 } else { 80 };
+                let info_w = card_w.saturating_sub(66 + btn_reserve);
+                ttf::draw_str(fb, card_x + 62, hdr_y + 8, item.name, 14, pal.text_primary, info_w);
+                let meta_line = format!("v{} · {} · {} KB · {}", item.version, item.developer, item.size_kb, item.category);
+                ttf::draw_str(fb, card_x + 62, hdr_y + 26, &meta_line, 11, pal.accent_bright, info_w);
+                ttf::draw_str(fb, card_x + 62, hdr_y + 42, item.description, 11, pal.text_muted, card_w.saturating_sub(72));
+
+                let btn_y = hdr_y + 18;
+                if !inst {
+                    draw_pill_button(fb, card_x + card_w.saturating_sub(68), btn_y, 60, 22, i18n::tr("GET", "安装"), pal.accent);
+                } else {
+                    let pinned = shortcuts::has_package_shortcut(item.id);
+                    draw_pill_button(fb, card_x + card_w.saturating_sub(152), btn_y, 46, 22, i18n::tr("OPEN", "运行"), color::DOT_GREEN);
+                    draw_pill_button(
+                        fb,
+                        card_x + card_w.saturating_sub(100),
+                        btn_y,
+                        46,
+                        22,
+                        if pinned { i18n::tr("ON DT", "已钉") } else { i18n::tr("+DT", "+桌面") },
+                        if pinned { color::TERM_AMBER } else { pal.accent },
+                    );
+                    draw_pill_button(fb, card_x + card_w.saturating_sub(48), btn_y, 38, 22, i18n::tr("DEL", "卸载"), color::DOT_RED);
+                }
+
+                // Ed25519 Trust & Persistence Card
+                let trust_y = hdr_y + hdr_h + 8;
+                let trust_h = 74usize;
+                if trust_y + trust_h <= bottom_limit {
+                    fb.fill_rounded_rect_alpha(card_x, trust_y, card_w, trust_h, 10, card_tint, card_alpha);
+                    fb.draw_rounded_rect_outline_alpha(card_x, trust_y, card_w, trust_h, 10, Color::rgb(22, 148, 92), 140);
+                    let wapp_path = inst_rec
+                        .map(|r| r.wapp_path.clone())
+                        .unwrap_or_else(|| format!("/disk/apps/{}.wapp", item.id));
+                    let root_hex = crate::crypto::ed25519::hex_encode(&crate::pkg::wapp::store_root_public_key());
+                    let sha_line = if let Some(rec) = inst_rec {
+                        format!("SHA-256: {}..", &rec.sha256_hex[..32.min(rec.sha256_hex.len())])
+                    } else {
+                        String::from("SHA-256: Computed & verified on install (FIPS 180-4)")
+                    };
+                    let tw = card_w.saturating_sub(20);
+                    ttf::draw_str(fb, card_x + 10, trust_y + 7, "Ed25519 Two-Tier PKI Trust Sheet", 12, Color::rgb(34, 168, 76), tw);
+                    fb.draw_str_clipped(card_x + 10, trust_y + 24, tw, &format!("Bundle : {}", wapp_path), pal.text_primary, None);
+                    fb.draw_str_clipped(card_x + 10, trust_y + 39, tw, &format!("Root CA: {}.. (Verified)", &root_hex[..24]), pal.accent_bright, None);
+                    fb.draw_str_clipped(card_x + 10, trust_y + 54, tw, &sha_line, pal.text_muted, None);
+                }
+
+                // Multi-line Launch Output Log Card
+                let log_y = trust_y + trust_h + 8;
+                let log_h = bottom_limit.saturating_sub(log_y);
+                if log_h >= 40 {
+                    fb.fill_rounded_rect(card_x, log_y, card_w, log_h, 10, status_bg);
+                    fb.draw_rounded_rect_outline(card_x, log_y, card_w, log_h, 10, pal.win_border);
+                    ttf::draw_str(fb, card_x + 10, log_y + 6, i18n::tr("Launch Output Log", "运行输出日志"), 11, pal.accent_bright, card_w.saturating_sub(20));
+                    let log_txt = match self.last_launch_log {
+                        Some((ref lid, ref out)) if lid == item.id => out.as_str(),
+                        _ => "Click OPEN to run signed Wasm/ELF payload and view full multi-line output.",
+                    };
+                    let mut ly = log_y + 22;
+                    for line in log_txt.lines().take(6) {
+                        if ly + 11 > log_y + log_h - 4 {
+                            break;
+                        }
+                        fb.draw_str_clipped(card_x + 10, ly, card_w.saturating_sub(20), line, pal.text_primary, None);
+                        ly += 12;
+                    }
+                }
+
+                // Live status feedback banner
+                let fy = oy + ch.saturating_sub(32);
+                fb.fill_rounded_rect(ox + 8, fy, cw.saturating_sub(16), 24, 8, status_bg);
+                fb.draw_rounded_rect_outline_alpha(
+                    ox + 8,
+                    fy,
+                    cw.saturating_sub(16),
+                    24,
+                    8,
+                    if self.status_is_error { color::DOT_RED } else { pal.win_border },
+                    200,
+                );
+                ttf::draw_str(
+                    fb,
+                    ox + 14,
+                    fy + 6,
+                    &self.status_line,
+                    11,
+                    if self.status_is_error { color::DOT_RED } else { pal.accent_bright },
+                    cw.saturating_sub(28),
+                );
+                return;
+            }
+        }
+
+        // Clickable Category Filter Chips Strip
+        for (cat, cx, cy, cw_chip, ch_chip) in Self::category_chip_rects(ox, oy, cw) {
+            let active = self.category == cat;
+            let bg = if active {
+                pal.accent
+            } else if is_light {
+                Color::rgb(230, 234, 242)
+            } else {
+                pal.surface_alt
+            };
+            fb.fill_rounded_rect(cx, cy, cw_chip, ch_chip, 9, bg);
+            if !active {
+                fb.draw_rounded_rect_outline(cx, cy, cw_chip, ch_chip, 9, pal.win_border);
+            }
+            let tw = ttf::text_width_px(cat.label(), 11).min(cw_chip.saturating_sub(8));
+            ttf::draw_str(
+                fb,
+                cx + cw_chip.saturating_sub(tw) / 2,
+                cy + 3,
+                cat.label(),
+                11,
+                if active { color::WHITE } else { pal.text_primary },
+                cw_chip.saturating_sub(6),
+            );
+        }
+
         let card_x = ox + 8;
         let card_w = cw.saturating_sub(24);
-        let card_y0 = oy + TOOLBAR_H + 8;
+        let card_y0 = oy + TOOLBAR_H + STORE_CAT_BAR_H + 6;
         let card_h = Self::card_height(ch);
         let card_body_h = card_h.saturating_sub(6);
-        let max_cards = ch.saturating_sub(TOOLBAR_H + 46) / card_h;
-        let list_h = ch.saturating_sub(TOOLBAR_H + 46);
+        let list_h = ch.saturating_sub(TOOLBAR_H + STORE_CAT_BAR_H + 44);
+        let max_cards = list_h / card_h;
         let total_items: usize;
 
         if self.view == StoreView::Bundles {
-            let pkgs = pkg::catalog();
+            let pkgs = self.filtered_bundle_items();
             total_items = pkgs.len();
             let mut shown = 0usize;
             for spec in pkgs.iter().skip(self.scroll) {
@@ -4544,11 +6312,7 @@ impl AppStoreApp {
                 }
             }
         } else {
-            let installed_only = self.view == StoreView::Installed;
-            let filtered: Vec<_> = catalog
-                .iter()
-                .filter(|it| !installed_only || store_live::is_installed(it.id))
-                .collect();
+            let filtered = self.filtered_store_items();
             total_items = filtered.len();
             let mut shown = 0usize;
             for item in filtered.iter().skip(self.scroll) {
@@ -4632,19 +6396,16 @@ impl AppStoreApp {
                 }
             }
 
-            if shown == 0 && installed_only {
-                ttf::draw_str(
-                    fb,
-                    card_x + 12,
-                    card_y0 + 18,
+            if shown == 0 {
+                let empty_msg = if !self.search_query.is_empty() || self.category != StoreCategory::All {
+                    i18n::tr("No matching apps for current filter.", "当前筛选条件下没有匹配的应用。")
+                } else {
                     i18n::tr(
                         "No signed .wapp apps installed yet. Open Discover to install.",
                         "暂未安装签名 .wapp 应用，请切换到“精选”点击安装。",
-                    ),
-                    12,
-                    pal.text_muted,
-                    card_w.saturating_sub(24),
-                );
+                    )
+                };
+                ttf::draw_str(fb, card_x + 12, card_y0 + 18, empty_msg, 12, pal.text_muted, card_w.saturating_sub(24));
             }
         }
 
@@ -4725,8 +6486,111 @@ fn draw_button(
     fb.draw_str_centered(x, ty, w, label, fg, None);
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HomeScene {
+    Morning,
+    Focus,
+    Night,
+    Away,
+}
+
+impl HomeScene {
+    const ALL: [HomeScene; 4] = [
+        HomeScene::Morning,
+        HomeScene::Focus,
+        HomeScene::Night,
+        HomeScene::Away,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            HomeScene::Morning => "Morning",
+            HomeScene::Focus => "Focus",
+            HomeScene::Night => "Night",
+            HomeScene::Away => "Away",
+        }
+    }
+
+    fn label_zh(self) -> &'static str {
+        match self {
+            HomeScene::Morning => "晨起",
+            HomeScene::Focus => "专注",
+            HomeScene::Night => "晚安",
+            HomeScene::Away => "离家",
+        }
+    }
+
+    fn accent(self) -> Color {
+        match self {
+            HomeScene::Morning => Color::rgb(245, 158, 11),
+            HomeScene::Focus => Color::rgb(10, 132, 255),
+            HomeScene::Night => Color::rgb(124, 92, 246),
+            HomeScene::Away => Color::rgb(52, 168, 142),
+        }
+    }
+
+    fn device_states(self) -> [bool; 4] {
+        // Order: [lamp, ac, plug, mcu]
+        match self {
+            HomeScene::Morning => [true, false, true, false],
+            HomeScene::Focus => [true, true, true, true],
+            HomeScene::Night => [false, true, false, false],
+            HomeScene::Away => [false, false, false, false],
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HomeRoom {
+    All,
+    Living,
+    Office,
+    Lab,
+}
+
+impl HomeRoom {
+    const ALL: [HomeRoom; 4] = [
+        HomeRoom::All,
+        HomeRoom::Living,
+        HomeRoom::Office,
+        HomeRoom::Lab,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            HomeRoom::All => "All",
+            HomeRoom::Living => "Living",
+            HomeRoom::Office => "Office",
+            HomeRoom::Lab => "Lab",
+        }
+    }
+
+    fn label_zh(self) -> &'static str {
+        match self {
+            HomeRoom::All => "全部",
+            HomeRoom::Living => "客厅",
+            HomeRoom::Office => "书房",
+            HomeRoom::Lab => "实验室",
+        }
+    }
+}
+
+const HOME_HDR_H: usize = 32;
+const HOME_SCENES_H: usize = 26;
+const HOME_TILES_H: usize = 42;
+const HOME_ROOMS_H: usize = 24;
+const HOME_AUTO_H: usize = 26;
+
 pub struct IotApp {
     status: String,
+    active_scene: Option<HomeScene>,
+    room_filter: HomeRoom,
+    local_power: [Option<bool>; 4],
+    lamp_brightness: u8,
+    ac_target_c: i32,
+    ambient_temp_c: i32,
+    auto_good_night: bool,
+    auto_temp_ac: bool,
     scroll: usize,
     hover_card: Option<usize>,
     hover_toggle: Option<usize>,
@@ -4739,6 +6603,14 @@ impl IotApp {
     pub fn new() -> Self {
         Self {
             status: String::from("Ready"),
+            active_scene: None,
+            room_filter: HomeRoom::All,
+            local_power: [None; 4],
+            lamp_brightness: 75,
+            ac_target_c: 24,
+            ambient_temp_c: 24,
+            auto_good_night: true,
+            auto_temp_ac: true,
             scroll: 0,
             hover_card: None,
             hover_toggle: None,
@@ -4748,34 +6620,130 @@ impl IotApp {
         }
     }
 
+    fn device_slot(id: &str) -> Option<usize> {
+        match id {
+            "lamp" => Some(0),
+            "ac" => Some(1),
+            "plug" => Some(2),
+            "mcu" => Some(3),
+            _ => None,
+        }
+    }
+
+    fn device_room(id: &str) -> HomeRoom {
+        match id {
+            "ac" | "plug" => HomeRoom::Living,
+            "lamp" => HomeRoom::Office,
+            "mcu" => HomeRoom::Lab,
+            _ => HomeRoom::Living,
+        }
+    }
+
+    fn effective_power(&self, dev: &iot::SmartDevice) -> bool {
+        if let Some(slot) = Self::device_slot(dev.id) {
+            if let Some(ov) = self.local_power[slot] {
+                return ov;
+            }
+        }
+        dev.on
+    }
+
+    fn apply_scene(&mut self, scene: HomeScene) {
+        let states = scene.device_states();
+        for i in 0..4 {
+            self.local_power[i] = Some(states[i]);
+        }
+        match scene {
+            HomeScene::Morning => self.lamp_brightness = 85,
+            HomeScene::Focus => {
+                self.lamp_brightness = 100;
+                self.ac_target_c = 22;
+            }
+            HomeScene::Night => {
+                self.lamp_brightness = 15;
+                self.ac_target_c = 25;
+            }
+            HomeScene::Away => {}
+        }
+        self.active_scene = Some(scene);
+        self.status = format!("Scene: {} applied", scene.label());
+    }
+
+    fn filtered_devices(&self) -> Vec<iot::SmartDevice> {
+        let all = iot::list();
+        if self.room_filter == HomeRoom::All {
+            return all;
+        }
+        all.into_iter()
+            .filter(|d| Self::device_room(d.id) == self.room_filter)
+            .collect()
+    }
+
+    fn active_device_counts(&self, all: &[iot::SmartDevice]) -> (usize, usize, usize) {
+        let mut active = 0usize;
+        let mut watts = 0usize;
+        for d in all {
+            if self.effective_power(d) {
+                active += 1;
+                watts += match d.id {
+                    "lamp" => (12usize * self.lamp_brightness as usize + 50) / 100,
+                    "ac" => 850usize + (30 - self.ac_target_c).max(0) as usize * 45,
+                    "plug" => 120usize,
+                    "mcu" => 5usize,
+                    _ => 15usize,
+                };
+            }
+        }
+        (active, all.len(), watts)
+    }
+
+    fn parse_temp_from_reply(reply: &str) -> Option<i32> {
+        let bytes = reply.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if bytes[i].is_ascii_digit() {
+                let mut val: i32 = 0;
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    val = val.saturating_mul(10).saturating_add((bytes[i] - b'0') as i32);
+                    i += 1;
+                }
+                if (0..=60).contains(&val) {
+                    return Some(val);
+                }
+            }
+            i += 1;
+        }
+        None
+    }
+
     #[inline]
     fn iot_layout(win: &Window) -> (usize, usize, usize, usize, usize, usize, usize, usize, usize, usize) {
         let (ox, oy) = win.client_origin();
         let cw = win.w.saturating_sub(BORDER_W * 2);
         let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
-        let hdr_h = 34usize;
+        let top_h = HOME_HDR_H + HOME_SCENES_H + HOME_TILES_H + HOME_ROOMS_H + 8;
         let ex = ox + 10;
-        let ey = oy + hdr_h + 8;
+        let ey = oy + top_h;
         let ew = cw.saturating_sub(20);
-        let eh = ch.saturating_sub(hdr_h + 16);
-        let row_h = 62usize;
+        let eh = ch.saturating_sub(top_h + HOME_AUTO_H + 8);
+        let row_h = 72usize;
         let max_rows = (eh / row_h).max(1);
         (ox, oy, cw, ch, ex, ey, ew, eh, row_h, max_rows)
     }
 
     #[inline]
     fn header_btn_rects(ox: usize, oy: usize, cw: usize) -> ((usize, usize, usize, usize), (usize, usize, usize, usize)) {
-        let by = oy + 7;
+        let by = oy + 6;
         let bh = 20usize;
-        let dhcp_x = ox + 136;
-        let dhcp_w = 54usize;
+        let dhcp_x = ox + 132;
+        let dhcp_w = 50usize;
         let ref_x = dhcp_x + dhcp_w + 6;
-        let ref_w = 66usize.min(cw.saturating_sub(ref_x.saturating_sub(ox) + 8));
+        let ref_w = 60usize.min(cw.saturating_sub(ref_x.saturating_sub(ox) + 8));
         ((dhcp_x, by, dhcp_w, bh), (ref_x, by, ref_w, bh))
     }
 
     pub fn scroll_by(&mut self, delta: i32) -> bool {
-        let total = iot::list().len();
+        let total = self.filtered_devices().len();
         if delta == 0 || total == 0 {
             return false;
         }
@@ -4796,7 +6764,7 @@ impl IotApp {
     pub fn update_hover(&mut self, win: &Window, mx: usize, my: usize) -> bool {
         let (ox, oy, cw, _ch, ex, ey, ew, eh, row_h, max_rows) = Self::iot_layout(win);
         let ((dx, dy, dw, dh), (rx, ry, rw, rh)) = Self::header_btn_rects(ox, oy, cw);
-        let new_btn = if cw >= 270 {
+        let new_btn = if cw >= 260 {
             if mx >= dx && mx < dx + dw && my >= dy && my < dy + dh {
                 Some(0)
             } else if mx >= rx && mx < rx + rw && my >= ry && my < ry + rh {
@@ -4808,8 +6776,8 @@ impl IotApp {
             None
         };
         let card_w = ew.saturating_sub(12);
-        let card_h = row_h.saturating_sub(8);
-        let devices = iot::list();
+        let card_h = row_h.saturating_sub(6);
+        let devices = self.filtered_devices();
         let mut new_card = None;
         let mut new_toggle = None;
         let mut new_temp = None;
@@ -4819,7 +6787,7 @@ impl IotApp {
             if slot < max_rows && self.scroll + slot < devices.len() && my < cy + card_h {
                 new_card = Some(slot);
                 let toggle_x = ex + card_w.saturating_sub(48);
-                let toggle_y = cy + card_h.saturating_sub(20) / 2;
+                let toggle_y = cy + 12;
                 if mx >= toggle_x.saturating_sub(4)
                     && mx < toggle_x + 40
                     && my >= toggle_y.saturating_sub(4)
@@ -4882,8 +6850,9 @@ impl IotApp {
             return false;
         }
 
+        // Top Header: DHCP & Refresh
         let ((dx, dy, dw, dh), (rx, ry, rw, rh)) = Self::header_btn_rects(ox, oy, cw);
-        if cw >= 270 && my >= dy && my < dy + dh {
+        if cw >= 260 && my >= dy && my < dy + dh {
             if mx >= dx && mx < dx + dw {
                 match net::dhcp_acquire() {
                     Ok(cfg) => {
@@ -4904,11 +6873,66 @@ impl IotApp {
             }
         }
 
+        // HomeKit Scenes Bar (Morning, Focus, Night, Away)
+        let scenes_y = oy + HOME_HDR_H + 3;
+        if my >= scenes_y && my < scenes_y + 20 && cw >= 120 {
+            let gap = 6usize;
+            let sw = (cw.saturating_sub(20 + gap * 3) / 4).max(24);
+            for (i, &scene) in HomeScene::ALL.iter().enumerate() {
+                let sx = ox + 10 + i * (sw + gap);
+                if mx >= sx && mx < sx + sw {
+                    self.apply_scene(scene);
+                    return true;
+                }
+            }
+        }
+
+        // Room Filter Tabs (All | Living | Office | Lab)
+        let rooms_y = oy + HOME_HDR_H + HOME_SCENES_H + HOME_TILES_H + 5;
+        if my >= rooms_y && my < rooms_y + 20 && cw >= 120 {
+            let gap = 6usize;
+            let rw_tab = (cw.saturating_sub(20 + gap * 3) / 4).clamp(36, 86);
+            for (i, &room) in HomeRoom::ALL.iter().enumerate() {
+                let rtx = ox + 10 + i * (rw_tab + gap);
+                if mx >= rtx && mx < rtx + rw_tab {
+                    self.room_filter = room;
+                    self.scroll = 0;
+                    self.status = format!("Room: {}", room.label());
+                    return true;
+                }
+            }
+        }
+
+        // Bottom Automations Footer Strip
+        let auto_y = oy + ch.saturating_sub(HOME_AUTO_H);
+        if my >= auto_y && my < oy + ch && cw >= 180 {
+            let mid = ox + cw / 2;
+            if mx >= ox + 8 && mx < mid.saturating_sub(4) {
+                self.auto_good_night = !self.auto_good_night;
+                self.status = format!(
+                    "Auto 22:00 Good Night: {}",
+                    if self.auto_good_night { "ON" } else { "OFF" }
+                );
+                return true;
+            }
+            if mx >= mid + 4 && mx < ox + cw.saturating_sub(8) {
+                self.auto_temp_ac = !self.auto_temp_ac;
+                if self.auto_temp_ac && self.ambient_temp_c >= 28 {
+                    self.local_power[1] = Some(true);
+                }
+                self.status = format!(
+                    "Auto Temp>=28C->AC: {}",
+                    if self.auto_temp_ac { "ON" } else { "OFF" }
+                );
+                return true;
+            }
+        }
+
         if ew < 120 || eh < 48 {
             return false;
         }
 
-        let devices = iot::list();
+        let devices = self.filtered_devices();
         if mx >= ex + ew.saturating_sub(11) && mx < ex + ew && my >= ey && my < ey + eh {
             if let Some(ns) = scrollbar_click_to_offset(my, ey, eh, max_rows, devices.len()) {
                 self.scroll = ns;
@@ -4917,7 +6941,7 @@ impl IotApp {
         }
 
         let card_w = ew.saturating_sub(12);
-        let card_h = row_h.saturating_sub(8);
+        let card_h = row_h.saturating_sub(6);
         let skip = self.scroll.min(devices.len().saturating_sub(1));
         for (slot, dev) in devices.iter().skip(skip).take(max_rows).enumerate() {
             let cy = ey + slot * row_h;
@@ -4925,19 +6949,28 @@ impl IotApp {
                 continue;
             }
             let toggle_x = ex + card_w.saturating_sub(48);
-            let toggle_y = cy + card_h.saturating_sub(20) / 2;
+            let toggle_y = cy + 12;
             if mx >= toggle_x.saturating_sub(4)
                 && mx < toggle_x + 42
-                && my >= toggle_y.saturating_sub(5)
-                && my < toggle_y + 25
+                && my >= toggle_y.saturating_sub(4)
+                && my < toggle_y + 24
             {
-                match iot::toggle(dev.id) {
-                    Ok(reply) => {
-                        self.status = format!("{}: {}", dev.id, reply);
+                let next_on = !self.effective_power(dev);
+                self.active_scene = None;
+                if let Some(dslot) = Self::device_slot(dev.id) {
+                    self.local_power[dslot] = Some(next_on);
+                }
+                if net::is_up() {
+                    match iot::toggle(dev.id) {
+                        Ok(reply) => {
+                            self.status = format!("{}: {}", dev.id, reply);
+                        }
+                        Err(e) => {
+                            self.status = format!("{}: {} ({})", dev.id, if next_on { "ON" } else { "OFF" }, e);
+                        }
                     }
-                    Err(e) => {
-                        self.status = format!("{}: {}", dev.id, e);
-                    }
+                } else {
+                    self.status = format!("{}: {}", dev.id, if next_on { "ON" } else { "OFF" });
                 }
                 return true;
             }
@@ -4946,12 +6979,51 @@ impl IotApp {
                 if mx >= temp_x && mx < temp_x + 48 && my >= toggle_y.saturating_sub(2) && my < toggle_y + 22 {
                     match iot::mcu_send("temp") {
                         Ok(reply) => {
+                            if let Some(t) = Self::parse_temp_from_reply(&reply) {
+                                self.ambient_temp_c = t;
+                                if self.auto_temp_ac && t >= 28 {
+                                    self.local_power[1] = Some(true);
+                                }
+                            }
                             self.status = format!("mcu: {}", reply);
                         }
                         Err(e) => {
                             self.status = String::from(e);
                         }
                     }
+                    return true;
+                }
+            }
+            // Per-device Lamp Brightness Slider (0-100%)
+            if dev.id == "lamp" && my >= cy + 44 && my < cy + card_h && card_w >= 180 {
+                let slider_x = ex + 106;
+                let slider_w = card_w.saturating_sub(156).max(48);
+                if mx >= slider_x && mx < slider_x + slider_w {
+                    let rel = mx.saturating_sub(slider_x).min(slider_w);
+                    let pct = ((rel * 100) / slider_w).min(100) as u8;
+                    self.lamp_brightness = pct;
+                    self.local_power[0] = Some(pct > 0);
+                    self.active_scene = None;
+                    self.status = format!("Lamp brightness: {}%", pct);
+                    return true;
+                }
+            }
+            // Per-device AC Target Temperature Stepper (16-30C)
+            if dev.id == "ac" && my >= cy + 42 && my < cy + card_h && card_w >= 180 {
+                let minus_x = ex + 114;
+                let plus_x = ex + 188;
+                if mx >= minus_x && mx < minus_x + 22 {
+                    self.ac_target_c = (self.ac_target_c - 1).clamp(16, 30);
+                    self.local_power[1] = Some(true);
+                    self.active_scene = None;
+                    self.status = format!("AC target: {}C", self.ac_target_c);
+                    return true;
+                }
+                if mx >= plus_x && mx < plus_x + 22 {
+                    self.ac_target_c = (self.ac_target_c + 1).clamp(16, 30);
+                    self.local_power[1] = Some(true);
+                    self.active_scene = None;
+                    self.status = format!("AC target: {}C", self.ac_target_c);
                     return true;
                 }
             }
@@ -4970,7 +7042,6 @@ impl IotApp {
             return;
         }
         let is_light = pal.win_bg.r > 180;
-        let hdr_h = 34usize;
         let canvas_bg = if is_light {
             Color::rgb(242, 244, 249)
         } else {
@@ -4978,8 +7049,8 @@ impl IotApp {
         };
 
         fb.fill_rect(ox, oy, cw, ch, canvas_bg);
-        fb.fill_rect(ox, oy, cw, hdr_h, pal.title_inactive);
-        fb.draw_hline(ox, oy + hdr_h, cw, pal.win_border);
+        fb.fill_rect(ox, oy, cw, HOME_HDR_H, pal.title_inactive);
+        fb.draw_hline(ox, oy + HOME_HDR_H, cw, pal.win_border);
 
         // Left: Apple HomeKit network status pill
         let net_up = net::is_up();
@@ -4987,21 +7058,21 @@ impl IotApp {
             let cfg = net::config();
             format!("{}.{}.{}.{}", cfg.ip[0], cfg.ip[1], cfg.ip[2], cfg.ip[3])
         } else {
-            String::from(i18n::tr("Home Offline", "局域网离线"))
+            String::from(i18n::tr("Offline", "局域网离线"))
         };
-        let pill_w = 122usize.min(cw.saturating_sub(16));
+        let pill_w = 118usize.min(cw.saturating_sub(16));
         fb.fill_rounded_rect_alpha(
             ox + 8,
-            oy + 7,
+            oy + 6,
             pill_w,
             20,
             10,
-            if is_light { color::WHITE } else { Color::rgb(255, 255, 255) },
+            color::WHITE,
             if is_light { 215 } else { 22 },
         );
         fb.draw_rounded_rect_outline_alpha(
             ox + 8,
-            oy + 7,
+            oy + 6,
             pill_w,
             20,
             10,
@@ -5010,202 +7081,537 @@ impl IotApp {
         );
         fb.draw_circle_aa(
             (ox + 18) as isize * 2,
-            (oy + 17) as isize * 2,
+            (oy + 16) as isize * 2,
             7,
             if net_up { Color::rgb(52, 199, 89) } else { color::TERM_AMBER },
         );
-        ttf::draw_str(
-            fb,
-            ox + 26,
-            oy + 11,
-            &ip_label,
-            11,
-            pal.text_primary,
-            pill_w.saturating_sub(24),
-        );
+        ttf::draw_str(fb, ox + 26, oy + 10, &ip_label, 11, pal.text_primary, pill_w.saturating_sub(22));
 
-        // Segmented HomeKit action pills: DHCP & Refresh
         let ((dx, dy, dw, dh), (rx, ry, rw, rh)) = Self::header_btn_rects(ox, oy, cw);
-        if cw >= 270 && rw >= 36 {
-            let dhcp_bg = if self.hover_btn == Some(0) {
-                pal.accent.lighten(22)
-            } else {
-                pal.accent
-            };
-            let ref_base = pal.surface_alt;
+        if cw >= 260 && rw >= 36 {
+            let dhcp_bg = if self.hover_btn == Some(0) { pal.accent.lighten(22) } else { pal.accent };
             let ref_bg = if self.hover_btn == Some(1) {
-                ref_base.lighten(if is_light { 8 } else { 22 })
+                pal.surface_alt.lighten(if is_light { 8 } else { 22 })
             } else {
-                ref_base
+                pal.surface_alt
             };
             draw_pill_button(fb, dx, dy, dw, dh, "DHCP", dhcp_bg);
             draw_pill_button(fb, rx, ry, rw, rh, i18n::tr("Refresh", "刷新"), ref_bg);
         }
 
-        // Right status subtitle in header
         let st_left = rx + rw + 10;
         let st_avail = (ox + cw).saturating_sub(st_left + 10);
         if st_avail >= 48 {
             let st_w = ttf::text_width_px(&self.status, 11).min(st_avail);
-            let sx = ox + cw - st_w - 10;
-            ttf::draw_str(fb, sx, oy + 11, &self.status, 11, pal.accent_bright, st_w);
+            ttf::draw_str(fb, ox + cw - st_w - 10, oy + 10, &self.status, 11, pal.accent_bright, st_w);
         }
 
-        if ew < 48 || eh < 48 {
-            return;
+        // HomeKit Scenes Bar: Morning | Focus | Night | Away
+        let scenes_y = oy + HOME_HDR_H + 3;
+        if cw >= 120 {
+            let gap = 6usize;
+            let sw = (cw.saturating_sub(20 + gap * 3) / 4).max(24);
+            for (i, &scene) in HomeScene::ALL.iter().enumerate() {
+                let sx = ox + 10 + i * (sw + gap);
+                let active = self.active_scene == Some(scene);
+                let bg = if active { scene.accent() } else { pal.surface_alt };
+                let lbl = if i18n::is_zh() { scene.label_zh() } else { scene.label() };
+                draw_pill_button(fb, sx, scenes_y, sw, 20, lbl, bg);
+            }
         }
 
-        let devices = iot::list();
-        let card_w = ew.saturating_sub(12);
-        let card_h = row_h.saturating_sub(8);
-        let skip = self.scroll.min(devices.len().saturating_sub(1));
-
-        for (slot, dev) in devices.iter().skip(skip).take(max_rows).enumerate() {
-            let cy = ey + slot * row_h;
-            let hovered = self.hover_card == Some(slot);
-            let card_bg = if is_light {
-                color::WHITE
-            } else {
-                Color::rgb(255, 255, 255)
-            };
-            let card_alpha = if is_light {
-                if hovered { 255 } else { 232 }
-            } else if dev.on {
-                if hovered { 42 } else { 30 }
-            } else if hovered {
-                32
-            } else {
-                18
-            };
-            let rim_col = if hovered {
-                pal.accent_bright
-            } else if dev.on {
-                Color::rgb(52, 199, 89)
-            } else if is_light {
-                pal.win_border
-            } else {
-                color::WHITE
-            };
-            let rim_alpha = if hovered {
-                165
-            } else if dev.on {
-                if is_light { 135 } else { 96 }
-            } else if is_light {
-                150
-            } else {
-                28
-            };
-
-            fb.fill_rounded_rect_alpha(ex, cy, card_w, card_h, 12, card_bg, card_alpha);
-            fb.draw_rounded_rect_outline_alpha(ex, cy, card_w, card_h, 12, rim_col, rim_alpha);
-
-            // HomeKit circular accessory status glyph on card left
-            let badge_sz = 32usize;
-            let bx = ex + 10;
-            let by = cy + card_h.saturating_sub(badge_sz) / 2;
-            let (badge_col, badge_alpha, inner_col) = if dev.on {
-                match dev.kind {
-                    DeviceKind::UartMcu => (Color::rgb(245, 158, 11), 220, color::WHITE),
-                    DeviceKind::WifiMqtt => (Color::rgb(14, 165, 233), 220, color::WHITE),
-                    DeviceKind::WifiUdp => (Color::rgb(139, 92, 246), 220, color::WHITE),
-                    DeviceKind::WifiHttp => (Color::rgb(52, 199, 89), 220, color::WHITE),
-                }
-            } else if is_light {
-                (Color::rgb(218, 224, 236), 220, Color::rgb(112, 118, 134))
-            } else {
-                (Color::rgb(255, 255, 255), 26, Color::rgb(156, 166, 188))
-            };
-            fb.fill_rounded_rect_alpha(bx, by, badge_sz, badge_sz, 16, badge_col, badge_alpha);
-            let bcx2 = (bx + badge_sz / 2) as isize * 2;
-            let bcy2 = (by + badge_sz / 2) as isize * 2;
-            fb.draw_ring_aa(bcx2, bcy2, 14, 10, inner_col, 230);
-            if dev.on {
-                fb.draw_circle_aa(bcx2, bcy2, 5, inner_col);
+        // 4 Live Sensor Summary Tiles (Climate, Active, Power, Network)
+        let all_devs = iot::list();
+        let (active_n, total_n, est_watts) = self.active_device_counts(&all_devs);
+        let tiles_y = oy + HOME_HDR_H + HOME_SCENES_H + 3;
+        if cw >= 160 {
+            let gap = 6usize;
+            let tw_tile = (cw.saturating_sub(20 + gap * 3) / 4).max(32);
+            let tile_data: [(&str, String, Color); 4] = [
+                (
+                    i18n::tr("Climate", "室温"),
+                    format!("{}°C", self.ambient_temp_c),
+                    Color::rgb(245, 158, 11),
+                ),
+                (
+                    i18n::tr("Active", "运行"),
+                    format!("{}/{}", active_n, total_n),
+                    Color::rgb(52, 199, 89),
+                ),
+                (
+                    i18n::tr("Power", "功耗"),
+                    format!("~{}W", est_watts),
+                    Color::rgb(139, 92, 246),
+                ),
+                (
+                    i18n::tr("Network", "网络"),
+                    ip_label.clone(),
+                    if net_up { pal.accent_bright } else { color::TERM_AMBER },
+                ),
+            ];
+            for (i, (k, v, col)) in tile_data.iter().enumerate() {
+                let tx = ox + 10 + i * (tw_tile + gap);
+                fb.fill_rounded_rect_alpha(
+                    tx,
+                    tiles_y,
+                    tw_tile,
+                    38,
+                    9,
+                    color::WHITE,
+                    if is_light { 225 } else { 20 },
+                );
+                fb.draw_rounded_rect_outline_alpha(
+                    tx,
+                    tiles_y,
+                    tw_tile,
+                    38,
+                    9,
+                    if is_light { pal.win_border } else { color::WHITE },
+                    if is_light { 145 } else { 30 },
+                );
+                ttf::draw_str(fb, tx + 8, tiles_y + 4, k, 10, pal.text_muted, tw_tile.saturating_sub(14));
+                ttf::draw_str(fb, tx + 8, tiles_y + 18, v, 12, *col, tw_tile.saturating_sub(14));
             }
+        }
 
-            // Right-aligned tactile Apple HomeKit capsule toggle + optional MCU Temp pill
-            let toggle_x = ex + card_w.saturating_sub(48);
-            let toggle_y = cy + card_h.saturating_sub(20) / 2;
-            let has_temp = dev.kind == DeviceKind::UartMcu && card_w >= 210;
-            if card_w >= 130 {
-                let tog_hov = self.hover_toggle == Some(slot);
-                fb.draw_apple_toggle(toggle_x, toggle_y, dev.on, tog_hov, !is_light);
-                if has_temp {
-                    let temp_x = toggle_x.saturating_sub(56);
-                    let temp_base = pal.surface_alt;
-                    let temp_bg = if self.hover_temp == Some(slot) {
-                        temp_base.lighten(if is_light { 8 } else { 22 })
-                    } else {
-                        temp_base
-                    };
-                    draw_pill_button(fb, temp_x, toggle_y, 48, 20, i18n::tr("Temp", "温度"), temp_bg);
+        // Room Filter Tabs: All | Living | Office | Lab
+        let rooms_y = oy + HOME_HDR_H + HOME_SCENES_H + HOME_TILES_H + 5;
+        if cw >= 120 {
+            let gap = 6usize;
+            let rw_tab = (cw.saturating_sub(20 + gap * 3) / 4).clamp(36, 86);
+            for (i, &room) in HomeRoom::ALL.iter().enumerate() {
+                let rtx = ox + 10 + i * (rw_tab + gap);
+                let active = self.room_filter == room;
+                let bg = if active { pal.accent } else { pal.surface_alt };
+                let lbl = if i18n::is_zh() { room.label_zh() } else { room.label() };
+                fb.fill_rounded_rect(rtx, rooms_y, rw_tab, 18, 9, bg);
+                if !active {
+                    fb.draw_rounded_rect_outline(rtx, rooms_y, rw_tab, 18, 9, pal.win_border);
                 }
+                let tw = ttf::text_width_px(lbl, 11).min(rw_tab.saturating_sub(8));
+                ttf::draw_str(
+                    fb,
+                    rtx + rw_tab.saturating_sub(tw) / 2,
+                    rooms_y + 3,
+                    lbl,
+                    11,
+                    if active { color::WHITE } else { pal.text_primary },
+                    rw_tab.saturating_sub(6),
+                );
             }
+        }
 
-            // Title + HomeKit status subtitle (TrueType, zero broken char-by-char loops!)
-            let text_x = bx + badge_sz + 12;
-            let right_reserve = if has_temp { 116 } else { 60 };
-            let text_w = (ex + card_w).saturating_sub(text_x + right_reserve);
-            let state_word = if dev.on {
-                i18n::tr("On", "已开启")
-            } else {
-                i18n::tr("Off", "已关闭")
-            };
-            let title_line = format!("{} · {}", dev.name, state_word);
-            ttf::draw_str(fb, text_x, cy + 9, &title_line, 13, pal.text_primary, text_w);
+        // Device Cards List
+        if ew >= 48 && eh >= 44 {
+            let devices = self.filtered_devices();
+            let card_w = ew.saturating_sub(12);
+            let card_h = row_h.saturating_sub(6);
+            let skip = self.scroll.min(devices.len().saturating_sub(1));
 
-            let endpoint = match dev.kind {
-                DeviceKind::WifiHttp => format!(
-                    "HTTP {}.{}.{}.{}:{} {}",
-                    dev.ip[0], dev.ip[1], dev.ip[2], dev.ip[3], dev.port, dev.target
-                ),
-                DeviceKind::WifiMqtt => format!(
-                    "MQTT {}.{}.{}.{}:{} {}",
-                    dev.ip[0], dev.ip[1], dev.ip[2], dev.ip[3], dev.port, dev.target
-                ),
-                DeviceKind::WifiUdp => format!(
-                    "UDP {}.{}.{}.{}:{}",
-                    dev.ip[0], dev.ip[1], dev.ip[2], dev.ip[3], dev.port
-                ),
-                DeviceKind::UartMcu => format!("UART COM2 {:#x} {}", dev.port, dev.target),
-            };
-            let sub_line = if dev.last_reply.is_empty() {
-                endpoint
-            } else {
-                format!("{} · {}", endpoint, dev.last_reply)
-            };
-            let sub_col = if dev.on {
-                if is_light {
-                    Color::rgb(28, 134, 62)
+            for (slot, dev) in devices.iter().skip(skip).take(max_rows).enumerate() {
+                let cy = ey + slot * row_h;
+                let is_on = self.effective_power(dev);
+                let hovered = self.hover_card == Some(slot);
+                let card_alpha = if is_light {
+                    if hovered { 255 } else { 232 }
+                } else if is_on {
+                    if hovered { 42 } else { 30 }
+                } else if hovered {
+                    32
                 } else {
-                    Color::rgb(110, 231, 183)
+                    18
+                };
+                let rim_col = if hovered {
+                    pal.accent_bright
+                } else if is_on {
+                    Color::rgb(52, 199, 89)
+                } else if is_light {
+                    pal.win_border
+                } else {
+                    color::WHITE
+                };
+                let rim_alpha = if hovered {
+                    165
+                } else if is_on {
+                    if is_light { 135 } else { 96 }
+                } else if is_light {
+                    150
+                } else {
+                    28
+                };
+
+                fb.fill_rounded_rect_alpha(ex, cy, card_w, card_h, 12, color::WHITE, card_alpha);
+                fb.draw_rounded_rect_outline_alpha(ex, cy, card_w, card_h, 12, rim_col, rim_alpha);
+
+                let badge_sz = 30usize;
+                let bx = ex + 10;
+                let by = cy + 9;
+                let (badge_col, badge_alpha, inner_col) = if is_on {
+                    match dev.kind {
+                        DeviceKind::UartMcu => (Color::rgb(245, 158, 11), 220, color::WHITE),
+                        DeviceKind::WifiMqtt => (Color::rgb(14, 165, 233), 220, color::WHITE),
+                        DeviceKind::WifiUdp => (Color::rgb(139, 92, 246), 220, color::WHITE),
+                        DeviceKind::WifiHttp => (Color::rgb(52, 199, 89), 220, color::WHITE),
+                    }
+                } else if is_light {
+                    (Color::rgb(218, 224, 236), 220, Color::rgb(112, 118, 134))
+                } else {
+                    (color::WHITE, 26, Color::rgb(156, 166, 188))
+                };
+                fb.fill_rounded_rect_alpha(bx, by, badge_sz, badge_sz, 15, badge_col, badge_alpha);
+                let bcx2 = (bx + badge_sz / 2) as isize * 2;
+                let bcy2 = (by + badge_sz / 2) as isize * 2;
+                fb.draw_ring_aa(bcx2, bcy2, 13, 9, inner_col, 230);
+                if is_on {
+                    fb.draw_circle_aa(bcx2, bcy2, 5, inner_col);
                 }
-            } else {
-                pal.text_muted
-            };
-            ttf::draw_str(fb, text_x, cy + 30, &sub_line, 11, sub_col, text_w);
+
+                let toggle_x = ex + card_w.saturating_sub(48);
+                let toggle_y = cy + 12;
+                let has_temp = dev.kind == DeviceKind::UartMcu && card_w >= 210;
+                if card_w >= 130 {
+                    let tog_hov = self.hover_toggle == Some(slot);
+                    fb.draw_apple_toggle(toggle_x, toggle_y, is_on, tog_hov, !is_light);
+                    if has_temp {
+                        let temp_x = toggle_x.saturating_sub(56);
+                        let temp_bg = if self.hover_temp == Some(slot) {
+                            pal.surface_alt.lighten(if is_light { 8 } else { 22 })
+                        } else {
+                            pal.surface_alt
+                        };
+                        draw_pill_button(fb, temp_x, toggle_y, 48, 20, i18n::tr("Temp", "温度"), temp_bg);
+                    }
+                }
+
+                let text_x = bx + badge_sz + 10;
+                let right_reserve = if has_temp { 116 } else { 60 };
+                let text_w = (ex + card_w).saturating_sub(text_x + right_reserve);
+                let room_lbl = Self::device_room(dev.id).label();
+                let state_word = if is_on {
+                    i18n::tr("On", "已开启")
+                } else {
+                    i18n::tr("Off", "已关闭")
+                };
+                let title_line = format!("{} [{}] · {}", dev.name, room_lbl, state_word);
+                ttf::draw_str(fb, text_x, cy + 7, &title_line, 12, pal.text_primary, text_w);
+
+                let endpoint = match dev.kind {
+                    DeviceKind::WifiHttp => format!("HTTP {}.{}.{}.{}:{}", dev.ip[0], dev.ip[1], dev.ip[2], dev.ip[3], dev.port),
+                    DeviceKind::WifiMqtt => format!("MQTT {}.{}.{}.{}:{}", dev.ip[0], dev.ip[1], dev.ip[2], dev.ip[3], dev.port),
+                    DeviceKind::WifiUdp => format!("UDP {}.{}.{}.{}:{}", dev.ip[0], dev.ip[1], dev.ip[2], dev.ip[3], dev.port),
+                    DeviceKind::UartMcu => format!("UART COM2 {:#x} {}", dev.port, dev.target),
+                };
+                let sub_col = if is_on {
+                    if is_light { Color::rgb(28, 134, 62) } else { Color::rgb(110, 231, 183) }
+                } else {
+                    pal.text_muted
+                };
+                ttf::draw_str(fb, text_x, cy + 23, &endpoint, 10, sub_col, text_w);
+
+                // Per-device level controls (Lamp Brightness Slider / AC Temp Stepper)
+                if dev.id == "lamp" && card_w >= 180 {
+                    ttf::draw_str(fb, text_x, cy + 44, i18n::tr("Bright", "亮度"), 11, pal.text_muted, 50);
+                    let slider_x = ex + 106;
+                    let slider_w = card_w.saturating_sub(156).max(48);
+                    fb.draw_apple_slider(
+                        slider_x,
+                        cy + 46,
+                        slider_w,
+                        self.lamp_brightness,
+                        Color::rgb(250, 198, 24),
+                        hovered,
+                        !is_light,
+                    );
+                    let pct_s = format!("{}%", self.lamp_brightness);
+                    fb.draw_str_clipped(slider_x + slider_w + 6, cy + 47, 36, &pct_s, pal.text_primary, None);
+                } else if dev.id == "ac" && card_w >= 180 {
+                    ttf::draw_str(fb, text_x, cy + 44, i18n::tr("Target", "温度"), 11, pal.text_muted, 54);
+                    let minus_x = ex + 114;
+                    let plus_x = ex + 188;
+                    draw_pill_button(fb, minus_x, cy + 42, 22, 18, "-", pal.surface_alt);
+                    let t_s = format!("{}°C", self.ac_target_c);
+                    ttf::draw_str(fb, minus_x + 28, cy + 44, &t_s, 12, pal.accent_bright, 42);
+                    draw_pill_button(fb, plus_x, cy + 42, 22, 18, "+", pal.surface_alt);
+                } else if !dev.last_reply.is_empty() {
+                    let rline = format!("Reply: {}", dev.last_reply);
+                    ttf::draw_str(fb, text_x, cy + 44, &rline, 10, pal.text_muted, card_w.saturating_sub(64));
+                }
+            }
+
+            fb.draw_apple_scrollbar(
+                ex + ew.saturating_sub(9),
+                ey + 2,
+                eh.saturating_sub(4),
+                skip,
+                max_rows,
+                devices.len(),
+                self.hover_scrollbar,
+                !is_light,
+            );
         }
 
-        fb.draw_apple_scrollbar(
-            ex + ew.saturating_sub(9),
-            ey + 2,
-            eh.saturating_sub(4),
-            skip,
-            max_rows,
-            devices.len(),
-            self.hover_scrollbar,
-            !is_light,
-        );
+        // Compact Toggleable Automations Footer Strip
+        let auto_y = oy + ch.saturating_sub(HOME_AUTO_H);
+        fb.fill_rect(ox, auto_y, cw, HOME_AUTO_H, pal.title_inactive);
+        fb.draw_hline(ox, auto_y, cw, pal.win_border);
+        if cw >= 180 {
+            let half = (cw.saturating_sub(24)) / 2;
+            let a1_x = ox + 8;
+            let a2_x = a1_x + half + 8;
+            let draw_auto_pill = |fb: &mut Framebuffer, x: usize, w: usize, on: bool, txt: &str| {
+                fb.fill_rounded_rect(x, auto_y + 4, w, 18, 9, if on { Color::rgb(30, 128, 84) } else { pal.surface_alt });
+                fb.draw_circle_aa(
+                    (x + 9) as isize * 2,
+                    (auto_y + 13) as isize * 2,
+                    5,
+                    if on { Color::rgb(134, 239, 172) } else { pal.text_muted },
+                );
+                ttf::draw_str(
+                    fb,
+                    x + 17,
+                    auto_y + 7,
+                    txt,
+                    10,
+                    if on { color::WHITE } else { pal.text_muted },
+                    w.saturating_sub(22),
+                );
+            };
+            draw_auto_pill(fb, a1_x, half, self.auto_good_night, "22:00 Good Night");
+            draw_auto_pill(fb, a2_x, half, self.auto_temp_ac, "Temp >= 28C -> AC ON");
+        }
     }
 }
 
-/// 64-bit integer macOS-style Calculator app (`no_std`, zero floats).
+const CALC_SCALE: i128 = 1_000_000_000;
+const CALC_MAX_INT: u128 = 999_999_999_999_999;
+const CALC_MAX_ABS: u128 = CALC_MAX_INT * (CALC_SCALE as u128);
+const CALC_HIST_CAP: usize = 16;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CalcMode {
+    Basic,
+    Sci,
+    Prog,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CalcOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+}
+
+impl CalcOp {
+    fn sym(self) -> &'static str {
+        match self {
+            CalcOp::Add => "+",
+            CalcOp::Sub => "-",
+            CalcOp::Mul => "x",
+            CalcOp::Div => "/",
+            CalcOp::BitAnd => "AND",
+            CalcOp::BitOr => "OR",
+            CalcOp::BitXor => "XOR",
+            CalcOp::Shl => "<<",
+            CalcOp::Shr => ">>",
+        }
+    }
+}
+
+fn fp_clamp_signed(mag: u128, neg: bool) -> Option<i128> {
+    if mag > CALC_MAX_ABS {
+        return None;
+    }
+    let v = mag as i128;
+    Some(if neg && v != 0 { -v } else { v })
+}
+
+fn fp_mul(a: i128, b: i128) -> Option<i128> {
+    if a == 0 || b == 0 {
+        return Some(0);
+    }
+    let neg = (a < 0) ^ (b < 0);
+    let ua = a.unsigned_abs();
+    let ub = b.unsigned_abs();
+    let s = CALC_SCALE as u128;
+    let qa = ua / s;
+    let ra = ua % s;
+    let qb = ub / s;
+    let rb = ub % s;
+
+    let t1 = qa.checked_mul(qb)?.checked_mul(s)?;
+    let t2 = qa.checked_mul(rb)?;
+    let t3 = qb.checked_mul(ra)?;
+    let t4 = (ra.checked_mul(rb)? + s / 2) / s;
+    let mag = t1.checked_add(t2)?.checked_add(t3)?.checked_add(t4)?;
+    fp_clamp_signed(mag, neg)
+}
+
+fn fp_div(a: i128, b: i128) -> Option<i128> {
+    if b == 0 {
+        return None;
+    }
+    if a == 0 {
+        return Some(0);
+    }
+    let neg = (a < 0) ^ (b < 0);
+    let ua = a.unsigned_abs();
+    let ub = b.unsigned_abs();
+    let s = CALC_SCALE as u128;
+
+    let q = ua / ub;
+    let mut r = ua % ub;
+    let mut frac: u128 = 0;
+    for _ in 0..3 {
+        r = r.checked_mul(1000)?;
+        let d = r / ub;
+        r %= ub;
+        frac = frac * 1000 + d;
+    }
+    if r.saturating_mul(2) >= ub {
+        frac += 1;
+    }
+    let mag = q.checked_mul(s)?.checked_add(frac)?;
+    fp_clamp_signed(mag, neg)
+}
+
+fn fp_sqrt(a: i128) -> Option<i128> {
+    if a < 0 {
+        return None;
+    }
+    if a == 0 {
+        return Some(0);
+    }
+    let n = (a as u128).checked_mul(CALC_SCALE as u128)?;
+    let bits = 128 - n.leading_zeros();
+    let mut x = 1u128 << ((bits + 1) / 2);
+    loop {
+        let nx = (x + n / x) >> 1;
+        if nx >= x {
+            break;
+        }
+        x = nx;
+    }
+    if n.saturating_sub(x.saturating_mul(x)) > x {
+        x += 1;
+    }
+    fp_clamp_signed(x, false)
+}
+
+fn format_fp(val: i128, neg_zero: bool, force_dot: bool, min_frac: u32, grouped: bool) -> String {
+    let neg = val < 0 || (neg_zero && val == 0);
+    let ua = val.unsigned_abs();
+    let s = CALC_SCALE as u128;
+    let int_part = ua / s;
+    let frac_part = ua % s;
+
+    let raw_int = format!("{}", int_part);
+    let mut out = String::new();
+    if neg {
+        out.push('-');
+    }
+    if grouped && raw_int.len() > 3 {
+        let len = raw_int.len();
+        for (i, ch) in raw_int.chars().enumerate() {
+            if i > 0 && (len - i) % 3 == 0 {
+                out.push(',');
+            }
+            out.push(ch);
+        }
+    } else {
+        out.push_str(&raw_int);
+    }
+
+    let frac_full = format!("{:09}", frac_part);
+    let mut keep = frac_full.len();
+    let min_keep = (min_frac as usize).min(9);
+    while keep > min_keep && frac_full.as_bytes()[keep - 1] == b'0' {
+        keep -= 1;
+    }
+    if keep > 0 || force_dot {
+        out.push('.');
+        out.push_str(&frac_full[..keep]);
+    }
+    out
+}
+
+fn parse_fp(raw: &str) -> Option<i128> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        let v = u64::from_str_radix(hex.trim(), 16).ok()? as i64;
+        return Some((v as i128).saturating_mul(CALC_SCALE));
+    }
+    let mut neg = false;
+    let mut rest = t;
+    if let Some(r) = rest.strip_prefix('-') {
+        neg = true;
+        rest = r;
+    } else if let Some(r) = rest.strip_prefix('+') {
+        rest = r;
+    }
+    let mut int_part: u128 = 0;
+    let mut frac_part: u128 = 0;
+    let mut frac_weight: u128 = (CALC_SCALE as u128) / 10;
+    let mut seen_dot = false;
+    let mut seen_digit = false;
+    for ch in rest.chars() {
+        if ch == ',' || ch == '_' || ch == ' ' {
+            continue;
+        }
+        if ch == '.' {
+            if seen_dot {
+                return None;
+            }
+            seen_dot = true;
+            continue;
+        }
+        if let Some(d) = ch.to_digit(10) {
+            seen_digit = true;
+            if !seen_dot {
+                int_part = int_part.checked_mul(10)?.checked_add(d as u128)?;
+                if int_part > CALC_MAX_INT {
+                    return None;
+                }
+            } else if frac_weight > 0 {
+                frac_part += (d as u128) * frac_weight;
+                frac_weight /= 10;
+            }
+        } else {
+            return None;
+        }
+    }
+    if !seen_digit {
+        return None;
+    }
+    let mag = int_part.checked_mul(CALC_SCALE as u128)?.checked_add(frac_part)?;
+    fp_clamp_signed(mag, neg)
+}
+
+/// Pure-integer fixed-point Apple Calculator Pro (`i128` 9-decimal fixed point, Sci/Prog modes, History tape).
 pub struct CalculatorApp {
-    acc: i64,
-    cur: i64,
-    pending_op: Option<char>,
+    acc: i128,
+    cur: i128,
+    memory: i128,
+    pending_op: Option<CalcOp>,
+    last_op: Option<CalcOp>,
+    last_rhs: i128,
     fresh_input: bool,
+    entry_has_dot: bool,
+    entry_frac_digits: u32,
+    entry_neg: bool,
     error: bool,
+    mode: CalcMode,
+    show_hist: bool,
+    expr_ribbon: String,
+    history: Vec<(String, String, i128)>,
     hovered_cell: Option<(usize, usize)>,
 }
 
@@ -5214,50 +7620,579 @@ const CALC_KEYS: [[&str; 4]; 5] = [
     ["7", "8", "9", "*"],
     ["4", "5", "6", "-"],
     ["1", "2", "3", "+"],
-    ["0", "BS", "=", "="],
+    ["0", ".", "BS", "="],
 ];
+
+const CALC_SCI_KEYS: [[&str; 5]; 2] = [
+    ["x2", "x3", "sqrt", "1/x", "|x|"],
+    ["n!", "MC", "MR", "M+", "M-"],
+];
+
+const CALC_PROG_KEYS: [&str; 6] = ["AND", "OR", "XOR", "NOT", "<<", ">>"];
+
+struct CalcLayout {
+    ox: usize,
+    oy: usize,
+    cw: usize,
+    ch: usize,
+    mode_y: usize,
+    disp_y: usize,
+    disp_h: usize,
+    prog_y: usize,
+    prog_h: usize,
+    extra_y: usize,
+    extra_h: usize,
+    gx0: usize,
+    gy0: usize,
+    gw: usize,
+    cell_w: usize,
+    cell_h: usize,
+    hist_rect: Option<(usize, usize, usize, usize)>,
+}
 
 impl CalculatorApp {
     pub fn new() -> Self {
         Self {
             acc: 0,
             cur: 0,
+            memory: 0,
             pending_op: None,
+            last_op: None,
+            last_rhs: 0,
             fresh_input: true,
+            entry_has_dot: false,
+            entry_frac_digits: 0,
+            entry_neg: false,
             error: false,
+            mode: CalcMode::Basic,
+            show_hist: false,
+            expr_ribbon: String::new(),
+            history: Vec::new(),
             hovered_cell: None,
         }
     }
 
-    fn grid_geom(win: &Window) -> Option<(usize, usize, usize, usize, usize, usize, usize, usize, usize)> {
+    fn compute_layout(&self, win: &Window) -> Option<CalcLayout> {
         let (ox, oy) = win.client_origin();
         let cw = win.w.saturating_sub(BORDER_W * 2);
         let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
         if cw < 120 || ch < 160 {
             return None;
         }
-        let pad = 10usize;
-        let disp_h = if ch >= 220 { 58usize } else { 44usize };
+        let pad = 8usize;
+        let mode_y = oy + 5;
+        let mode_h = 20usize;
+        let disp_y = mode_y + mode_h + 5;
+
+        let hist_side = self.show_hist && cw >= 360;
+        let hist_w = if hist_side { 132usize } else { 0usize };
+        let main_w = cw.saturating_sub(pad * 2 + if hist_side { hist_w + 6 } else { 0 });
+
+        let disp_h = if ch >= 280 {
+            54usize
+        } else if ch >= 220 {
+            46usize
+        } else {
+            38usize
+        };
+
+        let prog_y = disp_y + disp_h + 4;
+        let prog_h = if self.mode == CalcMode::Prog {
+            if ch >= 270 { 44usize } else { 32usize }
+        } else {
+            0usize
+        };
+        let extra_y = prog_y + if prog_h > 0 { prog_h + 4 } else { 0 };
+        let extra_h = match self.mode {
+            CalcMode::Basic => 0usize,
+            CalcMode::Sci => if ch >= 270 { 46usize } else { 38usize },
+            CalcMode::Prog => if ch >= 270 { 24usize } else { 20usize },
+        };
+
         let gx0 = ox + pad;
-        let gy0 = oy + 8 + disp_h + 8;
-        let gw = cw.saturating_sub(pad * 2);
-        let gh = (oy + ch).saturating_sub(gy0 + 8);
-        let cell_w = gw / 4;
+        let gy0 = extra_y + if extra_h > 0 { extra_h + 4 } else { 0 };
+        let gh = (oy + ch).saturating_sub(gy0 + 6);
+        let cell_w = main_w / 4;
         let cell_h = gh / 5;
         if cell_w < 12 || cell_h < 12 {
             return None;
         }
-        Some((ox, oy, cw, ch, disp_h, gx0, gy0, cell_w, cell_h))
+        let hist_rect = if self.show_hist {
+            if hist_side {
+                Some((gx0 + main_w + 6, disp_y, hist_w, (oy + ch).saturating_sub(disp_y + 6)))
+            } else {
+                Some((gx0, gy0, main_w, gh))
+            }
+        } else {
+            None
+        };
+        Some(CalcLayout {
+            ox,
+            oy,
+            cw,
+            ch,
+            mode_y,
+            disp_y,
+            disp_h,
+            prog_y,
+            prog_h,
+            extra_y,
+            extra_h,
+            gx0,
+            gy0,
+            gw: main_w,
+            cell_w,
+            cell_h,
+            hist_rect,
+        })
+    }
+
+    fn display_string(&self) -> String {
+        if self.error {
+            String::from("Error")
+        } else if !self.fresh_input {
+            format_fp(self.cur, self.entry_neg, self.entry_has_dot, self.entry_frac_digits, true)
+        } else {
+            format_fp(self.cur, false, false, 0, true)
+        }
+    }
+
+    fn prog_hex_string(&self) -> String {
+        let v = (self.cur / CALC_SCALE) as i64;
+        format!("0x{:X}", v as u64)
+    }
+
+    fn prog_bin_string(val: i64) -> String {
+        let u = val as u64;
+        if u == 0 {
+            return String::from("0");
+        }
+        let mut s = format!("{:b}", u);
+        if s.len() > 24 {
+            let cut = s.len() - 24;
+            s = format!("..{}", &s[cut..]);
+        }
+        s
+    }
+
+    fn record_history(&mut self, expr: String, res_val: i128) {
+        let res_str = format_fp(res_val, false, false, 0, true);
+        if self.history.len() >= CALC_HIST_CAP {
+            self.history.remove(0);
+        }
+        self.history.push((expr, res_str, res_val));
+    }
+
+    fn reset_entry(&mut self) {
+        self.cur = 0;
+        self.fresh_input = true;
+        self.entry_has_dot = false;
+        self.entry_frac_digits = 0;
+        self.entry_neg = false;
+    }
+
+    fn clear_all(&mut self) {
+        self.acc = 0;
+        self.reset_entry();
+        self.pending_op = None;
+        self.last_op = None;
+        self.last_rhs = 0;
+        self.expr_ribbon.clear();
+        self.error = false;
+    }
+
+    fn is_ac_state(&self) -> bool {
+        self.error || (self.cur == 0 && self.fresh_input && !self.entry_has_dot)
+    }
+
+    fn eval_binary(op: CalcOp, lhs: i128, rhs: i128) -> Option<i128> {
+        match op {
+            CalcOp::Add => {
+                let v = lhs.checked_add(rhs)?;
+                fp_clamp_signed(v.unsigned_abs(), v < 0)
+            }
+            CalcOp::Sub => {
+                let v = lhs.checked_sub(rhs)?;
+                fp_clamp_signed(v.unsigned_abs(), v < 0)
+            }
+            CalcOp::Mul => fp_mul(lhs, rhs),
+            CalcOp::Div => fp_div(lhs, rhs),
+            CalcOp::BitAnd => {
+                let a = (lhs / CALC_SCALE) as i64;
+                let b = (rhs / CALC_SCALE) as i64;
+                Some(((a & b) as i128).saturating_mul(CALC_SCALE))
+            }
+            CalcOp::BitOr => {
+                let a = (lhs / CALC_SCALE) as i64;
+                let b = (rhs / CALC_SCALE) as i64;
+                Some(((a | b) as i128).saturating_mul(CALC_SCALE))
+            }
+            CalcOp::BitXor => {
+                let a = (lhs / CALC_SCALE) as i64;
+                let b = (rhs / CALC_SCALE) as i64;
+                Some(((a ^ b) as i128).saturating_mul(CALC_SCALE))
+            }
+            CalcOp::Shl => {
+                let a = (lhs / CALC_SCALE) as i64;
+                let b = ((rhs / CALC_SCALE) as i64).clamp(0, 63) as u32;
+                Some((a.wrapping_shl(b) as i128).saturating_mul(CALC_SCALE))
+            }
+            CalcOp::Shr => {
+                let a = (lhs / CALC_SCALE) as i64;
+                let b = ((rhs / CALC_SCALE) as i64).clamp(0, 63) as u32;
+                Some((a.wrapping_shr(b) as i128).saturating_mul(CALC_SCALE))
+            }
+        }
+    }
+
+    fn apply_pending_op(&mut self, record_eq: bool) {
+        let Some(op) = self.pending_op else {
+            self.acc = self.cur;
+            return;
+        };
+        let lhs = self.acc;
+        let rhs = self.cur;
+        match Self::eval_binary(op, lhs, rhs) {
+            Some(v) => {
+                let expr = format!(
+                    "{} {} {} =",
+                    format_fp(lhs, false, false, 0, true),
+                    op.sym(),
+                    format_fp(rhs, false, false, 0, true)
+                );
+                self.acc = v;
+                self.cur = v;
+                self.error = false;
+                if record_eq {
+                    self.expr_ribbon = expr.clone();
+                    self.record_history(expr, v);
+                } else {
+                    self.expr_ribbon = format!("{} {}", format_fp(v, false, false, 0, true), op.sym());
+                }
+            }
+            None => {
+                self.error = true;
+                self.pending_op = None;
+                self.expr_ribbon.clear();
+            }
+        }
+    }
+
+    fn press_sci_or_prog(&mut self, tok: &str) -> bool {
+        if self.error && tok != "MC" {
+            return false;
+        }
+        match tok {
+            "MC" => {
+                self.memory = 0;
+                true
+            }
+            "MR" => {
+                self.cur = self.memory;
+                self.fresh_input = true;
+                self.entry_has_dot = false;
+                self.entry_frac_digits = 0;
+                self.entry_neg = false;
+                self.error = false;
+                true
+            }
+            "M+" => {
+                if let Some(m) = self.memory.checked_add(self.cur) {
+                    if m.unsigned_abs() <= CALC_MAX_ABS {
+                        self.memory = m;
+                    }
+                }
+                self.fresh_input = true;
+                true
+            }
+            "M-" => {
+                if let Some(m) = self.memory.checked_sub(self.cur) {
+                    if m.unsigned_abs() <= CALC_MAX_ABS {
+                        self.memory = m;
+                    }
+                }
+                self.fresh_input = true;
+                true
+            }
+            "x2" | "x3" | "sqrt" | "1/x" | "|x|" | "n!" | "NOT" => {
+                let input = self.cur;
+                let in_str = format_fp(input, false, false, 0, true);
+                let (res, expr) = match tok {
+                    "x2" => (fp_mul(input, input), format!("sqr({}) =", in_str)),
+                    "x3" => (
+                        fp_mul(input, input).and_then(|sq| fp_mul(sq, input)),
+                        format!("cube({}) =", in_str),
+                    ),
+                    "sqrt" => (fp_sqrt(input), format!("sqrt({}) =", in_str)),
+                    "1/x" => (fp_div(CALC_SCALE, input), format!("1/({}) =", in_str)),
+                    "|x|" => (input.checked_abs(), format!("|{}| =", in_str)),
+                    "n!" => {
+                        if input < 0 || input % CALC_SCALE != 0 {
+                            (None, format!("({})! =", in_str))
+                        } else {
+                            let n = input / CALC_SCALE;
+                            if n > 20 {
+                                (None, format!("{}! =", n))
+                            } else {
+                                let mut acc_f: u128 = 1;
+                                for k in 2..=(n as u128) {
+                                    acc_f = acc_f.saturating_mul(k);
+                                }
+                                let scaled = acc_f.checked_mul(CALC_SCALE as u128).and_then(|m| {
+                                    if m <= i128::MAX as u128 {
+                                        Some(m as i128)
+                                    } else {
+                                        None
+                                    }
+                                });
+                                (scaled, format!("{}! =", n))
+                            }
+                        }
+                    }
+                    _ => {
+                        let v = (input / CALC_SCALE) as i64;
+                        let inv = (!v as i128).saturating_mul(CALC_SCALE);
+                        (Some(inv), format!("NOT({}) =", v))
+                    }
+                };
+                match res {
+                    Some(v) => {
+                        self.cur = v;
+                        self.fresh_input = true;
+                        self.entry_has_dot = false;
+                        self.entry_frac_digits = 0;
+                        self.entry_neg = false;
+                        self.expr_ribbon = expr.clone();
+                        self.record_history(expr, v);
+                    }
+                    None => {
+                        self.error = true;
+                        self.pending_op = None;
+                    }
+                }
+                true
+            }
+            "AND" | "OR" | "XOR" | "<<" | ">>" => {
+                let op = match tok {
+                    "AND" => CalcOp::BitAnd,
+                    "OR" => CalcOp::BitOr,
+                    "XOR" => CalcOp::BitXor,
+                    "<<" => CalcOp::Shl,
+                    _ => CalcOp::Shr,
+                };
+                if !self.fresh_input && self.pending_op.is_some() {
+                    self.apply_pending_op(false);
+                } else {
+                    self.acc = self.cur;
+                }
+                if !self.error {
+                    self.pending_op = Some(op);
+                    self.fresh_input = true;
+                    self.entry_has_dot = false;
+                    self.entry_frac_digits = 0;
+                    self.entry_neg = false;
+                    self.expr_ribbon = format!("{} {}", format_fp(self.acc, false, false, 0, true), op.sym());
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn press_token(&mut self, tok: &str) -> bool {
+        match tok {
+            "C" => {
+                if self.is_ac_state() || (self.pending_op.is_none() && self.acc == 0) {
+                    self.clear_all();
+                } else {
+                    self.reset_entry();
+                }
+                true
+            }
+            "+/-" => {
+                if !self.error {
+                    if self.cur == 0 {
+                        self.entry_neg = !self.entry_neg;
+                    } else {
+                        self.cur = self.cur.saturating_neg();
+                        self.entry_neg = self.cur < 0;
+                    }
+                }
+                true
+            }
+            "%" => {
+                if self.error {
+                    return false;
+                }
+                let hundred = 100 * CALC_SCALE;
+                let pct = match self.pending_op {
+                    Some(CalcOp::Add) | Some(CalcOp::Sub) => {
+                        fp_div(self.cur, hundred).and_then(|r| fp_mul(self.acc, r))
+                    }
+                    _ => fp_div(self.cur, hundred),
+                };
+                match pct {
+                    Some(v) => {
+                        self.cur = v;
+                        self.fresh_input = false;
+                        self.entry_has_dot = false;
+                        self.entry_frac_digits = 0;
+                        self.entry_neg = v < 0;
+                    }
+                    None => {
+                        self.error = true;
+                        self.pending_op = None;
+                    }
+                }
+                true
+            }
+            "." => {
+                if self.error {
+                    self.clear_all();
+                }
+                if self.fresh_input {
+                    self.cur = 0;
+                    self.fresh_input = false;
+                    self.entry_has_dot = true;
+                    self.entry_frac_digits = 0;
+                    self.entry_neg = false;
+                } else if !self.entry_has_dot {
+                    self.entry_has_dot = true;
+                    self.entry_frac_digits = 0;
+                }
+                true
+            }
+            "BS" => {
+                if self.error || self.fresh_input {
+                    return true;
+                }
+                let neg = self.cur < 0 || self.entry_neg;
+                let ua = self.cur.unsigned_abs();
+                let s = CALC_SCALE as u128;
+                if self.entry_has_dot {
+                    if self.entry_frac_digits == 0 {
+                        self.entry_has_dot = false;
+                    } else {
+                        let pow = 10u128.pow(9 - self.entry_frac_digits);
+                        let trimmed = (ua / (pow * 10)) * (pow * 10);
+                        self.entry_frac_digits -= 1;
+                        self.cur = if neg && trimmed != 0 { -(trimmed as i128) } else { trimmed as i128 };
+                    }
+                } else {
+                    let int_part = (ua / s) / 10;
+                    let mag = int_part * s;
+                    self.cur = if neg && mag != 0 { -(mag as i128) } else { mag as i128 };
+                    if mag == 0 {
+                        self.entry_neg = false;
+                    }
+                }
+                true
+            }
+            "+" | "-" | "*" | "/" => {
+                if self.error {
+                    return false;
+                }
+                let op = match tok {
+                    "+" => CalcOp::Add,
+                    "-" => CalcOp::Sub,
+                    "*" => CalcOp::Mul,
+                    _ => CalcOp::Div,
+                };
+                if !self.fresh_input && self.pending_op.is_some() {
+                    self.apply_pending_op(false);
+                } else {
+                    self.acc = self.cur;
+                }
+                if !self.error {
+                    self.pending_op = Some(op);
+                    self.fresh_input = true;
+                    self.entry_has_dot = false;
+                    self.entry_frac_digits = 0;
+                    self.entry_neg = false;
+                    self.expr_ribbon = format!("{} {}", format_fp(self.acc, false, false, 0, true), op.sym());
+                }
+                true
+            }
+            "=" => {
+                if self.error {
+                    return true;
+                }
+                if let Some(op) = self.pending_op {
+                    self.last_op = Some(op);
+                    self.last_rhs = self.cur;
+                    self.apply_pending_op(true);
+                    self.pending_op = None;
+                    self.fresh_input = true;
+                    self.entry_has_dot = false;
+                    self.entry_frac_digits = 0;
+                    self.entry_neg = false;
+                } else if let Some(op) = self.last_op {
+                    self.acc = self.cur;
+                    self.cur = self.last_rhs;
+                    self.pending_op = Some(op);
+                    self.apply_pending_op(true);
+                    self.pending_op = None;
+                    self.fresh_input = true;
+                    self.entry_has_dot = false;
+                    self.entry_frac_digits = 0;
+                    self.entry_neg = false;
+                }
+                true
+            }
+            d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => {
+                if self.error {
+                    self.clear_all();
+                }
+                let digit = (d.as_bytes()[0] - b'0') as u128;
+                let s = CALC_SCALE as u128;
+                if self.fresh_input {
+                    self.cur = (digit as i128) * CALC_SCALE;
+                    self.fresh_input = false;
+                    self.entry_has_dot = false;
+                    self.entry_frac_digits = 0;
+                    self.entry_neg = false;
+                } else if self.entry_has_dot {
+                    if self.entry_frac_digits < 9 {
+                        self.entry_frac_digits += 1;
+                        let weight = 10u128.pow(9 - self.entry_frac_digits);
+                        let neg = self.cur < 0 || self.entry_neg;
+                        let mag = self.cur.unsigned_abs().saturating_add(digit * weight);
+                        if let Some(next) = fp_clamp_signed(mag, neg) {
+                            self.cur = next;
+                        }
+                    }
+                } else {
+                    let neg = self.cur < 0 || self.entry_neg;
+                    let int_part = self.cur.unsigned_abs() / s;
+                    if let Some(ni) = int_part.checked_mul(10).and_then(|v| v.checked_add(digit)) {
+                        if ni <= CALC_MAX_INT {
+                            let mag = ni * s;
+                            self.cur = if neg && mag != 0 { -(mag as i128) } else { mag as i128 };
+                        }
+                    }
+                }
+                true
+            }
+            _ => self.press_sci_or_prog(tok),
+        }
     }
 
     pub fn update_hover(&mut self, win: &Window, mx: usize, my: usize) -> bool {
-        let next = if let Some((_, _, _, _, _, gx0, gy0, cell_w, cell_h)) = Self::grid_geom(win) {
-            if mx >= gx0 && my >= gy0 {
-                let col = (mx - gx0) / cell_w;
-                let row = (my - gy0) / cell_h;
+        let next = if let Some(lay) = self.compute_layout(win) {
+            if let Some((hx, hy, hw, hh)) = lay.hist_rect {
+                if mx >= hx && mx < hx + hw && my >= hy && my < hy + hh {
+                    if self.hovered_cell.is_some() {
+                        self.hovered_cell = None;
+                        return true;
+                    }
+                    return false;
+                }
+            }
+            if mx >= lay.gx0 && mx < lay.gx0 + lay.gw && my >= lay.gy0 {
+                let col = (mx - lay.gx0) / lay.cell_w;
+                let row = (my - lay.gy0) / lay.cell_h;
                 if col < 4 && row < 5 {
-                    let norm_col = if row == 4 && col == 3 { 2 } else { col };
-                    Some((row, norm_col))
+                    Some((row, col))
                 } else {
                     None
                 }
@@ -5284,114 +8219,6 @@ impl CalculatorApp {
         }
     }
 
-    fn clear(&mut self) {
-        self.acc = 0;
-        self.cur = 0;
-        self.pending_op = None;
-        self.fresh_input = true;
-        self.error = false;
-    }
-
-    fn apply_op(&mut self) {
-        let Some(op) = self.pending_op else {
-            self.acc = self.cur;
-            return;
-        };
-        let res = match op {
-            '+' => self.acc.checked_add(self.cur),
-            '-' => self.acc.checked_sub(self.cur),
-            '*' => self.acc.checked_mul(self.cur),
-            '/' => {
-                if self.cur == 0 {
-                    None
-                } else {
-                    self.acc.checked_div(self.cur)
-                }
-            }
-            '%' => {
-                if self.cur == 0 {
-                    None
-                } else {
-                    self.acc.checked_rem(self.cur)
-                }
-            }
-            _ => Some(self.cur),
-        };
-        match res {
-            Some(v) => {
-                self.acc = v;
-                self.cur = v;
-                self.error = false;
-            }
-            None => {
-                self.error = true;
-                self.pending_op = None;
-            }
-        }
-    }
-
-    fn press_token(&mut self, tok: &str) -> bool {
-        match tok {
-            "C" => {
-                self.clear();
-                true
-            }
-            "+/-" => {
-                if !self.error {
-                    self.cur = self.cur.saturating_neg();
-                }
-                true
-            }
-            "BS" => {
-                if !self.error && !self.fresh_input {
-                    self.cur /= 10;
-                }
-                true
-            }
-            "+" | "-" | "*" | "/" | "%" => {
-                if self.error {
-                    return false;
-                }
-                if !self.fresh_input && self.pending_op.is_some() {
-                    self.apply_op();
-                } else {
-                    self.acc = self.cur;
-                }
-                self.pending_op = tok.chars().next();
-                self.fresh_input = true;
-                true
-            }
-            "=" => {
-                if !self.error {
-                    self.apply_op();
-                    self.pending_op = None;
-                    self.fresh_input = true;
-                }
-                true
-            }
-            d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => {
-                if self.error {
-                    self.clear();
-                }
-                let digit = (d.as_bytes()[0] - b'0') as i64;
-                if self.fresh_input {
-                    self.cur = digit;
-                    self.fresh_input = false;
-                } else if let Some(next) = self.cur.checked_mul(10).and_then(|v| {
-                    if self.cur < 0 {
-                        v.checked_sub(digit)
-                    } else {
-                        v.checked_add(digit)
-                    }
-                }) {
-                    self.cur = next;
-                }
-                true
-            }
-            _ => false,
-        }
-    }
-
     pub fn handle_key(&mut self, ev: KeyEvent) -> bool {
         match ev {
             KeyEvent::Char(b) if b.is_ascii_digit() => {
@@ -5401,6 +8228,7 @@ impl CalculatorApp {
                 }
                 false
             }
+            KeyEvent::Char(b'.') => self.press_token("."),
             KeyEvent::Char(b'+') => self.press_token("+"),
             KeyEvent::Char(b'-') => self.press_token("-"),
             KeyEvent::Char(b'*') => self.press_token("*"),
@@ -5409,6 +8237,27 @@ impl CalculatorApp {
             KeyEvent::Char(b'=') | KeyEvent::Enter => self.press_token("="),
             KeyEvent::Char(b'c') | KeyEvent::Char(b'C') | KeyEvent::Escape => self.press_token("C"),
             KeyEvent::Backspace => self.press_token("BS"),
+            KeyEvent::Ctrl(b'c') => {
+                if !self.error {
+                    let plain = format_fp(self.cur, false, false, 0, false);
+                    clipboard::set(&plain);
+                    return true;
+                }
+                false
+            }
+            KeyEvent::Ctrl(b'v') => {
+                let clip = clipboard::get();
+                if let Some(v) = parse_fp(&clip) {
+                    self.cur = v;
+                    self.error = false;
+                    self.fresh_input = true;
+                    self.entry_has_dot = false;
+                    self.entry_frac_digits = 0;
+                    self.entry_neg = false;
+                    return true;
+                }
+                false
+            }
             _ => false,
         }
     }
@@ -5423,14 +8272,87 @@ impl CalculatorApp {
         if !just_pressed {
             return false;
         }
-        let Some((_, _, _, _, _, gx0, gy0, cell_w, cell_h)) = Self::grid_geom(win) else {
+        let Some(lay) = self.compute_layout(win) else {
             return false;
         };
-        if mx < gx0 || my < gy0 {
+
+        // Top Segmented Mode Bar: [Basic] [Sci] [Prog] + [Hist]
+        if my >= lay.mode_y && my < lay.mode_y + 20 {
+            let gap = 4usize;
+            let hist_w = 42usize;
+            let seg_total = lay.cw.saturating_sub(16 + hist_w + gap);
+            let seg_w = (seg_total / 3).max(28);
+            let x0 = lay.ox + 8;
+            if mx >= x0 && mx < x0 + seg_w {
+                self.mode = CalcMode::Basic;
+                return true;
+            }
+            if mx >= x0 + seg_w + 2 && mx < x0 + seg_w * 2 + 2 {
+                self.mode = CalcMode::Sci;
+                return true;
+            }
+            if mx >= x0 + (seg_w + 2) * 2 && mx < x0 + seg_w * 3 + 4 {
+                self.mode = CalcMode::Prog;
+                return true;
+            }
+            let hx = lay.ox + lay.cw.saturating_sub(8 + hist_w);
+            if mx >= hx && mx < hx + hist_w {
+                self.show_hist = !self.show_hist;
+                return true;
+            }
+        }
+
+        // History Tape Drawer hit test
+        if let Some((hx, hy, hw, hh)) = lay.hist_rect {
+            if mx >= hx && mx < hx + hw && my >= hy && my < hy + hh {
+                if my >= hy + 4 && my < hy + 20 && mx >= hx + hw.saturating_sub(44) {
+                    self.history.clear();
+                    return true;
+                }
+                if my >= hy + 24 {
+                    let row = (my - (hy + 24)) / 26;
+                    let idx = self.history.len().checked_sub(1 + row);
+                    if let Some(i) = idx {
+                        if let Some((_, _, val)) = self.history.get(i) {
+                            self.cur = *val;
+                            self.error = false;
+                            self.fresh_input = true;
+                            self.entry_has_dot = false;
+                            self.entry_frac_digits = 0;
+                            self.entry_neg = false;
+                            if lay.cw < 360 {
+                                self.show_hist = false;
+                            }
+                            return true;
+                        }
+                    }
+                }
+                return true;
+            }
+        }
+
+        // Extra Scientific / Programmer key rows
+        if lay.extra_h > 0 && my >= lay.extra_y && my < lay.extra_y + lay.extra_h && mx >= lay.gx0 && mx < lay.gx0 + lay.gw {
+            match self.mode {
+                CalcMode::Sci => {
+                    let row = if my >= lay.extra_y + lay.extra_h / 2 { 1 } else { 0 };
+                    let col = ((mx - lay.gx0) * 5 / lay.gw.max(1)).min(4);
+                    return self.press_sci_or_prog(CALC_SCI_KEYS[row][col]);
+                }
+                CalcMode::Prog => {
+                    let col = ((mx - lay.gx0) * 6 / lay.gw.max(1)).min(5);
+                    return self.press_sci_or_prog(CALC_PROG_KEYS[col]);
+                }
+                CalcMode::Basic => {}
+            }
+        }
+
+        // Main 4x5 Apple Keypad
+        if mx < lay.gx0 || mx >= lay.gx0 + lay.gw || my < lay.gy0 {
             return false;
         }
-        let col = (mx - gx0) / cell_w;
-        let row = (my - gy0) / cell_h;
+        let col = (mx - lay.gx0) / lay.cell_w;
+        let row = (my - lay.gy0) / lay.cell_h;
         if col >= 4 || row >= 5 {
             return false;
         }
@@ -5438,12 +8360,12 @@ impl CalculatorApp {
     }
 
     pub fn render(&self, fb: &mut Framebuffer, win: &Window, pal: ThemePalette) {
-        let Some((ox, oy, cw, ch, disp_h, gx0, gy0, cell_w, cell_h)) = Self::grid_geom(win) else {
+        let Some(lay) = self.compute_layout(win) else {
             return;
         };
         let is_light = pal.win_bg.r > 180;
         let disp_bg = if is_light {
-            Color::rgb(255, 255, 255)
+            color::WHITE
         } else {
             Color::rgb(22, 24, 30)
         };
@@ -5457,59 +8379,79 @@ impl CalculatorApp {
         } else {
             Color::rgb(78, 82, 92)
         };
+        let sci_bg = if is_light {
+            Color::rgb(224, 230, 244)
+        } else {
+            Color::rgb(42, 48, 66)
+        };
         let orange = Color::rgb(255, 149, 0);
 
-        fb.fill_rect(ox, oy, cw, ch, pal.win_bg);
-        let pad = 10usize;
-        let disp_w = cw.saturating_sub(pad * 2);
-        fb.fill_rounded_rect(ox + pad, oy + 8, disp_w, disp_h, 10, disp_bg);
+        fb.fill_rect(lay.ox, lay.oy, lay.cw, lay.ch, pal.win_bg);
+
+        // Top Segmented Mode Bar: Basic | Sci | Prog + Hist
+        let hist_w = 42usize;
+        let seg_total = lay.cw.saturating_sub(16 + hist_w + 4);
+        let seg_w = (seg_total / 3).max(28);
+        let modes = [(CalcMode::Basic, "Basic"), (CalcMode::Sci, "Sci"), (CalcMode::Prog, "Prog")];
+        for (i, &(m, lbl)) in modes.iter().enumerate() {
+            let sx = lay.ox + 8 + i * (seg_w + 2);
+            let active = self.mode == m;
+            draw_pill_button(fb, sx, lay.mode_y, seg_w, 19, lbl, if active { pal.accent } else { pal.surface_alt });
+        }
+        let hx_btn = lay.ox + lay.cw.saturating_sub(8 + hist_w);
+        draw_pill_button(
+            fb,
+            hx_btn,
+            lay.mode_y,
+            hist_w,
+            19,
+            "Hist",
+            if self.show_hist { orange } else { pal.surface_alt },
+        );
+
+        // Main Display Panel
+        fb.fill_rounded_rect(lay.gx0, lay.disp_y, lay.gw, lay.disp_h, 10, disp_bg);
         fb.draw_rounded_rect_outline_alpha(
-            ox + pad,
-            oy + 8,
-            disp_w,
-            disp_h,
+            lay.gx0,
+            lay.disp_y,
+            lay.gw,
+            lay.disp_h,
             10,
             pal.win_border,
             if is_light { 190 } else { 110 },
         );
 
-        // Subtle expression preview above result when an operator is pending
-        if let Some(op) = self.pending_op {
-            let op_s = match op {
-                '/' => "/",
-                '*' => "x",
-                '-' => "-",
-                '+' => "+",
-                '%' => "%",
-                _ => "",
-            };
-            let expr = format!("{} {}", self.acc, op_s);
-            let ew_px = ttf::text_width_px(&expr, 12).min(disp_w.saturating_sub(18));
-            let ex = ox + pad + disp_w.saturating_sub(ew_px + 10);
-            ttf::draw_str(fb, ex, oy + 12, &expr, 12, pal.text_muted, disp_w.saturating_sub(18));
+        // Subtle `M` memory badge in display top-left when memory != 0
+        if self.memory != 0 {
+            fb.fill_rounded_rect(lay.gx0 + 7, lay.disp_y + 6, 16, 14, 4, pal.accent);
+            fb.draw_str_centered(lay.gx0 + 7, lay.disp_y + 9, 16, "M", color::WHITE, None);
         }
 
-        let disp = if self.error {
-            String::from("Error")
-        } else {
-            format!("{}", self.cur)
-        };
-        let avail_disp_w = disp_w.saturating_sub(20);
+        // Full expression ribbon at top-right of display
+        if !self.expr_ribbon.is_empty() {
+            let max_ew = lay.gw.saturating_sub(36);
+            let ew_px = ttf::text_width_px(&self.expr_ribbon, 11).min(max_ew);
+            let ex = lay.gx0 + lay.gw.saturating_sub(ew_px + 10);
+            ttf::draw_str(fb, ex, lay.disp_y + 5, &self.expr_ribbon, 11, pal.text_muted, max_ew);
+        }
+
+        let disp = self.display_string();
+        let avail_disp_w = lay.gw.saturating_sub(18);
         let has_ttf = ttf::info().is_some();
         if has_ttf {
-            let mut px_sz = if disp_h >= 54 { 28u16 } else { 22u16 };
-            while px_sz > 14 && ttf::text_width_px(&disp, px_sz) > avail_disp_w {
+            let mut px_sz = if lay.disp_h >= 50 { 26u16 } else { 20u16 };
+            while px_sz > 12 && ttf::text_width_px(&disp, px_sz) > avail_disp_w {
                 px_sz -= 2;
             }
             let tw = ttf::text_width_px(&disp, px_sz).min(avail_disp_w);
-            let dx = ox + pad + disp_w.saturating_sub(tw + 10);
-            let dy = oy + 8 + disp_h.saturating_sub(px_sz as usize + 6);
+            let dx = lay.gx0 + lay.gw.saturating_sub(tw + 10);
+            let dy = lay.disp_y + lay.disp_h.saturating_sub(px_sz as usize + 5);
             ttf::draw_str(fb, dx, dy, &disp, px_sz, pal.text_primary, avail_disp_w);
         } else {
-            let scale = if disp.len() * 16 <= avail_disp_w && disp_h >= 50 { 2usize } else { 1usize };
+            let scale = if disp.len() * 16 <= avail_disp_w && lay.disp_h >= 46 { 2usize } else { 1usize };
             let tw = disp.len() * 8 * scale;
-            let dx = ox + pad + disp_w.saturating_sub(tw.min(avail_disp_w) + 10);
-            let dy = oy + 8 + disp_h.saturating_sub(8 * scale + 8);
+            let dx = lay.gx0 + lay.gw.saturating_sub(tw.min(avail_disp_w) + 10);
+            let dy = lay.disp_y + lay.disp_h.saturating_sub(8 * scale + 6);
             if scale == 2 {
                 fb.draw_str_scaled(dx, dy, &disp, pal.text_primary, None, 2);
             } else {
@@ -5517,117 +8459,205 @@ impl CalculatorApp {
             }
         }
 
-        let show_ac = self.cur == 0 && self.pending_op.is_none() && self.fresh_input;
-        for row in 0..5 {
-            for col in 0..4 {
-                if row == 4 && col == 3 {
-                    continue;
+        // Programmer Mode HEX / DEC / OCT / BIN Readout Card
+        if lay.prog_h > 0 {
+            let val = (self.cur / CALC_SCALE) as i64;
+            let uval = val as u64;
+            fb.fill_rounded_rect(lay.gx0, lay.prog_y, lay.gw, lay.prog_h, 7, disp_bg);
+            fb.draw_rounded_rect_outline(lay.gx0, lay.prog_y, lay.gw, lay.prog_h, 7, pal.win_border);
+            let half = lay.gw / 2;
+            let r1_y = lay.prog_y + 4;
+            let r2_y = lay.prog_y + lay.prog_h / 2 + 1;
+            let hex_s = format!("HEX {:X}", uval);
+            let dec_s = format!("DEC {}", val);
+            let oct_s = format!("OCT {:o}", uval);
+            let bin_s = format!("BIN {}", Self::prog_bin_string(val));
+            fb.draw_str_clipped(lay.gx0 + 6, r1_y, half.saturating_sub(10), &hex_s, pal.accent_bright, None);
+            fb.draw_str_clipped(lay.gx0 + half, r1_y, half.saturating_sub(6), &dec_s, pal.text_primary, None);
+            fb.draw_str_clipped(lay.gx0 + 6, r2_y, half.saturating_sub(10), &oct_s, Color::rgb(34, 168, 76), None);
+            fb.draw_str_clipped(lay.gx0 + half, r2_y, half.saturating_sub(6), &bin_s, Color::rgb(208, 128, 16), None);
+        }
+
+        // Extra Sci / Prog Key Strip
+        if lay.extra_h > 0 {
+            match self.mode {
+                CalcMode::Sci => {
+                    let row_h = lay.extra_h / 2;
+                    let col_w = lay.gw / 5;
+                    let labels: [[&str; 5]; 2] = [
+                        ["x^2", "x^3", "sqrt", "1/x", "|x|"],
+                        ["n!", "MC", "MR", "M+", "M-"],
+                    ];
+                    for r in 0..2 {
+                        for c in 0..5 {
+                            let bx = lay.gx0 + c * col_w + 2;
+                            let by = lay.extra_y + r * row_h + 1;
+                            let bw = col_w.saturating_sub(4);
+                            let bh = row_h.saturating_sub(2);
+                            let bg = if r == 1 && c >= 1 && self.memory != 0 && c == 2 {
+                                pal.accent
+                            } else {
+                                sci_bg
+                            };
+                            draw_button(fb, bx, by, bw, bh, labels[r][c], bg);
+                        }
+                    }
                 }
-                let tok = CALC_KEYS[row][col];
-                let bx = gx0 + col * cell_w + 3;
-                let by = gy0 + row * cell_h + 3;
-                let bw = if row == 4 && col == 2 {
-                    cell_w * 2 - 6
-                } else {
-                    cell_w.saturating_sub(6)
-                };
-                let bh = cell_h.saturating_sub(6);
-                let is_op_col = col == 3;
-                let is_eq = row == 4 && col == 2;
-                let op_ch = tok.chars().next();
-                let op_active = is_op_col && self.pending_op == op_ch && self.fresh_input;
-                let hovered = self.hovered_cell == Some((row, col));
+                CalcMode::Prog => {
+                    let col_w = lay.gw / 6;
+                    for (c, &lbl) in CALC_PROG_KEYS.iter().enumerate() {
+                        let bx = lay.gx0 + c * col_w + 2;
+                        let bw = col_w.saturating_sub(4);
+                        let active = matches!(
+                            (lbl, self.pending_op),
+                            ("AND", Some(CalcOp::BitAnd))
+                                | ("OR", Some(CalcOp::BitOr))
+                                | ("XOR", Some(CalcOp::BitXor))
+                                | ("<<", Some(CalcOp::Shl))
+                                | (">>", Some(CalcOp::Shr))
+                        ) && self.fresh_input;
+                        draw_button(fb, bx, lay.extra_y + 1, bw, lay.extra_h.saturating_sub(2), lbl, if active { orange } else { sci_bg });
+                    }
+                }
+                CalcMode::Basic => {}
+            }
+        }
 
-                let base_bg = if op_active {
-                    color::WHITE
-                } else if is_op_col || is_eq {
-                    orange
-                } else if row == 0 {
-                    fn_bg
-                } else {
-                    num_bg
-                };
-                let bg = if hovered {
-                    if op_active {
-                        Color::rgb(255, 245, 232)
+        // Main 4x5 Keypad (skip when narrow-mode History Drawer overlays it)
+        let hist_covers_keys = self.show_hist && lay.cw < 360;
+        if !hist_covers_keys {
+            let show_ac = self.is_ac_state();
+            for row in 0..5 {
+                for col in 0..4 {
+                    let tok = CALC_KEYS[row][col];
+                    let bx = lay.gx0 + col * lay.cell_w + 3;
+                    let by = lay.gy0 + row * lay.cell_h + 3;
+                    let bw = lay.cell_w.saturating_sub(6);
+                    let bh = lay.cell_h.saturating_sub(6);
+                    let is_op_col = col == 3;
+                    let op_match = match tok {
+                        "/" => Some(CalcOp::Div),
+                        "*" => Some(CalcOp::Mul),
+                        "-" => Some(CalcOp::Sub),
+                        "+" => Some(CalcOp::Add),
+                        _ => None,
+                    };
+                    let op_active = op_match.is_some() && self.pending_op == op_match && self.fresh_input;
+                    let hovered = self.hovered_cell == Some((row, col));
+
+                    let base_bg = if op_active {
+                        color::WHITE
+                    } else if is_op_col {
+                        orange
+                    } else if row == 0 {
+                        fn_bg
                     } else {
-                        base_bg.lighten(22)
-                    }
-                } else {
-                    base_bg
-                };
-                let fg = if op_active {
-                    orange
-                } else if is_op_col || is_eq {
-                    color::WHITE
-                } else {
-                    pal.text_primary
-                };
-
-                let rad = (bh / 2).min(12);
-                fb.fill_rounded_gradient_v(bx, by, bw, bh, rad, bg.lighten(10), bg.darken(6));
-                fb.draw_rounded_rect_outline_alpha(
-                    bx,
-                    by,
-                    bw,
-                    bh,
-                    rad,
-                    if op_active { orange } else if hovered { color::WHITE } else { pal.win_border },
-                    if op_active { 220 } else if hovered { 96 } else { 42 },
-                );
-
-                let cx = (bx + bw / 2) as i64;
-                let cy = (by + bh / 2) as i64;
-                match tok {
-                    "/" => {
-                        fb.draw_line_aa(cx - 5, cy, cx + 5, cy, 14, fg, 245);
-                        fb.draw_circle_aa(cx as isize * 2, (cy - 4) as isize * 2, 3, fg);
-                        fb.draw_circle_aa(cx as isize * 2, (cy + 4) as isize * 2, 3, fg);
-                    }
-                    "*" => {
-                        fb.draw_line_aa(cx - 4, cy - 4, cx + 4, cy + 4, 14, fg, 245);
-                        fb.draw_line_aa(cx + 4, cy - 4, cx - 4, cy + 4, 14, fg, 245);
-                    }
-                    "-" => {
-                        fb.draw_line_aa(cx - 5, cy, cx + 5, cy, 14, fg, 245);
-                    }
-                    "+" => {
-                        fb.draw_line_aa(cx - 5, cy, cx + 5, cy, 14, fg, 245);
-                        fb.draw_line_aa(cx, cy - 5, cx, cy + 5, 14, fg, 245);
-                    }
-                    "BS" => {
-                        // Apple backspace pentagon + inner X
-                        fb.draw_line_aa(cx - 6, cy, cx - 2, cy - 4, 12, fg, 240);
-                        fb.draw_line_aa(cx - 6, cy, cx - 2, cy + 4, 12, fg, 240);
-                        fb.draw_line_aa(cx - 2, cy - 4, cx + 6, cy - 4, 12, fg, 240);
-                        fb.draw_line_aa(cx - 2, cy + 4, cx + 6, cy + 4, 12, fg, 240);
-                        fb.draw_line_aa(cx + 6, cy - 4, cx + 6, cy + 4, 12, fg, 240);
-                        fb.draw_line_aa(cx, cy - 2, cx + 4, cy + 2, 10, fg, 240);
-                        fb.draw_line_aa(cx + 4, cy - 2, cx, cy + 2, 10, fg, 240);
-                    }
-                    _ => {
-                        let lbl = if tok == "C" {
-                            if show_ac { "AC" } else { "C" }
+                        num_bg
+                    };
+                    let bg = if hovered {
+                        if op_active {
+                            Color::rgb(255, 245, 232)
                         } else {
-                            tok
-                        };
-                        let sz = if lbl.len() == 1 { 16u16 } else { 13u16 };
-                        let tw = ttf::text_width_px(lbl, sz).min(bw.saturating_sub(4));
-                        let tx = bx + bw.saturating_sub(tw) / 2;
-                        let ty = if has_ttf {
-                            by + bh.saturating_sub(sz as usize) / 2
-                        } else {
-                            by + bh.saturating_sub(8) / 2
-                        };
-                        ttf::draw_str(fb, tx, ty, lbl, sz, fg, bw.saturating_sub(4));
+                            base_bg.lighten(22)
+                        }
+                    } else {
+                        base_bg
+                    };
+                    let fg = if op_active {
+                        orange
+                    } else if is_op_col {
+                        color::WHITE
+                    } else {
+                        pal.text_primary
+                    };
+
+                    let rad = (bh / 2).min(12);
+                    fb.fill_rounded_gradient_v(bx, by, bw, bh, rad, bg.lighten(10), bg.darken(6));
+                    fb.draw_rounded_rect_outline_alpha(
+                        bx,
+                        by,
+                        bw,
+                        bh,
+                        rad,
+                        if op_active { orange } else if hovered { color::WHITE } else { pal.win_border },
+                        if op_active { 220 } else if hovered { 96 } else { 42 },
+                    );
+
+                    let cx = (bx + bw / 2) as i64;
+                    let cy = (by + bh / 2) as i64;
+                    match tok {
+                        "/" => {
+                            fb.draw_line_aa(cx - 5, cy, cx + 5, cy, 14, fg, 245);
+                            fb.draw_circle_aa(cx as isize * 2, (cy - 4) as isize * 2, 3, fg);
+                            fb.draw_circle_aa(cx as isize * 2, (cy + 4) as isize * 2, 3, fg);
+                        }
+                        "*" => {
+                            fb.draw_line_aa(cx - 4, cy - 4, cx + 4, cy + 4, 14, fg, 245);
+                            fb.draw_line_aa(cx + 4, cy - 4, cx - 4, cy + 4, 14, fg, 245);
+                        }
+                        "-" => {
+                            fb.draw_line_aa(cx - 5, cy, cx + 5, cy, 14, fg, 245);
+                        }
+                        "+" => {
+                            fb.draw_line_aa(cx - 5, cy, cx + 5, cy, 14, fg, 245);
+                            fb.draw_line_aa(cx, cy - 5, cx, cy + 5, 14, fg, 245);
+                        }
+                        "BS" => {
+                            fb.draw_line_aa(cx - 6, cy, cx - 2, cy - 4, 12, fg, 240);
+                            fb.draw_line_aa(cx - 6, cy, cx - 2, cy + 4, 12, fg, 240);
+                            fb.draw_line_aa(cx - 2, cy - 4, cx + 6, cy - 4, 12, fg, 240);
+                            fb.draw_line_aa(cx - 2, cy + 4, cx + 6, cy + 4, 12, fg, 240);
+                            fb.draw_line_aa(cx + 6, cy - 4, cx + 6, cy + 4, 12, fg, 240);
+                            fb.draw_line_aa(cx, cy - 2, cx + 4, cy + 2, 10, fg, 240);
+                            fb.draw_line_aa(cx + 4, cy - 2, cx, cy + 2, 10, fg, 240);
+                        }
+                        _ => {
+                            let lbl = if tok == "C" {
+                                if show_ac { "AC" } else { "C" }
+                            } else {
+                                tok
+                            };
+                            let sz = if lbl.len() == 1 { 15u16 } else { 12u16 };
+                            let tw = ttf::text_width_px(lbl, sz).min(bw.saturating_sub(4));
+                            let tx = bx + bw.saturating_sub(tw) / 2;
+                            let ty = if has_ttf {
+                                by + bh.saturating_sub(sz as usize) / 2
+                            } else {
+                                by + bh.saturating_sub(8) / 2
+                            };
+                            ttf::draw_str(fb, tx, ty, lbl, sz, fg, bw.saturating_sub(4));
+                        }
                     }
+                }
+            }
+        }
+
+        // Clickable History Tape Drawer
+        if let Some((hx, hy, hw, hh)) = lay.hist_rect {
+            fb.fill_rounded_rect(hx, hy, hw, hh, 10, disp_bg);
+            fb.draw_rounded_rect_outline(hx, hy, hw, hh, 10, pal.win_border);
+            ttf::draw_str(fb, hx + 8, hy + 5, i18n::tr("History", "历史"), 11, pal.accent_bright, hw.saturating_sub(54));
+            draw_button(fb, hx + hw.saturating_sub(44), hy + 4, 38, 16, "Clear", pal.surface_alt);
+            fb.draw_hline(hx + 1, hy + 22, hw.saturating_sub(2), pal.win_border);
+
+            if self.history.is_empty() {
+                ttf::draw_str(fb, hx + 8, hy + 32, i18n::tr("No calculations", "暂无记录"), 11, pal.text_muted, hw.saturating_sub(16));
+            } else {
+                let max_vis = hh.saturating_sub(26) / 26;
+                for (slot, (expr, res, _)) in self.history.iter().rev().take(max_vis).enumerate() {
+                    let ry = hy + 24 + slot * 26;
+                    if slot % 2 == 1 {
+                        fb.fill_rect(hx + 3, ry, hw.saturating_sub(6), 24, pal.surface_alt);
+                    }
+                    fb.draw_str_clipped(hx + 6, ry + 2, hw.saturating_sub(12), expr, pal.text_muted, None);
+                    fb.draw_str_clipped(hx + 6, ry + 13, hw.saturating_sub(12), res, pal.text_primary, None);
                 }
             }
         }
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum SettingsAction {
     Redraw,
     SetUiPlugin(UiPluginId),
@@ -5641,6 +8671,12 @@ pub enum SettingsAction {
     ToggleContinuity,
     ToggleAutoDhcp,
     CycleMicroVmRam,
+    #[allow(dead_code)]
+    SetHostname(String),
+    #[allow(dead_code)]
+    SetDnsIp(String),
+    #[allow(dead_code)]
+    RenewDhcp,
     OtaConfirmSlot,
     OtaRollback,
     SetBrightness(u8),
@@ -5649,9 +8685,23 @@ pub enum SettingsAction {
     PlayTestChime,
 }
 
-/// Adaptive Apple System Settings (Sidebar + Grouped Inset Cards on PC/Tablet, compact top tabs on narrow viewports).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsEditFocus {
+    None,
+    Search,
+    Hostname,
+    Dns,
+}
+
+/// Adaptive Apple System Settings (Sidebar + Search + Grouped Inset Cards + Segmented Storage + Scrolling).
 pub struct SettingsApp {
     tab: u8,
+    search_query: String,
+    edit_focus: SettingsEditFocus,
+    edit_buf: String,
+    scroll_y: usize,
+    max_scroll: core::cell::Cell<usize>,
+    hover_scrollbar: bool,
     health_notice: Option<String>,
     active_slider: Option<u8>,
     hover_pos: Option<(usize, usize)>,
@@ -5661,13 +8711,281 @@ impl SettingsApp {
     pub fn new() -> Self {
         Self {
             tab: 0,
+            search_query: String::new(),
+            edit_focus: SettingsEditFocus::None,
+            edit_buf: String::new(),
+            scroll_y: 0,
+            max_scroll: core::cell::Cell::new(0),
+            hover_scrollbar: false,
             health_notice: None,
             active_slider: None,
             hover_pos: None,
         }
     }
 
+    fn tab_keywords(tab: u8) -> &'static str {
+        match tab {
+            0 => "display appearance theme wallpaper dark light ocean amber brightness ui macos ipad ios form factor fit",
+            1 => "general about storage language locale english chinese touch virtual keyboard vkb continuity handoff ramfs disk",
+            2 => "sound audio volume mute chime brightness display hda ac97 mixer",
+            3 => "hardware network hostname dns dhcp renew microvm ram http cpu usb nic disk installer",
+            _ => "update software ota slot confirm rollback crash dump recovery health",
+        }
+    }
+
+    fn tab_matches_search(tab: u8, query: &str) -> bool {
+        let q = query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return true;
+        }
+        Self::tab_keywords(tab).contains(&q)
+    }
+
+    fn tab_content_height(tab: u8) -> usize {
+        match tab {
+            0 => 264,
+            1 => 318,
+            2 => 168,
+            3 => 316,
+            _ => 272,
+        }
+    }
+
+    fn sync_tab_to_search(&mut self) {
+        if !Self::tab_matches_search(self.tab, &self.search_query) {
+            for t in 0..5u8 {
+                if Self::tab_matches_search(t, &self.search_query) {
+                    self.tab = t;
+                    self.scroll_y = 0;
+                    break;
+                }
+            }
+        }
+    }
+
+    fn compute_storage_breakdown() -> (usize, usize, usize, usize, usize) {
+        let mut apps_b = 0usize;
+        let mut docs_b = 0usize;
+        let mut media_b = 0usize;
+        let mut sys_b = 0usize;
+
+        let mut classify = |name: &str, size: usize| {
+            let low = name.to_ascii_lowercase();
+            if low.ends_with(".wapp")
+                || low.ends_with(".elf")
+                || low.ends_with(".wasm")
+                || low.starts_with("applications/")
+                || low.starts_with("disk/apps/")
+            {
+                apps_b = apps_b.saturating_add(size);
+            } else if low.ends_with(".txt")
+                || low.ends_with(".md")
+                || low.ends_with(".pdf")
+                || low.ends_with(".csv")
+                || low.ends_with(".json")
+                || low.contains("/documents/")
+            {
+                docs_b = docs_b.saturating_add(size);
+            } else if low.ends_with(".bmp")
+                || low.ends_with(".png")
+                || low.ends_with(".jpg")
+                || low.ends_with(".jpeg")
+                || low.ends_with(".gif")
+                || low.ends_with(".wav")
+                || low.ends_with(".mp3")
+                || low.ends_with(".avi")
+                || low.contains("/pictures/")
+                || low.contains("/movies/")
+            {
+                media_b = media_b.saturating_add(size);
+            } else {
+                sys_b = sys_b.saturating_add(size);
+            }
+        };
+
+        for e in fs::list() {
+            classify(&e.name, e.size);
+        }
+        for e in fs::list_disk() {
+            classify(&e.name, e.size);
+        }
+
+        let used = apps_b
+            .saturating_add(docs_b)
+            .saturating_add(media_b)
+            .saturating_add(sys_b);
+        let nominal_cap = (used.saturating_mul(2)).max(16 * 1024 * 1024);
+        let free_b = nominal_cap.saturating_sub(used);
+        (apps_b, docs_b, media_b, sys_b, free_b)
+    }
+
+    fn format_bytes_short(bytes: usize) -> String {
+        if bytes >= 1024 * 1024 {
+            format!("{}M", bytes / (1024 * 1024))
+        } else if bytes >= 1024 {
+            format!("{}K", (bytes + 511) / 1024)
+        } else {
+            format!("{}B", bytes)
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn wants_keyboard(&self) -> bool {
+        self.edit_focus != SettingsEditFocus::None
+    }
+
+    #[allow(dead_code)]
+    pub fn handle_key(&mut self, ev: KeyEvent) -> (bool, Option<SettingsAction>) {
+        if self.edit_focus == SettingsEditFocus::None {
+            return (false, None);
+        }
+        match ev {
+            KeyEvent::Escape => {
+                if self.edit_focus == SettingsEditFocus::Search {
+                    self.search_query.clear();
+                }
+                self.edit_buf.clear();
+                self.edit_focus = SettingsEditFocus::None;
+                (true, Some(SettingsAction::Redraw))
+            }
+            KeyEvent::Enter => {
+                let focus = self.edit_focus;
+                let val = String::from(self.edit_buf.trim());
+                self.edit_focus = SettingsEditFocus::None;
+                match focus {
+                    SettingsEditFocus::Search => (true, Some(SettingsAction::Redraw)),
+                    SettingsEditFocus::Hostname => {
+                        if val.is_empty() {
+                            (true, Some(SettingsAction::Redraw))
+                        } else {
+                            (true, Some(SettingsAction::SetHostname(val)))
+                        }
+                    }
+                    SettingsEditFocus::Dns => {
+                        let effective = if val.is_empty() {
+                            String::from("auto")
+                        } else {
+                            val
+                        };
+                        (true, Some(SettingsAction::SetDnsIp(effective)))
+                    }
+                    SettingsEditFocus::None => (false, None),
+                }
+            }
+            KeyEvent::Backspace => {
+                match self.edit_focus {
+                    SettingsEditFocus::Search => {
+                        self.search_query.pop();
+                        self.sync_tab_to_search();
+                    }
+                    SettingsEditFocus::Hostname | SettingsEditFocus::Dns => {
+                        self.edit_buf.pop();
+                    }
+                    SettingsEditFocus::None => {}
+                }
+                (true, Some(SettingsAction::Redraw))
+            }
+            KeyEvent::Char(b) if (0x20..=0x7E).contains(&b) => {
+                let ch = b as char;
+                match self.edit_focus {
+                    SettingsEditFocus::Search => {
+                        if self.search_query.len() < 28 {
+                            self.search_query.push(ch);
+                            self.sync_tab_to_search();
+                        }
+                    }
+                    SettingsEditFocus::Hostname => {
+                        if self.edit_buf.len() < 32
+                            && (ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '.')
+                        {
+                            self.edit_buf.push(ch);
+                        }
+                    }
+                    SettingsEditFocus::Dns => {
+                        if self.edit_buf.len() < 24
+                            && (ch.is_ascii_digit() || ch == '.' || ch.is_ascii_alphabetic())
+                        {
+                            self.edit_buf.push(ch);
+                        }
+                    }
+                    SettingsEditFocus::None => {}
+                }
+                (true, Some(SettingsAction::Redraw))
+            }
+            _ => (false, None),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn scroll_by(&mut self, delta: i32) -> bool {
+        if delta == 0 {
+            return false;
+        }
+        let max_s = self.max_scroll.get();
+        if max_s == 0 {
+            return false;
+        }
+        let step = (delta.unsigned_abs() as usize).saturating_mul(24);
+        let ns = if delta < 0 {
+            self.scroll_y.saturating_add(step).min(max_s)
+        } else {
+            self.scroll_y.saturating_sub(step)
+        };
+        if ns != self.scroll_y {
+            self.scroll_y = ns;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn insert_text(&mut self, s: &str) -> bool {
+        if s.is_empty() || self.edit_focus == SettingsEditFocus::None {
+            return false;
+        }
+        let mut added = false;
+        for ch in s.chars() {
+            if ch == '\r' || ch == '\n' {
+                continue;
+            }
+            match self.edit_focus {
+                SettingsEditFocus::Search => {
+                    if self.search_query.len() + ch.len_utf8() <= 28 {
+                        self.search_query.push(ch);
+                        added = true;
+                    }
+                }
+                SettingsEditFocus::Hostname => {
+                    if self.edit_buf.len() < 32
+                        && (ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '.')
+                    {
+                        self.edit_buf.push(ch);
+                        added = true;
+                    }
+                }
+                SettingsEditFocus::Dns => {
+                    if self.edit_buf.len() < 24
+                        && (ch.is_ascii_digit() || ch == '.' || ch.is_ascii_alphabetic())
+                    {
+                        self.edit_buf.push(ch);
+                        added = true;
+                    }
+                }
+                SettingsEditFocus::None => {}
+            }
+        }
+        if added && self.edit_focus == SettingsEditFocus::Search {
+            self.sync_tab_to_search();
+        }
+        added
+    }
+
     pub fn update_hover(&mut self, win: &Window, mx: usize, my: usize) -> bool {
+        let (_, ox, oy, cw, ch, _, py, _) = Self::content_geom(win);
+        let over_sb = cw >= 160 && mx >= ox + cw.saturating_sub(12) && mx < ox + cw && my >= py && my < oy + ch;
+        let sb_changed = over_sb != self.hover_scrollbar;
+        self.hover_scrollbar = over_sb;
         let next = if win.hit_test(mx, my) {
             Some((mx, my))
         } else {
@@ -5675,20 +8993,19 @@ impl SettingsApp {
         };
         let prev = self.hover_pos;
         self.hover_pos = next;
-        match (prev, next) {
+        let pos_changed = match (prev, next) {
             (None, None) => false,
             (Some((ax, ay)), Some((bx, by))) => ax / 8 != bx / 8 || ay / 8 != by / 8,
             _ => true,
-        }
+        };
+        sb_changed || pos_changed
     }
 
     pub fn clear_hover(&mut self) -> bool {
-        if self.hover_pos.is_some() {
-            self.hover_pos = None;
-            true
-        } else {
-            false
-        }
+        let changed = self.hover_pos.is_some() || self.hover_scrollbar;
+        self.hover_pos = None;
+        self.hover_scrollbar = false;
+        changed
     }
 
     pub fn end_drag(&mut self) {
@@ -5748,7 +9065,7 @@ impl SettingsApp {
         let side_w = if use_sidebar { 132usize } else { 0usize };
         let px = ox + side_w + 12;
         let py = oy + if use_sidebar { 10 } else { 36 };
-        let pw = cw.saturating_sub(side_w + 24);
+        let pw = cw.saturating_sub(side_w + 28);
         (use_sidebar, ox, oy, cw, ch, px, py.min(oy + ch), pw)
     }
 }
@@ -5764,17 +9081,30 @@ impl SettingsApp {
         if !just_pressed {
             return None;
         }
-        let (use_sidebar, ox, oy, cw, _ch, px, py, pw) = Self::content_geom(win);
+        let (use_sidebar, ox, oy, cw, ch, px, py, pw) = Self::content_geom(win);
         if cw < 160 {
             return None;
         }
 
+        // Sidebar Search Box hit test
+        if use_sidebar && mx >= ox + 8 && mx < ox + 124 && my >= oy + 10 && my < oy + 32 {
+            if !self.search_query.is_empty() && mx >= ox + 108 {
+                self.search_query.clear();
+                self.edit_focus = SettingsEditFocus::None;
+            } else {
+                self.edit_focus = SettingsEditFocus::Search;
+            }
+            return Some(SettingsAction::Redraw);
+        }
+
         // Category navigation (Left Sidebar or Top Tab Strip)
         if use_sidebar {
-            if mx >= ox + 8 && mx < ox + 124 && my >= oy + 14 && my < oy + 14 + 5 * 34 {
-                let idx = ((my - (oy + 14)) / 34).min(4) as u8;
+            if mx >= ox + 8 && mx < ox + 124 && my >= oy + 40 && my < oy + 40 + 5 * 32 {
+                let idx = ((my - (oy + 40)) / 32).min(4) as u8;
+                self.edit_focus = SettingsEditFocus::None;
                 if self.tab != idx {
                     self.tab = idx;
+                    self.scroll_y = 0;
                     return Some(SettingsAction::Redraw);
                 }
                 return None;
@@ -5782,23 +9112,46 @@ impl SettingsApp {
         } else if my >= oy + 6 && my < oy + 28 && mx >= ox + 8 && mx < ox + cw - 8 {
             let tw = (cw.saturating_sub(16) / 5).max(1);
             let idx = ((mx - (ox + 8)) / tw).min(4) as u8;
+            self.edit_focus = SettingsEditFocus::None;
             if self.tab != idx {
                 self.tab = idx;
+                self.scroll_y = 0;
                 return Some(SettingsAction::Redraw);
             }
             return None;
         }
 
-        if mx < px || mx >= px + pw {
+        // Right-edge overlay vertical scrollbar click/scrub
+        let pane_h = (oy + ch).saturating_sub(py + 6);
+        let content_h = Self::tab_content_height(self.tab);
+        let max_s = content_h.saturating_sub(pane_h);
+        self.max_scroll.set(max_s);
+        let cur_scroll = self.scroll_y.min(max_s);
+        if mx >= ox + cw.saturating_sub(12) && mx < ox + cw && my >= py && my < py + pane_h {
+            if let Some(ns) = scrollbar_click_to_offset(my, py, pane_h, pane_h.max(1), content_h) {
+                self.scroll_y = ns.min(max_s);
+                return Some(SettingsAction::Redraw);
+            }
+        }
+
+        if mx < px || mx >= px + pw || my < py {
+            if self.edit_focus != SettingsEditFocus::None {
+                self.edit_focus = SettingsEditFocus::None;
+                return Some(SettingsAction::Redraw);
+            }
             return None;
         }
+
+        let ly = (my - py) + cur_scroll;
+        let prev_focus = self.edit_focus;
+        self.edit_focus = SettingsEditFocus::None;
 
         match self.tab {
             0 => {
                 // Tab 0: Appearance & Device Form-Factor
                 let ui_gap = 5usize;
                 let ui_pill_w = (pw.saturating_sub(ui_gap * 5) / UiPluginId::ALL.len()).clamp(42, 68);
-                if my >= py + 22 && my < py + 44 {
+                if ly >= 22 && ly < 44 {
                     for (idx, &plugin_id) in UiPluginId::ALL.iter().enumerate() {
                         let x0 = px + idx * (ui_pill_w + ui_gap);
                         if mx >= x0 && mx < x0 + ui_pill_w {
@@ -5806,11 +9159,10 @@ impl SettingsApp {
                         }
                     }
                 }
-                // Auto-Detect button + 4 Themes
-                let th_y = py + 68;
+                let th_y = 68usize;
                 let th_gap = 6usize;
                 let th_w = (pw.saturating_sub(th_gap * 4) / 5).clamp(48, 82);
-                if my >= th_y && my < th_y + 22 {
+                if ly >= th_y && ly < th_y + 22 {
                     let themes = [Theme::Dark, Theme::Light, Theme::Ocean, Theme::Amber];
                     for (idx, &th) in themes.iter().enumerate() {
                         let x0 = px + idx * (th_w + th_gap);
@@ -5823,23 +9175,21 @@ impl SettingsApp {
                         return Some(SettingsAction::AutoDetectUi);
                     }
                 }
-                // 4x2 Photo Wallpaper Gallery
                 let card_gap = 6usize;
                 let card_w = (pw.saturating_sub(card_gap * 3) / 4).clamp(52, 108);
                 let card_h = 28usize;
-                let wp_y = py + 114;
+                let wp_y = 114usize;
                 for (idx, &preset) in wallpaper::PRESETS.iter().enumerate() {
                     let col = idx % 4;
                     let row = idx / 4;
                     let x0 = px + col * (card_w + card_gap);
                     let y0 = wp_y + row * (card_h + 6);
-                    if mx >= x0 && mx < x0 + card_w && my >= y0 && my < y0 + card_h {
+                    if mx >= x0 && mx < x0 + card_w && ly >= y0 && ly < y0 + card_h {
                         return Some(SettingsAction::SetWallpaper(preset));
                     }
                 }
-                // Fit & Brightness controls
                 let fit_y = wp_y + 2 * (card_h + 6) + 4;
-                if my >= fit_y && my < fit_y + 24 {
+                if ly >= fit_y && ly < fit_y + 24 {
                     if mx >= px && mx < px + 96 {
                         return Some(SettingsAction::CycleWallpaperFit);
                     }
@@ -5854,20 +9204,20 @@ impl SettingsApp {
                 }
             }
             1 => {
-                // Tab 1: General, Language, Touch Keyboard & Apple Continuity
-                if my >= py + 24 && my < py + 52 {
+                // Tab 1: General, Language, Touch Keyboard, Apple Continuity & Storage Breakdown
+                if ly >= 24 && ly < 52 {
                     return Some(SettingsAction::ToggleLocale);
                 }
-                if my >= py + 60 && my < py + 88 {
+                if ly >= 60 && ly < 88 {
                     return Some(SettingsAction::ToggleVkb);
                 }
-                if my >= py + 96 && my < py + 124 {
+                if ly >= 96 && ly < 124 {
                     return Some(SettingsAction::ToggleContinuity);
                 }
             }
             2 => {
                 // Tab 2: Sound (Intel HDA Volume / Mute / Test Chime) & Display Brightness
-                if my >= py + 28 && my < py + 56 {
+                if ly >= 28 && ly < 56 {
                     let bar_x = px + 56;
                     let bar_w = pw.saturating_sub(104).max(40);
                     if mx < bar_x {
@@ -5880,10 +9230,10 @@ impl SettingsApp {
                         return Some(SettingsAction::SetVolume(pct));
                     }
                 }
-                if my >= py + 64 && my < py + 90 && mx >= px && mx < px + 150 {
+                if ly >= 64 && ly < 90 && mx >= px && mx < px + 150 {
                     return Some(SettingsAction::PlayTestChime);
                 }
-                if my >= py + 112 && my < py + 140 {
+                if ly >= 112 && ly < 140 {
                     let bar_x = px + 56;
                     let bar_w = pw.saturating_sub(104).max(40);
                     if mx >= bar_x && mx < bar_x + bar_w {
@@ -5895,32 +9245,55 @@ impl SettingsApp {
                 }
             }
             3 => {
-                // Tab 3: Bare-Metal PC Hardware Readiness, HTTP :8080 & Network/MicroVM Prefs
-                if my >= py + 122 && my < py + 150 && mx >= px && mx < px + pw {
+                // Tab 3: Bare-Metal Hardware, HTTP :8080, Inline Hostname/DNS & Renew DHCP
+                if ly >= 122 && ly < 150 && mx >= px && mx < px + pw {
                     return Some(SettingsAction::ToggleHttpd);
                 }
-                let net_card_y = py + 168;
-                let pill_y = net_card_y + 30;
+                let net_card_y = 168usize;
+                // Row 1 inside Net Card: Hostname inline field (rel +8..+28)
+                if ly >= net_card_y + 8 && ly < net_card_y + 28 && mx >= px + 8 && mx < px + pw - 8 {
+                    let p = crate::prefs::get();
+                    self.edit_focus = SettingsEditFocus::Hostname;
+                    self.edit_buf = p.hostname;
+                    return Some(SettingsAction::Redraw);
+                }
+                // Row 2 inside Net Card: DNS inline field (rel +34..+54)
+                if ly >= net_card_y + 34 && ly < net_card_y + 54 && mx >= px + 8 && mx < px + pw - 8 {
+                    let p = crate::prefs::get();
+                    self.edit_focus = SettingsEditFocus::Dns;
+                    self.edit_buf = if p.dns_ip == [0, 0, 0, 0] {
+                        String::from("auto")
+                    } else {
+                        format!("{}.{}.{}.{}", p.dns_ip[0], p.dns_ip[1], p.dns_ip[2], p.dns_ip[3])
+                    };
+                    return Some(SettingsAction::Redraw);
+                }
+                // Row 3 inside Net Card: Auto-DHCP | MicroVM RAM | Renew DHCP
+                let pill_y = net_card_y + 62;
                 let pill_gap = 6usize;
-                let pill_w = pw.saturating_sub(16 + pill_gap) / 2;
-                if pill_w >= 48 && my >= pill_y && my < pill_y + 26 {
+                let pill_w = pw.saturating_sub(16 + pill_gap * 2) / 3;
+                if pill_w >= 40 && ly >= pill_y && ly < pill_y + 24 {
                     let p1_x = px + 8;
                     let p2_x = p1_x + pill_w + pill_gap;
+                    let p3_x = p2_x + pill_w + pill_gap;
                     if mx >= p1_x && mx < p1_x + pill_w {
                         return Some(SettingsAction::ToggleAutoDhcp);
                     }
                     if mx >= p2_x && mx < p2_x + pill_w {
                         return Some(SettingsAction::CycleMicroVmRam);
                     }
+                    if mx >= p3_x && mx < p3_x + pill_w {
+                        return Some(SettingsAction::RenewDhcp);
+                    }
                 }
             }
             _ => {
                 // Tab 4: Software Update (A/B OTA Preflight + Slot Controls) & Crash Recovery
-                let ota_card_y = py + 20;
+                let ota_card_y = 20usize;
                 let ota_btn_y = ota_card_y + 82;
                 let ota_btn_gap = 8usize;
                 let ota_btn_w = ((pw.saturating_sub(20 + ota_btn_gap)) / 2).clamp(80, 146);
-                if my >= ota_btn_y && my < ota_btn_y + 24 {
+                if ly >= ota_btn_y && ly < ota_btn_y + 24 {
                     let b1_x = px + 10;
                     let b2_x = b1_x + ota_btn_w + ota_btn_gap;
                     if mx >= b1_x && mx < b1_x + ota_btn_w {
@@ -5930,15 +9303,15 @@ impl SettingsApp {
                         return Some(SettingsAction::OtaRollback);
                     }
                 }
-                let crash_card_y = py + 160;
+                let crash_card_y = 160usize;
                 let clear_btn_x = px + 10;
                 let clear_btn_y = crash_card_y + 58;
                 let clear_btn_w = 156usize.min(pw.saturating_sub(20));
                 if crate::arch::crash::status().has_dump
                     && mx >= clear_btn_x
                     && mx < clear_btn_x + clear_btn_w
-                    && my >= clear_btn_y
-                    && my < clear_btn_y + 22
+                    && ly >= clear_btn_y
+                    && ly < clear_btn_y + 22
                 {
                     if crate::arch::crash::clear_dump() {
                         self.health_notice = Some(String::from("Crash dump cleared (/disk/crash/last.dmp)"));
@@ -5948,6 +9321,9 @@ impl SettingsApp {
                     return Some(SettingsAction::Redraw);
                 }
             }
+        }
+        if prev_focus != SettingsEditFocus::None {
+            return Some(SettingsAction::Redraw);
         }
         None
     }
@@ -5979,53 +9355,80 @@ impl SettingsApp {
         } else {
             Color::rgb(34, 40, 56)
         };
+        let field_bg = if is_light { color::WHITE } else { pal.term_bg };
 
         fb.fill_rect(ox, oy, cw, ch, pal.win_bg);
 
         let nav_labels = [
             i18n::tr("Display", "外观形态"),
-            i18n::tr("Continuity", "多端接力"),
+            i18n::tr("General", "通用存储"),
             i18n::tr("Sound", "声音显示"),
-            i18n::tr("Hardware", "硬件装机"),
+            i18n::tr("Network", "硬件网络"),
             i18n::tr("Update", "系统更新"),
         ];
 
         if use_sidebar {
             fb.fill_rect(ox, oy, 132, ch, side_bg);
             fb.fill_rect(ox + 132, oy, 1, ch, pal.win_border);
+
+            // Sidebar Search Box
+            let s_focused = self.edit_focus == SettingsEditFocus::Search;
+            fb.fill_rounded_rect(ox + 8, oy + 10, 116, 22, 7, field_bg);
+            fb.draw_rounded_rect_outline(
+                ox + 8,
+                oy + 10,
+                116,
+                22,
+                7,
+                if s_focused { pal.accent } else { pal.win_border },
+            );
+            icons::draw_search_icon(fb, ox + 13, oy + 15, pal.text_muted);
+            if self.search_query.is_empty() && !s_focused {
+                ttf::draw_str(fb, ox + 28, oy + 15, i18n::tr("Search", "搜索"), 11, pal.text_muted, 88);
+            } else {
+                let s_disp = if s_focused {
+                    format!("{}_", self.search_query)
+                } else {
+                    self.search_query.clone()
+                };
+                ttf::draw_str(fb, ox + 28, oy + 15, &s_disp, 11, pal.text_primary, 78);
+                if !self.search_query.is_empty() {
+                    fb.draw_str(ox + 112, oy + 17, "x", pal.text_muted, None);
+                }
+            }
+
             for (i, &lbl) in nav_labels.iter().enumerate() {
-                let ry = oy + 14 + i * 34;
+                let ry = oy + 40 + i * 32;
                 let sel = self.tab as usize == i;
-                let hov = !sel && self.is_hovered(ox + 8, ry, 116, 28);
+                let matched = Self::tab_matches_search(i as u8, &self.search_query);
+                let hov = !sel && self.is_hovered(ox + 8, ry, 116, 26);
                 if sel {
-                    fb.fill_rounded_rect(ox + 8, ry, 116, 28, 7, pal.accent);
+                    fb.fill_rounded_rect(ox + 8, ry, 116, 26, 7, pal.accent);
                 } else if hov {
                     fb.fill_rounded_rect_alpha(
                         ox + 8,
                         ry,
                         116,
-                        28,
+                        26,
                         7,
                         if is_light { Color::rgb(0, 0, 0) } else { color::WHITE },
                         if is_light { 18 } else { 22 },
                     );
                 }
-                ttf::draw_str(
-                    fb,
-                    ox + 18,
-                    ry + 7,
-                    lbl,
-                    12,
-                    if sel { color::WHITE } else { pal.text_primary },
-                    98,
-                );
+                let fg = if sel {
+                    color::WHITE
+                } else if matched {
+                    pal.text_primary
+                } else {
+                    pal.text_muted
+                };
+                ttf::draw_str(fb, ox + 18, ry + 6, lbl, 12, fg, 98);
             }
-            // Bottom compact version footer on sidebar
             fb.draw_str_clipped(
                 ox + 14,
                 oy + ch.saturating_sub(22),
                 110,
-                "WMOS v68.0.0",
+                "WMOS v69.0.0",
                 pal.text_muted,
                 None,
             );
@@ -6035,7 +9438,7 @@ impl SettingsApp {
                 i18n::tr("Disp", "外观"),
                 i18n::tr("Gen", "通用"),
                 i18n::tr("Sound", "声音"),
-                i18n::tr("HW", "硬件"),
+                i18n::tr("Net", "网络"),
                 i18n::tr("OTA", "更新"),
             ];
             for (i, &lbl) in compact_labels.iter().enumerate() {
@@ -6062,125 +9465,131 @@ impl SettingsApp {
             fb.draw_hline(ox, oy + 32, cw, pal.win_border);
         }
 
+        // Scrollable Right Content Pane
+        let pane_h = (oy + ch).saturating_sub(py + 6);
+        let content_h = Self::tab_content_height(self.tab);
+        let max_s = content_h.saturating_sub(pane_h);
+        self.max_scroll.set(max_s);
+        let scroll = self.scroll_y.min(max_s);
+        let clip_bot = oy + ch.saturating_sub(4);
+
+        let vis_y = |rel_y: usize, h: usize| -> Option<usize> {
+            if rel_y < scroll {
+                return None;
+            }
+            let y = py + (rel_y - scroll);
+            if y + h <= clip_bot {
+                Some(y)
+            } else {
+                None
+            }
+        };
+
         match self.tab {
             0 => {
                 // Tab 0: Appearance & Apple Form-Factor
-                fb.draw_str_clipped(
-                    px,
-                    py + 4,
-                    pw,
-                    i18n::tr("Apple Device Form-Factor (F2):", "苹果三端形态与外壳 (F2):"),
-                    pal.text_primary,
-                    None,
-                );
-                let ui_gap = 5usize;
-                let ui_pill_w = (pw.saturating_sub(ui_gap * 5) / UiPluginId::ALL.len()).clamp(42, 68);
-                let ui_labels = ["macOS", "iPadOS", "iOS 18", "Classic", "TTY", "Kiosk"];
-                for (idx, &pid) in UiPluginId::ALL.iter().enumerate() {
-                    let x0 = px + idx * (ui_pill_w + ui_gap);
-                    if x0 + ui_pill_w > px + pw + 2 {
-                        break;
+                if let Some(y) = vis_y(4, 14) {
+                    fb.draw_str_clipped(
+                        px,
+                        y,
+                        pw,
+                        i18n::tr("Apple Device Form-Factor (F2):", "苹果三端形态与外壳 (F2):"),
+                        pal.text_primary,
+                        None,
+                    );
+                }
+                if let Some(y) = vis_y(22, 22) {
+                    let ui_gap = 5usize;
+                    let ui_pill_w = (pw.saturating_sub(ui_gap * 5) / UiPluginId::ALL.len()).clamp(42, 68);
+                    let ui_labels = ["macOS", "iPadOS", "iOS 18", "Classic", "TTY", "Kiosk"];
+                    for (idx, &pid) in UiPluginId::ALL.iter().enumerate() {
+                        let x0 = px + idx * (ui_pill_w + ui_gap);
+                        if x0 + ui_pill_w > px + pw + 2 {
+                            break;
+                        }
+                        let sel = pid == active_ui;
+                        fb.fill_rounded_rect(x0, y, ui_pill_w, 22, 6, if sel { pal.accent } else { card_bg });
+                        fb.draw_rounded_rect_outline(x0, y, ui_pill_w, 22, 6, pal.win_border);
+                        fb.draw_str_centered(x0, y + 7, ui_pill_w, ui_labels[idx], if sel { color::WHITE } else { pal.text_primary }, None);
                     }
-                    let sel = pid == active_ui;
-                    fb.fill_rounded_rect(x0, py + 22, ui_pill_w, 22, 6, if sel { pal.accent } else { card_bg });
-                    fb.draw_rounded_rect_outline(x0, py + 22, ui_pill_w, 22, 6, pal.win_border);
-                    fb.draw_str_centered(x0, py + 29, ui_pill_w, ui_labels[idx], if sel { color::WHITE } else { pal.text_primary }, None);
                 }
-
-                fb.draw_str_clipped(
-                    px,
-                    py + 52,
-                    pw,
-                    i18n::tr("Appearance Theme (F3) & Auto-Detect:", "外观主题 (F3) 与分辨率自动适配:"),
-                    pal.text_primary,
-                    None,
-                );
-                let th_y = py + 68;
-                let th_gap = 6usize;
-                let th_w = (pw.saturating_sub(th_gap * 4) / 5).clamp(48, 82);
-                let themes = [Theme::Dark, Theme::Light, Theme::Ocean, Theme::Amber];
-                for (idx, &th) in themes.iter().enumerate() {
-                    let x0 = px + idx * (th_w + th_gap);
-                    let sel = th == active_theme;
-                    fb.fill_rounded_rect(x0, th_y, th_w, 22, 6, if sel { pal.accent } else { card_bg });
-                    fb.draw_rounded_rect_outline(x0, th_y, th_w, 22, 6, pal.win_border);
-                    fb.draw_str_centered(x0, th_y + 7, th_w, th.name(), if sel { color::WHITE } else { pal.text_primary }, None);
+                if let Some(y) = vis_y(52, 14) {
+                    fb.draw_str_clipped(
+                        px,
+                        y,
+                        pw,
+                        i18n::tr("Appearance Theme (F3) & Auto-Detect:", "外观主题 (F3) 与分辨率自动适配:"),
+                        pal.text_primary,
+                        None,
+                    );
                 }
-                let auto_x = px + 4 * (th_w + th_gap);
-                let auto_w = (px + pw).saturating_sub(auto_x);
-                if auto_w >= 36 {
-                    fb.fill_rounded_rect(auto_x, th_y, auto_w, 22, 6, Color::rgb(26, 152, 96));
-                    fb.draw_str_centered(auto_x, th_y + 7, auto_w, i18n::tr("Auto", "自动"), color::WHITE, None);
+                if let Some(th_y) = vis_y(68, 22) {
+                    let th_gap = 6usize;
+                    let th_w = (pw.saturating_sub(th_gap * 4) / 5).clamp(48, 82);
+                    let themes = [Theme::Dark, Theme::Light, Theme::Ocean, Theme::Amber];
+                    for (idx, &th) in themes.iter().enumerate() {
+                        let x0 = px + idx * (th_w + th_gap);
+                        let sel = th == active_theme;
+                        fb.fill_rounded_rect(x0, th_y, th_w, 22, 6, if sel { pal.accent } else { card_bg });
+                        fb.draw_rounded_rect_outline(x0, th_y, th_w, 22, 6, pal.win_border);
+                        fb.draw_str_centered(x0, th_y + 7, th_w, th.name(), if sel { color::WHITE } else { pal.text_primary }, None);
+                    }
+                    let auto_x = px + 4 * (th_w + th_gap);
+                    let auto_w = (px + pw).saturating_sub(auto_x);
+                    if auto_w >= 36 {
+                        fb.fill_rounded_rect(auto_x, th_y, auto_w, 22, 6, Color::rgb(26, 152, 96));
+                        fb.draw_str_centered(auto_x, th_y + 7, auto_w, i18n::tr("Auto", "自动"), color::WHITE, None);
+                    }
                 }
-
-                fb.draw_str_clipped(
-                    px,
-                    py + 98,
-                    pw,
-                    i18n::tr("4K Wallpaper Gallery:", "4K 相片壁纸图库:"),
-                    pal.text_primary,
-                    None,
-                );
+                if let Some(y) = vis_y(98, 14) {
+                    fb.draw_str_clipped(px, y, pw, i18n::tr("4K Wallpaper Gallery:", "4K 相片壁纸图库:"), pal.text_primary, None);
+                }
                 let wp_info = wallpaper::info();
                 let card_gap = 6usize;
                 let card_w = (pw.saturating_sub(card_gap * 3) / 4).clamp(52, 108);
                 let card_h = 28usize;
-                let wp_y = py + 114;
                 let wp_labels = ["Sequoia", "Yosemite", "Aurora", "Ocean", "Alpine", "Cosmic", "4K UHD", "Gradient"];
                 for (idx, &preset) in wallpaper::PRESETS.iter().enumerate() {
                     let col = idx % 4;
                     let row = idx / 4;
-                    let x0 = px + col * (card_w + card_gap);
-                    let y0 = wp_y + row * (card_h + 6);
-                    let sel = if preset == "gradient" {
-                        !wp_info.is_image
-                    } else {
-                        wp_info.source.ends_with(&format!("{}.bmp", preset))
-                            || wp_info.source.ends_with(&format!("{}.png", preset))
-                            || wp_info.source.ends_with(&format!("{}.jpg", preset))
-                            || (preset == "4k" && wp_info.source.ends_with("sequoia_4k.jpg"))
-                            || (preset == "silk" && wp_info.source.ends_with("ios18_silk.jpg"))
-                            || (preset == "sonoma" && (wp_info.source.ends_with("sonoma_horizon.jpg") || wp_info.source.ends_with("alpine_sunset.jpg")))
-                            || (preset == "aurora" && wp_info.source.ends_with("aurora_hd.jpg"))
-                            || (preset == "ocean" && wp_info.source.ends_with("ocean_pacific.jpg"))
-                            || (preset == "cupertino" && wp_info.source.ends_with("cupertino_alpine.jpg"))
-                    };
-                    wallpaper::render_preset_swatch(fb, preset, x0 + 1, y0 + 1, card_w - 2, card_h - 2);
-                    fb.fill_rect_alpha(x0 + 2, y0 + card_h - 13, card_w - 4, 11, Color::rgb(10, 14, 22), 165);
-                    fb.draw_str_centered(x0, y0 + card_h - 12, card_w, wp_labels[idx], color::WHITE, None);
-                    if sel {
-                        fb.draw_rounded_rect_outline(x0, y0, card_w, card_h, 6, pal.accent);
-                    } else {
-                        fb.draw_rounded_rect_outline(x0, y0, card_w, card_h, 6, pal.win_border);
+                    if let Some(y0) = vis_y(114 + row * (card_h + 6), card_h) {
+                        let x0 = px + col * (card_w + card_gap);
+                        let sel = if preset == "gradient" {
+                            !wp_info.is_image
+                        } else {
+                            wp_info.source.ends_with(&format!("{}.bmp", preset))
+                                || wp_info.source.ends_with(&format!("{}.png", preset))
+                                || wp_info.source.ends_with(&format!("{}.jpg", preset))
+                                || (preset == "4k" && wp_info.source.ends_with("sequoia_4k.jpg"))
+                                || (preset == "silk" && wp_info.source.ends_with("ios18_silk.jpg"))
+                                || (preset == "sonoma" && (wp_info.source.ends_with("sonoma_horizon.jpg") || wp_info.source.ends_with("alpine_sunset.jpg")))
+                                || (preset == "aurora" && wp_info.source.ends_with("aurora_hd.jpg"))
+                                || (preset == "ocean" && wp_info.source.ends_with("ocean_pacific.jpg"))
+                                || (preset == "cupertino" && wp_info.source.ends_with("cupertino_alpine.jpg"))
+                        };
+                        wallpaper::render_preset_swatch(fb, preset, x0 + 1, y0 + 1, card_w - 2, card_h - 2);
+                        fb.fill_rect_alpha(x0 + 2, y0 + card_h - 13, card_w - 4, 11, Color::rgb(10, 14, 22), 165);
+                        fb.draw_str_centered(x0, y0 + card_h - 12, card_w, wp_labels[idx], color::WHITE, None);
+                        fb.draw_rounded_rect_outline(x0, y0, card_w, card_h, 6, if sel { pal.accent } else { pal.win_border });
                     }
                 }
+                if let Some(fit_y) = vis_y(186, 24) {
+                    let fit_lbl = format!("{}: {}", i18n::tr("Fit", "适配"), wp_info.fit.label());
+                    let fit_hov = self.is_hovered(px, fit_y, 96, 24);
+                    fb.fill_rounded_rect(px, fit_y, 96, 24, 6, if fit_hov { card_bg.lighten(14) } else { card_bg });
+                    fb.draw_rounded_rect_outline(px, fit_y, 96, 24, 6, if fit_hov { pal.accent } else { pal.win_border });
+                    fb.draw_str_centered(px, fit_y + 8, 96, &fit_lbl, pal.text_primary, None);
 
-                let fit_y = wp_y + 2 * (card_h + 6) + 4;
-                let fit_lbl = format!("{}: {}", i18n::tr("Fit", "适配"), wp_info.fit.label());
-                let fit_hov = self.is_hovered(px, fit_y, 96, 24);
-                fb.fill_rounded_rect(px, fit_y, 96, 24, 6, if fit_hov { card_bg.lighten(14) } else { card_bg });
-                fb.draw_rounded_rect_outline(px, fit_y, 96, 24, 6, if fit_hov { pal.accent } else { pal.win_border });
-                fb.draw_str_centered(px, fit_y + 8, 96, &fit_lbl, pal.text_primary, None);
-
-                fb.draw_str_clipped(px + 104, fit_y + 8, 42, i18n::tr("Lum", "亮度"), pal.text_muted, None);
-                let bar_x = px + 148;
-                let bar_w = pw.saturating_sub(186).max(40);
-                let lum_norm = (((brightness_pct.clamp(40, 100) - 40) as usize * 100) / 60).min(100) as u8;
-                let lum_hov = self.active_slider == Some(0) || self.is_hovered(bar_x, fit_y, bar_w, 24);
-                fb.draw_apple_slider(
-                    bar_x,
-                    fit_y + 5,
-                    bar_w,
-                    lum_norm,
-                    Color::rgb(250, 198, 24),
-                    lum_hov,
-                    !is_light,
-                );
-                let bp = format!("{}%", brightness_pct);
-                fb.draw_str_clipped(bar_x + bar_w + 6, fit_y + 8, 34, &bp, pal.text_primary, None);
-
-                if ch >= 256 {
-                    let info_y = fit_y + 34;
+                    fb.draw_str_clipped(px + 104, fit_y + 8, 42, i18n::tr("Lum", "亮度"), pal.text_muted, None);
+                    let bar_x = px + 148;
+                    let bar_w = pw.saturating_sub(186).max(40);
+                    let lum_norm = (((brightness_pct.clamp(40, 100) - 40) as usize * 100) / 60).min(100) as u8;
+                    let lum_hov = self.active_slider == Some(0) || self.is_hovered(bar_x, fit_y, bar_w, 24);
+                    fb.draw_apple_slider(bar_x, fit_y + 5, bar_w, lum_norm, Color::rgb(250, 198, 24), lum_hov, !is_light);
+                    let bp = format!("{}%", brightness_pct);
+                    fb.draw_str_clipped(bar_x + bar_w + 6, fit_y + 8, 34, &bp, pal.text_primary, None);
+                }
+                if let Some(info_y) = vis_y(220, 16) {
                     let res_s = format!(
                         "Display: {}x{} ({}) | UI: {} ({})",
                         fb.width(),
@@ -6193,73 +9602,136 @@ impl SettingsApp {
                 }
             }
             1 => {
-                // Tab 1: General, Language, Touch Keyboard & Apple Continuity
-                fb.draw_str_clipped(
-                    px,
-                    py + 4,
-                    pw,
-                    i18n::tr("General, Touch & Apple Continuity:", "通用、触控输入与苹果多端接力:"),
-                    pal.text_primary,
-                    None,
-                );
-                // Row 0: Language selector pill
-                let r0_y = py + 24;
-                let r0_hov = self.is_hovered(px, r0_y, pw, 28);
-                fb.fill_rounded_rect(px, r0_y, pw, 28, 8, if r0_hov { card_bg.lighten(10) } else { card_bg });
-                fb.draw_rounded_rect_outline(px, r0_y, pw, 28, 8, if r0_hov { pal.accent } else { pal.win_border });
-                ttf::draw_str(fb, px + 10, r0_y + 7, i18n::tr("System Language", "系统显示语言"), 12, pal.text_primary, pw.saturating_sub(118));
-                let pill_w = 96usize.min(pw / 3);
-                let pill_x = px + pw.saturating_sub(pill_w + 8);
-                fb.fill_rounded_rect(pill_x, r0_y + 5, pill_w, 18, 9, pal.accent);
-                fb.draw_str_centered(
-                    pill_x,
-                    r0_y + 9,
-                    pill_w,
-                    i18n::tr("English", "简体中文"),
-                    color::WHITE,
-                    None,
-                );
-
-                // Row 1 & Row 2: Tactile Apple capsule toggles
-                let toggle_rows = [
-                    (
-                        py + 60,
-                        i18n::tr("Touch Virtual Keyboard", "触控虚拟软键盘 (手机/平板)"),
-                        vkb_open,
-                    ),
-                    (
-                        py + 96,
-                        i18n::tr("Apple Continuity Handoff", "苹果多端无缝接力 (Handoff)"),
-                        continuity_on,
-                    ),
-                ];
-                for &(ry, title, on) in &toggle_rows {
-                    let hov = self.is_hovered(px, ry, pw, 28);
-                    fb.fill_rounded_rect(px, ry, pw, 28, 8, if hov { card_bg.lighten(10) } else { card_bg });
-                    fb.draw_rounded_rect_outline(px, ry, pw, 28, 8, if hov { pal.accent } else { pal.win_border });
-                    ttf::draw_str(fb, px + 10, ry + 7, title, 12, pal.text_primary, pw.saturating_sub(58));
-                    let tx = px + pw.saturating_sub(44);
-                    fb.draw_apple_toggle(tx, ry + 4, on, hov, !is_light);
+                // Tab 1: General, Language, Touch Keyboard, Apple Continuity & Visual Segmented Storage Bar
+                if let Some(y) = vis_y(4, 14) {
+                    fb.draw_str_clipped(
+                        px,
+                        y,
+                        pw,
+                        i18n::tr("General, Touch & Apple Continuity:", "通用、触控输入与苹果多端接力:"),
+                        pal.text_primary,
+                        None,
+                    );
+                }
+                if let Some(r0_y) = vis_y(24, 28) {
+                    let r0_hov = self.is_hovered(px, r0_y, pw, 28);
+                    fb.fill_rounded_rect(px, r0_y, pw, 28, 8, if r0_hov { card_bg.lighten(10) } else { card_bg });
+                    fb.draw_rounded_rect_outline(px, r0_y, pw, 28, 8, if r0_hov { pal.accent } else { pal.win_border });
+                    ttf::draw_str(fb, px + 10, r0_y + 7, i18n::tr("System Language", "系统显示语言"), 12, pal.text_primary, pw.saturating_sub(118));
+                    let pill_w = 96usize.min(pw / 3);
+                    let pill_x = px + pw.saturating_sub(pill_w + 8);
+                    fb.fill_rounded_rect(pill_x, r0_y + 5, pill_w, 18, 9, pal.accent);
+                    fb.draw_str_centered(pill_x, r0_y + 9, pill_w, i18n::tr("English", "简体中文"), color::WHITE, None);
                 }
 
-                let lic = license::info();
-                let about_y = py + 142;
-                fb.fill_rounded_rect(px, about_y, pw, 64, 8, card_bg);
-                fb.draw_rounded_rect_outline(px, about_y, pw, 64, 8, pal.win_border);
-                let l1 = format!(
-                    "WMOS v68.0.0 Unified OS | {}x{} ({})",
-                    fb.width(),
-                    fb.height(),
-                    fb.resolution_tier()
-                );
-                let l2 = format!("HWID: {} | Tier: {} | Locale: {}", lic.hw_id, lic.tier.as_str(), i18n::current().code());
-                let l3 = i18n::tr(
-                    "Phone (iOS 18) + Tablet (iPadOS 18) + PC (macOS Sequoia)",
-                    "手机 (iOS 18) + 平板 (iPadOS 18) + 电脑 (macOS Sequoia) 一体融合",
-                );
-                fb.draw_str_clipped(px + 10, about_y + 10, pw.saturating_sub(20), &l1, pal.accent_bright, None);
-                fb.draw_str_clipped(px + 10, about_y + 28, pw.saturating_sub(20), &l2, pal.text_primary, None);
-                fb.draw_str_clipped(px + 10, about_y + 46, pw.saturating_sub(20), l3, pal.text_muted, None);
+                let toggle_rows = [
+                    (60usize, i18n::tr("Touch Virtual Keyboard", "触控虚拟软键盘 (手机/平板)"), vkb_open),
+                    (96usize, i18n::tr("Apple Continuity Handoff", "苹果多端无缝接力 (Handoff)"), continuity_on),
+                ];
+                for &(rel_y, title, on) in &toggle_rows {
+                    if let Some(ry) = vis_y(rel_y, 28) {
+                        let hov = self.is_hovered(px, ry, pw, 28);
+                        fb.fill_rounded_rect(px, ry, pw, 28, 8, if hov { card_bg.lighten(10) } else { card_bg });
+                        fb.draw_rounded_rect_outline(px, ry, pw, 28, 8, if hov { pal.accent } else { pal.win_border });
+                        ttf::draw_str(fb, px + 10, ry + 7, title, 12, pal.text_primary, pw.saturating_sub(58));
+                        fb.draw_apple_toggle(px + pw.saturating_sub(44), ry + 4, on, hov, !is_light);
+                    }
+                }
+
+                // Visual Segmented macOS Sequoia Storage Breakdown Bar (RAMFS + FAT32 /disk/)
+                if let Some(st_y) = vis_y(134, 92) {
+                    let (apps_b, docs_b, media_b, sys_b, free_b) = Self::compute_storage_breakdown();
+                    let total_b = apps_b
+                        .saturating_add(docs_b)
+                        .saturating_add(media_b)
+                        .saturating_add(sys_b)
+                        .saturating_add(free_b)
+                        .max(1);
+                    let used_b = total_b.saturating_sub(free_b);
+
+                    fb.fill_rounded_rect(px, st_y, pw, 92, 8, card_bg);
+                    fb.draw_rounded_rect_outline(px, st_y, pw, 92, 8, pal.win_border);
+                    let hdr = format!(
+                        "{}: {} used / {} total (RAMFS + /disk/)",
+                        i18n::tr("Storage", "存储空间"),
+                        Self::format_bytes_short(used_b),
+                        Self::format_bytes_short(total_b)
+                    );
+                    ttf::draw_str(fb, px + 10, st_y + 8, &hdr, 12, pal.text_primary, pw.saturating_sub(20));
+
+                    let bar_x = px + 10;
+                    let bar_y = st_y + 28;
+                    let bar_w = pw.saturating_sub(20).max(40);
+                    let bar_h = 14usize;
+                    let free_col = if is_light {
+                        Color::rgb(206, 212, 224)
+                    } else {
+                        Color::rgb(72, 80, 96)
+                    };
+                    fb.fill_rounded_rect(bar_x, bar_y, bar_w, bar_h, 5, free_col);
+
+                    let segs: [(&str, usize, Color); 5] = [
+                        ("Apps", apps_b, Color::rgb(10, 132, 255)),
+                        ("Docs", docs_b, Color::rgb(48, 209, 88)),
+                        ("Media", media_b, Color::rgb(191, 90, 242)),
+                        ("System", sys_b, Color::rgb(255, 159, 10)),
+                        ("Free", free_b, free_col),
+                    ];
+                    let mut sx = bar_x;
+                    let end_x = bar_x + bar_w;
+                    for &(_, bytes, col) in &segs[..4] {
+                        if bytes == 0 || sx >= end_x {
+                            continue;
+                        }
+                        let mut sw = ((bytes as u64).saturating_mul(bar_w as u64) / (total_b as u64)) as usize;
+                        if sw < 4 {
+                            sw = 4;
+                        }
+                        sw = sw.min(end_x.saturating_sub(sx));
+                        if sw > 0 {
+                            fb.fill_rect(sx, bar_y + 1, sw, bar_h - 2, col);
+                            sx = sx.saturating_add(sw);
+                            if sx < end_x {
+                                fb.draw_vline(sx, bar_y + 1, bar_h - 2, card_bg);
+                                sx += 1;
+                            }
+                        }
+                    }
+                    fb.draw_rounded_rect_outline(bar_x, bar_y, bar_w, bar_h, 5, pal.win_border);
+
+                    // Legend (2 rows if compact, 1 row if wide)
+                    let leg_w = bar_w / 3;
+                    for (i, &(lbl, bytes, col)) in segs.iter().enumerate() {
+                        let col_i = i % 3;
+                        let row_i = i / 3;
+                        let lx = bar_x + col_i * leg_w;
+                        let ly = st_y + 50 + row_i * 18;
+                        fb.draw_circle_aa((lx + 4) as isize * 2, (ly + 5) as isize * 2, 7, col);
+                        let item_s = format!("{} {}", lbl, Self::format_bytes_short(bytes));
+                        fb.draw_str_clipped(lx + 12, ly + 1, leg_w.saturating_sub(14), &item_s, pal.text_muted, None);
+                    }
+                }
+
+                // About System Card
+                if let Some(about_y) = vis_y(236, 66) {
+                    let lic = license::info();
+                    fb.fill_rounded_rect(px, about_y, pw, 66, 8, card_bg);
+                    fb.draw_rounded_rect_outline(px, about_y, pw, 66, 8, pal.win_border);
+                    let l1 = format!(
+                        "WMOS v69.0.0 Unified OS | {}x{} ({})",
+                        fb.width(),
+                        fb.height(),
+                        fb.resolution_tier()
+                    );
+                    let l2 = format!("HWID: {} | Tier: {} | Locale: {}", lic.hw_id, lic.tier.as_str(), i18n::current().code());
+                    let l3 = i18n::tr(
+                        "Phone (iOS 18) + Tablet (iPadOS 18) + PC (macOS Sequoia)",
+                        "手机 (iOS 18) + 平板 (iPadOS 18) + 电脑 (macOS Sequoia) 一体融合",
+                    );
+                    fb.draw_str_clipped(px + 10, about_y + 10, pw.saturating_sub(20), &l1, pal.accent_bright, None);
+                    fb.draw_str_clipped(px + 10, about_y + 28, pw.saturating_sub(20), &l2, pal.text_primary, None);
+                    fb.draw_str_clipped(px + 10, about_y + 46, pw.saturating_sub(20), l3, pal.text_muted, None);
+                }
             }
             2 => {
                 // Tab 2: Sound (Intel HDA) & Display Brightness
@@ -6267,208 +9739,181 @@ impl SettingsApp {
                 let aud_name = crate::drivers::audio::info()
                     .map(|a| a.backend.name())
                     .unwrap_or("none");
-                fb.draw_str_clipped(
-                    px,
-                    py + 4,
-                    pw,
-                    i18n::tr("Audio Output (Intel HDA / AC97):", "音频输出与混音 (Intel HDA / AC97):"),
-                    pal.text_primary,
-                    None,
-                );
-                fb.fill_rounded_rect(px, py + 28, pw, 28, 8, card_bg);
-                fb.draw_rounded_rect_outline(px, py + 28, pw, 28, 8, pal.win_border);
-                fb.draw_str_clipped(
-                    px + 10,
-                    py + 38,
-                    44,
-                    if muted { "MUTE" } else { i18n::tr("Vol", "音量") },
-                    if muted { color::DOT_RED } else { pal.text_primary },
-                    None,
-                );
+                if let Some(y) = vis_y(4, 14) {
+                    fb.draw_str_clipped(px, y, pw, i18n::tr("Audio Output (Intel HDA / AC97):", "音频输出与混音 (Intel HDA / AC97):"), pal.text_primary, None);
+                }
                 let bar_x = px + 56;
                 let bar_w = pw.saturating_sub(104).max(40);
-                let vol_hov = self.active_slider == Some(1) || self.is_hovered(bar_x, py + 28, bar_w, 28);
-                fb.draw_apple_slider(
-                    bar_x,
-                    py + 35,
-                    bar_w,
-                    if muted { 0 } else { vol_pct },
-                    pal.accent_bright,
-                    vol_hov,
-                    !is_light,
-                );
-                let vl = format!("{}%", vol_pct);
-                fb.draw_str_clipped(bar_x + bar_w + 8, py + 38, 36, &vl, pal.text_primary, None);
-
-                let chime_hov = self.is_hovered(px, py + 64, 150, 26);
-                fb.fill_rounded_rect(px, py + 64, 150, 26, 7, if chime_hov { pal.accent.lighten(20) } else { pal.accent });
-                fb.draw_str_centered(
-                    px,
-                    py + 73,
-                    150,
-                    i18n::tr("Play Test Chime", "播放测试提示音"),
-                    color::WHITE,
-                    None,
-                );
-                let ainfo = format!("Driver: {} | Plays: {}", aud_name, plays);
-                fb.draw_str_clipped(px + 160, py + 73, pw.saturating_sub(164), &ainfo, pal.text_muted, None);
-
-                fb.draw_str_clipped(
-                    px,
-                    py + 96,
-                    pw,
-                    i18n::tr("Display Brightness (Real Dimmer):", "屏幕亮度调节 (全局实时生效):"),
-                    pal.text_primary,
-                    None,
-                );
-                fb.fill_rounded_rect(px, py + 112, pw, 28, 8, card_bg);
-                fb.draw_rounded_rect_outline(px, py + 112, pw, 28, 8, pal.win_border);
-                fb.draw_str_clipped(px + 10, py + 122, 44, i18n::tr("Lum", "亮度"), pal.text_primary, None);
-                let lum_norm = (((brightness_pct.clamp(40, 100) - 40) as usize * 100) / 60).min(100) as u8;
-                let lum_hov = self.active_slider == Some(2) || self.is_hovered(bar_x, py + 112, bar_w, 28);
-                fb.draw_apple_slider(
-                    bar_x,
-                    py + 119,
-                    bar_w,
-                    lum_norm,
-                    Color::rgb(250, 198, 24),
-                    lum_hov,
-                    !is_light,
-                );
-                let bl = format!("{}%", brightness_pct);
-                fb.draw_str_clipped(bar_x + bar_w + 8, py + 122, 36, &bl, pal.text_primary, None);
+                if let Some(y) = vis_y(28, 28) {
+                    fb.fill_rounded_rect(px, y, pw, 28, 8, card_bg);
+                    fb.draw_rounded_rect_outline(px, y, pw, 28, 8, pal.win_border);
+                    fb.draw_str_clipped(
+                        px + 10,
+                        y + 10,
+                        44,
+                        if muted { "MUTE" } else { i18n::tr("Vol", "音量") },
+                        if muted { color::DOT_RED } else { pal.text_primary },
+                        None,
+                    );
+                    let vol_hov = self.active_slider == Some(1) || self.is_hovered(bar_x, y, bar_w, 28);
+                    fb.draw_apple_slider(bar_x, y + 7, bar_w, if muted { 0 } else { vol_pct }, pal.accent_bright, vol_hov, !is_light);
+                    let vl = format!("{}%", vol_pct);
+                    fb.draw_str_clipped(bar_x + bar_w + 8, y + 10, 36, &vl, pal.text_primary, None);
+                }
+                if let Some(y) = vis_y(64, 26) {
+                    let chime_hov = self.is_hovered(px, y, 150, 26);
+                    fb.fill_rounded_rect(px, y, 150, 26, 7, if chime_hov { pal.accent.lighten(20) } else { pal.accent });
+                    fb.draw_str_centered(px, y + 9, 150, i18n::tr("Play Test Chime", "播放测试提示音"), color::WHITE, None);
+                    let ainfo = format!("Driver: {} | Plays: {}", aud_name, plays);
+                    fb.draw_str_clipped(px + 160, y + 9, pw.saturating_sub(164), &ainfo, pal.text_muted, None);
+                }
+                if let Some(y) = vis_y(96, 14) {
+                    fb.draw_str_clipped(px, y, pw, i18n::tr("Display Brightness (Real Dimmer):", "屏幕亮度调节 (全局实时生效):"), pal.text_primary, None);
+                }
+                if let Some(y) = vis_y(112, 28) {
+                    fb.fill_rounded_rect(px, y, pw, 28, 8, card_bg);
+                    fb.draw_rounded_rect_outline(px, y, pw, 28, 8, pal.win_border);
+                    fb.draw_str_clipped(px + 10, y + 10, 44, i18n::tr("Lum", "亮度"), pal.text_primary, None);
+                    let lum_norm = (((brightness_pct.clamp(40, 100) - 40) as usize * 100) / 60).min(100) as u8;
+                    let lum_hov = self.active_slider == Some(2) || self.is_hovered(bar_x, y, bar_w, 28);
+                    fb.draw_apple_slider(bar_x, y + 7, bar_w, lum_norm, Color::rgb(250, 198, 24), lum_hov, !is_light);
+                    let bl = format!("{}%", brightness_pct);
+                    fb.draw_str_clipped(bar_x + bar_w + 8, y + 10, 36, &bl, pal.text_primary, None);
+                }
             }
             3 => {
-                // Tab 3: Bare-Metal PC Hardware Readiness, Services & Network/MicroVM Prefs
+                // Tab 3: Bare-Metal PC Hardware Readiness, HTTP :8080, Inline Hostname/DNS & Renew DHCP
                 let smp_s = crate::arch::smp::summary();
                 let (hid_k, hid_m, _, _) = crate::drivers::xhci::hid_stats();
                 let nic_name = crate::drivers::nic::active_kind().name();
                 let disks = crate::drivers::block::list_disks();
-                fb.draw_str_clipped(
-                    px,
-                    py + 4,
-                    pw,
-                    i18n::tr("PC Bare-Metal Hardware & Disk Installer:", "物理 PC 实机硬件与磁盘安装状态:"),
-                    pal.text_primary,
-                    None,
-                );
-                fb.fill_rounded_rect(px, py + 22, pw, 94, 8, card_bg);
-                fb.draw_rounded_rect_outline(px, py + 22, pw, 94, 8, pal.win_border);
-                let h1 = format!(
-                    "CPU/SMP : {}/{} cores | Input: USB HID {}kbd/{}mouse + PS/2",
-                    smp_s.online_cpus, smp_s.total_cpus, hid_k, hid_m
-                );
-                let h2 = format!(
-                    "Network : Wired NIC={} | Boot Disk={}",
-                    nic_name,
-                    crate::drivers::block::active_bus_name()
-                );
-                let h3 = format!("Disks   : {} attached (run `hwcheck` / `install list`)", disks.len());
-                let h4 = i18n::tr(
-                    "Install : `install nvme --yes` or `install ahci --yes`",
-                    "实机安装: 在终端执行 `install nvme --yes` 或 `install ahci --yes`",
-                );
-                fb.draw_str_clipped(px + 10, py + 30, pw.saturating_sub(20), &h1, color::TERM_GREEN, None);
-                fb.draw_str_clipped(px + 10, py + 48, pw.saturating_sub(20), &h2, pal.accent_bright, None);
-                fb.draw_str_clipped(px + 10, py + 66, pw.saturating_sub(20), &h3, pal.text_primary, None);
-                fb.draw_str_clipped(px + 10, py + 84, pw.saturating_sub(20), h4, color::TERM_AMBER, None);
-
-                let httpd_on = httpd::is_enabled();
-                let httpd_hov = self.is_hovered(px, py + 122, pw, 28);
-                fb.fill_rounded_rect(px, py + 122, pw, 28, 8, if httpd_hov { card_bg.lighten(10) } else { card_bg });
-                fb.draw_rounded_rect_outline(px, py + 122, pw, 28, 8, if httpd_hov { pal.accent } else { pal.win_border });
-                ttf::draw_str(
-                    fb,
-                    px + 10,
-                    py + 129,
-                    i18n::tr("HTTP :8080 Sandbox API", "HTTP :8080 本地沙箱服务"),
-                    12,
-                    pal.text_primary,
-                    pw.saturating_sub(58),
-                );
-                fb.draw_apple_toggle(px + pw.saturating_sub(44), py + 126, httpd_on, httpd_hov, !is_light);
-
-                // Network & MicroVM System Preferences Card
-                let p = crate::prefs::get();
-                let dns_str = if p.dns_ip == [0, 0, 0, 0] {
-                    String::from("Auto (DHCP)")
-                } else {
-                    format!(
-                        "{}.{}.{}.{}:{}",
-                        p.dns_ip[0], p.dns_ip[1], p.dns_ip[2], p.dns_ip[3], p.dns_port
-                    )
-                };
-                fb.draw_str_clipped(
-                    px,
-                    py + 154,
-                    pw,
-                    i18n::tr("Network & MicroVM Prefs:", "网络与 MicroVM 系统配置:"),
-                    pal.text_primary,
-                    None,
-                );
-                let net_card_y = py + 168;
-                let net_card_h = 84usize;
-                fb.fill_rounded_rect(px, net_card_y, pw, net_card_h, 8, card_bg);
-                fb.draw_rounded_rect_outline(px, net_card_y, pw, net_card_h, 8, pal.win_border);
-                let host_dns_line = format!("Host: {} | DNS: {}", p.hostname, dns_str);
-                fb.draw_str_clipped(
-                    px + 10,
-                    net_card_y + 10,
-                    pw.saturating_sub(20),
-                    &host_dns_line,
-                    pal.accent_bright,
-                    None,
-                );
-
-                let pill_y = net_card_y + 30;
-                let pill_gap = 6usize;
-                let pill_w = pw.saturating_sub(16 + pill_gap) / 2;
-                if pill_w >= 48 {
-                    let p1_x = px + 8;
-                    let p2_x = p1_x + pill_w + pill_gap;
-                    let dhcp_hov = self.is_hovered(p1_x, pill_y, pill_w, 26);
-                    fb.fill_rounded_rect(p1_x, pill_y, pill_w, 26, 7, if dhcp_hov { pal.surface_alt.lighten(12) } else { pal.surface_alt });
-                    fb.draw_rounded_rect_outline(p1_x, pill_y, pill_w, 26, 7, if dhcp_hov { pal.accent } else { pal.win_border });
-                    ttf::draw_str(
-                        fb,
-                        p1_x + 8,
-                        pill_y + 7,
-                        i18n::tr("Auto-DHCP", "自动 DHCP"),
-                        11,
-                        pal.text_primary,
-                        pill_w.saturating_sub(48),
+                if let Some(y) = vis_y(4, 14) {
+                    fb.draw_str_clipped(px, y, pw, i18n::tr("PC Bare-Metal Hardware & Disk Installer:", "物理 PC 实机硬件与磁盘安装状态:"), pal.text_primary, None);
+                }
+                if let Some(y) = vis_y(22, 94) {
+                    fb.fill_rounded_rect(px, y, pw, 94, 8, card_bg);
+                    fb.draw_rounded_rect_outline(px, y, pw, 94, 8, pal.win_border);
+                    let h1 = format!(
+                        "CPU/SMP : {}/{} cores | Input: USB HID {}kbd/{}mouse + PS/2",
+                        smp_s.online_cpus, smp_s.total_cpus, hid_k, hid_m
                     );
-                    if pill_w >= 86 {
-                        fb.draw_apple_toggle(p1_x + pill_w.saturating_sub(40), pill_y + 3, p.auto_dhcp, dhcp_hov, !is_light);
-                    }
-                    let vm_lbl = if pill_w >= 146 {
-                        format!("MicroVM RAM: {}M", p.microvm_ram_mib)
+                    let h2 = format!(
+                        "Network : Wired NIC={} | Boot Disk={}",
+                        nic_name,
+                        crate::drivers::block::active_bus_name()
+                    );
+                    let h3 = format!("Disks   : {} attached (run `hwcheck` / `install list`)", disks.len());
+                    let h4 = i18n::tr(
+                        "Install : `install nvme --yes` or `install ahci --yes`",
+                        "实机安装: 在终端执行 `install nvme --yes` 或 `install ahci --yes`",
+                    );
+                    fb.draw_str_clipped(px + 10, y + 8, pw.saturating_sub(20), &h1, color::TERM_GREEN, None);
+                    fb.draw_str_clipped(px + 10, y + 26, pw.saturating_sub(20), &h2, pal.accent_bright, None);
+                    fb.draw_str_clipped(px + 10, y + 44, pw.saturating_sub(20), &h3, pal.text_primary, None);
+                    fb.draw_str_clipped(px + 10, y + 62, pw.saturating_sub(20), h4, color::TERM_AMBER, None);
+                }
+                if let Some(y) = vis_y(122, 28) {
+                    let httpd_on = httpd::is_enabled();
+                    let httpd_hov = self.is_hovered(px, y, pw, 28);
+                    fb.fill_rounded_rect(px, y, pw, 28, 8, if httpd_hov { card_bg.lighten(10) } else { card_bg });
+                    fb.draw_rounded_rect_outline(px, y, pw, 28, 8, if httpd_hov { pal.accent } else { pal.win_border });
+                    ttf::draw_str(fb, px + 10, y + 7, i18n::tr("HTTP :8080 Sandbox API", "HTTP :8080 本地沙箱服务"), 12, pal.text_primary, pw.saturating_sub(58));
+                    fb.draw_apple_toggle(px + pw.saturating_sub(44), y + 4, httpd_on, httpd_hov, !is_light);
+                }
+                if let Some(y) = vis_y(154, 14) {
+                    fb.draw_str_clipped(px, y, pw, i18n::tr("Network & MicroVM Prefs (Click fields to edit):", "网络与 MicroVM 系统配置 (点击输入框修改):"), pal.text_primary, None);
+                }
+                if let Some(net_card_y) = vis_y(168, 118) {
+                    let p = crate::prefs::get();
+                    let dns_str = if p.dns_ip == [0, 0, 0, 0] {
+                        String::from("Auto (DHCP)")
                     } else {
-                        format!("VM RAM: {}M", p.microvm_ram_mib)
+                        format!(
+                            "{}.{}.{}.{}:{}",
+                            p.dns_ip[0], p.dns_ip[1], p.dns_ip[2], p.dns_ip[3], p.dns_port
+                        )
                     };
-                    let vm_hov = self.is_hovered(p2_x, pill_y, pill_w, 26);
-                    draw_button(
-                        fb,
-                        p2_x,
-                        pill_y + 1,
-                        pill_w,
-                        24,
-                        &vm_lbl,
-                        if vm_hov { pal.accent.lighten(20) } else { pal.accent },
+                    fb.fill_rounded_rect(px, net_card_y, pw, 118, 8, card_bg);
+                    fb.draw_rounded_rect_outline(px, net_card_y, pw, 118, 8, pal.win_border);
+
+                    // Row 1: Editable Hostname field
+                    let host_editing = self.edit_focus == SettingsEditFocus::Hostname;
+                    let hy = net_card_y + 8;
+                    fb.fill_rounded_rect(px + 8, hy, pw.saturating_sub(16), 20, 5, field_bg);
+                    fb.draw_rounded_rect_outline(px + 8, hy, pw.saturating_sub(16), 20, 5, if host_editing { pal.accent } else { pal.win_border });
+                    fb.draw_str_clipped(px + 14, hy + 6, 76, "Hostname:", pal.text_muted, None);
+                    let h_val = if host_editing {
+                        format!("{}_ (Enter)", self.edit_buf)
+                    } else {
+                        p.hostname.clone()
+                    };
+                    fb.draw_str_clipped(px + 92, hy + 6, pw.saturating_sub(106), &h_val, if host_editing { pal.accent_bright } else { pal.text_primary }, None);
+
+                    // Row 2: Editable Custom DNS field
+                    let dns_editing = self.edit_focus == SettingsEditFocus::Dns;
+                    let dy = net_card_y + 34;
+                    fb.fill_rounded_rect(px + 8, dy, pw.saturating_sub(16), 20, 5, field_bg);
+                    fb.draw_rounded_rect_outline(px + 8, dy, pw.saturating_sub(16), 20, 5, if dns_editing { pal.accent } else { pal.win_border });
+                    fb.draw_str_clipped(px + 14, dy + 6, 76, "DNS IP:", pal.text_muted, None);
+                    let d_val = if dns_editing {
+                        format!("{}_ (Enter)", self.edit_buf)
+                    } else {
+                        dns_str
+                    };
+                    fb.draw_str_clipped(px + 92, dy + 6, pw.saturating_sub(106), &d_val, if dns_editing { pal.accent_bright } else { pal.text_primary }, None);
+
+                    // Row 3: Auto-DHCP | MicroVM RAM | Renew DHCP
+                    let pill_y = net_card_y + 62;
+                    let pill_gap = 6usize;
+                    let pill_w = pw.saturating_sub(16 + pill_gap * 2) / 3;
+                    if pill_w >= 40 {
+                        let p1_x = px + 8;
+                        let p2_x = p1_x + pill_w + pill_gap;
+                        let p3_x = p2_x + pill_w + pill_gap;
+                        let dhcp_hov = self.is_hovered(p1_x, pill_y, pill_w, 24);
+                        let dhcp_lbl = if p.auto_dhcp { "DHCP: ON" } else { "DHCP: OFF" };
+                        draw_button(
+                            fb,
+                            p1_x,
+                            pill_y,
+                            pill_w,
+                            24,
+                            dhcp_lbl,
+                            if p.auto_dhcp {
+                                Color::rgb(34, 168, 76)
+                            } else if dhcp_hov {
+                                pal.surface_alt.lighten(16)
+                            } else {
+                                pal.surface_alt
+                            },
+                        );
+                        let vm_lbl = format!("VM: {}M", p.microvm_ram_mib);
+                        let vm_hov = self.is_hovered(p2_x, pill_y, pill_w, 24);
+                        draw_button(fb, p2_x, pill_y, pill_w, 24, &vm_lbl, if vm_hov { pal.accent.lighten(20) } else { pal.accent });
+                        let renew_hov = self.is_hovered(p3_x, pill_y, pill_w, 24);
+                        draw_button(
+                            fb,
+                            p3_x,
+                            pill_y,
+                            pill_w,
+                            24,
+                            i18n::tr("Renew DHCP", "续租 DHCP"),
+                            if renew_hov { Color::rgb(26, 152, 96).lighten(18) } else { Color::rgb(26, 152, 96) },
+                        );
+                    }
+
+                    fb.draw_str_clipped(
+                        px + 10,
+                        net_card_y + 94,
+                        pw.saturating_sub(20),
+                        i18n::tr(
+                            "Persisted to /disk/wmos-prefs.cfg | Enter commits edits",
+                            "保存至 /disk/wmos-prefs.cfg | 按 Enter 立即生效",
+                        ),
+                        pal.text_muted,
+                        None,
                     );
                 }
-
-                fb.draw_str_clipped(
-                    px + 10,
-                    net_card_y + 62,
-                    pw.saturating_sub(20),
-                    i18n::tr(
-                        "Saved to /disk/wmos-prefs.cfg | Click pills to toggle/cycle",
-                        "已关联 /disk/wmos-prefs.cfg | 点击按钮即时保存",
-                    ),
-                    pal.text_muted,
-                    None,
-                );
             }
             _ => {
                 // Tab 4: Software Update (A/B OTA Preflight + Slot Controls) & Crash Recovery
@@ -6480,156 +9925,274 @@ impl SettingsApp {
                 let nic_ready = nic_name != "none";
                 let preflight_ready = disk_rw && nic_ready;
 
-                fb.draw_str_clipped(
-                    px,
-                    py + 4,
-                    pw,
-                    i18n::tr("Software Update & A/B OTA Preflight:", "系统软件更新与 A/B OTA 预检:"),
-                    pal.text_primary,
-                    None,
-                );
-                let ota_card_y = py + 20;
-                let ota_card_h = 116usize;
-                fb.fill_rounded_rect(px, ota_card_y, pw, ota_card_h, 8, card_bg);
-                fb.draw_rounded_rect_outline(px, ota_card_y, pw, ota_card_h, 8, pal.win_border);
-
-                let slot_line = format!(
-                    "Active Slot: {} ({}) | Pending: {} | Tries: {}",
-                    ab.active.as_str(),
-                    if ab.confirmed { "Confirmed" } else { "Unconfirmed" },
-                    ab.pending.map_or("None", |s| s.as_str()),
-                    ab.boot_tries
-                );
-                let ver_line = format!(
-                    "Slot A: v{} | Slot B: v{}",
-                    ab.slot_a_ver, ab.slot_b_ver
-                );
-                let preflight_line = if preflight_ready {
-                    format!(
-                        "Preflight: READY (Disk RW + NIC={} + Ed25519)",
-                        nic_name
-                    )
-                } else {
-                    format!(
-                        "Preflight: HOLD (Disk={} NIC={})",
-                        if disk_rw { "RW" } else { "RO/None" },
-                        nic_name
-                    )
-                };
-                let key_line = if ab.staged_bytes > 0 {
-                    let sha_s = &ab.staged_sha256[..12.min(ab.staged_sha256.len())];
-                    format!("Staged: {} B sha256={}.. | Key={}..", ab.staged_bytes, sha_s, &pk_hex[..10])
-                } else {
-                    format!(
-                        "Ed25519 Key: {}.. ({}) | Strict: {}",
-                        &pk_hex[..12],
-                        if custom_key { "Custom" } else { "Default" },
-                        if crate::ota::is_strict() { "ON" } else { "OFF" }
-                    )
-                };
-
+                if let Some(y) = vis_y(4, 14) {
+                    fb.draw_str_clipped(px, y, pw, i18n::tr("Software Update & A/B OTA Preflight:", "系统软件更新与 A/B OTA 预检:"), pal.text_primary, None);
+                }
                 let text_w = pw.saturating_sub(20);
-                fb.draw_str_clipped(
-                    px + 10,
-                    ota_card_y + 8,
-                    text_w,
-                    &slot_line,
-                    if ab.confirmed { color::TERM_GREEN } else { color::TERM_AMBER },
-                    None,
-                );
-                fb.draw_str_clipped(px + 10, ota_card_y + 25, text_w, &ver_line, pal.text_primary, None);
-                fb.draw_str_clipped(
-                    px + 10,
-                    ota_card_y + 42,
-                    text_w,
-                    &preflight_line,
-                    if preflight_ready { pal.accent_bright } else { color::TERM_AMBER },
-                    None,
-                );
-                fb.draw_str_clipped(px + 10, ota_card_y + 59, text_w, &key_line, pal.text_muted, None);
+                if let Some(ota_card_y) = vis_y(20, 116) {
+                    fb.fill_rounded_rect(px, ota_card_y, pw, 116, 8, card_bg);
+                    fb.draw_rounded_rect_outline(px, ota_card_y, pw, 116, 8, pal.win_border);
 
-                let ota_btn_y = ota_card_y + 82;
-                let ota_btn_gap = 8usize;
-                let ota_btn_w = ((pw.saturating_sub(20 + ota_btn_gap)) / 2).clamp(80, 146);
-                let b1_x = px + 10;
-                let b2_x = b1_x + ota_btn_w + ota_btn_gap;
-                draw_button(
-                    fb,
-                    b1_x,
-                    ota_btn_y,
-                    ota_btn_w,
-                    24,
-                    i18n::tr("Confirm Slot", "确认当前槽"),
-                    color::DOT_GREEN,
-                );
-                draw_button(
-                    fb,
-                    b2_x,
-                    ota_btn_y,
-                    ota_btn_w,
-                    24,
-                    i18n::tr("Rollback", "回滚槽位"),
-                    color::TERM_AMBER,
-                );
-
-                // Crash Recovery & System Health section
-                fb.draw_str_clipped(
-                    px,
-                    py + 144,
-                    pw,
-                    i18n::tr("Crash Recovery & System Health:", "崩溃恢复与黑匣子健康状态:"),
-                    pal.text_primary,
-                    None,
-                );
-                let crash_card_y = py + 160;
-                let crash_card_h = 92usize;
-                fb.fill_rounded_rect(px, crash_card_y, pw, crash_card_h, 8, card_bg);
-                fb.draw_rounded_rect_outline(px, crash_card_y, pw, crash_card_h, 8, pal.win_border);
-
-                let cst = crate::arch::crash::status();
-                let csum = crate::arch::crash::human_summary();
-                if cst.has_dump {
-                    let hdr = format!(
-                        "Crash Dump Present ({} B | prev_boot={})",
-                        cst.bytes,
-                        if cst.previous_on_boot { "yes" } else { "no" }
+                    let slot_line = format!(
+                        "Active Slot: {} ({}) | Pending: {} | Tries: {}",
+                        ab.active.as_str(),
+                        if ab.confirmed { "Confirmed" } else { "Unconfirmed" },
+                        ab.pending.map_or("None", |s| s.as_str()),
+                        ab.boot_tries
                     );
-                    let detail = csum.unwrap_or_else(|| {
-                        String::from("Dump present at /disk/crash/last.dmp (run `crash show`)")
-                    });
-                    fb.draw_str_clipped(px + 10, crash_card_y + 10, text_w, &hdr, color::TERM_AMBER, None);
-                    fb.draw_str_clipped(px + 10, crash_card_y + 30, text_w, &detail, pal.text_primary, None);
-
-                    let btn_w = 156usize.min(text_w);
-                    draw_button(
-                        fb,
-                        px + 10,
-                        crash_card_y + 58,
-                        btn_w,
-                        22,
-                        i18n::tr("Clear Crash Dump", "清除崩溃转储"),
-                        color::DOT_RED,
-                    );
-                } else {
-                    let hdr = i18n::tr(
-                        "System Healthy - Clean Boot (No Crash Dump)",
-                        "系统健康 - 正常启动 (无崩溃转储)",
-                    );
-                    let ring_line = format!(
-                        "Black-Box Ring: {} B buffered | Path: /disk/crash/last.dmp",
-                        cst.ring_bytes
-                    );
-                    fb.draw_str_clipped(px + 10, crash_card_y + 10, text_w, hdr, color::TERM_GREEN, None);
-                    fb.draw_str_clipped(px + 10, crash_card_y + 30, text_w, &ring_line, pal.text_primary, None);
-                    let note = self.health_notice.as_deref().unwrap_or_else(|| {
-                        i18n::tr(
-                            "Shell: `crash summary` / `sysota status`",
-                            "终端命令: `crash summary` / `sysota status`",
+                    let ver_line = format!("Slot A: v{} | Slot B: v{}", ab.slot_a_ver, ab.slot_b_ver);
+                    let preflight_line = if preflight_ready {
+                        format!("Preflight: READY (Disk RW + NIC={} + Ed25519)", nic_name)
+                    } else {
+                        format!("Preflight: HOLD (Disk={} NIC={})", if disk_rw { "RW" } else { "RO/None" }, nic_name)
+                    };
+                    let key_line = if ab.staged_bytes > 0 {
+                        let sha_s = &ab.staged_sha256[..12.min(ab.staged_sha256.len())];
+                        format!("Staged: {} B sha256={}.. | Key={}..", ab.staged_bytes, sha_s, &pk_hex[..10])
+                    } else {
+                        format!(
+                            "Ed25519 Key: {}.. ({}) | Strict: {}",
+                            &pk_hex[..12],
+                            if custom_key { "Custom" } else { "Default" },
+                            if crate::ota::is_strict() { "ON" } else { "OFF" }
                         )
-                    });
-                    fb.draw_str_clipped(px + 10, crash_card_y + 54, text_w, note, pal.text_muted, None);
+                    };
+
+                    fb.draw_str_clipped(px + 10, ota_card_y + 8, text_w, &slot_line, if ab.confirmed { color::TERM_GREEN } else { color::TERM_AMBER }, None);
+                    fb.draw_str_clipped(px + 10, ota_card_y + 25, text_w, &ver_line, pal.text_primary, None);
+                    fb.draw_str_clipped(px + 10, ota_card_y + 42, text_w, &preflight_line, if preflight_ready { pal.accent_bright } else { color::TERM_AMBER }, None);
+                    fb.draw_str_clipped(px + 10, ota_card_y + 59, text_w, &key_line, pal.text_muted, None);
+
+                    let ota_btn_y = ota_card_y + 82;
+                    let ota_btn_gap = 8usize;
+                    let ota_btn_w = ((pw.saturating_sub(20 + ota_btn_gap)) / 2).clamp(80, 146);
+                    draw_button(fb, px + 10, ota_btn_y, ota_btn_w, 24, i18n::tr("Confirm Slot", "确认当前槽"), color::DOT_GREEN);
+                    draw_button(fb, px + 10 + ota_btn_w + ota_btn_gap, ota_btn_y, ota_btn_w, 24, i18n::tr("Rollback", "回滚槽位"), color::TERM_AMBER);
+                }
+                if let Some(y) = vis_y(144, 14) {
+                    fb.draw_str_clipped(px, y, pw, i18n::tr("Crash Recovery & System Health:", "崩溃恢复与黑匣子健康状态:"), pal.text_primary, None);
+                }
+                if let Some(crash_card_y) = vis_y(160, 92) {
+                    fb.fill_rounded_rect(px, crash_card_y, pw, 92, 8, card_bg);
+                    fb.draw_rounded_rect_outline(px, crash_card_y, pw, 92, 8, pal.win_border);
+                    let cst = crate::arch::crash::status();
+                    let csum = crate::arch::crash::human_summary();
+                    if cst.has_dump {
+                        let hdr = format!(
+                            "Crash Dump Present ({} B | prev_boot={})",
+                            cst.bytes,
+                            if cst.previous_on_boot { "yes" } else { "no" }
+                        );
+                        let detail = csum.unwrap_or_else(|| {
+                            String::from("Dump present at /disk/crash/last.dmp (run `crash show`)")
+                        });
+                        fb.draw_str_clipped(px + 10, crash_card_y + 10, text_w, &hdr, color::TERM_AMBER, None);
+                        fb.draw_str_clipped(px + 10, crash_card_y + 30, text_w, &detail, pal.text_primary, None);
+                        let btn_w = 156usize.min(text_w);
+                        draw_button(fb, px + 10, crash_card_y + 58, btn_w, 22, i18n::tr("Clear Crash Dump", "清除崩溃转储"), color::DOT_RED);
+                    } else {
+                        let hdr = i18n::tr("System Healthy - Clean Boot (No Crash Dump)", "系统健康 - 正常启动 (无崩溃转储)");
+                        let ring_line = format!("Black-Box Ring: {} B buffered | Path: /disk/crash/last.dmp", cst.ring_bytes);
+                        fb.draw_str_clipped(px + 10, crash_card_y + 10, text_w, hdr, color::TERM_GREEN, None);
+                        fb.draw_str_clipped(px + 10, crash_card_y + 30, text_w, &ring_line, pal.text_primary, None);
+                        let note = self.health_notice.as_deref().unwrap_or_else(|| {
+                            i18n::tr("Shell: `crash summary` / `sysota status`", "终端命令: `crash summary` / `sysota status`")
+                        });
+                        fb.draw_str_clipped(px + 10, crash_card_y + 54, text_w, note, pal.text_muted, None);
+                    }
                 }
             }
         }
+
+        fb.draw_apple_scrollbar(
+            ox + cw.saturating_sub(9),
+            py,
+            pane_h,
+            scroll,
+            pane_h.max(1),
+            content_h,
+            self.hover_scrollbar,
+            !is_light,
+        );
     }
+}
+
+/// Aggregated v69.0.0 Apple Sequoia Core Productivity Suite Pro self-test.
+/// Verifies CalculatorApp (fixed-point decimal, unary %, Sci sqrt, Prog hex, History tape),
+/// NotepadApp (Find & Replace + Markdown checklist toggle + Smart Enter),
+/// FilesApp (Name/Size/Type sorting + Quick Look toggle),
+/// AppStoreApp (category & live search filtering), and IotApp (HomeKit Scenes & room filter).
+#[allow(dead_code)]
+pub fn productivity_apps_v69_selftest() -> bool {
+    // 1. CalculatorApp Pro checks
+    let mut calc = CalculatorApp::new();
+    let _ = calc.handle_key(KeyEvent::Char(b'5'));
+    let _ = calc.handle_key(KeyEvent::Char(b'/'));
+    let _ = calc.handle_key(KeyEvent::Char(b'2'));
+    let _ = calc.handle_key(KeyEvent::Enter);
+    let calc_div_ok = calc.display_string() == "2.5";
+
+    let _ = calc.handle_key(KeyEvent::Char(b'C'));
+    let _ = calc.handle_key(KeyEvent::Char(b'C'));
+    let _ = calc.handle_key(KeyEvent::Char(b'2'));
+    let _ = calc.handle_key(KeyEvent::Char(b'0'));
+    let _ = calc.handle_key(KeyEvent::Char(b'0'));
+    let _ = calc.handle_key(KeyEvent::Char(b'+'));
+    let _ = calc.handle_key(KeyEvent::Char(b'1'));
+    let _ = calc.handle_key(KeyEvent::Char(b'0'));
+    let _ = calc.handle_key(KeyEvent::Char(b'%'));
+    let _ = calc.handle_key(KeyEvent::Enter);
+    let calc_pct_ok = calc.display_string() == "220";
+
+    let _ = calc.handle_key(KeyEvent::Char(b'C'));
+    let _ = calc.handle_key(KeyEvent::Char(b'C'));
+    let _ = calc.handle_key(KeyEvent::Char(b'9'));
+    let _ = calc.press_sci_or_prog("sqrt");
+    let calc_sqrt_ok = calc.display_string() == "3";
+
+    let _ = calc.handle_key(KeyEvent::Char(b'C'));
+    let _ = calc.handle_key(KeyEvent::Char(b'C'));
+    let _ = calc.handle_key(KeyEvent::Char(b'2'));
+    let _ = calc.handle_key(KeyEvent::Char(b'5'));
+    let _ = calc.handle_key(KeyEvent::Char(b'5'));
+    let calc_hex_ok = calc.prog_hex_string() == "0xFF";
+    let calc_hist_ok = calc.history.len() >= 3 && calc.history[0].1 == "2.5";
+    let calc_ok = calc_div_ok && calc_pct_ok && calc_sqrt_ok && calc_hex_ok && calc_hist_ok;
+    if !calc_ok {
+        crate::serial_println!(
+            "[wmos] productivity_apps_v69 selftest fail: calc div={} pct={} sqrt={} hex={} hist={}",
+            calc_div_ok, calc_pct_ok, calc_sqrt_ok, calc_hex_ok, calc_hist_ok
+        );
+        return false;
+    }
+
+    // 2. NotepadApp Pro checks (Find & Replace + Markdown checklist toggle + Smart Enter)
+    let mut notes = NotepadApp::new();
+    notes.read_only = false;
+    notes.text = String::from("foo bar FOO");
+    notes.cursor_pos = 0;
+    notes.find_open = true;
+    notes.find_query = String::from("foo");
+    notes.replace_query = String::from("baz");
+    notes.find_case_sensitive = false;
+    let rep_n = notes.replace_all_matches();
+    let rep_ok = rep_n == 2 && notes.text == "baz bar baz";
+
+    notes.text = String::from("- [ ] Buy milk\n- [x] Ship v69");
+    notes.cursor_pos = notes.text.len();
+    let parsed = parse_markdown_lines(notes.text.as_str());
+    let chk_parse_ok = parsed.len() == 2
+        && matches!(parsed[0], MdLineKind::Check(false, "Buy milk"))
+        && matches!(parsed[1], MdLineKind::Check(true, "Ship v69"));
+    let tog1 = notes.toggle_checklist_at_line(0) && notes.text.starts_with("- [x] Buy milk");
+    let tog2 = notes.toggle_checklist_at_line(0) && notes.text.starts_with("- [ ] Buy milk");
+    let _ = notes.handle_key(KeyEvent::Enter);
+    let smart_enter_ok = notes.text.ends_with("\n- [ ] ");
+    let notes_ok = rep_ok && chk_parse_ok && tog1 && tog2 && smart_enter_ok;
+    if !notes_ok {
+        crate::serial_println!(
+            "[wmos] productivity_apps_v69 selftest fail: notes rep={} parse={} tog={}/{} enter={}",
+            rep_ok, chk_parse_ok, tog1, tog2, smart_enter_ok
+        );
+        return false;
+    }
+
+    // 3. FilesApp Pro checks (Name/Size/Type sorting + Quick Look toggle)
+    const V69_DIR: &str = "tmp/.v69_finder_test";
+    const F1: &str = "tmp/.v69_finder_test/b_small.txt";
+    const F2: &str = "tmp/.v69_finder_test/a_big.md";
+    const F3: &str = "tmp/.v69_finder_test/c_mid.cfg";
+    let _ = fs::mkdir("tmp");
+    let _ = fs::mkdir(V69_DIR);
+    let _ = fs::write(F1, b"hi");
+    let _ = fs::write(F2, b"01234567890123456789");
+    let _ = fs::write(F3, b"key=val\n");
+
+    let mut finder = FilesApp::new();
+    finder.navigate_to(V69_DIR);
+    let name_ok = finder.entries.len() == 3
+        && finder.entries[0].name == "a_big.md"
+        && finder.entries[1].name == "b_small.txt"
+        && finder.entries[2].name == "c_mid.cfg";
+    finder.toggle_sort_col(FinderSortCol::Size); // Size Asc: 2, 8, 20
+    let size_asc_ok = finder.entries[0].name == "b_small.txt" && finder.entries[2].name == "a_big.md";
+    finder.toggle_sort_col(FinderSortCol::Size); // Size Desc: 20, 8, 2
+    let size_desc_ok = finder.entries[0].name == "a_big.md" && finder.entries[2].name == "b_small.txt";
+    finder.toggle_sort_col(FinderSortCol::Type); // Type Asc: cfg, md, txt
+    let type_ok = finder.entries[0].name == "c_mid.cfg"
+        && finder.entries[1].name == "a_big.md"
+        && finder.entries[2].name == "b_small.txt";
+    let ql_on = finder.handle_key_action(KeyEvent::Char(b' ')).0 && finder.quick_look_open;
+    let ql_off = finder.handle_key_action(KeyEvent::Char(b' ')).0 && !finder.quick_look_open;
+
+    let _ = fs::remove(F1);
+    let _ = fs::remove(F2);
+    let _ = fs::remove(F3);
+    let _ = fs::rmdir(V69_DIR);
+
+    let finder_ok = name_ok && size_asc_ok && size_desc_ok && type_ok && ql_on && ql_off;
+    if !finder_ok {
+        crate::serial_println!(
+            "[wmos] productivity_apps_v69 selftest fail: finder name={} sz={}/{} type={} ql={}/{}",
+            name_ok, size_asc_ok, size_desc_ok, type_ok, ql_on, ql_off
+        );
+        return false;
+    }
+
+    // 4. AppStoreApp Pro checks (Category & Live Search filtering)
+    let mut store = AppStoreApp::new();
+    let all_n = store.filtered_store_items().len();
+    store.category = StoreCategory::Productivity;
+    let prod_items = store.filtered_store_items();
+    let cat_ok = !prod_items.is_empty()
+        && prod_items.len() < all_n
+        && prod_items.iter().all(|it| it.category == "Productivity");
+    store.category = StoreCategory::All;
+    store.search_focused = true;
+    let _ = store.insert_text("net");
+    let search_items = store.filtered_store_items();
+    let search_ok = search_items.len() == 1 && search_items[0].id == "wmos-net-bench";
+    let store_ok = all_n >= 6 && cat_ok && search_ok;
+    if !store_ok {
+        crate::serial_println!(
+            "[wmos] productivity_apps_v69 selftest fail: store all={} cat={} search={}",
+            all_n, cat_ok, search_ok
+        );
+        return false;
+    }
+
+    // 5. IotApp Pro checks (HomeKit Scenes & Room Filter)
+    if iot::list().is_empty() {
+        iot::init();
+    }
+    let mut home = IotApp::new();
+    home.apply_scene(HomeScene::Focus);
+    let all_devs = iot::list();
+    let focus_ok = home.active_scene == Some(HomeScene::Focus)
+        && home.active_device_counts(&all_devs).0 == 4;
+    home.apply_scene(HomeScene::Night);
+    let night_ok = home.active_scene == Some(HomeScene::Night)
+        && home.active_device_counts(&all_devs).0 == 1;
+    home.apply_scene(HomeScene::Away);
+    let away_ok = home.active_device_counts(&all_devs).0 == 0;
+    home.room_filter = HomeRoom::Living;
+    let living_ok = home.filtered_devices().len() == 2;
+    home.room_filter = HomeRoom::Office;
+    let office_ok = home.filtered_devices().len() == 1;
+    home.room_filter = HomeRoom::Lab;
+    let lab_ok = home.filtered_devices().len() == 1;
+    home.room_filter = HomeRoom::All;
+    let home_ok = focus_ok && night_ok && away_ok && living_ok && office_ok && lab_ok;
+    if !home_ok {
+        crate::serial_println!(
+            "[wmos] productivity_apps_v69 selftest fail: home focus={} night={} away={} rooms={}/{}/{}",
+            focus_ok, night_ok, away_ok, living_ok, office_ok, lab_ok
+        );
+        return false;
+    }
+
+    crate::serial_println!(
+        "[wmos] productivity_apps_v69 selftest ok calc=ok notes=ok finder=ok store=ok home=ok"
+    );
+    true
 }

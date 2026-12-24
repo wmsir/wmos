@@ -37,7 +37,7 @@ use crate::gfx::vkb::{VirtualKeyboard, VkbHit};
 use crate::gfx::wallpaper;
 use crate::iot;
 use crate::license;
-use crate::mem::{heap, pmm};
+use crate::mem::{heap, pmm, swap, vmm};
 use crate::net::{self, chat as net_chat, httpd, superdev::{self, SuperEvent}};
 use crate::pkg::{self, LaunchResult};
 use crate::prefs;
@@ -344,6 +344,7 @@ pub struct DesktopState {
     z_order: [usize; WIN_COUNT],
     cursor: CursorLayer,
     terminal: TerminalState,
+    monitor: ActivityMonitorState,
     finder: FilesApp,
     notepad: NotepadApp,
     calc: CalculatorApp,
@@ -484,6 +485,7 @@ impl DesktopState {
             z_order: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0, 1],
             cursor: CursorLayer::new(),
             terminal,
+            monitor: ActivityMonitorState::new(),
             finder: FilesApp::new(),
             notepad: NotepadApp::new(),
             calc: CalculatorApp::new(),
@@ -569,6 +571,7 @@ impl DesktopState {
 
         desktop.sync_window_titles();
         desktop.apply_persisted_prefs();
+        desktop.monitor.sample_tick();
         if desktop.ui_plugin == UiPluginId::Ios {
             desktop.cursor.set_visible(false);
         }
@@ -1155,10 +1158,12 @@ impl DesktopState {
                 }
                 if active_open && !(self.ui_plugin == UiPluginId::Ios && self.ios_home_active) {
                     let scrolled = match active_idx {
+                        0 => self.monitor.scroll_by(if page_up { 4 } else { -4 }),
                         1 => self.terminal.scroll_by(if page_up { 10 } else { -10 }),
                         2 => self.finder.scroll_by(if page_up { 8 } else { -8 }),
                         3 => self.notepad.scroll_by(if page_up { -10 } else { 10 }),
                         6 => self.store.scroll_by(if page_up { 4 } else { -4 }),
+                        7 => self.settings.scroll_by(if page_up { 4 } else { -4 }),
                         8 => self.iot.scroll_by(if page_up { 3 } else { -3 }),
                         9 => {
                             self.browser.scroll_by(if page_up { -10 } else { 10 });
@@ -1231,6 +1236,79 @@ impl DesktopState {
         self.cursor.restore(&mut self.fb);
 
         if self.ui_plugin != UiPluginId::Terminal {
+            if self.vis[0] == WindowVis::Open
+                && self.wins[0].active
+                && (self.monitor.wants_keyboard() || matches!(ev, KeyEvent::Up | KeyEvent::Down))
+            {
+                if self.monitor.handle_key(ev) {
+                    self.render_window_body(0);
+                    self.present_window_dirty(0, mx, my);
+                } else {
+                    self.cursor.save_and_draw(&mut self.fb, mx, my);
+                }
+                return;
+            }
+            if self.vis[6] == WindowVis::Open && self.wins[6].active && self.store.wants_keyboard() {
+                let (changed, act) = self.store.handle_key(ev);
+                match act {
+                    Some(AppStoreAction::OpenApp(app_idx)) if app_idx < WIN_COUNT => {
+                        self.open_and_focus(app_idx);
+                        self.redraw_scene_to_backbuffer();
+                        self.cursor.save_and_draw(&mut self.fb, mx, my);
+                        self.fb.present_all();
+                    }
+                    Some(AppStoreAction::OpenFile(name)) => {
+                        self.notepad.open_file(&name);
+                        self.open_and_focus(3);
+                        self.redraw_scene_to_backbuffer();
+                        self.cursor.save_and_draw(&mut self.fb, mx, my);
+                        self.fb.present_all();
+                    }
+                    Some(AppStoreAction::RefreshDesktop) => {
+                        self.finder.refresh();
+                        self.redraw_scene_to_backbuffer();
+                        self.cursor.save_and_draw(&mut self.fb, mx, my);
+                        self.fb.present_all();
+                    }
+                    _ if changed => {
+                        let pal = self.theme.palette();
+                        self.store.render(&mut self.fb, &self.wins[6], pal);
+                        self.present_window_dirty(6, mx, my);
+                    }
+                    _ => {
+                        self.cursor.save_and_draw(&mut self.fb, mx, my);
+                    }
+                }
+                return;
+            }
+            if self.vis[7] == WindowVis::Open && self.wins[7].active && self.settings.wants_keyboard() {
+                let (changed, sact) = self.settings.handle_key(ev);
+                if let Some(act) = sact {
+                    match self.dispatch_settings_action(act) {
+                        SettingsDispatchOutcome::AlreadyPresented => {
+                            return;
+                        }
+                        SettingsDispatchOutcome::FullRedraw => {
+                            self.redraw_scene_to_backbuffer();
+                            self.cursor.save_and_draw(&mut self.fb, mx, my);
+                            self.fb.present_all();
+                            return;
+                        }
+                        SettingsDispatchOutcome::DirtySettings => {
+                            self.render_window_body(7);
+                            self.present_window_dirty(7, mx, my);
+                            return;
+                        }
+                    }
+                }
+                if changed {
+                    self.render_window_body(7);
+                    self.present_window_dirty(7, mx, my);
+                } else {
+                    self.cursor.save_and_draw(&mut self.fb, mx, my);
+                }
+                return;
+            }
             if self.vis[2] == WindowVis::Open && self.wins[2].active {
                 let (changed, action) = self.finder.handle_key_action(ev);
                 if let Some(act) = action {
@@ -2008,6 +2086,11 @@ impl DesktopState {
                 }
             } else if let Some(top_idx) = self.topmost_open_hit(mx, my) {
                 match top_idx {
+                    0 => {
+                        if self.monitor.scroll_by(wheel) {
+                            dirty_win = Some(0);
+                        }
+                    }
                     1 => {
                         if self.terminal.scroll_by(wheel) {
                             dirty_win = Some(1);
@@ -2031,6 +2114,11 @@ impl DesktopState {
                     6 => {
                         if self.store.scroll_by(wheel) {
                             dirty_win = Some(6);
+                        }
+                    }
+                    7 => {
+                        if self.settings.scroll_by(wheel) {
+                            dirty_win = Some(7);
                         }
                     }
                     8 => {
@@ -2557,7 +2645,15 @@ impl DesktopState {
                                     if self.focus_window(idx) {
                                         need_full_redraw = true;
                                     }
+                                    if idx != 0 {
+                                        self.monitor.blur_filter();
+                                    }
                                     match idx {
+                                        0 => {
+                                            if self.monitor.handle_mouse(&self.wins[0], mx, my, true) {
+                                                dirty_win = Some(0);
+                                            }
+                                        }
                                         2 => {
                                             let (changed, action) =
                                                 self.finder.handle_mouse(&self.wins[2], mx, my, true);
@@ -2628,155 +2724,10 @@ impl DesktopState {
                                         }
                                         7 => {
                                             if let Some(act) = self.settings.handle_mouse(&self.wins[7], mx, my, true) {
-                                                match act {
-                                                    SettingsAction::Redraw => {
-                                                        dirty_win = Some(7);
-                                                    }
-                                                    SettingsAction::SetUiPlugin(pid) => {
-                                                        self.set_ui_plugin(pid);
-                                                        return;
-                                                    }
-                                                    SettingsAction::AutoDetectUi => {
-                                                        let auto = UiPluginId::detect_for_display(
-                                                            self.fb.width(),
-                                                            self.fb.height(),
-                                                        );
-                                                        self.apply_ui_plugin_internal(auto, false);
-                                                        Self::persist_pref("ui_plugin", "auto");
-                                                        return;
-                                                    }
-                                                    SettingsAction::SetTheme(th) => {
-                                                        self.set_theme(th);
-                                                        return;
-                                                    }
-                                                    SettingsAction::SetWallpaper(preset) => {
-                                                        let _ = self.set_wallpaper_and_persist(preset);
-                                                        need_full_redraw = true;
-                                                    }
-                                                    SettingsAction::CycleWallpaperFit => {
-                                                        let cur = wallpaper::info();
-                                                        wallpaper::set_fit(cur.fit.next());
-                                                        need_full_redraw = true;
-                                                    }
-                                                    SettingsAction::ToggleLocale => {
-                                                        i18n::toggle();
-                                                        Self::persist_pref("locale", if i18n::is_zh() { "zh-CN" } else { "en-US" });
-                                                        self.sync_window_titles();
-                                                        need_full_redraw = true;
-                                                    }
-                                                    SettingsAction::ToggleHttpd => {
-                                                        httpd::set_enabled(!httpd::is_enabled());
-                                                        need_full_redraw = true;
-                                                    }
-                                                    SettingsAction::ToggleVkb => {
-                                                        self.vkb.toggle();
-                                                        if self.ui_plugin == UiPluginId::Ios && !self.ios_home_active {
-                                                            let active_idx = self.z_order[WIN_COUNT - 1];
-                                                            self.sync_ios_window(active_idx);
-                                                        }
-                                                        need_full_redraw = true;
-                                                    }
-                                                    SettingsAction::ToggleContinuity => {
-                                                        self.continuity_on = !self.continuity_on;
-                                                        crate::serial_println!(
-                                                            "[wmos] continuity enabled={}",
-                                                            self.continuity_on
-                                                        );
-                                                        dirty_win = Some(7);
-                                                    }
-                                                    SettingsAction::ToggleAutoDhcp => {
-                                                        let next = !prefs::get().auto_dhcp;
-                                                        let val = if next { "true" } else { "false" };
-                                                        let _ = prefs::set_field("auto_dhcp", val);
-                                                        self.notify(
-                                                            i18n::tr("Network Settings", "网络设置"),
-                                                            if next {
-                                                                i18n::tr("Auto-DHCP enabled", "已开启自动 DHCP")
-                                                            } else {
-                                                                i18n::tr("Auto-DHCP disabled", "已关闭自动 DHCP")
-                                                            },
-                                                        );
-                                                        need_full_redraw = true;
-                                                    }
-                                                    SettingsAction::CycleMicroVmRam => {
-                                                        let cur = prefs::get().microvm_ram_mib;
-                                                        let next: u32 = match cur {
-                                                            0..=256 => 512,
-                                                            257..=512 => 1024,
-                                                            _ => 256,
-                                                        };
-                                                        let _ = prefs::set_field("microvm_ram_mib", &format!("{}", next));
-                                                        self.notify(
-                                                            i18n::tr("MicroVM Settings", "虚拟机设置"),
-                                                            &format!("MicroVM RAM -> {} MiB", next),
-                                                        );
-                                                        need_full_redraw = true;
-                                                    }
-                                                    SettingsAction::OtaConfirmSlot => {
-                                                        match crate::ota::ab::confirm() {
-                                                            Ok(st) => {
-                                                                self.notify(
-                                                                    i18n::tr("A/B System OTA", "系统 A/B 更新"),
-                                                                    &format!(
-                                                                        "{} {}",
-                                                                        i18n::tr("Confirmed slot", "已确认当前槽位"),
-                                                                        st.active.as_str()
-                                                                    ),
-                                                                );
-                                                            }
-                                                            Err(e) => {
-                                                                self.notify(
-                                                                    i18n::tr("A/B System OTA", "系统 A/B 更新"),
-                                                                    e,
-                                                                );
-                                                            }
-                                                        }
-                                                        need_full_redraw = true;
-                                                    }
-                                                    SettingsAction::OtaRollback => {
-                                                        match crate::ota::ab::rollback() {
-                                                            Ok(st) => {
-                                                                self.notify(
-                                                                    i18n::tr("A/B System OTA", "系统 A/B 更新"),
-                                                                    &format!(
-                                                                        "{} {}",
-                                                                        i18n::tr("Rolled back to slot", "已回滚至槽位"),
-                                                                        st.active.as_str()
-                                                                    ),
-                                                                );
-                                                            }
-                                                            Err(e) => {
-                                                                self.notify(
-                                                                    i18n::tr("A/B System OTA", "系统 A/B 更新"),
-                                                                    e,
-                                                                );
-                                                            }
-                                                        }
-                                                        need_full_redraw = true;
-                                                    }
-                                                    SettingsAction::SetBrightness(pct) => {
-                                                        let p = pct.clamp(40, 100);
-                                                        self.brightness_pct = p;
-                                                        crate::serial_println!("[wmos] display brightness={}", p);
-                                                        need_full_redraw = true;
-                                                    }
-                                                    SettingsAction::SetVolume(pct) => {
-                                                        audio::set_muted(false);
-                                                        let actual = audio::set_volume(pct);
-                                                        Self::persist_pref("volume", &format!("{}", actual));
-                                                        self.show_volume_hud();
-                                                        need_full_redraw = true;
-                                                    }
-                                                    SettingsAction::ToggleMute => {
-                                                        let (_, muted, _) = audio::mixer_state();
-                                                        audio::set_muted(!muted);
-                                                        self.show_volume_hud();
-                                                        need_full_redraw = true;
-                                                    }
-                                                    SettingsAction::PlayTestChime => {
-                                                        let _ = audio::play_pcm(523, true);
-                                                        dirty_win = Some(7);
-                                                    }
+                                                match self.dispatch_settings_action(act) {
+                                                    SettingsDispatchOutcome::AlreadyPresented => return,
+                                                    SettingsDispatchOutcome::DirtySettings => dirty_win = Some(7),
+                                                    SettingsDispatchOutcome::FullRedraw => need_full_redraw = true,
                                                 }
                                             }
                                         }
@@ -2890,6 +2841,7 @@ impl DesktopState {
                             } else {
                                 // Click landed on Desktop icon or bare Wallpaper area
                                 self.calc_kbd_focused = false;
+                                self.monitor.blur_filter();
                                 if let Some(sc) = self.hit_test_desktop_icon(mx, my) {
                                     let now = pit::ticks();
                                     let is_dbl = self.last_icon_click.as_ref().map_or(false, |(prev_id, pt)| {
@@ -3412,6 +3364,7 @@ impl DesktopState {
         }
         if let Some(top_idx) = cur_hover_win {
             let hover_changed = match top_idx {
+                0 => self.monitor.update_hover(&self.wins[0], mx, my),
                 2 => self.finder.update_hover(&self.wins[2], mx, my),
                 3 => self.notepad.update_hover(&self.wins[3], mx, my),
                 4 => self.calc.update_hover(&self.wins[4], mx, my),
@@ -3653,6 +3606,7 @@ impl DesktopState {
         let blink_changed = blink != self.last_cursor_blink;
         self.last_cursor_blink = blink;
         let pal = self.theme.palette();
+        let monitor_sampled = self.monitor.sample_if_due(ticks);
 
         let overlay_active = self.has_glass_overlay();
         net_chat::tick_keepalive(ticks);
@@ -3713,6 +3667,7 @@ impl DesktopState {
             }
         }
         let (timer_changed, timer_done) = calendar::timer_poll_tick();
+        let cal_local_tick = self.calendar.poll_tick();
         if timer_done {
             let _ = audio::play_pcm(523, true);
             self.notify(
@@ -3724,14 +3679,29 @@ impl DesktopState {
             self.fb.present_all();
             return;
         }
-        if (timer_changed || calendar::take_dirty())
+        if (timer_changed || cal_local_tick || calendar::take_dirty())
             && self.ui_plugin != UiPluginId::Terminal
             && (self.vis[12] == WindowVis::Open || self.ui_plugin == UiPluginId::Ios)
         {
-            self.redraw_scene_to_backbuffer();
-            self.cursor.save_and_draw(&mut self.fb, mx, my);
-            self.fb.present_all();
-            return;
+            if !timer_changed
+                && self.vis[12] == WindowVis::Open
+                && self.ui_plugin != UiPluginId::Ios
+                && !overlay_active
+                && !self.any_higher_overlap(12)
+            {
+                self.calendar.draw(&mut self.fb, &self.wins[12], pal);
+                self.fb.present_rect(
+                    self.wins[12].x,
+                    self.wins[12].y,
+                    self.wins[12].w,
+                    self.wins[12].h,
+                );
+            } else {
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+                return;
+            }
         }
         if self.ui_plugin != UiPluginId::Terminal
             && !(self.ui_plugin == UiPluginId::Ios && self.ios_home_active)
@@ -3776,7 +3746,8 @@ impl DesktopState {
                     .present_rect(term_win.x, term_win.y, term_win.w, term_win.h);
             }
         }
-        if self.ui_plugin != UiPluginId::Terminal
+        if (monitor_sampled || blink_changed)
+            && self.ui_plugin != UiPluginId::Terminal
             && !(self.ui_plugin == UiPluginId::Ios && self.ios_home_active)
             && self.vis[0] == WindowVis::Open
             && (self.ui_plugin != UiPluginId::Ios || self.z_order[WIN_COUNT - 1] == 0)
@@ -3787,16 +3758,14 @@ impl DesktopState {
                 let (ox, oy) = self.wins[0].client_origin();
                 let cw = self.wins[0].w.saturating_sub(BORDER_W * 2);
                 let ch = (self.wins[0].y + self.wins[0].h).saturating_sub(oy + BORDER_W);
-                self.fb.fill_rect(ox, oy, cw, ch, pal.win_bg);
-                render_system_info_content(
+                self.monitor.render(
                     &mut self.fb,
                     &self.wins[0],
                     &self.summary,
                     self.vmm_ok,
                     self.theme,
                     self.ui_plugin,
-                    self.last_mouse_pos,
-                    self.prev_buttons,
+                    self.continuity_on,
                 );
                 self.fb.present_rect(ox, oy, cw, ch);
             }
@@ -4207,6 +4176,7 @@ impl DesktopState {
 
     fn clear_app_hover(&mut self, idx: usize) -> bool {
         match idx {
+            0 => self.monitor.clear_hover(),
             2 => self.finder.clear_hover(),
             3 => self.notepad.clear_hover(),
             4 => self.calc.clear_hover(),
@@ -4517,7 +4487,7 @@ impl DesktopState {
 
         // Top Sequoia / iOS 18 lock screen date & large TrueType RTC clock
         let mut date_buf = StackBuf::<40>::new();
-        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v68.0.0", dt.year, dt.month, dt.day);
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v69.0.0", dt.year, dt.month, dt.day);
         if ttf::info().is_some() {
             let dw = ttf::text_width_px(date_buf.as_str(), 15).min(w.saturating_sub(24));
             let dx = w.saturating_sub(dw) / 2;
@@ -4785,15 +4755,14 @@ impl DesktopState {
     fn render_window_body(&mut self, idx: usize) {
         let pal = self.theme.palette();
         match idx {
-            0 => render_system_info_content(
+            0 => self.monitor.render(
                 &mut self.fb,
                 &self.wins[0],
                 &self.summary,
                 self.vmm_ok,
                 self.theme,
                 self.ui_plugin,
-                self.last_mouse_pos,
-                self.prev_buttons,
+                self.continuity_on,
             ),
             1 => render_terminal_content(
                 &mut self.fb,
@@ -6047,12 +6016,192 @@ impl DesktopState {
         true
     }
 
+    fn dispatch_settings_action(&mut self, act: SettingsAction) -> SettingsDispatchOutcome {
+        match act {
+            SettingsAction::Redraw => SettingsDispatchOutcome::DirtySettings,
+            SettingsAction::SetUiPlugin(pid) => {
+                self.set_ui_plugin(pid);
+                SettingsDispatchOutcome::AlreadyPresented
+            }
+            SettingsAction::AutoDetectUi => {
+                let auto = UiPluginId::detect_for_display(self.fb.width(), self.fb.height());
+                self.apply_ui_plugin_internal(auto, false);
+                Self::persist_pref("ui_plugin", "auto");
+                SettingsDispatchOutcome::AlreadyPresented
+            }
+            SettingsAction::SetTheme(th) => {
+                self.set_theme(th);
+                SettingsDispatchOutcome::AlreadyPresented
+            }
+            SettingsAction::SetWallpaper(preset) => {
+                let _ = self.set_wallpaper_and_persist(preset);
+                SettingsDispatchOutcome::FullRedraw
+            }
+            SettingsAction::CycleWallpaperFit => {
+                let cur = wallpaper::info();
+                wallpaper::set_fit(cur.fit.next());
+                SettingsDispatchOutcome::FullRedraw
+            }
+            SettingsAction::ToggleLocale => {
+                i18n::toggle();
+                Self::persist_pref("locale", if i18n::is_zh() { "zh-CN" } else { "en-US" });
+                self.sync_window_titles();
+                SettingsDispatchOutcome::FullRedraw
+            }
+            SettingsAction::ToggleHttpd => {
+                httpd::set_enabled(!httpd::is_enabled());
+                SettingsDispatchOutcome::FullRedraw
+            }
+            SettingsAction::ToggleVkb => {
+                self.vkb.toggle();
+                if self.ui_plugin == UiPluginId::Ios && !self.ios_home_active {
+                    let active_idx = self.z_order[WIN_COUNT - 1];
+                    self.sync_ios_window(active_idx);
+                }
+                SettingsDispatchOutcome::FullRedraw
+            }
+            SettingsAction::ToggleContinuity => {
+                self.continuity_on = !self.continuity_on;
+                crate::serial_println!("[wmos] continuity enabled={}", self.continuity_on);
+                SettingsDispatchOutcome::DirtySettings
+            }
+            SettingsAction::ToggleAutoDhcp => {
+                let next = !prefs::get().auto_dhcp;
+                let val = if next { "true" } else { "false" };
+                let _ = prefs::set_field("auto_dhcp", val);
+                self.notify(
+                    i18n::tr("Network Settings", "网络设置"),
+                    if next {
+                        i18n::tr("Auto-DHCP enabled", "已开启自动 DHCP")
+                    } else {
+                        i18n::tr("Auto-DHCP disabled", "已关闭自动 DHCP")
+                    },
+                );
+                SettingsDispatchOutcome::FullRedraw
+            }
+            SettingsAction::CycleMicroVmRam => {
+                let cur = prefs::get().microvm_ram_mib;
+                let next: u32 = match cur {
+                    0..=256 => 512,
+                    257..=512 => 1024,
+                    _ => 256,
+                };
+                let _ = prefs::set_field("microvm_ram_mib", &format!("{}", next));
+                self.notify(
+                    i18n::tr("MicroVM Settings", "虚拟机设置"),
+                    &format!("MicroVM RAM -> {} MiB", next),
+                );
+                SettingsDispatchOutcome::FullRedraw
+            }
+            SettingsAction::OtaConfirmSlot => {
+                match crate::ota::ab::confirm() {
+                    Ok(st) => {
+                        self.notify(
+                            i18n::tr("A/B System OTA", "系统 A/B 更新"),
+                            &format!(
+                                "{} {}",
+                                i18n::tr("Confirmed slot", "已确认当前槽位"),
+                                st.active.as_str()
+                            ),
+                        );
+                    }
+                    Err(e) => {
+                        self.notify(i18n::tr("A/B System OTA", "系统 A/B 更新"), e);
+                    }
+                }
+                SettingsDispatchOutcome::FullRedraw
+            }
+            SettingsAction::SetHostname(host) => {
+                match prefs::set_field("hostname", &host) {
+                    Ok(p) => {
+                        self.notify(i18n::tr("Hostname Updated", "主机名已更新"), &p.hostname);
+                    }
+                    Err(e) => {
+                        self.notify(i18n::tr("Invalid Hostname", "无效主机名"), e);
+                    }
+                }
+                SettingsDispatchOutcome::DirtySettings
+            }
+            SettingsAction::SetDnsIp(ip) => {
+                match prefs::set_field("dns_ip", &ip) {
+                    Ok(_) => {
+                        let _ = crate::net::apply_persisted_net_prefs();
+                        self.notify(i18n::tr("DNS Updated", "DNS 已更新"), &ip);
+                    }
+                    Err(e) => {
+                        self.notify(i18n::tr("Invalid DNS IP", "无效 DNS 地址"), e);
+                    }
+                }
+                SettingsDispatchOutcome::DirtySettings
+            }
+            SettingsAction::RenewDhcp => {
+                match crate::net::dhcp_acquire_boot() {
+                    Ok(cfg) => {
+                        let msg = format!(
+                            "{}.{}.{}.{}",
+                            cfg.ip[0], cfg.ip[1], cfg.ip[2], cfg.ip[3]
+                        );
+                        self.notify(i18n::tr("DHCP Renewed", "DHCP 已续租"), &msg);
+                    }
+                    Err(e) => {
+                        self.notify(i18n::tr("DHCP Failed", "DHCP 获取失败"), e);
+                    }
+                }
+                SettingsDispatchOutcome::DirtySettings
+            }
+            SettingsAction::OtaRollback => {
+                match crate::ota::ab::rollback() {
+                    Ok(st) => {
+                        self.notify(
+                            i18n::tr("A/B System OTA", "系统 A/B 更新"),
+                            &format!(
+                                "{} {}",
+                                i18n::tr("Rolled back to slot", "已回滚至槽位"),
+                                st.active.as_str()
+                            ),
+                        );
+                    }
+                    Err(e) => {
+                        self.notify(i18n::tr("A/B System OTA", "系统 A/B 更新"), e);
+                    }
+                }
+                SettingsDispatchOutcome::FullRedraw
+            }
+            SettingsAction::SetBrightness(pct) => {
+                let p = pct.clamp(40, 100);
+                self.brightness_pct = p;
+                crate::serial_println!("[wmos] display brightness={}", p);
+                SettingsDispatchOutcome::FullRedraw
+            }
+            SettingsAction::SetVolume(pct) => {
+                audio::set_muted(false);
+                let actual = audio::set_volume(pct);
+                Self::persist_pref("volume", &format!("{}", actual));
+                self.show_volume_hud();
+                SettingsDispatchOutcome::FullRedraw
+            }
+            SettingsAction::ToggleMute => {
+                let (_, muted, _) = audio::mixer_state();
+                audio::set_muted(!muted);
+                self.show_volume_hud();
+                SettingsDispatchOutcome::FullRedraw
+            }
+            SettingsAction::PlayTestChime => {
+                let _ = audio::play_pcm(523, true);
+                SettingsDispatchOutcome::DirtySettings
+            }
+        }
+    }
+
     fn focused_accepts_ime(&self) -> bool {
         if self.spotlight_open {
             return true;
         }
         if self.ui_plugin == UiPluginId::Terminal {
             return false;
+        }
+        if self.vis[0] == WindowVis::Open && self.wins[0].active && self.monitor.wants_keyboard() {
+            return true;
         }
         if self.vis[2] == WindowVis::Open
             && self.wins[2].active
@@ -6061,6 +6210,15 @@ impl DesktopState {
             return true;
         }
         if self.vis[3] == WindowVis::Open && self.wins[3].active {
+            return true;
+        }
+        if self.vis[5] == WindowVis::Open && self.wins[5].active && self.paint.wants_keyboard() {
+            return true;
+        }
+        if self.vis[6] == WindowVis::Open && self.wins[6].active && self.store.wants_keyboard() {
+            return true;
+        }
+        if self.vis[7] == WindowVis::Open && self.wins[7].active && self.settings.wants_keyboard() {
             return true;
         }
         if self.vis[9] == WindowVis::Open && self.wins[9].active && self.browser.wants_keyboard() {
@@ -6090,13 +6248,21 @@ impl DesktopState {
         if self.ui_plugin == UiPluginId::Terminal {
             return;
         }
-        if self.vis[2] == WindowVis::Open
+        if self.vis[0] == WindowVis::Open && self.wins[0].active && self.monitor.wants_keyboard() {
+            let _ = self.monitor.insert_text(text);
+        } else if self.vis[2] == WindowVis::Open
             && self.wins[2].active
             && (self.finder.is_renaming() || self.finder.is_filtering())
         {
             let _ = self.finder.insert_text(text);
         } else if self.vis[3] == WindowVis::Open && self.wins[3].active {
             let _ = self.notepad.insert_text(text);
+        } else if self.vis[5] == WindowVis::Open && self.wins[5].active && self.paint.wants_keyboard() {
+            let _ = self.paint.insert_text(text);
+        } else if self.vis[6] == WindowVis::Open && self.wins[6].active && self.store.wants_keyboard() {
+            let _ = self.store.insert_text(text);
+        } else if self.vis[7] == WindowVis::Open && self.wins[7].active && self.settings.wants_keyboard() {
+            let _ = self.settings.insert_text(text);
         } else if self.vis[9] == WindowVis::Open && self.wins[9].active && self.browser.wants_keyboard() {
             let _ = self.browser.insert_text(text);
         } else if self.vis[10] == WindowVis::Open && self.wins[10].active && self.chat.wants_keyboard() {
@@ -7738,6 +7904,9 @@ impl DesktopState {
                 return CursorStyle::IBeam;
             }
             match idx {
+                0 if self.monitor.is_text_cursor_at(&self.wins[0], mx, my) => {
+                    return CursorStyle::IBeam;
+                }
                 9 if self.browser.is_text_cursor_at(&self.wins[9], mx, my) => {
                     return CursorStyle::IBeam;
                 }
@@ -8419,302 +8588,1903 @@ fn draw_clipped_line(
     fb.draw_str_clipped(x, y, max_w, s, fg, None);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_system_info_content(
-    fb: &mut Framebuffer,
-    win: &Window,
-    summary: &BootSummary,
-    vmm_ok: bool,
-    theme: Theme,
-    ui_plugin: UiPluginId,
-    mouse_pos: (usize, usize),
-    _mouse_buttons: u8,
-) {
-    let (ox, oy) = win.client_origin();
-    let cw = win.w.saturating_sub(BORDER_W * 2);
-    let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
-    if cw < 140 || ch < 120 {
-        return;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsDispatchOutcome {
+    AlreadyPresented,
+    DirtySettings,
+    FullRedraw,
+}
+
+const MONITOR_HIST_LEN: usize = 48;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MonitorTab {
+    Cpu = 0,
+    Memory = 1,
+    Disk = 2,
+    Network = 3,
+}
+
+impl MonitorTab {
+    const ALL: [Self; 4] = [Self::Cpu, Self::Memory, Self::Disk, Self::Network];
+
+    const fn label(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Cpu => ("CPU", "处理器"),
+            Self::Memory => ("Memory", "内存"),
+            Self::Disk => ("Disk", "磁盘"),
+            Self::Network => ("Network", "网络"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MonitorSortCol {
+    Id,
+    Name,
+    Activity,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MonitorHoverTarget {
+    None,
+    Tab(usize),
+    SearchBox,
+    ForceQuitBtn,
+    SortCol(MonitorSortCol),
+    Row(usize),
+    Scrollbar,
+}
+
+#[derive(Clone)]
+struct MonitorProcRow {
+    id: u32,
+    name: String,
+    is_ring3: bool,
+    state: &'static str,
+    activity: u64,
+    detail: &'static str,
+}
+
+struct MonitorLayout {
+    x0: usize,
+    inner_w: usize,
+    max_y: usize,
+    tab_bar: (usize, usize, usize, usize),
+    force_quit_btn: Option<(usize, usize, usize, usize)>,
+    kpi_y: usize,
+    search_box: Option<(usize, usize, usize, usize)>,
+    table_card: Option<(usize, usize, usize, usize)>,
+    col_header_y: usize,
+    col_header_h: usize,
+    col_id_x: usize,
+    col_name_x: usize,
+    col_ring_x: usize,
+    col_ring_w: usize,
+    col_state_x: usize,
+    col_state_w: usize,
+    col_act_x: usize,
+    col_act_w: usize,
+    rows_y: usize,
+    row_h: usize,
+    visible_rows: usize,
+    scrollbar_rect: Option<(usize, usize, usize, usize)>,
+    spark_rect: Option<(usize, usize, usize, usize)>,
+}
+
+#[inline]
+fn pt_in_rect(mx: usize, my: usize, r: (usize, usize, usize, usize)) -> bool {
+    mx >= r.0 && mx < r.0.saturating_add(r.2) && my >= r.1 && my < r.1.saturating_add(r.3)
+}
+
+fn ascii_contains_ignore_case(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    let hb = haystack.as_bytes();
+    let nb = needle.as_bytes();
+    if nb.len() > hb.len() {
+        return false;
+    }
+    for i in 0..=(hb.len() - nb.len()) {
+        let mut matched = true;
+        for j in 0..nb.len() {
+            if hb[i + j].to_ascii_lowercase() != nb[j].to_ascii_lowercase() {
+                matched = false;
+                break;
+            }
+        }
+        if matched {
+            return true;
+        }
+    }
+    false
+}
+
+fn ascii_cmp_ignore_case(a: &str, b: &str) -> core::cmp::Ordering {
+    for (ca, cb) in a.bytes().zip(b.bytes()) {
+        let la = ca.to_ascii_lowercase();
+        let lb = cb.to_ascii_lowercase();
+        if la != lb {
+            return la.cmp(&lb);
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+fn push_ring_sample(buf: &mut [u8; MONITOR_HIST_LEN], val: u8) {
+    buf.copy_within(1..MONITOR_HIST_LEN, 0);
+    buf[MONITOR_HIST_LEN - 1] = val.min(100);
+}
+
+struct ActivityMonitorState {
+    tab: MonitorTab,
+    cpu_hist: [u8; MONITOR_HIST_LEN],
+    mem_hist: [u8; MONITOR_HIST_LEN],
+    net_hist: [u8; MONITOR_HIST_LEN],
+    hist_samples: u64,
+    last_sample_tick: u64,
+    prev_switches: u64,
+    prev_preemptions: u64,
+    prev_net_pkts: u64,
+    sort_col: MonitorSortCol,
+    sort_desc: bool,
+    scroll: usize,
+    selected_key: Option<(bool, u32)>,
+    filter_active: bool,
+    filter_query: String,
+    notice: Option<(String, bool)>,
+    hover: MonitorHoverTarget,
+}
+
+impl ActivityMonitorState {
+    fn new() -> Self {
+        Self {
+            tab: MonitorTab::Cpu,
+            cpu_hist: [0u8; MONITOR_HIST_LEN],
+            mem_hist: [0u8; MONITOR_HIST_LEN],
+            net_hist: [0u8; MONITOR_HIST_LEN],
+            hist_samples: 0,
+            last_sample_tick: 0,
+            prev_switches: 0,
+            prev_preemptions: 0,
+            prev_net_pkts: 0,
+            sort_col: MonitorSortCol::Activity,
+            sort_desc: true,
+            scroll: 0,
+            selected_key: None,
+            filter_active: false,
+            filter_query: String::new(),
+            notice: None,
+            hover: MonitorHoverTarget::None,
+        }
     }
 
-    let pal = theme.palette();
-    let is_light = pal.win_bg.r > 180;
-    let card_bg = if is_light {
-        Color::rgb(255, 255, 255)
-    } else {
-        Color::rgb(38, 42, 54)
-    };
-    let track_bg = if is_light {
-        Color::rgb(226, 230, 238)
-    } else {
-        color::PROGRESS_BG
-    };
-    let card_border = if is_light { pal.win_border } else { color::PROGRESS_BORDER };
-
-    let pad = 10usize;
-    let gap = 8usize;
-    let x0 = ox + pad;
-    let inner_w = cw.saturating_sub(pad * 2);
-    let max_y = oy + ch.saturating_sub(6);
-    let mut y = oy + pad;
-
-    // 1. System & Display Hero Header Card
-    let hdr_h = 58usize;
-    if y + hdr_h <= max_y {
-        fb.fill_rounded_rect(x0, y, inner_w, hdr_h, 11, card_bg);
-        fb.draw_rounded_rect_outline_alpha(x0, y, inner_w, hdr_h, 11, card_border, 165);
-
-        let dt = rtc::read();
-        let lic = license::info();
-        ttf::draw_str(fb, x0 + 12, y + 8, "WMOS v68.0.0 Sequoia", 14, pal.text_primary, inner_w.saturating_sub(110));
-
-        let mut badge = StackBuf::<32>::new();
-        let _ = write!(badge, "{} | {}", lic.tier.code(), ui_plugin.id());
-        let bw = (ttf::text_width_px(badge.as_str(), 11) + 14).min(inner_w / 3);
-        let bx = x0 + inner_w.saturating_sub(bw + 10);
-        fb.fill_rounded_rect(bx, y + 8, bw, 18, 9, pal.accent);
-        ttf::draw_str(fb, bx + 7, y + 11, badge.as_str(), 11, color::WHITE, bw.saturating_sub(10));
-
-        let mut meta = StackBuf::<96>::new();
-        let _ = write!(
-            meta,
-            "{}x{} {}bpp DB:{}  |  {:02}:{:02}:{:02}  |  {} ({},{})",
-            summary.fb.width,
-            summary.fb.height,
-            summary.fb.bpp,
-            if fb.is_double_buffered() { "ON" } else { "OFF" },
-            dt.hour,
-            dt.minute,
-            dt.second,
-            theme.name(),
-            mouse_pos.0,
-            mouse_pos.1
-        );
-        ttf::draw_str(fb, x0 + 12, y + 32, meta.as_str(), 11, pal.text_muted, inner_w.saturating_sub(24));
-        y += hdr_h + gap;
+    fn set_tab(&mut self, tab: MonitorTab) {
+        if self.tab != tab {
+            self.tab = tab;
+            self.scroll = 0;
+            self.filter_active = false;
+            self.notice = None;
+        }
     }
 
-    // 2. 2x2 Live Telemetry Bento Cards (PMM Memory, Kernel Heap, Storage & Disk, Network & SMP)
-    let two_col = inner_w >= 280;
-    let card_w = if two_col {
-        (inner_w.saturating_sub(gap)) / 2
-    } else {
-        inner_w
-    };
-    let card_h = if ch >= 350 { 92usize } else { 76usize };
+    fn blur_filter(&mut self) {
+        self.filter_active = false;
+    }
 
-    let p = pmm::stats();
-    let total_mib = (p.total_frames as u64 * PAGE_SIZE) / MIB;
-    let used_mib = (p.used_frames as u64 * PAGE_SIZE) / MIB;
-    let free_mib = (p.free_frames as u64 * PAGE_SIZE) / MIB;
-    let pmm_pct = if p.total_frames > 0 {
-        ((p.used_frames as u64 * 100) / p.total_frames as u64).min(100)
-    } else {
-        0
-    };
+    fn wants_keyboard(&self) -> bool {
+        self.tab == MonitorTab::Cpu && self.filter_active
+    }
 
-    let hst = heap::stats();
-    let heap_used_kib = hst.used_bytes / 1024;
-    let heap_total_kib = (hst.total_bytes / 1024).max(1);
-    let heap_pct = ((hst.used_bytes as u64 * 100) / (hst.total_bytes as u64).max(1)).min(100);
+    fn sample_if_due(&mut self, ticks: u64) -> bool {
+        if self.hist_samples == 0 || ticks.wrapping_sub(self.last_sample_tick) >= 50 {
+            self.last_sample_tick = ticks;
+            self.sample_tick();
+            true
+        } else {
+            false
+        }
+    }
 
-    let fst = fs::stats();
-    let disk_cnt = fs::list_disk().len();
-    let blk_cnt = block::list_disks().len();
-    let disk_mode = if fs::is_disk_readonly() { "RO" } else { "RW" };
+    fn sample_tick(&mut self) {
+        let pstat = task::preempt_stats();
+        let cpu_val = if self.hist_samples == 0 {
+            self.prev_switches = pstat.total_switches;
+            self.prev_preemptions = pstat.preemptions;
+            let active_tasks = task::list().len() as u64;
+            let active_procs = crate::user::proc::list().len() as u64;
+            ((active_tasks * 4 + active_procs * 6 + 6).min(100)) as u8
+        } else {
+            let sw_d = pstat.total_switches.saturating_sub(self.prev_switches);
+            let pre_d = pstat.preemptions.saturating_sub(self.prev_preemptions);
+            self.prev_switches = pstat.total_switches;
+            self.prev_preemptions = pstat.preemptions;
+            let raw = sw_d.saturating_mul(2).saturating_add(pre_d.saturating_mul(4));
+            let base = if raw == 0 { 4 } else { raw.saturating_add(4) };
+            base.min(100) as u8
+        };
+        push_ring_sample(&mut self.cpu_hist, cpu_val);
 
-    let smp_s = smp::summary();
-    let pstat = task::preempt_stats();
-    let proc_cnt = crate::user::proc::list().len();
-    let pci_cnt = pci::devices().len();
+        let p = pmm::stats();
+        let hst = heap::stats();
+        let pmm_pct = if p.total_frames > 0 {
+            ((p.used_frames as u64 * 100) / p.total_frames as u64).min(100)
+        } else {
+            0
+        };
+        let heap_pct = ((hst.used_bytes as u64 * 100) / (hst.total_bytes as u64).max(1)).min(100);
+        let mem_val = if p.total_frames > 0 {
+            ((pmm_pct * 3 + heap_pct) / 4).max(pmm_pct).min(100) as u8
+        } else {
+            heap_pct as u8
+        };
+        push_ring_sample(&mut self.mem_hist, mem_val);
 
-    let draw_bento = |fb: &mut Framebuffer,
-                      bx: usize,
-                      by: usize,
-                      bw: usize,
-                      bh: usize,
-                      title: &str,
-                      pill: &str,
-                      pill_col: Color,
-                      primary: &str,
-                      sub: &str,
-                      bar_num: u64,
-                      bar_den: u64,
-                      bar_col: Color| {
-        if by + bh > max_y || bw < 80 {
+        let (tx, rx) = nic::stats();
+        let total_pkts = tx.saturating_add(rx);
+        let net_val = if self.hist_samples == 0 {
+            self.prev_net_pkts = total_pkts;
+            if net::is_up() {
+                ((total_pkts % 18).saturating_add(4)).min(100) as u8
+            } else {
+                0
+            }
+        } else {
+            let delta = total_pkts.saturating_sub(self.prev_net_pkts);
+            self.prev_net_pkts = total_pkts;
+            (delta.saturating_mul(5)).min(100) as u8
+        };
+        push_ring_sample(&mut self.net_hist, net_val);
+
+        self.hist_samples = self.hist_samples.saturating_add(1);
+    }
+
+    fn merge_rows(
+        &self,
+        procs: &[crate::user::proc::ProcInfo],
+        tasks: &[task::TaskInfo],
+        now_ticks: u64,
+    ) -> Vec<MonitorProcRow> {
+        let mut rows = Vec::with_capacity(procs.len() + tasks.len());
+        let q = self.filter_query.trim();
+
+        for p in procs {
+            let name = if p.program.is_empty() {
+                String::from("user_proc")
+            } else {
+                p.program.clone()
+            };
+            let state = p.state.as_str().trim();
+            let ticks_used = if p.end_tick > 0 && p.end_tick >= p.start_tick {
+                p.end_tick.saturating_sub(p.start_tick)
+            } else {
+                now_ticks.saturating_sub(p.start_tick)
+            };
+            let mut id_buf = StackBuf::<16>::new();
+            let _ = write!(id_buf, "{}", p.pid);
+            if q.is_empty()
+                || ascii_contains_ignore_case(&name, q)
+                || ascii_contains_ignore_case(id_buf.as_str(), q)
+                || ascii_contains_ignore_case("Ring-3", q)
+                || ascii_contains_ignore_case(state, q)
+            {
+                rows.push(MonitorProcRow {
+                    id: p.pid,
+                    name,
+                    is_ring3: true,
+                    state,
+                    activity: ticks_used,
+                    detail: "Ring-3",
+                });
+            }
+        }
+
+        for t in tasks {
+            let state = match t.state {
+                task::TaskState::Running => "RUN",
+                task::TaskState::Ready => "RDY",
+            };
+            let mut id_buf = StackBuf::<16>::new();
+            let _ = write!(id_buf, "{}", t.id);
+            if q.is_empty()
+                || ascii_contains_ignore_case(t.name, q)
+                || ascii_contains_ignore_case(id_buf.as_str(), q)
+                || ascii_contains_ignore_case("Ring-0", q)
+                || ascii_contains_ignore_case(state, q)
+            {
+                rows.push(MonitorProcRow {
+                    id: t.id as u32,
+                    name: String::from(t.name),
+                    is_ring3: false,
+                    state,
+                    activity: t.switches,
+                    detail: "Ring-0",
+                });
+            }
+        }
+
+        let sort_col = self.sort_col;
+        let sort_desc = self.sort_desc;
+        rows.sort_by(|a, b| {
+            let ord = match sort_col {
+                MonitorSortCol::Id => a.id.cmp(&b.id).then_with(|| b.is_ring3.cmp(&a.is_ring3)),
+                MonitorSortCol::Name => ascii_cmp_ignore_case(&a.name, &b.name)
+                    .then_with(|| a.id.cmp(&b.id)),
+                MonitorSortCol::Activity => a
+                    .activity
+                    .cmp(&b.activity)
+                    .then_with(|| a.is_ring3.cmp(&b.is_ring3))
+                    .then_with(|| a.id.cmp(&b.id)),
+            };
+            if sort_desc { ord.reverse() } else { ord }
+        });
+        rows
+    }
+
+    fn collect_rows(&self) -> Vec<MonitorProcRow> {
+        let procs = crate::user::proc::list();
+        let tasks = task::list();
+        self.merge_rows(&procs, &tasks, pit::ticks())
+    }
+
+    fn force_quit_selected(&mut self) -> bool {
+        let key = if let Some(k) = self.selected_key {
+            Some(k)
+        } else {
+            let rows = self.collect_rows();
+            rows.first().map(|r| (r.is_ring3, r.id))
+        };
+        let Some((is_ring3, id)) = key else {
+            self.notice = Some((
+                String::from(i18n::tr("No process selected", "未选中任何进程")),
+                true,
+            ));
+            return true;
+        };
+        self.selected_key = Some((is_ring3, id));
+        if !is_ring3 {
+            self.notice = Some((String::from("Kernel tasks are protected"), true));
+            return true;
+        }
+        match crate::user::proc::kill_pid(id, 9) {
+            Ok(()) => {
+                self.notice = Some((format!("Force Quit PID {} (SIGKILL)", id), false));
+            }
+            Err(e) => {
+                self.notice = Some((format!("PID {}: {}", id, e), true));
+            }
+        }
+        true
+    }
+
+    fn compute_layout(&self, win: &Window) -> Option<MonitorLayout> {
+        let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        if cw < 140 || ch < 120 {
+            return None;
+        }
+        let pad = 10usize;
+        let gap = 7usize;
+        let x0 = ox + pad;
+        let inner_w = cw.saturating_sub(pad * 2);
+        let max_y = oy + ch.saturating_sub(8);
+        let bar_y = oy + 8;
+        let bar_h = 26usize;
+
+        let (tab_bar, force_quit_btn) = if self.tab == MonitorTab::Cpu {
+            let fq_w = if inner_w >= 320 {
+                80usize
+            } else if inner_w >= 248 {
+                64usize
+            } else {
+                0usize
+            };
+            let tab_w = inner_w
+                .saturating_sub(if fq_w > 0 { fq_w + 8 } else { 0 })
+                .min(288);
+            let fq = if fq_w > 0 {
+                Some((x0 + inner_w.saturating_sub(fq_w), bar_y + 1, fq_w, 24))
+            } else {
+                None
+            };
+            ((x0, bar_y, tab_w, bar_h), fq)
+        } else {
+            let tab_w = inner_w.min(312);
+            let tab_x = x0 + inner_w.saturating_sub(tab_w) / 2;
+            ((tab_x, bar_y, tab_w, bar_h), None)
+        };
+
+        let kpi_y = bar_y + bar_h + 6;
+        let kpi_h = 24usize;
+        let search_box = if self.tab == MonitorTab::Cpu && inner_w >= 210 {
+            let sw = if inner_w >= 340 { 120 } else { 88 };
+            Some((x0 + inner_w.saturating_sub(sw), kpi_y + 1, sw, 22))
+        } else {
+            None
+        };
+
+        let spark_h = if ch >= 330 {
+            74usize
+        } else if ch >= 245 {
+            58usize
+        } else {
+            0usize
+        };
+        let spark_rect = if spark_h > 0 && self.tab != MonitorTab::Disk {
+            Some((x0, max_y.saturating_sub(spark_h), inner_w, spark_h))
+        } else {
+            None
+        };
+
+        let table_y = kpi_y + kpi_h + 6;
+        let table_bottom = if let Some(sr) = spark_rect {
+            sr.1.saturating_sub(gap)
+        } else {
+            max_y
+        };
+        let table_h = table_bottom.saturating_sub(table_y);
+        let col_header_h = 22usize;
+        let row_h = 20usize;
+        let usable_r = x0 + inner_w.saturating_sub(11);
+        let col_id_x = x0 + 8;
+        let col_name_x = x0 + 50;
+        let col_act_w = 56usize;
+        let col_act_x = usable_r.saturating_sub(col_act_w);
+        let col_state_w = if inner_w >= 310 { 40usize } else { 0usize };
+        let col_state_x = col_act_x.saturating_sub(col_state_w);
+        let col_ring_w = if inner_w >= 256 { 50usize } else { 0usize };
+        let col_ring_x = col_state_x.saturating_sub(col_ring_w);
+
+        let (table_card, rows_y, visible_rows, scrollbar_rect) =
+            if self.tab == MonitorTab::Cpu && table_h >= 48 {
+                let ry = table_y + col_header_h + 2;
+                let rh = table_h.saturating_sub(col_header_h + 6);
+                let vis = (rh / row_h).max(1);
+                let sb = Some((x0 + inner_w.saturating_sub(9), ry, 8, rh));
+                (Some((x0, table_y, inner_w, table_h)), ry, vis, sb)
+            } else {
+                (None, table_y + col_header_h, 1, None)
+            };
+
+        Some(MonitorLayout {
+            x0,
+            inner_w,
+            max_y,
+            tab_bar,
+            force_quit_btn,
+            kpi_y,
+            search_box,
+            table_card,
+            col_header_y: table_y,
+            col_header_h,
+            col_id_x,
+            col_name_x,
+            col_ring_x,
+            col_ring_w,
+            col_state_x,
+            col_state_w,
+            col_act_x,
+            col_act_w,
+            rows_y,
+            row_h,
+            visible_rows,
+            scrollbar_rect,
+            spark_rect,
+        })
+    }
+
+    fn hit_test_target(&self, win: &Window, mx: usize, my: usize) -> MonitorHoverTarget {
+        let Some(lo) = self.compute_layout(win) else {
+            return MonitorHoverTarget::None;
+        };
+        if pt_in_rect(mx, my, lo.tab_bar) && lo.tab_bar.2 >= 4 {
+            let idx = ((mx - lo.tab_bar.0) * 4 / lo.tab_bar.2).min(3);
+            return MonitorHoverTarget::Tab(idx);
+        }
+        if let Some(fq) = lo.force_quit_btn {
+            if pt_in_rect(mx, my, fq) {
+                return MonitorHoverTarget::ForceQuitBtn;
+            }
+        }
+        if let Some(sb) = lo.search_box {
+            if pt_in_rect(mx, my, sb) {
+                return MonitorHoverTarget::SearchBox;
+            }
+        }
+        if self.tab == MonitorTab::Cpu {
+            if let Some(tc) = lo.table_card {
+                if pt_in_rect(mx, my, tc) {
+                    if my >= lo.col_header_y && my < lo.col_header_y + lo.col_header_h {
+                        if mx < lo.col_name_x {
+                            return MonitorHoverTarget::SortCol(MonitorSortCol::Id);
+                        } else if mx >= lo.col_act_x {
+                            return MonitorHoverTarget::SortCol(MonitorSortCol::Activity);
+                        } else {
+                            return MonitorHoverTarget::SortCol(MonitorSortCol::Name);
+                        }
+                    }
+                    if let Some(sbr) = lo.scrollbar_rect {
+                        if pt_in_rect(mx, my, sbr) {
+                            return MonitorHoverTarget::Scrollbar;
+                        }
+                    }
+                    if my >= lo.rows_y {
+                        let vis_i = (my - lo.rows_y) / lo.row_h;
+                        if vis_i < lo.visible_rows {
+                            return MonitorHoverTarget::Row(vis_i);
+                        }
+                    }
+                }
+            }
+        }
+        MonitorHoverTarget::None
+    }
+
+    fn update_hover(&mut self, win: &Window, mx: usize, my: usize) -> bool {
+        let next = self.hit_test_target(win, mx, my);
+        if next != self.hover {
+            self.hover = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn clear_hover(&mut self) -> bool {
+        if self.hover != MonitorHoverTarget::None {
+            self.hover = MonitorHoverTarget::None;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn is_text_cursor_at(&self, win: &Window, mx: usize, my: usize) -> bool {
+        let Some(lo) = self.compute_layout(win) else {
+            return false;
+        };
+        lo.search_box.map_or(false, |r| pt_in_rect(mx, my, r))
+    }
+
+    fn scroll_by(&mut self, delta: i32) -> bool {
+        if delta == 0 {
+            return false;
+        }
+        let total = match self.tab {
+            MonitorTab::Cpu => self.collect_rows().len(),
+            MonitorTab::Disk => block::list_disks().len(),
+            MonitorTab::Memory | MonitorTab::Network => 0,
+        };
+        if total == 0 {
+            return false;
+        }
+        let max_s = total.saturating_sub(1);
+        let ns = if delta < 0 {
+            self.scroll.saturating_add((-delta) as usize).min(max_s)
+        } else {
+            self.scroll.saturating_sub(delta as usize)
+        };
+        if ns != self.scroll {
+            self.scroll = ns;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn handle_mouse(&mut self, win: &Window, mx: usize, my: usize, clicked: bool) -> bool {
+        if !clicked {
+            return false;
+        }
+        let Some(lo) = self.compute_layout(win) else {
+            return false;
+        };
+        let target = self.hit_test_target(win, mx, my);
+        match target {
+            MonitorHoverTarget::Tab(idx) => {
+                self.set_tab(MonitorTab::ALL[idx.min(3)]);
+                true
+            }
+            MonitorHoverTarget::ForceQuitBtn => {
+                self.filter_active = false;
+                self.force_quit_selected()
+            }
+            MonitorHoverTarget::SearchBox => {
+                self.filter_active = true;
+                self.notice = None;
+                true
+            }
+            MonitorHoverTarget::SortCol(col) => {
+                self.filter_active = false;
+                if self.sort_col == col {
+                    self.sort_desc = !self.sort_desc;
+                } else {
+                    self.sort_col = col;
+                    self.sort_desc = col == MonitorSortCol::Activity;
+                }
+                self.scroll = 0;
+                true
+            }
+            MonitorHoverTarget::Scrollbar => {
+                self.filter_active = false;
+                if let Some(sbr) = lo.scrollbar_rect {
+                    let total = self.collect_rows().len();
+                    let max_s = total.saturating_sub(lo.visible_rows);
+                    if max_s > 0 && sbr.3 > 0 {
+                        let rel = my.saturating_sub(sbr.1).min(sbr.3);
+                        self.scroll = (rel * max_s) / sbr.3;
+                        return true;
+                    }
+                }
+                false
+            }
+            MonitorHoverTarget::Row(vis_i) => {
+                self.filter_active = false;
+                let rows = self.collect_rows();
+                let max_s = rows.len().saturating_sub(lo.visible_rows);
+                if self.scroll > max_s {
+                    self.scroll = max_s;
+                }
+                if let Some(row) = rows.get(self.scroll + vis_i) {
+                    self.selected_key = Some((row.is_ring3, row.id));
+                    self.notice = None;
+                    return true;
+                }
+                false
+            }
+            MonitorHoverTarget::None => {
+                if self.filter_active {
+                    self.filter_active = false;
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    fn move_selection(&mut self, delta: isize) -> bool {
+        let rows = self.collect_rows();
+        if rows.is_empty() {
+            return false;
+        }
+        let cur_idx = self
+            .selected_key
+            .and_then(|(r3, id)| rows.iter().position(|r| r.is_ring3 == r3 && r.id == id))
+            .unwrap_or(0);
+        let next_idx = if delta < 0 {
+            cur_idx.saturating_sub((-delta) as usize)
+        } else {
+            cur_idx.saturating_add(delta as usize).min(rows.len() - 1)
+        };
+        let next_row = &rows[next_idx];
+        let next_key = Some((next_row.is_ring3, next_row.id));
+        let changed = self.selected_key != next_key;
+        self.selected_key = next_key;
+        if next_idx < self.scroll {
+            self.scroll = next_idx;
+        } else if next_idx >= self.scroll.saturating_add(8) {
+            self.scroll = next_idx.saturating_sub(7);
+        }
+        self.notice = None;
+        changed || next_idx != cur_idx
+    }
+
+    fn handle_key(&mut self, ev: KeyEvent) -> bool {
+        if self.tab != MonitorTab::Cpu {
+            return false;
+        }
+        if self.filter_active {
+            match ev {
+                KeyEvent::Escape => {
+                    self.filter_active = false;
+                    self.filter_query.clear();
+                    self.scroll = 0;
+                    true
+                }
+                KeyEvent::Enter => {
+                    self.filter_active = false;
+                    true
+                }
+                KeyEvent::Backspace => {
+                    if self.filter_query.pop().is_some() {
+                        self.scroll = 0;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                KeyEvent::Up => self.move_selection(-1),
+                KeyEvent::Down => self.move_selection(1),
+                KeyEvent::Char(b)
+                    if (0x20..=0x7E).contains(&b) && self.filter_query.len() < 24 =>
+                {
+                    self.filter_query.push(b as char);
+                    self.scroll = 0;
+                    true
+                }
+                _ => false,
+            }
+        } else {
+            match ev {
+                KeyEvent::Up => self.move_selection(-1),
+                KeyEvent::Down => self.move_selection(1),
+                _ => false,
+            }
+        }
+    }
+
+    fn insert_text(&mut self, text: &str) -> bool {
+        if !self.wants_keyboard() || text.is_empty() {
+            return false;
+        }
+        let mut added = false;
+        for ch in text.chars() {
+            if !ch.is_control() && self.filter_query.len() + ch.len_utf8() <= 24 {
+                self.filter_query.push(ch);
+                added = true;
+            }
+        }
+        if added {
+            self.scroll = 0;
+        }
+        added
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_sparkline(
+        fb: &mut Framebuffer,
+        rect: (usize, usize, usize, usize),
+        title: &str,
+        right_label: &str,
+        hist: &[u8; MONITOR_HIST_LEN],
+        stroke: Color,
+        pal: ThemePalette,
+        is_light: bool,
+    ) {
+        let (rx, ry, rw, rh) = rect;
+        if rw < 80 || rh < 44 {
             return;
         }
-        fb.fill_rounded_rect(bx, by, bw, bh, 11, card_bg);
-        fb.draw_rounded_rect_outline_alpha(bx, by, bw, bh, 11, card_border, 156);
-        let pw = (ttf::text_width_px(pill, 10) + 10).min(bw / 2);
-        ttf::draw_str(fb, bx + 10, by + 9, title, 12, pal.text_primary, bw.saturating_sub(pw + 22));
-        let px = bx + bw.saturating_sub(pw + 8);
-        fb.fill_rounded_rect_alpha(px, by + 8, pw, 16, 8, pill_col, 38);
-        ttf::draw_str(fb, px + 5, by + 10, pill, 10, pill_col, pw.saturating_sub(8));
+        let card_bg = if is_light {
+            Color::rgb(255, 255, 255)
+        } else {
+            Color::rgb(30, 34, 46)
+        };
+        let border = if is_light {
+            pal.win_border
+        } else {
+            color::PROGRESS_BORDER
+        };
+        fb.fill_rounded_rect(rx, ry, rw, rh, 10, card_bg);
+        fb.draw_rounded_rect_outline_alpha(rx, ry, rw, rh, 10, border, 156);
 
-        ttf::draw_str(fb, bx + 10, by + 30, primary, 13, pal.accent_bright, bw.saturating_sub(20));
-        ttf::draw_str(fb, bx + 10, by + 48, sub, 11, pal.text_muted, bw.saturating_sub(20));
+        let r_w = ttf::text_width_px(right_label, 10).min(rw / 2);
+        ttf::draw_str(
+            fb,
+            rx + 10,
+            ry + 5,
+            title,
+            11,
+            pal.text_primary,
+            rw.saturating_sub(r_w + 24),
+        );
+        ttf::draw_str(
+            fb,
+            rx + rw.saturating_sub(r_w + 10),
+            ry + 6,
+            right_label,
+            10,
+            pal.text_muted,
+            r_w + 4,
+        );
 
-        if bh >= 74 && bar_den > 0 {
+        let px = rx + 8;
+        let py = ry + 20;
+        let pw = rw.saturating_sub(16);
+        let ph = rh.saturating_sub(26);
+        if pw < 24 || ph < 14 {
+            return;
+        }
+
+        // Subtle recessed plot bed + 50% horizontal reference hairline
+        fb.fill_rounded_rect_alpha(
+            px,
+            py,
+            pw,
+            ph,
+            5,
+            if is_light { Color::rgb(236, 240, 248) } else { Color::rgb(16, 20, 30) },
+            if is_light { 160 } else { 150 },
+        );
+        fb.fill_rect_alpha(
+            px + 2,
+            py + ph / 2,
+            pw.saturating_sub(4),
+            1,
+            if is_light { Color::rgb(148, 163, 184) } else { Color::rgb(255, 255, 255) },
+            28,
+        );
+
+        let mut prev_pt: Option<(usize, usize)> = None;
+        let mut last_pt: Option<(usize, usize)> = None;
+        for (i, &sample) in hist.iter().enumerate() {
+            let bx0 = px + (i * pw) / MONITOR_HIST_LEN;
+            let bx1 = px + ((i + 1) * pw) / MONITOR_HIST_LEN;
+            let bw = bx1.saturating_sub(bx0).max(1);
+            let val = sample.min(100) as usize;
+            let bar_h = if val == 0 {
+                0
+            } else {
+                ((ph.saturating_sub(2) * val) / 100).max(2)
+            };
+            let by = py + ph - bar_h;
+            if bar_h > 0 {
+                fb.fill_rect_alpha(
+                    bx0,
+                    by,
+                    bw,
+                    bar_h,
+                    stroke,
+                    if is_light { 42 } else { 54 },
+                );
+            }
+            let cx = (bx0 + bx1) / 2;
+            let cy = if bar_h > 0 { by } else { py + ph - 1 };
+            if let Some((px0, py0)) = prev_pt {
+                fb.draw_line_aa(px0 as i64, py0 as i64, cx as i64, cy as i64, 11, stroke, 232);
+            }
+            prev_pt = Some((cx, cy));
+            last_pt = Some((cx, cy));
+        }
+        if let Some((lx, ly)) = last_pt {
+            fb.draw_circle_aa_alpha((lx * 2) as isize, (ly * 2) as isize, 5, stroke, 96);
+            fb.draw_circle_aa_alpha((lx * 2) as isize, (ly * 2) as isize, 3, stroke, 255);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render(
+        &self,
+        fb: &mut Framebuffer,
+        win: &Window,
+        summary: &BootSummary,
+        vmm_ok: bool,
+        theme: Theme,
+        ui_plugin: UiPluginId,
+        continuity_on: bool,
+    ) {
+        let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        let pal = theme.palette();
+        fb.fill_rect(ox, oy, cw, ch, pal.win_bg);
+
+        let Some(lo) = self.compute_layout(win) else {
+            return;
+        };
+
+        let is_light = pal.win_bg.r > 180;
+        let card_bg = if is_light {
+            Color::rgb(255, 255, 255)
+        } else {
+            Color::rgb(36, 40, 52)
+        };
+        let track_bg = if is_light {
+            Color::rgb(226, 230, 238)
+        } else {
+            color::PROGRESS_BG
+        };
+        let card_border = if is_light {
+            pal.win_border
+        } else {
+            color::PROGRESS_BORDER
+        };
+        let seg_bg = if is_light {
+            Color::rgb(228, 232, 240)
+        } else {
+            Color::rgb(26, 30, 42)
+        };
+        let seg_active_bg = if is_light {
+            Color::rgb(255, 255, 255)
+        } else {
+            Color::rgb(64, 72, 92)
+        };
+
+        // 1. Top 4-Segment Apple Segmented Control: CPU | Memory | Disk | Network
+        let (tx, ty, tw, th) = lo.tab_bar;
+        fb.fill_rounded_rect(tx, ty, tw, th, 8, seg_bg);
+        fb.draw_rounded_rect_outline_alpha(tx, ty, tw, th, 8, card_border, 130);
+        for (i, &tab) in MonitorTab::ALL.iter().enumerate() {
+            let sx0 = tx + (i * tw) / 4;
+            let sx1 = tx + ((i + 1) * tw) / 4;
+            let sw = sx1.saturating_sub(sx0);
+            let is_act = self.tab == tab;
+            let is_hov = self.hover == MonitorHoverTarget::Tab(i);
+            if is_act {
+                fb.fill_rounded_rect(sx0 + 2, ty + 2, sw.saturating_sub(4), th - 4, 6, seg_active_bg);
+                fb.draw_rounded_rect_outline_alpha(
+                    sx0 + 2,
+                    ty + 2,
+                    sw.saturating_sub(4),
+                    th - 4,
+                    6,
+                    pal.accent,
+                    110,
+                );
+            } else if is_hov {
+                fb.fill_rounded_rect_alpha(
+                    sx0 + 2,
+                    ty + 2,
+                    sw.saturating_sub(4),
+                    th - 4,
+                    6,
+                    if is_light { Color::rgb(0, 0, 0) } else { Color::rgb(255, 255, 255) },
+                    18,
+                );
+            }
+            let (en, zh) = tab.label();
+            let lbl = i18n::tr(en, zh);
+            let lw = ttf::text_width_px(lbl, 11);
+            let lx = sx0 + sw.saturating_sub(lw) / 2;
+            let fg = if is_act {
+                if is_light { pal.text_primary } else { color::WHITE }
+            } else {
+                pal.text_muted
+            };
+            ttf::draw_str(fb, lx, ty + 6, lbl, 11, fg, sw.saturating_sub(6));
+        }
+
+        // Top-right Force Quit pill button on CPU tab
+        if let Some((fx, fy, fw, fh)) = lo.force_quit_btn {
+            let fq_hov = self.hover == MonitorHoverTarget::ForceQuitBtn;
+            let fq_bg = if fq_hov {
+                Color::rgb(239, 68, 68)
+            } else {
+                Color::rgb(214, 58, 64)
+            };
+            fb.fill_rounded_rect(fx, fy, fw, fh, 11, fq_bg);
+            fb.draw_rounded_rect_outline_alpha(fx, fy, fw, fh, 11, color::WHITE, 46);
+            let flbl = if fw >= 72 {
+                i18n::tr("Force Quit", "强制退出")
+            } else {
+                i18n::tr("Quit", "退出")
+            };
+            let flw = ttf::text_width_px(flbl, 11);
+            ttf::draw_str(
+                fb,
+                fx + fw.saturating_sub(flw) / 2,
+                fy + 5,
+                flbl,
+                11,
+                color::WHITE,
+                fw.saturating_sub(8),
+            );
+        }
+
+        match self.tab {
+            MonitorTab::Cpu => self.render_cpu_tab(fb, &lo, pal, is_light, card_bg, card_border),
+            MonitorTab::Memory => self.render_memory_tab(
+                fb,
+                &lo,
+                summary,
+                vmm_ok,
+                ui_plugin,
+                pal,
+                is_light,
+                card_bg,
+                track_bg,
+                card_border,
+            ),
+            MonitorTab::Disk => {
+                self.render_disk_tab(fb, &lo, pal, is_light, card_bg, track_bg, card_border)
+            }
+            MonitorTab::Network => self.render_network_tab(
+                fb,
+                &lo,
+                continuity_on,
+                pal,
+                is_light,
+                card_bg,
+                card_border,
+            ),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_cpu_tab(
+        &self,
+        fb: &mut Framebuffer,
+        lo: &MonitorLayout,
+        pal: ThemePalette,
+        is_light: bool,
+        card_bg: Color,
+        card_border: Color,
+    ) {
+        let smp_s = smp::summary();
+        let pstat = task::preempt_stats();
+        let secs = pit::uptime_secs();
+        let lic = license::info();
+
+        // Compact KPI header strip
+        let kpi_w = if let Some(sb) = lo.search_box {
+            sb.0.saturating_sub(lo.x0 + 6)
+        } else {
+            lo.inner_w
+        };
+        let mut kpi = StackBuf::<96>::new();
+        if let Some((ref msg, is_warn)) = self.notice {
+            let col = if is_warn {
+                Color::rgb(232, 152, 24)
+            } else {
+                Color::rgb(34, 184, 88)
+            };
+            fb.fill_rounded_rect_alpha(lo.x0, lo.kpi_y + 1, kpi_w, 22, 7, col, 34);
+            ttf::draw_str(fb, lo.x0 + 8, lo.kpi_y + 5, msg, 11, col, kpi_w.saturating_sub(14));
+        } else {
+            let _ = write!(
+                kpi,
+                "WMOS v69.0.0 {} · {}c · {}sw · {:02}:{:02}",
+                lic.tier.code(),
+                smp_s.online_cpus,
+                pstat.total_switches,
+                (secs / 60) % 100,
+                secs % 60
+            );
+            fb.fill_rounded_rect(lo.x0, lo.kpi_y + 1, kpi_w, 22, 7, card_bg);
+            fb.draw_rounded_rect_outline_alpha(lo.x0, lo.kpi_y + 1, kpi_w, 22, 7, card_border, 130);
+            ttf::draw_str(
+                fb,
+                lo.x0 + 8,
+                lo.kpi_y + 5,
+                kpi.as_str(),
+                11,
+                pal.text_primary,
+                kpi_w.saturating_sub(14),
+            );
+        }
+
+        // Inline '/' Search Filter input box
+        if let Some((sx, sy, sw, sh)) = lo.search_box {
+            let active_border = if self.filter_active {
+                pal.accent
+            } else if self.hover == MonitorHoverTarget::SearchBox {
+                pal.accent_bright
+            } else {
+                card_border
+            };
+            let sbg = if is_light {
+                Color::rgb(248, 250, 252)
+            } else {
+                Color::rgb(26, 30, 42)
+            };
+            fb.fill_rounded_rect(sx, sy, sw, sh, 7, sbg);
+            fb.draw_rounded_rect_outline_alpha(
+                sx,
+                sy,
+                sw,
+                sh,
+                7,
+                active_border,
+                if self.filter_active { 235 } else { 145 },
+            );
+            let mut sbuf = StackBuf::<36>::new();
+            if self.filter_query.is_empty() && !self.filter_active {
+                let _ = write!(sbuf, "/ {}", i18n::tr("Filter...", "筛选..."));
+                ttf::draw_str(fb, sx + 7, sy + 4, sbuf.as_str(), 11, pal.text_muted, sw.saturating_sub(12));
+            } else {
+                let _ = write!(
+                    sbuf,
+                    "/ {}{}",
+                    self.filter_query,
+                    if self.filter_active { "|" } else { "" }
+                );
+                ttf::draw_str(fb, sx + 7, sy + 4, sbuf.as_str(), 11, pal.text_primary, sw.saturating_sub(12));
+            }
+        }
+
+        // Live merged Ring-3 Process + Ring-0 Kernel Task Table
+        if let Some((tx, ty, tw, th)) = lo.table_card {
+            fb.fill_rounded_rect(tx, ty, tw, th, 10, card_bg);
+            fb.draw_rounded_rect_outline_alpha(tx, ty, tw, th, 10, card_border, 156);
+
+            // Header bar
+            fb.fill_rect_alpha(
+                tx + 1,
+                ty + 1,
+                tw.saturating_sub(2),
+                lo.col_header_h,
+                if is_light { Color::rgb(226, 232, 240) } else { Color::rgb(18, 22, 34) },
+                185,
+            );
+            fb.fill_rect_alpha(tx + 1, ty + lo.col_header_h, tw.saturating_sub(2), 1, card_border, 145);
+
+            let sort_mark = |col: MonitorSortCol| -> &'static str {
+                if self.sort_col == col {
+                    if self.sort_desc { " v" } else { " ^" }
+                } else {
+                    ""
+                }
+            };
+            let hdr_col = |col: MonitorSortCol| -> Color {
+                if self.sort_col == col || self.hover == MonitorHoverTarget::SortCol(col) {
+                    pal.accent_bright
+                } else {
+                    pal.text_muted
+                }
+            };
+
+            let mut id_h = StackBuf::<12>::new();
+            let _ = write!(id_h, "PID{}", sort_mark(MonitorSortCol::Id));
+            ttf::draw_str(fb, lo.col_id_x, ty + 5, id_h.as_str(), 10, hdr_col(MonitorSortCol::Id), 40);
+
+            let mut name_h = StackBuf::<24>::new();
+            let _ = write!(name_h, "{}{}", i18n::tr("Process", "进程 / 任务"), sort_mark(MonitorSortCol::Name));
+            let name_max_w = if lo.col_ring_w > 0 {
+                lo.col_ring_x.saturating_sub(lo.col_name_x + 4)
+            } else {
+                lo.col_act_x.saturating_sub(lo.col_name_x + 4)
+            };
+            ttf::draw_str(
+                fb,
+                lo.col_name_x,
+                ty + 5,
+                name_h.as_str(),
+                10,
+                hdr_col(MonitorSortCol::Name),
+                name_max_w,
+            );
+
+            if lo.col_ring_w > 0 {
+                ttf::draw_str(fb, lo.col_ring_x, ty + 5, "Ring", 10, pal.text_muted, lo.col_ring_w);
+            }
+            if lo.col_state_w > 0 {
+                ttf::draw_str(fb, lo.col_state_x, ty + 5, "State", 10, pal.text_muted, lo.col_state_w);
+            }
+
+            let mut act_h = StackBuf::<16>::new();
+            let _ = write!(act_h, "Act{}", sort_mark(MonitorSortCol::Activity));
+            ttf::draw_str(
+                fb,
+                lo.col_act_x,
+                ty + 5,
+                act_h.as_str(),
+                10,
+                hdr_col(MonitorSortCol::Activity),
+                lo.col_act_w,
+            );
+
+            let rows = self.collect_rows();
+            let total = rows.len();
+            let max_scroll = total.saturating_sub(lo.visible_rows);
+            let scroll = self.scroll.min(max_scroll);
+
+            if rows.is_empty() {
+                ttf::draw_str(
+                    fb,
+                    tx + 12,
+                    lo.rows_y + 8,
+                    i18n::tr("No matching processes", "无匹配的进程或任务"),
+                    11,
+                    pal.text_muted,
+                    tw.saturating_sub(24),
+                );
+            } else {
+                let end = (scroll + lo.visible_rows).min(total);
+                for (vis_i, row) in rows[scroll..end].iter().enumerate() {
+                    let ry = lo.rows_y + vis_i * lo.row_h;
+                    let is_sel = self.selected_key == Some((row.is_ring3, row.id));
+                    let is_hov = self.hover == MonitorHoverTarget::Row(vis_i);
+
+                    if is_sel {
+                        fb.fill_rounded_rect(tx + 4, ry + 1, tw.saturating_sub(18), lo.row_h - 2, 5, pal.accent);
+                    } else if is_hov {
+                        fb.fill_rounded_rect_alpha(
+                            tx + 4,
+                            ry + 1,
+                            tw.saturating_sub(18),
+                            lo.row_h - 2,
+                            5,
+                            pal.accent,
+                            36,
+                        );
+                    } else if vis_i % 2 == 1 {
+                        fb.fill_rect_alpha(
+                            tx + 2,
+                            ry,
+                            tw.saturating_sub(14),
+                            lo.row_h,
+                            if is_light { Color::rgb(0, 0, 0) } else { Color::rgb(255, 255, 255) },
+                            10,
+                        );
+                    }
+
+                    let fg_main = if is_sel { color::WHITE } else { pal.text_primary };
+                    let fg_sub = if is_sel { Color::rgb(235, 245, 255) } else { pal.text_muted };
+
+                    let mut id_s = StackBuf::<12>::new();
+                    let _ = write!(id_s, "{}", row.id);
+                    ttf::draw_str(fb, lo.col_id_x, ry + 4, id_s.as_str(), 11, fg_sub, 40);
+                    ttf::draw_str(fb, lo.col_name_x, ry + 4, &row.name, 11, fg_main, name_max_w);
+
+                    if lo.col_ring_w > 0 {
+                        let ring_col = if is_sel {
+                            color::WHITE
+                        } else if row.is_ring3 {
+                            Color::rgb(56, 189, 248)
+                        } else {
+                            Color::rgb(168, 132, 252)
+                        };
+                        if !is_sel {
+                            fb.fill_rounded_rect_alpha(lo.col_ring_x, ry + 3, 44, 14, 4, ring_col, 34);
+                        }
+                        ttf::draw_str(fb, lo.col_ring_x + 4, ry + 4, row.detail, 10, ring_col, 42);
+                    }
+                    if lo.col_state_w > 0 {
+                        let st_col = if is_sel {
+                            color::WHITE
+                        } else {
+                            match row.state {
+                                "RUN" => Color::rgb(34, 184, 88),
+                                "RDY" => Color::rgb(56, 189, 248),
+                                "KILL" => Color::rgb(239, 68, 68),
+                                _ => pal.text_muted,
+                            }
+                        };
+                        ttf::draw_str(fb, lo.col_state_x, ry + 4, row.state, 10, st_col, lo.col_state_w);
+                    }
+
+                    let mut act_s = StackBuf::<16>::new();
+                    let _ = write!(act_s, "{}", row.activity);
+                    ttf::draw_str(fb, lo.col_act_x, ry + 4, act_s.as_str(), 11, fg_main, lo.col_act_w);
+                }
+            }
+
+            if let Some(sbr) = lo.scrollbar_rect {
+                fb.draw_apple_scrollbar(
+                    sbr.0,
+                    sbr.1,
+                    sbr.3,
+                    scroll,
+                    lo.visible_rows,
+                    total,
+                    self.hover == MonitorHoverTarget::Scrollbar,
+                    !is_light,
+                );
+            }
+        }
+
+        // Bottom live CPU Activity Sparkline Area Chart
+        if let Some(sr) = lo.spark_rect {
+            let cur = self.cpu_hist[MONITOR_HIST_LEN - 1];
+            let peak = self.cpu_hist.iter().copied().max().unwrap_or(0);
+            let mut rlbl = StackBuf::<40>::new();
+            let _ = write!(rlbl, "{}% · peak {}% · {} CPU", cur, peak, smp_s.online_cpus);
+            Self::draw_sparkline(
+                fb,
+                sr,
+                i18n::tr("CPU Activity", "CPU 活动历史"),
+                rlbl.as_str(),
+                &self.cpu_hist,
+                Color::rgb(56, 189, 248),
+                pal,
+                is_light,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_memory_tab(
+        &self,
+        fb: &mut Framebuffer,
+        lo: &MonitorLayout,
+        summary: &BootSummary,
+        vmm_ok: bool,
+        ui_plugin: UiPluginId,
+        pal: ThemePalette,
+        is_light: bool,
+        card_bg: Color,
+        track_bg: Color,
+        card_border: Color,
+    ) {
+        let p = pmm::stats();
+        let total_mib = (p.total_frames as u64 * PAGE_SIZE) / MIB;
+        let used_mib = (p.used_frames as u64 * PAGE_SIZE) / MIB;
+        let free_mib = (p.free_frames as u64 * PAGE_SIZE) / MIB;
+        let pmm_pct = if p.total_frames > 0 {
+            ((p.used_frames as u64 * 100) / p.total_frames as u64).min(100)
+        } else {
+            0
+        };
+
+        let hst = heap::stats();
+        let heap_used_kib = hst.used_bytes / 1024;
+        let heap_total_kib = (hst.total_bytes / 1024).max(1);
+        let heap_free_kib = hst.free_bytes / 1024;
+        let heap_pct = ((hst.used_bytes as u64 * 100) / (hst.total_bytes as u64).max(1)).min(100);
+
+        let sw = swap::stats();
+        let cow_cnt = vmm::cow_fault_count();
+
+        let gap = 8usize;
+        let mut y = lo.kpi_y;
+        let bottom_limit = lo
+            .spark_rect
+            .map(|r| r.1.saturating_sub(gap))
+            .unwrap_or(lo.max_y);
+        let avail_h = bottom_limit.saturating_sub(y);
+        let two_col = lo.inner_w >= 270;
+        let top_card_h = if avail_h >= 166 { 84usize } else { (avail_h / 2).max(58) };
+
+        // Card 1 & Card 2: PMM Physical RAM + Kernel Heap
+        if two_col && y + top_card_h <= bottom_limit {
+            let cw = lo.inner_w.saturating_sub(gap) / 2;
+            // PMM Card
+            fb.fill_rounded_rect(lo.x0, y, cw, top_card_h, 10, card_bg);
+            fb.draw_rounded_rect_outline_alpha(lo.x0, y, cw, top_card_h, 10, card_border, 156);
+            let mut p_pill = StackBuf::<16>::new();
+            let _ = write!(p_pill, "{}%", pmm_pct);
+            let pw = ttf::text_width_px(p_pill.as_str(), 10) + 10;
+            ttf::draw_str(
+                fb,
+                lo.x0 + 10,
+                y + 8,
+                i18n::tr("Physical RAM (PMM)", "物理内存 PMM"),
+                11,
+                pal.text_primary,
+                cw.saturating_sub(pw + 22),
+            );
+            fb.fill_rounded_rect_alpha(
+                lo.x0 + cw.saturating_sub(pw + 8),
+                y + 7,
+                pw,
+                16,
+                8,
+                Color::rgb(34, 184, 88),
+                36,
+            );
+            ttf::draw_str(
+                fb,
+                lo.x0 + cw.saturating_sub(pw + 3),
+                y + 9,
+                p_pill.as_str(),
+                10,
+                Color::rgb(34, 184, 88),
+                pw,
+            );
+            let mut p_main = StackBuf::<36>::new();
+            let _ = write!(p_main, "{} / {} MiB", used_mib, total_mib);
+            ttf::draw_str(fb, lo.x0 + 10, y + 28, p_main.as_str(), 13, pal.accent_bright, cw.saturating_sub(20));
+            let mut p_sub = StackBuf::<44>::new();
+            let _ = write!(p_sub, "{} MiB free · {} frames", free_mib, p.total_frames);
+            ttf::draw_str(fb, lo.x0 + 10, y + 46, p_sub.as_str(), 10, pal.text_muted, cw.saturating_sub(20));
             draw_progress_bar(
                 fb,
-                bx + 10,
-                by + bh.saturating_sub(16),
-                bw.saturating_sub(20),
+                lo.x0 + 10,
+                y + top_card_h.saturating_sub(15),
+                cw.saturating_sub(20),
                 7,
-                bar_num,
-                bar_den,
-                bar_col,
+                p.used_frames as u64,
+                (p.total_frames as u64).max(1),
+                Color::rgb(34, 184, 88),
                 track_bg,
                 card_border,
             );
-        }
-    };
 
-    let mut b1_p = StackBuf::<40>::new();
-    let mut b1_s = StackBuf::<48>::new();
-    let mut b1_pill = StackBuf::<16>::new();
-    let _ = write!(b1_p, "{} / {} MiB", used_mib, total_mib);
-    let _ = write!(b1_s, "{} MiB free", free_mib);
-    let _ = write!(b1_pill, "{}%", pmm_pct);
-
-    let mut b2_p = StackBuf::<40>::new();
-    let mut b2_s = StackBuf::<48>::new();
-    let mut b2_pill = StackBuf::<16>::new();
-    let _ = write!(b2_p, "{} / {} KiB", heap_used_kib, heap_total_kib);
-    let _ = write!(b2_s, "{} allocs | VMM {}", hst.alloc_count, if vmm_ok { "PASS" } else { "FAIL" });
-    let _ = write!(b2_pill, "{}%", heap_pct);
-
-    let mut b3_p = StackBuf::<40>::new();
-    let mut b3_s = StackBuf::<48>::new();
-    let mut b3_pill = StackBuf::<16>::new();
-    let _ = write!(b3_p, "{} ({} disks)", block::active_bus_name(), blk_cnt);
-    let _ = write!(b3_s, "RAMFS {} | FAT32 {} | Trash {}", fst.file_count, disk_cnt, fs::list_trash().len());
-    let _ = write!(b3_pill, "{}", disk_mode);
-
-    let mut b4_p = StackBuf::<40>::new();
-    let mut b4_s = StackBuf::<48>::new();
-    let mut b4_pill = StackBuf::<16>::new();
-    let net_col = if net::is_up() {
-        let cfg = net::config();
-        let (tx, rx) = nic::stats();
-        let _ = write!(b4_p, "{}.{}.{}.{}", cfg.ip[0], cfg.ip[1], cfg.ip[2], cfg.ip[3]);
-        let _ = write!(b4_s, "{}c | {}p | TX{} RX{}", smp_s.online_cpus, proc_cnt, tx, rx);
-        let _ = write!(b4_pill, "{}", nic::active_kind().name());
-        Color::rgb(34, 184, 88)
-    } else {
-        let _ = write!(b4_p, "{}/{} CPUs | {} PCI", smp_s.online_cpus, smp_s.total_cpus, pci_cnt);
-        let _ = write!(b4_s, "{} procs | {} sw ({} pre)", proc_cnt, pstat.total_switches, pstat.preemptions);
-        let _ = write!(b4_pill, "OFFLINE");
-        Color::rgb(232, 152, 24)
-    };
-
-    if two_col {
-        draw_bento(
-            fb, x0, y, card_w, card_h,
-            i18n::tr("Memory PMM", "物理内存"), b1_pill.as_str(), Color::rgb(34, 184, 88),
-            b1_p.as_str(), b1_s.as_str(), p.used_frames as u64, (p.total_frames as u64).max(1), pal.accent,
-        );
-        draw_bento(
-            fb, x0 + card_w + gap, y, card_w, card_h,
-            i18n::tr("Kernel Heap", "内核堆内存"), b2_pill.as_str(), pal.accent_bright,
-            b2_p.as_str(), b2_s.as_str(), hst.used_bytes as u64, (hst.total_bytes as u64).max(1), Color::rgb(98, 134, 255),
-        );
-        y += card_h + gap;
-        draw_bento(
-            fb, x0, y, card_w, card_h,
-            i18n::tr("Storage & Disk", "存储与磁盘"), b3_pill.as_str(), Color::rgb(232, 152, 24),
-            b3_p.as_str(), b3_s.as_str(), disk_cnt.min(64) as u64, 64, Color::rgb(52, 199, 89),
-        );
-        draw_bento(
-            fb, x0 + card_w + gap, y, card_w, card_h,
-            i18n::tr("Network & SMP", "网络与多核"), b4_pill.as_str(), net_col,
-            b4_p.as_str(), b4_s.as_str(), smp_s.online_cpus as u64, (smp_s.total_cpus as u64).max(1), net_col,
-        );
-        y += card_h + gap;
-    } else {
-        let compact_h = 64usize;
-        draw_bento(
-            fb, x0, y, card_w, compact_h,
-            i18n::tr("Memory PMM", "物理内存"), b1_pill.as_str(), Color::rgb(34, 184, 88),
-            b1_p.as_str(), b1_s.as_str(), p.used_frames as u64, (p.total_frames as u64).max(1), pal.accent,
-        );
-        y += compact_h + 6;
-        draw_bento(
-            fb, x0, y, card_w, compact_h,
-            i18n::tr("Kernel Heap", "内核堆内存"), b2_pill.as_str(), pal.accent_bright,
-            b2_p.as_str(), b2_s.as_str(), hst.used_bytes as u64, (hst.total_bytes as u64).max(1), Color::rgb(98, 134, 255),
-        );
-        y += compact_h + 6;
-        draw_bento(
-            fb, x0, y, card_w, compact_h,
-            i18n::tr("Storage & Disk", "存储与磁盘"), b3_pill.as_str(), Color::rgb(232, 152, 24),
-            b3_p.as_str(), b3_s.as_str(), disk_cnt.min(64) as u64, 64, Color::rgb(52, 199, 89),
-        );
-        y += compact_h + 6;
-        draw_bento(
-            fb, x0, y, card_w, compact_h,
-            i18n::tr("Network & SMP", "网络与多核"), b4_pill.as_str(), net_col,
-            b4_p.as_str(), b4_s.as_str(), smp_s.online_cpus as u64, (smp_s.total_cpus as u64).max(1), net_col,
-        );
-        y += compact_h + 6;
-    }
-
-    // 3. Concise System Health & Services Footer Card
-    let rem_h = max_y.saturating_sub(y);
-    if rem_h >= 40 {
-        let fh = rem_h.min(66);
-        fb.fill_rounded_rect(x0, y, inner_w, fh, 11, card_bg);
-        fb.draw_rounded_rect_outline_alpha(x0, y, inner_w, fh, 11, card_border, 148);
-
-        let secs = pit::uptime_secs();
-        let usb_cnt = crate::drivers::xhci::info().map(|u| u.devices.len()).unwrap_or(0);
-        let (aud_vol, aud_mute, _) = crate::drivers::audio::mixer_state();
-        let aud_tag = crate::drivers::audio::info().map(|a| a.backend.name()).unwrap_or("none");
-        let wdt = task::wdt_stats();
-
-        let mut f_line = StackBuf::<96>::new();
-        let _ = write!(
-            f_line,
-            "Uptime {:02}:{:02}:{:02}  |  USB {}  |  {} {}%{}  |  WDT {}",
-            secs / 3600,
-            (secs % 3600) / 60,
-            secs % 60,
-            usb_cnt,
-            aud_tag,
-            aud_vol,
-            if aud_mute { "M" } else { "" },
-            if wdt.healthy { "OK" } else { "WARN" }
-        );
-        ttf::draw_str(fb, x0 + 12, y + 10, f_line.as_str(), 11, pal.text_primary, inner_w.saturating_sub(24));
-
-        if fh >= 48 {
-            f_line.clear();
-            if httpd::is_enabled() {
-                let _ = write!(
-                    f_line,
-                    "Ed25519 + TLS 1.3 + QuickJS  |  HTTP :{} ON ({} req)  |  {} snaps",
-                    httpd::HTTP_PORT,
-                    httpd::request_count(),
-                    sandbox::snap_list().len()
-                );
-            } else {
-                let _ = write!(
-                    f_line,
-                    "Ed25519 + TLS 1.3 + QuickJS  |  Apps {}/{}  |  IoT {}",
-                    pkg::installed().len(),
-                    pkg::catalog().len(),
-                    iot::list().len()
-                );
-            }
+            // Kernel Heap Card
+            let hx = lo.x0 + cw + gap;
+            fb.fill_rounded_rect(hx, y, cw, top_card_h, 10, card_bg);
+            fb.draw_rounded_rect_outline_alpha(hx, y, cw, top_card_h, 10, card_border, 156);
+            let mut h_pill = StackBuf::<16>::new();
+            let _ = write!(h_pill, "{}%", heap_pct);
+            let hpw = ttf::text_width_px(h_pill.as_str(), 10) + 10;
             ttf::draw_str(
                 fb,
-                x0 + 12,
-                y + 30,
-                f_line.as_str(),
+                hx + 10,
+                y + 8,
+                i18n::tr("Kernel Heap", "内核堆内存"),
                 11,
-                if wdt.healthy { Color::rgb(34, 184, 88) } else { color::TERM_AMBER },
-                inner_w.saturating_sub(24),
+                pal.text_primary,
+                cw.saturating_sub(hpw + 22),
+            );
+            fb.fill_rounded_rect_alpha(
+                hx + cw.saturating_sub(hpw + 8),
+                y + 7,
+                hpw,
+                16,
+                8,
+                Color::rgb(129, 140, 248),
+                40,
+            );
+            ttf::draw_str(
+                fb,
+                hx + cw.saturating_sub(hpw + 3),
+                y + 9,
+                h_pill.as_str(),
+                10,
+                Color::rgb(129, 140, 248),
+                hpw,
+            );
+            let mut h_main = StackBuf::<36>::new();
+            let _ = write!(h_main, "{} / {} KiB", heap_used_kib, heap_total_kib);
+            ttf::draw_str(fb, hx + 10, y + 28, h_main.as_str(), 13, pal.accent_bright, cw.saturating_sub(20));
+            let mut h_sub = StackBuf::<44>::new();
+            let _ = write!(h_sub, "{} KiB free · {} allocs", heap_free_kib, hst.alloc_count);
+            ttf::draw_str(fb, hx + 10, y + 46, h_sub.as_str(), 10, pal.text_muted, cw.saturating_sub(20));
+            draw_progress_bar(
+                fb,
+                hx + 10,
+                y + top_card_h.saturating_sub(15),
+                cw.saturating_sub(20),
+                7,
+                hst.used_bytes as u64,
+                (hst.total_bytes as u64).max(1),
+                Color::rgb(129, 140, 248),
+                track_bg,
+                card_border,
+            );
+            y += top_card_h + gap;
+        }
+
+        // Card 3: VMM / Swap / PageCache card
+        let rem_h = bottom_limit.saturating_sub(y);
+        if rem_h >= 48 {
+            let ch3 = rem_h.min(96);
+            fb.fill_rounded_rect(lo.x0, y, lo.inner_w, ch3, 10, card_bg);
+            fb.draw_rounded_rect_outline_alpha(lo.x0, y, lo.inner_w, ch3, 10, card_border, 156);
+            ttf::draw_str(
+                fb,
+                lo.x0 + 10,
+                y + 8,
+                i18n::tr("VMM · Swap · Page Cache", "虚拟内存 · 交换分区 · 页缓存"),
+                11,
+                pal.text_primary,
+                lo.inner_w.saturating_sub(90),
+            );
+            let vmm_col = if vmm_ok { Color::rgb(34, 184, 88) } else { Color::rgb(239, 68, 68) };
+            let vmm_tag = if vmm_ok { "VMM PASS" } else { "VMM FAIL" };
+            let vtw = ttf::text_width_px(vmm_tag, 10) + 10;
+            fb.fill_rounded_rect_alpha(lo.x0 + lo.inner_w.saturating_sub(vtw + 8), y + 7, vtw, 16, 8, vmm_col, 36);
+            ttf::draw_str(fb, lo.x0 + lo.inner_w.saturating_sub(vtw + 3), y + 9, vmm_tag, 10, vmm_col, vtw);
+
+            let mut l1 = StackBuf::<96>::new();
+            let _ = write!(
+                l1,
+                "Swap {}/{} slots ({}) · in {} / out {} · OOM {}",
+                sw.used_slots,
+                sw.total_slots,
+                if sw.disk_backed { "disk" } else { "ramfs" },
+                sw.swap_ins,
+                sw.swap_outs,
+                sw.oom_kills
+            );
+            ttf::draw_str(fb, lo.x0 + 10, y + 28, l1.as_str(), 11, pal.text_primary, lo.inner_w.saturating_sub(20));
+
+            if ch3 >= 66 {
+                let mut l2 = StackBuf::<96>::new();
+                let _ = write!(
+                    l2,
+                    "CoW Faults: {} · PageCache: CRC32 LRU 4KiB · Display {}x{} ({})",
+                    cow_cnt,
+                    summary.fb.width,
+                    summary.fb.height,
+                    ui_plugin.id()
+                );
+                ttf::draw_str(fb, lo.x0 + 10, y + 47, l2.as_str(), 10, pal.text_muted, lo.inner_w.saturating_sub(20));
+            }
+            if ch3 >= 82 {
+                draw_progress_bar(
+                    fb,
+                    lo.x0 + 10,
+                    y + ch3.saturating_sub(14),
+                    lo.inner_w.saturating_sub(20),
+                    6,
+                    sw.used_slots as u64,
+                    (sw.total_slots as u64).max(1),
+                    Color::rgb(245, 158, 11),
+                    track_bg,
+                    card_border,
+                );
+            }
+        }
+
+        // Bottom live Memory Pressure Sparkline Chart
+        if let Some(sr) = lo.spark_rect {
+            let cur = self.mem_hist[MONITOR_HIST_LEN - 1];
+            let mut rlbl = StackBuf::<44>::new();
+            let _ = write!(rlbl, "{}% · {} / {} MiB", cur, used_mib, total_mib);
+            Self::draw_sparkline(
+                fb,
+                sr,
+                i18n::tr("Memory Pressure", "内存压力历史"),
+                rlbl.as_str(),
+                &self.mem_hist,
+                Color::rgb(168, 85, 247),
+                pal,
+                is_light,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_disk_tab(
+        &self,
+        fb: &mut Framebuffer,
+        lo: &MonitorLayout,
+        pal: ThemePalette,
+        is_light: bool,
+        card_bg: Color,
+        track_bg: Color,
+        card_border: Color,
+    ) {
+        let disks = block::list_disks();
+        let fst = fs::stats();
+        let disk_files = fs::list_disk().len();
+        let trash_cnt = fs::list_trash().len();
+        let ro = fs::is_disk_readonly();
+        let snap_cnt = sandbox::snap_list().len();
+        let pci_cnt = pci::devices().len();
+        let usb_cnt = crate::drivers::xhci::info().map(|u| u.devices.len()).unwrap_or(0);
+
+        let gap = 8usize;
+        let y0 = lo.kpi_y;
+        let total_h = lo.max_y.saturating_sub(y0);
+        let bottom_h = if total_h >= 190 { 104usize } else { 78usize };
+        let dev_h = total_h.saturating_sub(bottom_h + gap);
+
+        // Card 1: Attached Block Devices List
+        if dev_h >= 60 {
+            fb.fill_rounded_rect(lo.x0, y0, lo.inner_w, dev_h, 10, card_bg);
+            fb.draw_rounded_rect_outline_alpha(lo.x0, y0, lo.inner_w, dev_h, 10, card_border, 156);
+
+            let mut hdr = StackBuf::<48>::new();
+            let _ = write!(
+                hdr,
+                "{} ({})",
+                i18n::tr("Attached Block Devices", "已挂载块设备"),
+                disks.len()
+            );
+            ttf::draw_str(fb, lo.x0 + 10, y0 + 8, hdr.as_str(), 11, pal.text_primary, lo.inner_w.saturating_sub(90));
+            let bus_tag = block::active_bus_name();
+            let btw = ttf::text_width_px(bus_tag, 10) + 10;
+            fb.fill_rounded_rect_alpha(
+                lo.x0 + lo.inner_w.saturating_sub(btw + 8),
+                y0 + 7,
+                btw,
+                16,
+                8,
+                Color::rgb(232, 152, 24),
+                38,
+            );
+            ttf::draw_str(
+                fb,
+                lo.x0 + lo.inner_w.saturating_sub(btw + 3),
+                y0 + 9,
+                bus_tag,
+                10,
+                Color::rgb(232, 152, 24),
+                btw,
+            );
+
+            fb.fill_rect_alpha(lo.x0 + 8, y0 + 27, lo.inner_w.saturating_sub(16), 1, card_border, 120);
+
+            let row_y0 = y0 + 32;
+            let row_h = 26usize;
+            let vis = (dev_h.saturating_sub(36) / row_h).max(1);
+            let max_s = disks.len().saturating_sub(vis);
+            let scroll = self.scroll.min(max_s);
+
+            if disks.is_empty() {
+                ttf::draw_str(
+                    fb,
+                    lo.x0 + 12,
+                    row_y0 + 6,
+                    i18n::tr("No physical block device attached (RAMFS mode)", "未检测到物理块设备（内存文件系统模式）"),
+                    11,
+                    pal.text_muted,
+                    lo.inner_w.saturating_sub(24),
+                );
+            } else {
+                let end = (scroll + vis).min(disks.len());
+                for (i, d) in disks[scroll..end].iter().enumerate() {
+                    let ry = row_y0 + i * row_h;
+                    if i % 2 == 1 {
+                        fb.fill_rect_alpha(
+                            lo.x0 + 4,
+                            ry,
+                            lo.inner_w.saturating_sub(16),
+                            row_h,
+                            if is_light { Color::rgb(0, 0, 0) } else { Color::rgb(255, 255, 255) },
+                            10,
+                        );
+                    }
+                    let bus_col = match d.bus {
+                        block::BlockBus::Nvme => Color::rgb(168, 85, 247),
+                        block::BlockBus::Ahci => Color::rgb(56, 189, 248),
+                        block::BlockBus::VirtioBlk => Color::rgb(34, 184, 88),
+                        block::BlockBus::Usb => Color::rgb(245, 158, 11),
+                    };
+                    let bname = d.bus.name();
+                    let bw = (ttf::text_width_px(bname, 10) + 10).min(64);
+                    fb.fill_rounded_rect_alpha(lo.x0 + 8, ry + 5, bw, 16, 4, bus_col, 38);
+                    ttf::draw_str(fb, lo.x0 + 12, ry + 7, bname, 10, bus_col, bw.saturating_sub(4));
+
+                    let bytes = d.sectors.saturating_mul(d.lba_bytes.max(512) as u64);
+                    let mib = bytes / MIB;
+                    let mut cap = StackBuf::<40>::new();
+                    if mib > 0 {
+                        let _ = write!(cap, "{} MiB ({}s)", mib, d.sectors);
+                    } else {
+                        let _ = write!(cap, "{} KiB ({}s)", bytes / 1024, d.sectors);
+                    }
+                    let cap_w = ttf::text_width_px(cap.as_str(), 10).min(lo.inner_w / 2);
+                    let cap_x = lo.x0 + lo.inner_w.saturating_sub(cap_w + 14);
+                    let mx_start = lo.x0 + 14 + bw;
+                    let model_w = cap_x.saturating_sub(mx_start + 8);
+                    let mut mline = StackBuf::<56>::new();
+                    let _ = write!(
+                        mline,
+                        "{}{}",
+                        d.model_str(),
+                        if d.has_fat32 { " [FAT32]" } else { "" }
+                    );
+                    ttf::draw_str(fb, mx_start, ry + 6, mline.as_str(), 11, pal.text_primary, model_w);
+                    ttf::draw_str(fb, cap_x, ry + 7, cap.as_str(), 10, pal.text_muted, cap_w + 4);
+                }
+            }
+            fb.draw_apple_scrollbar(
+                lo.x0 + lo.inner_w.saturating_sub(9),
+                row_y0,
+                dev_h.saturating_sub(36),
+                scroll,
+                vis,
+                disks.len(),
+                false,
+                !is_light,
+            );
+        }
+
+        // Bottom Storage Cards: RAMFS + FAT32 / Trash / RO-RW
+        let by = y0 + dev_h + gap;
+        if by + 56 <= lo.max_y {
+            let bh = lo.max_y.saturating_sub(by);
+            let two_col = lo.inner_w >= 270;
+            if two_col {
+                let cw = lo.inner_w.saturating_sub(gap) / 2;
+                // RAMFS Card
+                fb.fill_rounded_rect(lo.x0, by, cw, bh, 10, card_bg);
+                fb.draw_rounded_rect_outline_alpha(lo.x0, by, cw, bh, 10, card_border, 156);
+                ttf::draw_str(
+                    fb,
+                    lo.x0 + 10,
+                    by + 8,
+                    i18n::tr("RAMFS & Snapshots", "内存卷与快照"),
+                    11,
+                    pal.text_primary,
+                    cw.saturating_sub(20),
+                );
+                let mut r_main = StackBuf::<36>::new();
+                let _ = write!(r_main, "{} files · {} KiB", fst.file_count, fst.total_bytes / 1024);
+                ttf::draw_str(fb, lo.x0 + 10, by + 28, r_main.as_str(), 12, pal.accent_bright, cw.saturating_sub(20));
+                let mut r_sub = StackBuf::<44>::new();
+                let _ = write!(r_sub, "Snaps {} · PCI {} · USB {}", snap_cnt, pci_cnt, usb_cnt);
+                ttf::draw_str(fb, lo.x0 + 10, by + 48, r_sub.as_str(), 10, pal.text_muted, cw.saturating_sub(20));
+                if bh >= 78 {
+                    draw_progress_bar(
+                        fb,
+                        lo.x0 + 10,
+                        by + bh.saturating_sub(14),
+                        cw.saturating_sub(20),
+                        6,
+                        (fst.file_count as u64).min(64),
+                        64,
+                        Color::rgb(56, 189, 248),
+                        track_bg,
+                        card_border,
+                    );
+                }
+
+                // FAT32 / Trash / RO-RW Card
+                let fx = lo.x0 + cw + gap;
+                fb.fill_rounded_rect(fx, by, cw, bh, 10, card_bg);
+                fb.draw_rounded_rect_outline_alpha(fx, by, cw, bh, 10, card_border, 156);
+                let mode_tag = if ro { "RO" } else { "RW" };
+                let mode_col = if ro { Color::rgb(245, 158, 11) } else { Color::rgb(34, 184, 88) };
+                fb.fill_rounded_rect_alpha(fx + cw.saturating_sub(36), by + 7, 28, 16, 8, mode_col, 38);
+                ttf::draw_str(fb, fx + cw.saturating_sub(30), by + 9, mode_tag, 10, mode_col, 24);
+                ttf::draw_str(
+                    fb,
+                    fx + 10,
+                    by + 8,
+                    i18n::tr("FAT32 & Trash", "磁盘卷与废纸篓"),
+                    11,
+                    pal.text_primary,
+                    cw.saturating_sub(48),
+                );
+                let mut f_main = StackBuf::<36>::new();
+                let _ = write!(f_main, "FAT32 {} · Trash {}", disk_files, trash_cnt);
+                ttf::draw_str(fb, fx + 10, by + 28, f_main.as_str(), 12, pal.accent_bright, cw.saturating_sub(20));
+                let mut f_sub = StackBuf::<44>::new();
+                let _ = write!(
+                    f_sub,
+                    "Mount: {} · {}",
+                    if fs::is_disk_mounted() { "/disk" } else { "unmounted" },
+                    if ro { "Read-Only" } else { "Read-Write" }
+                );
+                ttf::draw_str(fb, fx + 10, by + 48, f_sub.as_str(), 10, pal.text_muted, cw.saturating_sub(20));
+                if bh >= 78 {
+                    draw_progress_bar(
+                        fb,
+                        fx + 10,
+                        by + bh.saturating_sub(14),
+                        cw.saturating_sub(20),
+                        6,
+                        (disk_files as u64).min(64),
+                        64,
+                        mode_col,
+                        track_bg,
+                        card_border,
+                    );
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_network_tab(
+        &self,
+        fb: &mut Framebuffer,
+        lo: &MonitorLayout,
+        continuity_on: bool,
+        pal: ThemePalette,
+        is_light: bool,
+        card_bg: Color,
+        card_border: Color,
+    ) {
+        let up = net::is_up();
+        let cfg = net::config();
+        let (tx, rx) = nic::stats();
+        let drv = nic::active_kind().name();
+        let dhcp = net::is_dhcp_bound();
+        let http_on = httpd::is_enabled();
+        let http_reqs = httpd::request_count();
+        let peers = superdev::peer_count();
+        let iot_cnt = iot::list().len();
+
+        let gap = 8usize;
+        let mut y = lo.kpi_y;
+        let bottom_limit = lo
+            .spark_rect
+            .map(|r| r.1.saturating_sub(gap))
+            .unwrap_or(lo.max_y);
+        let avail_h = bottom_limit.saturating_sub(y);
+
+        // Card 1: Active NIC & IPv4 Config
+        let c1_h = if avail_h >= 164 { 92usize } else { (avail_h * 56 / 100).max(58) };
+        if y + c1_h <= bottom_limit {
+            fb.fill_rounded_rect(lo.x0, y, lo.inner_w, c1_h, 10, card_bg);
+            fb.draw_rounded_rect_outline_alpha(lo.x0, y, lo.inner_w, c1_h, 10, card_border, 156);
+
+            let st_col = if up { Color::rgb(34, 184, 88) } else { Color::rgb(245, 158, 11) };
+            let mut st_tag = StackBuf::<24>::new();
+            let _ = write!(st_tag, "{} · {}", drv, if up { "UP" } else { "OFF" });
+            let stw = (ttf::text_width_px(st_tag.as_str(), 10) + 12).min(lo.inner_w / 2);
+            ttf::draw_str(
+                fb,
+                lo.x0 + 10,
+                y + 8,
+                i18n::tr("Active Network Interface", "活动网络接口"),
+                11,
+                pal.text_primary,
+                lo.inner_w.saturating_sub(stw + 22),
+            );
+            fb.fill_rounded_rect_alpha(lo.x0 + lo.inner_w.saturating_sub(stw + 8), y + 7, stw, 16, 8, st_col, 38);
+            ttf::draw_str(
+                fb,
+                lo.x0 + lo.inner_w.saturating_sub(stw + 3),
+                y + 9,
+                st_tag.as_str(),
+                10,
+                st_col,
+                stw.saturating_sub(4),
+            );
+
+            let mut ip_s = StackBuf::<64>::new();
+            let _ = write!(
+                ip_s,
+                "IPv4 {}.{}.{}.{}  ({})",
+                cfg.ip[0],
+                cfg.ip[1],
+                cfg.ip[2],
+                cfg.ip[3],
+                if dhcp { "DHCP" } else { "Static" }
+            );
+            ttf::draw_str(fb, lo.x0 + 10, y + 29, ip_s.as_str(), 12, pal.accent_bright, lo.inner_w.saturating_sub(20));
+
+            let mut gw_s = StackBuf::<80>::new();
+            let _ = write!(
+                gw_s,
+                "GW {}.{}.{}.{}  ·  DNS {}.{}.{}.{}:{}",
+                cfg.gateway[0],
+                cfg.gateway[1],
+                cfg.gateway[2],
+                cfg.gateway[3],
+                cfg.dns[0],
+                cfg.dns[1],
+                cfg.dns[2],
+                cfg.dns[3],
+                cfg.dns_port
+            );
+            ttf::draw_str(fb, lo.x0 + 10, y + 49, gw_s.as_str(), 10, pal.text_muted, lo.inner_w.saturating_sub(20));
+
+            if c1_h >= 78 {
+                let mut pkt_s = StackBuf::<64>::new();
+                let _ = write!(pkt_s, "TX Packets: {}   ·   RX Packets: {}", tx, rx);
+                ttf::draw_str(fb, lo.x0 + 10, y + 68, pkt_s.as_str(), 11, pal.text_primary, lo.inner_w.saturating_sub(20));
+            }
+            y += c1_h + gap;
+        }
+
+        // Card 2: HTTPD / SuperDev / IoT Live Services
+        let rem_h = bottom_limit.saturating_sub(y);
+        if rem_h >= 46 {
+            let c2_h = rem_h.min(82);
+            fb.fill_rounded_rect(lo.x0, y, lo.inner_w, c2_h, 10, card_bg);
+            fb.draw_rounded_rect_outline_alpha(lo.x0, y, lo.inner_w, c2_h, 10, card_border, 156);
+            ttf::draw_str(
+                fb,
+                lo.x0 + 10,
+                y + 8,
+                i18n::tr("Live Network Services", "实时网络服务"),
+                11,
+                pal.text_primary,
+                lo.inner_w.saturating_sub(20),
+            );
+            let mut svc_line = StackBuf::<80>::new();
+            let _ = write!(
+                svc_line,
+                "HTTPD :{} {} ({} req)  ·  TLS 1.3 + QUIC",
+                httpd::HTTP_PORT,
+                if http_on { "ON" } else { "OFF" },
+                http_reqs
+            );
+            ttf::draw_str(
+                fb,
+                lo.x0 + 10,
+                y + 28,
+                svc_line.as_str(),
+                11,
+                if http_on { Color::rgb(34, 184, 88) } else { pal.text_muted },
+                lo.inner_w.saturating_sub(20),
+            );
+            if c2_h >= 58 {
+                svc_line.clear();
+                let _ = write!(
+                    svc_line,
+                    "SuperDev {} peers (Continuity {})  ·  IoT Hub {} devices",
+                    peers,
+                    if continuity_on { "ON" } else { "OFF" },
+                    iot_cnt
+                );
+                ttf::draw_str(fb, lo.x0 + 10, y + 48, svc_line.as_str(), 10, pal.text_muted, lo.inner_w.saturating_sub(20));
+            }
+        }
+
+        // Bottom live Network Activity Sparkline Chart
+        if let Some(sr) = lo.spark_rect {
+            let mut rlbl = StackBuf::<44>::new();
+            let _ = write!(rlbl, "TX {} · RX {}", tx, rx);
+            Self::draw_sparkline(
+                fb,
+                sr,
+                i18n::tr("Network Activity", "网络吞吐历史"),
+                rlbl.as_str(),
+                &self.net_hist,
+                Color::rgb(34, 184, 88),
+                pal,
+                is_light,
             );
         }
     }
@@ -8905,7 +10675,7 @@ fn render_terminal_prompt_only(
     draw_prompt_line(fb, x, y, max_w, max_y, term, blink_on, pal);
 }
 
-/// Self-test for v68.0.0 Desktop features: Liquid Glass ContextMenu clamping & hit-testing,
+/// Self-test for v69.0.0 Desktop features: Liquid Glass ContextMenu clamping & hit-testing,
 /// Finder file extension associations, and SystemPrefs config round-trip.
 #[allow(dead_code)]
 pub fn desktop_v64_selftest() -> bool {
@@ -8997,7 +10767,7 @@ pub fn desktop_v64_selftest() -> bool {
     }
 }
 
-/// Self-test for v68.0.0 Desktop UX upgrades: Finder `.wapp` classification,
+/// Self-test for v69.0.0 Desktop UX upgrades: Finder `.wapp` classification,
 /// Finder keyboard navigation & live `/` filter, and signed `.wapp` Desktop shortcut pinning.
 #[allow(dead_code)]
 pub fn desktop_v66_ux_selftest() -> bool {
@@ -9218,7 +10988,7 @@ fn cycle_switcher_index(cur: usize, delta: isize, len: usize) -> usize {
     }
 }
 
-/// Self-test for v68.0.0 Apple Sequoia window management, overlays, Spotlight, and 7-slot menu bar.
+/// Self-test for v69.0.0 Apple Sequoia window management, overlays, Spotlight, and 7-slot menu bar.
 #[allow(dead_code)]
 pub fn desktop_apple_v67_selftest() -> bool {
     let work = (0usize, 26usize, 1024usize, 674usize);
@@ -9435,7 +11205,7 @@ fn is_ibeam_in_text_pane(win: &Window, idx: usize, mx: usize, my: usize) -> bool
     }
 }
 
-/// Self-test for WMOS v68.0.0 Apple Golden Master polish:
+/// Self-test for WMOS v69.0.0 Apple Golden Master polish:
 /// iPadOS top-center toast placement, global macOS shortcut routing, `CursorStyle::IBeam`
 /// hit detection, and shell-aware Pinyin IME floating bar bounds.
 #[allow(dead_code)]
@@ -9493,6 +11263,110 @@ pub fn desktop_v68_gm_selftest() -> bool {
     if ipad_toast_ok && shortcuts_ok && ibeam_ok && ime_pos_ok {
         crate::serial_println!(
             "[wmos] desktop_v68_gm selftest ok ipad_toast=ok shortcuts=ok ibeam=ok ime_pos=ok"
+        );
+        true
+    } else {
+        false
+    }
+}
+
+/// Self-test for WMOS v69.0.0 Apple Activity Monitor Pro:
+/// 4-tab switching, rolling 48-sample sparkline ring buffers, merged Ring-3 + Ring-0 process/task
+/// table, and kernel-task Force Quit protection.
+#[allow(dead_code)]
+pub fn monitor_v69_selftest() -> bool {
+    let mut mon = ActivityMonitorState::new();
+    let win = Window {
+        x: 40,
+        y: 40,
+        w: 440,
+        h: 420,
+        title: "Activity Monitor",
+        active: true,
+    };
+
+    // 1. Verify all 4 segmented tabs switch cleanly via state API and mouse clicks
+    let mut tabs_ok = mon.tab == MonitorTab::Cpu;
+    mon.set_tab(MonitorTab::Memory);
+    tabs_ok &= mon.tab == MonitorTab::Memory;
+    mon.set_tab(MonitorTab::Disk);
+    tabs_ok &= mon.tab == MonitorTab::Disk;
+    mon.set_tab(MonitorTab::Network);
+    tabs_ok &= mon.tab == MonitorTab::Network;
+    mon.set_tab(MonitorTab::Cpu);
+    tabs_ok &= mon.tab == MonitorTab::Cpu;
+    if let Some(lo) = mon.compute_layout(&win) {
+        let (tx, ty, tw, th) = lo.tab_bar;
+        for (i, expected) in MonitorTab::ALL.iter().enumerate() {
+            let cx = tx + (i * tw) / 4 + (tw / 8).max(2);
+            let cy = ty + th / 2;
+            let _ = mon.handle_mouse(&win, cx, cy, true);
+            tabs_ok &= mon.tab == *expected;
+        }
+        mon.set_tab(MonitorTab::Cpu);
+    } else {
+        tabs_ok = false;
+    }
+
+    // 2. Verify sample_tick() rolling 48-sample sparkline ring-buffer progression
+    mon.sample_tick();
+    let cpu_first = mon.cpu_hist[MONITOR_HIST_LEN - 1];
+    let mem_first = mon.mem_hist[MONITOR_HIST_LEN - 1];
+    let net_first = mon.net_hist[MONITOR_HIST_LEN - 1];
+    mon.cpu_hist[MONITOR_HIST_LEN - 1] = 73;
+    mon.mem_hist[MONITOR_HIST_LEN - 1] = 42;
+    mon.net_hist[MONITOR_HIST_LEN - 1] = 19;
+    mon.sample_tick();
+    let sparkline_ok = mon.hist_samples == 2
+        && cpu_first <= 100
+        && mem_first <= 100
+        && net_first <= 100
+        && mon.cpu_hist[MONITOR_HIST_LEN - 2] == 73
+        && mon.mem_hist[MONITOR_HIST_LEN - 2] == 42
+        && mon.net_hist[MONITOR_HIST_LEN - 2] == 19;
+
+    // 3. Verify live task + proc table merge, filter, and Force Quit kernel-task protection
+    let synth_procs = [crate::user::proc::ProcInfo {
+        pid: 999,
+        ppid: 1,
+        uid: 0,
+        gid: 0,
+        cpu_id: 0,
+        state: crate::user::proc::ProcState::Running,
+        exit_code: 0,
+        reaped: false,
+        start_tick: 10,
+        end_tick: 55,
+        program: String::from("demo_app"),
+        stdout: String::new(),
+    }];
+    let synth_tasks = [task::TaskInfo {
+        id: 0,
+        name: "kernel_idle",
+        priority: task::TaskPriority::Idle,
+        state: task::TaskState::Running,
+        switches: 120,
+        ticks: 240,
+    }];
+    let merged = mon.merge_rows(&synth_procs, &synth_tasks, 60);
+    let live_rows = mon.collect_rows();
+    let has_both = merged.len() == 2
+        && merged.iter().any(|r| r.is_ring3 && r.id == 999 && r.activity == 45)
+        && merged.iter().any(|r| !r.is_ring3 && r.id == 0 && r.activity == 120);
+
+    mon.selected_key = Some((false, 0));
+    let fq_changed = mon.force_quit_selected();
+    let protected_ok = fq_changed
+        && mon
+            .notice
+            .as_ref()
+            .map_or(false, |(msg, is_warn)| *is_warn && msg.contains("Kernel tasks are protected"));
+
+    let proc_table_ok = has_both && protected_ok && (live_rows.len() >= task::list().len());
+
+    if tabs_ok && sparkline_ok && proc_table_ok {
+        crate::serial_println!(
+            "[wmos] monitor_v69 selftest ok tabs=ok sparkline=ok proc_table=ok"
         );
         true
     } else {

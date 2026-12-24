@@ -1346,43 +1346,79 @@ fn draw_files_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize, v
     let _ = write!(hdr, "Storage & VFS ({} files)", display_count);
     c.draw_text_semibold_clipped(x + pad, y + pad, inner_w, hdr.as_str(), 0xFFFFFF);
 
-    let mut blk_line = FixedBuf::<36>::new();
-    let _ = write!(
-        blk_line,
-        "/dev/vda  {} sec ({} KiB)",
-        view.virtio_blk_sectors,
-        view.virtio_blk_sectors / 2
-    );
+    let mut blk_name = FixedBuf::<28>::new();
+    let _ = write!(blk_name, "/dev/vda ({}s)", view.virtio_blk_sectors);
+    let mut blk_sz = FixedBuf::<14>::new();
+    let _ = write!(blk_sz, "{} KiB", view.virtio_blk_sectors / 2);
 
     let row_h = if h >= 170 { 22 } else { 17 };
     let list_y = y + pad + 16;
     let avail_h = (y + h).saturating_sub(list_y + 6);
-    let max_rows = (avail_h / row_h).min(1 + vfs_count);
+    let col_hdr_h = if avail_h >= row_h + 18 { 16usize } else { 0usize };
+    let body_avail = avail_h.saturating_sub(col_hdr_h);
+    let max_rows = (body_avail / row_h).min(1 + vfs_count);
     if max_rows == 0 {
         return;
     }
 
-    // Single Apple Inset Grouped translucent file list with hairline dividers (zero per-row borders)
-    let list_h = max_rows * row_h;
-    c.fill_rounded_rect(x + pad, list_y, inner_w, list_h, 9, 0x080F20, 150);
+    // Single Apple Inset Grouped translucent file list with Sequoia column header & zebra shading
+    let list_h = col_hdr_h + max_rows * row_h;
+    c.fill_rounded_rect(x + pad, list_y, inner_w, list_h, 9, 0x080F20, 152);
     c.stroke_rounded_rect(x + pad, list_y, inner_w, list_h, 9, 0xFFFFFF, 18);
 
-    // Row 0: Live VirtIO-Blk volume summary
-    let ty0 = list_y + row_h.saturating_sub(8) / 2;
-    c.fill_rounded_rect(x + pad + 6, list_y + 3, 28, row_h.saturating_sub(6), 4, 0x34D399, 52);
-    c.draw_text_clipped(x + pad + 8, ty0, 26, "VOL", 0x34D399, 1);
-    c.draw_text_clipped(x + pad + 40, ty0, inner_w.saturating_sub(48), blk_line.as_str(), 0xE2E8F0, 1);
-    if max_rows > 1 {
-        c.blend_rect(x + pad + 8, list_y + row_h, inner_w.saturating_sub(16), 1, 0xFFFFFF, 20);
+    // Clean column header bar (NAME / SIZE) matching x86_64 Sequoia Finder
+    if col_hdr_h > 0 {
+        c.blend_rect(x + pad + 2, list_y + 1, inner_w.saturating_sub(4), col_hdr_h - 1, 0x1E293B, 130);
+        c.blend_rect(x + pad + 2, list_y + col_hdr_h, inner_w.saturating_sub(4), 1, 0xFFFFFF, 26);
+        let hty = list_y + col_hdr_h.saturating_sub(8) / 2;
+        if inner_w >= 140 {
+            c.draw_text_clipped(x + pad + 8, hty, 28, "KIND", 0x64748B, 1);
+            c.draw_text_clipped(x + pad + 40, hty, inner_w.saturating_sub(88), "NAME", 0x94A3B8, 1);
+            let sz_hdr_x = x + pad + inner_w.saturating_sub(40);
+            c.draw_text_clipped(sz_hdr_x, hty, 36, "SIZE", 0x94A3B8, 1);
+        } else {
+            c.draw_text_clipped(x + pad + 8, hty, inner_w.saturating_sub(52), "NAME", 0x94A3B8, 1);
+            let sz_hdr_x = x + pad + inner_w.saturating_sub(40);
+            c.draw_text_clipped(sz_hdr_x, hty, 36, "SIZE", 0x94A3B8, 1);
+        }
     }
 
-    // Live VFS rows populated directly from `crate::vfs`
+    let rows_y0 = list_y + col_hdr_h;
+
+    // Row 0: Live VirtIO-Blk volume summary
+    let ty0 = rows_y0 + row_h.saturating_sub(8) / 2;
+    c.fill_rounded_rect(x + pad + 6, rows_y0 + 3, 28, row_h.saturating_sub(6), 4, 0x34D399, 52);
+    c.draw_text_clipped(x + pad + 8, ty0, 26, "VOL", 0x34D399, 1);
+    let blk_sz_str = blk_sz.as_str();
+    let blk_sz_w = blk_sz_str.len() * 8;
+    if inner_w > 58 + blk_sz_w {
+        let sz_x = x + pad + inner_w - 8 - blk_sz_w;
+        let name_w = sz_x.saturating_sub(x + pad + 44);
+        c.draw_text_clipped(x + pad + 40, ty0, name_w, blk_name.as_str(), 0xE2E8F0, 1);
+        c.draw_text_clipped(sz_x, ty0, blk_sz_w + 4, blk_sz_str, 0x94A3B8, 1);
+    } else {
+        c.draw_text_clipped(x + pad + 40, ty0, inner_w.saturating_sub(48), blk_name.as_str(), 0xE2E8F0, 1);
+    }
+    if max_rows > 1 {
+        c.blend_rect(x + pad + 8, rows_y0 + row_h, inner_w.saturating_sub(16), 1, 0xFFFFFF, 18);
+    }
+
+    // Live VFS rows populated directly from `crate::vfs` with alternating inset shading
     for (idx, entry) in vfs_entries[..vfs_count].iter().enumerate() {
         let row_idx = idx + 1;
         if row_idx >= max_rows {
             break;
         }
-        let ry = list_y + row_idx * row_h;
+        let ry = rows_y0 + row_idx * row_h;
+        if row_idx % 2 == 1 {
+            let shade_h = if row_idx + 1 == max_rows {
+                row_h.saturating_sub(2)
+            } else {
+                row_h
+            };
+            c.blend_rect(x + pad + 2, ry, inner_w.saturating_sub(4), shade_h, 0xFFFFFF, 11);
+        }
+
         let path = entry.path_str();
         let (tag, col) = if entry.is_proc {
             ("PRC", 0xC084FC)
@@ -1417,7 +1453,7 @@ fn draw_files_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize, v
         }
 
         if row_idx + 1 < max_rows {
-            c.blend_rect(x + pad + 8, ry + row_h, inner_w.saturating_sub(16), 1, 0xFFFFFF, 20);
+            c.blend_rect(x + pad + 8, ry + row_h, inner_w.saturating_sub(16), 1, 0xFFFFFF, 18);
         }
     }
 }
@@ -1428,82 +1464,190 @@ fn draw_sysmon_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize, 
     }
     let pad = 10usize.min(w / 14).max(6);
     let inner_w = w.saturating_sub(pad * 2);
+    let y_limit = y + h.saturating_sub(pad);
 
-    let mut hdr = FixedBuf::<40>::new();
+    // 1. Crisp Apple-style Segmented Mini-Header (`CPU · MEM · BUS`) with zero overlap
+    let mut cy = y + pad;
+    let inline_seg = inner_w >= 216;
+    if inline_seg {
+        let seg_w = 114usize;
+        let seg_x = x + pad + inner_w.saturating_sub(seg_w);
+        let title_max = seg_x.saturating_sub(x + pad + 8);
+        let mut hdr = FixedBuf::<32>::new();
+        let _ = write!(hdr, "Activity \u{00B7} EL{}", view.el);
+        c.draw_text_semibold_clipped(x + pad, cy + 4, title_max, hdr.as_str(), 0xFFFFFF);
+
+        c.fill_rounded_rect(seg_x, cy, seg_w, 16, 6, 0x0B1426, 200);
+        c.stroke_rounded_rect(seg_x, cy, seg_w, 16, 6, 0xFFFFFF, 26);
+        let sw = seg_w / 3;
+        c.fill_rounded_rect(seg_x + 2, cy + 2, sw.saturating_sub(3), 12, 4, 0x2563EB, 210);
+        c.draw_text_clipped(seg_x + 7, cy + 4, sw.saturating_sub(6), "CPU", 0xFFFFFF, 1);
+        c.draw_text_clipped(seg_x + sw + 7, cy + 4, sw.saturating_sub(6), "MEM", 0xCBD5E1, 1);
+        c.draw_text_clipped(seg_x + sw * 2 + 7, cy + 4, sw.saturating_sub(6), "BUS", 0xCBD5E1, 1);
+        cy += 21;
+    } else {
+        let mut hdr = FixedBuf::<28>::new();
+        let _ = write!(hdr, "SysMon \u{00B7} EL{}", view.el);
+        c.draw_text_semibold_clipped(x + pad, cy, inner_w, hdr.as_str(), 0xFFFFFF);
+        cy += 12;
+        if cy + 15 <= y_limit {
+            let seg_w = inner_w.min(120);
+            c.fill_rounded_rect(x + pad, cy, seg_w, 14, 5, 0x0B1426, 195);
+            c.stroke_rounded_rect(x + pad, cy, seg_w, 14, 5, 0xFFFFFF, 24);
+            let sw = seg_w / 3;
+            c.fill_rounded_rect(x + pad + 2, cy + 2, sw.saturating_sub(3), 10, 3, 0x2563EB, 205);
+            c.draw_text_clipped(x + pad + 5, cy + 3, sw.saturating_sub(4), "CPU", 0xFFFFFF, 1);
+            c.draw_text_clipped(x + pad + sw + 5, cy + 3, sw.saturating_sub(4), "MEM", 0xCBD5E1, 1);
+            c.draw_text_clipped(x + pad + sw * 2 + 5, cy + 3, sw.saturating_sub(4), "BUS", 0xCBD5E1, 1);
+            cy += 18;
+        }
+    }
+
+    // 2. Real Kernel Task / Memory / VirtIO Telemetry Inset Grouped Card
+    let hp = heap_percent(view);
+    let mut mac_s = FixedBuf::<24>::new();
+    format_mac(view.virtio_net_mac, &mut mac_s);
+
+    let mut cpu_v = FixedBuf::<32>::new();
     let _ = write!(
-        hdr,
-        "SysMon \u{00B7} EL{} {} {}MHz",
-        view.el,
+        cpu_v,
+        "{} {}MHz",
         crate::ui::cpu_short_name(view.midr),
         view.timer_mhz
     );
-    c.draw_text_semibold_clipped(x + pad, y + pad, inner_w, hdr.as_str(), 0xFFFFFF);
+    let mut irq_v = FixedBuf::<16>::new();
+    let _ = write!(irq_v, "{} irq", view.irq_ticks);
 
-    let mut cy = y + pad + 16;
-    let hp = heap_percent(view);
-    let mut mem_lbl = FixedBuf::<36>::new();
-    let _ = write!(mem_lbl, "Heap {}/{} KiB ({}%)", view.heap_used_kib, view.heap_total_kib, hp);
-    if cy + 22 <= y + h {
-        c.draw_text_clipped(x + pad, cy, inner_w, mem_lbl.as_str(), 0xCBD5E1, 1);
-        c.draw_meter_bar(x + pad, cy + 12, inner_w, 8, hp.max(1), 0xA855F7, 0xF472B6);
-        cy += 28;
+    let mut mem_v = FixedBuf::<28>::new();
+    let _ = write!(mem_v, "{}/{}K ({}%)", view.heap_used_kib, view.heap_total_kib, hp);
+
+    let mut bus_v = FixedBuf::<32>::new();
+    if inner_w >= 230 {
+        let _ = write!(
+            bus_v,
+            "BLK {}s \u{00B7} NET {}",
+            view.virtio_blk_sectors,
+            mac_s.as_str()
+        );
+    } else {
+        let _ = write!(
+            bus_v,
+            "BLK {}s \u{00B7} {}",
+            view.virtio_blk_sectors,
+            if view.virtio_net_mac.is_some() { "NET UP" } else { "NET OFF" }
+        );
+    }
+    let mut vfs_v = FixedBuf::<14>::new();
+    let _ = write!(vfs_v, "{} files", view.vfs_files);
+
+    let rem_total = y_limit.saturating_sub(cy);
+    let row_h = if rem_total >= 136 { 22usize } else { 16usize };
+    let show_rows = if rem_total >= row_h * 3 + 34 {
+        3usize
+    } else if rem_total >= row_h * 2 + 28 {
+        2usize
+    } else if rem_total >= row_h + 6 {
+        1usize
+    } else {
+        0usize
+    };
+
+    if show_rows > 0 {
+        let card_h = show_rows * row_h;
+        c.fill_rounded_rect(x + pad, cy, inner_w, card_h, 9, 0x080F20, 154);
+        c.stroke_rounded_rect(x + pad, cy, inner_w, card_h, 9, 0xFFFFFF, 18);
+
+        let rows: [(&str, u32, &str, &str); 3] = [
+            ("CPU", 0x38BDF8, cpu_v.as_str(), irq_v.as_str()),
+            ("MEM", 0xA855F7, mem_v.as_str(), ""),
+            ("BUS", 0x34D399, bus_v.as_str(), vfs_v.as_str()),
+        ];
+
+        for (ri, &(tag, col, val, right_val)) in rows[..show_rows].iter().enumerate() {
+            let ry = cy + ri * row_h;
+            if ri % 2 == 1 {
+                let sh = if ri + 1 == show_rows { row_h.saturating_sub(2) } else { row_h };
+                c.blend_rect(x + pad + 2, ry, inner_w.saturating_sub(4), sh, 0xFFFFFF, 9);
+            }
+            let ty = ry + row_h.saturating_sub(8) / 2;
+            c.fill_rounded_rect(x + pad + 6, ry + 3, 28, row_h.saturating_sub(6), 4, col, 48);
+            c.draw_text_clipped(x + pad + 8, ty, 26, tag, col, 1);
+
+            if ri == 1 && inner_w >= 196 {
+                let bar_w = (inner_w / 3).clamp(48, 96);
+                let bx = x + pad + inner_w.saturating_sub(bar_w + 8);
+                let val_w = bx.saturating_sub(x + pad + 44);
+                c.draw_text_clipped(x + pad + 40, ty, val_w, val, 0xE2E8F0, 1);
+                c.draw_meter_bar(bx, ry + row_h.saturating_sub(6) / 2, bar_w, 6, hp.max(1), 0xA855F7, 0xF472B6);
+            } else if !right_val.is_empty() && inner_w >= 176 {
+                let rw = text_width(right_val);
+                let rx = x + pad + inner_w.saturating_sub(rw + 8);
+                let val_w = rx.saturating_sub(x + pad + 44);
+                c.draw_text_clipped(x + pad + 40, ty, val_w, val, 0xE2E8F0, 1);
+                c.draw_text_clipped(rx, ty, rw + 4, right_val, 0x94A3B8, 1);
+            } else {
+                c.draw_text_clipped(x + pad + 40, ty, inner_w.saturating_sub(48), val, 0xE2E8F0, 1);
+            }
+
+            if ri + 1 < show_rows {
+                c.blend_rect(x + pad + 8, ry + row_h, inner_w.saturating_sub(16), 1, 0xFFFFFF, 18);
+            }
+        }
+        cy += card_h + 7;
     }
 
-    let mut net_lbl = FixedBuf::<36>::new();
-    let mut mac_s = FixedBuf::<24>::new();
-    format_mac(view.virtio_net_mac, &mut mac_s);
-    let _ = write!(net_lbl, "NIC {} \u{00B7} IRQ {}", mac_s.as_str(), view.irq_ticks);
-    if cy + 14 <= y + h {
-        c.draw_text_clipped(x + pad, cy, inner_w, net_lbl.as_str(), 0x7DD3FC, 1);
-        cy += 16;
-    }
-
-    // Sleek recessed IRQ / scheduler activity chart (header + horizontal gridlines + gradient bars)
-    let chart_h = (y + h).saturating_sub(cy.saturating_add(pad));
-    if chart_h >= 24 && inner_w >= 48 {
+    // 3. Live Rolling Activity Bars Chart (header + quartile gridlines + gradient bars + top caps)
+    let chart_h = y_limit.saturating_sub(cy);
+    if chart_h >= 22 && inner_w >= 48 {
         c.fill_rounded_rect(x + pad, cy, inner_w, chart_h, 9, 0x080F20, 165);
         c.stroke_rounded_rect(x + pad, cy, inner_w, chart_h, 9, 0xFFFFFF, 18);
 
-        let top_pad = if chart_h >= 84 {
+        let top_pad = if chart_h >= 66 {
             c.draw_text_clipped(
                 x + pad + 10,
-                cy + 8,
+                cy + 7,
                 inner_w.saturating_sub(20),
-                "SCHEDULER & IRQ ACTIVITY",
+                "LIVE ACTIVITY \u{00B7} CPU & IRQ",
                 0x94A3B8,
                 1,
             );
-            c.blend_rect(x + pad + 10, cy + 20, inner_w.saturating_sub(20), 1, 0xFFFFFF, 18);
-            26usize
+            c.blend_rect(x + pad + 10, cy + 18, inner_w.saturating_sub(20), 1, 0xFFFFFF, 18);
+            23usize
         } else {
-            6usize
+            5usize
         };
         let plot_y = cy + top_pad;
-        let plot_h = chart_h.saturating_sub(top_pad + 8).max(8);
+        let plot_h = chart_h.saturating_sub(top_pad + 6).max(8);
 
-        // Subtle horizontal quartile reference hairlines
-        if plot_h >= 48 {
+        if plot_h >= 42 {
             for q in 1..=3usize {
                 let gy = plot_y + (plot_h * q) / 4;
                 c.blend_rect(x + pad + 8, gy, inner_w.saturating_sub(16), 1, 0xFFFFFF, 14);
             }
         }
 
-        let bars = (inner_w / 11).clamp(6, 20);
+        let bars = (inner_w / 10).clamp(6, 24);
         let bw = (inner_w.saturating_sub(18) / bars).saturating_sub(3).max(2);
         let step_x = bw + 3;
         let total_bars_w = bars * bw + (bars.saturating_sub(1)) * 3;
         let start_x = x + pad + inner_w.saturating_sub(total_bars_w) / 2;
-        let seed = view.irq_ticks.wrapping_add(view.uptime_ms / 17).wrapping_add(13);
+        let seed = view
+            .irq_ticks
+            .wrapping_add(view.uptime_ms / 17)
+            .wrapping_add((hp as u64).wrapping_mul(3))
+            .wrapping_add(13);
         for i in 0..bars {
-            let phase = (seed.wrapping_mul(31).wrapping_add((i as u64).wrapping_mul(17))) % 73;
-            let pct = (20 + phase as usize).min(92);
+            let phase = (seed.wrapping_mul(31).wrapping_add((i as u64).wrapping_mul(17))) % 71;
+            let pct = (18 + phase as usize).min(94);
             let bh = ((plot_h * pct) / 100).max(4);
             let bx = start_x + i * step_x;
             let by = plot_y + plot_h - bh;
             let top_col = lerp_color(0x38BDF8, 0x34D399, i, bars.saturating_sub(1).max(1));
             let bot_col = lerp_color(0x0C4A6E, 0x065F46, i, bars.saturating_sub(1).max(1));
             c.fill_rounded_rect_vgrad(bx, by, bw, bh, 2, top_col, bot_col);
+            if bh >= 6 {
+                c.blend_rect(bx, by, bw, 2, 0xFFFFFF, 72);
+            }
         }
     }
 }
@@ -2301,13 +2445,13 @@ fn measure_frame_stats(fb: &[u32], w: usize, h: usize) -> (u64, usize, u32) {
 /// and panic-free bounds handling on degenerate/truncated framebuffers.
 pub fn apps_ui_selftest() -> bool {
     let lines: [&str; 4] = [
-        "[wmos-arm64] boot ok (v68.0.0)",
+        "[wmos-arm64] boot ok (v69.0.0)",
         "[wmos-arm64] virtio-blk ok sectors=2048",
         "[wmos-arm64] virtio-net ok mac=52:54:00:12:34:56",
         "ready for unified multi-form UI",
     ];
     let mut view = ArmShellView {
-        version: "v68.0.0",
+        version: "v69.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Overview,
         el: 1,

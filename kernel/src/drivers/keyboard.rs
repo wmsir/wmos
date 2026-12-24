@@ -392,7 +392,7 @@ pub fn irq_count() -> u64 {
     KEY_IRQ_COUNT.load(Ordering::Relaxed)
 }
 
-/// Verifies `v68.0.0` `CtrlTab`, `PageUp`, `PageDown`, and Apple global shortcut key decoding.
+/// Verifies `v69.0.0` `CtrlTab`, `PageUp`, `PageDown`, and Apple global shortcut key decoding.
 #[allow(dead_code)]
 pub fn keyboard_v68_selftest() -> bool {
     let ok = usb_usage_to_event(0x2B, false, true, false, false) == Some(KeyEvent::CtrlTab)

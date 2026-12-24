@@ -170,7 +170,7 @@ fn build_initial_tree() -> BTreeMap<String, VfsNode> {
     tree.insert(
         String::from("/etc/os-release"),
         VfsNode::File(
-            b"NAME=\"WMOS ARM64 Unified OS\"\nID=wmos-arm64\nVERSION=\"68.0.0\"\nARCH=aarch64\nPRETTY_NAME=\"WMOS ARM64 Unified OS\"\n"
+            b"NAME=\"WMOS ARM64 Unified OS\"\nID=wmos-arm64\nVERSION=\"69.0.0\"\nARCH=aarch64\nPRETTY_NAME=\"WMOS ARM64 Unified OS\"\n"
                 .to_vec(),
         ),
     );
@@ -252,7 +252,7 @@ fn write_proc_virtual<W: Write>(norm: &str, out: &mut W) -> bool {
     match norm {
         "/proc/version" => {
             let _ = out.write_str(
-                "WMOS version 68.0.0-aarch64 (WMOS ARM64 Unified OS, Rust stable no_std) #1 SMP PREEMPT\n",
+                "WMOS version 69.0.0-aarch64 (WMOS ARM64 Unified OS, Rust stable no_std) #1 SMP PREEMPT\n",
             );
             true
         }

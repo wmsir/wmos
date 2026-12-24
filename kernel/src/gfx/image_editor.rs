@@ -32,9 +32,10 @@ const FILL_TOLERANCE: i32 = 24;
 
 const CANVAS_BG: Color = Color::rgb(250, 251, 253);
 const TB_ROW_H: usize = 26;
-const TOOLBAR_H: usize = 54;
+const TOOLBAR_H: usize = 80;
 const STATUS_H: usize = 22;
 const CANVAS_PAD: usize = 10;
+const MAX_TEXT_ANNOT_BYTES: usize = 96;
 
 const PALETTE_NAMES: [&str; 12] = [
     "Black", "White", "Red", "Orange", "Yellow", "Green",
@@ -69,8 +70,10 @@ pub enum EditTool {
     Brush,
     Eraser,
     Line,
+    Arrow,
     Rect,
     Circle,
+    Text,
     Fill,
     Crop,
     Eyedropper,
@@ -82,8 +85,10 @@ impl EditTool {
             Self::Brush => "Brush",
             Self::Eraser => "Erase",
             Self::Line => "Line",
+            Self::Arrow => "Arrow",
             Self::Rect => "Rect",
             Self::Circle => "Circle",
+            Self::Text => "Text",
             Self::Fill => "Fill",
             Self::Crop => "Crop",
             Self::Eyedropper => "Pick",
@@ -95,11 +100,87 @@ impl EditTool {
             Self::Brush => "Pen",
             Self::Eraser => "Ers",
             Self::Line => "Lin",
+            Self::Arrow => "Arw",
             Self::Rect => "Rct",
             Self::Circle => "Cir",
+            Self::Text => "Txt",
             Self::Fill => "Fil",
             Self::Crop => "Crp",
             Self::Eyedropper => "Pik",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PhotoFilter {
+    Orig,
+    Vivid,
+    Warm,
+    Cool,
+    Noir,
+    Mono,
+}
+
+impl PhotoFilter {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Orig => "Orig",
+            Self::Vivid => "Vivid",
+            Self::Warm => "Warm",
+            Self::Cool => "Cool",
+            Self::Noir => "Noir",
+            Self::Mono => "Mono",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CropAspect {
+    Free,
+    Ratio16x9,
+    Ratio4x3,
+    Ratio1x1,
+}
+
+impl CropAspect {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Free => "Free",
+            Self::Ratio16x9 => "16:9",
+            Self::Ratio4x3 => "4:3",
+            Self::Ratio1x1 => "1:1",
+        }
+    }
+
+    pub const fn ratio(self) -> Option<(usize, usize)> {
+        match self {
+            Self::Free => None,
+            Self::Ratio16x9 => Some((16, 9)),
+            Self::Ratio4x3 => Some((4, 3)),
+            Self::Ratio1x1 => Some((1, 1)),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Histogram64 {
+    pub r: [u32; 64],
+    pub g: [u32; 64],
+    pub b: [u32; 64],
+    pub luma: [u32; 64],
+    pub max_bin: u32,
+    pub total_pixels: u32,
+}
+
+impl Histogram64 {
+    const fn empty() -> Self {
+        Self {
+            r: [0; 64],
+            g: [0; 64],
+            b: [0; 64],
+            luma: [0; 64],
+            max_bin: 1,
+            total_pixels: 0,
         }
     }
 }
@@ -179,6 +260,11 @@ enum ToolbarCmd {
     Invert,
     Blur,
     Sharpen,
+    PhotoFilter(PhotoFilter),
+    Compare,
+    AutoEnhance,
+    ToggleHist,
+    CropAspect(CropAspect),
     ApplyCrop,
     CancelCrop,
 }
@@ -222,6 +308,14 @@ pub struct PaintApp {
     pub width: usize,
     pub height: usize,
     pub pixels: Vec<Color>,
+    original_pixels: Option<(usize, usize, Vec<Color>)>,
+    active_filter: PhotoFilter,
+    compare_original: bool,
+    crop_aspect: CropAspect,
+    show_histogram: bool,
+    histogram: Histogram64,
+    text_cursor: Option<(isize, isize)>,
+    text_buffer: String,
     current_path: Option<String>,
     dirty: bool,
     tool: EditTool,
@@ -251,10 +345,19 @@ pub type ImageEditorApp = PaintApp;
 
 impl PaintApp {
     pub fn new() -> Self {
-        Self {
+        let init_px = vec![CANVAS_BG; DEFAULT_CANVAS_W * DEFAULT_CANVAS_H];
+        let mut app = Self {
             width: DEFAULT_CANVAS_W,
             height: DEFAULT_CANVAS_H,
-            pixels: vec![CANVAS_BG; DEFAULT_CANVAS_W * DEFAULT_CANVAS_H],
+            original_pixels: Some((DEFAULT_CANVAS_W, DEFAULT_CANVAS_H, init_px.clone())),
+            pixels: init_px,
+            active_filter: PhotoFilter::Orig,
+            compare_original: false,
+            crop_aspect: CropAspect::Free,
+            show_histogram: false,
+            histogram: Histogram64::empty(),
+            text_cursor: None,
+            text_buffer: String::new(),
             current_path: None,
             dirty: false,
             tool: EditTool::Brush,
@@ -277,15 +380,23 @@ impl PaintApp {
             sampled_rgb: None,
             hover: PaintHover::None,
             hover_rect: None,
-        }
+        };
+        app.recompute_histogram();
+        app
     }
 
     pub fn new_blank(&mut self, w: usize, h: usize) {
         let nw = w.clamp(8, MAX_EDIT_W);
         let nh = h.clamp(8, MAX_EDIT_H);
+        let blank = vec![CANVAS_BG; nw * nh];
         self.width = nw;
         self.height = nh;
-        self.pixels = vec![CANVAS_BG; nw * nh];
+        self.original_pixels = Some((nw, nh, blank.clone()));
+        self.pixels = blank;
+        self.active_filter = PhotoFilter::Orig;
+        self.compare_original = false;
+        self.text_cursor = None;
+        self.text_buffer.clear();
         self.current_path = None;
         self.dirty = false;
         self.undo.clear();
@@ -298,6 +409,7 @@ impl PaintApp {
         self.pan_x = 0;
         self.pan_y = 0;
         self.picker_open = false;
+        self.recompute_histogram();
         self.status = format!("New {}x{}", nw, nh);
     }
 
@@ -356,7 +468,12 @@ impl PaintApp {
         let (ew, eh, pixels) = downscale_if_needed(src_w, src_h, &src_pixels, MAX_EDIT_W, MAX_EDIT_H);
         self.width = ew;
         self.height = eh;
+        self.original_pixels = Some((ew, eh, pixels.clone()));
         self.pixels = pixels;
+        self.active_filter = PhotoFilter::Orig;
+        self.compare_original = false;
+        self.text_cursor = None;
+        self.text_buffer.clear();
         self.current_path = Some(String::from(norm));
         self.dirty = false;
         self.undo.clear();
@@ -369,6 +486,7 @@ impl PaintApp {
         self.pan_x = 0;
         self.pan_y = 0;
         self.picker_open = false;
+        self.recompute_histogram();
         self.status = format!("Opened {}x{}", ew, eh);
         serial_println!("[wmos] imgedit open path={} w={} h={}", abs, ew, eh);
         Ok(self.status.clone())
@@ -485,6 +603,7 @@ impl PaintApp {
         self.drag_start = None;
         self.drag_curr = None;
         self.dirty = true;
+        self.recompute_histogram();
         self.status = format!("Undo ({})", self.undo.len());
         true
     }
@@ -506,7 +625,414 @@ impl PaintApp {
         self.drag_start = None;
         self.drag_curr = None;
         self.dirty = true;
+        self.recompute_histogram();
         self.status = format!("Redo ({})", self.redo.len());
+        true
+    }
+
+    pub fn recompute_histogram(&mut self) {
+        let mut h = Histogram64::empty();
+        let count = self.width.saturating_mul(self.height).min(self.pixels.len());
+        for &c in self.pixels.iter().take(count) {
+            let rb = (c.r as usize) >> 2;
+            let gb = (c.g as usize) >> 2;
+            let bb = (c.b as usize) >> 2;
+            let luma = ((77 * c.r as u32 + 150 * c.g as u32 + 29 * c.b as u32) >> 8) as usize;
+            let lb = (luma >> 2).min(63);
+            h.r[rb] = h.r[rb].saturating_add(1);
+            h.g[gb] = h.g[gb].saturating_add(1);
+            h.b[bb] = h.b[bb].saturating_add(1);
+            h.luma[lb] = h.luma[lb].saturating_add(1);
+        }
+        let mut mx = 1u32;
+        for i in 0..64 {
+            mx = mx.max(h.r[i]).max(h.g[i]).max(h.b[i]).max(h.luma[i]);
+        }
+        h.max_bin = mx;
+        h.total_pixels = count as u32;
+        self.histogram = h;
+    }
+
+    #[allow(dead_code)]
+    pub fn histogram(&self) -> &Histogram64 {
+        &self.histogram
+    }
+
+    pub fn capture_original_snapshot(&mut self) {
+        self.original_pixels = Some((self.width, self.height, self.pixels.clone()));
+    }
+
+    pub fn apply_photo_filter(&mut self, filter: PhotoFilter) {
+        if self.original_pixels.is_none() {
+            self.capture_original_snapshot();
+        }
+        self.push_undo();
+        let (ow, oh, src) = match &self.original_pixels {
+            Some((w, h, px)) if *w == self.width && *h == self.height && px.len() == self.pixels.len() => {
+                (*w, *h, px.clone())
+            }
+            Some((w, h, px)) if filter == PhotoFilter::Orig && !px.is_empty() => (*w, *h, px.clone()),
+            _ => {
+                self.capture_original_snapshot();
+                (self.width, self.height, self.pixels.clone())
+            }
+        };
+        let mut dst = Vec::with_capacity(src.len());
+        for c in src {
+            let out = match filter {
+                PhotoFilter::Orig => c,
+                PhotoFilter::Vivid => {
+                    let l = (77 * c.r as i32 + 150 * c.g as i32 + 29 * c.b as i32) >> 8;
+                    let sr = l + (((c.r as i32 - l) * 352) >> 8);
+                    let sg = l + (((c.g as i32 - l) * 352) >> 8);
+                    let sb = l + (((c.b as i32 - l) * 352) >> 8);
+                    let cr = ((((sr - 128) * 276) >> 8) + 128).clamp(0, 255) as u8;
+                    let cg = ((((sg - 128) * 276) >> 8) + 128).clamp(0, 255) as u8;
+                    let cb = ((((sb - 128) * 276) >> 8) + 128).clamp(0, 255) as u8;
+                    Color::rgb(cr, cg, cb)
+                }
+                PhotoFilter::Warm => {
+                    let nr = (((c.r as i32 * 276) >> 8) + 8).clamp(0, 255) as u8;
+                    let ng = (((c.g as i32 * 262) >> 8) + 3).clamp(0, 255) as u8;
+                    let nb = ((c.b as i32 * 228) >> 8).clamp(0, 255) as u8;
+                    Color::rgb(nr, ng, nb)
+                }
+                PhotoFilter::Cool => {
+                    let nr = ((c.r as i32 * 230) >> 8).clamp(0, 255) as u8;
+                    let ng = (((c.g as i32 * 256) >> 8) + 2).clamp(0, 255) as u8;
+                    let nb = (((c.b as i32 * 282) >> 8) + 8).clamp(0, 255) as u8;
+                    Color::rgb(nr, ng, nb)
+                }
+                PhotoFilter::Noir => {
+                    let l = (77 * c.r as i32 + 150 * c.g as i32 + 29 * c.b as i32) >> 8;
+                    let nl = ((((l - 128) * 384) >> 8) + 122).clamp(0, 255) as u8;
+                    Color::rgb(nl, nl, nl)
+                }
+                PhotoFilter::Mono => {
+                    let l = (77 * c.r as i32 + 150 * c.g as i32 + 29 * c.b as i32) >> 8;
+                    let nl = (((l * 246) >> 8) + 8).clamp(0, 255) as u8;
+                    Color::rgb(nl, nl, nl)
+                }
+            };
+            dst.push(out);
+        }
+        self.width = ow;
+        self.height = oh;
+        self.pixels = dst;
+        self.active_filter = filter;
+        self.compare_original = false;
+        self.dirty = filter != PhotoFilter::Orig;
+        self.recompute_histogram();
+        self.status = format!("Filter: {}", filter.label());
+    }
+
+    pub fn auto_enhance(&mut self) {
+        let n = self.width.saturating_mul(self.height).min(self.pixels.len());
+        if n == 0 {
+            return;
+        }
+        self.push_undo();
+        // Step 1: Pure-integer Gray-World White Balance gains (Q8 fixed-point)
+        let mut sum_r = 0u64;
+        let mut sum_g = 0u64;
+        let mut sum_b = 0u64;
+        for &c in self.pixels.iter().take(n) {
+            sum_r += c.r as u64;
+            sum_g += c.g as u64;
+            sum_b += c.b as u64;
+        }
+        let mean_r = (sum_r / n as u64).max(1);
+        let mean_g = (sum_g / n as u64).max(1);
+        let mean_b = (sum_b / n as u64).max(1);
+        let mean_gray = (mean_r + mean_g + mean_b) / 3;
+        let gain_r = ((mean_gray.saturating_mul(256)) / mean_r).clamp(192, 336) as i32;
+        let gain_g = ((mean_gray.saturating_mul(256)) / mean_g).clamp(192, 336) as i32;
+        let gain_b = ((mean_gray.saturating_mul(256)) / mean_b).clamp(192, 336) as i32;
+
+        // Step 2: 2%-98% Luma Percentile Contrast Stretch on balanced pixels
+        let mut luma_hist = [0u32; 256];
+        for c in self.pixels.iter_mut().take(n) {
+            c.r = ((c.r as i32 * gain_r) >> 8).clamp(0, 255) as u8;
+            c.g = ((c.g as i32 * gain_g) >> 8).clamp(0, 255) as u8;
+            c.b = ((c.b as i32 * gain_b) >> 8).clamp(0, 255) as u8;
+            let l = ((77 * c.r as u32 + 150 * c.g as u32 + 29 * c.b as u32) >> 8).min(255) as usize;
+            luma_hist[l] = luma_hist[l].saturating_add(1);
+        }
+
+        let lo_target = ((n as u64 * 2) / 100) as u32;
+        let hi_target = ((n as u64 * 98) / 100) as u32;
+        let mut acc = 0u32;
+        let mut lo = 0i32;
+        let mut hi = 255i32;
+        let mut found_lo = false;
+        for (bin, &cnt) in luma_hist.iter().enumerate() {
+            acc = acc.saturating_add(cnt);
+            if !found_lo && acc >= lo_target {
+                lo = bin as i32;
+                found_lo = true;
+            }
+            if acc >= hi_target {
+                hi = bin as i32;
+                break;
+            }
+        }
+        if hi > lo + 8 {
+            let span = hi - lo;
+            for c in self.pixels.iter_mut().take(n) {
+                c.r = (((c.r as i32 - lo) * 255) / span).clamp(0, 255) as u8;
+                c.g = (((c.g as i32 - lo) * 255) / span).clamp(0, 255) as u8;
+                c.b = (((c.b as i32 - lo) * 255) / span).clamp(0, 255) as u8;
+            }
+        }
+        self.compare_original = false;
+        self.dirty = true;
+        self.recompute_histogram();
+        self.status = String::from("Auto Enhanced");
+    }
+
+    #[allow(dead_code)]
+    pub fn set_crop_aspect(&mut self, aspect: CropAspect) {
+        self.crop_aspect = aspect;
+        self.status = format!("Crop {}", aspect.label());
+    }
+
+    pub fn constrain_crop_rect(
+        &self,
+        x0: isize,
+        y0: isize,
+        x1: isize,
+        y1: isize,
+    ) -> (usize, usize, usize, usize) {
+        if self.width == 0 || self.height == 0 {
+            return (0, 0, 0, 0);
+        }
+        let ax = x0.clamp(0, (self.width - 1) as isize);
+        let ay = y0.clamp(0, (self.height - 1) as isize);
+        let cx = x1.clamp(0, (self.width - 1) as isize);
+        let cy = y1.clamp(0, (self.height - 1) as isize);
+        let dir_x = if cx >= ax { 1isize } else { -1isize };
+        let dir_y = if cy >= ay { 1isize } else { -1isize };
+        let max_w = if dir_x > 0 {
+            self.width - ax as usize
+        } else {
+            ax as usize + 1
+        };
+        let max_h = if dir_y > 0 {
+            self.height - ay as usize
+        } else {
+            ay as usize + 1
+        };
+        let raw_w = ((cx - ax).abs() as usize + 1).min(max_w).max(1);
+        let raw_h = ((cy - ay).abs() as usize + 1).min(max_h).max(1);
+
+        let (rw, rh) = if let Some((num, den)) = self.crop_aspect.ratio() {
+            let w_from_w = raw_w;
+            let h_from_w = ((w_from_w.saturating_mul(den)) / num).max(1);
+            if h_from_w <= raw_h && h_from_w <= max_h {
+                (w_from_w, h_from_w)
+            } else {
+                let h_lim = raw_h.min(max_h);
+                let w_from_h = ((h_lim.saturating_mul(num)) / den).max(1).min(max_w);
+                let h_adj = ((w_from_h.saturating_mul(den)) / num).max(1).min(max_h);
+                (w_from_h, h_adj)
+            }
+        } else {
+            (raw_w, raw_h)
+        };
+
+        let lx = if dir_x > 0 {
+            ax as usize
+        } else {
+            (ax as usize + 1).saturating_sub(rw)
+        };
+        let ty = if dir_y > 0 {
+            ay as usize
+        } else {
+            (ay as usize + 1).saturating_sub(rh)
+        };
+        (lx, ty, rw, rh)
+    }
+
+    #[inline]
+    fn blend_pixel_canvas(&mut self, x: isize, y: isize, col: Color, alpha: u8) {
+        if alpha == 0 || x < 0 || y < 0 || x >= self.width as isize || y >= self.height as isize {
+            return;
+        }
+        let idx = y as usize * self.width + x as usize;
+        if alpha == 255 {
+            self.pixels[idx] = col;
+        } else {
+            let dst = self.pixels[idx];
+            let a = alpha as u32;
+            let inv = 255 - a;
+            self.pixels[idx] = Color::rgb(
+                ((col.r as u32 * a + dst.r as u32 * inv) / 255) as u8,
+                ((col.g as u32 * a + dst.g as u32 * inv) / 255) as u8,
+                ((col.b as u32 * a + dst.b as u32 * inv) / 255) as u8,
+            );
+        }
+    }
+
+    /// Draws an anti-aliased line shaft + pure-integer filled triangle arrowhead onto `self.pixels`.
+    pub fn draw_arrow_shape(
+        &mut self,
+        x0: isize,
+        y0: isize,
+        x1: isize,
+        y1: isize,
+        radius: usize,
+        col: Color,
+    ) {
+        let dx = (x1 - x0) as i64;
+        let dy = (y1 - y0) as i64;
+        let len_sq = dx * dx + dy * dy;
+        let len = isqrt_u64(len_sq as u64) as i64;
+        if len < 2 {
+            self.plot_brush(x0, y0, radius as isize, col);
+            return;
+        }
+        // Unit vector in Q8 fixed-point
+        let ux = (dx * 256) / len;
+        let uy = (dy * 256) / len;
+        let px = -uy;
+        let py = ux;
+
+        let head_len = ((10 + (radius as i64) * 4).min(len / 2)).max(6);
+        let head_half_w = ((head_len * 5) / 8).max(4);
+        let bx = x1 as i64 - (ux * head_len) / 256;
+        let by = y1 as i64 - (uy * head_len) / 256;
+
+        // 1. Anti-aliased line shaft from (x0, y0) to arrowhead base (bx, by)
+        let shaft_x0 = x0 as i64;
+        let shaft_y0 = y0 as i64;
+        let sdx = bx - shaft_x0;
+        let sdy = by - shaft_y0;
+        let slen2 = (sdx * sdx + sdy * sdy).max(1);
+        let half_t2 = ((radius as i64) * 2 + 1).max(1);
+        let pad = radius as isize + 2;
+        let min_x = (shaft_x0.min(bx) as isize - pad).max(0);
+        let max_x = (shaft_x0.max(bx) as isize + pad).min(self.width.saturating_sub(1) as isize);
+        let min_y = (shaft_y0.min(by) as isize - pad).max(0);
+        let max_y = (shaft_y0.max(by) as isize + pad).min(self.height.saturating_sub(1) as isize);
+        for yy in min_y..=max_y {
+            for xx in min_x..=max_x {
+                let vx = xx as i64 - shaft_x0;
+                let vy = yy as i64 - shaft_y0;
+                let proj = ((vx * sdx + vy * sdy) * 256 / slen2).clamp(0, 256);
+                let cx = (shaft_x0 * 256 + sdx * proj) - (xx as i64 * 256);
+                let cy = (shaft_y0 * 256 + sdy * proj) - (yy as i64 * 256);
+                let dist_q8 = isqrt_u64((cx * cx + cy * cy) as u64) as i64;
+                let outer_q8 = (half_t2 * 128) + 192;
+                let inner_q8 = (half_t2 * 128).saturating_sub(64);
+                if dist_q8 <= inner_q8 {
+                    self.blend_pixel_canvas(xx, yy, col, 255);
+                } else if dist_q8 < outer_q8 {
+                    let cov = ((outer_q8 - dist_q8) * 255) / (outer_q8 - inner_q8).max(1);
+                    self.blend_pixel_canvas(xx, yy, col, cov.clamp(0, 255) as u8);
+                }
+            }
+        }
+
+        // 2. Pure-integer filled triangle arrowhead (tip, left wing, right wing)
+        let tip = (x1 as i64, y1 as i64);
+        let left = (bx + (px * head_half_w) / 256, by + (py * head_half_w) / 256);
+        let right = (bx - (px * head_half_w) / 256, by - (py * head_half_w) / 256);
+        self.fill_triangle_pixels(tip, left, right, col);
+    }
+
+    fn fill_triangle_pixels(&mut self, a: (i64, i64), b: (i64, i64), c: (i64, i64), col: Color) {
+        let min_x = a.0.min(b.0).min(c.0).max(0);
+        let max_x = a.0.max(b.0).max(c.0).min(self.width.saturating_sub(1) as i64);
+        let min_y = a.1.min(b.1).min(c.1).max(0);
+        let max_y = a.1.max(b.1).max(c.1).min(self.height.saturating_sub(1) as i64);
+        let edge = |p: (i64, i64), q: (i64, i64), r: (i64, i64)| -> i64 {
+            (r.0 - p.0) * (q.1 - p.1) - (r.1 - p.1) * (q.0 - p.0)
+        };
+        let area = edge(a, b, c);
+        if area == 0 {
+            self.stroke_line(a.0 as isize, a.1 as isize, b.0 as isize, b.1 as isize, 0, col);
+            self.stroke_line(a.0 as isize, a.1 as isize, c.0 as isize, c.1 as isize, 0, col);
+            return;
+        }
+        for yy in min_y..=max_y {
+            for xx in min_x..=max_x {
+                let p = (xx, yy);
+                let w0 = edge(b, c, p);
+                let w1 = edge(c, a, p);
+                let w2 = edge(a, b, p);
+                let inside = if area > 0 {
+                    w0 >= 0 && w1 >= 0 && w2 >= 0
+                } else {
+                    w0 <= 0 && w1 <= 0 && w2 <= 0
+                };
+                if inside {
+                    self.pixels[yy as usize * self.width + xx as usize] = col;
+                }
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn start_text_at(&mut self, cx: isize, cy: isize) {
+        self.tool = EditTool::Text;
+        self.text_cursor = Some((
+            cx.clamp(0, self.width.saturating_sub(1) as isize),
+            cy.clamp(0, self.height.saturating_sub(1) as isize),
+        ));
+        self.text_buffer.clear();
+        self.status = String::from("Type text (Enter=Apply, Esc=Cancel)");
+    }
+
+    pub fn commit_text_annotation(&mut self) -> bool {
+        let Some((tx, ty)) = self.text_cursor.take() else {
+            return false;
+        };
+        let text = core::mem::take(&mut self.text_buffer);
+        if text.is_empty() || self.width == 0 || self.height == 0 {
+            self.status = String::from("Ready");
+            return false;
+        }
+        self.push_undo();
+        let px_size: u16 = match self.brush_idx {
+            0 => 12,
+            1 => 16,
+            _ => 22,
+        };
+        let x0 = tx.max(0) as usize;
+        let y0 = ty.max(0) as usize;
+        let box_w = self.width.saturating_sub(x0).max(1);
+        let box_h = ((px_size as usize) + 12).min(self.height.saturating_sub(y0)).max(1);
+        let mut scratch = vec![0u32; box_w * box_h];
+        let fb_info = crate::boot_info::FramebufferInfo {
+            addr: scratch.as_mut_ptr() as *mut u8,
+            width: box_w,
+            height: box_h,
+            pitch: box_w * 4,
+            bpp: 32,
+            red_mask_size: 8,
+            red_mask_shift: 16,
+            green_mask_size: 8,
+            green_mask_shift: 8,
+            blue_mask_size: 8,
+            blue_mask_shift: 0,
+        };
+        let mut tmp_fb = Framebuffer::new(fb_info);
+        for ry in 0..box_h {
+            let src_row = (y0 + ry) * self.width + x0;
+            for rx in 0..box_w {
+                tmp_fb.put_pixel(rx, ry, self.pixels[src_row + rx]);
+            }
+        }
+        ttf::draw_str(&mut tmp_fb, 0, 1, &text, px_size, self.active_color, box_w);
+        for ry in 0..box_h {
+            let dst_row = (y0 + ry) * self.width + x0;
+            for rx in 0..box_w {
+                self.pixels[dst_row + rx] = Color::unpack(tmp_fb.get_pixel_raw(rx, ry), &fb_info);
+            }
+        }
+        self.dirty = true;
+        self.recompute_histogram();
+        self.status = String::from("Text applied");
         true
     }
 
@@ -834,6 +1360,7 @@ impl PaintApp {
             c.b = (c.b as i16 + delta).clamp(0, 255) as u8;
         }
         self.dirty = true;
+        self.recompute_histogram();
         self.status = format!("Bright {:+}", delta);
     }
 
@@ -845,6 +1372,7 @@ impl PaintApp {
             c.b = ((((c.b as i32 - 128) * 320) >> 8) + 128).clamp(0, 255) as u8;
         }
         self.dirty = true;
+        self.recompute_histogram();
         self.status = String::from("Contrast +");
     }
 
@@ -857,6 +1385,7 @@ impl PaintApp {
             c.b = l;
         }
         self.dirty = true;
+        self.recompute_histogram();
         self.status = String::from("Grayscale");
     }
 
@@ -871,6 +1400,7 @@ impl PaintApp {
             c.b = ((70 * r + 137 * g + 34 * b) >> 8).min(255) as u8;
         }
         self.dirty = true;
+        self.recompute_histogram();
         self.status = String::from("Sepia");
     }
 
@@ -882,6 +1412,7 @@ impl PaintApp {
             c.b = 255 - c.b;
         }
         self.dirty = true;
+        self.recompute_histogram();
         self.status = String::from("Invert");
     }
 
@@ -912,6 +1443,7 @@ impl PaintApp {
             }
         }
         self.dirty = true;
+        self.recompute_histogram();
         self.status = String::from("Blur 3x3");
     }
 
@@ -941,6 +1473,7 @@ impl PaintApp {
             }
         }
         self.dirty = true;
+        self.recompute_histogram();
         self.status = String::from("Sharpen");
     }
 
@@ -967,6 +1500,7 @@ impl PaintApp {
         self.pan_x = 0;
         self.pan_y = 0;
         self.dirty = true;
+        self.recompute_histogram();
         self.status = format!("Cropped {}x{}", cw, ch);
         true
     }
@@ -1150,42 +1684,44 @@ impl PaintApp {
         let (ox, oy) = win.client_origin();
         let cw = win.w.saturating_sub(BORDER_W * 2);
         let right_lim = ox + cw.saturating_sub(4);
-        let mut hits = Vec::with_capacity(32);
+        let mut hits = Vec::with_capacity(48);
 
-        // Row 1: Open, Save, New, Undo, Redo, SetBG | Tools | Size | Zoom
+        // Row 1: Open, Save, New, Undo, Redo, SetBG | Markup Tools (+ Arrow & Text) | Size | Zoom
         let mut x = ox + 6;
         let y1 = oy + 3;
         let push1 = |hits: &mut Vec<HitRect>, cur_x: &mut usize, w: usize, cmd: ToolbarCmd| {
             if *cur_x + w <= right_lim {
                 hits.push(HitRect { x: *cur_x, y: y1, w, h: 20, cmd });
-                *cur_x += w + 3;
+                *cur_x += w + 2;
             } else {
                 *cur_x = right_lim + 1;
             }
         };
 
-        push1(&mut hits, &mut x, 40, ToolbarCmd::Open);
-        push1(&mut hits, &mut x, 38, ToolbarCmd::Save);
-        push1(&mut hits, &mut x, 32, ToolbarCmd::New);
-        push1(&mut hits, &mut x, 38, ToolbarCmd::Undo);
-        push1(&mut hits, &mut x, 38, ToolbarCmd::Redo);
-        push1(&mut hits, &mut x, 46, ToolbarCmd::SetBg);
-        x += 4;
+        push1(&mut hits, &mut x, 38, ToolbarCmd::Open);
+        push1(&mut hits, &mut x, 36, ToolbarCmd::Save);
+        push1(&mut hits, &mut x, 30, ToolbarCmd::New);
+        push1(&mut hits, &mut x, 36, ToolbarCmd::Undo);
+        push1(&mut hits, &mut x, 36, ToolbarCmd::Redo);
+        push1(&mut hits, &mut x, 42, ToolbarCmd::SetBg);
+        x += 3;
         for tool in [
             EditTool::Brush,
             EditTool::Eraser,
             EditTool::Line,
+            EditTool::Arrow,
             EditTool::Rect,
             EditTool::Circle,
+            EditTool::Text,
             EditTool::Fill,
             EditTool::Crop,
             EditTool::Eyedropper,
         ] {
-            push1(&mut hits, &mut x, 30, ToolbarCmd::Tool(tool));
+            push1(&mut hits, &mut x, 27, ToolbarCmd::Tool(tool));
         }
-        x += 4;
-        push1(&mut hits, &mut x, 32, ToolbarCmd::BrushSize);
-        push1(&mut hits, &mut x, 34, ToolbarCmd::Zoom);
+        x += 3;
+        push1(&mut hits, &mut x, 30, ToolbarCmd::BrushSize);
+        push1(&mut hits, &mut x, 30, ToolbarCmd::Zoom);
 
         // Row 2: Active swatch + 12 circular color dots | Rot90, FH, FV, B+, B-, C+, Gr, Sp, Iv, Bl, Sh | Apply/X
         let mut x2 = ox + 6 + 22; // reserve 16px circular live swatch + gap
@@ -1225,8 +1761,53 @@ impl PaintApp {
         push2(&mut hits, &mut x2, 22, ToolbarCmd::Sharpen);
         if self.crop_rect.is_some() {
             x2 += 2;
-            push2(&mut hits, &mut x2, 42, ToolbarCmd::ApplyCrop);
+            push2(&mut hits, &mut x2, 40, ToolbarCmd::ApplyCrop);
             push2(&mut hits, &mut x2, 18, ToolbarCmd::CancelCrop);
+        }
+
+        // Row 3: Apple Photo Filter Strip (Orig|Vivid|Warm|Cool|Noir|Mono) + Compare + Auto + Hist + Crop Aspects
+        let mut x3 = ox + 6;
+        let y3 = oy + TB_ROW_H * 2 + 4;
+        let push3 = |hits: &mut Vec<HitRect>, cur_x: &mut usize, w: usize, cmd: ToolbarCmd| {
+            if *cur_x + w <= right_lim {
+                hits.push(HitRect { x: *cur_x, y: y3, w, h: 19, cmd });
+                *cur_x += w + 3;
+            } else {
+                *cur_x = right_lim + 1;
+            }
+        };
+
+        for flt in [
+            PhotoFilter::Orig,
+            PhotoFilter::Vivid,
+            PhotoFilter::Warm,
+            PhotoFilter::Cool,
+            PhotoFilter::Noir,
+            PhotoFilter::Mono,
+        ] {
+            let fw = match flt {
+                PhotoFilter::Vivid => 38,
+                PhotoFilter::Warm => 38,
+                _ => 34,
+            };
+            push3(&mut hits, &mut x3, fw, ToolbarCmd::PhotoFilter(flt));
+        }
+        x3 += 3;
+        push3(&mut hits, &mut x3, 52, ToolbarCmd::Compare);
+        push3(&mut hits, &mut x3, 36, ToolbarCmd::AutoEnhance);
+        push3(&mut hits, &mut x3, 34, ToolbarCmd::ToggleHist);
+
+        if self.tool == EditTool::Crop {
+            x3 += 4;
+            for asp in [
+                CropAspect::Free,
+                CropAspect::Ratio16x9,
+                CropAspect::Ratio4x3,
+                CropAspect::Ratio1x1,
+            ] {
+                let aw = if asp == CropAspect::Free { 34 } else { 32 };
+                push3(&mut hits, &mut x3, aw, ToolbarCmd::CropAspect(asp));
+            }
         }
 
         hits
@@ -1265,6 +1846,12 @@ impl PaintApp {
                 )),
             },
             ToolbarCmd::Tool(t) => {
+                if self.text_cursor.is_some() && !self.text_buffer.is_empty() {
+                    let _ = self.commit_text_annotation();
+                } else {
+                    self.text_cursor = None;
+                    self.text_buffer.clear();
+                }
                 self.tool = t;
                 self.drag_start = None;
                 self.drag_curr = None;
@@ -1341,6 +1928,34 @@ impl PaintApp {
                 self.apply_sharpen();
                 None
             }
+            ToolbarCmd::PhotoFilter(flt) => {
+                self.apply_photo_filter(flt);
+                None
+            }
+            ToolbarCmd::Compare => {
+                self.compare_original = !self.compare_original;
+                self.status = String::from(if self.compare_original {
+                    "Comparing Original"
+                } else {
+                    "Edited View"
+                });
+                None
+            }
+            ToolbarCmd::AutoEnhance => {
+                self.auto_enhance();
+                None
+            }
+            ToolbarCmd::ToggleHist => {
+                self.show_histogram = !self.show_histogram;
+                if self.show_histogram {
+                    self.recompute_histogram();
+                }
+                None
+            }
+            ToolbarCmd::CropAspect(asp) => {
+                self.set_crop_aspect(asp);
+                None
+            }
             ToolbarCmd::ApplyCrop => {
                 let _ = self.apply_crop();
                 None
@@ -1354,6 +1969,31 @@ impl PaintApp {
     }
 
     pub fn handle_key(&mut self, ev: KeyEvent) -> (bool, Option<PaintAction>) {
+        if self.text_cursor.is_some() {
+            match ev {
+                KeyEvent::Enter => {
+                    let _ = self.commit_text_annotation();
+                    return (true, None);
+                }
+                KeyEvent::Escape => {
+                    self.text_cursor = None;
+                    self.text_buffer.clear();
+                    self.status = String::from("Text cancelled");
+                    return (true, None);
+                }
+                KeyEvent::Backspace => {
+                    let _ = self.text_buffer.pop();
+                    return (true, None);
+                }
+                KeyEvent::Char(b) if (0x20..=0x7E).contains(&b) => {
+                    if self.text_buffer.len() < MAX_TEXT_ANNOT_BYTES {
+                        self.text_buffer.push(b as char);
+                    }
+                    return (true, None);
+                }
+                _ => return (false, None),
+            }
+        }
         if self.picker_open {
             match ev {
                 KeyEvent::Escape => {
@@ -1576,7 +2216,11 @@ impl PaintApp {
                     self.dirty = true;
                     return (true, None);
                 }
-                EditTool::Line | EditTool::Rect | EditTool::Circle | EditTool::Crop => {
+                EditTool::Line
+                | EditTool::Arrow
+                | EditTool::Rect
+                | EditTool::Circle
+                | EditTool::Crop => {
                     if just_pressed {
                         self.drag_start = Some((lx, ly));
                         self.drag_curr = Some((lx, ly));
@@ -1587,11 +2231,21 @@ impl PaintApp {
                         return (true, None);
                     }
                 }
+                EditTool::Text => {
+                    if just_pressed {
+                        if self.text_cursor.is_some() && !self.text_buffer.is_empty() {
+                            let _ = self.commit_text_annotation();
+                        }
+                        self.start_text_at(lx, ly);
+                        return (true, None);
+                    }
+                }
                 EditTool::Fill => {
                     if just_pressed {
                         self.push_undo();
                         self.flood_fill(lx, ly, self.active_color, FILL_TOLERANCE);
                         self.dirty = true;
+                        self.recompute_histogram();
                         self.status = String::from("Filled");
                         return (true, None);
                     }
@@ -1615,8 +2269,12 @@ impl PaintApp {
         mx: usize,
         my: usize,
     ) -> (bool, Option<PaintAction>) {
+        let had_brush_stroke = self.last_pt.is_some();
         self.last_pt = None;
         let Some((x0, y0)) = self.drag_start.take() else {
+            if had_brush_stroke {
+                self.recompute_histogram();
+            }
             return (false, None);
         };
         let (x1, y1) = self
@@ -1630,27 +2288,32 @@ impl PaintApp {
                 self.push_undo();
                 self.stroke_line(x0, y0, x1, y1, self.brush_radius(), self.active_color);
                 self.dirty = true;
+                self.recompute_histogram();
+                (true, None)
+            }
+            EditTool::Arrow => {
+                self.push_undo();
+                self.draw_arrow_shape(x0, y0, x1, y1, self.brush_radius(), self.active_color);
+                self.dirty = true;
+                self.recompute_histogram();
                 (true, None)
             }
             EditTool::Rect => {
                 self.push_undo();
                 self.draw_rect_shape(x0, y0, x1, y1, self.brush_radius(), self.active_color);
                 self.dirty = true;
+                self.recompute_histogram();
                 (true, None)
             }
             EditTool::Circle => {
                 self.push_undo();
                 self.draw_ellipse_shape(x0, y0, x1, y1, self.brush_radius(), self.active_color);
                 self.dirty = true;
+                self.recompute_histogram();
                 (true, None)
             }
             EditTool::Crop => {
-                let lx = x0.min(x1).max(0) as usize;
-                let ty = y0.min(y1).max(0) as usize;
-                let rx = x0.max(x1).min(self.width.saturating_sub(1) as isize).max(0) as usize;
-                let by = y0.max(y1).min(self.height.saturating_sub(1) as isize).max(0) as usize;
-                let cw = rx.saturating_sub(lx) + 1;
-                let ch = by.saturating_sub(ty) + 1;
+                let (lx, ty, cw, ch) = self.constrain_crop_rect(x0, y0, x1, y1);
                 if cw >= 8 && ch >= 8 {
                     self.crop_rect = Some((lx, ty, cw, ch));
                     self.status = format!("Crop {}x{} [Apply]", cw, ch);
@@ -1665,6 +2328,28 @@ impl PaintApp {
     }
 
     #[allow(dead_code)]
+    pub fn wants_keyboard(&self) -> bool {
+        self.text_cursor.is_some()
+    }
+
+    #[allow(dead_code)]
+    pub fn insert_text(&mut self, s: &str) -> bool {
+        if self.text_cursor.is_none() || s.is_empty() {
+            return false;
+        }
+        let mut inserted = false;
+        for ch in s.chars() {
+            if ch == '\r' || ch == '\n' {
+                continue;
+            }
+            if self.text_buffer.len() + ch.len_utf8() <= MAX_TEXT_ANNOT_BYTES {
+                self.text_buffer.push(ch);
+                inserted = true;
+            }
+        }
+        inserted
+    }
+
     pub fn update_hover(&mut self, win: &Window, mx: usize, my: usize) -> bool {
         let (ox, oy) = win.client_origin();
         let cw = win.w.saturating_sub(BORDER_W * 2);
@@ -1787,10 +2472,11 @@ impl PaintApp {
         };
         let btn_border_alpha = if is_light { 160u8 } else { 36u8 };
 
-        // Background + Apple Preview toolbar chrome
+        // Background + Apple Photos & Preview 3-row toolbar chrome
         fb.fill_rect(ox, oy, cw, ch, studio_bg);
         fb.fill_rect(ox, oy, cw, TOOLBAR_H, toolbar_bg);
         fb.draw_hline(ox, oy + TB_ROW_H, cw, toolbar_div);
+        fb.draw_hline(ox, oy + TB_ROW_H * 2, cw, toolbar_div);
         fb.draw_hline(ox, oy + TOOLBAR_H - 1, cw, toolbar_div);
 
         // Live active circular color swatch on Row 2 left
@@ -1961,6 +2647,59 @@ impl PaintApp {
                     let bg = if is_hov { btn_hover } else { btn_base };
                     draw_studio_btn(fb, hr, lbl, bg, btn_neutral_fg, btn_border, btn_border_alpha);
                 }
+                ToolbarCmd::PhotoFilter(flt) => {
+                    let active = self.active_filter == flt && !self.compare_original;
+                    let bg = if active {
+                        if is_hov { pal.accent.lighten(16) } else { pal.accent }
+                    } else if is_hov {
+                        btn_hover
+                    } else {
+                        btn_base
+                    };
+                    let fg = if active { color::WHITE } else { btn_neutral_fg };
+                    draw_studio_btn(fb, hr, flt.label(), bg, fg, btn_border, btn_border_alpha);
+                }
+                ToolbarCmd::Compare => {
+                    let active = self.compare_original;
+                    let bg = if active {
+                        if is_hov { Color::rgb(255, 174, 42) } else { Color::rgb(234, 148, 18) }
+                    } else if is_hov {
+                        btn_hover
+                    } else {
+                        btn_base
+                    };
+                    let fg = if active { color::WHITE } else { btn_neutral_fg };
+                    draw_studio_btn(fb, hr, "Compare", bg, fg, btn_border, btn_border_alpha);
+                }
+                ToolbarCmd::AutoEnhance => {
+                    let base = Color::rgb(88, 86, 214);
+                    let bg = if is_hov { base.lighten(20) } else { base };
+                    draw_studio_btn(fb, hr, "Auto", bg, color::WHITE, btn_border, 48);
+                }
+                ToolbarCmd::ToggleHist => {
+                    let active = self.show_histogram;
+                    let bg = if active {
+                        if is_hov { pal.accent.lighten(16) } else { pal.accent }
+                    } else if is_hov {
+                        btn_hover
+                    } else {
+                        btn_base
+                    };
+                    let fg = if active { color::WHITE } else { btn_neutral_fg };
+                    draw_studio_btn(fb, hr, "Hist", bg, fg, btn_border, btn_border_alpha);
+                }
+                ToolbarCmd::CropAspect(asp) => {
+                    let active = self.crop_aspect == asp;
+                    let bg = if active {
+                        if is_hov { pal.accent.lighten(16) } else { pal.accent }
+                    } else if is_hov {
+                        btn_hover
+                    } else {
+                        btn_base
+                    };
+                    let fg = if active { color::WHITE } else { btn_neutral_fg };
+                    draw_studio_btn(fb, hr, asp.label(), bg, fg, btn_border, btn_border_alpha);
+                }
                 ToolbarCmd::ApplyCrop => {
                     let base = Color::rgb(36, 152, 88);
                     let bg = if is_hov { base.lighten(20) } else { base };
@@ -2027,8 +2766,20 @@ impl PaintApp {
                     );
                 }
 
-                let src_w = self.width;
-                let src_h = self.height;
+                let (src_w, src_h, src_slice): (usize, usize, &[Color]) =
+                    if self.compare_original {
+                        if let Some((ow, oh, ref opx)) = self.original_pixels {
+                            if ow > 0 && oh > 0 && opx.len() >= ow * oh {
+                                (ow, oh, opx.as_slice())
+                            } else {
+                                (self.width, self.height, self.pixels.as_slice())
+                            }
+                        } else {
+                            (self.width, self.height, self.pixels.as_slice())
+                        }
+                    } else {
+                        (self.width, self.height, self.pixels.as_slice())
+                    };
                 for sy in vis_y0..vis_y1 {
                     let img_y = (((sy - dy + pan_y) as u64 * src_h as u64)
                         / dh.max(1) as u64) as usize;
@@ -2036,22 +2787,44 @@ impl PaintApp {
                     for sx in vis_x0..vis_x1 {
                         let img_x = (((sx - dx + pan_x) as u64 * src_w as u64)
                             / dw.max(1) as u64) as usize;
-                        fb.put_pixel(sx, sy, self.pixels[row_off + img_x.min(src_w - 1)]);
+                        fb.put_pixel(sx, sy, src_slice[row_off + img_x.min(src_w - 1)]);
                     }
                 }
-                let _ = (vis_w, vis_h);
+                if self.compare_original && vis_w >= 84 && vis_h >= 28 {
+                    let bx = vis_x0 + 8;
+                    let by = vis_y0 + 8;
+                    fb.fill_rounded_rect_alpha(bx, by, 68, 20, 7, Color::rgb(18, 20, 28), 210);
+                    fb.draw_rounded_rect_outline_alpha(bx, by, 68, 20, 7, color::WHITE, 90);
+                    ttf::draw_str(fb, bx + 10, by + 4, "Original", 11, color::WHITE, 52);
+                }
             }
 
-            // Live drag preview for Line / Rect / Circle / Crop
+            // Live drag preview for Line / Arrow / Rect / Circle / Aspect-Constrained Crop
             if let (Some((cx0, cy0)), Some((cx1, cy1))) = (self.drag_start, self.drag_curr) {
-                if let (Some((sx0, sy0)), Some((sx1, sy1))) = (
+                let clip = (vx, vy, vx + vw, vy + vh);
+                if self.tool == EditTool::Crop {
+                    let (rx, ry, rw, rh) = self.constrain_crop_rect(cx0, cy0, cx1, cy1);
+                    if let (Some((sx0, sy0)), Some((sx1, sy1))) = (
+                        self.canvas_to_screen(win, rx as isize, ry as isize),
+                        self.canvas_to_screen(
+                            win,
+                            (rx + rw).saturating_sub(1) as isize,
+                            (ry + rh).saturating_sub(1) as isize,
+                        ),
+                    ) {
+                        preview_rect(fb, sx0, sy0, sx1, sy1, clip, Color::rgb(255, 214, 64), true);
+                        draw_crop_thirds_and_handles(fb, sx0, sy0, sx1, sy1, clip);
+                    }
+                } else if let (Some((sx0, sy0)), Some((sx1, sy1))) = (
                     self.canvas_to_screen(win, cx0, cy0),
                     self.canvas_to_screen(win, cx1, cy1),
                 ) {
-                    let clip = (vx, vy, vx + vw, vy + vh);
                     match self.tool {
                         EditTool::Line => {
                             preview_line(fb, sx0, sy0, sx1, sy1, clip, self.active_color);
+                        }
+                        EditTool::Arrow => {
+                            preview_arrow(fb, sx0, sy0, sx1, sy1, clip, self.active_color);
                         }
                         EditTool::Rect => {
                             preview_rect(fb, sx0, sy0, sx1, sy1, clip, self.active_color, false);
@@ -2059,15 +2832,12 @@ impl PaintApp {
                         EditTool::Circle => {
                             preview_ellipse(fb, sx0, sy0, sx1, sy1, clip, self.active_color);
                         }
-                        EditTool::Crop => {
-                            preview_rect(fb, sx0, sy0, sx1, sy1, clip, Color::rgb(255, 214, 64), true);
-                        }
                         _ => {}
                     }
                 }
             }
 
-            // Persistent active crop selection box (with dimmed exterior overlay)
+            // Persistent active crop selection box (dimmed exterior + 3x3 Rule-of-Thirds + corner L-brackets)
             if let Some((rx, ry, rw, rh)) = self.crop_rect {
                 if let (Some((sx0, sy0)), Some((sx1, sy1))) = (
                     self.canvas_to_screen(win, rx as isize, ry as isize),
@@ -2095,7 +2865,59 @@ impl PaintApp {
                         fb.fill_rect_alpha(cx1, cy0, vis_x1 - cx1, cy1 - cy0, color::BLACK, 92);
                     }
                     preview_rect(fb, sx0, sy0, sx1, sy1, clip, Color::rgb(255, 214, 64), true);
+                    draw_crop_thirds_and_handles(fb, sx0, sy0, sx1, sy1, clip);
                 }
+            }
+
+            // Inline Apple Preview Text Annotation Live Preview + Caret
+            if let Some((tx, ty)) = self.text_cursor {
+                if let Some((sx, sy)) = self.canvas_to_screen(win, tx, ty) {
+                    if sx >= vx as isize && sy >= vy as isize {
+                        let px_sz: u16 = match self.brush_idx {
+                            0 => 12,
+                            1 => 16,
+                            _ => 22,
+                        };
+                        let bx = sx as usize;
+                        let by = sy as usize;
+                        let tw = ttf::text_width_px(&self.text_buffer, px_sz);
+                        let box_w = (tw + 14).clamp(48, (vx + vw).saturating_sub(bx + 4).max(48));
+                        let box_h = (px_sz as usize + 8).min((vy + vh).saturating_sub(by + 2).max(16));
+                        if bx + box_w <= vx + vw && by + box_h <= vy + vh {
+                            fb.fill_rounded_rect_alpha(
+                                bx.saturating_sub(3),
+                                by.saturating_sub(2),
+                                box_w,
+                                box_h,
+                                5,
+                                Color::rgb(20, 24, 34),
+                                128,
+                            );
+                            fb.draw_rounded_rect_outline(
+                                bx.saturating_sub(3),
+                                by.saturating_sub(2),
+                                box_w,
+                                box_h,
+                                5,
+                                pal.accent,
+                            );
+                            if !self.text_buffer.is_empty() {
+                                ttf::draw_str(fb, bx, by + 1, &self.text_buffer, px_sz, self.active_color, box_w.saturating_sub(8));
+                            }
+                            let caret_x = bx + tw.min(box_w.saturating_sub(10));
+                            fb.fill_rect(caret_x, by + 1, 2, px_sz as usize, pal.accent);
+                        }
+                    }
+                }
+            }
+
+            // Floating Translucent 64-Bin RGB / Luma Histogram Card at bottom-right of canvas
+            if self.show_histogram && vw >= 164 && vh >= 92 {
+                let hw = 148usize;
+                let hh = 78usize;
+                let hx = vx + vw.saturating_sub(hw + 6);
+                let hy = vy + vh.saturating_sub(hh + 6);
+                draw_histogram_card(fb, hx, hy, hw, hh, &self.histogram, !is_light);
             }
         }
 
@@ -2362,8 +3184,10 @@ fn toolbar_tooltip(cmd: ToolbarCmd) -> &'static str {
         ToolbarCmd::Tool(EditTool::Brush) => i18n::tr("Brush", "画笔"),
         ToolbarCmd::Tool(EditTool::Eraser) => i18n::tr("Eraser", "橡皮擦"),
         ToolbarCmd::Tool(EditTool::Line) => i18n::tr("Line", "直线"),
+        ToolbarCmd::Tool(EditTool::Arrow) => i18n::tr("Arrow Markup", "箭头标注"),
         ToolbarCmd::Tool(EditTool::Rect) => i18n::tr("Rectangle", "矩形"),
         ToolbarCmd::Tool(EditTool::Circle) => i18n::tr("Ellipse", "椭圆"),
+        ToolbarCmd::Tool(EditTool::Text) => i18n::tr("Text Markup", "文字标注"),
         ToolbarCmd::Tool(EditTool::Fill) => i18n::tr("Fill", "油漆桶填充"),
         ToolbarCmd::Tool(EditTool::Crop) => i18n::tr("Crop", "裁剪"),
         ToolbarCmd::Tool(EditTool::Eyedropper) => i18n::tr("Eyedropper", "吸管取色"),
@@ -2386,6 +3210,19 @@ fn toolbar_tooltip(cmd: ToolbarCmd) -> &'static str {
         ToolbarCmd::Invert => i18n::tr("Invert Colors", "反色滤镜"),
         ToolbarCmd::Blur => i18n::tr("Box Blur 3x3", "柔和模糊"),
         ToolbarCmd::Sharpen => i18n::tr("Sharpen", "锐化增强"),
+        ToolbarCmd::PhotoFilter(PhotoFilter::Orig) => i18n::tr("Original Photo", "还原原图"),
+        ToolbarCmd::PhotoFilter(PhotoFilter::Vivid) => i18n::tr("Vivid Filter", "鲜明滤镜"),
+        ToolbarCmd::PhotoFilter(PhotoFilter::Warm) => i18n::tr("Warm Filter", "暖调滤镜"),
+        ToolbarCmd::PhotoFilter(PhotoFilter::Cool) => i18n::tr("Cool Filter", "冷调滤镜"),
+        ToolbarCmd::PhotoFilter(PhotoFilter::Noir) => i18n::tr("Noir Filter", "反差黑白"),
+        ToolbarCmd::PhotoFilter(PhotoFilter::Mono) => i18n::tr("Mono Filter", "柔和单色"),
+        ToolbarCmd::Compare => i18n::tr("Compare Original", "原图对比"),
+        ToolbarCmd::AutoEnhance => i18n::tr("Auto Enhance", "一键自动增强"),
+        ToolbarCmd::ToggleHist => i18n::tr("RGB/Luma Histogram", "实时直方图"),
+        ToolbarCmd::CropAspect(CropAspect::Free) => i18n::tr("Free Crop", "自由裁剪"),
+        ToolbarCmd::CropAspect(CropAspect::Ratio16x9) => i18n::tr("16:9 Crop", "16:9 裁剪"),
+        ToolbarCmd::CropAspect(CropAspect::Ratio4x3) => i18n::tr("4:3 Crop", "4:3 裁剪"),
+        ToolbarCmd::CropAspect(CropAspect::Ratio1x1) => i18n::tr("1:1 Square Crop", "1:1 正方形裁剪"),
         ToolbarCmd::ApplyCrop => i18n::tr("Apply Crop (Enter)", "确认裁剪 (Enter)"),
         ToolbarCmd::CancelCrop => i18n::tr("Cancel Crop (Esc)", "取消裁剪 (Esc)"),
     }
@@ -2832,4 +3669,277 @@ pub fn image_editor_selftest() -> bool {
         "[wmos] imgedit selftest ok open=ok tools=ok filters=ok transform=ok crop=ok undo=ok save_png=ok"
     );
     true
+}
+
+fn isqrt_u64(n: u64) -> u64 {
+    if n < 2 {
+        return n;
+    }
+    let mut x = n;
+    let mut y = (x + 1) >> 1;
+    while y < x {
+        x = y;
+        y = (x + n / x) >> 1;
+    }
+    x
+}
+
+fn preview_arrow(
+    fb: &mut Framebuffer,
+    x0: isize,
+    y0: isize,
+    x1: isize,
+    y1: isize,
+    clip: (usize, usize, usize, usize),
+    c: Color,
+) {
+    preview_line(fb, x0, y0, x1, y1, clip, c);
+    let dx = (x1 - x0) as i64;
+    let dy = (y1 - y0) as i64;
+    let len = isqrt_u64((dx * dx + dy * dy) as u64) as i64;
+    if len < 4 {
+        return;
+    }
+    let ux = (dx * 256) / len;
+    let uy = (dy * 256) / len;
+    let px = -uy;
+    let py = ux;
+    let hl = (len / 3).clamp(6, 14);
+    let hw = (hl * 5) / 8;
+    let bx = x1 as i64 - (ux * hl) / 256;
+    let by = y1 as i64 - (uy * hl) / 256;
+    let lx = (bx + (px * hw) / 256) as isize;
+    let ly = (by + (py * hw) / 256) as isize;
+    let rx = (bx - (px * hw) / 256) as isize;
+    let ry = (by - (py * hw) / 256) as isize;
+    preview_line(fb, x1, y1, lx, ly, clip, c);
+    preview_line(fb, x1, y1, rx, ry, clip, c);
+    preview_line(fb, lx, ly, rx, ry, clip, c);
+}
+
+fn draw_crop_thirds_and_handles(
+    fb: &mut Framebuffer,
+    x0: isize,
+    y0: isize,
+    x1: isize,
+    y1: isize,
+    clip: (usize, usize, usize, usize),
+) {
+    let lx = (x0.min(x1).max(clip.0 as isize) as usize).min(clip.2);
+    let rx = (x0.max(x1).min(clip.2.saturating_sub(1) as isize).max(clip.0 as isize) as usize).min(clip.2);
+    let ty = (y0.min(y1).max(clip.1 as isize) as usize).min(clip.3);
+    let by = (y0.max(y1).min(clip.3.saturating_sub(1) as isize).max(clip.1 as isize) as usize).min(clip.3);
+    let rw = rx.saturating_sub(lx);
+    let rh = by.saturating_sub(ty);
+    if rw < 12 || rh < 12 {
+        return;
+    }
+    // 3x3 Translucent Rule-of-Thirds guide lines
+    let vx1 = lx + rw / 3;
+    let vx2 = lx + (rw * 2) / 3;
+    let hy1 = ty + rh / 3;
+    let hy2 = ty + (rh * 2) / 3;
+    fb.fill_rect_alpha(vx1, ty, 1, rh, color::WHITE, 130);
+    fb.fill_rect_alpha(vx2, ty, 1, rh, color::WHITE, 130);
+    fb.fill_rect_alpha(lx, hy1, rw, 1, color::WHITE, 130);
+    fb.fill_rect_alpha(lx, hy2, rw, 1, color::WHITE, 130);
+
+    // Crisp white corner L-brackets
+    let arm = 10usize.min(rw / 3).min(rh / 3).max(4);
+    let t = 2usize;
+    fb.fill_rect(lx, ty, arm, t, color::WHITE);
+    fb.fill_rect(lx, ty, t, arm, color::WHITE);
+    fb.fill_rect(rx.saturating_sub(arm - 1), ty, arm, t, color::WHITE);
+    fb.fill_rect(rx.saturating_sub(t - 1), ty, t, arm, color::WHITE);
+    fb.fill_rect(lx, by.saturating_sub(t - 1), arm, t, color::WHITE);
+    fb.fill_rect(lx, by.saturating_sub(arm - 1), t, arm, color::WHITE);
+    fb.fill_rect(rx.saturating_sub(arm - 1), by.saturating_sub(t - 1), arm, t, color::WHITE);
+    fb.fill_rect(rx.saturating_sub(t - 1), by.saturating_sub(arm - 1), t, arm, color::WHITE);
+}
+
+fn draw_histogram_card(
+    fb: &mut Framebuffer,
+    hx: usize,
+    hy: usize,
+    hw: usize,
+    hh: usize,
+    hist: &Histogram64,
+    dark: bool,
+) {
+    fb.draw_soft_shadow(hx, hy, hw, hh, 10, 10, 4, if dark { 140 } else { 78 });
+    fb.draw_glass_panel(
+        hx,
+        hy,
+        hw,
+        hh,
+        10,
+        if dark { Color::rgb(18, 22, 32) } else { Color::rgb(246, 248, 252) },
+        if dark { 218 } else { 228 },
+        if dark { color::WHITE } else { Color::rgb(176, 184, 200) },
+        if dark { 52 } else { 160 },
+        true,
+    );
+    let hdr_col = if dark { Color::rgb(198, 206, 224) } else { Color::rgb(68, 76, 92) };
+    ttf::draw_str(fb, hx + 8, hy + 5, "RGB / Luma", 10, hdr_col, hw.saturating_sub(16));
+
+    let gx = hx + 10;
+    let gy = hy + 20;
+    let gh = hh.saturating_sub(26).max(16);
+    let max_b = hist.max_bin.max(1) as u64;
+    for i in 0..64 {
+        let bx = gx + i * 2;
+        if bx + 2 > hx + hw.saturating_sub(6) {
+            break;
+        }
+        let rh = ((hist.r[i] as u64 * gh as u64) / max_b) as usize;
+        let gh_c = ((hist.g[i] as u64 * gh as u64) / max_b) as usize;
+        let bh = ((hist.b[i] as u64 * gh as u64) / max_b) as usize;
+        let lh = ((hist.luma[i] as u64 * gh as u64) / max_b) as usize;
+        if rh > 0 {
+            fb.fill_rect_alpha(bx, gy + gh - rh, 2, rh, Color::rgb(255, 69, 58), 110);
+        }
+        if gh_c > 0 {
+            fb.fill_rect_alpha(bx, gy + gh - gh_c, 2, gh_c, Color::rgb(48, 209, 88), 110);
+        }
+        if bh > 0 {
+            fb.fill_rect_alpha(bx, gy + gh - bh, 2, bh, Color::rgb(54, 134, 255), 110);
+        }
+        if lh > 0 {
+            let ly = gy + gh - lh;
+            fb.fill_rect_alpha(
+                bx,
+                ly,
+                2,
+                2.min(lh),
+                if dark { color::WHITE } else { Color::rgb(32, 36, 46) },
+                215,
+            );
+        }
+    }
+}
+
+/// Aggregated WMOS v69.0.0 Media & Comms Pro self-test covering Apple Photos Pro,
+/// Apple Safari Pro, Apple Messages Pro, and Apple Music/QuickTime Pro.
+#[allow(dead_code)]
+pub fn media_comms_v69_selftest() -> bool {
+    use crate::gfx::browser::BrowserApp;
+    use crate::gfx::chat::ChatApp;
+    use crate::gfx::player::MediaPlayerApp;
+    use crate::net::chat::ROOM_LAN_HALL;
+
+    // 1. PaintApp (Apple Photos & Preview Markup Pro)
+    let mut paint = PaintApp::new();
+    paint.new_blank(64, 48);
+    for y in 0..48 {
+        for x in 0..64 {
+            paint.pixels[y * 64 + x] = Color::rgb(
+                (60 + x * 2) as u8,
+                (80 + y * 2) as u8,
+                (140 - (x / 2)) as u8,
+            );
+        }
+    }
+    paint.capture_original_snapshot();
+    let orig_snap = paint.pixels.clone();
+    paint.apply_photo_filter(PhotoFilter::Vivid);
+    let vivid_changed = paint.pixels != orig_snap;
+    paint.apply_photo_filter(PhotoFilter::Noir);
+    let noir_mono = paint.pixels[10 * 64 + 10].r == paint.pixels[10 * 64 + 10].g
+        && paint.pixels[10 * 64 + 10].g == paint.pixels[10 * 64 + 10].b;
+    paint.apply_photo_filter(PhotoFilter::Orig);
+    let orig_restored = paint.pixels == orig_snap;
+
+    paint.recompute_histogram();
+    let hist_sum: u32 = paint.histogram().luma.iter().copied().sum();
+    let hist_ok = hist_sum == (64 * 48) && paint.histogram().max_bin > 0;
+
+    paint.set_crop_aspect(CropAspect::Ratio16x9);
+    let (_, _, cw16, ch16) = paint.constrain_crop_rect(0, 0, 63, 47);
+    let ratio16_ok = cw16 >= 16 && ch16 >= 9 && ((cw16 * 9).abs_diff(ch16 * 16) <= 16);
+    paint.set_crop_aspect(CropAspect::Ratio1x1);
+    let (_, _, cw1, ch1) = paint.constrain_crop_rect(0, 0, 63, 47);
+    let ratio1_ok = cw1 == ch1 && cw1 >= 16;
+
+    paint.new_blank(80, 40);
+    let blank_snap = paint.pixels.clone();
+    paint.draw_arrow_shape(6, 20, 44, 20, 1, Color::rgb(220, 40, 40));
+    let arrow_ok = paint.pixels != blank_snap;
+
+    let pre_txt = paint.pixels.clone();
+    paint.start_text_at(4, 4);
+    let kbd_on = paint.wants_keyboard();
+    let ins_ok = paint.insert_text("WMOS");
+    let (commit_handled, _) = paint.handle_key(KeyEvent::Enter);
+    let kbd_off = !paint.wants_keyboard();
+    let text_ok = kbd_on && ins_ok && commit_handled && kbd_off && paint.pixels != pre_txt;
+
+    let photo_pro = vivid_changed && noir_mono && orig_restored && hist_ok && ratio16_ok && ratio1_ok && arrow_ok && text_ok;
+
+    // 2. BrowserApp (Apple Safari Pro)
+    let mut browser = BrowserApp::new();
+    let z_lo = browser.set_active_zoom(40);
+    let z_hi = browser.set_active_zoom(240);
+    let z_reset = browser.handle_key(KeyEvent::Ctrl(b'0')) && browser.active_zoom() == 100;
+    let z_up = browser.handle_key(KeyEvent::Ctrl(b'=')) && browser.active_zoom() > 100;
+    let z_dn = browser.handle_key(KeyEvent::Ctrl(b'-')) && browser.active_zoom() == 100;
+    let zoom_ok = z_lo == 75 && z_hi == 150 && z_reset && z_up && z_dn;
+
+    let hist_before = browser.global_history_len();
+    browser.navigate("chrome://version");
+    let hist_after = browser.global_history_len();
+    let history_ok = hist_after > hist_before;
+
+    let opened_2 = browser.handle_key(KeyEvent::Ctrl(b't')) && browser.tab_count() == 2;
+    let pinned_on = browser.toggle_active_tab_pinned();
+    let pin_protected = !browser.close_active_tab() && browser.tab_count() == 2;
+    let unpinned = !browser.toggle_active_tab_pinned();
+    let closed_ok = browser.close_active_tab() && browser.tab_count() == 1;
+    let reopened_ok = browser.reopen_closed_tab() && browser.tab_count() == 2;
+    let tabs_ok = opened_2 && pinned_on && pin_protected && unpinned && closed_ok && reopened_ok;
+    let browser_pro = zoom_ok && history_ok && tabs_ok;
+
+    // 3. ChatApp (Apple Messages Pro)
+    let mut chat_app = ChatApp::new();
+    let r_add1 = chat_app.toggle_reaction(42, "♥") && chat_app.reaction_count(42) == 1;
+    let r_add2 = chat_app.toggle_reaction(42, "+1") && chat_app.reaction_count(42) == 2;
+    let r_rem1 = !chat_app.toggle_reaction(42, "♥") && chat_app.reaction_count(42) == 1;
+    let pin_on = chat_app.toggle_pin_channel(ROOM_LAN_HALL) && chat_app.is_channel_pinned(ROOM_LAN_HALL);
+    let pin_off = !chat_app.toggle_pin_channel(ROOM_LAN_HALL) && !chat_app.is_channel_pinned(ROOM_LAN_HALL);
+    chat_app.set_search_query("lan");
+    let search_ok = chat_app.matches_search("LAN Hall") && !chat_app.matches_search("Music Club");
+    let chat_pro = r_add1 && r_add2 && r_rem1 && pin_on && pin_off && search_ok;
+
+    // 4. MediaPlayerApp (Apple Music & QuickTime Pro)
+    let mut player = MediaPlayerApp::new();
+    player.enqueue_path("/disk/Media/track1.mp3");
+    player.enqueue_path("/disk/Media/track2.mp3");
+    let q_push_ok = player.queue_len() == 2;
+    player.clear_queue();
+    let q_clear_ok = player.queue_len() == 0;
+    let v1 = player.cycle_visualizer();
+    let v2 = player.cycle_visualizer();
+    let v3 = player.cycle_visualizer();
+    let v4 = player.cycle_visualizer();
+    let viz_ok = v1 == "Mirror" && v2 == "Peak" && v3 == "Vinyl" && v4 == "Bars";
+    let fav_on = player.toggle_favorite("/disk/Media/track1.mp3")
+        && player.is_favorite("/disk/Media/track1.mp3");
+    let fav_off = !player.toggle_favorite("/disk/Media/track1.mp3")
+        && !player.is_favorite("/disk/Media/track1.mp3");
+    let player_pro = q_push_ok && q_clear_ok && viz_ok && fav_on && fav_off;
+
+    let ok = photo_pro && browser_pro && chat_pro && player_pro;
+    if ok {
+        serial_println!(
+            "[wmos] media_comms_v69 selftest ok photo_pro=ok browser_pro=ok chat_pro=ok player_pro=ok"
+        );
+    } else {
+        serial_println!(
+            "[wmos] media_comms_v69 selftest fail photo_pro={} browser_pro={} chat_pro={} player_pro={}",
+            photo_pro,
+            browser_pro,
+            chat_pro,
+            player_pro
+        );
+    }
+    ok
 }

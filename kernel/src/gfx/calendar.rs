@@ -1,29 +1,112 @@
-//! Native Apple-style Calendar, Persistent Reminders (`/disk/reminders.cfg`) & Live Focus Timer.
+//! Native Apple-style Calendar, Persistent Reminders (`/disk/reminders.cfg`) & Clock Pro Suite.
 //!
-//! Pure integer `#![no_std]` Gregorian calendar math, Global Chinese Pinyin IME input support,
-//! live integration with the iOS 18 Smart Stack widget, Notification Center, and Dynamic Island.
+//! Pure integer `#![no_std]` Gregorian calendar math, timed events with categories/priorities/
+//! recurrence, Month/Week/Day/Clock segmented views, Smart Lists with inline editing, circular
+//! progress Focus Timer, 100 Hz PIT Stopwatch with laps, 5-city World Clock, and Global Chinese
+//! Pinyin IME input support.
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::arch::asm;
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::arch::{cpu, pit, rtc};
 use crate::drivers::keyboard::KeyEvent;
 use crate::fs;
 use crate::gfx::clipboard;
-use crate::gfx::color::{self, Color, ThemePalette};
+use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
 use crate::gfx::ui::{BORDER_W, Window};
 use crate::gfx::{i18n, ttf};
 use crate::serial_println;
 
 const REMINDERS_DISK_PATH: &str = "disk/reminders.cfg";
-const MAX_REMINDERS: usize = 32;
+const MAX_REMINDERS: usize = 64;
+const MAX_LAPS: usize = 8;
 
-#[derive(Clone)]
+/// Category IDs for Apple Calendar events & reminders.
+pub const CAT_WORK: u8 = 0;
+pub const CAT_PERSONAL: u8 = 1;
+pub const CAT_URGENT: u8 = 2;
+pub const CAT_FAMILY: u8 = 3;
+
+/// Recurrence modes for events & reminders.
+pub const RECUR_NONE: u8 = 0;
+pub const RECUR_DAILY: u8 = 1;
+pub const RECUR_WEEKLY: u8 = 2;
+pub const RECUR_MONTHLY: u8 = 3;
+
+/// Quarter-wave sine table scaled by 1024 for 64-step pure-integer circular arcs.
+const SIN_Q16: [i32; 17] = [
+    0, 100, 200, 297, 392, 483, 569, 650, 724, 792, 851, 903, 946, 980, 1004, 1019, 1024,
+];
+
+/// Returns `(dx, dy)` in `[-1024, 1024]` clockwise from 12 o'clock for `step` in `0..=64`.
+#[inline]
+const fn sin_cos_64(step: usize) -> (i32, i32) {
+    let s = step & 63;
+    if s < 16 {
+        (SIN_Q16[s], -SIN_Q16[16 - s])
+    } else if s < 32 {
+        (SIN_Q16[32 - s], SIN_Q16[s - 16])
+    } else if s < 48 {
+        (-SIN_Q16[s - 32], SIN_Q16[48 - s])
+    } else {
+        (-SIN_Q16[64 - s], -SIN_Q16[s - 48])
+    }
+}
+
+/// Returns the Apple system color for category `0..=3`.
+pub const fn category_color(cat: u8) -> Color {
+    match cat {
+        CAT_WORK => Color::rgb(0x0A, 0x84, 0xFF),
+        CAT_PERSONAL => Color::rgb(0x30, 0xD1, 0x58),
+        CAT_URGENT => Color::rgb(0xFF, 0x45, 0x3A),
+        CAT_FAMILY => Color::rgb(0xBF, 0x5A, 0xF2),
+        _ => Color::rgb(0x0A, 0x84, 0xFF),
+    }
+}
+
+fn category_name(cat: u8) -> &'static str {
+    match cat {
+        CAT_WORK => i18n::tr("Work", "工作"),
+        CAT_PERSONAL => i18n::tr("Personal", "个人"),
+        CAT_URGENT => i18n::tr("Urgent", "紧急"),
+        CAT_FAMILY => i18n::tr("Family", "家庭"),
+        _ => i18n::tr("Work", "工作"),
+    }
+}
+
+fn priority_badge(prio: u8) -> &'static str {
+    match prio {
+        1 => "!",
+        2 => "!!",
+        3 => "!!!",
+        _ => "",
+    }
+}
+
+fn recur_name(recur: u8) -> &'static str {
+    match recur {
+        RECUR_DAILY => i18n::tr("Daily", "每天"),
+        RECUR_WEEKLY => i18n::tr("Weekly", "每周"),
+        RECUR_MONTHLY => i18n::tr("Monthly", "每月"),
+        _ => i18n::tr("Once", "单次"),
+    }
+}
+
+fn recur_short_letter(recur: u8) -> &'static str {
+    match recur {
+        RECUR_DAILY => "D",
+        RECUR_WEEKLY => "W",
+        RECUR_MONTHLY => "M",
+        _ => "",
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub struct ReminderItem {
     pub id: u32,
     pub year: u16,
@@ -31,6 +114,30 @@ pub struct ReminderItem {
     pub day: u8,
     pub title: String,
     pub done: bool,
+    pub start_min: Option<u16>,
+    pub duration_min: u16,
+    pub category: u8,
+    pub priority: u8,
+    pub recur: u8,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ParsedEvent {
+    pub title: String,
+    pub start_min: Option<u16>,
+    pub duration_min: u16,
+    pub priority: Option<u8>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct WorldClockEntry {
+    pub city_en: &'static str,
+    pub city_zh: &'static str,
+    pub offset_hours: i8,
+    pub hour: u8,
+    pub minute: u8,
+    pub day_offset: i8,
+    pub is_daytime: bool,
 }
 
 struct CalendarShared {
@@ -47,24 +154,63 @@ struct CalendarShared {
 impl CalendarShared {
     fn new() -> Self {
         let dt = rtc::read();
+        let y = dt.year.clamp(1970, 2099);
+        let m = dt.month.clamp(1, 12);
+        let d = dt.day.clamp(1, days_in_month(y, m));
         Self {
-            next_id: 3,
+            next_id: 5,
             items: alloc::vec![
                 ReminderItem {
                     id: 1,
-                    year: dt.year,
-                    month: dt.month,
-                    day: dt.day,
-                    title: String::from("WMOS Golden Master UI & Daily Tasks"),
+                    year: y,
+                    month: m,
+                    day: d,
+                    title: String::from("Daily Standup"),
                     done: false,
+                    start_min: Some(9 * 60 + 30),
+                    duration_min: 30,
+                    category: CAT_WORK,
+                    priority: 1,
+                    recur: RECUR_DAILY,
                 },
                 ReminderItem {
                     id: 2,
-                    year: dt.year,
-                    month: dt.month,
-                    day: dt.day,
+                    year: y,
+                    month: m,
+                    day: d,
+                    title: String::from("Product Design Review"),
+                    done: false,
+                    start_min: Some(14 * 60),
+                    duration_min: 90,
+                    category: CAT_PERSONAL,
+                    priority: 2,
+                    recur: RECUR_WEEKLY,
+                },
+                ReminderItem {
+                    id: 3,
+                    year: y,
+                    month: m,
+                    day: d,
                     title: String::from("晚间 25 分钟番茄专注"),
                     done: false,
+                    start_min: Some(19 * 60),
+                    duration_min: 45,
+                    category: CAT_FAMILY,
+                    priority: 0,
+                    recur: RECUR_DAILY,
+                },
+                ReminderItem {
+                    id: 4,
+                    year: y,
+                    month: m,
+                    day: d,
+                    title: String::from("WMOS Golden Master UI & Daily Tasks"),
+                    done: false,
+                    start_min: None,
+                    duration_min: 60,
+                    category: CAT_URGENT,
+                    priority: 1,
+                    recur: RECUR_NONE,
                 },
             ],
             timer_total_secs: 25 * 60,
@@ -88,6 +234,9 @@ static CAL: CalLock = CalLock {
     locked: AtomicBool::new(false),
     inner: UnsafeCell::new(None),
 };
+
+static SW_ACTIVE_FLAG: AtomicBool = AtomicBool::new(false);
+static SW_LAST_POLL_TICK: AtomicU64 = AtomicU64::new(0);
 
 struct Guard<'a> {
     lock: &'a CalLock,
@@ -162,6 +311,225 @@ pub const fn weekday_sun0(year: u16, month: u8, day: u8) -> u8 {
     ((y + y / 4 - y / 100 + y / 400 + T[m - 1] as u32 + day as u32) % 7) as u8
 }
 
+/// Converts a Gregorian `(year, month, day)` to signed days since 1970-01-01 (pure integer).
+pub fn days_from_civil(year: u16, month: u8, day: u8) -> i64 {
+    let m = month.clamp(1, 12);
+    let d = day.clamp(1, days_in_month(year, m));
+    let y = year as i64 - if m <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let mp = if m > 2 { (m - 3) as u64 } else { (m + 9) as u64 };
+    let doy = (153 * mp + 2) / 5 + (d as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
+/// Converts signed days since 1970-01-01 back to `(year, month, day)` clamped to `1970..=2099`.
+pub fn civil_from_days(z: i64) -> (u16, u8, u8) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + if m <= 2 { 1 } else { 0 };
+    if y < 1970 {
+        (1970, 1, 1)
+    } else if y > 2099 {
+        (2099, 12, 31)
+    } else {
+        (y as u16, m as u8, d as u8)
+    }
+}
+
+/// Shifts a Gregorian date by `delta` days across month, year, and leap-year boundaries.
+pub fn add_days(year: u16, month: u8, day: u8, delta: i32) -> (u16, u8, u8) {
+    civil_from_days(days_from_civil(year, month, day) + delta as i64)
+}
+
+/// Computes the next occurrence date for a recurring event (`1=Daily, 2=Weekly, 3=Monthly`).
+pub fn next_recurrence_date(year: u16, month: u8, day: u8, recur: u8) -> Option<(u16, u8, u8)> {
+    let m = month.clamp(1, 12);
+    let d = day.clamp(1, days_in_month(year, m));
+    match recur {
+        RECUR_DAILY => Some(add_days(year, m, d, 1)),
+        RECUR_WEEKLY => Some(add_days(year, m, d, 7)),
+        RECUR_MONTHLY => {
+            let (ny, nm) = if m >= 12 {
+                (year.saturating_add(1).min(2099), 1)
+            } else {
+                (year, m + 1)
+            };
+            let nd = d.min(days_in_month(ny, nm));
+            Some((ny, nm, nd))
+        }
+        _ => None,
+    }
+}
+
+fn parse_hhmm(tok: &str) -> Option<u16> {
+    let mut it = tok.split(':');
+    let h_s = it.next()?;
+    let m_s = it.next()?;
+    if it.next().is_some() || h_s.is_empty() || h_s.len() > 2 || m_s.len() != 2 {
+        return None;
+    }
+    let h = h_s.parse::<u16>().ok()?;
+    let m = m_s.parse::<u16>().ok()?;
+    if h < 24 && m < 60 {
+        Some(h * 60 + m)
+    } else {
+        None
+    }
+}
+
+fn parse_priority_token(tok: &str) -> Option<u8> {
+    match tok {
+        "!" | "!1" => Some(1),
+        "!!" | "!2" => Some(2),
+        "!!!" | "!3" => Some(3),
+        _ => None,
+    }
+}
+
+/// Smart Quick-Add parser: extracts leading `HH:MM` or `HH:MM-HH:MM` time range and `!`/`!1`..`!3`
+/// priority tokens from free-form reminder text.
+pub fn parse_event_input(raw: &str) -> ParsedEvent {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return ParsedEvent {
+            title: String::new(),
+            start_min: None,
+            duration_min: 60,
+            priority: None,
+        };
+    }
+
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    let mut start_min: Option<u16> = None;
+    let mut duration_min: u16 = 60;
+    let mut priority: Option<u8> = None;
+    let mut idx = 0usize;
+
+    // Check leading time or time range (`09:30`, `14:00-15:30`, or `14:00 - 15:30`)
+    if let Some(&first) = tokens.first() {
+        if let Some(dash) = first.find('-') {
+            let lhs = &first[..dash];
+            let rhs = &first[dash + 1..];
+            if let (Some(sm), Some(em)) = (parse_hhmm(lhs), parse_hhmm(rhs)) {
+                start_min = Some(sm);
+                let span = if em > sm {
+                    em - sm
+                } else {
+                    1440 - sm + em
+                };
+                duration_min = span.clamp(15, 480);
+                idx = 1;
+            }
+        } else if let Some(sm) = parse_hhmm(first) {
+            start_min = Some(sm);
+            idx = 1;
+            if tokens.len() >= 3 && tokens[1] == "-" {
+                if let Some(em) = parse_hhmm(tokens[2]) {
+                    let span = if em > sm {
+                        em - sm
+                    } else {
+                        1440 - sm + em
+                    };
+                    duration_min = span.clamp(15, 480);
+                    idx = 3;
+                }
+            }
+        }
+    }
+
+    let mut title_parts: Vec<&str> = Vec::new();
+    for &tok in &tokens[idx..] {
+        if let Some(p) = parse_priority_token(tok) {
+            priority = Some(p);
+        } else {
+            title_parts.push(tok);
+        }
+    }
+
+    let title = if title_parts.is_empty() {
+        String::from(trimmed)
+    } else {
+        title_parts.join(" ")
+    };
+
+    ParsedEvent {
+        title,
+        start_min,
+        duration_min,
+        priority,
+    }
+}
+
+/// Formats minutes since midnight (`0..1440`) as `HH:MM`.
+pub fn format_hhmm(mins: u16) -> String {
+    let m = mins % 1440;
+    format!("{:02}:{:02}", m / 60, m % 60)
+}
+
+/// Formats centiseconds (`1/100 s`) as `MM:SS.cc`.
+pub fn format_stopwatch_cs(total_cs: u64) -> String {
+    let cs = total_cs % 100;
+    let total_s = total_cs / 100;
+    let s = total_s % 60;
+    let m = (total_s / 60).min(999);
+    format!("{:02}:{:02}.{:02}", m, s, cs)
+}
+
+/// Appends a stopwatch lap entry `(lap_no, cumulative_cs, split_cs)`, capped at `MAX_LAPS` (8).
+fn record_lap_entry(laps: &mut Vec<(u16, u64, u64)>, lap_seq: &mut u16, current_cs: u64) {
+    let prev_cum = laps.last().map(|&(_, cum, _)| cum).unwrap_or(0);
+    let split = current_cs.saturating_sub(prev_cum);
+    *lap_seq = lap_seq.saturating_add(1);
+    if laps.len() >= MAX_LAPS {
+        laps.remove(0);
+    }
+    laps.push((*lap_seq, current_cs, split));
+}
+
+/// Computes pure-integer local times for 5 global cities from UTC `(utc_hour, utc_minute)`.
+pub fn compute_world_clocks(utc_hour: u8, utc_minute: u8) -> [WorldClockEntry; 5] {
+    const CITIES: [(&str, &str, i8); 5] = [
+        ("Cupertino", "库比蒂诺", -8),
+        ("New York", "纽约", -5),
+        ("London", "伦敦", 0),
+        ("Beijing", "北京", 8),
+        ("Tokyo", "东京", 9),
+    ];
+    let base_min = (utc_hour.min(23) as i32) * 60 + (utc_minute.min(59) as i32);
+    let make = |idx: usize| -> WorldClockEntry {
+        let (en, zh, off) = CITIES[idx];
+        let total = base_min + (off as i32) * 60;
+        let (day_offset, local_min) = if total < 0 {
+            (-1i8, total + 1440)
+        } else if total >= 1440 {
+            (1i8, total - 1440)
+        } else {
+            (0i8, total)
+        };
+        let hour = (local_min / 60) as u8;
+        let minute = (local_min % 60) as u8;
+        WorldClockEntry {
+            city_en: en,
+            city_zh: zh,
+            offset_hours: off,
+            hour,
+            minute,
+            day_offset,
+            is_daytime: hour >= 6 && hour < 18,
+        }
+    };
+    [make(0), make(1), make(2), make(3), make(4)]
+}
+
 fn serialize_reminders(items: &[ReminderItem]) -> String {
     let mut out = String::new();
     for it in items {
@@ -171,12 +539,154 @@ fn serialize_reminders(items: &[ReminderItem]) -> String {
             .map(|c| if c == '\n' || c == '\r' || c == '|' { ' ' } else { c })
             .collect();
         let flag = if it.done { 1u8 } else { 0u8 };
+        let start_field = match it.start_min {
+            Some(m) => format!("{}", m.min(1439)),
+            None => String::from("-"),
+        };
         out.push_str(&format!(
-            "{}|{:04}-{:02}-{:02}|{}|{}\n",
-            it.id, it.year, it.month, it.day, flag, clean
+            "{}|{:04}|{:02}|{:02}|{}|{}|{}|{}|{}|{}|{}\n",
+            it.id,
+            it.year,
+            it.month,
+            it.day,
+            flag,
+            start_field,
+            it.duration_min.clamp(15, 480),
+            it.category.min(3),
+            it.priority.min(3),
+            it.recur.min(3),
+            clean
         ));
     }
     out
+}
+
+/// Parses a single line from `/disk/reminders.cfg`.
+/// Supports:
+/// - Extended 11-column v69 lines: `id|y|m|d|done|start_min|dur|cat|prio|recur|title`
+/// - Legacy 6-column lines: `id|y|m|d|done|title`
+/// - Legacy 4-column v68 lines: `id|YYYY-MM-DD|done|title`
+fn parse_reminder_line(line: &str) -> Option<ReminderItem> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
+    }
+    let pipes = trimmed.bytes().filter(|&b| b == b'|').count();
+
+    // Extended 11-column format
+    if pipes >= 10 {
+        let mut parts = trimmed.splitn(11, '|');
+        let id = parts.next()?.parse::<u32>().ok()?;
+        let year = parts.next()?.parse::<u16>().ok()?.clamp(1970, 2099);
+        let month = parts.next()?.parse::<u8>().ok()?.clamp(1, 12);
+        let day = parts.next()?.parse::<u8>().ok()?.clamp(1, days_in_month(year, month));
+        let done_s = parts.next()?;
+        let start_s = parts.next()?;
+        let dur_s = parts.next()?;
+        let cat_s = parts.next()?;
+        let prio_s = parts.next()?;
+        let recur_s = parts.next()?;
+        let title = parts.next()?;
+        let done = done_s == "1" || done_s.eq_ignore_ascii_case("true");
+        let start_min = if start_s == "-" || start_s.is_empty() {
+            None
+        } else {
+            start_s.parse::<u16>().ok().filter(|&m| m < 1440)
+        };
+        return Some(ReminderItem {
+            id: id.max(1),
+            year,
+            month,
+            day,
+            title: String::from(title.trim()),
+            done,
+            start_min,
+            duration_min: dur_s.parse::<u16>().unwrap_or(60).clamp(15, 480),
+            category: cat_s.parse::<u8>().unwrap_or(0).min(3),
+            priority: prio_s.parse::<u8>().unwrap_or(0).min(3),
+            recur: recur_s.parse::<u8>().unwrap_or(0).min(3),
+        });
+    }
+
+    // Legacy 6-column format: id|y|m|d|done|title
+    if pipes >= 5 {
+        let mut peek = trimmed.splitn(3, '|');
+        let _id_p = peek.next()?;
+        let second = peek.next()?;
+        if !second.contains('-') {
+            let mut parts = trimmed.splitn(6, '|');
+            let id = parts.next()?.parse::<u32>().ok()?;
+            let year = parts.next()?.parse::<u16>().ok()?.clamp(1970, 2099);
+            let month = parts.next()?.parse::<u8>().ok()?.clamp(1, 12);
+            let day = parts.next()?.parse::<u8>().ok()?.clamp(1, days_in_month(year, month));
+            let done_s = parts.next()?;
+            let title = parts.next()?;
+            let done = done_s == "1" || done_s.eq_ignore_ascii_case("true");
+            return Some(ReminderItem {
+                id: id.max(1),
+                year,
+                month,
+                day,
+                title: String::from(title.trim()),
+                done,
+                start_min: None,
+                duration_min: 60,
+                category: 0,
+                priority: 0,
+                recur: 0,
+            });
+        }
+    }
+
+    // Legacy 4-column format: id|YYYY-MM-DD|done|title
+    if pipes >= 3 {
+        let mut parts = trimmed.splitn(4, '|');
+        let id = parts.next()?.parse::<u32>().unwrap_or(0);
+        let date_s = parts.next()?;
+        let done_s = parts.next()?;
+        let title = parts.next()?;
+        let mut dp = date_s.split('-');
+        let year = dp.next().and_then(|s| s.parse::<u16>().ok()).unwrap_or(2026).clamp(1970, 2099);
+        let month = dp.next().and_then(|s| s.parse::<u8>().ok()).unwrap_or(1).clamp(1, 12);
+        let day = dp
+            .next()
+            .and_then(|s| s.parse::<u8>().ok())
+            .unwrap_or(1)
+            .clamp(1, days_in_month(year, month));
+        let done = done_s == "1" || done_s.eq_ignore_ascii_case("true");
+        return Some(ReminderItem {
+            id: id.max(1),
+            year,
+            month,
+            day,
+            title: String::from(title.trim()),
+            done,
+            start_min: None,
+            duration_min: 60,
+            category: 0,
+            priority: 0,
+            recur: 0,
+        });
+    }
+
+    None
+}
+
+fn parse_reminders_text(text: &str) -> (Vec<ReminderItem>, u32) {
+    let mut loaded: Vec<ReminderItem> = Vec::new();
+    let mut max_id = 0u32;
+    for line in text.lines() {
+        if loaded.len() >= MAX_REMINDERS {
+            break;
+        }
+        if let Some(item) = parse_reminder_line(line) {
+            if item.id > max_id {
+                max_id = item.id;
+            }
+            loaded.push(item);
+        }
+    }
+    (loaded, max_id)
 }
 
 fn save_to_disk_unlocked(items: &[ReminderItem]) {
@@ -189,40 +699,10 @@ fn save_to_disk_unlocked(items: &[ReminderItem]) {
 
 /// Loads persisted reminders from `/disk/reminders.cfg` if present.
 pub fn init_from_disk() {
-    let mut loaded: Vec<ReminderItem> = Vec::new();
-    let mut max_id = 0u32;
-    if let Some(text) = fs::read_to_string(REMINDERS_DISK_PATH) {
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
-            let mut parts = trimmed.splitn(4, '|');
-            let Some(id_s) = parts.next() else { continue };
-            let Some(date_s) = parts.next() else { continue };
-            let Some(done_s) = parts.next() else { continue };
-            let Some(title) = parts.next() else { continue };
-            let id = id_s.parse::<u32>().unwrap_or(0);
-            let mut dp = date_s.split('-');
-            let year = dp.next().and_then(|s| s.parse::<u16>().ok()).unwrap_or(2026);
-            let month = dp.next().and_then(|s| s.parse::<u8>().ok()).unwrap_or(1).clamp(1, 12);
-            let day = dp.next().and_then(|s| s.parse::<u8>().ok()).unwrap_or(1).clamp(1, 31);
-            let done = done_s == "1" || done_s.eq_ignore_ascii_case("true");
-            if id > max_id {
-                max_id = id;
-            }
-            if loaded.len() < MAX_REMINDERS {
-                loaded.push(ReminderItem {
-                    id: id.max(1),
-                    year,
-                    month,
-                    day,
-                    title: String::from(title.trim()),
-                    done,
-                });
-            }
-        }
-    }
+    let (loaded, max_id) = match fs::read_to_string(REMINDERS_DISK_PATH) {
+        Some(text) => parse_reminders_text(&text),
+        None => (Vec::new(), 0),
+    };
 
     let mut g = Guard::acquire(&CAL);
     let st = g.state_mut();
@@ -253,25 +733,59 @@ pub fn next_upcoming_summary() -> Option<String> {
 }
 
 pub fn add_reminder(year: u16, month: u8, day: u8, title: &str) -> Result<u32, &'static str> {
+    let parsed = parse_event_input(title);
+    add_reminder_ex(
+        year,
+        month,
+        day,
+        &parsed.title,
+        parsed.start_min,
+        parsed.duration_min,
+        CAT_WORK,
+        parsed.priority.unwrap_or(0),
+        RECUR_NONE,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn add_reminder_ex(
+    year: u16,
+    month: u8,
+    day: u8,
+    title: &str,
+    start_min: Option<u16>,
+    duration_min: u16,
+    category: u8,
+    priority: u8,
+    recur: u8,
+) -> Result<u32, &'static str> {
     let clean = title.trim();
     if clean.is_empty() {
         return Err("Reminder text is empty");
     }
+    let y = year.clamp(1970, 2099);
+    let m = month.clamp(1, 12);
+    let d = day.clamp(1, days_in_month(y, m));
     let (id, snapshot) = {
         let mut g = Guard::acquire(&CAL);
         let st = g.state_mut();
         if st.items.len() >= MAX_REMINDERS {
-            return Err("Reminder list full (max 32)");
+            return Err("Reminder list full");
         }
         let id = st.next_id;
         st.next_id = st.next_id.saturating_add(1);
         st.items.push(ReminderItem {
             id,
-            year,
-            month: month.clamp(1, 12),
-            day: day.clamp(1, days_in_month(year, month.clamp(1, 12))),
+            year: y,
+            month: m,
+            day: d,
             title: String::from(clean),
             done: false,
+            start_min: start_min.filter(|&v| v < 1440),
+            duration_min: duration_min.clamp(15, 480),
+            category: category.min(3),
+            priority: priority.min(3),
+            recur: recur.min(3),
         });
         st.dirty = true;
         (id, st.items.clone())
@@ -280,21 +794,90 @@ pub fn add_reminder(year: u16, month: u8, day: u8, title: &str) -> Result<u32, &
     serial_println!(
         "[wmos] reminder add ok id={} date={:04}-{:02}-{:02}",
         id,
-        year,
-        month,
-        day
+        y,
+        m,
+        d
     );
     Ok(id)
+}
+
+pub fn update_reminder_by_id(
+    id: u32,
+    title: &str,
+    start_min: Option<u16>,
+    duration_min: u16,
+    category: u8,
+    priority: u8,
+    recur: u8,
+) -> bool {
+    let clean = title.trim();
+    if clean.is_empty() {
+        return false;
+    }
+    let (updated, snapshot) = {
+        let mut g = Guard::acquire(&CAL);
+        let st = g.state_mut();
+        let Some(item) = st.items.iter_mut().find(|it| it.id == id) else {
+            return false;
+        };
+        item.title = String::from(clean);
+        item.start_min = start_min.filter(|&v| v < 1440);
+        item.duration_min = duration_min.clamp(15, 480);
+        item.category = category.min(3);
+        item.priority = priority.min(3);
+        item.recur = recur.min(3);
+        st.dirty = true;
+        (true, st.items.clone())
+    };
+    if updated {
+        save_to_disk_unlocked(&snapshot);
+    }
+    updated
 }
 
 pub fn toggle_reminder_by_id(id: u32) -> Option<bool> {
     let (new_done, snapshot) = {
         let mut g = Guard::acquire(&CAL);
         let st = g.state_mut();
-        let item = st.items.iter_mut().find(|it| it.id == id)?;
-        item.done = !item.done;
+        let idx = st.items.iter().position(|it| it.id == id)?;
+        let was_done = st.items[idx].done;
+        st.items[idx].done = !was_done;
+        let now_done = st.items[idx].done;
+
+        // Recurrence Auto-Advance: completing an incomplete recurring item spawns the next occurrence.
+        if !was_done && now_done && st.items[idx].recur != RECUR_NONE && st.items.len() < MAX_REMINDERS {
+            let src = st.items[idx].clone();
+            if let Some((ny, nm, nd)) = next_recurrence_date(src.year, src.month, src.day, src.recur) {
+                let already_exists = st.items.iter().any(|it| {
+                    !it.done
+                        && it.year == ny
+                        && it.month == nm
+                        && it.day == nd
+                        && it.title == src.title
+                        && it.start_min == src.start_min
+                });
+                if !already_exists {
+                    let next_id = st.next_id;
+                    st.next_id = st.next_id.saturating_add(1);
+                    st.items.push(ReminderItem {
+                        id: next_id,
+                        year: ny,
+                        month: nm,
+                        day: nd,
+                        title: src.title,
+                        done: false,
+                        start_min: src.start_min,
+                        duration_min: src.duration_min,
+                        category: src.category,
+                        priority: src.priority,
+                        recur: src.recur,
+                    });
+                }
+            }
+        }
+
         st.dirty = true;
-        (item.done, st.items.clone())
+        (now_done, st.items.clone())
     };
     save_to_disk_unlocked(&snapshot);
     serial_println!("[wmos] reminder toggle id={} done={}", id, new_done);
@@ -340,6 +923,18 @@ pub fn timer_start(secs: u32, label: &str) {
     serial_println!("[wmos] timer start secs={}", secs);
 }
 
+pub fn timer_adjust_secs(delta: i32) {
+    let mut g = Guard::acquire(&CAL);
+    let st = g.state_mut();
+    let cur = st.timer_rem_secs as i32;
+    let next = (cur + delta).clamp(60, 99 * 60) as u32;
+    st.timer_rem_secs = next;
+    if !st.timer_running || next > st.timer_total_secs {
+        st.timer_total_secs = next;
+    }
+    st.dirty = true;
+}
+
 pub fn timer_toggle() -> bool {
     let now = pit::ticks();
     let running = {
@@ -368,29 +963,42 @@ pub fn timer_stop() {
     serial_println!("[wmos] timer stop");
 }
 
-/// Advances the live Focus Timer on desktop ticks. Returns `(changed, just_finished)`.
+/// Advances the live Focus Timer (and smooth Stopwatch redraw cadence) on desktop ticks.
+/// Returns `(changed, just_finished)`.
 pub fn timer_poll_tick() -> (bool, bool) {
     let now = pit::ticks();
-    let mut g = Guard::acquire(&CAL);
-    let st = g.state_mut();
-    if !st.timer_running {
-        return (false, false);
+    let mut timer_changed = false;
+    let mut timer_finished = false;
+    {
+        let mut g = Guard::acquire(&CAL);
+        let st = g.state_mut();
+        if st.timer_running && now.wrapping_sub(st.timer_last_tick) >= pit::HZ {
+            st.timer_last_tick = now;
+            if st.timer_rem_secs > 1 {
+                st.timer_rem_secs -= 1;
+                st.dirty = true;
+                timer_changed = true;
+            } else {
+                st.timer_rem_secs = 0;
+                st.timer_running = false;
+                st.dirty = true;
+                timer_changed = true;
+                timer_finished = true;
+            }
+        }
     }
-    if now.wrapping_sub(st.timer_last_tick) < pit::HZ {
-        return (false, false);
-    }
-    st.timer_last_tick = now;
-    if st.timer_rem_secs > 1 {
-        st.timer_rem_secs -= 1;
-        st.dirty = true;
-        (true, false)
-    } else {
-        st.timer_rem_secs = 0;
-        st.timer_running = false;
-        st.dirty = true;
+    if timer_finished {
         serial_println!("[wmos] timer done");
-        (true, true)
+        return (true, true);
     }
+    if !timer_changed && SW_ACTIVE_FLAG.load(Ordering::Relaxed) {
+        let last = SW_LAST_POLL_TICK.load(Ordering::Relaxed);
+        if now.wrapping_sub(last) >= 5 {
+            SW_LAST_POLL_TICK.store(now, Ordering::Relaxed);
+            return (true, false);
+        }
+    }
+    (timer_changed, false)
 }
 
 /// Returns `(formatted_mm_ss, is_running, remaining_secs, total_secs)` when a timer is active or running.
@@ -415,19 +1023,154 @@ pub fn take_dirty() -> bool {
     d
 }
 
+/// Returns the elevated input box background color for Calendar Reminders across themes.
+pub(crate) fn input_surface_color(pal: ThemePalette) -> Color {
+    if pal.win_bg.r > 180 {
+        Color::rgb(255, 255, 255)
+    } else {
+        Color::rgb(22, 24, 30)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CalView {
+    Month,
+    Week,
+    Day,
+    Clock,
+}
+
+impl CalView {
+    const ALL: [CalView; 4] = [CalView::Month, CalView::Week, CalView::Day, CalView::Clock];
+
+    fn from_idx(i: usize) -> Self {
+        match i {
+            1 => CalView::Week,
+            2 => CalView::Day,
+            3 => CalView::Clock,
+            _ => CalView::Month,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            CalView::Month => i18n::tr("Month", "月"),
+            CalView::Week => i18n::tr("Week", "周"),
+            CalView::Day => i18n::tr("Day", "日"),
+            CalView::Clock => i18n::tr("Clock", "时钟"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SmartList {
+    Day,
+    Today,
+    Sched,
+    All,
+    Done,
+}
+
+impl SmartList {
+    const ALL: [SmartList; 5] = [
+        SmartList::Day,
+        SmartList::Today,
+        SmartList::Sched,
+        SmartList::All,
+        SmartList::Done,
+    ];
+
+    fn from_idx(i: usize) -> Self {
+        match i {
+            0 => SmartList::Day,
+            1 => SmartList::Today,
+            2 => SmartList::Sched,
+            4 => SmartList::Done,
+            _ => SmartList::All,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            SmartList::Day => i18n::tr("Day", "日"),
+            SmartList::Today => i18n::tr("Today", "今天"),
+            SmartList::Sched => i18n::tr("Sched", "定时"),
+            SmartList::All => i18n::tr("All", "全部"),
+            SmartList::Done => i18n::tr("Done", "已完"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClockSubTab {
+    Timer,
+    Stopwatch,
+    World,
+}
+
+impl ClockSubTab {
+    fn from_idx(i: usize) -> Self {
+        match i {
+            1 => ClockSubTab::Stopwatch,
+            2 => ClockSubTab::World,
+            _ => ClockSubTab::Timer,
+        }
+    }
+
+    fn idx(self) -> usize {
+        match self {
+            ClockSubTab::Timer => 0,
+            ClockSubTab::Stopwatch => 1,
+            ClockSubTab::World => 2,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CalHover {
     None,
-    PrevMonth,
+    ViewTab(usize),
+    PrevYear,
+    PrevNav,
     Today,
-    NextMonth,
-    Day(u8),
+    NextNav,
+    NextYear,
+    DayCell(u8),
+    WeekCol(usize),
+    DayHour(u8),
+    ClockSubTab(usize),
     TimerBtn(usize),
+    SwBtn(usize),
+    SmartFilter(usize),
+    ReminderCheck(usize),
     ReminderRow(usize),
     ReminderDel(usize),
     Scrollbar,
+    MetaCat(u8),
+    MetaRecur,
+    MetaCancelEdit,
     InputBox,
     AddBtn,
+}
+
+#[derive(Clone, Copy)]
+struct Rect {
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+}
+
+impl Rect {
+    #[inline]
+    const fn new(x: usize, y: usize, w: usize, h: usize) -> Self {
+        Self { x, y, w, h }
+    }
+
+    #[inline]
+    const fn contains(self, mx: usize, my: usize) -> bool {
+        mx >= self.x && mx < self.x + self.w && my >= self.y && my < self.y + self.h
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -438,71 +1181,108 @@ struct CalLayout {
     ch: usize,
     wide: bool,
     left_w: usize,
-    prev_x: usize,
-    today_x: usize,
-    next_x: usize,
+    seg_x: usize,
+    seg_y: usize,
+    seg_w: usize,
+    seg_h: usize,
     hdr_y: usize,
     hdr_h: usize,
+    prev_yr_x: usize,
+    prev_x: usize,
+    today_x: usize,
+    today_w: usize,
+    next_x: usize,
+    next_yr_x: usize,
+    nav_bw: usize,
+    content_y: usize,
+    left_content_bottom: usize,
     gx: usize,
     gy: usize,
     cell_w: usize,
     cell_h: usize,
     grid_h: usize,
+    show_focus_card: bool,
     ty: usize,
     timer_card_h: usize,
-    timer_btn_y: usize,
-    timer_btn_h: usize,
-    timer_bw: usize,
+    show_reminders: bool,
     rx: usize,
     ry: usize,
     rw: usize,
     rh: usize,
-    inp_y: usize,
-    inp_h: usize,
-    add_w: usize,
-    box_w: usize,
+    filter_y: usize,
+    filter_h: usize,
     list_y: usize,
     row_h: usize,
     row_stride: usize,
     vis_rows: usize,
+    meta_y: usize,
+    meta_h: usize,
+    inp_y: usize,
+    inp_h: usize,
+    add_w: usize,
+    box_w: usize,
 }
 
 impl CalLayout {
-    fn compute(win: &Window) -> Option<Self> {
+    fn compute(win: &Window, active_view: CalView) -> Option<Self> {
         let (ox, oy) = win.client_origin();
         let cw = win.w.saturating_sub(BORDER_W * 2);
         let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
-        if cw < 120 || ch < 120 {
+        if cw < 140 || ch < 140 {
             return None;
         }
         let wide = cw >= 460;
         let left_w = if wide { (cw * 48) / 100 } else { cw };
-        let hdr_y = oy + 7;
-        let hdr_h = 22usize;
-        let prev_x = ox + 8;
-        let next_x = ox + left_w.saturating_sub(32);
-        let today_x = ox + left_w.saturating_sub(84);
 
-        let gx = ox + 10;
-        let gy = oy + 52;
-        let gw = left_w.saturating_sub(20);
-        let cell_w = (gw / 7).max(20);
-        let cell_h = if wide { 24usize } else { 20usize };
+        let seg_x = ox + 8;
+        let seg_y = oy + 6;
+        let seg_w = left_w.saturating_sub(16);
+        let seg_h = 20usize;
+
+        let hdr_y = oy + 30;
+        let hdr_h = 20usize;
+        let nav_bw = 20usize;
+        let today_w = if left_w >= 260 { 42usize } else { 36usize };
+        let prev_yr_x = ox + 8;
+        let prev_x = prev_yr_x + nav_bw + 2;
+        let next_yr_x = ox + left_w.saturating_sub(8 + nav_bw);
+        let next_x = next_yr_x.saturating_sub(nav_bw + 2);
+        let today_x = next_x.saturating_sub(today_w + 3);
+
+        let content_y = oy + 54;
+        let show_focus_card = wide && active_view == CalView::Month && ch >= 250;
+        let timer_card_h = if ch >= 320 { 82usize } else { 68usize };
+        let ty = oy + ch.saturating_sub(timer_card_h + 6);
+
+        let left_content_bottom = if wide {
+            if show_focus_card {
+                ty.saturating_sub(5)
+            } else {
+                oy + ch.saturating_sub(8)
+            }
+        } else if active_view == CalView::Clock {
+            oy + ch.saturating_sub(8)
+        } else {
+            oy + ((ch * 50) / 100).max(176).min(ch.saturating_sub(130))
+        };
+
+        let gx = ox + 8;
+        let gw = left_w.saturating_sub(16);
+        let cell_w = (gw / 7).max(18);
+        let wd_h = if ch >= 320 { 16usize } else { 14usize };
+        let gy = content_y + wd_h;
+        let avail_grid_h = left_content_bottom.saturating_sub(gy);
+        let cell_h = (avail_grid_h / 6).clamp(18, 28);
         let grid_h = cell_h * 6;
 
-        let ty = gy + grid_h + 8;
-        let timer_card_h = 66usize;
-        let timer_btn_y = ty + 38;
-        let timer_btn_h = 21usize;
-        let timer_bw = (left_w.saturating_sub(40)) / 4;
-
+        let show_reminders = wide || active_view != CalView::Clock;
         let rx = if wide { ox + left_w + 10 } else { ox + 10 };
         let rw = if wide {
             cw.saturating_sub(left_w + 20)
         } else {
             cw.saturating_sub(20)
         };
-        let ry = if wide { oy + 10 } else { ty + 8 };
+        let ry = if wide { oy + 10 } else { left_content_bottom + 6 };
         let rh = if wide {
             ch.saturating_sub(20)
         } else {
@@ -513,10 +1293,16 @@ impl CalLayout {
         let inp_y = ry + rh.saturating_sub(inp_h + 2);
         let add_w = 56usize;
         let box_w = rw.saturating_sub(add_w + 6);
-        let list_y = ry + 34;
+
+        let meta_h = 18usize;
+        let meta_y = inp_y.saturating_sub(meta_h + 4);
+
+        let filter_y = ry + 20;
+        let filter_h = 18usize;
+        let list_y = filter_y + filter_h + 5;
         let row_h = 24usize;
-        let row_stride = 28usize;
-        let list_avail = inp_y.saturating_sub(list_y + 4);
+        let row_stride = 27usize;
+        let list_avail = meta_y.saturating_sub(list_y + 3);
         let vis_rows = (list_avail / row_stride).max(1);
 
         Some(Self {
@@ -526,43 +1312,188 @@ impl CalLayout {
             ch,
             wide,
             left_w,
-            prev_x,
-            today_x,
-            next_x,
+            seg_x,
+            seg_y,
+            seg_w,
+            seg_h,
             hdr_y,
             hdr_h,
+            prev_yr_x,
+            prev_x,
+            today_x,
+            today_w,
+            next_x,
+            next_yr_x,
+            nav_bw,
+            content_y,
+            left_content_bottom,
             gx,
             gy,
             cell_w,
             cell_h,
             grid_h,
+            show_focus_card,
             ty,
             timer_card_h,
-            timer_btn_y,
-            timer_btn_h,
-            timer_bw,
+            show_reminders,
             rx,
             ry,
             rw,
             rh,
-            inp_y,
-            inp_h,
-            add_w,
-            box_w,
+            filter_y,
+            filter_h,
             list_y,
             row_h,
             row_stride,
             vis_rows,
+            meta_y,
+            meta_h,
+            inp_y,
+            inp_h,
+            add_w,
+            box_w,
         })
     }
-}
 
-/// Returns the elevated input box background color for Calendar Reminders across themes.
-pub(crate) fn input_surface_color(pal: ThemePalette) -> Color {
-    if pal.win_bg.r > 180 {
-        Color::rgb(255, 255, 255)
-    } else {
-        Color::rgb(22, 24, 30)
+    fn seg_rect(&self, idx: usize) -> Rect {
+        let inner_w = self.seg_w.saturating_sub(4);
+        let sw = inner_w / 4;
+        let x = self.seg_x + 2 + idx * sw;
+        let w = if idx == 3 {
+            (self.seg_x + self.seg_w - 2).saturating_sub(x)
+        } else {
+            sw
+        };
+        Rect::new(x, self.seg_y + 2, w, self.seg_h.saturating_sub(4))
+    }
+
+    fn filter_rect(&self, idx: usize) -> Rect {
+        let gap = 3usize;
+        let pw = self.rw.saturating_sub(gap * 4) / 5;
+        let x = self.rx + idx * (pw + gap);
+        let w = if idx == 4 {
+            (self.rx + self.rw).saturating_sub(x)
+        } else {
+            pw
+        };
+        Rect::new(x, self.filter_y, w, self.filter_h)
+    }
+
+    fn clock_is_stacked(&self) -> bool {
+        self.left_content_bottom.saturating_sub(self.content_y) >= 260
+    }
+
+    fn clock_subtab_rect(&self, idx: usize) -> Rect {
+        let tx = self.ox + 8;
+        let tw = self.left_w.saturating_sub(16);
+        let sw = tw.saturating_sub(4) / 3;
+        let x = tx + 2 + idx * sw;
+        let w = if idx == 2 {
+            (tx + tw - 2).saturating_sub(x)
+        } else {
+            sw
+        };
+        Rect::new(x, self.content_y, w, 18)
+    }
+
+    /// Computes Focus Timer button rectangles inside a timer card at `card`:
+    /// `[0]=25m, [1]=5m, [2]=15m, [3]=-1m, [4]=+1m, [5]=Start/Pause, [6]=Reset`.
+    fn timer_buttons_in(card: Rect) -> (usize, usize, isize, isize, [Rect; 7]) {
+        let ring_d = card.h.saturating_sub(10).clamp(48, 76);
+        let r_out2 = ring_d as isize;
+        let r_in2 = (ring_d.saturating_sub(7)).max(36) as isize;
+        let ring_cx = card.x + 8 + ring_d / 2;
+        let ring_cy = card.y + card.h / 2;
+
+        let ctrl_x = card.x + 12 + ring_d + 4;
+        let ctrl_w = (card.x + card.w).saturating_sub(ctrl_x + 6);
+        let gap = 3usize;
+        let row_h = (card.h.saturating_sub(10 + gap * 2) / 3).clamp(16, 22);
+        let total_rows_h = row_h * 3 + gap * 2;
+        let r0_y = card.y + card.h.saturating_sub(total_rows_h) / 2;
+        let r1_y = r0_y + row_h + gap;
+        let r2_y = r1_y + row_h + gap;
+
+        let w3 = ctrl_w.saturating_sub(gap * 2) / 3;
+        let w2 = ctrl_w.saturating_sub(gap) / 2;
+        let btns = [
+            Rect::new(ctrl_x, r0_y, w3, row_h),
+            Rect::new(ctrl_x + w3 + gap, r0_y, w3, row_h),
+            Rect::new(ctrl_x + (w3 + gap) * 2, r0_y, ctrl_w.saturating_sub((w3 + gap) * 2), row_h),
+            Rect::new(ctrl_x, r1_y, w2, row_h),
+            Rect::new(ctrl_x + w2 + gap, r1_y, ctrl_w.saturating_sub(w2 + gap), row_h),
+            Rect::new(ctrl_x, r2_y, w2, row_h),
+            Rect::new(ctrl_x + w2 + gap, r2_y, ctrl_w.saturating_sub(w2 + gap), row_h),
+        ];
+        (ring_cx, ring_cy, r_out2, r_in2, btns)
+    }
+
+    fn focus_card_rect(&self) -> Rect {
+        Rect::new(self.ox + 8, self.ty, self.left_w.saturating_sub(16), self.timer_card_h)
+    }
+
+    /// Returns `(timer_card, stopwatch_card, world_card)` for `CalView::Clock` stacked mode.
+    fn clock_stacked_cards(&self) -> (Rect, Rect, Rect) {
+        let x = self.ox + 8;
+        let w = self.left_w.saturating_sub(16);
+        let avail = self.left_content_bottom.saturating_sub(self.content_y);
+        let gap = 5usize;
+        let timer_h = ((avail * 31) / 100).clamp(80, 102);
+        let sw_h = ((avail * 29) / 100).clamp(72, 118);
+        let world_h = avail.saturating_sub(timer_h + sw_h + gap * 2).max(88);
+        let c0 = Rect::new(x, self.content_y, w, timer_h);
+        let c1 = Rect::new(x, c0.y + c0.h + gap, w, sw_h);
+        let c2 = Rect::new(x, c1.y + c1.h + gap, w, world_h);
+        (c0, c1, c2)
+    }
+
+    fn clock_single_card(&self) -> Rect {
+        let x = self.ox + 8;
+        let w = self.left_w.saturating_sub(16);
+        let y = self.content_y + 22;
+        let h = self.left_content_bottom.saturating_sub(y);
+        Rect::new(x, y, w, h)
+    }
+
+    /// Returns `[Start/Pause, Lap, Reset]` rectangles for a Stopwatch card.
+    fn stopwatch_buttons_in(card: Rect) -> [Rect; 3] {
+        let bx = card.x + 8;
+        let bw_tot = card.w.saturating_sub(16);
+        let gap = 4usize;
+        let bw = bw_tot.saturating_sub(gap * 2) / 3;
+        let by = card.y + 28;
+        let bh = 20usize;
+        [
+            Rect::new(bx, by, bw, bh),
+            Rect::new(bx + bw + gap, by, bw, bh),
+            Rect::new(bx + (bw + gap) * 2, by, bw_tot.saturating_sub((bw + gap) * 2), bh),
+        ]
+    }
+
+    /// Returns `(cat_rects[4], recur_rect, cancel_edit_rect)` in the composer meta strip.
+    fn meta_controls(&self, editing: bool) -> ([Rect; 4], Rect, Option<Rect>) {
+        let y = self.meta_y;
+        let h = self.meta_h;
+        let cats = [
+            Rect::new(self.rx, y, 16, h),
+            Rect::new(self.rx + 17, y, 16, h),
+            Rect::new(self.rx + 34, y, 16, h),
+            Rect::new(self.rx + 51, y, 16, h),
+        ];
+        let cancel_w = if editing { 44usize } else { 0usize };
+        let recur_w = 56usize;
+        let cancel_rect = if editing {
+            Some(Rect::new(self.rx + self.rw.saturating_sub(cancel_w), y, cancel_w, h))
+        } else {
+            None
+        };
+        let recur_x = if editing {
+            self.rx + self.rw.saturating_sub(cancel_w + recur_w + 4)
+        } else {
+            self.rx + self.rw.saturating_sub(recur_w)
+        };
+        let recur_rect = Rect::new(recur_x, y, recur_w, h);
+        (cats, recur_rect, cancel_rect)
     }
 }
 
@@ -609,32 +1540,323 @@ fn draw_ttf_vcenter(
     ttf::draw_str(fb, x, ty, text, px_size, fg, max_w)
 }
 
+/// Draws a pure-integer 4x4 supersampled AA circular progress arc clockwise from 12 o'clock.
+#[allow(clippy::too_many_arguments)]
+fn draw_progress_ring_aa(
+    fb: &mut Framebuffer,
+    cx: usize,
+    cy: usize,
+    r_out2: isize,
+    r_in2: isize,
+    rem: u32,
+    total: u32,
+    track_col: Color,
+    prog_col: Color,
+    is_light: bool,
+) {
+    let cx2 = (cx as isize) * 2;
+    let cy2 = (cy as isize) * 2;
+    let track_alpha = if is_light { 165u8 } else { 115u8 };
+    fb.draw_ring_aa(cx2, cy2, r_out2, r_in2, track_col, track_alpha);
+
+    let tot = total.max(1) as u64;
+    let steps = (((rem as u64).min(tot) * 64 + tot / 2) / tot).min(64) as usize;
+    if steps == 0 {
+        return;
+    }
+    if steps >= 64 {
+        fb.draw_ring_aa(cx2, cy2, r_out2, r_in2, prog_col, 245);
+        return;
+    }
+
+    let (ex, ey) = sin_cos_64(steps);
+    let ex64 = ex as i64;
+    let ey64 = ey as i64;
+    let cx8 = cx2 * 4;
+    let cy8 = cy2 * 4;
+    let ro8 = r_out2 * 4;
+    let ri8 = r_in2.max(0) * 4;
+    let ro_sq = (ro8 as i64) * (ro8 as i64);
+    let ri_sq = (ri8 as i64) * (ri8 as i64);
+
+    let min_x = ((cx2 - r_out2) / 2 - 1).max(0) as usize;
+    let max_x = (((cx2 + r_out2) / 2 + 1).min(fb.width() as isize - 1)).max(0) as usize;
+    let min_y = ((cy2 - r_out2) / 2 - 1).max(0) as usize;
+    let max_y = (((cy2 + r_out2) / 2 + 1).min(fb.height() as isize - 1)).max(0) as usize;
+
+    for py in min_y..=max_y {
+        let py8 = (py as isize) * 8;
+        for px in min_x..=max_x {
+            let px8 = (px as isize) * 8;
+            let mut hits = 0u16;
+            for sy in 0..4isize {
+                let dy = (py8 + sy * 2 + 1 - cy8) as i64;
+                let dy2 = dy * dy;
+                for sx in 0..4isize {
+                    let dx = (px8 + sx * 2 + 1 - cx8) as i64;
+                    let d2 = dx * dx + dy2;
+                    if d2 <= ro_sq && d2 >= ri_sq {
+                        let in_arc = if steps <= 32 {
+                            dx >= 0 && (dx * ey64 >= dy * ex64)
+                        } else {
+                            dx >= 0 || (dx * ey64 >= dy * ex64)
+                        };
+                        if in_arc {
+                            hits += 1;
+                        }
+                    }
+                }
+            }
+            if hits > 0 {
+                let cov = ((hits * 255 + 8) / 16) as u16;
+                let eff = ((cov * 245 + 127) / 255) as u8;
+                if eff > 0 {
+                    fb.blend_pixel(px, py, prog_col, eff);
+                }
+            }
+        }
+    }
+
+    // Crisp rounded start & end caps at mid-radius
+    let mid_r2 = (r_out2 + r_in2) / 2;
+    let cap_r2 = ((r_out2 - r_in2) / 2).max(2);
+    fb.draw_circle_aa(cx2, cy2 - mid_r2, cap_r2, prog_col);
+    let end_x2 = cx2 + ((mid_r2 as i64 * ex64) / 1024) as isize;
+    let end_y2 = cy2 + ((mid_r2 as i64 * ey64) / 1024) as isize;
+    fb.draw_circle_aa(end_x2, end_y2, cap_r2, prog_col);
+}
+
+/// Filters and chronologically sorts reminders for a Smart List view:
+/// active items first by `(year, month, day, start_min, -priority, id)`, completed items at bottom.
+fn filter_and_sort_items(
+    items: &[ReminderItem],
+    list: SmartList,
+    sel: (u16, u8, u8),
+    today: (u16, u8, u8),
+) -> Vec<ReminderItem> {
+    let mut out: Vec<ReminderItem> = items
+        .iter()
+        .filter(|it| match list {
+            SmartList::Day => (it.year, it.month, it.day) == sel,
+            SmartList::Today => (it.year, it.month, it.day) == today,
+            SmartList::Sched => it.start_min.is_some(),
+            SmartList::All => true,
+            SmartList::Done => it.done,
+        })
+        .cloned()
+        .collect();
+    out.sort_by(|a, b| {
+        a.done
+            .cmp(&b.done)
+            .then_with(|| (a.year, a.month, a.day).cmp(&(b.year, b.month, b.day)))
+            .then_with(|| a.start_min.unwrap_or(u16::MAX).cmp(&b.start_min.unwrap_or(u16::MAX)))
+            .then_with(|| b.priority.cmp(&a.priority))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    out
+}
+
+fn smart_list_counts(items: &[ReminderItem], sel: (u16, u8, u8), today: (u16, u8, u8)) -> [usize; 5] {
+    let mut c = [0usize; 5];
+    c[3] = items.len();
+    for it in items {
+        if (it.year, it.month, it.day) == sel {
+            c[0] += 1;
+        }
+        if (it.year, it.month, it.day) == today {
+            c[1] += 1;
+        }
+        if it.start_min.is_some() {
+            c[2] += 1;
+        }
+        if it.done {
+            c[4] += 1;
+        }
+    }
+    c
+}
+
+fn format_composer_for_edit(item: &ReminderItem) -> String {
+    let mut s = String::new();
+    if let Some(sm) = item.start_min {
+        let em = (sm + item.duration_min) % 1440;
+        if item.duration_min != 60 {
+            s.push_str(&format!("{}-{} ", format_hhmm(sm), format_hhmm(em)));
+        } else {
+            s.push_str(&format!("{} ", format_hhmm(sm)));
+        }
+    }
+    s.push_str(&item.title);
+    if item.priority > 0 {
+        s.push_str(&format!(" !{}", item.priority));
+    }
+    s
+}
+
 pub struct CalendarApp {
     view_year: u16,
     view_month: u8,
     selected_day: u8,
+    active_view: CalView,
+    smart_list: SmartList,
+    clock_subtab: ClockSubTab,
     input_buf: String,
     input_focused: bool,
+    composer_category: u8,
+    composer_recur: u8,
+    editing_id: Option<u32>,
     status: String,
     reminder_scroll: usize,
     last_vis_rows: usize,
     hover: CalHover,
+    sw_running: bool,
+    sw_start_tick: u64,
+    sw_accum_ticks: u64,
+    sw_lap_seq: u16,
+    sw_laps: Vec<(u16, u64, u64)>,
 }
 
 impl CalendarApp {
     pub fn new() -> Self {
         let dt = rtc::read();
+        let y = dt.year.clamp(1970, 2099);
+        let m = dt.month.clamp(1, 12);
+        let d = dt.day.clamp(1, days_in_month(y, m));
         Self {
-            view_year: dt.year,
-            view_month: dt.month.clamp(1, 12),
-            selected_day: dt.day.clamp(1, 31),
+            view_year: y,
+            view_month: m,
+            selected_day: d,
+            active_view: CalView::Month,
+            smart_list: SmartList::All,
+            clock_subtab: ClockSubTab::Timer,
             input_buf: String::new(),
-            input_focused: true,
+            input_focused: false,
+            composer_category: CAT_WORK,
+            composer_recur: RECUR_NONE,
+            editing_id: None,
             status: String::new(),
             reminder_scroll: 0,
             last_vis_rows: 0,
             hover: CalHover::None,
+            sw_running: false,
+            sw_start_tick: 0,
+            sw_accum_ticks: 0,
+            sw_lap_seq: 0,
+            sw_laps: Vec::new(),
         }
+    }
+
+    fn today_tuple() -> (u16, u8, u8) {
+        let dt = rtc::read();
+        let y = dt.year.clamp(1970, 2099);
+        let m = dt.month.clamp(1, 12);
+        let d = dt.day.clamp(1, days_in_month(y, m));
+        (y, m, d)
+    }
+
+    fn selected_tuple(&self) -> (u16, u8, u8) {
+        (self.view_year, self.view_month, self.selected_day)
+    }
+
+    fn set_date(&mut self, y: u16, m: u8, d: u8) {
+        let yc = y.clamp(1970, 2099);
+        let mc = m.clamp(1, 12);
+        let dc = d.clamp(1, days_in_month(yc, mc));
+        self.view_year = yc;
+        self.view_month = mc;
+        self.selected_day = dc;
+    }
+
+    fn jump_today(&mut self) {
+        let (y, m, d) = Self::today_tuple();
+        self.set_date(y, m, d);
+    }
+
+    fn shift_days(&mut self, delta: i32) {
+        let (ny, nm, nd) = add_days(self.view_year, self.view_month, self.selected_day, delta);
+        self.set_date(ny, nm, nd);
+    }
+
+    fn shift_month(&mut self, delta: i32) {
+        let mut y = self.view_year as i32;
+        let mut m = self.view_month as i32 + delta;
+        while m < 1 {
+            m += 12;
+            y -= 1;
+        }
+        while m > 12 {
+            m -= 12;
+            y += 1;
+        }
+        let yc = y.clamp(1970, 2099) as u16;
+        let mc = m as u8;
+        let dc = self.selected_day.min(days_in_month(yc, mc));
+        self.view_year = yc;
+        self.view_month = mc;
+        self.selected_day = dc;
+    }
+
+    fn shift_year(&mut self, delta: i32) {
+        let yc = (self.view_year as i32 + delta).clamp(1970, 2099) as u16;
+        let dc = self.selected_day.min(days_in_month(yc, self.view_month));
+        self.view_year = yc;
+        self.selected_day = dc;
+    }
+
+    fn nav_step(&mut self, dir: i32) {
+        match self.active_view {
+            CalView::Month => self.shift_month(dir),
+            CalView::Week => self.shift_days(dir * 7),
+            CalView::Day => self.shift_days(dir),
+            CalView::Clock => self.shift_month(dir),
+        }
+    }
+
+    fn stopwatch_elapsed_cs(&self) -> u64 {
+        let extra = if self.sw_running {
+            pit::ticks().wrapping_sub(self.sw_start_tick)
+        } else {
+            0
+        };
+        let total_ticks = self.sw_accum_ticks.saturating_add(extra);
+        (total_ticks.saturating_mul(100)) / pit::HZ.max(1)
+    }
+
+    fn stopwatch_toggle(&mut self) {
+        let now = pit::ticks();
+        if self.sw_running {
+            self.sw_accum_ticks = self
+                .sw_accum_ticks
+                .saturating_add(now.wrapping_sub(self.sw_start_tick));
+            self.sw_running = false;
+            SW_ACTIVE_FLAG.store(false, Ordering::Relaxed);
+        } else {
+            self.sw_start_tick = now;
+            self.sw_running = true;
+            SW_LAST_POLL_TICK.store(now, Ordering::Relaxed);
+            SW_ACTIVE_FLAG.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn stopwatch_lap(&mut self) {
+        let cs = self.stopwatch_elapsed_cs();
+        if self.sw_running || cs > 0 {
+            record_lap_entry(&mut self.sw_laps, &mut self.sw_lap_seq, cs);
+        }
+    }
+
+    fn stopwatch_reset(&mut self) {
+        self.sw_running = false;
+        self.sw_accum_ticks = 0;
+        self.sw_start_tick = 0;
+        self.sw_lap_seq = 0;
+        self.sw_laps.clear();
+        SW_ACTIVE_FLAG.store(false, Ordering::Relaxed);
+    }
+
+    fn visible_reminders(&self) -> Vec<ReminderItem> {
+        let items = list_reminders();
+        filter_and_sort_items(&items, self.smart_list, self.selected_tuple(), Self::today_tuple())
     }
 
     pub fn insert_text(&mut self, text: &str) -> bool {
@@ -654,11 +1876,41 @@ impl CalendarApp {
         if self.input_buf.trim().is_empty() {
             return;
         }
-        let text = self.input_buf.clone();
-        match add_reminder(self.view_year, self.view_month, self.selected_day, &text) {
+        let parsed = parse_event_input(&self.input_buf);
+        if parsed.title.trim().is_empty() {
+            return;
+        }
+        if let Some(eid) = self.editing_id {
+            if update_reminder_by_id(
+                eid,
+                &parsed.title,
+                parsed.start_min,
+                parsed.duration_min,
+                self.composer_category,
+                parsed.priority.unwrap_or(0),
+                self.composer_recur,
+            ) {
+                self.status = String::from(i18n::tr("Updated event", "已保存修改"));
+            }
+            self.editing_id = None;
+            self.input_buf.clear();
+            return;
+        }
+
+        match add_reminder_ex(
+            self.view_year,
+            self.view_month,
+            self.selected_day,
+            &parsed.title,
+            parsed.start_min,
+            parsed.duration_min,
+            self.composer_category,
+            parsed.priority.unwrap_or(0),
+            self.composer_recur,
+        ) {
             Ok(_) => {
                 self.input_buf.clear();
-                self.status = String::from(i18n::tr("Added reminder", "已添加提醒事项"));
+                self.status = String::from(i18n::tr("Added event", "已添加日程提醒"));
             }
             Err(e) => {
                 self.status = String::from(e);
@@ -666,19 +1918,97 @@ impl CalendarApp {
         }
     }
 
+    fn start_inline_edit(&mut self, item: &ReminderItem) {
+        self.editing_id = Some(item.id);
+        self.composer_category = item.category.min(3);
+        self.composer_recur = item.recur.min(3);
+        self.input_buf = format_composer_for_edit(item);
+        self.input_focused = true;
+        self.status = String::from(i18n::tr("Editing item (Enter to save)", "编辑中 (回车保存)"));
+    }
+
+    fn cancel_inline_edit(&mut self) {
+        self.editing_id = None;
+        self.input_buf.clear();
+        self.status.clear();
+    }
+
+    fn handle_timer_btn(&mut self, idx: usize) {
+        match idx {
+            0 => timer_start(25 * 60, "Pomodoro"),
+            1 => timer_start(5 * 60, "Break"),
+            2 => timer_start(15 * 60, "Deep Focus"),
+            3 => timer_adjust_secs(-60),
+            4 => timer_adjust_secs(60),
+            5 => {
+                let _ = timer_toggle();
+            }
+            _ => timer_stop(),
+        }
+    }
+
+    fn handle_stopwatch_btn(&mut self, idx: usize) {
+        match idx {
+            0 => self.stopwatch_toggle(),
+            1 => self.stopwatch_lap(),
+            _ => self.stopwatch_reset(),
+        }
+    }
+
     pub fn handle_key(&mut self, ev: KeyEvent) -> bool {
+        let nav_allowed = !self.input_focused || self.input_buf.is_empty();
         match ev {
             KeyEvent::Ctrl(b'v') | KeyEvent::Ctrl(b'V') => {
                 let clip = clipboard::get();
                 self.insert_text(&clip)
             }
-            KeyEvent::Enter => {
-                self.commit_input();
+            KeyEvent::Ctrl(b't') | KeyEvent::Ctrl(b'T') => {
+                self.jump_today();
                 true
             }
-            KeyEvent::Backspace | KeyEvent::Delete => {
-                self.input_buf.pop();
+            KeyEvent::Escape => {
+                if self.editing_id.is_some() {
+                    self.cancel_inline_edit();
+                } else {
+                    self.input_focused = false;
+                }
                 true
+            }
+            KeyEvent::Left if nav_allowed => {
+                self.shift_days(-1);
+                true
+            }
+            KeyEvent::Right if nav_allowed => {
+                self.shift_days(1);
+                true
+            }
+            KeyEvent::Up if nav_allowed => {
+                self.shift_days(-7);
+                true
+            }
+            KeyEvent::Down if nav_allowed => {
+                self.shift_days(7);
+                true
+            }
+            KeyEvent::Char(b't') | KeyEvent::Char(b'T') if !self.input_focused => {
+                self.jump_today();
+                true
+            }
+            KeyEvent::Enter => {
+                if !self.input_buf.trim().is_empty() {
+                    self.commit_input();
+                    true
+                } else {
+                    false
+                }
+            }
+            KeyEvent::Backspace | KeyEvent::Delete => {
+                if self.input_focused || !self.input_buf.is_empty() {
+                    self.input_buf.pop();
+                    true
+                } else {
+                    false
+                }
             }
             KeyEvent::PageUp => self.scroll_by(3),
             KeyEvent::PageDown => self.scroll_by(-3),
@@ -693,74 +2023,174 @@ impl CalendarApp {
         }
     }
 
-    fn shift_month(&mut self, delta: i32) {
-        let mut y = self.view_year as i32;
-        let mut m = self.view_month as i32 + delta;
-        if m < 1 {
-            m = 12;
-            y = (y - 1).max(1970);
-        } else if m > 12 {
-            m = 1;
-            y = (y + 1).min(2099);
+    fn week_dates(&self) -> [(u16, u8, u8); 7] {
+        let wd = weekday_sun0(self.view_year, self.view_month, self.selected_day) as i32;
+        let mut out = [(self.view_year, self.view_month, self.selected_day); 7];
+        for (i, slot) in out.iter_mut().enumerate() {
+            *slot = add_days(self.view_year, self.view_month, self.selected_day, i as i32 - wd);
         }
-        self.view_year = y as u16;
-        self.view_month = m as u8;
-        let max_d = days_in_month(self.view_year, self.view_month);
-        if self.selected_day > max_d {
-            self.selected_day = max_d;
-        }
+        out
     }
 
     fn hit_test_hover(&self, lay: &CalLayout, items_len: usize, mx: usize, my: usize) -> CalHover {
         if mx < lay.ox || mx >= lay.ox + lay.cw || my < lay.oy || my >= lay.oy + lay.ch {
             return CalHover::None;
         }
-        // Header buttons (< Today >)
+
+        // Segmented view switcher (Month | Week | Day | Clock)
+        for i in 0..4usize {
+            if lay.seg_rect(i).contains(mx, my) {
+                return CalHover::ViewTab(i);
+            }
+        }
+
+        // Navigation header (<< < Title Today > >>)
         if my >= lay.hdr_y && my < lay.hdr_y + lay.hdr_h && mx < lay.ox + lay.left_w {
-            if mx >= lay.prev_x && mx < lay.prev_x + 24 {
-                return CalHover::PrevMonth;
+            if mx >= lay.prev_yr_x && mx < lay.prev_yr_x + lay.nav_bw {
+                return CalHover::PrevYear;
             }
-            if mx >= lay.next_x && mx < lay.next_x + 24 {
-                return CalHover::NextMonth;
+            if mx >= lay.prev_x && mx < lay.prev_x + lay.nav_bw {
+                return CalHover::PrevNav;
             }
-            if mx >= lay.today_x && mx < lay.today_x + 46 {
+            if mx >= lay.today_x && mx < lay.today_x + lay.today_w {
                 return CalHover::Today;
             }
-        }
-        // Calendar day cells
-        if mx >= lay.gx
-            && mx < lay.gx + lay.cell_w * 7
-            && my >= lay.gy
-            && my < lay.gy + lay.grid_h
-        {
-            let col = (mx - lay.gx) / lay.cell_w;
-            let row = (my - lay.gy) / lay.cell_h;
-            let first_wd = weekday_sun0(self.view_year, self.view_month, 1) as usize;
-            let slot = row * 7 + col;
-            let max_d = days_in_month(self.view_year, self.view_month) as usize;
-            if slot >= first_wd && slot < first_wd + max_d {
-                return CalHover::Day((slot - first_wd + 1) as u8);
+            if mx >= lay.next_x && mx < lay.next_x + lay.nav_bw {
+                return CalHover::NextNav;
+            }
+            if mx >= lay.next_yr_x && mx < lay.next_yr_x + lay.nav_bw {
+                return CalHover::NextYear;
             }
         }
-        // Focus timer buttons
-        if lay.wide
-            && lay.ty + lay.timer_card_h <= lay.oy + lay.ch
-            && my >= lay.timer_btn_y
-            && my < lay.timer_btn_y + lay.timer_btn_h
-            && mx >= lay.ox + 14
-            && mx < lay.ox + lay.left_w.saturating_sub(14)
-        {
-            let step = lay.timer_bw + 4;
-            if step > 0 {
-                let rel_x = mx - (lay.ox + 14);
-                let idx = rel_x / step;
-                if idx < 4 && (rel_x % step) < lay.timer_bw {
-                    return CalHover::TimerBtn(idx);
+
+        // Left-pane view-specific interactive targets
+        match self.active_view {
+            CalView::Month => {
+                if mx >= lay.gx
+                    && mx < lay.gx + lay.cell_w * 7
+                    && my >= lay.gy
+                    && my < lay.gy + lay.grid_h
+                {
+                    let col = (mx - lay.gx) / lay.cell_w;
+                    let row = (my - lay.gy) / lay.cell_h;
+                    let first_wd = weekday_sun0(self.view_year, self.view_month, 1) as usize;
+                    let slot = row * 7 + col;
+                    let max_d = days_in_month(self.view_year, self.view_month) as usize;
+                    if slot >= first_wd && slot < first_wd + max_d {
+                        return CalHover::DayCell((slot - first_wd + 1) as u8);
+                    }
+                }
+                if lay.show_focus_card {
+                    let (_, _, _, _, btns) = CalLayout::timer_buttons_in(lay.focus_card_rect());
+                    for (bi, r) in btns.iter().enumerate() {
+                        if r.contains(mx, my) {
+                            return CalHover::TimerBtn(bi);
+                        }
+                    }
+                }
+            }
+            CalView::Week => {
+                let gutter_w = 24usize;
+                let wx = lay.ox + 8 + gutter_w;
+                let ww = lay.left_w.saturating_sub(16 + gutter_w);
+                let col_w = (ww / 7).max(12);
+                if mx >= wx
+                    && mx < wx + col_w * 7
+                    && my >= lay.content_y
+                    && my < lay.left_content_bottom
+                {
+                    let col = ((mx - wx) / col_w).min(6);
+                    return CalHover::WeekCol(col);
+                }
+            }
+            CalView::Day => {
+                let banner_h = 18usize;
+                let grid_y = lay.content_y + banner_h + 2;
+                let grid_h = lay.left_content_bottom.saturating_sub(grid_y);
+                if grid_h >= 26
+                    && mx >= lay.ox + 8
+                    && mx < lay.ox + lay.left_w.saturating_sub(8)
+                    && my >= grid_y
+                    && my < grid_y + grid_h
+                {
+                    let hr = (((my - grid_y) * 13) / grid_h).min(12) as u8;
+                    return CalHover::DayHour(8 + hr);
+                }
+            }
+            CalView::Clock => {
+                if lay.clock_is_stacked() {
+                    let (t_card, sw_card, _) = lay.clock_stacked_cards();
+                    let (_, _, _, _, t_btns) = CalLayout::timer_buttons_in(t_card);
+                    for (bi, r) in t_btns.iter().enumerate() {
+                        if r.contains(mx, my) {
+                            return CalHover::TimerBtn(bi);
+                        }
+                    }
+                    let sw_btns = CalLayout::stopwatch_buttons_in(sw_card);
+                    for (bi, r) in sw_btns.iter().enumerate() {
+                        if r.contains(mx, my) {
+                            return CalHover::SwBtn(bi);
+                        }
+                    }
+                } else {
+                    for i in 0..3usize {
+                        if lay.clock_subtab_rect(i).contains(mx, my) {
+                            return CalHover::ClockSubTab(i);
+                        }
+                    }
+                    let card = lay.clock_single_card();
+                    match self.clock_subtab {
+                        ClockSubTab::Timer => {
+                            let (_, _, _, _, t_btns) = CalLayout::timer_buttons_in(card);
+                            for (bi, r) in t_btns.iter().enumerate() {
+                                if r.contains(mx, my) {
+                                    return CalHover::TimerBtn(bi);
+                                }
+                            }
+                        }
+                        ClockSubTab::Stopwatch => {
+                            let sw_btns = CalLayout::stopwatch_buttons_in(card);
+                            for (bi, r) in sw_btns.iter().enumerate() {
+                                if r.contains(mx, my) {
+                                    return CalHover::SwBtn(bi);
+                                }
+                            }
+                        }
+                        ClockSubTab::World => {}
+                    }
                 }
             }
         }
-        // Bottom input + Add button
-        if lay.rh >= 56 && lay.rw >= 80 && my >= lay.inp_y && my < lay.inp_y + lay.inp_h {
+
+        if !lay.show_reminders || lay.rh < 56 || lay.rw < 80 {
+            return CalHover::None;
+        }
+
+        // Smart List filter pills
+        for i in 0..5usize {
+            if lay.filter_rect(i).contains(mx, my) {
+                return CalHover::SmartFilter(i);
+            }
+        }
+
+        // Composer meta controls (category dots, recurrence pill, cancel edit)
+        let (cat_rects, recur_rect, cancel_rect) = lay.meta_controls(self.editing_id.is_some());
+        for (ci, r) in cat_rects.iter().enumerate() {
+            if r.contains(mx, my) {
+                return CalHover::MetaCat(ci as u8);
+            }
+        }
+        if recur_rect.contains(mx, my) {
+            return CalHover::MetaRecur;
+        }
+        if let Some(cr) = cancel_rect {
+            if cr.contains(mx, my) {
+                return CalHover::MetaCancelEdit;
+            }
+        }
+
+        // Bottom input + Add/Save button
+        if my >= lay.inp_y && my < lay.inp_y + lay.inp_h {
             if mx >= lay.rx && mx < lay.rx + lay.box_w {
                 return CalHover::InputBox;
             }
@@ -768,16 +2198,18 @@ impl CalendarApp {
                 return CalHover::AddBtn;
             }
         }
+
         // Reminders scrollbar
         let has_sb = items_len > lay.vis_rows;
         if has_sb
             && mx >= lay.rx + lay.rw.saturating_sub(10)
             && mx < lay.rx + lay.rw
             && my >= lay.list_y
-            && my < lay.inp_y
+            && my < lay.meta_y
         {
             return CalHover::Scrollbar;
         }
+
         // Reminder rows
         let row_w = if has_sb {
             lay.rw.saturating_sub(10)
@@ -786,24 +2218,28 @@ impl CalendarApp {
         };
         let max_scroll = items_len.saturating_sub(lay.vis_rows);
         let eff_scroll = self.reminder_scroll.min(max_scroll);
-        if my >= lay.list_y && my < lay.inp_y && mx >= lay.rx && mx < lay.rx + row_w {
+        if my >= lay.list_y && my < lay.meta_y && mx >= lay.rx && mx < lay.rx + row_w {
             let rel_y = my - lay.list_y;
             let vis_i = rel_y / lay.row_stride;
             if vis_i < lay.vis_rows && (rel_y % lay.row_stride) < lay.row_h {
                 let real_idx = eff_scroll + vis_i;
                 if real_idx < items_len {
-                    if mx >= lay.rx + row_w.saturating_sub(24) {
+                    if mx >= lay.rx + row_w.saturating_sub(22) {
                         return CalHover::ReminderDel(real_idx);
+                    }
+                    if mx < lay.rx + 26 {
+                        return CalHover::ReminderCheck(real_idx);
                     }
                     return CalHover::ReminderRow(real_idx);
                 }
             }
         }
+
         CalHover::None
     }
 
     pub fn handle_click(&mut self, win: &Window, mx: usize, my: usize) -> bool {
-        let Some(lay) = CalLayout::compute(win) else {
+        let Some(lay) = CalLayout::compute(win, self.active_view) else {
             return false;
         };
         self.last_vis_rows = lay.vis_rows;
@@ -811,75 +2247,227 @@ impl CalendarApp {
             return false;
         }
 
-        // Header bar (< Today >)
+        // 1. Segmented view switcher (Month | Week | Day | Clock)
+        for i in 0..4usize {
+            if lay.seg_rect(i).contains(mx, my) {
+                self.active_view = CalView::from_idx(i);
+                self.input_focused = false;
+                return true;
+            }
+        }
+
+        // 2. Navigation header (<< < Title Today > >>)
         if my >= lay.hdr_y && my < lay.hdr_y + lay.hdr_h && mx < lay.ox + lay.left_w {
-            if mx >= lay.prev_x && mx < lay.prev_x + 24 {
-                self.shift_month(-1);
+            if mx >= lay.prev_yr_x && mx < lay.prev_yr_x + lay.nav_bw {
+                self.shift_year(-1);
+                self.input_focused = false;
                 return true;
             }
-            if mx >= lay.next_x && mx < lay.next_x + 24 {
-                self.shift_month(1);
+            if mx >= lay.prev_x && mx < lay.prev_x + lay.nav_bw {
+                self.nav_step(-1);
+                self.input_focused = false;
                 return true;
             }
-            if mx >= lay.today_x && mx < lay.today_x + 46 {
-                let dt = rtc::read();
-                self.view_year = dt.year;
-                self.view_month = dt.month.clamp(1, 12);
-                self.selected_day = dt.day.clamp(1, 31);
+            if mx >= lay.today_x && mx < lay.today_x + lay.today_w {
+                self.jump_today();
+                self.input_focused = false;
                 return true;
             }
-        }
-
-        // Calendar grid cell clicks (including adjacent-month navigation)
-        if mx >= lay.gx
-            && mx < lay.gx + lay.cell_w * 7
-            && my >= lay.gy
-            && my < lay.gy + lay.grid_h
-        {
-            let col = (mx - lay.gx) / lay.cell_w;
-            let row = (my - lay.gy) / lay.cell_h;
-            let first_wd = weekday_sun0(self.view_year, self.view_month, 1) as usize;
-            let slot = row * 7 + col;
-            let max_d = days_in_month(self.view_year, self.view_month) as usize;
-            if slot < first_wd {
-                self.shift_month(-1);
-                let prev_max = days_in_month(self.view_year, self.view_month) as usize;
-                self.selected_day = prev_max.saturating_sub(first_wd - 1 - slot).max(1) as u8;
+            if mx >= lay.next_x && mx < lay.next_x + lay.nav_bw {
+                self.nav_step(1);
+                self.input_focused = false;
                 return true;
-            } else if slot < first_wd + max_d {
-                self.selected_day = (slot - first_wd + 1) as u8;
-                return true;
-            } else {
-                let next_d = (slot - (first_wd + max_d) + 1) as u8;
-                self.shift_month(1);
-                let new_max = days_in_month(self.view_year, self.view_month);
-                self.selected_day = next_d.clamp(1, new_max);
+            }
+            if mx >= lay.next_yr_x && mx < lay.next_yr_x + lay.nav_bw {
+                self.shift_year(1);
+                self.input_focused = false;
                 return true;
             }
         }
 
-        // Focus timer controls (below calendar grid on left pane)
-        if lay.wide
-            && lay.ty + lay.timer_card_h <= lay.oy + lay.ch
-            && my >= lay.timer_btn_y
-            && my < lay.timer_btn_y + lay.timer_btn_h
-            && mx >= lay.ox + 14
-            && mx < lay.ox + lay.left_w.saturating_sub(14)
-        {
-            let rel_x = mx - (lay.ox + 14);
-            let idx = (rel_x / (lay.timer_bw + 4)).min(3);
-            match idx {
-                0 => timer_start(25 * 60, "Pomodoro"),
-                1 => timer_start(5 * 60, "Break"),
-                2 => {
-                    let _ = timer_toggle();
+        // 3. Left-pane view interactions
+        match self.active_view {
+            CalView::Month => {
+                if mx >= lay.gx
+                    && mx < lay.gx + lay.cell_w * 7
+                    && my >= lay.gy
+                    && my < lay.gy + lay.grid_h
+                {
+                    let col = (mx - lay.gx) / lay.cell_w;
+                    let row = (my - lay.gy) / lay.cell_h;
+                    let first_wd = weekday_sun0(self.view_year, self.view_month, 1) as usize;
+                    let slot = row * 7 + col;
+                    let max_d = days_in_month(self.view_year, self.view_month) as usize;
+                    if slot < first_wd {
+                        self.shift_month(-1);
+                        let prev_max = days_in_month(self.view_year, self.view_month) as usize;
+                        self.selected_day = prev_max.saturating_sub(first_wd - 1 - slot).max(1) as u8;
+                    } else if slot < first_wd + max_d {
+                        self.selected_day = (slot - first_wd + 1) as u8;
+                    } else {
+                        let next_d = (slot - (first_wd + max_d) + 1) as u8;
+                        self.shift_month(1);
+                        let new_max = days_in_month(self.view_year, self.view_month);
+                        self.selected_day = next_d.clamp(1, new_max);
+                    }
+                    self.input_focused = false;
+                    return true;
                 }
-                _ => timer_stop(),
+                if lay.show_focus_card {
+                    let (_, _, _, _, btns) = CalLayout::timer_buttons_in(lay.focus_card_rect());
+                    for (bi, r) in btns.iter().enumerate() {
+                        if r.contains(mx, my) {
+                            self.handle_timer_btn(bi);
+                            self.input_focused = false;
+                            return true;
+                        }
+                    }
+                }
             }
+            CalView::Week => {
+                let gutter_w = 24usize;
+                let wx = lay.ox + 8 + gutter_w;
+                let ww = lay.left_w.saturating_sub(16 + gutter_w);
+                let col_w = (ww / 7).max(12);
+                if mx >= wx
+                    && mx < wx + col_w * 7
+                    && my >= lay.content_y
+                    && my < lay.left_content_bottom
+                {
+                    let col = ((mx - wx) / col_w).min(6);
+                    let dates = self.week_dates();
+                    let (wy, wm, wd) = dates[col];
+                    self.set_date(wy, wm, wd);
+                    self.input_focused = false;
+                    return true;
+                }
+            }
+            CalView::Day => {
+                let banner_h = 18usize;
+                let grid_y = lay.content_y + banner_h + 2;
+                let grid_h = lay.left_content_bottom.saturating_sub(grid_y);
+                if grid_h >= 26
+                    && mx >= lay.ox + 8
+                    && mx < lay.ox + lay.left_w.saturating_sub(8)
+                    && my >= grid_y
+                    && my < grid_y + grid_h
+                {
+                    let sel = self.selected_tuple();
+                    let items = list_reminders();
+                    let click_min = 480u16 + (((my - grid_y) * 780) / grid_h).min(779) as u16;
+                    // Check if user clicked an existing timed event card first
+                    let hit_ev = items.iter().find(|it| {
+                        (it.year, it.month, it.day) == sel
+                            && it.start_min.map_or(false, |sm| {
+                                let em = sm.saturating_add(it.duration_min.max(30));
+                                click_min >= sm && click_min < em
+                            })
+                    });
+                    if let Some(ev_item) = hit_ev {
+                        self.start_inline_edit(ev_item);
+                        return true;
+                    }
+                    // Empty hour row: prefill "HH:00 " into quick-add composer!
+                    let hr = (((my - grid_y) * 13) / grid_h).min(12) as u8 + 8;
+                    self.editing_id = None;
+                    self.input_buf = format!("{:02}:00 ", hr);
+                    self.input_focused = true;
+                    self.status = format!(
+                        "{} {:02}:00",
+                        i18n::tr("New event at", "新建日程"),
+                        hr
+                    );
+                    return true;
+                }
+            }
+            CalView::Clock => {
+                if lay.clock_is_stacked() {
+                    let (t_card, sw_card, _) = lay.clock_stacked_cards();
+                    let (_, _, _, _, t_btns) = CalLayout::timer_buttons_in(t_card);
+                    for (bi, r) in t_btns.iter().enumerate() {
+                        if r.contains(mx, my) {
+                            self.handle_timer_btn(bi);
+                            self.input_focused = false;
+                            return true;
+                        }
+                    }
+                    let sw_btns = CalLayout::stopwatch_buttons_in(sw_card);
+                    for (bi, r) in sw_btns.iter().enumerate() {
+                        if r.contains(mx, my) {
+                            self.handle_stopwatch_btn(bi);
+                            self.input_focused = false;
+                            return true;
+                        }
+                    }
+                } else {
+                    for i in 0..3usize {
+                        if lay.clock_subtab_rect(i).contains(mx, my) {
+                            self.clock_subtab = ClockSubTab::from_idx(i);
+                            self.input_focused = false;
+                            return true;
+                        }
+                    }
+                    let card = lay.clock_single_card();
+                    match self.clock_subtab {
+                        ClockSubTab::Timer => {
+                            let (_, _, _, _, t_btns) = CalLayout::timer_buttons_in(card);
+                            for (bi, r) in t_btns.iter().enumerate() {
+                                if r.contains(mx, my) {
+                                    self.handle_timer_btn(bi);
+                                    self.input_focused = false;
+                                    return true;
+                                }
+                            }
+                        }
+                        ClockSubTab::Stopwatch => {
+                            let sw_btns = CalLayout::stopwatch_buttons_in(card);
+                            for (bi, r) in sw_btns.iter().enumerate() {
+                                if r.contains(mx, my) {
+                                    self.handle_stopwatch_btn(bi);
+                                    self.input_focused = false;
+                                    return true;
+                                }
+                            }
+                        }
+                        ClockSubTab::World => {}
+                    }
+                }
+            }
+        }
+
+        if !lay.show_reminders || lay.rh < 56 || lay.rw < 80 {
+            return false;
+        }
+
+        // 4. Smart List filter pills
+        for i in 0..5usize {
+            if lay.filter_rect(i).contains(mx, my) {
+                self.smart_list = SmartList::from_idx(i);
+                self.reminder_scroll = 0;
+                return true;
+            }
+        }
+
+        // 5. Composer meta controls (category color dots, recurrence cycle pill, cancel edit)
+        let (cat_rects, recur_rect, cancel_rect) = lay.meta_controls(self.editing_id.is_some());
+        for (ci, r) in cat_rects.iter().enumerate() {
+            if r.contains(mx, my) {
+                self.composer_category = ci as u8;
+                return true;
+            }
+        }
+        if recur_rect.contains(mx, my) {
+            self.composer_recur = (self.composer_recur + 1) % 4;
             return true;
         }
+        if let Some(cr) = cancel_rect {
+            if cr.contains(mx, my) {
+                self.cancel_inline_edit();
+                return true;
+            }
+        }
 
-        // Add button / input box at bottom of reminders pane
+        // 6. Bottom input + Add/Save button
         if my >= lay.inp_y && my < lay.inp_y + lay.inp_h && mx >= lay.rx && mx < lay.rx + lay.rw {
             if mx >= lay.rx + lay.box_w + 6 {
                 self.commit_input();
@@ -889,8 +2477,8 @@ impl CalendarApp {
             return true;
         }
 
-        // Reminder rows (aligned with reminder_scroll)
-        let items = list_reminders();
+        // 7. Reminder rows: left checkbox toggles (+ recurrence auto-advance), middle opens inline edit, right X deletes
+        let items = self.visible_reminders();
         let has_sb = items.len() > lay.vis_rows;
         let row_w = if has_sb {
             lay.rw.saturating_sub(10)
@@ -899,33 +2487,47 @@ impl CalendarApp {
         };
         let max_scroll = items.len().saturating_sub(lay.vis_rows);
         self.reminder_scroll = self.reminder_scroll.min(max_scroll);
-        if my >= lay.list_y && my < lay.inp_y && mx >= lay.rx && mx < lay.rx + row_w {
+        if my >= lay.list_y && my < lay.meta_y && mx >= lay.rx && mx < lay.rx + row_w {
             let rel_y = my - lay.list_y;
             let vis_i = rel_y / lay.row_stride;
             if vis_i < lay.vis_rows && (rel_y % lay.row_stride) < lay.row_h {
                 let real_idx = self.reminder_scroll + vis_i;
                 if let Some(item) = items.get(real_idx) {
-                    if mx >= lay.rx + row_w.saturating_sub(24) {
+                    if mx >= lay.rx + row_w.saturating_sub(22) {
+                        if self.editing_id == Some(item.id) {
+                            self.cancel_inline_edit();
+                        }
                         delete_reminder_by_id(item.id);
                         let new_len = items.len().saturating_sub(1);
                         self.reminder_scroll =
                             self.reminder_scroll.min(new_len.saturating_sub(lay.vis_rows));
-                    } else {
+                    } else if mx < lay.rx + 26 {
                         toggle_reminder_by_id(item.id);
+                    } else {
+                        self.start_inline_edit(item);
                     }
                     return true;
                 }
             }
         }
+
         false
     }
 
     #[allow(dead_code)]
+    pub fn poll_tick(&mut self) -> bool {
+        if self.sw_running {
+            return true;
+        }
+        let (_, timer_running, _, _) = live_timer_state();
+        timer_running
+    }
+
     pub fn scroll_by(&mut self, delta: i32) -> bool {
         if delta == 0 {
             return false;
         }
-        let total = list_reminders().len();
+        let total = self.visible_reminders().len();
         let max_scroll = if self.last_vis_rows > 0 {
             total.saturating_sub(self.last_vis_rows)
         } else {
@@ -945,11 +2547,11 @@ impl CalendarApp {
 
     #[allow(dead_code)]
     pub fn update_hover(&mut self, win: &Window, mx: usize, my: usize) -> bool {
-        let Some(lay) = CalLayout::compute(win) else {
+        let Some(lay) = CalLayout::compute(win, self.active_view) else {
             return self.clear_hover();
         };
         self.last_vis_rows = lay.vis_rows;
-        let items_len = list_reminders().len();
+        let items_len = self.visible_reminders().len();
         let next = self.hit_test_hover(&lay, items_len, mx, my);
         if next != self.hover {
             self.hover = next;
@@ -971,10 +2573,11 @@ impl CalendarApp {
 
     #[allow(dead_code)]
     pub fn is_text_cursor_at(&self, win: &Window, mx: usize, my: usize) -> bool {
-        let Some(lay) = CalLayout::compute(win) else {
+        let Some(lay) = CalLayout::compute(win, self.active_view) else {
             return false;
         };
-        lay.rh >= 56
+        lay.show_reminders
+            && lay.rh >= 56
             && lay.rw >= 80
             && mx >= lay.rx
             && mx < lay.rx + lay.box_w
@@ -982,23 +2585,113 @@ impl CalendarApp {
             && my < lay.inp_y + lay.inp_h
     }
 
-    pub fn draw(&self, fb: &mut Framebuffer, win: &Window, pal: ThemePalette) {
-        let Some(lay) = CalLayout::compute(win) else {
-            return;
+    fn draw_nav_button(
+        &self,
+        fb: &mut Framebuffer,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        hovered: bool,
+        is_light: bool,
+        pal: ThemePalette,
+        kind: u8, // 0=<<, 1=<, 2=>, 3=>>
+    ) {
+        let bg = if hovered {
+            if is_light {
+                Color::rgb(218, 224, 236)
+            } else {
+                pal.bar_bg.lighten(26)
+            }
+        } else if is_light {
+            Color::rgb(246, 248, 252)
+        } else {
+            pal.bar_bg
         };
-        let is_light = pal.win_bg.r > 180;
-        fb.fill_rect(lay.ox, lay.oy, lay.cw, lay.ch, pal.win_bg);
-
-        let dt = rtc::read();
-        let items = list_reminders();
-
-        // Left pane subtle panel tint
-        fb.fill_rect(lay.ox, lay.oy, lay.left_w, lay.ch, pal.surface_alt);
-        if lay.wide {
-            fb.draw_vline(lay.ox + lay.left_w, lay.oy, lay.ch, pal.win_border);
+        fb.fill_rounded_rect(x, y, w, h, 5, bg);
+        if is_light || hovered {
+            fb.draw_rounded_rect_outline(x, y, w, h, 5, pal.win_border);
         }
+        let cx = (x + w / 2) as i64;
+        let cy = (y + h / 2) as i64;
+        match kind {
+            0 => {
+                fb.draw_line_aa(cx, cy - 3, cx - 3, cy, 11, pal.text_primary, 240);
+                fb.draw_line_aa(cx - 3, cy, cx, cy + 3, 11, pal.text_primary, 240);
+                fb.draw_line_aa(cx + 4, cy - 3, cx + 1, cy, 11, pal.text_primary, 240);
+                fb.draw_line_aa(cx + 1, cy, cx + 4, cy + 3, 11, pal.text_primary, 240);
+            }
+            1 => {
+                fb.draw_line_aa(cx + 2, cy - 4, cx - 2, cy, 12, pal.text_primary, 240);
+                fb.draw_line_aa(cx - 2, cy, cx + 2, cy + 4, 12, pal.text_primary, 240);
+            }
+            2 => {
+                fb.draw_line_aa(cx - 2, cy - 4, cx + 2, cy, 12, pal.text_primary, 240);
+                fb.draw_line_aa(cx + 2, cy, cx - 2, cy + 4, 12, pal.text_primary, 240);
+            }
+            _ => {
+                fb.draw_line_aa(cx - 4, cy - 3, cx - 1, cy, 11, pal.text_primary, 240);
+                fb.draw_line_aa(cx - 1, cy, cx - 4, cy + 3, 11, pal.text_primary, 240);
+                fb.draw_line_aa(cx, cy - 3, cx + 3, cy, 11, pal.text_primary, 240);
+                fb.draw_line_aa(cx + 3, cy, cx, cy + 3, 11, pal.text_primary, 240);
+            }
+        }
+    }
 
-        // Month Header bar (< Month Year Today >)
+    fn draw_focus_timer_card(
+        &self,
+        fb: &mut Framebuffer,
+        card: Rect,
+        pal: ThemePalette,
+        is_light: bool,
+    ) {
+        let (t_str, t_run, rem, tot) = live_timer_state();
+        let card_bg = if is_light {
+            Color::rgb(250, 251, 254)
+        } else {
+            Color::rgb(30, 34, 46)
+        };
+        let border_col = if t_run {
+            Color::rgb(255, 159, 10)
+        } else {
+            pal.win_border
+        };
+        fb.fill_rounded_rect(card.x, card.y, card.w, card.h, 10, card_bg);
+        fb.draw_rounded_rect_outline(card.x, card.y, card.w, card.h, 10, border_col);
+
+        let (ring_cx, ring_cy, r_out2, r_in2, btns) = CalLayout::timer_buttons_in(card);
+        let track_col = if is_light {
+            Color::rgb(218, 224, 236)
+        } else {
+            Color::rgb(52, 58, 76)
+        };
+        let prog_col = if t_run {
+            Color::rgb(255, 159, 10)
+        } else {
+            pal.accent
+        };
+        draw_progress_ring_aa(
+            fb, ring_cx, ring_cy, r_out2, r_in2, rem, tot, track_col, prog_col, is_light,
+        );
+
+        // 22px TrueType countdown centered inside the circular progress ring
+        let ring_box_w = (r_in2 as usize).max(48);
+        let px_sz: u16 = if r_out2 >= 62 { 22 } else { 15 };
+        draw_ttf_centered(
+            fb,
+            ring_cx.saturating_sub(ring_box_w / 2),
+            ring_cy.saturating_sub(px_sz as usize / 2 + 1),
+            ring_box_w,
+            px_sz as usize + 2,
+            &t_str,
+            px_sz,
+            if t_run {
+                Color::rgb(255, 159, 10)
+            } else {
+                pal.text_primary
+            },
+        );
+
         let pill_bg = |hovered: bool| -> Color {
             if hovered {
                 if is_light {
@@ -1007,75 +2700,301 @@ impl CalendarApp {
                     pal.bar_bg.lighten(26)
                 }
             } else if is_light {
-                Color::rgb(246, 248, 252)
+                Color::rgb(242, 245, 250)
             } else {
                 pal.bar_bg
             }
         };
 
-        // Prev month button with crisp AA left chevron
-        let prev_hov = self.hover == CalHover::PrevMonth;
-        fb.fill_rounded_rect(lay.prev_x, lay.hdr_y, 24, lay.hdr_h, 6, pill_bg(prev_hov));
-        if is_light || prev_hov {
-            fb.draw_rounded_rect_outline(lay.prev_x, lay.hdr_y, 24, lay.hdr_h, 6, pal.win_border);
+        let labels = [
+            "25m",
+            "5m",
+            "15m",
+            "-1m",
+            "+1m",
+            if t_run {
+                i18n::tr("Pause", "暂停")
+            } else {
+                i18n::tr("Start", "开始")
+            },
+            i18n::tr("Reset", "重置"),
+        ];
+        for (bi, &lbl) in labels.iter().enumerate() {
+            let r = btns[bi];
+            let hov = self.hover == CalHover::TimerBtn(bi);
+            let bg = if bi == 5 {
+                let base = if t_run {
+                    Color::rgb(234, 88, 12)
+                } else {
+                    Color::rgb(48, 209, 88)
+                };
+                if hov { base.lighten(22) } else { base }
+            } else {
+                pill_bg(hov)
+            };
+            fb.fill_rounded_rect(r.x, r.y, r.w, r.h, 5, bg);
+            if bi != 5 && (is_light || hov) {
+                fb.draw_rounded_rect_outline(r.x, r.y, r.w, r.h, 5, pal.win_border);
+            }
+            let fg = if bi == 5 { color::WHITE } else { pal.text_primary };
+            draw_ttf_centered(fb, r.x, r.y, r.w, r.h, lbl, 10, fg);
         }
-        let pcx = (lay.prev_x + 12) as i64;
-        let pcy = (lay.hdr_y + lay.hdr_h / 2) as i64;
-        fb.draw_line_aa(pcx + 2, pcy - 4, pcx - 2, pcy, 12, pal.text_primary, 240);
-        fb.draw_line_aa(pcx - 2, pcy, pcx + 2, pcy + 4, 12, pal.text_primary, 240);
+    }
 
-        // Month/Year 16px TrueType heading
-        let title_str = if i18n::is_zh() {
-            format!("{:04}年{:02}月", self.view_year, self.view_month)
+    fn draw_stopwatch_card(
+        &self,
+        fb: &mut Framebuffer,
+        card: Rect,
+        pal: ThemePalette,
+        is_light: bool,
+    ) {
+        let card_bg = if is_light {
+            Color::rgb(250, 251, 254)
         } else {
-            const MONTHS_EN: [&str; 12] = [
-                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-            ];
-            let mname = MONTHS_EN[(self.view_month.clamp(1, 12) - 1) as usize];
-            format!("{} {:04}", mname, self.view_year)
+            Color::rgb(30, 34, 46)
         };
+        let border_col = if self.sw_running {
+            Color::rgb(48, 209, 88)
+        } else {
+            pal.win_border
+        };
+        fb.fill_rounded_rect(card.x, card.y, card.w, card.h, 10, card_bg);
+        fb.draw_rounded_rect_outline(card.x, card.y, card.w, card.h, 10, border_col);
+
+        let cs = self.stopwatch_elapsed_cs();
+        let readout = format_stopwatch_cs(cs);
         draw_ttf_vcenter(
             fb,
-            lay.ox + 38,
-            lay.hdr_y,
-            lay.hdr_h,
-            lay.today_x.saturating_sub(lay.ox + 42),
-            &title_str,
-            16,
-            pal.text_primary,
-        );
-
-        // Today pill (Apple Calendar red)
-        let today_hov = self.hover == CalHover::Today;
-        let today_col = if today_hov {
-            Color::rgb(255, 79, 68)
-        } else {
-            Color::rgb(255, 59, 48)
-        };
-        fb.fill_rounded_rect(lay.today_x, lay.hdr_y, 46, lay.hdr_h, 7, today_col);
-        draw_ttf_centered(
-            fb,
-            lay.today_x,
-            lay.hdr_y,
-            46,
-            lay.hdr_h,
-            i18n::tr("Today", "今天"),
+            card.x + 10,
+            card.y + 4,
+            22,
+            card.w.saturating_sub(110),
+            i18n::tr("Stopwatch", "秒表"),
             11,
-            color::WHITE,
+            pal.text_muted,
+        );
+        let rw = ttf::text_width_px(&readout, 18);
+        let rx = card.x + card.w.saturating_sub(rw + 10);
+        draw_ttf_vcenter(
+            fb,
+            rx,
+            card.y + 3,
+            22,
+            rw + 4,
+            &readout,
+            18,
+            if self.sw_running {
+                Color::rgb(48, 209, 88)
+            } else {
+                pal.text_primary
+            },
         );
 
-        // Next month button with crisp AA right chevron
-        let next_hov = self.hover == CalHover::NextMonth;
-        fb.fill_rounded_rect(lay.next_x, lay.hdr_y, 24, lay.hdr_h, 6, pill_bg(next_hov));
-        if is_light || next_hov {
-            fb.draw_rounded_rect_outline(lay.next_x, lay.hdr_y, 24, lay.hdr_h, 6, pal.win_border);
+        let btns = CalLayout::stopwatch_buttons_in(card);
+        let labels = [
+            if self.sw_running {
+                i18n::tr("Pause", "暂停")
+            } else {
+                i18n::tr("Start", "开始")
+            },
+            i18n::tr("Lap", "计次"),
+            i18n::tr("Reset", "重置"),
+        ];
+        for (bi, &lbl) in labels.iter().enumerate() {
+            let r = btns[bi];
+            let hov = self.hover == CalHover::SwBtn(bi);
+            let bg = match bi {
+                0 => {
+                    let base = if self.sw_running {
+                        Color::rgb(234, 88, 12)
+                    } else {
+                        Color::rgb(48, 209, 88)
+                    };
+                    if hov { base.lighten(20) } else { base }
+                }
+                1 => {
+                    let base = pal.accent;
+                    if hov { base.lighten(20) } else { base }
+                }
+                _ => {
+                    if hov {
+                        if is_light { Color::rgb(218, 224, 236) } else { pal.bar_bg.lighten(24) }
+                    } else if is_light {
+                        Color::rgb(242, 245, 250)
+                    } else {
+                        pal.bar_bg
+                    }
+                }
+            };
+            fb.fill_rounded_rect(r.x, r.y, r.w, r.h, 5, bg);
+            if bi == 2 && (is_light || hov) {
+                fb.draw_rounded_rect_outline(r.x, r.y, r.w, r.h, 5, pal.win_border);
+            }
+            let fg = if bi < 2 { color::WHITE } else { pal.text_primary };
+            draw_ttf_centered(fb, r.x, r.y, r.w, r.h, lbl, 10, fg);
         }
-        let ncx = (lay.next_x + 12) as i64;
-        let ncy = (lay.hdr_y + lay.hdr_h / 2) as i64;
-        fb.draw_line_aa(ncx - 2, ncy - 4, ncx + 2, ncy, 12, pal.text_primary, 240);
-        fb.draw_line_aa(ncx + 2, ncy, ncx - 2, ncy + 4, 12, pal.text_primary, 240);
 
-        // Weekday strip (11px TrueType)
+        // Lap list (newest first, up to available card height)
+        let lap_top = card.y + 52;
+        let avail_h = (card.y + card.h).saturating_sub(lap_top + 4);
+        let max_vis = avail_h / 14;
+        if self.sw_laps.is_empty() && max_vis > 0 {
+            draw_ttf_centered(
+                fb,
+                card.x + 8,
+                lap_top,
+                card.w.saturating_sub(16),
+                14,
+                i18n::tr("Tap Lap to record splits (up to 8)", "点击计次记录分段 (最多 8 次)"),
+                10,
+                pal.text_muted,
+            );
+        } else if max_vis > 0 {
+            let min_split = self.sw_laps.iter().map(|&(_, _, sp)| sp).min().unwrap_or(0);
+            let max_split = self.sw_laps.iter().map(|&(_, _, sp)| sp).max().unwrap_or(0);
+            let highlight_ext = self.sw_laps.len() >= 2 && min_split != max_split;
+            for (i, &(num, cum, split)) in self.sw_laps.iter().rev().take(max_vis).enumerate() {
+                let ly = lap_top + i * 14;
+                let col = if highlight_ext && split == min_split {
+                    Color::rgb(48, 209, 88)
+                } else if highlight_ext && split == max_split {
+                    Color::rgb(255, 69, 58)
+                } else {
+                    pal.text_primary
+                };
+                let left_s = format!("#{} +{}", num, format_stopwatch_cs(split));
+                let right_s = format_stopwatch_cs(cum);
+                let rw = ttf::text_width_px(&right_s, 10);
+                draw_ttf_vcenter(
+                    fb,
+                    card.x + 10,
+                    ly,
+                    14,
+                    card.w.saturating_sub(rw + 24),
+                    &left_s,
+                    10,
+                    col,
+                );
+                draw_ttf_vcenter(
+                    fb,
+                    card.x + card.w.saturating_sub(rw + 10),
+                    ly,
+                    14,
+                    rw + 4,
+                    &right_s,
+                    10,
+                    pal.text_muted,
+                );
+            }
+        }
+    }
+
+    fn draw_world_clock_card(
+        &self,
+        fb: &mut Framebuffer,
+        card: Rect,
+        dt: rtc::RtcDateTime,
+        pal: ThemePalette,
+        is_light: bool,
+    ) {
+        let card_bg = if is_light {
+            Color::rgb(250, 251, 254)
+        } else {
+            Color::rgb(30, 34, 46)
+        };
+        fb.fill_rounded_rect(card.x, card.y, card.w, card.h, 10, card_bg);
+        fb.draw_rounded_rect_outline(card.x, card.y, card.w, card.h, 10, pal.win_border);
+
+        draw_ttf_vcenter(
+            fb,
+            card.x + 10,
+            card.y + 3,
+            15,
+            card.w.saturating_sub(20),
+            i18n::tr("World Clock (UTC)", "世界时钟 (UTC)"),
+            10,
+            pal.text_muted,
+        );
+
+        let clocks = compute_world_clocks(dt.hour, dt.minute);
+        let rows_y = card.y + 19;
+        let rows_h = (card.y + card.h).saturating_sub(rows_y + 4);
+        let row_h = (rows_h / 5).clamp(14, 24);
+
+        for (i, entry) in clocks.iter().enumerate() {
+            let ry = rows_y + i * row_h;
+            if ry + 12 > card.y + card.h {
+                break;
+            }
+            if i > 0 {
+                fb.fill_rect_alpha(
+                    card.x + 10,
+                    ry,
+                    card.w.saturating_sub(20),
+                    1,
+                    pal.win_border,
+                    70,
+                );
+            }
+            // Sun (amber) / Moon (indigo) day-night indicator dot
+            let dot_col = if entry.is_daytime {
+                Color::rgb(255, 159, 10)
+            } else {
+                Color::rgb(94, 92, 230)
+            };
+            let dcx2 = (card.x + 15) as isize * 2;
+            let dcy2 = (ry + row_h / 2) as isize * 2;
+            fb.draw_circle_aa_alpha(dcx2, dcy2, 8, dot_col, 48);
+            fb.draw_circle_aa(dcx2, dcy2, 5, dot_col);
+
+            let city = if i18n::is_zh() {
+                entry.city_zh
+            } else {
+                entry.city_en
+            };
+            let day_tag = match entry.day_offset {
+                1 => "+1d",
+                -1 => "-1d",
+                _ => i18n::tr("Today", "今天"),
+            };
+            let off_s = if entry.offset_hours >= 0 {
+                format!("UTC+{} · {}", entry.offset_hours, day_tag)
+            } else {
+                format!("UTC{} · {}", entry.offset_hours, day_tag)
+            };
+            let time_s = format!("{:02}:{:02}", entry.hour, entry.minute);
+            let tw = ttf::text_width_px(&time_s, 12).max(34);
+            let tx = card.x + card.w.saturating_sub(tw + 10);
+
+            let city_w = ttf::text_width_px(city, 11).min(78);
+            draw_ttf_vcenter(fb, card.x + 24, ry, row_h, city_w + 4, city, 11, pal.text_primary);
+            let off_x = card.x + 24 + city_w + 5;
+            if tx > off_x + 20 {
+                draw_ttf_vcenter(
+                    fb,
+                    off_x,
+                    ry,
+                    row_h,
+                    tx.saturating_sub(off_x + 4),
+                    &off_s,
+                    9,
+                    pal.text_muted,
+                );
+            }
+            draw_ttf_vcenter(fb, tx, ry, row_h, tw + 4, &time_s, 12, pal.text_primary);
+        }
+    }
+
+    fn draw_month_view(
+        &self,
+        fb: &mut Framebuffer,
+        lay: &CalLayout,
+        items: &[ReminderItem],
+        dt: rtc::RtcDateTime,
+        pal: ThemePalette,
+        is_light: bool,
+    ) {
+        // Weekday strip
         let wdays_zh = ["日", "一", "二", "三", "四", "五", "六"];
         let wdays_en = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
         for c in 0..7usize {
@@ -1085,10 +3004,19 @@ impl CalendarApp {
             } else {
                 pal.text_muted
             };
-            draw_ttf_centered(fb, lay.gx + c * lay.cell_w, lay.oy + 34, lay.cell_w, 16, lbl, 11, col);
+            draw_ttf_centered(
+                fb,
+                lay.gx + c * lay.cell_w,
+                lay.content_y,
+                lay.cell_w,
+                lay.gy.saturating_sub(lay.content_y),
+                lbl,
+                10,
+                col,
+            );
         }
 
-        // 6-row Apple Calendar month grid (with subtle muted leading/trailing dates)
+        // 6-row month grid with up to 3 distinct multi-color category dots per date
         let first_wd = weekday_sun0(self.view_year, self.view_month, 1) as usize;
         let max_d = days_in_month(self.view_year, self.view_month) as usize;
         let (prev_y, prev_m) = if self.view_month == 1 {
@@ -1102,27 +3030,27 @@ impl CalendarApp {
         } else {
             Color::rgb(82, 86, 98)
         };
-        let circle_r2 = if lay.wide { 17isize } else { 14isize };
+        let circle_r2 = if lay.cell_h >= 24 { 16isize } else { 13isize };
 
         for slot in 0..42usize {
             let row = slot / 7;
             let col = slot % 7;
             let cx = lay.gx + col * lay.cell_w;
             let cy = lay.gy + row * lay.cell_h;
+            let text_box_h = lay.cell_h.saturating_sub(4);
             let center_x2 = (cx + lay.cell_w / 2) as isize * 2;
-            let center_y2 = (cy + lay.cell_h.saturating_sub(3) / 2) as isize * 2;
-            let text_box_h = lay.cell_h.saturating_sub(3);
+            let center_y2 = (cy + text_box_h / 2) as isize * 2;
 
             if slot < first_wd {
                 let d_prev = prev_max.saturating_sub(first_wd - 1 - slot);
                 let dstr = format!("{}", d_prev);
-                draw_ttf_centered(fb, cx, cy, lay.cell_w, text_box_h, &dstr, 12, adj_fg);
+                draw_ttf_centered(fb, cx, cy, lay.cell_w, text_box_h, &dstr, 11, adj_fg);
                 continue;
             }
             if slot >= first_wd + max_d {
                 let d_next = slot - (first_wd + max_d) + 1;
                 let dstr = format!("{}", d_next);
-                draw_ttf_centered(fb, cx, cy, lay.cell_w, text_box_h, &dstr, 12, adj_fg);
+                draw_ttf_centered(fb, cx, cy, lay.cell_w, text_box_h, &dstr, 11, adj_fg);
                 continue;
             }
 
@@ -1130,10 +3058,7 @@ impl CalendarApp {
             let is_today =
                 self.view_year == dt.year && self.view_month == dt.month && d == dt.day;
             let is_sel = d == self.selected_day;
-            let is_hov = self.hover == CalHover::Day(d);
-            let has_ev = items.iter().any(|it| {
-                !it.done && it.year == self.view_year && it.month == self.view_month && it.day == d
-            });
+            let is_hov = self.hover == CalHover::DayCell(d);
 
             if is_today && is_sel {
                 fb.draw_circle_aa(center_x2, center_y2, circle_r2 - 1, Color::rgb(255, 59, 48));
@@ -1166,160 +3091,559 @@ impl CalendarApp {
             } else {
                 pal.text_primary
             };
-            draw_ttf_centered(fb, cx, cy, lay.cell_w, text_box_h, &dstr, 12, fg);
+            draw_ttf_centered(fb, cx, cy, lay.cell_w, text_box_h, &dstr, 11, fg);
 
-            if has_ev {
-                let dot_col = if is_today || is_sel {
-                    if is_light {
-                        Color::rgb(255, 159, 10)
-                    } else {
-                        Color::rgb(255, 214, 10)
+            // Collect up to 3 distinct multi-color category dots for events/reminders on this date
+            let mut dot_cats = [0u8; 3];
+            let mut dot_n = 0usize;
+            for it in items {
+                if it.year == self.view_year && it.month == self.view_month && it.day == d && !it.done {
+                    let c = it.category.min(3);
+                    if !dot_cats[..dot_n].contains(&c) {
+                        dot_cats[dot_n] = c;
+                        dot_n += 1;
+                        if dot_n >= 3 {
+                            break;
+                        }
                     }
-                } else {
-                    Color::rgb(255, 159, 10)
-                };
+                }
+            }
+            if dot_n > 0 {
                 let dot_y2 = (cy + lay.cell_h.saturating_sub(2)) as isize * 2;
-                fb.draw_circle_aa(center_x2, dot_y2, 3, dot_col);
+                let step2 = 8isize; // 4px spacing in half-pixel coords
+                let start_x2 = center_x2 - ((dot_n as isize - 1) * step2) / 2;
+                for (di, &cat) in dot_cats[..dot_n].iter().enumerate() {
+                    fb.draw_circle_aa(start_x2 + di as isize * step2, dot_y2, 3, category_color(cat));
+                }
             }
         }
 
-        // Live Focus Timer card (wide layout)
-        if lay.wide && lay.ty + lay.timer_card_h <= lay.oy + lay.ch {
-            let (t_str, t_run, _, _) = live_timer_state();
-            let card_bg = if is_light {
-                Color::rgb(250, 251, 254)
-            } else {
-                Color::rgb(30, 34, 46)
-            };
-            fb.fill_rounded_rect(
-                lay.ox + 10,
-                lay.ty,
-                lay.left_w.saturating_sub(20),
-                lay.timer_card_h,
-                10,
-                card_bg,
-            );
-            fb.draw_rounded_rect_outline(
-                lay.ox + 10,
-                lay.ty,
-                lay.left_w.saturating_sub(20),
-                lay.timer_card_h,
-                10,
-                if t_run {
-                    Color::rgb(255, 159, 10)
-                } else {
-                    pal.win_border
-                },
-            );
-            let readout_w = ttf::text_width_px(&t_str, 22);
-            let readout_x = lay.ox + lay.left_w.saturating_sub(18 + readout_w);
-            let lbl_max_w = readout_x.saturating_sub(lay.ox + 22);
-            draw_ttf_vcenter(
-                fb,
-                lay.ox + 18,
-                lay.ty + 6,
-                26,
-                lbl_max_w,
-                i18n::tr("Focus Timer (Island)", "专注计时器 (灵动岛)"),
-                11,
-                pal.text_muted,
-            );
-            ttf::draw_str(
-                fb,
-                readout_x,
-                lay.ty + 7,
-                &t_str,
-                22,
-                if t_run {
-                    Color::rgb(255, 159, 10)
-                } else {
-                    pal.text_primary
-                },
-                readout_w + 4,
-            );
+        if lay.show_focus_card {
+            self.draw_focus_timer_card(fb, lay.focus_card_rect(), pal, is_light);
+        }
+    }
 
-            let labels = [
-                "25m",
-                "5m",
-                if t_run {
-                    i18n::tr("Pause", "暂停")
-                } else {
-                    i18n::tr("Start", "开始")
-                },
-                i18n::tr("Reset", "重置"),
-            ];
-            for (bi, &lbl) in labels.iter().enumerate() {
-                let bx = lay.ox + 14 + bi * (lay.timer_bw + 4);
-                let hov = self.hover == CalHover::TimerBtn(bi);
-                let bg = if bi == 2 {
-                    let base = if t_run {
-                        Color::rgb(234, 88, 12)
-                    } else {
-                        Color::rgb(16, 185, 129)
-                    };
-                    if hov { base.lighten(22) } else { base }
-                } else {
-                    pill_bg(hov)
-                };
-                fb.fill_rounded_rect(bx, lay.timer_btn_y, lay.timer_bw, lay.timer_btn_h, 6, bg);
-                if bi != 2 && (is_light || hov) {
-                    fb.draw_rounded_rect_outline(
-                        bx,
-                        lay.timer_btn_y,
-                        lay.timer_bw,
-                        lay.timer_btn_h,
-                        6,
-                        pal.win_border,
+    fn draw_week_view(
+        &self,
+        fb: &mut Framebuffer,
+        lay: &CalLayout,
+        items: &[ReminderItem],
+        dt: rtc::RtcDateTime,
+        pal: ThemePalette,
+        is_light: bool,
+    ) {
+        let dates = self.week_dates();
+        let gutter_w = 24usize;
+        let wx = lay.ox + 8 + gutter_w;
+        let ww = lay.left_w.saturating_sub(16 + gutter_w);
+        let col_w = (ww / 7).max(12);
+        let head_h = 26usize;
+        let grid_y = lay.content_y + head_h;
+        let grid_h = lay.left_content_bottom.saturating_sub(grid_y).max(48);
+
+        let wdays_zh = ["日", "一", "二", "三", "四", "五", "六"];
+        let wdays_en = ["S", "M", "T", "W", "T", "F", "S"];
+        let sel = self.selected_tuple();
+        let today = (dt.year, dt.month, dt.day);
+
+        // 7-column header pills
+        for (c, &(y, m, d)) in dates.iter().enumerate() {
+            let cx = wx + c * col_w;
+            let is_today = (y, m, d) == today;
+            let is_sel = (y, m, d) == sel;
+            let is_hov = self.hover == CalHover::WeekCol(c);
+
+            if is_sel {
+                fb.fill_rect_alpha(cx, grid_y, col_w, grid_h, pal.accent, if is_light { 16 } else { 22 });
+            } else if is_hov {
+                let hc = if is_light { Color::rgb(0, 0, 0) } else { Color::rgb(255, 255, 255) };
+                fb.fill_rect_alpha(cx, grid_y, col_w, grid_h, hc, 10);
+            }
+
+            let wd_lbl = if i18n::is_zh() { wdays_zh[c] } else { wdays_en[c] };
+            let wd_col = if is_today {
+                Color::rgb(255, 59, 48)
+            } else if c == 0 || c == 6 {
+                Color::rgb(235, 92, 82)
+            } else {
+                pal.text_muted
+            };
+            draw_ttf_centered(fb, cx, lay.content_y, col_w, 10, wd_lbl, 9, wd_col);
+
+            let pill_y = lay.content_y + 11;
+            let pill_h = 13usize;
+            if is_today {
+                fb.fill_rounded_rect(cx + 2, pill_y, col_w.saturating_sub(4), pill_h, 6, Color::rgb(255, 59, 48));
+            } else if is_sel {
+                fb.fill_rounded_rect(cx + 2, pill_y, col_w.saturating_sub(4), pill_h, 6, pal.accent);
+            }
+            let dstr = format!("{}", d);
+            let dfg = if is_today || is_sel { color::WHITE } else { pal.text_primary };
+            draw_ttf_centered(fb, cx, pill_y, col_w, pill_h, &dstr, 10, dfg);
+
+            // Vertical column divider
+            fb.fill_rect_alpha(cx, grid_y, 1, grid_h, pal.win_border, 65);
+        }
+
+        // Hourly grid lines (08:00..20:00, 12 hours)
+        let label_step = if grid_h >= 180 { 1usize } else { 2usize };
+        for h_off in 0..=12usize {
+            let y = grid_y + (h_off * grid_h) / 12;
+            fb.fill_rect_alpha(wx, y, col_w * 7, 1, pal.win_border, if h_off % 2 == 0 { 90 } else { 45 });
+            if h_off < 12 && h_off % label_step == 0 {
+                let lbl = format!("{:02}", 8 + h_off);
+                draw_ttf_vcenter(fb, lay.ox + 8, y.saturating_sub(5), 11, gutter_w - 2, &lbl, 9, pal.text_muted);
+            }
+        }
+
+        // Timed event blocks positioned by start_min & duration_min
+        for (c, &(y, m, d)) in dates.iter().enumerate() {
+            let cx = wx + c * col_w;
+            for it in items {
+                if (it.year, it.month, it.day) != (y, m, d) {
+                    continue;
+                }
+                let Some(sm) = it.start_min else { continue };
+                let s_clamped = sm.clamp(480, 1185);
+                let e_clamped = sm.saturating_add(it.duration_min).clamp(s_clamped + 15, 1200);
+                let y0 = grid_y + (((s_clamped - 480) as usize) * grid_h) / 720;
+                let y1 = grid_y + (((e_clamped - 480) as usize) * grid_h) / 720;
+                let bh = y1.saturating_sub(y0).max(9).min((grid_y + grid_h).saturating_sub(y0));
+                if bh < 4 {
+                    continue;
+                }
+                let col = category_color(it.category);
+                let alpha = if it.done { 80u8 } else { 195u8 };
+                let bw = col_w.saturating_sub(3);
+                fb.fill_rounded_rect_alpha(cx + 2, y0, bw, bh, 4, col, alpha);
+                fb.fill_rect(cx + 2, y0 + 1, 2, bh.saturating_sub(2), col);
+                if bh >= 11 && bw >= 18 {
+                    draw_ttf_vcenter(
+                        fb,
+                        cx + 5,
+                        y0,
+                        bh.min(13),
+                        bw.saturating_sub(4),
+                        &it.title,
+                        9,
+                        color::WHITE,
                     );
                 }
-                let fg = if bi == 2 { color::WHITE } else { pal.text_primary };
-                draw_ttf_centered(fb, bx, lay.timer_btn_y, lay.timer_bw, lay.timer_btn_h, lbl, 11, fg);
             }
         }
 
-        // Right/Bottom pane: Reminders & Schedule
-        if lay.rh < 56 || lay.rw < 80 {
-            return;
+        // Live Apple red current-time horizontal indicator line with left red dot
+        let now_min = (dt.hour as u16) * 60 + (dt.minute as u16);
+        let red = Color::rgb(255, 59, 48);
+        if (480..=1200).contains(&now_min) {
+            let ny = grid_y + (((now_min - 480) as usize) * grid_h) / 720;
+            fb.fill_rect(wx, ny, col_w * 7, 2, red);
+            fb.draw_circle_aa((wx as isize) * 2, (ny as isize) * 2 + 1, 6, red);
+        } else {
+            let tag = format!("{:02}:{:02}", dt.hour, dt.minute);
+            let ny = if now_min < 480 { grid_y } else { grid_y + grid_h.saturating_sub(2) };
+            fb.fill_rect_alpha(wx, ny, col_w * 7, 1, red, 150);
+            fb.draw_circle_aa((wx as isize) * 2, (ny as isize) * 2, 5, red);
+            draw_ttf_vcenter(fb, lay.ox + 8, lay.content_y + 10, 12, gutter_w, &tag, 8, red);
         }
+    }
 
-        let pend = items.iter().filter(|it| !it.done).count();
-        let hdr = if i18n::is_zh() {
+    fn draw_day_view(
+        &self,
+        fb: &mut Framebuffer,
+        lay: &CalLayout,
+        items: &[ReminderItem],
+        dt: rtc::RtcDateTime,
+        pal: ThemePalette,
+        is_light: bool,
+    ) {
+        let sel = self.selected_tuple();
+        let wd = weekday_sun0(sel.0, sel.1, sel.2) as usize;
+        let wd_name = if i18n::is_zh() {
+            ["周日", "周一", "周二", "周三", "周四", "周五", "周六"][wd]
+        } else {
+            ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][wd]
+        };
+
+        // Top date + all-day summary banner
+        let banner_h = 18usize;
+        let bx = lay.ox + 8;
+        let bw = lay.left_w.saturating_sub(16);
+        let banner_bg = if is_light {
+            Color::rgb(242, 245, 250)
+        } else {
+            Color::rgb(32, 36, 48)
+        };
+        fb.fill_rounded_rect(bx, lay.content_y, bw, banner_h, 6, banner_bg);
+
+        let all_day_cnt = items
+            .iter()
+            .filter(|it| (it.year, it.month, it.day) == sel && it.start_min.is_none())
+            .count();
+        let banner_txt = if all_day_cnt > 0 {
             format!(
-                "提醒事项 ({} 待办) · {:02}/{:02}",
-                pend, self.view_month, self.selected_day
+                "{} {:02}/{:02} · {} {}",
+                wd_name,
+                sel.1,
+                sel.2,
+                all_day_cnt,
+                i18n::tr("all-day", "全天")
             )
         } else {
             format!(
-                "Reminders ({} open) · {:02}/{:02}",
-                pend, self.view_month, self.selected_day
+                "{} {:04}-{:02}-{:02} · {}",
+                wd_name,
+                sel.0,
+                sel.1,
+                sel.2,
+                i18n::tr("Click hour to add", "点击时段添加")
             )
         };
-        ttf::draw_str(
-            fb,
-            lay.rx + 2,
-            lay.ry + 2,
-            &hdr,
-            14,
-            pal.text_primary,
-            lay.rw.saturating_sub(4),
-        );
-        if !self.status.is_empty() {
-            let st_col = if is_light {
-                Color::rgb(16, 138, 86)
-            } else {
-                Color::rgb(52, 211, 153)
-            };
-            ttf::draw_str(
-                fb,
-                lay.rx + 2,
-                lay.ry + 19,
-                &self.status,
-                11,
-                st_col,
-                lay.rw.saturating_sub(4),
+        draw_ttf_vcenter(fb, bx + 7, lay.content_y, banner_h, bw.saturating_sub(12), &banner_txt, 10, pal.text_primary);
+
+        // Full hourly schedule 08:00..21:00 (13 hours = 780 minutes)
+        let gutter_w = 34usize;
+        let grid_x = bx + gutter_w;
+        let grid_w = bw.saturating_sub(gutter_w);
+        let grid_y = lay.content_y + banner_h + 2;
+        let grid_h = lay.left_content_bottom.saturating_sub(grid_y).max(52);
+        let label_step = if grid_h >= 195 { 1usize } else { 2usize };
+
+        for h_off in 0..13usize {
+            let hr = 8 + h_off as u8;
+            let y0 = grid_y + (h_off * grid_h) / 13;
+            let y1 = grid_y + ((h_off + 1) * grid_h) / 13;
+            let rh = y1.saturating_sub(y0);
+            if self.hover == CalHover::DayHour(hr) {
+                fb.fill_rect_alpha(grid_x, y0, grid_w, rh, pal.accent, if is_light { 24 } else { 32 });
+            }
+            fb.fill_rect_alpha(grid_x, y0, grid_w, 1, pal.win_border, 75);
+            if h_off % label_step == 0 {
+                let lbl = format!("{:02}:00", hr);
+                draw_ttf_vcenter(fb, bx, y0.saturating_sub(3), 12, gutter_w - 3, &lbl, 9, pal.text_muted);
+            }
+        }
+        fb.fill_rect_alpha(grid_x, grid_y + grid_h, grid_w, 1, pal.win_border, 75);
+
+        // Timed event cards for the selected day
+        for it in items {
+            if (it.year, it.month, it.day) != sel {
+                continue;
+            }
+            let Some(sm) = it.start_min else { continue };
+            let s_clamped = sm.clamp(480, 1245);
+            let e_clamped = sm.saturating_add(it.duration_min).clamp(s_clamped + 15, 1260);
+            let y0 = grid_y + (((s_clamped - 480) as usize) * grid_h) / 780;
+            let y1 = grid_y + (((e_clamped - 480) as usize) * grid_h) / 780;
+            let bh = y1.saturating_sub(y0).max(16).min((grid_y + grid_h).saturating_sub(y0));
+            if bh < 10 {
+                continue;
+            }
+            let col = category_color(it.category);
+            let fill_alpha = if it.done { 48u8 } else if is_light { 42u8 } else { 78u8 };
+            fb.fill_rounded_rect_alpha(grid_x + 2, y0, grid_w.saturating_sub(4), bh, 5, col, fill_alpha);
+            fb.draw_rounded_rect_outline_alpha(
+                grid_x + 2,
+                y0,
+                grid_w.saturating_sub(4),
+                bh,
+                5,
+                col,
+                if it.done { 90 } else { 190 },
             );
+            fb.fill_rect(grid_x + 3, y0 + 2, 3, bh.saturating_sub(4), col);
+
+            let end_m = (sm + it.duration_min) % 1440;
+            let prio = priority_badge(it.priority);
+            let rec = recur_short_letter(it.recur);
+            let mut line = format!("{}-{} {}", format_hhmm(sm), format_hhmm(end_m), it.title);
+            if !prio.is_empty() {
+                line.push(' ');
+                line.push_str(prio);
+            }
+            if !rec.is_empty() {
+                line.push_str(" [");
+                line.push_str(rec);
+                line.push(']');
+            }
+            let txt_col = if it.done { pal.text_muted } else { pal.text_primary };
+            draw_ttf_vcenter(
+                fb,
+                grid_x + 9,
+                y0,
+                bh.min(18),
+                grid_w.saturating_sub(14),
+                &line,
+                10,
+                txt_col,
+            );
+            if bh >= 28 {
+                draw_ttf_vcenter(
+                    fb,
+                    grid_x + 9,
+                    y0 + 14,
+                    12,
+                    grid_w.saturating_sub(14),
+                    category_name(it.category),
+                    9,
+                    col,
+                );
+            }
         }
 
+        // Live red current-time horizontal rule with left red dot
+        let now_min = (dt.hour as u16) * 60 + (dt.minute as u16);
+        let red = Color::rgb(255, 59, 48);
+        if (480..=1260).contains(&now_min) {
+            let ny = grid_y + (((now_min - 480) as usize) * grid_h) / 780;
+            fb.fill_rect(grid_x, ny, grid_w, 2, red);
+            fb.draw_circle_aa((grid_x as isize) * 2, (ny as isize) * 2 + 1, 6, red);
+        }
+    }
+
+    fn draw_clock_view(
+        &self,
+        fb: &mut Framebuffer,
+        lay: &CalLayout,
+        dt: rtc::RtcDateTime,
+        pal: ThemePalette,
+        is_light: bool,
+    ) {
+        if lay.clock_is_stacked() {
+            let (t_card, sw_card, w_card) = lay.clock_stacked_cards();
+            self.draw_focus_timer_card(fb, t_card, pal, is_light);
+            self.draw_stopwatch_card(fb, sw_card, pal, is_light);
+            self.draw_world_clock_card(fb, w_card, dt, pal, is_light);
+        } else {
+            let tx = lay.ox + 8;
+            let tw = lay.left_w.saturating_sub(16);
+            let track_bg = if is_light {
+                Color::rgb(228, 232, 240)
+            } else {
+                Color::rgb(24, 27, 36)
+            };
+            fb.fill_rounded_rect(tx, lay.content_y, tw, 18, 6, track_bg);
+            let tabs = [
+                i18n::tr("Timer", "计时"),
+                i18n::tr("Stopwatch", "秒表"),
+                i18n::tr("World", "世界"),
+            ];
+            for (i, &lbl) in tabs.iter().enumerate() {
+                let r = lay.clock_subtab_rect(i);
+                let active = self.clock_subtab.idx() == i;
+                let hov = self.hover == CalHover::ClockSubTab(i);
+                if active {
+                    let abg = if is_light { color::WHITE } else { Color::rgb(58, 64, 82) };
+                    fb.fill_rounded_rect(r.x, r.y + 1, r.w, r.h.saturating_sub(2), 5, abg);
+                } else if hov {
+                    let hc = if is_light { Color::rgb(0, 0, 0) } else { Color::rgb(255, 255, 255) };
+                    fb.fill_rounded_rect_alpha(r.x, r.y + 1, r.w, r.h.saturating_sub(2), 5, hc, 16);
+                }
+                let fg = if active { pal.text_primary } else { pal.text_muted };
+                draw_ttf_centered(fb, r.x, r.y, r.w, r.h, lbl, 10, fg);
+            }
+
+            let card = lay.clock_single_card();
+            match self.clock_subtab {
+                ClockSubTab::Timer => self.draw_focus_timer_card(fb, card, pal, is_light),
+                ClockSubTab::Stopwatch => self.draw_stopwatch_card(fb, card, pal, is_light),
+                ClockSubTab::World => self.draw_world_clock_card(fb, card, dt, pal, is_light),
+            }
+        }
+    }
+
+    pub fn draw(&self, fb: &mut Framebuffer, win: &Window, pal: ThemePalette) {
+        let Some(lay) = CalLayout::compute(win, self.active_view) else {
+            return;
+        };
+        let is_light = pal.win_bg.r > 180;
+        fb.fill_rect(lay.ox, lay.oy, lay.cw, lay.ch, pal.win_bg);
+
+        let dt = rtc::read();
+        let today = (dt.year.clamp(1970, 2099), dt.month.clamp(1, 12), dt.day.clamp(1, 31));
+        let all_items = list_reminders();
+
+        // Left pane subtle panel tint
+        fb.fill_rect(lay.ox, lay.oy, lay.left_w, lay.ch, pal.surface_alt);
+        if lay.wide {
+            fb.draw_vline(lay.ox + lay.left_w, lay.oy, lay.ch, pal.win_border);
+        }
+
+        // Row 1: Apple Segmented View Switcher (Month | Week | Day | Clock)
+        let seg_track = if is_light {
+            Color::rgb(228, 232, 240)
+        } else {
+            Color::rgb(24, 27, 36)
+        };
+        fb.fill_rounded_rect(lay.seg_x, lay.seg_y, lay.seg_w, lay.seg_h, 7, seg_track);
+        for (i, &v) in CalView::ALL.iter().enumerate() {
+            let r = lay.seg_rect(i);
+            let active = self.active_view == v;
+            let hov = self.hover == CalHover::ViewTab(i);
+            if active {
+                let abg = if is_light { color::WHITE } else { Color::rgb(58, 64, 82) };
+                fb.fill_rounded_rect(r.x, r.y, r.w, r.h, 5, abg);
+                if is_light {
+                    fb.draw_rounded_rect_outline_alpha(r.x, r.y, r.w, r.h, 5, pal.win_border, 130);
+                }
+            } else if hov {
+                let hc = if is_light { Color::rgb(0, 0, 0) } else { Color::rgb(255, 255, 255) };
+                fb.fill_rounded_rect_alpha(r.x, r.y, r.w, r.h, 5, hc, 16);
+            }
+            let fg = if active { pal.text_primary } else { pal.text_muted };
+            draw_ttf_centered(fb, r.x, r.y, r.w, r.h, v.label(), 11, fg);
+        }
+
+        // Row 2: Navigation cluster (<< < Title Today > >>)
+        self.draw_nav_button(
+            fb,
+            lay.prev_yr_x,
+            lay.hdr_y,
+            lay.nav_bw,
+            lay.hdr_h,
+            self.hover == CalHover::PrevYear,
+            is_light,
+            pal,
+            0,
+        );
+        self.draw_nav_button(
+            fb,
+            lay.prev_x,
+            lay.hdr_y,
+            lay.nav_bw,
+            lay.hdr_h,
+            self.hover == CalHover::PrevNav,
+            is_light,
+            pal,
+            1,
+        );
+
+        let title_str = match self.active_view {
+            CalView::Clock => String::from(i18n::tr("Clock Suite", "时钟套件")),
+            CalView::Day => {
+                if i18n::is_zh() {
+                    format!("{:02}月{:02}日", self.view_month, self.selected_day)
+                } else {
+                    const MONTHS_EN: [&str; 12] = [
+                        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+                    ];
+                    let mn = MONTHS_EN[(self.view_month.clamp(1, 12) - 1) as usize];
+                    format!("{} {}, {}", mn, self.selected_day, self.view_year)
+                }
+            }
+            _ => {
+                if i18n::is_zh() {
+                    format!("{:04}年{:02}月", self.view_year, self.view_month)
+                } else {
+                    const MONTHS_EN: [&str; 12] = [
+                        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+                    ];
+                    let mn = MONTHS_EN[(self.view_month.clamp(1, 12) - 1) as usize];
+                    format!("{} {:04}", mn, self.view_year)
+                }
+            }
+        };
+        let title_x = lay.prev_x + lay.nav_bw + 4;
+        let title_w = lay.today_x.saturating_sub(title_x + 2);
+        draw_ttf_centered(fb, title_x, lay.hdr_y, title_w, lay.hdr_h, &title_str, 13, pal.text_primary);
+
+        let today_hov = self.hover == CalHover::Today;
+        let today_col = if today_hov {
+            Color::rgb(255, 79, 68)
+        } else {
+            Color::rgb(255, 59, 48)
+        };
+        fb.fill_rounded_rect(lay.today_x, lay.hdr_y, lay.today_w, lay.hdr_h, 6, today_col);
+        draw_ttf_centered(
+            fb,
+            lay.today_x,
+            lay.hdr_y,
+            lay.today_w,
+            lay.hdr_h,
+            i18n::tr("Today", "今天"),
+            10,
+            color::WHITE,
+        );
+
+        self.draw_nav_button(
+            fb,
+            lay.next_x,
+            lay.hdr_y,
+            lay.nav_bw,
+            lay.hdr_h,
+            self.hover == CalHover::NextNav,
+            is_light,
+            pal,
+            2,
+        );
+        self.draw_nav_button(
+            fb,
+            lay.next_yr_x,
+            lay.hdr_y,
+            lay.nav_bw,
+            lay.hdr_h,
+            self.hover == CalHover::NextYear,
+            is_light,
+            pal,
+            3,
+        );
+
+        // Render active left-pane view
+        match self.active_view {
+            CalView::Month => self.draw_month_view(fb, &lay, &all_items, dt, pal, is_light),
+            CalView::Week => self.draw_week_view(fb, &lay, &all_items, dt, pal, is_light),
+            CalView::Day => self.draw_day_view(fb, &lay, &all_items, dt, pal, is_light),
+            CalView::Clock => self.draw_clock_view(fb, &lay, dt, pal, is_light),
+        }
+
+        // Right/Bottom pane: Apple Reminders Smart Lists + Inline Edit
+        if !lay.show_reminders || lay.rh < 56 || lay.rw < 80 {
+            return;
+        }
+
+        let sel = self.selected_tuple();
+        let counts = smart_list_counts(&all_items, sel, today);
+        let items = filter_and_sort_items(&all_items, self.smart_list, sel, today);
+        let pend = all_items.iter().filter(|it| !it.done).count();
+
+        let hdr = if !self.status.is_empty() {
+            self.status.clone()
+        } else if i18n::is_zh() {
+            format!("提醒 ({} 待办) · {:02}/{:02}", pend, self.view_month, self.selected_day)
+        } else {
+            format!("Reminders ({} open) · {:02}/{:02}", pend, self.view_month, self.selected_day)
+        };
+        let hdr_col = if !self.status.is_empty() {
+            if is_light { Color::rgb(16, 138, 86) } else { Color::rgb(52, 211, 153) }
+        } else {
+            pal.text_primary
+        };
+        ttf::draw_str(fb, lay.rx + 2, lay.ry + 1, &hdr, 13, hdr_col, lay.rw.saturating_sub(4));
+
+        // Segmented Smart List filter pills with live badge counts
+        for (i, &sl) in SmartList::ALL.iter().enumerate() {
+            let r = lay.filter_rect(i);
+            let active = self.smart_list == sl;
+            let hov = self.hover == CalHover::SmartFilter(i);
+            let bg = if active {
+                pal.accent
+            } else if hov {
+                if is_light { Color::rgb(224, 230, 242) } else { Color::rgb(50, 56, 72) }
+            } else if is_light {
+                Color::rgb(242, 245, 250)
+            } else {
+                Color::rgb(32, 36, 48)
+            };
+            fb.fill_rounded_rect(r.x, r.y, r.w, r.h, 5, bg);
+            if !active && is_light {
+                fb.draw_rounded_rect_outline_alpha(r.x, r.y, r.w, r.h, 5, pal.win_border, 130);
+            }
+            let pill_txt = format!("{} {}", sl.label(), counts[i]);
+            let fg = if active { color::WHITE } else { pal.text_primary };
+            draw_ttf_centered(fb, r.x, r.y, r.w, r.h, &pill_txt, 9, fg);
+        }
+
+        // Scrollable Reminder list
         let has_sb = items.len() > lay.vis_rows;
         let row_w = if has_sb {
             lay.rw.saturating_sub(10)
@@ -1329,114 +3653,169 @@ impl CalendarApp {
         let max_scroll = items.len().saturating_sub(lay.vis_rows);
         let eff_scroll = self.reminder_scroll.min(max_scroll);
 
+        if items.is_empty() {
+            draw_ttf_centered(
+                fb,
+                lay.rx,
+                lay.list_y + 12,
+                row_w,
+                24,
+                i18n::tr("No items in this list", "当前列表暂无提醒"),
+                11,
+                pal.text_muted,
+            );
+        }
+
         for vis_i in 0..lay.vis_rows {
             let real_idx = eff_scroll + vis_i;
             let Some(item) = items.get(real_idx) else {
                 break;
             };
             let row_y = lay.list_y + vis_i * lay.row_stride;
-            if row_y + lay.row_h > lay.inp_y {
+            if row_y + lay.row_h > lay.meta_y {
                 break;
             }
-            let row_hov = self.hover == CalHover::ReminderRow(real_idx)
-                || self.hover == CalHover::ReminderDel(real_idx);
+            let is_editing = self.editing_id == Some(item.id);
+            let chk_hov = self.hover == CalHover::ReminderCheck(real_idx);
             let del_hov = self.hover == CalHover::ReminderDel(real_idx);
-            let row_bg = if row_hov {
-                if is_light {
-                    Color::rgb(234, 240, 250)
-                } else {
-                    Color::rgb(44, 49, 64)
-                }
+            let row_hov = chk_hov || del_hov || self.hover == CalHover::ReminderRow(real_idx);
+
+            let row_bg = if is_editing {
+                if is_light { Color::rgb(228, 240, 255) } else { Color::rgb(34, 48, 72) }
+            } else if row_hov {
+                if is_light { Color::rgb(234, 240, 250) } else { Color::rgb(44, 49, 64) }
             } else if is_light {
                 Color::rgb(252, 253, 255)
             } else {
                 Color::rgb(34, 38, 50)
             };
             fb.fill_rounded_rect(lay.rx, row_y, row_w, lay.row_h, 7, row_bg);
-            if is_light {
-                fb.draw_rounded_rect_outline_alpha(
-                    lay.rx,
-                    row_y,
-                    row_w,
-                    lay.row_h,
-                    7,
-                    pal.win_border,
-                    140,
-                );
+            if is_editing {
+                fb.draw_rounded_rect_outline(lay.rx, row_y, row_w, lay.row_h, 7, pal.accent);
+            } else if is_light {
+                fb.draw_rounded_rect_outline_alpha(lay.rx, row_y, row_w, lay.row_h, 7, pal.win_border, 140);
             }
 
-            // Apple Reminders Circular Checkbox (hollow ring unchecked, filled accent + AA check when done)
-            let chk_cx = lay.rx + 14;
+            let cat_col = category_color(item.category);
+
+            // Apple Reminders Circular Checkbox (colored by category)
+            let chk_cx = lay.rx + 13;
             let chk_cy = row_y + lay.row_h / 2;
             let chk_cx2 = chk_cx as isize * 2;
             let chk_cy2 = chk_cy as isize * 2;
             if item.done {
-                fb.draw_circle_aa(chk_cx2, chk_cy2, 13, pal.accent);
+                fb.draw_circle_aa(chk_cx2, chk_cy2, 12, cat_col);
                 let cx = chk_cx as i64;
                 let cy = chk_cy as i64;
                 fb.draw_line_aa(cx - 3, cy, cx - 1, cy + 3, 12, color::WHITE, 250);
                 fb.draw_line_aa(cx - 1, cy + 3, cx + 4, cy - 3, 12, color::WHITE, 250);
             } else {
-                if row_hov {
-                    fb.draw_circle_aa_alpha(chk_cx2, chk_cy2, 11, pal.accent, 28);
+                if chk_hov {
+                    fb.draw_circle_aa_alpha(chk_cx2, chk_cy2, 10, cat_col, 42);
                 }
-                let ring_col = if row_hov { pal.accent } else { pal.text_muted };
-                fb.draw_ring_aa(chk_cx2, chk_cy2, 13, 10, ring_col, 225);
+                fb.draw_ring_aa(chk_cx2, chk_cy2, 12, 9, cat_col, 235);
             }
 
-            let date_tag = format!("{:02}-{:02}", item.month, item.day);
-            let date_w = ttf::text_width_px(&date_tag, 11).max(32);
-            draw_ttf_vcenter(
-                fb,
-                lay.rx + 26,
-                row_y,
-                lay.row_h,
-                date_w + 4,
-                &date_tag,
-                11,
-                pal.accent,
-            );
-            let txt_col = if item.done {
-                pal.text_muted
-            } else {
-                pal.text_primary
-            };
-            let title_x = lay.rx + 32 + date_w;
-            let title_w = row_w.saturating_sub(32 + date_w + 26);
-            draw_ttf_vcenter(fb, title_x, row_y, lay.row_h, title_w, &item.title, 12, txt_col);
+            let mut cur_x = lay.rx + 25;
+            let right_limit = lay.rx + row_w.saturating_sub(24);
 
-            // Subtle AA vector delete X pill on hover
-            let del_x = lay.rx + row_w.saturating_sub(21);
+            // Overdue or regular MM-DD date chip
+            let is_overdue = !item.done && (item.year, item.month, item.day) < today;
+            let date_tag = format!("{:02}-{:02}", item.month, item.day);
+            let date_w = ttf::text_width_px(&date_tag, 9).max(26);
+            if is_overdue {
+                let ov_bg = if is_light { Color::rgb(254, 226, 226) } else { Color::rgb(88, 28, 32) };
+                let ov_fg = if is_light { Color::rgb(215, 0, 21) } else { Color::rgb(255, 85, 76) };
+                fb.fill_rounded_rect(cur_x, row_y + 4, date_w + 6, 16, 4, ov_bg);
+                draw_ttf_centered(fb, cur_x, row_y + 4, date_w + 6, 16, &date_tag, 9, ov_fg);
+                cur_x += date_w + 9;
+            } else {
+                draw_ttf_vcenter(fb, cur_x, row_y, lay.row_h, date_w + 2, &date_tag, 9, pal.text_muted);
+                cur_x += date_w + 4;
+            }
+
+            // Optional HH:MM timed chip
+            if let Some(sm) = item.start_min {
+                let t_chip = format_hhmm(sm);
+                let tw = ttf::text_width_px(&t_chip, 9).max(26);
+                if cur_x + tw + 8 < right_limit {
+                    fb.fill_rounded_rect_alpha(cur_x, row_y + 4, tw + 6, 16, 4, cat_col, if is_light { 30 } else { 52 });
+                    draw_ttf_centered(fb, cur_x, row_y + 4, tw + 6, 16, &t_chip, 9, cat_col);
+                    cur_x += tw + 9;
+                }
+            }
+
+            // Priority badge (! / !! / !!!)
+            let prio_s = priority_badge(item.priority);
+            if !prio_s.is_empty() && cur_x + 14 < right_limit {
+                let pw = ttf::text_width_px(prio_s, 10).max(6);
+                draw_ttf_vcenter(
+                    fb,
+                    cur_x,
+                    row_y,
+                    lay.row_h,
+                    pw + 2,
+                    prio_s,
+                    10,
+                    Color::rgb(255, 69, 58),
+                );
+                cur_x += pw + 3;
+            }
+
+            // Reserve space on the right for optional recurrence pill
+            let rec_letter = recur_short_letter(item.recur);
+            let rec_w = if !rec_letter.is_empty() { 22usize } else { 0usize };
+            let title_limit = right_limit.saturating_sub(rec_w);
+            if title_limit > cur_x + 10 {
+                let txt_col = if item.done { pal.text_muted } else { pal.text_primary };
+                let adv = draw_ttf_vcenter(
+                    fb,
+                    cur_x,
+                    row_y,
+                    lay.row_h,
+                    title_limit - cur_x,
+                    &item.title,
+                    11,
+                    txt_col,
+                );
+                if item.done && adv > 2 {
+                    fb.fill_rect_alpha(
+                        cur_x,
+                        row_y + lay.row_h / 2,
+                        adv.min(title_limit - cur_x),
+                        1,
+                        pal.text_muted,
+                        180,
+                    );
+                }
+            }
+
+            // Recurrence pill with crisp mini AA loop ring + D/W/M
+            if !rec_letter.is_empty() && right_limit >= lay.rx + 46 {
+                let rx_p = right_limit.saturating_sub(20);
+                let ry_p = row_y + 5;
+                fb.fill_rounded_rect_alpha(rx_p, ry_p, 18, 14, 4, pal.accent, if is_light { 24 } else { 48 });
+                fb.draw_ring_aa((rx_p + 5) as isize * 2, (ry_p + 7) as isize * 2, 6, 4, pal.accent, 220);
+                draw_ttf_vcenter(fb, rx_p + 10, ry_p, 14, 8, rec_letter, 8, pal.accent);
+            }
+
+            // Hover delete X pill
+            let del_x = lay.rx + row_w.saturating_sub(20);
             let del_y = row_y + (lay.row_h.saturating_sub(16)) / 2;
             if del_hov {
-                let pill_c = if is_light {
-                    Color::rgb(254, 226, 226)
-                } else {
-                    Color::rgb(88, 34, 38)
-                };
+                let pill_c = if is_light { Color::rgb(254, 226, 226) } else { Color::rgb(88, 34, 38) };
                 fb.fill_rounded_rect(del_x, del_y, 16, 16, 8, pill_c);
             }
-            let x_alpha = if del_hov {
-                245u8
-            } else if row_hov {
-                185u8
-            } else {
-                72u8
-            };
-            let x_col = if del_hov {
-                Color::rgb(239, 68, 68)
-            } else {
-                pal.text_muted
-            };
+            let x_alpha = if del_hov { 245u8 } else if row_hov { 185u8 } else { 72u8 };
+            let x_col = if del_hov { Color::rgb(239, 68, 68) } else { pal.text_muted };
             let xcx = (del_x + 8) as i64;
             let xcy = (del_y + 8) as i64;
             fb.draw_line_aa(xcx - 3, xcy - 3, xcx + 3, xcy + 3, 10, x_col, x_alpha);
             fb.draw_line_aa(xcx + 3, xcy - 3, xcx - 3, xcy + 3, 10, x_col, x_alpha);
         }
 
-        // Apple Scrollbar in Reminders pane when scrollable
         if has_sb {
-            let sb_h = lay.inp_y.saturating_sub(lay.list_y + 4);
+            let sb_h = lay.meta_y.saturating_sub(lay.list_y + 3);
             fb.draw_apple_scrollbar(
                 lay.rx + lay.rw.saturating_sub(7),
                 lay.list_y,
@@ -1449,7 +3828,90 @@ impl CalendarApp {
             );
         }
 
-        // Bottom Global IME Input + Add button (CRITICAL FIX: elevated white fill in Light mode!)
+        // Composer Meta Strip: 4 Category color dots + active label + Recurrence cycle pill + optional Cancel
+        let (cat_rects, recur_rect, cancel_rect) = lay.meta_controls(self.editing_id.is_some());
+        for (ci, r) in cat_rects.iter().enumerate() {
+            let col = category_color(ci as u8);
+            let sel_c = self.composer_category == ci as u8;
+            let hov_c = self.hover == CalHover::MetaCat(ci as u8);
+            let cx2 = (r.x + r.w / 2) as isize * 2;
+            let cy2 = (r.y + r.h / 2) as isize * 2;
+            if sel_c {
+                fb.draw_ring_aa(cx2, cy2, 13, 10, col, 240);
+            } else if hov_c {
+                fb.draw_ring_aa(cx2, cy2, 12, 10, col, 140);
+            }
+            fb.draw_circle_aa(cx2, cy2, 7, col);
+        }
+        let cat_lbl_x = lay.rx + 70;
+        let cat_lbl_w = recur_rect.x.saturating_sub(cat_lbl_x + 4);
+        if cat_lbl_w >= 24 {
+            draw_ttf_vcenter(
+                fb,
+                cat_lbl_x,
+                lay.meta_y,
+                lay.meta_h,
+                cat_lbl_w,
+                category_name(self.composer_category),
+                10,
+                category_color(self.composer_category),
+            );
+        }
+
+        let rec_hov = self.hover == CalHover::MetaRecur;
+        let rec_bg = if self.composer_recur != RECUR_NONE {
+            pal.accent.blend(pal.win_bg, if rec_hov { 68 } else { 42 })
+        } else if rec_hov {
+            if is_light { Color::rgb(224, 230, 242) } else { Color::rgb(52, 58, 74) }
+        } else if is_light {
+            Color::rgb(242, 245, 250)
+        } else {
+            Color::rgb(32, 36, 48)
+        };
+        fb.fill_rounded_rect(recur_rect.x, recur_rect.y, recur_rect.w, recur_rect.h, 5, rec_bg);
+        if is_light || self.composer_recur != RECUR_NONE {
+            fb.draw_rounded_rect_outline_alpha(
+                recur_rect.x,
+                recur_rect.y,
+                recur_rect.w,
+                recur_rect.h,
+                5,
+                if self.composer_recur != RECUR_NONE { pal.accent } else { pal.win_border },
+                180,
+            );
+        }
+        draw_ttf_centered(
+            fb,
+            recur_rect.x,
+            recur_rect.y,
+            recur_rect.w,
+            recur_rect.h,
+            recur_name(self.composer_recur),
+            9,
+            if self.composer_recur != RECUR_NONE { pal.accent } else { pal.text_primary },
+        );
+
+        if let Some(cr) = cancel_rect {
+            let c_hov = self.hover == CalHover::MetaCancelEdit;
+            let c_bg = if c_hov {
+                Color::rgb(239, 68, 68)
+            } else if is_light {
+                Color::rgb(254, 226, 226)
+            } else {
+                Color::rgb(78, 30, 34)
+            };
+            let c_fg = if c_hov {
+                color::WHITE
+            } else if is_light {
+                Color::rgb(200, 30, 30)
+            } else {
+                Color::rgb(255, 110, 102)
+            };
+            fb.fill_rounded_rect(cr.x, cr.y, cr.w, cr.h, 5, c_bg);
+            draw_ttf_centered(fb, cr.x, cr.y, cr.w, cr.h, i18n::tr("Cancel", "取消"), 9, c_fg);
+        }
+
+        // Bottom Global IME Input + Add/Save button (elevated pure white fill in Light mode)
         let inp_bg = input_surface_color(pal);
         fb.fill_rounded_rect(lay.rx, lay.inp_y, lay.box_w, lay.inp_h, 7, inp_bg);
         fb.draw_rounded_rect_outline(
@@ -1458,11 +3920,7 @@ impl CalendarApp {
             lay.box_w,
             lay.inp_h,
             7,
-            if self.input_focused {
-                pal.accent
-            } else {
-                pal.win_border
-            },
+            if self.input_focused { pal.accent } else { pal.win_border },
         );
         if self.input_buf.is_empty() {
             draw_ttf_vcenter(
@@ -1471,7 +3929,7 @@ impl CalendarApp {
                 lay.inp_y,
                 lay.inp_h,
                 lay.box_w.saturating_sub(14),
-                i18n::tr("New reminder (Ctrl+Space IME)...", "输入新提醒 (支持全局中文拼音)..."),
+                i18n::tr("09:30 Task !1...", "09:30 日程 !1..."),
                 12,
                 pal.text_muted,
             );
@@ -1503,22 +3961,286 @@ impl CalendarApp {
                 fb.fill_rect(cx, lay.inp_y + 5, 2, 16, pal.accent);
             }
         }
+
         let add_hov = self.hover == CalHover::AddBtn;
-        let add_bg = if add_hov {
-            pal.accent.lighten(20)
+        let add_base = if self.editing_id.is_some() {
+            Color::rgb(48, 209, 88)
         } else {
             pal.accent
         };
+        let add_bg = if add_hov { add_base.lighten(20) } else { add_base };
         fb.fill_rounded_rect(lay.rx + lay.box_w + 6, lay.inp_y, lay.add_w, lay.inp_h, 7, add_bg);
+        let add_lbl = if self.editing_id.is_some() {
+            i18n::tr("Save", "保存")
+        } else {
+            i18n::tr("+ Add", "+ 添加")
+        };
         draw_ttf_centered(
             fb,
             lay.rx + lay.box_w + 6,
             lay.inp_y,
             lay.add_w,
             lay.inp_h,
-            i18n::tr("+ Add", "+ 添加"),
+            add_lbl,
             12,
             color::WHITE,
         );
     }
+}
+
+/// Self-test for WMOS v69.0.0 Apple Calendar, Clock & Reminders Pro overhaul.
+#[allow(dead_code)]
+pub fn calendar_v69_selftest() -> bool {
+    use crate::boot_info::FramebufferInfo;
+
+    // 1. Smart timed-event parser + extended & legacy persistence round-trip
+    let p1 = parse_event_input("09:30 Standup");
+    let p2 = parse_event_input("14:00-15:30 Review !2");
+    let p3 = parse_event_input("Urgent Release !!!");
+    let sample_items = alloc::vec![
+        ReminderItem {
+            id: 10,
+            year: 2026,
+            month: 12,
+            day: 24,
+            title: String::from("Design Sync"),
+            done: false,
+            start_min: Some(570),
+            duration_min: 90,
+            category: CAT_PERSONAL,
+            priority: 2,
+            recur: RECUR_WEEKLY,
+        },
+        ReminderItem {
+            id: 11,
+            year: 2026,
+            month: 12,
+            day: 25,
+            title: String::from("All Day Holiday"),
+            done: true,
+            start_min: None,
+            duration_min: 60,
+            category: CAT_FAMILY,
+            priority: 0,
+            recur: RECUR_NONE,
+        },
+    ];
+    let serialized = serialize_reminders(&sample_items);
+    let (rt_items, rt_max) = parse_reminders_text(&serialized);
+    let legacy6 = parse_reminder_line("42|2026|12|24|1|Legacy six col task");
+    let legacy4 = parse_reminder_line("43|2026-12-24|0|Legacy four col task");
+
+    let timed_events_ok = p1.start_min == Some(570)
+        && p1.duration_min == 60
+        && p1.title == "Standup"
+        && p1.priority.is_none()
+        && p2.start_min == Some(840)
+        && p2.duration_min == 90
+        && p2.title == "Review"
+        && p2.priority == Some(2)
+        && p3.start_min.is_none()
+        && p3.priority == Some(3)
+        && p3.title == "Urgent Release"
+        && rt_max == 11
+        && rt_items == sample_items
+        && legacy6.as_ref().map_or(false, |it| {
+            it.id == 42
+                && it.year == 2026
+                && it.month == 12
+                && it.day == 24
+                && it.done
+                && it.start_min.is_none()
+                && it.duration_min == 60
+                && it.category == 0
+                && it.priority == 0
+                && it.recur == 0
+                && it.title == "Legacy six col task"
+        })
+        && legacy4.as_ref().map_or(false, |it| {
+            it.id == 43
+                && it.year == 2026
+                && it.month == 12
+                && it.day == 24
+                && !it.done
+                && it.start_min.is_none()
+                && it.title == "Legacy four col task"
+        });
+
+    // 2. Date arithmetic (leap years & boundaries) + recurrence next-date calculation
+    let date_math_ok = add_days(2024, 2, 28, 1) == (2024, 2, 29)
+        && add_days(2024, 2, 29, 1) == (2024, 3, 1)
+        && add_days(2025, 2, 28, 1) == (2025, 3, 1)
+        && add_days(2026, 12, 31, 1) == (2027, 1, 1)
+        && add_days(2026, 1, 1, -1) == (2025, 12, 31)
+        && next_recurrence_date(2026, 1, 31, RECUR_MONTHLY) == Some((2026, 2, 28))
+        && next_recurrence_date(2024, 1, 31, RECUR_MONTHLY) == Some((2024, 2, 29))
+        && next_recurrence_date(2026, 12, 24, RECUR_DAILY) == Some((2026, 12, 25))
+        && next_recurrence_date(2026, 12, 24, RECUR_WEEKLY) == Some((2026, 12, 31));
+
+    // 3. Smart List filtering & sorting + Stopwatch lap delta math + World Clock 5-city UTC wrapping
+    let sl_items = alloc::vec![
+        ReminderItem {
+            id: 1,
+            year: 2026,
+            month: 12,
+            day: 24,
+            title: String::from("Late"),
+            done: false,
+            start_min: Some(900),
+            duration_min: 60,
+            category: 0,
+            priority: 0,
+            recur: 0,
+        },
+        ReminderItem {
+            id: 2,
+            year: 2026,
+            month: 12,
+            day: 24,
+            title: String::from("Early"),
+            done: false,
+            start_min: Some(540),
+            duration_min: 30,
+            category: 1,
+            priority: 1,
+            recur: 0,
+        },
+        ReminderItem {
+            id: 3,
+            year: 2026,
+            month: 12,
+            day: 25,
+            title: String::from("Tomorrow Done"),
+            done: true,
+            start_min: None,
+            duration_min: 60,
+            category: 2,
+            priority: 0,
+            recur: 0,
+        },
+    ];
+    let f_day = filter_and_sort_items(&sl_items, SmartList::Day, (2026, 12, 24), (2026, 12, 24));
+    let f_today = filter_and_sort_items(&sl_items, SmartList::Today, (2026, 12, 25), (2026, 12, 24));
+    let f_sched = filter_and_sort_items(&sl_items, SmartList::Sched, (2026, 12, 24), (2026, 12, 24));
+    let f_all = filter_and_sort_items(&sl_items, SmartList::All, (2026, 12, 24), (2026, 12, 24));
+    let f_done = filter_and_sort_items(&sl_items, SmartList::Done, (2026, 12, 24), (2026, 12, 24));
+    let smart_lists_ok = date_math_ok
+        && f_day.len() == 2
+        && f_day[0].id == 2
+        && f_day[1].id == 1
+        && f_today.len() == 2
+        && f_sched.len() == 2
+        && f_all.len() == 3
+        && f_all[2].done
+        && f_done.len() == 1
+        && f_done[0].id == 3;
+
+    let mut test_laps: Vec<(u16, u64, u64)> = Vec::new();
+    let mut seq = 0u16;
+    record_lap_entry(&mut test_laps, &mut seq, 425);
+    record_lap_entry(&mut test_laps, &mut seq, 1280);
+    let sw_ok = test_laps.len() == 2
+        && test_laps[0] == (1, 425, 425)
+        && test_laps[1] == (2, 1280, 855)
+        && format_stopwatch_cs(1280) == "00:12.80";
+
+    let wc_am = compute_world_clocks(2, 30);
+    let wc_pm = compute_world_clocks(20, 15);
+    let world_ok = wc_am[0].hour == 18
+        && wc_am[0].minute == 30
+        && wc_am[0].day_offset == -1
+        && !wc_am[0].is_daytime
+        && wc_am[3].hour == 10
+        && wc_am[3].day_offset == 0
+        && wc_am[3].is_daytime
+        && wc_pm[3].hour == 4
+        && wc_pm[3].minute == 15
+        && wc_pm[3].day_offset == 1
+        && wc_pm[4].hour == 5
+        && wc_pm[4].day_offset == 1;
+    let clock_suite_ok = sw_ok && world_ok;
+
+    // 4. Smoke-render all 4 views (Month/Week/Day/Clock) in Light & Dark themes on offscreen Framebuffer
+    let fw = 580usize;
+    let fh = 400usize;
+    let mut vram = alloc::vec![0u32; fw * fh];
+    let fb_info = FramebufferInfo {
+        addr: vram.as_mut_ptr() as *mut u8,
+        width: fw,
+        height: fh,
+        pitch: fw * 4,
+        bpp: 32,
+        red_mask_size: 8,
+        red_mask_shift: 16,
+        green_mask_size: 8,
+        green_mask_shift: 8,
+        blue_mask_size: 8,
+        blue_mask_shift: 0,
+    };
+    let mut fb = Framebuffer::new(fb_info);
+    let wide_win = Window {
+        x: 10,
+        y: 10,
+        w: 560,
+        h: 376,
+        title: "CalendarProTest",
+        active: true,
+    };
+    let narrow_win = Window {
+        x: 10,
+        y: 10,
+        w: 360,
+        h: 376,
+        title: "CalendarNarrow",
+        active: true,
+    };
+    let light_pal = Theme::Light.palette();
+    let dark_pal = Theme::Dark.palette();
+
+    let mut cal = CalendarApp::new();
+    let mut views_ok = true;
+    for &view in &CalView::ALL {
+        cal.active_view = view;
+        cal.draw(&mut fb, &wide_win, light_pal);
+        let p_light = fb.get_pixel_raw(40, 80);
+        cal.draw(&mut fb, &wide_win, dark_pal);
+        let p_dark = fb.get_pixel_raw(40, 80);
+        cal.draw(&mut fb, &narrow_win, light_pal);
+        if p_light == p_dark {
+            views_ok = false;
+        }
+    }
+    // Verify keyboard date navigation (Right -> +1 day, t -> Today) & Stopwatch poll_tick
+    cal.set_date(2024, 2, 28);
+    cal.input_focused = false;
+    let moved = cal.handle_key(KeyEvent::Right);
+    let leap_hit = cal.selected_tuple() == (2024, 2, 29);
+    let jumped = cal.handle_key(KeyEvent::Char(b't'));
+    cal.stopwatch_toggle();
+    let sw_tick = cal.poll_tick();
+    cal.stopwatch_reset();
+    let sw_stopped = !cal.sw_running;
+    views_ok = views_ok
+        && moved
+        && leap_hit
+        && jumped
+        && cal.selected_tuple() == CalendarApp::today_tuple()
+        && sw_tick
+        && sw_stopped;
+
+    let ok = views_ok && timed_events_ok && smart_lists_ok && clock_suite_ok;
+    if ok {
+        serial_println!(
+            "[wmos] calendar_v69 selftest ok views=ok timed_events=ok smart_lists=ok clock_suite=ok"
+        );
+    } else {
+        serial_println!(
+            "[wmos] calendar_v69 selftest fail views={} timed_events={} smart_lists={} clock_suite={}",
+            views_ok,
+            timed_events_ok,
+            smart_lists_ok,
+            clock_suite_ok
+        );
+    }
+    ok
 }
