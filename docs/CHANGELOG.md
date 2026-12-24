@@ -18,6 +18,27 @@
 
 ---
 
+## [v67.0.0] - 2026-12-24 (Apple Release-Grade Liquid Glass Visual System & Micro-Interaction Overhaul across macOS Sequoia, iPadOS 18, iOS 18, Commercial Kiosk & Native ARM64)
+
+- **变更类型**：`feat` / `gfx` / `ui` / `arm64` / `ci` / `docs`
+- **改动文件**：
+  - `T1-LiquidGlass-Chrome-Cursors-Kiosk`：`kernel/src/gfx/{fb,ui,icons,kiosk}.rs`
+  - `T2-Plugin-iPadOS-iOS-Dock-Media`：`kernel/src/gfx/{plugin,player}.rs`
+  - `T3-Desktop-WindowMgmt-Overlays-Apps`：`kernel/src/gfx/{desktop,apps}.rs`
+  - `T4-ARM64-Apple-LiquidGlass-UI`：`kernel-aarch64/src/{ui,apps_ui}.rs`
+  - 集成、校验与文档：`kernel/src/main.rs`、`scripts/{build-images,verify-qemu}.sh`、`tools/wmos_installer_gui.py`、`android/wmos-launcher/{AndroidManifest.xml,src/com/wmos/launcher/MainActivity.java}`、`docs/{DESIGN,CHANGELOG}.md`、`README.md` 及全栈版本常量同步至 `67.0.0` / `26M6700`
+- **变更摘要**：
+  - **Liquid Glass 原语、Sequoia 窗框、8 向缩放、情景光标与商用 Kiosk 重构（`fb.rs`、`ui.rs`、`icons.rs`、`kiosk.rs`）**：圆角上限提至 `48px` 并升级弧形顶角高光与底边反光，新增苹果悬浮滚动条/胶囊拨片开关/圆柄滑块/尖角提示原语；窗体引入活跃/非活跃分层 Z 深度、交通灯悬停 `×`/`−`/`+` 矢量符号、移除 90 年代 3 方块缩放点、支持 iPadOS 无边框圆角窗格与 8 向四边/四角缩放及 7 态情景光标（支持触控隐藏）；精修 `Finder`/`Chrome`/`Calendar`/`Notes`/`Calculator`/`Settings` `n=4` 超椭圆与抗锯齿图标；Kiosk 重做为摄影壁纸 + 双栏液态玻璃时钟/Bento/招牌看板。
+  - **7 槽菜单栏、Dock 放大、iPadOS 分屏拖拽、iOS 18 真灵动岛与精简影音播放器（`plugin.rs`、`player.rs`）**：升级 `macos_menu_layout_7`（`Apple|App|File|Edit|View|Window|UI`）与抛物线悬停放大 Dock；iPadOS 去除调试徽章并支持中轴分屏条拖拽与毛玻璃台前调度预览；iOS 18 切换无灰边纯黑 `#000000` 灵动岛、去除底层硬件字样的 `r=22` 液态玻璃小组件（音乐组件支持直接播放/切歌）、`文件` 命名与 13 图标首屏网格；Media Player 彻底消除 3× 重复标签与噪杂格式色块。
+  - **Sequoia 窗口微交互与五大内置应用精修（`desktop.rs`、`apps.rs`）**：修复通知 Toast 遮挡标题栏与错图标并支持 `×` 关闭；修复 iOS 双标题栏并隐藏手机桌面光标；实现双击标题栏最大化、拖拽最大化窗体自动还原、Sequoia 拖边毛玻璃吸附预览与松手吸附、`Alt+Tab` 居中毛玻璃切换 HUD、7 槽双语悬停滑切菜单、Spotlight 上下键与鼠标点击、Control Center 连续拖拽与 Wi-Fi 切换、Activity Monitor Bento 卡片、TTF 锁屏时钟及 Calculator/Finder/Settings/App Store/TextEdit 全线苹果微交互精修。
+  - **ARM64 零分配毛玻璃引擎与全形态统一精修（`kernel-aarch64/src/{ui,apps_ui}.rs`）**：新增 `.bss` 两遍可分离毛玻璃模糊与外侧整数阴影、4×4 AA 与 `n=4` 超椭圆 Dock 图标；去除桌面假灵动岛、12 个灰框盒与 `[...]` 方括号；修复 `Heap 1%` 进度条底轨及 Desktop 标题栏/侧边栏圆角溢出；升级 Tablet 无边框分屏与 Phone 中空拉丝钛金属机身 + 纯黑灵动岛 + SpringBoard 应用行。
+  - **集成自检与 CI 覆盖（`main.rs`、`verify-qemu.sh`）**：新增 `h17_v67` 聚合自检（`ui_apple_v67` + `plugin_apple_v67` + `desktop_apple_v67`），全线纳入 UEFI Boot #1、冷重启 Boot #2 与 Stage `[6e/6]` 断言。
+- **验证结果**：
+  - 本地构建与自检：`kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**`X64_RC=0 X64_WARN=0 X64_ERR=0`**；`SH_CR_TOTAL=0`、`BASH_N=0`、`EMBEDDED_PY_OK`（`7/7` + `1/1`）、`STALE_COUNT=0`、`WMOS_INSTALLER_GUI_SELFTEST_PASS`；`wmos_redteam_audit.py` **`OVERALL VERDICT: PASS`**（`218` 个 Rust 文件 / `228689` 行，`f32/f64=0`，`15/15` 协议解析器 PASS）。
+  - GitHub Actions 8 阶段双架构 CI 与 `v66` vs `v67` 五屏苹果 HIG 视觉审查：待推送 `main` 完成后自动回填 Run 链接与实测数据。
+
+---
+
 ## [v66.0.0] - 2026-12-24 (Boot Net Prefs & Live MicroVM NAT Telemetry, Signed `.wapp` Desktop/Finder/Settings Integration, Anti-Aliased PNG/GIF/BMP/PPM/TGA Box Downsampling & ARM64 Live-Data Photorealistic Unified UI)
 
 - **变更类型**：`feat` / `arch` / `net` / `gfx` / `arm64` / `shell` / `ci` / `docs`

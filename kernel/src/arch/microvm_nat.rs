@@ -1,4 +1,4 @@
-//! Pure-Rust `#![no_std]` Virtual NAT Gateway for the WMOS Linux MicroVM (`v66.0.0`).
+//! Pure-Rust `#![no_std]` Virtual NAT Gateway for the WMOS Linux MicroVM (`v67.0.0`).
 //!
 //! Bridges guest Linux VirtIO-Net (`eth0`, `10.0.20.2/24`) Ethernet frames to a deterministic
 //! virtual gateway (`10.0.20.1/24`, MAC `52:54:00:60:00:FE`) and optionally proxies external

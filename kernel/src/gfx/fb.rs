@@ -911,7 +911,7 @@ impl Framebuffer {
         if w == 0 || h == 0 || alpha == 0 {
             return;
         }
-        let r = radius.min(w / 2).min(h / 2).min(24);
+        let r = radius.min(w / 2).min(h / 2).min(48);
         if r <= 1 {
             self.fill_rect_alpha(x, y, w, h, color, alpha);
             return;
@@ -963,7 +963,7 @@ impl Framebuffer {
         if w == 0 || h == 0 {
             return;
         }
-        let r = radius.min(w / 2).min(h / 2).min(24);
+        let r = radius.min(w / 2).min(h / 2).min(48);
         let denom = h.saturating_sub(1);
         for row in 0..h {
             let col = if denom == 0 {
@@ -1008,7 +1008,7 @@ impl Framebuffer {
         if w == 0 || h == 0 {
             return;
         }
-        let r = radius.min(w / 2).min(h).min(24);
+        let r = radius.min(w / 2).min(h).min(48);
         let denom = h.saturating_sub(1);
         for row in 0..h {
             let col = if denom == 0 {
@@ -1065,7 +1065,7 @@ impl Framebuffer {
         if w < 2 || h < 2 || alpha == 0 {
             return;
         }
-        let r = radius.min(w / 2).min(h / 2).min(24);
+        let r = radius.min(w / 2).min(h / 2).min(48);
         if r <= 1 {
             self.fill_rect_alpha(x, y, w, 1, color, alpha);
             self.fill_rect_alpha(x, y + h - 1, w, 1, color, alpha);
@@ -1201,6 +1201,51 @@ impl Framebuffer {
                 }
                 for lx in 0..rad {
                     let cov = squircle_corner_cov_4x4(rad, lx, ly);
+                    if cov > 0 {
+                        self.blend_pixel(x + lx, py, col, cov);
+                        self.blend_pixel(x + w - 1 - lx, py, col, cov);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Fills a vertical gradient clipped strictly to the top cap of an `n=4` superellipse squircle.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_top_squircle_gradient_v(
+        &mut self,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        r: usize,
+        top: Color,
+        bottom: Color,
+    ) {
+        if w == 0 || h == 0 {
+            return;
+        }
+        let rad = r.min(w / 2).max(1);
+        let denom = h.saturating_sub(1);
+        for row in 0..h {
+            let col = if denom == 0 {
+                top
+            } else {
+                Color::rgb(
+                    lerp_u8(top.r, bottom.r, row, denom),
+                    lerp_u8(top.g, bottom.g, row, denom),
+                    lerp_u8(top.b, bottom.b, row, denom),
+                )
+            };
+            let py = y + row;
+            if row >= rad {
+                self.fill_rect(x, py, w, 1, col);
+            } else {
+                if w > rad * 2 {
+                    self.fill_rect(x + rad, py, w - rad * 2, 1, col);
+                }
+                for lx in 0..rad {
+                    let cov = squircle_corner_cov_4x4(rad, lx, row);
                     if cov > 0 {
                         self.blend_pixel(x + lx, py, col, cov);
                         self.blend_pixel(x + w - 1 - lx, py, col, cov);
@@ -1474,7 +1519,7 @@ impl Framebuffer {
         if w == 0 || h == 0 || max_alpha == 0 {
             return;
         }
-        let r = radius.min(w / 2).min(h / 2).min(24);
+        let r = radius.min(w / 2).min(h / 2).min(48);
         let hole_x0 = x.saturating_add(r);
         let hole_y0 = y.saturating_add(r);
         let hole_x1 = x.saturating_add(w).saturating_sub(r);
@@ -1498,7 +1543,7 @@ impl Framebuffer {
             let sy = y.saturating_add(oy).saturating_sub(exp / 3);
             let sw = w.saturating_add(exp * 2);
             let sh = h.saturating_add(exp + exp / 2);
-            let sr = radius.saturating_add(exp / 2).min(sw / 2).min(sh / 2).min(24);
+            let sr = radius.saturating_add(exp / 2).min(sw / 2).min(sh / 2).min(48);
             if !has_hole {
                 self.fill_rounded_rect_alpha(sx, sy, sw, sh, sr, black, a);
                 continue;
@@ -1644,16 +1689,26 @@ impl Framebuffer {
         let info = self.info;
 
         let count = bw.saturating_mul(bh);
-        if count > 400_000 {
+        let blur_mem_needed = count.saturating_mul(6);
+        let blur_can_alloc = count <= self.blur_sr.capacity()
+            || crate::mem::heap::stats().free_bytes >= blur_mem_needed.saturating_add(4 * 1024 * 1024);
+        if count > 640_000 || !blur_can_alloc {
             // Safety cap against huge transient blur buffers; fall back to clean translucent fill.
             self.fill_rounded_rect_alpha(x, y, w, h, radius, tint, tint_alpha.max(200));
+            if specular_top && w > 12 && h > 4 {
+                let r_fb = radius.min(w / 2).min(h / 2).min(48);
+                let span = w.saturating_sub(r_fb * 2);
+                if span > 0 {
+                    self.fill_rect_alpha(x + r_fb, y + 1, span, 1, Color::rgb(255, 255, 255), 40);
+                }
+            }
             if border_alpha > 0 {
                 self.draw_rounded_rect_outline_alpha(x, y, w, h, radius, border, border_alpha);
             }
             return;
         }
 
-        let r = radius.min(w / 2).min(h / 2).min(24);
+        let r = radius.min(w / 2).min(h / 2).min(48);
         let tint_raw = tint.pack(&info);
         let cacheable = count <= MAX_GLASS_CACHE_PANEL_PIXELS;
         let key = if cacheable {
@@ -1823,8 +1878,11 @@ impl Framebuffer {
                     let vib_b = (luma + ((br_b - luma) * 112) / 100).clamp(0, 255) as u8;
                     let blurred = Color::rgb(vib_r, vib_g, vib_b);
                     let mut col = tint.blend(blurred, tint_alpha);
-                    if specular_top && ry == 1 && rx >= r && rx + r < w {
-                        col = Color::rgb(255, 255, 255).blend(col, 32);
+                    if specular_top {
+                        let spec_a = glass_specular_alpha(rx, ry, w, h, r);
+                        if spec_a > 0 {
+                            col = Color::rgb(255, 255, 255).blend(col, spec_a);
+                        }
                     }
                     cached[row + rx] = col.pack(&info);
                 }
@@ -1863,8 +1921,11 @@ impl Framebuffer {
                     let vib_b = (luma + ((br_b - luma) * 112) / 100).clamp(0, 255) as u8;
                     let blurred = Color::rgb(vib_r, vib_g, vib_b);
                     let mut col = tint.blend(blurred, tint_alpha);
-                    if specular_top && ry == 1 && rx >= r && rx + r < w {
-                        col = Color::rgb(255, 255, 255).blend(col, 32);
+                    if specular_top {
+                        let spec_a = glass_specular_alpha(rx, ry, w, h, r);
+                        if spec_a > 0 {
+                            col = Color::rgb(255, 255, 255).blend(col, spec_a);
+                        }
                     }
                     let raw = col.pack(&info);
                     if cov == 255 {
@@ -1921,6 +1982,379 @@ impl Framebuffer {
             }
         }
         h
+    }
+
+    /// Draws a pure-integer anti-aliased capsule line segment (`half_thick_q4` in 1/16 px units).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_line_aa(
+        &mut self,
+        x0: i64,
+        y0: i64,
+        x1: i64,
+        y1: i64,
+        half_thick_q4: i64,
+        color: Color,
+        alpha: u8,
+    ) {
+        if alpha == 0 || self.info.width == 0 || self.info.height == 0 {
+            return;
+        }
+        let dx = x1 - x0;
+        let dy = y1 - y0;
+        let len_sq = dx * dx + dy * dy;
+        let pad = ((half_thick_q4 + 15) / 16) + 2;
+        let min_x = (x0.min(x1) - pad).max(0) as usize;
+        let max_x = ((x0.max(x1) + pad).min(self.info.width as i64 - 1)).max(0) as usize;
+        let min_y = (y0.min(y1) - pad).max(0) as usize;
+        let max_y = ((y0.max(y1) + pad).min(self.info.height as i64 - 1)).max(0) as usize;
+        let r4 = half_thick_q4;
+        let r4_sq = (r4 * r4).max(1);
+        for py in min_y..=max_y {
+            let py4 = (py as i64) * 16 + 8;
+            for px in min_x..=max_x {
+                let px4 = (px as i64) * 16 + 8;
+                let mut hits = 0u16;
+                for sy in 0..2i64 {
+                    let qy = py4 - 4 + sy * 8;
+                    for sx in 0..2i64 {
+                        let qx = px4 - 4 + sx * 8;
+                        let sx_diff = qx - x0 * 16;
+                        let sy_diff = qy - y0 * 16;
+                        let (cx_q, cy_q) = if len_sq == 0 {
+                            (x0 * 16, y0 * 16)
+                        } else {
+                            let num = sx_diff * dx + sy_diff * dy;
+                            let t_num = num.clamp(0, len_sq * 16);
+                            (
+                                x0 * 16 + (dx * t_num) / len_sq,
+                                y0 * 16 + (dy * t_num) / len_sq,
+                            )
+                        };
+                        let ddx = qx - cx_q;
+                        let ddy = qy - cy_q;
+                        if ddx * ddx + ddy * ddy <= r4_sq {
+                            hits += 1;
+                        }
+                    }
+                }
+                if hits > 0 {
+                    let eff = (((hits as u32) * (alpha as u32) + 2) / 4) as u8;
+                    if eff > 0 {
+                        self.blend_pixel(px, py, color, eff);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Draws a sleek macOS overlay pill scrollbar (`w = 5` normally, `7` when hovered).
+    /// Does nothing when `total <= visible`.
+    #[allow(dead_code)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_apple_scrollbar(
+        &mut self,
+        x: usize,
+        y: usize,
+        h: usize,
+        scroll_pos: usize,
+        visible: usize,
+        total: usize,
+        hovered: bool,
+        dark: bool,
+    ) {
+        if total <= visible || visible == 0 || h < 12 {
+            return;
+        }
+        let thumb_w = if hovered { 7usize } else { 5usize };
+        let thumb_x = if hovered { x } else { x.saturating_add(1) };
+
+        if hovered {
+            let track_col = if dark {
+                Color::rgb(255, 255, 255)
+            } else {
+                Color::rgb(0, 0, 0)
+            };
+            let track_alpha = if dark { 24 } else { 18 };
+            self.fill_rounded_rect_alpha(x, y, 7, h, 3, track_col, track_alpha);
+            self.draw_rounded_rect_outline_alpha(
+                x,
+                y,
+                7,
+                h,
+                3,
+                track_col,
+                if dark { 20 } else { 14 },
+            );
+        }
+
+        let inset = 2usize;
+        let track_h = h.saturating_sub(inset * 2);
+        if track_h < 8 {
+            return;
+        }
+        let thumb_h = (((track_h as u64).saturating_mul(visible as u64)) / (total as u64))
+            .max(20)
+            .min(track_h as u64) as usize;
+        let max_scroll = total - visible;
+        let pos = scroll_pos.min(max_scroll);
+        let travel = track_h.saturating_sub(thumb_h);
+        let thumb_y = y + inset + (((travel as u64).saturating_mul(pos as u64)) / (max_scroll as u64)) as usize;
+        let rad = thumb_w / 2;
+
+        let (thumb_col, thumb_alpha, rim_col, rim_alpha) = if dark {
+            (
+                Color::rgb(255, 255, 255),
+                if hovered { 158 } else { 104 },
+                Color::rgb(0, 0, 0),
+                if hovered { 48 } else { 32 },
+            )
+        } else {
+            (
+                Color::rgb(32, 36, 44),
+                if hovered { 144 } else { 92 },
+                Color::rgb(255, 255, 255),
+                if hovered { 54 } else { 38 },
+            )
+        };
+        self.fill_rounded_rect_alpha(thumb_x, thumb_y, thumb_w, thumb_h, rad, thumb_col, thumb_alpha);
+        self.draw_rounded_rect_outline_alpha(thumb_x, thumb_y, thumb_w, thumb_h, rad, rim_col, rim_alpha);
+    }
+
+    /// Draws an iOS/macOS `36x20` tactile capsule switch with Apple green active track and floating knob.
+    #[allow(dead_code)]
+    pub fn draw_apple_toggle(&mut self, x: usize, y: usize, on: bool, hovered: bool, dark: bool) {
+        let w = 36usize;
+        let h = 20usize;
+        let r = 10usize;
+        if on {
+            let track_col = if hovered {
+                Color::rgb(64, 214, 102)
+            } else {
+                Color::rgb(52, 199, 89)
+            };
+            self.fill_rounded_rect_alpha(x, y, w, h, r, track_col, 255);
+            self.fill_rect_alpha(x + 9, y + 1, w - 18, 1, Color::rgb(255, 255, 255), 52);
+            self.draw_rounded_rect_outline_alpha(x, y, w, h, r, Color::rgb(30, 148, 60), 110);
+        } else {
+            let (track_col, track_alpha, rim_col, rim_alpha) = if dark {
+                (
+                    Color::rgb(120, 122, 132),
+                    if hovered { 126 } else { 96 },
+                    Color::rgb(255, 255, 255),
+                    if hovered { 52 } else { 34 },
+                )
+            } else {
+                (
+                    Color::rgb(120, 122, 132),
+                    if hovered { 96 } else { 72 },
+                    Color::rgb(0, 0, 0),
+                    if hovered { 36 } else { 24 },
+                )
+            };
+            self.fill_rounded_rect_alpha(x, y, w, h, r, track_col, track_alpha);
+            self.fill_rect_alpha(x + 9, y + 1, w - 18, 1, Color::rgb(0, 0, 0), 22);
+            self.draw_rounded_rect_outline_alpha(x, y, w, h, r, rim_col, rim_alpha);
+        }
+
+        // Crisp 16x16 circular white knob with soft ambient drop shadow
+        let knob_cx2 = if on {
+            (x + 26) as isize * 2
+        } else {
+            (x + 10) as isize * 2
+        };
+        let knob_cy2 = (y + 10) as isize * 2;
+        self.draw_circle_aa_alpha(knob_cx2, knob_cy2 + 3, 16, Color::rgb(0, 0, 0), 42);
+        self.draw_circle_aa_alpha(knob_cx2, knob_cy2 + 1, 16, Color::rgb(0, 0, 0), 64);
+        self.draw_circle_radial_aa(
+            knob_cx2,
+            knob_cy2,
+            16,
+            Color::rgb(255, 255, 255),
+            if hovered {
+                Color::rgb(246, 249, 255)
+            } else {
+                Color::rgb(238, 241, 246)
+            },
+            255,
+        );
+        self.draw_ring_aa(knob_cx2, knob_cy2, 16, 14, Color::rgb(0, 0, 0), 26);
+    }
+
+    /// Draws an Apple HIG slider (`4px` rounded track, glowing accent fill, `14x14` white thumb knob).
+    #[allow(dead_code)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_apple_slider(
+        &mut self,
+        x: usize,
+        y: usize,
+        w: usize,
+        pct: u8,
+        accent: Color,
+        hovered: bool,
+        dark: bool,
+    ) {
+        if w < 16 {
+            return;
+        }
+        let cy = y + 7;
+        let track_y = cy.saturating_sub(2);
+        let (track_col, track_alpha) = if dark {
+            (Color::rgb(255, 255, 255), if hovered { 58 } else { 42 })
+        } else {
+            (Color::rgb(0, 0, 0), if hovered { 44 } else { 30 })
+        };
+        self.fill_rounded_rect_alpha(x, track_y, w, 4, 2, track_col, track_alpha);
+
+        let p = pct.min(100) as usize;
+        let travel = w.saturating_sub(14);
+        let knob_cx = x + 7 + (travel.saturating_mul(p)) / 100;
+        let fill_w = knob_cx.saturating_sub(x).min(w);
+        if fill_w >= 2 {
+            let active_col = if hovered { accent.lighten(20) } else { accent };
+            // Subtle accent ambient glow behind filled track
+            self.fill_rounded_rect_alpha(
+                x,
+                track_y.saturating_sub(1),
+                fill_w,
+                6,
+                3,
+                active_col,
+                if hovered { 56 } else { 36 },
+            );
+            self.fill_rounded_rect_alpha(x, track_y, fill_w, 4, 2, active_col, 255);
+            if fill_w > 6 {
+                self.fill_rect_alpha(x + 2, track_y, fill_w - 4, 1, Color::rgb(255, 255, 255), 54);
+            }
+        }
+
+        // Crisp 14x14 circular white thumb knob with soft drop shadow and subtle border
+        let cx2 = knob_cx as isize * 2;
+        let cy2 = cy as isize * 2;
+        self.draw_circle_aa_alpha(
+            cx2,
+            cy2 + 3,
+            15,
+            Color::rgb(0, 0, 0),
+            if hovered { 72 } else { 54 },
+        );
+        self.draw_circle_aa_alpha(
+            cx2,
+            cy2,
+            14,
+            if dark {
+                Color::rgb(0, 0, 0)
+            } else {
+                Color::rgb(120, 128, 140)
+            },
+            if hovered { 92 } else { 68 },
+        );
+        self.draw_circle_radial_aa(
+            cx2,
+            cy2,
+            13,
+            Color::rgb(255, 255, 255),
+            if hovered {
+                Color::rgb(248, 250, 255)
+            } else {
+                Color::rgb(236, 240, 246)
+            },
+            255,
+        );
+    }
+
+    /// Draws an Apple frosted pill tooltip (`r=7`, drop shadow, specular rim, downward caret at `(cx, bottom_y)`).
+    #[allow(dead_code)]
+    pub fn draw_apple_tooltip(&mut self, cx: usize, bottom_y: usize, text: &str, dark: bool) {
+        if text.is_empty() || self.info.width < 32 || bottom_y < 30 {
+            return;
+        }
+        let tw = crate::gfx::ttf::text_width_px(text, 12);
+        let pad_x = 10usize;
+        let pill_h = 24usize;
+        let caret_h = 5usize;
+        let r = 7usize;
+        let pill_w = (tw + pad_x * 2).clamp(32, self.info.width.saturating_sub(12));
+        let px = cx
+            .saturating_sub(pill_w / 2)
+            .min(self.info.width.saturating_sub(pill_w + 4))
+            .max(4);
+        let py = bottom_y.saturating_sub(pill_h + caret_h);
+
+        let (tint, tint_alpha, border, border_alpha, fg) = if dark {
+            (
+                Color::rgb(30, 34, 46),
+                206u8,
+                Color::rgb(255, 255, 255),
+                62u8,
+                Color::rgb(248, 250, 255),
+            )
+        } else {
+            (
+                Color::rgb(246, 248, 252),
+                222u8,
+                Color::rgb(168, 176, 192),
+                156u8,
+                Color::rgb(24, 28, 36),
+            )
+        };
+
+        self.draw_soft_shadow(px, py, pill_w, pill_h, r, 10, 4, if dark { 126 } else { 86 });
+        self.draw_glass_panel(px, py, pill_w, pill_h, r, tint, tint_alpha, border, border_alpha, true);
+
+        // Downward triangular caret pointing cleanly to (cx, bottom_y)
+        let caret_min = px + r + 2;
+        let caret_max = px + pill_w.saturating_sub(r + 3);
+        let caret_x = if caret_min <= caret_max {
+            cx.clamp(caret_min, caret_max)
+        } else {
+            px + pill_w / 2
+        };
+        let caret_top = py + pill_h;
+        if caret_h >= 2 && caret_top > 0 {
+            let throat_half = caret_h - 2;
+            self.fill_rect_alpha(
+                caret_x.saturating_sub(throat_half),
+                caret_top - 1,
+                throat_half * 2 + 1,
+                1,
+                tint,
+                228,
+            );
+        }
+        let shadow_col = Color::rgb(0, 0, 0);
+        for row in 0..caret_h {
+            let half = caret_h.saturating_sub(1 + row);
+            let cy_row = caret_top + row;
+            let lx = caret_x.saturating_sub(half);
+            let rx = caret_x.saturating_add(half);
+            if half > 0 {
+                self.blend_pixel(lx.saturating_sub(1), cy_row + 1, shadow_col, 42);
+                self.blend_pixel(rx + 1, cy_row + 1, shadow_col, 42);
+            } else {
+                self.blend_pixel(caret_x, cy_row + 1, shadow_col, 56);
+            }
+            if rx > lx + 1 {
+                self.fill_rect_alpha(lx + 1, cy_row, rx - lx - 1, 1, tint, tint_alpha.max(216));
+            }
+            self.blend_pixel(lx, cy_row, tint, tint_alpha.max(220));
+            self.blend_pixel(lx, cy_row, border, border_alpha);
+            if rx != lx {
+                self.blend_pixel(rx, cy_row, tint, tint_alpha.max(220));
+                self.blend_pixel(rx, cy_row, border, border_alpha);
+            }
+        }
+
+        let has_ttf = crate::gfx::ttf::info().is_some() || crate::gfx::ttf::has_cjk_ttf();
+        let max_text_w = pill_w.saturating_sub(pad_x);
+        let draw_w = tw.min(max_text_w);
+        let tx = px + pill_w.saturating_sub(draw_w) / 2;
+        let ty = py
+            + if has_ttf {
+                pill_h.saturating_sub(13) / 2
+            } else {
+                pill_h.saturating_sub(8) / 2
+            };
+        crate::gfx::ttf::draw_str(self, tx, ty, text, 12, fg, max_text_w);
     }
 
     #[allow(dead_code)]
@@ -2206,6 +2640,64 @@ pub fn squircle_corner_cov_4x4(r: usize, lx: usize, ly: usize) -> u8 {
         }
     }
     ((hits * 255 + 8) / 16) as u8
+}
+
+/// Pure-integer Liquid Glass specular highlight alpha (`0..=255`) for `(rx, ry)` inside a
+/// `w x h` panel with corner radius `r`: curved top-corner gleam along `ry <= r` + subtle bottom bounce rim.
+#[inline]
+fn glass_specular_alpha(rx: usize, ry: usize, w: usize, h: usize, r: usize) -> u8 {
+    if w < 6 || h < 6 {
+        return 0;
+    }
+    if ry >= 1 && ry <= r.max(2) {
+        if rx >= r && rx + r < w {
+            return match ry {
+                1 => 46,
+                2 => 16,
+                _ => 0,
+            };
+        }
+        if r > 1 && rx >= 1 && rx + 1 < w {
+            let lx = if rx < r { rx } else { w - 1 - rx };
+            let c_out = corner_cov_4x4(r - 1, lx - 1, ry - 1);
+            if c_out > 0 {
+                let c_in = if r > 2 && lx >= 2 && ry >= 2 {
+                    corner_cov_4x4(r - 2, lx - 2, ry - 2)
+                } else {
+                    0
+                };
+                let ring = c_out.saturating_sub(c_in);
+                if ring > 0 {
+                    let vert_fade = 52usize.saturating_sub((ry.saturating_sub(1) * 38) / r.max(1));
+                    return ((ring as u16 * vert_fade as u16 + 127) / 255) as u8;
+                }
+            }
+        }
+        return 0;
+    }
+    if ry + 1 < h && ry + r.max(2) >= h {
+        let ly = h - 1 - ry;
+        if rx >= r && rx + r < w {
+            return if ly == 1 { 16 } else { 0 };
+        }
+        if r > 1 && rx >= 1 && rx + 1 < w && ly >= 1 {
+            let lx = if rx < r { rx } else { w - 1 - rx };
+            let c_out = corner_cov_4x4(r - 1, lx - 1, ly - 1);
+            if c_out > 0 {
+                let c_in = if r > 2 && lx >= 2 && ly >= 2 {
+                    corner_cov_4x4(r - 2, lx - 2, ly - 2)
+                } else {
+                    0
+                };
+                let ring = c_out.saturating_sub(c_in);
+                if ring > 0 {
+                    let vert_fade = 18usize.saturating_sub((ly.saturating_sub(1) * 12) / r.max(1));
+                    return ((ring as u16 * vert_fade as u16 + 127) / 255) as u8;
+                }
+            }
+        }
+    }
+    0
 }
 
 /// Pure-integer 4x4 subpixel supersampled corner coverage (`0..=255`) for rounded rectangles.

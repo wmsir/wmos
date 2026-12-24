@@ -8,7 +8,7 @@ use crate::fs;
 use crate::gfx::clipboard;
 use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
-use crate::gfx::{font, i18n, icons};
+use crate::gfx::{font, i18n, icons, ttf};
 use crate::gfx::plugin::UiPluginId;
 use crate::gfx::shortcuts;
 use crate::gfx::ui::{BORDER_W, Window};
@@ -850,6 +850,8 @@ pub struct NotepadApp {
     find_match_idx: usize,
     scroll_row: usize,
     follow_cursor: bool,
+    dirty: bool,
+    hover_scrollbar: bool,
     undo_stack: Vec<(String, usize)>,
     redo_stack: Vec<(String, usize)>,
     status: &'static str,
@@ -874,6 +876,8 @@ impl NotepadApp {
             find_match_idx: 0,
             scroll_row: 0,
             follow_cursor: true,
+            dirty: false,
+            hover_scrollbar: false,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             status: "Loaded",
@@ -893,6 +897,7 @@ impl NotepadApp {
         self.find_match_idx = 0;
         self.scroll_row = 0;
         self.follow_cursor = true;
+        self.dirty = false;
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.status = if self.read_only { "ReadOnly" } else { "Loaded" };
@@ -954,6 +959,7 @@ impl NotepadApp {
         self.cursor_pos = clamp_char_boundary(self.text.as_str(), prev_cp);
         self.select_all = false;
         self.follow_cursor = true;
+        self.dirty = true;
         self.status = "Undone";
         true
     }
@@ -974,6 +980,7 @@ impl NotepadApp {
         self.cursor_pos = clamp_char_boundary(self.text.as_str(), next_cp);
         self.select_all = false;
         self.follow_cursor = true;
+        self.dirty = true;
         self.status = "Redone";
         true
     }
@@ -1002,6 +1009,7 @@ impl NotepadApp {
         self.find_match_idx = 0;
         self.scroll_row = 0;
         self.follow_cursor = true;
+        self.dirty = false;
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.status = "New";
@@ -1019,6 +1027,7 @@ impl NotepadApp {
                     self.filename,
                     self.text.len()
                 );
+                self.dirty = false;
                 self.status = "Saved";
             }
             Err(_) => {
@@ -1102,6 +1111,7 @@ impl NotepadApp {
         self.text.insert_str(cp, s);
         self.cursor_pos = cp + s.len();
         self.follow_cursor = true;
+        self.dirty = true;
         self.status = "Modified";
     }
 
@@ -1235,6 +1245,46 @@ impl NotepadApp {
                 self.status = "Copied";
                 true
             }
+            KeyEvent::Ctrl(b'x') => {
+                if in_find {
+                    if self.find_query.is_empty() {
+                        return false;
+                    }
+                    clipboard::set(self.find_query.as_str());
+                    self.find_query.clear();
+                    self.find_match_idx = 0;
+                    self.status = "Cut";
+                    return true;
+                }
+                if self.read_only {
+                    self.status = "ReadOnly";
+                    return true;
+                }
+                if self.text.is_empty() {
+                    return false;
+                }
+                self.push_undo();
+                if self.select_all {
+                    clipboard::set(self.text.as_str());
+                    self.text.clear();
+                    self.cursor_pos = 0;
+                    self.select_all = false;
+                } else {
+                    let (ls, le) = line_bounds(self.text.as_str(), self.cursor_pos);
+                    clipboard::set(&self.text[ls..le]);
+                    let drain_end = if le < self.text.len() && self.text.as_bytes()[le] == b'\n' {
+                        le + 1
+                    } else {
+                        le
+                    };
+                    self.text.drain(ls..drain_end);
+                    self.cursor_pos = clamp_char_boundary(self.text.as_str(), ls);
+                }
+                self.follow_cursor = true;
+                self.dirty = true;
+                self.status = "Cut";
+                true
+            }
             KeyEvent::Ctrl(b'v') => {
                 let clip = clipboard::get();
                 if clip.is_empty() {
@@ -1342,6 +1392,7 @@ impl NotepadApp {
                 self.text.insert(cp, b as char);
                 self.cursor_pos = cp + 1;
                 self.follow_cursor = true;
+                self.dirty = true;
                 self.status = "Modified";
                 true
             }
@@ -1359,6 +1410,7 @@ impl NotepadApp {
                 self.text.insert(cp, '\n');
                 self.cursor_pos = cp + 1;
                 self.follow_cursor = true;
+                self.dirty = true;
                 self.status = "Modified";
                 true
             }
@@ -1384,6 +1436,7 @@ impl NotepadApp {
                     self.cursor_pos = 0;
                     self.select_all = false;
                     self.follow_cursor = true;
+                    self.dirty = true;
                     self.status = "Modified";
                     return true;
                 }
@@ -1396,6 +1449,7 @@ impl NotepadApp {
                 self.text.drain(prev..cp);
                 self.cursor_pos = prev;
                 self.follow_cursor = true;
+                self.dirty = true;
                 self.status = "Modified";
                 true
             }
@@ -1412,6 +1466,7 @@ impl NotepadApp {
                     self.cursor_pos = 0;
                     self.select_all = false;
                     self.follow_cursor = true;
+                    self.dirty = true;
                     self.status = "Modified";
                     return true;
                 }
@@ -1424,6 +1479,7 @@ impl NotepadApp {
                 self.text.drain(cp..next);
                 self.cursor_pos = cp;
                 self.follow_cursor = true;
+                self.dirty = true;
                 self.status = "Modified";
                 true
             }
@@ -1464,6 +1520,7 @@ impl NotepadApp {
                 self.select_all = false;
                 self.scroll_row = 0;
                 self.follow_cursor = true;
+                self.dirty = false;
                 self.status = if self.read_only { "ReadOnly" } else { "Loaded" };
                 return true;
             }
@@ -1592,18 +1649,78 @@ impl NotepadApp {
         false
     }
 
+    pub fn update_hover(&mut self, win: &Window, mx: usize, my: usize) -> bool {
+        let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        let find_h = if self.find_open { NOTEPAD_FIND_BAR_H } else { 0 };
+        let ex = ox + 6;
+        let ey = oy + TOOLBAR_H + find_h + 6;
+        let ew = cw.saturating_sub(12);
+        let eh = ch.saturating_sub(TOOLBAR_H + find_h + NOTEPAD_STATUS_BAR_H + 12);
+        let over_sb = ew >= 24
+            && eh >= 20
+            && mx >= ex + ew.saturating_sub(12)
+            && mx < ex + ew
+            && my >= ey
+            && my < ey + eh;
+        if over_sb != self.hover_scrollbar {
+            self.hover_scrollbar = over_sb;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[allow(dead_code)]
     pub fn render(&self, fb: &mut Framebuffer, win: &Window, blink: bool) {
+        self.render_themed(fb, win, blink, Theme::Dark.palette());
+    }
+
+    pub fn render_themed(&self, fb: &mut Framebuffer, win: &Window, blink: bool, pal: ThemePalette) {
         let (ox, oy) = win.client_origin();
         let cw = win.w.saturating_sub(BORDER_W * 2);
         let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
         if cw < 64 || ch < TOOLBAR_H + NOTEPAD_STATUS_BAR_H + 24 {
             return;
         }
+        let is_light = pal.win_bg.r > 180;
+        let editor_bg = if is_light {
+            Color::rgb(255, 255, 255)
+        } else {
+            pal.term_bg
+        };
+        let gutter_bg = if is_light {
+            Color::rgb(242, 244, 249)
+        } else {
+            Color::rgb(14, 18, 30)
+        };
+        let active_row_bg = if is_light {
+            Color::rgb(236, 243, 255)
+        } else {
+            Color::rgb(22, 30, 46)
+        };
+        let find_bg_bar = if is_light {
+            Color::rgb(236, 239, 246)
+        } else {
+            Color::rgb(18, 24, 38)
+        };
+        let btn_idle = pal.surface_alt;
+        let sel_bg = if is_light {
+            Color::rgb(180, 212, 255)
+        } else {
+            Color::rgb(38, 72, 128)
+        };
+        let sel_fg = if is_light {
+            Color::rgb(18, 24, 36)
+        } else {
+            color::WHITE
+        };
 
         // Background + toolbar chrome
-        fb.fill_rect(ox, oy, cw, ch, color::WIN_BG);
-        fb.fill_rect(ox, oy, cw, TOOLBAR_H, color::WIN_TITLE_INACTIVE);
-        fb.draw_hline(ox, oy + TOOLBAR_H, cw, color::WIN_BORDER);
+        fb.fill_rect(ox, oy, cw, ch, pal.win_bg);
+        fb.fill_rect(ox, oy, cw, TOOLBAR_H, pal.title_inactive);
+        fb.draw_hline(ox, oy + TOOLBAR_H, cw, pal.win_border);
 
         let tb = compute_notepad_toolbar(ox, oy, cw);
         if tb.name_w > 0 {
@@ -1612,28 +1729,35 @@ impl NotepadApp {
                 .rsplit('/')
                 .next()
                 .unwrap_or(self.filename.as_str());
-            fb.draw_str_clipped(tb.name_x, oy + 10, tb.name_w, short_name, color::TERM_CYAN, None);
+            let mut nx = tb.name_x;
+            let mut nw = tb.name_w;
+            if self.dirty && nw > 12 {
+                fb.draw_circle_aa((nx + 4) as isize * 2, (oy + 14) as isize * 2, 7, pal.accent);
+                nx += 11;
+                nw = nw.saturating_sub(11);
+            }
+            ttf::draw_str(fb, nx, oy + 7, short_name, 12, pal.accent_bright, nw);
         }
 
-        let save_bg = if self.status == "Modified" {
-            Color::rgb(138, 92, 24)
+        let save_bg = if self.dirty || self.status == "Modified" {
+            Color::rgb(214, 132, 24)
         } else {
-            color::TASKBAR_TAB_ACTIVE
+            pal.accent
         };
         let md_bg = if self.mode == NotepadMode::Preview {
-            color::ACCENT
+            pal.accent
         } else {
-            color::TASKBAR_TAB_INACTIVE
+            btn_idle
         };
         let find_bg = if self.find_open {
-            color::ACCENT
+            pal.accent
         } else {
-            color::TASKBAR_TAB_INACTIVE
+            btn_idle
         };
-        let pdf_bg = Color::rgb(112, 48, 62);
+        let pdf_bg = Color::rgb(148, 56, 76);
 
-        draw_button(fb, tb.btn_new.x, tb.by, tb.btn_new.w, tb.bh, i18n::tr("New", "新建"), color::TASKBAR_TAB_INACTIVE);
-        draw_button(fb, tb.btn_load.x, tb.by, tb.btn_load.w, tb.bh, i18n::tr("Load", "加载"), color::TASKBAR_TAB_INACTIVE);
+        draw_button(fb, tb.btn_new.x, tb.by, tb.btn_new.w, tb.bh, i18n::tr("New", "新建"), btn_idle);
+        draw_button(fb, tb.btn_load.x, tb.by, tb.btn_load.w, tb.bh, i18n::tr("Load", "加载"), btn_idle);
         draw_button(fb, tb.btn_save.x, tb.by, tb.btn_save.w, tb.bh, i18n::tr("Save", "保存"), save_bg);
         draw_button(fb, tb.btn_md.x, tb.by, tb.btn_md.w, tb.bh, i18n::tr("MD", "预览"), md_bg);
         draw_button(fb, tb.btn_pdf.x, tb.by, tb.btn_pdf.w, tb.bh, "PDF", pdf_bg);
@@ -1643,13 +1767,13 @@ impl NotepadApp {
         let right_avail = (ox + cw).saturating_sub(tb.buttons_end_x + 12);
         if right_avail >= status_w && status_w > 0 {
             let st_col = match self.status {
-                "Saved" | "PDF OK" => color::TERM_GREEN,
-                "Modified" | "ReadOnly" | "No match" => color::TERM_AMBER,
+                "Saved" | "PDF OK" => Color::rgb(34, 168, 76),
+                "Modified" | "ReadOnly" | "No match" => Color::rgb(208, 128, 16),
                 "Error" => color::DOT_RED,
-                "New" | "Copied" | "Pasted" | "Find" | "Preview" | "Match" | "All Sel" => {
-                    color::TERM_CYAN
+                "New" | "Copied" | "Cut" | "Pasted" | "Find" | "Preview" | "Match" | "All Sel" => {
+                    pal.accent_bright
                 }
-                _ => color::TEXT_MUTED,
+                _ => pal.text_muted,
             };
             fb.draw_str_clipped(
                 ox + cw - status_w - 8,
@@ -1676,25 +1800,25 @@ impl NotepadApp {
 
         if self.find_open {
             let fl = compute_find_bar(ox, oy, cw);
-            fb.fill_rect(ox, fl.fy, cw, NOTEPAD_FIND_BAR_H, Color::rgb(18, 24, 38));
-            fb.draw_hline(ox, fl.fy + NOTEPAD_FIND_BAR_H - 1, cw, color::WIN_BORDER);
+            fb.fill_rect(ox, fl.fy, cw, NOTEPAD_FIND_BAR_H, find_bg_bar);
+            fb.draw_hline(ox, fl.fy + NOTEPAD_FIND_BAR_H - 1, cw, pal.win_border);
 
             let input_border = if self.find_focus {
-                color::ACCENT
+                pal.accent
             } else {
-                color::WIN_BORDER
+                pal.win_border
             };
-            fb.fill_rounded_rect(fl.input_x, fl.input_y, fl.input_w, fl.input_h, 4, color::TERM_BG);
-            fb.draw_rounded_rect_outline(fl.input_x, fl.input_y, fl.input_w, fl.input_h, 4, input_border);
+            fb.fill_rounded_rect(fl.input_x, fl.input_y, fl.input_w, fl.input_h, 5, editor_bg);
+            fb.draw_rounded_rect_outline(fl.input_x, fl.input_y, fl.input_w, fl.input_h, 5, input_border);
 
             let lbl = "Find:";
-            fb.draw_str_clipped(fl.input_x + 5, fl.input_y + 5, 42, lbl, color::TEXT_MUTED, None);
+            fb.draw_str_clipped(fl.input_x + 5, fl.input_y + 5, 42, lbl, pal.text_muted, None);
             let qx = fl.input_x + 48;
             let qmax = fl.input_w.saturating_sub(56);
-            fb.draw_str_clipped(qx, fl.input_y + 5, qmax, self.find_query.as_str(), color::TEXT_PRIMARY, None);
+            fb.draw_str_clipped(qx, fl.input_y + 5, qmax, self.find_query.as_str(), pal.text_primary, None);
             if blink && self.find_focus {
                 let cx = qx + font::text_width(self.find_query.as_str()).min(qmax.saturating_sub(2));
-                fb.fill_rect(cx, fl.input_y + 4, 2, 10, color::TERM_CYAN);
+                fb.fill_rect(cx, fl.input_y + 4, 2, 10, pal.accent);
             }
 
             if fl.count_w > 0 && !self.find_query.is_empty() {
@@ -1704,16 +1828,16 @@ impl NotepadApp {
                     format!("{}/{}", active_match_idx + 1, matches.len())
                 };
                 let ccol = if matches.is_empty() {
-                    color::TERM_AMBER
+                    Color::rgb(208, 128, 16)
                 } else {
-                    color::TERM_GREEN
+                    Color::rgb(34, 168, 76)
                 };
                 fb.draw_str_clipped(fl.count_x, fl.fy + 8, fl.count_w, &label, ccol, None);
             }
 
-            draw_button(fb, fl.btn_prev.x, fl.btn_y, fl.btn_prev.w, fl.btn_h, "<", color::TASKBAR_TAB_INACTIVE);
-            draw_button(fb, fl.btn_next.x, fl.btn_y, fl.btn_next.w, fl.btn_h, ">", color::TASKBAR_TAB_INACTIVE);
-            draw_button(fb, fl.btn_close.x, fl.btn_y, fl.btn_close.w, fl.btn_h, "X", Color::rgb(96, 44, 52));
+            draw_button(fb, fl.btn_prev.x, fl.btn_y, fl.btn_prev.w, fl.btn_h, "<", btn_idle);
+            draw_button(fb, fl.btn_next.x, fl.btn_y, fl.btn_next.w, fl.btn_h, ">", btn_idle);
+            draw_button(fb, fl.btn_close.x, fl.btn_y, fl.btn_close.w, fl.btn_h, "X", Color::rgb(138, 54, 64));
         }
 
         // Main editor / preview frame
@@ -1722,11 +1846,11 @@ impl NotepadApp {
         let ew = cw.saturating_sub(12);
         let eh = ch.saturating_sub(TOOLBAR_H + find_h + NOTEPAD_STATUS_BAR_H + 12);
         if ew >= 24 && eh >= 20 {
-            fb.fill_rect(ex, ey, ew, eh, color::TERM_BG);
-            fb.draw_rect_outline(ex, ey, ew, eh, 1, color::WIN_BORDER);
+            fb.fill_rounded_rect(ex, ey, ew, eh, 6, editor_bg);
+            fb.draw_rounded_rect_outline(ex, ey, ew, eh, 6, pal.win_border);
 
             if self.mode == NotepadMode::Preview {
-                self.render_markdown_preview(fb, ex, ey, ew, eh);
+                self.render_markdown_preview(fb, ex, ey, ew, eh, pal);
             } else {
                 let gutter_w = if self.show_line_nums && ew >= 120 {
                     NOTEPAD_GUTTER_W
@@ -1734,13 +1858,13 @@ impl NotepadApp {
                     0
                 };
                 if gutter_w > 0 {
-                    fb.fill_rect(ex + 1, ey + 1, gutter_w - 1, eh.saturating_sub(2), Color::rgb(14, 18, 30));
-                    fb.draw_vline(ex + gutter_w, ey + 1, eh.saturating_sub(2), color::WIN_BORDER);
+                    fb.fill_rect(ex + 1, ey + 1, gutter_w - 1, eh.saturating_sub(2), gutter_bg);
+                    fb.draw_vline(ex + gutter_w, ey + 1, eh.saturating_sub(2), pal.win_border);
                 }
 
                 let text_x = ex + gutter_w + 8;
                 let text_y = ey + 8;
-                let max_text_w = ew.saturating_sub(gutter_w + 16);
+                let max_text_w = ew.saturating_sub(gutter_w + 22);
                 let line_step = 15usize;
                 let max_rows = eh.saturating_sub(12) / line_step;
 
@@ -1762,17 +1886,17 @@ impl NotepadApp {
                             fb.fill_rect(
                                 ex + gutter_w + 1,
                                 y.saturating_sub(2),
-                                ew.saturating_sub(gutter_w + 2),
+                                ew.saturating_sub(gutter_w + 10),
                                 line_step,
-                                Color::rgb(16, 23, 38),
+                                active_row_bg,
                             );
                         }
                         if gutter_w > 0 && row.is_first {
                             let ln_str = format!("{:>3}", row.line_no % 1000);
                             let gcol = if row.line_no == active_line_no {
-                                color::TERM_CYAN
+                                pal.accent_bright
                             } else {
-                                color::TEXT_MUTED
+                                pal.text_muted
                             };
                             fb.draw_str_clipped(ex + 5, y, gutter_w.saturating_sub(8), &ln_str, gcol, None);
                         }
@@ -1787,19 +1911,19 @@ impl NotepadApp {
                             }
                             let abs_b = row.byte_start + rel_b;
                             let (fg, bg) = if self.select_all {
-                                (color::WHITE, Some(Color::rgb(38, 72, 128)))
+                                (sel_fg, Some(sel_bg))
                             } else if let Some((midx, _)) = matches
                                 .iter()
                                 .enumerate()
                                 .find(|&(_, &(ms, me))| abs_b >= ms && abs_b < me)
                             {
                                 if midx == active_match_idx {
-                                    (Color::rgb(16, 18, 24), Some(Color::rgb(186, 130, 32)))
+                                    (Color::rgb(16, 18, 24), Some(Color::rgb(245, 184, 58)))
                                 } else {
-                                    (color::TEXT_PRIMARY, Some(Color::rgb(82, 66, 24)))
+                                    (pal.text_primary, Some(if is_light { Color::rgb(252, 232, 166) } else { Color::rgb(82, 66, 24) }))
                                 }
                             } else {
-                                (color::TEXT_PRIMARY, None)
+                                (pal.text_primary, None)
                             };
                             if let Some(bgc) = bg {
                                 fb.fill_rect(cx, y.saturating_sub(1), cw_px, 11, bgc);
@@ -1809,7 +1933,7 @@ impl NotepadApp {
                         }
 
                         if self.select_all && slice.is_empty() {
-                            fb.fill_rect(text_x, y.saturating_sub(1), 6, 11, Color::rgb(38, 72, 128));
+                            fb.fill_rect(text_x, y.saturating_sub(1), 6, 11, sel_bg);
                         }
                     }
 
@@ -1818,17 +1942,28 @@ impl NotepadApp {
                             let vis_cur = cur_row - skip;
                             let cx = text_x + cur_x_px.min(max_text_w.saturating_sub(2));
                             let cy = text_y + vis_cur * line_step;
-                            fb.fill_rect(cx, cy.saturating_sub(1), 2, 11, color::TERM_CYAN);
+                            fb.fill_rect(cx, cy.saturating_sub(1), 2, 11, pal.accent);
                         }
                     }
+
+                    fb.draw_apple_scrollbar(
+                        ex + ew.saturating_sub(9),
+                        ey + 4,
+                        eh.saturating_sub(8),
+                        skip,
+                        max_rows,
+                        rows.len(),
+                        self.hover_scrollbar,
+                        !is_light,
+                    );
                 }
             }
         }
 
         // Bottom Status Bar
         let sb = compute_status_bar(ox, oy, cw, ch);
-        fb.fill_rect(ox, sb.sy, cw, NOTEPAD_STATUS_BAR_H, color::WIN_TITLE_INACTIVE);
-        fb.draw_hline(ox, sb.sy, cw, color::WIN_BORDER);
+        fb.fill_rect(ox, sb.sy, cw, NOTEPAD_STATUS_BAR_H, pal.title_inactive);
+        fb.draw_hline(ox, sb.sy, cw, pal.win_border);
 
         let (ln, col) = cursor_line_col(self.text.as_str(), self.cursor_pos);
         let words = count_words(self.text.as_str());
@@ -1845,37 +1980,37 @@ impl NotepadApp {
         } else {
             cw.saturating_sub(80)
         };
-        fb.draw_str_clipped(ox + 8, sb.sy + 6, left_max, &left_info, color::TEXT_MUTED, None);
+        fb.draw_str_clipped(ox + 8, sb.sy + 6, left_max, &left_info, pal.text_muted, None);
 
         if sb.show_ln_btn {
             let ln_bg = if self.show_line_nums {
-                color::TASKBAR_TAB_ACTIVE
+                pal.accent
             } else {
-                color::TASKBAR_TAB_INACTIVE
+                btn_idle
             };
-            fb.fill_rounded_rect(sb.ln_x, sb.sy + 3, sb.ln_w, 14, 3, ln_bg);
+            fb.fill_rounded_rect(sb.ln_x, sb.sy + 3, sb.ln_w, 14, 4, ln_bg);
             fb.draw_str_centered(
                 sb.ln_x,
                 sb.sy + 6,
                 sb.ln_w,
                 "LN",
                 if self.show_line_nums {
-                    color::TERM_CYAN
+                    color::WHITE
                 } else {
-                    color::TEXT_MUTED
+                    pal.text_muted
                 },
                 None,
             );
         }
 
         let (mode_lbl, mode_col) = if self.read_only {
-            ("RO", color::TERM_AMBER)
+            ("RO", Color::rgb(208, 128, 16))
         } else if self.find_open {
-            ("FIND", color::TERM_AMBER)
+            ("FIND", Color::rgb(208, 128, 16))
         } else if self.mode == NotepadMode::Preview {
-            ("PREVIEW", color::TERM_CYAN)
+            ("PREVIEW", pal.accent_bright)
         } else {
-            ("EDIT", color::TERM_GREEN)
+            ("EDIT", Color::rgb(34, 168, 76))
         };
         let mw = font::text_width(mode_lbl);
         fb.draw_str_clipped(ox + cw - mw - 8, sb.sy + 6, mw, mode_lbl, mode_col, None);
@@ -1888,9 +2023,11 @@ impl NotepadApp {
         ey: usize,
         ew: usize,
         eh: usize,
+        pal: ThemePalette,
     ) {
+        let is_light = pal.win_bg.r > 180;
         let px = ex + 10;
-        let max_w = ew.saturating_sub(20);
+        let max_w = ew.saturating_sub(26);
         if max_w < 24 {
             return;
         }
@@ -1900,14 +2037,26 @@ impl NotepadApp {
         } else {
             ""
         };
+        let code_bg = if is_light {
+            Color::rgb(238, 241, 248)
+        } else {
+            Color::rgb(18, 26, 40)
+        };
+        let code_fg = if is_light {
+            Color::rgb(24, 118, 62)
+        } else {
+            color::TERM_GREEN
+        };
 
         let items = parse_markdown_lines(self.text.as_str());
         let skip = self.scroll_row.min(items.len().saturating_sub(1));
         let mut cy = ey + 8;
+        let mut rendered = 0usize;
         for kind in items.iter().skip(skip) {
             if cy >= max_y {
                 break;
             }
+            rendered += 1;
             match *kind {
                 MdLineKind::CodeFence => {
                     cy += 4;
@@ -1918,7 +2067,7 @@ impl NotepadApp {
                 MdLineKind::Rule => {
                     let ly = cy + 4;
                     if ly < max_y {
-                        fb.draw_hline(px, ly, max_w, color::WIN_BORDER);
+                        fb.draw_hline(px, ly, max_w, pal.win_border);
                     }
                     cy += 11;
                 }
@@ -1926,60 +2075,70 @@ impl NotepadApp {
                     if cy + 16 > max_y {
                         break;
                     }
-                    fb.fill_rect(px, cy.saturating_sub(1), 3, 12, color::ACCENT_BRIGHT);
-                    draw_md_inline(fb, px + 8, cy + 1, max_w.saturating_sub(8), t, color::WHITE, true, fq);
-                    fb.draw_hline(px, cy + 14, max_w, color::WIN_BORDER_ACTIVE);
+                    fb.fill_rect(px, cy.saturating_sub(1), 3, 12, pal.accent_bright);
+                    draw_md_inline(fb, px + 8, cy + 1, max_w.saturating_sub(8), t, pal.text_primary, true, fq);
+                    fb.draw_hline(px, cy + 14, max_w, pal.win_border_active);
                     cy += 20;
                 }
                 MdLineKind::H2(t) => {
                     if cy + 14 > max_y {
                         break;
                     }
-                    draw_md_inline(fb, px, cy, max_w, t, color::TERM_CYAN, true, fq);
-                    fb.draw_hline(px, cy + 12, max_w, color::WIN_BORDER);
+                    draw_md_inline(fb, px, cy, max_w, t, pal.accent_bright, true, fq);
+                    fb.draw_hline(px, cy + 12, max_w, pal.win_border);
                     cy += 17;
                 }
                 MdLineKind::H3(t) => {
                     if cy + 12 > max_y {
                         break;
                     }
-                    draw_md_inline(fb, px, cy, max_w, t, color::TERM_AMBER, true, fq);
+                    draw_md_inline(fb, px, cy, max_w, t, Color::rgb(208, 128, 16), true, fq);
                     cy += 15;
                 }
                 MdLineKind::Bullet(t) => {
                     if cy + 10 > max_y {
                         break;
                     }
-                    fb.fill_rounded_rect(px + 4, cy + 2, 4, 4, 2, color::TERM_CYAN);
-                    draw_md_inline(fb, px + 14, cy, max_w.saturating_sub(14), t, color::TEXT_PRIMARY, false, fq);
+                    fb.fill_rounded_rect(px + 4, cy + 2, 4, 4, 2, pal.accent_bright);
+                    draw_md_inline(fb, px + 14, cy, max_w.saturating_sub(14), t, pal.text_primary, false, fq);
                     cy += 14;
                 }
                 MdLineKind::Quote(t) => {
                     if cy + 10 > max_y {
                         break;
                     }
-                    fb.fill_rect(px + 2, cy.saturating_sub(1), 3, 12, color::ACCENT);
-                    draw_md_inline(fb, px + 10, cy, max_w.saturating_sub(10), t, color::TEXT_MUTED, false, fq);
+                    fb.fill_rect(px + 2, cy.saturating_sub(1), 3, 12, pal.accent);
+                    draw_md_inline(fb, px + 10, cy, max_w.saturating_sub(10), t, pal.text_muted, false, fq);
                     cy += 14;
                 }
                 MdLineKind::CodeLine(t) => {
                     if cy + 12 > max_y {
                         break;
                     }
-                    fb.fill_rect(px, cy.saturating_sub(2), max_w, 13, Color::rgb(18, 26, 40));
-                    fb.fill_rect(px, cy.saturating_sub(2), 2, 13, color::TERM_GREEN);
-                    fb.draw_str_clipped(px + 7, cy, max_w.saturating_sub(10), t, color::TERM_GREEN, None);
+                    fb.fill_rect(px, cy.saturating_sub(2), max_w, 13, code_bg);
+                    fb.fill_rect(px, cy.saturating_sub(2), 2, 13, code_fg);
+                    fb.draw_str_clipped(px + 7, cy, max_w.saturating_sub(10), t, code_fg, None);
                     cy += 13;
                 }
                 MdLineKind::Body(t) => {
                     if cy + 10 > max_y {
                         break;
                     }
-                    draw_md_inline(fb, px, cy, max_w, t, color::TEXT_PRIMARY, false, fq);
+                    draw_md_inline(fb, px, cy, max_w, t, pal.text_primary, false, fq);
                     cy += 14;
                 }
             }
         }
+        fb.draw_apple_scrollbar(
+            ex + ew.saturating_sub(9),
+            ey + 4,
+            eh.saturating_sub(8),
+            skip,
+            rendered.max(1),
+            items.len(),
+            self.hover_scrollbar,
+            !is_light,
+        );
     }
 }
 
@@ -2199,7 +2358,9 @@ struct FinderItem {
 }
 
 const FINDER_SIDEBAR_W: usize = 96;
-const FINDER_PREVIEW_H: usize = 46;
+const FINDER_CRUMB_H: usize = 20;
+const FINDER_PREVIEW_H: usize = 44;
+const FINDER_STATUS_H: usize = 20;
 const FINDER_SIDEBAR_ITEMS: [(&str, &str); 11] = [
     ("All Root", ""),
     ("Desktop", "home/wmos/Desktop"),
@@ -2216,6 +2377,8 @@ const FINDER_SIDEBAR_ITEMS: [(&str, &str); 11] = [
 
 pub struct FilesApp {
     cwd: String,
+    back_stack: Vec<String>,
+    fwd_stack: Vec<String>,
     all_entries: Vec<FinderItem>,
     entries: Vec<FinderItem>,
     selected: Option<usize>,
@@ -2231,6 +2394,10 @@ pub struct FilesApp {
     last_click: Option<(usize, u64)>,
     next_note_id: usize,
     next_dir_id: usize,
+    hover_sidebar: Option<usize>,
+    hover_item: Option<usize>,
+    hover_crumb: Option<usize>,
+    hover_scrollbar: bool,
     status: String,
 }
 
@@ -2238,6 +2405,8 @@ impl FilesApp {
     pub fn new() -> Self {
         let mut app = Self {
             cwd: String::new(),
+            back_stack: Vec::new(),
+            fwd_stack: Vec::new(),
             all_entries: Vec::new(),
             entries: Vec::new(),
             selected: None,
@@ -2253,10 +2422,285 @@ impl FilesApp {
             last_click: None,
             next_note_id: 1,
             next_dir_id: 1,
+            hover_sidebar: None,
+            hover_item: None,
+            hover_crumb: None,
+            hover_scrollbar: false,
             status: String::from("Ready"),
         };
         app.refresh();
         app
+    }
+
+    #[inline]
+    fn grid_cols(ew: usize) -> usize {
+        (ew.saturating_sub(14) / 118).clamp(2, 6)
+    }
+
+    fn navigate_push(&mut self, target: String) {
+        if self.cwd != target {
+            if self.back_stack.len() >= 32 {
+                self.back_stack.remove(0);
+            }
+            self.back_stack.push(self.cwd.clone());
+            self.fwd_stack.clear();
+            self.cwd = target;
+        }
+        self.selected = None;
+        self.last_click = None;
+        self.renaming = false;
+        self.filter_active = false;
+        self.filter_buf.clear();
+        self.scroll = 0;
+        self.refresh();
+    }
+
+    fn go_back(&mut self) -> bool {
+        if let Some(prev) = self.back_stack.pop() {
+            if self.fwd_stack.len() >= 32 {
+                self.fwd_stack.remove(0);
+            }
+            self.fwd_stack.push(self.cwd.clone());
+            self.cwd = prev;
+            self.selected = None;
+            self.last_click = None;
+            self.renaming = false;
+            self.filter_active = false;
+            self.filter_buf.clear();
+            self.scroll = 0;
+            self.refresh();
+            self.status = String::from("Back");
+            return true;
+        }
+        if !self.cwd.is_empty() {
+            let parent = self
+                .cwd
+                .rsplit_once('/')
+                .map(|(p, _)| String::from(p))
+                .unwrap_or_default();
+            self.navigate_push(parent);
+            self.status = String::from("Up");
+            return true;
+        }
+        false
+    }
+
+    fn go_forward(&mut self) -> bool {
+        if let Some(next) = self.fwd_stack.pop() {
+            if self.back_stack.len() >= 32 {
+                self.back_stack.remove(0);
+            }
+            self.back_stack.push(self.cwd.clone());
+            self.cwd = next;
+            self.selected = None;
+            self.last_click = None;
+            self.renaming = false;
+            self.filter_active = false;
+            self.filter_buf.clear();
+            self.scroll = 0;
+            self.refresh();
+            self.status = String::from("Forward");
+            return true;
+        }
+        false
+    }
+
+    fn breadcrumb_segments(&self) -> Vec<(String, String)> {
+        let mut segs = Vec::new();
+        segs.push((String::from(i18n::tr("Root", "根目录")), String::new()));
+        if !self.cwd.is_empty() {
+            let mut acc = String::new();
+            for part in self.cwd.split('/').filter(|p| !p.is_empty()) {
+                if !acc.is_empty() {
+                    acc.push('/');
+                }
+                acc.push_str(part);
+                segs.push((String::from(part), acc.clone()));
+            }
+        }
+        segs
+    }
+
+    fn layout_rects(win: &Window) -> (usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize) {
+        let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        let ex = ox + FINDER_SIDEBAR_W + 6;
+        let ew = cw.saturating_sub(FINDER_SIDEBAR_W + 12);
+        let crumb_y = oy + TOOLBAR_H + 4;
+        let ey = crumb_y + FINDER_CRUMB_H + 4;
+        let status_y = oy + ch.saturating_sub(FINDER_STATUS_H);
+        let show_preview = ch >= TOOLBAR_H + FINDER_CRUMB_H + FINDER_PREVIEW_H + FINDER_STATUS_H + 64;
+        let ph = if show_preview { FINDER_PREVIEW_H } else { 0 };
+        let py = status_y.saturating_sub(ph + if show_preview { 4 } else { 0 });
+        let eh = py.saturating_sub(ey + 4);
+        (ox, oy, cw, ch, ex, ew, crumb_y, ey, eh, py, status_y)
+    }
+
+    fn crumb_hit_ranges(&self, ex: usize, ew: usize) -> Vec<(usize, usize, String, String)> {
+        let segs = self.breadcrumb_segments();
+        let mut out = Vec::new();
+        let mut cx = ex + 4;
+        let limit = ex + ew.saturating_sub(4);
+        for (idx, (lbl, target)) in segs.into_iter().enumerate() {
+            if idx > 0 {
+                cx += 12;
+            }
+            let sw = (ttf::text_width_px(&lbl, 11) + 10).clamp(24, 96);
+            if cx + 16 >= limit {
+                break;
+            }
+            let clamped_w = sw.min(limit.saturating_sub(cx));
+            out.push((cx, clamped_w, lbl, target));
+            cx += clamped_w;
+        }
+        out
+    }
+
+    fn hit_test_entry(&self, ex: usize, ey: usize, ew: usize, eh: usize, mx: usize, my: usize) -> Option<usize> {
+        let list_w = ew.saturating_sub(10);
+        if mx < ex || mx >= ex + list_w || my < ey + 4 || my >= ey + eh {
+            return None;
+        }
+        if self.view_grid {
+            let cols = Self::grid_cols(ew);
+            let cell_w = (list_w.saturating_sub(8) / cols).max(1);
+            let cell_h = 56usize;
+            let col = (mx.saturating_sub(ex + 4)) / cell_w;
+            let row = (my.saturating_sub(ey + 4)) / cell_h;
+            let idx = self.scroll + row * cols + col.min(cols - 1);
+            if idx < self.entries.len() {
+                Some(idx)
+            } else {
+                None
+            }
+        } else {
+            let row = (my.saturating_sub(ey + 4)) / 18;
+            let idx = self.scroll + row;
+            if idx < self.entries.len() {
+                Some(idx)
+            } else {
+                None
+            }
+        }
+    }
+
+    pub fn update_hover(&mut self, win: &Window, mx: usize, my: usize) -> bool {
+        let (ox, oy, _cw, _ch, ex, ew, crumb_y, ey, eh, _py, status_y) = Self::layout_rects(win);
+        let sb_top = oy + TOOLBAR_H + 1;
+        let new_sb = if mx >= ox && mx < ox + FINDER_SIDEBAR_W && my >= sb_top + 18 && my < status_y {
+            let row = (my - (sb_top + 18)) / 20;
+            if row < FINDER_SIDEBAR_ITEMS.len() {
+                Some(row)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let new_crumb = if my >= crumb_y && my < crumb_y + FINDER_CRUMB_H && mx >= ex && mx < ex + ew {
+            self.crumb_hit_ranges(ex, ew)
+                .iter()
+                .position(|(cx, cw_s, _, _)| mx >= *cx && mx < cx + cw_s)
+        } else {
+            None
+        };
+        let new_item = self.hit_test_entry(ex, ey, ew, eh, mx, my);
+        let new_sbar = ew >= 24
+            && eh >= 20
+            && mx >= ex + ew.saturating_sub(11)
+            && mx < ex + ew
+            && my >= ey
+            && my < ey + eh;
+        let changed = new_sb != self.hover_sidebar
+            || new_crumb != self.hover_crumb
+            || new_item != self.hover_item
+            || new_sbar != self.hover_scrollbar;
+        self.hover_sidebar = new_sb;
+        self.hover_crumb = new_crumb;
+        self.hover_item = new_item;
+        self.hover_scrollbar = new_sbar;
+        changed
+    }
+
+    /// Right-click hit test on Finder items: selects the item under `(mx, my)` and returns
+    /// `(display_target, is_app, is_img)` so `DesktopState` can open a Finder-specific context menu.
+    pub fn handle_right_click(&mut self, win: &Window, mx: usize, my: usize) -> Option<(String, bool, bool)> {
+        let (_ox, _oy, _cw, _ch, ex, ew, _crumb_y, ey, eh, _py, _status_y) = Self::layout_rects(win);
+        let idx = self.hit_test_entry(ex, ey, ew, eh, mx, my)?;
+        self.selected = Some(idx);
+        self.update_thumb_cache();
+        let item = self.entries.get(idx)?;
+        let target = if item.is_app {
+            item.name.clone()
+        } else {
+            item.full_path.clone()
+        };
+        Some((target, item.is_app, item.is_img))
+    }
+
+    pub fn open_selected_action(&mut self) -> (bool, Option<FilesAction>) {
+        self.open_selected()
+    }
+
+    pub fn trash_selected(&mut self) -> bool {
+        let Some(idx) = self.selected else {
+            return false;
+        };
+        let Some(item) = self.entries.get(idx).cloned() else {
+            return false;
+        };
+        if self.cwd == ".Trash" {
+            match fs::restore_from_trash(&item.name, "") {
+                Ok(dest) => {
+                    self.refresh();
+                    self.status = format!("Restored {}", dest);
+                    true
+                }
+                Err(e) => {
+                    self.status = String::from(e);
+                    true
+                }
+            }
+        } else if item.is_app {
+            let _ = pkg::remove(&item.name);
+            self.refresh();
+            self.status = format!("Removed {}", item.name);
+            true
+        } else if item.is_dir {
+            match fs::rmdir(&item.full_path) {
+                Ok(()) => {
+                    self.refresh();
+                    self.status = String::from("Removed dir");
+                }
+                Err(_) => self.status = String::from("Non-empty"),
+            }
+            true
+        } else if item.is_disk && is_disk_readonly_path(&item.full_path) {
+            self.status = String::from("Protected");
+            true
+        } else {
+            match fs::move_to_trash(&item.full_path) {
+                Ok(_) => {
+                    self.refresh();
+                    self.status = String::from("Moved to Trash");
+                }
+                Err(e) => self.status = String::from(e),
+            }
+            true
+        }
+    }
+
+    pub fn pin_selected_target(&self) -> Option<String> {
+        if self.cwd == ".Trash" {
+            return None;
+        }
+        let item = self.selected.and_then(|i| self.entries.get(i))?;
+        Some(if item.is_app {
+            item.name.clone()
+        } else {
+            item.full_path.clone()
+        })
     }
 
     #[inline]
@@ -2302,13 +2746,8 @@ impl FilesApp {
     }
 
     pub fn navigate_to(&mut self, dir: &str) {
-        self.cwd = String::from(dir.trim().trim_matches('/'));
-        self.selected = None;
-        self.last_click = None;
-        self.renaming = false;
-        self.filter_active = false;
-        self.filter_buf.clear();
-        self.refresh();
+        let clean = String::from(dir.trim().trim_matches('/'));
+        self.navigate_push(clean);
     }
 
     /// Scrolls the Finder item list/grid in response to mouse-wheel delta (`+` up, `-` down).
@@ -2342,12 +2781,7 @@ impl FilesApp {
                     return (true, Some(FilesAction::LaunchPkg(item.name)));
                 }
                 if item.is_dir {
-                    self.cwd = item.full_path;
-                    self.selected = None;
-                    self.last_click = None;
-                    self.filter_active = false;
-                    self.filter_buf.clear();
-                    self.refresh();
+                    self.navigate_push(item.full_path);
                     self.status = String::from("Opened dir");
                     return (true, None);
                 }
@@ -2736,16 +3170,12 @@ impl FilesApp {
             }
             KeyEvent::Enter => self.open_selected(),
             KeyEvent::Backspace => {
-                self.filter_active = false;
-                self.filter_buf.clear();
-                if let Some((parent, _)) = self.cwd.rsplit_once('/') {
-                    self.cwd = String::from(parent);
-                } else {
-                    self.cwd.clear();
-                }
-                self.selected = None;
-                self.last_click = None;
-                self.refresh();
+                let parent = self
+                    .cwd
+                    .rsplit_once('/')
+                    .map(|(p, _)| String::from(p))
+                    .unwrap_or_default();
+                self.navigate_push(parent);
                 self.status = String::from("Up");
                 (true, None)
             }
@@ -2763,34 +3193,25 @@ impl FilesApp {
         if !just_pressed {
             return (false, None);
         }
-        let (ox, oy) = win.client_origin();
-        let cw = win.w.saturating_sub(BORDER_W * 2);
-        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        let (ox, oy, cw, ch, ex, ew, crumb_y, ey, eh, py, status_y) = Self::layout_rects(win);
 
         // Top toolbar
         let by = oy + 5;
         if my >= by && my < by + 18 {
-            // [<] Up dir
-            if mx >= ox + 6 && mx < ox + 28 {
-                self.renaming = false;
-                self.filter_active = false;
-                self.filter_buf.clear();
-                if let Some((parent, _)) = self.cwd.rsplit_once('/') {
-                    self.cwd = String::from(parent);
-                } else {
-                    self.cwd.clear();
-                }
-                self.selected = None;
-                self.refresh();
-                self.status = String::from("Up");
-                return (true, None);
+            // [<] Back
+            if mx >= ox + 6 && mx < ox + 26 {
+                return (self.go_back(), None);
+            }
+            // [>] Forward
+            if mx >= ox + 28 && mx < ox + 48 {
+                return (self.go_forward(), None);
             }
             // [Open]
-            if mx >= ox + 32 && mx < ox + 70 {
+            if mx >= ox + 52 && mx < ox + 90 {
                 return self.open_selected();
             }
             // [+Dir]
-            if mx >= ox + 74 && mx < ox + 112 {
+            if mx >= ox + 94 && mx < ox + 130 {
                 if self.cwd != "disk" && self.cwd != ".Trash" {
                     loop {
                         let cand = if self.cwd.is_empty() {
@@ -2810,7 +3231,7 @@ impl FilesApp {
                 return (false, None);
             }
             // [+New]
-            if mx >= ox + 116 && mx < ox + 154 {
+            if mx >= ox + 134 && mx < ox + 170 {
                 if self.cwd != "disk" && self.cwd != ".Trash" {
                     loop {
                         let cand = if self.cwd.is_empty() {
@@ -2830,7 +3251,7 @@ impl FilesApp {
                 return (false, None);
             }
             // [Copy]
-            if mx >= ox + 158 && mx < ox + 196 {
+            if mx >= ox + 174 && mx < ox + 210 {
                 if let Some(idx) = self.selected {
                     if let Some(item) = self.entries.get(idx) {
                         if !item.is_dir {
@@ -2843,7 +3264,7 @@ impl FilesApp {
                 return (false, None);
             }
             // [Paste] or [Empty] in Trash
-            if mx >= ox + 200 && mx < ox + 244 {
+            if mx >= ox + 214 && mx < ox + 256 {
                 if self.cwd == ".Trash" {
                     let n = fs::empty_trash();
                     self.refresh();
@@ -2875,7 +3296,7 @@ impl FilesApp {
                 return (false, None);
             }
             // [Ren]
-            if mx >= ox + 248 && mx < ox + 282 {
+            if mx >= ox + 260 && mx < ox + 292 {
                 if let Some(idx) = self.selected {
                     if let Some(item) = self.entries.get(idx) {
                         if !item.is_dir && !item.is_disk && self.cwd != ".Trash" {
@@ -2889,50 +3310,8 @@ impl FilesApp {
                 return (false, None);
             }
             // [Trash] or [Rest]
-            if mx >= ox + 286 && mx < ox + 332 {
-                if let Some(idx) = self.selected {
-                    if let Some(item) = self.entries.get(idx).cloned() {
-                        if self.cwd == ".Trash" {
-                            match fs::restore_from_trash(&item.name, "") {
-                                Ok(dest) => {
-                                    self.refresh();
-                                    self.status = format!("Restored {}", dest);
-                                }
-                                Err(e) => self.status = String::from(e),
-                            }
-                            return (true, None);
-                        }
-                        if item.is_app {
-                            let _ = pkg::remove(&item.name);
-                            self.refresh();
-                            self.status = format!("Removed {}", item.name);
-                            return (true, None);
-                        }
-                        if item.is_dir {
-                            match fs::rmdir(&item.full_path) {
-                                Ok(()) => {
-                                    self.refresh();
-                                    self.status = String::from("Removed dir");
-                                }
-                                Err(_) => self.status = String::from("Non-empty"),
-                            }
-                            return (true, None);
-                        }
-                        if item.is_disk && is_disk_readonly_path(&item.full_path) {
-                            self.status = String::from("Protected");
-                            return (true, None);
-                        }
-                        match fs::move_to_trash(&item.full_path) {
-                            Ok(_) => {
-                                self.refresh();
-                                self.status = String::from("Moved to Trash");
-                            }
-                            Err(e) => self.status = String::from(e),
-                        }
-                        return (true, None);
-                    }
-                }
-                return (false, None);
+            if mx >= ox + 296 && mx < ox + 340 {
+                return (self.trash_selected(), None);
             }
             // [Grid/List]
             let view_x = ox + cw.saturating_sub(50);
@@ -2941,9 +3320,9 @@ impl FilesApp {
                 self.status = String::from(if self.view_grid { "Grid view" } else { "List view" });
                 return (true, None);
             }
-            // Compact filter chip click in toolbar (clear when non-empty, or toggle active)
+            // Compact filter chip click in toolbar
             if (self.filter_active || !self.filter_buf.is_empty()) && view_x > ox + 394 {
-                let chip_x = ox + 336;
+                let chip_x = ox + 344;
                 let chip_w = view_x.saturating_sub(chip_x + 4);
                 if mx >= chip_x && mx < chip_x + chip_w {
                     if !self.filter_buf.is_empty() && mx >= chip_x + chip_w.saturating_sub(18) {
@@ -2959,30 +3338,33 @@ impl FilesApp {
             }
         }
 
+        // Interactive Path Breadcrumb Bar hit test
+        if my >= crumb_y && my < crumb_y + FINDER_CRUMB_H && mx >= ex && mx < ex + ew {
+            let ranges = self.crumb_hit_ranges(ex, ew);
+            for (cx, cw_s, lbl, target) in ranges {
+                if mx >= cx && mx < cx + cw_s {
+                    self.navigate_push(target);
+                    self.status = lbl;
+                    return (true, None);
+                }
+            }
+            return (false, None);
+        }
+
         // Left Sidebar hit test
         let sb_top = oy + TOOLBAR_H + 1;
-        if mx >= ox && mx < ox + FINDER_SIDEBAR_W && my >= sb_top {
+        if mx >= ox && mx < ox + FINDER_SIDEBAR_W && my >= sb_top + 18 && my < status_y {
             let row = (my - (sb_top + 18)) / 20;
-            if my >= sb_top + 18 && row < FINDER_SIDEBAR_ITEMS.len() {
-                self.cwd = String::from(FINDER_SIDEBAR_ITEMS[row].1);
-                self.selected = None;
-                self.renaming = false;
-                self.filter_active = false;
-                self.filter_buf.clear();
-                self.refresh();
+            if row < FINDER_SIDEBAR_ITEMS.len() {
+                self.navigate_push(String::from(FINDER_SIDEBAR_ITEMS[row].1));
                 self.status = format!("{}", FINDER_SIDEBAR_ITEMS[row].0);
                 return (true, None);
             }
         }
 
         // Quick Look bottom bar action button ([Set BG] / [+DT])
-        let ex = ox + FINDER_SIDEBAR_W + 6;
-        let ey = oy + TOOLBAR_H + 6;
-        let ew = cw.saturating_sub(FINDER_SIDEBAR_W + 12);
-        let eh = ch.saturating_sub(TOOLBAR_H + FINDER_PREVIEW_H + 14);
-        let py = ey + eh + 4;
-        let ph = ch.saturating_sub(TOOLBAR_H + eh + 14);
-        if ph >= 28 && !self.renaming && my >= py + 4 && my < py + ph - 4 {
+        let ph = status_y.saturating_sub(py + 4);
+        if ph >= 28 && !self.renaming && my >= py + 4 && my < py + ph {
             if let Some(item) = self.selected.and_then(|i| self.entries.get(i)).cloned() {
                 if item.is_img && mx >= ex + ew.saturating_sub(66) && mx < ex + ew - 6 {
                     self.status = format!("BG -> {}", item.name);
@@ -3009,73 +3391,66 @@ impl FilesApp {
         }
 
         // Main file area hit test
-        if mx >= ex && mx < ex + ew && my >= ey + 4 && my < ey + eh {
-            if self.view_grid {
-                let cols = 3usize;
-                let cell_w = (ew.saturating_sub(8) / cols).max(1);
-                let cell_h = 54usize;
-                let col = (mx - ex - 4) / cell_w;
-                let row = (my - ey - 4) / cell_h;
-                let idx = self.scroll + row * cols + col.min(cols - 1);
-                if idx < self.entries.len() {
-                    let now = pit::ticks();
-                    let is_dbl = self
-                        .last_click
-                        .map_or(false, |(pi, pt)| pi == idx && now.wrapping_sub(pt) <= 50);
-                    self.selected = Some(idx);
-                    self.update_thumb_cache();
-                    self.status = self.entries[idx].name.clone();
-                    if is_dbl {
-                        self.last_click = None;
-                        return self.open_selected();
-                    }
-                    self.last_click = Some((idx, now));
-                    return (true, None);
-                }
-            } else {
-                let row = (my - (ey + 4)) / 16;
-                let idx = self.scroll + row;
-                if idx < self.entries.len() {
-                    let now = pit::ticks();
-                    let is_dbl = self
-                        .last_click
-                        .map_or(false, |(pi, pt)| pi == idx && now.wrapping_sub(pt) <= 50);
-                    self.selected = Some(idx);
-                    self.update_thumb_cache();
-                    if is_dbl {
-                        self.last_click = None;
-                        return self.open_selected();
-                    }
-                    self.last_click = Some((idx, now));
-                    let item = &self.entries[idx];
-                    self.status = if item.is_app {
-                        String::from("macOS App Bundle")
-                    } else if item.is_img {
-                        String::from("Bitmap Image")
-                    } else if item.is_lnk {
-                        String::from("Desktop Shortcut")
-                    } else if item.is_dir {
-                        String::from("Folder")
-                    } else if item.is_disk {
-                        String::from("FAT32 Disk")
-                    } else {
-                        String::from("RAMFS File")
-                    };
-                    return (true, None);
-                }
+        if let Some(idx) = self.hit_test_entry(ex, ey, ew, eh, mx, my) {
+            let now = pit::ticks();
+            let is_dbl = self
+                .last_click
+                .map_or(false, |(pi, pt)| pi == idx && now.wrapping_sub(pt) <= 50);
+            self.selected = Some(idx);
+            self.update_thumb_cache();
+            if is_dbl {
+                self.last_click = None;
+                return self.open_selected();
             }
+            self.last_click = Some((idx, now));
+            let item = &self.entries[idx];
+            self.status = if self.view_grid {
+                item.name.clone()
+            } else if item.is_app {
+                String::from("macOS App Bundle")
+            } else if item.is_img {
+                String::from("Bitmap Image")
+            } else if item.is_lnk {
+                String::from("Desktop Shortcut")
+            } else if item.is_dir {
+                String::from("Folder")
+            } else if item.is_disk {
+                String::from("FAT32 Disk")
+            } else {
+                String::from("RAMFS File")
+            };
+            return (true, None);
         }
-
+        let _ = ch;
         (false, None)
     }
 
     pub fn render(&self, fb: &mut Framebuffer, win: &Window, pal: ThemePalette) {
-        let (ox, oy) = win.client_origin();
-        let cw = win.w.saturating_sub(BORDER_W * 2);
-        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        let (ox, oy, cw, ch, ex, ew, crumb_y, ey, eh, py, status_y) = Self::layout_rects(win);
         if cw < 180 || ch < 120 {
             return;
         }
+        let is_light = pal.win_bg.r > 180;
+        let canvas_bg = if is_light {
+            Color::rgb(255, 255, 255)
+        } else {
+            pal.term_bg
+        };
+        let zebra_bg = if is_light {
+            Color::rgb(246, 248, 252)
+        } else {
+            Color::rgb(22, 26, 36)
+        };
+        let hover_bg = if is_light {
+            Color::rgb(232, 238, 248)
+        } else {
+            Color::rgb(42, 48, 64)
+        };
+        let crumb_bg = if is_light {
+            Color::rgb(242, 244, 249)
+        } else {
+            Color::rgb(26, 30, 40)
+        };
 
         fb.fill_rect(ox, oy, cw, ch, pal.win_bg);
         fb.fill_rect(ox, oy, cw, TOOLBAR_H, pal.title_inactive);
@@ -3083,34 +3458,53 @@ impl FilesApp {
 
         let by = oy + 5;
         let in_trash = self.cwd == ".Trash";
-        draw_button(fb, ox + 6, by, 22, 18, "<", pal.surface_alt);
-        draw_button(fb, ox + 32, by, 38, 18, i18n::tr("Open", "打开"), pal.accent);
-        draw_button(fb, ox + 74, by, 38, 18, i18n::tr("+Dir", "+目录"), pal.surface_alt);
-        draw_button(fb, ox + 116, by, 38, 18, i18n::tr("+New", "+新建"), pal.surface_alt);
-        draw_button(fb, ox + 158, by, 38, 18, i18n::tr("Copy", "复制"), pal.surface_alt);
+        let can_back = !self.back_stack.is_empty() || !self.cwd.is_empty();
+        let can_fwd = !self.fwd_stack.is_empty();
         draw_button(
             fb,
-            ox + 200,
+            ox + 6,
             by,
-            44,
+            20,
+            18,
+            "<",
+            if can_back { pal.surface_alt } else { pal.title_inactive },
+        );
+        draw_button(
+            fb,
+            ox + 28,
+            by,
+            20,
+            18,
+            ">",
+            if can_fwd { pal.surface_alt } else { pal.title_inactive },
+        );
+        draw_button(fb, ox + 52, by, 38, 18, i18n::tr("Open", "打开"), pal.accent);
+        draw_button(fb, ox + 94, by, 36, 18, i18n::tr("+Dir", "+目录"), pal.surface_alt);
+        draw_button(fb, ox + 134, by, 36, 18, i18n::tr("+New", "+新建"), pal.surface_alt);
+        draw_button(fb, ox + 174, by, 36, 18, i18n::tr("Copy", "复制"), pal.surface_alt);
+        draw_button(
+            fb,
+            ox + 214,
+            by,
+            42,
             18,
             if in_trash { i18n::tr("Empty", "清空") } else { i18n::tr("Paste", "粘贴") },
             pal.surface_alt,
         );
-        draw_button(fb, ox + 248, by, 34, 18, i18n::tr("Ren", "改名"), pal.surface_alt);
+        draw_button(fb, ox + 260, by, 32, 18, i18n::tr("Ren", "改名"), pal.surface_alt);
         draw_button(
             fb,
-            ox + 286,
+            ox + 296,
             by,
-            46,
+            44,
             18,
             if in_trash { i18n::tr("Rest", "还原") } else { i18n::tr("Trash", "删除") },
             if in_trash { color::DOT_GREEN } else { pal.surface_alt },
         );
-        if cw >= 390 {
+        if cw >= 398 {
             let view_x = ox + cw.saturating_sub(50);
             if (self.filter_active || !self.filter_buf.is_empty()) && view_x > ox + 394 {
-                let chip_x = ox + 336;
+                let chip_x = ox + 344;
                 let chip_w = view_x.saturating_sub(chip_x + 4);
                 let chip_bg = if self.filter_active {
                     pal.accent
@@ -3146,49 +3540,111 @@ impl FilesApp {
 
         // Sidebar
         let sb_y = oy + TOOLBAR_H + 1;
-        let sb_h = ch.saturating_sub(TOOLBAR_H + 1);
+        let sb_h = status_y.saturating_sub(sb_y);
         fb.fill_rect(ox, sb_y, FINDER_SIDEBAR_W, sb_h, pal.surface_alt);
         fb.draw_vline(ox + FINDER_SIDEBAR_W, sb_y, sb_h, pal.win_border);
-        fb.draw_str(ox + 8, sb_y + 4, i18n::tr("Favorites", "常用位置"), pal.text_muted, None);
+        ttf::draw_str(fb, ox + 8, sb_y + 3, i18n::tr("Favorites", "常用位置"), 11, pal.text_muted, FINDER_SIDEBAR_W - 12);
         const FINDER_SIDEBAR_ZH: [&str; FINDER_SIDEBAR_ITEMS.len()] = [
             "根目录", "桌面", "个人主目录", "文稿", "图片壁纸", "影片视频", "下载", "应用程序", "系统磁盘", "USB 优盘", "废纸篓",
         ];
         for (i, &(label, target)) in FINDER_SIDEBAR_ITEMS.iter().enumerate() {
             let iy = sb_y + 18 + i * 20;
-            if iy + 18 > oy + ch {
+            if iy + 18 > status_y {
                 break;
             }
             let active = self.cwd == target;
+            let hovered = !active && self.hover_sidebar == Some(i);
             if active {
-                fb.fill_rounded_rect(ox + 4, iy, FINDER_SIDEBAR_W - 8, 18, 4, pal.accent);
+                fb.fill_rounded_rect(ox + 4, iy, FINDER_SIDEBAR_W - 8, 18, 5, pal.accent);
+            } else if hovered {
+                fb.fill_rounded_rect(ox + 4, iy, FINDER_SIDEBAR_W - 8, 18, 5, hover_bg);
             }
             let fg = if active { color::WHITE } else { pal.text_primary };
             let shown_lbl = if i18n::is_zh() { FINDER_SIDEBAR_ZH[i] } else { label };
-            fb.draw_str_clipped(ox + 8, iy + 5, FINDER_SIDEBAR_W - 14, shown_lbl, fg, None);
+            ttf::draw_str(fb, ox + 9, iy + 3, shown_lbl, 12, fg, FINDER_SIDEBAR_W - 16);
+        }
+
+        // Interactive Path Breadcrumb Bar
+        if ew >= 48 {
+            fb.fill_rounded_rect(ex, crumb_y, ew, FINDER_CRUMB_H, 5, crumb_bg);
+            fb.draw_rounded_rect_outline(ex, crumb_y, ew, FINDER_CRUMB_H, 5, pal.win_border);
+            let ranges = self.crumb_hit_ranges(ex, ew);
+            let last_i = ranges.len().saturating_sub(1);
+            for (i, (cx, cw_s, lbl, _)) in ranges.iter().enumerate() {
+                if i > 0 {
+                    fb.draw_str(cx.saturating_sub(10), crumb_y + 6, ">", pal.text_muted, None);
+                }
+                let is_hov = self.hover_crumb == Some(i);
+                if is_hov {
+                    fb.fill_rounded_rect(*cx, crumb_y + 2, *cw_s, FINDER_CRUMB_H - 4, 4, hover_bg);
+                }
+                let fg = if i == last_i {
+                    pal.text_primary
+                } else if is_hov {
+                    pal.accent_bright
+                } else {
+                    pal.text_muted
+                };
+                ttf::draw_str(fb, cx + 4, crumb_y + 4, lbl, 11, fg, cw_s.saturating_sub(8));
+            }
         }
 
         // Main file area
-        let ex = ox + FINDER_SIDEBAR_W + 6;
-        let ey = oy + TOOLBAR_H + 6;
-        let ew = cw.saturating_sub(FINDER_SIDEBAR_W + 12);
-        let eh = ch.saturating_sub(TOOLBAR_H + FINDER_PREVIEW_H + 14);
         if ew < 48 || eh < 32 {
             return;
         }
-        fb.fill_rect(ex, ey, ew, eh, pal.term_bg);
-        fb.draw_rect_outline(ex, ey, ew, eh, 1, pal.win_border);
+        fb.fill_rounded_rect(ex, ey, ew, eh, 6, canvas_bg);
+        fb.draw_rounded_rect_outline(ex, ey, ew, eh, 6, pal.win_border);
 
-        if self.view_grid {
-            let cols = 3usize;
-            let cell_w = (ew.saturating_sub(8) / cols).max(32);
-            let cell_h = 54usize;
-            let max_rows = eh.saturating_sub(8) / cell_h;
-            self.visible_rows.set((cols * max_rows).max(cols));
+        let list_w = ew.saturating_sub(10);
+        if self.entries.is_empty() {
+            let empty_msg = if !self.filter_buf.is_empty() {
+                i18n::tr("No matching items", "无匹配项")
+            } else {
+                i18n::tr("This folder is empty", "此文件夹为空")
+            };
+            let cx_mid = ex + ew / 2;
+            let cy_mid = ey + eh / 2;
+            fb.fill_rounded_rect_alpha(
+                cx_mid.saturating_sub(16),
+                cy_mid.saturating_sub(24),
+                32,
+                22,
+                5,
+                pal.text_muted,
+                42,
+            );
+            fb.fill_rounded_rect_alpha(
+                cx_mid.saturating_sub(16),
+                cy_mid.saturating_sub(28),
+                14,
+                6,
+                2,
+                pal.text_muted,
+                54,
+            );
+            let tw = ttf::text_width_px(empty_msg, 13).min(ew.saturating_sub(16));
+            ttf::draw_str(
+                fb,
+                ex + ew.saturating_sub(tw) / 2,
+                cy_mid + 4,
+                empty_msg,
+                13,
+                pal.text_muted,
+                ew.saturating_sub(16),
+            );
+        } else if self.view_grid {
+            let cols = Self::grid_cols(ew);
+            let cell_w = (list_w.saturating_sub(8) / cols).max(32);
+            let cell_h = 56usize;
+            let max_rows = (eh.saturating_sub(8) / cell_h).max(1);
+            let vis_items = cols * max_rows;
+            self.visible_rows.set(vis_items.max(cols));
             for (r_idx, item) in self
                 .entries
                 .iter()
                 .skip(self.scroll)
-                .take(cols * max_rows)
+                .take(vis_items)
                 .enumerate()
             {
                 let idx = self.scroll + r_idx;
@@ -3196,9 +3652,12 @@ impl FilesApp {
                 let row = r_idx / cols;
                 let cx = ex + 4 + col * cell_w;
                 let cy = ey + 4 + row * cell_h;
-                if self.selected == Some(idx) {
-                    fb.fill_rounded_rect(cx + 2, cy + 2, cell_w - 4, cell_h - 4, 5, pal.surface_alt);
-                    fb.draw_rounded_rect_outline(cx + 2, cy + 2, cell_w - 4, cell_h - 4, 5, pal.accent_bright);
+                let is_sel = self.selected == Some(idx);
+                let is_hov = !is_sel && self.hover_item == Some(idx);
+                if is_sel {
+                    fb.fill_rounded_rect(cx + 2, cy + 2, cell_w - 4, cell_h - 4, 7, pal.accent);
+                } else if is_hov {
+                    fb.fill_rounded_rect(cx + 2, cy + 2, cell_w - 4, cell_h - 4, 7, hover_bg);
                 }
                 let ix = cx + cell_w.saturating_sub(26) / 2;
                 let iy = cy + 6;
@@ -3212,12 +3671,25 @@ impl FilesApp {
                     item.is_dir,
                     item.is_disk,
                 );
-                fb.draw_str_centered(cx, cy + 36, cell_w.saturating_sub(4), &item.name, pal.text_primary, None);
+                let label_fg = if is_sel { color::WHITE } else { pal.text_primary };
+                fb.draw_str_centered(cx, cy + 38, cell_w.saturating_sub(4), &item.name, label_fg, None);
             }
+            let total_rows = (self.entries.len() + cols - 1) / cols;
+            let scroll_row = self.scroll / cols;
+            fb.draw_apple_scrollbar(
+                ex + ew.saturating_sub(9),
+                ey + 4,
+                eh.saturating_sub(8),
+                scroll_row,
+                max_rows,
+                total_rows,
+                self.hover_scrollbar,
+                !is_light,
+            );
         } else {
-            let row_h = 16usize;
-            let max_rows = eh.saturating_sub(8) / row_h;
-            self.visible_rows.set(max_rows.max(1));
+            let row_h = 18usize;
+            let max_rows = (eh.saturating_sub(8) / row_h).max(1);
+            self.visible_rows.set(max_rows);
             for (r, item) in self
                 .entries
                 .iter()
@@ -3227,26 +3699,37 @@ impl FilesApp {
             {
                 let idx = self.scroll + r;
                 let ry = ey + 4 + r * row_h;
-                if self.selected == Some(idx) {
-                    fb.fill_rect(ex + 2, ry, ew.saturating_sub(4), row_h, color::TASKBAR_TAB_ACTIVE);
+                let is_sel = self.selected == Some(idx);
+                let is_hov = !is_sel && self.hover_item == Some(idx);
+                if is_sel {
+                    fb.fill_rounded_rect(ex + 3, ry, list_w.saturating_sub(4), row_h - 1, 5, pal.accent);
+                } else if is_hov {
+                    fb.fill_rounded_rect(ex + 3, ry, list_w.saturating_sub(4), row_h - 1, 5, hover_bg);
+                } else if r % 2 == 1 {
+                    fb.fill_rect(ex + 3, ry, list_w.saturating_sub(4), row_h - 1, zebra_bg);
                 }
                 let is_wapp = !item.is_dir && item.name.to_ascii_lowercase().ends_with(".wapp");
-                let (tag, tag_col) = if item.is_app {
+                let (tag, tag_col) = if is_sel {
+                    (
+                        if item.is_app { "[APP ]" } else if is_wapp { "[WAPP]" } else if item.is_img { "[IMG ]" } else if item.is_lnk { "[LNK ]" } else if item.is_dir { "[DIR ]" } else if item.is_disk { "[DISK]" } else { "[RAM ]" },
+                        color::WHITE,
+                    )
+                } else if item.is_app {
                     ("[APP ]", pal.accent_bright)
                 } else if is_wapp {
-                    ("[WAPP]", color::DOT_GREEN)
+                    ("[WAPP]", Color::rgb(34, 168, 76))
                 } else if item.is_img {
-                    ("[IMG ]", Color::rgb(236, 72, 153))
+                    ("[IMG ]", Color::rgb(218, 62, 138))
                 } else if item.is_lnk {
-                    ("[LNK ]", color::TERM_CYAN)
+                    ("[LNK ]", pal.accent_bright)
                 } else if item.is_dir {
-                    ("[DIR ]", color::TERM_AMBER)
+                    ("[DIR ]", Color::rgb(208, 128, 16))
                 } else if item.is_disk {
-                    ("[DISK]", color::TERM_CYAN)
+                    ("[DISK]", pal.accent)
                 } else {
-                    ("[RAM ]", color::TERM_GREEN)
+                    ("[RAM ]", Color::rgb(34, 168, 76))
                 };
-                fb.draw_str(ex + 6, ry + 4, tag, tag_col, None);
+                fb.draw_str(ex + 7, ry + 5, tag, tag_col, None);
                 let size_str = if item.is_app {
                     String::from("<app>")
                 } else if item.is_dir {
@@ -3257,31 +3740,42 @@ impl FilesApp {
                     format!("{}B", item.size)
                 };
                 let size_cols = size_str.len();
-                let name_max_w = ew.saturating_sub(68 + size_cols * 8);
-                fb.draw_str_clipped(ex + 62, ry + 4, name_max_w, &item.name, color::TEXT_PRIMARY, None);
-                if ew > (size_cols + 2) * 8 {
+                let name_max_w = list_w.saturating_sub(70 + size_cols * 8);
+                let name_fg = if is_sel { color::WHITE } else { pal.text_primary };
+                let size_fg = if is_sel { Color::rgb(228, 240, 255) } else { pal.text_muted };
+                fb.draw_str_clipped(ex + 62, ry + 5, name_max_w, &item.name, name_fg, None);
+                if list_w > (size_cols + 2) * 8 {
                     fb.draw_str(
-                        ex + ew - (size_cols + 1) * 8,
-                        ry + 4,
+                        ex + list_w - (size_cols + 1) * 8,
+                        ry + 5,
                         size_str.as_str(),
-                        color::TEXT_MUTED,
+                        size_fg,
                         None,
                     );
                 }
             }
+            fb.draw_apple_scrollbar(
+                ex + ew.saturating_sub(9),
+                ey + 4,
+                eh.saturating_sub(8),
+                self.scroll,
+                max_rows,
+                self.entries.len(),
+                self.hover_scrollbar,
+                !is_light,
+            );
         }
 
-        // Bottom Quick Look Preview Bar
-        let py = ey + eh + 4;
-        let ph = ch.saturating_sub(TOOLBAR_H + eh + 14);
+        // Quick Look Preview Bar
+        let ph = status_y.saturating_sub(py + 4);
         if ph >= 28 {
-            fb.fill_rect(ex, py, ew, ph, pal.surface_alt);
-            fb.draw_rect_outline(ex, py, ew, ph, 1, pal.win_border);
+            fb.fill_rounded_rect(ex, py, ew, ph, 6, pal.surface_alt);
+            fb.draw_rounded_rect_outline(ex, py, ew, ph, 6, pal.win_border);
             if self.renaming {
                 let max_c = ew.saturating_sub(14) / 8;
                 let msg = format!("Rename: {}_  (Enter=Save, Esc=Cancel)", self.rename_buf);
                 for (ci, ch_val) in msg.chars().take(max_c).enumerate() {
-                    fb.draw_char(ex + 6 + ci * 8, py + 8, ch_val, color::TERM_AMBER, None);
+                    fb.draw_char(ex + 6 + ci * 8, py + 8, ch_val, Color::rgb(208, 128, 16), None);
                 }
             } else if self.filter_active {
                 let max_c = ew.saturating_sub(14) / 8;
@@ -3366,8 +3860,44 @@ impl FilesApp {
                     draw_button(fb, ex + ew - 54, py + 9, 48, 22, i18n::tr("+DT", "+桌面"), pal.accent);
                 }
             } else {
-                fb.draw_str(ex + 6, py + 12, i18n::tr("Empty folder", "空文件夹"), pal.text_muted, None);
+                fb.draw_str(
+                    ex + 8,
+                    py + 14,
+                    i18n::tr("Select an item for Quick Look preview", "选择项目以查看快速预览"),
+                    pal.text_muted,
+                    None,
+                );
             }
+        }
+
+        // Bottom Status Bar (`N items · X KiB` + active filter pill)
+        fb.fill_rect(ox, status_y, cw, FINDER_STATUS_H, pal.title_inactive);
+        fb.draw_hline(ox, status_y, cw, pal.win_border);
+        let total_bytes: usize = self.entries.iter().map(|e| e.size).sum();
+        let total_kib = (total_bytes + 1023) / 1024;
+        let summary = if i18n::is_zh() {
+            format!("{} 项 · {} KiB", self.entries.len(), total_kib)
+        } else {
+            format!("{} items · {} KiB", self.entries.len(), total_kib)
+        };
+        ttf::draw_str(fb, ox + 10, status_y + 4, &summary, 11, pal.text_muted, cw.saturating_sub(130));
+        if !self.filter_buf.is_empty() {
+            let pill = format!("Filter: /{}", self.filter_buf);
+            let pw_pill = (ttf::text_width_px(&pill, 11) + 12).min(140);
+            let px_pill = ox + cw.saturating_sub(pw_pill + 8);
+            fb.fill_rounded_rect(px_pill, status_y + 3, pw_pill, 14, 7, pal.accent);
+            ttf::draw_str(fb, px_pill + 6, status_y + 4, &pill, 11, color::WHITE, pw_pill.saturating_sub(10));
+        } else if cw >= 240 {
+            let st_w = ttf::text_width_px(&self.status, 11).min(140);
+            ttf::draw_str(
+                fb,
+                ox + cw.saturating_sub(st_w + 10),
+                status_y + 4,
+                &self.status,
+                11,
+                pal.text_muted,
+                st_w,
+            );
         }
     }
 }
@@ -3391,6 +3921,10 @@ pub struct AppStoreApp {
     scroll: usize,
     status_line: String,
     status_is_error: bool,
+    hover_tab: Option<u8>,
+    hover_card: Option<usize>,
+    hover_btn: Option<(usize, u8)>,
+    hover_scrollbar: bool,
 }
 
 impl AppStoreApp {
@@ -3400,7 +3934,75 @@ impl AppStoreApp {
             scroll: 0,
             status_line: String::from("Signed .wapp Store | Root CA Ed25519 verified | /disk/apps/"),
             status_is_error: false,
+            hover_tab: None,
+            hover_card: None,
+            hover_btn: None,
+            hover_scrollbar: false,
         }
+    }
+
+    #[inline]
+    fn card_height(ch: usize) -> usize {
+        if ch >= 220 { 50 } else { 44 }
+    }
+
+    pub fn update_hover(&mut self, win: &Window, mx: usize, my: usize) -> bool {
+        let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        let new_tab = if my >= oy + 5 && my < oy + 23 {
+            if mx >= ox + 8 && mx < ox + 78 {
+                Some(0)
+            } else if mx >= ox + 82 && mx < ox + 158 {
+                Some(1)
+            } else if mx >= ox + 162 && mx < ox + 228 {
+                Some(2)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let card_x = ox + 8;
+        let card_w = cw.saturating_sub(24);
+        let card_y0 = oy + TOOLBAR_H + 8;
+        let card_h = Self::card_height(ch);
+        let max_cards = ch.saturating_sub(TOOLBAR_H + 46) / card_h;
+        let mut new_card = None;
+        let mut new_btn = None;
+        if mx >= card_x && mx < card_x + card_w && my >= card_y0 && max_cards > 0 {
+            let slot = (my - card_y0) / card_h;
+            let cy = card_y0 + slot * card_h;
+            if slot < max_cards && my < cy + card_h.saturating_sub(6) {
+                new_card = Some(slot);
+                let btn_y = cy + (card_h.saturating_sub(26)) / 2;
+                if my >= btn_y && my < btn_y + 22 {
+                    if mx >= card_x + card_w.saturating_sub(42) && mx < card_x + card_w.saturating_sub(6) {
+                        new_btn = Some((slot, 3));
+                    } else if mx >= card_x + card_w.saturating_sub(66) && mx < card_x + card_w.saturating_sub(6) {
+                        new_btn = Some((slot, 0));
+                    } else if mx >= card_x + card_w.saturating_sub(96) && mx < card_x + card_w.saturating_sub(46) {
+                        new_btn = Some((slot, 2));
+                    } else if mx >= card_x + card_w.saturating_sub(148) && mx < card_x + card_w.saturating_sub(100) {
+                        new_btn = Some((slot, 1));
+                    }
+                }
+            }
+        }
+        let list_h = ch.saturating_sub(TOOLBAR_H + 46);
+        let new_sb = mx >= ox + cw.saturating_sub(12)
+            && mx < ox + cw
+            && my >= card_y0
+            && my < card_y0 + list_h;
+        let changed = new_tab != self.hover_tab
+            || new_card != self.hover_card
+            || new_btn != self.hover_btn
+            || new_sb != self.hover_scrollbar;
+        self.hover_tab = new_tab;
+        self.hover_card = new_card;
+        self.hover_btn = new_btn;
+        self.hover_scrollbar = new_sb;
+        changed
     }
 
     pub fn sync_external_notice(&mut self, msg: String, is_err: bool) {
@@ -3476,9 +4078,9 @@ impl AppStoreApp {
         }
 
         let card_x = ox + 8;
-        let card_w = cw.saturating_sub(16);
-        let card_y0 = oy + TOOLBAR_H + 6;
-        let card_h = 44usize;
+        let card_w = cw.saturating_sub(24);
+        let card_y0 = oy + TOOLBAR_H + 8;
+        let card_h = Self::card_height(ch);
         let max_cards = ch.saturating_sub(TOOLBAR_H + 46) / card_h;
 
         if self.view == StoreView::Bundles {
@@ -3490,11 +4092,11 @@ impl AppStoreApp {
                 let inst = pkg::is_installed(spec.id);
                 let cy = card_y0 + shown_idx * card_h;
                 shown_idx += 1;
-                let btn_y = cy + 10;
-                if my >= btn_y && my < btn_y + 20 {
+                let btn_y = cy + (card_h.saturating_sub(26)) / 2;
+                if my >= btn_y && my < btn_y + 22 {
                     if !inst {
-                        let gx = card_x + card_w.saturating_sub(60);
-                        if mx >= gx && mx < gx + 52 {
+                        let gx = card_x + card_w.saturating_sub(62);
+                        if mx >= gx && mx < gx + 54 {
                             match pkg::install(spec.id) {
                                 Ok(p) => {
                                     self.status_is_error = false;
@@ -3509,9 +4111,9 @@ impl AppStoreApp {
                             }
                         }
                     } else {
-                        let ox_open = card_x + card_w.saturating_sub(146);
-                        let ox_dt = card_x + card_w.saturating_sub(94);
-                        let ox_del = card_x + card_w.saturating_sub(42);
+                        let ox_open = card_x + card_w.saturating_sub(148);
+                        let ox_dt = card_x + card_w.saturating_sub(96);
+                        let ox_del = card_x + card_w.saturating_sub(44);
                         if mx >= ox_open && mx < ox_open + 46 {
                             match pkg::launch(spec.id) {
                                 Ok(LaunchResult::Output(txt)) => {
@@ -3566,7 +4168,7 @@ impl AppStoreApp {
                                 }
                             }
                         }
-                        if mx >= ox_del && mx < ox_del + 36 {
+                        if mx >= ox_del && mx < ox_del + 38 {
                             match pkg::remove(spec.id) {
                                 Ok(()) => {
                                     self.status_is_error = false;
@@ -3599,11 +4201,11 @@ impl AppStoreApp {
             }
             let cy = card_y0 + shown_idx * card_h;
             shown_idx += 1;
-            let btn_y = cy + 10;
-            if my >= btn_y && my < btn_y + 20 {
+            let btn_y = cy + (card_h.saturating_sub(26)) / 2;
+            if my >= btn_y && my < btn_y + 22 {
                 if !inst {
-                    let gx = card_x + card_w.saturating_sub(64);
-                    if mx >= gx && mx < gx + 56 {
+                    let gx = card_x + card_w.saturating_sub(66);
+                    if mx >= gx && mx < gx + 58 {
                         match store_live::install_catalog_app(item.id) {
                             Ok(rec) => {
                                 let short_sha = &rec.sha256_hex[..12.min(rec.sha256_hex.len())];
@@ -3622,9 +4224,9 @@ impl AppStoreApp {
                         }
                     }
                 } else {
-                    let ox_open = card_x + card_w.saturating_sub(146);
-                    let ox_dt = card_x + card_w.saturating_sub(94);
-                    let ox_del = card_x + card_w.saturating_sub(42);
+                    let ox_open = card_x + card_w.saturating_sub(148);
+                    let ox_dt = card_x + card_w.saturating_sub(96);
+                    let ox_del = card_x + card_w.saturating_sub(44);
                     if mx >= ox_open && mx < ox_open + 46 {
                         match store_live::launch_app(item.id) {
                             Ok(out) => {
@@ -3665,7 +4267,7 @@ impl AppStoreApp {
                             }
                         }
                     }
-                    if mx >= ox_del && mx < ox_del + 36 {
+                    if mx >= ox_del && mx < ox_del + 38 {
                         match store_live::uninstall_app(item.id) {
                             Ok(()) => {
                                 shortcuts::remove_for_package(item.id);
@@ -3693,39 +4295,35 @@ impl AppStoreApp {
         if cw < 200 || ch < 140 {
             return;
         }
+        let is_light = pal.win_bg.r > 180;
+        let card_tint = if is_light {
+            Color::rgb(255, 255, 255)
+        } else {
+            Color::rgb(255, 255, 255)
+        };
+        let status_bg = if is_light {
+            Color::rgb(236, 239, 246)
+        } else {
+            pal.term_bg
+        };
 
         fb.fill_rect(ox, oy, cw, ch, pal.win_bg);
         fb.fill_rect(ox, oy, cw, TOOLBAR_H, pal.title_inactive);
         fb.draw_hline(ox, oy + TOOLBAR_H, cw, pal.win_border);
 
-        draw_button(
-            fb,
-            ox + 8,
-            oy + 5,
-            70,
-            18,
-            i18n::tr("Discover", "精选"),
-            if self.view == StoreView::Discover { pal.accent } else { pal.surface_alt },
-        );
-        draw_button(
-            fb,
-            ox + 82,
-            oy + 5,
-            76,
-            18,
-            i18n::tr("Installed", "已安装"),
-            if self.view == StoreView::Installed { pal.accent } else { pal.surface_alt },
-        );
+        let tab_bg = |active: bool, idx: u8| -> Color {
+            if active {
+                pal.accent
+            } else if self.hover_tab == Some(idx) {
+                pal.surface_alt.lighten(if is_light { 10 } else { 22 })
+            } else {
+                pal.surface_alt
+            }
+        };
+        draw_button(fb, ox + 8, oy + 5, 70, 18, i18n::tr("Discover", "精选"), tab_bg(self.view == StoreView::Discover, 0));
+        draw_button(fb, ox + 82, oy + 5, 76, 18, i18n::tr("Installed", "已安装"), tab_bg(self.view == StoreView::Installed, 1));
         if cw >= 260 {
-            draw_button(
-                fb,
-                ox + 162,
-                oy + 5,
-                66,
-                18,
-                i18n::tr("Bundles", "套件"),
-                if self.view == StoreView::Bundles { pal.accent } else { pal.surface_alt },
-            );
+            draw_button(fb, ox + 162, oy + 5, 66, 18, i18n::tr("Bundles", "套件"), tab_bg(self.view == StoreView::Bundles, 2));
         }
 
         let installed_records = store_live::list_installed_persistent();
@@ -3741,13 +4339,13 @@ impl AppStoreApp {
         if cw >= 390 + bw {
             let pill_x = ox + 234;
             let pill_w = 140usize;
-            fb.fill_rounded_rect(pill_x, oy + 5, pill_w, 18, 9, Color::rgb(16, 128, 84));
-            fb.draw_rounded_rect_outline_alpha(pill_x, oy + 5, pill_w, 18, 9, color::WHITE, 48);
+            fb.fill_rounded_rect(pill_x, oy + 5, pill_w, 18, 9, Color::rgb(22, 148, 92));
+            fb.draw_rounded_rect_outline_alpha(pill_x, oy + 5, pill_w, 18, 9, color::WHITE, 52);
             fb.draw_str_centered(pill_x, oy + 10, pill_w, "Ed25519 Verified", color::WHITE, None);
         } else if cw >= 306 + bw {
             let pill_x = ox + 234;
             let pill_w = 64usize;
-            fb.fill_rounded_rect(pill_x, oy + 5, pill_w, 18, 9, Color::rgb(16, 128, 84));
+            fb.fill_rounded_rect(pill_x, oy + 5, pill_w, 18, 9, Color::rgb(22, 148, 92));
             fb.draw_str_centered(pill_x, oy + 10, pill_w, "Ed25519", color::WHITE, None);
         }
 
@@ -3756,68 +4354,115 @@ impl AppStoreApp {
         }
 
         let card_x = ox + 8;
-        let card_w = cw.saturating_sub(16);
-        let card_y0 = oy + TOOLBAR_H + 6;
-        let card_h = 44usize;
+        let card_w = cw.saturating_sub(24);
+        let card_y0 = oy + TOOLBAR_H + 8;
+        let card_h = Self::card_height(ch);
+        let card_body_h = card_h.saturating_sub(6);
         let max_cards = ch.saturating_sub(TOOLBAR_H + 46) / card_h;
+        let list_h = ch.saturating_sub(TOOLBAR_H + 46);
+        let total_items: usize;
 
         if self.view == StoreView::Bundles {
+            let pkgs = pkg::catalog();
+            total_items = pkgs.len();
             let mut shown = 0usize;
-            for spec in pkg::catalog().iter().skip(self.scroll) {
+            for spec in pkgs.iter().skip(self.scroll) {
                 if shown >= max_cards {
                     break;
                 }
                 let inst = pkg::is_installed(spec.id);
                 let cy = card_y0 + shown * card_h;
+                let hovered = self.hover_card == Some(shown);
+                let slot = shown;
                 shown += 1;
 
-                fb.fill_rounded_rect(card_x, cy, card_w, card_h - 4, 8, pal.surface_alt);
-                fb.draw_rounded_rect_outline_alpha(card_x, cy, card_w, card_h - 4, 8, color::WHITE, 28);
-                icons::draw_pkg_icon(fb, card_x + 7, cy + 4, 32, spec.id);
+                let alpha = if is_light {
+                    if hovered { 242 } else { 208 }
+                } else if hovered {
+                    38
+                } else {
+                    20
+                };
+                fb.fill_rounded_rect_alpha(card_x, cy, card_w, card_body_h, 12, card_tint, alpha);
+                fb.draw_rounded_rect_outline_alpha(
+                    card_x,
+                    cy,
+                    card_w,
+                    card_body_h,
+                    12,
+                    if hovered { pal.accent_bright } else if is_light { pal.win_border } else { color::WHITE },
+                    if hovered { 156 } else if is_light { 160 } else { 32 },
+                );
+                icons::draw_pkg_icon(fb, card_x + 8, cy + (card_body_h.saturating_sub(32)) / 2, 32, spec.id);
 
                 let disp = if i18n::is_zh() { spec.display_name_zh } else { spec.display_name };
                 let desc = if i18n::is_zh() { spec.description_zh } else { spec.description };
                 let title = format!("{} v{} [{}]", disp, spec.version, spec.category);
-                let reserve = if inst { 200 } else { 114 };
+                let reserve = if inst { 202 } else { 118 };
                 let max_title_w = card_w.saturating_sub(reserve);
-                fb.draw_str_clipped(card_x + 46, cy + 7, max_title_w, &title, pal.text_primary, None);
-                fb.draw_str_clipped(card_x + 46, cy + 23, max_title_w, desc, pal.text_muted, None);
+                ttf::draw_str(fb, card_x + 48, cy + 7, &title, 12, pal.text_primary, max_title_w);
+                ttf::draw_str(fb, card_x + 48, cy + 24, desc, 11, pal.text_muted, max_title_w);
 
+                let btn_y = cy + (card_body_h.saturating_sub(20)) / 2;
                 if !inst {
-                    draw_button(fb, card_x + card_w.saturating_sub(60), cy + 10, 52, 20, i18n::tr("GET", "获取"), pal.accent);
+                    let c = if self.hover_btn == Some((slot, 0)) { pal.accent.lighten(24) } else { pal.accent };
+                    draw_pill_button(fb, card_x + card_w.saturating_sub(62), btn_y, 54, 20, i18n::tr("GET", "获取"), c);
                 } else {
                     let pinned = shortcuts::has_package_shortcut(spec.id);
-                    draw_button(fb, card_x + card_w.saturating_sub(146), cy + 10, 46, 20, i18n::tr("OPEN", "打开"), color::DOT_GREEN);
-                    draw_button(
+                    let c_open = if self.hover_btn == Some((slot, 1)) { color::DOT_GREEN.lighten(24) } else { color::DOT_GREEN };
+                    let c_pin_base = if pinned { color::TERM_AMBER } else { pal.accent };
+                    let c_pin = if self.hover_btn == Some((slot, 2)) { c_pin_base.lighten(24) } else { c_pin_base };
+                    let c_del = if self.hover_btn == Some((slot, 3)) { color::DOT_RED.lighten(24) } else { color::DOT_RED };
+                    draw_pill_button(fb, card_x + card_w.saturating_sub(148), btn_y, 46, 20, i18n::tr("OPEN", "打开"), c_open);
+                    draw_pill_button(
                         fb,
-                        card_x + card_w.saturating_sub(94),
-                        cy + 10,
+                        card_x + card_w.saturating_sub(96),
+                        btn_y,
                         46,
                         20,
                         if pinned { i18n::tr("ON DT", "已钉") } else { i18n::tr("+DT", "+桌面") },
-                        if pinned { color::TERM_AMBER } else { pal.accent },
+                        c_pin,
                     );
-                    draw_button(fb, card_x + card_w.saturating_sub(42), cy + 10, 36, 20, i18n::tr("DEL", "卸载"), color::DOT_RED);
+                    draw_pill_button(fb, card_x + card_w.saturating_sub(44), btn_y, 38, 20, i18n::tr("DEL", "卸载"), c_del);
                 }
             }
         } else {
             let installed_only = self.view == StoreView::Installed;
+            let filtered: Vec<_> = catalog
+                .iter()
+                .filter(|it| !installed_only || store_live::is_installed(it.id))
+                .collect();
+            total_items = filtered.len();
             let mut shown = 0usize;
-            for item in catalog.iter().skip(self.scroll) {
-                let inst = store_live::is_installed(item.id);
-                if installed_only && !inst {
-                    continue;
-                }
+            for item in filtered.iter().skip(self.scroll) {
                 if shown >= max_cards {
                     break;
                 }
+                let inst = store_live::is_installed(item.id);
                 let cy = card_y0 + shown * card_h;
+                let hovered = self.hover_card == Some(shown);
+                let slot = shown;
                 shown += 1;
 
-                fb.fill_rounded_rect(card_x, cy, card_w, card_h - 4, 8, pal.surface_alt);
-                fb.draw_rounded_rect_outline_alpha(card_x, cy, card_w, card_h - 4, 8, color::WHITE, 28);
+                let alpha = if is_light {
+                    if hovered { 242 } else { 208 }
+                } else if hovered {
+                    38
+                } else {
+                    20
+                };
+                fb.fill_rounded_rect_alpha(card_x, cy, card_w, card_body_h, 12, card_tint, alpha);
+                fb.draw_rounded_rect_outline_alpha(
+                    card_x,
+                    cy,
+                    card_w,
+                    card_body_h,
+                    12,
+                    if hovered { pal.accent_bright } else if is_light { pal.win_border } else { color::WHITE },
+                    if hovered { 156 } else if is_light { 160 } else { 32 },
+                );
 
-                Self::draw_store_icon(fb, card_x + 7, cy + 4, 32, item.id);
+                Self::draw_store_icon(fb, card_x + 8, cy + (card_body_h.saturating_sub(32)) / 2, 32, item.id);
 
                 let title = format!("{} v{} [{}]", item.name, item.version, item.category);
                 let sub = if inst {
@@ -3825,96 +4470,121 @@ impl AppStoreApp {
                 } else {
                     format!("{} | {} KB | {}", item.developer, item.size_kb, item.description)
                 };
-                let reserve = if inst { 200 } else { 118 };
+                let reserve = if inst { 202 } else { 122 };
                 let max_title_w = card_w.saturating_sub(reserve);
-                fb.draw_str_clipped(card_x + 46, cy + 7, max_title_w, &title, pal.text_primary, None);
-                fb.draw_str_clipped(
-                    card_x + 46,
-                    cy + 23,
-                    max_title_w,
+                ttf::draw_str(fb, card_x + 48, cy + 7, &title, 12, pal.text_primary, max_title_w);
+                ttf::draw_str(
+                    fb,
+                    card_x + 48,
+                    cy + 24,
                     &sub,
-                    if inst { color::TERM_GREEN } else { pal.text_muted },
-                    None,
+                    11,
+                    if inst { Color::rgb(34, 168, 76) } else { pal.text_muted },
+                    max_title_w,
                 );
 
+                let btn_y = cy + (card_body_h.saturating_sub(20)) / 2;
                 if !inst {
-                    draw_button(
+                    let c = if self.hover_btn == Some((slot, 0)) { pal.accent.lighten(24) } else { pal.accent };
+                    draw_pill_button(
                         fb,
-                        card_x + card_w.saturating_sub(64),
-                        cy + 10,
-                        56,
+                        card_x + card_w.saturating_sub(66),
+                        btn_y,
+                        58,
                         20,
                         i18n::tr("GET", "安装"),
-                        pal.accent,
+                        c,
                     );
                 } else {
                     let pinned = shortcuts::has_package_shortcut(item.id);
-                    draw_button(
+                    let c_open = if self.hover_btn == Some((slot, 1)) { color::DOT_GREEN.lighten(24) } else { color::DOT_GREEN };
+                    let c_pin_base = if pinned { color::TERM_AMBER } else { pal.accent };
+                    let c_pin = if self.hover_btn == Some((slot, 2)) { c_pin_base.lighten(24) } else { c_pin_base };
+                    let c_del = if self.hover_btn == Some((slot, 3)) { color::DOT_RED.lighten(24) } else { color::DOT_RED };
+                    draw_pill_button(fb, card_x + card_w.saturating_sub(148), btn_y, 46, 20, i18n::tr("OPEN", "运行"), c_open);
+                    draw_pill_button(
                         fb,
-                        card_x + card_w.saturating_sub(146),
-                        cy + 10,
-                        46,
-                        20,
-                        i18n::tr("OPEN", "运行"),
-                        color::DOT_GREEN,
-                    );
-                    draw_button(
-                        fb,
-                        card_x + card_w.saturating_sub(94),
-                        cy + 10,
+                        card_x + card_w.saturating_sub(96),
+                        btn_y,
                         46,
                         20,
                         if pinned { i18n::tr("ON DT", "已钉") } else { i18n::tr("+DT", "+桌面") },
-                        if pinned { color::TERM_AMBER } else { pal.accent },
+                        c_pin,
                     );
-                    draw_button(
-                        fb,
-                        card_x + card_w.saturating_sub(42),
-                        cy + 10,
-                        36,
-                        20,
-                        i18n::tr("DEL", "卸载"),
-                        color::DOT_RED,
-                    );
+                    draw_pill_button(fb, card_x + card_w.saturating_sub(44), btn_y, 38, 20, i18n::tr("DEL", "卸载"), c_del);
                 }
             }
 
             if shown == 0 && installed_only {
-                fb.draw_str_clipped(
-                    card_x + 10,
+                ttf::draw_str(
+                    fb,
+                    card_x + 12,
                     card_y0 + 18,
-                    card_w.saturating_sub(20),
                     i18n::tr(
                         "No signed .wapp apps installed yet. Open Discover to install.",
                         "暂未安装签名 .wapp 应用，请切换到“精选”点击安装。",
                     ),
+                    12,
                     pal.text_muted,
-                    None,
+                    card_w.saturating_sub(24),
                 );
             }
         }
 
+        fb.draw_apple_scrollbar(
+            ox + cw.saturating_sub(11),
+            card_y0,
+            list_h,
+            self.scroll,
+            max_cards.max(1),
+            total_items,
+            self.hover_scrollbar,
+            !is_light,
+        );
+
         // Live status feedback banner
         let fy = oy + ch.saturating_sub(32);
-        fb.fill_rounded_rect(ox + 8, fy, cw.saturating_sub(16), 24, 6, pal.term_bg);
+        fb.fill_rounded_rect(ox + 8, fy, cw.saturating_sub(16), 24, 8, status_bg);
         fb.draw_rounded_rect_outline_alpha(
             ox + 8,
             fy,
             cw.saturating_sub(16),
             24,
-            6,
+            8,
             if self.status_is_error { color::DOT_RED } else { pal.win_border },
             200,
         );
-        fb.draw_str_clipped(
+        ttf::draw_str(
+            fb,
             ox + 14,
-            fy + 8,
-            cw.saturating_sub(28),
+            fy + 6,
             &self.status_line,
-            if self.status_is_error { color::DOT_RED } else { color::TERM_CYAN },
-            None,
+            11,
+            if self.status_is_error { color::DOT_RED } else { pal.accent_bright },
+            cw.saturating_sub(28),
         );
     }
+}
+
+fn draw_pill_button(
+    fb: &mut Framebuffer,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    label: &str,
+    bg: Color,
+) {
+    let rad = (h / 2).max(6);
+    fb.fill_rounded_gradient_v(x, y, w, h, rad, bg.lighten(16), bg.darken(8));
+    if w > 12 {
+        fb.fill_rect_alpha(x + 6, y + 1, w - 12, 1, color::WHITE, 52);
+    }
+    fb.draw_rounded_rect_outline_alpha(x, y, w, h, rad, color::WHITE, 46);
+    let ty = y + h.saturating_sub(8) / 2;
+    let lum = (bg.r as u16 * 3 + bg.g as u16 * 6 + bg.b as u16) / 10;
+    let fg = if lum > 190 { Color::rgb(20, 22, 28) } else { color::WHITE };
+    fb.draw_str_centered(x, ty, w, label, fg, None);
 }
 
 fn draw_button(
@@ -4154,6 +4824,7 @@ pub struct CalculatorApp {
     pending_op: Option<char>,
     fresh_input: bool,
     error: bool,
+    hovered_cell: Option<(usize, usize)>,
 }
 
 const CALC_KEYS: [[&str; 4]; 5] = [
@@ -4172,6 +4843,53 @@ impl CalculatorApp {
             pending_op: None,
             fresh_input: true,
             error: false,
+            hovered_cell: None,
+        }
+    }
+
+    fn grid_geom(win: &Window) -> Option<(usize, usize, usize, usize, usize, usize, usize, usize, usize)> {
+        let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        if cw < 120 || ch < 160 {
+            return None;
+        }
+        let pad = 10usize;
+        let disp_h = if ch >= 220 { 58usize } else { 44usize };
+        let gx0 = ox + pad;
+        let gy0 = oy + 8 + disp_h + 8;
+        let gw = cw.saturating_sub(pad * 2);
+        let gh = (oy + ch).saturating_sub(gy0 + 8);
+        let cell_w = gw / 4;
+        let cell_h = gh / 5;
+        if cell_w < 12 || cell_h < 12 {
+            return None;
+        }
+        Some((ox, oy, cw, ch, disp_h, gx0, gy0, cell_w, cell_h))
+    }
+
+    pub fn update_hover(&mut self, win: &Window, mx: usize, my: usize) -> bool {
+        let next = if let Some((_, _, _, _, _, gx0, gy0, cell_w, cell_h)) = Self::grid_geom(win) {
+            if mx >= gx0 && my >= gy0 {
+                let col = (mx - gx0) / cell_w;
+                let row = (my - gy0) / cell_h;
+                if col < 4 && row < 5 {
+                    let norm_col = if row == 4 && col == 3 { 2 } else { col };
+                    Some((row, norm_col))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if next != self.hovered_cell {
+            self.hovered_cell = next;
+            true
+        } else {
+            false
         }
     }
 
@@ -4314,20 +5032,10 @@ impl CalculatorApp {
         if !just_pressed {
             return false;
         }
-        let (ox, oy) = win.client_origin();
-        let cw = win.w.saturating_sub(BORDER_W * 2);
-        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
-        if cw < 120 || ch < 180 {
+        let Some((_, _, _, _, _, gx0, gy0, cell_w, cell_h)) = Self::grid_geom(win) else {
             return false;
-        }
-        let pad = 10usize;
-        let gx0 = ox + pad;
-        let gy0 = oy + 52;
-        let gw = cw.saturating_sub(pad * 2);
-        let gh = ch.saturating_sub(62);
-        let cell_w = gw / 4;
-        let cell_h = gh / 5;
-        if mx < gx0 || my < gy0 || cell_w < 12 || cell_h < 12 {
+        };
+        if mx < gx0 || my < gy0 {
             return false;
         }
         let col = (mx - gx0) / cell_w;
@@ -4339,39 +5047,86 @@ impl CalculatorApp {
     }
 
     pub fn render(&self, fb: &mut Framebuffer, win: &Window, pal: ThemePalette) {
-        let (ox, oy) = win.client_origin();
-        let cw = win.w.saturating_sub(BORDER_W * 2);
-        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
-        if cw < 120 || ch < 160 {
+        let Some((ox, oy, cw, ch, disp_h, gx0, gy0, cell_w, cell_h)) = Self::grid_geom(win) else {
             return;
-        }
+        };
+        let is_light = pal.win_bg.r > 180;
+        let disp_bg = if is_light {
+            Color::rgb(255, 255, 255)
+        } else {
+            Color::rgb(22, 24, 30)
+        };
+        let num_bg = if is_light {
+            Color::rgb(236, 238, 244)
+        } else {
+            Color::rgb(52, 54, 62)
+        };
+        let fn_bg = if is_light {
+            Color::rgb(214, 218, 228)
+        } else {
+            Color::rgb(78, 82, 92)
+        };
+        let orange = Color::rgb(255, 149, 0);
 
         fb.fill_rect(ox, oy, cw, ch, pal.win_bg);
         let pad = 10usize;
         let disp_w = cw.saturating_sub(pad * 2);
-        fb.fill_rounded_rect(ox + pad, oy + 8, disp_w, 36, 6, pal.term_bg);
-        fb.draw_rounded_rect_outline(ox + pad, oy + 8, disp_w, 36, 6, pal.win_border);
+        fb.fill_rounded_rect(ox + pad, oy + 8, disp_w, disp_h, 10, disp_bg);
+        fb.draw_rounded_rect_outline_alpha(
+            ox + pad,
+            oy + 8,
+            disp_w,
+            disp_h,
+            10,
+            pal.win_border,
+            if is_light { 190 } else { 110 },
+        );
+
+        // Subtle expression preview above result when an operator is pending
+        if let Some(op) = self.pending_op {
+            let op_s = match op {
+                '/' => "/",
+                '*' => "x",
+                '-' => "-",
+                '+' => "+",
+                '%' => "%",
+                _ => "",
+            };
+            let expr = format!("{} {}", self.acc, op_s);
+            let ew_px = ttf::text_width_px(&expr, 12).min(disp_w.saturating_sub(18));
+            let ex = ox + pad + disp_w.saturating_sub(ew_px + 10);
+            ttf::draw_str(fb, ex, oy + 12, &expr, 12, pal.text_muted, disp_w.saturating_sub(18));
+        }
 
         let disp = if self.error {
             String::from("Error")
         } else {
             format!("{}", self.cur)
         };
-        let max_c = disp_w.saturating_sub(16) / 8;
-        let shown_c = disp.len().min(max_c);
-        let dx = ox + pad + disp_w.saturating_sub(shown_c * 8 + 10);
-        for (i, ch_val) in disp.chars().take(max_c).enumerate() {
-            fb.draw_char(dx + i * 8, oy + 22, ch_val, color::TEXT_PRIMARY, None);
+        let avail_disp_w = disp_w.saturating_sub(20);
+        let has_ttf = ttf::info().is_some();
+        if has_ttf {
+            let mut px_sz = if disp_h >= 54 { 28u16 } else { 22u16 };
+            while px_sz > 14 && ttf::text_width_px(&disp, px_sz) > avail_disp_w {
+                px_sz -= 2;
+            }
+            let tw = ttf::text_width_px(&disp, px_sz).min(avail_disp_w);
+            let dx = ox + pad + disp_w.saturating_sub(tw + 10);
+            let dy = oy + 8 + disp_h.saturating_sub(px_sz as usize + 6);
+            ttf::draw_str(fb, dx, dy, &disp, px_sz, pal.text_primary, avail_disp_w);
+        } else {
+            let scale = if disp.len() * 16 <= avail_disp_w && disp_h >= 50 { 2usize } else { 1usize };
+            let tw = disp.len() * 8 * scale;
+            let dx = ox + pad + disp_w.saturating_sub(tw.min(avail_disp_w) + 10);
+            let dy = oy + 8 + disp_h.saturating_sub(8 * scale + 8);
+            if scale == 2 {
+                fb.draw_str_scaled(dx, dy, &disp, pal.text_primary, None, 2);
+            } else {
+                fb.draw_str_clipped(dx, dy, avail_disp_w, &disp, pal.text_primary, None);
+            }
         }
 
-        let gx0 = ox + pad;
-        let gy0 = oy + 52;
-        let gw = disp_w;
-        let gh = ch.saturating_sub(62);
-        let cell_w = gw / 4;
-        let cell_h = gh / 5;
-        let orange = Color::rgb(255, 159, 10);
-
+        let show_ac = self.cur == 0 && self.pending_op.is_none() && self.fresh_input;
         for row in 0..5 {
             for col in 0..4 {
                 if row == 4 && col == 3 {
@@ -4386,23 +5141,96 @@ impl CalculatorApp {
                     cell_w.saturating_sub(6)
                 };
                 let bh = cell_h.saturating_sub(6);
-                let bg = if col == 3 || (row == 4 && col == 2) {
+                let is_op_col = col == 3;
+                let is_eq = row == 4 && col == 2;
+                let op_ch = tok.chars().next();
+                let op_active = is_op_col && self.pending_op == op_ch && self.fresh_input;
+                let hovered = self.hovered_cell == Some((row, col));
+
+                let base_bg = if op_active {
+                    color::WHITE
+                } else if is_op_col || is_eq {
                     orange
                 } else if row == 0 {
-                    pal.title_active.lighten(18)
+                    fn_bg
                 } else {
-                    pal.surface_alt
+                    num_bg
                 };
-                let fg = if col == 3 || (row == 4 && col == 2) {
+                let bg = if hovered {
+                    if op_active {
+                        Color::rgb(255, 245, 232)
+                    } else {
+                        base_bg.lighten(22)
+                    }
+                } else {
+                    base_bg
+                };
+                let fg = if op_active {
+                    orange
+                } else if is_op_col || is_eq {
                     color::WHITE
                 } else {
                     pal.text_primary
                 };
-                fb.fill_rounded_gradient_v(bx, by, bw, bh, 8, bg.lighten(12), bg.darken(8));
-                fb.draw_rounded_rect_outline_alpha(bx, by, bw, bh, 8, color::WHITE, 32);
-                let tx = bx + bw.saturating_sub(tok.len() * 8) / 2;
-                let ty = by + bh.saturating_sub(8) / 2;
-                fb.draw_str(tx, ty, tok, fg, None);
+
+                let rad = (bh / 2).min(12);
+                fb.fill_rounded_gradient_v(bx, by, bw, bh, rad, bg.lighten(10), bg.darken(6));
+                fb.draw_rounded_rect_outline_alpha(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    rad,
+                    if op_active { orange } else if hovered { color::WHITE } else { pal.win_border },
+                    if op_active { 220 } else if hovered { 96 } else { 42 },
+                );
+
+                let cx = (bx + bw / 2) as i64;
+                let cy = (by + bh / 2) as i64;
+                match tok {
+                    "/" => {
+                        fb.draw_line_aa(cx - 5, cy, cx + 5, cy, 14, fg, 245);
+                        fb.draw_circle_aa(cx as isize * 2, (cy - 4) as isize * 2, 3, fg);
+                        fb.draw_circle_aa(cx as isize * 2, (cy + 4) as isize * 2, 3, fg);
+                    }
+                    "*" => {
+                        fb.draw_line_aa(cx - 4, cy - 4, cx + 4, cy + 4, 14, fg, 245);
+                        fb.draw_line_aa(cx + 4, cy - 4, cx - 4, cy + 4, 14, fg, 245);
+                    }
+                    "-" => {
+                        fb.draw_line_aa(cx - 5, cy, cx + 5, cy, 14, fg, 245);
+                    }
+                    "+" => {
+                        fb.draw_line_aa(cx - 5, cy, cx + 5, cy, 14, fg, 245);
+                        fb.draw_line_aa(cx, cy - 5, cx, cy + 5, 14, fg, 245);
+                    }
+                    "BS" => {
+                        // Apple backspace pentagon + inner X
+                        fb.draw_line_aa(cx - 6, cy, cx - 2, cy - 4, 12, fg, 240);
+                        fb.draw_line_aa(cx - 6, cy, cx - 2, cy + 4, 12, fg, 240);
+                        fb.draw_line_aa(cx - 2, cy - 4, cx + 6, cy - 4, 12, fg, 240);
+                        fb.draw_line_aa(cx - 2, cy + 4, cx + 6, cy + 4, 12, fg, 240);
+                        fb.draw_line_aa(cx + 6, cy - 4, cx + 6, cy + 4, 12, fg, 240);
+                        fb.draw_line_aa(cx, cy - 2, cx + 4, cy + 2, 10, fg, 240);
+                        fb.draw_line_aa(cx + 4, cy - 2, cx, cy + 2, 10, fg, 240);
+                    }
+                    _ => {
+                        let lbl = if tok == "C" {
+                            if show_ac { "AC" } else { "C" }
+                        } else {
+                            tok
+                        };
+                        let sz = if lbl.len() == 1 { 16u16 } else { 13u16 };
+                        let tw = ttf::text_width_px(lbl, sz).min(bw.saturating_sub(4));
+                        let tx = bx + bw.saturating_sub(tw) / 2;
+                        let ty = if has_ttf {
+                            by + bh.saturating_sub(sz as usize) / 2
+                        } else {
+                            by + bh.saturating_sub(8) / 2
+                        };
+                        ttf::draw_str(fb, tx, ty, lbl, sz, fg, bw.saturating_sub(4));
+                    }
+                }
             }
         }
     }
@@ -4434,6 +5262,8 @@ pub enum SettingsAction {
 pub struct SettingsApp {
     tab: u8,
     health_notice: Option<String>,
+    active_slider: Option<u8>,
+    hover_pos: Option<(usize, usize)>,
 }
 
 impl SettingsApp {
@@ -4441,6 +5271,72 @@ impl SettingsApp {
         Self {
             tab: 0,
             health_notice: None,
+            active_slider: None,
+            hover_pos: None,
+        }
+    }
+
+    pub fn update_hover(&mut self, win: &Window, mx: usize, my: usize) -> bool {
+        let next = if win.hit_test(mx, my) {
+            Some((mx, my))
+        } else {
+            None
+        };
+        let prev = self.hover_pos;
+        self.hover_pos = next;
+        match (prev, next) {
+            (None, None) => false,
+            (Some((ax, ay)), Some((bx, by))) => ax / 8 != bx / 8 || ay / 8 != by / 8,
+            _ => true,
+        }
+    }
+
+    pub fn end_drag(&mut self) {
+        self.active_slider = None;
+    }
+
+    pub fn is_dragging_slider(&self) -> bool {
+        self.active_slider.is_some()
+    }
+
+    pub fn handle_drag(&mut self, win: &Window, mx: usize, _my: usize) -> Option<SettingsAction> {
+        let slider = self.active_slider?;
+        let (_, _, _, cw, _, px, _, pw) = Self::content_geom(win);
+        if cw < 160 {
+            return None;
+        }
+        match slider {
+            0 if self.tab == 0 => {
+                let bar_x = px + 148;
+                let bar_w = pw.saturating_sub(186).max(40);
+                let rel = mx.saturating_sub(bar_x).min(bar_w);
+                let pct = (40 + ((rel * 60) / bar_w)).clamp(40, 100) as u8;
+                Some(SettingsAction::SetBrightness(pct))
+            }
+            1 if self.tab == 2 => {
+                let bar_x = px + 56;
+                let bar_w = pw.saturating_sub(104).max(40);
+                let rel = mx.saturating_sub(bar_x).min(bar_w);
+                let pct = ((rel * 100) / bar_w).min(100) as u8;
+                Some(SettingsAction::SetVolume(pct))
+            }
+            2 if self.tab == 2 => {
+                let bar_x = px + 56;
+                let bar_w = pw.saturating_sub(104).max(40);
+                let rel = mx.saturating_sub(bar_x).min(bar_w);
+                let pct = (40 + ((rel * 60) / bar_w)).clamp(40, 100) as u8;
+                Some(SettingsAction::SetBrightness(pct))
+            }
+            _ => None,
+        }
+    }
+
+    #[inline]
+    fn is_hovered(&self, x: usize, y: usize, w: usize, h: usize) -> bool {
+        if let Some((mx, my)) = self.hover_pos {
+            mx >= x && mx < x + w && my >= y && my < y + h
+        } else {
+            false
         }
     }
 
@@ -4550,6 +5446,7 @@ impl SettingsApp {
                     let bar_x = px + 148;
                     let bar_w = pw.saturating_sub(186).max(40);
                     if mx >= bar_x && mx < bar_x + bar_w {
+                        self.active_slider = Some(0);
                         let rel = mx.saturating_sub(bar_x).min(bar_w);
                         let pct = (40 + ((rel * 60) / bar_w)).clamp(40, 100) as u8;
                         return Some(SettingsAction::SetBrightness(pct));
@@ -4577,6 +5474,7 @@ impl SettingsApp {
                         return Some(SettingsAction::ToggleMute);
                     }
                     if mx >= bar_x && mx < bar_x + bar_w {
+                        self.active_slider = Some(1);
                         let rel = mx.saturating_sub(bar_x).min(bar_w);
                         let pct = ((rel * 100) / bar_w).min(100) as u8;
                         return Some(SettingsAction::SetVolume(pct));
@@ -4589,6 +5487,7 @@ impl SettingsApp {
                     let bar_x = px + 56;
                     let bar_w = pw.saturating_sub(104).max(40);
                     if mx >= bar_x && mx < bar_x + bar_w {
+                        self.active_slider = Some(2);
                         let rel = mx.saturating_sub(bar_x).min(bar_w);
                         let pct = (40 + ((rel * 60) / bar_w)).clamp(40, 100) as u8;
                         return Some(SettingsAction::SetBrightness(pct));
@@ -4597,14 +5496,14 @@ impl SettingsApp {
             }
             3 => {
                 // Tab 3: Bare-Metal PC Hardware Readiness, HTTP :8080 & Network/MicroVM Prefs
-                if my >= py + 122 && my < py + 146 && mx >= px && mx < px + 220usize.min(pw) {
+                if my >= py + 122 && my < py + 150 && mx >= px && mx < px + pw {
                     return Some(SettingsAction::ToggleHttpd);
                 }
                 let net_card_y = py + 168;
                 let pill_y = net_card_y + 30;
                 let pill_gap = 6usize;
                 let pill_w = pw.saturating_sub(16 + pill_gap) / 2;
-                if pill_w >= 48 && my >= pill_y && my < pill_y + 24 {
+                if pill_w >= 48 && my >= pill_y && my < pill_y + 26 {
                     let p1_x = px + 8;
                     let p2_x = p1_x + pill_w + pill_gap;
                     if mx >= p1_x && mx < p1_x + pill_w {
@@ -4697,16 +5596,28 @@ impl SettingsApp {
             for (i, &lbl) in nav_labels.iter().enumerate() {
                 let ry = oy + 14 + i * 34;
                 let sel = self.tab as usize == i;
+                let hov = !sel && self.is_hovered(ox + 8, ry, 116, 28);
                 if sel {
                     fb.fill_rounded_rect(ox + 8, ry, 116, 28, 7, pal.accent);
+                } else if hov {
+                    fb.fill_rounded_rect_alpha(
+                        ox + 8,
+                        ry,
+                        116,
+                        28,
+                        7,
+                        if is_light { Color::rgb(0, 0, 0) } else { color::WHITE },
+                        if is_light { 18 } else { 22 },
+                    );
                 }
-                fb.draw_str_clipped(
+                ttf::draw_str(
+                    fb,
                     ox + 18,
-                    ry + 9,
-                    98,
+                    ry + 7,
                     lbl,
+                    12,
                     if sel { color::WHITE } else { pal.text_primary },
-                    None,
+                    98,
                 );
             }
             // Bottom compact version footer on sidebar
@@ -4714,7 +5625,7 @@ impl SettingsApp {
                 ox + 14,
                 oy + ch.saturating_sub(22),
                 110,
-                "WMOS v66.0.0",
+                "WMOS v67.0.0",
                 pal.text_muted,
                 None,
             );
@@ -4730,13 +5641,14 @@ impl SettingsApp {
             for (i, &lbl) in compact_labels.iter().enumerate() {
                 let tx = ox + 8 + i * tw;
                 let sel = self.tab as usize == i;
+                let hov = !sel && self.is_hovered(tx + 2, oy + 6, tw.saturating_sub(4), 22);
                 fb.fill_rounded_rect(
                     tx + 2,
                     oy + 6,
                     tw.saturating_sub(4),
                     22,
                     6,
-                    if sel { pal.accent } else { pal.surface_alt },
+                    if sel { pal.accent } else if hov { pal.surface_alt.lighten(18) } else { pal.surface_alt },
                 );
                 fb.draw_str_centered(
                     tx + 2,
@@ -4845,16 +5757,25 @@ impl SettingsApp {
 
                 let fit_y = wp_y + 2 * (card_h + 6) + 4;
                 let fit_lbl = format!("{}: {}", i18n::tr("Fit", "适配"), wp_info.fit.label());
-                fb.fill_rounded_rect(px, fit_y, 96, 24, 6, card_bg);
-                fb.draw_rounded_rect_outline(px, fit_y, 96, 24, 6, pal.win_border);
+                let fit_hov = self.is_hovered(px, fit_y, 96, 24);
+                fb.fill_rounded_rect(px, fit_y, 96, 24, 6, if fit_hov { card_bg.lighten(14) } else { card_bg });
+                fb.draw_rounded_rect_outline(px, fit_y, 96, 24, 6, if fit_hov { pal.accent } else { pal.win_border });
                 fb.draw_str_centered(px, fit_y + 8, 96, &fit_lbl, pal.text_primary, None);
 
                 fb.draw_str_clipped(px + 104, fit_y + 8, 42, i18n::tr("Lum", "亮度"), pal.text_muted, None);
                 let bar_x = px + 148;
                 let bar_w = pw.saturating_sub(186).max(40);
-                fb.fill_rounded_rect(bar_x, fit_y + 8, bar_w, 8, 4, pal.surface_alt);
-                let fill = (bar_w * ((brightness_pct as usize).saturating_sub(40))) / 60;
-                fb.fill_rounded_rect(bar_x, fit_y + 8, fill.max(6), 8, 4, Color::rgb(250, 204, 21));
+                let lum_norm = (((brightness_pct.clamp(40, 100) - 40) as usize * 100) / 60).min(100) as u8;
+                let lum_hov = self.active_slider == Some(0) || self.is_hovered(bar_x, fit_y, bar_w, 24);
+                fb.draw_apple_slider(
+                    bar_x,
+                    fit_y + 5,
+                    bar_w,
+                    lum_norm,
+                    Color::rgb(250, 198, 24),
+                    lum_hov,
+                    !is_light,
+                );
                 let bp = format!("{}%", brightness_pct);
                 fb.draw_str_clipped(bar_x + bar_w + 6, fit_y + 8, 34, &bp, pal.text_primary, None);
 
@@ -4881,54 +5802,44 @@ impl SettingsApp {
                     pal.text_primary,
                     None,
                 );
-                let rows = [
+                // Row 0: Language selector pill
+                let r0_y = py + 24;
+                let r0_hov = self.is_hovered(px, r0_y, pw, 28);
+                fb.fill_rounded_rect(px, r0_y, pw, 28, 8, if r0_hov { card_bg.lighten(10) } else { card_bg });
+                fb.draw_rounded_rect_outline(px, r0_y, pw, 28, 8, if r0_hov { pal.accent } else { pal.win_border });
+                ttf::draw_str(fb, px + 10, r0_y + 7, i18n::tr("System Language", "系统显示语言"), 12, pal.text_primary, pw.saturating_sub(118));
+                let pill_w = 96usize.min(pw / 3);
+                let pill_x = px + pw.saturating_sub(pill_w + 8);
+                fb.fill_rounded_rect(pill_x, r0_y + 5, pill_w, 18, 9, pal.accent);
+                fb.draw_str_centered(
+                    pill_x,
+                    r0_y + 9,
+                    pill_w,
+                    i18n::tr("English", "简体中文"),
+                    color::WHITE,
+                    None,
+                );
+
+                // Row 1 & Row 2: Tactile Apple capsule toggles
+                let toggle_rows = [
                     (
-                        i18n::tr("System Language", "系统显示语言"),
-                        i18n::tr("English (Click to switch)", "简体中文 (点击切换)"),
-                        true,
-                    ),
-                    (
+                        py + 60,
                         i18n::tr("Touch Virtual Keyboard", "触控虚拟软键盘 (手机/平板)"),
-                        if vkb_open {
-                            i18n::tr("Visible", "已开启")
-                        } else {
-                            i18n::tr("Hidden", "已收起")
-                        },
                         vkb_open,
                     ),
                     (
+                        py + 96,
                         i18n::tr("Apple Continuity Handoff", "苹果多端无缝接力 (Handoff)"),
-                        if continuity_on {
-                            i18n::tr("Enabled", "已开启")
-                        } else {
-                            i18n::tr("Off", "已关闭")
-                        },
                         continuity_on,
                     ),
                 ];
-                for (i, &(title, state_txt, on)) in rows.iter().enumerate() {
-                    let ry = py + 24 + i * 36;
-                    fb.fill_rounded_rect(px, ry, pw, 28, 8, card_bg);
-                    fb.draw_rounded_rect_outline(px, ry, pw, 28, 8, pal.win_border);
-                    fb.draw_str_clipped(px + 10, ry + 10, pw.saturating_sub(118), title, pal.text_primary, None);
-                    let pill_w = 96usize.min(pw / 3);
-                    let pill_x = px + pw.saturating_sub(pill_w + 8);
-                    fb.fill_rounded_rect(
-                        pill_x,
-                        ry + 5,
-                        pill_w,
-                        18,
-                        9,
-                        if on { pal.accent } else { pal.surface_alt },
-                    );
-                    fb.draw_str_centered(
-                        pill_x,
-                        ry + 9,
-                        pill_w,
-                        state_txt,
-                        if on { color::WHITE } else { pal.text_muted },
-                        None,
-                    );
+                for &(ry, title, on) in &toggle_rows {
+                    let hov = self.is_hovered(px, ry, pw, 28);
+                    fb.fill_rounded_rect(px, ry, pw, 28, 8, if hov { card_bg.lighten(10) } else { card_bg });
+                    fb.draw_rounded_rect_outline(px, ry, pw, 28, 8, if hov { pal.accent } else { pal.win_border });
+                    ttf::draw_str(fb, px + 10, ry + 7, title, 12, pal.text_primary, pw.saturating_sub(58));
+                    let tx = px + pw.saturating_sub(44);
+                    fb.draw_apple_toggle(tx, ry + 4, on, hov, !is_light);
                 }
 
                 let lic = license::info();
@@ -4936,7 +5847,7 @@ impl SettingsApp {
                 fb.fill_rounded_rect(px, about_y, pw, 64, 8, card_bg);
                 fb.draw_rounded_rect_outline(px, about_y, pw, 64, 8, pal.win_border);
                 let l1 = format!(
-                    "WMOS v66.0.0 Unified OS | {}x{} ({})",
+                    "WMOS v67.0.0 Unified OS | {}x{} ({})",
                     fb.width(),
                     fb.height(),
                     fb.resolution_tier()
@@ -4976,15 +5887,21 @@ impl SettingsApp {
                 );
                 let bar_x = px + 56;
                 let bar_w = pw.saturating_sub(104).max(40);
-                fb.fill_rounded_rect(bar_x, py + 38, bar_w, 8, 4, pal.surface_alt);
-                let vfill = if muted { 0 } else { (bar_w * (vol_pct as usize).min(100)) / 100 };
-                if vfill > 0 {
-                    fb.fill_rounded_rect(bar_x, py + 38, vfill.max(6), 8, 4, pal.accent_bright);
-                }
+                let vol_hov = self.active_slider == Some(1) || self.is_hovered(bar_x, py + 28, bar_w, 28);
+                fb.draw_apple_slider(
+                    bar_x,
+                    py + 35,
+                    bar_w,
+                    if muted { 0 } else { vol_pct },
+                    pal.accent_bright,
+                    vol_hov,
+                    !is_light,
+                );
                 let vl = format!("{}%", vol_pct);
                 fb.draw_str_clipped(bar_x + bar_w + 8, py + 38, 36, &vl, pal.text_primary, None);
 
-                fb.fill_rounded_rect(px, py + 64, 150, 26, 7, pal.accent);
+                let chime_hov = self.is_hovered(px, py + 64, 150, 26);
+                fb.fill_rounded_rect(px, py + 64, 150, 26, 7, if chime_hov { pal.accent.lighten(20) } else { pal.accent });
                 fb.draw_str_centered(
                     px,
                     py + 73,
@@ -5007,9 +5924,17 @@ impl SettingsApp {
                 fb.fill_rounded_rect(px, py + 112, pw, 28, 8, card_bg);
                 fb.draw_rounded_rect_outline(px, py + 112, pw, 28, 8, pal.win_border);
                 fb.draw_str_clipped(px + 10, py + 122, 44, i18n::tr("Lum", "亮度"), pal.text_primary, None);
-                fb.fill_rounded_rect(bar_x, py + 122, bar_w, 8, 4, pal.surface_alt);
-                let bfill = (bar_w * ((brightness_pct as usize).saturating_sub(40))) / 60;
-                fb.fill_rounded_rect(bar_x, py + 122, bfill.max(6), 8, 4, Color::rgb(250, 204, 21));
+                let lum_norm = (((brightness_pct.clamp(40, 100) - 40) as usize * 100) / 60).min(100) as u8;
+                let lum_hov = self.active_slider == Some(2) || self.is_hovered(bar_x, py + 112, bar_w, 28);
+                fb.draw_apple_slider(
+                    bar_x,
+                    py + 119,
+                    bar_w,
+                    lum_norm,
+                    Color::rgb(250, 198, 24),
+                    lum_hov,
+                    !is_light,
+                );
                 let bl = format!("{}%", brightness_pct);
                 fb.draw_str_clipped(bar_x + bar_w + 8, py + 122, 36, &bl, pal.text_primary, None);
             }
@@ -5049,22 +5974,19 @@ impl SettingsApp {
                 fb.draw_str_clipped(px + 10, py + 84, pw.saturating_sub(20), h4, color::TERM_AMBER, None);
 
                 let httpd_on = httpd::is_enabled();
-                let btn_lbl = if httpd_on {
-                    "HTTP :8080 [ON] - Click Stop"
-                } else {
-                    "HTTP :8080 [OFF] - Click Start"
-                };
-                let btn_w = 220usize.min(pw);
-                fb.fill_rounded_rect(px, py + 122, btn_w, 24, 6, if httpd_on { color::DOT_GREEN } else { card_bg });
-                fb.draw_rounded_rect_outline(px, py + 122, btn_w, 24, 6, pal.win_border);
-                fb.draw_str_clipped(
+                let httpd_hov = self.is_hovered(px, py + 122, pw, 28);
+                fb.fill_rounded_rect(px, py + 122, pw, 28, 8, if httpd_hov { card_bg.lighten(10) } else { card_bg });
+                fb.draw_rounded_rect_outline(px, py + 122, pw, 28, 8, if httpd_hov { pal.accent } else { pal.win_border });
+                ttf::draw_str(
+                    fb,
                     px + 10,
-                    py + 130,
-                    btn_w.saturating_sub(16),
-                    btn_lbl,
-                    if httpd_on { color::WHITE } else { pal.text_primary },
-                    None,
+                    py + 129,
+                    i18n::tr("HTTP :8080 Sandbox API", "HTTP :8080 本地沙箱服务"),
+                    12,
+                    pal.text_primary,
+                    pw.saturating_sub(58),
                 );
+                fb.draw_apple_toggle(px + pw.saturating_sub(44), py + 126, httpd_on, httpd_hov, !is_light);
 
                 // Network & MicroVM System Preferences Card
                 let p = crate::prefs::get();
@@ -5078,7 +6000,7 @@ impl SettingsApp {
                 };
                 fb.draw_str_clipped(
                     px,
-                    py + 152,
+                    py + 154,
                     pw,
                     i18n::tr("Network & MicroVM Prefs:", "网络与 MicroVM 系统配置:"),
                     pal.text_primary,
@@ -5104,26 +6026,36 @@ impl SettingsApp {
                 if pill_w >= 48 {
                     let p1_x = px + 8;
                     let p2_x = p1_x + pill_w + pill_gap;
-                    let dhcp_lbl = if p.auto_dhcp {
-                        i18n::tr("Auto-DHCP: ON", "自动DHCP: 开")
-                    } else {
-                        i18n::tr("Auto-DHCP: OFF", "自动DHCP: 关")
-                    };
-                    draw_button(
+                    let dhcp_hov = self.is_hovered(p1_x, pill_y, pill_w, 26);
+                    fb.fill_rounded_rect(p1_x, pill_y, pill_w, 26, 7, if dhcp_hov { pal.surface_alt.lighten(12) } else { pal.surface_alt });
+                    fb.draw_rounded_rect_outline(p1_x, pill_y, pill_w, 26, 7, if dhcp_hov { pal.accent } else { pal.win_border });
+                    ttf::draw_str(
                         fb,
-                        p1_x,
-                        pill_y,
-                        pill_w,
-                        24,
-                        dhcp_lbl,
-                        if p.auto_dhcp { color::DOT_GREEN } else { pal.surface_alt },
+                        p1_x + 8,
+                        pill_y + 7,
+                        i18n::tr("Auto-DHCP", "自动 DHCP"),
+                        11,
+                        pal.text_primary,
+                        pill_w.saturating_sub(48),
                     );
+                    if pill_w >= 86 {
+                        fb.draw_apple_toggle(p1_x + pill_w.saturating_sub(40), pill_y + 3, p.auto_dhcp, dhcp_hov, !is_light);
+                    }
                     let vm_lbl = if pill_w >= 146 {
                         format!("MicroVM RAM: {}M", p.microvm_ram_mib)
                     } else {
                         format!("VM RAM: {}M", p.microvm_ram_mib)
                     };
-                    draw_button(fb, p2_x, pill_y, pill_w, 24, &vm_lbl, pal.accent);
+                    let vm_hov = self.is_hovered(p2_x, pill_y, pill_w, 26);
+                    draw_button(
+                        fb,
+                        p2_x,
+                        pill_y + 1,
+                        pill_w,
+                        24,
+                        &vm_lbl,
+                        if vm_hov { pal.accent.lighten(20) } else { pal.accent },
+                    );
                 }
 
                 fb.draw_str_clipped(

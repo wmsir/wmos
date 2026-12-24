@@ -1,6 +1,6 @@
-# WMOS (`v66.0.0` — Boot Net Prefs & Live MicroVM NAT Telemetry + Signed `.wapp` Desktop/Finder/Settings Integration + Full-Format Box-Filter Image Decoders + ARM64 Live-Data Unified Photorealistic UI) — Dual-Arch Universal Commercial OS
+# WMOS (`v67.0.0` — Apple Release-Grade Liquid Glass UI & Micro-Interaction Overhaul: Sequoia 7-Slot Menu/Snap/Alt+Tab HUD + Borderless iPadOS 18 Drag-Split + Pitch-Black iOS 18 Dynamic Island + Liquid Glass Kiosk & ARM64 Blur) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时 + 全形态统一实景摄影桌面与真实 `MIDR_EL1`/堆/VFS 实时遥测**）多核微内核**全形态融合商用操作系统**（深度打通**开机网络偏好 `auto_dhcp`/自定义 DNS/动态主机名与 MicroVM 实时 NAT 流量遥测/工具栏 `Stop`/RAM 切换**、**Signed `.wapp` Finder/Shortcuts/Launchpad/Spotlight 全桌面联动 + Finder 键盘导航与 `/` 实时过滤 + Settings `Network/RAM/OTA` 交互控制 + Media Player 连续拖拽**、**PNG/GIF/BMP/PPM/TGA 全格式纯整数盒式区域平均降采样与 OOBE/Prefs 双向同步**；完整保留 100% CC0/NASA 4K/FHD 光学摄影壁纸体系、Ed25519 签名应用商店、持续运行 `LinuxVmSession` 流式只读 `ext4` rootfs、`WMIN v2`、0-盘 Live ISO TrueType 与 `< 4 MiB` `GlassCache`、Intel/Realtek 2.5GbE 网卡矩阵、`WMOS-Launcher.apk v66.0.0`、开箱自动联网与 TLS 1.2 回退，`286` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时 + `.bss` 零分配真毛玻璃模糊与 `n=4` 超椭圆实景桌面**）多核微内核**全形态融合商用操作系统**（全面对照苹果 macOS Sequoia / iPadOS 18 / iOS 18 HIG 标准精修视觉与微交互：**Sequoia 双层阴影高光窗框、交通灯悬停 `×`/`−`/`+`、双击缩放、8 向四边/四角缩放与 7 态情景光标、拖边毛玻璃吸附预览、`Alt+Tab` 居中切换 HUD、7 槽双语悬停菜单与 Spotlight 键鼠选择**；**iPadOS 18 无边框圆角分屏与中轴实时拖拽**；**iOS 18 无灰边纯黑灵动岛、无硬件字样 `r=22` 液态玻璃交互小组件与无桌面光标竖屏体验**；**商用双栏液态玻璃 Kiosk 看板、去标签化 Media Player 及 Calculator/Finder/Settings/App Store/TextEdit 苹果交互精修**；完整保留开机网络偏好与 MicroVM 实时 NAT 遥测、100% CC0/NASA 4K/FHD 光学摄影壁纸、Ed25519 签名 `.wapp` 应用商店、持续运行 `LinuxVmSession`、`WMOS-Launcher.apk v67.0.0`、开箱自动联网与 TLS 1.2 回退，`286` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -24,9 +24,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v66.0.0`：开机网络偏好与 MicroVM 实时 NAT 遥测 + `.wapp` 全桌面联动 + 全格式盒式图像降采样 + ARM64 全形态实景实时桌面）
+## 核心特性（`v67.0.0`：苹果发布级 Liquid Glass 视觉与全桌面微交互精修）
 
-- **全栈活接线与日常桌面体验精修（`v66.0.0` 新增，`microvm_nat.rs`、`chrome_microvm.rs`、`net/mod.rs`、`browser.rs`、`shortcuts.rs`、`apps.rs`、`player.rs`、`desktop.rs`、`wallpaper.rs`、`png.rs`、`gif.rs`、`oobe.rs`、`kernel-aarch64/src/{ui,apps_ui,vfs,main}.rs`）**：
+- **苹果 HIG 视觉与微交互全栈精修（`v67.0.0` 新增，`fb.rs`、`ui.rs`、`icons.rs`、`kiosk.rs`、`plugin.rs`、`player.rs`、`desktop.rs`、`apps.rs`、`kernel-aarch64/src/{ui,apps_ui}.rs`）**：
+  - **Liquid Glass 原语、Sequoia 窗口与情景光标**：全套圆角放宽至 `48px` 并升级弧形顶角高光，新增悬浮胶囊滚动条、拨片开关、圆柄滑块与尖角提示；活跃窗体分层 Z 深度投影、交通灯悬停 `×`/`−`/`+` 符号、双击标题栏最大化/还原、拖拽最大化窗体自动还原、8 向四边/四角缩放配 7 态情景光标、拖边毛玻璃吸附预览与松手吸附、`Alt+Tab` 居中毛玻璃应用切换 HUD 及 7 槽双语悬停滑切菜单（`Apple | App | File | Edit | View | Window | UI`）。
+  - **iPadOS 18、iOS 18、Kiosk 与 Media Player 消费级精修**：iPadOS 切至无边框圆角分屏窗格 + 居中 `•••` 多任务胶囊 + 中轴分屏条实时拖拽与毛玻璃台前调度预览；iOS 18 升级纯黑无边灵动岛、去硬件调试字样的 `r=22` 液态玻璃交互小组件（音乐直控播放/切歌）、自动隐藏桌面光标与 13 图标首屏网格；Kiosk 重做为摄影壁纸衬底的双栏液态玻璃商用看板；Media Player 彻底消除 3× 重复状态标签与粗重色块，通知 Toast 匹配真实应用图标且永不遮挡标题栏。
+  - **五大内置应用与 ARM64 零分配真毛玻璃桌面**：Calculator 聚焦即键入并带橙白当前运算符高亮；Finder 新增可点击路径面包屑、前进/后退历史、底部状态栏与专属右键菜单；Settings 启用苹果拨片开关与可拖拽滑块；Activity Monitor 升级 2×2 Bento 卡片；ARM64 桌面新增 `.bss` 两遍可分离毛玻璃模糊与 `n=4` 超椭圆 Dock 图标，消除灰框盒、`[...]` 方括号、标题栏圆角溢出与 `Heap 1%` 底轨缺失（新增 `h17_v67` 聚合自检）。
+
+- **全栈活接线与日常桌面体验精修（`v66.0.0`，`microvm_nat.rs`、`chrome_microvm.rs`、`net/mod.rs`、`browser.rs`、`shortcuts.rs`、`apps.rs`、`player.rs`、`desktop.rs`、`wallpaper.rs`、`png.rs`、`gif.rs`、`oobe.rs`、`kernel-aarch64/src/{ui,apps_ui,vfs,main}.rs`）**：
   - **开机网络偏好与 MicroVM NAT 实时遥测**：启动阶段优先加载 `/disk/wmos-prefs.cfg` 执行 `net::apply_persisted_net_prefs()`（支持开机跳过自动 DHCP、自定义 DNS 覆盖及动态 `prefs.hostname` 解析与 Shell `hostname`/`uname`/`neofetch`/`backup` 联动）；`MicroVmNat` 新增实时流量统计 `NatStats` 与非网关外部 UDP 宿主代理，rootfs 会话默认遵守 `prefs.microvm_ram_mib`；Browser `Linux` 工具栏新增 `Stop MicroVM`、可点击循环 `RAM 256M/512M/1024M` 与实时 `NAT 10.0.20.2` 遥测徽章，`microvm status` 同步输出 `nat_tx`/`nat_rx`/`nat_dns`/`nat_tcp`。
   - **Signed `.wapp` 全桌面贯通与交互打磨**：Finder 双击/回车 `.wapp` 直接校验签名安装，补全方向键/回车/退格导航与 `/` 实时文件名过滤；App Store 支持一键 `[+DT]`/`[ON DT]` 钉选至桌面并同步接入 Launchpad/Spotlight 搜索启动；Settings 新增 `Auto-DHCP`、`MicroVM RAM` 切换及 `Update` 页可点击 `Confirm Slot`/`Rollback` 按钮；Media Player 与 Control Center 音量持久化并支持进度条/音量条连续左键拖拽。
   - **全格式盒式降采样、OOBE 同步与 ARM64 实景实时桌面**：`BoxRowAccum` 将 `PNG`/`GIF`/`BMP`/`PPM`/`TGA` 全线升级为抗锯齿区域平均降采样；OOBE 与 `prefs.rs` 双向同步；ARM64 全形态（Desktop/iPadOS Tablet/iOS Phone）统一渲染 `.bss` 缓存的实景摄影壁纸，并以真实 `MIDR_EL1` CPU 型号、堆/VFS/MMU 实时遥测及真实 `vfs::list_entries_copy()` 文件列表替代静态占位数据（新增 `h16_v66` 聚合自检）。

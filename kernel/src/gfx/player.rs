@@ -11,18 +11,19 @@ use alloc::vec::Vec;
 use crate::arch::pit;
 use crate::drivers::audio;
 use crate::drivers::keyboard::KeyEvent;
+use crate::drivers::mouse;
 use crate::fs;
 use crate::gfx::codec;
 use crate::gfx::color::{self, Color, ThemePalette};
 use crate::gfx::fb::Framebuffer;
 use crate::gfx::media::{self, DecodedMedia, MediaError, MediaKind, MediaLibraryEntry};
 use crate::gfx::ui::{BORDER_W, Window};
-use crate::gfx::{font, i18n};
+use crate::gfx::{font, i18n, ttf};
 use crate::serial_println;
 
-const SIDEBAR_W: usize = 202;
-const TOP_HUD_H: usize = 30;
-const CTRL_BAR_H: usize = 54;
+const SIDEBAR_W: usize = 206;
+const TOP_HUD_H: usize = 34;
+const CTRL_BAR_H: usize = 66;
 const SPEED_STEPS_Q2: [u8; 4] = [2, 4, 6, 8]; // 0.5x, 1.0x, 1.5x, 2.0x
 const MAX_SRT_BYTES: usize = 262_144;
 const MAX_SRT_CUES: usize = 1024;
@@ -95,9 +96,7 @@ enum ClickTarget {
     EditInPaint,
     SetWallpaper,
     ToggleMute,
-    VolumeStep(i16),
     VolumeBar(usize, usize), // (bar_x, bar_w)
-    ReplayAudio,
     InstallPlugin(&'static str),
     ScrubBar(usize, usize), // (bar_x, bar_w)
 }
@@ -1139,10 +1138,6 @@ impl MediaPlayerApp {
                 audio::set_muted(!muted);
                 (true, PlayerAction::None)
             }
-            ClickTarget::VolumeStep(delta) => {
-                self.adjust_volume(delta);
-                (true, PlayerAction::None)
-            }
             ClickTarget::VolumeBar(bx, bw) => {
                 if bw > 0 {
                     let rel = mx.saturating_sub(bx).min(bw);
@@ -1152,29 +1147,6 @@ impl MediaPlayerApp {
                 } else {
                     (false, PlayerAction::None)
                 }
-            }
-            ClickTarget::ReplayAudio => {
-                let played = match &self.active {
-                    Some(DecodedMedia::Audio { audio: a, .. }) => {
-                        media::start_audio_stream(a, self.playback_mode.is_stream_loop()).is_ok()
-                    }
-                    Some(DecodedMedia::Video { audio: Some(a), .. }) => {
-                        media::play_audio_track(a).is_ok()
-                    }
-                    _ => audio::play_pcm(523, true).is_ok(),
-                };
-                if played {
-                    self.playing = true;
-                    self.frame_idx = 0;
-                    self.eq_phase = 0;
-                    self.last_frame_tick = pit::ticks();
-                }
-                self.status_msg = String::from(if played {
-                    i18n::tr("Streaming Intel HDA PCM", "音频硬件流式播放中")
-                } else {
-                    i18n::tr("Audio hardware standby", "音频设备待机")
-                });
-                (true, PlayerAction::None)
             }
             ClickTarget::InstallPlugin(pid) => {
                 match codec::install(pid) {
@@ -1304,25 +1276,30 @@ impl MediaPlayerApp {
         let cw = win.w.saturating_sub(BORDER_W * 2);
         let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
         if cw < 280 || ch < 180 {
-            fb.fill_rect(ox, oy, cw, ch, Color::rgb(12, 14, 20));
+            fb.fill_rect(ox, oy, cw, ch, Color::rgb(14, 16, 22));
             return;
         }
 
+        let ms = mouse::state();
+        let (mx_ptr, my_ptr) = (ms.x, ms.y);
         let zh = i18n::is_zh();
         let is_light = pal.win_bg.r > 180;
+        let dark_ui = !is_light;
+        let use_ttf = ttf::info().is_some() || ttf::has_cjk_ttf();
+
         let sidebar_bg = if is_light {
-            Color::rgb(236, 240, 248)
+            Color::rgb(240, 243, 249)
         } else {
-            Color::rgb(22, 24, 32)
+            Color::rgb(23, 25, 33)
         };
-        let stage_bg = Color::rgb(10, 12, 18);
-        let hud_bg = Color::rgb(20, 23, 32);
+        let stage_bg = Color::rgb(13, 15, 21);
+        let hud_bg = Color::rgb(19, 21, 29);
         let sep_col = if is_light {
-            Color::rgb(206, 212, 224)
+            Color::rgb(214, 219, 230)
         } else {
-            Color::rgb(46, 52, 66)
+            Color::rgb(42, 46, 58)
         };
-        let accent = Color::rgb(255, 69, 98);
+        let accent = Color::rgb(250, 45, 72);
 
         let show_sidebar = if cw >= 640 {
             self.sidebar_open
@@ -1334,215 +1311,348 @@ impl MediaPlayerApp {
         let stage_x = if show_sidebar { ox + SIDEBAR_W + 1 } else { ox };
         let stage_w = (ox + cw).saturating_sub(stage_x);
 
-        // 1. Left Media Library Sidebar
+        // 1. Left Apple Music Media Library Sidebar
         if show_sidebar {
             fb.fill_rect(ox, oy, SIDEBAR_W, ch, sidebar_bg);
             fb.fill_rect(ox + SIDEBAR_W, oy, 1, ch, sep_col);
 
-            // Filter pill strip
+            // macOS Translucent Segmented Pill Control (zero harsh solid crimson rectangle!)
+            let seg_x = ox + 8;
+            let seg_y = oy + 8;
+            let seg_w = SIDEBAR_W.saturating_sub(16);
+            let seg_h = 24usize;
+            fb.fill_rounded_rect_alpha(
+                seg_x,
+                seg_y,
+                seg_w,
+                seg_h,
+                7,
+                if is_light { Color::rgb(0, 0, 0) } else { color::WHITE },
+                if is_light { 16 } else { 18 },
+            );
             let filters: [(LibraryFilter, &str); 4] = [
                 (LibraryFilter::All, i18n::tr("All", "全")),
                 (LibraryFilter::Video, i18n::tr("Vid", "视")),
                 (LibraryFilter::Photo, i18n::tr("Pic", "图")),
                 (LibraryFilter::Audio, i18n::tr("Aud", "音")),
             ];
-            let fw = (SIDEBAR_W.saturating_sub(14)) / 4;
+            let inner_x = seg_x + 2;
+            let inner_w = seg_w.saturating_sub(4);
+            let fw = inner_w / 4;
             for (i, (flt, lbl)) in filters.iter().enumerate() {
-                let fx = ox + 6 + i * (fw + 1);
-                let fy = oy + 6;
+                let fx = inner_x + i * fw;
+                let fy = seg_y + 2;
+                let item_w = if i == 3 { (inner_x + inner_w).saturating_sub(fx) } else { fw };
                 let active_f = self.filter == *flt;
-                let bg = if active_f { accent } else { pal.surface_alt };
-                let fg = if active_f { color::WHITE } else { pal.text_muted };
-                fb.fill_rounded_rect(fx, fy, fw, 20, 5, bg);
-                fb.draw_str_centered(fx, fy + 5, fw, lbl, fg, None);
+                let hov = mx_ptr >= fx && mx_ptr < fx + item_w && my_ptr >= fy && my_ptr < fy + 20;
+                if active_f {
+                    if is_light {
+                        fb.draw_soft_shadow(fx, fy, item_w, 20, 5, 3, 1, 36);
+                        fb.fill_rounded_rect(fx, fy, item_w, 20, 5, color::WHITE);
+                    } else {
+                        fb.fill_rounded_rect_alpha(fx, fy, item_w, 20, 5, color::WHITE, 46);
+                        fb.fill_rect_alpha(fx + 5, fy, item_w.saturating_sub(10), 1, color::WHITE, 42);
+                    }
+                } else if hov {
+                    fb.fill_rounded_rect_alpha(
+                        fx,
+                        fy,
+                        item_w,
+                        20,
+                        5,
+                        if is_light { Color::rgb(0, 0, 0) } else { color::WHITE },
+                        if is_light { 12 } else { 18 },
+                    );
+                }
+                let fg = if active_f {
+                    if is_light { pal.text_primary } else { color::WHITE }
+                } else if is_light {
+                    Color::rgb(96, 104, 122)
+                } else {
+                    Color::rgb(154, 162, 180)
+                };
+                let tw = ttf::text_width_px(lbl, 11);
+                let tx = fx + item_w.saturating_sub(tw) / 2;
+                ttf::draw_str(fb, tx, fy + if use_ttf { 4 } else { 6 }, lbl, 11, fg, item_w);
                 self.clicks.push(ClickRegion {
                     x: fx,
                     y: fy,
-                    w: fw,
+                    w: item_w,
                     h: 20,
                     target: ClickTarget::SetFilter(*flt),
                 });
             }
 
             let idxs = self.filtered_indices();
-            let list_y0 = oy + 32;
-            let row_h = 28usize;
-            let max_rows = ch.saturating_sub(38) / (row_h + 3);
-            let max_scroll = idxs.len().saturating_sub(max_rows.max(1));
+            let list_y0 = oy + 40;
+            let row_h = 34usize;
+            let row_gap = 2usize;
+            let list_h = ch.saturating_sub(46);
+            let max_rows = (list_h / (row_h + row_gap)).max(1);
+            let max_scroll = idxs.len().saturating_sub(max_rows);
             if self.scroll_idx > max_scroll {
                 self.scroll_idx = max_scroll;
             }
 
+            let row_x = ox + 6;
+            let row_w = SIDEBAR_W.saturating_sub(19); // 6px left inset + right room for Apple scrollbar
             for (row_i, &lib_idx) in idxs.iter().skip(self.scroll_idx).take(max_rows).enumerate() {
                 let e = &self.library[lib_idx];
-                let ry = list_y0 + row_i * (row_h + 3);
+                let ry = list_y0 + row_i * (row_h + row_gap);
                 let sel = e.path == self.selected_path;
-                let rbg = if sel {
-                    Color::rgb(38, 108, 224)
-                } else if is_light {
-                    Color::rgb(228, 233, 244)
-                } else {
-                    Color::rgb(31, 35, 46)
-                };
-                fb.fill_rounded_rect(ox + 6, ry, SIDEBAR_W - 12, row_h, 6, rbg);
+                let hov = mx_ptr >= row_x && mx_ptr < row_x + row_w && my_ptr >= ry && my_ptr < ry + row_h;
 
-                let badge_col = match e.ext.as_str() {
-                    "mp4" | "mov" | "m4v" | "h264" | "hevc" | "h265" => Color::rgb(245, 72, 100),
-                    "mkv" | "webm" | "flv" | "ts" | "mts" | "mpg" | "ogv" | "3gp" => Color::rgb(108, 92, 231),
-                    "avi" | "wmv" => Color::rgb(242, 154, 46),
-                    "gif" => Color::rgb(176, 98, 248),
-                    "wav" | "mp3" | "m4a" | "aac" | "ogg" | "opus" | "flac" | "ac3" => Color::rgb(42, 188, 224),
-                    _ => Color::rgb(42, 196, 120),
+                // Rounded inset selection pill (6px horizontal inset, r=8, soft Apple accent tint)
+                if sel {
+                    fb.fill_rounded_rect_alpha(
+                        row_x,
+                        ry,
+                        row_w,
+                        row_h,
+                        8,
+                        accent,
+                        if is_light { 34 } else { 54 },
+                    );
+                    fb.draw_rounded_rect_outline_alpha(
+                        row_x,
+                        ry,
+                        row_w,
+                        row_h,
+                        8,
+                        accent,
+                        if is_light { 72 } else { 96 },
+                    );
+                } else if hov {
+                    fb.fill_rounded_rect_alpha(
+                        row_x,
+                        ry,
+                        row_w,
+                        row_h,
+                        8,
+                        if is_light { Color::rgb(0, 0, 0) } else { color::WHITE },
+                        if is_light { 12 } else { 18 },
+                    );
+                }
+
+                // Subtle leading media-kind dot (understated, never blocky neon badge boxes!)
+                let kind_dot = match e.kind {
+                    MediaKind::Audio => accent,
+                    MediaKind::Video => Color::rgb(94, 156, 255),
+                    MediaKind::Photo => Color::rgb(52, 199, 89),
                 };
+                fb.draw_circle_aa_alpha(
+                    (row_x + 11) as isize * 2,
+                    (ry + row_h / 2) as isize * 2,
+                    6,
+                    kind_dot,
+                    if sel { 255 } else { 175 },
+                );
+
+                // Right-aligned small muted extension label (e.g. MP3, MP4, PNG)
                 let ext_up = e.ext.to_ascii_uppercase();
                 let ext_lbl = if ext_up.len() > 4 { &ext_up[..4] } else { ext_up.as_str() };
-                fb.fill_rounded_rect(ox + 10, ry + 5, 38, 17, 4, badge_col);
-                fb.draw_str_centered(ox + 10, ry + 10, 38, ext_lbl, color::WHITE, None);
+                let ext_w = ttf::text_width_px(ext_lbl, 10).min(34);
+                let ext_x = row_x + row_w.saturating_sub(ext_w + 8);
+                let ext_col = if sel {
+                    if is_light { accent } else { Color::rgb(255, 168, 182) }
+                } else if is_light {
+                    Color::rgb(134, 142, 158)
+                } else {
+                    Color::rgb(116, 124, 142)
+                };
+                ttf::draw_str(fb, ext_x, ry + 6, ext_lbl, 10, ext_col, ext_w + 2);
 
-                let fg = if sel { color::WHITE } else { pal.text_primary };
-                let sub_fg = if sel { Color::rgb(220, 236, 255) } else { pal.text_muted };
-                let name_max_w = SIDEBAR_W.saturating_sub(62);
+                let fg = if sel {
+                    if is_light { Color::rgb(24, 26, 34) } else { color::WHITE }
+                } else {
+                    pal.text_primary
+                };
+                let sub_fg = if sel {
+                    if is_light { Color::rgb(88, 94, 108) } else { Color::rgb(210, 218, 234) }
+                } else if is_light {
+                    Color::rgb(122, 130, 146)
+                } else {
+                    Color::rgb(132, 140, 158)
+                };
+
+                let name_x = row_x + 21;
+                let name_max_w = ext_x.saturating_sub(name_x + 6);
                 let shown_name = fit_label_ellipsis(&e.name, name_max_w);
-                fb.draw_str_clipped(
-                    ox + 52,
-                    ry + 4,
-                    name_max_w,
+                ttf::draw_str(
+                    fb,
+                    name_x,
+                    ry + if use_ttf { 4 } else { 5 },
                     &shown_name,
+                    12,
                     fg,
-                    None,
+                    name_max_w,
                 );
                 let sz_s = if e.size >= 1024 {
                     format!("{} KB", e.size / 1024)
                 } else {
                     format!("{} B", e.size)
                 };
-                fb.draw_str_clipped(
-                    ox + 52,
-                    ry + 16,
-                    SIDEBAR_W.saturating_sub(64),
+                ttf::draw_str(
+                    fb,
+                    name_x,
+                    ry + if use_ttf { 19 } else { 19 },
                     &sz_s,
+                    10,
                     sub_fg,
-                    None,
+                    row_w.saturating_sub(28),
                 );
                 self.clicks.push(ClickRegion {
-                    x: ox + 6,
+                    x: row_x,
                     y: ry,
-                    w: SIDEBAR_W - 12,
+                    w: row_w,
                     h: row_h,
                     target: ClickTarget::SelectItem(lib_idx),
                 });
             }
+
+            // Sleek macOS overlay pill scrollbar along sidebar right edge
+            let sb_x = ox + SIDEBAR_W - 9;
+            let sb_y = list_y0;
+            let sb_h = list_h;
+            let sb_hov = mx_ptr >= sb_x.saturating_sub(4)
+                && mx_ptr < ox + SIDEBAR_W
+                && my_ptr >= sb_y
+                && my_ptr < sb_y + sb_h;
+            fb.draw_apple_scrollbar(
+                sb_x,
+                sb_y,
+                sb_h,
+                self.scroll_idx,
+                max_rows,
+                idxs.len(),
+                sb_hov,
+                dark_ui,
+            );
         }
 
-        // 2. Cinema Stage Background + Top HUD Bar
+        // 2. Main Cinema Stage + Quiet Spacious Top Toolbar (Zero Badge Soup!)
         fb.fill_rect(stage_x, oy, stage_w, ch, stage_bg);
         fb.fill_rect(stage_x, oy, stage_w, TOP_HUD_H, hud_bg);
-        fb.draw_hline(stage_x, oy + TOP_HUD_H - 1, stage_w, Color::rgb(38, 44, 58));
+        fb.fill_rect_alpha(stage_x, oy + TOP_HUD_H - 1, stage_w, 1, color::WHITE, 20);
 
-        let mut hx = stage_x + 8;
+        let tb_y = oy + 6;
+        let tb_h = 22usize;
+        let mut hx = stage_x + 10;
+
+        let draw_frosted_pill = |fb: &mut Framebuffer,
+                                 x: usize,
+                                 y: usize,
+                                 w: usize,
+                                 h: usize,
+                                 lbl: &str,
+                                 active: bool,
+                                 hov: bool| {
+            let (bg, alpha, fg) = if active {
+                (accent, 210u8, color::WHITE)
+            } else if hov {
+                (color::WHITE, 38u8, color::WHITE)
+            } else {
+                (color::WHITE, 20u8, Color::rgb(218, 224, 236))
+            };
+            fb.fill_rounded_rect_alpha(x, y, w, h, 7, bg, alpha);
+            let tw = ttf::text_width_px(lbl, 11);
+            let tx = x + w.saturating_sub(tw) / 2;
+            ttf::draw_str(fb, tx, y + if use_ttf { 5 } else { 7 }, lbl, 11, fg, w);
+        };
+
         let lib_lbl = i18n::tr("Lib", "库");
-        let lib_w = (font::text_width(lib_lbl) + 12).max(30);
-        fb.fill_rounded_rect(hx, oy + 5, lib_w, 20, 5, Color::rgb(42, 48, 64));
-        fb.draw_str_centered(hx, oy + 10, lib_w, lib_lbl, color::WHITE, None);
+        let lib_w = (ttf::text_width_px(lib_lbl, 11) + 14).max(32);
+        let lib_hov = mx_ptr >= hx && mx_ptr < hx + lib_w && my_ptr >= tb_y && my_ptr < tb_y + tb_h;
+        draw_frosted_pill(fb, hx, tb_y, lib_w, tb_h, lib_lbl, false, lib_hov);
         self.clicks.push(ClickRegion {
             x: hx,
-            y: oy + 5,
+            y: tb_y,
             w: lib_w,
-            h: 20,
+            h: tb_h,
             target: ClickTarget::ToggleSidebar,
         });
         hx += lib_w + 6;
 
         let gal_lbl = i18n::tr("Photos", "相册");
-        let gal_w = (font::text_width(gal_lbl) + 12).max(40);
-        fb.fill_rounded_rect(
-            hx,
-            oy + 5,
-            gal_w,
-            20,
-            5,
-            if self.gallery_mode { Color::rgb(10, 132, 255) } else { Color::rgb(42, 48, 64) },
-        );
-        fb.draw_str_centered(hx, oy + 10, gal_w, gal_lbl, color::WHITE, None);
+        let gal_w = (ttf::text_width_px(gal_lbl, 11) + 14).max(44);
+        let gal_hov = mx_ptr >= hx && mx_ptr < hx + gal_w && my_ptr >= tb_y && my_ptr < tb_y + tb_h;
+        draw_frosted_pill(fb, hx, tb_y, gal_w, tb_h, gal_lbl, self.gallery_mode, gal_hov);
         self.clicks.push(ClickRegion {
             x: hx,
-            y: oy + 5,
+            y: tb_y,
             w: gal_w,
-            h: 20,
+            h: tb_h,
             target: ClickTarget::ToggleGallery,
         });
-        hx += gal_w + 8;
+        hx += gal_w + 10;
 
         let is_photo = matches!(self.active, Some(DecodedMedia::Photo { .. }));
         let is_video = matches!(self.active, Some(DecodedMedia::Video { .. }));
-        let mut right_edge = stage_x + stage_w - 14;
+        let mut right_edge = stage_x + stage_w.saturating_sub(12);
 
-        // Right-side AirDrop 1-click LAN Share button
+        // Right-side clean monochrome frosted AirPlay / 投送 pill
         if !self.selected_path.is_empty() && !self.gallery_mode {
-            let drop_lbl = i18n::tr("Drop", "投送");
-            let drop_w = (font::text_width(drop_lbl) + 12).max(40);
+            let drop_lbl = i18n::tr("AirPlay", "投送");
+            let drop_w = (ttf::text_width_px(drop_lbl, 11) + 16).max(46);
             right_edge = right_edge.saturating_sub(drop_w);
-            fb.fill_rounded_rect(right_edge, oy + 5, drop_w, 20, 5, Color::rgb(10, 132, 255));
-            fb.draw_str_centered(right_edge, oy + 10, drop_w, drop_lbl, color::WHITE, None);
+            let hov = mx_ptr >= right_edge
+                && mx_ptr < right_edge + drop_w
+                && my_ptr >= tb_y
+                && my_ptr < tb_y + tb_h;
+            draw_frosted_pill(fb, right_edge, tb_y, drop_w, tb_h, drop_lbl, false, hov);
             self.clicks.push(ClickRegion {
                 x: right_edge,
-                y: oy + 5,
+                y: tb_y,
                 w: drop_w,
-                h: 20,
+                h: tb_h,
                 target: ClickTarget::AirDropShare,
             });
             right_edge = right_edge.saturating_sub(6);
         }
 
-        // Right-side Codec Plugin status / 1-click install badge
-        let has_ff = codec::has_universal_video();
-        let plug_lbl = if has_ff {
-            i18n::tr("FFmpeg", "全能插件")
-        } else {
-            i18n::tr("+Codec", "+装插件")
-        };
-        let plug_w = (font::text_width(plug_lbl) + 12).max(48);
-        right_edge = right_edge.saturating_sub(plug_w);
-        fb.fill_rounded_rect(
-            right_edge,
-            oy + 5,
-            plug_w,
-            20,
-            5,
-            if has_ff { Color::rgb(24, 148, 96) } else { Color::rgb(218, 134, 24) },
-        );
-        fb.draw_str_centered(right_edge, oy + 10, plug_w, plug_lbl, color::WHITE, None);
-        if !has_ff {
+        // Only show quiet +Codec install pill when universal video plugin is NOT yet installed (never bright green FFmpeg soup!)
+        if !codec::has_universal_video() {
+            let plug_lbl = i18n::tr("+Codec", "+装插件");
+            let plug_w = (ttf::text_width_px(plug_lbl, 11) + 14).max(48);
+            right_edge = right_edge.saturating_sub(plug_w);
+            let hov = mx_ptr >= right_edge
+                && mx_ptr < right_edge + plug_w
+                && my_ptr >= tb_y
+                && my_ptr < tb_y + tb_h;
+            draw_frosted_pill(fb, right_edge, tb_y, plug_w, tb_h, plug_lbl, false, hov);
             self.clicks.push(ClickRegion {
                 x: right_edge,
-                y: oy + 5,
+                y: tb_y,
                 w: plug_w,
-                h: 20,
+                h: tb_h,
                 target: ClickTarget::InstallPlugin("ffmpeg-universal"),
             });
+            right_edge = right_edge.saturating_sub(6);
         }
-        right_edge = right_edge.saturating_sub(6);
 
         if is_video {
             let cc_lbl = if !self.subtitles.is_empty() { "CC*" } else { "CC" };
-            let cc_w = (font::text_width(cc_lbl) + 12).max(34);
+            let cc_w = (ttf::text_width_px(cc_lbl, 11) + 14).max(34);
             right_edge = right_edge.saturating_sub(cc_w);
-            let cc_bg = if self.cc_enabled {
-                if !self.subtitles.is_empty() {
-                    Color::rgb(26, 138, 224)
-                } else {
-                    Color::rgb(52, 82, 132)
-                }
-            } else {
-                Color::rgb(42, 48, 64)
-            };
-            fb.fill_rounded_rect(right_edge, oy + 5, cc_w, 20, 5, cc_bg);
-            fb.draw_str_centered(right_edge, oy + 10, cc_w, cc_lbl, color::WHITE, None);
+            let hov = mx_ptr >= right_edge
+                && mx_ptr < right_edge + cc_w
+                && my_ptr >= tb_y
+                && my_ptr < tb_y + tb_h;
+            draw_frosted_pill(
+                fb,
+                right_edge,
+                tb_y,
+                cc_w,
+                tb_h,
+                cc_lbl,
+                self.cc_enabled && !self.subtitles.is_empty(),
+                hov,
+            );
             self.clicks.push(ClickRegion {
                 x: right_edge,
-                y: oy + 5,
+                y: tb_y,
                 w: cc_w,
-                h: 20,
+                h: tb_h,
                 target: ClickTarget::ToggleCc,
             });
             right_edge = right_edge.saturating_sub(6);
@@ -1550,129 +1660,98 @@ impl MediaPlayerApp {
 
         if is_photo {
             let bg_lbl = i18n::tr("Set BG", "设为壁纸");
-            let bg_w = (font::text_width(bg_lbl) + 12).max(52);
+            let bg_w = (ttf::text_width_px(bg_lbl, 11) + 14).max(52);
             right_edge = right_edge.saturating_sub(bg_w);
-            fb.fill_rounded_rect(right_edge, oy + 5, bg_w, 20, 5, Color::rgb(24, 152, 92));
-            fb.draw_str_centered(right_edge, oy + 10, bg_w, bg_lbl, color::WHITE, None);
+            let hov = mx_ptr >= right_edge
+                && mx_ptr < right_edge + bg_w
+                && my_ptr >= tb_y
+                && my_ptr < tb_y + tb_h;
+            draw_frosted_pill(fb, right_edge, tb_y, bg_w, tb_h, bg_lbl, false, hov);
             self.clicks.push(ClickRegion {
                 x: right_edge,
-                y: oy + 5,
+                y: tb_y,
                 w: bg_w,
-                h: 20,
+                h: tb_h,
                 target: ClickTarget::SetWallpaper,
             });
             right_edge = right_edge.saturating_sub(6);
 
             let rot_lbl = i18n::tr("Rot90", "旋转");
-            let rot_w = (font::text_width(rot_lbl) + 12).max(40);
+            let rot_w = (ttf::text_width_px(rot_lbl, 11) + 14).max(40);
             right_edge = right_edge.saturating_sub(rot_w);
-            fb.fill_rounded_rect(right_edge, oy + 5, rot_w, 20, 5, Color::rgb(52, 60, 82));
-            fb.draw_str_centered(right_edge, oy + 10, rot_w, rot_lbl, color::WHITE, None);
+            let hov = mx_ptr >= right_edge
+                && mx_ptr < right_edge + rot_w
+                && my_ptr >= tb_y
+                && my_ptr < tb_y + tb_h;
+            draw_frosted_pill(fb, right_edge, tb_y, rot_w, tb_h, rot_lbl, false, hov);
             self.clicks.push(ClickRegion {
                 x: right_edge,
-                y: oy + 5,
+                y: tb_y,
                 w: rot_w,
-                h: 20,
+                h: tb_h,
                 target: ClickTarget::RotatePhoto,
             });
             right_edge = right_edge.saturating_sub(6);
 
             let edit_lbl = i18n::tr("Edit", "编辑");
-            let edit_w = (font::text_width(edit_lbl) + 12).max(40);
+            let edit_w = (ttf::text_width_px(edit_lbl, 11) + 14).max(40);
             right_edge = right_edge.saturating_sub(edit_w);
-            fb.fill_rounded_rect(right_edge, oy + 5, edit_w, 20, 5, Color::rgb(48, 118, 224));
-            fb.draw_str_centered(right_edge, oy + 10, edit_w, edit_lbl, color::WHITE, None);
+            let hov = mx_ptr >= right_edge
+                && mx_ptr < right_edge + edit_w
+                && my_ptr >= tb_y
+                && my_ptr < tb_y + tb_h;
+            draw_frosted_pill(fb, right_edge, tb_y, edit_w, tb_h, edit_lbl, false, hov);
             self.clicks.push(ClickRegion {
                 x: right_edge,
-                y: oy + 5,
+                y: tb_y,
                 w: edit_w,
-                h: 20,
+                h: tb_h,
                 target: ClickTarget::EditInPaint,
             });
             right_edge = right_edge.saturating_sub(8);
         }
 
-        // Codec & Title pill in Top HUD
-        if let Some(ref item) = self.active {
-            let (badge_txt, badge_col, title_txt) = match item {
-                DecodedMedia::Video { probe, .. } => {
-                    let b = if probe.audio_codec != "none" && !probe.audio_codec.is_empty() {
-                        format!("{} {}+{}", probe.container, probe.codec, probe.audio_codec)
-                    } else {
-                        format!("{} {}", probe.container, probe.codec)
-                    };
-                    let t = format!(
-                        "{} {}x{} {}fps",
-                        probe.path.rsplit('/').next().unwrap_or(&probe.path),
-                        probe.width,
-                        probe.height,
-                        probe.fps
-                    );
-                    (b, accent, t)
+        // Quiet media kind / track subtitle in Top Toolbar (zero duplicate codec chip soup!)
+        if hx + 24 < right_edge {
+            let avail_w = right_edge.saturating_sub(hx + 6);
+            let top_sub = match &self.active {
+                Some(DecodedMedia::Video { probe, .. }) => {
+                    let fname = probe.path.rsplit('/').next().unwrap_or(&probe.path);
+                    format!("{} · {}x{} · {}fps", fname, probe.width, probe.height, probe.fps)
                 }
-                DecodedMedia::Photo { probe, .. } => {
-                    let b = if probe.width >= 3840 {
-                        format!("{} 4K", probe.container)
-                    } else {
-                        probe.container.clone()
-                    };
-                    let t = format!(
-                        "{} ({}x{})",
-                        probe.path.rsplit('/').next().unwrap_or(&probe.path),
-                        probe.width,
-                        probe.height
-                    );
-                    (b, Color::rgb(34, 178, 108), t)
+                Some(DecodedMedia::Photo { probe, .. }) => {
+                    let fname = probe.path.rsplit('/').next().unwrap_or(&probe.path);
+                    format!("{} · {}x{}", fname, probe.width, probe.height)
                 }
-                DecodedMedia::Audio { probe, audio: aud } => {
-                    let b = if aud.meta.bitrate_kbps > 0 {
-                        format!("{} {}k", probe.codec, aud.meta.bitrate_kbps)
-                    } else {
-                        format!("{} {}", probe.container, probe.codec)
-                    };
-                    let title_name = if !aud.meta.title.is_empty() {
+                Some(DecodedMedia::Audio { probe, audio: aud }) => {
+                    let kind_lbl = i18n::tr("Music", "音乐");
+                    let name = if !aud.meta.title.is_empty() {
                         aud.meta.title.as_str()
                     } else {
-                        probe.path.rsplit('/').next().unwrap_or(&probe.path)
+                        probe.path.rsplit('/').next().unwrap_or("Audio")
                     };
-                    let t = format!(
-                        "{} {}Hz {}ch",
-                        title_name,
-                        probe.sample_rate,
-                        probe.channels
-                    );
-                    (b, Color::rgb(42, 188, 224), t)
+                    format!("{} · {}", kind_lbl, name)
                 }
+                None => String::from(i18n::tr("Media Library", "媒体库")),
             };
-            let bw = (font::text_width(&badge_txt) + 12).min(164);
-            if hx + bw + 8 < right_edge {
-                fb.fill_rounded_rect(hx, oy + 6, bw, 18, 5, badge_col);
-                fb.draw_str_centered(hx, oy + 10, bw, &badge_txt, color::WHITE, None);
-                hx += bw + 8;
-            }
-            if hx + 20 < right_edge {
-                let avail_w = right_edge.saturating_sub(hx);
-                let shown_title = fit_label_ellipsis(&title_txt, avail_w);
-                fb.draw_str_clipped(
-                    hx,
-                    oy + 10,
-                    avail_w,
-                    &shown_title,
-                    Color::rgb(232, 238, 248),
-                    None,
-                );
-            }
-        } else {
-            let empty_msg = i18n::tr("Select an MP4 / AVI / GIF / Photo from library", "从左侧选择 MP4 / AVI / GIF / 照片播放");
-            fb.draw_str_clipped(hx, oy + 10, right_edge.saturating_sub(hx), empty_msg, pal.text_muted, None);
+            let shown = fit_label_ellipsis(&top_sub, avail_w);
+            ttf::draw_str(
+                fb,
+                hx,
+                oy + if use_ttf { 10 } else { 12 },
+                &shown,
+                12,
+                Color::rgb(176, 184, 202),
+                avail_w,
+            );
         }
 
-        // 3. Cinema Viewport (Video Frame / Rotated Photo / Audio Spectrum)
-        let vp_y = oy + TOP_HUD_H + 4;
+        // 3. Center Cinema Stage (Video Frame / Rotated Photo / Apple Music Stage)
+        let vp_y = oy + TOP_HUD_H + 6;
         let ctrl_y = oy + ch.saturating_sub(CTRL_BAR_H);
-        let vp_h = ctrl_y.saturating_sub(vp_y + 4);
-        let vp_x = stage_x + 8;
-        let vp_w = stage_w.saturating_sub(16);
+        let vp_h = ctrl_y.saturating_sub(vp_y + 6);
+        let vp_x = stage_x + 12;
+        let vp_w = stage_w.saturating_sub(24);
 
         if vp_w >= 40 && vp_h >= 40 {
             if self.gallery_mode {
@@ -1684,11 +1763,11 @@ impl MediaPlayerApp {
                     .map(|(i, _)| i)
                     .collect();
                 let header_s = if zh {
-                    format!("相册网格 ({} 张照片 — 点击大图预览 / 设壁纸 / 隔空投送)", photos.len())
+                    format!("相册网格 ({} 张照片 — 点击大图预览 / 设壁纸 / 投送)", photos.len())
                 } else {
-                    format!("Photo Gallery ({} photos — click to view / wallpaper / AirDrop)", photos.len())
+                    format!("Photo Gallery ({} photos — click to view / wallpaper / AirPlay)", photos.len())
                 };
-                fb.draw_str_clipped(vp_x + 4, vp_y + 4, vp_w.saturating_sub(8), &header_s, Color::rgb(210, 224, 246), None);
+                ttf::draw_str(fb, vp_x + 4, vp_y + 4, &header_s, 12, Color::rgb(206, 218, 238), vp_w.saturating_sub(8));
                 let cols = if vp_w >= 420 { 3usize } else { 2usize };
                 let gap = 10usize;
                 let cell_w = (vp_w.saturating_sub(gap * (cols + 1))) / cols;
@@ -1715,12 +1794,10 @@ impl MediaPlayerApp {
                     fb.fill_rounded_rect(cx, cy, cell_w, cell_h, 10, Color::rgb(24, 29, 42));
                     fb.fill_rounded_rect(cx + 6, cy + 6, cell_w.saturating_sub(12), 44, 7, hue_bg);
                     let ext_up = e.ext.to_ascii_uppercase();
-                    fb.fill_rounded_rect(cx + 12, cy + 12, 40, 16, 4, Color::rgb(14, 18, 28));
-                    fb.draw_str_centered(cx + 12, cy + 16, 40, &ext_up, color::WHITE, None);
-                    let sz_lbl = format!("{} KB", (e.size / 1024).max(1));
-                    fb.draw_str_clipped(cx + 58, cy + 16, cell_w.saturating_sub(68), &sz_lbl, Color::rgb(228, 238, 255), None);
+                    let sz_lbl = format!("{} · {} KB", ext_up, (e.size / 1024).max(1));
+                    ttf::draw_str(fb, cx + 12, cy + 16, &sz_lbl, 11, Color::rgb(228, 238, 255), cell_w.saturating_sub(24));
                     let shown = fit_label_ellipsis(&e.name, cell_w.saturating_sub(14));
-                    fb.draw_str_clipped(cx + 7, cy + 56, cell_w.saturating_sub(14), &shown, color::WHITE, None);
+                    ttf::draw_str(fb, cx + 8, cy + 55, &shown, 11, color::WHITE, cell_w.saturating_sub(16));
                     let src_lbl = if e.path.starts_with("usb/") {
                         "USB"
                     } else if e.path.starts_with("disk/") {
@@ -1728,9 +1805,9 @@ impl MediaPlayerApp {
                     } else {
                         "Photos"
                     };
-                    fb.draw_str_clipped(cx + 7, cy + 69, cell_w.saturating_sub(14), src_lbl, pal.text_muted, None);
+                    ttf::draw_str(fb, cx + 8, cy + 69, src_lbl, 10, Color::rgb(134, 144, 166), cell_w.saturating_sub(16));
                     if sel {
-                        fb.draw_rounded_rect_outline(cx, cy, cell_w, cell_h, 10, Color::rgb(46, 160, 255));
+                        fb.draw_rounded_rect_outline(cx, cy, cell_w, cell_h, 10, accent);
                     }
                     self.clicks.push(ClickRegion {
                         x: cx,
@@ -1741,387 +1818,272 @@ impl MediaPlayerApp {
                     });
                 }
             } else {
-            match &self.active {
-                Some(DecodedMedia::Video { probe, width, height, frames, .. }) => {
-                    if let Some(frame) = frames.get(self.frame_idx.min(frames.len().saturating_sub(1))) {
-                        draw_scaled_canvas(fb, vp_x, vp_y, vp_w, vp_h, &frame.pixels, *width, *height, 0);
-                    }
-                    if self.cc_enabled && !self.subtitles.is_empty() && vp_w >= 120 && vp_h >= 60 {
-                        let (cur_ms, _) = self.current_video_pos_ms(probe.duration_ms, frames.len());
-                        if let Some(cue_text) = lookup_subtitle_cue(&self.subtitles, cur_ms) {
-                            let max_text_w = vp_w.saturating_sub(40);
-                            let mut sub_lines: Vec<String> = Vec::new();
-                            let mut widest = 0usize;
-                            for raw_line in cue_text.split('\n').take(2) {
-                                let fitted = fit_label_ellipsis(raw_line.trim(), max_text_w);
-                                let lw = font::text_width(&fitted);
-                                if lw > widest {
-                                    widest = lw;
+                match &self.active {
+                    Some(DecodedMedia::Video { probe, width, height, frames, .. }) => {
+                        if let Some(frame) = frames.get(self.frame_idx.min(frames.len().saturating_sub(1))) {
+                            draw_scaled_canvas(fb, vp_x, vp_y, vp_w, vp_h, &frame.pixels, *width, *height, 0);
+                        }
+                        if self.cc_enabled && !self.subtitles.is_empty() && vp_w >= 120 && vp_h >= 60 {
+                            let (cur_ms, _) = self.current_video_pos_ms(probe.duration_ms, frames.len());
+                            if let Some(cue_text) = lookup_subtitle_cue(&self.subtitles, cur_ms) {
+                                let max_text_w = vp_w.saturating_sub(40);
+                                let mut sub_lines: Vec<String> = Vec::new();
+                                let mut widest = 0usize;
+                                for raw_line in cue_text.split('\n').take(2) {
+                                    let fitted = fit_label_ellipsis(raw_line.trim(), max_text_w);
+                                    let lw = font::text_width(&fitted);
+                                    if lw > widest {
+                                        widest = lw;
+                                    }
+                                    if !fitted.is_empty() {
+                                        sub_lines.push(fitted);
+                                    }
                                 }
-                                if !fitted.is_empty() {
-                                    sub_lines.push(fitted);
-                                }
-                            }
-                            if !sub_lines.is_empty() {
-                                let cap_w = (widest + 24).clamp(80, vp_w.saturating_sub(16));
-                                let cap_h = sub_lines.len() * 16 + 10;
-                                let cap_x = vp_x + (vp_w.saturating_sub(cap_w)) / 2;
-                                let cap_y = (vp_y + vp_h).saturating_sub(cap_h + 8);
-                                fb.fill_rounded_rect_alpha(
-                                    cap_x,
-                                    cap_y,
-                                    cap_w,
-                                    cap_h,
-                                    7,
-                                    Color::rgb(8, 10, 16),
-                                    204,
-                                );
-                                fb.draw_rounded_rect_outline_alpha(
-                                    cap_x,
-                                    cap_y,
-                                    cap_w,
-                                    cap_h,
-                                    7,
-                                    Color::rgb(120, 140, 176),
-                                    96,
-                                );
-                                for (li, line_s) in sub_lines.iter().enumerate() {
-                                    fb.draw_str_centered_shadowed(
-                                        cap_x + 8,
-                                        cap_y + 7 + li * 16,
-                                        cap_w.saturating_sub(16),
-                                        line_s,
-                                        color::WHITE,
+                                if !sub_lines.is_empty() {
+                                    let cap_w = (widest + 24).clamp(80, vp_w.saturating_sub(16));
+                                    let cap_h = sub_lines.len() * 16 + 10;
+                                    let cap_x = vp_x + (vp_w.saturating_sub(cap_w)) / 2;
+                                    let cap_y = (vp_y + vp_h).saturating_sub(cap_h + 8);
+                                    fb.fill_rounded_rect_alpha(
+                                        cap_x,
+                                        cap_y,
+                                        cap_w,
+                                        cap_h,
+                                        7,
+                                        Color::rgb(8, 10, 16),
+                                        204,
                                     );
+                                    for (li, line_s) in sub_lines.iter().enumerate() {
+                                        fb.draw_str_centered_shadowed(
+                                            cap_x + 8,
+                                            cap_y + 7 + li * 16,
+                                            cap_w.saturating_sub(16),
+                                            line_s,
+                                            color::WHITE,
+                                        );
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                Some(DecodedMedia::Photo { width, height, pixels, .. }) => {
-                    draw_scaled_canvas(
-                        fb,
-                        vp_x,
-                        vp_y,
-                        vp_w,
-                        vp_h,
-                        pixels,
-                        *width,
-                        *height,
-                        self.rotation_q,
-                    );
-                }
-                Some(DecodedMedia::Audio { probe, audio: aud }) => {
-                    let card_h = vp_h.min(252);
-                    let card_w = vp_w.saturating_sub(24);
-                    let card_x = vp_x + 12;
-                    let card_y = vp_y + (vp_h.saturating_sub(card_h)) / 2;
-                    fb.draw_soft_shadow(card_x, card_y, card_w, card_h, 14, 12, 5, 118);
-                    fb.fill_rounded_rect_alpha(card_x, card_y, card_w, card_h, 14, Color::rgb(18, 24, 38), 220);
-                    fb.draw_rounded_rect_outline_alpha(card_x, card_y, card_w, card_h, 14, color::WHITE, 38);
-
-                    // Left Album Cover Art (decoded from MP3 ID3 APIC) with soft drop shadow
-                    let art_sz = card_h.saturating_sub(42).clamp(80, 126);
-                    let art_x = card_x + 16;
-                    let art_y = card_y + (card_h.saturating_sub(art_sz)) / 2;
-                    if !aud.meta.cover_pixels.is_empty() && aud.meta.cover_w > 0 && aud.meta.cover_h > 0 {
-                        fb.draw_soft_shadow(art_x, art_y, art_sz, art_sz, 10, 8, 4, 130);
+                    Some(DecodedMedia::Photo { width, height, pixels, .. }) => {
                         draw_scaled_canvas(
                             fb,
-                            art_x,
-                            art_y,
-                            art_sz,
-                            art_sz,
-                            &aud.meta.cover_pixels,
-                            aud.meta.cover_w,
-                            aud.meta.cover_h,
-                            0,
+                            vp_x,
+                            vp_y,
+                            vp_w,
+                            vp_h,
+                            pixels,
+                            *width,
+                            *height,
+                            self.rotation_q,
                         );
-                        fb.draw_rounded_rect_outline_alpha(art_x, art_y, art_sz, art_sz, 4, color::WHITE, 48);
-                    } else {
-                        fb.fill_rounded_rect(art_x, art_y, art_sz, art_sz, 10, Color::rgb(14, 18, 28));
-                        let cx2 = ((art_x + art_sz / 2) as isize) * 2;
-                        let cy2 = ((art_y + art_sz / 2) as isize) * 2;
-                        let r_outer = (art_sz as isize).saturating_sub(14);
-                        fb.draw_circle_aa(cx2, cy2, r_outer, Color::rgb(34, 42, 62));
-                        fb.draw_circle_aa(cx2, cy2, (r_outer * 3) / 4, Color::rgb(24, 30, 44));
-                        fb.draw_circle_aa(cx2, cy2, r_outer / 3, accent);
-                        fb.draw_circle_aa(cx2, cy2, 8, Color::rgb(16, 20, 30));
                     }
+                    Some(DecodedMedia::Audio { probe, audio: aud }) => {
+                        // Apple Music Minimal Center Stage: Generous r=14 Album Art + Clean Title + Single Quiet Metadata Line + Smooth EQ
+                        let card_h = vp_h.min(248);
+                        let card_w = vp_w.min(540);
+                        let card_x = vp_x + vp_w.saturating_sub(card_w) / 2;
+                        let card_y = vp_y + vp_h.saturating_sub(card_h) / 2;
 
-                    // Right Track ID3 Metadata + Track Index + Status Badges + Synchronized 48-bar EQ
-                    let info_x = art_x + art_sz + 16;
-                    let info_w = (card_x + card_w).saturating_sub(info_x + 16);
-                    let aud_idxs: Vec<usize> = self
-                        .library
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, e)| e.kind == MediaKind::Audio)
-                        .map(|(i, _)| i)
-                        .collect();
-                    let track_total = aud_idxs.len().max(1);
-                    let track_pos = aud_idxs
-                        .iter()
-                        .position(|&i| self.library[i].path == probe.path)
-                        .map_or(1, |p| p + 1);
-                    let trk_lbl = if zh {
-                        format!("曲目 {}/{}", track_pos, track_total)
-                    } else {
-                        format!("Track {}/{}", track_pos, track_total)
-                    };
-                    let trk_w = (font::text_width(&trk_lbl) + 12).min(info_w / 2);
-                    let rpl_lbl = i18n::tr("Replay", "重播");
-                    let rpl_w = (font::text_width(rpl_lbl) + 12).max(40);
-                    let title_right = (info_x + info_w).saturating_sub(trk_w + rpl_w + 10);
-                    let title_w = title_right.saturating_sub(info_x).max(40);
+                        fb.draw_soft_shadow(card_x, card_y, card_w, card_h, 16, 14, 6, 108);
+                        fb.fill_rounded_rect_alpha(card_x, card_y, card_w, card_h, 16, Color::rgb(22, 25, 36), 216);
+                        fb.fill_rect_alpha(card_x + 16, card_y + 1, card_w.saturating_sub(32), 1, color::WHITE, 28);
 
-                    let disp_title = if !aud.meta.title.is_empty() {
-                        aud.meta.title.as_str()
-                    } else {
-                        probe.path.rsplit('/').next().unwrap_or("Audio")
-                    };
-                    let shown_title = fit_label_ellipsis(disp_title, title_w);
-                    if crate::gfx::ttf::info().is_some() || crate::gfx::ttf::has_cjk_ttf() {
-                        crate::gfx::ttf::draw_str_shadowed(fb, info_x, card_y + 13, &shown_title, 15, color::WHITE, 90, title_w);
-                    } else {
-                        fb.draw_str_clipped(info_x, card_y + 16, title_w, &shown_title, color::WHITE, None);
-                    }
-
-                    if info_w >= trk_w + rpl_w + 48 {
-                        let rpl_x = (info_x + info_w).saturating_sub(rpl_w);
-                        fb.fill_rounded_rect(rpl_x, card_y + 13, rpl_w, 18, 5, Color::rgb(42, 52, 74));
-                        fb.draw_str_centered(rpl_x, card_y + 17, rpl_w, rpl_lbl, Color::rgb(212, 226, 248), None);
-                        self.clicks.push(ClickRegion {
-                            x: rpl_x,
-                            y: card_y + 13,
-                            w: rpl_w,
-                            h: 18,
-                            target: ClickTarget::ReplayAudio,
-                        });
-                        let trk_x = rpl_x.saturating_sub(trk_w + 5);
-                        fb.fill_rounded_rect(trk_x, card_y + 13, trk_w, 18, 5, Color::rgb(30, 56, 94));
-                        fb.draw_str_centered(trk_x, card_y + 17, trk_w, &trk_lbl, Color::rgb(138, 212, 255), None);
-                    }
-
-                    let sub_line = if !aud.meta.artist.is_empty() && !aud.meta.album.is_empty() {
-                        format!("{} - {}", aud.meta.artist, aud.meta.album)
-                    } else if !aud.meta.artist.is_empty() {
-                        aud.meta.artist.clone()
-                    } else {
-                        String::from(probe.path.rsplit('/').next().unwrap_or("WMOS Audio"))
-                    };
-                    let shown_sub = fit_label_ellipsis(&sub_line, info_w);
-                    fb.draw_str_clipped(info_x, card_y + 36, info_w, &shown_sub, Color::rgb(186, 200, 224), None);
-
-                    // Format / sample-rate + clickable Speed / Mode / Volume badges row
-                    let mut badge_x = info_x;
-                    let badge_y = card_y + 54;
-                    let sr_khz = format_sample_rate_khz(probe.sample_rate);
-                    let fmt_lbl = if aud.meta.bitrate_kbps > 0 {
-                        format!("{} {}k {}", probe.codec, aud.meta.bitrate_kbps, sr_khz)
-                    } else {
-                        format!("{} {} {}ch", probe.codec, sr_khz, probe.channels)
-                    };
-                    let fmt_w = (font::text_width(&fmt_lbl) + 12).min(info_w);
-                    if badge_x + fmt_w <= info_x + info_w {
-                        fb.fill_rounded_rect(badge_x, badge_y, fmt_w, 18, 5, Color::rgb(26, 78, 108));
-                        fb.draw_str_centered(badge_x, badge_y + 4, fmt_w, &fmt_lbl, Color::rgb(148, 232, 255), None);
-                        badge_x += fmt_w + 5;
-                    }
-
-                    let sp_lbl = speed_label(self.speed_q2);
-                    let sp_w = font::text_width(sp_lbl) + 10;
-                    if badge_x + sp_w <= info_x + info_w {
-                        let sp_bg = if self.speed_q2 == 4 {
-                            Color::rgb(42, 52, 72)
+                        // Generous rounded album cover (r=14 with soft shadow)
+                        let art_sz = card_h.saturating_sub(40).clamp(84, 144).min(card_w / 3);
+                        let art_x = card_x + 22;
+                        let art_y = card_y + card_h.saturating_sub(art_sz) / 2;
+                        fb.draw_soft_shadow(art_x, art_y, art_sz, art_sz, 14, 14, 6, 138);
+                        if !aud.meta.cover_pixels.is_empty() && aud.meta.cover_w > 0 && aud.meta.cover_h > 0 {
+                            draw_scaled_rounded_canvas(
+                                fb,
+                                art_x,
+                                art_y,
+                                art_sz,
+                                art_sz,
+                                14,
+                                &aud.meta.cover_pixels,
+                                aud.meta.cover_w,
+                                aud.meta.cover_h,
+                            );
                         } else {
-                            Color::rgb(138, 86, 24)
-                        };
-                        fb.fill_rounded_rect(badge_x, badge_y, sp_w, 18, 5, sp_bg);
-                        fb.draw_str_centered(badge_x, badge_y + 4, sp_w, sp_lbl, color::WHITE, None);
-                        self.clicks.push(ClickRegion {
-                            x: badge_x,
-                            y: badge_y,
-                            w: sp_w,
-                            h: 18,
-                            target: ClickTarget::CycleSpeed,
-                        });
-                        badge_x += sp_w + 5;
-                    }
-
-                    let md_lbl = self.playback_mode.label();
-                    let md_w = font::text_width(md_lbl) + 10;
-                    if badge_x + md_w <= info_x + info_w {
-                        let md_bg = match self.playback_mode {
-                            PlaybackMode::Off => Color::rgb(42, 52, 72),
-                            PlaybackMode::RepeatAll => Color::rgb(34, 118, 208),
-                            PlaybackMode::RepeatOne => Color::rgb(28, 152, 112),
-                            PlaybackMode::Shuffle => Color::rgb(156, 78, 218),
-                        };
-                        fb.fill_rounded_rect(badge_x, badge_y, md_w, 18, 5, md_bg);
-                        fb.draw_str_centered(badge_x, badge_y + 4, md_w, md_lbl, color::WHITE, None);
-                        self.clicks.push(ClickRegion {
-                            x: badge_x,
-                            y: badge_y,
-                            w: md_w,
-                            h: 18,
-                            target: ClickTarget::CycleMode,
-                        });
-                        badge_x += md_w + 5;
-                    }
-
-                    let (_, muted, _) = audio::mixer_state();
-                    let vol_lbl = if muted || self.volume_pct == 0 {
-                        String::from("Muted")
-                    } else {
-                        format!("Vol {}%", self.volume_pct)
-                    };
-                    let vol_w = font::text_width(&vol_lbl) + 10;
-                    if badge_x + vol_w <= info_x + info_w {
-                        let vol_bg = if muted || self.volume_pct == 0 {
-                            Color::rgb(142, 48, 62)
-                        } else {
-                            Color::rgb(36, 74, 88)
-                        };
-                        fb.fill_rounded_rect(badge_x, badge_y, vol_w, 18, 5, vol_bg);
-                        fb.draw_str_centered(badge_x, badge_y + 4, vol_w, &vol_lbl, color::WHITE, None);
-                        self.clicks.push(ClickRegion {
-                            x: badge_x,
-                            y: badge_y,
-                            w: vol_w,
-                            h: 18,
-                            target: ClickTarget::ToggleMute,
-                        });
-                    }
-
-                    // Smooth Synchronized 48-bar EQ Spectrum Visualizer (live across seek & pause)
-                    let wf_x = info_x;
-                    let wf_w = info_w;
-                    let wf_y = card_y + 82;
-                    let wf_h = card_h.saturating_sub(100).max(32);
-                    let mut live_bars = [0u8; 48];
-                    let has_live = audio::stream_live_bars(&mut live_bars);
-                    let base_bars: &[u8] = if has_live { &live_bars } else { &aud.waveform };
-                    let mut shaped = [6u8; 48];
-                    let ph = self.eq_phase;
-                    let gain_pct = if muted { 18u32 } else { (self.volume_pct as u32).max(18) };
-                    for i in 0..48 {
-                        let raw = base_bars.get(i).copied().unwrap_or(10) as u32;
-                        let prev = if i > 0 {
-                            base_bars.get(i - 1).copied().unwrap_or(raw as u8) as u32
-                        } else {
-                            raw
-                        };
-                        let next = if i + 1 < base_bars.len() {
-                            base_bars[i + 1] as u32
-                        } else {
-                            raw
-                        };
-                        let smoothed = (prev + raw * 2 + next) / 4;
-                        let wave = if self.playing {
-                            let tri = ((i as u32).wrapping_mul(7).wrapping_add(ph.wrapping_mul(3))) & 15;
-                            let tri_sym = if tri < 8 { tri } else { 15 - tri };
-                            78u32 + tri_sym * 4 // 78%..106% smooth harmonic motion
-                        } else {
-                            82u32
-                        };
-                        let scaled = (smoothed.saturating_mul(wave).saturating_mul(gain_pct)) / (100 * 100);
-                        shaped[i] = scaled.clamp(6, 100) as u8;
-                    }
-                    let slot_w = (wf_w / 48).max(3);
-                    let bar_w = slot_w.saturating_sub(2).max(2);
-                    for (i, &pct) in shaped.iter().enumerate() {
-                        let bx = wf_x + i * slot_w;
-                        if bx + bar_w > wf_x + wf_w {
-                            break;
+                            fb.fill_rounded_gradient_v(
+                                art_x,
+                                art_y,
+                                art_sz,
+                                art_sz,
+                                14,
+                                Color::rgb(176, 36, 74),
+                                Color::rgb(46, 22, 58),
+                            );
+                            let cx2 = ((art_x + art_sz / 2) as isize) * 2;
+                            let cy2 = ((art_y + art_sz / 2) as isize) * 2;
+                            let r_outer = (art_sz as isize).saturating_sub(26).max(20);
+                            fb.draw_circle_aa_alpha(cx2, cy2, r_outer, Color::rgb(14, 16, 24), 170);
+                            fb.draw_circle_aa(cx2, cy2, r_outer / 3, accent);
+                            fb.draw_circle_aa(cx2, cy2, 7, Color::rgb(20, 22, 30));
                         }
-                        let bh = ((wf_h * (pct as usize)) / 100).max(4);
-                        let by = wf_y + (wf_h.saturating_sub(bh)) / 2;
-                        let col = if i == self.frame_idx {
-                            Color::rgb(255, 118, 152)
-                        } else if i < self.frame_idx {
-                            Color::rgb(56, 206, 248)
+                        fb.fill_rect_alpha(art_x + 14, art_y + 1, art_sz.saturating_sub(28), 1, color::WHITE, 54);
+
+                        let info_x = art_x + art_sz + 22;
+                        let info_w = (card_x + card_w).saturating_sub(info_x + 22);
+
+                        // Clean TrueType Track Title
+                        let disp_title = if !aud.meta.title.is_empty() {
+                            aud.meta.title.as_str()
                         } else {
-                            Color::rgb(58, 72, 100)
+                            probe.path.rsplit('/').next().unwrap_or("Sequoia Nocturne")
                         };
-                        fb.fill_rounded_rect(bx, by, bar_w, bh, 2, col);
+                        let shown_title = fit_label_ellipsis(disp_title, info_w);
+                        let title_y = art_y + 6;
+                        if use_ttf {
+                            ttf::draw_str_shadowed(fb, info_x, title_y, &shown_title, 18, color::WHITE, 110, info_w);
+                        } else {
+                            fb.draw_str_clipped(info_x, title_y + 4, info_w, &shown_title, color::WHITE, None);
+                        }
+
+                        // Single quiet metadata line (e.g. "Sequoia Nocturne · MP3 128k · 44.1 kHz")
+                        let sr_disp = if (probe.sample_rate % 1000) / 100 > 0 {
+                            format!("{}.{} kHz", probe.sample_rate / 1000, (probe.sample_rate % 1000) / 100)
+                        } else {
+                            format!("{} kHz", probe.sample_rate / 1000)
+                        };
+                        let lead_meta = if !aud.meta.artist.is_empty() {
+                            aud.meta.artist.as_str()
+                        } else {
+                            disp_title
+                        };
+                        let meta_line = if aud.meta.bitrate_kbps > 0 {
+                            format!("{} · {} {}k · {}", lead_meta, probe.codec, aud.meta.bitrate_kbps, sr_disp)
+                        } else {
+                            format!("{} · {} · {}", lead_meta, probe.codec, sr_disp)
+                        };
+                        let shown_meta = fit_label_ellipsis(&meta_line, info_w);
+                        let meta_y = title_y + 28;
+                        ttf::draw_str(
+                            fb,
+                            info_x,
+                            meta_y,
+                            &shown_meta,
+                            12,
+                            Color::rgb(164, 174, 196),
+                            info_w,
+                        );
+
+                        // Subtle animated smooth equalizer bars (calm Apple Music palette, never noisy!)
+                        let wf_x = info_x;
+                        let wf_w = info_w;
+                        let wf_y = meta_y + 24;
+                        let wf_h = (art_y + art_sz).saturating_sub(wf_y + 4).clamp(24, 52);
+                        let (_, muted, _) = audio::mixer_state();
+                        let mut live_bars = [0u8; 48];
+                        let has_live = audio::stream_live_bars(&mut live_bars);
+                        let base_bars: &[u8] = if has_live { &live_bars } else { &aud.waveform };
+                        let ph = self.eq_phase;
+                        let gain_pct = if muted { 18u32 } else { (self.volume_pct as u32).max(20) };
+                        let bar_count = 36usize;
+                        let slot_w = (wf_w / bar_count).max(4);
+                        let bar_w = slot_w.saturating_sub(2).max(2);
+                        let played_bars = (self.frame_idx * bar_count) / 48;
+                        for bi in 0..bar_count {
+                            let src_i = (bi * 48) / bar_count;
+                            let raw = base_bars.get(src_i).copied().unwrap_or(14) as u32;
+                            let prev = base_bars.get(src_i.saturating_sub(1)).copied().unwrap_or(raw as u8) as u32;
+                            let next = base_bars.get((src_i + 1).min(47)).copied().unwrap_or(raw as u8) as u32;
+                            let smoothed = (prev + raw * 2 + next) / 4;
+                            let wave = if self.playing {
+                                let tri = ((bi as u32).wrapping_mul(5).wrapping_add(ph.wrapping_mul(2))) & 15;
+                                let tri_sym = if tri < 8 { tri } else { 15 - tri };
+                                72u32 + tri_sym * 4
+                            } else {
+                                68u32
+                            };
+                            let pct = ((smoothed.saturating_mul(wave).saturating_mul(gain_pct)) / (100 * 100))
+                                .clamp(10, 92) as usize;
+                            let bx = wf_x + bi * slot_w;
+                            if bx + bar_w > wf_x + wf_w {
+                                break;
+                            }
+                            let bh = ((wf_h * pct) / 100).max(4);
+                            let by = wf_y + wf_h.saturating_sub(bh) / 2;
+                            if bi <= played_bars {
+                                fb.fill_rounded_rect_alpha(
+                                    bx,
+                                    by,
+                                    bar_w,
+                                    bh,
+                                    1,
+                                    if bi == played_bars { accent.lighten(28) } else { accent },
+                                    220,
+                                );
+                            } else {
+                                fb.fill_rounded_rect_alpha(bx, by, bar_w, bh, 1, color::WHITE, 42);
+                            }
+                        }
+                    }
+                    None => {
+                        if let Some(ref pend) = self.pending_plugin {
+                            let card_w = vp_w.saturating_sub(28).min(410);
+                            let card_h = vp_h.saturating_sub(18).min(196);
+                            let cx = vp_x + (vp_w.saturating_sub(card_w)) / 2;
+                            let cy = vp_y + (vp_h.saturating_sub(card_h)) / 2;
+                            fb.fill_rounded_rect(cx, cy, card_w, card_h, 14, Color::rgb(22, 26, 38));
+                            fb.draw_rounded_rect_outline_alpha(cx, cy, card_w, card_h, 14, color::WHITE, 44);
+
+                            let title = i18n::tr("Codec Plugin Required", "需要安装解码插件");
+                            fb.draw_str_centered(cx + 12, cy + 16, card_w - 24, title, Color::rgb(255, 196, 78), None);
+
+                            let fname = pend.path.rsplit('/').next().unwrap_or(&pend.path);
+                            let info_line = format!("{}  [{}]", fname, pend.codec_desc);
+                            fb.draw_str_centered(cx + 12, cy + 40, card_w - 24, &info_line, color::WHITE, None);
+
+                            let spec_desc = codec::find_spec(pend.plugin_id)
+                                .map(|s| if zh { s.summary_zh } else { s.summary })
+                                .unwrap_or(pend.plugin_id);
+                            let pkg_line = format!("Plugin: {}", pend.plugin_id);
+                            fb.draw_str_centered(cx + 12, cy + 60, card_w - 24, &pkg_line, Color::rgb(138, 196, 255), None);
+                            fb.draw_str_clipped(cx + 14, cy + 80, card_w - 28, spec_desc, Color::rgb(164, 174, 196), None);
+
+                            let btn_lbl = i18n::tr("Install Codec Plugin & Play", "一键安装插件并立即播放");
+                            let btn_w = (font::text_width(btn_lbl) + 24).min(card_w - 32);
+                            let btn_x = cx + (card_w.saturating_sub(btn_w)) / 2;
+                            let btn_y = cy + card_h.saturating_sub(44);
+                            fb.fill_rounded_rect(btn_x, btn_y, btn_w, 28, 8, accent);
+                            fb.draw_str_centered(btn_x, btn_y + 9, btn_w, btn_lbl, color::WHITE, None);
+                            self.clicks.push(ClickRegion {
+                                x: btn_x,
+                                y: btn_y,
+                                w: btn_w,
+                                h: 28,
+                                target: ClickTarget::InstallPlugin(pend.plugin_id),
+                            });
+                        } else {
+                            let hint = if zh {
+                                "WMOS 影音播放器 — 从左侧媒体库选择音乐、视频或照片"
+                            } else {
+                                "WMOS Media Player — Choose music, video, or photos from library"
+                            };
+                            fb.draw_str_centered(vp_x, vp_y + vp_h / 2 - 6, vp_w, hint, Color::rgb(148, 160, 184), None);
+                        }
                     }
                 }
-                None => {
-                    if let Some(ref pend) = self.pending_plugin {
-                        let card_w = vp_w.saturating_sub(28).min(410);
-                        let card_h = vp_h.saturating_sub(18).min(196);
-                        let cx = vp_x + (vp_w.saturating_sub(card_w)) / 2;
-                        let cy = vp_y + (vp_h.saturating_sub(card_h)) / 2;
-                        fb.fill_rounded_rect(cx, cy, card_w, card_h, 12, Color::rgb(22, 26, 38));
-                        fb.draw_rounded_rect_outline(cx, cy, card_w, card_h, 12, Color::rgb(82, 98, 138));
-
-                        let title = i18n::tr("Codec Plugin Required", "需要安装解码插件");
-                        fb.draw_str_centered(cx + 12, cy + 16, card_w - 24, title, Color::rgb(255, 196, 78), None);
-
-                        let fname = pend.path.rsplit('/').next().unwrap_or(&pend.path);
-                        let info_line = format!("{}  [{}]", fname, pend.codec_desc);
-                        fb.draw_str_centered(cx + 12, cy + 40, card_w - 24, &info_line, color::WHITE, None);
-
-                        let spec_desc = codec::find_spec(pend.plugin_id)
-                            .map(|s| if zh { s.summary_zh } else { s.summary })
-                            .unwrap_or(pend.plugin_id);
-                        let pkg_line = format!("Plugin: {}", pend.plugin_id);
-                        fb.draw_str_centered(cx + 12, cy + 60, card_w - 24, &pkg_line, Color::rgb(138, 196, 255), None);
-                        fb.draw_str_clipped(cx + 14, cy + 80, card_w - 28, spec_desc, Color::rgb(164, 174, 196), None);
-
-                        let btn_lbl = i18n::tr("Install Codec Plugin & Play", "一键安装插件并立即播放");
-                        let btn_w = (font::text_width(btn_lbl) + 24).min(card_w - 32);
-                        let btn_x = cx + (card_w.saturating_sub(btn_w)) / 2;
-                        let btn_y = cy + card_h.saturating_sub(44);
-                        fb.fill_rounded_rect(btn_x, btn_y, btn_w, 28, 7, Color::rgb(26, 162, 102));
-                        fb.draw_str_centered(btn_x, btn_y + 9, btn_w, btn_lbl, color::WHITE, None);
-                        self.clicks.push(ClickRegion {
-                            x: btn_x,
-                            y: btn_y,
-                            w: btn_w,
-                            h: 28,
-                            target: ClickTarget::InstallPlugin(pend.plugin_id),
-                        });
-                    } else {
-                        let hint = if zh {
-                            "WMOS 影音播放器 — 支持 MP4/MKV/WebM/AVI/GIF/MP3/WAV/WebP/4K 照片"
-                        } else {
-                            "WMOS Media Player — MP4/MKV/WebM/AVI/GIF/MP3/WAV/WebP & 4K Photos"
-                        };
-                        fb.draw_str_centered(vp_x, vp_y + vp_h / 2 - 6, vp_w, hint, Color::rgb(148, 160, 184), None);
-                    }
-                }
-            }
             }
         }
 
-        // 4. Bottom QuickTime Transport Control Bar
+        // 4. Clean Uncluttered Apple Bottom Transport Bar
         fb.fill_rect(stage_x, ctrl_y, stage_w, CTRL_BAR_H, hud_bg);
-        fb.draw_hline(stage_x, ctrl_y, stage_w, Color::rgb(40, 46, 62));
+        fb.fill_rect_alpha(stage_x, ctrl_y, stage_w, 1, color::WHITE, 22);
 
-        // Progress / Scrubbing Timeline
-        let bar_x = stage_x + 12;
-        let bar_w = stage_w.saturating_sub(24);
-        let bar_y = ctrl_y + 8;
-        fb.fill_rounded_rect(bar_x, bar_y, bar_w, 6, 3, Color::rgb(46, 52, 70));
-
-        let (progress_pct, time_label) = match &self.active {
+        // Compute timeline progress + clean MM:SS timestamps on both ends
+        let (progress_pct, left_ts, right_ts) = match &self.active {
             Some(DecodedMedia::Video { probe, frames, .. }) => {
                 let total = frames.len().max(1);
                 let (cur_ms, total_dur) = self.current_video_pos_ms(probe.duration_ms, total);
                 let pct = ((cur_ms as usize) * 100) / (total_dur.max(1) as usize);
-                let lbl = format!(
-                    "C{} F{}/{} {:02}:{:02}/{:02}:{:02}",
-                    self.stream_chunk + 1,
-                    self.frame_idx + 1,
-                    total,
-                    (cur_ms / 1000) / 60,
-                    (cur_ms / 1000) % 60,
-                    (total_dur / 1000) / 60,
-                    (total_dur / 1000) % 60
-                );
-                (pct.min(100), lbl)
+                let l = format!("{:02}:{:02}", (cur_ms / 1000) / 60, (cur_ms / 1000) % 60);
+                let r = format!("{:02}:{:02}", (total_dur / 1000) / 60, (total_dur / 1000) % 60);
+                (pct.min(100), l, r)
             }
             Some(DecodedMedia::Audio { probe, .. }) => {
                 let st = audio::stream_status();
@@ -2132,191 +2094,353 @@ impl MediaPlayerApp {
                     ((dur as usize * (self.frame_idx + 1)) / 48) as u32
                 };
                 let pct = ((pos as usize * 100) / dur as usize).min(100);
-                let lbl = format!(
-                    "{:02}:{:02}/{:02}:{:02} {}",
-                    (pos / 1000) / 60,
-                    (pos / 1000) % 60,
-                    (dur / 1000) / 60,
-                    (dur / 1000) % 60,
-                    probe.codec
-                );
-                (pct, lbl)
+                let l = format!("{:02}:{:02}", (pos / 1000) / 60, (pos / 1000) % 60);
+                let r = format!("{:02}:{:02}", (dur / 1000) / 60, (dur / 1000) % 60);
+                (pct, l, r)
             }
-            Some(DecodedMedia::Photo { probe, .. }) => {
+            Some(DecodedMedia::Photo { .. }) => {
                 let idxs = self.filtered_indices();
                 let pos = idxs
                     .iter()
                     .position(|&i| self.library[i].path == self.selected_path)
                     .map_or(1, |p| p + 1);
                 let pct = if idxs.is_empty() { 100 } else { (pos * 100) / idxs.len() };
-                (pct.min(100), format!("{} {}/{}", probe.container, pos, idxs.len().max(1)))
+                (pct.min(100), format!("{}", pos), format!("{}", idxs.len().max(1)))
             }
-            None => (0, String::from("00:00")),
+            None => (0, String::from("00:00"), String::from("00:00")),
         };
 
-        let fill_w = (bar_w * progress_pct) / 100;
-        if fill_w > 0 {
-            fb.fill_rounded_rect(bar_x, bar_y, fill_w.max(6), 6, 3, accent);
-        }
-        let knob_x = bar_x + fill_w.min(bar_w.saturating_sub(2));
-        fb.draw_circle_aa((knob_x as isize) * 2, ((bar_y + 3) as isize) * 2, 10, color::WHITE);
+        // Row 1: Sleek fb.draw_apple_slider timeline scrubber with MM:SS on both ends
+        let ts_pad = 42usize;
+        let scrub_y = ctrl_y + 7;
+        let bar_x = stage_x + 14 + ts_pad;
+        let bar_w = stage_w.saturating_sub(28 + ts_pad * 2).max(24);
+        let ts_col = Color::rgb(158, 168, 188);
+        ttf::draw_str(fb, stage_x + 14, scrub_y + 2, &left_ts, 11, ts_col, ts_pad);
+        let r_tw = ttf::text_width_px(&right_ts, 11);
+        ttf::draw_str(
+            fb,
+            (stage_x + stage_w).saturating_sub(14 + r_tw),
+            scrub_y + 2,
+            &right_ts,
+            11,
+            ts_col,
+            ts_pad,
+        );
+        let scrub_hov = mx_ptr >= bar_x.saturating_sub(4)
+            && mx_ptr <= bar_x + bar_w + 4
+            && my_ptr >= scrub_y.saturating_sub(2)
+            && my_ptr < scrub_y + 16;
+        fb.draw_apple_slider(bar_x, scrub_y, bar_w, progress_pct as u8, accent, scrub_hov, true);
         self.clicks.push(ClickRegion {
             x: bar_x,
-            y: bar_y.saturating_sub(3),
+            y: scrub_y.saturating_sub(2),
             w: bar_w,
-            h: 14,
+            h: 18,
             target: ClickTarget::ScrubBar(bar_x, bar_w),
         });
 
-        // Transport buttons row
-        let by = ctrl_y + 22;
-        let bh = 24usize;
-        let mut bx = stage_x + 12;
-        let tw = font::text_width(&time_label);
-        let right_time_reserve = tw + 20;
-        let btn_limit = (stage_x + stage_w).saturating_sub(right_time_reserve.min(stage_w / 3));
+        // Row 2: Centered Apple Transport Cluster (Prev · Play/Pause · Next) + Compact Right Cluster
+        let row_cy = ctrl_y + 44;
+        let pill_h = 22usize;
+        let pill_y = row_cy.saturating_sub(pill_h / 2);
 
-        let mode_col = match self.playback_mode {
-            PlaybackMode::Off => Color::rgb(46, 52, 68),
-            PlaybackMode::RepeatAll => Color::rgb(34, 128, 224),
-            PlaybackMode::RepeatOne => Color::rgb(28, 152, 112),
-            PlaybackMode::Shuffle => Color::rgb(156, 78, 218),
-        };
-        let speed_col = if self.speed_q2 == 4 {
-            Color::rgb(46, 52, 68)
-        } else {
-            Color::rgb(164, 96, 24)
-        };
-        let core_buttons: [(&str, Color, ClickTarget); 5] = [
-            ("|<", Color::rgb(46, 52, 68), ClickTarget::PrevItem),
-            (
-                if self.playing { "||" } else { "|>" },
-                accent,
-                ClickTarget::TogglePlay,
-            ),
-            (">|", Color::rgb(46, 52, 68), ClickTarget::NextItem),
-            (self.playback_mode.label(), mode_col, ClickTarget::CycleMode),
-            (speed_label(self.speed_q2), speed_col, ClickTarget::CycleSpeed),
-        ];
+        // Compute compact right cluster from right to left: [1.0x] [Repeat] [Speaker] [Volume Slider]
+        let (_, muted, _) = audio::mixer_state();
+        let show_vol_slider = !is_photo && stage_w >= 340;
+        let vbar_w = if stage_w >= 460 { 70usize } else { 52usize };
+        let sp_lbl = speed_label(self.speed_q2);
+        let sp_w = (ttf::text_width_px(sp_lbl, 11) + 12).max(34);
+        let md_lbl = self.playback_mode.label();
+        let md_w = (ttf::text_width_px(md_lbl, 11) + 12).max(36);
 
-        for (lbl, col, act) in core_buttons {
-            let bw = (font::text_width(lbl) + 12).max(28);
-            if bx + bw > btn_limit {
-                break;
-            }
-            fb.fill_rounded_rect_alpha(bx, by, bw, bh, 8, col, 224);
-            fb.draw_rounded_rect_outline_alpha(bx, by, bw, bh, 8, color::WHITE, 34);
-            fb.draw_str_centered(bx, by + 7, bw, lbl, color::WHITE, None);
+        let mut rx = stage_x + stage_w.saturating_sub(14);
+        if show_vol_slider {
+            rx = rx.saturating_sub(vbar_w);
+            let vbar_x = rx;
+            let vbar_y = row_cy.saturating_sub(7);
+            let eff_vol = if muted { 0u8 } else { self.volume_pct };
+            let vol_hov = mx_ptr >= vbar_x.saturating_sub(4)
+                && mx_ptr <= vbar_x + vbar_w + 4
+                && my_ptr >= vbar_y.saturating_sub(2)
+                && my_ptr < vbar_y + 16;
+            fb.draw_apple_slider(
+                vbar_x,
+                vbar_y,
+                vbar_w,
+                eff_vol,
+                Color::rgb(228, 234, 246),
+                vol_hov,
+                true,
+            );
             self.clicks.push(ClickRegion {
-                x: bx,
-                y: by,
-                w: bw,
-                h: bh,
-                target: act,
+                x: vbar_x,
+                y: vbar_y.saturating_sub(2),
+                w: vbar_w,
+                h: 18,
+                target: ClickTarget::VolumeBar(vbar_x, vbar_w),
             });
-            bx += bw + 5;
+            rx = rx.saturating_sub(6);
+
+            // Mute/Speaker icon button
+            let mute_w = 22usize;
+            rx = rx.saturating_sub(mute_w);
+            let mute_hov = mx_ptr >= rx && mx_ptr < rx + mute_w && my_ptr >= pill_y && my_ptr < pill_y + pill_h;
+            if mute_hov {
+                fb.fill_rounded_rect_alpha(rx, pill_y, mute_w, pill_h, 6, color::WHITE, 28);
+            }
+            let spk_col = if muted || self.volume_pct == 0 {
+                accent
+            } else {
+                Color::rgb(206, 214, 230)
+            };
+            draw_speaker_glyph(fb, rx + 5, row_cy, muted || self.volume_pct == 0, spk_col);
+            self.clicks.push(ClickRegion {
+                x: rx,
+                y: pill_y,
+                w: mute_w,
+                h: pill_h,
+                target: ClickTarget::ToggleMute,
+            });
+            rx = rx.saturating_sub(8);
         }
 
-        if is_photo {
-            let sl_lbl = if self.slideshow { "Slide*" } else { "Slide" };
-            let sl_w = (font::text_width(sl_lbl) + 12).max(40);
-            if bx + sl_w <= btn_limit {
-                let sl_col = if self.slideshow {
-                    Color::rgb(24, 152, 92)
-                } else {
-                    Color::rgb(46, 52, 68)
-                };
-                fb.fill_rounded_rect(bx, by, sl_w, bh, 6, sl_col);
-                fb.draw_str_centered(bx, by + 7, sl_w, sl_lbl, color::WHITE, None);
+        // Single Repeat/Mode pill
+        if rx > stage_x + 150 {
+            rx = rx.saturating_sub(md_w);
+            let md_hov = mx_ptr >= rx && mx_ptr < rx + md_w && my_ptr >= pill_y && my_ptr < pill_y + pill_h;
+            let md_active = self.playback_mode != PlaybackMode::Off;
+            let (bg, alpha, fg) = if md_active {
+                (accent, if md_hov { 64u8 } else { 44u8 }, Color::rgb(255, 134, 152))
+            } else if md_hov {
+                (color::WHITE, 34u8, color::WHITE)
+            } else {
+                (color::WHITE, 18u8, Color::rgb(174, 184, 202))
+            };
+            fb.fill_rounded_rect_alpha(rx, pill_y, md_w, pill_h, 6, bg, alpha);
+            let tw = ttf::text_width_px(md_lbl, 11);
+            ttf::draw_str(fb, rx + md_w.saturating_sub(tw) / 2, pill_y + if use_ttf { 5 } else { 7 }, md_lbl, 11, fg, md_w);
+            self.clicks.push(ClickRegion {
+                x: rx,
+                y: pill_y,
+                w: md_w,
+                h: pill_h,
+                target: ClickTarget::CycleMode,
+            });
+            rx = rx.saturating_sub(6);
+        }
+
+        // Single 1.0x Speed pill
+        if rx > stage_x + 140 {
+            rx = rx.saturating_sub(sp_w);
+            let sp_hov = mx_ptr >= rx && mx_ptr < rx + sp_w && my_ptr >= pill_y && my_ptr < pill_y + pill_h;
+            let sp_mod = self.speed_q2 != 4;
+            let (bg, alpha, fg) = if sp_mod {
+                (accent, if sp_hov { 64u8 } else { 44u8 }, Color::rgb(255, 134, 152))
+            } else if sp_hov {
+                (color::WHITE, 34u8, color::WHITE)
+            } else {
+                (color::WHITE, 18u8, Color::rgb(194, 204, 222))
+            };
+            fb.fill_rounded_rect_alpha(rx, pill_y, sp_w, pill_h, 6, bg, alpha);
+            let tw = ttf::text_width_px(sp_lbl, 11);
+            ttf::draw_str(fb, rx + sp_w.saturating_sub(tw) / 2, pill_y + if use_ttf { 5 } else { 7 }, sp_lbl, 11, fg, sp_w);
+            self.clicks.push(ClickRegion {
+                x: rx,
+                y: pill_y,
+                w: sp_w,
+                h: pill_h,
+                target: ClickTarget::CycleSpeed,
+            });
+            rx = rx.saturating_sub(12);
+        }
+
+        // Centered Apple Transport Cluster: [Prev]  (Play/Pause)  [Next]
+        let prev_w = 28usize;
+        let play_d = 32usize;
+        let next_w = 28usize;
+        let t_gap = 10usize;
+        let cluster_w = prev_w + t_gap + play_d + t_gap + next_w;
+        let ideal_cx = stage_x + stage_w.saturating_sub(cluster_w) / 2;
+        let cluster_x = ideal_cx.min(rx.saturating_sub(cluster_w)).max(stage_x + 12);
+
+        // Optional Photo Slideshow button on far left when viewing photos
+        if is_photo && cluster_x >= stage_x + 64 {
+            let sl_lbl = if self.slideshow { i18n::tr("Slide*", "幻灯*") } else { i18n::tr("Slide", "幻灯") };
+            let sl_w = (ttf::text_width_px(sl_lbl, 11) + 14).max(44);
+            let sl_x = stage_x + 14;
+            if sl_x + sl_w + 8 <= cluster_x {
+                let hov = mx_ptr >= sl_x && mx_ptr < sl_x + sl_w && my_ptr >= pill_y && my_ptr < pill_y + pill_h;
+                draw_frosted_pill(fb, sl_x, pill_y, sl_w, pill_h, sl_lbl, self.slideshow, hov);
                 self.clicks.push(ClickRegion {
-                    x: bx,
-                    y: by,
+                    x: sl_x,
+                    y: pill_y,
                     w: sl_w,
-                    h: bh,
+                    h: pill_h,
                     target: ClickTarget::ToggleSlideshow,
                 });
-                bx += sl_w + 5;
-            }
-        } else {
-            let (_, muted, _) = audio::mixer_state();
-            let mute_lbl = if muted || self.volume_pct == 0 { "Mute" } else { "Vol" };
-            let mute_w = (font::text_width(mute_lbl) + 10).max(32);
-            if bx + mute_w <= btn_limit {
-                let mute_col = if muted || self.volume_pct == 0 {
-                    Color::rgb(148, 48, 64)
-                } else {
-                    Color::rgb(46, 52, 68)
-                };
-                fb.fill_rounded_rect(bx, by, mute_w, bh, 6, mute_col);
-                fb.draw_str_centered(bx, by + 7, mute_w, mute_lbl, color::WHITE, None);
-                self.clicks.push(ClickRegion {
-                    x: bx,
-                    y: by,
-                    w: mute_w,
-                    h: bh,
-                    target: ClickTarget::ToggleMute,
-                });
-                bx += mute_w + 4;
-            }
-            if bx + 20 <= btn_limit {
-                fb.fill_rounded_rect(bx, by, 20, bh, 5, Color::rgb(42, 48, 64));
-                fb.draw_str_centered(bx, by + 7, 20, "-", color::WHITE, None);
-                self.clicks.push(ClickRegion {
-                    x: bx,
-                    y: by,
-                    w: 20,
-                    h: bh,
-                    target: ClickTarget::VolumeStep(-10),
-                });
-                bx += 23;
-            }
-            let vbar_w = 46usize;
-            if bx + vbar_w + 23 <= btn_limit {
-                let vbar_y = by + (bh.saturating_sub(6)) / 2;
-                fb.fill_rounded_rect(bx, vbar_y, vbar_w, 6, 3, Color::rgb(44, 52, 70));
-                let eff_vol = if muted { 0 } else { self.volume_pct as usize };
-                let vfill_w = (vbar_w * eff_vol) / 100;
-                if vfill_w > 0 {
-                    fb.fill_rounded_rect(bx, vbar_y, vfill_w.max(4), 6, 3, Color::rgb(52, 186, 240));
-                }
-                self.clicks.push(ClickRegion {
-                    x: bx,
-                    y: by,
-                    w: vbar_w,
-                    h: bh,
-                    target: ClickTarget::VolumeBar(bx, vbar_w),
-                });
-                bx += vbar_w + 3;
-            }
-            if bx + 20 <= btn_limit {
-                fb.fill_rounded_rect(bx, by, 20, bh, 5, Color::rgb(42, 48, 64));
-                fb.draw_str_centered(bx, by + 7, 20, "+", color::WHITE, None);
-                self.clicks.push(ClickRegion {
-                    x: bx,
-                    y: by,
-                    w: 20,
-                    h: bh,
-                    target: ClickTarget::VolumeStep(10),
-                });
-                bx += 24;
-            }
-            let pct_lbl = format!("{}%", self.volume_pct);
-            let pct_w = font::text_width(&pct_lbl);
-            if bx + pct_w <= btn_limit {
-                let pct_col = if muted || self.volume_pct == 0 {
-                    Color::rgb(176, 118, 128)
-                } else {
-                    Color::rgb(178, 198, 224)
-                };
-                fb.draw_str(bx, by + 7, &pct_lbl, pct_col, None);
-                bx += pct_w + 6;
             }
         }
 
-        // Right-aligned timecode & status
-        let tx = (stage_x + stage_w).saturating_sub(tw + 12);
-        if tx > bx + 6 {
-            fb.draw_str(tx, by + 7, &time_label, Color::rgb(186, 198, 220), None);
+        // Prev button
+        let prev_x = cluster_x;
+        let prev_y = row_cy.saturating_sub(14);
+        let prev_hov = mx_ptr >= prev_x && mx_ptr < prev_x + prev_w && my_ptr >= prev_y && my_ptr < prev_y + 28;
+        if prev_hov {
+            fb.draw_circle_aa_alpha((prev_x + 14) as isize * 2, row_cy as isize * 2, 26, color::WHITE, 28);
+        }
+        draw_prev_glyph(fb, prev_x + 14, row_cy, if prev_hov { color::WHITE } else { Color::rgb(212, 220, 236) });
+        self.clicks.push(ClickRegion {
+            x: prev_x,
+            y: prev_y,
+            w: prev_w,
+            h: 28,
+            target: ClickTarget::PrevItem,
+        });
+
+        // Prominent Circular Play/Pause button (32x32 crisp white Apple button)
+        let play_x = prev_x + prev_w + t_gap;
+        let play_y = row_cy.saturating_sub(play_d / 2);
+        let play_hov = mx_ptr >= play_x && mx_ptr < play_x + play_d && my_ptr >= play_y && my_ptr < play_y + play_d;
+        let pcx2 = (play_x + play_d / 2) as isize * 2;
+        let pcy2 = row_cy as isize * 2;
+        fb.draw_circle_aa_alpha(pcx2, pcy2 + 3, 33, Color::rgb(0, 0, 0), 82);
+        fb.draw_circle_radial_aa(
+            pcx2,
+            pcy2,
+            if play_hov { 33 } else { 31 },
+            color::WHITE,
+            if play_hov { Color::rgb(246, 248, 255) } else { Color::rgb(228, 234, 244) },
+            255,
+        );
+        let glyph_dark = Color::rgb(18, 20, 28);
+        if self.playing {
+            draw_pause_glyph(fb, play_x + play_d / 2, row_cy, 6, glyph_dark);
+        } else {
+            draw_play_glyph(fb, play_x + play_d / 2 + 1, row_cy, 6, glyph_dark);
+        }
+        self.clicks.push(ClickRegion {
+            x: play_x,
+            y: play_y,
+            w: play_d,
+            h: play_d,
+            target: ClickTarget::TogglePlay,
+        });
+
+        // Next button
+        let next_x = play_x + play_d + t_gap;
+        let next_y = row_cy.saturating_sub(14);
+        let next_hov = mx_ptr >= next_x && mx_ptr < next_x + next_w && my_ptr >= next_y && my_ptr < next_y + 28;
+        if next_hov {
+            fb.draw_circle_aa_alpha((next_x + 14) as isize * 2, row_cy as isize * 2, 26, color::WHITE, 28);
+        }
+        draw_next_glyph(fb, next_x + 14, row_cy, if next_hov { color::WHITE } else { Color::rgb(212, 220, 236) });
+        self.clicks.push(ClickRegion {
+            x: next_x,
+            y: next_y,
+            w: next_w,
+            h: 28,
+            target: ClickTarget::NextItem,
+        });
+    }
+}
+
+fn draw_play_glyph(fb: &mut Framebuffer, cx: usize, cy: usize, half_h: usize, col: Color) {
+    let w = (half_h * 2 * 4) / 5;
+    let x0 = cx.saturating_sub(w / 2);
+    let h = half_h.max(3);
+    for dx in 0..=w {
+        let span = (h * (w - dx)) / w.max(1);
+        fb.fill_rect(x0 + dx, cy.saturating_sub(span), 1, span * 2 + 1, col);
+    }
+}
+
+fn draw_pause_glyph(fb: &mut Framebuffer, cx: usize, cy: usize, half_h: usize, col: Color) {
+    let bh = (half_h * 2).max(8);
+    let top = cy.saturating_sub(bh / 2);
+    fb.fill_rounded_rect(cx.saturating_sub(5), top, 3, bh, 1, col);
+    fb.fill_rounded_rect(cx + 2, top, 3, bh, 1, col);
+}
+
+fn draw_prev_glyph(fb: &mut Framebuffer, cx: usize, cy: usize, col: Color) {
+    let h = 5usize;
+    fb.fill_rounded_rect(cx.saturating_sub(6), cy.saturating_sub(h), 2, h * 2 + 1, 1, col);
+    let w = 7usize;
+    let x_tip = cx.saturating_sub(3);
+    for dx in 0..=w {
+        let span = (h * dx) / w;
+        fb.fill_rect(x_tip + dx, cy.saturating_sub(span), 1, span * 2 + 1, col);
+    }
+}
+
+fn draw_next_glyph(fb: &mut Framebuffer, cx: usize, cy: usize, col: Color) {
+    let h = 5usize;
+    let w = 7usize;
+    let x0 = cx.saturating_sub(4);
+    for dx in 0..=w {
+        let span = (h * (w - dx)) / w;
+        fb.fill_rect(x0 + dx, cy.saturating_sub(span), 1, span * 2 + 1, col);
+    }
+    fb.fill_rounded_rect(cx + 4, cy.saturating_sub(h), 2, h * 2 + 1, 1, col);
+}
+
+fn draw_speaker_glyph(fb: &mut Framebuffer, x: usize, cy: usize, muted: bool, col: Color) {
+    // Mini speaker body + cone
+    fb.fill_rect(x, cy.saturating_sub(2), 3, 5, col);
+    for dx in 0..4usize {
+        let span = 2 + dx;
+        fb.fill_rect(x + 3 + dx, cy.saturating_sub(span), 1, span * 2 + 1, col);
+    }
+    if muted {
+        for d in 0..7usize {
+            fb.put_pixel(x + 8 + d / 2, cy.saturating_sub(3) + d, col);
+            fb.put_pixel(x + 11 - d / 2, cy.saturating_sub(3) + d, col);
+        }
+    } else {
+        fb.fill_rect(x + 9, cy.saturating_sub(2), 1, 5, col);
+        fb.fill_rect(x + 11, cy.saturating_sub(4), 1, 9, col);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_scaled_rounded_canvas(
+    fb: &mut Framebuffer,
+    dx0: usize,
+    dy0: usize,
+    dw: usize,
+    dh: usize,
+    radius: usize,
+    pixels: &[Color],
+    sw: usize,
+    sh: usize,
+) {
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 || pixels.len() < sw.saturating_mul(sh) {
+        return;
+    }
+    let r = radius.min(dw / 2).min(dh / 2);
+    let r2 = (r * r) as isize;
+    for y in 0..dh {
+        let sy = (((y as u64) * (sh as u64)) / (dh as u64)).min((sh - 1) as u64) as usize;
+        for x in 0..dw {
+            let cx = if x < r {
+                r - x
+            } else if x >= dw.saturating_sub(r) {
+                x + 1 - (dw - r)
+            } else {
+                0
+            };
+            let cy = if y < r {
+                r - y
+            } else if y >= dh.saturating_sub(r) {
+                y + 1 - (dh - r)
+            } else {
+                0
+            };
+            if cx > 0 && cy > 0 && ((cx * cx + cy * cy) as isize) > r2 {
+                continue;
+            }
+            let sx = (((x as u64) * (sw as u64)) / (dw as u64)).min((sw - 1) as u64) as usize;
+            fb.put_pixel(dx0 + x, dy0 + y, pixels[sy * sw + sx]);
         }
     }
 }
