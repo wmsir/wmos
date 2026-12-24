@@ -34,8 +34,9 @@
   - **ARM64 Golden Master 精修（`kernel-aarch64/src/{ui,apps_ui}.rs`）**：重绘大小写 `V`/`v` 点阵字形根治误读为 `U`、新增 UTF-8 宽度对齐、升级 `640x480 · v68.0` 与居中标题、加深菜单栏毛玻璃底色、4 胶囊等宽对齐、内缩 `Heap 1%` 条帽并精准仅点亮 Terminal 活跃圆点。
   - **集成自检与 CI 覆盖（`main.rs`、`verify-qemu.sh`）**：新增 `h18_v68` 聚合自检（`keyboard_v68` + `daily_apps` + `input_oobe` + `desktop_gm`），全线纳入 UEFI Boot #1、冷重启 Boot #2 与 Stage `[6e/6]` 断言。
 - **验证结果**：
-  - 本地构建与自检：`kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**`X64_RC=0 X64_WARN=0 X64_ERR=0`**；`SH_CR_TOTAL=0`、`BASH_N=0`、`EMBEDDED_PY_OK`（`7/7` + `1/1`）、`STALE_COUNT=0`、`WMOS_INSTALLER_GUI_SELFTEST_PASS`；`wmos_redteam_audit.py` **`OVERALL VERDICT: PASS`**（`218` 个 Rust 文件 / `233305` 行，`f32/f64=0`，`15/15` 协议解析器 PASS）。
-  - GitHub Actions 8 阶段双架构 CI 与 `v67` vs `v68` 五屏 Golden Master 视觉审查：待推送 `main` 完成后自动回填 Run 链接与实测数据。
+  - 本地构建与自检：`kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**`X64_RC=0 X64_WARN=0 X64_ERR=0`**；`SH_CR_TOTAL=0`、`BASH_N=0`、`EMBEDDED_PY_OK`（`7/7` + `1/1`）、`STALE_COUNT=0`、`WMOS_INSTALLER_GUI_SELFTEST_PASS`；`wmos_redteam_audit.py` **`OVERALL VERDICT: PASS`**（`218` 个 Rust 文件 / `233306` 行，`f32/f64=0`，`15/15` 协议解析器 PASS）。
+  - GitHub Actions 8 阶段双架构 CI（Run [#51634470688](https://github.com/wmsir/wmos/actions/runs/51634470688)）：**`success`**（`18m13s`）！通过 `wmos-core`、`x86_64`/`aarch64` 双架构编译、`WMOS-Launcher.apk v68.0.0`（`versionCode=6800`）、`10/10 CERTIFIED` 开源软件认证（`0` 回归、`dist/wmos.iso = 24.15 MiB`、`dist/wmos-aarch64.bin = 0.37 MiB`）；全线通过 `[wmos] keyboard_v68 selftest ok ctrl_tab=ok paging=ok shortcuts=ok`、`[wmos] daily_apps_v68 selftest ok utf8_safe=ok calendar_light=ok apps_hover=ok`、`[wmos] input_oobe_v68 selftest ok vkb_hover=ok oobe_i18n=ok`、`[wmos] desktop_v68_gm selftest ok ipad_toast=ok shortcuts=ok ibeam=ok ime_pos=ok`、`[wmos] h18_v68 selftest ok keyboard_v68=ok daily_apps=ok input_oobe=ok desktop_gm=ok` 与 `[wmos] kiosk rendered`；Stage `[6e/6]` 实时输出 `microvm session state=running exits=776561 frame_seq=55 ram=512MiB nat_tx=13 nat_rx=6 nat_dns=1 nat_tcp=0`；ARM64 全形态与锐利 `V`/`v` 字形桌面一次通过。
+  - 5 屏 `v67` vs `v68` 高分辨率 Golden Master 并排视觉审查（`boot-preview-v68.png` / `ipados-preview-v68.png` / `ios-preview-v68.png` / `kiosk-preview-v68.png` / `arm64-preview-v68.png`）：**`VERDICT: SHIP`**（`5/5 PASS`，零缺陷、零回归）。
 
 ---
 
