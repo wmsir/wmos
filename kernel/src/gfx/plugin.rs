@@ -2078,7 +2078,7 @@ pub fn draw_ios_statusbar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) 
             let title_str = if ctx.now_playing_active && !ctx.now_playing_title.is_empty() {
                 ctx.now_playing_title
             } else {
-                "WMOS Studio"
+                "Sequoia Nocturne"
             };
             let sub_str = if ctx.now_playing_active && !ctx.now_playing_sub.is_empty() {
                 ctx.now_playing_sub
@@ -2411,7 +2411,7 @@ fn draw_ios_springboard(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>, vx: usi
     let m_title = if ctx.now_playing_active && !ctx.now_playing_title.is_empty() {
         ctx.now_playing_title
     } else {
-        "WMOS Studio"
+        "Sequoia Nocturne"
     };
     let m_sub = if ctx.now_playing_active && !ctx.now_playing_sub.is_empty() {
         ctx.now_playing_sub
