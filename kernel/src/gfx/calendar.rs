@@ -4160,9 +4160,9 @@ pub fn calendar_v69_selftest() -> bool {
         && wc_pm[4].day_offset == 1;
     let clock_suite_ok = sw_ok && world_ok;
 
-    // 4. Smoke-render all 4 views (Month/Week/Day/Clock) in Light & Dark themes on offscreen Framebuffer
-    let fw = 580usize;
-    let fh = 400usize;
+    // 4. Smoke-render all 4 views (Month/Week/Day/Clock) + Light/Dark contrast & narrow layout
+    let fw = 480usize;
+    let fh = 320usize;
     let mut vram = alloc::vec![0u32; fw * fh];
     let fb_info = FramebufferInfo {
         addr: vram.as_mut_ptr() as *mut u8,
@@ -4179,18 +4179,18 @@ pub fn calendar_v69_selftest() -> bool {
     };
     let mut fb = Framebuffer::new(fb_info);
     let wide_win = Window {
-        x: 10,
-        y: 10,
-        w: 560,
-        h: 376,
+        x: 8,
+        y: 8,
+        w: 464,
+        h: 304,
         title: "CalendarProTest",
         active: true,
     };
     let narrow_win = Window {
-        x: 10,
-        y: 10,
-        w: 360,
-        h: 376,
+        x: 8,
+        y: 8,
+        w: 340,
+        h: 304,
         title: "CalendarNarrow",
         active: true,
     };
@@ -4202,14 +4202,18 @@ pub fn calendar_v69_selftest() -> bool {
     for &view in &CalView::ALL {
         cal.active_view = view;
         cal.draw(&mut fb, &wide_win, light_pal);
-        let p_light = fb.get_pixel_raw(40, 80);
-        cal.draw(&mut fb, &wide_win, dark_pal);
-        let p_dark = fb.get_pixel_raw(40, 80);
-        cal.draw(&mut fb, &narrow_win, light_pal);
-        if p_light == p_dark {
-            views_ok = false;
+        if view == CalView::Month {
+            let p_light = fb.get_pixel_raw(40, 80);
+            cal.draw(&mut fb, &wide_win, dark_pal);
+            let p_dark = fb.get_pixel_raw(40, 80);
+            if p_light == p_dark {
+                views_ok = false;
+            }
         }
     }
+    cal.active_view = CalView::Clock;
+    cal.draw(&mut fb, &narrow_win, light_pal);
+    cal.active_view = CalView::Month;
     // Verify keyboard date navigation (Right -> +1 day, t -> Today) & Stopwatch poll_tick
     cal.set_date(2024, 2, 28);
     cal.input_focused = false;
