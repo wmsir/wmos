@@ -1,4 +1,4 @@
-//! End-to-end WMOS Hardware VT-x / AMD-V Linux Chrome MicroVM Orchestrator (`v65.0.0`).
+//! End-to-end WMOS Hardware VT-x / AMD-V Linux Chrome MicroVM Orchestrator (`v66.0.0`).
 //!
 //! Wires together:
 //! - [`crate::arch::vmx_hw`]: Real Intel VT-x/EPT and AMD-V SVM/NPT hypervisor execution with zero-copy external frames.
@@ -13,7 +13,7 @@ use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::arch::linux_boot::{
     self, build_boot_params, build_cmdline_bytes, build_guest_gdt_bytes,
@@ -35,7 +35,7 @@ use crate::arch::microvm_dev::{
 use crate::arch::microvm_io::{
     self, GuestMsrBank, VirtualChipset, VirtualLapic, LAPIC_GPA, LAPIC_SIZE,
 };
-use crate::arch::microvm_nat::{self, MicroVmNat};
+use crate::arch::microvm_nat::{self, MicroVmNat, NatStats};
 use crate::arch::pit;
 use crate::arch::sync::{TicketSpinLock, LOCK_LEVEL_SUBSYSTEM};
 use crate::arch::vmx_hw::{
@@ -244,6 +244,11 @@ pub struct MicroVmStatusSnapshot {
     pub input_events_pushed: u64,
     pub session_running: bool,
     pub session_ram_mib: u64,
+    pub nat_tx_frames: u64,
+    pub nat_rx_frames: u64,
+    pub nat_dns_queries: u64,
+    pub nat_tcp_active: usize,
+    pub nat_udp_proxied: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -302,9 +307,19 @@ pub struct ChromeMicroVmRuntime {
     session: Option<LinuxVmSession>,
 }
 
+fn clamp_rootfs_pref_ram_mib(pref_ram_mib: u64, usable_mib: u64) -> u64 {
+    let hi = usable_mib.min(LINUX_MAX_RAM_MIB);
+    if hi <= LINUX_MIN_RAM_MIB {
+        hi
+    } else {
+        pref_ram_mib.clamp(LINUX_MIN_RAM_MIB, hi)
+    }
+}
+
 fn compute_session_ram_mib(
     requested: Option<u64>,
     has_rootfs: bool,
+    pref_ram_mib: u64,
 ) -> Result<(usize, u64), &'static str> {
     let pmm_stats = pmm::stats();
     let reserve_frames = if has_rootfs {
@@ -315,7 +330,7 @@ fn compute_session_ram_mib(
     let usable_frames = pmm_stats.free_frames.saturating_sub(reserve_frames);
     let usable_mib = ((usable_frames as u64) * 4096) / (1024 * 1024);
     let default_mib = if has_rootfs {
-        LINUX_DEFAULT_ROOTFS_RAM_MIB.min(usable_mib)
+        clamp_rootfs_pref_ram_mib(pref_ram_mib, usable_mib)
     } else {
         LINUX_DEFAULT_INITRD_RAM_MIB
     };
@@ -442,7 +457,13 @@ impl ChromeMicroVmRuntime {
         };
 
         let info = parse_bzimage_header(&bzimage)?;
-        let (ram_bytes, ram_mib) = compute_session_ram_mib(requested_ram_mib, has_rootfs)?;
+        let pref_ram_mib = if requested_ram_mib.is_none() && has_rootfs {
+            crate::prefs::get().microvm_ram_mib as u64
+        } else {
+            LINUX_DEFAULT_ROOTFS_RAM_MIB
+        };
+        let (ram_bytes, ram_mib) =
+            compute_session_ram_mib(requested_ram_mib, has_rootfs, pref_ram_mib)?;
 
         let need_span = (info.init_size as u64).max(info.payload_len as u64);
         let load_gpa = if info.pref_address >= 0x0100_0000
@@ -555,6 +576,7 @@ impl ChromeMicroVmRuntime {
             );
         }
 
+        store_nat_stats(NatStats::default());
         self.session = Some(LinuxVmSession {
             vm,
             msrs: GuestMsrBank::new(),
@@ -601,6 +623,7 @@ impl ChromeMicroVmRuntime {
         let outcome = self.session_run_slice_inner(max_exits);
         if let Some(ref s) = self.session {
             LAST_EXITS.store(s.exits, Ordering::Release);
+            store_nat_stats(s.nat.stats());
         }
         LAST_FRAME_SEQ.store(self.surface.frame_seq(), Ordering::Release);
         outcome
@@ -922,6 +945,9 @@ impl ChromeMicroVmRuntime {
 
     fn finish_session(&mut self, reason: &'static str) -> Option<(HwMicroVmReport, String, bool)> {
         let s = self.session.take()?;
+        let mut final_nat = s.nat.stats();
+        final_nat.tcp_active = 0;
+        store_nat_stats(final_nat);
         self.uart.flush_pending();
         let tx = self.uart.tx_bytes();
         let uart_bytes = tx.len();
@@ -1155,6 +1181,19 @@ static RT_CHECKED_OUT: AtomicBool = AtomicBool::new(false);
 static LAST_FRAME_SEQ: AtomicU32 = AtomicU32::new(0);
 static LAST_EXITS: AtomicU64 = AtomicU64::new(0);
 static LAST_RAM_MIB: AtomicU64 = AtomicU64::new(0);
+static LAST_NAT_TX: AtomicU64 = AtomicU64::new(0);
+static LAST_NAT_RX: AtomicU64 = AtomicU64::new(0);
+static LAST_NAT_DNS: AtomicU64 = AtomicU64::new(0);
+static LAST_NAT_TCP_ACTIVE: AtomicUsize = AtomicUsize::new(0);
+static LAST_NAT_UDP: AtomicU64 = AtomicU64::new(0);
+
+fn store_nat_stats(stats: NatStats) {
+    LAST_NAT_TX.store(stats.tx_frames, Ordering::Release);
+    LAST_NAT_RX.store(stats.rx_frames, Ordering::Release);
+    LAST_NAT_DNS.store(stats.dns_queries, Ordering::Release);
+    LAST_NAT_TCP_ACTIVE.store(stats.tcp_active, Ordering::Release);
+    LAST_NAT_UDP.store(stats.udp_proxied, Ordering::Release);
+}
 
 /// Lock-free check returning `true` while a persistent Linux MicroVM session is active.
 pub fn session_active() -> bool {
@@ -1180,6 +1219,9 @@ fn with_runtime<R>(f: impl FnOnce(&mut ChromeMicroVmRuntime) -> R) -> Option<R> 
         LAST_EXITS.store(rt.last_exits_value(), Ordering::Release);
         LAST_RAM_MIB.store(rt.active_or_last_ram_mib(), Ordering::Release);
         SESSION_ACTIVE.store(rt.session.is_some(), Ordering::Release);
+        if let Some(ref s) = rt.session {
+            store_nat_stats(s.nat.stats());
+        }
     }
     res
 }
@@ -1202,6 +1244,7 @@ fn checkin_runtime(rt: ChromeMicroVmRuntime) {
     let seq = rt.surface.frame_seq();
     let exits = rt.last_exits_value();
     let ram = rt.active_or_last_ram_mib();
+    let nat_stats = rt.session.as_ref().map(|s| s.nat.stats());
     let mut guard = CHROME_MICROVM_RT.lock();
     *guard = Some(rt);
     RT_CHECKED_OUT.store(false, Ordering::Release);
@@ -1209,6 +1252,9 @@ fn checkin_runtime(rt: ChromeMicroVmRuntime) {
     LAST_FRAME_SEQ.store(seq, Ordering::Release);
     LAST_EXITS.store(exits, Ordering::Release);
     LAST_RAM_MIB.store(ram, Ordering::Release);
+    if let Some(stats) = nat_stats {
+        store_nat_stats(stats);
+    }
 }
 
 fn check_asset(path: &str) -> Option<(String, usize)> {
@@ -1286,6 +1332,12 @@ pub fn status_snapshot() -> MicroVmStatusSnapshot {
         )
     });
 
+    let nat_tx_frames = LAST_NAT_TX.load(Ordering::Acquire);
+    let nat_rx_frames = LAST_NAT_RX.load(Ordering::Acquire);
+    let nat_dns_queries = LAST_NAT_DNS.load(Ordering::Acquire);
+    let nat_tcp_active = LAST_NAT_TCP_ACTIVE.load(Ordering::Acquire);
+    let nat_udp_proxied = LAST_NAT_UDP.load(Ordering::Acquire);
+
     match rt {
         Some((
             boot_state,
@@ -1321,6 +1373,11 @@ pub fn status_snapshot() -> MicroVmStatusSnapshot {
             input_events_pushed,
             session_running,
             session_ram_mib,
+            nat_tx_frames,
+            nat_rx_frames,
+            nat_dns_queries,
+            nat_tcp_active,
+            nat_udp_proxied,
         },
         None => MicroVmStatusSnapshot {
             caps,
@@ -1344,6 +1401,11 @@ pub fn status_snapshot() -> MicroVmStatusSnapshot {
             input_events_pushed: 0,
             session_running: session_active(),
             session_ram_mib: LAST_RAM_MIB.load(Ordering::Acquire),
+            nat_tx_frames,
+            nat_rx_frames,
+            nat_dns_queries,
+            nat_tcp_active,
+            nat_udp_proxied,
         },
     }
 }
@@ -1404,6 +1466,7 @@ pub fn service_tick() -> bool {
         let outcome = rt.session_run_slice(SESSION_SLICE_MAX_EXITS);
         if let Some(ref s) = rt.session {
             LAST_EXITS.store(s.exits, Ordering::Release);
+            store_nat_stats(s.nat.stats());
         }
         LAST_FRAME_SEQ.store(rt.surface.frame_seq(), Ordering::Release);
         if let SliceOutcome::Ended(reason) = outcome {
@@ -1456,7 +1519,7 @@ pub fn guest_clipboard() -> String {
     with_runtime(|r| r.surface.guest_clipboard()).unwrap_or_default()
 }
 
-/// Verifies `v65.0.0` `WMIN` v2 mailboxes, IME/clipboard events, IEEE CRC32, and `iomem=relaxed`.
+/// Verifies `v66.0.0` `WMIN` v2 mailboxes, IME/clipboard events, IEEE CRC32, and `iomem=relaxed`.
 pub fn microvm_v62_selftest() -> bool {
     let size_ok = core::mem::size_of::<SharedInputRing>() == 4096
         && SHARED_INPUT_VERSION == 2;
@@ -1545,7 +1608,7 @@ pub fn microvm_v62_selftest() -> bool {
     ok
 }
 
-/// Verifies `v65.0.0` extent mapping, read-only VirtIO-Blk, session lifecycle, resizable surface, and session cmdline.
+/// Verifies `v66.0.0` extent mapping, read-only VirtIO-Blk, session lifecycle, resizable surface, and session cmdline.
 pub fn microvm_v63_selftest() -> bool {
     // 1. Extent mapping & coalesced boundary math.
     let exts = [(100u64, 4u64), (200u64, 6u64)];
@@ -1667,7 +1730,7 @@ pub fn microvm_v63_selftest() -> bool {
     ok
 }
 
-/// Verifies `v65.0.0` MicroVM Virtual NAT gateway protocols and paged VirtIO-Net `inject_net_rx_mem` round-trip.
+/// Verifies `v66.0.0` MicroVM Virtual NAT gateway protocols and paged VirtIO-Net `inject_net_rx_mem` round-trip.
 pub fn microvm_v64_nat_selftest() -> bool {
     let nat_ok = microvm_nat::microvm_nat_selftest();
 
@@ -1773,6 +1836,163 @@ pub fn microvm_v64_nat_selftest() -> bool {
             "[wmos] microvm_v64_nat selftest fail nat={} rx_mem={}",
             nat_ok,
             rx_mem_ok
+        );
+    }
+    ok
+}
+
+/// Verifies `v66.0.0` `MicroVmNat` live stats progression, atomic snapshot plumbing,
+/// and `prefs::get().microvm_ram_mib` clamping bounds.
+pub fn microvm_v66_selftest() -> bool {
+    let guest_mac = DEFAULT_GUEST_MAC;
+    let mut nat = MicroVmNat::with_guest_mac(guest_mac);
+    let s0 = nat.stats();
+    let init_zero = s0 == NatStats::default();
+
+    // 1. ARP request -> tx_frames=1, rx_frames=1.
+    let mut arp_req = alloc::vec![0u8; 42];
+    arp_req[0..6].fill(0xFF);
+    arp_req[6..12].copy_from_slice(&guest_mac);
+    arp_req[12..14].copy_from_slice(&0x0806u16.to_be_bytes());
+    arp_req[14..16].copy_from_slice(&1u16.to_be_bytes());
+    arp_req[16..18].copy_from_slice(&0x0800u16.to_be_bytes());
+    arp_req[18] = 6;
+    arp_req[19] = 4;
+    arp_req[20..22].copy_from_slice(&1u16.to_be_bytes());
+    arp_req[22..28].copy_from_slice(&guest_mac);
+    arp_req[28..32].copy_from_slice(&microvm_nat::NAT_GUEST_IP);
+    arp_req[38..42].copy_from_slice(&microvm_nat::NAT_GATEWAY_IP);
+    let arp_rep = nat.handle_guest_frame(&arp_req);
+    let s1 = nat.stats();
+    let step1_ok = arp_rep.len() == 1 && s1.tx_frames == 1 && s1.rx_frames == 1;
+
+    // 2. UDP DNS query for wmos.local -> tx_frames=2, rx_frames=2, dns_queries=1.
+    let dns_query: [u8; 28] = [
+        0x66, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x04, b'w', b'm', b'o', b's', 0x05, b'l', b'o', b'c', b'a', b'l', 0x00,
+        0x00, 0x01, 0x00, 0x01,
+    ];
+    let udp_len = 8 + dns_query.len();
+    let mut udp = alloc::vec![0u8; udp_len];
+    udp[0..2].copy_from_slice(&54001u16.to_be_bytes());
+    udp[2..4].copy_from_slice(&53u16.to_be_bytes());
+    udp[4..6].copy_from_slice(&(udp_len as u16).to_be_bytes());
+    udp[8..].copy_from_slice(&dns_query);
+    let udp_csum = crate::net::pseudo_header_checksum(
+        microvm_nat::NAT_GUEST_IP,
+        microvm_nat::NAT_GATEWAY_IP,
+        17,
+        &udp,
+    );
+    udp[6..8].copy_from_slice(&if udp_csum == 0 {
+        [0xFF, 0xFF]
+    } else {
+        udp_csum.to_be_bytes()
+    });
+    let mut dns_frame = alloc::vec![0u8; 14 + 20 + udp_len];
+    dns_frame[0..6].copy_from_slice(&microvm_nat::NAT_GATEWAY_MAC);
+    dns_frame[6..12].copy_from_slice(&guest_mac);
+    dns_frame[12..14].copy_from_slice(&0x0800u16.to_be_bytes());
+    dns_frame[14] = 0x45;
+    dns_frame[16..18].copy_from_slice(&((20 + udp_len) as u16).to_be_bytes());
+    dns_frame[22] = 64;
+    dns_frame[23] = 17;
+    dns_frame[26..30].copy_from_slice(&microvm_nat::NAT_GUEST_IP);
+    dns_frame[30..34].copy_from_slice(&microvm_nat::NAT_GATEWAY_IP);
+    let ip_csum = crate::net::rfc1071_checksum(&dns_frame[14..34]);
+    dns_frame[24..26].copy_from_slice(&ip_csum.to_be_bytes());
+    dns_frame[34..].copy_from_slice(&udp);
+    let dns_rep = nat.handle_guest_frame(&dns_frame);
+    let s2 = nat.stats();
+    let step2_ok = dns_rep.len() == 1
+        && s2.tx_frames == 2
+        && s2.rx_frames == 2
+        && s2.dns_queries == 1;
+
+    // 3. TCP SYN + RST against gateway port 80 -> tcp_opened=1, tcp_active: 1 -> 0.
+    let build_tcp_ctrl = |flags: u8| -> Vec<u8> {
+        let mut tcp = [0u8; 20];
+        tcp[0..2].copy_from_slice(&44001u16.to_be_bytes());
+        tcp[2..4].copy_from_slice(&80u16.to_be_bytes());
+        tcp[4..8].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        tcp[12] = 0x50;
+        tcp[13] = flags;
+        tcp[14..16].copy_from_slice(&32768u16.to_be_bytes());
+        let csum = crate::net::pseudo_header_checksum(
+            microvm_nat::NAT_GUEST_IP,
+            microvm_nat::NAT_GATEWAY_IP,
+            6,
+            &tcp,
+        );
+        tcp[16..18].copy_from_slice(&csum.to_be_bytes());
+        let mut frame = alloc::vec![0u8; 14 + 20 + 20];
+        frame[0..6].copy_from_slice(&microvm_nat::NAT_GATEWAY_MAC);
+        frame[6..12].copy_from_slice(&guest_mac);
+        frame[12..14].copy_from_slice(&0x0800u16.to_be_bytes());
+        frame[14] = 0x45;
+        frame[16..18].copy_from_slice(&40u16.to_be_bytes());
+        frame[22] = 64;
+        frame[23] = 6;
+        frame[26..30].copy_from_slice(&microvm_nat::NAT_GUEST_IP);
+        frame[30..34].copy_from_slice(&microvm_nat::NAT_GATEWAY_IP);
+        let hcsum = crate::net::rfc1071_checksum(&frame[14..34]);
+        frame[24..26].copy_from_slice(&hcsum.to_be_bytes());
+        frame[34..].copy_from_slice(&tcp);
+        frame
+    };
+    let syn_rep = nat.handle_guest_frame(&build_tcp_ctrl(0x02));
+    let s3 = nat.stats();
+    let _ = nat.handle_guest_frame(&build_tcp_ctrl(0x04));
+    let s4 = nat.stats();
+    let step3_ok = syn_rep.len() == 1
+        && s3.tx_frames == 3
+        && s3.rx_frames == 3
+        && s3.tcp_opened == 1
+        && s3.tcp_active == 1
+        && s4.tx_frames == 4
+        && s4.tcp_opened == 1
+        && s4.tcp_active == 0;
+
+    let snap_plumbing_ok = if !session_active() {
+        let prev = NatStats {
+            tx_frames: LAST_NAT_TX.load(Ordering::Acquire),
+            rx_frames: LAST_NAT_RX.load(Ordering::Acquire),
+            dns_queries: LAST_NAT_DNS.load(Ordering::Acquire),
+            tcp_opened: 0,
+            tcp_active: LAST_NAT_TCP_ACTIVE.load(Ordering::Acquire),
+            udp_proxied: LAST_NAT_UDP.load(Ordering::Acquire),
+        };
+        store_nat_stats(s3);
+        let snap = status_snapshot();
+        store_nat_stats(prev);
+        snap.nat_tx_frames == s3.tx_frames
+            && snap.nat_rx_frames == s3.rx_frames
+            && snap.nat_dns_queries == s3.dns_queries
+            && snap.nat_tcp_active == s3.tcp_active
+            && snap.nat_udp_proxied == s3.udp_proxied
+    } else {
+        true
+    };
+    let nat_stats_ok = init_zero && step1_ok && step2_ok && step3_ok && snap_plumbing_ok;
+
+    // 4. Verify prefs::get().microvm_ram_mib clamping helper across lower/usable/upper bounds.
+    let pref_ram = crate::prefs::get().microvm_ram_mib as u64;
+    let ram_pref_ok = (LINUX_MIN_RAM_MIB..=LINUX_MAX_RAM_MIB).contains(&pref_ram)
+        && clamp_rootfs_pref_ram_mib(pref_ram, 2048) == pref_ram
+        && clamp_rootfs_pref_ram_mib(16, 1024) == LINUX_MIN_RAM_MIB
+        && clamp_rootfs_pref_ram_mib(512, 256) == 256
+        && clamp_rootfs_pref_ram_mib(4096, 1024) == 1024
+        && clamp_rootfs_pref_ram_mib(4096, 4096) == LINUX_MAX_RAM_MIB
+        && clamp_rootfs_pref_ram_mib(512, 32) == 32;
+
+    let ok = nat_stats_ok && ram_pref_ok;
+    if ok {
+        serial_println!("[wmos] microvm_v66 selftest ok nat_stats=ok ram_pref=ok");
+    } else {
+        serial_println!(
+            "[wmos] microvm_v66 selftest fail nat_stats={} ram_pref={}",
+            nat_stats_ok,
+            ram_pref_ok
         );
     }
     ok

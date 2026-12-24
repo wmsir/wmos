@@ -8,6 +8,24 @@ use crate::gfx::wallpaper::{self, WallpaperImage};
 
 /// Decodes the first frame of a GIF87a or GIF89a file into a [`WallpaperImage`] (up to 4K).
 pub fn decode_gif(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
+    decode_gif_inner(bytes, None)
+}
+
+/// Decodes the first frame of a GIF87a or GIF89a file capped to `(cap_w, cap_h)` with pure-integer
+/// area/box averaging when downscaling.
+#[allow(dead_code)]
+pub fn decode_gif_to_dims(
+    bytes: &[u8],
+    cap_w: usize,
+    cap_h: usize,
+) -> Result<WallpaperImage, &'static str> {
+    decode_gif_inner(bytes, Some((cap_w.max(1), cap_h.max(1))))
+}
+
+fn decode_gif_inner(
+    bytes: &[u8],
+    explicit_cap: Option<(usize, usize)>,
+) -> Result<WallpaperImage, &'static str> {
     if bytes.len() < 13 || (&bytes[0..6] != b"GIF87a" && &bytes[0..6] != b"GIF89a") {
         return Err("Invalid GIF signature");
     }
@@ -114,7 +132,10 @@ pub fn decode_gif(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
                 let total_px = img_w.checked_mul(img_h).ok_or("GIF size overflow")?;
                 let indices = lzw_decode(&lzw_data, min_code_size, total_px)?;
 
-                let (out_w, out_h) = wallpaper::target_dims_for(img_w, img_h);
+                let (out_w, out_h) = match explicit_cap {
+                    Some((cw, ch)) => wallpaper::fit_dims_within(img_w, img_h, cw, ch),
+                    None => wallpaper::target_dims_for(img_w, img_h),
+                };
                 let mut pixels = alloc::vec![Color::rgb(0, 0, 0); out_w.saturating_mul(out_h)];
 
                 // Build de-interlace row map if needed
@@ -136,20 +157,32 @@ pub fn decode_gif(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
                     }
                 }
 
-                for oy in 0..out_h {
-                    let sy = ((oy as u64 * img_h as u64) / out_h as u64) as usize;
-                    let raw_row = row_src[sy.min(img_h - 1)] * img_w;
-                    let dst_row = oy * out_w;
-                    for ox in 0..out_w {
-                        let sx = ((ox as u64 * img_w as u64) / out_w as u64) as usize;
-                        let idx = indices
-                            .get(raw_row + sx.min(img_w - 1))
-                            .copied()
-                            .unwrap_or(0) as usize;
-                        pixels[dst_row + ox] = palette
-                            .get(idx)
-                            .copied()
-                            .unwrap_or(Color::rgb(0, 0, 0));
+                if out_w < img_w || out_h < img_h {
+                    let mut acc = wallpaper::BoxRowAccum::new(img_w, img_h, out_w, out_h);
+                    for sy in 0..img_h {
+                        acc.begin_row(sy, &mut pixels);
+                        let raw_row = row_src[sy] * img_w;
+                        for sx in 0..img_w {
+                            let idx = indices.get(raw_row + sx).copied().unwrap_or(0) as usize;
+                            let col = palette
+                                .get(idx)
+                                .copied()
+                                .unwrap_or(Color::rgb(0, 0, 0));
+                            acc.push_pixel(sx, col);
+                        }
+                    }
+                    acc.finish(&mut pixels);
+                } else {
+                    for sy in 0..img_h {
+                        let raw_row = row_src[sy] * img_w;
+                        let dst_row = sy * out_w;
+                        for sx in 0..img_w {
+                            let idx = indices.get(raw_row + sx).copied().unwrap_or(0) as usize;
+                            pixels[dst_row + sx] = palette
+                                .get(idx)
+                                .copied()
+                                .unwrap_or(Color::rgb(0, 0, 0));
+                        }
                     }
                 }
 

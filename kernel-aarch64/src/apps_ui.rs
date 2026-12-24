@@ -641,6 +641,23 @@ fn heap_percent(view: &ArmShellView<'_>) -> usize {
 }
 
 fn draw_wallpaper(c: &mut Canvas<'_>, form: ArmFormFactor) {
+    let w = c.w;
+    let h = c.h;
+    if w == 0 || h == 0 {
+        return;
+    }
+
+    // Genuine studio photography from shared `.bss` decoded JPEG cache with Cover-fit bilinear scaling.
+    if crate::ui::blit_studio_wallpaper(c.fb, w, h) {
+        let (tint, alpha) = match form {
+            ArmFormFactor::Desktop => (0x0A1024, 14u8),
+            ArmFormFactor::Tablet => (0x0C2244, 24u8),
+            ArmFormFactor::Phone => (0x0B0F26, 28u8),
+        };
+        c.blend_rect(0, 0, w, h, tint, alpha);
+        return;
+    }
+
     let (top_l, top_r, mid_l, mid_r, hor_l, hor_r, bot_l, bot_r, orb_a, orb_b) = match form {
         ArmFormFactor::Desktop => (
             0x0E1234, 0x1A2152, 0x3D2074, 0x6A308C, 0xC65476, 0xF28B60, 0x2B1538, 0x4A2246,
@@ -656,11 +673,6 @@ fn draw_wallpaper(c: &mut Canvas<'_>, form: ArmFormFactor) {
         ),
     };
 
-    let w = c.w;
-    let h = c.h;
-    if w == 0 || h == 0 {
-        return;
-    }
     let y_mid = (h * 42) / 100;
     let y_hor = (h * 76) / 100;
     let den_x = w.saturating_sub(1).max(1);
@@ -945,8 +957,13 @@ fn draw_files_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize, v
     let pad = 8usize;
     let inner_w = w.saturating_sub(pad * 2);
 
+    let mut vfs_entries = [crate::vfs::VfsEntrySummary::empty(); 8];
+    let vfs_count = crate::vfs::list_entries_copy(&mut vfs_entries);
+    let live_files = crate::vfs::file_count();
+    let display_count = if live_files > 0 { live_files } else { view.vfs_files };
+
     let mut hdr = FixedBuf::<40>::new();
-    let _ = write!(hdr, "Storage & VFS ({} entries)", view.vfs_files);
+    let _ = write!(hdr, "Storage & VFS ({} files)", display_count);
     c.draw_text_clipped(x + pad, y + pad, inner_w, hdr.as_str(), 0xFFFFFF, 1);
 
     let mut blk_line = FixedBuf::<36>::new();
@@ -957,26 +974,61 @@ fn draw_files_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize, v
         view.virtio_blk_sectors / 2
     );
 
-    let entries: [(&str, &str, u32); 5] = [
-        ("VOL", blk_line.as_str(), 0x34D399),
-        ("DIR", "/boot/wmos-arm64.elf", 0x60A5FA),
-        ("DIR", "/etc/virtio-mmio.cfg", 0xFBBF24),
-        ("MEM", "/proc/arm64-sysregs", 0xC084FC),
-        ("BIN", "/bin/wsh-unified", 0x38BDF8),
-    ];
-
     let row_h = if h >= 160 { 22 } else { 17 };
+    let max_y = (y + h).saturating_sub(4);
     let mut ry = y + pad + 16;
-    for &(tag, path, col) in &entries {
-        if ry + row_h > (y + h).saturating_sub(4) {
+
+    // Row 0: Live VirtIO-Blk volume summary
+    if ry + row_h <= max_y {
+        let col = 0x34D399;
+        c.fill_rounded_rect(x + pad, ry, inner_w, row_h, 5, 0x16223E, 180);
+        c.stroke_rounded_rect(x + pad, ry, inner_w, row_h, 5, col, 64);
+        let ty = ry + row_h.saturating_sub(8) / 2;
+        c.fill_rounded_rect(x + pad + 4, ry + 3, 28, row_h.saturating_sub(6), 3, col, 55);
+        c.draw_text_clipped(x + pad + 6, ty, 26, "VOL", col, 1);
+        c.draw_text_clipped(x + pad + 38, ty, inner_w.saturating_sub(44), blk_line.as_str(), 0xE2E8F0, 1);
+        ry += row_h + 4;
+    }
+
+    // Live VFS rows populated directly from `crate::vfs` (path + real byte size)
+    for entry in &vfs_entries[..vfs_count] {
+        if ry + row_h > max_y {
             break;
         }
+        let path = entry.path_str();
+        let (tag, col) = if entry.is_proc {
+            ("PRC", 0xC084FC)
+        } else if path.starts_with("/etc/") {
+            ("CFG", 0xFBBF24)
+        } else if path.starts_with("/tmp/") {
+            ("TMP", 0x38BDF8)
+        } else {
+            ("TXT", 0x60A5FA)
+        };
+
+        let mut sz_buf = FixedBuf::<12>::new();
+        if entry.size >= 1024 {
+            let _ = write!(sz_buf, "{} KiB", entry.size / 1024);
+        } else {
+            let _ = write!(sz_buf, "{} B", entry.size);
+        }
+        let sz_str = sz_buf.as_str();
+        let sz_w = sz_str.len() * 8;
+
         c.fill_rounded_rect(x + pad, ry, inner_w, row_h, 5, 0x16223E, 180);
         c.stroke_rounded_rect(x + pad, ry, inner_w, row_h, 5, col, 64);
         let ty = ry + row_h.saturating_sub(8) / 2;
         c.fill_rounded_rect(x + pad + 4, ry + 3, 28, row_h.saturating_sub(6), 3, col, 55);
         c.draw_text_clipped(x + pad + 6, ty, 26, tag, col, 1);
-        c.draw_text_clipped(x + pad + 38, ty, inner_w.saturating_sub(44), path, 0xE2E8F0, 1);
+
+        if inner_w > 54 + sz_w {
+            let sz_x = x + pad + inner_w - 6 - sz_w;
+            let path_w = sz_x.saturating_sub(x + pad + 42);
+            c.draw_text_clipped(x + pad + 38, ty, path_w, path, 0xE2E8F0, 1);
+            c.draw_text_clipped(sz_x, ty, sz_w + 4, sz_str, 0x94A3B8, 1);
+        } else {
+            c.draw_text_clipped(x + pad + 38, ty, inner_w.saturating_sub(44), path, 0xE2E8F0, 1);
+        }
         ry += row_h + 4;
     }
 }
@@ -989,7 +1041,13 @@ fn draw_sysmon_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize, 
     let inner_w = w.saturating_sub(pad * 2);
 
     let mut hdr = FixedBuf::<40>::new();
-    let _ = write!(hdr, "System Monitor EL{} {}MHz", view.el, view.timer_mhz);
+    let _ = write!(
+        hdr,
+        "SysMon EL{} {} {}MHz",
+        view.el,
+        crate::ui::cpu_short_name(view.midr),
+        view.timer_mhz
+    );
     c.draw_text_clipped(x + pad, y + pad, inner_w, hdr.as_str(), 0xFFFFFF, 1);
 
     let mut cy = y + pad + 15;
@@ -1583,13 +1641,13 @@ fn measure_frame_stats(fb: &[u32], w: usize, h: usize) -> (u64, usize, u32) {
 /// and panic-free bounds handling on degenerate/truncated framebuffers.
 pub fn apps_ui_selftest() -> bool {
     let lines: [&str; 4] = [
-        "[wmos-arm64] boot ok (v65.0.0)",
+        "[wmos-arm64] boot ok (v66.0.0)",
         "[wmos-arm64] virtio-blk ok sectors=2048",
         "[wmos-arm64] virtio-net ok mac=52:54:00:12:34:56",
         "ready for unified multi-form UI",
     ];
     let mut view = ArmShellView {
-        version: "v65.0.0",
+        version: "v66.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Overview,
         el: 1,
@@ -1621,6 +1679,9 @@ pub fn apps_ui_selftest() -> bool {
             *px = 0;
         }
         render_unified_ui(fb, 320, 240, &view);
+        if !crate::ui::is_wallpaper_cached() {
+            return false;
+        }
         let (h, distinct, span) = measure_frame_stats(fb, 320, 240);
         if distinct < 24 || span < 120 {
             return false;

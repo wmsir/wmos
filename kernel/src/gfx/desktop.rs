@@ -989,11 +989,23 @@ impl DesktopState {
         self.cursor.restore(&mut self.fb);
 
         if self.ui_plugin != UiPluginId::Terminal {
-            if self.vis[2] == WindowVis::Open && self.wins[2].active && self.finder.is_renaming() {
-                if self.finder.handle_key(ev) {
+            if self.vis[2] == WindowVis::Open && self.wins[2].active {
+                let (changed, action) = self.finder.handle_key_action(ev);
+                if let Some(act) = action {
+                    self.handle_files_action(act);
+                    self.redraw_scene_to_backbuffer();
+                    self.cursor.save_and_draw(&mut self.fb, mx, my);
+                    self.fb.present_all();
+                    return;
+                }
+                if changed {
                     let pal = self.theme.palette();
                     self.finder.render(&mut self.fb, &self.wins[2], pal);
                     self.present_window_dirty(2, mx, my);
+                    return;
+                }
+                if self.finder.is_renaming() || self.finder.is_filtering() {
+                    self.cursor.save_and_draw(&mut self.fb, mx, my);
                     return;
                 }
             }
@@ -2189,87 +2201,11 @@ impl DesktopState {
                                         2 => {
                                             let (changed, action) =
                                                 self.finder.handle_mouse(&self.wins[2], mx, my, true);
-                                            match action {
-                                                Some(FilesAction::OpenFile(name)) => {
-                                                    self.open_file_by_association(&name);
-                                                    need_full_redraw = true;
-                                                }
-                                                Some(FilesAction::OpenMedia(path)) => {
-                                                    self.open_file_by_association(&path);
-                                                    need_full_redraw = true;
-                                                }
-                                                Some(FilesAction::EditImage(path)) => {
-                                                    if let Err(e) = self.paint.open_file(&path) {
-                                                        self.notify(i18n::tr("Image Editor", "图片编辑"), &e);
-                                                    }
-                                                    self.open_and_focus(5);
-                                                    need_full_redraw = true;
-                                                }
-                                                Some(FilesAction::LaunchPkg(bundle)) => {
-                                                    if let Ok(res) = pkg::launch(&bundle) {
-                                                        self.apply_launch_result(res);
-                                                        need_full_redraw = true;
-                                                    }
-                                                }
-                                                Some(FilesAction::ExecElf(path)) => {
-                                                    if let Some(bytes) = fs::read(&path) {
-                                                        match elf::run_elf(&bytes) {
-                                                            Ok(out) => {
-                                                                for line in out.stdout.lines() {
-                                                                    self.terminal.push_line(line, color::TERM_GREEN);
-                                                                }
-                                                                self.terminal.push_line(
-                                                                    &format!("ELF exit={}", out.exit_code),
-                                                                    color::TERM_CYAN,
-                                                                );
-                                                            }
-                                                            Err(e) => self.terminal.push_line(e, color::DOT_RED),
-                                                        }
-                                                        self.open_and_focus(1);
-                                                        need_full_redraw = true;
-                                                    }
-                                                }
-                                                Some(FilesAction::SetWallpaper(path)) => {
-                                                    let _ = self.set_wallpaper_and_persist(&path);
-                                                    need_full_redraw = true;
-                                                }
-                                                Some(FilesAction::PinShortcut(spec)) => {
-                                                    let _ = shortcuts::add_target(&spec, None);
-                                                    self.finder.refresh();
-                                                    need_full_redraw = true;
-                                                }
-                                                Some(FilesAction::OpenShortcut(path)) => {
-                                                    if let Some(target) = shortcuts::parse_lnk_file(&path) {
-                                                        self.activate_shortcut_target(&target);
-                                                        need_full_redraw = true;
-                                                    }
-                                                }
-                                                Some(FilesAction::OpenDesktop(path)) => {
-                                                    if let Some((_, target)) = shortcuts::parse_desktop_file(&path) {
-                                                        self.activate_shortcut_target(&target);
-                                                        need_full_redraw = true;
-                                                    }
-                                                }
-                                                Some(FilesAction::InstallPkg(path)) => {
-                                                    match pkg::install_from_file(&path, None) {
-                                                        Ok(p) => {
-                                                            self.notify(
-                                                                i18n::tr("Package Installed", "软件安装完成"),
-                                                                &p.bundle_name,
-                                                            );
-                                                            self.finder.refresh();
-                                                            need_full_redraw = true;
-                                                        }
-                                                        Err(e) => {
-                                                            self.notify("Install Failed", e);
-                                                            need_full_redraw = true;
-                                                        }
-                                                    }
-                                                }
-                                                None if changed => {
-                                                    dirty_win = Some(2);
-                                                }
-                                                None => {}
+                                            if let Some(act) = action {
+                                                self.handle_files_action(act);
+                                                need_full_redraw = true;
+                                            } else if changed {
+                                                dirty_win = Some(2);
                                             }
                                         }
                                         3 => {
@@ -2387,6 +2323,76 @@ impl DesktopState {
                                                             self.continuity_on
                                                         );
                                                         dirty_win = Some(7);
+                                                    }
+                                                    SettingsAction::ToggleAutoDhcp => {
+                                                        let next = !prefs::get().auto_dhcp;
+                                                        let val = if next { "true" } else { "false" };
+                                                        let _ = prefs::set_field("auto_dhcp", val);
+                                                        self.notify(
+                                                            i18n::tr("Network Settings", "网络设置"),
+                                                            if next {
+                                                                i18n::tr("Auto-DHCP enabled", "已开启自动 DHCP")
+                                                            } else {
+                                                                i18n::tr("Auto-DHCP disabled", "已关闭自动 DHCP")
+                                                            },
+                                                        );
+                                                        need_full_redraw = true;
+                                                    }
+                                                    SettingsAction::CycleMicroVmRam => {
+                                                        let cur = prefs::get().microvm_ram_mib;
+                                                        let next: u32 = match cur {
+                                                            0..=256 => 512,
+                                                            257..=512 => 1024,
+                                                            _ => 256,
+                                                        };
+                                                        let _ = prefs::set_field("microvm_ram_mib", &format!("{}", next));
+                                                        self.notify(
+                                                            i18n::tr("MicroVM Settings", "虚拟机设置"),
+                                                            &format!("MicroVM RAM -> {} MiB", next),
+                                                        );
+                                                        need_full_redraw = true;
+                                                    }
+                                                    SettingsAction::OtaConfirmSlot => {
+                                                        match crate::ota::ab::confirm() {
+                                                            Ok(st) => {
+                                                                self.notify(
+                                                                    i18n::tr("A/B System OTA", "系统 A/B 更新"),
+                                                                    &format!(
+                                                                        "{} {}",
+                                                                        i18n::tr("Confirmed slot", "已确认当前槽位"),
+                                                                        st.active.as_str()
+                                                                    ),
+                                                                );
+                                                            }
+                                                            Err(e) => {
+                                                                self.notify(
+                                                                    i18n::tr("A/B System OTA", "系统 A/B 更新"),
+                                                                    e,
+                                                                );
+                                                            }
+                                                        }
+                                                        need_full_redraw = true;
+                                                    }
+                                                    SettingsAction::OtaRollback => {
+                                                        match crate::ota::ab::rollback() {
+                                                            Ok(st) => {
+                                                                self.notify(
+                                                                    i18n::tr("A/B System OTA", "系统 A/B 更新"),
+                                                                    &format!(
+                                                                        "{} {}",
+                                                                        i18n::tr("Rolled back to slot", "已回滚至槽位"),
+                                                                        st.active.as_str()
+                                                                    ),
+                                                                );
+                                                            }
+                                                            Err(e) => {
+                                                                self.notify(
+                                                                    i18n::tr("A/B System OTA", "系统 A/B 更新"),
+                                                                    e,
+                                                                );
+                                                            }
+                                                        }
+                                                        need_full_redraw = true;
                                                     }
                                                     SettingsAction::SetBrightness(pct) => {
                                                         let p = pct.clamp(40, 100);
@@ -2748,6 +2754,15 @@ impl DesktopState {
                         dirty_win = Some(5);
                     }
                 }
+            } else if !left_just && self.vis[11] == WindowVis::Open && self.wins[11].active {
+                if let Some(top_idx) = self.topmost_open_hit(mx, my) {
+                    if top_idx == 11
+                        && !self.wins[11].title_bar_hit_test(mx, my)
+                        && self.player.handle_drag(&self.wins[11], mx, my)
+                    {
+                        dirty_win = Some(11);
+                    }
+                }
             }
         } else if right_down && !right_just && self.vis[5] == WindowVis::Open {
             if let Some(top_idx) = self.topmost_open_hit(mx, my) {
@@ -2841,6 +2856,109 @@ impl DesktopState {
         self.cursor.save_and_draw(&mut self.fb, mx, my);
         self.fb.present_rect(old_mx, old_my, CURSOR_W, CURSOR_H);
         self.fb.present_rect(mx, my, CURSOR_W, CURSOR_H);
+    }
+
+    fn handle_files_action(&mut self, action: FilesAction) {
+        match action {
+            FilesAction::OpenFile(name) => {
+                self.open_file_by_association(&name);
+            }
+            FilesAction::OpenMedia(path) => {
+                self.open_file_by_association(&path);
+            }
+            FilesAction::EditImage(path) => {
+                if let Err(e) = self.paint.open_file(&path) {
+                    self.notify(i18n::tr("Image Editor", "图片编辑"), &e);
+                }
+                self.open_and_focus(5);
+            }
+            FilesAction::LaunchPkg(bundle) => {
+                self.launch_package_or_wapp(&bundle);
+            }
+            FilesAction::ExecElf(path) => {
+                if let Some(bytes) = fs::read(&path) {
+                    match elf::run_elf(&bytes) {
+                        Ok(out) => {
+                            for line in out.stdout.lines() {
+                                self.terminal.push_line(line, color::TERM_GREEN);
+                            }
+                            self.terminal.push_line(
+                                &format!("ELF exit={}", out.exit_code),
+                                color::TERM_CYAN,
+                            );
+                        }
+                        Err(e) => self.terminal.push_line(e, color::DOT_RED),
+                    }
+                    self.open_and_focus(1);
+                }
+            }
+            FilesAction::SetWallpaper(path) => {
+                let _ = self.set_wallpaper_and_persist(&path);
+            }
+            FilesAction::PinShortcut(spec) => {
+                let _ = shortcuts::add_target(&spec, None);
+                self.finder.refresh();
+            }
+            FilesAction::OpenShortcut(path) => {
+                if let Some(target) = shortcuts::parse_lnk_file(&path) {
+                    self.activate_shortcut_target(&target);
+                }
+            }
+            FilesAction::OpenDesktop(path) => {
+                if let Some((_, target)) = shortcuts::parse_desktop_file(&path) {
+                    self.activate_shortcut_target(&target);
+                }
+            }
+            FilesAction::InstallPkg(path) => match pkg::install_from_file(&path, None) {
+                Ok(p) => {
+                    self.notify(
+                        i18n::tr("Package Installed", "软件安装完成"),
+                        &p.bundle_name,
+                    );
+                    self.finder.refresh();
+                }
+                Err(e) => {
+                    self.notify("Install Failed", e);
+                }
+            },
+            FilesAction::InstallWapp(path) => match pkg::store_live::install_from_path(&path) {
+                Ok(rec) => {
+                    let msg = format!(
+                        "{} {} v{} [Ed25519]",
+                        i18n::tr("Installed", "已安装"),
+                        rec.name,
+                        rec.version
+                    );
+                    self.store.sync_external_notice(msg.clone(), false);
+                    self.notify(i18n::tr("App Store", "应用商店"), &msg);
+                    self.finder.refresh();
+                }
+                Err(e) => {
+                    let msg = format!("{}: {}", i18n::tr("Install failed", "安装失败"), e);
+                    self.store.sync_external_notice(msg.clone(), true);
+                    self.notify(i18n::tr("App Store", "应用商店"), &msg);
+                }
+            },
+        }
+    }
+
+    fn launch_package_or_wapp(&mut self, id: &str) {
+        match pkg::launch(id) {
+            Ok(res) => self.apply_launch_result(res),
+            Err(_) => match pkg::store_live::launch_app(id) {
+                Ok(output) => {
+                    for line in output.lines() {
+                        self.terminal.push_line(line, color::TERM_GREEN);
+                    }
+                    let first = output.lines().next().unwrap_or("Launched");
+                    self.notify(i18n::tr("App Store", "应用商店"), first);
+                    self.open_and_focus(1);
+                }
+                Err(e) => {
+                    self.notify(i18n::tr("App Store", "应用商店"), e);
+                }
+            },
+        }
     }
 
     fn apply_launch_result(&mut self, res: LaunchResult) {
@@ -3625,7 +3743,7 @@ impl DesktopState {
 
         // Top Sequoia / iOS 18 lock screen date & large RTC clock
         let mut date_buf = StackBuf::<40>::new();
-        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v65.0.0", dt.year, dt.month, dt.day);
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v66.0.0", dt.year, dt.month, dt.day);
         self.fb.draw_str_centered_shadowed(
             0,
             h / 7,
@@ -3815,22 +3933,6 @@ impl DesktopState {
         let px = cx + 34;
         let py = av_y + 92;
         let pw = cw.saturating_sub(68);
-        if let Some(ref err) = self.lock_error {
-            self.fb.draw_str_centered_shadowed(
-                cx,
-                py + 38,
-                cw,
-                err.as_str(),
-                Color::rgb(255, 118, 118),
-            );
-        } else {
-            let sub = i18n::tr(
-                "Enter Password or Tap Touch KB (PBKDF2)",
-                "输入密码或点击触控键盘解锁 (PBKDF2)",
-            );
-            self.fb
-                .draw_str_centered_shadowed(cx, py + 38, cw, sub, Color::rgb(165, 185, 215));
-        }
 
         let btn_y = py + 58;
         let btn_gap = 8usize;
@@ -4898,7 +5000,10 @@ impl DesktopState {
         if self.ui_plugin == UiPluginId::Terminal {
             return false;
         }
-        if self.vis[2] == WindowVis::Open && self.wins[2].active && self.finder.is_renaming() {
+        if self.vis[2] == WindowVis::Open
+            && self.wins[2].active
+            && (self.finder.is_renaming() || self.finder.is_filtering())
+        {
             return true;
         }
         if self.vis[3] == WindowVis::Open && self.wins[3].active {
@@ -4931,7 +5036,10 @@ impl DesktopState {
         if self.ui_plugin == UiPluginId::Terminal {
             return;
         }
-        if self.vis[2] == WindowVis::Open && self.wins[2].active && self.finder.is_renaming() {
+        if self.vis[2] == WindowVis::Open
+            && self.wins[2].active
+            && (self.finder.is_renaming() || self.finder.is_filtering())
+        {
             let _ = self.finder.insert_text(text);
         } else if self.vis[3] == WindowVis::Open && self.wins[3].active {
             let _ = self.notepad.insert_text(text);
@@ -5323,6 +5431,36 @@ impl DesktopState {
         (lx, ly, lw, lh)
     }
 
+    fn launchpad_extra_apps(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for p in pkg::installed() {
+            let name = if i18n::is_zh() {
+                p.display_name_zh
+            } else {
+                p.display_name
+            };
+            out.push((p.id, name));
+        }
+        for rec in pkg::store_live::list_installed_persistent() {
+            if !out.iter().any(|(id, _)| id.eq_ignore_ascii_case(&rec.id)) {
+                out.push((rec.id, rec.name));
+            }
+        }
+        out
+    }
+
+    fn draw_launchpad_extra_icon(fb: &mut Framebuffer, x: usize, y: usize, size: usize, app_id: &str) {
+        match app_id {
+            "wmos-calc-pro" => icons::draw_dock_icon(fb, x, y, size, 4),
+            "wmos-hex-inspect" => icons::draw_pkg_icon(fb, x, y, size, "devtools"),
+            "wmos-net-bench" => icons::draw_pkg_icon(fb, x, y, size, "sysbench"),
+            "wmos-sys-diag" => icons::draw_pkg_icon(fb, x, y, size, "hello-cli"),
+            "wmos-md-viewer" => icons::draw_pkg_icon(fb, x, y, size, "marknote"),
+            "wmos-audio-tone" => icons::draw_pkg_icon(fb, x, y, size, "wmos-media"),
+            _ => icons::draw_pkg_icon(fb, x, y, size, app_id),
+        }
+    }
+
     fn draw_launchpad_overlay(&mut self) {
         let (lx, ly, lw, lh) = self.launchpad_rect();
         let pal = self.theme.palette();
@@ -5351,33 +5489,32 @@ impl DesktopState {
 
         let cols = if lw < 420 { 3usize } else if lw < 510 { 4usize } else { 5usize };
         let cell_w = (lw - 32) / cols;
-        let cell_h = 84usize;
-        let pkgs = pkg::installed();
-        let total = WIN_COUNT + pkgs.len().min(6);
+        let extras = self.launchpad_extra_apps();
+        let total = WIN_COUNT + extras.len().min(7);
+        let cell_h = if total > cols * 3 { 74usize } else { 84usize };
         for idx in 0..total {
             let r = idx / cols;
             let c = idx % cols;
             let tx = lx + 16 + c * cell_w + cell_w.saturating_sub(46) / 2;
             let ty = ly + 42 + r * cell_h;
-            if ty + 70 > ly + lh {
+            if ty + 64 > ly + lh {
                 break;
             }
             if idx < WIN_COUNT {
                 icons::draw_dock_icon(&mut self.fb, tx, ty, 46, idx);
                 self.fb.draw_str_centered(
                     lx + 16 + c * cell_w,
-                    ty + 54,
+                    ty + 52,
                     cell_w,
                     self.wins[idx].title,
                     pal.text_primary,
                     None,
                 );
-            } else if let Some(p) = pkgs.get(idx - WIN_COUNT) {
-                icons::draw_pkg_icon(&mut self.fb, tx, ty, 46, &p.id);
-                let name = if i18n::is_zh() { &p.display_name_zh } else { &p.display_name };
+            } else if let Some((id, name)) = extras.get(idx - WIN_COUNT) {
+                Self::draw_launchpad_extra_icon(&mut self.fb, tx, ty, 46, id);
                 self.fb.draw_str_centered(
                     lx + 16 + c * cell_w,
-                    ty + 54,
+                    ty + 52,
                     cell_w,
                     name,
                     pal.text_primary,
@@ -5396,7 +5533,9 @@ impl DesktopState {
         }
         let cols = if lw < 420 { 3usize } else if lw < 510 { 4usize } else { 5usize };
         let cell_w = (lw - 32) / cols;
-        let cell_h = 84usize;
+        let extras = self.launchpad_extra_apps();
+        let total = WIN_COUNT + extras.len().min(7);
+        let cell_h = if total > cols * 3 { 74usize } else { 84usize };
         if my >= ly + 42 && mx >= lx + 16 {
             let col = (mx - lx - 16) / cell_w;
             let row = (my - ly - 42) / cell_h;
@@ -5412,12 +5551,9 @@ impl DesktopState {
                     self.open_and_focus(idx);
                     return true;
                 }
-                let pkgs = pkg::installed();
-                if let Some(p) = pkgs.get(idx - WIN_COUNT) {
+                if let Some((id, _)) = extras.get(idx - WIN_COUNT) {
                     self.launchpad_open = false;
-                    if let Ok(res) = pkg::launch(&p.id) {
-                        self.apply_launch_result(res);
-                    }
+                    self.launch_package_or_wapp(id);
                     return true;
                 }
             }
@@ -5793,6 +5929,25 @@ impl DesktopState {
                 });
             }
         }
+        for rec in pkg::store_live::list_installed_persistent() {
+            let dup = list.iter().any(|m| {
+                matches!(m.target, SpotlightTarget::Pkg(ref pid) if pid.eq_ignore_ascii_case(&rec.id))
+            });
+            if dup {
+                continue;
+            }
+            let full = format!("{} ({}.wapp)", rec.name, rec.id);
+            if q.is_empty()
+                || full.to_ascii_lowercase().contains(&q)
+                || rec.id.to_ascii_lowercase().contains(&q)
+            {
+                list.push(SpotlightMatch {
+                    label: full,
+                    kind: "Pkg",
+                    target: SpotlightTarget::Pkg(rec.id),
+                });
+            }
+        }
         for &pid in &UiPluginId::ALL {
             let full = format!("UI: {} ({})", pid.name(), pid.id());
             if q.is_empty() || full.to_ascii_lowercase().contains(&q) {
@@ -5856,9 +6011,7 @@ impl DesktopState {
                     if self.ui_plugin == UiPluginId::Terminal {
                         self.set_ui_plugin(UiPluginId::MacOs);
                     }
-                    if let Ok(res) = pkg::launch(&id) {
-                        self.apply_launch_result(res);
-                    }
+                    self.launch_package_or_wapp(&id);
                 }
                 SpotlightTarget::Ui(pid) => {
                     self.set_ui_plugin(pid);
@@ -6009,9 +6162,7 @@ impl DesktopState {
                 self.open_and_focus(*idx);
             }
             ShortcutTarget::Package(id) => {
-                if let Ok(res) = pkg::launch(id) {
-                    self.apply_launch_result(res);
-                }
+                self.launch_package_or_wapp(id);
             }
             ShortcutTarget::Dir(dir) => {
                 self.finder.navigate_to(dir);
@@ -6621,7 +6772,7 @@ fn render_system_info_content(
         y,
         max_w,
         max_y,
-        "OS      : wmos v65.0.0 (Video Stream + C99 Make + WebPKI + Super Device)",
+        "OS      : wmos v66.0.0 (Video Stream + C99 Make + WebPKI + Super Device)",
         pal.text_primary,
     );
     y += line_step;
@@ -7010,7 +7161,7 @@ fn render_terminal_prompt_only(
     draw_prompt_line(fb, x, y, max_w, max_y, term, blink_on, pal);
 }
 
-/// Self-test for v65.0.0 Desktop features: Liquid Glass ContextMenu clamping & hit-testing,
+/// Self-test for v66.0.0 Desktop features: Liquid Glass ContextMenu clamping & hit-testing,
 /// Finder file extension associations, and SystemPrefs config round-trip.
 #[allow(dead_code)]
 pub fn desktop_v64_selftest() -> bool {
@@ -7095,6 +7246,96 @@ pub fn desktop_v64_selftest() -> bool {
     if context_menu_ok && file_assoc_ok && prefs_ok {
         crate::serial_println!(
             "[wmos] desktop_v64 selftest ok context_menu=ok file_assoc=ok prefs=ok"
+        );
+        true
+    } else {
+        false
+    }
+}
+
+/// Self-test for v66.0.0 Desktop UX upgrades: Finder `.wapp` classification,
+/// Finder keyboard navigation & live `/` filter, and signed `.wapp` Desktop shortcut pinning.
+#[allow(dead_code)]
+pub fn desktop_v66_ux_selftest() -> bool {
+    const TEST_DIR: &str = "tmp/.v66_ux_finder";
+    const F_ALPHA: &str = "tmp/.v66_ux_finder/alpha.txt";
+    const F_WAPP: &str = "tmp/.v66_ux_finder/calc_pro.wapp";
+    const F_ZEBRA: &str = "tmp/.v66_ux_finder/zebra.md";
+
+    let _ = fs::mkdir("tmp");
+    let _ = fs::mkdir(TEST_DIR);
+    let _ = fs::write(F_ALPHA, b"hello\n");
+    let _ = fs::write(F_WAPP, b"WMOS-WAPP1-TEST");
+    let _ = fs::write(F_ZEBRA, b"# doc\n");
+
+    let mut finder = FilesApp::new();
+    finder.navigate_to(TEST_DIR);
+
+    let init_ok = finder.entry_count() == 3 && finder.selected_index() == Some(0);
+    let down_ok = finder.handle_key_action(KeyEvent::Down).0 && finder.selected_index() == Some(1);
+    let up_ok = finder.handle_key_action(KeyEvent::Up).0 && finder.selected_index() == Some(0);
+
+    let slash_ok = finder.handle_key_action(KeyEvent::Char(b'/')).0 && finder.is_filtering();
+    let type_ok = finder.handle_key_action(KeyEvent::Char(b'w')).0
+        && finder.handle_key_action(KeyEvent::Char(b'a')).0
+        && finder.handle_key_action(KeyEvent::Char(b'p')).0
+        && finder.handle_key_action(KeyEvent::Char(b'p')).0
+        && finder.entry_count() == 1
+        && finder.selected_name() == Some("calc_pro.wapp");
+    let bs_filter_ok = finder.handle_key_action(KeyEvent::Backspace).0
+        && finder.filter_text() == "wap"
+        && finder.entry_count() == 1;
+    let apply_filter_ok = finder.handle_key_action(KeyEvent::Enter).0
+        && !finder.is_filtering()
+        && finder.entry_count() == 1
+        && finder.selected_name() == Some("calc_pro.wapp");
+
+    let (open_changed, open_act) = finder.handle_key_action(KeyEvent::Enter);
+    let finder_wapp_ok = open_changed
+        && matches!(open_act, Some(FilesAction::InstallWapp(ref p)) if p.ends_with("calc_pro.wapp"));
+
+    let esc_clear_ok = finder.handle_key_action(KeyEvent::Escape).0
+        && finder.filter_text().is_empty()
+        && finder.entry_count() == 3;
+    let parent_nav_ok = finder.handle_key_action(KeyEvent::Backspace).0
+        && finder.cwd_str() == "tmp";
+    let finder_nav_ok = init_ok
+        && down_ok
+        && up_ok
+        && slash_ok
+        && type_ok
+        && bs_filter_ok
+        && apply_filter_ok
+        && esc_clear_ok
+        && parent_nav_ok;
+
+    let _ = fs::remove(F_ALPHA);
+    let _ = fs::remove(F_WAPP);
+    let _ = fs::remove(F_ZEBRA);
+    let _ = fs::rmdir(TEST_DIR);
+
+    let test_pkg = "wmos-calc-pro";
+    let had_pre = shortcuts::has_package_shortcut(test_pkg);
+    let add_ok = match shortcuts::add_package(test_pkg, None) {
+        Ok(sc) => {
+            sc.target == ShortcutTarget::Package(String::from(test_pkg))
+                && shortcuts::has_package_shortcut(test_pkg)
+                && shortcuts::list()
+                    .iter()
+                    .any(|s| s.target == ShortcutTarget::Package(String::from(test_pkg)))
+        }
+        Err(_) => false,
+    };
+    let cleanup_ok = if !had_pre {
+        shortcuts::remove_by_target_pkg(test_pkg) && !shortcuts::has_package_shortcut(test_pkg)
+    } else {
+        true
+    };
+    let wapp_pin_ok = add_ok && cleanup_ok;
+
+    if finder_wapp_ok && finder_nav_ok && wapp_pin_ok {
+        crate::serial_println!(
+            "[wmos] desktop_v66 selftest ok finder_wapp=ok finder_nav=ok wapp_pin=ok"
         );
         true
     } else {

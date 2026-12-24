@@ -144,7 +144,7 @@ impl TerminalState {
         let mut env = BTreeMap::new();
         env.insert(String::from("USER"), String::from("wmos"));
         env.insert(String::from("HOME"), String::from("/home/wmos"));
-        env.insert(String::from("HOST"), String::from("wmos-mac"));
+        env.insert(String::from("HOST"), crate::prefs::get().hostname);
         env.insert(String::from("SHELL"), String::from("/bin/wsh"));
         env.insert(String::from("TERM"), String::from("xterm-256color"));
         env.insert(String::from("PATH"), String::from("/bin:/usr/bin"));
@@ -174,7 +174,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v65.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v66.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1560,28 +1560,29 @@ impl TerminalState {
                 }
             }
             "uname" => {
+                let host = crate::prefs::get().hostname;
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        String::from("WMOS wmos-mac 65.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat"),
+                        format!("WMOS {} 66.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat", host),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("65.0.0"), color::TERM_GREEN));
+                    out.push((String::from("66.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
-                    out.push((String::from("wmos-mac"), color::TERM_GREEN));
+                    out.push((host, color::TERM_GREEN));
                 } else {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 }
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 65.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M6500"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 66.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M6600"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1599,10 +1600,22 @@ impl TerminalState {
                 out.push((u.username, color::TERM_GREEN));
             }
             "hostname" => {
-                out.push((
-                    self.env.get("HOST").cloned().unwrap_or_else(|| String::from("wmos-mac")),
-                    color::TERM_CYAN,
-                ));
+                if let Some(new_host) = args.first() {
+                    match crate::prefs::set_field("hostname", new_host) {
+                        Ok(p) => {
+                            self.env.insert(String::from("HOST"), p.hostname.clone());
+                            out.push((p.hostname, color::TERM_GREEN));
+                        }
+                        Err(e) => {
+                            out.push((format!("hostname error: {}", e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                } else {
+                    let h = crate::prefs::get().hostname;
+                    self.env.insert(String::from("HOST"), h.clone());
+                    out.push((h, color::TERM_CYAN));
+                }
             }
             "id" => {
                 let u = auth::current_user();
@@ -1839,9 +1852,10 @@ impl TerminalState {
                 let free_mib = (p.free_frames as u64 * PAGE_SIZE) / MIB;
                 let tot_mib = (p.total_frames as u64 * PAGE_SIZE) / MIB;
                 let secs = pit::uptime_secs();
-                out.push((String::from("  __      ____  __  ___  ___   | wmos@mac"), color::TERM_CYAN));
+                let host = crate::prefs::get().hostname;
+                out.push((format!("  __      ____  __  ___  ___   | wmos@{}", host), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v65.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v66.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -2332,7 +2346,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v65.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v66.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2474,7 +2488,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v65.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v66.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2538,7 +2552,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v65.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v66.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -5067,11 +5081,15 @@ impl TerminalState {
                         crate::serial_println!("{}", line);
                         out.push((line, color::TERM_CYAN));
                         let sess_line = format!(
-                            "[wmos] microvm session state={} exits={} frame_seq={} ram={}MiB",
+                            "[wmos] microvm session state={} exits={} frame_seq={} ram={}MiB nat_tx={} nat_rx={} nat_dns={} nat_tcp={}",
                             if snap.session_running { "running" } else { "idle" },
                             snap.last_exits,
                             snap.frame_seq,
-                            snap.session_ram_mib
+                            snap.session_ram_mib,
+                            snap.nat_tx_frames,
+                            snap.nat_rx_frames,
+                            snap.nat_dns_queries,
+                            snap.nat_tcp_active
                         );
                         crate::serial_println!("{}", sess_line);
                         out.push((sess_line, color::TERM_CYAN));
@@ -5892,9 +5910,9 @@ impl TerminalState {
                             .get(1)
                             .map(|s| String::from(s.trim_start_matches('/')))
                             .unwrap_or_else(|| String::from(default_dst));
-                        let host = self.env.get("HOST").map(|s| s.as_str()).unwrap_or("wmos-mac");
+                        let host = crate::prefs::get().hostname;
                         let mut body = format!(
-                            "# WMOS v65.0.0 System Backup\nVERSION=65.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
+                            "# WMOS v66.0.0 System Backup\nVERSION=66.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
                             host,
                             i18n::current().code(),
                             self.active_theme.name()
@@ -5967,6 +5985,7 @@ impl TerminalState {
                             if let Some(v) = t.strip_prefix("HOSTNAME=") {
                                 if !v.is_empty() {
                                     self.env.insert(String::from("HOST"), String::from(v));
+                                    let _ = crate::prefs::set_field("hostname", v);
                                     restored += 1;
                                 }
                             } else if let Some(v) = t.strip_prefix("LOCALE=") {
@@ -7096,18 +7115,27 @@ impl TerminalState {
                         let key = args[1].as_str();
                         let val = args[2..].join(" ");
                         match crate::prefs::set_field(key, &val) {
-                            Ok(p) => out.push((
-                                format!(
-                                    "Saved preference {}={} (theme={} locale={} vol={} host={} ram={}MiB)",
-                                    key, val, p.theme, p.locale, p.volume, p.hostname, p.microvm_ram_mib
-                                ),
-                                color::TERM_GREEN,
-                            )),
+                            Ok(p) => {
+                                if key == "hostname" {
+                                    self.env.insert(String::from("HOST"), p.hostname.clone());
+                                } else if key == "dns_ip" || key == "dns_port" || key == "auto_dhcp" {
+                                    let _ = crate::net::apply_persisted_net_prefs();
+                                }
+                                out.push((
+                                    format!(
+                                        "Saved preference {}={} (theme={} locale={} vol={} host={} ram={}MiB)",
+                                        key, val, p.theme, p.locale, p.volume, p.hostname, p.microvm_ram_mib
+                                    ),
+                                    color::TERM_GREEN,
+                                ));
+                            }
                             Err(e) => out.push((format!("prefs set error: {}", e), color::DOT_RED)),
                         }
                     }
                     "reset" => match crate::prefs::reset_defaults() {
                         Ok(n) => {
+                            let p = crate::prefs::get();
+                            self.env.insert(String::from("HOST"), p.hostname);
                             out.push((format!("Preferences reset to defaults ({} B written)", n), color::TERM_GREEN));
                             crate::serial_println!("[wmos] prefs reset ok bytes={}", n);
                         }
@@ -9938,7 +9966,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v65.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
+                out.push((String::from("wmos v66.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
                 out.push((String::from("Continuous Video Streaming | Multi-File C99 Make | RSA/P-256 TLS 1.3 | Mission Control | Android Super Device APK"), color::TEXT_MUTED));
             }
             "reboot" => {

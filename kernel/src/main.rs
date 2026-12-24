@@ -73,7 +73,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v65.0.0)");
+    serial_println!("[wmos] boot ok (v66.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -536,7 +536,7 @@ pub extern "C" fn kmain() -> ! {
         linux_boot_ok
     );
 
-    // v65.0.0 Commercial Visual Fidelity Selftest: studio 4K/FHD SOF0 JPEGs + n=4 squircle + JPEG box/chroma quality
+    // v66.0.0 Commercial Visual Fidelity Selftest: studio 4K/FHD SOF0 JPEGs + n=4 squircle + JPEG box/chroma quality
     let studio_4k = gfx::wallpaper::STUDIO_SEQUOIA_4K_JPG;
     let studio_silk = gfx::wallpaper::STUDIO_IOS18_SILK_JPG;
     let studio_sonoma = gfx::wallpaper::STUDIO_SONOMA_JPG;
@@ -625,7 +625,7 @@ pub extern "C" fn kmain() -> ! {
         png_gif_ok
     );
 
-    // v65.0.0 Commercial Readiness Wave Selftest: WMIN v2 + GlassCache + 0-disk TTF + Intel/Realtek 2.5G NIC matrix
+    // v66.0.0 Commercial Readiness Wave Selftest: WMIN v2 + GlassCache + 0-disk TTF + Intel/Realtek 2.5G NIC matrix
     let microvm_v2_ok = arch::chrome_microvm::microvm_v62_selftest();
     let glass_cache_ok = gfx::fb::glass_cache_selftest();
     let ttf_iso_ok = gfx::ttf::ttf_v62_selftest();
@@ -651,7 +651,7 @@ pub extern "C" fn kmain() -> ! {
         nic_hw_ok
     );
 
-    // v65.0.0 Persistent Linux MicroVM Session Selftest
+    // v66.0.0 Persistent Linux MicroVM Session Selftest
     let microvm_v63_ok = arch::chrome_microvm::microvm_v63_selftest();
     serial_println!(
         "[wmos] h14_v63 selftest {} microvm_session={}",
@@ -664,7 +664,7 @@ pub extern "C" fn kmain() -> ! {
         microvm_v63_ok
     );
 
-    // v65.0.0 Commercial OS Foundation Selftest: MicroVM NAT + Persistent Prefs + Desktop Right-Click/Assoc + Live AppStore + Crash UX
+    // v66.0.0 Commercial OS Foundation Selftest: MicroVM NAT + Persistent Prefs + Desktop Right-Click/Assoc + Live AppStore + Crash UX
     let nat_ok = arch::chrome_microvm::microvm_v64_nat_selftest();
     let prefs_ok = prefs::prefs_selftest();
     let desktop_v64_ok = gfx::desktop::desktop_v64_selftest();
@@ -954,6 +954,35 @@ pub extern "C" fn kmain() -> ! {
     gfx::wallpaper::set_display_dims(summary.fb.width, summary.fb.height);
     gfx::wallpaper::init();
     gfx::shortcuts::init();
+    if fs::is_disk_mounted() {
+        let _ = prefs::load_from_disk();
+    }
+
+    // v66.0.0 Deep Integration Selftest: MicroVM NAT Stats/RAM Pref + Boot Net Prefs + Box-Filter Decoders + Desktop/Finder/.wapp UX
+    let microvm_v66_ok = arch::chrome_microvm::microvm_v66_selftest();
+    let net_prefs_ok = net::net_prefs_v66_selftest();
+    let img_box_ok = gfx::wallpaper::image_box_v66_selftest();
+    let desktop_v66_ok = gfx::desktop::desktop_v66_ux_selftest();
+    serial_println!(
+        "[wmos] h16_v66 selftest {} microvm_v66={} net_prefs={} img_box={} desktop_v66={}",
+        if microvm_v66_ok && net_prefs_ok && img_box_ok && desktop_v66_ok {
+            "ok"
+        } else {
+            "fail"
+        },
+        if microvm_v66_ok { "ok" } else { "fail" },
+        if net_prefs_ok { "ok" } else { "fail" },
+        if img_box_ok { "ok" } else { "fail" },
+        if desktop_v66_ok { "ok" } else { "fail" }
+    );
+    assert!(
+        microvm_v66_ok && net_prefs_ok && img_box_ok && desktop_v66_ok,
+        "h16_v66 selftest failed (microvm_v66={} net_prefs={} img_box={} desktop_v66={})",
+        microvm_v66_ok,
+        net_prefs_ok,
+        img_box_ok,
+        desktop_v66_ok
+    );
 
     net::httpd::init();
     serial_println!("[wmos] httpd standby (personal mode)");
@@ -979,38 +1008,46 @@ pub extern "C" fn kmain() -> ! {
 
     // PIT IRQ0 is now armed while preemption stays disabled: briefly unmask IRQs to
     // calibrate the Local APIC periodic timer, wake all Limine MP Application Processors,
-    // and run bounded boot-time auto-DHCP with live 100 Hz PIT timing.
+    // and run bounded boot-time auto-DHCP with live 100 Hz PIT timing (honoring persisted net prefs).
+    let want_auto_dhcp = net::apply_persisted_net_prefs();
     arch::cpu::sti();
     let apic_20ms = arch::apic::calibrate_timer_with_pit();
     let smp_sum = arch::smp::init(MP_REQUEST.get_response());
-    let auto_dhcp_res = if net::is_up() {
+    let auto_dhcp_res = if net::is_up() && want_auto_dhcp {
         Some(net::dhcp_acquire_boot())
     } else {
         None
     };
     arch::cpu::cli();
-    if let Some(res) = auto_dhcp_res {
-        match res {
-            Ok(dcfg) => {
-                serial_println!(
-                    "[wmos] auto_dhcp ok ip={}.{}.{}.{} gw={}.{}.{}.{} dns={}.{}.{}.{}",
-                    dcfg.ip[0],
-                    dcfg.ip[1],
-                    dcfg.ip[2],
-                    dcfg.ip[3],
-                    dcfg.gateway[0],
-                    dcfg.gateway[1],
-                    dcfg.gateway[2],
-                    dcfg.gateway[3],
-                    dcfg.dns[0],
-                    dcfg.dns[1],
-                    dcfg.dns[2],
-                    dcfg.dns[3]
-                );
+    if net::is_up() {
+        if let Some(res) = auto_dhcp_res {
+            match res {
+                Ok(dcfg) => {
+                    if prefs::get().dns_ip != [0, 0, 0, 0] {
+                        let _ = net::apply_persisted_net_prefs();
+                    }
+                    serial_println!(
+                        "[wmos] auto_dhcp ok ip={}.{}.{}.{} gw={}.{}.{}.{} dns={}.{}.{}.{}",
+                        dcfg.ip[0],
+                        dcfg.ip[1],
+                        dcfg.ip[2],
+                        dcfg.ip[3],
+                        dcfg.gateway[0],
+                        dcfg.gateway[1],
+                        dcfg.gateway[2],
+                        dcfg.gateway[3],
+                        dcfg.dns[0],
+                        dcfg.dns[1],
+                        dcfg.dns[2],
+                        dcfg.dns[3]
+                    );
+                }
+                Err(e) => {
+                    serial_println!("[wmos] auto_dhcp fallback reason={}", e);
+                }
             }
-            Err(e) => {
-                serial_println!("[wmos] auto_dhcp fallback reason={}", e);
-            }
+        } else {
+            serial_println!("[wmos] auto_dhcp skipped by prefs");
         }
         let cfg = net::config();
         serial_println!(

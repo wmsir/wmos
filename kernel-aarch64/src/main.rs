@@ -1,4 +1,4 @@
-//! WMOS v65.0.0 Native ARM64 (`aarch64-unknown-none`) Bare-Metal Microkernel Port.
+//! WMOS v66.0.0 Native ARM64 (`aarch64-unknown-none`) Bare-Metal Microkernel Port.
 //!
 //! Targets QEMU `virt` (`-M virt -cpu cortex-a72`), Android 13–15 AVF/pKVM virtual machines,
 //! and ARM64 SBCs/Apple Silicon guests with real PL011 UART I/O, ARM64 system register
@@ -211,6 +211,31 @@ fn print_hex(bytes: &[u8]) {
     }
 }
 
+fn collect_desktop_telemetry(
+    el: u64,
+    midr: u64,
+    timer_mhz: u64,
+    virtio_active: usize,
+    g: &gpu::ArmGpuInfo,
+    sha256_ok: bool,
+) -> ui::DesktopTelemetry {
+    let hst = alloc_heap::stats();
+    ui::DesktopTelemetry {
+        el,
+        midr,
+        timer_mhz,
+        virtio_active,
+        gpu_res: (g.width, g.height),
+        gpu_ver: g.mmio_version,
+        sha256_ok,
+        uptime_ms: gic::uptime_ms(),
+        heap_used_kib: hst.used_bytes / 1024,
+        heap_total_kib: hst.total_bytes / 1024,
+        vfs_files: vfs::file_count(),
+        mmu_enabled: mmu_live::is_mmu_enabled(),
+    }
+}
+
 fn exec_cmd(line: &str) {
     let trimmed = line.trim();
     if trimmed.is_empty() {
@@ -225,7 +250,7 @@ fn exec_cmd(line: &str) {
             uprintln!("WMOS ARM64 Shell commands: help | uname | cpuinfo | timer | irq | heap | ls [dir] | cat <path> | blk | net | mmu | mmulive | el0 | el0live | dtb | soc | coretest | virtio | gui | ui <desktop|tablet|phone> | sha256 <text> | poweroff");
         }
         "uname" => {
-            uprintln!("WMOS aarch64 v65.0.0 Native ARM64-EL{} (AVF/pKVM + QEMU virt)", current_el());
+            uprintln!("WMOS aarch64 v66.0.0 Native ARM64-EL{} (AVF/pKVM + QEMU virt)", current_el());
         }
         "mmulive" => {
             let ok = mmu_live::mmu_live_selftest();
@@ -337,12 +362,12 @@ fn exec_cmd(line: &str) {
             if let Some(g) = gpu::info() {
                 let hst = alloc_heap::stats();
                 let term_lines: [&str; 3] = [
-                    "WMOS v65.0.0 ARM64 Unified Shell",
+                    "WMOS v66.0.0 ARM64 Unified Shell",
                     "GICv2 + 4MiB Heap + VFS + VirtIO-Blk/Net",
                     "Multi-Form Desktop/Tablet/Phone Engine",
                 ];
                 let view = apps_ui::ArmShellView {
-                    version: "v65.0.0",
+                    version: "v66.0.0",
                     form_factor: form,
                     active_app: apps_ui::ArmActiveApp::Overview,
                     el: current_el(),
@@ -352,7 +377,7 @@ fn exec_cmd(line: &str) {
                     irq_ticks: gic::ticks(),
                     heap_used_kib: hst.used_bytes / 1024,
                     heap_total_kib: hst.total_bytes / 1024,
-                    vfs_files: vfs::list_dir("/etc").len() + vfs::list_dir("/proc").len(),
+                    vfs_files: vfs::file_count(),
                     virtio_blk_sectors: virtio_blk::info().map(|b| b.sectors).unwrap_or(0),
                     virtio_net_mac: virtio_net::info().map(|n| n.mac),
                     terminal_lines: &term_lines,
@@ -400,15 +425,14 @@ fn exec_cmd(line: &str) {
         "gui" => {
             if let Some(g) = gpu::info() {
                 let (_, active) = scan_virtio_mmio(false);
-                let telemetry = ui::DesktopTelemetry {
-                    el: current_el(),
-                    midr: midr_el1(),
-                    timer_mhz: cntfrq_el0() / 1_000_000,
-                    virtio_active: active,
-                    gpu_res: (g.width, g.height),
-                    gpu_ver: g.mmio_version,
-                    sha256_ok: sha256::self_test(),
-                };
+                let telemetry = collect_desktop_telemetry(
+                    current_el(),
+                    midr_el1(),
+                    cntfrq_el0() / 1_000_000,
+                    active,
+                    &g,
+                    sha256::self_test(),
+                );
                 ui::render_desktop(gpu::framebuffer_mut(), &telemetry);
                 let flushed = gpu::flush();
                 uprintln!(
@@ -442,7 +466,7 @@ fn exec_cmd(line: &str) {
 
 #[no_mangle]
 pub extern "C" fn kmain_aarch64() -> ! {
-    uprintln!("[wmos-arm64] boot ok (v65.0.0)");
+    uprintln!("[wmos-arm64] boot ok (v66.0.0)");
     let el = current_el();
     let midr = midr_el1();
     let part = (midr >> 4) & 0xFFF;
@@ -535,15 +559,14 @@ pub extern "C" fn kmain_aarch64() -> ! {
     }
 
     if let Some(g) = gpu::init() {
-        let telemetry = ui::DesktopTelemetry {
+        let telemetry = collect_desktop_telemetry(
             el,
             midr,
-            timer_mhz: freq / 1_000_000,
-            virtio_active: active,
-            gpu_res: (g.width, g.height),
-            gpu_ver: g.mmio_version,
-            sha256_ok: sha_ok,
-        };
+            freq / 1_000_000,
+            active,
+            &g,
+            sha_ok,
+        );
         ui::render_desktop(gpu::framebuffer_mut(), &telemetry);
         let flushed = gpu::flush();
         uprintln!(

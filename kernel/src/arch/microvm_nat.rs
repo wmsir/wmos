@@ -1,4 +1,4 @@
-//! Pure-Rust `#![no_std]` Virtual NAT Gateway for the WMOS Linux MicroVM (`v65.0.0`).
+//! Pure-Rust `#![no_std]` Virtual NAT Gateway for the WMOS Linux MicroVM (`v66.0.0`).
 //!
 //! Bridges guest Linux VirtIO-Net (`eth0`, `10.0.20.2/24`) Ethernet frames to a deterministic
 //! virtual gateway (`10.0.20.1/24`, MAC `52:54:00:60:00:FE`) and optionally proxies external
@@ -82,12 +82,28 @@ struct NatTcpSession {
     last_activity_tick: u64,
 }
 
-/// Stateful Ethernet/IPv4/ARP/DHCP/ICMP/DNS/TCP virtual NAT gateway for the Linux MicroVM.
+/// Live counters reported by [`MicroVmNat::stats`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NatStats {
+    pub tx_frames: u64,
+    pub rx_frames: u64,
+    pub dns_queries: u64,
+    pub tcp_opened: u64,
+    pub tcp_active: usize,
+    pub udp_proxied: u64,
+}
+
+/// Stateful Ethernet/IPv4/ARP/DHCP/ICMP/DNS/TCP/UDP virtual NAT gateway for the Linux MicroVM.
 pub struct MicroVmNat {
     guest_mac: [u8; 6],
     ip_id: u16,
     isn_seq: u32,
     tcp_sessions: Vec<NatTcpSession>,
+    tx_frames: u64,
+    rx_frames: u64,
+    dns_queries: u64,
+    tcp_opened: u64,
+    udp_proxied: u64,
 }
 
 impl Default for MicroVmNat {
@@ -109,6 +125,28 @@ impl MicroVmNat {
             ip_id: 1,
             isn_seq: 0x1020_3040,
             tcp_sessions: Vec::new(),
+            tx_frames: 0,
+            rx_frames: 0,
+            dns_queries: 0,
+            tcp_opened: 0,
+            udp_proxied: 0,
+        }
+    }
+
+    /// Returns live frame, DNS, TCP, and UDP proxy counters for this NAT instance.
+    pub fn stats(&self) -> NatStats {
+        let tcp_active = self
+            .tcp_sessions
+            .iter()
+            .filter(|s| s.state != GuestTcpState::Closed)
+            .count();
+        NatStats {
+            tx_frames: self.tx_frames,
+            rx_frames: self.rx_frames,
+            dns_queries: self.dns_queries,
+            tcp_opened: self.tcp_opened,
+            tcp_active,
+            udp_proxied: self.udp_proxied,
         }
     }
 
@@ -141,6 +179,7 @@ impl MicroVmNat {
         if frame.len() < ETH_HDR_LEN {
             return out;
         }
+        self.tx_frames = self.tx_frames.saturating_add(1);
 
         let mut src_mac = [0u8; 6];
         src_mac.copy_from_slice(&frame[6..12]);
@@ -160,6 +199,7 @@ impl MicroVmNat {
             }
             _ => {}
         }
+        self.rx_frames = self.rx_frames.saturating_add(out.len() as u64);
         out
     }
 
@@ -282,6 +322,7 @@ impl MicroVmNat {
             }
         }
 
+        self.rx_frames = self.rx_frames.saturating_add(out.len() as u64);
         out
     }
 
@@ -438,6 +479,33 @@ impl MicroVmNat {
                     &dns_reply,
                 ));
             }
+            return;
+        }
+
+        if dst_port != 67
+            && dst_port != DNS_PORT
+            && dst_port != 0
+            && dst_ip != NAT_GATEWAY_IP
+            && dst_ip != NAT_GUEST_IP
+            && dst_ip != [0, 0, 0, 0]
+            && dst_ip != [255, 255, 255, 255]
+            && dst_ip[0] != 127
+            && payload.len() <= 1472
+            && net::is_up()
+        {
+            if let Ok(reply_payload) = net::udp_exchange(dst_ip, dst_port, payload, 20) {
+                if reply_payload.len() <= 1472 {
+                    self.udp_proxied = self.udp_proxied.saturating_add(1);
+                    out.push(self.build_udp_frame(
+                        self.guest_mac,
+                        dst_ip,
+                        src_ip,
+                        dst_port,
+                        src_port,
+                        &reply_payload,
+                    ));
+                }
+            }
         }
     }
 
@@ -517,7 +585,7 @@ impl MicroVmNat {
         Some(self.build_udp_frame(dst_mac, NAT_GATEWAY_IP, dst_ip, 67, 68, &reply))
     }
 
-    fn handle_dns(&self, query: &[u8]) -> Option<Vec<u8>> {
+    fn handle_dns(&mut self, query: &[u8]) -> Option<Vec<u8>> {
         if query.len() < 12 {
             return None;
         }
@@ -534,6 +602,7 @@ impl MicroVmNat {
         if name_end + 4 > query.len() {
             return None;
         }
+        self.dns_queries = self.dns_queries.saturating_add(1);
         let qtype = u16::from_be_bytes([query[name_end], query[name_end + 1]]);
         let question_slice = &query[12..name_end + 4];
         let txid = [query[0], query[1]];
@@ -675,6 +744,7 @@ impl MicroVmNat {
                     },
                     last_activity_tick: now,
                 });
+                self.tcp_opened = self.tcp_opened.saturating_add(1);
                 out.push(self.build_tcp_frame(
                     src_mac,
                     dst_ip,
@@ -722,6 +792,7 @@ impl MicroVmNat {
                         },
                         last_activity_tick: now,
                     });
+                    self.tcp_opened = self.tcp_opened.saturating_add(1);
                 }
                 Err(_) => {
                     out.push(self.build_tcp_frame(
@@ -1415,19 +1486,26 @@ pub fn microvm_nat_selftest() -> bool {
         }
     }
 
-    let ok = arp_ok && dhcp_ok && icmp_ok && dns_ok && tcp_http_ok;
+    let stats = nat.stats();
+    let stats_ok = stats.tx_frames >= 5
+        && stats.rx_frames >= 5
+        && stats.dns_queries >= 1
+        && stats.tcp_opened >= 1;
+
+    let ok = arp_ok && dhcp_ok && icmp_ok && dns_ok && tcp_http_ok && stats_ok;
     if ok {
         serial_println!(
             "[wmos] microvm_nat selftest ok arp=ok dhcp=ok icmp=ok dns=ok tcp_http=ok"
         );
     } else {
         serial_println!(
-            "[wmos] microvm_nat selftest fail arp={} dhcp={} icmp={} dns={} tcp_http={}",
+            "[wmos] microvm_nat selftest fail arp={} dhcp={} icmp={} dns={} tcp_http={} stats={}",
             arp_ok,
             dhcp_ok,
             icmp_ok,
             dns_ok,
-            tcp_http_ok
+            tcp_http_ok,
+            stats_ok
         );
     }
     ok

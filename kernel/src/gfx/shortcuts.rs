@@ -164,6 +164,12 @@ fn appearance_for_target(target: &ShortcutTarget) -> (String, Color) {
             "marknote" => (String::from("DOC"), Color::rgb(245, 158, 11)),
             "devtools" => (String::from("DEV"), Color::rgb(139, 92, 246)),
             "homedash" => (String::from("IOT"), Color::rgb(6, 182, 212)),
+            "wmos-calc-pro" => (String::from("CLC"), Color::rgb(249, 115, 22)),
+            "wmos-hex-inspect" => (String::from("HEX"), Color::rgb(139, 92, 246)),
+            "wmos-net-bench" => (String::from("NET"), Color::rgb(14, 165, 233)),
+            "wmos-sys-diag" => (String::from("DIA"), Color::rgb(16, 185, 129)),
+            "wmos-md-viewer" => (String::from("MD"), Color::rgb(245, 158, 11)),
+            "wmos-audio-tone" => (String::from("AUD"), Color::rgb(236, 72, 153)),
             _ => (String::from("APP"), Color::rgb(59, 130, 246)),
         },
         ShortcutTarget::Dir(path) => {
@@ -284,6 +290,24 @@ fn seed_builtin_icons(items: &mut Vec<DesktopShortcut>) {
     }
 }
 
+fn find_store_live_app(spec: &str) -> Option<(String, String)> {
+    let clean = spec.trim().trim_start_matches('/').trim_end_matches('/');
+    let stripped = clean.strip_suffix(".wapp").unwrap_or(clean);
+    if stripped.is_empty() {
+        return None;
+    }
+    if let Some(rec) = pkg::store_live::list_installed_persistent()
+        .into_iter()
+        .find(|r| r.id.eq_ignore_ascii_case(stripped) || r.name.eq_ignore_ascii_case(stripped))
+    {
+        return Some((rec.id, rec.name));
+    }
+    pkg::store_live::catalog()
+        .iter()
+        .find(|c| c.id.eq_ignore_ascii_case(stripped) || c.name.eq_ignore_ascii_case(stripped))
+        .map(|c| (String::from(c.id), String::from(c.name)))
+}
+
 /// Initializes desktop icons (4 built-in + persisted user shortcuts in `/disk/desk.cfg`).
 pub fn init() {
     let mut user_restored = 0usize;
@@ -314,7 +338,10 @@ pub fn init() {
                     continue;
                 };
                 if let ShortcutTarget::Package(ref pid) = target {
-                    if !pkg::is_installed(pid) {
+                    if !pkg::is_installed(pid)
+                        && !pkg::store_live::is_installed(pid)
+                        && find_store_live_app(pid).is_none()
+                    {
                         continue;
                     }
                 }
@@ -423,7 +450,7 @@ fn insert_user_shortcut(
     added
 }
 
-/// Creates a desktop shortcut for an installed `.app` package.
+/// Creates a desktop shortcut for an installed `.app` package or signed `.wapp` catalog app.
 pub fn add_package(pkg_id: &str, label_opt: Option<&str>) -> Result<DesktopShortcut, &'static str> {
     let inst = pkg::installed();
     let clean = pkg_id
@@ -432,7 +459,7 @@ pub fn add_package(pkg_id: &str, label_opt: Option<&str>) -> Result<DesktopShort
         .strip_prefix("Applications/")
         .unwrap_or_else(|| pkg_id.trim().trim_start_matches('/'))
         .trim_end_matches('/');
-    let pkg_entry = inst
+    let resolved = inst
         .into_iter()
         .find(|p| {
             p.id.eq_ignore_ascii_case(clean)
@@ -441,16 +468,19 @@ pub fn add_package(pkg_id: &str, label_opt: Option<&str>) -> Result<DesktopShort
                     .strip_suffix(".app")
                     .map_or(false, |b| b.eq_ignore_ascii_case(clean))
         })
+        .map(|p| (p.id, p.display_name))
+        .or_else(|| find_store_live_app(clean))
         .ok_or("Package not installed (install via App Store or 'brew install' first)")?;
 
+    let (resolved_id, default_label) = resolved;
     let label = label_opt
         .map(|s| String::from(s.trim()))
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| pkg_entry.display_name.clone());
+        .unwrap_or(default_label);
     Ok(insert_user_shortcut(
-        &pkg_entry.id.clone(),
+        &resolved_id,
         label,
-        ShortcutTarget::Package(pkg_entry.id),
+        ShortcutTarget::Package(resolved_id.clone()),
     ))
 }
 
@@ -476,7 +506,10 @@ pub fn add_target(spec: &str, label_opt: Option<&str>) -> Result<DesktopShortcut
     if clean.is_empty() {
         return Err("Missing shortcut target");
     }
-    if pkg::is_installed(clean) {
+    if pkg::is_installed(clean)
+        || pkg::store_live::is_installed(clean)
+        || find_store_live_app(clean).is_some()
+    {
         return add_package(clean, label_opt);
     }
     if clean.starts_with("Applications/") {
@@ -550,8 +583,8 @@ pub fn remove(id_or_label: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Removes any desktop shortcuts linked to package `pkg_id` when that package is uninstalled.
-pub fn remove_for_package(pkg_id: &str) {
+/// Removes any non-builtin desktop shortcuts targeting package `pkg_id`, returning `true` if removed.
+pub fn remove_by_target_pkg(pkg_id: &str) -> bool {
     let key = pkg_id.trim();
     let mut removed_ids = Vec::new();
     let mut snapshot = Vec::new();
@@ -579,7 +612,15 @@ pub fn remove_for_package(pkg_id: &str) {
     }
     if !removed_ids.is_empty() {
         save_desk_cfg(&snapshot);
+        true
+    } else {
+        false
     }
+}
+
+/// Removes any desktop shortcuts linked to package `pkg_id` when that package is uninstalled.
+pub fn remove_for_package(pkg_id: &str) {
+    let _ = remove_by_target_pkg(pkg_id);
 }
 
 /// Moves a desktop icon to grid cell `(new_col, new_row)` if unoccupied.

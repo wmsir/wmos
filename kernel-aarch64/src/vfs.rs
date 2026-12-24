@@ -11,7 +11,63 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
+use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, Ordering};
+
+/// Fixed-size zero-allocation snapshot of a live VFS file entry.
+#[derive(Clone, Copy)]
+pub struct VfsEntrySummary {
+    pub path: [u8; 48],
+    pub path_len: usize,
+    pub size: usize,
+    pub is_proc: bool,
+}
+
+impl VfsEntrySummary {
+    pub const fn empty() -> Self {
+        Self {
+            path: [0u8; 48],
+            path_len: 0,
+            size: 0,
+            is_proc: false,
+        }
+    }
+
+    #[inline]
+    pub fn path_str(&self) -> &str {
+        let n = self.path_len.min(self.path.len());
+        core::str::from_utf8(&self.path[..n]).unwrap_or("")
+    }
+
+    fn from_path(path: &str, size: usize, is_proc: bool) -> Self {
+        let mut entry = Self::empty();
+        let mut copy_len = path.len().min(entry.path.len());
+        while copy_len > 0 && !path.is_char_boundary(copy_len) {
+            copy_len -= 1;
+        }
+        entry.path[..copy_len].copy_from_slice(&path.as_bytes()[..copy_len]);
+        entry.path_len = copy_len;
+        entry.size = size;
+        entry.is_proc = is_proc;
+        entry
+    }
+}
+
+struct CountWriter(usize);
+
+impl Write for CountWriter {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.0 = self.0.saturating_add(s.len());
+        Ok(())
+    }
+}
+
+const PROC_VIRTUAL_PATHS: [&str; 4] = [
+    "/proc/cpuinfo",
+    "/proc/meminfo",
+    "/proc/uptime",
+    "/proc/version",
+];
 
 enum VfsNode {
     Dir,
@@ -114,7 +170,7 @@ fn build_initial_tree() -> BTreeMap<String, VfsNode> {
     tree.insert(
         String::from("/etc/os-release"),
         VfsNode::File(
-            b"NAME=\"WMOS ARM64 Unified OS\"\nID=wmos-arm64\nVERSION=\"65.0.0\"\nARCH=aarch64\nPRETTY_NAME=\"WMOS ARM64 Unified OS\"\n"
+            b"NAME=\"WMOS ARM64 Unified OS\"\nID=wmos-arm64\nVERSION=\"66.0.0\"\nARCH=aarch64\nPRETTY_NAME=\"WMOS ARM64 Unified OS\"\n"
                 .to_vec(),
         ),
     );
@@ -192,30 +248,34 @@ fn cpu_identity() -> (u64, u64, u64) {
     }
 }
 
-fn read_proc_virtual(norm: &str) -> Option<Vec<u8>> {
+fn write_proc_virtual<W: Write>(norm: &str, out: &mut W) -> bool {
     match norm {
-        "/proc/version" => Some(
-            b"WMOS version 65.0.0-aarch64 (WMOS ARM64 Unified OS, Rust stable no_std) #1 SMP PREEMPT\n"
-                .to_vec(),
-        ),
+        "/proc/version" => {
+            let _ = out.write_str(
+                "WMOS version 66.0.0-aarch64 (WMOS ARM64 Unified OS, Rust stable no_std) #1 SMP PREEMPT\n",
+            );
+            true
+        }
         "/proc/cpuinfo" => {
             let (el, midr, freq) = cpu_identity();
             let imp = (midr >> 24) & 0xFF;
             let part = (midr >> 4) & 0xFFF;
             let irqs = crate::exc::irq_count();
             let faults = crate::exc::sync_fault_count();
-            let body = format!(
+            let _ = write!(
+                out,
                 "processor       : 0\nArchitecture    : aarch64\nModel name      : ARM Cortex-A72 (WMOS EL{})\nCurrentEL       : EL{}\nMIDR_EL1        : {:#010x}\nImplementer     : {:#04x}\nPart            : {:#05x}\nTimerFreqHz     : {}\nIRQCount        : {}\nSyncFaultCount  : {}\n",
                 el, el, midr, imp, part, freq, irqs, faults
             );
-            Some(body.into_bytes())
+            true
         }
         "/proc/meminfo" => {
             let st = crate::alloc_heap::stats();
             let total_kb = st.total_bytes / 1024;
             let free_kb = st.free_bytes / 1024;
             let used_kb = st.used_bytes / 1024;
-            let body = format!(
+            let _ = write!(
+                out,
                 "MemTotal:       {} kB\nMemFree:        {} kB\nMemUsed:        {} kB\nHeapTotalBytes: {}\nHeapUsedBytes:  {}\nHeapFreeBytes:  {}\nHeapAllocCount: {}\nHeapFreeCount:  {}\n",
                 total_kb,
                 free_kb,
@@ -226,18 +286,96 @@ fn read_proc_virtual(norm: &str) -> Option<Vec<u8>> {
                 st.alloc_count,
                 st.free_count
             );
-            Some(body.into_bytes())
+            true
         }
         "/proc/uptime" => {
             let ms = crate::gic::uptime_ms();
             let ticks = crate::gic::ticks();
             let secs = ms / 1000;
             let rem_ms = ms % 1000;
-            let body = format!("{}.{:03} {}.{:03} ticks={}\n", secs, rem_ms, secs, rem_ms, ticks);
-            Some(body.into_bytes())
+            let _ = write!(
+                out,
+                "{}.{:03} {}.{:03} ticks={}\n",
+                secs, rem_ms, secs, rem_ms, ticks
+            );
+            true
         }
-        _ => None,
+        _ => false,
     }
+}
+
+fn proc_virtual_size(norm: &str) -> usize {
+    let mut cw = CountWriter(0);
+    if write_proc_virtual(norm, &mut cw) {
+        cw.0
+    } else {
+        0
+    }
+}
+
+fn read_proc_virtual(norm: &str) -> Option<Vec<u8>> {
+    let mut body = String::new();
+    if write_proc_virtual(norm, &mut body) {
+        Some(body.into_bytes())
+    } else {
+        None
+    }
+}
+
+/// Returns the total live count of regular VFS files plus `/proc/*` virtual files (zero heap allocation).
+#[allow(dead_code)]
+pub fn file_count() -> usize {
+    let reg_files = {
+        let guard = VfsGuard::acquire();
+        let slot = unsafe { &*VFS.tree.get() };
+        let count = if let Some(tree) = slot.as_ref() {
+            tree.values()
+                .filter(|node| matches!(node, VfsNode::File(_)))
+                .count()
+        } else {
+            0
+        };
+        drop(guard);
+        count
+    };
+    reg_files + PROC_VIRTUAL_PATHS.len()
+}
+
+/// Copies up to `out.len()` live VFS file entries (real in-memory files first, followed by
+/// `/proc/*` virtual telemetry files) with exact live byte sizes and zero heap allocation.
+#[allow(dead_code)]
+pub fn list_entries_copy(out: &mut [VfsEntrySummary]) -> usize {
+    if out.is_empty() {
+        return 0;
+    }
+    let mut written = 0usize;
+    {
+        let guard = VfsGuard::acquire();
+        let slot = unsafe { &*VFS.tree.get() };
+        if let Some(tree) = slot.as_ref() {
+            for (k, node) in tree.iter() {
+                if written >= out.len() {
+                    break;
+                }
+                if let VfsNode::File(data) = node {
+                    out[written] = VfsEntrySummary::from_path(k.as_str(), data.len(), false);
+                    written += 1;
+                }
+            }
+        }
+        drop(guard);
+    }
+
+    for &proc_path in &PROC_VIRTUAL_PATHS {
+        if written >= out.len() {
+            break;
+        }
+        let sz = proc_virtual_size(proc_path);
+        out[written] = VfsEntrySummary::from_path(proc_path, sz, true);
+        written += 1;
+    }
+
+    written
 }
 
 /// Initializes the in-memory VFS with standard system files and directories (idempotent).
@@ -522,6 +660,25 @@ pub fn vfs_selftest() -> bool {
         return false;
     }
     if read(file_path).is_some() {
+        return false;
+    }
+
+    // Verify zero-alloc summary snapshot & live file count.
+    if file_count() < 8 {
+        return false;
+    }
+    let mut summary = [VfsEntrySummary::empty(); 8];
+    let n = list_entries_copy(&mut summary);
+    if n < 8 {
+        return false;
+    }
+    let has_hostname = summary[..n]
+        .iter()
+        .any(|e| !e.is_proc && e.path_str() == "/etc/hostname" && e.size == hostname.len());
+    let has_proc_ver = summary[..n]
+        .iter()
+        .any(|e| e.is_proc && e.path_str() == "/proc/version" && e.size > 0);
+    if !has_hostname || !has_proc_ver {
         return false;
     }
 

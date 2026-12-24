@@ -161,6 +161,8 @@ enum ClickTarget {
     ToggleReader,
     ToggleLinuxChrome,
     StartLinuxMicroVm,
+    StopLinuxMicroVm,
+    CycleMicroVmRam,
     FocusFind,
     FindPrev,
     FindNext,
@@ -1407,17 +1409,39 @@ impl BrowserApp {
                 (true, BrowserAction::None)
             }
             ClickTarget::StartLinuxMicroVm => {
-                let assets = crate::arch::chrome_microvm::probe_offline_assets();
-                if assets.has_kernel() {
-                    let _ = crate::arch::chrome_microvm::start_session(None);
+                if crate::arch::chrome_microvm::session_active() {
+                    let _ = crate::arch::chrome_microvm::stop_session("user-ui-stop");
                 } else {
-                    let url = if self.omnibox.trim().is_empty() || self.omnibox.starts_with("chrome://") {
-                        "https://qq.com/"
+                    let assets = crate::arch::chrome_microvm::probe_offline_assets();
+                    if assets.has_kernel() {
+                        let _ = crate::arch::chrome_microvm::start_session(None);
                     } else {
-                        self.omnibox.trim()
-                    };
-                    let _ = crate::arch::chrome_microvm::run_hw_microvm_chrome_demo(url);
+                        let url = if self.omnibox.trim().is_empty()
+                            || self.omnibox.starts_with("chrome://")
+                        {
+                            "https://qq.com/"
+                        } else {
+                            self.omnibox.trim()
+                        };
+                        let _ = crate::arch::chrome_microvm::run_hw_microvm_chrome_demo(url);
+                    }
                 }
+                (true, BrowserAction::None)
+            }
+            ClickTarget::StopLinuxMicroVm => {
+                let _ = crate::arch::chrome_microvm::stop_session("user-ui-stop");
+                (true, BrowserAction::None)
+            }
+            ClickTarget::CycleMicroVmRam => {
+                let cur = crate::prefs::get().microvm_ram_mib;
+                let next = if cur <= 256 {
+                    "512"
+                } else if cur <= 512 {
+                    "1024"
+                } else {
+                    "256"
+                };
+                let _ = crate::prefs::set_field("microvm_ram_mib", next);
                 (true, BrowserAction::None)
             }
             ClickTarget::FocusFind => {
@@ -2308,13 +2332,57 @@ impl BrowserApp {
         let btn_w = 104usize;
         let btn_x = vp_x + vp_w.saturating_sub(btn_w + 8);
         let btn_y = vp_y + 4;
-        let btn_label = if snap.assets.has_kernel() {
-            i18n::tr("Start MicroVM", "启动 MicroVM")
+        let (btn_label, btn_bg, btn_target) = if snap.session_running {
+            (
+                i18n::tr("Stop MicroVM", "停止 MicroVM"),
+                Color::rgb(239, 68, 68),
+                ClickTarget::StopLinuxMicroVm,
+            )
+        } else if snap.assets.has_kernel() {
+            (
+                i18n::tr("Start MicroVM", "启动 MicroVM"),
+                Color::rgb(16, 185, 129),
+                ClickTarget::StartLinuxMicroVm,
+            )
         } else {
-            i18n::tr("Demo Frame", "运行硬件演示")
+            (
+                i18n::tr("Demo Frame", "运行硬件演示"),
+                Color::rgb(16, 185, 129),
+                ClickTarget::StartLinuxMicroVm,
+            )
         };
 
-        // Compact WMIN v2 / zero-copy telemetry pills aligned left of the action button.
+        // Compact clickable RAM selector + WMIN v2 / zero-copy / NAT telemetry pills aligned left of action button.
+        let mut right_edge = btn_x.saturating_sub(6);
+        let min_status_room = vp_x + 110;
+
+        let ram_pref = crate::prefs::get().microvm_ram_mib;
+        let ram_lbl = format!("{}M", ram_pref);
+        let ram_bg = if is_light {
+            Color::rgb(254, 243, 199)
+        } else {
+            Color::rgb(120, 53, 15)
+        };
+        let ram_fg = if is_light {
+            Color::rgb(146, 64, 14)
+        } else {
+            Color::rgb(253, 230, 138)
+        };
+        let ram_pw = font::text_width(&ram_lbl) + 12;
+        if right_edge >= min_status_room + ram_pw + 6 {
+            let px = right_edge - ram_pw;
+            fb.fill_rounded_rect(px, btn_y + 1, ram_pw, 18, 6, ram_bg);
+            fb.draw_str_centered(px, btn_y + 6, ram_pw, &ram_lbl, ram_fg, None);
+            self.click_regions.push(ClickRegion {
+                x: px,
+                y: btn_y + 1,
+                w: ram_pw,
+                h: 18,
+                target: ClickTarget::CycleMicroVmRam,
+            });
+            right_edge = px.saturating_sub(5);
+        }
+
         let seq_lbl = format!("Seq#{}", snap.frame_seq);
         let pills: [(&str, Color, Color); 3] = [
             (
@@ -2345,8 +2413,6 @@ impl BrowserApp {
                 },
             ),
         ];
-        let mut right_edge = btn_x.saturating_sub(6);
-        let min_status_room = vp_x + 110;
         for (lbl, pbg, pfg) in pills {
             let pw = font::text_width(lbl) + 12;
             if right_edge < min_status_room + pw + 6 {
@@ -2358,18 +2424,67 @@ impl BrowserApp {
             right_edge = px.saturating_sub(5);
         }
 
+        // Compact live NAT status pill (shows guest IP when running, plus TX/RX counters when active or space permits).
+        let (nat_full, nat_short, nat_bg, nat_fg) = if snap.session_running {
+            let full = format!(
+                "NAT 10.0.20.2 TX:{}/RX:{}",
+                snap.nat_tx_frames, snap.nat_rx_frames
+            );
+            let bg = if is_light {
+                Color::rgb(207, 250, 254)
+            } else {
+                Color::rgb(22, 78, 99)
+            };
+            let fg = if is_light {
+                Color::rgb(14, 116, 144)
+            } else {
+                Color::rgb(103, 232, 249)
+            };
+            (full, String::from("NAT 10.0.20.2"), bg, fg)
+        } else {
+            let full = if snap.nat_tx_frames > 0 || snap.nat_rx_frames > 0 {
+                format!("NAT TX:{}/RX:{}", snap.nat_tx_frames, snap.nat_rx_frames)
+            } else {
+                String::from("NAT idle")
+            };
+            let bg = if is_light {
+                Color::rgb(226, 232, 240)
+            } else {
+                Color::rgb(51, 65, 85)
+            };
+            let fg = if is_light {
+                Color::rgb(71, 85, 105)
+            } else {
+                Color::rgb(203, 213, 225)
+            };
+            (full, String::from("NAT idle"), bg, fg)
+        };
+        let nat_full_pw = font::text_width(&nat_full) + 12;
+        let nat_short_pw = font::text_width(&nat_short) + 12;
+        if right_edge >= min_status_room + nat_full_pw + 6 {
+            let px = right_edge - nat_full_pw;
+            fb.fill_rounded_rect(px, btn_y + 1, nat_full_pw, 18, 6, nat_bg);
+            fb.draw_str_centered(px, btn_y + 6, nat_full_pw, &nat_full, nat_fg, None);
+            right_edge = px.saturating_sub(5);
+        } else if right_edge >= min_status_room + nat_short_pw + 6 {
+            let px = right_edge - nat_short_pw;
+            fb.fill_rounded_rect(px, btn_y + 1, nat_short_pw, 18, 6, nat_bg);
+            fb.draw_str_centered(px, btn_y + 6, nat_short_pw, &nat_short, nat_fg, None);
+            right_edge = px.saturating_sub(5);
+        }
+
         let max_status_w = right_edge.saturating_sub(vp_x + 16);
         if max_status_w > 24 {
             fb.draw_str_clipped(vp_x + 10, vp_y + 9, max_status_w, &status_txt, text_primary, None);
         }
-        fb.fill_rounded_rect(btn_x, btn_y, btn_w, 20, 6, Color::rgb(16, 185, 129));
+        fb.fill_rounded_rect(btn_x, btn_y, btn_w, 20, 6, btn_bg);
         fb.draw_str_centered(btn_x, btn_y + 6, btn_w, btn_label, color::WHITE, None);
         self.click_regions.push(ClickRegion {
             x: btn_x,
             y: btn_y,
             w: btn_w,
             h: 20,
-            target: ClickTarget::StartLinuxMicroVm,
+            target: btn_target,
         });
 
         let body_y = vp_y + strip_h;
@@ -6020,7 +6135,7 @@ fn resolve_href(href: &str, base: Option<&str>) -> String {
 }
 
 // ============================================================================
-// WMOS v65.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
+// WMOS v66.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
 // ============================================================================
 
 /// Main-axis orientation for CSS3 Flexbox layout (`layout_flex`).

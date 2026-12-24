@@ -7,7 +7,9 @@
 //!   system capability badges, and CPU/memory bar widgets
 //! - Bottom floating frosted-glass Dock (`340x52`) with 6 colorful geometric app icons
 
+use core::cell::UnsafeCell;
 use core::fmt::{self, Write};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 pub const FB_W: usize = 640;
 pub const FB_H: usize = 480;
@@ -21,6 +23,55 @@ pub struct DesktopTelemetry {
     pub gpu_res: (u32, u32),
     pub gpu_ver: u32,
     pub sha256_ok: bool,
+    pub uptime_ms: u64,
+    pub heap_used_kib: usize,
+    pub heap_total_kib: usize,
+    pub vfs_files: usize,
+    pub mmu_enabled: bool,
+}
+
+#[repr(transparent)]
+struct WallCacheCell<T>(UnsafeCell<T>);
+
+unsafe impl<T> Sync for WallCacheCell<T> {}
+
+impl<T> WallCacheCell<T> {
+    const fn new(v: T) -> Self {
+        Self(UnsafeCell::new(v))
+    }
+
+    #[inline]
+    fn as_ptr(&self) -> *mut T {
+        self.0.get()
+    }
+}
+
+/// Static `.bss` decoded 640x480 studio wallpaper cache (decoded once, shared across UI engines).
+static CACHED_WALL_FB: WallCacheCell<[u32; FB_W * FB_H]> =
+    WallCacheCell::new([0u32; FB_W * FB_H]);
+static CACHED_WALL_READY: AtomicBool = AtomicBool::new(false);
+
+/// Decodes the ARM64 CPU short name directly from `MIDR_EL1[15:4]` (`PartNum`).
+pub(crate) fn cpu_short_name(midr: u64) -> &'static str {
+    match (midr >> 4) & 0xFFF {
+        0xD08 => "A72",
+        0xD03 => "A53",
+        0xD05 => "A55",
+        0xD0B => "A76",
+        0xD40 => "N1",
+        _ => "ARMv8",
+    }
+}
+
+fn cpu_full_name(midr: u64) -> &'static str {
+    match (midr >> 4) & 0xFFF {
+        0xD08 => "Cortex-A72",
+        0xD03 => "Cortex-A53",
+        0xD05 => "Cortex-A55",
+        0xD0B => "Cortex-A76",
+        0xD40 => "Neoverse-N1",
+        _ => "ARMv8-A",
+    }
 }
 
 struct FixedBuf<const N: usize> {
@@ -1045,8 +1096,128 @@ fn decode_jpeg_wallpaper_640x480(bytes: &[u8], fb: &mut [u32; FB_W * FB_H]) -> b
     true
 }
 
+fn ensure_wallpaper_cached() -> Option<&'static [u32; FB_W * FB_H]> {
+    if CACHED_WALL_READY.load(Ordering::Acquire) {
+        // SAFETY: `CACHED_WALL_FB` is populated once before `CACHED_WALL_READY` transitions to true.
+        return Some(unsafe { &*CACHED_WALL_FB.as_ptr() });
+    }
+    // SAFETY: Single-threaded EL1 rendering path initializes `CACHED_WALL_FB` once before publishing.
+    let cache = unsafe { &mut *CACHED_WALL_FB.as_ptr() };
+    if decode_jpeg_wallpaper_640x480(ARM64_STUDIO_WALLPAPER_JPG, cache) {
+        CACHED_WALL_READY.store(true, Ordering::Release);
+        Some(unsafe { &*CACHED_WALL_FB.as_ptr() })
+    } else {
+        None
+    }
+}
+
+/// Returns whether the studio wallpaper JPEG has been decoded into `.bss` cache.
+pub(crate) fn is_wallpaper_cached() -> bool {
+    CACHED_WALL_READY.load(Ordering::Acquire)
+}
+
+/// Blits the cached 640x480 studio photograph into `dst[0..dw*dh]` using a fast slice copy
+/// when dimensions match or pure-integer Q16 center-crop Cover-fit bilinear scaling otherwise.
+pub(crate) fn blit_studio_wallpaper(dst: &mut [u32], dw: usize, dh: usize) -> bool {
+    if dw == 0 || dh == 0 {
+        return false;
+    }
+    let Some(total) = dw.checked_mul(dh) else {
+        return false;
+    };
+    if dst.len() < total {
+        return false;
+    }
+    let Some(src) = ensure_wallpaper_cached() else {
+        return false;
+    };
+
+    if dw == FB_W && dh == FB_H {
+        dst[..FB_W * FB_H].copy_from_slice(src);
+        return true;
+    }
+
+    // Center-crop Cover fit preserving aspect ratio without distortion.
+    let lhs = (FB_W as u64).saturating_mul(dh as u64);
+    let rhs = (dw as u64).saturating_mul(FB_H as u64);
+    let (crop_x, crop_y, crop_w, crop_h) = if lhs > rhs {
+        let cw = ((FB_H as u64).saturating_mul(dw as u64) / (dh as u64)).clamp(1, FB_W as u64) as usize;
+        ((FB_W - cw) / 2, 0usize, cw, FB_H)
+    } else {
+        let ch = ((FB_W as u64).saturating_mul(dh as u64) / (dw as u64)).clamp(1, FB_H as u64) as usize;
+        (0usize, (FB_H - ch) / 2, FB_W, ch)
+    };
+
+    let step_x = ((crop_w as u64) << 16) / (dw as u64);
+    let step_y = ((crop_h as u64) << 16) / (dh as u64);
+    let min_sx = (crop_x as u64) << 16;
+    let max_sx = ((crop_x + crop_w - 1) as u64) << 16;
+    let min_sy = (crop_y as u64) << 16;
+    let max_sy = ((crop_y + crop_h - 1) as u64) << 16;
+    let base_sx = min_sx.saturating_add(step_x >> 1);
+    let base_sy = min_sy.saturating_add(step_y >> 1);
+
+    for dy in 0..dh {
+        let sy_q16 = base_sy
+            .saturating_add((dy as u64).saturating_mul(step_y))
+            .saturating_sub(1 << 15)
+            .clamp(min_sy, max_sy);
+        let y0 = (sy_q16 >> 16) as usize;
+        let y1 = (y0 + 1).min(FB_H - 1);
+        let wy = ((sy_q16 >> 8) & 0xFF) as u32;
+        let inv_wy = 256 - wy;
+        let row0 = y0 * FB_W;
+        let row1 = y1 * FB_W;
+        let dst_row = dy * dw;
+
+        let mut raw_sx = base_sx;
+        for dx in 0..dw {
+            let sx_q16 = raw_sx.saturating_sub(1 << 15).clamp(min_sx, max_sx);
+            raw_sx = raw_sx.saturating_add(step_x);
+
+            let x0 = (sx_q16 >> 16) as usize;
+            let x1 = (x0 + 1).min(FB_W - 1);
+            let wx = ((sx_q16 >> 8) & 0xFF) as u32;
+            let inv_wx = 256 - wx;
+
+            let p00 = src[row0 + x0];
+            let p10 = src[row0 + x1];
+            let p01 = src[row1 + x0];
+            let p11 = src[row1 + x1];
+
+            let w00 = inv_wx * inv_wy;
+            let w10 = wx * inv_wy;
+            let w01 = inv_wx * wy;
+            let w11 = wx * wy;
+
+            let r = (((p00 >> 16) & 0xFF) * w00
+                + ((p10 >> 16) & 0xFF) * w10
+                + ((p01 >> 16) & 0xFF) * w01
+                + ((p11 >> 16) & 0xFF) * w11
+                + 32_768)
+                >> 16;
+            let g = (((p00 >> 8) & 0xFF) * w00
+                + ((p10 >> 8) & 0xFF) * w10
+                + ((p01 >> 8) & 0xFF) * w01
+                + ((p11 >> 8) & 0xFF) * w11
+                + 32_768)
+                >> 16;
+            let b = ((p00 & 0xFF) * w00
+                + (p10 & 0xFF) * w10
+                + (p01 & 0xFF) * w01
+                + (p11 & 0xFF) * w11
+                + 32_768)
+                >> 16;
+
+            dst[dst_row + dx] = (r << 16) | (g << 8) | b;
+        }
+    }
+
+    true
+}
+
 fn draw_wallpaper(fb: &mut [u32; FB_W * FB_H]) {
-    if decode_jpeg_wallpaper_640x480(ARM64_STUDIO_WALLPAPER_JPG, fb) {
+    if blit_studio_wallpaper(fb, FB_W, FB_H) {
         return;
     }
 
@@ -1170,11 +1341,23 @@ fn draw_status_bar(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     fill_circle(fb, pill_x + 14, pill_y + 9, 3, 0x4ADE80, 255);
     draw_text(fb, pill_x + 25, pill_y + 5, "AVF LIVE", 0xE2E8F0, 1);
 
-    // Right status telemetry: "EL1  A72  100%"
-    let mut right = FixedBuf::<24>::new();
-    let _ = write!(right, "EL{}  A72  100%", info.el);
+    // Right status telemetry: real CPU part name + live MMU status + uptime
+    let total_s = info.uptime_ms / 1000;
+    let mins = (total_s / 60).min(99);
+    let secs = total_s % 60;
+    let mmu_tag = if info.mmu_enabled { "MMU ON" } else { "EL1" };
+    let mut right = FixedBuf::<32>::new();
+    let _ = write!(
+        right,
+        "EL{} {} {} {:02}:{:02}",
+        info.el,
+        cpu_short_name(info.midr),
+        mmu_tag,
+        mins,
+        secs
+    );
     let rtxt = right.as_str();
-    let rx = FB_W.saturating_sub(14 + rtxt.len() * 8);
+    let rx = FB_W.saturating_sub(12 + rtxt.len() * 8);
     draw_text(fb, rx, 9, rtxt, 0xE2E8F0, 1);
 }
 
@@ -1230,13 +1413,15 @@ fn draw_meter_bar(
 
     let bar_y = y + 12;
     fill_rounded_rect(fb, x, bar_y, w, 8, 4, 0x0B1224, 210);
-    let fill_w = ((w * pct.min(100)) / 100).max(8).min(w);
-    for dx in 0..fill_w {
-        let col = lerp_color(c0, c1, dx, fill_w.saturating_sub(1).max(1));
-        for dy in 0..8usize {
-            let cov = rounded_rect_coverage(dx, dy, fill_w, 8, 4);
-            if cov > 0 {
-                blend_px(fb, x + dx, bar_y + dy, col, cov);
+    if pct > 0 {
+        let fill_w = ((w * pct.min(100)) / 100).max(8).min(w);
+        for dx in 0..fill_w {
+            let col = lerp_color(c0, c1, dx, fill_w.saturating_sub(1).max(1));
+            for dy in 0..8usize {
+                let cov = rounded_rect_coverage(dx, dy, fill_w, 8, 4);
+                if cov > 0 {
+                    blend_px(fb, x + dx, bar_y + dy, col, cov);
+                }
             }
         }
     }
@@ -1281,15 +1466,11 @@ fn draw_hero_window(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     fill_circle(fb, WX + 35, WY + 15, 5, 0xFFBD2E, 255);
     fill_circle(fb, WX + 52, WY + 15, 5, 0x27C93F, 255);
 
-    // Window title
-    draw_text(
-        fb,
-        WX + 76,
-        WY + 12,
-        "WMOS Native ARM64 Desktop \u{2014} Cortex-A72 / AVF",
-        0xF1F5F9,
-        1,
-    );
+    // Window title with live MIDR_EL1 CPU name
+    let cpu_name = cpu_full_name(info.midr);
+    let mut wtitle = FixedBuf::<52>::new();
+    let _ = write!(wtitle, "WMOS Native ARM64 Desktop \u{2014} {} / AVF", cpu_name);
+    draw_text(fb, WX + 76, WY + 12, wtitle.as_str(), 0xF1F5F9, 1);
 
     // Hero headline + active resolution pill
     draw_text(fb, WX + 18, WY + 41, "ARM64 Silicon Shell", 0xFFFFFF, 2);
@@ -1309,7 +1490,7 @@ fn draw_hero_window(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
 
     // 2x3 Live ARM64 Hardware Telemetry Cards
     let mut el_val = FixedBuf::<20>::new();
-    let _ = write!(el_val, "EL{} AArch64", info.el);
+    let _ = write!(el_val, "EL{} {}", info.el, cpu_short_name(info.midr));
 
     let mut midr_val = FixedBuf::<20>::new();
     let _ = write!(midr_val, "{:#010x}", info.midr);
@@ -1333,15 +1514,28 @@ fn draw_hero_window(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     draw_telemetry_card(fb, WX + 18, WY + 142, 236, 28, "GPU SCANOUT", gpu_val.as_str(), 0x60A5FA);
     draw_telemetry_card(fb, WX + 266, WY + 142, 236, 28, "SHA-256", sha_val, sha_col);
 
-    // 4 System Capability Badges
-    let mut el_badge = FixedBuf::<16>::new();
-    let _ = write!(el_badge, "[ARM64 EL{}]", info.el);
+    // 4 System Capability Badges (live MMU ON / EL1 badge)
+    let mut mmu_badge = FixedBuf::<16>::new();
+    if info.mmu_enabled {
+        let _ = write!(mmu_badge, "[MMU ON EL{}]", info.el);
+    } else {
+        let _ = write!(mmu_badge, "[ARM64 EL{}]", info.el);
+    }
 
-    draw_badge(fb, WX + 18, WY + 182, 130, 22, "[VirtIO-GPU 2D]", 0x0C3C5E, 0x7DD3FC);
-    draw_badge(fb, WX + 156, WY + 182, 104, 22, el_badge.as_str(), 0x2E1D5B, 0xC4B5FD);
+    draw_badge(fb, WX + 18, WY + 182, 132, 22, "[VirtIO-GPU 2D]", 0x0C3C5E, 0x7DD3FC);
     draw_badge(
         fb,
-        WX + 268,
+        WX + 156,
+        WY + 182,
+        112,
+        22,
+        mmu_badge.as_str(),
+        if info.mmu_enabled { 0x134E4A } else { 0x2E1D5B },
+        if info.mmu_enabled { 0x5EEAD4 } else { 0xC4B5FD },
+    );
+    draw_badge(
+        fb,
+        WX + 274,
         WY + 182,
         112,
         22,
@@ -1349,20 +1543,86 @@ fn draw_hero_window(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
         if info.sha256_ok { 0x0B3D2E } else { 0x4C1124 },
         if info.sha256_ok { 0x6EE7B7 } else { 0xFDA4AF },
     );
-    draw_badge(fb, WX + 388, WY + 182, 114, 22, "[PSCI Power]", 0x452A0B, 0xFCD34D);
+    draw_badge(fb, WX + 392, WY + 182, 110, 22, "[PSCI Power]", 0x452A0B, 0xFCD34D);
 
-    // Mini CPU & Memory Bar Widgets (y = WY+216..WY+296)
+    // Live Hardware, Heap & VFS Bar Widgets (y = WY+216..WY+294)
+    let heap_pct = if info.heap_total_kib > 0 {
+        let raw = (info.heap_used_kib.saturating_mul(100)) / info.heap_total_kib;
+        if info.heap_used_kib > 0 && raw == 0 {
+            1
+        } else {
+            raw.min(100)
+        }
+    } else {
+        0
+    };
+    let virtio_pct = ((info.virtio_active.saturating_mul(100)) / 4).min(100);
+    let vfs_pct = ((info.vfs_files.saturating_mul(100)) / 16).min(100);
+    let mmu_gpu_pct = (if info.mmu_enabled { 50 } else { 0 })
+        + (if info.gpu_res.0 > 0 && info.gpu_res.1 > 0 { 50 } else { 0 });
+
+    let mut virtio_bar_txt = FixedBuf::<16>::new();
+    let _ = write!(virtio_bar_txt, "{}/4 {}%", info.virtio_active, virtio_pct);
+
+    let mut heap_lbl = FixedBuf::<20>::new();
+    let _ = write!(heap_lbl, "Heap {}/{}K", info.heap_used_kib, info.heap_total_kib);
+    let mut heap_pct_txt = FixedBuf::<8>::new();
+    let _ = write!(heap_pct_txt, "{}%", heap_pct);
+
+    let mut vfs_pct_txt = FixedBuf::<16>::new();
+    let _ = write!(vfs_pct_txt, "{} ({}%)", info.vfs_files, vfs_pct);
+
     fill_rounded_rect(fb, WX + 18, WY + 216, 236, 78, 10, 0x16213D, 185);
     stroke_rounded_rect(fb, WX + 18, WY + 216, 236, 78, 10, 0xFFFFFF, 38);
-    draw_text(fb, WX + 28, WY + 225, "CPU & GPU PIPELINE", 0x94A3B8, 1);
-    draw_meter_bar(fb, WX + 28, WY + 240, 216, "Cortex-A72", "18%", 18, 0x38BDF8, 0x6366F1);
-    draw_meter_bar(fb, WX + 28, WY + 266, 216, "VirtIO 2D", "100%", 100, 0x10B981, 0x34D399);
+    draw_text(fb, WX + 28, WY + 225, "SILICON & VIRTIO BUS", 0x94A3B8, 1);
+    draw_meter_bar(
+        fb,
+        WX + 28,
+        WY + 240,
+        216,
+        cpu_name,
+        if info.mmu_enabled { "MMU+2D" } else { "EL1+2D" },
+        mmu_gpu_pct,
+        0x38BDF8,
+        0x6366F1,
+    );
+    draw_meter_bar(
+        fb,
+        WX + 28,
+        WY + 266,
+        216,
+        "VirtIO Dev",
+        virtio_bar_txt.as_str(),
+        virtio_pct,
+        0x10B981,
+        0x34D399,
+    );
 
     fill_rounded_rect(fb, WX + 266, WY + 216, 236, 78, 10, 0x16213D, 185);
     stroke_rounded_rect(fb, WX + 266, WY + 216, 236, 78, 10, 0xFFFFFF, 38);
-    draw_text(fb, WX + 276, WY + 225, "STATIC .BSS MEMORY", 0x94A3B8, 1);
-    draw_meter_bar(fb, WX + 276, WY + 240, 216, "FB 1.2 MiB", "1.0%", 12, 0xA855F7, 0xF472B6);
-    draw_meter_bar(fb, WX + 276, WY + 266, 216, "Stack 64K", "6%", 6, 0xF59E0B, 0xFBBF24);
+    draw_text(fb, WX + 276, WY + 225, "LIVE HEAP & VFS", 0x94A3B8, 1);
+    draw_meter_bar(
+        fb,
+        WX + 276,
+        WY + 240,
+        216,
+        heap_lbl.as_str(),
+        heap_pct_txt.as_str(),
+        heap_pct,
+        0xA855F7,
+        0xF472B6,
+    );
+    draw_meter_bar(
+        fb,
+        WX + 276,
+        WY + 266,
+        216,
+        "VFS Files",
+        vfs_pct_txt.as_str(),
+        vfs_pct,
+        0xF59E0B,
+        0xFBBF24,
+    );
 }
 
 fn draw_dock_icon_finder(fb: &mut [u32; FB_W * FB_H], x: usize, y: usize) {

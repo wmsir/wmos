@@ -18,6 +18,27 @@
 
 ---
 
+## [v66.0.0] - 2026-12-24 (Boot Net Prefs & Live MicroVM NAT Telemetry, Signed `.wapp` Desktop/Finder/Settings Integration, Anti-Aliased PNG/GIF/BMP/PPM/TGA Box Downsampling & ARM64 Live-Data Photorealistic Unified UI)
+
+- **变更类型**：`feat` / `arch` / `net` / `gfx` / `arm64` / `shell` / `ci` / `docs`
+- **改动文件**：
+  - `T1-Prefs-Net-MicroVM-NAT`：`kernel/src/arch/{microvm_nat,chrome_microvm}.rs`、`kernel/src/net/mod.rs`、`kernel/src/gfx/browser.rs`
+  - `T2-Wapp-Finder-Shortcuts-Desktop`：`kernel/src/gfx/{shortcuts,apps,player,desktop}.rs`
+  - `T3-ImageBox-Oobe`：`kernel/src/gfx/{wallpaper,png,gif,oobe}.rs`
+  - `T4-ARM64-Unified-RealUI`：`kernel-aarch64/src/{ui,apps_ui,vfs,main}.rs`
+  - 集成、校验与文档：`kernel/src/{main,shell}.rs`、`scripts/{build-images,verify-qemu}.sh`、`tools/wmos_installer_gui.py`、`android/wmos-launcher/{AndroidManifest.xml,src/com/wmos/launcher/MainActivity.java}`、`docs/{DESIGN,CHANGELOG}.md`、`README.md` 及全栈版本常量同步至 `66.0.0` / `26M6600`
+- **变更摘要**：
+  - **开机网络偏好活接线与 MicroVM NAT 实时遥测（`microvm_nat.rs`、`chrome_microvm.rs`、`net/mod.rs`、`browser.rs`、`main.rs`、`shell.rs`）**：`MicroVmNat` 新增实时流量统计 `NatStats` 与非网关外部 UDP 宿主代理；`chrome_microvm.rs` 暴露实时 NAT 原子计数并在 rootfs 模式下默认读取 `prefs.microvm_ram_mib`；`main.rs` 开机优先加载 `/disk/wmos-prefs.cfg` 并执行 `net::apply_persisted_net_prefs()`（支持开机跳过自动 DHCP 与自定义 DNS 持久生效）；`net/mod.rs` 与 `shell.rs` 全面接入动态 `prefs.hostname`（`hostname [name]`/`uname`/`neofetch`/`backup`）；Browser `Linux` 工具栏新增 `Stop MicroVM`、可点击循环 `RAM 256M/512M/1024M` 与实时 `NAT 10.0.20.2` 流量徽章；`microvm status` 输出实时 `nat_tx`/`nat_rx`/`nat_dns`/`nat_tcp`。
+  - **Signed `.wapp` 全桌面联动、Finder 键盘/过滤、Settings 控台与媒体拖拽（`shortcuts.rs`、`apps.rs`、`player.rs`、`desktop.rs`）**：Finder 双击/回车 `.wapp` 直连签名安装并新增方向键/回车/退格导航与 `/` 实时搜索；App Store 与桌面快捷方式支持 6 款 `.wapp` 一键 `[+DT]`/`[ON DT]` 钉选与 Launchpad/Spotlight 搜索启动；Settings 新增 `Auto-DHCP`、`MicroVM RAM` 与 `Update` 标签页可点击 `Confirm Slot`/`Rollback`；Media Player 与 Control Center 音量双向持久化且支持时间轴/音量条连续拖拽。
+  - **全格式抗锯齿盒式降采样与 OOBE 同步（`wallpaper.rs`、`png.rs`、`gif.rs`、`oobe.rs`）**：新增共享纯整数 `BoxRowAccum` 将 `PNG`/`GIF`/`BMP`/`PPM`/`TGA` 全线升级为抗锯齿区域平均降采样；OOBE 向导与 `prefs.rs` 双向同步 `locale`/`hostname`/`oobe_done`。
+  - **ARM64 全形态实景桌面与实时内核遥测（`kernel-aarch64/src/{ui,apps_ui,vfs,main}.rs`）**：新增 `.bss` 单次解码壁纸缓存与 `blit_studio_wallpaper()` 覆盖 Desktop / Tablet / Phone 全部形态；Activity Monitor 与状态栏接入真实 `MIDR_EL1` CPU 型号解码、真实堆/VFS/运行时间与硬件 MMU 状态；Files 面板接入实时 `vfs::list_entries_copy()` 消除假占位文件。
+  - **集成自检与 CI 覆盖（`main.rs`、`verify-qemu.sh`）**：新增 `h16_v66` 聚合自检（`microvm_v66` + `net_prefs_v66` + `image_box_v66` + `desktop_v66`），覆盖 UEFI Boot #1、冷重启 Boot #2 与 Stage `[6e/6]` 实时 `nat_tx=`/`nat_dns=` 校验。
+- **验证结果**：
+  - 本地构建与自检：`kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**`X64_RC=0 X64_WARN=0 X64_ERR=0`**；`SH_CR_TOTAL=0`、`BASH_N=0`、`EMBEDDED_PY_OK`（`7/7` + `1/1`）、`STALE_COUNT=0`、`WMOS_INSTALLER_GUI_SELFTEST_PASS`；`wmos_redteam_audit.py` **`OVERALL VERDICT: PASS`**（`218` 个 Rust 文件 / `222270` 行，`f32/f64=0`，`15/15` 协议解析器 PASS）。
+  - GitHub Actions 8 阶段双架构 CI 与 5 屏视觉 QA：待推送 `main` 完成后自动回填 Run 链接与实测数据。
+
+---
+
 ## [v65.0.0] - 2026-12-23 (Studio-Grade 4K/FHD CC0 Optical Photography Wallpapers & Photos, Anti-Aliased JPEG Box-Filter & Bilinear Chroma Decoder, Sub-LSB Sky Dithering, Real Gallery Thumbnails & ARM64 Photorealistic Desktop)
 
 - **变更类型**：`feat` / `gfx` / `arm64` / `assets` / `build` / `docs`

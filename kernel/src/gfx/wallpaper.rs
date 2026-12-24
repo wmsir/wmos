@@ -61,6 +61,26 @@ pub fn set_display_dims(w: usize, h: usize) {
     }
 }
 
+/// Computes aspect-preserving output dimensions capped to `(cap_w, cap_h)` using pure integer math.
+pub fn fit_dims_within(src_w: usize, src_h: usize, cap_w: usize, cap_h: usize) -> (usize, usize) {
+    let sw = src_w.max(1);
+    let sh = src_h.max(1);
+    let cw = cap_w.max(1);
+    let ch = cap_h.max(1);
+    if sw <= cw && sh <= ch {
+        return (sw, sh);
+    }
+    if (sw as u64) * (ch as u64) >= (cw as u64) * (sh as u64) {
+        let out_w = cw;
+        let out_h = (((sh as u64) * (out_w as u64)) / (sw as u64)).max(1) as usize;
+        (out_w, out_h.min(ch))
+    } else {
+        let out_h = ch;
+        let out_w = (((sw as u64) * (out_h as u64)) / (sh as u64)).max(1) as usize;
+        (out_w.min(cw), out_h)
+    }
+}
+
 /// Computes memory-safe decoded output dimensions for a photo up to 4K (`4096x4096`).
 /// On 4K displays (`>= 2560px` wide) with sufficient heap, preserves native 4K UHD (`3840x2160`).
 pub fn target_dims_for(src_w: usize, src_h: usize) -> (usize, usize) {
@@ -74,18 +94,90 @@ pub fn target_dims_for(src_w: usize, src_h: usize) -> (usize, usize) {
     } else {
         (1600usize, 1000usize)
     };
-    if src_w <= cap_w && src_h <= cap_h {
-        return (src_w.max(1), src_h.max(1));
+    fit_dims_within(src_w, src_h, cap_w, cap_h)
+}
+
+/// Single-row streaming pure-integer area/box downsampling accumulator (`~16 * out_w` bytes scratch).
+/// Supports sequential scanlines arriving either top-to-bottom or bottom-to-top.
+pub(crate) struct BoxRowAccum {
+    src_h: usize,
+    out_w: usize,
+    out_h: usize,
+    src_to_ox: Vec<usize>,
+    row_r: Vec<u32>,
+    row_g: Vec<u32>,
+    row_b: Vec<u32>,
+    row_cnt: Vec<u32>,
+    active_oy: Option<usize>,
+}
+
+impl BoxRowAccum {
+    pub(crate) fn new(src_w: usize, src_h: usize, out_w: usize, out_h: usize) -> Self {
+        let sw = src_w.max(1);
+        let ow = out_w.max(1);
+        let mut src_to_ox = Vec::with_capacity(src_w);
+        for sx in 0..src_w {
+            let ox = (((sx as u64) * (ow as u64)) / (sw as u64)).min((ow - 1) as u64) as usize;
+            src_to_ox.push(ox);
+        }
+        Self {
+            src_h: src_h.max(1),
+            out_w: ow,
+            out_h: out_h.max(1),
+            src_to_ox,
+            row_r: alloc::vec![0u32; ow],
+            row_g: alloc::vec![0u32; ow],
+            row_b: alloc::vec![0u32; ow],
+            row_cnt: alloc::vec![0u32; ow],
+            active_oy: None,
+        }
     }
-    // Preserve exact aspect ratio within `(cap_w, cap_h)` using pure integer math
-    if (src_w as u64) * (cap_h as u64) >= (cap_w as u64) * (src_h as u64) {
-        let out_w = cap_w.max(1);
-        let out_h = (((src_h as u64) * (out_w as u64)) / (src_w as u64).max(1)).max(1) as usize;
-        (out_w, out_h.min(cap_h))
-    } else {
-        let out_h = cap_h.max(1);
-        let out_w = (((src_w as u64) * (out_h as u64)) / (src_h as u64).max(1)).max(1) as usize;
-        (out_w.min(cap_w), out_h)
+
+    #[inline]
+    pub(crate) fn begin_row(&mut self, sy: usize, dst: &mut [Color]) {
+        let oy = (((sy as u64) * (self.out_h as u64)) / (self.src_h as u64))
+            .min((self.out_h - 1) as u64) as usize;
+        if let Some(prev_oy) = self.active_oy {
+            if prev_oy != oy {
+                self.flush_oy(prev_oy, dst);
+            }
+        }
+        self.active_oy = Some(oy);
+    }
+
+    #[inline]
+    pub(crate) fn push_pixel(&mut self, sx: usize, c: Color) {
+        let ox = self.src_to_ox[sx];
+        self.row_r[ox] += c.r as u32;
+        self.row_g[ox] += c.g as u32;
+        self.row_b[ox] += c.b as u32;
+        self.row_cnt[ox] += 1;
+    }
+
+    #[inline]
+    pub(crate) fn finish(&mut self, dst: &mut [Color]) {
+        if let Some(oy) = self.active_oy.take() {
+            self.flush_oy(oy, dst);
+        }
+    }
+
+    fn flush_oy(&mut self, oy: usize, dst: &mut [Color]) {
+        let dst_row = &mut dst[oy * self.out_w..(oy + 1) * self.out_w];
+        for ox in 0..self.out_w {
+            let cnt = self.row_cnt[ox];
+            if cnt > 0 {
+                let half = cnt >> 1;
+                dst_row[ox] = Color::rgb(
+                    ((self.row_r[ox] + half) / cnt).min(255) as u8,
+                    ((self.row_g[ox] + half) / cnt).min(255) as u8,
+                    ((self.row_b[ox] + half) / cnt).min(255) as u8,
+                );
+                self.row_r[ox] = 0;
+                self.row_g[ox] = 0;
+                self.row_b[ox] = 0;
+                self.row_cnt[ox] = 0;
+            }
+        }
     }
 }
 
@@ -373,6 +465,24 @@ fn read_i32_le(b: &[u8], off: usize) -> i32 {
 }
 
 fn decode_bmp(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
+    decode_bmp_inner(bytes, None)
+}
+
+/// Decodes an uncompressed 24/32-bit Windows BMP capped to `(cap_w, cap_h)` with pure-integer
+/// streaming area/box averaging when downscaling.
+#[allow(dead_code)]
+pub fn decode_bmp_to_dims(
+    bytes: &[u8],
+    cap_w: usize,
+    cap_h: usize,
+) -> Result<WallpaperImage, &'static str> {
+    decode_bmp_inner(bytes, Some((cap_w.max(1), cap_h.max(1))))
+}
+
+fn decode_bmp_inner(
+    bytes: &[u8],
+    explicit_cap: Option<(usize, usize)>,
+) -> Result<WallpaperImage, &'static str> {
     if bytes.len() < 54 || &bytes[0..2] != b"BM" {
         return Err("Invalid BMP header");
     }
@@ -410,19 +520,36 @@ fn decode_bmp(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
         return Err("Truncated BMP pixel payload");
     }
 
-    let (out_w, out_h) = target_dims_for(src_w, src_h);
-    let mut pixels = Vec::with_capacity(out_w * out_h);
-    for oy in 0..out_h {
-        let sy = (((oy as u64 * src_h as u64) / out_h as u64) as usize).min(src_h - 1);
-        let file_row = if top_down { sy } else { src_h - 1 - sy };
-        let row_off = data_off + file_row * stride;
-        for ox in 0..out_w {
-            let sx = (((ox as u64 * src_w as u64) / out_w as u64) as usize).min(src_w - 1);
-            let px_off = row_off + sx * bytes_pp;
-            let b = bytes[px_off];
-            let g = bytes[px_off + 1];
-            let r = bytes[px_off + 2];
-            pixels.push(Color::rgb(r, g, b));
+    let (out_w, out_h) = match explicit_cap {
+        Some((cw, ch)) => fit_dims_within(src_w, src_h, cw, ch),
+        None => target_dims_for(src_w, src_h),
+    };
+    let mut pixels = alloc::vec![Color::rgb(0, 0, 0); out_w.saturating_mul(out_h)];
+    if out_w < src_w || out_h < src_h {
+        let mut acc = BoxRowAccum::new(src_w, src_h, out_w, out_h);
+        for sy in 0..src_h {
+            let file_row = if top_down { sy } else { src_h - 1 - sy };
+            let row_off = data_off + file_row * stride;
+            acc.begin_row(sy, &mut pixels);
+            for sx in 0..src_w {
+                let px_off = row_off + sx * bytes_pp;
+                acc.push_pixel(
+                    sx,
+                    Color::rgb(bytes[px_off + 2], bytes[px_off + 1], bytes[px_off]),
+                );
+            }
+        }
+        acc.finish(&mut pixels);
+    } else {
+        for sy in 0..src_h {
+            let file_row = if top_down { sy } else { src_h - 1 - sy };
+            let row_off = data_off + file_row * stride;
+            let dst_off = sy * out_w;
+            for sx in 0..src_w {
+                let px_off = row_off + sx * bytes_pp;
+                pixels[dst_off + sx] =
+                    Color::rgb(bytes[px_off + 2], bytes[px_off + 1], bytes[px_off]);
+            }
         }
     }
 
@@ -498,20 +625,37 @@ fn decode_ppm(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
     }
 
     let (out_w, out_h) = target_dims_for(src_w, src_h);
-    let mut pixels = Vec::with_capacity(out_w * out_h);
-    for oy in 0..out_h {
-        let sy = (((oy as u64 * src_h as u64) / out_h as u64) as usize).min(src_h - 1);
-        for ox in 0..out_w {
-            let sx = (((ox as u64 * src_w as u64) / out_w as u64) as usize).min(src_w - 1);
-            let p = pos + (sy * src_w + sx) * 3;
-            let scale = |v: u8| -> u8 {
-                if maxval == 255 {
-                    v
-                } else {
-                    (((v as usize) * 255) / maxval).min(255) as u8
-                }
-            };
-            pixels.push(Color::rgb(scale(bytes[p]), scale(bytes[p + 1]), scale(bytes[p + 2])));
+    let mut pixels = alloc::vec![Color::rgb(0, 0, 0); out_w.saturating_mul(out_h)];
+    let scale = |v: u8| -> u8 {
+        if maxval == 255 {
+            v
+        } else {
+            (((v as usize) * 255) / maxval).min(255) as u8
+        }
+    };
+    if out_w < src_w || out_h < src_h {
+        let mut acc = BoxRowAccum::new(src_w, src_h, out_w, out_h);
+        for sy in 0..src_h {
+            let row_off = pos + sy * src_w * 3;
+            acc.begin_row(sy, &mut pixels);
+            for sx in 0..src_w {
+                let p = row_off + sx * 3;
+                acc.push_pixel(
+                    sx,
+                    Color::rgb(scale(bytes[p]), scale(bytes[p + 1]), scale(bytes[p + 2])),
+                );
+            }
+        }
+        acc.finish(&mut pixels);
+    } else {
+        for sy in 0..src_h {
+            let row_off = pos + sy * src_w * 3;
+            let dst_off = sy * out_w;
+            for sx in 0..src_w {
+                let p = row_off + sx * 3;
+                pixels[dst_off + sx] =
+                    Color::rgb(scale(bytes[p]), scale(bytes[p + 1]), scale(bytes[p + 2]));
+            }
         }
     }
 
@@ -551,47 +695,62 @@ fn decode_tga(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
     }
 
     let (out_w, out_h) = target_dims_for(src_w, src_h);
-    let mut pixels = alloc::vec![Color::rgb(0, 0, 0); out_w * out_h];
+    let mut pixels = alloc::vec![Color::rgb(0, 0, 0); out_w.saturating_mul(out_h)];
+    let is_downscale = out_w < src_w || out_h < src_h;
 
     if img_type == 2 {
         let needed = pos.saturating_add(src_w.saturating_mul(src_h).saturating_mul(bpp_bytes));
         if bytes.len() < needed {
             return Err("Truncated uncompressed TGA payload");
         }
-        for oy in 0..out_h {
-            let sy = (((oy as u64 * src_h as u64) / out_h as u64) as usize).min(src_h - 1);
-            let row = if top_down { sy } else { src_h - 1 - sy };
-            let row_off = pos + row * src_w * bpp_bytes;
-            for ox in 0..out_w {
-                let sx = (((ox as u64 * src_w as u64) / out_w as u64) as usize).min(src_w - 1);
-                let p = row_off + sx * bpp_bytes;
-                pixels[oy * out_w + ox] = Color::rgb(bytes[p + 2], bytes[p + 1], bytes[p]);
+        if is_downscale {
+            let mut acc = BoxRowAccum::new(src_w, src_h, out_w, out_h);
+            for sy in 0..src_h {
+                let row = if top_down { sy } else { src_h - 1 - sy };
+                let row_off = pos + row * src_w * bpp_bytes;
+                acc.begin_row(sy, &mut pixels);
+                for sx in 0..src_w {
+                    let p = row_off + sx * bpp_bytes;
+                    acc.push_pixel(sx, Color::rgb(bytes[p + 2], bytes[p + 1], bytes[p]));
+                }
+            }
+            acc.finish(&mut pixels);
+        } else {
+            for sy in 0..src_h {
+                let row = if top_down { sy } else { src_h - 1 - sy };
+                let row_off = pos + row * src_w * bpp_bytes;
+                let dst_off = sy * out_w;
+                for sx in 0..src_w {
+                    let p = row_off + sx * bpp_bytes;
+                    pixels[dst_off + sx] = Color::rgb(bytes[p + 2], bytes[p + 1], bytes[p]);
+                }
             }
         }
     } else {
         let total = src_w * src_h;
         let mut idx = 0usize;
-        let mut ox_for_sx = Vec::with_capacity(out_w);
-        for ox in 0..out_w {
-            ox_for_sx.push((((ox as u64 * src_w as u64) / out_w as u64) as usize).min(src_w - 1));
-        }
-        let mut oy_for_sy = Vec::with_capacity(out_h);
-        for oy in 0..out_h {
-            oy_for_sy.push((((oy as u64 * src_h as u64) / out_h as u64) as usize).min(src_h - 1));
-        }
         let mut row_buf = alloc::vec![Color::rgb(0, 0, 0); src_w];
         let mut cur_y = 0usize;
         let mut cur_x = 0usize;
+        let mut box_acc = if is_downscale {
+            Some(BoxRowAccum::new(src_w, src_h, out_w, out_h))
+        } else {
+            None
+        };
 
-        let flush_row = |sy_raw: usize, rb: &[Color], dst: &mut [Color]| {
+        let flush_row = |sy_raw: usize,
+                         rb: &[Color],
+                         dst: &mut [Color],
+                         acc_opt: &mut Option<BoxRowAccum>| {
             let sy = if top_down { sy_raw } else { src_h - 1 - sy_raw };
-            let oy0 = oy_for_sy.partition_point(|&v| v < sy);
-            let oy1 = oy_for_sy.partition_point(|&v| v <= sy);
-            for oy in oy0..oy1 {
-                let doff = oy * out_w;
-                for ox in 0..out_w {
-                    dst[doff + ox] = rb[ox_for_sx[ox]];
+            if let Some(ref mut acc) = acc_opt {
+                acc.begin_row(sy, dst);
+                for (sx, &col) in rb.iter().enumerate() {
+                    acc.push_pixel(sx, col);
                 }
+            } else {
+                let doff = sy * out_w;
+                dst[doff..doff + out_w].copy_from_slice(&rb[..out_w]);
             }
         };
 
@@ -613,7 +772,7 @@ fn decode_tga(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
                     cur_x += 1;
                     idx += 1;
                     if cur_x == src_w {
-                        flush_row(cur_y, &row_buf, &mut pixels);
+                        flush_row(cur_y, &row_buf, &mut pixels, &mut box_acc);
                         cur_x = 0;
                         cur_y += 1;
                     }
@@ -629,12 +788,15 @@ fn decode_tga(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
                     cur_x += 1;
                     idx += 1;
                     if cur_x == src_w {
-                        flush_row(cur_y, &row_buf, &mut pixels);
+                        flush_row(cur_y, &row_buf, &mut pixels, &mut box_acc);
                         cur_x = 0;
                         cur_y += 1;
                     }
                 }
             }
+        }
+        if let Some(ref mut acc) = box_acc {
+            acc.finish(&mut pixels);
         }
     }
 
@@ -976,11 +1138,62 @@ pub fn render_preset_swatch(fb: &mut Framebuffer, preset: &str, x: usize, y: usi
     fb.fill_rounded_gradient_v(x, y, w, h, 5, Color::rgb(22, 30, 60), Color::rgb(68, 44, 98));
 }
 
-/// Self-test verifying `v65.0.0` studio photographic preset thumbnail decode & caching.
+/// Self-test verifying `v66.0.0` studio photographic preset thumbnail decode & caching.
 pub fn gallery_thumb_selftest() -> bool {
     match jpeg::decode_jpeg_to_dims(STUDIO_OCEAN_JPG, 96, 54) {
         Ok(im) => im.width == 96 && im.height == 54 && im.pixels.len() == 96 * 54,
         Err(_) => false,
+    }
+}
+
+/// Self-test verifying `v66.0.0` pure-integer area/box downsampling in PNG, GIF, and BMP decoders
+/// (16x16 high-contrast 220/36 checkerboard -> 8x8 averages cleanly to mid-gray `96..=160`).
+#[allow(dead_code)]
+pub fn image_box_v66_selftest() -> bool {
+    let mut checker = Vec::with_capacity(16 * 16);
+    let mut gif_idx = Vec::with_capacity(16 * 16);
+    for y in 0..16usize {
+        for x in 0..16usize {
+            let bright = ((x + y) & 1) == 0;
+            let v = if bright { 220u8 } else { 36u8 };
+            checker.push(Color::rgb(v, v, v));
+            gif_idx.push(if bright { 0u8 } else { 1u8 });
+        }
+    }
+
+    let is_mid_gray = |img: &WallpaperImage| -> bool {
+        if img.width != 8 || img.height != 8 || img.pixels.len() != 64 {
+            return false;
+        }
+        let mid = img.pixels[4 * 8 + 4];
+        (96..=160).contains(&mid.r)
+            && (96..=160).contains(&mid.g)
+            && (96..=160).contains(&mid.b)
+    };
+
+    let png_bytes = png::encode_png_rgb(16, 16, &checker);
+    let png_ok = png::decode_png_to_dims(&png_bytes, 8, 8)
+        .map(|im| is_mid_gray(&im))
+        .unwrap_or(false);
+
+    let mut pal = [Color::rgb(0, 0, 0); 16];
+    pal[0] = Color::rgb(220, 220, 220);
+    pal[1] = Color::rgb(36, 36, 36);
+    let gif_bytes = gif::encode_gif_16(16, 16, &pal, &gif_idx);
+    let gif_ok = gif::decode_gif_to_dims(&gif_bytes, 8, 8)
+        .map(|im| is_mid_gray(&im))
+        .unwrap_or(false);
+
+    let bmp_bytes = encode_bmp_24(16, 16, &checker);
+    let bmp_ok = decode_bmp_to_dims(&bmp_bytes, 8, 8)
+        .map(|im| is_mid_gray(&im))
+        .unwrap_or(false);
+
+    if png_ok && gif_ok && bmp_ok {
+        serial_println!("[wmos] image_box_v66 selftest ok png=ok gif=ok bmp=ok");
+        true
+    } else {
+        false
     }
 }
 

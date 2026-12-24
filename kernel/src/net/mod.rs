@@ -26,6 +26,7 @@ use core::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 
 use crate::arch::{cpu, pit};
 use crate::drivers::nic;
+use crate::serial_println;
 use crate::task;
 
 const ETH_TYPE_ARP: u16 = 0x0806;
@@ -767,6 +768,46 @@ pub fn set_dns(dns: [u8; 4], dns_port: u16) {
     st.cfg.dns_port = dns_port;
 }
 
+fn resolve_net_prefs_action(p: &crate::prefs::SystemPrefs) -> (Option<([u8; 4], u16)>, bool) {
+    let custom_dns = if p.dns_ip != [0, 0, 0, 0] && p.dns_port > 0 {
+        Some((p.dns_ip, p.dns_port))
+    } else {
+        None
+    };
+    (custom_dns, p.auto_dhcp)
+}
+
+/// Applies persisted DNS settings from `crate::prefs` and returns whether boot-time auto-DHCP is enabled.
+#[allow(dead_code)]
+pub fn apply_persisted_net_prefs() -> bool {
+    let p = crate::prefs::get();
+    let (custom_dns, auto_dhcp) = resolve_net_prefs_action(&p);
+    if let Some((dns_ip, dns_port)) = custom_dns {
+        set_dns(dns_ip, dns_port);
+        serial_println!(
+            "[wmos] net prefs applied dns={}.{}.{}.{}:{} auto_dhcp={}",
+            dns_ip[0],
+            dns_ip[1],
+            dns_ip[2],
+            dns_ip[3],
+            dns_port,
+            auto_dhcp
+        );
+    }
+    auto_dhcp
+}
+
+fn is_local_hostname_match(host_clean: &str, configured_hostname: &str) -> bool {
+    let cfg_host = configured_hostname.trim().trim_end_matches('.');
+    host_clean.eq_ignore_ascii_case("wmos-mac")
+        || (!cfg_host.is_empty() && host_clean.eq_ignore_ascii_case(cfg_host))
+}
+
+fn is_local_self_hostname(host_clean: &str) -> bool {
+    let configured = crate::prefs::get().hostname;
+    is_local_hostname_match(host_clean, &configured)
+}
+
 /// Drains up to 16 received Ethernet frames and handles ARP, ICMP, and UDP traffic.
 pub fn poll() {
     if !is_up() {
@@ -1142,7 +1183,7 @@ pub fn dns_resolve_via(
     if host_clean.eq_ignore_ascii_case("localhost") {
         return Ok([127, 0, 0, 1]);
     }
-    if host_clean.eq_ignore_ascii_case("wmos-mac") {
+    if is_local_self_hostname(host_clean) {
         return Ok(config().ip);
     }
 
@@ -1222,7 +1263,7 @@ pub fn dns_resolve(host: &str) -> Result<[u8; 4], &'static str> {
     if host_clean.eq_ignore_ascii_case("localhost") {
         return Ok([127, 0, 0, 1]);
     }
-    if host_clean.eq_ignore_ascii_case("wmos-mac") {
+    if is_local_self_hostname(host_clean) {
         return Ok(config().ip);
     }
 
@@ -1284,4 +1325,52 @@ pub fn resolve_host(raw: &str) -> Result<(String, [u8; 4], bool), &'static str> 
     }
     let ip = dns_resolve(host)?;
     Ok((String::from(host), ip, true))
+}
+
+/// Verifies `v66.0.0` custom `prefs.hostname` self-resolution helper and `auto_dhcp` toggle reflection.
+#[allow(dead_code)]
+pub fn net_prefs_v66_selftest() -> bool {
+    let cur_prefs = crate::prefs::get();
+    let expected_ip = config().ip;
+    let live_self_ok = dns_resolve("wmos-mac") == Ok(expected_ip)
+        && dns_resolve(&cur_prefs.hostname) == Ok(expected_ip)
+        && dns_resolve_via(&cur_prefs.hostname, [0, 0, 0, 0], 53) == Ok(expected_ip);
+
+    let custom_off = crate::prefs::SystemPrefs::from_cfg_text(
+        "hostname=wmos-studio\ndns_ip=1.1.1.1\ndns_port=5353\nauto_dhcp=false\n",
+    );
+    let custom_on = crate::prefs::SystemPrefs::from_cfg_text(
+        "hostname=wmos-lab\ndns_ip=0.0.0.0\ndns_port=53\nauto_dhcp=true\n",
+    );
+
+    let hostname_dns_ok = live_self_ok
+        && is_local_hostname_match("wmos-mac", &custom_off.hostname)
+        && is_local_hostname_match("WMOS-MAC", &custom_off.hostname)
+        && is_local_hostname_match("wmos-studio", &custom_off.hostname)
+        && is_local_hostname_match("WMOS-STUDIO", &custom_off.hostname)
+        && !is_local_hostname_match("example.com", &custom_off.hostname)
+        && !is_local_hostname_match("", &custom_off.hostname);
+
+    let (dns_off, dhcp_off) = resolve_net_prefs_action(&custom_off);
+    let (dns_on, dhcp_on) = resolve_net_prefs_action(&custom_on);
+    let (_, dhcp_cur) = resolve_net_prefs_action(&cur_prefs);
+    let auto_dhcp_flag_ok = dns_off == Some(([1, 1, 1, 1], 5353))
+        && !dhcp_off
+        && dns_on.is_none()
+        && dhcp_on
+        && dhcp_cur == cur_prefs.auto_dhcp;
+
+    let ok = hostname_dns_ok && auto_dhcp_flag_ok;
+    if ok {
+        serial_println!(
+            "[wmos] net_prefs_v66 selftest ok hostname_dns=ok auto_dhcp_flag=ok"
+        );
+    } else {
+        serial_println!(
+            "[wmos] net_prefs_v66 selftest fail hostname_dns={} auto_dhcp_flag={}",
+            hostname_dns_ok,
+            auto_dhcp_flag_ok
+        );
+    }
+    ok
 }

@@ -1,6 +1,6 @@
-# WMOS (`v65.0.0` — 4K/FHD Optical DSLR Wallpapers & Photos + Anti-Aliased JPEG Box/Chroma Pipeline + ARM64 Photorealistic Desktop + MicroVM NAT + Persistent Prefs & Live Ed25519 App Store) — Dual-Arch Universal Commercial OS
+# WMOS (`v66.0.0` — Boot Net Prefs & Live MicroVM NAT Telemetry + Signed `.wapp` Desktop/Finder/Settings Integration + Full-Format Box-Filter Image Decoders + ARM64 Live-Data Unified Photorealistic UI) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时 + 零分配原生 JPEG 实景摄影桌面**）多核微内核**全形态融合商用操作系统**（全面升级 **100% CC0 / NASA Public Domain 9MP–36MP 原生光学 4K/FHD 摄影壁纸与相片资产**、**纯整数 JPEG 区域盒式降采样 + 双线性色度插值 + 子 LSB 天空抖动**与 Settings 实景摄影缩略图图库，彻底移除程序化卡通壁纸与彩条测试相片；同时保留 MicroVM VirtIO-Net NAT 网关、持久化偏好 `/disk/wmos-prefs.cfg`、全局液态玻璃右键菜单、Ed25519 签名 `.wapp` 应用商店、Settings `Update` 更新/崩溃恢复、持续运行 `LinuxVmSession` 流式只读 `ext4` rootfs、`WMIN v2`、0-盘 Live ISO TrueType 与 `< 4 MiB` `GlassCache`、Intel/Realtek 2.5GbE 网卡矩阵、`WMOS-Launcher.apk v65.0.0`、开箱自动联网与 TLS 1.2 回退，`286` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时 + 全形态统一实景摄影桌面与真实 `MIDR_EL1`/堆/VFS 实时遥测**）多核微内核**全形态融合商用操作系统**（深度打通**开机网络偏好 `auto_dhcp`/自定义 DNS/动态主机名与 MicroVM 实时 NAT 流量遥测/工具栏 `Stop`/RAM 切换**、**Signed `.wapp` Finder/Shortcuts/Launchpad/Spotlight 全桌面联动 + Finder 键盘导航与 `/` 实时过滤 + Settings `Network/RAM/OTA` 交互控制 + Media Player 连续拖拽**、**PNG/GIF/BMP/PPM/TGA 全格式纯整数盒式区域平均降采样与 OOBE/Prefs 双向同步**；完整保留 100% CC0/NASA 4K/FHD 光学摄影壁纸体系、Ed25519 签名应用商店、持续运行 `LinuxVmSession` 流式只读 `ext4` rootfs、`WMIN v2`、0-盘 Live ISO TrueType 与 `< 4 MiB` `GlassCache`、Intel/Realtek 2.5GbE 网卡矩阵、`WMOS-Launcher.apk v66.0.0`、开箱自动联网与 TLS 1.2 回退，`286` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -24,7 +24,12 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v65.0.0`：原生 4K/FHD 光学摄影壁纸与相片 + 无锯齿 JPEG 盒式/双线性管线 + ARM64 实景摄影桌面）
+## 核心特性（`v66.0.0`：开机网络偏好与 MicroVM 实时 NAT 遥测 + `.wapp` 全桌面联动 + 全格式盒式图像降采样 + ARM64 全形态实景实时桌面）
+
+- **全栈活接线与日常桌面体验精修（`v66.0.0` 新增，`microvm_nat.rs`、`chrome_microvm.rs`、`net/mod.rs`、`browser.rs`、`shortcuts.rs`、`apps.rs`、`player.rs`、`desktop.rs`、`wallpaper.rs`、`png.rs`、`gif.rs`、`oobe.rs`、`kernel-aarch64/src/{ui,apps_ui,vfs,main}.rs`）**：
+  - **开机网络偏好与 MicroVM NAT 实时遥测**：启动阶段优先加载 `/disk/wmos-prefs.cfg` 执行 `net::apply_persisted_net_prefs()`（支持开机跳过自动 DHCP、自定义 DNS 覆盖及动态 `prefs.hostname` 解析与 Shell `hostname`/`uname`/`neofetch`/`backup` 联动）；`MicroVmNat` 新增实时流量统计 `NatStats` 与非网关外部 UDP 宿主代理，rootfs 会话默认遵守 `prefs.microvm_ram_mib`；Browser `Linux` 工具栏新增 `Stop MicroVM`、可点击循环 `RAM 256M/512M/1024M` 与实时 `NAT 10.0.20.2` 遥测徽章，`microvm status` 同步输出 `nat_tx`/`nat_rx`/`nat_dns`/`nat_tcp`。
+  - **Signed `.wapp` 全桌面贯通与交互打磨**：Finder 双击/回车 `.wapp` 直接校验签名安装，补全方向键/回车/退格导航与 `/` 实时文件名过滤；App Store 支持一键 `[+DT]`/`[ON DT]` 钉选至桌面并同步接入 Launchpad/Spotlight 搜索启动；Settings 新增 `Auto-DHCP`、`MicroVM RAM` 切换及 `Update` 页可点击 `Confirm Slot`/`Rollback` 按钮；Media Player 与 Control Center 音量持久化并支持进度条/音量条连续左键拖拽。
+  - **全格式盒式降采样、OOBE 同步与 ARM64 实景实时桌面**：`BoxRowAccum` 将 `PNG`/`GIF`/`BMP`/`PPM`/`TGA` 全线升级为抗锯齿区域平均降采样；OOBE 与 `prefs.rs` 双向同步；ARM64 全形态（Desktop/iPadOS Tablet/iOS Phone）统一渲染 `.bss` 缓存的实景摄影壁纸，并以真实 `MIDR_EL1` CPU 型号、堆/VFS/MMU 实时遥测及真实 `vfs::list_entries_copy()` 文件列表替代静态占位数据（新增 `h16_v66` 聚合自检）。
 
 - **全栈工作室级光学摄影壁纸、相片与内核高画质图像管线（`v65.0.0` 新增，`kernel/assets/*`、`jpeg.rs`、`fb.rs`、`wallpaper.rs`、`apps.rs`、`kernel-aarch64/src/ui.rs`、`scripts/build-images.sh`）**：
   - **100% 真光学摄影零放大**：全部内置壁纸、`/home/wmos/Pictures/`（`.jpg`/`.png`/`.gif`/`.bmp`）、`/disk/Media/`（`photo_pro.webp`/`prog_photo.jpg`）与双 MP3 专辑封面（`640×640`）均升级为 9MP–36MP CC0 / NASA Public Domain 真实单反与韦伯望远镜超采样母版（`3840×2160` 4K UHD + 5 幅 `1920×1080`/`1920×1200` `4:4:4` 摄影），彻底移除 `320×200` 卡通山脊与 FFmpeg 彩条相片。

@@ -500,8 +500,58 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
     }
 }
 
+#[inline]
+fn decode_png_pixel(color_type: u8, curr_row: &[u8], px_off: usize, palette: &[Color]) -> Color {
+    match color_type {
+        0 => {
+            let g = curr_row[px_off];
+            Color::rgb(g, g, g)
+        }
+        2 => Color::rgb(curr_row[px_off], curr_row[px_off + 1], curr_row[px_off + 2]),
+        3 => palette
+            .get(curr_row[px_off] as usize)
+            .copied()
+            .unwrap_or(Color::rgb(0, 0, 0)),
+        6 => {
+            let r = curr_row[px_off] as u16;
+            let g = curr_row[px_off + 1] as u16;
+            let b = curr_row[px_off + 2] as u16;
+            let a = curr_row[px_off + 3] as u16;
+            if a == 255 {
+                Color::rgb(r as u8, g as u8, b as u8)
+            } else {
+                let inv = 255 - a;
+                Color::rgb(
+                    ((r * a + 18 * inv) / 255) as u8,
+                    ((g * a + 22 * inv) / 255) as u8,
+                    ((b * a + 34 * inv) / 255) as u8,
+                )
+            }
+        }
+        _ => Color::rgb(0, 0, 0),
+    }
+}
+
 /// Decodes a standard non-interlaced 8-bit PNG (Gray / RGB / Indexed / RGBA) without floating point.
 pub fn decode_png(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
+    decode_png_inner(bytes, None)
+}
+
+/// Decodes a standard non-interlaced 8-bit PNG capped to `(cap_w, cap_h)` with pure-integer
+/// streaming area/box averaging when downscaling.
+#[allow(dead_code)]
+pub fn decode_png_to_dims(
+    bytes: &[u8],
+    cap_w: usize,
+    cap_h: usize,
+) -> Result<WallpaperImage, &'static str> {
+    decode_png_inner(bytes, Some((cap_w.max(1), cap_h.max(1))))
+}
+
+fn decode_png_inner(
+    bytes: &[u8],
+    explicit_cap: Option<(usize, usize)>,
+) -> Result<WallpaperImage, &'static str> {
     if bytes.len() < 33 || bytes[0..8] != PNG_SIG {
         return Err("Invalid PNG signature");
     }
@@ -583,13 +633,20 @@ pub fn decode_png(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
         return Err("Truncated PNG scanlines");
     }
 
-    let (out_w, out_h) = wallpaper::target_dims_for(width, height);
+    let (out_w, out_h) = match explicit_cap {
+        Some((cw, ch)) => wallpaper::fit_dims_within(width, height, cw, ch),
+        None => wallpaper::target_dims_for(width, height),
+    };
     let mut pixels = alloc::vec![Color::rgb(0, 0, 0); out_w.saturating_mul(out_h)];
     let mut prev_row = alloc::vec![0u8; stride];
     let mut curr_row = alloc::vec![0u8; stride];
-    let mut next_oy = 0usize;
+    let mut box_acc = if out_w < width || out_h < height {
+        Some(wallpaper::BoxRowAccum::new(width, height, out_w, out_h))
+    } else {
+        None
+    };
 
-    // Two-row streaming reconstruction (32 KiB scratch instead of 33 MiB for 4K RGBA PNGs)
+    // Two-row streaming reconstruction + single-row box accumulator when downscaling
     for y in 0..height {
         let src_row = &raw[y * (1 + stride)..(y + 1) * (1 + stride)];
         let ftype = src_row[0];
@@ -608,47 +665,22 @@ pub fn decode_png(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
             };
         }
 
-        while next_oy < out_h {
-            let sy = ((next_oy as u64 * height as u64) / out_h as u64) as usize;
-            if sy.min(height - 1) != y {
-                break;
+        if let Some(ref mut acc) = box_acc {
+            acc.begin_row(y, &mut pixels);
+            for sx in 0..width {
+                acc.push_pixel(sx, decode_png_pixel(color_type, &curr_row, sx * bpp, &palette));
             }
-            let dst_off = next_oy * out_w;
-            for ox in 0..out_w {
-                let sx = (((ox as u64 * width as u64) / out_w as u64) as usize).min(width - 1);
-                let px_off = sx * bpp;
-                pixels[dst_off + ox] = match color_type {
-                    0 => {
-                        let g = curr_row[px_off];
-                        Color::rgb(g, g, g)
-                    }
-                    2 => Color::rgb(curr_row[px_off], curr_row[px_off + 1], curr_row[px_off + 2]),
-                    3 => palette
-                        .get(curr_row[px_off] as usize)
-                        .copied()
-                        .unwrap_or(Color::rgb(0, 0, 0)),
-                    6 => {
-                        let r = curr_row[px_off] as u16;
-                        let g = curr_row[px_off + 1] as u16;
-                        let b = curr_row[px_off + 2] as u16;
-                        let a = curr_row[px_off + 3] as u16;
-                        if a == 255 {
-                            Color::rgb(r as u8, g as u8, b as u8)
-                        } else {
-                            let inv = 255 - a;
-                            Color::rgb(
-                                ((r * a + 18 * inv) / 255) as u8,
-                                ((g * a + 22 * inv) / 255) as u8,
-                                ((b * a + 34 * inv) / 255) as u8,
-                            )
-                        }
-                    }
-                    _ => Color::rgb(0, 0, 0),
-                };
+        } else {
+            let dst_off = y * out_w;
+            for sx in 0..out_w {
+                pixels[dst_off + sx] =
+                    decode_png_pixel(color_type, &curr_row, sx * bpp, &palette);
             }
-            next_oy += 1;
         }
         core::mem::swap(&mut prev_row, &mut curr_row);
+    }
+    if let Some(ref mut acc) = box_acc {
+        acc.finish(&mut pixels);
     }
 
     Ok(WallpaperImage {

@@ -267,7 +267,8 @@ impl OobeState {
         self.config.fde_enabled = fde_enabled;
     }
 
-    /// Marks OOBE as completed and persists `/disk/oobe.cfg` when `/disk/` is mounted and writable.
+    /// Marks OOBE as completed and persists `/disk/oobe.cfg` plus system preferences
+    /// (`locale`, `hostname`, `oobe_done=true`) when `/disk/` is mounted and writable.
     ///
     /// Safe no-op on diskless RAMFS sessions or read-only Kiosk mounts.
     #[allow(dead_code)]
@@ -277,13 +278,24 @@ impl OobeState {
         if fs::is_disk_mounted() && !fs::is_disk_readonly() {
             let payload = self.config.to_cfg_text();
             fs::write(OOBE_CFG_PATH, payload.as_bytes())?;
+            if !self.config.locale.is_empty() {
+                let _ = crate::prefs::set_field("locale", &self.config.locale);
+            }
+            if !self.config.hostname.is_empty() {
+                let _ = crate::prefs::set_field("hostname", &self.config.hostname);
+            }
+            let _ = crate::prefs::set_field("oobe_done", "true");
         }
         Ok(())
     }
 
-    /// Returns `true` if `/disk/oobe.cfg` exists on a mounted disk and records `completed=true`.
+    /// Returns `true` if `/disk/oobe.cfg` exists on a mounted disk (with `completed=true`)
+    /// or `crate::prefs::get().oobe_done` is `true`.
     #[allow(dead_code)]
     pub fn is_completed_on_disk() -> bool {
+        if crate::prefs::get().oobe_done {
+            return true;
+        }
         if !fs::is_disk_mounted() {
             return false;
         }
@@ -691,10 +703,15 @@ pub fn oobe_selftest() -> bool {
         return false;
     }
 
-    // Snapshot /disk/oobe.cfg if writable so selftest never leaves stale artifacts on disk
+    // Snapshot /disk/oobe.cfg and prefs if writable so selftest never leaves stale artifacts on disk
     let writable_disk = fs::is_disk_mounted() && !fs::is_disk_readonly();
     let prev_disk_cfg = if writable_disk {
         fs::read(OOBE_CFG_PATH)
+    } else {
+        None
+    };
+    let prev_prefs = if writable_disk {
+        Some((crate::prefs::get(), fs::read(crate::prefs::PREFS_PATH)))
     } else {
         None
     };
@@ -704,7 +721,11 @@ pub fn oobe_selftest() -> bool {
     }
 
     let disk_check_ok = if writable_disk {
+        let p = crate::prefs::get();
         OobeState::is_completed_on_disk()
+            && p.oobe_done
+            && p.locale == "zh-CN"
+            && p.hostname == "wmos-workstation"
     } else {
         true
     };
@@ -714,6 +735,19 @@ pub fn oobe_selftest() -> bool {
             let _ = fs::write(OOBE_CFG_PATH, &orig);
         } else {
             let _ = fs::remove(OOBE_CFG_PATH);
+        }
+        if let Some((orig_prefs, orig_prefs_file)) = prev_prefs {
+            let _ = crate::prefs::set_field("locale", &orig_prefs.locale);
+            let _ = crate::prefs::set_field("hostname", &orig_prefs.hostname);
+            let _ = crate::prefs::set_field(
+                "oobe_done",
+                if orig_prefs.oobe_done { "true" } else { "false" },
+            );
+            if let Some(orig_bytes) = orig_prefs_file {
+                let _ = fs::write(crate::prefs::PREFS_PATH, &orig_bytes);
+            } else {
+                let _ = fs::remove(crate::prefs::PREFS_PATH);
+            }
         }
     }
 

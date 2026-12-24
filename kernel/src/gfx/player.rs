@@ -167,6 +167,8 @@ pub struct MediaPlayerApp {
 
 impl MediaPlayerApp {
     pub fn new() -> Self {
+        let init_vol = crate::prefs::get().volume.min(100);
+        audio::set_volume(init_vol);
         Self {
             library: Vec::new(),
             filter: LibraryFilter::All,
@@ -186,7 +188,7 @@ impl MediaPlayerApp {
             playback_mode: PlaybackMode::RepeatAll,
             speed_q2: 4,
             shuffle_seed: pit::ticks() ^ 0x9E37_79B9_7F4A_7C15,
-            volume_pct: 85,
+            volume_pct: init_vol,
             cc_enabled: true,
             subtitles: Vec::new(),
             subtitle_path: String::new(),
@@ -687,6 +689,9 @@ impl MediaPlayerApp {
             audio::set_muted(true);
         } else if audio::mixer_state().1 {
             audio::set_muted(false);
+        }
+        if fs::is_disk_mounted() && !fs::is_disk_readonly() {
+            let _ = crate::prefs::set_field("volume", &format!("{}", clamped));
         }
         self.status_msg = format!("Vol {}%", clamped);
         clamped
@@ -1200,51 +1205,97 @@ impl MediaPlayerApp {
                     ),
                 }
             }
-            ClickTarget::ScrubBar(bx, bw) => {
-                if bw > 0 {
-                    let rel = mx.saturating_sub(bx).min(bw);
-                    let mut seek_req: Option<(String, u32)> = None;
-                    if let Some(DecodedMedia::Video { probe, frames, .. }) = &self.active {
-                        if !frames.is_empty() {
-                            let total_dur = probe.duration_ms.max(1);
-                            let target_ms = ((rel as u64 * total_dur as u64) / bw as u64) as u32;
-                            if codec::has_universal_video()
-                                && (target_ms < self.window_start_ms || target_ms >= self.window_end_ms)
-                            {
-                                seek_req = Some((probe.path.clone(), target_ms));
-                            } else {
-                                let win_span = self.window_end_ms.saturating_sub(self.window_start_ms).max(1);
-                                let local_ms = target_ms.saturating_sub(self.window_start_ms).min(win_span);
-                                self.frame_idx = ((local_ms as usize * frames.len()) / win_span as usize)
-                                    .min(frames.len() - 1);
-                                self.last_frame_tick = pit::ticks();
-                                return (true, PlayerAction::None);
-                            }
-                        }
-                    } else if let Some(DecodedMedia::Audio { probe, .. }) = &self.active {
-                        let target_ms = ((rel as u64 * probe.duration_ms as u64) / bw as u64) as u32;
-                        let st = audio::stream_seek_ms(target_ms, pit::ticks());
-                        let (eff_pos, eff_dur) = if st.active && st.duration_ms > 0 {
-                            (st.pos_ms, st.duration_ms)
-                        } else {
-                            (target_ms, probe.duration_ms.max(1))
-                        };
-                        self.frame_idx = ((eff_pos as usize * 48) / eff_dur.max(1) as usize).min(47);
-                        self.eq_phase = self.eq_phase.wrapping_add(1);
-                        return (true, PlayerAction::None);
-                    }
-                    if let Some((path, target_ms)) = seek_req {
-                        let _ = self.load_video_window(&path, target_ms, self.stream_chunk.saturating_add(1));
-                        return (true, PlayerAction::None);
+            ClickTarget::ScrubBar(bx, bw) => (self.apply_scrub(bx, bw, mx, false), PlayerAction::None),
+        }
+    }
+
+    fn apply_scrub(&mut self, bx: usize, bw: usize, mx: usize, is_drag: bool) -> bool {
+        if bw == 0 {
+            return false;
+        }
+        let rel = mx.saturating_sub(bx).min(bw);
+        let mut seek_req: Option<(String, u32)> = None;
+        if let Some(DecodedMedia::Video { probe, frames, .. }) = &self.active {
+            if !frames.is_empty() {
+                let total_dur = probe.duration_ms.max(1);
+                let target_ms = ((rel as u64 * total_dur as u64) / bw as u64) as u32;
+                if codec::has_universal_video()
+                    && (target_ms < self.window_start_ms || target_ms >= self.window_end_ms)
+                {
+                    seek_req = Some((probe.path.clone(), target_ms));
+                } else {
+                    let win_span = self.window_end_ms.saturating_sub(self.window_start_ms).max(1);
+                    let local_ms = target_ms.saturating_sub(self.window_start_ms).min(win_span);
+                    let next_idx = ((local_ms as usize * frames.len()) / win_span as usize)
+                        .min(frames.len() - 1);
+                    let changed = next_idx != self.frame_idx;
+                    self.frame_idx = next_idx;
+                    self.last_frame_tick = pit::ticks();
+                    return if is_drag { changed } else { true };
+                }
+            }
+        } else if let Some(DecodedMedia::Audio { probe, .. }) = &self.active {
+            let target_ms = ((rel as u64 * probe.duration_ms as u64) / bw as u64) as u32;
+            let st = audio::stream_seek_ms(target_ms, pit::ticks());
+            let (eff_pos, eff_dur) = if st.active && st.duration_ms > 0 {
+                (st.pos_ms, st.duration_ms)
+            } else {
+                (target_ms, probe.duration_ms.max(1))
+            };
+            let next_idx = ((eff_pos as usize * 48) / eff_dur.max(1) as usize).min(47);
+            let changed = next_idx != self.frame_idx;
+            self.frame_idx = next_idx;
+            self.eq_phase = self.eq_phase.wrapping_add(1);
+            return if is_drag { changed } else { true };
+        }
+        if let Some((path, target_ms)) = seek_req {
+            let _ = self.load_video_window(&path, target_ms, self.stream_chunk.saturating_add(1));
+            return true;
+        }
+        false
+    }
+
+    /// Handles continuous left-button mouse drag across timeline scrub and volume slider tracks only.
+    pub fn handle_drag(&mut self, win: &Window, mx: usize, my: usize) -> bool {
+        let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        if mx < ox || mx >= ox + cw || my < oy || my >= oy + ch {
+            return false;
+        }
+        let mut hit: Option<ClickTarget> = None;
+        for r in self.clicks.iter().rev() {
+            match r.target {
+                ClickTarget::ScrubBar(_, _) | ClickTarget::VolumeBar(_, _) => {
+                    let x_lo = r.x.saturating_sub(4);
+                    let x_hi = r.x.saturating_add(r.w).saturating_add(4);
+                    if mx >= x_lo && mx <= x_hi && my >= r.y && my < r.y + r.h {
+                        hit = Some(r.target.clone());
+                        break;
                     }
                 }
-                (false, PlayerAction::None)
+                _ => {}
             }
+        }
+        match hit {
+            Some(ClickTarget::ScrubBar(bx, bw)) => self.apply_scrub(bx, bw, mx, true),
+            Some(ClickTarget::VolumeBar(bx, bw)) if bw > 0 => {
+                let rel = mx.saturating_sub(bx).min(bw);
+                let pct = ((rel * 100) / bw).min(100) as u8;
+                if pct != self.volume_pct {
+                    self.set_volume_pct(pct);
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
         }
     }
 
     pub fn render(&mut self, fb: &mut Framebuffer, win: &Window, pal: ThemePalette) {
         self.clicks.clear();
+        self.volume_pct = audio::mixer_state().0.min(100);
         if self.library.is_empty() {
             self.refresh_library();
         }
@@ -2824,17 +2875,22 @@ pub fn player_upgrade_selftest() -> bool {
     }
 
     let (orig_vol, orig_muted, _) = audio::mixer_state();
+    let orig_pref_vol = crate::prefs::get().volume;
     let mut app = MediaPlayerApp::new();
+    let init_vol = app.volume_pct;
+    let up1 = clamp_volume_step(init_vol, 10);
+    let up2 = clamp_volume_step(up1, 10);
+    let dn1 = clamp_volume_step(up2, -10);
     let ok_kbd = app.handle_key(KeyEvent::Char(b' ')).0
         && !app.playing
         && app.handle_key(KeyEvent::Char(b' ')).0
         && app.playing
         && app.handle_key(KeyEvent::Up).0
-        && app.volume_pct == 95
+        && app.volume_pct == up1
         && app.handle_key(KeyEvent::Up).0
-        && app.volume_pct == 100
+        && app.volume_pct == up2
         && app.handle_key(KeyEvent::Down).0
-        && app.volume_pct == 90
+        && app.volume_pct == dn1
         && app.handle_key(KeyEvent::Char(b']')).0
         && app.speed_q2 == 6
         && app.handle_key(KeyEvent::Char(b'[')).0
@@ -2848,6 +2904,9 @@ pub fn player_upgrade_selftest() -> bool {
         && app.handle_key(KeyEvent::Char(b'p')).0;
     audio::set_volume(orig_vol);
     audio::set_muted(orig_muted);
+    if fs::is_disk_mounted() && !fs::is_disk_readonly() {
+        let _ = crate::prefs::set_field("volume", &format!("{}", orig_pref_vol));
+    }
     if !ok_kbd {
         return false;
     }

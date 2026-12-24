@@ -2182,6 +2182,7 @@ pub enum FilesAction {
     PinShortcut(String),
     OpenShortcut(String),
     InstallPkg(String),
+    InstallWapp(String),
     OpenDesktop(String),
 }
 
@@ -2215,13 +2216,17 @@ const FINDER_SIDEBAR_ITEMS: [(&str, &str); 11] = [
 
 pub struct FilesApp {
     cwd: String,
+    all_entries: Vec<FinderItem>,
     entries: Vec<FinderItem>,
     selected: Option<usize>,
     scroll: usize,
+    visible_rows: core::cell::Cell<usize>,
     view_grid: bool,
     clipboard_src: Option<String>,
     renaming: bool,
     rename_buf: String,
+    filter_active: bool,
+    filter_buf: String,
     thumb_cache: Option<(String, WallpaperImage)>,
     last_click: Option<(usize, u64)>,
     next_note_id: usize,
@@ -2233,13 +2238,17 @@ impl FilesApp {
     pub fn new() -> Self {
         let mut app = Self {
             cwd: String::new(),
+            all_entries: Vec::new(),
             entries: Vec::new(),
             selected: None,
             scroll: 0,
+            visible_rows: core::cell::Cell::new(10),
             view_grid: false,
             clipboard_src: None,
             renaming: false,
             rename_buf: String::new(),
+            filter_active: false,
+            filter_buf: String::new(),
             thumb_cache: None,
             last_click: None,
             next_note_id: 1,
@@ -2255,11 +2264,50 @@ impl FilesApp {
         self.renaming
     }
 
+    #[inline]
+    pub fn is_filtering(&self) -> bool {
+        self.filter_active
+    }
+
+    #[allow(dead_code)]
+    #[inline]
+    pub fn entry_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[allow(dead_code)]
+    #[inline]
+    pub fn selected_index(&self) -> Option<usize> {
+        self.selected
+    }
+
+    #[allow(dead_code)]
+    #[inline]
+    pub fn selected_name(&self) -> Option<&str> {
+        self.selected
+            .and_then(|i| self.entries.get(i))
+            .map(|e| e.name.as_str())
+    }
+
+    #[allow(dead_code)]
+    #[inline]
+    pub fn filter_text(&self) -> &str {
+        &self.filter_buf
+    }
+
+    #[allow(dead_code)]
+    #[inline]
+    pub fn cwd_str(&self) -> &str {
+        &self.cwd
+    }
+
     pub fn navigate_to(&mut self, dir: &str) {
         self.cwd = String::from(dir.trim().trim_matches('/'));
         self.selected = None;
         self.last_click = None;
         self.renaming = false;
+        self.filter_active = false;
+        self.filter_buf.clear();
         self.refresh();
     }
 
@@ -2297,6 +2345,8 @@ impl FilesApp {
                     self.cwd = item.full_path;
                     self.selected = None;
                     self.last_click = None;
+                    self.filter_active = false;
+                    self.filter_buf.clear();
                     self.refresh();
                     self.status = String::from("Opened dir");
                     return (true, None);
@@ -2306,6 +2356,10 @@ impl FilesApp {
                     return (true, Some(FilesAction::OpenShortcut(item.full_path)));
                 }
                 let low = item.name.to_ascii_lowercase();
+                if low.ends_with(".wapp") {
+                    self.status = format!("Install {}", item.name);
+                    return (true, Some(FilesAction::InstallWapp(item.full_path)));
+                }
                 if low.ends_with(".desktop") {
                     self.status = format!("Run {}", item.name);
                     return (true, Some(FilesAction::OpenDesktop(item.full_path)));
@@ -2360,13 +2414,56 @@ impl FilesApp {
         self.thumb_cache = None;
     }
 
+    fn ensure_selected_visible(&mut self) {
+        let Some(sel) = self.selected else {
+            return;
+        };
+        let vis = self.visible_rows.get().max(1);
+        if sel < self.scroll {
+            self.scroll = sel;
+        } else if sel >= self.scroll + vis {
+            self.scroll = sel + 1 - vis;
+        }
+    }
+
+    fn apply_filter(&mut self) {
+        if self.filter_buf.is_empty() {
+            self.entries = self.all_entries.clone();
+        } else {
+            let q = self.filter_buf.to_ascii_lowercase();
+            self.entries = self
+                .all_entries
+                .iter()
+                .filter(|item| item.name.to_ascii_lowercase().contains(&q))
+                .cloned()
+                .collect();
+        }
+        if self.entries.is_empty() {
+            self.selected = None;
+            self.scroll = 0;
+        } else {
+            if let Some(sel) = self.selected {
+                if sel >= self.entries.len() {
+                    self.selected = Some(self.entries.len() - 1);
+                }
+            } else {
+                self.selected = Some(0);
+            }
+            if self.scroll >= self.entries.len() {
+                self.scroll = 0;
+            }
+            self.ensure_selected_visible();
+        }
+        self.update_thumb_cache();
+    }
+
     pub fn refresh(&mut self) {
-        self.entries.clear();
+        self.all_entries.clear();
         if self.cwd == "disk" {
             for entry in fs::list_disk() {
                 let short = entry.name.strip_prefix("disk/").unwrap_or(&entry.name);
                 let is_img = wallpaper::is_image_path(short);
-                self.entries.push(FinderItem {
+                self.all_entries.push(FinderItem {
                     name: String::from(short),
                     full_path: entry.name,
                     is_disk: true,
@@ -2381,7 +2478,7 @@ impl FilesApp {
             for entry in fs::list_usb() {
                 let short = entry.name.strip_prefix("usb/").unwrap_or(&entry.name);
                 let is_img = wallpaper::is_image_path(short);
-                self.entries.push(FinderItem {
+                self.all_entries.push(FinderItem {
                     name: String::from(short),
                     full_path: entry.name,
                     is_disk: true,
@@ -2396,7 +2493,7 @@ impl FilesApp {
             for entry in fs::list_trash() {
                 let fp = format!(".Trash/{}", entry.name);
                 let is_dir = fs::is_dir(&fp);
-                self.entries.push(FinderItem {
+                self.all_entries.push(FinderItem {
                     name: entry.name.clone(),
                     full_path: fp,
                     is_disk: false,
@@ -2414,7 +2511,7 @@ impl FilesApp {
                 format!("{}/", self.cwd)
             };
             if self.cwd.is_empty() {
-                self.entries.push(FinderItem {
+                self.all_entries.push(FinderItem {
                     name: String::from("disk"),
                     full_path: String::from("disk"),
                     is_disk: true,
@@ -2428,7 +2525,7 @@ impl FilesApp {
             for dir in fs::list_dirs() {
                 if let Some(rest) = dir.strip_prefix(&prefix) {
                     if !rest.is_empty() && !rest.contains('/') && !(self.cwd.is_empty() && rest == ".Trash") {
-                        self.entries.push(FinderItem {
+                        self.all_entries.push(FinderItem {
                             name: String::from(rest),
                             full_path: dir.clone(),
                             is_disk: false,
@@ -2446,7 +2543,7 @@ impl FilesApp {
                     if !rest.contains('/') && !(self.cwd.is_empty() && rest.starts_with(".Trash")) {
                         let is_img = wallpaper::is_image_path(rest);
                         let is_lnk = rest.ends_with(".lnk");
-                        self.entries.push(FinderItem {
+                        self.all_entries.push(FinderItem {
                             name: String::from(rest),
                             full_path: entry.name,
                             is_disk: false,
@@ -2461,87 +2558,198 @@ impl FilesApp {
             }
         }
 
-        if self.entries.is_empty() {
-            self.selected = None;
-            self.scroll = 0;
-        } else {
-            if let Some(sel) = self.selected {
-                if sel >= self.entries.len() {
-                    self.selected = Some(self.entries.len() - 1);
-                }
-            } else {
-                self.selected = Some(0);
-            }
-            if self.scroll >= self.entries.len() {
-                self.scroll = 0;
-            }
-        }
-        self.update_thumb_cache();
+        self.apply_filter();
     }
 
     pub fn insert_text(&mut self, text: &str) -> bool {
-        if !self.renaming || text.is_empty() {
+        if text.is_empty() {
             return false;
         }
-        let mut inserted = false;
-        for ch in text.chars() {
-            if ch == '/' || ch == '\r' || ch == '\n' {
-                continue;
+        if self.renaming {
+            let mut inserted = false;
+            for ch in text.chars() {
+                if ch == '/' || ch == '\r' || ch == '\n' {
+                    continue;
+                }
+                if self.rename_buf.len() + ch.len_utf8() <= 48 {
+                    self.rename_buf.push(ch);
+                    inserted = true;
+                }
             }
-            if self.rename_buf.len() + ch.len_utf8() <= 48 {
-                self.rename_buf.push(ch);
-                inserted = true;
-            }
+            return inserted;
         }
-        inserted
+        if self.filter_active {
+            let mut inserted = false;
+            for ch in text.chars() {
+                if ch == '/' || ch == '\r' || ch == '\n' {
+                    continue;
+                }
+                if self.filter_buf.len() + ch.len_utf8() <= 24 {
+                    self.filter_buf.push(ch);
+                    inserted = true;
+                }
+            }
+            if inserted {
+                self.apply_filter();
+                self.status = format!("Filter: {}", self.filter_buf);
+            }
+            return inserted;
+        }
+        false
     }
 
+    #[allow(dead_code)]
     pub fn handle_key(&mut self, ev: KeyEvent) -> bool {
-        if !self.renaming {
-            return false;
-        }
-        match ev {
-            KeyEvent::Escape => {
-                self.renaming = false;
-                self.rename_buf.clear();
-                self.status = String::from("Rename cancelled");
-                true
-            }
-            KeyEvent::Backspace => {
-                self.rename_buf.pop();
-                true
-            }
-            KeyEvent::Enter => {
-                let new_leaf = self.rename_buf.trim();
-                if let Some(idx) = self.selected {
-                    if let Some(item) = self.entries.get(idx).cloned() {
-                        if !new_leaf.is_empty() && !new_leaf.contains('/') && !item.is_dir && !item.is_disk {
-                            let dst = if self.cwd.is_empty() {
-                                String::from(new_leaf)
-                            } else {
-                                format!("{}/{}", self.cwd, new_leaf)
-                            };
-                            match fs::rename(&item.full_path, &dst) {
-                                Ok(()) => {
-                                    self.status = format!("Renamed -> {}", new_leaf);
-                                    self.refresh();
-                                }
-                                Err(e) => {
-                                    self.status = String::from(e);
+        self.handle_key_action(ev).0
+    }
+
+    pub fn handle_key_action(&mut self, ev: KeyEvent) -> (bool, Option<FilesAction>) {
+        if self.renaming {
+            let handled = match ev {
+                KeyEvent::Escape => {
+                    self.renaming = false;
+                    self.rename_buf.clear();
+                    self.status = String::from("Rename cancelled");
+                    true
+                }
+                KeyEvent::Backspace => {
+                    self.rename_buf.pop();
+                    true
+                }
+                KeyEvent::Enter => {
+                    let new_leaf = self.rename_buf.trim();
+                    if let Some(idx) = self.selected {
+                        if let Some(item) = self.entries.get(idx).cloned() {
+                            if !new_leaf.is_empty() && !new_leaf.contains('/') && !item.is_dir && !item.is_disk {
+                                let dst = if self.cwd.is_empty() {
+                                    String::from(new_leaf)
+                                } else {
+                                    format!("{}/{}", self.cwd, new_leaf)
+                                };
+                                match fs::rename(&item.full_path, &dst) {
+                                    Ok(()) => {
+                                        self.status = format!("Renamed -> {}", new_leaf);
+                                        self.refresh();
+                                    }
+                                    Err(e) => {
+                                        self.status = String::from(e);
+                                    }
                                 }
                             }
                         }
                     }
+                    self.renaming = false;
+                    self.rename_buf.clear();
+                    true
                 }
-                self.renaming = false;
-                self.rename_buf.clear();
-                true
+                KeyEvent::Char(b) if (0x20..=0x7E).contains(&b) && b != b'/' && self.rename_buf.len() < 32 => {
+                    self.rename_buf.push(b as char);
+                    true
+                }
+                _ => false,
+            };
+            return (handled, None);
+        }
+
+        if self.filter_active {
+            match ev {
+                KeyEvent::Escape => {
+                    self.filter_active = false;
+                    self.filter_buf.clear();
+                    self.apply_filter();
+                    self.status = String::from("Filter cleared");
+                    return (true, None);
+                }
+                KeyEvent::Enter => {
+                    self.filter_active = false;
+                    self.status = if self.filter_buf.is_empty() {
+                        String::from("Ready")
+                    } else {
+                        format!("Filter: {}", self.filter_buf)
+                    };
+                    return (true, None);
+                }
+                KeyEvent::Backspace => {
+                    if self.filter_buf.pop().is_some() {
+                        self.apply_filter();
+                        self.status = if self.filter_buf.is_empty() {
+                            String::from("Filter...")
+                        } else {
+                            format!("Filter: {}", self.filter_buf)
+                        };
+                    } else {
+                        self.filter_active = false;
+                        self.status = String::from("Ready");
+                    }
+                    return (true, None);
+                }
+                KeyEvent::Char(b) if (0x20..=0x7E).contains(&b) && self.filter_buf.len() < 24 => {
+                    self.filter_buf.push(b as char);
+                    self.apply_filter();
+                    self.status = format!("Filter: {}", self.filter_buf);
+                    return (true, None);
+                }
+                _ => return (false, None),
             }
-            KeyEvent::Char(b) if (0x20..=0x7E).contains(&b) && b != b'/' && self.rename_buf.len() < 32 => {
-                self.rename_buf.push(b as char);
-                true
+        }
+
+        match ev {
+            KeyEvent::Char(b'/') => {
+                self.filter_active = true;
+                self.status = String::from("Filter...");
+                (true, None)
             }
-            _ => false,
+            KeyEvent::Escape if !self.filter_buf.is_empty() => {
+                self.filter_buf.clear();
+                self.apply_filter();
+                self.status = String::from("Filter cleared");
+                (true, None)
+            }
+            KeyEvent::Up => {
+                if self.entries.is_empty() {
+                    return (false, None);
+                }
+                let next = match self.selected {
+                    Some(i) => i.saturating_sub(1),
+                    None => 0,
+                };
+                self.selected = Some(next);
+                self.ensure_selected_visible();
+                self.update_thumb_cache();
+                self.status = self.entries[next].name.clone();
+                (true, None)
+            }
+            KeyEvent::Down => {
+                if self.entries.is_empty() {
+                    return (false, None);
+                }
+                let max_i = self.entries.len() - 1;
+                let next = match self.selected {
+                    Some(i) => (i + 1).min(max_i),
+                    None => 0,
+                };
+                self.selected = Some(next);
+                self.ensure_selected_visible();
+                self.update_thumb_cache();
+                self.status = self.entries[next].name.clone();
+                (true, None)
+            }
+            KeyEvent::Enter => self.open_selected(),
+            KeyEvent::Backspace => {
+                self.filter_active = false;
+                self.filter_buf.clear();
+                if let Some((parent, _)) = self.cwd.rsplit_once('/') {
+                    self.cwd = String::from(parent);
+                } else {
+                    self.cwd.clear();
+                }
+                self.selected = None;
+                self.last_click = None;
+                self.refresh();
+                self.status = String::from("Up");
+                (true, None)
+            }
+            _ => (false, None),
         }
     }
 
@@ -2565,6 +2773,8 @@ impl FilesApp {
             // [<] Up dir
             if mx >= ox + 6 && mx < ox + 28 {
                 self.renaming = false;
+                self.filter_active = false;
+                self.filter_buf.clear();
                 if let Some((parent, _)) = self.cwd.rsplit_once('/') {
                     self.cwd = String::from(parent);
                 } else {
@@ -2731,6 +2941,22 @@ impl FilesApp {
                 self.status = String::from(if self.view_grid { "Grid view" } else { "List view" });
                 return (true, None);
             }
+            // Compact filter chip click in toolbar (clear when non-empty, or toggle active)
+            if (self.filter_active || !self.filter_buf.is_empty()) && view_x > ox + 394 {
+                let chip_x = ox + 336;
+                let chip_w = view_x.saturating_sub(chip_x + 4);
+                if mx >= chip_x && mx < chip_x + chip_w {
+                    if !self.filter_buf.is_empty() && mx >= chip_x + chip_w.saturating_sub(18) {
+                        self.filter_active = false;
+                        self.filter_buf.clear();
+                        self.apply_filter();
+                        self.status = String::from("Filter cleared");
+                    } else {
+                        self.filter_active = !self.filter_active;
+                    }
+                    return (true, None);
+                }
+            }
         }
 
         // Left Sidebar hit test
@@ -2741,6 +2967,8 @@ impl FilesApp {
                 self.cwd = String::from(FINDER_SIDEBAR_ITEMS[row].1);
                 self.selected = None;
                 self.renaming = false;
+                self.filter_active = false;
+                self.filter_buf.clear();
                 self.refresh();
                 self.status = format!("{}", FINDER_SIDEBAR_ITEMS[row].0);
                 return (true, None);
@@ -2881,6 +3109,30 @@ impl FilesApp {
         );
         if cw >= 390 {
             let view_x = ox + cw.saturating_sub(50);
+            if (self.filter_active || !self.filter_buf.is_empty()) && view_x > ox + 394 {
+                let chip_x = ox + 336;
+                let chip_w = view_x.saturating_sub(chip_x + 4);
+                let chip_bg = if self.filter_active {
+                    pal.accent
+                } else {
+                    Color::rgb(30, 128, 196)
+                };
+                fb.fill_rounded_rect(chip_x, by, chip_w, 18, 5, chip_bg);
+                fb.draw_rounded_rect_outline_alpha(chip_x, by, chip_w, 18, 5, color::WHITE, 64);
+                let chip_txt = if self.filter_active {
+                    format!("/{}_", self.filter_buf)
+                } else {
+                    format!("/{} x", self.filter_buf)
+                };
+                fb.draw_str_clipped(
+                    chip_x + 5,
+                    by + 5,
+                    chip_w.saturating_sub(10),
+                    &chip_txt,
+                    color::WHITE,
+                    None,
+                );
+            }
             draw_button(
                 fb,
                 view_x,
@@ -2931,6 +3183,7 @@ impl FilesApp {
             let cell_w = (ew.saturating_sub(8) / cols).max(32);
             let cell_h = 54usize;
             let max_rows = eh.saturating_sub(8) / cell_h;
+            self.visible_rows.set((cols * max_rows).max(cols));
             for (r_idx, item) in self
                 .entries
                 .iter()
@@ -2964,6 +3217,7 @@ impl FilesApp {
         } else {
             let row_h = 16usize;
             let max_rows = eh.saturating_sub(8) / row_h;
+            self.visible_rows.set(max_rows.max(1));
             for (r, item) in self
                 .entries
                 .iter()
@@ -2976,8 +3230,11 @@ impl FilesApp {
                 if self.selected == Some(idx) {
                     fb.fill_rect(ex + 2, ry, ew.saturating_sub(4), row_h, color::TASKBAR_TAB_ACTIVE);
                 }
+                let is_wapp = !item.is_dir && item.name.to_ascii_lowercase().ends_with(".wapp");
                 let (tag, tag_col) = if item.is_app {
                     ("[APP ]", pal.accent_bright)
+                } else if is_wapp {
+                    ("[WAPP]", color::DOT_GREEN)
                 } else if item.is_img {
                     ("[IMG ]", Color::rgb(236, 72, 153))
                 } else if item.is_lnk {
@@ -3026,6 +3283,16 @@ impl FilesApp {
                 for (ci, ch_val) in msg.chars().take(max_c).enumerate() {
                     fb.draw_char(ex + 6 + ci * 8, py + 8, ch_val, color::TERM_AMBER, None);
                 }
+            } else if self.filter_active {
+                let max_c = ew.saturating_sub(14) / 8;
+                let msg = format!(
+                    "Filter: /{}_  ({} match | Enter=Apply, Esc=Clear)",
+                    self.filter_buf,
+                    self.entries.len()
+                );
+                for (ci, ch_val) in msg.chars().take(max_c).enumerate() {
+                    fb.draw_char(ex + 6 + ci * 8, py + 8, ch_val, pal.accent_bright, None);
+                }
             } else if let Some(item) = self.selected.and_then(|i| self.entries.get(i)) {
                 let mut text_x = ex + 6;
                 if item.is_img {
@@ -3052,6 +3319,8 @@ impl FilesApp {
                 }
                 let preview = if item.is_app {
                     pkg::bundle_info(&item.name).unwrap_or_else(|| String::from("macOS .app bundle"))
+                } else if !item.is_dir && item.name.to_ascii_lowercase().ends_with(".wapp") {
+                    String::from("Signed WMOS .wapp bundle - [Open] to install")
                 } else if item.is_img {
                     if let Some((ref cpath, ref img)) = self.thumb_cache {
                         if cpath == &item.full_path {
@@ -3132,6 +3401,11 @@ impl AppStoreApp {
             status_line: String::from("Signed .wapp Store | Root CA Ed25519 verified | /disk/apps/"),
             status_is_error: false,
         }
+    }
+
+    pub fn sync_external_notice(&mut self, msg: String, is_err: bool) {
+        self.status_line = msg;
+        self.status_is_error = is_err;
     }
 
     fn draw_store_icon(fb: &mut Framebuffer, x: usize, y: usize, size: usize, app_id: &str) {
@@ -3348,9 +3622,10 @@ impl AppStoreApp {
                         }
                     }
                 } else {
-                    let ox_open = card_x + card_w.saturating_sub(118);
-                    let ox_del = card_x + card_w.saturating_sub(60);
-                    if mx >= ox_open && mx < ox_open + 52 {
+                    let ox_open = card_x + card_w.saturating_sub(146);
+                    let ox_dt = card_x + card_w.saturating_sub(94);
+                    let ox_del = card_x + card_w.saturating_sub(42);
+                    if mx >= ox_open && mx < ox_open + 46 {
                         match store_live::launch_app(item.id) {
                             Ok(out) => {
                                 let first = out.lines().next().unwrap_or("Launched");
@@ -3365,9 +3640,35 @@ impl AppStoreApp {
                             }
                         }
                     }
-                    if mx >= ox_del && mx < ox_del + 52 {
+                    if mx >= ox_dt && mx < ox_dt + 46 {
+                        if shortcuts::has_package_shortcut(item.id) {
+                            if shortcuts::remove_by_target_pkg(item.id) {
+                                self.status_is_error = false;
+                                self.status_line = format!("Unpinned {} from Desktop", item.id);
+                                return (true, Some(AppStoreAction::RefreshDesktop));
+                            }
+                            self.status_is_error = true;
+                            self.status_line = String::from("Desktop shortcut not found");
+                            return (true, None);
+                        } else {
+                            match shortcuts::add_package(item.id, None) {
+                                Ok(_) => {
+                                    self.status_is_error = false;
+                                    self.status_line = format!("Pinned {} -> Desktop", item.name);
+                                    return (true, Some(AppStoreAction::RefreshDesktop));
+                                }
+                                Err(e) => {
+                                    self.status_is_error = true;
+                                    self.status_line = String::from(e);
+                                    return (true, None);
+                                }
+                            }
+                        }
+                    }
+                    if mx >= ox_del && mx < ox_del + 36 {
                         match store_live::uninstall_app(item.id) {
                             Ok(()) => {
+                                shortcuts::remove_for_package(item.id);
                                 self.status_is_error = false;
                                 self.status_line = format!("Uninstalled {} (/disk/apps synced)", item.id);
                                 return (true, Some(AppStoreAction::RefreshDesktop));
@@ -3524,7 +3825,7 @@ impl AppStoreApp {
                 } else {
                     format!("{} | {} KB | {}", item.developer, item.size_kb, item.description)
                 };
-                let reserve = if inst { 174 } else { 118 };
+                let reserve = if inst { 200 } else { 118 };
                 let max_title_w = card_w.saturating_sub(reserve);
                 fb.draw_str_clipped(card_x + 46, cy + 7, max_title_w, &title, pal.text_primary, None);
                 fb.draw_str_clipped(
@@ -3547,20 +3848,30 @@ impl AppStoreApp {
                         pal.accent,
                     );
                 } else {
+                    let pinned = shortcuts::has_package_shortcut(item.id);
                     draw_button(
                         fb,
-                        card_x + card_w.saturating_sub(118),
+                        card_x + card_w.saturating_sub(146),
                         cy + 10,
-                        52,
+                        46,
                         20,
                         i18n::tr("OPEN", "运行"),
                         color::DOT_GREEN,
                     );
                     draw_button(
                         fb,
-                        card_x + card_w.saturating_sub(60),
+                        card_x + card_w.saturating_sub(94),
                         cy + 10,
-                        52,
+                        46,
+                        20,
+                        if pinned { i18n::tr("ON DT", "已钉") } else { i18n::tr("+DT", "+桌面") },
+                        if pinned { color::TERM_AMBER } else { pal.accent },
+                    );
+                    draw_button(
+                        fb,
+                        card_x + card_w.saturating_sub(42),
+                        cy + 10,
+                        36,
                         20,
                         i18n::tr("DEL", "卸载"),
                         color::DOT_RED,
@@ -4109,6 +4420,10 @@ pub enum SettingsAction {
     ToggleHttpd,
     ToggleVkb,
     ToggleContinuity,
+    ToggleAutoDhcp,
+    CycleMicroVmRam,
+    OtaConfirmSlot,
+    OtaRollback,
     SetBrightness(u8),
     SetVolume(u8),
     ToggleMute,
@@ -4281,16 +4596,44 @@ impl SettingsApp {
                 }
             }
             3 => {
-                // Tab 3: Bare-Metal PC Hardware Readiness & HTTP :8080 Service
-                if my >= py + 144 && my < py + 168 && mx >= px && mx < px + 220 {
+                // Tab 3: Bare-Metal PC Hardware Readiness, HTTP :8080 & Network/MicroVM Prefs
+                if my >= py + 122 && my < py + 146 && mx >= px && mx < px + 220usize.min(pw) {
                     return Some(SettingsAction::ToggleHttpd);
+                }
+                let net_card_y = py + 168;
+                let pill_y = net_card_y + 30;
+                let pill_gap = 6usize;
+                let pill_w = pw.saturating_sub(16 + pill_gap) / 2;
+                if pill_w >= 48 && my >= pill_y && my < pill_y + 24 {
+                    let p1_x = px + 8;
+                    let p2_x = p1_x + pill_w + pill_gap;
+                    if mx >= p1_x && mx < p1_x + pill_w {
+                        return Some(SettingsAction::ToggleAutoDhcp);
+                    }
+                    if mx >= p2_x && mx < p2_x + pill_w {
+                        return Some(SettingsAction::CycleMicroVmRam);
+                    }
                 }
             }
             _ => {
-                // Tab 4: Software Update (A/B OTA Preflight) & Crash Recovery
-                let crash_card_y = py + 146;
+                // Tab 4: Software Update (A/B OTA Preflight + Slot Controls) & Crash Recovery
+                let ota_card_y = py + 20;
+                let ota_btn_y = ota_card_y + 82;
+                let ota_btn_gap = 8usize;
+                let ota_btn_w = ((pw.saturating_sub(20 + ota_btn_gap)) / 2).clamp(80, 146);
+                if my >= ota_btn_y && my < ota_btn_y + 24 {
+                    let b1_x = px + 10;
+                    let b2_x = b1_x + ota_btn_w + ota_btn_gap;
+                    if mx >= b1_x && mx < b1_x + ota_btn_w {
+                        return Some(SettingsAction::OtaConfirmSlot);
+                    }
+                    if mx >= b2_x && mx < b2_x + ota_btn_w {
+                        return Some(SettingsAction::OtaRollback);
+                    }
+                }
+                let crash_card_y = py + 160;
                 let clear_btn_x = px + 10;
-                let clear_btn_y = crash_card_y + 62;
+                let clear_btn_y = crash_card_y + 58;
                 let clear_btn_w = 156usize.min(pw.saturating_sub(20));
                 if crate::arch::crash::status().has_dump
                     && mx >= clear_btn_x
@@ -4371,7 +4714,7 @@ impl SettingsApp {
                 ox + 14,
                 oy + ch.saturating_sub(22),
                 110,
-                "WMOS v65.0.0",
+                "WMOS v66.0.0",
                 pal.text_muted,
                 None,
             );
@@ -4593,7 +4936,7 @@ impl SettingsApp {
                 fb.fill_rounded_rect(px, about_y, pw, 64, 8, card_bg);
                 fb.draw_rounded_rect_outline(px, about_y, pw, 64, 8, pal.win_border);
                 let l1 = format!(
-                    "WMOS v65.0.0 Unified OS | {}x{} ({})",
+                    "WMOS v66.0.0 Unified OS | {}x{} ({})",
                     fb.width(),
                     fb.height(),
                     fb.resolution_tier()
@@ -4671,7 +5014,7 @@ impl SettingsApp {
                 fb.draw_str_clipped(bar_x + bar_w + 8, py + 122, 36, &bl, pal.text_primary, None);
             }
             3 => {
-                // Tab 3: Bare-Metal PC Hardware Readiness & Services
+                // Tab 3: Bare-Metal PC Hardware Readiness, Services & Network/MicroVM Prefs
                 let smp_s = crate::arch::smp::summary();
                 let (hid_k, hid_m, _, _) = crate::drivers::xhci::hid_stats();
                 let nic_name = crate::drivers::nic::active_kind().name();
@@ -4684,8 +5027,8 @@ impl SettingsApp {
                     pal.text_primary,
                     None,
                 );
-                fb.fill_rounded_rect(px, py + 24, pw, 108, 8, card_bg);
-                fb.draw_rounded_rect_outline(px, py + 24, pw, 108, 8, pal.win_border);
+                fb.fill_rounded_rect(px, py + 22, pw, 94, 8, card_bg);
+                fb.draw_rounded_rect_outline(px, py + 22, pw, 94, 8, pal.win_border);
                 let h1 = format!(
                     "CPU/SMP : {}/{} cores | Input: USB HID {}kbd/{}mouse + PS/2",
                     smp_s.online_cpus, smp_s.total_cpus, hid_k, hid_m
@@ -4700,10 +5043,10 @@ impl SettingsApp {
                     "Install : `install nvme --yes` or `install ahci --yes`",
                     "实机安装: 在终端执行 `install nvme --yes` 或 `install ahci --yes`",
                 );
-                fb.draw_str_clipped(px + 10, py + 34, pw.saturating_sub(20), &h1, color::TERM_GREEN, None);
-                fb.draw_str_clipped(px + 10, py + 54, pw.saturating_sub(20), &h2, pal.accent_bright, None);
-                fb.draw_str_clipped(px + 10, py + 74, pw.saturating_sub(20), &h3, pal.text_primary, None);
-                fb.draw_str_clipped(px + 10, py + 94, pw.saturating_sub(20), h4, color::TERM_AMBER, None);
+                fb.draw_str_clipped(px + 10, py + 30, pw.saturating_sub(20), &h1, color::TERM_GREEN, None);
+                fb.draw_str_clipped(px + 10, py + 48, pw.saturating_sub(20), &h2, pal.accent_bright, None);
+                fb.draw_str_clipped(px + 10, py + 66, pw.saturating_sub(20), &h3, pal.text_primary, None);
+                fb.draw_str_clipped(px + 10, py + 84, pw.saturating_sub(20), h4, color::TERM_AMBER, None);
 
                 let httpd_on = httpd::is_enabled();
                 let btn_lbl = if httpd_on {
@@ -4712,19 +5055,91 @@ impl SettingsApp {
                     "HTTP :8080 [OFF] - Click Start"
                 };
                 let btn_w = 220usize.min(pw);
-                fb.fill_rounded_rect(px, py + 144, btn_w, 24, 6, if httpd_on { color::DOT_GREEN } else { card_bg });
-                fb.draw_rounded_rect_outline(px, py + 144, btn_w, 24, 6, pal.win_border);
+                fb.fill_rounded_rect(px, py + 122, btn_w, 24, 6, if httpd_on { color::DOT_GREEN } else { card_bg });
+                fb.draw_rounded_rect_outline(px, py + 122, btn_w, 24, 6, pal.win_border);
                 fb.draw_str_clipped(
                     px + 10,
-                    py + 152,
+                    py + 130,
                     btn_w.saturating_sub(16),
                     btn_lbl,
                     if httpd_on { color::WHITE } else { pal.text_primary },
                     None,
                 );
+
+                // Network & MicroVM System Preferences Card
+                let p = crate::prefs::get();
+                let dns_str = if p.dns_ip == [0, 0, 0, 0] {
+                    String::from("Auto (DHCP)")
+                } else {
+                    format!(
+                        "{}.{}.{}.{}:{}",
+                        p.dns_ip[0], p.dns_ip[1], p.dns_ip[2], p.dns_ip[3], p.dns_port
+                    )
+                };
+                fb.draw_str_clipped(
+                    px,
+                    py + 152,
+                    pw,
+                    i18n::tr("Network & MicroVM Prefs:", "网络与 MicroVM 系统配置:"),
+                    pal.text_primary,
+                    None,
+                );
+                let net_card_y = py + 168;
+                let net_card_h = 84usize;
+                fb.fill_rounded_rect(px, net_card_y, pw, net_card_h, 8, card_bg);
+                fb.draw_rounded_rect_outline(px, net_card_y, pw, net_card_h, 8, pal.win_border);
+                let host_dns_line = format!("Host: {} | DNS: {}", p.hostname, dns_str);
+                fb.draw_str_clipped(
+                    px + 10,
+                    net_card_y + 10,
+                    pw.saturating_sub(20),
+                    &host_dns_line,
+                    pal.accent_bright,
+                    None,
+                );
+
+                let pill_y = net_card_y + 30;
+                let pill_gap = 6usize;
+                let pill_w = pw.saturating_sub(16 + pill_gap) / 2;
+                if pill_w >= 48 {
+                    let p1_x = px + 8;
+                    let p2_x = p1_x + pill_w + pill_gap;
+                    let dhcp_lbl = if p.auto_dhcp {
+                        i18n::tr("Auto-DHCP: ON", "自动DHCP: 开")
+                    } else {
+                        i18n::tr("Auto-DHCP: OFF", "自动DHCP: 关")
+                    };
+                    draw_button(
+                        fb,
+                        p1_x,
+                        pill_y,
+                        pill_w,
+                        24,
+                        dhcp_lbl,
+                        if p.auto_dhcp { color::DOT_GREEN } else { pal.surface_alt },
+                    );
+                    let vm_lbl = if pill_w >= 146 {
+                        format!("MicroVM RAM: {}M", p.microvm_ram_mib)
+                    } else {
+                        format!("VM RAM: {}M", p.microvm_ram_mib)
+                    };
+                    draw_button(fb, p2_x, pill_y, pill_w, 24, &vm_lbl, pal.accent);
+                }
+
+                fb.draw_str_clipped(
+                    px + 10,
+                    net_card_y + 62,
+                    pw.saturating_sub(20),
+                    i18n::tr(
+                        "Saved to /disk/wmos-prefs.cfg | Click pills to toggle/cycle",
+                        "已关联 /disk/wmos-prefs.cfg | 点击按钮即时保存",
+                    ),
+                    pal.text_muted,
+                    None,
+                );
             }
             _ => {
-                // Tab 4: Software Update (A/B OTA Preflight) & Crash Recovery
+                // Tab 4: Software Update (A/B OTA Preflight + Slot Controls) & Crash Recovery
                 let ab = crate::ota::ab::status();
                 let (ota_pk, custom_key) = crate::ota::active_pubkey();
                 let pk_hex = crate::crypto::ed25519::hex_encode(&ota_pk);
@@ -4741,8 +5156,8 @@ impl SettingsApp {
                     pal.text_primary,
                     None,
                 );
-                let ota_card_y = py + 22;
-                let ota_card_h = 98usize;
+                let ota_card_y = py + 20;
+                let ota_card_h = 116usize;
                 fb.fill_rounded_rect(px, ota_card_y, pw, ota_card_h, 8, card_bg);
                 fb.draw_rounded_rect_outline(px, ota_card_y, pw, ota_card_h, 8, pal.win_border);
 
@@ -4784,34 +5199,58 @@ impl SettingsApp {
                 let text_w = pw.saturating_sub(20);
                 fb.draw_str_clipped(
                     px + 10,
-                    ota_card_y + 10,
+                    ota_card_y + 8,
                     text_w,
                     &slot_line,
                     if ab.confirmed { color::TERM_GREEN } else { color::TERM_AMBER },
                     None,
                 );
-                fb.draw_str_clipped(px + 10, ota_card_y + 30, text_w, &ver_line, pal.text_primary, None);
+                fb.draw_str_clipped(px + 10, ota_card_y + 25, text_w, &ver_line, pal.text_primary, None);
                 fb.draw_str_clipped(
                     px + 10,
-                    ota_card_y + 50,
+                    ota_card_y + 42,
                     text_w,
                     &preflight_line,
                     if preflight_ready { pal.accent_bright } else { color::TERM_AMBER },
                     None,
                 );
-                fb.draw_str_clipped(px + 10, ota_card_y + 70, text_w, &key_line, pal.text_muted, None);
+                fb.draw_str_clipped(px + 10, ota_card_y + 59, text_w, &key_line, pal.text_muted, None);
+
+                let ota_btn_y = ota_card_y + 82;
+                let ota_btn_gap = 8usize;
+                let ota_btn_w = ((pw.saturating_sub(20 + ota_btn_gap)) / 2).clamp(80, 146);
+                let b1_x = px + 10;
+                let b2_x = b1_x + ota_btn_w + ota_btn_gap;
+                draw_button(
+                    fb,
+                    b1_x,
+                    ota_btn_y,
+                    ota_btn_w,
+                    24,
+                    i18n::tr("Confirm Slot", "确认当前槽"),
+                    color::DOT_GREEN,
+                );
+                draw_button(
+                    fb,
+                    b2_x,
+                    ota_btn_y,
+                    ota_btn_w,
+                    24,
+                    i18n::tr("Rollback", "回滚槽位"),
+                    color::TERM_AMBER,
+                );
 
                 // Crash Recovery & System Health section
                 fb.draw_str_clipped(
                     px,
-                    py + 128,
+                    py + 144,
                     pw,
                     i18n::tr("Crash Recovery & System Health:", "崩溃恢复与黑匣子健康状态:"),
                     pal.text_primary,
                     None,
                 );
-                let crash_card_y = py + 146;
-                let crash_card_h = 96usize;
+                let crash_card_y = py + 160;
+                let crash_card_h = 92usize;
                 fb.fill_rounded_rect(px, crash_card_y, pw, crash_card_h, 8, card_bg);
                 fb.draw_rounded_rect_outline(px, crash_card_y, pw, crash_card_h, 8, pal.win_border);
 
@@ -4826,14 +5265,14 @@ impl SettingsApp {
                     let detail = csum.unwrap_or_else(|| {
                         String::from("Dump present at /disk/crash/last.dmp (run `crash show`)")
                     });
-                    fb.draw_str_clipped(px + 10, crash_card_y + 12, text_w, &hdr, color::TERM_AMBER, None);
-                    fb.draw_str_clipped(px + 10, crash_card_y + 34, text_w, &detail, pal.text_primary, None);
+                    fb.draw_str_clipped(px + 10, crash_card_y + 10, text_w, &hdr, color::TERM_AMBER, None);
+                    fb.draw_str_clipped(px + 10, crash_card_y + 30, text_w, &detail, pal.text_primary, None);
 
                     let btn_w = 156usize.min(text_w);
                     draw_button(
                         fb,
                         px + 10,
-                        crash_card_y + 62,
+                        crash_card_y + 58,
                         btn_w,
                         22,
                         i18n::tr("Clear Crash Dump", "清除崩溃转储"),
@@ -4848,15 +5287,15 @@ impl SettingsApp {
                         "Black-Box Ring: {} B buffered | Path: /disk/crash/last.dmp",
                         cst.ring_bytes
                     );
-                    fb.draw_str_clipped(px + 10, crash_card_y + 12, text_w, hdr, color::TERM_GREEN, None);
-                    fb.draw_str_clipped(px + 10, crash_card_y + 34, text_w, &ring_line, pal.text_primary, None);
+                    fb.draw_str_clipped(px + 10, crash_card_y + 10, text_w, hdr, color::TERM_GREEN, None);
+                    fb.draw_str_clipped(px + 10, crash_card_y + 30, text_w, &ring_line, pal.text_primary, None);
                     let note = self.health_notice.as_deref().unwrap_or_else(|| {
                         i18n::tr(
                             "Shell: `crash summary` / `sysota status`",
                             "终端命令: `crash summary` / `sysota status`",
                         )
                     });
-                    fb.draw_str_clipped(px + 10, crash_card_y + 58, text_w, note, pal.text_muted, None);
+                    fb.draw_str_clipped(px + 10, crash_card_y + 54, text_w, note, pal.text_muted, None);
                 }
             }
         }
