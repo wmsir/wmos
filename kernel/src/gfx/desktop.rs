@@ -8973,27 +8973,21 @@ impl ActivityMonitorState {
         let bar_y = oy + 8;
         let bar_h = 26usize;
 
-        let (tab_bar, force_quit_btn) = if self.tab == MonitorTab::Cpu {
-            let fq_w = if inner_w >= 320 {
-                80usize
-            } else if inner_w >= 248 {
-                64usize
-            } else {
-                0usize
-            };
-            let tab_w = inner_w
-                .saturating_sub(if fq_w > 0 { fq_w + 8 } else { 0 })
-                .min(288);
-            let fq = if fq_w > 0 {
-                Some((x0 + inner_w.saturating_sub(fq_w), bar_y + 1, fq_w, 24))
-            } else {
-                None
-            };
-            ((x0, bar_y, tab_w, bar_h), fq)
+        let fq_w = if inner_w >= 320 {
+            80usize
+        } else if inner_w >= 248 {
+            64usize
         } else {
-            let tab_w = inner_w.min(312);
-            let tab_x = x0 + inner_w.saturating_sub(tab_w) / 2;
-            ((tab_x, bar_y, tab_w, bar_h), None)
+            0usize
+        };
+        let tab_w = inner_w
+            .saturating_sub(if fq_w > 0 { fq_w + 8 } else { 0 })
+            .min(288);
+        let tab_bar = (x0, bar_y, tab_w, bar_h);
+        let force_quit_btn = if self.tab == MonitorTab::Cpu && fq_w > 0 {
+            Some((x0 + inner_w.saturating_sub(fq_w), bar_y + 1, fq_w, 24))
+        } else {
+            None
         };
 
         let kpi_y = bar_y + bar_h + 6;
@@ -11370,6 +11364,12 @@ pub fn monitor_v69_selftest() -> bool {
         );
         true
     } else {
+        crate::serial_println!(
+            "[wmos] monitor_v69 selftest fail tabs={} sparkline={} proc_table={}",
+            tabs_ok,
+            sparkline_ok,
+            proc_table_ok
+        );
         false
     }
 }
