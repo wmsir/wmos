@@ -1394,6 +1394,22 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - `kernel-aarch64/src/apps_ui.rs` 同步将 ARM64 `SysMon` 升级为 `CPU · MEM · BUS` 顶栏 + 分组遥测行 + 渐变柱状图，并将 `Files` 升级为 `KIND`/`NAME`/`SIZE` 列头与斑马底纹行。
 - **集成自检与 CI 覆盖（[kernel/src/main.rs](../kernel/src/main.rs)、[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：新增 **`[wmos] h19_v69 selftest ok calendar=ok productivity=ok media_comms=ok monitor=ok`**，同步纳入 UEFI Boot #1、冷重启 Boot #2 与 Stage `[6e/6]` 断言；全栈版本升至 **`69.0.0` / `26M6900`**。
 
+### 5.72 系统默认内置文本编辑器 Pro 与双架构全链路直达（`v70.0.0`）
+
+- **默认内置文本编辑器 Pro 核心（[kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs) `NotepadApp`）**：
+  - **多标签文档管理（`MAX_EDITOR_TABS = 6`、`NOTEPAD_TAB_BAR_H = 22`）**：新增 `EditorDocTab` 与文档标签栏（显示文件名、未保存圆点、单标签 `×` 关闭与 `+` 新建标签），实现 `has_multiple_tabs()`、`new_tab()`、`close_active_tab()`、`switch_tab()` 与 `Ctrl+T`/`Ctrl+W` 快捷键；打开已开启文件直接聚焦对应标签。
+  - **真局部文本选区（鼠标拖拽 + 双击选词 + `Shift+方向键`）**：新增 `sel_anchor: Option<usize>`、`selection_range()`、`hit_test_editor_byte()`、`word_range_at()`、`handle_mouse_drag()` 与 `end_mouse_drag()`；支持鼠标拖拽框选、`<= 40` tick 双击选词（支持连续 ASCII 标识符与中文词段）及 `Shift+Up/Down/Left/Right/Home/End` 扩展选区；`Ctrl+C`/`Ctrl+X`/`Ctrl+V`、`Backspace`/`Delete` 与 `B`/`` ` `` 格式按钮全面支持局部选区操作。
+  - **真正的文件选择器（`Ctrl+O`）与另存为（`SaveAs`）**：工具栏升级为 8 枚紧凑按钮（`Notes`/`New`/`Open`/`Save`/`SaveAs`/`MD`/`PDF`/`Find`）；`open_file_picker()` 提供毛玻璃浮层浏览 RAMFS 与 `/disk/` 文本/代码/配置文件（支持实时搜索、滚轮与语言徽章一键开入标签）；`open_save_as()` 提供内联路径输入条支持保存至任意可写路径并刷新标签名。
+  - **纯整数语法高亮与专业编辑增强**：新增 `EditorLang`（`Plain`/`Markdown`/`Rust`/`C`/`JavaScript`/`Python`/`Config`/`Html`/`Shell`）与 `classify_syntax_line()` 浅/深双主题配色；新增 `open_goto_line()`（`Ctrl+G` 跳转行）、`Wrap` 自动换行切换、`Ctrl+/` 注释切换、`Dup` 复制当前行及 `A-`/`A+`（`Ctrl+-`/`Ctrl+=`/`Ctrl+0`）3 档字号缩放，底部状态栏展示行列、字数、选区计数、`Wrap`/`LN` 与 `UTF-8 · LF · <Lang>`；新增 `text_editor_v70_selftest()`（输出 `[wmos] text_editor_v70 selftest ok tabs=ok selection=ok syntax=ok save_open=ok goto=ok`）。
+- **键盘 `Shift+导航`、Shell `edit`/`nano`/`vi` 顶层命令与桌面拖拽集成（[kernel/src/drivers/keyboard.rs](../kernel/src/drivers/keyboard.rs)、[kernel/src/shell.rs](../kernel/src/shell.rs)、[kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs)、[kernel/src/gfx/plugin.rs](../kernel/src/gfx/plugin.rs)）**：
+  - `keyboard.rs` 新增 `KeyEvent::{ShiftUp, ShiftDown, ShiftLeft, ShiftRight, ShiftHome, ShiftEnd}` 与 `decode_nav_with_shift()`，同步接入 PS/2 `0xE0` 与 USB HID 协议解码。
+  - `shell.rs` 新增顶层命令 **`edit` / `nano` / `vi` / `textedit` / `notepad`**（支持 `[file]` 路径解析与创建打开、`--selftest` 及无参直启文本编辑器，输出 `[wmos] editor open path=<path>` / `[wmos] editor open default`），并新增 `is_text_editor_ext()`（优先于媒体识别将 19 类文本/代码/配置扩展名含 `.ts` 路由至文本编辑器）。
+  - `plugin.rs` 将 `TAB_LABELS[3]` 统一为 `"TextEdit"`（中文 `"文本编辑器"`）；`desktop.rs` 接入窗口 3 鼠标拖拽选区状态 `dragging_notepad_sel`、多标签感知 `Ctrl+W`（多标签先关当前标签）、`Ctrl+T`/`Ctrl+O`/`Ctrl+G` 与 `Shift+导航` 路由、`File -> New Document` 与右键新建直开新标签，并新增 `editor_v70_desktop_selftest()`（输出 `[wmos] editor_v70_desktop selftest ok shift_keys=ok shell_edit=ok drag_sel=ok`）。
+- **原生 ARM64 零分配内置文本编辑器（[kernel-aarch64/src/apps_ui.rs](../kernel-aarch64/src/apps_ui.rs)、[kernel-aarch64/src/main.rs](../kernel-aarch64/src/main.rs)）**：
+  - `apps_ui.rs` 新增 5 号内置应用 `ArmActiveApp::TextEditor`（`"Editor"`、`draw_icon_editor` 超椭圆图标与 `draw_editor_pane` Liquid Glass 编辑器，覆盖 Desktop/Tablet/Phone 三形态与侧栏/Dock），基于 `.bss` 静态 `ArmEditorState`（4 KiB 零堆分配缓冲 + 自旋锁）提供 `editor_open_bytes`/`editor_set_text`/`editor_append_line`/`editor_snapshot`/`editor_mark_saved`，带行号槽、纯整数语法着色与状态栏。
+  - `kernel-aarch64/src/main.rs` 新增 ARM64 Shell 命令 **`edit` / `nano` / `editor`**（支持 `edit`、`edit <path>`、`edit write <path> <text>` 实时读写 VFS 并渲染至 VirtIO-GPU）与 `ui editor` 视图切换，开机执行 `editor_vfs_roundtrip_selftest()` 输出 **`[wmos-arm64] editor_v70 selftest ok vfs_edit=ok render=ok`**。
+- **集成自检与 CI 覆盖（[kernel/src/main.rs](../kernel/src/main.rs)、[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：新增 **`[wmos] h20_v70 selftest ok text_editor=ok desktop_editor=ok`** 及 ARM64 `editor_v70` 标记，全线纳入 UEFI Boot #1、Boot #2 冷重启、Stage `[6e/6]` 与 ARM64 校验；全栈版本升至 **`70.0.0` / `26M7000`**。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系

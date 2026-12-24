@@ -1,4 +1,4 @@
-//! WMOS v69.0.0 Native ARM64 (`aarch64-unknown-none`) Bare-Metal Microkernel Port.
+//! WMOS v70.0.0 Native ARM64 (`aarch64-unknown-none`) Bare-Metal Microkernel Port.
 //!
 //! Targets QEMU `virt` (`-M virt -cpu cortex-a72`), Android 13–15 AVF/pKVM virtual machines,
 //! and ARM64 SBCs/Apple Silicon guests with real PL011 UART I/O, ARM64 system register
@@ -236,6 +236,86 @@ fn collect_desktop_telemetry(
     }
 }
 
+fn render_arm_ui(
+    form: apps_ui::ArmFormFactor,
+    active_app: apps_ui::ArmActiveApp,
+) -> Option<(u32, u32, bool)> {
+    let g = gpu::info()?;
+    let hst = alloc_heap::stats();
+    let term_lines: [&str; 3] = [
+        "WMOS v70.0.0 ARM64 Unified Shell",
+        "GICv2 + 4MiB Heap + VFS + VirtIO-Blk/Net",
+        "Multi-Form Desktop/Tablet/Phone Engine",
+    ];
+    let view = apps_ui::ArmShellView {
+        version: "v70.0.0",
+        form_factor: form,
+        active_app,
+        el: current_el(),
+        midr: midr_el1(),
+        timer_mhz: cntfrq_el0() / 1_000_000,
+        uptime_ms: gic::uptime_ms(),
+        irq_ticks: gic::ticks(),
+        heap_used_kib: hst.used_bytes / 1024,
+        heap_total_kib: hst.total_bytes / 1024,
+        vfs_files: vfs::file_count(),
+        virtio_blk_sectors: virtio_blk::info().map(|b| b.sectors).unwrap_or(0),
+        virtio_net_mac: virtio_net::info().map(|n| n.mac),
+        terminal_lines: &term_lines,
+    };
+    apps_ui::render_unified_ui(
+        gpu::framebuffer_mut(),
+        g.width as usize,
+        g.height as usize,
+        &view,
+    );
+    let flushed = gpu::flush();
+    Some((g.width, g.height, flushed))
+}
+
+fn editor_vfs_roundtrip_selftest() -> bool {
+    let probe_path = "/tmp/__editor_v70_probe.txt";
+    let initial = b"# WMOS v70 ARM64 Editor\nmode=live\n";
+    let _ = vfs::remove(probe_path);
+    if vfs::write(probe_path, initial) != Ok(initial.len()) {
+        return false;
+    }
+    let read_back = match vfs::read(probe_path) {
+        Some(b) => b,
+        None => {
+            let _ = vfs::remove(probe_path);
+            return false;
+        }
+    };
+    if read_back.as_slice() != initial {
+        let _ = vfs::remove(probe_path);
+        return false;
+    }
+    apps_ui::editor_open_bytes(probe_path, &read_back);
+    if !apps_ui::editor_append_line("verified=true") {
+        let _ = vfs::remove(probe_path);
+        return false;
+    }
+    let (snap_path, snap_text, snap_dirty) = apps_ui::editor_snapshot();
+    if snap_path != probe_path || !snap_dirty || !snap_text.contains("verified=true") {
+        let _ = vfs::remove(probe_path);
+        return false;
+    }
+    let saved_ok = vfs::write(probe_path, snap_text.as_bytes()) == Ok(snap_text.len());
+    let verified_ok = saved_ok
+        && vfs::read(probe_path)
+            .map(|b| b.as_slice() == snap_text.as_bytes())
+            .unwrap_or(false);
+    apps_ui::editor_mark_saved();
+    let clean_ok = !apps_ui::editor_snapshot().2;
+    let _ = vfs::remove(probe_path);
+
+    if let Some(os_rel) = vfs::read("/etc/os-release") {
+        apps_ui::editor_open_bytes("/etc/os-release", &os_rel);
+    }
+    verified_ok && clean_ok
+}
+
 fn exec_cmd(line: &str) {
     let trimmed = line.trim();
     if trimmed.is_empty() {
@@ -247,10 +327,10 @@ fn exec_cmd(line: &str) {
     uprintln!("[wmos-arm64] cmd: {}", trimmed);
     match cmd {
         "help" => {
-            uprintln!("WMOS ARM64 Shell commands: help | uname | cpuinfo | timer | irq | heap | ls [dir] | cat <path> | blk | net | mmu | mmulive | el0 | el0live | dtb | soc | coretest | virtio | gui | ui <desktop|tablet|phone> | sha256 <text> | poweroff");
+            uprintln!("WMOS ARM64 Shell commands: help | uname | cpuinfo | timer | irq | heap | ls [dir] | cat <path> | edit [path] | edit write <path> <text> | blk | net | mmu | mmulive | el0 | el0live | dtb | soc | coretest | virtio | gui | ui <desktop|tablet|phone|editor> | sha256 <text> | poweroff");
         }
         "uname" => {
-            uprintln!("WMOS aarch64 v69.0.0 Native ARM64-EL{} (AVF/pKVM + QEMU virt)", current_el());
+            uprintln!("WMOS aarch64 v70.0.0 Native ARM64-EL{} (AVF/pKVM + QEMU virt)", current_el());
         }
         "mmulive" => {
             let ok = mmu_live::mmu_live_selftest();
@@ -328,6 +408,77 @@ fn exec_cmd(line: &str) {
                 uprintln!("[wmos-arm64] cat {} err=ENOENT", rest);
             }
         }
+        "edit" | "nano" | "editor" => {
+            if rest.is_empty() {
+                let default_path = "/etc/os-release";
+                if let Some(bytes) = vfs::read(default_path) {
+                    apps_ui::editor_open_bytes(default_path, &bytes);
+                }
+                let _ = render_arm_ui(
+                    apps_ui::ArmFormFactor::Desktop,
+                    apps_ui::ArmActiveApp::TextEditor,
+                );
+                let (path, text, _) = apps_ui::editor_snapshot();
+                let line_cnt = text.lines().count().max(1);
+                uprintln!(
+                    "[wmos-arm64] editor open path={} lines={} bytes={}",
+                    path,
+                    line_cnt,
+                    text.len()
+                );
+            } else if rest == "write" {
+                uprintln!("usage: edit [path] | edit write <path> <text>");
+            } else if let Some(after_write) = rest.strip_prefix("write ") {
+                let mut wparts = after_write.trim_start().splitn(2, ' ');
+                let path = wparts.next().unwrap_or("").trim();
+                let text = wparts.next().unwrap_or("");
+                if path.is_empty() {
+                    uprintln!("usage: edit write <path> <text>");
+                } else {
+                    match vfs::write(path, text.as_bytes()) {
+                        Ok(written) => {
+                            apps_ui::editor_open_bytes(path, text.as_bytes());
+                            apps_ui::editor_mark_saved();
+                            let _ = render_arm_ui(
+                                apps_ui::ArmFormFactor::Desktop,
+                                apps_ui::ArmActiveApp::TextEditor,
+                            );
+                            uprintln!(
+                                "[wmos-arm64] editor saved path={} bytes={}",
+                                path,
+                                written
+                            );
+                        }
+                        Err(reason) => {
+                            uprintln!(
+                                "[wmos-arm64] editor save err path={} reason={}",
+                                path,
+                                reason
+                            );
+                        }
+                    }
+                }
+            } else {
+                let path = rest;
+                let byte_len = if let Some(bytes) = vfs::read(path) {
+                    let n = bytes.len();
+                    apps_ui::editor_open_bytes(path, &bytes);
+                    n
+                } else {
+                    apps_ui::editor_set_text(path, "");
+                    0
+                };
+                let _ = render_arm_ui(
+                    apps_ui::ArmFormFactor::Desktop,
+                    apps_ui::ArmActiveApp::TextEditor,
+                );
+                uprintln!(
+                    "[wmos-arm64] editor open path={} bytes={}",
+                    path,
+                    byte_len
+                );
+            }
+        }
         "blk" => {
             if let Some(b) = virtio_blk::info() {
                 let mut sec = [0u8; 512];
@@ -354,46 +505,34 @@ fn exec_cmd(line: &str) {
             }
         }
         "ui" => {
-            let (form, form_name) = match rest {
-                "tablet" => (apps_ui::ArmFormFactor::Tablet, "tablet"),
-                "phone" => (apps_ui::ArmFormFactor::Phone, "phone"),
-                _ => (apps_ui::ArmFormFactor::Desktop, "desktop"),
+            let (form, active_app, form_name) = match rest {
+                "tablet" => (
+                    apps_ui::ArmFormFactor::Tablet,
+                    apps_ui::ArmActiveApp::Overview,
+                    "tablet",
+                ),
+                "phone" => (
+                    apps_ui::ArmFormFactor::Phone,
+                    apps_ui::ArmActiveApp::Overview,
+                    "phone",
+                ),
+                "editor" => (
+                    apps_ui::ArmFormFactor::Desktop,
+                    apps_ui::ArmActiveApp::TextEditor,
+                    "editor",
+                ),
+                _ => (
+                    apps_ui::ArmFormFactor::Desktop,
+                    apps_ui::ArmActiveApp::Overview,
+                    "desktop",
+                ),
             };
-            if let Some(g) = gpu::info() {
-                let hst = alloc_heap::stats();
-                let term_lines: [&str; 3] = [
-                    "WMOS v69.0.0 ARM64 Unified Shell",
-                    "GICv2 + 4MiB Heap + VFS + VirtIO-Blk/Net",
-                    "Multi-Form Desktop/Tablet/Phone Engine",
-                ];
-                let view = apps_ui::ArmShellView {
-                    version: "v69.0.0",
-                    form_factor: form,
-                    active_app: apps_ui::ArmActiveApp::Overview,
-                    el: current_el(),
-                    midr: midr_el1(),
-                    timer_mhz: cntfrq_el0() / 1_000_000,
-                    uptime_ms: gic::uptime_ms(),
-                    irq_ticks: gic::ticks(),
-                    heap_used_kib: hst.used_bytes / 1024,
-                    heap_total_kib: hst.total_bytes / 1024,
-                    vfs_files: vfs::file_count(),
-                    virtio_blk_sectors: virtio_blk::info().map(|b| b.sectors).unwrap_or(0),
-                    virtio_net_mac: virtio_net::info().map(|n| n.mac),
-                    terminal_lines: &term_lines,
-                };
-                apps_ui::render_unified_ui(
-                    gpu::framebuffer_mut(),
-                    g.width as usize,
-                    g.height as usize,
-                    &view,
-                );
-                let flushed = gpu::flush();
+            if let Some((w, h, flushed)) = render_arm_ui(form, active_app) {
                 uprintln!(
                     "[wmos-arm64] ui ok form={} {}x{} flush={}",
                     form_name,
-                    g.width,
-                    g.height,
+                    w,
+                    h,
                     if flushed { "ok" } else { "err" }
                 );
             } else {
@@ -466,7 +605,7 @@ fn exec_cmd(line: &str) {
 
 #[no_mangle]
 pub extern "C" fn kmain_aarch64() -> ! {
-    uprintln!("[wmos-arm64] boot ok (v69.0.0)");
+    uprintln!("[wmos-arm64] boot ok (v70.0.0)");
     let el = current_el();
     let midr = midr_el1();
     let part = (midr >> 4) & 0xFFF;
@@ -495,6 +634,8 @@ pub extern "C" fn kmain_aarch64() -> ! {
     let blk_st_ok = virtio_blk::virtio_blk_selftest();
     let net_st_ok = virtio_net::virtio_net_selftest();
     let ui_st_ok = apps_ui::apps_ui_selftest();
+    let (ed_buf_ok, ed_render_ok) = apps_ui::editor_v70_selftest_status();
+    let ed_vfs_ok = ed_buf_ok && editor_vfs_roundtrip_selftest();
     uprintln!(
         "[wmos-arm64] p2 selftest ok exc={} gic={} heap={} vfs={} blk_st={} net_st={} apps_ui={}",
         if exc::is_initialized() { "ok" } else { "err" },
@@ -504,6 +645,12 @@ pub extern "C" fn kmain_aarch64() -> ! {
         if blk_st_ok { "ok" } else { "err" },
         if net_st_ok { "ok" } else { "err" },
         if ui_st_ok { "ok" } else { "err" }
+    );
+    uprintln!(
+        "[wmos-arm64] editor_v70 selftest {} vfs_edit={} render={}",
+        if ed_vfs_ok && ed_render_ok { "ok" } else { "err" },
+        if ed_vfs_ok { "ok" } else { "err" },
+        if ed_render_ok { "ok" } else { "err" }
     );
     let core_ok = wmos_core::wmos_core_selftest();
     let mmu_ok = mmu::mmu_selftest();
@@ -585,7 +732,7 @@ pub extern "C" fn kmain_aarch64() -> ! {
     uprintln!("[wmos-arm64] ready");
     uprint!("wmos-arm64> ");
 
-    let mut line_buf = [0u8; 128];
+    let mut line_buf = [0u8; 256];
     let mut len = 0usize;
     loop {
         if let Some(b) = Pl011::getc() {

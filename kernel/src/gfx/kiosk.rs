@@ -103,7 +103,7 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
     );
 
     // Subtle frosted version badge
-    let ver_str = "v69.0.0";
+    let ver_str = "v70.0.0";
     let ver_tw = ttf::text_width_px(ver_str, 11);
     let ver_w = ver_tw + 16;
     let ver_x = 38 + title_w + 12;

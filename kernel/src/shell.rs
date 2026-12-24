@@ -38,11 +38,12 @@ const MAX_INPUT_LEN: usize = 256;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 201] = [
+const COMMANDS: [&str; 206] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "calendar", "remind", "timer", "acpi",
     "power", "usb", "ext4", "gpu", "space", "backup", "sleep", "true", "false", "seq", "expr",
     "pwd", "cd", "ls", "ll", "mkdir", "rmdir", "cp", "mv", "rm", "touch", "cat", "write", "append",
+    "edit", "nano", "vi", "textedit", "notepad",
     "head", "tail", "wc", "grep", "find", "diff", "sort", "uniq", "tee", "hexdump", "xxd", "tree",
     "stat", "sha256", "df", "env", "export", "unset", "alias", "unalias", "history", "pbcopy",
     "pbpaste", "open", "exec", "spawn", "jobs", "wait", "kill", "proctest", "ipctest", "winsrv",
@@ -174,7 +175,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v69.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v70.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -356,21 +357,21 @@ impl TerminalState {
                 }
                 ShellAction::None
             }
-            KeyEvent::Home | KeyEvent::Ctrl(b'a') => {
+            KeyEvent::Home | KeyEvent::ShiftHome | KeyEvent::Ctrl(b'a') => {
                 self.cursor_pos = 0;
                 ShellAction::None
             }
-            KeyEvent::End | KeyEvent::Ctrl(b'e') => {
+            KeyEvent::End | KeyEvent::ShiftEnd | KeyEvent::Ctrl(b'e') => {
                 self.cursor_pos = self.input.len();
                 ShellAction::None
             }
-            KeyEvent::Left => {
+            KeyEvent::Left | KeyEvent::ShiftLeft => {
                 if self.cursor_pos > 0 {
                     self.cursor_pos -= 1;
                 }
                 ShellAction::None
             }
-            KeyEvent::Right => {
+            KeyEvent::Right | KeyEvent::ShiftRight => {
                 if self.cursor_pos < self.input.len() {
                     self.cursor_pos += 1;
                 }
@@ -426,6 +427,8 @@ impl TerminalState {
                 ShellAction::None
             }
             KeyEvent::Ctrl(_)
+            | KeyEvent::ShiftUp
+            | KeyEvent::ShiftDown
             | KeyEvent::F1
             | KeyEvent::F2
             | KeyEvent::F3
@@ -548,9 +551,36 @@ impl TerminalState {
                 let clean_prefix = prefix.trim_start_matches('/');
                 let mut candidates: Vec<String> = Vec::new();
                 if first == "open" {
-                    for &app in &APP_NAMES {
+                    for &app in APP_NAMES.iter().chain(["edit", "editor", "textedit"].iter()) {
                         if app.starts_with(prefix) {
                             candidates.push(String::from(app));
+                        }
+                    }
+                    for dir in fs::list_dirs() {
+                        if dir.starts_with(clean_prefix) {
+                            candidates.push(if has_leading_slash {
+                                format!("/{}", dir)
+                            } else {
+                                dir
+                            });
+                        }
+                    }
+                    for entry in fs::list() {
+                        if entry.name.starts_with(clean_prefix) {
+                            candidates.push(if has_leading_slash {
+                                format!("/{}", entry.name)
+                            } else {
+                                entry.name
+                            });
+                        }
+                    }
+                    for entry in fs::list_disk() {
+                        if entry.name.starts_with(clean_prefix) {
+                            candidates.push(if has_leading_slash {
+                                format!("/{}", entry.name)
+                            } else {
+                                entry.name
+                            });
                         }
                     }
                 } else if first == "theme" {
@@ -717,6 +747,12 @@ impl TerminalState {
         }
     }
 
+    /// Executes a shell command line programmatically and returns its [`ShellAction`].
+    #[allow(dead_code)]
+    pub fn execute_command_line(&mut self, raw_line: &str, summary: &BootSummary) -> ShellAction {
+        self.execute_line(raw_line, summary)
+    }
+
     fn execute_line(&mut self, raw_line: &str, summary: &BootSummary) -> ShellAction {
         let segments = split_chain_segments(raw_line);
         let mut action = ShellAction::None;
@@ -809,11 +845,11 @@ impl TerminalState {
         match prog {
             "help" => {
                 out.push((
-                    String::from("POSIX : pwd, cd, ls [-la], mkdir, rmdir, cp, mv, rm, touch, cat, head, tail, wc, grep, find, diff, sort, uniq, tee, tree, hexdump"),
+                    String::from("POSIX : pwd, cd, ls [-la], mkdir, rmdir, cp, mv, rm, touch, cat, edit, head, tail, wc, grep, find, diff, sort, uniq, tee, tree, hexdump"),
                     color::TERM_CYAN,
                 ));
                 out.push((
-                    String::from("Cross : sw_vers, uname, neofetch, open, play, codec, mediainfo, chrome, qq, brew, apt, winget, wallpaper, ui"),
+                    String::from("Cross : sw_vers, uname, neofetch, open, edit/nano/vi/textedit, play, codec, mediainfo, chrome, qq, brew, apt, winget, wallpaper, ui"),
                     color::TERM_GREEN,
                 ));
                 out.push((
@@ -1576,13 +1612,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        format!("WMOS {} 69.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat", host),
+                        format!("WMOS {} 70.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat", host),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("69.0.0"), color::TERM_GREEN));
+                    out.push((String::from("70.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1593,8 +1629,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 69.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M6900"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 70.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M7000"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1849,6 +1885,7 @@ impl TerminalState {
                     "multimodal" => "multimodal - verify on-device INT8 vision, local RAG top-k & JSON grammar-constrained decoder",
                     "gittest" => "gittest - run Git-compatible SHA-256 VCS CLI selftest (/disk/bin/wmos_git.elf)",
                     "imgedit" | "paint" => "imgedit [selftest|<path>] - open Image Open & Edit Studio (alias: paint)",
+                    "edit" | "nano" | "vi" | "textedit" | "notepad" => "edit [file|--selftest] - open system default TextEdit Pro (aliases: nano, vi, textedit, notepad)",
                     "netauto" => "netauto - verify auto-DHCP, e1000/e1000e RAL0/EERD, PCnet32 DWIO, and TLS 1.2 fallback",
                     "microvm" => "microvm [status|test|chrome [url]|boot|start [ram_mib]|stop|nav <url>] - real HW VT-x/AMD-V Linux Chrome MicroVM",
             "prefs" => "prefs [show|set <key> <value>|reset|selftest] - persistent system preferences (/disk/wmos-prefs.cfg)",
@@ -1867,7 +1904,7 @@ impl TerminalState {
                 let host = crate::prefs::get().hostname;
                 out.push((format!("  __      ____  __  ___  ___   | wmos@{}", host), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v69.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v70.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -2358,7 +2395,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v69.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v70.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2500,7 +2537,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v69.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v70.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2564,7 +2601,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v69.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v70.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -3251,9 +3288,32 @@ impl TerminalState {
                     }
                 }
             }
+            "edit" | "nano" | "vi" | "textedit" | "notepad" => {
+                if let Some(first) = args.first().map(|s| s.as_str()) {
+                    if first == "--selftest" || first == "selftest" {
+                        let ok = crate::gfx::apps::text_editor_v70_selftest();
+                        out.push((
+                            format!(
+                                "TextEdit Pro v70.0.0 selftest: {}",
+                                if ok { "PASS" } else { "FAIL" }
+                            ),
+                            if ok { color::TERM_GREEN } else { color::DOT_RED },
+                        ));
+                        return (out, ok, ShellAction::None);
+                    }
+                    let abs = self.resolve_path(first);
+                    let fs_path = self.to_fs_path(&abs);
+                    crate::serial_println!("[wmos] editor open path={}", fs_path);
+                    out.push((format!("Opening {} in TextEdit", abs), color::TERM_GREEN));
+                    return (out, true, ShellAction::OpenInNotepad(String::from(fs_path)));
+                }
+                crate::serial_println!("[wmos] editor open default");
+                out.push((String::from("Opening TextEdit"), color::TERM_GREEN));
+                return (out, true, ShellAction::OpenApp(3));
+            }
             "open" => {
                 if args.is_empty() {
-                    out.push((String::from("Usage: open <monitor|term|finder|notes|calc|paint|store|settings|iot|chrome|qq|media|url|file|app>"), color::TERM_AMBER));
+                    out.push((String::from("Usage: open <monitor|term|finder|textedit|edit|calc|paint|store|settings|iot|chrome|qq|media|url|file|app>"), color::TERM_AMBER));
                     return (out, false, ShellAction::None);
                 }
                 if args[0].starts_with("http://")
@@ -3264,7 +3324,7 @@ impl TerminalState {
                     out.push((format!("Opening {} in WMOS Chrome", args[0]), color::TERM_GREEN));
                     return (out, true, ShellAction::OpenChromeUrl(args[0].clone()));
                 }
-                if args[0] == "notepad" && args.len() >= 2 {
+                if matches!(args[0].as_str(), "notepad" | "textedit" | "edit" | "editor") && args.len() >= 2 {
                     let abs = self.resolve_path(&args[1]);
                     out.push((format!("Opening {} in TextEdit", args[1]), color::TERM_GREEN));
                     return (out, true, ShellAction::OpenInNotepad(String::from(self.to_fs_path(&abs))));
@@ -3273,7 +3333,7 @@ impl TerminalState {
                     "info" | "sys" | "monitor" => Some(0),
                     "term" | "terminal" => Some(1),
                     "finder" | "files" | "explorer" => Some(2),
-                    "notepad" | "note" | "notes" | "textedit" => Some(3),
+                    "notepad" | "note" | "notes" | "textedit" | "edit" | "editor" => Some(3),
                     "calc" | "calculator" => Some(4),
                     "paint" => Some(5),
                     "store" | "appstore" => Some(6),
@@ -3352,6 +3412,10 @@ impl TerminalState {
                             return (out, false, ShellAction::None);
                         }
                     }
+                }
+                if is_text_editor_ext(&low_arg) {
+                    out.push((format!("Opening {} in TextEdit", abs), color::TERM_GREEN));
+                    return (out, true, ShellAction::OpenInNotepad(String::from(fs_p)));
                 }
                 if media::is_media_file(fs_p) {
                     out.push((format!("Opening {} in Media Player", abs), color::TERM_GREEN));
@@ -5924,7 +5988,7 @@ impl TerminalState {
                             .unwrap_or_else(|| String::from(default_dst));
                         let host = crate::prefs::get().hostname;
                         let mut body = format!(
-                            "# WMOS v69.0.0 System Backup\nVERSION=69.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
+                            "# WMOS v70.0.0 System Backup\nVERSION=70.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
                             host,
                             i18n::current().code(),
                             self.active_theme.name()
@@ -9978,7 +10042,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v69.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
+                out.push((String::from("wmos v70.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
                 out.push((String::from("Continuous Video Streaming | Multi-File C99 Make | RSA/P-256 TLS 1.3 | Mission Control | Android Super Device APK"), color::TEXT_MUTED));
             }
             "reboot" => {
@@ -10184,4 +10248,12 @@ fn common_prefix(items: &[String]) -> Option<String> {
         prefix = &prefix[..end];
     }
     Some(String::from(prefix))
+}
+
+fn is_text_editor_ext(lower_path: &str) -> bool {
+    const TEXT_EXTS: [&str; 19] = [
+        ".txt", ".md", ".c", ".h", ".rs", ".py", ".js", ".ts", ".json", ".toml", ".yaml", ".yml",
+        ".sh", ".cfg", ".conf", ".ini", ".log", ".csv", ".xml",
+    ];
+    TEXT_EXTS.iter().any(|ext| lower_path.ends_with(ext))
 }

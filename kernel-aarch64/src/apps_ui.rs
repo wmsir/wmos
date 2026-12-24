@@ -8,6 +8,7 @@
 
 use core::cell::UnsafeCell;
 use core::fmt::{self, Write};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArmFormFactor {
@@ -22,6 +23,7 @@ pub enum ArmActiveApp {
     Terminal,
     Files,
     SystemMonitor,
+    TextEditor,
 }
 
 #[derive(Clone, Copy)]
@@ -91,6 +93,215 @@ impl<T> SelftestBufCell<T> {
 const SELFTEST_PIXELS: usize = 320 * 240;
 static SELFTEST_FB: SelftestBufCell<[u32; SELFTEST_PIXELS]> =
     SelftestBufCell::new([0u32; SELFTEST_PIXELS]);
+
+const EDITOR_PATH_CAP: usize = 64;
+const EDITOR_BUF_CAP: usize = 4096;
+
+const DEFAULT_EDITOR_PATH: &str = "README.md";
+const DEFAULT_EDITOR_TEXT: &str = "# WMOS ARM64 Text Editor Pro\n// Apple Liquid Glass no_std VFS Editor\n\narch=aarch64-el1\nkernel=wmos-arm64\nvfs=/etc/os-release\n#status: ready\nType `edit <path>` or `edit write <path> <text>`\n";
+
+struct ArmEditorState {
+    path: [u8; EDITOR_PATH_CAP],
+    path_len: usize,
+    buf: [u8; EDITOR_BUF_CAP],
+    len: usize,
+    cursor_line: usize,
+    dirty: bool,
+    initialized: bool,
+}
+
+impl ArmEditorState {
+    const fn new() -> Self {
+        Self {
+            path: [0u8; EDITOR_PATH_CAP],
+            path_len: 0,
+            buf: [0u8; EDITOR_BUF_CAP],
+            len: 0,
+            cursor_line: 1,
+            dirty: false,
+            initialized: false,
+        }
+    }
+
+    fn set_path(&mut self, raw_path: &str) {
+        let src = if raw_path.is_empty() {
+            "untitled.txt"
+        } else {
+            raw_path
+        };
+        let mut n = src.len().min(EDITOR_PATH_CAP);
+        while n > 0 && !src.is_char_boundary(n) {
+            n -= 1;
+        }
+        self.path[..n].copy_from_slice(&src.as_bytes()[..n]);
+        self.path_len = n;
+    }
+
+    fn load_bytes(&mut self, path: &str, data: &[u8]) {
+        self.set_path(path);
+        let max_n = data.len().min(EDITOR_BUF_CAP);
+        if let Ok(valid) = core::str::from_utf8(&data[..max_n]) {
+            let n = valid.len();
+            self.buf[..n].copy_from_slice(valid.as_bytes());
+            self.len = n;
+        } else {
+            // Check if prefix is valid UTF-8 truncated mid-sequence, else sanitize binary bytes.
+            let mut cut = max_n;
+            let mut prefix_ok = false;
+            let floor = max_n.saturating_sub(4);
+            while cut > floor {
+                if core::str::from_utf8(&data[..cut]).is_ok() {
+                    prefix_ok = true;
+                    break;
+                }
+                cut -= 1;
+            }
+            if prefix_ok {
+                self.buf[..cut].copy_from_slice(&data[..cut]);
+                self.len = cut;
+            } else {
+                let mut out = 0usize;
+                for &b in &data[..max_n] {
+                    self.buf[out] = match b {
+                        b'\n' | b'\r' | b'\t' | 0x20..=0x7E => b,
+                        _ => b'?',
+                    };
+                    out += 1;
+                }
+                self.len = out;
+            }
+        }
+        self.cursor_line = 1;
+        self.dirty = false;
+        self.initialized = true;
+    }
+
+    fn ensure_initialized(&mut self) {
+        if !self.initialized {
+            self.load_bytes(DEFAULT_EDITOR_PATH, DEFAULT_EDITOR_TEXT.as_bytes());
+        }
+    }
+
+    fn path_str(&self) -> &str {
+        let n = self.path_len.min(EDITOR_PATH_CAP);
+        core::str::from_utf8(&self.path[..n]).unwrap_or(DEFAULT_EDITOR_PATH)
+    }
+
+    fn text_str(&self) -> &str {
+        let n = self.len.min(EDITOR_BUF_CAP);
+        core::str::from_utf8(&self.buf[..n]).unwrap_or("")
+    }
+
+    fn line_count(&self) -> usize {
+        self.text_str().lines().count().max(1)
+    }
+}
+
+static EDITOR_LOCK: AtomicBool = AtomicBool::new(false);
+static EDITOR_STATE: SelftestBufCell<ArmEditorState> =
+    SelftestBufCell::new(ArmEditorState::new());
+static EDITOR_SELFTEST_VFS_OK: AtomicBool = AtomicBool::new(false);
+static EDITOR_SELFTEST_RENDER_OK: AtomicBool = AtomicBool::new(false);
+
+struct EditorGuard;
+
+impl EditorGuard {
+    fn acquire() -> Self {
+        while EDITOR_LOCK
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        Self
+    }
+}
+
+impl Drop for EditorGuard {
+    fn drop(&mut self) {
+        EDITOR_LOCK.store(false, Ordering::Release);
+    }
+}
+
+/// Loads raw file bytes into the static zero-alloc ARM64 text editor buffer.
+pub fn editor_open_bytes(path: &str, data: &[u8]) {
+    let _guard = EditorGuard::acquire();
+    let st = unsafe { &mut *EDITOR_STATE.as_ptr() };
+    st.load_bytes(path, data);
+}
+
+/// Loads UTF-8 text into the static zero-alloc ARM64 text editor buffer.
+pub fn editor_set_text(path: &str, text: &str) {
+    editor_open_bytes(path, text.as_bytes());
+}
+
+/// Appends one line to the static zero-alloc ARM64 text editor buffer, marking it dirty.
+pub fn editor_append_line(line: &str) -> bool {
+    let _guard = EditorGuard::acquire();
+    let st = unsafe { &mut *EDITOR_STATE.as_ptr() };
+    st.ensure_initialized();
+    let needs_prefix_nl = st.len > 0 && st.buf[st.len - 1] != b'\n';
+    let needs_suffix_nl = !line.ends_with('\n');
+    let add_len = (if needs_prefix_nl { 1usize } else { 0usize })
+        .saturating_add(line.len())
+        .saturating_add(if needs_suffix_nl { 1usize } else { 0usize });
+    if st.len.saturating_add(add_len) > EDITOR_BUF_CAP {
+        return false;
+    }
+    if needs_prefix_nl {
+        st.buf[st.len] = b'\n';
+        st.len += 1;
+    }
+    let bytes = line.as_bytes();
+    st.buf[st.len..st.len + bytes.len()].copy_from_slice(bytes);
+    st.len += bytes.len();
+    if needs_suffix_nl {
+        st.buf[st.len] = b'\n';
+        st.len += 1;
+    }
+    st.cursor_line = st.line_count();
+    st.dirty = true;
+    true
+}
+
+/// Returns a zero-alloc static snapshot `(path, text, dirty)` of the active ARM64 editor buffer.
+pub fn editor_snapshot() -> (&'static str, &'static str, bool) {
+    let (path_ptr, path_len, buf_ptr, buf_len, dirty) = {
+        let _guard = EditorGuard::acquire();
+        let st = unsafe { &mut *EDITOR_STATE.as_ptr() };
+        st.ensure_initialized();
+        (
+            st.path.as_ptr(),
+            st.path_len.min(EDITOR_PATH_CAP),
+            st.buf.as_ptr(),
+            st.len.min(EDITOR_BUF_CAP),
+            st.dirty,
+        )
+    };
+    let path = unsafe { core::slice::from_raw_parts(path_ptr, path_len) };
+    let text = unsafe { core::slice::from_raw_parts(buf_ptr, buf_len) };
+    (
+        core::str::from_utf8(path).unwrap_or(DEFAULT_EDITOR_PATH),
+        core::str::from_utf8(text).unwrap_or(""),
+        dirty,
+    )
+}
+
+/// Clears the modified indicator after the buffer is persisted to VFS.
+pub fn editor_mark_saved() {
+    let _guard = EditorGuard::acquire();
+    let st = unsafe { &mut *EDITOR_STATE.as_ptr() };
+    st.ensure_initialized();
+    st.dirty = false;
+}
+
+/// Returns the `(vfs_edit_ok, render_ok)` result recorded by the latest `apps_ui_selftest()` run.
+pub fn editor_v70_selftest_status() -> (bool, bool) {
+    (
+        EDITOR_SELFTEST_VFS_OK.load(Ordering::Relaxed),
+        EDITOR_SELFTEST_RENDER_OK.load(Ordering::Relaxed),
+    )
+}
 
 /// 8x8 bitmap font covering all 95 printable ASCII characters (`0x20..=0x7E`).
 const FONT_8X8: [[u8; 8]; 95] = [
@@ -786,6 +997,7 @@ fn app_name(app: ArmActiveApp) -> &'static str {
         ArmActiveApp::Terminal => "Terminal",
         ArmActiveApp::Files => "Files",
         ArmActiveApp::SystemMonitor => "SysMon",
+        ArmActiveApp::TextEditor => "Editor",
     }
 }
 
@@ -911,8 +1123,64 @@ fn draw_wallpaper(c: &mut Canvas<'_>, form: ArmFormFactor) {
     }
 }
 
-/// Draws one of the 4 unified `n=4` squircle app icons (`Overview`, `Terminal`, `Files`, `SystemMonitor`)
-/// with soft outer drop shadows and curved top specular rim highlights.
+/// Draws an authentic Apple Notes / TextEdit `n=4` squircle icon with golden header band,
+/// ruled ivory paper lines, and a crisp anti-aliased stylus accent.
+fn draw_icon_editor(c: &mut Canvas<'_>, x: usize, y: usize, size: usize, rad: usize) {
+    c.fill_squircle_vgrad(x, y, size, size, rad, 0xFFFDF5, 0xE2DFD3);
+    let hdr_h = ((size * 28) / 100).max(4);
+    for ly in 0..hdr_h {
+        let col = lerp_color(0xFACC15, 0xEA9E08, ly, hdr_h.saturating_sub(1).max(1));
+        for lx in 0..size {
+            let cov = squircle_rect_coverage(lx, ly, size, size, rad);
+            if cov > 0 {
+                c.blend_px(x + lx, y + ly, col, cov);
+            }
+        }
+    }
+    // Perforated separator hairline beneath header band
+    if hdr_h + 1 < size {
+        let mut dx = 3usize;
+        while dx + 2 < size.saturating_sub(2) {
+            c.blend_rect(x + dx, y + hdr_h, 2, 1, 0xB45309, 125);
+            dx += 4;
+        }
+    }
+    // Crisp ruled paper lines
+    let body_top = y + hdr_h + 3;
+    let body_h = size.saturating_sub(hdr_h + 6);
+    let step = (body_h / 3).max(3);
+    for li in 0..3usize {
+        let ly = body_top + li * step;
+        if ly + 1 < y + size.saturating_sub(3) {
+            let line_w = if li == 2 {
+                size.saturating_sub(10) / 2
+            } else {
+                size.saturating_sub(8)
+            };
+            c.blend_rect(x + 4, ly, line_w, 1, 0x94A3B8, 138);
+        }
+    }
+    // Crisp diagonal stylus pen stroke in lower-right quadrant
+    let s_q4 = (size as i64) * 16;
+    let hw = (s_q4 / 26).max(11);
+    let px0 = (x as i64) * 16 + (s_q4 * 52) / 100;
+    let py0 = (y as i64) * 16 + (s_q4 * 78) / 100;
+    let px1 = (x as i64) * 16 + (s_q4 * 78) / 100;
+    let py1 = (y as i64) * 16 + (s_q4 * 50) / 100;
+    c.draw_aa_line(px0, py0, px1, py1, hw, 0x2563EB, 245);
+    c.draw_aa_line(
+        px0 - (s_q4 * 5) / 100,
+        py0 + (s_q4 * 5) / 100,
+        px0,
+        py0,
+        (hw * 7) / 10,
+        0x1E293B,
+        245,
+    );
+}
+
+/// Draws one of the 5 unified `n=4` squircle app icons (`Overview`, `Terminal`, `Files`,
+/// `SystemMonitor`, `TextEditor`) with soft outer drop shadows and curved top specular rim highlights.
 fn draw_app_icon(
     c: &mut Canvas<'_>,
     x: usize,
@@ -997,6 +1265,9 @@ fn draw_app_icon(
             for seg in pts.windows(2) {
                 c.draw_aa_line(seg[0].0, seg[0].1, seg[1].0, seg[1].1, hw, 0x34D399, 255);
             }
+        }
+        ArmActiveApp::TextEditor => {
+            draw_icon_editor(c, x, y, size, rad);
         }
     }
 
@@ -1652,6 +1923,284 @@ fn draw_sysmon_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize, 
     }
 }
 
+fn is_hash_comment_path(path: &str) -> bool {
+    path.starts_with("/etc/")
+        || path.ends_with(".conf")
+        || path.ends_with(".sh")
+        || path.ends_with(".ini")
+        || path.ends_with(".toml")
+        || path.ends_with(".py")
+}
+
+fn path_basename(path: &str) -> &str {
+    match path.rfind('/') {
+        Some(idx) if idx + 1 < path.len() => &path[idx + 1..],
+        _ => path,
+    }
+}
+
+fn draw_syntax_line(
+    c: &mut Canvas<'_>,
+    x: usize,
+    y: usize,
+    max_w: usize,
+    raw_line: &str,
+    path: &str,
+) -> usize {
+    if max_w < 8 {
+        return 0;
+    }
+    let mut clean = FixedBuf::<96>::new();
+    for ch in raw_line.chars() {
+        if ch == '\r' {
+            continue;
+        }
+        if ch == '\t' {
+            let _ = clean.write_str("  ");
+        } else {
+            let _ = clean.write_char(ch);
+        }
+    }
+    let s = clean.as_str();
+    let trimmed = s.trim_start();
+    let rendered_w = text_width(s).min(max_w);
+
+    if trimmed.starts_with("//") {
+        c.draw_text_clipped(x, y, max_w, s, 0x4ADE80, 1);
+        return rendered_w;
+    }
+    let is_md_heading = trimmed.starts_with("# ")
+        || trimmed.starts_with("## ")
+        || trimmed.starts_with("### ")
+        || trimmed.starts_with("#### ");
+    if is_md_heading && !is_hash_comment_path(path) {
+        c.draw_text_semibold_clipped(x, y, max_w, s, 0x60A5FA);
+        return rendered_w;
+    }
+    if trimmed.starts_with('#') {
+        c.draw_text_clipped(x, y, max_w, s, 0x4ADE80, 1);
+        return rendered_w;
+    }
+
+    if let Some(eq_pos) = s.find('=') {
+        let key_part = &s[..eq_pos];
+        let key_trim = key_part.trim();
+        let valid_key = !key_trim.is_empty()
+            && !key_trim.contains(' ')
+            && key_trim
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.');
+        if valid_key {
+            let val_part = &s[eq_pos + 1..];
+            c.draw_text_clipped(x, y, max_w, key_part, 0x38BDF8, 1);
+            let kw = text_width(key_part);
+            if kw < max_w {
+                c.draw_text_clipped(x + kw, y, max_w.saturating_sub(kw), "=", 0x94A3B8, 1);
+            }
+            let eq_end = kw + 8;
+            if eq_end < max_w {
+                let val_col = if val_part.starts_with('"') || val_part.starts_with('\'') {
+                    0xFDE68A
+                } else {
+                    0xF1F5F9
+                };
+                c.draw_text_clipped(x + eq_end, y, max_w.saturating_sub(eq_end), val_part, val_col, 1);
+            }
+            return rendered_w;
+        }
+    }
+
+    c.draw_text_clipped(x, y, max_w, s, 0xF1F5F9, 1);
+    rendered_w
+}
+
+fn draw_editor_pane(
+    c: &mut Canvas<'_>,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    _view: &ArmShellView<'_>,
+) {
+    if w < 56 || h < 44 {
+        return;
+    }
+    let pad = 8usize.min(w / 16).max(4);
+    let ix = x + pad;
+    let iy = y + pad;
+    let iw = w.saturating_sub(pad * 2);
+    let ih = h.saturating_sub(pad * 2);
+    if iw < 44 || ih < 36 {
+        return;
+    }
+
+    let _guard = EditorGuard::acquire();
+    let st = unsafe { &mut *EDITOR_STATE.as_ptr() };
+    st.ensure_initialized();
+    let path = st.path_str();
+    let text = st.text_str();
+    let dirty = st.dirty;
+    let total_lines = st.line_count();
+    let active_line = st.cursor_line.clamp(1, total_lines);
+    let byte_len = st.len;
+
+    // Translucent Apple Liquid Glass editor surface
+    c.fill_rounded_rect(ix, iy, iw, ih, 9, 0x070D1B, 188);
+    c.stroke_rounded_rect(ix, iy, iw, ih, 9, 0xFFFFFF, 22);
+
+    // 1. Top Liquid Glass Toolbar: filename pill + dirty dot + [LN] / [Save] badges
+    let tb_h = if ih >= 160 { 24usize } else { 19usize };
+    c.blend_rect(ix + 1, iy + 1, iw.saturating_sub(2), tb_h.saturating_sub(1), 0x1E293B, 132);
+    c.blend_rect(ix + 1, iy + tb_h, iw.saturating_sub(2), 1, 0xFFFFFF, 24);
+
+    let badge_h = tb_h.saturating_sub(6).clamp(11, 16);
+    let badge_y = iy + tb_h.saturating_sub(badge_h) / 2;
+    let badge_ty = badge_y + badge_h.saturating_sub(8) / 2;
+
+    let pill_max_w = if iw >= 184 {
+        let save_w = 42usize;
+        let ln_w = 28usize;
+        let save_x = ix + iw - 6 - save_w;
+        let ln_x = save_x - 5 - ln_w;
+        // [Save] mini badge
+        let (save_bg, save_bg_a, save_bd, save_fg) = if dirty {
+            (0x2563EB, 195u8, 0x93C5FD, 0xFFFFFF)
+        } else {
+            (0x0F172A, 168u8, 0xFFFFFF, 0xCBD5E1)
+        };
+        c.fill_rounded_rect(save_x, badge_y, save_w, badge_h, 5, save_bg, save_bg_a);
+        c.stroke_rounded_rect(save_x, badge_y, save_w, badge_h, 5, save_bd, if dirty { 76 } else { 32 });
+        c.draw_text_clipped(save_x + 5, badge_ty, save_w.saturating_sub(8), "Save", save_fg, 1);
+
+        // [LN] mini badge
+        c.fill_rounded_rect(ln_x, badge_y, ln_w, badge_h, 5, 0x1D4ED8, 118);
+        c.stroke_rounded_rect(ln_x, badge_y, ln_w, badge_h, 5, 0x93C5FD, 54);
+        c.draw_text_clipped(ln_x + 6, badge_ty, ln_w.saturating_sub(8), "LN", 0xBFDBFE, 1);
+
+        ln_x.saturating_sub(ix + 11)
+    } else if iw >= 112 {
+        let ln_w = 26usize;
+        let ln_x = ix + iw - 6 - ln_w;
+        c.fill_rounded_rect(ln_x, badge_y, ln_w, badge_h, 5, 0x1D4ED8, 118);
+        c.stroke_rounded_rect(ln_x, badge_y, ln_w, badge_h, 5, 0x93C5FD, 54);
+        c.draw_text_clipped(ln_x + 5, badge_ty, ln_w.saturating_sub(8), "LN", 0xBFDBFE, 1);
+        ln_x.saturating_sub(ix + 10)
+    } else {
+        iw.saturating_sub(12)
+    };
+
+    if pill_max_w >= 24 {
+        let dot_w = if dirty { 11usize } else { 0usize };
+        let display_name = if text_width(path) + 14 + dot_w <= pill_max_w {
+            path
+        } else {
+            path_basename(path)
+        };
+        let pill_w = (text_width(display_name) + 14 + dot_w).min(pill_max_w).max(24);
+        c.fill_rounded_rect(ix + 6, badge_y, pill_w, badge_h, badge_h / 2, 0x0B1528, 200);
+        c.stroke_rounded_rect(ix + 6, badge_y, pill_w, badge_h, badge_h / 2, 0xFFFFFF, 32);
+        let mut name_x = ix + 13;
+        if dirty && pill_w >= 28 {
+            let dot_cx = ((ix + 13) as i64) * 16 + 8;
+            let dot_cy = ((badge_y as i64) * 16) + ((badge_h as i64) * 8);
+            c.fill_circle_aa(dot_cx, dot_cy, 52, 0xF59E0B, 92);
+            c.fill_circle_aa(dot_cx, dot_cy, 34, 0xFBBF24, 255);
+            name_x = ix + 21;
+        }
+        let name_max = (ix + 6 + pill_w).saturating_sub(name_x + 5);
+        c.draw_text_semibold_clipped(name_x, badge_ty, name_max, display_name, 0xF8FAFC);
+    }
+
+    // 2. Bottom Status Bar: `Ln X · Y lines · Z bytes · UTF-8 · LF`
+    let sb_h = if ih >= 112 { 18usize } else { 14usize };
+    let sb_y = iy + ih.saturating_sub(sb_h);
+    c.blend_rect(ix + 1, sb_y, iw.saturating_sub(2), 1, 0xFFFFFF, 22);
+    c.blend_rect(ix + 1, sb_y + 1, iw.saturating_sub(2), sb_h.saturating_sub(2), 0x0B1325, 168);
+
+    let mut status_full = FixedBuf::<64>::new();
+    let _ = write!(
+        status_full,
+        "Ln {} \u{00B7} {} lines \u{00B7} {} bytes \u{00B7} UTF-8 \u{00B7} LF",
+        active_line, total_lines, byte_len
+    );
+    let mut status_mid = FixedBuf::<48>::new();
+    let _ = write!(
+        status_mid,
+        "Ln {} \u{00B7} {}L \u{00B7} {}B \u{00B7} UTF-8 \u{00B7} LF",
+        active_line, total_lines, byte_len
+    );
+    let mut status_min = FixedBuf::<32>::new();
+    let _ = write!(status_min, "Ln {} \u{00B7} {}L \u{00B7} {}B", active_line, total_lines, byte_len);
+
+    let avail_status_w = iw.saturating_sub(14);
+    let status_str = if text_width(status_full.as_str()) <= avail_status_w {
+        status_full.as_str()
+    } else if text_width(status_mid.as_str()) <= avail_status_w {
+        status_mid.as_str()
+    } else {
+        status_min.as_str()
+    };
+    let sb_ty = sb_y + sb_h.saturating_sub(8) / 2;
+    c.draw_text_clipped(ix + 8, sb_ty, avail_status_w, status_str, 0x94A3B8, 1);
+
+    // 3. Line-Number Gutter + Syntax-Colored Editor Body
+    let body_y = iy + tb_h + 1;
+    let body_h = sb_y.saturating_sub(body_y);
+    if body_h < 14 {
+        return;
+    }
+
+    let gutter_w = if iw >= 148 { 30usize } else { 24usize };
+    c.blend_rect(ix + 1, body_y, gutter_w, body_h, 0x040812, 122);
+    c.blend_rect(ix + 1 + gutter_w, body_y, 1, body_h, 0xFFFFFF, 18);
+
+    let line_h = if body_h >= 140 { 13usize } else { 11usize };
+    let top_pad = 4usize;
+    let max_vis = body_h.saturating_sub(top_pad + 2) / line_h;
+    if max_vis == 0 {
+        return;
+    }
+    let scroll_top = active_line.saturating_sub(max_vis);
+    let text_x = ix + 1 + gutter_w + 7;
+    let text_w = (ix + iw).saturating_sub(text_x + 6);
+
+    if text.is_empty() {
+        let ry = body_y + top_pad;
+        let ty = ry + line_h.saturating_sub(8) / 2;
+        c.blend_rect(ix + 1, ry, iw.saturating_sub(2), line_h, 0x3B82F6, 36);
+        c.fill_rect(ix + 1, ry + 1, 2, line_h.saturating_sub(2), 0x60A5FA);
+        c.draw_text_clipped(ix + 6, ty, gutter_w.saturating_sub(6), "01", 0x93C5FD, 1);
+        c.fill_rounded_rect(text_x, ty, 2, 8, 1, 0x38BDF8, 240);
+        c.draw_text_clipped(text_x + 6, ty, text_w.saturating_sub(6), "// Empty buffer", 0x64748B, 1);
+        return;
+    }
+
+    for (slot, line_text) in text.lines().skip(scroll_top).take(max_vis).enumerate() {
+        let line_no = scroll_top + slot + 1;
+        let ry = body_y + top_pad + slot * line_h;
+        let ty = ry + line_h.saturating_sub(8) / 2;
+        let is_active = line_no == active_line;
+
+        if is_active {
+            c.blend_rect(ix + 1, ry, iw.saturating_sub(2), line_h, 0x3B82F6, 36);
+            c.fill_rect(ix + 1, ry + 1, 2, line_h.saturating_sub(2), 0x60A5FA);
+        }
+
+        let mut ln_buf = FixedBuf::<8>::new();
+        let _ = write!(ln_buf, "{:02}", line_no);
+        let ln_col = if is_active { 0x93C5FD } else { 0x64748B };
+        c.draw_text_clipped(ix + 6, ty, gutter_w.saturating_sub(6), ln_buf.as_str(), ln_col, 1);
+
+        let drawn_w = draw_syntax_line(c, text_x, ty, text_w, line_text, path);
+        if is_active {
+            let caret_x = text_x + drawn_w + 1;
+            if caret_x + 2 < ix + iw.saturating_sub(3) {
+                c.fill_rounded_rect(caret_x, ty, 2, 8, 1, 0x38BDF8, 240);
+            }
+        }
+    }
+}
+
 fn draw_active_app_content(
     c: &mut Canvas<'_>,
     x: usize,
@@ -1666,6 +2215,7 @@ fn draw_active_app_content(
         ArmActiveApp::Terminal => draw_terminal_pane(c, x, y, w, h, view, true),
         ArmActiveApp::Files => draw_files_pane(c, x, y, w, h, view),
         ArmActiveApp::SystemMonitor => draw_sysmon_pane(c, x, y, w, h, view),
+        ArmActiveApp::TextEditor => draw_editor_pane(c, x, y, w, h, view),
     }
 }
 
@@ -1798,30 +2348,42 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
                 (ArmActiveApp::Terminal, "Terminal"),
                 (ArmActiveApp::Files, "Files"),
                 (ArmActiveApp::SystemMonitor, "SysMon"),
+                (ArmActiveApp::TextEditor, "Editor"),
             ];
-            let mut ny = body_y + 8;
+            let show_hw_footer = body_h >= 140;
+            let (item_h, item_step, nav_start_pad) = if body_h >= 184 {
+                (20usize, 24usize, 8usize)
+            } else {
+                (17usize, 20usize, 6usize)
+            };
+            let nav_limit = if show_hw_footer {
+                body_y + body_h.saturating_sub(36)
+            } else {
+                body_y + body_h
+            };
+            let mut ny = body_y + nav_start_pad;
             for &(app, label) in &nav_items {
-                if ny + 20 > body_y + body_h {
+                if ny + item_h > nav_limit {
                     break;
                 }
                 let is_act = view.active_app == app;
                 if is_act {
-                    c.fill_rounded_rect(win_x + 8, ny, sb_w.saturating_sub(14), 20, 6, 0x2563EB, 185);
-                    c.stroke_rounded_rect(win_x + 8, ny, sb_w.saturating_sub(14), 20, 6, 0x93C5FD, 56);
+                    c.fill_rounded_rect(win_x + 8, ny, sb_w.saturating_sub(14), item_h, 6, 0x2563EB, 185);
+                    c.stroke_rounded_rect(win_x + 8, ny, sb_w.saturating_sub(14), item_h, 6, 0x93C5FD, 56);
                 }
                 c.draw_text_clipped(
                     win_x + 16,
-                    ny + 6,
+                    ny + item_h.saturating_sub(8) / 2,
                     sb_w.saturating_sub(24),
                     label,
                     if is_act { 0xFFFFFF } else { 0xCBD5E1 },
                     1,
                 );
-                ny += 24;
+                ny += item_step;
             }
 
             // Sidebar bottom subtle hardware status indicators
-            if body_h >= 128 {
+            if show_hw_footer {
                 let by = body_y + body_h - 32;
                 let mut blk_tag = FixedBuf::<20>::new();
                 let _ = write!(blk_tag, "BLK {}s", view.virtio_blk_sectors);
@@ -1844,12 +2406,13 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
         }
     }
 
-    // 4. Floating Bottom Liquid Glass Dock (4 `n=4` squircle icons + glowing active dot)
+    // 4. Floating Bottom Liquid Glass Dock (5 `n=4` squircle icons + glowing active dot)
     let apps = [
         ArmActiveApp::Overview,
         ArmActiveApp::Terminal,
         ArmActiveApp::Files,
         ArmActiveApp::SystemMonitor,
+        ArmActiveApp::TextEditor,
     ];
     let icon_sz = (dock_h.saturating_sub(14)).clamp(16, 36);
     let icon_gap = (icon_sz / 3).max(8);
@@ -1939,10 +2502,11 @@ fn render_tablet_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
         let div_y = split_y + split_h.saturating_sub(div_h) / 2;
         c.fill_rounded_rect(div_x, div_y, 4, div_h, 2, 0xE2E8F0, 195);
 
-        // Right Split Pane: matching concentric Liquid Glass Files / SysMon / Overview
+        // Right Split Pane: matching concentric Liquid Glass Files / SysMon / Overview / Editor
         let right_app = match view.active_app {
             ArmActiveApp::Files => ArmActiveApp::Files,
             ArmActiveApp::Overview => ArmActiveApp::Overview,
+            ArmActiveApp::TextEditor => ArmActiveApp::TextEditor,
             ArmActiveApp::Terminal | ArmActiveApp::SystemMonitor => ArmActiveApp::SystemMonitor,
         };
         c.draw_outer_shadow(right_x, split_y, right_w, split_h, pane_r, false, 8, 4, 86);
@@ -1966,6 +2530,7 @@ fn render_tablet_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
         ArmActiveApp::Terminal,
         ArmActiveApp::Files,
         ArmActiveApp::SystemMonitor,
+        ArmActiveApp::TextEditor,
     ];
     let icon_sz = (dock_h.saturating_sub(14)).clamp(16, 34);
     let icon_gap = (icon_sz / 3).max(8);
@@ -2313,6 +2878,37 @@ fn render_phone_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
                             c.draw_text_clipped(sx + pad + 10, line_y0 + 13, inner_w.saturating_sub(20), "AArch64 Liquid Glass", 0x94A3B8, 1);
                         }
                     }
+                    ArmActiveApp::TextEditor => {
+                        let (ed_path, ed_text, ed_dirty) = editor_snapshot();
+                        let mut p_hdr = FixedBuf::<40>::new();
+                        let _ = write!(
+                            p_hdr,
+                            "{}{}",
+                            path_basename(ed_path),
+                            if ed_dirty { " *" } else { "" }
+                        );
+                        c.draw_text_clipped(
+                            sx + pad + 10,
+                            line_y0,
+                            inner_w.saturating_sub(20),
+                            p_hdr.as_str(),
+                            if ed_dirty { 0xFBBF24 } else { 0x7DD3FC },
+                            1,
+                        );
+                        if line_y0 + 20 <= c3_y + c3_h {
+                            let mut meta = FixedBuf::<36>::new();
+                            let ln_cnt = ed_text.lines().count().max(1);
+                            let _ = write!(meta, "{} ln \u{00B7} {} B \u{00B7} UTF-8", ln_cnt, ed_text.len());
+                            c.draw_text_clipped(
+                                sx + pad + 10,
+                                line_y0 + 13,
+                                inner_w.saturating_sub(20),
+                                meta.as_str(),
+                                0xCBD5E1,
+                                1,
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -2341,12 +2937,13 @@ fn render_phone_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
         }
     }
 
-    // 5. Frosted Liquid Glass iOS 4-Icon Dock
+    // 5. Frosted Liquid Glass iOS 5-Icon Dock
     let apps = [
         ArmActiveApp::Overview,
         ArmActiveApp::Terminal,
         ArmActiveApp::Files,
         ArmActiveApp::SystemMonitor,
+        ArmActiveApp::TextEditor,
     ];
     let dock_x = sx + pad;
     let dock_w = inner_w;
@@ -2354,14 +2951,14 @@ fn render_phone_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
     c.draw_outer_shadow(dock_x, dock_y, dock_w, dock_h, dock_r, false, 6, 3, 72);
     c.draw_glass_panel(dock_x, dock_y, dock_w, dock_h, dock_r, 0x162242, 138, true, 24);
 
-    let max_icon = dock_w.saturating_sub(24) / 4;
+    let max_icon = dock_w.saturating_sub(20) / apps.len();
     let icon_sz = dock_h.saturating_sub(14).min(max_icon).clamp(14, 34);
-    let icon_gap = if dock_w > apps.len() * icon_sz + 14 {
-        (dock_w - apps.len() * icon_sz - 14) / (apps.len() - 1)
+    let icon_gap = if dock_w > apps.len() * icon_sz + 12 {
+        (dock_w - apps.len() * icon_sz - 12) / (apps.len() - 1)
     } else {
-        3
+        2
     }
-    .min(16);
+    .min(14);
     let total_w = apps.len() * icon_sz + (apps.len() - 1) * icon_gap;
     let ix0 = dock_x + dock_w.saturating_sub(total_w) / 2;
     let iy = dock_y + (dock_h.saturating_sub(icon_sz + 8)) / 2;
@@ -2440,18 +3037,22 @@ fn measure_frame_stats(fb: &[u32], w: usize, h: usize) -> (u64, usize, u32) {
     (hash, distinct_luma, max_luma.saturating_sub(min_luma))
 }
 
-/// Renders Desktop, Tablet, and Phone (both portrait and landscape) across all active apps into a
-/// static `.bss` test buffer, asserting non-blank luminance variance, distinct form-factor outputs,
-/// and panic-free bounds handling on degenerate/truncated framebuffers.
+/// Renders Desktop, Tablet, and Phone (both portrait and landscape) across all active apps
+/// (including `ArmActiveApp::TextEditor` with live `.bss` buffer ops) into a static `.bss` test
+/// buffer, asserting non-blank luminance variance, distinct form-factor outputs, and panic-free
+/// bounds handling on degenerate/truncated framebuffers.
 pub fn apps_ui_selftest() -> bool {
+    EDITOR_SELFTEST_VFS_OK.store(false, Ordering::Relaxed);
+    EDITOR_SELFTEST_RENDER_OK.store(false, Ordering::Relaxed);
+
     let lines: [&str; 4] = [
-        "[wmos-arm64] boot ok (v69.0.0)",
+        "[wmos-arm64] boot ok (v70.0.0)",
         "[wmos-arm64] virtio-blk ok sectors=2048",
         "[wmos-arm64] virtio-net ok mac=52:54:00:12:34:56",
         "ready for unified multi-form UI",
     ];
     let mut view = ArmShellView {
-        version: "v69.0.0",
+        version: "v70.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Overview,
         el: 1,
@@ -2467,15 +3068,48 @@ pub fn apps_ui_selftest() -> bool {
         terminal_lines: &lines,
     };
 
+    // 0. Zero-alloc `.bss` TextEditor buffer lifecycle verification
+    editor_open_bytes("/etc/os-release", b"NAME=\"WMOS ARM64\"\nARCH=aarch64\n");
+    let (p0, t0, d0) = editor_snapshot();
+    if p0 != "/etc/os-release" || !t0.contains("ARCH=aarch64") || d0 {
+        return false;
+    }
+    editor_set_text(
+        "README.md",
+        "# WMOS ARM64 Text Editor Pro\n// Liquid Glass zero-alloc buffer\narch=aarch64",
+    );
+    let (p1, t1, d1) = editor_snapshot();
+    if p1 != "README.md" || !t1.contains("Text Editor Pro") || d1 {
+        return false;
+    }
+    if !editor_append_line("status=selftest_ok") {
+        return false;
+    }
+    let (p2, t2, d2) = editor_snapshot();
+    if p2 != "README.md" || !t2.contains("status=selftest_ok") || !d2 {
+        return false;
+    }
+    editor_mark_saved();
+    if editor_snapshot().2 {
+        return false;
+    }
+    // Leave dirty indicator active during render check so dirty dot & [Save] highlight are exercised
+    if !editor_append_line("// appended line for v70 render verification") {
+        return false;
+    }
+    EDITOR_SELFTEST_VFS_OK.store(true, Ordering::Relaxed);
+
     let fb = unsafe { &mut *SELFTEST_FB.as_ptr() };
 
-    // 1. Desktop (320x240) across all 4 active apps
+    // 1. Desktop (320x240) across all 5 active apps (including TextEditor)
     let mut desktop_hash = 0u64;
+    let mut desktop_editor_hash = 0u64;
     for &app in &[
         ArmActiveApp::Overview,
         ArmActiveApp::Terminal,
         ArmActiveApp::Files,
         ArmActiveApp::SystemMonitor,
+        ArmActiveApp::TextEditor,
     ] {
         view.form_factor = ArmFormFactor::Desktop;
         view.active_app = app;
@@ -2492,12 +3126,17 @@ pub fn apps_ui_selftest() -> bool {
         }
         if app == ArmActiveApp::Overview {
             desktop_hash = h;
-        } else if h == desktop_hash {
-            return false;
+        } else {
+            if h == desktop_hash {
+                return false;
+            }
+            if app == ArmActiveApp::TextEditor {
+                desktop_editor_hash = h;
+            }
         }
     }
 
-    // 2. Tablet Split View (320x240)
+    // 2. Tablet Split View (320x240) with Files & TextEditor
     view.form_factor = ArmFormFactor::Tablet;
     view.active_app = ArmActiveApp::Files;
     for px in fb.iter_mut() {
@@ -2509,7 +3148,22 @@ pub fn apps_ui_selftest() -> bool {
         return false;
     }
 
-    // 3. Phone Portrait (180x320 = 57,600 <= 76,800 pixels)
+    view.form_factor = ArmFormFactor::Tablet;
+    view.active_app = ArmActiveApp::TextEditor;
+    for px in fb.iter_mut() {
+        *px = 0;
+    }
+    render_unified_ui(fb, 320, 240, &view);
+    let (tablet_ed_hash, tablet_ed_distinct, tablet_ed_span) = measure_frame_stats(fb, 320, 240);
+    if tablet_ed_distinct < 24
+        || tablet_ed_span < 120
+        || tablet_ed_hash == tablet_hash
+        || tablet_ed_hash == desktop_editor_hash
+    {
+        return false;
+    }
+
+    // 3. Phone Portrait (180x320 = 57,600 <= 76,800 pixels) with Terminal & TextEditor
     view.form_factor = ArmFormFactor::Phone;
     view.active_app = ArmActiveApp::Terminal;
     let portrait_n = 180 * 320;
@@ -2523,7 +3177,19 @@ pub fn apps_ui_selftest() -> bool {
         return false;
     }
 
-    // 4. Phone Landscape Framed Mode (320x240)
+    view.form_factor = ArmFormFactor::Phone;
+    view.active_app = ArmActiveApp::TextEditor;
+    for px in fb[..portrait_n].iter_mut() {
+        *px = 0;
+    }
+    render_unified_ui(&mut fb[..portrait_n], 180, 320, &view);
+    let (phone_ed_hash, phone_ed_distinct, phone_ed_span) =
+        measure_frame_stats(&fb[..portrait_n], 180, 320);
+    if phone_ed_distinct < 24 || phone_ed_span < 120 || phone_ed_hash == phone_port_hash {
+        return false;
+    }
+
+    // 4. Phone Landscape Framed Mode (320x240) with SystemMonitor & TextEditor
     view.form_factor = ArmFormFactor::Phone;
     view.active_app = ArmActiveApp::SystemMonitor;
     view.virtio_net_mac = None;
@@ -2540,6 +3206,21 @@ pub fn apps_ui_selftest() -> bool {
         return false;
     }
 
+    view.form_factor = ArmFormFactor::Phone;
+    view.active_app = ArmActiveApp::TextEditor;
+    for px in fb.iter_mut() {
+        *px = 0;
+    }
+    render_unified_ui(fb, 320, 240, &view);
+    let (phone_land_ed_hash, phone_land_ed_distinct, phone_land_ed_span) =
+        measure_frame_stats(fb, 320, 240);
+    if phone_land_ed_distinct < 24
+        || phone_land_ed_span < 120
+        || phone_land_ed_hash == phone_land_hash
+    {
+        return false;
+    }
+
     // 5. Degenerate, tiny, & truncated slice boundary safety checks (must never panic)
     render_unified_ui(&mut [], 0, 0, &view);
     render_unified_ui(&mut [], 640, 480, &view);
@@ -2547,5 +3228,8 @@ pub fn apps_ui_selftest() -> bool {
     render_unified_ui(&mut fb[..64 * 48], 64, 48, &view);
     render_unified_ui(&mut fb[..100], 640, 480, &view);
 
+    // Restore clean default buffer state after selftest
+    editor_set_text(DEFAULT_EDITOR_PATH, DEFAULT_EDITOR_TEXT);
+    EDITOR_SELFTEST_RENDER_OK.store(true, Ordering::Relaxed);
     true
 }

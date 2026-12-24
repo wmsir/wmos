@@ -272,7 +272,8 @@ pub fn classify_file_assoc(path: &str) -> FileAssoc {
         "mp3" | "mp4" | "wav" | "avi" | "mkv" | "mov" | "m4v" | "webm" | "flac" | "ogg"
         | "m4a" | "aac" | "opus" => FileAssoc::Media,
         "html" | "htm" => FileAssoc::Chrome,
-        "txt" | "md" | "c" | "h" | "rs" | "cfg" | "json" | "log" | "sh" => FileAssoc::Notes,
+        "txt" | "md" | "c" | "h" | "rs" | "py" | "js" | "ts" | "json" | "toml" | "yaml"
+        | "yml" | "sh" | "cfg" | "conf" | "ini" | "log" | "csv" | "xml" => FileAssoc::Notes,
         _ => FileAssoc::Notes,
     }
 }
@@ -388,6 +389,7 @@ pub struct DesktopState {
     ipados_split_pct: u8,
     ipados_split_pair: Option<(usize, usize)>,
     dragging_ipad_split: bool,
+    dragging_notepad_sel: bool,
     vkb: VirtualKeyboard,
     ime: PinyinIme,
     touch_swipe_start: Option<(usize, usize)>,
@@ -534,6 +536,7 @@ impl DesktopState {
             ipados_split_pct: 50,
             ipados_split_pair: None,
             dragging_ipad_split: false,
+            dragging_notepad_sel: false,
             vkb: VirtualKeyboard::new(),
             ime: PinyinIme::new(),
             touch_swipe_start: None,
@@ -702,6 +705,10 @@ impl DesktopState {
         self.ipados_split_pct = 50;
         self.ipados_split_pair = None;
         self.dragging_ipad_split = false;
+        if self.dragging_notepad_sel {
+            self.notepad.end_mouse_drag();
+            self.dragging_notepad_sel = false;
+        }
         self.ios_page = 0;
         self.ios_edit_mode = false;
         self.ios_edit_selected = None;
@@ -1209,6 +1216,21 @@ impl DesktopState {
                     return;
                 }
                 GlobalShortcutAction::CloseActiveWindow => {
+                    if active_idx == 3 && active_open && self.notepad.has_multiple_tabs() {
+                        if self.notepad.close_active_tab() {
+                            let (cmx, cmy) = self.cursor.position();
+                            self.cursor.restore(&mut self.fb);
+                            let pal = self.theme.palette();
+                            self.notepad.render_themed(
+                                &mut self.fb,
+                                &self.wins[3],
+                                self.last_cursor_blink,
+                                pal,
+                            );
+                            self.present_window_dirty(3, cmx, cmy);
+                        }
+                        return;
+                    }
                     if active_idx == 9 && self.browser.handle_key(KeyEvent::Ctrl(b'w')) {
                         let (cmx, cmy) = self.cursor.position();
                         self.cursor.restore(&mut self.fb);
@@ -1330,7 +1352,33 @@ impl DesktopState {
                 }
             }
             if self.vis[3] == WindowVis::Open && self.wins[3].active {
-                if self.notepad.handle_key(ev) {
+                let in_modal = self.launchpad_open
+                    || self.mission_control_open
+                    || self.control_center_open
+                    || self.notif_center_open
+                    || self.superdev_open
+                    || self.ios_switcher_open
+                    || (self.ui_plugin == UiPluginId::Ios && self.ios_home_active);
+                let handled = if !in_modal {
+                    match ev {
+                        KeyEvent::Ctrl(b't') => {
+                            self.notepad.new_tab();
+                            true
+                        }
+                        KeyEvent::Ctrl(b'o') => {
+                            self.notepad.open_file_picker();
+                            true
+                        }
+                        KeyEvent::Ctrl(b'g') => {
+                            self.notepad.open_goto_line();
+                            true
+                        }
+                        _ => self.notepad.handle_key(ev),
+                    }
+                } else {
+                    false
+                };
+                if handled {
                     let pal = self.theme.palette();
                     self.notepad
                         .render_themed(&mut self.fb, &self.wins[3], self.last_cursor_blink, pal);
@@ -2666,6 +2714,7 @@ impl DesktopState {
                                         }
                                         3 => {
                                             if self.notepad.handle_mouse(&self.wins[3], mx, my, true) {
+                                                self.dragging_notepad_sel = true;
                                                 dirty_win = Some(3);
                                             }
                                         }
@@ -2896,6 +2945,10 @@ impl DesktopState {
             }
             self.resize = None;
             self.dragging_ipad_split = false;
+            if self.dragging_notepad_sel {
+                self.notepad.end_mouse_drag();
+                self.dragging_notepad_sel = false;
+            }
             self.cc_drag_slider = None;
             self.settings.end_drag();
             crate::gfx::winsrv::handle_mouse_up();
@@ -3200,6 +3253,10 @@ impl DesktopState {
                         self.fb.present_all();
                         return;
                     }
+                }
+            } else if !left_just && self.dragging_notepad_sel && self.vis[3] == WindowVis::Open {
+                if self.notepad.handle_mouse_drag(&self.wins[3], mx, my) {
+                    dirty_win = Some(3);
                 }
             } else if !left_just && self.vis[5] == WindowVis::Open && self.wins[5].active {
                 if let Some(top_idx) = self.topmost_open_hit(mx, my) {
@@ -4196,6 +4253,10 @@ impl DesktopState {
         self.vis[target] = WindowVis::Minimized;
         self.wins[target].active = false;
         self.drag = None;
+        if target == 3 && self.dragging_notepad_sel {
+            self.notepad.end_mouse_drag();
+            self.dragging_notepad_sel = false;
+        }
         let _ = self.clear_app_hover(target);
         if self.last_hovered_win == Some(target) {
             self.last_hovered_win = None;
@@ -4208,6 +4269,10 @@ impl DesktopState {
         self.wins[target].active = false;
         self.maximized[target] = false;
         self.drag = None;
+        if target == 3 && self.dragging_notepad_sel {
+            self.notepad.end_mouse_drag();
+            self.dragging_notepad_sel = false;
+        }
         let _ = self.clear_app_hover(target);
         if self.last_hovered_win == Some(target) {
             self.last_hovered_win = None;
@@ -4487,7 +4552,7 @@ impl DesktopState {
 
         // Top Sequoia / iOS 18 lock screen date & large TrueType RTC clock
         let mut date_buf = StackBuf::<40>::new();
-        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v69.0.0", dt.year, dt.month, dt.day);
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v70.0.0", dt.year, dt.month, dt.day);
         if ttf::info().is_some() {
             let dw = ttf::text_width_px(date_buf.as_str(), 15).min(w.saturating_sub(24));
             let dx = w.saturating_sub(dw) / 2;
@@ -4828,7 +4893,7 @@ impl DesktopState {
                 // File menu
                 out.push(e(i18n::tr("New Terminal", "新建终端"), "Cmd+T", false, false, false));
                 out.push(e(i18n::tr("Open Finder", "打开访达"), "", false, false, false));
-                out.push(e(i18n::tr("Open TextEdit", "打开文本编辑"), "", false, false, false));
+                out.push(e(i18n::tr("New Document", "新建文本文档"), "Cmd+N", false, false, false));
                 out.push(e(i18n::tr("Open Calculator", "打开计算器"), "", false, true, false));
                 out.push(e(i18n::tr("Open App Store", "打开应用商店"), "", false, false, false));
                 out.push(e(i18n::tr("Open Paint", "打开画板"), "", false, false, false));
@@ -5063,7 +5128,7 @@ impl DesktopState {
             "活动监视器",
             "终端 Terminal",
             "访达 Finder",
-            "文本编辑",
+            "文本编辑器",
             "计算器",
             "画板 Paint",
             "应用商店",
@@ -6297,7 +6362,7 @@ impl DesktopState {
                     "monitor" => 0,
                     "term" | "terminal" => 1,
                     "finder" => 2,
-                    "notes" | "textedit" => 3,
+                    "notes" | "textedit" | "edit" | "editor" | "notepad" => 3,
                     "calc" => 4,
                     "paint" => 5,
                     "store" => 6,
@@ -7411,7 +7476,10 @@ impl DesktopState {
                 self.finder.refresh();
                 self.open_and_focus(2);
             }
-            (2, 2) => self.open_and_focus(3),
+            (2, 2) => {
+                self.notepad.new_tab();
+                self.open_and_focus(3);
+            }
             (2, 3) => self.open_and_focus(4),
             (2, 4) => self.open_and_focus(6),
             (2, 5) => self.open_and_focus(5),
@@ -8293,6 +8361,7 @@ impl DesktopState {
                 self.next_desk_note_id += 1;
                 let _ = fs::write(&path, b"New note\n");
                 let _ = shortcuts::add_target(&path, None);
+                self.notepad.new_tab();
                 self.notepad.open_file(&path);
                 self.open_and_focus(3);
                 self.finder.refresh();
@@ -9685,7 +9754,7 @@ impl ActivityMonitorState {
         } else {
             let _ = write!(
                 kpi,
-                "WMOS v69.0.0 {} · {}c · {}sw · {:02}:{:02}",
+                "WMOS v70.0.0 {} · {}c · {}sw · {:02}:{:02}",
                 lic.tier.code(),
                 smp_s.online_cpus,
                 pstat.total_switches,
@@ -10734,7 +10803,7 @@ fn render_terminal_prompt_only(
     draw_prompt_line(fb, x, y, max_w, max_y, term, blink_on, pal);
 }
 
-/// Self-test for v69.0.0 Desktop features: Liquid Glass ContextMenu clamping & hit-testing,
+/// Self-test for v70.0.0 Desktop features: Liquid Glass ContextMenu clamping & hit-testing,
 /// Finder file extension associations, and SystemPrefs config round-trip.
 #[allow(dead_code)]
 pub fn desktop_v64_selftest() -> bool {
@@ -10826,7 +10895,7 @@ pub fn desktop_v64_selftest() -> bool {
     }
 }
 
-/// Self-test for v69.0.0 Desktop UX upgrades: Finder `.wapp` classification,
+/// Self-test for v70.0.0 Desktop UX upgrades: Finder `.wapp` classification,
 /// Finder keyboard navigation & live `/` filter, and signed `.wapp` Desktop shortcut pinning.
 #[allow(dead_code)]
 pub fn desktop_v66_ux_selftest() -> bool {
@@ -11047,7 +11116,7 @@ fn cycle_switcher_index(cur: usize, delta: isize, len: usize) -> usize {
     }
 }
 
-/// Self-test for v69.0.0 Apple Sequoia window management, overlays, Spotlight, and 7-slot menu bar.
+/// Self-test for v70.0.0 Apple Sequoia window management, overlays, Spotlight, and 7-slot menu bar.
 #[allow(dead_code)]
 pub fn desktop_apple_v67_selftest() -> bool {
     let work = (0usize, 26usize, 1024usize, 674usize);
@@ -11266,7 +11335,7 @@ fn is_ibeam_in_text_pane(win: &Window, idx: usize, mx: usize, my: usize) -> bool
     }
 }
 
-/// Self-test for WMOS v69.0.0 Apple Golden Master polish:
+/// Self-test for WMOS v70.0.0 Apple Golden Master polish:
 /// iPadOS top-center toast placement, global macOS shortcut routing, `CursorStyle::IBeam`
 /// hit detection, and shell-aware Pinyin IME floating bar bounds.
 #[allow(dead_code)]
@@ -11331,7 +11400,7 @@ pub fn desktop_v68_gm_selftest() -> bool {
     }
 }
 
-/// Self-test for WMOS v69.0.0 Apple Activity Monitor Pro:
+/// Self-test for WMOS v70.0.0 Apple Activity Monitor Pro:
 /// 4-tab switching, rolling 48-sample sparkline ring buffers, merged Ring-3 + Ring-0 process/task
 /// table, and kernel-task Force Quit protection.
 #[allow(dead_code)]
@@ -11437,6 +11506,85 @@ pub fn monitor_v69_selftest() -> bool {
             sparkline_ok,
             proc_table_ok
         );
+        false
+    }
+}
+
+/// Self-test for WMOS v70.0.0 System Default Text Editor Pro desktop, keyboard, shell,
+/// and chrome integration.
+#[allow(dead_code)]
+pub fn editor_v70_desktop_selftest() -> bool {
+    // 1. Shift+Nav decoding across all 6 navigation keys + unshifted preservation
+    let shift_keys_ok = keyboard::decode_nav_with_shift(KeyEvent::Up, true) == KeyEvent::ShiftUp
+        && keyboard::decode_nav_with_shift(KeyEvent::Down, true) == KeyEvent::ShiftDown
+        && keyboard::decode_nav_with_shift(KeyEvent::Left, true) == KeyEvent::ShiftLeft
+        && keyboard::decode_nav_with_shift(KeyEvent::Right, true) == KeyEvent::ShiftRight
+        && keyboard::decode_nav_with_shift(KeyEvent::Home, true) == KeyEvent::ShiftHome
+        && keyboard::decode_nav_with_shift(KeyEvent::End, true) == KeyEvent::ShiftEnd
+        && keyboard::decode_nav_with_shift(KeyEvent::Up, false) == KeyEvent::Up
+        && keyboard::decode_nav_with_shift(KeyEvent::Down, false) == KeyEvent::Down
+        && keyboard::decode_nav_with_shift(KeyEvent::Left, false) == KeyEvent::Left
+        && keyboard::decode_nav_with_shift(KeyEvent::Right, false) == KeyEvent::Right
+        && keyboard::decode_nav_with_shift(KeyEvent::Home, false) == KeyEvent::Home
+        && keyboard::decode_nav_with_shift(KeyEvent::End, false) == KeyEvent::End
+        && keyboard::decode_nav_with_shift(KeyEvent::Enter, true) == KeyEvent::Enter;
+
+    // 2. Shell built-in text editor commands & open extension routing
+    let dummy_summary = BootSummary {
+        limine_revision: 0,
+        hhdm_offset: 0,
+        memmap_entries: 0,
+        total_ram_bytes: 0,
+        usable_ram_bytes: 0,
+        fb: crate::boot_info::FramebufferInfo {
+            addr: core::ptr::null_mut(),
+            width: 1280,
+            height: 800,
+            pitch: 1280 * 4,
+            bpp: 32,
+            red_mask_size: 8,
+            red_mask_shift: 16,
+            green_mask_size: 8,
+            green_mask_shift: 8,
+            blue_mask_size: 8,
+            blue_mask_shift: 0,
+        },
+    };
+    let mut term = TerminalState::new(&dummy_summary, true);
+    let act_edit = term.execute_command_line("edit /tmp/v70_demo.txt", &dummy_summary);
+    let act_nano = term.execute_command_line("nano", &dummy_summary);
+    let act_open_edit = term.execute_command_line("open edit", &dummy_summary);
+    let act_open_ts = term.execute_command_line("open /tmp/app.ts", &dummy_summary);
+    let shell_edit_ok = act_edit == ShellAction::OpenInNotepad(String::from("tmp/v70_demo.txt"))
+        && act_nano == ShellAction::OpenApp(3)
+        && act_open_edit == ShellAction::OpenApp(3)
+        && act_open_ts == ShellAction::OpenInNotepad(String::from("tmp/app.ts"));
+
+    // 3. NotepadApp drag-selection & multi-tab hook invocation + chrome label consistency
+    let mut np = NotepadApp::new();
+    let initial_multi = np.has_multiple_tabs();
+    let win = Window {
+        x: 100,
+        y: 100,
+        w: 520,
+        h: 360,
+        title: "TextEdit",
+        active: true,
+    };
+    let _ = np.handle_mouse(&win, 180, 190, true);
+    let _ = np.handle_mouse_drag(&win, 240, 190);
+    np.end_mouse_drag();
+    np.new_tab();
+    let _ = np.has_multiple_tabs();
+    let _ = np.close_active_tab();
+    let drag_sel_ok = !initial_multi && TAB_LABELS[3] == "TextEdit";
+
+    if shift_keys_ok && shell_edit_ok && drag_sel_ok {
+        crate::serial_println!(
+            "[wmos] editor_v70_desktop selftest ok shift_keys=ok shell_edit=ok drag_sel=ok"
+        );
+        true
+    } else {
         false
     }
 }

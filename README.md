@@ -1,6 +1,6 @@
-# WMOS (`v69.0.0` — Apple-Parity Built-In Apps Pro Suite: Calendar/Clock/SmartReminders + Fixed-Point Sci/Prog Calc + Notes/Finder/Settings/AppStore/Home + Safari/Messages/Music/Photos Pro + Live Activity Monitor) — Dual-Arch Universal Commercial OS
+# WMOS (`v70.0.0` — System Default Built-In Text Editor Pro: Multi-Tab + Drag/Shift Selection + Open Picker/Save As + 9-Lang Syntax Highlighting + POSIX `edit`/`nano`/`vi` + Native ARM64 TextEditor) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时 + `.bss` 零分配真毛玻璃模糊与实景桌面**）多核微内核**全形态融合商用操作系统**（将 **日历/时钟/提醒事项、计算器、备忘录、访达、系统设置、应用商店、家庭、Safari 浏览器、信息、音乐/照片播放器、照片修图/预览标注与实时活动监视器** 全套 12 款默认系统应用全面升级对标 Apple macOS Sequoia / iPadOS 18 / iOS 18；完整保留 Liquid Glass 视觉体系、全局苹果快捷键、开机网络偏好与 MicroVM 实时 NAT 遥测、100% CC0/NASA 4K/FHD 光学摄影壁纸、Ed25519 签名 `.wapp` 应用商店、持续运行 `LinuxVmSession`、`WMOS-Launcher.apk v69.0.0`、开箱自动联网与 TLS 1.2 回退，`286` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时 + `.bss` 零分配真毛玻璃桌面与原生内置文本编辑器**）多核微内核**全形态融合商用操作系统**（全面升级**双架构系统默认内置文本编辑器 Pro**：支持 6 标签多文档、鼠标拖拽/双击/`Shift+方向键` 局部选区、`Ctrl+O` 文件选择器与 `SaveAs` 另存为、9 类语言纯整数语法高亮、`Ctrl+G` 跳转行、自动换行与字号缩放，并打通终端 **`edit`/`nano`/`vi`/`textedit`/`notepad`** 顶层直达命令与原生 ARM64 零分配编辑器；完整保留全套 12 款 Apple 对标内置应用 Pro、Liquid Glass 视觉体系、MicroVM 实时 NAT、100% CC0/NASA 4K/FHD 光学摄影壁纸、Ed25519 签名 `.wapp` 应用商店、`WMOS-Launcher.apk v70.0.0`、开箱自动联网与 TLS 1.2 回退，`291` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -24,9 +24,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v69.0.0`：全套默认内置应用全面对标 Apple macOS / iPadOS / iOS）
+## 核心特性（`v70.0.0`：双架构系统默认自带文本编辑器 Pro 与 POSIX `edit`/`nano`/`vi` 直达）
 
-- **全套 12 款默认内置应用 Apple Pro 升级（`v69.0.0` 新增，`calendar.rs`、`apps.rs`、`browser.rs`、`chat.rs`、`player.rs`、`image_editor.rs`、`desktop.rs`、`kernel-aarch64/src/apps_ui.rs`）**：
+- **双架构系统默认内置文本编辑器 Pro（`v70.0.0` 新增，`apps.rs`、`keyboard.rs`、`shell.rs`、`desktop.rs`、`plugin.rs`、`kernel-aarch64/src/{apps_ui,main}.rs`）**：
+  - **多标签、真选区与完整文件流（`apps.rs`）**：内置默认文本编辑器（`TextEdit` / `文本编辑器`）升级为最多 6 标签多文档工作区（`Ctrl+T`/`Ctrl+W`、脏标点、单标签关闭）；支持鼠标左键拖拽框选、双击选词与 `Shift+方向键/Home/End` 局部选区（完整接入复制/剪切/粘贴/替换与 `B`/`` ` `` 格式包裹）；新增真正的文件选择器浮层（`Ctrl+O` / `[Open]` 浏览 RAMFS 与 `/disk/`）及内联 `SaveAs` 另存为路径输入条。
+  - **9 类语言语法高亮与专业编辑增强（`apps.rs`）**：纯整数自动识别并着色 `Plain` / `Markdown` / `Rust` / `C` / `JavaScript` / `Python` / `Config` / `Html` / `Shell`（适配浅/深双主题），补齐 `Ctrl+G` 跳转行、`Wrap` 自动换行切换、`Ctrl+/` 注释切换、`Dup` 复制当前行与 3 档字号缩放，状态栏实时显示行列、字数、选区与编码/语言。
+  - **终端直达命令与原生 ARM64 编辑器（`keyboard.rs`、`shell.rs`、`desktop.rs`、`kernel-aarch64/src/{apps_ui,main}.rs`）**：PS/2 与 USB HID 完整解码 6 项 `Shift+导航` 选区键；终端新增 **`edit` / `nano` / `vi` / `textedit` / `notepad`** 顶层命令并支持 19 类文本/代码/配置扩展名（含 `.ts`）一键用文本编辑器打开；ARM64 同步新增零分配 `.bss` 缓冲的 `ArmActiveApp::TextEditor` 与 `edit`/`nano`/`editor`/`ui editor` 实时 VFS 读写命令（新增 `h20_v70` 与 `[wmos-arm64] editor_v70` 聚合自检）。
+
+- **全套 12 款默认内置应用 Apple Pro 升级（`v69.0.0`，`calendar.rs`、`apps.rs`、`browser.rs`、`chat.rs`、`player.rs`、`image_editor.rs`、`desktop.rs`、`kernel-aarch64/src/apps_ui.rs`）**：
   - **日历、时钟与提醒事项 Pro（`calendar.rs`）**：分段 **`Month` / `Week` / `Day` / `Clock`** 四视图、定时日程智能输入解析（`09:30` / `14:00-15:30 !2`）、4 色分类与日/周/月自动滚推重复、周/日视图苹果红实时当前时间线与方向键/`T` 日期导航、**`Day`/`Today`/`Sched`/`All`/`Done` 智能提醒列表**与内联编辑，以及完整苹果时钟套件（AA 进度环专注计时器、100 Hz PIT 计次秒表与 5 城世界时钟）。
   - **六大生产力内置应用 Pro（`apps.rs`）**：计算器升级 `i128` 9 位纯整数定点小数 + `Basic | Sci | Prog` 模式 + 16 条可点击历史纸带；备忘录新增可折叠 `[Notes]` 侧栏、Markdown 格式条、可点击勾选清单、查找替换（`Ctrl+H`）与未保存保护；访达新增列排序、`Space`/`[Info]` Quick Look 简介面板与 `Ctrl+C/X/V/D/N`/`F2`/`Delete` 快捷键；系统设置新增侧栏搜索、内联 `Hostname`/`DNS`/`Renew DHCP`、存储分类条与滚动；应用商店新增实时搜索/分类胶囊/Ed25519 详情信任页；家庭新增 HomeKit 场景栏、房间过滤、传感器瓦片与亮度/空调控制。
   - **四大媒体与通讯默认应用 Pro（`browser.rs`、`chat.rs`、`player.rs`、`image_editor.rs`）**：浏览器新增书签/历史/下载侧栏、单页 `75%–150%` 缩放、`Aa` 四主题阅读器弹层、6 标签/固定标签/恢复关闭标签；信息新增会话消息搜索、置顶会话、Apple Tapback 反应、引用回复与 `Delivered`/`Read HH:MM` 回执；音乐/照片新增 `Up Next` 队列、`Bars`/`Mirror`/`Peak`/`Vinyl` 四模式频谱、`Mini` 迷你播放器、照片 `i` EXIF/缩放/幻灯片间隔与收藏红心；修图新增无损 6 档苹果滤镜 + `Compare`、比例裁剪 + 三分线、64 柱直方图 + 一键 `Auto` 增强与 `Arrow`/`Text` 标注工具。

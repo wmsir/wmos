@@ -11,7 +11,7 @@ use crate::serial_println;
 
 pub const APP_COUNT: usize = 13;
 pub const TAB_LABELS: [&str; APP_COUNT] = [
-    "Monitor", "Term", "Finder", "Notes", "Calc", "Paint", "Store", "Settings", "IoT", "Chrome",
+    "Monitor", "Term", "Finder", "TextEdit", "Calc", "Paint", "Store", "Settings", "IoT", "Chrome",
     "QQ", "Media", "Calendar",
 ];
 
@@ -38,7 +38,7 @@ pub fn short_app_label(idx: usize) -> &'static str {
             0 => "监视器",
             1 => "终端",
             2 => "访达",
-            3 => "便签",
+            3 => "文本编辑器",
             4 => "计算器",
             5 => "画板",
             6 => "商店",
@@ -887,7 +887,7 @@ impl UiShellPlugin for MacOsPlugin {
             ctx.pal.desktop_bottom,
         );
         if ctx.screen_w >= 640 && ctx.screen_h >= 460 {
-            let brand = "WMOS v69.0.0 Apple Unified Commercial OS // F1 Find | F2 Device | F3 Theme | F4 Desktop | F5 Apps | F6 Spaces";
+            let brand = "WMOS v70.0.0 Apple Unified Commercial OS // F1 Find | F2 Device | F3 Theme | F4 Desktop | F5 Apps | F6 Spaces";
             let bw = font::text_width(brand);
             let bx = ctx.screen_w.saturating_sub(bw) / 2;
             fb.draw_str_shadowed(bx, MACOS_MENU_BAR_H + 8, bw, brand, ctx.pal.text_muted);
@@ -3108,7 +3108,7 @@ impl UiShellPlugin for ClassicPlugin {
             fb.draw_str(
                 24,
                 14,
-                "WMOS v69.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop | F6 Spaces",
+                "WMOS v70.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop | F6 Spaces",
                 ctx.pal.text_muted,
                 None,
             );
@@ -3272,7 +3272,7 @@ impl UiShellPlugin for TerminalPlugin {
         fb.draw_str(
             10,
             by + 7,
-            "WMOS v69.0.0 TTY | F2: Switch UI (macOS/iPadOS/iOS/Classic) | cmd: make / play --stream / space / backup / ca",
+            "WMOS v70.0.0 TTY | F2: Switch UI (macOS/iPadOS/iOS/Classic) | cmd: make / play --stream / space / backup / ca",
             ctx.pal.text_muted,
             None,
         );

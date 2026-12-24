@@ -18,6 +18,24 @@
 
 ---
 
+## [v70.0.0] - 2026-12-25 (System Default Built-In Text Editor Pro: Multi-Tab, Drag/Double-Click/Shift Selection, Open Picker & Save As, 9-Lang Syntax Highlighting, POSIX `edit`/`nano`/`vi` Commands & Native ARM64 TextEditor)
+
+- **变更类型**：`feat` / `gfx` / `drivers` / `shell` / `arm64` / `ci` / `docs`
+- **改动文件**：
+  - `T1-TextEditor-Pro-Core`：`kernel/src/gfx/apps.rs`
+  - `T2-Desktop-Keyboard-Shell-Editor`：`kernel/src/drivers/keyboard.rs`、`kernel/src/shell.rs`、`kernel/src/gfx/{desktop,plugin}.rs`
+  - `T3-ARM64-TextEditor`：`kernel-aarch64/src/{apps_ui,main}.rs`
+  - 集成、校验与文档：`kernel/src/main.rs`、`scripts/{build-images,verify-qemu}.sh`、`tools/wmos_installer_gui.py`、`android/wmos-launcher/{AndroidManifest.xml,src/com/wmos/launcher/MainActivity.java}`、`docs/{DESIGN,CHANGELOG}.md`、`README.md` 及全栈版本常量同步至 `70.0.0` / `26M7000`
+- **变更摘要**：
+  - **默认文本编辑器 Pro 核心（`apps.rs` `NotepadApp`）**：新增多标签文档栏（`MAX_EDITOR_TABS = 6`、脏标记圆点、单标签关闭与 `+` 新建、`Ctrl+T`/`Ctrl+W`）；新增真局部文本选区（`sel_anchor`、鼠标拖拽选区、双击选词、`Shift+方向键/Home/End` 扩展选区，复制/剪切/粘贴/删改与 `B`/`` ` `` 格式按钮全兼容）；新增真正的文件选择器浮层（`Ctrl+O` / `[Open]` 浏览 RAMFS 与 `/disk/`）与内联 `SaveAs` 另存为路径输入条；新增 9 类语言纯整数语法高亮（`Plain`/`Markdown`/`Rust`/`C`/`JavaScript`/`Python`/`Config`/`Html`/`Shell`）、`Ctrl+G` 跳转行、`Wrap` 自动换行切换、`Ctrl+/` 注释切换、`Dup` 复制当前行与 3 档字号缩放（新增 `text_editor_v70_selftest()`）。
+  - **全系统直达与桌面交互集成（`keyboard.rs`、`shell.rs`、`desktop.rs`、`plugin.rs`）**：`keyboard.rs` 补齐 PS/2 `0xE0` 与 USB HID 的 6 项 `KeyEvent::Shift*` 选区导航键；`shell.rs` 新增顶层命令 `edit`/`nano`/`vi`/`textedit`/`notepad`（支持文件直开与 `--selftest`）并将 19 类文本/代码/配置扩展名（含 `.ts`）优先路由至文本编辑器；`plugin.rs` 与 `desktop.rs` 统一标签为 `TextEdit` / `文本编辑器`，接入窗口 3 鼠标拖拽选区、多标签感知 `Ctrl+W` 与 `Ctrl+T/O/G` 快捷键（新增 `editor_v70_desktop_selftest()`）。
+  - **原生 ARM64 零分配文本编辑器（`kernel-aarch64/src/{apps_ui,main}.rs`）**：新增 `ArmActiveApp::TextEditor` 与 `.bss` 静态 4 KiB 编辑器缓冲、Liquid Glass 编辑面板（行号槽+语法着色+状态栏）及 `edit`/`nano`/`editor`/`ui editor` 实时 VFS 读写命令，开机自检输出 `[wmos-arm64] editor_v70 selftest ok vfs_edit=ok render=ok`。
+  - **集成自检与 CI 覆盖（`main.rs`、`verify-qemu.sh`）**：新增 `h20_v70` 聚合自检（`text_editor` + `desktop_editor`）与 ARM64 `editor_v70` 标记，全线纳入 UEFI Boot #1、冷重启 Boot #2、Stage `[6e/6]` 与 ARM64 校验。
+- **验证结果**：
+  - 本地构建与自检：待本地编译审计与 GitHub Actions 8 阶段双架构 CI 实测后回填。
+
+---
+
 ## [v69.0.0] - 2026-12-24 (Apple-Parity Default Built-In Apps Pro Suite: Calendar/Week/Day/Clock/Stopwatch/WorldClock/SmartReminders, Fixed-Point Sci/Prog Calculator, Apple Notes/Finder/Settings/AppStore/Home, Safari/Messages/Music/Photos Pro & Live Activity Monitor)
 
 - **变更类型**：`feat` / `gfx` / `ui` / `arm64` / `ci` / `docs`

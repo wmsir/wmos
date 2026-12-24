@@ -20,6 +20,12 @@ pub enum KeyEvent {
     Down,
     Left,
     Right,
+    ShiftUp,
+    ShiftDown,
+    ShiftLeft,
+    ShiftRight,
+    ShiftHome,
+    ShiftEnd,
     F1,
     F2,
     F3,
@@ -110,6 +116,24 @@ pub fn usb_report_count() -> u64 {
     USB_KEY_REPORTS.load(Ordering::Relaxed)
 }
 
+/// Promotes directional and line-boundary navigation keys to their Shift-selection
+/// variants when `shift` is active; all other events pass through unchanged.
+#[inline]
+pub fn decode_nav_with_shift(base: KeyEvent, shift: bool) -> KeyEvent {
+    if !shift {
+        return base;
+    }
+    match base {
+        KeyEvent::Up => KeyEvent::ShiftUp,
+        KeyEvent::Down => KeyEvent::ShiftDown,
+        KeyEvent::Left => KeyEvent::ShiftLeft,
+        KeyEvent::Right => KeyEvent::ShiftRight,
+        KeyEvent::Home => KeyEvent::ShiftHome,
+        KeyEvent::End => KeyEvent::ShiftEnd,
+        other => other,
+    }
+}
+
 fn usb_usage_to_event(usage: u8, shift: bool, ctrl: bool, alt: bool, caps: bool) -> Option<KeyEvent> {
     match usage {
         0x04..=0x1D => {
@@ -160,15 +184,15 @@ fn usb_usage_to_event(usage: u8, shift: bool, ctrl: bool, alt: bool, caps: bool)
         0x3D => Some(KeyEvent::F4),
         0x3E => Some(KeyEvent::F5),
         0x3F => Some(KeyEvent::F6),
-        0x4A => Some(KeyEvent::Home),
+        0x4A => Some(decode_nav_with_shift(KeyEvent::Home, shift)),
         0x4B => Some(KeyEvent::PageUp),
         0x4C => Some(KeyEvent::Delete),
-        0x4D => Some(KeyEvent::End),
+        0x4D => Some(decode_nav_with_shift(KeyEvent::End, shift)),
         0x4E => Some(KeyEvent::PageDown),
-        0x4F => Some(KeyEvent::Right),
-        0x50 => Some(KeyEvent::Left),
-        0x51 => Some(KeyEvent::Down),
-        0x52 => Some(KeyEvent::Up),
+        0x4F => Some(decode_nav_with_shift(KeyEvent::Right, shift)),
+        0x50 => Some(decode_nav_with_shift(KeyEvent::Left, shift)),
+        0x51 => Some(decode_nav_with_shift(KeyEvent::Down, shift)),
+        0x52 => Some(decode_nav_with_shift(KeyEvent::Up, shift)),
         0x54 => Some(KeyEvent::Char(b'/')),
         0x55 => Some(KeyEvent::Char(b'*')),
         0x56 => Some(KeyEvent::Char(b'-')),
@@ -253,14 +277,15 @@ pub fn on_irq() {
         if (scancode & 0x80) != 0 {
             return;
         }
+        let shift = LEFT_SHIFT.load(Ordering::Relaxed) || RIGHT_SHIFT.load(Ordering::Relaxed);
         match scancode {
-            0x47 => push_event(KeyEvent::Home),
-            0x48 => push_event(KeyEvent::Up),
+            0x47 => push_event(decode_nav_with_shift(KeyEvent::Home, shift)),
+            0x48 => push_event(decode_nav_with_shift(KeyEvent::Up, shift)),
             0x49 => push_event(KeyEvent::PageUp),
-            0x4B => push_event(KeyEvent::Left),
-            0x4D => push_event(KeyEvent::Right),
-            0x4F => push_event(KeyEvent::End),
-            0x50 => push_event(KeyEvent::Down),
+            0x4B => push_event(decode_nav_with_shift(KeyEvent::Left, shift)),
+            0x4D => push_event(decode_nav_with_shift(KeyEvent::Right, shift)),
+            0x4F => push_event(decode_nav_with_shift(KeyEvent::End, shift)),
+            0x50 => push_event(decode_nav_with_shift(KeyEvent::Down, shift)),
             0x51 => push_event(KeyEvent::PageDown),
             0x53 => push_event(KeyEvent::Delete),
             _ => {}
@@ -392,7 +417,7 @@ pub fn irq_count() -> u64 {
     KEY_IRQ_COUNT.load(Ordering::Relaxed)
 }
 
-/// Verifies `v69.0.0` `CtrlTab`, `PageUp`, `PageDown`, and Apple global shortcut key decoding.
+/// Verifies `v70.0.0` `CtrlTab`, `PageUp`, `PageDown`, and Apple global shortcut key decoding.
 #[allow(dead_code)]
 pub fn keyboard_v68_selftest() -> bool {
     let ok = usb_usage_to_event(0x2B, false, true, false, false) == Some(KeyEvent::CtrlTab)
