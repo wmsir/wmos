@@ -210,10 +210,9 @@ impl Window {
         if macos_style {
             // Authentic macOS Sequoia layered ambient + contact Z-depth shadow
             if self.active {
-                fb.draw_soft_shadow(self.x, self.y, self.w, self.h, 12, 22, 10, 168);
-                fb.draw_soft_shadow(self.x, self.y, self.w, self.h, 12, 6, 3, 92);
+                fb.draw_soft_shadow(self.x, self.y, self.w, self.h, 12, 18, 8, 172);
             } else {
-                fb.draw_soft_shadow(self.x, self.y, self.w, self.h, 12, 11, 4, 76);
+                fb.draw_soft_shadow(self.x, self.y, self.w, self.h, 12, 10, 4, 76);
             }
             // Crisp dark outer shadow ring separating stacked windows cleanly
             if self.x > 0 && self.y > 0 {

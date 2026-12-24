@@ -918,6 +918,7 @@ impl DesktopState {
             }
             return;
         }
+        let mut switcher_dismissed = false;
         if self.switcher_open {
             match ev {
                 KeyEvent::Right => {
@@ -939,6 +940,7 @@ impl DesktopState {
                 }
                 _ => {
                     self.switcher_open = false;
+                    switcher_dismissed = true;
                 }
             }
         }
@@ -1137,8 +1139,7 @@ impl DesktopState {
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
                 return;
             }
-            if self.vis[4] == WindowVis::Open && self.wins[4].active {
-                self.calc_kbd_focused = true;
+            if self.vis[4] == WindowVis::Open && self.wins[4].active && self.calc_kbd_focused {
                 if self.calc.handle_key(ev) {
                     let pal = self.theme.palette();
                     self.calc.render(&mut self.fb, &self.wins[4], pal);
@@ -1326,6 +1327,9 @@ impl DesktopState {
                 self.ios_home_active = false;
                 self.ios_switcher_open = false;
                 self.open_and_focus(app_idx);
+                if app_idx == 4 {
+                    self.calc_kbd_focused = false;
+                }
                 self.redraw_scene_to_backbuffer();
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
                 self.fb.present_all();
@@ -1725,6 +1729,7 @@ impl DesktopState {
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
             }
             _ if need_open_or_focus
+                || switcher_dismissed
                 || self.win_overlaps_glass_overlay(1)
                 || (ev == KeyEvent::Enter && self.vis[2] == WindowVis::Open) =>
             {
@@ -1742,16 +1747,29 @@ impl DesktopState {
                     self.theme.palette(),
                 );
                 if crate::auth::is_locked() {
-            self.draw_lock_screen_overlay();
-            return;
-        }
-
-        if self.menu_open.is_some() {
+                    self.draw_lock_screen_overlay();
+                    return;
+                }
+                if self.menu_open.is_some() {
                     self.draw_open_menu();
                 }
+                let toast_dirty = if self.toast.is_some() && self.win_intersects_toast(1) {
+                    self.draw_toast_overlay_ex(false);
+                    Some(self.toast_rect())
+                } else {
+                    None
+                };
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
                 self.fb
                     .present_rect(term_win.x, term_win.y, term_win.w, term_win.h);
+                if let Some((tx, ty, tw, th)) = toast_dirty {
+                    self.fb.present_rect(
+                        tx.saturating_sub(14),
+                        ty.saturating_sub(8),
+                        tw + 28,
+                        th + 24,
+                    );
+                }
                 self.fb.present_rect(mx, my, CURSOR_W, CURSOR_H);
             }
         }
@@ -3811,10 +3829,20 @@ impl DesktopState {
         if !self.vkb.visible && self.ime.has_composition() {
             return true;
         }
-        if self.toast.is_some() && intersects(self.toast_rect()) {
-            return true;
-        }
         false
+    }
+
+    fn win_intersects_toast(&self, idx: usize) -> bool {
+        if self.toast.is_none() {
+            return false;
+        }
+        let w = self.effective_window_rect(idx);
+        let r = self.toast_rect();
+        let wx2 = w.x.saturating_add(w.w + 8);
+        let wy2 = w.y.saturating_add(w.h + 8);
+        let rx2 = r.0.saturating_add(r.2 + 16);
+        let ry2 = r.1.saturating_add(r.3 + 16);
+        w.x < rx2 && wx2 > r.0 && w.y < ry2 && wy2 > r.1
     }
 
     fn present_window_dirty(&mut self, idx: usize, mx: usize, my: usize) {
@@ -3824,9 +3852,23 @@ impl DesktopState {
             self.fb.present_all();
             return;
         }
+        let toast_dirty = if self.win_intersects_toast(idx) {
+            self.draw_toast_overlay_ex(false);
+            Some(self.toast_rect())
+        } else {
+            None
+        };
         self.cursor.save_and_draw(&mut self.fb, mx, my);
         self.fb
             .present_rect(self.wins[idx].x, self.wins[idx].y, self.wins[idx].w, self.wins[idx].h);
+        if let Some((tx, ty, tw, th)) = toast_dirty {
+            self.fb.present_rect(
+                tx.saturating_sub(14),
+                ty.saturating_sub(8),
+                tw + 28,
+                th + 24,
+            );
+        }
         self.fb.present_rect(mx, my, CURSOR_W, CURSOR_H);
     }
 
@@ -6710,6 +6752,10 @@ impl DesktopState {
     }
 
     fn draw_toast_overlay(&mut self) {
+        self.draw_toast_overlay_ex(true);
+    }
+
+    fn draw_toast_overlay_ex(&mut self, with_shadow: bool) {
         let Some((ref title, ref body, _)) = self.toast else {
             return;
         };
@@ -6722,7 +6768,9 @@ impl DesktopState {
             && lmy >= ty
             && lmy < ty + 26;
 
-        self.fb.draw_soft_shadow(tx, ty, tw, th, 14, 14, 6, 126);
+        if with_shadow {
+            self.fb.draw_soft_shadow(tx, ty, tw, th, 14, 14, 6, 126);
+        }
         self.fb.draw_glass_panel(
             tx,
             ty,
