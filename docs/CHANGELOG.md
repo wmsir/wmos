@@ -34,8 +34,9 @@
   - **ARM64 零分配毛玻璃引擎与全形态统一精修（`kernel-aarch64/src/{ui,apps_ui}.rs`）**：新增 `.bss` 两遍可分离毛玻璃模糊与外侧整数阴影、4×4 AA 与 `n=4` 超椭圆 Dock 图标；去除桌面假灵动岛、12 个灰框盒与 `[...]` 方括号；修复 `Heap 1%` 进度条底轨及 Desktop 标题栏/侧边栏圆角溢出；升级 Tablet 无边框分屏与 Phone 中空拉丝钛金属机身 + 纯黑灵动岛 + SpringBoard 应用行。
   - **集成自检与 CI 覆盖（`main.rs`、`desktop.rs`、`verify-qemu.sh`）**：新增 `h17_v67` 聚合自检（`ui_apple_v67` + `plugin_apple_v67` + `desktop_apple_v67`）与 Kiosk 首帧完成提交标记 `[wmos] kiosk rendered`（消除截屏竞态），全线纳入 UEFI Boot #1、冷重启 Boot #2 与 Stage `[6e/6]` 断言。
 - **验证结果**：
-  - 本地构建与自检：`kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**`X64_RC=0 X64_WARN=0 X64_ERR=0`**；`SH_CR_TOTAL=0`、`BASH_N=0`、`EMBEDDED_PY_OK`（`7/7` + `1/1`）、`STALE_COUNT=0`、`WMOS_INSTALLER_GUI_SELFTEST_PASS`；`wmos_redteam_audit.py` **`OVERALL VERDICT: PASS`**（`218` 个 Rust 文件 / `228689` 行，`f32/f64=0`，`15/15` 协议解析器 PASS）。
-  - GitHub Actions 8 阶段双架构 CI 与 `v66` vs `v67` 五屏苹果 HIG 视觉审查：待推送 `main` 完成后自动回填 Run 链接与实测数据。
+  - 本地构建与自检：`kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**`X64_RC=0 X64_WARN=0 X64_ERR=0`**；`SH_CR_TOTAL=0`、`BASH_N=0`、`EMBEDDED_PY_OK`（`7/7` + `1/1`）、`STALE_COUNT=0`、`WMOS_INSTALLER_GUI_SELFTEST_PASS`；`wmos_redteam_audit.py` **`OVERALL VERDICT: PASS`**（`218` 个 Rust 文件 / `228737` 行，`f32/f64=0`，`15/15` 协议解析器 PASS）。
+  - GitHub Actions 8 阶段双架构 CI（Run [#51553725275](https://github.com/wmsir/wmos/actions/runs/51553725275)）：**`success`**（`18m22s`）！通过 `wmos-core`、`x86_64`/`aarch64` 双架构编译、`WMOS-Launcher.apk v67.0.0`（`versionCode=6700`）、`10/10 CERTIFIED` 开源软件认证（`0` 回归、`dist/wmos.iso = 23.59 MiB`、`dist/wmos-aarch64.bin = 0.35 MiB`）；全线通过 `[wmos] ui_apple_v67 selftest ok chrome=ok resize_edges=ok cursor=ok`、`[wmos] plugin_apple_v67 selftest ok menubar=ok ipad_split=ok ios_hig=ok`、`[wmos] desktop_apple_v67 selftest ok zoom=ok resize=ok snap=ok switcher=ok spotlight=ok menubar=ok`、`[wmos] h17_v67 selftest ok ui_apple=ok plugin_apple=ok desktop_apple=ok` 与 `[wmos] kiosk rendered`（`kiosk-preview-v67.png = 432,160 B`）；Stage `[6e/6]` 实时输出 `microvm session state=running exits=437296 frame_seq=59 ram=512MiB nat_tx=12 nat_rx=6 nat_dns=1 nat_tcp=0`；ARM64 全形态（`desktop`/`tablet`/`phone`）与真毛玻璃桌面一次通过。
+  - 5 屏 `v66` vs `v67` 高分辨率苹果 HIG 并排视觉审查（`boot-preview-v67.png` / `ipados-preview-v67.png` / `ios-preview-v67.png` / `kiosk-preview-v67.png` / `arm64-preview-v67.png`）：**`VERDICT: SHIP`**（`5/5 PASS`，零阻塞视觉缺陷）。
 
 ---
 
