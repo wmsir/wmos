@@ -35,7 +35,8 @@
   - **集成自检与 CI 覆盖（`main.rs`、`verify-qemu.sh`）**：新增 `h16_v66` 聚合自检（`microvm_v66` + `net_prefs_v66` + `image_box_v66` + `desktop_v66`），覆盖 UEFI Boot #1、冷重启 Boot #2 与 Stage `[6e/6]` 实时 `nat_tx=`/`nat_dns=` 校验。
 - **验证结果**：
   - 本地构建与自检：`kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**`X64_RC=0 X64_WARN=0 X64_ERR=0`**；`SH_CR_TOTAL=0`、`BASH_N=0`、`EMBEDDED_PY_OK`（`7/7` + `1/1`）、`STALE_COUNT=0`、`WMOS_INSTALLER_GUI_SELFTEST_PASS`；`wmos_redteam_audit.py` **`OVERALL VERDICT: PASS`**（`218` 个 Rust 文件 / `222270` 行，`f32/f64=0`，`15/15` 协议解析器 PASS）。
-  - GitHub Actions 8 阶段双架构 CI 与 5 屏视觉 QA：待推送 `main` 完成后自动回填 Run 链接与实测数据。
+  - GitHub Actions 8 阶段双架构 CI（Run [#51502211449](https://github.com/wmsir/wmos/actions/runs/51502211449)）：**`success`**（`17m28s`）！通过 `wmos-core`、`x86_64`/`aarch64` 双架构编译、`WMOS-Launcher.apk v66.0.0`（`versionCode=6600`）、`10/10 CERTIFIED` 开源软件认证（`0` 回归、`dist/wmos.iso = 23.53 MiB`、`dist/wmos-aarch64.bin = 0.32 MiB`）；全线通过 `[wmos] microvm_v66 selftest ok nat_stats=ok ram_pref=ok`、`[wmos] net_prefs_v66 selftest ok hostname_dns=ok auto_dhcp_flag=ok`、`[wmos] image_box_v66 selftest ok png=ok gif=ok bmp=ok`、`[wmos] desktop_v66 selftest ok finder_wapp=ok finder_nav=ok wapp_pin=ok` 与 `[wmos] h16_v66 selftest ok microvm_v66=ok net_prefs=ok img_box=ok desktop_v66=ok`（含 UEFI Boot #1、冷重启 Boot #2 与 Stage `[6e/6]`）；Stage `[6e/6]` 实测输出实时 NAT 遥测 `microvm session state=running exits=911651 frame_seq=58 ram=512MiB nat_tx=13 nat_rx=6 nat_dns=1 nat_tcp=0`；ARM64 实测全形态（`desktop`/`tablet`/`phone`）统一渲染实景壁纸与真实 `MIDR_EL1`（`0x410fd083` `Cortex-A72`）/`MMU ON`/`Heap 1/4096K`/`VFS Files 8` 实时遥测。
+  - 5 屏 `v65` vs `v66` 高分辨率并排视觉审查（`boot-preview-v66.png` / `ipados-preview-v66.png` / `ios-preview-v66.png` / `kiosk-preview-v66.png` / `arm64-preview-v66.png`）：**`VERDICT: SHIP`**（`5/5 PASS`，`Defects: None`）。
 
 ---
 
