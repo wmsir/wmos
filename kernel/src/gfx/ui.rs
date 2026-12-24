@@ -168,17 +168,17 @@ impl Window {
                 if is_light { 96 } else if self.active { 30 } else { 14 },
             );
 
-            // Centered iPadOS multitasking `•••` pill
+            // Centered iPadOS multitasking `•••` pill (compact 6px height for airy spacing above title)
             let cx = self.x + self.w / 2;
-            let pill_w = 28usize;
+            let pill_w = 26usize;
             let pill_x = cx.saturating_sub(pill_w / 2);
             let pill_y = self.y + 2;
             fb.fill_rounded_rect_alpha(
                 pill_x,
                 pill_y,
                 pill_w,
-                8,
-                4,
+                6,
+                3,
                 if is_light { Color::rgb(0, 0, 0) } else { color::WHITE },
                 if self.active { 24 } else { 14 },
             );
@@ -187,7 +187,7 @@ impl Window {
             } else {
                 pal.text_muted
             };
-            let dot_y2 = (pill_y + 4) as isize * 2;
+            let dot_y2 = (pill_y + 3) as isize * 2;
             for dx in [-6isize, 0, 6] {
                 fb.draw_circle_aa((cx as isize + dx) * 2, dot_y2, 2, dot_col);
             }
@@ -200,10 +200,10 @@ impl Window {
                 pal.text_muted
             };
             let has_ttf = crate::gfx::ttf::info().is_some() || crate::gfx::ttf::has_cjk_ttf();
-            let tw = crate::gfx::ttf::text_width_px(self.title, 12).min(max_title_w);
+            let tw = crate::gfx::ttf::text_width_px(self.title, 11).min(max_title_w);
             let title_x = self.x + self.w.saturating_sub(tw) / 2;
             let title_y = if has_ttf { self.y + 12 } else { self.y + 15 };
-            crate::gfx::ttf::draw_str(fb, title_x, title_y, self.title, 12, title_fg, max_title_w);
+            crate::gfx::ttf::draw_str(fb, title_x, title_y, self.title, 11, title_fg, max_title_w);
             return;
         }
 

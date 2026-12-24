@@ -1946,11 +1946,12 @@ if os.path.exists(sock_path):
                         "[wmos] kiosk ro=on" in content
                         and "[wmos] fs write blocked (ro)" in content
                         and "[wmos] kiosk mode=on" in content
+                        and "[wmos] kiosk rendered" in content
                     ):
                         break
             time.sleep(0.1)
 
-        time.sleep(0.5)
+        time.sleep(0.25)
         send_mon(s, b"screendump dist/kiosk-preview.ppm")
 PY
 fi
@@ -2678,7 +2679,8 @@ for uefi_marker in \
     "[wmos] chrome linux mode ok url=https://qq.com/" \
     "[wmos] kiosk ro=on" \
     "[wmos] fs write blocked (ro)" \
-    "[wmos] kiosk mode=on"
+    "[wmos] kiosk mode=on" \
+    "[wmos] kiosk rendered"
 do
     if ! grep -qF "${uefi_marker}" "dist/qemu-uefi.log"; then
         echo "ERROR: UEFI log missing interactive marker: ${uefi_marker}" >&2

@@ -1351,7 +1351,7 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **ARM64 零分配毛玻璃引擎与全形态苹果级精修（[kernel-aarch64/src/ui.rs](../kernel-aarch64/src/ui.rs)、[kernel-aarch64/src/apps_ui.rs](../kernel-aarch64/src/apps_ui.rs)）**：
   - `kernel-aarch64/src/ui.rs` 新增 `.bss` 静态缓冲两遍可分离毛玻璃模糊（`r=4`+`r=3`、`+14%` 鲜活度、弧形镜面高光）与外侧纯整数 `isqrt_u64` 投影、4×4 子像素抗锯齿与 `n=4` 超椭圆超采样；桌面菜单栏去除 `AVF LIVE` 灵动岛改为苹果徽标 + `WMOS ARM64` + 分隔清晰的右状态栏；主窗体去除 12 个灰框盒与全部 `[...]` 字面方括号改为两组 Apple Inset Grouped 卡片；修复 `Heap 1%` 进度条高对比度底轨与最小胶囊宽度；640×480 Dock 全量升级 `n=4` 超椭圆图标（白底八瓣 Photos 花瓣、精准齿轮 Settings、竖分隔线与 `4px` 留白圆点）。
   - `kernel-aarch64/src/apps_ui.rs` 彻底修复 Desktop 标题栏与侧边栏圆角溢出缺陷，并统一升级 Desktop / iPadOS Tablet（无双框终端、无边框圆角分屏与居中 `•••` 胶囊）与 iOS Phone（中空拉丝钛金属边框+物理侧键、纯黑无边灵动岛、4 图标 SpringBoard 行与毛玻璃 Dock）。
-- **集成自检与 CI 覆盖（[kernel/src/main.rs](../kernel/src/main.rs)、[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：新增 **`[wmos] h17_v67 selftest ok ui_apple=ok plugin_apple=ok desktop_apple=ok`**，同步纳入 UEFI Boot #1、冷重启 Boot #2 与 Stage `[6e/6]` 断言；全栈版本升至 **`67.0.0` / `26M6700`**。
+- **集成自检与 CI 覆盖（[kernel/src/main.rs](../kernel/src/main.rs)、[kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs)、[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：新增 **`[wmos] h17_v67 selftest ok ui_apple=ok plugin_apple=ok desktop_apple=ok`** 与 Kiosk 首帧提交同步标记 **`[wmos] kiosk rendered`**，同步纳入 UEFI Boot #1、冷重启 Boot #2 与 Stage `[6e/6]` 断言；全栈版本升至 **`67.0.0` / `26M6700`**。
 
 ---
 

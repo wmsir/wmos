@@ -772,6 +772,7 @@ impl DesktopState {
         if id == UiPluginId::Kiosk {
             kiosk::render(&mut self.fb, &self.summary);
             self.fb.present_all();
+            crate::serial_println!("[wmos] kiosk rendered");
         } else {
             self.redraw_scene_to_backbuffer();
             self.cursor.save_and_draw(&mut self.fb, mx, my);
