@@ -221,7 +221,7 @@ const FONT_8X8: [[u8; 8]; 95] = [
     // 0x55 'U'
     [0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00],
     // 0x56 'V'
-    [0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x18, 0x00],
+    [0xC3, 0xC3, 0x66, 0x66, 0x3C, 0x3C, 0x18, 0x00],
     // 0x57 'W'
     [0xC6, 0xC6, 0xC6, 0xD6, 0xFE, 0xEE, 0xC6, 0x00],
     // 0x58 'X'
@@ -285,7 +285,7 @@ const FONT_8X8: [[u8; 8]; 95] = [
     // 0x75 'u'
     [0x00, 0x00, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x00],
     // 0x76 'v'
-    [0x00, 0x00, 0x66, 0x66, 0x66, 0x3C, 0x18, 0x00],
+    [0x00, 0x00, 0xC3, 0x66, 0x66, 0x3C, 0x18, 0x00],
     // 0x77 'w'
     [0x00, 0x00, 0xC6, 0xC6, 0xD6, 0xFE, 0x6C, 0x00],
     // 0x78 'x'
@@ -307,6 +307,11 @@ const FONT_8X8: [[u8; 8]; 95] = [
 const EM_DASH_GLYPH: [u8; 8] = [0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0x00];
 const MIDDOT_GLYPH: [u8; 8] = [0x00, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00, 0x00];
 const FALLBACK_GLYPH: [u8; 8] = [0x7E, 0x42, 0x42, 0x42, 0x42, 0x42, 0x7E, 0x00];
+
+#[inline]
+fn text_width(s: &str) -> usize {
+    s.chars().count() * 8
+}
 
 #[inline]
 fn glyph_for(ch: char) -> &'static [u8; 8] {
@@ -1971,9 +1976,9 @@ fn draw_chip_icon(fb: &mut [u32; FB_W * FB_H], x: usize, y: usize, color: u32) {
 }
 
 fn draw_status_bar(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
-    // Authentic frosted translucent macOS menu bar (h=24, zero Dynamic Island)
-    draw_glass_panel_arm64(fb, 0, 0, FB_W, 24, 0, 0x091020, 152, false, 0, 0, 0, 0);
-    blend_rect(fb, 0, 23, FB_W, 1, 0xFFFFFF, 26);
+    // Authentic frosted translucent macOS menu bar (h=24, deepened tint for crisp star-free contrast)
+    draw_glass_panel_arm64(fb, 0, 0, FB_W, 24, 0, 0x080F1E, 180, false, 0, 0, 0, 0);
+    blend_rect(fb, 0, 23, FB_W, 1, 0xFFFFFF, 28);
 
     // Left: subtle Apple-inspired glyph + bold WMOS ARM64 + quiet macOS menu items
     draw_apple_glyph_slice(fb, FB_W, FB_H, 12, 7, 0xF8FAFC);
@@ -1989,7 +1994,7 @@ fn draw_status_bar(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     let mut clock_s = FixedBuf::<8>::new();
     let _ = write!(clock_s, "{:02}:{:02}", mins, secs);
     let clock_txt = clock_s.as_str();
-    let clock_w = clock_txt.len() * 8;
+    let clock_w = text_width(clock_txt);
     let clock_x = FB_W.saturating_sub(14 + clock_w);
     draw_text_semibold(fb, clock_x, 8, clock_txt, 0xF8FAFC);
 
@@ -2000,7 +2005,7 @@ fn draw_status_bar(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     // MMU status item (green/purple indicator dot + label)
     let mmu_txt = if info.mmu_enabled { "MMU ON" } else { "EL1" };
     let mmu_dot_col = if info.mmu_enabled { 0x34D399 } else { 0xA78BFA };
-    let mmu_item_w = 12 + mmu_txt.len() * 8;
+    let mmu_item_w = 12 + text_width(mmu_txt);
     let mmu_x = sep2_x.saturating_sub(10 + mmu_item_w);
     fill_rounded_rect(fb, mmu_x.saturating_sub(5), 4, mmu_item_w + 10, 16, 8, 0xFFFFFF, 18);
     fill_circle_aa_slice(
@@ -2021,7 +2026,7 @@ fn draw_status_bar(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
 
     // CPU silicon status item (chip icon + full CPU name)
     let cpu_txt = cpu_full_name(info.midr);
-    let cpu_item_w = 13 + cpu_txt.len() * 8;
+    let cpu_item_w = 13 + text_width(cpu_txt);
     let cpu_x = sep1_x.saturating_sub(10 + cpu_item_w);
     fill_rounded_rect(fb, cpu_x.saturating_sub(5), 4, cpu_item_w + 10, 16, 8, 0xFFFFFF, 18);
     draw_chip_icon(fb, cpu_x, 8, 0x7DD3FC);
@@ -2048,7 +2053,7 @@ fn draw_inset_grouped_card(
         let ry = y + idx * row_h;
         let ty = ry + row_h.saturating_sub(8) / 2;
         draw_text(fb, x + 13, ty, label, 0x94A3B8, 1);
-        let vx = x + w.saturating_sub(13 + value.len() * 8);
+        let vx = x + w.saturating_sub(13 + text_width(value));
         draw_text(fb, vx, ty, value, val_color, 1);
 
         // Subtle 1px internal hairline row divider (rgba(255,255,255,0.08))
@@ -2074,14 +2079,17 @@ fn draw_status_pill(
     fill_rounded_rect(fb, x, y, w, h, rad, bg, 148);
     stroke_rounded_rect(fb, x, y, w, h, rad, fg, 38);
 
-    // Subtle colored status dot with soft outer halo
-    let dcx_q4 = ((x + 9) as i64) * 16 + 8;
-    let dcy_q4 = ((y + h / 2) as i64) * 16;
+    // Optically center `[status dot + gap + label]` inside the capsule width `w`.
+    let vis_text_w = text_width(text).saturating_sub(1);
+    let content_w = 4 + 5 + vis_text_w;
+    let left_pad = w.saturating_sub(content_w) / 2;
+    let dcx_q4 = ((x + left_pad + 2) as i64) * 16;
+    let dcy_q4 = ((y * 2 + h) as i64) * 8 - 4;
     fill_circle_aa_slice(fb, FB_W, FB_H, dcx_q4, dcy_q4, 52, dot_col, 68);
     fill_circle_aa_slice(fb, FB_W, FB_H, dcx_q4, dcy_q4, 34, dot_col, 255);
 
     let ty = y + h.saturating_sub(8) / 2;
-    draw_text(fb, x + 17, ty, text, fg, 1);
+    draw_text(fb, x + left_pad + 9, ty, text, fg, 1);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2097,7 +2105,7 @@ fn draw_meter_bar(
     c1: u32,
 ) {
     draw_text(fb, x, y, label, 0xCBD5E1, 1);
-    let px = x + w.saturating_sub(pct_text.len() * 8);
+    let px = x + w.saturating_sub(text_width(pct_text));
     draw_text(fb, px, y, pct_text, 0xF8FAFC, 1);
 
     let bar_y = y + 13;
@@ -2105,23 +2113,29 @@ fn draw_meter_bar(
     const BAR_R: usize = 4;
 
     // Clearly visible full-width rounded dark translucent track over dark card surface
-    fill_rounded_rect(fb, x, bar_y, w, BAR_H, BAR_R, 0x334155, 192);
-    stroke_rounded_rect(fb, x, bar_y, w, BAR_H, BAR_R, 0xFFFFFF, 22);
+    fill_rounded_rect(fb, x, bar_y, w, BAR_H, BAR_R, 0x334155, 196);
+    stroke_rounded_rect(fb, x, bar_y, w, BAR_H, BAR_R, 0xFFFFFF, 26);
 
-    if pct > 0 {
-        let fill_w = ((w * pct.min(100)) / 100).max(8).min(w);
+    if pct > 0 && w >= 4 {
+        // Inset 1px seamlessly inside the track rim with a rounded pill start cap even at 1%
+        let inner_x = x + 1;
+        let inner_y = bar_y + 1;
+        let inner_w = w - 2;
+        const INNER_H: usize = BAR_H - 2;
+        const INNER_R: usize = INNER_H / 2;
+        let fill_w = ((inner_w * pct.min(100)) / 100).max(10).min(inner_w);
         let den = fill_w.saturating_sub(1).max(1);
         for dx in 0..fill_w {
             let col = lerp_color(c0, c1, dx, den);
-            for dy in 0..BAR_H {
-                let cov = rounded_rect_coverage(dx, dy, fill_w, BAR_H, BAR_R);
+            for dy in 0..INNER_H {
+                let cov = rounded_rect_coverage(dx, dy, fill_w, INNER_H, INNER_R);
                 if cov > 0 {
-                    let shade = if dy == 1 && dx > 2 && dx + 2 < fill_w {
-                        blend_pixel(col, 0xFFFFFF, 42)
+                    let shade = if dy == 1 && dx > 1 && dx + 2 < fill_w {
+                        blend_pixel(col, 0xFFFFFF, 40)
                     } else {
                         col
                     };
-                    blend_px(fb, x + dx, bar_y + dy, shade, cov);
+                    blend_px(fb, inner_x + dx, inner_y + dy, shade, cov);
                 }
             }
         }
@@ -2134,6 +2148,8 @@ fn draw_hero_window(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     const WW: usize = 552;
     const WH: usize = 338;
     const WR: usize = 16;
+    const INNER_X: usize = WX + 16;
+    const INNER_W: usize = WW - 32; // 520: shared inner span for Inset Grouped cards and status pills
 
     // Frosted Liquid Glass window with soft outer drop shadow + crisp dark outer shadow ring
     draw_glass_panel_arm64(
@@ -2162,18 +2178,20 @@ fn draw_hero_window(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     }
     blend_rect(fb, WX + 1, WY + TB_H, WW - 2, 1, 0xFFFFFF, 24);
 
-    // Glossy rimmed macOS traffic lights (r=5) + comfortable spacing to title
+    // Glossy rimmed macOS traffic lights (r=5) + Apple HIG horizontally centered window title
     draw_traffic_lights_slice(fb, FB_W, FB_H, WX + 20, WY + 17, 18, 5);
-    draw_text_semibold(fb, WX + 84, WY + 13, "ARM64 Silicon Shell", 0xFFFFFF);
+    const WIN_TITLE: &str = "ARM64 Silicon Shell";
+    let title_x = WX + WW.saturating_sub(text_width(WIN_TITLE)) / 2;
+    draw_text_semibold(fb, title_x, WY + 13, WIN_TITLE, 0xFFFFFF);
 
-    // Subtle resolution pill on right side of titlebar (zero brackets)
-    let mut res_pill = FixedBuf::<20>::new();
-    let _ = write!(res_pill, "{}x{} \u{00B7} v{}", info.gpu_res.0, info.gpu_res.1, info.gpu_ver);
+    // Clean v68.0 resolution pill aligned flush with the right inner card margin
+    let mut res_pill = FixedBuf::<24>::new();
+    let _ = write!(res_pill, "{}x{} \u{00B7} v68.0", info.gpu_res.0, info.gpu_res.1);
     let rp_txt = res_pill.as_str();
-    let rp_w = 22 + rp_txt.len() * 8;
+    let rp_w = 24 + text_width(rp_txt);
     draw_status_pill(
         fb,
-        WX + WW - 14 - rp_w,
+        INNER_X + INNER_W - rp_w,
         WY + 8,
         rp_w,
         18,
@@ -2183,13 +2201,13 @@ fn draw_hero_window(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
         0x38BDF8,
     );
 
-    // Section caption
+    // Section caption (symmetrically inset 18px on both sides using char-accurate text width)
     let cpu_name = cpu_full_name(info.midr);
     draw_text(fb, WX + 18, WY + 44, "SYSTEM TELEMETRY", 0x94A3B8, 1);
     let mut sub_hdr = FixedBuf::<28>::new();
     let _ = write!(sub_hdr, "{} \u{00B7} AVF EL{}", cpu_name, info.el);
     let sh_txt = sub_hdr.as_str();
-    draw_text(fb, WX + WW - 18 - sh_txt.len() * 8, WY + 44, sh_txt, 0x94A3B8, 1);
+    draw_text(fb, WX + WW - 18 - text_width(sh_txt), WY + 44, sh_txt, 0x94A3B8, 1);
 
     // Two clean Apple Inset Grouped telemetry surfaces (6 live rows, subtle hairline dividers)
     let mut el_val = FixedBuf::<16>::new();
@@ -2204,8 +2222,8 @@ fn draw_hero_window(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     let mut virtio_val = FixedBuf::<16>::new();
     let _ = write!(virtio_val, "{} active", info.virtio_active);
 
-    let mut gpu_val = FixedBuf::<16>::new();
-    let _ = write!(gpu_val, "{}x{} 2D", info.gpu_res.0, info.gpu_res.1);
+    let mut gpu_val = FixedBuf::<20>::new();
+    let _ = write!(gpu_val, "{}x{} 2D v{}", info.gpu_res.0, info.gpu_res.1, info.gpu_ver);
 
     let sha_val = if info.sha256_ok { "FIPS PASS" } else { "FAILED" };
     let sha_col = if info.sha256_ok { 0x4ADE80 } else { 0xFB7185 };
@@ -2221,10 +2239,10 @@ fn draw_hero_window(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
         ("SHA-256", sha_val, sha_col),
     ];
 
-    draw_inset_grouped_card(fb, WX + 16, WY + 58, 252, 96, &left_rows);
-    draw_inset_grouped_card(fb, WX + 284, WY + 58, 252, 96, &right_rows);
+    draw_inset_grouped_card(fb, INNER_X, WY + 58, 252, 96, &left_rows);
+    draw_inset_grouped_card(fb, INNER_X + 268, WY + 58, 252, 96, &right_rows);
 
-    // 4 Clean Status Pill Badges (zero ASCII brackets, subtle semantic status dots)
+    // 4 Clean Status Pill Badges distributed across exact INNER_X..INNER_X+INNER_W span
     let mut mmu_badge = FixedBuf::<16>::new();
     if info.mmu_enabled {
         let _ = write!(mmu_badge, "MMU ON \u{00B7} EL{}", info.el);
@@ -2239,50 +2257,36 @@ fn draw_hero_window(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
 
     const PILL_Y: usize = WY + 168;
     const PILL_H: usize = 22;
-    draw_status_pill(
-        fb,
-        WX + 16,
-        PILL_Y,
-        126,
-        PILL_H,
-        "VirtIO-GPU 2D",
-        0x0C3C5E,
-        0xBAE6FD,
-        0x38BDF8,
-    );
-    draw_status_pill(
-        fb,
-        WX + 150,
-        PILL_Y,
-        118,
-        PILL_H,
-        mmu_badge.as_str(),
-        if info.mmu_enabled { 0x114E4A } else { 0x2E1D5B },
-        if info.mmu_enabled { 0x99F6E4 } else { 0xDDD6FE },
-        if info.mmu_enabled { 0x2DD4BF } else { 0xA78BFA },
-    );
-    draw_status_pill(
-        fb,
-        WX + 276,
-        PILL_Y,
-        150,
-        PILL_H,
-        sha_badge,
-        if info.sha256_ok { 0x0B3D2E } else { 0x4C1124 },
-        if info.sha256_ok { 0xA7F3D0 } else { 0xFECDD3 },
-        if info.sha256_ok { 0x34D399 } else { 0xFB7185 },
-    );
-    draw_status_pill(
-        fb,
-        WX + 434,
-        PILL_Y,
-        102,
-        PILL_H,
-        "PSCI Power",
-        0x452A0B,
-        0xFDE68A,
-        0xFBBF24,
-    );
+    const PILL_GAP: usize = 8;
+    let pills: [(&str, u32, u32, u32); 4] = [
+        ("VirtIO-GPU 2D", 0x0C3C5E, 0xBAE6FD, 0x38BDF8),
+        (
+            mmu_badge.as_str(),
+            if info.mmu_enabled { 0x114E4A } else { 0x2E1D5B },
+            if info.mmu_enabled { 0x99F6E4 } else { 0xDDD6FE },
+            if info.mmu_enabled { 0x2DD4BF } else { 0xA78BFA },
+        ),
+        (
+            sha_badge,
+            if info.sha256_ok { 0x0B3D2E } else { 0x4C1124 },
+            if info.sha256_ok { 0xA7F3D0 } else { 0xFECDD3 },
+            if info.sha256_ok { 0x34D399 } else { 0xFB7185 },
+        ),
+        ("PSCI Power", 0x452A0B, 0xFDE68A, 0xFBBF24),
+    ];
+
+    let total_text_w: usize = pills.iter().map(|&(t, _, _, _)| text_width(t)).sum();
+    let total_gaps = PILL_GAP * (pills.len() - 1);
+    let pad_pool = INNER_W.saturating_sub(total_text_w + total_gaps);
+    let pad_each = pad_pool / pills.len();
+    let pad_rem = pad_pool % pills.len();
+    let mut pill_x = INNER_X;
+    for (idx, &(label, bg, fg, dot)) in pills.iter().enumerate() {
+        let extra = if idx < pad_rem { 1 } else { 0 };
+        let pw = text_width(label) + pad_each + extra;
+        draw_status_pill(fb, pill_x, PILL_Y, pw, PILL_H, label, bg, fg, dot);
+        pill_x += pw + PILL_GAP;
+    }
 
     // Bottom Live Telemetry Cards (tight header-to-content alignment, visible meter tracks)
     let heap_pct = if info.heap_total_kib > 0 {
@@ -2686,13 +2690,12 @@ fn draw_dock(fb: &mut [u32; FB_W * FB_H]) {
     let settings_x = div_x + 11;
     draw_dock_icon_settings(fb, settings_x, iy);
 
-    // Active indicator dots (3x3 glowing white pill) with clean 4px clearance above Dock bottom rim
+    // Active indicator dot (glowing white pill) strictly under foreground active Terminal
     let dot_cy_q4 = ((DY + DH - 6) as i64) * 16 + 8; // center y=464.5 -> covers 463..465, 4px clear of 469
-    for &active_ix in &[ix0, ix0 + step] {
-        let dot_cx_q4 = ((active_ix + DOCK_ICON_SZ / 2) as i64) * 16;
-        fill_circle_aa_slice(fb, FB_W, FB_H, dot_cx_q4, dot_cy_q4, 42, 0xFFFFFF, 68);
-        fill_circle_aa_slice(fb, FB_W, FB_H, dot_cx_q4, dot_cy_q4, 24, 0xFFFFFF, 245);
-    }
+    let terminal_ix = ix0 + step;
+    let dot_cx_q4 = ((terminal_ix + DOCK_ICON_SZ / 2) as i64) * 16;
+    fill_circle_aa_slice(fb, FB_W, FB_H, dot_cx_q4, dot_cy_q4, 42, 0xFFFFFF, 68);
+    fill_circle_aa_slice(fb, FB_W, FB_H, dot_cx_q4, dot_cy_q4, 24, 0xFFFFFF, 245);
 }
 
 /// Renders the complete Apple Liquid Glass ARM64 graphical desktop into `fb` (`640x480` `B8G8R8X8`).

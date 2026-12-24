@@ -10,16 +10,16 @@ use crate::fs;
 use crate::gfx::clipboard;
 use crate::gfx::color::{self, Color, ThemePalette};
 use crate::gfx::fb::Framebuffer;
-use crate::gfx::{font, i18n};
+use crate::gfx::{i18n, ttf};
 use crate::gfx::ui::{BORDER_W, Window};
 use crate::gfx::wallpaper;
 use crate::net::{self, httpd, tcp, tls};
 
 const MAX_TABS: usize = 4;
-const TAB_BAR_H: usize = 24;
-const NAV_BAR_H: usize = 26;
-const BOOKMARK_BAR_H: usize = 20;
-const FIND_BAR_H: usize = 24;
+const TAB_BAR_H: usize = 28;
+const NAV_BAR_H: usize = 32;
+const BOOKMARK_BAR_H: usize = 22;
+const FIND_BAR_H: usize = 26;
 const CHROME_TOP_H: usize = TAB_BAR_H + NAV_BAR_H + BOOKMARK_BAR_H;
 const LINE_SCROLL_PX: usize = 18;
 const MAX_PREVIEW_W: usize = 380;
@@ -116,9 +116,9 @@ impl UrlBadge {
             }
             Self::Http => {
                 if is_light {
-                    (Color::rgb(220, 246, 230), Color::rgb(24, 128, 56))
+                    (Color::rgb(254, 243, 199), Color::rgb(217, 119, 6))
                 } else {
-                    (Color::rgb(26, 62, 42), Color::rgb(129, 201, 149))
+                    (Color::rgb(68, 48, 22), Color::rgb(251, 191, 36))
                 }
             }
             Self::Https | Self::HttpsCa => {
@@ -146,7 +146,7 @@ impl UrlBadge {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 enum ClickTarget {
     SwitchTab(usize),
     CloseTab(usize),
@@ -277,6 +277,9 @@ pub struct BrowserApp {
     find_matches: usize,
     find_current: usize,
     pending_find_scroll: bool,
+    hover_target: Option<ClickTarget>,
+    hover_scrollbar: bool,
+    scrollbar_rect: Option<(usize, usize, usize, usize)>,
 }
 
 impl BrowserApp {
@@ -305,6 +308,9 @@ impl BrowserApp {
             find_matches: 0,
             find_current: 0,
             pending_find_scroll: false,
+            hover_target: None,
+            hover_scrollbar: false,
+            scrollbar_rect: None,
         };
         app.load_into_active("chrome://newtab", false);
         app.focus_omnibox();
@@ -1169,6 +1175,22 @@ impl BrowserApp {
                     self.scroll_by(3);
                     true
                 }
+                KeyEvent::PageUp => {
+                    let step = self
+                        .tabs
+                        .get(self.active_tab)
+                        .map_or(10isize, |t| (t.viewport_h / LINE_SCROLL_PX).max(6) as isize);
+                    self.scroll_by(-step);
+                    true
+                }
+                KeyEvent::PageDown => {
+                    let step = self
+                        .tabs
+                        .get(self.active_tab)
+                        .map_or(10isize, |t| (t.viewport_h / LINE_SCROLL_PX).max(6) as isize);
+                    self.scroll_by(step);
+                    true
+                }
                 KeyEvent::Home => {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         tab.scroll_y = 0;
@@ -1222,6 +1244,76 @@ impl BrowserApp {
         crate::arch::chrome_microvm::push_input_event(
             crate::arch::microvm_dev::SharedInputEvent::mouse_move(sx, sy),
         )
+    }
+
+    #[allow(dead_code)]
+    pub fn update_hover(&mut self, win: &Window, mx: usize, my: usize) -> bool {
+        let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        if mx < ox || mx >= ox + cw || my < oy || my >= oy + ch {
+            return self.clear_hover();
+        }
+        if self.linux_chrome_mode {
+            let _ = self.handle_mouse_move(win, mx, my);
+        }
+        let next_sb = self.scrollbar_rect.map_or(false, |(sx, sy, sw, sh)| {
+            mx >= sx && mx < sx + sw && my >= sy && my < sy + sh
+        });
+        let next_target = self
+            .click_regions
+            .iter()
+            .rev()
+            .find(|r| r.contains(mx, my))
+            .map(|r| r.target.clone())
+            .or_else(|| {
+                if self.click_regions.is_empty() && my < oy + CHROME_TOP_H {
+                    self.chrome_fallback_hit(ox, oy, cw, mx, my)
+                } else {
+                    None
+                }
+            });
+        if next_target != self.hover_target || next_sb != self.hover_scrollbar {
+            self.hover_target = next_target;
+            self.hover_scrollbar = next_sb;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn clear_hover(&mut self) -> bool {
+        if self.hover_target.is_some() || self.hover_scrollbar {
+            self.hover_target = None;
+            self.hover_scrollbar = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn is_text_cursor_at(&self, win: &Window, mx: usize, my: usize) -> bool {
+        let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        if mx < ox || mx >= ox + cw || my < oy || my >= oy + ch {
+            return false;
+        }
+        if let Some(region) = self.click_regions.iter().rev().find(|r| r.contains(mx, my)) {
+            return matches!(
+                region.target,
+                ClickTarget::FocusOmnibox | ClickTarget::FocusFind | ClickTarget::FocusInput(_)
+            );
+        }
+        let nav_y = oy + TAB_BAR_H;
+        let (omni_x, omni_w, _, _, _) = nav_bar_layout(ox, cw);
+        omni_w >= 64
+            && mx >= omni_x
+            && mx < omni_x + omni_w
+            && my >= nav_y + 4
+            && my < nav_y + NAV_BAR_H.saturating_sub(4)
     }
 
     pub fn handle_mouse_right(
@@ -1508,8 +1600,8 @@ impl BrowserApp {
     ) -> Option<ClickTarget> {
         if my < oy + TAB_BAR_H {
             let count = self.tabs.len().max(1);
-            let avail = cw.saturating_sub(36);
-            let tab_w = (avail / count).clamp(72, 164);
+            let avail = cw.saturating_sub(38);
+            let tab_w = (avail / count).clamp(76, 172);
             let mut tx = ox + 6;
             for idx in 0..self.tabs.len() {
                 if mx >= tx && mx < tx + tab_w {
@@ -1540,13 +1632,13 @@ impl BrowserApp {
                 return Some(ClickTarget::Home);
             }
             let (omni_x, omni_w, star_x, reader_x, linux_x) = nav_bar_layout(ox, cw);
-            if mx >= linux_x && mx < linux_x + 38 {
+            if mx >= linux_x && mx < linux_x + 40 {
                 return Some(ClickTarget::ToggleLinuxChrome);
             }
-            if mx >= star_x && mx < star_x + 22 {
+            if mx >= star_x && mx < star_x + 24 {
                 return Some(ClickTarget::ToggleBookmark);
             }
-            if mx >= reader_x && mx < reader_x + 26 {
+            if mx >= reader_x && mx < reader_x + 28 {
                 return Some(ClickTarget::ToggleReader);
             }
             if mx >= omni_x && mx < omni_x + omni_w {
@@ -1558,7 +1650,7 @@ impl BrowserApp {
             let mut bx = ox + 8;
             for &(en, zh, url) in &BOOKMARKS {
                 let label = i18n::tr(en, zh);
-                let pw = font::text_width(label) + 12;
+                let pw = ttf::text_width_px(label, 11) + 14;
                 if mx >= bx && mx < bx + pw {
                     return Some(ClickTarget::Navigate(String::from(url)));
                 }
@@ -1770,22 +1862,29 @@ impl BrowserApp {
         }
 
         self.click_regions.clear();
+        self.scrollbar_rect = None;
 
         let is_light = pal.win_bg.r > 180;
+        let accent = pal.accent;
         let strip_bg = if is_light {
-            Color::rgb(222, 226, 232)
+            Color::rgb(226, 230, 238)
         } else {
             Color::rgb(24, 26, 32)
         };
         let toolbar_bg = if is_light {
             Color::rgb(255, 255, 255)
         } else {
-            Color::rgb(44, 46, 54)
+            Color::rgb(42, 44, 52)
         };
         let inactive_tab_bg = if is_light {
-            Color::rgb(210, 214, 222)
+            Color::rgb(214, 219, 228)
         } else {
             Color::rgb(32, 34, 42)
+        };
+        let hover_tab_bg = if is_light {
+            Color::rgb(236, 240, 246)
+        } else {
+            Color::rgb(48, 51, 62)
         };
         let is_reader = self.reader_mode && !self.tabs.get(self.active_tab).map_or(true, |t| t.is_newtab);
         let canvas_bg = if is_reader {
@@ -1806,7 +1905,7 @@ impl BrowserApp {
                 Color::rgb(22, 24, 30)
             }
         } else if is_light {
-            Color::rgb(241, 243, 246)
+            Color::rgb(241, 243, 247)
         } else {
             Color::rgb(28, 30, 36)
         };
@@ -1817,7 +1916,7 @@ impl BrowserApp {
                 Color::rgb(244, 242, 235)
             }
         } else if is_light {
-            Color::rgb(32, 33, 36)
+            Color::rgb(28, 30, 34)
         } else {
             Color::rgb(236, 238, 244)
         };
@@ -1828,68 +1927,84 @@ impl BrowserApp {
                 Color::rgb(176, 174, 166)
             }
         } else if is_light {
-            Color::rgb(95, 99, 104)
+            Color::rgb(96, 102, 112)
         } else {
             Color::rgb(154, 160, 172)
         };
         let link_col = if is_light {
-            Color::rgb(26, 115, 232)
+            accent
         } else {
-            Color::rgb(138, 180, 248)
+            pal.accent_bright
         };
         let hairline = if is_light {
-            Color::rgb(214, 218, 224)
+            Color::rgb(212, 217, 226)
         } else {
             Color::rgb(62, 66, 76)
         };
 
-        // 1. Tab Strip (top 24px)
+        // 1. Tab Strip (28px Apple Sequoia breathing room)
         fb.fill_rect(ox, oy, cw, TAB_BAR_H, strip_bg);
         let tab_count = self.tabs.len().max(1);
-        let avail_tab_w = cw.saturating_sub(36);
-        let tab_w = (avail_tab_w / tab_count).clamp(72, 164);
+        let avail_tab_w = cw.saturating_sub(38);
+        let tab_w = (avail_tab_w / tab_count).clamp(76, 172);
         let mut tx = ox + 6;
         for idx in 0..self.tabs.len() {
             let is_active = idx == self.active_tab;
-            let ty = oy + 3;
-            let th = TAB_BAR_H - 3;
+            let tab_hov = self.hover_target == Some(ClickTarget::SwitchTab(idx))
+                || self.hover_target == Some(ClickTarget::CloseTab(idx));
+            let close_hov = self.hover_target == Some(ClickTarget::CloseTab(idx));
+            let ty = oy + 4;
+            let th = TAB_BAR_H - 4;
             if is_active {
-                fb.fill_top_rounded_gradient_v(tx, ty, tab_w, th, 7, toolbar_bg, toolbar_bg);
+                fb.fill_top_rounded_gradient_v(tx, ty, tab_w, th, 8, toolbar_bg, toolbar_bg);
                 fb.fill_rect(tx, oy + TAB_BAR_H - 2, tab_w, 2, toolbar_bg);
+                if tab_w > 16 {
+                    fb.fill_rect_alpha(tx + 8, ty, tab_w - 16, 1, color::WHITE, if is_light { 160 } else { 36 });
+                }
+            } else if tab_hov {
+                fb.fill_top_rounded_gradient_v(tx, ty + 1, tab_w, th - 2, 7, hover_tab_bg, hover_tab_bg);
             } else {
                 fb.fill_top_rounded_gradient_v(
                     tx,
-                    ty + 1,
+                    ty + 2,
                     tab_w,
-                    th - 2,
+                    th - 3,
                     6,
                     inactive_tab_bg,
                     inactive_tab_bg,
                 );
             }
 
-            // Mini accent dot on tab (emerald for TLS 1.3 HTTPS, blue for active HTTP/local)
+            // Subtle hairline divider between adjacent inactive tabs
+            if idx + 1 < self.tabs.len() && !is_active && idx + 1 != self.active_tab {
+                let div_x = tx + tab_w + 2;
+                fb.fill_rect_alpha(div_x, ty + 5, 1, th.saturating_sub(10), hairline, 180);
+            }
+
+            // Mini accent dot on tab (emerald for TLS 1.3 HTTPS, pal.accent for active HTTP/local)
             let dot_col = if is_active {
                 if matches!(self.tabs[idx].badge, UrlBadge::Https | UrlBadge::HttpsCa) {
                     Color::rgb(52, 211, 153)
                 } else {
-                    Color::rgb(66, 133, 244)
+                    accent
                 }
             } else {
                 text_muted
             };
-            fb.fill_rounded_rect(tx + 7, ty + 7, 6, 6, 3, dot_col);
+            fb.draw_circle_aa((tx + 11) as isize * 2, (ty + th / 2) as isize * 2, 6, dot_col);
 
-            let close_reserve = if self.tabs.len() > 1 { 18 } else { 6 };
-            let title_max = tab_w.saturating_sub(18 + close_reserve);
+            let close_reserve = if self.tabs.len() > 1 { 20 } else { 8 };
+            let title_max = tab_w.saturating_sub(20 + close_reserve);
             let title_display = truncate_tab_title(self.tabs[idx].title.as_str(), title_max);
-            fb.draw_str_clipped(
-                tx + 17,
-                ty + 6,
+            draw_ttf_vcenter(
+                fb,
+                tx + 19,
+                ty,
+                th,
                 title_max,
                 title_display.as_str(),
+                12,
                 if is_active { text_primary } else { text_muted },
-                None,
             );
 
             self.click_regions.push(ClickRegion {
@@ -1901,14 +2016,27 @@ impl BrowserApp {
             });
 
             if self.tabs.len() > 1 {
-                let cx = tx + tab_w.saturating_sub(16);
-                let cy = ty + 4;
-                fb.draw_str(cx + 2, cy + 2, "x", text_muted, None);
+                let cx = tx + tab_w.saturating_sub(18);
+                let cy = ty + (th.saturating_sub(14)) / 2;
+                let x_mid = (cx + 7) as isize;
+                let y_mid = (cy + 7) as isize;
+                if close_hov {
+                    fb.draw_circle_aa_alpha(
+                        x_mid * 2,
+                        y_mid * 2,
+                        14,
+                        if is_light { Color::rgb(0, 0, 0) } else { color::WHITE },
+                        if is_light { 34 } else { 42 },
+                    );
+                }
+                let x_col = if close_hov { text_primary } else { text_muted };
+                fb.draw_line_aa(x_mid as i64 - 3, y_mid as i64 - 3, x_mid as i64 + 3, y_mid as i64 + 3, 10, x_col, 230);
+                fb.draw_line_aa(x_mid as i64 + 3, y_mid as i64 - 3, x_mid as i64 - 3, y_mid as i64 + 3, 10, x_col, 230);
                 self.click_regions.push(ClickRegion {
                     x: cx,
                     y: cy,
-                    w: 14,
-                    h: 14,
+                    w: 15,
+                    h: 15,
                     target: ClickTarget::CloseTab(idx),
                 });
             }
@@ -1916,20 +2044,25 @@ impl BrowserApp {
             tx += tab_w + 4;
         }
 
-        if self.tabs.len() < MAX_TABS && tx + 22 <= ox + cw {
-            let py = oy + 4;
-            fb.fill_rounded_rect(tx, py, 20, 16, 8, inactive_tab_bg);
-            fb.draw_str_centered(tx, py + 4, 20, "+", text_primary, None);
+        if self.tabs.len() < MAX_TABS && tx + 24 <= ox + cw {
+            let py = oy + 5;
+            let plus_hov = self.hover_target == Some(ClickTarget::NewTab);
+            let plus_bg = if plus_hov { hover_tab_bg } else { inactive_tab_bg };
+            fb.fill_rounded_rect(tx, py, 20, 18, 9, plus_bg);
+            let pcx = (tx + 10) as i64;
+            let pcy = (py + 9) as i64;
+            fb.draw_line_aa(pcx - 4, pcy, pcx + 4, pcy, 11, text_primary, 235);
+            fb.draw_line_aa(pcx, pcy - 4, pcx, pcy + 4, 11, text_primary, 235);
             self.click_regions.push(ClickRegion {
                 x: tx,
                 y: py,
                 w: 20,
-                h: 16,
+                h: 18,
                 target: ClickTarget::NewTab,
             });
         }
 
-        // 2. Navigation Toolbar (26px below tab bar)
+        // 2. Navigation Toolbar (32px Apple Sequoia breathing room)
         let nav_y = oy + TAB_BAR_H;
         fb.fill_rect(ox, nav_y, cw, NAV_BAR_H, toolbar_bg);
 
@@ -1939,60 +2072,96 @@ impl BrowserApp {
             .get(self.active_tab)
             .map_or(false, |t| t.can_forward());
         let nav_btn_bg = if is_light {
-            Color::rgb(238, 241, 245)
+            Color::rgb(240, 243, 248)
         } else {
-            Color::rgb(56, 59, 68)
+            Color::rgb(54, 57, 66)
+        };
+        let nav_btn_hov = if is_light {
+            Color::rgb(224, 230, 240)
+        } else {
+            Color::rgb(70, 74, 86)
         };
 
-        let nav_buttons: [(&str, bool, ClickTarget); 4] = [
-            ("<", can_back, ClickTarget::Back),
-            (">", can_fwd, ClickTarget::Forward),
-            ("R", true, ClickTarget::Reload),
-            ("H", true, ClickTarget::Home),
+        let nav_buttons: [(u8, bool, ClickTarget); 4] = [
+            (0, can_back, ClickTarget::Back),
+            (1, can_fwd, ClickTarget::Forward),
+            (2, true, ClickTarget::Reload),
+            (3, true, ClickTarget::Home),
         ];
-        for (i, (glyph, enabled, target)) in nav_buttons.into_iter().enumerate() {
+        for (i, (kind, enabled, target)) in nav_buttons.into_iter().enumerate() {
             let bx = ox + 6 + i * 24;
-            let by = nav_y + 3;
-            fb.fill_rounded_rect(bx, by, 21, 20, 10, nav_btn_bg);
+            let by = nav_y + 4;
+            let bh = 24usize;
+            let bw = 22usize;
+            let hov = self.hover_target == Some(target.clone()) && enabled;
+            let bg = if hov { nav_btn_hov } else { nav_btn_bg };
+            fb.fill_rounded_rect(bx, by, bw, bh, 11, bg);
             let fg = if enabled { text_primary } else { text_muted };
-            fb.draw_str_centered(bx, by + 6, 21, glyph, fg, None);
+            let alpha = if enabled { 242u8 } else { 110u8 };
+            let cx = (bx + bw / 2) as i64;
+            let cy = (by + bh / 2) as i64;
+            match kind {
+                0 => {
+                    // Crisp AA left chevron (<)
+                    fb.draw_line_aa(cx + 2, cy - 4, cx - 3, cy, 12, fg, alpha);
+                    fb.draw_line_aa(cx - 3, cy, cx + 2, cy + 4, 12, fg, alpha);
+                }
+                1 => {
+                    // Crisp AA right chevron (>)
+                    fb.draw_line_aa(cx - 2, cy - 4, cx + 3, cy, 12, fg, alpha);
+                    fb.draw_line_aa(cx + 3, cy, cx - 2, cy + 4, 12, fg, alpha);
+                }
+                2 => {
+                    // Crisp AA circular reload arc + arrowhead
+                    fb.draw_ring_aa((cx as isize) * 2, (cy as isize) * 2, 11, 8, fg, alpha);
+                    fb.fill_rect((cx + 2) as usize, (cy - 6) as usize, 5, 5, bg);
+                    fb.draw_line_aa(cx + 2, cy - 5, cx + 5, cy - 2, 11, fg, alpha);
+                    fb.draw_line_aa(cx + 5, cy - 2, cx + 1, cy - 2, 11, fg, alpha);
+                }
+                _ => {
+                    // Crisp AA vector home glyph
+                    fb.draw_line_aa(cx - 5, cy, cx, cy - 5, 11, fg, alpha);
+                    fb.draw_line_aa(cx, cy - 5, cx + 5, cy, 11, fg, alpha);
+                    fb.draw_line_aa(cx - 3, cy, cx - 3, cy + 4, 11, fg, alpha);
+                    fb.draw_line_aa(cx + 3, cy, cx + 3, cy + 4, 11, fg, alpha);
+                    fb.draw_line_aa(cx - 3, cy + 4, cx + 3, cy + 4, 11, fg, alpha);
+                }
+            }
             self.click_regions.push(ClickRegion {
                 x: bx,
                 y: by,
-                w: 21,
-                h: 20,
+                w: bw,
+                h: bh,
                 target,
             });
         }
 
         // Rounded Omnibox pill + Bookmark Star + Reader Mode (Aa) + Linux MicroVM toggle
         let (omni_x, omni_w, star_x, reader_x, linux_x) = nav_bar_layout(ox, cw);
-        let omni_y = nav_y + 3;
-        let omni_h = 20usize;
+        let omni_y = nav_y + 4;
+        let omni_h = 24usize;
         if omni_w >= 64 {
-            fb.fill_rounded_rect(omni_x, omni_y, omni_w, omni_h, 10, omnibox_bg);
+            fb.fill_rounded_rect(omni_x, omni_y, omni_w, omni_h, 12, omnibox_bg);
             if self.omnibox_focused {
-                fb.draw_rounded_rect_outline(
-                    omni_x,
-                    omni_y,
-                    omni_w,
-                    omni_h,
-                    10,
-                    Color::rgb(66, 133, 244),
-                );
+                fb.draw_rounded_rect_outline(omni_x, omni_y, omni_w, omni_h, 12, accent);
                 if omni_w > 4 && omni_h > 4 {
                     fb.draw_rounded_rect_outline_alpha(
                         omni_x + 1,
                         omni_y + 1,
                         omni_w - 2,
                         omni_h - 2,
-                        9,
-                        Color::rgb(66, 133, 244),
-                        160,
+                        11,
+                        accent,
+                        150,
                     );
                 }
             } else {
-                fb.draw_rounded_rect_outline(omni_x, omni_y, omni_w, omni_h, 10, hairline);
+                let omni_bdr = if self.hover_target == Some(ClickTarget::FocusOmnibox) {
+                    accent.blend(hairline, 120)
+                } else {
+                    hairline
+                };
+                fb.draw_rounded_rect_outline(omni_x, omni_y, omni_w, omni_h, 12, omni_bdr);
             }
 
             let badge = self
@@ -2001,9 +2170,27 @@ impl BrowserApp {
                 .map_or(UrlBadge::Local, |t| t.badge);
             let (badge_bg, badge_fg) = badge.colors(is_light);
             let badge_txt = badge.label();
-            let badge_w = font::text_width(badge_txt) + 10;
-            fb.fill_rounded_rect(omni_x + 4, omni_y + 3, badge_w, 14, 7, badge_bg);
-            fb.draw_str_centered(omni_x + 4, omni_y + 6, badge_w, badge_txt, badge_fg, None);
+            let has_lock = matches!(badge, UrlBadge::Https | UrlBadge::HttpsCa);
+            let lock_extra = if has_lock { 11usize } else { 0usize };
+            let badge_w = ttf::text_width_px(badge_txt, 10) + 12 + lock_extra;
+            let badge_h = 16usize;
+            let badge_y = omni_y + (omni_h.saturating_sub(badge_h)) / 2;
+            fb.fill_rounded_rect(omni_x + 4, badge_y, badge_w, badge_h, 8, badge_bg);
+            if has_lock {
+                draw_padlock_glyph(fb, omni_x + 9, badge_y + 4, badge_fg);
+                draw_ttf_vcenter(
+                    fb,
+                    omni_x + 18,
+                    badge_y,
+                    badge_h,
+                    badge_w.saturating_sub(16),
+                    badge_txt,
+                    10,
+                    badge_fg,
+                );
+            } else {
+                draw_ttf_centered(fb, omni_x + 4, badge_y, badge_w, badge_h, badge_txt, 10, badge_fg);
+            }
 
             let text_x = omni_x + badge_w + 10;
             let text_max_w = omni_w.saturating_sub(badge_w + 18);
@@ -2015,31 +2202,33 @@ impl BrowserApp {
 
             if self.omnibox_focused {
                 let (slice, caret_px) =
-                    visible_omnibox_slice(display_str, self.omnibox_cursor, text_max_w);
+                    visible_omnibox_slice(display_str, self.omnibox_cursor, text_max_w, 12);
                 if self.omnibox_selected && !slice.is_empty() {
-                    let sel_w = font::text_width(slice).min(text_max_w);
+                    let sel_w = ttf::text_width_px(slice, 12).min(text_max_w);
                     fb.fill_rounded_rect(
                         text_x.saturating_sub(2),
-                        omni_y + 3,
+                        omni_y + 4,
                         sel_w + 4,
-                        14,
-                        3,
-                        Color::rgb(66, 133, 244),
+                        16,
+                        4,
+                        accent,
                     );
-                    fb.draw_str_clipped(text_x, omni_y + 6, text_max_w, slice, color::WHITE, None);
+                    draw_ttf_vcenter(fb, text_x, omni_y, omni_h, text_max_w, slice, 12, color::WHITE);
                 } else {
-                    fb.draw_str_clipped(text_x, omni_y + 6, text_max_w, slice, text_primary, None);
+                    draw_ttf_vcenter(fb, text_x, omni_y, omni_h, text_max_w, slice, 12, text_primary);
                     let cx = text_x + caret_px.min(text_max_w.saturating_sub(1));
-                    fb.fill_rect(cx, omni_y + 4, 2, 12, Color::rgb(66, 133, 244));
+                    fb.fill_rect(cx, omni_y + 5, 2, 14, accent);
                 }
             } else {
-                fb.draw_str_clipped(
+                draw_ttf_vcenter(
+                    fb,
                     text_x,
-                    omni_y + 6,
+                    omni_y,
+                    omni_h,
                     text_max_w,
                     display_str,
+                    12,
                     text_primary,
-                    None,
                 );
             }
 
@@ -2053,32 +2242,40 @@ impl BrowserApp {
         }
 
         let active_starred = self.is_bookmarked(self.active_url());
+        let star_hov = self.hover_target == Some(ClickTarget::ToggleBookmark);
         let star_bg = if active_starred {
             if is_light {
                 Color::rgb(254, 243, 199)
             } else {
                 Color::rgb(78, 58, 18)
             }
+        } else if star_hov {
+            nav_btn_hov
         } else {
             nav_btn_bg
         };
         let star_col = if active_starred {
             Color::rgb(245, 158, 11)
+        } else if star_hov {
+            text_primary
         } else {
             text_muted
         };
-        fb.fill_rounded_rect(star_x, omni_y, 22, 20, 8, star_bg);
-        draw_star_icon(fb, star_x + 5, omni_y + 4, active_starred, star_col);
+        fb.fill_rounded_rect(star_x, omni_y, 24, omni_h, 9, star_bg);
+        draw_star_icon(fb, star_x + 6, omni_y + 6, active_starred, star_col);
         self.click_regions.push(ClickRegion {
             x: star_x,
             y: omni_y,
-            w: 22,
-            h: 20,
+            w: 24,
+            h: omni_h,
             target: ClickTarget::ToggleBookmark,
         });
 
+        let reader_hov = self.hover_target == Some(ClickTarget::ToggleReader);
         let reader_bg = if self.reader_mode {
-            Color::rgb(26, 115, 232)
+            if reader_hov { accent.lighten(18) } else { accent }
+        } else if reader_hov {
+            nav_btn_hov
         } else {
             nav_btn_bg
         };
@@ -2087,18 +2284,22 @@ impl BrowserApp {
         } else {
             text_primary
         };
-        fb.fill_rounded_rect(reader_x, omni_y, 26, 20, 8, reader_bg);
-        fb.draw_str_centered(reader_x, omni_y + 6, 26, "Aa", reader_fg, None);
+        fb.fill_rounded_rect(reader_x, omni_y, 28, omni_h, 9, reader_bg);
+        draw_ttf_centered(fb, reader_x, omni_y, 28, omni_h, "Aa", 11, reader_fg);
         self.click_regions.push(ClickRegion {
             x: reader_x,
             y: omni_y,
-            w: 26,
-            h: 20,
+            w: 28,
+            h: omni_h,
             target: ClickTarget::ToggleReader,
         });
 
+        let linux_hov = self.hover_target == Some(ClickTarget::ToggleLinuxChrome);
         let linux_bg = if self.linux_chrome_mode {
-            Color::rgb(16, 185, 129)
+            let base = Color::rgb(16, 185, 129);
+            if linux_hov { base.lighten(18) } else { base }
+        } else if linux_hov {
+            nav_btn_hov
         } else {
             nav_btn_bg
         };
@@ -2107,39 +2308,46 @@ impl BrowserApp {
         } else {
             text_primary
         };
-        fb.fill_rounded_rect(linux_x, omni_y, 38, 20, 8, linux_bg);
-        fb.draw_str_centered(linux_x, omni_y + 6, 38, "Linux", linux_fg, None);
+        fb.fill_rounded_rect(linux_x, omni_y, 40, omni_h, 9, linux_bg);
+        draw_ttf_centered(fb, linux_x, omni_y, 40, omni_h, "Linux", 11, linux_fg);
         self.click_regions.push(ClickRegion {
             x: linux_x,
             y: omni_y,
-            w: 38,
-            h: 20,
+            w: 40,
+            h: omni_h,
             target: ClickTarget::ToggleLinuxChrome,
         });
 
-        // 3. Bookmarks Bar (20px below nav toolbar)
+        // 3. Bookmarks Bar (22px below nav toolbar)
         let bm_y = nav_y + NAV_BAR_H;
         fb.fill_rect(ox, bm_y, cw, BOOKMARK_BAR_H, toolbar_bg);
         let pill_bg = if is_light {
-            Color::rgb(240, 243, 248)
+            Color::rgb(242, 245, 250)
         } else {
-            Color::rgb(56, 60, 70)
+            Color::rgb(52, 56, 66)
+        };
+        let pill_hov_bg = if is_light {
+            Color::rgb(226, 232, 244)
+        } else {
+            Color::rgb(68, 74, 88)
         };
         let mut bx = ox + 8;
         for &(en, zh, url) in &BOOKMARKS {
             let label = i18n::tr(en, zh);
-            let pw = font::text_width(label) + 12;
+            let pw = ttf::text_width_px(label, 11) + 14;
             if bx + pw > ox + cw.saturating_sub(6) {
                 break;
             }
-            fb.fill_rounded_rect(bx, bm_y + 2, pw, 15, 7, pill_bg);
-            fb.draw_str_centered(bx, bm_y + 5, pw, label, text_primary, None);
+            let target = ClickTarget::Navigate(String::from(url));
+            let is_hov = self.hover_target == Some(target.clone());
+            fb.fill_rounded_rect(bx, bm_y + 2, pw, 17, 8, if is_hov { pill_hov_bg } else { pill_bg });
+            draw_ttf_centered(fb, bx, bm_y + 2, pw, 17, label, 11, text_primary);
             self.click_regions.push(ClickRegion {
                 x: bx,
                 y: bm_y + 2,
                 w: pw,
-                h: 15,
-                target: ClickTarget::Navigate(String::from(url)),
+                h: 17,
+                target,
             });
             bx += pw + 6;
         }
@@ -2156,48 +2364,46 @@ impl BrowserApp {
             };
             fb.fill_rect(ox, fy, cw, FIND_BAR_H, find_bg);
             let lbl = i18n::tr("Find:", "查找:");
-            let lbl_w = font::text_width(lbl);
-            fb.draw_str(ox + 8, fy + 8, lbl, text_muted, None);
+            let lbl_w = ttf::text_width_px(lbl, 11);
+            draw_ttf_vcenter(fb, ox + 8, fy, FIND_BAR_H, lbl_w + 4, lbl, 11, text_muted);
 
             let input_x = ox + 14 + lbl_w;
-            let controls_w = 136usize;
+            let controls_w = 138usize;
             let input_w = cw.saturating_sub(14 + lbl_w + controls_w + 8).max(80);
             let input_bg = if is_light {
                 color::WHITE
             } else {
                 Color::rgb(22, 24, 30)
             };
-            let input_border = if self.find_focused {
-                Color::rgb(66, 133, 244)
-            } else {
-                hairline
-            };
-            fb.fill_rounded_rect(input_x, fy + 3, input_w, 18, 6, input_bg);
-            fb.draw_rounded_rect_outline(input_x, fy + 3, input_w, 18, 6, input_border);
+            let input_border = if self.find_focused { accent } else { hairline };
+            fb.fill_rounded_rect(input_x, fy + 3, input_w, 20, 7, input_bg);
+            fb.draw_rounded_rect_outline(input_x, fy + 3, input_w, 20, 7, input_border);
             let q_max = input_w.saturating_sub(12);
             let (q_slice, q_caret) =
-                visible_omnibox_slice(&self.find_query, self.find_query.len(), q_max);
+                visible_omnibox_slice(&self.find_query, self.find_query.len(), q_max, 12);
             if q_slice.is_empty() && !self.find_focused {
-                fb.draw_str_clipped(
+                draw_ttf_vcenter(
+                    fb,
                     input_x + 6,
-                    fy + 8,
+                    fy + 3,
+                    20,
                     q_max,
                     i18n::tr("Search page...", "在页面中查找..."),
+                    12,
                     text_muted,
-                    None,
                 );
             } else {
-                fb.draw_str_clipped(input_x + 6, fy + 8, q_max, q_slice, text_primary, None);
+                draw_ttf_vcenter(fb, input_x + 6, fy + 3, 20, q_max, q_slice, 12, text_primary);
                 if self.find_focused {
                     let cx = input_x + 6 + q_caret.min(q_max.saturating_sub(1));
-                    fb.fill_rect(cx, fy + 5, 2, 13, Color::rgb(66, 133, 244));
+                    fb.fill_rect(cx, fy + 6, 2, 13, accent);
                 }
             }
             self.click_regions.push(ClickRegion {
                 x: input_x,
                 y: fy + 3,
                 w: input_w,
-                h: 18,
+                h: 20,
                 target: ClickTarget::FocusFind,
             });
 
@@ -2212,25 +2418,41 @@ impl BrowserApp {
                 text_muted
             };
             let count_x = input_x + input_w + 8;
-            fb.draw_str_clipped(count_x, fy + 8, 52, &count_txt, count_fg, None);
+            draw_ttf_vcenter(fb, count_x, fy, FIND_BAR_H, 52, &count_txt, 11, count_fg);
 
             let btn_y = fy + 3;
             let prev_x = ox + cw.saturating_sub(74);
             let next_x = ox + cw.saturating_sub(50);
             let close_x = ox + cw.saturating_sub(26);
-            let find_btns: [(usize, &str, ClickTarget); 3] = [
-                (prev_x, "<", ClickTarget::FindPrev),
-                (next_x, ">", ClickTarget::FindNext),
-                (close_x, "x", ClickTarget::FindClose),
+            let find_btns: [(usize, u8, ClickTarget); 3] = [
+                (prev_x, 0, ClickTarget::FindPrev),
+                (next_x, 1, ClickTarget::FindNext),
+                (close_x, 2, ClickTarget::FindClose),
             ];
-            for (bx, glyph, target) in find_btns {
-                fb.fill_rounded_rect(bx, btn_y, 20, 18, 6, nav_btn_bg);
-                fb.draw_str_centered(bx, btn_y + 5, 20, glyph, text_primary, None);
+            for (bx, kind, target) in find_btns {
+                let hov = self.hover_target == Some(target.clone());
+                fb.fill_rounded_rect(bx, btn_y, 20, 20, 6, if hov { nav_btn_hov } else { nav_btn_bg });
+                let cx = (bx + 10) as i64;
+                let cy = (btn_y + 10) as i64;
+                match kind {
+                    0 => {
+                        fb.draw_line_aa(cx + 2, cy - 3, cx - 2, cy, 11, text_primary, 235);
+                        fb.draw_line_aa(cx - 2, cy, cx + 2, cy + 3, 11, text_primary, 235);
+                    }
+                    1 => {
+                        fb.draw_line_aa(cx - 2, cy - 3, cx + 2, cy, 11, text_primary, 235);
+                        fb.draw_line_aa(cx + 2, cy, cx - 2, cy + 3, 11, text_primary, 235);
+                    }
+                    _ => {
+                        fb.draw_line_aa(cx - 3, cy - 3, cx + 3, cy + 3, 10, text_primary, 235);
+                        fb.draw_line_aa(cx + 3, cy - 3, cx - 3, cy + 3, 10, text_primary, 235);
+                    }
+                }
                 self.click_regions.push(ClickRegion {
                     x: bx,
                     y: btn_y,
                     w: 20,
-                    h: 18,
+                    h: 20,
                     target,
                 });
             }
@@ -2368,11 +2590,11 @@ impl BrowserApp {
         } else {
             Color::rgb(253, 230, 138)
         };
-        let ram_pw = font::text_width(&ram_lbl) + 12;
+        let ram_pw = ttf::text_width_px(&ram_lbl, 11) + 12;
         if right_edge >= min_status_room + ram_pw + 6 {
             let px = right_edge - ram_pw;
             fb.fill_rounded_rect(px, btn_y + 1, ram_pw, 18, 6, ram_bg);
-            fb.draw_str_centered(px, btn_y + 6, ram_pw, &ram_lbl, ram_fg, None);
+            draw_ttf_centered(fb, px, btn_y + 1, ram_pw, 18, &ram_lbl, 11, ram_fg);
             self.click_regions.push(ClickRegion {
                 x: px,
                 y: btn_y + 1,
@@ -2414,13 +2636,13 @@ impl BrowserApp {
             ),
         ];
         for (lbl, pbg, pfg) in pills {
-            let pw = font::text_width(lbl) + 12;
+            let pw = ttf::text_width_px(lbl, 11) + 12;
             if right_edge < min_status_room + pw + 6 {
                 break;
             }
             let px = right_edge - pw;
             fb.fill_rounded_rect(px, btn_y + 1, pw, 18, 6, pbg);
-            fb.draw_str_centered(px, btn_y + 6, pw, lbl, pfg, None);
+            draw_ttf_centered(fb, px, btn_y + 1, pw, 18, lbl, 11, pfg);
             right_edge = px.saturating_sub(5);
         }
 
@@ -2459,26 +2681,26 @@ impl BrowserApp {
             };
             (full, String::from("NAT idle"), bg, fg)
         };
-        let nat_full_pw = font::text_width(&nat_full) + 12;
-        let nat_short_pw = font::text_width(&nat_short) + 12;
+        let nat_full_pw = ttf::text_width_px(&nat_full, 11) + 12;
+        let nat_short_pw = ttf::text_width_px(&nat_short, 11) + 12;
         if right_edge >= min_status_room + nat_full_pw + 6 {
             let px = right_edge - nat_full_pw;
             fb.fill_rounded_rect(px, btn_y + 1, nat_full_pw, 18, 6, nat_bg);
-            fb.draw_str_centered(px, btn_y + 6, nat_full_pw, &nat_full, nat_fg, None);
+            draw_ttf_centered(fb, px, btn_y + 1, nat_full_pw, 18, &nat_full, 11, nat_fg);
             right_edge = px.saturating_sub(5);
         } else if right_edge >= min_status_room + nat_short_pw + 6 {
             let px = right_edge - nat_short_pw;
             fb.fill_rounded_rect(px, btn_y + 1, nat_short_pw, 18, 6, nat_bg);
-            fb.draw_str_centered(px, btn_y + 6, nat_short_pw, &nat_short, nat_fg, None);
+            draw_ttf_centered(fb, px, btn_y + 1, nat_short_pw, 18, &nat_short, 11, nat_fg);
             right_edge = px.saturating_sub(5);
         }
 
         let max_status_w = right_edge.saturating_sub(vp_x + 16);
         if max_status_w > 24 {
-            fb.draw_str_clipped(vp_x + 10, vp_y + 9, max_status_w, &status_txt, text_primary, None);
+            draw_ttf_vcenter(fb, vp_x + 10, vp_y, strip_h, max_status_w, &status_txt, 11, text_primary);
         }
         fb.fill_rounded_rect(btn_x, btn_y, btn_w, 20, 6, btn_bg);
-        fb.draw_str_centered(btn_x, btn_y + 6, btn_w, btn_label, color::WHITE, None);
+        draw_ttf_centered(fb, btn_x, btn_y, btn_w, 20, btn_label, 11, color::WHITE);
         self.click_regions.push(ClickRegion {
             x: btn_x,
             y: btn_y,
@@ -2534,37 +2756,41 @@ impl BrowserApp {
             let card_bg = if is_light { Color::rgb(245, 247, 250) } else { Color::rgb(26, 32, 44) };
             fb.fill_rounded_rect(card_x, card_y, card_w, card_h, 10, card_bg);
             fb.draw_rounded_rect_outline(card_x, card_y, card_w, card_h, 10, hairline);
-            fb.draw_str_clipped(
+            ttf::draw_str(
+                fb,
                 card_x + 16,
-                card_y + 18,
-                card_w.saturating_sub(32),
+                card_y + 16,
                 i18n::tr("Linux Chrome MicroVM (Hardware VT-x / AMD-V)", "Linux Chrome MicroVM（硬件 VT-x / AMD-V）"),
+                14,
                 text_primary,
-                None,
+                card_w.saturating_sub(32),
             );
-            fb.draw_str_clipped(
+            ttf::draw_str(
+                fb,
                 card_x + 16,
                 card_y + 42,
-                card_w.saturating_sub(32),
                 i18n::tr("1. Enable VT-x/EPT or AMD-V/SVM in VMware or PC BIOS.", "1. 在 VMware 或实体机 BIOS 中开启 VT-x/EPT 或 AMD-V/SVM。"),
+                12,
                 text_muted,
-                None,
-            );
-            fb.draw_str_clipped(
-                card_x + 16,
-                card_y + 62,
                 card_w.saturating_sub(32),
+            );
+            ttf::draw_str(
+                fb,
+                card_x + 16,
+                card_y + 64,
                 i18n::tr("2. Build disk with tools/wmos_build_linux_chrome_disk.sh", "2. 运行 tools/wmos_build_linux_chrome_disk.sh 构建离线镜像"),
+                12,
                 text_muted,
-                None,
-            );
-            fb.draw_str_clipped(
-                card_x + 16,
-                card_y + 82,
                 card_w.saturating_sub(32),
+            );
+            ttf::draw_str(
+                fb,
+                card_x + 16,
+                card_y + 86,
                 i18n::tr("3. Copy vmlinuz + initramfs.cpio.gz + chrome-rootfs.ext4 to /disk/linux/", "3. 将 vmlinuz + initramfs.cpio.gz + chrome-rootfs.ext4 放入 /disk/linux/"),
+                12,
                 text_muted,
-                None,
+                card_w.saturating_sub(32),
             );
         }
         if footer_h > 0 {
@@ -2575,7 +2801,7 @@ impl BrowserApp {
                 "Offline Setup: Enable VT-x/SVM, run tools/wmos_build_linux_chrome_disk.sh, copy to /disk/linux/ (or /usb/linux/).",
                 "离线部署: 开启 VT-x/SVM，运行 tools/wmos_build_linux_chrome_disk.sh 并放入 /disk/linux/（或 /usb/linux/）。",
             );
-            fb.draw_str_clipped(vp_x + 10, fy + 12, vp_w.saturating_sub(20), hint, text_muted, None);
+            draw_ttf_vcenter(fb, vp_x + 10, fy, footer_h, vp_w.saturating_sub(20), hint, 11, text_muted);
         }
     }
 
@@ -2596,68 +2822,92 @@ impl BrowserApp {
         let scroll_y = self.tabs.get(self.active_tab).map_or(0, |t| t.scroll_y);
         let clip_top = vp_y;
         let clip_bot = vp_y + vp_h;
-        let mut cursor_y = 22usize;
+        let mut cursor_y = 24usize;
 
-        // 4-color scaled "WMOS Chrome" wordmark (11 chars * 16px = 176px)
+        // Crisp 26px TrueType Hero wordmark ("WMOS Chrome") instead of blocky 2x bitmap scaling
         let wordmark: [(char, Color); 11] = [
-            ('W', Color::rgb(66, 133, 244)),
+            ('W', pal.accent),
             ('M', Color::rgb(234, 67, 53)),
-            ('O', Color::rgb(251, 188, 5)),
+            ('O', Color::rgb(245, 166, 12)),
             ('S', Color::rgb(52, 168, 83)),
             (' ', text_primary),
-            ('C', Color::rgb(66, 133, 244)),
+            ('C', pal.accent),
             ('h', Color::rgb(234, 67, 53)),
-            ('r', Color::rgb(251, 188, 5)),
-            ('o', Color::rgb(66, 133, 244)),
+            ('r', Color::rgb(245, 166, 12)),
+            ('o', pal.accent),
             ('m', Color::rgb(52, 168, 83)),
             ('e', Color::rgb(234, 67, 53)),
         ];
-        let logo_w = wordmark.len() * 16;
+        let logo_w = ttf::text_width_px("WMOS Chrome", 26);
         let logo_x = vp_x + vp_w.saturating_sub(logo_w) / 2;
-        if let Some(sy) = content_to_screen(vp_y, cursor_y, scroll_y, 16, clip_top, clip_bot) {
-            for (i, &(ch, col)) in wordmark.iter().enumerate() {
-                if ch != ' ' {
-                    let mut buf = [0u8; 4];
-                    let s = ch.encode_utf8(&mut buf);
-                    fb.draw_str_scaled(logo_x + i * 16, sy, s, col, None, 2);
+        if let Some(sy) = content_to_screen(vp_y, cursor_y, scroll_y, 28, clip_top, clip_bot) {
+            let mut lx = logo_x;
+            for &(ch, col) in &wordmark {
+                let mut buf = [0u8; 4];
+                let s = ch.encode_utf8(&mut buf);
+                if ch == ' ' {
+                    lx += ttf::text_width_px(" ", 26);
+                } else {
+                    let adv = ttf::draw_str(fb, lx, sy, s, 26, col, vp_w);
+                    lx += adv.max(1);
                 }
             }
         }
-        cursor_y += 26;
+        cursor_y += 34;
 
-        // Subtitle
+        // Subtitle (13px TrueType)
         let subtitle = i18n::tr(
             "Native macOS-Style Web & 4K Photo Browser",
             "原生 macOS 风格网页与 4K 高清相片浏览器",
         );
-        if let Some(sy) = content_to_screen(vp_y, cursor_y, scroll_y, 14, clip_top, clip_bot) {
-            fb.draw_str_centered(vp_x + 12, sy, vp_w.saturating_sub(24), subtitle, text_muted, None);
+        if let Some(sy) = content_to_screen(vp_y, cursor_y, scroll_y, 16, clip_top, clip_bot) {
+            draw_ttf_centered(fb, vp_x + 12, sy, vp_w.saturating_sub(24), 16, subtitle, 13, text_muted);
         }
-        cursor_y += 22;
+        cursor_y += 24;
 
         // Search / URL hint pill (click to focus omnibox)
-        let search_w = vp_w.saturating_sub(64).clamp(180, 380);
+        let search_w = vp_w.saturating_sub(64).clamp(180, 400);
         let search_x = vp_x + vp_w.saturating_sub(search_w) / 2;
-        let search_h = 26usize;
+        let search_h = 30usize;
         if let Some(sy) = content_to_screen(vp_y, cursor_y, scroll_y, search_h, clip_top, clip_bot) {
+            let pill_hov = self.hover_target == Some(ClickTarget::FocusOmnibox);
             let pill_bg = if is_light {
-                Color::rgb(245, 247, 250)
+                Color::rgb(255, 255, 255)
             } else {
                 pal.surface_alt
             };
-            fb.fill_rounded_rect(search_x, sy, search_w, search_h, 13, pill_bg);
-            fb.draw_rounded_rect_outline(search_x, sy, search_w, search_h, 13, hairline);
+            fb.draw_soft_shadow(
+                search_x,
+                sy,
+                search_w,
+                search_h,
+                15,
+                7,
+                2,
+                if is_light { 34 } else { 78 },
+            );
+            fb.fill_rounded_rect(search_x, sy, search_w, search_h, 15, pill_bg);
+            fb.draw_rounded_rect_outline(
+                search_x,
+                sy,
+                search_w,
+                search_h,
+                15,
+                if pill_hov { pal.accent } else { hairline },
+            );
             let hint = i18n::tr(
                 "Type URL, domain (baidu.com), or search terms + Enter...",
                 "键入网址、域名 (如 baidu.com) 或搜索词并回车...",
             );
-            fb.draw_str_clipped(
-                search_x + 14,
-                sy + 9,
-                search_w.saturating_sub(28),
+            draw_ttf_vcenter(
+                fb,
+                search_x + 16,
+                sy,
+                search_h,
+                search_w.saturating_sub(32),
                 hint,
+                12,
                 text_muted,
-                None,
             );
             self.click_regions.push(ClickRegion {
                 x: search_x,
@@ -2667,15 +2917,15 @@ impl BrowserApp {
                 target: ClickTarget::FocusOmnibox,
             });
         }
-        cursor_y += 40;
+        cursor_y += 44;
 
-        // 2x2 Quick Shortcut Tiles
+        // 2x2 Quick Shortcut Tiles with soft elevation & hover states
         let tiles: [(&str, &str, &str, Color); 4] = [
             (
                 "Test Web",
                 "测试网页 (HTTP)",
                 "http://10.0.2.2:18080/welcome.html",
-                Color::rgb(66, 133, 244),
+                pal.accent,
             ),
             (
                 "4K Photo",
@@ -2687,7 +2937,7 @@ impl BrowserApp {
                 "CN Guide",
                 "中文使用指南",
                 "file:///home/wmos/Documents/cn_guide.txt",
-                Color::rgb(251, 188, 5),
+                Color::rgb(245, 166, 12),
             ),
             (
                 "Version & Compat",
@@ -2697,67 +2947,110 @@ impl BrowserApp {
             ),
         ];
 
-        let grid_w = vp_w.saturating_sub(48).clamp(200, 440);
+        let grid_w = vp_w.saturating_sub(48).clamp(200, 456);
         let grid_x = vp_x + vp_w.saturating_sub(grid_w) / 2;
-        let gap = 12usize;
+        let gap = 14usize;
         let card_w = (grid_w.saturating_sub(gap)) / 2;
-        let card_h = 52usize;
-        let card_bg = if is_light {
-            Color::rgb(246, 248, 252)
-        } else {
-            pal.surface_alt
-        };
+        let card_h = 56usize;
 
         for (i, &(en, zh, url, accent)) in tiles.iter().enumerate() {
             let col = i % 2;
             let row = i / 2;
             let cx = grid_x + col * (card_w + gap);
             let cy_content = cursor_y + row * (card_h + gap);
+            let target = ClickTarget::Navigate(String::from(url));
+            let is_hov = self.hover_target == Some(target.clone());
+            let card_bg = if is_hov {
+                if is_light {
+                    Color::rgb(244, 248, 255)
+                } else {
+                    pal.surface_alt.lighten(16)
+                }
+            } else if is_light {
+                Color::rgb(255, 255, 255)
+            } else {
+                pal.surface_alt
+            };
             if let Some(sy) = content_to_screen(vp_y, cy_content, scroll_y, card_h, clip_top, clip_bot)
             {
-                fb.fill_rounded_rect(cx, sy, card_w, card_h, 8, card_bg);
-                fb.draw_rounded_rect_outline(cx, sy, card_w, card_h, 8, hairline);
-                fb.fill_rounded_rect(cx + 8, sy + 10, 6, card_h - 20, 3, accent);
-                let title = i18n::tr(en, zh);
-                fb.draw_str_clipped(
-                    cx + 22,
-                    sy + 12,
-                    card_w.saturating_sub(30),
-                    title,
-                    text_primary,
-                    None,
+                fb.draw_soft_shadow(
+                    cx,
+                    sy,
+                    card_w,
+                    card_h,
+                    10,
+                    if is_hov { 10 } else { 7 },
+                    if is_hov { 3 } else { 2 },
+                    if is_light { 36 } else { 86 },
                 );
-                fb.draw_str_clipped(
-                    cx + 22,
-                    sy + 30,
-                    card_w.saturating_sub(30),
+                fb.fill_rounded_rect(cx, sy, card_w, card_h, 10, card_bg);
+                fb.draw_rounded_rect_outline(
+                    cx,
+                    sy,
+                    card_w,
+                    card_h,
+                    10,
+                    if is_hov { accent } else { hairline },
+                );
+                fb.fill_rounded_rect(cx + 10, sy + 11, 5, card_h - 22, 3, accent);
+                let title = i18n::tr(en, zh);
+                ttf::draw_str(
+                    fb,
+                    cx + 23,
+                    sy + 11,
+                    title,
+                    13,
+                    text_primary,
+                    card_w.saturating_sub(32),
+                );
+                ttf::draw_str(
+                    fb,
+                    cx + 23,
+                    sy + 32,
                     url,
+                    11,
                     text_muted,
-                    None,
+                    card_w.saturating_sub(32),
                 );
                 self.click_regions.push(ClickRegion {
                     x: cx,
                     y: sy,
                     w: card_w,
                     h: card_h,
-                    target: ClickTarget::Navigate(String::from(url)),
+                    target,
                 });
             }
         }
-        cursor_y += 2 * (card_h + gap) + 8;
+        cursor_y += 2 * (card_h + gap) + 10;
 
-        // Footer status & proxy info
+        // Footer status & proxy info (11px TrueType)
         let footer = format!(
-            "WMOS Chrome v14.0 | {}x{} ({}) | Proxy: {}",
+            "WMOS Chrome v14.0  |  {}x{} ({})  |  Proxy: {}",
             self.last_screen_w,
             self.last_screen_h,
             self.last_res_tier,
             self.proxy_str()
         );
         if let Some(sy) = content_to_screen(vp_y, cursor_y, scroll_y, 14, clip_top, clip_bot) {
-            fb.draw_str_centered(vp_x + 12, sy, vp_w.saturating_sub(24), &footer, text_muted, None);
+            draw_ttf_centered(fb, vp_x + 12, sy, vp_w.saturating_sub(24), 14, &footer, 11, text_muted);
         }
-        cursor_y + 22
+        let total_h = cursor_y + 24;
+        if total_h > vp_h && vp_h > 20 {
+            let sb_x = vp_x + vp_w.saturating_sub(9);
+            let sb_h = vp_h.saturating_sub(8);
+            self.scrollbar_rect = Some((sb_x.saturating_sub(2), vp_y + 4, 11, sb_h));
+            fb.draw_apple_scrollbar(
+                sb_x,
+                vp_y + 4,
+                sb_h,
+                scroll_y,
+                vp_h,
+                total_h,
+                self.hover_scrollbar,
+                !is_light,
+            );
+        }
+        total_h
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2828,18 +3121,19 @@ impl BrowserApp {
                 i18n::tr("Reader Mode", "阅读模式"),
                 self.tabs[self.active_tab].title
             );
-            if let Some(sy) = content_to_screen(vp_y, cy, tab_scroll, 14, clip_top, clip_bot) {
-                fb.draw_str_clipped(content_x, sy, content_w, &r_title, text_muted, None);
-                fb.draw_hline(content_x, sy + 13, content_w, hairline);
+            if let Some(sy) = content_to_screen(vp_y, cy, tab_scroll, 16, clip_top, clip_bot) {
+                ttf::draw_str(fb, content_x, sy, &r_title, 12, text_muted, content_w);
+                fb.draw_hline(content_x, sy + 16, content_w, hairline);
             }
-            cy += 24;
+            cy += 26;
         }
 
-        let p_step = if reader_mode { 19 } else { 15 };
-        let p_gap = if reader_mode { 10 } else { 5 };
-        let h1_step = if reader_mode { 22 } else { 18 };
-        let h2_step = if reader_mode { 19 } else { 16 };
-        let link_step = if reader_mode { 18 } else { 16 };
+        let p_step = if reader_mode { 22 } else { 19 };
+        let p_gap = if reader_mode { 11 } else { 6 };
+        let h1_step = if reader_mode { 28 } else { 26 };
+        let h2_step = if reader_mode { 24 } else { 22 };
+        let h3_step = if reader_mode { 21 } else { 19 };
+        let link_step = if reader_mode { 22 } else { 20 };
 
         for idx in 0..blocks_len {
             let block = self.tabs[self.active_tab].blocks[idx].clone();
@@ -2848,16 +3142,19 @@ impl BrowserApp {
             }
             match block {
                 PageBlock::Heading(level, text) => {
-                    let lines = wrap_text(&text, content_w);
+                    let (px_sz, step) = match level {
+                        1 => (20u16, h1_step),
+                        2 => (16u16, h2_step),
+                        _ => (14u16, h3_step),
+                    };
+                    let lines = wrap_text_px(&text, content_w, px_sz);
                     let fg = match level {
                         1 => pal.accent,
-                        2 => text_primary,
                         _ => text_primary,
                     };
-                    let step = if level == 1 { h1_step } else { h2_step };
                     for line in &lines {
                         if let Some(sy) =
-                            content_to_screen(vp_y, cy, tab_scroll, 14, clip_top, clip_bot)
+                            content_to_screen(vp_y, cy, tab_scroll, px_sz as usize + 2, clip_top, clip_bot)
                         {
                             draw_line_with_find_highlights(
                                 fb,
@@ -2865,6 +3162,7 @@ impl BrowserApp {
                                 sy,
                                 content_w,
                                 line,
+                                px_sz,
                                 fg,
                                 level <= 2,
                                 &find_q,
@@ -2882,16 +3180,16 @@ impl BrowserApp {
                         {
                             fb.draw_hline(content_x, sy, content_w, hairline);
                         }
-                        cy += 8;
+                        cy += 9;
                     } else {
-                        cy += 4;
+                        cy += 5;
                     }
                 }
                 PageBlock::Paragraph(text) => {
-                    let lines = wrap_text(&text, content_w);
+                    let lines = wrap_text_px(&text, content_w, 13);
                     for line in &lines {
                         if let Some(sy) =
-                            content_to_screen(vp_y, cy, tab_scroll, 14, clip_top, clip_bot)
+                            content_to_screen(vp_y, cy, tab_scroll, 16, clip_top, clip_bot)
                         {
                             draw_line_with_find_highlights(
                                 fb,
@@ -2899,6 +3197,7 @@ impl BrowserApp {
                                 sy,
                                 content_w,
                                 line,
+                                13,
                                 text_primary,
                                 false,
                                 &find_q,
@@ -2914,10 +3213,14 @@ impl BrowserApp {
                 }
                 PageBlock::Link { text, href } => {
                     if let Some(rm_url) = href.strip_prefix("bookmark-rm:") {
-                        let bw = (font::text_width(&text) + 16).clamp(56, content_w);
-                        let bh = 18usize;
+                        let bw = (ttf::text_width_px(&text, 12) + 18).clamp(60, content_w);
+                        let bh = 22usize;
+                        let target = ClickTarget::RemoveBookmark(String::from(rm_url));
+                        let hov = self.hover_target == Some(target.clone());
                         let bg = if is_light {
-                            Color::rgb(254, 226, 226)
+                            if hov { Color::rgb(254, 202, 202) } else { Color::rgb(254, 226, 226) }
+                        } else if hov {
+                            Color::rgb(104, 42, 42)
                         } else {
                             Color::rgb(82, 34, 34)
                         };
@@ -2929,13 +3232,14 @@ impl BrowserApp {
                         if let Some(sy) =
                             content_to_screen(vp_y, cy, tab_scroll, bh, clip_top, clip_bot)
                         {
-                            fb.fill_rounded_rect(content_x, sy, bw, bh, 6, bg);
+                            fb.fill_rounded_rect(content_x, sy, bw, bh, 7, bg);
                             draw_line_with_find_highlights(
                                 fb,
-                                content_x + 8,
+                                content_x + 9,
                                 sy + 5,
-                                bw.saturating_sub(12),
+                                bw.saturating_sub(14),
                                 &text,
+                                12,
                                 fg,
                                 false,
                                 &find_q,
@@ -2947,7 +3251,7 @@ impl BrowserApp {
                                 y: sy,
                                 w: bw,
                                 h: bh,
-                                target: ClickTarget::RemoveBookmark(String::from(rm_url)),
+                                target,
                             });
                         } else if !find_q.is_empty() {
                             match_cursor += count_occurrences_ci(&text, &find_q);
@@ -2959,11 +3263,12 @@ impl BrowserApp {
                         } else {
                             ClickTarget::Navigate(href.clone())
                         };
-                        let lines = wrap_text(&text, content_w);
+                        let is_hov = self.hover_target == Some(click_target.clone());
+                        let lines = wrap_text_px(&text, content_w, 13);
                         for line in &lines {
-                            let lw = font::text_width(line).min(content_w);
+                            let lw = ttf::text_width_px(line, 13).min(content_w);
                             if let Some(sy) =
-                                content_to_screen(vp_y, cy, tab_scroll, 14, clip_top, clip_bot)
+                                content_to_screen(vp_y, cy, tab_scroll, 18, clip_top, clip_bot)
                             {
                                 draw_line_with_find_highlights(
                                     fb,
@@ -2971,18 +3276,27 @@ impl BrowserApp {
                                     sy,
                                     content_w,
                                     line,
-                                    link_col,
+                                    13,
+                                    if is_hov { link_col.lighten(24) } else { link_col },
                                     false,
                                     &find_q,
                                     find_target_idx,
                                     &mut match_cursor,
                                 );
-                                fb.draw_hline(content_x, sy + 10, lw, link_col);
+                                // Position underline cleanly below 13px Latin & CJK glyph descent
+                                fb.fill_rect_alpha(
+                                    content_x,
+                                    sy + 15,
+                                    lw,
+                                    1,
+                                    link_col,
+                                    if is_hov { 255 } else { 185 },
+                                );
                                 self.click_regions.push(ClickRegion {
                                     x: content_x,
                                     y: sy,
                                     w: lw.max(24),
-                                    h: 14,
+                                    h: 17,
                                     target: click_target.clone(),
                                 });
                             } else if !find_q.is_empty() {
@@ -2990,14 +3304,14 @@ impl BrowserApp {
                             }
                             cy += link_step;
                         }
-                        cy += 3;
+                        cy += 4;
                     }
                 }
                 PageBlock::Code(text) => {
                     let code_w = content_w.saturating_sub(16);
                     let mut wrapped = Vec::new();
                     for raw_line in text.lines() {
-                        let mut parts = wrap_text(raw_line, code_w);
+                        let mut parts = wrap_text_px(raw_line, code_w, 12);
                         if parts.is_empty() {
                             parts.push(String::new());
                         }
@@ -3006,7 +3320,7 @@ impl BrowserApp {
                     if wrapped.is_empty() {
                         wrapped.push(String::new());
                     }
-                    let box_h = wrapped.len() * 14 + 12;
+                    let box_h = wrapped.len() * 16 + 14;
                     let code_bg = if is_light {
                         Color::rgb(242, 245, 250)
                     } else {
@@ -3032,10 +3346,10 @@ impl BrowserApp {
                         clip_bot,
                     );
 
-                    let mut ly = cy + 6;
+                    let mut ly = cy + 7;
                     for line in &wrapped {
                         if let Some(sy) =
-                            content_to_screen(vp_y, ly, tab_scroll, 12, clip_top, clip_bot)
+                            content_to_screen(vp_y, ly, tab_scroll, 14, clip_top, clip_bot)
                         {
                             draw_line_with_find_highlights(
                                 fb,
@@ -3043,6 +3357,7 @@ impl BrowserApp {
                                 sy,
                                 code_w,
                                 line,
+                                12,
                                 code_fg,
                                 false,
                                 &find_q,
@@ -3052,7 +3367,7 @@ impl BrowserApp {
                         } else if !find_q.is_empty() {
                             match_cursor += count_occurrences_ci(line, &find_q);
                         }
-                        ly += 14;
+                        ly += 16;
                     }
                     cy += box_h + 8;
                 }
@@ -3071,25 +3386,59 @@ impl BrowserApp {
                     source,
                 } => {
                     let (disp_w, disp_h) = fit_aspect(w, h, content_w.min(420), MAX_PREVIEW_H);
-                    let frame_h = disp_h + 4;
+                    let frame_h = disp_h + 6;
+                    let frame_w = disp_w + 6;
                     let screen_top = (vp_y as isize) + (cy as isize) - (tab_scroll as isize);
                     let screen_bot = screen_top + (frame_h as isize);
                     if screen_bot > clip_top as isize && screen_top < clip_bot as isize {
                         let vis_top = screen_top.max(clip_top as isize) as usize;
                         let vis_bot = screen_bot.min(clip_bot as isize) as usize;
-                        if vis_bot > vis_top {
-                            fb.fill_rect(
+                        let frame_bg = if is_light {
+                            Color::rgb(248, 250, 254)
+                        } else {
+                            Color::rgb(38, 41, 50)
+                        };
+                        if screen_top >= clip_top as isize && screen_bot <= clip_bot as isize {
+                            fb.draw_soft_shadow(
                                 content_x,
+                                screen_top as usize,
+                                frame_w,
+                                frame_h,
+                                8,
+                                8,
+                                3,
+                                if is_light { 54 } else { 112 },
+                            );
+                            fb.fill_rounded_rect(
+                                content_x,
+                                screen_top as usize,
+                                frame_w,
+                                frame_h,
+                                8,
+                                frame_bg,
+                            );
+                            fb.draw_rounded_rect_outline(
+                                content_x,
+                                screen_top as usize,
+                                frame_w,
+                                frame_h,
+                                8,
+                                hairline,
+                            );
+                        } else if vis_bot > vis_top {
+                            fb.fill_rect(content_x, vis_top, frame_w, vis_bot - vis_top, frame_bg);
+                            fb.draw_vline(content_x, vis_top, vis_bot - vis_top, hairline);
+                            fb.draw_vline(
+                                content_x + frame_w.saturating_sub(1),
                                 vis_top,
-                                disp_w + 4,
                                 vis_bot - vis_top,
                                 hairline,
                             );
                         }
                         blit_image_clipped(
                             fb,
-                            content_x + 2,
-                            screen_top + 2,
+                            content_x + 3,
+                            screen_top + 3,
                             disp_w,
                             disp_h,
                             w,
@@ -3099,42 +3448,37 @@ impl BrowserApp {
                             clip_bot,
                         );
                     }
-                    cy += frame_h + 8;
+                    cy += frame_h + 10;
 
                     // [Set as Wallpaper] / [设为桌面壁纸] action pill
                     let btn_label = i18n::tr("Set as Wallpaper", "设为桌面壁纸");
-                    let btn_w = font::text_width(btn_label) + 20;
-                    let btn_h = 22usize;
+                    let btn_w = ttf::text_width_px(btn_label, 12) + 22;
+                    let btn_h = 24usize;
                     if let Some(sy) =
                         content_to_screen(vp_y, cy, tab_scroll, btn_h, clip_top, clip_bot)
                     {
+                        let target = ClickTarget::SetWallpaper(source.clone());
+                        let hov = self.hover_target == Some(target.clone());
                         fb.fill_rounded_rect(
                             content_x,
                             sy,
                             btn_w,
                             btn_h,
-                            11,
-                            Color::rgb(26, 115, 232),
+                            12,
+                            if hov { pal.accent.lighten(20) } else { pal.accent },
                         );
-                        fb.draw_str_centered(
-                            content_x,
-                            sy + 7,
-                            btn_w,
-                            btn_label,
-                            color::WHITE,
-                            None,
-                        );
+                        draw_ttf_centered(fb, content_x, sy, btn_w, btn_h, btn_label, 12, color::WHITE);
                         self.click_regions.push(ClickRegion {
                             x: content_x,
                             y: sy,
                             w: btn_w,
                             h: btn_h,
-                            target: ClickTarget::SetWallpaper(source.clone()),
+                            target,
                         });
                         let src_x = content_x + btn_w + 10;
                         let src_max = content_w.saturating_sub(btn_w + 12);
                         if src_max > 24 {
-                            fb.draw_str_clipped(src_x, sy + 7, src_max, &source, text_muted, None);
+                            draw_ttf_vcenter(fb, src_x, sy, btn_h, src_max, &source, 11, text_muted);
                         }
                     }
                     cy += btn_h + 12;
@@ -3147,10 +3491,10 @@ impl BrowserApp {
                     let inner_w = content_w.saturating_sub(24);
                     let mut body_lines = Vec::new();
                     for raw_l in body.lines() {
-                        body_lines.extend(wrap_text(raw_l, inner_w));
+                        body_lines.extend(wrap_text_px(raw_l, inner_w, 13));
                     }
                     let has_action = action_url.is_some();
-                    let box_h = 10 + 16 + body_lines.len() * 15 + if has_action { 30 } else { 8 };
+                    let box_h = 10 + 20 + body_lines.len() * 18 + if has_action { 32 } else { 10 };
                     let card_bg = if is_light {
                         Color::rgb(244, 247, 252)
                     } else {
@@ -3164,7 +3508,7 @@ impl BrowserApp {
                     {
                         Color::rgb(234, 67, 53)
                     } else {
-                        Color::rgb(26, 115, 232)
+                        pal.accent
                     };
 
                     draw_clipped_box(
@@ -3195,7 +3539,7 @@ impl BrowserApp {
 
                     let mut by = cy + 8;
                     if let Some(sy) =
-                        content_to_screen(vp_y, by, tab_scroll, 14, clip_top, clip_bot)
+                        content_to_screen(vp_y, by, tab_scroll, 16, clip_top, clip_bot)
                     {
                         draw_line_with_find_highlights(
                             fb,
@@ -3203,6 +3547,7 @@ impl BrowserApp {
                             sy,
                             inner_w,
                             &title,
+                            14,
                             accent,
                             true,
                             &find_q,
@@ -3212,10 +3557,10 @@ impl BrowserApp {
                     } else if !find_q.is_empty() {
                         match_cursor += count_occurrences_ci(&title, &find_q);
                     }
-                    by += 18;
+                    by += 20;
                     for line in &body_lines {
                         if let Some(sy) =
-                            content_to_screen(vp_y, by, tab_scroll, 14, clip_top, clip_bot)
+                            content_to_screen(vp_y, by, tab_scroll, 16, clip_top, clip_bot)
                         {
                             draw_line_with_find_highlights(
                                 fb,
@@ -3223,6 +3568,7 @@ impl BrowserApp {
                                 sy,
                                 inner_w,
                                 line,
+                                13,
                                 text_primary,
                                 false,
                                 &find_q,
@@ -3232,7 +3578,7 @@ impl BrowserApp {
                         } else if !find_q.is_empty() {
                             match_cursor += count_occurrences_ci(line, &find_q);
                         }
-                        by += 15;
+                        by += 18;
                     }
                     if let Some(act_url) = action_url {
                         by += 4;
@@ -3247,24 +3593,25 @@ impl BrowserApp {
                                 ClickTarget::Navigate(act_url),
                             )
                         };
-                        let bw = font::text_width(btn_txt) + 18;
+                        let bw = ttf::text_width_px(btn_txt, 12) + 20;
                         if let Some(sy) =
-                            content_to_screen(vp_y, by, tab_scroll, 20, clip_top, clip_bot)
+                            content_to_screen(vp_y, by, tab_scroll, 22, clip_top, clip_bot)
                         {
-                            fb.fill_rounded_rect(content_x + 12, sy, bw, 20, 10, accent);
-                            fb.draw_str_centered(
+                            let hov = self.hover_target == Some(target.clone());
+                            fb.fill_rounded_rect(
                                 content_x + 12,
-                                sy + 6,
+                                sy,
                                 bw,
-                                btn_txt,
-                                color::WHITE,
-                                None,
+                                22,
+                                11,
+                                if hov { accent.lighten(20) } else { accent },
                             );
+                            draw_ttf_centered(fb, content_x + 12, sy, bw, 22, btn_txt, 12, color::WHITE);
                             self.click_regions.push(ClickRegion {
                                 x: content_x + 12,
                                 y: sy,
                                 w: bw,
-                                h: 20,
+                                h: 22,
                                 target,
                             });
                         }
@@ -3281,10 +3628,10 @@ impl BrowserApp {
                     let inner_w = content_w.saturating_sub(24);
                     let mut body_lines = Vec::new();
                     for raw_l in body.lines() {
-                        body_lines.extend(wrap_text(raw_l, inner_w));
+                        body_lines.extend(wrap_text_px(raw_l, inner_w, 13));
                     }
                     let has_title = !title.is_empty();
-                    let box_h = 12 + if has_title { 18 } else { 0 } + body_lines.len() * 15 + 6;
+                    let box_h = 12 + if has_title { 20 } else { 0 } + body_lines.len() * 18 + 8;
                     draw_clipped_box(
                         fb,
                         content_x,
@@ -3313,7 +3660,7 @@ impl BrowserApp {
                     let mut by = cy + 8;
                     if has_title {
                         if let Some(sy) =
-                            content_to_screen(vp_y, by, tab_scroll, 14, clip_top, clip_bot)
+                            content_to_screen(vp_y, by, tab_scroll, 16, clip_top, clip_bot)
                         {
                             draw_line_with_find_highlights(
                                 fb,
@@ -3321,6 +3668,7 @@ impl BrowserApp {
                                 sy,
                                 inner_w,
                                 &title,
+                                14,
                                 accent,
                                 false,
                                 &find_q,
@@ -3330,11 +3678,11 @@ impl BrowserApp {
                         } else if !find_q.is_empty() {
                             match_cursor += count_occurrences_ci(&title, &find_q);
                         }
-                        by += 18;
+                        by += 20;
                     }
                     for line in &body_lines {
                         if let Some(sy) =
-                            content_to_screen(vp_y, by, tab_scroll, 14, clip_top, clip_bot)
+                            content_to_screen(vp_y, by, tab_scroll, 16, clip_top, clip_bot)
                         {
                             draw_line_with_find_highlights(
                                 fb,
@@ -3342,6 +3690,7 @@ impl BrowserApp {
                                 sy,
                                 inner_w,
                                 line,
+                                13,
                                 fg,
                                 false,
                                 &find_q,
@@ -3351,7 +3700,7 @@ impl BrowserApp {
                         } else if !find_q.is_empty() {
                             match_cursor += count_occurrences_ci(line, &find_q);
                         }
-                        by += 15;
+                        by += 18;
                     }
                     cy += box_h + 8;
                 }
@@ -3362,36 +3711,34 @@ impl BrowserApp {
                     ..
                 } => {
                     let box_w = content_w.min(340);
-                    let box_h = 26usize;
+                    let box_h = 28usize;
                     let is_foc = self.focused_input_block == Some(idx);
                     let bg = if is_light {
                         color::WHITE
                     } else {
                         Color::rgb(24, 28, 38)
                     };
-                    let border = if is_foc {
-                        Color::rgb(26, 115, 232)
-                    } else {
-                        hairline
-                    };
+                    let border = if is_foc { pal.accent } else { hairline };
                     if let Some(sy) =
                         content_to_screen(vp_y, cy, tab_scroll, box_h, clip_top, clip_bot)
                     {
-                        fb.fill_rounded_rect(content_x, sy, box_w, box_h, 6, bg);
-                        fb.draw_rounded_rect_outline(content_x, sy, box_w, box_h, 6, border);
+                        fb.fill_rounded_rect(content_x, sy, box_w, box_h, 7, bg);
+                        fb.draw_rounded_rect_outline(content_x, sy, box_w, box_h, 7, border);
                         if value.is_empty() {
                             let ph = if placeholder.is_empty() {
                                 i18n::tr("Type text...", "请输入内容...")
                             } else {
                                 placeholder.as_str()
                             };
-                            fb.draw_str_clipped(
-                                content_x + 8,
-                                sy + 8,
-                                box_w.saturating_sub(16),
+                            draw_ttf_vcenter(
+                                fb,
+                                content_x + 10,
+                                sy,
+                                box_h,
+                                box_w.saturating_sub(20),
                                 ph,
+                                12,
                                 text_muted,
-                                None,
                             );
                         } else {
                             let shown = if is_password {
@@ -3399,19 +3746,19 @@ impl BrowserApp {
                             } else {
                                 value.clone()
                             };
-                            fb.draw_str_clipped(
-                                content_x + 8,
-                                sy + 8,
-                                box_w.saturating_sub(16),
+                            let adv = draw_ttf_vcenter(
+                                fb,
+                                content_x + 10,
+                                sy,
+                                box_h,
+                                box_w.saturating_sub(20),
                                 &shown,
+                                12,
                                 text_primary,
-                                None,
                             );
                             if is_foc {
-                                let cx = content_x
-                                    + 8
-                                    + font::text_width(&shown).min(box_w.saturating_sub(18));
-                                fb.fill_rect(cx, sy + 6, 2, 14, Color::rgb(26, 115, 232));
+                                let cx = content_x + 10 + adv.min(box_w.saturating_sub(22));
+                                fb.fill_rect(cx, sy + 7, 2, 14, pal.accent);
                             }
                         }
                         self.click_regions.push(ClickRegion {
@@ -3425,19 +3772,28 @@ impl BrowserApp {
                     cy += box_h + 8;
                 }
                 PageBlock::ActionButton { label, bg, .. } => {
-                    let bw = (font::text_width(&label) + 24).clamp(76, content_w);
-                    let bh = 26usize;
+                    let bw = (ttf::text_width_px(&label, 12) + 26).clamp(78, content_w);
+                    let bh = 28usize;
                     if let Some(sy) =
                         content_to_screen(vp_y, cy, tab_scroll, bh, clip_top, clip_bot)
                     {
-                        fb.fill_rounded_rect(content_x, sy, bw, bh, 8, bg);
-                        fb.draw_str_centered(content_x, sy + 8, bw, &label, color::WHITE, None);
+                        let target = ClickTarget::ClickButton(idx);
+                        let hov = self.hover_target == Some(target.clone());
+                        fb.fill_rounded_rect(
+                            content_x,
+                            sy,
+                            bw,
+                            bh,
+                            8,
+                            if hov { bg.lighten(20) } else { bg },
+                        );
+                        draw_ttf_centered(fb, content_x, sy, bw, bh, &label, 12, color::WHITE);
                         self.click_regions.push(ClickRegion {
                             x: content_x,
                             y: sy,
                             w: bw,
                             h: bh,
-                            target: ClickTarget::ClickButton(idx),
+                            target,
                         });
                     }
                     cy += bh + 10;
@@ -3455,15 +3811,22 @@ impl BrowserApp {
             }
         }
 
-        // Scrollbar thumb when content overflows viewport
+        // Apple overlay pill scrollbar when content overflows viewport
         if total_h > vp_h && vp_h > 20 {
-            let track_x = vp_x + vp_w.saturating_sub(6);
-            let track_h = vp_h.saturating_sub(8);
-            let thumb_h = ((vp_h * track_h) / total_h).clamp(18, track_h);
-            let max_s = total_h.saturating_sub(vp_h).max(1);
-            let cur_s = self.tabs[self.active_tab].scroll_y.min(max_s);
-            let thumb_y = vp_y + 4 + ((cur_s * (track_h - thumb_h)) / max_s);
-            fb.fill_rounded_rect(track_x, thumb_y, 4, thumb_h, 2, text_muted);
+            let sb_x = vp_x + vp_w.saturating_sub(9);
+            let sb_h = vp_h.saturating_sub(8);
+            let cur_s = self.tabs[self.active_tab].scroll_y;
+            self.scrollbar_rect = Some((sb_x.saturating_sub(2), vp_y + 4, 11, sb_h));
+            fb.draw_apple_scrollbar(
+                sb_x,
+                vp_y + 4,
+                sb_h,
+                cur_s,
+                vp_h,
+                total_h,
+                self.hover_scrollbar,
+                !is_light,
+            );
         }
     }
 }
@@ -3651,29 +4014,85 @@ fn next_char_boundary(s: &str, idx: usize) -> usize {
     i
 }
 
-fn visible_omnibox_slice(s: &str, cursor: usize, max_w: usize) -> (&str, usize) {
-    let clamped_cursor = cursor.min(s.len());
+#[inline]
+fn draw_ttf_centered(
+    fb: &mut Framebuffer,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    text: &str,
+    px_size: u16,
+    fg: Color,
+) {
+    let has_ttf = ttf::info().is_some() || ttf::has_cjk_ttf();
+    let max_w = w.saturating_sub(2);
+    let tw = ttf::text_width_px(text, px_size).min(max_w);
+    let tx = x + w.saturating_sub(tw) / 2;
+    let ty = y + if has_ttf {
+        h.saturating_sub(px_size as usize) / 2
+    } else {
+        h.saturating_sub(8) / 2
+    };
+    ttf::draw_str(fb, tx, ty, text, px_size, fg, max_w);
+}
+
+#[inline]
+fn draw_ttf_vcenter(
+    fb: &mut Framebuffer,
+    x: usize,
+    y: usize,
+    h: usize,
+    max_w: usize,
+    text: &str,
+    px_size: u16,
+    fg: Color,
+) -> usize {
+    let has_ttf = ttf::info().is_some() || ttf::has_cjk_ttf();
+    let ty = y + if has_ttf {
+        h.saturating_sub(px_size as usize) / 2
+    } else {
+        h.saturating_sub(8) / 2
+    };
+    ttf::draw_str(fb, x, ty, text, px_size, fg, max_w)
+}
+
+fn draw_padlock_glyph(fb: &mut Framebuffer, x: usize, y: usize, col: Color) {
+    // Shackle arch
+    fb.draw_line_aa((x + 1) as i64, (y + 3) as i64, (x + 1) as i64, (y + 1) as i64, 9, col, 240);
+    fb.draw_line_aa((x + 1) as i64, (y + 1) as i64, (x + 4) as i64, (y + 1) as i64, 9, col, 240);
+    fb.draw_line_aa((x + 4) as i64, (y + 1) as i64, (x + 4) as i64, (y + 3) as i64, 9, col, 240);
+    // Lock body
+    fb.fill_rounded_rect(x, y + 3, 6, 5, 1, col);
+}
+
+fn visible_omnibox_slice(s: &str, cursor: usize, max_w: usize, px_size: u16) -> (&str, usize) {
+    let mut clamped_cursor = cursor.min(s.len());
+    while clamped_cursor > 0 && !s.is_char_boundary(clamped_cursor) {
+        clamped_cursor -= 1;
+    }
     let prefix = &s[..clamped_cursor];
-    let prefix_w = font::text_width(prefix);
+    let prefix_w = ttf::text_width_px(prefix, px_size);
     if prefix_w <= max_w.saturating_sub(4) {
         return (s, prefix_w);
     }
     // Shift start forward until cursor sits inside visible width
     let mut start = 0usize;
     let target_w = max_w.saturating_sub(8);
-    while start < clamped_cursor && font::text_width(&s[start..clamped_cursor]) > target_w {
+    while start < clamped_cursor && ttf::text_width_px(&s[start..clamped_cursor], px_size) > target_w {
         start = next_char_boundary(s, start);
     }
-    (&s[start..], font::text_width(&s[start..clamped_cursor]))
+    (&s[start..], ttf::text_width_px(&s[start..clamped_cursor], px_size))
 }
 
-fn wrap_text(s: &str, max_w: usize) -> Vec<String> {
+fn wrap_text_px(s: &str, max_w: usize, px_size: u16) -> Vec<String> {
     if max_w < 16 {
         return alloc::vec![String::from(s)];
     }
     let mut out = Vec::new();
     let mut line = String::new();
     let mut line_w = 0usize;
+    let mut ch_buf = [0u8; 4];
 
     for ch in s.chars() {
         if ch == '\r' {
@@ -3685,7 +4104,7 @@ fn wrap_text(s: &str, max_w: usize) -> Vec<String> {
             line_w = 0;
             continue;
         }
-        let cw = font::char_width(ch);
+        let cw = ttf::text_width_px(ch.encode_utf8(&mut ch_buf), px_size);
         if line_w + cw > max_w && !line.is_empty() {
             // Try breaking cleanly at the last ASCII space for readable English wrapping
             if ch != ' ' && (ch as u32) <= 0x7E {
@@ -3696,7 +4115,7 @@ fn wrap_text(s: &str, max_w: usize) -> Vec<String> {
                         out.push(line);
                         line = tail;
                         line.push(ch);
-                        line_w = font::text_width(&line);
+                        line_w = ttf::text_width_px(&line, px_size);
                         continue;
                     }
                 }
@@ -3718,9 +4137,9 @@ fn wrap_text(s: &str, max_w: usize) -> Vec<String> {
 }
 
 fn nav_bar_layout(ox: usize, cw: usize) -> (usize, usize, usize, usize, usize) {
-    let linux_w = 38usize;
-    let reader_w = 26usize;
-    let star_w = 22usize;
+    let linux_w = 40usize;
+    let reader_w = 28usize;
+    let star_w = 24usize;
     let linux_x = ox + cw.saturating_sub(8 + linux_w);
     let reader_x = linux_x.saturating_sub(4 + reader_w);
     let star_x = reader_x.saturating_sub(4 + star_w);
@@ -4093,43 +4512,44 @@ fn draw_line_with_find_highlights(
     sy: usize,
     max_w: usize,
     line: &str,
+    px_size: u16,
     fg: Color,
     bold: bool,
     find_query: &str,
     active_idx: usize,
     match_cursor: &mut usize,
 ) {
-    fb.draw_str_clipped(x, sy, max_w, line, fg, None);
+    ttf::draw_str(fb, x, sy, line, px_size, fg, max_w);
     if bold {
-        fb.draw_str_clipped(x + 1, sy, max_w, line, fg, None);
+        ttf::draw_str(fb, x + 1, sy, line, px_size, fg, max_w.saturating_sub(1));
     }
     if find_query.is_empty() {
         return;
     }
-    let has_non_ascii = !line.is_ascii();
-    let hi_y = sy.saturating_sub(if has_non_ascii { 2 } else { 1 });
-    let hi_h = if has_non_ascii { 13 } else { 11 };
+    let hi_y = sy.saturating_sub(1);
+    let hi_h = (px_size as usize) + 3;
     for (bs, be) in find_occurrences_ci(line, find_query) {
         let is_active = *match_cursor == active_idx;
         *match_cursor += 1;
-        let px_off = font::text_width(&line[..bs]);
+        let px_off = ttf::text_width_px(&line[..bs], px_size);
         if px_off >= max_w {
             continue;
         }
-        let mw = font::text_width(&line[bs..be]).min(max_w - px_off);
+        let mw = ttf::text_width_px(&line[bs..be], px_size).min(max_w - px_off);
         let hi_bg = if is_active {
             Color::rgb(251, 146, 60)
         } else {
             Color::rgb(253, 224, 71)
         };
-        fb.fill_rect(x + px_off, hi_y, mw.max(2), hi_h, hi_bg);
-        fb.draw_str_clipped(
+        fb.fill_rounded_rect(x + px_off, hi_y, mw.max(2), hi_h, 3, hi_bg);
+        ttf::draw_str(
+            fb,
             x + px_off,
             sy,
-            mw,
             &line[bs..be],
+            px_size,
             Color::rgb(17, 24, 39),
-            None,
+            mw,
         );
     }
 }
@@ -4146,13 +4566,14 @@ fn compute_find_match_scroll_y(
     }
     let mut cy = 12usize;
     if reader_mode {
-        cy += 24;
+        cy += 26;
     }
-    let p_step = if reader_mode { 19 } else { 15 };
-    let p_gap = if reader_mode { 10 } else { 5 };
-    let h1_step = if reader_mode { 22 } else { 18 };
-    let h2_step = if reader_mode { 19 } else { 16 };
-    let link_step = if reader_mode { 18 } else { 16 };
+    let p_step = if reader_mode { 22 } else { 19 };
+    let p_gap = if reader_mode { 11 } else { 6 };
+    let h1_step = if reader_mode { 28 } else { 26 };
+    let h2_step = if reader_mode { 24 } else { 22 };
+    let h3_step = if reader_mode { 21 } else { 19 };
+    let link_step = if reader_mode { 22 } else { 20 };
     let mut cursor = 0usize;
 
     for block in blocks {
@@ -4161,8 +4582,12 @@ fn compute_find_match_scroll_y(
         }
         match block {
             PageBlock::Heading(level, text) => {
-                let step = if *level == 1 { h1_step } else { h2_step };
-                for line in wrap_text(text, content_w) {
+                let (px_sz, step) = match *level {
+                    1 => (20u16, h1_step),
+                    2 => (16u16, h2_step),
+                    _ => (14u16, h3_step),
+                };
+                for line in wrap_text_px(text, content_w, px_sz) {
                     let hits = count_occurrences_ci(&line, find_query);
                     if target_idx >= cursor && target_idx < cursor + hits {
                         return Some(cy);
@@ -4170,10 +4595,10 @@ fn compute_find_match_scroll_y(
                     cursor += hits;
                     cy += step;
                 }
-                cy += if *level == 1 { 8 } else { 4 };
+                cy += if *level == 1 { 9 } else { 5 };
             }
             PageBlock::Paragraph(text) => {
-                for line in wrap_text(text, content_w) {
+                for line in wrap_text_px(text, content_w, 13) {
                     let hits = count_occurrences_ci(&line, find_query);
                     if target_idx >= cursor && target_idx < cursor + hits {
                         return Some(cy);
@@ -4190,9 +4615,9 @@ fn compute_find_match_scroll_y(
                         return Some(cy);
                     }
                     cursor += hits;
-                    cy += 24;
+                    cy += 28;
                 } else {
-                    for line in wrap_text(text, content_w) {
+                    for line in wrap_text_px(text, content_w, 13) {
                         let hits = count_occurrences_ci(&line, find_query);
                         if target_idx >= cursor && target_idx < cursor + hits {
                             return Some(cy);
@@ -4200,14 +4625,14 @@ fn compute_find_match_scroll_y(
                         cursor += hits;
                         cy += link_step;
                     }
-                    cy += 3;
+                    cy += 4;
                 }
             }
             PageBlock::Code(text) => {
                 let code_w = content_w.saturating_sub(16);
                 let mut wrapped = Vec::new();
                 for raw_line in text.lines() {
-                    let mut parts = wrap_text(raw_line, code_w);
+                    let mut parts = wrap_text_px(raw_line, code_w, 12);
                     if parts.is_empty() {
                         parts.push(String::new());
                     }
@@ -4216,21 +4641,21 @@ fn compute_find_match_scroll_y(
                 if wrapped.is_empty() {
                     wrapped.push(String::new());
                 }
-                let mut ly = cy + 6;
+                let mut ly = cy + 7;
                 for line in &wrapped {
                     let hits = count_occurrences_ci(line, find_query);
                     if target_idx >= cursor && target_idx < cursor + hits {
                         return Some(ly);
                     }
                     cursor += hits;
-                    ly += 14;
+                    ly += 16;
                 }
-                cy += wrapped.len() * 14 + 20;
+                cy += wrapped.len() * 16 + 22;
             }
             PageBlock::Rule => cy += 12,
             PageBlock::Image { w, h, .. } => {
                 let (_, disp_h) = fit_aspect(*w, *h, content_w.min(420), MAX_PREVIEW_H);
-                cy += disp_h + 4 + 8 + 22 + 12;
+                cy += disp_h + 6 + 10 + 24 + 12;
             }
             PageBlock::InfoBanner {
                 title,
@@ -4240,7 +4665,7 @@ fn compute_find_match_scroll_y(
                 let inner_w = content_w.saturating_sub(24);
                 let mut body_lines = Vec::new();
                 for raw_l in body.lines() {
-                    body_lines.extend(wrap_text(raw_l, inner_w));
+                    body_lines.extend(wrap_text_px(raw_l, inner_w, 13));
                 }
                 let mut by = cy + 8;
                 let t_hits = count_occurrences_ci(title, find_query);
@@ -4248,23 +4673,23 @@ fn compute_find_match_scroll_y(
                     return Some(by);
                 }
                 cursor += t_hits;
-                by += 18;
+                by += 20;
                 for line in &body_lines {
                     let hits = count_occurrences_ci(line, find_query);
                     if target_idx >= cursor && target_idx < cursor + hits {
                         return Some(by);
                     }
                     cursor += hits;
-                    by += 15;
+                    by += 18;
                 }
-                let box_h = 10 + 16 + body_lines.len() * 15 + if action_url.is_some() { 30 } else { 8 };
+                let box_h = 10 + 20 + body_lines.len() * 18 + if action_url.is_some() { 32 } else { 10 };
                 cy += box_h + 10;
             }
             PageBlock::StyledCard { title, body, .. } => {
                 let inner_w = content_w.saturating_sub(24);
                 let mut body_lines = Vec::new();
                 for raw_l in body.lines() {
-                    body_lines.extend(wrap_text(raw_l, inner_w));
+                    body_lines.extend(wrap_text_px(raw_l, inner_w, 13));
                 }
                 let has_title = !title.is_empty();
                 let mut by = cy + 8;
@@ -4274,7 +4699,7 @@ fn compute_find_match_scroll_y(
                         return Some(by);
                     }
                     cursor += t_hits;
-                    by += 18;
+                    by += 20;
                 }
                 for line in &body_lines {
                     let hits = count_occurrences_ci(line, find_query);
@@ -4282,13 +4707,13 @@ fn compute_find_match_scroll_y(
                         return Some(by);
                     }
                     cursor += hits;
-                    by += 15;
+                    by += 18;
                 }
-                let box_h = 12 + if has_title { 18 } else { 0 } + body_lines.len() * 15 + 6;
+                let box_h = 12 + if has_title { 20 } else { 0 } + body_lines.len() * 18 + 8;
                 cy += box_h + 8;
             }
-            PageBlock::FormInput { .. } => cy += 34,
-            PageBlock::ActionButton { .. } => cy += 36,
+            PageBlock::FormInput { .. } => cy += 36,
+            PageBlock::ActionButton { .. } => cy += 38,
         }
     }
     None
@@ -4965,18 +5390,19 @@ fn load_http_url(
 }
 
 fn truncate_tab_title(title: &str, max_px: usize) -> String {
-    if font::text_width(title) <= max_px {
+    if ttf::text_width_px(title, 12) <= max_px {
         return String::from(title);
     }
-    let ell_w = font::text_width("...");
+    let ell_w = ttf::text_width_px("...", 12);
     if max_px <= ell_w {
         return String::from("...");
     }
     let limit = max_px - ell_w;
     let mut out = String::new();
     let mut used = 0usize;
+    let mut ch_buf = [0u8; 4];
     for ch in title.chars() {
-        let cw = if ch.is_ascii() { 8 } else { 12 };
+        let cw = ttf::text_width_px(ch.encode_utf8(&mut ch_buf), 12);
         if used + cw > limit {
             break;
         }
@@ -6135,7 +6561,7 @@ fn resolve_href(href: &str, base: Option<&str>) -> String {
 }
 
 // ============================================================================
-// WMOS v67.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
+// WMOS v68.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
 // ============================================================================
 
 /// Main-axis orientation for CSS3 Flexbox layout (`layout_flex`).

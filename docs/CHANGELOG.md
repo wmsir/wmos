@@ -18,6 +18,27 @@
 
 ---
 
+## [v68.0.0] - 2026-12-24 (Apple Golden Master Polish: All 7 Daily-Driver Apps & Input/OOBE Overhaul, Global Shortcuts & IBeam Cursor, iPadOS/iOS/Kiosk/ARM64 Pixel Perfection & UTF-8/Light-Mode Bug Fixes)
+
+- **变更类型**：`feat` / `fix` / `gfx` / `ui` / `drivers` / `arm64` / `ci` / `docs`
+- **改动文件**：
+  - `T1-DailyApps-Browser-Chat-Cal-Paint`：`kernel/src/gfx/{browser,chat,calendar,image_editor}.rs`
+  - `T2-Input-Icons-Kiosk-Player`：`kernel/src/gfx/{vkb,oobe,icons,kiosk,player}.rs`
+  - `T3-Desktop-Plugin-Apps-Shortcuts`：`kernel/src/gfx/{desktop,plugin,apps}.rs`、`kernel/src/drivers/keyboard.rs`
+  - `T4-ARM64-GoldenMaster-Polish`：`kernel-aarch64/src/{ui,apps_ui}.rs`
+  - 集成、校验与文档：`kernel/src/{main,shell}.rs`、`kernel/src/gfx/color.rs`、`scripts/{build-images,verify-qemu}.sh`、`tools/wmos_installer_gui.py`、`android/wmos-launcher/{AndroidManifest.xml,src/com/wmos/launcher/MainActivity.java}`、`docs/{DESIGN,CHANGELOG}.md`、`README.md` 及全栈版本常量同步至 `68.0.0` / `26M6800`
+- **变更摘要**：
+  - **四款高频日常应用翻新与真实 Bug 修复（`browser.rs`、`chat.rs`、`calendar.rs`、`image_editor.rs`）**：修复 `chat.rs` 输入框多字节中文切片 UTF-8 边界 Panic 隐患与 `calendar.rs` 浅色模式黑底黑字输入框缺陷；四款应用全线接入 TrueType、悬浮苹果滚动条、悬停高亮与 `IBeam` 光标，Browser 升级矢量导航/琥珀 HTTP/HTTPS 锁与分级标题，Chat 升级字母头像/矢量侧栏/空输入置灰，Calendar 升级红圆今日徽章/矢量勾与滚轮，Paint 新增 `render_themed()` 浅色模式、圆形双环调色点、棋盘格投影画布与悬停工具提示（新增 `daily_apps_v68_selftest()`）。
+  - **图标/Kiosk/Media/VKB/OOBE 细节清零（`icons.rs`、`kiosk.rs`、`player.rs`、`vkb.rs`、`oobe.rs`）**：移除日历图标 `▪DEC▪` 白点瑕疵、新增 iOS 珠光蓝文件夹 `draw_ios_files_icon()`；Kiosk 补全右卡 2×2 能力矩阵消除 320px 留白并修正 `1 Peer`/`1 log` 单复数与顶线错位；Media Player 强化筛选激活胶囊、底部留白与全控件悬停；VKB 修复浅色模式黑底键帽阴影并升级矢量功能键（新增 `input_oobe_v68_selftest()`）；OOBE 升级 `22px` TrueType 与全量中英双语本地化。
+  - **全局苹果快捷键、iPadOS/iOS 布局、全桌面悬停与 HomeKit IoT（`keyboard.rs`、`shell.rs`、`plugin.rs`、`desktop.rs`、`apps.rs`）**：新增 `KeyEvent::{CtrlTab, PageUp, PageDown}` 与右 Ctrl/Alt（`keyboard_v68_selftest()`），全局打通 `Ctrl+W`/`Ctrl+M`/`Ctrl+H`/`Ctrl+N`/`Ctrl+Tab` 与 `PageUp`/`PageDown`；iPadOS Toast 移至顶中横幅彻底避让分屏影音栏、矢量键盘图标取代 `KB` 且 Dock 抬高留白；iOS 首屏过滤 4 款 Dock 应用呈对称 3×3 无重复网格、统一 `96%` 电量与实时曲目；补齐 `2..=12` 全应用悬停与移出清理、`CursorStyle::IBeam`、Terminal 圆角滚动条、壳感知 TrueType 拼音浮窗、`IotApp` HomeKit 卡片+拨片重构及可点击拖拽滚动条（新增 `desktop_v68_gm_selftest()`）。
+  - **ARM64 Golden Master 精修（`kernel-aarch64/src/{ui,apps_ui}.rs`）**：重绘大小写 `V`/`v` 点阵字形根治误读为 `U`、新增 UTF-8 宽度对齐、升级 `640x480 · v68.0` 与居中标题、加深菜单栏毛玻璃底色、4 胶囊等宽对齐、内缩 `Heap 1%` 条帽并精准仅点亮 Terminal 活跃圆点。
+  - **集成自检与 CI 覆盖（`main.rs`、`verify-qemu.sh`）**：新增 `h18_v68` 聚合自检（`keyboard_v68` + `daily_apps` + `input_oobe` + `desktop_gm`），全线纳入 UEFI Boot #1、冷重启 Boot #2 与 Stage `[6e/6]` 断言。
+- **验证结果**：
+  - 本地构建与自检：`kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**`X64_RC=0 X64_WARN=0 X64_ERR=0`**；`SH_CR_TOTAL=0`、`BASH_N=0`、`EMBEDDED_PY_OK`（`7/7` + `1/1`）、`STALE_COUNT=0`、`WMOS_INSTALLER_GUI_SELFTEST_PASS`；`wmos_redteam_audit.py` **`OVERALL VERDICT: PASS`**（`218` 个 Rust 文件 / `233305` 行，`f32/f64=0`，`15/15` 协议解析器 PASS）。
+  - GitHub Actions 8 阶段双架构 CI 与 `v67` vs `v68` 五屏 Golden Master 视觉审查：待推送 `main` 完成后自动回填 Run 链接与实测数据。
+
+---
+
 ## [v67.0.0] - 2026-12-24 (Apple Release-Grade Liquid Glass Visual System & Micro-Interaction Overhaul across macOS Sequoia, iPadOS 18, iOS 18, Commercial Kiosk & Native ARM64)
 
 - **变更类型**：`feat` / `gfx` / `ui` / `arm64` / `ci` / `docs`

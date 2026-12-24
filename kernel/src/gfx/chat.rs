@@ -8,7 +8,7 @@ use crate::drivers::keyboard::KeyEvent;
 use crate::gfx::clipboard;
 use crate::gfx::color::{self, Color, ThemePalette};
 use crate::gfx::fb::Framebuffer;
-use crate::gfx::{font, i18n, icons};
+use crate::gfx::{i18n, icons, ttf};
 use crate::gfx::ui::{BORDER_W, Window};
 use crate::net::chat::{
     self, ChatMessage, ChatSnapshot, DEFAULT_WAN_PORT, LAN_UDP_PORT, ROOM_LAN_HALL, ROOM_WAN_WORLD,
@@ -28,7 +28,7 @@ enum InputFocus {
     WanServer,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 enum ClickTarget {
     CycleStatus,
     NavChat,
@@ -69,6 +69,9 @@ pub struct ChatApp {
     scroll_back: usize,
     status_hint: String,
     clicks: Vec<ClickRegion>,
+    hover_target: Option<ClickTarget>,
+    hover_scrollbar: bool,
+    scrollbar_rect: Option<(usize, usize, usize, usize)>,
 }
 
 impl ChatApp {
@@ -84,6 +87,9 @@ impl ChatApp {
             scroll_back: 0,
             status_hint: String::new(),
             clicks: Vec::new(),
+            hover_target: None,
+            hover_scrollbar: false,
+            scrollbar_rect: None,
         }
     }
 
@@ -113,6 +119,81 @@ impl ChatApp {
             self.scroll_back = self.scroll_back.saturating_sub((delta.unsigned_abs() as usize) * 28);
         }
         true
+    }
+
+    #[allow(dead_code)]
+    pub fn update_hover(&mut self, win: &Window, mx: usize, my: usize) -> bool {
+        let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        if mx < ox || mx >= ox + cw || my < oy || my >= oy + ch {
+            return self.clear_hover();
+        }
+        let next_sb = self.scrollbar_rect.map_or(false, |(sx, sy, sw, sh)| {
+            mx >= sx && mx < sx + sw && my >= sy && my < sy + sh
+        });
+        let next_target = self
+            .clicks
+            .iter()
+            .rev()
+            .find(|r| mx >= r.x && mx < r.x + r.w && my >= r.y && my < r.y + r.h)
+            .map(|r| r.target.clone());
+        if next_target != self.hover_target || next_sb != self.hover_scrollbar {
+            self.hover_target = next_target;
+            self.hover_scrollbar = next_sb;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn clear_hover(&mut self) -> bool {
+        if self.hover_target.is_some() || self.hover_scrollbar {
+            self.hover_target = None;
+            self.hover_scrollbar = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn is_text_cursor_at(&self, win: &Window, mx: usize, my: usize) -> bool {
+        let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        if mx < ox || mx >= ox + cw || my < oy || my >= oy + ch {
+            return false;
+        }
+        if let Some(hit) = self
+            .clicks
+            .iter()
+            .rev()
+            .find(|r| mx >= r.x && mx < r.x + r.w && my >= r.y && my < r.y + r.h)
+        {
+            return matches!(hit.target, ClickTarget::FocusMsgInput | ClickTarget::FocusWanInput);
+        }
+        if cw < 320 || ch < 200 {
+            return false;
+        }
+        let max_list = if cw < 460 {
+            112usize
+        } else if cw < 560 {
+            132usize
+        } else {
+            LIST_W
+        };
+        let list_w = max_list.min(cw.saturating_sub(RAIL_W + 180));
+        let rx = ox + RAIL_W + 1 + list_w + 1;
+        let rw = (ox + cw).saturating_sub(rx);
+        let composer_y = oy + ch.saturating_sub(COMPOSER_H);
+        let inp_y = composer_y + 26;
+        let inp_h = 28usize;
+        let send_w = 56usize;
+        let inp_w = rw.saturating_sub(send_w + 22).max(60);
+        let inp_x = rx + 8;
+        mx >= inp_x && mx < inp_x + inp_w && my >= inp_y && my < inp_y + inp_h
     }
 
     fn parse_wan_endpoint(raw: &str) -> (String, u16) {
@@ -289,6 +370,14 @@ impl ChatApp {
                 self.scroll_back = self.scroll_back.saturating_sub(36);
                 return (true, ChatAction::None);
             }
+            KeyEvent::PageUp => {
+                self.scroll_back = self.scroll_back.saturating_add(160).min(2400);
+                return (true, ChatAction::None);
+            }
+            KeyEvent::PageDown => {
+                self.scroll_back = self.scroll_back.saturating_sub(160);
+                return (true, ChatAction::None);
+            }
             _ => {}
         }
         (false, ChatAction::None)
@@ -424,6 +513,7 @@ impl ChatApp {
 
     pub fn render(&mut self, fb: &mut Framebuffer, win: &Window, pal: ThemePalette) {
         self.clicks.clear();
+        self.scrollbar_rect = None;
         chat::clear_unread(&self.active_channel);
 
         let (ox, oy) = win.client_origin();
@@ -450,16 +540,24 @@ impl ChatApp {
         };
         let chat_bg = pal.win_bg;
         let sep_col = pal.win_border;
-        let qq_blue = Color::rgb(10, 132, 255);
+        let accent = pal.accent;
         let lan_green = Color::rgb(48, 209, 88);
+        let hover_neutral = if is_light {
+            Color::rgb(220, 226, 238)
+        } else {
+            Color::rgb(52, 56, 68)
+        };
 
-        // 1. Left Avatar & Mode Rail
+        // 1. Left Avatar & Mode Rail (AA vector glyphs + non-overlapping layout)
         fb.fill_rect(ox, oy, RAIL_W, ch, rail_bg);
         fb.fill_rect(ox + RAIL_W, oy, 1, ch, sep_col);
 
         let av_x = ox + 7;
         let av_y = oy + 10;
         icons::draw_icon_qq(fb, av_x, av_y, 30);
+        if self.hover_target == Some(ClickTarget::CycleStatus) {
+            fb.draw_ring_aa((av_x + 15) as isize * 2, (av_y + 15) as isize * 2, 33, 30, accent, 200);
+        }
         let st_col = status_color(snap.my_status);
         fb.draw_circle_aa((av_x + 27) as isize * 2, (av_y + 27) as isize * 2, 7, rail_bg);
         fb.draw_circle_aa((av_x + 27) as isize * 2, (av_y + 27) as isize * 2, 5, st_col);
@@ -471,66 +569,83 @@ impl ChatApp {
             target: ClickTarget::CycleStatus,
         });
 
-        let nav_items: [(&str, bool, ClickTarget); 3] = [
+        let compact_rail = ch < 252;
+        let nav_h = if compact_rail { 26usize } else { 34usize };
+        let nav_step = if compact_rail { 32usize } else { 40usize };
+        let nav_top = oy + 52;
+        let nav_items: [(u8, &str, bool, ClickTarget); 3] = [
             (
+                0,
                 i18n::tr("Msg", "聊"),
                 !self.wan_bar_open && self.active_channel != ROOM_LAN_HALL,
                 ClickTarget::NavChat,
             ),
             (
+                1,
                 i18n::tr("LAN", "局"),
                 !self.wan_bar_open && self.active_channel == ROOM_LAN_HALL,
                 ClickTarget::NavLanScan,
             ),
             (
+                2,
                 i18n::tr("WAN", "网"),
                 self.wan_bar_open,
                 ClickTarget::ToggleWanBar,
             ),
         ];
-        for (i, (lbl, active, target)) in nav_items.into_iter().enumerate() {
-            let ny = oy + 54 + i * 38;
-            let nx = ox + 6;
-            let nw = RAIL_W - 12;
-            let nh = 28usize;
-            if active {
-                fb.fill_rounded_rect(nx, ny, nw, nh, 7, qq_blue);
+        for (i, (kind, lbl, active, target)) in nav_items.into_iter().enumerate() {
+            let ny = nav_top + i * nav_step;
+            let nx = ox + 5;
+            let nw = RAIL_W - 10;
+            let hov = self.hover_target == Some(target.clone());
+            let bg = if active {
+                if hov { accent.lighten(18) } else { accent }
+            } else if hov {
+                hover_neutral
             } else {
-                fb.fill_rounded_rect(nx, ny, nw, nh, 7, pal.surface_alt);
+                pal.surface_alt
+            };
+            fb.fill_rounded_rect(nx, ny, nw, nav_h, 8, bg);
+            if !active && is_light {
+                fb.draw_rounded_rect_outline_alpha(nx, ny, nw, nav_h, 8, sep_col, 140);
             }
-            fb.draw_str_centered(
-                nx,
-                ny + 9,
-                nw,
-                lbl,
-                if active { color::WHITE } else { pal.text_primary },
-                None,
-            );
+            let fg = if active { color::WHITE } else { pal.text_primary };
+            let icx = (nx + nw / 2) as i64;
+            let icy = if compact_rail {
+                (ny + nav_h / 2) as i64
+            } else {
+                (ny + 11) as i64
+            };
+            match kind {
+                0 => draw_rail_icon_msg(fb, icx, icy, fg),
+                1 => draw_rail_icon_lan(fb, icx, icy, fg),
+                _ => draw_rail_icon_wan(fb, icx, icy, fg),
+            }
+            if !compact_rail {
+                draw_ttf_centered(fb, nx, ny + 19, nw, 13, lbl, 10, fg);
+            }
             self.clicks.push(ClickRegion {
                 x: nx,
                 y: ny,
                 w: nw,
-                h: nh,
+                h: nav_h,
                 target,
             });
         }
 
-        // Bottom online status label on rail
-        fb.draw_str_centered(
-            ox + 2,
-            oy + ch.saturating_sub(20),
-            RAIL_W - 4,
-            snap.my_status.label(zh),
-            st_col,
-            None,
-        );
+        // Bottom online status label on rail (skip only if window is extremely short to prevent overlap)
+        let nav_bottom = nav_top + 2 * nav_step + nav_h;
+        let st_lbl_y = oy + ch.saturating_sub(20);
+        if st_lbl_y >= nav_bottom + 6 {
+            draw_ttf_centered(fb, ox + 2, st_lbl_y, RAIL_W - 4, 16, snap.my_status.label(zh), 10, st_col);
+        }
 
         // 2. Middle Contact & Group List Pane (responsive compact width on narrow phone/split panes)
         let list_x = ox + RAIL_W + 1;
         let max_list = if cw < 460 {
-            112usize
+            116usize
         } else if cw < 560 {
-            132usize
+            136usize
         } else {
             LIST_W
         };
@@ -538,25 +653,27 @@ impl ChatApp {
         fb.fill_rect(list_x, oy, list_w, ch, list_bg);
         fb.fill_rect(list_x + list_w, oy, 1, ch, sep_col);
 
-        // User Profile Header
+        // User Profile Header (TrueType)
         fb.fill_rect(list_x, oy, list_w, HEADER_H, list_bg);
         fb.draw_hline(list_x, oy + HEADER_H - 1, list_w, sep_col);
-        fb.draw_str_clipped(
+        ttf::draw_str(
+            fb,
             list_x + 8,
-            oy + 6,
-            list_w.saturating_sub(14),
+            oy + 4,
             &snap.my_nick,
+            13,
             pal.text_primary,
-            None,
+            list_w.saturating_sub(14),
         );
         let uin_line = format!("QQ {}", snap.my_uin);
-        fb.draw_str_clipped(
+        ttf::draw_str(
+            fb,
             list_x + 8,
-            oy + 21,
-            list_w.saturating_sub(14),
+            oy + 20,
             &uin_line,
+            11,
             pal.text_muted,
-            None,
+            list_w.saturating_sub(14),
         );
 
         let mut cy = oy + HEADER_H + 6;
@@ -576,7 +693,7 @@ impl ChatApp {
         );
         // Pinned Channel 2: WAN World Hall
         let wan_badge_col = if snap.wan_state == WanState::Connected {
-            qq_blue
+            accent
         } else {
             pal.text_muted
         };
@@ -601,25 +718,26 @@ impl ChatApp {
             } else {
                 format!("Buddies ({})", snap.peers.len())
             };
-            fb.draw_str_clipped(
+            ttf::draw_str(
+                fb,
                 list_x + 8,
-                cy + 3,
-                list_w.saturating_sub(14),
+                cy + 2,
                 &hdr,
+                11,
                 pal.text_muted,
-                None,
+                list_w.saturating_sub(14),
             );
             cy += 18;
         }
 
         // Dynamic LAN/WAN Peers
         for peer in &snap.peers {
-            if cy + 36 > oy + ch.saturating_sub(4) {
+            if cy + 38 > oy + ch.saturating_sub(4) {
                 break;
             }
             let (tag, col) = match peer.scope {
                 TransportScope::Lan => ("LAN", lan_green),
-                _ => ("WAN", qq_blue),
+                _ => ("WAN", accent),
             };
             cy = self.draw_channel_row(
                 fb,
@@ -645,7 +763,7 @@ impl ChatApp {
         fb.fill_rect(rx, oy, rw, HEADER_H, list_bg);
         fb.draw_hline(rx, oy + HEADER_H - 1, rw, sep_col);
 
-        let (ch_title, ch_sub, sub_col) = self.active_channel_meta(&snap, zh, lan_green, qq_blue, pal);
+        let (ch_title, ch_sub, sub_col) = self.active_channel_meta(&snap, zh, lan_green, accent, pal);
 
         // Right-aligned action buttons in Header
         let wan_btn_lbl = if snap.wan_state == WanState::Connected {
@@ -653,11 +771,12 @@ impl ChatApp {
         } else {
             i18n::tr("WAN", "连广域网")
         };
-        let wan_btn_w = (font::text_width(wan_btn_lbl) + 14).max(46);
+        let wan_btn_w = (ttf::text_width_px(wan_btn_lbl, 11) + 16).max(46);
         let scan_btn_lbl = i18n::tr("Scan", "扫局域网");
-        let scan_btn_w = (font::text_width(scan_btn_lbl) + 14).max(46);
+        let scan_btn_w = (ttf::text_width_px(scan_btn_lbl, 11) + 16).max(46);
         let e2ee_btn_lbl = if snap.e2ee_enabled { "E2EE" } else { "Plain" };
-        let e2ee_btn_w = (font::text_width(e2ee_btn_lbl) + 12).max(42);
+        let e2ee_lock_pad = if snap.e2ee_enabled { 9usize } else { 0usize };
+        let e2ee_btn_w = (ttf::text_width_px(e2ee_btn_lbl, 11) + 14 + e2ee_lock_pad).max(46);
 
         let wan_btn_x = rx + rw.saturating_sub(wan_btn_w + 8);
         let scan_btn_x = wan_btn_x.saturating_sub(scan_btn_w + 6);
@@ -666,21 +785,39 @@ impl ChatApp {
         let btn_h = 22usize;
 
         let title_max_w = e2ee_btn_x.saturating_sub(rx + 14);
-        fb.draw_str_clipped(rx + 10, oy + 6, title_max_w, &ch_title, pal.text_primary, None);
-        fb.draw_str_clipped(rx + 10, oy + 21, title_max_w, &ch_sub, sub_col, None);
+        ttf::draw_str(fb, rx + 10, oy + 4, &ch_title, 13, pal.text_primary, title_max_w);
+        ttf::draw_str(fb, rx + 10, oy + 20, &ch_sub, 11, sub_col, title_max_w);
 
-        // E2EE Toggle Pill
+        // E2EE Toggle Pill with mini vector lock icon
+        let e2ee_hov = self.hover_target == Some(ClickTarget::ToggleE2ee);
         let e2ee_bg = if snap.e2ee_enabled {
-            Color::rgb(16, 138, 86)
+            let base = Color::rgb(16, 138, 86);
+            if e2ee_hov { base.lighten(20) } else { base }
+        } else if e2ee_hov {
+            hover_neutral
         } else {
             pal.surface_alt
         };
         let e2ee_fg = if snap.e2ee_enabled { color::WHITE } else { pal.text_muted };
-        fb.fill_rounded_rect(e2ee_btn_x, btn_y, e2ee_btn_w, btn_h, 6, e2ee_bg);
+        fb.fill_rounded_rect(e2ee_btn_x, btn_y, e2ee_btn_w, btn_h, 7, e2ee_bg);
         if !snap.e2ee_enabled {
-            fb.draw_rounded_rect_outline(e2ee_btn_x, btn_y, e2ee_btn_w, btn_h, 6, sep_col);
+            fb.draw_rounded_rect_outline(e2ee_btn_x, btn_y, e2ee_btn_w, btn_h, 7, sep_col);
         }
-        fb.draw_str_centered(e2ee_btn_x, btn_y + 6, e2ee_btn_w, e2ee_btn_lbl, e2ee_fg, None);
+        if snap.e2ee_enabled {
+            draw_mini_lock(fb, e2ee_btn_x + 6, btn_y + 7, color::WHITE);
+            draw_ttf_vcenter(
+                fb,
+                e2ee_btn_x + 15,
+                btn_y,
+                btn_h,
+                e2ee_btn_w.saturating_sub(18),
+                e2ee_btn_lbl,
+                11,
+                e2ee_fg,
+            );
+        } else {
+            draw_ttf_centered(fb, e2ee_btn_x, btn_y, e2ee_btn_w, btn_h, e2ee_btn_lbl, 11, e2ee_fg);
+        }
         self.clicks.push(ClickRegion {
             x: e2ee_btn_x,
             y: btn_y,
@@ -690,9 +827,17 @@ impl ChatApp {
         });
 
         // Scan LAN button
-        fb.fill_rounded_rect(scan_btn_x, btn_y, scan_btn_w, btn_h, 6, pal.surface_alt);
-        fb.draw_rounded_rect_outline(scan_btn_x, btn_y, scan_btn_w, btn_h, 6, sep_col);
-        fb.draw_str_centered(scan_btn_x, btn_y + 6, scan_btn_w, scan_btn_lbl, pal.text_primary, None);
+        let scan_hov = self.hover_target == Some(ClickTarget::ScanLan);
+        fb.fill_rounded_rect(
+            scan_btn_x,
+            btn_y,
+            scan_btn_w,
+            btn_h,
+            7,
+            if scan_hov { hover_neutral } else { pal.surface_alt },
+        );
+        fb.draw_rounded_rect_outline(scan_btn_x, btn_y, scan_btn_w, btn_h, 7, sep_col);
+        draw_ttf_centered(fb, scan_btn_x, btn_y, scan_btn_w, btn_h, scan_btn_lbl, 11, pal.text_primary);
         self.clicks.push(ClickRegion {
             x: scan_btn_x,
             y: btn_y,
@@ -702,13 +847,15 @@ impl ChatApp {
         });
 
         // Connect / Disconnect WAN button
-        let wan_bg = if snap.wan_state == WanState::Connected {
+        let wan_hov = self.hover_target == Some(ClickTarget::ToggleWanConnect);
+        let wan_base = if snap.wan_state == WanState::Connected {
             Color::rgb(215, 58, 73)
         } else {
-            qq_blue
+            accent
         };
-        fb.fill_rounded_rect(wan_btn_x, btn_y, wan_btn_w, btn_h, 6, wan_bg);
-        fb.draw_str_centered(wan_btn_x, btn_y + 6, wan_btn_w, wan_btn_lbl, color::WHITE, None);
+        let wan_bg = if wan_hov { wan_base.lighten(20) } else { wan_base };
+        fb.fill_rounded_rect(wan_btn_x, btn_y, wan_btn_w, btn_h, 7, wan_bg);
+        draw_ttf_centered(fb, wan_btn_x, btn_y, wan_btn_w, btn_h, wan_btn_lbl, 11, color::WHITE);
         self.clicks.push(ClickRegion {
             x: wan_btn_x,
             y: btn_y,
@@ -723,30 +870,34 @@ impl ChatApp {
             fb.fill_rect(rx, feed_y, rw, WAN_BAR_H, pal.surface_alt);
             fb.draw_hline(rx, feed_y + WAN_BAR_H - 1, rw, sep_col);
             let lbl = i18n::tr("WAN:", "服务器:");
-            let lbl_w = font::text_width(lbl);
-            fb.draw_str(rx + 8, feed_y + 9, lbl, pal.text_muted, None);
+            let lbl_w = ttf::text_width_px(lbl, 11);
+            draw_ttf_vcenter(fb, rx + 8, feed_y, WAN_BAR_H, lbl_w + 4, lbl, 11, pal.text_muted);
 
             let box_x = rx + 12 + lbl_w;
-            let go_w = 48usize;
+            let go_w = 50usize;
             let box_w = rw.saturating_sub(lbl_w + go_w + 26).max(60);
             let box_y = feed_y + 4;
             let box_h = 22usize;
             let box_bg = if is_light { color::WHITE } else { Color::rgb(20, 22, 28) };
-            let box_bdr = if self.focus == InputFocus::WanServer { qq_blue } else { sep_col };
-            fb.fill_rounded_rect(box_x, box_y, box_w, box_h, 5, box_bg);
-            fb.draw_rounded_rect_outline(box_x, box_y, box_w, box_h, 5, box_bdr);
-            fb.draw_str_clipped(
+            let box_bdr = if self.focus == InputFocus::WanServer { accent } else { sep_col };
+            fb.fill_rounded_rect(box_x, box_y, box_w, box_h, 6, box_bg);
+            fb.draw_rounded_rect_outline(box_x, box_y, box_w, box_h, 6, box_bdr);
+            let (wan_vis, _, wan_caret_px) =
+                visible_composer_slice(&self.wan_input, self.wan_cursor, box_w.saturating_sub(14), 12);
+            draw_ttf_vcenter(
+                fb,
                 box_x + 6,
-                box_y + 6,
+                box_y,
+                box_h,
                 box_w.saturating_sub(12),
-                &self.wan_input,
+                wan_vis,
+                12,
                 pal.text_primary,
-                None,
             );
             if self.focus == InputFocus::WanServer {
-                let cx = box_x + 6 + font::text_width(&self.wan_input[..self.wan_cursor.min(self.wan_input.len())]);
+                let cx = box_x + 6 + wan_caret_px;
                 if cx + 2 < box_x + box_w - 4 {
-                    fb.fill_rect(cx, box_y + 4, 2, 13, qq_blue);
+                    fb.fill_rect(cx, box_y + 4, 2, 14, accent);
                 }
             }
             self.clicks.push(ClickRegion {
@@ -758,8 +909,8 @@ impl ChatApp {
             });
 
             let go_x = box_x + box_w + 6;
-            fb.fill_rounded_rect(go_x, box_y, go_w, box_h, 5, qq_blue);
-            fb.draw_str_centered(go_x, box_y + 6, go_w, i18n::tr("Join", "连接"), color::WHITE, None);
+            fb.fill_rounded_rect(go_x, box_y, go_w, box_h, 6, accent);
+            draw_ttf_centered(fb, go_x, box_y, go_w, box_h, i18n::tr("Join", "连接"), 11, color::WHITE);
             self.clicks.push(ClickRegion {
                 x: go_x,
                 y: box_y,
@@ -773,7 +924,7 @@ impl ChatApp {
         // Scrollable Message Bubble Feed
         let composer_y = oy + ch.saturating_sub(COMPOSER_H);
         let feed_h = composer_y.saturating_sub(feed_y);
-        self.render_message_feed(fb, rx, feed_y, rw, feed_h, &snap, pal, is_light, qq_blue, lan_green);
+        self.render_message_feed(fb, rx, feed_y, rw, feed_h, &snap, pal, is_light, accent, lan_green);
 
         // Bottom Composer Area
         fb.fill_rect(rx, composer_y, rw, COMPOSER_H, list_bg);
@@ -789,78 +940,105 @@ impl ChatApp {
         let mut cx_chip = rx + 8;
         let chip_y = composer_y + 4;
         for (lbl, insert) in chips {
-            let cw_chip = (font::text_width(lbl) + 10).max(28);
+            let cw_chip = (ttf::text_width_px(lbl, 11) + 12).max(28);
             if cx_chip + cw_chip + 60 > rx + rw {
                 break;
             }
-            fb.fill_rounded_rect(cx_chip, chip_y, cw_chip, 18, 5, pal.surface_alt);
-            fb.draw_str_centered(cx_chip, chip_y + 4, cw_chip, lbl, pal.text_primary, None);
+            let target = ClickTarget::InsertChip(insert);
+            let hov = self.hover_target == Some(target.clone());
+            fb.fill_rounded_rect(
+                cx_chip,
+                chip_y,
+                cw_chip,
+                19,
+                6,
+                if hov { hover_neutral } else { pal.surface_alt },
+            );
+            if is_light {
+                fb.draw_rounded_rect_outline_alpha(cx_chip, chip_y, cw_chip, 19, 6, sep_col, 130);
+            }
+            draw_ttf_centered(fb, cx_chip, chip_y, cw_chip, 19, lbl, 11, pal.text_primary);
             self.clicks.push(ClickRegion {
                 x: cx_chip,
                 y: chip_y,
                 w: cw_chip,
-                h: 18,
-                target: ClickTarget::InsertChip(insert),
+                h: 19,
+                target,
             });
             cx_chip += cw_chip + 5;
         }
 
         // QQ Nudge button
         let nudge_lbl = i18n::tr("Nudge", "震动");
-        let nudge_w = (font::text_width(nudge_lbl) + 12).max(40);
+        let nudge_w = (ttf::text_width_px(nudge_lbl, 11) + 14).max(42);
         if cx_chip + nudge_w + 8 <= rx + rw {
-            fb.fill_rounded_rect(cx_chip, chip_y, nudge_w, 18, 5, Color::rgb(184, 114, 20));
-            fb.draw_str_centered(cx_chip, chip_y + 4, nudge_w, nudge_lbl, color::WHITE, None);
+            let nudge_hov = self.hover_target == Some(ClickTarget::SendNudge);
+            let nudge_base = Color::rgb(198, 120, 18);
+            fb.fill_rounded_rect(
+                cx_chip,
+                chip_y,
+                nudge_w,
+                19,
+                6,
+                if nudge_hov { nudge_base.lighten(20) } else { nudge_base },
+            );
+            draw_ttf_centered(fb, cx_chip, chip_y, nudge_w, 19, nudge_lbl, 11, color::WHITE);
             self.clicks.push(ClickRegion {
                 x: cx_chip,
                 y: chip_y,
                 w: nudge_w,
-                h: 18,
+                h: 19,
                 target: ClickTarget::SendNudge,
             });
             cx_chip += nudge_w + 8;
         }
 
         if !self.status_hint.is_empty() && cx_chip + 30 < rx + rw {
-            fb.draw_str_clipped(
+            let hint_col = if is_light {
+                Color::rgb(154, 78, 12)
+            } else {
+                color::TERM_AMBER
+            };
+            draw_ttf_vcenter(
+                fb,
                 cx_chip,
-                chip_y + 4,
+                chip_y,
+                19,
                 (rx + rw).saturating_sub(cx_chip + 8),
                 &self.status_hint,
-                color::TERM_AMBER,
-                None,
+                11,
+                hint_col,
             );
         }
 
-        // Message Input Box + Send Button
-        let inp_y = composer_y + 26;
+        // Message Input Box + Send Button (UTF-8 boundary-safe slicing!)
+        let inp_y = composer_y + 27;
         let inp_h = 28usize;
-        let send_w = 54usize;
+        let send_w = 56usize;
         let inp_w = rw.saturating_sub(send_w + 22).max(60);
         let inp_x = rx + 8;
         let inp_bg = if is_light { color::WHITE } else { Color::rgb(20, 22, 28) };
-        let inp_bdr = if self.focus == InputFocus::Message { qq_blue } else { sep_col };
-        fb.fill_rounded_rect(inp_x, inp_y, inp_w, inp_h, 7, inp_bg);
-        fb.draw_rounded_rect_outline(inp_x, inp_y, inp_w, inp_h, 7, inp_bdr);
+        let inp_bdr = if self.focus == InputFocus::Message { accent } else { sep_col };
+        fb.fill_rounded_rect(inp_x, inp_y, inp_w, inp_h, 8, inp_bg);
+        fb.draw_rounded_rect_outline(inp_x, inp_y, inp_w, inp_h, 8, inp_bdr);
 
         if self.input.is_empty() {
             let ph = i18n::tr("Type message and press Enter...", "输入消息并按回车发送...");
-            fb.draw_str_clipped(inp_x + 8, inp_y + 9, inp_w.saturating_sub(14), ph, pal.text_muted, None);
-        } else {
-            let avail_chars = inp_w.saturating_sub(18) / 8;
-            let start = self.input.len().saturating_sub(avail_chars.max(1));
-            let visible = &self.input[start..];
-            fb.draw_str_clipped(inp_x + 8, inp_y + 9, inp_w.saturating_sub(16), visible, pal.text_primary, None);
+            draw_ttf_vcenter(fb, inp_x + 9, inp_y, inp_h, inp_w.saturating_sub(16), ph, 12, pal.text_muted);
             if self.focus == InputFocus::Message {
-                let rel_cur = self.cursor.saturating_sub(start).min(visible.len());
-                let caret_x = inp_x + 8 + font::text_width(&visible[..rel_cur]);
+                fb.fill_rect(inp_x + 9, inp_y + 6, 2, 16, accent);
+            }
+        } else {
+            let avail_px = inp_w.saturating_sub(18);
+            let (visible, _, caret_px) =
+                visible_composer_slice(&self.input, self.cursor, avail_px, 12);
+            draw_ttf_vcenter(fb, inp_x + 9, inp_y, inp_h, avail_px, visible, 12, pal.text_primary);
+            if self.focus == InputFocus::Message {
+                let caret_x = inp_x + 9 + caret_px.min(avail_px);
                 if caret_x + 2 < inp_x + inp_w - 4 {
-                    fb.fill_rect(caret_x, inp_y + 6, 2, 15, qq_blue);
+                    fb.fill_rect(caret_x, inp_y + 6, 2, 16, accent);
                 }
             }
-        }
-        if self.input.is_empty() && self.focus == InputFocus::Message {
-            fb.fill_rect(inp_x + 8, inp_y + 6, 2, 15, qq_blue);
         }
         self.clicks.push(ClickRegion {
             x: inp_x,
@@ -871,8 +1049,18 @@ impl ChatApp {
         });
 
         let send_x = inp_x + inp_w + 6;
-        fb.fill_rounded_rect(send_x, inp_y, send_w, inp_h, 7, qq_blue);
-        fb.draw_str_centered(send_x, inp_y + 9, send_w, i18n::tr("Send", "发送"), color::WHITE, None);
+        let can_send = !self.input.is_empty();
+        let send_hov = can_send && self.hover_target == Some(ClickTarget::SendMessage);
+        let (send_bg, send_fg) = if can_send {
+            (if send_hov { accent.lighten(20) } else { accent }, color::WHITE)
+        } else {
+            (pal.surface_alt, pal.text_muted)
+        };
+        fb.fill_rounded_rect(send_x, inp_y, send_w, inp_h, 8, send_bg);
+        if !can_send {
+            fb.draw_rounded_rect_outline(send_x, inp_y, send_w, inp_h, 8, sep_col);
+        }
+        draw_ttf_centered(fb, send_x, inp_y, send_w, inp_h, i18n::tr("Send", "发送"), 12, send_fg);
         self.clicks.push(ClickRegion {
             x: send_x,
             y: inp_y,
@@ -897,25 +1085,33 @@ impl ChatApp {
         pal: ThemePalette,
         is_light: bool,
     ) -> usize {
-        let row_h = 34usize;
+        let row_h = 36usize;
         let selected = self.active_channel == ch_id;
+        let target = ClickTarget::SelectChannel(String::from(ch_id));
+        let hovered = self.hover_target == Some(target.clone());
         let bg = if selected {
-            Color::rgb(10, 132, 255)
+            pal.accent
+        } else if hovered {
+            if is_light {
+                Color::rgb(224, 231, 244)
+            } else {
+                Color::rgb(46, 50, 64)
+            }
         } else if is_light {
-            Color::rgb(234, 238, 246)
+            Color::rgb(235, 239, 246)
         } else {
             Color::rgb(35, 38, 48)
         };
-        fb.fill_rounded_rect(x, y, w, row_h, 7, bg);
+        fb.fill_rounded_rect(x, y, w, row_h, 8, bg);
 
-        // Colored initial avatar dot
+        // Colored initial avatar dot (10px radius = 20px diameter)
         let av_cx2 = (x + 15) as isize * 2;
         let av_cy2 = (y + row_h / 2) as isize * 2;
-        fb.draw_circle_aa(av_cx2, av_cy2, 19, badge_col);
+        fb.draw_circle_aa(av_cx2, av_cy2, 20, badge_col);
         let init_ch = title.chars().next().unwrap_or('Q');
         let mut init_buf = [0u8; 4];
         let init_s = init_ch.encode_utf8(&mut init_buf);
-        fb.draw_str_centered(x + 6, y + 11, 18, init_s, color::WHITE, None);
+        draw_ttf_centered(fb, x + 5, y + 8, 20, 20, init_s, 11, color::WHITE);
 
         let unread = snap
             .unread
@@ -924,15 +1120,15 @@ impl ChatApp {
             .map_or(0, |(_, n)| *n);
 
         let badge_w = 28usize;
-        let text_max_w = w.saturating_sub(32 + badge_w + 10);
+        let text_max_w = w.saturating_sub(34 + badge_w + 8);
         let fg = if selected { color::WHITE } else { pal.text_primary };
         let sub_fg = if selected {
-            Color::rgb(220, 236, 255)
+            Color::rgb(226, 240, 255)
         } else {
             pal.text_muted
         };
-        fb.draw_str_clipped(x + 30, y + 6, text_max_w, title, fg, None);
-        fb.draw_str_clipped(x + 30, y + 20, text_max_w, ch_id, sub_fg, None);
+        ttf::draw_str(fb, x + 31, y + 5, title, 12, fg, text_max_w);
+        ttf::draw_str(fb, x + 31, y + 20, ch_id, 10, sub_fg, text_max_w);
 
         // Right pill: unread red badge or LAN/WAN scope tag
         let pill_x = x + w.saturating_sub(badge_w + 4);
@@ -942,22 +1138,24 @@ impl ChatApp {
             } else {
                 format!("{}", unread)
             };
-            fb.fill_rounded_rect(pill_x, y + 9, badge_w, 16, 8, Color::rgb(255, 69, 58));
-            fb.draw_str_centered(pill_x, y + 13, badge_w, &num_s, color::WHITE, None);
+            fb.fill_rounded_rect(pill_x, y + 10, badge_w, 16, 8, Color::rgb(255, 69, 58));
+            draw_ttf_centered(fb, pill_x, y + 10, badge_w, 16, &num_s, 10, color::WHITE);
         } else {
             let pill_bg = if selected {
-                Color::rgb(48, 156, 255)
+                pal.accent.lighten(42)
             } else {
                 pal.surface_alt
             };
-            fb.fill_rounded_rect(pill_x, y + 10, badge_w, 14, 4, pill_bg);
-            fb.draw_str_centered(
+            fb.fill_rounded_rect(pill_x, y + 11, badge_w, 14, 5, pill_bg);
+            draw_ttf_centered(
+                fb,
                 pill_x,
-                y + 13,
+                y + 11,
                 badge_w,
+                14,
                 badge,
+                10,
                 if selected { color::WHITE } else { badge_col },
-                None,
             );
         }
 
@@ -966,7 +1164,7 @@ impl ChatApp {
             y,
             w,
             h: row_h,
-            target: ClickTarget::SelectChannel(String::from(ch_id)),
+            target,
         });
         y + row_h + 4
     }
@@ -976,7 +1174,7 @@ impl ChatApp {
         snap: &ChatSnapshot,
         zh: bool,
         lan_green: Color,
-        qq_blue: Color,
+        accent: Color,
         pal: ThemePalette,
     ) -> (String, String, Color) {
         if self.active_channel == ROOM_LAN_HALL {
@@ -992,7 +1190,7 @@ impl ChatApp {
                         "{}:{} {}ms {}",
                         snap.wan_host, snap.wan_port, snap.wan_rtt_ms, snap.wan_server_name
                     ),
-                    qq_blue,
+                    accent,
                 ),
                 WanState::Connecting => (String::from("WAN connecting..."), color::TERM_AMBER),
                 WanState::Disconnected => (
@@ -1008,7 +1206,7 @@ impl ChatApp {
                     format!("LAN P2P {}.{}.{}.{}:{}", ip[0], ip[1], ip[2], ip[3], LAN_UDP_PORT),
                     lan_green,
                 ),
-                _ => (format!("WAN Relay {}:{}", snap.wan_host, snap.wan_port), qq_blue),
+                _ => (format!("WAN Relay {}:{}", snap.wan_host, snap.wan_port), accent),
             };
             (title, sub, col)
         } else {
@@ -1018,7 +1216,7 @@ impl ChatApp {
 
     #[allow(clippy::too_many_arguments)]
     fn render_message_feed(
-        &self,
+        &mut self,
         fb: &mut Framebuffer,
         x: usize,
         y: usize,
@@ -1027,7 +1225,7 @@ impl ChatApp {
         snap: &ChatSnapshot,
         pal: ThemePalette,
         is_light: bool,
-        qq_blue: Color,
+        accent: Color,
         lan_green: Color,
     ) {
         if h < 24 || w < 80 {
@@ -1039,8 +1237,10 @@ impl ChatApp {
             .filter(|m| m.channel == self.active_channel)
             .collect();
 
-        let bubble_max_w = ((w * 72) / 100).clamp(110, w.saturating_sub(36));
-        let max_chars = (bubble_max_w.saturating_sub(18) / 8).max(12);
+        let feed_pad_r = 12usize;
+        let usable_w = w.saturating_sub(feed_pad_r);
+        let bubble_max_w = ((usable_w * 72) / 100).clamp(112, usable_w.saturating_sub(42));
+        let text_wrap_w = bubble_max_w.saturating_sub(20);
 
         struct RenderedItem<'a> {
             msg: &'a ChatMessage,
@@ -1053,19 +1253,19 @@ impl ChatApp {
         let mut total_h = 8usize;
 
         for m in msgs {
-            let lines = wrap_text(&m.text, max_chars);
+            let lines = wrap_text_px(&m.text, text_wrap_w, 12);
             let max_line_px = lines
                 .iter()
-                .map(|l| font::text_width(l))
+                .map(|l| ttf::text_width_px(l, 12))
                 .max()
                 .unwrap_or(24);
-            let bw = (max_line_px + 18).min(bubble_max_w).max(48);
+            let bw = (max_line_px + 20).min(bubble_max_w).max(52);
             let ih = if m.scope == TransportScope::System || m.is_nudge {
-                lines.len() * 14 + 14
+                lines.len() * 16 + 14
             } else {
-                14 + lines.len() * 15 + 14
+                16 + lines.len() * 17 + 14
             };
-            total_h += ih + 6;
+            total_h += ih + 8;
             items.push(RenderedItem {
                 msg: m,
                 lines,
@@ -1083,7 +1283,7 @@ impl ChatApp {
         for it in &items {
             let item_top = cur_y;
             let item_bot = cur_y + it.item_h;
-            cur_y = item_bot + 6;
+            cur_y = item_bot + 8;
 
             if item_bot <= view_top || item_top >= view_bottom {
                 continue;
@@ -1098,103 +1298,240 @@ impl ChatApp {
 
             let m = it.msg;
             if m.scope == TransportScope::System || m.is_nudge {
-                let pill_w = (it.bubble_w + 16).min(w.saturating_sub(24));
-                let pill_x = x + (w.saturating_sub(pill_w)) / 2;
+                let pill_w = (it.bubble_w + 18).min(usable_w.saturating_sub(24));
+                let pill_x = x + (usable_w.saturating_sub(pill_w)) / 2;
                 let pill_bg = if m.is_nudge {
-                    Color::rgb(168, 102, 18)
+                    Color::rgb(176, 108, 20)
                 } else if is_light {
-                    Color::rgb(226, 232, 242)
+                    Color::rgb(228, 234, 244)
                 } else {
                     Color::rgb(42, 46, 58)
                 };
                 let pill_fg = if m.is_nudge { color::WHITE } else { pal.text_muted };
-                fb.fill_rounded_rect(pill_x, draw_y + 2, pill_w, it.item_h.saturating_sub(4), 8, pill_bg);
+                fb.fill_rounded_rect(pill_x, draw_y + 2, pill_w, it.item_h.saturating_sub(4), 9, pill_bg);
                 for (li, line) in it.lines.iter().enumerate() {
-                    fb.draw_str_centered(
+                    draw_ttf_centered(
+                        fb,
                         pill_x + 4,
-                        draw_y + 6 + li * 14,
+                        draw_y + 5 + li * 16,
                         pill_w.saturating_sub(8),
+                        15,
                         line,
+                        11,
                         pill_fg,
-                        None,
                     );
                 }
             } else if m.is_self {
-                let meta = if m.encrypted {
-                    format!("[E2EE] {} {:02}:{:02}", m.from_nick, m.hh, m.mm)
-                } else {
-                    format!("{} {:02}:{:02}", m.from_nick, m.hh, m.mm)
-                };
-                let meta_w = font::text_width(&meta);
-                let meta_x = (x + w).saturating_sub(meta_w + 12);
-                fb.draw_str(
-                    meta_x,
-                    draw_y,
-                    &meta,
-                    if m.encrypted { lan_green } else { pal.text_muted },
-                    None,
-                );
+                let meta = format!("{} · {:02}:{:02}", m.from_nick, m.hh, m.mm);
+                let meta_w = ttf::text_width_px(&meta, 11);
+                let meta_x = (x + usable_w).saturating_sub(meta_w + 8);
+                if m.encrypted && meta_x >= x + 12 {
+                    draw_mini_lock(fb, meta_x.saturating_sub(9), draw_y + 2, lan_green);
+                }
+                ttf::draw_str(fb, meta_x, draw_y, &meta, 11, pal.text_muted, meta_w + 4);
 
-                let bx = (x + w).saturating_sub(it.bubble_w + 10);
-                let by = draw_y + 13;
-                let bh = it.lines.len() * 15 + 10;
-                fb.fill_rounded_rect(bx, by, it.bubble_w, bh, 9, qq_blue);
+                let bx = (x + usable_w).saturating_sub(it.bubble_w + 6);
+                let by = draw_y + 15;
+                let bh = it.lines.len() * 17 + 12;
+                fb.fill_rounded_rect(bx, by, it.bubble_w, bh, 11, accent);
                 for (li, line) in it.lines.iter().enumerate() {
-                    fb.draw_str_clipped(
-                        bx + 9,
-                        by + 6 + li * 15,
-                        it.bubble_w.saturating_sub(14),
+                    ttf::draw_str(
+                        fb,
+                        bx + 10,
+                        by + 6 + li * 17,
                         line,
+                        12,
                         color::WHITE,
-                        None,
+                        it.bubble_w.saturating_sub(16),
                     );
                 }
             } else {
-                let tag = if m.scope == TransportScope::Lan { "[LAN]" } else { "[WAN]" };
-                let meta = if m.encrypted {
-                    format!("{} {} [E2EE] {:02}:{:02}", m.from_nick, tag, m.hh, m.mm)
-                } else {
-                    format!("{} {} {:02}:{:02}", m.from_nick, tag, m.hh, m.mm)
-                };
-                let dot_col = if m.encrypted {
+                let scope_lbl = if m.scope == TransportScope::Lan { "LAN" } else { "WAN" };
+                let meta = format!("{} · {} · {:02}:{:02}", m.from_nick, scope_lbl, m.hh, m.mm);
+                let av_col = if m.encrypted {
                     Color::rgb(16, 185, 129)
                 } else if m.scope == TransportScope::Lan {
                     lan_green
                 } else {
-                    qq_blue
+                    accent
                 };
-                fb.draw_circle_aa((x + 14) as isize * 2, (draw_y + 22) as isize * 2, 10, dot_col);
-                fb.draw_str_clipped(
-                    x + 26,
+                // Crisp 10px-radius (20px diameter) circular peer avatar with initial
+                let av_cx = x + 18;
+                let av_cy = draw_y + 26;
+                fb.draw_circle_aa(av_cx as isize * 2, av_cy as isize * 2, 20, av_col);
+                let init_ch = m.from_nick.chars().next().unwrap_or('?');
+                let mut init_buf = [0u8; 4];
+                let init_s = init_ch.encode_utf8(&mut init_buf);
+                draw_ttf_centered(fb, av_cx.saturating_sub(10), av_cy.saturating_sub(10), 20, 20, init_s, 11, color::WHITE);
+
+                let mut meta_x = x + 34;
+                if m.encrypted {
+                    draw_mini_lock(fb, meta_x, draw_y + 2, lan_green);
+                    meta_x += 9;
+                }
+                ttf::draw_str(
+                    fb,
+                    meta_x,
                     draw_y,
-                    w.saturating_sub(36),
                     &meta,
-                    if m.encrypted { lan_green } else { pal.text_muted },
-                    None,
+                    11,
+                    pal.text_muted,
+                    usable_w.saturating_sub(meta_x.saturating_sub(x) + 6),
                 );
 
-                let bx = x + 26;
-                let by = draw_y + 13;
-                let bh = it.lines.len() * 15 + 10;
+                let bx = x + 34;
+                let by = draw_y + 15;
+                let bh = it.lines.len() * 17 + 12;
                 let bbg = if is_light {
-                    Color::rgb(232, 236, 244)
+                    Color::rgb(240, 243, 249)
                 } else {
                     Color::rgb(44, 48, 60)
                 };
-                fb.fill_rounded_rect(bx, by, it.bubble_w, bh, 9, bbg);
+                fb.fill_rounded_rect(bx, by, it.bubble_w, bh, 11, bbg);
+                if is_light {
+                    fb.draw_rounded_rect_outline_alpha(
+                        bx,
+                        by,
+                        it.bubble_w,
+                        bh,
+                        11,
+                        pal.win_border,
+                        175,
+                    );
+                }
                 for (li, line) in it.lines.iter().enumerate() {
-                    fb.draw_str_clipped(
-                        bx + 9,
-                        by + 6 + li * 15,
-                        it.bubble_w.saturating_sub(14),
+                    ttf::draw_str(
+                        fb,
+                        bx + 10,
+                        by + 6 + li * 17,
                         line,
+                        12,
                         pal.text_primary,
-                        None,
+                        it.bubble_w.saturating_sub(16),
                     );
                 }
             }
         }
+
+        // Apple overlay pill scrollbar whenever feed overflows
+        if max_scroll > 0 && h > 20 {
+            let sb_x = x + w.saturating_sub(9);
+            let sb_h = h.saturating_sub(8);
+            self.scrollbar_rect = Some((sb_x.saturating_sub(2), y + 4, 11, sb_h));
+            fb.draw_apple_scrollbar(
+                sb_x,
+                y + 4,
+                sb_h,
+                view_top,
+                h,
+                total_h,
+                self.hover_scrollbar,
+                !is_light,
+            );
+        }
     }
+}
+
+#[inline]
+fn draw_ttf_centered(
+    fb: &mut Framebuffer,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    text: &str,
+    px_size: u16,
+    fg: Color,
+) {
+    let has_ttf = ttf::info().is_some() || ttf::has_cjk_ttf();
+    let max_w = w.saturating_sub(2);
+    let tw = ttf::text_width_px(text, px_size).min(max_w);
+    let tx = x + w.saturating_sub(tw) / 2;
+    let ty = y + if has_ttf {
+        h.saturating_sub(px_size as usize) / 2
+    } else {
+        h.saturating_sub(8) / 2
+    };
+    ttf::draw_str(fb, tx, ty, text, px_size, fg, max_w);
+}
+
+#[inline]
+fn draw_ttf_vcenter(
+    fb: &mut Framebuffer,
+    x: usize,
+    y: usize,
+    h: usize,
+    max_w: usize,
+    text: &str,
+    px_size: u16,
+    fg: Color,
+) -> usize {
+    let has_ttf = ttf::info().is_some() || ttf::has_cjk_ttf();
+    let ty = y + if has_ttf {
+        h.saturating_sub(px_size as usize) / 2
+    } else {
+        h.saturating_sub(8) / 2
+    };
+    ttf::draw_str(fb, x, ty, text, px_size, fg, max_w)
+}
+
+fn draw_mini_lock(fb: &mut Framebuffer, x: usize, y: usize, col: Color) {
+    fb.draw_line_aa((x + 1) as i64, (y + 3) as i64, (x + 1) as i64, (y + 1) as i64, 9, col, 240);
+    fb.draw_line_aa((x + 1) as i64, (y + 1) as i64, (x + 4) as i64, (y + 1) as i64, 9, col, 240);
+    fb.draw_line_aa((x + 4) as i64, (y + 1) as i64, (x + 4) as i64, (y + 3) as i64, 9, col, 240);
+    fb.fill_rounded_rect(x, y + 3, 6, 5, 1, col);
+}
+
+fn draw_rail_icon_msg(fb: &mut Framebuffer, cx: i64, cy: i64, col: Color) {
+    let rx = (cx - 6).max(0) as usize;
+    let ry = (cy - 5).max(0) as usize;
+    fb.draw_rounded_rect_outline(rx, ry, 13, 9, 3, col);
+    fb.draw_line_aa(cx - 2, cy + 4, cx - 4, cy + 6, 10, col, 235);
+    fb.draw_line_aa(cx - 4, cy + 6, cx + 1, cy + 4, 10, col, 235);
+}
+
+fn draw_rail_icon_lan(fb: &mut Framebuffer, cx: i64, cy: i64, col: Color) {
+    fb.draw_line_aa(cx, cy - 4, cx - 5, cy + 3, 10, col, 220);
+    fb.draw_line_aa(cx, cy - 4, cx + 5, cy + 3, 10, col, 220);
+    fb.draw_line_aa(cx - 5, cy + 3, cx + 5, cy + 3, 10, col, 220);
+    fb.draw_circle_aa((cx as isize) * 2, ((cy - 4) as isize) * 2, 4, col);
+    fb.draw_circle_aa(((cx - 5) as isize) * 2, ((cy + 3) as isize) * 2, 4, col);
+    fb.draw_circle_aa(((cx + 5) as isize) * 2, ((cy + 3) as isize) * 2, 4, col);
+}
+
+fn draw_rail_icon_wan(fb: &mut Framebuffer, cx: i64, cy: i64, col: Color) {
+    fb.draw_ring_aa((cx as isize) * 2, (cy as isize) * 2, 12, 9, col, 235);
+    fb.draw_line_aa(cx - 5, cy, cx + 5, cy, 9, col, 225);
+    fb.draw_line_aa(cx, cy - 5, cx, cy + 5, 9, col, 225);
+}
+
+/// Snaps `raw_start` cleanly onto a valid UTF-8 character boundary so multi-byte CJK slicing never panics.
+pub(crate) fn safe_utf8_tail_slice(s: &str, raw_start: usize) -> (&str, usize) {
+    let mut start = raw_start.min(s.len());
+    while start < s.len() && !s.is_char_boundary(start) {
+        start += 1;
+    }
+    (&s[start..], start)
+}
+
+/// Returns `(visible_slice, byte_start, caret_px)` with guaranteed UTF-8 boundary safety for CJK & Latin input.
+fn visible_composer_slice(s: &str, cursor: usize, max_px: usize, px_size: u16) -> (&str, usize, usize) {
+    let mut clamped_cur = cursor.min(s.len());
+    while clamped_cur > 0 && !s.is_char_boundary(clamped_cur) {
+        clamped_cur -= 1;
+    }
+    let target_px = max_px.saturating_sub(6);
+    let mut start = 0usize;
+    while start < clamped_cur && ttf::text_width_px(&s[start..clamped_cur], px_size) > target_px {
+        start = next_char_boundary(s, start);
+    }
+    let (visible, safe_start) = safe_utf8_tail_slice(s, start);
+    let mut rel_cur = clamped_cur.saturating_sub(safe_start).min(visible.len());
+    while rel_cur > 0 && !visible.is_char_boundary(rel_cur) {
+        rel_cur -= 1;
+    }
+    let caret_px = ttf::text_width_px(&visible[..rel_cur], px_size);
+    (visible, safe_start, caret_px)
 }
 
 fn status_color(st: UserStatus) -> Color {
@@ -1205,19 +1542,23 @@ fn status_color(st: UserStatus) -> Color {
     }
 }
 
-fn wrap_text(s: &str, max_cols: usize) -> Vec<String> {
+fn wrap_text_px(s: &str, max_px: usize, px_size: u16) -> Vec<String> {
+    if max_px < 16 {
+        return alloc::vec![String::from(s)];
+    }
     let mut out = Vec::new();
     let mut cur = String::new();
-    let mut cols = 0usize;
+    let mut line_px = 0usize;
+    let mut ch_buf = [0u8; 4];
     for ch in s.chars() {
-        let w = if ch.is_ascii() { 1 } else { 2 };
-        if cols + w > max_cols && !cur.is_empty() {
+        let w = ttf::text_width_px(ch.encode_utf8(&mut ch_buf), px_size);
+        if line_px + w > max_px && !cur.is_empty() {
             out.push(cur);
             cur = String::new();
-            cols = 0;
+            line_px = 0;
         }
         cur.push(ch);
-        cols += w;
+        line_px += w;
     }
     if !cur.is_empty() || out.is_empty() {
         out.push(cur);
@@ -1245,4 +1586,138 @@ fn next_char_boundary(s: &str, mut idx: usize) -> usize {
         idx += 1;
     }
     idx
+}
+
+/// Aggregated v68.0.0 Daily Apps Golden Master self-test covering Chat UTF-8 CJK safety,
+/// Calendar scrolling & Light-mode input legibility, Paint themed rendering, and Browser hover/IBeam states.
+#[allow(dead_code)]
+pub fn daily_apps_v68_selftest() -> bool {
+    use crate::boot_info::FramebufferInfo;
+    use crate::gfx::browser::BrowserApp;
+    use crate::gfx::calendar::{self, CalendarApp};
+    use crate::gfx::color::Theme;
+    use crate::gfx::image_editor::PaintApp;
+
+    // 1. Multi-byte UTF-8 CJK composer slicing helper never panics on any byte boundary
+    let cjk_sample = "你好世界WMOS企鹅聊多字节边界防崩溃验证测试消息2026中文输入";
+    let mut utf8_safe = true;
+    for raw_start in 0..=(cjk_sample.len() + 4) {
+        let (tail, idx) = safe_utf8_tail_slice(cjk_sample, raw_start);
+        if idx > cjk_sample.len() || !cjk_sample.is_char_boundary(idx) || tail != &cjk_sample[idx..] {
+            utf8_safe = false;
+            break;
+        }
+    }
+    for cur in 0..=cjk_sample.len() {
+        for max_px in [0usize, 12, 36, 72, 140, 320] {
+            let (vis, start, _) = visible_composer_slice(cjk_sample, cur, max_px, 12);
+            if !cjk_sample.is_char_boundary(start) || vis.len() > cjk_sample.len() {
+                utf8_safe = false;
+            }
+        }
+    }
+
+    // 2. CalendarApp::scroll_by + Light-mode elevated input surface pixel & palette sanity
+    let light_pal = Theme::Light.palette();
+    let dark_pal = Theme::Dark.palette();
+    let light_inp = calendar::input_surface_color(light_pal);
+    let dark_inp = calendar::input_surface_color(dark_pal);
+    let mut cal = CalendarApp::new();
+    let scrolled_down = cal.scroll_by(-1);
+    let scrolled_up = cal.scroll_by(1);
+
+    // 3. Real offscreen Framebuffer verification for Calendar Light mode, Paint themed render,
+    //    and Browser/Chat/Calendar hover & IBeam states
+    let fw = 520usize;
+    let fh = 320usize;
+    let mut vram = alloc::vec![0u32; fw * fh];
+    let fb_info = FramebufferInfo {
+        addr: vram.as_mut_ptr() as *mut u8,
+        width: fw,
+        height: fh,
+        pitch: fw * 4,
+        bpp: 32,
+        red_mask_size: 8,
+        red_mask_shift: 16,
+        green_mask_size: 8,
+        green_mask_shift: 8,
+        blue_mask_size: 8,
+        blue_mask_shift: 0,
+    };
+    let mut fb = Framebuffer::new(fb_info);
+    let win = Window {
+        x: 10,
+        y: 10,
+        w: 500,
+        h: 300,
+        title: "DailyTest",
+        active: true,
+    };
+    let (ox, oy) = win.client_origin();
+
+    cal.draw(&mut fb, &win, light_pal);
+    let cal_inp_px = Color::unpack(fb.get_pixel_raw(ox + 410, oy + 245), &fb_info);
+    let cal_ibeam = cal.is_text_cursor_at(&win, ox + 280, oy + 245);
+    let cal_hov_set = cal.update_hover(&win, ox + 280, oy + 245);
+    let cal_hov_clr = cal.clear_hover();
+    let calendar_light = light_inp.r >= 240
+        && light_inp.g >= 240
+        && light_inp.b >= 240
+        && light_inp != light_pal.term_bg
+        && dark_inp.r < 60
+        && cal_inp_px.r >= 240
+        && cal_inp_px.g >= 240
+        && cal_inp_px.b >= 240
+        && cal_ibeam
+        && cal_hov_set
+        && cal_hov_clr
+        && scrolled_down
+        && scrolled_up;
+
+    let mut paint = PaintApp::new();
+    paint.new_blank(64, 48);
+    paint.render_themed(&mut fb, &win, light_pal);
+    let light_tb_px = Color::unpack(fb.get_pixel_raw(ox + 2, oy + 2), &fb_info);
+    paint.render_themed(&mut fb, &win, dark_pal);
+    let dark_tb_px = Color::unpack(fb.get_pixel_raw(ox + 2, oy + 2), &fb_info);
+    let paint_hov_set = paint.update_hover(&win, ox + 12, oy + 10);
+    let paint_hov_clr = paint.clear_hover();
+
+    let mut browser = BrowserApp::new();
+    browser.render(&mut fb, &win, light_pal);
+    let br_hov_set = browser.update_hover(&win, ox + 160, oy + 44);
+    let br_ibeam = browser.is_text_cursor_at(&win, ox + 160, oy + 44);
+    let br_hov_clr = browser.clear_hover();
+    let br_hov_idle = !browser.clear_hover();
+
+    let mut chat_app = ChatApp::new();
+    chat_app.render(&mut fb, &win, light_pal);
+    let ch_ibeam = chat_app.is_text_cursor_at(&win, ox + 260, oy + 245);
+    let ch_hov_clr = !chat_app.clear_hover();
+
+    let apps_hover = light_tb_px.r > 200
+        && dark_tb_px.r < 90
+        && paint_hov_set
+        && paint_hov_clr
+        && br_hov_set
+        && br_ibeam
+        && br_hov_clr
+        && br_hov_idle
+        && ch_ibeam
+        && ch_hov_clr;
+
+    let ok = utf8_safe && calendar_light && apps_hover;
+    if ok {
+        crate::serial_println!(
+            "[wmos] daily_apps_v68 selftest ok utf8_safe=ok calendar_light=ok apps_hover=ok"
+        );
+    } else {
+        crate::serial_println!(
+            "[wmos] daily_apps_v68 selftest fail utf8_safe={} calendar_light={} apps_hover={}",
+            utf8_safe,
+            calendar_light,
+            apps_hover
+        );
+    }
+    ok
 }

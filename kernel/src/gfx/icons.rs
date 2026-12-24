@@ -437,6 +437,94 @@ pub fn draw_pkg_icon(fb: &mut Framebuffer, x: usize, y: usize, size: usize, pkg_
     }
 }
 
+/// Draws an iOS-authentic blue folder squircle icon for the `Files` app on iOS SpringBoard.
+#[allow(dead_code)]
+pub fn draw_ios_files_icon(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
+    // Clean pearlescent-white n=4 squircle tile (#F5F7FB -> #E8EEF6)
+    draw_squircle_base(
+        fb,
+        x,
+        y,
+        size,
+        Color::rgb(245, 247, 251),
+        Color::rgb(232, 238, 246),
+        true,
+    );
+    if size < 14 {
+        return;
+    }
+
+    // Centered Apple sky-blue layered rounded folder glyph inside the squircle tile
+    let fw = (size * 68 / 100).max(12);
+    let fh = (size * 54 / 100).max(10);
+    let fx = x + size.saturating_sub(fw) / 2;
+    let fy = y + size.saturating_sub(fh) / 2 + sc(1, size).min(1);
+    let fr = (fw / 8).clamp(2, 6);
+    let tab_w = (fw * 42 / 100).max(6);
+    let tab_h = (fh * 22 / 100).max(3);
+
+    // Subtle elevation shadow beneath folder on the pearlescent tile
+    fb.fill_rounded_rect_alpha(fx, fy + 2, fw, fh, fr, Color::rgb(18, 62, 132), 44);
+
+    // Back folder tab + deeper sky-blue back pocket
+    fb.fill_rounded_rect(fx, fy, tab_w, tab_h + fr, fr.min(3), Color::rgb(14, 112, 224));
+    fb.fill_rounded_rect(
+        fx + tab_w.saturating_sub(fr),
+        fy + tab_h / 2,
+        fr + 3,
+        tab_h,
+        2,
+        Color::rgb(14, 112, 224),
+    );
+    let back_y = fy + tab_h.saturating_sub(1);
+    let back_h = fh.saturating_sub(tab_h.saturating_sub(1));
+    fb.fill_rounded_gradient_v(
+        fx,
+        back_y,
+        fw,
+        back_h,
+        fr,
+        Color::rgb(24, 128, 240),
+        Color::rgb(10, 96, 206),
+    );
+
+    // Crisp luminous divider groove between back tab and front pocket
+    let front_y = fy + tab_h + sc(2, size).max(2);
+    let front_h = (fy + fh).saturating_sub(front_y).max(4);
+    if fw > fr * 2 {
+        fb.fill_rect_alpha(
+            fx + fr,
+            front_y.saturating_sub(1),
+            fw.saturating_sub(fr * 2),
+            1,
+            Color::rgb(188, 228, 255),
+            165,
+        );
+    }
+
+    // Front rich Apple sky-blue layered rounded folder body
+    fb.fill_rounded_gradient_v(
+        fx,
+        front_y,
+        fw,
+        front_h,
+        fr,
+        Color::rgb(72, 188, 255),
+        Color::rgb(14, 122, 254),
+    );
+    if fw > fr * 2 {
+        fb.fill_rect_alpha(
+            fx + fr,
+            front_y + 1,
+            fw.saturating_sub(fr * 2),
+            1,
+            color::WHITE,
+            96,
+        );
+    }
+    fb.draw_rounded_rect_outline_alpha(fx, front_y, fw, front_h, fr, color::WHITE, 42);
+}
+
 /// Renders a rich desktop icon (Macintosh HD, Pictures gallery, Wire-Mesh Trash, Aqua Folder, or App).
 pub fn draw_desktop_icon(
     fb: &mut Framebuffer,
@@ -526,27 +614,28 @@ pub fn draw_finder_item_icon(
 }
 
 fn draw_icon_monitor(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
-    // Brushed slate-silver outer metallic rim around dark emerald oscilloscope screen
+    // Full-bleed dark machined-slate n=4 squircle silhouette with sleek metallic bezel
     draw_squircle_base(
         fb,
         x,
         y,
         size,
-        Color::rgb(138, 152, 168),
-        Color::rgb(74, 86, 102),
+        Color::rgb(58, 72, 86),
+        Color::rgb(24, 34, 44),
         true,
     );
-    let pad = (size / 14).max(2);
+    let r = (size * 24 / 100).max(5);
+    let pad = (size / 22).max(1);
     let inner = size.saturating_sub(pad * 2);
-    let ir = (inner * 18 / 100).max(3);
-    fb.fill_rounded_gradient_v(
+    let ir = r.saturating_sub(pad).max(3);
+    fb.fill_squircle_gradient_v(
         x + pad,
         y + pad,
         inner,
         inner,
         ir,
-        Color::rgb(26, 38, 48),
-        Color::rgb(12, 18, 26),
+        Color::rgb(22, 34, 44),
+        Color::rgb(10, 16, 24),
     );
     // Faint oscilloscope grid
     let step = (size / 4).max(6);
@@ -557,18 +646,18 @@ fn draw_icon_monitor(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
             inner.saturating_sub(4),
             1,
             Color::rgb(52, 211, 153),
-            38,
+            36,
         );
     }
-    // Crisp anti-aliased glowing EKG pulse polyline
+    // Crisp anti-aliased glowing EKG pulse polyline spanning full screen width
     let pts: [(usize, usize); 7] = [
-        (5, 22),
-        (13, 22),
-        (17, 11),
-        (22, 31),
-        (26, 16),
-        (30, 22),
-        (37, 22),
+        (4, 22),
+        (12, 22),
+        (16, 10),
+        (22, 32),
+        (27, 15),
+        (31, 22),
+        (38, 22),
     ];
     let glow = Color::rgb(16, 185, 129);
     let core = Color::rgb(167, 243, 208);
@@ -579,49 +668,52 @@ fn draw_icon_monitor(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
         fb.draw_line_aa(x0, y0, x1, y1, thick + 16, glow, 92);
         fb.draw_line_aa(x0, y0, x1, y1, thick, core, 255);
     }
+    fb.draw_squircle_rim_aa(x, y, size, size, r, Color::rgb(168, 190, 210), 66);
 }
 
 fn draw_icon_terminal(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
-    // Silver metallic bezel around obsidian terminal display
+    // Full-bleed dark titanium n=4 squircle silhouette with tight silver rim (harmonized icon scale)
     draw_squircle_base(
         fb,
         x,
         y,
         size,
-        Color::rgb(214, 218, 226),
-        Color::rgb(138, 144, 156),
+        Color::rgb(82, 88, 102),
+        Color::rgb(36, 40, 50),
         true,
     );
-    let pad = (size / 11).max(3);
+    let r = (size * 24 / 100).max(5);
+    let pad = (size / 22).max(1);
     let inner = size.saturating_sub(pad * 2);
-    let ir = (inner * 18 / 100).max(3);
-    fb.fill_rounded_gradient_v(
+    let ir = r.saturating_sub(pad).max(3);
+    fb.fill_squircle_gradient_v(
         x + pad,
         y + pad,
         inner,
         inner,
         ir,
-        Color::rgb(34, 37, 44),
-        Color::rgb(16, 18, 22),
+        Color::rgb(30, 33, 40),
+        Color::rgb(14, 16, 20),
     );
     // Crisp anti-aliased `>_` vector strokes
-    let gx0 = (x + sc(10, size)) as i64;
-    let gy0 = (y + sc(13, size)) as i64;
+    let gx0 = (x + sc(9, size)) as i64;
+    let gy0 = (y + sc(12, size)) as i64;
     let gx1 = (x + sc(17, size)) as i64;
     let gy1 = (y + sc(18, size)) as i64;
-    let gy2 = (y + sc(23, size)) as i64;
+    let gy2 = (y + sc(24, size)) as i64;
     let st = (sc(2, size).max(1) as i64) * 12;
-    fb.draw_line_aa(gx0, gy0, gx1, gy1, st, color::WHITE, 250);
-    fb.draw_line_aa(gx0, gy2, gx1, gy1, st, color::WHITE, 250);
+    fb.draw_line_aa(gx0, gy0, gx1, gy1, st, color::WHITE, 252);
+    fb.draw_line_aa(gx0, gy2, gx1, gy1, st, color::WHITE, 252);
     fb.draw_line_aa(
         (x + sc(20, size)) as i64,
-        (y + sc(24, size)) as i64,
-        (x + sc(29, size)) as i64,
-        (y + sc(24, size)) as i64,
+        (y + sc(25, size)) as i64,
+        (x + sc(31, size)) as i64,
+        (y + sc(25, size)) as i64,
         st,
         Color::rgb(125, 211, 252),
-        250,
+        252,
     );
+    fb.draw_squircle_rim_aa(x, y, size, size, r, Color::rgb(212, 220, 232), 78);
 }
 
 fn draw_icon_finder(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
@@ -1389,15 +1481,15 @@ pub fn draw_icon_calendar(fb: &mut Framebuffer, x: usize, y: usize, size: usize)
         x,
         y,
         size,
-        Color::rgb(246, 248, 252),
-        Color::rgb(224, 230, 240),
+        Color::rgb(254, 254, 255),
+        Color::rgb(236, 240, 247),
         true,
     );
     if size < 14 {
         return;
     }
     let r = (size * 24 / 100).max(5);
-    let hdr_h = sc(12, size).max(7);
+    let hdr_h = sc(13, size).max(8);
     fb.fill_top_squircle_gradient_v(
         x,
         y,
@@ -1405,7 +1497,7 @@ pub fn draw_icon_calendar(fb: &mut Framebuffer, x: usize, y: usize, size: usize)
         hdr_h,
         r,
         Color::rgb(255, 69, 58),
-        Color::rgb(218, 42, 36),
+        Color::rgb(218, 40, 34),
     );
     if size >= 24 {
         let inset = (r * 3 / 5).max(4);
@@ -1414,19 +1506,16 @@ pub fn draw_icon_calendar(fb: &mut Framebuffer, x: usize, y: usize, size: usize)
             fb.fill_rect_alpha(x + inset, y + 1, span_s, 1, color::WHITE, 56);
         }
     }
-    // Clean header divider & twin metallic calendar binding tabs
-    fb.fill_rect_alpha(x + 1, y + hdr_h, size.saturating_sub(2), 1, Color::rgb(176, 40, 36), 120);
-    let pin_w = sc(3, size).max(2);
-    let pin_h = sc(4, size).max(2);
-    fb.fill_rounded_rect(x + sc(10, size), y + sc(3, size), pin_w, pin_h, 1, Color::rgb(255, 232, 230));
-    fb.fill_rounded_rect(
-        x + size.saturating_sub(sc(10, size) + pin_w),
-        y + sc(3, size),
-        pin_w,
-        pin_h,
+    // Crisp hairline divider beneath smooth Apple Calendar red header (zero flanking pins)
+    fb.fill_rect_alpha(
+        x + 1,
+        y + hdr_h,
+        size.saturating_sub(2),
         1,
-        Color::rgb(255, 232, 230),
+        Color::rgb(182, 42, 38),
+        112,
     );
+
     // Dynamic live month + day number from CMOS RTC
     let dt = crate::arch::rtc::read();
     let d = dt.day.clamp(1, 31);
@@ -1439,39 +1528,41 @@ pub fn draw_icon_calendar(fb: &mut Framebuffer, x: usize, y: usize, size: usize)
         buf[0] = b'0' + d;
         core::str::from_utf8(&buf[..1]).unwrap_or("1")
     };
-    if size >= 38 && (crate::gfx::ttf::info().is_some() || crate::gfx::ttf::has_cjk_ttf()) {
+    let has_ttf = crate::gfx::ttf::info().is_some() || crate::gfx::ttf::has_cjk_ttf();
+    if size >= 34 && has_ttf {
         const MONTHS: [&str; 12] = [
             "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
         ];
         let mon = MONTHS[(dt.month.clamp(1, 12) - 1) as usize];
-        let mw = crate::gfx::ttf::text_width_px(mon, 8);
-        if mw + 14 < size {
+        let mon_px = ((hdr_h * 64) / 100).clamp(8, 11) as u16;
+        let mw = crate::gfx::ttf::text_width_px(mon, mon_px);
+        if mw + 6 < size {
             let mx = x + size.saturating_sub(mw) / 2;
-            let my = y + hdr_h.saturating_sub(9) / 2;
-            crate::gfx::ttf::draw_str(fb, mx, my, mon, 8, Color::rgb(255, 242, 240), size);
+            let my = y + hdr_h.saturating_sub(mon_px as usize) / 2;
+            crate::gfx::ttf::draw_str(fb, mx, my, mon, mon_px, Color::rgb(255, 250, 250), size);
         }
     }
     let body_y = y + hdr_h + 1;
     let body_h = size.saturating_sub(hdr_h + 2);
-    if size >= 30 && (crate::gfx::ttf::info().is_some() || crate::gfx::ttf::has_cjk_ttf()) {
-        let px_s = ((size * 44) / 100).clamp(14, 24) as u16;
+    if size >= 30 && has_ttf {
+        let px_s = ((body_h * 74) / 100).clamp(14, 25) as u16;
         let tw = crate::gfx::ttf::text_width_px(day_str, px_s);
         let tx = x + size.saturating_sub(tw) / 2;
         let ty = body_y + body_h.saturating_sub(px_s as usize) / 2;
-        crate::gfx::ttf::draw_str(fb, tx, ty, day_str, px_s, Color::rgb(28, 32, 42), size);
+        crate::gfx::ttf::draw_str(fb, tx, ty, day_str, px_s, Color::rgb(24, 28, 36), size);
     } else if size >= 30 {
-        let dh = ((size * 38) / 100).clamp(12, 20);
+        let dh = ((body_h * 64) / 100).clamp(12, 20);
         let dw = (dh * 58 / 100).max(6);
         let gap = (dh / 5).max(3);
         let tw = day_str.len() * (dw + gap) - gap;
         let tx = x + size.saturating_sub(tw) / 2;
         let ty = body_y + body_h.saturating_sub(dh) / 2;
-        draw_vector_digits_aa(fb, tx, ty, day_str, dh, Color::rgb(28, 32, 42));
+        draw_vector_digits_aa(fb, tx, ty, day_str, dh, Color::rgb(24, 28, 36));
     } else {
         let ty = body_y + body_h.saturating_sub(8) / 2;
-        fb.draw_str_centered(x, ty, size, day_str, Color::rgb(28, 32, 42), None);
+        fb.draw_str_centered(x, ty, size, day_str, Color::rgb(24, 28, 36), None);
     }
-    fb.draw_squircle_rim_aa(x, y, size, size, r, color::WHITE, 34);
+    fb.draw_squircle_rim_aa(x, y, size, size, r, color::WHITE, 36);
 }
 
 fn draw_icon_disk(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {

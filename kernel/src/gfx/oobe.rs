@@ -11,9 +11,9 @@ use alloc::vec;
 
 use crate::boot_info::FramebufferInfo;
 use crate::fs;
-use crate::gfx::color::{self, Theme, ThemePalette};
+use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
-use crate::gfx::font;
+use crate::gfx::{i18n, icons, ttf};
 
 #[allow(dead_code)]
 const OOBE_CFG_PATH: &str = "/disk/oobe.cfg";
@@ -76,25 +76,57 @@ impl OobeStep {
 
     #[allow(dead_code)]
     pub const fn title(self) -> &'static str {
-        match self {
-            Self::Welcome => "Welcome to WMOS",
-            Self::Language => "Language & Region",
-            Self::Network => "Network Setup",
-            Self::Account => "Create Your Account",
-            Self::Privacy => "Privacy & Security",
-            Self::Complete => "Setup Complete",
+        self.title_localized(false)
+    }
+
+    #[allow(dead_code)]
+    pub const fn title_localized(self, zh: bool) -> &'static str {
+        if zh {
+            match self {
+                Self::Welcome => "欢迎使用 WMOS",
+                Self::Language => "语言与地区",
+                Self::Network => "网络设置",
+                Self::Account => "创建本地账户",
+                Self::Privacy => "隐私与安全",
+                Self::Complete => "设置已完成",
+            }
+        } else {
+            match self {
+                Self::Welcome => "Welcome to WMOS",
+                Self::Language => "Language & Region",
+                Self::Network => "Network Setup",
+                Self::Account => "Create Your Account",
+                Self::Privacy => "Privacy & Security",
+                Self::Complete => "Setup Complete",
+            }
         }
     }
 
     #[allow(dead_code)]
     pub const fn subtitle(self) -> &'static str {
-        match self {
-            Self::Welcome => "Apple-Unified Commercial OS GA 1.0",
-            Self::Language => "Choose your primary system locale",
-            Self::Network => "Configure wired Ethernet or offline mode",
-            Self::Account => "Set local user profile and hostname",
-            Self::Privacy => "Disk encryption and diagnostics options",
-            Self::Complete => "Your WMOS workstation is ready",
+        self.subtitle_localized(false)
+    }
+
+    #[allow(dead_code)]
+    pub const fn subtitle_localized(self, zh: bool) -> &'static str {
+        if zh {
+            match self {
+                Self::Welcome => "Apple 风格统一商业操作系统 GA 1.0",
+                Self::Language => "选择您的首选系统语言与区域",
+                Self::Network => "配置有线以太网或离线使用模式",
+                Self::Account => "设置本机用户名与设备主机名",
+                Self::Privacy => "管理全盘加密与诊断遥测选项",
+                Self::Complete => "您的 WMOS 工作站已准备就绪",
+            }
+        } else {
+            match self {
+                Self::Welcome => "Apple-Unified Commercial OS GA 1.0",
+                Self::Language => "Choose your primary system locale",
+                Self::Network => "Configure wired Ethernet or offline mode",
+                Self::Account => "Set local user profile and hostname",
+                Self::Privacy => "Disk encryption and diagnostics options",
+                Self::Complete => "Your WMOS workstation is ready",
+            }
         }
     }
 }
@@ -192,6 +224,7 @@ fn parse_bool(s: &str) -> bool {
 pub struct OobeState {
     step: OobeStep,
     config: OobeConfig,
+    locale_explicit: bool,
 }
 
 impl Default for OobeState {
@@ -207,7 +240,34 @@ impl OobeState {
         Self {
             step: OobeStep::Welcome,
             config: OobeConfig::default(),
+            locale_explicit: false,
         }
+    }
+
+    /// Returns whether the Setup Assistant should render Simplified Chinese (`zh-CN`).
+    #[allow(dead_code)]
+    #[inline]
+    pub fn is_zh(&self) -> bool {
+        let cfg_zh = self.config.locale.to_ascii_lowercase().starts_with("zh");
+        if self.locale_explicit {
+            cfg_zh
+        } else {
+            cfg_zh || i18n::is_zh()
+        }
+    }
+
+    /// Returns the localized title for the active step based on `config.locale` / `i18n::is_zh()`.
+    #[allow(dead_code)]
+    #[inline]
+    pub fn active_title(&self) -> &'static str {
+        self.step.title_localized(self.is_zh())
+    }
+
+    /// Returns the localized subtitle for the active step based on `config.locale` / `i18n::is_zh()`.
+    #[allow(dead_code)]
+    #[inline]
+    pub fn active_subtitle(&self) -> &'static str {
+        self.step.subtitle_localized(self.is_zh())
     }
 
     /// Returns the currently active wizard step.
@@ -244,6 +304,7 @@ impl OobeState {
         let clean = sanitize_field(locale);
         if !clean.is_empty() {
             self.config.locale = clean;
+            self.locale_explicit = true;
         }
     }
 
@@ -305,8 +366,9 @@ impl OobeState {
         OobeConfig::from_cfg_text(&text).completed
     }
 
-    /// Renders the centered macOS Sequoia Setup Assistant frosted-glass wizard card
-    /// with 6 progress dots, step title, option pills, and Back/Continue buttons in pure integer math.
+    /// Renders the centered macOS Sequoia Setup Assistant Liquid Glass wizard card
+    /// with 6 progress dots, vector step emblem, TrueType headings, bilingual option cards,
+    /// and Back/Continue buttons in pure integer math.
     #[allow(dead_code)]
     pub fn render(&self, fb: &mut Framebuffer, palette: &ThemePalette) {
         let sw = fb.width();
@@ -314,6 +376,10 @@ impl OobeState {
         if sw < 64 || sh < 64 {
             return;
         }
+
+        let zh = self.is_zh();
+        let has_ttf = ttf::info().is_some() || ttf::has_cjk_ttf();
+        let is_light = palette.win_bg.r > 180;
 
         // 1. Full-screen Sequoia atmospheric gradient backdrop + ambient orbs
         fb.fill_gradient_v(0, 0, sw, sh, palette.desktop_top, palette.desktop_bottom);
@@ -323,14 +389,14 @@ impl OobeState {
             (sh / 4) as isize * 2,
             orb_r * 2,
             palette.accent,
-            34,
+            if is_light { 26 } else { 36 },
         );
         fb.draw_circle_aa_alpha(
             (sw / 4) as isize * 2,
             ((sh * 3) / 4) as isize * 2,
             (orb_r * 3 / 4) * 2,
             palette.accent_bright,
-            26,
+            if is_light { 20 } else { 28 },
         );
 
         // 2. Responsive centered wizard card geometry
@@ -339,34 +405,38 @@ impl OobeState {
             .min(580usize.min(sw.saturating_sub(16)));
         let card_h = (sh * 80 / 100)
             .max(172usize.min(sh.saturating_sub(8)))
-            .min(420usize.min(sh.saturating_sub(16)));
+            .min(430usize.min(sh.saturating_sub(16)));
         let card_x = sw.saturating_sub(card_w) / 2;
         let card_y = sh.saturating_sub(card_h) / 2;
-        let compact = card_h < 240 || card_w < 360;
-        let radius = if compact { 12usize } else { 18usize };
-        let pad = if compact { 14usize } else { 32usize };
+        let compact = card_h < 250 || card_w < 360;
+        let radius = if compact { 12usize } else { 20usize };
+        let pad = if compact { 14usize } else { 34usize };
         let inner_x = card_x + pad;
         let inner_w = card_w.saturating_sub(pad * 2);
 
-        let is_light = palette.win_bg.r > 180;
-        let glass_alpha = if is_light { 222 } else { 208 };
+        let glass_tint = if is_light {
+            Color::rgb(248, 250, 254)
+        } else {
+            Color::rgb(22, 27, 40)
+        };
+        let glass_alpha = if is_light { 234 } else { 216 };
         let rim_color = if is_light {
-            palette.win_border
+            Color::rgb(202, 210, 224)
         } else {
             color::WHITE
         };
-        let rim_alpha = if is_light { 196 } else { 58 };
+        let rim_alpha = if is_light { 190 } else { 66 };
 
-        // 3. Soft drop shadow + real frosted-glass blurred panel
+        // 3. Elevated Liquid Glass shadow + frosted panel + top specular sheen
         fb.draw_soft_shadow(
             card_x,
             card_y,
             card_w,
             card_h,
             radius,
-            if compact { 8 } else { 14 },
-            if compact { 4 } else { 8 },
-            112,
+            if compact { 8 } else { 18 },
+            if compact { 4 } else { 9 },
+            if is_light { 84 } else { 132 },
         );
         fb.draw_glass_panel(
             card_x,
@@ -374,12 +444,22 @@ impl OobeState {
             card_w,
             card_h,
             radius,
-            palette.win_bg,
+            glass_tint,
             glass_alpha,
             rim_color,
             rim_alpha,
             true,
         );
+        if is_light && card_w > radius * 2 {
+            fb.fill_rect_alpha(
+                card_x + radius,
+                card_y + 1,
+                card_w.saturating_sub(radius * 2),
+                1,
+                color::WHITE,
+                215,
+            );
+        }
 
         // 4. Six step progress indicator dots centered along top header
         let total_steps = OobeStep::ALL.len();
@@ -387,103 +467,179 @@ impl OobeState {
         let dot_spacing = if compact { 14usize } else { 20usize };
         let dots_span = dot_spacing * (total_steps - 1);
         let dots_x0 = card_x + card_w.saturating_sub(dots_span) / 2;
-        let dots_y = card_y + if compact { 14 } else { 28 };
+        let dots_y = card_y + if compact { 12 } else { 24 };
         for i in 0..total_steps {
             let cx = (dots_x0 + i * dot_spacing) as isize;
             let cy = dots_y as isize;
             let (col, r2) = if i == active_idx {
-                (palette.accent, if compact { 8isize } else { 10isize })
+                (palette.accent, if compact { 7isize } else { 10isize })
             } else if i < active_idx {
-                (palette.accent_bright, if compact { 6isize } else { 7isize })
+                (palette.accent_bright, if compact { 5isize } else { 7isize })
             } else {
-                (palette.win_border, if compact { 5isize } else { 6isize })
+                (
+                    if is_light {
+                        Color::rgb(198, 206, 220)
+                    } else {
+                        palette.win_border
+                    },
+                    if compact { 4isize } else { 6isize },
+                )
             };
             fb.draw_circle_aa(cx * 2, cy * 2, r2, col);
         }
 
-        // 5. Step Title & Subtitle
-        let title_y = card_y + if compact { 26 } else { 52 };
-        let title = self.step.title();
-        if !compact && card_w >= 460 && font::text_width(title) * 2 <= inner_w {
-            let scaled_w = font::text_width(title) * 2;
-            let tx = card_x + card_w.saturating_sub(scaled_w) / 2;
-            fb.draw_str_scaled(tx, title_y, title, palette.text_primary, None, 2);
-        } else {
-            fb.draw_str_centered(inner_x, title_y, inner_w, title, palette.text_primary, None);
-        }
+        // 5. Clean per-step vector emblem squircle badge above the step title
+        let emblem_sz = if compact { 20usize } else { 44usize };
+        let emblem_x = card_x + card_w.saturating_sub(emblem_sz) / 2;
+        let emblem_y = card_y + if compact { 20 } else { 42 };
+        draw_step_emblem(fb, emblem_x, emblem_y, emblem_sz, self.step, palette);
 
-        let sub_y = title_y + if compact { 14 } else { 26 };
-        fb.draw_str_centered(
+        // 6. Crisp TrueType Step Title (22px full / 15px compact) & Subtitle
+        let title_px: u16 = if compact { 14 } else { 22 };
+        let sub_px: u16 = if compact { 11 } else { 13 };
+        let title_y = emblem_y + emblem_sz + if compact { 4 } else { 12 };
+        let title = self.active_title();
+        let title_fg = if is_light {
+            Color::rgb(18, 22, 32)
+        } else {
+            palette.text_primary
+        };
+        draw_centered_ttf(fb, inner_x, title_y, inner_w, title, title_px, title_fg, has_ttf);
+
+        let sub_y = title_y + if compact { 14 } else { 30 };
+        let sub_fg = if is_light {
+            Color::rgb(96, 106, 124)
+        } else {
+            palette.text_muted
+        };
+        draw_centered_ttf(
+            fb,
             inner_x,
             sub_y,
             inner_w,
-            self.step.subtitle(),
-            palette.text_muted,
-            None,
+            self.active_subtitle(),
+            sub_px,
+            sub_fg,
+            has_ttf,
         );
 
-        // 6. Step-specific interactive option pills
-        let pills_y = sub_y + if compact { 16 } else { 28 };
-        let pill_h = if compact { 26usize } else { 42usize };
-        let pill_gap = if compact { 8usize } else { 12usize };
-        let pill_r = if compact { 8usize } else { 11usize };
+        // 7. Step-specific interactive option pills or clean non-selectable info cards
+        let pills_y = sub_y + if compact { 14 } else { 28 };
+        let pill_h = if compact { 24usize } else { 48usize };
+        let pill_gap = if compact { 6usize } else { 12usize };
+        let pill_r = if compact { 8usize } else { 12usize };
 
-        let (pill1_label, pill1_selected, pill2_label, pill2_selected) = match self.step {
+        let (pill1_label, pill1_style, pill2_label, pill2_style) = match self.step {
             OobeStep::Welcome => (
-                String::from("Hello  |  WMOS Commercial GA 1.0"),
-                true,
-                String::from("Guided First-Boot Assistant"),
-                false,
+                String::from(if zh {
+                    "你好 \u{00B7} WMOS 商业版 GA 1.0"
+                } else {
+                    "Hello \u{00B7} WMOS Commercial GA 1.0"
+                }),
+                PillStyle::Info,
+                String::from(if zh {
+                    "引导式首次启动设置助理"
+                } else {
+                    "Guided First-Boot Setup Assistant"
+                }),
+                PillStyle::Info,
             ),
-            OobeStep::Language => {
-                let is_zh = self.config.locale.to_ascii_lowercase().starts_with("zh");
-                (
-                    String::from("English (en_US.UTF-8)"),
-                    !is_zh,
-                    String::from("Chinese (zh_CN.UTF-8)"),
-                    is_zh,
-                )
-            }
+            OobeStep::Language => (
+                String::from(if zh {
+                    "英语 \u{00B7} English (en_US.UTF-8)"
+                } else {
+                    "English (en_US.UTF-8)"
+                }),
+                PillStyle::Radio(!zh),
+                String::from(if zh {
+                    "简体中文 (zh_CN.UTF-8)"
+                } else {
+                    "Chinese (zh_CN.UTF-8)"
+                }),
+                PillStyle::Radio(zh),
+            ),
             OobeStep::Network => (
-                String::from("Ethernet Auto DHCP (Recommended)"),
-                true,
-                String::from("Continue Offline / Configure Later"),
-                false,
+                String::from(if zh {
+                    "以太网自动 DHCP（推荐）"
+                } else {
+                    "Ethernet Auto DHCP (Recommended)"
+                }),
+                PillStyle::Radio(true),
+                String::from(if zh {
+                    "暂不联网 \u{00B7} 稍后配置"
+                } else {
+                    "Continue Offline \u{00B7} Configure Later"
+                }),
+                PillStyle::Radio(false),
             ),
             OobeStep::Account => (
-                format!("User: {}", self.config.username),
-                true,
-                format!("Host: {}", self.config.hostname),
-                false,
+                if zh {
+                    format!("本地账户：{}", self.config.username)
+                } else {
+                    format!("User Account: {}", self.config.username)
+                },
+                PillStyle::Info,
+                if zh {
+                    format!("设备主机名：{}", self.config.hostname)
+                } else {
+                    format!("Device Hostname: {}", self.config.hostname)
+                },
+                PillStyle::Info,
             ),
             OobeStep::Privacy => (
-                format!(
-                    "Disk Encryption (FDE): {}",
-                    if self.config.fde_enabled { "ON" } else { "OFF" }
-                ),
-                self.config.fde_enabled,
-                format!(
-                    "Diagnostics Telemetry: {}",
-                    if self.config.telemetry_opt_in {
-                        "ON"
-                    } else {
-                        "OFF"
-                    }
-                ),
-                self.config.telemetry_opt_in,
+                if zh {
+                    format!(
+                        "全盘加密 (FDE)：{}",
+                        if self.config.fde_enabled { "已开启" } else { "已关闭" }
+                    )
+                } else {
+                    format!(
+                        "Disk Encryption (FDE): {}",
+                        if self.config.fde_enabled { "Enabled" } else { "Off" }
+                    )
+                },
+                PillStyle::Radio(self.config.fde_enabled),
+                if zh {
+                    format!(
+                        "诊断遥测上报：{}",
+                        if self.config.telemetry_opt_in {
+                            "已开启"
+                        } else {
+                            "已关闭"
+                        }
+                    )
+                } else {
+                    format!(
+                        "Diagnostics Telemetry: {}",
+                        if self.config.telemetry_opt_in {
+                            "Enabled"
+                        } else {
+                            "Off"
+                        }
+                    )
+                },
+                PillStyle::Radio(self.config.telemetry_opt_in),
             ),
             OobeStep::Complete => (
                 format!(
-                    "{}@{} [{}]",
+                    "{}@{} \u{00B7} {}",
                     self.config.username, self.config.hostname, self.config.locale
                 ),
-                true,
+                PillStyle::Info,
                 if self.config.completed {
-                    String::from("Configuration Saved — Ready")
+                    String::from(if zh {
+                        "配置已保存 \u{00B7} 准备进入桌面"
+                    } else {
+                        "Configuration Saved \u{00B7} Ready"
+                    })
                 } else {
-                    String::from("Click Finish to Enter Desktop")
+                    String::from(if zh {
+                        "点击「完成」立即进入桌面"
+                    } else {
+                        "Click Finish to Enter Desktop"
+                    })
                 },
-                self.config.completed,
+                PillStyle::Info,
             ),
         };
 
@@ -495,8 +651,11 @@ impl OobeState {
             pill_h,
             pill_r,
             &pill1_label,
-            pill1_selected,
+            pill1_style,
             palette,
+            is_light,
+            compact,
+            has_ttf,
         );
         draw_option_pill(
             fb,
@@ -506,43 +665,66 @@ impl OobeState {
             pill_h,
             pill_r,
             &pill2_label,
-            pill2_selected,
+            pill2_style,
             palette,
+            is_light,
+            compact,
+            has_ttf,
         );
 
-        // 7. Footer divider & Back / Continue buttons
-        let btn_h = if compact { 24usize } else { 32usize };
-        let btn_pad_bottom = if compact { 8usize } else { 18usize };
+        // 8. Footer divider & localized TrueType Back / Continue / Finish buttons
+        let btn_h = if compact { 24usize } else { 34usize };
+        let btn_pad_bottom = if compact { 8usize } else { 20usize };
         let btn_y = card_y + card_h.saturating_sub(btn_h + btn_pad_bottom);
-        let div_y = btn_y.saturating_sub(if compact { 6 } else { 12 });
+        let div_y = btn_y.saturating_sub(if compact { 6 } else { 14 });
         fb.fill_rect_alpha(
             inner_x,
             div_y,
             inner_w,
             1,
-            palette.win_border,
-            if is_light { 160 } else { 96 },
+            if is_light {
+                Color::rgb(206, 214, 226)
+            } else {
+                color::WHITE
+            },
+            if is_light { 180 } else { 32 },
         );
 
         let btn_w = if compact {
             86usize.min(inner_w / 2 - 4)
         } else {
-            116usize.min(inner_w / 2 - 8)
+            122usize.min(inner_w / 2 - 8)
         };
         let btn_r = btn_h / 2;
+        let btn_px: u16 = if compact { 11 } else { 13 };
 
         // Back button (left side; muted on Welcome step)
         let back_enabled = self.step != OobeStep::Welcome;
-        let back_bg = if back_enabled {
-            palette.surface_alt
+        let back_bg = if is_light {
+            if back_enabled {
+                color::WHITE
+            } else {
+                Color::rgb(236, 240, 246)
+            }
+        } else if back_enabled {
+            Color::rgb(42, 48, 66)
         } else {
-            palette.win_bg
+            Color::rgb(28, 32, 46)
         };
         let back_fg = if back_enabled {
-            palette.text_primary
+            if is_light {
+                Color::rgb(24, 28, 38)
+            } else {
+                color::WHITE
+            }
+        } else if is_light {
+            Color::rgb(154, 164, 180)
         } else {
             palette.text_muted
         };
+        if is_light && back_enabled {
+            fb.draw_soft_shadow(inner_x, btn_y, btn_w, btn_h, btn_r, 4, 2, 26);
+        }
         fb.fill_rounded_rect_alpha(
             inner_x,
             btn_y,
@@ -550,7 +732,7 @@ impl OobeState {
             btn_h,
             btn_r,
             back_bg,
-            if back_enabled { 230 } else { 120 },
+            if back_enabled { 242 } else { 150 },
         );
         fb.draw_rounded_rect_outline_alpha(
             inner_x,
@@ -558,25 +740,30 @@ impl OobeState {
             btn_w,
             btn_h,
             btn_r,
-            palette.win_border,
-            if back_enabled { 180 } else { 90 },
+            if is_light {
+                Color::rgb(192, 200, 214)
+            } else {
+                color::WHITE
+            },
+            if back_enabled {
+                if is_light { 196 } else { 52 }
+            } else {
+                if is_light { 110 } else { 24 }
+            },
         );
-        fb.draw_str_centered(
-            inner_x,
-            btn_y + btn_h.saturating_sub(8) / 2,
-            btn_w,
-            "Back",
-            back_fg,
-            None,
-        );
+        let back_label = if zh { "返回" } else { "Back" };
+        draw_button_label(fb, inner_x, btn_y, btn_w, btn_h, back_label, btn_px, back_fg, has_ttf);
 
-        // Primary Next / Finish button (right side, macOS accent pill)
+        // Primary Continue / Finish button (right side, Apple accent pill)
         let next_x = inner_x + inner_w.saturating_sub(btn_w);
         let next_label = if self.step == OobeStep::Complete {
-            "Finish"
+            if zh { "完成" } else { "Finish" }
+        } else if zh {
+            "继续"
         } else {
             "Continue"
         };
+        fb.draw_soft_shadow(next_x, btn_y, btn_w, btn_h, btn_r, 6, 2, 54);
         fb.fill_rounded_gradient_v(
             next_x,
             btn_y,
@@ -586,15 +773,136 @@ impl OobeState {
             palette.accent_bright,
             palette.accent,
         );
-        fb.draw_rounded_rect_outline_alpha(next_x, btn_y, btn_w, btn_h, btn_r, color::WHITE, 64);
-        fb.draw_str_centered(
-            next_x,
-            btn_y + btn_h.saturating_sub(8) / 2,
-            btn_w,
-            next_label,
-            color::WHITE,
-            None,
-        );
+        fb.draw_rounded_rect_outline_alpha(next_x, btn_y, btn_w, btn_h, btn_r, color::WHITE, 82);
+        draw_button_label(fb, next_x, btn_y, btn_w, btn_h, next_label, btn_px, color::WHITE, has_ttf);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PillStyle {
+    Info,
+    Radio(bool),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_centered_ttf(
+    fb: &mut Framebuffer,
+    x: usize,
+    y: usize,
+    w: usize,
+    text: &str,
+    px_size: u16,
+    color: Color,
+    has_ttf: bool,
+) {
+    let tw = ttf::text_width_px(text, px_size).min(w);
+    let tx = x + w.saturating_sub(tw) / 2;
+    let ty = if has_ttf { y } else { y + 1 };
+    ttf::draw_str(fb, tx, ty, text, px_size, color, w);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_button_label(
+    fb: &mut Framebuffer,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    text: &str,
+    px_size: u16,
+    color: Color,
+    has_ttf: bool,
+) {
+    let tw = ttf::text_width_px(text, px_size).min(w.saturating_sub(6));
+    let tx = x + w.saturating_sub(tw) / 2;
+    let ty = y + if has_ttf {
+        h.saturating_sub(px_size as usize) / 2
+    } else {
+        h.saturating_sub(8) / 2
+    };
+    ttf::draw_str(fb, tx, ty, text, px_size, color, w.saturating_sub(4));
+}
+
+/// Renders a crisp pure-integer squircle vector emblem tailored to each OOBE step.
+fn draw_step_emblem(
+    fb: &mut Framebuffer,
+    x: usize,
+    y: usize,
+    size: usize,
+    step: OobeStep,
+    palette: &ThemePalette,
+) {
+    if size < 16 {
+        return;
+    }
+    let r = (size * 24 / 100).max(4);
+    let (top, bot) = match step {
+        OobeStep::Welcome => (palette.accent_bright, palette.accent),
+        OobeStep::Language => (Color::rgb(56, 189, 248), Color::rgb(14, 116, 224)),
+        OobeStep::Network => (Color::rgb(45, 212, 191), Color::rgb(13, 148, 136)),
+        OobeStep::Account => (Color::rgb(129, 140, 248), Color::rgb(79, 70, 229)),
+        OobeStep::Privacy => (Color::rgb(168, 85, 247), Color::rgb(107, 33, 168)),
+        OobeStep::Complete => (Color::rgb(52, 211, 153), Color::rgb(16, 163, 74)),
+    };
+    fb.fill_squircle_alpha(x, y + 2, size, size, r, Color::rgb(0, 0, 0), 52);
+    fb.fill_squircle_gradient_v(x, y, size, size, r, top, bot);
+    fb.draw_squircle_rim_aa(x, y, size, size, r, color::WHITE, 64);
+
+    let cx = (x + size / 2) as i64;
+    let cy = (y + size / 2) as i64;
+    let cx2 = (x * 2 + size) as isize;
+    let cy2 = (y * 2 + size) as isize;
+    let st = ((size / 20).max(1) as i64) * 14;
+
+    match step {
+        OobeStep::Welcome => {
+            if size >= 28 {
+                icons::draw_wmos_emblem(fb, x + size.saturating_sub(12) / 2, y + size.saturating_sub(13) / 2, color::WHITE);
+            } else {
+                fb.draw_circle_aa(cx2, cy2, (size as isize / 3).max(4), color::WHITE);
+            }
+        }
+        OobeStep::Language => {
+            let rad = ((size * 30) / 100).max(5) as isize;
+            fb.draw_ring_aa(cx2, cy2, rad * 2, (rad * 2 - 3).max(2), color::WHITE, 245);
+            let span = (rad as i64).saturating_sub(1);
+            fb.draw_line_aa(cx - span, cy, cx + span, cy, st.min(16), color::WHITE, 235);
+            fb.draw_line_aa(cx, cy - span, cx, cy + span, st.min(16), color::WHITE, 235);
+            if size >= 34 {
+                fb.draw_ring_aa(cx2, cy2, rad * 2 - 4, (rad * 2 - 6).max(2), color::WHITE, 110);
+            }
+        }
+        OobeStep::Network => {
+            if size >= 28 {
+                icons::draw_wifi_icon(fb, x + size.saturating_sub(13) / 2, y + size.saturating_sub(10) / 2, true, color::WHITE);
+            } else {
+                fb.draw_circle_aa(cx2, cy2 + 2, 4, color::WHITE);
+            }
+        }
+        OobeStep::Account => {
+            let head_r = ((size * 15) / 100).max(3) as isize;
+            let sh_r = ((size * 26) / 100).max(5) as isize;
+            fb.draw_circle_aa(cx2, cy2 - head_r * 2, head_r * 2, color::WHITE);
+            fb.draw_circle_aa_alpha(cx2, cy2 + sh_r * 2 - 2, sh_r * 2, color::WHITE, 230);
+        }
+        OobeStep::Privacy => {
+            let half_w = ((size * 22) / 100).max(4) as i64;
+            let top_y = cy - ((size * 24) / 100).max(4) as i64;
+            let mid_y = cy + ((size * 4) / 100) as i64;
+            let bot_y = cy + ((size * 28) / 100).max(5) as i64;
+            fb.draw_line_aa(cx, top_y, cx + half_w, top_y + 3, st, color::WHITE, 248);
+            fb.draw_line_aa(cx, top_y, cx - half_w, top_y + 3, st, color::WHITE, 248);
+            fb.draw_line_aa(cx - half_w, top_y + 3, cx - half_w, mid_y, st, color::WHITE, 248);
+            fb.draw_line_aa(cx + half_w, top_y + 3, cx + half_w, mid_y, st, color::WHITE, 248);
+            fb.draw_line_aa(cx - half_w, mid_y, cx, bot_y, st, color::WHITE, 248);
+            fb.draw_line_aa(cx + half_w, mid_y, cx, bot_y, st, color::WHITE, 248);
+        }
+        OobeStep::Complete => {
+            let d = ((size * 18) / 100).max(3) as i64;
+            let ck_t = st + 4;
+            fb.draw_line_aa(cx - d, cy, cx - d / 4, cy + d * 3 / 4, ck_t, color::WHITE, 255);
+            fb.draw_line_aa(cx - d / 4, cy + d * 3 / 4, cx + d + 1, cy - d * 3 / 4, ck_t, color::WHITE, 255);
+        }
     }
 }
 
@@ -607,49 +915,97 @@ fn draw_option_pill(
     h: usize,
     radius: usize,
     label: &str,
-    selected: bool,
+    style: PillStyle,
     palette: &ThemePalette,
+    is_light: bool,
+    compact: bool,
+    has_ttf: bool,
 ) {
     if w < 24 || h < 14 {
         return;
     }
-    let fill = if selected {
-        palette.accent.blend(palette.surface_alt, 56)
+    let selected = matches!(style, PillStyle::Radio(true));
+    let (fill, fill_alpha, border, border_alpha) = if is_light {
+        if selected {
+            (Color::rgb(235, 245, 255), 248u8, palette.accent, 232u8)
+        } else {
+            (color::WHITE, 242u8, Color::rgb(198, 206, 220), 192u8)
+        }
+    } else if selected {
+        (palette.accent, 56u8, palette.accent_bright, 224u8)
     } else {
-        palette.surface_alt
+        (color::WHITE, 18u8, color::WHITE, 38u8)
     };
-    let border = if selected {
-        palette.accent_bright
-    } else {
-        palette.win_border
-    };
-    let border_alpha = if selected { 220 } else { 140 };
 
-    fb.fill_rounded_rect_alpha(x, y, w, h, radius, fill, 224);
+    if is_light {
+        fb.draw_soft_shadow(x, y, w, h, radius, 4, 2, if selected { 30 } else { 22 });
+    }
+    fb.fill_rounded_rect_alpha(x, y, w, h, radius, fill, fill_alpha);
+    if w > radius * 2 {
+        fb.fill_rect_alpha(
+            x + radius,
+            y + 1,
+            w.saturating_sub(radius * 2),
+            1,
+            color::WHITE,
+            if is_light { 210 } else { 32 },
+        );
+    }
     fb.draw_rounded_rect_outline_alpha(x, y, w, h, radius, border, border_alpha);
 
-    // Selection indicator dot on left edge of pill
-    let dot_cx = (x + 14) as isize;
-    let dot_cy = (y + h / 2) as isize;
-    let dot_col = if selected {
-        palette.accent_bright
+    let px_size: u16 = if compact { 11 } else { 13 };
+    let text_y = y + if has_ttf {
+        h.saturating_sub(px_size as usize) / 2
     } else {
-        palette.win_border
+        h.saturating_sub(8) / 2
     };
-    fb.draw_circle_aa(dot_cx * 2, dot_cy * 2, 7, dot_col);
-    if selected {
-        fb.draw_circle_aa(dot_cx * 2, dot_cy * 2, 3, color::WHITE);
-    }
 
-    let text_x = x + 26;
-    let text_w = w.saturating_sub(34);
-    let text_y = y + h.saturating_sub(8) / 2;
-    let fg = if selected {
-        palette.text_primary
-    } else {
-        palette.text_muted
-    };
-    fb.draw_str_clipped(text_x, text_y, text_w, label, fg, None);
+    match style {
+        PillStyle::Info => {
+            // Non-selectable info card: crisp vertical accent indicator (NO fake radio dot!)
+            let bar_h = h.saturating_sub(if compact { 10 } else { 20 }).max(8);
+            let bar_y = y + h.saturating_sub(bar_h) / 2;
+            fb.fill_rounded_rect_alpha(x + 12, bar_y, 3, bar_h, 2, palette.accent, 200);
+            let text_x = x + 24;
+            let text_w = w.saturating_sub(34);
+            let fg = if is_light {
+                Color::rgb(22, 26, 36)
+            } else {
+                palette.text_primary
+            };
+            ttf::draw_str(fb, text_x, text_y, label, px_size, fg, text_w);
+        }
+        PillStyle::Radio(is_sel) => {
+            let dot_cx = (x + 18) as isize;
+            let dot_cy = (y + h / 2) as isize;
+            let dot_r2 = if compact { 7isize } else { 10isize };
+            if is_sel {
+                fb.draw_circle_aa(dot_cx * 2, dot_cy * 2, dot_r2, palette.accent);
+                fb.draw_circle_aa(dot_cx * 2, dot_cy * 2, (dot_r2 / 2).max(3), color::WHITE);
+            } else {
+                let ring_col = if is_light {
+                    Color::rgb(172, 182, 198)
+                } else {
+                    Color::rgb(112, 124, 146)
+                };
+                fb.draw_ring_aa(dot_cx * 2, dot_cy * 2, dot_r2, (dot_r2 - 3).max(2), ring_col, 220);
+            }
+            let text_x = x + 34;
+            let text_w = w.saturating_sub(44);
+            let fg = if is_sel {
+                if is_light {
+                    Color::rgb(16, 22, 34)
+                } else {
+                    color::WHITE
+                }
+            } else if is_light {
+                Color::rgb(68, 76, 94)
+            } else {
+                Color::rgb(186, 196, 214)
+            };
+            ttf::draw_str(fb, text_x, text_y, label, px_size, fg, text_w);
+        }
+    }
 }
 
 /// Self-test verifying the 6-step OOBE state machine, Back navigation, final [`OobeConfig`],

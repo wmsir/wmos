@@ -11,7 +11,6 @@ use alloc::vec::Vec;
 use crate::arch::pit;
 use crate::drivers::audio;
 use crate::drivers::keyboard::KeyEvent;
-use crate::drivers::mouse;
 use crate::fs;
 use crate::gfx::codec;
 use crate::gfx::color::{self, Color, ThemePalette};
@@ -70,12 +69,39 @@ struct SubtitleCue {
     text: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum LibraryFilter {
     All,
     Video,
     Photo,
     Audio,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum HoverTarget {
+    None,
+    Filter(LibraryFilter),
+    Row(usize),
+    Scrollbar,
+    ToolbarToggleSidebar,
+    ToolbarToggleGallery,
+    ToolbarAirDrop,
+    ToolbarInstallCodec,
+    ToolbarCc,
+    ToolbarSetWallpaper,
+    ToolbarRotate,
+    ToolbarEdit,
+    TransportPrev,
+    TransportPlay,
+    TransportNext,
+    TransportSpeed,
+    TransportRepeat,
+    TransportMute,
+    TransportSlideshow,
+    ScrubBar,
+    VolumeBar,
+    GalleryItem(usize),
+    InstallCard,
 }
 
 #[derive(Clone)]
@@ -162,6 +188,8 @@ pub struct MediaPlayerApp {
     last_frame_tick: u64,
     status_msg: String,
     clicks: Vec<ClickRegion>,
+    hovered: HoverTarget,
+    sidebar_sb_rect: (usize, usize, usize, usize),
 }
 
 impl MediaPlayerApp {
@@ -197,6 +225,8 @@ impl MediaPlayerApp {
             last_frame_tick: 0,
             status_msg: String::new(),
             clicks: Vec::new(),
+            hovered: HoverTarget::None,
+            sidebar_sb_rect: (0, 0, 0, 0),
         }
     }
 
@@ -757,6 +787,98 @@ impl MediaPlayerApp {
         true
     }
 
+    fn hover_for_click(&self, target: &ClickTarget) -> HoverTarget {
+        match target {
+            ClickTarget::SetFilter(f) => HoverTarget::Filter(*f),
+            ClickTarget::ToggleSidebar => HoverTarget::ToolbarToggleSidebar,
+            ClickTarget::ToggleGallery => HoverTarget::ToolbarToggleGallery,
+            ClickTarget::AirDropShare => HoverTarget::ToolbarAirDrop,
+            ClickTarget::SelectItem(idx) => {
+                if self.gallery_mode {
+                    HoverTarget::GalleryItem(*idx)
+                } else {
+                    HoverTarget::Row(*idx)
+                }
+            }
+            ClickTarget::PrevItem => HoverTarget::TransportPrev,
+            ClickTarget::NextItem => HoverTarget::TransportNext,
+            ClickTarget::TogglePlay => HoverTarget::TransportPlay,
+            ClickTarget::CycleMode => HoverTarget::TransportRepeat,
+            ClickTarget::CycleSpeed => HoverTarget::TransportSpeed,
+            ClickTarget::ToggleCc => HoverTarget::ToolbarCc,
+            ClickTarget::ToggleSlideshow => HoverTarget::TransportSlideshow,
+            ClickTarget::RotatePhoto => HoverTarget::ToolbarRotate,
+            ClickTarget::EditInPaint => HoverTarget::ToolbarEdit,
+            ClickTarget::SetWallpaper => HoverTarget::ToolbarSetWallpaper,
+            ClickTarget::ToggleMute => HoverTarget::TransportMute,
+            ClickTarget::VolumeBar(_, _) => HoverTarget::VolumeBar,
+            ClickTarget::InstallPlugin(_) => {
+                if self.pending_plugin.is_some() {
+                    HoverTarget::InstallCard
+                } else {
+                    HoverTarget::ToolbarInstallCodec
+                }
+            }
+            ClickTarget::ScrubBar(_, _) => HoverTarget::ScrubBar,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn update_hover(&mut self, win: &Window, mx: usize, my: usize) -> bool {
+        let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        if mx < ox || mx >= ox + cw || my < oy || my >= oy + ch {
+            return self.clear_hover();
+        }
+
+        let mut next = HoverTarget::None;
+        let (sbx, sby, sbw, sbh) = self.sidebar_sb_rect;
+        if sbw > 0 && sbh > 0 && mx >= sbx && mx < sbx + sbw && my >= sby && my < sby + sbh {
+            next = HoverTarget::Scrollbar;
+        } else {
+            for r in self.clicks.iter().rev() {
+                if mx >= r.x && mx < r.x + r.w && my >= r.y && my < r.y + r.h {
+                    next = self.hover_for_click(&r.target);
+                    break;
+                }
+            }
+            // Fallback hit test for top sidebar filter tabs before first render populates `clicks`
+            if next == HoverTarget::None && self.clicks.is_empty() && cw >= 640 && self.sidebar_open {
+                let seg_x = ox + 10;
+                let seg_y = oy + 10;
+                let seg_w = SIDEBAR_W.saturating_sub(20);
+                if mx >= seg_x && mx < seg_x + seg_w && my >= seg_y && my < seg_y + 20 {
+                    let fw = (seg_w / 4).max(1);
+                    let idx = ((mx - seg_x) / fw).min(3);
+                    next = HoverTarget::Filter(match idx {
+                        0 => LibraryFilter::All,
+                        1 => LibraryFilter::Video,
+                        2 => LibraryFilter::Photo,
+                        _ => LibraryFilter::Audio,
+                    });
+                }
+            }
+        }
+
+        if next != self.hovered {
+            self.hovered = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn clear_hover(&mut self) -> bool {
+        if self.hovered != HoverTarget::None {
+            self.hovered = HoverTarget::None;
+            true
+        } else {
+            false
+        }
+    }
+
     fn filtered_indices(&self) -> Vec<usize> {
         self.library
             .iter()
@@ -1280,8 +1402,6 @@ impl MediaPlayerApp {
             return;
         }
 
-        let ms = mouse::state();
-        let (mx_ptr, my_ptr) = (ms.x, ms.y);
         let zh = i18n::is_zh();
         let is_light = pal.win_bg.r > 180;
         let dark_ui = !is_light;
@@ -1308,6 +1428,9 @@ impl MediaPlayerApp {
         } else {
             false
         };
+        if !show_sidebar {
+            self.sidebar_sb_rect = (0, 0, 0, 0);
+        }
         let stage_x = if show_sidebar { ox + SIDEBAR_W + 1 } else { ox };
         let stage_w = (ox + cw).saturating_sub(stage_x);
 
@@ -1316,7 +1439,7 @@ impl MediaPlayerApp {
             fb.fill_rect(ox, oy, SIDEBAR_W, ch, sidebar_bg);
             fb.fill_rect(ox + SIDEBAR_W, oy, 1, ch, sep_col);
 
-            // macOS Translucent Segmented Pill Control (zero harsh solid crimson rectangle!)
+            // macOS Translucent Segmented Filter Control with unmistakable active rounded pill
             let seg_x = ox + 8;
             let seg_y = oy + 8;
             let seg_w = SIDEBAR_W.saturating_sub(16);
@@ -1327,8 +1450,17 @@ impl MediaPlayerApp {
                 seg_w,
                 seg_h,
                 7,
+                if is_light { Color::rgb(0, 0, 0) } else { Color::rgb(10, 12, 18) },
+                if is_light { 18 } else { 150 },
+            );
+            fb.draw_rounded_rect_outline_alpha(
+                seg_x,
+                seg_y,
+                seg_w,
+                seg_h,
+                7,
                 if is_light { Color::rgb(0, 0, 0) } else { color::WHITE },
-                if is_light { 16 } else { 18 },
+                if is_light { 24 } else { 28 },
             );
             let filters: [(LibraryFilter, &str); 4] = [
                 (LibraryFilter::All, i18n::tr("All", "全")),
@@ -1344,15 +1476,29 @@ impl MediaPlayerApp {
                 let fy = seg_y + 2;
                 let item_w = if i == 3 { (inner_x + inner_w).saturating_sub(fx) } else { fw };
                 let active_f = self.filter == *flt;
-                let hov = mx_ptr >= fx && mx_ptr < fx + item_w && my_ptr >= fy && my_ptr < fy + 20;
+                let hov = self.hovered == HoverTarget::Filter(*flt);
                 if active_f {
-                    if is_light {
-                        fb.draw_soft_shadow(fx, fy, item_w, 20, 5, 3, 1, 36);
-                        fb.fill_rounded_rect(fx, fy, item_w, 20, 5, color::WHITE);
-                    } else {
-                        fb.fill_rounded_rect_alpha(fx, fy, item_w, 20, 5, color::WHITE, 46);
-                        fb.fill_rect_alpha(fx + 5, fy, item_w.saturating_sub(10), 1, color::WHITE, 42);
+                    fb.fill_rounded_gradient_v(
+                        fx,
+                        fy,
+                        item_w,
+                        20,
+                        5,
+                        if hov { pal.accent_bright.lighten(14) } else { pal.accent_bright },
+                        pal.accent,
+                    );
+                    if item_w > 10 {
+                        fb.fill_rect_alpha(fx + 5, fy + 1, item_w.saturating_sub(10), 1, color::WHITE, 82);
                     }
+                    fb.draw_rounded_rect_outline_alpha(
+                        fx,
+                        fy,
+                        item_w,
+                        20,
+                        5,
+                        color::WHITE,
+                        if is_light { 112 } else { 96 },
+                    );
                 } else if hov {
                     fb.fill_rounded_rect_alpha(
                         fx,
@@ -1361,11 +1507,13 @@ impl MediaPlayerApp {
                         20,
                         5,
                         if is_light { Color::rgb(0, 0, 0) } else { color::WHITE },
-                        if is_light { 12 } else { 18 },
+                        if is_light { 20 } else { 32 },
                     );
                 }
                 let fg = if active_f {
-                    if is_light { pal.text_primary } else { color::WHITE }
+                    color::WHITE
+                } else if hov {
+                    if is_light { Color::rgb(30, 36, 48) } else { color::WHITE }
                 } else if is_light {
                     Color::rgb(96, 104, 122)
                 } else {
@@ -1387,7 +1535,8 @@ impl MediaPlayerApp {
             let list_y0 = oy + 40;
             let row_h = 34usize;
             let row_gap = 2usize;
-            let list_h = ch.saturating_sub(46);
+            // Guaranteed 12px clean bottom breathing room so the last visible row never crowds window border
+            let list_h = ch.saturating_sub(52);
             let max_rows = (list_h / (row_h + row_gap)).max(1);
             let max_scroll = idxs.len().saturating_sub(max_rows);
             if self.scroll_idx > max_scroll {
@@ -1395,12 +1544,12 @@ impl MediaPlayerApp {
             }
 
             let row_x = ox + 6;
-            let row_w = SIDEBAR_W.saturating_sub(19); // 6px left inset + right room for Apple scrollbar
+            let row_w = SIDEBAR_W.saturating_sub(20); // 6px left inset + clean right room for Apple scrollbar
             for (row_i, &lib_idx) in idxs.iter().skip(self.scroll_idx).take(max_rows).enumerate() {
                 let e = &self.library[lib_idx];
                 let ry = list_y0 + row_i * (row_h + row_gap);
                 let sel = e.path == self.selected_path;
-                let hov = mx_ptr >= row_x && mx_ptr < row_x + row_w && my_ptr >= ry && my_ptr < ry + row_h;
+                let hov = self.hovered == HoverTarget::Row(lib_idx);
 
                 // Rounded inset selection pill (6px horizontal inset, r=8, soft Apple accent tint)
                 if sel {
@@ -1411,7 +1560,13 @@ impl MediaPlayerApp {
                         row_h,
                         8,
                         accent,
-                        if is_light { 34 } else { 54 },
+                        if is_light {
+                            if hov { 46 } else { 34 }
+                        } else if hov {
+                            68
+                        } else {
+                            54
+                        },
                     );
                     fb.draw_rounded_rect_outline_alpha(
                         row_x,
@@ -1420,7 +1575,7 @@ impl MediaPlayerApp {
                         row_h,
                         8,
                         accent,
-                        if is_light { 72 } else { 96 },
+                        if is_light { 86 } else { 112 },
                     );
                 } else if hov {
                     fb.fill_rounded_rect_alpha(
@@ -1430,7 +1585,16 @@ impl MediaPlayerApp {
                         row_h,
                         8,
                         if is_light { Color::rgb(0, 0, 0) } else { color::WHITE },
-                        if is_light { 12 } else { 18 },
+                        if is_light { 16 } else { 26 },
+                    );
+                    fb.draw_rounded_rect_outline_alpha(
+                        row_x,
+                        ry,
+                        row_w,
+                        row_h,
+                        8,
+                        if is_light { Color::rgb(0, 0, 0) } else { color::WHITE },
+                        if is_light { 24 } else { 34 },
                     );
                 }
 
@@ -1445,7 +1609,7 @@ impl MediaPlayerApp {
                     (ry + row_h / 2) as isize * 2,
                     6,
                     kind_dot,
-                    if sel { 255 } else { 175 },
+                    if sel || hov { 255 } else { 175 },
                 );
 
                 // Right-aligned small muted extension label (e.g. MP3, MP4, PNG)
@@ -1462,7 +1626,7 @@ impl MediaPlayerApp {
                 };
                 ttf::draw_str(fb, ext_x, ry + 6, ext_lbl, 10, ext_col, ext_w + 2);
 
-                let fg = if sel {
+                let fg = if sel || hov {
                     if is_light { Color::rgb(24, 26, 34) } else { color::WHITE }
                 } else {
                     pal.text_primary
@@ -1495,7 +1659,7 @@ impl MediaPlayerApp {
                 ttf::draw_str(
                     fb,
                     name_x,
-                    ry + if use_ttf { 19 } else { 19 },
+                    ry + 19,
                     &sz_s,
                     10,
                     sub_fg,
@@ -1510,21 +1674,24 @@ impl MediaPlayerApp {
                 });
             }
 
-            // Sleek macOS overlay pill scrollbar along sidebar right edge
-            let sb_x = ox + SIDEBAR_W - 9;
+            // Sleek macOS overlay pill scrollbar along sidebar right edge (shown whenever items fill or exceed viewport)
+            let sb_x = ox + SIDEBAR_W - 10;
             let sb_y = list_y0;
             let sb_h = list_h;
-            let sb_hov = mx_ptr >= sb_x.saturating_sub(4)
-                && mx_ptr < ox + SIDEBAR_W
-                && my_ptr >= sb_y
-                && my_ptr < sb_y + sb_h;
+            self.sidebar_sb_rect = (sb_x.saturating_sub(4), sb_y, 14, sb_h);
+            let sb_hov = self.hovered == HoverTarget::Scrollbar;
+            let sb_total = if idxs.len() == max_rows && !idxs.is_empty() {
+                idxs.len() + 1
+            } else {
+                idxs.len()
+            };
             fb.draw_apple_scrollbar(
                 sb_x,
                 sb_y,
                 sb_h,
                 self.scroll_idx,
                 max_rows,
-                idxs.len(),
+                sb_total,
                 sb_hov,
                 dark_ui,
             );
@@ -1548,13 +1715,16 @@ impl MediaPlayerApp {
                                  active: bool,
                                  hov: bool| {
             let (bg, alpha, fg) = if active {
-                (accent, 210u8, color::WHITE)
+                (if hov { accent.lighten(20) } else { accent }, 218u8, color::WHITE)
             } else if hov {
-                (color::WHITE, 38u8, color::WHITE)
+                (color::WHITE, 46u8, color::WHITE)
             } else {
                 (color::WHITE, 20u8, Color::rgb(218, 224, 236))
             };
             fb.fill_rounded_rect_alpha(x, y, w, h, 7, bg, alpha);
+            if hov {
+                fb.draw_rounded_rect_outline_alpha(x, y, w, h, 7, color::WHITE, 64);
+            }
             let tw = ttf::text_width_px(lbl, 11);
             let tx = x + w.saturating_sub(tw) / 2;
             ttf::draw_str(fb, tx, y + if use_ttf { 5 } else { 7 }, lbl, 11, fg, w);
@@ -1562,7 +1732,7 @@ impl MediaPlayerApp {
 
         let lib_lbl = i18n::tr("Lib", "库");
         let lib_w = (ttf::text_width_px(lib_lbl, 11) + 14).max(32);
-        let lib_hov = mx_ptr >= hx && mx_ptr < hx + lib_w && my_ptr >= tb_y && my_ptr < tb_y + tb_h;
+        let lib_hov = self.hovered == HoverTarget::ToolbarToggleSidebar;
         draw_frosted_pill(fb, hx, tb_y, lib_w, tb_h, lib_lbl, false, lib_hov);
         self.clicks.push(ClickRegion {
             x: hx,
@@ -1575,7 +1745,7 @@ impl MediaPlayerApp {
 
         let gal_lbl = i18n::tr("Photos", "相册");
         let gal_w = (ttf::text_width_px(gal_lbl, 11) + 14).max(44);
-        let gal_hov = mx_ptr >= hx && mx_ptr < hx + gal_w && my_ptr >= tb_y && my_ptr < tb_y + tb_h;
+        let gal_hov = self.hovered == HoverTarget::ToolbarToggleGallery;
         draw_frosted_pill(fb, hx, tb_y, gal_w, tb_h, gal_lbl, self.gallery_mode, gal_hov);
         self.clicks.push(ClickRegion {
             x: hx,
@@ -1595,10 +1765,7 @@ impl MediaPlayerApp {
             let drop_lbl = i18n::tr("AirPlay", "投送");
             let drop_w = (ttf::text_width_px(drop_lbl, 11) + 16).max(46);
             right_edge = right_edge.saturating_sub(drop_w);
-            let hov = mx_ptr >= right_edge
-                && mx_ptr < right_edge + drop_w
-                && my_ptr >= tb_y
-                && my_ptr < tb_y + tb_h;
+            let hov = self.hovered == HoverTarget::ToolbarAirDrop;
             draw_frosted_pill(fb, right_edge, tb_y, drop_w, tb_h, drop_lbl, false, hov);
             self.clicks.push(ClickRegion {
                 x: right_edge,
@@ -1615,10 +1782,7 @@ impl MediaPlayerApp {
             let plug_lbl = i18n::tr("+Codec", "+装插件");
             let plug_w = (ttf::text_width_px(plug_lbl, 11) + 14).max(48);
             right_edge = right_edge.saturating_sub(plug_w);
-            let hov = mx_ptr >= right_edge
-                && mx_ptr < right_edge + plug_w
-                && my_ptr >= tb_y
-                && my_ptr < tb_y + tb_h;
+            let hov = self.hovered == HoverTarget::ToolbarInstallCodec;
             draw_frosted_pill(fb, right_edge, tb_y, plug_w, tb_h, plug_lbl, false, hov);
             self.clicks.push(ClickRegion {
                 x: right_edge,
@@ -1634,10 +1798,7 @@ impl MediaPlayerApp {
             let cc_lbl = if !self.subtitles.is_empty() { "CC*" } else { "CC" };
             let cc_w = (ttf::text_width_px(cc_lbl, 11) + 14).max(34);
             right_edge = right_edge.saturating_sub(cc_w);
-            let hov = mx_ptr >= right_edge
-                && mx_ptr < right_edge + cc_w
-                && my_ptr >= tb_y
-                && my_ptr < tb_y + tb_h;
+            let hov = self.hovered == HoverTarget::ToolbarCc;
             draw_frosted_pill(
                 fb,
                 right_edge,
@@ -1662,10 +1823,7 @@ impl MediaPlayerApp {
             let bg_lbl = i18n::tr("Set BG", "设为壁纸");
             let bg_w = (ttf::text_width_px(bg_lbl, 11) + 14).max(52);
             right_edge = right_edge.saturating_sub(bg_w);
-            let hov = mx_ptr >= right_edge
-                && mx_ptr < right_edge + bg_w
-                && my_ptr >= tb_y
-                && my_ptr < tb_y + tb_h;
+            let hov = self.hovered == HoverTarget::ToolbarSetWallpaper;
             draw_frosted_pill(fb, right_edge, tb_y, bg_w, tb_h, bg_lbl, false, hov);
             self.clicks.push(ClickRegion {
                 x: right_edge,
@@ -1679,10 +1837,7 @@ impl MediaPlayerApp {
             let rot_lbl = i18n::tr("Rot90", "旋转");
             let rot_w = (ttf::text_width_px(rot_lbl, 11) + 14).max(40);
             right_edge = right_edge.saturating_sub(rot_w);
-            let hov = mx_ptr >= right_edge
-                && mx_ptr < right_edge + rot_w
-                && my_ptr >= tb_y
-                && my_ptr < tb_y + tb_h;
+            let hov = self.hovered == HoverTarget::ToolbarRotate;
             draw_frosted_pill(fb, right_edge, tb_y, rot_w, tb_h, rot_lbl, false, hov);
             self.clicks.push(ClickRegion {
                 x: right_edge,
@@ -1696,10 +1851,7 @@ impl MediaPlayerApp {
             let edit_lbl = i18n::tr("Edit", "编辑");
             let edit_w = (ttf::text_width_px(edit_lbl, 11) + 14).max(40);
             right_edge = right_edge.saturating_sub(edit_w);
-            let hov = mx_ptr >= right_edge
-                && mx_ptr < right_edge + edit_w
-                && my_ptr >= tb_y
-                && my_ptr < tb_y + tb_h;
+            let hov = self.hovered == HoverTarget::ToolbarEdit;
             draw_frosted_pill(fb, right_edge, tb_y, edit_w, tb_h, edit_lbl, false, hov);
             self.clicks.push(ClickRegion {
                 x: right_edge,
@@ -1808,6 +1960,8 @@ impl MediaPlayerApp {
                     ttf::draw_str(fb, cx + 8, cy + 69, src_lbl, 10, Color::rgb(134, 144, 166), cell_w.saturating_sub(16));
                     if sel {
                         fb.draw_rounded_rect_outline(cx, cy, cell_w, cell_h, 10, accent);
+                    } else if self.hovered == HoverTarget::GalleryItem(lib_idx) {
+                        fb.draw_rounded_rect_outline_alpha(cx, cy, cell_w, cell_h, 10, color::WHITE, 96);
                     }
                     self.clicks.push(ClickRegion {
                         x: cx,
@@ -2049,7 +2203,18 @@ impl MediaPlayerApp {
                             let btn_w = (font::text_width(btn_lbl) + 24).min(card_w - 32);
                             let btn_x = cx + (card_w.saturating_sub(btn_w)) / 2;
                             let btn_y = cy + card_h.saturating_sub(44);
-                            fb.fill_rounded_rect(btn_x, btn_y, btn_w, 28, 8, accent);
+                            let inst_hov = self.hovered == HoverTarget::InstallCard;
+                            fb.fill_rounded_rect(
+                                btn_x,
+                                btn_y,
+                                btn_w,
+                                28,
+                                8,
+                                if inst_hov { accent.lighten(20) } else { accent },
+                            );
+                            if inst_hov {
+                                fb.draw_rounded_rect_outline_alpha(btn_x, btn_y, btn_w, 28, 8, color::WHITE, 96);
+                            }
                             fb.draw_str_centered(btn_x, btn_y + 9, btn_w, btn_lbl, color::WHITE, None);
                             self.clicks.push(ClickRegion {
                                 x: btn_x,
@@ -2127,10 +2292,7 @@ impl MediaPlayerApp {
             ts_col,
             ts_pad,
         );
-        let scrub_hov = mx_ptr >= bar_x.saturating_sub(4)
-            && mx_ptr <= bar_x + bar_w + 4
-            && my_ptr >= scrub_y.saturating_sub(2)
-            && my_ptr < scrub_y + 16;
+        let scrub_hov = self.hovered == HoverTarget::ScrubBar;
         fb.draw_apple_slider(bar_x, scrub_y, bar_w, progress_pct as u8, accent, scrub_hov, true);
         self.clicks.push(ClickRegion {
             x: bar_x,
@@ -2160,10 +2322,7 @@ impl MediaPlayerApp {
             let vbar_x = rx;
             let vbar_y = row_cy.saturating_sub(7);
             let eff_vol = if muted { 0u8 } else { self.volume_pct };
-            let vol_hov = mx_ptr >= vbar_x.saturating_sub(4)
-                && mx_ptr <= vbar_x + vbar_w + 4
-                && my_ptr >= vbar_y.saturating_sub(2)
-                && my_ptr < vbar_y + 16;
+            let vol_hov = self.hovered == HoverTarget::VolumeBar;
             fb.draw_apple_slider(
                 vbar_x,
                 vbar_y,
@@ -2185,12 +2344,15 @@ impl MediaPlayerApp {
             // Mute/Speaker icon button
             let mute_w = 22usize;
             rx = rx.saturating_sub(mute_w);
-            let mute_hov = mx_ptr >= rx && mx_ptr < rx + mute_w && my_ptr >= pill_y && my_ptr < pill_y + pill_h;
+            let mute_hov = self.hovered == HoverTarget::TransportMute;
             if mute_hov {
-                fb.fill_rounded_rect_alpha(rx, pill_y, mute_w, pill_h, 6, color::WHITE, 28);
+                fb.fill_rounded_rect_alpha(rx, pill_y, mute_w, pill_h, 6, color::WHITE, 36);
+                fb.draw_rounded_rect_outline_alpha(rx, pill_y, mute_w, pill_h, 6, color::WHITE, 56);
             }
             let spk_col = if muted || self.volume_pct == 0 {
                 accent
+            } else if mute_hov {
+                color::WHITE
             } else {
                 Color::rgb(206, 214, 230)
             };
@@ -2208,16 +2370,19 @@ impl MediaPlayerApp {
         // Single Repeat/Mode pill
         if rx > stage_x + 150 {
             rx = rx.saturating_sub(md_w);
-            let md_hov = mx_ptr >= rx && mx_ptr < rx + md_w && my_ptr >= pill_y && my_ptr < pill_y + pill_h;
+            let md_hov = self.hovered == HoverTarget::TransportRepeat;
             let md_active = self.playback_mode != PlaybackMode::Off;
             let (bg, alpha, fg) = if md_active {
-                (accent, if md_hov { 64u8 } else { 44u8 }, Color::rgb(255, 134, 152))
+                (accent, if md_hov { 76u8 } else { 44u8 }, Color::rgb(255, 134, 152))
             } else if md_hov {
-                (color::WHITE, 34u8, color::WHITE)
+                (color::WHITE, 42u8, color::WHITE)
             } else {
                 (color::WHITE, 18u8, Color::rgb(174, 184, 202))
             };
             fb.fill_rounded_rect_alpha(rx, pill_y, md_w, pill_h, 6, bg, alpha);
+            if md_hov {
+                fb.draw_rounded_rect_outline_alpha(rx, pill_y, md_w, pill_h, 6, color::WHITE, 64);
+            }
             let tw = ttf::text_width_px(md_lbl, 11);
             ttf::draw_str(fb, rx + md_w.saturating_sub(tw) / 2, pill_y + if use_ttf { 5 } else { 7 }, md_lbl, 11, fg, md_w);
             self.clicks.push(ClickRegion {
@@ -2233,16 +2398,19 @@ impl MediaPlayerApp {
         // Single 1.0x Speed pill
         if rx > stage_x + 140 {
             rx = rx.saturating_sub(sp_w);
-            let sp_hov = mx_ptr >= rx && mx_ptr < rx + sp_w && my_ptr >= pill_y && my_ptr < pill_y + pill_h;
+            let sp_hov = self.hovered == HoverTarget::TransportSpeed;
             let sp_mod = self.speed_q2 != 4;
             let (bg, alpha, fg) = if sp_mod {
-                (accent, if sp_hov { 64u8 } else { 44u8 }, Color::rgb(255, 134, 152))
+                (accent, if sp_hov { 76u8 } else { 44u8 }, Color::rgb(255, 134, 152))
             } else if sp_hov {
-                (color::WHITE, 34u8, color::WHITE)
+                (color::WHITE, 42u8, color::WHITE)
             } else {
                 (color::WHITE, 18u8, Color::rgb(194, 204, 222))
             };
             fb.fill_rounded_rect_alpha(rx, pill_y, sp_w, pill_h, 6, bg, alpha);
+            if sp_hov {
+                fb.draw_rounded_rect_outline_alpha(rx, pill_y, sp_w, pill_h, 6, color::WHITE, 64);
+            }
             let tw = ttf::text_width_px(sp_lbl, 11);
             ttf::draw_str(fb, rx + sp_w.saturating_sub(tw) / 2, pill_y + if use_ttf { 5 } else { 7 }, sp_lbl, 11, fg, sp_w);
             self.clicks.push(ClickRegion {
@@ -2270,7 +2438,7 @@ impl MediaPlayerApp {
             let sl_w = (ttf::text_width_px(sl_lbl, 11) + 14).max(44);
             let sl_x = stage_x + 14;
             if sl_x + sl_w + 8 <= cluster_x {
-                let hov = mx_ptr >= sl_x && mx_ptr < sl_x + sl_w && my_ptr >= pill_y && my_ptr < pill_y + pill_h;
+                let hov = self.hovered == HoverTarget::TransportSlideshow;
                 draw_frosted_pill(fb, sl_x, pill_y, sl_w, pill_h, sl_lbl, self.slideshow, hov);
                 self.clicks.push(ClickRegion {
                     x: sl_x,
@@ -2285,9 +2453,9 @@ impl MediaPlayerApp {
         // Prev button
         let prev_x = cluster_x;
         let prev_y = row_cy.saturating_sub(14);
-        let prev_hov = mx_ptr >= prev_x && mx_ptr < prev_x + prev_w && my_ptr >= prev_y && my_ptr < prev_y + 28;
+        let prev_hov = self.hovered == HoverTarget::TransportPrev;
         if prev_hov {
-            fb.draw_circle_aa_alpha((prev_x + 14) as isize * 2, row_cy as isize * 2, 26, color::WHITE, 28);
+            fb.draw_circle_aa_alpha((prev_x + 14) as isize * 2, row_cy as isize * 2, 26, color::WHITE, 38);
         }
         draw_prev_glyph(fb, prev_x + 14, row_cy, if prev_hov { color::WHITE } else { Color::rgb(212, 220, 236) });
         self.clicks.push(ClickRegion {
@@ -2301,7 +2469,7 @@ impl MediaPlayerApp {
         // Prominent Circular Play/Pause button (32x32 crisp white Apple button)
         let play_x = prev_x + prev_w + t_gap;
         let play_y = row_cy.saturating_sub(play_d / 2);
-        let play_hov = mx_ptr >= play_x && mx_ptr < play_x + play_d && my_ptr >= play_y && my_ptr < play_y + play_d;
+        let play_hov = self.hovered == HoverTarget::TransportPlay;
         let pcx2 = (play_x + play_d / 2) as isize * 2;
         let pcy2 = row_cy as isize * 2;
         fb.draw_circle_aa_alpha(pcx2, pcy2 + 3, 33, Color::rgb(0, 0, 0), 82);
@@ -2313,6 +2481,9 @@ impl MediaPlayerApp {
             if play_hov { Color::rgb(246, 248, 255) } else { Color::rgb(228, 234, 244) },
             255,
         );
+        if play_hov {
+            fb.draw_ring_aa(pcx2, pcy2, 34, 32, color::WHITE, 96);
+        }
         let glyph_dark = Color::rgb(18, 20, 28);
         if self.playing {
             draw_pause_glyph(fb, play_x + play_d / 2, row_cy, 6, glyph_dark);
@@ -2330,9 +2501,9 @@ impl MediaPlayerApp {
         // Next button
         let next_x = play_x + play_d + t_gap;
         let next_y = row_cy.saturating_sub(14);
-        let next_hov = mx_ptr >= next_x && mx_ptr < next_x + next_w && my_ptr >= next_y && my_ptr < next_y + 28;
+        let next_hov = self.hovered == HoverTarget::TransportNext;
         if next_hov {
-            fb.draw_circle_aa_alpha((next_x + 14) as isize * 2, row_cy as isize * 2, 26, color::WHITE, 28);
+            fb.draw_circle_aa_alpha((next_x + 14) as isize * 2, row_cy as isize * 2, 26, color::WHITE, 38);
         }
         draw_next_glyph(fb, next_x + 14, row_cy, if next_hov { color::WHITE } else { Color::rgb(212, 220, 236) });
         self.clicks.push(ClickRegion {

@@ -18,8 +18,10 @@ pub const TAB_LABELS: [&str; APP_COUNT] = [
 pub const MACOS_MENU_BAR_H: usize = 26;
 pub const MACOS_DOCK_AREA_H: usize = 68;
 pub const IPADOS_STATUS_H: usize = 26;
-pub const IPADOS_DOCK_AREA_H: usize = 82;
+pub const IPADOS_DOCK_AREA_H: usize = 88;
 pub const IPADOS_STAGE_W: usize = 108;
+const IPADOS_STAGE_LABEL_Y: usize = IPADOS_STATUS_H + 14;
+const IPADOS_STAGE_START_Y: usize = IPADOS_STATUS_H + 30;
 pub const IOS_STATUS_H: usize = 42;
 pub const IOS_APP_HEADER_H: usize = 30;
 pub const IOS_HOME_BAR_H: usize = 22;
@@ -27,6 +29,8 @@ pub const CLASSIC_TASKBAR_H: usize = 36;
 pub const TERMINAL_BAR_H: usize = 22;
 
 const IOS_DOCK_APPS: [usize; 4] = [9, 10, 11, 1]; // Chrome, QQ, Media, Terminal
+const IOS_HOME_GRID_COUNT: usize = APP_COUNT - IOS_DOCK_APPS.len(); // 9 unique apps -> symmetrical 3x3 grid
+const IOS_BATTERY_PCT: usize = 96;
 
 pub fn short_app_label(idx: usize) -> &'static str {
     if i18n::is_zh() {
@@ -311,17 +315,34 @@ pub fn ios_app_rect(w: usize, h: usize) -> (usize, usize, usize, usize) {
 }
 
 fn draw_battery_icon(fb: &mut Framebuffer, x: usize, y: usize, pct: usize, fg: Color) {
-    let bw = 22usize;
+    let bw = 24usize;
     let bh = 11usize;
     fb.draw_rounded_rect_outline_alpha(x, y, bw, bh, 3, fg, 210);
     fb.fill_rect_alpha(x + bw, y + 3, 2, 5, fg, 190);
-    let inner_w = ((bw.saturating_sub(4) * pct.min(100)) / 100).max(2);
+    let inner_max = bw.saturating_sub(4);
+    let inner_w = if pct >= 100 {
+        inner_max
+    } else {
+        ((inner_max * pct) / 100).min(inner_max.saturating_sub(1)).max(2)
+    };
     let fill_col = if pct <= 20 {
         color::DOT_RED
     } else {
         Color::rgb(52, 211, 102)
     };
     fb.fill_rounded_rect(x + 2, y + 2, inner_w, bh - 4, 2, fill_col);
+}
+
+/// Draws a miniature Apple vector keyboard outline glyph (rounded 16x10 frame with keycap dots).
+fn draw_mini_keyboard_icon(fb: &mut Framebuffer, x: usize, y: usize, fg: Color) {
+    fb.draw_rounded_rect_outline_alpha(x, y, 16, 10, 2, fg, 228);
+    for col in 0..4usize {
+        fb.fill_rect_alpha(x + 3 + col * 3, y + 3, 2, 1, fg, 218);
+    }
+    for col in 0..3usize {
+        fb.fill_rect_alpha(x + 4 + col * 3, y + 5, 2, 1, fg, 206);
+    }
+    fb.fill_rect_alpha(x + 5, y + 7, 6, 1, fg, 228);
 }
 
 fn draw_signal_bars(fb: &mut Framebuffer, x: usize, y: usize, fg: Color) {
@@ -408,10 +429,10 @@ fn macos_tray_layout(w: usize) -> TrayLayout {
     let find_x = cc_x.saturating_sub(find_w + 6);
     let dt_w = 24usize;
     let dt_x = find_x.saturating_sub(dt_w + 6);
-    let lang_w = 24usize;
+    let lang_w = 26usize;
     let lang_x = dt_x.saturating_sub(lang_w + 6);
     let wifi_x = lang_x.saturating_sub(24);
-    let space_w = 28usize;
+    let space_w = 32usize;
     let space_x = wifi_x.saturating_sub(space_w + 8);
     TrayLayout {
         clock_x,
@@ -649,10 +670,11 @@ pub fn draw_macos_menubar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) 
         } else {
             icon_col
         };
+        let tray_ty = if use_ttf { 7usize } else { 9usize };
         if is_light && !ctx.mission_control_open {
-            ttf::draw_str(fb, sp_tx, if use_ttf { 7 } else { 9 }, sp_lbl, 12, sp_fg, tray.space_w);
+            ttf::draw_str(fb, sp_tx, tray_ty, sp_lbl, 12, sp_fg, tray.space_w);
         } else {
-            ttf::draw_str_shadowed(fb, sp_tx, if use_ttf { 7 } else { 9 }, sp_lbl, 12, sp_fg, 110, tray.space_w);
+            ttf::draw_str_shadowed(fb, sp_tx, tray_ty, sp_lbl, 12, sp_fg, 110, tray.space_w);
         }
     }
 
@@ -666,26 +688,31 @@ pub fn draw_macos_menubar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) 
         icons::draw_wifi_icon(fb, tray.wifi_x, 8, net_active, icon_col);
 
         let lang_hovered = in_bar && mx_ptr >= tray.lang_x && mx_ptr < tray.lang_x + tray.lang_w;
+        let pill_x = tray.lang_x + 1;
+        let pill_y = 5usize;
+        let pill_w = tray.lang_w.saturating_sub(2);
+        let pill_h = MACOS_MENU_BAR_H - 10;
         if ctx.ime_enabled {
             fb.fill_rounded_rect_alpha(
-                tray.lang_x,
-                3,
-                tray.lang_w,
-                MACOS_MENU_BAR_H - 6,
-                5,
+                pill_x,
+                pill_y,
+                pill_w,
+                pill_h,
+                4,
                 Color::rgb(16, 185, 129),
-                215,
+                220,
             );
-        } else if lang_hovered {
-            fb.fill_rounded_rect_alpha(
-                tray.lang_x,
-                3,
-                tray.lang_w,
-                MACOS_MENU_BAR_H - 6,
-                5,
-                hover_col,
-                hover_alpha,
-            );
+            fb.draw_rounded_rect_outline_alpha(pill_x, pill_y, pill_w, pill_h, 4, color::WHITE, 48);
+        } else {
+            let pill_fill_a = if lang_hovered {
+                hover_alpha
+            } else if is_light {
+                10
+            } else {
+                14
+            };
+            fb.fill_rounded_rect_alpha(pill_x, pill_y, pill_w, pill_h, 4, hover_col, pill_fill_a);
+            fb.draw_rounded_rect_outline_alpha(pill_x, pill_y, pill_w, pill_h, 4, hover_col, 36);
         }
         let lang_lbl = if ctx.ime_enabled {
             "拼"
@@ -699,10 +726,11 @@ pub fn draw_macos_menubar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) 
         } else {
             icon_col
         };
+        let tray_ty = if use_ttf { 7usize } else { 9usize };
         if is_light && !ctx.ime_enabled {
-            ttf::draw_str(fb, lang_tx, if use_ttf { 7 } else { 9 }, lang_lbl, 12, lang_fg, tray.lang_w);
+            ttf::draw_str(fb, lang_tx, tray_ty, lang_lbl, 12, lang_fg, tray.lang_w);
         } else {
-            ttf::draw_str_shadowed(fb, lang_tx, if use_ttf { 7 } else { 9 }, lang_lbl, 12, lang_fg, 110, tray.lang_w);
+            ttf::draw_str_shadowed(fb, lang_tx, tray_ty, lang_lbl, 12, lang_fg, 110, tray.lang_w);
         }
 
         let dt_hovered = in_bar && mx_ptr >= tray.dt_x && mx_ptr < tray.dt_x + tray.dt_w;
@@ -859,7 +887,7 @@ impl UiShellPlugin for MacOsPlugin {
             ctx.pal.desktop_bottom,
         );
         if ctx.screen_w >= 640 && ctx.screen_h >= 460 {
-            let brand = "WMOS v67.0.0 Apple Unified Commercial OS // F1 Find | F2 Device | F3 Theme | F4 Desktop | F5 Apps | F6 Spaces";
+            let brand = "WMOS v68.0.0 Apple Unified Commercial OS // F1 Find | F2 Device | F3 Theme | F4 Desktop | F5 Apps | F6 Spaces";
             let bw = font::text_width(brand);
             let bx = ctx.screen_w.saturating_sub(bw) / 2;
             fb.draw_str_shadowed(bx, MACOS_MENU_BAR_H + 8, bw, brand, ctx.pal.text_muted);
@@ -893,23 +921,23 @@ impl UiShellPlugin for MacOsPlugin {
         let sep_x = dock_tile_x(dock_x, tile, gap, DOCK_SEP_AFTER) + tile + (gap + DOCK_SEP_W) / 2;
         fb.fill_rect_alpha(
             sep_x,
-            dock_y + 10,
+            dock_y + 9,
             1,
-            dock_h.saturating_sub(22),
+            dock_h.saturating_sub(18),
             if is_light {
                 Color::rgb(64, 70, 84)
             } else {
                 color::WHITE
             },
-            if is_light { 74 } else { 78 },
+            if is_light { 96 } else { 112 },
         );
         fb.fill_rect_alpha(
             sep_x + 1,
-            dock_y + 10,
+            dock_y + 9,
             1,
-            dock_h.saturating_sub(22),
+            dock_h.saturating_sub(18),
             Color::rgb(0, 0, 0),
-            if is_light { 18 } else { 32 },
+            if is_light { 24 } else { 42 },
         );
 
         let (mx, my) = ctx.mouse_pos;
@@ -1180,8 +1208,8 @@ fn ipados_dock_geom(w: usize, h: usize) -> (usize, usize, usize, usize, usize, u
     let dock_w = APP_COUNT * tile + (APP_COUNT - 1) * gap + DOCK_SEP_W + IPADOS_DOCK_PAD * 2;
     let dock_h = tile + 16;
     let dock_x = w.saturating_sub(dock_w) / 2;
-    // Home Indicator sits at h - 8 (height 4): dock bottom at h - 22 gives 14px (>= 12px) clearance.
-    let dock_y = h.saturating_sub(dock_h + 22);
+    // Home Indicator sits at h - 8 (height 4): dock bottom at h - 24 gives a clean 16px (>= 12px visible) clearance.
+    let dock_y = h.saturating_sub(dock_h + 24);
     (dock_x, dock_y, dock_w, dock_h, tile, gap)
 }
 
@@ -1321,13 +1349,11 @@ pub fn draw_ipados_statusbar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_
     } else if kb_hovered {
         fb.fill_rounded_rect_alpha(lay.kb_x, 4, 24, 18, 5, hover_col, hover_alpha);
     }
-    fb.draw_str_centered(
-        lay.kb_x,
-        9,
-        24,
-        "KB",
+    draw_mini_keyboard_icon(
+        fb,
+        lay.kb_x + 4,
+        8,
         if ctx.vkb_open { color::WHITE } else { fg },
-        None,
     );
 
     let lang_hovered = in_bar && mx_ptr >= lay.lang_x && mx_ptr < lay.lang_x + 24;
@@ -1428,11 +1454,11 @@ impl UiShellPlugin for IpadOsPlugin {
             let card_w = IPADOS_STAGE_W.saturating_sub(16);
             let card_h = 82usize;
             let gap = 12usize;
-            let start_y = IPADOS_STATUS_H + 22;
+            let start_y = IPADOS_STAGE_START_Y;
 
             fb.draw_str_centered_shadowed(
                 card_x,
-                IPADOS_STATUS_H + 6,
+                IPADOS_STAGE_LABEL_Y,
                 card_w,
                 i18n::tr("Stage", "台前调度"),
                 Color::rgb(228, 236, 250),
@@ -1566,7 +1592,7 @@ impl UiShellPlugin for IpadOsPlugin {
 
         // 2. Touch-Sized iPadOS 18 Floating Frosted Glass Dock (>= 12px clearance above Home Indicator)
         let (dock_x, dock_y, dock_w, dock_h, tile, gap) = ipados_dock_geom(w, h);
-        fb.draw_soft_shadow(dock_x, dock_y, dock_w, dock_h, 20, 14, 6, 132);
+        fb.draw_soft_shadow(dock_x, dock_y, dock_w, dock_h, 20, 10, 4, 118);
         fb.draw_glass_panel(
             dock_x,
             dock_y,
@@ -1585,15 +1611,23 @@ impl UiShellPlugin for IpadOsPlugin {
             + (gap + DOCK_SEP_W) / 2;
         fb.fill_rect_alpha(
             sep_x,
-            dock_y + 11,
+            dock_y + 10,
             1,
-            dock_h.saturating_sub(22),
+            dock_h.saturating_sub(20),
             if is_light {
                 Color::rgb(64, 70, 84)
             } else {
                 color::WHITE
             },
-            if is_light { 74 } else { 78 },
+            if is_light { 96 } else { 112 },
+        );
+        fb.fill_rect_alpha(
+            sep_x + 1,
+            dock_y + 10,
+            1,
+            dock_h.saturating_sub(20),
+            Color::rgb(0, 0, 0),
+            if is_light { 24 } else { 42 },
         );
 
         let in_dock_y = my >= dock_y.saturating_sub(8) && my < dock_y + dock_h;
@@ -1701,7 +1735,7 @@ impl UiShellPlugin for IpadOsPlugin {
             let card_w = IPADOS_STAGE_W.saturating_sub(16);
             let card_h = 82usize;
             let gap = 12usize;
-            let start_y = IPADOS_STATUS_H + 22;
+            let start_y = IPADOS_STAGE_START_Y;
             for (slot, &app_idx) in apps.iter().enumerate() {
                 let cy = start_y + slot * (card_h + gap);
                 if cy + card_h + 16 >= h.saturating_sub(IPADOS_DOCK_AREA_H) {
@@ -1731,6 +1765,34 @@ impl UiShellPlugin for IpadOsPlugin {
 // iOS 18 Smartphone Shell (Dynamic Island + SpringBoard Widgets + App Switcher)
 // ============================================================================
 
+/// Returns the 9 non-Dock apps from `ios_order` (preserving user reorder) for Page 0 SpringBoard's
+/// symmetrical 3x3 grid, paired with each entry's original `ios_order` slot index for Edit Mode.
+fn ios_home_grid_apps(ios_order: &[usize; APP_COUNT]) -> [(usize, usize); IOS_HOME_GRID_COUNT] {
+    let mut out = [(0usize, 0usize); IOS_HOME_GRID_COUNT];
+    let mut n = 0usize;
+    for (orig_slot, &raw_idx) in ios_order.iter().enumerate() {
+        let app_idx = raw_idx.min(APP_COUNT - 1);
+        if IOS_DOCK_APPS.contains(&app_idx) {
+            continue;
+        }
+        if n < IOS_HOME_GRID_COUNT {
+            out[n] = (orig_slot, app_idx);
+            n += 1;
+        }
+    }
+    out
+}
+
+/// Draws an app icon on iOS SpringBoard using the authentic iOS Blue Folder icon for Files (`idx == 2`).
+#[inline]
+fn draw_ios_app_icon(fb: &mut Framebuffer, x: usize, y: usize, sz: usize, idx: usize) {
+    if idx == 2 {
+        icons::draw_ios_files_icon(fb, x, y, sz);
+    } else {
+        icons::draw_dock_icon(fb, x, y, sz, idx);
+    }
+}
+
 struct IosSpringBoardGeom {
     pad: usize,
     widget_y: usize,
@@ -1741,6 +1803,7 @@ struct IosSpringBoardGeom {
     cell_w: usize,
     cell_h: usize,
     icon_sz: usize,
+    dots_y: usize,
     spot_x: usize,
     spot_y: usize,
     spot_w: usize,
@@ -1802,22 +1865,26 @@ fn ios_springboard_geom(vw: usize, vh: usize) -> IosSpringBoardGeom {
     let spot_x = vw.saturating_sub(spot_w) / 2;
     let spot_y = dock_y.saturating_sub(spot_h + 12);
 
-    // 4-row grid fits all APP_COUNT (13) apps harmoniously with no awkward gap above page dots
-    let grid_y = widget_y + widget_h + if vh >= 900 { 22 } else { 14 };
-    let dots_y = spot_y.saturating_sub(16);
-    let avail_h = dots_y.saturating_sub(grid_y + 8);
-    let rows = (APP_COUNT + 3) / 4; // 4 rows
-    let cell_h = (avail_h / rows).clamp(56, 126);
-    let cell_w = (vw.saturating_sub(pad * 2)) / 4;
-    let max_icon_by_h = cell_h.saturating_sub(22).max(32);
+    // Page indicator pill (12px tall, bottom at dots_y + 8) sits cleanly 18px above [Search] pill.
+    let dots_y = spot_y.saturating_sub(26);
+
+    // Symmetrical 3-column x 3-row Apple grid for the 9 unique non-Dock apps (zero orphan Row 4).
+    let base_grid_y = widget_y + widget_h + if vh >= 900 { 28 } else { 18 };
+    let avail_h = dots_y.saturating_sub(base_grid_y + 18);
+    let rows = 3usize;
+    let cell_h = (avail_h / rows).clamp(56, 138);
+    let grid_total_h = cell_h * rows;
+    let grid_y = base_grid_y + avail_h.saturating_sub(grid_total_h) / 3;
+    let cell_w = (vw.saturating_sub(pad * 2)) / 3;
+    let max_icon_by_h = cell_h.saturating_sub(22).max(34);
     let icon_sz = if vw >= 580 {
-        64usize
+        68usize
     } else if vw >= 500 {
-        56usize
+        62usize
     } else {
-        48usize
+        54usize
     }
-    .min(cell_w.saturating_sub(14))
+    .min(cell_w.saturating_sub(24))
     .min(max_icon_by_h);
 
     IosSpringBoardGeom {
@@ -1830,6 +1897,7 @@ fn ios_springboard_geom(vw: usize, vh: usize) -> IosSpringBoardGeom {
         cell_w,
         cell_h,
         icon_sz,
+        dots_y,
         spot_x,
         spot_y,
         spot_w,
@@ -1972,8 +2040,8 @@ pub fn draw_ios_statusbar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) 
         let tx = dx + dw.saturating_sub(tw) / 2;
         ttf::draw_str(fb, tx, dy + if use_ttf { 5 } else { 7 }, done_lbl, 12, Color::rgb(18, 22, 32), dw);
     } else {
-        let bat_x = vx + vw.saturating_sub(42);
-        draw_battery_icon(fb, bat_x, vy + 15, 96, color::WHITE);
+        let bat_x = vx + vw.saturating_sub(44);
+        draw_battery_icon(fb, bat_x, vy + 15, IOS_BATTERY_PCT, color::WHITE);
         let wifi_x = bat_x.saturating_sub(20);
         icons::draw_wifi_icon(fb, wifi_x, vy + 16, net::is_up() || httpd::is_enabled(), color::WHITE);
         let sig_x = wifi_x.saturating_sub(20);
@@ -2010,12 +2078,12 @@ pub fn draw_ios_statusbar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) 
             let title_str = if ctx.now_playing_active && !ctx.now_playing_title.is_empty() {
                 ctx.now_playing_title
             } else {
-                "Sequoia Nocturne"
+                "WMOS Studio"
             };
             let sub_str = if ctx.now_playing_active && !ctx.now_playing_sub.is_empty() {
                 ctx.now_playing_sub
             } else {
-                "Ambient · Studio"
+                "WMOS Studio · MP3"
             };
             let t_fit = fit_str_px(title_str, text_w);
             let s_fit = fit_str_px(sub_str, text_w);
@@ -2260,7 +2328,7 @@ fn draw_ios_springboard(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>, vx: usi
 
             let mut date_s = StackBuf::<24>::new();
             let _ = write!(date_s, "{:04}-{:02}-{:02}", dt.year, dt.month, dt.day);
-            let date_y = wy0 + if g.widget_h >= 134 { 58 } else { 50 };
+            let date_y = wy0 + if g.widget_h >= 134 { 54 } else { 46 };
             let sub_fg = if is_light {
                 pal.text_muted
             } else {
@@ -2268,8 +2336,31 @@ fn draw_ios_springboard(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>, vx: usi
             };
             ttf::draw_str(fb, wx0 + 14, date_y, date_s.as_str(), 12, sub_fg, g.widget_w.saturating_sub(24));
 
-            // Quiet Apple status row at bottom: green Wi-Fi dot + Online + sleek battery 96%
-            let row_y = wy0 + g.widget_h.saturating_sub(28);
+            // Harmonious Continuity Sync subtitle + thin frosted divider (eliminates empty vertical dead void)
+            if g.widget_h >= 118 {
+                let sync_y = date_y + if g.widget_h >= 134 { 21 } else { 18 };
+                let sync_lbl = i18n::tr("macOS · iPadOS Sync Ready", "macOS · iPadOS 接力就绪");
+                let sync_fg = if is_light {
+                    pal.accent
+                } else {
+                    Color::rgb(142, 184, 238)
+                };
+                ttf::draw_str(fb, wx0 + 14, sync_y, sync_lbl, 11, sync_fg, g.widget_w.saturating_sub(24));
+                let div_y = wy0 + g.widget_h.saturating_sub(36);
+                if div_y > sync_y + 12 {
+                    fb.fill_rect_alpha(
+                        wx0 + 14,
+                        div_y,
+                        g.widget_w.saturating_sub(28),
+                        1,
+                        if is_light { Color::rgb(0, 0, 0) } else { color::WHITE },
+                        if is_light { 18 } else { 26 },
+                    );
+                }
+            }
+
+            // Quiet Apple status row at bottom: green Wi-Fi dot + Online + matching 96% battery
+            let row_y = wy0 + g.widget_h.saturating_sub(26);
             let net_up = net::is_up() || httpd::is_enabled();
             let dot_col = if net_up {
                 Color::rgb(52, 211, 102)
@@ -2282,21 +2373,23 @@ fn draw_ios_springboard(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>, vx: usi
             } else {
                 i18n::tr("Ready", "就绪")
             };
-            ttf::draw_str(fb, wx0 + 27, row_y, net_lbl, 11, clock_fg, g.widget_w.saturating_sub(86));
+            ttf::draw_str(fb, wx0 + 27, row_y, net_lbl, 11, clock_fg, g.widget_w.saturating_sub(88));
 
-            // Right-aligned capsule battery + 96%
-            let bat_w = 24usize;
+            // Right-aligned capsule battery + 96% (synced with status bar IOS_BATTERY_PCT)
+            let bat_w = 26usize;
             let bat_x = wx0 + g.widget_w.saturating_sub(bat_w + 12);
-            draw_battery_icon(fb, bat_x, row_y + 1, 96, clock_fg);
-            let pct_w = ttf::text_width_px("96%", 11);
+            draw_battery_icon(fb, bat_x, row_y + 1, IOS_BATTERY_PCT, clock_fg);
+            let mut pct_s = StackBuf::<8>::new();
+            let _ = write!(pct_s, "{}%", IOS_BATTERY_PCT);
+            let pct_w = ttf::text_width_px(pct_s.as_str(), 11);
             let pct_x = bat_x.saturating_sub(pct_w + 5);
             if pct_x > wx0 + 62 {
-                ttf::draw_str(fb, pct_x, row_y, "96%", 11, sub_fg, pct_w + 2);
+                ttf::draw_str(fb, pct_x, row_y, pct_s.as_str(), 11, sub_fg, pct_w + 2);
             }
         }
     }
 
-    // Right Widget: Borderless Frosted Liquid Glass r=22 Apple Music Widget with Interactive Controls
+    // Right Widget: Borderless Frosted Liquid Glass r=22 Apple Music Widget with Live Stream Sync
     let wx1 = wx0 + g.widget_w + g.widget_gap;
     fb.draw_soft_shadow(wx1, wy0, g.widget_w, g.widget_h, 22, 12, 5, 104);
     fb.draw_glass_panel(
@@ -2318,12 +2411,12 @@ fn draw_ios_springboard(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>, vx: usi
     let m_title = if ctx.now_playing_active && !ctx.now_playing_title.is_empty() {
         ctx.now_playing_title
     } else {
-        "Sequoia Nocturne"
+        "WMOS Studio"
     };
     let m_sub = if ctx.now_playing_active && !ctx.now_playing_sub.is_empty() {
         ctx.now_playing_sub
     } else {
-        "Ambient · Studio"
+        "WMOS Studio · MP3"
     };
     let text_x = wx1 + 12 + art_sz + 8;
     let text_w = (wx1 + g.widget_w).saturating_sub(text_x + 10);
@@ -2332,32 +2425,52 @@ fn draw_ios_springboard(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>, vx: usi
     ttf::draw_str_shadowed(fb, text_x, wy0 + 13, mt_fit.as_str(), 12, color::WHITE, 110, text_w);
     ttf::draw_str(fb, text_x, wy0 + 30, ms_fit.as_str(), 11, Color::rgb(242, 206, 224), text_w);
 
-    // Smooth rounded progress track + timestamps (01:12 / 03:45)
+    // Smooth rounded progress track + live audio stream timestamps (zero fake 01:12 / 03:45 mismatch!)
     let pbar_y = wy0 + 12 + art_sz + if g.widget_h >= 134 { 16 } else { 10 };
     let pbar_w = g.widget_w.saturating_sub(24);
     fb.fill_rounded_rect_alpha(wx1 + 12, pbar_y, pbar_w, 4, 2, color::WHITE, 56);
+    let st = crate::drivers::audio::stream_status();
     let pct = if ctx.now_playing_active {
         ctx.now_playing_pct.min(100)
+    } else if st.active && st.duration_ms > 0 {
+        ((st.pos_ms as usize * 100) / st.duration_ms as usize).min(100)
     } else {
-        32
+        0
     };
-    let fill_w = ((pbar_w * pct) / 100).max(8);
-    fb.fill_rounded_rect(wx1 + 12, pbar_y, fill_w, 4, 2, color::WHITE);
+    let fill_w = if pct == 0 {
+        0
+    } else {
+        ((pbar_w * pct) / 100).max(6)
+    };
+    if fill_w > 0 {
+        fb.fill_rounded_rect(wx1 + 12, pbar_y, fill_w, 4, 2, color::WHITE);
+    }
 
-    let elapsed_s = (225 * pct) / 100; // 03:45 = 225s -> 32% = 01:12
     let mut t_left = StackBuf::<12>::new();
-    let _ = write!(t_left, "{:02}:{:02}", elapsed_s / 60, elapsed_s % 60);
+    let mut t_right = StackBuf::<16>::new();
+    if st.active && st.duration_ms > 0 {
+        let cur_s = (st.pos_ms / 1000) as usize;
+        let tot_s = (st.duration_ms / 1000).max(1) as usize;
+        let _ = write!(t_left, "{:02}:{:02}", cur_s / 60, cur_s % 60);
+        let _ = write!(t_right, "{:02}:{:02}", tot_s / 60, tot_s % 60);
+    } else if ctx.now_playing_active {
+        let _ = write!(t_left, "{:02}%", pct);
+        let _ = write!(t_right, "MP3");
+    } else {
+        let _ = write!(t_left, "00:00");
+        let _ = write!(t_right, "{}", i18n::tr("Ready", "待播"));
+    }
     let ts_y = pbar_y + 7;
-    ttf::draw_str(fb, wx1 + 12, ts_y, t_left.as_str(), 10, Color::rgb(232, 204, 222), 40);
-    let tr_w = ttf::text_width_px("03:45", 10);
+    ttf::draw_str(fb, wx1 + 12, ts_y, t_left.as_str(), 10, Color::rgb(232, 204, 222), 44);
+    let tr_w = ttf::text_width_px(t_right.as_str(), 10);
     ttf::draw_str(
         fb,
         wx1 + g.widget_w.saturating_sub(tr_w + 12),
         ts_y,
-        "03:45",
+        t_right.as_str(),
         10,
         Color::rgb(212, 184, 204),
-        40,
+        48,
     );
 
     // Interactive Play/Pause & Next (>>) transport pills
@@ -2379,21 +2492,21 @@ fn draw_ios_springboard(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>, vx: usi
     fb.fill_rounded_rect_alpha(nx, ny, n_w, n_h, n_h / 2, color::WHITE, if n_hov { 82 } else { 52 });
     draw_vector_next_glyph(fb, nx + n_w / 2, ny + n_h / 2, 4, color::WHITE);
 
-    // 2. Rows 2-5: Page 0 = 4-Column SpringBoard App Grid (all 13 apps including Calendar #12!)
+    // 2. Rows 2-4: Page 0 = Symmetrical 3x3 SpringBoard Grid of the 9 unique non-Dock apps (zero Dock duplicates!)
     if ctx.ios_page == 0 {
-        for slot in 0..APP_COUNT {
-            let idx = ctx.ios_order[slot].min(APP_COUNT - 1);
-            let col = slot % 4;
-            let row = slot / 4;
+        let grid_apps = ios_home_grid_apps(&ctx.ios_order);
+        for (grid_slot, &(orig_slot, idx)) in grid_apps.iter().enumerate() {
+            let col = grid_slot % 3;
+            let row = grid_slot / 3;
             let cx = vx + g.pad + col * g.cell_w;
             let cy = vy + g.grid_y + row * g.cell_h;
             let ix = cx + g.cell_w.saturating_sub(g.icon_sz) / 2;
             let iy = cy + 2;
 
-            icons::draw_dock_icon(fb, ix, iy, g.icon_sz, idx);
+            draw_ios_app_icon(fb, ix, iy, g.icon_sz, idx);
 
             if ctx.ios_edit_mode {
-                let is_sel = ctx.ios_edit_selected == Some(slot);
+                let is_sel = ctx.ios_edit_selected == Some(orig_slot);
                 if is_sel {
                     let r = (g.icon_sz * 24 / 100).max(8);
                     fb.draw_squircle_rim_aa(
@@ -2437,13 +2550,13 @@ fn draw_ios_springboard(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>, vx: usi
                 );
             }
 
-            // Razor-sharp floating iOS 18 SpringBoard label with 1px dark drop shadow
+            // Razor-sharp floating iOS 18 SpringBoard label with crisp dark drop shadow over bright wallpaper stars
             let lbl = ios_app_label(idx);
-            let ly = iy + g.icon_sz + 5;
-            let max_lw = g.cell_w.saturating_sub(4);
+            let ly = iy + g.icon_sz + 6;
+            let max_lw = g.cell_w.saturating_sub(6);
             let lw = ttf::text_width_px(lbl, 11).min(max_lw);
             let lx = cx + g.cell_w.saturating_sub(lw) / 2;
-            ttf::draw_str_shadowed(fb, lx, ly, lbl, 11, color::WHITE, 175, max_lw);
+            ttf::draw_str_shadowed(fb, lx, ly, lbl, 11, color::WHITE, 200, max_lw);
         }
     } else {
         // Page 1: iOS 18 App Library Categorized Folders + Multi-Device Continuity Card
@@ -2454,7 +2567,7 @@ fn draw_ios_springboard(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>, vx: usi
         ];
         let f_gap = 12usize;
         let f_w = (vw.saturating_sub(g.pad * 2 + f_gap)) / 2;
-        let f_h = 136usize.min((g.spot_y.saturating_sub(g.grid_y + 24)) / 2);
+        let f_h = 136usize.min((g.dots_y.saturating_sub(g.grid_y + 20)) / 2);
         for (ci, &(cname, apps)) in cats.iter().enumerate() {
             let col = ci % 2;
             let row = ci / 2;
@@ -2481,14 +2594,19 @@ fn draw_ios_springboard(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>, vx: usi
             for (ai, &app_idx) in apps.iter().enumerate() {
                 let ax = gx0 + (ai % 2) * (sub_sz + sgap);
                 let ay = gy0 + (ai / 2) * (sub_sz + 8);
-                icons::draw_dock_icon(fb, ax, ay, sub_sz, app_idx);
+                draw_ios_app_icon(fb, ax, ay, sub_sz, app_idx);
             }
-            fb.draw_str_centered_shadowed(
-                fx + 4,
+            let clw = ttf::text_width_px(cname, 11).min(f_w.saturating_sub(10));
+            let clx = fx + f_w.saturating_sub(clw) / 2;
+            ttf::draw_str_shadowed(
+                fb,
+                clx,
                 fy + f_h.saturating_sub(18),
-                f_w - 8,
                 cname,
+                11,
                 color::WHITE,
+                200,
+                f_w.saturating_sub(10),
             );
         }
         // Bottom-Right Folder Slot: Apple Continuity Form-Factor Switcher Card
@@ -2535,8 +2653,8 @@ fn draw_ios_springboard(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>, vx: usi
         }
     }
 
-    // 2b. Page Indicator Dots (Page 1 Home / Page 2 App Library)
-    let dots_y = vy + g.spot_y.saturating_sub(16);
+    // 2b. Page Indicator Dots (Page 1 Home / Page 2 App Library — 18px clearance above [Search])
+    let dots_y = vy + g.dots_y;
     let dots_cx = vx + vw / 2;
     fb.fill_rounded_rect_alpha(dots_cx.saturating_sub(20), dots_y.saturating_sub(4), 40, 12, 6, Color::rgb(12, 16, 28), 96);
     for p in 0..2u8 {
@@ -2588,7 +2706,7 @@ fn draw_ios_springboard(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>, vx: usi
     for (slot, &app_idx) in IOS_DOCK_APPS.iter().enumerate() {
         let tx = dx + slot * slot_w + slot_w.saturating_sub(g.dock_icon) / 2;
         let ty = dy + g.dock_h.saturating_sub(g.dock_icon) / 2;
-        icons::draw_dock_icon(fb, tx, ty, g.dock_icon, app_idx);
+        draw_ios_app_icon(fb, tx, ty, g.dock_icon, app_idx);
     }
 }
 
@@ -2870,7 +2988,7 @@ impl UiShellPlugin for IosPlugin {
         }
 
         // Page Indicator Dots (toggle Page 0 Home <-> Page 1 App Library)
-        let dots_ry = g.spot_y.saturating_sub(16);
+        let dots_ry = g.dots_y;
         let dots_rcx = vw / 2;
         if ry >= dots_ry.saturating_sub(6)
             && ry < dots_ry + 12
@@ -2892,22 +3010,23 @@ impl UiShellPlugin for IosPlugin {
         }
 
         if ctx.ios_page == 0 {
-            // 4-Column x 4-Row SpringBoard App Icon Grid (all APP_COUNT = 13 apps)
-            let rows = (APP_COUNT + 3) / 4;
+            // Symmetrical 3-Column x 3-Row SpringBoard Grid (9 unique non-Dock apps — matches draw_ios_springboard 1:1)
+            let rows = 3usize;
             if ry >= g.grid_y
                 && ry < g.grid_y + rows * g.cell_h
                 && rx >= g.pad
-                && rx < g.pad + 4 * g.cell_w
+                && rx < g.pad + 3 * g.cell_w
             {
-                let col = ((rx - g.pad) / g.cell_w).min(3);
-                let row = ((ry - g.grid_y) / g.cell_h).min(rows - 1);
-                let slot = row * 4 + col;
-                if slot < APP_COUNT {
+                let col = ((rx - g.pad) / g.cell_w).min(2);
+                let row = ((ry - g.grid_y) / g.cell_h).min(2);
+                let grid_slot = row * 3 + col;
+                let grid_apps = ios_home_grid_apps(&ctx.ios_order);
+                if grid_slot < IOS_HOME_GRID_COUNT {
+                    let (orig_slot, app_idx) = grid_apps[grid_slot];
                     if ctx.ios_edit_mode {
-                        return ChromeHit::SpringBoardEditSlot(slot);
+                        return ChromeHit::SpringBoardEditSlot(orig_slot);
                     }
-                    let idx = ctx.ios_order[slot].min(APP_COUNT - 1);
-                    return ChromeHit::SpringBoardApp(idx);
+                    return ChromeHit::SpringBoardApp(app_idx);
                 }
             }
         } else {
@@ -2915,7 +3034,7 @@ impl UiShellPlugin for IosPlugin {
             let cats: [[usize; 4]; 3] = [[9, 10, 11, 6], [12, 2, 3, 5], [1, 0, 7, 8]];
             let f_gap = 12usize;
             let f_w = (vw.saturating_sub(g.pad * 2 + f_gap)) / 2;
-            let f_h = 136usize.min((g.spot_y.saturating_sub(g.grid_y + 24)) / 2);
+            let f_h = 136usize.min((g.dots_y.saturating_sub(g.grid_y + 20)) / 2);
             for (ci, apps) in cats.iter().enumerate() {
                 let col = ci % 2;
                 let row = ci / 2;
@@ -2989,7 +3108,7 @@ impl UiShellPlugin for ClassicPlugin {
             fb.draw_str(
                 24,
                 14,
-                "WMOS v67.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop | F6 Spaces",
+                "WMOS v68.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop | F6 Spaces",
                 ctx.pal.text_muted,
                 None,
             );
@@ -3153,7 +3272,7 @@ impl UiShellPlugin for TerminalPlugin {
         fb.draw_str(
             10,
             by + 7,
-            "WMOS v67.0.0 TTY | F2: Switch UI (macOS/iPadOS/iOS/Classic) | cmd: make / play --stream / space / backup / ca",
+            "WMOS v68.0.0 TTY | F2: Switch UI (macOS/iPadOS/iOS/Classic) | cmd: make / play --stream / space / backup / ca",
             ctx.pal.text_muted,
             None,
         );
@@ -3302,6 +3421,31 @@ pub fn plugin_apple_v67_selftest() -> bool {
     ctx.ios_edit_mode = true;
     let (dx, dy, dw, dh) = ios_done_pill_rect(vx, vy, vw);
     if IOS_PLUGIN.hit_test_chrome(dx + dw / 2, dy + dh / 2, &ctx) != ChromeHit::IosEditToggle {
+        return false;
+    }
+
+    // 4. Verify iOS Page 0 3x3 grid excludes all 4 Dock apps (zero duplicates) and hit-tests 1:1
+    ctx.ios_edit_mode = false;
+    ctx.ios_page = 0;
+    let grid_apps = ios_home_grid_apps(&ctx.ios_order);
+    let mut seen = [false; APP_COUNT];
+    for &d_app in &IOS_DOCK_APPS {
+        seen[d_app] = true;
+    }
+    for (g_slot, &(_, app_idx)) in grid_apps.iter().enumerate() {
+        if seen[app_idx] {
+            return false;
+        }
+        seen[app_idx] = true;
+        let col = g_slot % 3;
+        let row = g_slot / 3;
+        let gx = vx + g.pad + col * g.cell_w + g.cell_w / 2;
+        let gy = vy + g.grid_y + row * g.cell_h + g.cell_h / 2;
+        if IOS_PLUGIN.hit_test_chrome(gx, gy, &ctx) != ChromeHit::SpringBoardApp(app_idx) {
+            return false;
+        }
+    }
+    if !seen.iter().all(|&b| b) {
         return false;
     }
 

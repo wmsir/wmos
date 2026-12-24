@@ -148,7 +148,7 @@ const FONT_8X8: [[u8; 8]; 95] = [
     [0x3C, 0x66, 0x60, 0x3C, 0x06, 0x66, 0x3C, 0x00], // 'S'
     [0x7E, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00], // 'T'
     [0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00], // 'U'
-    [0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x18, 0x00], // 'V'
+    [0xC3, 0xC3, 0x66, 0x66, 0x3C, 0x3C, 0x18, 0x00], // 'V'
     [0xC6, 0xC6, 0xC6, 0xD6, 0xFE, 0xEE, 0xC6, 0x00], // 'W'
     [0x66, 0x66, 0x3C, 0x18, 0x3C, 0x66, 0x66, 0x00], // 'X'
     [0x66, 0x66, 0x66, 0x3C, 0x18, 0x18, 0x18, 0x00], // 'Y'
@@ -180,7 +180,7 @@ const FONT_8X8: [[u8; 8]; 95] = [
     [0x00, 0x00, 0x3E, 0x60, 0x3C, 0x06, 0x7C, 0x00], // 's'
     [0x30, 0x30, 0x7C, 0x30, 0x30, 0x34, 0x18, 0x00], // 't'
     [0x00, 0x00, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x00], // 'u'
-    [0x00, 0x00, 0x66, 0x66, 0x66, 0x3C, 0x18, 0x00], // 'v'
+    [0x00, 0x00, 0xC3, 0x66, 0x66, 0x3C, 0x18, 0x00], // 'v'
     [0x00, 0x00, 0xC6, 0xC6, 0xD6, 0xFE, 0x6C, 0x00], // 'w'
     [0x00, 0x00, 0x66, 0x3C, 0x18, 0x3C, 0x66, 0x00], // 'x'
     [0x00, 0x00, 0x66, 0x66, 0x66, 0x3E, 0x06, 0x3C], // 'y'
@@ -194,6 +194,11 @@ const FONT_8X8: [[u8; 8]; 95] = [
 const EM_DASH_GLYPH: [u8; 8] = [0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0x00];
 const MIDDOT_GLYPH: [u8; 8] = [0x00, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00, 0x00];
 const FALLBACK_GLYPH: [u8; 8] = [0x7E, 0x42, 0x42, 0x42, 0x42, 0x42, 0x7E, 0x00];
+
+#[inline]
+fn text_width(s: &str) -> usize {
+    s.chars().count() * 8
+}
 
 #[inline]
 fn glyph_for(ch: char) -> &'static [u8; 8] {
@@ -746,22 +751,28 @@ impl<'a> Canvas<'a> {
         }
         let r = h / 2;
         // Clearly visible full-width rounded dark translucent track over dark card surfaces
-        self.fill_rounded_rect(x, y, w, h, r, 0x334155, 188);
-        self.stroke_rounded_rect(x, y, w, h, r, 0xFFFFFF, 20);
+        self.fill_rounded_rect(x, y, w, h, r, 0x334155, 196);
+        self.stroke_rounded_rect(x, y, w, h, r, 0xFFFFFF, 26);
         if pct > 0 {
-            let fill_w = ((w * pct.min(100)) / 100).max(h.max(6)).min(w);
+            let inner_x = x + 1;
+            let inner_y = y + 1;
+            let inner_w = w - 2;
+            let inner_h = h.saturating_sub(2).max(1);
+            let inner_r = inner_h / 2;
+            let min_cap = (inner_h + 4).min(inner_w);
+            let fill_w = ((inner_w * pct.min(100)) / 100).max(min_cap).min(inner_w);
             let den = fill_w.saturating_sub(1).max(1);
             for dx in 0..fill_w {
                 let col = lerp_color(c0, c1, dx, den);
-                for dy in 0..h {
-                    let cov = rounded_rect_coverage(dx, dy, fill_w, h, r);
+                for dy in 0..inner_h {
+                    let cov = rounded_rect_coverage(dx, dy, fill_w, inner_h, inner_r);
                     if cov > 0 {
-                        let shade = if dy == 1 && dx > 2 && dx + 2 < fill_w {
+                        let shade = if inner_h >= 4 && dy == 1 && dx > 1 && dx + 2 < fill_w {
                             blend_pixel(col, 0xFFFFFF, 40)
                         } else {
                             col
                         };
-                        self.blend_px(x + dx, y + dy, shade, cov);
+                        self.blend_px(inner_x + dx, inner_y + dy, shade, cov);
                     }
                 }
             }
@@ -1152,7 +1163,7 @@ fn draw_overview_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize
                     let ry = cy0 + ri * rh;
                     let ty = ry + rh.saturating_sub(8) / 2;
                     c.draw_text_clipped(gx + 9, ty, 38, lbl, 0x94A3B8, 1);
-                    let val_w = val.len() * 8;
+                    let val_w = text_width(val);
                     let vx = if group_w > val_w + 52 {
                         gx + group_w - 9 - val_w
                     } else {
@@ -1213,7 +1224,7 @@ fn draw_overview_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize
                 let ry = cap_y + ri * rh;
                 let ty = ry + rh.saturating_sub(8) / 2;
                 c.draw_text_clipped(x + pad + 10, ty, 110, lbl, 0x94A3B8, 1);
-                let vw = val.len() * 8;
+                let vw = text_width(val);
                 let vx = (x + pad + inner_w).saturating_sub(10 + vw);
                 c.draw_text_clipped(vx, ty, vw + 4, val, col, 1);
                 if ri < 2 {
@@ -1239,7 +1250,7 @@ fn draw_overview_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize
             let ry = cy0 + ri * row_h;
             let ty = ry + row_h.saturating_sub(8) / 2;
             c.draw_text_clipped(x + pad + 8, ty, 38, lbl, 0x94A3B8, 1);
-            let val_w = val.len() * 8;
+            let val_w = text_width(val);
             let vx = if inner_w > val_w + 52 {
                 x + pad + inner_w - 8 - val_w
             } else {
@@ -1518,10 +1529,10 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
     let w = c.w;
     let h = c.h;
 
-    // 1. Frosted Liquid Glass macOS Top Menu Bar
+    // 1. Frosted Liquid Glass macOS Top Menu Bar (deepened tint for crisp star-free contrast)
     let bar_h = (h / 19).clamp(18, 24);
-    c.draw_glass_panel(0, 0, w, bar_h, 0, 0x091020, 152, false, 0);
-    c.blend_rect(0, bar_h.saturating_sub(1), w, 1, 0xFFFFFF, 26);
+    c.draw_glass_panel(0, 0, w, bar_h, 0, 0x080F1E, 180, false, 0);
+    c.blend_rect(0, bar_h.saturating_sub(1), w, 1, 0xFFFFFF, 28);
 
     if bar_h >= 20 {
         crate::ui::draw_apple_glyph_slice(c.fb, c.stride, c.h, 10, bar_h.saturating_sub(10) / 2, 0xF8FAFC);
@@ -1533,7 +1544,7 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
     let _ = write!(left_txt, "WMOS {}", view.version);
     let left_y = bar_h.saturating_sub(8) / 2;
     c.draw_text_semibold_clipped(24, left_y, w / 2, left_txt.as_str(), 0xFFFFFF);
-    let app_x = 24 + left_txt.as_str().len() * 8 + 14;
+    let app_x = 24 + text_width(left_txt.as_str()) + 14;
     if app_x + 48 < w / 2 + 40 {
         c.draw_text_clipped(app_x, left_y, w / 2, app_name(view.active_app), 0xCBD5E1, 1);
     }
@@ -1542,7 +1553,7 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
     format_uptime(view.uptime_ms, &mut up_s);
     let mut right_txt = FixedBuf::<32>::new();
     let _ = write!(right_txt, "EL{} {}MHz \u{00B7} {}", view.el, view.timer_mhz, up_s.as_str());
-    let rw = right_txt.as_str().len() * 8;
+    let rw = text_width(right_txt.as_str());
     if w > rw + 40 {
         let rx = w - rw - 32;
         c.draw_text_clipped(rx, left_y, rw + 4, right_txt.as_str(), 0xE2E8F0, 1);
@@ -1600,12 +1611,15 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
 
         let mut wtitle = FixedBuf::<48>::new();
         let _ = write!(wtitle, "WMOS Desktop \u{2014} {}", app_name(view.active_app));
-        let title_x = tl_x + tl_step * 2 + tl_r + 16;
+        let title_str = wtitle.as_str();
+        let min_title_x = tl_x + tl_step * 2 + tl_r + 12;
+        let centered_x = win_x + win_w.saturating_sub(text_width(title_str)) / 2;
+        let title_x = centered_x.max(min_title_x);
         c.draw_text_semibold_clipped(
             title_x,
             win_y + tb_h.saturating_sub(8) / 2,
             (win_x + win_w).saturating_sub(title_x + 10),
-            wtitle.as_str(),
+            title_str,
             0xF8FAFC,
         );
 
@@ -1729,10 +1743,10 @@ fn render_tablet_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
     let w = c.w;
     let h = c.h;
 
-    // 1. iPadOS Frosted Top Status Bar + subtle bottom hairline
+    // 1. iPadOS Frosted Top Status Bar (deepened tint for crisp star-free contrast) + subtle hairline
     let bar_h = (h / 20).clamp(16, 22);
-    c.draw_glass_panel(0, 0, w, bar_h, 0, 0x070E1F, 152, false, 0);
-    c.blend_rect(0, bar_h.saturating_sub(1), w, 1, 0xFFFFFF, 26);
+    c.draw_glass_panel(0, 0, w, bar_h, 0, 0x070E1F, 180, false, 0);
+    c.blend_rect(0, bar_h.saturating_sub(1), w, 1, 0xFFFFFF, 28);
 
     let mut up_s = FixedBuf::<16>::new();
     format_uptime(view.uptime_ms, &mut up_s);
@@ -2287,13 +2301,13 @@ fn measure_frame_stats(fb: &[u32], w: usize, h: usize) -> (u64, usize, u32) {
 /// and panic-free bounds handling on degenerate/truncated framebuffers.
 pub fn apps_ui_selftest() -> bool {
     let lines: [&str; 4] = [
-        "[wmos-arm64] boot ok (v67.0.0)",
+        "[wmos-arm64] boot ok (v68.0.0)",
         "[wmos-arm64] virtio-blk ok sectors=2048",
         "[wmos-arm64] virtio-net ok mac=52:54:00:12:34:56",
         "ready for unified multi-form UI",
     ];
     let mut view = ArmShellView {
-        version: "v67.0.0",
+        version: "v68.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Overview,
         el: 1,

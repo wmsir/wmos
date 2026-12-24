@@ -26,9 +26,9 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
         return;
     }
 
-    // 1. Studio photographic wallpaper backdrop with refined dark ambient scrim
+    // 1. Studio photographic wallpaper backdrop with deepened ambient scrim for uniform card contrast
     if wallpaper::render_to(fb, 0, 0, w, h) {
-        fb.fill_rect_alpha(0, 0, w, h, Color::rgb(8, 12, 24), 118);
+        fb.fill_rect_alpha(0, 0, w, h, Color::rgb(8, 12, 24), 138);
     } else {
         fb.fill_gradient_v(0, 0, w, h, Color::rgb(14, 22, 44), Color::rgb(26, 20, 52));
         // Subtle ambient studio depth blooms so Liquid Glass panels refract rich color
@@ -103,7 +103,7 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
     );
 
     // Subtle frosted version badge
-    let ver_str = "v67.0.0";
+    let ver_str = "v68.0.0";
     let ver_tw = ttf::text_width_px(ver_str, 11);
     let ver_w = ver_tw + 16;
     let ver_x = 38 + title_w + 12;
@@ -193,47 +193,79 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
 
         // --- Left Column: Frosted Hero Clock Card + 2x2 System & Fleet Bento Grid ---
         let clock_h = if two_col {
-            (content_h * 45 / 100).clamp(136, 232)
+            (content_h * 38 / 100).clamp(152, 224)
         } else {
-            (content_h * 38 / 100).clamp(96, 132)
+            (content_h * 36 / 100).clamp(98, 136)
         };
-        fb.draw_soft_shadow(left_x, content_y, left_w, clock_h, 18, 16, 8, 126);
+        fb.draw_soft_shadow(left_x, content_y, left_w, clock_h, 18, 16, 8, 132);
         fb.draw_glass_panel(
             left_x,
             content_y,
             left_w,
             clock_h,
             18,
-            Color::rgb(20, 26, 42),
-            144,
+            Color::rgb(16, 21, 34),
+            188,
             Color::rgb(255, 255, 255),
-            58,
+            62,
             true,
         );
 
         let cp = 20usize;
         let cx0 = left_x + cp;
         let c_inner_w = left_w.saturating_sub(cp * 2);
+        let clock_str = format!("{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second);
+        let clk_px: u16 = if left_w >= 390 {
+            46
+        } else if left_w >= 300 {
+            38
+        } else {
+            28
+        };
+        let clk_h_eff = if has_ttf {
+            clk_px as usize
+        } else if left_w >= 340 {
+            34
+        } else {
+            24
+        };
+        let date_str = format!(
+            "{:04}-{:02}-{:02} \u{00B7} {} \u{00B7} {}",
+            dt.year,
+            dt.month,
+            dt.day,
+            lic.mode.as_str(),
+            lic.tier.code()
+        );
+        let up_str = format!(
+            "UP {:02}:{:02}:{:02} \u{00B7} {}{}{}",
+            secs / 3600,
+            (secs % 3600) / 60,
+            secs % 60,
+            summary.fb.width,
+            if has_ttf { "\u{00D7}" } else { "x" },
+            summary.fb.height
+        );
+
+        // Cohesive vertically centered clock stack (zero awkward vertical gap inside clock card)
+        let label_gap = if clock_h >= 180 { 22usize } else { 18usize };
+        let date_gap = if clock_h >= 180 { 12usize } else { 8usize };
+        let pill_gap = if clock_h >= 180 { 12usize } else { 8usize };
+        let stack_h = label_gap + clk_h_eff + date_gap + 15 + pill_gap + 22;
+        let top_y = content_y + clock_h.saturating_sub(stack_h) / 2;
+
         ttf::draw_str(
             fb,
             cx0,
-            content_y + 16,
+            top_y,
             "LOCAL TIME",
             11,
             Color::rgb(156, 174, 204),
             c_inner_w,
         );
 
-        let clock_str = format!("{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second);
-        let clock_y = content_y + 38;
+        let clock_y = top_y + label_gap;
         if has_ttf {
-            let clk_px: u16 = if left_w >= 390 {
-                44
-            } else if left_w >= 300 {
-                36
-            } else {
-                28
-            };
             ttf::draw_str_shadowed(
                 fb,
                 cx0,
@@ -245,26 +277,17 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
                 c_inner_w,
             );
         } else {
-            let dh = if left_w >= 340 { 34 } else { 24 };
             icons::draw_vector_digits_aa(
                 fb,
                 cx0,
-                clock_y + 2,
+                clock_y,
                 clock_str.as_str(),
-                dh,
+                clk_h_eff,
                 Color::rgb(248, 251, 255),
             );
         }
 
-        let date_str = format!(
-            "{:04}-{:02}-{:02} \u{00B7} {} \u{00B7} {}",
-            dt.year,
-            dt.month,
-            dt.day,
-            lic.mode.as_str(),
-            lic.tier.code()
-        );
-        let date_y = content_y + clock_h.saturating_sub(62);
+        let date_y = clock_y + clk_h_eff + date_gap;
         ttf::draw_str(
             fb,
             cx0,
@@ -275,39 +298,37 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
             c_inner_w,
         );
 
-        // Quiet frosted uptime & resolution pill inside clock card
-        let up_str = format!(
-            "UP {:02}:{:02}:{:02} \u{00B7} {}x{}",
-            secs / 3600,
-            (secs % 3600) / 60,
-            secs % 60,
-            summary.fb.width,
-            summary.fb.height
-        );
+        // Quiet frosted uptime & resolution pill directly beneath date line
         let up_tw = ttf::text_width_px(up_str.as_str(), 11);
         let up_w = (up_tw + 20).min(c_inner_w);
-        let up_y = content_y + clock_h.saturating_sub(34);
-        fb.fill_rounded_rect_alpha(cx0, up_y, up_w, 22, 11, color::WHITE, 20);
-        fb.draw_rounded_rect_outline_alpha(cx0, up_y, up_w, 22, 11, color::WHITE, 42);
-        ttf::draw_str(
-            fb,
-            cx0 + 10,
-            up_y + if has_ttf { 5 } else { 7 },
-            up_str.as_str(),
-            11,
-            Color::rgb(220, 232, 248),
-            up_w.saturating_sub(14),
-        );
+        let up_y = date_y + 15 + pill_gap;
+        if up_y + 22 <= content_y + clock_h.saturating_sub(8) {
+            fb.fill_rounded_rect_alpha(cx0, up_y, up_w, 22, 11, color::WHITE, 20);
+            fb.draw_rounded_rect_outline_alpha(cx0, up_y, up_w, 22, 11, color::WHITE, 42);
+            ttf::draw_str(
+                fb,
+                cx0 + 10,
+                up_y + if has_ttf { 5 } else { 7 },
+                up_str.as_str(),
+                11,
+                Color::rgb(220, 232, 248),
+                up_w.saturating_sub(14),
+            );
+        }
 
         // 2x2 System & Fleet Bento Grid (only when in 2-column layout with sufficient height)
         let bento_gap = 12usize;
-        let bento_y = content_y + clock_h + 16;
+        let bento_y = content_y + clock_h + 14;
         let bento_h = (content_y + content_h).saturating_sub(bento_y);
         if two_col && bento_h >= 120 {
             let tile_w = left_w.saturating_sub(bento_gap) / 2;
             let tile_h = bento_h.saturating_sub(bento_gap) / 2;
 
-            let peer_val = format!("{} Peers", peer_cnt);
+            let peer_val = if peer_cnt == 1 {
+                String::from("1 Peer")
+            } else {
+                format!("{} Peers", peer_cnt)
+            };
             let iot_val = format!("{} Online", dev_cnt);
             let wdt_val = if wdt.healthy { "Healthy" } else { "Warning" };
             let sb_sub = format!("SB {}/{}", snap_cnt, aud_cnt);
@@ -365,44 +386,44 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
         };
         let hero_h = (content_y + content_h).saturating_sub(hero_y);
         if hero_h >= 96 {
-            fb.draw_soft_shadow(right_x, hero_y, right_w, hero_h, 18, 18, 9, 134);
+            fb.draw_soft_shadow(right_x, hero_y, right_w, hero_h, 18, 18, 9, 138);
             fb.draw_glass_panel(
                 right_x,
                 hero_y,
                 right_w,
                 hero_h,
                 18,
-                Color::rgb(18, 24, 40),
-                142,
+                Color::rgb(16, 21, 34),
+                188,
                 Color::rgb(255, 255, 255),
-                60,
+                64,
                 true,
             );
 
-            // Subtle ambient visual accent ribbon along top of hero card
-            let bar_w = right_w.saturating_sub(56).min(180);
+            let pad_h = 26usize.min(right_w / 12).max(20);
+            let inner_x = right_x + pad_h;
+            let inner_w = right_w.saturating_sub(pad_h * 2);
+
+            // Thin blue accent bar strictly inside header padding (never colliding with r=18 border)
+            let bar_w = inner_w.min(168);
             if bar_w >= 24 {
                 fb.fill_rounded_rect_alpha(
-                    right_x + 28,
-                    hero_y + 12,
+                    inner_x,
+                    hero_y + 14,
                     bar_w,
                     3,
                     2,
                     Color::rgb(64, 168, 255),
-                    170,
+                    196,
                 );
             }
 
-            let pad_h = 28usize.min(right_w / 12);
-            let inner_x = right_x + pad_h;
-            let inner_w = right_w.saturating_sub(pad_h * 2);
-
             // Eyebrow pill ("FLEET SIGNAGE") + right-aligned sync telemetry
-            let eye_y = hero_y + 26;
+            let eye_y = hero_y + 28;
             let eye_txt = "FLEET SIGNAGE";
             let eye_tw = ttf::text_width_px(eye_txt, 11);
             let eye_w = eye_tw + 20;
-            fb.fill_rounded_rect_alpha(inner_x, eye_y, eye_w, 22, 11, Color::rgb(10, 132, 255), 52);
+            fb.fill_rounded_rect_alpha(inner_x, eye_y, eye_w, 22, 11, Color::rgb(10, 132, 255), 54);
             fb.draw_rounded_rect_outline_alpha(
                 inner_x,
                 eye_y,
@@ -410,7 +431,7 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
                 22,
                 11,
                 Color::rgb(112, 188, 255),
-                118,
+                124,
             );
             ttf::draw_str(
                 fb,
@@ -441,9 +462,17 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
             }
 
             // Large crisp TrueType headline (wrapped cleanly up to 2 lines)
-            let mut cy = eye_y + 38;
+            let mut cy = eye_y + 36;
             let strip_h = if hero_h >= 240 { 68usize } else { 0usize };
-            let body_max_y = hero_y + hero_h.saturating_sub(strip_h + 22);
+            let sy = hero_y + hero_h.saturating_sub(strip_h + 18);
+            let show_posture = hero_h >= 400 && inner_w >= 340;
+            let spec_h = if show_posture { 34usize } else { 0usize };
+            let spec_y = sy.saturating_sub(spec_h + 12);
+            let body_max_y = if show_posture {
+                (hero_y + 236).min(spec_y.saturating_sub(180))
+            } else {
+                hero_y + hero_h.saturating_sub(strip_h + 22)
+            };
 
             let head_px: u16 = if right_w >= 540 { 28 } else { 22 };
             let head_lines = wrap_text_px(snap.title.as_str(), head_px, inner_w, 2);
@@ -469,20 +498,21 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
             }
 
             // Delicate translucent hairline divider between headline and body
-            cy += 6;
+            cy += 4;
             if cy + 4 < body_max_y {
                 fb.fill_rect_alpha(inner_x, cy, inner_w, 1, color::WHITE, 28);
-                cy += 16;
+                cy += 14;
             }
 
-            // Clean word-wrapped message body
-            let body_px: u16 = if right_w >= 500 { 16 } else { 13 };
+            // Clean word-wrapped message body (never leaving dangling '+' at line ends)
+            let body_px: u16 = if right_w >= 500 { 15 } else { 13 };
             let line_step = if has_ttf {
-                body_px as usize + 10
+                body_px as usize + 9
             } else {
                 18
             };
-            let body_lines = wrap_text_px(snap.body.as_str(), body_px, inner_w, 14);
+            let max_body_lines = if show_posture { 3 } else { 14 };
+            let body_lines = wrap_text_px(snap.body.as_str(), body_px, inner_w, max_body_lines);
             for line in &body_lines {
                 if cy + (body_px as usize).min(16) > body_max_y {
                     break;
@@ -499,9 +529,130 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
                 cy += line_step;
             }
 
+            // Commercial Platform Posture & Capabilities Section (eliminates >320px empty void!)
+            if show_posture {
+                let sec_top = (cy + 10).max(hero_y + 186);
+                let grid_limit_y = spec_y.saturating_sub(12);
+                if grid_limit_y > sec_top + 120 {
+                    fb.fill_rect_alpha(inner_x, sec_top, inner_w, 1, color::WHITE, 24);
+                    let hdr_y = sec_top + 12;
+                    ttf::draw_str(
+                        fb,
+                        inner_x,
+                        hdr_y + 3,
+                        "PLATFORM POSTURE & CAPABILITIES",
+                        11,
+                        Color::rgb(154, 174, 206),
+                        inner_w.saturating_sub(120),
+                    );
+                    let badge_txt = "COMMERCIAL GA";
+                    let b_tw = ttf::text_width_px(badge_txt, 10);
+                    let b_w = b_tw + 16;
+                    let b_x = inner_x + inner_w.saturating_sub(b_w);
+                    fb.fill_rounded_rect_alpha(b_x, hdr_y, b_w, 18, 9, Color::rgb(52, 199, 89), 34);
+                    fb.draw_rounded_rect_outline_alpha(
+                        b_x,
+                        hdr_y,
+                        b_w,
+                        18,
+                        9,
+                        Color::rgb(82, 224, 128),
+                        92,
+                    );
+                    ttf::draw_str(
+                        fb,
+                        b_x + 8,
+                        hdr_y + if has_ttf { 4 } else { 5 },
+                        badge_txt,
+                        10,
+                        Color::rgb(186, 246, 204),
+                        b_w.saturating_sub(8),
+                    );
+
+                    // 2x2 Live Capability Bento Strip (4 translucent inset pills)
+                    let grid_y0 = hdr_y + 28;
+                    let avail_h = grid_limit_y.saturating_sub(grid_y0);
+                    let cap_gap = 12usize;
+                    let cap_h = (avail_h.saturating_sub(cap_gap) / 2).clamp(60, 118);
+                    let used_grid_h = cap_h * 2 + cap_gap;
+                    let grid_y = grid_y0 + avail_h.saturating_sub(used_grid_h) / 2;
+                    let cap_w = inner_w.saturating_sub(cap_gap) / 2;
+
+                    let caps: [(&str, &str, &str, Color); 4] = [
+                        (
+                            "SECURITY",
+                            "Zero-Trust Security",
+                            "Ed25519 Signed \u{00B7} TLS 1.3 \u{00B7} TPM2",
+                            Color::rgb(52, 199, 89),
+                        ),
+                        (
+                            "ISOLATION",
+                            "Offline VT-x MicroVM",
+                            "Linux 6.12 \u{00B7} NAT 10.0.20.1",
+                            Color::rgb(56, 189, 248),
+                        ),
+                        (
+                            "UPDATES",
+                            "Atomic A/B OTA",
+                            "Dual-Slot \u{00B7} Auto-Rollback Ready",
+                            Color::rgb(168, 132, 255),
+                        ),
+                        (
+                            "PLATFORM",
+                            "Unified Multi-Arch",
+                            "x86_64 + ARM64 \u{00B7} Apple HIG UI",
+                            Color::rgb(255, 178, 56),
+                        ),
+                    ];
+                    for (idx, &(tag, title, detail, accent_col)) in caps.iter().enumerate() {
+                        let col_i = idx % 2;
+                        let row_i = idx / 2;
+                        let px = inner_x + col_i * (cap_w + cap_gap);
+                        let py = grid_y + row_i * (cap_h + cap_gap);
+                        draw_capability_pill(fb, px, py, cap_w, cap_h, tag, title, detail, accent_col, has_ttf);
+                    }
+                }
+
+                // Quiet Live Display & Provisioning Spec Row
+                fb.fill_rounded_rect_alpha(inner_x, spec_y, inner_w, spec_h, 10, color::WHITE, 14);
+                fb.draw_rounded_rect_outline_alpha(
+                    inner_x,
+                    spec_y,
+                    inner_w,
+                    spec_h,
+                    10,
+                    color::WHITE,
+                    30,
+                );
+                let mul_sym = if has_ttf { "\u{00D7}" } else { "x" };
+                let storage_state = if ro {
+                    "Storage Protected"
+                } else {
+                    "Storage Read-Write"
+                };
+                let spec_line = format!(
+                    "Display {}{}{} {}-bit \u{00B7} Double-Buffered Liquid Glass \u{00B7} {}",
+                    summary.fb.width, mul_sym, summary.fb.height, summary.fb.bpp, storage_state
+                );
+                fb.draw_circle_aa(
+                    (inner_x + 14) as isize * 2,
+                    (spec_y + spec_h / 2) as isize * 2,
+                    5,
+                    Color::rgb(64, 168, 255),
+                );
+                ttf::draw_str(
+                    fb,
+                    inner_x + 26,
+                    spec_y + if has_ttf { 10 } else { 13 },
+                    spec_line.as_str(),
+                    12,
+                    Color::rgb(192, 206, 230),
+                    inner_w.saturating_sub(36),
+                );
+            }
+
             // Live Device Status Summary Strip anchored at bottom inside the Hero Card
             if strip_h > 0 {
-                let sy = hero_y + hero_h - strip_h - 18;
                 fb.fill_rounded_rect_alpha(inner_x, sy, inner_w, strip_h, 14, color::WHITE, 16);
                 fb.draw_rounded_rect_outline_alpha(
                     inner_x,
@@ -526,7 +677,9 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
                 let metric_x0 = inner_x + 28;
                 let metric_w = inner_w.saturating_sub(40) / 3;
                 let req_str = format!("{} served", http_reqs);
-                let sb_str = format!("{} snaps \u{00B7} {} logs", snap_cnt, aud_cnt);
+                let snap_lbl = if snap_cnt == 1 { "snap" } else { "snaps" };
+                let log_lbl = if aud_cnt == 1 { "log" } else { "logs" };
+                let sb_str = format!("{} {} \u{00B7} {} {}", snap_cnt, snap_lbl, aud_cnt, log_lbl);
                 let items: [(&str, &str); 3] = [
                     ("APPLIANCE MODE", mode_desc),
                     ("HTTP TELEMETRY", req_str.as_str()),
@@ -636,6 +789,79 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn draw_capability_pill(
+    fb: &mut Framebuffer,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    tag: &str,
+    title: &str,
+    detail: &str,
+    accent_col: Color,
+    has_ttf: bool,
+) {
+    if w < 80 || h < 52 {
+        return;
+    }
+    fb.fill_rounded_rect_alpha(x, y, w, h, 12, color::WHITE, 14);
+    fb.draw_rounded_rect_outline_alpha(x, y, w, h, 12, color::WHITE, 34);
+    if w > 24 {
+        fb.fill_rect_alpha(x + 12, y + 1, w.saturating_sub(24), 1, color::WHITE, 32);
+    }
+
+    let pad = 14usize;
+    let inner_w = w.saturating_sub(pad * 2);
+    let title_px: u16 = if w >= 240 { 15 } else { 13 };
+    let detail_px: u16 = if w >= 240 { 12 } else { 11 };
+
+    let content_h = 16 + 6 + (title_px as usize) + 6 + (detail_px as usize);
+    let top_y = y + h.saturating_sub(content_h) / 2;
+
+    // Subtle colored status dot + category eyebrow
+    fb.draw_circle_aa(
+        (x + pad + 3) as isize * 2,
+        (top_y + 6) as isize * 2,
+        5,
+        accent_col,
+    );
+    ttf::draw_str(
+        fb,
+        x + pad + 13,
+        top_y + if has_ttf { 1 } else { 2 },
+        tag,
+        10,
+        Color::rgb(156, 176, 208),
+        inner_w.saturating_sub(14),
+    );
+
+    let title_y = top_y + 18;
+    ttf::draw_str_shadowed(
+        fb,
+        x + pad,
+        title_y,
+        title,
+        title_px,
+        Color::rgb(246, 250, 255),
+        84,
+        inner_w,
+    );
+
+    let detail_y = title_y + (if has_ttf { title_px as usize + 6 } else { 16 });
+    if detail_y + 10 < y + h {
+        ttf::draw_str(
+            fb,
+            x + pad,
+            detail_y,
+            detail,
+            detail_px,
+            Color::rgb(184, 198, 224),
+            inner_w,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_bento_tile(
     fb: &mut Framebuffer,
     x: usize,
@@ -651,35 +877,46 @@ fn draw_bento_tile(
     if w < 48 || h < 48 {
         return;
     }
-    fb.draw_soft_shadow(x, y, w, h, 16, 12, 6, 110);
+    fb.draw_soft_shadow(x, y, w, h, 16, 12, 6, 118);
     fb.draw_glass_panel(
         x,
         y,
         w,
         h,
         16,
-        Color::rgb(22, 28, 44),
-        142,
+        Color::rgb(16, 21, 34),
+        188,
         Color::rgb(255, 255, 255),
-        52,
+        58,
         true,
     );
 
-    let px = 14usize;
+    let px = 16usize;
     let inner_w = w.saturating_sub(px * 2);
-    fb.draw_circle_aa((x + px + 3) as isize * 2, (y + 18) as isize * 2, 5, dot_col);
+    fb.draw_circle_aa((x + px + 3) as isize * 2, (y + 20) as isize * 2, 5, dot_col);
     ttf::draw_str(
         fb,
-        x + px + 12,
-        y + if has_ttf { 13 } else { 14 },
+        x + px + 13,
+        y + if has_ttf { 15 } else { 16 },
         label,
         10,
-        Color::rgb(156, 174, 204),
-        inner_w.saturating_sub(12),
+        Color::rgb(160, 178, 208),
+        inner_w.saturating_sub(14),
     );
+    if h >= 92 {
+        fb.fill_rect_alpha(x + px, y + 34, inner_w, 1, color::WHITE, 20);
+    }
 
-    let val_px: u16 = if w >= 170 { 18 } else { 14 };
-    let val_y = y + h / 2 - if has_ttf { 8 } else { 4 };
+    // Center primary value + quiet subtitle together as a cohesive optical block
+    let val_px: u16 = if w >= 170 { 20 } else { 15 };
+    let val_h = if has_ttf { val_px as usize } else { 10 };
+    let sub_h = if h >= 76 { 14usize } else { 0usize };
+    let gap = if sub_h > 0 { 8usize } else { 0usize };
+    let body_top = y + if h >= 92 { 38 } else { 28 };
+    let body_h = (y + h).saturating_sub(body_top + 10);
+    let block_h = val_h + gap + sub_h;
+    let val_y = body_top + body_h.saturating_sub(block_h) / 2;
+
     ttf::draw_str_shadowed(
         fb,
         x + px,
@@ -691,20 +928,29 @@ fn draw_bento_tile(
         inner_w,
     );
 
-    if h >= 76 {
+    if sub_h > 0 {
+        let sub_y = val_y + val_h + gap;
         ttf::draw_str(
             fb,
             x + px,
-            y + h.saturating_sub(24),
+            sub_y,
             sub,
-            11,
-            Color::rgb(164, 178, 204),
+            12,
+            Color::rgb(172, 186, 212),
             inner_w,
         );
     }
 }
 
-/// Pure-integer word wrapper using TrueType pixel metrics (with bitmap fallback).
+#[inline]
+fn is_dangling_connector(token: &str) -> bool {
+    matches!(
+        token,
+        "+" | "&" | "|" | "/" | "\u{00B7}" | "-" | "\u{2014}"
+    )
+}
+
+/// Pure-integer word wrapper using TrueType pixel metrics (never leaves dangling `+` at line ends).
 fn wrap_text_px(text: &str, px_size: u16, max_w: usize, max_lines: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     if max_w < 16 || max_lines == 0 {
@@ -731,14 +977,30 @@ fn wrap_text_px(text: &str, px_size: u16, max_w: usize, max_lines: usize) -> Vec
             if ttf::text_width_px(cand.as_str(), px_size) <= max_w {
                 cur = cand;
             } else {
+                let mut carried: Option<String> = None;
                 if !cur.is_empty() {
-                    lines.push(cur);
+                    if let Some((head, tail)) = cur.rsplit_once(' ') {
+                        if !head.is_empty() && is_dangling_connector(tail) {
+                            carried = Some(String::from(tail));
+                            lines.push(String::from(head));
+                        } else {
+                            lines.push(cur);
+                        }
+                    } else {
+                        lines.push(cur);
+                    }
                     cur = String::new();
                     if lines.len() >= max_lines {
                         break;
                     }
                 }
-                if ttf::text_width_px(word, px_size) <= max_w {
+                let next_tok = match carried {
+                    Some(conn) => format!("{} {}", conn, word),
+                    None => String::from(word),
+                };
+                if ttf::text_width_px(next_tok.as_str(), px_size) <= max_w {
+                    cur = next_tok;
+                } else if ttf::text_width_px(word, px_size) <= max_w {
                     cur = String::from(word);
                 } else {
                     for ch in word.chars() {

@@ -14,11 +14,11 @@ use alloc::vec::Vec;
 use crate::drivers::keyboard::KeyEvent;
 use crate::fs;
 use crate::gfx::apps::is_disk_readonly_path;
-use crate::gfx::color::{self, Color};
+use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
 use crate::gfx::media::{self, DecodedMedia, MediaKind};
 use crate::gfx::ui::{BORDER_W, Window};
-use crate::gfx::{font, i18n, png, wallpaper};
+use crate::gfx::{i18n, png, ttf, wallpaper};
 use crate::mem::heap;
 use crate::serial_println;
 
@@ -31,16 +31,15 @@ const MAX_UNDO_BYTES: usize = 14 * 1024 * 1024;
 const FILL_TOLERANCE: i32 = 24;
 
 const CANVAS_BG: Color = Color::rgb(250, 251, 253);
-const STUDIO_BG: Color = Color::rgb(24, 27, 34);
-const TOOLBAR_BG: Color = Color::rgb(36, 40, 50);
-const TOOLBAR_DIV: Color = Color::rgb(62, 68, 84);
-const STATUS_BG: Color = Color::rgb(28, 32, 40);
-const BTN_BASE: Color = Color::rgb(52, 58, 72);
-const BTN_ACTIVE: Color = color::ACCENT;
-const TB_ROW_H: usize = 24;
-const TOOLBAR_H: usize = 50;
-const STATUS_H: usize = 20;
-const CANVAS_PAD: usize = 6;
+const TB_ROW_H: usize = 26;
+const TOOLBAR_H: usize = 54;
+const STATUS_H: usize = 22;
+const CANVAS_PAD: usize = 10;
+
+const PALETTE_NAMES: [&str; 12] = [
+    "Black", "White", "Red", "Orange", "Yellow", "Green",
+    "Cyan", "Blue", "Indigo", "Purple", "Pink", "Gray",
+];
 
 const PALETTE_COLORS: [Color; 12] = [
     Color::rgb(20, 22, 28),    // Black
@@ -158,7 +157,7 @@ struct UndoFrame {
     pixels: Vec<Color>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum ToolbarCmd {
     Open,
     Save,
@@ -182,6 +181,15 @@ enum ToolbarCmd {
     Sharpen,
     ApplyCrop,
     CancelCrop,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PaintHover {
+    None,
+    Toolbar(ToolbarCmd),
+    PickerRow(usize),
+    PickerCancel,
+    PickerScrollbar,
 }
 
 #[derive(Clone, Copy)]
@@ -234,6 +242,8 @@ pub struct PaintApp {
     picker_selected: usize,
     status: String,
     sampled_rgb: Option<Color>,
+    hover: PaintHover,
+    hover_rect: Option<(usize, usize, usize, usize)>,
 }
 
 #[allow(dead_code)]
@@ -265,6 +275,8 @@ impl PaintApp {
             picker_selected: 0,
             status: String::from("Ready"),
             sampled_rgb: None,
+            hover: PaintHover::None,
+            hover_rect: None,
         }
     }
 
@@ -1141,23 +1153,23 @@ impl PaintApp {
         let mut hits = Vec::with_capacity(32);
 
         // Row 1: Open, Save, New, Undo, Redo, SetBG | Tools | Size | Zoom
-        let mut x = ox + 4;
+        let mut x = ox + 6;
         let y1 = oy + 3;
         let push1 = |hits: &mut Vec<HitRect>, cur_x: &mut usize, w: usize, cmd: ToolbarCmd| {
             if *cur_x + w <= right_lim {
-                hits.push(HitRect { x: *cur_x, y: y1, w, h: 18, cmd });
-                *cur_x += w + 2;
+                hits.push(HitRect { x: *cur_x, y: y1, w, h: 20, cmd });
+                *cur_x += w + 3;
             } else {
                 *cur_x = right_lim + 1;
             }
         };
 
-        push1(&mut hits, &mut x, 38, ToolbarCmd::Open);
+        push1(&mut hits, &mut x, 40, ToolbarCmd::Open);
         push1(&mut hits, &mut x, 38, ToolbarCmd::Save);
-        push1(&mut hits, &mut x, 30, ToolbarCmd::New);
-        push1(&mut hits, &mut x, 36, ToolbarCmd::Undo);
-        push1(&mut hits, &mut x, 36, ToolbarCmd::Redo);
-        push1(&mut hits, &mut x, 44, ToolbarCmd::SetBg);
+        push1(&mut hits, &mut x, 32, ToolbarCmd::New);
+        push1(&mut hits, &mut x, 38, ToolbarCmd::Undo);
+        push1(&mut hits, &mut x, 38, ToolbarCmd::Redo);
+        push1(&mut hits, &mut x, 46, ToolbarCmd::SetBg);
         x += 4;
         for tool in [
             EditTool::Brush,
@@ -1169,31 +1181,31 @@ impl PaintApp {
             EditTool::Crop,
             EditTool::Eyedropper,
         ] {
-            push1(&mut hits, &mut x, 28, ToolbarCmd::Tool(tool));
+            push1(&mut hits, &mut x, 30, ToolbarCmd::Tool(tool));
         }
         x += 4;
-        push1(&mut hits, &mut x, 30, ToolbarCmd::BrushSize);
+        push1(&mut hits, &mut x, 32, ToolbarCmd::BrushSize);
         push1(&mut hits, &mut x, 34, ToolbarCmd::Zoom);
 
-        // Row 2: Active swatch + 12 colors | Rot90, FH, FV, B+, B-, C+, Gr, Sp, Iv, Bl, Sh | Apply/X
-        let mut x2 = ox + 4 + 20; // reserve 16px live color box + gap
+        // Row 2: Active swatch + 12 circular color dots | Rot90, FH, FV, B+, B-, C+, Gr, Sp, Iv, Bl, Sh | Apply/X
+        let mut x2 = ox + 6 + 22; // reserve 16px circular live swatch + gap
         let y2 = oy + TB_ROW_H + 4;
         for i in 0..PALETTE_COLORS.len() {
-            if x2 + 13 <= right_lim {
+            if x2 + 14 <= right_lim {
                 hits.push(HitRect {
                     x: x2,
                     y: y2 + 2,
-                    w: 13,
-                    h: 13,
+                    w: 14,
+                    h: 14,
                     cmd: ToolbarCmd::Swatch(i),
                 });
-                x2 += 15;
+                x2 += 16;
             }
         }
         x2 += 5;
         let push2 = |hits: &mut Vec<HitRect>, cur_x: &mut usize, w: usize, cmd: ToolbarCmd| {
             if *cur_x + w <= right_lim {
-                hits.push(HitRect { x: *cur_x, y: y2, w, h: 17, cmd });
+                hits.push(HitRect { x: *cur_x, y: y2, w, h: 19, cmd });
                 *cur_x += w + 2;
             } else {
                 *cur_x = right_lim + 1;
@@ -1652,7 +1664,82 @@ impl PaintApp {
         }
     }
 
-    pub fn render(&self, fb: &mut Framebuffer, win: &Window) {
+    #[allow(dead_code)]
+    pub fn update_hover(&mut self, win: &Window, mx: usize, my: usize) -> bool {
+        let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        if mx < ox || mx >= ox + cw || my < oy || my >= oy + ch {
+            return self.clear_hover();
+        }
+        let mut next = PaintHover::None;
+        let mut next_rect: Option<(usize, usize, usize, usize)> = None;
+
+        if self.picker_open {
+            if let Some(pl) = self.picker_layout(win) {
+                if mx >= pl.cancel_x
+                    && mx < pl.cancel_x + pl.cancel_w
+                    && my >= pl.cancel_y
+                    && my < pl.cancel_y + pl.cancel_h
+                {
+                    next = PaintHover::PickerCancel;
+                } else {
+                    let has_sb = self.picker_items.len() > pl.vis_rows;
+                    if has_sb
+                        && mx >= pl.list_x + pl.list_w.saturating_sub(10)
+                        && mx < pl.list_x + pl.list_w
+                        && my >= pl.list_y
+                        && my < pl.list_y + pl.vis_rows * pl.row_h
+                    {
+                        next = PaintHover::PickerScrollbar;
+                    } else if mx >= pl.list_x && mx < pl.list_x + pl.list_w && my >= pl.list_y {
+                        let row = (my - pl.list_y) / pl.row_h;
+                        if row < pl.vis_rows {
+                            let start = picker_scroll_offset(
+                                self.picker_selected,
+                                pl.vis_rows,
+                                self.picker_items.len(),
+                            );
+                            let idx = start + row;
+                            if idx < self.picker_items.len() {
+                                next = PaintHover::PickerRow(idx);
+                            }
+                        }
+                    }
+                }
+            }
+        } else if my >= oy && my < oy + TOOLBAR_H {
+            for hr in self.layout_toolbar(win) {
+                if mx >= hr.x && mx < hr.x + hr.w && my >= hr.y && my < hr.y + hr.h {
+                    next = PaintHover::Toolbar(hr.cmd);
+                    next_rect = Some((hr.x, hr.y, hr.w, hr.h));
+                    break;
+                }
+            }
+        }
+
+        if next != self.hover || next_rect != self.hover_rect {
+            self.hover = next;
+            self.hover_rect = next_rect;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn clear_hover(&mut self) -> bool {
+        if self.hover != PaintHover::None || self.hover_rect.is_some() {
+            self.hover = PaintHover::None;
+            self.hover_rect = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn render_themed(&self, fb: &mut Framebuffer, win: &Window, pal: ThemePalette) {
         let (ox, oy) = win.client_origin();
         let cw = win.w.saturating_sub(BORDER_W * 2);
         let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
@@ -1660,60 +1747,170 @@ impl PaintApp {
             return;
         }
 
-        // Background + toolbar chrome
-        fb.fill_rect(ox, oy, cw, ch, STUDIO_BG);
-        fb.fill_rect(ox, oy, cw, TOOLBAR_H, TOOLBAR_BG);
-        fb.draw_hline(ox, oy + TB_ROW_H, cw, TOOLBAR_DIV);
-        fb.draw_hline(ox, oy + TOOLBAR_H - 1, cw, color::WIN_BORDER);
+        let is_light = pal.win_bg.r > 180;
+        let studio_bg = if is_light {
+            Color::rgb(228, 232, 240)
+        } else {
+            pal.term_bg
+        };
+        let toolbar_bg = if is_light {
+            Color::rgb(246, 248, 252)
+        } else {
+            pal.surface_alt
+        };
+        let toolbar_div = pal.win_border;
+        let status_bg = if is_light {
+            Color::rgb(240, 243, 248)
+        } else {
+            pal.bar_bg
+        };
+        let btn_base = if is_light {
+            Color::rgb(232, 236, 244)
+        } else {
+            Color::rgb(52, 58, 72)
+        };
+        let btn_hover = if is_light {
+            Color::rgb(218, 224, 236)
+        } else {
+            Color::rgb(68, 76, 94)
+        };
+        let btn_disabled = if is_light {
+            Color::rgb(240, 242, 247)
+        } else {
+            Color::rgb(38, 42, 52)
+        };
+        let btn_neutral_fg = pal.text_primary;
+        let btn_border = if is_light {
+            pal.win_border
+        } else {
+            Color::rgb(255, 255, 255)
+        };
+        let btn_border_alpha = if is_light { 160u8 } else { 36u8 };
 
-        // Live active color swatch on Row 2 left
-        let sw_x = ox + 4;
-        let sw_y = oy + TB_ROW_H + 5;
-        fb.fill_rect(sw_x, sw_y, 16, 15, self.active_color);
-        fb.draw_rect_outline(sw_x, sw_y, 16, 15, 1, color::WHITE);
+        // Background + Apple Preview toolbar chrome
+        fb.fill_rect(ox, oy, cw, ch, studio_bg);
+        fb.fill_rect(ox, oy, cw, TOOLBAR_H, toolbar_bg);
+        fb.draw_hline(ox, oy + TB_ROW_H, cw, toolbar_div);
+        fb.draw_hline(ox, oy + TOOLBAR_H - 1, cw, toolbar_div);
 
-        // Render toolbar buttons & swatches from single-source-of-truth layout
+        // Live active circular color swatch on Row 2 left
+        let sw_cx2 = (ox + 14) as isize * 2;
+        let sw_cy2 = (oy + TB_ROW_H + 13) as isize * 2;
+        fb.draw_circle_aa(sw_cx2, sw_cy2, 15, self.active_color);
+        fb.draw_ring_aa(
+            sw_cx2,
+            sw_cy2,
+            16,
+            14,
+            if is_light {
+                Color::rgb(120, 128, 144)
+            } else {
+                color::WHITE
+            },
+            200,
+        );
+
+        // Render toolbar buttons & circular swatches from single-source-of-truth layout
         let hits = self.layout_toolbar(win);
         for hr in hits {
+            let is_hov = self.hover == PaintHover::Toolbar(hr.cmd);
             match hr.cmd {
                 ToolbarCmd::Swatch(i) => {
                     if let Some(&col) = PALETTE_COLORS.get(i) {
-                        fb.fill_rect(hr.x, hr.y, hr.w, hr.h, col);
-                        let border = if self.active_swatch == Some(i) {
-                            color::WHITE
+                        let cx2 = (hr.x + hr.w / 2) as isize * 2;
+                        let cy2 = (hr.y + hr.h / 2) as isize * 2;
+                        let selected = self.active_swatch == Some(i);
+                        fb.draw_circle_aa(cx2, cy2, 11, col);
+                        // Subtle contrast rim so white in Light mode & black in Dark mode stay crisp
+                        let rim_col = if is_light {
+                            Color::rgb(0, 0, 0)
                         } else {
-                            Color::rgb(78, 84, 102)
+                            Color::rgb(255, 255, 255)
                         };
-                        fb.draw_rect_outline(hr.x, hr.y, hr.w, hr.h, 1, border);
+                        fb.draw_ring_aa(cx2, cy2, 12, 10, rim_col, 68);
+                        if selected {
+                            // Apple double-ring halo around active swatch
+                            fb.draw_ring_aa(cx2, cy2, 13, 11, toolbar_bg, 255);
+                            fb.draw_ring_aa(cx2, cy2, 16, 13, pal.accent, 250);
+                        } else if is_hov {
+                            fb.draw_ring_aa(
+                                cx2,
+                                cy2,
+                                15,
+                                13,
+                                if is_light {
+                                    Color::rgb(64, 72, 88)
+                                } else {
+                                    color::WHITE
+                                },
+                                180,
+                            );
+                        }
                     }
                 }
-                ToolbarCmd::Open => draw_studio_btn(fb, hr, "Open", Color::rgb(66, 98, 162)),
-                ToolbarCmd::Save => draw_studio_btn(fb, hr, "Save", color::ACCENT),
-                ToolbarCmd::New => draw_studio_btn(fb, hr, "New", BTN_BASE),
-                ToolbarCmd::Undo => draw_studio_btn(
-                    fb,
-                    hr,
-                    "Undo",
-                    if self.undo.is_empty() {
-                        Color::rgb(42, 46, 56)
+                ToolbarCmd::Open => {
+                    let bg = if is_hov {
+                        pal.accent.lighten(20)
+                    } else if is_light {
+                        Color::rgb(220, 234, 255)
                     } else {
-                        BTN_BASE
-                    },
-                ),
-                ToolbarCmd::Redo => draw_studio_btn(
-                    fb,
-                    hr,
-                    "Redo",
-                    if self.redo.is_empty() {
-                        Color::rgb(42, 46, 56)
+                        Color::rgb(52, 84, 148)
+                    };
+                    let fg = if is_light && !is_hov {
+                        pal.accent
                     } else {
-                        BTN_BASE
-                    },
-                ),
-                ToolbarCmd::SetBg => draw_studio_btn(fb, hr, "SetBG", Color::rgb(36, 148, 88)),
+                        color::WHITE
+                    };
+                    draw_studio_btn(fb, hr, "Open", bg, fg, btn_border, btn_border_alpha);
+                }
+                ToolbarCmd::Save => {
+                    let bg = if is_hov { pal.accent.lighten(22) } else { pal.accent };
+                    draw_studio_btn(fb, hr, "Save", bg, color::WHITE, btn_border, 48);
+                }
+                ToolbarCmd::New => {
+                    let bg = if is_hov { btn_hover } else { btn_base };
+                    draw_studio_btn(fb, hr, "New", bg, btn_neutral_fg, btn_border, btn_border_alpha);
+                }
+                ToolbarCmd::Undo => {
+                    let disabled = self.undo.is_empty();
+                    let bg = if disabled {
+                        btn_disabled
+                    } else if is_hov {
+                        btn_hover
+                    } else {
+                        btn_base
+                    };
+                    let fg = if disabled { pal.text_muted } else { btn_neutral_fg };
+                    draw_studio_btn(fb, hr, "Undo", bg, fg, btn_border, btn_border_alpha);
+                }
+                ToolbarCmd::Redo => {
+                    let disabled = self.redo.is_empty();
+                    let bg = if disabled {
+                        btn_disabled
+                    } else if is_hov {
+                        btn_hover
+                    } else {
+                        btn_base
+                    };
+                    let fg = if disabled { pal.text_muted } else { btn_neutral_fg };
+                    draw_studio_btn(fb, hr, "Redo", bg, fg, btn_border, btn_border_alpha);
+                }
+                ToolbarCmd::SetBg => {
+                    let base = Color::rgb(36, 152, 88);
+                    let bg = if is_hov { base.lighten(22) } else { base };
+                    draw_studio_btn(fb, hr, "SetBG", bg, color::WHITE, btn_border, 48);
+                }
                 ToolbarCmd::Tool(t) => {
-                    let bg = if self.tool == t { BTN_ACTIVE } else { BTN_BASE };
-                    draw_studio_btn(fb, hr, t.short_label(), bg);
+                    let active = self.tool == t;
+                    let bg = if active {
+                        if is_hov { pal.accent.lighten(16) } else { pal.accent }
+                    } else if is_hov {
+                        btn_hover
+                    } else {
+                        btn_base
+                    };
+                    let fg = if active { color::WHITE } else { btn_neutral_fg };
+                    draw_studio_btn(fb, hr, t.short_label(), bg, fg, btn_border, btn_border_alpha);
                 }
                 ToolbarCmd::BrushSize => {
                     let lbl = match self.brush_idx {
@@ -1721,27 +1918,63 @@ impl PaintApp {
                         1 => "3px",
                         _ => "6px",
                     };
-                    draw_studio_btn(fb, hr, lbl, Color::rgb(66, 72, 90));
+                    let bg = if is_hov { btn_hover } else { btn_base };
+                    draw_studio_btn(fb, hr, lbl, bg, btn_neutral_fg, btn_border, btn_border_alpha);
                 }
-                ToolbarCmd::Zoom => draw_studio_btn(fb, hr, self.zoom.label(), Color::rgb(66, 72, 90)),
-                ToolbarCmd::Rot90 => draw_studio_btn(fb, hr, "Rot", Color::rgb(58, 66, 86)),
-                ToolbarCmd::FlipH => draw_studio_btn(fb, hr, "FH", Color::rgb(58, 66, 86)),
-                ToolbarCmd::FlipV => draw_studio_btn(fb, hr, "FV", Color::rgb(58, 66, 86)),
-                ToolbarCmd::Bright(d) => {
-                    draw_studio_btn(fb, hr, if d > 0 { "B+" } else { "B-" }, Color::rgb(68, 64, 52));
+                ToolbarCmd::Zoom => {
+                    let bg = if is_hov { btn_hover } else { btn_base };
+                    draw_studio_btn(
+                        fb,
+                        hr,
+                        self.zoom.label(),
+                        bg,
+                        btn_neutral_fg,
+                        btn_border,
+                        btn_border_alpha,
+                    );
                 }
-                ToolbarCmd::Contrast => draw_studio_btn(fb, hr, "C+", Color::rgb(68, 64, 52)),
-                ToolbarCmd::Grayscale => draw_studio_btn(fb, hr, "Gr", Color::rgb(72, 76, 84)),
-                ToolbarCmd::Sepia => draw_studio_btn(fb, hr, "Sp", Color::rgb(96, 74, 52)),
-                ToolbarCmd::Invert => draw_studio_btn(fb, hr, "Iv", Color::rgb(78, 60, 96)),
-                ToolbarCmd::Blur => draw_studio_btn(fb, hr, "Bl", Color::rgb(54, 74, 92)),
-                ToolbarCmd::Sharpen => draw_studio_btn(fb, hr, "Sh", Color::rgb(54, 74, 92)),
-                ToolbarCmd::ApplyCrop => draw_studio_btn(fb, hr, "Apply", Color::rgb(36, 152, 88)),
-                ToolbarCmd::CancelCrop => draw_studio_btn(fb, hr, "X", Color::rgb(176, 62, 62)),
+                ToolbarCmd::Rot90
+                | ToolbarCmd::FlipH
+                | ToolbarCmd::FlipV
+                | ToolbarCmd::Bright(_)
+                | ToolbarCmd::Contrast
+                | ToolbarCmd::Grayscale
+                | ToolbarCmd::Sepia
+                | ToolbarCmd::Invert
+                | ToolbarCmd::Blur
+                | ToolbarCmd::Sharpen => {
+                    let lbl = match hr.cmd {
+                        ToolbarCmd::Rot90 => "Rot",
+                        ToolbarCmd::FlipH => "FH",
+                        ToolbarCmd::FlipV => "FV",
+                        ToolbarCmd::Bright(d) => {
+                            if d > 0 { "B+" } else { "B-" }
+                        }
+                        ToolbarCmd::Contrast => "C+",
+                        ToolbarCmd::Grayscale => "Gr",
+                        ToolbarCmd::Sepia => "Sp",
+                        ToolbarCmd::Invert => "Iv",
+                        ToolbarCmd::Blur => "Bl",
+                        ToolbarCmd::Sharpen => "Sh",
+                        _ => "",
+                    };
+                    let bg = if is_hov { btn_hover } else { btn_base };
+                    draw_studio_btn(fb, hr, lbl, bg, btn_neutral_fg, btn_border, btn_border_alpha);
+                }
+                ToolbarCmd::ApplyCrop => {
+                    let base = Color::rgb(36, 152, 88);
+                    let bg = if is_hov { base.lighten(20) } else { base };
+                    draw_studio_btn(fb, hr, "Apply", bg, color::WHITE, btn_border, 48);
+                }
+                ToolbarCmd::CancelCrop => {
+                    let base = Color::rgb(215, 58, 73);
+                    let bg = if is_hov { base.lighten(20) } else { base };
+                    draw_studio_btn(fb, hr, "X", bg, color::WHITE, btn_border, 48);
+                }
             }
         }
 
-        // Workspace canvas rendering
+        // Workspace canvas rendering with subtle checkerboard backdrop + soft shadow elevation
         if let (Some((vx, vy, vw, vh)), Some((dx, dy, dw, dh))) =
             (Self::workspace_rect(win), self.display_rect(win))
         {
@@ -1752,14 +1985,48 @@ impl PaintApp {
             let vis_y1 = (dy + dh).saturating_sub(pan_y).min(vy + vh);
 
             if vis_x0 < vis_x1 && vis_y0 < vis_y1 {
-                fb.draw_rect_outline(
-                    vis_x0.saturating_sub(1),
-                    vis_y0.saturating_sub(1),
-                    (vis_x1 - vis_x0) + 2,
-                    (vis_y1 - vis_y0) + 2,
-                    1,
-                    Color::rgb(82, 90, 112),
-                );
+                let vis_w = vis_x1 - vis_x0;
+                let vis_h = vis_y1 - vis_y0;
+                // Sleek soft drop shadow beneath the active image canvas
+                let frame_pad = 4usize;
+                let fx = vis_x0.saturating_sub(frame_pad).max(ox + 2);
+                let fy = vis_y0.saturating_sub(frame_pad).max(oy + TOOLBAR_H + 2);
+                let fx1 = (vis_x1 + frame_pad).min(ox + cw.saturating_sub(2));
+                let fy1 = (vis_y1 + frame_pad).min(oy + ch.saturating_sub(STATUS_H + 2));
+                let fw = fx1.saturating_sub(fx);
+                let fh = fy1.saturating_sub(fy);
+                if fw >= 8 && fh >= 8 {
+                    fb.draw_soft_shadow(
+                        fx,
+                        fy,
+                        fw,
+                        fh,
+                        5,
+                        10,
+                        4,
+                        if is_light { 56 } else { 128 },
+                    );
+                    // Subtle 6x6 checkerboard framing collar around the canvas
+                    let (cb_a, cb_b) = if is_light {
+                        (Color::rgb(244, 246, 250), Color::rgb(218, 224, 234))
+                    } else {
+                        (Color::rgb(46, 50, 62), Color::rgb(34, 38, 48))
+                    };
+                    draw_checkerboard_collar(fb, fx, fy, fw, fh, vis_x0, vis_y0, vis_x1, vis_y1, cb_a, cb_b);
+                    fb.draw_rounded_rect_outline(
+                        fx,
+                        fy,
+                        fw,
+                        fh,
+                        4,
+                        if is_light {
+                            Color::rgb(186, 194, 208)
+                        } else {
+                            Color::rgb(78, 86, 106)
+                        },
+                    );
+                }
+
                 let src_w = self.width;
                 let src_h = self.height;
                 for sy in vis_y0..vis_y1 {
@@ -1772,6 +2039,7 @@ impl PaintApp {
                         fb.put_pixel(sx, sy, self.pixels[row_off + img_x.min(src_w - 1)]);
                     }
                 }
+                let _ = (vis_w, vis_h);
             }
 
             // Live drag preview for Line / Rect / Circle / Crop
@@ -1799,7 +2067,7 @@ impl PaintApp {
                 }
             }
 
-            // Persistent active crop selection box
+            // Persistent active crop selection box (with dimmed exterior overlay)
             if let Some((rx, ry, rw, rh)) = self.crop_rect {
                 if let (Some((sx0, sy0)), Some((sx1, sy1))) = (
                     self.canvas_to_screen(win, rx as isize, ry as isize),
@@ -1810,15 +2078,31 @@ impl PaintApp {
                     ),
                 ) {
                     let clip = (vx, vy, vx + vw, vy + vh);
+                    let cx0 = (sx0.max(vis_x0 as isize) as usize).min(vis_x1);
+                    let cy0 = (sy0.max(vis_y0 as isize) as usize).min(vis_y1);
+                    let cx1 = ((sx1 + 1).max(vis_x0 as isize) as usize).min(vis_x1);
+                    let cy1 = ((sy1 + 1).max(vis_y0 as isize) as usize).min(vis_y1);
+                    if cy0 > vis_y0 {
+                        fb.fill_rect_alpha(vis_x0, vis_y0, vis_x1 - vis_x0, cy0 - vis_y0, color::BLACK, 92);
+                    }
+                    if vis_y1 > cy1 {
+                        fb.fill_rect_alpha(vis_x0, cy1, vis_x1 - vis_x0, vis_y1 - cy1, color::BLACK, 92);
+                    }
+                    if cx0 > vis_x0 && cy1 > cy0 {
+                        fb.fill_rect_alpha(vis_x0, cy0, cx0 - vis_x0, cy1 - cy0, color::BLACK, 92);
+                    }
+                    if vis_x1 > cx1 && cy1 > cy0 {
+                        fb.fill_rect_alpha(cx1, cy0, vis_x1 - cx1, cy1 - cy0, color::BLACK, 92);
+                    }
                     preview_rect(fb, sx0, sy0, sx1, sy1, clip, Color::rgb(255, 214, 64), true);
                 }
             }
         }
 
-        // Bottom status bar
+        // Bottom status bar (TrueType with pixel-accurate clipping, safe for CJK filenames!)
         let sy = oy + ch.saturating_sub(STATUS_H);
-        fb.fill_rect(ox, sy, cw, STATUS_H, STATUS_BG);
-        fb.draw_hline(ox, sy, cw, TOOLBAR_DIV);
+        fb.fill_rect(ox, sy, cw, STATUS_H, status_bg);
+        fb.draw_hline(ox, sy, cw, toolbar_div);
         let fname = self
             .current_path
             .as_deref()
@@ -1827,10 +2111,13 @@ impl PaintApp {
         let dirty_mark = if self.dirty { "*" } else { "" };
         let rgb_str = match self.sampled_rgb {
             Some(c) => format!("RGB({},{},{})", c.r, c.g, c.b),
-            None => format!("RGB({},{},{})", self.active_color.r, self.active_color.g, self.active_color.b),
+            None => format!(
+                "RGB({},{},{})",
+                self.active_color.r, self.active_color.g, self.active_color.b
+            ),
         };
         let line = format!(
-            "{}{} | {}x{} | {} | {} | {} | U:{} | {}",
+            "{}{}  |  {}x{}  |  {}  |  {}  |  {}  |  U:{}  |  {}",
             fname,
             dirty_mark,
             self.width,
@@ -1841,44 +2128,105 @@ impl PaintApp {
             self.undo.len(),
             self.status
         );
-        let max_chars = cw.saturating_sub(12) / 8;
-        let clipped = clip_ascii(&line, max_chars);
-        fb.draw_str(ox + 6, sy + 6, &clipped, Color::rgb(210, 218, 232), None);
+        let has_ttf = ttf::info().is_some() || ttf::has_cjk_ttf();
+        let st_ty = sy + if has_ttf {
+            STATUS_H.saturating_sub(11) / 2
+        } else {
+            STATUS_H.saturating_sub(8) / 2
+        };
+        ttf::draw_str(fb, ox + 8, st_ty, &line, 11, pal.text_muted, cw.saturating_sub(16));
+
+        // Floating Apple tooltip when hovering a toolbar button or swatch
+        if !self.picker_open {
+            if let (PaintHover::Toolbar(cmd), Some((hx, hy, hw, _))) = (self.hover, self.hover_rect) {
+                let tip = toolbar_tooltip(cmd);
+                let tip_cx = hx + hw / 2;
+                let tip_bottom = hy.saturating_sub(2).max(32);
+                fb.draw_apple_tooltip(tip_cx, tip_bottom, tip, !is_light);
+            }
+        }
 
         // Modal Open Image Picker overlay
         if self.picker_open {
-            self.render_picker(fb, win);
+            self.render_picker(fb, win, pal);
         }
     }
 
-    fn render_picker(&self, fb: &mut Framebuffer, win: &Window) {
+    #[allow(dead_code)]
+    pub fn render(&self, fb: &mut Framebuffer, win: &Window) {
+        self.render_themed(fb, win, Theme::Dark.palette());
+    }
+
+    fn render_picker(&self, fb: &mut Framebuffer, win: &Window, pal: ThemePalette) {
         let Some(pl) = self.picker_layout(win) else {
             return;
         };
-        fb.fill_rect_alpha(pl.px, pl.py, pl.pw, pl.ph, Color::rgb(18, 21, 28), 240);
-        fb.draw_rounded_rect_outline(pl.px, pl.py, pl.pw, pl.ph, 6, Color::rgb(100, 118, 152));
-        fb.fill_rect(pl.px + 1, pl.py + 1, pl.pw - 2, 23, Color::rgb(42, 48, 62));
+        let is_light = pal.win_bg.r > 180;
+        let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        fb.fill_rect_alpha(ox, oy, cw, ch, color::BLACK, if is_light { 36 } else { 88 });
+
+        let (glass_tint, glass_alpha, border_alpha) = if is_light {
+            (Color::rgb(248, 250, 254), 228u8, 170u8)
+        } else {
+            (Color::rgb(24, 28, 38), 218u8, 86u8)
+        };
+        fb.draw_soft_shadow(pl.px, pl.py, pl.pw, pl.ph, 12, 14, 6, if is_light { 86 } else { 154 });
+        fb.draw_glass_panel(
+            pl.px,
+            pl.py,
+            pl.pw,
+            pl.ph,
+            12,
+            glass_tint,
+            glass_alpha,
+            pal.win_border,
+            border_alpha,
+            true,
+        );
+        fb.draw_hline(pl.px + 8, pl.py + 25, pl.pw.saturating_sub(16), pal.win_border);
+
         let title = i18n::tr("Open Image", "打开图片");
-        fb.draw_str(pl.px + 10, pl.py + 8, title, color::WHITE, None);
+        ttf::draw_str(
+            fb,
+            pl.px + 12,
+            pl.py + 6,
+            title,
+            13,
+            pal.text_primary,
+            pl.pw.saturating_sub(90),
+        );
         let count_lbl = format!("{} files", self.picker_items.len());
-        let cw_lbl = font::text_width(&count_lbl);
+        let cw_lbl = ttf::text_width_px(&count_lbl, 11);
         if pl.pw > cw_lbl + 110 {
-            fb.draw_str(
-                pl.px + pl.pw - cw_lbl - 10,
+            ttf::draw_str(
+                fb,
+                pl.px + pl.pw - cw_lbl - 12,
                 pl.py + 8,
                 &count_lbl,
-                Color::rgb(168, 180, 200),
-                None,
+                11,
+                pal.text_muted,
+                cw_lbl + 4,
             );
         }
 
+        let has_sb = self.picker_items.len() > pl.vis_rows;
+        let row_w = if has_sb {
+            pl.list_w.saturating_sub(10)
+        } else {
+            pl.list_w
+        };
+
         if self.picker_items.is_empty() {
-            fb.draw_str(
-                pl.list_x + 6,
+            ttf::draw_str(
+                fb,
+                pl.list_x + 8,
                 pl.list_y + 12,
                 i18n::tr("No image files found", "未找到图片文件"),
-                Color::rgb(160, 168, 184),
-                None,
+                12,
+                pal.text_muted,
+                row_w.saturating_sub(12),
             );
         } else {
             let start = picker_scroll_offset(
@@ -1886,7 +2234,7 @@ impl PaintApp {
                 pl.vis_rows,
                 self.picker_items.len(),
             );
-            let max_chars = pl.list_w.saturating_sub(14) / 8;
+            let has_ttf = ttf::info().is_some() || ttf::has_cjk_ttf();
             for row in 0..pl.vis_rows {
                 let idx = start + row;
                 let Some(path) = self.picker_items.get(idx) else {
@@ -1894,22 +2242,65 @@ impl PaintApp {
                 };
                 let ry = pl.list_y + row * pl.row_h;
                 let selected = idx == self.picker_selected;
+                let hovered = self.hover == PaintHover::PickerRow(idx);
                 if selected {
-                    fb.fill_rect(pl.list_x, ry, pl.list_w, pl.row_h - 1, color::ACCENT);
+                    fb.fill_rounded_rect(pl.list_x, ry, row_w, pl.row_h - 1, 6, pal.accent);
+                } else if hovered {
+                    let hbg = if is_light {
+                        Color::rgb(226, 232, 244)
+                    } else {
+                        Color::rgb(46, 52, 68)
+                    };
+                    fb.fill_rounded_rect(pl.list_x, ry, row_w, pl.row_h - 1, 6, hbg);
                 } else if row % 2 == 1 {
-                    fb.fill_rect(pl.list_x, ry, pl.list_w, pl.row_h - 1, Color::rgb(30, 34, 44));
+                    let alt = if is_light {
+                        Color::rgb(238, 242, 248)
+                    } else {
+                        Color::rgb(32, 36, 48)
+                    };
+                    fb.fill_rounded_rect_alpha(pl.list_x, ry, row_w, pl.row_h - 1, 5, alt, 140);
                 }
-                let text = clip_ascii(path, max_chars);
-                fb.draw_str(
-                    pl.list_x + 6,
-                    ry + 6,
-                    &text,
-                    if selected { color::WHITE } else { Color::rgb(218, 224, 236) },
-                    None,
+                let ty = ry + if has_ttf {
+                    pl.row_h.saturating_sub(12) / 2
+                } else {
+                    pl.row_h.saturating_sub(8) / 2
+                };
+                ttf::draw_str(
+                    fb,
+                    pl.list_x + 8,
+                    ty,
+                    path,
+                    12,
+                    if selected { color::WHITE } else { pal.text_primary },
+                    row_w.saturating_sub(14),
+                );
+            }
+            if has_sb {
+                fb.draw_apple_scrollbar(
+                    pl.list_x + pl.list_w.saturating_sub(7),
+                    pl.list_y,
+                    pl.vis_rows * pl.row_h,
+                    start,
+                    pl.vis_rows,
+                    self.picker_items.len(),
+                    self.hover == PaintHover::PickerScrollbar,
+                    !is_light,
                 );
             }
         }
 
+        let cancel_hov = self.hover == PaintHover::PickerCancel;
+        let cancel_bg = if cancel_hov {
+            if is_light {
+                Color::rgb(218, 224, 236)
+            } else {
+                Color::rgb(86, 94, 114)
+            }
+        } else if is_light {
+            Color::rgb(232, 236, 244)
+        } else {
+            Color::rgb(64, 70, 86)
+        };
         draw_studio_btn(
             fb,
             HitRect {
@@ -1920,7 +2311,10 @@ impl PaintApp {
                 cmd: ToolbarCmd::Open,
             },
             i18n::tr("Cancel", "取消"),
-            Color::rgb(86, 92, 108),
+            cancel_bg,
+            pal.text_primary,
+            pal.win_border,
+            if is_light { 160 } else { 64 },
         );
     }
 }
@@ -1957,19 +2351,96 @@ fn picker_scroll_offset(selected: usize, vis: usize, len: usize) -> usize {
         .min(len.saturating_sub(vis))
 }
 
-fn clip_ascii(s: &str, max_chars: usize) -> String {
-    let mut out = String::new();
-    for ch in s.chars().take(max_chars) {
-        out.push(ch);
+fn toolbar_tooltip(cmd: ToolbarCmd) -> &'static str {
+    match cmd {
+        ToolbarCmd::Open => i18n::tr("Open Image (Ctrl+O)", "打开图片 (Ctrl+O)"),
+        ToolbarCmd::Save => i18n::tr("Save PNG (Ctrl+S)", "保存图片 (Ctrl+S)"),
+        ToolbarCmd::New => i18n::tr("New Canvas (Ctrl+N)", "新建画布 (Ctrl+N)"),
+        ToolbarCmd::Undo => i18n::tr("Undo (Ctrl+Z)", "撤销 (Ctrl+Z)"),
+        ToolbarCmd::Redo => i18n::tr("Redo (Ctrl+Y)", "重做 (Ctrl+Y)"),
+        ToolbarCmd::SetBg => i18n::tr("Set as Wallpaper", "设为桌面壁纸"),
+        ToolbarCmd::Tool(EditTool::Brush) => i18n::tr("Brush", "画笔"),
+        ToolbarCmd::Tool(EditTool::Eraser) => i18n::tr("Eraser", "橡皮擦"),
+        ToolbarCmd::Tool(EditTool::Line) => i18n::tr("Line", "直线"),
+        ToolbarCmd::Tool(EditTool::Rect) => i18n::tr("Rectangle", "矩形"),
+        ToolbarCmd::Tool(EditTool::Circle) => i18n::tr("Ellipse", "椭圆"),
+        ToolbarCmd::Tool(EditTool::Fill) => i18n::tr("Fill", "油漆桶填充"),
+        ToolbarCmd::Tool(EditTool::Crop) => i18n::tr("Crop", "裁剪"),
+        ToolbarCmd::Tool(EditTool::Eyedropper) => i18n::tr("Eyedropper", "吸管取色"),
+        ToolbarCmd::BrushSize => i18n::tr("Brush Size", "画笔粗细"),
+        ToolbarCmd::Zoom => i18n::tr("Zoom Mode", "缩放比例"),
+        ToolbarCmd::Swatch(i) => PALETTE_NAMES.get(i).copied().unwrap_or("Color"),
+        ToolbarCmd::Rot90 => i18n::tr("Rotate 90 deg", "顺时针旋转 90°"),
+        ToolbarCmd::FlipH => i18n::tr("Flip Horizontal", "水平翻转"),
+        ToolbarCmd::FlipV => i18n::tr("Flip Vertical", "垂直翻转"),
+        ToolbarCmd::Bright(d) => {
+            if d > 0 {
+                i18n::tr("Brightness +", "增加亮度")
+            } else {
+                i18n::tr("Brightness -", "降低亮度")
+            }
+        }
+        ToolbarCmd::Contrast => i18n::tr("Contrast +", "增强对比度"),
+        ToolbarCmd::Grayscale => i18n::tr("Grayscale", "黑白灰度"),
+        ToolbarCmd::Sepia => i18n::tr("Sepia Tone", "复古怀旧"),
+        ToolbarCmd::Invert => i18n::tr("Invert Colors", "反色滤镜"),
+        ToolbarCmd::Blur => i18n::tr("Box Blur 3x3", "柔和模糊"),
+        ToolbarCmd::Sharpen => i18n::tr("Sharpen", "锐化增强"),
+        ToolbarCmd::ApplyCrop => i18n::tr("Apply Crop (Enter)", "确认裁剪 (Enter)"),
+        ToolbarCmd::CancelCrop => i18n::tr("Cancel Crop (Esc)", "取消裁剪 (Esc)"),
     }
-    out
 }
 
-fn draw_studio_btn(fb: &mut Framebuffer, hr: HitRect, label: &str, bg: Color) {
-    fb.fill_rounded_rect(hr.x, hr.y, hr.w, hr.h, 3, bg);
-    fb.draw_rounded_rect_outline_alpha(hr.x, hr.y, hr.w, hr.h, 3, color::WHITE, 40);
-    let ty = hr.y + hr.h.saturating_sub(8) / 2;
-    fb.draw_str_centered(hr.x, ty, hr.w, label, color::WHITE, None);
+#[allow(clippy::too_many_arguments)]
+fn draw_checkerboard_collar(
+    fb: &mut Framebuffer,
+    fx: usize,
+    fy: usize,
+    fw: usize,
+    fh: usize,
+    ix0: usize,
+    iy0: usize,
+    ix1: usize,
+    iy1: usize,
+    col_a: Color,
+    col_b: Color,
+) {
+    let cell = 4usize;
+    for py in fy..(fy + fh) {
+        let cy = (py - fy) / cell;
+        for px in fx..(fx + fw) {
+            if px >= ix0 && px < ix1 && py >= iy0 && py < iy1 {
+                continue;
+            }
+            let cx = (px - fx) / cell;
+            let c = if ((cx + cy) & 1) == 0 { col_a } else { col_b };
+            fb.put_pixel(px, py, c);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_studio_btn(
+    fb: &mut Framebuffer,
+    hr: HitRect,
+    label: &str,
+    bg: Color,
+    fg: Color,
+    border: Color,
+    border_alpha: u8,
+) {
+    fb.fill_rounded_rect(hr.x, hr.y, hr.w, hr.h, 5, bg);
+    fb.draw_rounded_rect_outline_alpha(hr.x, hr.y, hr.w, hr.h, 5, border, border_alpha);
+    let has_ttf = ttf::info().is_some() || ttf::has_cjk_ttf();
+    let max_w = hr.w.saturating_sub(2);
+    let tw = ttf::text_width_px(label, 11).min(max_w);
+    let tx = hr.x + hr.w.saturating_sub(tw) / 2;
+    let ty = hr.y + if has_ttf {
+        hr.h.saturating_sub(11) / 2
+    } else {
+        hr.h.saturating_sub(8) / 2
+    };
+    ttf::draw_str(fb, tx, ty, label, 11, fg, max_w);
 }
 
 fn fit_aspect(src_w: usize, src_h: usize, max_w: usize, max_h: usize) -> (usize, usize) {

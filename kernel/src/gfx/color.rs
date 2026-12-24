@@ -262,26 +262,33 @@ pub const DESKTOP_BOTTOM: Color = Color::rgb(31, 44, 82);
 
 pub const TASKBAR_BG: Color = Color::rgb(15, 21, 38);
 pub const TASKBAR_BORDER: Color = Color::rgb(52, 67, 99);
+#[allow(dead_code)]
 pub const TASKBAR_TAB_ACTIVE: Color = Color::rgb(42, 56, 92);
+#[allow(dead_code)]
 pub const TASKBAR_TAB_INACTIVE: Color = Color::rgb(24, 32, 54);
 
+#[allow(dead_code)]
 pub const ACCENT: Color = Color::rgb(99, 102, 241);
 #[allow(dead_code)]
 pub const ACCENT_BRIGHT: Color = Color::rgb(129, 140, 248);
 
 #[allow(dead_code)]
 pub const WIN_SHADOW: Color = Color::rgb(7, 10, 20);
+#[allow(dead_code)]
 pub const WIN_BG: Color = Color::rgb(22, 29, 46);
+#[allow(dead_code)]
 pub const WIN_BORDER: Color = Color::rgb(64, 79, 112);
 #[allow(dead_code)]
 pub const WIN_BORDER_ACTIVE: Color = Color::rgb(104, 122, 184);
 #[allow(dead_code)]
 pub const WIN_TITLE_ACTIVE: Color = Color::rgb(34, 45, 74);
+#[allow(dead_code)]
 pub const WIN_TITLE_INACTIVE: Color = Color::rgb(26, 34, 56);
 
 pub const TEXT_PRIMARY: Color = Color::rgb(241, 245, 249);
 pub const TEXT_MUTED: Color = Color::rgb(148, 163, 184);
 
+#[allow(dead_code)]
 pub const TERM_BG: Color = Color::rgb(10, 14, 24);
 pub const TERM_GREEN: Color = Color::rgb(74, 222, 128);
 pub const TERM_CYAN: Color = Color::rgb(56, 189, 248);

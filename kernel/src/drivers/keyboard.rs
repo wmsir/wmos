@@ -14,6 +14,8 @@ pub enum KeyEvent {
     Escape,
     Home,
     End,
+    PageUp,
+    PageDown,
     Up,
     Down,
     Left,
@@ -25,6 +27,7 @@ pub enum KeyEvent {
     F5,
     F6,
     AltTab,
+    CtrlTab,
     CtrlSpace,
     Ctrl(u8),
 }
@@ -51,7 +54,9 @@ static KEY_IRQ_COUNT: AtomicU64 = AtomicU64::new(0);
 static LEFT_SHIFT: AtomicBool = AtomicBool::new(false);
 static RIGHT_SHIFT: AtomicBool = AtomicBool::new(false);
 static LEFT_CTRL: AtomicBool = AtomicBool::new(false);
+static RIGHT_CTRL: AtomicBool = AtomicBool::new(false);
 static LEFT_ALT: AtomicBool = AtomicBool::new(false);
+static RIGHT_ALT: AtomicBool = AtomicBool::new(false);
 static CAPS_LOCK: AtomicBool = AtomicBool::new(false);
 static EXTENDED_E0: AtomicBool = AtomicBool::new(false);
 static USB_PREV_KEYS: [core::sync::atomic::AtomicU8; 6] = [
@@ -130,7 +135,13 @@ fn usb_usage_to_event(usage: u8, shift: bool, ctrl: bool, alt: bool, caps: bool)
         0x28 => Some(KeyEvent::Enter),
         0x29 => Some(KeyEvent::Escape),
         0x2A => Some(KeyEvent::Backspace),
-        0x2B => Some(if alt { KeyEvent::AltTab } else { KeyEvent::Tab }),
+        0x2B => Some(if alt {
+            KeyEvent::AltTab
+        } else if ctrl {
+            KeyEvent::CtrlTab
+        } else {
+            KeyEvent::Tab
+        }),
         0x2C => Some(if ctrl { KeyEvent::CtrlSpace } else { KeyEvent::Char(b' ') }),
         0x2D => Some(KeyEvent::Char(if shift { b'_' } else { b'-' })),
         0x2E => Some(KeyEvent::Char(if shift { b'+' } else { b'=' })),
@@ -150,8 +161,10 @@ fn usb_usage_to_event(usage: u8, shift: bool, ctrl: bool, alt: bool, caps: bool)
         0x3E => Some(KeyEvent::F5),
         0x3F => Some(KeyEvent::F6),
         0x4A => Some(KeyEvent::Home),
+        0x4B => Some(KeyEvent::PageUp),
         0x4C => Some(KeyEvent::Delete),
         0x4D => Some(KeyEvent::End),
+        0x4E => Some(KeyEvent::PageDown),
         0x4F => Some(KeyEvent::Right),
         0x50 => Some(KeyEvent::Left),
         0x51 => Some(KeyEvent::Down),
@@ -218,16 +231,37 @@ pub fn on_irq() {
     }
 
     if EXTENDED_E0.swap(false, Ordering::Relaxed) {
+        match scancode {
+            0x1D => {
+                RIGHT_CTRL.store(true, Ordering::Relaxed);
+                return;
+            }
+            0x9D => {
+                RIGHT_CTRL.store(false, Ordering::Relaxed);
+                return;
+            }
+            0x38 => {
+                RIGHT_ALT.store(true, Ordering::Relaxed);
+                return;
+            }
+            0xB8 => {
+                RIGHT_ALT.store(false, Ordering::Relaxed);
+                return;
+            }
+            _ => {}
+        }
         if (scancode & 0x80) != 0 {
             return;
         }
         match scancode {
             0x47 => push_event(KeyEvent::Home),
             0x48 => push_event(KeyEvent::Up),
+            0x49 => push_event(KeyEvent::PageUp),
             0x4B => push_event(KeyEvent::Left),
             0x4D => push_event(KeyEvent::Right),
             0x4F => push_event(KeyEvent::End),
             0x50 => push_event(KeyEvent::Down),
+            0x51 => push_event(KeyEvent::PageDown),
             0x53 => push_event(KeyEvent::Delete),
             _ => {}
         }
@@ -283,8 +317,10 @@ pub fn on_irq() {
         0x01 => push_event(KeyEvent::Escape),
         0x0E => push_event(KeyEvent::Backspace),
         0x0F => {
-            if LEFT_ALT.load(Ordering::Relaxed) {
+            if LEFT_ALT.load(Ordering::Relaxed) || RIGHT_ALT.load(Ordering::Relaxed) {
                 push_event(KeyEvent::AltTab);
+            } else if LEFT_CTRL.load(Ordering::Relaxed) || RIGHT_CTRL.load(Ordering::Relaxed) {
+                push_event(KeyEvent::CtrlTab);
             } else {
                 push_event(KeyEvent::Tab);
             }
@@ -296,12 +332,14 @@ pub fn on_irq() {
         0x3E => push_event(KeyEvent::F4),
         0x3F => push_event(KeyEvent::F5),
         0x40 => push_event(KeyEvent::F6),
-        0x39 if LEFT_CTRL.load(Ordering::Relaxed) => push_event(KeyEvent::CtrlSpace),
+        0x39 if LEFT_CTRL.load(Ordering::Relaxed) || RIGHT_CTRL.load(Ordering::Relaxed) => {
+            push_event(KeyEvent::CtrlSpace)
+        }
         code => {
             let idx = code as usize;
             if idx < NORMAL_MAP.len() {
                 let shift = LEFT_SHIFT.load(Ordering::Relaxed) || RIGHT_SHIFT.load(Ordering::Relaxed);
-                let ctrl = LEFT_CTRL.load(Ordering::Relaxed);
+                let ctrl = LEFT_CTRL.load(Ordering::Relaxed) || RIGHT_CTRL.load(Ordering::Relaxed);
                 let caps = CAPS_LOCK.load(Ordering::Relaxed);
                 let base_ch = NORMAL_MAP[idx];
                 if base_ch != 0 {
@@ -352,4 +390,24 @@ pub fn has_pending() -> bool {
 #[inline]
 pub fn irq_count() -> u64 {
     KEY_IRQ_COUNT.load(Ordering::Relaxed)
+}
+
+/// Verifies `v68.0.0` `CtrlTab`, `PageUp`, `PageDown`, and Apple global shortcut key decoding.
+#[allow(dead_code)]
+pub fn keyboard_v68_selftest() -> bool {
+    let ok = usb_usage_to_event(0x2B, false, true, false, false) == Some(KeyEvent::CtrlTab)
+        && usb_usage_to_event(0x2B, false, false, true, false) == Some(KeyEvent::AltTab)
+        && usb_usage_to_event(0x2B, false, false, false, false) == Some(KeyEvent::Tab)
+        && usb_usage_to_event(0x4B, false, false, false, false) == Some(KeyEvent::PageUp)
+        && usb_usage_to_event(0x4E, false, false, false, false) == Some(KeyEvent::PageDown)
+        && usb_usage_to_event(0x1A, false, true, false, false) == Some(KeyEvent::Ctrl(b'w'))
+        && usb_usage_to_event(0x10, false, true, false, false) == Some(KeyEvent::Ctrl(b'm'))
+        && usb_usage_to_event(0x0B, false, true, false, false) == Some(KeyEvent::Ctrl(b'h'))
+        && usb_usage_to_event(0x11, false, true, false, false) == Some(KeyEvent::Ctrl(b'n'));
+    if ok {
+        crate::serial_println!(
+            "[wmos] keyboard_v68 selftest ok ctrl_tab=ok paging=ok shortcuts=ok"
+        );
+    }
+    ok
 }

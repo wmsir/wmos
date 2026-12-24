@@ -1353,6 +1353,25 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - `kernel-aarch64/src/apps_ui.rs` 彻底修复 Desktop 标题栏与侧边栏圆角溢出缺陷，并统一升级 Desktop / iPadOS Tablet（无双框终端、无边框圆角分屏与居中 `•••` 胶囊）与 iOS Phone（中空拉丝钛金属边框+物理侧键、纯黑无边灵动岛、4 图标 SpringBoard 行与毛玻璃 Dock）。
 - **集成自检与 CI 覆盖（[kernel/src/main.rs](../kernel/src/main.rs)、[kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs)、[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：新增 **`[wmos] h17_v67 selftest ok ui_apple=ok plugin_apple=ok desktop_apple=ok`** 与 Kiosk 首帧提交同步标记 **`[wmos] kiosk rendered`**，同步纳入 UEFI Boot #1、冷重启 Boot #2 与 Stage `[6e/6]` 断言；全栈版本升至 **`67.0.0` / `26M6700`**。
 
+### 5.70 Golden Master 日常应用全面翻新、全局苹果快捷键与五屏微瑕清零（`v68.0.0`）
+
+- **全套未翻新日常应用 TrueType、浅色模式、悬停与安全修复（[kernel/src/gfx/browser.rs](../kernel/src/gfx/browser.rs)、[kernel/src/gfx/chat.rs](../kernel/src/gfx/chat.rs)、[kernel/src/gfx/calendar.rs](../kernel/src/gfx/calendar.rs)、[kernel/src/gfx/image_editor.rs](../kernel/src/gfx/image_editor.rs)）**：
+  - `browser.rs` 全线接入 `ttf::draw_str`（`26px` New Tab 徽标、分级 `H1=20px`/`H2=16px`/`H3=14px`/正文 `13px` 排版与不穿透 CJK 的链接下划线）、矢量导航/锁徽章（不安全 `HTTP` 改为醒目琥珀色）、`pal.accent` 主题一致化、悬浮苹果滚动条、`PageUp`/`PageDown`、`update_hover`/`clear_hover` 与 `is_text_cursor_at()`。
+  - `chat.rs` 修复输入框多字节中文按字节切片的 **UTF-8 边界 Panic 隐患**（`safe_utf8_tail_slice`）；升级 TrueType 气泡、矢量侧栏图标、`20px` 字母头像、静谧元信息+矢量 E2EE 锁、空输入置灰 `Send`、`draw_apple_scrollbar()` 及 `daily_apps_v68_selftest()`（输出 `[wmos] daily_apps_v68 selftest ok utf8_safe=ok calendar_light=ok apps_hover=ok`）。
+  - `calendar.rs` 修复浅色模式提醒输入框“黑底黑字”不可读缺陷；升级苹果红圆今日徽章、选中焦环、邻月淡灰日期、空心圆环+矢量勾提醒、`reminder_scroll` 滚动+悬浮滚动条与 `22px` TrueType 专注计时器。
+  - `image_editor.rs` 新增 `render_themed()` 全面支持浅/深/海蓝/琥珀主题，升级圆形双环调色点、棋盘格与投影画布框架、毛玻璃文件选择器、工具悬停 `draw_apple_tooltip()` 与 CJK 安全状态栏。
+- **输入面、图标、Kiosk 与影音播放器细节清零（[kernel/src/gfx/icons.rs](../kernel/src/gfx/icons.rs)、[kernel/src/gfx/kiosk.rs](../kernel/src/gfx/kiosk.rs)、[kernel/src/gfx/player.rs](../kernel/src/gfx/player.rs)、[kernel/src/gfx/vkb.rs](../kernel/src/gfx/vkb.rs)、[kernel/src/gfx/oobe.rs](../kernel/src/gfx/oobe.rs)）**：
+  - `icons.rs` 移除日历图标造成 `▪DEC▪` 白点瑕疵的双装订针矩形、升级 `draw_ios_files_icon()` 为苹果 iOS 珠光蓝文件夹超椭圆，并收紧 `Terminal`/`Monitor` 外框对齐全套图标体量。
+  - `kiosk.rs` 修正 `1 Peer`/`1 snap`/`1 log` 单复数与悬挂 `+` 换行，右卡补齐 2×2 能力矩阵（Zero-Trust / VT-x MicroVM / Atomic OTA / Multi-Arch）与硬件规格条彻底消除 320px 留白，蓝线内缩并加深毛玻璃遮罩均衡对比度。
+  - `player.rs` 为左侧筛选激活胶囊增加 `pal.accent` 高亮与 `12px` 底部留白、补齐全控件 `update_hover`/`clear_hover`；`vkb.rs` 修复浅色模式键帽黑底阴影与暗色翻页键，升级 TrueType 键帽与矢量 Shift/Backspace/Return/Hide，新增 `input_oobe_v68_selftest()`（输出 `[wmos] input_oobe_v68 selftest ok vkb_hover=ok oobe_i18n=ok`）；`oobe.rs` 升级 22px TrueType 标题、中英双语全量本地化与毛玻璃向导卡片。
+- **全局苹果快捷键、iPadOS/iOS 布局精修、全桌面悬停/`IBeam` 光标与 HomeKit IoT 重构（[kernel/src/drivers/keyboard.rs](../kernel/src/drivers/keyboard.rs)、[kernel/src/shell.rs](../kernel/src/shell.rs)、[kernel/src/gfx/plugin.rs](../kernel/src/gfx/plugin.rs)、[kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs)、[kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs)）**：
+  - `keyboard.rs` 新增 `KeyEvent::{CtrlTab, PageUp, PageDown}` 与右 Ctrl/Alt（PS/2 `0xE0` + USB HID）及 `keyboard_v68_selftest()`（输出 `[wmos] keyboard_v68 selftest ok ctrl_tab=ok paging=ok shortcuts=ok`）；`desktop.rs` 全局贯通 `Ctrl+W`/`Ctrl+M`/`Ctrl+H`/`Ctrl+N`/`Ctrl+Tab` 与 `PageUp`/`PageDown`（含 `shell.rs` 终端翻页）。
+  - `plugin.rs` 为 macOS 菜单栏 `中`/`EN` 加圆角输入源框；iPadOS 状态栏以矢量键盘图标取代 `KB`、台前调度下移 `+8px` 并抬高 Dock 留出 `12px+` 底部手势间距；iOS 首屏过滤 4 款 Dock 应用呈对称 3×3 无重复网格（零孤立第 4 行）、`文件` 切至 `draw_ios_files_icon()`、全标签加柔阴影，并统一顶栏与状态卡 `96%` 电量及实时曲目信息。
+  - `desktop.rs` 将 iPadOS Toast 移至顶中横幅彻底避让右侧分屏影音栏、为 macOS 窗体加 `>=12px` 屏边留白、升级 Terminal 圆角内边距与 `draw_apple_scrollbar()`、实现 `2..=12` 全应用悬停与移出自动清理（消除残留高亮）、全局接入 `CursorStyle::IBeam`、壳感知 TrueType 拼音浮窗及 `desktop_v68_gm_selftest()`（输出 `[wmos] desktop_v68_gm selftest ok ipad_toast=ok shortcuts=ok ibeam=ok ime_pos=ok`）；`apps.rs` 将 `IotApp` 重构为 Apple HomeKit 卡片+`draw_apple_toggle()` 拨片，并为 Finder/TextEdit/App Store/IoT 补齐滚动条点击拖拽定位。
+- **ARM64 Golden Master 像素清零（[kernel-aarch64/src/ui.rs](../kernel-aarch64/src/ui.rs)、[kernel-aarch64/src/apps_ui.rs](../kernel-aarch64/src/apps_ui.rs)）**：
+  - 彻底重绘大小写 `'V'`/`'v'` 点阵字形（根治 `View`/`VirtIO`/`AVF`/`VFS` 误读为 `U`）、新增 UTF-8 字符宽度 `text_width()` 消除中点右对齐偏移、更新标题栏右侧胶囊为 `640x480 · v68.0` 并居中窗口标题、加深菜单栏毛玻璃底色（`alpha=180`）、4 枚状态胶囊对齐全宽、内缩 `1px` `Heap 1%` 胶囊条帽，且 Dock 活跃圆点精准仅点亮 Terminal。
+- **集成自检与 CI 覆盖（[kernel/src/main.rs](../kernel/src/main.rs)、[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：新增 **`[wmos] h18_v68 selftest ok keyboard_v68=ok daily_apps=ok input_oobe=ok desktop_gm=ok`**，同步纳入 UEFI Boot #1、冷重启 Boot #2 与 Stage `[6e/6]` 断言；全栈版本升至 **`68.0.0` / `26M6800`**。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系

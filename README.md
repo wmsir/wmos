@@ -1,6 +1,6 @@
-# WMOS (`v67.0.0` — Apple Release-Grade Liquid Glass UI & Micro-Interaction Overhaul: Sequoia 7-Slot Menu/Snap/Alt+Tab HUD + Borderless iPadOS 18 Drag-Split + Pitch-Black iOS 18 Dynamic Island + Liquid Glass Kiosk & ARM64 Blur) — Dual-Arch Universal Commercial OS
+# WMOS (`v68.0.0` — Apple Golden Master Polish: All Daily-Driver Apps & OOBE/VKB Overhaul + Global Shortcuts & IBeam Cursor + iPadOS/iOS/Kiosk/ARM64 Pixel Perfection) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时 + `.bss` 零分配真毛玻璃模糊与 `n=4` 超椭圆实景桌面**）多核微内核**全形态融合商用操作系统**（全面对照苹果 macOS Sequoia / iPadOS 18 / iOS 18 HIG 标准精修视觉与微交互：**Sequoia 双层阴影高光窗框、交通灯悬停 `×`/`−`/`+`、双击缩放、8 向四边/四角缩放与 7 态情景光标、拖边毛玻璃吸附预览、`Alt+Tab` 居中切换 HUD、7 槽双语悬停菜单与 Spotlight 键鼠选择**；**iPadOS 18 无边框圆角分屏与中轴实时拖拽**；**iOS 18 无灰边纯黑灵动岛、无硬件字样 `r=22` 液态玻璃交互小组件与无桌面光标竖屏体验**；**商用双栏液态玻璃 Kiosk 看板、去标签化 Media Player 及 Calculator/Finder/Settings/App Store/TextEdit 苹果交互精修**；完整保留开机网络偏好与 MicroVM 实时 NAT 遥测、100% CC0/NASA 4K/FHD 光学摄影壁纸、Ed25519 签名 `.wapp` 应用商店、持续运行 `LinuxVmSession`、`WMOS-Launcher.apk v67.0.0`、开箱自动联网与 TLS 1.2 回退，`286` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时 + `.bss` 零分配真毛玻璃模糊与 Golden Master 实景桌面**）多核微内核**全形态融合商用操作系统**（将 **Browser / Chat / Calendar / Paint / IoT Hub / VKB / OOBE / Pinyin IME 全部日常交互面升级至 TrueType + 浅/深色全主题 + 悬浮可拖拽苹果滚动条 + 悬停高亮 + `IBeam` 文本光标**，修复多字节中文 UTF-8 切片与浅色输入框缺陷，打通全局 **`Ctrl+W/M/H/N/Tab` 与 `PageUp/PageDown`**，实现 **iPadOS 顶中接力横幅零遮挡、iOS 3×3 无重复网格与蓝文件夹图标、Kiosk 2×2 能力看板与 ARM64 清晰 `V`/`v` 字形对齐**；完整保留 Sequoia 7 槽菜单/拖边吸附/`Alt+Tab` HUD、开机网络偏好与 MicroVM 实时 NAT 遥测、100% CC0/NASA 4K/FHD 光学摄影壁纸、Ed25519 签名 `.wapp` 应用商店、持续运行 `LinuxVmSession`、`WMOS-Launcher.apk v68.0.0`、开箱自动联网与 TLS 1.2 回退，`286` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -24,9 +24,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v67.0.0`：苹果发布级 Liquid Glass 视觉与全桌面微交互精修）
+## 核心特性（`v68.0.0`：Golden Master 日常应用全面翻新、全局苹果快捷键与五屏像素清零）
 
-- **苹果 HIG 视觉与微交互全栈精修（`v67.0.0` 新增，`fb.rs`、`ui.rs`、`icons.rs`、`kiosk.rs`、`plugin.rs`、`player.rs`、`desktop.rs`、`apps.rs`、`kernel-aarch64/src/{ui,apps_ui}.rs`）**：
+- **全线日常应用与交互面苹果 Golden Master 精修（`v68.0.0` 新增，`browser.rs`、`chat.rs`、`calendar.rs`、`image_editor.rs`、`vkb.rs`、`oobe.rs`、`icons.rs`、`kiosk.rs`、`player.rs`、`keyboard.rs`、`plugin.rs`、`desktop.rs`、`apps.rs`、`kernel-aarch64/src/{ui,apps_ui}.rs`）**：
+  - **七大日常应用与输入面全面升级**：Browser、Chat、Calendar、Paint、IoT Hub（Apple HomeKit 卡片+拨片）、触控键盘 VKB、中英双语 OOBE 向导与壳感知拼音浮窗全面升级 TrueType 排版、浅/深色全主题适配、悬浮滚动条与悬停高亮；同步根除 `chat.rs` 中文 UTF-8 切片 Panic 隐患与 `calendar.rs` 浅色输入框黑底黑字缺陷。
+  - **全局苹果快捷键与系统微交互闭环**：`keyboard.rs` 新增 `CtrlTab`/`PageUp`/`PageDown` 与右 Ctrl/Alt，全局打通 `Ctrl+W`/`Ctrl+M`/`Ctrl+H`/`Ctrl+N`/`Ctrl+Tab`/`PageUp`/`PageDown`；覆盖 `2..=12` 全部应用悬停与移出自动清理、全局 `CursorStyle::IBeam` 文本光标、Terminal 圆角滚动条与 Finder/TextEdit/App Store/IoT 滚动条点击拖拽。
+  - **五屏像素级微瑕清零**：修复日历图标 `▪DEC▪` 白点并新增 iOS 珠光蓝文件夹图标；iPadOS 接力 Toast 改置顶中横幅彻底避让分屏影音栏并抬高 Dock 间距；iOS 首屏去重呈对称 3×3 网格并统一 `96%` 电量与实时曲目；Kiosk 右卡补齐 2×2 能力矩阵消除留白并修正单复数；ARM64 重绘锐利 `V`/`v` 字形、UTF-8 宽度对齐、居中标题与单 Terminal 活跃点（新增 `h18_v68` 聚合自检）。
+
+- **苹果 HIG 视觉与微交互全栈精修（`v67.0.0`，`fb.rs`、`ui.rs`、`icons.rs`、`kiosk.rs`、`plugin.rs`、`player.rs`、`desktop.rs`、`apps.rs`、`kernel-aarch64/src/{ui,apps_ui}.rs`）**：
   - **Liquid Glass 原语、Sequoia 窗口与情景光标**：全套圆角放宽至 `48px` 并升级弧形顶角高光，新增悬浮胶囊滚动条、拨片开关、圆柄滑块与尖角提示；活跃窗体分层 Z 深度投影、交通灯悬停 `×`/`−`/`+` 符号、双击标题栏最大化/还原、拖拽最大化窗体自动还原、8 向四边/四角缩放配 7 态情景光标、拖边毛玻璃吸附预览与松手吸附、`Alt+Tab` 居中毛玻璃应用切换 HUD 及 7 槽双语悬停滑切菜单（`Apple | App | File | Edit | View | Window | UI`）。
   - **iPadOS 18、iOS 18、Kiosk 与 Media Player 消费级精修**：iPadOS 切至无边框圆角分屏窗格 + 居中 `•••` 多任务胶囊 + 中轴分屏条实时拖拽与毛玻璃台前调度预览；iOS 18 升级纯黑无边灵动岛、去硬件调试字样的 `r=22` 液态玻璃交互小组件（音乐直控播放/切歌）、自动隐藏桌面光标与 13 图标首屏网格；Kiosk 重做为摄影壁纸衬底的双栏液态玻璃商用看板；Media Player 彻底消除 3× 重复状态标签与粗重色块，通知 Toast 匹配真实应用图标且永不遮挡标题栏。
   - **五大内置应用与 ARM64 零分配真毛玻璃桌面**：Calculator 聚焦即键入并带橙白当前运算符高亮；Finder 新增可点击路径面包屑、前进/后退历史、底部状态栏与专属右键菜单；Settings 启用苹果拨片开关与可拖拽滑块；Activity Monitor 升级 2×2 Bento 卡片；ARM64 桌面新增 `.bss` 两遍可分离毛玻璃模糊与 `n=4` 超椭圆 Dock 图标，消除灰框盒、`[...]` 方括号、标题栏圆角溢出与 `Heap 1%` 底轨缺失（新增 `h17_v67` 聚合自检）。

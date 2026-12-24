@@ -21,6 +21,25 @@ use crate::pkg::{self, LaunchResult, store_live};
 
 const TOOLBAR_H: usize = 28;
 
+/// Maps a vertical click `my` inside a right-edge overlay scrollbar track `[track_y .. track_y + track_h)`
+/// proportionally to a scroll index in `0..=(total - visible)`. Returns `None` when not scrollable.
+#[inline]
+fn scrollbar_click_to_offset(
+    my: usize,
+    track_y: usize,
+    track_h: usize,
+    visible: usize,
+    total: usize,
+) -> Option<usize> {
+    if total <= visible || visible == 0 || track_h < 12 {
+        return None;
+    }
+    let max_scroll = total - visible;
+    let span = track_h.saturating_sub(1).max(1);
+    let rel = my.saturating_sub(track_y).min(span);
+    Some(((rel as u64).saturating_mul(max_scroll as u64) / (span as u64)) as usize)
+}
+
 pub(crate) fn is_disk_readonly_path(name: &str) -> bool {
     let norm = name.trim().trim_start_matches('/');
     if norm == "disk" {
@@ -1589,7 +1608,7 @@ impl NotepadApp {
             return false;
         }
 
-        // Editor area click-to-position cursor
+        // Editor area click-to-position cursor & interactive scrollbar track scrub
         let ex = ox + 6;
         let ey = oy + TOOLBAR_H + find_h + 6;
         let ew = cw.saturating_sub(12);
@@ -1597,6 +1616,35 @@ impl NotepadApp {
         if mx >= ex && mx < ex + ew && my >= ey && my < ey + eh {
             self.find_focus = false;
             self.select_all = false;
+            let line_step = 15usize;
+            let max_rows = eh.saturating_sub(12) / line_step;
+            let track_y = ey + 4;
+            let track_h = eh.saturating_sub(8);
+            if ew >= 24 && mx >= ex + ew.saturating_sub(12) && my >= track_y && my < track_y + track_h {
+                if self.mode == NotepadMode::Preview {
+                    let items = parse_markdown_lines(self.text.as_str());
+                    if let Some(ns) = scrollbar_click_to_offset(my, track_y, track_h, max_rows.max(1), items.len()) {
+                        self.scroll_row = ns;
+                        self.follow_cursor = false;
+                        return true;
+                    }
+                } else if max_rows > 0 {
+                    let gutter_w = if self.show_line_nums && ew >= 120 {
+                        NOTEPAD_GUTTER_W
+                    } else {
+                        0
+                    };
+                    let max_text_w = ew.saturating_sub(gutter_w + 22);
+                    if max_text_w >= 16 {
+                        let rows = wrap_editor_lines(self.text.as_str(), max_text_w);
+                        if let Some(ns) = scrollbar_click_to_offset(my, track_y, track_h, max_rows, rows.len()) {
+                            self.scroll_row = ns;
+                            self.follow_cursor = false;
+                            return true;
+                        }
+                    }
+                }
+            }
             if self.mode == NotepadMode::Preview {
                 return true;
             }
@@ -1607,9 +1655,7 @@ impl NotepadApp {
             };
             let text_x = ex + gutter_w + 8;
             let text_y = ey + 8;
-            let max_text_w = ew.saturating_sub(gutter_w + 16);
-            let line_step = 15usize;
-            let max_rows = eh.saturating_sub(12) / line_step;
+            let max_text_w = ew.saturating_sub(gutter_w + 22);
             if max_text_w < 16 || max_rows == 0 {
                 return true;
             }
@@ -1666,6 +1712,15 @@ impl NotepadApp {
             && my < ey + eh;
         if over_sb != self.hover_scrollbar {
             self.hover_scrollbar = over_sb;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn clear_hover(&mut self) -> bool {
+        if self.hover_scrollbar {
+            self.hover_scrollbar = false;
             true
         } else {
             false
@@ -2623,6 +2678,18 @@ impl FilesApp {
         changed
     }
 
+    pub fn clear_hover(&mut self) -> bool {
+        let changed = self.hover_sidebar.is_some()
+            || self.hover_crumb.is_some()
+            || self.hover_item.is_some()
+            || self.hover_scrollbar;
+        self.hover_sidebar = None;
+        self.hover_crumb = None;
+        self.hover_item = None;
+        self.hover_scrollbar = false;
+        changed
+    }
+
     /// Right-click hit test on Finder items: selects the item under `(mx, my)` and returns
     /// `(display_target, is_app, is_img)` so `DesktopState` can open a Finder-specific context menu.
     pub fn handle_right_click(&mut self, win: &Window, mx: usize, my: usize) -> Option<(String, bool, bool)> {
@@ -3390,6 +3457,27 @@ impl FilesApp {
             }
         }
 
+        // Interactive right-edge overlay scrollbar track click/scrub
+        let track_y = ey + 4;
+        let track_h = eh.saturating_sub(8);
+        if ew >= 24 && mx >= ex + ew.saturating_sub(11) && mx < ex + ew && my >= track_y && my < track_y + track_h {
+            if self.view_grid {
+                let cols = Self::grid_cols(ew);
+                let max_rows = (track_h / 56).max(1);
+                let total_rows = (self.entries.len() + cols - 1) / cols;
+                if let Some(row_off) = scrollbar_click_to_offset(my, track_y, track_h, max_rows, total_rows) {
+                    self.scroll = (row_off * cols).min(self.entries.len().saturating_sub(1));
+                    return (true, None);
+                }
+            } else {
+                let max_rows = (track_h / 18).max(1);
+                if let Some(ns) = scrollbar_click_to_offset(my, track_y, track_h, max_rows, self.entries.len()) {
+                    self.scroll = ns;
+                    return (true, None);
+                }
+            }
+        }
+
         // Main file area hit test
         if let Some(idx) = self.hit_test_entry(ex, ey, ew, eh, mx, my) {
             let now = pit::ticks();
@@ -4005,6 +4093,18 @@ impl AppStoreApp {
         changed
     }
 
+    pub fn clear_hover(&mut self) -> bool {
+        let changed = self.hover_tab.is_some()
+            || self.hover_card.is_some()
+            || self.hover_btn.is_some()
+            || self.hover_scrollbar;
+        self.hover_tab = None;
+        self.hover_card = None;
+        self.hover_btn = None;
+        self.hover_scrollbar = false;
+        changed
+    }
+
     pub fn sync_external_notice(&mut self, msg: String, is_err: bool) {
         self.status_line = msg;
         self.status_is_error = is_err;
@@ -4082,6 +4182,23 @@ impl AppStoreApp {
         let card_y0 = oy + TOOLBAR_H + 8;
         let card_h = Self::card_height(ch);
         let max_cards = ch.saturating_sub(TOOLBAR_H + 46) / card_h;
+        let list_h = ch.saturating_sub(TOOLBAR_H + 46);
+
+        // Interactive right-edge overlay scrollbar track click/scrub
+        if mx >= ox + cw.saturating_sub(12) && mx < ox + cw && my >= card_y0 && my < card_y0 + list_h {
+            let total = match self.view {
+                StoreView::Bundles => pkg::catalog().len(),
+                StoreView::Discover => store_live::catalog().len(),
+                StoreView::Installed => store_live::catalog()
+                    .iter()
+                    .filter(|it| store_live::is_installed(it.id))
+                    .count(),
+            };
+            if let Some(ns) = scrollbar_click_to_offset(my, card_y0, list_h, max_cards.max(1), total) {
+                self.scroll = ns;
+                return (true, None);
+            }
+        }
 
         if self.view == StoreView::Bundles {
             let mut shown_idx = 0usize;
@@ -4610,13 +4727,144 @@ fn draw_button(
 
 pub struct IotApp {
     status: String,
+    scroll: usize,
+    hover_card: Option<usize>,
+    hover_toggle: Option<usize>,
+    hover_temp: Option<usize>,
+    hover_btn: Option<u8>,
+    hover_scrollbar: bool,
 }
 
 impl IotApp {
     pub fn new() -> Self {
         Self {
             status: String::from("Ready"),
+            scroll: 0,
+            hover_card: None,
+            hover_toggle: None,
+            hover_temp: None,
+            hover_btn: None,
+            hover_scrollbar: false,
         }
+    }
+
+    #[inline]
+    fn iot_layout(win: &Window) -> (usize, usize, usize, usize, usize, usize, usize, usize, usize, usize) {
+        let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        let hdr_h = 34usize;
+        let ex = ox + 10;
+        let ey = oy + hdr_h + 8;
+        let ew = cw.saturating_sub(20);
+        let eh = ch.saturating_sub(hdr_h + 16);
+        let row_h = 62usize;
+        let max_rows = (eh / row_h).max(1);
+        (ox, oy, cw, ch, ex, ey, ew, eh, row_h, max_rows)
+    }
+
+    #[inline]
+    fn header_btn_rects(ox: usize, oy: usize, cw: usize) -> ((usize, usize, usize, usize), (usize, usize, usize, usize)) {
+        let by = oy + 7;
+        let bh = 20usize;
+        let dhcp_x = ox + 136;
+        let dhcp_w = 54usize;
+        let ref_x = dhcp_x + dhcp_w + 6;
+        let ref_w = 66usize.min(cw.saturating_sub(ref_x.saturating_sub(ox) + 8));
+        ((dhcp_x, by, dhcp_w, bh), (ref_x, by, ref_w, bh))
+    }
+
+    pub fn scroll_by(&mut self, delta: i32) -> bool {
+        let total = iot::list().len();
+        if delta == 0 || total == 0 {
+            return false;
+        }
+        let max_s = total.saturating_sub(1);
+        let ns = if delta < 0 {
+            self.scroll.saturating_add((-delta) as usize).min(max_s)
+        } else {
+            self.scroll.saturating_sub(delta as usize)
+        };
+        if ns != self.scroll {
+            self.scroll = ns;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn update_hover(&mut self, win: &Window, mx: usize, my: usize) -> bool {
+        let (ox, oy, cw, _ch, ex, ey, ew, eh, row_h, max_rows) = Self::iot_layout(win);
+        let ((dx, dy, dw, dh), (rx, ry, rw, rh)) = Self::header_btn_rects(ox, oy, cw);
+        let new_btn = if cw >= 270 {
+            if mx >= dx && mx < dx + dw && my >= dy && my < dy + dh {
+                Some(0)
+            } else if mx >= rx && mx < rx + rw && my >= ry && my < ry + rh {
+                Some(1)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let card_w = ew.saturating_sub(12);
+        let card_h = row_h.saturating_sub(8);
+        let devices = iot::list();
+        let mut new_card = None;
+        let mut new_toggle = None;
+        let mut new_temp = None;
+        if mx >= ex && mx < ex + card_w && my >= ey && my < ey + eh {
+            let slot = (my - ey) / row_h;
+            let cy = ey + slot * row_h;
+            if slot < max_rows && self.scroll + slot < devices.len() && my < cy + card_h {
+                new_card = Some(slot);
+                let toggle_x = ex + card_w.saturating_sub(48);
+                let toggle_y = cy + card_h.saturating_sub(20) / 2;
+                if mx >= toggle_x.saturating_sub(4)
+                    && mx < toggle_x + 40
+                    && my >= toggle_y.saturating_sub(4)
+                    && my < toggle_y + 24
+                {
+                    new_toggle = Some(slot);
+                } else if devices[self.scroll + slot].kind == DeviceKind::UartMcu && card_w >= 210 {
+                    let temp_x = toggle_x.saturating_sub(56);
+                    if mx >= temp_x && mx < temp_x + 48 && my >= toggle_y && my < toggle_y + 20 {
+                        new_temp = Some(slot);
+                    }
+                }
+            }
+        }
+        let new_sb = ew >= 48
+            && eh >= 20
+            && mx >= ex + ew.saturating_sub(11)
+            && mx < ex + ew
+            && my >= ey
+            && my < ey + eh;
+        let changed = new_btn != self.hover_btn
+            || new_card != self.hover_card
+            || new_toggle != self.hover_toggle
+            || new_temp != self.hover_temp
+            || new_sb != self.hover_scrollbar;
+        self.hover_btn = new_btn;
+        self.hover_card = new_card;
+        self.hover_toggle = new_toggle;
+        self.hover_temp = new_temp;
+        self.hover_scrollbar = new_sb;
+        changed
+    }
+
+    pub fn clear_hover(&mut self) -> bool {
+        let changed = self.hover_card.is_some()
+            || self.hover_toggle.is_some()
+            || self.hover_temp.is_some()
+            || self.hover_btn.is_some()
+            || self.hover_scrollbar;
+        self.hover_card = None;
+        self.hover_toggle = None;
+        self.hover_temp = None;
+        self.hover_btn = None;
+        self.hover_scrollbar = false;
+        changed
     }
 
     pub fn handle_mouse(
@@ -4629,13 +4877,14 @@ impl IotApp {
         if !just_pressed {
             return false;
         }
-        let (ox, oy) = win.client_origin();
-        let cw = win.w.saturating_sub(BORDER_W * 2);
-        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        let (ox, oy, cw, ch, ex, ey, ew, eh, row_h, max_rows) = Self::iot_layout(win);
+        if cw < 64 || ch < 64 {
+            return false;
+        }
 
-        let by = oy + 5;
-        if my >= by && my < by + 18 {
-            if mx >= ox + 140 && mx < ox + 188 {
+        let ((dx, dy, dw, dh), (rx, ry, rw, rh)) = Self::header_btn_rects(ox, oy, cw);
+        if cw >= 270 && my >= dy && my < dy + dh {
+            if mx >= dx && mx < dx + dw {
                 match net::dhcp_acquire() {
                     Ok(cfg) => {
                         self.status = format!(
@@ -4649,27 +4898,39 @@ impl IotApp {
                 }
                 return true;
             }
-            if mx >= ox + 194 && mx < ox + 258 {
-                self.status = String::from("Refreshed");
+            if mx >= rx && mx < rx + rw && my >= ry && my < ry + rh {
+                self.status = String::from(i18n::tr("Refreshed", "已刷新"));
                 return true;
             }
         }
 
-        let ex = ox + 6;
-        let ey = oy + TOOLBAR_H + 6;
-        let ew = cw.saturating_sub(12);
-        let eh = ch.saturating_sub(TOOLBAR_H + 12);
-        if ew < 130 || eh < 48 {
+        if ew < 120 || eh < 48 {
             return false;
         }
 
-        let row_h = 56usize;
-        let max_rows = eh.saturating_sub(8) / row_h;
         let devices = iot::list();
-        for (i, dev) in devices.iter().take(max_rows).enumerate() {
-            let ry = ey + 4 + i * row_h;
-            let toggle_x = ex + ew - 68;
-            if mx >= toggle_x && mx < toggle_x + 60 && my >= ry + 5 && my < ry + 23 {
+        if mx >= ex + ew.saturating_sub(11) && mx < ex + ew && my >= ey && my < ey + eh {
+            if let Some(ns) = scrollbar_click_to_offset(my, ey, eh, max_rows, devices.len()) {
+                self.scroll = ns;
+                return true;
+            }
+        }
+
+        let card_w = ew.saturating_sub(12);
+        let card_h = row_h.saturating_sub(8);
+        let skip = self.scroll.min(devices.len().saturating_sub(1));
+        for (slot, dev) in devices.iter().skip(skip).take(max_rows).enumerate() {
+            let cy = ey + slot * row_h;
+            if my < cy || my >= cy + card_h {
+                continue;
+            }
+            let toggle_x = ex + card_w.saturating_sub(48);
+            let toggle_y = cy + card_h.saturating_sub(20) / 2;
+            if mx >= toggle_x.saturating_sub(4)
+                && mx < toggle_x + 42
+                && my >= toggle_y.saturating_sub(5)
+                && my < toggle_y + 25
+            {
                 match iot::toggle(dev.id) {
                     Ok(reply) => {
                         self.status = format!("{}: {}", dev.id, reply);
@@ -4680,9 +4941,9 @@ impl IotApp {
                 }
                 return true;
             }
-            if dev.kind == DeviceKind::UartMcu {
-                let temp_x = ex + ew - 120;
-                if mx >= temp_x && mx < temp_x + 46 && my >= ry + 5 && my < ry + 23 {
+            if dev.kind == DeviceKind::UartMcu && card_w >= 210 {
+                let temp_x = toggle_x.saturating_sub(56);
+                if mx >= temp_x && mx < temp_x + 48 && my >= toggle_y.saturating_sub(2) && my < toggle_y + 22 {
                     match iot::mcu_send("temp") {
                         Ok(reply) => {
                             self.status = format!("mcu: {}", reply);
@@ -4698,95 +4959,200 @@ impl IotApp {
         false
     }
 
+    #[allow(dead_code)]
     pub fn render(&self, fb: &mut Framebuffer, win: &Window) {
-        let (ox, oy) = win.client_origin();
-        let cw = win.w.saturating_sub(BORDER_W * 2);
-        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
-        if cw < 64 || ch < TOOLBAR_H + 32 {
+        self.render_themed(fb, win, Theme::Dark.palette());
+    }
+
+    pub fn render_themed(&self, fb: &mut Framebuffer, win: &Window, pal: ThemePalette) {
+        let (ox, oy, cw, ch, ex, ey, ew, eh, row_h, max_rows) = Self::iot_layout(win);
+        if cw < 64 || ch < 64 {
             return;
         }
-
-        fb.fill_rect(ox, oy, cw, ch, color::WIN_BG);
-        fb.fill_rect(ox, oy, cw, TOOLBAR_H, color::WIN_TITLE_INACTIVE);
-        fb.draw_hline(ox, oy + TOOLBAR_H, cw, color::WIN_BORDER);
-
-        let ip_label = if net::is_up() {
-            let cfg = net::config();
-            format!("IP {}.{}.{}.{}", cfg.ip[0], cfg.ip[1], cfg.ip[2], cfg.ip[3])
+        let is_light = pal.win_bg.r > 180;
+        let hdr_h = 34usize;
+        let canvas_bg = if is_light {
+            Color::rgb(242, 244, 249)
         } else {
-            String::from("Net: Offline")
+            pal.win_bg
         };
-        for (i, ch_val) in ip_label.chars().take(16).enumerate() {
-            fb.draw_char(ox + 8 + i * 8, oy + 10, ch_val, color::TERM_CYAN, None);
+
+        fb.fill_rect(ox, oy, cw, ch, canvas_bg);
+        fb.fill_rect(ox, oy, cw, hdr_h, pal.title_inactive);
+        fb.draw_hline(ox, oy + hdr_h, cw, pal.win_border);
+
+        // Left: Apple HomeKit network status pill
+        let net_up = net::is_up();
+        let ip_label = if net_up {
+            let cfg = net::config();
+            format!("{}.{}.{}.{}", cfg.ip[0], cfg.ip[1], cfg.ip[2], cfg.ip[3])
+        } else {
+            String::from(i18n::tr("Home Offline", "局域网离线"))
+        };
+        let pill_w = 122usize.min(cw.saturating_sub(16));
+        fb.fill_rounded_rect_alpha(
+            ox + 8,
+            oy + 7,
+            pill_w,
+            20,
+            10,
+            if is_light { color::WHITE } else { Color::rgb(255, 255, 255) },
+            if is_light { 215 } else { 22 },
+        );
+        fb.draw_rounded_rect_outline_alpha(
+            ox + 8,
+            oy + 7,
+            pill_w,
+            20,
+            10,
+            if is_light { pal.win_border } else { color::WHITE },
+            if is_light { 160 } else { 36 },
+        );
+        fb.draw_circle_aa(
+            (ox + 18) as isize * 2,
+            (oy + 17) as isize * 2,
+            7,
+            if net_up { Color::rgb(52, 199, 89) } else { color::TERM_AMBER },
+        );
+        ttf::draw_str(
+            fb,
+            ox + 26,
+            oy + 11,
+            &ip_label,
+            11,
+            pal.text_primary,
+            pill_w.saturating_sub(24),
+        );
+
+        // Segmented HomeKit action pills: DHCP & Refresh
+        let ((dx, dy, dw, dh), (rx, ry, rw, rh)) = Self::header_btn_rects(ox, oy, cw);
+        if cw >= 270 && rw >= 36 {
+            let dhcp_bg = if self.hover_btn == Some(0) {
+                pal.accent.lighten(22)
+            } else {
+                pal.accent
+            };
+            let ref_base = pal.surface_alt;
+            let ref_bg = if self.hover_btn == Some(1) {
+                ref_base.lighten(if is_light { 8 } else { 22 })
+            } else {
+                ref_base
+            };
+            draw_pill_button(fb, dx, dy, dw, dh, "DHCP", dhcp_bg);
+            draw_pill_button(fb, rx, ry, rw, rh, i18n::tr("Refresh", "刷新"), ref_bg);
         }
 
-        let by = oy + 5;
-        if ox + 262 < ox + cw {
-            draw_button(fb, ox + 140, by, 48, 18, "DHCP", color::TASKBAR_TAB_ACTIVE);
-            draw_button(fb, ox + 194, by, 64, 18, "Refresh", color::TASKBAR_TAB_INACTIVE);
+        // Right status subtitle in header
+        let st_left = rx + rw + 10;
+        let st_avail = (ox + cw).saturating_sub(st_left + 10);
+        if st_avail >= 48 {
+            let st_w = ttf::text_width_px(&self.status, 11).min(st_avail);
+            let sx = ox + cw - st_w - 10;
+            ttf::draw_str(fb, sx, oy + 11, &self.status, 11, pal.accent_bright, st_w);
         }
 
-        let max_st_chars = cw.saturating_sub(268) / 8;
-        if max_st_chars > 0 {
-            let st_len = self.status.len().min(max_st_chars);
-            let sx = ox + cw - st_len * 8 - 8;
-            for (i, ch_val) in self.status.chars().take(st_len).enumerate() {
-                fb.draw_char(sx + i * 8, oy + 10, ch_val, color::TERM_GREEN, None);
-            }
-        }
-
-        let ex = ox + 6;
-        let ey = oy + TOOLBAR_H + 6;
-        let ew = cw.saturating_sub(12);
-        let eh = ch.saturating_sub(TOOLBAR_H + 12);
         if ew < 48 || eh < 48 {
             return;
         }
 
-        fb.fill_rect(ex, ey, ew, eh, color::TERM_BG);
-        fb.draw_rect_outline(ex, ey, ew, eh, 1, color::WIN_BORDER);
-
-        let row_h = 56usize;
-        let max_rows = eh.saturating_sub(8) / row_h;
         let devices = iot::list();
-        for (i, dev) in devices.iter().take(max_rows).enumerate() {
-            let ry = ey + 4 + i * row_h;
-            fb.fill_rect(ex + 4, ry + 2, ew.saturating_sub(8), row_h - 4, color::WIN_BG);
-            fb.draw_rect_outline(ex + 4, ry + 2, ew.saturating_sub(8), row_h - 4, 1, color::WIN_BORDER);
+        let card_w = ew.saturating_sub(12);
+        let card_h = row_h.saturating_sub(8);
+        let skip = self.scroll.min(devices.len().saturating_sub(1));
 
-            let badge = if dev.on { "[ON ]" } else { "[OFF]" };
-            let badge_col = if dev.on { color::TERM_GREEN } else { color::TEXT_MUTED };
-            fb.draw_str(ex + 10, ry + 9, badge, badge_col, None);
+        for (slot, dev) in devices.iter().skip(skip).take(max_rows).enumerate() {
+            let cy = ey + slot * row_h;
+            let hovered = self.hover_card == Some(slot);
+            let card_bg = if is_light {
+                color::WHITE
+            } else {
+                Color::rgb(255, 255, 255)
+            };
+            let card_alpha = if is_light {
+                if hovered { 255 } else { 232 }
+            } else if dev.on {
+                if hovered { 42 } else { 30 }
+            } else if hovered {
+                32
+            } else {
+                18
+            };
+            let rim_col = if hovered {
+                pal.accent_bright
+            } else if dev.on {
+                Color::rgb(52, 199, 89)
+            } else if is_light {
+                pal.win_border
+            } else {
+                color::WHITE
+            };
+            let rim_alpha = if hovered {
+                165
+            } else if dev.on {
+                if is_light { 135 } else { 96 }
+            } else if is_light {
+                150
+            } else {
+                28
+            };
 
-            let name_max = ew.saturating_sub(196) / 8;
-            for (ci, ch_val) in dev.name.chars().take(name_max).enumerate() {
-                fb.draw_char(ex + 56 + ci * 8, ry + 9, ch_val, color::TEXT_PRIMARY, None);
+            fb.fill_rounded_rect_alpha(ex, cy, card_w, card_h, 12, card_bg, card_alpha);
+            fb.draw_rounded_rect_outline_alpha(ex, cy, card_w, card_h, 12, rim_col, rim_alpha);
+
+            // HomeKit circular accessory status glyph on card left
+            let badge_sz = 32usize;
+            let bx = ex + 10;
+            let by = cy + card_h.saturating_sub(badge_sz) / 2;
+            let (badge_col, badge_alpha, inner_col) = if dev.on {
+                match dev.kind {
+                    DeviceKind::UartMcu => (Color::rgb(245, 158, 11), 220, color::WHITE),
+                    DeviceKind::WifiMqtt => (Color::rgb(14, 165, 233), 220, color::WHITE),
+                    DeviceKind::WifiUdp => (Color::rgb(139, 92, 246), 220, color::WHITE),
+                    DeviceKind::WifiHttp => (Color::rgb(52, 199, 89), 220, color::WHITE),
+                }
+            } else if is_light {
+                (Color::rgb(218, 224, 236), 220, Color::rgb(112, 118, 134))
+            } else {
+                (Color::rgb(255, 255, 255), 26, Color::rgb(156, 166, 188))
+            };
+            fb.fill_rounded_rect_alpha(bx, by, badge_sz, badge_sz, 16, badge_col, badge_alpha);
+            let bcx2 = (bx + badge_sz / 2) as isize * 2;
+            let bcy2 = (by + badge_sz / 2) as isize * 2;
+            fb.draw_ring_aa(bcx2, bcy2, 14, 10, inner_col, 230);
+            if dev.on {
+                fb.draw_circle_aa(bcx2, bcy2, 5, inner_col);
             }
 
-            if ew >= 140 {
-                let toggle_x = ex + ew - 68;
-                draw_button(
-                    fb,
-                    toggle_x,
-                    ry + 6,
-                    60,
-                    18,
-                    "Toggle",
-                    color::TASKBAR_TAB_ACTIVE,
-                );
-                if dev.kind == DeviceKind::UartMcu && ew >= 190 {
-                    let temp_x = ex + ew - 120;
-                    draw_button(
-                        fb,
-                        temp_x,
-                        ry + 6,
-                        46,
-                        18,
-                        "Temp",
-                        color::TASKBAR_TAB_INACTIVE,
-                    );
+            // Right-aligned tactile Apple HomeKit capsule toggle + optional MCU Temp pill
+            let toggle_x = ex + card_w.saturating_sub(48);
+            let toggle_y = cy + card_h.saturating_sub(20) / 2;
+            let has_temp = dev.kind == DeviceKind::UartMcu && card_w >= 210;
+            if card_w >= 130 {
+                let tog_hov = self.hover_toggle == Some(slot);
+                fb.draw_apple_toggle(toggle_x, toggle_y, dev.on, tog_hov, !is_light);
+                if has_temp {
+                    let temp_x = toggle_x.saturating_sub(56);
+                    let temp_base = pal.surface_alt;
+                    let temp_bg = if self.hover_temp == Some(slot) {
+                        temp_base.lighten(if is_light { 8 } else { 22 })
+                    } else {
+                        temp_base
+                    };
+                    draw_pill_button(fb, temp_x, toggle_y, 48, 20, i18n::tr("Temp", "温度"), temp_bg);
                 }
             }
+
+            // Title + HomeKit status subtitle (TrueType, zero broken char-by-char loops!)
+            let text_x = bx + badge_sz + 12;
+            let right_reserve = if has_temp { 116 } else { 60 };
+            let text_w = (ex + card_w).saturating_sub(text_x + right_reserve);
+            let state_word = if dev.on {
+                i18n::tr("On", "已开启")
+            } else {
+                i18n::tr("Off", "已关闭")
+            };
+            let title_line = format!("{} · {}", dev.name, state_word);
+            ttf::draw_str(fb, text_x, cy + 9, &title_line, 13, pal.text_primary, text_w);
 
             let endpoint = match dev.kind {
                 DeviceKind::WifiHttp => format!(
@@ -4798,22 +5164,38 @@ impl IotApp {
                     dev.ip[0], dev.ip[1], dev.ip[2], dev.ip[3], dev.port, dev.target
                 ),
                 DeviceKind::WifiUdp => format!(
-                    "UDP  {}.{}.{}.{}:{}",
+                    "UDP {}.{}.{}.{}:{}",
                     dev.ip[0], dev.ip[1], dev.ip[2], dev.ip[3], dev.port
                 ),
                 DeviceKind::UartMcu => format!("UART COM2 {:#x} {}", dev.port, dev.target),
             };
-            let reply = if dev.last_reply.is_empty() {
-                String::from("-")
+            let sub_line = if dev.last_reply.is_empty() {
+                endpoint
             } else {
-                dev.last_reply.clone()
+                format!("{} · {}", endpoint, dev.last_reply)
             };
-            let line2 = format!("{} | {}", endpoint, reply);
-            let max_cols = ew.saturating_sub(20) / 8;
-            for (ci, ch_val) in line2.chars().take(max_cols).enumerate() {
-                fb.draw_char(ex + 10 + ci * 8, ry + 32, ch_val, color::TERM_CYAN, None);
-            }
+            let sub_col = if dev.on {
+                if is_light {
+                    Color::rgb(28, 134, 62)
+                } else {
+                    Color::rgb(110, 231, 183)
+                }
+            } else {
+                pal.text_muted
+            };
+            ttf::draw_str(fb, text_x, cy + 30, &sub_line, 11, sub_col, text_w);
         }
+
+        fb.draw_apple_scrollbar(
+            ex + ew.saturating_sub(9),
+            ey + 2,
+            eh.saturating_sub(4),
+            skip,
+            max_rows,
+            devices.len(),
+            self.hover_scrollbar,
+            !is_light,
+        );
     }
 }
 
@@ -4887,6 +5269,15 @@ impl CalculatorApp {
         };
         if next != self.hovered_cell {
             self.hovered_cell = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn clear_hover(&mut self) -> bool {
+        if self.hovered_cell.is_some() {
+            self.hovered_cell = None;
             true
         } else {
             false
@@ -5291,6 +5682,15 @@ impl SettingsApp {
         }
     }
 
+    pub fn clear_hover(&mut self) -> bool {
+        if self.hover_pos.is_some() {
+            self.hover_pos = None;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn end_drag(&mut self) {
         self.active_slider = None;
     }
@@ -5625,7 +6025,7 @@ impl SettingsApp {
                 ox + 14,
                 oy + ch.saturating_sub(22),
                 110,
-                "WMOS v67.0.0",
+                "WMOS v68.0.0",
                 pal.text_muted,
                 None,
             );
@@ -5847,7 +6247,7 @@ impl SettingsApp {
                 fb.fill_rounded_rect(px, about_y, pw, 64, 8, card_bg);
                 fb.draw_rounded_rect_outline(px, about_y, pw, 64, 8, pal.win_border);
                 let l1 = format!(
-                    "WMOS v67.0.0 Unified OS | {}x{} ({})",
+                    "WMOS v68.0.0 Unified OS | {}x{} ({})",
                     fb.width(),
                     fb.height(),
                     fb.resolution_tier()
