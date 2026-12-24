@@ -1924,7 +1924,7 @@ impl MediaPlayerApp {
 
                 let name_x = row_x + 21;
                 let name_max_w = ext_x.saturating_sub(name_x + if self.is_favorite(&e.path) { 18 } else { 6 });
-                let shown_name = fit_label_ellipsis(&e.name, name_max_w);
+                let shown_name = fit_label_ellipsis_ttf(&e.name, name_max_w, 12);
                 ttf::draw_str(
                     fb,
                     name_x,
@@ -2285,7 +2285,7 @@ impl MediaPlayerApp {
                 }
                 None => String::from(i18n::tr("Media Library", "媒体库")),
             };
-            let shown = fit_label_ellipsis(&top_sub, avail_w);
+            let shown = fit_label_ellipsis_ttf(&top_sub, avail_w, 12);
             ttf::draw_str(
                 fb,
                 hx,
@@ -2356,7 +2356,7 @@ impl MediaPlayerApp {
                     let ext_up = e.ext.to_ascii_uppercase();
                     let sz_lbl = format!("{} · {} KB", ext_up, (e.size / 1024).max(1));
                     ttf::draw_str(fb, cx + 12, cy + 16, &sz_lbl, 11, Color::rgb(228, 238, 255), cell_w.saturating_sub(24));
-                    let shown = fit_label_ellipsis(&e.name, cell_w.saturating_sub(14));
+                    let shown = fit_label_ellipsis_ttf(&e.name, cell_w.saturating_sub(14), 11);
                     ttf::draw_str(fb, cx + 8, cy + 55, &shown, 11, color::WHITE, cell_w.saturating_sub(16));
                     let src_lbl = if e.path.starts_with("usb/") {
                         "USB"
@@ -2461,7 +2461,7 @@ impl MediaPlayerApp {
                                 true,
                             );
                             let fname = probe.path.rsplit('/').next().unwrap_or(&probe.path);
-                            let shown_fn = fit_label_ellipsis(fname, iw.saturating_sub(20));
+                            let shown_fn = fit_label_ellipsis_ttf(fname, iw.saturating_sub(20), 12);
                             ttf::draw_str(fb, ix + 10, iy + 8, &shown_fn, 12, color::WHITE, iw.saturating_sub(20));
                             fb.fill_rect_alpha(ix + 10, iy + 25, iw.saturating_sub(20), 1, color::WHITE, 28);
                             let g = gcd_usize(*width, *height).max(1);
@@ -2553,7 +2553,7 @@ impl MediaPlayerApp {
                         } else {
                             probe.path.rsplit('/').next().unwrap_or("Sequoia Nocturne")
                         };
-                        let shown_title = fit_label_ellipsis(disp_title, info_w);
+                        let shown_title = fit_label_ellipsis_ttf(disp_title, info_w, 18);
                         let title_y = art_y + 2;
                         if use_ttf {
                             ttf::draw_str_shadowed(fb, info_x, title_y, &shown_title, 18, color::WHITE, 110, info_w);
@@ -2584,7 +2584,7 @@ impl MediaPlayerApp {
                             format!("{} · {}", probe.codec, sr_disp)
                         };
                         let meta_line = format!("{}{} · {}", lead_meta, album_part, tech_part);
-                        let shown_meta = fit_label_ellipsis(&meta_line, info_w);
+                        let shown_meta = fit_label_ellipsis_ttf(&meta_line, info_w, 11);
                         let meta_y = title_y + 25;
                         ttf::draw_str(
                             fb,
@@ -3153,7 +3153,7 @@ impl MediaPlayerApp {
         if np.active && ry + 34 <= qy + qh {
             fb.fill_rounded_rect_alpha(qx + 6, ry, qw.saturating_sub(12), 30, 7, accent, 46);
             ttf::draw_str(fb, qx + 12, ry + 3, i18n::tr("NOW PLAYING", "正在播放"), 9, Color::rgb(255, 148, 166), qw.saturating_sub(24));
-            let shown = fit_label_ellipsis(&np.title, qw.saturating_sub(24));
+            let shown = fit_label_ellipsis_ttf(&np.title, qw.saturating_sub(24), 11);
             ttf::draw_str(fb, qx + 12, ry + 14, &shown, 11, color::WHITE, qw.saturating_sub(24));
             ry += 36;
         }
@@ -3181,7 +3181,7 @@ impl MediaPlayerApp {
             }
             let leaf = path.rsplit('/').next().unwrap_or(path.as_str());
             let line = format!("{}. {}", qi + 1, leaf);
-            let shown = fit_label_ellipsis(&line, qw.saturating_sub(20));
+            let shown = fit_label_ellipsis_ttf(&line, qw.saturating_sub(20), 11);
             ttf::draw_str(
                 fb,
                 qx + 10,
@@ -3558,6 +3558,27 @@ fn fit_label_ellipsis(s: &str, max_w: usize) -> String {
     let mut used = 0usize;
     for ch in s.chars() {
         let cw = font::char_width(ch);
+        if used + cw > budget {
+            break;
+        }
+        out.push(ch);
+        used += cw;
+    }
+    out.push_str("..");
+    out
+}
+
+fn fit_label_ellipsis_ttf(s: &str, max_w: usize, px_size: u16) -> String {
+    if ttf::text_width_px(s, px_size) <= max_w {
+        return String::from(s);
+    }
+    let ell_w = ttf::text_width_px("..", px_size);
+    let budget = max_w.saturating_sub(ell_w);
+    let mut out = String::new();
+    let mut used = 0usize;
+    let mut enc = [0u8; 4];
+    for ch in s.chars() {
+        let cw = ttf::text_width_px(ch.encode_utf8(&mut enc), px_size);
         if used + cw > budget {
             break;
         }

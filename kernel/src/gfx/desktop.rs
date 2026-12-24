@@ -7203,6 +7203,72 @@ impl DesktopState {
                 && lmy >= ty
                 && lmy < ty + 26);
 
+        let app_idx = self.toast_app_idx.min(WIN_COUNT - 1);
+        if th <= 34 {
+            let rad = (th / 2).min(16);
+            if with_shadow {
+                self.fb.draw_soft_shadow(tx, ty, tw, th, rad, 8, 3, 92);
+            }
+            self.fb.draw_glass_panel(
+                tx,
+                ty,
+                tw,
+                th,
+                rad,
+                pal.dock_bg,
+                if is_light { 206 } else { 184 },
+                color::WHITE,
+                if is_light { 92 } else { 42 },
+                true,
+            );
+            icons::draw_dock_icon(&mut self.fb, tx + 6, ty + 5, 18, app_idx);
+            let max_text_w = tw.saturating_sub(58);
+            let title_w = ttf::text_width_px(title, 12);
+            ttf::draw_str(
+                &mut self.fb,
+                tx + 30,
+                ty + 7,
+                title,
+                12,
+                pal.text_primary,
+                max_text_w,
+            );
+            let body_x = tx + 30 + title_w + 6;
+            let body_max = (tx + 30 + max_text_w).saturating_sub(body_x);
+            if body_max >= 24 && !body.is_empty() {
+                let mut sep_body = String::with_capacity(body.len() + 4);
+                sep_body.push_str("· ");
+                sep_body.push_str(body);
+                ttf::draw_str(
+                    &mut self.fb,
+                    body_x,
+                    ty + 8,
+                    &sep_body,
+                    11,
+                    pal.text_muted,
+                    body_max,
+                );
+            }
+            let cx = tx + tw.saturating_sub(14);
+            let cy = ty + th / 2;
+            self.fb.draw_circle_aa_alpha(
+                cx as isize * 2,
+                cy as isize * 2,
+                12,
+                if is_light { Color::rgb(0, 0, 0) } else { color::WHITE },
+                if close_hov {
+                    if is_light { 44 } else { 62 }
+                } else if is_light {
+                    20
+                } else {
+                    28
+                },
+            );
+            let x_fg = if close_hov { pal.text_primary } else { pal.text_muted };
+            self.fb.draw_line_aa((cx as i64) - 3, (cy as i64) - 3, (cx as i64) + 3, (cy as i64) + 3, 10, x_fg, 236);
+            self.fb.draw_line_aa((cx as i64) + 3, (cy as i64) - 3, (cx as i64) - 3, (cy as i64) + 3, 10, x_fg, 236);
+            return;
+        }
         if with_shadow {
             self.fb.draw_soft_shadow(tx, ty, tw, th, 14, 14, 6, 126);
         }
@@ -7218,7 +7284,6 @@ impl DesktopState {
             if is_light { 86 } else { 34 },
             true,
         );
-        let app_idx = self.toast_app_idx.min(WIN_COUNT - 1);
         icons::draw_dock_icon(&mut self.fb, tx + 11, ty + 11, 36, app_idx);
         ttf::draw_str(
             &mut self.fb,
@@ -11110,11 +11175,13 @@ fn compute_toast_rect(ui_plugin: UiPluginId, w: usize, h: usize) -> (usize, usiz
     let th = 58usize;
     match ui_plugin {
         UiPluginId::IpadOs => {
-            // Top-center native iPadOS banner below status bar (zero Stage Manager / Split View / Player bar collision)
-            let itw = tw.min(w.saturating_sub(32));
-            let tx = w.saturating_sub(itw) / 2;
+            // Compact single-row iPadOS Dynamic Pill centered symmetrically over Split View work area
+            // strictly inside the y=36..64 titlebar corridor (zero overlap with Split View toolbars at y>=69!)
+            let (wx, _wy, ww, _wh) = plugin::get_plugin(UiPluginId::IpadOs).work_area(w, h);
+            let itw = 340usize.min(ww.saturating_sub(24)).min(w.saturating_sub(32));
+            let tx = wx + ww.saturating_sub(itw) / 2;
             let ty = IPADOS_STATUS_H + 8;
-            (tx, ty, itw, th)
+            (tx, ty, itw, 28)
         }
         UiPluginId::Ios => {
             let (vx, vy, vw, vh) = plugin::ios_viewport(w, h);
