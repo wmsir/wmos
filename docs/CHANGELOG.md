@@ -32,7 +32,9 @@
   - **开箱内置 MP3/MP4 音视频与 0 盘 Live ISO 播放（`build-images.sh`、`limine.conf`、`main.rs`、`installer.rs`、`media.rs`、`player.rs`）**：全部清除 `testsrc2`/`smptebars` 彩条视频，基于高清摄影母片生成带立体声和弦配乐的 `demo_h264.mp4`、`clip_mjpeg.mp4` 及 `music.mp3`/`aurora_chill.mp3` 并通过 Limine 引导模块直载入 RAMFS `/bin/`、`/home/wmos/Music/` 与 `/home/wmos/Videos/`；`media.rs` 补齐 MP4 内嵌 MP3 音轨解码与库扫描优先级，`player.rs` 实现开箱自动播放与连续音频流。
   - **系统粗糙图片彻底清除（`kernel/assets/`、`wallpaper.rs`、`apple_utils.rs`、`apps.rs`、`desktop.rs`、`image_editor.rs`）**：永久删除 8 位颗粒感 `cupertino_photo.png`、色带失真 `ocean_wave.gif` 以及 320×180 `*.bmp` 与 `paint.bmp`，`/home/wmos/Pictures/` 仅保留 6 张 4K/1080p 真实摄影母片并重制 ARM64 高清壁纸；新增 `h26_v77` 聚合自检、0 盘 ISO 实机 MP3/MP4 解码验收与 `chrome-preview.png` 网页渲染实拍截图。
 - **验证结果**：
-  - 本地编译、红队审计、8 阶段双架构 CI 与 6 屏视觉终审：待本轮编译、CI 与视觉终审完成后回填精确数据与运行链接。
+  - 本地门禁：`X64_RC=0 X64_WARN=0`、`ARM64_CORE_RC=0 ARM64_V77_ALL_RC=0`、`WMOS_INSTALLER_GUI_SELFTEST_PASS`、`SH_CR_TOTAL=0`、`wmos_redteam_audit.py` **OVERALL VERDICT: PASS**（234 Rust 文件 / 351,458+ 行、`f32/f64=0`、`15/15 PASS`）。
+  - 8 阶段双架构 CI：[Run #51822987950](https://github.com/wmsir/wmos/actions/runs/51822987950)（`a04228d`，耗时 `21m25s`，**`success`**，零回归）：7/7 零盘 Limine 模块（含 `mp3dec.elf`、`h264dec.elf`、内置 MP3/MP4）全部加载并通过 Stage `[6c/6]` 0 磁盘实时解码、`[wmos] h26_v77 selftest ok css_rgba=ok chrome_2d=ok builtin_media=ok clean_assets=ok`、`chrome img ok .../avatar.png w=48 h=48 rgba=true`、`lockstats acq=22848 cont=0 viol=0`、`10/10 CERTIFIED`、`Ring-3 ELF exit=0 Count = 64`、`net_nat ok`、`[wmos-arm64] boot ok (v77.0.0)` + `parity_v75 ok`。
+  - 六屏 Chrome + Apple 视觉终审：Chrome `9.5/10` / macOS `10/10` / iPadOS `10/10` / iOS `10/10` / Kiosk `10/10` / ARM64 `10/10`（**6/6 PASS，`VERDICT: SHIP`**）。
 
 ---
 
