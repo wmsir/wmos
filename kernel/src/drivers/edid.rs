@@ -8,6 +8,8 @@
 //!   active/blanking geometry, sync timings, integer refresh rate (Hz), and Monitor Name (`0xFC`)
 //! - Computes integer horizontal/vertical PPI (`dpi_x`, `dpi_y`) and recommended Retina HiDPI scale (`1` or `2`)
 
+use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 /// Length of a standard VESA E-EDID base block in bytes.
@@ -412,6 +414,155 @@ pub fn build_sample_edid(
     block[127] = 0u8.wrapping_sub(sum);
 
     block
+}
+
+/// Physical display connector type reported by GPU / display controller.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayConnectorKind {
+    EdpInternal,
+    Hdmi,
+    DisplayPort,
+    UsbCAltDp,
+}
+
+impl DisplayConnectorKind {
+    /// Returns a compact human-readable connector label.
+    #[allow(dead_code)]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::EdpInternal => "eDP",
+            Self::Hdmi => "HDMI",
+            Self::DisplayPort => "DP",
+            Self::UsbCAltDp => "USB-C DP",
+        }
+    }
+}
+
+/// Logical and physical display output descriptor managed by the multi-display compositor.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DisplayOutput {
+    pub id: u8,
+    pub connector: DisplayConnectorKind,
+    pub name: String,
+    pub phys_w: u32,
+    pub phys_h: u32,
+    pub refresh_hz: u16,
+    pub scale_x100: u16,
+    pub origin_x: i32,
+    pub origin_y: i32,
+    pub primary: bool,
+    pub connected: bool,
+}
+
+impl DisplayOutput {
+    /// Returns the logical width in compositor points derived from `phys_w` and `scale_x100`.
+    #[allow(dead_code)]
+    pub fn logical_width(&self) -> u32 {
+        let scale = self.scale_x100.max(50) as u64;
+        (((self.phys_w as u64) * 100) + (scale / 2))
+            .checked_div(scale)
+            .unwrap_or(0)
+            .min(u32::MAX as u64) as u32
+    }
+
+    /// Returns the logical height in compositor points derived from `phys_h` and `scale_x100`.
+    #[allow(dead_code)]
+    pub fn logical_height(&self) -> u32 {
+        let scale = self.scale_x100.max(50) as u64;
+        (((self.phys_h as u64) * 100) + (scale / 2))
+            .checked_div(scale)
+            .unwrap_or(0)
+            .min(u32::MAX as u64) as u32
+    }
+
+    /// Returns `(logical_width, logical_height)` in compositor points.
+    #[allow(dead_code)]
+    pub fn logical_size(&self) -> (u32, u32) {
+        (self.logical_width(), self.logical_height())
+    }
+}
+
+/// Pure-integer VESA EDID mode selector and Retina HiDPI scale recommender.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EdidModeSelector;
+
+impl EdidModeSelector {
+    /// Selects the highest-priority valid timing from a parsed [`EdidInfo`].
+    #[allow(dead_code)]
+    pub fn select_preferred_timing(info: &EdidInfo) -> Option<EdidTiming> {
+        if let Some(pref) = info.preferred {
+            if !pref.interlaced && pref.h_active > 0 && pref.v_active > 0 {
+                return Some(pref);
+            }
+        }
+        info.timings
+            .iter()
+            .copied()
+            .filter(|t| !t.interlaced && t.h_active > 0 && t.v_active > 0)
+            .max_by_key(|t| (t.h_active as u64) * (t.v_active as u64))
+            .or(info.preferred)
+    }
+
+    /// Recommends an optimal Retina HiDPI scale factor (`scale_x100`):
+    /// - `100` (1x) for `<= 1080p` panels,
+    /// - `150` (1.5x) for `1440p` / QHD panels at desktop density,
+    /// - `200` (2x) for 4K UHD (`>= 3840x2160`) or Retina panels (`>= 2560px` wide with high PPI or `>= 2880px`).
+    #[allow(dead_code)]
+    pub fn recommend_scale_x100(info: &EdidInfo) -> u16 {
+        let Some(pref) = Self::select_preferred_timing(info) else {
+            return 100;
+        };
+        let w = pref.h_active as u32;
+        let h = pref.v_active as u32;
+        let max_dpi = info.dpi_x.max(info.dpi_y);
+
+        if w <= 1920 && h <= 1080 {
+            return 100;
+        }
+        if w >= 3840 || h >= 2160 || (w >= 2560 && (max_dpi >= HIDPI_PPI_THRESHOLD || w >= 2880)) {
+            return 200;
+        }
+        if h >= 1200 || w > 1920 {
+            return 150;
+        }
+        100
+    }
+
+    /// Parses a real 128-byte VESA EDID block and constructs a [`DisplayOutput`] with optimal
+    /// timing and recommended Retina HiDPI scale (`100` / `150` / `200`).
+    #[allow(dead_code)]
+    pub fn select_display_output(
+        id: u8,
+        connector: DisplayConnectorKind,
+        edid_block: &[u8; EDID_BLOCK_LEN],
+        primary: bool,
+    ) -> Option<DisplayOutput> {
+        let info = parse_edid(edid_block)?;
+        let timing = Self::select_preferred_timing(&info)?;
+        let scale_x100 = Self::recommend_scale_x100(&info);
+        let mon_name = info.monitor_name_str();
+        let name = if mon_name.is_empty() {
+            format!("{}-{}", connector.as_str(), info.manufacturer_str())
+        } else {
+            String::from(mon_name)
+        };
+        Some(DisplayOutput {
+            id,
+            connector,
+            name,
+            phys_w: timing.h_active as u32,
+            phys_h: timing.v_active as u32,
+            refresh_hz: timing.refresh_hz.max(1),
+            scale_x100,
+            origin_x: 0,
+            origin_y: 0,
+            primary,
+            connected: true,
+        })
+    }
 }
 
 /// Self-tests EDID 1.4 construction, parsing, Retina/standard HiDPI detection, and corruption rejection.

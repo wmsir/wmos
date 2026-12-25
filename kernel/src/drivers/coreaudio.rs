@@ -17,6 +17,7 @@
 //!   `HdmiDisplayPort`, `BluetoothA2dp`).
 
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 
 /// Maximum concurrent application audio streams in a routing graph.
@@ -120,8 +121,27 @@ pub enum AudioEndpoint {
     BuiltInSpeaker,
     HeadphoneJack,
     HdmiDisplayPort,
+    UsbAudio,
     BluetoothA2dp,
 }
+
+/// Static list of all supported CoreAudio output endpoints in priority presentation order.
+#[allow(dead_code)]
+pub const AVAILABLE_ENDPOINTS: [AudioEndpoint; 5] = [
+    AudioEndpoint::BuiltInSpeaker,
+    AudioEndpoint::HeadphoneJack,
+    AudioEndpoint::HdmiDisplayPort,
+    AudioEndpoint::UsbAudio,
+    AudioEndpoint::BluetoothA2dp,
+];
+
+/// Smooth pure-integer crossfade ramp length (samples) for wired analog/speaker transitions.
+#[allow(dead_code)]
+pub const CROSSFADE_RAMP_WIRED_SAMPLES: u16 = 64;
+
+/// Smooth pure-integer crossfade ramp length (samples) for digital/USB/HDMI/Bluetooth transitions.
+#[allow(dead_code)]
+pub const CROSSFADE_RAMP_DIGITAL_SAMPLES: u16 = 128;
 
 #[allow(dead_code)]
 impl AudioEndpoint {
@@ -130,6 +150,7 @@ impl AudioEndpoint {
             Self::BuiltInSpeaker => "Built-In Speaker",
             Self::HeadphoneJack => "Headphone Jack",
             Self::HdmiDisplayPort => "HDMI / DisplayPort",
+            Self::UsbAudio => "USB Audio DAC",
             Self::BluetoothA2dp => "Bluetooth A2DP",
         }
     }
@@ -138,6 +159,22 @@ impl AudioEndpoint {
     pub const fn is_headphone(self) -> bool {
         matches!(self, Self::HeadphoneJack | Self::BluetoothA2dp)
     }
+
+    /// Returns the smooth crossfade fade-in ramp length in stereo frames when switching to this sink.
+    pub const fn switch_crossfade_samples(self) -> u16 {
+        match self {
+            Self::BuiltInSpeaker | Self::HeadphoneJack => CROSSFADE_RAMP_WIRED_SAMPLES,
+            Self::HdmiDisplayPort | Self::UsbAudio | Self::BluetoothA2dp => {
+                CROSSFADE_RAMP_DIGITAL_SAMPLES
+            }
+        }
+    }
+}
+
+/// Returns the static list of available CoreAudio output endpoints.
+#[allow(dead_code)]
+pub const fn list_available_endpoints() -> &'static [AudioEndpoint] {
+    &AVAILABLE_ENDPOINTS
 }
 
 /// Spatial crossfeed activation policy.
@@ -354,7 +391,10 @@ pub struct CoreAudioGraph {
     sessions: [Option<AudioSession>; MAX_AUDIO_SESSIONS],
     next_session_id: u32,
     endpoint: AudioEndpoint,
+    previous_endpoint: AudioEndpoint,
     endpoint_switches: u32,
+    crossfade_total: u16,
+    crossfade_remaining: u16,
     master_volume_pct: u8,
     master_muted: bool,
     eq_settings: EqSettings,
@@ -375,7 +415,10 @@ impl CoreAudioGraph {
             sessions: [None, None, None, None, None, None, None, None],
             next_session_id: 1,
             endpoint: AudioEndpoint::BuiltInSpeaker,
+            previous_endpoint: AudioEndpoint::BuiltInSpeaker,
             endpoint_switches: 0,
+            crossfade_total: 0,
+            crossfade_remaining: 0,
             master_volume_pct: 100,
             master_muted: false,
             eq_settings: EqSettings::FLAT,
@@ -513,10 +556,50 @@ impl CoreAudioGraph {
     /// Resets headphone crossfeed delay state on transitions to prevent switching clicks.
     pub fn set_active_endpoint(&mut self, endpoint: AudioEndpoint) {
         if self.endpoint != endpoint {
+            self.previous_endpoint = self.endpoint;
             self.endpoint = endpoint;
             self.endpoint_switches = self.endpoint_switches.saturating_add(1);
             self.crossfeed.reset();
         }
+    }
+
+    /// Hot-switches to `next`, preserving all active audio sessions, configuring spatial crossfeed
+    /// automatically for headphone/Bluetooth endpoints, incrementing the transition counter, and
+    /// arming a smooth pure-integer crossfade fade-in ramp. Returns the ramp length in samples
+    /// (`0` if `next` is already the active endpoint).
+    pub fn hot_switch_endpoint(&mut self, next: AudioEndpoint) -> u16 {
+        if self.endpoint == next {
+            return 0;
+        }
+        let ramp_len = next.switch_crossfade_samples();
+        self.previous_endpoint = self.endpoint;
+        self.endpoint = next;
+        self.endpoint_switches = self.endpoint_switches.saturating_add(1);
+        self.crossfeed.reset();
+        if self.crossfeed_mode == CrossfeedMode::Auto
+            && next.is_headphone()
+            && self.crossfeed_amount_pct == 0
+        {
+            self.crossfeed_amount_pct = 45;
+        }
+        self.crossfade_total = ramp_len;
+        self.crossfade_remaining = ramp_len;
+        ramp_len
+    }
+
+    /// Returns the static list of available output endpoints supported by the routing graph.
+    pub const fn list_available_endpoints() -> &'static [AudioEndpoint] {
+        &AVAILABLE_ENDPOINTS
+    }
+
+    /// Returns the previous output endpoint prior to the most recent switch.
+    pub fn previous_endpoint(&self) -> AudioEndpoint {
+        self.previous_endpoint
+    }
+
+    /// Returns the remaining pure-integer crossfade ramp samples after `hot_switch_endpoint`.
+    pub fn crossfade_remaining_samples(&self) -> u16 {
+        self.crossfade_remaining
     }
 
     /// Returns the currently routed output device endpoint.
@@ -695,6 +778,14 @@ impl CoreAudioGraph {
                 let (cf_l, cf_r) = self.crossfeed.process(bus_l, bus_r, cf_amount);
                 bus_l = cf_l;
                 bus_r = cf_r;
+            }
+
+            if self.crossfade_remaining > 0 && self.crossfade_total > 0 {
+                let done = (self.crossfade_total - self.crossfade_remaining + 1) as i64;
+                let ramp_q15 = (done * (Q15_ONE as i64)) / (self.crossfade_total as i64);
+                bus_l = ((bus_l as i64 * ramp_q15 + 16_384) >> 15) as i32;
+                bus_r = ((bus_r as i64 * ramp_q15 + 16_384) >> 15) as i32;
+                self.crossfade_remaining -= 1;
             }
 
             let (out_l, lim_l) = soft_peak_limit(bus_l);
@@ -1034,6 +1125,377 @@ pub fn coreaudio_selftest() -> bool {
         return false;
     }
     if graph.endpoint_switch_count() != 3 {
+        return false;
+    }
+
+    true
+}
+
+#[inline]
+fn isqrt_u128(n: u128) -> u64 {
+    if n < 2 {
+        return n as u64;
+    }
+    let shift = (128 - n.leading_zeros()).div_ceil(2);
+    let mut x0 = 1u128 << shift;
+    loop {
+        let x1 = (x0 + n / x0) >> 1;
+        if x1 >= x0 {
+            return x0 as u64;
+        }
+        x0 = x1;
+    }
+}
+
+/// Sub-octave `20 * log10(1 + i/8) * 100` lookup table in hundredths of a decibel (`0..=602`).
+const SUB_OCTAVE_CDB: [i32; 9] = [0, 102, 194, 277, 352, 422, 486, 546, 602];
+
+/// Lock-free-friendly pure-integer 16-bit PCM microphone capture FIFO ring buffer
+/// supporting 16 kHz voice dictation and 48 kHz HD capture with RMS/dBFS metering and WAV export.
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct MicCaptureRing {
+    pub sample_rate: u32,
+    buf: Vec<i16>,
+    head: usize,
+    tail: usize,
+    count: usize,
+    total_pushed: u64,
+    total_popped: u64,
+    dropped_overruns: u64,
+}
+
+#[allow(dead_code)]
+impl MicCaptureRing {
+    /// Creates a new mono 16-bit PCM microphone ring buffer at `sample_rate` (typically `16_000`
+    /// or `48_000` Hz) with capacity for `capacity_samples` samples.
+    pub fn new(sample_rate: u32, capacity_samples: usize) -> Self {
+        let rate = if sample_rate == 0 {
+            16_000
+        } else {
+            sample_rate.clamp(8_000, 192_000)
+        };
+        let cap = capacity_samples.max(1);
+        Self {
+            sample_rate: rate,
+            buf: vec![0i16; cap],
+            head: 0,
+            tail: 0,
+            count: 0,
+            total_pushed: 0,
+            total_popped: 0,
+            dropped_overruns: 0,
+        }
+    }
+
+    /// Returns the configured sample rate in Hz (`16_000` or `48_000`).
+    pub const fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    /// Returns the number of unread samples currently buffered in the ring.
+    pub const fn len(&self) -> usize {
+        self.count
+    }
+
+    /// Returns `true` when no unread samples are buffered.
+    pub const fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// Returns the maximum sample capacity of the ring buffer.
+    pub fn capacity(&self) -> usize {
+        self.buf.len()
+    }
+
+    /// Returns cumulative overwritten oldest samples caused by ring overruns.
+    pub const fn dropped_overruns(&self) -> u64 {
+        self.dropped_overruns
+    }
+
+    /// Resets read/write cursors and clears buffered samples.
+    pub fn clear(&mut self) {
+        self.buf.fill(0);
+        self.head = 0;
+        self.tail = 0;
+        self.count = 0;
+    }
+
+    /// Pushes `src` PCM samples into the ring, overwriting the oldest samples on overrun.
+    pub fn push_samples(&mut self, src: &[i16]) {
+        let cap = self.buf.len();
+        for &s in src {
+            self.buf[self.tail] = s;
+            self.tail += 1;
+            if self.tail >= cap {
+                self.tail = 0;
+            }
+            if self.count == cap {
+                self.head += 1;
+                if self.head >= cap {
+                    self.head = 0;
+                }
+                self.dropped_overruns = self.dropped_overruns.saturating_add(1);
+            } else {
+                self.count += 1;
+            }
+            self.total_pushed = self.total_pushed.saturating_add(1);
+        }
+    }
+
+    /// Pops up to `dst.len()` unread samples in strict FIFO order and returns the count copied.
+    pub fn pop_samples(&mut self, dst: &mut [i16]) -> usize {
+        let cap = self.buf.len();
+        let take = dst.len().min(self.count);
+        for slot in &mut dst[..take] {
+            *slot = self.buf[self.head];
+            self.head += 1;
+            if self.head >= cap {
+                self.head = 0;
+            }
+        }
+        self.count -= take;
+        self.total_popped = self.total_popped.saturating_add(take as u64);
+        take
+    }
+
+    /// Computes pure-integer RMS amplitude (`0..=32768`) over currently buffered unread samples.
+    pub fn rms_level_u16(&self) -> u16 {
+        if self.count == 0 {
+            return 0;
+        }
+        let cap = self.buf.len();
+        let mut idx = self.head;
+        let mut sum_sq: u128 = 0;
+        for _ in 0..self.count {
+            let mag = (self.buf[idx] as i32).unsigned_abs() as u128;
+            sum_sq = sum_sq.saturating_add(mag * mag);
+            idx += 1;
+            if idx >= cap {
+                idx = 0;
+            }
+        }
+        let mean_sq = sum_sq / (self.count as u128);
+        isqrt_u128(mean_sq).min(u16::MAX as u64) as u16
+    }
+
+    /// Estimates peak signal level in whole dBFS (`-96..=0 dB`) using pure-integer octave math.
+    pub fn peak_level_db_approx(&self) -> i16 {
+        if self.count == 0 {
+            return -96;
+        }
+        let cap = self.buf.len();
+        let mut idx = self.head;
+        let mut peak: u32 = 0;
+        for _ in 0..self.count {
+            let mag = (self.buf[idx] as i32).unsigned_abs();
+            if mag > peak {
+                peak = mag;
+            }
+            idx += 1;
+            if idx >= cap {
+                idx = 0;
+            }
+        }
+        if peak == 0 {
+            return -96;
+        }
+        if peak >= 32_767 {
+            return 0;
+        }
+        let msb = 31 - peak.leading_zeros();
+        let base = 1u32 << msb;
+        let rem = peak - base;
+        let frac_q8 = if msb >= 8 {
+            rem >> (msb - 8)
+        } else {
+            rem << (8 - msb)
+        };
+        let oct_idx = ((frac_q8 >> 5) as usize).min(7);
+        let sub_rem = (frac_q8 & 31) as i32;
+        let cdb_lo = SUB_OCTAVE_CDB[oct_idx];
+        let cdb_hi = SUB_OCTAVE_CDB[oct_idx + 1];
+        let frac_cdb = cdb_lo + ((cdb_hi - cdb_lo) * sub_rem) / 32;
+        let below_fs_cdb = (15 - msb as i32) * 602 - frac_cdb;
+        let db = -((below_fs_cdb + 50) / 100);
+        db.clamp(-96, 0) as i16
+    }
+
+    /// Encodes all currently buffered unread samples into a canonical 44-byte header
+    /// mono 16-bit PCM `RIFF/WAVE` byte buffer for Voice Memos and Dictation.
+    pub fn encode_capture_wav(&self) -> Vec<u8> {
+        let data_bytes = (self.count.saturating_mul(2)) as u32;
+        let chunk_size = 36u32.saturating_add(data_bytes);
+        let channels: u16 = 1;
+        let block_align: u16 = channels * 2;
+        let byte_rate: u32 = self.sample_rate.saturating_mul(block_align as u32);
+
+        let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&chunk_size.to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&channels.to_le_bytes());
+        wav.extend_from_slice(&self.sample_rate.to_le_bytes());
+        wav.extend_from_slice(&byte_rate.to_le_bytes());
+        wav.extend_from_slice(&block_align.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_bytes.to_le_bytes());
+
+        let cap = self.buf.len();
+        let mut idx = self.head;
+        for _ in 0..self.count {
+            wav.extend_from_slice(&self.buf[idx].to_le_bytes());
+            idx += 1;
+            if idx >= cap {
+                idx = 0;
+            }
+        }
+        wav
+    }
+}
+
+/// WMOS v76.0.0 CoreAudio multi-sink dynamic routing, crossfade ramp, and MicCaptureRing self-test.
+#[allow(dead_code)]
+pub fn audio_route_v76_selftest() -> bool {
+    // 1. Endpoint catalogue must include all 5 sinks including UsbAudio and BluetoothA2dp.
+    let endpoints = CoreAudioGraph::list_available_endpoints();
+    if endpoints.len() != 5
+        || !endpoints.contains(&AudioEndpoint::BuiltInSpeaker)
+        || !endpoints.contains(&AudioEndpoint::HeadphoneJack)
+        || !endpoints.contains(&AudioEndpoint::HdmiDisplayPort)
+        || !endpoints.contains(&AudioEndpoint::UsbAudio)
+        || !endpoints.contains(&AudioEndpoint::BluetoothA2dp)
+    {
+        return false;
+    }
+
+    // 2. Dynamic hot_switch_endpoint preserves sessions, configures crossfeed, and applies smooth ramp.
+    let mut graph = CoreAudioGraph::new();
+    let Some(media_id) = graph.create_session("Music", AudioRole::Media) else {
+        return false;
+    };
+    let Some(sys_id) = graph.create_session("VoiceMemos", AudioRole::System) else {
+        return false;
+    };
+
+    let ramp_hp = graph.hot_switch_endpoint(AudioEndpoint::HeadphoneJack);
+    if ramp_hp != CROSSFADE_RAMP_WIRED_SAMPLES
+        || graph.session_count() != 2
+        || graph.session(media_id).is_none()
+        || graph.session(sys_id).is_none()
+        || !graph.is_crossfeed_active()
+        || graph.endpoint_switch_count() != 1
+        || graph.crossfade_remaining_samples() != ramp_hp
+    {
+        return false;
+    }
+
+    // Mix 64 frames across the crossfade ramp and verify smooth fade-in from near-zero to steady amplitude.
+    let steady = [10_000i16; 64];
+    let mut mixed = [0i16; 128];
+    let metrics = graph.mix_frame_stereo(&[(media_id, &steady)], &mut mixed);
+    if graph.crossfade_remaining_samples() != 0 || metrics.clipped_prevented != 0 {
+        return false;
+    }
+    let first_sample = mixed[0].abs();
+    let mid_sample = mixed[64].abs();
+    let last_sample = mixed[126].abs();
+    if !(first_sample > 0 && first_sample < 400 && mid_sample > first_sample && last_sample > mid_sample)
+    {
+        return false;
+    }
+
+    // Hot-switch to USB Audio DAC (crossfeed off) and Bluetooth A2DP (crossfeed on).
+    let ramp_usb = graph.hot_switch_endpoint(AudioEndpoint::UsbAudio);
+    if ramp_usb != CROSSFADE_RAMP_DIGITAL_SAMPLES
+        || graph.is_crossfeed_active()
+        || graph.endpoint_switch_count() != 2
+    {
+        return false;
+    }
+    let ramp_bt = graph.hot_switch_endpoint(AudioEndpoint::BluetoothA2dp);
+    if ramp_bt != CROSSFADE_RAMP_DIGITAL_SAMPLES
+        || !graph.is_crossfeed_active()
+        || graph.endpoint_switch_count() != 3
+        || graph.previous_endpoint() != AudioEndpoint::UsbAudio
+    {
+        return false;
+    }
+    // Redundant switch to the already-active endpoint is a clean no-op.
+    if graph.hot_switch_endpoint(AudioEndpoint::BluetoothA2dp) != 0
+        || graph.endpoint_switch_count() != 3
+    {
+        return false;
+    }
+
+    // 3. MicCaptureRing 16 kHz / 48 kHz push/pop, RMS, dBFS, overrun, and RIFF/WAVE round-trip.
+    let mut mic16 = MicCaptureRing::new(16_000, 256);
+    let mic48 = MicCaptureRing::new(48_000, 256);
+    if mic16.sample_rate() != 16_000
+        || mic48.sample_rate() != 48_000
+        || mic16.rms_level_u16() != 0
+        || mic16.peak_level_db_approx() != -96
+    {
+        return false;
+    }
+
+    let mut half_scale_wave = [0i16; 128];
+    for (i, s) in half_scale_wave.iter_mut().enumerate() {
+        *s = if (i & 1) == 0 { 16_384 } else { -16_384 };
+    }
+    mic16.push_samples(&half_scale_wave);
+    if mic16.len() != 128
+        || mic16.rms_level_u16() != 16_384
+        || mic16.peak_level_db_approx() != -6
+    {
+        return false;
+    }
+
+    let wav = mic16.encode_capture_wav();
+    let expected_data_bytes = 128u32 * 2;
+    if wav.len() != 44 + expected_data_bytes as usize
+        || &wav[0..4] != b"RIFF"
+        || &wav[8..12] != b"WAVE"
+        || &wav[12..16] != b"fmt "
+        || &wav[36..40] != b"data"
+    {
+        return false;
+    }
+    let wav_rate = u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]);
+    let wav_data = u32::from_le_bytes([wav[40], wav[41], wav[42], wav[43]]);
+    let first_wav_sample = i16::from_le_bytes([wav[44], wav[45]]);
+    let second_wav_sample = i16::from_le_bytes([wav[46], wav[47]]);
+    if wav_rate != 16_000
+        || wav_data != expected_data_bytes
+        || first_wav_sample != 16_384
+        || second_wav_sample != -16_384
+    {
+        return false;
+    }
+
+    let mut popped = [0i16; 64];
+    if mic16.pop_samples(&mut popped) != 64 || mic16.len() != 64 {
+        return false;
+    }
+    if popped[0] != 16_384 || popped[1] != -16_384 {
+        return false;
+    }
+
+    // Verify FIFO ring wrap-around and overrun accounting.
+    let mut ramp_in = [0i16; 300];
+    for (i, s) in ramp_in.iter_mut().enumerate() {
+        *s = (i as i16) + 1;
+    }
+    mic16.push_samples(&ramp_in);
+    if mic16.len() != 256 || mic16.dropped_overruns() != 108 {
+        return false;
+    }
+    let mut head_check = [0i16; 4];
+    if mic16.pop_samples(&mut head_check) != 4 || head_check != [45, 46, 47, 48] {
         return false;
     }
 

@@ -563,3 +563,412 @@ pub fn uvc_audio_capture_selftest() -> bool {
     );
     true
 }
+
+/// Exact Q8 exposure gain lookup table for `-20..=+20` tenths of an EV stop:
+/// `round(256 * 2^(ev_tenths / 10))`.
+const EV_TENTHS_GAIN_Q8: [u16; 41] = [
+    64, 69, 74, 79, 84, 91, 97, 104, 111, 119, // -2.0 .. -1.1 EV
+    128, 137, 147, 158, 169, 181, 194, 208, 223, 239, // -1.0 .. -0.1 EV
+    256, // 0.0 EV (exact unity)
+    274, 294, 315, 338, 362, 388, 416, 446, 478, // +0.1 .. +0.9 EV
+    512, 549, 588, 630, 676, 724, 776, 832, 891, 955, 1024, // +1.0 .. +2.0 EV
+];
+
+/// Pure-integer webcam exposure, brightness, contrast, and color-temperature white balance controls.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UvcColorControls {
+    pub exposure_ev_tenths: i8,
+    pub brightness: i8,
+    pub contrast: i8,
+    pub white_balance_k: u16,
+}
+
+#[allow(dead_code)]
+impl UvcColorControls {
+    /// Neutral identity camera control preset (0 EV, 0 brightness, 0 contrast, 5500 K daylight).
+    pub const NEUTRAL: Self = Self {
+        exposure_ev_tenths: 0,
+        brightness: 0,
+        contrast: 0,
+        white_balance_k: 5_500,
+    };
+
+    /// Returns `true` when all controls sit at exact identity values.
+    pub const fn is_neutral(self) -> bool {
+        self.exposure_ev_tenths == 0
+            && self.brightness == 0
+            && self.contrast == 0
+            && self.white_balance_k == 5_500
+    }
+
+    /// Computes pure-integer Q8 exposure gain multiplier (`256` = unity).
+    pub const fn exposure_gain_q8(self) -> u16 {
+        let clamped = if self.exposure_ev_tenths < -20 {
+            -20
+        } else if self.exposure_ev_tenths > 20 {
+            20
+        } else {
+            self.exposure_ev_tenths
+        };
+        EV_TENTHS_GAIN_Q8[(clamped + 20) as usize]
+    }
+
+    /// Computes pure-integer Q8 `(r_gain, g_gain, b_gain)` white-balance multipliers centered at 5500 K.
+    pub const fn wb_rgb_gains_q8(self) -> (u16, u16, u16) {
+        let kelvin = if self.white_balance_k < 2_500 {
+            2_500i32
+        } else if self.white_balance_k > 9_500 {
+            9_500i32
+        } else {
+            self.white_balance_k as i32
+        };
+        let delta = kelvin - 5_500;
+        let r_raw = 256 + (delta * 80) / 3_000;
+        let b_raw = 256 - (delta * 80) / 3_000;
+        let r = if r_raw < 160 {
+            160
+        } else if r_raw > 384 {
+            384
+        } else {
+            r_raw
+        };
+        let b = if b_raw < 160 {
+            160
+        } else if b_raw > 384 {
+            384
+        } else {
+            b_raw
+        };
+        (r as u16, 256u16, b as u16)
+    }
+
+    /// Combines exposure and white-balance multipliers into per-channel Q8 RGB gains.
+    pub const fn effective_rgb_gains_q8(self) -> (u16, u16, u16) {
+        let exp = self.exposure_gain_q8() as u32;
+        let (wr, wg, wb) = self.wb_rgb_gains_q8();
+        let r = ((exp * (wr as u32) + 128) >> 8) as u16;
+        let g = ((exp * (wg as u32) + 128) >> 8) as u16;
+        let b = ((exp * (wb as u32) + 128) >> 8) as u16;
+        (r, g, b)
+    }
+}
+
+impl Default for UvcColorControls {
+    fn default() -> Self {
+        Self::NEUTRAL
+    }
+}
+
+/// Applies pure-integer Q8 exposure, white-balance, contrast, and brightness adjustments in-place
+/// to an `XRGB8888` frame buffer.
+#[allow(dead_code)]
+pub fn apply_color_controls_xrgb(pixels: &mut [u32], controls: UvcColorControls) {
+    if controls.is_neutral() {
+        return;
+    }
+    let (r_gain, g_gain, b_gain) = controls.effective_rgb_gains_q8();
+    let r_q8 = r_gain as i32;
+    let g_q8 = g_gain as i32;
+    let b_q8 = b_gain as i32;
+    let contrast_clamped = controls.contrast.clamp(-100, 100) as i32;
+    let contrast_q8 = (256 + (contrast_clamped * 256) / 100).clamp(32, 512);
+    let bright_off = controls.brightness.clamp(-100, 100) as i32;
+
+    for px in pixels.iter_mut() {
+        let orig = *px;
+        let r0 = ((orig >> 16) & 0xFF) as i32;
+        let g0 = ((orig >> 8) & 0xFF) as i32;
+        let b0 = (orig & 0xFF) as i32;
+
+        let r1 = (r0 * r_q8 + 128) >> 8;
+        let g1 = (g0 * g_q8 + 128) >> 8;
+        let b1 = (b0 * b_q8 + 128) >> 8;
+
+        let r2 = ((((r1 - 128) * contrast_q8 + 128) >> 8) + 128 + bright_off).clamp(0, 255) as u32;
+        let g2 = ((((g1 - 128) * contrast_q8 + 128) >> 8) + 128 + bright_off).clamp(0, 255) as u32;
+        let b2 = ((((b1 - 128) * contrast_q8 + 128) >> 8) + 128 + bright_off).clamp(0, 255) as u32;
+
+        *px = 0xFF00_0000 | (r2 << 16) | (g2 << 8) | b2;
+    }
+}
+
+/// Synthesizes a deterministic SMPTE 7-bar studio test-pattern YUY2 frame (`w * h * 2` bytes)
+/// with an animated bottom luma bar indexed by `frame_seq` for headless CI camera verification.
+#[allow(dead_code)]
+pub fn generate_test_yuy2_frame(w: usize, h: usize, frame_seq: u32) -> Vec<u8> {
+    if w == 0 || h == 0 || (w & 1) != 0 {
+        return Vec::new();
+    }
+    let Some(pixel_count) = w.checked_mul(h) else {
+        return Vec::new();
+    };
+    let Some(byte_len) = pixel_count.checked_mul(2) else {
+        return Vec::new();
+    };
+
+    const SMPTE_BARS: [(u8, u8, u8); 7] = [
+        (235, 235, 235), // White
+        (235, 235, 16),  // Yellow
+        (16, 235, 235),  // Cyan
+        (16, 235, 16),   // Green
+        (235, 16, 235),  // Magenta
+        (235, 16, 16),   // Red
+        (16, 16, 235),   // Blue
+    ];
+
+    let bar_split_y = (h * 3) / 4;
+    let shift = (frame_seq as usize).wrapping_mul(2) % w;
+    let mut out = Vec::with_capacity(byte_len);
+
+    for y in 0..h {
+        for x_pair in 0..(w / 2) {
+            let x0 = x_pair * 2;
+            let x1 = x0 + 1;
+            let (r0, g0, b0, r1, g1, b1) = if y < bar_split_y {
+                let b0_idx = (x0 * SMPTE_BARS.len()) / w;
+                let b1_idx = (x1 * SMPTE_BARS.len()) / w;
+                let c0 = SMPTE_BARS[b0_idx.min(SMPTE_BARS.len() - 1)];
+                let c1 = SMPTE_BARS[b1_idx.min(SMPTE_BARS.len() - 1)];
+                (c0.0, c0.1, c0.2, c1.0, c1.1, c1.2)
+            } else {
+                // Animated luma ramp + moving white pulse bar driven by frame_seq.
+                let ramp0 = (((x0 + shift) % w) * 220 / w).saturating_add(16) as u8;
+                let ramp1 = (((x1 + shift) % w) * 220 / w).saturating_add(16) as u8;
+                (ramp0, ramp0, ramp0, ramp1, ramp1, ramp1)
+            };
+            out.extend_from_slice(&encode_rgb_to_yuy2_pair(r0, g0, b0, r1, g1, b1));
+        }
+    }
+    out
+}
+
+/// Double-buffered UVC live webcam capture session with pure-integer color controls and
+/// Photo Booth 24-bit BMP snapshot export.
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct UvcCameraSession {
+    format: UvcFormatDesc,
+    controls: UvcColorControls,
+    width: usize,
+    height: usize,
+    front_xrgb: Vec<u32>,
+    back_xrgb: Vec<u32>,
+    frame_seq: u64,
+    dropped_frames: u64,
+    active: bool,
+}
+
+#[allow(dead_code)]
+impl UvcCameraSession {
+    /// Initializes a double-buffered UVC capture session for the negotiated stream `format`.
+    pub fn new(format: UvcFormatDesc) -> Self {
+        Self {
+            format,
+            controls: UvcColorControls::NEUTRAL,
+            width: 0,
+            height: 0,
+            front_xrgb: Vec::new(),
+            back_xrgb: Vec::new(),
+            frame_seq: 0,
+            dropped_frames: 0,
+            active: true,
+        }
+    }
+
+    /// Returns the configured UVC stream format descriptor.
+    pub const fn format(&self) -> UvcFormatDesc {
+        self.format
+    }
+
+    /// Updates live exposure, brightness, contrast, and white-balance controls.
+    pub fn set_controls(&mut self, controls: UvcColorControls) {
+        self.controls = controls;
+    }
+
+    /// Returns the currently active color controls.
+    pub const fn controls(&self) -> UvcColorControls {
+        self.controls
+    }
+
+    /// Returns whether the capture session is currently streaming.
+    pub const fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// Starts or pauses frame capture.
+    pub fn set_active(&mut self, active: bool) {
+        self.active = active;
+    }
+
+    /// Returns the total number of completed frames presented into the front buffer.
+    pub const fn frame_seq(&self) -> u64 {
+        self.frame_seq
+    }
+
+    /// Returns the count of rejected or malformed frames dropped without tearing the front buffer.
+    pub const fn dropped_frames(&self) -> u64 {
+        self.dropped_frames
+    }
+
+    /// Returns the dimensions `(width, height)` of the currently presented front frame.
+    pub const fn dimensions(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+
+    /// Borrows the currently presented `XRGB8888` front buffer.
+    pub fn front_buffer(&self) -> &[u32] {
+        &self.front_xrgb
+    }
+
+    /// Decodes a packed BT.601 YUY2 frame into the staging back buffer, applies pure-integer
+    /// color controls, and atomically swaps the completed frame into the front buffer.
+    pub fn capture_frame_yuy2(&mut self, yuy2: &[u8], w: usize, h: usize) -> bool {
+        if !self.active || w == 0 || h == 0 || (w & 1) != 0 {
+            self.dropped_frames = self.dropped_frames.saturating_add(1);
+            return false;
+        }
+        let Some(pixel_count) = w.checked_mul(h) else {
+            self.dropped_frames = self.dropped_frames.saturating_add(1);
+            return false;
+        };
+        if self.back_xrgb.len() != pixel_count {
+            self.back_xrgb.resize(pixel_count, 0);
+        }
+        if !convert_yuy2_to_xrgb(yuy2, w, h, &mut self.back_xrgb) {
+            self.dropped_frames = self.dropped_frames.saturating_add(1);
+            return false;
+        }
+        apply_color_controls_xrgb(&mut self.back_xrgb, self.controls);
+        core::mem::swap(&mut self.front_xrgb, &mut self.back_xrgb);
+        self.width = w;
+        self.height = h;
+        self.frame_seq = self.frame_seq.saturating_add(1);
+        true
+    }
+
+    /// Exports the current front-buffer frame as a valid uncompressed 24-bit Windows BMP snapshot.
+    pub fn capture_snapshot_bmp24(&self) -> Result<Vec<u8>, &'static str> {
+        if self.frame_seq == 0 || self.width == 0 || self.height == 0 {
+            return Err("No UVC frame captured yet");
+        }
+        let Some(expected) = self.width.checked_mul(self.height) else {
+            return Err("UVC frame dimensions overflow");
+        };
+        if self.front_xrgb.len() < expected {
+            return Err("UVC front buffer incomplete");
+        }
+        let bmp = crate::gfx::productivity::encode_bmp24(
+            &self.front_xrgb[..expected],
+            self.width,
+            self.height,
+        );
+        if bmp.len() < 54 || !bmp.starts_with(b"BM") {
+            return Err("BMP24 snapshot encoding failed");
+        }
+        Ok(bmp)
+    }
+}
+
+/// WMOS v76.0.0 UVC live capture, Q8 color controls, and Photo Booth BMP24 snapshot self-test.
+#[allow(dead_code)]
+pub fn uvc_v76_selftest() -> bool {
+    const W: usize = 28; // Divisible by 7 bars and even for YUY2 4:2:2
+    const H: usize = 16;
+
+    let fmt = UvcFormatDesc::new_yuy2(1, 1, W as u16, H as u16, 30);
+    let mut session = UvcCameraSession::new(fmt);
+
+    // Reject snapshot before any frame has been captured.
+    if session.capture_snapshot_bmp24().is_ok() {
+        return false;
+    }
+
+    // 1. Generate synthetic SMPTE test pattern frames and verify double-buffered capture.
+    let frame0 = generate_test_yuy2_frame(W, H, 0);
+    let frame1 = generate_test_yuy2_frame(W, H, 4);
+    if frame0.len() != W * H * 2 || frame1.len() != W * H * 2 || frame0 == frame1 {
+        return false;
+    }
+    if !session.capture_frame_yuy2(&frame0, W, H) {
+        return false;
+    }
+    if session.frame_seq() != 1 || session.dimensions() != (W, H) || session.front_buffer().len() != W * H {
+        return false;
+    }
+
+    // Verify SMPTE bars in row 0: bar 0 (x=0) White, bar 5 (x=20) Red, bar 6 (x=24) Blue.
+    let px_white = session.front_buffer()[0];
+    let px_red = session.front_buffer()[20];
+    let px_blue = session.front_buffer()[24];
+    let rgb = |px: u32| -> (u8, u8, u8) {
+        (((px >> 16) & 0xFF) as u8, ((px >> 8) & 0xFF) as u8, (px & 0xFF) as u8)
+    };
+    let (wr, wg, wb) = rgb(px_white);
+    let (rr, rg, rb) = rgb(px_red);
+    let (br, bg, bb) = rgb(px_blue);
+    if wr < 200 || wg < 200 || wb < 200 {
+        return false;
+    }
+    if rr < 200 || rg > 40 || rb > 40 {
+        return false;
+    }
+    if br > 40 || bg > 40 || bb < 200 {
+        return false;
+    }
+
+    // Malformed odd-width capture increments dropped_frames without clobbering front_buffer.
+    if session.capture_frame_yuy2(&frame0, 27, H) {
+        return false;
+    }
+    if session.dropped_frames() != 1 || session.front_buffer()[20] != px_red {
+        return false;
+    }
+
+    // 2. Verify Q8 exposure & white-balance color controls on gray ramp pixels.
+    let neutral_gray = 0xFF80_8080u32;
+    let warm_ctrl = UvcColorControls {
+        exposure_ev_tenths: 5, // ~+0.5 EV (362/256)
+        brightness: 4,
+        contrast: 10,
+        white_balance_k: 7_500, // Warmer: R > G > B
+    };
+    let (gr_q8, gg_q8, gb_q8) = warm_ctrl.effective_rgb_gains_q8();
+    if !(gr_q8 > gg_q8 && gg_q8 > gb_q8 && gg_q8 > 256) {
+        return false;
+    }
+    let mut probe = [neutral_gray];
+    apply_color_controls_xrgb(&mut probe, warm_ctrl);
+    let (pr, pg, pb) = rgb(probe[0]);
+    if !(pr > pg && pg > pb && pg > 128) {
+        return false;
+    }
+
+    session.set_controls(warm_ctrl);
+    if !session.capture_frame_yuy2(&frame1, W, H) || session.frame_seq() != 2 {
+        return false;
+    }
+
+    // 3. Export Photo Booth BMP24 snapshot and verify full round-trip decode fidelity.
+    let Ok(bmp) = session.capture_snapshot_bmp24() else {
+        return false;
+    };
+    let expected_row = (W * 3 + 3) & !3;
+    let expected_size = 54 + expected_row * H;
+    if bmp.len() != expected_size || !bmp.starts_with(b"BM") {
+        return false;
+    }
+    let Ok((dw, dh, decoded)) = crate::gfx::productivity::decode_bmp24(&bmp) else {
+        return false;
+    };
+    if dw != W || dh != H || decoded.len() != W * H {
+        return false;
+    }
+    for (a, b) in session.front_buffer().iter().zip(decoded.iter()) {
+        if (a & 0x00FF_FFFF) != (b & 0x00FF_FFFF) {
+            return false;
+        }
+    }
+
+    true
+}

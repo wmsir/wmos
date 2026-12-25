@@ -13,6 +13,7 @@ use crate::gfx::fb::Framebuffer;
 use crate::gfx::{i18n, ttf};
 use crate::gfx::ui::{BORDER_W, Window};
 use crate::gfx::wallpaper;
+use crate::gfx::web_engine::{self, SpaComplexityReport, WebStorageStore};
 use crate::net::{self, httpd, tcp, tls};
 
 const MAX_TABS: usize = 6;
@@ -26,6 +27,7 @@ const TAB_BAR_H: usize = 28;
 const NAV_BAR_H: usize = 32;
 const BOOKMARK_BAR_H: usize = 22;
 const FIND_BAR_H: usize = 26;
+const SPA_BANNER_H: usize = 30;
 const CHROME_TOP_H: usize = TAB_BAR_H + NAV_BAR_H + BOOKMARK_BAR_H;
 const LINE_SCROLL_PX: usize = 18;
 const MAX_PREVIEW_W: usize = 380;
@@ -231,6 +233,8 @@ enum ClickTarget {
     ZoomReset,
     ZoomIn,
     ToggleLinuxChrome,
+    OpenSpaInLinuxChrome,
+    DismissSpaBanner,
     StartLinuxMicroVm,
     StopLinuxMicroVm,
     CycleMicroVmRam,
@@ -299,6 +303,8 @@ struct BrowserTab {
     history_idx: usize,
     zoom_pct: u16,
     pinned: bool,
+    spa_report: SpaComplexityReport,
+    spa_banner_dismissed: bool,
 }
 
 impl BrowserTab {
@@ -318,6 +324,8 @@ impl BrowserTab {
             history_idx: 0,
             zoom_pct: 100,
             pinned: false,
+            spa_report: SpaComplexityReport::default(),
+            spa_banner_dismissed: false,
         }
     }
 
@@ -364,6 +372,7 @@ pub struct BrowserApp {
     hover_target: Option<ClickTarget>,
     hover_scrollbar: bool,
     scrollbar_rect: Option<(usize, usize, usize, usize)>,
+    web_storage: WebStorageStore,
 }
 
 impl BrowserApp {
@@ -402,10 +411,88 @@ impl BrowserApp {
             hover_target: None,
             hover_scrollbar: false,
             scrollbar_rect: None,
+            web_storage: WebStorageStore::load_from_disk(),
         };
         app.load_into_active("chrome://newtab", false);
         app.focus_omnibox();
         app
+    }
+
+    /// Returns the active tab's SPA complexity report.
+    #[allow(dead_code)]
+    pub fn active_spa_report(&self) -> SpaComplexityReport {
+        self.tabs
+            .get(self.active_tab)
+            .map_or(SpaComplexityReport::default(), |t| t.spa_report)
+    }
+
+    /// Analyzes HTML + URL for heavy-SPA signals and updates the active tab's MicroVM banner state.
+    #[allow(dead_code)]
+    pub fn inspect_html_spa(&mut self, url: &str, html: &str) -> SpaComplexityReport {
+        let rep = web_engine::analyze_spa_complexity(html, url);
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.spa_report = rep;
+            tab.spa_banner_dismissed = false;
+        }
+        rep
+    }
+
+    /// Writes a per-origin W3C `localStorage` entry for the active tab and persists when mounted.
+    #[allow(dead_code)]
+    pub fn local_storage_set(&mut self, key: &str, value: &str) -> bool {
+        let origin = String::from(self.active_url());
+        if self.web_storage.set_item(&origin, key, value) {
+            let _ = self.web_storage.save_to_disk();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Reads a per-origin W3C `localStorage` entry for the active tab.
+    #[allow(dead_code)]
+    pub fn local_storage_get(&self, key: &str) -> Option<&str> {
+        let origin = self.active_url();
+        self.web_storage.get_item(origin, key)
+    }
+
+    /// Removes a per-origin W3C `localStorage` entry for the active tab.
+    #[allow(dead_code)]
+    pub fn local_storage_remove(&mut self, key: &str) -> bool {
+        let origin = String::from(self.active_url());
+        if self.web_storage.remove_item(&origin, key) {
+            let _ = self.web_storage.save_to_disk();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Clears all W3C `localStorage` keys for the active tab's origin.
+    #[allow(dead_code)]
+    pub fn local_storage_clear(&mut self) {
+        let origin = String::from(self.active_url());
+        self.web_storage.clear(&origin);
+        let _ = self.web_storage.save_to_disk();
+    }
+
+    /// Returns the number of W3C `localStorage` items stored for the active tab's origin.
+    #[allow(dead_code)]
+    pub fn local_storage_len(&self) -> usize {
+        let origin = self.active_url();
+        self.web_storage.len(origin)
+    }
+
+    /// Returns a shared reference to the browser's persistent per-origin `WebStorageStore`.
+    #[allow(dead_code)]
+    pub fn web_storage(&self) -> &WebStorageStore {
+        &self.web_storage
+    }
+
+    /// Returns a mutable reference to the browser's persistent per-origin `WebStorageStore`.
+    #[allow(dead_code)]
+    pub fn web_storage_mut(&mut self) -> &mut WebStorageStore {
+        &mut self.web_storage
     }
 
     #[allow(dead_code)]
@@ -733,8 +820,24 @@ impl BrowserApp {
                 }
             }
         }
+        preamble.push_str("const __ls = {};\n");
+        let active_origin = String::from(self.active_url());
+        for (k, v) in self.web_storage.origin_entries(&active_origin) {
+            preamble.push_str(&format!(
+                "__ls['{}'] = '{}';\n",
+                escape_js_str(k),
+                escape_js_str(v)
+            ));
+        }
         preamble.push_str(
-            "const __origGet = document.getElementById;\n\
+            "globalThis.localStorage = {\n\
+               getItem: function(k) { return Object.prototype.hasOwnProperty.call(__ls, k) ? __ls[k] : null; },\n\
+               setItem: function(k, v) { __ls[String(k)] = String(v); },\n\
+               removeItem: function(k) { delete __ls[String(k)]; },\n\
+               clear: function() { for (const k in __ls) delete __ls[k]; },\n\
+               get length() { return Object.keys(__ls).length; }\n\
+             };\n\
+             const __origGet = document.getElementById;\n\
              document.getElementById = function(id) {\n\
                const el = __origGet(id);\n\
                if (Object.prototype.hasOwnProperty.call(__inputs, id)) el.value = __inputs[id];\n\
@@ -831,7 +934,7 @@ impl BrowserApp {
                         status,
                         body.len()
                     );
-                    let (title, blocks, forms) = render_http_payload(&raw, &path, &body);
+                    let (title, blocks, forms, spa_rep) = render_http_payload(&raw, &path, &body);
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         tab.url = raw.clone();
                         tab.title = title;
@@ -841,6 +944,8 @@ impl BrowserApp {
                         tab.is_newtab = false;
                         tab.is_version = false;
                         tab.scroll_y = 0;
+                        tab.spa_report = spa_rep;
+                        tab.spa_banner_dismissed = false;
                     }
                     self.focused_input_block = None;
                     self.sync_omnibox_from_active();
@@ -866,7 +971,7 @@ impl BrowserApp {
                         resp.status,
                         resp.body.len()
                     );
-                    let (title, blocks, forms) =
+                    let (title, blocks, forms, spa_rep) =
                         render_http_payload(&resp.final_url, &path, &resp.body);
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         tab.url = resp.final_url.clone();
@@ -877,6 +982,8 @@ impl BrowserApp {
                         tab.is_newtab = false;
                         tab.is_version = false;
                         tab.scroll_y = 0;
+                        tab.spa_report = spa_rep;
+                        tab.spa_banner_dismissed = false;
                     }
                     self.focused_input_block = None;
                     self.sync_omnibox_from_active();
@@ -1796,6 +1903,22 @@ impl BrowserApp {
                 }
                 (true, BrowserAction::None)
             }
+            ClickTarget::OpenSpaInLinuxChrome => {
+                let target_url = self
+                    .tabs
+                    .get(self.active_tab)
+                    .map(|t| t.url.clone())
+                    .filter(|u| !u.is_empty() && !u.starts_with("chrome://"))
+                    .unwrap_or_else(|| String::from("https://qq.com/"));
+                self.open_linux_chrome_mode(Some(&target_url));
+                (true, BrowserAction::None)
+            }
+            ClickTarget::DismissSpaBanner => {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    tab.spa_banner_dismissed = true;
+                }
+                (true, BrowserAction::None)
+            }
             ClickTarget::StartLinuxMicroVm => {
                 if crate::arch::chrome_microvm::session_active() {
                     let _ = crate::arch::chrome_microvm::stop_session("user-ui-stop");
@@ -2019,7 +2142,7 @@ impl BrowserApp {
         let screen_h = self.last_screen_h;
         let res_tier = self.last_res_tier;
 
-        let (title, badge, blocks, forms, is_newtab, is_version) = match &parsed {
+        let (title, badge, blocks, forms, is_newtab, is_version, spa_report) = match &parsed {
             ParsedUrl::Chrome(page) => {
                 let (route, query_str) = match page.split_once('?') {
                     Some((r, q)) => (r, q),
@@ -2033,6 +2156,7 @@ impl BrowserApp {
                         Vec::new(),
                         true,
                         false,
+                        SpaComplexityReport::default(),
                     ),
                     "version" => (
                         String::from(i18n::tr("Chrome Version", "版本与兼容")),
@@ -2041,6 +2165,7 @@ impl BrowserApp {
                         Vec::new(),
                         false,
                         true,
+                        SpaComplexityReport::default(),
                     ),
                     "bookmarks" => {
                         self.user_bookmarks = load_user_bookmarks();
@@ -2051,6 +2176,7 @@ impl BrowserApp {
                             Vec::new(),
                             false,
                             false,
+                            SpaComplexityReport::default(),
                         )
                     }
                     "downloads" => (
@@ -2060,6 +2186,7 @@ impl BrowserApp {
                         Vec::new(),
                         false,
                         false,
+                        SpaComplexityReport::default(),
                     ),
                     "search" => {
                         self.user_bookmarks = load_user_bookmarks();
@@ -2076,6 +2203,7 @@ impl BrowserApp {
                             Vec::new(),
                             false,
                             false,
+                            SpaComplexityReport::default(),
                         )
                     }
                     other => (
@@ -2098,12 +2226,13 @@ impl BrowserApp {
                         Vec::new(),
                         false,
                         false,
+                        SpaComplexityReport::default(),
                     ),
                 }
             }
             ParsedUrl::File(vfs_path) => {
-                let (t, b) = load_file_url(vfs_path);
-                (t, UrlBadge::File, b, Vec::new(), false, false)
+                let (t, b, spa) = load_file_url(vfs_path);
+                (t, UrlBadge::File, b, Vec::new(), false, false, spa)
             }
             ParsedUrl::Https {
                 raw,
@@ -2113,11 +2242,12 @@ impl BrowserApp {
                 fallback_http,
             } => {
                 if let Some((pip, pport)) = proxy_cfg {
-                    let (t, b) = load_http_via_proxy(pip, pport, raw);
-                    (t, UrlBadge::Http, b, Vec::new(), false, false)
+                    let (t, b, spa) = load_http_via_proxy(pip, pport, raw);
+                    (t, UrlBadge::Http, b, Vec::new(), false, false, spa)
                 } else {
-                    let (t, badge, b, f) = load_https_url(raw, host, *port, path, fallback_http);
-                    (t, badge, b, f, false, false)
+                    let (t, badge, b, f, spa) =
+                        load_https_url(raw, host, *port, path, fallback_http);
+                    (t, badge, b, f, false, false, spa)
                 }
             }
             ParsedUrl::Http {
@@ -2126,8 +2256,8 @@ impl BrowserApp {
                 port,
                 path,
             } => {
-                let (t, badge, b, f) = load_http_url(raw, host, *port, path, proxy_cfg);
-                (t, badge, b, f, false, false)
+                let (t, badge, b, f, spa) = load_http_url(raw, host, *port, path, proxy_cfg);
+                (t, badge, b, f, false, false, spa)
             }
         };
 
@@ -2155,6 +2285,8 @@ impl BrowserApp {
             tab.is_newtab = is_newtab;
             tab.is_version = is_version;
             tab.scroll_y = 0;
+            tab.spa_report = spa_report;
+            tab.spa_banner_dismissed = false;
         }
         self.sync_omnibox_from_active();
         self.recompute_find_matches(true);
@@ -2977,6 +3109,118 @@ impl BrowserApp {
             }
             fb.draw_hline(ox, fy + FIND_BAR_H - 1, cw, hairline);
             top_h += FIND_BAR_H;
+        }
+
+        // 3c. Optional Heavy-SPA Translucent Apple MicroVM Handoff Banner
+        // Never displayed on chrome://newtab, boot, or lightweight pages.
+        let show_spa_banner = !self.linux_chrome_mode
+            && self
+                .tabs
+                .get(self.active_tab)
+                .map_or(false, |t| t.spa_report.recommend_linux_chrome && !t.spa_banner_dismissed);
+        if show_spa_banner && ch >= top_h + SPA_BANNER_H + 24 {
+            let sy = oy + top_h;
+            let base_bg = if is_light {
+                Color::rgb(242, 246, 252)
+            } else {
+                Color::rgb(20, 26, 38)
+            };
+            let glass_tint = if is_light {
+                Color::rgb(228, 240, 255)
+            } else {
+                Color::rgb(30, 48, 82)
+            };
+            let border_tint = if is_light {
+                Color::rgb(147, 197, 253)
+            } else {
+                Color::rgb(96, 165, 250)
+            };
+            let banner_fg = if is_light {
+                Color::rgb(24, 42, 74)
+            } else {
+                Color::rgb(226, 238, 255)
+            };
+            fb.fill_rect(ox, sy, cw, SPA_BANNER_H, base_bg);
+            let pill_x = ox + 6;
+            let pill_y = sy + 3;
+            let pill_w = cw.saturating_sub(12);
+            let pill_h = SPA_BANNER_H.saturating_sub(6);
+            if pill_w >= 80 {
+                fb.fill_rounded_rect_alpha(pill_x, pill_y, pill_w, pill_h, 8, glass_tint, 224);
+                fb.fill_rect_alpha(
+                    pill_x + 8,
+                    pill_y + 1,
+                    pill_w.saturating_sub(16),
+                    1,
+                    color::WHITE,
+                    if is_light { 165 } else { 42 },
+                );
+                fb.draw_rounded_rect_outline_alpha(
+                    pill_x,
+                    pill_y,
+                    pill_w,
+                    pill_h,
+                    8,
+                    border_tint,
+                    150,
+                );
+
+                // Subtle dismiss X button on the far right
+                let close_w = 18usize;
+                let close_x = pill_x + pill_w.saturating_sub(close_w + 5);
+                let close_y = pill_y + 3;
+                let close_h = pill_h.saturating_sub(6);
+                let close_hov = self.hover_target == Some(ClickTarget::DismissSpaBanner);
+                if close_hov {
+                    fb.fill_rounded_rect_alpha(close_x, close_y, close_w, close_h, 5, chrome_muted, 70);
+                }
+                let cx = (close_x + close_w / 2) as i64;
+                let cy = (close_y + close_h / 2) as i64;
+                fb.draw_line_aa(cx - 3, cy - 3, cx + 3, cy + 3, 10, banner_fg, 210);
+                fb.draw_line_aa(cx + 3, cy - 3, cx - 3, cy + 3, 10, banner_fg, 210);
+                self.click_regions.push(ClickRegion {
+                    x: close_x,
+                    y: close_y,
+                    w: close_w,
+                    h: close_h,
+                    target: ClickTarget::DismissSpaBanner,
+                });
+
+                // 1-click Linux Chrome MicroVM handoff pill button
+                let cta_lbl = "Open MicroVM";
+                let cta_w = (ttf::text_width_px(cta_lbl, 11) + 16).min(pill_w / 3);
+                let cta_x = close_x.saturating_sub(cta_w + 6);
+                let cta_y = pill_y + 3;
+                let cta_h = pill_h.saturating_sub(6);
+                let cta_hov = self.hover_target == Some(ClickTarget::OpenSpaInLinuxChrome);
+                let cta_bg = if cta_hov { accent.lighten(18) } else { accent };
+                fb.fill_rounded_rect(cta_x, cta_y, cta_w, cta_h, 6, cta_bg);
+                draw_ttf_centered(fb, cta_x, cta_y, cta_w, cta_h, cta_lbl, 11, color::WHITE);
+                self.click_regions.push(ClickRegion {
+                    x: cta_x,
+                    y: cta_y,
+                    w: cta_w,
+                    h: cta_h,
+                    target: ClickTarget::OpenSpaInLinuxChrome,
+                });
+
+                // Status dot + banner copy
+                fb.draw_circle_aa_alpha(
+                    (pill_x + 12) as isize * 2,
+                    (pill_y + pill_h / 2) as isize * 2,
+                    7,
+                    accent,
+                    240,
+                );
+                let msg_x = pill_x + 22;
+                let msg_w = cta_x.saturating_sub(msg_x + 8);
+                if msg_w >= 48 {
+                    let msg = "Complex Web App detected — Open in Linux Chrome MicroVM";
+                    draw_ttf_vcenter(fb, msg_x, pill_y, pill_h, msg_w, msg, 11, banner_fg);
+                }
+            }
+            fb.draw_hline(ox, sy + SPA_BANNER_H - 1, cw, hairline);
+            top_h += SPA_BANNER_H;
         }
 
         // 4. Optional Safari Left Sidebar Drawer + Content Viewport
@@ -6175,7 +6419,7 @@ fn build_search_blocks(query: &str, user_bookmarks: &[BookmarkEntry]) -> Vec<Pag
     blocks
 }
 
-fn load_file_url(vfs_path: &str) -> (String, Vec<PageBlock>) {
+fn load_file_url(vfs_path: &str) -> (String, Vec<PageBlock>, SpaComplexityReport) {
     let norm = vfs_path.trim().trim_start_matches('/');
     let filename = norm.rsplit('/').next().unwrap_or(norm);
     let Some(bytes) = fs::read(norm) else {
@@ -6189,6 +6433,7 @@ fn load_file_url(vfs_path: &str) -> (String, Vec<PageBlock>) {
                     action_url: Some(String::from("chrome://bookmarks")),
                 },
             ],
+            SpaComplexityReport::default(),
         );
     };
 
@@ -6220,6 +6465,7 @@ fn load_file_url(vfs_path: &str) -> (String, Vec<PageBlock>) {
                             ph
                         )),
                     ],
+                    SpaComplexityReport::default(),
                 )
             }
             Err(err) => (
@@ -6232,6 +6478,7 @@ fn load_file_url(vfs_path: &str) -> (String, Vec<PageBlock>) {
                         action_url: Some(String::from("chrome://bookmarks")),
                     },
                 ],
+                SpaComplexityReport::default(),
             ),
         };
     }
@@ -6240,8 +6487,9 @@ fn load_file_url(vfs_path: &str) -> (String, Vec<PageBlock>) {
     let text = String::from_utf8_lossy(&bytes);
     if low.ends_with(".html") || low.ends_with(".htm") {
         let base = format!("file:///{}", norm);
+        let spa = web_engine::analyze_spa_complexity(&text, &base);
         let (title_opt, blocks) = parse_html(&text, Some(&base));
-        return (title_opt.unwrap_or_else(|| String::from(filename)), blocks);
+        return (title_opt.unwrap_or_else(|| String::from(filename)), blocks, spa);
     }
 
     // Plain UTF-8 text document
@@ -6271,15 +6519,19 @@ fn load_file_url(vfs_path: &str) -> (String, Vec<PageBlock>) {
     if !code_chunk.is_empty() {
         blocks.push(PageBlock::Code(code_chunk));
     }
-    (String::from(filename), blocks)
+    (String::from(filename), blocks, SpaComplexityReport::default())
 }
 
-fn load_http_via_proxy(proxy_ip: [u8; 4], proxy_port: u16, full_url: &str) -> (String, Vec<PageBlock>) {
+fn load_http_via_proxy(
+    proxy_ip: [u8; 4],
+    proxy_port: u16,
+    full_url: &str,
+) -> (String, Vec<PageBlock>, SpaComplexityReport) {
     match tcp::http_get_body(proxy_ip, proxy_port, full_url) {
         Ok(bytes) => {
             crate::serial_println!("[wmos] chrome fetch ok url={} bytes={}", full_url, bytes.len());
-            let (title, blocks, _) = render_http_payload(full_url, full_url, &bytes);
-            (title, blocks)
+            let (title, blocks, _, spa) = render_http_payload(full_url, full_url, &bytes);
+            (title, blocks, spa)
         }
         Err(err) => (
             String::from("Proxy Error"),
@@ -6297,6 +6549,7 @@ fn load_http_via_proxy(proxy_ip: [u8; 4], proxy_port: u16, full_url: &str) -> (S
                     action_url: Some(String::from(full_url)),
                 },
             ],
+            web_engine::analyze_spa_complexity("", full_url),
         ),
     }
 }
@@ -6307,7 +6560,7 @@ fn load_http_url(
     port: u16,
     path: &str,
     proxy: Option<([u8; 4], u16)>,
-) -> (String, UrlBadge, Vec<PageBlock>, Vec<FormMeta>) {
+) -> (String, UrlBadge, Vec<PageBlock>, Vec<FormMeta>, SpaComplexityReport) {
     if host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" {
         let cfg = net::config();
         let blocks = alloc::vec![
@@ -6337,12 +6590,18 @@ fn load_http_url(
                 href: String::from("chrome://newtab"),
             },
         ];
-        return (String::from("localhost"), UrlBadge::Local, blocks, Vec::new());
+        return (
+            String::from("localhost"),
+            UrlBadge::Local,
+            blocks,
+            Vec::new(),
+            SpaComplexityReport::default(),
+        );
     }
 
     if let Some((pip, pport)) = proxy {
-        let (title, blocks) = load_http_via_proxy(pip, pport, raw_url);
-        return (title, UrlBadge::Http, blocks, Vec::new());
+        let (title, blocks, spa) = load_http_via_proxy(pip, pport, raw_url);
+        return (title, UrlBadge::Http, blocks, Vec::new(), spa);
     }
 
     let target_ip = if let Some(ip) = net::parse_ipv4(host) {
@@ -6367,6 +6626,7 @@ fn load_http_url(
                         },
                     ],
                     Vec::new(),
+                    web_engine::analyze_spa_complexity("", raw_url),
                 );
             }
         }
@@ -6377,8 +6637,8 @@ fn load_http_url(
     {
         Ok(bytes) => {
             crate::serial_println!("[wmos] chrome fetch ok url={} bytes={}", raw_url, bytes.len());
-            let (title, blocks, forms) = render_http_payload(raw_url, path, &bytes);
-            (title, UrlBadge::Http, blocks, forms)
+            let (title, blocks, forms, spa) = render_http_payload(raw_url, path, &bytes);
+            (title, UrlBadge::Http, blocks, forms, spa)
         }
         Err(err) => (
             String::from(host),
@@ -6399,6 +6659,7 @@ fn load_http_url(
                 },
             ],
             Vec::new(),
+            web_engine::analyze_spa_complexity("", raw_url),
         ),
     }
 }
@@ -6433,7 +6694,7 @@ fn load_https_url(
     port: u16,
     path: &str,
     fallback_http: &str,
-) -> (String, UrlBadge, Vec<PageBlock>, Vec<FormMeta>) {
+) -> (String, UrlBadge, Vec<PageBlock>, Vec<FormMeta>, SpaComplexityReport) {
     match tls::https_get_with_meta(host, port, path) {
         Ok(resp) => {
             crate::serial_println!(
@@ -6443,7 +6704,7 @@ fn load_https_url(
                 resp.body.len()
             );
             crate::auth::record_audit("HTTPS", &resp.final_url);
-            let (title, mut page_blocks, forms) =
+            let (title, mut page_blocks, forms, spa) =
                 render_http_payload(&resp.final_url, path, &resp.body);
             let fp_short = if resp.tls.cert.fingerprint_sha256.len() >= 16 {
                 &resp.tls.cert.fingerprint_sha256[..16]
@@ -6495,7 +6756,7 @@ fn load_https_url(
             let mut combined = Vec::with_capacity(page_blocks.len() + 1);
             combined.push(sec_banner);
             combined.append(&mut page_blocks);
-            (title, badge, combined, forms)
+            (title, badge, combined, forms, spa)
         }
         Err(err) => (
             String::from(host),
@@ -6520,6 +6781,7 @@ fn load_https_url(
                 },
             ],
             Vec::new(),
+            web_engine::analyze_spa_complexity("", raw_url),
         ),
     }
 }
@@ -6528,7 +6790,7 @@ fn render_http_payload(
     raw_url: &str,
     path: &str,
     bytes: &[u8],
-) -> (String, Vec<PageBlock>, Vec<FormMeta>) {
+) -> (String, Vec<PageBlock>, Vec<FormMeta>, SpaComplexityReport) {
     let filename = path
         .split('?')
         .next()
@@ -6565,13 +6827,20 @@ fn render_http_payload(
                     },
                 ],
                 Vec::new(),
+                SpaComplexityReport::default(),
             );
         }
     }
 
     let text = String::from_utf8_lossy(bytes);
+    let spa = web_engine::analyze_spa_complexity(&text, raw_url);
     let (title_opt, blocks, forms) = parse_html_full(&text, Some(raw_url));
-    (title_opt.unwrap_or_else(|| String::from(filename)), blocks, forms)
+    (
+        title_opt.unwrap_or_else(|| String::from(filename)),
+        blocks,
+        forms,
+        spa,
+    )
 }
 
 fn looks_like_image(bytes: &[u8]) -> bool {
@@ -7575,7 +7844,7 @@ fn resolve_href(href: &str, base: Option<&str>) -> String {
 }
 
 // ============================================================================
-// WMOS v75.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
+// WMOS v76.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
 // ============================================================================
 
 /// Main-axis orientation for CSS3 Flexbox layout (`layout_flex`).

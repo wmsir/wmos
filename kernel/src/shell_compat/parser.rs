@@ -4296,7 +4296,7 @@ fn builtin_subshell(
             let banner = match prog {
                 "bash" => "GNU bash, version 5.2.37(1)-release (x86_64-wmos-posix)",
                 "zsh" => "zsh 5.9 (x86_64-apple-wmos)",
-                _ => "wsh (WMOS POSIX sh) v75.0.0",
+                _ => "wsh (WMOS POSIX sh) v76.0.0",
             };
             return EvalOutput::ok_lines(vec![(String::from(banner), color::TERM_CYAN)]);
         }
@@ -4349,7 +4349,7 @@ fn builtin_subshell(
         (String::from(s), String::from(prog), Vec::new())
     } else {
         return EvalOutput::ok_lines(vec![(
-            format!("{} (WMOS v75.0.0 POSIX shell): pass -c '<script>' or <file.sh>", prog),
+            format!("{} (WMOS v76.0.0 POSIX shell): pass -c '<script>' or <file.sh>", prog),
             color::TERM_CYAN,
         )]);
     };

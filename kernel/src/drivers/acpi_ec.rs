@@ -150,6 +150,24 @@ pub struct S3ResumeToken {
     pub active: bool,
 }
 
+impl S3ResumeToken {
+    /// Creates an inactive placeholder token prior to suspend entry.
+    #[allow(dead_code)]
+    pub const fn inactive() -> Self {
+        Self {
+            magic: 0,
+            seq: 0,
+            pic1_mask: 0,
+            pic2_mask: 0,
+            saved_backlight_pct: 0,
+            suspend_ticks: 0,
+            suspend_rtc_unix: 0,
+            pm1a_cnt_blk: 0,
+            active: false,
+        }
+    }
+}
+
 struct EcDriverState {
     initialized: bool,
     ec_present: bool,
@@ -473,6 +491,316 @@ pub fn complete_s3_resume(token: S3ResumeToken) -> bool {
     // Verify RTC remains readable post-resume.
     let _resumed_rtc = rtc::unix_timestamp();
     true
+}
+
+/// Ring capacity for [`BatteryDischargeTracker`] telemetry samples.
+#[allow(dead_code)]
+pub const BATTERY_SAMPLE_RING_LEN: usize = 16;
+
+/// Pure-integer ring buffer of `(ts_sec, mah_remaining)` samples that computes live battery
+/// discharge power in `mW` and remaining runtime ETA in minutes without floating-point math.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BatteryDischargeTracker {
+    samples: [(u64, u32); BATTERY_SAMPLE_RING_LEN],
+    head: usize,
+    len: usize,
+    voltage_mv: u32,
+}
+
+impl Default for BatteryDischargeTracker {
+    fn default() -> Self {
+        Self::new(11_400)
+    }
+}
+
+impl BatteryDischargeTracker {
+    /// Creates an empty battery discharge tracker with nominal pack voltage `voltage_mv`.
+    #[allow(dead_code)]
+    pub const fn new(voltage_mv: u32) -> Self {
+        Self {
+            samples: [(0, 0); BATTERY_SAMPLE_RING_LEN],
+            head: 0,
+            len: 0,
+            voltage_mv: if voltage_mv == 0 { 11_400 } else { voltage_mv },
+        }
+    }
+
+    /// Clears all recorded samples while keeping the configured nominal pack voltage.
+    #[allow(dead_code)]
+    pub fn reset(&mut self) {
+        self.samples = [(0, 0); BATTERY_SAMPLE_RING_LEN];
+        self.head = 0;
+        self.len = 0;
+    }
+
+    /// Updates the pack voltage in millivolts used for `mW` power calculation.
+    #[allow(dead_code)]
+    pub fn set_voltage_mv(&mut self, voltage_mv: u32) {
+        if voltage_mv > 0 {
+            self.voltage_mv = voltage_mv;
+        }
+    }
+
+    /// Records a new `(ts_sec, mah_remaining)` sample into the circular ring buffer.
+    #[allow(dead_code)]
+    pub fn record_sample(&mut self, ts_sec: u64, mah_remaining: u32) {
+        self.samples[self.head] = (ts_sec, mah_remaining);
+        self.head = (self.head + 1) % BATTERY_SAMPLE_RING_LEN;
+        if self.len < BATTERY_SAMPLE_RING_LEN {
+            self.len += 1;
+        }
+    }
+
+    /// Returns the number of samples currently stored in the ring (`0..=16`).
+    #[allow(dead_code)]
+    pub const fn sample_count(&self) -> usize {
+        self.len
+    }
+
+    fn window_endpoints(&self) -> Option<((u64, u32), (u64, u32))> {
+        if self.len < 2 {
+            return None;
+        }
+        let newest_idx = (self.head + BATTERY_SAMPLE_RING_LEN - 1) % BATTERY_SAMPLE_RING_LEN;
+        let oldest_idx = if self.len < BATTERY_SAMPLE_RING_LEN {
+            0
+        } else {
+            self.head
+        };
+        Some((self.samples[oldest_idx], self.samples[newest_idx]))
+    }
+
+    /// Computes average discharge power in milliwatts (`mW`) across the sample ring.
+    /// Returns `0` when fewer than 2 samples exist, time did not advance, or the battery is not draining.
+    #[allow(dead_code)]
+    pub fn discharge_rate_mw(&self) -> u32 {
+        let Some(((t0, mah0), (t1, mah1))) = self.window_endpoints() else {
+            return 0;
+        };
+        let dt_sec = t1.saturating_sub(t0);
+        if dt_sec == 0 || mah1 >= mah0 {
+            return 0;
+        }
+        let delta_mah = (mah0 - mah1) as u128;
+        let num = delta_mah * 18u128 * (self.voltage_mv as u128);
+        let den = (dt_sec as u128) * 5u128;
+        ((num + den / 2) / den).min(u32::MAX as u128) as u32
+    }
+
+    /// Estimates remaining battery runtime in minutes using pure-integer ratio math.
+    /// Returns `None` if the battery is not actively discharging or insufficient samples exist.
+    #[allow(dead_code)]
+    pub fn eta_minutes(&self) -> Option<u32> {
+        let ((t0, mah0), (t1, mah1)) = self.window_endpoints()?;
+        let dt_sec = t1.saturating_sub(t0);
+        if dt_sec == 0 || mah1 >= mah0 {
+            return None;
+        }
+        if mah1 == 0 {
+            return Some(0);
+        }
+        let delta_mah = (mah0 - mah1) as u128;
+        let num = (mah1 as u128) * (dt_sec as u128);
+        let den = delta_mah * 60u128;
+        Some(((num + den / 2) / den).min(u32::MAX as u128) as u32)
+    }
+}
+
+/// Laptop lid-close power management policy.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LidPolicy {
+    SleepS3,
+    SleepS0ix,
+    LockOnly,
+    Ignore,
+}
+
+/// Saved system device state carried across lid-close S3/S0ix suspend and resume transitions.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SuspendResumeContext {
+    pub saved_backlight_pct: u8,
+    pub saved_display_count: u8,
+    pub saved_audio_muted: bool,
+    pub saved_nic_up: bool,
+    pub s3_token: S3ResumeToken,
+    pub lid_closed: bool,
+}
+
+impl SuspendResumeContext {
+    /// Creates an awake [`SuspendResumeContext`] capturing current backlight and device flags.
+    #[allow(dead_code)]
+    pub fn new(display_count: u8, audio_muted: bool, nic_up: bool) -> Self {
+        Self {
+            saved_backlight_pct: backlight_state().level_pct,
+            saved_display_count: display_count,
+            saved_audio_muted: audio_muted,
+            saved_nic_up: nic_up,
+            s3_token: S3ResumeToken::inactive(),
+            lid_closed: false,
+        }
+    }
+}
+
+fn prepare_s0ix_suspend() -> S3ResumeToken {
+    let suspend_ticks = pit::ticks();
+    let suspend_rtc_unix = rtc::unix_timestamp();
+    let pm1a_cnt_blk = acpi::power_info().map_or(0, |p| p.pm1a_cnt_blk);
+    // S0ix Modern Standby keeps wake-capable IRQ lines intact while snapshotting PIC masks.
+    let (pic1_mask, pic2_mask) = unsafe { (inb(PIC1_DATA), inb(PIC2_DATA)) };
+
+    let (seq, saved_backlight_pct, ec_present) = {
+        let mut st = EC_STATE.lock();
+        let seq = st.next_s3_seq;
+        st.next_s3_seq = st.next_s3_seq.wrapping_add(1).max(1);
+        let saved_bl = st.backlight.level_pct;
+        st.backlight.level_pct = 0;
+        st.pending_s3_seq = Some(seq);
+        (seq, saved_bl, st.ec_present)
+    };
+
+    if ec_present {
+        let _ = ec_write_byte(EC_REG_BACKLIGHT, 0);
+    }
+
+    S3ResumeToken {
+        magic: S3_TOKEN_MAGIC,
+        seq,
+        pic1_mask,
+        pic2_mask,
+        saved_backlight_pct,
+        suspend_ticks,
+        suspend_rtc_unix,
+        pm1a_cnt_blk,
+        active: true,
+    }
+}
+
+fn complete_s0ix_resume(token: S3ResumeToken) -> bool {
+    if token.magic != S3_TOKEN_MAGIC || !token.active {
+        return false;
+    }
+    let ec_present = {
+        let mut st = EC_STATE.lock();
+        if st.pending_s3_seq != Some(token.seq) {
+            return false;
+        }
+        st.pending_s3_seq = None;
+        let restored_bl = token.saved_backlight_pct.min(st.backlight.max_level);
+        st.backlight.level_pct = restored_bl;
+        st.sleep.suspend_count = st.sleep.suspend_count.saturating_add(1);
+        st.sleep.last_resume_ticks = pit::ticks();
+        st.ec_present
+    };
+    if ec_present {
+        let _ = ec_write_byte(EC_REG_BACKLIGHT, token.saved_backlight_pct);
+    }
+    let _resumed_rtc = rtc::unix_timestamp();
+    true
+}
+
+/// Handles a laptop lid close/open ACPI event under `policy`, preserving and verifying S3/S0ix
+/// suspend/resume state inside `ctx`.
+#[allow(dead_code)]
+pub fn handle_lid_event(
+    closed: bool,
+    policy: LidPolicy,
+    ctx: &mut SuspendResumeContext,
+) -> &'static str {
+    match policy {
+        LidPolicy::Ignore => {
+            ctx.lid_closed = closed;
+            if closed {
+                "lid_ignored_closed"
+            } else {
+                "lid_ignored_open"
+            }
+        }
+        LidPolicy::LockOnly => {
+            ctx.lid_closed = closed;
+            if closed {
+                ctx.saved_backlight_pct = backlight_state().level_pct;
+                let _ = set_backlight(0);
+                "screen_locked_lid_closed"
+            } else {
+                let _ = set_backlight(ctx.saved_backlight_pct);
+                "screen_unlocked_lid_open"
+            }
+        }
+        LidPolicy::SleepS3 => {
+            if closed {
+                if ctx.lid_closed && ctx.s3_token.active {
+                    return "s3_already_suspended";
+                }
+                ctx.saved_backlight_pct = backlight_state().level_pct;
+                ctx.s3_token = prepare_s3_suspend();
+                ctx.lid_closed = true;
+                "s3_suspended"
+            } else {
+                if !ctx.s3_token.active {
+                    ctx.lid_closed = false;
+                    return "s3_not_suspended";
+                }
+                let ok = complete_s3_resume(ctx.s3_token);
+                ctx.s3_token.active = false;
+                ctx.lid_closed = false;
+                if ok {
+                    "s3_resumed"
+                } else {
+                    "s3_resume_failed"
+                }
+            }
+        }
+        LidPolicy::SleepS0ix => {
+            if closed {
+                if ctx.lid_closed && ctx.s3_token.active {
+                    return "s0ix_already_suspended";
+                }
+                ctx.saved_backlight_pct = backlight_state().level_pct;
+                ctx.s3_token = prepare_s0ix_suspend();
+                ctx.lid_closed = true;
+                "s0ix_suspended"
+            } else {
+                if !ctx.s3_token.active {
+                    ctx.lid_closed = false;
+                    return "s0ix_not_suspended";
+                }
+                let ok = complete_s0ix_resume(ctx.s3_token);
+                ctx.s3_token.active = false;
+                ctx.lid_closed = false;
+                if ok {
+                    "s0ix_resumed"
+                } else {
+                    "s0ix_resume_failed"
+                }
+            }
+        }
+    }
+}
+
+/// Computes a pure-integer perceptual quadratic gamma PWM duty cycle (`0..=max_pwm`) for
+/// backlight brightness `pct` (`0..=100`).
+///
+/// Maps `0% -> 0`, `50% -> ~25%` of `max_pwm`, `100% -> max_pwm`, and is strictly monotonic
+/// across `0..=100` for every PWM counter range `max_pwm >= 100`.
+#[allow(dead_code)]
+pub fn perceptual_backlight_pwm(pct: u8, max_pwm: u16) -> u16 {
+    if pct == 0 || max_pwm == 0 {
+        return 0;
+    }
+    let p = pct.min(100) as u64;
+    let m = max_pwm as u64;
+    if p == 100 {
+        return max_pwm;
+    }
+    let quad = (p * p * m + 5_000) / 10_000;
+    if m >= 100 {
+        quad.max(p).min(m) as u16
+    } else {
+        quad.min(m) as u16
+    }
 }
 
 /// Self-test verifying bounded EC probe, battery snapshot, backlight clamping, and S3 dry-run suspend/resume.

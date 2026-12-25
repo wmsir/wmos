@@ -1,6 +1,6 @@
-# WMOS (`v75.0.0` — Wave 2 Native ARM64 Full Feature & CJK Parity: 689-Glyph AA CJK + Pinyin IME/VKB, 10-App Suite, Multi-Touch Gestures/CC/Spotlight, ARM64 Net/Audio & Retina HiDPI) — Dual-Arch Universal Commercial OS
+# WMOS (`v76.0.0` — Wave 3 Bare-Metal Hardware Daily-Driver & Modern Cloud/Web Parity: WPA3 Wi-Fi + BT SSP/A2DP, Multi-Display Retina HiDPI + Touchpad + S3 Lid, xHCI Auto-Mount/Eject + UVC + Audio/Mic, Web v7 + 7-Domain E2EE Cloud + Signed Store) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**Wave 2 全面追平原生 ARM64 手机/平板/桌面体验**：689 枚 12×12 抗锯齿中文字库 + 拼音/小鹤双拼 IME + 5 布局液态玻璃软键盘、10 款完整原生液态玻璃应用（含计算器/日历/备忘录/设置/浏览器/音乐播放器）、9 类多点触控手势 + 控制中心/Spotlight 实时计算器/通知中心/应用切换器、零 `unsafe` IPv4/DNS/HTTP 1.1 网络与 48 kHz PCM 音频混音器、4 档动态 DTB/Retina HiDPI 缩放与 DVFS 电池遥测；完整保留 `v74` Wave 1 桌面 7 区平铺/跨窗拖放/富剪贴板与苹果 10 项原生套件、`v73` Studio 壁纸与 4× 精修图标、`v72` 353 条 Mac/Linux 命令行、MicroVM 实时 NAT 与 `WMOS-Launcher.apk v75.0.0`）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**三波次全面补齐苹果日常基础功能、ARM64 全功能追平与实体机硬件/现代云生态**：Wave 3 补齐 IEEE 802.11 WPA3 扫描与 `WMOS-WIFI1:` 加密配置自动重连 + 蓝牙 SSP/A2DP、4 屏独立 1×/1.5×/2× Retina HiDPI 拓扑 + I2C-HID 多指惯性手势 + ACPI 合盖 S3/S0ix 与 PWM 背光、xHCI 热插拔 `/Volumes` 自动挂载安全弹出 + UVC Photo Booth + 5 端点声卡热切换与麦克风录音环、Web Engine v7 CSS Grid/`localStorage`/重度 SPA 一键切 Linux Chrome MicroVM + 7 域 `WMOS-SYNC2:` E2EE 云同步 + Ed25519 签名拓扑依赖商店；完整集成 `v75` Wave 2 原生 ARM64 689 字抗锯齿中文/10 应用/触控手势、`v74` Wave 1 桌面 7 区平铺/跨窗拖放/苹果 10 项日常套件、`v73` Studio 壁纸与 4× 精修图标、`v72` 353 条 Mac/Linux 命令行与 `WMOS-Launcher.apk v76.0.0`）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -24,9 +24,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v75.0.0`：Wave 2 原生 ARM64 手机/平板/桌面全功能与中文体验全面追平 `x86_64`）
+## 核心特性（`v76.0.0`：Wave 3 实体机硬件日用攻坚、多屏 HiDPI 与现代 Web/云同步/签名商店）
 
-- **Wave 2 原生 ARM64 全功能与中文体验追平（`v75.0.0` 新增，`kernel-aarch64/src/{cjk_ime,apps_ui,shell_ux,net_audio,gpu,soc,ui,main}.rs`）**：
+- **Wave 3 实体机硬件日用、多屏 HiDPI、外设即插即用与现代云/Web 生态（`v76.0.0` 新增，`kernel/src/drivers/{wifi_hw,bt,edid,i2c_hid,acpi_ec,xhci,uvc_cam,coreaudio}.rs`、`kernel/src/gfx/{compositor_v2,web_engine,browser}.rs`、`kernel/src/net/cloud.rs`、`kernel/src/pkg/mod.rs`）**：
+  - **Wi-Fi WPA3 加密配网与蓝牙 SSP/A2DP（`wifi_hw.rs`、`bt.rs`）**：802.11 Beacon/WPA3-SAE/Wi-Fi 6 扫描、PBKDF2+Encrypt-then-MAC 零明文加密配置自动重连、`iwlwifi` TLV/`rtw88` DMA 固件验签；蓝牙 HCI Inquiry/EIR、SSP 6 位数字配对、设备绑定与 A2DP SBC 码流协商。
+  - **多显示器独立 Retina HiDPI、精密多指触控板与合盖休眠（`edid.rs`、`i2c_hid.rs`、`acpi_ec.rs`、`compositor_v2.rs`）**：4 屏扩展/镜像拓扑与每屏 1×/1.5×/2× 缩放、I2C-HID Q8 双指惯性滚动/防掌心误触/捏合/三指四指手势、ACPI EC 电池续航估算/合盖 S3-S0ix 休眠恢复与感知 PWM 背光曲线。
+  - **USB 热插拔挂载、UVC 拍照、多声卡热切换与现代 Web/E2EE 云同步/签名商店（`xhci.rs`、`uvc_cam.rs`、`coreaudio.rs`、`web_engine.rs`、`browser.rs`、`cloud.rs`、`pkg/mod.rs`）**：xHCI PSC 热插拔探测 FAT32/exFAT/ext4 自动挂载 `/Volumes/<Label>` 与 SCSI 安全弹出、UVC Photo Booth BMP24 拍照、CoreAudio 5 端点交叉淡入热切换与麦克风录音环；Web Engine v7 CSS Grid/DOM 冒泡/`localStorage`/重度 SPA 一键切 Linux Chrome MicroVM、7 域 `WMOS-SYNC2:` E2EE 增量同步、Ed25519 签名商店拓扑依赖解析与原子升级回滚（新增 `h25_v76` 聚合自检）。
+
+- **Wave 2 原生 ARM64 全功能与中文体验追平（`v75.0.0`，`kernel-aarch64/src/{cjk_ime,apps_ui,shell_ux,net_audio,gpu,soc,ui,main}.rs`）**：
   - **689 字抗锯齿中文字库、拼音/小鹤双拼 IME 与触控软键盘（`cjk_ime.rs`、`ui.rs`）**：零分配 12×12 真实宋体抗锯齿中文字库（`.rodata` 18.8 KiB）、中英双语切换、接入 `wmos_core::pinyin_ime` 的 146 词组 + 249 音节 + 小鹤双拼 + 用户词频自学习与 5 布局液态玻璃触控软键盘。
   - **10 款完整原生 ARM64 液态玻璃应用（`apps_ui.rs`）**：桌面/平板/手机三形态全面升级计算器（`i128` 定点+历史纸带）、日历与 4 城世界时钟、VFS Markdown 备忘录、6 栏系统设置、Safari 浏览器与 16 频段频谱音乐播放器。
   - **多点触控手势、系统浮层、ARM64 网络/音频与 HiDPI/功耗遥测（`shell_ux.rs`、`net_audio.rs`、`gpu.rs`、`soc.rs`、`main.rs`）**：9 类触控手势、控制中心/Spotlight 实时计算器/通知中心/应用切换器、基于 `wmos_core::net_proto` 的 IPv4/DNS/TCP/HTTP 1.1 网络栈、48 kHz 纯整数 PCM 音频混音器、4 档 DTB/Retina HiDPI 缩放、DVFS 功耗档位与顶栏电池胶囊（新增 `[wmos-arm64] parity_v75` 聚合自检）。

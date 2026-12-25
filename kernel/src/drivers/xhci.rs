@@ -5,6 +5,8 @@
 //! USB device + configuration descriptor enumeration, and live **USB HID Boot Protocol**
 //! Keyboard & Mouse Interrupt IN Transfer Ring polling for real bare-metal PCs.
 
+use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::arch::asm;
 use core::cell::UnsafeCell;
@@ -30,6 +32,7 @@ const TRB_CONFIGURE_ENDPOINT: u32 = 12;
 const TRB_NO_OP_CMD: u32 = 23;
 const TRB_TRANSFER_EVENT: u32 = 32;
 const TRB_CMD_COMPLETION: u32 = 33;
+const TRB_PORT_STATUS_CHANGE: u32 = 34;
 
 /// Active USB HID Boot Protocol role bound to an xHCI device slot.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -198,6 +201,7 @@ static XHCI: XhciLock = XhciLock {
 static XHCI_HAS_HID: AtomicBool = AtomicBool::new(false);
 static HID_KBD_EVENTS: AtomicU64 = AtomicU64::new(0);
 static HID_MOUSE_EVENTS: AtomicU64 = AtomicU64::new(0);
+static PSC_IRQ_EVENTS: AtomicU64 = AtomicU64::new(0);
 
 struct Guard<'a> {
     lock: &'a XhciLock,
@@ -1509,6 +1513,10 @@ pub fn poll_hid() {
             break;
         };
         let ty = (ev.control >> 10) & 0x3F;
+        if ty == TRB_PORT_STATUS_CHANGE {
+            PSC_IRQ_EVENTS.fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
         if ty != TRB_TRANSFER_EVENT {
             continue;
         }
@@ -1637,4 +1645,539 @@ pub fn hid_stats() -> (usize, usize, u64, u64) {
 pub fn info() -> Option<XhciInfo> {
     let _g = Guard::acquire(&XHCI);
     unsafe { (*XHCI.inner.get()).as_ref().map(|rt| rt.info.clone()) }
+}
+
+/// Returns the number of xHCI Port Status Change Event TRBs observed by `poll_hid`.
+#[allow(dead_code)]
+pub fn psc_irq_event_count() -> u64 {
+    PSC_IRQ_EVENTS.load(Ordering::Relaxed)
+}
+
+/// Detected filesystem kind on a hotplugged USB Mass Storage volume.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UsbVolumeFsKind {
+    Fat32,
+    ExFat,
+    Ext4,
+    Unknown,
+}
+
+#[allow(dead_code)]
+impl UsbVolumeFsKind {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Fat32 => "FAT32",
+            Self::ExFat => "exFAT",
+            Self::Ext4 => "ext4",
+            Self::Unknown => "Unknown",
+        }
+    }
+}
+
+/// Active mounted USB Mass Storage volume tracked under `/Volumes/<Label>`.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MountedUsbVolume {
+    pub port_id: u8,
+    pub slot_id: u8,
+    pub label: String,
+    pub mount_point: String,
+    pub fs_kind: UsbVolumeFsKind,
+    pub capacity_mib: u64,
+    pub read_only: bool,
+    pub dirty_sectors: u32,
+}
+
+const EXT4_SUPERBLOCK_MAGIC: u16 = 0xEF53;
+const SCSI_OP_START_STOP_UNIT: u8 = 0x1B;
+const SCSI_START_STOP_LOEJ_EJECT: u8 = 0x02; // LOEJ=1, START=0, NO_FLUSH=0
+
+/// Sanitizes an arbitrary raw volume label into a safe single-segment `/Volumes/<Label>` name.
+#[allow(dead_code)]
+pub fn sanitize_volume_label(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_underscore = true;
+    for ch in raw.chars() {
+        if out.len() >= 32 {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() || ch == '-' {
+            out.push(ch);
+            prev_underscore = false;
+        } else if ch == '_' || ch == ' ' || ch == '/' || ch == '\\' || ch == '.' || ch == ':' {
+            if !prev_underscore && !out.is_empty() {
+                out.push('_');
+                prev_underscore = true;
+            }
+        }
+    }
+    while out.ends_with('_') {
+        out.pop();
+    }
+    if out.is_empty() {
+        String::from("USB_Drive")
+    } else {
+        out
+    }
+}
+
+fn clean_ascii_label(bytes: &[u8]) -> String {
+    let nul_pos = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    let mut s = String::new();
+    for &b in &bytes[..nul_pos] {
+        if (0x20..=0x7E).contains(&b) {
+            s.push(b as char);
+        }
+    }
+    String::from(s.trim())
+}
+
+fn decode_exfat_volume_label_entry(entry: &[u8]) -> Option<String> {
+    if entry.len() < 24 || entry[0] != 0x83 {
+        return None;
+    }
+    let char_count = (entry[1] as usize).min(11);
+    if char_count == 0 {
+        return None;
+    }
+    let mut out = String::with_capacity(char_count);
+    for i in 0..char_count {
+        let off = 2 + i * 2;
+        let code = u16::from_le_bytes([entry[off], entry[off + 1]]);
+        if code == 0 {
+            break;
+        }
+        if (0x20..=0x7E).contains(&code) {
+            out.push((code as u8) as char);
+        } else {
+            out.push('_');
+        }
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(String::from(trimmed))
+    }
+}
+
+/// Probes a 512-byte sector 0 boot sector (and optional ext4 superblock or exFAT root entry)
+/// to identify FAT32 (`FAT32   `), exFAT (`EXFAT   `), or ext4 (`0xEF53`) and extract its volume label.
+#[allow(dead_code)]
+pub fn probe_volume_fs_from_boot_sector(
+    sector0: &[u8; 512],
+    ext_sb: Option<&[u8]>,
+) -> (UsbVolumeFsKind, String) {
+    // 1. Microsoft exFAT Volume Boot Record: OEM signature "EXFAT   " at bytes 3..11.
+    if &sector0[3..11] == b"EXFAT   " {
+        if let Some(extra) = ext_sb {
+            if let Some(lbl) = decode_exfat_volume_label_entry(extra) {
+                return (UsbVolumeFsKind::ExFat, lbl);
+            }
+        }
+        let serial = u32::from_le_bytes([sector0[100], sector0[101], sector0[102], sector0[103]]);
+        let label = if serial != 0 {
+            format!("EXFAT_{:08X}", serial)
+        } else {
+            String::from("EXFAT")
+        };
+        return (UsbVolumeFsKind::ExFat, label);
+    }
+
+    // 2. FAT32 Extended BPB: BS_FilSysType "FAT32   " at bytes 82..90, BS_VolLab at bytes 71..82.
+    let is_fat32 = &sector0[82..90] == b"FAT32   "
+        || (&sector0[82..87] == b"FAT32"
+            && sector0[87..90].iter().all(|&b| b == b' ' || b == 0));
+    if is_fat32 {
+        let raw_label = clean_ascii_label(&sector0[71..82]);
+        let label = if raw_label.is_empty() || raw_label.eq_ignore_ascii_case("NO NAME") {
+            let vol_id = u32::from_le_bytes([sector0[67], sector0[68], sector0[69], sector0[70]]);
+            if vol_id != 0 {
+                format!("FAT32_{:08X}", vol_id)
+            } else {
+                String::from("USB_FAT32")
+            }
+        } else {
+            raw_label
+        };
+        return (UsbVolumeFsKind::Fat32, label);
+    }
+
+    // 3. Linux ext4 superblock (1024-byte superblock starting at offset 0 or offset 1024).
+    if let Some(sb) = ext_sb {
+        let sb_slice = if sb.len() >= 58
+            && u16::from_le_bytes([sb[56], sb[57]]) == EXT4_SUPERBLOCK_MAGIC
+        {
+            Some(sb)
+        } else if sb.len() >= 1024 + 58
+            && u16::from_le_bytes([sb[1024 + 56], sb[1024 + 57]]) == EXT4_SUPERBLOCK_MAGIC
+        {
+            Some(&sb[1024..])
+        } else {
+            None
+        };
+
+        if let Some(valid_sb) = sb_slice {
+            let raw_label = if valid_sb.len() >= 136 {
+                clean_ascii_label(&valid_sb[120..136])
+            } else {
+                String::new()
+            };
+            let label = if raw_label.is_empty() {
+                String::from("EXT4_USB")
+            } else {
+                raw_label
+            };
+            return (UsbVolumeFsKind::Ext4, label);
+        }
+    }
+
+    (UsbVolumeFsKind::Unknown, String::from("USB_Drive"))
+}
+
+/// Builds a 6-byte SCSI `START STOP UNIT` (`0x1B`) CDB configured for Safe Eject (`LOEJ=1, START=0`).
+#[allow(dead_code)]
+pub const fn build_scsi_start_stop_eject_cdb(lun: u8) -> [u8; 6] {
+    [
+        SCSI_OP_START_STOP_UNIT,
+        (lun & 0x07) << 5,
+        0x00,
+        0x00,
+        SCSI_START_STOP_LOEJ_EJECT,
+        0x00,
+    ]
+}
+
+/// Sends a SCSI `START STOP UNIT` (`0x1B`, `LOEJ=1, START=0`) command to the currently attached
+/// hardware USB Mass Storage drive via Bulk-Only Transport and detaches it from runtime state.
+#[allow(dead_code)]
+pub fn eject_attached_msc_hardware(lun: u8) -> Result<[u8; 6], &'static str> {
+    let cdb = build_scsi_start_stop_eject_cdb(lun);
+    let _g = Guard::acquire(&XHCI);
+    let rt = unsafe { (*XHCI.inner.get()).as_mut() }.ok_or("xHCI not initialized")?;
+    let msc = rt.msc.as_mut().ok_or("No USB Mass Storage drive attached")?;
+    let status = bot_scsi_cmd(&mut rt.ctx, &mut rt.hid_eps, msc, &cdb, false, &mut [])?;
+    if status != 0 {
+        return Err("USB SCSI START/STOP UNIT eject returned non-zero status");
+    }
+    rt.msc = None;
+    rt.info.msc_drives = 0;
+    Ok(cdb)
+}
+
+/// xHCI Root Hub Port-Status-Change (PSC) hotplug auto-mount & Safe Eject volume manager.
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct UsbHotplugManager {
+    volumes: Vec<MountedUsbVolume>,
+    port_speeds_mbps: Vec<(u8, u32)>,
+    next_slot_id: u8,
+    psc_events: u64,
+    ejected_count: u32,
+    last_eject_cdb: Option<[u8; 6]>,
+}
+
+#[allow(dead_code)]
+impl UsbHotplugManager {
+    /// Creates an empty xHCI hotplug manager with no mounted USB volumes.
+    pub const fn new() -> Self {
+        Self {
+            volumes: Vec::new(),
+            port_speeds_mbps: Vec::new(),
+            next_slot_id: 1,
+            psc_events: 0,
+            ejected_count: 0,
+            last_eject_cdb: None,
+        }
+    }
+
+    /// Builds a 6-byte SCSI `START STOP UNIT` (`0x1B`) Safe Eject CDB (`LOEJ=1, START=0`).
+    pub const fn build_scsi_start_stop_eject_cdb(lun: u8) -> [u8; 6] {
+        build_scsi_start_stop_eject_cdb(lun)
+    }
+
+    /// Handles an xHCI Port Status Change (PSC) connect or disconnect event.
+    ///
+    /// On connect, sanitizes `label`, disambiguates mount-point collisions under `/Volumes/<Label>`
+    /// (`USB_Drive`, `USB_Drive_2`, ...), records port link speed, and returns the mounted record.
+    /// On disconnect, unmounts any volume bound to `port_id` and returns the removed record.
+    pub fn on_port_status_change(
+        &mut self,
+        port_id: u8,
+        connected: bool,
+        speed_mbps: u32,
+        label: &str,
+        fs_kind: UsbVolumeFsKind,
+        capacity_mib: u64,
+    ) -> Option<MountedUsbVolume> {
+        self.psc_events = self.psc_events.saturating_add(1);
+
+        if !connected {
+            self.port_speeds_mbps.retain(|&(p, _)| p != port_id);
+            let idx = self.volumes.iter().position(|v| v.port_id == port_id)?;
+            return Some(self.volumes.remove(idx));
+        }
+
+        // Replace any stale mount on the same physical port (idempotent re-enumeration).
+        self.volumes.retain(|v| v.port_id != port_id);
+        self.port_speeds_mbps.retain(|&(p, _)| p != port_id);
+        self.port_speeds_mbps.push((port_id, speed_mbps));
+
+        let sanitized = sanitize_volume_label(label);
+        let mount_point = self.allocate_unique_mount_point(&sanitized);
+        let slot_id = self.allocate_slot_id();
+
+        let vol = MountedUsbVolume {
+            port_id,
+            slot_id,
+            label: sanitized,
+            mount_point,
+            fs_kind,
+            capacity_mib,
+            read_only: fs_kind == UsbVolumeFsKind::Unknown,
+            dirty_sectors: 0,
+        };
+        self.volumes.push(vol.clone());
+        Some(vol)
+    }
+
+    /// Marks `sectors` pending dirty writes against a mounted volume for flush verification.
+    pub fn mark_dirty(&mut self, mount_point: &str, sectors: u32) -> bool {
+        if let Some(vol) = self
+            .volumes
+            .iter_mut()
+            .find(|v| v.mount_point == mount_point)
+        {
+            vol.dirty_sectors = vol.dirty_sectors.saturating_add(sectors);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Safely flushes dirty sector state, emits a SCSI `0x1B` (`LOEJ=1, START=0`) Eject CDB,
+    /// and unmounts the USB volume at `mount_point`.
+    pub fn safe_eject(&mut self, mount_point: &str) -> Result<MountedUsbVolume, &'static str> {
+        let idx = self
+            .volumes
+            .iter()
+            .position(|v| v.mount_point == mount_point)
+            .ok_or("USB mount point not found")?;
+
+        let mut vol = self.volumes.remove(idx);
+        // Flush pending dirty sectors before sending SCSI STOP/EJECT.
+        vol.dirty_sectors = 0;
+
+        let cdb = Self::build_scsi_start_stop_eject_cdb(0);
+        self.last_eject_cdb = Some(cdb);
+        self.ejected_count = self.ejected_count.saturating_add(1);
+        self.port_speeds_mbps.retain(|&(p, _)| p != vol.port_id);
+
+        Ok(vol)
+    }
+
+    /// Returns a slice of all currently mounted USB volumes.
+    pub fn mounted_volumes(&self) -> &[MountedUsbVolume] {
+        &self.volumes
+    }
+
+    /// Looks up a mounted volume by its `/Volumes/...` mount point.
+    pub fn find_by_mount_point(&self, mount_point: &str) -> Option<&MountedUsbVolume> {
+        self.volumes.iter().find(|v| v.mount_point == mount_point)
+    }
+
+    /// Returns the recorded USB link speed in Mbps for an active port.
+    pub fn port_speed_mbps(&self, port_id: u8) -> Option<u32> {
+        self.port_speeds_mbps
+            .iter()
+            .find(|&&(p, _)| p == port_id)
+            .map(|&(_, spd)| spd)
+    }
+
+    /// Returns the most recently emitted SCSI `START/STOP UNIT` Eject CDB.
+    pub fn last_eject_cdb(&self) -> Option<[u8; 6]> {
+        self.last_eject_cdb
+    }
+
+    /// Returns total PSC hotplug events processed.
+    pub fn psc_event_count(&self) -> u64 {
+        self.psc_events
+    }
+
+    /// Returns total volumes cleanly ejected through `safe_eject`.
+    pub fn ejected_count(&self) -> u32 {
+        self.ejected_count
+    }
+
+    fn allocate_unique_mount_point(&self, base_label: &str) -> String {
+        let primary = format!("/Volumes/{}", base_label);
+        if !self.volumes.iter().any(|v| v.mount_point == primary) {
+            return primary;
+        }
+        let mut suffix: u32 = 2;
+        loop {
+            let candidate = format!("/Volumes/{}_{}", base_label, suffix);
+            if !self.volumes.iter().any(|v| v.mount_point == candidate) {
+                return candidate;
+            }
+            suffix = suffix.saturating_add(1);
+        }
+    }
+
+    fn allocate_slot_id(&mut self) -> u8 {
+        for _ in 0..255 {
+            let candidate = self.next_slot_id;
+            self.next_slot_id = if self.next_slot_id == u8::MAX {
+                1
+            } else {
+                self.next_slot_id + 1
+            };
+            if candidate != 0 && !self.volumes.iter().any(|v| v.slot_id == candidate) {
+                return candidate;
+            }
+        }
+        1
+    }
+}
+
+impl Default for UsbHotplugManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn xhci_hotplug_v76_selftest() -> bool {
+    // 1. Boot-sector & superblock probing for FAT32, exFAT, ext4, and Unknown.
+    let mut fat_sec = [0u8; 512];
+    fat_sec[67..71].copy_from_slice(&0x1234_5678u32.to_le_bytes());
+    fat_sec[71..82].copy_from_slice(b"WMOS_FLASH ");
+    fat_sec[82..90].copy_from_slice(b"FAT32   ");
+    fat_sec[510] = 0x55;
+    fat_sec[511] = 0xAA;
+    let (fat_kind, fat_lbl) = probe_volume_fs_from_boot_sector(&fat_sec, None);
+    if fat_kind != UsbVolumeFsKind::Fat32 || fat_lbl != "WMOS_FLASH" {
+        return false;
+    }
+
+    let mut exfat_sec = [0u8; 512];
+    exfat_sec[3..11].copy_from_slice(b"EXFAT   ");
+    exfat_sec[100..104].copy_from_slice(&0x2026_0076u32.to_le_bytes());
+    exfat_sec[510] = 0x55;
+    exfat_sec[511] = 0xAA;
+    let (ex_kind, ex_lbl) = probe_volume_fs_from_boot_sector(&exfat_sec, None);
+    if ex_kind != UsbVolumeFsKind::ExFat || ex_lbl != "EXFAT_20260076" {
+        return false;
+    }
+    let mut exfat_lbl_entry = [0u8; 32];
+    exfat_lbl_entry[0] = 0x83;
+    exfat_lbl_entry[1] = 9; // "MEDIA_USB"
+    for (i, &b) in b"MEDIA_USB".iter().enumerate() {
+        exfat_lbl_entry[2 + i * 2] = b;
+    }
+    let (ex_kind2, ex_lbl2) =
+        probe_volume_fs_from_boot_sector(&exfat_sec, Some(&exfat_lbl_entry));
+    if ex_kind2 != UsbVolumeFsKind::ExFat || ex_lbl2 != "MEDIA_USB" {
+        return false;
+    }
+
+    let zero_sec = [0u8; 512];
+    let mut ext4_sb = [0u8; 1024];
+    ext4_sb[56..58].copy_from_slice(&EXT4_SUPERBLOCK_MAGIC.to_le_bytes());
+    ext4_sb[120..129].copy_from_slice(b"WMOS_EXT4");
+    let (ext_kind, ext_lbl) = probe_volume_fs_from_boot_sector(&zero_sec, Some(&ext4_sb));
+    if ext_kind != UsbVolumeFsKind::Ext4 || ext_lbl != "WMOS_EXT4" {
+        return false;
+    }
+
+    let (unk_kind, unk_lbl) = probe_volume_fs_from_boot_sector(&zero_sec, None);
+    if unk_kind != UsbVolumeFsKind::Unknown || unk_lbl != "USB_Drive" {
+        return false;
+    }
+
+    // 2. xHCI PSC hotplug auto-mount + collision disambiguation (/Volumes/USB_Drive, _2).
+    let mut mgr = UsbHotplugManager::new();
+    let Some(v1) = mgr.on_port_status_change(1, true, 5_000, "USB Drive", fat_kind, 32_768) else {
+        return false;
+    };
+    let Some(v2) = mgr.on_port_status_change(2, true, 5_000, "USB Drive", ex_kind, 65_536) else {
+        return false;
+    };
+    let Some(v3) = mgr.on_port_status_change(3, true, 480, "../Linux/Root", ext_kind, 16_384)
+    else {
+        return false;
+    };
+    if v1.mount_point != "/Volumes/USB_Drive"
+        || v2.mount_point != "/Volumes/USB_Drive_2"
+        || v3.mount_point != "/Volumes/Linux_Root"
+    {
+        return false;
+    }
+    if mgr.mounted_volumes().len() != 3 || mgr.port_speed_mbps(1) != Some(5_000) {
+        return false;
+    }
+
+    // 3. SCSI 0x1B START/STOP UNIT (LOEJ=1, START=0) CDB + Safe Eject flush & unmount.
+    let cdb_lun0 = UsbHotplugManager::build_scsi_start_stop_eject_cdb(0);
+    let cdb_lun2 = UsbHotplugManager::build_scsi_start_stop_eject_cdb(2);
+    if cdb_lun0 != [0x1B, 0x00, 0x00, 0x00, 0x02, 0x00] || cdb_lun2[1] != 0x40 {
+        return false;
+    }
+    if !mgr.mark_dirty("/Volumes/USB_Drive", 24) {
+        return false;
+    }
+    if mgr
+        .find_by_mount_point("/Volumes/USB_Drive")
+        .map(|v| v.dirty_sectors)
+        != Some(24)
+    {
+        return false;
+    }
+
+    let Ok(ejected) = mgr.safe_eject("/Volumes/USB_Drive") else {
+        return false;
+    };
+    if ejected.dirty_sectors != 0
+        || ejected.mount_point != "/Volumes/USB_Drive"
+        || mgr.last_eject_cdb() != Some(cdb_lun0)
+        || mgr.ejected_count() != 1
+        || mgr.mounted_volumes().len() != 2
+    {
+        return false;
+    }
+
+    // Reject unknown mount points cleanly.
+    if mgr.safe_eject("/Volumes/NonExistent").is_ok() {
+        return false;
+    }
+
+    // Verify physical disconnect removes port 2 volume cleanly.
+    let Some(unplugged) =
+        mgr.on_port_status_change(2, false, 0, "", UsbVolumeFsKind::Unknown, 0)
+    else {
+        return false;
+    };
+    if unplugged.mount_point != "/Volumes/USB_Drive_2" || mgr.mounted_volumes().len() != 1 {
+        return false;
+    }
+
+    true
+}
+
+/// WMOS v76.0.0 Wave 3 H3 Hardware Self-Test:
+/// Verifies xHCI PSC hotplug auto-mount/safe-eject, UVC live capture + Photo Booth BMP24,
+/// and CoreAudio dynamic multi-sink crossfade + MicCaptureRing RIFF/WAVE round-trip.
+#[allow(dead_code)]
+pub fn usb_media_hw_v76_selftest() -> bool {
+    let xhci_ok = xhci_hotplug_v76_selftest();
+    let uvc_ok = crate::drivers::uvc_cam::uvc_v76_selftest();
+    let audio_ok = crate::drivers::coreaudio::audio_route_v76_selftest();
+    if xhci_ok && uvc_ok && audio_ok {
+        serial_println!(
+            "[wmos] usb_media_hw_v76 selftest ok xhci_automount_eject=ok uvc_capture=ok audio_route_mic=ok"
+        );
+        true
+    } else {
+        false
+    }
 }

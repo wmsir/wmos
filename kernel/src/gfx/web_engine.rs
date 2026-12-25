@@ -1,15 +1,21 @@
-//! Modern Web Engine Core v6 (`gfx/web_engine.rs`).
+//! Modern Web Engine Core v7 (`gfx/web_engine.rs`).
 //!
 //! Pure-integer `#![no_std]` web engine pipeline featuring:
 //! 1. HTML5 tokenizer & arena-backed DOM tree (`DomDocument`, `DomNode`, `DomNodeKind`).
 //! 2. CSS3 stylesheet parser & W3C specificity cascade (`Stylesheet`, `Specificity`, `ComputedStyle`).
-//! 3. Integer box layout tree (`Block`, `FlexRow`, `FlexCol`, `None`), hit-testing & DisplayList rasterizer.
-//! 4. JS-to-DOM mutation bridge (`DomBridgeOp`, `apply_js_mutations`).
+//! 3. Integer box layout tree (`Block`, `FlexRow`, `FlexCol`, `Grid`, `None`), hit-testing & DisplayList rasterizer.
+//! 4. Live DOM mutation & event bridge (`DomBridgeOp`, `DomEventListener`, `dispatch_click_event`, `apply_js_mutations`).
+//! 5. Per-origin W3C `localStorage` (`WebStorageStore`) with `/disk/browser_storage.cfg` persistence.
+//! 6. Heavy-SPA complexity analyzer (`SpaComplexityReport`, `analyze_spa_complexity`) for Linux Chrome MicroVM handoff.
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
+use core::fmt;
+
+use crate::fs;
 
 // ============================================================================
 // 1. HTML5 Tokenizer & Arena DOM Tree
@@ -43,12 +49,48 @@ pub struct DomNode {
     pub kind: DomNodeKind,
 }
 
+/// Action executed when a DOM event is dispatched on a matching node.
+#[allow(dead_code)]
+#[derive(Clone)]
+pub enum DomEventHandler {
+    /// Updates text content of `target_id` (or the listener's own node if `target_id` is empty).
+    SetText { target_id: String, text: String },
+    /// Applies a batch of JS-to-DOM mutation operations.
+    Mutations(Vec<DomBridgeOp>),
+    /// Executes a native Rust DOM callback with mutable access to the document and target node.
+    Callback(fn(&mut DomDocument, DomNodeId)),
+}
+
+impl fmt::Debug for DomEventHandler {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SetText { target_id, text } => f
+                .debug_struct("SetText")
+                .field("target_id", target_id)
+                .field("text", text)
+                .finish(),
+            Self::Mutations(ops) => f.debug_tuple("Mutations").field(ops).finish(),
+            Self::Callback(_) => f.write_str("Callback(<fn>)"),
+        }
+    }
+}
+
+/// Registered DOM event listener attached to a node inside [`DomDocument`].
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct DomEventListener {
+    pub node_id: DomNodeId,
+    pub event: String,
+    pub handler: DomEventHandler,
+}
+
 /// Arena-backed HTML5 DOM document.
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct DomDocument {
     pub nodes: Vec<DomNode>,
     pub root: DomNodeId,
+    event_listeners: Vec<DomEventListener>,
 }
 
 const VOID_ELEMENTS: &[&str] = &[
@@ -284,6 +326,7 @@ impl DomDocument {
         Self {
             nodes: vec![root_node],
             root: 0,
+            event_listeners: Vec::new(),
         }
     }
 
@@ -492,6 +535,90 @@ impl DomDocument {
             }
         }
         None
+    }
+
+    /// Queries an element by ID selector (`"my-id"` or `"#my-id"`).
+    #[allow(dead_code)]
+    pub fn query_selector_id(&self, id: &str) -> Option<DomNodeId> {
+        let trimmed = id.trim();
+        let bare = trimmed.strip_prefix('#').unwrap_or(trimmed).trim();
+        self.get_element_by_id(bare)
+    }
+
+    /// Registers an event listener (e.g. `"click"`) on `node_id`.
+    #[allow(dead_code)]
+    pub fn add_event_listener(
+        &mut self,
+        node_id: DomNodeId,
+        event: &str,
+        handler: DomEventHandler,
+    ) -> bool {
+        if node_id >= self.nodes.len() {
+            return false;
+        }
+        let norm_event = to_ascii_lower(event.trim());
+        if norm_event.is_empty() {
+            return false;
+        }
+        self.event_listeners.push(DomEventListener {
+            node_id,
+            event: norm_event,
+            handler,
+        });
+        true
+    }
+
+    /// Dispatches a `"click"` event at `target_id` with W3C DOM bubbling up to the document root.
+    ///
+    /// Returns the number of matching listeners invoked.
+    #[allow(dead_code)]
+    pub fn dispatch_click_event(&mut self, target_id: DomNodeId) -> usize {
+        if target_id >= self.nodes.len() {
+            return 0;
+        }
+        let mut path: Vec<DomNodeId> = Vec::new();
+        let mut cur = Some(target_id);
+        let mut guard = 0usize;
+        while let Some(nid) = cur {
+            if nid >= self.nodes.len() || guard >= MAX_LAYOUT_DEPTH {
+                break;
+            }
+            path.push(nid);
+            cur = self.nodes[nid].parent;
+            guard += 1;
+        }
+
+        let mut matching: Vec<(DomNodeId, DomEventHandler)> = Vec::new();
+        for &nid in &path {
+            for listener in &self.event_listeners {
+                if listener.node_id == nid && listener.event == "click" {
+                    matching.push((nid, listener.handler.clone()));
+                }
+            }
+        }
+
+        let invoked = matching.len();
+        for (listener_nid, handler) in matching {
+            match handler {
+                DomEventHandler::SetText {
+                    target_id: dst_id,
+                    text,
+                } => {
+                    if dst_id.is_empty() {
+                        let _ = self.set_text_content(listener_nid, &text);
+                    } else if let Some(dst_nid) = self.query_selector_id(&dst_id) {
+                        let _ = self.set_text_content(dst_nid, &text);
+                    }
+                }
+                DomEventHandler::Mutations(ops) => {
+                    let _ = apply_js_mutations(self, &ops);
+                }
+                DomEventHandler::Callback(cb) => {
+                    cb(self, target_id);
+                }
+            }
+        }
+        invoked
     }
 
     /// Returns the first element matching a CSS selector (`#id`, `.class`, `tag`,
@@ -755,6 +882,7 @@ pub enum DisplayMode {
     Block,
     FlexRow,
     FlexCol,
+    Grid,
     None,
 }
 
@@ -772,6 +900,7 @@ pub struct ComputedStyle {
     pub gap: i32,
     pub border_radius: i32,
     pub font_size: i32,
+    pub grid_columns: i32,
 }
 
 impl Default for ComputedStyle {
@@ -787,6 +916,7 @@ impl Default for ComputedStyle {
             gap: 0,
             border_radius: 0,
             font_size: 16,
+            grid_columns: 0,
         }
     }
 }
@@ -1368,6 +1498,7 @@ enum RawDisplay {
     Flex,
     FlexRow,
     FlexCol,
+    Grid,
     None,
 }
 
@@ -1390,6 +1521,30 @@ struct CascadeState {
     gap: Option<(CascadePriority, i32)>,
     border_radius: Option<(CascadePriority, i32)>,
     font_size: Option<(CascadePriority, i32)>,
+    grid_columns: Option<(CascadePriority, i32)>,
+}
+
+fn parse_grid_columns(val: &str) -> Option<i32> {
+    let lower = to_ascii_lower(val.trim());
+    if lower.is_empty() {
+        return None;
+    }
+    if let Some(inner) = lower
+        .strip_prefix("repeat(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        if let Some(first) = inner.split(',').next() {
+            if let Ok(n) = first.trim().parse::<i32>() {
+                return Some(n.clamp(1, 12));
+            }
+        }
+    }
+    let count = lower.split_ascii_whitespace().count();
+    if count > 0 {
+        Some((count as i32).clamp(1, 12))
+    } else {
+        None
+    }
 }
 
 fn update_slot<T>(slot: &mut Option<(CascadePriority, T)>, prio: CascadePriority, val: T) {
@@ -1411,6 +1566,7 @@ fn apply_declaration_to_state(state: &mut CascadeState, decl: &CssDeclaration, p
                 "flex" => Some(RawDisplay::Flex),
                 "flex-row" => Some(RawDisplay::FlexRow),
                 "flex-col" | "flex-column" => Some(RawDisplay::FlexCol),
+                "grid" => Some(RawDisplay::Grid),
                 "none" => Some(RawDisplay::None),
                 _ => None,
             };
@@ -1477,6 +1633,11 @@ fn apply_declaration_to_state(state: &mut CascadeState, decl: &CssDeclaration, p
         "font-size" => {
             if let Some(px) = parse_px_value(&decl.value) {
                 update_slot(&mut state.font_size, prio, px.clamp(6, 96));
+            }
+        }
+        "grid-template-columns" => {
+            if let Some(cols) = parse_grid_columns(&decl.value) {
+                update_slot(&mut state.grid_columns, prio, cols);
             }
         }
         _ => {}
@@ -1593,6 +1754,7 @@ pub fn compute_styles(doc: &DomDocument, sheet: &Stylesheet) -> Vec<ComputedStyl
                             Some((_, FlexDir::Row)) => DisplayMode::FlexRow,
                             _ => DisplayMode::FlexCol,
                         },
+                        RawDisplay::Grid => DisplayMode::Grid,
                     };
                 }
 
@@ -1622,6 +1784,9 @@ pub fn compute_styles(doc: &DomDocument, sheet: &Stylesheet) -> Vec<ComputedStyl
                 }
                 if let Some((_, fs)) = cascade.font_size {
                     base.font_size = fs;
+                }
+                if let Some((_, gc)) = cascade.grid_columns {
+                    base.grid_columns = gc;
                 }
 
                 styles[nid] = base;
@@ -1857,6 +2022,43 @@ fn layout_element(
                 let crect = layout_element(doc, styles, cid, child_x, cur_y, child_w, out, depth + 1);
                 cur_y = cur_y.saturating_add(crect.h).saturating_add(cm);
             }
+            (cur_y - content_y).max(txt_h)
+        }
+        DisplayMode::Grid => {
+            let cols = st.grid_columns.max(1);
+            let gap = st.gap.max(0);
+            let total_gaps = gap.saturating_mul(cols.saturating_sub(1));
+            let cell_w = ((content_w - total_gaps).max(0)) / cols;
+            let mut cur_y = content_y.saturating_add(text_block_h);
+            let mut row_max_h: i32 = 0;
+
+            for (idx, &cid) in visible_children.iter().enumerate() {
+                let col = (idx as i32) % cols;
+                if idx > 0 && col == 0 {
+                    cur_y = cur_y.saturating_add(row_max_h).saturating_add(gap);
+                    row_max_h = 0;
+                }
+                let cst = style_for(styles, cid);
+                let cm = cst.margin.max(0);
+                let cell_x = content_x.saturating_add(col.saturating_mul(cell_w.saturating_add(gap)));
+                let avail_w = (cell_w - cm.saturating_mul(2)).max(0);
+                let child_w = cst.width.unwrap_or(avail_w).max(0);
+                let crect = layout_element(
+                    doc,
+                    styles,
+                    cid,
+                    cell_x.saturating_add(cm),
+                    cur_y.saturating_add(cm),
+                    child_w,
+                    out,
+                    depth + 1,
+                );
+                let outer_h = crect.h.saturating_add(cm.saturating_mul(2));
+                if outer_h > row_max_h {
+                    row_max_h = outer_h;
+                }
+            }
+            cur_y = cur_y.saturating_add(row_max_h);
             (cur_y - content_y).max(txt_h)
         }
         DisplayMode::None => 0,
@@ -2517,4 +2719,695 @@ pub fn web_engine_v6_selftest() -> bool {
         painted_pixels
     );
     true
+}
+
+// ============================================================================
+// 6. W3C Per-Origin `localStorage` (`WebStorageStore`) + Disk Persistence
+// ============================================================================
+
+/// Disk path used to persist per-origin browser `localStorage` entries.
+#[allow(dead_code)]
+pub const BROWSER_STORAGE_DISK_PATH: &str = "disk/browser_storage.cfg";
+
+const WEB_STORAGE_HEADER: &str = "# WMOS-WEBSTORAGE-V1";
+const MAX_WEB_STORAGE_ENTRIES: usize = 256;
+const MAX_WEB_STORAGE_VALUE_BYTES: usize = 4096;
+
+/// Normalizes a full URL or origin string into a canonical W3C origin key (`scheme://host[:port]`).
+#[allow(dead_code)]
+pub fn normalize_origin(url_or_origin: &str) -> String {
+    let trimmed = url_or_origin.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some(pos) = trimmed.find("://") {
+        let scheme = to_ascii_lower(&trimmed[..pos]);
+        let rest = &trimmed[pos + 3..];
+        if scheme == "file" {
+            return String::from("file://local");
+        }
+        let authority = rest
+            .split(|c| c == '/' || c == '?' || c == '#')
+            .next()
+            .unwrap_or("")
+            .trim();
+        let norm_auth = to_ascii_lower(authority);
+        if norm_auth.is_empty() {
+            return format!("{}://local", scheme);
+        }
+        return format!("{}://{}", scheme, norm_auth);
+    }
+    let host_part = trimmed
+        .split(|c| c == '/' || c == '?' || c == '#')
+        .next()
+        .unwrap_or(trimmed)
+        .trim();
+    to_ascii_lower(host_part)
+}
+
+fn escape_storage_field(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '|' => out.push_str("\\p"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn unescape_storage_field(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('\\') => out.push('\\'),
+                Some('p') => out.push('|'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WebStorageEntry {
+    origin: String,
+    key: String,
+    value: String,
+}
+
+/// Pure-Rust `#![no_std]` W3C `localStorage` engine with strict per-origin isolation
+/// and lossless `/disk/browser_storage.cfg` serialization.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WebStorageStore {
+    entries: Vec<WebStorageEntry>,
+}
+
+impl WebStorageStore {
+    /// Creates an empty per-origin `WebStorageStore`.
+    #[allow(dead_code)]
+    pub fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    /// Sets `key = value` scoped strictly to `origin`.
+    #[allow(dead_code)]
+    pub fn set_item(&mut self, origin: &str, key: &str, value: &str) -> bool {
+        let norm_origin = normalize_origin(origin);
+        if norm_origin.is_empty() || key.is_empty() || value.len() > MAX_WEB_STORAGE_VALUE_BYTES {
+            return false;
+        }
+        if let Some(existing) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.origin == norm_origin && e.key == key)
+        {
+            existing.value = String::from(value);
+            return true;
+        }
+        if self.entries.len() >= MAX_WEB_STORAGE_ENTRIES {
+            return false;
+        }
+        self.entries.push(WebStorageEntry {
+            origin: norm_origin,
+            key: String::from(key),
+            value: String::from(value),
+        });
+        true
+    }
+
+    /// Reads `key` strictly within `origin`, returning `None` for other origins.
+    #[allow(dead_code)]
+    pub fn get_item(&self, origin: &str, key: &str) -> Option<&str> {
+        let norm_origin = normalize_origin(origin);
+        if norm_origin.is_empty() || key.is_empty() {
+            return None;
+        }
+        self.entries
+            .iter()
+            .find(|e| e.origin == norm_origin && e.key == key)
+            .map(|e| e.value.as_str())
+    }
+
+    /// Removes `key` strictly within `origin`. Returns `true` if an entry was removed.
+    #[allow(dead_code)]
+    pub fn remove_item(&mut self, origin: &str, key: &str) -> bool {
+        let norm_origin = normalize_origin(origin);
+        if let Some(pos) = self
+            .entries
+            .iter()
+            .position(|e| e.origin == norm_origin && e.key == key)
+        {
+            self.entries.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Removes all stored items belonging to `origin`, preserving all other origins.
+    #[allow(dead_code)]
+    pub fn clear(&mut self, origin: &str) {
+        let norm_origin = normalize_origin(origin);
+        self.entries.retain(|e| e.origin != norm_origin);
+    }
+
+    /// Returns the number of stored keys for `origin` (W3C `Storage.length`).
+    #[allow(dead_code)]
+    pub fn len(&self, origin: &str) -> usize {
+        let norm_origin = normalize_origin(origin);
+        self.entries
+            .iter()
+            .filter(|e| e.origin == norm_origin)
+            .count()
+    }
+
+    /// Returns `true` when `origin` has no stored items.
+    #[allow(dead_code)]
+    pub fn is_empty(&self, origin: &str) -> bool {
+        self.len(origin) == 0
+    }
+
+    /// Returns total entries across all origins.
+    #[allow(dead_code)]
+    pub fn total_len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns all `(key, value)` pairs stored for `origin`.
+    #[allow(dead_code)]
+    pub fn origin_entries(&self, origin: &str) -> Vec<(&str, &str)> {
+        let norm_origin = normalize_origin(origin);
+        self.entries
+            .iter()
+            .filter(|e| e.origin == norm_origin)
+            .map(|e| (e.key.as_str(), e.value.as_str()))
+            .collect()
+    }
+
+    /// Serializes all per-origin entries into `/disk/browser_storage.cfg` text format.
+    #[allow(dead_code)]
+    pub fn serialize(&self) -> String {
+        let mut out = String::from(WEB_STORAGE_HEADER);
+        out.push('\n');
+        for e in &self.entries {
+            out.push_str(&escape_storage_field(&e.origin));
+            out.push('|');
+            out.push_str(&escape_storage_field(&e.key));
+            out.push('|');
+            out.push_str(&escape_storage_field(&e.value));
+            out.push('\n');
+        }
+        out
+    }
+
+    /// Parses `/disk/browser_storage.cfg` text format back into a [`WebStorageStore`].
+    #[allow(dead_code)]
+    pub fn deserialize(text: &str) -> Self {
+        let mut store = Self::new();
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let mut parts = trimmed.splitn(3, '|');
+            let (Some(raw_o), Some(raw_k), Some(raw_v)) =
+                (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let origin = unescape_storage_field(raw_o);
+            let key = unescape_storage_field(raw_k);
+            let value = unescape_storage_field(raw_v);
+            let _ = store.set_item(&origin, &key, &value);
+        }
+        store
+    }
+
+    /// Persists this store to `/disk/browser_storage.cfg` when the disk is mounted and writable.
+    #[allow(dead_code)]
+    pub fn save_to_disk(&self) -> Result<(), &'static str> {
+        if !fs::is_disk_mounted() || fs::is_disk_readonly() {
+            return Err("Disk unavailable or read-only");
+        }
+        let payload = self.serialize();
+        fs::write(BROWSER_STORAGE_DISK_PATH, payload.as_bytes()).map(|_| ())
+    }
+
+    /// Loads persisted browser storage from `/disk/browser_storage.cfg`, or returns an empty store.
+    #[allow(dead_code)]
+    pub fn load_from_disk() -> Self {
+        if !fs::is_disk_mounted() {
+            return Self::new();
+        }
+        match fs::read_to_string(BROWSER_STORAGE_DISK_PATH) {
+            Some(text) => Self::deserialize(&text),
+            None => Self::new(),
+        }
+    }
+}
+
+// ============================================================================
+// 7. Heavy-SPA Complexity Analyzer & Linux Chrome MicroVM Auto-Detect
+// ============================================================================
+
+/// Pure-integer complexity classification for deciding native vs Linux Chrome MicroVM rendering.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SpaComplexityReport {
+    pub score: u16,
+    pub has_webrtc: bool,
+    pub has_wasm: bool,
+    pub script_count: usize,
+    pub recommend_linux_chrome: bool,
+}
+
+fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    let hb = haystack.as_bytes();
+    let nb = needle.as_bytes();
+    if nb.is_empty() || nb.len() > hb.len() {
+        return false;
+    }
+    let last_start = hb.len() - nb.len();
+    for i in 0..=last_start {
+        let mut matched = true;
+        for j in 0..nb.len() {
+            if hb[i + j].to_ascii_lowercase() != nb[j].to_ascii_lowercase() {
+                matched = false;
+                break;
+            }
+        }
+        if matched {
+            return true;
+        }
+    }
+    false
+}
+
+fn count_script_tags_and_inline_bytes(html: &str) -> (usize, usize) {
+    let bytes = html.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut script_count = 0usize;
+    let mut inline_bytes = 0usize;
+
+    while i + 7 <= len {
+        if bytes[i] == b'<'
+            && bytes[i + 1].to_ascii_lowercase() == b's'
+            && bytes[i + 2].to_ascii_lowercase() == b'c'
+            && bytes[i + 3].to_ascii_lowercase() == b'r'
+            && bytes[i + 4].to_ascii_lowercase() == b'i'
+            && bytes[i + 5].to_ascii_lowercase() == b'p'
+            && bytes[i + 6].to_ascii_lowercase() == b't'
+            && (i + 7 == len
+                || bytes[i + 7].is_ascii_whitespace()
+                || bytes[i + 7] == b'>'
+                || bytes[i + 7] == b'/')
+        {
+            script_count += 1;
+            if let Some(gt) = find_tag_end(bytes, i + 7) {
+                let body_start = gt + 1;
+                if let Some((close_start, close_after)) =
+                    find_closing_raw_tag(html, body_start, "script")
+                {
+                    inline_bytes = inline_bytes.saturating_add(close_start.saturating_sub(body_start));
+                    i = close_after;
+                    continue;
+                }
+                i = body_start;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    (script_count, inline_bytes)
+}
+
+fn extract_url_host_lower(url: &str) -> String {
+    let trimmed = url.trim();
+    let after_scheme = match trimmed.find("://") {
+        Some(pos) => &trimmed[pos + 3..],
+        None => trimmed,
+    };
+    let authority = after_scheme
+        .split(|c| c == '/' || c == '?' || c == '#')
+        .next()
+        .unwrap_or("");
+    let host_only = authority.split(':').next().unwrap_or(authority);
+    to_ascii_lower(host_only)
+}
+
+fn host_matches_domain(host: &str, domain: &str) -> bool {
+    if host == domain {
+        return true;
+    }
+    if host.len() > domain.len() && host.ends_with(domain) {
+        host.as_bytes()[host.len() - domain.len() - 1] == b'.'
+    } else {
+        false
+    }
+}
+
+const HEAVY_SPA_DOMAINS: &[&str] = &[
+    "bilibili.com",
+    "b23.tv",
+    "wx.qq.com",
+    "weixin.qq.com",
+    "web.wechat.com",
+    "mp.weixin.qq.com",
+    "feishu.cn",
+    "larksuite.com",
+    "larkoffice.com",
+    "github.com",
+    "youtube.com",
+    "youtu.be",
+    "figma.com",
+    "docs.google.com",
+    "mail.google.com",
+    "meet.google.com",
+    "notion.so",
+    "discord.com",
+    "slack.com",
+    "x.com",
+    "twitter.com",
+    "douyin.com",
+    "xiaohongshu.com",
+    "zhihu.com",
+    "taobao.com",
+    "jd.com",
+    "music.163.com",
+    "y.qq.com",
+    "v.qq.com",
+    "iqiyi.com",
+    "chatgpt.com",
+    "claude.ai",
+];
+
+/// Analyzes HTML source and URL to detect heavy modern SPAs (Bilibili, WeChat Web, Feishu,
+/// GitHub, WebRTC, WebAssembly, large JS bundles) and decide whether to recommend 1-click
+/// handoff to WMOS's VT-x Linux Chrome MicroVM.
+#[allow(dead_code)]
+pub fn analyze_spa_complexity(html: &str, url: &str) -> SpaComplexityReport {
+    let url_trimmed = url.trim();
+    if contains_ascii_ci(url_trimmed, "chrome://")
+        && url_trimmed.to_ascii_lowercase().starts_with("chrome://")
+    {
+        return SpaComplexityReport::default();
+    }
+
+    let host = extract_url_host_lower(url_trimmed);
+    let known_heavy_domain = !host.is_empty()
+        && HEAVY_SPA_DOMAINS
+            .iter()
+            .any(|&dom| host_matches_domain(&host, dom));
+
+    let has_webrtc = contains_ascii_ci(html, "RTCPeerConnection")
+        || contains_ascii_ci(html, "RTCDataChannel")
+        || contains_ascii_ci(html, "navigator.mediaDevices")
+        || contains_ascii_ci(html, "getUserMedia")
+        || contains_ascii_ci(html, "getDisplayMedia");
+
+    let has_wasm = contains_ascii_ci(html, "WebAssembly.instantiate")
+        || contains_ascii_ci(html, "WebAssembly.compile")
+        || contains_ascii_ci(html, "WebAssembly.Module")
+        || contains_ascii_ci(html, "WebAssembly.Instance")
+        || contains_ascii_ci(html, ".wasm");
+
+    let (script_count, inline_script_bytes) = count_script_tags_and_inline_bytes(html);
+
+    let mut score: u16 = 0;
+    if known_heavy_domain {
+        score = score.saturating_add(48);
+    }
+    if has_webrtc {
+        score = score.saturating_add(35);
+    }
+    if has_wasm {
+        score = score.saturating_add(30);
+    }
+
+    score = score.saturating_add(if script_count >= 8 {
+        30
+    } else if script_count >= 4 {
+        18
+    } else if script_count >= 2 {
+        8
+    } else if script_count == 1 {
+        3
+    } else {
+        0
+    });
+
+    if inline_script_bytes >= 8192 {
+        score = score.saturating_add(25);
+    } else if inline_script_bytes >= 2048 {
+        score = score.saturating_add(12);
+    }
+
+    let mut framework_hits: u16 = 0;
+    if contains_ascii_ci(html, "__NEXT_DATA__")
+        || contains_ascii_ci(html, "react-dom")
+        || contains_ascii_ci(html, "data-reactroot")
+        || contains_ascii_ci(html, "hydrateRoot(")
+    {
+        framework_hits += 1;
+    }
+    if contains_ascii_ci(html, "__NUXT__")
+        || contains_ascii_ci(html, "vue.runtime")
+        || contains_ascii_ci(html, "ng-version")
+        || contains_ascii_ci(html, "svelte-")
+    {
+        framework_hits += 1;
+    }
+    if contains_ascii_ci(html, "webpackChunk")
+        || contains_ascii_ci(html, "webpackJsonp")
+        || contains_ascii_ci(html, "bundle.js")
+        || contains_ascii_ci(html, "vendor.js")
+        || contains_ascii_ci(html, "chunk-")
+        || contains_ascii_ci(html, "type=\"module\"")
+    {
+        framework_hits += 1;
+    }
+    if contains_ascii_ci(html, "SharedArrayBuffer")
+        || contains_ascii_ci(html, "serviceWorker.register")
+        || contains_ascii_ci(html, "WebGL2RenderingContext")
+        || contains_ascii_ci(html, "MediaSource")
+        || contains_ascii_ci(html, "hls.js")
+        || contains_ascii_ci(html, "flv.js")
+    {
+        framework_hits += 1;
+    }
+    score = score.saturating_add(framework_hits.saturating_mul(14).min(42));
+    score = score.min(100);
+
+    let recommend_linux_chrome = score >= 45 || has_webrtc || has_wasm || known_heavy_domain;
+
+    SpaComplexityReport {
+        score,
+        has_webrtc,
+        has_wasm,
+        script_count,
+        recommend_linux_chrome,
+    }
+}
+
+// ============================================================================
+// 8. Unified WMOS v76 Self-Test (Web Engine v7 + Cloud E2EE + Signed App Store)
+// ============================================================================
+
+fn v76_selftest_click_callback(doc: &mut DomDocument, target_id: DomNodeId) {
+    let _ = doc.set_text_content(target_id, "Clicked-v76");
+    if let Some(status_id) = doc.query_selector_id("#status-badge") {
+        let _ = doc.set_text_content(status_id, "EventDispatched");
+    }
+}
+
+fn verify_web_dom_storage_v76() -> bool {
+    // 1. DOM query_selector_id + set_text_content + add_event_listener + dispatch_click_event + CSS Grid
+    let html = r#"<!DOCTYPE html>
+<html>
+<head>
+  <style>
+    .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; padding: 4px; }
+    .card { height: 24px; background-color: #1e293b; color: #f8fafc; }
+  </style>
+</head>
+<body>
+  <div id="grid-wrap" class="grid">
+    <div id="status-badge" class="card">Idle</div>
+    <button id="action-btn" class="card">Run</button>
+  </div>
+</body>
+</html>"#;
+
+    let mut doc = DomDocument::parse_html(html);
+    let Some(btn_id) = doc.query_selector_id("#action-btn") else {
+        return false;
+    };
+    let Some(status_id) = doc.query_selector_id("status-badge") else {
+        return false;
+    };
+    let Some(grid_id) = doc.query_selector_id("grid-wrap") else {
+        return false;
+    };
+
+    if !doc.set_text_content(status_id, "Ready") || doc.text_content(status_id) != "Ready" {
+        return false;
+    }
+    if !doc.add_event_listener(btn_id, "click", DomEventHandler::Callback(v76_selftest_click_callback)) {
+        return false;
+    }
+    if !doc.add_event_listener(
+        grid_id,
+        "click",
+        DomEventHandler::SetText {
+            target_id: String::from("#status-badge"),
+            text: String::from("BubbledOK"),
+        },
+    ) {
+        return false;
+    }
+    let fired = doc.dispatch_click_event(btn_id);
+    if fired != 2
+        || doc.text_content(btn_id) != "Clicked-v76"
+        || doc.text_content(status_id) != "BubbledOK"
+    {
+        return false;
+    }
+
+    // Verify pure-integer CSS Grid 2-column layout
+    let styles = compute_styles(&doc, &Stylesheet::new());
+    if styles[grid_id].display != DisplayMode::Grid || styles[grid_id].grid_columns != 2 {
+        return false;
+    }
+    let boxes = compute_layout(&doc, &styles, 200, 120);
+    let Some(s_box) = boxes.iter().find(|b| b.node == status_id) else {
+        return false;
+    };
+    let Some(b_box) = boxes.iter().find(|b| b.node == btn_id) else {
+        return false;
+    };
+    if !(s_box.rect.y == b_box.rect.y && b_box.rect.x > s_box.rect.x) {
+        return false;
+    }
+
+    // 2. WebStorageStore per-origin isolation & serialize/deserialize round-trip
+    let mut store = WebStorageStore::new();
+    let origin_a = "https://App.WMOS.org/dashboard?tab=1";
+    let origin_b = "https://other.wmos.org/";
+    let origin_http = "http://app.wmos.org/";
+
+    if !store.set_item(origin_a, "theme", "sequoia|dark\\glass\nline2")
+        || !store.set_item(origin_a, "token", "abc-123")
+        || !store.set_item(origin_b, "theme", "light")
+        || !store.set_item(origin_http, "theme", "plain-http")
+    {
+        return false;
+    }
+    if store.len(origin_a) != 2
+        || store.len(origin_b) != 1
+        || store.len(origin_http) != 1
+        || store.get_item(origin_a, "theme") != Some("sequoia|dark\\glass\nline2")
+        || store.get_item(origin_b, "theme") != Some("light")
+        || store.get_item(origin_b, "token").is_some()
+        || store.get_item(origin_http, "token").is_some()
+    {
+        return false;
+    }
+    let serialized = store.serialize();
+    let mut restored = WebStorageStore::deserialize(&serialized);
+    if restored != store
+        || restored.get_item("https://app.wmos.org", "theme") != Some("sequoia|dark\\glass\nline2")
+    {
+        return false;
+    }
+    if !restored.remove_item(origin_a, "token") || restored.len(origin_a) != 1 {
+        return false;
+    }
+    restored.clear(origin_a);
+    if restored.len(origin_a) != 0 || restored.len(origin_b) != 1 {
+        return false;
+    }
+
+    // 3. Heavy-SPA complexity analyzer: lightweight HTML vs heavy WebRTC/Wasm/SPA
+    let simple_html = "<!DOCTYPE html><html><body><h1>WMOS Docs</h1><p>Static guide.</p></body></html>";
+    let simple_rep = analyze_spa_complexity(simple_html, "http://10.0.2.2:18080/welcome.html");
+    if simple_rep.recommend_linux_chrome
+        || simple_rep.has_webrtc
+        || simple_rep.has_wasm
+        || simple_rep.script_count != 0
+    {
+        return false;
+    }
+    let internal_rep = analyze_spa_complexity("<script>new RTCPeerConnection()</script>", "chrome://newtab");
+    if internal_rep.recommend_linux_chrome {
+        return false;
+    }
+
+    let heavy_html = r#"<!DOCTYPE html><html><head>
+        <script src="/static/vendor.js"></script>
+        <script src="/static/chunk-main.js"></script>
+        <script>
+            const pc = new RTCPeerConnection();
+            WebAssembly.instantiate(buf);
+            window.__NEXT_DATA__ = {};
+            self.webpackChunkApp = [];
+        </script>
+        <script src="/static/player-hls.js"></script>
+    </head><body><div id="root" data-reactroot></div></body></html>"#;
+    let heavy_rep = analyze_spa_complexity(heavy_html, "https://www.bilibili.com/video/BV1xx");
+    if !heavy_rep.recommend_linux_chrome
+        || !heavy_rep.has_webrtc
+        || !heavy_rep.has_wasm
+        || heavy_rep.script_count != 4
+        || heavy_rep.score < 80
+    {
+        return false;
+    }
+
+    let gh_rep = analyze_spa_complexity("<html><body>GitHub SPA</body></html>", "https://github.com/wmos/kernel");
+    let feishu_rep = analyze_spa_complexity("<html><body>Feishu</body></html>", "https://my.feishu.cn/docx/abc");
+    let wx_rep = analyze_spa_complexity("<html><body>WeChat</body></html>", "https://wx.qq.com/");
+    gh_rep.recommend_linux_chrome && feishu_rep.recommend_linux_chrome && wx_rep.recommend_linux_chrome
+}
+
+/// Unified WMOS v76.0.0 self-test covering Web Engine v7 (DOM/Storage/SPA),
+/// Cloud E2EE Multi-Domain Sync, and Signed App Store Dependency Resolver & Upgrades.
+#[allow(dead_code)]
+pub fn web_cloud_store_v76_selftest() -> bool {
+    let web_ok = verify_web_dom_storage_v76();
+    let cloud_ok = crate::net::cloud::cloud_v76_selftest();
+    let pkg_ok = crate::pkg::pkg_v76_selftest();
+
+    if web_ok && cloud_ok && pkg_ok {
+        crate::serial_println!(
+            "[wmos] web_cloud_store_v76 selftest ok web_dom_storage=ok cloud_e2ee_sync=ok pkg_signed_deps=ok"
+        );
+        true
+    } else {
+        crate::serial_println!(
+            "[wmos] web_cloud_store_v76 selftest fail web_dom_storage={} cloud_e2ee_sync={} pkg_signed_deps={}",
+            web_ok,
+            cloud_ok,
+            pkg_ok
+        );
+        false
+    }
 }

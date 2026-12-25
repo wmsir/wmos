@@ -6,6 +6,7 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
+use crate::drivers::edid::DisplayOutput;
 
 /// Q14 fixed-point unit (`16384` = `1.0`).
 #[allow(dead_code)]
@@ -1066,6 +1067,274 @@ impl BspTilingWm {
     }
 }
 
+/// Maximum simultaneous physical displays managed by [`DisplayTopology`].
+#[allow(dead_code)]
+pub const MAX_DISPLAYS: usize = 4;
+
+/// Multi-display spatial arrangement policy.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayArrangement {
+    ExtendedRight,
+    ExtendedLeft,
+    Mirror,
+}
+
+/// Scales a logical-coordinate [`Rect`] into physical pixels using an integer `scale_x100`
+/// factor (`100` = 1x, `150` = 1.5x, `200` = 2x) with symmetric half-up rounding.
+#[allow(dead_code)]
+pub fn scale_logical_rect(logical: Rect, scale_x100: u16) -> Rect {
+    let scale = scale_x100.max(50) as i64;
+    let scale_axis = |v: i32| -> i32 {
+        let num = (v as i64) * scale;
+        let rounded = if num >= 0 {
+            (num + 50) / 100
+        } else {
+            (num - 50) / 100
+        };
+        rounded.clamp(i32::MIN as i64, i32::MAX as i64) as i32
+    };
+    Rect::new(
+        scale_axis(logical.x),
+        scale_axis(logical.y),
+        scale_axis(logical.w).max(0),
+        scale_axis(logical.h).max(0),
+    )
+}
+
+/// Multi-display topology manager supporting up to 4 displays with independent Retina HiDPI scaling.
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct DisplayTopology {
+    displays: Vec<DisplayOutput>,
+    arrangement: DisplayArrangement,
+}
+
+impl Default for DisplayTopology {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[allow(dead_code)]
+impl DisplayTopology {
+    /// Creates an empty multi-display topology defaulting to [`DisplayArrangement::ExtendedRight`].
+    pub fn new() -> Self {
+        Self {
+            displays: Vec::new(),
+            arrangement: DisplayArrangement::ExtendedRight,
+        }
+    }
+
+    /// Returns the active [`DisplayArrangement`].
+    pub const fn arrangement(&self) -> DisplayArrangement {
+        self.arrangement
+    }
+
+    /// Returns all tracked display output slots (connected and disconnected).
+    pub fn displays(&self) -> &[DisplayOutput] {
+        &self.displays
+    }
+
+    /// Returns the number of currently connected displays.
+    pub fn connected_count(&self) -> usize {
+        self.displays.iter().filter(|d| d.connected).count()
+    }
+
+    /// Looks up a display by its identifier.
+    pub fn get_display(&self, display_id: u8) -> Option<&DisplayOutput> {
+        self.displays.iter().find(|d| d.id == display_id)
+    }
+
+    /// Adds or hot-plugs a display output (up to [`MAX_DISPLAYS`] active displays) and recomputes origins.
+    pub fn add_display(&mut self, mut output: DisplayOutput) -> bool {
+        if output.phys_w == 0 || output.phys_h == 0 || output.scale_x100 < 50 {
+            return false;
+        }
+        output.connected = true;
+
+        if output.primary {
+            for d in &mut self.displays {
+                d.primary = false;
+            }
+        }
+
+        if let Some(slot) = self.displays.iter_mut().find(|d| d.id == output.id) {
+            *slot = output;
+        } else if self.displays.len() < MAX_DISPLAYS {
+            self.displays.push(output);
+        } else if let Some(slot) = self.displays.iter_mut().find(|d| !d.connected) {
+            *slot = output;
+        } else {
+            return false;
+        }
+
+        self.relayout();
+        true
+    }
+
+    /// Marks `display_id` disconnected, promotes a new primary if needed, and recomputes origins.
+    pub fn hotplug_disconnect(&mut self, display_id: u8) -> bool {
+        let Some(slot) = self
+            .displays
+            .iter_mut()
+            .find(|d| d.id == display_id && d.connected)
+        else {
+            return false;
+        };
+        slot.connected = false;
+        slot.primary = false;
+        self.relayout();
+        true
+    }
+
+    /// Changes the multi-display arrangement policy and immediately recomputes display origins.
+    pub fn set_arrangement(&mut self, arrangement: DisplayArrangement) {
+        self.arrangement = arrangement;
+        self.relayout();
+    }
+
+    /// Updates the independent HiDPI scale (`scale_x100` in `50..=400`) of a connected display.
+    pub fn set_display_scale(&mut self, display_id: u8, scale_x100: u16) -> bool {
+        if !(50..=400).contains(&scale_x100) {
+            return false;
+        }
+        let Some(slot) = self
+            .displays
+            .iter_mut()
+            .find(|d| d.id == display_id && d.connected)
+        else {
+            return false;
+        };
+        slot.scale_x100 = scale_x100;
+        self.relayout();
+        true
+    }
+
+    fn relayout(&mut self) {
+        let primary_idx = match self.displays.iter().position(|d| d.connected && d.primary) {
+            Some(idx) => idx,
+            None => match self.displays.iter().position(|d| d.connected) {
+                Some(idx) => {
+                    self.displays[idx].primary = true;
+                    idx
+                }
+                None => return,
+            },
+        };
+
+        for (idx, d) in self.displays.iter_mut().enumerate() {
+            if idx != primary_idx {
+                d.primary = false;
+            }
+        }
+
+        self.displays[primary_idx].origin_x = 0;
+        self.displays[primary_idx].origin_y = 0;
+
+        match self.arrangement {
+            DisplayArrangement::Mirror => {
+                for (idx, d) in self.displays.iter_mut().enumerate() {
+                    if idx != primary_idx && d.connected {
+                        d.origin_x = 0;
+                        d.origin_y = 0;
+                    }
+                }
+            }
+            DisplayArrangement::ExtendedRight => {
+                let mut cursor_x = self.displays[primary_idx].logical_width() as i32;
+                for (idx, d) in self.displays.iter_mut().enumerate() {
+                    if idx != primary_idx && d.connected {
+                        d.origin_x = cursor_x;
+                        d.origin_y = 0;
+                        cursor_x = cursor_x.saturating_add(d.logical_width() as i32);
+                    }
+                }
+            }
+            DisplayArrangement::ExtendedLeft => {
+                let mut cursor_x: i32 = 0;
+                for (idx, d) in self.displays.iter_mut().enumerate() {
+                    if idx != primary_idx && d.connected {
+                        cursor_x = cursor_x.saturating_sub(d.logical_width() as i32);
+                        d.origin_x = cursor_x;
+                        d.origin_y = 0;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Returns the total logical bounding `(width, height)` of the virtual desktop across connected displays.
+    pub fn virtual_bounds(&self) -> (u32, u32) {
+        if self.arrangement == DisplayArrangement::Mirror {
+            return self
+                .displays
+                .iter()
+                .find(|d| d.connected && d.primary)
+                .or_else(|| self.displays.iter().find(|d| d.connected))
+                .map_or((0, 0), DisplayOutput::logical_size);
+        }
+
+        let mut min_x = i64::MAX;
+        let mut min_y = i64::MAX;
+        let mut max_x = i64::MIN;
+        let mut max_y = i64::MIN;
+        let mut any = false;
+
+        for d in self.displays.iter().filter(|d| d.connected) {
+            let (lw, lh) = d.logical_size();
+            let x0 = d.origin_x as i64;
+            let y0 = d.origin_y as i64;
+            let x1 = x0 + (lw as i64);
+            let y1 = y0 + (lh as i64);
+            min_x = min_x.min(x0);
+            min_y = min_y.min(y0);
+            max_x = max_x.max(x1);
+            max_y = max_y.max(y1);
+            any = true;
+        }
+
+        if !any || max_x <= min_x || max_y <= min_y {
+            return (0, 0);
+        }
+        (
+            (max_x - min_x).min(u32::MAX as i64) as u32,
+            (max_y - min_y).min(u32::MAX as i64) as u32,
+        )
+    }
+
+    fn map_point_on_display(d: &DisplayOutput, gx: i32, gy: i32) -> Option<(u8, u32, u32, u16)> {
+        let (lw, lh) = d.logical_size();
+        let lx = (gx as i64) - (d.origin_x as i64);
+        let ly = (gy as i64) - (d.origin_y as i64);
+        if lx < 0 || ly < 0 || lx >= (lw as i64) || ly >= (lh as i64) {
+            return None;
+        }
+        let scale = d.scale_x100.max(50) as u64;
+        let phys_x = (((lx as u64) * scale + 50) / 100)
+            .min(d.phys_w.saturating_sub(1) as u64) as u32;
+        let phys_y = (((ly as u64) * scale + 50) / 100)
+            .min(d.phys_h.saturating_sub(1) as u64) as u32;
+        Some((d.id, phys_x, phys_y, d.scale_x100))
+    }
+
+    /// Maps a global virtual-desktop logical point `(gx, gy)` to
+    /// `(display_id, physical_x, physical_y, scale_x100)` on the hit connected display.
+    pub fn map_global_to_display(&self, gx: i32, gy: i32) -> Option<(u8, u32, u32, u16)> {
+        if let Some(primary) = self.displays.iter().find(|d| d.connected && d.primary) {
+            if let Some(hit) = Self::map_point_on_display(primary, gx, gy) {
+                return Some(hit);
+            }
+        }
+        for d in self.displays.iter().filter(|d| d.connected && !d.primary) {
+            if let Some(hit) = Self::map_point_on_display(d, gx, gy) {
+                return Some(hit);
+            }
+        }
+        None
+    }
+}
+
 /// Self-test verifying Display-P3/sRGB color conversion, LCD RGB subpixel FIR blending,
 /// cubic Bézier adaptive flattening with non-zero winding fill, and BSP tiling invariants.
 #[allow(dead_code)]
@@ -1258,5 +1527,422 @@ pub fn compositor_v2_selftest() -> bool {
         return false;
     }
 
+    true
+}
+
+/// End-to-end WMOS v76 hardware display, Retina HiDPI topology, Precision I2C-HID touchpad
+/// gesture, and ACPI EC battery/lid/PWM backlight self-test.
+#[allow(dead_code)]
+pub fn hw_display_power_v76_selftest() -> bool {
+    use crate::drivers::acpi_ec::{
+        self, BatteryDischargeTracker, LidPolicy, SuspendResumeContext, complete_s3_resume,
+        handle_lid_event, perceptual_backlight_pwm,
+    };
+    use crate::drivers::edid::{
+        DisplayConnectorKind, EdidModeSelector, build_sample_edid,
+    };
+    use crate::drivers::i2c_hid::{
+        PrecisionGestureEvent, PrecisionTouchpadEngine, TouchContact, is_palm_contact,
+    };
+    use crate::serial_println;
+
+    // 1. Multi-Display Extended + Mirror + Hotplug Disconnect + 1x/1.5x/2x Retina HiDPI from EDID.
+    let edid_retina = build_sample_edid(*b"APP", "Retina 14", 2560, 1600, 60, 30, 19);
+    let edid_1080p = build_sample_edid(*b"DEL", "DELL U2422H", 1920, 1080, 60, 53, 30);
+    let edid_1440p = build_sample_edid(*b"DEL", "DELL U2722D", 2560, 1440, 60, 60, 34);
+    let edid_4k = build_sample_edid(*b"LGD", "UltraFine 4K", 3840, 2160, 60, 60, 34);
+
+    let Some(d0) = EdidModeSelector::select_display_output(
+        0,
+        DisplayConnectorKind::EdpInternal,
+        &edid_retina,
+        true,
+    ) else {
+        return false;
+    };
+    let Some(d1) = EdidModeSelector::select_display_output(
+        1,
+        DisplayConnectorKind::Hdmi,
+        &edid_1080p,
+        false,
+    ) else {
+        return false;
+    };
+    let Some(d2) = EdidModeSelector::select_display_output(
+        2,
+        DisplayConnectorKind::DisplayPort,
+        &edid_1440p,
+        false,
+    ) else {
+        return false;
+    };
+    let Some(d3) = EdidModeSelector::select_display_output(
+        3,
+        DisplayConnectorKind::UsbCAltDp,
+        &edid_4k,
+        false,
+    ) else {
+        return false;
+    };
+
+    if d0.scale_x100 != 200
+        || d1.scale_x100 != 100
+        || d2.scale_x100 != 150
+        || d3.scale_x100 != 200
+        || d0.logical_size() != (1280, 800)
+        || d1.logical_size() != (1920, 1080)
+        || d2.logical_size() != (1707, 960)
+        || d3.logical_size() != (1920, 1080)
+    {
+        return false;
+    }
+
+    let mut topo = DisplayTopology::new();
+    if !topo.add_display(d0)
+        || !topo.add_display(d1)
+        || !topo.add_display(d2)
+        || !topo.add_display(d3)
+    {
+        return false;
+    }
+    // 5th simultaneous display must be rejected by MAX_DISPLAYS = 4 cap.
+    let Some(d4_overflow) = EdidModeSelector::select_display_output(
+        4,
+        DisplayConnectorKind::Hdmi,
+        &edid_1080p,
+        false,
+    ) else {
+        return false;
+    };
+    if topo.add_display(d4_overflow) || topo.connected_count() != 4 {
+        return false;
+    }
+
+    // ExtendedRight bounds & per-display independent HiDPI mapping.
+    if topo.virtual_bounds() != (1280 + 1920 + 1707 + 1920, 1080) {
+        return false;
+    }
+    if topo.map_global_to_display(100, 50) != Some((0, 200, 100, 200))
+        || topo.map_global_to_display(1280 + 100, 50) != Some((1, 100, 50, 100))
+        || topo.map_global_to_display(1280 + 1920 + 100, 60) != Some((2, 150, 90, 150))
+        || topo.map_global_to_display(1280 + 1920 + 1707 + 100, 50) != Some((3, 200, 100, 200))
+        || topo.map_global_to_display(9999, 50).is_some()
+    {
+        return false;
+    }
+
+    // ExtendedLeft positions secondary outputs to negative X while preserving virtual span.
+    topo.set_arrangement(DisplayArrangement::ExtendedLeft);
+    if topo.virtual_bounds() != (1280 + 1920 + 1707 + 1920, 1080)
+        || topo.map_global_to_display(-100, 50) != Some((1, 1820, 50, 100))
+    {
+        return false;
+    }
+
+    // Mirror overlaps all outputs at (0, 0) with primary logical bounds.
+    topo.set_arrangement(DisplayArrangement::Mirror);
+    if topo.virtual_bounds() != (1280, 800)
+        || topo.map_global_to_display(100, 50) != Some((0, 200, 100, 200))
+    {
+        return false;
+    }
+    if topo
+        .displays()
+        .iter()
+        .any(|d| d.connected && (d.origin_x != 0 || d.origin_y != 0))
+    {
+        return false;
+    }
+
+    // Hotplug disconnect + dynamic scale update.
+    topo.set_arrangement(DisplayArrangement::ExtendedRight);
+    if !topo.hotplug_disconnect(3) || topo.hotplug_disconnect(3) || topo.connected_count() != 3 {
+        return false;
+    }
+    if topo.virtual_bounds() != (1280 + 1920 + 1707, 1080) {
+        return false;
+    }
+    if !topo.set_display_scale(1, 150) || topo.set_display_scale(1, 10) {
+        return false;
+    }
+    if topo.virtual_bounds() != (1280 + 1280 + 1707, 960) {
+        return false;
+    }
+
+    // Pure-integer HiDPI logical rect scaling across 1x / 1.5x / 2x.
+    let base_rect = Rect::new(100, 50, 800, 600);
+    if scale_logical_rect(base_rect, 100) != Rect::new(100, 50, 800, 600)
+        || scale_logical_rect(base_rect, 150) != Rect::new(150, 75, 1200, 900)
+        || scale_logical_rect(base_rect, 200) != Rect::new(200, 100, 1600, 1200)
+    {
+        return false;
+    }
+
+    // 2. Precision I2C-HID Touchpad: palm rejection, 2-finger tap & inertial scroll, pinch, 3-finger swipes, 4-finger spread.
+    let palm_left = TouchContact::active_with_width(0, 40, 500, 95, 24);
+    let palm_right = TouchContact::active_with_width(1, 950, 500, 95, 22);
+    let center_wide = TouchContact::active_with_width(2, 500, 500, 90, 24);
+    let edge_finger = TouchContact::active_with_width(3, 40, 500, 60, 10);
+    if !is_palm_contact(&palm_left, 1000, 1000)
+        || !is_palm_contact(&palm_right, 1000, 1000)
+        || is_palm_contact(&center_wide, 1000, 1000)
+        || is_palm_contact(&edge_finger, 1000, 1000)
+    {
+        return false;
+    }
+
+    let mut pad = PrecisionTouchpadEngine::new(1000, 1000);
+    // Palm on left border + one finger in center must NOT trigger a 2-finger tap on release.
+    if pad
+        .process_frame(&[palm_left, TouchContact::active(1, 500, 500, 65)], 10)
+        .is_some()
+        || pad.process_frame(&[], 60).is_some()
+        || pad.rejected_palm_count() == 0
+    {
+        return false;
+    }
+
+    // Two-finger tap -> right-click / context menu.
+    if pad
+        .process_frame(
+            &[
+                TouchContact::active(0, 420, 500, 70),
+                TouchContact::active(1, 580, 500, 70),
+            ],
+            100,
+        )
+        .is_some()
+        || pad.process_frame(&[], 180) != Some(PrecisionGestureEvent::TwoFingerTap)
+    {
+        return false;
+    }
+
+    // Two-finger scroll + exponential Q8 inertial decay (`v = (v * 224) >> 8`).
+    if pad
+        .process_frame(
+            &[
+                TouchContact::active(0, 420, 500, 70),
+                TouchContact::active(1, 580, 500, 70),
+            ],
+            300,
+        )
+        .is_some()
+    {
+        return false;
+    }
+    if pad.process_frame(
+        &[
+            TouchContact::active(0, 420, 540, 70),
+            TouchContact::active(1, 580, 540, 70),
+        ],
+        316,
+    ) != Some(PrecisionGestureEvent::TwoFingerScroll {
+        dx: 0,
+        dy: 40,
+        inertial: false,
+    }) {
+        return false;
+    }
+    if pad.process_frame(&[], 332).is_some() {
+        return false;
+    }
+    let Some((0, first_dy)) = pad.tick_inertia() else {
+        return false;
+    };
+    let Some((0, second_dy)) = pad.tick_inertia() else {
+        return false;
+    };
+    if first_dy != 35 || second_dy != 30 {
+        return false;
+    }
+    let mut prev_dy = second_dy;
+    let mut ticks = 2u32;
+    while let Some((ix, iy)) = pad.tick_inertia() {
+        if ix != 0 || iy <= 0 || iy > prev_dy || ticks > 64 {
+            return false;
+        }
+        prev_dy = iy;
+        ticks += 1;
+    }
+    if ticks < 10 || pad.inertia_state().active {
+        return false;
+    }
+
+    // Pinch zoom expansion: dist 100 -> 150 => +500 permille.
+    if pad
+        .process_frame(
+            &[
+                TouchContact::active(0, 450, 500, 75),
+                TouchContact::active(1, 550, 500, 75),
+            ],
+            500,
+        )
+        .is_some()
+    {
+        return false;
+    }
+    if pad.process_frame(
+        &[
+            TouchContact::active(0, 425, 500, 75),
+            TouchContact::active(1, 575, 500, 75),
+        ],
+        520,
+    ) != Some(PrecisionGestureEvent::PinchZoom {
+        scale_delta_permille: 500,
+    }) {
+        return false;
+    }
+    let _ = pad.process_frame(&[], 540);
+
+    // Three-finger Mission Control swipe up & Spaces left/right swipes.
+    let f3_base = [
+        TouchContact::active(0, 380, 550, 75),
+        TouchContact::active(1, 500, 550, 75),
+        TouchContact::active(2, 620, 550, 75),
+    ];
+    let f3_up = [
+        TouchContact::active(0, 380, 470, 75),
+        TouchContact::active(1, 500, 470, 75),
+        TouchContact::active(2, 620, 470, 75),
+    ];
+    if pad.process_frame(&f3_base, 600).is_some()
+        || pad.process_frame(&f3_up, 640) != Some(PrecisionGestureEvent::ThreeFingerSwipeUp)
+    {
+        return false;
+    }
+    let _ = pad.process_frame(&[], 660);
+
+    let f3_left = [
+        TouchContact::active(0, 300, 550, 75),
+        TouchContact::active(1, 420, 550, 75),
+        TouchContact::active(2, 540, 550, 75),
+    ];
+    if pad.process_frame(&f3_base, 700).is_some()
+        || pad.process_frame(&f3_left, 740) != Some(PrecisionGestureEvent::ThreeFingerSwipeLeft)
+    {
+        return false;
+    }
+    let _ = pad.process_frame(&[], 760);
+
+    let f3_right = [
+        TouchContact::active(0, 460, 550, 75),
+        TouchContact::active(1, 580, 550, 75),
+        TouchContact::active(2, 700, 550, 75),
+    ];
+    if pad.process_frame(&f3_base, 800).is_some()
+        || pad.process_frame(&f3_right, 840) != Some(PrecisionGestureEvent::ThreeFingerSwipeRight)
+    {
+        return false;
+    }
+    let _ = pad.process_frame(&[], 860);
+
+    // Four-finger spread -> Show Desktop.
+    let f4_clustered = [
+        TouchContact::active(0, 450, 450, 75),
+        TouchContact::active(1, 550, 450, 75),
+        TouchContact::active(2, 450, 550, 75),
+        TouchContact::active(3, 550, 550, 75),
+    ];
+    let f4_spread = [
+        TouchContact::active(0, 320, 320, 75),
+        TouchContact::active(1, 680, 320, 75),
+        TouchContact::active(2, 320, 680, 75),
+        TouchContact::active(3, 680, 680, 75),
+    ];
+    if pad.process_frame(&f4_clustered, 900).is_some()
+        || pad.process_frame(&f4_spread, 960) != Some(PrecisionGestureEvent::FourFingerSpread)
+    {
+        return false;
+    }
+    let _ = pad.process_frame(&[], 980);
+
+    // 3. ACPI EC Battery discharge ETA, Lid S3/S0ix suspend/resume token integrity, and PWM curve.
+    let mut tracker = BatteryDischargeTracker::new(11_400);
+    tracker.record_sample(0, 5000);
+    tracker.record_sample(300, 4917);
+    tracker.record_sample(600, 4833);
+    tracker.record_sample(900, 4750);
+    if tracker.sample_count() != 4
+        || tracker.discharge_rate_mw() != 11_400
+        || tracker.eta_minutes() != Some(285)
+    {
+        return false;
+    }
+
+    let orig_bl = acpi_ec::backlight_state().level_pct;
+    let _ = acpi_ec::set_backlight(80);
+    let mut suspend_ctx = SuspendResumeContext::new(2, false, true);
+
+    if handle_lid_event(true, LidPolicy::SleepS3, &mut suspend_ctx) != "s3_suspended"
+        || !suspend_ctx.lid_closed
+        || !suspend_ctx.s3_token.active
+        || acpi_ec::backlight_state().level_pct != 0
+        || suspend_ctx.saved_backlight_pct != 80
+        || suspend_ctx.saved_display_count != 2
+        || suspend_ctx.saved_audio_muted
+        || !suspend_ctx.saved_nic_up
+    {
+        let _ = handle_lid_event(false, LidPolicy::SleepS3, &mut suspend_ctx);
+        let _ = acpi_ec::set_backlight(orig_bl);
+        return false;
+    }
+    let consumed_token = suspend_ctx.s3_token;
+    if handle_lid_event(false, LidPolicy::SleepS3, &mut suspend_ctx) != "s3_resumed"
+        || suspend_ctx.lid_closed
+        || suspend_ctx.s3_token.active
+        || acpi_ec::backlight_state().level_pct != 80
+        || complete_s3_resume(consumed_token)
+    {
+        let _ = acpi_ec::set_backlight(orig_bl);
+        return false;
+    }
+
+    if handle_lid_event(true, LidPolicy::SleepS0ix, &mut suspend_ctx) != "s0ix_suspended"
+        || acpi_ec::backlight_state().level_pct != 0
+        || handle_lid_event(false, LidPolicy::SleepS0ix, &mut suspend_ctx) != "s0ix_resumed"
+        || acpi_ec::backlight_state().level_pct != 80
+    {
+        let _ = acpi_ec::set_backlight(orig_bl);
+        return false;
+    }
+
+    if handle_lid_event(true, LidPolicy::LockOnly, &mut suspend_ctx) != "screen_locked_lid_closed"
+        || acpi_ec::backlight_state().level_pct != 0
+        || handle_lid_event(false, LidPolicy::LockOnly, &mut suspend_ctx) != "screen_unlocked_lid_open"
+        || acpi_ec::backlight_state().level_pct != 80
+        || handle_lid_event(true, LidPolicy::Ignore, &mut suspend_ctx) != "lid_ignored_closed"
+        || handle_lid_event(false, LidPolicy::Ignore, &mut suspend_ctx) != "lid_ignored_open"
+    {
+        let _ = acpi_ec::set_backlight(orig_bl);
+        return false;
+    }
+    let _ = acpi_ec::set_backlight(orig_bl);
+
+    // Strictly monotonic perceptual quadratic gamma PWM backlight curve across common PWM resolutions.
+    for max_pwm in [255u16, 1000u16, 4095u16, 65535u16] {
+        if perceptual_backlight_pwm(0, max_pwm) != 0
+            || perceptual_backlight_pwm(100, max_pwm) != max_pwm
+        {
+            return false;
+        }
+        let mid = perceptual_backlight_pwm(50, max_pwm) as u32;
+        let expected_mid = (max_pwm as u32) / 4;
+        let tol = ((max_pwm as u32) / 50).max(2);
+        if mid.abs_diff(expected_mid) > tol {
+            return false;
+        }
+        let mut prev = perceptual_backlight_pwm(0, max_pwm);
+        for pct in 1u8..=100u8 {
+            let cur = perceptual_backlight_pwm(pct, max_pwm);
+            if cur <= prev {
+                return false;
+            }
+            prev = cur;
+        }
+    }
+
+    serial_println!(
+        "[wmos] hw_display_power_v76 selftest ok multi_disp_hidpi=ok touchpad_gestures=ok s3_backlight=ok"
+    );
     true
 }

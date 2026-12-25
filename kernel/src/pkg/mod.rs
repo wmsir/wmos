@@ -6,10 +6,12 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::arch::asm;
 use core::cell::UnsafeCell;
+use core::fmt;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use crate::arch::sync::{TicketSpinLock, LOCK_LEVEL_SUBSYSTEM};
 use crate::arch::{cpu, pit, rtc};
-use crate::crypto::sha256;
+use crate::crypto::{ed25519, hmac, sha256};
 use crate::fs;
 use crate::mem::{heap, pmm};
 use crate::ota;
@@ -200,7 +202,7 @@ pub const CATALOG: [PkgSpec; 13] = [
         bundle_name: "Calendar.app",
         display_name: "Calendar & Reminders",
         display_name_zh: "日历与提醒 Calendar",
-        version: "75.0.0",
+        version: "76.0.0",
         category: "Productivity",
         size_kb: 24,
         description: "Apple-style calendar, persistent reminders & Dynamic Island focus timer",
@@ -990,4 +992,535 @@ pub fn launch(id_or_bundle: &str) -> Result<LaunchResult, &'static str> {
 
     serial_println!("[wmos] pkg launch {} ok", pkg_entry.id);
     Ok(result)
+}
+
+// ============================================================================
+// Signed App Store Repository Index, Dependency Resolver & Upgrade Engine (v76)
+// ============================================================================
+
+/// Semantic version triple (`major.minor.patch`) with lexicographical ordering.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SemVer {
+    pub major: u16,
+    pub minor: u16,
+    pub patch: u16,
+}
+
+impl SemVer {
+    /// Constructs a [`SemVer`] triple.
+    #[allow(dead_code)]
+    pub const fn new(major: u16, minor: u16, patch: u16) -> Self {
+        Self {
+            major,
+            minor,
+            patch,
+        }
+    }
+}
+
+impl fmt::Display for SemVer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
+fn parse_u16_digits(s: &str) -> Option<u16> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<u16>().ok()
+}
+
+/// Parses a SemVer string (`"1.2.3"`, `"v1.2.3"`, `"1.2.3-rc1"`, or `"131.0"`).
+#[allow(dead_code)]
+pub fn parse_semver(s: &str) -> Option<SemVer> {
+    let trimmed = s.trim();
+    let no_v = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    let core_part = no_v
+        .split(|c| c == '-' || c == '+')
+        .next()
+        .unwrap_or("")
+        .trim();
+    if core_part.is_empty() {
+        return None;
+    }
+    let mut parts = core_part.split('.');
+    let major = parse_u16_digits(parts.next()?)?;
+    let minor = parse_u16_digits(parts.next()?)?;
+    let patch = match parts.next() {
+        Some(p) => parse_u16_digits(p)?,
+        None => 0,
+    };
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(SemVer {
+        major,
+        minor,
+        patch,
+    })
+}
+
+/// Ed25519-signed repository package manifest entry with SHA-256 artifact digest and dependencies.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepoPkgManifest {
+    pub id: String,
+    pub version: SemVer,
+    pub sha256: [u8; 32],
+    pub deps: Vec<String>,
+    pub size_bytes: u64,
+    pub ed25519_sig: [u8; 64],
+}
+
+/// Encodes the canonical signing message covered by [`RepoPkgManifest::ed25519_sig`].
+#[allow(dead_code)]
+pub fn repo_manifest_signing_payload(manifest: &RepoPkgManifest) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(64 + manifest.id.len() + manifest.deps.len() * 16);
+    msg.extend_from_slice(b"WMOS-REPO-MANIFEST-V76:");
+    msg.extend_from_slice(&(manifest.id.len() as u32).to_le_bytes());
+    msg.extend_from_slice(manifest.id.as_bytes());
+    msg.extend_from_slice(&manifest.version.major.to_le_bytes());
+    msg.extend_from_slice(&manifest.version.minor.to_le_bytes());
+    msg.extend_from_slice(&manifest.version.patch.to_le_bytes());
+    msg.extend_from_slice(&manifest.sha256);
+    msg.extend_from_slice(&manifest.size_bytes.to_le_bytes());
+    msg.extend_from_slice(&(manifest.deps.len() as u32).to_le_bytes());
+    for dep in &manifest.deps {
+        msg.extend_from_slice(&(dep.len() as u32).to_le_bytes());
+        msg.extend_from_slice(dep.as_bytes());
+    }
+    msg
+}
+
+/// Signs `manifest` in place with an RFC 8032 Ed25519 private seed.
+#[allow(dead_code)]
+pub fn sign_repo_manifest(manifest: &mut RepoPkgManifest, signing_seed: &[u8; 32]) {
+    let payload = repo_manifest_signing_payload(manifest);
+    manifest.ed25519_sig = ed25519::sign(signing_seed, &payload);
+}
+
+/// Verifies `manifest.ed25519_sig` against the trusted repository Ed25519 public key.
+#[allow(dead_code)]
+pub fn verify_repo_manifest_signature(
+    manifest: &RepoPkgManifest,
+    repo_pubkey: &[u8; 32],
+) -> bool {
+    if manifest.id.trim().is_empty() || *repo_pubkey == [0u8; 32] {
+        return false;
+    }
+    let payload = repo_manifest_signing_payload(manifest);
+    ed25519::verify(repo_pubkey, &payload, &manifest.ed25519_sig)
+}
+
+/// Checks that downloaded `artifact` matches both `manifest.size_bytes` and `manifest.sha256`.
+#[allow(dead_code)]
+pub fn verify_artifact_sha256(manifest: &RepoPkgManifest, artifact: &[u8]) -> bool {
+    if (artifact.len() as u64) != manifest.size_bytes {
+        return false;
+    }
+    let digest = sha256::digest(artifact);
+    hmac::ct_eq(&digest, &manifest.sha256)
+}
+
+/// Resolves the topological installation order for `target_id` (dependencies before dependents),
+/// detecting missing dependencies and circular dependency graphs without recursion.
+#[allow(dead_code)]
+pub fn resolve_install_order(
+    target_id: &str,
+    catalog: &[RepoPkgManifest],
+) -> Result<Vec<String>, &'static str> {
+    let target_idx = catalog
+        .iter()
+        .position(|p| p.id == target_id)
+        .ok_or("Target package not found in repository catalog")?;
+
+    // 0 = unvisited, 1 = on active DFS stack (visiting), 2 = fully resolved (visited)
+    let mut state = alloc::vec![0u8; catalog.len()];
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    let mut order: Vec<String> = Vec::new();
+
+    state[target_idx] = 1;
+    stack.push((target_idx, 0));
+
+    while let Some((node_idx, dep_pos)) = stack.last_mut() {
+        let cur_idx = *node_idx;
+        let cur_pos = *dep_pos;
+        if cur_pos < catalog[cur_idx].deps.len() {
+            let dep_id = catalog[cur_idx].deps[cur_pos].as_str();
+            *dep_pos = cur_pos + 1;
+
+            let dep_idx = catalog
+                .iter()
+                .position(|p| p.id == dep_id)
+                .ok_or("Missing dependency in repository catalog")?;
+            match state[dep_idx] {
+                0 => {
+                    state[dep_idx] = 1;
+                    stack.push((dep_idx, 0));
+                }
+                1 => return Err("Circular dependency cycle detected"),
+                _ => {}
+            }
+        } else {
+            state[cur_idx] = 2;
+            order.push(catalog[cur_idx].id.clone());
+            stack.pop();
+        }
+    }
+
+    Ok(order)
+}
+
+/// Describes a newer repository version available for an installed package.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AvailableUpdate {
+    pub id: String,
+    pub installed_version: SemVer,
+    pub available_version: SemVer,
+    pub size_bytes: u64,
+}
+
+/// Atomic upgrade transaction state.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpgradeState {
+    Staged,
+    Committed,
+    RolledBack,
+}
+
+/// Recorded atomic upgrade / rollback journal entry for crash-safe package upgrades.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpgradeRollbackEntry {
+    pub id: String,
+    pub from_version: SemVer,
+    pub to_version: SemVer,
+    pub prev_sha256: [u8; 32],
+    pub state: UpgradeState,
+    pub reason: String,
+}
+
+const MAX_ROLLBACK_ENTRIES: usize = 32;
+
+static UPGRADE_ROLLBACK_LOG: TicketSpinLock<Vec<UpgradeRollbackEntry>> =
+    TicketSpinLock::with_level(Vec::new(), LOCK_LEVEL_SUBSYSTEM, "pkg_upgrade_rollback");
+
+/// Compares installed `(id, SemVer)` pairs against a repository catalog and returns available upgrades.
+#[allow(dead_code)]
+pub fn check_available_updates(
+    installed_pkgs: &[(String, SemVer)],
+    catalog: &[RepoPkgManifest],
+) -> Vec<AvailableUpdate> {
+    let mut updates = Vec::new();
+    for (pkg_id, cur_ver) in installed_pkgs {
+        let mut best: Option<&RepoPkgManifest> = None;
+        for cand in catalog {
+            if cand.id == *pkg_id && cand.version > *cur_ver {
+                if best.map_or(true, |b| cand.version > b.version) {
+                    best = Some(cand);
+                }
+            }
+        }
+        if let Some(target) = best {
+            updates.push(AvailableUpdate {
+                id: pkg_id.clone(),
+                installed_version: *cur_ver,
+                available_version: target.version,
+                size_bytes: target.size_bytes,
+            });
+        }
+    }
+    updates
+}
+
+/// Checks currently installed packages against `catalog` without holding overlapping locks.
+#[allow(dead_code)]
+pub fn check_installed_updates(catalog: &[RepoPkgManifest]) -> Vec<AvailableUpdate> {
+    let pairs: Vec<(String, SemVer)> = installed()
+        .into_iter()
+        .filter_map(|p| parse_semver(&p.version).map(|v| (p.id, v)))
+        .collect();
+    check_available_updates(&pairs, catalog)
+}
+
+/// Records an atomic upgrade rollback state transition in the IRQ-safe rollback journal.
+#[allow(dead_code)]
+pub fn record_upgrade_rollback(
+    id: &str,
+    from_version: SemVer,
+    to_version: SemVer,
+    prev_sha256: [u8; 32],
+    reason: &str,
+) -> UpgradeRollbackEntry {
+    let entry = UpgradeRollbackEntry {
+        id: String::from(id),
+        from_version,
+        to_version,
+        prev_sha256,
+        state: UpgradeState::RolledBack,
+        reason: String::from(reason),
+    };
+    let mut log = UPGRADE_ROLLBACK_LOG.lock();
+    if log.len() >= MAX_ROLLBACK_ENTRIES {
+        log.remove(0);
+    }
+    log.push(entry.clone());
+    entry
+}
+
+/// Executes an atomic signed package upgrade with automatic rollback recording on any failure.
+#[allow(dead_code)]
+pub fn apply_atomic_upgrade(
+    manifest: &RepoPkgManifest,
+    repo_pubkey: &[u8; 32],
+    artifact: &[u8],
+    from_version: SemVer,
+    prev_sha256: [u8; 32],
+) -> Result<UpgradeRollbackEntry, UpgradeRollbackEntry> {
+    if !verify_repo_manifest_signature(manifest, repo_pubkey) {
+        return Err(record_upgrade_rollback(
+            &manifest.id,
+            from_version,
+            manifest.version,
+            prev_sha256,
+            "ed25519 signature verification failed",
+        ));
+    }
+    if manifest.version <= from_version {
+        return Err(record_upgrade_rollback(
+            &manifest.id,
+            from_version,
+            manifest.version,
+            prev_sha256,
+            "target version is not newer than installed version",
+        ));
+    }
+    if !verify_artifact_sha256(manifest, artifact) {
+        return Err(record_upgrade_rollback(
+            &manifest.id,
+            from_version,
+            manifest.version,
+            prev_sha256,
+            "artifact sha256 integrity mismatch",
+        ));
+    }
+
+    let committed = UpgradeRollbackEntry {
+        id: manifest.id.clone(),
+        from_version,
+        to_version: manifest.version,
+        prev_sha256,
+        state: UpgradeState::Committed,
+        reason: String::from("verified upgrade committed"),
+    };
+    let mut log = UPGRADE_ROLLBACK_LOG.lock();
+    if log.len() >= MAX_ROLLBACK_ENTRIES {
+        log.remove(0);
+    }
+    log.push(committed.clone());
+    Ok(committed)
+}
+
+/// Returns a snapshot of recorded atomic upgrade and rollback state entries.
+#[allow(dead_code)]
+pub fn upgrade_rollback_log() -> Vec<UpgradeRollbackEntry> {
+    UPGRADE_ROLLBACK_LOG.lock().clone()
+}
+
+/// Verifies Ed25519 signed repo manifests, SHA-256 artifact integrity, topological dependency
+/// ordering (`app -> ui_kit -> core_rt`), cycle rejection, SemVer upgrade detection, and rollback.
+#[allow(dead_code)]
+pub fn pkg_v76_selftest() -> bool {
+    // 1. SemVer parsing & Ord
+    let (Some(v100), Some(v123), Some(v1100), Some(v200), Some(v1310)) = (
+        parse_semver("1.0.0"),
+        parse_semver("v1.2.3"),
+        parse_semver("1.10.0"),
+        parse_semver("2.0.0-rc1"),
+        parse_semver("131.0"),
+    ) else {
+        return false;
+    };
+    if !(v100 < v123 && v123 < v1100 && v1100 < v200 && v1310 == SemVer::new(131, 0, 0)) {
+        return false;
+    }
+    if parse_semver("invalid").is_some() || parse_semver("1.2.3.4").is_some() {
+        return false;
+    }
+
+    // 2. Ed25519 signed repository catalog (app -> ui_kit -> core_rt)
+    let repo_seed: [u8; 32] = [
+        0x76, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+        0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF,
+        0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80,
+        0x90, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0, 0x07,
+    ];
+    let repo_pk = ed25519::public_key(&repo_seed);
+    let mut wrong_pk = repo_pk;
+    wrong_pk[0] ^= 0x01;
+
+    let core_bytes = b"WMOS-CORE-RT-ARTIFACT-v1.2.0";
+    let ui_bytes = b"WMOS-UI-KIT-ARTIFACT-v1.5.0";
+    let app_bytes = b"WMOS-APP-BUNDLE-ARTIFACT-v2.1.0";
+
+    let mut m_core = RepoPkgManifest {
+        id: String::from("core_rt"),
+        version: SemVer::new(1, 2, 0),
+        sha256: sha256::digest(core_bytes),
+        deps: Vec::new(),
+        size_bytes: core_bytes.len() as u64,
+        ed25519_sig: [0u8; 64],
+    };
+    sign_repo_manifest(&mut m_core, &repo_seed);
+
+    let mut m_ui = RepoPkgManifest {
+        id: String::from("ui_kit"),
+        version: SemVer::new(1, 5, 0),
+        sha256: sha256::digest(ui_bytes),
+        deps: alloc::vec![String::from("core_rt")],
+        size_bytes: ui_bytes.len() as u64,
+        ed25519_sig: [0u8; 64],
+    };
+    sign_repo_manifest(&mut m_ui, &repo_seed);
+
+    let mut m_app = RepoPkgManifest {
+        id: String::from("app"),
+        version: SemVer::new(2, 1, 0),
+        sha256: sha256::digest(app_bytes),
+        deps: alloc::vec![String::from("ui_kit")],
+        size_bytes: app_bytes.len() as u64,
+        ed25519_sig: [0u8; 64],
+    };
+    sign_repo_manifest(&mut m_app, &repo_seed);
+
+    if !verify_repo_manifest_signature(&m_core, &repo_pk)
+        || !verify_repo_manifest_signature(&m_ui, &repo_pk)
+        || !verify_repo_manifest_signature(&m_app, &repo_pk)
+    {
+        return false;
+    }
+    if verify_repo_manifest_signature(&m_app, &wrong_pk) {
+        return false;
+    }
+    let mut tampered_manifest = m_app.clone();
+    tampered_manifest.version.patch = 9;
+    if verify_repo_manifest_signature(&tampered_manifest, &repo_pk) {
+        return false;
+    }
+    let mut tampered_sig = m_app.clone();
+    tampered_sig.ed25519_sig[0] ^= 0x04;
+    if verify_repo_manifest_signature(&tampered_sig, &repo_pk) {
+        return false;
+    }
+
+    // 3. SHA-256 artifact integrity verification
+    if !verify_artifact_sha256(&m_app, app_bytes) {
+        return false;
+    }
+    let mut bad_artifact = app_bytes.to_vec();
+    bad_artifact[0] ^= 0xFF;
+    if verify_artifact_sha256(&m_app, &bad_artifact) {
+        return false;
+    }
+
+    // 4. Topological dependency ordering (app -> ui_kit -> core_rt)
+    let catalog = alloc::vec![m_app.clone(), m_core.clone(), m_ui.clone()];
+    let Ok(order) = resolve_install_order("app", &catalog) else {
+        return false;
+    };
+    if order
+        != alloc::vec![
+            String::from("core_rt"),
+            String::from("ui_kit"),
+            String::from("app")
+        ]
+    {
+        return false;
+    }
+
+    // 5. Missing dependency and cycle rejection
+    let missing_cat = alloc::vec![RepoPkgManifest {
+        id: String::from("orphan"),
+        version: SemVer::new(1, 0, 0),
+        sha256: [0u8; 32],
+        deps: alloc::vec![String::from("ghost_dep")],
+        size_bytes: 0,
+        ed25519_sig: [0u8; 64],
+    }];
+    if resolve_install_order("orphan", &missing_cat).is_ok() {
+        return false;
+    }
+    let cycle_cat = alloc::vec![
+        RepoPkgManifest {
+            id: String::from("cyc_a"),
+            version: SemVer::new(1, 0, 0),
+            sha256: [0u8; 32],
+            deps: alloc::vec![String::from("cyc_b")],
+            size_bytes: 0,
+            ed25519_sig: [0u8; 64],
+        },
+        RepoPkgManifest {
+            id: String::from("cyc_b"),
+            version: SemVer::new(1, 0, 0),
+            sha256: [0u8; 32],
+            deps: alloc::vec![String::from("cyc_a")],
+            size_bytes: 0,
+            ed25519_sig: [0u8; 64],
+        },
+    ];
+    if resolve_install_order("cyc_a", &cycle_cat).is_ok() {
+        return false;
+    }
+
+    // 6. SemVer upgrade detection & atomic upgrade/rollback state machine
+    let installed_list = alloc::vec![
+        (String::from("app"), SemVer::new(1, 0, 0)),
+        (String::from("core_rt"), SemVer::new(1, 2, 0)),
+        (String::from("ui_kit"), SemVer::new(1, 4, 9)),
+    ];
+    let updates = check_available_updates(&installed_list, &catalog);
+    if updates.len() != 2
+        || updates[0].id != "app"
+        || updates[0].available_version != SemVer::new(2, 1, 0)
+        || updates[1].id != "ui_kit"
+        || updates[1].available_version != SemVer::new(1, 5, 0)
+    {
+        return false;
+    }
+
+    let prev_log_len = UPGRADE_ROLLBACK_LOG.lock().len();
+    let prev_hash = sha256::digest(b"old-app-v1.0.0");
+    let rollback_res = apply_atomic_upgrade(
+        &m_app,
+        &repo_pk,
+        &bad_artifact,
+        SemVer::new(1, 0, 0),
+        prev_hash,
+    );
+    let rollback_ok = matches!(
+        rollback_res,
+        Err(ref e) if e.state == UpgradeState::RolledBack && e.prev_sha256 == prev_hash
+    );
+    let commit_res = apply_atomic_upgrade(
+        &m_app,
+        &repo_pk,
+        app_bytes,
+        SemVer::new(1, 0, 0),
+        prev_hash,
+    );
+    let commit_ok = matches!(
+        commit_res,
+        Ok(ref e) if e.state == UpgradeState::Committed && e.to_version == SemVer::new(2, 1, 0)
+    );
+    // Restore journal so boot selftest leaves zero synthetic entries behind
+    UPGRADE_ROLLBACK_LOG.lock().truncate(prev_log_len);
+
+    rollback_ok && commit_ok
 }

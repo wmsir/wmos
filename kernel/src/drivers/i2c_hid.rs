@@ -132,6 +132,7 @@ pub struct TouchContact {
     pub x: u16,
     pub y: u16,
     pub pressure: u8,
+    pub width: u8,
 }
 
 impl TouchContact {
@@ -144,10 +145,11 @@ impl TouchContact {
             x: 0,
             y: 0,
             pressure: 0,
+            width: 0,
         }
     }
 
-    /// Creates an active touch contact at `(x, y)` with `pressure`.
+    /// Creates an active fingertip contact at `(x, y)` with `pressure` and standard fingertip width (`8`).
     #[allow(dead_code)]
     pub const fn active(id: u8, x: u16, y: u16, pressure: u8) -> Self {
         Self {
@@ -156,7 +158,28 @@ impl TouchContact {
             x,
             y,
             pressure,
+            width: 8,
         }
+    }
+
+    /// Creates an active touch contact with an explicit contact `width` (used for palm rejection).
+    #[allow(dead_code)]
+    pub const fn active_with_width(id: u8, x: u16, y: u16, pressure: u8, width: u8) -> Self {
+        Self {
+            id,
+            active: true,
+            x,
+            y,
+            pressure,
+            width,
+        }
+    }
+
+    /// Returns a copy of this contact with an updated contact `width`.
+    #[allow(dead_code)]
+    pub const fn with_width(mut self, width: u8) -> Self {
+        self.width = width;
+        self
     }
 }
 
@@ -413,6 +436,477 @@ impl TouchpadGestureRecognizer {
             *dst = src;
         }
         self.update(&fixed, timestamp_ms)
+    }
+}
+
+/// Q8 exponential decay multiplier applied per 16ms tick (`224 / 256 = 7/8`).
+#[allow(dead_code)]
+pub const INERTIA_FRICTION_Q8: i32 = 224;
+/// Nominal inertia integration tick period in milliseconds (`16` ms ~ 60 Hz).
+#[allow(dead_code)]
+pub const INERTIA_TICK_MS: u64 = 16;
+/// Contact width threshold above which an outer-border contact is rejected as a palm (`> 18`).
+#[allow(dead_code)]
+pub const PALM_MAX_FINGER_WIDTH: u8 = 18;
+/// Outer touchpad edge margin percentage (`12%`) monitored by palm rejection.
+#[allow(dead_code)]
+pub const PALM_EDGE_PERCENT: u32 = 12;
+
+const FOUR_FINGER_SPREAD_THRESHOLD: i32 = 36;
+const INERTIA_MAX_VEL_Q8: i32 = 65_536;
+
+/// Returns `true` when `contact` is a wide palm rest (`width > 18`) within the outer 12%
+/// border zone of a `pad_w x pad_h` touchpad surface.
+#[allow(dead_code)]
+pub fn is_palm_contact(contact: &TouchContact, pad_w: u16, pad_h: u16) -> bool {
+    if !contact.active || contact.width <= PALM_MAX_FINGER_WIDTH || pad_w == 0 || pad_h == 0 {
+        return false;
+    }
+    let pw = pad_w as u32;
+    let ph = pad_h as u32;
+    let x = contact.x as u32;
+    let y = contact.y as u32;
+    let edge_x = (pw * PALM_EDGE_PERCENT) / 100;
+    let edge_y = (ph * PALM_EDGE_PERCENT) / 100;
+    let near_x = x < edge_x || x >= pw.saturating_sub(edge_x);
+    let near_y = y < edge_y || y >= ph.saturating_sub(edge_y);
+    near_x || near_y
+}
+
+#[inline]
+fn decay_q8_toward_zero(v: i32) -> i32 {
+    if v > 0 {
+        (((v as i64) * (INERTIA_FRICTION_Q8 as i64)) >> 8) as i32
+    } else if v < 0 {
+        -((((-(v as i64)) * (INERTIA_FRICTION_Q8 as i64)) >> 8) as i32)
+    } else {
+        0
+    }
+}
+
+/// Pure-integer Q8 inertial scroll coasting state with exponential friction `v = (v * 224) >> 8`.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InertialScrollState {
+    pub vx_q8: i32,
+    pub vy_q8: i32,
+    pub active: bool,
+}
+
+impl InertialScrollState {
+    /// Creates an idle inertial scroll state with zero velocity.
+    #[allow(dead_code)]
+    pub const fn new() -> Self {
+        Self {
+            vx_q8: 0,
+            vy_q8: 0,
+            active: false,
+        }
+    }
+
+    /// Sets explicit Q8 velocity components (`pixels * 256` per 16ms tick) and activates coasting.
+    #[allow(dead_code)]
+    pub fn set_velocity_q8(&mut self, vx_q8: i32, vy_q8: i32) {
+        self.vx_q8 = vx_q8.clamp(-INERTIA_MAX_VEL_Q8, INERTIA_MAX_VEL_Q8);
+        self.vy_q8 = vy_q8.clamp(-INERTIA_MAX_VEL_Q8, INERTIA_MAX_VEL_Q8);
+        self.active = self.vx_q8 != 0 || self.vy_q8 != 0;
+    }
+
+    /// Computes initial Q8 velocity per 16ms tick from the final scroll delta `(dx, dy)` over `dt_ms`.
+    #[allow(dead_code)]
+    pub fn seed_from_delta(&mut self, dx: i32, dy: i32, dt_ms: u64) {
+        let clamped_dt = dt_ms.clamp(4, 64) as i64;
+        let vx = ((((dx as i64) << 8) * (INERTIA_TICK_MS as i64)) / clamped_dt)
+            .clamp(-INERTIA_MAX_VEL_Q8 as i64, INERTIA_MAX_VEL_Q8 as i64) as i32;
+        let vy = ((((dy as i64) << 8) * (INERTIA_TICK_MS as i64)) / clamped_dt)
+            .clamp(-INERTIA_MAX_VEL_Q8 as i64, INERTIA_MAX_VEL_Q8 as i64) as i32;
+        self.set_velocity_q8(vx, vy);
+    }
+
+    /// Immediately halts inertial coasting.
+    #[allow(dead_code)]
+    pub fn stop(&mut self) {
+        self.vx_q8 = 0;
+        self.vy_q8 = 0;
+        self.active = false;
+    }
+
+    /// Advances inertial coasting by one 16ms tick using `v = (v * 224) >> 8` until stopped.
+    #[allow(dead_code)]
+    pub fn tick(&mut self) -> Option<(i32, i32)> {
+        if !self.active {
+            return None;
+        }
+        self.vx_q8 = decay_q8_toward_zero(self.vx_q8);
+        self.vy_q8 = decay_q8_toward_zero(self.vy_q8);
+        let dx = self.vx_q8 / 256;
+        let dy = self.vy_q8 / 256;
+        if dx == 0 && dy == 0 {
+            self.stop();
+            return None;
+        }
+        Some((dx, dy))
+    }
+}
+
+/// Precision multi-finger touchpad gesture event emitted by [`PrecisionTouchpadEngine`].
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrecisionGestureEvent {
+    TwoFingerScroll { dx: i32, dy: i32, inertial: bool },
+    PinchZoom { scale_delta_permille: i32 },
+    ThreeFingerSwipeUp,
+    ThreeFingerSwipeLeft,
+    ThreeFingerSwipeRight,
+    FourFingerSpread,
+    TwoFingerTap,
+}
+
+#[inline]
+fn four_finger_mean_radius(contacts: &[TouchContact; MAX_TOUCH_CONTACTS]) -> i32 {
+    let cx = ((contacts[0].x as i64)
+        + (contacts[1].x as i64)
+        + (contacts[2].x as i64)
+        + (contacts[3].x as i64))
+        / 4;
+    let cy = ((contacts[0].y as i64)
+        + (contacts[1].y as i64)
+        + (contacts[2].y as i64)
+        + (contacts[3].y as i64))
+        / 4;
+    let mut sum_dist = 0u64;
+    for c in contacts.iter().take(4) {
+        let dx = (c.x as i64) - cx;
+        let dy = (c.y as i64) - cy;
+        sum_dist += isqrt_u64((dx * dx + dy * dy) as u64);
+    }
+    (sum_dist / 4) as i32
+}
+
+/// Precision I2C-HID multi-finger gesture engine with palm rejection and inertial scrolling.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug)]
+pub struct PrecisionTouchpadEngine {
+    pad_width: u16,
+    pad_height: u16,
+    inertia: InertialScrollState,
+    rejected_palm_count: u64,
+    prev_count: u8,
+    max_fingers_in_session: u8,
+    two_tracking: bool,
+    two_start_ms: u64,
+    two_last_ms: u64,
+    two_start_mid_x: i32,
+    two_start_mid_y: i32,
+    two_mid_x: i32,
+    two_mid_y: i32,
+    two_dist: i32,
+    two_moved: bool,
+    two_scroll_active: bool,
+    two_last_dx: i32,
+    two_last_dy: i32,
+    two_last_dt_ms: u64,
+    three_tracking: bool,
+    three_anchor_x: i32,
+    three_anchor_y: i32,
+    three_fired: bool,
+    four_tracking: bool,
+    four_anchor_spread: i32,
+    four_fired: bool,
+}
+
+impl Default for PrecisionTouchpadEngine {
+    fn default() -> Self {
+        Self::new(1000, 1000)
+    }
+}
+
+impl PrecisionTouchpadEngine {
+    /// Creates a new Precision Touchpad engine for a logical surface of `pad_width x pad_height`.
+    #[allow(dead_code)]
+    pub const fn new(pad_width: u16, pad_height: u16) -> Self {
+        Self {
+            pad_width: if pad_width == 0 { 1000 } else { pad_width },
+            pad_height: if pad_height == 0 { 1000 } else { pad_height },
+            inertia: InertialScrollState::new(),
+            rejected_palm_count: 0,
+            prev_count: 0,
+            max_fingers_in_session: 0,
+            two_tracking: false,
+            two_start_ms: 0,
+            two_last_ms: 0,
+            two_start_mid_x: 0,
+            two_start_mid_y: 0,
+            two_mid_x: 0,
+            two_mid_y: 0,
+            two_dist: 0,
+            two_moved: false,
+            two_scroll_active: false,
+            two_last_dx: 0,
+            two_last_dy: 0,
+            two_last_dt_ms: INERTIA_TICK_MS,
+            three_tracking: false,
+            three_anchor_x: 0,
+            three_anchor_y: 0,
+            three_fired: false,
+            four_tracking: false,
+            four_anchor_spread: 0,
+            four_fired: false,
+        }
+    }
+
+    /// Resets all active gesture tracking and inertial coasting state.
+    #[allow(dead_code)]
+    pub fn reset(&mut self) {
+        let w = self.pad_width;
+        let h = self.pad_height;
+        *self = Self::new(w, h);
+    }
+
+    /// Evaluates palm rejection against this engine's configured touchpad dimensions.
+    #[allow(dead_code)]
+    pub fn is_palm_contact(&self, contact: &TouchContact) -> bool {
+        is_palm_contact(contact, self.pad_width, self.pad_height)
+    }
+
+    /// Returns the total number of palm contacts rejected since engine creation/reset.
+    #[allow(dead_code)]
+    pub const fn rejected_palm_count(&self) -> u64 {
+        self.rejected_palm_count
+    }
+
+    /// Returns a copy of the current [`InertialScrollState`].
+    #[allow(dead_code)]
+    pub const fn inertia_state(&self) -> InertialScrollState {
+        self.inertia
+    }
+
+    /// Processes a multi-contact HID report frame at `ts_ms` (after palm rejection filtering)
+    /// and returns any recognized [`PrecisionGestureEvent`].
+    #[allow(dead_code)]
+    pub fn process_frame(
+        &mut self,
+        contacts: &[TouchContact],
+        ts_ms: u64,
+    ) -> Option<PrecisionGestureEvent> {
+        let mut valid = [TouchContact::empty(); MAX_TOUCH_CONTACTS];
+        let mut count = 0usize;
+        for &c in contacts {
+            if !c.active {
+                continue;
+            }
+            if is_palm_contact(&c, self.pad_width, self.pad_height) {
+                self.rejected_palm_count = self.rejected_palm_count.saturating_add(1);
+                continue;
+            }
+            if count < MAX_TOUCH_CONTACTS {
+                valid[count] = c;
+                count += 1;
+            }
+        }
+
+        let n = count as u8;
+        if n > 0 && self.prev_count == 0 {
+            self.inertia.stop();
+        }
+        if n > self.max_fingers_in_session {
+            self.max_fingers_in_session = n;
+        }
+
+        let event = match n {
+            0 => {
+                let emitted = if self.two_tracking
+                    && !self.two_moved
+                    && self.max_fingers_in_session == 2
+                    && ts_ms.saturating_sub(self.two_start_ms) <= TAP_MAX_DURATION_MS
+                {
+                    Some(PrecisionGestureEvent::TwoFingerTap)
+                } else {
+                    if self.two_scroll_active && (self.two_last_dx != 0 || self.two_last_dy != 0) {
+                        self.inertia.seed_from_delta(
+                            self.two_last_dx,
+                            self.two_last_dy,
+                            self.two_last_dt_ms,
+                        );
+                    }
+                    None
+                };
+                self.max_fingers_in_session = 0;
+                self.two_tracking = false;
+                self.two_moved = false;
+                self.two_scroll_active = false;
+                self.two_last_dx = 0;
+                self.two_last_dy = 0;
+                self.three_tracking = false;
+                self.three_fired = false;
+                self.four_tracking = false;
+                self.four_fired = false;
+                emitted
+            }
+            1 => {
+                let keep_two_tap = self.two_tracking
+                    && !self.two_moved
+                    && self.max_fingers_in_session == 2
+                    && ts_ms.saturating_sub(self.two_start_ms) <= TAP_MAX_DURATION_MS;
+                if !keep_two_tap {
+                    self.two_tracking = false;
+                    self.two_scroll_active = false;
+                }
+                self.three_tracking = false;
+                self.three_fired = false;
+                self.four_tracking = false;
+                self.four_fired = false;
+                None
+            }
+            2 => {
+                self.three_tracking = false;
+                self.three_fired = false;
+                self.four_tracking = false;
+                self.four_fired = false;
+
+                let a = valid[0];
+                let b = valid[1];
+                let mid_x = ((a.x as i32) + (b.x as i32)) / 2;
+                let mid_y = ((a.y as i32) + (b.y as i32)) / 2;
+                let dist = contact_distance(a, b);
+
+                if !self.two_tracking {
+                    self.two_tracking = true;
+                    self.two_start_ms = ts_ms;
+                    self.two_last_ms = ts_ms;
+                    self.two_start_mid_x = mid_x;
+                    self.two_start_mid_y = mid_y;
+                    self.two_mid_x = mid_x;
+                    self.two_mid_y = mid_y;
+                    self.two_dist = dist;
+                    self.two_moved = false;
+                    self.two_scroll_active = false;
+                    self.two_last_dx = 0;
+                    self.two_last_dy = 0;
+                    self.two_last_dt_ms = INERTIA_TICK_MS;
+                    None
+                } else {
+                    let dx = mid_x - self.two_mid_x;
+                    let dy = mid_y - self.two_mid_y;
+                    let delta_dist = dist - self.two_dist;
+                    let total_move = (mid_x - self.two_start_mid_x)
+                        .abs()
+                        .max((mid_y - self.two_start_mid_y).abs());
+                    if total_move > TAP_MAX_MOVE {
+                        self.two_moved = true;
+                    }
+                    let move_mag = dx.abs().max(dy.abs());
+                    let dt_ms = ts_ms.saturating_sub(self.two_last_ms).max(1);
+
+                    if delta_dist.abs() >= PINCH_THRESHOLD && delta_dist.abs() > move_mag {
+                        let base = self.two_dist.max(1) as i64;
+                        let scale_delta_permille = ((delta_dist as i64 * 1000) / base) as i32;
+                        self.two_dist = dist;
+                        self.two_mid_x = mid_x;
+                        self.two_mid_y = mid_y;
+                        self.two_last_ms = ts_ms;
+                        self.two_moved = true;
+                        self.two_scroll_active = false;
+                        Some(PrecisionGestureEvent::PinchZoom {
+                            scale_delta_permille,
+                        })
+                    } else if dx.abs() >= SCROLL_THRESHOLD || dy.abs() >= SCROLL_THRESHOLD {
+                        self.two_mid_x = mid_x;
+                        self.two_mid_y = mid_y;
+                        self.two_dist = dist;
+                        self.two_last_ms = ts_ms;
+                        self.two_moved = true;
+                        self.two_scroll_active = true;
+                        self.two_last_dx = dx;
+                        self.two_last_dy = dy;
+                        self.two_last_dt_ms = dt_ms;
+                        Some(PrecisionGestureEvent::TwoFingerScroll {
+                            dx,
+                            dy,
+                            inertial: false,
+                        })
+                    } else {
+                        None
+                    }
+                }
+            }
+            3 => {
+                self.two_tracking = false;
+                self.two_scroll_active = false;
+                self.four_tracking = false;
+                self.four_fired = false;
+
+                let cx = ((valid[0].x as i32) + (valid[1].x as i32) + (valid[2].x as i32)) / 3;
+                let cy = ((valid[0].y as i32) + (valid[1].y as i32) + (valid[2].y as i32)) / 3;
+
+                if !self.three_tracking {
+                    self.three_tracking = true;
+                    self.three_anchor_x = cx;
+                    self.three_anchor_y = cy;
+                    self.three_fired = false;
+                    None
+                } else if !self.three_fired {
+                    let dx = cx - self.three_anchor_x;
+                    let dy = cy - self.three_anchor_y;
+                    if dy <= -SWIPE3_THRESHOLD && dy.abs() >= dx.abs() {
+                        self.three_fired = true;
+                        Some(PrecisionGestureEvent::ThreeFingerSwipeUp)
+                    } else if dx >= SWIPE3_THRESHOLD && dx.abs() > dy.abs() {
+                        self.three_fired = true;
+                        Some(PrecisionGestureEvent::ThreeFingerSwipeRight)
+                    } else if dx <= -SWIPE3_THRESHOLD && dx.abs() > dy.abs() {
+                        self.three_fired = true;
+                        Some(PrecisionGestureEvent::ThreeFingerSwipeLeft)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            }
+            _ => {
+                self.two_tracking = false;
+                self.two_scroll_active = false;
+                self.three_tracking = false;
+                self.three_fired = false;
+
+                let spread = four_finger_mean_radius(&valid);
+                if !self.four_tracking {
+                    self.four_tracking = true;
+                    self.four_anchor_spread = spread;
+                    self.four_fired = false;
+                    None
+                } else if !self.four_fired
+                    && spread.saturating_sub(self.four_anchor_spread)
+                        >= FOUR_FINGER_SPREAD_THRESHOLD
+                {
+                    self.four_fired = true;
+                    Some(PrecisionGestureEvent::FourFingerSpread)
+                } else {
+                    None
+                }
+            }
+        };
+
+        self.prev_count = n;
+        event
+    }
+
+    /// Advances inertial two-finger scrolling by one 16ms tick and returns `(dx, dy)` until stopped.
+    #[allow(dead_code)]
+    pub fn tick_inertia(&mut self) -> Option<(i32, i32)> {
+        self.inertia.tick()
+    }
+
+    /// Convenience wrapper returning inertial scroll ticks as [`PrecisionGestureEvent::TwoFingerScroll`].
+    #[allow(dead_code)]
+    pub fn tick_inertia_event(&mut self) -> Option<PrecisionGestureEvent> {
+        self.tick_inertia()
+            .map(|(dx, dy)| PrecisionGestureEvent::TwoFingerScroll {
+                dx,
+                dy,
+                inertial: true,
+            })
     }
 }
 

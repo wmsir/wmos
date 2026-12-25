@@ -18,6 +18,25 @@
 
 ---
 
+## [v76.0.0] - 2026-12-25 (Wave 3 Bare-Metal Hardware Daily-Driver & Modern Cloud/Web Parity: WPA3 Encrypted Wi-Fi + BT SSP/A2DP, Multi-Display Retina HiDPI + I2C-HID Precision Touchpad + S3 Lid/PWM, xHCI Auto-Mount/Safe Eject + UVC Photo Booth + Audio Routing/Mic Ring, Web Engine v7 + 7-Domain E2EE Cloud Sync + Signed Dependency App Store)
+
+- **变更类型**：`feat` / `drivers` / `gfx` / `net` / `pkg` / `ci` / `docs`
+- **改动文件**：
+  - `H1-WiFi-BT-DriverHardening`：`kernel/src/drivers/{wifi_hw,bt}.rs`
+  - `H2-MultiDisplay-HiDPI-Touchpad-Power`：`kernel/src/drivers/{edid,i2c_hid,acpi_ec}.rs`、`kernel/src/gfx/compositor_v2.rs`
+  - `H3-USB-Hotplug-Automount-UVC-Audio`：`kernel/src/drivers/{xhci,uvc_cam,coreaudio}.rs`
+  - `H4-WebEngine-CloudSync-AppStore`：`kernel/src/gfx/{web_engine,browser}.rs`、`kernel/src/net/cloud.rs`、`kernel/src/pkg/mod.rs`
+  - 集成、校验与文档：`kernel/src/main.rs`、`scripts/{build-images,verify-qemu}.sh`、`tools/wmos_installer_gui.py`、`android/wmos-launcher/{AndroidManifest.xml,src/com/wmos/launcher/MainActivity.java}`、`docs/{DESIGN,CHANGELOG}.md`、`README.md` 及全栈版本常量同步至 `76.0.0` / `26M7600`
+- **变更摘要**：
+  - **无线与蓝牙实机硬化（`wifi_hw.rs`、`bt.rs`）**：实现 802.11 Beacon/WPA3-SAE/Wi-Fi 6 扫描、PBKDF2+Encrypt-then-MAC 零明文加密 Wi-Fi 配置持久化（`WMOS-WIFI1:`）与防降级自动重连、`iwlwifi` TLV/`rtw88` DMA 固件校验；蓝牙补齐 HCI Inquiry/EIR、SSP 6 位数字比对配对码、设备绑定与自动重连及 A2DP SBC 码流协商（新增 `wifi_bt_v76_selftest()`）。
+  - **多屏 HiDPI、精密多指触控板与笔记本电源（`edid.rs`、`i2c_hid.rs`、`acpi_ec.rs`、`compositor_v2.rs`）**：实现 4 屏扩展/镜像拓扑与每屏独立 1×/1.5×/2× Retina HiDPI 缩放及热插拔晋升、I2C-HID Q8 双指惯性滚动/防误触/捏合/三指四指手势、ACPI EC 电池续航估算/合盖 S3-S0ix 休眠唤醒令牌与感知二次方 PWM 背光曲线（新增 `hw_display_power_v76_selftest()`）。
+  - **USB 热插拔挂载、UVC 拍照与多声卡路由（`xhci.rs`、`uvc_cam.rs`、`coreaudio.rs`）**：实现 xHCI PSC 热插拔探测 FAT32/exFAT/ext4 自动挂载 `/Volumes/<Label>` 与 SCSI `0x1B` 安全弹出、UVC 双缓冲 YUY2→XRGB 采集与 Photo Booth BMP24 拍照、CoreAudio 5 端点平滑热切换与 16/48 kHz 麦克风录音环（新增 `usb_media_hw_v76_selftest()`）。
+  - **Web Engine v7、7 域 E2EE 云同步与签名依赖商店（`web_engine.rs`、`browser.rs`、`cloud.rs`、`pkg/mod.rs`、`main.rs`、`verify-qemu.sh`）**：升级 CSS Grid、DOM 冒泡点击、跨源 `localStorage` 与重度 SPA 自动检测一键移交 Linux Chrome MicroVM；实现 7 域 `WMOS-SYNC2:` 端到端加密增量同步；实现 Ed25519 仓库索引验签、拓扑依赖解析（含环检测）与原子升级回滚；新增 `web_cloud_store_v76_selftest()` 与 `h25_v76` 聚合自检纳入双架构 CI。
+- **验证结果**：
+  - 本地编译、红队审计、8 阶段双架构 CI 与 5 屏视觉复审：待本轮编译、CI 与视觉终审完成后回填精确数据与运行链接。
+
+---
+
 ## [v75.0.0] - 2026-12-25 (Wave 2 Native ARM64 Full Feature & CJK Parity: 689-Glyph AA CJK Atlas + Pinyin/Xiaohe IME + Touch VKB, 10-App Apple Liquid Glass Suite, Multi-Touch Gestures/CC/Spotlight, ARM64 IPv4/DNS/HTTP + 48 kHz PCM Audio & Retina HiDPI/DVFS Power)
 
 - **变更类型**：`feat` / `arm64` / `gfx` / `ime` / `net` / `audio` / `ci` / `docs`
