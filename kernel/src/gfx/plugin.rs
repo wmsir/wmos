@@ -1638,11 +1638,11 @@ pub fn draw_ipados_statusbar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_
         let sp_hovered = in_bar && mx_ptr >= lay.split_x && mx_ptr < lay.split_x + lay.split_w;
         let (pill_col, pill_alpha, rim_alpha) = if ctx.ipados_split_active {
             let frost_tint = if is_light {
-                pal.bar_bg.blend(pal.accent, 24)
+                pal.accent.blend(pal.bar_bg, 26)
             } else {
-                Color::rgb(42, 48, 62).blend(pal.accent, 22)
+                color::WHITE.blend(Color::rgb(36, 44, 62), 24)
             };
-            (frost_tint, 148u8, if is_light { 76u8 } else { 42u8 })
+            (frost_tint, 118u8, if is_light { 76u8 } else { 48u8 })
         } else {
             let frost_bg = if is_light {
                 Color::rgb(232, 236, 246)
