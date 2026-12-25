@@ -5101,9 +5101,13 @@ impl BrowserApp {
                     };
                     let lines = wrap_text_px(&text, content_w, px_sz);
                     let fg = match level {
+                        1 if is_light => text_primary,
                         1 => pal.accent,
                         _ => text_primary,
                     };
+                    if level == 1 {
+                        cy += 6;
+                    }
                     for line in &lines {
                         if let Some(sy) =
                             content_to_screen(vp_y, cy, tab_scroll, px_sz as usize + 2, clip_top, clip_bot)
@@ -5128,14 +5132,15 @@ impl BrowserApp {
                         cy += step;
                     }
                     if level == 1 {
+                        cy += 3;
                         if let Some(sy) =
                             content_to_screen(vp_y, cy, tab_scroll, 2, clip_top, clip_bot)
                         {
                             fb.draw_hline(content_x, sy, content_w, hairline);
                         }
-                        cy += 9;
+                        cy += 11;
                     } else {
-                        cy += 5;
+                        cy += 6;
                     }
                 }
                 PageBlock::Paragraph(text) => {
@@ -9519,7 +9524,7 @@ fn fetch_remote_image(abs_url: &str, cap_w: usize, cap_h: usize) -> Option<Decod
             return None;
         }
         crate::serial_println!(
-            "[wmos] chrome img rgba ok src={} w={} h={}",
+            "[wmos] chrome img ok src={} w={} h={} rgba=true",
             abs_url,
             rgba.src_width,
             rgba.src_height

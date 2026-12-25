@@ -1062,6 +1062,130 @@ pub fn render_cjk_metrics(text: &str, px: u16) -> Option<(usize, usize, usize, u
 }
 
 /// Draws anti-aliased TrueType vector text onto `fb` at `(x, y)` with `px_size`, returning advance width.
+#[inline]
+fn cjk_scaled_size(px_size: u16) -> usize {
+    let px = px_size as usize;
+    if px >= 15 {
+        px.saturating_sub(1).clamp(14, 64)
+    } else {
+        12
+    }
+}
+
+#[inline]
+fn cjk_scaled_advance(px_size: u16) -> i32 {
+    if px_size >= 15 {
+        (cjk_scaled_size(px_size) + 1) as i32
+    } else {
+        13
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_cjk_12x12_aa(
+    fb: &mut Framebuffer,
+    x: i32,
+    y: usize,
+    bits: &[u16; 12],
+    px_size: u16,
+    color: Color,
+    shadow_alpha: Option<u8>,
+    limit_x: i32,
+) -> i32 {
+    let target = cjk_scaled_size(px_size);
+    let adv = cjk_scaled_advance(px_size);
+    if x + adv > limit_x {
+        return 0;
+    }
+    let fb_w = fb.width() as i32;
+    let fb_h = fb.height() as i32;
+    let gy0 = y.saturating_add((px_size as usize).saturating_sub(target) / 2) as i32;
+    let shadow = Color::rgb(0, 0, 0);
+
+    if target == 12 {
+        for (row, &row_bits) in bits.iter().enumerate() {
+            let dy = gy0 + row as i32;
+            if dy < 0 || dy >= fb_h {
+                continue;
+            }
+            for col in 0..12usize {
+                if (row_bits & (0x8000 >> col)) == 0 {
+                    continue;
+                }
+                let dx = x + col as i32;
+                if let Some(sa) = shadow_alpha {
+                    if sa > 0 && dx >= 0 && dx < fb_w && dy + 1 >= 0 && dy + 1 < fb_h {
+                        fb.blend_pixel(dx as usize, (dy + 1) as usize, shadow, sa);
+                    }
+                }
+                if dx >= 0 && dx < fb_w && dx < limit_x {
+                    fb.put_pixel(dx as usize, dy as usize, color);
+                }
+            }
+        }
+        return adv;
+    }
+
+    // Pure-integer Q8 bilinear upscaling of 12x12 CJK glyph to `target x target` with crisp AA contrast curve.
+    let denom = (target - 1).max(1);
+    let sample_bit = |sx: usize, sy: usize| -> u32 {
+        if (bits[sy.min(11)] & (0x8000 >> sx.min(11))) != 0 {
+            255
+        } else {
+            0
+        }
+    };
+    for oy in 0..target {
+        let dy = gy0 + oy as i32;
+        if dy < 0 || dy >= fb_h {
+            continue;
+        }
+        let v_q8 = (oy * 11 * 256) / denom;
+        let sy0 = (v_q8 >> 8).min(11);
+        let sy1 = (sy0 + 1).min(11);
+        let fy = (v_q8 & 0xFF) as u32;
+        let ify = 256 - fy;
+        for ox in 0..target {
+            let dx = x + ox as i32;
+            if dx < 0 || dx >= fb_w || dx >= limit_x {
+                continue;
+            }
+            let u_q8 = (ox * 11 * 256) / denom;
+            let sx0 = (u_q8 >> 8).min(11);
+            let sx1 = (sx0 + 1).min(11);
+            let fx = (u_q8 & 0xFF) as u32;
+            let ifx = 256 - fx;
+
+            let p00 = sample_bit(sx0, sy0);
+            let p10 = sample_bit(sx1, sy0);
+            let p01 = sample_bit(sx0, sy1);
+            let p11 = sample_bit(sx1, sy1);
+            let top = (p00 * ifx + p10 * fx) >> 8;
+            let bot = (p01 * ifx + p11 * fx) >> 8;
+            let raw = (top * ify + bot * fy) >> 8;
+            // Contrast curve: eliminate soft fringe halos while keeping diagonal/curved strokes smooth.
+            let a: u8 = if raw <= 44 {
+                0
+            } else if raw >= 192 {
+                255
+            } else {
+                (((raw - 44) * 255) / 148).min(255) as u8
+            };
+            if a == 0 {
+                continue;
+            }
+            if let Some(sa) = shadow_alpha {
+                let s1 = (((a as u16) * (sa as u16) + 127) / 255) as u8;
+                if s1 > 0 && dy + 1 >= 0 && dy + 1 < fb_h {
+                    fb.blend_pixel(dx as usize, (dy + 1) as usize, shadow, s1);
+                }
+            }
+            fb.blend_pixel(dx as usize, dy as usize, color, a);
+        }
+    }
+    adv
+}
+
 pub fn draw_str(
     fb: &mut Framebuffer,
     x: usize,
@@ -1109,6 +1233,14 @@ pub fn draw_str(
             pen_x += g.advance;
             continue;
         }
+        if let Some(cjk_bits) = crate::gfx::font_cjk::glyph_12x12(ch) {
+            let adv = draw_cjk_12x12_aa(fb, pen_x, y, cjk_bits, px_size, color, None, limit_x);
+            if adv == 0 {
+                break;
+            }
+            pen_x += adv;
+            continue;
+        }
         // Fallback to bitmap font for missing glyphs with vertical baseline alignment
         let s = alloc::format!("{}", ch);
         let rem = (limit_x - pen_x).max(0) as usize;
@@ -1135,6 +1267,8 @@ pub fn text_width_px(text: &str, px_size: u16) -> usize {
     for ch in text.chars() {
         if let Some(g) = get_glyph(ch, px_size) {
             w += g.advance;
+        } else if crate::gfx::font_cjk::glyph_12x12(ch).is_some() {
+            w += cjk_scaled_advance(px_size);
         } else {
             w += crate::gfx::font::char_width(ch) as i32;
         }
@@ -1198,6 +1332,14 @@ pub fn draw_str_shadowed(
                 }
             }
             pen_x += g.advance;
+            continue;
+        }
+        if let Some(cjk_bits) = crate::gfx::font_cjk::glyph_12x12(ch) {
+            let adv = draw_cjk_12x12_aa(fb, pen_x, y, cjk_bits, px_size, color, Some(sa), limit_x);
+            if adv == 0 {
+                break;
+            }
+            pen_x += adv;
             continue;
         }
         let s = alloc::format!("{}", ch);
