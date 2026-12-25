@@ -35,7 +35,9 @@
   - **ARM64 网络协议栈与 48 kHz 纯整数音频引擎（`net_audio.rs`）**：基于 `wmos_core::net_proto` + `virtio_net.rs` 零 `unsafe` 实现 ARP/IPv4/ICMP/UDP/DNS/TCP/HTTP 1.1、`ping_ipv4` 与 `http_fetch`，配套 4 声纯整数 48 kHz PCM 提示音、4 通道混音器与 16 频段频谱分析。
   - **DTB 动态分辨率、Retina HiDPI 缩放、功耗/DVFS 遥测与集成校验（`gpu.rs`、`soc.rs`、`ui.rs`、`main.rs`、`verify-qemu.sh`）**：新增 4 档显示模式与 1×/1.5×/2× 纯整数 HiDPI 缩放、`lowpower`/`balanced`/`performance` DVFS 功耗档位、顶栏电池胶囊及 14 项 ARM64 交互命令，新增 `[wmos-arm64] parity_v75 selftest ok cjk_ime=ok apps10=ok gestures_ux=ok net_audio=ok hidpi_power=ok` 纳入双架构 CI。
 - **验证结果**：
-  - 本地编译、红队审计、8 阶段双架构 CI 与 5 屏视觉复审：待本轮编译、CI 与视觉终审完成后回填精确数据与运行链接。
+  - 本地构建与自检：`kernel/` `cargo +stable-x86_64-pc-windows-gnu build --release`：**`X64_RC=0 X64_WARN=0 X64_ERR=0`**；`wmos-core` + `kernel-aarch64` 14 模块联编 `-D warnings`：**`ARM64_CORE_RC=0 ARM64_W2_ALL_RC=0`**；`SH_CR_TOTAL=0`、`WMOS_INSTALLER_GUI_SELFTEST_PASS`；`wmos_redteam_audit.py` **`OVERALL VERDICT: PASS`**（`234` 个 Rust 文件 / `337,169` 行，`f32/f64=0`，`15/15` 协议解析器 PASS）。
+  - GitHub Actions 8 阶段双架构 CI（Run [#51789795400](https://github.com/wmsir/wmos/actions/runs/51789795400)，`28ab95e`）：**`success`**（`20m56s`）！一次通过 `wmos-core`、`x86_64`/`aarch64` 双架构编译、`WMOS-Launcher.apk v75.0.0`（`29 KiB`，`versionCode=7500`）、`10/10 CERTIFIED` 开源软件认证（`0` 回归、`dist/wmos.iso = 29 MiB`、`dist/wmos-aarch64.bin = 1.1 MiB`、`Ring-3 exit=0 Count = 64`）；全线通过 `[wmos-arm64] boot ok (v75.0.0)`、`[wmos-arm64] parity_v75 selftest ok cjk_ime=ok apps10=ok gestures_ux=ok net_audio=ok hidpi_power=ok`、`glass_v73 ok`、`shell_compat_v72 ok`、`mmulive ok`、`el0live ok`、`[wmos] h24_v74 selftest ok`、`lockstats acq=22731 cont=0 rw_r=4 rw_w=1 viol=0`、`hotstorage ok snaps=1 dedup_pct=37` 与 Stage `[6e/6]` `net_nat ok ip=10.0.20.2 gw=10.0.20.1 dns=ok tcp=ok`（`exits=579024 frame_seq=57`）。
+  - 5 屏 + ARM64 顶栏 3× 放大高分辨率视觉审查（`boot-preview-v75.png` `9.8/10` / `ipados-preview-v75.png` `9.8/10` / `ios-preview-v75.png` `9.8/10` / `kiosk-preview-v75.png` `9.9/10` / `arm64-preview-v75.png` `9.8/10`；实测验证 ARM64 新增电池 `100%` 胶囊与 `Cortex-A72`/`MMU ON`/时钟净距清晰零遮挡、`640x480 · v75.0` 与 `WMOS 75` 精准无残留）：**`VERDICT: SHIP`**（`5/5 PASS`）。
 
 ---
 
