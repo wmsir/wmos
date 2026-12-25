@@ -2252,9 +2252,10 @@ pub fn sys_overlays_v74_selftest() -> bool {
         SysOverlayAction::CaptureWindow,
         SysOverlayAction::ToggleRecord,
     ];
+    mgr.open(SysOverlayKind::CaptureHud);
+    mgr.draw(&mut fb, sw, sh, pal, (cx0 + 24, cy0 + 24));
     for (idx, expected) in expected_caps.iter().enumerate() {
         mgr.open(SysOverlayKind::CaptureHud);
-        mgr.draw(&mut fb, sw, sh, pal, (cx0 + 24 + idx * 82, cy0 + 24));
         let act = mgr.handle_click(cx0 + 12 + idx * 82 + 20, cy0 + 24, sw, sh);
         if &act != expected {
             return false;
