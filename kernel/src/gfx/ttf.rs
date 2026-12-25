@@ -1126,62 +1126,56 @@ fn draw_cjk_12x12_aa(
         return adv;
     }
 
-    // Pure-integer Q8 bilinear upscaling of 12x12 CJK glyph to `target x target` with crisp AA contrast curve.
-    let denom = (target - 1).max(1);
-    let sample_bit = |sx: usize, sy: usize| -> u32 {
-        if (bits[sy.min(11)] & (0x8000 >> sx.min(11))) != 0 {
-            255
-        } else {
-            0
-        }
-    };
+    // Pure-integer division-free Q16 bilinear upscaling of 12x12 CJK glyph with crisp AA contrast curve.
+    let denom = (target - 1).max(1) as u32;
+    let step_q16 = (11u32 << 16) / denom;
+    let mut v_q16 = 0u32;
     for oy in 0..target {
         let dy = gy0 + oy as i32;
-        if dy < 0 || dy >= fb_h {
-            continue;
-        }
-        let v_q8 = (oy * 11 * 256) / denom;
-        let sy0 = (v_q8 >> 8).min(11);
-        let sy1 = (sy0 + 1).min(11);
-        let fy = (v_q8 & 0xFF) as u32;
-        let ify = 256 - fy;
-        for ox in 0..target {
-            let dx = x + ox as i32;
-            if dx < 0 || dx >= fb_w || dx >= limit_x {
-                continue;
-            }
-            let u_q8 = (ox * 11 * 256) / denom;
-            let sx0 = (u_q8 >> 8).min(11);
-            let sx1 = (sx0 + 1).min(11);
-            let fx = (u_q8 & 0xFF) as u32;
-            let ifx = 256 - fx;
+        if dy >= 0 && dy < fb_h {
+            let sy0 = ((v_q16 >> 16) as usize).min(11);
+            let sy1 = (sy0 + 1).min(11);
+            let fy = (v_q16 >> 8) & 0xFF;
+            let ify = 256 - fy;
+            let row0 = bits[sy0];
+            let row1 = bits[sy1];
+            let mut u_q16 = 0u32;
+            for ox in 0..target {
+                let dx = x + ox as i32;
+                if dx >= 0 && dx < fb_w && dx < limit_x {
+                    let sx0 = ((u_q16 >> 16) as usize).min(11);
+                    let sx1 = (sx0 + 1).min(11);
+                    let fx = (u_q16 >> 8) & 0xFF;
+                    let ifx = 256 - fx;
 
-            let p00 = sample_bit(sx0, sy0);
-            let p10 = sample_bit(sx1, sy0);
-            let p01 = sample_bit(sx0, sy1);
-            let p11 = sample_bit(sx1, sy1);
-            let top = (p00 * ifx + p10 * fx) >> 8;
-            let bot = (p01 * ifx + p11 * fx) >> 8;
-            let raw = (top * ify + bot * fy) >> 8;
-            // Contrast curve: eliminate soft fringe halos while keeping diagonal/curved strokes smooth.
-            let a: u8 = if raw <= 44 {
-                0
-            } else if raw >= 192 {
-                255
-            } else {
-                (((raw - 44) * 255) / 148).min(255) as u8
-            };
-            if a == 0 {
-                continue;
-            }
-            if let Some(sa) = shadow_alpha {
-                let s1 = (((a as u16) * (sa as u16) + 127) / 255) as u8;
-                if s1 > 0 && dy + 1 >= 0 && dy + 1 < fb_h {
-                    fb.blend_pixel(dx as usize, (dy + 1) as usize, shadow, s1);
+                    let p00 = if (row0 & (0x8000 >> sx0)) != 0 { 255u32 } else { 0u32 };
+                    let p10 = if (row0 & (0x8000 >> sx1)) != 0 { 255u32 } else { 0u32 };
+                    let p01 = if (row1 & (0x8000 >> sx0)) != 0 { 255u32 } else { 0u32 };
+                    let p11 = if (row1 & (0x8000 >> sx1)) != 0 { 255u32 } else { 0u32 };
+                    let top = (p00 * ifx + p10 * fx) >> 8;
+                    let bot = (p01 * ifx + p11 * fx) >> 8;
+                    let raw = (top * ify + bot * fy) >> 8;
+                    let a: u8 = if raw <= 44 {
+                        0
+                    } else if raw >= 192 {
+                        255
+                    } else {
+                        (((raw - 44) * 441) >> 8).min(255) as u8
+                    };
+                    if a > 0 {
+                        if let Some(sa) = shadow_alpha {
+                            let s1 = (((a as u16) * (sa as u16) + 127) / 255) as u8;
+                            if s1 > 0 && dy + 1 >= 0 && dy + 1 < fb_h {
+                                fb.blend_pixel(dx as usize, (dy + 1) as usize, shadow, s1);
+                            }
+                        }
+                        fb.blend_pixel(dx as usize, dy as usize, color, a);
+                    }
                 }
+                u_q16 += step_q16;
             }
-            fb.blend_pixel(dx as usize, dy as usize, color, a);
         }
+        v_q16 += step_q16;
     }
     adv
 }

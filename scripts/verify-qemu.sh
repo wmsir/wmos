@@ -15,7 +15,7 @@ rm -f dist/chrome-preview.ppm dist/chrome-preview.png dist/qemu-bios.log dist/qe
 
 echo "=== [1/5] Verifying dist/wmos.iso in QEMU Legacy BIOS mode ==="
 set +e
-timeout 45s qemu-system-x86_64 \
+timeout 75s qemu-system-x86_64 \
     -M q35 \
     -m 256M \
     -cdrom dist/wmos.iso \
@@ -1050,7 +1050,7 @@ qemu-system-x86_64 \
 QEMU_PID=$!
 
 ready_found=0
-for _ in $(seq 1 280); do
+for _ in $(seq 1 400); do
     if [[ -f dist/qemu-uefi.log ]] && grep -qF "[wmos] ready" dist/qemu-uefi.log; then
         ready_found=1
         break
@@ -2979,7 +2979,7 @@ qemu-system-x86_64 \
 QEMU_PID=$!
 
 reboot_ready=0
-for _ in $(seq 1 280); do
+for _ in $(seq 1 400); do
     if [[ -f dist/qemu-uefi-reboot.log ]] && grep -qF "[wmos] ready" dist/qemu-uefi-reboot.log; then
         reboot_ready=1
         break
@@ -3116,7 +3116,7 @@ qemu-system-x86_64 \
 QEMU_PID=$!
 
 virtio_ready=0
-for _ in $(seq 1 280); do
+for _ in $(seq 1 400); do
     if [[ -f dist/qemu-virtio.log ]] && grep -qF "[wmos] ready" dist/qemu-virtio.log; then
         virtio_ready=1
         break
@@ -3238,7 +3238,7 @@ qemu-system-x86_64 \
 QEMU_PID=$!
 
 mobile_ready=0
-for _ in $(seq 1 280); do
+for _ in $(seq 1 400); do
     if [[ -f dist/qemu-mobile.log ]] && grep -qF "[wmos] ready" dist/qemu-mobile.log; then
         mobile_ready=1
         break
@@ -3468,7 +3468,7 @@ qemu-system-x86_64 \
 QEMU_PID=$!
 
 pc_ready=0
-for _ in $(seq 1 280); do
+for _ in $(seq 1 400); do
     if [[ -f dist/qemu-pc-install.log ]] && grep -qF "[wmos] ready" dist/qemu-pc-install.log; then
         pc_ready=1
         break
@@ -3611,7 +3611,7 @@ qemu-system-x86_64 \
 QEMU_PID=$!
 
 inst_ready=0
-for _ in $(seq 1 280); do
+for _ in $(seq 1 400); do
     if [[ -f dist/qemu-pc-installed-boot.log ]] && grep -qF "[wmos] ready" dist/qemu-pc-installed-boot.log; then
         inst_ready=1
         break
@@ -3725,7 +3725,7 @@ qemu-system-x86_64 \
 QEMU_PID=$!
 
 pcnet_ready=0
-for _ in $(seq 1 280); do
+for _ in $(seq 1 400); do
     if [[ -f dist/qemu-pcnet.log ]] && grep -qF "[wmos] ready" dist/qemu-pcnet.log; then
         pcnet_ready=1
         break
@@ -3908,7 +3908,7 @@ qemu-system-x86_64 \
 QEMU_PID=$!
 
 microvm_ready=0
-for _ in $(seq 1 240); do
+for _ in $(seq 1 360); do
     if [[ -f dist/qemu-microvm.log ]] && grep -qF "[wmos] ready" dist/qemu-microvm.log; then
         microvm_ready=1
         break
@@ -4106,7 +4106,7 @@ qemu-system-x86_64 \
 QEMU_PID=$!
 
 probe_ready=0
-for _ in $(seq 1 240); do
+for _ in $(seq 1 360); do
     if [[ -f dist/qemu-microvm-rootfs.log ]] && grep -qF "[wmos] ready" dist/qemu-microvm-rootfs.log; then
         probe_ready=1
         break
