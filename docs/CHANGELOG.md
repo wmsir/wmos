@@ -33,7 +33,9 @@
   - **USB 热插拔挂载、UVC 拍照与多声卡路由（`xhci.rs`、`uvc_cam.rs`、`coreaudio.rs`）**：实现 xHCI PSC 热插拔探测 FAT32/exFAT/ext4 自动挂载 `/Volumes/<Label>` 与 SCSI `0x1B` 安全弹出、UVC 双缓冲 YUY2→XRGB 采集与 Photo Booth BMP24 拍照、CoreAudio 5 端点平滑热切换与 16/48 kHz 麦克风录音环（新增 `usb_media_hw_v76_selftest()`）。
   - **Web Engine v7、7 域 E2EE 云同步与签名依赖商店（`web_engine.rs`、`browser.rs`、`cloud.rs`、`pkg/mod.rs`、`main.rs`、`verify-qemu.sh`）**：升级 CSS Grid、DOM 冒泡点击、跨源 `localStorage` 与重度 SPA 自动检测一键移交 Linux Chrome MicroVM；实现 7 域 `WMOS-SYNC2:` 端到端加密增量同步；实现 Ed25519 仓库索引验签、拓扑依赖解析（含环检测）与原子升级回滚；新增 `web_cloud_store_v76_selftest()` 与 `h25_v76` 聚合自检纳入双架构 CI。
 - **验证结果**：
-  - 本地编译、红队审计、8 阶段双架构 CI 与 5 屏视觉复审：待本轮编译、CI 与视觉终审完成后回填精确数据与运行链接。
+  - 本地门禁：`X64_RC=0 X64_WARN=0`、`ARM64_CORE_RC=0 ARM64_W3_ALL_RC=0`、`WMOS_INSTALLER_GUI_SELFTEST_PASS`、`SH_CR_TOTAL=0`、`wmos_redteam_audit.py` **OVERALL VERDICT: PASS**（234 Rust 文件 / 344,977 行、`f32/f64=0`、`15/15 PASS`）。
+  - 8 阶段双架构 CI：[Run #51794549863](https://github.com/wmsir/wmos/actions/runs/51794549863)（`40cd7c5`，耗时 `19m04s`，**`success`**，零回归）：`[wmos] h25_v76 selftest ok wifi_bt=ok display_power=ok usb_media=ok web_cloud_store=ok`、`[wmos-arm64] boot ok (v76.0.0)`、`parity_v75 selftest ok`、`lockstats acq=8794 cont=0 viol=0`、`10/10 CERTIFIED`、`Ring-3 ELF exit=0 Count = 64`、`net_nat ok`。
+  - 五屏 Apple 视觉终审：macOS `10/10` / iPadOS `10/10` / iOS `10/10` / Kiosk `10/10` / ARM64 `10/10`（**5/5 PASS，`VERDICT: SHIP`**）。
 
 ---
 
