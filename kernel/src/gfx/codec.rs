@@ -1,4 +1,4 @@
-//! WMOS v78.0.0 Pluggable Media Codec Plugin Manager (`codec`).
+//! WMOS v79.0.0 Pluggable Media Codec Plugin Manager (`codec`).
 //!
 //! Manages built-in core decoders (`h264-baseline`) and installable Ring-3 ELF64
 //! codec plugins (`/disk/plugins/wmos_ffdec.elf` & `/disk/lib/codecs/*.elf`) with

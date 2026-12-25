@@ -2164,7 +2164,7 @@ fn xhci_hotplug_v76_selftest() -> bool {
     true
 }
 
-/// WMOS v78.0.0 Wave 3 H3 Hardware Self-Test:
+/// WMOS v79.0.0 Wave 3 H3 Hardware Self-Test:
 /// Verifies xHCI PSC hotplug auto-mount/safe-eject, UVC live capture + Photo Booth BMP24,
 /// and CoreAudio dynamic multi-sink crossfade + MicCaptureRing RIFF/WAVE round-trip.
 #[allow(dead_code)]

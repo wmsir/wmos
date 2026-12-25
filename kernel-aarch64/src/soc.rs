@@ -10,6 +10,8 @@
 //! - 3GPP TS 27.007 Cellular RIL AT-command modem state machine (`AT+CPIN?`, `AT+CSQ`,
 //!   `AT+COPS?`, `AT+CGREG?`) with signal-bar mapping and 5G/LTE carrier decoding
 
+use alloc::string::String;
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU8, Ordering};
 
 use crate::dtb::{build_sample_dtb_rk3588, parse_dtb, DtbSummary};
@@ -1227,6 +1229,10 @@ pub fn soc_selftest() -> bool {
         return false;
     }
 
+    if !mobile_soc_v79_selftest() {
+        return false;
+    }
+
     true
 }
 
@@ -1293,7 +1299,7 @@ pub fn set_power_profile(mode: &str) -> Result<ArmPowerTelemetry, &'static str> 
     Ok(compute_power_telemetry_for(id))
 }
 
-/// Deterministic Wave 2 (`v78.0.0`) self-test verifying all 4 ARM64 display modes,
+/// Deterministic Wave 2 (`v79.0.0`) self-test verifying all 4 ARM64 display modes,
 /// pure-integer 1x/1.5x/2x HiDPI scaling, DTB mode detection, and DVFS power profiles.
 pub fn hidpi_power_v75_selftest() -> bool {
     let saved_scale = crate::gpu::active_hidpi_scale_x100();
@@ -1435,4 +1441,1853 @@ pub fn hidpi_power_v75_selftest() -> bool {
     crate::gpu::set_hidpi_scale_x100(saved_scale);
     ACTIVE_POWER_PROFILE.store(saved_profile, Ordering::Release);
     ok
+}
+
+// ============================================================================
+// Wave 2 (v79.0.0): I2C 10-Point Multi-Touch, PMIC Fuel-Gauge & 5G QMI Baseband
+// ============================================================================
+
+/// Goodix GT911 / GT9271 touch buffer status register (`0x814E`).
+pub const GOODIX_REG_STATUS: u16 = 0x814E;
+/// FocalTech FT5x06 touch point count register (`0x02`, `TD_STATUS`).
+pub const FOCALTECH_REG_TD_STATUS: u8 = 0x02;
+/// Maximum simultaneous capacitive touch points supported by mobile I2C controllers.
+pub const MAX_MT10_POINTS: usize = 10;
+
+/// Contact lifecycle phase decoded from I2C multi-touch event flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TouchContactPhase {
+    Down,
+    Contact,
+    Up,
+}
+
+/// Decoded single finger contact from a 10-point capacitive touch scan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TouchPoint10 {
+    pub track_id: u8,
+    pub x: u16,
+    pub y: u16,
+    pub size: u16,
+    pub phase: TouchContactPhase,
+}
+
+impl TouchPoint10 {
+    pub const fn empty() -> Self {
+        Self {
+            track_id: 0,
+            x: 0,
+            y: 0,
+            size: 0,
+            phase: TouchContactPhase::Up,
+        }
+    }
+}
+
+/// Mobile shell gestures recognized from 10-point I2C capacitive touch streams.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MobileTouchGesture {
+    SingleTap { x: u16, y: u16 },
+    SwipeUpHomeBar { start_y: u16, delta_y: u16 },
+    SwipeDownControlCenter { start_y: u16, delta_y: u16 },
+    TwoFingerPinchIn { delta_dist: u16 },
+    TwoFingerSpreadOut { delta_dist: u16 },
+}
+
+#[derive(Clone, Copy)]
+struct Mt10Slot {
+    active: bool,
+    start_x: u16,
+    start_y: u16,
+    last_x: u16,
+    last_y: u16,
+}
+
+impl Mt10Slot {
+    const fn inactive() -> Self {
+        Self {
+            active: false,
+            start_x: 0,
+            start_y: 0,
+            last_x: 0,
+            last_y: 0,
+        }
+    }
+}
+
+/// I2C 10-point capacitive multi-touch driver supporting Goodix GT911/GT9271 (`0x814E`)
+/// and FocalTech FT5x06 (`0x02`) register frames with display orientation mapping.
+pub struct CapacitiveTouchDriver {
+    pub panel_w: u16,
+    pub panel_h: u16,
+    pub rotation: crate::gpu::DisplayRotation,
+    slots: [Mt10Slot; MAX_MT10_POINTS],
+    points: [TouchPoint10; MAX_MT10_POINTS],
+    point_count: usize,
+    pinch_base_dist: Option<u32>,
+    multi_gesture_active: bool,
+}
+
+impl CapacitiveTouchDriver {
+    pub const fn new(panel_w: u16, panel_h: u16, rotation: crate::gpu::DisplayRotation) -> Self {
+        Self {
+            panel_w,
+            panel_h,
+            rotation,
+            slots: [Mt10Slot::inactive(); MAX_MT10_POINTS],
+            points: [TouchPoint10::empty(); MAX_MT10_POINTS],
+            point_count: 0,
+            pinch_base_dist: None,
+            multi_gesture_active: false,
+        }
+    }
+
+    const fn display_height(&self) -> u16 {
+        match self.rotation {
+            crate::gpu::DisplayRotation::Deg0 | crate::gpu::DisplayRotation::Deg180 => self.panel_h,
+            crate::gpu::DisplayRotation::Deg90 | crate::gpu::DisplayRotation::Deg270 => self.panel_w,
+        }
+    }
+
+    /// Returns the most recently decoded active touch contacts (`0..=10`).
+    pub fn active_points(&self) -> &[TouchPoint10] {
+        &self.points[..self.point_count]
+    }
+
+    fn active_slot_count(&self) -> usize {
+        let mut n = 0usize;
+        for s in &self.slots {
+            if s.active {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    fn first_two_active(&self) -> Option<(Mt10Slot, Mt10Slot)> {
+        let mut first: Option<Mt10Slot> = None;
+        for &s in &self.slots {
+            if s.active {
+                match first {
+                    None => first = Some(s),
+                    Some(a) => return Some((a, s)),
+                }
+            }
+        }
+        None
+    }
+
+    fn release_slot(&mut self, id: usize, end_x: u16, end_y: u16) -> Option<MobileTouchGesture> {
+        if id >= MAX_MT10_POINTS || !self.slots[id].active {
+            return None;
+        }
+        let sx = self.slots[id].start_x;
+        let sy = self.slots[id].start_y;
+        self.slots[id].active = false;
+
+        let rem = self.active_slot_count();
+        if rem < 2 {
+            self.pinch_base_dist = None;
+        }
+        if self.multi_gesture_active {
+            if rem == 0 {
+                self.multi_gesture_active = false;
+            }
+            return None;
+        }
+        if rem != 0 {
+            return None;
+        }
+
+        let dx = (end_x as i32) - (sx as i32);
+        let dy = (end_y as i32) - (sy as i32);
+        let abs_x = dx.unsigned_abs();
+        let abs_y = dy.unsigned_abs();
+        let disp_h = self.display_height().max(1) as u32;
+        let home_bar_zone = (disp_h * 80) / 100;
+        let top_bar_zone = (disp_h * 20) / 100;
+
+        if abs_x <= TAP_MAX_DRIFT && abs_y <= TAP_MAX_DRIFT {
+            Some(MobileTouchGesture::SingleTap { x: end_x, y: end_y })
+        } else if dy < 0 && abs_y >= 60 && abs_y >= abs_x && (sy as u32) >= home_bar_zone {
+            Some(MobileTouchGesture::SwipeUpHomeBar {
+                start_y: sy,
+                delta_y: abs_y as u16,
+            })
+        } else if dy > 0 && abs_y >= 60 && abs_y >= abs_x && (sy as u32) <= top_bar_zone {
+            Some(MobileTouchGesture::SwipeDownControlCenter {
+                start_y: sy,
+                delta_y: abs_y as u16,
+            })
+        } else {
+            None
+        }
+    }
+
+    fn evaluate_two_finger_pinch(&mut self) -> Option<MobileTouchGesture> {
+        let (a, b) = self.first_two_active()?;
+        let dx = (a.last_x as i64) - (b.last_x as i64);
+        let dy = (a.last_y as i64) - (b.last_y as i64);
+        let dist = isqrt_u64((dx * dx + dy * dy) as u64);
+        match self.pinch_base_dist {
+            None => {
+                self.pinch_base_dist = Some(dist);
+                None
+            }
+            Some(base) => {
+                let delta = (dist as i32) - (base as i32);
+                if delta >= PINCH_MIN_DELTA {
+                    self.pinch_base_dist = Some(dist);
+                    self.multi_gesture_active = true;
+                    Some(MobileTouchGesture::TwoFingerSpreadOut {
+                        delta_dist: delta as u16,
+                    })
+                } else if delta <= -PINCH_MIN_DELTA {
+                    self.pinch_base_dist = Some(dist);
+                    self.multi_gesture_active = true;
+                    Some(MobileTouchGesture::TwoFingerPinchIn {
+                        delta_dist: (-delta) as u16,
+                    })
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// Parses a Goodix GT911 / GT9271 register snapshot starting at `0x814E`
+    /// (`[status, (track_id, x_lo, x_hi, y_lo, y_hi, size_lo, size_hi, 0) * N]`).
+    pub fn parse_goodix_gt9xx(
+        &mut self,
+        reg814e_buf: &[u8],
+    ) -> Result<(usize, Option<MobileTouchGesture>), &'static str> {
+        if reg814e_buf.is_empty() {
+            return Err("goodix: empty 0x814E buffer");
+        }
+        let status = reg814e_buf[0];
+        if (status & 0x80) == 0 {
+            return Ok((self.point_count, None));
+        }
+        let count = (status & 0x0F) as usize;
+        if count > MAX_MT10_POINTS {
+            return Err("goodix: touch point count exceeds 10");
+        }
+        let needed = 1 + count * 8;
+        if reg814e_buf.len() < needed {
+            return Err("goodix: truncated 8-byte contact records");
+        }
+
+        let mut seen = [false; MAX_MT10_POINTS];
+        let mut out_idx = 0usize;
+
+        for i in 0..count {
+            let off = 1 + i * 8;
+            let rec = &reg814e_buf[off..off + 8];
+            let track_id = rec[0] as usize;
+            if track_id >= MAX_MT10_POINTS {
+                return Err("goodix: track_id out of range 0..10");
+            }
+            let raw_x = u16::from_le_bytes([rec[1], rec[2]]);
+            let raw_y = u16::from_le_bytes([rec[3], rec[4]]);
+            let size = u16::from_le_bytes([rec[5], rec[6]]);
+            let (x, y) = crate::gpu::transform_touch_to_display(
+                raw_x,
+                raw_y,
+                self.panel_w,
+                self.panel_h,
+                self.rotation,
+            );
+
+            seen[track_id] = true;
+            let was_active = self.slots[track_id].active;
+            if !was_active {
+                self.slots[track_id] = Mt10Slot {
+                    active: true,
+                    start_x: x,
+                    start_y: y,
+                    last_x: x,
+                    last_y: y,
+                };
+            } else {
+                self.slots[track_id].last_x = x;
+                self.slots[track_id].last_y = y;
+            }
+            if self.active_slot_count() >= 2 {
+                self.multi_gesture_active = true;
+            }
+
+            self.points[out_idx] = TouchPoint10 {
+                track_id: track_id as u8,
+                x,
+                y,
+                size,
+                phase: if was_active {
+                    TouchContactPhase::Contact
+                } else {
+                    TouchContactPhase::Down
+                },
+            };
+            out_idx += 1;
+        }
+        self.point_count = out_idx;
+
+        let mut gesture = None;
+        for id in 0..MAX_MT10_POINTS {
+            if self.slots[id].active && !seen[id] {
+                let ex = self.slots[id].last_x;
+                let ey = self.slots[id].last_y;
+                if let Some(g) = self.release_slot(id, ex, ey) {
+                    gesture = Some(g);
+                }
+            }
+        }
+        if gesture.is_none() {
+            gesture = self.evaluate_two_finger_pinch();
+        }
+        Ok((self.point_count, gesture))
+    }
+
+    /// Parses a FocalTech FT5x06 register snapshot starting at `0x02` (`TD_STATUS`
+    /// count + 6-byte contact records `[ev_xhi, xlo, id_yhi, ylo, weight, area]`).
+    pub fn parse_focaltech_ft5x06(
+        &mut self,
+        reg02_buf: &[u8],
+    ) -> Result<(usize, Option<MobileTouchGesture>), &'static str> {
+        if reg02_buf.is_empty() {
+            return Err("focaltech: empty 0x02 buffer");
+        }
+        let raw_count = (reg02_buf[0] & 0x0F) as usize;
+        if raw_count > MAX_MT10_POINTS {
+            return Err("focaltech: touch count exceeds 10");
+        }
+
+        // FocalTech controllers report either explicit Up event records or TD_STATUS=0 on lift.
+        let rec_count = if raw_count == 0 && reg02_buf.len() >= 7 && ((reg02_buf[1] >> 6) & 0x03) == 1
+        {
+            1
+        } else {
+            raw_count
+        };
+        if reg02_buf.len() < 1 + rec_count * 6 {
+            return Err("focaltech: truncated 6-byte contact records");
+        }
+
+        let mut seen = [false; MAX_MT10_POINTS];
+        let mut out_idx = 0usize;
+        let mut gesture = None;
+
+        for i in 0..rec_count {
+            let off = 1 + i * 6;
+            let rec = &reg02_buf[off..off + 6];
+            let ev_flag = (rec[0] >> 6) & 0x03;
+            let raw_x = (((rec[0] & 0x0F) as u16) << 8) | (rec[1] as u16);
+            let track_id = ((rec[2] >> 4) & 0x0F) as usize;
+            let raw_y = (((rec[2] & 0x0F) as u16) << 8) | (rec[3] as u16);
+            let weight = rec[4] as u16;
+            if track_id >= MAX_MT10_POINTS {
+                return Err("focaltech: track_id out of range 0..10");
+            }
+            let (x, y) = crate::gpu::transform_touch_to_display(
+                raw_x,
+                raw_y,
+                self.panel_w,
+                self.panel_h,
+                self.rotation,
+            );
+
+            let phase = match ev_flag {
+                0 => TouchContactPhase::Down,
+                1 => TouchContactPhase::Up,
+                2 => TouchContactPhase::Contact,
+                _ => return Err("focaltech: reserved event flag 0b11"),
+            };
+
+            match phase {
+                TouchContactPhase::Down | TouchContactPhase::Contact => {
+                    seen[track_id] = true;
+                    if !self.slots[track_id].active || phase == TouchContactPhase::Down {
+                        self.slots[track_id] = Mt10Slot {
+                            active: true,
+                            start_x: x,
+                            start_y: y,
+                            last_x: x,
+                            last_y: y,
+                        };
+                    } else {
+                        self.slots[track_id].last_x = x;
+                        self.slots[track_id].last_y = y;
+                    }
+                    if self.active_slot_count() >= 2 {
+                        self.multi_gesture_active = true;
+                    }
+                    self.points[out_idx] = TouchPoint10 {
+                        track_id: track_id as u8,
+                        x,
+                        y,
+                        size: weight,
+                        phase,
+                    };
+                    out_idx += 1;
+                }
+                TouchContactPhase::Up => {
+                    if let Some(g) = self.release_slot(track_id, x, y) {
+                        gesture = Some(g);
+                    }
+                }
+            }
+        }
+        self.point_count = out_idx;
+
+        if raw_count == 0 && rec_count == 0 {
+            for id in 0..MAX_MT10_POINTS {
+                if self.slots[id].active && !seen[id] {
+                    let ex = self.slots[id].last_x;
+                    let ey = self.slots[id].last_y;
+                    if let Some(g) = self.release_slot(id, ex, ey) {
+                        gesture = Some(g);
+                    }
+                }
+            }
+        }
+        if gesture.is_none() {
+            gesture = self.evaluate_two_finger_pinch();
+        }
+        Ok((self.point_count, gesture))
+    }
+}
+
+/// Negotiated USB Power Delivery (USB-PD) fast-charge voltage profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UsbPdProfile {
+    Disconnected,
+    Pd5V,
+    Pd9V,
+    Pd15V,
+    Pd20V,
+}
+
+impl UsbPdProfile {
+    /// Negotiated VBUS voltage in millivolts (`0`, `5000`, `9000`, `15000`, `20000`).
+    pub const fn voltage_mv(self) -> u32 {
+        match self {
+            Self::Disconnected => 0,
+            Self::Pd5V => 5_000,
+            Self::Pd9V => 9_000,
+            Self::Pd15V => 15_000,
+            Self::Pd20V => 20_000,
+        }
+    }
+
+    /// Negotiated maximum charging power in milliwatts for `current_ma`.
+    pub const fn max_power_mw(self, current_ma: u16) -> u32 {
+        ((self.voltage_mv() as u64 * current_ma as u64) / 1_000) as u32
+    }
+}
+
+/// RK806 / TI BQ27441 integer Coulomb-counter battery fuel-gauge & USB-PD charger state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PmicFuelGauge {
+    pub design_capacity_mah: u32,
+    pub remaining_uah: u32,
+    pub voltage_mv: u16,
+    pub current_ma: i32,
+    pub temp_tenth_c: i16,
+    pub soc_pct: u8,
+    pub usb_pd_profile: UsbPdProfile,
+    pub negotiated_ma: u16,
+}
+
+impl PmicFuelGauge {
+    pub const fn new(design_capacity_mah: u32, initial_soc_pct: u8) -> Self {
+        let cap = if design_capacity_mah == 0 {
+            5_000
+        } else {
+            design_capacity_mah
+        };
+        let soc = if initial_soc_pct > 100 {
+            100
+        } else {
+            initial_soc_pct
+        };
+        let rem_uah = ((cap as u64 * 1_000 * soc as u64) / 100) as u32;
+        Self {
+            design_capacity_mah: cap,
+            remaining_uah: rem_uah,
+            voltage_mv: 3_850,
+            current_ma: 0,
+            temp_tenth_c: 250,
+            soc_pct: soc,
+            usb_pd_profile: UsbPdProfile::Disconnected,
+            negotiated_ma: 0,
+        }
+    }
+
+    /// Negotiates a USB-PD fixed supply PDO (`0V` disconnect, `5V`, `9V`, `15V`, or `20V`).
+    pub fn negotiate_usb_pd(
+        &mut self,
+        voltage_mv: u32,
+        max_ma: u16,
+    ) -> Result<UsbPdProfile, &'static str> {
+        let profile = match voltage_mv {
+            0 => UsbPdProfile::Disconnected,
+            5_000 => UsbPdProfile::Pd5V,
+            9_000 => UsbPdProfile::Pd9V,
+            15_000 => UsbPdProfile::Pd15V,
+            20_000 => UsbPdProfile::Pd20V,
+            _ => return Err("pmic: unsupported USB-PD PDO voltage (expected 0/5/9/15/20V)"),
+        };
+        self.usb_pd_profile = profile;
+        self.negotiated_ma = if profile == UsbPdProfile::Disconnected {
+            0
+        } else {
+            max_ma
+        };
+        Ok(profile)
+    }
+
+    /// Integrates signed battery current (`+` charging mA, `-` discharging mA) over `elapsed_ms`
+    /// using exact integer microamp-hour Coulomb accumulation (`mA * ms / 3600 = uAh`).
+    pub fn integrate_coulomb_sample(
+        &mut self,
+        current_ma: i32,
+        elapsed_ms: u32,
+        voltage_mv: u16,
+        temp_tenth_c: i16,
+    ) {
+        let max_uah = (self.design_capacity_mah as i64) * 1_000;
+        let delta_uah = ((current_ma as i64) * (elapsed_ms as i64)) / 3_600;
+        let updated = ((self.remaining_uah as i64) + delta_uah).clamp(0, max_uah);
+        self.remaining_uah = updated as u32;
+        self.voltage_mv = voltage_mv;
+        self.current_ma = current_ma;
+        self.temp_tenth_c = temp_tenth_c;
+        self.soc_pct = if max_uah <= 0 {
+            0
+        } else {
+            (((updated * 100) + (max_uah / 2)) / max_uah).clamp(0, 100) as u8
+        };
+    }
+
+    /// Decodes a 12-byte TI BQ27441 I2C telemetry register snapshot:
+    /// `[temp_01k_le, volt_mv_le, avg_cur_ma_le, rem_mah_le, full_mah_le, soc_pct_le]`.
+    pub fn decode_bq27441_block(&mut self, regs: &[u8]) -> Result<(), &'static str> {
+        if regs.len() < 12 {
+            return Err("bq27441: register block shorter than 12 bytes");
+        }
+        let temp_01k = u16::from_le_bytes([regs[0], regs[1]]) as i32;
+        let volt_mv = u16::from_le_bytes([regs[2], regs[3]]);
+        let avg_cur_ma = i16::from_le_bytes([regs[4], regs[5]]) as i32;
+        let rem_mah = u16::from_le_bytes([regs[6], regs[7]]) as u32;
+        let full_mah = u16::from_le_bytes([regs[8], regs[9]]) as u32;
+        let soc = u16::from_le_bytes([regs[10], regs[11]]).min(100) as u8;
+
+        if full_mah > 0 {
+            self.design_capacity_mah = full_mah;
+        }
+        self.remaining_uah = rem_mah.saturating_mul(1_000);
+        self.voltage_mv = volt_mv;
+        self.current_ma = avg_cur_ma;
+        self.temp_tenth_c = (temp_01k - 2_731) as i16;
+        self.soc_pct = soc;
+        Ok(())
+    }
+}
+
+/// Qualcomm QMI QMUX interface type byte (`0x01`).
+pub const QMI_IF_TYPE_QMUX: u8 = 0x01;
+/// Qualcomm QMI Wireless Data Service (`QMI_WDS = 0x01`).
+pub const QMI_SVC_WDS: u8 = 0x01;
+/// Qualcomm QMI Network Access Service (`QMI_NAS = 0x03`).
+pub const QMI_SVC_NAS: u8 = 0x03;
+
+/// `QMI_NAS_GET_SYS_INFO` message ID (`0x004D`).
+pub const QMI_NAS_GET_SYS_INFO: u16 = 0x004D;
+/// `QMI_NAS_GET_SIG_INFO` message ID (`0x004F`).
+pub const QMI_NAS_GET_SIG_INFO: u16 = 0x004F;
+/// `QMI_WDS_START_NETWORK_INTERFACE` message ID (`0x0020`).
+pub const QMI_WDS_START_NETWORK_INTERFACE: u16 = 0x0020;
+/// `QMI_WDS_STOP_NETWORK_INTERFACE` message ID (`0x0021`).
+pub const QMI_WDS_STOP_NETWORK_INTERFACE: u16 = 0x0021;
+/// `QMI_WDS_GET_RUNTIME_SETTINGS` message ID (`0x002D`).
+pub const QMI_WDS_GET_RUNTIME_SETTINGS: u16 = 0x002D;
+
+/// QMI NAS Radio Access Technology mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QmiRat {
+    NoService,
+    Lte,
+    Nr5gNsa,
+    Nr5gSa,
+}
+
+/// QMI WDS Packet Data Network (PDN) IP family preference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PdnIpFamily {
+    Ipv4,
+    Ipv6,
+    DualStackIpv4v6,
+}
+
+/// QMI WDS PDN data call bearer state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PdnBearerState {
+    Disconnected,
+    Connecting,
+    Connected,
+}
+
+/// 3GPP TS 23.038 SMS Data Coding Scheme (`0x00` GSM 7-bit default alphabet, `0x08` UCS-2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SmsCodingScheme {
+    Gsm7Bit,
+    Ucs2,
+}
+
+/// Decoded 3GPP TS 23.040 SMS-SUBMIT PDU fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecodedSmsPdu {
+    pub destination: String,
+    pub coding: SmsCodingScheme,
+    pub text: String,
+}
+
+/// Packs an ASCII / GSM 7-bit string into 3GPP TS 23.038 LSB-first packed septet octets.
+pub fn pack_gsm7_septets(text: &str) -> Result<Vec<u8>, &'static str> {
+    let bytes = text.as_bytes();
+    if bytes.len() > 160 {
+        return Err("sms: GSM 7-bit message exceeds 160 septets");
+    }
+    let mut out = Vec::with_capacity((bytes.len() * 7 + 7) / 8);
+    let mut acc: u16 = 0;
+    let mut bits: u8 = 0;
+    for &b in bytes {
+        if b > 0x7F {
+            return Err("sms: non-ASCII byte requires UCS-2 coding");
+        }
+        acc |= (b as u16) << bits;
+        bits += 7;
+        if bits >= 8 {
+            out.push((acc & 0xFF) as u8);
+            acc >>= 8;
+            bits -= 8;
+        }
+    }
+    if bits > 0 {
+        out.push((acc & 0xFF) as u8);
+    }
+    Ok(out)
+}
+
+/// Unpacks `septet_count` 7-bit characters from 3GPP TS 23.038 packed octets.
+pub fn unpack_gsm7_septets(packed: &[u8], septet_count: usize) -> Result<String, &'static str> {
+    let needed = (septet_count * 7 + 7) / 8;
+    if packed.len() < needed {
+        return Err("sms: truncated GSM 7-bit user data");
+    }
+    let mut out = String::with_capacity(septet_count);
+    for i in 0..septet_count {
+        let bit_pos = i * 7;
+        let byte_idx = bit_pos / 8;
+        let shift = bit_pos % 8;
+        let lo = packed[byte_idx] >> shift;
+        let hi = if shift > 1 && byte_idx + 1 < packed.len() {
+            packed[byte_idx + 1] << (8 - shift)
+        } else {
+            0
+        };
+        let septet = (lo | hi) & 0x7F;
+        out.push(septet as char);
+    }
+    Ok(out)
+}
+
+fn encode_bcd_number(digits: &str) -> Result<(u8, u8, Vec<u8>), &'static str> {
+    let raw = digits.strip_prefix('+').unwrap_or(digits);
+    let toa = if digits.starts_with('+') { 0x91u8 } else { 0x81u8 };
+    if raw.is_empty() || raw.len() > 20 {
+        return Err("sms: invalid destination number length");
+    }
+    let mut bcd = Vec::with_capacity((raw.len() + 1) / 2);
+    let db = raw.as_bytes();
+    let mut i = 0usize;
+    while i < db.len() {
+        if !db[i].is_ascii_digit() {
+            return Err("sms: non-digit in destination number");
+        }
+        let lo = db[i] - b'0';
+        let hi = if i + 1 < db.len() {
+            if !db[i + 1].is_ascii_digit() {
+                return Err("sms: non-digit in destination number");
+            }
+            db[i + 1] - b'0'
+        } else {
+            0x0F
+        };
+        bcd.push((hi << 4) | lo);
+        i += 2;
+    }
+    Ok((db.len() as u8, toa, bcd))
+}
+
+fn decode_bcd_number(digit_len: usize, toa: u8, bcd: &[u8]) -> Result<String, &'static str> {
+    let needed = (digit_len + 1) / 2;
+    if bcd.len() < needed {
+        return Err("sms: truncated BCD address");
+    }
+    let mut out = String::with_capacity(digit_len + 1);
+    if toa == 0x91 {
+        out.push('+');
+    }
+    for i in 0..digit_len {
+        let byte = bcd[i / 2];
+        let nib = if (i & 1) == 0 {
+            byte & 0x0F
+        } else {
+            (byte >> 4) & 0x0F
+        };
+        if nib > 9 {
+            return Err("sms: invalid BCD nibble");
+        }
+        out.push((b'0' + nib) as char);
+    }
+    Ok(out)
+}
+
+/// Encodes a 3GPP TS 23.040 SMS-SUBMIT PDU using either GSM 7-bit (`DCS=0x00`)
+/// or UCS-2 UTF-16BE (`DCS=0x08`) encoding.
+pub fn encode_sms_submit_pdu(
+    dest_number: &str,
+    text: &str,
+    coding: SmsCodingScheme,
+) -> Result<Vec<u8>, &'static str> {
+    let (digit_len, toa, bcd) = encode_bcd_number(dest_number)?;
+    let (dcs, udl, ud) = match coding {
+        SmsCodingScheme::Gsm7Bit => {
+            let packed = pack_gsm7_septets(text)?;
+            (0x00u8, text.len() as u8, packed)
+        }
+        SmsCodingScheme::Ucs2 => {
+            let mut utf16_be = Vec::with_capacity(text.len() * 2);
+            let mut buf = [0u16; 2];
+            for ch in text.chars() {
+                for &u in ch.encode_utf16(&mut buf).iter() {
+                    utf16_be.extend_from_slice(&u.to_be_bytes());
+                }
+            }
+            if utf16_be.len() > 140 {
+                return Err("sms: UCS-2 payload exceeds 140 bytes");
+            }
+            (0x08u8, utf16_be.len() as u8, utf16_be)
+        }
+    };
+
+    let mut pdu = Vec::with_capacity(8 + bcd.len() + ud.len());
+    pdu.push(0x00); // Default SMSC
+    pdu.push(0x11); // PDU-Type: SMS-SUBMIT with relative validity period
+    pdu.push(0x00); // TP-MR
+    pdu.push(digit_len);
+    pdu.push(toa);
+    pdu.extend_from_slice(&bcd);
+    pdu.push(0x00); // TP-PID
+    pdu.push(dcs);
+    pdu.push(0xAA); // TP-VP (4 days)
+    pdu.push(udl);
+    pdu.extend_from_slice(&ud);
+    Ok(pdu)
+}
+
+/// Decodes a 3GPP TS 23.040 SMS-SUBMIT PDU (GSM 7-bit or UCS-2 UTF-16BE).
+pub fn decode_sms_submit_pdu(pdu: &[u8]) -> Result<DecodedSmsPdu, &'static str> {
+    if pdu.len() < 8 {
+        return Err("sms: PDU too short");
+    }
+    let smsc_len = pdu[0] as usize;
+    let base = 1 + smsc_len;
+    if pdu.len() < base + 7 {
+        return Err("sms: truncated SMS-SUBMIT header");
+    }
+    let pdu_type = pdu[base];
+    if (pdu_type & 0x03) != 0x01 {
+        return Err("sms: expected SMS-SUBMIT MTI=01");
+    }
+    let digit_len = pdu[base + 2] as usize;
+    let toa = pdu[base + 3];
+    let bcd_bytes = (digit_len + 1) / 2;
+    let after_addr = base + 4 + bcd_bytes;
+    let vpf = (pdu_type >> 3) & 0x03;
+    let vp_len = if vpf == 0x02 { 1usize } else { 0usize };
+    if pdu.len() < after_addr + 2 + vp_len + 1 {
+        return Err("sms: truncated TP-DCS / TP-UDL");
+    }
+    let destination = decode_bcd_number(digit_len, toa, &pdu[base + 4..after_addr])?;
+    let dcs = pdu[after_addr + 1];
+    let udl = pdu[after_addr + 2 + vp_len] as usize;
+    let ud = &pdu[after_addr + 3 + vp_len..];
+
+    match dcs {
+        0x00 => {
+            let text = unpack_gsm7_septets(ud, udl)?;
+            Ok(DecodedSmsPdu {
+                destination,
+                coding: SmsCodingScheme::Gsm7Bit,
+                text,
+            })
+        }
+        0x08 => {
+            if ud.len() < udl || (udl & 1) != 0 {
+                return Err("sms: invalid or truncated UCS-2 user data");
+            }
+            let mut units = Vec::with_capacity(udl / 2);
+            let mut i = 0usize;
+            while i < udl {
+                units.push(u16::from_be_bytes([ud[i], ud[i + 1]]));
+                i += 2;
+            }
+            let mut text = String::with_capacity(units.len());
+            for decoded in core::char::decode_utf16(units) {
+                let ch = decoded.map_err(|_| "sms: unpaired UTF-16 surrogate in UCS-2 PDU")?;
+                text.push(ch);
+            }
+            Ok(DecodedSmsPdu {
+                destination,
+                coding: SmsCodingScheme::Ucs2,
+                text,
+            })
+        }
+        _ => Err("sms: unsupported TP-DCS coding scheme"),
+    }
+}
+
+fn push_qmi_tlv(buf: &mut Vec<u8>, tlv_type: u8, val: &[u8]) {
+    buf.push(tlv_type);
+    buf.extend_from_slice(&(val.len() as u16).to_le_bytes());
+    buf.extend_from_slice(val);
+}
+
+fn build_qmux_packet(
+    ctrl_flags: u8,
+    service: u8,
+    client_id: u8,
+    sdu_flags: u8,
+    txn_id: u16,
+    msg_id: u16,
+    tlvs: &[u8],
+) -> Vec<u8> {
+    let qmux_len = (5 + 7 + tlvs.len()) as u16;
+    let mut pkt = Vec::with_capacity(1 + qmux_len as usize);
+    pkt.push(QMI_IF_TYPE_QMUX);
+    pkt.extend_from_slice(&qmux_len.to_le_bytes());
+    pkt.push(ctrl_flags);
+    pkt.push(service);
+    pkt.push(client_id);
+    pkt.push(sdu_flags);
+    pkt.extend_from_slice(&txn_id.to_le_bytes());
+    pkt.extend_from_slice(&msg_id.to_le_bytes());
+    pkt.extend_from_slice(&(tlvs.len() as u16).to_le_bytes());
+    pkt.extend_from_slice(tlvs);
+    pkt
+}
+
+/// Qualcomm QMI Baseband Modem State Machine (`QMI_NAS` 5G NR/LTE + `QMI_WDS` Dual-Stack PDN).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellularModemQmi {
+    pub nas_client_id: u8,
+    pub wds_client_id: u8,
+    pub rat: QmiRat,
+    pub registered: bool,
+    pub mcc: u16,
+    pub mnc: u16,
+    pub rsrp_dbm: i16,
+    pub sinr_db: i16,
+    pub bearer_state: PdnBearerState,
+    pub ip_family: PdnIpFamily,
+    pub pkt_data_handle: u32,
+    pub ipv4_addr: [u8; 4],
+    pub ipv6_addr: [u8; 16],
+    pub ipv6_prefix_len: u8,
+    pub mtu: u16,
+}
+
+impl CellularModemQmi {
+    pub const fn new() -> Self {
+        Self {
+            nas_client_id: 1,
+            wds_client_id: 2,
+            rat: QmiRat::NoService,
+            registered: false,
+            mcc: 0,
+            mnc: 0,
+            rsrp_dbm: -140,
+            sinr_db: -20,
+            bearer_state: PdnBearerState::Disconnected,
+            ip_family: PdnIpFamily::DualStackIpv4v6,
+            pkt_data_handle: 0,
+            ipv4_addr: [0; 4],
+            ipv6_addr: [0; 16],
+            ipv6_prefix_len: 0,
+            mtu: 0,
+        }
+    }
+
+    /// Builds a `QMI_NAS_GET_SYS_INFO` (`0x004D`) QMUX request packet.
+    pub fn build_nas_get_sys_info_req(&self, txn_id: u16) -> Vec<u8> {
+        build_qmux_packet(
+            0x00,
+            QMI_SVC_NAS,
+            self.nas_client_id,
+            0x00,
+            txn_id,
+            QMI_NAS_GET_SYS_INFO,
+            &[],
+        )
+    }
+
+    /// Builds a `QMI_NAS_GET_SIG_INFO` (`0x004F`) QMUX request packet.
+    pub fn build_nas_get_sig_info_req(&self, txn_id: u16) -> Vec<u8> {
+        build_qmux_packet(
+            0x00,
+            QMI_SVC_NAS,
+            self.nas_client_id,
+            0x00,
+            txn_id,
+            QMI_NAS_GET_SIG_INFO,
+            &[],
+        )
+    }
+
+    /// Builds a `QMI_WDS_START_NETWORK_INTERFACE` (`0x0020`) QMUX request with APN & IP family TLVs,
+    /// transitioning the PDN bearer to `Connecting`.
+    pub fn build_wds_start_network_req(
+        &mut self,
+        txn_id: u16,
+        apn: &str,
+        family: PdnIpFamily,
+    ) -> Vec<u8> {
+        self.ip_family = family;
+        self.bearer_state = PdnBearerState::Connecting;
+        let mut tlvs = Vec::with_capacity(16 + apn.len());
+        // TLV 0x14: APN Name
+        push_qmi_tlv(&mut tlvs, 0x14, apn.as_bytes());
+        // TLV 0x19: IP Family Preference (4 = IPv4, 6 = IPv6, 10 = Dual-Stack IPv4v6)
+        let fam_code: u8 = match family {
+            PdnIpFamily::Ipv4 => 4,
+            PdnIpFamily::Ipv6 => 6,
+            PdnIpFamily::DualStackIpv4v6 => 10,
+        };
+        push_qmi_tlv(&mut tlvs, 0x19, &[fam_code]);
+        build_qmux_packet(
+            0x00,
+            QMI_SVC_WDS,
+            self.wds_client_id,
+            0x00,
+            txn_id,
+            QMI_WDS_START_NETWORK_INTERFACE,
+            &tlvs,
+        )
+    }
+
+    /// Builds a `QMI_WDS_GET_RUNTIME_SETTINGS` (`0x002D`) QMUX request packet.
+    pub fn build_wds_get_runtime_settings_req(&self, txn_id: u16) -> Vec<u8> {
+        let mut tlvs = Vec::with_capacity(8);
+        // TLV 0x10: Requested Settings Bitmask (IPv4 + IPv6 + MTU)
+        push_qmi_tlv(&mut tlvs, 0x10, &0x0000_2310u32.to_le_bytes());
+        build_qmux_packet(
+            0x00,
+            QMI_SVC_WDS,
+            self.wds_client_id,
+            0x00,
+            txn_id,
+            QMI_WDS_GET_RUNTIME_SETTINGS,
+            &tlvs,
+        )
+    }
+
+    /// Builds a `QMI_WDS_STOP_NETWORK_INTERFACE` (`0x0021`) QMUX request packet.
+    pub fn build_wds_stop_network_req(&self, txn_id: u16) -> Vec<u8> {
+        let mut tlvs = Vec::with_capacity(8);
+        push_qmi_tlv(&mut tlvs, 0x01, &self.pkt_data_handle.to_le_bytes());
+        build_qmux_packet(
+            0x00,
+            QMI_SVC_WDS,
+            self.wds_client_id,
+            0x00,
+            txn_id,
+            QMI_WDS_STOP_NETWORK_INTERFACE,
+            &tlvs,
+        )
+    }
+
+    /// Encodes a synthetic `QMI_NAS_GET_SYS_INFO` response QMUX frame from a 5G/LTE baseband.
+    pub fn encode_nas_sys_info_resp(
+        client_id: u8,
+        txn_id: u16,
+        rat: QmiRat,
+        registered: bool,
+        mcc: u16,
+        mnc: u16,
+    ) -> Vec<u8> {
+        let mut tlvs = Vec::with_capacity(24);
+        push_qmi_tlv(&mut tlvs, 0x02, &[0, 0, 0, 0]); // QMI_RESULT_SUCCESS
+        let rat_code: u8 = match rat {
+            QmiRat::NoService => 0,
+            QmiRat::Lte => 1,
+            QmiRat::Nr5gNsa => 2,
+            QmiRat::Nr5gSa => 3,
+        };
+        let mut sys = [0u8; 6];
+        sys[0] = if registered { 1 } else { 0 };
+        sys[1] = rat_code;
+        sys[2..4].copy_from_slice(&mcc.to_le_bytes());
+        sys[4..6].copy_from_slice(&mnc.to_le_bytes());
+        push_qmi_tlv(&mut tlvs, 0x10, &sys);
+        build_qmux_packet(
+            0x80,
+            QMI_SVC_NAS,
+            client_id,
+            0x02,
+            txn_id,
+            QMI_NAS_GET_SYS_INFO,
+            &tlvs,
+        )
+    }
+
+    /// Encodes a synthetic `QMI_NAS_GET_SIG_INFO` response QMUX frame (5G NR / LTE RSRP & SINR).
+    pub fn encode_nas_sig_info_resp(
+        client_id: u8,
+        txn_id: u16,
+        rsrp_dbm: i16,
+        sinr_db: i16,
+    ) -> Vec<u8> {
+        let mut tlvs = Vec::with_capacity(16);
+        push_qmi_tlv(&mut tlvs, 0x02, &[0, 0, 0, 0]);
+        let mut sig = [0u8; 4];
+        sig[0..2].copy_from_slice(&rsrp_dbm.to_le_bytes());
+        sig[2..4].copy_from_slice(&sinr_db.to_le_bytes());
+        push_qmi_tlv(&mut tlvs, 0x14, &sig);
+        build_qmux_packet(
+            0x80,
+            QMI_SVC_NAS,
+            client_id,
+            0x02,
+            txn_id,
+            QMI_NAS_GET_SIG_INFO,
+            &tlvs,
+        )
+    }
+
+    /// Encodes a synthetic `QMI_WDS_START_NETWORK_INTERFACE` response carrying `pkt_data_handle`.
+    pub fn encode_wds_start_network_resp(client_id: u8, txn_id: u16, handle: u32) -> Vec<u8> {
+        let mut tlvs = Vec::with_capacity(16);
+        push_qmi_tlv(&mut tlvs, 0x02, &[0, 0, 0, 0]);
+        push_qmi_tlv(&mut tlvs, 0x01, &handle.to_le_bytes());
+        build_qmux_packet(
+            0x80,
+            QMI_SVC_WDS,
+            client_id,
+            0x02,
+            txn_id,
+            QMI_WDS_START_NETWORK_INTERFACE,
+            &tlvs,
+        )
+    }
+
+    /// Encodes a synthetic `QMI_WDS_GET_RUNTIME_SETTINGS` response carrying IPv4, IPv6, and MTU TLVs.
+    pub fn encode_wds_runtime_settings_resp(
+        client_id: u8,
+        txn_id: u16,
+        ipv4: [u8; 4],
+        ipv6: [u8; 16],
+        ipv6_prefix: u8,
+        mtu: u32,
+    ) -> Vec<u8> {
+        let mut tlvs = Vec::with_capacity(48);
+        push_qmi_tlv(&mut tlvs, 0x02, &[0, 0, 0, 0]);
+        push_qmi_tlv(&mut tlvs, 0x1E, &ipv4);
+        let mut v6_tlv = [0u8; 17];
+        v6_tlv[0..16].copy_from_slice(&ipv6);
+        v6_tlv[16] = ipv6_prefix;
+        push_qmi_tlv(&mut tlvs, 0x25, &v6_tlv);
+        push_qmi_tlv(&mut tlvs, 0x29, &mtu.to_le_bytes());
+        build_qmux_packet(
+            0x80,
+            QMI_SVC_WDS,
+            client_id,
+            0x02,
+            txn_id,
+            QMI_WDS_GET_RUNTIME_SETTINGS,
+            &tlvs,
+        )
+    }
+
+    /// Encodes a synthetic `QMI_WDS_STOP_NETWORK_INTERFACE` response QMUX frame.
+    pub fn encode_wds_stop_network_resp(client_id: u8, txn_id: u16) -> Vec<u8> {
+        let mut tlvs = Vec::with_capacity(8);
+        push_qmi_tlv(&mut tlvs, 0x02, &[0, 0, 0, 0]);
+        build_qmux_packet(
+            0x80,
+            QMI_SVC_WDS,
+            client_id,
+            0x02,
+            txn_id,
+            QMI_WDS_STOP_NETWORK_INTERFACE,
+            &tlvs,
+        )
+    }
+
+    /// Parses an incoming Qualcomm QMUX response/indication frame, validates header lengths
+    /// and QMI Result TLV (`0x02`), updates NAS/WDS modem state, and returns `(service, msg_id)`.
+    pub fn process_qmux_frame(&mut self, frame: &[u8]) -> Result<(u8, u16), &'static str> {
+        if frame.len() < 13 || frame[0] != QMI_IF_TYPE_QMUX {
+            return Err("qmi: invalid or truncated QMUX header");
+        }
+        let qmux_len = u16::from_le_bytes([frame[1], frame[2]]) as usize;
+        if frame.len() < 1 + qmux_len || qmux_len < 12 {
+            return Err("qmi: QMUX length field exceeds frame");
+        }
+        let service = frame[4];
+        let msg_id = u16::from_le_bytes([frame[9], frame[10]]);
+        let tlv_total = u16::from_le_bytes([frame[11], frame[12]]) as usize;
+        if 13 + tlv_total > 1 + qmux_len {
+            return Err("qmi: SDU TLV length exceeds QMUX payload");
+        }
+
+        let tlvs = &frame[13..13 + tlv_total];
+        let mut pos = 0usize;
+        while pos < tlvs.len() {
+            if pos + 3 > tlvs.len() {
+                return Err("qmi: truncated TLV header");
+            }
+            let tlv_type = tlvs[pos];
+            let tlv_len = u16::from_le_bytes([tlvs[pos + 1], tlvs[pos + 2]]) as usize;
+            pos += 3;
+            if pos + tlv_len > tlvs.len() {
+                return Err("qmi: TLV value out of bounds");
+            }
+            let val = &tlvs[pos..pos + tlv_len];
+            pos += tlv_len;
+
+            if tlv_type == 0x02 && val.len() >= 4 {
+                let res = u16::from_le_bytes([val[0], val[1]]);
+                if res != 0 {
+                    return Err("qmi: baseband returned non-zero QMI result error");
+                }
+                continue;
+            }
+
+            match (service, msg_id, tlv_type) {
+                (QMI_SVC_NAS, QMI_NAS_GET_SYS_INFO, 0x10) if val.len() >= 6 => {
+                    self.registered = val[0] != 0;
+                    self.rat = match val[1] {
+                        1 => QmiRat::Lte,
+                        2 => QmiRat::Nr5gNsa,
+                        3 => QmiRat::Nr5gSa,
+                        _ => QmiRat::NoService,
+                    };
+                    self.mcc = u16::from_le_bytes([val[2], val[3]]);
+                    self.mnc = u16::from_le_bytes([val[4], val[5]]);
+                }
+                (QMI_SVC_NAS, QMI_NAS_GET_SIG_INFO, 0x14) if val.len() >= 4 => {
+                    self.rsrp_dbm = i16::from_le_bytes([val[0], val[1]]);
+                    self.sinr_db = i16::from_le_bytes([val[2], val[3]]);
+                }
+                (QMI_SVC_WDS, QMI_WDS_START_NETWORK_INTERFACE, 0x01) if val.len() >= 4 => {
+                    self.pkt_data_handle = u32::from_le_bytes([val[0], val[1], val[2], val[3]]);
+                    self.bearer_state = PdnBearerState::Connected;
+                }
+                (QMI_SVC_WDS, QMI_WDS_GET_RUNTIME_SETTINGS, 0x1E) if val.len() == 4 => {
+                    self.ipv4_addr.copy_from_slice(val);
+                }
+                (QMI_SVC_WDS, QMI_WDS_GET_RUNTIME_SETTINGS, 0x25) if val.len() == 17 => {
+                    self.ipv6_addr.copy_from_slice(&val[0..16]);
+                    self.ipv6_prefix_len = val[16];
+                }
+                (QMI_SVC_WDS, QMI_WDS_GET_RUNTIME_SETTINGS, 0x29) if val.len() >= 4 => {
+                    let m = u32::from_le_bytes([val[0], val[1], val[2], val[3]]);
+                    self.mtu = m.min(u16::MAX as u32) as u16;
+                }
+                _ => {}
+            }
+        }
+
+        if service == QMI_SVC_WDS && msg_id == QMI_WDS_STOP_NETWORK_INTERFACE {
+            self.bearer_state = PdnBearerState::Disconnected;
+            self.pkt_data_handle = 0;
+        }
+
+        Ok((service, msg_id))
+    }
+}
+
+/// Wave 2 (`v79.0.0`) cross-subsystem mobile ARM64 SoC self-test verifying:
+/// 1. Synthetic mobile FDT (`0xD00DFEED`) generation & strict probing across RK3588,
+///    Snapdragon, Dimensity, BCM2712 Pi 5, Google Tensor, and `linux,dummy-virt`.
+/// 2. MIPI-DSI 6-bit Hamming ECC, reflected CCITT CRC-16 (`0x8408`), 7-command DCS
+///    power-on sequence, and `SimpleFbHandoff` `0°/90°/180°/270°` coordinate mapping.
+/// 3. SDHCI 64-bit ADMA2 `CMD18`/`CMD25` + eMMC HS200/HS400 init and JEDEC UFS 3.1/4.0
+///    `Command UPIU` (`0x01`), `Response UPIU` (`0x21`), and 32-byte `UTRD` + `PRDT`.
+/// 4. Goodix GT911/GT9271 10-point & FocalTech FT5x06 I2C touch + mobile shell gestures.
+/// 5. RK806 / BQ27441 integer Coulomb-counter battery fuel-gauge + USB-PD `5V/9V/15V/20V`.
+/// 6. Qualcomm QMI (`QMI_NAS` 5G NR/LTE + `QMI_WDS` IPv4/IPv6 PDN) + GSM 7-bit & UCS-2 SMS PDU.
+pub fn mobile_soc_v79_selftest() -> bool {
+    use crate::dtb::{
+        build_synthetic_mobile_fdt, probe_mobile_soc_fdt, MobileSocFdtManifest,
+        MobileSocVendorFamily, PmicChipKind, SimpleFbPixelFormat, TouchChipKind,
+    };
+    use crate::gpu::{
+        build_mipi_dsi_power_on_sequence, compute_mipi_dsi_crc16, compute_mipi_dsi_ecc,
+        transform_touch_to_display, DisplayRotation, MipiDsiPacket, SimpleFbHandoff,
+        DCS_CMD_CASET, DCS_CMD_COLMOD, DCS_CMD_DISPON, DCS_CMD_PASET, DCS_CMD_SLPOUT,
+        DCS_CMD_SWRESET, DCS_CMD_TEON, DCS_COLMOD_24BPP, DSI_DT_DCS_LONG_WRITE,
+        DSI_DT_DCS_SHORT_WRITE_0, DSI_DT_DCS_SHORT_WRITE_1,
+    };
+    use crate::virtio_blk::{
+        build_emmc_init_sequence, build_sd_acmd41_init_prefix, EmmcTimingMode, SdhciAdma2Table,
+        UfsHciRing, UfsResponseUpiu, UfsScsiCommand, ADMA2_ACT_TRAN, ADMA2_ATTR_END,
+        ADMA2_ATTR_VALID, SCSI_OP_INQUIRY, SCSI_OP_READ_10, SCSI_OP_READ_CAPACITY_10,
+        SCSI_OP_SYNCHRONIZE_CACHE_10, SCSI_OP_WRITE_10, SD_CMD18_READ_MULTIPLE_BLOCK,
+        SD_CMD25_WRITE_MULTIPLE_BLOCK, UFS_OCS_SUCCESS, UFS_UPIU_TX_COMMAND,
+    };
+
+    // 1. Mobile SoC FDT probing across all vendor families + strict bounds rejection
+    let empty_manifest = MobileSocFdtManifest::empty();
+    if empty_manifest.simple_fb.format != SimpleFbPixelFormat::Unknown
+        || empty_manifest.simple_fb.format.has_alpha()
+        || empty_manifest.touch.chip != TouchChipKind::None
+        || empty_manifest.power.pmic_chip != PmicChipKind::None
+    {
+        return false;
+    }
+
+    let fdt_matrix = [
+        (
+            "rockchip,rk3588",
+            MobileSocVendorFamily::RockchipRk3588,
+            TouchChipKind::GoodixGt911,
+            0x5Du8,
+            PmicChipKind::RockchipRk806,
+            SimpleFbPixelFormat::A8R8G8B8,
+        ),
+        (
+            "qcom,sm8550",
+            MobileSocVendorFamily::QualcommSnapdragon,
+            TouchChipKind::GoodixGt9271,
+            0x14u8,
+            PmicChipKind::QualcommPm8998,
+            SimpleFbPixelFormat::A8R8G8B8,
+        ),
+        (
+            "qcom,sdm845",
+            MobileSocVendorFamily::QualcommSnapdragon,
+            TouchChipKind::GoodixGt9271,
+            0x14u8,
+            PmicChipKind::QualcommPm8998,
+            SimpleFbPixelFormat::A8R8G8B8,
+        ),
+        (
+            "mediatek,mt6989",
+            MobileSocVendorFamily::MediaTekDimensity,
+            TouchChipKind::FocalTechFts,
+            0x38u8,
+            PmicChipKind::RockchipRk806,
+            SimpleFbPixelFormat::X8R8G8B8,
+        ),
+        (
+            "mediatek,mt8195",
+            MobileSocVendorFamily::MediaTekDimensity,
+            TouchChipKind::FocalTechFts,
+            0x38u8,
+            PmicChipKind::RockchipRk806,
+            SimpleFbPixelFormat::X8R8G8B8,
+        ),
+        (
+            "brcm,bcm2712",
+            MobileSocVendorFamily::BroadcomBcm2712,
+            TouchChipKind::EdtFt5406,
+            0x38u8,
+            PmicChipKind::RockchipRk806,
+            SimpleFbPixelFormat::X8R8G8B8,
+        ),
+        (
+            "google,raven",
+            MobileSocVendorFamily::GoogleTensor,
+            TouchChipKind::GoodixGt911,
+            0x5Du8,
+            PmicChipKind::RockchipRk806,
+            SimpleFbPixelFormat::A8R8G8B8,
+        ),
+        (
+            "linux,dummy-virt",
+            MobileSocVendorFamily::LinuxDummyVirt,
+            TouchChipKind::GoodixGt911,
+            0x5Du8,
+            PmicChipKind::RockchipRk806,
+            SimpleFbPixelFormat::A8R8G8B8,
+        ),
+        (
+            "vendor,unknown-arm64",
+            MobileSocVendorFamily::GenericArm64,
+            TouchChipKind::GoodixGt911,
+            0x5Du8,
+            PmicChipKind::RockchipRk806,
+            SimpleFbPixelFormat::A8R8G8B8,
+        ),
+    ];
+
+    for &(compat, exp_family, exp_touch, exp_addr, exp_pmic, exp_fmt) in &fdt_matrix {
+        let blob = build_synthetic_mobile_fdt(compat);
+        let m = match probe_mobile_soc_fdt(&blob) {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        if m.family != exp_family
+            || m.family.as_str().is_empty()
+            || m.summary.cpu_count != 4
+            || !m.simple_fb.present
+            || m.simple_fb.base != 0xE000_0000
+            || m.simple_fb.size != 0x00A0_0000
+            || m.simple_fb.width != 1080
+            || m.simple_fb.height != 2400
+            || m.simple_fb.stride != 4320
+            || m.simple_fb.format != exp_fmt
+            || !m.mipi_dsi.present
+            || m.mipi_dsi.mmio_base != 0xFDE2_0000
+            || m.mipi_dsi.clock_frequency != 158_760_000
+            || m.mipi_dsi.hactive != 1080
+            || m.mipi_dsi.vactive != 2400
+            || m.mipi_dsi.lanes != 4
+            || !m.touch.present
+            || m.touch.chip != exp_touch
+            || m.touch.i2c_addr != exp_addr
+            || m.touch.irq == 0
+            || !m.storage.sdhci_present
+            || m.storage.sdhci_base != 0xFE2E_0000
+            || m.storage.sdhci_size == 0
+            || !m.storage.ufs_present
+            || m.storage.ufs_base != 0x01D8_4000
+            || m.storage.ufs_size == 0
+            || !m.power.pmic_present
+            || m.power.pmic_chip != exp_pmic
+            || m.power.pmic_reg != 0x20
+            || !m.power.fuel_gauge_present
+            || m.power.fuel_gauge_chip != PmicChipKind::TiBq27441
+            || m.power.fuel_gauge_reg != 0x55
+        {
+            return false;
+        }
+    }
+    let rk_fdt = build_synthetic_mobile_fdt("rockchip,rk3588");
+    if probe_mobile_soc_fdt(&rk_fdt[..20]).is_ok()
+        || probe_mobile_soc_fdt(&rk_fdt[..rk_fdt.len() - 4]).is_ok()
+    {
+        return false;
+    }
+
+    // 2. MIPI-DSI Hamming ECC, CCITT CRC-16, 7-command power-on sequence, & SimpleFB rotation
+    // Official MIPI-DSI v1.3 EoTP packet header [0x08, 0x0F, 0x0F] must yield ECC = 0x01.
+    if compute_mipi_dsi_ecc(0x000F_0F08) != 0x01 {
+        return false;
+    }
+    // All 24 single-bit header errors must produce 24 distinct non-zero 6-bit syndromes.
+    let mut syndromes = [0u8; 24];
+    for bit in 0..24usize {
+        let s = compute_mipi_dsi_ecc(1u32 << bit);
+        if s == 0 {
+            return false;
+        }
+        for prev in &syndromes[..bit] {
+            if *prev == s {
+                return false;
+            }
+        }
+        syndromes[bit] = s;
+    }
+    if compute_mipi_dsi_crc16(&[]) != 0xFFFF || compute_mipi_dsi_crc16(&[0xFF]) != 0x00FF {
+        return false;
+    }
+
+    let seq = match build_mipi_dsi_power_on_sequence(0, 1080, 2400) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    for pkt in &seq {
+        if pkt.vc != 0 || !pkt.verify() || pkt.as_bytes().len() != pkt.wire_len {
+            return false;
+        }
+    }
+    if seq[0].data_type != DSI_DT_DCS_SHORT_WRITE_0
+        || seq[0].header[1] != DCS_CMD_SWRESET
+        || seq[1].header[1] != DCS_CMD_SLPOUT
+        || seq[2].data_type != DSI_DT_DCS_SHORT_WRITE_1
+        || seq[2].header[1] != DCS_CMD_COLMOD
+        || seq[2].header[2] != DCS_COLMOD_24BPP
+        || seq[3].data_type != DSI_DT_DCS_LONG_WRITE
+        || seq[3].payload_bytes() != &[DCS_CMD_CASET, 0x00, 0x00, 0x04, 0x37]
+        || seq[3].crc16.is_none()
+        || seq[4].payload_bytes() != &[DCS_CMD_PASET, 0x00, 0x00, 0x09, 0x5F]
+        || seq[5].header[1] != DCS_CMD_TEON
+        || seq[6].header[1] != DCS_CMD_DISPON
+    {
+        return false;
+    }
+    let mut corrupt_pkt = seq[3];
+    corrupt_pkt.wire[5] ^= 0x01;
+    if corrupt_pkt.verify() || MipiDsiPacket::long_write(0, &[]).is_ok() {
+        return false;
+    }
+
+    let sfb = match SimpleFbHandoff::from_params(
+        0xE000_0000,
+        0x00A0_0000,
+        1080,
+        2400,
+        4320,
+        true,
+        DisplayRotation::Deg90,
+    ) {
+        Ok(h) => h,
+        Err(_) => return false,
+    };
+    if sfb.phys_base != 0xE000_0000
+        || sfb.size_bytes != 0x00A0_0000
+        || sfb.hw_width != 1080
+        || sfb.hw_height != 2400
+        || sfb.stride_bytes != 4320
+        || !sfb.has_alpha
+        || sfb.display_dimensions() != (2400, 1080)
+        || sfb.pixel_offset_bytes(2399, 0) != Some(0)
+        || sfb.pixel_offset_bytes(2400, 0).is_some()
+    {
+        return false;
+    }
+    if transform_touch_to_display(100, 300, 1080, 2400, DisplayRotation::Deg0) != (100, 300) {
+        return false;
+    }
+    let r90 = transform_touch_to_display(100, 300, 1080, 2400, DisplayRotation::Deg90);
+    let r180 = transform_touch_to_display(100, 300, 1080, 2400, DisplayRotation::Deg180);
+    let r270 = transform_touch_to_display(r90.0, r90.1, 2400, 1080, DisplayRotation::Deg270);
+    if r90 != (2099, 100) || r180 != (979, 2099) || r270 != (100, 300) {
+        return false;
+    }
+
+    // 3. SDHCI 64-bit ADMA2 & JEDEC UFS 3.1/4.0 Command/Response UPIU + 32-byte UTRD/PRDT
+    let mut adma = SdhciAdma2Table::new();
+    let rd_plan = match adma.build_multi_block_transfer(
+        SD_CMD18_READ_MULTIPLE_BLOCK,
+        0x0010_2000,
+        0x0001_8000_4000,
+        256,
+    ) {
+        Ok(p) => p,
+        Err(_) => return false,
+    };
+    let descs = adma.active_descriptors();
+    if !rd_plan.is_read
+        || rd_plan.cmd_index != SD_CMD18_READ_MULTIPLE_BLOCK
+        || rd_plan.arg_lba != 0x0010_2000
+        || rd_plan.block_count != 256
+        || rd_plan.total_bytes != 131_072
+        || rd_plan.desc_count != 2
+        || (rd_plan.xfer_mode_reg & (1 << 4)) == 0
+        || descs.len() != 2
+        || descs[0].attr() != (ADMA2_ATTR_VALID | ADMA2_ACT_TRAN)
+        || descs[0].transfer_bytes() != 65_536
+        || descs[0].phys_addr() != 0x0001_8000_4000
+        || (descs[1].attr() & (ADMA2_ATTR_VALID | ADMA2_ATTR_END | ADMA2_ACT_TRAN))
+            != (ADMA2_ATTR_VALID | ADMA2_ATTR_END | ADMA2_ACT_TRAN)
+        || descs[1].transfer_bytes() != 65_536
+        || descs[1].phys_addr() != 0x0001_8001_4000
+    {
+        return false;
+    }
+    let wr_plan = match adma.build_multi_block_transfer(
+        SD_CMD25_WRITE_MULTIPLE_BLOCK,
+        64,
+        0x8020_0000,
+        8,
+    ) {
+        Ok(p) => p,
+        Err(_) => return false,
+    };
+    if wr_plan.is_read || wr_plan.total_bytes != 4096 || adma.active_descriptors().len() != 1 {
+        return false;
+    }
+    let emmc_hs200 = build_emmc_init_sequence(2, EmmcTimingMode::Hs200);
+    let emmc_hs400 = build_emmc_init_sequence(2, EmmcTimingMode::Hs400);
+    let sd_acmd41 = build_sd_acmd41_init_prefix();
+    if emmc_hs200[0].cmd_index != 0
+        || emmc_hs200[1].cmd_index != 1
+        || emmc_hs200[2].cmd_index != 2
+        || emmc_hs200[3].cmd_index != 3
+        || emmc_hs200[4].cmd_index != 7
+        || emmc_hs200[5].cmd_index != 6
+        || emmc_hs200[5].arg == emmc_hs400[5].arg
+        || !sd_acmd41[2].is_app_cmd
+        || sd_acmd41[2].cmd_index != 41
+    {
+        return false;
+    }
+
+    let mut ufs = UfsHciRing::new();
+    let ufs_cmds = [
+        (UfsScsiCommand::Inquiry { alloc_len: 36 }, SCSI_OP_INQUIRY, 36u32),
+        (UfsScsiCommand::ReadCapacity10, SCSI_OP_READ_CAPACITY_10, 8u32),
+        (
+            UfsScsiCommand::Read10 {
+                lba: 0x1024,
+                blocks: 4,
+            },
+            SCSI_OP_READ_10,
+            16_384u32,
+        ),
+        (
+            UfsScsiCommand::Write10 {
+                lba: 0x2048,
+                blocks: 2,
+            },
+            SCSI_OP_WRITE_10,
+            8_192u32,
+        ),
+        (
+            UfsScsiCommand::SynchronizeCache10 {
+                lba: 0x2048,
+                blocks: 2,
+            },
+            SCSI_OP_SYNCHRONIZE_CACHE_10,
+            0u32,
+        ),
+    ];
+    for (slot, &(scmd, exp_op, exp_len)) in ufs_cmds.iter().enumerate() {
+        let ucd_addr = 0x9000_0000u64 + ((slot as u64) * 4096);
+        let dma_addr = 0x9100_0000u64 + ((slot as u64) * 65_536);
+        let (tag, bytes) = match ufs.build_command_slot(slot, 0, scmd, ucd_addr, dma_addr) {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        if bytes != exp_len
+            || ufs.cmd_upius[slot][0] != UFS_UPIU_TX_COMMAND
+            || ufs.cmd_upius[slot][16] != exp_op
+            || ufs.utrds[slot].ucd_phys_addr() != ucd_addr
+        {
+            return false;
+        }
+        let (prdt_off, prdt_len) = ufs.utrds[slot].prdt_offset_and_len();
+        if prdt_off != 256 || (exp_len > 0 && prdt_len == 0) || (exp_len == 0 && prdt_len != 0) {
+            return false;
+        }
+        if exp_len >= 4096
+            && (ufs.prdts[slot][0].phys_addr() != dma_addr
+                || ufs.prdts[slot][0].byte_count() != exp_len)
+        {
+            return false;
+        }
+        let raw_resp = UfsResponseUpiu::encode(0, tag, 0, 0, 0);
+        let parsed = match ufs.complete_slot(slot, UFS_OCS_SUCCESS, &raw_resp) {
+            Ok(r) => r,
+            Err(_) => return false,
+        };
+        if !parsed.is_good()
+            || parsed.flags != 0
+            || parsed.lun != 0
+            || parsed.data_segment_len != 0
+            || parsed.residual_count != 0
+            || parsed.sense_key != 0
+        {
+            return false;
+        }
+    }
+
+    // 4. Goodix GT911 10-point multi-touch & FocalTech FT5x06 + shell gestures
+    if GOODIX_REG_STATUS != 0x814E || FOCALTECH_REG_TD_STATUS != 0x02 {
+        return false;
+    }
+    let mut gt = CapacitiveTouchDriver::new(1080, 2400, DisplayRotation::Deg0);
+    // 10 simultaneous contacts frame (1 + 10 * 8 = 81 bytes)
+    let mut frame10 = [0u8; 81];
+    frame10[0] = 0x8A; // buffer_ready=1, count=10
+    for id in 0..10usize {
+        let off = 1 + id * 8;
+        let x = (100 + id * 80) as u16;
+        let y = (400 + id * 120) as u16;
+        frame10[off] = id as u8;
+        frame10[off + 1..off + 3].copy_from_slice(&x.to_le_bytes());
+        frame10[off + 3..off + 5].copy_from_slice(&y.to_le_bytes());
+        frame10[off + 5..off + 7].copy_from_slice(&24u16.to_le_bytes());
+    }
+    if gt.parse_goodix_gt9xx(&frame10) != Ok((10, None))
+        || gt.active_points().len() != 10
+        || gt.active_points()[9].track_id != 9
+        || gt.active_points()[9].size != 24
+    {
+        return false;
+    }
+    // Release all 10 contacts cleanly
+    if gt.parse_goodix_gt9xx(&[0x80]) != Ok((0, None)) {
+        return false;
+    }
+    // SwipeUpHomeBar: start at y=2320 (bottom home bar zone) -> move to y=1900 -> release
+    let mut f1 = [0u8; 9];
+    f1[0] = 0x81;
+    f1[1] = 0;
+    f1[2..4].copy_from_slice(&540u16.to_le_bytes());
+    f1[4..6].copy_from_slice(&2320u16.to_le_bytes());
+    let _ = gt.parse_goodix_gt9xx(&f1);
+    f1[4..6].copy_from_slice(&1900u16.to_le_bytes());
+    let _ = gt.parse_goodix_gt9xx(&f1);
+    if gt.parse_goodix_gt9xx(&[0x80])
+        != Ok((
+            0,
+            Some(MobileTouchGesture::SwipeUpHomeBar {
+                start_y: 2320,
+                delta_y: 420,
+            }),
+        ))
+    {
+        return false;
+    }
+    // TwoFingerSpreadOut then TwoFingerPinchIn
+    let mut f2 = [0u8; 17];
+    f2[0] = 0x82;
+    f2[1] = 0;
+    f2[2..4].copy_from_slice(&400u16.to_le_bytes());
+    f2[4..6].copy_from_slice(&1200u16.to_le_bytes());
+    f2[9] = 1;
+    f2[10..12].copy_from_slice(&500u16.to_le_bytes());
+    f2[12..14].copy_from_slice(&1200u16.to_le_bytes());
+    let _ = gt.parse_goodix_gt9xx(&f2);
+    f2[10..12].copy_from_slice(&660u16.to_le_bytes());
+    if gt.parse_goodix_gt9xx(&f2)
+        != Ok((
+            2,
+            Some(MobileTouchGesture::TwoFingerSpreadOut { delta_dist: 160 }),
+        ))
+    {
+        return false;
+    }
+    f2[10..12].copy_from_slice(&520u16.to_le_bytes());
+    if gt.parse_goodix_gt9xx(&f2)
+        != Ok((
+            2,
+            Some(MobileTouchGesture::TwoFingerPinchIn { delta_dist: 140 }),
+        ))
+    {
+        return false;
+    }
+    let _ = gt.parse_goodix_gt9xx(&[0x80]);
+
+    // FocalTech FT5x06: SingleTap + SwipeDownControlCenter
+    let mut ft = CapacitiveTouchDriver::new(1080, 2400, DisplayRotation::Deg0);
+    // Down at (300, 600)
+    let ft_down = [
+        0x01u8,
+        ((300 >> 8) as u8) & 0x0F,
+        (300 & 0xFF) as u8,
+        ((600 >> 8) as u8) & 0x0F,
+        (600 & 0xFF) as u8,
+        18,
+        0x10,
+    ];
+    let ft_up = [
+        0x00u8,
+        0x40 | (((304 >> 8) as u8) & 0x0F),
+        (304 & 0xFF) as u8,
+        ((605 >> 8) as u8) & 0x0F,
+        (605 & 0xFF) as u8,
+        0,
+        0,
+    ];
+    let _ = ft.parse_focaltech_ft5x06(&ft_down);
+    if ft.parse_focaltech_ft5x06(&ft_up)
+        != Ok((0, Some(MobileTouchGesture::SingleTap { x: 304, y: 605 })))
+    {
+        return false;
+    }
+    // SwipeDownControlCenter from y=40 to y=340
+    let ft_top_down = [0x01u8, 0x02, 0x00, 0x00, 40, 20, 0x10];
+    let ft_top_move = [0x01u8, 0x82, 0x00, 0x01, 84, 20, 0x10]; // Contact at y=340 (0x0154)
+    let ft_top_up = [0x00u8, 0x42, 0x00, 0x01, 84, 0, 0];
+    let _ = ft.parse_focaltech_ft5x06(&ft_top_down);
+    let _ = ft.parse_focaltech_ft5x06(&ft_top_move);
+    if ft.parse_focaltech_ft5x06(&ft_top_up)
+        != Ok((
+            0,
+            Some(MobileTouchGesture::SwipeDownControlCenter {
+                start_y: 40,
+                delta_y: 300,
+            }),
+        ))
+    {
+        return false;
+    }
+
+    // 5. PMIC RK806 / BQ27441 Fuel-Gauge & USB-PD 5V/9V/15V/20V negotiation
+    let mut fg = PmicFuelGauge::new(5_000, 50);
+    for &(mv, exp_prof) in &[
+        (5_000u32, UsbPdProfile::Pd5V),
+        (9_000u32, UsbPdProfile::Pd9V),
+        (15_000u32, UsbPdProfile::Pd15V),
+        (20_000u32, UsbPdProfile::Pd20V),
+        (0u32, UsbPdProfile::Disconnected),
+    ] {
+        if fg.negotiate_usb_pd(mv, 3_000) != Ok(exp_prof) || exp_prof.voltage_mv() != mv {
+            return false;
+        }
+    }
+    if fg.negotiate_usb_pd(20_000, 5_000) != Ok(UsbPdProfile::Pd20V)
+        || fg.usb_pd_profile.max_power_mw(fg.negotiated_ma) != 100_000
+        || fg.negotiate_usb_pd(12_000, 2_000).is_ok()
+    {
+        return false;
+    }
+    // Charge at +4000 mA for 900 seconds (900_000 ms) => +1000 mAh (+20% SOC => 70%)
+    fg.integrate_coulomb_sample(4_000, 900_000, 4_120, 315);
+    if fg.soc_pct != 70 || fg.current_ma != 4_000 || fg.temp_tenth_c != 315 {
+        return false;
+    }
+    // Discharge at -2000 mA for 900 seconds => -500 mAh (-10% SOC => 60%)
+    fg.integrate_coulomb_sample(-2_000, 900_000, 3_920, 298);
+    if fg.soc_pct != 60 || fg.current_ma != -2_000 {
+        return false;
+    }
+    // BQ27441 12-byte I2C register block decode (303.1 K = 30.0 C => 300 tenth-C, 88% SOC)
+    let mut bq_regs = [0u8; 12];
+    bq_regs[0..2].copy_from_slice(&3_031u16.to_le_bytes());
+    bq_regs[2..4].copy_from_slice(&4_180u16.to_le_bytes());
+    bq_regs[4..6].copy_from_slice(&(-450i16).to_le_bytes());
+    bq_regs[6..8].copy_from_slice(&4_400u16.to_le_bytes());
+    bq_regs[8..10].copy_from_slice(&5_000u16.to_le_bytes());
+    bq_regs[10..12].copy_from_slice(&88u16.to_le_bytes());
+    if fg.decode_bq27441_block(&bq_regs).is_err()
+        || fg.temp_tenth_c != 300
+        || fg.voltage_mv != 4_180
+        || fg.current_ma != -450
+        || fg.soc_pct != 88
+    {
+        return false;
+    }
+
+    // 6. Qualcomm QMI (QMI_NAS 5G NR / LTE + QMI_WDS IPv4/IPv6 PDN) & GSM 7-bit / UCS-2 SMS PDU
+    let mut qmi = CellularModemQmi::new();
+    let sys_req = qmi.build_nas_get_sys_info_req(1);
+    let sig_req = qmi.build_nas_get_sig_info_req(2);
+    if sys_req[0] != QMI_IF_TYPE_QMUX || sig_req[4] != QMI_SVC_NAS {
+        return false;
+    }
+    let sys_resp = CellularModemQmi::encode_nas_sys_info_resp(1, 1, QmiRat::Nr5gSa, true, 460, 0);
+    let sig_resp = CellularModemQmi::encode_nas_sig_info_resp(1, 2, -78, 22);
+    if qmi.process_qmux_frame(&sys_resp) != Ok((QMI_SVC_NAS, QMI_NAS_GET_SYS_INFO))
+        || qmi.process_qmux_frame(&sig_resp) != Ok((QMI_SVC_NAS, QMI_NAS_GET_SIG_INFO))
+        || !qmi.registered
+        || qmi.rat != QmiRat::Nr5gSa
+        || qmi.mcc != 460
+        || qmi.mnc != 0
+        || qmi.rsrp_dbm != -78
+        || qmi.sinr_db != 22
+    {
+        return false;
+    }
+    // Exercise LTE & 5G NSA RAT decoding as well
+    let nsa_resp = CellularModemQmi::encode_nas_sys_info_resp(1, 3, QmiRat::Nr5gNsa, true, 460, 1);
+    let lte_resp = CellularModemQmi::encode_nas_sys_info_resp(1, 4, QmiRat::Lte, true, 460, 11);
+    if qmi.process_qmux_frame(&nsa_resp).is_err()
+        || qmi.rat != QmiRat::Nr5gNsa
+        || qmi.process_qmux_frame(&lte_resp).is_err()
+        || qmi.rat != QmiRat::Lte
+    {
+        return false;
+    }
+
+    for fam in [
+        PdnIpFamily::Ipv4,
+        PdnIpFamily::Ipv6,
+        PdnIpFamily::DualStackIpv4v6,
+    ] {
+        let start_req = qmi.build_wds_start_network_req(10, "5gnet", fam);
+        if start_req[4] != QMI_SVC_WDS || qmi.bearer_state != PdnBearerState::Connecting {
+            return false;
+        }
+    }
+    let start_resp = CellularModemQmi::encode_wds_start_network_resp(2, 10, 0x55AA_1234);
+    let rt_req = qmi.build_wds_get_runtime_settings_req(11);
+    let v6_expected: [u8; 16] = [
+        0x24, 0x09, 0x89, 0x00, 0x00, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x88,
+    ];
+    let rt_resp = CellularModemQmi::encode_wds_runtime_settings_resp(
+        2,
+        11,
+        [10, 118, 42, 9],
+        v6_expected,
+        64,
+        1_500,
+    );
+    if rt_req[4] != QMI_SVC_WDS
+        || qmi.process_qmux_frame(&start_resp)
+            != Ok((QMI_SVC_WDS, QMI_WDS_START_NETWORK_INTERFACE))
+        || qmi.bearer_state != PdnBearerState::Connected
+        || qmi.pkt_data_handle != 0x55AA_1234
+        || qmi.process_qmux_frame(&rt_resp) != Ok((QMI_SVC_WDS, QMI_WDS_GET_RUNTIME_SETTINGS))
+        || qmi.ipv4_addr != [10, 118, 42, 9]
+        || qmi.ipv6_addr != v6_expected
+        || qmi.ipv6_prefix_len != 64
+        || qmi.mtu != 1_500
+    {
+        return false;
+    }
+    let stop_req = qmi.build_wds_stop_network_req(12);
+    let stop_resp = CellularModemQmi::encode_wds_stop_network_resp(2, 12);
+    if stop_req[4] != QMI_SVC_WDS
+        || qmi.process_qmux_frame(&stop_resp)
+            != Ok((QMI_SVC_WDS, QMI_WDS_STOP_NETWORK_INTERFACE))
+        || qmi.bearer_state != PdnBearerState::Disconnected
+    {
+        return false;
+    }
+
+    // 3GPP TS 23.038 standard GSM 7-bit vector: "hello" -> [0xE8, 0x32, 0x9B, 0xFD, 0x06]
+    let hello_packed = match pack_gsm7_septets("hello") {
+        Ok(p) => p,
+        Err(_) => return false,
+    };
+    if hello_packed.as_slice() != &[0xE8, 0x32, 0x9B, 0xFD, 0x06] {
+        return false;
+    }
+    let gsm_pdu = match encode_sms_submit_pdu(
+        "+8613800138000",
+        "WMOS 5G QMI READY",
+        SmsCodingScheme::Gsm7Bit,
+    ) {
+        Ok(p) => p,
+        Err(_) => return false,
+    };
+    let gsm_dec = match decode_sms_submit_pdu(&gsm_pdu) {
+        Ok(d) => d,
+        Err(_) => return false,
+    };
+    if gsm_dec.destination != "+8613800138000"
+        || gsm_dec.coding != SmsCodingScheme::Gsm7Bit
+        || gsm_dec.text != "WMOS 5G QMI READY"
+    {
+        return false;
+    }
+
+    let ucs2_pdu = match encode_sms_submit_pdu(
+        "+8613912345678",
+        "WMOS 5G 移动通信正常",
+        SmsCodingScheme::Ucs2,
+    ) {
+        Ok(p) => p,
+        Err(_) => return false,
+    };
+    let ucs2_dec = match decode_sms_submit_pdu(&ucs2_pdu) {
+        Ok(d) => d,
+        Err(_) => return false,
+    };
+    if ucs2_dec.destination != "+8613912345678"
+        || ucs2_dec.coding != SmsCodingScheme::Ucs2
+        || ucs2_dec.text != "WMOS 5G 移动通信正常"
+    {
+        return false;
+    }
+
+    true
 }

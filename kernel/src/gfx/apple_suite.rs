@@ -1,4 +1,4 @@
-//! Wave 1 (`v78.0.0`) Apple Daily-Driver Suite: Mail, Contacts, Weather, and Maps.
+//! Wave 1 (`v79.0.0`) Apple Daily-Driver Suite: Mail, Contacts, Weather, and Maps.
 //!
 //! Pure-integer `#![no_std]` Apple Liquid Glass Unified Workspace Window hosting four
 //! deeply interactive desktop apps with zero floating-point arithmetic:
@@ -765,7 +765,7 @@ Ready for final QEMU verification.";
 
         let seed5 = "From: User <user@wmos.dev>\r\n\
 To: Team <team@wmos.dev>\r\n\
-Subject: Release Notes Draft (v78.0.0)\r\n\
+Subject: Release Notes Draft (v79.0.0)\r\n\
 Date: Draft\r\n\
 Message-ID: <wmos-draft-005@wmos.dev>\r\n\
 \r\n\

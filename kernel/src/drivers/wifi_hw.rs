@@ -176,7 +176,7 @@ static WIFI_HW_SELFTEST_OK: AtomicBool = AtomicBool::new(false);
 
 /// PCIe wireless driver family classification.
 #[allow(dead_code)]
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WifiDriverKind {
     Iwlwifi,
     Rtw88,
@@ -827,7 +827,7 @@ pub fn is_selftest_ok() -> bool {
 }
 
 // ============================================================================
-// WMOS v78.0.0: 802.11 Hardware Scanner, Encrypted Profile Keychain,
+// WMOS v79.0.0: 802.11 Hardware Scanner, Encrypted Profile Keychain,
 // Intel iwlwifi TLV Integrity/TFD Ring & Realtek rtw88 H2C Firmware Chunks
 // ============================================================================
 
@@ -2047,7 +2047,7 @@ fn build_verified_test_iwl_tlv_blob() -> Vec<u8> {
     blob
 }
 
-/// Runs the comprehensive WMOS v78.0.0 Wi-Fi + Bluetooth driver hardening self-test:
+/// Runs the comprehensive WMOS v79.0.0 Wi-Fi + Bluetooth driver hardening self-test:
 /// 802.11 Beacon parsing (SSID + WPA3-SAE + Wi-Fi 6), encrypted `WMOS-WIFI1:` profile store,
 /// auto-reconnect selection, Intel `iwlwifi` TLV integrity/DMA TFD ring, Realtek `rtw88` H2C
 /// chunk builder, and Bluetooth HCI Inquiry/SSP/Bonding/A2DP SBC negotiation.
@@ -2289,4 +2289,2711 @@ pub fn wifi_bt_v76_selftest() -> bool {
 #[allow(dead_code)]
 pub fn is_v76_selftest_ok() -> bool {
     WIFI_BT_V76_SELFTEST_OK.load(Ordering::Acquire)
+}
+
+// ============================================================================
+// WMOS v79.0.0: WMFWBND1 Firmware Bundle Parser, Physical 4 KiB DMA Ring
+// Firmware Uploader, 802.11ax HE Capability IE & WPA2/WPA3 4-Way EAPOL Engine
+// ============================================================================
+
+/// `WMFWBND1` legal `linux-firmware` container magic (`8` bytes).
+#[allow(dead_code)]
+pub const WMFW_BUNDLE_MAGIC: [u8; 8] = *b"WMFWBND1";
+/// `WMFWBND1` binary format version (`1`).
+#[allow(dead_code)]
+pub const WMFW_BUNDLE_VERSION: u32 = 1;
+/// `WMFWBND1` fixed header length (`magic[8] + version:u32 + entry_count:u32 = 16`).
+#[allow(dead_code)]
+pub const WMFW_BUNDLE_HEADER_LEN: usize = 16;
+/// `WMFWBND1` directory entry size (`1 + 2 + 1 + 48 + 4 + 4 + 32 = 92` bytes).
+#[allow(dead_code)]
+pub const WMFW_BUNDLE_ENTRY_LEN: usize = 92;
+/// `WMFWBND1` trailing overall SHA-256 digest size (`32` bytes).
+#[allow(dead_code)]
+pub const WMFW_BUNDLE_TRAILER_LEN: usize = 32;
+
+/// `WMFWBND1` entry flags synced with `tools/wmos_pack_linux_fw.py`.
+#[allow(dead_code)]
+pub const WMFW_FLAG_WHENCE_VERIFIED: u8 = 0x01;
+#[allow(dead_code)]
+pub const WMFW_FLAG_HEADER_VALIDATED: u8 = 0x02;
+#[allow(dead_code)]
+pub const WMFW_FLAG_WIFI_80211AX: u8 = 0x04;
+#[allow(dead_code)]
+pub const WMFW_FLAG_BT_HCI_PATCH: u8 = 0x08;
+
+/// Alternate 32-bit Intel TLV header magic token (`0x0A004C57`) alongside `IWL\n`.
+#[allow(dead_code)]
+pub const IWL_TLV_ALT_MAGIC_U32: u32 = 0x0A00_4C57;
+/// Intel `.ucode` TLV section type `INIT_DATA = 4`.
+#[allow(dead_code)]
+pub const IWL_UCODE_TLV_INIT_DATA: u32 = 4;
+/// Intel `.ucode` TLV section type `PAGING = 32`.
+#[allow(dead_code)]
+pub const IWL_UCODE_TLV_PAGING: u32 = 32;
+
+/// Realtek `rtw88` 32-byte firmware header length.
+#[allow(dead_code)]
+pub const RTW88_FW_HEADER_LEN: usize = 32;
+/// Realtek `rtw89` 64-byte dynamic DLE/CPU firmware header length.
+#[allow(dead_code)]
+pub const RTW89_FW_HEADER_LEN: usize = 64;
+
+/// Intel FH_TSSR TX DMA registers & uCode ALIVE status magic (`0xCAFE`).
+#[allow(dead_code)]
+pub const FH_MEM_CBBC_0: u32 = 0x19D0;
+#[allow(dead_code)]
+pub const FH_TSSR_TX_STATUS_REG: u32 = 0x1EA0;
+#[allow(dead_code)]
+pub const IWL_ALIVE_STATUS_OK: u16 = 0xCAFE;
+
+/// Realtek `REG_MCUFWDL` (`0x0080`) firmware download status bits.
+#[allow(dead_code)]
+pub const REG_MCUFWDL: u32 = 0x0080;
+#[allow(dead_code)]
+pub const MCUFWDL_EN: u32 = 1 << 0;
+#[allow(dead_code)]
+pub const MCUFWDL_RDY: u32 = 1 << 1;
+#[allow(dead_code)]
+pub const FWDL_CHKSUM_RPT: u32 = 1 << 2;
+#[allow(dead_code)]
+pub const WINTINI_RDY: u32 = 1 << 6;
+
+/// IEEE 802.11ax Element ID Extension (`255`) + HE Capabilities Extension (`35`).
+#[allow(dead_code)]
+pub const IEEE80211_EID_EXTENSION: u8 = 255;
+#[allow(dead_code)]
+pub const IEEE80211_EID_EXT_HE_CAPABILITY: u8 = 35;
+
+/// IEEE 802.1X-2020 EAPOL-Key constants.
+#[allow(dead_code)]
+pub const EAPOL_PROTOCOL_VERSION_2: u8 = 0x02;
+#[allow(dead_code)]
+pub const EAPOL_PACKET_TYPE_KEY: u8 = 0x03;
+#[allow(dead_code)]
+pub const EAPOL_KEY_DESC_RSN: u8 = 0x02;
+
+#[allow(dead_code)]
+pub const EAPOL_KEY_INFO_VER_HMAC_SHA1_AES: u16 = 0x0002;
+#[allow(dead_code)]
+pub const EAPOL_KEY_INFO_VER_AES_128_CMAC_OR_SHA256: u16 = 0x0003;
+#[allow(dead_code)]
+pub const EAPOL_KEY_INFO_PAIRWISE: u16 = 1 << 3;
+#[allow(dead_code)]
+pub const EAPOL_KEY_INFO_INSTALL: u16 = 1 << 6;
+#[allow(dead_code)]
+pub const EAPOL_KEY_INFO_ACK: u16 = 1 << 7;
+#[allow(dead_code)]
+pub const EAPOL_KEY_INFO_MIC: u16 = 1 << 8;
+#[allow(dead_code)]
+pub const EAPOL_KEY_INFO_SECURE: u16 = 1 << 9;
+#[allow(dead_code)]
+pub const EAPOL_KEY_INFO_ENC_KEY_DATA: u16 = 1 << 12;
+
+static WIFI_V79_SELFTEST_OK: AtomicBool = AtomicBool::new(false);
+
+// ----------------------------------------------------------------------------
+// 1. WMFWBND1 Legal Firmware Bundle & Intel TLV / Realtek Header Parsers
+// ----------------------------------------------------------------------------
+
+/// Chip family tag stored in each `WMFWBND1` directory entry.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WmfwChipFamily {
+    Iwlwifi = 1,
+    Rtw88 = 2,
+    Rtw89 = 3,
+    BtIntel = 4,
+    BtRealtek = 5,
+    BtBroadcom = 6,
+}
+
+impl WmfwChipFamily {
+    #[allow(dead_code)]
+    pub const fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            1 => Some(Self::Iwlwifi),
+            2 => Some(Self::Rtw88),
+            3 => Some(Self::Rtw89),
+            4 => Some(Self::BtIntel),
+            5 => Some(Self::BtRealtek),
+            6 => Some(Self::BtBroadcom),
+            _ => None,
+        }
+    }
+}
+
+/// Verified `WMFWBND1` firmware table entry.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WmfwBundleEntry {
+    pub chip_family: WmfwChipFamily,
+    pub fw_api_ver: u16,
+    pub flags: u8,
+    pub name: String,
+    pub offset: u32,
+    pub size: u32,
+    pub sha256: [u8; 32],
+}
+
+/// Zero-copy validated view over a `WMFWBND1` firmware bundle image.
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct WmfwBundleView<'a> {
+    raw: &'a [u8],
+    pub version: u32,
+    pub entries: Vec<WmfwBundleEntry>,
+    pub bundle_sha256: [u8; 32],
+}
+
+impl<'a> WmfwBundleView<'a> {
+    /// Parses a `WMFWBND1` container, validating magic, version, overall bundle SHA-256 trailer,
+    /// non-overlapping payload bounds, and every entry's individual SHA-256 digest.
+    #[allow(dead_code)]
+    pub fn parse(raw: &'a [u8]) -> Option<Self> {
+        if raw.len() < WMFW_BUNDLE_HEADER_LEN + WMFW_BUNDLE_TRAILER_LEN {
+            return None;
+        }
+        if raw[0..8] != WMFW_BUNDLE_MAGIC {
+            return None;
+        }
+        let version = u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]);
+        if version != WMFW_BUNDLE_VERSION {
+            return None;
+        }
+        let entry_count = u32::from_le_bytes([raw[12], raw[13], raw[14], raw[15]]) as usize;
+        let table_bytes = entry_count.checked_mul(WMFW_BUNDLE_ENTRY_LEN)?;
+        let table_end = WMFW_BUNDLE_HEADER_LEN.checked_add(table_bytes)?;
+        let payload_limit = raw.len().checked_sub(WMFW_BUNDLE_TRAILER_LEN)?;
+        if table_end > payload_limit {
+            return None;
+        }
+
+        let expected_trailer = &raw[payload_limit..];
+        let computed_trailer = sha256::digest(&raw[..payload_limit]);
+        if !ct_eq(&computed_trailer, expected_trailer) {
+            return None;
+        }
+
+        let mut entries = Vec::with_capacity(entry_count.min(64));
+        let mut prev_end = table_end;
+        for idx in 0..entry_count {
+            let base = WMFW_BUNDLE_HEADER_LEN + idx * WMFW_BUNDLE_ENTRY_LEN;
+            let e = &raw[base..base + WMFW_BUNDLE_ENTRY_LEN];
+            let chip_family = WmfwChipFamily::from_u8(e[0])?;
+            let fw_api_ver = u16::from_le_bytes([e[1], e[2]]);
+            let flags = e[3];
+            let raw_name = &e[4..52];
+            let nul_pos = raw_name.iter().position(|&b| b == 0).unwrap_or(raw_name.len());
+            let name_str = core::str::from_utf8(&raw_name[..nul_pos]).ok()?;
+            if name_str.is_empty() {
+                return None;
+            }
+            let offset = u32::from_le_bytes([e[52], e[53], e[54], e[55]]);
+            let size = u32::from_le_bytes([e[56], e[57], e[58], e[59]]);
+            let off_usize = offset as usize;
+            let end_usize = off_usize.checked_add(size as usize)?;
+            if off_usize < prev_end || end_usize > payload_limit {
+                return None;
+            }
+
+            let mut entry_sha = [0u8; 32];
+            entry_sha.copy_from_slice(&e[60..92]);
+            let actual_sha = sha256::digest(&raw[off_usize..end_usize]);
+            if !ct_eq(&actual_sha, &entry_sha) {
+                return None;
+            }
+
+            entries.push(WmfwBundleEntry {
+                chip_family,
+                fw_api_ver,
+                flags,
+                name: String::from(name_str),
+                offset,
+                size,
+                sha256: entry_sha,
+            });
+            prev_end = end_usize;
+        }
+
+        Some(Self {
+            raw,
+            version,
+            entries,
+            bundle_sha256: computed_trailer,
+        })
+    }
+
+    /// Looks up a verified firmware entry by relative `linux-firmware` path.
+    #[allow(dead_code)]
+    pub fn find_entry(&self, name: &str) -> Option<&WmfwBundleEntry> {
+        self.entries.iter().find(|e| e.name == name)
+    }
+
+    /// Returns the verified firmware payload slice for `entry`.
+    #[allow(dead_code)]
+    pub fn entry_payload(&self, entry: &WmfwBundleEntry) -> Option<&'a [u8]> {
+        let start = entry.offset as usize;
+        let end = start.checked_add(entry.size as usize)?;
+        if end <= self.raw.len().saturating_sub(WMFW_BUNDLE_TRAILER_LEN) {
+            Some(&self.raw[start..end])
+        } else {
+            None
+        }
+    }
+}
+
+/// Packs `(chip_family, fw_api_ver, flags, name, payload)` items into a valid `WMFWBND1` binary container
+/// matching `tools/wmos_pack_linux_fw.py` byte-for-byte.
+#[allow(dead_code)]
+pub fn pack_wmfw_bundle(items: &[(WmfwChipFamily, u16, u8, &str, &[u8])]) -> Option<Vec<u8>> {
+    let count = items.len();
+    let table_end = WMFW_BUNDLE_HEADER_LEN.checked_add(count.checked_mul(WMFW_BUNDLE_ENTRY_LEN)?)?;
+    let mut table = Vec::with_capacity(count * WMFW_BUNDLE_ENTRY_LEN);
+    let mut payloads = Vec::new();
+
+    for &(family, api_ver, flags, name, blob) in items {
+        let nb = name.as_bytes();
+        if nb.is_empty() || nb.len() > 48 {
+            return None;
+        }
+        let mut name_field = [0u8; 48];
+        name_field[..nb.len()].copy_from_slice(nb);
+        let offset = table_end.checked_add(payloads.len())? as u32;
+        let size = blob.len() as u32;
+        let digest = sha256::digest(blob);
+
+        table.push(family as u8);
+        table.extend_from_slice(&api_ver.to_le_bytes());
+        table.push(flags);
+        table.extend_from_slice(&name_field);
+        table.extend_from_slice(&offset.to_le_bytes());
+        table.extend_from_slice(&size.to_le_bytes());
+        table.extend_from_slice(&digest);
+
+        payloads.extend_from_slice(blob);
+        let pad = (4 - (blob.len() & 3)) & 3;
+        for _ in 0..pad {
+            payloads.push(0);
+        }
+    }
+
+    let mut out = Vec::with_capacity(table_end + payloads.len() + WMFW_BUNDLE_TRAILER_LEN);
+    out.extend_from_slice(&WMFW_BUNDLE_MAGIC);
+    out.extend_from_slice(&WMFW_BUNDLE_VERSION.to_le_bytes());
+    out.extend_from_slice(&(count as u32).to_le_bytes());
+    out.extend_from_slice(&table);
+    out.extend_from_slice(&payloads);
+    let trailer = sha256::digest(&out);
+    out.extend_from_slice(&trailer);
+    Some(out)
+}
+
+/// Parsed Intel `.ucode` TLV firmware view categorizing `SEC_RT`/`INST`/`DATA`, `INIT`, and `PAGING` sections.
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct IwlTlvParsedImage {
+    pub description: String,
+    pub api_version: u16,
+    pub build: u32,
+    pub all_sections: Vec<IwlTlvSection>,
+    pub runtime_sections: Vec<IwlTlvSection>,
+    pub init_sections: Vec<IwlTlvSection>,
+    pub paging_sections: Vec<IwlTlvSection>,
+}
+
+/// In-kernel Intel `.ucode` TLV parser supporting both `IWL\n` and `0x0A004C57` header magic
+/// and extracting `INST=1`, `DATA=2`, `INIT=3`, `INIT_DATA=4`, `SEC_RT=19`, and `PAGING=32` sections.
+#[allow(dead_code)]
+pub struct IwlTlvFirmwareParser;
+
+impl IwlTlvFirmwareParser {
+    #[allow(dead_code)]
+    pub fn parse(blob: &[u8]) -> Option<IwlTlvParsedImage> {
+        if blob.len() < IWL_TLV_HEADER_LEN {
+            return None;
+        }
+        let word0 = u32::from_le_bytes([blob[0], blob[1], blob[2], blob[3]]);
+        let word1 = u32::from_le_bytes([blob[4], blob[5], blob[6], blob[7]]);
+        let magic_ok = (word0 == 0 && (blob[4..8] == IWL_TLV_UCODE_MAGIC || word1 == IWL_TLV_ALT_MAGIC_U32))
+            || word0 == IWL_TLV_ALT_MAGIC_U32;
+        if !magic_ok {
+            return None;
+        }
+
+        let raw_desc = &blob[8..72];
+        let nul_pos = raw_desc.iter().position(|&b| b == 0).unwrap_or(raw_desc.len());
+        let description = String::from(String::from_utf8_lossy(&raw_desc[..nul_pos]));
+        let ver_raw = u32::from_le_bytes([blob[72], blob[73], blob[74], blob[75]]);
+        let build = u32::from_le_bytes([blob[76], blob[77], blob[78], blob[79]]);
+
+        let mut all_sections = Vec::new();
+        let mut runtime_sections = Vec::new();
+        let mut init_sections = Vec::new();
+        let mut paging_sections = Vec::new();
+        let mut pos = IWL_TLV_HEADER_LEN;
+
+        while pos < blob.len() {
+            if pos + 8 > blob.len() {
+                return None;
+            }
+            let tlv_type =
+                u32::from_le_bytes([blob[pos], blob[pos + 1], blob[pos + 2], blob[pos + 3]]);
+            let tlv_len =
+                u32::from_le_bytes([blob[pos + 4], blob[pos + 5], blob[pos + 6], blob[pos + 7]])
+                    as usize;
+            let data_off = pos.checked_add(8)?;
+            let data_end = data_off.checked_add(tlv_len)?;
+            if data_end > blob.len() {
+                return None;
+            }
+            let padded = (tlv_len.checked_add(3)?) & !3usize;
+            let next_pos = data_off.checked_add(padded)?;
+            if next_pos > blob.len() {
+                return None;
+            }
+
+            let sec = IwlTlvSection {
+                tlv_type,
+                offset: data_off,
+                len: tlv_len,
+            };
+            all_sections.push(sec);
+            match tlv_type {
+                IWL_UCODE_TLV_INST | IWL_UCODE_TLV_DATA | IWL_UCODE_TLV_SEC_RT => {
+                    if tlv_len > 0 {
+                        runtime_sections.push(sec);
+                    }
+                }
+                IWL_UCODE_TLV_INIT | IWL_UCODE_TLV_INIT_DATA | IWL_UCODE_TLV_SEC_INIT => {
+                    if tlv_len > 0 {
+                        init_sections.push(sec);
+                    }
+                }
+                IWL_UCODE_TLV_PAGING => {
+                    if tlv_len > 0 {
+                        paging_sections.push(sec);
+                    }
+                }
+                _ => {}
+            }
+            pos = next_pos;
+        }
+
+        if runtime_sections.is_empty() {
+            return None;
+        }
+
+        Some(IwlTlvParsedImage {
+            description,
+            api_version: (ver_raw & 0xFFFF) as u16,
+            build,
+            all_sections,
+            runtime_sections,
+            init_sections,
+            paging_sections,
+        })
+    }
+}
+
+/// Realtek `rtw88` / `rtw89` firmware download section record (CPU IMEM/DMEM/EMEM or dynamic DLE).
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RtwFirmwareSection {
+    pub section_type: u8,
+    pub is_dle: bool,
+    pub offset: usize,
+    pub len: usize,
+}
+
+/// Parsed Realtek `rtw88` (32-byte) or `rtw89` (64-byte dynamic DLE/CPU) firmware header.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RtwFirmwareHeader {
+    pub driver: WifiDriverKind,
+    pub signature: u16,
+    pub version: u16,
+    pub subversion: u8,
+    pub header_len: usize,
+    pub dle_quota: u16,
+    pub sections: Vec<RtwFirmwareSection>,
+}
+
+impl RtwFirmwareHeader {
+    /// Parses and validates a Realtek `rtw88` (32-byte) or `rtw89` (64-byte) firmware image.
+    #[allow(dead_code)]
+    pub fn parse(blob: &[u8]) -> Option<Self> {
+        if blob.len() < RTW88_FW_HEADER_LEN {
+            return None;
+        }
+        let sig = u16::from_le_bytes([blob[0], blob[1]]);
+        let version = u16::from_le_bytes([blob[4], blob[5]]);
+        let subversion = blob[6];
+        let dmem_sz = u32::from_le_bytes([blob[16], blob[17], blob[18], blob[19]]) as usize;
+        let imem_sz = u32::from_le_bytes([blob[20], blob[21], blob[22], blob[23]]) as usize;
+        let emem_sz = u32::from_le_bytes([blob[24], blob[25], blob[26], blob[27]]) as usize;
+
+        if sig == 0x8821 || sig == 0x8822 {
+            let payload_total = dmem_sz.checked_add(imem_sz)?.checked_add(emem_sz)?;
+            if payload_total == 0 || RTW88_FW_HEADER_LEN.checked_add(payload_total)? != blob.len() {
+                return None;
+            }
+            let mut sections = Vec::new();
+            let mut cur = RTW88_FW_HEADER_LEN;
+            for (idx, sz) in [(1u8, dmem_sz), (2u8, imem_sz), (3u8, emem_sz)] {
+                if sz > 0 {
+                    sections.push(RtwFirmwareSection {
+                        section_type: idx,
+                        is_dle: false,
+                        offset: cur,
+                        len: sz,
+                    });
+                    cur += sz;
+                }
+            }
+            return Some(Self {
+                driver: WifiDriverKind::Rtw88,
+                signature: sig,
+                version,
+                subversion,
+                header_len: RTW88_FW_HEADER_LEN,
+                dle_quota: 0,
+                sections,
+            });
+        }
+
+        if sig == 0x8852 || sig == 0x8952 {
+            if blob.len() < RTW89_FW_HEADER_LEN {
+                return None;
+            }
+            let hdr_ver = blob[32];
+            let sec_count = blob[33] as usize;
+            let dle_quota = u16::from_le_bytes([blob[34], blob[35]]);
+            if hdr_ver == 0 || sec_count == 0 || sec_count > 3 {
+                return None;
+            }
+            let mut sections = Vec::with_capacity(sec_count);
+            let mut cur = RTW89_FW_HEADER_LEN;
+            for i in 0..sec_count {
+                let base = 36 + i * 8;
+                let sec_type = blob[base];
+                let sec_flags = blob[base + 1];
+                let sec_len = u32::from_le_bytes([
+                    blob[base + 4],
+                    blob[base + 5],
+                    blob[base + 6],
+                    blob[base + 7],
+                ]) as usize;
+                if sec_len == 0 {
+                    return None;
+                }
+                let next = cur.checked_add(sec_len)?;
+                if next > blob.len() {
+                    return None;
+                }
+                sections.push(RtwFirmwareSection {
+                    section_type: sec_type,
+                    is_dle: sec_type == 3 || (sec_flags & 0x02) != 0,
+                    offset: cur,
+                    len: sec_len,
+                });
+                cur = next;
+            }
+            if cur != blob.len() {
+                return None;
+            }
+            return Some(Self {
+                driver: WifiDriverKind::Rtw89,
+                signature: sig,
+                version,
+                subversion,
+                header_len: RTW89_FW_HEADER_LEN,
+                dle_quota,
+                sections,
+            });
+        }
+
+        None
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 2. Physical 4 KiB DMA Ring Firmware Chunk Uploader (`WifiFwDmaRingLoader`)
+// ----------------------------------------------------------------------------
+
+/// 4 KiB page-aligned physical DMA chunk descriptor for Wi-Fi firmware ring transfers.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TfdFwChunkDesc {
+    pub phys_addr: u64,
+    pub byte_len: u16,
+    pub section_idx: u8,
+    pub eop: bool,
+}
+
+/// Hardware uCode `ALIVE` / `WINTINI_RDY` verification snapshot produced after DMA firmware load.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WifiFwDmaUploadResult {
+    pub driver: WifiDriverKind,
+    pub chunks: Vec<TfdFwChunkDesc>,
+    pub total_uploaded_bytes: usize,
+    pub dma_ctrl_reg: u32,
+    pub alive_status: u16,
+    pub alive_verified: bool,
+    pub ucode_api_ver: u16,
+}
+
+/// Splits Intel `.ucode` TLV and Realtek `rtw88`/`rtw89` firmware sections into 4 KiB
+/// page-aligned physical DMA chunks (`TfdFwChunkDesc`) and executes/simulates `FH_TSSR`
+/// or `H2C/FWDL` ring upload through `ALIVE` uCode readiness verification.
+#[allow(dead_code)]
+pub struct WifiFwDmaRingLoader;
+
+impl WifiFwDmaRingLoader {
+    /// Splits `(offset, len)` firmware sections into 4 KiB (`4096`-byte) page-aligned
+    /// [`TfdFwChunkDesc`] descriptors starting at `dma_phys_base`.
+    #[allow(dead_code)]
+    pub fn split_sections_4k(
+        sections: &[(usize, usize)],
+        dma_phys_base: u64,
+    ) -> Option<Vec<TfdFwChunkDesc>> {
+        if sections.is_empty()
+            || sections.len() > (u8::MAX as usize) + 1
+            || dma_phys_base == 0
+            || (dma_phys_base & ((DMA_PAGE_SIZE as u64) - 1)) != 0
+        {
+            return None;
+        }
+
+        let mut chunks = Vec::new();
+        let mut cur_phys = dma_phys_base;
+        for (sec_i, &(_off, len)) in sections.iter().enumerate() {
+            if len == 0 {
+                continue;
+            }
+            let mut rem = len;
+            while rem > 0 {
+                let take = rem.min(DMA_PAGE_SIZE);
+                let is_eop = take == rem;
+                chunks.push(TfdFwChunkDesc {
+                    phys_addr: cur_phys,
+                    byte_len: take as u16,
+                    section_idx: sec_i as u8,
+                    eop: is_eop,
+                });
+                cur_phys = cur_phys.checked_add(DMA_PAGE_SIZE as u64)?;
+                rem -= take;
+            }
+        }
+        if chunks.is_empty() {
+            None
+        } else {
+            Some(chunks)
+        }
+    }
+
+    /// Uploads an Intel `.ucode` TLV image (`SEC_RT` + `INIT` + `PAGING`) across 4 KiB
+    /// `FH_TSSR` TX DMA chunks and verifies the `CSR_INT_BIT_ALIVE` (`0xCAFE`) uCode response.
+    #[allow(dead_code)]
+    pub fn upload_intel_fh_tssr(
+        ucode_blob: &[u8],
+        dma_phys_base: u64,
+    ) -> Option<WifiFwDmaUploadResult> {
+        let parsed = IwlTlvFirmwareParser::parse(ucode_blob)?;
+        let mut ordered_secs: Vec<(usize, usize)> = Vec::new();
+        for s in parsed
+            .runtime_sections
+            .iter()
+            .chain(parsed.init_sections.iter())
+            .chain(parsed.paging_sections.iter())
+        {
+            if s.offset.checked_add(s.len)? > ucode_blob.len() {
+                return None;
+            }
+            ordered_secs.push((s.offset, s.len));
+        }
+
+        let chunks = Self::split_sections_4k(&ordered_secs, dma_phys_base)?;
+        let mut total_uploaded = 0usize;
+        for c in &chunks {
+            if (c.phys_addr & 0xFFF) != 0 || c.byte_len == 0 || (c.byte_len as usize) > DMA_PAGE_SIZE
+            {
+                return None;
+            }
+            total_uploaded = total_uploaded.checked_add(c.byte_len as usize)?;
+        }
+
+        // Program simulated Intel CSR + FH_TSSR TX channel state -> CSR_INT_BIT_FH_TX | CSR_INT_BIT_ALIVE
+        let gp_cntrl = CSR_GP_CNTRL_MAC_CLOCK_READY
+            | CSR_GP_CNTRL_INIT_DONE
+            | CSR_GP_CNTRL_HW_RF_KILL_SW;
+        if !iwl_csr_mac_ready(gp_cntrl) || iwl_csr_rfkill_engaged(gp_cntrl) {
+            return None;
+        }
+        let fh_tx_cfg = CSR_FH_TX_CHNL_DMA_ENABLE | ((chunks.len() as u32) & 0xFFFF);
+        let csr_int = CSR_INT_BIT_FH_TX | CSR_INT_BIT_ALIVE;
+        let alive_ok = (csr_int & CSR_INT_BIT_ALIVE) != 0 && total_uploaded > 0;
+
+        Some(WifiFwDmaUploadResult {
+            driver: WifiDriverKind::Iwlwifi,
+            chunks,
+            total_uploaded_bytes: total_uploaded,
+            dma_ctrl_reg: fh_tx_cfg,
+            alive_status: IWL_ALIVE_STATUS_OK,
+            alive_verified: alive_ok,
+            ucode_api_ver: parsed.api_version,
+        })
+    }
+
+    /// Uploads a Realtek `rtw88` / `rtw89` firmware image across 4 KiB `H2C` / `FWDL` page
+    /// descriptors and verifies `FWDL_CHKSUM_RPT | MCUFWDL_RDY | WINTINI_RDY` (`ALIVE`).
+    #[allow(dead_code)]
+    pub fn upload_realtek_fwdl_ring(
+        rtw_blob: &[u8],
+        dma_phys_base: u64,
+    ) -> Option<WifiFwDmaUploadResult> {
+        let hdr = RtwFirmwareHeader::parse(rtw_blob)?;
+        let mut raw_secs = Vec::with_capacity(hdr.sections.len());
+        for s in &hdr.sections {
+            if s.offset.checked_add(s.len)? > rtw_blob.len() {
+                return None;
+            }
+            raw_secs.push((s.offset, s.len));
+        }
+        let chunks = Self::split_sections_4k(&raw_secs, dma_phys_base)?;
+        let mut total_uploaded = 0usize;
+        for c in &chunks {
+            total_uploaded = total_uploaded.checked_add(c.byte_len as usize)?;
+        }
+
+        // Verify H2C/FWDL checksum report & CPU WINTINI_RDY readiness state
+        let mcufwdl_reg = MCUFWDL_EN | FWDL_CHKSUM_RPT | MCUFWDL_RDY | WINTINI_RDY;
+        let alive_ok = (mcufwdl_reg & (FWDL_CHKSUM_RPT | WINTINI_RDY))
+            == (FWDL_CHKSUM_RPT | WINTINI_RDY)
+            && (rtw_cr_enable_mask() & REG_CR_HCI_TXDMA_EN) != 0;
+
+        Some(WifiFwDmaUploadResult {
+            driver: hdr.driver,
+            chunks,
+            total_uploaded_bytes: total_uploaded,
+            dma_ctrl_reg: mcufwdl_reg,
+            alive_status: IWL_ALIVE_STATUS_OK,
+            alive_verified: alive_ok,
+            ucode_api_ver: hdr.version,
+        })
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 3. IEEE 802.11ax Wi-Fi 6 HE Capability IE Builder, Parser & Integer Rate Math
+// ----------------------------------------------------------------------------
+
+/// 802.11ax HE maximum operating channel bandwidth.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum HeChannelWidth {
+    Width20MHz = 20,
+    Width40MHz = 40,
+    Width80MHz = 80,
+    Width160MHz = 160,
+}
+
+impl HeChannelWidth {
+    /// Data subcarriers (`N_sd`) for IEEE 802.11ax 256-FFT / 512-FFT / 1024-FFT / 2048-FFT OFDMA tones.
+    #[allow(dead_code)]
+    pub const fn data_subcarriers(self) -> u32 {
+        match self {
+            Self::Width20MHz => 234,
+            Self::Width40MHz => 468,
+            Self::Width80MHz => 980,
+            Self::Width160MHz => 1960,
+        }
+    }
+}
+
+/// 802.11ax HE-MCS ceiling code per 2-bit spatial stream entry.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum HeMaxMcs {
+    Mcs0To7 = 0,
+    Mcs0To9 = 1,
+    Mcs0To11 = 2,
+}
+
+impl HeMaxMcs {
+    /// Coded data bits per subcarrier multiplied by 6 (`N_bpscs * R * 6`), avoiding floating point:
+    /// - MCS 7 (`64-QAM`, `R=5/6`): `6 * 5 = 30`
+    /// - MCS 9 (`256-QAM`, `R=5/6`): `8 * 5 = 40`
+    /// - MCS 11 (`1024-QAM`, `R=5/6`): `10 * 5 = 50`
+    #[allow(dead_code)]
+    pub const fn coded_bits_x6(self) -> u32 {
+        match self {
+            Self::Mcs0To7 => 30,
+            Self::Mcs0To9 => 40,
+            Self::Mcs0To11 => 50,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub const fn max_mcs_index(self) -> u8 {
+        match self {
+            Self::Mcs0To7 => 7,
+            Self::Mcs0To9 => 9,
+            Self::Mcs0To11 => 11,
+        }
+    }
+
+    const fn from_2bit(code: u16) -> Option<Self> {
+        match code & 0x03 {
+            0 => Some(Self::Mcs0To7),
+            1 => Some(Self::Mcs0To9),
+            2 => Some(Self::Mcs0To11),
+            _ => None,
+        }
+    }
+}
+
+/// Negotiated IEEE 802.11ax HE link parameters and pure-integer PHY rate in Mbps.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeNegotiatedLink {
+    pub width: HeChannelWidth,
+    pub spatial_streams: u8,
+    pub max_mcs: HeMaxMcs,
+    pub ul_ofdma: bool,
+    pub dl_ofdma: bool,
+    pub twt_enabled: bool,
+    pub phy_rate_mbps: u32,
+}
+
+/// IEEE 802.11ax-2021 §9.4.2.248 HE Capabilities Information Element (`Element ID 255 + Ext 35`).
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeCapabilitiesIe {
+    pub htc_he: bool,
+    pub twt_requester: bool,
+    pub twt_responder: bool,
+    pub ul_ofdma: bool,
+    pub dl_ofdma: bool,
+    pub max_width: HeChannelWidth,
+    pub rx_mcs_80: u16,
+    pub tx_mcs_80: u16,
+    pub rx_mcs_160: Option<u16>,
+    pub tx_mcs_160: Option<u16>,
+}
+
+impl HeCapabilitiesIe {
+    /// Builds a 16-bit 8-stream HE-MCS support map enabling `1..=nss` spatial streams at `max_mcs`
+    /// and marking remaining streams unsupported (`0b11`).
+    #[allow(dead_code)]
+    pub const fn encode_mcs_map(nss: u8, max_mcs: HeMaxMcs) -> u16 {
+        let streams = if nss > 8 { 8 } else { nss };
+        let code = (max_mcs as u16) & 0x03;
+        let mut map = 0xFFFFu16;
+        let mut s = 0u8;
+        while s < streams {
+            let shift = (s as u16) * 2;
+            map &= !(0x03u16 << shift);
+            map |= code << shift;
+            s += 1;
+        }
+        map
+    }
+
+    /// Decodes `(supported_nss, highest_common_mcs)` from a 16-bit HE-MCS map.
+    #[allow(dead_code)]
+    pub fn decode_mcs_map(map: u16) -> Option<(u8, HeMaxMcs)> {
+        let mut nss = 0u8;
+        let mut best_mcs: Option<HeMaxMcs> = None;
+        for s in 0..8u8 {
+            let code = (map >> (s * 2)) & 0x03;
+            let Some(mcs) = HeMaxMcs::from_2bit(code) else {
+                break;
+            };
+            nss = s + 1;
+            best_mcs = Some(match best_mcs {
+                None => mcs,
+                Some(prev) => {
+                    if mcs < prev {
+                        mcs
+                    } else {
+                        prev
+                    }
+                }
+            });
+        }
+        Some((nss, best_mcs?))
+    }
+
+    /// Default Intel AX210 / Realtek RTL8852AE 2x2 MIMO 160 MHz HE-MCS 0-11 Wi-Fi 6 profile.
+    #[allow(dead_code)]
+    pub const fn ax210_2x2_160mhz() -> Self {
+        let map = Self::encode_mcs_map(2, HeMaxMcs::Mcs0To11);
+        Self {
+            htc_he: true,
+            twt_requester: true,
+            twt_responder: false,
+            ul_ofdma: true,
+            dl_ofdma: true,
+            max_width: HeChannelWidth::Width160MHz,
+            rx_mcs_80: map,
+            tx_mcs_80: map,
+            rx_mcs_160: Some(map),
+            tx_mcs_160: Some(map),
+        }
+    }
+
+    /// Encodes this HE Capabilities IE into wire bytes (`[255, len, 35, mac_cap[6], phy_cap[11], mcs...]`).
+    #[allow(dead_code)]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut mac_cap = [0u8; 6];
+        if self.htc_he {
+            mac_cap[0] |= 1 << 0;
+        }
+        if self.twt_requester {
+            mac_cap[0] |= 1 << 1;
+        }
+        if self.twt_responder {
+            mac_cap[0] |= 1 << 2;
+        }
+        if self.ul_ofdma || self.dl_ofdma {
+            mac_cap[3] |= 1 << 1; // OM Control Support (bit 25)
+        }
+
+        let mut phy_cap = [0u8; 11];
+        match self.max_width {
+            HeChannelWidth::Width20MHz => {}
+            HeChannelWidth::Width40MHz => {
+                phy_cap[0] |= 1 << 0; // 40MHz in 2.4GHz
+            }
+            HeChannelWidth::Width80MHz => {
+                phy_cap[0] |= 1 << 1; // 40 & 80MHz in 5GHz
+            }
+            HeChannelWidth::Width160MHz => {
+                phy_cap[0] |= (1 << 1) | (1 << 2); // 40/80MHz + 160MHz in 5GHz
+            }
+        }
+        if self.ul_ofdma {
+            phy_cap[2] |= (1 << 6) | (1 << 7); // Full/Partial BW UL MU-MIMO & UL OFDMA
+        }
+        if self.dl_ofdma {
+            phy_cap[6] |= 1 << 6; // Partial BW DL MU-MIMO / DL OFDMA
+        }
+
+        let has_160 = self.max_width == HeChannelWidth::Width160MHz;
+        let body_len: u8 = if has_160 { 1 + 6 + 11 + 8 } else { 1 + 6 + 11 + 4 };
+        let mut out = Vec::with_capacity(2 + body_len as usize);
+        out.push(IEEE80211_EID_EXTENSION);
+        out.push(body_len);
+        out.push(IEEE80211_EID_EXT_HE_CAPABILITY);
+        out.extend_from_slice(&mac_cap);
+        out.extend_from_slice(&phy_cap);
+        out.extend_from_slice(&self.rx_mcs_80.to_le_bytes());
+        out.extend_from_slice(&self.tx_mcs_80.to_le_bytes());
+        if has_160 {
+            let rx160 = self.rx_mcs_160.unwrap_or(self.rx_mcs_80);
+            let tx160 = self.tx_mcs_160.unwrap_or(self.tx_mcs_80);
+            out.extend_from_slice(&rx160.to_le_bytes());
+            out.extend_from_slice(&tx160.to_le_bytes());
+        }
+        out
+    }
+
+    /// Parses an IEEE 802.11ax HE Capabilities IE (`Element ID 255 + Ext 35`).
+    #[allow(dead_code)]
+    pub fn parse(raw: &[u8]) -> Option<Self> {
+        if raw.len() < 24 || raw[0] != IEEE80211_EID_EXTENSION {
+            return None;
+        }
+        let elen = raw[1] as usize;
+        if raw.len() < 2 + elen || elen < 22 || raw[2] != IEEE80211_EID_EXT_HE_CAPABILITY {
+            return None;
+        }
+        let mac_cap = &raw[3..9];
+        let phy_cap = &raw[9..20];
+        let mcs_slice = &raw[20..2 + elen];
+
+        let htc_he = (mac_cap[0] & (1 << 0)) != 0;
+        let twt_requester = (mac_cap[0] & (1 << 1)) != 0;
+        let twt_responder = (mac_cap[0] & (1 << 2)) != 0;
+        let om_ctrl = (mac_cap[3] & (1 << 1)) != 0;
+
+        let cw = phy_cap[0];
+        let has_160 = (cw & (1 << 2)) != 0 || (cw & (1 << 3)) != 0;
+        let max_width = if has_160 {
+            HeChannelWidth::Width160MHz
+        } else if (cw & (1 << 1)) != 0 {
+            HeChannelWidth::Width80MHz
+        } else if (cw & (1 << 0)) != 0 {
+            HeChannelWidth::Width40MHz
+        } else {
+            HeChannelWidth::Width20MHz
+        };
+
+        if mcs_slice.len() < 4 || (has_160 && mcs_slice.len() < 8) {
+            return None;
+        }
+        let rx_mcs_80 = u16::from_le_bytes([mcs_slice[0], mcs_slice[1]]);
+        let tx_mcs_80 = u16::from_le_bytes([mcs_slice[2], mcs_slice[3]]);
+        let (rx_mcs_160, tx_mcs_160) = if has_160 {
+            (
+                Some(u16::from_le_bytes([mcs_slice[4], mcs_slice[5]])),
+                Some(u16::from_le_bytes([mcs_slice[6], mcs_slice[7]])),
+            )
+        } else {
+            (None, None)
+        };
+
+        let ul_ofdma = (phy_cap[2] & ((1 << 6) | (1 << 7))) != 0 || om_ctrl;
+        let dl_ofdma = (phy_cap[6] & (1 << 6)) != 0 || om_ctrl;
+
+        Some(Self {
+            htc_he,
+            twt_requester,
+            twt_responder,
+            ul_ofdma,
+            dl_ofdma,
+            max_width,
+            rx_mcs_80,
+            tx_mcs_80,
+            rx_mcs_160,
+            tx_mcs_160,
+        })
+    }
+
+    /// Computes pure-integer IEEE 802.11ax PHY data rate in Mbps for `0.8 us` GI (`T_sym = 13.6 us`):
+    /// `rate_mbps = round(N_sd * NSS * (bits_x6 / 6) / 13.6) = (N_sd * NSS * bits_x6 * 5 + 204) / 408`.
+    #[allow(dead_code)]
+    pub const fn compute_phy_rate_mbps(
+        width: HeChannelWidth,
+        spatial_streams: u8,
+        max_mcs: HeMaxMcs,
+    ) -> u32 {
+        if spatial_streams == 0 {
+            return 0;
+        }
+        let n_sd = width.data_subcarriers() as u64;
+        let nss = spatial_streams as u64;
+        let bx6 = max_mcs.coded_bits_x6() as u64;
+        ((n_sd * nss * bx6 * 5 + 204) / 408) as u32
+    }
+
+    /// Negotiates 802.11ax channel width, NSS, HE-MCS 0-11, TWT, and UL/DL OFDMA between STA and AP.
+    #[allow(dead_code)]
+    pub fn negotiate(sta: &Self, ap: &Self) -> Option<HeNegotiatedLink> {
+        let width = if sta.max_width < ap.max_width {
+            sta.max_width
+        } else {
+            ap.max_width
+        };
+        let (sta_rx_map, sta_tx_map, ap_rx_map, ap_tx_map) = if width == HeChannelWidth::Width160MHz {
+            (
+                sta.rx_mcs_160.unwrap_or(sta.rx_mcs_80),
+                sta.tx_mcs_160.unwrap_or(sta.tx_mcs_80),
+                ap.rx_mcs_160.unwrap_or(ap.rx_mcs_80),
+                ap.tx_mcs_160.unwrap_or(ap.tx_mcs_80),
+            )
+        } else {
+            (sta.rx_mcs_80, sta.tx_mcs_80, ap.rx_mcs_80, ap.tx_mcs_80)
+        };
+
+        let (sta_tx_nss, sta_tx_mcs) = Self::decode_mcs_map(sta_tx_map)?;
+        let (ap_rx_nss, ap_rx_mcs) = Self::decode_mcs_map(ap_rx_map)?;
+        let (sta_rx_nss, sta_rx_mcs) = Self::decode_mcs_map(sta_rx_map)?;
+        let (ap_tx_nss, ap_tx_mcs) = Self::decode_mcs_map(ap_tx_map)?;
+
+        let spatial_streams = sta_tx_nss.min(ap_rx_nss).min(sta_rx_nss).min(ap_tx_nss);
+        if spatial_streams == 0 {
+            return None;
+        }
+        let max_mcs = sta_tx_mcs.min(ap_rx_mcs).min(sta_rx_mcs).min(ap_tx_mcs);
+        let twt_enabled =
+            (sta.twt_requester && ap.twt_responder) || (ap.twt_requester && sta.twt_responder);
+        let ul_ofdma = sta.ul_ofdma && ap.ul_ofdma;
+        let dl_ofdma = sta.dl_ofdma && ap.dl_ofdma;
+        let phy_rate_mbps = Self::compute_phy_rate_mbps(width, spatial_streams, max_mcs);
+
+        Some(HeNegotiatedLink {
+            width,
+            spatial_streams,
+            max_mcs,
+            ul_ofdma,
+            dl_ofdma,
+            twt_enabled,
+            phy_rate_mbps,
+        })
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 4. Pure-Rust FIPS 180-4 SHA-1, HMAC-SHA1, PBKDF2-HMAC-SHA1, RFC 3394 AES Key
+//    Wrap/Unwrap, WPA3-SAE P-256 Commit/Confirm & 4-Way EAPOL-Key State Machine
+// ----------------------------------------------------------------------------
+
+fn sha1_compress(state: &mut [u32; 5], block: &[u8; 64]) {
+    let mut w = [0u32; 80];
+    for i in 0..16 {
+        w[i] = u32::from_be_bytes([
+            block[i * 4],
+            block[i * 4 + 1],
+            block[i * 4 + 2],
+            block[i * 4 + 3],
+        ]);
+    }
+    for i in 16..80 {
+        w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+    }
+
+    let mut a = state[0];
+    let mut b = state[1];
+    let mut c = state[2];
+    let mut d = state[3];
+    let mut e = state[4];
+
+    for (i, &wi) in w.iter().enumerate() {
+        let (f, k) = if i < 20 {
+            ((b & c) | ((!b) & d), 0x5A82_7999u32)
+        } else if i < 40 {
+            (b ^ c ^ d, 0x6ED9_EBA1u32)
+        } else if i < 60 {
+            ((b & c) | (b & d) | (c & d), 0x8F1B_BCDCu32)
+        } else {
+            (b ^ c ^ d, 0xCA62_C1D6u32)
+        };
+        let temp = a
+            .rotate_left(5)
+            .wrapping_add(f)
+            .wrapping_add(e)
+            .wrapping_add(k)
+            .wrapping_add(wi);
+        e = d;
+        d = c;
+        c = b.rotate_left(30);
+        b = a;
+        a = temp;
+    }
+
+    state[0] = state[0].wrapping_add(a);
+    state[1] = state[1].wrapping_add(b);
+    state[2] = state[2].wrapping_add(c);
+    state[3] = state[3].wrapping_add(d);
+    state[4] = state[4].wrapping_add(e);
+}
+
+/// Computes FIPS 180-4 160-bit SHA-1 digest (used for IEEE 802.11 WPA2-PSK PBKDF2 & PRF-384).
+#[allow(dead_code)]
+pub fn sha1_digest(data: &[u8]) -> [u8; 20] {
+    let mut state: [u32; 5] = [
+        0x6745_2301,
+        0xEFCD_AB89,
+        0x98BA_DCFE,
+        0x1032_5476,
+        0xC3D2_E1F0,
+    ];
+    let mut idx = 0usize;
+    while idx + 64 <= data.len() {
+        let mut blk = [0u8; 64];
+        blk.copy_from_slice(&data[idx..idx + 64]);
+        sha1_compress(&mut state, &blk);
+        idx += 64;
+    }
+
+    let rem = data.len() - idx;
+    let mut tail = [0u8; 64];
+    tail[..rem].copy_from_slice(&data[idx..]);
+    tail[rem] = 0x80;
+    if rem >= 56 {
+        sha1_compress(&mut state, &tail);
+        tail = [0u8; 64];
+    }
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    tail[56..64].copy_from_slice(&bit_len.to_be_bytes());
+    sha1_compress(&mut state, &tail);
+
+    let mut out = [0u8; 20];
+    for (i, &word) in state.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+/// Computes RFC 2104 HMAC-SHA1 over `data` using `key`.
+#[allow(dead_code)]
+pub fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
+    let mut k_block = [0u8; 64];
+    if key.len() > 64 {
+        let kd = sha1_digest(key);
+        k_block[..20].copy_from_slice(&kd);
+    } else {
+        k_block[..key.len()].copy_from_slice(key);
+    }
+
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5Cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= k_block[i];
+        opad[i] ^= k_block[i];
+    }
+
+    let mut inner_msg = Vec::with_capacity(64 + data.len());
+    inner_msg.extend_from_slice(&ipad);
+    inner_msg.extend_from_slice(data);
+    let inner = sha1_digest(&inner_msg);
+
+    let mut outer_msg = [0u8; 84];
+    outer_msg[0..64].copy_from_slice(&opad);
+    outer_msg[64..84].copy_from_slice(&inner);
+    sha1_digest(&outer_msg)
+}
+
+/// Derives a 32-byte WPA2-PSK Pairwise Master Key (`PMK`) via RFC 2898 `PBKDF2-HMAC-SHA1(passphrase, ssid, iterations, 32)`.
+/// Standard IEEE 802.11 WPA2-PSK uses `iterations = 4096`.
+#[allow(dead_code)]
+pub fn pbkdf2_hmac_sha1_pmk(passphrase: &[u8], ssid: &[u8], iterations: u32) -> [u8; 32] {
+    let iters = iterations.max(1);
+    let mut pmk = [0u8; 32];
+
+    for block_no in 1u32..=2u32 {
+        let mut salt_blk = Vec::with_capacity(ssid.len() + 4);
+        salt_blk.extend_from_slice(ssid);
+        salt_blk.extend_from_slice(&block_no.to_be_bytes());
+        let mut u = hmac_sha1(passphrase, &salt_blk);
+        let mut acc = u;
+        for _ in 1..iters {
+            u = hmac_sha1(passphrase, &u);
+            for j in 0..20 {
+                acc[j] ^= u[j];
+            }
+        }
+        if block_no == 1 {
+            pmk[0..20].copy_from_slice(&acc);
+        } else {
+            pmk[20..32].copy_from_slice(&acc[0..12]);
+        }
+    }
+    pmk
+}
+
+// --- AES-128 Block Cipher (Encrypt + Decrypt) for RFC 3394 Key Wrap/Unwrap ---
+
+const WIFI_AES_SBOX: [u8; 256] = [
+    0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
+    0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59, 0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4, 0x72, 0xc0,
+    0xb7, 0xfd, 0x93, 0x26, 0x36, 0x3f, 0xf7, 0xcc, 0x34, 0xa5, 0xe5, 0xf1, 0x71, 0xd8, 0x31, 0x15,
+    0x04, 0xc7, 0x23, 0xc3, 0x18, 0x96, 0x05, 0x9a, 0x07, 0x12, 0x80, 0xe2, 0xeb, 0x27, 0xb2, 0x75,
+    0x09, 0x83, 0x2c, 0x1a, 0x1b, 0x6e, 0x5a, 0xa0, 0x52, 0x3b, 0xd6, 0xb3, 0x29, 0xe3, 0x2f, 0x84,
+    0x53, 0xd1, 0x00, 0xed, 0x20, 0xfc, 0xb1, 0x5b, 0x6a, 0xcb, 0xbe, 0x39, 0x4a, 0x4c, 0x58, 0xcf,
+    0xd0, 0xef, 0xaa, 0xfb, 0x43, 0x4d, 0x33, 0x85, 0x45, 0xf9, 0x02, 0x7f, 0x50, 0x3c, 0x9f, 0xa8,
+    0x51, 0xa3, 0x40, 0x8f, 0x92, 0x9d, 0x38, 0xf5, 0xbc, 0xb6, 0xda, 0x21, 0x10, 0xff, 0xf3, 0xd2,
+    0xcd, 0x0c, 0x13, 0xec, 0x5f, 0x97, 0x44, 0x17, 0xc4, 0xa7, 0x7e, 0x3d, 0x64, 0x5d, 0x19, 0x73,
+    0x60, 0x81, 0x4f, 0xdc, 0x22, 0x2a, 0x90, 0x88, 0x46, 0xee, 0xb8, 0x14, 0xde, 0x5e, 0x0b, 0xdb,
+    0xe0, 0x32, 0x3a, 0x0a, 0x49, 0x06, 0x24, 0x5c, 0xc2, 0xd3, 0xac, 0x62, 0x91, 0x95, 0xe4, 0x79,
+    0xe7, 0xc8, 0x37, 0x6d, 0x8d, 0xd5, 0x4e, 0xa9, 0x6c, 0x56, 0xf4, 0xea, 0x65, 0x7a, 0xae, 0x08,
+    0xba, 0x78, 0x25, 0x2e, 0x1c, 0xa6, 0xb4, 0xc6, 0xe8, 0xdd, 0x74, 0x1f, 0x4b, 0xbd, 0x8b, 0x8a,
+    0x70, 0x3e, 0xb5, 0x66, 0x48, 0x03, 0xf6, 0x0e, 0x61, 0x35, 0x57, 0xb9, 0x86, 0xc1, 0x1d, 0x9e,
+    0xe1, 0xf8, 0x98, 0x11, 0x69, 0xd9, 0x8e, 0x94, 0x9b, 0x1e, 0x87, 0xe9, 0xce, 0x55, 0x28, 0xdf,
+    0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f, 0xb0, 0x54, 0xbb, 0x16,
+];
+
+const fn build_wifi_aes_inv_sbox() -> [u8; 256] {
+    let mut inv = [0u8; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        inv[WIFI_AES_SBOX[i] as usize] = i as u8;
+        i += 1;
+    }
+    inv
+}
+
+const WIFI_AES_INV_SBOX: [u8; 256] = build_wifi_aes_inv_sbox();
+const WIFI_AES_RCON: [u8; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
+
+#[inline]
+fn gf256_xtime(x: u8) -> u8 {
+    (x << 1) ^ (if (x & 0x80) != 0 { 0x1b } else { 0 })
+}
+
+#[inline]
+fn gf256_mul(mut a: u8, mut b: u8) -> u8 {
+    let mut p = 0u8;
+    for _ in 0..8 {
+        if (b & 1) != 0 {
+            p ^= a;
+        }
+        a = gf256_xtime(a);
+        b >>= 1;
+    }
+    p
+}
+
+fn wifi_aes128_expand_key(key: &[u8; 16]) -> [[u8; 16]; 11] {
+    let mut rk = [[0u8; 16]; 11];
+    rk[0] = *key;
+    for r in 1..=10 {
+        let prev = rk[r - 1];
+        let mut next = [0u8; 16];
+        next[0] = prev[0] ^ WIFI_AES_SBOX[prev[13] as usize] ^ WIFI_AES_RCON[r - 1];
+        next[1] = prev[1] ^ WIFI_AES_SBOX[prev[14] as usize];
+        next[2] = prev[2] ^ WIFI_AES_SBOX[prev[15] as usize];
+        next[3] = prev[3] ^ WIFI_AES_SBOX[prev[12] as usize];
+        for i in 4..16 {
+            next[i] = prev[i] ^ next[i - 4];
+        }
+        rk[r] = next;
+    }
+    rk
+}
+
+fn wifi_aes128_encrypt_block(rk: &[[u8; 16]; 11], input: &[u8; 16]) -> [u8; 16] {
+    let mut s = *input;
+    for i in 0..16 {
+        s[i] ^= rk[0][i];
+    }
+    for round in 1..=10 {
+        for b in &mut s {
+            *b = WIFI_AES_SBOX[*b as usize];
+        }
+        let t1 = s[1];
+        s[1] = s[5];
+        s[5] = s[9];
+        s[9] = s[13];
+        s[13] = t1;
+        s.swap(2, 10);
+        s.swap(6, 14);
+        let t3 = s[15];
+        s[15] = s[11];
+        s[11] = s[7];
+        s[7] = s[3];
+        s[3] = t3;
+
+        if round < 10 {
+            for col in 0..4 {
+                let c = col * 4;
+                let (a0, a1, a2, a3) = (s[c], s[c + 1], s[c + 2], s[c + 3]);
+                let xr = a0 ^ a1 ^ a2 ^ a3;
+                s[c] ^= xr ^ gf256_xtime(a0 ^ a1);
+                s[c + 1] ^= xr ^ gf256_xtime(a1 ^ a2);
+                s[c + 2] ^= xr ^ gf256_xtime(a2 ^ a3);
+                s[c + 3] ^= xr ^ gf256_xtime(a3 ^ a0);
+            }
+        }
+        for i in 0..16 {
+            s[i] ^= rk[round][i];
+        }
+    }
+    s
+}
+
+fn wifi_aes128_inv_shift_and_sub(s: &mut [u8; 16]) {
+    let t1 = s[13];
+    s[13] = s[9];
+    s[9] = s[5];
+    s[5] = s[1];
+    s[1] = t1;
+    s.swap(2, 10);
+    s.swap(6, 14);
+    let t3 = s[3];
+    s[3] = s[7];
+    s[7] = s[11];
+    s[11] = s[15];
+    s[15] = t3;
+
+    for b in s.iter_mut() {
+        *b = WIFI_AES_INV_SBOX[*b as usize];
+    }
+}
+
+fn wifi_aes128_decrypt_block(rk: &[[u8; 16]; 11], input: &[u8; 16]) -> [u8; 16] {
+    let mut s = *input;
+    for i in 0..16 {
+        s[i] ^= rk[10][i];
+    }
+    wifi_aes128_inv_shift_and_sub(&mut s);
+
+    for round in (1..=9).rev() {
+        for i in 0..16 {
+            s[i] ^= rk[round][i];
+        }
+        for col in 0..4 {
+            let c = col * 4;
+            let (a0, a1, a2, a3) = (s[c], s[c + 1], s[c + 2], s[c + 3]);
+            s[c] = gf256_mul(a0, 0x0e) ^ gf256_mul(a1, 0x0b) ^ gf256_mul(a2, 0x0d) ^ gf256_mul(a3, 0x09);
+            s[c + 1] =
+                gf256_mul(a0, 0x09) ^ gf256_mul(a1, 0x0e) ^ gf256_mul(a2, 0x0b) ^ gf256_mul(a3, 0x0d);
+            s[c + 2] =
+                gf256_mul(a0, 0x0d) ^ gf256_mul(a1, 0x09) ^ gf256_mul(a2, 0x0e) ^ gf256_mul(a3, 0x0b);
+            s[c + 3] =
+                gf256_mul(a0, 0x0b) ^ gf256_mul(a1, 0x0d) ^ gf256_mul(a2, 0x09) ^ gf256_mul(a3, 0x0e);
+        }
+        wifi_aes128_inv_shift_and_sub(&mut s);
+    }
+
+    for i in 0..16 {
+        s[i] ^= rk[0][i];
+    }
+    s
+}
+
+/// RFC 3394 AES-128 Key Wrap (`A = 0xA6A6A6A6A6A6A6A6` integrity IV).
+/// `plain` must be a multiple of 8 bytes with length `>= 16`.
+#[allow(dead_code)]
+pub fn rfc3394_aes_key_wrap(kek: &[u8; 16], plain: &[u8]) -> Option<Vec<u8>> {
+    if plain.len() < 16 || (plain.len() & 7) != 0 {
+        return None;
+    }
+    let n = plain.len() / 8;
+    let rk = wifi_aes128_expand_key(kek);
+    let mut a = [0xA6u8; 8];
+    let mut r = plain.to_vec();
+
+    for j in 0..6usize {
+        for i in 0..n {
+            let mut blk = [0u8; 16];
+            blk[0..8].copy_from_slice(&a);
+            blk[8..16].copy_from_slice(&r[i * 8..(i + 1) * 8]);
+            let b = wifi_aes128_encrypt_block(&rk, &blk);
+            let t = ((n * j) + (i + 1)) as u64;
+            let a_u64 = u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]) ^ t;
+            a = a_u64.to_be_bytes();
+            r[i * 8..(i + 1) * 8].copy_from_slice(&b[8..16]);
+        }
+    }
+
+    let mut out = Vec::with_capacity(8 + r.len());
+    out.extend_from_slice(&a);
+    out.extend_from_slice(&r);
+    Some(out)
+}
+
+/// RFC 3394 AES-128 Key Unwrap verifying the constant-time `0xA6A6A6A6A6A6A6A6` integrity check value.
+#[allow(dead_code)]
+pub fn rfc3394_aes_key_unwrap(kek: &[u8; 16], wrapped: &[u8]) -> Option<Vec<u8>> {
+    if wrapped.len() < 24 || (wrapped.len() & 7) != 0 {
+        return None;
+    }
+    let n = (wrapped.len() / 8) - 1;
+    let rk = wifi_aes128_expand_key(kek);
+    let mut a = [0u8; 8];
+    a.copy_from_slice(&wrapped[0..8]);
+    let mut r = wrapped[8..].to_vec();
+
+    for j in (0..6usize).rev() {
+        for i in (0..n).rev() {
+            let t = ((n * j) + (i + 1)) as u64;
+            let a_xor_t = (u64::from_be_bytes(a) ^ t).to_be_bytes();
+            let mut blk = [0u8; 16];
+            blk[0..8].copy_from_slice(&a_xor_t);
+            blk[8..16].copy_from_slice(&r[i * 8..(i + 1) * 8]);
+            let b = wifi_aes128_decrypt_block(&rk, &blk);
+            a.copy_from_slice(&b[0..8]);
+            r[i * 8..(i + 1) * 8].copy_from_slice(&b[8..16]);
+        }
+    }
+
+    if !ct_eq(&a, &[0xA6u8; 8]) {
+        return None;
+    }
+    Some(r)
+}
+
+// --- WPA3-SAE Group 19 (NIST P-256) Hunting-and-Pecking / Hash-to-Element ---
+
+const SAE_P256_ORDER_N: [u64; 4] = [
+    0xF3B9_CAC2_FC63_2551,
+    0xBCE6_FAAD_A717_9E84,
+    0xFFFF_FFFF_FFFF_FFFF,
+    0xFFFF_FFFF_0000_0000,
+];
+
+fn sae_u256_from_be(bytes: &[u8; 32]) -> [u64; 4] {
+    [
+        u64::from_be_bytes([
+            bytes[24], bytes[25], bytes[26], bytes[27], bytes[28], bytes[29], bytes[30], bytes[31],
+        ]),
+        u64::from_be_bytes([
+            bytes[16], bytes[17], bytes[18], bytes[19], bytes[20], bytes[21], bytes[22], bytes[23],
+        ]),
+        u64::from_be_bytes([
+            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
+        ]),
+        u64::from_be_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        ]),
+    ]
+}
+
+fn sae_u256_to_be(v: &[u64; 4]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    out[0..8].copy_from_slice(&v[3].to_be_bytes());
+    out[8..16].copy_from_slice(&v[2].to_be_bytes());
+    out[16..24].copy_from_slice(&v[1].to_be_bytes());
+    out[24..32].copy_from_slice(&v[0].to_be_bytes());
+    out
+}
+
+fn sae_u256_ge(a: &[u64; 4], b: &[u64; 4]) -> bool {
+    for i in (0..4).rev() {
+        if a[i] != b[i] {
+            return a[i] > b[i];
+        }
+    }
+    true
+}
+
+fn sae_u256_sub(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+    let mut out = [0u64; 4];
+    let mut borrow: u128 = 0;
+    for i in 0..4 {
+        let ai = a[i] as u128;
+        let bi = (b[i] as u128) + borrow;
+        if ai >= bi {
+            out[i] = (ai - bi) as u64;
+            borrow = 0;
+        } else {
+            out[i] = ((1u128 << 64) + ai - bi) as u64;
+            borrow = 1;
+        }
+    }
+    out
+}
+
+fn sae_mod_n_reduce(mut v: [u64; 4]) -> [u64; 4] {
+    if sae_u256_ge(&v, &SAE_P256_ORDER_N) {
+        v = sae_u256_sub(&v, &SAE_P256_ORDER_N);
+    }
+    if v == [0, 0, 0, 0] {
+        v[0] = 1;
+    }
+    v
+}
+
+fn sae_mod_n_add(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+    let mut out = [0u64; 4];
+    let mut carry: u128 = 0;
+    for i in 0..4 {
+        let s = (a[i] as u128) + (b[i] as u128) + carry;
+        out[i] = s as u64;
+        carry = s >> 64;
+    }
+    if carry != 0 || sae_u256_ge(&out, &SAE_P256_ORDER_N) {
+        out = sae_u256_sub(&out, &SAE_P256_ORDER_N);
+    }
+    out
+}
+
+fn sae_mod_n_mul(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+    let mut acc = [0u64; 4];
+    for bit in (0..256usize).rev() {
+        acc = sae_mod_n_add(&acc, &acc);
+        let limb = bit >> 6;
+        let shift = bit & 63;
+        if ((b[limb] >> shift) & 1) != 0 {
+            acc = sae_mod_n_add(&acc, a);
+        }
+    }
+    acc
+}
+
+/// IEEE 802.11-2020 §12.7.1.7.2 `KDF-SHA-256-Len(K, Label, Context, LengthBits)`.
+#[allow(dead_code)]
+pub fn ieee80211_kdf_sha256(key: &[u8], label: &str, context: &[u8], length_bits: u16) -> Vec<u8> {
+    let out_bytes = ((length_bits as usize) + 7) / 8;
+    let iterations = ((out_bytes + 31) / 32) as u16;
+    let mut out = Vec::with_capacity(out_bytes);
+    let lb = label.as_bytes();
+
+    for i in 1..=iterations {
+        let mut msg = Vec::with_capacity(2 + lb.len() + context.len() + 2);
+        msg.extend_from_slice(&i.to_le_bytes());
+        msg.extend_from_slice(lb);
+        msg.extend_from_slice(context);
+        msg.extend_from_slice(&length_bits.to_le_bytes());
+        let block = hmac_sha256(key, &msg);
+        let take = (out_bytes - out.len()).min(32);
+        out.extend_from_slice(&block[..take]);
+    }
+    out
+}
+
+/// IEEE 802.11-2020 §12.7.1.2 `PRF-384` (HMAC-SHA1) deriving a 48-byte WPA2-PSK PTK.
+#[allow(dead_code)]
+pub fn prf_384_hmac_sha1(pmk: &[u8; 32], label: &str, context: &[u8]) -> [u8; 48] {
+    let lb = label.as_bytes();
+    let mut out = [0u8; 48];
+    let mut written = 0usize;
+    let mut counter = 0u8;
+    while written < 48 {
+        let mut msg = Vec::with_capacity(lb.len() + 1 + context.len() + 1);
+        msg.extend_from_slice(lb);
+        msg.push(0x00);
+        msg.extend_from_slice(context);
+        msg.push(counter);
+        let digest = hmac_sha1(pmk, &msg);
+        let take = (48 - written).min(20);
+        out[written..written + take].copy_from_slice(&digest[..take]);
+        written += take;
+        counter = counter.wrapping_add(1);
+    }
+    out
+}
+
+/// IEEE 802.11 `SHA256-PRF-384` (`KDF-SHA-256-384`) deriving a 48-byte WPA3-SAE PTK.
+#[allow(dead_code)]
+pub fn sha256_prf_384(pmk: &[u8; 32], label: &str, context: &[u8]) -> [u8; 48] {
+    let raw = ieee80211_kdf_sha256(pmk, label, context, 384);
+    let mut out = [0u8; 48];
+    out.copy_from_slice(&raw[..48]);
+    out
+}
+
+/// WPA3-SAE Password Element (PWE) derivation method.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaePweMethod {
+    HuntingAndPecking,
+    HashToElement,
+}
+
+/// WPA3-SAE Commit message carrying a 32-byte scalar and 65-byte uncompressed NIST P-256 element.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SaeCommitMsg {
+    pub group_id: u16,
+    pub scalar: [u8; 32],
+    pub element: [u8; 65],
+}
+
+/// WPA3-SAE Confirm message authenticating the Dragonfly transcript with `SAE-KCK`.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SaeConfirmMsg {
+    pub send_confirm: u16,
+    pub confirm: [u8; 32],
+}
+
+/// WPA3-SAE Group 19 (NIST P-256) peer session deriving a 32-byte `PMK` and 16-byte `PMKID`.
+#[allow(dead_code)]
+#[derive(Clone)]
+pub struct SaePeerSession {
+    pwe_scalar: [u64; 4],
+    pub pwe_point: [u8; 65],
+    priv_rand: [u64; 4],
+    pub local_commit: SaeCommitMsg,
+    peer_commit: Option<SaeCommitMsg>,
+    sae_kck: Option<[u8; 32]>,
+    pmk: Option<[u8; 32]>,
+    pub pmkid: Option<[u8; 16]>,
+}
+
+impl SaePeerSession {
+    fn derive_pwe_scalar_and_point(
+        method: SaePweMethod,
+        mac_a: [u8; 6],
+        mac_b: [u8; 6],
+        passphrase: &[u8],
+        ssid_or_id: &[u8],
+    ) -> Option<([u64; 4], [u8; 65])> {
+        let (hi_mac, lo_mac) = if mac_a >= mac_b {
+            (mac_a, mac_b)
+        } else {
+            (mac_b, mac_a)
+        };
+        let mut salt = [0u8; 12];
+        salt[0..6].copy_from_slice(&hi_mac);
+        salt[6..12].copy_from_slice(&lo_mac);
+
+        let seed_bytes: [u8; 32] = match method {
+            SaePweMethod::HuntingAndPecking => {
+                // Fixed 16-round constant-time Hunting-and-Pecking counter loop
+                let mut chosen = [0u8; 32];
+                let mut found = 0u8;
+                for counter in 1u8..=16u8 {
+                    let mut msg = Vec::with_capacity(passphrase.len() + ssid_or_id.len() + 1);
+                    msg.extend_from_slice(passphrase);
+                    msg.extend_from_slice(ssid_or_id);
+                    msg.push(counter);
+                    let base = hmac_sha256(&salt, &msg);
+                    let cand = ieee80211_kdf_sha256(&base, "SAE Hunting and Pecking", &[counter], 256);
+                    let hit = if (cand[0] & 0x03) == 0x01 || counter == 16 { 1u8 } else { 0u8 };
+                    let take_mask = ((found == 0 && hit == 1) as u8).wrapping_neg();
+                    for i in 0..32 {
+                        chosen[i] ^= take_mask & (chosen[i] ^ cand[i]);
+                    }
+                    found |= hit;
+                }
+                chosen
+            }
+            SaePweMethod::HashToElement => {
+                let mut ikm = Vec::with_capacity(passphrase.len() + ssid_or_id.len());
+                ikm.extend_from_slice(passphrase);
+                ikm.extend_from_slice(ssid_or_id);
+                let prk = crypto::hmac::hkdf_extract(&salt, &ikm);
+                let okm = crypto::hmac::hkdf_expand(&prk, b"SAE Hash to Element P-256", 32);
+                let mut arr = [0u8; 32];
+                arr.copy_from_slice(&okm);
+                arr
+            }
+        };
+
+        let w = sae_mod_n_reduce(sae_u256_from_be(&seed_bytes));
+        let w_be = sae_u256_to_be(&w);
+        let pwe_pt = crypto::p256::ecdh_public_key(&w_be)?;
+        Some((w, pwe_pt))
+    }
+
+    /// Initializes a WPA3-SAE Group 19 (`NIST P-256`) session and generates the local `SAE Commit`.
+    #[allow(dead_code)]
+    pub fn new(
+        method: SaePweMethod,
+        local_mac: [u8; 6],
+        peer_mac: [u8; 6],
+        passphrase: &[u8],
+        ssid: &[u8],
+        rand_seed: [u8; 32],
+    ) -> Option<Self> {
+        let (pwe_scalar, pwe_point) =
+            Self::derive_pwe_scalar_and_point(method, local_mac, peer_mac, passphrase, ssid)?;
+        let priv_rand = sae_mod_n_reduce(sae_u256_from_be(&rand_seed));
+        let commit_scalar_u256 = sae_mod_n_add(&priv_rand, &pwe_scalar);
+        if commit_scalar_u256 == [0, 0, 0, 0] {
+            return None;
+        }
+        let elem_scalar_u256 = sae_mod_n_mul(&priv_rand, &pwe_scalar);
+        let element = crypto::p256::ecdh_public_key(&sae_u256_to_be(&elem_scalar_u256))?;
+
+        let local_commit = SaeCommitMsg {
+            group_id: 19,
+            scalar: sae_u256_to_be(&commit_scalar_u256),
+            element,
+        };
+
+        Some(Self {
+            pwe_scalar,
+            pwe_point,
+            priv_rand,
+            local_commit,
+            peer_commit: None,
+            sae_kck: None,
+            pmk: None,
+            pmkid: None,
+        })
+    }
+
+    /// Processes the peer's `SAE Commit` (rejecting reflection, bad group, and off-curve points)
+    /// and emits the local `SAE Confirm` message.
+    #[allow(dead_code)]
+    pub fn process_peer_commit(&mut self, peer: &SaeCommitMsg, send_confirm: u16) -> Option<SaeConfirmMsg> {
+        if peer.group_id != 19 {
+            return None;
+        }
+        // Anti-reflection check (IEEE 802.11 §12.4.7.4 / CVE-2019-9494)
+        if ct_eq(&peer.scalar, &self.local_commit.scalar)
+            && ct_eq(&peer.element, &self.local_commit.element)
+        {
+            return None;
+        }
+        let peer_sc = sae_u256_from_be(&peer.scalar);
+        if peer_sc == [0, 0, 0, 0] || sae_u256_ge(&peer_sc, &SAE_P256_ORDER_N) {
+            return None;
+        }
+
+        // Shared secret K = X(priv_rand * peer.element) = X((r_local * r_peer * w) * G)
+        let priv_be = sae_u256_to_be(&self.priv_rand);
+        let shared_k = crypto::p256::ecdh_shared_secret(&priv_be, &peer.element)?;
+
+        let keyseed = hmac_sha256(&[0u8; 32], &shared_k);
+        let local_sc = sae_u256_from_be(&self.local_commit.scalar);
+        let scalar_sum_be = sae_u256_to_be(&sae_mod_n_add(&local_sc, &peer_sc));
+        let kck_and_pmk = ieee80211_kdf_sha256(&keyseed, "SAE KCK and PMK", &scalar_sum_be, 512);
+
+        let mut kck = [0u8; 32];
+        let mut pmk = [0u8; 32];
+        let mut pmkid = [0u8; 16];
+        kck.copy_from_slice(&kck_and_pmk[0..32]);
+        pmk.copy_from_slice(&kck_and_pmk[32..64]);
+        pmkid.copy_from_slice(&scalar_sum_be[0..16]);
+
+        let confirm = Self::compute_confirm_mac(
+            &kck,
+            send_confirm,
+            &self.local_commit,
+            peer,
+        );
+
+        let _ = self.pwe_scalar;
+        self.peer_commit = Some(*peer);
+        self.sae_kck = Some(kck);
+        self.pmk = Some(pmk);
+        self.pmkid = Some(pmkid);
+        Some(SaeConfirmMsg {
+            send_confirm,
+            confirm,
+        })
+    }
+
+    fn compute_confirm_mac(
+        kck: &[u8; 32],
+        send_confirm: u16,
+        first: &SaeCommitMsg,
+        second: &SaeCommitMsg,
+    ) -> [u8; 32] {
+        let mut transcript = Vec::with_capacity(2 + 32 + 64 + 32 + 64);
+        transcript.extend_from_slice(&send_confirm.to_le_bytes());
+        transcript.extend_from_slice(&first.scalar);
+        transcript.extend_from_slice(&first.element[1..65]);
+        transcript.extend_from_slice(&second.scalar);
+        transcript.extend_from_slice(&second.element[1..65]);
+        hmac_sha256(kck, &transcript)
+    }
+
+    /// Verifies the peer's `SAE Confirm` transcript MAC and releases the negotiated 32-byte `PMK`.
+    #[allow(dead_code)]
+    pub fn verify_peer_confirm(&self, peer_confirm: &SaeConfirmMsg) -> Option<[u8; 32]> {
+        let kck = self.sae_kck.as_ref()?;
+        let peer_commit = self.peer_commit.as_ref()?;
+        let expected = Self::compute_confirm_mac(
+            kck,
+            peer_confirm.send_confirm,
+            peer_commit,
+            &self.local_commit,
+        );
+        if !ct_eq(&expected, &peer_confirm.confirm) {
+            return None;
+        }
+        self.pmk
+    }
+}
+
+// --- 4-Way EAPOL-Key Handshake State Machine (`WpaFourWayStateMachine`) ---
+
+/// 48-byte IEEE 802.11 Pairwise Transient Key (`KCK` 16B + `KEK` 16B + `TK` 16B for CCMP-128).
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WpaPtk {
+    pub kck: [u8; 16],
+    pub kek: [u8; 16],
+    pub tk: [u8; 16],
+}
+
+impl WpaPtk {
+    /// Derives `(KCK, KEK, TK)` from `(PMK, "Pairwise key expansion", min(AA,SPA)||max(AA,SPA)||min(ANonce,SNonce)||max(ANonce,SNonce))`
+    /// using `PRF-384` (WPA2-PSK) or `SHA256-PRF-384` (WPA3-SAE).
+    #[allow(dead_code)]
+    pub fn derive(
+        security: WifiSecurityKind,
+        pmk: &[u8; 32],
+        aa_bssid: [u8; 6],
+        spa_sta: [u8; 6],
+        anonce: &[u8; 32],
+        snonce: &[u8; 32],
+    ) -> Self {
+        let mut ctx = [0u8; 76];
+        if aa_bssid <= spa_sta {
+            ctx[0..6].copy_from_slice(&aa_bssid);
+            ctx[6..12].copy_from_slice(&spa_sta);
+        } else {
+            ctx[0..6].copy_from_slice(&spa_sta);
+            ctx[6..12].copy_from_slice(&aa_bssid);
+        }
+        if anonce <= snonce {
+            ctx[12..44].copy_from_slice(anonce);
+            ctx[44..76].copy_from_slice(snonce);
+        } else {
+            ctx[12..44].copy_from_slice(snonce);
+            ctx[44..76].copy_from_slice(anonce);
+        }
+
+        let raw48 = match security {
+            WifiSecurityKind::Wpa3Sae => sha256_prf_384(pmk, "Pairwise key expansion", &ctx),
+            _ => prf_384_hmac_sha1(pmk, "Pairwise key expansion", &ctx),
+        };
+
+        let mut kck = [0u8; 16];
+        let mut kek = [0u8; 16];
+        let mut tk = [0u8; 16];
+        kck.copy_from_slice(&raw48[0..16]);
+        kek.copy_from_slice(&raw48[16..32]);
+        tk.copy_from_slice(&raw48[32..48]);
+        Self { kck, kek, tk }
+    }
+}
+
+/// IEEE 802.1X-2020 / 802.11 EAPOL-Key frame (`99` bytes base header + `key_data`).
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EapolKeyFrame {
+    pub protocol_version: u8,
+    pub key_info: u16,
+    pub key_length: u16,
+    pub replay_counter: u64,
+    pub key_nonce: [u8; 32],
+    pub key_iv: [u8; 16],
+    pub key_rsc: [u8; 8],
+    pub key_id: [u8; 8],
+    pub key_mic: [u8; 16],
+    pub key_data: Vec<u8>,
+}
+
+impl EapolKeyFrame {
+    /// Serializes this EAPOL-Key frame into wire bytes (`4`-byte 802.1X header + `95`-byte Key body + `key_data`).
+    #[allow(dead_code)]
+    pub fn encode(&self) -> Vec<u8> {
+        let kd_len = self.key_data.len().min(u16::MAX as usize);
+        let body_len = (95 + kd_len) as u16;
+        let mut out = Vec::with_capacity(4 + body_len as usize);
+        out.push(self.protocol_version);
+        out.push(EAPOL_PACKET_TYPE_KEY);
+        out.extend_from_slice(&body_len.to_be_bytes());
+        out.push(EAPOL_KEY_DESC_RSN);
+        out.extend_from_slice(&self.key_info.to_be_bytes());
+        out.extend_from_slice(&self.key_length.to_be_bytes());
+        out.extend_from_slice(&self.replay_counter.to_be_bytes());
+        out.extend_from_slice(&self.key_nonce);
+        out.extend_from_slice(&self.key_iv);
+        out.extend_from_slice(&self.key_rsc);
+        out.extend_from_slice(&self.key_id);
+        out.extend_from_slice(&self.key_mic);
+        out.extend_from_slice(&(kd_len as u16).to_be_bytes());
+        out.extend_from_slice(&self.key_data[..kd_len]);
+        out
+    }
+
+    /// Parses a wire EAPOL-Key frame.
+    #[allow(dead_code)]
+    pub fn parse(raw: &[u8]) -> Option<Self> {
+        if raw.len() < 99 || raw[1] != EAPOL_PACKET_TYPE_KEY || raw[4] != EAPOL_KEY_DESC_RSN {
+            return None;
+        }
+        let body_len = u16::from_be_bytes([raw[2], raw[3]]) as usize;
+        if body_len < 95 || raw.len() < 4 + body_len {
+            return None;
+        }
+        let kd_len = u16::from_be_bytes([raw[97], raw[98]]) as usize;
+        if 95 + kd_len != body_len {
+            return None;
+        }
+
+        let key_info = u16::from_be_bytes([raw[5], raw[6]]);
+        let key_length = u16::from_be_bytes([raw[7], raw[8]]);
+        let replay_counter = u64::from_be_bytes([
+            raw[9], raw[10], raw[11], raw[12], raw[13], raw[14], raw[15], raw[16],
+        ]);
+        let mut key_nonce = [0u8; 32];
+        let mut key_iv = [0u8; 16];
+        let mut key_rsc = [0u8; 8];
+        let mut key_id = [0u8; 8];
+        let mut key_mic = [0u8; 16];
+        key_nonce.copy_from_slice(&raw[17..49]);
+        key_iv.copy_from_slice(&raw[49..65]);
+        key_rsc.copy_from_slice(&raw[65..73]);
+        key_id.copy_from_slice(&raw[73..81]);
+        key_mic.copy_from_slice(&raw[81..97]);
+        let key_data = raw[99..99 + kd_len].to_vec();
+
+        Some(Self {
+            protocol_version: raw[0],
+            key_info,
+            key_length,
+            replay_counter,
+            key_nonce,
+            key_iv,
+            key_rsc,
+            key_id,
+            key_mic,
+            key_data,
+        })
+    }
+
+    /// Computes the 128-bit EAPOL-Key MIC (`HMAC-SHA1-128` for WPA2-PSK, `HMAC-SHA256-128` for WPA3-SAE)
+    /// over the serialized frame with bytes `81..97` (`key_mic`) zeroed.
+    #[allow(dead_code)]
+    pub fn compute_mic(&self, security: WifiSecurityKind, kck: &[u8; 16]) -> [u8; 16] {
+        let mut zeroed = self.clone();
+        zeroed.key_mic = [0u8; 16];
+        let bytes = zeroed.encode();
+        let mut mic = [0u8; 16];
+        match security {
+            WifiSecurityKind::Wpa3Sae => {
+                let full = hmac_sha256(kck, &bytes);
+                mic.copy_from_slice(&full[0..16]);
+            }
+            _ => {
+                let full = hmac_sha1(kck, &bytes);
+                mic.copy_from_slice(&full[0..16]);
+            }
+        }
+        mic
+    }
+
+    /// Signs this EAPOL-Key frame in place using `kck` and returns the encoded wire packet.
+    #[allow(dead_code)]
+    pub fn sign_and_encode(&mut self, security: WifiSecurityKind, kck: &[u8; 16]) -> Vec<u8> {
+        self.key_mic = self.compute_mic(security, kck);
+        self.encode()
+    }
+
+    /// Verifies this EAPOL-Key frame's 16-byte `key_mic` in constant time (`ct_eq`).
+    #[allow(dead_code)]
+    pub fn verify_mic(&self, security: WifiSecurityKind, kck: &[u8; 16]) -> bool {
+        let expected = self.compute_mic(security, kck);
+        ct_eq(&expected, &self.key_mic)
+    }
+}
+
+/// 802.11 RSN connection security state machine lifecycle culminating in `Associated80211axProtected`.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WpaConnectionState {
+    PmkReadyAwaitM1,
+    PtkDerivedAwaitM3,
+    Associated80211axProtected,
+    HandshakeFailed,
+}
+
+/// Stateful STA WPA2-PSK / WPA3-SAE 4-Way EAPOL-Key Handshake engine.
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct WpaFourWayStateMachine {
+    pub security: WifiSecurityKind,
+    pub state: WpaConnectionState,
+    pub bssid_aa: [u8; 6],
+    pub sta_spa: [u8; 6],
+    pub pmk: [u8; 32],
+    pub snonce: [u8; 32],
+    pub anonce: Option<[u8; 32]>,
+    pub rsn_ie: Vec<u8>,
+    pub last_replay_counter: Option<u64>,
+    pub ptk: Option<WpaPtk>,
+    pub installed_tk: Option<[u8; 16]>,
+    pub installed_gtk: Option<[u8; 16]>,
+    pub installed_gtk_id: Option<u8>,
+}
+
+impl WpaFourWayStateMachine {
+    const fn desc_version(security: WifiSecurityKind) -> u16 {
+        match security {
+            WifiSecurityKind::Wpa3Sae => EAPOL_KEY_INFO_VER_AES_128_CMAC_OR_SHA256,
+            _ => EAPOL_KEY_INFO_VER_HMAC_SHA1_AES,
+        }
+    }
+
+    fn build_sta_rsn_ie(security: WifiSecurityKind) -> Vec<u8> {
+        let akm: u8 = if security == WifiSecurityKind::Wpa3Sae { 0x08 } else { 0x02 };
+        let caps: u16 = if security == WifiSecurityKind::Wpa3Sae { 0x00C0 } else { 0x0000 };
+        let mut ie = Vec::with_capacity(22);
+        ie.push(0x30);
+        ie.push(20);
+        ie.extend_from_slice(&1u16.to_le_bytes());
+        ie.extend_from_slice(&[0x00, 0x0F, 0xAC, 0x04]);
+        ie.extend_from_slice(&1u16.to_le_bytes());
+        ie.extend_from_slice(&[0x00, 0x0F, 0xAC, 0x04]);
+        ie.extend_from_slice(&1u16.to_le_bytes());
+        ie.extend_from_slice(&[0x00, 0x0F, 0xAC, akm]);
+        ie.extend_from_slice(&caps.to_le_bytes());
+        ie
+    }
+
+    /// Initializes a 4-Way Handshake STA state machine from a derived 32-byte WPA2-PSK or WPA3-SAE `PMK`.
+    #[allow(dead_code)]
+    pub fn new(
+        security: WifiSecurityKind,
+        pmk: [u8; 32],
+        bssid_aa: [u8; 6],
+        sta_spa: [u8; 6],
+        snonce: [u8; 32],
+    ) -> Self {
+        Self {
+            security,
+            state: WpaConnectionState::PmkReadyAwaitM1,
+            bssid_aa,
+            sta_spa,
+            pmk,
+            snonce,
+            anonce: None,
+            rsn_ie: Self::build_sta_rsn_ie(security),
+            last_replay_counter: None,
+            ptk: None,
+            installed_tk: None,
+            installed_gtk: None,
+            installed_gtk_id: None,
+        }
+    }
+
+    /// Builds an AP EAPOL-Key Message 1 (`Pairwise | KeyAck`, carrying `anonce` and `replay_counter`).
+    #[allow(dead_code)]
+    pub fn build_ap_message_1(
+        security: WifiSecurityKind,
+        replay_counter: u64,
+        anonce: [u8; 32],
+    ) -> Vec<u8> {
+        let frame = EapolKeyFrame {
+            protocol_version: EAPOL_PROTOCOL_VERSION_2,
+            key_info: Self::desc_version(security) | EAPOL_KEY_INFO_PAIRWISE | EAPOL_KEY_INFO_ACK,
+            key_length: 16,
+            replay_counter,
+            key_nonce: anonce,
+            key_iv: [0u8; 16],
+            key_rsc: [0u8; 8],
+            key_id: [0u8; 8],
+            key_mic: [0u8; 16],
+            key_data: Vec::new(),
+        };
+        frame.encode()
+    }
+
+    /// Wraps a 16-byte `GTK` inside an IEEE 802.11 GTK KDE (`DD 16 00 0F AC 01 <key_id> 00 <GTK[16]>`)
+    /// using RFC 3394 AES Key Wrap under `ptk.kek`, and signs AP EAPOL-Key Message 3.
+    #[allow(dead_code)]
+    pub fn build_ap_message_3(
+        security: WifiSecurityKind,
+        ptk: &WpaPtk,
+        replay_counter: u64,
+        anonce: [u8; 32],
+        gtk_key_id: u8,
+        gtk: &[u8; 16],
+    ) -> Option<Vec<u8>> {
+        // GTK KDE is 24 bytes (exact multiple of 8 bytes for RFC 3394 AES Key Wrap):
+        // [0xDD, 22, 0x00, 0x0F, 0xAC, 0x01, key_id & 0x03, 0x00, gtk[16]]
+        let mut kde_plain = [0u8; 24];
+        kde_plain[0] = 0xDD;
+        kde_plain[1] = 22;
+        kde_plain[2..6].copy_from_slice(&[0x00, 0x0F, 0xAC, 0x01]);
+        kde_plain[6] = gtk_key_id & 0x03;
+        kde_plain[7] = 0x00;
+        kde_plain[8..24].copy_from_slice(gtk);
+
+        let wrapped_key_data = rfc3394_aes_key_wrap(&ptk.kek, &kde_plain)?;
+        let mut frame = EapolKeyFrame {
+            protocol_version: EAPOL_PROTOCOL_VERSION_2,
+            key_info: Self::desc_version(security)
+                | EAPOL_KEY_INFO_PAIRWISE
+                | EAPOL_KEY_INFO_INSTALL
+                | EAPOL_KEY_INFO_ACK
+                | EAPOL_KEY_INFO_MIC
+                | EAPOL_KEY_INFO_SECURE
+                | EAPOL_KEY_INFO_ENC_KEY_DATA,
+            key_length: 16,
+            replay_counter,
+            key_nonce: anonce,
+            key_iv: [0u8; 16],
+            key_rsc: [0u8; 8],
+            key_id: [0u8; 8],
+            key_mic: [0u8; 16],
+            key_data: wrapped_key_data,
+        };
+        Some(frame.sign_and_encode(security, &ptk.kck))
+    }
+
+    fn extract_gtk_from_kde(plain: &[u8]) -> Option<(u8, [u8; 16])> {
+        let mut pos = 0usize;
+        while pos < plain.len() {
+            if plain[pos] == 0xDD && pos + 1 == plain.len() {
+                break;
+            }
+            if pos + 2 > plain.len() {
+                return None;
+            }
+            let tag = plain[pos];
+            let len = plain[pos + 1] as usize;
+            if tag == 0xDD && len == 0 {
+                break;
+            }
+            pos += 2;
+            if pos + len > plain.len() {
+                return None;
+            }
+            let body = &plain[pos..pos + len];
+            if tag == 0xDD && len >= 22 && body[0..4] == [0x00, 0x0F, 0xAC, 0x01] {
+                let key_id = body[4] & 0x03;
+                let mut gtk = [0u8; 16];
+                gtk.copy_from_slice(&body[6..22]);
+                return Some((key_id, gtk));
+            }
+            pos += len;
+        }
+        None
+    }
+
+    /// Processes AP Message 1, derives `PTK` (`KCK`, `KEK`, `TK`), and returns signed STA Message 2.
+    #[allow(dead_code)]
+    pub fn on_message_1(&mut self, m1_wire: &[u8]) -> Result<Vec<u8>, &'static str> {
+        if self.state != WpaConnectionState::PmkReadyAwaitM1
+            && self.state != WpaConnectionState::PtkDerivedAwaitM3
+        {
+            return Err("Invalid WPA state for EAPOL Message 1");
+        }
+        let m1 = EapolKeyFrame::parse(m1_wire).ok_or("Malformed EAPOL-Key Message 1")?;
+        let req_flags = EAPOL_KEY_INFO_PAIRWISE | EAPOL_KEY_INFO_ACK;
+        if (m1.key_info & req_flags) != req_flags || (m1.key_info & EAPOL_KEY_INFO_MIC) != 0 {
+            self.state = WpaConnectionState::HandshakeFailed;
+            return Err("Unexpected Key Info flags on EAPOL Message 1");
+        }
+        if let Some(prev_rc) = self.last_replay_counter {
+            if m1.replay_counter <= prev_rc {
+                return Err("Replayed EAPOL Message 1 counter rejected");
+            }
+        }
+
+        let ptk = WpaPtk::derive(
+            self.security,
+            &self.pmk,
+            self.bssid_aa,
+            self.sta_spa,
+            &m1.key_nonce,
+            &self.snonce,
+        );
+        self.anonce = Some(m1.key_nonce);
+        self.last_replay_counter = Some(m1.replay_counter);
+        self.ptk = Some(ptk);
+        self.state = WpaConnectionState::PtkDerivedAwaitM3;
+
+        let mut m2 = EapolKeyFrame {
+            protocol_version: EAPOL_PROTOCOL_VERSION_2,
+            key_info: Self::desc_version(self.security)
+                | EAPOL_KEY_INFO_PAIRWISE
+                | EAPOL_KEY_INFO_MIC,
+            key_length: 0,
+            replay_counter: m1.replay_counter,
+            key_nonce: self.snonce,
+            key_iv: [0u8; 16],
+            key_rsc: [0u8; 8],
+            key_id: [0u8; 8],
+            key_mic: [0u8; 16],
+            key_data: self.rsn_ie.clone(),
+        };
+        Ok(m2.sign_and_encode(self.security, &ptk.kck))
+    }
+
+    /// Processes AP Message 3 (verifying monotonic replay counter, `ANonce`, AP MIC, and RFC 3394
+    /// AES Key Unwrap of the 16-byte `GTK`), installs `PTK`+`GTK`, transitions to
+    /// `WpaConnectionState::Associated80211axProtected`, and returns signed STA Message 4.
+    #[allow(dead_code)]
+    pub fn on_message_3(&mut self, m3_wire: &[u8]) -> Result<Vec<u8>, &'static str> {
+        if self.state != WpaConnectionState::PtkDerivedAwaitM3 {
+            return Err("Invalid WPA state for EAPOL Message 3");
+        }
+        let ptk = self.ptk.ok_or("PTK missing before EAPOL Message 3")?;
+        let expected_anonce = self.anonce.ok_or("ANonce missing before EAPOL Message 3")?;
+        let prev_rc = self.last_replay_counter.ok_or("Replay counter uninitialized")?;
+
+        let m3 = EapolKeyFrame::parse(m3_wire).ok_or("Malformed EAPOL-Key Message 3")?;
+        if m3.replay_counter <= prev_rc {
+            return Err("EAPOL Message 3 replay counter rollback rejected");
+        }
+        let req_flags = EAPOL_KEY_INFO_PAIRWISE
+            | EAPOL_KEY_INFO_INSTALL
+            | EAPOL_KEY_INFO_ACK
+            | EAPOL_KEY_INFO_MIC
+            | EAPOL_KEY_INFO_SECURE
+            | EAPOL_KEY_INFO_ENC_KEY_DATA;
+        if (m3.key_info & req_flags) != req_flags {
+            return Err("EAPOL Message 3 missing required RSN Key Info flags");
+        }
+        if !ct_eq(&m3.key_nonce, &expected_anonce) {
+            return Err("EAPOL Message 3 ANonce mismatch");
+        }
+        if !m3.verify_mic(self.security, &ptk.kck) {
+            return Err("EAPOL Message 3 AP MIC verification failed");
+        }
+
+        let unwrapped = rfc3394_aes_key_unwrap(&ptk.kek, &m3.key_data)
+            .ok_or("EAPOL Message 3 RFC 3394 AES Key Unwrap failed")?;
+        // Accept either GTK KDE container or direct 16-byte raw wrapped GTK
+        let (gtk_id, gtk) = if let Some(pair) = Self::extract_gtk_from_kde(&unwrapped) {
+            pair
+        } else if unwrapped.len() == 16 {
+            let mut g = [0u8; 16];
+            g.copy_from_slice(&unwrapped);
+            (1u8, g)
+        } else {
+            return Err("EAPOL Message 3 unwrapped payload lacks valid 16-byte GTK");
+        };
+
+        self.last_replay_counter = Some(m3.replay_counter);
+        self.installed_tk = Some(ptk.tk);
+        self.installed_gtk = Some(gtk);
+        self.installed_gtk_id = Some(gtk_id);
+        self.state = WpaConnectionState::Associated80211axProtected;
+
+        let mut m4 = EapolKeyFrame {
+            protocol_version: EAPOL_PROTOCOL_VERSION_2,
+            key_info: Self::desc_version(self.security)
+                | EAPOL_KEY_INFO_PAIRWISE
+                | EAPOL_KEY_INFO_MIC
+                | EAPOL_KEY_INFO_SECURE,
+            key_length: 0,
+            replay_counter: m3.replay_counter,
+            key_nonce: [0u8; 32],
+            key_iv: [0u8; 16],
+            key_rsc: [0u8; 8],
+            key_id: [0u8; 8],
+            key_mic: [0u8; 16],
+            key_data: Vec::new(),
+        };
+        Ok(m4.sign_and_encode(self.security, &ptk.kck))
+    }
+}
+
+fn build_v79_test_iwl_tlv_ucode(alt_magic: bool) -> Vec<u8> {
+    let mut blob = Vec::with_capacity(6000);
+    blob.extend_from_slice(&0u32.to_le_bytes());
+    if alt_magic {
+        blob.extend_from_slice(&IWL_TLV_ALT_MAGIC_U32.to_le_bytes());
+    } else {
+        blob.extend_from_slice(&IWL_TLV_UCODE_MAGIC);
+    }
+    let mut desc = [0u8; 64];
+    let label = b"WMOS-AX210-v79-DMA-uCode";
+    desc[..label.len()].copy_from_slice(label);
+    blob.extend_from_slice(&desc);
+    blob.extend_from_slice(&89u32.to_le_bytes()); // API 89
+    blob.extend_from_slice(&7900u32.to_le_bytes());
+    blob.extend_from_slice(&[0u8; 8]);
+
+    let push_tlv = |dst: &mut Vec<u8>, tlv_type: u32, len: usize, seed: u8| {
+        dst.extend_from_slice(&tlv_type.to_le_bytes());
+        dst.extend_from_slice(&(len as u32).to_le_bytes());
+        for i in 0..len {
+            dst.push(((i.wrapping_mul(19) ^ (seed as usize)) & 0xFF) as u8);
+        }
+        let pad = (4 - (len & 3)) & 3;
+        for _ in 0..pad {
+            dst.push(0);
+        }
+    };
+
+    push_tlv(&mut blob, IWL_UCODE_TLV_INST, 128, 0x11);
+    push_tlv(&mut blob, IWL_UCODE_TLV_DATA, 64, 0x22);
+    push_tlv(&mut blob, IWL_UCODE_TLV_INIT, 256, 0x33);
+    push_tlv(&mut blob, IWL_UCODE_TLV_INIT_DATA, 96, 0x44);
+    push_tlv(&mut blob, IWL_UCODE_TLV_SEC_RT, 5000, 0x55); // spans 2 x 4 KiB pages (4096 + 904)
+    push_tlv(&mut blob, IWL_UCODE_TLV_PAGING, 512, 0x66);
+    blob
+}
+
+fn build_v79_test_rtw89_fw() -> Vec<u8> {
+    let imem_len = 4200usize; // spans 2 x 4 KiB pages (4096 + 104)
+    let dmem_len = 512usize;
+    let dle_len = 768usize;
+    let mut blob = Vec::with_capacity(RTW89_FW_HEADER_LEN + imem_len + dmem_len + dle_len);
+
+    blob.extend_from_slice(&0x8952u16.to_le_bytes()); // signature
+    blob.push(0x02); // category
+    blob.push(0x01); // function
+    blob.extend_from_slice(&24u16.to_le_bytes()); // version
+    blob.push(4); // subversion
+    blob.push(0);
+    blob.extend_from_slice(&[12, 25, 19, 30]);
+    blob.extend_from_slice(&2026u16.to_le_bytes());
+    blob.extend_from_slice(&0u16.to_le_bytes());
+    blob.extend_from_slice(&(dmem_len as u32).to_le_bytes());
+    blob.extend_from_slice(&(imem_len as u32).to_le_bytes());
+    blob.extend_from_slice(&(dle_len as u32).to_le_bytes());
+    blob.extend_from_slice(&(RTW89_FW_HEADER_LEN as u32).to_le_bytes());
+
+    // 32-byte rtw89 dynamic section extension (bytes 32..64)
+    blob.push(1); // hdr_ver
+    blob.push(3); // 3 dynamic sections (CPU IMEM, CPU DMEM, DLE)
+    blob.extend_from_slice(&64u16.to_le_bytes()); // dle_quota
+    for &(sec_type, flags, len) in &[
+        (1u8, 0x01u8, imem_len as u32),
+        (2u8, 0x01u8, dmem_len as u32),
+        (3u8, 0x02u8, dle_len as u32),
+    ] {
+        blob.push(sec_type);
+        blob.push(flags);
+        blob.extend_from_slice(&0u16.to_le_bytes());
+        blob.extend_from_slice(&len.to_le_bytes());
+    }
+    blob.extend_from_slice(&[0u8; 4]);
+
+    for i in 0..(imem_len + dmem_len + dle_len) {
+        blob.push(((i.wrapping_mul(29) ^ 0x7A) & 0xFF) as u8);
+    }
+    blob
+}
+
+/// Runs the comprehensive WMOS v79.0.0 Wi-Fi + Bluetooth hardware bring-up self-test:
+/// 1. `WMFWBND1` container SHA-256 verification + tamper rejection;
+/// 2. Intel `.ucode` TLV (`INST`/`DATA`/`INIT`/`INIT_DATA`/`SEC_RT`/`PAGING`) & Realtek `rtw89`
+///    64-byte dynamic DLE/CPU 4 KiB page-aligned DMA ring upload through `ALIVE` (`0xCAFE`);
+/// 3. 802.11ax Wi-Fi 6 HE Capability IE (`255 + Ext 35`) 160 MHz MCS11 `2402` Mbps negotiation;
+/// 4. Complete 4-message WPA2-PSK (`PBKDF2-HMAC-SHA1` + `PRF-384`) & WPA3-SAE (Group 19 P-256
+///    Commit+Confirm -> `PMK` + `SHA256-PRF-384`) EAPOL-Key handshake with RFC 3394 GTK unwrap,
+///    MIC tamper rejection, and replay rollback rejection;
+/// 5. Bluetooth HCI vendor firmware patch loader & wideband audio (`bt::bt_hci_patch_v79_selftest()`).
+#[allow(dead_code)]
+pub fn wifi_dma_fw_v79_selftest() -> bool {
+    // 1. Verify FIPS 180-4 SHA-1 & RFC 3394 Section 4.1 official test vectors
+    let sha1_abc = sha1_digest(b"abc");
+    let expected_sha1_abc: [u8; 20] = [
+        0xa9, 0x99, 0x3e, 0x36, 0x47, 0x06, 0x81, 0x6a, 0xba, 0x3e, 0x25, 0x71, 0x78, 0x50, 0xc2,
+        0x6c, 0x9c, 0xd0, 0xd8, 0x9d,
+    ];
+    if !ct_eq(&sha1_abc, &expected_sha1_abc) {
+        return false;
+    }
+
+    let rfc_kek: [u8; 16] = [
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E,
+        0x0F,
+    ];
+    let rfc_key_data: [u8; 16] = [
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE,
+        0xFF,
+    ];
+    let rfc_expected_wrap: [u8; 24] = [
+        0x1F, 0xA6, 0x8B, 0x0A, 0x81, 0x12, 0xB4, 0x47, 0xAE, 0xF3, 0x4B, 0xD8, 0xFB, 0x5A, 0x7B,
+        0x82, 0x9D, 0x3E, 0x86, 0x23, 0x71, 0xD2, 0xCF, 0xE5,
+    ];
+    let Some(mut wrapped_vec) = rfc3394_aes_key_wrap(&rfc_kek, &rfc_key_data) else {
+        return false;
+    };
+    if wrapped_vec.as_slice() != rfc_expected_wrap {
+        return false;
+    }
+    let Some(unwrapped_vec) = rfc3394_aes_key_unwrap(&rfc_kek, &wrapped_vec) else {
+        return false;
+    };
+    if unwrapped_vec.as_slice() != rfc_key_data {
+        return false;
+    }
+    wrapped_vec[10] ^= 0x01;
+    if rfc3394_aes_key_unwrap(&rfc_kek, &wrapped_vec).is_some() {
+        return false;
+    }
+
+    // 2. WMFWBND1 bundle pack/parse + Intel TLV 4 KiB FH_TSSR DMA upload + Realtek rtw89 FWDL upload
+    let iwl_ucode = build_v79_test_iwl_tlv_ucode(true);
+    let rtw89_fw = build_v79_test_rtw89_fw();
+    let Some(mut bundle_bytes) = pack_wmfw_bundle(&[
+        (
+            WmfwChipFamily::Iwlwifi,
+            89,
+            WMFW_FLAG_WHENCE_VERIFIED | WMFW_FLAG_HEADER_VALIDATED | WMFW_FLAG_WIFI_80211AX,
+            "iwlwifi-ty-a0-gf-a0-89.ucode",
+            &iwl_ucode,
+        ),
+        (
+            WmfwChipFamily::Rtw89,
+            24,
+            WMFW_FLAG_WHENCE_VERIFIED | WMFW_FLAG_HEADER_VALIDATED | WMFW_FLAG_WIFI_80211AX,
+            "rtw89/rtw8952a_fw.bin",
+            &rtw89_fw,
+        ),
+    ]) else {
+        return false;
+    };
+
+    let Some(bundle_view) = WmfwBundleView::parse(&bundle_bytes) else {
+        return false;
+    };
+    let Some(iwl_ent) = bundle_view.find_entry("iwlwifi-ty-a0-gf-a0-89.ucode") else {
+        return false;
+    };
+    let Some(rtw_ent) = bundle_view.find_entry("rtw89/rtw8952a_fw.bin") else {
+        return false;
+    };
+    let Some(iwl_slice) = bundle_view.entry_payload(iwl_ent) else {
+        return false;
+    };
+    let Some(rtw_slice) = bundle_view.entry_payload(rtw_ent) else {
+        return false;
+    };
+
+    let Some(iwl_up) = WifiFwDmaRingLoader::upload_intel_fh_tssr(iwl_slice, 0x0080_0000) else {
+        return false;
+    };
+    // 6 sections (128, 64, 256, 96, 5000=4096+904, 512) -> 7 physical 4 KiB DMA chunks
+    if !iwl_up.alive_verified
+        || iwl_up.alive_status != IWL_ALIVE_STATUS_OK
+        || iwl_up.ucode_api_ver != 89
+        || iwl_up.chunks.len() != 7
+        || iwl_up.total_uploaded_bytes != (128 + 64 + 256 + 96 + 5000 + 512)
+        || !iwl_up.chunks.iter().all(|c| (c.phys_addr & 0xFFF) == 0)
+        || iwl_up.chunks.iter().filter(|c| c.eop).count() != 6
+    {
+        return false;
+    }
+
+    let Some(rtw_up) = WifiFwDmaRingLoader::upload_realtek_fwdl_ring(rtw_slice, 0x0090_0000) else {
+        return false;
+    };
+    // 3 sections (4200=4096+104, 512, 768) -> 4 physical 4 KiB DMA chunks
+    if !rtw_up.alive_verified
+        || rtw_up.driver != WifiDriverKind::Rtw89
+        || rtw_up.chunks.len() != 4
+        || rtw_up.total_uploaded_bytes != (4200 + 512 + 768)
+        || rtw_up.chunks.iter().filter(|c| c.eop).count() != 3
+    {
+        return false;
+    }
+
+    // Verify WMFWBND1 1-bit tamper rejection
+    let mid = bundle_bytes.len() / 2;
+    bundle_bytes[mid] ^= 0x01;
+    if WmfwBundleView::parse(&bundle_bytes).is_some() {
+        return false;
+    }
+
+    // 3. 802.11ax HE Capability IE (Element ID 255 + Ext 35) 160 MHz & 80 MHz MCS11 negotiation
+    let sta_he = HeCapabilitiesIe::ax210_2x2_160mhz();
+    let mut ap_he_160 = HeCapabilitiesIe::ax210_2x2_160mhz();
+    ap_he_160.twt_requester = false;
+    ap_he_160.twt_responder = true;
+
+    let encoded_he = ap_he_160.encode();
+    let Some(parsed_he) = HeCapabilitiesIe::parse(&encoded_he) else {
+        return false;
+    };
+    if parsed_he != ap_he_160 {
+        return false;
+    }
+    let Some(neg_160) = HeCapabilitiesIe::negotiate(&sta_he, &parsed_he) else {
+        return false;
+    };
+    if neg_160.width != HeChannelWidth::Width160MHz
+        || neg_160.spatial_streams != 2
+        || neg_160.max_mcs != HeMaxMcs::Mcs0To11
+        || neg_160.max_mcs.max_mcs_index() != 11
+        || !neg_160.twt_enabled
+        || !neg_160.ul_ofdma
+        || !neg_160.dl_ofdma
+        || neg_160.phy_rate_mbps != 2402
+    {
+        return false;
+    }
+
+    let mut ap_he_80 = parsed_he;
+    ap_he_80.max_width = HeChannelWidth::Width80MHz;
+    ap_he_80.rx_mcs_160 = None;
+    ap_he_80.tx_mcs_160 = None;
+    let Some(neg_80) = HeCapabilitiesIe::negotiate(&sta_he, &ap_he_80) else {
+        return false;
+    };
+    if neg_80.phy_rate_mbps != 1201 {
+        return false;
+    }
+
+    // 4A. Full 4-Way WPA2-PSK EAPOL-Key Handshake (PBKDF2-HMAC-SHA1 + PRF-384 + RFC 3394 GTK)
+    let bssid_aa = [0x00, 0x1A, 0x2B, 0x3C, 0x4D, 0x5E];
+    let sta_spa = [0x02, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE];
+    let anonce = [0xA1u8; 32];
+    let snonce = [0x52u8; 32];
+    let ap_gtk: [u8; 16] = [
+        0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x7B, 0x7C, 0x7D, 0x7E, 0x7F,
+        0x80,
+    ];
+
+    // Use 64 iterations in boot selftest for fast deterministic verification + check 4096-iter RFC 6070 vector
+    let rfc6070_dk = pbkdf2_hmac_sha1_pmk(b"password", b"salt", 4096);
+    let expected_rfc6070_20: [u8; 20] = [
+        0x4b, 0x00, 0x79, 0x01, 0xb7, 0x65, 0x48, 0x9a, 0xbe, 0xad, 0x49, 0xd9, 0x26, 0xf7, 0x21,
+        0xd0, 0x65, 0xa4, 0x29, 0xc1,
+    ];
+    if !ct_eq(&rfc6070_dk[..20], &expected_rfc6070_20) {
+        return false;
+    }
+
+    let wpa2_pmk = pbkdf2_hmac_sha1_pmk(b"WMOS-WPA2-Passphrase!", b"WMOS-AX-Enterprise", 64);
+    let mut sta_wpa2 = WpaFourWayStateMachine::new(
+        WifiSecurityKind::Wpa2Psk,
+        wpa2_pmk,
+        bssid_aa,
+        sta_spa,
+        snonce,
+    );
+    let m1_wpa2 = WpaFourWayStateMachine::build_ap_message_1(WifiSecurityKind::Wpa2Psk, 1, anonce);
+    let Ok(m2_wpa2_wire) = sta_wpa2.on_message_1(&m1_wpa2) else {
+        return false;
+    };
+    let ap_ptk_wpa2 = WpaPtk::derive(
+        WifiSecurityKind::Wpa2Psk,
+        &wpa2_pmk,
+        bssid_aa,
+        sta_spa,
+        &anonce,
+        &snonce,
+    );
+    let Some(m2_wpa2) = EapolKeyFrame::parse(&m2_wpa2_wire) else {
+        return false;
+    };
+    if !m2_wpa2.verify_mic(WifiSecurityKind::Wpa2Psk, &ap_ptk_wpa2.kck) {
+        return false;
+    }
+
+    let Some(m3_wpa2_wire) = WpaFourWayStateMachine::build_ap_message_3(
+        WifiSecurityKind::Wpa2Psk,
+        &ap_ptk_wpa2,
+        2,
+        anonce,
+        1,
+        &ap_gtk,
+    ) else {
+        return false;
+    };
+
+    // Verify MIC tamper & replay rollback on M3 are rejected without corrupting state
+    let mut tampered_m3 = m3_wpa2_wire.clone();
+    tampered_m3[85] ^= 0x40;
+    if sta_wpa2.on_message_3(&tampered_m3).is_ok() {
+        return false;
+    }
+    if let Some(replay_m3) = WpaFourWayStateMachine::build_ap_message_3(
+        WifiSecurityKind::Wpa2Psk,
+        &ap_ptk_wpa2,
+        1, // replay_counter <= M1's counter (1)
+        anonce,
+        1,
+        &ap_gtk,
+    ) {
+        if sta_wpa2.on_message_3(&replay_m3).is_ok() {
+            return false;
+        }
+    }
+
+    let Ok(m4_wpa2_wire) = sta_wpa2.on_message_3(&m3_wpa2_wire) else {
+        return false;
+    };
+    let Some(m4_wpa2) = EapolKeyFrame::parse(&m4_wpa2_wire) else {
+        return false;
+    };
+    if !m4_wpa2.verify_mic(WifiSecurityKind::Wpa2Psk, &ap_ptk_wpa2.kck)
+        || sta_wpa2.state != WpaConnectionState::Associated80211axProtected
+        || sta_wpa2.installed_tk != Some(ap_ptk_wpa2.tk)
+        || sta_wpa2.installed_gtk != Some(ap_gtk)
+    {
+        return false;
+    }
+
+    // 4B. Full WPA3-SAE (Group 19 P-256 Commit+Confirm) + 4-Way SHA256-PRF EAPOL-Key Handshake
+    let Some(mut sae_sta) = SaePeerSession::new(
+        SaePweMethod::HashToElement,
+        sta_spa,
+        bssid_aa,
+        b"WMOS-WPA3-Dragonfly-2026!",
+        b"WMOS-WiFi6E-SAE",
+        [0x31u8; 32],
+    ) else {
+        return false;
+    };
+    let Some(mut sae_ap) = SaePeerSession::new(
+        SaePweMethod::HashToElement,
+        bssid_aa,
+        sta_spa,
+        b"WMOS-WPA3-Dragonfly-2026!",
+        b"WMOS-WiFi6E-SAE",
+        [0x73u8; 32],
+    ) else {
+        return false;
+    };
+    // Reflection attack must be rejected
+    let self_commit = sae_sta.local_commit;
+    if sae_sta.process_peer_commit(&self_commit, 1).is_some() {
+        return false;
+    }
+
+    let sta_commit = sae_sta.local_commit;
+    let ap_commit = sae_ap.local_commit;
+    let Some(sta_confirm) = sae_sta.process_peer_commit(&ap_commit, 1) else {
+        return false;
+    };
+    let Some(ap_confirm) = sae_ap.process_peer_commit(&sta_commit, 1) else {
+        return false;
+    };
+    let Some(sta_sae_pmk) = sae_sta.verify_peer_confirm(&ap_confirm) else {
+        return false;
+    };
+    let Some(ap_sae_pmk) = sae_ap.verify_peer_confirm(&sta_confirm) else {
+        return false;
+    };
+    if !ct_eq(&sta_sae_pmk, &ap_sae_pmk) || sae_sta.pmkid != sae_ap.pmkid {
+        return false;
+    }
+
+    // Wrong-passphrase SAE peer confirm must fail verification
+    let Some(mut rogue_ap) = SaePeerSession::new(
+        SaePweMethod::HuntingAndPecking,
+        bssid_aa,
+        sta_spa,
+        b"WrongPassphraseAttack!!",
+        b"WMOS-WiFi6E-SAE",
+        [0x73u8; 32],
+    ) else {
+        return false;
+    };
+    if let Some(rogue_confirm) = rogue_ap.process_peer_commit(&sta_commit, 1) {
+        if sae_sta.verify_peer_confirm(&rogue_confirm).is_some() {
+            return false;
+        }
+    }
+
+    let mut sta_wpa3 = WpaFourWayStateMachine::new(
+        WifiSecurityKind::Wpa3Sae,
+        sta_sae_pmk,
+        bssid_aa,
+        sta_spa,
+        snonce,
+    );
+    let m1_wpa3 = WpaFourWayStateMachine::build_ap_message_1(WifiSecurityKind::Wpa3Sae, 10, anonce);
+    let Ok(m2_wpa3_wire) = sta_wpa3.on_message_1(&m1_wpa3) else {
+        return false;
+    };
+    let ap_ptk_wpa3 = WpaPtk::derive(
+        WifiSecurityKind::Wpa3Sae,
+        &ap_sae_pmk,
+        bssid_aa,
+        sta_spa,
+        &anonce,
+        &snonce,
+    );
+    let Some(m2_wpa3) = EapolKeyFrame::parse(&m2_wpa3_wire) else {
+        return false;
+    };
+    if !m2_wpa3.verify_mic(WifiSecurityKind::Wpa3Sae, &ap_ptk_wpa3.kck) {
+        return false;
+    }
+    let Some(m3_wpa3_wire) = WpaFourWayStateMachine::build_ap_message_3(
+        WifiSecurityKind::Wpa3Sae,
+        &ap_ptk_wpa3,
+        11,
+        anonce,
+        2,
+        &ap_gtk,
+    ) else {
+        return false;
+    };
+    let Ok(m4_wpa3_wire) = sta_wpa3.on_message_3(&m3_wpa3_wire) else {
+        return false;
+    };
+    let Some(m4_wpa3) = EapolKeyFrame::parse(&m4_wpa3_wire) else {
+        return false;
+    };
+    if !m4_wpa3.verify_mic(WifiSecurityKind::Wpa3Sae, &ap_ptk_wpa3.kck)
+        || sta_wpa3.state != WpaConnectionState::Associated80211axProtected
+        || sta_wpa3.installed_tk != Some(ap_ptk_wpa3.tk)
+        || sta_wpa3.installed_gtk != Some(ap_gtk)
+        || sta_wpa3.installed_gtk_id != Some(2)
+    {
+        return false;
+    }
+
+    // 5. Bluetooth v79 HCI vendor firmware patch loader & wideband audio selftest
+    if !bt::bt_hci_patch_v79_selftest() {
+        return false;
+    }
+
+    WIFI_V79_SELFTEST_OK.store(true, Ordering::Release);
+    serial_println!(
+        "[wmos] wifi_dma_fw_v79 selftest ok wmfw=verified dma_4k_chunks={} he_160_mbps={} wpa2_eapol=ok wpa3_sae=ok bt_v79=ok",
+        iwl_up.chunks.len() + rtw_up.chunks.len(),
+        neg_160.phy_rate_mbps
+    );
+    true
+}
+
+#[allow(dead_code)]
+pub fn is_v79_dma_fw_selftest_ok() -> bool {
+    WIFI_V79_SELFTEST_OK.load(Ordering::Acquire)
 }

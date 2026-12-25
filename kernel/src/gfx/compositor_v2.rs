@@ -1946,3 +1946,498 @@ pub fn hw_display_power_v76_selftest() -> bool {
     );
     true
 }
+
+// ============================================================================
+// Tear-Free VSync Pacer, Hardware Cursor Plane Fast-Path & Hotplug (v79.0.0)
+// ============================================================================
+
+/// Desktop dirty-tile side dimension in pixels (`64x64` tiles; `64 * 32 = 2048` tiles cover 4K UHD).
+#[allow(dead_code)]
+pub const COMPOSITOR_TILE_PX: u32 = 64;
+const COMPOSITOR_TILE_COLS: u32 = 64;
+const COMPOSITOR_TILE_ROWS: u32 = 32;
+const COMPOSITOR_TILE_WORDS: usize = 32;
+
+/// Tear-free VSync compositor frame pacer coupling [`crate::drivers::virtio_gpu::VsyncFlipRing`],
+/// zero-dirty-tile [`crate::drivers::virtio_gpu::HwCursorPlane`] pointer fast-path, and
+/// live DP/HDMI [`crate::drivers::edid::HotplugDisplayManager`] topology reconfiguration.
+#[allow(dead_code)]
+pub struct CompositorVsyncPacer {
+    pub flip_ring: crate::drivers::virtio_gpu::VsyncFlipRing,
+    pub cursor_plane: crate::drivers::virtio_gpu::HwCursorPlane,
+    pub topology: DisplayTopology,
+    pub hotplug_mgr: crate::drivers::edid::HotplugDisplayManager,
+    pub aux_sink: crate::drivers::edid::DpcdAuxSink,
+    dirty_tiles: [u64; COMPOSITOR_TILE_WORDS],
+    pub cursor_fastpath_moves: u64,
+    pub last_cursor_mmio: Option<(u32, u32)>,
+    pub submitted_frames: u64,
+}
+
+#[allow(dead_code)]
+impl CompositorVsyncPacer {
+    /// Creates a tear-free compositor VSync pacer bound to `arch` and triple-buffer `surfaces`.
+    pub fn new(
+        arch: crate::drivers::virtio_gpu::GpuDisplayPipeArch,
+        surfaces: [u64; 3],
+        v_active: u32,
+        v_total: u32,
+    ) -> Self {
+        use crate::drivers::edid::{
+            DisplayConnectorKind, DpLaneRate, DpcdAuxSink, HotplugDisplayManager,
+        };
+        use crate::drivers::virtio_gpu::{HwCursorPlane, VsyncFlipRing};
+
+        Self {
+            flip_ring: VsyncFlipRing::new(arch, surfaces, v_active, v_total),
+            cursor_plane: HwCursorPlane::new(),
+            topology: DisplayTopology::new(),
+            hotplug_mgr: HotplugDisplayManager::new(0, DisplayConnectorKind::DisplayPort),
+            aux_sink: DpcdAuxSink::new(DpLaneRate::Hbr2_5400Mbps, 4, 1, 1),
+            dirty_tiles: [0u64; COMPOSITOR_TILE_WORDS],
+            cursor_fastpath_moves: 0,
+            last_cursor_mmio: None,
+            submitted_frames: 0,
+        }
+    }
+
+    /// Marks every `64x64` desktop tile overlapping `rect` dirty for the next VSync frame.
+    pub fn mark_rect_dirty(&mut self, rect: Rect) {
+        if rect.w <= 0 || rect.h <= 0 {
+            return;
+        }
+        let x0 = rect.x.max(0) as u32;
+        let y0 = rect.y.max(0) as u32;
+        let x1 = rect.x.saturating_add(rect.w).max(0) as u32;
+        let y1 = rect.y.saturating_add(rect.h).max(0) as u32;
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+
+        let tx0 = (x0 / COMPOSITOR_TILE_PX).min(COMPOSITOR_TILE_COLS - 1);
+        let ty0 = (y0 / COMPOSITOR_TILE_PX).min(COMPOSITOR_TILE_ROWS - 1);
+        let tx1 = ((x1 - 1) / COMPOSITOR_TILE_PX).min(COMPOSITOR_TILE_COLS - 1);
+        let ty1 = ((y1 - 1) / COMPOSITOR_TILE_PX).min(COMPOSITOR_TILE_ROWS - 1);
+
+        for ty in ty0..=ty1 {
+            let word = &mut self.dirty_tiles[ty as usize];
+            for tx in tx0..=tx1 {
+                *word |= 1u64 << tx;
+            }
+        }
+    }
+
+    /// Number of `64x64` background desktop tiles currently marked dirty.
+    pub fn dirty_tile_count(&self) -> u32 {
+        let mut total = 0u32;
+        for &w in &self.dirty_tiles {
+            total += w.count_ones();
+        }
+        total
+    }
+
+    /// Clears all dirty-tile bits after compositing a frame into the next backbuffer.
+    pub fn clear_dirty_tiles(&mut self) {
+        self.dirty_tiles = [0u64; COMPOSITOR_TILE_WORDS];
+    }
+
+    /// Hardware cursor plane fast-path: updates cursor coordinates and computes the Intel/AMD
+    /// MMIO cursor position register value **without** marking any background desktop tiles dirty
+    /// or scheduling a primary surface flip.
+    pub fn move_cursor_fastpath(&mut self, x: i32, y: i32) -> Option<(u32, u32)> {
+        self.cursor_plane.set_position(x, y);
+        self.cursor_fastpath_moves = self.cursor_fastpath_moves.saturating_add(1);
+        let mmio = self.cursor_plane.pack_mmio_position(self.flip_ring.arch);
+        self.last_cursor_mmio = mmio;
+        mmio
+    }
+
+    /// Submits `backbuffer_phys` to the [`crate::drivers::virtio_gpu::VsyncFlipRing`] only when
+    /// at least one desktop tile is dirty, clearing dirty tiles and returning target `vblank_seq`.
+    pub fn submit_frame_if_dirty(&mut self, backbuffer_phys: u64) -> Option<u64> {
+        if self.dirty_tile_count() == 0 {
+            return None;
+        }
+        self.clear_dirty_tiles();
+        self.submitted_frames = self.submitted_frames.saturating_add(1);
+        Some(self.flip_ring.submit_page_flip(backbuffer_phys))
+    }
+
+    /// Latches any pending page flip when `scanline` falls within the active VBlank window.
+    pub fn on_vblank_irq(&mut self, scanline: u32) -> bool {
+        self.flip_ring.on_vblank_irq(scanline)
+    }
+
+    /// Reconfigures output geometry, VSync vertical scanline bounds, and integer Retina HiDPI
+    /// scale (`100` / `150` / `200` percent) on a DP/HDMI hotplug event (`edid_bytes`, `lanes`).
+    pub fn apply_hotplug_edid_reconfig(&mut self, edid_bytes: &[u8], lanes: u8) -> DisplayOutput {
+        use crate::drivers::edid::{DpLaneRate, HpdPulseEvent};
+
+        let output = if edid_bytes.is_empty() || lanes == 0 {
+            self.aux_sink.simulate_link_drop(false);
+            let fallback = self.hotplug_mgr.process_hpd_event(
+                HpdPulseEvent::LongPulseDisconnect,
+                &mut self.aux_sink,
+                DpLaneRate::Hbr2_5400Mbps,
+                0,
+                &[],
+            );
+            let _ = self.topology.hotplug_disconnect(fallback.id);
+            let mut safe_connected = fallback.clone();
+            safe_connected.connected = true;
+            let _ = self.topology.add_display(safe_connected);
+            fallback
+        } else {
+            self.aux_sink.connected = true;
+            self.aux_sink.max_lanes = lanes.clamp(1, 4);
+            let negotiated = self.hotplug_mgr.process_hpd_event(
+                HpdPulseEvent::LongPulseConnect,
+                &mut self.aux_sink,
+                DpLaneRate::Hbr2_5400Mbps,
+                lanes.clamp(1, 4),
+                edid_bytes,
+            );
+            let _ = self.topology.add_display(negotiated.clone());
+            negotiated
+        };
+
+        let timing = self.hotplug_mgr.active_timing;
+        let v_act = timing.v_active as u32;
+        let v_tot = v_act.saturating_add(timing.v_blank.max(1) as u32);
+        self.flip_ring.set_vertical_timing(v_act, v_tot);
+        let (vw, vh) = self.topology.virtual_bounds();
+        if vw > 0 && vh > 0 {
+            self.mark_rect_dirty(Rect::new(0, 0, vw as i32, vh as i32));
+        }
+        output
+    }
+}
+
+/// Negotiates a hotplug display configuration from `edid_bytes` (128-byte base + optional
+/// 128-byte CEA-861 extension) across `lanes` DisplayPort HBR2 lanes, returning the resulting
+/// [`DisplayOutput`] with integer HiDPI scale (`100` / `150` / `200` percent).
+#[allow(dead_code)]
+pub fn apply_hotplug_edid_reconfig(edid_bytes: &[u8], lanes: u8) -> DisplayOutput {
+    use crate::drivers::virtio_gpu::GpuDisplayPipeArch;
+
+    let mut pacer = CompositorVsyncPacer::new(
+        GpuDisplayPipeArch::IntelGen9XePipeA,
+        [0x1000_0000, 0x1100_0000, 0x1200_0000],
+        1080,
+        1125,
+    );
+    pacer.apply_hotplug_edid_reconfig(edid_bytes, lanes)
+}
+
+/// Deterministic WMOS v79 bare-metal Intel Gen9/Xe & AMD DCN GPU display pipeline, VSync
+/// triple-buffer flip ring, `64x64` hardware cursor plane, and DP/CEA-861 HPD self-test.
+#[allow(dead_code)]
+pub fn gpu_vsync_hpd_v79_selftest() -> bool {
+    use crate::drivers::edid::{
+        DisplayConnectorKind, DpLaneRate, DpLinkState, DpLinkTrainer, DpcdAuxSink,
+        HotplugDisplayManager, HpdPulseEvent, build_sample_edid, build_sample_edid_with_cea861,
+        parse_cea861_extension, safe_vesa_1024x768_60,
+    };
+    use crate::drivers::virtio_gpu::{
+        AMD_DCN_CRTC_STATUS_FRAME_COUNT, AMD_DCN_CUR_CONTROL, AMD_DCN_CUR_POSITION,
+        AMD_DCN_GRPH_PRIMARY_SURFACE_ADDR, AMD_DCN_HPD_INT_STATUS, CUR_POS_X_SIGN_BIT,
+        CUR_POS_Y_SIGN_BIT, GpuDisplayPipeArch, HW_CURSOR_PIXEL_COUNT, HwCursorPlane,
+        INTEL_CUR_BASE_A, INTEL_CUR_CTL_A, INTEL_CUR_POS_A, INTEL_GEN8_DE_PIPE_A_ISR,
+        INTEL_PIPE_CONF_A, INTEL_PIPE_SCANLINE_A, INTEL_PLANE_CTL_1_A, INTEL_PLANE_SURF_1_A,
+        VsyncFlipRing,
+    };
+    use crate::serial_println;
+
+    // ------------------------------------------------------------------------
+    // (a) Intel Xe & AMD DCN MMIO contracts + VsyncFlipRing zero-tear latching
+    // ------------------------------------------------------------------------
+    if INTEL_PIPE_CONF_A != 0x70008
+        || INTEL_PLANE_CTL_1_A != 0x70180
+        || INTEL_PLANE_SURF_1_A != 0x7019C
+        || INTEL_PIPE_SCANLINE_A != 0x70000
+        || INTEL_GEN8_DE_PIPE_A_ISR != 0x44400
+        || INTEL_CUR_CTL_A != 0x70080
+        || INTEL_CUR_BASE_A != 0x70084
+        || INTEL_CUR_POS_A != 0x70088
+        || AMD_DCN_CRTC_STATUS_FRAME_COUNT != 0x6E98
+        || AMD_DCN_GRPH_PRIMARY_SURFACE_ADDR != 0x6810
+        || AMD_DCN_CUR_CONTROL != 0x6998
+        || AMD_DCN_CUR_POSITION != 0x69A8
+        || AMD_DCN_HPD_INT_STATUS != 0x601C
+    {
+        return false;
+    }
+
+    if GpuDisplayPipeArch::IntelGen9XePipeA.primary_surface_reg() != Some(INTEL_PLANE_SURF_1_A)
+        || GpuDisplayPipeArch::AmdDcnPipe0.primary_surface_reg()
+            != Some(AMD_DCN_GRPH_PRIMARY_SURFACE_ADDR)
+        || GpuDisplayPipeArch::VirtioGpuScanout.primary_surface_reg().is_some()
+        || GpuDisplayPipeArch::EfifbLinearFallback.cursor_position_reg().is_some()
+    {
+        return false;
+    }
+
+    let mut intel_ring = VsyncFlipRing::new(
+        GpuDisplayPipeArch::IntelGen9XePipeA,
+        [0x2000_0000, 0x2080_0000, 0x2100_0000],
+        1080,
+        1125,
+    );
+    let target_seq1 = intel_ring.submit_page_flip(0x2080_0000);
+    if target_seq1 != 1 || !intel_ring.pending_flip || intel_ring.front_surface() != 0x2000_0000 {
+        return false;
+    }
+    // Mid-scanout (line 540 < 1080) MUST NOT latch queued surface (tearing prevention!).
+    if intel_ring.on_vblank_irq(540)
+        || intel_ring.front_surface() != 0x2000_0000
+        || intel_ring.vblank_seq != 0
+        || intel_ring.tear_prevented != 1
+    {
+        return false;
+    }
+    // Triple-buffer mailbox: submitting a newer frame before VBlank replaces queued slot cleanly.
+    let target_seq1_b = intel_ring.submit_page_flip(0x2100_0000);
+    if target_seq1_b != 1
+        || intel_ring.dropped_flips != 1
+        || intel_ring.front_surface() != 0x2000_0000
+        || intel_ring.queued_surface() != 0x2100_0000
+    {
+        return false;
+    }
+    // VBlank scanline (1092 in 1080..1125) latches 0x2100_0000 atomically and advances seq -> 1.
+    if !intel_ring.on_vblank_irq(1092)
+        || intel_ring.vblank_seq != 1
+        || intel_ring.pending_flip
+        || intel_ring.front_surface() != 0x2100_0000
+        || intel_ring.encode_primary_surface_mmio() != Some((INTEL_PLANE_SURF_1_A, 0x2100_0000))
+    {
+        return false;
+    }
+
+    let mut amd_ring = VsyncFlipRing::new(
+        GpuDisplayPipeArch::AmdDcnPipe0,
+        [0x4000_0000, 0x4100_0000, 0x4200_0000],
+        2160,
+        2250,
+    );
+    if amd_ring.submit_page_flip(0x4100_0000) != 1
+        || amd_ring.on_vblank_irq(1400)
+        || !amd_ring.on_vblank_irq(2180)
+        || amd_ring.vblank_seq != 1
+        || amd_ring.front_surface() != 0x4100_0000
+        || amd_ring.encode_primary_surface_mmio()
+            != Some((AMD_DCN_GRPH_PRIMARY_SURFACE_ADDR, 0x0041_0000))
+    {
+        return false;
+    }
+    // Idle VBlank advances sequence counter without claiming a surface flip latched.
+    if amd_ring.on_vblank_irq(2200) || amd_ring.vblank_seq != 2 {
+        return false;
+    }
+
+    // ------------------------------------------------------------------------
+    // (b) HwCursorPlane 64x64 ARGB load, negative-edge clip, MMIO & 0-dirty move
+    // ------------------------------------------------------------------------
+    let mut pacer = CompositorVsyncPacer::new(
+        GpuDisplayPipeArch::IntelGen9XePipeA,
+        [0x3000_0000, 0x3080_0000, 0x3100_0000],
+        1080,
+        1125,
+    );
+    let mut sprite = vec![0u32; HW_CURSOR_PIXEL_COUNT];
+    for cy in 0..16usize {
+        for cx in 0..16usize {
+            sprite[cy * 64 + cx] = if cx < 8 {
+                0xFF10_90FF // Opaque pointer body
+            } else {
+                0x8040_2010 // 50% premultiplied drop-shadow
+            };
+        }
+    }
+    pacer.cursor_plane.load_premultiplied_argb(&sprite);
+    pacer.cursor_plane.set_hotspot(8, 6);
+
+    // Move pointer to (3, 2) -> sprite origin is (-5, -4) (negative top-left hotspot overhang).
+    let intel_mmio = pacer.move_cursor_fastpath(3, 2);
+    let expected_neg_pos = CUR_POS_Y_SIGN_BIT | (4 << 16) | CUR_POS_X_SIGN_BIT | 5;
+    if intel_mmio != Some((INTEL_CUR_POS_A, expected_neg_pos))
+        || pacer.cursor_plane.pack_mmio_position(GpuDisplayPipeArch::AmdDcnPipe0)
+            != Some((AMD_DCN_CUR_POSITION, expected_neg_pos))
+    {
+        return false;
+    }
+
+    // Clipped scanline blend at screen row y = 0 (maps to sprite row cy = 0 - (-4) = 4).
+    // With ox = -5, sprite columns 0..5 clip off-screen; columns 5..8 (3 opaque) + 8..16 (8 shadow)
+    // composite onto screen columns 0..11 (11 pixels total).
+    let mut scanline = [0xFF20_4060u32; 32];
+    let blended = pacer.cursor_plane.composite_cursor_scanline(0, &mut scanline);
+    if blended != 11
+        || scanline[0] != 0xFF10_90FF
+        || scanline[2] != 0xFF10_90FF
+        || scanline[3] == 0xFF20_4060
+        || scanline[11] != 0xFF20_4060
+    {
+        return false;
+    }
+    // Out-of-range scanline must blend 0 pixels.
+    if pacer.cursor_plane.composite_cursor_scanline(40, &mut scanline) != 0 {
+        return false;
+    }
+
+    // Positive coordinates + zero-tile-dirty cursor fast-path verification.
+    pacer.mark_rect_dirty(Rect::new(0, 0, 128, 128));
+    if pacer.dirty_tile_count() != 4
+        || pacer.submit_frame_if_dirty(0x3080_0000) != Some(1)
+        || pacer.dirty_tile_count() != 0
+        || !pacer.on_vblank_irq(1090)
+    {
+        return false;
+    }
+    for step in 0..8i32 {
+        let _ = pacer.move_cursor_fastpath(308 + step * 12, 206 + step * 8);
+    }
+    let mut amd_cur = HwCursorPlane::new();
+    amd_cur.set_hotspot(8, 6);
+    amd_cur.set_position(308, 206); // sprite origin (300, 200)
+    if pacer.dirty_tile_count() != 0
+        || pacer.flip_ring.pending_flip
+        || pacer.submit_frame_if_dirty(0x3100_0000).is_some()
+        || amd_cur.pack_mmio_position(GpuDisplayPipeArch::AmdDcnPipe0)
+            != Some((AMD_DCN_CUR_POSITION, (200 << 16) | 300))
+    {
+        return false;
+    }
+
+    // ------------------------------------------------------------------------
+    // (c) DP 4-lane HBR2 CR+EQ, CEA-861 4K60/1080p60 HPD, downshift & 1024x768
+    // ------------------------------------------------------------------------
+    if DpLaneRate::Rbr1620Mbps.max_pixel_clock_khz(4, 24) != 216_000
+        || DpLaneRate::Hbr2700Mbps.max_pixel_clock_khz(4, 24) != 360_000
+        || DpLaneRate::Hbr2_5400Mbps.max_pixel_clock_khz(4, 24) != 720_000
+        || DpLaneRate::Hbr3_8100Mbps.max_pixel_clock_khz(4, 24) != 1_080_000
+    {
+        return false;
+    }
+
+    // Sink requiring voltage swing 2 + pre-emphasis 1 across 4-lane HBR2 (TPS1 -> TPS3).
+    let mut sink_4k = DpcdAuxSink::new(DpLaneRate::Hbr2_5400Mbps, 4, 2, 1);
+    let mut trainer = DpLinkTrainer::new();
+    if !trainer.train_link(&mut sink_4k, DpLaneRate::Hbr2_5400Mbps, 4)
+        || trainer.state
+            != (DpLinkState::Trained {
+                rate: DpLaneRate::Hbr2_5400Mbps,
+                lanes: 4,
+                vswing: 2,
+                preemph: 1,
+            })
+        || trainer.cr_attempts < 3
+        || trainer.downshifts != 0
+    {
+        return false;
+    }
+
+    // Build 256-byte EDID + CEA-861 (0x02) extension advertising HDMI 4K60 (VIC 97 native),
+    // 1080p60 (VIC 16), 720p60 (VIC 4), and Basic Audio = true.
+    let edid_4k_cea = build_sample_edid_with_cea861(
+        *b"LGD",
+        "LG UltraHD",
+        1920,
+        1080,
+        60,
+        60,
+        34,
+        &[(97, true), (16, false), (4, false)],
+        true,
+    );
+    let mut cea_slice = [0u8; 128];
+    cea_slice.copy_from_slice(&edid_4k_cea[128..256]);
+    let Some(parsed_cea) = parse_cea861_extension(&cea_slice) else {
+        return false;
+    };
+    if !parsed_cea.basic_audio || !parsed_cea.hdmi_vsdb || parsed_cea.vic_modes.len() != 3 {
+        return false;
+    }
+
+    // Hotplug connect over 4-lane HBR2 (720 MHz budget >= 594 MHz 4K60) -> selects 3840x2160@60, 200% HiDPI.
+    let mut hpd_mgr = HotplugDisplayManager::new(0, DisplayConnectorKind::DisplayPort);
+    let out_4k = hpd_mgr.process_hpd_event(
+        HpdPulseEvent::LongPulseConnect,
+        &mut sink_4k,
+        DpLaneRate::Hbr2_5400Mbps,
+        4,
+        &edid_4k_cea,
+    );
+    if out_4k.phys_w != 3840
+        || out_4k.phys_h != 2160
+        || out_4k.refresh_hz != 60
+        || out_4k.scale_x100 != 200
+        || !hpd_mgr.basic_audio
+        || hpd_mgr.negotiated_vic != Some(97)
+    {
+        return false;
+    }
+
+    // Pacer integration: 4-lane HBR2 -> 4K60 (200%), 1440p -> 150%, 1-lane HBR2 -> 1080p60 (100%).
+    let pacer_4k = pacer.apply_hotplug_edid_reconfig(&edid_4k_cea, 4);
+    let edid_qhd = build_sample_edid(*b"DEL", "DELL U2723QE", 2560, 1440, 60, 60, 34);
+    let pacer_qhd = apply_hotplug_edid_reconfig(&edid_qhd, 4);
+    if pacer_4k.phys_w != 3840
+        || pacer_4k.scale_x100 != 200
+        || pacer.topology.virtual_bounds() != (1920, 1080)
+        || pacer_qhd.phys_w != 2560
+        || pacer_qhd.scale_x100 != 150
+    {
+        return false;
+    }
+
+    // Bandwidth down-shift: sink link limited to RBR (1.62 Gbps x 4 = 216 MHz < 594 MHz 4K60).
+    // Trainer down-shifts HBR2 -> HBR -> RBR (2 downshifts) and selects VIC 16 1920x1080@60 (148.5 MHz, 100%).
+    let mut sink_rbr = DpcdAuxSink::new(DpLaneRate::Rbr1620Mbps, 4, 1, 0);
+    let out_downshift = hpd_mgr.process_hpd_event(
+        HpdPulseEvent::LongPulseConnect,
+        &mut sink_rbr,
+        DpLaneRate::Hbr2_5400Mbps,
+        4,
+        &edid_4k_cea,
+    );
+    if hpd_mgr.trainer.downshifts != 2
+        || out_downshift.phys_w != 1920
+        || out_downshift.phys_h != 1080
+        || out_downshift.refresh_hz != 60
+        || out_downshift.scale_x100 != 100
+        || hpd_mgr.negotiated_vic != Some(16)
+    {
+        return false;
+    }
+
+    // Short HPD IRQ pulse after transient link drop triggers automatic DPCD retrain.
+    sink_rbr.simulate_link_drop(true);
+    let out_retrained = hpd_mgr.process_hpd_event(
+        HpdPulseEvent::from_pulse_us(true, 800),
+        &mut sink_rbr,
+        DpLaneRate::Rbr1620Mbps,
+        4,
+        &edid_4k_cea,
+    );
+    if out_retrained.phys_w != 1920 || !hpd_mgr.trainer.verify_link_locked(&mut sink_rbr) {
+        return false;
+    }
+
+    // Long HPD unplug / link-loss -> safe VESA 1024x768@60 fallback (65 MHz, 100%).
+    let safe_ref = safe_vesa_1024x768_60();
+    let out_unplug = pacer.apply_hotplug_edid_reconfig(&[], 0);
+    if out_unplug.phys_w != (safe_ref.h_active as u32)
+        || out_unplug.phys_h != (safe_ref.v_active as u32)
+        || out_unplug.refresh_hz != 60
+        || out_unplug.scale_x100 != 100
+        || pacer.hotplug_mgr.trainer.state != DpLinkState::SafeFallback1024x768
+    {
+        return false;
+    }
+
+    serial_println!(
+        "[wmos] gpu_vsync_hpd_v79 selftest ok vsync_flip=ok hw_cursor=ok dp_hpd_cea861=ok"
+    );
+    true
+}

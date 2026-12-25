@@ -1,6 +1,6 @@
-# WMOS (`v78.0.0` — Wave 1 Next-Gen Browser WebP/SVG/GBK/SPA/HTML5 Media + Offline Chromium Builder & 1080p Streaming/FLAC/Realtek HDA A2DP Matrix) — Dual-Arch Universal Commercial OS
+# WMOS (`v79.0.0` — Wave 2 Bare-Metal Silicon Display/Wi-Fi/ACPI DSDT Stack & Native Mobile ARM64 MIPI-DSI/Multi-Touch/UFS/5G QMI HAL) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v78.0.0` 落地全栈补齐计划第一波（现代浏览器深度兼容 + 1080p 流式音视频与真机声卡矩阵）**：浏览器原生支持纯整数 `VP8L`/`VP8` WebP、内联 `<svg>`/`data:image/svg+xml` 矢量光栅化、9,098 字 `GBK/GB18030 → UTF-8` 自动转码、CSS `var(--*)`/`position: sticky`/`z-index`/伪类伪元素/阴影渐变、SPA `MutationObserver`/`IntersectionObserver`/`IndexedDB`/RFC 6455 `WebSocket`、HTML5 `<video>`/`<audio>` 网页内联播放器及 `wmos_build_chromium_vm.py` 离线 Linux Chromium MicroVM 构建器；多媒体升级 8 槽复用 `1920×1080` `VideoStreamRing` 低内存流式播放、零插件纯 Rust `.flac` 无损编解码、零盘 EBML `.mkv`/`.webm` 解析，以及 12 款 Realtek `ALC256..1220`/HDMI HDA EAPD 解静音矩阵 + 3.5mm `Jack Sense` 自动切换 + USB Audio/蓝牙 A2DP SBC 编码；完整继承 `v77` 干净白底 Chrome 2D 排版与 0 盘内置 MP3/MP4、`v76`–`v72` 全量桌面/ARM64/POSIX 特性与 `WMOS-Launcher.apk v78.0.0`）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v79.0.0` 落地全栈补齐计划第二波（真机裸金属硅片驱动与原生移动 ARM64 SoC 硬件栈）**：新增 Intel Gen9/Xe 与 AMD DCN 显示管线、三缓冲 VBlank/VSync 无撕裂翻转、`64×64` ARGB 硬件光标层及 DP DPCD 链路训练 + CEA-861 HPD 热插拔重协商；新增 `wmos_pack_linux_fw.py` 合法 `linux-firmware` 打包校验器、4 KiB 物理 DMA 环固件分片上传、802.11ax Wi-Fi 6 HE 160MHz 协商、完整 WPA2-PSK/WPA3-SAE 四次 EAPOL 握手与蓝牙 HCI 补丁/mSBC 宽带语音；升级真机笔记本 DSDT `_BST`/`_PSR`/`_TMP`/`_LID`/`_PTS`/`_WAK` 动态求值器、5 档迟滞 PWM 风扇温控、`_Qxx` 物理热键与 S3/S0ix RLE+CRC-32 显存防花屏恢复；原生 `kernel-aarch64` 补齐 Snapdragon/Dimensity/RK3588 设备树发现、MIPI-DSI DCS、Goodix/FocalTech 10 点电容触控、SDHCI ADMA2 + UFS UPIU 闪存、PMIC USB-PD 电量计与 5G QMI 基带状态机；完整继承 `v78` WebP/SVG/GBK/SPA/HTML5 浏览器与 1080p/FLAC/HDA 音频矩阵、`v77`–`v72` 全量桌面/POSIX 特性与 `WMOS-Launcher.apk v79.0.0`）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -24,9 +24,15 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v78.0.0`：现代浏览器 WebP/SVG/GBK/SPA/HTML5 深度兼容、1080p 流式环形缓冲/FLAC 与实体机 HDA/A2DP 音频矩阵）
+## 核心特性（`v79.0.0`：裸金属硅片显示/射频/笔记本 DSDT S3 驱动与移动 ARM64 MIPI-DSI/10 点触控/UFS/5G QMI 硬件栈）
 
-- **现代浏览器深度兼容与离线真 Chromium 构建器（`v78.0.0` 新增，`kernel/src/gfx/{webp_gbk,svg,web_engine,browser}.rs`、`tools/wmos_build_chromium_vm.py`）**：
+- **裸金属 Intel Xe / AMD DCN 无撕裂 VSync、DP/HDMI HPD 链路训练与 Wi-Fi/BT DMA 固件栈（`v79.0.0` 新增，`kernel/src/drivers/{virtio_gpu,edid,wifi_hw,bt}.rs`、`kernel/src/gfx/compositor_v2.rs`、`tools/wmos_pack_linux_fw.py`）**：
+  - **硅片显示管线与热插拔**：Intel Gen9/Xe 与 AMD DCN 显示寄存器 HAL、三缓冲 VBlank/VSync 无撕裂翻页、`64×64` ARGB 硬件光标直通快径、DisplayPort DPCD 时钟恢复+信道均衡链路训练与 CEA-861 HPD 热插拔自适应重协商。
+  - **物理无线固件 DMA 与 WPA2/WPA3 握手**：`wmos_pack_linux_fw.py` 校验 `WHENCE` 许可打包 `WMFWBND1` 固件包，内核 4 KiB 页对齐 DMA 环分片上传 `iwlwifi`/`rtw88`/`rtw89` 微码，支持 802.11ax HE 160MHz 协商、完整 WPA2-PSK/WPA3-SAE 四次 EAPOL 握手与蓝牙 HCI 补丁/mSBC 宽带语音。
+- **真机笔记本 DSDT AML 动态执行、S3 显存防花屏恢复与移动 ARM64 SoC 全外设栈（`v79.0.0` 新增，`kernel/src/arch/aml.rs`、`kernel/src/drivers/acpi_ec.rs`、`kernel-aarch64/src/{dtb,gpu,virtio_blk,soc,main}.rs`）**：
+  - 动态执行笔记本 DSDT `_BST`/`_PSR`/`_TMP`/`_LID`/`_PTS`/`_WAK` 控制方法，联动 256 字节 EC 寄存器、5 档迟滞风扇曲线、`_Qxx` 热键与 S3/S0ix RLE+CRC-32 显存防花屏恢复（新增 `h28_v79` 聚合自检）；原生 ARM64 新增 Snapdragon/Dimensity/RK3588 FDT 探测、MIPI-DSI DCS、Goodix/FocalTech 10 点电容触控、SDHCI ADMA2 + UFS UPIU 闪存、PMIC USB-PD 电量计与 5G QMI 基带（新增 `[wmos-arm64] mobile_soc_v79` 聚合自检）。
+
+- **现代浏览器深度兼容与离线真 Chromium 构建器（`v78.0.0`，`kernel/src/gfx/{webp_gbk,svg,web_engine,browser}.rs`、`tools/wmos_build_chromium_vm.py`）**：
   - **WebP、内联 SVG 与 GBK/GB18030 转码**：纯整数 RFC 9649 `VP8L` 无损 + RFC 6386 `VP8` 关键帧 WebP 解码、内联 `<svg>` 与 `data:image/svg+xml` 8 位直通 Alpha 光栅化、9,098 字 `GB2312/GBK/GB18030 → UTF-8` 自动检测转码。
   - **Blink 级 CSS、SPA Web APIs 与 HTML5 音视频**：支持 CSS 变量 `var(--*)`、`position: sticky/fixed/absolute`、`z_index` 层叠、`:hover`/`:nth-child`/`::before`/`::after`、`box-shadow` 与渐变，内置 `MutationObserver`、`IntersectionObserver`、`IndexedDB`、RFC 6455 `WebSocket` 与 HTML5 `<video>`/`<audio>` 网页内联交互播放器，配套离线 Linux Chromium MicroVM 一键构建器。
 - **1080p 低内存流式视频、无损 FLAC 与 12 款真机 HDA 声卡/蓝牙 A2DP 矩阵（`v78.0.0` 新增，`kernel/src/gfx/{media,player}.rs`、`kernel/src/drivers/{audio,coreaudio}.rs`）**：

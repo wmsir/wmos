@@ -1539,6 +1539,18 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **12 款实体机 HDA 声卡 EAPD 解静音矩阵、耳机插拔自动切换与 UAC/蓝牙 A2DP SBC 编码（[kernel/src/drivers/audio.rs](../kernel/src/drivers/audio.rs)、[kernel/src/drivers/coreaudio.rs](../kernel/src/drivers/coreaudio.rs)）**：
   - `audio.rs` 内置 Realtek `ALC256/269/285/295/897/1220`、Cirrus `CS8409`、Conexant `CX20751` 及 Intel/AMD HDMI 的 `HDA_CODEC_MATRIX`（自动下发 `D0`、COEF、`EAPD 0x70C02`、Pin 控制、0dB 解静音与 Unsolicited Jack-Sense `0x70881`）；`coreaudio.rs` 实现 3.5mm `Jack Sense` 自动平滑热切、USB Audio Class `192 B/ms` 同步分包与 80 阶 PQMF 8 子带蓝牙 A2DP `0x9C` SBC 帧编码 + AVDTP RTP 封包（新增 `hda_codec_a2dp_v78_selftest()` 与 `h27_v78` 聚合自检）。
 
+### 5.81 Wave 2 真机裸金属硅片显示/射频/ACPI 驱动与原生移动 ARM64 SoC 栈（`v79.0.0`）
+
+- **Intel Gen9/Xe 与 AMD DCN 裸金属显示管线、三缓冲 VSync、硬件光标层与 DP/HDMI 热插拔链路训练（[kernel/src/drivers/virtio_gpu.rs](../kernel/src/drivers/virtio_gpu.rs)、[kernel/src/drivers/edid.rs](../kernel/src/drivers/edid.rs)、[kernel/src/gfx/compositor_v2.rs](../kernel/src/gfx/compositor_v2.rs)）**：
+  - `virtio_gpu.rs` 抽象 `GpuDisplayPipeArch`（`IntelGen9XePipeA`、`AmdDcnPipe0`、`VirtioGpuScanout`、`EfifbLinearFallback`）、三缓冲无撕裂 `VsyncFlipRing`（仅在 VBlank 消隐期锁存页面翻转）及 `64×64` ARGB8888 `HwCursorPlane`（支持 Intel `CUR_POS` / AMD `CUR_POSITION` 符号-幅值寄存器编码与负边缘热点裁剪）。
+  - `edid.rs` + `compositor_v2.rs` 实现 DisplayPort DPCD (`0x00100..0x00207`) 时钟恢复 `TPS1` + 信道均衡 `TPS2`/`TPS3` 链路训练（支持 RBR/HBR/HBR2/HBR3 带宽自动降档与拔线 `1024×768@60` 安全回退）、CEA-861 扩展块 VIC 模式解析与 `CompositorVsyncPacer` 光标零脏块直通快径（新增 `gpu_vsync_hpd_v79_selftest()`）。
+- **物理 Wi-Fi/蓝牙固件合法打包器、4 KiB DMA 环固件上传、802.11ax HE 与 WPA2/WPA3 四次 EAPOL 握手（[tools/wmos_pack_linux_fw.py](../tools/wmos_pack_linux_fw.py)、[kernel/src/drivers/wifi_hw.rs](../kernel/src/drivers/wifi_hw.rs)、[kernel/src/drivers/bt.rs](../kernel/src/drivers/bt.rs)）**：
+  - `wmos_pack_linux_fw.py` 校验 `WHENCE` 再分发许可并将 `iwlwifi-*.ucode` TLV、`rtw88`/`rtw89` 与 Intel/Realtek 蓝牙固件打包为 SHA-256 索引 `WMFWBND1` 容器；`wifi_hw.rs` 实现 `WmfwBundleView`、4 KiB 页对齐 `WifiFwDmaRingLoader`、802.11ax Wi-Fi 6 HE 160MHz MCS11（`2402 Mbps`）能力协商及完整 WPA2-PSK / WPA3-SAE 四次 EAPOL-Key 握手（含 RFC 3394 GTK 解包与防篡改 MIC 校验）；`bt.rs` 实现 Intel `0xFC09` `.sfi` / Realtek `0xFC20` / Broadcom `0xFC2E` HCI 补丁流式下发、AVDTP 5 阶信令与 HFP 1.8 `mSBC` 16kHz 宽带语音协商（新增 `wifi_dma_fw_v79_selftest()` 与 `bt_hci_patch_v79_selftest()`）。
+- **真机笔记本 DSDT AML 动态控制方法执行器、5 档迟滞风扇温控、`_Qxx` 热键与 S3/S0ix 显存防花屏恢复（[kernel/src/arch/aml.rs](../kernel/src/arch/aml.rs)、[kernel/src/drivers/acpi_ec.rs](../kernel/src/drivers/acpi_ec.rs)）**：
+  - `aml.rs` 扩展 `EmbeddedControl (0x03)` `OperationRegion` + 1..64 位非对齐 `Field` 读写、动态 `Package`/`Local0..7`/`Arg0..6`/算术位运算/有界 `If-Else-While`/`Return`，原生动态求值真机 `_BST`（实时 mV/mW/mWh/%/剩余分钟）、`_PSR`、`_TMP`/`_CRT`/`_PSV`、`_LID` 与 `_PTS`/`_WAK`；`acpi_ec.rs` 打通 256 字节 EC-AML 实时桥接、5 档迟滞 PWM 风扇曲线、`_Q10.._Q1B` SCI 物理热键队列及 `S3VramShadowVault`（32 位 RLE + CRC-32 显存快照与唤醒逐位防花屏恢复，新增 `acpi_dsdt_s3_v79_selftest()` 与 `h28_v79` 聚合自检）。
+- **原生移动 ARM64 SoC 设备树发现与 MIPI-DSI / 10 点电容触控 / SDHCI+UFS / PMIC / 5G QMI 硬件栈（`kernel-aarch64/src/{dtb,gpu,virtio_blk,soc,main}.rs`）**：
+  - `dtb.rs` 探测 Snapdragon (`qcom,sm8550`/`sdm845`)、Dimensity (`mediatek,mt6989`)、RK3588 与树莓派 5 (`brcm,bcm2712`) 移动节点；`gpu.rs` 实现 MIPI-DSI DCS 短/长包帧化（6 位 Hamming ECC + CCITT CRC-16）与 4 向旋转映射；`virtio_blk.rs` 新增 64 位 SDHCI ADMA2 描述符表与 UFS 3.1/4.0 Command/Response UPIU + `UTRD` 环；`soc.rs` 实现 Goodix `GT911`/FocalTech `FT5x06` I2C 10 点多指触控与手势识别、RK806/BQ27441 USB-PD 库仑电量计及 4G/5G QMI PDN 数据承载与 GSM-7/UCS-2 短信编解码（新增 `[wmos-arm64] mobile_soc_v79` 聚合自检）。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系

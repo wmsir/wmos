@@ -942,3 +942,356 @@ pub fn active_display_mode() -> ArmDisplayMode {
         ARM_DISPLAY_MODES[0]
     }
 }
+
+// ============================================================================
+// Wave 2 (v79.0.0): MIPI-DSI DCS Packetizer & SimpleFB Orientation Handoff
+// ============================================================================
+
+/// MIPI-DSI Data Type: DCS Short Write, 0 parameters.
+pub const DSI_DT_DCS_SHORT_WRITE_0: u8 = 0x05;
+/// MIPI-DSI Data Type: DCS Short Write, 1 parameter.
+pub const DSI_DT_DCS_SHORT_WRITE_1: u8 = 0x15;
+/// MIPI-DSI Data Type: DCS Long Write (16-bit WC + payload + 16-bit CCITT CRC).
+pub const DSI_DT_DCS_LONG_WRITE: u8 = 0x39;
+
+/// MIPI DCS Command: Software Reset (`0x01`).
+pub const DCS_CMD_SWRESET: u8 = 0x01;
+/// MIPI DCS Command: Sleep Out (`0x11`).
+pub const DCS_CMD_SLPOUT: u8 = 0x11;
+/// MIPI DCS Command: Display On (`0x29`).
+pub const DCS_CMD_DISPON: u8 = 0x29;
+/// MIPI DCS Command: Column Address Set (`0x2A`).
+pub const DCS_CMD_CASET: u8 = 0x2A;
+/// MIPI DCS Command: Page Address Set (`0x2B`).
+pub const DCS_CMD_PASET: u8 = 0x2B;
+/// MIPI DCS Command: Tearing Effect Line On (`0x35`, VSync).
+pub const DCS_CMD_TEON: u8 = 0x35;
+/// MIPI DCS Command: Interface Pixel Format (`0x3A`).
+pub const DCS_CMD_COLMOD: u8 = 0x3A;
+/// MIPI DCS `COLMOD` 24-bit RGB888 value (`0x77`).
+pub const DCS_COLMOD_24BPP: u8 = 0x77;
+
+const DSI_ECC_MASKS: [u32; 6] = [
+    0x00F1_2CB7, // P0
+    0x00F2_555B, // P1
+    0x0074_9A6D, // P2
+    0x00B8_E38E, // P3
+    0x00DF_03F0, // P4
+    0x00EF_FC00, // P5
+];
+
+/// Computes the exact 6-bit MIPI-DSI v1.3 Hamming SEC-DED ECC byte (`P5..P0`, `P7=P6=0`)
+/// over the 24-bit little-endian packet header word `b0 | (b1 << 8) | (b2 << 16)`.
+pub const fn compute_mipi_dsi_ecc(hdr24: u32) -> u8 {
+    let data = hdr24 & 0x00FF_FFFF;
+    let mut ecc = 0u8;
+    let mut bit = 0usize;
+    while bit < 6 {
+        let parity = (data & DSI_ECC_MASKS[bit]).count_ones() & 1;
+        if parity != 0 {
+            ecc |= 1u8 << bit;
+        }
+        bit += 1;
+    }
+    ecc
+}
+
+/// Computes the MIPI-DSI 16-bit CCITT CRC (`0x8408` reflected polynomial, `0xFFFF` seed)
+/// over a Long Write packet payload.
+pub const fn compute_mipi_dsi_crc16(payload: &[u8]) -> u16 {
+    let mut crc: u16 = 0xFFFF;
+    let mut i = 0usize;
+    while i < payload.len() {
+        crc ^= payload[i] as u16;
+        let mut bit = 0u8;
+        while bit < 8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0x8408;
+            } else {
+                crc >>= 1;
+            }
+            bit += 1;
+        }
+        i += 1;
+    }
+    crc
+}
+
+/// Framed MIPI-DSI Short (`0x05` / `0x15`) or Long (`0x39`) DCS packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MipiDsiPacket {
+    pub vc: u8,
+    pub data_type: u8,
+    pub header: [u8; 4],
+    pub wire: [u8; 72],
+    pub wire_len: usize,
+    pub crc16: Option<u16>,
+}
+
+impl MipiDsiPacket {
+    /// Frames a 4-byte MIPI-DSI DCS Short Write (0 parameters, DT `0x05`).
+    pub const fn short_write_0(vc: u8, dcs_cmd: u8) -> Self {
+        let data_id = ((vc & 0x03) << 6) | (DSI_DT_DCS_SHORT_WRITE_0 & 0x3F);
+        let hdr24 = (data_id as u32) | ((dcs_cmd as u32) << 8);
+        let ecc = compute_mipi_dsi_ecc(hdr24);
+        let header = [data_id, dcs_cmd, 0x00, ecc];
+        let mut wire = [0u8; 72];
+        wire[0] = header[0];
+        wire[1] = header[1];
+        wire[2] = header[2];
+        wire[3] = header[3];
+        Self {
+            vc: vc & 0x03,
+            data_type: DSI_DT_DCS_SHORT_WRITE_0,
+            header,
+            wire,
+            wire_len: 4,
+            crc16: None,
+        }
+    }
+
+    /// Frames a 4-byte MIPI-DSI DCS Short Write (1 parameter, DT `0x15`).
+    pub const fn short_write_1(vc: u8, dcs_cmd: u8, param: u8) -> Self {
+        let data_id = ((vc & 0x03) << 6) | (DSI_DT_DCS_SHORT_WRITE_1 & 0x3F);
+        let hdr24 = (data_id as u32) | ((dcs_cmd as u32) << 8) | ((param as u32) << 16);
+        let ecc = compute_mipi_dsi_ecc(hdr24);
+        let header = [data_id, dcs_cmd, param, ecc];
+        let mut wire = [0u8; 72];
+        wire[0] = header[0];
+        wire[1] = header[1];
+        wire[2] = header[2];
+        wire[3] = header[3];
+        Self {
+            vc: vc & 0x03,
+            data_type: DSI_DT_DCS_SHORT_WRITE_1,
+            header,
+            wire,
+            wire_len: 4,
+            crc16: None,
+        }
+    }
+
+    /// Frames a MIPI-DSI DCS Long Write (DT `0x39`) with 16-bit little-endian Word Count,
+    /// 6-bit header Hamming ECC, payload (`1..=64` bytes), and trailing 16-bit CCITT CRC.
+    pub fn long_write(vc: u8, payload: &[u8]) -> Result<Self, &'static str> {
+        if payload.is_empty() || payload.len() > 64 {
+            return Err("mipi-dsi: long write payload must be 1..=64 bytes");
+        }
+        let wc = payload.len() as u16;
+        let wc_lo = (wc & 0xFF) as u8;
+        let wc_hi = (wc >> 8) as u8;
+        let data_id = ((vc & 0x03) << 6) | (DSI_DT_DCS_LONG_WRITE & 0x3F);
+        let hdr24 = (data_id as u32) | ((wc_lo as u32) << 8) | ((wc_hi as u32) << 16);
+        let ecc = compute_mipi_dsi_ecc(hdr24);
+        let header = [data_id, wc_lo, wc_hi, ecc];
+        let crc = compute_mipi_dsi_crc16(payload);
+        let crc_bytes = crc.to_le_bytes();
+
+        let mut wire = [0u8; 72];
+        wire[0..4].copy_from_slice(&header);
+        wire[4..4 + payload.len()].copy_from_slice(payload);
+        wire[4 + payload.len()] = crc_bytes[0];
+        wire[5 + payload.len()] = crc_bytes[1];
+
+        Ok(Self {
+            vc: vc & 0x03,
+            data_type: DSI_DT_DCS_LONG_WRITE,
+            header,
+            wire,
+            wire_len: 6 + payload.len(),
+            crc16: Some(crc),
+        })
+    }
+
+    /// Returns the complete on-wire MIPI-DSI packet byte slice.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.wire[..self.wire_len]
+    }
+
+    /// Returns the Long Write payload slice, or an empty slice for Short Writes.
+    pub fn payload_bytes(&self) -> &[u8] {
+        if self.data_type == DSI_DT_DCS_LONG_WRITE && self.wire_len >= 6 {
+            &self.wire[4..self.wire_len - 2]
+        } else {
+            &[]
+        }
+    }
+
+    /// Validates both the 6-bit header Hamming ECC and (for Long Writes) the 16-bit CCITT CRC.
+    pub fn verify(&self) -> bool {
+        if self.wire_len < 4 || self.wire_len > self.wire.len() {
+            return false;
+        }
+        let hdr24 =
+            (self.wire[0] as u32) | ((self.wire[1] as u32) << 8) | ((self.wire[2] as u32) << 16);
+        if compute_mipi_dsi_ecc(hdr24) != self.wire[3] {
+            return false;
+        }
+        let dt = self.wire[0] & 0x3F;
+        match dt {
+            DSI_DT_DCS_SHORT_WRITE_0 | DSI_DT_DCS_SHORT_WRITE_1 => self.wire_len == 4,
+            DSI_DT_DCS_LONG_WRITE => {
+                let wc = u16::from_le_bytes([self.wire[1], self.wire[2]]) as usize;
+                if wc == 0 || self.wire_len != 6 + wc {
+                    return false;
+                }
+                let payload = &self.wire[4..4 + wc];
+                let rx_crc = u16::from_le_bytes([self.wire[4 + wc], self.wire[5 + wc]]);
+                compute_mipi_dsi_crc16(payload) == rx_crc
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Builds the 7-command MIPI-DSI DCS panel power-on initialization sequence:
+/// `SWRESET (0x01)` -> `SLPOUT (0x11)` -> `COLMOD (0x3A=0x77 24bpp)` ->
+/// `CASET (0x2A)` -> `PASET (0x2B)` -> `TEON (0x35 VSync)` -> `DISPON (0x29)`.
+pub fn build_mipi_dsi_power_on_sequence(
+    vc: u8,
+    width: u16,
+    height: u16,
+) -> Result<[MipiDsiPacket; 7], &'static str> {
+    if width == 0 || height == 0 {
+        return Err("mipi-dsi: panel width and height must be non-zero");
+    }
+    let x_end = width - 1;
+    let y_end = height - 1;
+    let caset = MipiDsiPacket::long_write(
+        vc,
+        &[
+            DCS_CMD_CASET,
+            0x00,
+            0x00,
+            (x_end >> 8) as u8,
+            (x_end & 0xFF) as u8,
+        ],
+    )?;
+    let paset = MipiDsiPacket::long_write(
+        vc,
+        &[
+            DCS_CMD_PASET,
+            0x00,
+            0x00,
+            (y_end >> 8) as u8,
+            (y_end & 0xFF) as u8,
+        ],
+    )?;
+    Ok([
+        MipiDsiPacket::short_write_0(vc, DCS_CMD_SWRESET),
+        MipiDsiPacket::short_write_0(vc, DCS_CMD_SLPOUT),
+        MipiDsiPacket::short_write_1(vc, DCS_CMD_COLMOD, DCS_COLMOD_24BPP),
+        caset,
+        paset,
+        MipiDsiPacket::short_write_1(vc, DCS_CMD_TEON, 0x00),
+        MipiDsiPacket::short_write_0(vc, DCS_CMD_DISPON),
+    ])
+}
+
+/// Mobile panel clockwise display orientation (`0°` / `90°` / `180°` / `270°`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayRotation {
+    Deg0,
+    Deg90,
+    Deg180,
+    Deg270,
+}
+
+/// Maps raw unrotated touch coordinates `(raw_x, raw_y)` on a `panel_w x panel_h` panel
+/// into logical rotated display coordinates for `0°` / `90°` / `180°` / `270°`.
+pub const fn transform_touch_to_display(
+    raw_x: u16,
+    raw_y: u16,
+    panel_w: u16,
+    panel_h: u16,
+    rotation: DisplayRotation,
+) -> (u16, u16) {
+    if panel_w == 0 || panel_h == 0 {
+        return (0, 0);
+    }
+    let w_max = panel_w - 1;
+    let h_max = panel_h - 1;
+    let x = if raw_x > w_max { w_max } else { raw_x };
+    let y = if raw_y > h_max { h_max } else { raw_y };
+    match rotation {
+        DisplayRotation::Deg0 => (x, y),
+        DisplayRotation::Deg90 => (h_max - y, x),
+        DisplayRotation::Deg180 => (w_max - x, h_max - y),
+        DisplayRotation::Deg270 => (y, w_max - x),
+    }
+}
+
+/// Bootloader `simple-framebuffer` scanout handoff descriptor with portrait/landscape rotation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SimpleFbHandoff {
+    pub phys_base: u64,
+    pub size_bytes: u64,
+    pub hw_width: u32,
+    pub hw_height: u32,
+    pub stride_bytes: u32,
+    pub has_alpha: bool,
+    pub rotation: DisplayRotation,
+}
+
+impl SimpleFbHandoff {
+    /// Validates and constructs a `SimpleFbHandoff` from FDT `simple-framebuffer` properties.
+    pub const fn from_params(
+        phys_base: u64,
+        size_bytes: u64,
+        hw_width: u32,
+        hw_height: u32,
+        stride_bytes: u32,
+        has_alpha: bool,
+        rotation: DisplayRotation,
+    ) -> Result<Self, &'static str> {
+        if phys_base == 0 || hw_width == 0 || hw_height == 0 {
+            return Err("simplefb: zero base address or dimensions");
+        }
+        let min_stride = match hw_width.checked_mul(4) {
+            Some(v) => v,
+            None => return Err("simplefb: stride overflow"),
+        };
+        if stride_bytes < min_stride {
+            return Err("simplefb: stride smaller than width * 4");
+        }
+        let min_size = (stride_bytes as u64) * (hw_height as u64);
+        if size_bytes < min_size {
+            return Err("simplefb: memory region smaller than framebuffer");
+        }
+        Ok(Self {
+            phys_base,
+            size_bytes,
+            hw_width,
+            hw_height,
+            stride_bytes,
+            has_alpha,
+            rotation,
+        })
+    }
+
+    /// Logical rotated display dimensions `(width, height)`.
+    pub const fn display_dimensions(&self) -> (u32, u32) {
+        match self.rotation {
+            DisplayRotation::Deg0 | DisplayRotation::Deg180 => (self.hw_width, self.hw_height),
+            DisplayRotation::Deg90 | DisplayRotation::Deg270 => (self.hw_height, self.hw_width),
+        }
+    }
+
+    /// Computes the byte offset in the physical scanout buffer for logical display pixel `(disp_x, disp_y)`.
+    pub const fn pixel_offset_bytes(&self, disp_x: u32, disp_y: u32) -> Option<usize> {
+        let (disp_w, disp_h) = self.display_dimensions();
+        if disp_x >= disp_w || disp_y >= disp_h {
+            return None;
+        }
+        let w_max = self.hw_width - 1;
+        let h_max = self.hw_height - 1;
+        let (hw_x, hw_y) = match self.rotation {
+            DisplayRotation::Deg0 => (disp_x, disp_y),
+            DisplayRotation::Deg90 => (disp_y, h_max - disp_x),
+            DisplayRotation::Deg180 => (w_max - disp_x, h_max - disp_y),
+            DisplayRotation::Deg270 => (w_max - disp_y, disp_x),
+        };
+        let off = (hw_y as u64) * (self.stride_bytes as u64) + (hw_x as u64) * 4;
+        Some(off as usize)
+    }
+}

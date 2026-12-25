@@ -12435,7 +12435,7 @@ impl SettingsApp {
                 ox + 14,
                 oy + ch.saturating_sub(22),
                 110,
-                "WMOS v78.0.0",
+                "WMOS v79.0.0",
                 pal.text_muted,
                 None,
             );
@@ -13401,7 +13401,7 @@ impl SettingsApp {
                     fb.fill_rounded_rect(px, about_y, pw, 66, 8, card_bg);
                     fb.draw_rounded_rect_outline(px, about_y, pw, 66, 8, pal.win_border);
                     let l1 = format!(
-                        "WMOS v78.0.0 Unified OS | {}x{} ({})",
+                        "WMOS v79.0.0 Unified OS | {}x{} ({})",
                         fb.width(),
                         fb.height(),
                         fb.resolution_tier()
@@ -13745,7 +13745,7 @@ impl SettingsApp {
     }
 }
 
-/// Aggregated v78.0.0 Apple Sequoia Core Productivity Suite Pro self-test.
+/// Aggregated v79.0.0 Apple Sequoia Core Productivity Suite Pro self-test.
 /// Verifies CalculatorApp (fixed-point decimal, unary %, Sci sqrt, Prog hex, History tape),
 /// NotepadApp (Find & Replace + Markdown checklist toggle + Smart Enter),
 /// FilesApp (Name/Size/Type sorting + Quick Look toggle),
@@ -13925,7 +13925,7 @@ pub fn productivity_apps_v69_selftest() -> bool {
     true
 }
 
-/// Built-in verification for WMOS v78.0.0 System Default Text Editor Pro (`NotepadApp`).
+/// Built-in verification for WMOS v79.0.0 System Default Text Editor Pro (`NotepadApp`).
 #[allow(dead_code)]
 pub fn text_editor_v70_selftest() -> bool {
     use crate::boot_info::FramebufferInfo;
@@ -14256,7 +14256,7 @@ pub fn text_editor_v70_selftest() -> bool {
     true
 }
 
-/// Built-in verification for WMOS v78.0.0 Settings Gallery Pro, Display Toggles & App Focus UX Polish.
+/// Built-in verification for WMOS v79.0.0 Settings Gallery Pro, Display Toggles & App Focus UX Polish.
 #[allow(dead_code)]
 pub fn apps_v73_selftest() -> bool {
     use crate::boot_info::FramebufferInfo;
@@ -14534,7 +14534,7 @@ pub fn apps_v73_selftest() -> bool {
     true
 }
 
-/// Built-in verification for WMOS v78.0.0 Suite SDF Icons, Finder PDF/Archive/AirDrop/Print
+/// Built-in verification for WMOS v79.0.0 Suite SDF Icons, Finder PDF/Archive/AirDrop/Print
 /// integration, Settings Pro panels (Audio Mixer, Disk Utility, Time Machine, Hot Corners,
 /// live Auth accounts), and dynamic per-app macOS Menu Bar metadata.
 #[allow(dead_code)]

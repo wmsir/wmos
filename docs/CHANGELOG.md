@@ -18,6 +18,25 @@
 
 ---
 
+## [v79.0.0] - 2026-12-26 (Wave 2 Bare-Metal Silicon Display/Wi-Fi/ACPI DSDT Stack & Native Mobile ARM64 Hardware HAL: Intel Gen9/Xe & AMD DCN VSync + 64x64 HW Cursor + DP/CEA-861 HPD, WMFWBND1 Firmware DMA + 802.11ax HE + WPA2/WPA3 4-Way EAPOL + BT HCI Patch/mSBC, Laptop DSDT AML Dynamic Evaluator + S3 RLE/CRC32 VRAM Vault, ARM64 Snapdragon/Dimensity/RK3588 FDT + MIPI-DSI + 10-Point Multi-Touch + SDHCI/UFS + PMIC + 5G QMI)
+
+- **变更类型**：`feat` / `drivers` / `arch` / `gfx` / `arm64` / `tools` / `ci` / `docs`
+- **改动文件**：
+  - `B1-GPU-VSync-HPD`：`kernel/src/drivers/{virtio_gpu,edid}.rs`、`kernel/src/gfx/compositor_v2.rs`
+  - `B2-WiFi-BT-Firmware-DMA`：`tools/wmos_pack_linux_fw.py`、`kernel/src/drivers/{wifi_hw,bt}.rs`
+  - `B3-Laptop-DSDT-S3-Vault`：`kernel/src/arch/aml.rs`、`kernel/src/drivers/acpi_ec.rs`
+  - `B4-ARM64-Mobile-SoC-HAL`：`kernel-aarch64/src/{dtb,gpu,virtio_blk,soc,main}.rs`
+  - 集成、校验与文档：`kernel/src/main.rs`、`scripts/verify-qemu.sh`、`.github/workflows/build.yml`、`docs/{DESIGN,CHANGELOG}.md`、`README.md` 及全栈版本常量同步至 `79.0.0` / `26M7900`
+- **变更摘要**：
+  - **裸金属显示管线、硬件光标快径与 DP/HDMI HPD 链路训练（`virtio_gpu.rs`、`edid.rs`、`compositor_v2.rs`）**：实现 Intel Gen9/Xe 与 AMD DCN 显示寄存器 HAL、三缓冲 VBlank/VSync 无撕裂翻转、`64×64` ARGB 硬件光标层零脏块直通、DisplayPort DPCD 时钟恢复+信道均衡链路训练与 CEA-861 HPD 热插拔重协商。
+  - **物理无线固件合法打包、4 KiB DMA 上传、802.11ax HE 与 WPA2/WPA3 四次握手（`wmos_pack_linux_fw.py`、`wifi_hw.rs`、`bt.rs`）**：校验 `WHENCE` 许可打包 `WMFWBND1` 容器，实现 4 KiB 页对齐 DMA 环固件上传、802.11ax HE 160MHz 协商、完整 WPA2-PSK/WPA3-SAE 四次 EAPOL 握手与蓝牙 HCI 补丁/mSBC 宽带语音。
+  - **真机笔记本 DSDT AML 动态求值、S3 显存防花屏恢复与移动 ARM64 SoC 外设栈（`aml.rs`、`acpi_ec.rs`、`kernel-aarch64/src/{dtb,gpu,virtio_blk,soc}.rs`）**：动态求值笔记本 DSDT `_BST`/`_PSR`/`_TMP`/`_LID`/`_PTS`/`_WAK`，联动 256 字节 EC 空间、5 档迟滞风扇曲线、`_Qxx` 热键与 S3 RLE+CRC-32 显存恢复；原生 ARM64 新增 Snapdragon/Dimensity/RK3588 FDT 发现、MIPI-DSI DCS、Goodix/FocalTech 10 点电容触控、SDHCI ADMA2 + UFS UPIU 闪存、PMIC USB-PD 电量计与 5G QMI 基带；新增 `h28_v79` 与 `[wmos-arm64] mobile_soc_v79` 聚合自检。
+- **验证结果**：
+  - 本地门禁：`V79_X64_RC=0 V79_X64_WARN=0`、`V79_ARM64_CORE_RC=0 V79_ARM64_ALL_RC=0`、`WMOS_LINUX_FW_PACK_SELFTEST_PASS`、`SH_CR_TOTAL=0`、`wmos_redteam_audit.py` **OVERALL VERDICT: PASS**（235 Rust 文件 / 379,216 行、`f32/f64=0`、`15/15 PASS`）。
+  - 8 阶段双架构 CI 与 6 屏视觉终审：待本轮 CI 与视觉终审完成后回填精确数据与运行链接。
+
+---
+
 ## [v78.0.0] - 2026-12-26 (Wave 1 Next-Gen Browser Engine & 1080p Multimedia/HDA Audio Matrix: Pure-Rust WebP VP8L/VP8 + Inline SVG RGBA + 9,098-Char GBK/GB18030, Blink CSS Vars/Sticky/Z-Index/Pseudo + SPA Observers/IndexedDB/WebSocket + HTML5 Video/Audio + Offline Chromium VM Builder, 1080p VideoStreamRing + Lossless FLAC + Zero-Disk EBML, 12-Codec Realtek/HDMI HDA EAPD Unmute + Jack-Sense + UAC/BT A2DP SBC)
 
 - **变更类型**：`feat` / `gfx` / `drivers` / `media` / `tools` / `ci` / `docs`

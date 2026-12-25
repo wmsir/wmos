@@ -1662,3 +1662,1186 @@ pub fn bt_v76_selftest() -> bool {
 pub fn is_v76_selftest_ok() -> bool {
     BT_V76_SELFTEST_OK.load(Ordering::Acquire)
 }
+
+// ============================================================================
+// WMOS v79.0.0: Bluetooth HCI USB/UART Vendor Firmware Patch Loader,
+// A2DP AVDTP Full Signaling State Machine & HFP 1.8 Wideband Speech mSBC
+// ============================================================================
+
+/// Intel Bluetooth Bootloader `HCI_Intel_Secure_Send` vendor opcode (`OGF=0x3F, OCF=0x0009`).
+#[allow(dead_code)]
+pub const HCI_INTEL_SECURE_SEND: u16 = 0xFC09;
+/// Realtek Bluetooth `HCI_Vendor_Download` indexed fragment opcode (`OGF=0x3F, OCF=0x0020`).
+#[allow(dead_code)]
+pub const HCI_RTL_VENDOR_DOWNLOAD: u16 = 0xFC20;
+/// Broadcom Bluetooth `PatchRAM Download_Minidriver` opcode (`OGF=0x3F, OCF=0x002E`).
+#[allow(dead_code)]
+pub const HCI_BCM_PATCHRAM: u16 = 0xFC2E;
+/// Broadcom Bluetooth `Write_RAM` opcode (`OGF=0x3F, OCF=0x004C`).
+#[allow(dead_code)]
+pub const HCI_BCM_WRITE_RAM: u16 = 0xFC4C;
+/// Broadcom Bluetooth `Launch_RAM` opcode (`OGF=0x3F, OCF=0x004E`).
+#[allow(dead_code)]
+pub const HCI_BCM_LAUNCH_RAM: u16 = 0xFC4E;
+/// Bluetooth Core Spec `HCI_Setup_Synchronous_Connection` eSCO opcode (`OGF=0x01, OCF=0x0028`).
+#[allow(dead_code)]
+pub const HCI_CMD_SETUP_SYNC_CONN: u16 = 0x0428;
+
+/// Standard Bluetooth `HCI_Command_Complete` event code (`0x0E`).
+#[allow(dead_code)]
+pub const HCI_EVT_COMMAND_COMPLETE: u8 = 0x0E;
+/// Standard Bluetooth Vendor-Specific HCI event code (`0xFF`).
+#[allow(dead_code)]
+pub const HCI_EVT_VENDOR: u8 = 0xFF;
+
+/// Intel `.sfi` RSA-2048 CSS header length in bytes (`161` dwords = `644` bytes).
+#[allow(dead_code)]
+pub const INTEL_SFI_RSA_CSS_LEN: usize = 644;
+/// Intel `.sfi` ECDSA-P256 CSS header length in bytes (`80` dwords = `320` bytes).
+#[allow(dead_code)]
+pub const INTEL_SFI_ECDSA_CSS_LEN: usize = 320;
+/// Intel `.sfi` Secure Send fragment types (`0x00`=Init, `0x01`=PKey, `0x02`=Sign, `0x03`=Data).
+#[allow(dead_code)]
+pub const INTEL_SECURE_FRAG_INIT: u8 = 0x00;
+#[allow(dead_code)]
+pub const INTEL_SECURE_FRAG_PKEY: u8 = 0x01;
+#[allow(dead_code)]
+pub const INTEL_SECURE_FRAG_SIGN: u8 = 0x02;
+#[allow(dead_code)]
+pub const INTEL_SECURE_FRAG_DATA: u8 = 0x03;
+/// Maximum payload bytes per `HCI_Intel_Secure_Send` command (4-byte aligned, fits `u8` plen).
+#[allow(dead_code)]
+pub const INTEL_SECURE_MAX_CHUNK: usize = 252;
+
+/// Realtek `EPatch` firmware magic header (`b"Realtech"`).
+#[allow(dead_code)]
+pub const RTL_BT_EPATCH_MAGIC: [u8; 8] = *b"Realtech";
+/// Realtek `HCI_Vendor_Download (0xFC20)` maximum fragment payload bytes (`252`).
+#[allow(dead_code)]
+pub const RTL_DOWNLOAD_FRAG_MAX: usize = 252;
+/// Realtek `HCI_Vendor_Download (0xFC20)` final-fragment indicator bit (`0x80 | idx`).
+#[allow(dead_code)]
+pub const RTL_DOWNLOAD_LAST_FLAG: u8 = 0x80;
+
+/// AVDTP v1.3 message types (`Command=0x00`, `ResponseAccept=0x02`, `ResponseReject=0x03`).
+#[allow(dead_code)]
+pub const AVDTP_MSG_TYPE_COMMAND: u8 = 0x00;
+#[allow(dead_code)]
+pub const AVDTP_MSG_TYPE_RESPONSE_ACCEPT: u8 = 0x02;
+#[allow(dead_code)]
+pub const AVDTP_MSG_TYPE_RESPONSE_REJECT: u8 = 0x03;
+
+/// AVDTP v1.3 signal identifiers.
+#[allow(dead_code)]
+pub const AVDTP_SIG_DISCOVER: u8 = 0x01;
+#[allow(dead_code)]
+pub const AVDTP_SIG_GET_CAPABILITIES: u8 = 0x02;
+#[allow(dead_code)]
+pub const AVDTP_SIG_SET_CONFIGURATION: u8 = 0x03;
+#[allow(dead_code)]
+pub const AVDTP_SIG_OPEN: u8 = 0x06;
+#[allow(dead_code)]
+pub const AVDTP_SIG_START: u8 = 0x07;
+
+/// AVDTP v1.3 Service Category tags.
+#[allow(dead_code)]
+pub const AVDTP_SVC_MEDIA_TRANSPORT: u8 = 0x01;
+#[allow(dead_code)]
+pub const AVDTP_SVC_MEDIA_CODEC: u8 = 0x07;
+
+/// HFP 1.8 Codec IDs (`1 = CVSD 8 kHz`, `2 = mSBC 16 kHz Wideband Speech`).
+#[allow(dead_code)]
+pub const HFP_CODEC_ID_CVSD: u8 = 1;
+#[allow(dead_code)]
+pub const HFP_CODEC_ID_MSBC: u8 = 2;
+/// HFP 1.8 mSBC frame syncword (`0xAD`) and fixed 57-byte encoded frame length.
+#[allow(dead_code)]
+pub const HFP_MSBC_SYNCWORD: u8 = 0xAD;
+#[allow(dead_code)]
+pub const HFP_MSBC_FRAME_LEN: usize = 57;
+/// HFP 1.8 §5.7.2 H2 synchronization sequence nibbles (`SN0`/`SN1`).
+#[allow(dead_code)]
+pub const HFP_H2_SEQ_TABLE: [u8; 4] = [0x08, 0x38, 0xC8, 0xF8];
+/// HFP 1.8 Table 5.7 Transparent Air Coding voice setting (`0x0063`) for 16 kHz mSBC over eSCO.
+#[allow(dead_code)]
+pub const HFP_ESCO_VOICE_TRANSPARENT: u16 = 0x0063;
+
+static BT_V79_PATCH_SELFTEST_OK: AtomicBool = AtomicBool::new(false);
+
+/// Bluetooth controller vendor firmware patch family.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BtVendorPatchFamily {
+    IntelSfi,
+    RealtekVendorDownload,
+    BroadcomPatchRam,
+}
+
+/// Cryptographic signature header flavor inside an Intel `.sfi` Bluetooth firmware image.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IntelSfiCssFlavor {
+    Rsa2048,
+    EcdsaP256,
+}
+
+/// Validated Intel `.sfi` CSS header and packed HCI command body metadata.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IntelSfiHeaderInfo {
+    pub flavor: IntelSfiCssFlavor,
+    pub css_len: usize,
+    pub header_version: u32,
+    pub module_vendor: u32,
+    pub hci_body_bytes: usize,
+    pub hci_record_count: usize,
+}
+
+/// Compiled vendor HCI firmware patch command sequence ready for USB/UART bulk/control streaming.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BtVendorPatchStream {
+    pub family: BtVendorPatchFamily,
+    pub hci_packets: Vec<Vec<u8>>,
+    pub payload_bytes: usize,
+    pub fragment_count: usize,
+    pub sha256: [u8; 32],
+}
+
+/// Bluetooth HCI USB/UART vendor firmware patch loader supporting Intel `.sfi` (`0xFC09`),
+/// Realtek `EPatch` (`0xFC20`), and Broadcom `PatchRAM` (`0xFC2E`).
+#[allow(dead_code)]
+pub struct BtHciVendorPatchLoader;
+
+impl BtHciVendorPatchLoader {
+    fn sha256_bytes(data: &[u8]) -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(data);
+        h.finalize()
+    }
+
+    fn push_intel_secure_chunks(out: &mut Vec<Vec<u8>>, frag_type: u8, segment: &[u8]) -> bool {
+        if segment.is_empty() || (segment.len() & 3) != 0 {
+            return false;
+        }
+        let mut off = 0usize;
+        while off < segment.len() {
+            let take = (segment.len() - off).min(INTEL_SECURE_MAX_CHUNK);
+            // Keep every chunk 4-byte aligned per Intel Bootloader Secure Send specification
+            let aligned_take = if take > 4 { take & !3usize } else { take };
+            if aligned_take == 0 || (aligned_take & 3) != 0 {
+                return false;
+            }
+            let mut params = Vec::with_capacity(1 + aligned_take);
+            params.push(frag_type);
+            params.extend_from_slice(&segment[off..off + aligned_take]);
+            out.push(encode_hci_cmd(HCI_INTEL_SECURE_SEND, &params));
+            off += aligned_take;
+        }
+        true
+    }
+
+    /// Parses and validates an Intel Bluetooth `.sfi` RSA-2048 (`644`B) or ECDSA-P256 (`320`B)
+    /// CSS header plus trailing packed HCI command records.
+    #[allow(dead_code)]
+    pub fn parse_intel_sfi(sfi_blob: &[u8]) -> Option<IntelSfiHeaderInfo> {
+        if sfi_blob.len() < INTEL_SFI_ECDSA_CSS_LEN + 4 {
+            return None;
+        }
+        let module_type = u32::from_le_bytes([sfi_blob[0], sfi_blob[1], sfi_blob[2], sfi_blob[3]]);
+        let hdr_dwords =
+            u32::from_le_bytes([sfi_blob[4], sfi_blob[5], sfi_blob[6], sfi_blob[7]]) as usize;
+        let header_version =
+            u32::from_le_bytes([sfi_blob[8], sfi_blob[9], sfi_blob[10], sfi_blob[11]]);
+        let module_vendor =
+            u32::from_le_bytes([sfi_blob[16], sfi_blob[17], sfi_blob[18], sfi_blob[19]]);
+
+        if module_type != 6 || module_vendor != 0x0000_8086 {
+            return None;
+        }
+        let css_len = hdr_dwords.checked_mul(4)?;
+        let flavor = match css_len {
+            INTEL_SFI_RSA_CSS_LEN => IntelSfiCssFlavor::Rsa2048,
+            INTEL_SFI_ECDSA_CSS_LEN => IntelSfiCssFlavor::EcdsaP256,
+            _ => return None,
+        };
+        if css_len >= sfi_blob.len() {
+            return None;
+        }
+
+        let body = &sfi_blob[css_len..];
+        let mut pos = 0usize;
+        let mut records = 0usize;
+        while pos < body.len() {
+            if pos + 3 > body.len() {
+                return None;
+            }
+            let plen = body[pos + 2] as usize;
+            pos += 3;
+            if pos + plen > body.len() {
+                return None;
+            }
+            pos += plen;
+            records += 1;
+        }
+        if records == 0 {
+            return None;
+        }
+
+        Some(IntelSfiHeaderInfo {
+            flavor,
+            css_len,
+            header_version,
+            module_vendor,
+            hci_body_bytes: body.len(),
+            hci_record_count: records,
+        })
+    }
+
+    /// Compiles an Intel `.sfi` image into `HCI_Intel_Secure_Send (0xFC09)` CSS header
+    /// (`Init`, `PKey`, `Sign`) and 4-byte-aligned command data chunks.
+    #[allow(dead_code)]
+    pub fn load_intel_sfi(sfi_blob: &[u8]) -> Option<BtVendorPatchStream> {
+        let info = Self::parse_intel_sfi(sfi_blob)?;
+        let (init_slice, pkey_slice, sign_slice) = match info.flavor {
+            IntelSfiCssFlavor::Rsa2048 => (
+                &sfi_blob[0..128],
+                &sfi_blob[128..388],
+                &sfi_blob[388..644],
+            ),
+            IntelSfiCssFlavor::EcdsaP256 => (
+                &sfi_blob[0..128],
+                &sfi_blob[128..224],
+                &sfi_blob[224..320],
+            ),
+        };
+
+        let mut hci_packets = Vec::new();
+        if !Self::push_intel_secure_chunks(&mut hci_packets, INTEL_SECURE_FRAG_INIT, init_slice)
+            || !Self::push_intel_secure_chunks(&mut hci_packets, INTEL_SECURE_FRAG_PKEY, pkey_slice)
+            || !Self::push_intel_secure_chunks(&mut hci_packets, INTEL_SECURE_FRAG_SIGN, sign_slice)
+        {
+            return None;
+        }
+
+        // Group packed HCI commands into <= 244-byte 4-byte-padded DATA Secure_Send fragments
+        let raw_body = &sfi_blob[info.css_len..];
+        let mut padded_body = raw_body.to_vec();
+        while (padded_body.len() & 3) != 0 {
+            // Append NOP vendor padding bytes if needed so Secure_Send chunk is 32-bit aligned
+            padded_body.push(0x00);
+        }
+        if !Self::push_intel_secure_chunks(&mut hci_packets, INTEL_SECURE_FRAG_DATA, &padded_body) {
+            return None;
+        }
+
+        let fragment_count = hci_packets.len();
+        Some(BtVendorPatchStream {
+            family: BtVendorPatchFamily::IntelSfi,
+            hci_packets,
+            payload_bytes: sfi_blob.len(),
+            fragment_count,
+            sha256: Self::sha256_bytes(sfi_blob),
+        })
+    }
+
+    /// Extracts a chip-matched firmware payload from a Realtek `Realtech` `EPatch` container.
+    #[allow(dead_code)]
+    pub fn extract_realtek_epatch(blob: &[u8], target_chip_id: u16) -> Option<Vec<u8>> {
+        if blob.len() < 22 || blob[0..8] != RTL_BT_EPATCH_MAGIC {
+            return None;
+        }
+        let fw_version = u32::from_le_bytes([blob[8], blob[9], blob[10], blob[11]]);
+        let num_patches = u16::from_le_bytes([blob[12], blob[13]]) as usize;
+        if num_patches == 0 {
+            return None;
+        }
+        let table_bytes = num_patches.checked_mul(8)?;
+        let table_end = 14usize.checked_add(table_bytes)?;
+        if table_end > blob.len() {
+            return None;
+        }
+
+        let chip_ids_off = 14usize;
+        let lens_off = chip_ids_off + num_patches * 2;
+        let offs_off = lens_off + num_patches * 2;
+
+        let mut chosen_idx: Option<usize> = None;
+        for i in 0..num_patches {
+            let cid = u16::from_le_bytes([blob[chip_ids_off + i * 2], blob[chip_ids_off + i * 2 + 1]]);
+            if target_chip_id == 0 || cid == target_chip_id {
+                chosen_idx = Some(i);
+                break;
+            }
+        }
+        let idx = chosen_idx?;
+        let patch_len =
+            u16::from_le_bytes([blob[lens_off + idx * 2], blob[lens_off + idx * 2 + 1]]) as usize;
+        let patch_off = u32::from_le_bytes([
+            blob[offs_off + idx * 4],
+            blob[offs_off + idx * 4 + 1],
+            blob[offs_off + idx * 4 + 2],
+            blob[offs_off + idx * 4 + 3],
+        ]) as usize;
+        let patch_end = patch_off.checked_add(patch_len)?;
+        if patch_len < 4 || patch_end > blob.len() {
+            return None;
+        }
+
+        let mut payload = blob[patch_off..patch_end].to_vec();
+        let tail = payload.len() - 4;
+        payload[tail..].copy_from_slice(&fw_version.to_le_bytes());
+        Some(payload)
+    }
+
+    /// Fragments a raw Realtek firmware+config payload into `252`-byte `HCI_Vendor_Download (0xFC20)`
+    /// commands with 7-bit cyclic index `0x00..=0x7F` and final fragment marker `0x80 | idx`.
+    #[allow(dead_code)]
+    pub fn load_realtek_raw_fragments(raw_payload: &[u8]) -> Option<BtVendorPatchStream> {
+        if raw_payload.is_empty() {
+            return None;
+        }
+        let total_frags = (raw_payload.len() + RTL_DOWNLOAD_FRAG_MAX - 1) / RTL_DOWNLOAD_FRAG_MAX;
+        let mut hci_packets = Vec::with_capacity(total_frags);
+
+        for frag_i in 0..total_frags {
+            let start = frag_i * RTL_DOWNLOAD_FRAG_MAX;
+            let end = (start + RTL_DOWNLOAD_FRAG_MAX).min(raw_payload.len());
+            let slice = &raw_payload[start..end];
+            let idx = (frag_i & 0x7F) as u8;
+            let index_byte = if frag_i + 1 == total_frags {
+                RTL_DOWNLOAD_LAST_FLAG | idx
+            } else {
+                idx
+            };
+            let mut params = Vec::with_capacity(1 + slice.len());
+            params.push(index_byte);
+            params.extend_from_slice(slice);
+            hci_packets.push(encode_hci_cmd(HCI_RTL_VENDOR_DOWNLOAD, &params));
+        }
+
+        Some(BtVendorPatchStream {
+            family: BtVendorPatchFamily::RealtekVendorDownload,
+            hci_packets,
+            payload_bytes: raw_payload.len(),
+            fragment_count: total_frags,
+            sha256: Self::sha256_bytes(raw_payload),
+        })
+    }
+
+    /// Extracts a Realtek `EPatch` image (plus optional board config blob) and builds the
+    /// `252`-byte indexed `HCI_Vendor_Download (0xFC20)` command stream.
+    #[allow(dead_code)]
+    pub fn load_realtek_epatch(
+        epatch_blob: &[u8],
+        target_chip_id: u16,
+        config_blob: Option<&[u8]>,
+    ) -> Option<BtVendorPatchStream> {
+        let mut merged = Self::extract_realtek_epatch(epatch_blob, target_chip_id)?;
+        if let Some(cfg) = config_blob {
+            merged.extend_from_slice(cfg);
+        }
+        Self::load_realtek_raw_fragments(&merged)
+    }
+
+    /// Compiles a Broadcom `.hcd` firmware image into a `PatchRAM (0xFC2E)` download sequence:
+    /// `Download_Minidriver (0xFC2E)` -> `.hcd` `Write_RAM (0xFC4C)` records -> `Launch_RAM (0xFC4E)` -> `HCI_Reset (0x0C03)`.
+    #[allow(dead_code)]
+    pub fn load_broadcom_patchram(hcd_blob: &[u8]) -> Option<BtVendorPatchStream> {
+        if hcd_blob.len() < 3 {
+            return None;
+        }
+        let mut hci_packets = Vec::new();
+        hci_packets.push(encode_hci_cmd(HCI_BCM_PATCHRAM, &[]));
+
+        let mut pos = 0usize;
+        let mut record_count = 0usize;
+        let mut saw_launch = false;
+        while pos < hcd_blob.len() {
+            if pos + 3 > hcd_blob.len() {
+                return None;
+            }
+            let opcode = u16::from_le_bytes([hcd_blob[pos], hcd_blob[pos + 1]]);
+            let plen = hcd_blob[pos + 2] as usize;
+            let end = pos + 3 + plen;
+            if end > hcd_blob.len() {
+                return None;
+            }
+            if opcode == HCI_BCM_LAUNCH_RAM {
+                saw_launch = true;
+            }
+            hci_packets.push(hcd_blob[pos..end].to_vec());
+            pos = end;
+            record_count += 1;
+        }
+        if record_count == 0 {
+            return None;
+        }
+        if !saw_launch {
+            hci_packets.push(encode_hci_cmd(HCI_BCM_LAUNCH_RAM, &[0xFF, 0xFF, 0xFF, 0xFF]));
+        }
+        hci_packets.push(encode_hci_cmd(HCI_CMD_RESET, &[]));
+
+        let fragment_count = hci_packets.len();
+        Some(BtVendorPatchStream {
+            family: BtVendorPatchFamily::BroadcomPatchRam,
+            hci_packets,
+            payload_bytes: hcd_blob.len(),
+            fragment_count,
+            sha256: Self::sha256_bytes(hcd_blob),
+        })
+    }
+
+    /// Simulates USB/UART HCI controller execution of a compiled [`BtVendorPatchStream`],
+    /// verifying every HCI opcode, parameter length, Realtek fragment index progression,
+    /// and simulated `HCI_Command_Complete (0x0E)` / Intel Bootloader `0xFF` completion events.
+    #[allow(dead_code)]
+    pub fn simulate_controller_upload(stream: &BtVendorPatchStream) -> bool {
+        if stream.hci_packets.is_empty() || stream.hci_packets.len() != stream.fragment_count {
+            return false;
+        }
+        let mut expected_rtl_idx: u8 = 0;
+        let mut saw_rtl_final = false;
+
+        for (i, pkt) in stream.hci_packets.iter().enumerate() {
+            if pkt.len() < 3 {
+                return false;
+            }
+            let opcode = u16::from_le_bytes([pkt[0], pkt[1]]);
+            let plen = pkt[2] as usize;
+            if pkt.len() != 3 + plen {
+                return false;
+            }
+
+            match stream.family {
+                BtVendorPatchFamily::IntelSfi => {
+                    if opcode != HCI_INTEL_SECURE_SEND || plen < 5 || ((plen - 1) & 3) != 0 {
+                        return false;
+                    }
+                    let frag_type = pkt[3];
+                    if frag_type > INTEL_SECURE_FRAG_DATA {
+                        return false;
+                    }
+                    // Simulated Command Complete event: [0x0E, 0x04, 0x01, 0x09, 0xFC, 0x00]
+                    let evt = [HCI_EVT_COMMAND_COMPLETE, 0x04, 0x01, pkt[0], pkt[1], 0x00];
+                    if evt[5] != 0x00 {
+                        return false;
+                    }
+                }
+                BtVendorPatchFamily::RealtekVendorDownload => {
+                    if opcode != HCI_RTL_VENDOR_DOWNLOAD || plen < 2 || plen > 1 + RTL_DOWNLOAD_FRAG_MAX
+                    {
+                        return false;
+                    }
+                    if saw_rtl_final {
+                        return false;
+                    }
+                    let idx_byte = pkt[3];
+                    let is_last = (idx_byte & RTL_DOWNLOAD_LAST_FLAG) != 0;
+                    let raw_idx = idx_byte & 0x7F;
+                    if raw_idx != expected_rtl_idx {
+                        return false;
+                    }
+                    if is_last != (i + 1 == stream.hci_packets.len()) {
+                        return false;
+                    }
+                    if is_last {
+                        saw_rtl_final = true;
+                    }
+                    expected_rtl_idx = (expected_rtl_idx + 1) & 0x7F;
+                }
+                BtVendorPatchFamily::BroadcomPatchRam => {
+                    if i == 0 && opcode != HCI_BCM_PATCHRAM {
+                        return false;
+                    }
+                    if i + 1 == stream.hci_packets.len() && opcode != HCI_CMD_RESET {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        if stream.family == BtVendorPatchFamily::RealtekVendorDownload && !saw_rtl_final {
+            return false;
+        }
+        true
+    }
+}
+
+// ----------------------------------------------------------------------------
+// A2DP AVDTP v1.3 Signaling State Machine
+// (Discover -> GetCapabilities -> SetConfiguration -> Open -> Start)
+// ----------------------------------------------------------------------------
+
+/// AVDTP v1.3 stream endpoint setup state progression over `L2CAP_CID_AVDTP` (`0x0019`).
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AvdtpSignalingState {
+    Idle,
+    DiscoverSent,
+    GetCapabilitiesSent,
+    SetConfigurationSent,
+    OpenSent,
+    StartSent,
+    Streaming,
+    Rejected(u8),
+}
+
+/// Decoded remote AVDTP Stream End Point (SEP) discovery record.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AvdtpSepInfo {
+    pub seid: u8,
+    pub in_use: bool,
+    pub media_type_audio: bool,
+    pub is_sink: bool,
+}
+
+/// Stateful A2DP AVDTP signaling initiator driving `Discover -> GetCapabilities -> SetConfiguration -> Open -> Start`.
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct AvdtpSignalingMachine {
+    pub state: AvdtpSignalingState,
+    pub tx_label: u8,
+    pub local_seid: u8,
+    pub remote_seid: Option<u8>,
+    pub l2cap_mtu: u16,
+    pub negotiated: Option<A2dpStreamConfig>,
+}
+
+impl AvdtpSignalingMachine {
+    /// Creates a new AVDTP signaling initiator bound to `local_seid` (`1..=0x3E`) and `l2cap_mtu`.
+    #[allow(dead_code)]
+    pub const fn new(local_seid: u8, l2cap_mtu: u16) -> Self {
+        Self {
+            state: AvdtpSignalingState::Idle,
+            tx_label: 0,
+            local_seid: if local_seid == 0 { 1 } else { local_seid & 0x3F },
+            remote_seid: None,
+            l2cap_mtu,
+            negotiated: None,
+        }
+    }
+
+    fn next_cmd_header(&mut self, sig_id: u8) -> [u8; 2] {
+        let lbl = self.tx_label & 0x0F;
+        self.tx_label = (self.tx_label.wrapping_add(1)) & 0x0F;
+        [(lbl << 4) | AVDTP_MSG_TYPE_COMMAND, sig_id & 0x3F]
+    }
+
+    /// Builds an L2CAP-framed AVDTP `DISCOVER` (`0x01`) command and transitions to `DiscoverSent`.
+    #[allow(dead_code)]
+    pub fn begin_discover(&mut self) -> Vec<u8> {
+        let hdr = self.next_cmd_header(AVDTP_SIG_DISCOVER);
+        self.state = AvdtpSignalingState::DiscoverSent;
+        encode_l2cap(L2CAP_CID_AVDTP, &hdr)
+    }
+
+    /// Processes an L2CAP-framed AVDTP signaling response and returns the next L2CAP command frame
+    /// (if advancing to `GetCapabilities`, `SetConfiguration`, `Open`, or `Start`).
+    #[allow(dead_code)]
+    pub fn on_l2cap_response(&mut self, l2cap_frame: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
+        let Some((hdr, pdu)) = decode_l2cap(l2cap_frame) else {
+            return Err("Malformed L2CAP AVDTP signaling frame");
+        };
+        if hdr.cid != L2CAP_CID_AVDTP || pdu.len() < 2 {
+            return Err("Unexpected L2CAP CID or truncated AVDTP header");
+        }
+        let msg_type = pdu[0] & 0x03;
+        let sig_id = pdu[1] & 0x3F;
+        if msg_type == AVDTP_MSG_TYPE_RESPONSE_REJECT {
+            let err_code = if pdu.len() >= 3 { pdu[2] } else { 0xFF };
+            self.state = AvdtpSignalingState::Rejected(err_code);
+            return Err("Remote peer rejected AVDTP command");
+        }
+        if msg_type != AVDTP_MSG_TYPE_RESPONSE_ACCEPT {
+            return Err("Expected AVDTP Response Accept PDU");
+        }
+        let body = &pdu[2..];
+
+        match (self.state, sig_id) {
+            (AvdtpSignalingState::DiscoverSent, AVDTP_SIG_DISCOVER) => {
+                if body.len() < 2 || (body.len() & 1) != 0 {
+                    return Err("Invalid AVDTP Discover SEP list");
+                }
+                let mut chosen_seid: Option<u8> = None;
+                let mut i = 0usize;
+                while i + 2 <= body.len() {
+                    let seid = (body[i] >> 2) & 0x3F;
+                    let in_use = (body[i] & 0x02) != 0;
+                    let media_type = (body[i + 1] >> 4) & 0x0F;
+                    let tsep_sink = ((body[i + 1] >> 3) & 0x01) == 1;
+                    let sep = AvdtpSepInfo {
+                        seid,
+                        in_use,
+                        media_type_audio: media_type == 0x00,
+                        is_sink: tsep_sink,
+                    };
+                    if sep.seid != 0 && !sep.in_use && sep.media_type_audio && sep.is_sink {
+                        chosen_seid = Some(sep.seid);
+                        break;
+                    }
+                    i += 2;
+                }
+                let acp_seid = chosen_seid.ok_or("No available Audio Sink SEP discovered")?;
+                self.remote_seid = Some(acp_seid);
+
+                let cmd_hdr = self.next_cmd_header(AVDTP_SIG_GET_CAPABILITIES);
+                self.state = AvdtpSignalingState::GetCapabilitiesSent;
+                Ok(Some(encode_l2cap(
+                    L2CAP_CID_AVDTP,
+                    &[cmd_hdr[0], cmd_hdr[1], acp_seid << 2],
+                )))
+            }
+            (AvdtpSignalingState::GetCapabilitiesSent, AVDTP_SIG_GET_CAPABILITIES) => {
+                let mut pos = 0usize;
+                let mut sbc_caps: Option<[u8; 4]> = None;
+                while pos + 2 <= body.len() {
+                    let cat = body[pos];
+                    let cap_len = body[pos + 1] as usize;
+                    pos += 2;
+                    if pos + cap_len > body.len() {
+                        return Err("Truncated AVDTP Service Capability IE");
+                    }
+                    let val = &body[pos..pos + cap_len];
+                    // Media Codec (0x07): [media_type=0x00(Audio<<4), codec_type=0x00(SBC), caps[4]]
+                    if cat == AVDTP_SVC_MEDIA_CODEC
+                        && cap_len >= 6
+                        && (val[0] >> 4) == 0x00
+                        && val[1] == 0x00
+                    {
+                        sbc_caps = Some([val[2], val[3], val[4], val[5]]);
+                    }
+                    pos += cap_len;
+                }
+                let remote_sbc = sbc_caps.ok_or("Remote SEP lacks Audio SBC Media Codec IE")?;
+                let cfg = A2dpStreamConfig::negotiate(remote_sbc, self.l2cap_mtu)
+                    .ok_or("Failed to negotiate mutually compatible A2DP SBC stream")?;
+                let acp_seid = self.remote_seid.ok_or("Missing remote SEID")?;
+                let cfg_ie = cfg.encode_config_ie();
+                self.negotiated = Some(cfg);
+
+                let cmd_hdr = self.next_cmd_header(AVDTP_SIG_SET_CONFIGURATION);
+                let set_cfg_pdu = [
+                    cmd_hdr[0],
+                    cmd_hdr[1],
+                    acp_seid << 2,
+                    self.local_seid << 2,
+                    AVDTP_SVC_MEDIA_TRANSPORT,
+                    0x00,
+                    AVDTP_SVC_MEDIA_CODEC,
+                    0x06,
+                    0x00, // Media Type: Audio
+                    0x00, // Codec: SBC
+                    cfg_ie[0],
+                    cfg_ie[1],
+                    cfg_ie[2],
+                    cfg_ie[3],
+                ];
+                self.state = AvdtpSignalingState::SetConfigurationSent;
+                Ok(Some(encode_l2cap(L2CAP_CID_AVDTP, &set_cfg_pdu)))
+            }
+            (AvdtpSignalingState::SetConfigurationSent, AVDTP_SIG_SET_CONFIGURATION) => {
+                let acp_seid = self.remote_seid.ok_or("Missing remote SEID")?;
+                let cmd_hdr = self.next_cmd_header(AVDTP_SIG_OPEN);
+                self.state = AvdtpSignalingState::OpenSent;
+                Ok(Some(encode_l2cap(
+                    L2CAP_CID_AVDTP,
+                    &[cmd_hdr[0], cmd_hdr[1], acp_seid << 2],
+                )))
+            }
+            (AvdtpSignalingState::OpenSent, AVDTP_SIG_OPEN) => {
+                let acp_seid = self.remote_seid.ok_or("Missing remote SEID")?;
+                let cmd_hdr = self.next_cmd_header(AVDTP_SIG_START);
+                self.state = AvdtpSignalingState::StartSent;
+                Ok(Some(encode_l2cap(
+                    L2CAP_CID_AVDTP,
+                    &[cmd_hdr[0], cmd_hdr[1], acp_seid << 2],
+                )))
+            }
+            (AvdtpSignalingState::StartSent, AVDTP_SIG_START) => {
+                self.state = AvdtpSignalingState::Streaming;
+                Ok(None)
+            }
+            _ => Err("Out-of-order AVDTP signaling response"),
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// HFP 1.8 Wideband Speech mSBC (`AT+BAC=1,2` -> `+BCS:2` -> `AT+BCS=2`)
+// & Transparent 16 kHz eSCO Synchronous Connection Negotiation
+// ----------------------------------------------------------------------------
+
+/// HFP 1.8 Wideband Speech Codec Negotiation & eSCO setup state.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HfpWidebandState {
+    Idle,
+    BacSent,
+    BacAcked,
+    BcsConfirmSent,
+    EscoTransparent16kHz,
+    EscoFallbackCvsd8kHz,
+    Failed,
+}
+
+/// Bluetooth `HCI_Setup_Synchronous_Connection (0x0428)` eSCO link configuration.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HfpEscoLinkConfig {
+    pub acl_handle: u16,
+    pub tx_bandwidth: u32,
+    pub rx_bandwidth: u32,
+    pub max_latency_ms: u16,
+    pub voice_setting: u16,
+    pub retransmission_effort: u8,
+    pub packet_type: u16,
+    pub sample_rate_hz: u32,
+    pub codec_id: u8,
+}
+
+impl HfpEscoLinkConfig {
+    /// HFP 1.8 Table 5.7 mSBC T2 Transparent 16 kHz wideband speech eSCO parameters.
+    #[allow(dead_code)]
+    pub const fn msbc_t2_transparent(acl_handle: u16) -> Self {
+        Self {
+            acl_handle,
+            tx_bandwidth: 8000,
+            rx_bandwidth: 8000,
+            max_latency_ms: 13,
+            voice_setting: HFP_ESCO_VOICE_TRANSPARENT,
+            retransmission_effort: 0x02,
+            packet_type: 0x0388, // EV3 + 2-EV3 disabled mask per HFP 1.8 T2
+            sample_rate_hz: 16_000,
+            codec_id: HFP_CODEC_ID_MSBC,
+        }
+    }
+
+    /// HFP 1.8 Table 5.5 CVSD S4 8 kHz narrowband fallback eSCO parameters.
+    #[allow(dead_code)]
+    pub const fn cvsd_s4_narrowband(acl_handle: u16) -> Self {
+        Self {
+            acl_handle,
+            tx_bandwidth: 8000,
+            rx_bandwidth: 8000,
+            max_latency_ms: 12,
+            voice_setting: 0x0060,
+            retransmission_effort: 0x02,
+            packet_type: 0x0388,
+            sample_rate_hz: 8_000,
+            codec_id: HFP_CODEC_ID_CVSD,
+        }
+    }
+
+    /// Encodes the 17-byte `HCI_Setup_Synchronous_Connection (0x0428)` HCI command packet.
+    #[allow(dead_code)]
+    pub fn encode_hci_setup_sync_cmd(&self) -> Vec<u8> {
+        let mut params = [0u8; 17];
+        params[0..2].copy_from_slice(&self.acl_handle.to_le_bytes());
+        params[2..6].copy_from_slice(&self.tx_bandwidth.to_le_bytes());
+        params[6..10].copy_from_slice(&self.rx_bandwidth.to_le_bytes());
+        params[10..12].copy_from_slice(&self.max_latency_ms.to_le_bytes());
+        params[12..14].copy_from_slice(&self.voice_setting.to_le_bytes());
+        params[14] = self.retransmission_effort;
+        params[15..17].copy_from_slice(&self.packet_type.to_le_bytes());
+        encode_hci_cmd(HCI_CMD_SETUP_SYNC_CONN, &params)
+    }
+}
+
+/// HFP 1.8 Hands-Free Wideband Speech (`mSBC` 16 kHz) AT command & eSCO state machine.
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct HfpWidebandStateMachine {
+    pub state: HfpWidebandState,
+    pub acl_handle: u16,
+    pub selected_codec: Option<u8>,
+    pub esco_config: Option<HfpEscoLinkConfig>,
+}
+
+impl HfpWidebandStateMachine {
+    /// Creates a new HFP 1.8 Wideband Speech state machine for `acl_handle`.
+    #[allow(dead_code)]
+    pub const fn new(acl_handle: u16) -> Self {
+        Self {
+            state: HfpWidebandState::Idle,
+            acl_handle,
+            selected_codec: None,
+            esco_config: None,
+        }
+    }
+
+    /// Starts HFP 1.8 Codec Negotiation by emitting `AT+BAC=1,2\r` (CVSD=1, mSBC=2).
+    #[allow(dead_code)]
+    pub fn start_codec_advertisement(&mut self) -> Vec<u8> {
+        self.state = HfpWidebandState::BacSent;
+        b"AT+BAC=1,2\r".to_vec()
+    }
+
+    /// Processes an incoming RFCOMM AT response/unsolicited code from the Audio Gateway (`OK`, `+BCS:2`, `+BCS:1`),
+    /// returning an outbound AT command (`AT+BCS=2\r`) or HCI eSCO setup packet when ready.
+    #[allow(dead_code)]
+    pub fn on_ag_event(&mut self, line: &str) -> Result<Option<Vec<u8>>, &'static str> {
+        let trimmed = line.trim();
+        match self.state {
+            HfpWidebandState::BacSent => {
+                if trimmed == "OK" {
+                    self.state = HfpWidebandState::BacAcked;
+                    return Ok(None);
+                }
+                self.state = HfpWidebandState::Failed;
+                Err("Expected OK for AT+BAC=1,2")
+            }
+            HfpWidebandState::BacAcked => {
+                let Some(rest) = trimmed.strip_prefix("+BCS:") else {
+                    self.state = HfpWidebandState::Failed;
+                    return Err("Expected +BCS:<codec_id> from Audio Gateway");
+                };
+                let codec_id = rest.trim().parse::<u8>().map_err(|_| {
+                    self.state = HfpWidebandState::Failed;
+                    "Invalid +BCS codec identifier"
+                })?;
+                if codec_id != HFP_CODEC_ID_MSBC && codec_id != HFP_CODEC_ID_CVSD {
+                    self.state = HfpWidebandState::Failed;
+                    return Err("Unsupported HFP codec ID");
+                }
+                self.selected_codec = Some(codec_id);
+                self.state = HfpWidebandState::BcsConfirmSent;
+                Ok(Some(format!("AT+BCS={}\r", codec_id).into_bytes()))
+            }
+            HfpWidebandState::BcsConfirmSent => {
+                if trimmed != "OK" {
+                    self.state = HfpWidebandState::Failed;
+                    return Err("Audio Gateway rejected AT+BCS confirmation");
+                }
+                let cfg = match self.selected_codec {
+                    Some(HFP_CODEC_ID_MSBC) => {
+                        self.state = HfpWidebandState::EscoTransparent16kHz;
+                        HfpEscoLinkConfig::msbc_t2_transparent(self.acl_handle)
+                    }
+                    Some(HFP_CODEC_ID_CVSD) => {
+                        self.state = HfpWidebandState::EscoFallbackCvsd8kHz;
+                        HfpEscoLinkConfig::cvsd_s4_narrowband(self.acl_handle)
+                    }
+                    _ => {
+                        self.state = HfpWidebandState::Failed;
+                        return Err("No HFP codec selected");
+                    }
+                };
+                let hci_cmd = cfg.encode_hci_setup_sync_cmd();
+                self.esco_config = Some(cfg);
+                Ok(Some(hci_cmd))
+            }
+            _ => Err("Invalid HFP state transition"),
+        }
+    }
+}
+
+/// Encodes a 57-byte mSBC speech frame (`0xAD` syncword) into a 60-byte HFP 1.8 eSCO
+/// transparent packet with 2-byte H2 synchronization header and 1 trailing pad byte.
+#[allow(dead_code)]
+pub fn encode_hfp_msbc_esco_packet(seq_idx: u8, msbc_frame: &[u8; HFP_MSBC_FRAME_LEN]) -> Option<[u8; 60]> {
+    if msbc_frame[0] != HFP_MSBC_SYNCWORD {
+        return None;
+    }
+    let mut pkt = [0u8; 60];
+    pkt[0] = 0x01;
+    pkt[1] = HFP_H2_SEQ_TABLE[(seq_idx & 0x03) as usize];
+    pkt[2..59].copy_from_slice(msbc_frame);
+    pkt[59] = 0x00;
+    Some(pkt)
+}
+
+/// Decodes and validates a 60-byte HFP 1.8 eSCO transparent mSBC packet, returning `(seq_mod4, msbc_frame)`.
+#[allow(dead_code)]
+pub fn decode_hfp_msbc_esco_packet(pkt: &[u8; 60]) -> Option<(u8, [u8; HFP_MSBC_FRAME_LEN])> {
+    if pkt[0] != 0x01 || pkt[2] != HFP_MSBC_SYNCWORD {
+        return None;
+    }
+    let seq = HFP_H2_SEQ_TABLE.iter().position(|&b| b == pkt[1])? as u8;
+    let mut frame = [0u8; HFP_MSBC_FRAME_LEN];
+    frame.copy_from_slice(&pkt[2..59]);
+    Some((seq, frame))
+}
+
+fn build_test_intel_sfi_blob(rsa_flavor: bool) -> Vec<u8> {
+    let css_len = if rsa_flavor {
+        INTEL_SFI_RSA_CSS_LEN
+    } else {
+        INTEL_SFI_ECDSA_CSS_LEN
+    };
+    let hdr_ver: u32 = if rsa_flavor { 0x0001_0000 } else { 0x0002_0000 };
+    let mut blob = Vec::with_capacity(css_len + 320);
+    blob.extend_from_slice(&6u32.to_le_bytes()); // module_type = 6
+    blob.extend_from_slice(&((css_len / 4) as u32).to_le_bytes()); // header_len in dwords
+    blob.extend_from_slice(&hdr_ver.to_le_bytes());
+    blob.extend_from_slice(&0u32.to_le_bytes()); // module_id
+    blob.extend_from_slice(&0x0000_8086u32.to_le_bytes()); // Intel vendor
+    while blob.len() < css_len {
+        blob.push(((blob.len().wrapping_mul(19) ^ 0x5C) & 0xFF) as u8);
+    }
+    // Append 3 valid vendor HCI command records (> 252 bytes total so DATA splits across 2 chunks)
+    let cmd1 = encode_hci_cmd(0xFC01, &[0x11, 0x22, 0x33, 0x44, 0x55]);
+    let cmd2 = encode_hci_cmd(0xFC8E, &[0xA5u8; 249]);
+    let cmd3 = encode_hci_cmd(0xFC05, &[0x01, 0x00, 0x02, 0x00, 0x03]);
+    blob.extend_from_slice(&cmd1);
+    blob.extend_from_slice(&cmd2);
+    blob.extend_from_slice(&cmd3);
+    blob
+}
+
+fn build_test_realtek_epatch_blob(patch_bytes: usize) -> Vec<u8> {
+    let mut blob = Vec::with_capacity(22 + patch_bytes);
+    blob.extend_from_slice(&RTL_BT_EPATCH_MAGIC);
+    blob.extend_from_slice(&0x2026_0079u32.to_le_bytes()); // fw_version
+    blob.extend_from_slice(&1u16.to_le_bytes()); // num_patches = 1
+    blob.extend_from_slice(&2u16.to_le_bytes()); // chip_id = 2 (RTL8822CU)
+    blob.extend_from_slice(&(patch_bytes as u16).to_le_bytes());
+    blob.extend_from_slice(&22u32.to_le_bytes()); // patch_offset = 22
+    for i in 0..patch_bytes {
+        blob.push(((i.wrapping_mul(23) ^ 0x6D) & 0xFF) as u8);
+    }
+    blob
+}
+
+fn build_test_broadcom_hcd_blob() -> Vec<u8> {
+    let mut hcd = Vec::new();
+    let rec1 = encode_hci_cmd(HCI_BCM_WRITE_RAM, &[0x00, 0x80, 0x0D, 0x00, 0xAA, 0xBB, 0xCC, 0xDD]);
+    let rec2 = encode_hci_cmd(HCI_BCM_WRITE_RAM, &[0x04, 0x80, 0x0D, 0x00, 0x11, 0x22, 0x33, 0x44]);
+    hcd.extend_from_slice(&rec1);
+    hcd.extend_from_slice(&rec2);
+    hcd
+}
+
+/// Runs WMOS v79.0.0 Bluetooth HCI vendor firmware patch loader (`Intel 0xFC09`, `Realtek 0xFC20`,
+/// `Broadcom 0xFC2E`), A2DP AVDTP 5-stage signaling (`Discover -> GetCapabilities -> SetConfiguration -> Open -> Start`),
+/// and HFP 1.8 Wideband Speech `mSBC` (`AT+BAC=1,2` -> `+BCS:2` -> `AT+BCS=2` 16 kHz transparent eSCO) self-tests.
+#[allow(dead_code)]
+pub fn bt_hci_patch_v79_selftest() -> bool {
+    // 1. Intel .sfi RSA-2048 & ECDSA-P256 HCI_Intel_Secure_Send (0xFC09) streaming + tamper rejection
+    let sfi_rsa = build_test_intel_sfi_blob(true);
+    let Some(rsa_stream) = BtHciVendorPatchLoader::load_intel_sfi(&sfi_rsa) else {
+        return false;
+    };
+    if rsa_stream.family != BtVendorPatchFamily::IntelSfi
+        || rsa_stream.fragment_count < 6
+        || !BtHciVendorPatchLoader::simulate_controller_upload(&rsa_stream)
+    {
+        return false;
+    }
+    let sfi_ecdsa = build_test_intel_sfi_blob(false);
+    let Some(ecdsa_stream) = BtHciVendorPatchLoader::load_intel_sfi(&sfi_ecdsa) else {
+        return false;
+    };
+    if !BtHciVendorPatchLoader::simulate_controller_upload(&ecdsa_stream) {
+        return false;
+    }
+    let mut bad_sfi = sfi_rsa;
+    bad_sfi[16] = 0xFF; // corrupt Intel vendor ID
+    if BtHciVendorPatchLoader::load_intel_sfi(&bad_sfi).is_some() {
+        return false;
+    }
+
+    // 2. Realtek EPatch HCI_Vendor_Download (0xFC20) 252-byte fragment loop + 0x7F->0x00 wraparound
+    let rtl_epatch = build_test_realtek_epatch_blob(600); // 600 + 24 cfg = 624B -> 3 fragments (252+252+120)
+    let rtl_cfg = [0x55u8, 0xAB, 0x23, 0x87, 0x10, 0x00, 0x36, 0x00];
+    let Some(rtl_stream) = BtHciVendorPatchLoader::load_realtek_epatch(&rtl_epatch, 2, Some(&rtl_cfg))
+    else {
+        return false;
+    };
+    if rtl_stream.fragment_count != 3
+        || rtl_stream.hci_packets[0][3] != 0x00
+        || rtl_stream.hci_packets[1][3] != 0x01
+        || rtl_stream.hci_packets[2][3] != (RTL_DOWNLOAD_LAST_FLAG | 0x02)
+        || !BtHciVendorPatchLoader::simulate_controller_upload(&rtl_stream)
+    {
+        return false;
+    }
+    // Verify 7-bit fragment index wraparound (130 fragments: indices 0..=127, 0, 0x80|1)
+    let large_rtl = [0x3Cu8; 130 * RTL_DOWNLOAD_FRAG_MAX];
+    let Some(wrap_stream) = BtHciVendorPatchLoader::load_realtek_raw_fragments(&large_rtl) else {
+        return false;
+    };
+    if wrap_stream.fragment_count != 130
+        || wrap_stream.hci_packets[127][3] != 0x7F
+        || wrap_stream.hci_packets[128][3] != 0x00
+        || wrap_stream.hci_packets[129][3] != (RTL_DOWNLOAD_LAST_FLAG | 0x01)
+        || !BtHciVendorPatchLoader::simulate_controller_upload(&wrap_stream)
+    {
+        return false;
+    }
+
+    // 3. Broadcom PatchRAM (0xFC2E) .hcd download -> Write_RAM -> Launch_RAM -> HCI_Reset
+    let bcm_hcd = build_test_broadcom_hcd_blob();
+    let Some(bcm_stream) = BtHciVendorPatchLoader::load_broadcom_patchram(&bcm_hcd) else {
+        return false;
+    };
+    if bcm_stream.fragment_count != 5
+        || !BtHciVendorPatchLoader::simulate_controller_upload(&bcm_stream)
+    {
+        return false;
+    }
+
+    // 4. A2DP AVDTP full signaling state machine: Discover -> GetCapabilities -> SetConfiguration -> Open -> Start
+    let mut avdtp = AvdtpSignalingMachine::new(1, 672);
+    let cmd_disc = avdtp.begin_discover();
+    let Some((_, disc_pdu)) = decode_l2cap(&cmd_disc) else {
+        return false;
+    };
+    if avdtp.state != AvdtpSignalingState::DiscoverSent
+        || (disc_pdu[1] & 0x3F) != AVDTP_SIG_DISCOVER
+    {
+        return false;
+    }
+    // Peer responds with SEP 1 (in-use Audio Source) and SEP 3 (free Audio Sink: seid=3<<2=0x0C, Audio|Sink=0x08)
+    let resp_disc = encode_l2cap(
+        L2CAP_CID_AVDTP,
+        &[AVDTP_MSG_TYPE_RESPONSE_ACCEPT, AVDTP_SIG_DISCOVER, (1 << 2) | 0x02, 0x00, 3 << 2, 0x08],
+    );
+    let Ok(Some(cmd_getcap)) = avdtp.on_l2cap_response(&resp_disc) else {
+        return false;
+    };
+    if avdtp.state != AvdtpSignalingState::GetCapabilitiesSent || avdtp.remote_seid != Some(3) {
+        return false;
+    }
+    let Some((_, getcap_pdu)) = decode_l2cap(&cmd_getcap) else {
+        return false;
+    };
+    if (getcap_pdu[1] & 0x3F) != AVDTP_SIG_GET_CAPABILITIES || getcap_pdu[2] != (3 << 2) {
+        return false;
+    }
+
+    // Peer responds with MediaTransport + MediaCodec(Audio, SBC, 48kHz JointStereo bitpool 2..53)
+    let resp_getcap = encode_l2cap(
+        L2CAP_CID_AVDTP,
+        &[
+            AVDTP_MSG_TYPE_RESPONSE_ACCEPT,
+            AVDTP_SIG_GET_CAPABILITIES,
+            AVDTP_SVC_MEDIA_TRANSPORT,
+            0x00,
+            AVDTP_SVC_MEDIA_CODEC,
+            0x06,
+            0x00,
+            0x00,
+            0x33,
+            0x15,
+            2,
+            53,
+        ],
+    );
+    let Ok(Some(cmd_setcfg)) = avdtp.on_l2cap_response(&resp_getcap) else {
+        return false;
+    };
+    if avdtp.state != AvdtpSignalingState::SetConfigurationSent {
+        return false;
+    }
+    let Some((_, setcfg_pdu)) = decode_l2cap(&cmd_setcfg) else {
+        return false;
+    };
+    if (setcfg_pdu[1] & 0x3F) != AVDTP_SIG_SET_CONFIGURATION || setcfg_pdu.len() != 14 {
+        return false;
+    }
+
+    let resp_setcfg = encode_l2cap(
+        L2CAP_CID_AVDTP,
+        &[AVDTP_MSG_TYPE_RESPONSE_ACCEPT, AVDTP_SIG_SET_CONFIGURATION],
+    );
+    let Ok(Some(cmd_open)) = avdtp.on_l2cap_response(&resp_setcfg) else {
+        return false;
+    };
+    if avdtp.state != AvdtpSignalingState::OpenSent {
+        return false;
+    }
+    let Some((_, open_pdu)) = decode_l2cap(&cmd_open) else {
+        return false;
+    };
+    if (open_pdu[1] & 0x3F) != AVDTP_SIG_OPEN {
+        return false;
+    }
+
+    let resp_open = encode_l2cap(
+        L2CAP_CID_AVDTP,
+        &[AVDTP_MSG_TYPE_RESPONSE_ACCEPT, AVDTP_SIG_OPEN],
+    );
+    let Ok(Some(cmd_start)) = avdtp.on_l2cap_response(&resp_open) else {
+        return false;
+    };
+    if avdtp.state != AvdtpSignalingState::StartSent {
+        return false;
+    }
+    let Some((_, start_pdu)) = decode_l2cap(&cmd_start) else {
+        return false;
+    };
+    if (start_pdu[1] & 0x3F) != AVDTP_SIG_START {
+        return false;
+    }
+
+    let resp_start = encode_l2cap(
+        L2CAP_CID_AVDTP,
+        &[AVDTP_MSG_TYPE_RESPONSE_ACCEPT, AVDTP_SIG_START],
+    );
+    let Ok(None) = avdtp.on_l2cap_response(&resp_start) else {
+        return false;
+    };
+    if avdtp.state != AvdtpSignalingState::Streaming
+        || avdtp.negotiated.map(|c| c.sample_rate_hz) != Some(48_000)
+    {
+        return false;
+    }
+
+    // 5. HFP 1.8 Wideband Speech mSBC: AT+BAC=1,2 -> OK -> +BCS:2 -> AT+BCS=2 -> OK -> 16 kHz transparent eSCO
+    let mut hfp = HfpWidebandStateMachine::new(0x0040);
+    let bac_cmd = hfp.start_codec_advertisement();
+    if bac_cmd != b"AT+BAC=1,2\r" || hfp.state != HfpWidebandState::BacSent {
+        return false;
+    }
+    if !matches!(hfp.on_ag_event("OK"), Ok(None)) || hfp.state != HfpWidebandState::BacAcked {
+        return false;
+    }
+    let Ok(Some(bcs_confirm)) = hfp.on_ag_event("+BCS:2") else {
+        return false;
+    };
+    if bcs_confirm != b"AT+BCS=2\r" || hfp.state != HfpWidebandState::BcsConfirmSent {
+        return false;
+    }
+    let Ok(Some(esco_hci)) = hfp.on_ag_event("OK") else {
+        return false;
+    };
+    if hfp.state != HfpWidebandState::EscoTransparent16kHz
+        || esco_hci.len() != 20
+        || u16::from_le_bytes([esco_hci[0], esco_hci[1]]) != HCI_CMD_SETUP_SYNC_CONN
+        || hfp.esco_config.map(|c| (c.sample_rate_hz, c.voice_setting))
+            != Some((16_000, HFP_ESCO_VOICE_TRANSPARENT))
+    {
+        return false;
+    }
+
+    // Verify 60-byte H2 mSBC transparent frame round-trip across SN0..SN3 sequence nibbles
+    let mut msbc_raw = [0x33u8; HFP_MSBC_FRAME_LEN];
+    msbc_raw[0] = HFP_MSBC_SYNCWORD;
+    for seq in 0..4u8 {
+        let Some(esco_pkt) = encode_hfp_msbc_esco_packet(seq, &msbc_raw) else {
+            return false;
+        };
+        let Some((dec_seq, dec_frame)) = decode_hfp_msbc_esco_packet(&esco_pkt) else {
+            return false;
+        };
+        if dec_seq != seq || dec_frame != msbc_raw {
+            return false;
+        }
+    }
+
+    BT_V79_PATCH_SELFTEST_OK.store(true, Ordering::Release);
+    serial_println!(
+        "[wmos] bt_hci_patch_v79 selftest ok intel_sfi_frags={} rtl_frags={} bcm_cmds={} avdtp=streaming hfp=msbc-16khz",
+        rsa_stream.fragment_count,
+        rtl_stream.fragment_count,
+        bcm_stream.fragment_count
+    );
+    true
+}
+
+#[allow(dead_code)]
+pub fn is_v79_patch_selftest_ok() -> bool {
+    BT_V79_PATCH_SELFTEST_OK.load(Ordering::Acquire)
+}

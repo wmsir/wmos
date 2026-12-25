@@ -1,4 +1,4 @@
-//! VirtIO 1.0 Modern PCI Hardware GPU Display Driver (`0x1AF4:0x1050`) — v78.0.0.
+//! VirtIO 1.0 Modern PCI Hardware GPU Display Driver (`0x1AF4:0x1050`) — v79.0.0.
 //!
 //! Features:
 //! - Probes `virtio-gpu-pci` via VirtIO 1.0 Modern PCI capabilities & negotiates `VIRTIO_GPU_F_VIRGL` when present
@@ -916,4 +916,448 @@ pub fn virgl3d_selftest() -> bool {
         && read_le_u32(&zero_pkt, 44) == 0
         && read_le_u32(&zero_pkt, 48) == 0
         && read_le_u32(&zero_pkt, 52) == 0
+}
+
+// ============================================================================
+// Bare-Metal Intel Gen9/Gen12/Xe & AMD DCN Display Pipe HAL (v79.0.0)
+// ============================================================================
+
+/// Intel Gen9/Gen12/Xe Pipe A configuration register (`PIPECONF_A`).
+#[allow(dead_code)]
+pub const INTEL_PIPE_CONF_A: u32 = 0x70008;
+/// Intel Skylake/Xe Universal Plane 1 Pipe A control register (`PLANE_CTL_1_A`).
+#[allow(dead_code)]
+pub const INTEL_PLANE_CTL_1_A: u32 = 0x70180;
+/// Intel Skylake/Xe Universal Plane 1 Pipe A surface base address (`PLANE_SURF_1_A`, latches on VBlank).
+#[allow(dead_code)]
+pub const INTEL_PLANE_SURF_1_A: u32 = 0x7019C;
+/// Intel Pipe A current vertical scanline counter (`PIPE_DSL_A` / `PIPE_SCANLINE_A`).
+#[allow(dead_code)]
+pub const INTEL_PIPE_SCANLINE_A: u32 = 0x70000;
+/// Intel Gen8+/Xe Display Engine Pipe A Interrupt Status Register (`GEN8_DE_PIPE_A_ISR`).
+#[allow(dead_code)]
+pub const INTEL_GEN8_DE_PIPE_A_ISR: u32 = 0x44400;
+/// Intel Pipe A hardware cursor control register (`CUR_CTL_A`).
+#[allow(dead_code)]
+pub const INTEL_CUR_CTL_A: u32 = 0x70080;
+/// Intel Pipe A hardware cursor surface physical base register (`CUR_BASE_A`).
+#[allow(dead_code)]
+pub const INTEL_CUR_BASE_A: u32 = 0x70084;
+/// Intel Pipe A hardware cursor sign-magnitude position register (`CUR_POS_A`).
+#[allow(dead_code)]
+pub const INTEL_CUR_POS_A: u32 = 0x70088;
+
+/// AMD DCN CRTC vertical frame counter status register (`CRTC_STATUS_FRAME_COUNT`).
+#[allow(dead_code)]
+pub const AMD_DCN_CRTC_STATUS_FRAME_COUNT: u32 = 0x6E98;
+/// AMD DCN primary graphics surface base address register (`GRPH_PRIMARY_SURFACE_ADDR`).
+#[allow(dead_code)]
+pub const AMD_DCN_GRPH_PRIMARY_SURFACE_ADDR: u32 = 0x6810;
+/// AMD DCN hardware cursor mode/enable control register (`CUR_CONTROL`).
+#[allow(dead_code)]
+pub const AMD_DCN_CUR_CONTROL: u32 = 0x6998;
+/// AMD DCN hardware cursor position register (`CUR_POSITION`).
+#[allow(dead_code)]
+pub const AMD_DCN_CUR_POSITION: u32 = 0x69A8;
+/// AMD DCN DisplayPort/HDMI Hotplug Detect interrupt status register (`HPD_INT_STATUS`).
+#[allow(dead_code)]
+pub const AMD_DCN_HPD_INT_STATUS: u32 = 0x601C;
+
+/// Sign bit for negative X cursor origin in Intel `CUR_POS_A` & AMD `CUR_POSITION`.
+#[allow(dead_code)]
+pub const CUR_POS_X_SIGN_BIT: u32 = 1 << 15;
+/// Sign bit for negative Y cursor origin in Intel `CUR_POS_A` & AMD `CUR_POSITION`.
+#[allow(dead_code)]
+pub const CUR_POS_Y_SIGN_BIT: u32 = 1 << 31;
+/// 13-bit X/Y magnitude mask for Intel `CUR_POS_A` (`0..=8191`).
+#[allow(dead_code)]
+pub const INTEL_CUR_POS_MAG_MASK: u32 = 0x1FFF;
+/// 14-bit X/Y magnitude mask for AMD DCN `CUR_POSITION` (`0..=16383`).
+#[allow(dead_code)]
+pub const AMD_CUR_POS_MAG_MASK: u32 = 0x3FFF;
+
+/// Hardware cursor sprite width and height in pixels (`64x64`).
+#[allow(dead_code)]
+pub const HW_CURSOR_SIDE: usize = 64;
+/// Total pixel count in a `64x64` ARGB8888 hardware cursor plane (`4096`).
+#[allow(dead_code)]
+pub const HW_CURSOR_PIXEL_COUNT: usize = HW_CURSOR_SIDE * HW_CURSOR_SIDE;
+
+/// Hardware display scanout pipeline architecture selected by the GPU HAL.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuDisplayPipeArch {
+    IntelGen9XePipeA,
+    AmdDcnPipe0,
+    VirtioGpuScanout,
+    EfifbLinearFallback,
+}
+
+#[allow(dead_code)]
+impl GpuDisplayPipeArch {
+    /// Human-readable display pipeline identifier.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::IntelGen9XePipeA => "intel-gen9-xe-pipe-a",
+            Self::AmdDcnPipe0 => "amd-dcn-pipe0",
+            Self::VirtioGpuScanout => "virtio-gpu-scanout",
+            Self::EfifbLinearFallback => "efifb-linear-fallback",
+        }
+    }
+
+    /// MMIO register offset that latches the primary scanout surface address on VBlank.
+    pub const fn primary_surface_reg(self) -> Option<u32> {
+        match self {
+            Self::IntelGen9XePipeA => Some(INTEL_PLANE_SURF_1_A),
+            Self::AmdDcnPipe0 => Some(AMD_DCN_GRPH_PRIMARY_SURFACE_ADDR),
+            Self::VirtioGpuScanout | Self::EfifbLinearFallback => None,
+        }
+    }
+
+    /// MMIO register offset reporting VBlank / frame count status.
+    pub const fn vblank_status_reg(self) -> Option<u32> {
+        match self {
+            Self::IntelGen9XePipeA => Some(INTEL_GEN8_DE_PIPE_A_ISR),
+            Self::AmdDcnPipe0 => Some(AMD_DCN_CRTC_STATUS_FRAME_COUNT),
+            Self::VirtioGpuScanout | Self::EfifbLinearFallback => None,
+        }
+    }
+
+    /// MMIO register offset for the hardware cursor position plane.
+    pub const fn cursor_position_reg(self) -> Option<u32> {
+        match self {
+            Self::IntelGen9XePipeA => Some(INTEL_CUR_POS_A),
+            Self::AmdDcnPipe0 => Some(AMD_DCN_CUR_POSITION),
+            Self::VirtioGpuScanout | Self::EfifbLinearFallback => None,
+        }
+    }
+}
+
+/// Tear-free triple-buffered VSync page-flip ring for Intel Gen9/Xe and AMD DCN display pipes.
+///
+/// Guarantees that `front_idx` is never overwritten or switched during active scanout lines
+/// (`0..v_active`); queued page flips latch strictly inside the vertical blanking interval
+/// (`v_active..v_total`).
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VsyncFlipRing {
+    pub arch: GpuDisplayPipeArch,
+    pub surfaces: [u64; 3],
+    pub front_idx: usize,
+    pub queued_idx: usize,
+    pub vblank_seq: u64,
+    pub pending_flip: bool,
+    pub dropped_flips: u64,
+    pub v_active: u32,
+    pub v_total: u32,
+    pub tear_prevented: u64,
+}
+
+#[allow(dead_code)]
+impl VsyncFlipRing {
+    /// Creates a triple-buffer page-flip ring initialized with `surfaces[0]` on scanout.
+    pub const fn new(
+        arch: GpuDisplayPipeArch,
+        surfaces: [u64; 3],
+        v_active: u32,
+        v_total: u32,
+    ) -> Self {
+        let active = if v_active == 0 { 1080 } else { v_active };
+        let total = if v_total <= active { active + 45 } else { v_total };
+        Self {
+            arch,
+            surfaces,
+            front_idx: 0,
+            queued_idx: 0,
+            vblank_seq: 0,
+            pending_flip: false,
+            dropped_flips: 0,
+            v_active: active,
+            v_total: total,
+            tear_prevented: 0,
+        }
+    }
+
+    /// Updates the active/total vertical scanline timing bounds on mode change.
+    pub fn set_vertical_timing(&mut self, v_active: u32, v_total: u32) {
+        let active = if v_active == 0 { 768 } else { v_active };
+        let total = if v_total <= active { active + 38 } else { v_total };
+        self.v_active = active;
+        self.v_total = total;
+    }
+
+    /// Physical address of the buffer currently scanned out by the CRTC.
+    pub const fn front_surface(&self) -> u64 {
+        self.surfaces[self.front_idx]
+    }
+
+    /// Physical address of the most recently queued backbuffer awaiting VBlank latch.
+    pub const fn queued_surface(&self) -> u64 {
+        self.surfaces[self.queued_idx]
+    }
+
+    /// Returns `true` iff `scanline` lies inside the vertical blanking interval `[v_active, v_total)`.
+    pub const fn is_in_vblank(&self, scanline: u32) -> bool {
+        scanline >= self.v_active && scanline < self.v_total
+    }
+
+    /// Queues `phys_addr` into an off-screen triple-buffer slot without disturbing active scanout.
+    ///
+    /// If an earlier flip is still awaiting VBlank, mailbox replacement swaps to the third free
+    /// ring slot and increments `dropped_flips`. Returns the target `vblank_seq` at which the
+    /// queued flip will latch.
+    pub fn submit_page_flip(&mut self, phys_addr: u64) -> u64 {
+        let slot = if !self.pending_flip {
+            (self.front_idx + 1) % 3
+        } else {
+            self.dropped_flips = self.dropped_flips.saturating_add(1);
+            let mut candidate = 0usize;
+            let mut idx = 0usize;
+            while idx < 3 {
+                if idx != self.front_idx && idx != self.queued_idx {
+                    candidate = idx;
+                    break;
+                }
+                idx += 1;
+            }
+            if candidate == self.front_idx {
+                (self.front_idx + 1) % 3
+            } else {
+                candidate
+            }
+        };
+
+        self.surfaces[slot] = phys_addr;
+        self.queued_idx = slot;
+        self.pending_flip = true;
+        self.vblank_seq.saturating_add(1)
+    }
+
+    /// Processes a vertical blank interrupt at `scanline`.
+    ///
+    /// Tearing prevention check: if `scanline` falls inside active scanout (`< v_active`) or
+    /// outside `[v_active, v_total)`, the latch is rejected (`tear_prevented` increments) and
+    /// `false` is returned. Inside VBlank, `vblank_seq` advances and any `pending_flip` is
+    /// atomically latched into `front_idx`, returning `true` when a queued flip latched.
+    pub fn on_vblank_irq(&mut self, scanline: u32) -> bool {
+        if !self.is_in_vblank(scanline) {
+            self.tear_prevented = self.tear_prevented.saturating_add(1);
+            return false;
+        }
+        self.vblank_seq = self.vblank_seq.saturating_add(1);
+        if self.pending_flip {
+            self.front_idx = self.queued_idx;
+            self.pending_flip = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Encodes the `(mmio_reg_offset, reg_value)` pair to program the latched primary surface
+    /// on Intel Gen9/Xe (`PLANE_SURF_1_A`, 4 KiB aligned) or AMD DCN (`GRPH_PRIMARY_SURFACE_ADDR`,
+    /// 256-byte aligned `[39:8]`).
+    pub const fn encode_primary_surface_mmio(&self) -> Option<(u32, u32)> {
+        let addr = self.surfaces[self.front_idx];
+        match self.arch {
+            GpuDisplayPipeArch::IntelGen9XePipeA => {
+                Some((INTEL_PLANE_SURF_1_A, (addr as u32) & !0xFFF))
+            }
+            GpuDisplayPipeArch::AmdDcnPipe0 => {
+                Some((AMD_DCN_GRPH_PRIMARY_SURFACE_ADDR, (addr >> 8) as u32))
+            }
+            GpuDisplayPipeArch::VirtioGpuScanout | GpuDisplayPipeArch::EfifbLinearFallback => None,
+        }
+    }
+}
+
+/// Hardware cursor overlay plane (`64x64` premultiplied ARGB8888) supporting Intel `CUR_POS_A`
+/// and AMD DCN `CUR_POSITION` sign-magnitude MMIO packing plus clipped software scanline blending.
+#[allow(dead_code)]
+#[derive(Clone)]
+pub struct HwCursorPlane {
+    pub buffer: [u32; HW_CURSOR_PIXEL_COUNT],
+    pub x: i32,
+    pub y: i32,
+    pub hotspot_x: u8,
+    pub hotspot_y: u8,
+    pub visible: bool,
+}
+
+impl Default for HwCursorPlane {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[allow(dead_code)]
+impl HwCursorPlane {
+    /// Creates an empty, hidden `64x64` hardware cursor plane at `(0, 0)`.
+    pub const fn new() -> Self {
+        Self {
+            buffer: [0u32; HW_CURSOR_PIXEL_COUNT],
+            x: 0,
+            y: 0,
+            hotspot_x: 0,
+            hotspot_y: 0,
+            visible: false,
+        }
+    }
+
+    /// Loads a `64x64` premultiplied `0xAARRGGBB` cursor image, clamping RGB channels to `<= A`.
+    pub fn load_premultiplied_argb(&mut self, pixels: &[u32]) {
+        let count = pixels.len().min(HW_CURSOR_PIXEL_COUNT);
+        for i in 0..count {
+            let px = pixels[i];
+            let a = (px >> 24) & 0xFF;
+            let r = ((px >> 16) & 0xFF).min(a);
+            let g = ((px >> 8) & 0xFF).min(a);
+            let b = (px & 0xFF).min(a);
+            self.buffer[i] = (a << 24) | (r << 16) | (g << 8) | b;
+        }
+        for i in count..HW_CURSOR_PIXEL_COUNT {
+            self.buffer[i] = 0;
+        }
+        self.visible = true;
+    }
+
+    /// Loads straight (unpremultiplied) `0xAARRGGBB` cursor pixels and converts them to
+    /// premultiplied ARGB8888 using pure integer rounding.
+    pub fn load_unpremultiplied_argb(&mut self, pixels: &[u32]) {
+        let count = pixels.len().min(HW_CURSOR_PIXEL_COUNT);
+        for i in 0..count {
+            let px = pixels[i];
+            let a = (px >> 24) & 0xFF;
+            if a == 0 {
+                self.buffer[i] = 0;
+            } else if a == 255 {
+                self.buffer[i] = px;
+            } else {
+                let r = (((px >> 16) & 0xFF) * a + 127) / 255;
+                let g = (((px >> 8) & 0xFF) * a + 127) / 255;
+                let b = ((px & 0xFF) * a + 127) / 255;
+                self.buffer[i] = (a << 24) | (r << 16) | (g << 8) | b;
+            }
+        }
+        for i in count..HW_CURSOR_PIXEL_COUNT {
+            self.buffer[i] = 0;
+        }
+        self.visible = true;
+    }
+
+    /// Sets the cursor hotspot offset within the `64x64` sprite (clamped to `0..=63`).
+    pub fn set_hotspot(&mut self, hotspot_x: u8, hotspot_y: u8) {
+        self.hotspot_x = hotspot_x.min((HW_CURSOR_SIDE - 1) as u8);
+        self.hotspot_y = hotspot_y.min((HW_CURSOR_SIDE - 1) as u8);
+    }
+
+    /// Moves the logical pointer tip to `(x, y)` without touching background framebuffer tiles.
+    pub fn set_position(&mut self, x: i32, y: i32) {
+        self.x = x;
+        self.y = y;
+    }
+
+    /// Top-left sprite coordinate `(x - hotspot_x, y - hotspot_y)`, which may be negative near
+    /// the top or left display edge.
+    pub const fn sprite_origin(&self) -> (i32, i32) {
+        (
+            self.x.saturating_sub(self.hotspot_x as i32),
+            self.y.saturating_sub(self.hotspot_y as i32),
+        )
+    }
+
+    const fn pack_sign_magnitude(ox: i32, oy: i32, mag_mask: u32) -> u32 {
+        let sx = if ox < 0 { CUR_POS_X_SIGN_BIT } else { 0 };
+        let sy = if oy < 0 { CUR_POS_Y_SIGN_BIT } else { 0 };
+        let raw_mx = ox.unsigned_abs();
+        let raw_my = oy.unsigned_abs();
+        let mx = if raw_mx > mag_mask { mag_mask } else { raw_mx };
+        let my = if raw_my > mag_mask { mag_mask } else { raw_my };
+        sy | (my << 16) | sx | mx
+    }
+
+    /// Packs `(x - hotspot_x, y - hotspot_y)` into Intel `CUR_POS_A` (`0x70088`) format:
+    /// bit 15 = X sign, bits `12:0` = `|X|`, bit 31 = Y sign, bits `28:16` = `|Y|`.
+    pub const fn pack_intel_cur_pos(&self) -> u32 {
+        let (ox, oy) = self.sprite_origin();
+        Self::pack_sign_magnitude(ox, oy, INTEL_CUR_POS_MAG_MASK)
+    }
+
+    /// Packs `(x - hotspot_x, y - hotspot_y)` into AMD DCN `CUR_POSITION` (`0x69A8`) sign-magnitude
+    /// layout: bit 15 = X sign, bits `13:0` = `|X|`, bit 31 = Y sign, bits `29:16` = `|Y|`.
+    pub const fn pack_amd_cur_position(&self) -> u32 {
+        let (ox, oy) = self.sprite_origin();
+        Self::pack_sign_magnitude(ox, oy, AMD_CUR_POS_MAG_MASK)
+    }
+
+    /// Returns `(mmio_reg_offset, encoded_position)` for hardware display pipes supporting
+    /// dedicated cursor planes (`IntelGen9XePipeA` and `AmdDcnPipe0`).
+    pub const fn pack_mmio_position(&self, arch: GpuDisplayPipeArch) -> Option<(u32, u32)> {
+        match arch {
+            GpuDisplayPipeArch::IntelGen9XePipeA => {
+                Some((INTEL_CUR_POS_A, self.pack_intel_cur_pos()))
+            }
+            GpuDisplayPipeArch::AmdDcnPipe0 => {
+                Some((AMD_DCN_CUR_POSITION, self.pack_amd_cur_position()))
+            }
+            GpuDisplayPipeArch::VirtioGpuScanout | GpuDisplayPipeArch::EfifbLinearFallback => None,
+        }
+    }
+
+    /// Alpha-blends the intersecting row of the `64x64` premultiplied ARGB8888 cursor onto
+    /// `dst_scanline` at vertical screen line `scanline_y`, clipping cleanly against negative
+    /// left/top hotspot origins and right/bottom framebuffer bounds.
+    ///
+    /// Returns the number of non-transparent cursor pixels composited onto `dst_scanline`.
+    pub fn composite_cursor_scanline(&self, scanline_y: i32, dst_scanline: &mut [u32]) -> usize {
+        if !self.visible || dst_scanline.is_empty() {
+            return 0;
+        }
+        let (ox, oy) = self.sprite_origin();
+        let cy = scanline_y.saturating_sub(oy);
+        if cy < 0 || cy >= (HW_CURSOR_SIDE as i32) {
+            return 0;
+        }
+
+        let fb_w = dst_scanline.len().min(i32::MAX as usize) as i32;
+        let start_x = ox.max(0);
+        let end_x = ox.saturating_add(HW_CURSOR_SIDE as i32).min(fb_w);
+        if start_x >= end_x {
+            return 0;
+        }
+
+        let row_base = (cy as usize) * HW_CURSOR_SIDE;
+        let mut blended = 0usize;
+
+        for sx in start_x..end_x {
+            let cx = (sx - ox) as usize;
+            let src = self.buffer[row_base + cx];
+            let sa = (src >> 24) & 0xFF;
+            if sa == 0 {
+                continue;
+            }
+            if sa == 255 {
+                dst_scanline[sx as usize] = src;
+            } else {
+                let sr = (src >> 16) & 0xFF;
+                let sg = (src >> 8) & 0xFF;
+                let sb = src & 0xFF;
+
+                let dst = dst_scanline[sx as usize];
+                let da = (dst >> 24) & 0xFF;
+                let dr = (dst >> 16) & 0xFF;
+                let dg = (dst >> 8) & 0xFF;
+                let db = dst & 0xFF;
+
+                let inv_a = 255 - sa;
+                let out_a = (sa + (da * inv_a + 127) / 255).min(255);
+                let out_r = (sr + (dr * inv_a + 127) / 255).min(255);
+                let out_g = (sg + (dg * inv_a + 127) / 255).min(255);
+                let out_b = (sb + (db * inv_a + 127) / 255).min(255);
+                dst_scanline[sx as usize] = (out_a << 24) | (out_r << 16) | (out_g << 8) | out_b;
+            }
+            blended += 1;
+        }
+        blended
+    }
 }

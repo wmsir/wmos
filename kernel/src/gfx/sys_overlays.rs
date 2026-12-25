@@ -1,4 +1,4 @@
-//! Wave 1 (`v78.0.0`) System Overlays: 32-Emoji Picker, Print-to-PDF Dialog,
+//! Wave 1 (`v79.0.0`) System Overlays: 32-Emoji Picker, Print-to-PDF Dialog,
 //! Local LAN AirDrop Sheet, Per-App Audio Mixer & Chimes, and Capture HUD helper.
 //!
 //! 100% pure-integer `#![no_std]` Apple Liquid Glass system popovers with zero floating-point math.
@@ -2047,7 +2047,7 @@ impl SysOverlayManager {
 }
 
 // ============================================================================
-// Self-Test Suite (`v78.0.0`)
+// Self-Test Suite (`v79.0.0`)
 // ============================================================================
 
 /// Verifies all Wave 1 S4 deliverables:
