@@ -654,19 +654,6 @@ fn draw_dock_running_dot(
         Color::rgb(235, 240, 250)
     };
     if active {
-        fb.fill_rounded_rect_alpha(
-            cx.saturating_sub(5),
-            dot_cy.saturating_sub(2),
-            10,
-            4,
-            2,
-            if is_light {
-                frost_col
-            } else {
-                Color::rgb(245, 248, 255)
-            },
-            if is_light { 44 } else { 62 },
-        );
         fb.draw_circle_aa_alpha(
             dot_cx2,
             dot_cy2,
@@ -679,9 +666,9 @@ fn draw_dock_running_dot(
             245,
         );
     } else if open {
-        fb.draw_circle_aa_alpha(dot_cx2, dot_cy2, 4, frost_col, 220);
+        fb.draw_circle_aa_alpha(dot_cx2, dot_cy2, 4, frost_col, 205);
     } else {
-        fb.draw_circle_aa_alpha(dot_cx2, dot_cy2, 4, frost_col, 125);
+        fb.draw_circle_aa_alpha(dot_cx2, dot_cy2, 4, frost_col, 115);
     }
 }
 
@@ -1651,11 +1638,11 @@ pub fn draw_ipados_statusbar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_
         let sp_hovered = in_bar && mx_ptr >= lay.split_x && mx_ptr < lay.split_x + lay.split_w;
         let (pill_col, pill_alpha, rim_alpha) = if ctx.ipados_split_active {
             let frost_tint = if is_light {
-                pal.bar_bg.blend(pal.accent, 42)
+                pal.bar_bg.blend(pal.accent, 24)
             } else {
-                Color::rgb(36, 48, 68).blend(pal.accent, 52)
+                Color::rgb(42, 48, 62).blend(pal.accent, 22)
             };
-            (frost_tint, 155u8, if is_light { 84u8 } else { 46u8 })
+            (frost_tint, 148u8, if is_light { 76u8 } else { 42u8 })
         } else {
             let frost_bg = if is_light {
                 Color::rgb(232, 236, 246)
@@ -1798,7 +1785,7 @@ impl UiShellPlugin for IpadOsPlugin {
 
     fn work_area(&self, w: usize, h: usize) -> (usize, usize, usize, usize) {
         let left = if w >= 860 { IPADOS_STAGE_W + 6 } else { 4 };
-        let top = IPADOS_STATUS_H + 6;
+        let top = IPADOS_STATUS_H + 38;
         let bottom = h.saturating_sub(IPADOS_DOCK_AREA_H);
         (
             left,

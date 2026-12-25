@@ -614,7 +614,12 @@ const FALLBACK_GLYPH: [u8; 8] = [0x7E, 0x42, 0x42, 0x42, 0x42, 0x42, 0x7E, 0x00]
 
 #[inline]
 pub(crate) fn text_width(s: &str) -> usize {
-    s.chars().count() * 8
+    crate::font_aa::text_width(s, false)
+}
+
+#[inline]
+pub(crate) fn text_width_bold(s: &str) -> usize {
+    crate::font_aa::text_width(s, true)
 }
 
 #[inline]
@@ -1488,73 +1493,152 @@ pub(crate) fn draw_apple_glyph_slice(
     crate::icons::draw_apple_logo_slice(fb, stride, fb_h, x, y, color);
 }
 
-#[inline]
-fn glyph_bit(g: &[u8; 8], r: isize, c: isize) -> bool {
-    if !(0..8).contains(&r) || !(0..8).contains(&c) {
-        false
+/// Internal pure-integer 256-level anti-aliased proportional glyph blitter backed by `font_aa`.
+#[allow(clippy::too_many_arguments)]
+fn draw_aa_text_pass(
+    fb: &mut [u32],
+    stride: usize,
+    eff_h: usize,
+    x: usize,
+    base_y: usize,
+    max_x: usize,
+    text: &str,
+    color: u32,
+    semibold: bool,
+    alpha_scale: u8,
+) {
+    if alpha_scale == 0 {
+        return;
+    }
+    let (adv_tbl, w_tbl, off_tbl, alpha_tbl, gh) = if semibold {
+        (
+            &crate::font_aa::AA_BOLD_ADV,
+            &crate::font_aa::AA_BOLD_W,
+            &crate::font_aa::AA_BOLD_OFF,
+            &crate::font_aa::AA_BOLD_ALPHA[..],
+            crate::font_aa::AA_BOLD_HEIGHT,
+        )
     } else {
-        (g[r as usize] & (0x80 >> (c as usize))) != 0
+        (
+            &crate::font_aa::AA_REG_ADV,
+            &crate::font_aa::AA_REG_W,
+            &crate::font_aa::AA_REG_OFF,
+            &crate::font_aa::AA_REG_ALPHA[..],
+            crate::font_aa::AA_REG_HEIGHT,
+        )
+    };
+
+    let mut cx = x;
+    for ch in text.chars() {
+        let code = ch as u32;
+        if (32..=126).contains(&code) {
+            let idx = (code - 32) as usize;
+            let adv = adv_tbl[idx] as usize;
+            if cx.saturating_add(adv) > max_x {
+                break;
+            }
+            let gw = w_tbl[idx] as usize;
+            let off = off_tbl[idx] as usize;
+            if gw > 0 {
+                for gy in 0..gh {
+                    let py = base_y + gy;
+                    if py >= eff_h {
+                        break;
+                    }
+                    let row = py * stride;
+                    let src_row = off + gy * gw;
+                    for gx in 0..gw {
+                        let px = cx + gx;
+                        if px >= max_x {
+                            break;
+                        }
+                        let raw_a = alpha_tbl[src_row + gx];
+                        if raw_a == 0 {
+                            continue;
+                        }
+                        let a = if alpha_scale == 255 {
+                            raw_a
+                        } else {
+                            ((raw_a as u32 * alpha_scale as u32 + 127) / 255) as u8
+                        };
+                        if a == 0 {
+                            continue;
+                        }
+                        let p = row + px;
+                        if p < fb.len() {
+                            fb[p] = blend_pixel(fb[p], color, a);
+                        }
+                    }
+                }
+            }
+            cx = cx.saturating_add(adv);
+        } else if code == 0x00B7 || code == 0x2022 {
+            let adv = 5usize;
+            if cx.saturating_add(adv) > max_x {
+                break;
+            }
+            let dcx_q4 = ((cx + 2) as i64) * 16 + 8;
+            let dcy_q4 = ((base_y + 7) as i64) * 16 + 8;
+            let r_q4 = if code == 0x2022 { 26 } else { 20 };
+            fill_circle_aa_slice(fb, stride, eff_h, dcx_q4, dcy_q4, r_q4, color, alpha_scale);
+            cx = cx.saturating_add(adv);
+        } else if code == 0x2013 || code == 0x2014 {
+            let adv = 8usize;
+            if cx.saturating_add(adv) > max_x {
+                break;
+            }
+            let py = base_y + 7;
+            if py < eff_h {
+                let row = py * stride;
+                let soft_a = ((alpha_scale as u32 * 96 + 127) / 255) as u8;
+                for gx in 1..7usize {
+                    let px = cx + gx;
+                    if px < max_x {
+                        let p = row + px;
+                        if p < fb.len() {
+                            fb[p] = blend_pixel(fb[p], color, alpha_scale);
+                        }
+                        if py + 1 < eff_h && soft_a > 0 {
+                            let p2 = (py + 1) * stride + px;
+                            if p2 < fb.len() {
+                                fb[p2] = blend_pixel(fb[p2], color, soft_a);
+                            }
+                        }
+                    }
+                }
+            }
+            cx = cx.saturating_add(adv);
+        } else {
+            let adv = 7usize;
+            if cx.saturating_add(adv) > max_x {
+                break;
+            }
+            for gy in 3..11usize {
+                let py = base_y + gy;
+                if py >= eff_h {
+                    break;
+                }
+                let row = py * stride;
+                for gx in 1..6usize {
+                    if !(gy == 3 || gy == 10 || gx == 1 || gx == 5) {
+                        continue;
+                    }
+                    let px = cx + gx;
+                    if px < max_x {
+                        let p = row + px;
+                        if p < fb.len() {
+                            fb[p] = blend_pixel(fb[p], color, alpha_scale);
+                        }
+                    }
+                }
+            }
+            cx = cx.saturating_add(adv);
+        }
     }
 }
 
-/// Computes smooth zero-alloc subpixel/curve anti-aliased alpha coverage (`0..=255`) for pixel
-/// `(r, c)` of an 8x8 glyph: bridges diagonal & curved stairsteps with ~48% AA pixels while
-/// preserving sharp axis-aligned stems (`E`, `F`, `H`, `L`, `T`), and gently rounds protruding
-/// curve corners.
-#[inline]
-fn glyph_aa_coverage(g: &[u8; 8], r: usize, c: usize, semibold: bool) -> u8 {
-    let ri = r as isize;
-    let ci = c as isize;
-    let on = glyph_bit(g, ri, ci);
-    let up = glyph_bit(g, ri - 1, ci);
-    let dn = glyph_bit(g, ri + 1, ci);
-    let lt = glyph_bit(g, ri, ci - 1);
-    let rt = glyph_bit(g, ri, ci + 1);
-
-    if on {
-        let diag_ul = glyph_bit(g, ri - 1, ci - 1);
-        let diag_ur = glyph_bit(g, ri - 1, ci + 1);
-        let diag_dl = glyph_bit(g, ri + 1, ci - 1);
-        let diag_dr = glyph_bit(g, ri + 1, ci + 1);
-        let curve_corner = (!up && !lt && dn && rt && !diag_dr)
-            || (!up && !rt && dn && lt && !diag_dl)
-            || (!dn && !lt && up && rt && !diag_ur)
-            || (!dn && !rt && up && lt && !diag_ul);
-        return if curve_corner && !semibold { 232 } else { 255 };
-    }
-
-    let mut cov: u8 = 0;
-
-    // Semibold gentle right-edge stem reinforcement
-    if semibold && lt {
-        cov = cov.max(92);
-    }
-
-    // Smooth diagonal & curve stairstep AA bridging (excludes 90-degree straight T/L junctions)
-    let ul = glyph_bit(g, ri - 1, ci - 1);
-    let ur = glyph_bit(g, ri - 1, ci + 1);
-    let dl = glyph_bit(g, ri + 1, ci - 1);
-    let dr = glyph_bit(g, ri + 1, ci + 1);
-    let bridge_a: u8 = if semibold { 132 } else { 118 };
-    let thin_diag_a: u8 = if semibold { 148 } else { 136 };
-
-    if dn && rt && !(dl && ur) {
-        cov = cov.max(if dr { bridge_a } else { thin_diag_a });
-    }
-    if dn && lt && !(dr && ul) {
-        cov = cov.max(if dl { bridge_a } else { thin_diag_a });
-    }
-    if up && rt && !(ul && dr) {
-        cov = cov.max(if ur { bridge_a } else { thin_diag_a });
-    }
-    if up && lt && !(ur && dl) {
-        cov = cov.max(if ul { bridge_a } else { thin_diag_a });
-    }
-
-    cov
-}
-
-/// Renders smooth anti-aliased text on an arbitrary `B8G8R8X8` slice framebuffer clipped to `max_w`.
+/// Renders smooth 256-level anti-aliased proportional sans-serif text on an arbitrary
+/// `B8G8R8X8` slice framebuffer clipped to `max_w`.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_text_aa(
     fb: &mut [u32],
@@ -1575,38 +1659,12 @@ pub fn draw_text_aa(
         return;
     }
     let max_x = x.saturating_add(max_w).min(stride);
-    let mut cx = x;
-    for ch in text.chars() {
-        if cx.saturating_add(8) > max_x {
-            break;
-        }
-        let g = glyph_for(ch);
-        for row_idx in 0..8usize {
-            let py = y + row_idx;
-            if py >= eff_h {
-                break;
-            }
-            let row = py * stride;
-            for col_idx in 0..8usize {
-                let cov = glyph_aa_coverage(g, row_idx, col_idx, semibold);
-                if cov == 0 {
-                    continue;
-                }
-                let px = cx + col_idx;
-                if px < max_x {
-                    let idx = row + px;
-                    if idx < fb.len() {
-                        fb[idx] = blend_pixel(fb[idx], color, cov);
-                    }
-                }
-            }
-        }
-        cx = cx.saturating_add(8);
-    }
+    let base_y = y.saturating_sub(3);
+    draw_aa_text_pass(fb, stride, eff_h, x, base_y, max_x, text, color, semibold, 255);
 }
 
-/// Renders smooth anti-aliased text with a soft 1px downward drop shadow for effortless contrast
-/// over vibrant studio wallpapers and translucent Liquid Glass bars.
+/// Renders smooth 256-level anti-aliased proportional sans-serif text with a soft 1px downward
+/// drop shadow for effortless contrast over vibrant studio wallpapers and translucent Liquid Glass bars.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_text_aa_shadow(
     fb: &mut [u32],
@@ -1620,43 +1678,30 @@ pub fn draw_text_aa_shadow(
     semibold: bool,
     shadow_alpha: u8,
 ) {
-    if shadow_alpha > 0 && stride > 0 && fb_h > 0 && max_w > 0 && x < stride {
-        let eff_h = fb_h.min(fb.len() / stride);
-        let max_x = x.saturating_add(max_w).min(stride);
-        let mut cx = x;
-        for ch in text.chars() {
-            if cx.saturating_add(8) > max_x {
-                break;
-            }
-            let g = glyph_for(ch);
-            for row_idx in 0..8usize {
-                let py = y + row_idx + 1;
-                if py >= eff_h {
-                    break;
-                }
-                let row = py * stride;
-                for col_idx in 0..8usize {
-                    let cov = glyph_aa_coverage(g, row_idx, col_idx, semibold);
-                    if cov == 0 {
-                        continue;
-                    }
-                    let sh_a = ((cov as u32 * shadow_alpha as u32 + 127) / 255) as u8;
-                    if sh_a == 0 {
-                        continue;
-                    }
-                    let px = cx + col_idx;
-                    if px < max_x {
-                        let idx = row + px;
-                        if idx < fb.len() {
-                            fb[idx] = blend_pixel(fb[idx], 0x020610, sh_a);
-                        }
-                    }
-                }
-            }
-            cx = cx.saturating_add(8);
-        }
+    if stride == 0 || fb_h == 0 || max_w == 0 || x >= stride || y >= fb_h {
+        return;
     }
-    draw_text_aa(fb, stride, fb_h, x, y, max_w, text, color, semibold);
+    let eff_h = fb_h.min(fb.len() / stride);
+    if eff_h == 0 || y >= eff_h {
+        return;
+    }
+    let max_x = x.saturating_add(max_w).min(stride);
+    let base_y = y.saturating_sub(3);
+    if shadow_alpha > 0 {
+        draw_aa_text_pass(
+            fb,
+            stride,
+            eff_h,
+            x,
+            base_y.saturating_add(1),
+            max_x,
+            text,
+            0x020610,
+            semibold,
+            shadow_alpha,
+        );
+    }
+    draw_aa_text_pass(fb, stride, eff_h, x, base_y, max_x, text, color, semibold, 255);
 }
 
 fn draw_text_semibold(fb: &mut [u32; FB_W * FB_H], x: usize, y: usize, text: &str, color: u32) {
@@ -2500,7 +2545,7 @@ fn draw_status_bar(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     let mut clock_s = FixedBuf::<8>::new();
     let _ = write!(clock_s, "{:02}:{:02}", mins, secs);
     let clock_txt = clock_s.as_str();
-    let clock_w = text_width(clock_txt);
+    let clock_w = text_width_bold(clock_txt);
     let clock_x = FB_W.saturating_sub(14 + clock_w);
     draw_text_aa_shadow(fb, FB_W, FB_H, clock_x, 8, clock_w + 4, clock_txt, pal.fg_primary, true, txt_sh);
 
@@ -2620,7 +2665,7 @@ fn draw_status_pill(
     stroke_rounded_rect(fb, x, y, w, h, rad, border_col, border_alpha);
 
     // Optically center `[status dot + gap + label]` inside the capsule width `w`.
-    let vis_text_w = text_width(text).saturating_sub(1);
+    let vis_text_w = text_width(text);
     let content_w = 4 + 5 + vis_text_w;
     let left_pad = w.saturating_sub(content_w) / 2;
     let dcx_q4 = ((x + left_pad + 2) as i64) * 16;
@@ -2629,7 +2674,7 @@ fn draw_status_pill(
     fill_circle_aa_slice(fb, FB_W, FB_H, dcx_q4, dcy_q4, 32, dot_col, 255);
 
     let ty = y + h.saturating_sub(8) / 2;
-    draw_text_aa(fb, FB_W, FB_H, x + left_pad + 9, ty, w.saturating_sub(left_pad + 9), text, fg, false);
+    draw_text_aa(fb, FB_W, FB_H, x + left_pad + 9, ty, w.saturating_sub(left_pad + 8), text, fg, false);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2745,7 +2790,7 @@ fn draw_hero_window(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     // Glossy rimmed macOS traffic lights (r=5) + Apple HIG horizontally centered window title
     draw_traffic_lights_slice(fb, FB_W, FB_H, WX + 20, WY + 16, 18, 5);
     const WIN_TITLE: &str = "ARM64 Silicon Shell";
-    let title_x = WX + WW.saturating_sub(text_width(WIN_TITLE)) / 2;
+    let title_x = WX + WW.saturating_sub(text_width_bold(WIN_TITLE)) / 2;
     draw_text_semibold(fb, title_x, WY + 12, WIN_TITLE, pal.fg_primary);
 
     // Refined frosted translucent Apple pill (`640x480 · v73.0`, replacing loud electric-blue pill)

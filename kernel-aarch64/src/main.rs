@@ -16,6 +16,7 @@ mod dtb;
 mod el0_live;
 mod el0_user;
 mod exc;
+mod font_aa;
 mod gic;
 mod gpu;
 mod icons;

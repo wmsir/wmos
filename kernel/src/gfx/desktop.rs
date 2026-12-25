@@ -7987,9 +7987,15 @@ impl DesktopState {
     }
 
     fn draw_toast_overlay_ex(&mut self, with_shadow: bool) {
-        let Some((ref title, ref body, _)) = self.toast else {
-            return;
+        let (disp_title, disp_body) = match self.toast {
+            Some((ref t, ref b, _)) => (
+                t.replace(" -> ", " \u{2192} "),
+                b.replace(" -> ", " \u{2192} "),
+            ),
+            None => return,
         };
+        let title = disp_title.as_str();
+        let body = disp_body.as_str();
         let (tx, ty, tw, th) = self.toast_rect();
         let pal = self.theme.palette();
         let is_light = pal.dock_bg.r > 180;
@@ -9643,32 +9649,33 @@ impl DesktopState {
             }
 
             let disp_label = shortcuts::display_label(sc);
-            let lw = ttf::text_width_px(&disp_label, 12).min(cw.saturating_sub(8));
-            let pill_w = (lw + 12).min(cw);
-            let px = cx + cw.saturating_sub(pill_w) / 2;
+            let max_lbl_w = cw + 10;
+            let lw = ttf::text_width_px(&disp_label, 11).min(max_lbl_w);
+            let pill_w = (lw + 10).min(cw + 14);
+            let px = (cx + cw / 2).saturating_sub(pill_w / 2).max(2);
             let py = iy + icon_sz + 4;
             if sel {
                 self.fb.fill_rounded_rect(px, py, pill_w, 17, 6, pal.accent);
                 ttf::draw_str(
                     &mut self.fb,
-                    px + 6,
-                    py + 2,
+                    px + 5,
+                    py + 3,
                     &disp_label,
-                    12,
+                    11,
                     color::WHITE,
-                    pill_w.saturating_sub(12),
+                    pill_w.saturating_sub(10),
                 );
             } else {
                 // Crisp shadowed TrueType desktop label (soft 1px dark drop shadow)
                 ttf::draw_str_shadowed(
                     &mut self.fb,
-                    px + 6,
-                    py + 2,
+                    px + 5,
+                    py + 3,
                     &disp_label,
-                    12,
+                    11,
                     color::WHITE,
                     165,
-                    pill_w.saturating_sub(12),
+                    pill_w.saturating_sub(10),
                 );
             }
         }

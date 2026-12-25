@@ -561,9 +561,9 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
                     let grid_y0 = hdr_y + 26;
                     let avail_h = grid_limit_y.saturating_sub(grid_y0);
                     let cap_gap = 12usize;
-                    let cap_h = (avail_h.saturating_sub(cap_gap) / 2).clamp(62, 100);
+                    let cap_h = (avail_h.saturating_sub(cap_gap) / 2).clamp(62, 128);
                     let used_grid_h = cap_h * 2 + cap_gap;
-                    let grid_y = grid_y0 + avail_h.saturating_sub(used_grid_h) / 2;
+                    let grid_y = grid_y0 + avail_h.saturating_sub(used_grid_h).min(18) / 2;
                     let cap_w = inner_w.saturating_sub(cap_gap) / 2;
 
                     let caps: [(&str, &str, &str, Color); 4] = [
