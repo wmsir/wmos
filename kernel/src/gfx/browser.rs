@@ -2412,16 +2412,18 @@ impl BrowserApp {
                 return Some(ClickTarget::ToggleReader);
             }
             if mx >= omni_x && mx < omni_x + omni_w {
-                let badge = self
+                let (badge, has_tls_info) = self
                     .tabs
                     .get(self.active_tab)
-                    .map_or(UrlBadge::Local, |t| t.badge);
-                let has_lock = matches!(badge, UrlBadge::Https | UrlBadge::HttpsCa);
-                let badge_w = ttf::text_width_px(badge.label(), 10)
-                    + 12
-                    + if has_lock { 11 } else { 0 };
-                if mx >= omni_x + 4 && mx < omni_x + 4 + badge_w {
-                    return Some(ClickTarget::ToggleTlsPopover);
+                    .map_or((UrlBadge::Local, false), |t| (t.badge, t.tls_info.is_some()));
+                if badge != UrlBadge::Local || has_tls_info {
+                    let has_lock = matches!(badge, UrlBadge::Https | UrlBadge::HttpsCa);
+                    let badge_w = ttf::text_width_px(badge.label(), 10)
+                        + 12
+                        + if has_lock { 11 } else { 0 };
+                    if mx >= omni_x + 4 && mx < omni_x + 4 + badge_w {
+                        return Some(ClickTarget::ToggleTlsPopover);
+                    }
                 }
                 return Some(ClickTarget::FocusOmnibox);
             }
@@ -3256,13 +3258,20 @@ impl BrowserApp {
                 h: omni_h,
                 target: ClickTarget::FocusOmnibox,
             });
-            self.click_regions.push(ClickRegion {
-                x: omni_x + 4,
-                y: badge_y,
-                w: badge_w,
-                h: badge_h,
-                target: ClickTarget::ToggleTlsPopover,
-            });
+            let has_tls_info = self
+                .tabs
+                .get(self.active_tab)
+                .and_then(|t| t.tls_info.as_ref())
+                .is_some();
+            if badge != UrlBadge::Local || has_tls_info {
+                self.click_regions.push(ClickRegion {
+                    x: omni_x + 4,
+                    y: badge_y,
+                    w: badge_w,
+                    h: badge_h,
+                    target: ClickTarget::ToggleTlsPopover,
+                });
+            }
         }
 
         let active_starred = self.is_bookmarked(self.active_url());
