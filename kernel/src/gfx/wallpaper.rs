@@ -20,16 +20,14 @@ pub const MAX_SRC_H: usize = 4096;
 /// Default decoded wallpaper cap on standard displays; scales up to 4K `3840x2160` on 4K displays.
 pub const MAX_IMG_W: usize = 1920;
 pub const MAX_IMG_H: usize = 1080;
-/// Studio-grade embedded Baseline SOF0 JPEGs & photographic PNG/GIF assets
-/// (100% CC0 / NASA Public Domain optical photography; available even on 0-disk Live ISO boots).
+/// Studio-grade embedded Baseline SOF0 JPEG optical photography (4K UHD & 1080p FHD;
+/// 100% CC0 / NASA Public Domain; available even on 0-disk Live ISO boots).
 pub static STUDIO_SEQUOIA_4K_JPG: &[u8] = include_bytes!("../../assets/sequoia_4k.jpg");
 pub static STUDIO_IOS18_SILK_JPG: &[u8] = include_bytes!("../../assets/ios18_silk.jpg");
 pub static STUDIO_SONOMA_JPG: &[u8] = include_bytes!("../../assets/sonoma_horizon.jpg");
 pub static STUDIO_AURORA_JPG: &[u8] = include_bytes!("../../assets/aurora_borealis.jpg");
 pub static STUDIO_OCEAN_JPG: &[u8] = include_bytes!("../../assets/ocean_pacific.jpg");
 pub static STUDIO_CUPERTINO_JPG: &[u8] = include_bytes!("../../assets/cupertino_alpine.jpg");
-pub static STUDIO_CUPERTINO_PNG: &[u8] = include_bytes!("../../assets/cupertino_photo.png");
-pub static STUDIO_OCEAN_WAVE_GIF: &[u8] = include_bytes!("../../assets/ocean_wave.gif");
 pub static STUDIO_ALBUM_ART_JPG: &[u8] = include_bytes!("../../assets/album_sequoia_nocturne.jpg");
 
 static ALBUM_THUMB_CACHE: TicketSpinLock<Option<Arc<WallpaperImage>>> =
@@ -43,9 +41,6 @@ const BAYER4: [[i32; 4]; 4] = [
 ];
 
 const PROTECTIVE_SCRIM_COLOR: Color = Color::rgb(8, 13, 28);
-
-pub const PRESET_W: usize = 320;
-pub const PRESET_H: usize = 180;
 
 pub const PRESETS: [&str; 8] = [
     "sequoia",
@@ -339,71 +334,28 @@ impl Drop for IrqGuard<'_> {
     }
 }
 
-/// Downscales an already-decoded [`WallpaperImage`] using pure-integer area/box averaging.
-fn box_downscale_image(src: &WallpaperImage, out_w: usize, out_h: usize) -> WallpaperImage {
-    let ow = out_w.min(src.width).max(1);
-    let oh = out_h.min(src.height).max(1);
-    let len = ow * oh;
-    let mut acc_r = alloc::vec![0u32; len];
-    let mut acc_g = alloc::vec![0u32; len];
-    let mut acc_b = alloc::vec![0u32; len];
-    let mut acc_c = alloc::vec![0u32; len];
-
-    for sy in 0..src.height {
-        let oy = (((sy as u64) * (oh as u64)) / (src.height as u64)).min((oh - 1) as u64) as usize;
-        let srow = sy * src.width;
-        let drow = oy * ow;
-        for sx in 0..src.width {
-            let ox = (((sx as u64) * (ow as u64)) / (src.width as u64)).min((ow - 1) as u64) as usize;
-            let c = src.pixels[srow + sx];
-            let idx = drow + ox;
-            acc_r[idx] += c.r as u32;
-            acc_g[idx] += c.g as u32;
-            acc_b[idx] += c.b as u32;
-            acc_c[idx] += 1;
-        }
-    }
-
-    let mut pixels = Vec::with_capacity(len);
-    for i in 0..len {
-        let cnt = acc_c[i].max(1);
-        let half = cnt >> 1;
-        pixels.push(Color::rgb(
-            ((acc_r[i] + half) / cnt).min(255) as u8,
-            ((acc_g[i] + half) / cnt).min(255) as u8,
-            ((acc_b[i] + half) / cnt).min(255) as u8,
-        ));
-    }
-    WallpaperImage {
-        width: ow,
-        height: oh,
-        src_width: ow,
-        src_height: oh,
-        format: "BMP",
-        pixels,
-    }
-}
-
-/// Maps built-in wallpaper preset paths to their full-resolution embedded studio JPEG master
-/// so desktop rendering always uses native FHD/4K optical photography.
+/// Maps built-in wallpaper preset paths (and legacy aliases) to their full-resolution
+/// embedded studio JPEG master so desktop rendering always uses native FHD/4K optical photography.
 fn studio_master_for_builtin(resolved: &str) -> Option<&'static [u8]> {
     match resolved {
-        "home/wmos/Pictures/sequoia.bmp" | "home/wmos/Pictures/sequoia_4k.jpg" => {
-            Some(STUDIO_SEQUOIA_4K_JPG)
-        }
+        "home/wmos/Pictures/sequoia.bmp"
+        | "home/wmos/Pictures/sequoia_4k.jpg"
+        | "System/Library/Desktop Pictures/Sequoia4K.jpg" => Some(STUDIO_SEQUOIA_4K_JPG),
         "home/wmos/Pictures/sonoma.bmp"
         | "home/wmos/Pictures/sonoma_horizon.jpg"
         | "home/wmos/Pictures/alpine_sunset.jpg" => Some(STUDIO_SONOMA_JPG),
         "home/wmos/Pictures/aurora.bmp" | "home/wmos/Pictures/aurora_hd.jpg" => {
             Some(STUDIO_AURORA_JPG)
         }
-        "home/wmos/Pictures/ocean.bmp" | "home/wmos/Pictures/ocean_pacific.jpg" => {
-            Some(STUDIO_OCEAN_JPG)
-        }
+        "home/wmos/Pictures/ocean.bmp"
+        | "home/wmos/Pictures/ocean_pacific.jpg"
+        | "home/wmos/Pictures/ocean_wave.gif" => Some(STUDIO_OCEAN_JPG),
         "home/wmos/Pictures/cupertino.png"
+        | "home/wmos/Pictures/cupertino.bmp"
         | "home/wmos/Pictures/cupertino_alpine.jpg"
         | "System/Library/Desktop Pictures/Sequoia.png"
-        | "usr/share/backgrounds/wmos-linux.png" => Some(STUDIO_CUPERTINO_JPG),
+        | "usr/share/backgrounds/wmos-linux.png"
+        | "usr/share/backgrounds/wmos-linux.jpg" => Some(STUDIO_CUPERTINO_JPG),
         "home/wmos/Pictures/ios18_silk.jpg" => Some(STUDIO_IOS18_SILK_JPG),
         _ => None,
     }
@@ -866,26 +818,70 @@ fn resolve_preset_or_path(raw: &str) -> Option<String> {
     if t.is_empty() {
         return None;
     }
-    let low = t.to_ascii_lowercase();
+    let norm = t.trim_start_matches('/');
+    let low = norm.to_ascii_lowercase();
     match low.as_str() {
         "gradient" | "none" | "off" => Some(String::from("gradient")),
-        "sequoia" => Some(String::from("home/wmos/Pictures/sequoia.bmp")),
-        "sonoma" => Some(String::from("home/wmos/Pictures/sonoma.bmp")),
-        "aurora" => Some(String::from("home/wmos/Pictures/aurora.bmp")),
-        "ocean" => Some(String::from("home/wmos/Pictures/ocean.bmp")),
-        "cupertino" => Some(String::from("home/wmos/Pictures/cupertino.png")),
-        "alpine" | "jpg" | "jpeg" => Some(String::from("home/wmos/Pictures/alpine_sunset.jpg")),
-        "silk" | "ios18" | "ios" | "cosmic" | "nebula" => {
+        "sequoia"
+        | "4k"
+        | "uhd"
+        | "sequoia4k"
+        | "sequoia_4k"
+        | "home/wmos/pictures/sequoia.bmp"
+        | "home/wmos/pictures/sequoia_4k.jpg"
+        | "system/library/desktop pictures/sequoia4k.jpg" => {
+            Some(String::from("home/wmos/Pictures/sequoia_4k.jpg"))
+        }
+        "sonoma"
+        | "alpine"
+        | "jpg"
+        | "jpeg"
+        | "home/wmos/pictures/sonoma.bmp"
+        | "home/wmos/pictures/alpine_sunset.jpg"
+        | "home/wmos/pictures/sonoma_horizon.jpg" => {
+            Some(String::from("home/wmos/Pictures/sonoma_horizon.jpg"))
+        }
+        "aurora"
+        | "aurora_hd"
+        | "aurorahd"
+        | "fjord"
+        | "home/wmos/pictures/aurora.bmp"
+        | "home/wmos/pictures/aurora_hd.jpg" => {
+            Some(String::from("home/wmos/Pictures/aurora_hd.jpg"))
+        }
+        "ocean"
+        | "pacific"
+        | "coast"
+        | "gif"
+        | "wave"
+        | "home/wmos/pictures/ocean.bmp"
+        | "home/wmos/pictures/ocean_wave.gif"
+        | "home/wmos/pictures/ocean_pacific.jpg" => {
+            Some(String::from("home/wmos/Pictures/ocean_pacific.jpg"))
+        }
+        "cupertino"
+        | "dolomites"
+        | "tekapo"
+        | "home/wmos/pictures/cupertino.png"
+        | "home/wmos/pictures/cupertino.bmp"
+        | "home/wmos/pictures/cupertino_alpine.jpg"
+        | "system/library/desktop pictures/sequoia.png"
+        | "usr/share/backgrounds/wmos-linux.png"
+        | "usr/share/backgrounds/wmos-linux.jpg" => {
+            Some(String::from("home/wmos/Pictures/cupertino_alpine.jpg"))
+        }
+        "silk"
+        | "ios18"
+        | "ios"
+        | "cosmic"
+        | "nebula"
+        | "home/wmos/pictures/ios18_silk.jpg" => {
             Some(String::from("home/wmos/Pictures/ios18_silk.jpg"))
         }
-        "aurora_hd" | "aurorahd" | "fjord" => Some(String::from("home/wmos/Pictures/aurora_hd.jpg")),
-        "pacific" | "coast" => Some(String::from("home/wmos/Pictures/ocean_pacific.jpg")),
-        "dolomites" | "tekapo" => Some(String::from("home/wmos/Pictures/cupertino_alpine.jpg")),
-        "4k" | "uhd" | "sequoia4k" | "sequoia_4k" => Some(String::from("home/wmos/Pictures/sequoia_4k.jpg")),
-        "gif" | "wave" => Some(String::from("home/wmos/Pictures/ocean_wave.gif")),
-        "paint" => Some(String::from("home/wmos/Pictures/paint.bmp")),
-        "paint.png" => Some(String::from("home/wmos/Pictures/paint.png")),
-        _ => Some(String::from(t.trim_start_matches('/'))),
+        "paint" | "paint.png" | "home/wmos/pictures/paint.bmp" => {
+            Some(String::from("home/wmos/Pictures/paint.png"))
+        }
+        _ => Some(String::from(norm)),
     }
 }
 
@@ -958,26 +954,22 @@ fn apply_resolved(resolved: &str, persist: bool) -> Result<WallpaperInfo, &'stat
     Ok(info)
 }
 
-/// Seeds built-in studio photographic wallpapers (`.jpg` 4K/FHD, `.png`, `.gif`, `.bmp`)
-/// and restores `/disk/wall.cfg`. Zero procedural cartoons.
+/// Seeds ONLY the 6 crisp full-resolution (4K UHD / 1080p FHD) studio photography masters
+/// into `/home/wmos/Pictures/` plus system desktop background paths, and restores `/disk/wall.cfg`.
+/// Zero crude downscaled BMPs, dithered PNGs, posterized GIFs, or synthetic pictures.
 pub fn init() {
-    // 1. Seed native 4K UHD & Full HD Baseline SOF0 studio photography (available even on 0-disk Live ISO)
+    // 1. Seed the 6 native 4K UHD & Full HD Baseline SOF0 studio photographs (0-disk Live ISO safe)
     let _ = fs::write("home/wmos/Pictures/sequoia_4k.jpg", STUDIO_SEQUOIA_4K_JPG);
-    let _ = fs::write("System/Library/Desktop Pictures/Sequoia4K.jpg", STUDIO_SEQUOIA_4K_JPG);
     let _ = fs::write("home/wmos/Pictures/sonoma_horizon.jpg", STUDIO_SONOMA_JPG);
-    let _ = fs::write("home/wmos/Pictures/alpine_sunset.jpg", STUDIO_SONOMA_JPG);
-    let _ = fs::write("home/wmos/Pictures/aurora_hd.jpg", STUDIO_AURORA_JPG);
-    let _ = fs::write("home/wmos/Pictures/ocean_pacific.jpg", STUDIO_OCEAN_JPG);
     let _ = fs::write("home/wmos/Pictures/cupertino_alpine.jpg", STUDIO_CUPERTINO_JPG);
+    let _ = fs::write("home/wmos/Pictures/ocean_pacific.jpg", STUDIO_OCEAN_JPG);
+    let _ = fs::write("home/wmos/Pictures/aurora_hd.jpg", STUDIO_AURORA_JPG);
     let _ = fs::write("home/wmos/Pictures/ios18_silk.jpg", STUDIO_IOS18_SILK_JPG);
 
-    // 2. Seed genuine photographic 256-color PNG & GIF89a samples (no synthetic cartoons)
-    let _ = fs::write("home/wmos/Pictures/cupertino.png", STUDIO_CUPERTINO_PNG);
-    let _ = fs::write("System/Library/Desktop Pictures/Sequoia.png", STUDIO_CUPERTINO_PNG);
-    let _ = fs::write("usr/share/backgrounds/wmos-linux.png", STUDIO_CUPERTINO_PNG);
-    let _ = fs::write("home/wmos/Pictures/ocean_wave.gif", STUDIO_OCEAN_WAVE_GIF);
+    // 2. System desktop background links (full-resolution studio JPEGs only)
+    let _ = fs::write("System/Library/Desktop Pictures/Sequoia4K.jpg", STUDIO_SEQUOIA_4K_JPG);
+    let _ = fs::write("usr/share/backgrounds/wmos-linux.jpg", STUDIO_CUPERTINO_JPG);
 
-    // 3. Seed crisp photographic 24-bit BMPs downsampled via box filter from real studio JPEGs
     let mut cfg_src = String::from("home/wmos/Pictures/sequoia_4k.jpg");
     let mut cfg_fit = WallpaperFit::Cover;
     if let Some(cfg) = fs::read_to_string("/disk/wall.cfg") {
@@ -1002,24 +994,6 @@ pub fn init() {
     if apply_resolved(&cfg_src, false).is_err() {
         let _ = apply_resolved("home/wmos/Pictures/sequoia_4k.jpg", false);
     }
-
-    // Encode genuine 24-bit photographic `sequoia.bmp` from the already-decoded active wallpaper (<2ms),
-    // and seed `sonoma.bmp`/`aurora.bmp`/`ocean.bmp` directly from the full-res studio photography masters
-    // (zero extra boot-time JPEG decodes; `decode_image()` sniffs magic bytes for Finder/Paint/Media/Chrome).
-    let seq_bmp_img = {
-        let mut g = IrqGuard::acquire(&WALL);
-        let st = g.state_mut();
-        st.image.as_ref().map(|im| box_downscale_image(im, PRESET_W, PRESET_H))
-    };
-    if let Some(im) = seq_bmp_img {
-        let bmp = encode_bmp_24(im.width, im.height, &im.pixels);
-        let _ = fs::write("home/wmos/Pictures/sequoia.bmp", &bmp);
-    } else {
-        let _ = fs::write("home/wmos/Pictures/sequoia.bmp", STUDIO_SEQUOIA_4K_JPG);
-    }
-    let _ = fs::write("home/wmos/Pictures/sonoma.bmp", STUDIO_SONOMA_JPG);
-    let _ = fs::write("home/wmos/Pictures/aurora.bmp", STUDIO_AURORA_JPG);
-    let _ = fs::write("home/wmos/Pictures/ocean.bmp", STUDIO_OCEAN_JPG);
 
     let cur = info();
     if cur.is_image {
@@ -1088,29 +1062,49 @@ pub fn set_fit(fit: WallpaperFit) {
     serial_println!("[wmos] wallpaper fit={}", fit.as_str());
 }
 
-/// Cycles to the next built-in wallpaper preset (`sequoia`..`4k`..`gradient`).
+/// Cycles to the next built-in studio wallpaper preset (`sequoia`..`silk`..`gradient`).
 pub fn cycle_preset() -> WallpaperInfo {
+    const CYCLE_ORDER: [&str; 7] = [
+        "sequoia",
+        "sonoma",
+        "aurora",
+        "ocean",
+        "cupertino",
+        "silk",
+        "gradient",
+    ];
     let cur = info();
     let idx = if !cur.is_image || cur.source == "gradient" {
-        7usize
-    } else if cur.source.ends_with("sequoia.bmp") {
+        6usize
+    } else if cur.source.ends_with("sequoia_4k.jpg")
+        || cur.source.ends_with("Sequoia4K.jpg")
+        || cur.source.ends_with("sequoia.bmp")
+    {
         0
-    } else if cur.source.ends_with("sonoma.bmp") {
+    } else if cur.source.ends_with("sonoma_horizon.jpg")
+        || cur.source.ends_with("sonoma.bmp")
+        || cur.source.ends_with("alpine_sunset.jpg")
+    {
         1
-    } else if cur.source.ends_with("aurora.bmp") {
+    } else if cur.source.ends_with("aurora_hd.jpg") || cur.source.ends_with("aurora.bmp") {
         2
-    } else if cur.source.ends_with("ocean.bmp") {
+    } else if cur.source.ends_with("ocean_pacific.jpg")
+        || cur.source.ends_with("ocean.bmp")
+        || cur.source.ends_with("ocean_wave.gif")
+    {
         3
-    } else if cur.source.ends_with("cupertino.png") || cur.source.ends_with("cupertino_alpine.jpg") {
+    } else if cur.source.ends_with("cupertino_alpine.jpg")
+        || cur.source.ends_with("wmos-linux.jpg")
+        || cur.source.ends_with("cupertino.png")
+        || cur.source.ends_with("cupertino.bmp")
+    {
         4
-    } else if cur.source.ends_with("ios18_silk.jpg") || cur.source.ends_with("alpine_sunset.jpg") {
+    } else if cur.source.ends_with("ios18_silk.jpg") {
         5
-    } else if cur.source.ends_with("sequoia_4k.jpg") {
-        6
     } else {
-        7
+        6
     };
-    let next_name = PRESETS[(idx + 1) % PRESETS.len()];
+    let next_name = CYCLE_ORDER[(idx + 1) % CYCLE_ORDER.len()];
     set_from_path(next_name).unwrap_or(cur)
 }
 
@@ -1369,7 +1363,7 @@ pub fn render_preset_swatch(fb: &mut Framebuffer, preset: &str, x: usize, y: usi
     draw_sequoia_aurora_rect(fb, x, y, w, h, 5);
 }
 
-/// Self-test verifying `v76.0.0` studio photographic preset thumbnail decode & caching.
+/// Self-test verifying `v77.0.0` studio photographic preset thumbnail decode & caching.
 pub fn gallery_thumb_selftest() -> bool {
     match jpeg::decode_jpeg_to_dims(STUDIO_OCEAN_JPG, 96, 54) {
         Ok(im) => im.width == 96 && im.height == 54 && im.pixels.len() == 96 * 54,
@@ -1377,7 +1371,7 @@ pub fn gallery_thumb_selftest() -> bool {
     }
 }
 
-/// Self-test verifying `v76.0.0` pure-integer area/box downsampling in PNG, GIF, and BMP decoders
+/// Self-test verifying `v77.0.0` pure-integer area/box downsampling in PNG, GIF, and BMP decoders
 /// (16x16 high-contrast 220/36 checkerboard -> 8x8 averages cleanly to mid-gray `96..=160`).
 #[allow(dead_code)]
 pub fn image_box_v66_selftest() -> bool {
@@ -1695,7 +1689,7 @@ pub fn draw_album_art_thumb(
     true
 }
 
-/// Self-test verifying `v76.0.0` protective scrim, cached album-art thumbnail, Kiosk luxury
+/// Self-test verifying `v77.0.0` protective scrim, cached album-art thumbnail, Kiosk luxury
 /// layout & luminance uniformity, and Media Player segmented control / Unicode ellipsis polish.
 #[allow(dead_code)]
 pub fn wallpaper_kiosk_v73_selftest() -> bool {
@@ -1810,6 +1804,112 @@ pub fn wallpaper_kiosk_v73_selftest() -> bool {
             album_art_ok,
             kiosk_clean_ok,
             player_ui_ok
+        );
+        false
+    }
+}
+
+/// Parses a Baseline SOF0 JPEG header cleanly without decoding full pixel buffers.
+/// Returns `Some((width, height))` only for valid Baseline SOF0 JPEGs (`0xFF 0xD8 0xFF`, non-progressive).
+fn parse_jpeg_sof0_dims(bytes: &[u8]) -> Option<(u16, u16)> {
+    if bytes.len() < 32 || bytes[0] != 0xFF || bytes[1] != 0xD8 || bytes[2] != 0xFF {
+        return None;
+    }
+    let mut i = 2usize;
+    let mut dims = None;
+    while i + 1 < bytes.len() {
+        if bytes[i] != 0xFF {
+            i += 1;
+            continue;
+        }
+        while i < bytes.len() && bytes[i] == 0xFF {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let marker = bytes[i];
+        i += 1;
+        if marker == 0xD8 || marker == 0xD9 || (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
+            continue;
+        }
+        if marker == 0xDA || i + 2 > bytes.len() {
+            break;
+        }
+        let seg_len = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
+        if seg_len < 2 || i + seg_len > bytes.len() {
+            return None;
+        }
+        if marker == 0xC2 {
+            return None;
+        }
+        if marker == 0xC0 && seg_len >= 7 {
+            let h = u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]);
+            let w = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]);
+            dims = Some((w, h));
+        }
+        i = i.saturating_add(seg_len);
+    }
+    dims
+}
+
+/// Self-test verifying `v77.0.0` Clean Studio Photo System:
+/// - Zero crude/dithered/low-res/duplicate pictures exist in `home/wmos/Pictures/`
+/// - All 6 crisp Full-HD / 4K UHD Baseline SOF0 studio `.jpg` masters exist and are `>= 1920px` wide
+#[allow(dead_code)]
+pub fn clean_assets_v77_selftest() -> bool {
+    const CRUDE_FORBIDDEN: [&str; 8] = [
+        "home/wmos/Pictures/sequoia.bmp",
+        "home/wmos/Pictures/sonoma.bmp",
+        "home/wmos/Pictures/aurora.bmp",
+        "home/wmos/Pictures/ocean.bmp",
+        "home/wmos/Pictures/cupertino.png",
+        "home/wmos/Pictures/ocean_wave.gif",
+        "home/wmos/Pictures/alpine_sunset.jpg",
+        "home/wmos/Pictures/paint.bmp",
+    ];
+    const STUDIO_REQUIRED: [&str; 6] = [
+        "home/wmos/Pictures/sequoia_4k.jpg",
+        "home/wmos/Pictures/sonoma_horizon.jpg",
+        "home/wmos/Pictures/cupertino_alpine.jpg",
+        "home/wmos/Pictures/ocean_pacific.jpg",
+        "home/wmos/Pictures/aurora_hd.jpg",
+        "home/wmos/Pictures/ios18_silk.jpg",
+    ];
+
+    let mut zero_crude = true;
+    for &path in &CRUDE_FORBIDDEN {
+        if fs::read(path).is_some() {
+            zero_crude = false;
+            break;
+        }
+    }
+
+    let mut studio_6_ok = true;
+    for &path in &STUDIO_REQUIRED {
+        let ok = match fs::read(path) {
+            Some(bytes) => match parse_jpeg_sof0_dims(&bytes) {
+                Some((w, h)) => w >= 1920 && h >= 1080,
+                None => false,
+            },
+            None => false,
+        };
+        if !ok {
+            studio_6_ok = false;
+            break;
+        }
+    }
+
+    if zero_crude && studio_6_ok {
+        serial_println!(
+            "[wmos] clean_assets_v77 selftest ok zero_crude_pics=ok studio_6_fhd4k=ok"
+        );
+        true
+    } else {
+        serial_println!(
+            "[wmos] clean_assets_v77 selftest fail zero_crude_pics={} studio_6_fhd4k={}",
+            zero_crude,
+            studio_6_ok
         );
         false
     }

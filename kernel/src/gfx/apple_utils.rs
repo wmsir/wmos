@@ -1,4 +1,4 @@
-//! Wave 1 (`v76.0.0`) Apple Media & Utilities Suite: Photos Library, Preview/PDF Reader,
+//! Wave 1 (`v77.0.0`) Apple Media & Utilities Suite: Photos Library, Preview/PDF Reader,
 //! Voice Memos, Disk Utility, Archive Utility, and Time Machine GUI.
 //!
 //! 100% Stable Rust `#![no_std]` pure-integer implementation with Apple Liquid Glass UI,
@@ -497,7 +497,7 @@ struct StudioAsset {
     bytes: &'static [u8],
 }
 
-const STUDIO_ASSETS: [StudioAsset; 7] = [
+const STUDIO_ASSETS: [StudioAsset; 6] = [
     StudioAsset {
         id: "studio://sequoia",
         title: "Sequoia 4K",
@@ -533,12 +533,6 @@ const STUDIO_ASSETS: [StudioAsset; 7] = [
         title: "Cupertino Alpine",
         format: "JPEG",
         bytes: wallpaper::STUDIO_CUPERTINO_JPG,
-    },
-    StudioAsset {
-        id: "studio://cupertino_png",
-        title: "Cupertino Studio",
-        format: "PNG",
-        bytes: wallpaper::STUDIO_CUPERTINO_PNG,
     },
 ];
 
@@ -828,7 +822,14 @@ impl PhotosState {
 
     fn open_path(&mut self, path: &str) {
         self.ensure_scanned();
-        let trimmed = path.trim();
+        let raw_trimmed = path.trim();
+        let trimmed = if raw_trimmed.eq_ignore_ascii_case("studio://cupertino_png")
+            || raw_trimmed.eq_ignore_ascii_case("cupertino_png")
+        {
+            "studio://alpine"
+        } else {
+            raw_trimmed
+        };
         let norm = if trimmed.starts_with("studio://") {
             String::from(trimmed)
         } else {
@@ -977,7 +978,7 @@ impl PreviewState {
     fn build_sample_guide_pdf() -> Vec<u8> {
         let mut doc = PdfDocument::new("WMOS v74 User Guide", "WMOS Engineering");
         doc.add_a4_page(vec![
-            String::from("WMOS v76.0.0 - Apple Liquid Glass Desktop Guide"),
+            String::from("WMOS v77.0.0 - Apple Liquid Glass Desktop Guide"),
             String::from("================================================"),
             String::from("1. Overview of the Unified Media & Utilities Suite"),
             String::from("WMOS delivers a 100% pure-integer Rust kernel desktop."),
@@ -2139,7 +2140,7 @@ impl DiskUtilityState {
                 vol.list_root().len()
             );
         }
-        let mut report = String::from("WMOS v76.0.0 Disk Utility Volume Report\n");
+        let mut report = String::from("WMOS v77.0.0 Disk Utility Volume Report\n");
         report.push_str(&format!("Generated: {}\n", format_rtc_now()));
         report.push_str(&format!("exFAT Verification: {}\n\n", exfat_status));
         for d in &self.devices {
@@ -2582,12 +2583,12 @@ impl ArchiveState {
         let sample_tar = pack_ustar_tar(&[
             (
                 String::from("README.txt"),
-                b"WMOS v76.0.0 Archive Utility\nSupports POSIX USTAR .tar, .tar.gz, .gz, and PKZIP .zip.\n"
+                b"WMOS v77.0.0 Archive Utility\nSupports POSIX USTAR .tar, .tar.gz, .gz, and PKZIP .zip.\n"
                     .to_vec(),
             ),
             (
                 String::from("manifest.json"),
-                b"{\"os\":\"WMOS\",\"version\":\"76.0.0\",\"format\":\"ustar\"}\n".to_vec(),
+                b"{\"os\":\"WMOS\",\"version\":\"77.0.0\",\"format\":\"ustar\"}\n".to_vec(),
             ),
         ]);
         if let Ok((fmt, members)) = parse_any_archive("wmos_sample.tar", &sample_tar) {

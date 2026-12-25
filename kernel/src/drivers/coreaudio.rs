@@ -1358,7 +1358,7 @@ impl MicCaptureRing {
     }
 }
 
-/// WMOS v76.0.0 CoreAudio multi-sink dynamic routing, crossfade ramp, and MicCaptureRing self-test.
+/// WMOS v77.0.0 CoreAudio multi-sink dynamic routing, crossfade ramp, and MicCaptureRing self-test.
 #[allow(dead_code)]
 pub fn audio_route_v76_selftest() -> bool {
     // 1. Endpoint catalogue must include all 5 sinks including UsbAudio and BluetoothA2dp.

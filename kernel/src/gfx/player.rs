@@ -440,13 +440,21 @@ impl MediaPlayerApp {
         }
     }
 
+    #[inline]
+    fn has_active_audio_stream(&self) -> bool {
+        matches!(
+            self.active,
+            Some(DecodedMedia::Audio { .. }) | Some(DecodedMedia::Video { audio: Some(_), .. })
+        )
+    }
+
     pub fn toggle_play_pause(&mut self) -> bool {
         if self.active.is_none() {
             return self.open_audio_playlist().is_ok();
         }
         self.playing = !self.playing;
         self.last_frame_tick = pit::ticks();
-        if matches!(self.active, Some(DecodedMedia::Audio { .. })) {
+        if self.has_active_audio_stream() && self.last_frame_tick > 0 {
             if self.playing {
                 audio::stream_resume(self.last_frame_tick);
             } else {
@@ -456,23 +464,68 @@ impl MediaPlayerApp {
         true
     }
 
+    fn auto_open_candidates(&self) -> Vec<String> {
+        let h264_ok = media::h264_decoder_available();
+        let mp3_ok = media::mp3_decoder_available();
+        let ff_ok = codec::has_universal_video();
+        let mut ranked: Vec<(u8, String)> = Vec::new();
+        for e in &self.library {
+            let lower = e.name.to_ascii_lowercase();
+            let prio = match lower.as_str() {
+                "sequoia_cinema.mp4" if h264_ok => 0u8,
+                "demo_h264.mp4" if h264_ok => 1u8,
+                "aurora_cinema.mp4" => 2u8,
+                "clip_mjpeg.mp4" => 3u8,
+                "sequoia_nocturne.mp3" if mp3_ok => 4u8,
+                "music.mp3" if mp3_ok => 5u8,
+                "aurora_chill.mp3" if mp3_ok => 6u8,
+                _ if e.kind == MediaKind::Video && e.ext == "mp4" => {
+                    if matches!(lower.as_str(), "high_aac.mp4" | "hevc_clip.mp4") && !ff_ok {
+                        40u8
+                    } else {
+                        10u8
+                    }
+                }
+                _ if e.kind == MediaKind::Audio && e.ext == "mp3" && mp3_ok => 12u8,
+                _ if e.kind == MediaKind::Video && e.ext == "avi" => 14u8,
+                _ if e.kind == MediaKind::Video => 16u8,
+                _ if e.kind == MediaKind::Audio && e.ext == "wav" => 18u8,
+                _ if e.kind == MediaKind::Audio => 22u8,
+                _ => 30u8,
+            };
+            ranked.push((prio, e.path.clone()));
+        }
+        ranked.sort_by(|a, b| a.0.cmp(&b.0));
+        ranked.into_iter().map(|(_, p)| p).collect()
+    }
+
     pub fn refresh_library(&mut self) {
-        self.library = media::list_library();
+        self.library = media::scan_library();
         if self.active.is_none() && !self.library.is_empty() {
-            // Auto-open first video (e.g. demo_h264.mp4 or wave_anim.gif), else first photo
-            let first_path = self.library[0].path.clone();
-            let _ = self.open_path(&first_path);
+            // Prioritize opening a real built-in .mp4 video or .mp3 audio track cleanly out of the box
+            let candidates = self.auto_open_candidates();
+            for cand in candidates {
+                if self.open_path(&cand).is_ok() {
+                    break;
+                }
+            }
         }
     }
 
     pub fn open_audio_playlist(&mut self) -> Result<String, String> {
-        self.library = media::list_library();
+        self.library = media::scan_library();
         self.filter = LibraryFilter::Audio;
         self.scroll_idx = 0;
         let first_audio = self
             .library
             .iter()
-            .find(|e| e.kind == MediaKind::Audio && e.ext == "mp3")
+            .find(|e| {
+                e.kind == MediaKind::Audio
+                    && (e.name.eq_ignore_ascii_case("sequoia_nocturne.mp3")
+                        || e.name.eq_ignore_ascii_case("music.mp3")
+                        || e.name.eq_ignore_ascii_case("aurora_chill.mp3"))
+            })
+            .or_else(|| self.library.iter().find(|e| e.kind == MediaKind::Audio && e.ext == "mp3"))
             .or_else(|| self.library.iter().find(|e| e.kind == MediaKind::Audio))
             .map(|e| e.path.clone());
         match first_audio {
@@ -482,7 +535,7 @@ impl MediaPlayerApp {
     }
 
     pub fn open_path(&mut self, path: &str) -> Result<String, String> {
-        self.library = media::list_library();
+        self.library = media::scan_library();
         self.selected_path = String::from(path);
         self.prefetched_window = None;
         let decoded = match media::decode_path(path, 28) {
@@ -512,7 +565,9 @@ impl MediaPlayerApp {
             DecodedMedia::Video { probe, frames, audio: aud, .. } => {
                 audio::stream_stop();
                 if let Some(a) = aud {
-                    let _ = media::play_audio_track(a);
+                    if pit::ticks() > 0 {
+                        let _ = media::start_audio_stream(a, self.playback_mode.is_stream_loop());
+                    }
                 }
                 self.load_subtitles_for_video(&probe.path);
                 let span_ms: u32 = frames.iter().map(|f| f.delay_ms.max(30)).sum();
@@ -550,7 +605,11 @@ impl MediaPlayerApp {
             }
             DecodedMedia::Audio { probe, audio: aud } => {
                 self.clear_subtitles();
-                let _ = media::start_audio_stream(aud, self.playback_mode.is_stream_loop());
+                if pit::ticks() > 0 {
+                    let _ = media::start_audio_stream(aud, self.playback_mode.is_stream_loop());
+                } else {
+                    audio::stream_stop();
+                }
                 self.playing = true;
                 self.frame_idx = 0;
                 self.eq_phase = 0;
@@ -616,7 +675,9 @@ impl MediaPlayerApp {
                 let total_ms = probe.duration_ms.max(start_ms.saturating_add(span_ms));
                 let end_ms = start_ms.saturating_add(span_ms).min(total_ms);
                 if let Some(ref a) = aud {
-                    let _ = media::play_audio_track(a);
+                    if pit::ticks() > 0 {
+                        let _ = media::start_audio_stream(a, self.playback_mode.is_stream_loop());
+                    }
                 }
                 if self.selected_path != probe.path || self.subtitle_path.is_empty() {
                     self.load_subtitles_for_video(&probe.path);
@@ -679,7 +740,10 @@ impl MediaPlayerApp {
                 return false;
             };
             match media_item {
-                DecodedMedia::Video { probe, frames, .. } => {
+                DecodedMedia::Video { probe, frames, audio: vid_audio, .. } => {
+                    if self.playing && vid_audio.is_some() && now_ticks > 0 {
+                        let _ = audio::stream_poll(now_ticks);
+                    }
                     if !self.playing || frames.len() <= 1 {
                         false
                     } else {
@@ -719,6 +783,10 @@ impl MediaPlayerApp {
                                             advance_req = Some((probe.path.clone(), 0, 0));
                                         } else {
                                             self.frame_idx = 0;
+                                            if vid_audio.is_some() && now_ticks > 0 {
+                                                let _ = audio::stream_seek_ms(0, now_ticks);
+                                                audio::stream_resume(now_ticks);
+                                            }
                                         }
                                     }
                                     PlaybackMode::RepeatAll => {
@@ -729,6 +797,9 @@ impl MediaPlayerApp {
                                     }
                                     PlaybackMode::Off => {
                                         self.playing = false;
+                                        if vid_audio.is_some() {
+                                            audio::stream_pause();
+                                        }
                                     }
                                 }
                             }
@@ -1165,7 +1236,7 @@ impl MediaPlayerApp {
                 );
                 true
             }
-            Some(DecodedMedia::Video { probe, frames, .. }) => {
+            Some(DecodedMedia::Video { probe, frames, audio: vid_audio, .. }) => {
                 if frames.is_empty() {
                     false
                 } else if !self.playing {
@@ -1202,6 +1273,9 @@ impl MediaPlayerApp {
                             mapped
                         };
                         self.last_frame_tick = pit::ticks();
+                        if vid_audio.is_some() && self.last_frame_tick > 0 {
+                            let _ = audio::stream_seek_ms(target_ms, self.last_frame_tick);
+                        }
                     }
                     self.status_msg = format!(
                         "Seek {:02}:{:02}/{:02}:{:02}",
@@ -1226,7 +1300,7 @@ impl MediaPlayerApp {
             KeyEvent::Char(b' ') => {
                 self.playing = !self.playing;
                 self.last_frame_tick = pit::ticks();
-                if matches!(self.active, Some(DecodedMedia::Audio { .. })) {
+                if self.has_active_audio_stream() && self.last_frame_tick > 0 {
                     if self.playing {
                         audio::stream_resume(self.last_frame_tick);
                     } else {
@@ -1451,7 +1525,7 @@ impl MediaPlayerApp {
             ClickTarget::TogglePlay => {
                 self.playing = !self.playing;
                 self.last_frame_tick = pit::ticks();
-                if matches!(self.active, Some(DecodedMedia::Audio { .. })) {
+                if self.has_active_audio_stream() && self.last_frame_tick > 0 {
                     if self.playing {
                         audio::stream_resume(self.last_frame_tick);
                     } else {
@@ -1551,7 +1625,7 @@ impl MediaPlayerApp {
         }
         let rel = mx.saturating_sub(bx).min(bw);
         let mut seek_req: Option<(String, u32)> = None;
-        if let Some(DecodedMedia::Video { probe, frames, .. }) = &self.active {
+        if let Some(DecodedMedia::Video { probe, frames, audio: vid_audio, .. }) = &self.active {
             if !frames.is_empty() {
                 let total_dur = probe.duration_ms.max(1);
                 let target_ms = ((rel as u64 * total_dur as u64) / bw as u64) as u32;
@@ -1567,6 +1641,9 @@ impl MediaPlayerApp {
                     let changed = next_idx != self.frame_idx;
                     self.frame_idx = next_idx;
                     self.last_frame_tick = pit::ticks();
+                    if vid_audio.is_some() && self.last_frame_tick > 0 {
+                        let _ = audio::stream_seek_ms(target_ms, self.last_frame_tick);
+                    }
                     return if is_drag { changed } else { true };
                 }
             }
@@ -4286,7 +4363,7 @@ pub fn player_upgrade_selftest() -> bool {
     true
 }
 
-/// Self-test verifying `v76.0.0` Media Player UI polish: proper Unicode ellipsis truncation,
+/// Self-test verifying `v77.0.0` Media Player UI polish: proper Unicode ellipsis truncation,
 /// concise Split-View audio subtitle formatting, unified 4-segment toolbar control hit-testing,
 /// and single interactive Favorite heart button.
 #[allow(dead_code)]
@@ -4433,4 +4510,110 @@ pub fn player_v73_ui_selftest() -> bool {
     audio::set_volume(orig_vol);
     audio::set_muted(orig_muted);
     hit_ok
+}
+
+/// Non-blocking pre-PIT self-test verifying `v77.0.0` out-of-the-box RAMFS/disk media library scanning
+/// (`/home/wmos/Music/`, `/home/wmos/Videos/`, `/disk/Media/`), MP4 PCM `sowt` & MPEG Layer III audio
+/// track handling, and `MediaPlayerApp` auto-open, filter switching, and play/pause toggling.
+#[allow(dead_code)]
+pub fn media_builtin_v77_selftest() -> bool {
+    const TMP_VID_FS: &str = "home/wmos/Videos/v77_probe_clip.mp4";
+    const TMP_MP3_FS: &str = "home/wmos/Music/v77_probe_song.mp3";
+    const TMP_WAV_A_FS: &str = "home/wmos/Music/v77_probe_tone_a.wav";
+    const TMP_WAV_B_FS: &str = "home/wmos/Music/v77_probe_tone_b.wav";
+
+    let (orig_vol, orig_muted, _) = audio::mixer_state();
+    let had_videos_dir = fs::is_dir("home/wmos/Videos");
+    let had_music_dir = fs::is_dir("home/wmos/Music");
+
+    // 1. Verify scan_library discovers /home/wmos/Videos/, /home/wmos/Music/, and ranks .mp4/.mp3 first
+    let _ = fs::write(TMP_VID_FS, b"ftypisomv77probe");
+    let _ = fs::write(TMP_MP3_FS, b"\xFF\xFB\x70\x64v77mp3");
+    let scanned = media::scan_library();
+    let vid_pos = scanned.iter().position(|e| e.path == "/home/wmos/Videos/v77_probe_clip.mp4");
+    let mp3_pos = scanned.iter().position(|e| e.path == "/home/wmos/Music/v77_probe_song.mp3");
+    let gif_pos = scanned.iter().position(|e| e.ext == "gif" && e.kind == MediaKind::Video);
+    let ramfs_scan_ok = match (vid_pos, mp3_pos) {
+        (Some(vp), Some(mp)) => {
+            scanned[vp].kind == MediaKind::Video
+                && scanned[mp].kind == MediaKind::Audio
+                && gif_pos.map_or(true, |gp| vp < gp)
+        }
+        _ => false,
+    };
+    let _ = fs::remove(TMP_VID_FS);
+    let _ = fs::remove(TMP_MP3_FS);
+
+    // 2. Verify MP4 PCM `sowt` extraction and MPEG-1 Layer III (`0xFF 0xE0..`) sync detection
+    let mp4_audio_ok = media::selftest_mp4_audio_pipeline();
+
+    // 3. Build two tiny valid 44.1 kHz stereo RIFF WAVs in RAMFS to exercise MediaPlayerApp decode/filter/toggle/step pre-PIT
+    let pcm_bytes: u32 = 64; // 16 stereo 16-bit samples
+    let mut wav = Vec::with_capacity(44 + pcm_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36u32 + pcm_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&2u16.to_le_bytes()); // stereo
+    wav.extend_from_slice(&44_100u32.to_le_bytes());
+    wav.extend_from_slice(&(44_100u32 * 4).to_le_bytes());
+    wav.extend_from_slice(&4u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&pcm_bytes.to_le_bytes());
+    for i in 0..32i16 {
+        let s = (i - 16) * 512;
+        wav.extend_from_slice(&s.to_le_bytes());
+    }
+    let _ = fs::write(TMP_WAV_A_FS, &wav);
+    let _ = fs::write(TMP_WAV_B_FS, &wav);
+
+    let mut app = MediaPlayerApp::new();
+    app.refresh_library();
+    let auto_opened = app.active.is_some();
+
+    app.filter = LibraryFilter::Video;
+    let vid_count = app.filtered_indices().len();
+    app.filter = LibraryFilter::Audio;
+    let aud_count = app.filtered_indices().len();
+    let opened_audio = app.open_path("/home/wmos/Music/v77_probe_tone_a.wav").is_ok();
+    let play_init = app.playing;
+    let toggled_off = app.toggle_play_pause() && !app.playing;
+    let toggled_on = app.toggle_play_pause() && app.playing;
+    app.step_library(1);
+    let stepped_fwd = app.selected_path == "/home/wmos/Music/v77_probe_tone_b.wav" && app.active.is_some();
+    app.step_library(-1);
+    let stepped_back = app.selected_path == "/home/wmos/Music/v77_probe_tone_a.wav" && app.active.is_some();
+
+    audio::stream_stop();
+    let _ = fs::remove(TMP_WAV_A_FS);
+    let _ = fs::remove(TMP_WAV_B_FS);
+    if !had_videos_dir {
+        let _ = fs::rmdir("home/wmos/Videos");
+    }
+    if !had_music_dir {
+        let _ = fs::rmdir("home/wmos/Music");
+    }
+    audio::set_volume(orig_vol);
+    audio::set_muted(orig_muted);
+
+    let player_ok = auto_opened
+        && vid_count >= 1
+        && aud_count >= 2
+        && opened_audio
+        && play_init
+        && toggled_off
+        && toggled_on
+        && stepped_fwd
+        && stepped_back;
+    if !(ramfs_scan_ok && mp4_audio_ok && player_ok) {
+        return false;
+    }
+
+    serial_println!(
+        "[wmos] media_builtin_v77 selftest ok ramfs_media=ok mp3_ready=ok mp4_audio_video=ok player_autoplay=ok"
+    );
+    true
 }

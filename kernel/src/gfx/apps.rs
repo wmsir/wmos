@@ -11511,6 +11511,7 @@ pub struct SettingsApp {
     night_shift_on: bool,
     focus_dnd_on: bool,
     hot_corners: [u8; 4],
+    selected_4k_alias: bool,
 }
 
 impl SettingsApp {
@@ -11529,6 +11530,7 @@ impl SettingsApp {
             night_shift_on: false,
             focus_dnd_on: false,
             hot_corners: [1, 2, 3, 4],
+            selected_4k_alias: false,
         }
     }
 
@@ -11638,31 +11640,41 @@ impl SettingsApp {
         (bar_x, bar_w)
     }
 
-    fn wallpaper_preset_matches(preset: &str, wp_info: &wallpaper::WallpaperInfo) -> bool {
+    fn wallpaper_preset_matches(
+        preset: &str,
+        wp_info: &wallpaper::WallpaperInfo,
+        prefer_4k_alias: bool,
+    ) -> bool {
         if preset == "gradient" {
             return !wp_info.is_image || wp_info.source == "gradient";
         }
         let src = wp_info.source.as_str();
+        let is_sequoia = src.ends_with("sequoia_4k.jpg")
+            || src.ends_with("Sequoia4K.jpg")
+            || src.ends_with("sequoia.jpg")
+            || src.ends_with("sequoia.bmp")
+            || src.ends_with("sequoia.png");
         match preset {
-            "sequoia" => {
-                src.ends_with("sequoia.bmp")
-                    || src.ends_with("sequoia.png")
-                    || src.ends_with("sequoia.jpg")
-            }
+            "sequoia" => is_sequoia && !prefer_4k_alias,
             "sonoma" => {
-                src.ends_with("sonoma.bmp")
-                    || src.ends_with("sonoma_horizon.jpg")
+                src.ends_with("sonoma_horizon.jpg")
+                    || src.ends_with("sonoma.bmp")
                     || src.ends_with("alpine_sunset.jpg")
             }
-            "aurora" => src.ends_with("aurora.bmp") || src.ends_with("aurora_hd.jpg"),
-            "ocean" => src.ends_with("ocean.bmp") || src.ends_with("ocean_pacific.jpg"),
+            "aurora" => src.ends_with("aurora_hd.jpg") || src.ends_with("aurora.bmp"),
+            "ocean" => {
+                src.ends_with("ocean_pacific.jpg")
+                    || src.ends_with("ocean.bmp")
+                    || src.ends_with("ocean_wave.gif")
+            }
             "cupertino" => {
-                src.ends_with("cupertino.png")
+                src.ends_with("cupertino_alpine.jpg")
+                    || src.ends_with("wmos-linux.jpg")
+                    || src.ends_with("cupertino.png")
                     || src.ends_with("cupertino.bmp")
-                    || src.ends_with("cupertino_alpine.jpg")
             }
             "silk" => src.ends_with("ios18_silk.jpg") || src.ends_with("silk.jpg"),
-            "4k" => src.ends_with("sequoia_4k.jpg"),
+            "4k" => is_sequoia && prefer_4k_alias,
             _ => false,
         }
     }
@@ -11672,25 +11684,29 @@ impl SettingsApp {
             return String::from("Mesh");
         }
         let src = wp_info.source.as_str();
-        if src.ends_with("sequoia_4k.jpg") {
-            String::from("4K Master")
-        } else if src.ends_with("sequoia.bmp")
+        if src.ends_with("sequoia_4k.jpg") || src.ends_with("Sequoia4K.jpg") {
+            String::from("Sequoia 4K")
+        } else if src.ends_with("sequoia.jpg")
+            || src.ends_with("sequoia.bmp")
             || src.ends_with("sequoia.png")
-            || src.ends_with("sequoia.jpg")
         {
             String::from("Sequoia")
-        } else if src.ends_with("sonoma.bmp")
-            || src.ends_with("sonoma_horizon.jpg")
+        } else if src.ends_with("sonoma_horizon.jpg")
+            || src.ends_with("sonoma.bmp")
             || src.ends_with("alpine_sunset.jpg")
         {
             String::from("Sonoma")
-        } else if src.ends_with("aurora.bmp") || src.ends_with("aurora_hd.jpg") {
+        } else if src.ends_with("aurora_hd.jpg") || src.ends_with("aurora.bmp") {
             String::from("Aurora")
-        } else if src.ends_with("ocean.bmp") || src.ends_with("ocean_pacific.jpg") {
+        } else if src.ends_with("ocean_pacific.jpg")
+            || src.ends_with("ocean.bmp")
+            || src.ends_with("ocean_wave.gif")
+        {
             String::from("Ocean")
-        } else if src.ends_with("cupertino.png")
+        } else if src.ends_with("cupertino_alpine.jpg")
+            || src.ends_with("wmos-linux.jpg")
+            || src.ends_with("cupertino.png")
             || src.ends_with("cupertino.bmp")
-            || src.ends_with("cupertino_alpine.jpg")
         {
             String::from("Alpine")
         } else if src.ends_with("ios18_silk.jpg") || src.ends_with("silk.jpg") {
@@ -12113,6 +12129,7 @@ impl SettingsApp {
                 for (idx, &preset) in wallpaper::PRESETS.iter().enumerate() {
                     let (x0, y0, card_w, card_h) = Self::display_gallery_card_rect(px, pw, idx);
                     if mx >= x0 && mx < x0 + card_w && ly >= y0 && ly < y0 + card_h {
+                        self.selected_4k_alias = preset == "4k";
                         return Some(SettingsAction::SetWallpaper(preset));
                     }
                 }
@@ -12418,7 +12435,7 @@ impl SettingsApp {
                 ox + 14,
                 oy + ch.saturating_sub(22),
                 110,
-                "WMOS v76.0.0",
+                "WMOS v77.0.0",
                 pal.text_muted,
                 None,
             );
@@ -12630,7 +12647,11 @@ impl SettingsApp {
                 for (idx, &preset) in wallpaper::PRESETS.iter().enumerate() {
                     let (x0, rel_y, card_w, card_h) = Self::display_gallery_card_rect(px, pw, idx);
                     if let Some(y0) = vis_y(rel_y, card_h) {
-                        let sel = Self::wallpaper_preset_matches(preset, &wp_info);
+                        let sel = Self::wallpaper_preset_matches(
+                            preset,
+                            &wp_info,
+                            self.selected_4k_alias,
+                        );
                         let hov = !sel && self.is_hovered(x0, y0, card_w, card_h);
 
                         wallpaper::render_preset_swatch(fb, preset, x0, y0, card_w, card_h);
@@ -13380,7 +13401,7 @@ impl SettingsApp {
                     fb.fill_rounded_rect(px, about_y, pw, 66, 8, card_bg);
                     fb.draw_rounded_rect_outline(px, about_y, pw, 66, 8, pal.win_border);
                     let l1 = format!(
-                        "WMOS v76.0.0 Unified OS | {}x{} ({})",
+                        "WMOS v77.0.0 Unified OS | {}x{} ({})",
                         fb.width(),
                         fb.height(),
                         fb.resolution_tier()
@@ -13724,7 +13745,7 @@ impl SettingsApp {
     }
 }
 
-/// Aggregated v76.0.0 Apple Sequoia Core Productivity Suite Pro self-test.
+/// Aggregated v77.0.0 Apple Sequoia Core Productivity Suite Pro self-test.
 /// Verifies CalculatorApp (fixed-point decimal, unary %, Sci sqrt, Prog hex, History tape),
 /// NotepadApp (Find & Replace + Markdown checklist toggle + Smart Enter),
 /// FilesApp (Name/Size/Type sorting + Quick Look toggle),
@@ -13904,7 +13925,7 @@ pub fn productivity_apps_v69_selftest() -> bool {
     true
 }
 
-/// Built-in verification for WMOS v76.0.0 System Default Text Editor Pro (`NotepadApp`).
+/// Built-in verification for WMOS v77.0.0 System Default Text Editor Pro (`NotepadApp`).
 #[allow(dead_code)]
 pub fn text_editor_v70_selftest() -> bool {
     use crate::boot_info::FramebufferInfo;
@@ -14235,7 +14256,7 @@ pub fn text_editor_v70_selftest() -> bool {
     true
 }
 
-/// Built-in verification for WMOS v76.0.0 Settings Gallery Pro, Display Toggles & App Focus UX Polish.
+/// Built-in verification for WMOS v77.0.0 Settings Gallery Pro, Display Toggles & App Focus UX Polish.
 #[allow(dead_code)]
 pub fn apps_v73_selftest() -> bool {
     use crate::boot_info::FramebufferInfo;
@@ -14513,7 +14534,7 @@ pub fn apps_v73_selftest() -> bool {
     true
 }
 
-/// Built-in verification for WMOS v76.0.0 Suite SDF Icons, Finder PDF/Archive/AirDrop/Print
+/// Built-in verification for WMOS v77.0.0 Suite SDF Icons, Finder PDF/Archive/AirDrop/Print
 /// integration, Settings Pro panels (Audio Mixer, Disk Utility, Time Machine, Hot Corners,
 /// live Auth accounts), and dynamic per-app macOS Menu Bar metadata.
 #[allow(dead_code)]

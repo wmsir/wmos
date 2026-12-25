@@ -3768,7 +3768,7 @@ impl UiShellPlugin for ClassicPlugin {
             fb.draw_str(
                 24,
                 14,
-                "WMOS v76.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop | F6 Spaces",
+                "WMOS v77.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop | F6 Spaces",
                 ctx.pal.text_muted,
                 None,
             );
@@ -3932,7 +3932,7 @@ impl UiShellPlugin for TerminalPlugin {
         fb.draw_str(
             10,
             by + 7,
-            "WMOS v76.0.0 TTY | F2: Switch UI (macOS/iPadOS/iOS/Classic) | cmd: make / play --stream / space / backup / ca",
+            "WMOS v77.0.0 TTY | F2: Switch UI (macOS/iPadOS/iOS/Classic) | cmd: make / play --stream / space / backup / ca",
             ctx.pal.text_muted,
             None,
         );
@@ -4143,7 +4143,7 @@ pub fn set_tray_suite_indicators(airdrop_on: bool, recording: bool) {
     TRAY_RECORDING_ON.store(recording, Ordering::Relaxed);
 }
 
-/// Self-test verifying WMOS v76.0.0 continuous parabolic macOS Dock magnification, atomic feedback
+/// Self-test verifying WMOS v77.0.0 continuous parabolic macOS Dock magnification, atomic feedback
 /// & tray indicator state round-trips, iOS 18 Dynamic Island specular rim + Music widget rendering,
 /// and active vs inactive macOS window depth hierarchy.
 #[allow(dead_code)]

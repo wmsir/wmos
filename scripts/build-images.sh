@@ -469,84 +469,202 @@ for demo in hello fib_sort math_io; do
     rm -f "/tmp/wmos_c_${demo}.elf" /tmp/c_demo_io.txt
 done
 
-# Generate standards-compliant universal media sample suite (MP4 Baseline/High/HEVC, MKV, WebM, AVI, WAV, MP3, WebP, Progressive JPEG)
+# Generate standards-compliant universal studio media suite (MP4 Baseline/High/HEVC, MKV, WebM, AVI, WAV, MP3, WebP, Progressive JPEG)
 rm -rf dist/media
 mkdir -p dist/media
 if command -v ffmpeg >/dev/null 2>&1; then
-    echo "Generating universal sample media suite via ffmpeg"
-    ffmpeg -loglevel error -y -f lavfi -i testsrc2=duration=2:size=320x180:rate=12 \
-        -c:v libx264 -profile:v baseline -level 3.0 -pix_fmt yuv420p -g 12 -bf 0 -preset fast \
-        -movflags +faststart dist/media/demo_h264.mp4
-    ffmpeg -loglevel error -y -f lavfi -i smptebars=duration=1.5:size=320x180:rate=10 \
-        -c:v mjpeg -pix_fmt yuvj420p -q:v 6 -movflags +faststart dist/media/clip_mjpeg.mp4
-    ffmpeg -loglevel error -y -f lavfi -i testsrc=duration=1.5:size=240x160:rate=10 \
-        -f lavfi -i sine=frequency=523:duration=0.6:sample_rate=22050 \
-        -c:v mjpeg -pix_fmt yuvj420p -q:v 6 -c:a pcm_s16le -shortest dist/media/retro_mjpeg.avi
-    ffmpeg -loglevel error -y -f lavfi -i sine=frequency=659:duration=0.4:sample_rate=44100 \
+    echo "Generating studio sample media suite via ffmpeg"
+
+    # Musical stereo chord-progression arpeggios (Cmaj7 -> Am7 -> Fmaj7 -> G7 & Dm7 -> G7 -> Cmaj9 -> Am9)
+    SEQ_MELODY_L="(0.18*sin(2*PI*261.63*t)+0.13*sin(2*PI*329.63*t)+0.11*sin(2*PI*392.00*t)+0.09*sin(2*PI*493.88*t))*between(t,0,1)*(0.55+0.45*sin(PI*t))+(0.18*sin(2*PI*220.00*t)+0.13*sin(2*PI*261.63*t)+0.11*sin(2*PI*329.63*t)+0.09*sin(2*PI*392.00*t))*between(t,1,2)*(0.55+0.45*sin(PI*(t-1)))+(0.18*sin(2*PI*174.61*t)+0.13*sin(2*PI*220.00*t)+0.11*sin(2*PI*261.63*t)+0.09*sin(2*PI*329.63*t))*between(t,2,3)*(0.55+0.45*sin(PI*(t-2)))+(0.18*sin(2*PI*196.00*t)+0.13*sin(2*PI*246.94*t)+0.11*sin(2*PI*293.66*t)+0.09*sin(2*PI*349.23*t))*between(t,3,4.05)*(0.55+0.45*sin(PI*(t-3)))+0.16*sin(2*PI*(523.25*between(mod(t,1),0,0.25)+659.25*between(mod(t,1),0.25,0.5)+783.99*between(mod(t,1),0.5,0.75)+987.77*between(mod(t,1),0.75,1.0))*t)*exp(-4.5*mod(t,0.25))"
+    SEQ_MELODY_R="(0.17*sin(2*PI*262.10*t)+0.13*sin(2*PI*329.63*t)+0.11*sin(2*PI*392.60*t)+0.09*sin(2*PI*493.88*t))*between(t,0,1)*(0.55+0.45*sin(PI*t))+(0.17*sin(2*PI*220.40*t)+0.13*sin(2*PI*261.63*t)+0.11*sin(2*PI*330.10*t)+0.09*sin(2*PI*392.00*t))*between(t,1,2)*(0.55+0.45*sin(PI*(t-1)))+(0.17*sin(2*PI*174.95*t)+0.13*sin(2*PI*220.00*t)+0.11*sin(2*PI*262.05*t)+0.09*sin(2*PI*329.63*t))*between(t,2,3)*(0.55+0.45*sin(PI*(t-2)))+(0.17*sin(2*PI*196.40*t)+0.13*sin(2*PI*246.94*t)+0.11*sin(2*PI*294.15*t)+0.09*sin(2*PI*349.23*t))*between(t,3,4.05)*(0.55+0.45*sin(PI*(t-3)))+0.15*sin(2*PI*(659.25*between(mod(t,1),0,0.25)+783.99*between(mod(t,1),0.25,0.5)+987.77*between(mod(t,1),0.5,0.75)+1046.50*between(mod(t,1),0.75,1.0))*t)*exp(-4.5*mod(t,0.25))"
+    AUR_MELODY_L="(0.18*sin(2*PI*293.66*t)+0.13*sin(2*PI*349.23*t)+0.11*sin(2*PI*440.00*t)+0.09*sin(2*PI*523.25*t))*between(t,0,0.8)*(0.55+0.45*sin(PI*t/0.8))+(0.18*sin(2*PI*196.00*t)+0.13*sin(2*PI*246.94*t)+0.11*sin(2*PI*329.63*t)+0.09*sin(2*PI*392.00*t))*between(t,0.8,1.6)*(0.55+0.45*sin(PI*(t-0.8)/0.8))+(0.18*sin(2*PI*261.63*t)+0.13*sin(2*PI*329.63*t)+0.11*sin(2*PI*392.00*t)+0.09*sin(2*PI*587.33*t))*between(t,1.6,2.4)*(0.55+0.45*sin(PI*(t-1.6)/0.8))+(0.18*sin(2*PI*220.00*t)+0.13*sin(2*PI*261.63*t)+0.11*sin(2*PI*329.63*t)+0.09*sin(2*PI*493.88*t))*between(t,2.4,3.25)*(0.55+0.45*sin(PI*(t-2.4)/0.8))+0.16*sin(2*PI*(587.33*between(mod(t,0.8),0,0.2)+659.25*between(mod(t,0.8),0.2,0.4)+783.99*between(mod(t,0.8),0.4,0.6)+880.00*between(mod(t,0.8),0.6,0.8))*t)*exp(-5.0*mod(t,0.2))"
+    AUR_MELODY_R="(0.17*sin(2*PI*294.10*t)+0.13*sin(2*PI*349.23*t)+0.11*sin(2*PI*440.60*t)+0.09*sin(2*PI*523.25*t))*between(t,0,0.8)*(0.55+0.45*sin(PI*t/0.8))+(0.17*sin(2*PI*196.40*t)+0.13*sin(2*PI*246.94*t)+0.11*sin(2*PI*330.10*t)+0.09*sin(2*PI*392.00*t))*between(t,0.8,1.6)*(0.55+0.45*sin(PI*(t-0.8)/0.8))+(0.17*sin(2*PI*262.10*t)+0.13*sin(2*PI*329.63*t)+0.11*sin(2*PI*392.60*t)+0.09*sin(2*PI*587.33*t))*between(t,1.6,2.4)*(0.55+0.45*sin(PI*(t-1.6)/0.8))+(0.17*sin(2*PI*220.40*t)+0.13*sin(2*PI*261.63*t)+0.11*sin(2*PI*330.10*t)+0.09*sin(2*PI*493.88*t))*between(t,2.4,3.25)*(0.55+0.45*sin(PI*(t-2.4)/0.8))+0.15*sin(2*PI*(659.25*between(mod(t,0.8),0,0.2)+783.99*between(mod(t,0.8),0.2,0.4)+880.00*between(mod(t,0.8),0.4,0.6)+1046.50*between(mod(t,0.8),0.6,0.8))*t)*exp(-5.0*mod(t,0.2))"
+    CHIME_L="(0.22*sin(2*PI*523.25*t)+0.18*sin(2*PI*659.25*t)+0.15*sin(2*PI*783.99*t)+0.12*sin(2*PI*987.77*t))*exp(-3.2*t)"
+    CHIME_R="(0.22*sin(2*PI*523.80*t)+0.18*sin(2*PI*659.25*t)+0.15*sin(2*PI*784.60*t)+0.12*sin(2*PI*1046.50*t))*exp(-3.2*t)"
+
+    # Built-in H.264 Baseline MP4 with Ken Burns cinema pan over sequoia_4k.jpg + stereo MP3 audio track
+    if [[ -f "kernel/assets/sequoia_4k.jpg" ]]; then
+        ffmpeg -loglevel error -y \
+            -loop 1 -framerate 12 -t 2.5 -i kernel/assets/sequoia_4k.jpg \
+            -f lavfi -i "aevalsrc='${SEQ_MELODY_L}|${SEQ_MELODY_R}':s=44100:d=2.5" \
+            -vf "scale=420:236:force_original_aspect_ratio=increase:flags=lanczos,crop=320:180:x='trunc((iw-320)*t/2.5)':y='trunc((ih-180)*0.45+10*sin(t))'" \
+            -af "afade=t=in:st=0:d=0.12,afade=t=out:st=2.25:d=0.25" \
+            -c:v libx264 -profile:v baseline -level 3.0 -pix_fmt yuv420p -g 12 -bf 0 -preset fast -crf 26 \
+            -c:a libmp3lame -b:a 96k -ar 44100 -ac 2 \
+            -shortest -movflags +faststart dist/media/demo_h264.mp4
+    else
+        ffmpeg -loglevel error -y \
+            -f lavfi -i color=c=#1e293b:size=320x180:duration=2.5:rate=12 \
+            -f lavfi -i "aevalsrc='${SEQ_MELODY_L}|${SEQ_MELODY_R}':s=44100:d=2.5" \
+            -af "afade=t=in:st=0:d=0.12,afade=t=out:st=2.25:d=0.25" \
+            -c:v libx264 -profile:v baseline -level 3.0 -pix_fmt yuv420p -g 12 -bf 0 -preset fast \
+            -c:a libmp3lame -b:a 96k -ar 44100 -ac 2 \
+            -shortest -movflags +faststart dist/media/demo_h264.mp4
+    fi
+
+    # Built-in MJPEG MP4 with Ken Burns cinema pan over aurora_borealis.jpg + stereo MP3 audio track
+    if [[ -f "kernel/assets/aurora_borealis.jpg" ]]; then
+        ffmpeg -loglevel error -y \
+            -loop 1 -framerate 10 -t 2.2 -i kernel/assets/aurora_borealis.jpg \
+            -f lavfi -i "aevalsrc='${AUR_MELODY_L}|${AUR_MELODY_R}':s=44100:d=2.2" \
+            -vf "scale=420:236:force_original_aspect_ratio=increase:flags=lanczos,crop=320:180:x='trunc((iw-320)*(1-t/2.2))':y='trunc((ih-180)*0.40)'" \
+            -af "afade=t=in:st=0:d=0.12,afade=t=out:st=1.95:d=0.25" \
+            -map_metadata -1 -c:v mjpeg -pix_fmt yuvj420p -q:v 5 \
+            -c:a libmp3lame -b:a 96k -ar 44100 -ac 2 \
+            -shortest -movflags +faststart dist/media/clip_mjpeg.mp4
+    else
+        ffmpeg -loglevel error -y \
+            -f lavfi -i color=c=#0f172a:size=320x180:duration=2.2:rate=10 \
+            -f lavfi -i "aevalsrc='${AUR_MELODY_L}|${AUR_MELODY_R}':s=44100:d=2.2" \
+            -af "afade=t=in:st=0:d=0.12,afade=t=out:st=1.95:d=0.25" \
+            -map_metadata -1 -c:v mjpeg -pix_fmt yuvj420p -q:v 5 \
+            -c:a libmp3lame -b:a 96k -ar 44100 -ac 2 \
+            -shortest -movflags +faststart dist/media/clip_mjpeg.mp4
+    fi
+
+    # Built-in RIFF AVI (Ken Burns over ocean_pacific.jpg + musical stereo PCM)
+    if [[ -f "kernel/assets/ocean_pacific.jpg" ]]; then
+        ffmpeg -loglevel error -y \
+            -loop 1 -framerate 10 -t 1.5 -i kernel/assets/ocean_pacific.jpg \
+            -f lavfi -i "aevalsrc='${SEQ_MELODY_L}|${SEQ_MELODY_R}':s=22050:d=1.5" \
+            -vf "scale=320:214:force_original_aspect_ratio=increase:flags=lanczos,crop=240:160:x='trunc((iw-240)*t/1.5)':y='trunc((ih-160)*0.5)'" \
+            -af "afade=t=in:st=0:d=0.08,afade=t=out:st=1.3:d=0.2" \
+            -map_metadata -1 -c:v mjpeg -pix_fmt yuvj420p -q:v 6 -c:a pcm_s16le -ac 2 -shortest dist/media/retro_mjpeg.avi
+    else
+        ffmpeg -loglevel error -y \
+            -f lavfi -i color=c=#0c4a6e:size=240x160:duration=1.5:rate=10 \
+            -f lavfi -i "aevalsrc='${SEQ_MELODY_L}|${SEQ_MELODY_R}':s=22050:d=1.5" \
+            -c:v mjpeg -pix_fmt yuvj420p -q:v 6 -c:a pcm_s16le -ac 2 -shortest dist/media/retro_mjpeg.avi
+    fi
+
+    # Built-in Studio WAV Chime (44100 Hz stereo PCM)
+    ffmpeg -loglevel error -y \
+        -f lavfi -i "aevalsrc='${CHIME_L}|${CHIME_R}':s=44100:d=0.6" \
         -ac 2 -c:a pcm_s16le dist/media/chime.wav
 
-    # Universal plugin formats: H.264 High Profile + AAC (3.6s multi-window streamable), H.265/HEVC + AAC, Matroska MKV, WebM VP9+Opus, MP3, WebP, Progressive JPEG
-    ffmpeg -loglevel error -y -f lavfi -i testsrc2=duration=3.6:size=320x180:rate=10 \
-        -f lavfi -i sine=frequency=587:duration=3.6:sample_rate=44100 \
-        -c:v libx264 -profile:v high -level 3.1 -pix_fmt yuv420p -g 10 -bf 2 -preset fast \
-        -c:a aac -b:a 96k -ac 2 -shortest -movflags +faststart dist/media/high_aac.mp4
-    ffmpeg -loglevel error -y -f lavfi -i smptebars=duration=1.0:size=240x144:rate=8 \
-        -f lavfi -i sine=frequency=440:duration=0.6:sample_rate=44100 \
-        -c:v libx265 -preset ultrafast -pix_fmt yuv420p -tag:v hvc1 \
-        -c:a aac -b:a 96k -ac 2 -shortest -movflags +faststart dist/media/hevc_clip.mp4
-    ffmpeg -loglevel error -y -f lavfi -i testsrc=duration=1.0:size=240x144:rate=8 \
-        -f lavfi -i sine=frequency=523:duration=0.6:sample_rate=44100 \
-        -c:v libx264 -profile:v high -pix_fmt yuv420p -bf 2 -preset fast \
-        -c:a aac -b:a 96k -ac 2 -shortest dist/media/cinema.mkv
-    ffmpeg -loglevel error -y -f lavfi -i smptebars=duration=1.0:size=240x144:rate=8 \
-        -f lavfi -i sine=frequency=659:duration=0.6:sample_rate=48000 \
-        -c:v libvpx-vp9 -speed 8 -b:v 200k -pix_fmt yuv420p \
-        -c:a libopus -b:a 64k -ac 2 -shortest dist/media/web_vp9.webm
-    # Rich stereo MP3 tracks with ID3v2.3 metadata & studio JPEG album cover art (APIC)
-    if [ -f kernel/assets/album_sequoia_nocturne.jpg ]; then
-        cp kernel/assets/album_sequoia_nocturne.jpg dist/media/_cover.jpg
+    # Universal plugin formats: H.264 High Profile + AAC (3.6s multi-window streamable), H.265/HEVC + AAC, Matroska MKV, WebM VP9+Opus
+    if [[ -f "kernel/assets/sonoma_horizon.jpg" ]]; then
+        ffmpeg -loglevel error -y \
+            -loop 1 -framerate 10 -t 3.6 -i kernel/assets/sonoma_horizon.jpg \
+            -f lavfi -i "aevalsrc='${SEQ_MELODY_L}|${SEQ_MELODY_R}':s=44100:d=3.6" \
+            -vf "scale=420:236:force_original_aspect_ratio=increase:flags=lanczos,crop=320:180:x='trunc((iw-320)*t/3.6)':y='trunc((ih-180)*0.45)'" \
+            -af "afade=t=in:st=0:d=0.12,afade=t=out:st=3.35:d=0.25" \
+            -c:v libx264 -profile:v high -level 3.1 -pix_fmt yuv420p -g 10 -bf 2 -preset fast -crf 26 \
+            -c:a aac -b:a 96k -ac 2 -shortest -movflags +faststart dist/media/high_aac.mp4
     else
-        ffmpeg -loglevel error -y -f lavfi -i testsrc2=size=240x240:duration=0.2:rate=5 -vframes 1 \
-            -q:v 4 dist/media/_cover.jpg
+        ffmpeg -loglevel error -y \
+            -f lavfi -i color=c=#312e81:size=320x180:duration=3.6:rate=10 \
+            -f lavfi -i "aevalsrc='${SEQ_MELODY_L}|${SEQ_MELODY_R}':s=44100:d=3.6" \
+            -c:v libx264 -profile:v high -level 3.1 -pix_fmt yuv420p -g 10 -bf 2 -preset fast \
+            -c:a aac -b:a 96k -ac 2 -shortest -movflags +faststart dist/media/high_aac.mp4
+    fi
+
+    if [[ -f "kernel/assets/cupertino_alpine.jpg" ]]; then
+        ffmpeg -loglevel error -y \
+            -loop 1 -framerate 8 -t 1.2 -i kernel/assets/cupertino_alpine.jpg \
+            -f lavfi -i "aevalsrc='${AUR_MELODY_L}|${AUR_MELODY_R}':s=44100:d=1.2" \
+            -vf "scale=320:192:force_original_aspect_ratio=increase:flags=lanczos,crop=240:144:x='trunc((iw-240)*t/1.2)':y='trunc((ih-144)*0.45)'" \
+            -af "afade=t=in:st=0:d=0.08,afade=t=out:st=1.0:d=0.2" \
+            -c:v libx265 -preset ultrafast -pix_fmt yuv420p -tag:v hvc1 \
+            -c:a aac -b:a 96k -ac 2 -shortest -movflags +faststart dist/media/hevc_clip.mp4
+    else
+        ffmpeg -loglevel error -y \
+            -f lavfi -i color=c=#1e3a8a:size=240x144:duration=1.2:rate=8 \
+            -f lavfi -i "aevalsrc='${AUR_MELODY_L}|${AUR_MELODY_R}':s=44100:d=1.2" \
+            -c:v libx265 -preset ultrafast -pix_fmt yuv420p -tag:v hvc1 \
+            -c:a aac -b:a 96k -ac 2 -shortest -movflags +faststart dist/media/hevc_clip.mp4
+    fi
+
+    if [[ -f "kernel/assets/sequoia_4k.jpg" ]]; then
+        ffmpeg -loglevel error -y \
+            -loop 1 -framerate 8 -t 1.2 -i kernel/assets/sequoia_4k.jpg \
+            -f lavfi -i "aevalsrc='${SEQ_MELODY_L}|${SEQ_MELODY_R}':s=44100:d=1.2" \
+            -vf "scale=320:192:force_original_aspect_ratio=increase:flags=lanczos,crop=240:144:x='trunc((iw-240)*(1-t/1.2))':y='trunc((ih-144)*0.5)'" \
+            -af "afade=t=in:st=0:d=0.08,afade=t=out:st=1.0:d=0.2" \
+            -c:v libx264 -profile:v high -pix_fmt yuv420p -bf 2 -preset fast -crf 26 \
+            -c:a aac -b:a 96k -ac 2 -shortest dist/media/cinema.mkv
+    else
+        ffmpeg -loglevel error -y \
+            -f lavfi -i color=c=#172554:size=240x144:duration=1.2:rate=8 \
+            -f lavfi -i "aevalsrc='${SEQ_MELODY_L}|${SEQ_MELODY_R}':s=44100:d=1.2" \
+            -c:v libx264 -profile:v high -pix_fmt yuv420p -bf 2 -preset fast \
+            -c:a aac -b:a 96k -ac 2 -shortest dist/media/cinema.mkv
+    fi
+
+    if [[ -f "kernel/assets/ocean_pacific.jpg" ]]; then
+        ffmpeg -loglevel error -y \
+            -loop 1 -framerate 8 -t 1.2 -i kernel/assets/ocean_pacific.jpg \
+            -f lavfi -i "aevalsrc='${AUR_MELODY_L}|${AUR_MELODY_R}':s=48000:d=1.2" \
+            -vf "scale=320:192:force_original_aspect_ratio=increase:flags=lanczos,crop=240:144:x='trunc((iw-240)*t/1.2)':y='trunc((ih-144)*0.5)'" \
+            -af "afade=t=in:st=0:d=0.08,afade=t=out:st=1.0:d=0.2" \
+            -c:v libvpx-vp9 -speed 8 -b:v 200k -pix_fmt yuv420p \
+            -c:a libopus -b:a 64k -ac 2 -shortest dist/media/web_vp9.webm
+    else
+        ffmpeg -loglevel error -y \
+            -f lavfi -i color=c=#0f766e:size=240x144:duration=1.2:rate=8 \
+            -f lavfi -i "aevalsrc='${AUR_MELODY_L}|${AUR_MELODY_R}':s=48000:d=1.2" \
+            -c:v libvpx-vp9 -speed 8 -b:v 200k -pix_fmt yuv420p \
+            -c:a libopus -b:a 64k -ac 2 -shortest dist/media/web_vp9.webm
+    fi
+
+    # Rich musical stereo MP3 tracks with ID3v2.3 metadata & compact crisp studio cover art (APIC)
+    if [[ -f "kernel/assets/album_sequoia_nocturne.jpg" ]]; then
+        ffmpeg -loglevel error -y -i kernel/assets/album_sequoia_nocturne.jpg \
+            -vf "scale=224:224:force_original_aspect_ratio=increase:flags=lanczos,crop=224:224" \
+            -map_metadata -1 -frames:v 1 -q:v 8 dist/media/_cover.jpg
+    else
+        ffmpeg -loglevel error -y -f lavfi -i color=c=#1e293b:size=224x224:duration=0.2:rate=5 -vframes 1 \
+            -q:v 6 dist/media/_cover.jpg
     fi
     ffmpeg -loglevel error -y \
-        -f lavfi -i "aevalsrc=0.32*sin(2*PI*261.63*t)+0.24*sin(2*PI*329.63*t)+0.20*sin(2*PI*392.00*t)+0.14*sin(2*PI*523.25*t):s=44100:d=2.2" \
+        -f lavfi -i "aevalsrc='${SEQ_MELODY_L}|${SEQ_MELODY_R}':s=44100:d=4.0" \
         -i dist/media/_cover.jpg \
-        -map 0:a -map 1:v -ac 2 -c:a libmp3lame -b:a 128k -c:v copy -id3v2_version 3 \
+        -map 0:a -map 1:v \
+        -af "afade=t=in:st=0:d=0.15,afade=t=out:st=3.75:d=0.25" \
+        -ac 2 -c:a libmp3lame -b:a 128k -c:v copy -id3v2_version 3 \
         -metadata title="Sequoia Nocturne" -metadata artist="WMOS Studio" -metadata album="WMOS Studio Originals" -metadata date="2026" \
         -metadata:s:v title="Album cover" -metadata:s:v comment="Cover (front)" \
         dist/media/music.mp3
     rm -f dist/media/_cover.jpg
-    if [ -f kernel/assets/aurora_borealis.jpg ]; then
+
+    if [[ -f "kernel/assets/aurora_borealis.jpg" ]]; then
         ffmpeg -loglevel error -y -i kernel/assets/aurora_borealis.jpg \
-            -vf "scale=640:640:force_original_aspect_ratio=increase:flags=lanczos,crop=640:640" \
-            -frames:v 1 -q:v 3 dist/media/_cover_aurora.jpg
+            -vf "scale=224:224:force_original_aspect_ratio=increase:flags=lanczos,crop=224:224" \
+            -map_metadata -1 -frames:v 1 -q:v 8 dist/media/_cover_aurora.jpg
         ffmpeg -loglevel error -y \
-            -f lavfi -i "aevalsrc=0.30*sin(2*PI*440.0*t)+0.25*sin(2*PI*554.37*t)+0.20*sin(2*PI*659.25*t):s=44100:d=1.6" \
+            -f lavfi -i "aevalsrc='${AUR_MELODY_L}|${AUR_MELODY_R}':s=44100:d=3.2" \
             -i dist/media/_cover_aurora.jpg \
-            -map 0:a -map 1:v -ac 2 -c:a libmp3lame -b:a 128k -c:v copy -id3v2_version 3 \
-            -metadata title="Aurora Pulse" -metadata artist="WMOS Synth" -metadata album="WMOS Studio Originals" -metadata date="2026" \
+            -map 0:a -map 1:v \
+            -af "afade=t=in:st=0:d=0.12,afade=t=out:st=2.95:d=0.25" \
+            -ac 2 -c:a libmp3lame -b:a 128k -c:v copy -id3v2_version 3 \
+            -metadata title="Aurora Chill" -metadata artist="WMOS Synth" -metadata album="WMOS Studio Originals" -metadata date="2026" \
             -metadata:s:v title="Album cover" -metadata:s:v comment="Cover (front)" \
             dist/media/aurora_chill.mp3
         rm -f dist/media/_cover_aurora.jpg
     else
         ffmpeg -loglevel error -y \
-            -f lavfi -i "aevalsrc=0.30*sin(2*PI*440.0*t)+0.25*sin(2*PI*554.37*t)+0.20*sin(2*PI*659.25*t):s=44100:d=1.6" \
+            -f lavfi -i "aevalsrc='${AUR_MELODY_L}|${AUR_MELODY_R}':s=44100:d=3.2" \
+            -af "afade=t=in:st=0:d=0.12,afade=t=out:st=2.95:d=0.25" \
             -ac 2 -c:a libmp3lame -b:a 128k -id3v2_version 3 \
-            -metadata title="Aurora Pulse" -metadata artist="WMOS Synth" -metadata album="WMOS Studio Originals" -metadata date="2026" \
+            -metadata title="Aurora Chill" -metadata artist="WMOS Synth" -metadata album="WMOS Studio Originals" -metadata date="2026" \
             dist/media/aurora_chill.mp3
     fi
-    ffmpeg -loglevel error -y -f lavfi -i sine=frequency=523:duration=0.6:sample_rate=48000 \
+
+    ffmpeg -loglevel error -y \
+        -f lavfi -i "aevalsrc='${CHIME_L}|${CHIME_R}':s=48000:d=0.8" \
         -ac 2 -c:a libopus -b:a 64k dist/media/tone.ogg
-    if [ -f kernel/assets/ocean_pacific.jpg ]; then
+
+    if [[ -f "kernel/assets/ocean_pacific.jpg" ]]; then
         ffmpeg -loglevel error -y -i kernel/assets/ocean_pacific.jpg \
             -vf "scale=1280:720:flags=lanczos" -frames:v 1 \
             -c:v libwebp -quality 90 dist/media/photo_pro.webp
     else
-        ffmpeg -loglevel error -y -f lavfi -i testsrc2=duration=0.2:size=320x180:rate=5 -vframes 1 \
+        ffmpeg -loglevel error -y -f lavfi -i color=c=#0284c7:duration=0.2:size=320x180:rate=5 -vframes 1 \
             -c:v libwebp -quality 82 dist/media/photo_pro.webp
     fi
-    if [ -f kernel/assets/cupertino_alpine.jpg ]; then
+
+    if [[ -f "kernel/assets/cupertino_alpine.jpg" ]]; then
         if command -v cjpeg >/dev/null 2>&1; then
             ffmpeg -loglevel error -y -i kernel/assets/cupertino_alpine.jpg \
                 -vf "scale=1280:720:flags=lanczos" -frames:v 1 \
@@ -557,10 +675,10 @@ if command -v ffmpeg >/dev/null 2>&1; then
                 -q:v 3 dist/media/prog_photo.jpg
         fi
     elif command -v cjpeg >/dev/null 2>&1; then
-        ffmpeg -loglevel error -y -f lavfi -i smptebars=duration=0.2:size=320x180:rate=5 -vframes 1 \
+        ffmpeg -loglevel error -y -f lavfi -i color=c=#1e40af:duration=0.2:size=320x180:rate=5 -vframes 1 \
             -f image2pipe -vcodec ppm - | cjpeg -progressive -quality 85 > dist/media/prog_photo.jpg
     else
-        ffmpeg -loglevel error -y -f lavfi -i smptebars=duration=0.2:size=320x180:rate=5 -vframes 1 \
+        ffmpeg -loglevel error -y -f lavfi -i color=c=#1e40af:duration=0.2:size=320x180:rate=5 -vframes 1 \
             -q:v 4 dist/media/prog_photo.jpg
     fi
 
@@ -613,7 +731,7 @@ fi
 # and extract authoritative Mozilla NSS WebPKI Root CA index (/disk/certs/roots.idx + roots.pem)
 python3 - <<'PY'
 import base64, hashlib, os, re, struct
-meta = b"vendor=intel-iwlwifi-ref\nversion=76.0.0\narch=x86_64\n"
+meta = b"vendor=intel-iwlwifi-ref\nversion=77.0.0\narch=x86_64\n"
 payload = b"WMOS-80211-FW-REF-MICROCODE-TLV-V42" + bytes(range(64))
 digest = hashlib.sha256(payload).digest()
 blob = b"WMOSFW1\x00" + struct.pack("<II", len(meta), len(payload)) + digest + meta + payload
@@ -667,7 +785,7 @@ print(f"Extracted {len(seen)} authoritative WebPKI Root CAs -> dist/roots.idx & 
 
 # Generate extended Chinese Pinyin IME disk dictionary (/disk/ime/pinyin.dict)
 ime_dict = [
-    "# WMOS v76.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
+    "# WMOS v77.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
     "shangyong=商用,商业,使用\n",
     "weimeng=威梦,威梦系统\n",
     "neicheng=内核,内存\n",
@@ -755,7 +873,7 @@ echo "${DISK_BUILD_OUT}" | grep -qF "WMOS_BUILD_LINUX_CHROME_DRY_RUN_OK"
 
 # Build hybrid BIOS + UEFI ISO (dist/wmos.iso)
 rm -rf iso_root
-mkdir -p iso_root/boot/limine iso_root/EFI/BOOT iso_root/bin iso_root/lib iso_root/fonts iso_root/firmware iso_root/certs iso_root/ime iso_root/apps iso_root/plugins iso_root/sdk/include
+mkdir -p iso_root/boot/limine iso_root/EFI/BOOT iso_root/bin iso_root/lib iso_root/fonts iso_root/firmware iso_root/certs iso_root/ime iso_root/apps iso_root/plugins iso_root/Media iso_root/sdk/include
 
 cp "${KERNEL_BIN}" iso_root/boot/wmos-kernel
 cp boot/limine.conf iso_root/boot/limine/limine.conf
@@ -795,6 +913,11 @@ cp dist/tcc.elf iso_root/bin/tcc.elf
 cp dist/wmos_ffdec.elf iso_root/plugins/wmos_ffdec.elf
 cp dist/sdk/crt0.o dist/sdk/libwmos.a dist/sdk/libtcc1.a iso_root/sdk/
 cp dist/sdk/include/*.h iso_root/sdk/include/
+for mf in music.mp3 aurora_chill.mp3 demo_h264.mp4 clip_mjpeg.mp4; do
+    if [[ -f "dist/media/${mf}" ]]; then
+        cp "dist/media/${mf}" "iso_root/Media/${mf}"
+    fi
+done
 
 rm -f dist/wmos.iso
 xorriso -as mkisofs \

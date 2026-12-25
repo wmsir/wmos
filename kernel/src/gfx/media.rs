@@ -26,6 +26,8 @@ const H264_TMP_OUT: &str = "/tmp/wmos_vdec.wmv1";
 const H264_TMP_FS: &str = "tmp/wmos_vdec.wmv1";
 const MP3_TMP_OUT: &str = "/tmp/wmos_adec.wma1";
 const MP3_TMP_FS: &str = "tmp/wmos_adec.wma1";
+const MP4_AUD_TMP_OUT: &str = "/tmp/wmos_mp4_aud.mp3";
+const MP4_AUD_TMP_FS: &str = "tmp/wmos_mp4_aud.mp3";
 const FFDEC_TMP_OUT: &str = "/tmp/wmos_vdec.wmv2";
 const FFDEC_TMP_FS: &str = "tmp/wmos_vdec.wmv2";
 const MAX_VIDEO_W: usize = 480;
@@ -255,12 +257,7 @@ pub fn is_media_file(path: &str) -> bool {
 }
 
 pub fn h264_decoder_available() -> bool {
-    fs::list_disk()
-        .iter()
-        .any(|f| f.name.eq_ignore_ascii_case(H264_ELF_DISK))
-        || fs::list()
-            .iter()
-            .any(|f| f.name.eq_ignore_ascii_case(H264_ELF_RAM))
+    fs::file_size(H264_ELF_DISK).is_some() || fs::file_size(H264_ELF_RAM).is_some()
 }
 
 fn load_h264_decoder_elf() -> Option<Vec<u8>> {
@@ -275,11 +272,31 @@ fn load_mp3_decoder_elf() -> Option<Vec<u8>> {
     fs::read(MP3_ELF_DISK).or_else(|| fs::read(MP3_ELF_RAM))
 }
 
+/// Returns `true` when `bytes` begins with a valid MPEG-1/2/2.5 Layer I-III frame sync (`0xFF 0xE0..`, excluding ADTS AAC).
+pub fn is_mpeg_audio_sync(bytes: &[u8]) -> bool {
+    if bytes.len() < 2 || bytes[0] != 0xFF || (bytes[1] & 0xE0) != 0xE0 {
+        return false;
+    }
+    let ver = (bytes[1] >> 3) & 0x03;
+    let layer = (bytes[1] >> 1) & 0x03;
+    if ver == 1 || layer == 0 {
+        return false;
+    }
+    if bytes.len() >= 4 {
+        let br_idx = (bytes[2] >> 4) & 0x0F;
+        let sr_idx = (bytes[2] >> 2) & 0x03;
+        if br_idx == 0x0F || sr_idx == 0x03 {
+            return false;
+        }
+    }
+    true
+}
+
 fn is_mp3_bytes(data: &[u8]) -> bool {
     if data.len() >= 10 && &data[0..3] == b"ID3" {
         return true;
     }
-    data.len() >= 4 && data[0] == 0xFF && (data[1] & 0xE0) == 0xE0
+    is_mpeg_audio_sync(data)
 }
 
 fn decode_id3_text(raw: &[u8]) -> String {
@@ -559,7 +576,25 @@ fn decode_mp3_native(abs_path: &str, data: &[u8], file_bytes: usize) -> Result<D
 }
 
 fn normalize_fs_path(path: &str) -> String {
-    String::from(path.trim().trim_start_matches('/'))
+    let trimmed = path.trim();
+    let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
+        format!("home/wmos/{}", rest)
+    } else if trimmed == "~" {
+        String::from("home/wmos")
+    } else {
+        String::from(trimmed)
+    };
+    let mut out = String::new();
+    for seg in expanded.trim_matches('/').split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('/');
+        }
+        out.push_str(seg);
+    }
+    out
 }
 
 fn compute_waveform(samples: &[i16], channels: u16) -> Vec<u8> {
@@ -917,6 +952,55 @@ fn extract_mp4_pcm_audio(data: &[u8], trk: &Mp4TrackMeta) -> Option<AudioTrack> 
         waveform,
         meta: AudioMetadata::default(),
     })
+}
+
+/// Extracts PCM (`sowt`/`twos`/`lpcm`/`raw `) OR embedded MP3 (`.mp3` / `mp4a` with MPEG sync) audio tracks from ISO BMFF MP4.
+fn extract_mp4_audio_track(data: &[u8], trk: &Mp4TrackMeta) -> Option<AudioTrack> {
+    if let Some(pcm) = extract_mp4_pcm_audio(data, trk) {
+        return Some(pcm);
+    }
+
+    let is_mp3_codec = trk.codec == ".mp3" || trk.codec == "mp4a";
+    if !is_mp3_codec || !mp3_decoder_available() {
+        return None;
+    }
+
+    let ranges = trk.sample_ranges(data.len());
+    if ranges.is_empty() {
+        return None;
+    }
+
+    let has_mpeg_sync = trk.codec == ".mp3"
+        || ranges
+            .iter()
+            .take(3)
+            .any(|&(off, sz)| sz >= 4 && is_mpeg_audio_sync(&data[off..off + sz]));
+    if !has_mpeg_sync {
+        return None;
+    }
+
+    const MAX_MP4_MP3_BYTES: usize = 2 * 1024 * 1024;
+    let mut mp3_bytes = Vec::new();
+    for (off, sz) in ranges {
+        if mp3_bytes.len() >= MAX_MP4_MP3_BYTES {
+            break;
+        }
+        let take = sz.min(MAX_MP4_MP3_BYTES - mp3_bytes.len());
+        mp3_bytes.extend_from_slice(&data[off..off + take]);
+    }
+    if mp3_bytes.len() < 4 {
+        return None;
+    }
+
+    if fs::write(MP4_AUD_TMP_FS, &mp3_bytes).is_err() {
+        return None;
+    }
+    let decoded = decode_mp3_native(MP4_AUD_TMP_OUT, &mp3_bytes, mp3_bytes.len());
+    let _ = fs::remove(MP4_AUD_TMP_FS);
+    match decoded {
+        Ok(DecodedMedia::Audio { audio, .. }) => Some(audio),
+        _ => None,
+    }
 }
 
 // ============================================================================
@@ -1817,7 +1901,14 @@ pub fn decode_path_ex(path: &str, max_frames: usize, start_ms: u32) -> Result<De
     // 1. MP4 / MOV / M4V / 3GP
     if ext == "mp4" || ext == "mov" || ext == "m4v" || ext == "3gp" || (data.len() >= 12 && &data[4..8] == b"ftyp") {
         let (v_opt, a_opt) = parse_mp4_tracks(&data);
-        let audio_track = a_opt.as_ref().and_then(|a| extract_mp4_pcm_audio(&data, a));
+        let audio_track = a_opt.as_ref().and_then(|a| extract_mp4_audio_track(&data, a));
+        let audio_label_decoded = a_opt.as_ref().map_or("PCM", |a| {
+            if a.codec == ".mp3" || a.codec == "mp4a" {
+                "MP3"
+            } else {
+                "PCM"
+            }
+        });
         let has_compressed_audio = a_opt.as_ref().map_or(false, |a| {
             audio_track.is_none() && !a.codec.is_empty() && a.codec != "none"
         });
@@ -1876,7 +1967,7 @@ pub fn decode_path_ex(path: &str, max_frames: usize, start_ms: u32) -> Result<De
                         frame_count: frames.len(),
                         duration_ms: dur_ms,
                         audio_codec: if audio_track.is_some() {
-                            String::from("PCM")
+                            String::from(audio_label_decoded)
                         } else {
                             a_opt.map(|a| a.codec).unwrap_or_else(|| String::from("none"))
                         },
@@ -1954,7 +2045,11 @@ pub fn decode_path_ex(path: &str, max_frames: usize, start_ms: u32) -> Result<De
             fps,
             frame_count: frames.len(),
             duration_ms: dur_ms,
-            audio_codec: if audio_track.is_some() { String::from("PCM") } else { String::from("none") },
+            audio_codec: if audio_track.is_some() {
+                String::from(audio_label_decoded)
+            } else {
+                String::from("none")
+            },
             sample_rate: audio_track.as_ref().map_or(0, |a| a.sample_rate),
             channels: audio_track.as_ref().map_or(0, |a| a.channels),
             file_bytes,
@@ -2236,20 +2331,37 @@ pub fn start_audio_stream(track: &AudioTrack, loop_enabled: bool) -> Result<audi
     Ok(st)
 }
 
-/// Scans `/disk/Media/`, `/home/wmos/Movies/`, `/home/wmos/Pictures/`, `/home/wmos/Downloads/`, and `/disk/`
-/// returning all playable videos, photos, and audio clips sorted by category & name.
-pub fn list_library() -> Vec<MediaLibraryEntry> {
-    let mut entries = Vec::new();
+/// Scans `/home/wmos/Videos/`, `/home/wmos/Movies/`, `/home/wmos/Music/`, `/disk/Media/`,
+/// `/home/wmos/Pictures/`, `/home/wmos/Downloads/`, and `/disk/` returning playable media
+/// sorted with built-in `.mp4` videos and `.mp3` music first (including on 0-disk Live ISO boots).
+pub fn scan_library() -> Vec<MediaLibraryEntry> {
+    let mut entries: Vec<MediaLibraryEntry> = Vec::new();
     let mut all = fs::list();
     all.extend(fs::list_disk());
+
     for f in all {
         if f.name.starts_with(".Trash/")
             || f.name.starts_with("tmp/")
+            || f.name.starts_with("bin/")
             || f.name.starts_with("disk/bin/")
+            || f.name.starts_with("plugins/")
             || f.name.starts_with("disk/plugins/")
+            || f.name.starts_with("sdk/")
             || f.name.starts_with("disk/sdk/")
-            || f.name.starts_with("disk/lib/")
             || f.name.starts_with("lib/")
+            || f.name.starts_with("disk/lib/")
+            || f.name.starts_with("fonts/")
+            || f.name.starts_with("disk/fonts/")
+            || f.name.starts_with("certs/")
+            || f.name.starts_with("disk/certs/")
+            || f.name.starts_with("firmware/")
+            || f.name.starts_with("disk/firmware/")
+            || f.name.starts_with("ime/")
+            || f.name.starts_with("disk/ime/")
+            || f.name.starts_with("boot/")
+            || f.name.starts_with("disk/boot/")
+            || f.name.starts_with("EFI/")
+            || f.name.starts_with("disk/EFI/")
         {
             continue;
         }
@@ -2258,29 +2370,254 @@ pub fn list_library() -> Vec<MediaLibraryEntry> {
             continue;
         };
         let leaf = String::from(f.name.rsplit('/').next().unwrap_or(&f.name));
-        if ext == "gif" && (leaf.contains("anim") || f.name.contains("Media/") || f.name.contains("Movies/")) {
+        if ext == "gif"
+            && (leaf.contains("anim")
+                || f.name.contains("Media/")
+                || f.name.contains("Movies/")
+                || f.name.contains("Videos/"))
+        {
             kind = MediaKind::Video;
         }
+        let abs = format!("/{}", f.name);
+        if entries.iter().any(|e| e.path.eq_ignore_ascii_case(&abs)) {
+            continue;
+        }
+        // Smart dedup when identical (kind, ext, basename, size) exists in both RAMFS and /disk/Media/
+        if let Some(existing_idx) = entries.iter().position(|e| {
+            e.kind == kind
+                && e.ext == ext
+                && e.size == f.size
+                && e.name.eq_ignore_ascii_case(&leaf)
+        }) {
+            let new_is_home = abs.starts_with("/home/wmos/Videos/")
+                || abs.starts_with("/home/wmos/Music/")
+                || abs.starts_with("/home/wmos/Movies/");
+            let old_is_home = entries[existing_idx].path.starts_with("/home/wmos/Videos/")
+                || entries[existing_idx].path.starts_with("/home/wmos/Music/")
+                || entries[existing_idx].path.starts_with("/home/wmos/Movies/");
+            if new_is_home && !old_is_home {
+                entries[existing_idx] = MediaLibraryEntry {
+                    path: abs,
+                    name: leaf,
+                    kind,
+                    ext,
+                    size: f.size,
+                };
+            }
+            continue;
+        }
         entries.push(MediaLibraryEntry {
-            path: format!("/{}", f.name),
+            path: abs,
             name: leaf,
             kind,
             ext,
             size: f.size,
         });
     }
+
+    let entry_rank = |e: &MediaLibraryEntry| -> (u8, u8, u8, u8) {
+        let kind_r = match e.kind {
+            MediaKind::Video => 0u8,
+            MediaKind::Audio => 1u8,
+            MediaKind::Photo => 2u8,
+        };
+        let fmt_r = match e.kind {
+            MediaKind::Video => match e.ext.as_str() {
+                "mp4" | "mov" | "m4v" => 0u8,
+                "mkv" | "webm" | "avi" => 1u8,
+                "gif" => 2u8,
+                _ => 3u8,
+            },
+            MediaKind::Audio => match e.ext.as_str() {
+                "mp3" => 0u8,
+                "wav" => 1u8,
+                _ => 2u8,
+            },
+            MediaKind::Photo => 0u8,
+        };
+        let lower_name = e.name.to_ascii_lowercase();
+        let builtin_r = match lower_name.as_str() {
+            "sequoia_cinema.mp4" | "sequoia_nocturne.mp3" => 0u8,
+            "aurora_cinema.mp4" | "aurora_chill.mp3" => 1u8,
+            "demo_h264.mp4" | "music.mp3" => 2u8,
+            "clip_mjpeg.mp4" => 3u8,
+            _ => 4u8,
+        };
+        let dir_r = if e.path.starts_with("/home/wmos/Videos/")
+            || e.path.starts_with("/home/wmos/Music/")
+        {
+            0u8
+        } else if e.path.starts_with("/disk/Media/") {
+            1u8
+        } else if e.path.starts_with("/home/wmos/Movies/")
+            || e.path.starts_with("/home/wmos/Pictures/")
+            || e.path.starts_with("/home/wmos/Downloads/")
+        {
+            2u8
+        } else {
+            3u8
+        };
+        (kind_r, fmt_r, builtin_r, dir_r)
+    };
+
     entries.sort_by(|a, b| {
-        let ka = match a.kind {
-            MediaKind::Video => 0u8,
-            MediaKind::Audio => 1u8,
-            MediaKind::Photo => 2u8,
-        };
-        let kb = match b.kind {
-            MediaKind::Video => 0u8,
-            MediaKind::Audio => 1u8,
-            MediaKind::Photo => 2u8,
-        };
-        ka.cmp(&kb).then_with(|| a.name.cmp(&b.name))
+        entry_rank(a)
+            .cmp(&entry_rank(b))
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.path.cmp(&b.path))
     });
     entries
+}
+
+/// Alias for [`scan_library`] kept for existing shell and app callers.
+pub fn list_library() -> Vec<MediaLibraryEntry> {
+    scan_library()
+}
+
+#[allow(dead_code)]
+fn mp4_box(tag: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let total = (8 + body.len()) as u32;
+    let mut out = Vec::with_capacity(total as usize);
+    out.extend_from_slice(&total.to_be_bytes());
+    out.extend_from_slice(tag);
+    out.extend_from_slice(body);
+    out
+}
+
+#[allow(dead_code)]
+fn build_synthetic_audio_mp4(codec_fourcc: &[u8; 4], sample_payload: &[u8]) -> Vec<u8> {
+    let ftyp = mp4_box(b"ftyp", b"isom\x00\x00\x02\x00isom");
+    // Assemble sample table with placeholder chunk offset patched once moov size is known
+    let make_moov = |mdat_data_off: u32| -> Vec<u8> {
+        let mut mdhd_body = alloc::vec![0u8; 24];
+        mdhd_body[12..16].copy_from_slice(&44_100u32.to_be_bytes());
+        mdhd_body[16..20].copy_from_slice(&44_100u32.to_be_bytes());
+        let mdhd = mp4_box(b"mdhd", &mdhd_body);
+
+        let mut hdlr_body = alloc::vec![0u8; 24];
+        hdlr_body[8..12].copy_from_slice(b"soun");
+        let hdlr = mp4_box(b"hdlr", &hdlr_body);
+
+        let mut stsd_entry = alloc::vec![0u8; 36];
+        stsd_entry[0..4].copy_from_slice(&36u32.to_be_bytes());
+        stsd_entry[4..8].copy_from_slice(codec_fourcc);
+        stsd_entry[24..26].copy_from_slice(&2u16.to_be_bytes()); // stereo
+        stsd_entry[26..28].copy_from_slice(&16u16.to_be_bytes()); // 16-bit
+        stsd_entry[32..36].copy_from_slice(&(44_100u32 << 16).to_be_bytes());
+        let mut stsd_body = alloc::vec![0u8; 8];
+        stsd_body[4..8].copy_from_slice(&1u32.to_be_bytes());
+        stsd_body.extend_from_slice(&stsd_entry);
+        let stsd = mp4_box(b"stsd", &stsd_body);
+
+        let mut stsz_body = alloc::vec![0u8; 16];
+        stsz_body[8..12].copy_from_slice(&1u32.to_be_bytes());
+        stsz_body[12..16].copy_from_slice(&(sample_payload.len() as u32).to_be_bytes());
+        let stsz = mp4_box(b"stsz", &stsz_body);
+
+        let mut stco_body = alloc::vec![0u8; 12];
+        stco_body[4..8].copy_from_slice(&1u32.to_be_bytes());
+        stco_body[8..12].copy_from_slice(&mdat_data_off.to_be_bytes());
+        let stco = mp4_box(b"stco", &stco_body);
+
+        let mut stsc_body = alloc::vec![0u8; 20];
+        stsc_body[4..8].copy_from_slice(&1u32.to_be_bytes());
+        stsc_body[8..12].copy_from_slice(&1u32.to_be_bytes());
+        stsc_body[12..16].copy_from_slice(&1u32.to_be_bytes());
+        stsc_body[16..20].copy_from_slice(&1u32.to_be_bytes());
+        let stsc = mp4_box(b"stsc", &stsc_body);
+
+        let mut stbl_body = Vec::new();
+        stbl_body.extend_from_slice(&stsd);
+        stbl_body.extend_from_slice(&stsz);
+        stbl_body.extend_from_slice(&stco);
+        stbl_body.extend_from_slice(&stsc);
+        let stbl = mp4_box(b"stbl", &stbl_body);
+        let minf = mp4_box(b"minf", &stbl);
+
+        let mut mdia_body = Vec::new();
+        mdia_body.extend_from_slice(&mdhd);
+        mdia_body.extend_from_slice(&hdlr);
+        mdia_body.extend_from_slice(&minf);
+        let mdia = mp4_box(b"mdia", &mdia_body);
+        let trak = mp4_box(b"trak", &mdia);
+        mp4_box(b"moov", &trak)
+    };
+
+    let moov_probe = make_moov(0);
+    let mdat_data_off = (ftyp.len() + moov_probe.len() + 8) as u32;
+    let moov = make_moov(mdat_data_off);
+    let mdat = mp4_box(b"mdat", sample_payload);
+
+    let mut out = Vec::with_capacity(ftyp.len() + moov.len() + mdat.len());
+    out.extend_from_slice(&ftyp);
+    out.extend_from_slice(&moov);
+    out.extend_from_slice(&mdat);
+    out
+}
+
+/// Non-blocking pre-PIT self-test verifying path normalization, MP4 `sowt` PCM audio extraction,
+/// and MPEG-1/2 Layer III (`0xFF 0xE0..`) sync detection versus AAC-LC / ADTS rejection.
+#[allow(dead_code)]
+pub fn selftest_mp4_audio_pipeline() -> bool {
+    if normalize_fs_path("/home/wmos/Music/sequoia_nocturne.mp3") != "home/wmos/Music/sequoia_nocturne.mp3"
+        || normalize_fs_path("~/Videos/sequoia_cinema.mp4") != "home/wmos/Videos/sequoia_cinema.mp4"
+        || normalize_fs_path("//disk/Media//demo_h264.mp4") != "disk/Media/demo_h264.mp4"
+    {
+        return false;
+    }
+
+    // 1. PCM `sowt` extraction from an in-memory ISO BMFF MP4
+    let mut pcm_bytes = Vec::with_capacity(32);
+    for i in 0..16i16 {
+        let s = (i - 8) * 2048;
+        pcm_bytes.extend_from_slice(&s.to_le_bytes());
+    }
+    let pcm_mp4 = build_synthetic_audio_mp4(b"sowt", &pcm_bytes);
+    let (_, a_pcm) = parse_mp4_tracks(&pcm_mp4);
+    let Some(pcm_trk) = a_pcm else {
+        return false;
+    };
+    let Some(extracted_pcm) = extract_mp4_audio_track(&pcm_mp4, &pcm_trk) else {
+        return false;
+    };
+    if extracted_pcm.sample_rate != 44_100
+        || extracted_pcm.channels != 2
+        || extracted_pcm.samples.len() != 16
+    {
+        return false;
+    }
+
+    // 2. MPEG-1/2 Layer III sync detection vs AAC-LC & ADTS rejection
+    let mpeg1_l3 = [0xFFu8, 0xFB, 0x70, 0x64, 0x00, 0x0F, 0xF2, 0x68];
+    let mpeg2_l3 = [0xFFu8, 0xF3, 0x40, 0x00, 0x11, 0x22];
+    let aac_raw = [0xDCu8, 0x00, 0x4C, 0x61, 0x76, 0x63];
+    let aac_adts = [0xFFu8, 0xF1, 0x50, 0x80, 0x02, 0x1F];
+    if !is_mpeg_audio_sync(&mpeg1_l3)
+        || !is_mpeg_audio_sync(&mpeg2_l3)
+        || is_mpeg_audio_sync(&aac_raw)
+        || is_mpeg_audio_sync(&aac_adts)
+    {
+        return false;
+    }
+
+    // 3. MP4 `mp4a` track carrying MPEG Layer III sync payload resolves cleanly via sample_ranges
+    let mp3_mp4 = build_synthetic_audio_mp4(b"mp4a", &mpeg1_l3);
+    let (_, a_mp3) = parse_mp4_tracks(&mp3_mp4);
+    let Some(mp3_trk) = a_mp3 else {
+        return false;
+    };
+    let ranges = mp3_trk.sample_ranges(mp3_mp4.len());
+    if mp3_trk.codec != "mp4a"
+        || mp3_trk.sample_rate != 44_100
+        || mp3_trk.channels != 2
+        || ranges.len() != 1
+    {
+        return false;
+    }
+    let (off, sz) = ranges[0];
+    if sz != mpeg1_l3.len() || !is_mpeg_audio_sync(&mp3_mp4[off..off + sz]) {
+        return false;
+    }
+
+    true
 }

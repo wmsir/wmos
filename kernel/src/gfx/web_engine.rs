@@ -3388,7 +3388,7 @@ fn verify_web_dom_storage_v76() -> bool {
     gh_rep.recommend_linux_chrome && feishu_rep.recommend_linux_chrome && wx_rep.recommend_linux_chrome
 }
 
-/// Unified WMOS v76.0.0 self-test covering Web Engine v7 (DOM/Storage/SPA),
+/// Unified WMOS v77.0.0 self-test covering Web Engine v7 (DOM/Storage/SPA),
 /// Cloud E2EE Multi-Domain Sync, and Signed App Store Dependency Resolver & Upgrades.
 #[allow(dead_code)]
 pub fn web_cloud_store_v76_selftest() -> bool {
@@ -3410,4 +3410,1366 @@ pub fn web_cloud_store_v76_selftest() -> bool {
         );
         false
     }
+}
+
+// ============================================================================
+// 9. Browser CSS Cascade Engine, Full HTML Entity Decoder & HTTP Decompression
+// ============================================================================
+
+const MAX_BROWSER_CSS_RULES: usize = 512;
+
+/// Resolved CSS visual and layout properties for direct consumption by `gfx::browser`.
+#[allow(dead_code)]
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct BrowserCssProps {
+    pub display_none: bool,
+    pub display_flex: bool,
+    pub flex_column: bool,
+    pub display_grid: bool,
+    pub grid_cols: usize,
+    pub display_inline: bool,
+    pub bg_color: Option<crate::gfx::color::Color>,
+    pub fg_color: Option<crate::gfx::color::Color>,
+    pub border_color: Option<crate::gfx::color::Color>,
+    pub border_radius: usize,
+    pub font_size_px: Option<u16>,
+    pub font_bold: bool,
+    pub text_align_center: bool,
+    pub text_align_right: bool,
+    pub width_px: Option<usize>,
+    pub max_width_px: Option<usize>,
+    pub height_px: Option<usize>,
+    pub padding_px: usize,
+    pub gap_px: usize,
+}
+
+fn fmt_opt_color(c: Option<crate::gfx::color::Color>, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match c {
+        Some(col) => write!(f, "Some(Color({}, {}, {}))", col.r, col.g, col.b),
+        None => f.write_str("None"),
+    }
+}
+
+impl fmt::Debug for BrowserCssProps {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        struct ColorDbg(Option<crate::gfx::color::Color>);
+        impl fmt::Debug for ColorDbg {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt_opt_color(self.0, f)
+            }
+        }
+        f.debug_struct("BrowserCssProps")
+            .field("display_none", &self.display_none)
+            .field("display_flex", &self.display_flex)
+            .field("flex_column", &self.flex_column)
+            .field("display_grid", &self.display_grid)
+            .field("grid_cols", &self.grid_cols)
+            .field("display_inline", &self.display_inline)
+            .field("bg_color", &ColorDbg(self.bg_color))
+            .field("fg_color", &ColorDbg(self.fg_color))
+            .field("border_color", &ColorDbg(self.border_color))
+            .field("border_radius", &self.border_radius)
+            .field("font_size_px", &self.font_size_px)
+            .field("font_bold", &self.font_bold)
+            .field("text_align_center", &self.text_align_center)
+            .field("text_align_right", &self.text_align_right)
+            .field("width_px", &self.width_px)
+            .field("max_width_px", &self.max_width_px)
+            .field("height_px", &self.height_px)
+            .field("padding_px", &self.padding_px)
+            .field("gap_px", &self.gap_px)
+            .finish()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BrowserCssSelector {
+    tag: Option<String>,
+    id: Option<String>,
+    classes: Vec<String>,
+    specificity: Specificity,
+}
+
+impl BrowserCssSelector {
+    fn matches(&self, tag_lower: &str, id: Option<&str>, classes: &[&str]) -> bool {
+        if let Some(ref req_tag) = self.tag {
+            if tag_lower != req_tag {
+                return false;
+            }
+        }
+        if let Some(ref req_id) = self.id {
+            match id {
+                Some(actual_id) if actual_id == req_id => {}
+                _ => return false,
+            }
+        }
+        for req_cls in &self.classes {
+            if !classes.iter().any(|&c| c == req_cls) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[derive(Clone, Debug)]
+struct BrowserCssRule {
+    selectors: Vec<BrowserCssSelector>,
+    declarations: Vec<CssDeclaration>,
+}
+
+/// Lightweight bounded-memory CSS stylesheet cascade engine for `gfx::browser`.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default)]
+pub struct BrowserCssEngine {
+    rules: Vec<BrowserCssRule>,
+}
+
+fn is_dynamic_or_pseudo_element(pseudo: &str) -> bool {
+    let lower = to_ascii_lower(pseudo);
+    lower.starts_with(':')
+        || matches!(
+            lower.as_str(),
+            "hover"
+                | "focus"
+                | "focus-visible"
+                | "focus-within"
+                | "active"
+                | "visited"
+                | "disabled"
+                | "checked"
+                | "before"
+                | "after"
+                | "empty"
+                | "target"
+                | "placeholder"
+                | "selection"
+                | "marker"
+                | "backdrop"
+        )
+        || lower.starts_with("not(")
+        || lower.starts_with("has(")
+        || lower.starts_with("where(")
+        || lower.starts_with("is(")
+}
+
+fn parse_browser_selector(raw: &str) -> Option<BrowserCssSelector> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('[') || trimmed.contains(']') {
+        return None;
+    }
+
+    // Split descendant / child / sibling combinators and extract the tail compound selector
+    let mut tokens: Vec<&str> = Vec::new();
+    let bytes = trimmed.as_bytes();
+    let mut i = 0usize;
+    let mut paren_depth = 0usize;
+    let mut tok_start: Option<usize> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'(' {
+            paren_depth += 1;
+            if tok_start.is_none() {
+                tok_start = Some(i);
+            }
+        } else if b == b')' {
+            paren_depth = paren_depth.saturating_sub(1);
+        } else if paren_depth == 0
+            && (b.is_ascii_whitespace() || b == b'>' || b == b'+' || b == b'~')
+        {
+            if let Some(st) = tok_start.take() {
+                tokens.push(&trimmed[st..i]);
+            }
+        } else if tok_start.is_none() {
+            tok_start = Some(i);
+        }
+        i += 1;
+    }
+    if let Some(st) = tok_start {
+        tokens.push(&trimmed[st..]);
+    }
+    let tail = *tokens.last()?;
+    let has_ancestors = tokens.len() > 1;
+
+    // Separate pseudo-classes/pseudo-elements on the tail
+    let (core_tail, pseudo_part) = match tail.find(':') {
+        Some(pos) => (&tail[..pos], Some(&tail[pos + 1..])),
+        None => (tail, None),
+    };
+
+    let mut force_root_html = false;
+    if let Some(pseudo) = pseudo_part {
+        let pseudo_lower = to_ascii_lower(pseudo);
+        if pseudo_lower == "root" && core_tail.is_empty() {
+            force_root_html = true;
+        } else {
+            for seg in pseudo.split(':') {
+                if seg.is_empty() || is_dynamic_or_pseudo_element(seg) {
+                    return None;
+                }
+            }
+        }
+    }
+
+    let mut tag: Option<String> = if force_root_html {
+        Some(String::from("html"))
+    } else {
+        None
+    };
+    let mut id: Option<String> = None;
+    let mut classes: Vec<String> = Vec::new();
+
+    if !core_tail.is_empty() {
+        let tb = core_tail.as_bytes();
+        let mut p = 0usize;
+        if tb[0] == b'*' {
+            p = 1;
+        } else if tb[0] != b'#' && tb[0] != b'.' {
+            let st = p;
+            while p < tb.len() && tb[p] != b'#' && tb[p] != b'.' {
+                p += 1;
+            }
+            let raw_tag = &core_tail[st..p];
+            if !raw_tag.is_empty() {
+                tag = Some(to_ascii_lower(raw_tag));
+            }
+        }
+        while p < tb.len() {
+            let marker = tb[p];
+            p += 1;
+            let st = p;
+            while p < tb.len() && tb[p] != b'#' && tb[p] != b'.' {
+                p += 1;
+            }
+            let ident = &core_tail[st..p];
+            if ident.is_empty() {
+                return None;
+            }
+            match marker {
+                b'#' => {
+                    if id.is_some() {
+                        return None;
+                    }
+                    id = Some(String::from(ident));
+                }
+                b'.' => classes.push(String::from(ident)),
+                _ => return None,
+            }
+        }
+    }
+
+    // Reject universal/empty tail selectors so `*` or `.foo *` does not clobber elements
+    if tag.is_none() && id.is_none() && classes.is_empty() {
+        return None;
+    }
+
+    // Prevent ancestor-gated root/body overrides (e.g. `.dark body`) from tainting default `body`
+    if has_ancestors && id.is_none() && classes.is_empty() {
+        if let Some(ref t) = tag {
+            if t == "body" || t == "html" {
+                let all_plain_root_ancestors = tokens[..tokens.len() - 1]
+                    .iter()
+                    .all(|&anc| anc.eq_ignore_ascii_case("html"));
+                if !all_plain_root_ancestors {
+                    return None;
+                }
+            }
+        }
+    }
+
+    let id_c = if id.is_some() { 1u16 } else { 0u16 };
+    let cls_c = classes.len().min(u16::MAX as usize) as u16;
+    let tag_c = if tag.is_some() { 1u16 } else { 0u16 };
+
+    Some(BrowserCssSelector {
+        tag,
+        id,
+        classes,
+        specificity: Specificity(id_c, cls_c, tag_c),
+    })
+}
+
+fn split_selector_commas(src: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let bytes = src.as_bytes();
+    let mut start = 0usize;
+    let mut paren = 0usize;
+    let mut bracket = 0usize;
+    let mut quote: u8 = 0;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote != 0 {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == quote {
+                quote = 0;
+            }
+        } else {
+            match b {
+                b'"' | b'\'' => quote = b,
+                b'(' => paren += 1,
+                b')' => paren = paren.saturating_sub(1),
+                b'[' => bracket += 1,
+                b']' => bracket = bracket.saturating_sub(1),
+                b',' if paren == 0 && bracket == 0 => {
+                    out.push(&src[start..i]);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    if start <= src.len() {
+        out.push(&src[start..]);
+    }
+    out
+}
+
+fn split_css_value_tokens(val: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let bytes = val.as_bytes();
+    let mut i = 0usize;
+    let mut paren = 0usize;
+    let mut quote: u8 = 0;
+    let mut start: Option<usize> = None;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote != 0 {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == quote {
+                quote = 0;
+            }
+        } else if b == b'"' || b == b'\'' {
+            if start.is_none() {
+                start = Some(i);
+            }
+            quote = b;
+        } else if b == b'(' {
+            if start.is_none() {
+                start = Some(i);
+            }
+            paren += 1;
+        } else if b == b')' {
+            paren = paren.saturating_sub(1);
+        } else if paren == 0 && b.is_ascii_whitespace() {
+            if let Some(st) = start.take() {
+                tokens.push(&val[st..i]);
+            }
+        } else if start.is_none() {
+            start = Some(i);
+        }
+        i += 1;
+    }
+    if let Some(st) = start {
+        tokens.push(&val[st..]);
+    }
+    tokens
+}
+
+/// Parses a non-negative decimal string into fixed-point milli-units (`val * 1000`) using pure integer math.
+fn parse_nonneg_milli(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    if s.is_empty() || s.starts_with('-') {
+        return None;
+    }
+    let s = s.strip_prefix('+').unwrap_or(s);
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(dot) = s.find('.') {
+        let int_str = &s[..dot];
+        let frac_str = &s[dot + 1..];
+        if int_str.is_empty() && frac_str.is_empty() {
+            return None;
+        }
+        let int_part = if int_str.is_empty() {
+            0u64
+        } else {
+            int_str.parse::<u64>().ok()?
+        };
+        let mut frac_milli = 0u64;
+        let mut weight = 100u64;
+        for b in frac_str.bytes() {
+            if !b.is_ascii_digit() {
+                return None;
+            }
+            if weight > 0 {
+                frac_milli += u64::from(b - b'0') * weight;
+                weight /= 10;
+            }
+        }
+        int_part.checked_mul(1000)?.checked_add(frac_milli)
+    } else {
+        s.parse::<u64>().ok()?.checked_mul(1000)
+    }
+}
+
+fn parse_css_px_or_em(val: &str, allow_em: bool) -> Option<usize> {
+    let tok = split_css_value_tokens(val).into_iter().next()?;
+    let lower = to_ascii_lower(tok);
+    if lower == "0" {
+        return Some(0);
+    }
+    if let Some(num) = lower.strip_suffix("px") {
+        let milli = parse_nonneg_milli(num)?;
+        return Some(((milli + 500) / 1000).min(16384) as usize);
+    }
+    if allow_em {
+        if let Some(num) = lower.strip_suffix("rem") {
+            let milli = parse_nonneg_milli(num)?;
+            return Some(((milli.saturating_mul(16) + 500) / 1000).min(16384) as usize);
+        }
+        if let Some(num) = lower.strip_suffix("em") {
+            let milli = parse_nonneg_milli(num)?;
+            return Some(((milli.saturating_mul(16) + 500) / 1000).min(16384) as usize);
+        }
+        if let Some(num) = lower.strip_suffix("pt") {
+            let milli = parse_nonneg_milli(num)?;
+            return Some(((milli.saturating_mul(4) + 1500) / 3000).min(16384) as usize);
+        }
+    }
+    None
+}
+
+fn parse_browser_grid_cols(val: &str) -> Option<usize> {
+    let lower = to_ascii_lower(val.trim());
+    if lower.is_empty() || lower == "none" || lower == "auto" {
+        return None;
+    }
+    if let Some(inner) = lower
+        .strip_prefix("repeat(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        if let Some(first) = inner.split(',').next() {
+            let f = first.trim();
+            if let Ok(n) = f.parse::<usize>() {
+                if n > 0 {
+                    return Some(n.min(16));
+                }
+            } else if f == "auto-fit" || f == "auto-fill" {
+                return Some(2);
+            }
+        }
+    }
+    let count = split_css_value_tokens(&lower)
+        .into_iter()
+        .filter(|tok| !tok.starts_with('['))
+        .count();
+    if count > 0 {
+        Some(count.min(16))
+    } else {
+        None
+    }
+}
+
+fn parse_rgb_channel_u8(raw: &str) -> Option<u8> {
+    let s = raw.trim();
+    if let Some(pct) = s.strip_suffix('%') {
+        let milli = parse_nonneg_milli(pct)?;
+        let val = (milli.saturating_mul(255) + 50_000) / 100_000;
+        Some(val.min(255) as u8)
+    } else {
+        let milli = parse_nonneg_milli(s)?;
+        Some(((milli + 500) / 1000).min(255) as u8)
+    }
+}
+
+/// Parses a single CSS color token into `Some(Some(Color))` (visible), `Some(None)` (transparent),
+/// or `None` (not a recognized color token).
+fn parse_browser_color_token(tok: &str) -> Option<Option<crate::gfx::color::Color>> {
+    use crate::gfx::color::Color;
+    let lower = to_ascii_lower(tok.trim());
+    if lower.is_empty() {
+        return None;
+    }
+    if lower == "transparent" {
+        return Some(None);
+    }
+
+    if let Some(hex) = lower.strip_prefix('#') {
+        let b = hex.as_bytes();
+        return match b.len() {
+            3 => {
+                let r = parse_hex_nibble(b[0])? * 17;
+                let g = parse_hex_nibble(b[1])? * 17;
+                let bl = parse_hex_nibble(b[2])? * 17;
+                Some(Some(Color::rgb(r, g, bl)))
+            }
+            4 => {
+                let r = parse_hex_nibble(b[0])? * 17;
+                let g = parse_hex_nibble(b[1])? * 17;
+                let bl = parse_hex_nibble(b[2])? * 17;
+                let a = parse_hex_nibble(b[3])? * 17;
+                if a == 0 {
+                    Some(None)
+                } else {
+                    Some(Some(Color::rgb(r, g, bl)))
+                }
+            }
+            6 => {
+                let rgb = u32::from_str_radix(hex, 16).ok()?;
+                Some(Some(Color::rgb(
+                    ((rgb >> 16) & 0xFF) as u8,
+                    ((rgb >> 8) & 0xFF) as u8,
+                    (rgb & 0xFF) as u8,
+                )))
+            }
+            8 => {
+                let rgba = u32::from_str_radix(hex, 16).ok()?;
+                let r = ((rgba >> 24) & 0xFF) as u8;
+                let g = ((rgba >> 16) & 0xFF) as u8;
+                let bl = ((rgba >> 8) & 0xFF) as u8;
+                let a = (rgba & 0xFF) as u8;
+                if a == 0 {
+                    Some(None)
+                } else {
+                    Some(Some(Color::rgb(r, g, bl)))
+                }
+            }
+            _ => None,
+        };
+    }
+
+    if let Some(inner) = lower
+        .strip_prefix("rgb(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let (rgb_part, alpha_part) = match inner.find('/') {
+            Some(pos) => (&inner[..pos], Some(inner[pos + 1..].trim())),
+            None => (inner, None),
+        };
+        let parts: Vec<&str> = if rgb_part.contains(',') {
+            rgb_part.split(',').map(|p| p.trim()).collect()
+        } else {
+            rgb_part.split_ascii_whitespace().collect()
+        };
+        if parts.len() < 3 {
+            return None;
+        }
+        let r = parse_rgb_channel_u8(parts[0])?;
+        let g = parse_rgb_channel_u8(parts[1])?;
+        let b = parse_rgb_channel_u8(parts[2])?;
+        let a_str = alpha_part.or_else(|| parts.get(3).copied());
+        if let Some(a_raw) = a_str {
+            let a = parse_alpha_component(a_raw)?;
+            if a == 0 {
+                return Some(None);
+            }
+        }
+        return Some(Some(Color::rgb(r, g, b)));
+    }
+
+    if let Some(inner) = lower
+        .strip_prefix("rgba(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let (rgb_part, alpha_part) = match inner.find('/') {
+            Some(pos) => (&inner[..pos], Some(inner[pos + 1..].trim())),
+            None => (inner, None),
+        };
+        let parts: Vec<&str> = if rgb_part.contains(',') {
+            rgb_part.split(',').map(|p| p.trim()).collect()
+        } else {
+            rgb_part.split_ascii_whitespace().collect()
+        };
+        if parts.len() < 3 {
+            return None;
+        }
+        let r = parse_rgb_channel_u8(parts[0])?;
+        let g = parse_rgb_channel_u8(parts[1])?;
+        let b = parse_rgb_channel_u8(parts[2])?;
+        let a_raw = alpha_part.or_else(|| parts.get(3).copied())?;
+        let a = parse_alpha_component(a_raw)?;
+        if a == 0 {
+            return Some(None);
+        }
+        return Some(Some(Color::rgb(r, g, b)));
+    }
+
+    let rgb: Option<(u8, u8, u8)> = match lower.as_str() {
+        "black" => Some((0, 0, 0)),
+        "white" => Some((255, 255, 255)),
+        "red" => Some((255, 0, 0)),
+        "green" => Some((0, 128, 0)),
+        "lime" => Some((0, 255, 0)),
+        "blue" => Some((0, 0, 255)),
+        "yellow" => Some((255, 255, 0)),
+        "cyan" | "aqua" => Some((0, 255, 255)),
+        "magenta" | "fuchsia" => Some((255, 0, 255)),
+        "gray" | "grey" => Some((128, 128, 128)),
+        "silver" => Some((192, 192, 192)),
+        "lightgray" | "lightgrey" => Some((211, 211, 211)),
+        "darkgray" | "darkgrey" => Some((169, 169, 169)),
+        "dimgray" | "dimgrey" => Some((105, 105, 105)),
+        "gainsboro" => Some((220, 220, 220)),
+        "whitesmoke" => Some((245, 245, 245)),
+        "snow" => Some((255, 250, 250)),
+        "ghostwhite" => Some((248, 248, 255)),
+        "aliceblue" => Some((240, 248, 255)),
+        "ivory" => Some((255, 255, 240)),
+        "beige" => Some((245, 245, 220)),
+        "orange" => Some((255, 165, 0)),
+        "darkorange" => Some((255, 140, 0)),
+        "orangered" => Some((255, 69, 0)),
+        "tomato" => Some((255, 99, 71)),
+        "coral" => Some((255, 127, 80)),
+        "crimson" => Some((220, 20, 60)),
+        "darkred" => Some((139, 0, 0)),
+        "firebrick" => Some((178, 34, 34)),
+        "maroon" => Some((128, 0, 0)),
+        "pink" => Some((255, 192, 203)),
+        "hotpink" => Some((255, 105, 180)),
+        "deeppink" => Some((255, 20, 147)),
+        "purple" => Some((128, 0, 128)),
+        "rebeccapurple" => Some((102, 51, 153)),
+        "indigo" => Some((75, 0, 130)),
+        "violet" => Some((238, 130, 238)),
+        "lavender" => Some((230, 230, 250)),
+        "navy" => Some((0, 0, 128)),
+        "darkblue" => Some((0, 0, 139)),
+        "midnightblue" => Some((25, 25, 112)),
+        "royalblue" => Some((65, 105, 225)),
+        "dodgerblue" => Some((30, 144, 255)),
+        "deepskyblue" => Some((0, 191, 255)),
+        "skyblue" => Some((135, 206, 235)),
+        "lightblue" => Some((173, 216, 230)),
+        "steelblue" => Some((70, 130, 180)),
+        "cornflowerblue" => Some((100, 149, 237)),
+        "teal" => Some((0, 128, 128)),
+        "darkcyan" => Some((0, 139, 139)),
+        "turquoise" => Some((64, 224, 208)),
+        "darkgreen" => Some((0, 100, 0)),
+        "forestgreen" => Some((34, 139, 34)),
+        "seagreen" => Some((46, 139, 87)),
+        "lightgreen" => Some((144, 238, 144)),
+        "olive" => Some((128, 128, 0)),
+        "gold" => Some((255, 215, 0)),
+        "khaki" => Some((240, 230, 140)),
+        "brown" => Some((165, 42, 42)),
+        "chocolate" => Some((210, 105, 30)),
+        "tan" => Some((210, 180, 140)),
+        "slate" | "slategray" | "slategrey" => Some((112, 128, 144)),
+        "darkslategray" | "darkslategrey" => Some((47, 79, 79)),
+        "lightslategray" | "lightslategrey" => Some((119, 136, 153)),
+        _ => None,
+    };
+    rgb.map(|(r, g, b)| Some(Color::rgb(r, g, b)))
+}
+
+fn parse_browser_color_from_shorthand(val: &str) -> Option<Option<crate::gfx::color::Color>> {
+    let tokens = split_css_value_tokens(val);
+    if tokens.len() == 1 {
+        let lower = to_ascii_lower(tokens[0]);
+        if lower == "none" {
+            return Some(None);
+        }
+    }
+    let mut saw_transparent = false;
+    for tok in tokens {
+        if let Some(parsed) = parse_browser_color_token(tok) {
+            if parsed.is_some() {
+                return Some(parsed);
+            }
+            saw_transparent = true;
+        }
+    }
+    if saw_transparent {
+        Some(None)
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BrowserDisplay {
+    Block,
+    Flex,
+    InlineFlex,
+    Grid,
+    InlineGrid,
+    Inline,
+    None,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BrowserTextAlign {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Default)]
+struct BrowserCascadeState {
+    display: Option<(CascadePriority, BrowserDisplay)>,
+    hidden_vis: Option<(CascadePriority, bool)>,
+    zero_opacity: Option<(CascadePriority, bool)>,
+    flex_column: Option<(CascadePriority, bool)>,
+    grid_cols: Option<(CascadePriority, usize)>,
+    bg_color: Option<(CascadePriority, Option<crate::gfx::color::Color>)>,
+    fg_color: Option<(CascadePriority, crate::gfx::color::Color)>,
+    border_color: Option<(CascadePriority, Option<crate::gfx::color::Color>)>,
+    border_radius: Option<(CascadePriority, usize)>,
+    font_size_px: Option<(CascadePriority, u16)>,
+    font_bold: Option<(CascadePriority, bool)>,
+    text_align: Option<(CascadePriority, BrowserTextAlign)>,
+    width_px: Option<(CascadePriority, Option<usize>)>,
+    max_width_px: Option<(CascadePriority, Option<usize>)>,
+    height_px: Option<(CascadePriority, Option<usize>)>,
+    padding_px: Option<(CascadePriority, usize)>,
+    gap_px: Option<(CascadePriority, usize)>,
+}
+
+fn apply_browser_decl(
+    state: &mut BrowserCascadeState,
+    decl: &CssDeclaration,
+    prio: CascadePriority,
+) {
+    match decl.name.as_str() {
+        "display" => {
+            let v = to_ascii_lower(decl.value.trim());
+            let parsed = match v.as_str() {
+                "none" => Some(BrowserDisplay::None),
+                "flex" => Some(BrowserDisplay::Flex),
+                "inline-flex" => Some(BrowserDisplay::InlineFlex),
+                "grid" => Some(BrowserDisplay::Grid),
+                "inline-grid" => Some(BrowserDisplay::InlineGrid),
+                "inline" | "inline-block" => Some(BrowserDisplay::Inline),
+                "block" | "flow-root" | "list-item" | "table" => Some(BrowserDisplay::Block),
+                _ => None,
+            };
+            if let Some(d) = parsed {
+                update_slot(&mut state.display, prio, d);
+            }
+        }
+        "visibility" => {
+            let v = to_ascii_lower(decl.value.trim());
+            match v.as_str() {
+                "hidden" | "collapse" => update_slot(&mut state.hidden_vis, prio, true),
+                "visible" => update_slot(&mut state.hidden_vis, prio, false),
+                _ => {}
+            }
+        }
+        "opacity" => {
+            if let Some(alpha) = parse_alpha_component(&decl.value) {
+                update_slot(&mut state.zero_opacity, prio, alpha == 0);
+            }
+        }
+        "flex-direction" => {
+            let v = to_ascii_lower(decl.value.trim());
+            match v.as_str() {
+                "column" | "column-reverse" | "col" => {
+                    update_slot(&mut state.flex_column, prio, true)
+                }
+                "row" | "row-reverse" => update_slot(&mut state.flex_column, prio, false),
+                _ => {}
+            }
+        }
+        "grid-template-columns" => {
+            if let Some(cols) = parse_browser_grid_cols(&decl.value) {
+                update_slot(&mut state.grid_cols, prio, cols);
+            }
+        }
+        "background" | "background-color" => {
+            if let Some(col_opt) = parse_browser_color_from_shorthand(&decl.value) {
+                update_slot(&mut state.bg_color, prio, col_opt);
+            }
+        }
+        "color" => {
+            if let Some(Some(col)) = parse_browser_color_token(&decl.value) {
+                update_slot(&mut state.fg_color, prio, col);
+            }
+        }
+        "border" | "border-color" => {
+            let trimmed_lower = to_ascii_lower(decl.value.trim());
+            if trimmed_lower == "none" || trimmed_lower == "0" {
+                update_slot(&mut state.border_color, prio, None);
+            } else if let Some(col_opt) = parse_browser_color_from_shorthand(&decl.value) {
+                update_slot(&mut state.border_color, prio, col_opt);
+            }
+        }
+        "border-radius" => {
+            if let Some(px) = parse_css_px_or_em(&decl.value, true) {
+                update_slot(&mut state.border_radius, prio, px);
+            }
+        }
+        "font-size" => {
+            let lower = to_ascii_lower(decl.value.trim());
+            let parsed_px = parse_css_px_or_em(&lower, true).or_else(|| match lower.as_str() {
+                "xx-small" => Some(10),
+                "x-small" => Some(11),
+                "small" => Some(13),
+                "medium" => Some(16),
+                "large" => Some(18),
+                "x-large" => Some(24),
+                "xx-large" => Some(32),
+                _ => None,
+            });
+            if let Some(px) = parsed_px {
+                update_slot(&mut state.font_size_px, prio, px.clamp(6, 128) as u16);
+            }
+        }
+        "font-weight" => {
+            let lower = to_ascii_lower(decl.value.trim());
+            match lower.as_str() {
+                "bold" | "bolder" => update_slot(&mut state.font_bold, prio, true),
+                "normal" | "lighter" => update_slot(&mut state.font_bold, prio, false),
+                _ => {
+                    if let Ok(weight) = lower.parse::<u16>() {
+                        update_slot(&mut state.font_bold, prio, weight >= 600);
+                    }
+                }
+            }
+        }
+        "text-align" => {
+            let lower = to_ascii_lower(decl.value.trim());
+            match lower.as_str() {
+                "center" => update_slot(&mut state.text_align, prio, BrowserTextAlign::Center),
+                "right" | "end" => {
+                    update_slot(&mut state.text_align, prio, BrowserTextAlign::Right)
+                }
+                "left" | "start" | "justify" => {
+                    update_slot(&mut state.text_align, prio, BrowserTextAlign::Left)
+                }
+                _ => {}
+            }
+        }
+        "width" => {
+            let lower = to_ascii_lower(decl.value.trim());
+            if lower == "auto" || lower == "none" {
+                update_slot(&mut state.width_px, prio, None);
+            } else if let Some(px) = parse_css_px_or_em(&lower, true) {
+                update_slot(&mut state.width_px, prio, Some(px));
+            }
+        }
+        "max-width" => {
+            let lower = to_ascii_lower(decl.value.trim());
+            if lower == "auto" || lower == "none" {
+                update_slot(&mut state.max_width_px, prio, None);
+            } else if let Some(px) = parse_css_px_or_em(&lower, true) {
+                update_slot(&mut state.max_width_px, prio, Some(px));
+            }
+        }
+        "height" => {
+            let lower = to_ascii_lower(decl.value.trim());
+            if lower == "auto" || lower == "none" {
+                update_slot(&mut state.height_px, prio, None);
+            } else if let Some(px) = parse_css_px_or_em(&lower, true) {
+                update_slot(&mut state.height_px, prio, Some(px));
+            }
+        }
+        "padding" => {
+            if let Some(px) = parse_css_px_or_em(&decl.value, true) {
+                update_slot(&mut state.padding_px, prio, px);
+            }
+        }
+        "gap" | "grid-gap" | "column-gap" | "row-gap" => {
+            if let Some(px) = parse_css_px_or_em(&decl.value, true) {
+                update_slot(&mut state.gap_px, prio, px);
+            }
+        }
+        _ => {}
+    }
+}
+
+impl BrowserCssEngine {
+    /// Creates an empty browser CSS cascade engine.
+    pub fn new() -> Self {
+        Self { rules: Vec::new() }
+    }
+
+    /// Parses and appends CSS stylesheet rules up to the bounded 512-rule cap.
+    ///
+    /// Strips `/* ... */` comments, safely skips `@media`/`@keyframes`/`@font-face` blocks
+    /// without losing subsequent rules, splits comma selectors, and indexes tag, `.class`,
+    /// `#id`, `tag.class`, and descendant tail selectors.
+    pub fn add_css(&mut self, css: &str) {
+        if self.rules.len() >= MAX_BROWSER_CSS_RULES || css.is_empty() {
+            return;
+        }
+        let cleaned = strip_css_comments(css);
+        let bytes = cleaned.as_bytes();
+        let len = bytes.len();
+        let mut i = 0usize;
+
+        while i < len && self.rules.len() < MAX_BROWSER_CSS_RULES {
+            while i < len && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= len {
+                break;
+            }
+
+            // Safely skip @-rules (@media, @keyframes, @font-face, @import, @charset, etc.)
+            if bytes[i] == b'@' {
+                let mut depth = 0usize;
+                let mut quote: u8 = 0;
+                while i < len {
+                    let b = bytes[i];
+                    if quote != 0 {
+                        if b == b'\\' && i + 1 < len {
+                            i += 2;
+                            continue;
+                        }
+                        if b == quote {
+                            quote = 0;
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    if b == b'"' || b == b'\'' {
+                        quote = b;
+                        i += 1;
+                    } else if b == b';' && depth == 0 {
+                        i += 1;
+                        break;
+                    } else if b == b'{' {
+                        depth += 1;
+                        i += 1;
+                    } else if b == b'}' {
+                        i += 1;
+                        if depth <= 1 {
+                            break;
+                        }
+                        depth -= 1;
+                    } else {
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+
+            let sel_start = i;
+            let mut quote: u8 = 0;
+            while i < len {
+                let b = bytes[i];
+                if quote != 0 {
+                    if b == b'\\' && i + 1 < len {
+                        i += 2;
+                        continue;
+                    }
+                    if b == quote {
+                        quote = 0;
+                    }
+                } else if b == b'"' || b == b'\'' {
+                    quote = b;
+                } else if b == b'{' {
+                    break;
+                } else if b == b'}' {
+                    // Stray closing brace: resync after it
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            if i >= len || bytes[i] != b'{' {
+                continue;
+            }
+            let sel_str = &cleaned[sel_start..i];
+            i += 1; // skip '{'
+
+            let decl_start = i;
+            let mut brace_depth = 1usize;
+            quote = 0;
+            while i < len && brace_depth > 0 {
+                let b = bytes[i];
+                if quote != 0 {
+                    if b == b'\\' && i + 1 < len {
+                        i += 2;
+                        continue;
+                    }
+                    if b == quote {
+                        quote = 0;
+                    }
+                } else if b == b'"' || b == b'\'' {
+                    quote = b;
+                } else if b == b'{' {
+                    brace_depth += 1;
+                } else if b == b'}' {
+                    brace_depth -= 1;
+                    if brace_depth == 0 {
+                        break;
+                    }
+                }
+                i += 1;
+            }
+            let decl_str = &cleaned[decl_start..i];
+            if i < len && bytes[i] == b'}' {
+                i += 1;
+            }
+
+            let mut selectors = Vec::new();
+            for piece in split_selector_commas(sel_str) {
+                if let Some(sel) = parse_browser_selector(piece) {
+                    selectors.push(sel);
+                }
+            }
+            if selectors.is_empty() {
+                continue;
+            }
+            let declarations = parse_declarations(decl_str);
+            if !declarations.is_empty() {
+                self.rules.push(BrowserCssRule {
+                    selectors,
+                    declarations,
+                });
+            }
+        }
+    }
+
+    /// Cascades all matching stylesheet rules by specificity (`tag < class < id < inline style`)
+    /// plus `!important` and source order into a resolved [`BrowserCssProps`].
+    pub fn resolve(
+        &self,
+        tag: &str,
+        id: Option<&str>,
+        classes: &str,
+        inline_style: &str,
+    ) -> BrowserCssProps {
+        let tag_lower = to_ascii_lower(tag.trim());
+        let clean_id = id.map(|s| s.trim()).filter(|s| !s.is_empty());
+        let class_list: Vec<&str> = classes
+            .split_ascii_whitespace()
+            .filter(|c| !c.is_empty())
+            .collect();
+
+        let mut cascade = BrowserCascadeState::default();
+        let mut order: u32 = 0;
+
+        for rule in &self.rules {
+            let mut best_spec: Option<Specificity> = None;
+            for sel in &rule.selectors {
+                if sel.matches(&tag_lower, clean_id, &class_list) {
+                    best_spec = match best_spec {
+                        None => Some(sel.specificity),
+                        Some(prev) => Some(prev.max(sel.specificity)),
+                    };
+                }
+            }
+            if let Some(spec) = best_spec {
+                for decl in &rule.declarations {
+                    order = order.saturating_add(1);
+                    let prio = CascadePriority {
+                        important: decl.important,
+                        inline: false,
+                        specificity: spec,
+                        order,
+                    };
+                    apply_browser_decl(&mut cascade, decl, prio);
+                }
+            }
+        }
+
+        if !inline_style.trim().is_empty() {
+            let inline_decls = parse_declarations(inline_style);
+            for decl in &inline_decls {
+                order = order.saturating_add(1);
+                let prio = CascadePriority {
+                    important: decl.important,
+                    inline: true,
+                    specificity: Specificity(u16::MAX, u16::MAX, u16::MAX),
+                    order,
+                };
+                apply_browser_decl(&mut cascade, decl, prio);
+            }
+        }
+
+        let mut props = BrowserCssProps::default();
+        if let Some((_, disp)) = cascade.display {
+            match disp {
+                BrowserDisplay::None => props.display_none = true,
+                BrowserDisplay::Flex => props.display_flex = true,
+                BrowserDisplay::InlineFlex => {
+                    props.display_flex = true;
+                    props.display_inline = true;
+                }
+                BrowserDisplay::Grid => props.display_grid = true,
+                BrowserDisplay::InlineGrid => {
+                    props.display_grid = true;
+                    props.display_inline = true;
+                }
+                BrowserDisplay::Inline => props.display_inline = true,
+                BrowserDisplay::Block => {}
+            }
+        }
+        if cascade.hidden_vis.map(|(_, v)| v).unwrap_or(false)
+            || cascade.zero_opacity.map(|(_, v)| v).unwrap_or(false)
+        {
+            props.display_none = true;
+        }
+        if let Some((_, fc)) = cascade.flex_column {
+            props.flex_column = fc;
+        }
+        if let Some((_, gc)) = cascade.grid_cols {
+            props.grid_cols = gc;
+        }
+        if let Some((_, bg)) = cascade.bg_color {
+            props.bg_color = bg;
+        }
+        if let Some((_, fg)) = cascade.fg_color {
+            props.fg_color = Some(fg);
+        }
+        if let Some((_, bc)) = cascade.border_color {
+            props.border_color = bc;
+        }
+        if let Some((_, br)) = cascade.border_radius {
+            props.border_radius = br;
+        }
+        if let Some((_, fs)) = cascade.font_size_px {
+            props.font_size_px = Some(fs);
+        }
+        if let Some((_, fb)) = cascade.font_bold {
+            props.font_bold = fb;
+        }
+        if let Some((_, ta)) = cascade.text_align {
+            match ta {
+                BrowserTextAlign::Center => props.text_align_center = true,
+                BrowserTextAlign::Right => props.text_align_right = true,
+                BrowserTextAlign::Left => {}
+            }
+        }
+        if let Some((_, w)) = cascade.width_px {
+            props.width_px = w;
+        }
+        if let Some((_, mw)) = cascade.max_width_px {
+            props.max_width_px = mw;
+        }
+        if let Some((_, h)) = cascade.height_px {
+            props.height_px = h;
+        }
+        if let Some((_, p)) = cascade.padding_px {
+            props.padding_px = p;
+        }
+        if let Some((_, g)) = cascade.gap_px {
+            props.gap_px = g;
+        }
+
+        props
+    }
+
+    /// Resolves effective document `(bg_color, fg_color)` across `html` and `body`.
+    pub fn body_colors(
+        &self,
+    ) -> (
+        Option<crate::gfx::color::Color>,
+        Option<crate::gfx::color::Color>,
+    ) {
+        let html_props = self.resolve("html", None, "", "");
+        let body_props = self.resolve("body", None, "", "");
+        (
+            body_props.bg_color.or(html_props.bg_color),
+            body_props.fg_color.or(html_props.fg_color),
+        )
+    }
+
+    /// Returns the number of parsed stylesheet rule blocks currently stored.
+    pub fn rule_count(&self) -> usize {
+        self.rules.len()
+    }
+}
+
+/// Decodes named, decimal (`&#NNN;`), and hexadecimal (`&#xHHH;`) HTML character entities.
+pub fn decode_html_entities_full(s: &str) -> String {
+    if !s.contains('&') {
+        return String::from(s);
+    }
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0usize;
+
+    while i < len {
+        if bytes[i] == b'&' {
+            let search_end = (i + 16).min(len);
+            let mut semi_pos = None;
+            let mut j = i + 1;
+            while j < search_end {
+                let b = bytes[j];
+                if b == b';' {
+                    semi_pos = Some(j);
+                    break;
+                }
+                if b == b'&' || b.is_ascii_whitespace() {
+                    break;
+                }
+                j += 1;
+            }
+            if let Some(semi) = semi_pos {
+                let entity = &s[i + 1..semi];
+                let decoded = match entity {
+                    "amp" => Some('&'),
+                    "lt" => Some('<'),
+                    "gt" => Some('>'),
+                    "quot" => Some('"'),
+                    "apos" => Some('\''),
+                    "nbsp" => Some(' '),
+                    "copy" => Some('\u{00A9}'),
+                    "reg" => Some('\u{00AE}'),
+                    "trade" => Some('\u{2122}'),
+                    "middot" => Some('\u{00B7}'),
+                    "bull" => Some('\u{2022}'),
+                    "mdash" => Some('\u{2014}'),
+                    "ndash" => Some('\u{2013}'),
+                    "hellip" => Some('\u{2026}'),
+                    "laquo" => Some('\u{00AB}'),
+                    "raquo" => Some('\u{00BB}'),
+                    "lsaquo" => Some('\u{2039}'),
+                    "rsaquo" => Some('\u{203A}'),
+                    "times" => Some('\u{00D7}'),
+                    "divide" => Some('\u{00F7}'),
+                    "yen" => Some('\u{00A5}'),
+                    "euro" => Some('\u{20AC}'),
+                    "pound" => Some('\u{00A3}'),
+                    "ldquo" => Some('\u{201C}'),
+                    "rdquo" => Some('\u{201D}'),
+                    "lsquo" => Some('\u{2018}'),
+                    "rsquo" => Some('\u{2019}'),
+                    "deg" => Some('\u{00B0}'),
+                    "plusmn" => Some('\u{00B1}'),
+                    "larr" => Some('\u{2190}'),
+                    "uarr" => Some('\u{2191}'),
+                    "rarr" => Some('\u{2192}'),
+                    "darr" => Some('\u{2193}'),
+                    _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                        u32::from_str_radix(&entity[2..], 16)
+                            .ok()
+                            .filter(|&cp| cp != 0)
+                            .and_then(char::from_u32)
+                    }
+                    _ if entity.starts_with('#') => entity[1..]
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|&cp| cp != 0)
+                        .and_then(char::from_u32),
+                    _ => None,
+                };
+                if let Some(ch) = decoded {
+                    out.push(ch);
+                    i = semi + 1;
+                    continue;
+                }
+            }
+        }
+        let ch = s[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    out
+}
+
+/// Decompresses GZIP (`1F 8B`) or zlib (`78 9C|01|DA`) HTTP response bodies up to 2 MiB,
+/// falling back to the raw input bytes on decompression failure or uncompressed payloads.
+pub fn maybe_decompress_http_body(bytes: &[u8]) -> Vec<u8> {
+    const MAX_HTTP_BODY_INFLATE: usize = 2 * 1024 * 1024;
+    if bytes.len() >= 2 && bytes[0] == 0x1F && bytes[1] == 0x8B {
+        if let Ok(plain) = crate::gfx::png::inflate_gzip(bytes, MAX_HTTP_BODY_INFLATE) {
+            return plain;
+        }
+    } else if bytes.len() >= 2
+        && bytes[0] == 0x78
+        && matches!(bytes[1], 0x9C | 0x01 | 0xDA)
+    {
+        if let Ok(plain) = crate::gfx::png::inflate_zlib(bytes, MAX_HTTP_BODY_INFLATE) {
+            return plain;
+        }
+    }
+    bytes.to_vec()
+}
+
+/// Self-test covering `BrowserCssEngine`, `decode_html_entities_full`, and `maybe_decompress_http_body`.
+#[allow(dead_code)]
+pub fn browser_css_v77_selftest() -> bool {
+    use crate::gfx::color::Color;
+
+    let mut engine = BrowserCssEngine::new();
+    engine.add_css(
+        r#"
+        /* Header & body colors */
+        html { background: #f8fafc; color: #0f172a; }
+        body { color: #1e293b; }
+        @media (prefers-color-scheme: dark) {
+            body { background: #000000; color: #ffffff; }
+        }
+        @keyframes pulse { 0% { opacity: 0; } 100% { opacity: 1; } }
+        @font-face { font-family: "Test"; src: url("test.woff2"); }
+        div { color: red; padding: 4px; }
+        .card { display: flex; flex-direction: column; background-color: #123456; border: 1px solid #cbd5e1; border-radius: 8px; gap: 6px; font-weight: 700; text-align: center; max-width: 640px; }
+        div.card { color: rgb(10, 20, 30); }
+        #hero { color: #ffffff; width: 320px; height: 120px; font-size: 1.5rem; }
+        .grid-wrap { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+        .hidden-vis { visibility: hidden; }
+        .zero-op { opacity: 0; }
+        .trans-bg { background: rgba(0, 0, 0, 0); }
+        nav a.link { color: dodgerblue; display: inline-block; }
+        "#,
+    );
+
+    if engine.rule_count() < 10 {
+        return false;
+    }
+    let (bg, fg) = engine.body_colors();
+    if bg != Some(Color::rgb(0xF8, 0xFA, 0xFC)) || fg != Some(Color::rgb(0x1E, 0x29, 0x3B)) {
+        return false;
+    }
+
+    let hero = engine.resolve("div", Some("hero"), "card", "padding: 12px;");
+    if !hero.display_flex
+        || !hero.flex_column
+        || hero.display_none
+        || hero.bg_color != Some(Color::rgb(0x12, 0x34, 0x56))
+        || hero.fg_color != Some(Color::rgb(255, 255, 255))
+        || hero.border_color != Some(Color::rgb(0xCB, 0xD5, 0xE1))
+        || hero.border_radius != 8
+        || hero.gap_px != 6
+        || !hero.font_bold
+        || !hero.text_align_center
+        || hero.width_px != Some(320)
+        || hero.max_width_px != Some(640)
+        || hero.height_px != Some(120)
+        || hero.font_size_px != Some(24)
+        || hero.padding_px != 12
+    {
+        return false;
+    }
+
+    let grid = engine.resolve("section", None, "grid-wrap", "");
+    if !grid.display_grid || grid.grid_cols != 3 {
+        return false;
+    }
+    if !engine.resolve("div", None, "hidden-vis", "").display_none
+        || !engine.resolve("div", None, "zero-op", "").display_none
+        || engine.resolve("div", None, "trans-bg", "").bg_color.is_some()
+    {
+        return false;
+    }
+    let link = engine.resolve("a", None, "link", "");
+    if !link.display_inline || link.fg_color != Some(Color::rgb(30, 144, 255)) {
+        return false;
+    }
+
+    let decoded = decode_html_entities_full(
+        "&amp;&lt;&gt;&quot;&apos;&#39;&nbsp;&copy;&reg;&trade;&middot;&bull;&mdash;&ndash;&hellip;&laquo;&raquo;&lsaquo;&rsaquo;&times;&divide;&yen;&euro;&pound;&#65;&#x42;",
+    );
+    if decoded != "&<>\"'' \u{00A9}\u{00AE}\u{2122}\u{00B7}\u{2022}\u{2014}\u{2013}\u{2026}\u{00AB}\u{00BB}\u{2039}\u{203A}\u{00D7}\u{00F7}\u{00A5}\u{20AC}\u{00A3}AB" {
+        return false;
+    }
+
+    // Plain payload passes through untouched; invalid gzip falls back safely
+    let raw = b"<html>ok</html>";
+    if maybe_decompress_http_body(raw) != raw {
+        return false;
+    }
+    let bad_gz = [0x1F, 0x8B, 0x08, 0x00, 0xFF];
+    if maybe_decompress_http_body(&bad_gz) != bad_gz {
+        return false;
+    }
+    true
 }

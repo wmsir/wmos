@@ -18,7 +18,7 @@ use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
 use crate::gfx::media::{self, DecodedMedia, MediaKind};
 use crate::gfx::ui::{BORDER_W, Window};
-use crate::gfx::{i18n, png, ttf, wallpaper};
+use crate::gfx::{i18n, jpeg, png, ttf, wallpaper};
 use crate::mem::heap;
 use crate::serial_println;
 
@@ -413,6 +413,16 @@ impl PaintApp {
         self.status = format!("New {}x{}", nw, nh);
     }
 
+    pub fn has_loaded_photo_or_edits(&self) -> bool {
+        self.current_path.is_some() || self.dirty
+    }
+
+    pub fn open_default_studio_photo(&mut self) {
+        if fs::read("home/wmos/Pictures/sequoia_4k.jpg").is_some() {
+            let _ = self.open_file("/home/wmos/Pictures/sequoia_4k.jpg");
+        }
+    }
+
     pub fn open_file(&mut self, path: &str) -> Result<String, String> {
         let raw = path.trim();
         if raw.is_empty() {
@@ -426,7 +436,12 @@ impl PaintApp {
             .or_else(|| fs::read(&abs));
 
         let decoded = if let Some(ref buf) = bytes {
-            wallpaper::decode_image(buf).map(|img| (img.width, img.height, img.pixels))
+            if buf.len() >= 3 && buf[0] == 0xFF && buf[1] == 0xD8 && buf[2] == 0xFF {
+                jpeg::decode_jpeg_to_dims(buf, MAX_EDIT_W, MAX_EDIT_H)
+                    .map(|img| (img.width, img.height, img.pixels))
+            } else {
+                wallpaper::decode_image(buf).map(|img| (img.width, img.height, img.pixels))
+            }
         } else {
             Err("File not found")
         };
@@ -528,11 +543,8 @@ impl PaintApp {
         }
 
         if mirror_default {
-            let bmp = wallpaper::encode_bmp_24(self.width, self.height, &self.pixels);
-            let _ = fs::write("home/wmos/Pictures/paint.bmp", &bmp);
             if fs::is_disk_mounted() && !fs::is_disk_readonly() {
                 let _ = fs::write("/disk/paint.png", &bytes);
-                let _ = fs::write("/disk/paint.bmp", &bmp);
             }
         }
 
@@ -3653,7 +3665,7 @@ pub fn image_editor_selftest() -> bool {
         return false;
     }
 
-    // 5. Read-only VFS image open check (when mounted/embedded)
+    // 5. Read-only VFS image open check + verify zero synthetic paint.bmp left in Pictures/
     if fs::read("home/wmos/Pictures/sequoia_4k.jpg").is_some() {
         let mut vo = PaintApp::new();
         if vo.open_file("/home/wmos/Pictures/sequoia_4k.jpg").is_err()
@@ -3663,6 +3675,11 @@ pub fn image_editor_selftest() -> bool {
             serial_println!("[wmos] imgedit selftest fail: vfs open");
             return false;
         }
+    }
+    if fs::read("home/wmos/Pictures/paint.bmp").is_some() {
+        let _ = fs::remove("home/wmos/Pictures/paint.bmp");
+        serial_println!("[wmos] imgedit selftest fail: unexpected paint.bmp");
+        return false;
     }
 
     serial_println!(
@@ -3818,7 +3835,7 @@ fn draw_histogram_card(
     }
 }
 
-/// Aggregated WMOS v76.0.0 Media & Comms Pro self-test covering Apple Photos Pro,
+/// Aggregated WMOS v77.0.0 Media & Comms Pro self-test covering Apple Photos Pro,
 /// Apple Safari Pro, Apple Messages Pro, and Apple Music/QuickTime Pro.
 #[allow(dead_code)]
 pub fn media_comms_v69_selftest() -> bool {

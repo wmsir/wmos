@@ -1512,6 +1512,20 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **Web Engine v7、7 域 E2EE 云账号同步与签名依赖应用商店（[kernel/src/gfx/web_engine.rs](../kernel/src/gfx/web_engine.rs)、[kernel/src/gfx/browser.rs](../kernel/src/gfx/browser.rs)、[kernel/src/net/cloud.rs](../kernel/src/net/cloud.rs)、[kernel/src/pkg/mod.rs](../kernel/src/pkg/mod.rs)、[kernel/src/main.rs](../kernel/src/main.rs)、[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
   - `web_engine.rs` + `browser.rs` 补齐 CSS Grid、DOM 冒泡点击事件与跨源隔离持久化 `localStorage`，并新增重度 SPA 自动识别条一键移交离线 VT-x Linux Chrome MicroVM；`cloud.rs` 实现壁纸/备忘录/日历/通讯录/邮件/钥匙串 Passkeys/通用剪贴板 7 域 `WMOS-SYNC2:` 端到端加密信封与 SHA-256 增量差分同步；`pkg/mod.rs` 实现 `SemVer`、Ed25519 仓库索引验签、迭代拓扑依赖解析（环检测）与原子升级回滚状态机。自检 `web_cloud_store_v76_selftest()` 与聚合自检 **`[wmos] h25_v76 selftest ok wifi_bt=ok display_power=ok usb_media=ok web_cloud_store=ok`** 全线纳入 UEFI Boot #1、冷重启 Boot #2 与 Stage `[6e/6]`，全栈版本升至 **`76.0.0` / `26M7600`**。
 
+### 5.79 Chrome 级真实网页 2D 排版、开箱内置 MP3/MP4 与系统粗糙图片彻底清零（`v77.0.0`）
+
+- **PNG 完整 8 位 RGBA 透明通道与 Chrome CSS 引擎（[kernel/src/gfx/png.rs](../kernel/src/gfx/png.rs)、[kernel/src/gfx/web_engine.rs](../kernel/src/gfx/web_engine.rs)）**：
+  - `png.rs` 新增 `RgbaImage` 与 `decode_png_rgba_to_dims`，支持 PNG ColorType `0`/`2`/`3+tRNS`/`4`/`6` 保留完整 8 位 Alpha 通道并采用 `u64` Alpha 加权盒式滤波下采样，彻底消除透明头像/Logo 黑底方块；公开 `inflate_zlib` 与 `inflate_gzip`。
+  - `web_engine.rs` 新增 `BrowserCssEngine`（支持 `<style>` 与外链 `<link rel="stylesheet">` 规则级联、`display: none/flex/grid/inline`、`visibility: hidden`、颜色/边框/圆角/字号/宽高/间距解析）、`decode_html_entities_full` 完整实体解码与 `maybe_decompress_http_body` 自动 GZIP/zlib 解压（新增 `browser_css_v77_selftest()`）。
+- **真实 Chrome 网页渲染净化与 2D 排版（[kernel/src/gfx/browser.rs](../kernel/src/gfx/browser.rs)）**：
+  - 移除网页正文顶部强插的 `TLS 1.3 TOFU` 调试框（改为点击地址栏锁徽章弹出 `TlsSiteInfo` 证书安全浮层）与网页 `<img>` 下方内联 `设为桌面壁纸` 按钮/原始 URL/厚重深色卡片边框（改为右键图片上下文菜单，仅 `file://` 单图模式保留内联壁纸按钮）。
+  - 外网 `http://`/`https://` 页面默认采用标准 Google Chrome 纯白画布（`#FFFFFF` 底、`#1F2328` 主文、`#0969DA` 链接，继承页面 `body` CSS 配色），透明 PNG 实时 Alpha 混合；单页远程图片上限升至 `24`（去重缓存 + 跳过 `<4px` 追踪像素）；新增 `NavRow` 水平导航栏、`FormRow` 并排搜索表单、`RichLine` 行内图文流、`CardGrid` 多列响应式新闻网格与 `Table` HTML 表格（新增 `browser_chrome_v77_selftest()` 与 CI 实拍 `chrome-preview.png`）。
+- **零磁盘 Live ISO 开箱即用内置 MP3/MP4 音视频与播放器联动（[boot/limine.conf](../boot/limine.conf)、[scripts/build-images.sh](../scripts/build-images.sh)、[kernel/src/main.rs](../kernel/src/main.rs)、[kernel/src/installer.rs](../kernel/src/installer.rs)、[kernel/src/gfx/media.rs](../kernel/src/gfx/media.rs)、[kernel/src/gfx/player.rs](../kernel/src/gfx/player.rs)）**：
+  - `build-images.sh` 彻底移除全部 `testsrc2`/`smptebars` 测试彩条，基于高清摄影母片合成 Ken Burns 电影 `demo_h264.mp4`（H.264 Baseline + 立体声 MP3 音轨）与 `clip_mjpeg.mp4`（MJPEG + 立体声 MP3 音轨），升级 `music.mp3`（`Sequoia Nocturne`）与 `aurora_chill.mp3`（`Aurora Chill`）为多和弦立体声音乐并同步拷贝入 `iso_root/Media/`。
+  - `boot/limine.conf` 与 `main.rs` 注入 6 个零盘 Limine 引导模块（`mp3dec.elf`、`h264dec.elf`、`music.mp3`、`aurora_chill.mp3`、`demo_h264.mp4`、`clip_mjpeg.mp4`）直落 RAMFS `/bin/`、`/home/wmos/Music/` 与 `/home/wmos/Videos/`，`installer.rs` 同步兜底写入独立安装盘；`media.rs` 新增 `scan_library()` 与 MP4 内嵌 MP3 音轨提取解码，`player.rs` 支持开箱自动加载播放与连续音频流（新增 `media_builtin_v77_selftest()` 并在 Stage `[6c/6]` 0 盘 Live ISO 实机解码验收）。
+- **全系统粗糙/低清图片清零与母片重制（`kernel/assets/`、[kernel/src/gfx/wallpaper.rs](../kernel/src/gfx/wallpaper.rs)、[kernel/src/gfx/apple_utils.rs](../kernel/src/gfx/apple_utils.rs)、[kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs)、[kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs)、[kernel/src/gfx/image_editor.rs](../kernel/src/gfx/image_editor.rs)）**：
+  - 永久删除 8 位颗粒感 `cupertino_photo.png` 与失真 `ocean_wave.gif`（减少 288 KiB），Lanczos `-q:v 2` 重制 ARM64 双壁纸，停止生成 320×180 `*.bmp` 与 `paint.bmp`，`/home/wmos/Pictures/` 仅保留 6 张 4K/1080p 真实摄影母片并保持旧别名无损解析；新增 `clean_assets_v77_selftest()` 与聚合自检 **`[wmos] h26_v77 selftest ok css_rgba=ok chrome_2d=ok builtin_media=ok clean_assets=ok`**，全栈版本升至 **`77.0.0` / `26M7700`**。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系

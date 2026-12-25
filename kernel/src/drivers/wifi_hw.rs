@@ -827,7 +827,7 @@ pub fn is_selftest_ok() -> bool {
 }
 
 // ============================================================================
-// WMOS v76.0.0: 802.11 Hardware Scanner, Encrypted Profile Keychain,
+// WMOS v77.0.0: 802.11 Hardware Scanner, Encrypted Profile Keychain,
 // Intel iwlwifi TLV Integrity/TFD Ring & Realtek rtw88 H2C Firmware Chunks
 // ============================================================================
 
@@ -2047,7 +2047,7 @@ fn build_verified_test_iwl_tlv_blob() -> Vec<u8> {
     blob
 }
 
-/// Runs the comprehensive WMOS v76.0.0 Wi-Fi + Bluetooth driver hardening self-test:
+/// Runs the comprehensive WMOS v77.0.0 Wi-Fi + Bluetooth driver hardening self-test:
 /// 802.11 Beacon parsing (SSID + WPA3-SAE + Wi-Fi 6), encrypted `WMOS-WIFI1:` profile store,
 /// auto-reconnect selection, Intel `iwlwifi` TLV integrity/DMA TFD ring, Realtek `rtw88` H2C
 /// chunk builder, and Bluetooth HCI Inquiry/SSP/Bonding/A2DP SBC negotiation.

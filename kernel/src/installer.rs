@@ -493,7 +493,16 @@ pub fn install_to_disk(
     let mut files_copied = 0usize;
     let mut bytes_copied = 0usize;
 
-    let mut font_copied = false;
+    let mut limine_copied = [false; 7];
+    const LIMINE_FALLBACKS: [(&str, &str); 7] = [
+        ("fonts/system.ttf", "fonts/system.ttf"),
+        ("bin/mp3dec.elf", "bin/mp3dec.elf"),
+        ("bin/h264dec.elf", "bin/h264dec.elf"),
+        ("Media/music.mp3", "home/wmos/Music/sequoia_nocturne.mp3"),
+        ("Media/aurora_chill.mp3", "home/wmos/Music/aurora_chill.mp3"),
+        ("Media/demo_h264.mp4", "home/wmos/Videos/sequoia_cinema.mp4"),
+        ("Media/clip_mjpeg.mp4", "home/wmos/Videos/aurora_cinema.mp4"),
+    ];
     for rec in &src_vol.files {
         let rel = rec.path.strip_prefix("disk/").unwrap_or(rec.path.as_str());
         if rel.is_empty() {
@@ -501,27 +510,31 @@ pub fn install_to_disk(
         }
         let data = fat32::read_file(&src_vol, rec).ok_or("Failed reading file from source disk")?;
         fat32::write_path(&mut dst_vol, rel, &data)?;
-        if rel.eq_ignore_ascii_case("fonts/system.ttf") {
-            font_copied = true;
+        for (idx, &(dst_rel, _)) in LIMINE_FALLBACKS.iter().enumerate() {
+            if rel.eq_ignore_ascii_case(dst_rel) {
+                limine_copied[idx] = true;
+            }
         }
         files_copied += 1;
         bytes_copied = bytes_copied.saturating_add(data.len());
         task::wdt_kick();
     }
 
-    // Guarantee boot():/fonts/system.ttf exists after detached NVMe/AHCI cold-boot for Limine & TrueType UI.
-    if !font_copied {
-        if let Some(font_data) = crate::fs::read("fonts/system.ttf") {
-            fat32::write_path(&mut dst_vol, "fonts/system.ttf", &font_data)?;
-            files_copied += 1;
-            bytes_copied = bytes_copied.saturating_add(font_data.len());
-            task::wdt_kick();
+    // Guarantee all boot(): Limine modules exist after detached NVMe/AHCI cold-boot.
+    for (idx, &(dst_rel, ram_src)) in LIMINE_FALLBACKS.iter().enumerate() {
+        if !limine_copied[idx] {
+            if let Some(mod_data) = crate::fs::read(ram_src) {
+                fat32::write_path(&mut dst_vol, dst_rel, &mod_data)?;
+                files_copied += 1;
+                bytes_copied = bytes_copied.saturating_add(mod_data.len());
+                task::wdt_kick();
+            }
         }
     }
 
     // Write bare-metal installation receipt marker for post-reboot verification.
     let receipt = format!(
-        "WMOS v76.0.0 Bare-Metal Installation Receipt\n\
+        "WMOS v77.0.0 Bare-Metal Installation Receipt\n\
          target_bus={}\n\
          target_model={}\n\
          target_sectors={}\n\
@@ -587,7 +600,7 @@ pub fn run_hwcheck(summary: &BootSummary) -> Vec<String> {
     let total = 6usize;
 
     lines.push(String::from(
-        "WMOS v76.0.0 Bare-Metal PC Hardware Readiness Audit",
+        "WMOS v77.0.0 Bare-Metal PC Hardware Readiness Audit",
     ));
     lines.push(String::from(
         "---------------------------------------------------",

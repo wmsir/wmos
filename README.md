@@ -1,6 +1,6 @@
-# WMOS (`v76.0.0` — Wave 3 Bare-Metal Hardware Daily-Driver & Modern Cloud/Web Parity: WPA3 Wi-Fi + BT SSP/A2DP, Multi-Display Retina HiDPI + Touchpad + S3 Lid, xHCI Auto-Mount/Eject + UVC + Audio/Mic, Web v7 + 7-Domain E2EE Cloud + Signed Store) — Dual-Arch Universal Commercial OS
+# WMOS (`v77.0.0` — Chrome-Authentic 2D Web Renderer + PNG RGBA, Out-of-the-Box 0-Disk Studio MP3/MP4 & Clean 4K/FHD Photo System) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**三波次全面补齐苹果日常基础功能、ARM64 全功能追平与实体机硬件/现代云生态**：Wave 3 补齐 IEEE 802.11 WPA3 扫描与 `WMOS-WIFI1:` 加密配置自动重连 + 蓝牙 SSP/A2DP、4 屏独立 1×/1.5×/2× Retina HiDPI 拓扑 + I2C-HID 多指惯性手势 + ACPI 合盖 S3/S0ix 与 PWM 背光、xHCI 热插拔 `/Volumes` 自动挂载安全弹出 + UVC Photo Booth + 5 端点声卡热切换与麦克风录音环、Web Engine v7 CSS Grid/`localStorage`/重度 SPA 一键切 Linux Chrome MicroVM + 7 域 `WMOS-SYNC2:` E2EE 云同步 + Ed25519 签名拓扑依赖商店；完整集成 `v75` Wave 2 原生 ARM64 689 字抗锯齿中文/10 应用/触控手势、`v74` Wave 1 桌面 7 区平铺/跨窗拖放/苹果 10 项日常套件、`v73` Studio 壁纸与 4× 精修图标、`v72` 353 条 Mac/Linux 命令行与 `WMOS-Launcher.apk v76.0.0`）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v77.0.0` 专项打磨浏览器真实谷歌 Chrome 网页渲染、开箱内置 MP3/MP4 播放与全系统粗糙图片彻底清零**：网页正文彻底去除 `TLS 1.3 TOFU` 调试框与内联 `设为桌面壁纸` 杂项、改为地址栏锁弹窗与右键菜单，默认 `#FFFFFF` 白底视口 + PNG 8 位 RGBA 实时 Alpha 混合消除头像黑底框 + `<style>`/外链 CSS/水平导航栏/并排搜索表单/多列网格/表格 2D 排版；全部清除 `testsrc2`/`smptebars` 彩条并生成带立体声配乐的高清摄影 Ken Burns MP4 与多和弦 MP3，经 Limine 引导模块直载入 RAMFS 实现 0 盘 Live ISO 开箱即播；永久删除颗粒感 `cupertino_photo.png`/失真 `ocean_wave.gif`/320×180 `*.bmp`/`paint.bmp` 仅保留 6 张 4K/1080p 真实摄影母片；完整延续 `v76` Wave 3 实体机硬件、`v75` Wave 2 原生 ARM64、`v74` Wave 1 桌面套件、`v73` Studio UI、`v72` 353 条 Mac/Linux 命令行与 `WMOS-Launcher.apk v77.0.0`）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -24,9 +24,17 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v76.0.0`：Wave 3 实体机硬件日用攻坚、多屏 HiDPI 与现代 Web/云同步/签名商店）
+## 核心特性（`v77.0.0`：真实 Chrome 网页 2D 渲染、0 盘开箱内置 MP3/MP4 播放与全系统 4K/FHD 干净图库）
 
-- **Wave 3 实体机硬件日用、多屏 HiDPI、外设即插即用与现代云/Web 生态（`v76.0.0` 新增，`kernel/src/drivers/{wifi_hw,bt,edid,i2c_hid,acpi_ec,xhci,uvc_cam,coreaudio}.rs`、`kernel/src/gfx/{compositor_v2,web_engine,browser}.rs`、`kernel/src/net/cloud.rs`、`kernel/src/pkg/mod.rs`）**：
+- **真实谷歌 Chrome 网页 2D 渲染、PNG 透明混合与界面净化（`v77.0.0` 新增，`kernel/src/gfx/{png,web_engine,browser}.rs`）**：
+  - **彻底清除网页杂项与黑底伪影**：移除网页顶部 `TLS 1.3 TOFU` 调试框（改为点击地址栏安全锁弹出证书浮层）与每张 `<img>` 下方内联 `设为桌面壁纸` 按钮/原始 URL（改为右键图片上下文菜单）；升级 `png.rs` 完整保留 ColorType `0/2/3+tRNS/4/6` 8 位 Alpha 通道与盒式抗锯齿下采样，透明头像/图标在 `#FFFFFF` 白底网页实时 Alpha 混合零黑框。
+  - **Chrome 级 2D CSS 排版**：外网页面默认 `#FFFFFF` 白底画布（自动继承页面 `body` 配色），解析 `<style>` 与外链 `<link rel="stylesheet">`，裁剪 `display: none`/隐藏节点，支持水平导航栏 `NavRow`、并排搜索表单 `FormRow`、行内混排 `RichLine`、多列卡片网格 `CardGrid`、HTML 表格、24 图并发缓存与 GZIP 自动解压（CI 新增 `chrome-preview.png` 网页渲染实拍验证）。
+- **开箱内置 MP3 音乐与高清电影 MP4 视频及 0 盘 Live ISO 支持（`v77.0.0` 新增，`boot/limine.conf`、`scripts/build-images.sh`、`kernel/src/gfx/{media,player}.rs`、`kernel/src/{main,installer}.rs`）**：
+  - 彻底移除 `testsrc2`/`smptebars` 彩条，使用高清摄影母片合成 Ken Burns 运动电影 `demo_h264.mp4`/`clip_mjpeg.mp4`（均带立体声 MP3 音轨）与多和弦立体声 `music.mp3`/`aurora_chill.mp3`，经 Limine 引导模块直写 RAMFS `/bin/`、`/home/wmos/Music/` 与 `/home/wmos/Videos/`；`media.rs` 补齐 MP4 内嵌 MP3 音轨解码，`player.rs` 支持开箱自动加载播放。
+- **全系统粗糙/低清图片彻底清零（`v77.0.0` 新增，`kernel/assets/`、`kernel/src/gfx/{wallpaper,apple_utils,apps,desktop,image_editor}.rs`）**：
+  - 永久删除 8 位颗粒感 `cupertino_photo.png`、色带失真 `ocean_wave.gif` 以及 320×180 `*.bmp` 与 `paint.bmp`，`/home/wmos/Pictures/` 仅保留 6 张 4K/1080p 真实摄影母片并重制 ARM64 高清母片（新增 `h26_v77` 聚合自检）。
+
+- **Wave 3 实体机硬件日用、多屏 HiDPI、外设即插即用与现代云/Web 生态（`v76.0.0`，`kernel/src/drivers/{wifi_hw,bt,edid,i2c_hid,acpi_ec,xhci,uvc_cam,coreaudio}.rs`、`kernel/src/gfx/{compositor_v2,web_engine,browser}.rs`、`kernel/src/net/cloud.rs`、`kernel/src/pkg/mod.rs`）**：
   - **Wi-Fi WPA3 加密配网与蓝牙 SSP/A2DP（`wifi_hw.rs`、`bt.rs`）**：802.11 Beacon/WPA3-SAE/Wi-Fi 6 扫描、PBKDF2+Encrypt-then-MAC 零明文加密配置自动重连、`iwlwifi` TLV/`rtw88` DMA 固件验签；蓝牙 HCI Inquiry/EIR、SSP 6 位数字配对、设备绑定与 A2DP SBC 码流协商。
   - **多显示器独立 Retina HiDPI、精密多指触控板与合盖休眠（`edid.rs`、`i2c_hid.rs`、`acpi_ec.rs`、`compositor_v2.rs`）**：4 屏扩展/镜像拓扑与每屏 1×/1.5×/2× 缩放、I2C-HID Q8 双指惯性滚动/防掌心误触/捏合/三指四指手势、ACPI EC 电池续航估算/合盖 S3-S0ix 休眠恢复与感知 PWM 背光曲线。
   - **USB 热插拔挂载、UVC 拍照、多声卡热切换与现代 Web/E2EE 云同步/签名商店（`xhci.rs`、`uvc_cam.rs`、`coreaudio.rs`、`web_engine.rs`、`browser.rs`、`cloud.rs`、`pkg/mod.rs`）**：xHCI PSC 热插拔探测 FAT32/exFAT/ext4 自动挂载 `/Volumes/<Label>` 与 SCSI 安全弹出、UVC Photo Booth BMP24 拍照、CoreAudio 5 端点交叉淡入热切换与麦克风录音环；Web Engine v7 CSS Grid/DOM 冒泡/`localStorage`/重度 SPA 一键切 Linux Chrome MicroVM、7 域 `WMOS-SYNC2:` E2EE 增量同步、Ed25519 签名商店拓扑依赖解析与原子升级回滚（新增 `h25_v76` 聚合自检）。

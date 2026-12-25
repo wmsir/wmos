@@ -135,6 +135,7 @@ jobs:
             dist/wmos-compliance-bundle.tar.gz
             dist/wmos-sbom.cdx.json
             dist/boot-preview.png
+            dist/chrome-preview.png
             dist/ipados-preview.png
             dist/ios-preview.png
             dist/kiosk-preview.png
@@ -161,6 +162,7 @@ jobs:
             dist/wmos_flash_usb.ps1
             dist/SHA256SUMS.txt
             dist/boot-preview.png
+            dist/chrome-preview.png
             dist/ipados-preview.png
             dist/ios-preview.png
             dist/kiosk-preview.png

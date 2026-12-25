@@ -78,7 +78,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v76.0.0)");
+    serial_println!("[wmos] boot ok (v77.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -541,7 +541,7 @@ pub extern "C" fn kmain() -> ! {
         linux_boot_ok
     );
 
-    // v76.0.0 Commercial Visual Fidelity Selftest: studio 4K/FHD SOF0 JPEGs + n=4 squircle + JPEG box/chroma quality
+    // v77.0.0 Commercial Visual Fidelity Selftest: studio 4K/FHD SOF0 JPEGs + n=4 squircle + JPEG box/chroma quality
     let studio_4k = gfx::wallpaper::STUDIO_SEQUOIA_4K_JPG;
     let studio_silk = gfx::wallpaper::STUDIO_IOS18_SILK_JPG;
     let studio_sonoma = gfx::wallpaper::STUDIO_SONOMA_JPG;
@@ -610,8 +610,7 @@ pub extern "C" fn kmain() -> ! {
     );
     let jpeg_v65_ok = gfx::jpeg::jpeg_v65_quality_selftest();
     let gallery_v65_ok = gfx::wallpaper::gallery_thumb_selftest();
-    let png_gif_ok = gfx::wallpaper::STUDIO_CUPERTINO_PNG.starts_with(b"\x89PNG\r\n\x1a\n")
-        && gfx::wallpaper::STUDIO_OCEAN_WAVE_GIF.starts_with(b"GIF89a");
+    let png_gif_ok = gfx::png::self_test() && gfx::gif::self_test();
     let visual_v65_ok = art_ok && jpeg_v65_ok && gallery_v65_ok && png_gif_ok;
     serial_println!(
         "[wmos] visual_v65 selftest {} studio_hd={} jpeg_box_chroma={} gallery_thumb={} png_gif={}",
@@ -630,7 +629,7 @@ pub extern "C" fn kmain() -> ! {
         png_gif_ok
     );
 
-    // v76.0.0 Commercial Readiness Wave Selftest: WMIN v2 + GlassCache + 0-disk TTF + Intel/Realtek 2.5G NIC matrix
+    // v77.0.0 Commercial Readiness Wave Selftest: WMIN v2 + GlassCache + 0-disk TTF + Intel/Realtek 2.5G NIC matrix
     let microvm_v2_ok = arch::chrome_microvm::microvm_v62_selftest();
     let glass_cache_ok = gfx::fb::glass_cache_selftest();
     let ttf_iso_ok = gfx::ttf::ttf_v62_selftest();
@@ -656,7 +655,7 @@ pub extern "C" fn kmain() -> ! {
         nic_hw_ok
     );
 
-    // v76.0.0 Persistent Linux MicroVM Session Selftest
+    // v77.0.0 Persistent Linux MicroVM Session Selftest
     let microvm_v63_ok = arch::chrome_microvm::microvm_v63_selftest();
     serial_println!(
         "[wmos] h14_v63 selftest {} microvm_session={}",
@@ -669,7 +668,7 @@ pub extern "C" fn kmain() -> ! {
         microvm_v63_ok
     );
 
-    // v76.0.0 Commercial OS Foundation Selftest: MicroVM NAT + Persistent Prefs + Desktop Right-Click/Assoc + Live AppStore + Crash UX
+    // v77.0.0 Commercial OS Foundation Selftest: MicroVM NAT + Persistent Prefs + Desktop Right-Click/Assoc + Live AppStore + Crash UX
     let nat_ok = arch::chrome_microvm::microvm_v64_nat_selftest();
     let prefs_ok = prefs::prefs_selftest();
     let desktop_v64_ok = gfx::desktop::desktop_v64_selftest();
@@ -790,6 +789,12 @@ pub extern "C" fn kmain() -> ! {
             let bytes = unsafe { core::slice::from_raw_parts(addr, size) }.to_vec();
             let is_primary_ttf = path_s.ends_with("system.ttf") || label_s == "system.ttf";
             let is_cjk_ttf = path_s.ends_with("cjk.ttf") || label_s == "cjk.ttf";
+            let is_mp3dec = path_s.ends_with("mp3dec.elf") || label_s == "mp3dec.elf";
+            let is_h264dec = path_s.ends_with("h264dec.elf") || label_s == "h264dec.elf";
+            let is_music_mp3 = path_s.ends_with("music.mp3") || label_s == "music.mp3";
+            let is_aurora_mp3 = path_s.ends_with("aurora_chill.mp3") || label_s == "aurora_chill.mp3";
+            let is_demo_mp4 = path_s.ends_with("demo_h264.mp4") || label_s == "demo_h264.mp4";
+            let is_mjpeg_mp4 = path_s.ends_with("clip_mjpeg.mp4") || label_s == "clip_mjpeg.mp4";
             if is_primary_ttf {
                 let _ = fs::write("fonts/system.ttf", &bytes);
                 let _ = gfx::ttf::load_primary_from_bytes("fonts/system.ttf", bytes);
@@ -797,6 +802,36 @@ pub extern "C" fn kmain() -> ! {
             } else if is_cjk_ttf {
                 let _ = fs::write("fonts/cjk.ttf", &bytes);
                 serial_println!("[wmos] limine module ok path=fonts/cjk.ttf bytes={}", size);
+            } else if is_mp3dec {
+                let _ = fs::write("bin/mp3dec.elf", &bytes);
+                serial_println!("[wmos] limine module ok path=bin/mp3dec.elf bytes={}", size);
+            } else if is_h264dec {
+                let _ = fs::write("bin/h264dec.elf", &bytes);
+                serial_println!("[wmos] limine module ok path=bin/h264dec.elf bytes={}", size);
+            } else if is_music_mp3 {
+                let _ = fs::write("home/wmos/Music/sequoia_nocturne.mp3", &bytes);
+                serial_println!(
+                    "[wmos] limine module ok path=home/wmos/Music/sequoia_nocturne.mp3 bytes={}",
+                    size
+                );
+            } else if is_aurora_mp3 {
+                let _ = fs::write("home/wmos/Music/aurora_chill.mp3", &bytes);
+                serial_println!(
+                    "[wmos] limine module ok path=home/wmos/Music/aurora_chill.mp3 bytes={}",
+                    size
+                );
+            } else if is_demo_mp4 {
+                let _ = fs::write("home/wmos/Videos/sequoia_cinema.mp4", &bytes);
+                serial_println!(
+                    "[wmos] limine module ok path=home/wmos/Videos/sequoia_cinema.mp4 bytes={}",
+                    size
+                );
+            } else if is_mjpeg_mp4 {
+                let _ = fs::write("home/wmos/Videos/aurora_cinema.mp4", &bytes);
+                serial_println!(
+                    "[wmos] limine module ok path=home/wmos/Videos/aurora_cinema.mp4 bytes={}",
+                    size
+                );
             }
         }
     }
@@ -963,7 +998,7 @@ pub extern "C" fn kmain() -> ! {
         let _ = prefs::load_from_disk();
     }
 
-    // v76.0.0 Deep Integration Selftest: MicroVM NAT Stats/RAM Pref + Boot Net Prefs + Box-Filter Decoders + Desktop/Finder/.wapp UX
+    // v77.0.0 Deep Integration Selftest: MicroVM NAT Stats/RAM Pref + Boot Net Prefs + Box-Filter Decoders + Desktop/Finder/.wapp UX
     let microvm_v66_ok = arch::chrome_microvm::microvm_v66_selftest();
     let net_prefs_ok = net::net_prefs_v66_selftest();
     let img_box_ok = gfx::wallpaper::image_box_v66_selftest();
@@ -989,7 +1024,7 @@ pub extern "C" fn kmain() -> ! {
         desktop_v66_ok
     );
 
-    // v76.0.0 Apple Release-Grade UI & Micro-Interaction Selftest: Sequoia Chrome/8-Edge Resize/Cursors + 7-Slot Menu/iPadOS/iOS HIG + Desktop Zoom/Snap/Switcher/Spotlight
+    // v77.0.0 Apple Release-Grade UI & Micro-Interaction Selftest: Sequoia Chrome/8-Edge Resize/Cursors + 7-Slot Menu/iPadOS/iOS HIG + Desktop Zoom/Snap/Switcher/Spotlight
     let ui_apple_ok = gfx::ui::ui_apple_v67_selftest();
     let plugin_apple_ok = gfx::plugin::plugin_apple_v67_selftest();
     let desktop_apple_ok = gfx::desktop::desktop_apple_v67_selftest();
@@ -1012,7 +1047,7 @@ pub extern "C" fn kmain() -> ! {
         desktop_apple_ok
     );
 
-    // v76.0.0 Golden Master Daily-Driver Apps, Global Shortcuts & Multi-Surface Polish Selftest
+    // v77.0.0 Golden Master Daily-Driver Apps, Global Shortcuts & Multi-Surface Polish Selftest
     let kbd_v68_ok = drivers::keyboard::keyboard_v68_selftest();
     let daily_apps_ok = gfx::chat::daily_apps_v68_selftest();
     let input_oobe_ok = gfx::vkb::input_oobe_v68_selftest();
@@ -1038,7 +1073,7 @@ pub extern "C" fn kmain() -> ! {
         desktop_gm_ok
     );
 
-    // v76.0.0 Apple Built-In Apps Pro Suite (Calendar/Clock/Reminders, Productivity, Media/Comms, Activity Monitor) Selftest
+    // v77.0.0 Apple Built-In Apps Pro Suite (Calendar/Clock/Reminders, Productivity, Media/Comms, Activity Monitor) Selftest
     let cal_v69_ok = gfx::calendar::calendar_v69_selftest();
     let prod_v69_ok = gfx::apps::productivity_apps_v69_selftest();
     let media_v69_ok = gfx::image_editor::media_comms_v69_selftest();
@@ -1064,7 +1099,7 @@ pub extern "C" fn kmain() -> ! {
         mon_v69_ok
     );
 
-    // v76.0.0 System Default Built-In Text Editor Pro (Multi-Tab, Partial Selection, Syntax, SaveAs/Open, Shell edit/nano/vi)
+    // v77.0.0 System Default Built-In Text Editor Pro (Multi-Tab, Partial Selection, Syntax, SaveAs/Open, Shell edit/nano/vi)
     let ed_core_ok = gfx::apps::text_editor_v70_selftest();
     let ed_desk_ok = gfx::desktop::editor_v70_desktop_selftest();
     serial_println!(
@@ -1080,7 +1115,7 @@ pub extern "C" fn kmain() -> ! {
         ed_desk_ok
     );
 
-    // v76.0.0 Apple-Level Analytical SDF Icon & Micro-Glyph Craft Selftest
+    // v77.0.0 Apple-Level Analytical SDF Icon & Micro-Glyph Craft Selftest
     let sdf_v71_ok = gfx::fb::fb_sdf_v71_selftest();
     let icons_v71_ok = gfx::icons::icons_v71_selftest();
     let chrome_v71_ok = gfx::desktop::chrome_icons_v71_selftest();
@@ -1099,7 +1134,7 @@ pub extern "C" fn kmain() -> ! {
         chrome_v71_ok
     );
 
-    // v76.0.0 Full macOS & Linux Command Line Compatibility Suite Selftest
+    // v77.0.0 Full macOS & Linux Command Line Compatibility Suite Selftest
     let p_v72_ok = shell_compat::parser::parser_v72_selftest();
     let t_v72_ok = shell_compat::text_utils::text_utils_v72_selftest();
     let f_v72_ok = shell_compat::fs_utils::fs_utils_v72_selftest();
@@ -1124,7 +1159,7 @@ pub extern "C" fn kmain() -> ! {
         m_v72_ok
     );
 
-    // v76.0.0 Apple Release-Grade UI Icons, Backgrounds & Interactive UX Selftest
+    // v77.0.0 Apple Release-Grade UI Icons, Backgrounds & Interactive UX Selftest
     let ic_v73_ok = gfx::icons::icons_v73_selftest();
     let wk_v73_ok = gfx::wallpaper::wallpaper_kiosk_v73_selftest();
     let pd_v73_ok = gfx::plugin::plugin_dock_v73_selftest();
@@ -1149,7 +1184,7 @@ pub extern "C" fn kmain() -> ! {
         ap_v73_ok
     );
 
-    // v76.0.0 Wave 1 Apple Desktop UX, Built-In Suite & System Overlays Parity Selftest
+    // v77.0.0 Wave 1 Apple Desktop UX, Built-In Suite & System Overlays Parity Selftest
     let dx_v74_ok = gfx::desktop::desktop_ux_v74_selftest();
     let as_v74_ok = gfx::apple_suite::apple_suite_v74_selftest();
     let au_v74_ok = gfx::apple_utils::apple_utils_v74_selftest();
@@ -1174,7 +1209,7 @@ pub extern "C" fn kmain() -> ! {
         ai_v74_ok
     );
 
-    // v76.0.0 Wave 3 Bare-Metal Hardware Daily-Driver, Multi-Display HiDPI, USB Hotplug/UVC/Audio & Cloud/Web Parity Selftest
+    // v77.0.0 Wave 3 Bare-Metal Hardware Daily-Driver, Multi-Display HiDPI, USB Hotplug/UVC/Audio & Cloud/Web Parity Selftest
     let wb_v76_ok = drivers::wifi_hw::wifi_bt_v76_selftest();
     let dp_v76_ok = gfx::compositor_v2::hw_display_power_v76_selftest();
     let um_v76_ok = drivers::xhci::usb_media_hw_v76_selftest();
@@ -1194,6 +1229,28 @@ pub extern "C" fn kmain() -> ! {
         dp_v76_ok,
         um_v76_ok,
         wc_v76_ok
+    );
+
+    // v77.0.0 Chrome-Authentic Browser 2D Layout + PNG RGBA, Built-in MP3/MP4 & Clean Studio Assets Selftest
+    let css_v77_ok = gfx::web_engine::browser_css_v77_selftest();
+    let chrome_v77_ok = gfx::browser::browser_chrome_v77_selftest();
+    let media_v77_ok = gfx::player::media_builtin_v77_selftest();
+    let assets_v77_ok = gfx::wallpaper::clean_assets_v77_selftest();
+    serial_println!(
+        "[wmos] h26_v77 selftest {} css_rgba={} chrome_2d={} builtin_media={} clean_assets={}",
+        if css_v77_ok && chrome_v77_ok && media_v77_ok && assets_v77_ok { "ok" } else { "fail" },
+        if css_v77_ok { "ok" } else { "fail" },
+        if chrome_v77_ok { "ok" } else { "fail" },
+        if media_v77_ok { "ok" } else { "fail" },
+        if assets_v77_ok { "ok" } else { "fail" }
+    );
+    assert!(
+        css_v77_ok && chrome_v77_ok && media_v77_ok && assets_v77_ok,
+        "h26_v77 selftest failed (css_rgba={} chrome_2d={} builtin_media={} clean_assets={})",
+        css_v77_ok,
+        chrome_v77_ok,
+        media_v77_ok,
+        assets_v77_ok
     );
 
     net::httpd::init();

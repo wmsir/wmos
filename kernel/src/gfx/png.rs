@@ -347,7 +347,8 @@ fn inflate_huffman(
     Ok(())
 }
 
-fn inflate_zlib(zlib: &[u8], expected_len: usize) -> Result<Vec<u8>, &'static str> {
+/// Decompresses a zlib-framed RFC 1950 DEFLATE stream.
+pub fn inflate_zlib(zlib: &[u8], expected_len: usize) -> Result<Vec<u8>, &'static str> {
     if zlib.len() < 6 {
         return Err("Truncated zlib stream");
     }
@@ -365,7 +366,13 @@ fn inflate_zlib(zlib: &[u8], expected_len: usize) -> Result<Vec<u8>, &'static st
     }
 
     let mut br = BitReader::new(&zlib[start..]);
-    let mut out = Vec::with_capacity(expected_len);
+    let init_cap = zlib
+        .len()
+        .saturating_mul(4)
+        .max(256)
+        .min(expected_len)
+        .min(262_144);
+    let mut out = Vec::with_capacity(init_cap);
     let max_out = expected_len.saturating_add(4096);
 
     loop {
@@ -463,9 +470,9 @@ pub fn decompress_gzip(data: &[u8], max_out: usize) -> Result<Vec<u8>, &'static 
         pos += 1;
     }
     if (flg & 0x02) != 0 {
-        pos += 2;
+        pos = pos.saturating_add(2);
     }
-    if pos + 8 > data.len() {
+    if pos.saturating_add(8) > data.len() {
         return Err("Truncated GZIP payload");
     }
     let trailer_off = data.len() - 8;
@@ -480,6 +487,11 @@ pub fn decompress_gzip(data: &[u8], max_out: usize) -> Result<Vec<u8>, &'static 
         return Err("GZIP CRC32 mismatch");
     }
     Ok(plain)
+}
+
+/// Decompresses an RFC 1952 GZIP (`1F 8B 08`) stream up to `max_out` bytes.
+pub fn inflate_gzip(data: &[u8], max_out: usize) -> Result<Vec<u8>, &'static str> {
+    decompress_gzip(data, max_out)
 }
 
 #[inline]
@@ -500,6 +512,191 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
     }
 }
 
+/// Decoded PNG image preserving straight RGB channels alongside an 8-bit alpha mask.
+#[derive(Clone)]
+pub struct RgbaImage {
+    pub width: usize,
+    pub height: usize,
+    pub src_width: usize,
+    pub src_height: usize,
+    pub pixels: Vec<Color>,
+    pub alpha: Vec<u8>,
+}
+
+struct PngTrns {
+    gray: Option<u16>,
+    rgb: Option<(u16, u16, u16)>,
+    palette_alpha: Vec<u8>,
+}
+
+struct ParsedPng {
+    width: usize,
+    height: usize,
+    color_type: u8,
+    bpp: usize,
+    stride: usize,
+    palette: Vec<Color>,
+    trns: PngTrns,
+    raw: Vec<u8>,
+}
+
+fn parse_png_chunks(bytes: &[u8]) -> Result<ParsedPng, &'static str> {
+    if bytes.len() < 33 || bytes[0..8] != PNG_SIG {
+        return Err("Invalid PNG signature");
+    }
+    let mut pos = 8usize;
+    let mut width = 0usize;
+    let mut height = 0usize;
+    let mut color_type = 0u8;
+    let mut saw_ihdr = false;
+    let mut palette: Vec<Color> = Vec::new();
+    let mut trns_raw: Vec<u8> = Vec::new();
+    let mut idat: Vec<u8> = Vec::new();
+
+    while pos + 12 <= bytes.len() {
+        let len =
+            u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
+                as usize;
+        let tag = &bytes[pos + 4..pos + 8];
+        let data_start = pos + 8;
+        let data_end = data_start.checked_add(len).ok_or("PNG chunk overflow")?;
+        if data_end + 4 > bytes.len() {
+            return Err("Truncated PNG chunk");
+        }
+        let payload = &bytes[data_start..data_end];
+        let _expected_crc = crc32(&bytes[pos + 4..data_end]);
+        pos = data_end + 4;
+
+        match tag {
+            b"IHDR" => {
+                if payload.len() != 13 {
+                    return Err("Invalid IHDR chunk length");
+                }
+                width =
+                    u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
+                height =
+                    u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]) as usize;
+                let bit_depth = payload[8];
+                color_type = payload[9];
+                let comp = payload[10];
+                let filt = payload[11];
+                let interlace = payload[12];
+                if width == 0 || height == 0 || width > 4096 || height > 4096 {
+                    return Err("Unsupported PNG dimensions");
+                }
+                if bit_depth != 8 || comp != 0 || filt != 0 || interlace != 0 {
+                    return Err("PNG must be 8-bit non-interlaced");
+                }
+                if !matches!(color_type, 0 | 2 | 3 | 4 | 6) {
+                    return Err("Unsupported PNG color type");
+                }
+                saw_ihdr = true;
+            }
+            b"PLTE" => {
+                if payload.len() % 3 != 0 {
+                    return Err("Invalid PLTE chunk");
+                }
+                palette.clear();
+                for ch in payload.chunks_exact(3) {
+                    palette.push(Color::rgb(ch[0], ch[1], ch[2]));
+                }
+            }
+            b"tRNS" => {
+                trns_raw.clear();
+                trns_raw.extend_from_slice(payload);
+            }
+            b"IDAT" => {
+                idat.extend_from_slice(payload);
+            }
+            b"IEND" => break,
+            _ => {}
+        }
+    }
+
+    if !saw_ihdr || idat.is_empty() {
+        return Err("Missing IHDR or IDAT chunk");
+    }
+    let bpp = match color_type {
+        0 | 3 => 1usize,
+        4 => 2usize,
+        2 => 3usize,
+        6 => 4usize,
+        _ => return Err("Unsupported PNG color type"),
+    };
+    let stride = width.checked_mul(bpp).ok_or("PNG stride overflow")?;
+    let expected_raw = height
+        .checked_mul(1 + stride)
+        .ok_or("PNG payload overflow")?;
+    let raw = inflate_zlib(&idat, expected_raw)?;
+    if raw.len() < expected_raw {
+        return Err("Truncated PNG scanlines");
+    }
+
+    let trns = match color_type {
+        0 if trns_raw.len() >= 2 => PngTrns {
+            gray: Some(u16::from_be_bytes([trns_raw[0], trns_raw[1]])),
+            rgb: None,
+            palette_alpha: Vec::new(),
+        },
+        2 if trns_raw.len() >= 6 => PngTrns {
+            gray: None,
+            rgb: Some((
+                u16::from_be_bytes([trns_raw[0], trns_raw[1]]),
+                u16::from_be_bytes([trns_raw[2], trns_raw[3]]),
+                u16::from_be_bytes([trns_raw[4], trns_raw[5]]),
+            )),
+            palette_alpha: Vec::new(),
+        },
+        3 => PngTrns {
+            gray: None,
+            rgb: None,
+            palette_alpha: trns_raw,
+        },
+        _ => PngTrns {
+            gray: None,
+            rgb: None,
+            palette_alpha: Vec::new(),
+        },
+    };
+
+    Ok(ParsedPng {
+        width,
+        height,
+        color_type,
+        bpp,
+        stride,
+        palette,
+        trns,
+        raw,
+    })
+}
+
+#[inline]
+fn unfilter_scanline(
+    ftype: u8,
+    fbytes: &[u8],
+    prev_row: &[u8],
+    curr_row: &mut [u8],
+    bpp: usize,
+    y: usize,
+) -> Result<(), &'static str> {
+    let stride = curr_row.len();
+    for i in 0..stride {
+        let a = if i >= bpp { curr_row[i - bpp] } else { 0 };
+        let b = if y > 0 { prev_row[i] } else { 0 };
+        let c = if y > 0 && i >= bpp { prev_row[i - bpp] } else { 0 };
+        curr_row[i] = match ftype {
+            0 => fbytes[i],
+            1 => fbytes[i].wrapping_add(a),
+            2 => fbytes[i].wrapping_add(b),
+            3 => fbytes[i].wrapping_add((((a as u16) + (b as u16)) / 2) as u8),
+            4 => fbytes[i].wrapping_add(paeth(a, b, c)),
+            _ => return Err("Unsupported PNG filter method"),
+        };
+    }
+    Ok(())
+}
+
 #[inline]
 fn decode_png_pixel(color_type: u8, curr_row: &[u8], px_off: usize, palette: &[Color]) -> Color {
     match color_type {
@@ -512,6 +709,20 @@ fn decode_png_pixel(color_type: u8, curr_row: &[u8], px_off: usize, palette: &[C
             .get(curr_row[px_off] as usize)
             .copied()
             .unwrap_or(Color::rgb(0, 0, 0)),
+        4 => {
+            let g = curr_row[px_off] as u16;
+            let a = curr_row[px_off + 1] as u16;
+            if a == 255 {
+                Color::rgb(g as u8, g as u8, g as u8)
+            } else {
+                let inv = 255 - a;
+                Color::rgb(
+                    ((g * a + 18 * inv) / 255) as u8,
+                    ((g * a + 22 * inv) / 255) as u8,
+                    ((g * a + 34 * inv) / 255) as u8,
+                )
+            }
+        }
         6 => {
             let r = curr_row[px_off] as u16;
             let g = curr_row[px_off + 1] as u16;
@@ -532,7 +743,145 @@ fn decode_png_pixel(color_type: u8, curr_row: &[u8], px_off: usize, palette: &[C
     }
 }
 
-/// Decodes a standard non-interlaced 8-bit PNG (Gray / RGB / Indexed / RGBA) without floating point.
+#[inline]
+fn decode_png_pixel_rgba(
+    color_type: u8,
+    curr_row: &[u8],
+    px_off: usize,
+    palette: &[Color],
+    trns: &PngTrns,
+) -> (Color, u8) {
+    match color_type {
+        0 => {
+            let g = curr_row[px_off];
+            let a = if trns.gray == Some(g as u16) { 0 } else { 255 };
+            (Color::rgb(g, g, g), a)
+        }
+        2 => {
+            let r = curr_row[px_off];
+            let g = curr_row[px_off + 1];
+            let b = curr_row[px_off + 2];
+            let a = if trns.rgb == Some((r as u16, g as u16, b as u16)) {
+                0
+            } else {
+                255
+            };
+            (Color::rgb(r, g, b), a)
+        }
+        3 => {
+            let idx = curr_row[px_off] as usize;
+            let c = palette.get(idx).copied().unwrap_or(Color::rgb(0, 0, 0));
+            let a = trns.palette_alpha.get(idx).copied().unwrap_or(255);
+            (c, a)
+        }
+        4 => {
+            let g = curr_row[px_off];
+            let a = curr_row[px_off + 1];
+            (Color::rgb(g, g, g), a)
+        }
+        6 => (
+            Color::rgb(curr_row[px_off], curr_row[px_off + 1], curr_row[px_off + 2]),
+            curr_row[px_off + 3],
+        ),
+        _ => (Color::rgb(0, 0, 0), 0),
+    }
+}
+
+/// Pure-integer streaming alpha-weighted box/area downsampler preventing dark edge fringes.
+struct RgbaBoxRowAccum {
+    src_h: usize,
+    out_w: usize,
+    out_h: usize,
+    src_to_ox: Vec<usize>,
+    row_r: Vec<u64>,
+    row_g: Vec<u64>,
+    row_b: Vec<u64>,
+    row_a: Vec<u64>,
+    row_cnt: Vec<u64>,
+    active_oy: Option<usize>,
+}
+
+impl RgbaBoxRowAccum {
+    fn new(src_w: usize, src_h: usize, out_w: usize, out_h: usize) -> Self {
+        let sw = src_w.max(1);
+        let ow = out_w.max(1);
+        let mut src_to_ox = Vec::with_capacity(src_w);
+        for sx in 0..src_w {
+            let ox = (((sx as u64) * (ow as u64)) / (sw as u64)).min((ow - 1) as u64) as usize;
+            src_to_ox.push(ox);
+        }
+        Self {
+            src_h: src_h.max(1),
+            out_w: ow,
+            out_h: out_h.max(1),
+            src_to_ox,
+            row_r: alloc::vec![0u64; ow],
+            row_g: alloc::vec![0u64; ow],
+            row_b: alloc::vec![0u64; ow],
+            row_a: alloc::vec![0u64; ow],
+            row_cnt: alloc::vec![0u64; ow],
+            active_oy: None,
+        }
+    }
+
+    #[inline]
+    fn begin_row(&mut self, sy: usize, dst_pixels: &mut [Color], dst_alpha: &mut [u8]) {
+        let oy = (((sy as u64) * (self.out_h as u64)) / (self.src_h as u64))
+            .min((self.out_h - 1) as u64) as usize;
+        if let Some(prev_oy) = self.active_oy {
+            if prev_oy != oy {
+                self.flush_oy(prev_oy, dst_pixels, dst_alpha);
+            }
+        }
+        self.active_oy = Some(oy);
+    }
+
+    #[inline]
+    fn push_pixel(&mut self, sx: usize, c: Color, a: u8) {
+        let ox = self.src_to_ox[sx];
+        let au = a as u64;
+        self.row_r[ox] += (c.r as u64) * au;
+        self.row_g[ox] += (c.g as u64) * au;
+        self.row_b[ox] += (c.b as u64) * au;
+        self.row_a[ox] += au;
+        self.row_cnt[ox] += 1;
+    }
+
+    #[inline]
+    fn finish(&mut self, dst_pixels: &mut [Color], dst_alpha: &mut [u8]) {
+        if let Some(oy) = self.active_oy.take() {
+            self.flush_oy(oy, dst_pixels, dst_alpha);
+        }
+    }
+
+    fn flush_oy(&mut self, oy: usize, dst_pixels: &mut [Color], dst_alpha: &mut [u8]) {
+        let start = oy * self.out_w;
+        let end = start + self.out_w;
+        let px_row = &mut dst_pixels[start..end];
+        let a_row = &mut dst_alpha[start..end];
+        for ox in 0..self.out_w {
+            let cnt = self.row_cnt[ox];
+            if cnt > 0 {
+                let a_sum = self.row_a[ox];
+                let denom = a_sum.max(1);
+                let half_a = if a_sum > 0 { a_sum >> 1 } else { 0 };
+                px_row[ox] = Color::rgb(
+                    ((self.row_r[ox] + half_a) / denom).min(255) as u8,
+                    ((self.row_g[ox] + half_a) / denom).min(255) as u8,
+                    ((self.row_b[ox] + half_a) / denom).min(255) as u8,
+                );
+                a_row[ox] = ((a_sum + (cnt >> 1)) / cnt).min(255) as u8;
+                self.row_r[ox] = 0;
+                self.row_g[ox] = 0;
+                self.row_b[ox] = 0;
+                self.row_a[ox] = 0;
+                self.row_cnt[ox] = 0;
+            }
+        }
+    }
+}
+
+/// Decodes a standard non-interlaced 8-bit PNG (Gray / RGB / Indexed / Gray+Alpha / RGBA) without floating point.
 pub fn decode_png(bytes: &[u8]) -> Result<WallpaperImage, &'static str> {
     decode_png_inner(bytes, None)
 }
@@ -548,133 +897,139 @@ pub fn decode_png_to_dims(
     decode_png_inner(bytes, Some((cap_w.max(1), cap_h.max(1))))
 }
 
+/// Decodes a standard non-interlaced 8-bit PNG (ColorTypes 0, 2, 3+`PLTE`+`tRNS`, 4, 6)
+/// capped to `(cap_w, cap_h)`, preserving straight RGB and 8-bit alpha without dark premultiplication.
+/// Uses pure-integer alpha-weighted area/box downsampling when downscaling.
+pub fn decode_png_rgba_to_dims(
+    bytes: &[u8],
+    cap_w: usize,
+    cap_h: usize,
+) -> Result<RgbaImage, &'static str> {
+    let parsed = parse_png_chunks(bytes)?;
+    let (out_w, out_h) =
+        wallpaper::fit_dims_within(parsed.width, parsed.height, cap_w.max(1), cap_h.max(1));
+    let total_px = out_w.saturating_mul(out_h);
+    let mut pixels = alloc::vec![Color::rgb(0, 0, 0); total_px];
+    let mut alpha = alloc::vec![0u8; total_px];
+    let mut prev_row = alloc::vec![0u8; parsed.stride];
+    let mut curr_row = alloc::vec![0u8; parsed.stride];
+    let mut box_acc = if out_w < parsed.width || out_h < parsed.height {
+        Some(RgbaBoxRowAccum::new(parsed.width, parsed.height, out_w, out_h))
+    } else {
+        None
+    };
+
+    for y in 0..parsed.height {
+        let src_row = &parsed.raw[y * (1 + parsed.stride)..(y + 1) * (1 + parsed.stride)];
+        unfilter_scanline(
+            src_row[0],
+            &src_row[1..],
+            &prev_row,
+            &mut curr_row,
+            parsed.bpp,
+            y,
+        )?;
+
+        if let Some(ref mut acc) = box_acc {
+            acc.begin_row(y, &mut pixels, &mut alpha);
+            for sx in 0..parsed.width {
+                let (c, a) = decode_png_pixel_rgba(
+                    parsed.color_type,
+                    &curr_row,
+                    sx * parsed.bpp,
+                    &parsed.palette,
+                    &parsed.trns,
+                );
+                acc.push_pixel(sx, c, a);
+            }
+        } else {
+            let dst_off = y * out_w;
+            for sx in 0..out_w {
+                let (c, a) = decode_png_pixel_rgba(
+                    parsed.color_type,
+                    &curr_row,
+                    sx * parsed.bpp,
+                    &parsed.palette,
+                    &parsed.trns,
+                );
+                pixels[dst_off + sx] = c;
+                alpha[dst_off + sx] = a;
+            }
+        }
+        core::mem::swap(&mut prev_row, &mut curr_row);
+    }
+    if let Some(ref mut acc) = box_acc {
+        acc.finish(&mut pixels, &mut alpha);
+    }
+
+    Ok(RgbaImage {
+        width: out_w,
+        height: out_h,
+        src_width: parsed.width,
+        src_height: parsed.height,
+        pixels,
+        alpha,
+    })
+}
+
 fn decode_png_inner(
     bytes: &[u8],
     explicit_cap: Option<(usize, usize)>,
 ) -> Result<WallpaperImage, &'static str> {
-    if bytes.len() < 33 || bytes[0..8] != PNG_SIG {
-        return Err("Invalid PNG signature");
-    }
-    let mut pos = 8usize;
-    let mut width = 0usize;
-    let mut height = 0usize;
-    let mut color_type = 0u8;
-    let mut saw_ihdr = false;
-    let mut palette: Vec<Color> = Vec::new();
-    let mut idat: Vec<u8> = Vec::new();
-
-    while pos + 12 <= bytes.len() {
-        let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]) as usize;
-        let tag = &bytes[pos + 4..pos + 8];
-        let data_start = pos + 8;
-        let data_end = data_start.checked_add(len).ok_or("PNG chunk overflow")?;
-        if data_end + 4 > bytes.len() {
-            return Err("Truncated PNG chunk");
-        }
-        let payload = &bytes[data_start..data_end];
-        let _expected_crc = crc32(&bytes[pos + 4..data_end]);
-        pos = data_end + 4;
-
-        match tag {
-            b"IHDR" => {
-                if payload.len() != 13 {
-                    return Err("Invalid IHDR chunk length");
-                }
-                width = u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
-                height = u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]) as usize;
-                let bit_depth = payload[8];
-                color_type = payload[9];
-                let comp = payload[10];
-                let filt = payload[11];
-                let interlace = payload[12];
-                if width == 0 || height == 0 || width > 4096 || height > 4096 {
-                    return Err("Unsupported PNG dimensions");
-                }
-                if bit_depth != 8 || comp != 0 || filt != 0 || interlace != 0 {
-                    return Err("PNG must be 8-bit non-interlaced");
-                }
-                if !matches!(color_type, 0 | 2 | 3 | 6) {
-                    return Err("Unsupported PNG color type");
-                }
-                saw_ihdr = true;
-            }
-            b"PLTE" => {
-                if payload.len() % 3 != 0 {
-                    return Err("Invalid PLTE chunk");
-                }
-                palette.clear();
-                for ch in payload.chunks_exact(3) {
-                    palette.push(Color::rgb(ch[0], ch[1], ch[2]));
-                }
-            }
-            b"IDAT" => {
-                idat.extend_from_slice(payload);
-            }
-            b"IEND" => break,
-            _ => {}
-        }
-    }
-
-    if !saw_ihdr || idat.is_empty() {
-        return Err("Missing IHDR or IDAT chunk");
-    }
-    let bpp = match color_type {
-        0 | 3 => 1usize,
-        2 => 3usize,
-        6 => 4usize,
-        _ => return Err("Unsupported PNG color type"),
-    };
-    let stride = width.checked_mul(bpp).ok_or("PNG stride overflow")?;
-    let expected_raw = height
-        .checked_mul(1 + stride)
-        .ok_or("PNG payload overflow")?;
-    let raw = inflate_zlib(&idat, expected_raw)?;
-    if raw.len() < expected_raw {
-        return Err("Truncated PNG scanlines");
-    }
+    let parsed = parse_png_chunks(bytes)?;
 
     let (out_w, out_h) = match explicit_cap {
-        Some((cw, ch)) => wallpaper::fit_dims_within(width, height, cw, ch),
-        None => wallpaper::target_dims_for(width, height),
+        Some((cw, ch)) => wallpaper::fit_dims_within(parsed.width, parsed.height, cw, ch),
+        None => wallpaper::target_dims_for(parsed.width, parsed.height),
     };
     let mut pixels = alloc::vec![Color::rgb(0, 0, 0); out_w.saturating_mul(out_h)];
-    let mut prev_row = alloc::vec![0u8; stride];
-    let mut curr_row = alloc::vec![0u8; stride];
-    let mut box_acc = if out_w < width || out_h < height {
-        Some(wallpaper::BoxRowAccum::new(width, height, out_w, out_h))
+    let mut prev_row = alloc::vec![0u8; parsed.stride];
+    let mut curr_row = alloc::vec![0u8; parsed.stride];
+    let mut box_acc = if out_w < parsed.width || out_h < parsed.height {
+        Some(wallpaper::BoxRowAccum::new(
+            parsed.width,
+            parsed.height,
+            out_w,
+            out_h,
+        ))
     } else {
         None
     };
 
     // Two-row streaming reconstruction + single-row box accumulator when downscaling
-    for y in 0..height {
-        let src_row = &raw[y * (1 + stride)..(y + 1) * (1 + stride)];
-        let ftype = src_row[0];
-        let fbytes = &src_row[1..];
-        for i in 0..stride {
-            let a = if i >= bpp { curr_row[i - bpp] } else { 0 };
-            let b = if y > 0 { prev_row[i] } else { 0 };
-            let c = if y > 0 && i >= bpp { prev_row[i - bpp] } else { 0 };
-            curr_row[i] = match ftype {
-                0 => fbytes[i],
-                1 => fbytes[i].wrapping_add(a),
-                2 => fbytes[i].wrapping_add(b),
-                3 => fbytes[i].wrapping_add((((a as u16) + (b as u16)) / 2) as u8),
-                4 => fbytes[i].wrapping_add(paeth(a, b, c)),
-                _ => return Err("Unsupported PNG filter method"),
-            };
-        }
+    for y in 0..parsed.height {
+        let src_row = &parsed.raw[y * (1 + parsed.stride)..(y + 1) * (1 + parsed.stride)];
+        unfilter_scanline(
+            src_row[0],
+            &src_row[1..],
+            &prev_row,
+            &mut curr_row,
+            parsed.bpp,
+            y,
+        )?;
 
         if let Some(ref mut acc) = box_acc {
             acc.begin_row(y, &mut pixels);
-            for sx in 0..width {
-                acc.push_pixel(sx, decode_png_pixel(color_type, &curr_row, sx * bpp, &palette));
+            for sx in 0..parsed.width {
+                acc.push_pixel(
+                    sx,
+                    decode_png_pixel(
+                        parsed.color_type,
+                        &curr_row,
+                        sx * parsed.bpp,
+                        &parsed.palette,
+                    ),
+                );
             }
         } else {
             let dst_off = y * out_w;
             for sx in 0..out_w {
-                pixels[dst_off + sx] =
-                    decode_png_pixel(color_type, &curr_row, sx * bpp, &palette);
+                pixels[dst_off + sx] = decode_png_pixel(
+                    parsed.color_type,
+                    &curr_row,
+                    sx * parsed.bpp,
+                    &parsed.palette,
+                );
             }
         }
         core::mem::swap(&mut prev_row, &mut curr_row);
@@ -686,14 +1041,55 @@ fn decode_png_inner(
     Ok(WallpaperImage {
         width: out_w,
         height: out_h,
-        src_width: width,
-        src_height: height,
+        src_width: parsed.width,
+        src_height: parsed.height,
         format: "PNG",
         pixels,
     })
 }
 
-/// Runs a PNG encode -> decode round-trip self-test at boot.
+fn encode_test_png(
+    w: usize,
+    h: usize,
+    color_type: u8,
+    plte: Option<&[u8]>,
+    trns: Option<&[u8]>,
+    raw_scanlines: &[u8],
+) -> Vec<u8> {
+    let mut zlib = Vec::with_capacity(raw_scanlines.len() + 16);
+    zlib.push(0x78);
+    zlib.push(0x01);
+    zlib.push(0x01);
+    let len16 = raw_scanlines.len() as u16;
+    zlib.extend_from_slice(&len16.to_le_bytes());
+    zlib.extend_from_slice(&(!len16).to_le_bytes());
+    zlib.extend_from_slice(raw_scanlines);
+    zlib.extend_from_slice(&adler32(raw_scanlines).to_be_bytes());
+
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&(w as u32).to_be_bytes());
+    ihdr.extend_from_slice(&(h as u32).to_be_bytes());
+    ihdr.push(8);
+    ihdr.push(color_type);
+    ihdr.push(0);
+    ihdr.push(0);
+    ihdr.push(0);
+
+    let mut out = Vec::new();
+    out.extend_from_slice(&PNG_SIG);
+    push_chunk(&mut out, b"IHDR", &ihdr);
+    if let Some(p) = plte {
+        push_chunk(&mut out, b"PLTE", p);
+    }
+    if let Some(t) = trns {
+        push_chunk(&mut out, b"tRNS", t);
+    }
+    push_chunk(&mut out, b"IDAT", &zlib);
+    push_chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+/// Runs PNG encode/decode + RGBA alpha + `tRNS` + alpha-weighted downsampling self-tests at boot.
 pub fn self_test() -> bool {
     let mut src = Vec::with_capacity(64);
     for y in 0..8u8 {
@@ -713,5 +1109,88 @@ pub fn self_test() -> bool {
             return false;
         }
     }
-    true
+
+    // RGBA (ColorType 6): 2x1 opaque white + transparent black -> full res & alpha-weighted 1x1
+    let rgba_raw = [0u8, 255, 255, 255, 255, 0, 0, 0, 0];
+    let rgba_png = encode_test_png(2, 1, 6, None, None, &rgba_raw);
+    let Ok(rgba_full) = decode_png_rgba_to_dims(&rgba_png, 4, 4) else {
+        return false;
+    };
+    if rgba_full.width != 2
+        || rgba_full.height != 1
+        || rgba_full.pixels[0] != Color::rgb(255, 255, 255)
+        || rgba_full.alpha[0] != 255
+        || rgba_full.pixels[1] != Color::rgb(0, 0, 0)
+        || rgba_full.alpha[1] != 0
+    {
+        return false;
+    }
+    let Ok(rgba_down) = decode_png_rgba_to_dims(&rgba_png, 1, 1) else {
+        return false;
+    };
+    if rgba_down.width != 1
+        || rgba_down.height != 1
+        || rgba_down.pixels[0] != Color::rgb(255, 255, 255)
+        || rgba_down.alpha[0] != 128
+    {
+        return false;
+    }
+
+    // Indexed (ColorType 3) + PLTE + tRNS (including implicit 255 alpha past tRNS len)
+    let plte = [10u8, 20, 30, 40, 180, 90, 220, 230, 240];
+    let trns_idx = [0u8, 120];
+    let idx_raw = [0u8, 0, 1, 2];
+    let idx_png = encode_test_png(3, 1, 3, Some(&plte), Some(&trns_idx), &idx_raw);
+    let Ok(idx_dec) = decode_png_rgba_to_dims(&idx_png, 8, 8) else {
+        return false;
+    };
+    if idx_dec.width != 3
+        || idx_dec.pixels[0] != Color::rgb(10, 20, 30)
+        || idx_dec.alpha[0] != 0
+        || idx_dec.pixels[1] != Color::rgb(40, 180, 90)
+        || idx_dec.alpha[1] != 120
+        || idx_dec.pixels[2] != Color::rgb(220, 230, 240)
+        || idx_dec.alpha[2] != 255
+    {
+        return false;
+    }
+
+    // Gray+Alpha (ColorType 4): verify both RGBA and opaque WallpaperImage decoders
+    let ga_raw = [0u8, 200, 128, 80, 255];
+    let ga_png = encode_test_png(2, 1, 4, None, None, &ga_raw);
+    let Ok(ga_rgba) = decode_png_rgba_to_dims(&ga_png, 4, 4) else {
+        return false;
+    };
+    if ga_rgba.pixels[0] != Color::rgb(200, 200, 200)
+        || ga_rgba.alpha[0] != 128
+        || ga_rgba.pixels[1] != Color::rgb(80, 80, 80)
+        || ga_rgba.alpha[1] != 255
+    {
+        return false;
+    }
+    if decode_png(&ga_png).is_err() {
+        return false;
+    }
+
+    // RGB (ColorType 2) + single transparent key color tRNS
+    let trns_rgb = [0u8, 12, 0, 34, 0, 56];
+    let rgb_raw = [0u8, 12, 34, 56, 90, 100, 110];
+    let rgb_png = encode_test_png(2, 1, 2, None, Some(&trns_rgb), &rgb_raw);
+    let Ok(rgb_dec) = decode_png_rgba_to_dims(&rgb_png, 4, 4) else {
+        return false;
+    };
+    if rgb_dec.alpha[0] != 0 || rgb_dec.alpha[1] != 255 {
+        return false;
+    }
+
+    // Gray (ColorType 0) + single transparent gray key tRNS
+    let trns_gray = [0u8, 42];
+    let gray_raw = [0u8, 42, 200];
+    let gray_png = encode_test_png(2, 1, 0, None, Some(&trns_gray), &gray_raw);
+    let Ok(gray_dec) = decode_png_rgba_to_dims(&gray_png, 4, 4) else {
+        return false;
+    };
+    gray_dec.alpha[0] == 0
+        && gray_dec.alpha[1] == 255
+        && gray_dec.pixels[1] == Color::rgb(200, 200, 200)
 }

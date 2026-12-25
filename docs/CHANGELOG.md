@@ -18,6 +18,24 @@
 
 ---
 
+## [v77.0.0] - 2026-12-25 (Chrome-Authentic 2D Web Renderer + PNG RGBA Transparency, Out-of-the-Box 0-Disk Built-in Studio MP3/MP4 Playback & Complete Removal of Coarse/Low-Res Pictures)
+
+- **变更类型**：`feat` / `gfx` / `media` / `assets` / `boot` / `ci` / `docs`
+- **改动文件**：
+  - `C1-PNG-RGBA-CSS-Engine`：`kernel/src/gfx/{png,web_engine}.rs`
+  - `C2-Chrome-2D-Clean-Browser`：`kernel/src/gfx/browser.rs`
+  - `C3-Builtin-MP3-MP4-0Disk`：`scripts/build-images.sh`、`boot/limine.conf`、`kernel/src/gfx/{media,player}.rs`、`kernel/src/installer.rs`
+  - `C4-Clean-Studio-Pictures`：删除 `kernel/assets/{cupertino_photo.png,ocean_wave.gif}`，重制 `kernel/assets/arm64_{sequoia,silk}_640x480.jpg`，更新 `kernel/src/gfx/{wallpaper,apple_utils,apps,desktop,image_editor}.rs`
+  - 集成、校验与文档：`kernel/src/main.rs`、`scripts/verify-qemu.sh`、`.github/workflows/build.yml`、`docs/{DESIGN,CHANGELOG}.md`、`README.md` 及全栈版本常量同步至 `77.0.0` / `26M7700`
+- **变更摘要**：
+  - **浏览器真实谷歌 Chrome 级显示与净化（`png.rs`、`web_engine.rs`、`browser.rs`）**：移除网页正文强插的 `TLS 1.3 TOFU` 调试框（改为点击地址栏锁图标弹出证书浮层）与每张图下方内联 `设为桌面壁纸` 按钮/原始 URL（改为右键图片菜单）；实现 PNG 完整 8 位 RGBA + `tRNS` 透明通道与实时 Alpha 混合彻底消除透明头像黑底框；外网页面默认纯白 `#FFFFFF` 画布并支持 `<style>`/外链 CSS 级联、`display: none` 裁剪、水平导航栏 `NavRow`、并排搜索表单 `FormRow`、行内混排 `RichLine`、多列新闻网格 `CardGrid`、HTML `Table` 及 24 图并发缓存与 GZIP 自动解压。
+  - **开箱内置 MP3/MP4 音视频与 0 盘 Live ISO 播放（`build-images.sh`、`limine.conf`、`main.rs`、`installer.rs`、`media.rs`、`player.rs`）**：全部清除 `testsrc2`/`smptebars` 彩条视频，基于高清摄影母片生成带立体声和弦配乐的 `demo_h264.mp4`、`clip_mjpeg.mp4` 及 `music.mp3`/`aurora_chill.mp3` 并通过 Limine 引导模块直载入 RAMFS `/bin/`、`/home/wmos/Music/` 与 `/home/wmos/Videos/`；`media.rs` 补齐 MP4 内嵌 MP3 音轨解码与库扫描优先级，`player.rs` 实现开箱自动播放与连续音频流。
+  - **系统粗糙图片彻底清除（`kernel/assets/`、`wallpaper.rs`、`apple_utils.rs`、`apps.rs`、`desktop.rs`、`image_editor.rs`）**：永久删除 8 位颗粒感 `cupertino_photo.png`、色带失真 `ocean_wave.gif` 以及 320×180 `*.bmp` 与 `paint.bmp`，`/home/wmos/Pictures/` 仅保留 6 张 4K/1080p 真实摄影母片并重制 ARM64 高清壁纸；新增 `h26_v77` 聚合自检、0 盘 ISO 实机 MP3/MP4 解码验收与 `chrome-preview.png` 网页渲染实拍截图。
+- **验证结果**：
+  - 本地编译、红队审计、8 阶段双架构 CI 与 6 屏视觉终审：待本轮编译、CI 与视觉终审完成后回填精确数据与运行链接。
+
+---
+
 ## [v76.0.0] - 2026-12-25 (Wave 3 Bare-Metal Hardware Daily-Driver & Modern Cloud/Web Parity: WPA3 Encrypted Wi-Fi + BT SSP/A2DP, Multi-Display Retina HiDPI + I2C-HID Precision Touchpad + S3 Lid/PWM, xHCI Auto-Mount/Safe Eject + UVC Photo Booth + Audio Routing/Mic Ring, Web Engine v7 + 7-Domain E2EE Cloud Sync + Signed Dependency App Store)
 
 - **变更类型**：`feat` / `drivers` / `gfx` / `net` / `pkg` / `ci` / `docs`
