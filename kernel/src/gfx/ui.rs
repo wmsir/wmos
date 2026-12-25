@@ -4,7 +4,29 @@ use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
 
 pub const TITLE_BAR_H: usize = 28;
+pub const TAB_STRIP_H: usize = 24;
 pub const BORDER_W: usize = 1;
+
+pub const TILE_ZONE_LEFT: u8 = 0;
+pub const TILE_ZONE_RIGHT: u8 = 1;
+pub const TILE_ZONE_TOP_MAXIMIZE: u8 = 2;
+pub const TILE_ZONE_TOP_LEFT: u8 = 3;
+pub const TILE_ZONE_TOP_RIGHT: u8 = 4;
+pub const TILE_ZONE_BOTTOM_LEFT: u8 = 5;
+pub const TILE_ZONE_BOTTOM_RIGHT: u8 = 6;
+pub const TILE_ZONE_CENTER: u8 = 7;
+
+pub const TILE_POPOVER_COUNT: usize = 5;
+const TILE_POPOVER_W: usize = 172;
+const TILE_POPOVER_ITEM_H: usize = 26;
+const TILE_POPOVER_PAD_Y: usize = 7;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabStripHit {
+    Select(usize),
+    Close(usize),
+    AddNew,
+}
 
 const APPLE_DOT_RED: Color = Color::rgb(255, 95, 87);
 const APPLE_DOT_YELLOW: Color = Color::rgb(254, 188, 46);
@@ -441,6 +463,160 @@ impl Window {
         (self.x + BORDER_W, self.y + TITLE_BAR_H + 1)
     }
 
+    /// Bounding box of the optional merged multi-window tab strip directly under the title bar.
+    pub fn tab_strip_rect(&self) -> (usize, usize, usize, usize) {
+        (
+            self.x + BORDER_W,
+            self.y + TITLE_BAR_H + 1,
+            self.w.saturating_sub(BORDER_W * 2),
+            TAB_STRIP_H,
+        )
+    }
+
+    /// Draws a sleek macOS Sequoia merged-window tab bar directly beneath the title bar.
+    pub fn draw_tab_strip_themed(
+        &self,
+        fb: &mut Framebuffer,
+        pal: ThemePalette,
+        tabs: &[&str],
+        active_tab: usize,
+        hovered_tab: Option<usize>,
+    ) {
+        if tabs.is_empty() || self.w < 96 || self.h < TITLE_BAR_H + TAB_STRIP_H + 16 {
+            return;
+        }
+        let (sx, sy, sw, sh) = self.tab_strip_rect();
+        let is_light = pal.win_bg.r > 180;
+        let strip_bg = if is_light {
+            pal.title_inactive.darken(4)
+        } else {
+            pal.title_inactive.darken(6)
+        };
+        fb.fill_rect(sx, sy, sw, sh, strip_bg);
+        fb.fill_rect_alpha(
+            sx,
+            sy + sh.saturating_sub(1),
+            sw,
+            1,
+            if is_light { pal.win_border } else { color::WHITE },
+            if is_light { 128 } else { 26 },
+        );
+
+        let add_btn_w = 24usize;
+        let tabs_avail = sw.saturating_sub(add_btn_w + 8);
+        let count = tabs.len().min(8);
+        let tab_w = (tabs_avail / count).clamp(48, 176);
+
+        for (i, &label) in tabs.iter().take(count).enumerate() {
+            let tx = sx + 4 + i * tab_w;
+            let tw = tab_w.saturating_sub(3);
+            let is_active = i == active_tab;
+            let is_hov = hovered_tab == Some(i);
+
+            if is_active {
+                fb.fill_rounded_rect(tx, sy + 2, tw, sh.saturating_sub(4), 6, pal.win_bg);
+                fb.draw_rounded_rect_outline_alpha(
+                    tx,
+                    sy + 2,
+                    tw,
+                    sh.saturating_sub(4),
+                    6,
+                    if is_light { pal.win_border } else { color::WHITE },
+                    if is_light { 140 } else { 42 },
+                );
+            } else if is_hov {
+                fb.fill_rounded_rect_alpha(
+                    tx,
+                    sy + 2,
+                    tw,
+                    sh.saturating_sub(4),
+                    6,
+                    if is_light { color::WHITE } else { color::WHITE },
+                    if is_light { 110 } else { 24 },
+                );
+            } else if i > 0 && i != active_tab + 1 {
+                fb.fill_rect_alpha(
+                    tx.saturating_sub(2),
+                    sy + 5,
+                    1,
+                    sh.saturating_sub(10),
+                    pal.text_muted,
+                    72,
+                );
+            }
+
+            let fg = if is_active {
+                pal.text_primary
+            } else {
+                pal.text_muted
+            };
+            let text_max = tw.saturating_sub(24);
+            let lw = crate::gfx::ttf::text_width_px(label, 11).min(text_max);
+            let lx = tx + 8 + text_max.saturating_sub(lw) / 2;
+            crate::gfx::ttf::draw_str(fb, lx, sy + 6, label, 11, fg, text_max);
+
+            if (is_active || is_hov) && tw >= 56 {
+                let cx = (tx + tw.saturating_sub(10)) as i64;
+                let cy = (sy + sh / 2) as i64;
+                let x_col = if is_hov { pal.text_primary } else { pal.text_muted };
+                fb.draw_line_aa(cx - 2, cy - 2, cx + 2, cy + 2, 10, x_col, 210);
+                fb.draw_line_aa(cx + 2, cy - 2, cx - 2, cy + 2, 10, x_col, 210);
+            }
+        }
+
+        // Right-edge `+` button to add a new merged workspace tab
+        let ax = sx + sw.saturating_sub(add_btn_w + 2);
+        let ay = sy + 3;
+        let ah = sh.saturating_sub(6);
+        fb.fill_rounded_rect_alpha(
+            ax,
+            ay,
+            add_btn_w - 2,
+            ah,
+            5,
+            if is_light { Color::rgb(0, 0, 0) } else { color::WHITE },
+            if is_light { 18 } else { 22 },
+        );
+        let pcx = (ax + (add_btn_w - 2) / 2) as i64;
+        let pcy = (ay + ah / 2) as i64;
+        fb.draw_line_aa(pcx - 3, pcy, pcx + 3, pcy, 10, pal.text_primary, 220);
+        fb.draw_line_aa(pcx, pcy - 3, pcx, pcy + 3, 10, pal.text_primary, 220);
+    }
+
+    /// Hit-tests the merged window tab strip for selecting, closing, or adding a tab.
+    pub fn tab_strip_hit_test(&self, tab_count: usize, mx: usize, my: usize) -> Option<TabStripHit> {
+        if tab_count == 0 || self.w < 96 || self.h < TITLE_BAR_H + TAB_STRIP_H + 16 {
+            return None;
+        }
+        let (sx, sy, sw, sh) = self.tab_strip_rect();
+        if mx < sx || mx >= sx + sw || my < sy || my >= sy + sh {
+            return None;
+        }
+        let add_btn_w = 24usize;
+        let ax = sx + sw.saturating_sub(add_btn_w + 2);
+        if mx >= ax {
+            return Some(TabStripHit::AddNew);
+        }
+        let count = tab_count.min(8);
+        let tabs_avail = sw.saturating_sub(add_btn_w + 8);
+        let tab_w = (tabs_avail / count).clamp(48, 176);
+        if mx < sx + 4 {
+            return None;
+        }
+        let rel_x = mx - (sx + 4);
+        let idx = rel_x / tab_w;
+        if idx >= count {
+            return None;
+        }
+        let tx = sx + 4 + idx * tab_w;
+        let tw = tab_w.saturating_sub(3);
+        if tw >= 56 && mx >= tx + tw.saturating_sub(18) && mx < tx + tw {
+            Some(TabStripHit::Close(idx))
+        } else {
+            Some(TabStripHit::Select(idx))
+        }
+    }
+
     pub fn hit_test(&self, px: usize, py: usize) -> bool {
         px >= self.x
             && px < self.x.saturating_add(self.w)
@@ -613,6 +789,204 @@ fn draw_traffic_light(
                 fb.draw_line_aa(cx, cy - 3, cx, cy + 3, 10, ink, 232);
             }
         }
+    }
+}
+
+/// Computes pure-integer macOS Sequoia 7-zone window tiling + Center geometry inside `work`.
+///
+/// Zone codes:
+/// - `0`: Left Half
+/// - `1`: Right Half
+/// - `2`: TopMaximize / Fill Screen
+/// - `3`: Top-Left Quarter
+/// - `4`: Top-Right Quarter
+/// - `5`: Bottom-Left Quarter
+/// - `6`: Bottom-Right Quarter
+/// - `7`: Center
+pub fn compute_tile_rect(zone: u8, work: (usize, usize, usize, usize)) -> (usize, usize, usize, usize) {
+    let (wx, wy, ww, wh) = work;
+    let pad = 6usize;
+    let gap = 6usize;
+    let half_w = (ww.saturating_sub(pad * 2 + gap) / 2).max(220.min(ww));
+    let half_h = (wh.saturating_sub(pad * 2 + gap) / 2).max(140.min(wh));
+    let full_h = wh.saturating_sub(pad * 2).max(140.min(wh));
+    let right_x = wx + ww.saturating_sub(pad + half_w);
+    let bottom_y = wy + wh.saturating_sub(pad + half_h);
+
+    match zone {
+        TILE_ZONE_LEFT => (wx + pad, wy + pad, half_w, full_h),
+        TILE_ZONE_RIGHT => (right_x, wy + pad, half_w, full_h),
+        TILE_ZONE_TOP_MAXIMIZE => {
+            let mpad = 4usize;
+            (
+                wx + mpad,
+                wy + mpad,
+                ww.saturating_sub(mpad * 2).max(220.min(ww)),
+                wh.saturating_sub(mpad * 2).max(140.min(wh)),
+            )
+        }
+        TILE_ZONE_TOP_LEFT => (wx + pad, wy + pad, half_w, half_h),
+        TILE_ZONE_TOP_RIGHT => (right_x, wy + pad, half_w, half_h),
+        TILE_ZONE_BOTTOM_LEFT => (wx + pad, bottom_y, half_w, half_h),
+        TILE_ZONE_BOTTOM_RIGHT => (right_x, bottom_y, half_w, half_h),
+        _ => {
+            let cw = ((ww * 74) / 100)
+                .max(260.min(ww))
+                .min(ww.saturating_sub(16).max(220.min(ww)));
+            let ch = ((wh * 78) / 100)
+                .max(180.min(wh))
+                .min(wh.saturating_sub(16).max(140.min(wh)));
+            let cx = wx + ww.saturating_sub(cw) / 2;
+            let cy = wy + wh.saturating_sub(ch) / 2;
+            (cx, cy, cw, ch)
+        }
+    }
+}
+
+/// Computes the clamped screen rectangle `(x, y, w, h)` for the green-button tile popover.
+pub fn tile_popover_rect(
+    anchor_x: usize,
+    anchor_y: usize,
+    screen_w: usize,
+    screen_h: usize,
+) -> (usize, usize, usize, usize) {
+    let pw = TILE_POPOVER_W.min(screen_w.saturating_sub(12).max(96));
+    let ph = TILE_POPOVER_COUNT * TILE_POPOVER_ITEM_H + TILE_POPOVER_PAD_Y * 2;
+    let max_x = screen_w.saturating_sub(pw + 6);
+    let max_y = screen_h.saturating_sub(ph + 6);
+    let px = anchor_x.saturating_sub(24).clamp(6.min(max_x), max_x.max(6.min(max_x)));
+    let py = anchor_y.saturating_add(6).clamp(6.min(max_y), max_y.max(6.min(max_y)));
+    (px, py, pw, ph)
+}
+
+/// Hit-tests the green-button tile popover rows (`0=Left Half`, `1=Right Half`, `2=Fill Screen`,
+/// `3=Center`, `4=Next Space`).
+pub fn tile_popover_hit_test(
+    anchor_x: usize,
+    anchor_y: usize,
+    screen_w: usize,
+    screen_h: usize,
+    mx: usize,
+    my: usize,
+) -> Option<usize> {
+    let (px, py, pw, ph) = tile_popover_rect(anchor_x, anchor_y, screen_w, screen_h);
+    if mx < px
+        || mx >= px + pw
+        || my < py + TILE_POPOVER_PAD_Y
+        || my >= py + ph.saturating_sub(TILE_POPOVER_PAD_Y)
+    {
+        return None;
+    }
+    let idx = (my - (py + TILE_POPOVER_PAD_Y)) / TILE_POPOVER_ITEM_H;
+    if idx < TILE_POPOVER_COUNT {
+        Some(idx)
+    } else {
+        None
+    }
+}
+
+/// Draws the frosted macOS Sequoia Liquid Glass tile popover beneath the green zoom button.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_tile_popover_menu(
+    fb: &mut Framebuffer,
+    anchor_x: usize,
+    anchor_y: usize,
+    screen_w: usize,
+    screen_h: usize,
+    pal: ThemePalette,
+    hovered: Option<usize>,
+    zh: bool,
+) {
+    let (px, py, pw, ph) = tile_popover_rect(anchor_x, anchor_y, screen_w, screen_h);
+    let is_light = pal.dock_bg.r > 180;
+    fb.draw_soft_shadow(px, py, pw, ph, 11, 14, 6, 132);
+    fb.draw_glass_panel(
+        px,
+        py,
+        pw,
+        ph,
+        11,
+        pal.dock_bg,
+        if is_light { 226 } else { 210 },
+        color::WHITE,
+        if is_light { 144 } else { 82 },
+        true,
+    );
+
+    let labels: [&str; TILE_POPOVER_COUNT] = if zh {
+        ["左侧半屏", "右侧半屏", "铺满屏幕", "居中窗口", "移至下一空间"]
+    } else {
+        ["Left Half", "Right Half", "Fill Screen", "Center", "Next Space"]
+    };
+
+    let sep_col = if is_light {
+        Color::rgb(126, 132, 146)
+    } else {
+        color::WHITE
+    };
+
+    for (i, &lbl) in labels.iter().enumerate() {
+        let iy = py + TILE_POPOVER_PAD_Y + i * TILE_POPOVER_ITEM_H;
+        if i == 4 {
+            fb.fill_rect_alpha(
+                px + 10,
+                iy.saturating_sub(1),
+                pw.saturating_sub(20),
+                1,
+                sep_col,
+                if is_light { 46 } else { 32 },
+            );
+        }
+        let is_hov = hovered == Some(i);
+        if is_hov {
+            fb.fill_rounded_rect_alpha(
+                px + 5,
+                iy + 1,
+                pw.saturating_sub(10),
+                TILE_POPOVER_ITEM_H.saturating_sub(2),
+                7,
+                pal.accent,
+                222,
+            );
+        }
+        let fg = if is_hov { color::WHITE } else { pal.text_primary };
+        let fill_col = if is_hov { color::WHITE } else { pal.accent_bright };
+
+        // Crisp 16x12 mini tiling wireframe preview icon
+        let gx = px + 12;
+        let gy = iy + 7;
+        fb.draw_rounded_rect_outline_alpha(gx, gy, 16, 12, 3, fg, 195);
+        match i {
+            0 => {
+                fb.fill_rounded_rect(gx + 2, gy + 2, 6, 8, 1, fill_col);
+            }
+            1 => {
+                fb.fill_rounded_rect(gx + 8, gy + 2, 6, 8, 1, fill_col);
+            }
+            2 => {
+                fb.fill_rounded_rect(gx + 2, gy + 2, 12, 8, 1, fill_col);
+            }
+            3 => {
+                fb.fill_rounded_rect(gx + 4, gy + 3, 8, 6, 1, fill_col);
+            }
+            _ => {
+                let ax = (gx + 5) as i64;
+                let ay = (gy + 6) as i64;
+                fb.draw_line_aa(ax, ay, ax + 6, ay, 10, fill_col, 235);
+                fb.draw_line_aa(ax + 4, ay - 2, ax + 6, ay, 10, fill_col, 235);
+                fb.draw_line_aa(ax + 4, ay + 2, ax + 6, ay, 10, fill_col, 235);
+            }
+        }
+
+        crate::gfx::ttf::draw_str(
+            fb,
+            px + 34,
+            iy + 6,
+            lbl,
+            12,
+            fg,
+            pw.saturating_sub(42),
+        );
     }
 }
 

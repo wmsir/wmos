@@ -18,6 +18,27 @@
 
 ---
 
+## [v74.0.0] - 2026-12-25 (Wave 1 Apple Basic Feature Parity: Sequoia 7-Zone Window Tiling & DND, 20-Slot Rich Clipboard, Mail/Contacts/Weather/Maps, Photos/PDF Preview/Voice Memos/Disk/Archive/Time Machine, 32-Color Emoji & Pinyin IME Pro, Print-to-PDF & AirDrop)
+
+- **变更类型**：`feat` / `gfx` / `ui` / `ux` / `apps` / `ime` / `ci` / `docs`
+- **改动文件**：
+  - `S1-WindowTiling-DND-Clipboard-UX`：`kernel/src/gfx/{clipboard,ui,desktop}.rs`
+  - `S2-Mail-Contacts-Weather-Maps`：新增 `kernel/src/gfx/apple_suite.rs`
+  - `S3-Photos-PDF-VoiceMemos-Utils`：新增 `kernel/src/gfx/apple_utils.rs`
+  - `S4-Emoji-IMEPro-Print-AirDrop-Audio`：新增 `kernel/src/gfx/sys_overlays.rs`；修改 `kernel/src/gfx/{richtext,ime}.rs`
+  - `S5-SuiteIcons-Finder-Settings-Chrome`：`kernel/src/gfx/{icons,apps,plugin}.rs`
+  - 集成、校验与文档：`kernel/src/gfx/mod.rs`、`kernel/src/main.rs`、`scripts/{build-images,verify-qemu}.sh`、`tools/wmos_installer_gui.py`、`android/wmos-launcher/{AndroidManifest.xml,src/com/wmos/launcher/MainActivity.java}`、`docs/{DESIGN,CHANGELOG}.md`、`README.md` 及全栈版本常量同步至 `74.0.0` / `26M7400`
+- **变更摘要**：
+  - **窗口平铺、跨窗口拖放、20 槽富剪贴板与交互闭环（`clipboard.rs`、`ui.rs`、`desktop.rs`）**：扩展剪贴板支持图文/文件路径与 20 槽保固定历史及 `Ctrl+Shift+V` 浮窗；实现 Sequoia 7 区磁吸平铺 + 绿灯平铺弹层 + 多窗口标签合并条；打通 `DragDropManager` 跨窗口文件拖放（访达/桌面直拖文本编辑器/画板/终端/邮件附件/废纸篓）；接入 `Cmd+Shift+5` BMP24 截图与 RLE 录屏缩略图闭环、4 角可配置热角、动态应用菜单栏、全局 `Undo`/`Redo` 及多用户锁屏头像切换（新增 `desktop_ux_v74_selftest()`）。
+  - **苹果四大日常应用套件（`apple_suite.rs`）**：新增原生交互式 **邮件（Mail）**（RFC 5322 + `.mbox`）、**通讯录（Contacts）**（vCard 3.0 导出导入）、**天气（Weather）**（同步 `drivers::location` 与 7 日温差条）与 **地图（Maps）**（纯整数矢量瓦片 + POI 搜索 + A→B 路径导航，新增 `apple_suite_v74_selftest()`）。
+  - **苹果六大媒体与系统实用工具（`apple_utils.rs`）**：新增 **照片库（Photos）**（`72×54` 缩略图缓存 + Lightbox）、**预览/PDF 阅读器（Preview）**（真 PDF 1.4 渲染、全文检索、批注签名与导出）、**语音备忘录（Voice Memos）**（16 kHz WAV 录音/波形/裁剪）、**磁盘工具 GUI**（`fsck` 急救）、**归档工具**（真 `.tar`/`.gz`/`.zip` 解压与打包）与 **时间机器 GUI**（SHA-256 快照时间轴还原，新增 `apple_utils_v74_selftest()`）。
+  - **32 枚彩色 Emoji、拼音输入法 Pro 与系统级浮层（`richtext.rs`、`ime.rs`、`sys_overlays.rs`）**：扩展 32 枚 16×16 纯整数彩色 Emoji 图集与选择器；拼音输入法升级 240+ 多音节词组、持久化自学习用户词库、小鹤双拼与智能中英文标点配对；新增打印/另存 PDF 1.4 对话框、局域网 AirDrop 雷达互传、分应用混音器/多输出设备切换与纯整数 PCM 提示音合成及截屏 HUD（新增 `sys_overlays_v74_selftest()`）。
+  - **12 枚套件 SDF 图标与访达/设置全串联（`icons.rs`、`apps.rs`、`plugin.rs`、`main.rs`、`verify-qemu.sh`）**：实现 12 枚新应用/浮层 SDF 苹果图标，打通访达双击 `.pdf`/归档与右键 `AirDrop`/`Print`、设置中心热角/混音/磁盘工具/时间机器/多账户面板及动态菜单栏；新增 `apps_integration_v74_selftest()` 与 `h24_v74` 聚合自检纳入双架构 CI。
+- **验证结果**：
+  - 本地编译、红队审计、8 阶段双架构 CI 与 5 屏视觉复审：待本轮编译、CI 与视觉终审完成后回填精确数据与运行链接。
+
+---
+
 ## [v73.0.0] - 2026-12-25 (Apple Release-Grade UI Icons, Studio Wallpapers & Interactive UX Perfection across x86_64 & ARM64)
 
 - **变更类型**：`feat` / `gfx` / `ui` / `ux` / `arm64` / `ci` / `docs`

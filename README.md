@@ -1,6 +1,6 @@
-# WMOS (`v73.0.0` — Apple Release-Grade UI Icons, Studio Wallpapers & Interactive UX Perfection across x86_64 & ARM64) — Dual-Arch Universal Commercial OS
+# WMOS (`v74.0.0` — Apple Basic Feature Parity Wave 1: Sequoia Tiling/DND, Rich Clipboard, Mail/Contacts/Weather/Maps, Photos/PDF/Voice/Disk/Archive/Time Machine, 32-Emoji & IME Pro) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时 + `.bss` 零分配多壁纸曲角液态玻璃桌面、平滑抗锯齿字体、矢量时钟、内置文本编辑器、1.5px SDF 图标引擎与原生 60+ 命令 Mac/Linux POSIX Shell**）多核微内核**全形态融合商用操作系统**（**按苹果发布级审美与交互标准全面打磨**：全新零噪点 Sequoia 暮光雪山红杉 4K 与 iOS 18 液态玻璃丝绸 Studio 壁纸母版、48 槽预乘图标精灵缓存与全套 13 款应用/桌面/文件类型图标 4× 精修、连续抛物线 macOS Dock 放大/按压/弹跳与统一磨砂白运行圆点、桌面橡皮筋多选/拖拽虚影/TrueType 阴影标签、双栏 Spotlight 实时计算器与 Quick-Look 预览、控制中心真屏幕 Night Shift 暖光/专注模式/6 色块内联壁纸切换与「关于本机」液态玻璃弹窗；完整保留 353 条 Mac & Linux POSIX/Bash/Zsh 命令行套件、12 款 Apple 对标内置应用、MicroVM 实时 NAT、Ed25519 应用商店与 `WMOS-Launcher.apk v73.0.0`）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时 + `.bss` 零分配多壁纸曲角液态玻璃桌面、256 级 AA 比例字库 `font_aa.rs`、矢量时钟、内置文本编辑器、1.5px SDF 图标引擎与原生 60+ 命令 Mac/Linux POSIX Shell**）多核微内核**全形态融合商用操作系统**（**Wave 1 全面补齐苹果日常基础功能**：Sequoia 7 区窗口磁吸平铺 + 绿灯平铺弹层 + 窗口标签合并 + 跨窗口拖放 + 20 槽图文剪贴板历史 + `Cmd+Shift+5` 截屏/录屏 + 4 角热角 + 动态顶栏与多用户锁屏；原生交互式 **邮件 / 通讯录 / 天气 / 地图 / 独立照片库 / PDF 1.4 预览标注 / WAV 语音备忘录 / 磁盘工具 GUI / 归档解压打包 / 时间机器图形恢复**；32 枚彩色 Emoji 选择器、240+ 词组自学习+小鹤双拼输入法 Pro、打印另存 PDF、局域网 AirDrop 雷达与分应用混音器；完整保留 `v73` Studio 壁纸与 4× 精修图标、`v72` 353 条 Mac/Linux 命令行、MicroVM 实时 NAT 与 `WMOS-Launcher.apk v74.0.0`）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -24,9 +24,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v73.0.0`：Apple 发布级 UI 图标、Studio 壁纸与双架构交互体验精修）
+## 核心特性（`v74.0.0`：Wave 1 苹果桌面交互、默认全家桶应用与系统级浮层全面补齐）
 
-- **Apple 发布级 Studio 壁纸母版、4× 精修图标与交互体验全面升级（`v73.0.0` 新增，`kernel/assets/*.jpg`、`kernel/src/gfx/{fb,icons,wallpaper,kiosk,player,plugin,ui,desktop,apps}.rs`、`kernel-aarch64/src/{icons,ui,apps_ui,main}.rs`）**：
+- **Wave 1 苹果日常桌面交互、10 项原生套件与系统浮层全面补齐（`v74.0.0` 新增，`kernel/src/gfx/{clipboard,ui,desktop,apple_suite,apple_utils,sys_overlays,richtext,ime,icons,apps,plugin}.rs`）**：
+  - **Sequoia 窗口平铺、跨窗口拖放与 20 槽富剪贴板（`clipboard.rs`、`ui.rs`、`desktop.rs`）**：支持文本/图片/文件路径 20 槽保固定剪贴板历史（`Ctrl+Shift+V`）、Sequoia 7 区磁吸平铺 + 绿灯平铺弹层 + 窗口标签合并、跨窗口文件拖放（访达/桌面直拖文本编辑器/画板/终端/邮件附件/废纸篓）、`Cmd+Shift+5` BMP24 截屏 & RLE 录屏闭环、4 角可配置热角、动态应用菜单栏与多用户锁屏头像切换。
+  - **苹果 10 项原生日常套件与实用工具（`apple_suite.rs`、`apple_utils.rs`）**：新增交互式 **邮件（Mail）**（RFC 5322 + `.mbox`）、**通讯录（Contacts）**（vCard 3.0）、**天气（Weather）**（实时定位 + 7 日温差条）、**地图（Maps）**（纯整数矢量瓦片 + POI 与路线规划）、**照片库（Photos）**、**预览/原生 PDF 1.4 阅读标注器（Preview）**、**WAV 语音备忘录（Voice Memos）**、**磁盘工具 GUI（`fsck`）**、**归档工具（`.tar`/`.gz`/`.zip`）** 与 **时间机器 GUI（SHA-256 快照恢复）**，并与访达双击及设置中心深度打通。
+  - **32 枚彩色 Emoji、拼音输入法 Pro 与系统浮层（`richtext.rs`、`ime.rs`、`sys_overlays.rs`、`icons.rs`）**：新增 32 枚纯整数彩色 Emoji 选择器、240+ 多音节词组+自学习用户词库+小鹤双拼+智能标点输入法 Pro、打印/另存 PDF 1.4 对话框、局域网 AirDrop 雷达互传、分应用混音器与纯整数 PCM 提示音合成及 12 枚新 SDF 套件图标（新增 `h24_v74` 聚合自检）。
+
+- **Apple 发布级 Studio 壁纸母版、4× 精修图标与交互体验全面升级（`v73.0.0`，`kernel/assets/*.jpg`、`kernel/src/gfx/{fb,icons,wallpaper,kiosk,player,plugin,ui,desktop,apps}.rs`、`kernel-aarch64/src/{font_aa,icons,ui,apps_ui,main}.rs`）**：
   - **Studio 壁纸母版与防色带管线**：重制 4 幅无星空噪点、顶底对比均衡的 Baseline `SOF0` `4:4:4` JPEG 母版（`sequoia_4k.jpg` `3840×2160`、`ios18_silk.jpg` `1920×1200` 及 ARM64 双壁纸 `640×480`），iOS 竖屏启动默认启用流光丝绸壁纸；新增二次方保护暗角、`Sequoia Nocturne` 专辑缩略图缓存、Bayer 抖动渐变与 Mesh Aurora 预设；Kiosk 消除透污杂线，影音播放器升级统一分段控件与标准省略号。
   - **48 槽预乘图标缓存与全套图标 4× 像素打磨**：48 槽锁外预乘 Alpha 图标缓存确保 Dock 缩放与启动台零卡顿；逐项精修 `Calendar`/`Calculator`/`Terminal`/`Finder`/`Home`/`iOS Files`/`Settings` 等全部应用与套件图标，桌面角标缩为 `10×10` 磨砂圆角徽标；新增扩展名感知文件类型 SDF 图标（Code/Media/Archive/Config/Text）、5 项 SF 微图标与 3 层柔和焦点光环 `draw_focus_ring_aa`。
   - **连续抛物线 Dock、双栏 Spotlight、控制中心 Pro 与桌面微交互**：macOS Dock 支持像素级连续抛物线放大波、动态宽扩张、按压微缩、6 帧启动弹跳与统一磨砂白圆点；桌面新增橡皮筋多选框、图标悬停胶囊、拖拽虚影与 TrueType 阴影标签；Spotlight 升级双栏布局（内置纯整数实时计算器、模糊排序、微图标与右侧 Quick-Look 预览）；控制中心新增真屏幕暖光 Night Shift、真实静音弹窗的 Focus/DND、6 色块内联壁纸切换条并全面 TrueType 化；苹果菜单新增液态玻璃「关于本机」弹窗；设置显示页升级 Hero 预览与 `48px` 圆角壁纸画廊。

@@ -5185,7 +5185,7 @@ pub fn icons_v71_selftest() -> bool {
 }
 
 // ============================================================================
-// v73.0.0 Apple SF-Style Analytical SDF Micro-Glyphs & Self-Test
+// v74.0.0 Apple SF-Style Analytical SDF Micro-Glyphs & Self-Test
 // ============================================================================
 
 /// SF-style crescent moon glyph (Focus / Do Not Disturb) via single-pass two-disc SDF subtraction.
@@ -5393,7 +5393,7 @@ pub fn draw_lock_icon_aa(fb: &mut Framebuffer, x: usize, y: usize, size: usize, 
     }
 }
 
-/// Self-test for WMOS v73.0.0 Apple Release-Grade icon craft:
+/// Self-test for WMOS v74.0.0 Apple Release-Grade icon craft:
 /// 1. `cache`: verifies premultiplied sprite cache miss->hit and consistent blending across backgrounds;
 /// 2. `sf_micro`: verifies all 5 new SF micro-glyphs (`moon`, `nightshift`, `check`, `math`, `lock`);
 /// 3. `file_types`: verifies extension-aware Finder document icons produce 5 pairwise distinct hashes;
@@ -5563,4 +5563,1113 @@ pub fn icons_v73_selftest() -> bool {
         "[wmos] icons_v73 selftest ok cache=ok sf_micro=ok file_types=ok focus_ring=ok"
     );
     true
+}
+
+fn draw_suite_mail(fb: &mut Framebuffer, x: usize, y: usize, sz: usize) {
+    fb.fill_squircle_apple_base(
+        x,
+        y,
+        sz,
+        Color::rgb(68, 184, 255),
+        Color::rgb(20, 102, 232),
+        56,
+        34,
+    );
+    if sz < 12 {
+        return;
+    }
+
+    let ex = x + (sz * 16) / 100;
+    let ey = y + (sz * 27) / 100;
+    let ew = sz.saturating_sub((sz * 32) / 100).max(6);
+    let eh = ((sz * 47) / 100).max(5);
+    let er = (sz / 13).clamp(2, 5);
+
+    // Soft cast shadow beneath sealed white envelope
+    fb.fill_rounded_rect_alpha(ex, ey + (sz / 20).max(1), ew, eh, er, Color::rgb(10, 44, 128), 76);
+    // Crisp white envelope body with subtle cool lower tint
+    fb.fill_rounded_gradient_v(
+        ex,
+        ey,
+        ew,
+        eh,
+        er,
+        Color::rgb(255, 255, 255),
+        Color::rgb(232, 241, 254),
+    );
+
+    let tl = (pm_q4(x, 185, sz), pm_q4(y, 295, sz));
+    let tr = (pm_q4(x, 815, sz), pm_q4(y, 295, sz));
+    let bl = (pm_q4(x, 185, sz), pm_q4(y, 715, sz));
+    let br = (pm_q4(x, 815, sz), pm_q4(y, 715, sz));
+    let mid = (pm_q4(x, 500, sz), pm_q4(y, 545, sz));
+
+    // Lower envelope diagonal fold creases & subtle lower triangle tone
+    fb.fill_triangle_aa(bl, br, (mid.0, mid.1 - pm_len_q4(24, sz)), Color::rgb(212, 226, 246), 118);
+    let crease_hw = pm_len_q4(14, sz).max(5);
+    fb.draw_capsule_seg_aa(bl.0, bl.1, pm_q4(x, 420, sz), pm_q4(y, 505, sz), crease_hw, Color::rgb(154, 186, 228), 165);
+    fb.draw_capsule_seg_aa(br.0, br.1, pm_q4(x, 580, sz), pm_q4(y, 505, sz), crease_hw, Color::rgb(154, 186, 228), 165);
+
+    // Shaded V-flap shadow + crisp upper V-flap + sky-blue crisp fold outline
+    let sh_dy = pm_len_q4(30, sz);
+    fb.fill_triangle_aa(
+        (tl.0, tl.1 + sh_dy),
+        (tr.0, tr.1 + sh_dy),
+        (mid.0, mid.1 + sh_dy),
+        Color::rgb(52, 118, 214),
+        62,
+    );
+    fb.fill_triangle_aa(tl, tr, mid, Color::rgb(255, 255, 255), 255);
+    let v_hw = pm_len_q4(18, sz).max(6);
+    fb.draw_capsule_seg_aa(tl.0, tl.1, mid.0, mid.1, v_hw, Color::rgb(48, 134, 240), 215);
+    fb.draw_capsule_seg_aa(tr.0, tr.1, mid.0, mid.1, v_hw, Color::rgb(48, 134, 240), 215);
+
+    fb.draw_rounded_rect_outline_alpha(ex, ey, ew, eh, er, color::WHITE, 140);
+    draw_squircle_specular_overlay(fb, x, y, sz, 56);
+}
+
+fn draw_suite_contacts(fb: &mut Framebuffer, x: usize, y: usize, sz: usize) {
+    fb.fill_squircle_apple_base(
+        x,
+        y,
+        sz,
+        Color::rgb(174, 148, 130),
+        Color::rgb(116, 92, 76),
+        56,
+        30,
+    );
+    if sz < 12 {
+        return;
+    }
+
+    // Left leather binding strip & warm brass seam
+    let sp_x = x + (sz * 13) / 100;
+    let sp_y = y + (sz * 15) / 100;
+    let sp_w = ((sz * 10) / 100).max(3);
+    let sp_h = sz.saturating_sub((sz * 30) / 100).max(6);
+    fb.fill_rounded_gradient_v(
+        sp_x,
+        sp_y,
+        sp_w,
+        sp_h,
+        (sz / 16).max(2),
+        Color::rgb(118, 88, 68),
+        Color::rgb(78, 56, 42),
+    );
+
+    // Right colorful Apple address index tabs (4 stacked vertical color tabs)
+    let tab_x = x + (sz * 74) / 100;
+    let tab_w = ((sz * 13) / 100).max(3);
+    let tab_h = ((sp_h.saturating_sub(6)) / 4).max(3);
+    const TAB_COLS: [(Color, Color); 4] = [
+        (Color::rgb(64, 162, 255), Color::rgb(28, 118, 228)),
+        (Color::rgb(72, 212, 108), Color::rgb(34, 168, 72)),
+        (Color::rgb(255, 178, 36), Color::rgb(228, 132, 12)),
+        (Color::rgb(255, 92, 82), Color::rgb(218, 42, 46)),
+    ];
+    for (i, &(tc, bc)) in TAB_COLS.iter().enumerate() {
+        let ty = sp_y + 2 + i * (tab_h + 1);
+        if ty + tab_h <= sp_y + sp_h + 2 {
+            fb.fill_rounded_gradient_v(tab_x, ty, tab_w, tab_h, (tab_h / 3).max(1), tc, bc);
+        }
+    }
+
+    // Cream index card body with grounded cast shadow
+    let cx = x + (sz * 21) / 100;
+    let cw = ((sz * 55) / 100).max(6);
+    let cr = (sz / 14).clamp(2, 5);
+    fb.fill_rounded_rect_alpha(cx, sp_y + 2, cw, sp_h, cr, Color::rgb(52, 36, 26), 72);
+    fb.fill_rounded_gradient_v(
+        cx,
+        sp_y,
+        cw,
+        sp_h,
+        cr,
+        Color::rgb(254, 250, 242),
+        Color::rgb(236, 228, 214),
+    );
+    fb.draw_rounded_rect_outline_alpha(cx, sp_y, cw, sp_h, cr, Color::rgb(176, 162, 146), 120);
+
+    // Classic Apple warm-taupe silhouette bust centered on cream index card
+    let bust_x = pm_q4(x, 485, sz);
+    let head_y = pm_q4(y, 405, sz);
+    let head_r2 = q4_to_half(pm_len_q4(114, sz)).max(3);
+    fb.draw_circle_shaded_aa(
+        q4_to_half(bust_x),
+        q4_to_half(head_y),
+        head_r2,
+        Color::rgb(162, 152, 144),
+        Color::rgb(122, 112, 104),
+        Color::rgb(86, 78, 72),
+        245,
+    );
+    fb.fill_ellipse_aa(
+        bust_x,
+        pm_q4(y, 668, sz),
+        pm_len_q4(194, sz),
+        pm_len_q4(104, sz),
+        Color::rgb(118, 108, 100),
+        240,
+    );
+    fb.fill_ellipse_aa(
+        bust_x,
+        pm_q4(y, 646, sz),
+        pm_len_q4(160, sz),
+        pm_len_q4(64, sz),
+        Color::rgb(148, 138, 130),
+        120,
+    );
+
+    draw_squircle_specular_overlay(fb, x, y, sz, 56);
+}
+
+fn draw_suite_weather(fb: &mut Framebuffer, x: usize, y: usize, sz: usize) {
+    fb.fill_squircle_apple_base(
+        x,
+        y,
+        sz,
+        Color::rgb(60, 192, 252),
+        Color::rgb(20, 96, 224),
+        54,
+        34,
+    );
+    if sz < 12 {
+        return;
+    }
+
+    // Glowing warm golden sun orb behind cloud
+    let sx2 = q4_to_half(pm_q4(x, 626, sz));
+    let sy2 = q4_to_half(pm_q4(y, 354, sz));
+    fb.draw_circle_radial_aa(
+        sx2,
+        sy2,
+        q4_to_half(pm_len_q4(295, sz)).max(5),
+        Color::rgb(255, 246, 178),
+        Color::rgb(252, 206, 28),
+        98,
+    );
+    fb.draw_circle_shaded_aa(
+        sx2,
+        sy2,
+        q4_to_half(pm_len_q4(180, sz)).max(4),
+        Color::rgb(255, 253, 210),
+        Color::rgb(255, 218, 56),
+        Color::rgb(245, 146, 10),
+        255,
+    );
+
+    // Grounded soft sky shadow beneath puffy cumulus cloud
+    fb.fill_ellipse_aa(
+        pm_q4(x, 492, sz),
+        pm_q4(y, 706, sz),
+        pm_len_q4(298, sz),
+        pm_len_q4(94, sz),
+        Color::rgb(12, 48, 128),
+        74,
+    );
+    // Multi-lobe shaded white cumulus cloud
+    fb.draw_circle_shaded_aa(
+        q4_to_half(pm_q4(x, 344, sz)),
+        q4_to_half(pm_q4(y, 586, sz)),
+        q4_to_half(pm_len_q4(146, sz)).max(4),
+        Color::rgb(255, 255, 255),
+        Color::rgb(242, 247, 255),
+        Color::rgb(198, 216, 242),
+        252,
+    );
+    fb.draw_circle_shaded_aa(
+        q4_to_half(pm_q4(x, 514, sz)),
+        q4_to_half(pm_q4(y, 512, sz)),
+        q4_to_half(pm_len_q4(180, sz)).max(5),
+        Color::rgb(255, 255, 255),
+        Color::rgb(248, 251, 255),
+        Color::rgb(206, 224, 246),
+        255,
+    );
+    fb.draw_circle_shaded_aa(
+        q4_to_half(pm_q4(x, 662, sz)),
+        q4_to_half(pm_q4(y, 598, sz)),
+        q4_to_half(pm_len_q4(134, sz)).max(4),
+        Color::rgb(254, 255, 255),
+        Color::rgb(234, 243, 254),
+        Color::rgb(188, 208, 236),
+        250,
+    );
+    fb.draw_capsule_seg_grad_aa(
+        pm_q4(x, 326, sz),
+        pm_q4(y, 628, sz),
+        pm_q4(x, 666, sz),
+        pm_q4(y, 628, sz),
+        pm_len_q4(108, sz).max(14),
+        Color::rgb(252, 254, 255),
+        Color::rgb(194, 214, 240),
+        252,
+    );
+    fb.draw_capsule_seg_aa(
+        pm_q4(x, 316, sz),
+        pm_q4(y, 696, sz),
+        pm_q4(x, 676, sz),
+        pm_q4(y, 696, sz),
+        pm_len_q4(24, sz).max(6),
+        Color::rgb(154, 184, 224),
+        96,
+    );
+
+    draw_squircle_specular_overlay(fb, x, y, sz, 58);
+}
+
+fn draw_suite_maps(fb: &mut Framebuffer, x: usize, y: usize, sz: usize) {
+    fb.fill_squircle_apple_base(
+        x,
+        y,
+        sz,
+        Color::rgb(248, 246, 238),
+        Color::rgb(228, 224, 212),
+        48,
+        24,
+    );
+    if sz < 12 {
+        return;
+    }
+
+    // Lush emerald park patch (upper-left quadrant)
+    let park_x = x + (sz * 12) / 100;
+    let park_y = y + (sz * 12) / 100;
+    let park_w = ((sz * 40) / 100).max(5);
+    let park_h = ((sz * 38) / 100).max(5);
+    fb.fill_rounded_gradient_v(
+        park_x,
+        park_y,
+        park_w,
+        park_h,
+        (sz / 8).max(3),
+        Color::rgb(82, 214, 122),
+        Color::rgb(46, 178, 92),
+    );
+
+    // Subtle azure bay water accent (bottom-left)
+    fb.fill_ellipse_aa(
+        pm_q4(x, 240, sz),
+        pm_q4(y, 760, sz),
+        pm_len_q4(150, sz),
+        pm_len_q4(104, sz),
+        Color::rgb(112, 198, 255),
+        215,
+    );
+
+    // Crossing golden boulevard & cobalt interstate highway ribbons
+    let road_hw = pm_len_q4(54, sz).max(10);
+    let hwy_hw = pm_len_q4(60, sz).max(11);
+    fb.draw_capsule_seg_aa(
+        pm_q4(x, 120, sz),
+        pm_q4(y, 625, sz),
+        pm_q4(x, 880, sz),
+        pm_q4(y, 445, sz),
+        road_hw + pm_len_q4(16, sz).max(4),
+        color::WHITE,
+        220,
+    );
+    fb.draw_capsule_seg_aa(
+        pm_q4(x, 120, sz),
+        pm_q4(y, 625, sz),
+        pm_q4(x, 880, sz),
+        pm_q4(y, 445, sz),
+        road_hw,
+        Color::rgb(255, 204, 48),
+        255,
+    );
+    fb.draw_capsule_seg_aa(
+        pm_q4(x, 380, sz),
+        pm_q4(y, 135, sz),
+        pm_q4(x, 380, sz),
+        pm_q4(y, 865, sz),
+        hwy_hw + pm_len_q4(16, sz).max(4),
+        color::WHITE,
+        225,
+    );
+    fb.draw_capsule_seg_aa(
+        pm_q4(x, 380, sz),
+        pm_q4(y, 135, sz),
+        pm_q4(x, 380, sz),
+        pm_q4(y, 865, sz),
+        hwy_hw,
+        Color::rgb(42, 136, 255),
+        255,
+    );
+
+    // Interstate blue-yellow highway shield emblem along highway
+    let sh_x = x + (sz * 27) / 100;
+    let sh_y = y + (sz * 25) / 100;
+    let sh_w = ((sz * 22) / 100).max(5);
+    let sh_h = ((sz * 22) / 100).max(5);
+    fb.fill_rounded_rect(sh_x, sh_y, sh_w, sh_h, (sh_w / 3).max(2), Color::rgb(26, 98, 224));
+    fb.fill_rect(sh_x + 1, sh_y + 1, sh_w.saturating_sub(2), (sh_h / 3).max(2), Color::rgb(255, 196, 36));
+    fb.draw_rounded_rect_outline_alpha(sh_x, sh_y, sh_w, sh_h, (sh_w / 3).max(2), color::WHITE, 230);
+
+    // Glossy crimson-red / cobalt-blue directional navigation pin (right center)
+    let pin_cx = pm_q4(x, 678, sz);
+    let pin_cy = pm_q4(y, 468, sz);
+    let pin_tip = (pin_cx, pm_q4(y, 760, sz));
+    fb.fill_ellipse_aa(
+        pin_cx,
+        pm_q4(y, 766, sz),
+        pm_len_q4(104, sz),
+        pm_len_q4(38, sz),
+        Color::rgb(32, 42, 62),
+        82,
+    );
+    fb.fill_triangle_aa(
+        (pin_cx - pm_len_q4(140, sz), pin_cy + pm_len_q4(48, sz)),
+        (pin_cx + pm_len_q4(140, sz), pin_cy + pm_len_q4(48, sz)),
+        pin_tip,
+        Color::rgb(220, 34, 42),
+        255,
+    );
+    fb.draw_circle_shaded_aa(
+        q4_to_half(pin_cx),
+        q4_to_half(pin_cy),
+        q4_to_half(pm_len_q4(164, sz)).max(4),
+        Color::rgb(255, 128, 118),
+        Color::rgb(255, 59, 48),
+        Color::rgb(192, 22, 32),
+        255,
+    );
+    fb.draw_circle_shaded_aa(
+        q4_to_half(pin_cx),
+        q4_to_half(pin_cy),
+        q4_to_half(pm_len_q4(102, sz)).max(3),
+        Color::rgb(102, 192, 255),
+        Color::rgb(10, 132, 255),
+        Color::rgb(12, 74, 194),
+        255,
+    );
+    // Crisp white directional navigation arrow inside pin
+    fb.fill_triangle_aa(
+        (pin_cx, pin_cy - pm_len_q4(64, sz)),
+        (pin_cx - pm_len_q4(50, sz), pin_cy + pm_len_q4(44, sz)),
+        (pin_cx + pm_len_q4(50, sz), pin_cy + pm_len_q4(44, sz)),
+        color::WHITE,
+        250,
+    );
+
+    draw_squircle_specular_overlay_light(fb, x, y, sz, 52);
+}
+
+fn draw_suite_photos(fb: &mut Framebuffer, x: usize, y: usize, sz: usize) {
+    fb.fill_squircle_apple_base(
+        x,
+        y,
+        sz,
+        Color::rgb(252, 254, 255),
+        Color::rgb(228, 235, 245),
+        48,
+        26,
+    );
+    if sz < 12 {
+        return;
+    }
+
+    let cx_q4 = pm_q4(x, 500, sz);
+    let cy_q4 = pm_q4(y, 500, sz);
+    let r_in = pm_len_q4(142, sz);
+    let r_out = pm_len_q4(274, sz);
+    let pw = pm_len_q4(100, sz).max(11);
+
+    const PETALS: [(i32, Color); 8] = [
+        (270, Color::rgb(255, 138, 0)),
+        (315, Color::rgb(255, 212, 0)),
+        (0, Color::rgb(76, 217, 100)),
+        (45, Color::rgb(42, 201, 222)),
+        (90, Color::rgb(22, 139, 255)),
+        (135, Color::rgb(110, 92, 230)),
+        (180, Color::rgb(198, 68, 252)),
+        (225, Color::rgb(255, 59, 92)),
+    ];
+
+    for &(deg, col) in &PETALS {
+        let ca = cos_q14(deg);
+        let sa = sin_q14(deg);
+        let x0 = cx_q4 + ((r_in * ca) >> 14);
+        let y0 = cy_q4 + ((r_in * sa) >> 14);
+        let x1 = cx_q4 + ((r_out * ca) >> 14);
+        let y1 = cy_q4 + ((r_out * sa) >> 14);
+        draw_capsule_seg_multiply_aa(fb, x0, y0, x1, y1, pw, col, 228);
+    }
+
+    let eye_r = pm_len_q4(52, sz).max(7);
+    fb.fill_ellipse_aa(cx_q4, cy_q4, eye_r, eye_r, color::WHITE, 236);
+    draw_squircle_specular_overlay_light(fb, x, y, sz, 52);
+}
+
+fn draw_suite_preview(fb: &mut Framebuffer, x: usize, y: usize, sz: usize) {
+    fb.fill_squircle_apple_base(
+        x,
+        y,
+        sz,
+        Color::rgb(46, 134, 248),
+        Color::rgb(16, 62, 168),
+        64,
+        34,
+    );
+    if sz < 12 {
+        return;
+    }
+
+    // Crisp angled white PDF document page with soft drop shadow
+    let p_tl = (pm_q4(x, 205, sz), pm_q4(y, 205, sz));
+    let p_tr = (pm_q4(x, 685, sz), pm_q4(y, 155, sz));
+    let p_br = (pm_q4(x, 755, sz), pm_q4(y, 775, sz));
+    let p_bl = (pm_q4(x, 275, sz), pm_q4(y, 825, sz));
+    let sdy = pm_len_q4(36, sz);
+    fb.fill_quad_aa(
+        [
+            (p_tl.0, p_tl.1 + sdy),
+            (p_tr.0, p_tr.1 + sdy),
+            (p_br.0, p_br.1 + sdy),
+            (p_bl.0, p_bl.1 + sdy),
+        ],
+        Color::rgb(8, 28, 86),
+        Color::rgb(6, 20, 68),
+        92,
+    );
+    fb.fill_quad_aa(
+        [p_tl, p_tr, p_br, p_bl],
+        Color::rgb(255, 255, 255),
+        Color::rgb(232, 240, 252),
+        255,
+    );
+
+    // Vibrant PDF crimson ribbon banner angled parallel to page
+    fb.fill_quad_aa(
+        [
+            (pm_q4(x, 218, sz), pm_q4(y, 310, sz)),
+            (pm_q4(x, 702, sz), pm_q4(y, 260, sz)),
+            (pm_q4(x, 718, sz), pm_q4(y, 412, sz)),
+            (pm_q4(x, 234, sz), pm_q4(y, 462, sz)),
+        ],
+        Color::rgb(255, 68, 62),
+        Color::rgb(208, 24, 34),
+        255,
+    );
+    // Crisp white micro-bar on PDF ribbon + subtle document lines
+    let line_hw = pm_len_q4(16, sz).max(5);
+    fb.draw_capsule_seg_aa(
+        pm_q4(x, 315, sz),
+        pm_q4(y, 376, sz),
+        pm_q4(x, 540, sz),
+        pm_q4(y, 352, sz),
+        line_hw,
+        color::WHITE,
+        240,
+    );
+    fb.draw_capsule_seg_aa(
+        pm_q4(x, 300, sz),
+        pm_q4(y, 555, sz),
+        pm_q4(x, 565, sz),
+        pm_q4(y, 528, sz),
+        line_hw,
+        Color::rgb(148, 164, 188),
+        200,
+    );
+    fb.draw_capsule_seg_aa(
+        pm_q4(x, 312, sz),
+        pm_q4(y, 650, sz),
+        pm_q4(x, 520, sz),
+        pm_q4(y, 628, sz),
+        line_hw,
+        Color::rgb(148, 164, 188),
+        180,
+    );
+
+    // Magnifying loupe resting over bottom-right corner
+    let lcx = pm_q4(x, 622, sz);
+    let lcy = pm_q4(y, 608, sz);
+    let lr = pm_len_q4(168, sz);
+    let handle_hw = pm_len_q4(42, sz).max(9);
+    fb.draw_capsule_seg_aa(
+        pm_q4(x, 735, sz),
+        pm_q4(y, 720, sz),
+        pm_q4(x, 855, sz),
+        pm_q4(y, 842, sz),
+        handle_hw,
+        Color::rgb(34, 42, 58),
+        255,
+    );
+    fb.draw_capsule_seg_aa(
+        pm_q4(x, 735, sz),
+        pm_q4(y, 712, sz),
+        pm_q4(x, 845, sz),
+        pm_q4(y, 824, sz),
+        (handle_hw / 3).max(4),
+        Color::rgb(184, 198, 222),
+        150,
+    );
+    // Tinted glass lens + specular catchlight + brushed metallic rim
+    fb.fill_ellipse_aa(lcx, lcy, lr, lr, Color::rgb(182, 228, 255), 140);
+    fb.fill_ellipse_aa(
+        lcx - pm_len_q4(48, sz),
+        lcy - pm_len_q4(48, sz),
+        pm_len_q4(56, sz),
+        pm_len_q4(32, sz),
+        color::WHITE,
+        165,
+    );
+    let rim_hw = pm_len_q4(32, sz).max(8);
+    fb.draw_arc_aa(lcx, lcy + pm_len_q4(14, sz), lr, rim_hw, (256, 0), (256, 0), true, Color::rgb(12, 26, 62), 96);
+    fb.draw_arc_aa(lcx, lcy, lr, rim_hw, (256, 0), (256, 0), true, Color::rgb(228, 236, 248), 255);
+    fb.draw_arc_aa(lcx, lcy, lr, (rim_hw / 2).max(4), (-181, -181), (181, -181), false, color::WHITE, 210);
+
+    draw_squircle_specular_overlay(fb, x, y, sz, 62);
+}
+
+fn draw_suite_voice_memos(fb: &mut Framebuffer, x: usize, y: usize, sz: usize) {
+    fb.fill_squircle_apple_base(
+        x,
+        y,
+        sz,
+        Color::rgb(40, 44, 54),
+        Color::rgb(14, 16, 22),
+        88,
+        32,
+    );
+    if sz < 12 {
+        return;
+    }
+
+    let cy = pm_q4(y, 500, sz);
+    // Subtle studio center reference axis
+    fb.draw_capsule_seg_aa(
+        pm_q4(x, 125, sz),
+        cy,
+        pm_q4(x, 875, sz),
+        cy,
+        pm_len_q4(12, sz).max(4),
+        Color::rgb(112, 122, 142),
+        138,
+    );
+
+    // 11 symmetric vibrant Apple-red audio waveform peaks
+    const PEAKS: [i64; 11] = [68, 148, 236, 128, 306, 358, 306, 128, 236, 148, 68];
+    let bar_hw = pm_len_q4(22, sz).max(7);
+    for (i, &amp) in PEAKS.iter().enumerate() {
+        let bx = pm_q4(x, 165 + (i as i64) * 67, sz);
+        let dy = pm_len_q4(amp, sz);
+        if amp >= 230 {
+            fb.draw_capsule_seg_aa(
+                bx,
+                cy - dy,
+                bx,
+                cy + dy,
+                bar_hw + pm_len_q4(16, sz).max(4),
+                Color::rgb(255, 59, 48),
+                56,
+            );
+        }
+        fb.draw_capsule_seg_grad_aa(
+            bx,
+            cy - dy,
+            bx,
+            cy + dy,
+            bar_hw,
+            Color::rgb(255, 108, 96),
+            Color::rgb(228, 28, 38),
+            255,
+        );
+    }
+
+    draw_squircle_specular_overlay(fb, x, y, sz, 88);
+}
+
+fn draw_suite_disk_utility(fb: &mut Framebuffer, x: usize, y: usize, sz: usize) {
+    fb.fill_squircle_apple_base(
+        x,
+        y,
+        sz,
+        Color::rgb(232, 238, 246),
+        Color::rgb(164, 174, 190),
+        54,
+        34,
+    );
+    if sz < 12 {
+        return;
+    }
+
+    // 3D aluminum hard-drive platter centered slightly upper-left
+    let pcx = pm_q4(x, 465, sz);
+    let pcy = pm_q4(y, 465, sz);
+    let pr2 = q4_to_half(pm_len_q4(312, sz)).max(5);
+    fb.fill_ellipse_aa(
+        pcx,
+        pcy + pm_len_q4(26, sz),
+        pm_len_q4(314, sz),
+        pm_len_q4(314, sz),
+        Color::rgb(46, 56, 74),
+        74,
+    );
+    fb.draw_circle_shaded_aa(
+        q4_to_half(pcx),
+        q4_to_half(pcy),
+        pr2,
+        Color::rgb(252, 254, 255),
+        Color::rgb(206, 216, 232),
+        Color::rgb(124, 136, 156),
+        255,
+    );
+    // Concentric platter groove + dark titanium precision spindle hub
+    fb.draw_arc_aa(
+        pcx,
+        pcy,
+        pm_len_q4(210, sz),
+        pm_len_q4(12, sz).max(4),
+        (256, 0),
+        (256, 0),
+        true,
+        color::WHITE,
+        136,
+    );
+    fb.draw_circle_shaded_aa(
+        q4_to_half(pcx),
+        q4_to_half(pcy),
+        q4_to_half(pm_len_q4(86, sz)).max(3),
+        Color::rgb(112, 124, 144),
+        Color::rgb(58, 66, 82),
+        Color::rgb(26, 32, 42),
+        255,
+    );
+    fb.fill_ellipse_aa(
+        pcx,
+        pcy,
+        pm_len_q4(28, sz).max(5),
+        pm_len_q4(28, sz).max(5),
+        Color::rgb(232, 238, 248),
+        245,
+    );
+    // Sleek actuator read/write arm
+    fb.fill_triangle_aa(
+        (pm_q4(x, 220, sz), pm_q4(y, 765, sz)),
+        (pm_q4(x, 315, sz), pm_q4(y, 790, sz)),
+        (pm_q4(x, 398, sz), pm_q4(y, 565, sz)),
+        Color::rgb(74, 84, 102),
+        240,
+    );
+
+    // Cobalt-blue stethoscope tubing arc + chrome acoustic chest piece (lower right)
+    let tube_hw = pm_len_q4(36, sz).max(8);
+    let scx = pm_q4(x, 608, sz);
+    let scy = pm_q4(y, 576, sz);
+    let sr = pm_len_q4(192, sz);
+    fb.draw_arc_aa(
+        scx,
+        scy + pm_len_q4(14, sz),
+        sr,
+        tube_hw,
+        (230, -110),
+        (-128, 222),
+        false,
+        Color::rgb(12, 34, 82),
+        84,
+    );
+    fb.draw_arc_aa(
+        scx,
+        scy,
+        sr,
+        tube_hw,
+        (230, -110),
+        (-128, 222),
+        false,
+        Color::rgb(22, 112, 245),
+        255,
+    );
+    fb.draw_arc_aa(
+        scx,
+        scy,
+        sr,
+        (tube_hw / 3).max(4),
+        (230, -110),
+        (-128, 222),
+        false,
+        Color::rgb(122, 198, 255),
+        180,
+    );
+    let dcx = pm_q4(x, 738, sz);
+    let dcy = pm_q4(y, 706, sz);
+    fb.draw_circle_shaded_aa(
+        q4_to_half(dcx),
+        q4_to_half(dcy),
+        q4_to_half(pm_len_q4(114, sz)).max(4),
+        Color::rgb(255, 255, 255),
+        Color::rgb(212, 222, 238),
+        Color::rgb(112, 126, 148),
+        255,
+    );
+    fb.draw_circle_shaded_aa(
+        q4_to_half(dcx),
+        q4_to_half(dcy),
+        q4_to_half(pm_len_q4(66, sz)).max(3),
+        Color::rgb(96, 184, 255),
+        Color::rgb(22, 112, 245),
+        Color::rgb(14, 62, 178),
+        255,
+    );
+
+    draw_squircle_specular_overlay_light(fb, x, y, sz, 56);
+}
+
+fn draw_suite_time_machine(fb: &mut Framebuffer, x: usize, y: usize, sz: usize) {
+    fb.fill_squircle_apple_base(
+        x,
+        y,
+        sz,
+        Color::rgb(44, 212, 166),
+        Color::rgb(12, 134, 120),
+        58,
+        34,
+    );
+    if sz < 12 {
+        return;
+    }
+
+    let cx = pm_q4(x, 512, sz);
+    let cy = pm_q4(y, 500, sz);
+    let arc_r = pm_len_q4(318, sz);
+    let arc_hw = pm_len_q4(38, sz).max(8);
+
+    // Subtle translucent white clock dial disc
+    fb.fill_ellipse_aa(
+        cx,
+        cy,
+        pm_len_q4(248, sz),
+        pm_len_q4(248, sz),
+        color::WHITE,
+        42,
+    );
+
+    // Counter-clockwise rewind circular arrow arc (sweeping ~285 deg from 11:00 CW to 8:40)
+    fb.draw_arc_aa(
+        cx,
+        cy + pm_len_q4(14, sz),
+        arc_r,
+        arc_hw,
+        (-128, -222),
+        (-244, 78),
+        true,
+        Color::rgb(6, 72, 66),
+        74,
+    );
+    fb.draw_arc_aa(
+        cx,
+        cy,
+        arc_r,
+        arc_hw,
+        (-128, -222),
+        (-244, 78),
+        true,
+        color::WHITE,
+        255,
+    );
+
+    // Bold counter-clockwise rewind arrowhead at upper-left pointing down-left
+    fb.fill_triangle_aa(
+        (pm_q4(x, 224, sz), pm_q4(y, 340, sz)),
+        (pm_q4(x, 428, sz), pm_q4(y, 268, sz)),
+        (pm_q4(x, 294, sz), pm_q4(y, 168, sz)),
+        color::WHITE,
+        255,
+    );
+
+    // Crisp clock hands (10:15) + center hub + cardinal dial dots
+    let hand_hw = pm_len_q4(26, sz).max(7);
+    fb.draw_capsule_seg_aa(
+        cx,
+        cy,
+        cx,
+        cy - pm_len_q4(172, sz),
+        hand_hw,
+        color::WHITE,
+        255,
+    );
+    fb.draw_capsule_seg_aa(
+        cx,
+        cy,
+        cx + pm_len_q4(154, sz),
+        cy + pm_len_q4(88, sz),
+        hand_hw,
+        Color::rgb(228, 255, 246),
+        250,
+    );
+    fb.fill_ellipse_aa(
+        cx,
+        cy,
+        pm_len_q4(44, sz).max(8),
+        pm_len_q4(44, sz).max(8),
+        color::WHITE,
+        255,
+    );
+
+    draw_squircle_specular_overlay(fb, x, y, sz, 60);
+}
+
+fn draw_suite_screenshot(fb: &mut Framebuffer, x: usize, y: usize, sz: usize) {
+    fb.fill_squircle_apple_base(
+        x,
+        y,
+        sz,
+        Color::rgb(82, 98, 124),
+        Color::rgb(34, 44, 64),
+        76,
+        34,
+    );
+    if sz < 12 {
+        return;
+    }
+
+    // Crisp white dashed viewfinder reticle (4 corner L-brackets + 4 center side dashes)
+    let hw = pm_len_q4(22, sz).max(6);
+    let x0 = pm_q4(x, 200, sz);
+    let x1 = pm_q4(x, 800, sz);
+    let y0 = pm_q4(y, 210, sz);
+    let y1 = pm_q4(y, 790, sz);
+    let arm = pm_len_q4(130, sz);
+    let dash = pm_len_q4(68, sz);
+    let mx = pm_q4(x, 500, sz);
+    let my = pm_q4(y, 500, sz);
+
+    // 4 L-shaped corners
+    fb.draw_capsule_seg_aa(x0, y0, x0 + arm, y0, hw, color::WHITE, 245);
+    fb.draw_capsule_seg_aa(x0, y0, x0, y0 + arm, hw, color::WHITE, 245);
+    fb.draw_capsule_seg_aa(x1, y0, x1 - arm, y0, hw, color::WHITE, 245);
+    fb.draw_capsule_seg_aa(x1, y0, x1, y0 + arm, hw, color::WHITE, 245);
+    fb.draw_capsule_seg_aa(x0, y1, x0 + arm, y1, hw, color::WHITE, 245);
+    fb.draw_capsule_seg_aa(x0, y1, x0, y1 - arm, hw, color::WHITE, 245);
+    fb.draw_capsule_seg_aa(x1, y1, x1 - arm, y1, hw, color::WHITE, 245);
+    fb.draw_capsule_seg_aa(x1, y1, x1, y1 - arm, hw, color::WHITE, 245);
+    // 4 subtle mid-side dashes
+    fb.draw_capsule_seg_aa(mx - dash, y0, mx + dash, y0, hw, color::WHITE, 205);
+    fb.draw_capsule_seg_aa(mx - dash, y1, mx + dash, y1, hw, color::WHITE, 205);
+    fb.draw_capsule_seg_aa(x0, my - dash, x0, my + dash, hw, color::WHITE, 205);
+    fb.draw_capsule_seg_aa(x1, my - dash, x1, my + dash, hw, color::WHITE, 205);
+
+    // Central multi-coated camera shutter lens
+    let cx2 = q4_to_half(mx);
+    let cy2 = q4_to_half(my);
+    fb.draw_circle_shaded_aa(
+        cx2,
+        cy2,
+        q4_to_half(pm_len_q4(192, sz)).max(4),
+        Color::rgb(212, 224, 242),
+        Color::rgb(112, 128, 152),
+        Color::rgb(42, 50, 68),
+        255,
+    );
+    fb.draw_circle_shaded_aa(
+        cx2,
+        cy2,
+        q4_to_half(pm_len_q4(142, sz)).max(3),
+        Color::rgb(98, 186, 255),
+        Color::rgb(32, 92, 196),
+        Color::rgb(14, 28, 66),
+        255,
+    );
+    fb.fill_ellipse_aa(
+        mx - pm_len_q4(46, sz),
+        my - pm_len_q4(46, sz),
+        pm_len_q4(42, sz),
+        pm_len_q4(26, sz),
+        color::WHITE,
+        190,
+    );
+    fb.fill_ellipse_aa(
+        pm_q4(x, 690, sz),
+        pm_q4(y, 315, sz),
+        pm_len_q4(32, sz).max(5),
+        pm_len_q4(32, sz).max(5),
+        Color::rgb(255, 69, 58),
+        238,
+    );
+
+    draw_squircle_specular_overlay(fb, x, y, sz, 76);
+}
+
+fn draw_suite_airdrop(fb: &mut Framebuffer, x: usize, y: usize, sz: usize) {
+    fb.fill_squircle_apple_base(
+        x,
+        y,
+        sz,
+        Color::rgb(252, 254, 255),
+        Color::rgb(220, 234, 248),
+        52,
+        28,
+    );
+    if sz < 12 {
+        return;
+    }
+
+    let cx = pm_q4(x, 500, sz);
+    let cy = pm_q4(y, 526, sz);
+    let hw = pm_len_q4(30, sz).max(7);
+
+    // 3 iconic concentric Apple-blue radio wave major arcs (open V-wedge at bottom)
+    fb.draw_arc_aa(
+        cx,
+        cy,
+        pm_len_q4(334, sz),
+        hw,
+        (-170, 192),
+        (170, 192),
+        true,
+        Color::rgb(0, 122, 255),
+        245,
+    );
+    fb.draw_arc_aa(
+        cx,
+        cy,
+        pm_len_q4(232, sz),
+        hw,
+        (-170, 192),
+        (170, 192),
+        true,
+        Color::rgb(24, 146, 255),
+        248,
+    );
+    fb.draw_arc_aa(
+        cx,
+        cy,
+        pm_len_q4(132, sz),
+        hw,
+        (-170, 192),
+        (170, 192),
+        true,
+        Color::rgb(52, 170, 255),
+        252,
+    );
+
+    // Base transmission wedge + central beacon emitter orb
+    fb.fill_triangle_aa(
+        (cx, cy + pm_len_q4(48, sz)),
+        (pm_q4(x, 386, sz), pm_q4(y, 822, sz)),
+        (pm_q4(x, 614, sz), pm_q4(y, 822, sz)),
+        Color::rgb(10, 132, 255),
+        196,
+    );
+    fb.draw_circle_shaded_aa(
+        q4_to_half(cx),
+        q4_to_half(cy),
+        q4_to_half(pm_len_q4(58, sz)).max(3),
+        Color::rgb(138, 212, 255),
+        Color::rgb(0, 122, 255),
+        Color::rgb(0, 78, 196),
+        255,
+    );
+
+    draw_squircle_specular_overlay_light(fb, x, y, sz, 52);
+}
+
+fn draw_suite_emoji(fb: &mut Framebuffer, x: usize, y: usize, sz: usize) {
+    let cx = pm_q4(x, 500, sz);
+    let cy = pm_q4(y, 500, sz);
+    let cx2 = q4_to_half(cx);
+    let cy2 = q4_to_half(cy);
+    let r2 = q4_to_half(pm_len_q4(442, sz)).max(4);
+
+    // Subtle grounded contact shadow beneath golden face
+    fb.fill_ellipse_aa(
+        cx,
+        pm_q4(y, 906, sz),
+        pm_len_q4(320, sz),
+        pm_len_q4(68, sz),
+        Color::rgb(0, 0, 0),
+        68,
+    );
+    // Warm golden 3D shaded gradient circle face
+    fb.draw_circle_shaded_aa(
+        cx2,
+        cy2,
+        r2,
+        Color::rgb(255, 248, 156),
+        Color::rgb(255, 206, 36),
+        Color::rgb(236, 144, 8),
+        255,
+    );
+    fb.draw_ring_aa(cx2, cy2, r2, r2.saturating_sub(2).max(1), Color::rgb(212, 124, 6), 110);
+
+    if sz < 12 {
+        return;
+    }
+
+    // Glossy upper glass dome specular highlight
+    fb.fill_ellipse_aa(
+        cx,
+        pm_q4(y, 268, sz),
+        pm_len_q4(258, sz),
+        pm_len_q4(122, sz),
+        color::WHITE,
+        108,
+    );
+    // Warm rosy cheeks
+    fb.fill_ellipse_aa(
+        pm_q4(x, 272, sz),
+        pm_q4(y, 586, sz),
+        pm_len_q4(76, sz),
+        pm_len_q4(48, sz),
+        Color::rgb(255, 112, 86),
+        84,
+    );
+    fb.fill_ellipse_aa(
+        pm_q4(x, 728, sz),
+        pm_q4(y, 586, sz),
+        pm_len_q4(76, sz),
+        pm_len_q4(48, sz),
+        Color::rgb(255, 112, 86),
+        84,
+    );
+    // Expressive dark espresso eyes + tiny bright catchlights
+    let eye_rx = pm_len_q4(54, sz).max(8);
+    let eye_ry = pm_len_q4(72, sz).max(10);
+    let lx = pm_q4(x, 366, sz);
+    let rx = pm_q4(x, 634, sz);
+    let ey = pm_q4(y, 422, sz);
+    let eye_col = Color::rgb(68, 40, 14);
+    fb.fill_ellipse_aa(lx, ey, eye_rx, eye_ry, eye_col, 255);
+    fb.fill_ellipse_aa(rx, ey, eye_rx, eye_ry, eye_col, 255);
+    let gl_r = pm_len_q4(18, sz).max(4);
+    fb.fill_ellipse_aa(lx - pm_len_q4(16, sz), ey - pm_len_q4(22, sz), gl_r, gl_r, color::WHITE, 210);
+    fb.fill_ellipse_aa(rx - pm_len_q4(16, sz), ey - pm_len_q4(22, sz), gl_r, gl_r, color::WHITE, 210);
+
+    // Expressive curved smile arc across lower face
+    fb.draw_arc_aa(
+        cx,
+        pm_q4(y, 520, sz),
+        pm_len_q4(214, sz),
+        pm_len_q4(32, sz).max(7),
+        (196, 164),
+        (-196, 164),
+        false,
+        eye_col,
+        252,
+    );
+}
+
+/// Renders crisp SDF Apple-grade icon for v74 extended suite & system overlays:
+/// `0=Mail, 1=Contacts, 2=Weather, 3=Maps, 4=Photos, 5=Preview, 6=VoiceMemos,
+///  7=DiskUtil, 8=TimeMachine, 9=Screenshot, 10=AirDrop, 11=Emoji`.
+#[allow(dead_code)]
+pub fn draw_suite_icon_aa(fb: &mut Framebuffer, x: usize, y: usize, sz: usize, kind: u8) {
+    if sz < 8 {
+        return;
+    }
+    match kind {
+        0 => draw_suite_mail(fb, x, y, sz),
+        1 => draw_suite_contacts(fb, x, y, sz),
+        2 => draw_suite_weather(fb, x, y, sz),
+        3 => draw_suite_maps(fb, x, y, sz),
+        4 => draw_suite_photos(fb, x, y, sz),
+        5 => draw_suite_preview(fb, x, y, sz),
+        6 => draw_suite_voice_memos(fb, x, y, sz),
+        7 => draw_suite_disk_utility(fb, x, y, sz),
+        8 => draw_suite_time_machine(fb, x, y, sz),
+        9 => draw_suite_screenshot(fb, x, y, sz),
+        10 => draw_suite_airdrop(fb, x, y, sz),
+        11 => draw_suite_emoji(fb, x, y, sz),
+        _ => draw_suite_mail(fb, x, y, sz),
+    }
 }

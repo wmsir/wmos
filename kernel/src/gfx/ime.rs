@@ -2,9 +2,10 @@
 //!
 //! Serves ALL WMOS GUI text inputs globally (WMOS QQ, Google Chrome, TextEdit,
 //! Finder inline rename, Spotlight Search, and the iOS 18 / iPadOS 18 Touch Virtual Keyboard).
-//! Supports built-in + external `/disk/ime/pinyin.dict` phrase dictionaries, Ziranma Shuangpin
-//! (自然码双拼), Fuzzy Pinyin (模糊音), continuous multi-syllable DP sentence segmentation,
-//! persistent user frequency learning (`/disk/ime/user_freq.cfg`), candidate pagination,
+//! Supports built-in + external `/disk/ime/pinyin.dict` phrase dictionaries, Xiaohe Shuangpin
+//! (小鹤双拼), Fuzzy Pinyin (模糊音), continuous multi-syllable DP + longest-prefix sentence
+//! segmentation, frequency-adaptive user phrase dictionary persisted to `/disk/ime_user.dict`
+//! (plus `/disk/ime/user_freq.cfg`), smart CJK punctuation pairing, candidate pagination,
 //! and `Space` / `1..=6` commit.
 
 use alloc::collections::BTreeMap;
@@ -20,6 +21,8 @@ use crate::arch::cpu;
 pub const DEFAULT_PAGE_SIZE: usize = 6;
 const MAX_CANDIDATES: usize = 36;
 const MAX_USER_FREQ_ENTRIES: usize = 128;
+const MAX_USER_PHRASE_ENTRIES: usize = 256;
+const USER_PHRASE_DICT_PATH: &str = "disk/ime_user.dict";
 
 struct ImeLock<T> {
     locked: AtomicBool,
@@ -37,6 +40,13 @@ static GLOBAL_USER_FREQ: ImeLock<Option<Vec<(String, u32)>>> = ImeLock {
     locked: AtomicBool::new(false),
     inner: UnsafeCell::new(None),
 };
+
+static GLOBAL_USER_PHRASES: ImeLock<Option<Vec<(String, String, u32)>>> = ImeLock {
+    locked: AtomicBool::new(false),
+    inner: UnsafeCell::new(None),
+};
+
+static USER_DICT_LOADED: AtomicBool = AtomicBool::new(false);
 
 struct ImeGuard<'a, T> {
     lock: &'a ImeLock<T>,
@@ -317,6 +327,66 @@ const PHRASE_DICT: &[(&str, &[&str])] = &[
     ("jiankong", &["监控"]),
     ("fenbushi", &["分布式"]),
     ("shangyong", &["商用"]),
+    // v74 IME Pro everyday & desktop workflow multi-syllable phrases
+    ("xiezuo", &["写作"]),
+    ("jieping", &["截屏", "接屏"]),
+    ("dayin", &["打印"]),
+    ("biaoqing", &["表情"]),
+    ("yinxiao", &["音效"]),
+    ("luyin", &["录音"]),
+    ("luping", &["录屏"]),
+    ("weimeng", &["威梦"]),
+    ("kaixin", &["开心"]),
+    ("haochi", &["好吃"]),
+    ("meili", &["美丽"]),
+    ("jiayou", &["加油"]),
+    ("xiuxi", &["休息"]),
+    ("chifan", &["吃饭"]),
+    ("shuijiao", &["睡觉"]),
+    ("dushu", &["读书"]),
+    ("yundong", &["运动"]),
+    ("lvxing", &["旅行"]),
+    ("dianying", &["电影"]),
+    ("kafei", &["咖啡"]),
+    ("naicha", &["奶茶"]),
+    ("dianhua", &["电话"]),
+    ("duanxin", &["短信"]),
+    ("xiangji", &["相机"]),
+    ("tuku", &["图库"]),
+    ("wenzhang", &["文章"]),
+    ("biji", &["笔记"]),
+    ("riji", &["日记"]),
+    ("huiyi", &["会议"]),
+    ("xiaolv", &["效率"]),
+    ("shenghuo", &["生活"]),
+    ("jiating", &["家庭"]),
+    ("xuexiao", &["学校"]),
+    ("laoshi", &["老师"]),
+    ("tongxue", &["同学"]),
+    ("tongshi", &["同事"]),
+    ("chengshi", &["城市"]),
+    ("gongyuan", &["公园"]),
+    ("yiyuan", &["医院"]),
+    ("yinhang", &["银行"]),
+    ("chaoshi", &["超市"]),
+    ("canting", &["餐厅"]),
+    ("feiji", &["飞机"]),
+    ("gaotie", &["高铁"]),
+    ("ditie", &["地铁"]),
+    ("qiche", &["汽车"]),
+    ("zixingche", &["自行车"]),
+    ("tixing", &["提醒"]),
+    ("shouye", &["首页"]),
+    ("lishi", &["历史"]),
+    ("shoucang", &["收藏"]),
+    ("biaoqian", &["标签"]),
+    ("quxiao", &["取消"]),
+    ("queding", &["确定"]),
+    ("xiayibu", &["下一步"]),
+    ("shangyibu", &["上一步"]),
+    ("yinpinbofang", &["音频播放"]),
+    ("xiaohe", &["小鹤"]),
+    ("biaodian", &["标点"]),
 ];
 
 /// Full A-Z common Chinese single-character syllable dictionary.
@@ -1132,6 +1202,172 @@ pub fn save_user_freq() -> bool {
 }
 
 /// Loads persisted user word frequencies from `disk/ime/user_freq.cfg` into the global IME cache.
+fn normalize_pinyin_key(raw: &str) -> String {
+    let mut key = String::with_capacity(raw.len());
+    for b in raw.trim().bytes() {
+        let lb = b.to_ascii_lowercase();
+        if lb.is_ascii_lowercase() {
+            key.push(lb as char);
+        }
+    }
+    key
+}
+
+fn parse_user_phrase_dict_str(text: &str) -> Vec<(String, String, u32)> {
+    let mut out: Vec<(String, String, u32)> = Vec::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((raw_py, raw_val)) = line.split_once('=') else {
+            continue;
+        };
+        let py = normalize_pinyin_key(raw_py);
+        if py.is_empty() || py.len() > 48 {
+            continue;
+        }
+        let (hanzi_raw, freq) = match raw_val.rsplit_once(':') {
+            Some((h, f_str)) => match f_str.trim().parse::<u32>() {
+                Ok(f) if f > 0 => (h.trim(), f),
+                _ => (raw_val.trim(), 1),
+            },
+            None => (raw_val.trim(), 1),
+        };
+        if hanzi_raw.is_empty() {
+            continue;
+        }
+        if let Some(existing) = out
+            .iter_mut()
+            .find(|(k, h, _)| k == &py && h == hanzi_raw)
+        {
+            existing.2 = existing.2.max(freq);
+        } else {
+            out.push((py, String::from(hanzi_raw), freq));
+        }
+    }
+    out.sort_by(|a, b| b.2.cmp(&a.2));
+    out.truncate(MAX_USER_PHRASE_ENTRIES);
+    out
+}
+
+fn format_user_phrase_dict(entries: &[(String, String, u32)]) -> String {
+    let mut sorted = entries.to_vec();
+    sorted.sort_by(|a, b| b.2.cmp(&a.2));
+    sorted.truncate(MAX_USER_PHRASE_ENTRIES);
+    let mut out = String::new();
+    for (py, hanzi, freq) in sorted {
+        if freq > 0 && !py.is_empty() && !hanzi.is_empty() {
+            out.push_str(&format!("{}={}:{}\n", py, hanzi, freq));
+        }
+    }
+    out
+}
+
+fn upsert_user_phrase_vec(
+    vec: &mut Vec<(String, String, u32)>,
+    pinyin: &str,
+    hanzi: &str,
+    delta: u32,
+) {
+    if let Some(entry) = vec
+        .iter_mut()
+        .find(|(k, h, _)| k == pinyin && h == hanzi)
+    {
+        entry.2 = entry.2.saturating_add(delta.max(1));
+        return;
+    }
+    if vec.len() >= MAX_USER_PHRASE_ENTRIES {
+        if let Some((min_idx, _)) = vec.iter().enumerate().min_by_key(|(_, (_, _, c))| *c) {
+            vec.remove(min_idx);
+        }
+    }
+    vec.push((String::from(pinyin), String::from(hanzi), delta.max(1)));
+}
+
+fn merge_user_phrase_vec(
+    dst: &mut Vec<(String, String, u32)>,
+    src: &[(String, String, u32)],
+) {
+    for (py, hz, cnt) in src {
+        if let Some(entry) = dst.iter_mut().find(|(k, h, _)| k == py && h == hz) {
+            entry.2 = entry.2.max(*cnt);
+        } else {
+            dst.push((py.clone(), hz.clone(), *cnt));
+        }
+    }
+    dst.sort_by(|a, b| b.2.cmp(&a.2));
+    dst.truncate(MAX_USER_PHRASE_ENTRIES);
+}
+
+fn save_user_phrases_to_disk(entries: &[(String, String, u32)]) -> bool {
+    if !crate::fs::is_disk_mounted() || crate::fs::is_disk_readonly() {
+        return false;
+    }
+    let payload = format_user_phrase_dict(entries);
+    crate::fs::write(USER_PHRASE_DICT_PATH, payload.as_bytes()).is_ok()
+}
+
+fn ensure_global_user_dict_loaded() {
+    if USER_DICT_LOADED.load(Ordering::Acquire) {
+        return;
+    }
+    if !crate::fs::is_disk_mounted() {
+        return;
+    }
+    USER_DICT_LOADED.store(true, Ordering::Release);
+    let _ = load_user_dict();
+}
+
+/// Learns a `(pinyin, hanzi)` phrase into the global frequency-adaptive user dictionary
+/// and persists safely to `/disk/ime_user.dict` when disk storage is mounted and writable.
+#[allow(dead_code)]
+pub fn learn_phrase(pinyin: &str, hanzi: &str) -> bool {
+    let py = normalize_pinyin_key(pinyin);
+    let hz = hanzi.trim();
+    if py.is_empty() || py.len() > 48 || hz.is_empty() {
+        return false;
+    }
+    let snapshot = {
+        let mut g = ImeGuard::acquire(&GLOBAL_USER_PHRASES);
+        let vec = g.inner_mut().get_or_insert_with(Vec::new);
+        upsert_user_phrase_vec(vec, &py, hz, 1);
+        vec.clone()
+    };
+    {
+        let mut fg = ImeGuard::acquire(&GLOBAL_USER_FREQ);
+        let fvec = fg.inner_mut().get_or_insert_with(Vec::new);
+        bump_freq_vec(fvec, hz, 1);
+    }
+    let _ = save_user_phrases_to_disk(&snapshot);
+    true
+}
+
+/// Loads persisted user phrase mappings from `/disk/ime_user.dict` into the global IME cache.
+#[allow(dead_code)]
+pub fn load_user_dict() -> usize {
+    let Some(content) = crate::fs::read_to_string(USER_PHRASE_DICT_PATH) else {
+        return 0;
+    };
+    let parsed = parse_user_phrase_dict_str(&content);
+    let count = parsed.len();
+    let mut g = ImeGuard::acquire(&GLOBAL_USER_PHRASES);
+    let dst = g.inner_mut().get_or_insert_with(Vec::new);
+    merge_user_phrase_vec(dst, &parsed);
+    USER_DICT_LOADED.store(true, Ordering::Release);
+    count
+}
+
+/// Persists global learned user phrase mappings to `/disk/ime_user.dict`.
+#[allow(dead_code)]
+pub fn save_user_dict() -> bool {
+    let snapshot = {
+        let mut g = ImeGuard::acquire(&GLOBAL_USER_PHRASES);
+        g.inner_mut().clone().unwrap_or_default()
+    };
+    save_user_phrases_to_disk(&snapshot)
+}
+
 #[allow(dead_code)]
 pub fn load_user_freq() -> usize {
     let Some(content) = crate::fs::read_to_string("disk/ime/user_freq.cfg") else {
@@ -1145,11 +1381,19 @@ pub fn load_user_freq() -> usize {
     count
 }
 
-/// Runs comprehensive IME self-tests covering full Pinyin, Ziranma Shuangpin, Fuzzy Pinyin,
+/// Runs comprehensive IME self-tests covering full Pinyin, Xiaohe Shuangpin, Fuzzy Pinyin,
 /// user frequency learning boost, disk-dict/freq parser round-trips, and multi-page pagination.
 #[allow(dead_code)]
 pub fn ime_selftest() -> bool {
     PinyinIme::ime_selftest()
+}
+
+/// Runs the v74.0.0 IME Pro self-test covering multi-syllable phrase & sentence lookup,
+/// frequency-adaptive user dictionary learning + `/disk/ime_user.dict` codec, Xiaohe Shuangpin
+/// decoding, smart CJK punctuation pairing, and full regression verification of `ime_selftest`.
+#[allow(dead_code)]
+pub fn ime_v74_pro_selftest() -> bool {
+    PinyinIme::ime_v74_pro_selftest()
 }
 
 /// Global Chinese Pinyin IME state shared across all apps and the Touch Virtual Keyboard.
@@ -1158,8 +1402,12 @@ pub struct PinyinIme {
     buf: String,
     page: usize,
     user_freq: Vec<(String, u32)>,
+    user_phrases: Vec<(String, String, u32)>,
     shuangpin: bool,
     fuzzy: bool,
+    smart_punct: bool,
+    double_quote_open: bool,
+    single_quote_open: bool,
     sync_global_freq: bool,
 }
 
@@ -1170,8 +1418,12 @@ impl PinyinIme {
             buf: String::new(),
             page: 0,
             user_freq: Vec::new(),
+            user_phrases: Vec::new(),
             shuangpin: false,
             fuzzy: false,
+            smart_punct: true,
+            double_quote_open: false,
+            single_quote_open: false,
             sync_global_freq: true,
         }
     }
@@ -1183,8 +1435,12 @@ impl PinyinIme {
             buf: String::new(),
             page: 0,
             user_freq: Vec::new(),
+            user_phrases: Vec::new(),
             shuangpin: false,
             fuzzy: false,
+            smart_punct: true,
+            double_quote_open: false,
+            single_quote_open: false,
             sync_global_freq: false,
         }
     }
@@ -1198,6 +1454,8 @@ impl PinyinIme {
         if !on {
             self.buf.clear();
             self.page = 0;
+            self.double_quote_open = false;
+            self.single_quote_open = false;
         }
         crate::serial_println!("[wmos] ime enabled={}", self.enabled);
     }
@@ -1230,7 +1488,134 @@ impl PinyinIme {
         self.fuzzy
     }
 
-    /// Expands a Ziranma Shuangpin (自然码双拼) input sequence into standard full Pinyin syllables.
+    /// Toggles smart CJK punctuation pairing in Chinese input mode and returns the new state.
+    #[allow(dead_code)]
+    pub fn toggle_smart_punct(&mut self) -> bool {
+        self.smart_punct = !self.smart_punct;
+        self.double_quote_open = false;
+        self.single_quote_open = false;
+        self.smart_punct
+    }
+
+    #[allow(dead_code)]
+    pub fn set_smart_punct(&mut self, on: bool) {
+        self.smart_punct = on;
+        if !on {
+            self.double_quote_open = false;
+            self.single_quote_open = false;
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn is_smart_punct(&self) -> bool {
+        self.smart_punct
+    }
+
+    /// Converts an ASCII punctuation byte into paired full-width CJK punctuation when Chinese
+    /// IME mode and smart punctuation are active. Alternates `"` -> `“` / `”` and `'` -> `‘` / `’`.
+    #[allow(dead_code)]
+    pub fn convert_punct(&mut self, ascii: u8) -> Option<&'static str> {
+        if !self.enabled || !self.smart_punct {
+            return None;
+        }
+        match ascii {
+            b'"' => {
+                if self.double_quote_open {
+                    self.double_quote_open = false;
+                    Some("\u{201D}") // ”
+                } else {
+                    self.double_quote_open = true;
+                    Some("\u{201C}") // “
+                }
+            }
+            b'\'' => {
+                if self.single_quote_open {
+                    self.single_quote_open = false;
+                    Some("\u{2019}") // ’
+                } else {
+                    self.single_quote_open = true;
+                    Some("\u{2018}") // ‘
+                }
+            }
+            b'(' => Some("（"),
+            b')' => Some("）"),
+            b'<' => Some("《"),
+            b'>' => Some("》"),
+            b',' => Some("，"),
+            b'.' => Some("。"),
+            b'?' => Some("？"),
+            b'!' => Some("！"),
+            b';' => Some("；"),
+            b':' => Some("："),
+            b'[' => Some("【"),
+            b']' => Some("】"),
+            b'\\' => Some("、"),
+            _ => None,
+        }
+    }
+
+    /// Learns a `(pinyin, hanzi)` phrase into the frequency-adaptive user dictionary so it ranks
+    /// first on subsequent queries, persisting safely to `/disk/ime_user.dict` when mounted.
+    #[allow(dead_code)]
+    pub fn learn_phrase(&mut self, pinyin: &str, hanzi: &str) -> bool {
+        let py = normalize_pinyin_key(pinyin);
+        let hz = hanzi.trim();
+        if py.is_empty() || py.len() > 48 || hz.is_empty() {
+            return false;
+        }
+        upsert_user_phrase_vec(&mut self.user_phrases, &py, hz, 1);
+        bump_freq_vec(&mut self.user_freq, hz, 1);
+        if self.sync_global_freq {
+            let snapshot = {
+                let mut g = ImeGuard::acquire(&GLOBAL_USER_PHRASES);
+                let global = g.inner_mut().get_or_insert_with(Vec::new);
+                upsert_user_phrase_vec(global, &py, hz, 1);
+                merge_user_phrase_vec(global, &self.user_phrases);
+                global.clone()
+            };
+            {
+                let mut fg = ImeGuard::acquire(&GLOBAL_USER_FREQ);
+                let fglobal = fg.inner_mut().get_or_insert_with(Vec::new);
+                bump_freq_vec(fglobal, hz, 1);
+            }
+            let _ = save_user_phrases_to_disk(&snapshot);
+        }
+        true
+    }
+
+    /// Loads persisted `/disk/ime_user.dict` phrase mappings into this IME instance safely.
+    #[allow(dead_code)]
+    pub fn load_user_dict(&mut self) -> usize {
+        let Some(content) = crate::fs::read_to_string(USER_PHRASE_DICT_PATH) else {
+            return 0;
+        };
+        let parsed = parse_user_phrase_dict_str(&content);
+        let count = parsed.len();
+        merge_user_phrase_vec(&mut self.user_phrases, &parsed);
+        if self.sync_global_freq {
+            let mut g = ImeGuard::acquire(&GLOBAL_USER_PHRASES);
+            let global = g.inner_mut().get_or_insert_with(Vec::new);
+            merge_user_phrase_vec(global, &parsed);
+            USER_DICT_LOADED.store(true, Ordering::Release);
+        }
+        count
+    }
+
+    /// Persists learned phrase mappings from this IME instance to `/disk/ime_user.dict`.
+    #[allow(dead_code)]
+    pub fn save_user_dict(&self) -> bool {
+        let merged = if self.sync_global_freq {
+            let mut g = ImeGuard::acquire(&GLOBAL_USER_PHRASES);
+            let global = g.inner_mut().get_or_insert_with(Vec::new);
+            merge_user_phrase_vec(global, &self.user_phrases);
+            global.clone()
+        } else {
+            self.user_phrases.clone()
+        };
+        save_user_phrases_to_disk(&merged)
+    }
+
+    /// Expands a Xiaohe Shuangpin (小鹤双拼) input sequence into standard full Pinyin syllables.
     #[allow(dead_code)]
     pub fn decode_shuangpin(input: &str) -> String {
         let bytes = input.as_bytes();
@@ -1514,6 +1899,87 @@ impl PinyinIme {
         dp[n].as_ref().map(|(_, s)| s.clone())
     }
 
+    /// Longest-prefix greedy sentence segmenter complementing DP segmentation when a continuous
+    /// multi-word Pinyin query ends with a partial syllable tail.
+    #[allow(dead_code)]
+    pub fn segment_longest_prefix(q: &str) -> Option<String> {
+        let n = q.len();
+        if n < 3 || n > 48 || !q.is_ascii() {
+            return None;
+        }
+        let mut out = String::new();
+        let mut pos = 0usize;
+        let mut matched_any = false;
+        while pos < n {
+            let rem = &q[pos..];
+            let mut best_len = 0usize;
+            let mut best_word: Option<&'static str> = None;
+            for &(pk, phrases) in PHRASE_DICT.iter() {
+                if rem.starts_with(pk) && pk.len() > best_len {
+                    best_len = pk.len();
+                    best_word = Some(phrases[0]);
+                }
+            }
+            if let Some(word) = best_word {
+                out.push_str(word);
+                pos += best_len;
+                matched_any = true;
+                continue;
+            }
+            let max_syl = rem.len().min(6);
+            let mut syl_hit = false;
+            for slen in (1..=max_syl).rev() {
+                if let Some(chars) = Self::lookup_syllable(&rem[..slen]) {
+                    if let Some(ch) = chars.chars().next() {
+                        out.push(ch);
+                        pos += slen;
+                        matched_any = true;
+                        syl_hit = true;
+                        break;
+                    }
+                }
+            }
+            if !syl_hit {
+                if let Some(chars) = Self::prefix_syllable(rem) {
+                    if let Some(ch) = chars.chars().next() {
+                        out.push(ch);
+                        matched_any = true;
+                    }
+                }
+                break;
+            }
+        }
+        if matched_any && !out.is_empty() {
+            Some(out)
+        } else {
+            None
+        }
+    }
+
+    fn phrase_score(&self, pinyin: &str, cand: &str) -> u32 {
+        let local_phrase = self
+            .user_phrases
+            .iter()
+            .find(|(py, hz, _)| py == pinyin && hz == cand)
+            .map_or(0, |(_, _, f)| *f);
+        let global_phrase = if self.sync_global_freq {
+            let mut g = ImeGuard::acquire(&GLOBAL_USER_PHRASES);
+            g.inner_mut()
+                .as_ref()
+                .and_then(|v| {
+                    v.iter()
+                        .find(|(py, hz, _)| py == pinyin && hz == cand)
+                        .map(|(_, _, f)| *f)
+                })
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let p_freq = local_phrase.max(global_phrase);
+        let w_freq = self.freq_score(cand);
+        p_freq.saturating_mul(1000).saturating_add(w_freq)
+    }
+
     fn freq_score(&self, cand: &str) -> u32 {
         let local = self
             .user_freq
@@ -1533,9 +1999,9 @@ impl PinyinIme {
         local.max(global)
     }
 
-    /// Collects ranked UTF-8 candidates: exact phrases (disk + built-in) -> fuzzy phrases ->
-    /// sentence segmentation -> exact/fuzzy single chars -> prefix phrases -> prefix chars ->
-    /// user frequency boost.
+    /// Collects ranked UTF-8 candidates: learned user phrases -> exact phrases (disk + built-in) ->
+    /// fuzzy phrases -> sentence segmentation -> exact/fuzzy single chars -> prefix phrases ->
+    /// prefix chars -> frequency-adaptive user boost.
     pub fn all_candidates(&self) -> Vec<String> {
         fn push_unique(out: &mut Vec<String>, s: String) {
             if !out.iter().any(|x| x == &s) && out.len() < MAX_CANDIDATES {
@@ -1545,6 +2011,9 @@ impl PinyinIme {
         let mut out: Vec<String> = Vec::new();
         if self.buf.is_empty() {
             return out;
+        }
+        if self.sync_global_freq {
+            ensure_global_user_dict_loaded();
         }
         let expanded = if self.shuangpin {
             Self::decode_shuangpin(&self.buf)
@@ -1557,6 +2026,41 @@ impl PinyinIme {
         } else {
             None
         };
+
+        // 0. Learned frequency-adaptive user phrases (ranked first for matching Pinyin)
+        let mut learned_exact: Vec<(String, u32)> = Vec::new();
+        let mut learned_prefix: Vec<(String, u32)> = Vec::new();
+        for (py, hz, freq) in &self.user_phrases {
+            if py == q {
+                learned_exact.push((hz.clone(), *freq));
+            } else if q.len() >= 2 && py.starts_with(q) {
+                learned_prefix.push((hz.clone(), *freq));
+            }
+        }
+        if self.sync_global_freq {
+            let mut g = ImeGuard::acquire(&GLOBAL_USER_PHRASES);
+            if let Some(vec) = g.inner_mut().as_ref() {
+                for (py, hz, freq) in vec {
+                    if py == q {
+                        if let Some(ex) = learned_exact.iter_mut().find(|(h, _)| h == hz) {
+                            ex.1 = ex.1.max(*freq);
+                        } else {
+                            learned_exact.push((hz.clone(), *freq));
+                        }
+                    } else if q.len() >= 2 && py.starts_with(q) {
+                        if let Some(ex) = learned_prefix.iter_mut().find(|(h, _)| h == hz) {
+                            ex.1 = ex.1.max(*freq);
+                        } else {
+                            learned_prefix.push((hz.clone(), *freq));
+                        }
+                    }
+                }
+            }
+        }
+        learned_exact.sort_by(|a, b| b.1.cmp(&a.1));
+        for (w, _) in learned_exact {
+            push_unique(&mut out, w);
+        }
 
         // Snapshot relevant matches from external disk dictionary under one brief lock
         let (disk_exact, disk_fuzzy, disk_prefix, disk_fuzzy_prefix) = {
@@ -1619,9 +2123,11 @@ impl PinyinIme {
             }
         }
 
-        // 3. Continuous multi-syllable sentence prediction (e.g. woshizhongguoren -> 我是中国人)
+        // 3. Continuous multi-syllable sentence prediction (DP + longest-prefix fallback)
         if out.is_empty() && Self::lookup_syllable(q).is_none() {
             if let Some(sent) = Self::segment_sentence(q, self.fuzzy) {
+                push_unique(&mut out, sent);
+            } else if let Some(sent) = Self::segment_longest_prefix(q) {
                 push_unique(&mut out, sent);
             }
         }
@@ -1642,6 +2148,10 @@ impl PinyinIme {
 
         // 6. Prefix phrase predictions (only when query >= 2 letters)
         if q.len() >= 2 {
+            learned_prefix.sort_by(|a, b| b.1.cmp(&a.1));
+            for (w, _) in learned_prefix {
+                push_unique(&mut out, w);
+            }
             for w in disk_prefix {
                 push_unique(&mut out, w);
             }
@@ -1680,9 +2190,9 @@ impl PinyinIme {
 
         // 8. Learned user frequency boost (stable reorder within matched candidates)
         if out.len() > 1 {
-            let any_freq = out.iter().any(|c| self.freq_score(c) > 0);
+            let any_freq = out.iter().any(|c| self.phrase_score(q, c) > 0);
             if any_freq {
-                out.sort_by(|a, b| self.freq_score(b).cmp(&self.freq_score(a)));
+                out.sort_by(|a, b| self.phrase_score(q, b).cmp(&self.phrase_score(q, a)));
             }
         }
         out
@@ -1704,11 +2214,20 @@ impl PinyinIme {
     pub fn select_page_index(&mut self, idx: usize, page_size: usize) -> Option<String> {
         let (page_items, _, _) = self.candidates_page(page_size);
         let picked = page_items.get(idx)?.clone();
-        bump_freq_vec(&mut self.user_freq, &picked, 1);
-        if self.sync_global_freq {
-            let mut g = ImeGuard::acquire(&GLOBAL_USER_FREQ);
-            let global = g.inner_mut().get_or_insert_with(Vec::new);
-            bump_freq_vec(global, &picked, 1);
+        let learned_py = if self.shuangpin {
+            Self::decode_shuangpin(&self.buf)
+        } else {
+            self.buf.clone()
+        };
+        if !learned_py.is_empty() {
+            let _ = self.learn_phrase(&learned_py, &picked);
+        } else {
+            bump_freq_vec(&mut self.user_freq, &picked, 1);
+            if self.sync_global_freq {
+                let mut g = ImeGuard::acquire(&GLOBAL_USER_FREQ);
+                let global = g.inner_mut().get_or_insert_with(Vec::new);
+                bump_freq_vec(global, &picked, 1);
+            }
         }
         self.buf.clear();
         self.page = 0;
@@ -1903,6 +2422,146 @@ impl PinyinIme {
             return false;
         }
         if !ime.prev_page() || ime.page_index() != 0 {
+            return false;
+        }
+
+        true
+    }
+
+    /// Verifies v74.0.0 IME Pro upgrades: 80+ multi-syllable phrases + sentence segmentation,
+    /// frequency-adaptive user dictionary learning & `/disk/ime_user.dict` codec, Xiaohe Shuangpin
+    /// decoding, smart CJK punctuation pairing, and full `ime_selftest()` backward compatibility.
+    #[allow(dead_code)]
+    pub fn ime_v74_pro_selftest() -> bool {
+        if !Self::ime_selftest() {
+            return false;
+        }
+        if PHRASE_DICT.len() < 80 {
+            return false;
+        }
+
+        let mut ime = Self::new_isolated();
+        let type_str = |eng: &mut PinyinIme, s: &str| {
+            eng.clear();
+            for b in s.bytes() {
+                eng.push_char(b.to_ascii_lowercase());
+            }
+        };
+
+        // 1. Everyday multi-syllable phrase lookup + multi-word sentence segmentation
+        let required_phrases: [(&str, &str); 14] = [
+            ("nihao", "你好"),
+            ("zhongguo", "中国"),
+            ("pingguo", "苹果"),
+            ("caozuoxitong", "操作系统"),
+            ("xiezuo", "写作"),
+            ("wenjian", "文件"),
+            ("shezhi", "设置"),
+            ("yinyue", "音乐"),
+            ("liulanqi", "浏览器"),
+            ("tianqi", "天气"),
+            ("ditu", "地图"),
+            ("youjian", "邮件"),
+            ("zhaopian", "照片"),
+            ("jieping", "截屏"),
+        ];
+        for &(py, expected) in &required_phrases {
+            type_str(&mut ime, py);
+            if ime.all_candidates().first().map(|s| s.as_str()) != Some(expected) {
+                return false;
+            }
+        }
+        type_str(&mut ime, "nihaozhongguo");
+        if ime.all_candidates().first().map(|s| s.as_str()) != Some("你好中国") {
+            return false;
+        }
+        type_str(&mut ime, "woshizhongguoren");
+        if ime.all_candidates().first().map(|s| s.as_str()) != Some("我是中国人") {
+            return false;
+        }
+        if Self::segment_longest_prefix("xiezuowenjian").as_deref() != Some("写作文件") {
+            return false;
+        }
+
+        // 2. Frequency-adaptive user dictionary learning + `/disk/ime_user.dict` round-trip
+        if !ime.learn_phrase("weimengos", "威梦桌面") {
+            return false;
+        }
+        type_str(&mut ime, "weimengos");
+        if ime.all_candidates().first().map(|s| s.as_str()) != Some("威梦桌面") {
+            return false;
+        }
+        if !ime.learn_phrase("nihao", "你好呀") {
+            return false;
+        }
+        type_str(&mut ime, "nihao");
+        if ime.all_candidates().first().map(|s| s.as_str()) != Some("你好呀") {
+            return false;
+        }
+        let encoded_dict = format_user_phrase_dict(&[
+            (String::from("weimengos"), String::from("威梦桌面"), 5),
+            (String::from("nihao"), String::from("你好呀"), 2),
+        ]);
+        let decoded_dict = parse_user_phrase_dict_str(&encoded_dict);
+        if decoded_dict.len() != 2
+            || decoded_dict[0].0 != "weimengos"
+            || decoded_dict[0].1 != "威梦桌面"
+            || decoded_dict[0].2 != 5
+        {
+            return false;
+        }
+
+        // 3. Xiaohe Shuangpin (小鹤双拼) mode toggle + decoding
+        ime.set_shuangpin(true);
+        if !ime.is_shuangpin() {
+            return false;
+        }
+        if Self::decode_shuangpin("xpzo") != "xiezuo"
+            || Self::decode_shuangpin("jppk") != "jieping"
+            || Self::decode_shuangpin("pkgo") != "pingguo"
+        {
+            return false;
+        }
+        type_str(&mut ime, "xpzo");
+        if ime.all_candidates().first().map(|s| s.as_str()) != Some("写作") {
+            return false;
+        }
+        type_str(&mut ime, "jppk");
+        if ime.all_candidates().first().map(|s| s.as_str()) != Some("截屏") {
+            return false;
+        }
+        ime.set_shuangpin(false);
+        if ime.is_shuangpin() {
+            return false;
+        }
+
+        // 4. Smart CJK punctuation pairing & toggle
+        if !ime.is_smart_punct() {
+            return false;
+        }
+        if ime.convert_punct(b'"') != Some("\u{201C}")
+            || ime.convert_punct(b'"') != Some("\u{201D}")
+            || ime.convert_punct(b'"') != Some("\u{201C}")
+            || ime.convert_punct(b'"') != Some("\u{201D}")
+            || ime.convert_punct(b'(') != Some("（")
+            || ime.convert_punct(b')') != Some("）")
+            || ime.convert_punct(b'<') != Some("《")
+            || ime.convert_punct(b'>') != Some("》")
+            || ime.convert_punct(b',') != Some("，")
+            || ime.convert_punct(b'.') != Some("。")
+            || ime.convert_punct(b'?') != Some("？")
+            || ime.convert_punct(b'!') != Some("！")
+        {
+            return false;
+        }
+        if ime.toggle_smart_punct() || ime.convert_punct(b',') != None {
+            return false;
+        }
+        if !ime.toggle_smart_punct() || ime.convert_punct(b',') != Some("，") {
+            return false;
+        }
+        ime.set_enabled(false);
+        if ime.convert_punct(b'.').is_some() {
             return false;
         }
 

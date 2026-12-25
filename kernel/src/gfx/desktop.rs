@@ -9,6 +9,8 @@ use crate::drivers::keyboard::{self, KeyEvent};
 use crate::drivers::mouse::MouseState;
 use crate::drivers::{audio, block, mouse, nic, pci};
 use crate::fs;
+use crate::gfx::apple_suite::{AppleSuiteAction, AppleSuiteOverlay, AppleSuiteTab};
+use crate::gfx::apple_utils::{AppleUtilAction, AppleUtilTab, AppleUtilsOverlay};
 use crate::gfx::apps::{
     AppStoreAction, AppStoreApp, CalculatorApp, FilesAction, FilesApp, IotApp, NotepadApp,
     PaintAction, PaintApp, SettingsAction, SettingsApp,
@@ -16,7 +18,7 @@ use crate::gfx::apps::{
 use crate::gfx::browser::{BrowserAction, BrowserApp};
 use crate::gfx::calendar::{self, CalendarApp};
 use crate::gfx::chat::{ChatAction, ChatApp};
-use crate::gfx::clipboard;
+use crate::gfx::clipboard::{self, ClipKind, ClipPayload};
 use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
 use crate::gfx::ime::PinyinIme;
@@ -28,10 +30,16 @@ use crate::gfx::plugin::{
     self, APP_COUNT, ChromeHit, IPADOS_STATUS_H, IOS_STATUS_H, MACOS_DOCK_AREA_H,
     MACOS_MENU_BAR_H, TAB_LABELS, UiChromeContext, UiPluginId,
 };
+use crate::gfx::productivity::{self, ScreenRecorder};
+use crate::gfx::richtext::{DragDropManager, DragPayload};
 use crate::gfx::shortcuts::{self, DesktopShortcut, ShortcutTarget};
+use crate::gfx::sys_overlays::{self, SysOverlayAction, SysOverlayKind, SysOverlayManager};
 use crate::gfx::ui::{
-    BORDER_W, CURSOR_H, CURSOR_W, CursorLayer, CursorStyle, ResizeEdge, StackBuf, TITLE_BAR_H,
-    Window, WindowButton, draw_progress_bar,
+    BORDER_W, CURSOR_H, CURSOR_W, CursorLayer, CursorStyle, ResizeEdge, StackBuf, TAB_STRIP_H,
+    TILE_ZONE_BOTTOM_LEFT, TILE_ZONE_BOTTOM_RIGHT, TILE_ZONE_CENTER, TILE_ZONE_LEFT,
+    TILE_ZONE_RIGHT, TILE_ZONE_TOP_LEFT, TILE_ZONE_TOP_MAXIMIZE, TILE_ZONE_TOP_RIGHT, TITLE_BAR_H,
+    TabStripHit, Window, WindowButton, compute_tile_rect, draw_progress_bar,
+    draw_tile_popover_menu, tile_popover_hit_test, tile_popover_rect,
 };
 use crate::gfx::vkb::{VirtualKeyboard, VkbHit};
 use crate::gfx::wallpaper;
@@ -134,6 +142,129 @@ enum SnapZone {
     Left,
     Right,
     TopMaximize,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl SnapZone {
+    #[inline]
+    const fn as_tile_zone(self) -> u8 {
+        match self {
+            Self::Left => TILE_ZONE_LEFT,
+            Self::Right => TILE_ZONE_RIGHT,
+            Self::TopMaximize => TILE_ZONE_TOP_MAXIMIZE,
+            Self::TopLeft => TILE_ZONE_TOP_LEFT,
+            Self::TopRight => TILE_ZONE_TOP_RIGHT,
+            Self::BottomLeft => TILE_ZONE_BOTTOM_LEFT,
+            Self::BottomRight => TILE_ZONE_BOTTOM_RIGHT,
+        }
+    }
+
+    #[inline]
+    fn label(self) -> &'static str {
+        match self {
+            Self::Left => i18n::tr("Tile Left Half", "左侧半屏"),
+            Self::Right => i18n::tr("Tile Right Half", "右侧半屏"),
+            Self::TopMaximize => i18n::tr("Fill Screen", "铺满屏幕"),
+            Self::TopLeft => i18n::tr("Top-Left Quarter", "左上四分之一"),
+            Self::TopRight => i18n::tr("Top-Right Quarter", "右上四分之一"),
+            Self::BottomLeft => i18n::tr("Bottom-Left Quarter", "左下四分之一"),
+            Self::BottomRight => i18n::tr("Bottom-Right Quarter", "右下四分之一"),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TilePopoverState {
+    win_idx: usize,
+    anchor_x: usize,
+    anchor_y: usize,
+    hovered: Option<usize>,
+}
+
+/// Configurable Hot Corner trigger action (disabled by default across all 4 corners).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HotCornerAction {
+    None,
+    MissionControl,
+    LockScreen,
+    SleepScreensaver,
+    ShowDesktop,
+}
+
+impl HotCornerAction {
+    #[inline]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::None => Self::MissionControl,
+            Self::MissionControl => Self::LockScreen,
+            Self::LockScreen => Self::SleepScreensaver,
+            Self::SleepScreensaver => Self::ShowDesktop,
+            Self::ShowDesktop => Self::None,
+        }
+    }
+
+    #[inline]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => i18n::tr("Disabled", "已关闭"),
+            Self::MissionControl => i18n::tr("Mission Control", "调度中心"),
+            Self::LockScreen => i18n::tr("Lock Screen", "锁定屏幕"),
+            Self::SleepScreensaver => i18n::tr("Sleep Screensaver", "休眠屏保"),
+            Self::ShowDesktop => i18n::tr("Show Desktop", "显示桌面"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DropTarget {
+    TextEdit,
+    Paint,
+    Terminal,
+    MailAttachment,
+    Trash,
+}
+
+impl DropTarget {
+    #[inline]
+    const fn win_id(self) -> u32 {
+        match self {
+            Self::Terminal => 1,
+            Self::TextEdit => 3,
+            Self::Paint => 5,
+            Self::MailAttachment => 100,
+            Self::Trash => 200,
+        }
+    }
+
+    #[inline]
+    fn hint(self) -> &'static str {
+        match self {
+            Self::TextEdit => i18n::tr("Open in TextEdit", "在文本编辑中打开"),
+            Self::Paint => i18n::tr("Load in Paint", "在画板中打开"),
+            Self::Terminal => i18n::tr("Insert Path", "插入路径"),
+            Self::MailAttachment => i18n::tr("Attach to Mail", "添加邮件附件"),
+            Self::Trash => i18n::tr("Move to Trash", "移到废纸篓"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CaptureMode {
+    Full,
+    Region,
+    ActiveWindow,
+}
+
+struct ScreenshotToast {
+    path: String,
+    thumb_w: usize,
+    thumb_h: usize,
+    thumb_pixels: Vec<u32>,
+    is_recording: bool,
+    expires_tick: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -143,6 +274,7 @@ struct MenuEntry {
     checked: bool,
     sep_before: bool,
     danger: bool,
+    action_id: u16,
 }
 
 const CTX_MENU_ITEM_H: usize = 26;
@@ -329,6 +461,22 @@ enum SpotlightAction {
     SwitchIpadOs,
     SwitchIos,
     EmptyTrash,
+    OpenMail,
+    OpenContacts,
+    OpenWeather,
+    OpenMaps,
+    OpenPhotos,
+    OpenPreview,
+    OpenVoiceMemos,
+    OpenDiskUtility,
+    OpenArchiveUtility,
+    OpenTimeMachine,
+    OpenEmojiPicker,
+    OpenPrintDialog,
+    OpenAirDrop,
+    OpenAudioMixer,
+    OpenClipboardHistory,
+    OpenCaptureHud,
 }
 
 #[derive(Clone)]
@@ -458,6 +606,31 @@ pub struct DesktopState {
     last_mouse_pos: (usize, usize),
     lock_password: String,
     lock_error: Option<String>,
+    lock_selected_user: Option<String>,
+    apple_suite: AppleSuiteOverlay,
+    apple_utils: AppleUtilsOverlay,
+    sys_overlays: SysOverlayManager,
+    tile_popover: Option<TilePopoverState>,
+    zoom_hover_start: Option<(usize, u64)>,
+    window_tabs_merged: bool,
+    merged_tabs: Vec<usize>,
+    hovered_win_tab: Option<usize>,
+    dnd: DragDropManager,
+    finder_drag_pending: Option<(usize, usize, String)>,
+    dnd_hover_target: Option<DropTarget>,
+    clip_history_open: bool,
+    clip_history_hover: Option<usize>,
+    clip_history_scroll: usize,
+    capture_region_mode: bool,
+    capture_region_drag: Option<(usize, usize, usize, usize)>,
+    screen_recorder: Option<ScreenRecorder>,
+    recorder_last_tick: u64,
+    recorder_active: bool,
+    shot_toast: Option<ScreenshotToast>,
+    hot_corners: [HotCornerAction; 4],
+    hot_corner_dwell: Option<(usize, u64)>,
+    hot_corner_fired: Option<usize>,
+    screensaver_active: bool,
 }
 
 impl DesktopState {
@@ -618,6 +791,31 @@ impl DesktopState {
             last_mouse_pos: (init_mx, init_my),
             lock_password: String::new(),
             lock_error: None,
+            lock_selected_user: None,
+            apple_suite: AppleSuiteOverlay::new(),
+            apple_utils: AppleUtilsOverlay::new(),
+            sys_overlays: SysOverlayManager::new(),
+            tile_popover: None,
+            zoom_hover_start: None,
+            window_tabs_merged: false,
+            merged_tabs: Vec::new(),
+            hovered_win_tab: None,
+            dnd: DragDropManager::new(),
+            finder_drag_pending: None,
+            dnd_hover_target: None,
+            clip_history_open: false,
+            clip_history_hover: None,
+            clip_history_scroll: 0,
+            capture_region_mode: false,
+            capture_region_drag: None,
+            screen_recorder: None,
+            recorder_last_tick: 0,
+            recorder_active: false,
+            shot_toast: None,
+            hot_corners: [HotCornerAction::None; 4],
+            hot_corner_dwell: None,
+            hot_corner_fired: None,
+            screensaver_active: false,
         };
 
         desktop.sync_window_titles();
@@ -782,6 +980,19 @@ impl DesktopState {
         self.hovered_traffic_win = None;
         self.toast_close_hovered = false;
         self.snap_preview = None;
+        self.tile_popover = None;
+        self.zoom_hover_start = None;
+        self.clip_history_open = false;
+        self.clip_history_hover = None;
+        self.capture_region_mode = false;
+        self.capture_region_drag = None;
+        self.screensaver_active = false;
+        self.apple_suite.close();
+        self.apple_utils.close();
+        self.sys_overlays.close();
+        let _ = self.dnd.cancel_drag();
+        self.finder_drag_pending = None;
+        self.dnd_hover_target = None;
         self.ios_home_active = id == UiPluginId::Ios;
         self.drag = None;
         self.resize = None;
@@ -950,21 +1161,36 @@ impl DesktopState {
                     self.redraw_full_with_cursor();
                 }
                 KeyEvent::Enter => {
-                    match crate::auth::unlock_with_password(&self.lock_password) {
-                        Ok(()) => {
-                            self.lock_password.clear();
-                            self.lock_error = None;
-                        }
-                        Err(msg) => {
-                            self.lock_password.clear();
-                            self.lock_error = Some(String::from(msg));
-                        }
-                    }
+                    self.try_unlock_selected_user();
                     self.redraw_full_with_cursor();
                 }
                 KeyEvent::Char(b) if (0x20..=0x7E).contains(&b) && self.lock_password.len() < 32 => {
                     self.lock_password.push(b as char);
                     self.lock_error = None;
+                    self.redraw_full_with_cursor();
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        if self.screensaver_active {
+            self.screensaver_active = false;
+            self.redraw_full_with_cursor();
+            return;
+        }
+
+        if self.capture_region_mode {
+            match ev {
+                KeyEvent::Escape => {
+                    self.capture_region_mode = false;
+                    self.capture_region_drag = None;
+                    self.redraw_full_with_cursor();
+                }
+                KeyEvent::Enter => {
+                    self.capture_region_mode = false;
+                    self.capture_region_drag = None;
+                    self.capture_screenshot_bmp(CaptureMode::Region, None);
                     self.redraw_full_with_cursor();
                 }
                 _ => {}
@@ -1100,7 +1326,13 @@ impl DesktopState {
                 || self.ios_switcher_open
                 || self.ios_edit_mode
                 || self.dynamic_island_expanded
-                || self.vkb.visible)
+                || self.vkb.visible
+                || self.tile_popover.is_some()
+                || self.clip_history_open
+                || self.sys_overlays.is_open()
+                || self.apple_utils.is_open()
+                || self.apple_suite.is_open()
+                || self.dnd.is_active())
         {
             self.ctx_menu.dismiss();
             self.about_modal_open = false;
@@ -1117,11 +1349,93 @@ impl DesktopState {
             self.ios_edit_mode = false;
             self.ios_edit_selected = None;
             self.dynamic_island_expanded = false;
+            self.tile_popover = None;
+            self.zoom_hover_start = None;
+            self.clip_history_open = false;
+            self.clip_history_hover = None;
+            self.sys_overlays.close();
+            self.apple_utils.close();
+            self.apple_suite.close();
+            let _ = self.dnd.cancel_drag();
+            self.dnd_hover_target = None;
             if self.vkb.visible {
                 self.vkb.set_visible(false);
             }
             self.redraw_full_with_cursor();
             return;
+        }
+
+        // Route keys to active Wave 1 overlays & Clipboard History popover
+        if self.sys_overlays.is_open() {
+            let act = self.sys_overlays.handle_key(ev);
+            if self.handle_sys_overlay_action(act) {
+                self.redraw_full_with_cursor();
+            }
+            return;
+        }
+        if self.clip_history_open {
+            if self.handle_clip_history_key(ev) {
+                self.redraw_full_with_cursor();
+            }
+            return;
+        }
+        if self.apple_utils.is_open() {
+            let act = self.apple_utils.handle_key(ev);
+            if self.handle_apple_util_action(act) {
+                self.redraw_full_with_cursor();
+            }
+            return;
+        }
+        if self.apple_suite.is_open() {
+            let act = self.apple_suite.handle_key(ev);
+            if self.handle_apple_suite_action(act) {
+                self.redraw_full_with_cursor();
+            }
+            return;
+        }
+
+        // Global v74 UX shortcuts (Emoji Picker, Print Dialog, Clipboard History, Capture HUD, Merged Tab)
+        if self.ui_plugin != UiPluginId::Terminal
+            && !(self.ui_plugin == UiPluginId::Ios && self.ios_home_active)
+            && !self.spotlight_open
+        {
+            match ev {
+                KeyEvent::Ctrl(b'e') => {
+                    self.menu_open = None;
+                    self.clip_history_open = false;
+                    self.sys_overlays.open(SysOverlayKind::EmojiPicker);
+                    sys_overlays::play_ui_chime(1);
+                    self.redraw_full_with_cursor();
+                    return;
+                }
+                KeyEvent::Ctrl(b'p') => {
+                    self.menu_open = None;
+                    self.open_print_for_active();
+                    self.redraw_full_with_cursor();
+                    return;
+                }
+                KeyEvent::Ctrl(b'V') => {
+                    self.menu_open = None;
+                    self.clip_history_open = !self.clip_history_open;
+                    self.clip_history_hover = Some(0);
+                    self.clip_history_scroll = 0;
+                    self.redraw_full_with_cursor();
+                    return;
+                }
+                KeyEvent::Ctrl(b'5') | KeyEvent::Ctrl(b'%') => {
+                    self.menu_open = None;
+                    self.clip_history_open = false;
+                    self.sys_overlays.open(SysOverlayKind::CaptureHud);
+                    self.redraw_full_with_cursor();
+                    return;
+                }
+                KeyEvent::Ctrl(b'N') => {
+                    self.new_workspace_tab();
+                    self.redraw_full_with_cursor();
+                    return;
+                }
+                _ => {}
+            }
         }
 
         // Global System-Wide Chinese Pinyin IME (Ctrl+Space anywhere, works across QQ/Chrome/Notes/Finder/Spotlight/VKB)
@@ -2195,12 +2509,45 @@ impl DesktopState {
         self.prev_buttons = ms.buttons;
         self.prev_right_btn = right_down;
 
+        if self.screensaver_active {
+            let (old_mx, old_my) = self.cursor.position();
+            if left_just || right_just {
+                self.screensaver_active = false;
+                self.redraw_full_with_cursor();
+                self.last_mouse_pos = (mx, my);
+                return;
+            }
+            self.cursor.restore(&mut self.fb);
+            self.cursor.save_and_draw(&mut self.fb, mx, my);
+            self.last_mouse_pos = (mx, my);
+            self.fb.present_rect(old_mx, old_my, CURSOR_W, CURSOR_H);
+            self.fb.present_rect(mx, my, CURSOR_W, CURSOR_H);
+            return;
+        }
+
         let (old_mx, old_my) = self.cursor.position();
         let mut need_full_redraw = false;
         let mut dirty_win: Option<usize> = None;
 
         if wheel != 0 && !self.spotlight_open && self.menu_open.is_none() {
-            if self.ui_plugin == UiPluginId::Terminal {
+            if self.clip_history_open {
+                let total = clipboard::history_snapshot().len();
+                let max_scroll = total.saturating_sub(8);
+                if wheel > 0 {
+                    self.clip_history_scroll = self.clip_history_scroll.saturating_sub(1);
+                } else {
+                    self.clip_history_scroll = (self.clip_history_scroll + 1).min(max_scroll);
+                }
+                need_full_redraw = true;
+            } else if self.apple_utils.is_open() {
+                if self.apple_utils.handle_scroll(wheel as isize) {
+                    need_full_redraw = true;
+                }
+            } else if self.apple_suite.is_open() {
+                if self.apple_suite.handle_scroll(wheel as isize) {
+                    need_full_redraw = true;
+                }
+            } else if self.ui_plugin == UiPluginId::Terminal {
                 if self.terminal.scroll_by(wheel) {
                     need_full_redraw = true;
                 }
@@ -2335,6 +2682,64 @@ impl DesktopState {
 
         if left_just {
             self.touch_swipe_start = Some((mx, my));
+            if self.recorder_active && pt_in_rect(mx, my, self.recorder_pill_rect()) {
+                self.toggle_screen_recording();
+                self.redraw_full_with_cursor();
+                self.last_mouse_pos = (mx, my);
+                return;
+            }
+            if self.capture_region_mode {
+                self.capture_region_drag = Some((mx, my, mx, my));
+                self.redraw_full_with_cursor();
+                self.last_mouse_pos = (mx, my);
+                return;
+            }
+            if let Some(tp) = self.tile_popover {
+                if let Some(item) = tile_popover_hit_test(tp.anchor_x, tp.anchor_y, w, h, mx, my) {
+                    self.tile_popover = None;
+                    self.execute_tile_popover_action(tp.win_idx, item);
+                    self.redraw_full_with_cursor();
+                    self.last_mouse_pos = (mx, my);
+                    return;
+                }
+                self.tile_popover = None;
+                need_full_redraw = true;
+            }
+            if self.sys_overlays.is_open() {
+                let act = self.sys_overlays.handle_click(mx, my, w, h);
+                let handled = self.handle_sys_overlay_action(act);
+                if handled || self.sys_overlays.is_open() {
+                    self.redraw_full_with_cursor();
+                    self.last_mouse_pos = (mx, my);
+                    return;
+                }
+            }
+            if self.clip_history_open && self.handle_clip_history_click(mx, my) {
+                self.redraw_full_with_cursor();
+                self.last_mouse_pos = (mx, my);
+                return;
+            }
+            if self.apple_utils.is_open() {
+                let act = self.apple_utils.handle_click(mx, my, w, h);
+                if self.handle_apple_util_action(act) || self.apple_utils.is_open() {
+                    self.redraw_full_with_cursor();
+                    self.last_mouse_pos = (mx, my);
+                    return;
+                }
+            }
+            if self.apple_suite.is_open() {
+                let act = self.apple_suite.handle_click(mx, my, w, h);
+                if self.handle_apple_suite_action(act) || self.apple_suite.is_open() {
+                    self.redraw_full_with_cursor();
+                    self.last_mouse_pos = (mx, my);
+                    return;
+                }
+            }
+            if self.shot_toast.is_some() && self.handle_shot_toast_click(mx, my) {
+                self.redraw_full_with_cursor();
+                self.last_mouse_pos = (mx, my);
+                return;
+            }
             if self.vkb.visible {
                 match self.vkb.handle_click(mx, my, w, h, self.ui_plugin, &mut self.ime) {
                     VkbHit::Hide => {
@@ -2775,6 +3180,22 @@ impl DesktopState {
                                         orig_w: self.wins[idx].w,
                                         orig_h: self.wins[idx].h,
                                     });
+                                } else if !ios_fullscreen
+                                    && !ipad_split_locked
+                                    && self.is_win_merged(idx)
+                                    && self
+                                        .wins[idx]
+                                        .tab_strip_hit_test(self.merged_tabs.len(), mx, my)
+                                        .is_some()
+                                {
+                                    if let Some(hit) = self.wins[idx].tab_strip_hit_test(
+                                        self.merged_tabs.len(),
+                                        mx,
+                                        my,
+                                    ) {
+                                        self.handle_merged_tab_hit(hit);
+                                        need_full_redraw = true;
+                                    }
                                 } else {
                                     if self.focus_window(idx) {
                                         need_full_redraw = true;
@@ -2782,37 +3203,43 @@ impl DesktopState {
                                     if idx != 0 {
                                         self.monitor.blur_filter();
                                     }
+                                    let bwin = self.body_window_rect(idx);
                                     match idx {
                                         0 => {
-                                            if self.monitor.handle_mouse(&self.wins[0], mx, my, true) {
+                                            if self.monitor.handle_mouse(&bwin, mx, my, true) {
                                                 dirty_win = Some(0);
                                             }
                                         }
                                         2 => {
                                             let (changed, action) =
-                                                self.finder.handle_mouse(&self.wins[2], mx, my, true);
+                                                self.finder.handle_mouse(&bwin, mx, my, true);
                                             if let Some(act) = action {
                                                 self.handle_files_action(act);
                                                 need_full_redraw = true;
-                                            } else if changed {
-                                                dirty_win = Some(2);
+                                            } else {
+                                                if let Some(path) = self.finder.pin_selected_target() {
+                                                    self.finder_drag_pending = Some((mx, my, path));
+                                                }
+                                                if changed {
+                                                    dirty_win = Some(2);
+                                                }
                                             }
                                         }
                                         3 => {
-                                            if self.notepad.handle_mouse(&self.wins[3], mx, my, true) {
+                                            if self.notepad.handle_mouse(&bwin, mx, my, true) {
                                                 self.dragging_notepad_sel = true;
                                                 dirty_win = Some(3);
                                             }
                                         }
                                         4 => {
                                             self.calc_kbd_focused = true;
-                                            if self.calc.handle_mouse(&self.wins[4], mx, my, true) {
+                                            if self.calc.handle_mouse(&bwin, mx, my, true) {
                                                 dirty_win = Some(4);
                                             }
                                         }
                                         5 => {
                                             let (changed, pact) =
-                                                self.paint.handle_mouse(&self.wins[5], mx, my, true, right_down, true);
+                                                self.paint.handle_mouse(&bwin, mx, my, true, right_down, true);
                                             match pact {
                                                 Some(PaintAction::SetWallpaper(path)) => {
                                                     let _ = self.set_wallpaper_and_persist(&path);
@@ -2836,7 +3263,7 @@ impl DesktopState {
                                         }
                                         6 => {
                                             let (changed, act) =
-                                                self.store.handle_mouse(&self.wins[6], mx, my, true);
+                                                self.store.handle_mouse(&bwin, mx, my, true);
                                             match act {
                                                 Some(AppStoreAction::OpenApp(app_idx)) if app_idx < WIN_COUNT => {
                                                     self.open_and_focus(app_idx);
@@ -2858,7 +3285,7 @@ impl DesktopState {
                                             }
                                         }
                                         7 => {
-                                            if let Some(act) = self.settings.handle_mouse(&self.wins[7], mx, my, true) {
+                                            if let Some(act) = self.settings.handle_mouse(&bwin, mx, my, true) {
                                                 match self.dispatch_settings_action(act) {
                                                     SettingsDispatchOutcome::AlreadyPresented => return,
                                                     SettingsDispatchOutcome::DirtySettings => dirty_win = Some(7),
@@ -2867,13 +3294,13 @@ impl DesktopState {
                                             }
                                         }
                                         8 => {
-                                            if self.iot.handle_mouse(&self.wins[8], mx, my, true) {
+                                            if self.iot.handle_mouse(&bwin, mx, my, true) {
                                                 dirty_win = Some(8);
                                             }
                                         }
                                         9 => {
                                             let (changed, bact) =
-                                                self.browser.handle_mouse(&self.wins[9], mx, my, true);
+                                                self.browser.handle_mouse(&bwin, mx, my, true);
                                             match bact {
                                                 BrowserAction::SetWallpaper(path) => {
                                                     if self.set_wallpaper_and_persist(&path).is_ok() {
@@ -2896,7 +3323,7 @@ impl DesktopState {
                                         }
                                         10 => {
                                             let (changed, cact) =
-                                                self.chat.handle_mouse(&self.wins[10], mx, my, true);
+                                                self.chat.handle_mouse(&bwin, mx, my, true);
                                             match cact {
                                                 ChatAction::Notify(t, b) => {
                                                     self.notify(&t, &b);
@@ -2928,31 +3355,7 @@ impl DesktopState {
                                                     need_full_redraw = true;
                                                 }
                                                 PlayerAction::AirDropFile(path) => {
-                                                    let snap = superdev::snapshot();
-                                                    if let Some(peer) = snap.peers.first() {
-                                                        match superdev::drop_send_file(peer.ip, peer.tcp_port, &path) {
-                                                            Ok((_, bytes)) => {
-                                                                crate::serial_println!(
-                                                                    "[wmos] player airdrop ok file={} peer={} bytes={}",
-                                                                    path,
-                                                                    peer.name,
-                                                                    bytes
-                                                                );
-                                                                self.notify(
-                                                                    i18n::tr("AirDrop Sent", "隔空投送已发送"),
-                                                                    &format!("{} → {}", path, peer.name),
-                                                                );
-                                                            }
-                                                            Err(e) => {
-                                                                self.notify(i18n::tr("AirDrop Failed", "隔空投送失败"), e);
-                                                            }
-                                                        }
-                                                    } else {
-                                                        self.notify(
-                                                            i18n::tr("AirDrop", "隔空投送"),
-                                                            i18n::tr("No LAN peer found (run superdev discover)", "未发现局域网设备，请先发现超级终端"),
-                                                        );
-                                                    }
+                                                    self.sys_overlays.open_airdrop(&path);
                                                     need_full_redraw = true;
                                                 }
                                                 PlayerAction::Notify(t, b) => {
@@ -2966,7 +3369,7 @@ impl DesktopState {
                                             }
                                         }
                                         12 => {
-                                            if self.calendar.handle_click(&self.wins[12], mx, my) {
+                                            if self.calendar.handle_click(&bwin, mx, my) {
                                                 dirty_win = Some(12);
                                             }
                                         }
@@ -3022,6 +3425,25 @@ impl DesktopState {
                 }
             }
         } else if !left {
+            if let Some((sx, sy, ex, ey)) = self.capture_region_drag.take() {
+                self.capture_region_mode = false;
+                let rect = normalize_rect_pts(sx, sy, ex, ey);
+                let chosen = if rect.2 >= 16 && rect.3 >= 16 { Some(rect) } else { None };
+                self.capture_screenshot_bmp(CaptureMode::Region, chosen);
+                need_full_redraw = true;
+            }
+            self.finder_drag_pending = None;
+            if self.dnd.is_active() {
+                if let Some(target) = self.hit_test_dnd_target(mx, my) {
+                    if let Some(payload) = self.dnd.complete_drop(target.win_id()) {
+                        self.execute_dnd_drop(target, payload);
+                    }
+                } else {
+                    let _ = self.dnd.cancel_drag();
+                }
+                self.dnd_hover_target = None;
+                need_full_redraw = true;
+            }
             if let Some(drag) = self.drag.take() {
                 if let Some(zone) = self.snap_preview.take() {
                     let work = plugin::get_plugin(self.ui_plugin).work_area(w, h);
@@ -3039,6 +3461,7 @@ impl DesktopState {
                     self.wins[drag.win_idx].w = sw;
                     self.wins[drag.win_idx].h = sh;
                     self.maximized[drag.win_idx] = zone == SnapZone::TopMaximize;
+                    self.sync_merged_tabs_geometry(drag.win_idx);
                     need_full_redraw = true;
                 }
             }
@@ -3079,8 +3502,38 @@ impl DesktopState {
                         .find(|s| s.id == "trash")
                         .map_or(false, |tr| tr.col == drop_col && tr.row == drop_row);
                     let dragged = icons_now.into_iter().find(|s| s.id == idrag.id);
+                    let window_drop_target = self.hit_test_dnd_target(mx, my);
+                    self.dnd_hover_target = None;
 
-                    if drop_on_trash && dragged.as_ref().map_or(false, |s| !s.is_builtin) {
+                    if let (Some(target), Some(ref sc)) = (window_drop_target, &dragged) {
+                        if target != DropTarget::Trash {
+                            if let ShortcutTarget::File(ref path) = sc.target {
+                                self.begin_file_dnd(99, path.clone(), mx, my);
+                                if let Some(payload) = self.dnd.complete_drop(target.win_id()) {
+                                    self.execute_dnd_drop(target, payload);
+                                }
+                                need_full_redraw = true;
+                            } else {
+                                shortcuts::move_icon(&idrag.id, drop_col, drop_row);
+                                need_full_redraw = true;
+                            }
+                        } else if !sc.is_builtin {
+                            if let ShortcutTarget::File(ref path) = sc.target {
+                                let _ = fs::move_to_trash(path);
+                            } else if let ShortcutTarget::Dir(ref dir) = sc.target {
+                                let _ = fs::move_to_trash(dir);
+                            }
+                            let _ = shortcuts::remove(&sc.id);
+                            self.selected_icon = None;
+                            self.selected_icons.retain(|s| s != &sc.id);
+                            self.finder.refresh();
+                            crate::serial_println!("[wmos] desktop drop -> trash ({})", sc.id);
+                            need_full_redraw = true;
+                        } else {
+                            shortcuts::move_icon(&idrag.id, drop_col, drop_row);
+                            need_full_redraw = true;
+                        }
+                    } else if drop_on_trash && dragged.as_ref().map_or(false, |s| !s.is_builtin) {
                         if let Some(sc) = dragged {
                             if let ShortcutTarget::File(ref path) = sc.target {
                                 let _ = fs::move_to_trash(path);
@@ -3093,10 +3546,11 @@ impl DesktopState {
                             self.finder.refresh();
                             crate::serial_println!("[wmos] desktop drop -> trash ({})", sc.id);
                         }
+                        need_full_redraw = true;
                     } else {
                         shortcuts::move_icon(&idrag.id, drop_col, drop_row);
+                        need_full_redraw = true;
                     }
-                    need_full_redraw = true;
                 }
             }
         }
@@ -3115,7 +3569,20 @@ impl DesktopState {
                 );
                 need_full_redraw = true;
             } else if let Some(top_idx) = self.topmost_open_hit(mx, my) {
-                if top_idx == 9 && !self.wins[9].title_bar_hit_test(mx, my) {
+                if self.wins[top_idx].button_hit_test(mx, my) == Some(WindowButton::Zoom)
+                    && self.ui_plugin != UiPluginId::Ios
+                {
+                    let _ = self.focus_window(top_idx);
+                    self.menu_open = None;
+                    self.ctx_menu.dismiss();
+                    self.tile_popover = Some(TilePopoverState {
+                        win_idx: top_idx,
+                        anchor_x: self.wins[top_idx].x + 56,
+                        anchor_y: self.wins[top_idx].y + TITLE_BAR_H,
+                        hovered: None,
+                    });
+                    need_full_redraw = true;
+                } else if top_idx == 9 && !self.wins[9].title_bar_hit_test(mx, my) {
                     if self.focus_window(9) {
                         need_full_redraw = true;
                     }
@@ -3234,6 +3701,45 @@ impl DesktopState {
         }
 
         if left {
+            if let Some((sx, sy, cur_x, cur_y)) = self.capture_region_drag {
+                if mx != cur_x || my != cur_y {
+                    self.capture_region_drag = Some((sx, sy, mx, my));
+                    self.cursor.restore(&mut self.fb);
+                    self.redraw_scene_to_backbuffer();
+                    self.cursor.save_and_draw(&mut self.fb, mx, my);
+                    self.last_mouse_pos = (mx, my);
+                    self.fb.present_all();
+                    return;
+                }
+            }
+            if !left_just && !self.dnd.is_active() {
+                if let Some((fx, fy, ref fpath)) = self.finder_drag_pending {
+                    if mx.abs_diff(fx) >= 6 || my.abs_diff(fy) >= 6 {
+                        let path = fpath.clone();
+                        self.finder_drag_pending = None;
+                        self.begin_file_dnd(2, path, mx, my);
+                        self.dnd_hover_target = self.hit_test_dnd_target(mx, my);
+                        self.cursor.restore(&mut self.fb);
+                        self.cursor.set_style(CursorStyle::Hand);
+                        self.redraw_scene_to_backbuffer();
+                        self.cursor.save_and_draw(&mut self.fb, mx, my);
+                        self.last_mouse_pos = (mx, my);
+                        self.fb.present_all();
+                        return;
+                    }
+                }
+            }
+            if !left_just && self.dnd.is_active() {
+                self.dnd.update_cursor(mx as i32, my as i32);
+                self.dnd_hover_target = self.hit_test_dnd_target(mx, my);
+                self.cursor.restore(&mut self.fb);
+                self.cursor.set_style(CursorStyle::Hand);
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.last_mouse_pos = (mx, my);
+                self.fb.present_all();
+                return;
+            }
             if self.dragging_ipad_split && self.ui_plugin == UiPluginId::IpadOs && self.ipados_split_active {
                 let (wx, _wy, ww, _wh) = plugin::get_plugin(UiPluginId::IpadOs).work_area(w, h);
                 let pad = 6usize;
@@ -3315,6 +3821,7 @@ impl DesktopState {
                     self.wins[rs.win_idx].y = ny;
                     self.wins[rs.win_idx].w = nw;
                     self.wins[rs.win_idx].h = nh;
+                    self.sync_merged_tabs_geometry(rs.win_idx);
                     self.cursor.set_style(cursor_for_resize_edge(rs.edge));
                     self.redraw_scene_to_backbuffer();
                     self.cursor.save_and_draw(&mut self.fb, mx, my);
@@ -3357,7 +3864,7 @@ impl DesktopState {
                         UiPluginId::IpadOs => IPADOS_STATUS_H,
                         _ => 0,
                     };
-                    let next_snap = detect_snap_zone(mx, my, w, top_bar_h);
+                    let next_snap = detect_snap_zone_7(mx, my, w, h, top_bar_h);
                     let snap_changed = next_snap != self.snap_preview;
                     self.snap_preview = next_snap;
 
@@ -3365,6 +3872,7 @@ impl DesktopState {
                         self.cursor.restore(&mut self.fb);
                         self.wins[drag.win_idx].x = nx;
                         self.wins[drag.win_idx].y = ny;
+                        self.sync_merged_tabs_geometry(drag.win_idx);
                         self.redraw_scene_to_backbuffer();
                         self.cursor.save_and_draw(&mut self.fb, mx, my);
                         self.last_mouse_pos = (mx, my);
@@ -3412,6 +3920,7 @@ impl DesktopState {
                     }
                 }
                 if should_redraw {
+                    self.dnd_hover_target = self.hit_test_dnd_target(mx, my);
                     self.cursor.restore(&mut self.fb);
                     self.cursor.set_style(CursorStyle::Hand);
                     self.redraw_scene_to_backbuffer();
@@ -3527,16 +4036,20 @@ impl DesktopState {
             self.about_modal_hover = None;
         }
 
-        // Traffic-light cluster hover glyphs (reveals x / - / +)
+        // Traffic-light cluster hover glyphs (reveals x / - / +) + green zoom long-hover popover
         if !left_just && !right_just && self.drag.is_none() && self.resize.is_none() {
             let macos_style = plugin::get_plugin(self.ui_plugin).is_macos_style();
             let ipad_split = self.ui_plugin == UiPluginId::IpadOs && self.ipados_split_active;
+            let mut hovered_zoom_win: Option<usize> = None;
             let new_tl_hover = if macos_style && !ipad_split && !self.has_glass_overlay() {
                 self.topmost_open_hit(mx, my).and_then(|idx| {
-                    if self.wins[idx].traffic_cluster_hit_test(mx, my).is_some() {
-                        Some(idx)
-                    } else {
-                        None
+                    match self.wins[idx].traffic_cluster_hit_test(mx, my) {
+                        Some(2) => {
+                            hovered_zoom_win = Some(idx);
+                            Some(idx)
+                        }
+                        Some(_) => Some(idx),
+                        None => None,
                     }
                 })
             } else {
@@ -3546,6 +4059,79 @@ impl DesktopState {
                 self.hovered_traffic_win = new_tl_hover;
                 need_full_redraw = true;
             }
+            if let Some(zw) = hovered_zoom_win {
+                if self.zoom_hover_start.map(|(i, _)| i) != Some(zw) {
+                    self.zoom_hover_start = Some((zw, pit::ticks()));
+                }
+            } else {
+                self.zoom_hover_start = None;
+            }
+        }
+
+        // Tile popover hover highlight & auto-dismiss on wide exit
+        if let Some(mut tp) = self.tile_popover {
+            if !left_just && !right_just {
+                let next_hov = tile_popover_hit_test(tp.anchor_x, tp.anchor_y, w, h, mx, my);
+                if next_hov != tp.hovered {
+                    tp.hovered = next_hov;
+                    self.tile_popover = Some(tp);
+                    need_full_redraw = true;
+                }
+            }
+        }
+
+        // Clipboard History popover hover highlight
+        if self.clip_history_open && !left_just && !right_just {
+            let next_hov = self.hit_test_clip_history_row(mx, my);
+            if next_hov != self.clip_history_hover {
+                self.clip_history_hover = next_hov;
+                need_full_redraw = true;
+            }
+        }
+
+        // Merged tab strip hover highlight
+        if self.window_tabs_merged && !left_just && !right_just && !self.has_glass_overlay() {
+            let active_idx = self.z_order[WIN_COUNT - 1];
+            let next_tab_hov = if self.is_win_merged(active_idx) {
+                match self.wins[active_idx].tab_strip_hit_test(self.merged_tabs.len(), mx, my) {
+                    Some(TabStripHit::Select(t)) | Some(TabStripHit::Close(t)) => Some(t),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if next_tab_hov != self.hovered_win_tab {
+                self.hovered_win_tab = next_tab_hov;
+                need_full_redraw = true;
+            }
+        } else if self.hovered_win_tab.is_some() {
+            self.hovered_win_tab = None;
+        }
+
+        // Configurable Hot Corners dwell detection (all 4 corners default to Disabled)
+        if !left && !left_just && !right_just && self.ui_plugin != UiPluginId::Terminal {
+            let corner_hit = detect_hot_corner(mx, my, w, h);
+            if let Some(c) = corner_hit {
+                if self.hot_corners[c] != HotCornerAction::None {
+                    if self.hot_corner_dwell.map(|(ci, _)| ci) != Some(c)
+                        && self.hot_corner_fired != Some(c)
+                    {
+                        self.hot_corner_dwell = Some((c, pit::ticks()));
+                    }
+                } else {
+                    self.hot_corner_dwell = None;
+                }
+            } else {
+                self.hot_corner_dwell = None;
+                self.hot_corner_fired = None;
+            }
+        }
+
+        // Wave 1 overlays hover responsiveness when open
+        if (self.apple_suite.is_open() || self.apple_utils.is_open() || self.sys_overlays.is_open())
+            && (mx != old_mx || my != old_my)
+        {
+            need_full_redraw = true;
         }
 
         // Toast close `x` hover tracking
@@ -3796,6 +4382,27 @@ impl DesktopState {
                     self.activate_shortcut_target(&target);
                 }
             }
+            FilesAction::OpenPdf(path) => {
+                self.apple_utils.open_pdf(&path);
+                self.notify_app(2, i18n::tr("Preview PDF", "预览 PDF"), &path);
+            }
+            FilesAction::OpenArchive(path) => {
+                self.apple_utils.open_archive(&path);
+                self.notify_app(2, i18n::tr("Archive Utility", "归档实用工具"), &path);
+            }
+            FilesAction::AirDropFile(path) => {
+                self.sys_overlays.open_airdrop(&path);
+                self.notify_app(2, i18n::tr("AirDrop", "隔空投送"), &path);
+            }
+            FilesAction::PrintFile(path) => {
+                let body = fs::read(&path)
+                    .map(|bytes| {
+                        let slice = &bytes[..bytes.len().min(4096)];
+                        String::from_utf8_lossy(slice).into_owned()
+                    })
+                    .unwrap_or_else(|| format!("File: {}", path));
+                self.sys_overlays.open_print(&path, &body);
+            }
             FilesAction::InstallPkg(path) => match pkg::install_from_file(&path, None) {
                 Ok(p) => {
                     self.notify(
@@ -3893,6 +4500,95 @@ impl DesktopState {
         let monitor_sampled = self.monitor.sample_if_due(ticks);
 
         let overlay_active = self.has_glass_overlay();
+
+        // Green zoom-button long-hover opens the Sequoia tile popover
+        if let Some((zwin, start_t)) = self.zoom_hover_start {
+            if self.tile_popover.is_none()
+                && !overlay_active
+                && self.vis[zwin] == WindowVis::Open
+                && ticks.wrapping_sub(start_t) >= 45
+            {
+                let anchor_x = self.wins[zwin].x + 56;
+                let anchor_y = self.wins[zwin].y + TITLE_BAR_H;
+                self.tile_popover = Some(TilePopoverState {
+                    win_idx: zwin,
+                    anchor_x,
+                    anchor_y,
+                    hovered: None,
+                });
+                self.zoom_hover_start = None;
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+                return;
+            }
+        }
+
+        // Configurable Hot Corners dwell trigger (all 4 corners default to Disabled)
+        if let Some((corner, start_t)) = self.hot_corner_dwell {
+            if self.hot_corner_fired != Some(corner)
+                && !crate::auth::is_locked()
+                && !self.screensaver_active
+                && ticks.wrapping_sub(start_t) >= 30
+            {
+                let act = self.hot_corners[corner.min(3)];
+                self.hot_corner_fired = Some(corner);
+                self.hot_corner_dwell = None;
+                if self.trigger_hot_corner(act) {
+                    self.redraw_scene_to_backbuffer();
+                    self.cursor.save_and_draw(&mut self.fb, mx, my);
+                    self.fb.present_all();
+                    return;
+                }
+            }
+        }
+
+        // Wave 1 overlay periodic ticks
+        let mut wave1_tick_dirty = false;
+        if self.apple_suite.is_open() && self.apple_suite.tick() {
+            wave1_tick_dirty = true;
+        }
+        if self.apple_utils.is_open() && self.apple_utils.tick() {
+            wave1_tick_dirty = true;
+        }
+        if wave1_tick_dirty {
+            self.redraw_scene_to_backbuffer();
+            self.cursor.save_and_draw(&mut self.fb, mx, my);
+            self.fb.present_all();
+            return;
+        }
+
+        // Active screen recorder periodic frame capture (downsampled lossless XOR+RLE)
+        if self.recorder_active && ticks.wrapping_sub(self.recorder_last_tick) >= 25 {
+            self.recorder_last_tick = ticks;
+            self.record_screen_frame_tick();
+            self.redraw_scene_to_backbuffer();
+            self.cursor.save_and_draw(&mut self.fb, mx, my);
+            self.fb.present_all();
+            return;
+        }
+
+        if let Some(ref st) = self.shot_toast {
+            if ticks >= st.expires_tick {
+                self.shot_toast = None;
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+                return;
+            }
+        }
+
+        if self.screensaver_active {
+            if ticks % 25 == 0 {
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+            } else {
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+            }
+            return;
+        }
+
         net_chat::tick_keepalive(ticks);
         if crate::user::proc::poll_bg_jobs().is_some() || crate::gfx::winsrv::take_dirty() {
             self.redraw_scene_to_backbuffer();
@@ -4223,6 +4919,15 @@ impl DesktopState {
             || self.menu_open.is_some()
             || self.ctx_menu.visible
             || self.toast.is_some()
+            || self.tile_popover.is_some()
+            || self.clip_history_open
+            || self.capture_region_mode
+            || self.screensaver_active
+            || self.shot_toast.is_some()
+            || self.dnd.is_active()
+            || self.apple_suite.is_open()
+            || self.apple_utils.is_open()
+            || self.sys_overlays.is_open()
     }
 
     fn toast_rect(&self) -> (usize, usize, usize, usize) {
@@ -4235,6 +4940,14 @@ impl DesktopState {
             || self.about_modal_open
             || self.menu_open.is_some()
             || self.ctx_menu.visible
+            || self.tile_popover.is_some()
+            || self.clip_history_open
+            || self.capture_region_mode
+            || self.screensaver_active
+            || self.dnd.is_active()
+            || self.apple_suite.is_open()
+            || self.apple_utils.is_open()
+            || self.sys_overlays.is_open()
         {
             return true;
         }
@@ -4515,6 +5228,13 @@ impl DesktopState {
         self.wins[target].active = false;
         self.maximized[target] = false;
         self.drag = None;
+        if self.window_tabs_merged {
+            self.merged_tabs.retain(|&id| id != target);
+            if self.merged_tabs.len() <= 1 {
+                self.window_tabs_merged = false;
+                self.merged_tabs.clear();
+            }
+        }
         if target == 3 && self.dragging_notepad_sel {
             self.notepad.end_mouse_drag();
             self.dragging_notepad_sel = false;
@@ -4592,9 +5312,9 @@ impl DesktopState {
                     sh,
                     14,
                     pal.accent,
-                    52,
+                    58,
                     color::WHITE,
-                    154,
+                    172,
                     true,
                 );
                 self.fb.draw_rounded_rect_outline_alpha(
@@ -4604,12 +5324,24 @@ impl DesktopState {
                     sh.saturating_sub(2),
                     13,
                     pal.accent_bright,
-                    190,
+                    214,
                 );
+                let zlbl = zone.label();
+                let bw = (ttf::text_width_px(zlbl, 12) + 24).min(sw.saturating_sub(16));
+                let bh = 26usize;
+                let bx = sx + sw.saturating_sub(bw) / 2;
+                let by = sy + sh.saturating_sub(bh) / 2;
+                self.fb.fill_rounded_rect_alpha(bx, by, bw, bh, 9, pal.dock_bg, 212);
+                self.fb.draw_rounded_rect_outline_alpha(bx, by, bw, bh, 9, color::WHITE, 120);
+                draw_ttf_centered(&mut self.fb, bx, by + 6, bw, zlbl, 12, pal.text_primary);
             }
+            let top_merged_idx = self.topmost_merged_open_idx();
             for i in 0..WIN_COUNT {
                 let idx = self.z_order[i];
                 if self.vis[idx] == WindowVis::Open {
+                    if self.is_win_merged(idx) && top_merged_idx != Some(idx) {
+                        continue;
+                    }
                     let traffic_hover = !borderless_ipad && self.hovered_traffic_win == Some(idx);
                     self.wins[idx].draw_themed_ex(
                         &mut self.fb,
@@ -4618,9 +5350,28 @@ impl DesktopState {
                         traffic_hover,
                         borderless_ipad,
                     );
+                    if !borderless_ipad && self.is_win_merged(idx) {
+                        let mut tab_labels: [&str; 8] = [""; 8];
+                        let cnt = self.merged_tabs.len().min(8);
+                        let mut active_pos = 0usize;
+                        for (ti, &widx) in self.merged_tabs.iter().take(cnt).enumerate() {
+                            tab_labels[ti] = self.wins[widx].title;
+                            if widx == idx {
+                                active_pos = ti;
+                            }
+                        }
+                        self.wins[idx].draw_tab_strip_themed(
+                            &mut self.fb,
+                            pal,
+                            &tab_labels[..cnt],
+                            active_pos,
+                            self.hovered_win_tab,
+                        );
+                    }
                     self.render_window_body(idx);
                 }
             }
+            self.draw_dnd_target_highlight();
             crate::gfx::winsrv::render_all(&mut self.fb, pal, macos_style);
         }
 
@@ -4638,6 +5389,33 @@ impl DesktopState {
             return;
         }
 
+        if self.apple_suite.is_open() {
+            self.apple_suite
+                .draw(&mut self.fb, w, h, pal, self.last_mouse_pos);
+        }
+        if self.apple_utils.is_open() {
+            self.apple_utils
+                .draw(&mut self.fb, w, h, pal, self.last_mouse_pos);
+        }
+        if self.sys_overlays.is_open() {
+            self.sys_overlays
+                .draw(&mut self.fb, w, h, pal, self.last_mouse_pos);
+        }
+        if let Some(tp) = self.tile_popover {
+            draw_tile_popover_menu(
+                &mut self.fb,
+                tp.anchor_x,
+                tp.anchor_y,
+                w,
+                h,
+                pal,
+                tp.hovered,
+                i18n::is_zh(),
+            );
+        }
+        if self.clip_history_open {
+            self.draw_clip_history_overlay();
+        }
         if self.menu_open.is_some() {
             self.draw_open_menu();
         }
@@ -4687,8 +5465,23 @@ impl DesktopState {
         {
             self.draw_toast_overlay();
         }
+        if self.shot_toast.is_some() {
+            self.draw_shot_toast_overlay();
+        }
+        if self.recorder_active {
+            self.draw_recorder_pill();
+        }
+        if self.capture_region_mode {
+            self.draw_capture_region_overlay();
+        }
+        if self.dnd.is_active() {
+            self.draw_dnd_floating_pill();
+        }
         if self.ctx_menu.visible {
             self.draw_ctx_menu();
+        }
+        if self.screensaver_active {
+            self.draw_screensaver_overlay();
         }
         self.apply_brightness_dimmer();
     }
@@ -4829,7 +5622,13 @@ impl DesktopState {
     fn draw_lock_screen_overlay(&mut self) {
         let w = self.fb.width();
         let h = self.fb.height();
-        let user = crate::auth::current_user();
+        let users = crate::auth::list_users();
+        let cur_user = crate::auth::current_user();
+        let user = self
+            .lock_selected_user
+            .as_deref()
+            .and_then(|sel| users.iter().find(|u| u.username == sel).cloned())
+            .unwrap_or(cur_user);
         let dt = crate::arch::rtc::read();
 
         // Frosted dark glass veil over the active 4K Sequoia wallpaper
@@ -4838,7 +5637,7 @@ impl DesktopState {
 
         // Top Sequoia / iOS 18 lock screen date & large TrueType RTC clock
         let mut date_buf = StackBuf::<40>::new();
-        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v73.0.0", dt.year, dt.month, dt.day);
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v74.0.0", dt.year, dt.month, dt.day);
         if ttf::info().is_some() {
             let dw = ttf::text_width_px(date_buf.as_str(), 15).min(w.saturating_sub(24));
             let dx = w.saturating_sub(dw) / 2;
@@ -4892,9 +5691,10 @@ impl DesktopState {
             );
         }
 
-        // Centered frosted glass authentication card
-        let cw = 360usize.min(w.saturating_sub(40));
-        let ch = 248usize;
+        // Centered frosted glass authentication card (expanded smoothly for multi-user avatar pills)
+        let multi_user = users.len() > 1;
+        let cw = 368usize.min(w.saturating_sub(36));
+        let ch = if multi_user { 294usize } else { 248usize };
         let cx = (w.saturating_sub(cw)) / 2;
         let cy = (h.saturating_sub(ch)) / 2 + 18;
 
@@ -4916,15 +5716,15 @@ impl DesktopState {
         let av_w = 56usize;
         let av_x = cx + (cw.saturating_sub(av_w)) / 2;
         let av_y = cy + 20;
-        self.fb.fill_rounded_gradient_v(
-            av_x,
-            av_y,
-            av_w,
-            av_w,
-            28,
-            Color::rgb(46, 148, 255),
-            Color::rgb(22, 82, 200),
-        );
+        let (av_top, av_bot) = if user.uid == 0 {
+            (Color::rgb(236, 72, 153), Color::rgb(157, 23, 77))
+        } else if user.is_admin {
+            (Color::rgb(46, 148, 255), Color::rgb(22, 82, 200))
+        } else {
+            (Color::rgb(16, 185, 129), Color::rgb(5, 120, 87))
+        };
+        self.fb
+            .fill_rounded_gradient_v(av_x, av_y, av_w, av_w, 28, av_top, av_bot);
         self.fb.draw_rounded_rect_outline(
             av_x,
             av_y,
@@ -4953,7 +5753,13 @@ impl DesktopState {
 
         // Username + role
         let mut name_buf = StackBuf::<48>::new();
-        let role = if user.is_admin { "Admin" } else { "User" };
+        let role = if user.uid == 0 {
+            "Root"
+        } else if user.is_admin {
+            "Admin"
+        } else {
+            "User"
+        };
         let _ = write!(name_buf, "{} ({})", user.username, role);
         self.fb.draw_str_centered_shadowed(
             cx,
@@ -5017,8 +5823,8 @@ impl DesktopState {
             );
         } else {
             let sub = i18n::tr(
-                "Enter Password or Tap Touch KB (PBKDF2)",
-                "输入密码或点击触控键盘解锁 (PBKDF2)",
+                "Enter Password or Select Account (PBKDF2)",
+                "输入密码或点选账户解锁 (PBKDF2)",
             );
             self.fb
                 .draw_str_centered_shadowed(cx, py + 38, cw, sub, Color::rgb(165, 185, 215));
@@ -5027,17 +5833,102 @@ impl DesktopState {
         let btn_y = py + 58;
         let btn_gap = 8usize;
         let btn_w = (pw.saturating_sub(btn_gap)) / 2;
-        self.fb.fill_rounded_rect(px, btn_y, btn_w, 26, 8, Color::rgb(37, 99, 235));
-        self.fb.draw_str_centered(px, btn_y + 9, btn_w, i18n::tr("Unlock", "解锁屏幕"), color::WHITE, None);
+        self.fb
+            .fill_rounded_rect(px, btn_y, btn_w, 26, 8, Color::rgb(37, 99, 235));
+        self.fb.draw_str_centered(
+            px,
+            btn_y + 9,
+            btn_w,
+            i18n::tr("Unlock", "解锁屏幕"),
+            color::WHITE,
+            None,
+        );
         let kb_x = px + btn_w + btn_gap;
-        self.fb.fill_rounded_rect(kb_x, btn_y, btn_w, 26, 8, Color::rgb(46, 56, 78));
-        self.fb.draw_str_centered(kb_x, btn_y + 9, btn_w, i18n::tr("Touch KB", "触控键盘"), color::WHITE, None);
+        self.fb
+            .fill_rounded_rect(kb_x, btn_y, btn_w, 26, 8, Color::rgb(46, 56, 78));
+        self.fb.draw_str_centered(
+            kb_x,
+            btn_y + 9,
+            btn_w,
+            i18n::tr("Touch KB", "触控键盘"),
+            color::WHITE,
+            None,
+        );
+
+        // Multi-user account switcher pills fetched from auth::list_users()
+        if multi_user {
+            let shown = users.len().min(4);
+            let pill_y = btn_y + 38;
+            let pill_h = 28usize;
+            let pgap = 6usize;
+            let pill_w = ((cw.saturating_sub(36 + pgap * shown.saturating_sub(1))) / shown)
+                .clamp(62, 108);
+            let total_w = pill_w * shown + pgap * shown.saturating_sub(1);
+            let start_x = cx + cw.saturating_sub(total_w) / 2;
+            for (i, u) in users.iter().take(shown).enumerate() {
+                let ux = start_x + i * (pill_w + pgap);
+                let selected = u.username == user.username;
+                let bg = if selected {
+                    Color::rgb(37, 99, 235)
+                } else {
+                    Color::rgb(34, 44, 66)
+                };
+                self.fb.fill_rounded_rect_alpha(ux, pill_y, pill_w, pill_h, 14, bg, if selected { 226 } else { 172 });
+                self.fb.draw_rounded_rect_outline_alpha(
+                    ux,
+                    pill_y,
+                    pill_w,
+                    pill_h,
+                    14,
+                    if selected { Color::rgb(160, 210, 255) } else { color::WHITE },
+                    if selected { 210 } else { 54 },
+                );
+                let ini = u
+                    .username
+                    .as_bytes()
+                    .first()
+                    .copied()
+                    .unwrap_or(b'U')
+                    .to_ascii_uppercase() as char;
+                let mut is = StackBuf::<4>::new();
+                let _ = write!(is, "{}", ini);
+                let dot_col = if u.uid == 0 {
+                    Color::rgb(236, 72, 153)
+                } else if u.is_admin {
+                    Color::rgb(59, 130, 246)
+                } else {
+                    Color::rgb(16, 185, 129)
+                };
+                self.fb.fill_rounded_rect(ux + 5, pill_y + 5, 18, 18, 9, dot_col);
+                ttf::draw_str(&mut self.fb, ux + 10, pill_y + 7, is.as_str(), 11, color::WHITE, 12);
+                ttf::draw_str(
+                    &mut self.fb,
+                    ux + 27,
+                    pill_y + 8,
+                    &u.username,
+                    11,
+                    color::WHITE,
+                    pill_w.saturating_sub(32),
+                );
+            }
+        }
 
         if matches!(self.ui_plugin, UiPluginId::Ios | UiPluginId::IpadOs) {
             let quick_y = cy + ch + 12;
             let qw = 196usize.min(w.saturating_sub(40));
             let qx = w.saturating_sub(qw) / 2;
-            self.fb.draw_glass_panel(qx, quick_y, qw, 28, 14, Color::rgb(30, 42, 66), 210, color::WHITE, 96, true);
+            self.fb.draw_glass_panel(
+                qx,
+                quick_y,
+                qw,
+                28,
+                14,
+                Color::rgb(30, 42, 66),
+                210,
+                color::WHITE,
+                96,
+                true,
+            );
             self.fb.draw_str_centered(
                 qx,
                 quick_y + 10,
@@ -5049,11 +5940,45 @@ impl DesktopState {
         }
     }
 
+    fn try_unlock_selected_user(&mut self) {
+        let cur = crate::auth::current_user();
+        let target = self
+            .lock_selected_user
+            .clone()
+            .unwrap_or_else(|| cur.username.clone());
+        let pw = self.lock_password.clone();
+        let res = if target == cur.username {
+            crate::auth::unlock_with_password(&pw)
+        } else if cur.uid == 0 {
+            let _ = crate::auth::switch_user(&target, Some(&pw));
+            crate::auth::unlock_with_password(&pw)
+        } else {
+            match crate::auth::switch_user(&target, Some(&pw)) {
+                Ok(_) => crate::auth::unlock_with_password(&pw),
+                Err(e) => Err(e),
+            }
+        };
+        match res {
+            Ok(()) => {
+                self.lock_password.clear();
+                self.lock_error = None;
+                self.lock_selected_user = Some(crate::auth::current_user().username);
+                self.vkb.set_visible(false);
+            }
+            Err(msg) => {
+                self.lock_password.clear();
+                self.lock_error = Some(String::from(msg));
+            }
+        }
+    }
+
     fn handle_lock_screen_click(&mut self, mx: usize, my: usize) -> bool {
         let w = self.fb.width();
         let h = self.fb.height();
-        let cw = 360usize.min(w.saturating_sub(40));
-        let ch = 248usize;
+        let users = crate::auth::list_users();
+        let multi_user = users.len() > 1;
+        let cw = 368usize.min(w.saturating_sub(36));
+        let ch = if multi_user { 294usize } else { 248usize };
         let cx = (w.saturating_sub(cw)) / 2;
         let cy = (h.saturating_sub(ch)) / 2 + 18;
         let av_y = cy + 20;
@@ -5067,17 +5992,7 @@ impl DesktopState {
 
         // Unlock button
         if my >= btn_y && my < btn_y + 26 && mx >= px && mx < px + btn_w {
-            match crate::auth::unlock_with_password(&self.lock_password) {
-                Ok(()) => {
-                    self.lock_password.clear();
-                    self.lock_error = None;
-                    self.vkb.set_visible(false);
-                }
-                Err(msg) => {
-                    self.lock_password.clear();
-                    self.lock_error = Some(String::from(msg));
-                }
-            }
+            self.try_unlock_selected_user();
             return true;
         }
         // Touch Keyboard button
@@ -5085,6 +6000,26 @@ impl DesktopState {
         if my >= btn_y && my < btn_y + 26 && mx >= kb_x && mx < kb_x + btn_w {
             self.vkb.toggle();
             return true;
+        }
+        // Multi-user account switcher pills
+        if multi_user {
+            let shown = users.len().min(4);
+            let pill_y = btn_y + 38;
+            let pill_h = 28usize;
+            let pgap = 6usize;
+            let pill_w = ((cw.saturating_sub(36 + pgap * shown.saturating_sub(1))) / shown)
+                .clamp(62, 108);
+            let total_w = pill_w * shown + pgap * shown.saturating_sub(1);
+            let start_x = cx + cw.saturating_sub(total_w) / 2;
+            for (i, u) in users.iter().take(shown).enumerate() {
+                let ux = start_x + i * (pill_w + pgap);
+                if mx >= ux && mx < ux + pill_w && my >= pill_y && my < pill_y + pill_h {
+                    self.lock_selected_user = Some(u.username.clone());
+                    self.lock_password.clear();
+                    self.lock_error = None;
+                    return true;
+                }
+            }
         }
         // Touch Quick Unlock pill (iOS / iPadOS)
         if matches!(self.ui_plugin, UiPluginId::Ios | UiPluginId::IpadOs) {
@@ -5105,10 +6040,11 @@ impl DesktopState {
 
     fn render_window_body(&mut self, idx: usize) {
         let pal = self.theme.palette();
+        let win = self.body_window_rect(idx);
         match idx {
             0 => self.monitor.render(
                 &mut self.fb,
-                &self.wins[0],
+                &win,
                 &self.summary,
                 self.vmm_ok,
                 self.theme,
@@ -5117,21 +6053,21 @@ impl DesktopState {
             ),
             1 => render_terminal_content(
                 &mut self.fb,
-                &self.wins[1],
+                &win,
                 &self.terminal,
                 self.last_cursor_blink,
                 pal,
             ),
-            2 => self.finder.render(&mut self.fb, &self.wins[2], pal),
+            2 => self.finder.render(&mut self.fb, &win, pal),
             3 => self
                 .notepad
-                .render_themed(&mut self.fb, &self.wins[3], self.last_cursor_blink, pal),
-            4 => self.calc.render(&mut self.fb, &self.wins[4], pal),
-            5 => self.paint.render_themed(&mut self.fb, &self.wins[5], pal),
-            6 => self.store.render(&mut self.fb, &self.wins[6], pal),
+                .render_themed(&mut self.fb, &win, self.last_cursor_blink, pal),
+            4 => self.calc.render(&mut self.fb, &win, pal),
+            5 => self.paint.render_themed(&mut self.fb, &win, pal),
+            6 => self.store.render(&mut self.fb, &win, pal),
             7 => self.settings.render(
                 &mut self.fb,
-                &self.wins[7],
+                &win,
                 self.ui_plugin,
                 self.theme,
                 pal,
@@ -5139,93 +6075,26 @@ impl DesktopState {
                 self.vkb.visible,
                 self.continuity_on,
             ),
-            8 => self.iot.render_themed(&mut self.fb, &self.wins[8], pal),
-            9 => self.browser.render(&mut self.fb, &self.wins[9], pal),
-            10 => self.chat.render(&mut self.fb, &self.wins[10], pal),
-            11 => self.player.render(&mut self.fb, &self.wins[11], pal),
-            12 => self.calendar.draw(&mut self.fb, &self.wins[12], pal),
+            8 => self.iot.render_themed(&mut self.fb, &win, pal),
+            9 => self.browser.render(&mut self.fb, &win, pal),
+            10 => self.chat.render(&mut self.fb, &win, pal),
+            11 => self.player.render(&mut self.fb, &win, pal),
+            12 => self.calendar.draw(&mut self.fb, &win, pal),
             _ => {}
         }
     }
 
     fn macos_menu_entries(&self, mid: usize) -> Vec<MenuEntry> {
-        let mut out = Vec::new();
-        let e = |label: &'static str, shortcut: &'static str, checked: bool, sep_before: bool, danger: bool| MenuEntry {
-            label,
-            shortcut,
-            checked,
-            sep_before,
-            danger,
-        };
-        match mid {
-            0 => {
-                // Apple menu
-                out.push(e(i18n::tr("About This WMOS", "关于本机 WMOS"), "", false, false, false));
-                out.push(e(i18n::tr("System Settings...", "系统设置..."), "", false, true, false));
-                out.push(e(i18n::tr("App Store...", "应用商店..."), "", false, false, false));
-                out.push(e(i18n::tr("Spotlight Search", "聚焦搜索"), "F1", false, true, false));
-                out.push(e(i18n::tr("Launchpad", "启动台"), "F5", false, false, false));
-                out.push(e(i18n::tr("Lock Screen", "锁定屏幕"), "", false, true, false));
-                out.push(e(i18n::tr("Restart...", "重新启动..."), "", false, false, true));
-                out.push(e(i18n::tr("Shut Down...", "关机..."), "", false, false, true));
-            }
-            1 => {
-                // Active App menu
-                out.push(e(i18n::tr("Activity Monitor", "活动监视器"), "", false, false, false));
-                out.push(e(i18n::tr("Hide Active", "隐藏当前窗口"), "Cmd+H", false, true, false));
-                out.push(e(i18n::tr("Close Window", "关闭窗口"), "Cmd+W", false, false, false));
-            }
-            2 => {
-                // File menu
-                out.push(e(i18n::tr("New Terminal", "新建终端"), "Cmd+T", false, false, false));
-                out.push(e(i18n::tr("Open Finder", "打开访达"), "", false, false, false));
-                out.push(e(i18n::tr("New Document", "新建文本文档"), "Cmd+N", false, false, false));
-                out.push(e(i18n::tr("Open Calculator", "打开计算器"), "", false, true, false));
-                out.push(e(i18n::tr("Open App Store", "打开应用商店"), "", false, false, false));
-                out.push(e(i18n::tr("Open Paint", "打开画板"), "", false, false, false));
-            }
-            3 => {
-                // Edit menu
-                out.push(e(i18n::tr("Copy", "拷贝"), "Cmd+C", false, false, false));
-                out.push(e(i18n::tr("Paste", "粘贴"), "Cmd+V", false, false, false));
-                out.push(e(i18n::tr("Select All", "全选"), "Cmd+A", false, false, false));
-                out.push(e(
-                    i18n::tr("Pinyin Input", "拼音输入法"),
-                    "Ctrl+Spc",
-                    self.ime.is_enabled(),
-                    true,
-                    false,
-                ));
-            }
-            4 => {
-                // View menu
-                out.push(e(i18n::tr("Theme: Sonoma Dark", "外观: 深色模式"), "", self.theme == Theme::Dark, false, false));
-                out.push(e(i18n::tr("Theme: Sequoia Light", "外观: 浅色模式"), "", self.theme == Theme::Light, false, false));
-                out.push(e(i18n::tr("Theme: Ocean", "外观: 深海蓝"), "", self.theme == Theme::Ocean, false, false));
-                out.push(e(i18n::tr("Theme: Amber", "外观: 琥珀暖"), "", self.theme == Theme::Amber, false, false));
-                out.push(e(i18n::tr("Next Wallpaper", "切换下一张壁纸"), "", false, true, false));
-                out.push(e(i18n::tr("Show Desktop", "显示桌面"), "F4", false, false, false));
-                out.push(e(i18n::tr("Mission Control", "调度中心"), "F6", self.mission_control_open, false, false));
-            }
-            5 => {
-                // Window menu
-                out.push(e(i18n::tr("Minimize", "最小化"), "Cmd+M", false, false, false));
-                out.push(e(i18n::tr("Zoom", "缩放 / 最大化"), "", false, false, false));
-                out.push(e(i18n::tr("Tile Window Left", "窗口拼贴至左侧"), "", false, true, false));
-                out.push(e(i18n::tr("Tile Window Right", "窗口拼贴至右侧"), "", false, false, false));
-                out.push(e(i18n::tr("Bring All to Front", "前置全部窗口"), "Alt+Tab", false, true, false));
-            }
-            _ => {
-                // UI Shell menu (slot 6)
-                out.push(e("macOS Sequoia", "", self.ui_plugin == UiPluginId::MacOs, false, false));
-                out.push(e("iPadOS 18 Tablet", "", self.ui_plugin == UiPluginId::IpadOs, false, false));
-                out.push(e("iOS 18 iPhone", "", self.ui_plugin == UiPluginId::Ios, false, false));
-                out.push(e(i18n::tr("Classic Taskbar", "经典任务栏"), "", self.ui_plugin == UiPluginId::Classic, true, false));
-                out.push(e(i18n::tr("TTY Console", "全屏终端"), "", self.ui_plugin == UiPluginId::Terminal, false, false));
-                out.push(e(i18n::tr("Kiosk Signage", "数字标牌"), "", self.ui_plugin == UiPluginId::Kiosk, false, false));
-            }
-        }
-        out
+        let active_idx = self.z_order[WIN_COUNT - 1];
+        build_dynamic_macos_menu_entries(
+            mid,
+            active_idx,
+            self.theme,
+            self.ui_plugin,
+            self.ime.is_enabled(),
+            self.mission_control_open,
+            self.window_tabs_merged,
+        )
     }
 
     fn macos_menu_rect(&self, mid: usize) -> (usize, usize, usize, usize, usize) {
@@ -5740,37 +6609,34 @@ impl DesktopState {
         if self.vis[idx] != WindowVis::Open {
             return;
         }
-        let (wx, wy, ww, wh) =
-            plugin::get_plugin(self.ui_plugin).work_area(self.fb.width(), self.fb.height());
-        let left_strip = if ww >= 860 { 102usize } else { 0usize };
-        let outer_margin = if self.ui_plugin == UiPluginId::MacOs { 12usize } else { 6usize };
-        let avail_x = wx + left_strip + outer_margin;
-        let avail_w = ww.saturating_sub(left_strip + outer_margin * 2);
-        let pad = 4usize;
-        self.maximized[idx] = mode == 2;
-        match mode {
-            0 => {
-                self.wins[idx].x = avail_x;
-                self.wins[idx].y = wy + pad;
-                self.wins[idx].w = (avail_w / 2).saturating_sub(pad).max(200);
-                self.wins[idx].h = wh.saturating_sub(pad * 2).max(160);
-                crate::serial_println!("[wmos] window tile left");
-            }
-            1 => {
-                let hw = (avail_w / 2).saturating_sub(pad).max(200);
-                self.wins[idx].x = avail_x + avail_w.saturating_sub(hw);
-                self.wins[idx].y = wy + pad;
-                self.wins[idx].w = hw;
-                self.wins[idx].h = wh.saturating_sub(pad * 2).max(160);
-                crate::serial_println!("[wmos] window tile right");
-            }
-            _ => {
-                self.wins[idx].x = avail_x;
-                self.wins[idx].y = wy + pad;
-                self.wins[idx].w = avail_w.max(240);
-                self.wins[idx].h = wh.saturating_sub(pad * 2).max(160);
-                crate::serial_println!("[wmos] window tile full");
-            }
+        self.tile_window_to_zone(idx, mode);
+    }
+
+    fn tile_window_to_zone(&mut self, idx: usize, zone: u8) {
+        if idx >= WIN_COUNT || self.vis[idx] != WindowVis::Open {
+            return;
+        }
+        let work = plugin::get_plugin(self.ui_plugin).work_area(self.fb.width(), self.fb.height());
+        if !self.maximized[idx] {
+            self.saved_rects[idx] = (
+                self.wins[idx].x,
+                self.wins[idx].y,
+                self.wins[idx].w,
+                self.wins[idx].h,
+            );
+        }
+        let (nx, ny, nw, nh) = compute_tile_rect(zone, work);
+        self.wins[idx].x = nx;
+        self.wins[idx].y = ny;
+        self.wins[idx].w = nw;
+        self.wins[idx].h = nh;
+        self.maximized[idx] = zone == TILE_ZONE_TOP_MAXIMIZE;
+        self.sync_merged_tabs_geometry(idx);
+        match zone {
+            TILE_ZONE_LEFT => crate::serial_println!("[wmos] window tile left"),
+            TILE_ZONE_RIGHT => crate::serial_println!("[wmos] window tile right"),
+            TILE_ZONE_TOP_MAXIMIZE => crate::serial_println!("[wmos] window tile full"),
+            _ => {}
         }
     }
 
@@ -6974,6 +7840,30 @@ impl DesktopState {
                 self.set_focus_dnd(next);
                 SettingsDispatchOutcome::FullRedraw
             }
+            SettingsAction::OpenTimeMachine => {
+                self.apple_utils.open(AppleUtilTab::TimeMachine);
+                SettingsDispatchOutcome::FullRedraw
+            }
+            SettingsAction::OpenAudioMixer => {
+                self.sys_overlays.open(SysOverlayKind::AudioMixer);
+                SettingsDispatchOutcome::FullRedraw
+            }
+            SettingsAction::OpenDiskUtility => {
+                self.apple_utils.open(AppleUtilTab::DiskUtility);
+                SettingsDispatchOutcome::FullRedraw
+            }
+            SettingsAction::CycleHotCorner(idx) => {
+                let ci = idx.min(3);
+                let next = self.hot_corners[ci].next();
+                self.hot_corners[ci] = next;
+                let cname = hot_corner_name(ci);
+                self.notify_app(
+                    7,
+                    i18n::tr("Hot Corners", "触发角"),
+                    &format!("{} → {}", cname, next.label()),
+                );
+                SettingsDispatchOutcome::FullRedraw
+            }
         }
     }
 
@@ -7030,9 +7920,20 @@ impl DesktopState {
             return;
         }
         if self.ui_plugin == UiPluginId::Terminal {
+            for b in text.bytes().take(200) {
+                if (0x20..=0x7E).contains(&b) {
+                    let _ = self.terminal.handle_key(KeyEvent::Char(b), &self.summary, self.vmm_ok);
+                }
+            }
             return;
         }
-        if self.vis[0] == WindowVis::Open && self.wins[0].active && self.monitor.wants_keyboard() {
+        if self.vis[1] == WindowVis::Open && self.wins[1].active {
+            for b in text.bytes().take(200) {
+                if (0x20..=0x7E).contains(&b) {
+                    let _ = self.terminal.handle_key(KeyEvent::Char(b), &self.summary, self.vmm_ok);
+                }
+            }
+        } else if self.vis[0] == WindowVis::Open && self.wins[0].active && self.monitor.wants_keyboard() {
             let _ = self.monitor.insert_text(text);
         } else if self.vis[2] == WindowVis::Open
             && self.wins[2].active
@@ -8185,78 +9086,190 @@ impl DesktopState {
             self.hovered_menu_item = None;
             return false;
         };
+        let entries = self.macos_menu_entries(mid);
         self.menu_open = None;
         self.hovered_menu_item = None;
+        let Some(item) = entries.get(idx).copied() else {
+            return true;
+        };
         let active_idx = self.z_order[WIN_COUNT - 1];
-        match (mid, idx) {
-            // 0: Apple
-            (0, 0) => {
-                self.open_about_modal();
-            }
-            (0, 1) => self.open_and_focus(7),
-            (0, 2) => self.open_and_focus(6),
-            (0, 3) => {
+        match item.action_id {
+            // Apple menu
+            100 => self.open_about_modal(),
+            101 => self.open_and_focus(7),
+            102 => self.open_and_focus(6),
+            103 => self.apple_utils.open(AppleUtilTab::TimeMachine),
+            104 => self.apple_utils.open(AppleUtilTab::DiskUtility),
+            105 => self.sys_overlays.open(SysOverlayKind::AudioMixer),
+            106 => {
                 self.spotlight_open = true;
                 self.spotlight_query.clear();
                 self.spotlight_selected = 0;
             }
-            (0, 4) => {
+            107 => {
                 self.launchpad_open = true;
                 crate::serial_println!("[wmos] launchpad open");
             }
-            (0, 5) => {
+            108 => {
                 crate::auth::lock_screen();
                 self.lock_password.clear();
                 self.lock_error = None;
             }
-            (0, 6) => {
+            109 => {
                 crate::serial_println!("[wmos] reboot requested");
                 cpu::reboot();
             }
-            (0, 7) => {
+            110 => {
                 crate::serial_println!("[wmos] poweroff requested");
                 cpu::shutdown();
             }
-            // 1: Active App
-            (1, 0) => self.open_and_focus(0),
-            (1, 1) => self.minimize_window(active_idx),
-            (1, 2) => self.close_window(active_idx),
-            // 2: File
-            (2, 0) => self.open_and_focus(1),
-            (2, 1) => {
+            // Active App & Suite menu
+            120 => self.open_and_focus(0),
+            121 => self.apple_suite.open(AppleSuiteTab::Mail),
+            122 => self.apple_suite.open(AppleSuiteTab::Contacts),
+            123 => self.apple_suite.open(AppleSuiteTab::Weather),
+            124 => self.apple_suite.open(AppleSuiteTab::Maps),
+            125 => self.apple_utils.open(AppleUtilTab::Photos),
+            126 => self.apple_utils.open(AppleUtilTab::Preview),
+            127 => self.apple_utils.open(AppleUtilTab::VoiceMemos),
+            128 => self.apple_utils.open(AppleUtilTab::Archive),
+            129 => self.minimize_window(active_idx),
+            130 => self.close_window(active_idx),
+            // File menu (dynamic per active app + universal tools)
+            200 => self.open_and_focus(1),
+            201 => {
                 self.finder.refresh();
                 self.open_and_focus(2);
             }
-            (2, 2) => {
+            202 => {
                 self.notepad.new_tab();
                 self.open_and_focus(3);
             }
-            (2, 3) => self.open_and_focus(4),
-            (2, 4) => self.open_and_focus(6),
-            (2, 5) => self.open_and_focus(5),
-            // 3: Edit
-            (3, 0) => self.dispatch_edit_action(active_idx, 0),
-            (3, 1) => self.dispatch_edit_action(active_idx, 1),
-            (3, 2) => self.dispatch_edit_action(active_idx, 2),
-            (3, 3) => {
+            203 => self.open_and_focus(4),
+            204 => self.open_and_focus(6),
+            205 => self.open_and_focus(5),
+            206 => {
+                let _ = fs::mkdir("home/wmos/Desktop");
+                let dir_path = format!("home/wmos/Desktop/Folder_{}", self.next_desk_folder_id);
+                self.next_desk_folder_id += 1;
+                let _ = fs::mkdir(&dir_path);
+                let _ = shortcuts::add_target(&dir_path, None);
+                self.finder.refresh();
+                self.notify_app(2, i18n::tr("Finder", "访达"), &format!("/{}", dir_path));
+            }
+            207 => {
+                let (_, act) = self.finder.open_selected_action();
+                if let Some(a) = act {
+                    self.handle_files_action(a);
+                }
+            }
+            208 => {
+                let path = self
+                    .finder
+                    .pin_selected_target()
+                    .unwrap_or_else(|| String::from("README.txt"));
+                self.sys_overlays.open_airdrop(&path);
+            }
+            209 => self.open_print_for_active(),
+            210 => {
+                self.notepad.open_file_picker();
+                self.open_and_focus(3);
+            }
+            211 => {
+                let _ = self.notepad.handle_key(KeyEvent::Ctrl(b'e'));
+                self.apple_utils.open(AppleUtilTab::Preview);
+            }
+            212 => {
+                self.terminal.push_line("--- cleared ---", color::TERM_CYAN);
+            }
+            213 => {
+                let _ = self.browser.handle_key(KeyEvent::Ctrl(b't'));
+                self.open_and_focus(9);
+            }
+            214 => {
+                let _ = self.browser.reopen_closed_tab();
+                self.open_and_focus(9);
+            }
+            215 => {
+                self.player.refresh_library();
+                self.open_and_focus(11);
+            }
+            216 => {
+                self.player.set_gallery_mode(true);
+                self.open_and_focus(11);
+            }
+            217 => {
+                self.sys_overlays.open(SysOverlayKind::CaptureHud);
+            }
+            // Edit menu (Undo/Redo + Clipboard History + Emoji + IME)
+            300 => self.dispatch_edit_action(active_idx, 3),
+            301 => self.dispatch_edit_action(active_idx, 4),
+            302 => self.dispatch_edit_action(active_idx, 0),
+            303 => self.dispatch_edit_action(active_idx, 1),
+            304 => {
+                self.clip_history_open = true;
+                self.clip_history_hover = Some(0);
+                self.clip_history_scroll = 0;
+            }
+            305 => self.dispatch_edit_action(active_idx, 2),
+            306 => self.sys_overlays.open(SysOverlayKind::EmojiPicker),
+            307 => {
                 self.ime.toggle();
             }
-            // 4: View
-            (4, 0) => self.set_theme(Theme::Dark),
-            (4, 1) => self.set_theme(Theme::Light),
-            (4, 2) => self.set_theme(Theme::Ocean),
-            (4, 3) => self.set_theme(Theme::Amber),
-            (4, 4) => {
+            308 => {
+                let _ = self.finder.trash_selected();
+            }
+            309 => {
+                let _ = self.notepad.handle_key(KeyEvent::Ctrl(b'f'));
+                self.open_and_focus(3);
+            }
+            // View menu (dynamic app view + Themes + Wallpaper + Desktop + Mission Control)
+            400 => self.set_theme(Theme::Dark),
+            401 => self.set_theme(Theme::Light),
+            402 => self.set_theme(Theme::Ocean),
+            403 => self.set_theme(Theme::Amber),
+            404 => {
                 let _ = self.cycle_wallpaper_and_persist();
             }
-            (4, 5) => self.toggle_show_desktop(),
-            (4, 6) => self.toggle_mission_control(),
-            // 5: Window
-            (5, 0) => self.minimize_window(active_idx),
-            (5, 1) => self.toggle_maximize(active_idx),
-            (5, 2) => self.tile_active_window(0),
-            (5, 3) => self.tile_active_window(1),
-            (5, 4) => {
+            405 => self.toggle_show_desktop(),
+            406 => self.toggle_mission_control(),
+            407 => {
+                let _ = self.browser.toggle_sidebar();
+            }
+            408 => {
+                let _ = self.browser.adjust_active_zoom(10);
+            }
+            409 => {
+                let _ = self.browser.set_active_zoom(100);
+            }
+            410 => {
+                let _ = self.notepad.handle_key(KeyEvent::Ctrl(b'l'));
+            }
+            411 => {
+                let _ = self.notepad.handle_key(KeyEvent::Ctrl(b'p'));
+            }
+            412 => {
+                self.finder.refresh();
+            }
+            // Window menu (Sequoia 6-Zone Tiling + Center + Merged Tabs)
+            500 => self.minimize_window(active_idx),
+            501 => self.toggle_maximize(active_idx),
+            502 => self.tile_active_window(TILE_ZONE_LEFT),
+            503 => self.tile_active_window(TILE_ZONE_RIGHT),
+            504 => self.tile_active_window(TILE_ZONE_TOP_LEFT),
+            505 => self.tile_active_window(TILE_ZONE_TOP_RIGHT),
+            506 => self.tile_active_window(TILE_ZONE_BOTTOM_LEFT),
+            507 => self.tile_active_window(TILE_ZONE_BOTTOM_RIGHT),
+            508 => self.tile_active_window(TILE_ZONE_CENTER),
+            509 => {
+                if self.window_tabs_merged {
+                    self.unmerge_windows();
+                } else {
+                    self.merge_open_windows();
+                }
+            }
+            510 => self.new_workspace_tab(),
+            511 => {
                 for i in 0..WIN_COUNT {
                     if self.vis[i] == WindowVis::Minimized {
                         self.vis[i] = WindowVis::Open;
@@ -8264,13 +9277,20 @@ impl DesktopState {
                 }
                 self.focus_window(active_idx);
             }
-            // 6: UI Shell
-            (6, 0) => self.set_ui_plugin(UiPluginId::MacOs),
-            (6, 1) => self.set_ui_plugin(UiPluginId::IpadOs),
-            (6, 2) => self.set_ui_plugin(UiPluginId::Ios),
-            (6, 3) => self.set_ui_plugin(UiPluginId::Classic),
-            (6, 4) => self.set_ui_plugin(UiPluginId::Terminal),
-            (6, 5) => self.set_ui_plugin(UiPluginId::Kiosk),
+            // UI Shell & Tools menu
+            600 => self.set_ui_plugin(UiPluginId::MacOs),
+            601 => self.set_ui_plugin(UiPluginId::IpadOs),
+            602 => self.set_ui_plugin(UiPluginId::Ios),
+            603 => self.set_ui_plugin(UiPluginId::Classic),
+            604 => self.set_ui_plugin(UiPluginId::Terminal),
+            605 => self.set_ui_plugin(UiPluginId::Kiosk),
+            606 => self.sys_overlays.open(SysOverlayKind::CaptureHud),
+            607 => self.sys_overlays.open(SysOverlayKind::AudioMixer),
+            608 => {
+                self.clip_history_open = true;
+                self.clip_history_hover = Some(0);
+            }
+            609 => self.sys_overlays.open(SysOverlayKind::EmojiPicker),
             _ => {}
         }
         true
@@ -8314,6 +9334,18 @@ impl DesktopState {
             (3, 2) => {
                 let _ = self.notepad.handle_key(KeyEvent::Ctrl(b'a'));
             }
+            (3, 3) => {
+                let _ = self.notepad.handle_key(KeyEvent::Ctrl(b'z'));
+            }
+            (3, 4) => {
+                let _ = self.notepad.handle_key(KeyEvent::Ctrl(b'y'));
+            }
+            (5, 3) => {
+                let _ = self.paint.undo();
+            }
+            (5, 4) => {
+                let _ = self.paint.redo();
+            }
             (9, 0) => {
                 let _ = self.browser.handle_key(KeyEvent::Ctrl(b'c'));
             }
@@ -8322,6 +9354,12 @@ impl DesktopState {
             }
             (9, 2) => {
                 let _ = self.browser.handle_key(KeyEvent::Ctrl(b'a'));
+            }
+            (_, 1) => {
+                let clip = clipboard::get();
+                if !clip.is_empty() {
+                    self.commit_text_to_focused(&clip);
+                }
             }
             _ => {}
         }
@@ -8386,8 +9424,8 @@ impl DesktopState {
             }
         }
 
-        // 3. System Actions (Night Shift, Do Not Disturb, About, Clean Up, Lock, Switch UI, Empty Trash)
-        let actions: [(SpotlightAction, &str, &str, &str); 8] = [
+        // 3. System Actions & Wave 1 Apple Suite / Utilities / Overlays
+        let actions: [(SpotlightAction, &str, &str, &str); 24] = [
             (
                 SpotlightAction::ToggleNightShift,
                 i18n::tr("Night Shift", "夜览暖色模式"),
@@ -8411,7 +9449,7 @@ impl DesktopState {
             (
                 SpotlightAction::AboutWmos,
                 i18n::tr("About This WMOS", "关于本机 WMOS"),
-                i18n::tr("WMOS Sequoia v73.0.0 hardware & system specs", "查看 WMOS Sequoia v73.0.0 硬件规格"),
+                i18n::tr("WMOS Sequoia v74.0.0 hardware & system specs", "查看 WMOS Sequoia v74.0.0 硬件规格"),
                 "about this wmos mac version specs hardware guanyu",
             ),
             (
@@ -8443,6 +9481,102 @@ impl DesktopState {
                 i18n::tr("Empty Trash", "清空废纸篓"),
                 i18n::tr("Permanently remove items in Desktop Trash", "永久清空废纸篓中的所有项目"),
                 "empty trash bin delete clear feizhilou",
+            ),
+            (
+                SpotlightAction::OpenMail,
+                i18n::tr("Mail", "邮件"),
+                i18n::tr("Apple Daily-Driver Mail inbox & compose", "收件箱与撰写邮件"),
+                "mail email inbox compose youjian",
+            ),
+            (
+                SpotlightAction::OpenContacts,
+                i18n::tr("Contacts", "通讯录"),
+                i18n::tr("Address book & contact cards", "联系人与名片夹"),
+                "contacts address book people tongxunlu",
+            ),
+            (
+                SpotlightAction::OpenWeather,
+                i18n::tr("Weather", "天气"),
+                i18n::tr("Forecast, temperature & atmospheric conditions", "实时天气与多日预报"),
+                "weather forecast temperature tianqi",
+            ),
+            (
+                SpotlightAction::OpenMaps,
+                i18n::tr("Maps", "地图"),
+                i18n::tr("Interactive vector map & route planner", "矢量地图与路线规划"),
+                "maps navigation route location ditu",
+            ),
+            (
+                SpotlightAction::OpenPhotos,
+                i18n::tr("Photos", "照片"),
+                i18n::tr("Photos library, albums & editor handoff", "照片图库与相册浏览"),
+                "photos gallery album pictures zhaopian",
+            ),
+            (
+                SpotlightAction::OpenPreview,
+                i18n::tr("Preview / PDF Reader", "预览 / PDF 阅读器"),
+                i18n::tr("Inspect PDF 1.4 documents & images", "查看 PDF 1.4 文档与图像"),
+                "preview pdf document reader yulan",
+            ),
+            (
+                SpotlightAction::OpenVoiceMemos,
+                i18n::tr("Voice Memos", "语音备忘录"),
+                i18n::tr("Record & play voice notes with waveform", "语音录制与波形回放"),
+                "voice memos audio record yuyin beiwanglu",
+            ),
+            (
+                SpotlightAction::OpenDiskUtility,
+                i18n::tr("Disk Utility", "磁盘工具"),
+                i18n::tr("Storage volumes, FAT32/ext4 health & partitions", "存储卷与磁盘健康工具"),
+                "disk utility storage partition volume cipan",
+            ),
+            (
+                SpotlightAction::OpenArchiveUtility,
+                i18n::tr("Archive Utility", "归档实用工具"),
+                i18n::tr("Inspect & extract .tar / .zip / .wapp archives", "压缩与解压归档文件"),
+                "archive utility zip tar compress extract guidang",
+            ),
+            (
+                SpotlightAction::OpenTimeMachine,
+                i18n::tr("Time Machine", "时间机器"),
+                i18n::tr("Browse & restore filesystem snapshots", "浏览并恢复系统快照备份"),
+                "time machine backup snapshot restore shijianjiqi",
+            ),
+            (
+                SpotlightAction::OpenEmojiPicker,
+                i18n::tr("Emoji Picker", "表情符号选择器"),
+                i18n::tr("Insert color emojis (Ctrl+E)", "插入彩色表情符号 (Ctrl+E)"),
+                "emoji picker symbols smiley biaoqing",
+            ),
+            (
+                SpotlightAction::OpenPrintDialog,
+                i18n::tr("Print to PDF", "打印为 PDF"),
+                i18n::tr("Export active document to PDF 1.4 (Ctrl+P)", "导出当前文档为 PDF (Ctrl+P)"),
+                "print pdf export document dayin",
+            ),
+            (
+                SpotlightAction::OpenAirDrop,
+                i18n::tr("AirDrop", "隔空投送"),
+                i18n::tr("Share files over local LAN SuperDevice", "局域网极速隔空投送"),
+                "airdrop share transfer lan gekongtousong",
+            ),
+            (
+                SpotlightAction::OpenAudioMixer,
+                i18n::tr("Audio Mixer", "音频混音器"),
+                i18n::tr("Per-app volume controls & UI chimes", "分应用音量控制与系统音效"),
+                "audio mixer sound volume chime yinpin",
+            ),
+            (
+                SpotlightAction::OpenClipboardHistory,
+                i18n::tr("Clipboard History", "剪贴板历史"),
+                i18n::tr("20-slot rich clipboard ring (Ctrl+Shift+V)", "20 条富媒体剪贴板历史 (Ctrl+Shift+V)"),
+                "clipboard history paste ring pin jiantieban",
+            ),
+            (
+                SpotlightAction::OpenCaptureHud,
+                i18n::tr("Screenshot & Recorder HUD", "截屏与录屏控制栏"),
+                i18n::tr("Capture BMP screenshot or RLE recording (Ctrl+Shift+5)", "BMP 截屏或 RLE 录屏 (Ctrl+Shift+5)"),
+                "screenshot screen capture record hud jieping luping",
             ),
         ];
         for &(act, label, sub, aliases) in actions.iter() {
@@ -8745,6 +9879,46 @@ impl DesktopState {
                                 i18n::tr("Trash emptied", "废纸篓已清空"),
                             );
                         }
+                        SpotlightAction::OpenMail => self.apple_suite.open(AppleSuiteTab::Mail),
+                        SpotlightAction::OpenContacts => self.apple_suite.open(AppleSuiteTab::Contacts),
+                        SpotlightAction::OpenWeather => self.apple_suite.open(AppleSuiteTab::Weather),
+                        SpotlightAction::OpenMaps => self.apple_suite.open(AppleSuiteTab::Maps),
+                        SpotlightAction::OpenPhotos => self.apple_utils.open(AppleUtilTab::Photos),
+                        SpotlightAction::OpenPreview => self.apple_utils.open(AppleUtilTab::Preview),
+                        SpotlightAction::OpenVoiceMemos => {
+                            self.apple_utils.open(AppleUtilTab::VoiceMemos)
+                        }
+                        SpotlightAction::OpenDiskUtility => {
+                            self.apple_utils.open(AppleUtilTab::DiskUtility)
+                        }
+                        SpotlightAction::OpenArchiveUtility => {
+                            self.apple_utils.open(AppleUtilTab::Archive)
+                        }
+                        SpotlightAction::OpenTimeMachine => {
+                            self.apple_utils.open(AppleUtilTab::TimeMachine)
+                        }
+                        SpotlightAction::OpenEmojiPicker => {
+                            self.sys_overlays.open(SysOverlayKind::EmojiPicker)
+                        }
+                        SpotlightAction::OpenPrintDialog => self.open_print_for_active(),
+                        SpotlightAction::OpenAirDrop => {
+                            let path = self
+                                .finder
+                                .pin_selected_target()
+                                .unwrap_or_else(|| String::from("README.txt"));
+                            self.sys_overlays.open_airdrop(&path);
+                        }
+                        SpotlightAction::OpenAudioMixer => {
+                            self.sys_overlays.open(SysOverlayKind::AudioMixer)
+                        }
+                        SpotlightAction::OpenClipboardHistory => {
+                            self.clip_history_open = true;
+                            self.clip_history_hover = Some(0);
+                            self.clip_history_scroll = 0;
+                        }
+                        SpotlightAction::OpenCaptureHud => {
+                            self.sys_overlays.open(SysOverlayKind::CaptureHud)
+                        }
                     }
                 }
                 SpotlightTarget::Pkg(id) => {
@@ -8830,6 +10004,50 @@ impl DesktopState {
                     }
                     SpotlightAction::EmptyTrash => {
                         icons::draw_icon_trash_state(&mut self.fb, ix, iy, sz, fs::trash_count() > 0);
+                    }
+                    SpotlightAction::OpenMail => icons::draw_suite_icon_aa(&mut self.fb, ix, iy, sz, 0),
+                    SpotlightAction::OpenContacts => {
+                        icons::draw_suite_icon_aa(&mut self.fb, ix, iy, sz, 1)
+                    }
+                    SpotlightAction::OpenWeather => {
+                        icons::draw_suite_icon_aa(&mut self.fb, ix, iy, sz, 2)
+                    }
+                    SpotlightAction::OpenMaps => icons::draw_suite_icon_aa(&mut self.fb, ix, iy, sz, 3),
+                    SpotlightAction::OpenPhotos => {
+                        icons::draw_suite_icon_aa(&mut self.fb, ix, iy, sz, 4)
+                    }
+                    SpotlightAction::OpenPreview => {
+                        icons::draw_suite_icon_aa(&mut self.fb, ix, iy, sz, 5)
+                    }
+                    SpotlightAction::OpenVoiceMemos => {
+                        icons::draw_suite_icon_aa(&mut self.fb, ix, iy, sz, 6)
+                    }
+                    SpotlightAction::OpenDiskUtility => {
+                        icons::draw_suite_icon_aa(&mut self.fb, ix, iy, sz, 7)
+                    }
+                    SpotlightAction::OpenArchiveUtility => {
+                        icons::draw_suite_icon_aa(&mut self.fb, ix, iy, sz, 5)
+                    }
+                    SpotlightAction::OpenTimeMachine => {
+                        icons::draw_suite_icon_aa(&mut self.fb, ix, iy, sz, 8)
+                    }
+                    SpotlightAction::OpenCaptureHud => {
+                        icons::draw_suite_icon_aa(&mut self.fb, ix, iy, sz, 9)
+                    }
+                    SpotlightAction::OpenAirDrop => {
+                        icons::draw_suite_icon_aa(&mut self.fb, ix, iy, sz, 10)
+                    }
+                    SpotlightAction::OpenEmojiPicker => {
+                        icons::draw_suite_icon_aa(&mut self.fb, ix, iy, sz, 11)
+                    }
+                    SpotlightAction::OpenPrintDialog => {
+                        icons::draw_suite_icon_aa(&mut self.fb, ix, iy, sz, 5)
+                    }
+                    SpotlightAction::OpenAudioMixer => {
+                        icons::draw_suite_icon_aa(&mut self.fb, ix, iy, sz, 6)
+                    }
+                    SpotlightAction::OpenClipboardHistory => {
+                        icons::draw_dock_icon(&mut self.fb, ix, iy, sz, 3)
                     }
                 }
             }
@@ -9423,7 +10641,19 @@ impl DesktopState {
             || self.launchpad_open
             || self.mission_control_open
             || self.switcher_open
+            || self.tile_popover.is_some()
+            || self.clip_history_open
+            || self.dnd.is_active()
+            || self.apple_suite.is_open()
+            || self.apple_utils.is_open()
+            || self.sys_overlays.is_open()
         {
+            return CursorStyle::Hand;
+        }
+        if self.recorder_active && pt_in_rect(mx, my, self.recorder_pill_rect()) {
+            return CursorStyle::Hand;
+        }
+        if self.shot_toast.is_some() && pt_in_rect(mx, my, self.shot_toast_rect()) {
             return CursorStyle::Hand;
         }
         let np = self.player.now_playing();
@@ -10087,6 +11317,1454 @@ impl DesktopState {
         }
         true
     }
+
+    // ========================================================================
+    // Wave 1 (v74.0.0) Tiling Popover, Merged Tabs, Overlays, DND, Capture,
+    // Clipboard History, and Hot Corners
+    // ========================================================================
+
+    #[inline]
+    fn is_win_merged(&self, idx: usize) -> bool {
+        self.window_tabs_merged
+            && self.merged_tabs.len() > 1
+            && self.merged_tabs.contains(&idx)
+    }
+
+    fn topmost_merged_open_idx(&self) -> Option<usize> {
+        if !self.window_tabs_merged || self.merged_tabs.len() <= 1 {
+            return None;
+        }
+        for &id in self.z_order.iter().rev() {
+            if self.vis[id] == WindowVis::Open && self.merged_tabs.contains(&id) {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    fn body_window_rect(&self, idx: usize) -> Window {
+        let mut win = self.wins[idx];
+        if self.is_win_merged(idx) && win.h > TITLE_BAR_H + TAB_STRIP_H + 32 {
+            win.y = win.y.saturating_add(TAB_STRIP_H);
+            win.h = win.h.saturating_sub(TAB_STRIP_H);
+        }
+        win
+    }
+
+    fn sync_merged_tabs_geometry(&mut self, leader: usize) {
+        if !self.is_win_merged(leader) {
+            return;
+        }
+        let (x, y, w, h) = (
+            self.wins[leader].x,
+            self.wins[leader].y,
+            self.wins[leader].w,
+            self.wins[leader].h,
+        );
+        let max_flag = self.maximized[leader];
+        for i in 0..self.merged_tabs.len() {
+            let id = self.merged_tabs[i];
+            if id < WIN_COUNT && id != leader {
+                self.wins[id].x = x;
+                self.wins[id].y = y;
+                self.wins[id].w = w;
+                self.wins[id].h = h;
+                self.maximized[id] = max_flag;
+            }
+        }
+    }
+
+    fn merge_open_windows(&mut self) {
+        let active_idx = self.z_order[WIN_COUNT - 1];
+        if self.vis[active_idx] != WindowVis::Open {
+            self.open_and_focus(1);
+        }
+        let leader = self.z_order[WIN_COUNT - 1];
+        let mut tabs = Vec::new();
+        for &id in self.z_order.iter() {
+            if self.vis[id] == WindowVis::Open {
+                tabs.push(id);
+            }
+        }
+        if tabs.len() < 2 {
+            let fallback = if leader == 3 { 2 } else { 3 };
+            self.vis[fallback] = WindowVis::Open;
+            if !tabs.contains(&fallback) {
+                tabs.push(fallback);
+            }
+        }
+        self.merged_tabs = tabs;
+        self.window_tabs_merged = self.merged_tabs.len() > 1;
+        self.sync_merged_tabs_geometry(leader);
+        self.focus_window(leader);
+        self.notify(
+            i18n::tr("Window Tabs Merged", "窗口标签已合并"),
+            i18n::tr("Switch apps via the top tab strip", "可通过窗口顶部标签栏切换应用"),
+        );
+    }
+
+    fn new_workspace_tab(&mut self) {
+        let active_idx = self.z_order[WIN_COUNT - 1];
+        if self.vis[active_idx] != WindowVis::Open {
+            self.open_and_focus(1);
+        }
+        let leader = self.z_order[WIN_COUNT - 1];
+        if !self.window_tabs_merged {
+            self.merged_tabs.clear();
+            self.merged_tabs.push(leader);
+        } else if !self.merged_tabs.contains(&leader) {
+            self.merged_tabs.push(leader);
+        }
+        const CANDIDATES: [usize; 8] = [3, 2, 1, 9, 5, 12, 0, 7];
+        let next_app = CANDIDATES
+            .iter()
+            .copied()
+            .find(|id| !self.merged_tabs.contains(id))
+            .unwrap_or_else(|| (leader + 1) % WIN_COUNT);
+        if !self.merged_tabs.contains(&next_app) && self.merged_tabs.len() < 8 {
+            self.merged_tabs.push(next_app);
+        }
+        self.vis[next_app] = WindowVis::Open;
+        self.window_tabs_merged = self.merged_tabs.len() > 1;
+        self.wins[next_app].x = self.wins[leader].x;
+        self.wins[next_app].y = self.wins[leader].y;
+        self.wins[next_app].w = self.wins[leader].w;
+        self.wins[next_app].h = self.wins[leader].h;
+        self.maximized[next_app] = self.maximized[leader];
+        if next_app == 2 {
+            self.finder.refresh();
+        }
+        self.focus_window(next_app);
+    }
+
+    fn unmerge_windows(&mut self) {
+        let work = plugin::get_plugin(self.ui_plugin).work_area(self.fb.width(), self.fb.height());
+        for (k, &id) in self.merged_tabs.iter().enumerate() {
+            if id < WIN_COUNT && k > 0 {
+                let off = k * 24;
+                self.wins[id].x = (self.wins[id].x + off)
+                    .min(work.0 + work.2.saturating_sub(self.wins[id].w));
+                self.wins[id].y = (self.wins[id].y + off)
+                    .min(work.1 + work.3.saturating_sub(self.wins[id].h));
+            }
+        }
+        self.window_tabs_merged = false;
+        self.merged_tabs.clear();
+        self.hovered_win_tab = None;
+    }
+
+    fn handle_merged_tab_hit(&mut self, hit: TabStripHit) {
+        match hit {
+            TabStripHit::Select(ti) => {
+                if let Some(&target) = self.merged_tabs.get(ti) {
+                    if target < WIN_COUNT {
+                        let cur_top = self.z_order[WIN_COUNT - 1];
+                        self.sync_merged_tabs_geometry(cur_top);
+                        self.vis[target] = WindowVis::Open;
+                        self.focus_window(target);
+                    }
+                }
+            }
+            TabStripHit::Close(ti) => {
+                if ti < self.merged_tabs.len() {
+                    let target = self.merged_tabs.remove(ti);
+                    if self.merged_tabs.len() <= 1 {
+                        self.window_tabs_merged = false;
+                        self.merged_tabs.clear();
+                    }
+                    if target < WIN_COUNT {
+                        self.close_window(target);
+                    }
+                }
+            }
+            TabStripHit::AddNew => {
+                self.new_workspace_tab();
+            }
+        }
+    }
+
+    fn execute_tile_popover_action(&mut self, win_idx: usize, item: usize) {
+        if win_idx >= WIN_COUNT {
+            return;
+        }
+        self.open_and_focus(win_idx);
+        match item {
+            0 => self.tile_window_to_zone(win_idx, TILE_ZONE_LEFT),
+            1 => self.tile_window_to_zone(win_idx, TILE_ZONE_RIGHT),
+            2 => self.tile_window_to_zone(win_idx, TILE_ZONE_TOP_MAXIMIZE),
+            3 => self.tile_window_to_zone(win_idx, TILE_ZONE_CENTER),
+            4 => {
+                let next_space = (self.active_space + 1) % 4;
+                self.space_vis[self.active_space][win_idx] = WindowVis::Closed;
+                self.vis[win_idx] = WindowVis::Closed;
+                self.space_vis[next_space][win_idx] = WindowVis::Open;
+                self.switch_space(next_space);
+                self.open_and_focus(win_idx);
+                self.notify(
+                    i18n::tr("Spaces", "桌面空间"),
+                    &format!(
+                        "{} {}",
+                        i18n::tr("Moved window to Space", "已移至桌面空间"),
+                        next_space + 1
+                    ),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn open_print_for_active(&mut self) {
+        let active_idx = self.z_order[WIN_COUNT - 1];
+        let title = String::from(self.wins[active_idx].title);
+        let body = match active_idx {
+            1 => {
+                let mut lines = String::new();
+                let cnt = self.terminal.line_count();
+                let start = cnt.saturating_sub(24);
+                for i in start..cnt {
+                    if let Some((line, _)) = self.terminal.line(i) {
+                        lines.push_str(line);
+                        lines.push('\n');
+                    }
+                }
+                if lines.is_empty() {
+                    String::from("WMOS Terminal Session")
+                } else {
+                    lines
+                }
+            }
+            2 => {
+                if let Some(p) = self.finder.pin_selected_target() {
+                    fs::read(&p)
+                        .map(|b| String::from_utf8_lossy(&b[..b.len().min(4096)]).into_owned())
+                        .unwrap_or_else(|| format!("Selected file: {}", p))
+                } else {
+                    format!("Finder Directory: /{}", self.finder.cwd_str())
+                }
+            }
+            9 => format!("Web Page: {}", self.browser.active_url()),
+            _ => format!("WMOS Document — {}", title),
+        };
+        self.sys_overlays.open_print(&title, &body);
+    }
+
+    fn handle_sys_overlay_action(&mut self, act: SysOverlayAction) -> bool {
+        match act {
+            SysOverlayAction::None => false,
+            SysOverlayAction::Redraw => true,
+            SysOverlayAction::Close => {
+                self.sys_overlays.close();
+                true
+            }
+            SysOverlayAction::InsertText(text) => {
+                self.sys_overlays.close();
+                self.commit_text_to_focused(&text);
+                true
+            }
+            SysOverlayAction::Toast(title, body) => {
+                self.notify(&title, &body);
+                true
+            }
+            SysOverlayAction::OpenPreviewPdf(path) => {
+                self.sys_overlays.close();
+                self.apple_utils.open_pdf(&path);
+                true
+            }
+            SysOverlayAction::CaptureFull => {
+                self.sys_overlays.close();
+                self.capture_screenshot_bmp(CaptureMode::Full, None);
+                true
+            }
+            SysOverlayAction::CaptureRegion => {
+                self.sys_overlays.close();
+                self.capture_region_mode = true;
+                self.capture_region_drag = None;
+                true
+            }
+            SysOverlayAction::CaptureWindow => {
+                self.sys_overlays.close();
+                self.capture_screenshot_bmp(CaptureMode::ActiveWindow, None);
+                true
+            }
+            SysOverlayAction::ToggleRecord => {
+                self.sys_overlays.close();
+                self.toggle_screen_recording();
+                true
+            }
+        }
+    }
+
+    fn handle_apple_util_action(&mut self, act: AppleUtilAction) -> bool {
+        match act {
+            AppleUtilAction::None => false,
+            AppleUtilAction::Redraw => true,
+            AppleUtilAction::Close => {
+                self.apple_utils.close();
+                true
+            }
+            AppleUtilAction::Toast(title, body) => {
+                self.notify(&title, &body);
+                true
+            }
+            AppleUtilAction::EditInPaint(path) => {
+                self.apple_utils.close();
+                if let Err(e) = self.paint.open_file(&path) {
+                    self.notify(i18n::tr("Image Editor", "图片编辑"), &e);
+                }
+                self.open_and_focus(5);
+                true
+            }
+            AppleUtilAction::OpenPrint(title, body) => {
+                self.sys_overlays.open_print(&title, &body);
+                true
+            }
+        }
+    }
+
+    fn handle_apple_suite_action(&mut self, act: AppleSuiteAction) -> bool {
+        match act {
+            AppleSuiteAction::None => false,
+            AppleSuiteAction::Redraw => true,
+            AppleSuiteAction::Close => {
+                self.apple_suite.close();
+                true
+            }
+            AppleSuiteAction::Toast(title, body) => {
+                self.notify(&title, &body);
+                true
+            }
+            AppleSuiteAction::OpenChat(target) => {
+                self.apple_suite.close();
+                self.chat.sync_wan_input();
+                self.chat.select_channel(&target);
+                self.open_and_focus(10);
+                true
+            }
+        }
+    }
+
+    // --- Cross-Window Drag & Drop ---
+
+    fn begin_file_dnd(&mut self, source_win_id: u32, path: String, mx: usize, my: usize) {
+        let base = path
+            .rsplit('/')
+            .next()
+            .unwrap_or(path.as_str());
+        let label = String::from(base);
+        self.dnd.begin_drag(
+            DragPayload {
+                source_win_id,
+                mime_type: String::from("application/x-wmos-path"),
+                data: path.into_bytes(),
+                label,
+            },
+            mx as i32,
+            my as i32,
+        );
+    }
+
+    fn hit_test_dnd_target(&self, mx: usize, my: usize) -> Option<DropTarget> {
+        if self.apple_suite.is_open() && self.apple_suite.active_tab() == AppleSuiteTab::Mail {
+            let w = self.fb.width();
+            let h = self.fb.height();
+            let mw = 680usize.min(w.saturating_sub(48));
+            let mh = 460usize.min(h.saturating_sub(80));
+            let rx = w.saturating_sub(mw) / 2;
+            let ry = h.saturating_sub(mh) / 2;
+            if mx >= rx && mx < rx + mw && my >= ry && my < ry + mh {
+                return Some(DropTarget::MailAttachment);
+            }
+        }
+        if let Some(top_idx) = self.topmost_open_hit(mx, my) {
+            return match top_idx {
+                3 => Some(DropTarget::TextEdit),
+                5 => Some(DropTarget::Paint),
+                1 => Some(DropTarget::Terminal),
+                _ => None,
+            };
+        }
+        if let Some(sc) = self.hit_test_desktop_icon(mx, my) {
+            if sc.id == "trash" {
+                return Some(DropTarget::Trash);
+            }
+        }
+        None
+    }
+
+    fn execute_dnd_drop(&mut self, target: DropTarget, payload: DragPayload) {
+        let path = String::from_utf8_lossy(&payload.data).into_owned();
+        if path.is_empty() {
+            return;
+        }
+        match target {
+            DropTarget::TextEdit => {
+                self.notepad.open_file(&path);
+                self.open_and_focus(3);
+                self.notify_app(3, i18n::tr("Drag & Drop", "拖放打开"), &payload.label);
+            }
+            DropTarget::Paint => {
+                if let Err(e) = self.paint.open_file(&path) {
+                    self.notify_app(5, i18n::tr("Image Editor", "图片编辑"), &e);
+                } else {
+                    self.notify_app(5, i18n::tr("Loaded in Paint", "已载入画板"), &payload.label);
+                }
+                self.open_and_focus(5);
+            }
+            DropTarget::Terminal => {
+                let quoted = format!("'{}' ", path);
+                for b in quoted.bytes().take(200) {
+                    if (0x20..=0x7E).contains(&b) {
+                        let _ = self
+                            .terminal
+                            .handle_key(KeyEvent::Char(b), &self.summary, self.vmm_ok);
+                    }
+                }
+                self.open_and_focus(1);
+                self.notify_app(1, i18n::tr("Inserted Path", "已插入路径"), &payload.label);
+            }
+            DropTarget::MailAttachment => {
+                self.apple_suite.open_compose_with_attachment(&path);
+                self.notify(i18n::tr("Mail Attachment", "邮件附件已添加"), &payload.label);
+            }
+            DropTarget::Trash => {
+                let _ = fs::move_to_trash(&path);
+                self.finder.refresh();
+                self.notify_app(2, i18n::tr("Moved to Trash", "已移至废纸篓"), &payload.label);
+            }
+        }
+    }
+
+    fn draw_dnd_target_highlight(&mut self) {
+        let Some(target) = self.dnd_hover_target else {
+            return;
+        };
+        let pal = self.theme.palette();
+        let (rx, ry, rw, rh, col) = match target {
+            DropTarget::TextEdit if self.vis[3] == WindowVis::Open => (
+                self.wins[3].x,
+                self.wins[3].y,
+                self.wins[3].w,
+                self.wins[3].h,
+                pal.accent_bright,
+            ),
+            DropTarget::Paint if self.vis[5] == WindowVis::Open => (
+                self.wins[5].x,
+                self.wins[5].y,
+                self.wins[5].w,
+                self.wins[5].h,
+                Color::rgb(168, 85, 247),
+            ),
+            DropTarget::Terminal if self.vis[1] == WindowVis::Open => (
+                self.wins[1].x,
+                self.wins[1].y,
+                self.wins[1].w,
+                self.wins[1].h,
+                Color::rgb(34, 197, 94),
+            ),
+            DropTarget::Trash => {
+                if let Some(tr) = shortcuts::list().into_iter().find(|s| s.id == "trash") {
+                    let (tx, ty, tw, th) = self.icon_rect(&tr);
+                    (tx, ty, tw, th, Color::rgb(255, 69, 58))
+                } else {
+                    return;
+                }
+            }
+            _ => return,
+        };
+        self.fb.draw_focus_ring_aa(rx, ry, rw, rh, 12, col);
+        self.fb
+            .draw_rounded_rect_outline_alpha(rx, ry, rw, rh, 12, col, 232);
+    }
+
+    fn draw_dnd_floating_pill(&mut self) {
+        let Some(payload) = self.dnd.active_payload() else {
+            return;
+        };
+        let label = payload.label.clone();
+        let (cx, cy) = self.dnd.cursor_position();
+        let px = (cx.max(0) as usize).saturating_add(14);
+        let py = (cy.max(0) as usize).saturating_add(12);
+        let pal = self.theme.palette();
+        let hint = self.dnd_hover_target.map(|t| t.hint());
+        let text = if let Some(h) = hint {
+            format!("{} · {}", label, h)
+        } else {
+            label
+        };
+        let tw = (ttf::text_width_px(&text, 11) + 26).clamp(92, 260);
+        let th = 26usize;
+        let gx = px.min(self.fb.width().saturating_sub(tw + 6));
+        let gy = py.min(self.fb.height().saturating_sub(th + 6));
+        let rim = match self.dnd_hover_target {
+            Some(DropTarget::Trash) => Color::rgb(255, 69, 58),
+            Some(_) => pal.accent_bright,
+            None => color::WHITE,
+        };
+        self.fb.draw_soft_shadow(gx, gy, tw, th, 13, 10, 4, 116);
+        self.fb
+            .draw_glass_panel(gx, gy, tw, th, 13, pal.dock_bg, 220, rim, 196, true);
+        self.fb
+            .fill_rounded_rect(gx + 7, gy + 7, 12, 12, 6, rim);
+        ttf::draw_str(
+            &mut self.fb,
+            gx + 23,
+            gy + 6,
+            &text,
+            11,
+            pal.text_primary,
+            tw.saturating_sub(30),
+        );
+    }
+
+    // --- Clipboard History Frosted Popover (`Ctrl+Shift+V`) ---
+
+    fn clip_history_rect(&self) -> (usize, usize, usize, usize) {
+        let w = self.fb.width();
+        let h = self.fb.height();
+        let cw = 348usize.min(w.saturating_sub(28));
+        let ch = 336usize.min(h.saturating_sub(72));
+        let cx = w.saturating_sub(cw) / 2;
+        let cy = (h.saturating_sub(ch) / 2).max(MACOS_MENU_BAR_H + 14);
+        (cx, cy, cw, ch)
+    }
+
+    fn hit_test_clip_history_row(&self, mx: usize, my: usize) -> Option<usize> {
+        let (cx, cy, cw, ch) = self.clip_history_rect();
+        let list_y = cy + 44;
+        if mx < cx + 10
+            || mx >= cx + cw.saturating_sub(10)
+            || my < list_y
+            || my >= cy + ch.saturating_sub(10)
+        {
+            return None;
+        }
+        let row = (my - list_y) / 34;
+        let idx = self.clip_history_scroll + row;
+        let total = clipboard::history_snapshot().len();
+        if row < 8 && idx < total {
+            Some(idx)
+        } else {
+            None
+        }
+    }
+
+    fn draw_clip_history_overlay(&mut self) {
+        let (cx, cy, cw, ch) = self.clip_history_rect();
+        let pal = self.theme.palette();
+        let is_light = pal.dock_bg.r > 180;
+        self.fb.draw_soft_shadow(cx, cy, cw, ch, 14, 18, 8, 142);
+        self.fb.draw_glass_panel(
+            cx,
+            cy,
+            cw,
+            ch,
+            14,
+            pal.dock_bg,
+            if is_light { 230 } else { 216 },
+            color::WHITE,
+            if is_light { 150 } else { 86 },
+            true,
+        );
+
+        let title = i18n::tr("Clipboard History", "剪贴板历史");
+        ttf::draw_str(
+            &mut self.fb,
+            cx + 14,
+            cy + 13,
+            title,
+            13,
+            pal.text_primary,
+            cw.saturating_sub(120),
+        );
+
+        // Clear unpinned button + Close button
+        let clr_w = 58usize;
+        let clr_x = cx + cw.saturating_sub(clr_w + 38);
+        let clr_y = cy + 9;
+        self.fb.fill_rounded_rect_alpha(
+            clr_x,
+            clr_y,
+            clr_w,
+            22,
+            7,
+            if is_light { Color::rgb(0, 0, 0) } else { color::WHITE },
+            if is_light { 22 } else { 28 },
+        );
+        draw_ttf_centered(
+            &mut self.fb,
+            clr_x,
+            clr_y + 5,
+            clr_w,
+            i18n::tr("Clear", "清空"),
+            11,
+            pal.text_primary,
+        );
+
+        let close_x = cx + cw.saturating_sub(30);
+        self.fb
+            .fill_rounded_rect_alpha(close_x, clr_y, 22, 22, 11, Color::rgb(255, 95, 87), 210);
+        draw_ttf_centered(&mut self.fb, close_x, clr_y + 4, 22, "x", 11, color::WHITE);
+
+        let sep_col = if is_light { Color::rgb(130, 138, 152) } else { color::WHITE };
+        self.fb.fill_rect_alpha(
+            cx + 10,
+            cy + 38,
+            cw.saturating_sub(20),
+            1,
+            sep_col,
+            if is_light { 48 } else { 32 },
+        );
+
+        let items = clipboard::history_snapshot();
+        if items.is_empty() {
+            draw_ttf_centered(
+                &mut self.fb,
+                cx + 16,
+                cy + ch / 2 - 8,
+                cw.saturating_sub(32),
+                i18n::tr("Clipboard history is empty", "剪贴板历史为空"),
+                12,
+                pal.text_muted,
+            );
+            return;
+        }
+
+        let list_y = cy + 44;
+        for row in 0..8 {
+            let idx = self.clip_history_scroll + row;
+            let Some(item) = items.get(idx) else {
+                break;
+            };
+            let ry = list_y + row * 34;
+            if ry + 30 > cy + ch.saturating_sub(8) {
+                break;
+            }
+            let hovered = self.clip_history_hover == Some(idx);
+            if hovered {
+                self.fb.fill_rounded_rect_alpha(
+                    cx + 10,
+                    ry,
+                    cw.saturating_sub(20),
+                    30,
+                    8,
+                    pal.accent,
+                    214,
+                );
+            } else {
+                self.fb.fill_rounded_rect_alpha(
+                    cx + 10,
+                    ry,
+                    cw.saturating_sub(20),
+                    30,
+                    8,
+                    if is_light { color::WHITE } else { Color::rgb(255, 255, 255) },
+                    if is_light { 96 } else { 14 },
+                );
+            }
+
+            let (badge_txt, badge_col) = match item.kind {
+                ClipKind::Text => ("TXT", Color::rgb(59, 130, 246)),
+                ClipKind::Image => ("IMG", Color::rgb(168, 85, 247)),
+                ClipKind::FilePaths => ("FILE", Color::rgb(16, 185, 129)),
+            };
+            self.fb
+                .fill_rounded_rect(cx + 16, ry + 6, 34, 18, 5, badge_col);
+            draw_ttf_centered(&mut self.fb, cx + 16, ry + 9, 34, badge_txt, 9, color::WHITE);
+
+            let fg = if hovered { color::WHITE } else { pal.text_primary };
+            ttf::draw_str(
+                &mut self.fb,
+                cx + 56,
+                ry + 8,
+                &item.preview,
+                12,
+                fg,
+                cw.saturating_sub(112),
+            );
+
+            // Pin toggle button on right edge
+            let pin_x = cx + cw.saturating_sub(48);
+            let pin_bg = if item.pinned {
+                Color::rgb(245, 158, 11)
+            } else if hovered {
+                Color::rgb(255, 255, 255)
+            } else {
+                pal.text_muted
+            };
+            self.fb.fill_rounded_rect_alpha(
+                pin_x,
+                ry + 6,
+                32,
+                18,
+                6,
+                pin_bg,
+                if item.pinned { 235 } else { 42 },
+            );
+            let pin_lbl = if item.pinned { "PIN" } else { "Pin" };
+            let pin_fg = if item.pinned { color::WHITE } else { fg };
+            draw_ttf_centered(&mut self.fb, pin_x, ry + 9, 32, pin_lbl, 9, pin_fg);
+        }
+    }
+
+    fn handle_clip_history_click(&mut self, mx: usize, my: usize) -> bool {
+        let (cx, cy, cw, ch) = self.clip_history_rect();
+        if mx < cx || mx >= cx + cw || my < cy || my >= cy + ch {
+            self.clip_history_open = false;
+            self.clip_history_hover = None;
+            return true;
+        }
+        let clr_w = 58usize;
+        let clr_x = cx + cw.saturating_sub(clr_w + 38);
+        let clr_y = cy + 9;
+        if mx >= clr_x && mx < clr_x + clr_w && my >= clr_y && my < clr_y + 22 {
+            clipboard::clear_unpinned();
+            self.clip_history_scroll = 0;
+            return true;
+        }
+        let close_x = cx + cw.saturating_sub(30);
+        if mx >= close_x && mx < close_x + 22 && my >= clr_y && my < clr_y + 22 {
+            self.clip_history_open = false;
+            return true;
+        }
+        if let Some(idx) = self.hit_test_clip_history_row(mx, my) {
+            let pin_x = cx + cw.saturating_sub(48);
+            if mx >= pin_x && mx < pin_x + 34 {
+                let _ = clipboard::toggle_pin(idx);
+                return true;
+            }
+            if let Some(payload) = clipboard::select_history(idx) {
+                self.clip_history_open = false;
+                self.apply_restored_clip_payload(payload);
+            }
+            return true;
+        }
+        true
+    }
+
+    fn handle_clip_history_key(&mut self, ev: KeyEvent) -> bool {
+        let total = clipboard::history_snapshot().len();
+        match ev {
+            KeyEvent::Escape => {
+                self.clip_history_open = false;
+                true
+            }
+            KeyEvent::Up => {
+                let cur = self.clip_history_hover.unwrap_or(0);
+                let next = cur.saturating_sub(1);
+                self.clip_history_hover = Some(next);
+                if next < self.clip_history_scroll {
+                    self.clip_history_scroll = next;
+                }
+                true
+            }
+            KeyEvent::Down => {
+                if total > 0 {
+                    let cur = self.clip_history_hover.unwrap_or(0);
+                    let next = (cur + 1).min(total - 1);
+                    self.clip_history_hover = Some(next);
+                    if next >= self.clip_history_scroll + 8 {
+                        self.clip_history_scroll = next.saturating_sub(7);
+                    }
+                }
+                true
+            }
+            KeyEvent::Enter => {
+                let idx = self.clip_history_hover.unwrap_or(0);
+                if let Some(payload) = clipboard::select_history(idx) {
+                    self.clip_history_open = false;
+                    self.apply_restored_clip_payload(payload);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn apply_restored_clip_payload(&mut self, payload: ClipPayload) {
+        match payload {
+            ClipPayload::Text(s) => {
+                if !s.is_empty() {
+                    self.commit_text_to_focused(&s);
+                    self.notify(
+                        i18n::tr("Clipboard Pasted", "剪贴板已粘贴"),
+                        &s.chars().take(28).collect::<String>(),
+                    );
+                }
+            }
+            ClipPayload::FilePaths(paths) => {
+                if let Some(first) = paths.first() {
+                    let quoted = format!("'{}'", first);
+                    self.commit_text_to_focused(&quoted);
+                    self.notify(i18n::tr("File Path Restored", "文件路径已恢复"), first);
+                }
+            }
+            ClipPayload::Image { w, h, .. } => {
+                self.notify(
+                    i18n::tr("Image Clip Selected", "图片剪贴项已激活"),
+                    &format!("{}x{}", w, h),
+                );
+            }
+        }
+    }
+
+    // --- Graphical Screenshot BMP24 & RLE Screen Recorder Flow ---
+
+    fn capture_fb_rect_rgb(
+        &self,
+        rx: usize,
+        ry: usize,
+        rw: usize,
+        rh: usize,
+        step: usize,
+    ) -> (usize, usize, Vec<u32>) {
+        let fb_w = self.fb.width();
+        let fb_h = self.fb.height();
+        let s = step.max(1);
+        let x0 = rx.min(fb_w.saturating_sub(1));
+        let y0 = ry.min(fb_h.saturating_sub(1));
+        let cw = rw.min(fb_w.saturating_sub(x0)).max(1);
+        let ch = rh.min(fb_h.saturating_sub(y0)).max(1);
+        let out_w = ((cw + s - 1) / s).max(1);
+        let out_h = ((ch + s - 1) / s).max(1);
+        let mut pixels = Vec::with_capacity(out_w.saturating_mul(out_h));
+        for oy in 0..out_h {
+            let py = (y0 + oy * s).min(fb_h.saturating_sub(1));
+            for ox in 0..out_w {
+                let px = (x0 + ox * s).min(fb_w.saturating_sub(1));
+                let c = self.fb.get_pixel(px, py);
+                pixels.push(((c.r as u32) << 16) | ((c.g as u32) << 8) | (c.b as u32));
+            }
+        }
+        (out_w, out_h, pixels)
+    }
+
+    fn screenshots_save_path(&self, filename: &str) -> String {
+        if fs::is_disk_mounted() && !fs::is_disk_readonly() {
+            let _ = fs::mkdir("/disk/Screenshots");
+            format!("/disk/Screenshots/{}", filename)
+        } else {
+            let _ = fs::mkdir("Screenshots");
+            format!("Screenshots/{}", filename)
+        }
+    }
+
+    fn capture_screenshot_bmp(
+        &mut self,
+        mode: CaptureMode,
+        custom_rect: Option<(usize, usize, usize, usize)>,
+    ) {
+        let w = self.fb.width();
+        let h = self.fb.height();
+        if w == 0 || h == 0 {
+            return;
+        }
+        // Render clean desktop scene without cursor/capture HUD before reading framebuffer pixels
+        self.redraw_scene_to_backbuffer();
+
+        let (rx, ry, rw, rh) = match mode {
+            CaptureMode::Full => (0, 0, w, h),
+            CaptureMode::ActiveWindow => {
+                let active_idx = self.z_order[WIN_COUNT - 1];
+                if self.vis[active_idx] == WindowVis::Open {
+                    let win = self.wins[active_idx];
+                    (win.x, win.y, win.w, win.h)
+                } else {
+                    (0, 0, w, h)
+                }
+            }
+            CaptureMode::Region => custom_rect.unwrap_or_else(|| {
+                let rw = (w / 2).max(120);
+                let rh = (h / 2).max(90);
+                (w.saturating_sub(rw) / 2, h.saturating_sub(rh) / 2, rw, rh)
+            }),
+        };
+
+        let (cw, ch, pixels) = self.capture_fb_rect_rgb(rx, ry, rw, rh, 1);
+        let bmp = productivity::encode_bmp24(&pixels, cw, ch);
+        let tick = pit::ticks();
+        let fname = format!("shot_{}.bmp", tick);
+        let path = self.screenshots_save_path(&fname);
+        let _ = fs::write(&path, &bmp);
+        self.finder.refresh();
+
+        // Build crisp 128x76 thumbnail & also push to rich clipboard history
+        let thumb_w = 128usize;
+        let thumb_h = 76usize;
+        let mut thumb_pixels = Vec::with_capacity(thumb_w * thumb_h);
+        for ty in 0..thumb_h {
+            let sy = (ty * ch) / thumb_h.max(1);
+            let row_off = sy.min(ch.saturating_sub(1)) * cw;
+            for tx in 0..thumb_w {
+                let sx = (tx * cw) / thumb_w.max(1);
+                thumb_pixels.push(pixels.get(row_off + sx.min(cw.saturating_sub(1))).copied().unwrap_or(0));
+            }
+        }
+        clipboard::set_image(thumb_w, thumb_h, thumb_pixels.clone(), &fname);
+        sys_overlays::play_ui_chime(2);
+
+        self.shot_toast = Some(ScreenshotToast {
+            path: path.clone(),
+            thumb_w,
+            thumb_h,
+            thumb_pixels,
+            is_recording: false,
+            expires_tick: tick.wrapping_add(500),
+        });
+        self.notify(i18n::tr("Screenshot Saved", "截屏已保存"), &path);
+    }
+
+    fn toggle_screen_recording(&mut self) {
+        let tick = pit::ticks();
+        if self.recorder_active {
+            self.recorder_active = false;
+            if let Some(rec) = self.screen_recorder.take() {
+                let mut blob = Vec::new();
+                blob.extend_from_slice(b"WMOSRLE1");
+                blob.extend_from_slice(&(rec.width() as u32).to_le_bytes());
+                blob.extend_from_slice(&(rec.height() as u32).to_le_bytes());
+                blob.extend_from_slice(&(rec.frame_count() as u32).to_le_bytes());
+                for i in 0..rec.frame_count() {
+                    if let Some(frame) = rec.frame_data(i) {
+                        blob.push(if frame.is_keyframe { 1 } else { 0 });
+                        blob.extend_from_slice(&(frame.data.len() as u32).to_le_bytes());
+                        blob.extend_from_slice(&frame.data);
+                    }
+                }
+                let fname = format!("rec_{}.rle", tick);
+                let path = self.screenshots_save_path(&fname);
+                let _ = fs::write(&path, &blob);
+                self.finder.refresh();
+                let (_, _, thumb_px) = self.capture_fb_rect_rgb(
+                    0,
+                    0,
+                    self.fb.width(),
+                    self.fb.height(),
+                    (self.fb.width() / 128).max(1),
+                );
+                let tw = (self.fb.width() / ((self.fb.width() / 128).max(1))).max(1);
+                let th = (thumb_px.len() / tw).max(1);
+                self.shot_toast = Some(ScreenshotToast {
+                    path: path.clone(),
+                    thumb_w: tw,
+                    thumb_h: th,
+                    thumb_pixels: thumb_px,
+                    is_recording: true,
+                    expires_tick: tick.wrapping_add(500),
+                });
+                self.notify(
+                    i18n::tr("Recording Saved", "录屏已保存"),
+                    &format!("{} ({} frames)", path, rec.frame_count()),
+                );
+            }
+            return;
+        }
+
+        let w = self.fb.width();
+        let h = self.fb.height();
+        let step = ((w / 320).max(h / 200)).max(2);
+        let (rw, rh, first_frame) = self.capture_fb_rect_rgb(0, 0, w, h, step);
+        let mut rec = ScreenRecorder::new(rw, rh);
+        let _ = rec.record_frame(&first_frame);
+        self.screen_recorder = Some(rec);
+        self.recorder_last_tick = tick;
+        self.recorder_active = true;
+        self.notify(
+            i18n::tr("Screen Recording Started", "录屏已开始"),
+            i18n::tr("Click top-right REC pill to stop & save .rle", "点击右上角 REC 胶囊结束并保存"),
+        );
+    }
+
+    fn record_screen_frame_tick(&mut self) {
+        let Some(ref rec_ro) = self.screen_recorder else {
+            self.recorder_active = false;
+            return;
+        };
+        let rw = rec_ro.width();
+        let rh = rec_ro.height();
+        let count = rec_ro.frame_count();
+        if count >= 24 || rw == 0 || rh == 0 {
+            self.toggle_screen_recording();
+            return;
+        }
+        let fb_w = self.fb.width();
+        let fb_h = self.fb.height();
+        let mut frame = Vec::with_capacity(rw * rh);
+        for y in 0..rh {
+            let py = (y * fb_h) / rh;
+            for x in 0..rw {
+                let px = (x * fb_w) / rw;
+                let c = self.fb.get_pixel(px, py);
+                frame.push(((c.r as u32) << 16) | ((c.g as u32) << 8) | (c.b as u32));
+            }
+        }
+        if let Some(ref mut rec) = self.screen_recorder {
+            let _ = rec.record_frame(&frame);
+        }
+    }
+
+    fn recorder_pill_rect(&self) -> (usize, usize, usize, usize) {
+        let w = self.fb.width();
+        (w.saturating_sub(96), MACOS_MENU_BAR_H + 8, 84, 24)
+    }
+
+    fn draw_recorder_pill(&mut self) {
+        let (rx, ry, rw, rh) = self.recorder_pill_rect();
+        let frames = self.screen_recorder.as_ref().map_or(0, |r| r.frame_count());
+        let pulse = (pit::ticks() / 30) % 2 == 0;
+        self.fb.draw_soft_shadow(rx, ry, rw, rh, 12, 8, 3, 108);
+        self.fb
+            .fill_rounded_rect_alpha(rx, ry, rw, rh, 12, Color::rgb(28, 12, 16), 224);
+        self.fb
+            .draw_rounded_rect_outline_alpha(rx, ry, rw, rh, 12, Color::rgb(255, 69, 58), 210);
+        let dot_col = if pulse {
+            Color::rgb(255, 69, 58)
+        } else {
+            Color::rgb(170, 32, 28)
+        };
+        self.fb
+            .fill_rounded_rect(rx + 9, ry + 8, 8, 8, 4, dot_col);
+        let lbl = format!("REC {:02}", frames);
+        ttf::draw_str(&mut self.fb, rx + 22, ry + 5, &lbl, 11, color::WHITE, rw.saturating_sub(26));
+    }
+
+    fn draw_capture_region_overlay(&mut self) {
+        let w = self.fb.width();
+        let h = self.fb.height();
+        let pal = self.theme.palette();
+        self.fb
+            .fill_rect_alpha(0, 0, w, h, Color::rgb(4, 8, 16), 92);
+        if let Some((sx, sy, ex, ey)) = self.capture_region_drag {
+            let (rx, ry, rw, rh) = normalize_rect_pts(sx, sy, ex, ey);
+            if rw >= 4 && rh >= 4 {
+                self.fb
+                    .fill_rounded_rect_alpha(rx, ry, rw, rh, 4, color::WHITE, 28);
+                self.fb
+                    .draw_rounded_rect_outline_alpha(rx, ry, rw, rh, 4, pal.accent_bright, 236);
+                let dim = format!("{}x{}", rw, rh);
+                let bw = 72usize;
+                let bx = rx.min(w.saturating_sub(bw + 4));
+                let by = ry.saturating_sub(24).max(MACOS_MENU_BAR_H + 4);
+                self.fb
+                    .fill_rounded_rect_alpha(bx, by, bw, 20, 6, pal.dock_bg, 224);
+                draw_ttf_centered(&mut self.fb, bx, by + 4, bw, &dim, 10, pal.text_primary);
+            }
+        } else {
+            let bw = 280usize.min(w.saturating_sub(32));
+            let bx = w.saturating_sub(bw) / 2;
+            let by = MACOS_MENU_BAR_H + 20;
+            self.fb
+                .draw_glass_panel(bx, by, bw, 30, 12, pal.dock_bg, 224, color::WHITE, 120, true);
+            draw_ttf_centered(
+                &mut self.fb,
+                bx,
+                by + 8,
+                bw,
+                i18n::tr("Drag region to capture · Esc cancel", "拖选区域截屏 · Esc 取消"),
+                11,
+                pal.text_primary,
+            );
+        }
+    }
+
+    fn shot_toast_rect(&self) -> (usize, usize, usize, usize) {
+        let w = self.fb.width();
+        let h = self.fb.height();
+        let tw = 160usize;
+        let th = 114usize;
+        let bottom_pad = match self.ui_plugin {
+            UiPluginId::MacOs => MACOS_DOCK_AREA_H + 14,
+            UiPluginId::IpadOs => plugin::IPADOS_DOCK_AREA_H + 14,
+            UiPluginId::Classic => plugin::CLASSIC_TASKBAR_H + 14,
+            _ => 24,
+        };
+        let tx = w.saturating_sub(tw + 16);
+        let ty = h.saturating_sub(th + bottom_pad).max(MACOS_MENU_BAR_H + 12);
+        (tx, ty, tw, th)
+    }
+
+    fn draw_shot_toast_overlay(&mut self) {
+        let Some(ref st) = self.shot_toast else {
+            return;
+        };
+        let (tx, ty, tw, th) = self.shot_toast_rect();
+        let pal = self.theme.palette();
+        let is_light = pal.dock_bg.r > 180;
+        let base = st.path.rsplit('/').next().unwrap_or(st.path.as_str());
+        let is_rec = st.is_recording;
+        let img_w = st.thumb_w.max(1);
+        let img_h = st.thumb_h.max(1);
+
+        self.fb.draw_soft_shadow(tx, ty, tw, th, 12, 14, 6, 138);
+        self.fb.draw_glass_panel(
+            tx,
+            ty,
+            tw,
+            th,
+            12,
+            pal.dock_bg,
+            if is_light { 232 } else { 218 },
+            color::WHITE,
+            136,
+            true,
+        );
+
+        let px0 = tx + 8;
+        let py0 = ty + 8;
+        let pw = tw.saturating_sub(16);
+        let ph = 72usize;
+        for dy in 0..ph {
+            let sy = (dy * img_h) / ph;
+            let row_off = sy.min(img_h - 1) * img_w;
+            for dx in 0..pw {
+                let sx = (dx * img_w) / pw;
+                let rgb = st
+                    .thumb_pixels
+                    .get(row_off + sx.min(img_w - 1))
+                    .copied()
+                    .unwrap_or(0);
+                let col = Color::rgb(
+                    ((rgb >> 16) & 0xFF) as u8,
+                    ((rgb >> 8) & 0xFF) as u8,
+                    (rgb & 0xFF) as u8,
+                );
+                self.fb.put_pixel(px0 + dx, py0 + dy, col);
+            }
+        }
+        self.fb
+            .draw_rounded_rect_outline_alpha(px0, py0, pw, ph, 5, color::WHITE, 120);
+        if is_rec {
+            self.fb
+                .fill_rounded_rect(px0 + 4, py0 + 4, 34, 15, 4, Color::rgb(220, 38, 38));
+            draw_ttf_centered(&mut self.fb, px0 + 4, py0 + 6, 34, "RLE", 9, color::WHITE);
+        }
+        ttf::draw_str(
+            &mut self.fb,
+            tx + 10,
+            ty + 85,
+            base,
+            10,
+            pal.text_primary,
+            tw.saturating_sub(20),
+        );
+        ttf::draw_str(
+            &mut self.fb,
+            tx + 10,
+            ty + 98,
+            if is_rec {
+                i18n::tr("Click to open in Finder", "点击在访达中查看")
+            } else {
+                i18n::tr("Click to edit in Paint", "点击在画板中打开")
+            },
+            9,
+            pal.accent_bright,
+            tw.saturating_sub(20),
+        );
+    }
+
+    fn handle_shot_toast_click(&mut self, mx: usize, my: usize) -> bool {
+        let rect = self.shot_toast_rect();
+        if !pt_in_rect(mx, my, rect) {
+            return false;
+        }
+        if let Some(st) = self.shot_toast.take() {
+            if st.is_recording {
+                self.finder.refresh();
+                self.open_and_focus(2);
+            } else {
+                let _ = self.paint.open_file(&st.path);
+                self.open_and_focus(5);
+            }
+        }
+        true
+    }
+
+    // --- Configurable Hot Corners & Screensaver ---
+
+    fn trigger_hot_corner(&mut self, act: HotCornerAction) -> bool {
+        match act {
+            HotCornerAction::None => false,
+            HotCornerAction::MissionControl => {
+                self.toggle_mission_control();
+                true
+            }
+            HotCornerAction::LockScreen => {
+                crate::auth::lock_screen();
+                self.lock_password.clear();
+                self.lock_error = None;
+                true
+            }
+            HotCornerAction::SleepScreensaver => {
+                self.screensaver_active = true;
+                true
+            }
+            HotCornerAction::ShowDesktop => {
+                self.toggle_show_desktop();
+                true
+            }
+        }
+    }
+
+    fn draw_screensaver_overlay(&mut self) {
+        let w = self.fb.width();
+        let h = self.fb.height();
+        let t = pit::ticks();
+        self.fb.fill_rect(0, 0, w, h, Color::rgb(4, 7, 15));
+        for i in 0..36usize {
+            let sx = ((i * 197 + (t as usize / 6) * ((i % 3) + 1)) % w.max(1)).min(w.saturating_sub(1));
+            let sy = ((i * 131 + i * i * 7) % h.max(1)).min(h.saturating_sub(1));
+            let br = if (i + (t as usize / 20)) % 3 == 0 { 220u8 } else { 120u8 };
+            self.fb.fill_rect(sx, sy, 2, 2, Color::rgb(br, br, 255));
+        }
+        let dt = rtc::read();
+        let mut clock = StackBuf::<16>::new();
+        let _ = write!(clock, "{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second);
+        draw_ttf_centered(
+            &mut self.fb,
+            0,
+            h / 2 - 26,
+            w,
+            clock.as_str(),
+            36,
+            Color::rgb(235, 244, 255),
+        );
+        draw_ttf_centered(
+            &mut self.fb,
+            0,
+            h / 2 + 28,
+            w,
+            i18n::tr("WMOS Sleep Screensaver · Click or press any key to wake", "WMOS 休眠屏保 · 点击或按任意键唤醒"),
+            12,
+            Color::rgb(138, 158, 190),
+        );
+    }
+}
+
+#[inline]
+fn hot_corner_name(idx: usize) -> &'static str {
+    match idx {
+        0 => i18n::tr("Top-Left", "左上角"),
+        1 => i18n::tr("Top-Right", "右上角"),
+        2 => i18n::tr("Bottom-Left", "左下角"),
+        _ => i18n::tr("Bottom-Right", "右下角"),
+    }
+}
+
+#[inline]
+fn detect_hot_corner(mx: usize, my: usize, screen_w: usize, screen_h: usize) -> Option<usize> {
+    if screen_w < 32 || screen_h < 32 {
+        return None;
+    }
+    const ZONE: usize = 5;
+    let on_left = mx < ZONE;
+    let on_right = mx >= screen_w.saturating_sub(ZONE);
+    let on_top = my < ZONE;
+    let on_bottom = my >= screen_h.saturating_sub(ZONE);
+    if on_top && on_left {
+        Some(0)
+    } else if on_top && on_right {
+        Some(1)
+    } else if on_bottom && on_left {
+        Some(2)
+    } else if on_bottom && on_right {
+        Some(3)
+    } else {
+        None
+    }
+}
+
+/// Builds the dynamic per-app macOS menu bar items (customizing File/Edit/View by active app).
+fn build_dynamic_macos_menu_entries(
+    mid: usize,
+    active_idx: usize,
+    theme: Theme,
+    ui_plugin: UiPluginId,
+    ime_enabled: bool,
+    mission_control_open: bool,
+    window_tabs_merged: bool,
+) -> Vec<MenuEntry> {
+    let mut out = Vec::new();
+    let e = |label: &'static str,
+             shortcut: &'static str,
+             checked: bool,
+             sep_before: bool,
+             danger: bool,
+             action_id: u16| MenuEntry {
+        label,
+        shortcut,
+        checked,
+        sep_before,
+        danger,
+        action_id,
+    };
+    match mid {
+        0 => {
+            // Apple menu
+            out.push(e(i18n::tr("About This WMOS", "关于本机 WMOS"), "", false, false, false, 100));
+            out.push(e(i18n::tr("System Settings...", "系统设置..."), "", false, true, false, 101));
+            out.push(e(i18n::tr("App Store...", "应用商店..."), "", false, false, false, 102));
+            out.push(e(i18n::tr("Time Machine...", "时间机器..."), "", false, true, false, 103));
+            out.push(e(i18n::tr("Disk Utility...", "磁盘工具..."), "", false, false, false, 104));
+            out.push(e(i18n::tr("Audio Mixer...", "音频混音器..."), "", false, false, false, 105));
+            out.push(e(i18n::tr("Spotlight Search", "聚焦搜索"), "F1", false, true, false, 106));
+            out.push(e(i18n::tr("Launchpad", "启动台"), "F5", false, false, false, 107));
+            out.push(e(i18n::tr("Lock Screen", "锁定屏幕"), "", false, true, false, 108));
+            out.push(e(i18n::tr("Restart...", "重新启动..."), "", false, false, true, 109));
+            out.push(e(i18n::tr("Shut Down...", "关机..."), "", false, false, true, 110));
+        }
+        1 => {
+            // Active App + Apple Suite & Utilities quick launcher
+            out.push(e(i18n::tr("Activity Monitor", "活动监视器"), "", false, false, false, 120));
+            out.push(e(i18n::tr("Mail", "邮件"), "", false, true, false, 121));
+            out.push(e(i18n::tr("Contacts", "通讯录"), "", false, false, false, 122));
+            out.push(e(i18n::tr("Weather", "天气"), "", false, false, false, 123));
+            out.push(e(i18n::tr("Maps", "地图"), "", false, false, false, 124));
+            out.push(e(i18n::tr("Photos", "照片"), "", false, true, false, 125));
+            out.push(e(i18n::tr("Preview / PDF", "预览 / PDF"), "", false, false, false, 126));
+            out.push(e(i18n::tr("Voice Memos", "语音备忘录"), "", false, false, false, 127));
+            out.push(e(i18n::tr("Archive Utility", "归档工具"), "", false, false, false, 128));
+            out.push(e(i18n::tr("Hide Active", "隐藏当前窗口"), "Cmd+H", false, true, false, 129));
+            out.push(e(i18n::tr("Close Window", "关闭窗口"), "Cmd+W", false, false, false, 130));
+        }
+        2 => {
+            // Dynamic per-app File menu
+            match active_idx {
+                2 => {
+                    // Finder
+                    out.push(e(i18n::tr("New Folder", "新建文件夹"), "", false, false, false, 206));
+                    out.push(e(i18n::tr("Open Selected", "打开选中项"), "", false, false, false, 207));
+                    out.push(e(i18n::tr("AirDrop Selected...", "隔空投送选中文件..."), "", false, false, false, 208));
+                }
+                3 => {
+                    // TextEdit
+                    out.push(e(i18n::tr("New Document Tab", "新建文档标签"), "Cmd+N", false, false, false, 202));
+                    out.push(e(i18n::tr("Open File...", "打开文件..."), "Cmd+O", false, false, false, 210));
+                    out.push(e(i18n::tr("Export & Preview PDF", "导出并预览 PDF"), "", false, false, false, 211));
+                }
+                1 => {
+                    // Terminal
+                    out.push(e(i18n::tr("New Terminal", "新建终端"), "Cmd+T", false, false, false, 200));
+                    out.push(e(i18n::tr("Mark Scrollback", "插入终端分隔线"), "", false, false, false, 212));
+                }
+                9 => {
+                    // Browser
+                    out.push(e(i18n::tr("New Browser Tab", "新建浏览器标签"), "Cmd+T", false, false, false, 213));
+                    out.push(e(i18n::tr("Reopen Closed Tab", "恢复关闭的标签"), "", false, false, false, 214));
+                }
+                11 => {
+                    // Media Player
+                    out.push(e(i18n::tr("Refresh Media Library", "刷新媒体库"), "", false, false, false, 215));
+                    out.push(e(i18n::tr("Open Photo Gallery", "打开图库视图"), "", false, false, false, 216));
+                }
+                _ => {
+                    out.push(e(i18n::tr("New Terminal", "新建终端"), "Cmd+T", false, false, false, 200));
+                    out.push(e(i18n::tr("Open Finder", "打开访达"), "", false, false, false, 201));
+                    out.push(e(i18n::tr("New Document", "新建文本文档"), "Cmd+N", false, false, false, 202));
+                }
+            }
+            out.push(e(i18n::tr("Print to PDF...", "打印为 PDF..."), "Ctrl+P", false, true, false, 209));
+            out.push(e(i18n::tr("Screenshot & Record...", "截屏与录屏..."), "C+S+5", false, false, false, 217));
+            out.push(e(i18n::tr("AirDrop Share...", "隔空投送..."), "", false, false, false, 208));
+            out.push(e(i18n::tr("Open Calculator", "打开计算器"), "", false, true, false, 203));
+            out.push(e(i18n::tr("Open Paint", "打开画板"), "", false, false, false, 205));
+            out.push(e(i18n::tr("Open App Store", "打开应用商店"), "", false, false, false, 204));
+        }
+        3 => {
+            // Dynamic Edit menu with global Undo/Redo + Clipboard History + Emoji Picker
+            out.push(e(i18n::tr("Undo", "撤销"), "Ctrl+Z", false, false, false, 300));
+            out.push(e(i18n::tr("Redo", "重做"), "Ctrl+Y", false, false, false, 301));
+            out.push(e(i18n::tr("Copy", "拷贝"), "Cmd+C", false, true, false, 302));
+            out.push(e(i18n::tr("Paste", "粘贴"), "Cmd+V", false, false, false, 303));
+            out.push(e(i18n::tr("Clipboard History...", "剪贴板历史..."), "C+S+V", false, false, false, 304));
+            out.push(e(i18n::tr("Select All", "全选"), "Cmd+A", false, false, false, 305));
+            if active_idx == 2 {
+                out.push(e(i18n::tr("Move to Trash", "移到废纸篓"), "Del", false, true, true, 308));
+            } else if active_idx == 3 {
+                out.push(e(i18n::tr("Find & Replace", "查找与替换"), "Ctrl+F", false, true, false, 309));
+            }
+            out.push(e(i18n::tr("Emoji Picker", "表情符号"), "Ctrl+E", false, true, false, 306));
+            out.push(e(
+                i18n::tr("Pinyin Input", "拼音输入法"),
+                "Ctrl+Spc",
+                ime_enabled,
+                false,
+                false,
+                307,
+            ));
+        }
+        4 => {
+            // Dynamic View menu
+            let mut app_sep = false;
+            match active_idx {
+                9 => {
+                    out.push(e(i18n::tr("Toggle Sidebar", "切换侧边栏"), "", false, false, false, 407));
+                    out.push(e(i18n::tr("Zoom In", "放大网页"), "Ctrl+=", false, false, false, 408));
+                    out.push(e(i18n::tr("Actual Size", "实际大小"), "Ctrl+0", false, false, false, 409));
+                    app_sep = true;
+                }
+                3 => {
+                    out.push(e(i18n::tr("Toggle Line Numbers", "显示行号"), "Ctrl+L", false, false, false, 410));
+                    out.push(e(i18n::tr("Toggle Preview", "切换预览"), "", false, false, false, 411));
+                    app_sep = true;
+                }
+                2 => {
+                    out.push(e(i18n::tr("Refresh Folder", "刷新目录"), "", false, false, false, 412));
+                    app_sep = true;
+                }
+                11 => {
+                    out.push(e(i18n::tr("Media Gallery", "画廊视图"), "", false, false, false, 216));
+                    app_sep = true;
+                }
+                _ => {}
+            }
+            out.push(e(i18n::tr("Theme: Sonoma Dark", "外观: 深色模式"), "", theme == Theme::Dark, app_sep, false, 400));
+            out.push(e(i18n::tr("Theme: Sequoia Light", "外观: 浅色模式"), "", theme == Theme::Light, false, false, 401));
+            out.push(e(i18n::tr("Theme: Ocean", "外观: 深海蓝"), "", theme == Theme::Ocean, false, false, 402));
+            out.push(e(i18n::tr("Theme: Amber", "外观: 琥珀暖"), "", theme == Theme::Amber, false, false, 403));
+            out.push(e(i18n::tr("Next Wallpaper", "切换下一张壁纸"), "", false, true, false, 404));
+            out.push(e(i18n::tr("Show Desktop", "显示桌面"), "F4", false, false, false, 405));
+            out.push(e(i18n::tr("Mission Control", "调度中心"), "F6", mission_control_open, false, false, 406));
+        }
+        5 => {
+            // Window menu (Sequoia 6-Zone Tiling + Center + Merged Tabs)
+            out.push(e(i18n::tr("Minimize", "最小化"), "Cmd+M", false, false, false, 500));
+            out.push(e(i18n::tr("Fill Screen", "铺满屏幕"), "", false, false, false, 501));
+            out.push(e(i18n::tr("Tile Left Half", "左侧半屏"), "", false, true, false, 502));
+            out.push(e(i18n::tr("Tile Right Half", "右侧半屏"), "", false, false, false, 503));
+            out.push(e(i18n::tr("Tile Top-Left", "左上四分之一"), "", false, false, false, 504));
+            out.push(e(i18n::tr("Tile Top-Right", "右上四分之一"), "", false, false, false, 505));
+            out.push(e(i18n::tr("Tile Bottom-Left", "左下四分之一"), "", false, false, false, 506));
+            out.push(e(i18n::tr("Tile Bottom-Right", "右下四分之一"), "", false, false, false, 507));
+            out.push(e(i18n::tr("Center Window", "居中窗口"), "", false, false, false, 508));
+            out.push(e(
+                if window_tabs_merged {
+                    i18n::tr("Split Merged Tabs", "拆分合并标签")
+                } else {
+                    i18n::tr("Merge All Windows", "合并全部窗口")
+                },
+                "",
+                window_tabs_merged,
+                true,
+                false,
+                509,
+            ));
+            out.push(e(i18n::tr("New Workspace Tab", "新建工作区标签"), "C+A+N", false, false, false, 510));
+            out.push(e(i18n::tr("Bring All to Front", "前置全部窗口"), "Alt+Tab", false, true, false, 511));
+        }
+        _ => {
+            // UI Shell & Tools menu (slot 6)
+            out.push(e("macOS Sequoia", "", ui_plugin == UiPluginId::MacOs, false, false, 600));
+            out.push(e("iPadOS 18 Tablet", "", ui_plugin == UiPluginId::IpadOs, false, false, 601));
+            out.push(e("iOS 18 iPhone", "", ui_plugin == UiPluginId::Ios, false, false, 602));
+            out.push(e(i18n::tr("Classic Taskbar", "经典任务栏"), "", ui_plugin == UiPluginId::Classic, true, false, 603));
+            out.push(e(i18n::tr("TTY Console", "全屏终端"), "", ui_plugin == UiPluginId::Terminal, false, false, 604));
+            out.push(e(i18n::tr("Kiosk Signage", "数字标牌"), "", ui_plugin == UiPluginId::Kiosk, false, false, 605));
+            out.push(e(i18n::tr("Screenshot HUD", "截屏控制栏"), "C+S+5", false, true, false, 606));
+            out.push(e(i18n::tr("Audio Mixer", "音频混音器"), "", false, false, false, 607));
+            out.push(e(i18n::tr("Clipboard History", "剪贴板历史"), "C+S+V", false, false, false, 608));
+            out.push(e(i18n::tr("Emoji Picker", "表情符号"), "Ctrl+E", false, false, false, 609));
+        }
+    }
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -11348,7 +14026,7 @@ impl ActivityMonitorState {
         } else {
             let _ = write!(
                 kpi,
-                "WMOS v73.0.0 {} · {}c · {}sw · {:02}:{:02}",
+                "WMOS v74.0.0 {} · {}c · {}sw · {:02}:{:02}",
                 lic.tier.code(),
                 smp_s.online_cpus,
                 pstat.total_switches,
@@ -12397,7 +15075,7 @@ fn render_terminal_prompt_only(
     draw_prompt_line(fb, x, y, max_w, max_y, term, blink_on, pal);
 }
 
-/// Self-test for v73.0.0 Desktop features: Liquid Glass ContextMenu clamping & hit-testing,
+/// Self-test for v74.0.0 Desktop features: Liquid Glass ContextMenu clamping & hit-testing,
 /// Finder file extension associations, and SystemPrefs config round-trip.
 #[allow(dead_code)]
 pub fn desktop_v64_selftest() -> bool {
@@ -12491,7 +15169,7 @@ pub fn desktop_v64_selftest() -> bool {
     }
 }
 
-/// Self-test for v73.0.0 Desktop UX upgrades: Finder `.wapp` classification,
+/// Self-test for v74.0.0 Desktop UX upgrades: Finder `.wapp` classification,
 /// Finder keyboard navigation & live `/` filter, and signed `.wapp` Desktop shortcut pinning.
 #[allow(dead_code)]
 pub fn desktop_v66_ux_selftest() -> bool {
@@ -12648,10 +15326,38 @@ fn compute_resized_rect(
 
 #[inline]
 fn detect_snap_zone(mx: usize, my: usize, screen_w: usize, top_bar_h: usize) -> Option<SnapZone> {
-    if mx <= 14 {
-        Some(SnapZone::Left)
-    } else if mx >= screen_w.saturating_sub(14) {
-        Some(SnapZone::Right)
+    detect_snap_zone_7(mx, my, screen_w, 768, top_bar_h)
+}
+
+#[inline]
+fn detect_snap_zone_7(
+    mx: usize,
+    my: usize,
+    screen_w: usize,
+    screen_h: usize,
+    top_bar_h: usize,
+) -> Option<SnapZone> {
+    let near_left = mx <= 14;
+    let near_right = mx >= screen_w.saturating_sub(14);
+    let near_top_corner = my <= top_bar_h.saturating_add(72);
+    let near_bot_corner = my >= screen_h.saturating_sub(96);
+
+    if near_left {
+        if near_top_corner {
+            Some(SnapZone::TopLeft)
+        } else if near_bot_corner {
+            Some(SnapZone::BottomLeft)
+        } else {
+            Some(SnapZone::Left)
+        }
+    } else if near_right {
+        if near_top_corner {
+            Some(SnapZone::TopRight)
+        } else if near_bot_corner {
+            Some(SnapZone::BottomRight)
+        } else {
+            Some(SnapZone::Right)
+        }
     } else if my <= top_bar_h.saturating_add(6) {
         Some(SnapZone::TopMaximize)
     } else {
@@ -12660,31 +15366,7 @@ fn detect_snap_zone(mx: usize, my: usize, screen_w: usize, top_bar_h: usize) -> 
 }
 
 fn snap_zone_rect(zone: SnapZone, work: (usize, usize, usize, usize)) -> (usize, usize, usize, usize) {
-    let (wx, wy, ww, wh) = work;
-    match zone {
-        SnapZone::Left => {
-            let pad = 6usize;
-            let gap = 6usize;
-            let hw = (ww.saturating_sub(pad * 2 + gap) / 2).max(220);
-            (wx + pad, wy + pad, hw, wh.saturating_sub(pad * 2).max(140))
-        }
-        SnapZone::Right => {
-            let pad = 6usize;
-            let gap = 6usize;
-            let hw = (ww.saturating_sub(pad * 2 + gap) / 2).max(220);
-            let rx = wx + ww.saturating_sub(pad + hw);
-            (rx, wy + pad, hw, wh.saturating_sub(pad * 2).max(140))
-        }
-        SnapZone::TopMaximize => {
-            let pad = 4usize;
-            (
-                wx + pad,
-                wy + pad,
-                ww.saturating_sub(pad * 2).max(220),
-                wh.saturating_sub(pad * 2).max(140),
-            )
-        }
-    }
+    compute_tile_rect(zone.as_tile_zone(), work)
 }
 
 #[inline]
@@ -12712,7 +15394,7 @@ fn cycle_switcher_index(cur: usize, delta: isize, len: usize) -> usize {
     }
 }
 
-/// Self-test for v73.0.0 Apple Sequoia window management, overlays, Spotlight, and 7-slot menu bar.
+/// Self-test for v74.0.0 Apple Sequoia window management, overlays, Spotlight, and 7-slot menu bar.
 #[allow(dead_code)]
 pub fn desktop_apple_v67_selftest() -> bool {
     let work = (0usize, 26usize, 1024usize, 674usize);
@@ -12931,7 +15613,7 @@ fn is_ibeam_in_text_pane(win: &Window, idx: usize, mx: usize, my: usize) -> bool
     }
 }
 
-/// Self-test for WMOS v73.0.0 Apple Golden Master polish:
+/// Self-test for WMOS v74.0.0 Apple Golden Master polish:
 /// iPadOS top-center toast placement, global macOS shortcut routing, `CursorStyle::IBeam`
 /// hit detection, and shell-aware Pinyin IME floating bar bounds.
 #[allow(dead_code)]
@@ -12996,7 +15678,7 @@ pub fn desktop_v68_gm_selftest() -> bool {
     }
 }
 
-/// Self-test for WMOS v73.0.0 Apple Activity Monitor Pro:
+/// Self-test for WMOS v74.0.0 Apple Activity Monitor Pro:
 /// 4-tab switching, rolling 48-sample sparkline ring buffers, merged Ring-3 + Ring-0 process/task
 /// table, and kernel-task Force Quit protection.
 #[allow(dead_code)]
@@ -13106,7 +15788,7 @@ pub fn monitor_v69_selftest() -> bool {
     }
 }
 
-/// Self-test for WMOS v73.0.0 System Default Text Editor Pro desktop, keyboard, shell,
+/// Self-test for WMOS v74.0.0 System Default Text Editor Pro desktop, keyboard, shell,
 /// and chrome integration.
 #[allow(dead_code)]
 pub fn editor_v70_desktop_selftest() -> bool {
@@ -13289,7 +15971,7 @@ fn draw_cc_sun_glyph(fb: &mut Framebuffer, cx: usize, cy: usize, col: Color) {
     }
 }
 
-/// Self-test for WMOS v73.0.0 Apple-Level UI Icon Craft chrome delegations,
+/// Self-test for WMOS v74.0.0 Apple-Level UI Icon Craft chrome delegations,
 /// Trash empty/full states, alias arrow badge, iOS switcher close cross, and Control Center glyphs.
 #[allow(dead_code)]
 pub fn chrome_icons_v71_selftest() -> bool {
@@ -13807,7 +16489,7 @@ fn draw_about_modal_card(
     );
     icons::draw_wmos_emblem(fb, orb_cx.saturating_sub(7), orb_cy.saturating_sub(8), color::WHITE);
 
-    // Bold "WMOS Sequoia" title + "Version 73.0.0 (26M7300)" subtitle
+    // Bold "WMOS Sequoia" title + "Version 74.0.0 (26M7400)" subtitle
     let title = "WMOS Sequoia";
     let tw = ttf::text_width_px(title, 18).min(aw.saturating_sub(24));
     let tx = ax + aw.saturating_sub(tw) / 2;
@@ -13818,7 +16500,7 @@ fn draw_about_modal_card(
         ax + 12,
         ay + 110,
         aw.saturating_sub(24),
-        "Version 73.0.0 (26M7300)",
+        "Version 74.0.0 (26M7400)",
         11,
         pal.text_muted,
     );
@@ -13940,7 +16622,7 @@ fn draw_about_modal_card(
     }
 }
 
-/// Self-test for WMOS v73.0.0 Desktop UX Interactive Polish:
+/// Self-test for WMOS v74.0.0 Desktop UX Interactive Polish:
 /// pure-integer Spotlight calculator, Night Shift + Focus/DND toggle & warm tint,
 /// rubber-band marquee intersection selection, and offscreen `"About This WMOS"` Liquid Glass modal.
 #[allow(dead_code)]
@@ -14047,6 +16729,194 @@ pub fn desktop_ux_v73_selftest() -> bool {
     if spotlight_math_ok && night_dnd_ok && marquee_ok && about_modal_ok {
         crate::serial_println!(
             "[wmos] desktop_ux_v73 selftest ok spotlight_math=ok night_dnd=ok marquee=ok about_modal=ok"
+        );
+        true
+    } else {
+        false
+    }
+}
+
+/// Self-test for WMOS v74.0.0 Window Tiling, Cross-Window Drag & Drop, Rich 20-Slot Clipboard
+/// History, Screenshot/Recorder Capture Flow, Configurable Hot Corners, and Dynamic Per-App Menus.
+#[allow(dead_code)]
+pub fn desktop_ux_v74_selftest() -> bool {
+    // 1. Rich 20-slot pin-preserving system clipboard (Text + Image + FilePaths)
+    let clip_hist_ok = clipboard::clipboard_v74_selftest();
+
+    // 2. 7-zone Sequoia tiling geometry + Center + green-button popover hit-test + tab strip
+    let work = (0usize, 26usize, 1280usize, 706usize);
+    let r_left = compute_tile_rect(TILE_ZONE_LEFT, work);
+    let r_right = compute_tile_rect(TILE_ZONE_RIGHT, work);
+    let r_max = compute_tile_rect(TILE_ZONE_TOP_MAXIMIZE, work);
+    let r_tl = compute_tile_rect(TILE_ZONE_TOP_LEFT, work);
+    let r_tr = compute_tile_rect(TILE_ZONE_TOP_RIGHT, work);
+    let r_bl = compute_tile_rect(TILE_ZONE_BOTTOM_LEFT, work);
+    let r_br = compute_tile_rect(TILE_ZONE_BOTTOM_RIGHT, work);
+    let r_ctr = compute_tile_rect(TILE_ZONE_CENTER, work);
+
+    let zones_ok = r_left.0 + r_left.2 < r_right.0
+        && r_right.0 + r_right.2 <= work.0 + work.2
+        && r_tl.0 == r_bl.0
+        && r_tl.1 + r_tl.3 < r_bl.1
+        && r_tr.0 == r_br.0
+        && r_tr.1 + r_tr.3 < r_br.1
+        && r_tl.0 + r_tl.2 < r_tr.0
+        && r_br.1 + r_br.3 <= work.1 + work.3
+        && r_max.2 > r_left.2
+        && r_ctr.0 > work.0
+        && r_ctr.0 + r_ctr.2 < work.0 + work.2
+        && r_ctr.1 > work.1
+        && r_ctr.1 + r_ctr.3 < work.1 + work.3
+        && detect_snap_zone_7(6, 40, 1280, 800, 26) == Some(SnapZone::TopLeft)
+        && detect_snap_zone_7(1274, 40, 1280, 800, 26) == Some(SnapZone::TopRight)
+        && detect_snap_zone_7(6, 760, 1280, 800, 26) == Some(SnapZone::BottomLeft)
+        && detect_snap_zone_7(1274, 760, 1280, 800, 26) == Some(SnapZone::BottomRight)
+        && detect_snap_zone_7(6, 400, 1280, 800, 26) == Some(SnapZone::Left)
+        && detect_snap_zone_7(1274, 400, 1280, 800, 26) == Some(SnapZone::Right)
+        && detect_snap_zone_7(640, 30, 1280, 800, 26) == Some(SnapZone::TopMaximize);
+
+    let (px, py, pw, ph) = tile_popover_rect(180, 84, 1280, 800);
+    let popover_ok = pw >= 120
+        && ph >= 120
+        && tile_popover_hit_test(180, 84, 1280, 800, px + 24, py + 12) == Some(0)
+        && tile_popover_hit_test(180, 84, 1280, 800, px + 24, py + 12 + 4 * 26) == Some(4)
+        && tile_popover_hit_test(180, 84, 1280, 800, px.saturating_sub(8), py + 12).is_none();
+
+    let tab_win = Window {
+        x: 60,
+        y: 60,
+        w: 420,
+        h: 260,
+        title: "TextEdit",
+        active: true,
+    };
+    let (tsx, tsy, tsw, _tsh) = tab_win.tab_strip_rect();
+    let tabs_ok = tab_win.tab_strip_hit_test(3, tsx + 20, tsy + 10) == Some(TabStripHit::Select(0))
+        && tab_win.tab_strip_hit_test(3, tsx + tsw.saturating_sub(10), tsy + 10)
+            == Some(TabStripHit::AddNew);
+    let tiling_ok = zones_ok && popover_ok && tabs_ok;
+
+    // 3. Cross-window DragDropManager file -> TextEdit / Terminal / Mail / Trash drop routing
+    let mut dnd = DragDropManager::new();
+    let targets = [
+        (DropTarget::TextEdit, "notes.txt"),
+        (DropTarget::Terminal, "/disk/init.sh"),
+        (DropTarget::MailAttachment, "/disk/report.pdf"),
+        (DropTarget::Trash, "tmp/old.log"),
+    ];
+    let mut dnd_ok = !dnd.is_active();
+    for (target, file_path) in targets {
+        dnd.begin_drag(
+            DragPayload {
+                source_win_id: 2,
+                mime_type: String::from("application/x-wmos-path"),
+                data: String::from(file_path).into_bytes(),
+                label: String::from(file_path),
+            },
+            140,
+            140,
+        );
+        dnd.update_cursor(420, 260);
+        if !dnd.is_active() || dnd.cursor_position() != (420, 260) {
+            dnd_ok = false;
+        }
+        match dnd.complete_drop(target.win_id()) {
+            Some(p) => {
+                dnd_ok &= !dnd.is_active()
+                    && dnd.last_drop_target() == Some(target.win_id())
+                    && p.data == file_path.as_bytes();
+            }
+            None => dnd_ok = false,
+        }
+    }
+
+    // 4. BMP24 encode/decode + ScreenRecorder XOR+RLE round-trip
+    let cw = 16usize;
+    let ch = 12usize;
+    let mut f0 = alloc::vec![0x001E_293Bu32; cw * ch];
+    f0[0] = 0x00FF_5F57;
+    f0[cw * ch - 1] = 0x0028_C840;
+    let bmp = productivity::encode_bmp24(&f0, cw, ch);
+    let bmp_ok = match productivity::decode_bmp24(&bmp) {
+        Ok((dw, dh, px)) => dw == cw && dh == ch && px == f0,
+        Err(_) => false,
+    };
+    let mut f1 = f0.clone();
+    f1[5] = 0x003B_82F6;
+    let mut rec = ScreenRecorder::new(cw, ch);
+    let rec_ok = rec.record_frame(&f0).is_ok()
+        && rec.record_frame(&f1).is_ok()
+        && rec.frame_count() == 2
+        && rec.replay_frame(0).ok().as_deref() == Some(f0.as_slice())
+        && rec.replay_frame(1).ok().as_deref() == Some(f1.as_slice());
+
+    // Offscreen smoke render of green-button tile popover & merged tab strip
+    let fw = 240usize;
+    let fh = 200usize;
+    let mut vram = alloc::vec![0u32; fw * fh];
+    let info = crate::boot_info::FramebufferInfo {
+        addr: vram.as_mut_ptr() as *mut u8,
+        width: fw,
+        height: fh,
+        pitch: fw * 4,
+        bpp: 32,
+        red_mask_size: 8,
+        red_mask_shift: 16,
+        green_mask_size: 8,
+        green_mask_shift: 8,
+        blue_mask_size: 8,
+        blue_mask_shift: 0,
+    };
+    let mut off_fb = Framebuffer::new(info);
+    let pal = Theme::Dark.palette();
+    off_fb.clear(Color::rgb(12, 18, 28));
+    draw_tile_popover_menu(&mut off_fb, 40, 20, fw, fh, pal, Some(1), false);
+    let small_w = Window {
+        x: 4,
+        y: 4,
+        w: 220,
+        h: 120,
+        title: "Finder",
+        active: true,
+    };
+    small_w.draw_tab_strip_themed(&mut off_fb, pal, &["Finder", "TextEdit"], 0, Some(1));
+    let capture_hud_ok = bmp_ok && rec_ok;
+
+    // 5. Hot Corners default-disabled cycle + Dynamic Per-App Menu differentiation
+    let mut hc = [HotCornerAction::None; 4];
+    let hc_default_disabled = hc.iter().all(|&a| a == HotCornerAction::None);
+    hc[0] = hc[0].next();
+    let hc_cycle_ok = hc[0] == HotCornerAction::MissionControl
+        && hc[0].next() == HotCornerAction::LockScreen
+        && hc[0].next().next() == HotCornerAction::SleepScreensaver
+        && hc[0].next().next().next() == HotCornerAction::ShowDesktop
+        && hc[0].next().next().next().next() == HotCornerAction::None
+        && detect_hot_corner(1, 1, 1280, 800) == Some(0)
+        && detect_hot_corner(1278, 1, 1280, 800) == Some(1)
+        && detect_hot_corner(1, 798, 1280, 800) == Some(2)
+        && detect_hot_corner(1278, 798, 1280, 800) == Some(3)
+        && detect_hot_corner(640, 400, 1280, 800).is_none();
+
+    let finder_file = build_dynamic_macos_menu_entries(2, 2, Theme::Dark, UiPluginId::MacOs, false, false, false);
+    let text_file = build_dynamic_macos_menu_entries(2, 3, Theme::Dark, UiPluginId::MacOs, false, false, false);
+    let term_file = build_dynamic_macos_menu_entries(2, 1, Theme::Dark, UiPluginId::MacOs, false, false, false);
+    let browser_file = build_dynamic_macos_menu_entries(2, 9, Theme::Dark, UiPluginId::MacOs, false, false, false);
+    let media_file = build_dynamic_macos_menu_entries(2, 11, Theme::Dark, UiPluginId::MacOs, false, false, false);
+    let dynamic_menu_ok = !finder_file.is_empty()
+        && !text_file.is_empty()
+        && !term_file.is_empty()
+        && !browser_file.is_empty()
+        && !media_file.is_empty()
+        && finder_file[0].action_id != text_file[0].action_id
+        && text_file[0].action_id != term_file[0].action_id
+        && term_file[0].action_id != browser_file[0].action_id
+        && browser_file[0].action_id != media_file[0].action_id;
+
+    let hot_corners_ok = hc_default_disabled && hc_cycle_ok && dynamic_menu_ok;
+
+    if clip_hist_ok && tiling_ok && dnd_ok && capture_hud_ok && hot_corners_ok {
+        crate::serial_println!(
+            "[wmos] desktop_ux_v74 selftest ok tiling=ok dnd=ok clip_hist=ok capture_hud=ok hot_corners=ok"
         );
         true
     } else {

@@ -5538,6 +5538,14 @@ pub enum FilesAction {
     InstallPkg(String),
     InstallWapp(String),
     OpenDesktop(String),
+    #[allow(dead_code)]
+    OpenPdf(String),
+    #[allow(dead_code)]
+    OpenArchive(String),
+    #[allow(dead_code)]
+    AirDropFile(String),
+    #[allow(dead_code)]
+    PrintFile(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -5605,6 +5613,7 @@ pub struct FilesApp {
     hover_sidebar: Option<usize>,
     hover_item: Option<usize>,
     hover_crumb: Option<usize>,
+    hover_action_pill: Option<usize>,
     hover_scrollbar: bool,
     status: String,
 }
@@ -5637,11 +5646,46 @@ impl FilesApp {
             hover_sidebar: None,
             hover_item: None,
             hover_crumb: None,
+            hover_action_pill: None,
             hover_scrollbar: false,
             status: String::from("Ready"),
         };
         app.refresh();
         app
+    }
+
+    #[inline]
+    fn is_archive_name(low: &str) -> bool {
+        low.ends_with(".tar")
+            || low.ends_with(".tar.gz")
+            || low.ends_with(".tgz")
+            || low.ends_with(".gz")
+            || low.ends_with(".zip")
+    }
+
+    /// Returns `[(x, y, w, h); 3]` for Finder's compact action pills: `[AirDrop, Print, Archive]`.
+    fn action_pill_rects(
+        ex: usize,
+        ew: usize,
+        crumb_y: usize,
+    ) -> Option<[(usize, usize, usize, usize); 3]> {
+        if ew < 220 {
+            return None;
+        }
+        let y = crumb_y + 2;
+        let h = FINDER_CRUMB_H.saturating_sub(4);
+        let gap = 4usize;
+        let w_arc = 50usize;
+        let w_prt = 40usize;
+        let w_ad = 52usize;
+        let x_arc = ex + ew.saturating_sub(4 + w_arc);
+        let x_prt = x_arc.saturating_sub(gap + w_prt);
+        let x_ad = x_prt.saturating_sub(gap + w_ad);
+        Some([
+            (x_ad, y, w_ad, h),
+            (x_prt, y, w_prt, h),
+            (x_arc, y, w_arc, h),
+        ])
     }
 
     fn item_type_label(item: &FinderItem) -> &'static str {
@@ -5666,6 +5710,8 @@ impl FilesApp {
             "Text"
         } else if low.ends_with(".pdf") {
             "PDF Doc"
+        } else if Self::is_archive_name(&low) {
+            "Archive"
         } else if low.ends_with(".elf") || low.ends_with(".wasm") {
             "Executable"
         } else if low.ends_with(".cfg") || low.ends_with(".json") || low.ends_with(".toml") {
@@ -6022,7 +6068,11 @@ impl FilesApp {
         let segs = self.breadcrumb_segments();
         let mut out = Vec::new();
         let mut cx = ex + 4;
-        let limit = ex + ew.saturating_sub(4);
+        let limit = if let Some([(ad_x, _, _, _), _, _]) = Self::action_pill_rects(ex, ew, 0) {
+            ad_x.saturating_sub(6)
+        } else {
+            ex + ew.saturating_sub(4)
+        };
         for (idx, (lbl, target)) in segs.into_iter().enumerate() {
             if idx > 0 {
                 cx += 12;
@@ -6091,6 +6141,13 @@ impl FilesApp {
         } else {
             None
         };
+        let new_action_pill = if let Some(pills) = Self::action_pill_rects(ex, ew, crumb_y) {
+            pills
+                .iter()
+                .position(|&(px_p, py_p, pw_p, ph_p)| mx >= px_p && mx < px_p + pw_p && my >= py_p && my < py_p + ph_p)
+        } else {
+            None
+        };
         let new_item = self.hit_test_entry(ex, ey, ew, eh, mx, my);
         let area_w = self.list_area_width(ew);
         let new_sbar = area_w >= 24
@@ -6101,10 +6158,12 @@ impl FilesApp {
             && my < ey + eh;
         let changed = new_sb != self.hover_sidebar
             || new_crumb != self.hover_crumb
+            || new_action_pill != self.hover_action_pill
             || new_item != self.hover_item
             || new_sbar != self.hover_scrollbar;
         self.hover_sidebar = new_sb;
         self.hover_crumb = new_crumb;
+        self.hover_action_pill = new_action_pill;
         self.hover_item = new_item;
         self.hover_scrollbar = new_sbar;
         changed
@@ -6113,10 +6172,12 @@ impl FilesApp {
     pub fn clear_hover(&mut self) -> bool {
         let changed = self.hover_sidebar.is_some()
             || self.hover_crumb.is_some()
+            || self.hover_action_pill.is_some()
             || self.hover_item.is_some()
             || self.hover_scrollbar;
         self.hover_sidebar = None;
         self.hover_crumb = None;
+        self.hover_action_pill = None;
         self.hover_item = None;
         self.hover_scrollbar = false;
         changed
@@ -6140,6 +6201,50 @@ impl FilesApp {
 
     pub fn open_selected_action(&mut self) -> (bool, Option<FilesAction>) {
         self.open_selected()
+    }
+
+    #[allow(dead_code)]
+    pub fn airdrop_selected(&mut self) -> (bool, Option<FilesAction>) {
+        if self.cwd == ".Trash" {
+            return (false, None);
+        }
+        let Some(item) = self.selected.and_then(|i| self.entries.get(i)).cloned() else {
+            return (false, None);
+        };
+        if item.is_dir {
+            self.status = String::from("Select a file");
+            return (true, None);
+        }
+        self.status = format!("AirDrop {}", item.name);
+        (true, Some(FilesAction::AirDropFile(item.full_path)))
+    }
+
+    #[allow(dead_code)]
+    pub fn print_selected(&mut self) -> (bool, Option<FilesAction>) {
+        if self.cwd == ".Trash" {
+            return (false, None);
+        }
+        let Some(item) = self.selected.and_then(|i| self.entries.get(i)).cloned() else {
+            return (false, None);
+        };
+        if item.is_dir {
+            self.status = String::from("Select a file");
+            return (true, None);
+        }
+        self.status = format!("Print {}", item.name);
+        (true, Some(FilesAction::PrintFile(item.full_path)))
+    }
+
+    #[allow(dead_code)]
+    pub fn archive_selected(&mut self) -> (bool, Option<FilesAction>) {
+        if self.cwd == ".Trash" {
+            return (false, None);
+        }
+        let Some(item) = self.selected.and_then(|i| self.entries.get(i)).cloned() else {
+            return (false, None);
+        };
+        self.status = format!("Archive {}", item.name);
+        (true, Some(FilesAction::OpenArchive(item.full_path)))
     }
 
     pub fn trash_selected(&mut self) -> bool {
@@ -6310,6 +6415,14 @@ impl FilesApp {
                 if item.name.ends_with(".elf") {
                     self.status = format!("Exec {}", item.name);
                     return (true, Some(FilesAction::ExecElf(item.full_path)));
+                }
+                if low.ends_with(".pdf") {
+                    self.status = format!("Preview {}", item.name);
+                    return (true, Some(FilesAction::OpenPdf(item.full_path)));
+                }
+                if Self::is_archive_name(&low) {
+                    self.status = format!("Archive {}", item.name);
+                    return (true, Some(FilesAction::OpenArchive(item.full_path)));
                 }
                 if crate::gfx::media::is_media_file(&item.full_path) {
                     self.status = format!("Play {}", item.name);
@@ -6872,8 +6985,19 @@ impl FilesApp {
             }
         }
 
-        // Interactive Path Breadcrumb Bar hit test
+        // Interactive Path Breadcrumb Bar & Compact Context Action Pills (`AirDrop` / `Print` / `Archive`)
         if my >= crumb_y && my < crumb_y + FINDER_CRUMB_H && mx >= ex && mx < ex + ew {
+            if let Some(pills) = Self::action_pill_rects(ex, ew, crumb_y) {
+                for (p_idx, &(px_p, py_p, pw_p, ph_p)) in pills.iter().enumerate() {
+                    if mx >= px_p && mx < px_p + pw_p && my >= py_p && my < py_p + ph_p {
+                        return match p_idx {
+                            0 => self.airdrop_selected(),
+                            1 => self.print_selected(),
+                            _ => self.archive_selected(),
+                        };
+                    }
+                }
+            }
             let ranges = self.crumb_hit_ranges(ex, ew);
             for (cx, cw_s, lbl, target) in ranges {
                 if mx >= cx && mx < cx + cw_s {
@@ -7194,6 +7318,56 @@ impl FilesApp {
                     pal.text_muted
                 };
                 ttf::draw_str(fb, cx + 4, crumb_y + 4, lbl, 11, fg, cw_s.saturating_sub(8));
+            }
+            if let Some(pills) = Self::action_pill_rects(ex, ew, crumb_y) {
+                let has_sel_item = self.cwd != ".Trash" && self.selected.and_then(|i| self.entries.get(i)).is_some();
+                let has_sel_file = self.cwd != ".Trash"
+                    && self
+                        .selected
+                        .and_then(|i| self.entries.get(i))
+                        .map_or(false, |it| !it.is_dir);
+                let pill_specs: [(&str, Color, bool); 3] = [
+                    (i18n::tr("AirDrop", "隔空"), Color::rgb(10, 132, 255), has_sel_file),
+                    (i18n::tr("Print", "打印"), Color::rgb(94, 92, 230), has_sel_file),
+                    (i18n::tr("Archive", "归档"), Color::rgb(218, 132, 24), has_sel_item),
+                ];
+                for (p_idx, &(px_p, py_p, pw_p, ph_p)) in pills.iter().enumerate() {
+                    let (lbl, tint, enabled) = pill_specs[p_idx];
+                    let is_hov = enabled && self.hover_action_pill == Some(p_idx);
+                    if enabled {
+                        fb.fill_rounded_rect_alpha(
+                            px_p,
+                            py_p,
+                            pw_p,
+                            ph_p,
+                            5,
+                            tint,
+                            if is_hov { 228 } else if is_light { 36 } else { 54 },
+                        );
+                        fb.draw_rounded_rect_outline_alpha(
+                            px_p,
+                            py_p,
+                            pw_p,
+                            ph_p,
+                            5,
+                            if is_hov { color::WHITE } else { tint },
+                            if is_hov { 145 } else { 150 },
+                        );
+                    } else {
+                        fb.fill_rounded_rect_alpha(px_p, py_p, pw_p, ph_p, 5, pal.text_muted, 20);
+                        fb.draw_rounded_rect_outline_alpha(px_p, py_p, pw_p, ph_p, 5, pal.win_border, 90);
+                    }
+                    let fg_p = if !enabled {
+                        pal.text_muted
+                    } else if is_hov {
+                        color::WHITE
+                    } else if is_light {
+                        tint.darken(24)
+                    } else {
+                        color::WHITE
+                    };
+                    draw_ttf_centered(fb, px_p, py_p, pw_p, ph_p, lbl, 10, fg_p);
+                }
             }
         }
 
@@ -11275,6 +11449,14 @@ pub enum SettingsAction {
     PlayTestChime,
     ToggleNightShift,
     ToggleFocusDnd,
+    #[allow(dead_code)]
+    OpenTimeMachine,
+    #[allow(dead_code)]
+    OpenAudioMixer,
+    #[allow(dead_code)]
+    OpenDiskUtility,
+    #[allow(dead_code)]
+    CycleHotCorner(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -11302,7 +11484,17 @@ const SETTINGS_DISP_THEME_H: usize = 26;
 const SETTINGS_DISP_FORM_HDR_Y: usize = 410;
 const SETTINGS_DISP_FORM_Y: usize = 428;
 const SETTINGS_DISP_FORM_H: usize = 24;
-const SETTINGS_DISP_INFO_Y: usize = 462;
+const SETTINGS_DISP_HOTCORNER_HDR_Y: usize = 462;
+const SETTINGS_DISP_HOTCORNER_Y: usize = 480;
+const SETTINGS_DISP_HOTCORNER_H: usize = 68;
+const SETTINGS_DISP_INFO_Y: usize = 556;
+const SETTINGS_GEN_TOOLS_Y: usize = 234;
+const SETTINGS_GEN_TOOLS_H: usize = 28;
+const SETTINGS_GEN_ACCOUNTS_Y: usize = 270;
+const SETTINGS_GEN_ACCOUNTS_H: usize = 66;
+const SETTINGS_GEN_ABOUT_Y: usize = 344;
+const SETTINGS_SND_MIXER_Y: usize = 148;
+const SETTINGS_SND_MIXER_H: usize = 30;
 
 /// Adaptive Apple System Settings (Sidebar + Search + Grouped Inset Cards + Segmented Storage + Scrolling).
 pub struct SettingsApp {
@@ -11318,6 +11510,7 @@ pub struct SettingsApp {
     hover_pos: Option<(usize, usize)>,
     night_shift_on: bool,
     focus_dnd_on: bool,
+    hot_corners: [u8; 4],
 }
 
 impl SettingsApp {
@@ -11335,6 +11528,7 @@ impl SettingsApp {
             hover_pos: None,
             night_shift_on: false,
             focus_dnd_on: false,
+            hot_corners: [1, 2, 3, 4],
         }
     }
 
@@ -11346,9 +11540,9 @@ impl SettingsApp {
 
     fn tab_keywords(tab: u8) -> &'static str {
         match tab {
-            0 => "display appearance theme wallpaper gallery preview night shift warm focus dnd do not disturb dark light ocean amber brightness ui macos ipad ios form factor fit",
-            1 => "general about storage language locale english chinese touch virtual keyboard vkb continuity handoff ramfs disk",
-            2 => "sound audio volume mute chime brightness display hda ac97 mixer",
+            0 => "display appearance theme wallpaper gallery preview night shift warm focus dnd do not disturb dark light ocean amber brightness ui macos ipad ios form factor fit hot corner corners",
+            1 => "general about storage language locale english chinese touch virtual keyboard vkb continuity handoff ramfs disk utility time machine backup backups accounts users user",
+            2 => "sound audio volume mute chime brightness display hda ac97 mixer output devices",
             3 => "hardware network hostname dns dhcp renew microvm ram http cpu usb nic disk installer",
             _ => "update software ota slot confirm rollback crash dump recovery health",
         }
@@ -11364,11 +11558,52 @@ impl SettingsApp {
 
     fn tab_content_height(tab: u8) -> usize {
         match tab {
-            0 => 486,
-            1 => 318,
-            2 => 168,
+            0 => 582,
+            1 => 420,
+            2 => 192,
             3 => 316,
             _ => 272,
+        }
+    }
+
+    fn display_hot_corner_rect(px: usize, pw: usize, idx: usize) -> (usize, usize, usize, usize) {
+        let pad = 8usize;
+        let gap_x = 8usize;
+        let gap_y = 6usize;
+        let pill_w = pw.saturating_sub(pad * 2 + gap_x) / 2;
+        let pill_h = 23usize;
+        let col = idx & 1;
+        let row = (idx >> 1) & 1;
+        let x0 = px + pad + col * (pill_w + gap_x);
+        let rel_y = SETTINGS_DISP_HOTCORNER_Y + 8 + row * (pill_h + gap_y);
+        (x0, rel_y, pill_w, pill_h)
+    }
+
+    fn general_storage_tool_rects(
+        px: usize,
+        pw: usize,
+    ) -> ((usize, usize, usize, usize), (usize, usize, usize, usize)) {
+        let gap = 8usize;
+        let left_w = pw.saturating_sub(gap) / 2;
+        let right_w = pw.saturating_sub(left_w + gap);
+        (
+            (px, SETTINGS_GEN_TOOLS_Y, left_w, SETTINGS_GEN_TOOLS_H),
+            (px + left_w + gap, SETTINGS_GEN_TOOLS_Y, right_w, SETTINGS_GEN_TOOLS_H),
+        )
+    }
+
+    fn sound_mixer_btn_rect(px: usize, pw: usize) -> (usize, usize, usize, usize) {
+        (px, SETTINGS_SND_MIXER_Y, pw, SETTINGS_SND_MIXER_H)
+    }
+
+    fn hot_corner_action_label(mode: u8) -> &'static str {
+        match mode % 6 {
+            0 => i18n::tr("Off", "关闭"),
+            1 => i18n::tr("Mission Ctrl", "调度中心"),
+            2 => i18n::tr("Desktop", "显示桌面"),
+            3 => i18n::tr("Spotlight", "聚焦搜索"),
+            4 => i18n::tr("Lock Screen", "锁定屏幕"),
+            _ => i18n::tr("Screenshot", "屏幕截图"),
         }
     }
 
@@ -11933,9 +12168,18 @@ impl SettingsApp {
                         }
                     }
                 }
+
+                // 8. Hot Corners Interactive 4-Corner Pill Matrix (`TL`, `TR`, `BL`, `BR`)
+                for idx in 0..4usize {
+                    let (hx, hry, hw, hh) = Self::display_hot_corner_rect(px, pw, idx);
+                    if mx >= hx && mx < hx + hw && ly >= hry && ly < hry + hh {
+                        self.hot_corners[idx] = (self.hot_corners[idx] + 1) % 6;
+                        return Some(SettingsAction::CycleHotCorner(idx));
+                    }
+                }
             }
             1 => {
-                // Tab 1: General, Language, Touch Keyboard, Apple Continuity & Storage Breakdown
+                // Tab 1: General, Language, Touch Keyboard, Apple Continuity, Storage Tools & Accounts
                 if ly >= 24 && ly < 52 {
                     return Some(SettingsAction::ToggleLocale);
                 }
@@ -11945,9 +12189,17 @@ impl SettingsApp {
                 if ly >= 96 && ly < 124 {
                     return Some(SettingsAction::ToggleContinuity);
                 }
+                let ((du_x, du_ry, du_w, du_h), (tm_x, tm_ry, tm_w, tm_h)) =
+                    Self::general_storage_tool_rects(px, pw);
+                if mx >= du_x && mx < du_x + du_w && ly >= du_ry && ly < du_ry + du_h {
+                    return Some(SettingsAction::OpenDiskUtility);
+                }
+                if mx >= tm_x && mx < tm_x + tm_w && ly >= tm_ry && ly < tm_ry + tm_h {
+                    return Some(SettingsAction::OpenTimeMachine);
+                }
             }
             2 => {
-                // Tab 2: Sound (Intel HDA Volume / Mute / Test Chime) & Display Brightness
+                // Tab 2: Sound (Intel HDA Volume / Mute / Test Chime / Pro Mixer) & Display Brightness
                 if ly >= 28 && ly < 56 {
                     let bar_x = px + 56;
                     let bar_w = pw.saturating_sub(104).max(40);
@@ -11973,6 +12225,10 @@ impl SettingsApp {
                         let pct = (40 + ((rel * 60) / bar_w)).clamp(40, 100) as u8;
                         return Some(SettingsAction::SetBrightness(pct));
                     }
+                }
+                let (mx_x, mx_ry, mx_w, mx_h) = Self::sound_mixer_btn_rect(px, pw);
+                if mx >= mx_x && mx < mx_x + mx_w && ly >= mx_ry && ly < mx_ry + mx_h {
+                    return Some(SettingsAction::OpenAudioMixer);
                 }
             }
             3 => {
@@ -12162,7 +12418,7 @@ impl SettingsApp {
                 ox + 14,
                 oy + ch.saturating_sub(22),
                 110,
-                "WMOS v73.0.0",
+                "WMOS v74.0.0",
                 pal.text_muted,
                 None,
             );
@@ -12784,7 +13040,103 @@ impl SettingsApp {
                     }
                 }
 
-                // 6. Live Display Status Footer
+                // 6. Hot Corners Interactive 4-Corner Pill Matrix (`TL`, `TR`, `BL`, `BR`)
+                if let Some(y) = vis_y(SETTINGS_DISP_HOTCORNER_HDR_Y, 14) {
+                    ttf::draw_str(
+                        fb,
+                        px,
+                        y,
+                        i18n::tr("Hot Corners (Click Corner to Cycle Action)", "触发角 (点击屏幕四角切换快捷操作)"),
+                        11,
+                        pal.text_primary,
+                        pw,
+                    );
+                }
+                if let Some(hc_y) = vis_y(SETTINGS_DISP_HOTCORNER_Y, SETTINGS_DISP_HOTCORNER_H) {
+                    fb.fill_rounded_rect(px, hc_y, pw, SETTINGS_DISP_HOTCORNER_H, 8, card_bg);
+                    fb.draw_rounded_rect_outline(px, hc_y, pw, SETTINGS_DISP_HOTCORNER_H, 8, pal.win_border);
+                    const CORNER_TAGS: [&str; 4] = ["TL", "TR", "BL", "BR"];
+                    for idx in 0..4usize {
+                        let (hx, hry, hw, hh) = Self::display_hot_corner_rect(px, pw, idx);
+                        let hy = hc_y + (hry - SETTINGS_DISP_HOTCORNER_Y);
+                        let active = self.hot_corners[idx] % 6 != 0;
+                        let hov = self.is_hovered(hx, hy, hw, hh);
+                        let pill_bg = if hov {
+                            pal.accent
+                        } else if active {
+                            if is_light {
+                                Color::rgb(228, 238, 254)
+                            } else {
+                                Color::rgb(42, 54, 78)
+                            }
+                        } else if is_light {
+                            Color::rgb(236, 240, 246)
+                        } else {
+                            Color::rgb(30, 35, 48)
+                        };
+                        fb.fill_rounded_rect(hx, hy, hw, hh, 6, pill_bg);
+                        fb.draw_rounded_rect_outline_alpha(
+                            hx,
+                            hy,
+                            hw,
+                            hh,
+                            6,
+                            if hov {
+                                color::WHITE
+                            } else if active {
+                                pal.accent_bright
+                            } else {
+                                pal.win_border
+                            },
+                            if hov || active { 180 } else { 140 },
+                        );
+                        let badge_bg = if hov {
+                            color::WHITE
+                        } else if active {
+                            pal.accent
+                        } else {
+                            pal.text_muted
+                        };
+                        fb.fill_rounded_rect_alpha(
+                            hx + 4,
+                            hy + 4,
+                            22,
+                            hh.saturating_sub(8),
+                            4,
+                            badge_bg,
+                            if hov { 52 } else { 220 },
+                        );
+                        draw_ttf_centered(
+                            fb,
+                            hx + 4,
+                            hy + 4,
+                            22,
+                            hh.saturating_sub(8),
+                            CORNER_TAGS[idx],
+                            10,
+                            color::WHITE,
+                        );
+                        let act_lbl = Self::hot_corner_action_label(self.hot_corners[idx]);
+                        let lbl_fg = if hov {
+                            color::WHITE
+                        } else if active {
+                            pal.text_primary
+                        } else {
+                            pal.text_muted
+                        };
+                        ttf::draw_str(
+                            fb,
+                            hx + 30,
+                            hy + 5,
+                            act_lbl,
+                            11,
+                            lbl_fg,
+                            hw.saturating_sub(36),
+                        );
+                    }
+                }
+
+                // 7. Live Display Status Footer
                 if let Some(info_y) = vis_y(SETTINGS_DISP_INFO_Y, 16) {
                     let res_s = format!(
                         "Display: {}x{} ({}) | UI: {} ({})",
@@ -12908,13 +13260,127 @@ impl SettingsApp {
                     }
                 }
 
+                // Storage & System Pro Action Buttons (`Disk Utility...` & `Time Machine Backups...`)
+                if let Some(tools_y) = vis_y(SETTINGS_GEN_TOOLS_Y, SETTINGS_GEN_TOOLS_H) {
+                    let ((du_x, _, du_w, du_h), (tm_x, _, tm_w, tm_h)) =
+                        Self::general_storage_tool_rects(px, pw);
+                    let du_hov = self.is_hovered(du_x, tools_y, du_w, du_h);
+                    fb.fill_rounded_rect(
+                        du_x,
+                        tools_y,
+                        du_w,
+                        du_h,
+                        8,
+                        if du_hov { pal.accent } else { card_bg },
+                    );
+                    fb.draw_rounded_rect_outline(
+                        du_x,
+                        tools_y,
+                        du_w,
+                        du_h,
+                        8,
+                        if du_hov { pal.accent_bright } else { pal.win_border },
+                    );
+                    if du_w >= 44 {
+                        icons::draw_suite_icon_aa(fb, du_x + 6, tools_y + 6, 16, 7);
+                        ttf::draw_str(
+                            fb,
+                            du_x + 26,
+                            tools_y + 8,
+                            i18n::tr("Disk Utility...", "磁盘工具..."),
+                            11,
+                            if du_hov { color::WHITE } else { pal.text_primary },
+                            du_w.saturating_sub(32),
+                        );
+                    }
+
+                    let tm_hov = self.is_hovered(tm_x, tools_y, tm_w, tm_h);
+                    fb.fill_rounded_rect(
+                        tm_x,
+                        tools_y,
+                        tm_w,
+                        tm_h,
+                        8,
+                        if tm_hov { Color::rgb(16, 152, 134) } else { card_bg },
+                    );
+                    fb.draw_rounded_rect_outline(
+                        tm_x,
+                        tools_y,
+                        tm_w,
+                        tm_h,
+                        8,
+                        if tm_hov { Color::rgb(46, 214, 168) } else { pal.win_border },
+                    );
+                    if tm_w >= 44 {
+                        icons::draw_suite_icon_aa(fb, tm_x + 6, tools_y + 6, 16, 8);
+                        ttf::draw_str(
+                            fb,
+                            tm_x + 26,
+                            tools_y + 8,
+                            i18n::tr("Time Machine Backups...", "时间机器备份..."),
+                            11,
+                            if tm_hov { color::WHITE } else { pal.text_primary },
+                            tm_w.saturating_sub(32),
+                        );
+                    }
+                }
+
+                // Live Accounts & Users Summary Card (`crate::auth::list_users()`)
+                if let Some(acc_y) = vis_y(SETTINGS_GEN_ACCOUNTS_Y, SETTINGS_GEN_ACCOUNTS_H) {
+                    let cur_u = crate::auth::current_user();
+                    let users = crate::auth::list_users();
+                    fb.fill_rounded_rect(px, acc_y, pw, SETTINGS_GEN_ACCOUNTS_H, 8, card_bg);
+                    fb.draw_rounded_rect_outline(px, acc_y, pw, SETTINGS_GEN_ACCOUNTS_H, 8, pal.win_border);
+                    let av_cx = (px + 22) as isize * 2;
+                    let av_cy = (acc_y + 24) as isize * 2;
+                    fb.draw_circle_shaded_aa(
+                        av_cx,
+                        av_cy,
+                        24,
+                        Color::rgb(98, 186, 255),
+                        Color::rgb(10, 132, 255),
+                        Color::rgb(18, 76, 198),
+                        255,
+                    );
+                    let initial = cur_u
+                        .username
+                        .chars()
+                        .next()
+                        .map(|c| c.to_ascii_uppercase())
+                        .unwrap_or('U');
+                    let mut init_buf = [0u8; 4];
+                    let init_s = initial.encode_utf8(&mut init_buf);
+                    draw_ttf_centered(fb, px + 10, acc_y + 12, 24, 24, init_s, 12, color::WHITE);
+
+                    let role_s = if cur_u.is_admin { "Admin" } else { "Standard" };
+                    let cur_hdr = format!(
+                        "{} (uid {} · {})",
+                        cur_u.username, cur_u.uid, role_s
+                    );
+                    ttf::draw_str(fb, px + 42, acc_y + 9, &cur_hdr, 12, pal.text_primary, pw.saturating_sub(50));
+                    let home_line = format!("Home: {} · Active Session", cur_u.home);
+                    ttf::draw_str(fb, px + 42, acc_y + 25, &home_line, 10, pal.accent_bright, pw.saturating_sub(50));
+
+                    let mut u_list = format!("{} ({}): ", i18n::tr("Accounts", "系统账户"), users.len());
+                    for (ui, u) in users.iter().enumerate() {
+                        if ui > 0 {
+                            u_list.push_str(", ");
+                        }
+                        u_list.push_str(&u.username);
+                        if u.is_admin {
+                            u_list.push_str("[admin]");
+                        }
+                    }
+                    ttf::draw_str(fb, px + 10, acc_y + 46, &u_list, 10, pal.text_muted, pw.saturating_sub(20));
+                }
+
                 // About System Card
-                if let Some(about_y) = vis_y(236, 66) {
+                if let Some(about_y) = vis_y(SETTINGS_GEN_ABOUT_Y, 66) {
                     let lic = license::info();
                     fb.fill_rounded_rect(px, about_y, pw, 66, 8, card_bg);
                     fb.draw_rounded_rect_outline(px, about_y, pw, 66, 8, pal.win_border);
                     let l1 = format!(
-                        "WMOS v73.0.0 Unified OS | {}x{} ({})",
+                        "WMOS v74.0.0 Unified OS | {}x{} ({})",
                         fb.width(),
                         fb.height(),
                         fb.resolution_tier()
@@ -12975,6 +13441,45 @@ impl SettingsApp {
                     fb.draw_apple_slider(bar_x, y + 7, bar_w, lum_norm, Color::rgb(250, 198, 24), lum_hov, !is_light);
                     let bl = format!("{}%", brightness_pct);
                     fb.draw_str_clipped(bar_x + bar_w + 8, y + 10, 36, &bl, pal.text_primary, None);
+                }
+                if let Some(mx_y) = vis_y(SETTINGS_SND_MIXER_Y, SETTINGS_SND_MIXER_H) {
+                    let (mx_x, _, mx_w, mx_h) = Self::sound_mixer_btn_rect(px, pw);
+                    let mx_hov = self.is_hovered(mx_x, mx_y, mx_w, mx_h);
+                    fb.fill_rounded_rect(
+                        mx_x,
+                        mx_y,
+                        mx_w,
+                        mx_h,
+                        8,
+                        if mx_hov { pal.accent } else { card_bg },
+                    );
+                    fb.draw_rounded_rect_outline(
+                        mx_x,
+                        mx_y,
+                        mx_w,
+                        mx_h,
+                        8,
+                        if mx_hov { pal.accent_bright } else { pal.win_border },
+                    );
+                    icons::draw_suite_icon_aa(fb, mx_x + 8, mx_y + 7, 16, 6);
+                    ttf::draw_str(
+                        fb,
+                        mx_x + 30,
+                        mx_y + 8,
+                        i18n::tr("Sound Mixer & Output Devices...", "声音混音器与输出设备..."),
+                        12,
+                        if mx_hov { color::WHITE } else { pal.text_primary },
+                        mx_w.saturating_sub(54),
+                    );
+                    ttf::draw_str(
+                        fb,
+                        mx_x + mx_w.saturating_sub(18),
+                        mx_y + 8,
+                        ">",
+                        12,
+                        if mx_hov { color::WHITE } else { pal.text_muted },
+                        14,
+                    );
                 }
             }
             3 => {
@@ -13219,7 +13724,7 @@ impl SettingsApp {
     }
 }
 
-/// Aggregated v73.0.0 Apple Sequoia Core Productivity Suite Pro self-test.
+/// Aggregated v74.0.0 Apple Sequoia Core Productivity Suite Pro self-test.
 /// Verifies CalculatorApp (fixed-point decimal, unary %, Sci sqrt, Prog hex, History tape),
 /// NotepadApp (Find & Replace + Markdown checklist toggle + Smart Enter),
 /// FilesApp (Name/Size/Type sorting + Quick Look toggle),
@@ -13399,7 +13904,7 @@ pub fn productivity_apps_v69_selftest() -> bool {
     true
 }
 
-/// Built-in verification for WMOS v73.0.0 System Default Text Editor Pro (`NotepadApp`).
+/// Built-in verification for WMOS v74.0.0 System Default Text Editor Pro (`NotepadApp`).
 #[allow(dead_code)]
 pub fn text_editor_v70_selftest() -> bool {
     use crate::boot_info::FramebufferInfo;
@@ -13730,7 +14235,7 @@ pub fn text_editor_v70_selftest() -> bool {
     true
 }
 
-/// Built-in verification for WMOS v73.0.0 Settings Gallery Pro, Display Toggles & App Focus UX Polish.
+/// Built-in verification for WMOS v74.0.0 Settings Gallery Pro, Display Toggles & App Focus UX Polish.
 #[allow(dead_code)]
 pub fn apps_v73_selftest() -> bool {
     use crate::boot_info::FramebufferInfo;
@@ -14004,6 +14509,315 @@ pub fn apps_v73_selftest() -> bool {
 
     crate::serial_println!(
         "[wmos] apps_v73 selftest ok gallery=ok display_toggles=ok focus_ux=ok"
+    );
+    true
+}
+
+/// Built-in verification for WMOS v74.0.0 Suite SDF Icons, Finder PDF/Archive/AirDrop/Print
+/// integration, Settings Pro panels (Audio Mixer, Disk Utility, Time Machine, Hot Corners,
+/// live Auth accounts), and dynamic per-app macOS Menu Bar metadata.
+#[allow(dead_code)]
+pub fn apps_integration_v74_selftest() -> bool {
+    use crate::boot_info::FramebufferInfo;
+
+    let make_info = |fw: usize, fh: usize, ptr: *mut u8| FramebufferInfo {
+        addr: ptr,
+        width: fw,
+        height: fh,
+        pitch: fw * 4,
+        bpp: 32,
+        red_mask_size: 8,
+        red_mask_shift: 16,
+        green_mask_size: 8,
+        green_mask_shift: 8,
+        blue_mask_size: 8,
+        blue_mask_shift: 0,
+    };
+
+    // 1. Verify all 12 `icons::draw_suite_icon_aa` icons at 32px & 48px render distinct non-blank pixels
+    let suite_icons_ok = {
+        let fw = 64usize;
+        let fh = 64usize;
+        let mut vram = alloc::vec![0u32; fw * fh];
+        let info = make_info(fw, fh, vram.as_mut_ptr() as *mut u8);
+        let mut fb = Framebuffer::new(info);
+        let bg = Color::rgb(18, 28, 46);
+        let bg_raw = bg.pack(&info);
+
+        let measure = |f: &Framebuffer, ox: usize, oy: usize, sz: usize| -> (u64, usize, usize) {
+            let mut hash: u64 = 0xCBF2_9CE4_8422_2325;
+            let mut changed = 0usize;
+            let mut seen: Vec<u32> = Vec::new();
+            for py in oy..(oy + sz) {
+                for px in ox..(ox + sz) {
+                    let raw = f.get_pixel_raw(px, py);
+                    if raw != bg_raw {
+                        changed += 1;
+                    }
+                    hash ^= raw as u64;
+                    hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+                    if seen.len() < 16 && !seen.contains(&raw) {
+                        seen.push(raw);
+                    }
+                }
+            }
+            (hash, changed, seen.len())
+        };
+
+        let mut hashes_32 = [0u64; 12];
+        let mut hashes_48 = [0u64; 12];
+        let mut all_valid = true;
+
+        for kind in 0..12u8 {
+            fb.clear(bg);
+            icons::draw_suite_icon_aa(&mut fb, 16, 16, 32, kind);
+            let (h32, ch32, d32) = measure(&fb, 16, 16, 32);
+            if ch32 < 400 || d32 < 6 {
+                all_valid = false;
+                break;
+            }
+            hashes_32[kind as usize] = h32;
+
+            fb.clear(bg);
+            icons::draw_suite_icon_aa(&mut fb, 8, 8, 48, kind);
+            let (h48, ch48, d48) = measure(&fb, 8, 8, 48);
+            if ch48 < 900 || d48 < 8 {
+                all_valid = false;
+                break;
+            }
+            hashes_48[kind as usize] = h48;
+        }
+
+        // Edge-size & out-of-range kind safety checks (zero panics)
+        icons::draw_suite_icon_aa(&mut fb, 0, 0, 0, 0);
+        icons::draw_suite_icon_aa(&mut fb, 0, 0, 4, 3);
+        icons::draw_suite_icon_aa(&mut fb, 4, 4, 8, 11);
+        icons::draw_suite_icon_aa(&mut fb, 8, 8, 32, 99);
+
+        let mut unique_ok = true;
+        for i in 0..12usize {
+            for j in (i + 1)..12usize {
+                if hashes_32[i] == hashes_32[j] || hashes_48[i] == hashes_48[j] {
+                    unique_ok = false;
+                }
+            }
+        }
+        all_valid && unique_ok
+    };
+    if !suite_icons_ok {
+        crate::serial_println!("[wmos] apps_integration_v74 selftest fail: suite_icons");
+        return false;
+    }
+
+    // 2. Verify Finder `.pdf` -> OpenPdf, `.tar`/`.tar.gz`/`.tgz`/`.gz`/`.zip` -> OpenArchive,
+    //    plus AirDrop / Print / Archive toolbar pill hit-testing & dispatch
+    let finder_ok = {
+        const TEST_DIR: &str = "tmp/.v74_finder_int";
+        const FILES: [&str; 6] = [
+            "tmp/.v74_finder_int/spec.pdf",
+            "tmp/.v74_finder_int/pkg.tar",
+            "tmp/.v74_finder_int/src.tar.gz",
+            "tmp/.v74_finder_int/bak.tgz",
+            "tmp/.v74_finder_int/log.gz",
+            "tmp/.v74_finder_int/docs.zip",
+        ];
+        let _ = fs::mkdir("tmp");
+        let _ = fs::mkdir(TEST_DIR);
+        for &p in &FILES {
+            let _ = fs::write(p, b"WMOS-V74-TEST");
+        }
+
+        let mut finder = FilesApp::new();
+        finder.navigate_to(TEST_DIR);
+
+        let open_by_name = |f: &mut FilesApp, leaf: &str| -> Option<FilesAction> {
+            let pos = f.entries.iter().position(|e| e.name == leaf)?;
+            f.selected = Some(pos);
+            f.handle_key_action(KeyEvent::Enter).1
+        };
+
+        let pdf_ok = matches!(
+            open_by_name(&mut finder, "spec.pdf"),
+            Some(FilesAction::OpenPdf(ref p)) if p.ends_with("spec.pdf")
+        );
+        let tar_ok = matches!(
+            open_by_name(&mut finder, "pkg.tar"),
+            Some(FilesAction::OpenArchive(ref p)) if p.ends_with("pkg.tar")
+        );
+        let targz_ok = matches!(
+            open_by_name(&mut finder, "src.tar.gz"),
+            Some(FilesAction::OpenArchive(ref p)) if p.ends_with("src.tar.gz")
+        );
+        let tgz_ok = matches!(
+            open_by_name(&mut finder, "bak.tgz"),
+            Some(FilesAction::OpenArchive(ref p)) if p.ends_with("bak.tgz")
+        );
+        let gz_ok = matches!(
+            open_by_name(&mut finder, "log.gz"),
+            Some(FilesAction::OpenArchive(ref p)) if p.ends_with("log.gz")
+        );
+        let zip_ok = matches!(
+            open_by_name(&mut finder, "docs.zip"),
+            Some(FilesAction::OpenArchive(ref p)) if p.ends_with("docs.zip")
+        );
+
+        let fw = 520usize;
+        let fh = 380usize;
+        let mut vram = alloc::vec![0u32; fw * fh];
+        let info = make_info(fw, fh, vram.as_mut_ptr() as *mut u8);
+        let mut fb = Framebuffer::new(info);
+        let fwin = Window {
+            x: 8,
+            y: 8,
+            w: 500,
+            h: 360,
+            title: "Finder",
+            active: true,
+        };
+        if let Some(pos) = finder.entries.iter().position(|e| e.name == "spec.pdf") {
+            finder.selected = Some(pos);
+        }
+        finder.render(&mut fb, &fwin, Theme::Dark.palette());
+
+        let (_, _, _, _, ex, ew, crumb_y, _, _, _, _) = FilesApp::layout_rects(&fwin);
+        let pills_ok = if let Some(pills) = FilesApp::action_pill_rects(ex, ew, crumb_y) {
+            let (ad_x, ad_y, ad_w, ad_h) = pills[0];
+            let (pr_x, pr_y, pr_w, pr_h) = pills[1];
+            let (ar_x, ar_y, ar_w, ar_h) = pills[2];
+            let ad_act = finder.handle_mouse(&fwin, ad_x + ad_w / 2, ad_y + ad_h / 2, true).1;
+            let pr_act = finder.handle_mouse(&fwin, pr_x + pr_w / 2, pr_y + pr_h / 2, true).1;
+            let ar_act = finder.handle_mouse(&fwin, ar_x + ar_w / 2, ar_y + ar_h / 2, true).1;
+            matches!(ad_act, Some(FilesAction::AirDropFile(ref p)) if p.ends_with("spec.pdf"))
+                && matches!(pr_act, Some(FilesAction::PrintFile(ref p)) if p.ends_with("spec.pdf"))
+                && matches!(ar_act, Some(FilesAction::OpenArchive(ref p)) if p.ends_with("spec.pdf"))
+        } else {
+            false
+        };
+
+        for &p in &FILES {
+            let _ = fs::remove(p);
+        }
+        let _ = fs::rmdir(TEST_DIR);
+
+        pdf_ok && tar_ok && targz_ok && tgz_ok && gz_ok && zip_ok && pills_ok
+    };
+    if !finder_ok {
+        crate::serial_println!("[wmos] apps_integration_v74 selftest fail: finder_archive_pdf");
+        return false;
+    }
+
+    // 3. Verify Settings emits OpenTimeMachine, OpenAudioMixer, OpenDiskUtility, CycleHotCorner(0..4)
+    //    and renders live `crate::auth::list_users()` accounts summary cleanly
+    let settings_ok = {
+        let fw = 520usize;
+        let fh = 420usize;
+        let mut vram = alloc::vec![0u32; fw * fh];
+        let info = make_info(fw, fh, vram.as_mut_ptr() as *mut u8);
+        let mut fb = Framebuffer::new(info);
+        let swin = Window {
+            x: 8,
+            y: 8,
+            w: 500,
+            h: 400,
+            title: "System Settings",
+            active: true,
+        };
+        let (_, _, _, _, _, px, py, pw) = SettingsApp::content_geom(&swin);
+        let mut settings = SettingsApp::new();
+
+        // Tab 0: scroll to Hot Corners and verify CycleHotCorner(0..4)
+        settings.tab = 0;
+        settings.scroll_y = 220;
+        settings.render(
+            &mut fb,
+            &swin,
+            UiPluginId::MacOs,
+            Theme::Dark,
+            Theme::Dark.palette(),
+            90,
+            false,
+            true,
+        );
+        let cur_s0 = settings.scroll_y.min(settings.max_scroll.get());
+        let mut hc_ok = true;
+        for idx in 0..4usize {
+            let (hx, hry, hw, hh) = SettingsApp::display_hot_corner_rect(px, pw, idx);
+            let click_y = py + (hry + hh / 2).saturating_sub(cur_s0);
+            let act = settings.handle_mouse(&swin, hx + hw / 2, click_y, true);
+            if act != Some(SettingsAction::CycleHotCorner(idx)) {
+                hc_ok = false;
+                break;
+            }
+        }
+
+        // Tab 1: General / Storage -> OpenDiskUtility & OpenTimeMachine + live auth::list_users()
+        settings.tab = 1;
+        settings.scroll_y = 0;
+        settings.render(
+            &mut fb,
+            &swin,
+            UiPluginId::MacOs,
+            Theme::Light,
+            Theme::Light.palette(),
+            90,
+            false,
+            true,
+        );
+        let users_ok = !crate::auth::list_users().is_empty();
+        let ((du_x, du_ry, du_w, du_h), (tm_x, tm_ry, tm_w, tm_h)) =
+            SettingsApp::general_storage_tool_rects(px, pw);
+        let du_act = settings.handle_mouse(&swin, du_x + du_w / 2, py + du_ry + du_h / 2, true);
+        let tm_act = settings.handle_mouse(&swin, tm_x + tm_w / 2, py + tm_ry + tm_h / 2, true);
+
+        // Tab 2: Sound -> OpenAudioMixer
+        settings.tab = 2;
+        settings.scroll_y = 0;
+        settings.render(
+            &mut fb,
+            &swin,
+            UiPluginId::MacOs,
+            Theme::Dark,
+            Theme::Dark.palette(),
+            90,
+            false,
+            true,
+        );
+        let (mx_x, mx_ry, mx_w, mx_h) = SettingsApp::sound_mixer_btn_rect(px, pw);
+        let mx_act = settings.handle_mouse(&swin, mx_x + mx_w / 2, py + mx_ry + mx_h / 2, true);
+
+        hc_ok
+            && users_ok
+            && du_act == Some(SettingsAction::OpenDiskUtility)
+            && tm_act == Some(SettingsAction::OpenTimeMachine)
+            && mx_act == Some(SettingsAction::OpenAudioMixer)
+    };
+    if !settings_ok {
+        crate::serial_println!("[wmos] apps_integration_v74 selftest fail: settings_tabs");
+        return false;
+    }
+
+    // 4. Verify `plugin::active_app_menu_labels` returns distinct contextual menus per app
+    let m_term = crate::gfx::plugin::active_app_menu_labels(1);
+    let m_finder = crate::gfx::plugin::active_app_menu_labels(2);
+    let m_text = crate::gfx::plugin::active_app_menu_labels(3);
+    let m_browser = crate::gfx::plugin::active_app_menu_labels(9);
+    let menus_ok = m_finder != m_browser
+        && m_finder != m_text
+        && m_finder != m_term
+        && m_browser != m_text
+        && m_browser != m_term
+        && m_text != m_term
+        && m_term[0] == i18n::tr("Shell", "终端")
+        && m_text[2] == i18n::tr("Format", "格式")
+        && m_browser[3] == i18n::tr("History", "历史")
+        && m_browser[4] == i18n::tr("Bookmarks", "书签");
+    if !menus_ok {
+        crate::serial_println!("[wmos] apps_integration_v74 selftest fail: menus");
+        return false;
+    }
+
+    crate::serial_println!(
+        "[wmos] apps_integration_v74 selftest ok finder_archive_pdf=ok settings_tabs=ok suite_icons=ok"
     );
     true
 }

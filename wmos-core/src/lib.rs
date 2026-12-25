@@ -11,6 +11,7 @@ extern crate alloc;
 pub mod elf_header;
 pub mod hal;
 pub mod net_proto;
+pub mod pinyin_ime;
 pub mod ringbuf;
 pub mod tar_vfs;
 

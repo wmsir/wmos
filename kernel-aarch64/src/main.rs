@@ -1,4 +1,4 @@
-//! WMOS v73.0.0 Native ARM64 (`aarch64-unknown-none`) Bare-Metal Microkernel Port.
+//! WMOS v74.0.0 Native ARM64 (`aarch64-unknown-none`) Bare-Metal Microkernel Port.
 //!
 //! Targets QEMU `virt` (`-M virt -cpu cortex-a72`), Android 13–15 AVF/pKVM virtual machines,
 //! and ARM64 SBCs/Apple Silicon guests with real PL011 UART I/O, ARM64 system register
@@ -288,7 +288,7 @@ impl ShellLogRing {
             return;
         }
         self.seeded = true;
-        self.push_raw("[wmos-arm64] boot ok (v73.0.0)");
+        self.push_raw("[wmos-arm64] boot ok (v74.0.0)");
         self.push_raw("GICv2 + MMU + VFS + VirtIO-GPU/Blk/Net");
         self.push_raw("Try: ui desktop terminal | wallpaper silk | theme light");
     }
@@ -387,7 +387,7 @@ fn render_arm_ui(
     let hst = alloc_heap::stats();
     let (live_lines, live_count) = shell_log_snapshot();
     let view = apps_ui::ArmShellView {
-        version: "v73.0.0",
+        version: "v74.0.0",
         form_factor: form,
         active_app,
         el: current_el(),
@@ -507,7 +507,7 @@ fn exec_hw_cmd(cmd: &str, args: &[String]) -> Option<(String, i32)> {
     match cmd {
         "help" => Some((
             String::from(
-                "WMOS ARM64 Shell (v73.0.0 Mac+Linux POSIX + Hardware):\n\
+                "WMOS ARM64 Shell (v74.0.0 Mac+Linux POSIX + Hardware):\n\
   Hardware : help | uname | cpuinfo | timer | irq | heap | edit [path] | edit write <path> <text> | edit append <path> <text> | blk | net | mmu | mmulive | el0 | el0live | dtb | soc | coretest | virtio | gui | ui <desktop|tablet|phone> [overview|terminal|files|sysmon|editor] | wallpaper [list|sequoia|silk|gradient] | theme [dark|light|vibrant] | sha256 <text> | poweroff\n\
   POSIX/Sh : cd | pwd | pushd | popd | dirs | export | unset | env | printenv | alias | unalias | history | which | type | true | false | test/[ | [[ | echo | printf | if/for/pipes/redirs/$((...))\n\
   FS/Text  : ls | cat | mkdir | rmdir | touch | cp | mv | rm | stat | du | df | find | basename | dirname | realpath | tee | head | tail | wc | grep | sort | uniq | tr | cut | sed | base64 | shasum | sha256sum | md5sum | md5 | seq | expr\n\
@@ -969,7 +969,7 @@ fn exec_cmd(state: &mut shell_compat::ArmShellState, line: &str) {
 
 #[no_mangle]
 pub extern "C" fn kmain_aarch64() -> ! {
-    uprintln!("[wmos-arm64] boot ok (v73.0.0)");
+    uprintln!("[wmos-arm64] boot ok (v74.0.0)");
     let el = current_el();
     let midr = midr_el1();
     let part = (midr >> 4) & 0xFFF;

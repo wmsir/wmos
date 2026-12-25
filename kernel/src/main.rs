@@ -78,7 +78,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v73.0.0)");
+    serial_println!("[wmos] boot ok (v74.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -541,7 +541,7 @@ pub extern "C" fn kmain() -> ! {
         linux_boot_ok
     );
 
-    // v73.0.0 Commercial Visual Fidelity Selftest: studio 4K/FHD SOF0 JPEGs + n=4 squircle + JPEG box/chroma quality
+    // v74.0.0 Commercial Visual Fidelity Selftest: studio 4K/FHD SOF0 JPEGs + n=4 squircle + JPEG box/chroma quality
     let studio_4k = gfx::wallpaper::STUDIO_SEQUOIA_4K_JPG;
     let studio_silk = gfx::wallpaper::STUDIO_IOS18_SILK_JPG;
     let studio_sonoma = gfx::wallpaper::STUDIO_SONOMA_JPG;
@@ -630,7 +630,7 @@ pub extern "C" fn kmain() -> ! {
         png_gif_ok
     );
 
-    // v73.0.0 Commercial Readiness Wave Selftest: WMIN v2 + GlassCache + 0-disk TTF + Intel/Realtek 2.5G NIC matrix
+    // v74.0.0 Commercial Readiness Wave Selftest: WMIN v2 + GlassCache + 0-disk TTF + Intel/Realtek 2.5G NIC matrix
     let microvm_v2_ok = arch::chrome_microvm::microvm_v62_selftest();
     let glass_cache_ok = gfx::fb::glass_cache_selftest();
     let ttf_iso_ok = gfx::ttf::ttf_v62_selftest();
@@ -656,7 +656,7 @@ pub extern "C" fn kmain() -> ! {
         nic_hw_ok
     );
 
-    // v73.0.0 Persistent Linux MicroVM Session Selftest
+    // v74.0.0 Persistent Linux MicroVM Session Selftest
     let microvm_v63_ok = arch::chrome_microvm::microvm_v63_selftest();
     serial_println!(
         "[wmos] h14_v63 selftest {} microvm_session={}",
@@ -669,7 +669,7 @@ pub extern "C" fn kmain() -> ! {
         microvm_v63_ok
     );
 
-    // v73.0.0 Commercial OS Foundation Selftest: MicroVM NAT + Persistent Prefs + Desktop Right-Click/Assoc + Live AppStore + Crash UX
+    // v74.0.0 Commercial OS Foundation Selftest: MicroVM NAT + Persistent Prefs + Desktop Right-Click/Assoc + Live AppStore + Crash UX
     let nat_ok = arch::chrome_microvm::microvm_v64_nat_selftest();
     let prefs_ok = prefs::prefs_selftest();
     let desktop_v64_ok = gfx::desktop::desktop_v64_selftest();
@@ -963,7 +963,7 @@ pub extern "C" fn kmain() -> ! {
         let _ = prefs::load_from_disk();
     }
 
-    // v73.0.0 Deep Integration Selftest: MicroVM NAT Stats/RAM Pref + Boot Net Prefs + Box-Filter Decoders + Desktop/Finder/.wapp UX
+    // v74.0.0 Deep Integration Selftest: MicroVM NAT Stats/RAM Pref + Boot Net Prefs + Box-Filter Decoders + Desktop/Finder/.wapp UX
     let microvm_v66_ok = arch::chrome_microvm::microvm_v66_selftest();
     let net_prefs_ok = net::net_prefs_v66_selftest();
     let img_box_ok = gfx::wallpaper::image_box_v66_selftest();
@@ -989,7 +989,7 @@ pub extern "C" fn kmain() -> ! {
         desktop_v66_ok
     );
 
-    // v73.0.0 Apple Release-Grade UI & Micro-Interaction Selftest: Sequoia Chrome/8-Edge Resize/Cursors + 7-Slot Menu/iPadOS/iOS HIG + Desktop Zoom/Snap/Switcher/Spotlight
+    // v74.0.0 Apple Release-Grade UI & Micro-Interaction Selftest: Sequoia Chrome/8-Edge Resize/Cursors + 7-Slot Menu/iPadOS/iOS HIG + Desktop Zoom/Snap/Switcher/Spotlight
     let ui_apple_ok = gfx::ui::ui_apple_v67_selftest();
     let plugin_apple_ok = gfx::plugin::plugin_apple_v67_selftest();
     let desktop_apple_ok = gfx::desktop::desktop_apple_v67_selftest();
@@ -1012,7 +1012,7 @@ pub extern "C" fn kmain() -> ! {
         desktop_apple_ok
     );
 
-    // v73.0.0 Golden Master Daily-Driver Apps, Global Shortcuts & Multi-Surface Polish Selftest
+    // v74.0.0 Golden Master Daily-Driver Apps, Global Shortcuts & Multi-Surface Polish Selftest
     let kbd_v68_ok = drivers::keyboard::keyboard_v68_selftest();
     let daily_apps_ok = gfx::chat::daily_apps_v68_selftest();
     let input_oobe_ok = gfx::vkb::input_oobe_v68_selftest();
@@ -1038,7 +1038,7 @@ pub extern "C" fn kmain() -> ! {
         desktop_gm_ok
     );
 
-    // v73.0.0 Apple Built-In Apps Pro Suite (Calendar/Clock/Reminders, Productivity, Media/Comms, Activity Monitor) Selftest
+    // v74.0.0 Apple Built-In Apps Pro Suite (Calendar/Clock/Reminders, Productivity, Media/Comms, Activity Monitor) Selftest
     let cal_v69_ok = gfx::calendar::calendar_v69_selftest();
     let prod_v69_ok = gfx::apps::productivity_apps_v69_selftest();
     let media_v69_ok = gfx::image_editor::media_comms_v69_selftest();
@@ -1064,7 +1064,7 @@ pub extern "C" fn kmain() -> ! {
         mon_v69_ok
     );
 
-    // v73.0.0 System Default Built-In Text Editor Pro (Multi-Tab, Partial Selection, Syntax, SaveAs/Open, Shell edit/nano/vi)
+    // v74.0.0 System Default Built-In Text Editor Pro (Multi-Tab, Partial Selection, Syntax, SaveAs/Open, Shell edit/nano/vi)
     let ed_core_ok = gfx::apps::text_editor_v70_selftest();
     let ed_desk_ok = gfx::desktop::editor_v70_desktop_selftest();
     serial_println!(
@@ -1080,7 +1080,7 @@ pub extern "C" fn kmain() -> ! {
         ed_desk_ok
     );
 
-    // v73.0.0 Apple-Level Analytical SDF Icon & Micro-Glyph Craft Selftest
+    // v74.0.0 Apple-Level Analytical SDF Icon & Micro-Glyph Craft Selftest
     let sdf_v71_ok = gfx::fb::fb_sdf_v71_selftest();
     let icons_v71_ok = gfx::icons::icons_v71_selftest();
     let chrome_v71_ok = gfx::desktop::chrome_icons_v71_selftest();
@@ -1099,7 +1099,7 @@ pub extern "C" fn kmain() -> ! {
         chrome_v71_ok
     );
 
-    // v73.0.0 Full macOS & Linux Command Line Compatibility Suite Selftest
+    // v74.0.0 Full macOS & Linux Command Line Compatibility Suite Selftest
     let p_v72_ok = shell_compat::parser::parser_v72_selftest();
     let t_v72_ok = shell_compat::text_utils::text_utils_v72_selftest();
     let f_v72_ok = shell_compat::fs_utils::fs_utils_v72_selftest();
@@ -1124,7 +1124,7 @@ pub extern "C" fn kmain() -> ! {
         m_v72_ok
     );
 
-    // v73.0.0 Apple Release-Grade UI Icons, Backgrounds & Interactive UX Selftest
+    // v74.0.0 Apple Release-Grade UI Icons, Backgrounds & Interactive UX Selftest
     let ic_v73_ok = gfx::icons::icons_v73_selftest();
     let wk_v73_ok = gfx::wallpaper::wallpaper_kiosk_v73_selftest();
     let pd_v73_ok = gfx::plugin::plugin_dock_v73_selftest();
@@ -1147,6 +1147,31 @@ pub extern "C" fn kmain() -> ! {
         pd_v73_ok,
         dx_v73_ok,
         ap_v73_ok
+    );
+
+    // v74.0.0 Wave 1 Apple Desktop UX, Built-In Suite & System Overlays Parity Selftest
+    let dx_v74_ok = gfx::desktop::desktop_ux_v74_selftest();
+    let as_v74_ok = gfx::apple_suite::apple_suite_v74_selftest();
+    let au_v74_ok = gfx::apple_utils::apple_utils_v74_selftest();
+    let so_v74_ok = gfx::sys_overlays::sys_overlays_v74_selftest();
+    let ai_v74_ok = gfx::apps::apps_integration_v74_selftest();
+    serial_println!(
+        "[wmos] h24_v74 selftest {} desktop_ux={} apple_suite={} apple_utils={} sys_overlays={} apps_integ={}",
+        if dx_v74_ok && as_v74_ok && au_v74_ok && so_v74_ok && ai_v74_ok { "ok" } else { "fail" },
+        if dx_v74_ok { "ok" } else { "fail" },
+        if as_v74_ok { "ok" } else { "fail" },
+        if au_v74_ok { "ok" } else { "fail" },
+        if so_v74_ok { "ok" } else { "fail" },
+        if ai_v74_ok { "ok" } else { "fail" }
+    );
+    assert!(
+        dx_v74_ok && as_v74_ok && au_v74_ok && so_v74_ok && ai_v74_ok,
+        "h24_v74 selftest failed (desktop_ux={} apple_suite={} apple_utils={} sys_overlays={} apps_integ={})",
+        dx_v74_ok,
+        as_v74_ok,
+        au_v74_ok,
+        so_v74_ok,
+        ai_v74_ok
     );
 
     net::httpd::init();

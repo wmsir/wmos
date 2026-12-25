@@ -16,6 +16,8 @@ static DOCK_BOUNCE_IDX: AtomicU8 = AtomicU8::new(DOCK_NO_IDX);
 static DOCK_BOUNCE_PHASE: AtomicU8 = AtomicU8::new(0);
 static TRAY_FOCUS_DND: AtomicBool = AtomicBool::new(false);
 static TRAY_NIGHT_SHIFT: AtomicBool = AtomicBool::new(false);
+static TRAY_AIRDROP_ON: AtomicBool = AtomicBool::new(false);
+static TRAY_RECORDING_ON: AtomicBool = AtomicBool::new(false);
 
 const DOCK_BOUNCE_CURVE: [usize; 6] = [0, 7, 11, 8, 3, 1];
 
@@ -44,6 +46,14 @@ fn read_tray_indicators() -> (bool, bool) {
     (
         TRAY_FOCUS_DND.load(Ordering::Relaxed),
         TRAY_NIGHT_SHIFT.load(Ordering::Relaxed),
+    )
+}
+
+#[inline]
+fn read_tray_suite_indicators() -> (bool, bool) {
+    (
+        TRAY_AIRDROP_ON.load(Ordering::Relaxed),
+        TRAY_RECORDING_ON.load(Ordering::Relaxed),
     )
 }
 
@@ -375,6 +385,93 @@ fn fit_str_px(s: &str, max_px: usize) -> StackBuf<48> {
         }
         let _ = out.write_char(ch);
         px += cw;
+    }
+    out
+}
+
+/// Returns contextual macOS top menu bar titles (`6` app-specific menus after the Apple & App
+/// menus) keyed by `active_idx` (`0=Monitor, 1=Terminal, 2=Finder, 3=TextEdit, 5=Paint,
+/// 9=Browser/Chrome, 11=Media, ...`).
+#[allow(dead_code)]
+pub fn active_app_menu_labels(active_idx: usize) -> [&'static str; 6] {
+    match active_idx {
+        1 => [
+            i18n::tr("Shell", "终端"),
+            i18n::tr("Edit", "编辑"),
+            i18n::tr("View", "显示"),
+            i18n::tr("Profiles", "描述文件"),
+            i18n::tr("Window", "窗口"),
+            i18n::tr("Help", "帮助"),
+        ],
+        2 => [
+            i18n::tr("File", "文件"),
+            i18n::tr("Edit", "编辑"),
+            i18n::tr("View", "显示"),
+            i18n::tr("Go", "前往"),
+            i18n::tr("Window", "窗口"),
+            i18n::tr("Help", "帮助"),
+        ],
+        3 => [
+            i18n::tr("File", "文件"),
+            i18n::tr("Edit", "编辑"),
+            i18n::tr("Format", "格式"),
+            i18n::tr("View", "显示"),
+            i18n::tr("Window", "窗口"),
+            i18n::tr("Help", "帮助"),
+        ],
+        5 => [
+            i18n::tr("File", "文件"),
+            i18n::tr("Edit", "编辑"),
+            i18n::tr("Tools", "工具"),
+            i18n::tr("Color", "颜色"),
+            i18n::tr("Window", "窗口"),
+            i18n::tr("Help", "帮助"),
+        ],
+        9 => [
+            i18n::tr("File", "文件"),
+            i18n::tr("Edit", "编辑"),
+            i18n::tr("View", "显示"),
+            i18n::tr("History", "历史"),
+            i18n::tr("Bookmarks", "书签"),
+            i18n::tr("Window", "窗口"),
+        ],
+        11 => [
+            i18n::tr("File", "文件"),
+            i18n::tr("Edit", "编辑"),
+            i18n::tr("Controls", "控制"),
+            i18n::tr("View", "显示"),
+            i18n::tr("Window", "窗口"),
+            i18n::tr("Help", "帮助"),
+        ],
+        _ => [
+            i18n::tr("File", "文件"),
+            i18n::tr("Edit", "编辑"),
+            i18n::tr("View", "显示"),
+            i18n::tr("Go", "前往"),
+            i18n::tr("Window", "窗口"),
+            i18n::tr("Help", "帮助"),
+        ],
+    }
+}
+
+/// Computes dynamic pixel `(x, width)` slots for the full contextual macOS menu bar
+/// (`[Apple, ActiveApp, menu0..menu5]`) using `active_app_menu_labels(active_idx)`.
+#[allow(dead_code)]
+pub fn macos_menu_layout_for_app(active_app_title: &str, active_idx: usize) -> [(usize, usize); 8] {
+    let measure = |s: &str| -> usize { ttf::text_width_px(s, 13) };
+    let labels = active_app_menu_labels(active_idx);
+    let mut out = [(0usize, 0usize); 8];
+    let x0 = 8usize;
+    let w0 = 28usize;
+    let x1 = x0 + w0 + 6;
+    let w1 = (measure(active_app_title) + 18).clamp(64, 152);
+    out[0] = (x0, w0);
+    out[1] = (x1, w1);
+    let mut cur_x = x1 + w1 + 4;
+    for i in 0..6 {
+        let w = (measure(labels[i]) + 16).max(38);
+        out[i + 2] = (cur_x, w);
+        cur_x += w + 2;
     }
     out
 }
@@ -887,6 +984,40 @@ pub fn draw_macos_menubar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) 
     }
 
     if tray.space_x > min_left {
+        let (airdrop_on, rec_on) = read_tray_suite_indicators();
+        let mut badge_x = tray.space_x;
+        if rec_on && badge_x > min_left + 22 {
+            badge_x = badge_x.saturating_sub(22);
+            fb.fill_rounded_rect_alpha(
+                badge_x,
+                5,
+                16,
+                MACOS_MENU_BAR_H - 10,
+                7,
+                Color::rgb(255, 59, 48),
+                215,
+            );
+            fb.draw_circle_aa(
+                (badge_x + 8) as isize * 2,
+                (MACOS_MENU_BAR_H / 2) as isize * 2,
+                6,
+                color::WHITE,
+            );
+        }
+        if airdrop_on && badge_x > min_left + 22 {
+            badge_x = badge_x.saturating_sub(22);
+            fb.fill_rounded_rect_alpha(
+                badge_x,
+                4,
+                18,
+                MACOS_MENU_BAR_H - 8,
+                5,
+                Color::rgb(10, 132, 255),
+                48,
+            );
+            icons::draw_suite_icon_aa(fb, badge_x + 3, 7, 12, 10);
+        }
+
         let icon_col = if is_light {
             pal.text_primary
         } else {
@@ -3637,7 +3768,7 @@ impl UiShellPlugin for ClassicPlugin {
             fb.draw_str(
                 24,
                 14,
-                "WMOS v73.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop | F6 Spaces",
+                "WMOS v74.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop | F6 Spaces",
                 ctx.pal.text_muted,
                 None,
             );
@@ -3801,7 +3932,7 @@ impl UiShellPlugin for TerminalPlugin {
         fb.draw_str(
             10,
             by + 7,
-            "WMOS v73.0.0 TTY | F2: Switch UI (macOS/iPadOS/iOS/Classic) | cmd: make / play --stream / space / backup / ca",
+            "WMOS v74.0.0 TTY | F2: Switch UI (macOS/iPadOS/iOS/Classic) | cmd: make / play --stream / space / backup / ca",
             ctx.pal.text_muted,
             None,
         );
@@ -4005,7 +4136,14 @@ pub fn set_tray_indicators(focus_dnd: bool, night_shift: bool) {
     TRAY_NIGHT_SHIFT.store(night_shift, Ordering::Relaxed);
 }
 
-/// Self-test verifying WMOS v73.0.0 continuous parabolic macOS Dock magnification, atomic feedback
+/// Updates atomic macOS menu bar Control Center hooks for AirDrop availability & screen recording.
+#[allow(dead_code)]
+pub fn set_tray_suite_indicators(airdrop_on: bool, recording: bool) {
+    TRAY_AIRDROP_ON.store(airdrop_on, Ordering::Relaxed);
+    TRAY_RECORDING_ON.store(recording, Ordering::Relaxed);
+}
+
+/// Self-test verifying WMOS v74.0.0 continuous parabolic macOS Dock magnification, atomic feedback
 /// & tray indicator state round-trips, iOS 18 Dynamic Island specular rim + Music widget rendering,
 /// and active vs inactive macOS window depth hierarchy.
 #[allow(dead_code)]
