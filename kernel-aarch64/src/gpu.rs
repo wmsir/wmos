@@ -8,7 +8,7 @@
 use core::cell::UnsafeCell;
 use core::mem::size_of;
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_bytes, write_volatile};
-use core::sync::atomic::{compiler_fence, AtomicBool, Ordering};
+use core::sync::atomic::{compiler_fence, AtomicBool, AtomicU16, Ordering};
 
 pub const FB_W: usize = 640;
 pub const FB_H: usize = 480;
@@ -802,4 +802,143 @@ pub fn info() -> Option<ArmGpuInfo> {
         return None;
     }
     Some(unsafe { (*GPU_STATE.as_ptr()).info })
+}
+
+/// Standard ARM64 Apple/mobile/desktop display mode descriptor with integer HiDPI scale (`scale_x100`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArmDisplayMode {
+    pub width: u32,
+    pub height: u32,
+    pub scale_x100: u16,
+    pub refresh_hz: u16,
+    pub profile: &'static str,
+}
+
+impl ArmDisplayMode {
+    /// Logical width in density-independent points (`width * 100 / scale_x100`).
+    pub const fn logical_width(&self) -> u32 {
+        let s = if self.scale_x100 == 0 {
+            100
+        } else {
+            self.scale_x100 as u64
+        };
+        (((self.width as u64) * 100) / s) as u32
+    }
+
+    /// Logical height in density-independent points (`height * 100 / scale_x100`).
+    pub const fn logical_height(&self) -> u32 {
+        let s = if self.scale_x100 == 0 {
+            100
+        } else {
+            self.scale_x100 as u64
+        };
+        (((self.height as u64) * 100) / s) as u32
+    }
+
+    /// Returns true when the mode renders at Retina (`>= 2x`) pixel density.
+    pub const fn is_retina(&self) -> bool {
+        self.scale_x100 >= 200
+    }
+
+    /// Returns true when the panel orientation is portrait (`height > width`).
+    pub const fn is_portrait(&self) -> bool {
+        self.height > self.width
+    }
+}
+
+/// Four standard ARM64 display modes spanning desktop SD, tablet HiDPI, Retina 2x, and mobile portrait.
+pub const ARM_DISPLAY_MODES: [ArmDisplayMode; 4] = [
+    ArmDisplayMode {
+        width: 640,
+        height: 480,
+        scale_x100: 100,
+        refresh_hz: 60,
+        profile: "Desktop 1x",
+    },
+    ArmDisplayMode {
+        width: 1024,
+        height: 768,
+        scale_x100: 150,
+        refresh_hz: 60,
+        profile: "Tablet HiDPI 1.5x",
+    },
+    ArmDisplayMode {
+        width: 1280,
+        height: 800,
+        scale_x100: 200,
+        refresh_hz: 120,
+        profile: "Retina 2x",
+    },
+    ArmDisplayMode {
+        width: 544,
+        height: 960,
+        scale_x100: 200,
+        refresh_hz: 120,
+        profile: "Mobile Portrait 2x",
+    },
+];
+
+/// Returns the static table of all 4 standard ARM64 display modes.
+pub const fn standard_display_modes() -> &'static [ArmDisplayMode; 4] {
+    &ARM_DISPLAY_MODES
+}
+
+static ACTIVE_HIDPI_SCALE_X100: AtomicU16 = AtomicU16::new(100);
+
+/// Returns the active HiDPI pixel scale factor in hundredths (`100` = 1x, `150` = 1.5x, `200` = 2x).
+pub fn active_hidpi_scale_x100() -> u16 {
+    ACTIVE_HIDPI_SCALE_X100.load(Ordering::Acquire)
+}
+
+/// Sets the active HiDPI pixel scale factor in hundredths, clamped to `100..=300`.
+pub fn set_hidpi_scale_x100(scale_x100: u16) -> u16 {
+    let clamped = if scale_x100 < 100 {
+        100
+    } else if scale_x100 > 300 {
+        300
+    } else {
+        scale_x100
+    };
+    ACTIVE_HIDPI_SCALE_X100.store(clamped, Ordering::Release);
+    clamped
+}
+
+/// Pure-integer rounded logical-to-physical coordinate scaler (`(logical * scale_x100 + 50) / 100`).
+#[inline]
+pub const fn scale_px(logical: usize, scale_x100: u16) -> usize {
+    let s = if scale_x100 == 0 {
+        100
+    } else {
+        scale_x100 as u64
+    };
+    (((logical as u64).saturating_mul(s).saturating_add(50)) / 100) as usize
+}
+
+/// Selects the matching standard `ArmDisplayMode` from DTB/scanout panel dimensions.
+pub const fn detect_display_mode_from_dtb(dtb_w: u32, dtb_h: u32) -> ArmDisplayMode {
+    if dtb_w == 0 || dtb_h == 0 {
+        return ARM_DISPLAY_MODES[0];
+    }
+    if dtb_h > dtb_w {
+        return ARM_DISPLAY_MODES[3];
+    }
+    if dtb_w >= 1200 || dtb_h >= 800 {
+        return ARM_DISPLAY_MODES[2];
+    }
+    if dtb_w >= 900 || dtb_h >= 640 {
+        return ARM_DISPLAY_MODES[1];
+    }
+    ARM_DISPLAY_MODES[0]
+}
+
+/// Returns the standard display mode matching the active HiDPI scale factor.
+pub fn active_display_mode() -> ArmDisplayMode {
+    let scale = active_hidpi_scale_x100();
+    if scale >= 200 {
+        ARM_DISPLAY_MODES[2]
+    } else if scale >= 150 {
+        ARM_DISPLAY_MODES[1]
+    } else {
+        ARM_DISPLAY_MODES[0]
+    }
 }

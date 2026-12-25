@@ -1,4 +1,4 @@
-//! WMOS v74.0.0 Native ARM64 (`aarch64-unknown-none`) Bare-Metal Microkernel Port.
+//! WMOS v75.0.0 Native ARM64 (`aarch64-unknown-none`) Bare-Metal Microkernel Port.
 //!
 //! Targets QEMU `virt` (`-M virt -cpu cortex-a72`), Android 13–15 AVF/pKVM virtual machines,
 //! and ARM64 SBCs/Apple Silicon guests with real PL011 UART I/O, ARM64 system register
@@ -12,6 +12,7 @@ extern crate alloc;
 
 mod alloc_heap;
 mod apps_ui;
+mod cjk_ime;
 mod dtb;
 mod el0_live;
 mod el0_user;
@@ -22,8 +23,10 @@ mod gpu;
 mod icons;
 mod mmu;
 mod mmu_live;
+mod net_audio;
 mod sha256;
 mod shell_compat;
+mod shell_ux;
 mod soc;
 mod ui;
 mod vfs;
@@ -288,7 +291,7 @@ impl ShellLogRing {
             return;
         }
         self.seeded = true;
-        self.push_raw("[wmos-arm64] boot ok (v74.0.0)");
+        self.push_raw("[wmos-arm64] boot ok (v75.0.0)");
         self.push_raw("GICv2 + MMU + VFS + VirtIO-GPU/Blk/Net");
         self.push_raw("Try: ui desktop terminal | wallpaper silk | theme light");
     }
@@ -330,6 +333,75 @@ enum ActiveDisplayView {
 static SHELL_LOG: StaticStateCell<ShellLogRing> = StaticStateCell::new(ShellLogRing::new());
 static ACTIVE_VIEW: StaticStateCell<ActiveDisplayView> =
     StaticStateCell::new(ActiveDisplayView::HeroDesktop);
+static SHELL_UX: StaticStateCell<Option<shell_ux::ArmShellUx>> = StaticStateCell::new(None);
+static PINYIN_IME: StaticStateCell<Option<cjk_ime::ArmPinyinIme>> = StaticStateCell::new(None);
+
+fn with_shell_ux<R>(f: impl FnOnce(&mut shell_ux::ArmShellUx) -> R) -> R {
+    let slot = unsafe { &mut *SHELL_UX.as_ptr() };
+    let ux = slot.get_or_insert_with(shell_ux::ArmShellUx::new);
+    f(ux)
+}
+
+fn with_pinyin_ime<R>(f: impl FnOnce(&mut cjk_ime::ArmPinyinIme) -> R) -> R {
+    let slot = unsafe { &mut *PINYIN_IME.as_ptr() };
+    let ime = slot.get_or_insert_with(cjk_ime::ArmPinyinIme::new);
+    f(ime)
+}
+
+fn parse_ipv4_ascii(s: &str) -> Option<[u8; 4]> {
+    let mut out = [0u8; 4];
+    let mut count = 0usize;
+    for part in s.trim().split('.') {
+        if count >= 4 || part.is_empty() {
+            return None;
+        }
+        let mut acc: u16 = 0;
+        for b in part.bytes() {
+            if !b.is_ascii_digit() {
+                return None;
+            }
+            acc = acc * 10 + (b - b'0') as u16;
+            if acc > 255 {
+                return None;
+            }
+        }
+        out[count] = acc as u8;
+        count += 1;
+    }
+    if count == 4 {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+fn format_scale_label(scale_x100: u16) -> String {
+    if scale_x100 % 100 == 0 {
+        format!("{}x", scale_x100 / 100)
+    } else if scale_x100 % 10 == 0 {
+        format!("{}.{}x", scale_x100 / 100, (scale_x100 % 100) / 10)
+    } else {
+        format!("{}.{:02}x", scale_x100 / 100, scale_x100 % 100)
+    }
+}
+
+fn rerender_with_overlay() -> Option<bool> {
+    let g = gpu::info()?;
+    let _ = rerender_active_display()?;
+    let has_overlay = with_shell_ux(|ux| {
+        if ux.overlay != shell_ux::ArmOverlayState::None {
+            ux.draw_active_overlay(gpu::framebuffer_mut(), g.width as usize, g.height as usize);
+            true
+        } else {
+            false
+        }
+    });
+    if has_overlay {
+        Some(gpu::flush())
+    } else {
+        Some(true)
+    }
+}
 
 fn shell_log_push(line: &str) {
     let ring = unsafe { &mut *SHELL_LOG.as_ptr() };
@@ -387,7 +459,7 @@ fn render_arm_ui(
     let hst = alloc_heap::stats();
     let (live_lines, live_count) = shell_log_snapshot();
     let view = apps_ui::ArmShellView {
-        version: "v74.0.0",
+        version: "v75.0.0",
         form_factor: form,
         active_app,
         el: current_el(),
@@ -507,8 +579,8 @@ fn exec_hw_cmd(cmd: &str, args: &[String]) -> Option<(String, i32)> {
     match cmd {
         "help" => Some((
             String::from(
-                "WMOS ARM64 Shell (v74.0.0 Mac+Linux POSIX + Hardware):\n\
-  Hardware : help | uname | cpuinfo | timer | irq | heap | edit [path] | edit write <path> <text> | edit append <path> <text> | blk | net | mmu | mmulive | el0 | el0live | dtb | soc | coretest | virtio | gui | ui <desktop|tablet|phone> [overview|terminal|files|sysmon|editor] | wallpaper [list|sequoia|silk|gradient] | theme [dark|light|vibrant] | sha256 <text> | poweroff\n\
+                "WMOS ARM64 Shell (v75.0.0 Mac+Linux POSIX + Hardware):\n\
+  Hardware : help | uname | cpuinfo | timer | irq | heap | edit [path] | edit write <path> <text> | edit append <path> <text> | blk | net | mmu | mmulive | el0 | el0live | dtb | soc | coretest | virtio | gui | ui <desktop|tablet|phone> [overview|terminal|files|sysmon|editor] | wallpaper [list|sequoia|silk|gradient] | theme [dark|light|vibrant] | lang [en|zh] | hidpi [1x|1.5x|2x] | power [lowpower|balanced|performance] | fetch [url] | ping [ip] | spotlight [expr] | cc [on|off|toggle|notif|switcher] | gesture [demo|home|switcher|cc|notif|back|tap|longpress] | vkb [en|upper|zh|num|sym|ime <pinyin>] | sha256 <text> | poweroff\n\
   POSIX/Sh : cd | pwd | pushd | popd | dirs | export | unset | env | printenv | alias | unalias | history | which | type | true | false | test/[ | [[ | echo | printf | if/for/pipes/redirs/$((...))\n\
   FS/Text  : ls | cat | mkdir | rmdir | touch | cp | mv | rm | stat | du | df | find | basename | dirname | realpath | tee | head | tail | wc | grep | sort | uniq | tr | cut | sed | base64 | shasum | sha256sum | md5sum | md5 | seq | expr\n\
   Sys/Mac  : whoami | id | hostname | arch | nproc | uptime | date | free | ps | sw_vers | sysctl | vm_stat | diskutil | ifconfig | ip\n",
@@ -799,6 +871,12 @@ fn exec_hw_cmd(cmd: &str, args: &[String]) -> Option<(String, i32)> {
                     apps_ui::ArmActiveApp::SystemMonitor
                 }
                 Some("editor") => apps_ui::ArmActiveApp::TextEditor,
+                Some("calc") | Some("calculator") => apps_ui::ArmActiveApp::Calculator,
+                Some("cal") | Some("calendar") => apps_ui::ArmActiveApp::Calendar,
+                Some("notes") | Some("note") => apps_ui::ArmActiveApp::Notes,
+                Some("settings") => apps_ui::ArmActiveApp::Settings,
+                Some("browser") | Some("safari") => apps_ui::ArmActiveApp::Browser,
+                Some("media") | Some("music") | Some("player") => apps_ui::ArmActiveApp::MediaPlayer,
                 _ => default_app,
             };
             if let Some((w, h, flushed)) = render_arm_ui(form, active_app) {
@@ -818,6 +896,41 @@ fn exec_hw_cmd(cmd: &str, args: &[String]) -> Option<(String, i32)> {
                     1,
                 ))
             }
+        }
+        "calc" => {
+            let expr = if rest.is_empty() { "(12+8)*5" } else { rest };
+            let ans = apps_ui::app_eval_calc(expr);
+            let _ = render_arm_ui(apps_ui::ArmFormFactor::Desktop, apps_ui::ArmActiveApp::Calculator);
+            Some((format!("[wmos-arm64] calc {} = {}\n", expr, ans), 0))
+        }
+        "cal" => {
+            if !rest.is_empty() {
+                let cnt = apps_ui::app_calendar_add_event(rest);
+                let _ = render_arm_ui(apps_ui::ArmFormFactor::Desktop, apps_ui::ArmActiveApp::Calendar);
+                Some((format!("[wmos-arm64] calendar added total={}\n", cnt), 0))
+            } else {
+                let _ = render_arm_ui(apps_ui::ArmFormFactor::Desktop, apps_ui::ArmActiveApp::Calendar);
+                Some((String::from("[wmos-arm64] calendar opened\n"), 0))
+            }
+        }
+        "note" => {
+            let body = if rest.is_empty() { "WMOS ARM64 Quick Note" } else { rest };
+            let ok = apps_ui::app_notes_save("QuickNote", body);
+            let cnt = apps_ui::app_notes_count();
+            let _ = render_arm_ui(apps_ui::ArmFormFactor::Desktop, apps_ui::ArmActiveApp::Notes);
+            Some((format!("[wmos-arm64] note saved={} count={}\n", ok, cnt), if ok { 0 } else { 1 }))
+        }
+        "browse" => {
+            let url = if rest.is_empty() { "http://wmos.local/" } else { rest };
+            let title = apps_ui::app_browser_open(url);
+            let _ = render_arm_ui(apps_ui::ArmFormFactor::Desktop, apps_ui::ArmActiveApp::Browser);
+            Some((format!("[wmos-arm64] browser url={} title={}\n", url, title), 0))
+        }
+        "play" => {
+            let idx = rest.trim().parse::<usize>().unwrap_or(0);
+            let title = apps_ui::app_media_play(idx);
+            let _ = render_arm_ui(apps_ui::ArmFormFactor::Desktop, apps_ui::ArmActiveApp::MediaPlayer);
+            Some((format!("[wmos-arm64] media playing={}\n", title), 0))
         }
         "wallpaper" => {
             if rest.is_empty() || rest.eq_ignore_ascii_case("list") {
@@ -933,6 +1046,359 @@ fn exec_hw_cmd(cmd: &str, args: &[String]) -> Option<(String, i32)> {
                 ))
             }
         }
+        "lang" => {
+            if rest.is_empty() || rest.eq_ignore_ascii_case("status") {
+                let loc = match cjk_ime::current_locale() {
+                    cjk_ime::ArmLocale::En => "en",
+                    cjk_ime::ArmLocale::Zh => "zh",
+                };
+                Some((
+                    format!(
+                        "[wmos-arm64] lang current={} label={} supported=en,zh\n",
+                        loc,
+                        cjk_ime::tr("English", "中文")
+                    ),
+                    0,
+                ))
+            } else if rest.eq_ignore_ascii_case("en") || rest.eq_ignore_ascii_case("en-us") {
+                cjk_ime::set_locale(cjk_ime::ArmLocale::En);
+                let _ = rerender_active_display();
+                Some((String::from("[wmos-arm64] lang ok locale=en\n"), 0))
+            } else if rest.eq_ignore_ascii_case("zh") || rest.eq_ignore_ascii_case("zh-cn") {
+                cjk_ime::set_locale(cjk_ime::ArmLocale::Zh);
+                let _ = rerender_active_display();
+                Some((String::from("[wmos-arm64] lang ok locale=zh\n"), 0))
+            } else {
+                Some((
+                    String::from("[wmos-arm64] lang err: invalid locale (use: en, zh)\n"),
+                    1,
+                ))
+            }
+        }
+        "hidpi" => {
+            if rest.is_empty()
+                || rest.eq_ignore_ascii_case("status")
+                || rest.eq_ignore_ascii_case("list")
+            {
+                let cur = gpu::active_hidpi_scale_x100();
+                let mode = gpu::active_display_mode();
+                Some((
+                    format!(
+                        "[wmos-arm64] hidpi current={} scale_x100={} mode={}x{} @{}Hz profile='{}' presets=1x,1.5x,2x\n",
+                        format_scale_label(cur),
+                        cur,
+                        mode.width,
+                        mode.height,
+                        mode.refresh_hz,
+                        mode.profile
+                    ),
+                    0,
+                ))
+            } else {
+                let target = if rest.eq_ignore_ascii_case("1x")
+                    || rest == "1"
+                    || rest == "100"
+                {
+                    Some(100u16)
+                } else if rest.eq_ignore_ascii_case("1.5x")
+                    || rest == "1.5"
+                    || rest == "150"
+                {
+                    Some(150u16)
+                } else if rest.eq_ignore_ascii_case("2x")
+                    || rest == "2"
+                    || rest == "200"
+                    || rest.eq_ignore_ascii_case("retina")
+                {
+                    Some(200u16)
+                } else {
+                    None
+                };
+                match target {
+                    Some(s) => {
+                        let applied = gpu::set_hidpi_scale_x100(s);
+                        let mode = gpu::active_display_mode();
+                        let scaled_w = gpu::scale_px(gpu::FB_W, applied);
+                        let scaled_h = gpu::scale_px(gpu::FB_H, applied);
+                        Some((
+                            format!(
+                                "[wmos-arm64] hidpi ok scale={} scale_x100={} mode={}x{} @{}Hz profile='{}' logical_640x480={}x{}\n",
+                                format_scale_label(applied),
+                                applied,
+                                mode.width,
+                                mode.height,
+                                mode.refresh_hz,
+                                mode.profile,
+                                scaled_w,
+                                scaled_h
+                            ),
+                            0,
+                        ))
+                    }
+                    None => Some((
+                        String::from("[wmos-arm64] hidpi err: invalid scale (use: 1x, 1.5x, 2x)\n"),
+                        1,
+                    )),
+                }
+            }
+        }
+        "power" => {
+            if rest.is_empty() || rest.eq_ignore_ascii_case("status") {
+                let p = soc::power_telemetry();
+                let t_whole = p.temp_dc / 10;
+                let t_frac = (p.temp_dc % 10).unsigned_abs();
+                Some((
+                    format!(
+                        "[wmos-arm64] power profile={} battery={}% charging={} power_mw={} temp={}.{}C dvfs={}MHz profiles=lowpower,balanced,performance\n",
+                        p.profile_name, p.battery_pct, p.charging, p.power_mw, t_whole, t_frac, p.dvfs_mhz
+                    ),
+                    0,
+                ))
+            } else {
+                match soc::set_power_profile(rest) {
+                    Ok(p) => {
+                        let _ = rerender_active_display();
+                        let t_whole = p.temp_dc / 10;
+                        let t_frac = (p.temp_dc % 10).unsigned_abs();
+                        Some((
+                            format!(
+                                "[wmos-arm64] power ok profile={} battery={}% charging={} power_mw={} temp={}.{}C dvfs={}MHz\n",
+                                p.profile_name, p.battery_pct, p.charging, p.power_mw, t_whole, t_frac, p.dvfs_mhz
+                            ),
+                            0,
+                        ))
+                    }
+                    Err(msg) => Some((format!("[wmos-arm64] power err: {}\n", msg), 1)),
+                }
+            }
+        }
+        "fetch" => {
+            let url = if rest.is_empty() {
+                "http://wmos.local/"
+            } else {
+                rest
+            };
+            let resp = net_audio::http_fetch(url);
+            let mut out = format!(
+                "[wmos-arm64] fetch ok url={} status={} title='{}' content_type={} bytes={} elapsed_ms={}\n",
+                url,
+                resp.status_code,
+                resp.title,
+                resp.content_type,
+                resp.body.len(),
+                resp.elapsed_ms
+            );
+            if !resp.body.is_empty() {
+                let mut end = resp.body.len().min(200);
+                while end > 0 && !resp.body.is_char_boundary(end) {
+                    end -= 1;
+                }
+                let _ = writeln!(out, "{}", &resp.body[..end]);
+            }
+            Some((out, 0))
+        }
+        "ping" => {
+            let ip = if rest.is_empty() {
+                Some([10, 0, 2, 2])
+            } else {
+                parse_ipv4_ascii(rest)
+            };
+            match ip {
+                Some(addr) => {
+                    let (ok, rtt_ms) = net_audio::ping_ipv4(addr);
+                    Some((
+                        format!(
+                            "[wmos-arm64] ping {} ip={}.{}.{}.{} rtt_ms={}\n",
+                            if ok { "ok" } else { "timeout" },
+                            addr[0],
+                            addr[1],
+                            addr[2],
+                            addr[3],
+                            rtt_ms
+                        ),
+                        if ok { 0 } else { 1 },
+                    ))
+                }
+                None => Some((
+                    String::from("[wmos-arm64] ping err: invalid IPv4 address (usage: ping a.b.c.d)\n"),
+                    1,
+                )),
+            }
+        }
+        "spotlight" => {
+            if rest.is_empty() {
+                let ov = with_shell_ux(|ux| {
+                    ux.toggle_overlay(shell_ux::ArmOverlayState::Spotlight);
+                    ux.overlay
+                });
+                let _ = rerender_with_overlay();
+                Some((format!("[wmos-arm64] spotlight overlay={:?}\n", ov), 0))
+            } else {
+                with_shell_ux(|ux| {
+                    ux.spotlight_query = String::from(rest);
+                });
+                match shell_ux::ArmShellUx::eval_spotlight_math(rest) {
+                    Some(val) => Some((
+                        format!("[wmos-arm64] spotlight ok expr='{}' result={}\n", rest, val),
+                        0,
+                    )),
+                    None => Some((
+                        format!("[wmos-arm64] spotlight query='{}' result=none\n", rest),
+                        0,
+                    )),
+                }
+            }
+        }
+        "cc" => {
+            let (ov, br, vol, wifi, bt, dnd) = with_shell_ux(|ux| {
+                if rest.eq_ignore_ascii_case("on") {
+                    ux.overlay = shell_ux::ArmOverlayState::ControlCenter;
+                } else if rest.eq_ignore_ascii_case("off") {
+                    ux.overlay = shell_ux::ArmOverlayState::None;
+                } else if rest.eq_ignore_ascii_case("notif") {
+                    ux.push_notification("WMOS ARM64", "Notification Center active");
+                    ux.toggle_overlay(shell_ux::ArmOverlayState::NotificationCenter);
+                } else if rest.eq_ignore_ascii_case("switcher") {
+                    ux.toggle_overlay(shell_ux::ArmOverlayState::AppSwitcher);
+                } else {
+                    ux.toggle_overlay(shell_ux::ArmOverlayState::ControlCenter);
+                }
+                (
+                    ux.overlay,
+                    ux.brightness_pct,
+                    ux.volume_pct,
+                    ux.wifi_on,
+                    ux.bt_on,
+                    ux.focus_dnd,
+                )
+            });
+            let _ = rerender_with_overlay();
+            Some((
+                format!(
+                    "[wmos-arm64] cc ok overlay={:?} brightness={}% volume={}% wifi={} bt={} dnd={}\n",
+                    ov, br, vol, wifi, bt, dnd
+                ),
+                0,
+            ))
+        }
+        "gesture" => {
+            let (g_w, g_h) = gpu::info()
+                .map(|g| (g.width as usize, g.height as usize))
+                .unwrap_or((gpu::FB_W, gpu::FB_H));
+            if rest.is_empty() || rest.eq_ignore_ascii_case("demo") {
+                let (g_cc, g_home, g_back, g_tap) = with_shell_ux(|ux| {
+                    let g1 = ux.recognize_gesture(g_w - 60, 8, g_w - 60, 140, 120, g_w, g_h);
+                    let g2 = ux.recognize_gesture(g_w / 2, g_h - 8, g_w / 2, g_h - 140, 120, g_w, g_h);
+                    let g3 = ux.recognize_gesture(4, g_h / 2, 140, g_h / 2, 110, g_w, g_h);
+                    let g4 = ux.recognize_gesture(g_w / 2, g_h / 2, g_w / 2 + 2, g_h / 2 + 1, 60, g_w, g_h);
+                    (g1, g2, g3, g4)
+                });
+                Some((
+                    format!(
+                        "[wmos-arm64] gesture ok demo cc={:?} home={:?} back={:?} tap={:?}\n",
+                        g_cc, g_home, g_back, g_tap
+                    ),
+                    0,
+                ))
+            } else {
+                let (x0, y0, x1, y1, dur) = if rest.eq_ignore_ascii_case("cc") {
+                    (g_w - 60, 8, g_w - 60, 140, 120u32)
+                } else if rest.eq_ignore_ascii_case("notif") {
+                    (80, 8, 80, 140, 120u32)
+                } else if rest.eq_ignore_ascii_case("home") {
+                    (g_w / 2, g_h - 8, g_w / 2, g_h - 140, 120u32)
+                } else if rest.eq_ignore_ascii_case("switcher") {
+                    (g_w / 2, g_h - 8, g_w / 2, g_h - 120, 460u32)
+                } else if rest.eq_ignore_ascii_case("back") {
+                    (4, g_h / 2, 140, g_h / 2, 110u32)
+                } else if rest.eq_ignore_ascii_case("longpress") {
+                    (g_w / 2, g_h / 2, g_w / 2 + 1, g_h / 2, 650u32)
+                } else {
+                    (g_w / 2, g_h / 2, g_w / 2 + 2, g_h / 2 + 1, 60u32)
+                };
+                let (gest, ov) = with_shell_ux(|ux| {
+                    let g_res = ux.recognize_gesture(x0, y0, x1, y1, dur, g_w, g_h);
+                    match g_res {
+                        shell_ux::ArmTouchGesture::SwipeDownControlCenter => {
+                            ux.overlay = shell_ux::ArmOverlayState::ControlCenter;
+                        }
+                        shell_ux::ArmTouchGesture::SwipeDownNotifCenter => {
+                            ux.overlay = shell_ux::ArmOverlayState::NotificationCenter;
+                        }
+                        shell_ux::ArmTouchGesture::SwipeUpSwitcher => {
+                            ux.overlay = shell_ux::ArmOverlayState::AppSwitcher;
+                        }
+                        shell_ux::ArmTouchGesture::SwipeUpHome => {
+                            ux.overlay = shell_ux::ArmOverlayState::None;
+                        }
+                        _ => {}
+                    }
+                    (g_res, ux.overlay)
+                });
+                let _ = rerender_with_overlay();
+                Some((
+                    format!("[wmos-arm64] gesture ok kind={:?} overlay={:?}\n", gest, ov),
+                    0,
+                ))
+            }
+        }
+        "vkb" => {
+            let mut parts = rest.split_whitespace();
+            let sub = parts.next().unwrap_or("en");
+            let mode = if sub.eq_ignore_ascii_case("zh") || sub.eq_ignore_ascii_case("ime") {
+                cjk_ime::ArmVkbMode::ZhPinyin
+            } else if sub.eq_ignore_ascii_case("upper") {
+                cjk_ime::ArmVkbMode::EnUpper
+            } else if sub.eq_ignore_ascii_case("num") {
+                cjk_ime::ArmVkbMode::Numbers
+            } else if sub.eq_ignore_ascii_case("sym") {
+                cjk_ime::ArmVkbMode::Symbols
+            } else {
+                cjk_ime::ArmVkbMode::EnLower
+            };
+            let (buf_copy, cand_cnt, committed) = with_pinyin_ime(|ime| {
+                if sub.eq_ignore_ascii_case("ime") {
+                    ime.clear();
+                    if let Some(py) = parts.next() {
+                        for ch in py.chars() {
+                            ime.push_char(ch);
+                        }
+                    }
+                }
+                let cands = ime.candidates();
+                let b = String::from(ime.buffer());
+                let n = cands.len();
+                let comm = if sub.eq_ignore_ascii_case("ime") && n > 0 {
+                    ime.commit(0)
+                } else {
+                    None
+                };
+                if let Some(g) = gpu::info() {
+                    let vkb_h = 160usize.min(g.height as usize);
+                    let vkb_y = (g.height as usize).saturating_sub(vkb_h);
+                    cjk_ime::draw_touch_vkb(
+                        gpu::framebuffer_mut(),
+                        g.width as usize,
+                        g.height as usize,
+                        0,
+                        vkb_y,
+                        g.width as usize,
+                        vkb_h,
+                        mode,
+                        ime,
+                    );
+                    let _ = gpu::flush();
+                }
+                (b, n, comm)
+            });
+            Some((
+                format!(
+                    "[wmos-arm64] vkb ok mode={:?} buf='{}' candidates={} committed={:?}\n",
+                    mode, buf_copy, cand_cnt, committed
+                ),
+                0,
+            ))
+        }
         "sha256" => {
             let d = sha256::digest(rest.as_bytes());
             Some((
@@ -969,7 +1435,7 @@ fn exec_cmd(state: &mut shell_compat::ArmShellState, line: &str) {
 
 #[no_mangle]
 pub extern "C" fn kmain_aarch64() -> ! {
-    uprintln!("[wmos-arm64] boot ok (v74.0.0)");
+    uprintln!("[wmos-arm64] boot ok (v75.0.0)");
     let el = current_el();
     let midr = midr_el1();
     let part = (midr >> 4) & 0xFFF;
@@ -1095,6 +1561,22 @@ pub extern "C" fn kmain_aarch64() -> ! {
         if th_ok { "ok" } else { "err" },
         if ia_ok { "ok" } else { "err" },
         if cl_ok { "ok" } else { "err" }
+    );
+
+    let cjk_ok = cjk_ime::cjk_ime_v75_selftest();
+    let a10_ok = apps_ui::apps_v75_selftest();
+    let ux_ok = shell_ux::shell_ux_v75_selftest();
+    let na_ok = net_audio::net_audio_v75_selftest();
+    let hp_ok = soc::hidpi_power_v75_selftest();
+    let v75_all_ok = cjk_ok && a10_ok && ux_ok && na_ok && hp_ok;
+    uprintln!(
+        "[wmos-arm64] parity_v75 selftest {} cjk_ime={} apps10={} gestures_ux={} net_audio={} hidpi_power={}",
+        if v75_all_ok { "ok" } else { "err" },
+        if cjk_ok { "ok" } else { "err" },
+        if a10_ok { "ok" } else { "err" },
+        if ux_ok { "ok" } else { "err" },
+        if na_ok { "ok" } else { "err" },
+        if hp_ok { "ok" } else { "err" }
     );
 
     if let Some(g) = gpu::init() {

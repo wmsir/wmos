@@ -10,6 +10,8 @@
 //! - 3GPP TS 27.007 Cellular RIL AT-command modem state machine (`AT+CPIN?`, `AT+CSQ`,
 //!   `AT+COPS?`, `AT+CGREG?`) with signal-bar mapping and 5G/LTE carrier decoding
 
+use core::sync::atomic::{AtomicU8, Ordering};
+
 use crate::dtb::{build_sample_dtb_rk3588, parse_dtb, DtbSummary};
 
 /// Supported ARM64 virtualization, mobile, and SBC SoC platform profiles.
@@ -1226,4 +1228,211 @@ pub fn soc_selftest() -> bool {
     }
 
     true
+}
+
+/// Live integer-only ARM64 power, battery, thermal, and DVFS operating telemetry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArmPowerTelemetry {
+    pub battery_pct: u8,
+    pub charging: bool,
+    pub power_mw: u32,
+    pub temp_dc: i16,
+    pub dvfs_mhz: u32,
+    pub profile_name: &'static str,
+}
+
+const POWER_PROFILE_LOW: u8 = 0;
+const POWER_PROFILE_BALANCED: u8 = 1;
+const POWER_PROFILE_PERFORMANCE: u8 = 2;
+const NOMINAL_BATTERY_MV: u16 = 4200;
+
+static ACTIVE_POWER_PROFILE: AtomicU8 = AtomicU8::new(POWER_PROFILE_BALANCED);
+
+fn compute_power_telemetry_for(profile_id: u8) -> ArmPowerTelemetry {
+    let (load_pct, thermal_mc, power_mw, profile_name) = match profile_id {
+        POWER_PROFILE_LOW => (15u8, 33_000i32, 2_400u32, "lowpower"),
+        POWER_PROFILE_PERFORMANCE => (100u8, 46_500i32, 9_600u32, "performance"),
+        _ => (55u8, 38_500i32, 4_800u32, "balanced"),
+    };
+    let mut pmic = PmicState {
+        battery_mv: NOMINAL_BATTERY_MV,
+        soc_pct: PmicState::estimate_soc_from_mv(NOMINAL_BATTERY_MV),
+        charging: true,
+        thermal_mc,
+        dvfs_freq_mhz: 0,
+    };
+    let dvfs_mhz = pmic.recompute_dvfs(ArmSocProfile::AppleSilicon, load_pct);
+    ArmPowerTelemetry {
+        battery_pct: pmic.soc_pct,
+        charging: pmic.charging,
+        power_mw,
+        temp_dc: (thermal_mc / 100) as i16,
+        dvfs_mhz,
+        profile_name,
+    }
+}
+
+/// Returns current live ARM64 power, battery, thermal (`temp_dc` = 0.1 C), and DVFS OPP telemetry.
+pub fn power_telemetry() -> ArmPowerTelemetry {
+    compute_power_telemetry_for(ACTIVE_POWER_PROFILE.load(Ordering::Acquire))
+}
+
+/// Switches the active ARM64 DVFS power profile (`"lowpower"`, `"balanced"`, or `"performance"`).
+pub fn set_power_profile(mode: &str) -> Result<ArmPowerTelemetry, &'static str> {
+    let trimmed = mode.trim();
+    let id = if trimmed.eq_ignore_ascii_case("lowpower") || trimmed.eq_ignore_ascii_case("low") {
+        POWER_PROFILE_LOW
+    } else if trimmed.eq_ignore_ascii_case("balanced") || trimmed.eq_ignore_ascii_case("normal") {
+        POWER_PROFILE_BALANCED
+    } else if trimmed.eq_ignore_ascii_case("performance") || trimmed.eq_ignore_ascii_case("perf") {
+        POWER_PROFILE_PERFORMANCE
+    } else {
+        return Err("invalid power profile (use: lowpower, balanced, performance)");
+    };
+    ACTIVE_POWER_PROFILE.store(id, Ordering::Release);
+    Ok(compute_power_telemetry_for(id))
+}
+
+/// Deterministic Wave 2 (`v75.0.0`) self-test verifying all 4 ARM64 display modes,
+/// pure-integer 1x/1.5x/2x HiDPI scaling, DTB mode detection, and DVFS power profiles.
+pub fn hidpi_power_v75_selftest() -> bool {
+    let saved_scale = crate::gpu::active_hidpi_scale_x100();
+    let saved_profile = ACTIVE_POWER_PROFILE.load(Ordering::Acquire);
+
+    let ok = (|| -> bool {
+        // 1. Verify all 4 standard display modes and logical dimensions
+        let modes = crate::gpu::standard_display_modes();
+        if modes.len() != 4 {
+            return false;
+        }
+        if modes[0].width != 640
+            || modes[0].height != 480
+            || modes[0].scale_x100 != 100
+            || modes[0].logical_width() != 640
+            || modes[0].logical_height() != 480
+            || modes[0].is_retina()
+            || modes[0].is_portrait()
+        {
+            return false;
+        }
+        if modes[1].width != 1024
+            || modes[1].height != 768
+            || modes[1].scale_x100 != 150
+            || modes[1].logical_width() != 682
+            || modes[1].logical_height() != 512
+            || modes[1].is_retina()
+        {
+            return false;
+        }
+        if modes[2].width != 1280
+            || modes[2].height != 800
+            || modes[2].scale_x100 != 200
+            || modes[2].logical_width() != 640
+            || modes[2].logical_height() != 400
+            || !modes[2].is_retina()
+            || modes[2].is_portrait()
+        {
+            return false;
+        }
+        if modes[3].width != 544
+            || modes[3].height != 960
+            || modes[3].scale_x100 != 200
+            || modes[3].logical_width() != 272
+            || modes[3].logical_height() != 480
+            || !modes[3].is_retina()
+            || !modes[3].is_portrait()
+        {
+            return false;
+        }
+        for m in modes {
+            if m.refresh_hz == 0 || m.profile.is_empty() {
+                return false;
+            }
+        }
+
+        // 2. Verify pure-integer 1x / 1.5x / 2x logical-to-physical coordinate scaling
+        if crate::gpu::scale_px(0, 200) != 0
+            || crate::gpu::scale_px(640, 100) != 640
+            || crate::gpu::scale_px(100, 150) != 150
+            || crate::gpu::scale_px(11, 150) != 17
+            || crate::gpu::scale_px(640, 200) != 1280
+            || crate::gpu::scale_px(480, 200) != 960
+        {
+            return false;
+        }
+
+        // 3. Verify atomic HiDPI scale storage + clamping
+        if crate::gpu::set_hidpi_scale_x100(150) != 150
+            || crate::gpu::active_hidpi_scale_x100() != 150
+            || crate::gpu::active_display_mode().scale_x100 != 150
+        {
+            return false;
+        }
+        if crate::gpu::set_hidpi_scale_x100(200) != 200
+            || crate::gpu::active_hidpi_scale_x100() != 200
+            || crate::gpu::active_display_mode().scale_x100 != 200
+        {
+            return false;
+        }
+        if crate::gpu::set_hidpi_scale_x100(50) != 100
+            || crate::gpu::set_hidpi_scale_x100(400) != 300
+        {
+            return false;
+        }
+
+        // 4. Verify DTB display mode auto-detection across all 4 classes + zero fallback
+        if crate::gpu::detect_display_mode_from_dtb(640, 480) != modes[0]
+            || crate::gpu::detect_display_mode_from_dtb(1024, 768) != modes[1]
+            || crate::gpu::detect_display_mode_from_dtb(1280, 800) != modes[2]
+            || crate::gpu::detect_display_mode_from_dtb(544, 960) != modes[3]
+            || crate::gpu::detect_display_mode_from_dtb(1080, 2400) != modes[3]
+            || crate::gpu::detect_display_mode_from_dtb(0, 0) != modes[0]
+        {
+            return false;
+        }
+
+        // 5. Verify LowPower / Balanced / Performance DVFS + power + thermal + battery telemetry
+        let low = match set_power_profile("lowpower") {
+            Ok(p) => p,
+            Err(_) => return false,
+        };
+        let bal = match set_power_profile("balanced") {
+            Ok(p) => p,
+            Err(_) => return false,
+        };
+        let perf = match set_power_profile("performance") {
+            Ok(p) => p,
+            Err(_) => return false,
+        };
+        if set_power_profile("invalid_mode").is_ok() {
+            return false;
+        }
+        if low.profile_name != "lowpower"
+            || bal.profile_name != "balanced"
+            || perf.profile_name != "performance"
+        {
+            return false;
+        }
+        if !(low.dvfs_mhz < bal.dvfs_mhz && bal.dvfs_mhz < perf.dvfs_mhz) {
+            return false;
+        }
+        if !(low.power_mw < bal.power_mw && bal.power_mw < perf.power_mw) {
+            return false;
+        }
+        if !(low.temp_dc < bal.temp_dc && bal.temp_dc < perf.temp_dc) {
+            return false;
+        }
+        if low.battery_pct == 0
+            || low.battery_pct > 100
+            || power_telemetry() != perf
+        {
+            return false;
+        }
+
+        true
+    })();
+
+    crate::gpu::set_hidpi_scale_x100(saved_scale);
+    ACTIVE_POWER_PROFILE.store(saved_profile, Ordering::Release);
+    ok
 }

@@ -326,7 +326,7 @@ pub fn clear_unpinned() {
     }
 }
 
-/// Verifies v74.0.0 rich clipboard payloads (`Text`, `Image`, `FilePaths`), deduplication,
+/// Verifies v75.0.0 rich clipboard payloads (`Text`, `Image`, `FilePaths`), deduplication,
 /// 20-slot wraparound pin preservation, `select_history`, `toggle_pin`, and `clear_unpinned`.
 #[allow(dead_code)]
 pub fn clipboard_v74_selftest() -> bool {

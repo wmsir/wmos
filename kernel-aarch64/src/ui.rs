@@ -614,12 +614,20 @@ const FALLBACK_GLYPH: [u8; 8] = [0x7E, 0x42, 0x42, 0x42, 0x42, 0x42, 0x7E, 0x00]
 
 #[inline]
 pub(crate) fn text_width(s: &str) -> usize {
-    crate::font_aa::text_width(s, false)
+    if s.is_ascii() {
+        crate::font_aa::text_width(s, false)
+    } else {
+        crate::cjk_ime::text_width_mixed(s, false)
+    }
 }
 
 #[inline]
 pub(crate) fn text_width_bold(s: &str) -> usize {
-    crate::font_aa::text_width(s, true)
+    if s.is_ascii() {
+        crate::font_aa::text_width(s, true)
+    } else {
+        crate::cjk_ime::text_width_mixed(s, true)
+    }
 }
 
 #[inline]
@@ -1572,6 +1580,28 @@ fn draw_aa_text_pass(
                 }
             }
             cx = cx.saturating_add(adv);
+        } else if crate::cjk_ime::is_cjk_char(ch) {
+            if cx >= max_x {
+                break;
+            }
+            let adv = crate::cjk_ime::draw_cjk_glyph_aa(
+                fb,
+                stride,
+                eff_h,
+                cx,
+                base_y,
+                max_x,
+                ch,
+                color,
+                alpha_scale,
+            );
+            if adv == 0 {
+                break;
+            }
+            cx = cx.saturating_add(adv);
+            if cx >= max_x {
+                break;
+            }
         } else if code == 0x00B7 || code == 0x2022 {
             let adv = 5usize;
             if cx.saturating_add(adv) > max_x {
@@ -2539,6 +2569,10 @@ fn draw_status_bar(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     draw_text_aa_shadow(fb, FB_W, FB_H, 218, 8, 56, "Window", pal.fg_secondary, false, txt_sh);
 
     // Right: cleanly spaced translucent status items with icons/dots and breathing room
+    // Mathematical 640px layout check:
+    //   Left ends at "Window" = 218 + 44 = 262px
+    //   Right cluster = [CPU pill] · [MMU pill] · [Battery 100% pill] · [00:06]
+    //   With "Cortex-A72": CPU pill starts at 321px -> 59px free gap (worst-case "Neoverse-N1": 49px >= 16px)
     let total_s = info.uptime_ms / 1000;
     let mins = (total_s / 60).min(99);
     let secs = total_s % 60;
@@ -2549,8 +2583,49 @@ fn draw_status_bar(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     let clock_x = FB_W.saturating_sub(14 + clock_w);
     draw_text_aa_shadow(fb, FB_W, FB_H, clock_x, 8, clock_w + 4, clock_txt, pal.fg_primary, true, txt_sh);
 
-    // Subtle separator dot between MMU and clock
-    let sep2_x = clock_x.saturating_sub(10);
+    // Subtle separator dot between Battery and Clock
+    let sep3_x = clock_x.saturating_sub(9);
+    fill_circle_aa_slice(fb, FB_W, FB_H, (sep3_x as i64) * 16 + 8, 12 * 16, 18, pal.fg_muted, 150);
+
+    // Compact Apple battery glyph + percentage capsule (live from `soc::power_telemetry()`)
+    let pwr = crate::soc::power_telemetry();
+    let mut batt_s = FixedBuf::<8>::new();
+    let _ = write!(batt_s, "{}%", pwr.battery_pct);
+    let batt_txt = batt_s.as_str();
+    let batt_item_w = 18 + 4 + text_width(batt_txt);
+    let batt_pill_w = batt_item_w + 10;
+    let batt_pill_x = sep3_x.saturating_sub(8 + batt_pill_w);
+    let batt_x = batt_pill_x + 5;
+    fill_rounded_rect(
+        fb,
+        batt_pill_x,
+        4,
+        batt_pill_w,
+        16,
+        8,
+        pal.pill_bg,
+        pal.pill_bg_alpha,
+    );
+    crate::icons::draw_battery_icon_slice(fb, FB_W, FB_H, batt_x, 7, pwr.battery_pct);
+    if pal.is_light {
+        stroke_rounded_rect(fb, batt_x, 7, 16, 9, 2, 0x334155, 165);
+        fill_rounded_rect(fb, batt_x + 16, 9, 2, 5, 1, 0x475569, 165);
+    }
+    draw_text_aa_shadow(
+        fb,
+        FB_W,
+        FB_H,
+        batt_x + 22,
+        8,
+        text_width(batt_txt) + 4,
+        batt_txt,
+        pal.fg_primary,
+        false,
+        txt_sh,
+    );
+
+    // Subtle separator dot between MMU and Battery
+    let sep2_x = batt_pill_x.saturating_sub(8);
     fill_circle_aa_slice(fb, FB_W, FB_H, (sep2_x as i64) * 16 + 8, 12 * 16, 18, pal.fg_muted, 150);
 
     // MMU status item (green/purple indicator dot + smooth AA label)
@@ -2561,12 +2636,14 @@ fn draw_status_bar(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
         pal.accent_purple
     };
     let mmu_item_w = 12 + text_width(mmu_txt);
-    let mmu_x = sep2_x.saturating_sub(10 + mmu_item_w);
+    let mmu_pill_w = mmu_item_w + 10;
+    let mmu_pill_x = sep2_x.saturating_sub(8 + mmu_pill_w);
+    let mmu_x = mmu_pill_x + 5;
     fill_rounded_rect(
         fb,
-        mmu_x.saturating_sub(5),
+        mmu_pill_x,
         4,
-        mmu_item_w + 10,
+        mmu_pill_w,
         16,
         8,
         pal.pill_bg,
@@ -2585,18 +2662,20 @@ fn draw_status_bar(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     draw_text_aa_shadow(fb, FB_W, FB_H, mmu_x + 12, 8, mmu_item_w, mmu_txt, pal.fg_primary, false, txt_sh);
 
     // Subtle separator dot between CPU and MMU
-    let sep1_x = mmu_x.saturating_sub(14);
+    let sep1_x = mmu_pill_x.saturating_sub(8);
     fill_circle_aa_slice(fb, FB_W, FB_H, (sep1_x as i64) * 16 + 8, 12 * 16, 18, pal.fg_muted, 150);
 
     // CPU silicon status item (crisp AA chip glyph + full CPU name)
     let cpu_txt = cpu_full_name(info.midr);
     let cpu_item_w = 14 + text_width(cpu_txt);
-    let cpu_x = sep1_x.saturating_sub(10 + cpu_item_w);
+    let cpu_pill_w = cpu_item_w + 10;
+    let cpu_pill_x = sep1_x.saturating_sub(8 + cpu_pill_w);
+    let cpu_x = cpu_pill_x + 5;
     fill_rounded_rect(
         fb,
-        cpu_x.saturating_sub(5),
+        cpu_pill_x,
         4,
-        cpu_item_w + 10,
+        cpu_pill_w,
         16,
         8,
         pal.pill_bg,
@@ -2793,9 +2872,9 @@ fn draw_hero_window(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     let title_x = WX + WW.saturating_sub(text_width_bold(WIN_TITLE)) / 2;
     draw_text_semibold(fb, title_x, WY + 12, WIN_TITLE, pal.fg_primary);
 
-    // Refined frosted translucent Apple pill (`640x480 · v74.0`, replacing loud electric-blue pill)
+    // Refined frosted translucent Apple pill (`640x480 · v75.0`, replacing loud electric-blue pill)
     let mut res_pill = FixedBuf::<24>::new();
-    let _ = write!(res_pill, "{}x{} \u{00B7} v74.0", info.gpu_res.0, info.gpu_res.1);
+    let _ = write!(res_pill, "{}x{} \u{00B7} v75.0", info.gpu_res.0, info.gpu_res.1);
     let rp_txt = res_pill.as_str();
     let rp_w = 24 + text_width(rp_txt);
     draw_status_pill(

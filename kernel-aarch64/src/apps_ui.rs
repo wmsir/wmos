@@ -6,13 +6,15 @@
 //! - `Tablet`: iPadOS Split View (borderless concentric Terminal + System Monitor / Files) + multitasking pills + Dock
 //! - `Phone`: Titanium bezel with side buttons & display lip + borderless Dynamic Island + Live Activity cards + SpringBoard grid + Dock
 
+use alloc::format;
+use alloc::string::String;
 use core::cell::UnsafeCell;
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 
 use crate::ui::{
     active_glass_palette, blend_pixel, draw_text_aa, draw_text_aa_shadow, glyph_for, lerp_color,
-    rounded_rect_coverage, text_width,
+    rounded_rect_coverage,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +31,12 @@ pub enum ArmActiveApp {
     Files,
     SystemMonitor,
     TextEditor,
+    Calculator,
+    Calendar,
+    Notes,
+    Settings,
+    Browser,
+    MediaPlayer,
 }
 
 #[derive(Clone, Copy)]
@@ -306,6 +314,970 @@ pub fn editor_v70_selftest_status() -> (bool, bool) {
         EDITOR_SELFTEST_VFS_OK.load(Ordering::Relaxed),
         EDITOR_SELFTEST_RENDER_OK.load(Ordering::Relaxed),
     )
+}
+
+// ============================================================================
+// Wave 2 (`v75.0.0`) Stateful App Engines (Pure-Integer, Zero-Float, `#![no_std]`)
+// ============================================================================
+
+#[inline]
+fn copy_utf8_clamped(dst: &mut [u8], src: &str) -> usize {
+    let mut n = src.len().min(dst.len());
+    while n > 0 && !src.is_char_boundary(n) {
+        n -= 1;
+    }
+    dst[..n].copy_from_slice(&src.as_bytes()[..n]);
+    n
+}
+
+// --- 1. Calculator: Pure-Integer `i128` 4-Decimal Fixed-Point Engine + 8-Entry Tape ---
+
+const CALC_SCALE: i128 = 10_000;
+const CALC_HISTORY_CAP: usize = 8;
+const CALC_EXPR_CAP: usize = 48;
+const CALC_RES_CAP: usize = 36;
+
+#[derive(Clone, Copy)]
+struct CalcTapeEntry {
+    expr: [u8; CALC_EXPR_CAP],
+    expr_len: usize,
+    res: [u8; CALC_RES_CAP],
+    res_len: usize,
+}
+
+impl CalcTapeEntry {
+    const fn empty() -> Self {
+        Self {
+            expr: [0u8; CALC_EXPR_CAP],
+            expr_len: 0,
+            res: [0u8; CALC_RES_CAP],
+            res_len: 0,
+        }
+    }
+
+    fn from_pair(expr: &str, res: &str) -> Self {
+        let mut entry = Self::empty();
+        entry.expr_len = copy_utf8_clamped(&mut entry.expr, expr);
+        entry.res_len = copy_utf8_clamped(&mut entry.res, res);
+        entry
+    }
+
+    fn expr_str(&self) -> &str {
+        core::str::from_utf8(&self.expr[..self.expr_len.min(CALC_EXPR_CAP)]).unwrap_or("")
+    }
+
+    fn res_str(&self) -> &str {
+        core::str::from_utf8(&self.res[..self.res_len.min(CALC_RES_CAP)]).unwrap_or("0")
+    }
+}
+
+struct CalcState {
+    history: [CalcTapeEntry; CALC_HISTORY_CAP],
+    count: usize,
+    active_expr: [u8; CALC_EXPR_CAP],
+    active_expr_len: usize,
+    active_res: [u8; CALC_RES_CAP],
+    active_res_len: usize,
+    initialized: bool,
+}
+
+impl CalcState {
+    const fn new() -> Self {
+        Self {
+            history: [CalcTapeEntry::empty(); CALC_HISTORY_CAP],
+            count: 0,
+            active_expr: [0u8; CALC_EXPR_CAP],
+            active_expr_len: 0,
+            active_res: [0u8; CALC_RES_CAP],
+            active_res_len: 0,
+            initialized: false,
+        }
+    }
+
+    fn push_entry(&mut self, expr: &str, res: &str) {
+        let entry = CalcTapeEntry::from_pair(expr, res);
+        if self.count < CALC_HISTORY_CAP {
+            self.history[self.count] = entry;
+            self.count += 1;
+        } else {
+            for i in 1..CALC_HISTORY_CAP {
+                self.history[i - 1] = self.history[i];
+            }
+            self.history[CALC_HISTORY_CAP - 1] = entry;
+        }
+        self.active_expr_len = copy_utf8_clamped(&mut self.active_expr, expr);
+        self.active_res_len = copy_utf8_clamped(&mut self.active_res, res);
+    }
+
+    fn ensure_initialized(&mut self) {
+        if !self.initialized {
+            self.initialized = true;
+            self.push_entry("1024/16", "64");
+            self.push_entry("365*24", "8760");
+            self.push_entry("(12+8)*5", "100");
+        }
+    }
+
+    fn active_expr_str(&self) -> &str {
+        core::str::from_utf8(&self.active_expr[..self.active_expr_len.min(CALC_EXPR_CAP)])
+            .unwrap_or("")
+    }
+
+    fn active_res_str(&self) -> &str {
+        core::str::from_utf8(&self.active_res[..self.active_res_len.min(CALC_RES_CAP)])
+            .unwrap_or("0")
+    }
+}
+
+static CALC_LOCK: AtomicBool = AtomicBool::new(false);
+static CALC_STATE: SelftestBufCell<CalcState> = SelftestBufCell::new(CalcState::new());
+
+struct CalcGuard;
+
+impl CalcGuard {
+    fn acquire() -> Self {
+        while CALC_LOCK
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        Self
+    }
+}
+
+impl Drop for CalcGuard {
+    fn drop(&mut self) {
+        CALC_LOCK.store(false, Ordering::Release);
+    }
+}
+
+struct CalcParser<'a> {
+    src: &'a [u8],
+    pos: usize,
+    depth: usize,
+}
+
+impl<'a> CalcParser<'a> {
+    fn new(expr: &'a str) -> Self {
+        Self {
+            src: expr.as_bytes(),
+            pos: 0,
+            depth: 0,
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.src.len() && self.src[self.pos].is_ascii_whitespace() {
+            self.pos += 1;
+        }
+    }
+
+    fn peek(&mut self) -> Option<u8> {
+        self.skip_ws();
+        self.src.get(self.pos).copied()
+    }
+
+    /// Consumes a Unicode operator (`×`, `÷`, `−`) if present at `self.pos`.
+    fn consume_unicode_op(&mut self) -> Option<u8> {
+        self.skip_ws();
+        let rest = self.src.get(self.pos..)?;
+        if rest.starts_with(&[0xC3, 0x97]) {
+            self.pos += 2;
+            Some(b'*')
+        } else if rest.starts_with(&[0xC3, 0xB7]) {
+            self.pos += 2;
+            Some(b'/')
+        } else if rest.starts_with(&[0xE2, 0x88, 0x92]) {
+            self.pos += 3;
+            Some(b'-')
+        } else {
+            None
+        }
+    }
+
+    fn peek_op(&mut self) -> Option<u8> {
+        self.skip_ws();
+        let rest = self.src.get(self.pos..)?;
+        if rest.starts_with(&[0xC3, 0x97]) {
+            return Some(b'*');
+        }
+        if rest.starts_with(&[0xC3, 0xB7]) {
+            return Some(b'/');
+        }
+        if rest.starts_with(&[0xE2, 0x88, 0x92]) {
+            return Some(b'-');
+        }
+        rest.first().copied()
+    }
+
+    fn consume_op(&mut self) -> Option<u8> {
+        if let Some(u) = self.consume_unicode_op() {
+            return Some(u);
+        }
+        let b = *self.src.get(self.pos)?;
+        self.pos += 1;
+        Some(b)
+    }
+
+    fn parse_expr(&mut self) -> Result<i128, &'static str> {
+        let mut lhs = self.parse_term()?;
+        loop {
+            match self.peek_op() {
+                Some(b'+') => {
+                    let _ = self.consume_op();
+                    let rhs = self.parse_term()?;
+                    lhs = lhs.checked_add(rhs).ok_or("Err: overflow")?;
+                }
+                Some(b'-') => {
+                    let _ = self.consume_op();
+                    let rhs = self.parse_term()?;
+                    lhs = lhs.checked_sub(rhs).ok_or("Err: overflow")?;
+                }
+                _ => break,
+            }
+        }
+        Ok(lhs)
+    }
+
+    fn parse_term(&mut self) -> Result<i128, &'static str> {
+        let mut lhs = self.parse_unary()?;
+        loop {
+            match self.peek_op() {
+                Some(b'*') => {
+                    let _ = self.consume_op();
+                    let rhs = self.parse_unary()?;
+                    lhs = fixed_mul_i128(lhs, rhs)?;
+                }
+                Some(b'/') => {
+                    let _ = self.consume_op();
+                    let rhs = self.parse_unary()?;
+                    lhs = fixed_div_i128(lhs, rhs)?;
+                }
+                Some(b'%') => {
+                    let _ = self.consume_op();
+                    let rhs = self.parse_unary()?;
+                    if rhs == 0 {
+                        return Err("Err: div/0");
+                    }
+                    lhs %= rhs;
+                }
+                _ => break,
+            }
+        }
+        Ok(lhs)
+    }
+
+    fn parse_unary(&mut self) -> Result<i128, &'static str> {
+        match self.peek_op() {
+            Some(b'+') => {
+                let _ = self.consume_op();
+                self.parse_unary()
+            }
+            Some(b'-') => {
+                let _ = self.consume_op();
+                let v = self.parse_unary()?;
+                v.checked_neg().ok_or("Err: overflow")
+            }
+            _ => self.parse_primary(),
+        }
+    }
+
+    fn parse_primary(&mut self) -> Result<i128, &'static str> {
+        match self.peek() {
+            Some(b'(') => {
+                if self.depth >= 32 {
+                    return Err("Err: depth");
+                }
+                self.pos += 1;
+                self.depth += 1;
+                let v = self.parse_expr()?;
+                self.depth -= 1;
+                if self.peek() != Some(b')') {
+                    return Err("Err: syntax");
+                }
+                self.pos += 1;
+                Ok(v)
+            }
+            Some(b'0'..=b'9') | Some(b'.') => self.parse_number(),
+            _ => Err("Err: syntax"),
+        }
+    }
+
+    fn parse_number(&mut self) -> Result<i128, &'static str> {
+        self.skip_ws();
+        let mut int_part: i128 = 0;
+        let mut has_digit = false;
+        while self.pos < self.src.len() && self.src[self.pos].is_ascii_digit() {
+            let d = (self.src[self.pos] - b'0') as i128;
+            int_part = int_part
+                .checked_mul(10)
+                .and_then(|v| v.checked_add(d))
+                .ok_or("Err: overflow")?;
+            self.pos += 1;
+            has_digit = true;
+        }
+        let mut frac_part: i128 = 0;
+        let mut frac_weight: i128 = 1_000;
+        if self.pos < self.src.len() && self.src[self.pos] == b'.' {
+            self.pos += 1;
+            while self.pos < self.src.len() && self.src[self.pos].is_ascii_digit() {
+                let d = (self.src[self.pos] - b'0') as i128;
+                if frac_weight > 0 {
+                    frac_part += d * frac_weight;
+                    frac_weight /= 10;
+                }
+                self.pos += 1;
+                has_digit = true;
+            }
+        }
+        if !has_digit {
+            return Err("Err: syntax");
+        }
+        int_part
+            .checked_mul(CALC_SCALE)
+            .and_then(|v| v.checked_add(frac_part))
+            .ok_or("Err: overflow")
+    }
+}
+
+fn fixed_mul_i128(a: i128, b: i128) -> Result<i128, &'static str> {
+    if let Some(prod) = a.checked_mul(b) {
+        return Ok(prod / CALC_SCALE);
+    }
+    let qa = a / CALC_SCALE;
+    let ra = a % CALC_SCALE;
+    let t1 = qa.checked_mul(b).ok_or("Err: overflow")?;
+    let t2 = ra
+        .checked_mul(b)
+        .ok_or("Err: overflow")?
+        / CALC_SCALE;
+    t1.checked_add(t2).ok_or("Err: overflow")
+}
+
+fn fixed_div_i128(a: i128, b: i128) -> Result<i128, &'static str> {
+    if b == 0 {
+        return Err("Err: div/0");
+    }
+    if let Some(scaled) = a.checked_mul(CALC_SCALE) {
+        return Ok(scaled / b);
+    }
+    let q = a / b;
+    let r = a % b;
+    let t1 = q.checked_mul(CALC_SCALE).ok_or("Err: overflow")?;
+    let t2 = r
+        .checked_mul(CALC_SCALE)
+        .ok_or("Err: overflow")?
+        / b;
+    t1.checked_add(t2).ok_or("Err: overflow")
+}
+
+fn format_fixed_i128(val: i128) -> String {
+    let neg = val < 0;
+    let abs = val.unsigned_abs();
+    let int_part = abs / (CALC_SCALE as u128);
+    let frac_part = (abs % (CALC_SCALE as u128)) as u32;
+    let mut out = String::new();
+    if neg && abs != 0 {
+        out.push('-');
+    }
+    let _ = write!(out, "{}", int_part);
+    if frac_part != 0 {
+        let mut frac_buf = FixedBuf::<8>::new();
+        let _ = write!(frac_buf, "{:04}", frac_part);
+        let trimmed = frac_buf.as_str().trim_end_matches('0');
+        if !trimmed.is_empty() {
+            out.push('.');
+            out.push_str(trimmed);
+        }
+    }
+    out
+}
+
+/// Evaluates an arithmetic expression using pure-integer `i128` 4-decimal fixed-point math
+/// (`+`, `-`, `*`, `/`, `%`, parentheses) and appends the entry to the 8-item persistent history tape.
+pub fn app_eval_calc(expr: &str) -> String {
+    let trimmed = expr.trim();
+    let result = if trimmed.is_empty() {
+        String::from("0")
+    } else {
+        let mut parser = CalcParser::new(trimmed);
+        match parser.parse_expr() {
+            Ok(v) => {
+                parser.skip_ws();
+                if parser.pos < parser.src.len() {
+                    String::from("Err: syntax")
+                } else {
+                    format_fixed_i128(v)
+                }
+            }
+            Err(msg) => String::from(msg),
+        }
+    };
+    let _guard = CalcGuard::acquire();
+    let st = unsafe { &mut *CALC_STATE.as_ptr() };
+    st.ensure_initialized();
+    if !trimmed.is_empty() {
+        st.push_entry(trimmed, &result);
+    }
+    result
+}
+
+// --- 2. Calendar & World Clock: Pure-Integer Sakamoto Grid + Reminders ---
+
+const CAL_DEFAULT_YEAR: i32 = 2026;
+const CAL_DEFAULT_MONTH: u32 = 5;
+const CAL_DEFAULT_TODAY: u8 = 15;
+const CAL_EVENTS_CAP: usize = 16;
+const CAL_TITLE_CAP: usize = 44;
+
+/// Pure-integer Sakamoto day-of-week (`0 = Sun`, `1 = Mon`, ..., `6 = Sat`).
+fn sakamoto_dow(year: i32, month: u32, day: u32) -> usize {
+    const T: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let mut y = year;
+    let m = month.clamp(1, 12) as usize;
+    if m < 3 {
+        y -= 1;
+    }
+    let dow = (y + y / 4 - y / 100 + y / 400 + T[m - 1] + day as i32) % 7;
+    ((dow + 7) % 7) as usize
+}
+
+fn is_leap_year(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 30,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CalendarEvent {
+    day: u8,
+    color_idx: u8,
+    done: bool,
+    title: [u8; CAL_TITLE_CAP],
+    title_len: usize,
+}
+
+impl CalendarEvent {
+    const fn empty() -> Self {
+        Self {
+            day: 1,
+            color_idx: 0,
+            done: false,
+            title: [0u8; CAL_TITLE_CAP],
+            title_len: 0,
+        }
+    }
+
+    fn new(day: u8, color_idx: u8, done: bool, title: &str) -> Self {
+        let mut ev = Self::empty();
+        ev.day = day;
+        ev.color_idx = color_idx;
+        ev.done = done;
+        ev.title_len = copy_utf8_clamped(&mut ev.title, title);
+        ev
+    }
+
+    fn title_str(&self) -> &str {
+        core::str::from_utf8(&self.title[..self.title_len.min(CAL_TITLE_CAP)]).unwrap_or("")
+    }
+}
+
+struct CalendarState {
+    year: i32,
+    month: u32,
+    today: u8,
+    events: [CalendarEvent; CAL_EVENTS_CAP],
+    count: usize,
+    initialized: bool,
+}
+
+impl CalendarState {
+    const fn new() -> Self {
+        Self {
+            year: CAL_DEFAULT_YEAR,
+            month: CAL_DEFAULT_MONTH,
+            today: CAL_DEFAULT_TODAY,
+            events: [CalendarEvent::empty(); CAL_EVENTS_CAP],
+            count: 0,
+            initialized: false,
+        }
+    }
+
+    fn push_event(&mut self, day: u8, color_idx: u8, done: bool, title: &str) {
+        let ev = CalendarEvent::new(day, color_idx, done, title);
+        if self.count < CAL_EVENTS_CAP {
+            self.events[self.count] = ev;
+            self.count += 1;
+        } else {
+            for i in 1..CAL_EVENTS_CAP {
+                self.events[i - 1] = self.events[i];
+            }
+            self.events[CAL_EVENTS_CAP - 1] = ev;
+        }
+    }
+
+    fn ensure_initialized(&mut self) {
+        if !self.initialized {
+            self.initialized = true;
+            self.push_event(8, 0, true, "Kernel EL1 Release");
+            self.push_event(CAL_DEFAULT_TODAY, 1, false, "Liquid Glass Sync");
+            self.push_event(22, 2, false, "VirtIO-Net Bench");
+        }
+    }
+}
+
+static CALENDAR_LOCK: AtomicBool = AtomicBool::new(false);
+static CALENDAR_STATE: SelftestBufCell<CalendarState> = SelftestBufCell::new(CalendarState::new());
+
+struct CalendarGuard;
+
+impl CalendarGuard {
+    fn acquire() -> Self {
+        while CALENDAR_LOCK
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        Self
+    }
+}
+
+impl Drop for CalendarGuard {
+    fn drop(&mut self) {
+        CALENDAR_LOCK.store(false, Ordering::Release);
+    }
+}
+
+/// Adds a reminder/event to the ARM64 Calendar app and returns the updated total event count.
+pub fn app_calendar_add_event(title: &str) -> usize {
+    let trimmed = title.trim();
+    let _guard = CalendarGuard::acquire();
+    let st = unsafe { &mut *CALENDAR_STATE.as_ptr() };
+    st.ensure_initialized();
+    if !trimmed.is_empty() {
+        let color_idx = (st.count % 4) as u8;
+        let day = st.today;
+        st.push_event(day, color_idx, false, trimmed);
+    }
+    st.count
+}
+
+// --- 3. Notes: Multi-Note Markdown Store + Live VFS Persistence ---
+
+const NOTES_CAP: usize = 12;
+const NOTE_TITLE_CAP: usize = 36;
+const NOTE_BODY_CAP: usize = 512;
+const NOTE_PATH_CAP: usize = 64;
+
+#[derive(Clone, Copy)]
+struct NoteEntry {
+    title: [u8; NOTE_TITLE_CAP],
+    title_len: usize,
+    body: [u8; NOTE_BODY_CAP],
+    body_len: usize,
+    vfs_path: [u8; NOTE_PATH_CAP],
+    vfs_path_len: usize,
+}
+
+impl NoteEntry {
+    const fn empty() -> Self {
+        Self {
+            title: [0u8; NOTE_TITLE_CAP],
+            title_len: 0,
+            body: [0u8; NOTE_BODY_CAP],
+            body_len: 0,
+            vfs_path: [0u8; NOTE_PATH_CAP],
+            vfs_path_len: 0,
+        }
+    }
+
+    fn new(title: &str, body: &str, vfs_path: &str) -> Self {
+        let mut n = Self::empty();
+        n.title_len = copy_utf8_clamped(&mut n.title, title);
+        n.body_len = copy_utf8_clamped(&mut n.body, body);
+        n.vfs_path_len = copy_utf8_clamped(&mut n.vfs_path, vfs_path);
+        n
+    }
+
+    fn title_str(&self) -> &str {
+        core::str::from_utf8(&self.title[..self.title_len.min(NOTE_TITLE_CAP)]).unwrap_or("")
+    }
+
+    fn body_str(&self) -> &str {
+        core::str::from_utf8(&self.body[..self.body_len.min(NOTE_BODY_CAP)]).unwrap_or("")
+    }
+
+    fn vfs_path_str(&self) -> &str {
+        core::str::from_utf8(&self.vfs_path[..self.vfs_path_len.min(NOTE_PATH_CAP)]).unwrap_or("")
+    }
+}
+
+struct NotesState {
+    items: [NoteEntry; NOTES_CAP],
+    count: usize,
+    active_idx: usize,
+    initialized: bool,
+}
+
+impl NotesState {
+    const fn new() -> Self {
+        Self {
+            items: [NoteEntry::empty(); NOTES_CAP],
+            count: 0,
+            active_idx: 0,
+            initialized: false,
+        }
+    }
+
+    fn ensure_initialized(&mut self) {
+        if !self.initialized {
+            self.initialized = true;
+            self.items[0] = NoteEntry::new(
+                "WMOS v75 Roadmap",
+                "# WMOS v75 ARM64\n- [x] Liquid Glass 10-App Suite\n- [x] Sakamoto Calendar & Clock\n- [x] Safari HTML & Music PCM\n- [ ] Cloud Sync Preview",
+                "/home/wmos/Documents/notes.txt",
+            );
+            self.items[1] = NoteEntry::new(
+                "Silicon Telemetry",
+                "# ARM64 EL1 Core\n- [x] VBAR_EL1 + GICv2 IRQ\n- [x] VirtIO-GPU 2D Scanout\n- [x] Pure-Integer AA Fonts",
+                "/home/wmos/Documents/note_silicon.md",
+            );
+            self.items[2] = NoteEntry::new(
+                "Quick Checklist",
+                "# Daily Tasks\n- [x] Verify VFS Persistence\n- [ ] Review CJK Pinyin IME\n- Ready for field deploy",
+                "/home/wmos/Documents/note_quick.md",
+            );
+            self.count = 3;
+            self.active_idx = 0;
+        }
+    }
+}
+
+static NOTES_LOCK: AtomicBool = AtomicBool::new(false);
+static NOTES_STATE: SelftestBufCell<NotesState> = SelftestBufCell::new(NotesState::new());
+
+struct NotesGuard;
+
+impl NotesGuard {
+    fn acquire() -> Self {
+        while NOTES_LOCK
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        Self
+    }
+}
+
+impl Drop for NotesGuard {
+    fn drop(&mut self) {
+        NOTES_LOCK.store(false, Ordering::Release);
+    }
+}
+
+fn make_note_slug(title: &str) -> FixedBuf<24> {
+    let mut slug = FixedBuf::<24>::new();
+    for b in title.bytes() {
+        if slug.len >= 20 {
+            break;
+        }
+        if b.is_ascii_alphanumeric() {
+            let _ = slug.write_char((b.to_ascii_lowercase()) as char);
+        } else if (b == b' ' || b == b'-' || b == b'_') && slug.len > 0 {
+            if slug.buf[slug.len - 1] != b'_' {
+                let _ = slug.write_char('_');
+            }
+        }
+    }
+    if slug.len == 0 {
+        let _ = slug.write_str("note");
+    }
+    slug
+}
+
+/// Saves or updates a Markdown note in the ARM64 Notes store and persists it live to VFS.
+pub fn app_notes_save(title: &str, body: &str) -> bool {
+    let clean_title = title.trim();
+    if clean_title.is_empty() {
+        return false;
+    }
+    let slug = make_note_slug(clean_title);
+    let primary_path = format!("/home/wmos/Documents/note_{}.md", slug.as_str());
+    let fallback_path = format!("/tmp/note_{}.md", slug.as_str());
+    let payload = format!("# {}\n\n{}\n", clean_title, body);
+
+    let saved_path = if crate::vfs::write(&primary_path, payload.as_bytes()).is_ok() {
+        primary_path
+    } else if crate::vfs::write(&fallback_path, payload.as_bytes()).is_ok() {
+        fallback_path
+    } else {
+        return false;
+    };
+
+    let _guard = NotesGuard::acquire();
+    let st = unsafe { &mut *NOTES_STATE.as_ptr() };
+    st.ensure_initialized();
+    for i in 0..st.count {
+        if st.items[i].title_str() == clean_title {
+            st.items[i] = NoteEntry::new(clean_title, body, &saved_path);
+            st.active_idx = i;
+            return true;
+        }
+    }
+    let entry = NoteEntry::new(clean_title, body, &saved_path);
+    if st.count < NOTES_CAP {
+        let idx = st.count;
+        st.items[idx] = entry;
+        st.count += 1;
+        st.active_idx = idx;
+    } else {
+        for i in 1..NOTES_CAP {
+            st.items[i - 1] = st.items[i];
+        }
+        st.items[NOTES_CAP - 1] = entry;
+        st.active_idx = NOTES_CAP - 1;
+    }
+    true
+}
+
+/// Returns the current count of notes stored in the ARM64 Notes app.
+pub fn app_notes_count() -> usize {
+    let _guard = NotesGuard::acquire();
+    let st = unsafe { &mut *NOTES_STATE.as_ptr() };
+    st.ensure_initialized();
+    st.count
+}
+
+// --- 4. Settings: Live Display / Appearance / Language / HiDPI State ---
+
+static SETTINGS_ACTIVE_CAT: AtomicU8 = AtomicU8::new(0);
+
+// --- 5. Browser: Safari Liquid Glass Engine Wired to `crate::net_audio::http_fetch` ---
+
+const BROWSER_URL_CAP: usize = 96;
+const BROWSER_TITLE_CAP: usize = 64;
+const BROWSER_BODY_CAP: usize = 2048;
+const BROWSER_HIST_CAP: usize = 8;
+
+const DEFAULT_BROWSER_URL: &str = "http://wmos.local/";
+const DEFAULT_BROWSER_HTML: &str = "<h1>WMOS ARM64 Portal</h1><p>Apple Liquid Glass native AArch64 microkernel browser over VirtIO-Net.</p><div class=\"card\"><h2>System Services</h2><p>GICv2 · MMU TTBR0 · EL0 W^X · 48kHz PCM Audio</p></div><a href=\"http://wmos.local/status\">Live Status</a> <a href=\"http://wmos.local/docs\">Kernel Docs</a>";
+
+struct BrowserState {
+    url: [u8; BROWSER_URL_CAP],
+    url_len: usize,
+    title: [u8; BROWSER_TITLE_CAP],
+    title_len: usize,
+    body: [u8; BROWSER_BODY_CAP],
+    body_len: usize,
+    status_code: u16,
+    elapsed_ms: u32,
+    history_count: usize,
+    initialized: bool,
+}
+
+impl BrowserState {
+    const fn new() -> Self {
+        Self {
+            url: [0u8; BROWSER_URL_CAP],
+            url_len: 0,
+            title: [0u8; BROWSER_TITLE_CAP],
+            title_len: 0,
+            body: [0u8; BROWSER_BODY_CAP],
+            body_len: 0,
+            status_code: 200,
+            elapsed_ms: 1,
+            history_count: 1,
+            initialized: false,
+        }
+    }
+
+    fn ensure_initialized(&mut self) {
+        if !self.initialized {
+            self.initialized = true;
+            self.url_len = copy_utf8_clamped(&mut self.url, DEFAULT_BROWSER_URL);
+            self.title_len = copy_utf8_clamped(&mut self.title, "WMOS ARM64 Portal");
+            self.body_len = copy_utf8_clamped(&mut self.body, DEFAULT_BROWSER_HTML);
+            self.status_code = 200;
+            self.elapsed_ms = 1;
+            self.history_count = 1;
+        }
+    }
+
+    fn url_str(&self) -> &str {
+        core::str::from_utf8(&self.url[..self.url_len.min(BROWSER_URL_CAP)])
+            .unwrap_or(DEFAULT_BROWSER_URL)
+    }
+
+    fn title_str(&self) -> &str {
+        core::str::from_utf8(&self.title[..self.title_len.min(BROWSER_TITLE_CAP)])
+            .unwrap_or("WMOS ARM64")
+    }
+
+    fn body_str(&self) -> &str {
+        core::str::from_utf8(&self.body[..self.body_len.min(BROWSER_BODY_CAP)]).unwrap_or("")
+    }
+}
+
+static BROWSER_LOCK: AtomicBool = AtomicBool::new(false);
+static BROWSER_STATE: SelftestBufCell<BrowserState> = SelftestBufCell::new(BrowserState::new());
+
+struct BrowserGuard;
+
+impl BrowserGuard {
+    fn acquire() -> Self {
+        while BROWSER_LOCK
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        Self
+    }
+}
+
+impl Drop for BrowserGuard {
+    fn drop(&mut self) {
+        BROWSER_LOCK.store(false, Ordering::Release);
+    }
+}
+
+/// Fetches a URL via `crate::net_audio::http_fetch(url)`, stores the parsed response in the
+/// Safari-style ARM64 Browser state, and returns a readable status + content summary.
+pub fn app_browser_open(url: &str) -> String {
+    let target = if url.trim().is_empty() {
+        DEFAULT_BROWSER_URL
+    } else {
+        url.trim()
+    };
+    let resp = crate::net_audio::http_fetch(target);
+    let title = if resp.title.trim().is_empty() {
+        "WMOS ARM64"
+    } else {
+        resp.title.trim()
+    };
+    let effective_body = if resp.body.trim().is_empty() {
+        DEFAULT_BROWSER_HTML
+    } else {
+        resp.body.as_str()
+    };
+
+    {
+        let _guard = BrowserGuard::acquire();
+        let st = unsafe { &mut *BROWSER_STATE.as_ptr() };
+        st.initialized = true;
+        st.url_len = copy_utf8_clamped(&mut st.url, target);
+        st.title_len = copy_utf8_clamped(&mut st.title, title);
+        st.body_len = copy_utf8_clamped(&mut st.body, effective_body);
+        st.status_code = resp.status_code;
+        st.elapsed_ms = resp.elapsed_ms;
+        st.history_count = st.history_count.saturating_add(1).min(BROWSER_HIST_CAP);
+    }
+
+    if resp.body.trim().is_empty() {
+        format!(
+            "[HTTP {} · {}ms] {} — {}",
+            resp.status_code, resp.elapsed_ms, title, target
+        )
+    } else {
+        let mut preview = String::new();
+        let mut in_tag = false;
+        for ch in resp.body.chars() {
+            if ch == '<' {
+                in_tag = true;
+            } else if ch == '>' {
+                in_tag = false;
+                if !preview.ends_with(' ') && !preview.is_empty() {
+                    preview.push(' ');
+                }
+            } else if !in_tag {
+                let c = if ch == '\n' || ch == '\r' || ch == '\t' {
+                    ' '
+                } else {
+                    ch
+                };
+                if c != ' ' || !preview.ends_with(' ') {
+                    preview.push(c);
+                }
+                if preview.len() >= 120 {
+                    break;
+                }
+            }
+        }
+        format!(
+            "[HTTP {} · {}ms] {} — {} | {}",
+            resp.status_code,
+            resp.elapsed_ms,
+            title,
+            target,
+            preview.trim()
+        )
+    }
+}
+
+// --- 6. MediaPlayer: Apple Music Engine Wired to `crate::net_audio` ---
+
+const FALLBACK_PLAYLIST: [crate::net_audio::ArmAudioTrack; 4] = [
+    crate::net_audio::ArmAudioTrack {
+        title: "Sequoia Dawn",
+        artist: "WMOS Synth Lab",
+        duration_sec: 214,
+        bpm: 118,
+    },
+    crate::net_audio::ArmAudioTrack {
+        title: "Liquid Glass Nocturne",
+        artist: "ARM64 PCM Engine",
+        duration_sec: 196,
+        bpm: 96,
+    },
+    crate::net_audio::ArmAudioTrack {
+        title: "Silicon Horizon",
+        artist: "Cupertino Waves",
+        duration_sec: 242,
+        bpm: 124,
+    },
+    crate::net_audio::ArmAudioTrack {
+        title: "VirtIO Pulse 48k",
+        artist: "WMOS Kernel Audio",
+        duration_sec: 185,
+        bpm: 128,
+    },
+];
+
+static MEDIA_TRACK_IDX: AtomicUsize = AtomicUsize::new(0);
+static MEDIA_PLAYING: AtomicBool = AtomicBool::new(true);
+
+fn active_playlist() -> &'static [crate::net_audio::ArmAudioTrack] {
+    let pl = crate::net_audio::playlist();
+    if pl.is_empty() {
+        &FALLBACK_PLAYLIST
+    } else {
+        pl
+    }
+}
+
+/// Selects and starts playing track `idx` from the ARM64 MediaPlayer playlist, returning its title.
+pub fn app_media_play(idx: usize) -> &'static str {
+    let pl = active_playlist();
+    let sel = idx % pl.len();
+    MEDIA_TRACK_IDX.store(sel, Ordering::Release);
+    MEDIA_PLAYING.store(true, Ordering::Release);
+    pl[sel].title
 }
 
 struct Canvas<'a> {
@@ -630,6 +1602,158 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn draw_text_mixed(
+        &mut self,
+        x: usize,
+        y: usize,
+        max_w: usize,
+        text: &str,
+        color: u32,
+        semibold: bool,
+        shadow_alpha: u8,
+    ) {
+        if max_w == 0 || x >= self.w || y >= self.h || text.is_empty() {
+            return;
+        }
+        if !text.chars().any(crate::cjk_ime::is_cjk_char) {
+            if shadow_alpha > 0 {
+                draw_text_aa_shadow(
+                    self.fb,
+                    self.stride,
+                    self.h,
+                    x,
+                    y,
+                    max_w,
+                    text,
+                    color,
+                    semibold,
+                    shadow_alpha,
+                );
+            } else {
+                draw_text_aa(
+                    self.fb,
+                    self.stride,
+                    self.h,
+                    x,
+                    y,
+                    max_w,
+                    text,
+                    color,
+                    semibold,
+                );
+            }
+            return;
+        }
+        let max_x = x.saturating_add(max_w).min(self.w);
+        let mut cx = x;
+        let mut run_start: Option<usize> = None;
+        for (idx, ch) in text.char_indices() {
+            if crate::cjk_ime::is_cjk_char(ch) {
+                if let Some(rs) = run_start.take() {
+                    let seg = &text[rs..idx];
+                    let rem = max_x.saturating_sub(cx);
+                    if rem == 0 {
+                        return;
+                    }
+                    if shadow_alpha > 0 {
+                        draw_text_aa_shadow(
+                            self.fb,
+                            self.stride,
+                            self.h,
+                            cx,
+                            y,
+                            rem,
+                            seg,
+                            color,
+                            semibold,
+                            shadow_alpha,
+                        );
+                    } else {
+                        draw_text_aa(
+                            self.fb,
+                            self.stride,
+                            self.h,
+                            cx,
+                            y,
+                            rem,
+                            seg,
+                            color,
+                            semibold,
+                        );
+                    }
+                    cx = cx.saturating_add(crate::font_aa::text_width(seg, semibold));
+                }
+                if cx >= max_x {
+                    return;
+                }
+                let base_y = y.saturating_sub(2);
+                if shadow_alpha > 0 {
+                    let _ = crate::cjk_ime::draw_cjk_glyph_aa(
+                        self.fb,
+                        self.stride,
+                        self.h,
+                        cx,
+                        base_y.saturating_add(1),
+                        max_x,
+                        ch,
+                        0x020610,
+                        shadow_alpha,
+                    );
+                }
+                let adv = crate::cjk_ime::draw_cjk_glyph_aa(
+                    self.fb,
+                    self.stride,
+                    self.h,
+                    cx,
+                    base_y,
+                    max_x,
+                    ch,
+                    color,
+                    255,
+                );
+                if adv == 0 {
+                    break;
+                }
+                cx = cx.saturating_add(adv);
+            } else if run_start.is_none() {
+                run_start = Some(idx);
+            }
+        }
+        if let Some(rs) = run_start {
+            let seg = &text[rs..];
+            let rem = max_x.saturating_sub(cx);
+            if rem > 0 {
+                if shadow_alpha > 0 {
+                    draw_text_aa_shadow(
+                        self.fb,
+                        self.stride,
+                        self.h,
+                        cx,
+                        y,
+                        rem,
+                        seg,
+                        color,
+                        semibold,
+                        shadow_alpha,
+                    );
+                } else {
+                    draw_text_aa(
+                        self.fb,
+                        self.stride,
+                        self.h,
+                        cx,
+                        y,
+                        rem,
+                        seg,
+                        color,
+                        semibold,
+                    );
+                }
+            }
+        }
+    }
+
     fn draw_text_clipped(
         &mut self,
         x: usize,
@@ -644,7 +1768,7 @@ impl<'a> Canvas<'a> {
         }
         let sc = scale.max(1);
         if sc == 1 {
-            draw_text_aa(self.fb, self.stride, self.h, x, y, max_w, text, color, false);
+            self.draw_text_mixed(x, y, max_w, text, color, false, 0);
             return;
         }
         let step = 8 * sc;
@@ -676,10 +1800,7 @@ impl<'a> Canvas<'a> {
         text: &str,
         color: u32,
     ) {
-        if max_w == 0 || x >= self.w || y >= self.h {
-            return;
-        }
-        draw_text_aa(self.fb, self.stride, self.h, x, y, max_w, text, color, true);
+        self.draw_text_mixed(x, y, max_w, text, color, true, 0);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -693,21 +1814,7 @@ impl<'a> Canvas<'a> {
         semibold: bool,
         shadow_alpha: u8,
     ) {
-        if max_w == 0 || x >= self.w || y >= self.h {
-            return;
-        }
-        draw_text_aa_shadow(
-            self.fb,
-            self.stride,
-            self.h,
-            x,
-            y,
-            max_w,
-            text,
-            color,
-            semibold,
-            shadow_alpha,
-        );
+        self.draw_text_mixed(x, y, max_w, text, color, semibold, shadow_alpha);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -755,15 +1862,40 @@ impl<'a> Canvas<'a> {
     }
 }
 
+#[inline]
+fn text_width(s: &str) -> usize {
+    crate::cjk_ime::text_width_mixed(s, false)
+}
+
 fn app_name(app: ArmActiveApp) -> &'static str {
     match app {
-        ArmActiveApp::Overview => "Overview",
-        ArmActiveApp::Terminal => "Terminal",
-        ArmActiveApp::Files => "Files",
-        ArmActiveApp::SystemMonitor => "SysMon",
-        ArmActiveApp::TextEditor => "Editor",
+        ArmActiveApp::Overview => crate::cjk_ime::tr("Overview", "概览"),
+        ArmActiveApp::Terminal => crate::cjk_ime::tr("Terminal", "终端"),
+        ArmActiveApp::Files => crate::cjk_ime::tr("Files", "访达"),
+        ArmActiveApp::SystemMonitor => crate::cjk_ime::tr("SysMon", "活动监视"),
+        ArmActiveApp::TextEditor => crate::cjk_ime::tr("Editor", "编辑器"),
+        ArmActiveApp::Calculator => crate::cjk_ime::tr("Calculator", "计算器"),
+        ArmActiveApp::Calendar => crate::cjk_ime::tr("Calendar", "日历"),
+        ArmActiveApp::Notes => crate::cjk_ime::tr("Notes", "备忘录"),
+        ArmActiveApp::Settings => crate::cjk_ime::tr("Settings", "设置"),
+        ArmActiveApp::Browser => crate::cjk_ime::tr("Safari", "浏览器"),
+        ArmActiveApp::MediaPlayer => crate::cjk_ime::tr("Music", "音乐"),
     }
 }
+
+const ALL_ARM_APPS: [ArmActiveApp; 11] = [
+    ArmActiveApp::Overview,
+    ArmActiveApp::Terminal,
+    ArmActiveApp::Files,
+    ArmActiveApp::SystemMonitor,
+    ArmActiveApp::TextEditor,
+    ArmActiveApp::Calculator,
+    ArmActiveApp::Calendar,
+    ArmActiveApp::Notes,
+    ArmActiveApp::Settings,
+    ArmActiveApp::Browser,
+    ArmActiveApp::MediaPlayer,
+];
 
 fn format_mac(mac: Option<[u8; 6]>, out: &mut FixedBuf<24>) {
     if let Some(m) = mac {
@@ -890,7 +2022,108 @@ fn draw_wallpaper(c: &mut Canvas<'_>, form: ArmFormFactor) {
     }
 }
 
-/// Dispatches unified Apple `n=4` squircle app icons directly to `crate::icons`.
+fn draw_icon_calculator(c: &mut Canvas<'_>, x: usize, y: usize, size: usize) {
+    crate::icons::fill_squircle_apple_base_slice(
+        c.fb, c.stride, c.h, x, y, size, 0x334155, 0x1E293B, 72, 24,
+    );
+    let pad = (size * 18 / 100).max(2);
+    let inner = size.saturating_sub(pad * 2);
+    if inner < 6 {
+        return;
+    }
+    // Top mini LCD strip
+    let lcd_h = (inner * 28 / 100).max(2);
+    c.fill_rounded_rect(x + pad, y + pad, inner, lcd_h, 2, 0x0F172A, 220);
+    // 2x2 Apple keypad dots (dark slate + signature Apple orange operator pills)
+    let grid_y = y + pad + lcd_h + 2;
+    let grid_h = inner.saturating_sub(lcd_h + 2);
+    if grid_h >= 4 {
+        let cell = (inner.saturating_sub(2) / 2).max(2);
+        let ch = (grid_h.saturating_sub(2) / 2).max(2);
+        let r = (cell.min(ch) / 2).max(1);
+        c.fill_rounded_rect(x + pad, grid_y, cell, ch, r, 0x64748B, 235);
+        c.fill_rounded_rect(x + pad + cell + 2, grid_y, cell, ch, r, 0xFF9F0A, 255);
+        c.fill_rounded_rect(x + pad, grid_y + ch + 2, cell, ch, r, 0x475569, 235);
+        c.fill_rounded_rect(x + pad + cell + 2, grid_y + ch + 2, cell, ch, r, 0xFF9F0A, 255);
+    }
+}
+
+fn draw_icon_calendar(c: &mut Canvas<'_>, x: usize, y: usize, size: usize) {
+    crate::icons::fill_squircle_apple_base_slice(
+        c.fb, c.stride, c.h, x, y, size, 0xFFFFFF, 0xE2E8F0, 96, 30,
+    );
+    let rad = ((size * 24) / 100).max(5).min(size / 2);
+    let hdr_h = (size * 34 / 100).max(4);
+    c.blend_rect_clipped_rounded(x, y, size, size, rad, x, y, size, hdr_h, 0xEF4444, 245);
+    let body_y = y + hdr_h + 1;
+    let body_h = size.saturating_sub(hdr_h + 3);
+    if size >= 24 && body_h >= 10 {
+        let dh = body_h.min(14).max(12);
+        let dw = crate::icons::vector_digits_width(dh, "15");
+        let dx = x + size.saturating_sub(dw) / 2;
+        let dy = body_y + body_h.saturating_sub(dh) / 2;
+        crate::icons::draw_vector_digits_aa(c.fb, c.stride, c.h, dx, dy, dh, "15", 0x0F172A, 255);
+    } else if body_h >= 4 {
+        let bw = (size * 44 / 100).max(4);
+        c.fill_rounded_rect(
+            x + size.saturating_sub(bw) / 2,
+            body_y + body_h / 3,
+            bw,
+            2,
+            1,
+            0x1E293B,
+            235,
+        );
+    }
+}
+
+fn draw_icon_notes(c: &mut Canvas<'_>, x: usize, y: usize, size: usize) {
+    crate::icons::fill_squircle_apple_base_slice(
+        c.fb, c.stride, c.h, x, y, size, 0xFFFBEB, 0xF1F5F9, 92, 28,
+    );
+    let rad = ((size * 24) / 100).max(5).min(size / 2);
+    let hdr_h = (size * 30 / 100).max(4);
+    c.blend_rect_clipped_rounded(x, y, size, size, rad, x, y, size, hdr_h, 0xF59E0B, 242);
+    let pad = (size * 20 / 100).max(3);
+    let lw = size.saturating_sub(pad * 2);
+    if lw >= 4 {
+        let y0 = y + hdr_h + (size / 8).max(2);
+        let step = (size / 6).max(3);
+        for i in 0..3usize {
+            let ly = y0 + i * step;
+            if ly + 2 >= y + size.saturating_sub(2) {
+                break;
+            }
+            let w_i = if i == 2 { (lw * 65) / 100 } else { lw };
+            c.fill_rounded_rect(x + pad, ly, w_i.max(3), 1, 0, 0x64748B, 190);
+        }
+    }
+}
+
+fn draw_icon_music(c: &mut Canvas<'_>, x: usize, y: usize, size: usize) {
+    crate::icons::fill_squircle_apple_base_slice(
+        c.fb, c.stride, c.h, x, y, size, 0xFB5C74, 0xE11D48, 92, 32,
+    );
+    let s_q4 = (size as i64) * 16;
+    let ox_q4 = (x as i64) * 16;
+    let oy_q4 = (y as i64) * 16;
+    let hw_q4 = ((s_q4 * 52) / 1000).clamp(10, 26);
+    // Double eighth-note silhouette
+    let x1 = ox_q4 + (s_q4 * 38) / 100;
+    let x2 = ox_q4 + (s_q4 * 68) / 100;
+    let yt1 = oy_q4 + (s_q4 * 30) / 100;
+    let yt2 = oy_q4 + (s_q4 * 23) / 100;
+    let yb1 = oy_q4 + (s_q4 * 68) / 100;
+    let yb2 = oy_q4 + (s_q4 * 62) / 100;
+    crate::icons::draw_capsule_seg_slice(c.fb, c.stride, c.h, x1, yt1, x2, yt2, hw_q4 + 4, 0xFFFFFF, 250);
+    crate::icons::draw_capsule_seg_slice(c.fb, c.stride, c.h, x1, yt1, x1, yb1, hw_q4, 0xFFFFFF, 250);
+    crate::icons::draw_capsule_seg_slice(c.fb, c.stride, c.h, x2, yt2, x2, yb2, hw_q4, 0xFFFFFF, 250);
+    let nr_q4 = ((s_q4 * 11) / 100).max(20);
+    c.fill_circle_aa(x1 - nr_q4 / 2, yb1, nr_q4, 0xFFFFFF, 255);
+    c.fill_circle_aa(x2 - nr_q4 / 2, yb2, nr_q4, 0xFFFFFF, 255);
+}
+
+/// Dispatches unified Apple `n=4` squircle app icons directly to `crate::icons` + v75 suite glyphs.
 fn draw_app_icon(
     c: &mut Canvas<'_>,
     x: usize,
@@ -900,23 +2133,29 @@ fn draw_app_icon(
     active: bool,
 ) {
     match app {
-        ArmActiveApp::Overview => crate::icons::draw_icon_safari(c.fb, c.stride, c.h, x, y, size),
+        ArmActiveApp::Overview => crate::icons::draw_icon_finder(c.fb, c.stride, c.h, x, y, size),
         ArmActiveApp::Terminal => crate::icons::draw_icon_terminal(c.fb, c.stride, c.h, x, y, size),
         ArmActiveApp::Files => crate::icons::draw_icon_files(c.fb, c.stride, c.h, x, y, size),
         ArmActiveApp::SystemMonitor => crate::icons::draw_icon_activity(c.fb, c.stride, c.h, x, y, size),
         ArmActiveApp::TextEditor => crate::icons::draw_icon_editor(c.fb, c.stride, c.h, x, y, size),
+        ArmActiveApp::Calculator => draw_icon_calculator(c, x, y, size),
+        ArmActiveApp::Calendar => draw_icon_calendar(c, x, y, size),
+        ArmActiveApp::Notes => draw_icon_notes(c, x, y, size),
+        ArmActiveApp::Settings => crate::icons::draw_icon_settings(c.fb, c.stride, c.h, x, y, size),
+        ArmActiveApp::Browser => crate::icons::draw_icon_safari(c.fb, c.stride, c.h, x, y, size),
+        ArmActiveApp::MediaPlayer => draw_icon_music(c, x, y, size),
     }
     if active {
         crate::icons::stroke_squircle_apple_rim_slice(c.fb, c.stride, c.h, x, y, size, 108, 36);
     }
 }
 
-/// Dispatches iOS SpringBoard consumer icons (Photos, Clock, Notes, Settings) to `crate::icons`.
+/// Dispatches iOS SpringBoard consumer icons (Calculator, Calendar, Notes, Settings) to `crate::icons`.
 fn draw_springboard_icon(c: &mut Canvas<'_>, x: usize, y: usize, size: usize, kind: usize) {
     match kind {
-        0 => crate::icons::draw_icon_photos(c.fb, c.stride, c.h, x, y, size),
-        1 => crate::icons::draw_icon_clock(c.fb, c.stride, c.h, x, y, size),
-        2 => crate::icons::draw_icon_editor(c.fb, c.stride, c.h, x, y, size),
+        0 => draw_icon_calculator(c, x, y, size),
+        1 => draw_icon_calendar(c, x, y, size),
+        2 => draw_icon_notes(c, x, y, size),
         _ => crate::icons::draw_icon_settings(c.fb, c.stride, c.h, x, y, size),
     }
 }
@@ -1898,6 +3137,1767 @@ fn draw_editor_pane(
     c.stroke_rounded_rect(ix, iy, iw, ih, ED_R, pal.border_col, pal.border_alpha.min(44));
 }
 
+// ============================================================================
+// Wave 2 (`v75.0.0`) 6 New Apple Liquid Glass App Renderers
+// ============================================================================
+
+fn draw_calculator_pane(
+    c: &mut Canvas<'_>,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    _view: &ArmShellView<'_>,
+) {
+    if w < 64 || h < 52 {
+        return;
+    }
+    let pal = active_glass_palette();
+    let pad = 8usize.min(w / 16).max(4);
+    let ix = x + pad;
+    let iy = y + pad;
+    let iw = w.saturating_sub(pad * 2);
+    let ih = h.saturating_sub(pad * 2);
+    if iw < 52 || ih < 44 {
+        return;
+    }
+
+    // Snapshot calculator state without holding the spinlock while rasterizing
+    let mut active_expr = FixedBuf::<CALC_EXPR_CAP>::new();
+    let mut active_res = FixedBuf::<CALC_RES_CAP>::new();
+    let mut tape = [CalcTapeEntry::empty(); CALC_HISTORY_CAP];
+    let tape_count;
+    {
+        let _guard = CalcGuard::acquire();
+        let st = unsafe { &mut *CALC_STATE.as_ptr() };
+        st.ensure_initialized();
+        let _ = active_expr.write_str(st.active_expr_str());
+        let _ = active_res.write_str(st.active_res_str());
+        tape_count = st.count.min(CALC_HISTORY_CAP);
+        tape[..tape_count].copy_from_slice(&st.history[..tape_count]);
+    }
+
+    const CARD_R: usize = 9;
+    c.fill_rounded_rect(ix, iy, iw, ih, CARD_R, pal.card_tint, pal.card_alpha.saturating_add(16));
+
+    // Wide desktop splits a frosted 8-entry History Tape sidebar on the left
+    let show_tape = iw >= 276 && ih >= 110;
+    let tape_w = if show_tape {
+        (iw * 36 / 100).clamp(96, 152)
+    } else {
+        0
+    };
+
+    if show_tape {
+        c.blend_rect_clipped_rounded(
+            ix,
+            iy,
+            iw,
+            ih,
+            CARD_R,
+            ix + 1,
+            iy + 1,
+            tape_w,
+            ih.saturating_sub(2),
+            pal.sidebar_tint,
+            pal.sidebar_alpha.saturating_add(18),
+        );
+        c.blend_rect_clipped_rounded(
+            ix,
+            iy,
+            iw,
+            ih,
+            CARD_R,
+            ix + 1 + tape_w,
+            iy + 1,
+            1,
+            ih.saturating_sub(2),
+            pal.divider_col,
+            pal.divider_alpha,
+        );
+        c.draw_text_semibold_clipped(
+            ix + 8,
+            iy + 8,
+            tape_w.saturating_sub(14),
+            crate::cjk_ime::tr("History Tape", "计算记录"),
+            pal.fg_secondary,
+        );
+        c.blend_rect(
+            ix + 8,
+            iy + 21,
+            tape_w.saturating_sub(14),
+            1,
+            pal.divider_col,
+            pal.divider_alpha,
+        );
+        let row_h = if ih >= 220 { 24usize } else { 18usize };
+        let mut ry = iy + 25;
+        let max_y = iy + ih.saturating_sub(6);
+        for idx in (0..tape_count).rev() {
+            if ry + 12 > max_y {
+                break;
+            }
+            let entry = &tape[idx];
+            let mut row_s = FixedBuf::<48>::new();
+            let _ = write!(row_s, "{} = {}", entry.expr_str(), entry.res_str());
+            let is_latest = idx + 1 == tape_count;
+            if is_latest {
+                c.fill_rounded_rect(
+                    ix + 6,
+                    ry.saturating_sub(2),
+                    tape_w.saturating_sub(10),
+                    row_h.saturating_sub(2),
+                    5,
+                    0xFF9F0A,
+                    38,
+                );
+            }
+            c.draw_text_clipped(
+                ix + 9,
+                ry + 2,
+                tape_w.saturating_sub(16),
+                row_s.as_str(),
+                if is_latest { pal.fg_primary } else { pal.fg_muted },
+                1,
+            );
+            ry += row_h;
+        }
+    }
+
+    let calc_x = ix + if show_tape { tape_w + 4 } else { 2 };
+    let calc_w = iw.saturating_sub(if show_tape { tape_w + 6 } else { 4 });
+    if calc_w < 44 {
+        c.stroke_rounded_rect(ix, iy, iw, ih, CARD_R, pal.border_col, pal.border_alpha.min(48));
+        return;
+    }
+
+    // 1. Top LCD Readout + Mini History Strip (clipped cleanly inside top CARD_R)
+    let lcd_h = (ih * 27 / 100).clamp(26, 62);
+    let lcd_tint = if pal.is_light { 0xE2E8F0 } else { 0x050A15 };
+    c.blend_rect_clipped_rounded(
+        ix,
+        iy,
+        iw,
+        ih,
+        CARD_R,
+        calc_x,
+        iy + 1,
+        calc_w,
+        lcd_h,
+        lcd_tint,
+        if pal.is_light { 164 } else { 196 },
+    );
+    c.blend_rect_clipped_rounded(
+        ix,
+        iy,
+        iw,
+        ih,
+        CARD_R,
+        calc_x,
+        iy + 1 + lcd_h,
+        calc_w,
+        1,
+        pal.divider_col,
+        pal.divider_alpha,
+    );
+
+    // Subtle history strip inside top of LCD
+    let mut expr_line = FixedBuf::<52>::new();
+    let _ = write!(expr_line, "{} =", active_expr.as_str());
+    let expr_str = expr_line.as_str();
+    let expr_w = text_width(expr_str);
+    let expr_x = (calc_x + calc_w).saturating_sub(expr_w + 8).max(calc_x + 6);
+    c.draw_text_clipped(
+        expr_x,
+        iy + 5,
+        (calc_x + calc_w).saturating_sub(expr_x + 4),
+        expr_str,
+        pal.fg_muted,
+        1,
+    );
+
+    // Main numeric LCD readout (uses SDF vector digits when pure digits & tall enough)
+    let res_str = active_res.as_str();
+    let pure_digits = !res_str.is_empty() && res_str.bytes().all(|b| b.is_ascii_digit());
+    let res_y_area = iy + 16;
+    let res_h_avail = (iy + lcd_h).saturating_sub(res_y_area + 2);
+    if pure_digits && res_h_avail >= 16 {
+        let dh = res_h_avail.clamp(14, 24);
+        let vw = crate::icons::vector_digits_width(dh, res_str);
+        if vw + 14 <= calc_w {
+            let vx = (calc_x + calc_w).saturating_sub(vw + 8);
+            let vy = res_y_area + res_h_avail.saturating_sub(dh) / 2;
+            crate::icons::draw_vector_digits_aa(
+                c.fb,
+                c.stride,
+                c.h,
+                vx,
+                vy,
+                dh,
+                res_str,
+                pal.fg_primary,
+                255,
+            );
+        } else {
+            let tw = text_width(res_str);
+            let tx = (calc_x + calc_w).saturating_sub(tw + 8).max(calc_x + 6);
+            c.draw_text_semibold_clipped(
+                tx,
+                res_y_area + res_h_avail.saturating_sub(8) / 2,
+                calc_w.saturating_sub(12),
+                res_str,
+                pal.fg_primary,
+            );
+        }
+    } else {
+        let tw = text_width(res_str);
+        let tx = (calc_x + calc_w).saturating_sub(tw + 8).max(calc_x + 6);
+        let ty = res_y_area + res_h_avail.saturating_sub(8) / 2;
+        c.draw_text_semibold_clipped(tx, ty, calc_w.saturating_sub(12), res_str, pal.fg_primary);
+    }
+
+    // 2. 4x5 Apple Liquid Glass Keypad Grid (dark-slate digits + bright-orange right operators)
+    let grid_x = calc_x + 5;
+    let grid_y = iy + lcd_h + 6;
+    let grid_w = calc_w.saturating_sub(10);
+    let grid_h = (iy + ih).saturating_sub(grid_y + 5);
+    if grid_w < 36 || grid_h < 30 {
+        c.stroke_rounded_rect(ix, iy, iw, ih, CARD_R, pal.border_col, pal.border_alpha.min(48));
+        return;
+    }
+
+    let gap_x = if grid_w >= 160 { 6usize } else { 3usize };
+    let gap_y = if grid_h >= 120 { 5usize } else { 3usize };
+    let btn_w = grid_w.saturating_sub(gap_x * 3) / 4;
+    let btn_h = grid_h.saturating_sub(gap_y * 4) / 5;
+    if btn_w < 6 || btn_h < 6 {
+        c.stroke_rounded_rect(ix, iy, iw, ih, CARD_R, pal.border_col, pal.border_alpha.min(48));
+        return;
+    }
+    let btn_r = (btn_h / 2).min(btn_w / 2).clamp(3, 12);
+
+    let (util_bg, util_fg) = if pal.is_light {
+        (0xCBD5E1, 0x0F172A)
+    } else {
+        (0x64748B, 0xF8FAFC)
+    };
+    let (digit_bg, digit_fg) = if pal.is_light {
+        (0xE2E8F0, 0x0F172A)
+    } else {
+        (0x334155, 0xF8FAFC)
+    };
+    let op_bg = 0xFF9F0A;
+    let op_fg = 0xFFFFFF;
+
+    let rows: [[&str; 4]; 4] = [
+        ["AC", "+/-", "%", "/"],
+        ["7", "8", "9", "*"],
+        ["4", "5", "6", "-"],
+        ["1", "2", "3", "+"],
+    ];
+
+    for (r_idx, row_labels) in rows.iter().enumerate() {
+        let by = grid_y + r_idx * (btn_h + gap_y);
+        for (c_idx, &lbl) in row_labels.iter().enumerate() {
+            let bx = grid_x + c_idx * (btn_w + gap_x);
+            let (bg, bg_a, fg) = if c_idx == 3 {
+                (op_bg, 240u8, op_fg)
+            } else if r_idx == 0 {
+                (util_bg, 215u8, util_fg)
+            } else {
+                (digit_bg, 215u8, digit_fg)
+            };
+            c.fill_rounded_rect(bx, by, btn_w, btn_h, btn_r, bg, bg_a);
+            c.stroke_rounded_rect(bx, by, btn_w, btn_h, btn_r, 0xFFFFFF, if c_idx == 3 { 72 } else { 36 });
+            if btn_h >= 10 {
+                let lw = text_width(lbl);
+                let lx = bx + btn_w.saturating_sub(lw) / 2;
+                let ly = by + btn_h.saturating_sub(8) / 2;
+                c.draw_text_semibold_clipped(lx, ly, btn_w.saturating_sub(2), lbl, fg);
+            }
+        }
+    }
+
+    // Row 4: Wide `0` pill (2 cols) + `.` + bright-orange `=` pill
+    let by4 = grid_y + 4 * (btn_h + gap_y);
+    let zero_w = btn_w * 2 + gap_x;
+    c.fill_rounded_rect(grid_x, by4, zero_w, btn_h, btn_r, digit_bg, 215);
+    c.stroke_rounded_rect(grid_x, by4, zero_w, btn_h, btn_r, 0xFFFFFF, 36);
+    if btn_h >= 10 {
+        let ly = by4 + btn_h.saturating_sub(8) / 2;
+        c.draw_text_semibold_clipped(grid_x + btn_w / 2, ly, zero_w.saturating_sub(4), "0", digit_fg);
+    }
+
+    let dot_x = grid_x + 2 * (btn_w + gap_x);
+    c.fill_rounded_rect(dot_x, by4, btn_w, btn_h, btn_r, digit_bg, 215);
+    c.stroke_rounded_rect(dot_x, by4, btn_w, btn_h, btn_r, 0xFFFFFF, 36);
+    if btn_h >= 10 {
+        let lw = text_width(".");
+        c.draw_text_semibold_clipped(
+            dot_x + btn_w.saturating_sub(lw) / 2,
+            by4 + btn_h.saturating_sub(8) / 2,
+            btn_w.saturating_sub(2),
+            ".",
+            digit_fg,
+        );
+    }
+
+    let eq_x = grid_x + 3 * (btn_w + gap_x);
+    c.fill_rounded_rect(eq_x, by4, btn_w, btn_h, btn_r, op_bg, 245);
+    c.stroke_rounded_rect(eq_x, by4, btn_w, btn_h, btn_r, 0xFFFFFF, 82);
+    if btn_h >= 10 {
+        let lw = text_width("=");
+        c.draw_text_semibold_clipped(
+            eq_x + btn_w.saturating_sub(lw) / 2,
+            by4 + btn_h.saturating_sub(8) / 2,
+            btn_w.saturating_sub(2),
+            "=",
+            op_fg,
+        );
+    }
+
+    c.stroke_rounded_rect(ix, iy, iw, ih, CARD_R, pal.border_col, pal.border_alpha.min(48));
+}
+
+fn draw_calendar_pane(
+    c: &mut Canvas<'_>,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    view: &ArmShellView<'_>,
+) {
+    if w < 64 || h < 52 {
+        return;
+    }
+    let pal = active_glass_palette();
+    let pad = 8usize.min(w / 16).max(4);
+    let ix = x + pad;
+    let iy = y + pad;
+    let iw = w.saturating_sub(pad * 2);
+    let ih = h.saturating_sub(pad * 2);
+    if iw < 52 || ih < 44 {
+        return;
+    }
+
+    let year;
+    let month;
+    let today;
+    let mut events = [CalendarEvent::empty(); CAL_EVENTS_CAP];
+    let ev_count;
+    {
+        let _guard = CalendarGuard::acquire();
+        let st = unsafe { &mut *CALENDAR_STATE.as_ptr() };
+        st.ensure_initialized();
+        year = st.year;
+        month = st.month;
+        today = st.today;
+        ev_count = st.count.min(CAL_EVENTS_CAP);
+        events[..ev_count].copy_from_slice(&st.events[..ev_count]);
+    }
+
+    const CARD_R: usize = 9;
+    c.fill_rounded_rect(ix, iy, iw, ih, CARD_R, pal.card_tint, pal.card_alpha.saturating_add(12));
+
+    // 1. Top Month/Year Header clipped inside `r=9`
+    let hdr_h = if ih >= 160 { 24usize } else { 19usize };
+    c.blend_rect_clipped_rounded(
+        ix,
+        iy,
+        iw,
+        ih,
+        CARD_R,
+        ix + 1,
+        iy + 1,
+        iw.saturating_sub(2),
+        hdr_h.saturating_sub(1),
+        pal.editor_bar_tint,
+        pal.editor_bar_alpha,
+    );
+    c.blend_rect_clipped_rounded(
+        ix,
+        iy,
+        iw,
+        ih,
+        CARD_R,
+        ix + 1,
+        iy + hdr_h,
+        iw.saturating_sub(2),
+        1,
+        pal.divider_col,
+        pal.divider_alpha,
+    );
+    let hdr_ty = iy + hdr_h.saturating_sub(8) / 2;
+    let month_lbl = crate::cjk_ime::tr("May 2026", "2026年5月");
+    c.draw_text_semibold_clipped(ix + 10, hdr_ty, iw.saturating_sub(80), month_lbl, pal.fg_primary);
+
+    let mut ev_badge = FixedBuf::<20>::new();
+    let _ = write!(ev_badge, "{} {}", ev_count, crate::cjk_ime::tr("events", "日程"));
+    let bw = text_width(ev_badge.as_str()) + 12;
+    if iw > bw + 72 {
+        let bx = ix + iw - bw - 6;
+        let bh = hdr_h.saturating_sub(6).clamp(11, 16);
+        let by = iy + hdr_h.saturating_sub(bh) / 2;
+        c.fill_rounded_rect(bx, by, bw, bh, bh / 2, 0xEF4444, 58);
+        c.stroke_rounded_rect(bx, by, bw, bh, bh / 2, 0xF87171, 84);
+        c.draw_text_clipped(bx + 6, by + bh.saturating_sub(8) / 2, bw.saturating_sub(8), ev_badge.as_str(), pal.fg_primary, 1);
+    }
+
+    // 2. Bottom 4-City World Clock Strip clipped inside bottom `r=9`
+    let wc_h = if ih >= 150 { 32usize } else if ih >= 100 { 24usize } else { 0usize };
+    let wc_y = iy + ih.saturating_sub(wc_h);
+    if wc_h > 0 {
+        c.blend_rect_clipped_rounded(
+            ix,
+            iy,
+            iw,
+            ih,
+            CARD_R,
+            ix + 1,
+            wc_y,
+            iw.saturating_sub(2),
+            1,
+            pal.divider_col,
+            pal.divider_alpha,
+        );
+        c.blend_rect_clipped_rounded(
+            ix,
+            iy,
+            iw,
+            ih,
+            CARD_R,
+            ix + 1,
+            wc_y + 1,
+            iw.saturating_sub(2),
+            wc_h.saturating_sub(2),
+            pal.editor_bar_tint,
+            pal.editor_bar_alpha.saturating_add(12),
+        );
+
+        let elapsed_mins = (view.uptime_ms / 60_000) as i32;
+        let base_utc_mins: i32 = 16 * 60 + 41 + elapsed_mins;
+        let cities: [(&str, &str, i32, u32); 4] = [
+            ("Cupertino", "库比蒂诺", -7 * 60, pal.accent_cyan),
+            ("Beijing", "北京", 8 * 60, pal.accent_amber),
+            ("Tokyo", "东京", 9 * 60, pal.accent_red),
+            ("London", "伦敦", 0, pal.accent_green),
+        ];
+        let slot_w = iw.saturating_sub(8) / 4;
+        for (ci, &(en, zh, off_m, col)) in cities.iter().enumerate() {
+            let cx = ix + 4 + ci * slot_w;
+            let local_m = ((base_utc_mins + off_m) % 1440 + 1440) % 1440;
+            let hh = local_m / 60;
+            let mm = local_m % 60;
+            let mut t_buf = FixedBuf::<8>::new();
+            let _ = write!(t_buf, "{:02}:{:02}", hh, mm);
+            if wc_h >= 28 {
+                let city_name = if slot_w >= 54 {
+                    crate::cjk_ime::tr(en, zh)
+                } else {
+                    match ci {
+                        0 => "CUP",
+                        1 => "BJS",
+                        2 => "TYO",
+                        _ => "LON",
+                    }
+                };
+                c.draw_text_clipped(cx + 4, wc_y + 5, slot_w.saturating_sub(6), city_name, pal.fg_muted, 1);
+                c.draw_text_semibold_clipped(cx + 4, wc_y + 17, slot_w.saturating_sub(6), t_buf.as_str(), col);
+            } else {
+                let tag = match ci {
+                    0 => "CU",
+                    1 => "BJ",
+                    2 => "TY",
+                    _ => "LN",
+                };
+                let mut compact = FixedBuf::<12>::new();
+                let _ = write!(compact, "{} {}", tag, t_buf.as_str());
+                c.draw_text_clipped(cx + 2, wc_y + wc_h.saturating_sub(8) / 2, slot_w.saturating_sub(3), compact.as_str(), col, 1);
+            }
+            if ci < 3 {
+                c.blend_rect(cx + slot_w, wc_y + 5, 1, wc_h.saturating_sub(10), pal.divider_col, pal.divider_alpha);
+            }
+        }
+    }
+
+    // 3. Sakamoto Month Grid (+ Right Reminders Pane on wider Desktop)
+    let body_y = iy + hdr_h + 4;
+    let body_h = wc_y.saturating_sub(body_y + 4);
+    if body_h < 28 {
+        c.stroke_rounded_rect(ix, iy, iw, ih, CARD_R, pal.border_col, pal.border_alpha.min(48));
+        return;
+    }
+
+    let split_rem = iw >= 252;
+    let cal_w = if split_rem { (iw * 56) / 100 } else { iw.saturating_sub(8) };
+    let cal_x = ix + 4;
+    let col_w = (cal_w / 7).max(8);
+
+    // Weekday headers (`Su Mo Tu We Th Fr Sa`)
+    let dow_labels = if col_w >= 20 {
+        ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
+    } else {
+        ["S", "M", "T", "W", "T", "F", "S"]
+    };
+    for (di, &dl) in dow_labels.iter().enumerate() {
+        let dx = cal_x + di * col_w;
+        let lx = dx + col_w.saturating_sub(text_width(dl)) / 2;
+        let col = if di == 0 || di == 6 { pal.accent_red } else { pal.fg_muted };
+        c.draw_text_clipped(lx, body_y, col_w, dl, col, 1);
+    }
+
+    let first_dow = sakamoto_dow(year, month, 1);
+    let total_days = days_in_month(year, month) as usize;
+    let total_cells = first_dow + total_days;
+    let num_rows = total_cells.div_ceil(7).clamp(4, 6);
+    let grid_y0 = body_y + 12;
+    let grid_h = body_h.saturating_sub(14);
+    let row_h = (grid_h / num_rows).max(10);
+    let dot_colors = [pal.accent_cyan, pal.accent_green, pal.accent_amber, pal.accent_purple];
+
+    for day in 1..=total_days {
+        let cell = first_dow + (day - 1);
+        let row = cell / 7;
+        let col = cell % 7;
+        let cx = cal_x + col * col_w;
+        let cy = grid_y0 + row * row_h;
+        if cy + 8 > body_y + body_h {
+            break;
+        }
+        let is_today = day as u8 == today;
+        let mut d_buf = FixedBuf::<4>::new();
+        let _ = write!(d_buf, "{}", day);
+        let ds = d_buf.as_str();
+        let tw = text_width(ds);
+
+        if is_today {
+            let badge_r = (row_h.min(col_w) / 2).clamp(6, 10);
+            let bcx_q4 = ((cx + col_w / 2) as i64) * 16;
+            let bcy_q4 = ((cy + row_h / 2) as i64) * 16;
+            c.fill_circle_aa(bcx_q4, bcy_q4, (badge_r as i64) * 16, 0xFF3B30, 245);
+        }
+
+        let tx = cx + col_w.saturating_sub(tw) / 2;
+        let ty = cy + row_h.saturating_sub(8) / 2;
+        let fg = if is_today {
+            0xFFFFFF
+        } else if col == 0 || col == 6 {
+            pal.fg_muted
+        } else {
+            pal.fg_primary
+        };
+        c.draw_text_clipped(tx, ty, col_w, ds, fg, 1);
+
+        // Event indicator dot beneath days that have reminders
+        let mut ev_col_idx: Option<u8> = None;
+        for ev in &events[..ev_count] {
+            if ev.day == day as u8 {
+                ev_col_idx = Some(ev.color_idx);
+                break;
+            }
+        }
+        if let Some(ci) = ev_col_idx {
+            if row_h >= 13 {
+                let dcx = ((cx + col_w / 2) as i64) * 16;
+                let dcy = ((cy + row_h.saturating_sub(2)) as i64) * 16;
+                let dot_c = if is_today {
+                    0xFFFFFF
+                } else {
+                    dot_colors[(ci as usize) % dot_colors.len()]
+                };
+                c.fill_circle_aa(dcx, dcy, 24, dot_c, 240);
+            }
+        }
+    }
+
+    // Right Reminders List Pane when wide enough
+    if split_rem {
+        let rem_x = cal_x + cal_w + 6;
+        let rem_w = (ix + iw).saturating_sub(rem_x + 6);
+        if rem_w >= 64 {
+            c.fill_rounded_rect(rem_x, body_y, rem_w, body_h, 8, pal.sidebar_tint, pal.sidebar_alpha.saturating_add(36));
+            c.stroke_rounded_rect(rem_x, body_y, rem_w, body_h, 8, pal.border_col, pal.border_alpha.min(40));
+            c.draw_text_semibold_clipped(
+                rem_x + 8,
+                body_y + 6,
+                rem_w.saturating_sub(14),
+                crate::cjk_ime::tr("Reminders", "提醒事项"),
+                pal.accent_amber,
+            );
+            c.blend_rect(rem_x + 8, body_y + 18, rem_w.saturating_sub(16), 1, pal.divider_col, pal.divider_alpha);
+
+            let item_h = if body_h >= 130 { 22usize } else { 17usize };
+            let mut ry = body_y + 22;
+            for ev in &events[..ev_count] {
+                if ry + 11 > body_y + body_h.saturating_sub(4) {
+                    break;
+                }
+                let col = dot_colors[(ev.color_idx as usize) % dot_colors.len()];
+                let dcx = ((rem_x + 11) as i64) * 16;
+                let dcy = ((ry + 5) as i64) * 16;
+                c.fill_circle_aa(dcx, dcy, 38, col, if ev.done { 235 } else { 150 });
+                if !ev.done {
+                    c.fill_circle_aa(dcx, dcy, 20, pal.card_tint, 240);
+                }
+                let mut line = FixedBuf::<52>::new();
+                let _ = write!(line, "D{:02} {}", ev.day, ev.title_str());
+                c.draw_text_clipped(
+                    rem_x + 19,
+                    ry + 1,
+                    rem_w.saturating_sub(24),
+                    line.as_str(),
+                    if ev.done { pal.fg_muted } else { pal.fg_primary },
+                    1,
+                );
+                ry += item_h;
+            }
+        }
+    }
+
+    c.stroke_rounded_rect(ix, iy, iw, ih, CARD_R, pal.border_col, pal.border_alpha.min(48));
+}
+
+fn draw_notes_pane(
+    c: &mut Canvas<'_>,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    _view: &ArmShellView<'_>,
+) {
+    if w < 64 || h < 52 {
+        return;
+    }
+    let pal = active_glass_palette();
+    let pad = 8usize.min(w / 16).max(4);
+    let ix = x + pad;
+    let iy = y + pad;
+    let iw = w.saturating_sub(pad * 2);
+    let ih = h.saturating_sub(pad * 2);
+    if iw < 52 || ih < 44 {
+        return;
+    }
+
+    let mut notes = [NoteEntry::empty(); NOTES_CAP];
+    let count;
+    let active_idx;
+    {
+        let _guard = NotesGuard::acquire();
+        let st = unsafe { &mut *NOTES_STATE.as_ptr() };
+        st.ensure_initialized();
+        count = st.count.min(NOTES_CAP);
+        active_idx = st.active_idx.min(count.saturating_sub(1));
+        notes[..count].copy_from_slice(&st.items[..count]);
+    }
+
+    const CARD_R: usize = 9;
+    c.fill_rounded_rect(ix, iy, iw, ih, CARD_R, pal.editor_tint, pal.editor_alpha);
+
+    // 1. Apple Notes Amber-Accented Top Toolbar clipped inside `r=9`
+    let tb_h = if ih >= 160 { 24usize } else { 19usize };
+    c.blend_rect_clipped_rounded(
+        ix,
+        iy,
+        iw,
+        ih,
+        CARD_R,
+        ix + 1,
+        iy + 1,
+        iw.saturating_sub(2),
+        tb_h.saturating_sub(1),
+        pal.editor_bar_tint,
+        pal.editor_bar_alpha,
+    );
+    c.blend_rect_clipped_rounded(
+        ix,
+        iy,
+        iw,
+        ih,
+        CARD_R,
+        ix + 1,
+        iy + 1,
+        iw.saturating_sub(2),
+        3,
+        0xF59E0B,
+        215,
+    );
+    c.blend_rect_clipped_rounded(
+        ix,
+        iy,
+        iw,
+        ih,
+        CARD_R,
+        ix + 1,
+        iy + tb_h,
+        iw.saturating_sub(2),
+        1,
+        pal.divider_col,
+        pal.divider_alpha,
+    );
+
+    let tb_ty = iy + tb_h.saturating_sub(8) / 2 + 1;
+    let mut hdr = FixedBuf::<32>::new();
+    let _ = write!(hdr, "{} ({})", crate::cjk_ime::tr("Notes", "备忘录"), count);
+    c.draw_text_semibold_clipped(ix + 10, tb_ty, iw.saturating_sub(72), hdr.as_str(), pal.accent_amber);
+
+    // Live VFS Synced pill
+    let vfs_lbl = "VFS";
+    let vw = text_width(vfs_lbl) + 14;
+    if iw > vw + 72 {
+        let vx = ix + iw - vw - 6;
+        let vh = tb_h.saturating_sub(7).clamp(10, 15);
+        let vy = iy + tb_h.saturating_sub(vh) / 2 + 1;
+        c.fill_rounded_rect(vx, vy, vw, vh, vh / 2, 0x10B981, 64);
+        c.stroke_rounded_rect(vx, vy, vw, vh, vh / 2, 0x34D399, 96);
+        c.draw_text_clipped(vx + 7, vy + vh.saturating_sub(8) / 2, vw.saturating_sub(8), vfs_lbl, pal.accent_green, 1);
+    }
+
+    // 2. Bottom VFS Persistence Status Bar clipped inside bottom `r=9`
+    let sb_h = if ih >= 112 { 17usize } else { 13usize };
+    let sb_y = iy + ih.saturating_sub(sb_h);
+    c.blend_rect_clipped_rounded(
+        ix,
+        iy,
+        iw,
+        ih,
+        CARD_R,
+        ix + 1,
+        sb_y,
+        iw.saturating_sub(2),
+        1,
+        pal.divider_col,
+        pal.divider_alpha,
+    );
+    c.blend_rect_clipped_rounded(
+        ix,
+        iy,
+        iw,
+        ih,
+        CARD_R,
+        ix + 1,
+        sb_y + 1,
+        iw.saturating_sub(2),
+        sb_h.saturating_sub(2),
+        pal.editor_bar_tint,
+        pal.editor_bar_alpha.saturating_add(12),
+    );
+    let active_note = if count > 0 { &notes[active_idx] } else { &notes[0] };
+    let mut sb_txt = FixedBuf::<72>::new();
+    let _ = write!(
+        sb_txt,
+        "{} \u{00B7} {} B",
+        active_note.vfs_path_str(),
+        active_note.body_len
+    );
+    c.draw_text_clipped(ix + 8, sb_y + sb_h.saturating_sub(8) / 2, iw.saturating_sub(16), sb_txt.as_str(), pal.fg_muted, 1);
+
+    // 3. Multi-Note Sidebar + Markdown Checklist/Heading Body
+    let body_y = iy + tb_h + 1;
+    let body_h = sb_y.saturating_sub(body_y);
+    if body_h < 18 {
+        c.stroke_rounded_rect(ix, iy, iw, ih, CARD_R, pal.border_col, pal.border_alpha.min(48));
+        return;
+    }
+
+    let show_sb = iw >= 184;
+    let sb_w = if show_sb { (iw * 34 / 100).clamp(68, 128) } else { 0 };
+    if show_sb {
+        c.blend_rect_clipped_rounded(
+            ix,
+            iy,
+            iw,
+            ih,
+            CARD_R,
+            ix + 1,
+            body_y,
+            sb_w,
+            body_h,
+            pal.sidebar_tint,
+            pal.sidebar_alpha.saturating_add(16),
+        );
+        c.blend_rect_clipped_rounded(
+            ix,
+            iy,
+            iw,
+            ih,
+            CARD_R,
+            ix + 1 + sb_w,
+            body_y,
+            1,
+            body_h,
+            pal.divider_col,
+            pal.divider_alpha,
+        );
+        let item_h = if body_h >= 120 { 22usize } else { 17usize };
+        let mut ny = body_y + 4;
+        for (ni, note) in notes[..count].iter().enumerate() {
+            if ny + item_h > body_y + body_h {
+                break;
+            }
+            let is_sel = ni == active_idx;
+            if is_sel {
+                c.fill_rounded_rect(ix + 5, ny, sb_w.saturating_sub(8), item_h.saturating_sub(2), 5, 0xF59E0B, 178);
+            }
+            c.draw_text_clipped(
+                ix + 9,
+                ny + item_h.saturating_sub(10) / 2,
+                sb_w.saturating_sub(14),
+                note.title_str(),
+                if is_sel { 0x0F172A } else { pal.fg_secondary },
+                1,
+            );
+            ny += item_h;
+        }
+    }
+
+    let ed_x = ix + if show_sb { sb_w + 9 } else { 9 };
+    let ed_w = (ix + iw).saturating_sub(ed_x + 8);
+    if ed_w < 24 {
+        c.stroke_rounded_rect(ix, iy, iw, ih, CARD_R, pal.border_col, pal.border_alpha.min(48));
+        return;
+    }
+
+    let mut ly = body_y + 6;
+    let line_h = if body_h >= 130 { 15usize } else { 12usize };
+    let y_max = body_y + body_h.saturating_sub(4);
+
+    // Note title header
+    c.draw_text_semibold_clipped(ed_x, ly, ed_w, active_note.title_str(), pal.fg_primary);
+    ly += line_h;
+    if ly < y_max {
+        c.blend_rect(ed_x, ly.saturating_sub(2), ed_w, 1, pal.divider_col, pal.divider_alpha);
+        ly += 3;
+    }
+
+    // Markdown renderer: headings (`#`), checked (`- [x]`), unchecked (`- [ ]`), bullets (`- `)
+    for raw_line in active_note.body_str().lines() {
+        if ly + 8 > y_max {
+            break;
+        }
+        let t = raw_line.trim_start();
+        if t.is_empty() {
+            ly += line_h / 2;
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("## ").or_else(|| t.strip_prefix("# ")) {
+            c.draw_text_semibold_clipped(ed_x, ly, ed_w, rest, pal.accent_amber);
+        } else if let Some(rest) = t
+            .strip_prefix("- [x] ")
+            .or_else(|| t.strip_prefix("- [X] "))
+            .or_else(|| t.strip_prefix("* [x] "))
+        {
+            let cx = ((ed_x + 4) as i64) * 16;
+            let cy = ((ly + 4) as i64) * 16;
+            c.fill_circle_aa(cx, cy, 56, 0x10B981, 245);
+            c.fill_circle_aa(cx, cy, 22, 0xFFFFFF, 245);
+            c.draw_text_clipped(ed_x + 13, ly, ed_w.saturating_sub(13), rest, pal.fg_muted, 1);
+        } else if let Some(rest) = t.strip_prefix("- [ ] ").or_else(|| t.strip_prefix("* [ ] ")) {
+            let cx = ((ed_x + 4) as i64) * 16;
+            let cy = ((ly + 4) as i64) * 16;
+            c.fill_circle_aa(cx, cy, 56, 0xF59E0B, 220);
+            c.fill_circle_aa(cx, cy, 34, pal.editor_tint, 245);
+            c.draw_text_clipped(ed_x + 13, ly, ed_w.saturating_sub(13), rest, pal.fg_primary, 1);
+        } else if let Some(rest) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
+            let cx = ((ed_x + 4) as i64) * 16;
+            let cy = ((ly + 4) as i64) * 16;
+            c.fill_circle_aa(cx, cy, 26, pal.accent_amber, 235);
+            c.draw_text_clipped(ed_x + 11, ly, ed_w.saturating_sub(11), rest, pal.fg_secondary, 1);
+        } else {
+            c.draw_text_clipped(ed_x, ly, ed_w, t, pal.fg_secondary, 1);
+        }
+        ly += line_h;
+    }
+
+    c.stroke_rounded_rect(ix, iy, iw, ih, CARD_R, pal.border_col, pal.border_alpha.min(48));
+}
+
+fn draw_settings_pane(
+    c: &mut Canvas<'_>,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    view: &ArmShellView<'_>,
+) {
+    if w < 64 || h < 52 {
+        return;
+    }
+    let pal = active_glass_palette();
+    let pad = 8usize.min(w / 16).max(4);
+    let ix = x + pad;
+    let iy = y + pad;
+    let iw = w.saturating_sub(pad * 2);
+    let ih = h.saturating_sub(pad * 2);
+    if iw < 52 || ih < 44 {
+        return;
+    }
+
+    const CARD_R: usize = 9;
+    c.fill_rounded_rect(ix, iy, iw, ih, CARD_R, pal.card_tint, pal.card_alpha.saturating_add(10));
+
+    let active_cat = (SETTINGS_ACTIVE_CAT.load(Ordering::Relaxed) as usize) % 6;
+    let scale_x100 = crate::gpu::active_hidpi_scale_x100();
+    let pwr = crate::soc::power_telemetry();
+    let wp_name = crate::ui::current_wallpaper_name();
+    let th_name = crate::ui::current_glass_theme_name();
+    let loc_name = match crate::cjk_ime::current_locale() {
+        crate::cjk_ime::ArmLocale::En => "EN",
+        crate::cjk_ime::ArmLocale::Zh => "ZH",
+    };
+
+    let show_sb = iw >= 196;
+    let sb_w = if show_sb { (iw * 34 / 100).clamp(74, 126) } else { 0 };
+    if show_sb {
+        c.blend_rect_clipped_rounded(
+            ix,
+            iy,
+            iw,
+            ih,
+            CARD_R,
+            ix + 1,
+            iy + 1,
+            sb_w,
+            ih.saturating_sub(2),
+            pal.sidebar_tint,
+            pal.sidebar_alpha.saturating_add(20),
+        );
+        c.blend_rect_clipped_rounded(
+            ix,
+            iy,
+            iw,
+            ih,
+            CARD_R,
+            ix + 1 + sb_w,
+            iy + 1,
+            1,
+            ih.saturating_sub(2),
+            pal.divider_col,
+            pal.divider_alpha,
+        );
+
+        let cats: [(&str, &str, u32); 6] = [
+            ("Display", "显示", 0x0A84FF),
+            ("Appearance", "外观", 0xBF5AF2),
+            ("Language", "语言", 0x32ADE6),
+            ("Network", "网络", 0x30D158),
+            ("Battery & SoC", "电池芯片", 0xFF9F0A),
+            ("About", "关于本机", 0x64748B),
+        ];
+        let item_h = ((ih.saturating_sub(14)) / 6).clamp(15, 24);
+        let mut cy = iy + 7;
+        for (ci, &(en, zh, col)) in cats.iter().enumerate() {
+            if cy + item_h > iy + ih.saturating_sub(4) {
+                break;
+            }
+            let is_sel = ci == active_cat;
+            if is_sel {
+                c.fill_rounded_rect(ix + 5, cy, sb_w.saturating_sub(8), item_h.saturating_sub(2), 5, 0x2563EB, 195);
+            }
+            let dot_r = 40i64;
+            c.fill_circle_aa(
+                ((ix + 13) as i64) * 16,
+                ((cy + item_h.saturating_sub(2) / 2) as i64) * 16,
+                dot_r,
+                col,
+                245,
+            );
+            c.draw_text_clipped(
+                ix + 20,
+                cy + item_h.saturating_sub(10) / 2,
+                sb_w.saturating_sub(24),
+                crate::cjk_ime::tr(en, zh),
+                if is_sel { 0xFFFFFF } else { pal.fg_secondary },
+                1,
+            );
+            cy += item_h;
+        }
+    }
+
+    // Right Apple Inset Grouped Settings Surface
+    let gx = ix + if show_sb { sb_w + 8 } else { 8 };
+    let gw = (ix + iw).saturating_sub(gx + 8);
+    if gw < 44 {
+        c.stroke_rounded_rect(ix, iy, iw, ih, CARD_R, pal.border_col, pal.border_alpha.min(48));
+        return;
+    }
+
+    let mut ry = iy + 7;
+    let y_lim = iy + ih.saturating_sub(6);
+    c.draw_text_semibold_clipped(
+        gx,
+        ry,
+        gw,
+        crate::cjk_ime::tr("System Settings", "系统设置"),
+        pal.fg_primary,
+    );
+    ry += 14;
+
+    let mut hidpi_s = FixedBuf::<16>::new();
+    if scale_x100 % 100 == 0 {
+        let _ = write!(
+            hidpi_s,
+            "{}x{}",
+            scale_x100 / 100,
+            if scale_x100 >= 200 { " Retina" } else { "" }
+        );
+    } else {
+        let _ = write!(hidpi_s, "{}.{}x", scale_x100 / 100, (scale_x100 % 100) / 10);
+    }
+
+    let mut mac_s = FixedBuf::<24>::new();
+    format_mac(view.virtio_net_mac, &mut mac_s);
+
+    let mut cpu_s = FixedBuf::<28>::new();
+    let _ = write!(
+        cpu_s,
+        "{} EL{} {}MHz",
+        crate::ui::cpu_short_name(view.midr),
+        view.el,
+        view.timer_mhz
+    );
+
+    let mut mmu_s = FixedBuf::<32>::new();
+    let _ = write!(mmu_s, "MMU 4K \u{00B7} EL0 \u{00B7} {}%", pwr.battery_pct);
+
+    // Inset Group 1: Display, Appearance, Language & HiDPI
+    let rem_h = y_lim.saturating_sub(ry);
+    let row_h = if rem_h >= 164 { 20usize } else { 15usize };
+    let g1_rows: [(&str, &str, u32); 4] = [
+        (crate::cjk_ime::tr("Wallpaper", "壁纸"), wp_name, pal.accent_purple),
+        (crate::cjk_ime::tr("Glass", "玻璃主题"), th_name, pal.accent_blue),
+        (crate::cjk_ime::tr("Locale", "语言"), loc_name, pal.accent_cyan),
+        (crate::cjk_ime::tr("HiDPI", "缩放"), hidpi_s.as_str(), pal.accent_amber),
+    ];
+    let vis_g1 = (rem_h / row_h).clamp(1, 4);
+    let g1_h = vis_g1 * row_h;
+    let group_bg = if pal.is_light { 0xFFFFFF } else { 0x060C1A };
+    c.fill_rounded_rect(gx, ry, gw, g1_h, 8, group_bg, if pal.is_light { 165 } else { 152 });
+    c.stroke_rounded_rect(gx, ry, gw, g1_h, 8, pal.border_col, pal.border_alpha.min(44));
+    for (ri, &(lbl, val, col)) in g1_rows[..vis_g1].iter().enumerate() {
+        let r_top = ry + ri * row_h;
+        let ty = r_top + row_h.saturating_sub(8) / 2;
+        c.draw_text_clipped(gx + 8, ty, gw / 2, lbl, pal.fg_muted, 1);
+        let vw = text_width(val);
+        let vx = (gx + gw).saturating_sub(vw + 8).max(gx + gw / 2);
+        c.draw_text_semibold_clipped(vx, ty, (gx + gw).saturating_sub(vx + 4), val, col);
+        if ri + 1 < vis_g1 {
+            c.blend_rect(gx + 8, r_top + row_h, gw.saturating_sub(16), 1, pal.divider_col, pal.divider_alpha);
+        }
+    }
+    ry += g1_h + 7;
+
+    // Inset Group 2: Network MAC & ARM64 CPU/MMU/EL0 Telemetry
+    let rem_h2 = y_lim.saturating_sub(ry);
+    if rem_h2 >= row_h {
+        let g2_rows: [(&str, &str, u32); 3] = [
+            (crate::cjk_ime::tr("Net MAC", "网卡"), mac_s.as_str(), pal.accent_green),
+            (crate::cjk_ime::tr("Silicon", "芯片"), cpu_s.as_str(), pal.accent_cyan),
+            (crate::cjk_ime::tr("MMU/EL0", "内存保护"), mmu_s.as_str(), pal.accent_amber),
+        ];
+        let vis_g2 = (rem_h2 / row_h).clamp(1, 3);
+        let g2_h = vis_g2 * row_h;
+        c.fill_rounded_rect(gx, ry, gw, g2_h, 8, group_bg, if pal.is_light { 165 } else { 152 });
+        c.stroke_rounded_rect(gx, ry, gw, g2_h, 8, pal.border_col, pal.border_alpha.min(44));
+        for (ri, &(lbl, val, col)) in g2_rows[..vis_g2].iter().enumerate() {
+            let r_top = ry + ri * row_h;
+            let ty = r_top + row_h.saturating_sub(8) / 2;
+            c.draw_text_clipped(gx + 8, ty, gw / 2, lbl, pal.fg_muted, 1);
+            let vw = text_width(val);
+            let vx = (gx + gw).saturating_sub(vw + 8).max(gx + 52);
+            c.draw_text_clipped(vx, ty, (gx + gw).saturating_sub(vx + 4), val, col, 1);
+            if ri + 1 < vis_g2 {
+                c.blend_rect(gx + 8, r_top + row_h, gw.saturating_sub(16), 1, pal.divider_col, pal.divider_alpha);
+            }
+        }
+    }
+
+    c.stroke_rounded_rect(ix, iy, iw, ih, CARD_R, pal.border_col, pal.border_alpha.min(48));
+}
+
+/// Decodes common HTML entities into a fixed stack buffer without heap allocation.
+fn decode_html_text(raw: &str, out: &mut FixedBuf<160>) {
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    let mut prev_sp = false;
+    while i < bytes.len() && out.len < 156 {
+        let b = bytes[i];
+        if b == b'&' {
+            let rest = &raw[i..];
+            let (rep, adv) = if rest.starts_with("&amp;") {
+                ("&", 5)
+            } else if rest.starts_with("&lt;") {
+                ("<", 4)
+            } else if rest.starts_with("&gt;") {
+                (">", 4)
+            } else if rest.starts_with("&quot;") {
+                ("\"", 6)
+            } else if rest.starts_with("&nbsp;") {
+                (" ", 6)
+            } else if rest.starts_with("&#39;") {
+                ("'", 5)
+            } else if rest.starts_with("&middot;") {
+                ("\u{00B7}", 8)
+            } else {
+                ("&", 1)
+            };
+            let _ = out.write_str(rep);
+            prev_sp = rep == " ";
+            i += adv;
+        } else if b == b'\n' || b == b'\r' || b == b'\t' || b == b' ' {
+            if !prev_sp && out.len > 0 {
+                let _ = out.write_char(' ');
+                prev_sp = true;
+            }
+            i += 1;
+        } else {
+            let ch = raw[i..].chars().next().unwrap_or(' ');
+            let _ = out.write_char(ch);
+            prev_sp = false;
+            i += ch.len_utf8();
+        }
+    }
+}
+
+fn draw_browser_pane(
+    c: &mut Canvas<'_>,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    _view: &ArmShellView<'_>,
+) {
+    if w < 64 || h < 52 {
+        return;
+    }
+    let pal = active_glass_palette();
+    let pad = 8usize.min(w / 16).max(4);
+    let ix = x + pad;
+    let iy = y + pad;
+    let iw = w.saturating_sub(pad * 2);
+    let ih = h.saturating_sub(pad * 2);
+    if iw < 52 || ih < 44 {
+        return;
+    }
+
+    let mut url_buf = FixedBuf::<BROWSER_URL_CAP>::new();
+    let mut title_buf = FixedBuf::<BROWSER_TITLE_CAP>::new();
+    let mut body_buf = FixedBuf::<BROWSER_BODY_CAP>::new();
+    let status_code;
+    {
+        let _guard = BrowserGuard::acquire();
+        let st = unsafe { &mut *BROWSER_STATE.as_ptr() };
+        st.ensure_initialized();
+        let _ = url_buf.write_str(st.url_str());
+        let _ = title_buf.write_str(st.title_str());
+        let _ = body_buf.write_str(st.body_str());
+        status_code = st.status_code;
+    }
+
+    const CARD_R: usize = 9;
+    c.fill_rounded_rect(ix, iy, iw, ih, CARD_R, pal.card_tint, pal.card_alpha.saturating_add(16));
+
+    // 1. Safari-Style Liquid Glass Toolbar (Back/Forward/Reload + Centered URL Pill)
+    let tb_h = if ih >= 150 { 26usize } else { 20usize };
+    c.blend_rect_clipped_rounded(
+        ix,
+        iy,
+        iw,
+        ih,
+        CARD_R,
+        ix + 1,
+        iy + 1,
+        iw.saturating_sub(2),
+        tb_h.saturating_sub(1),
+        pal.editor_bar_tint,
+        pal.editor_bar_alpha,
+    );
+
+    let btn_h = tb_h.saturating_sub(8).clamp(11, 16);
+    let btn_y = iy + tb_h.saturating_sub(btn_h) / 2;
+    let btn_bg = if pal.is_light { 0xFFFFFF } else { 0x0F172A };
+
+    let mut url_left = ix + 8;
+    if iw >= 148 {
+        let nav_w = 16usize;
+        for (ni, sym) in ["<", ">", "R"].iter().enumerate() {
+            let bx = ix + 6 + ni * (nav_w + 3);
+            c.fill_rounded_rect(bx, btn_y, nav_w, btn_h, 5, btn_bg, 185);
+            c.stroke_rounded_rect(bx, btn_y, nav_w, btn_h, 5, pal.border_col, pal.pill_border_alpha);
+            let sw = text_width(sym);
+            c.draw_text_clipped(
+                bx + nav_w.saturating_sub(sw) / 2,
+                btn_y + btn_h.saturating_sub(8) / 2,
+                nav_w,
+                sym,
+                if ni == 1 { pal.fg_muted } else { pal.fg_primary },
+                1,
+            );
+        }
+        url_left = ix + 6 + 3 * (nav_w + 3) + 4;
+    }
+
+    // Centered Translucent URL Pill with HTTP status dot
+    let url_avail = (ix + iw).saturating_sub(url_left + 8);
+    if url_avail >= 36 {
+        let pill_w = url_avail.min(260);
+        let pill_x = url_left + url_avail.saturating_sub(pill_w) / 2;
+        c.fill_rounded_rect(pill_x, btn_y, pill_w, btn_h, btn_h / 2, btn_bg, 205);
+        c.stroke_rounded_rect(pill_x, btn_y, pill_w, btn_h, btn_h / 2, pal.border_col, pal.pill_border_alpha);
+
+        let st_col = if (200..300).contains(&status_code) {
+            pal.accent_green
+        } else {
+            pal.accent_amber
+        };
+        c.fill_circle_aa(
+            ((pill_x + 8) as i64) * 16,
+            ((btn_y + btn_h / 2) as i64) * 16,
+            30,
+            st_col,
+            245,
+        );
+
+        let mut st_str = FixedBuf::<8>::new();
+        let _ = write!(st_str, "{}", status_code);
+        let st_w = text_width(st_str.as_str());
+        let url_text_w = if pill_w > st_w + 28 {
+            let sx = pill_x + pill_w - st_w - 7;
+            c.draw_text_clipped(sx, btn_y + btn_h.saturating_sub(8) / 2, st_w + 2, st_str.as_str(), st_col, 1);
+            sx.saturating_sub(pill_x + 17)
+        } else {
+            pill_w.saturating_sub(20)
+        };
+        c.draw_text_clipped(
+            pill_x + 15,
+            btn_y + btn_h.saturating_sub(8) / 2,
+            url_text_w,
+            url_buf.as_str(),
+            pal.fg_primary,
+            1,
+        );
+    }
+
+    // 2. Bookmark Chips Strip (clipped inside `r=9`)
+    let mut vp_y = iy + tb_h;
+    if ih >= 118 {
+        let bm_h = 18usize;
+        c.blend_rect_clipped_rounded(
+            ix,
+            iy,
+            iw,
+            ih,
+            CARD_R,
+            ix + 1,
+            vp_y,
+            iw.saturating_sub(2),
+            bm_h,
+            pal.sidebar_tint,
+            pal.sidebar_alpha.saturating_add(12),
+        );
+        let chips: [(&str, u32); 4] = [
+            ("wmos.local", pal.accent_blue),
+            ("docs", pal.accent_cyan),
+            ("status", pal.accent_green),
+            ("notes", pal.accent_amber),
+        ];
+        let mut cx = ix + 8;
+        let cy = vp_y + 2;
+        for &(label, col) in &chips {
+            let cw = text_width(label) + 16;
+            if cx + cw > ix + iw.saturating_sub(6) {
+                break;
+            }
+            c.fill_rounded_rect(cx, cy, cw, 13, 6, pal.pill_bg, pal.pill_bg_alpha.saturating_add(8));
+            c.fill_circle_aa(((cx + 6) as i64) * 16, ((cy + 6) as i64) * 16 + 8, 22, col, 240);
+            c.draw_text_clipped(cx + 11, cy + 3, cw.saturating_sub(13), label, pal.fg_secondary, 1);
+            cx += cw + 5;
+        }
+        vp_y += bm_h;
+    }
+
+    c.blend_rect_clipped_rounded(
+        ix,
+        iy,
+        iw,
+        ih,
+        CARD_R,
+        ix + 1,
+        vp_y,
+        iw.saturating_sub(2),
+        1,
+        pal.divider_col,
+        pal.divider_alpha,
+    );
+    vp_y += 5;
+
+    // 3. Clipped Structured HTML Viewport (headings, paragraphs, cards, links)
+    let vp_x = ix + 9;
+    let vp_w = iw.saturating_sub(18);
+    let vp_bottom = iy + ih.saturating_sub(6);
+    if vp_w < 32 || vp_y + 12 >= vp_bottom {
+        c.stroke_rounded_rect(ix, iy, iw, ih, CARD_R, pal.border_col, pal.border_alpha.min(48));
+        return;
+    }
+
+    let body = body_buf.as_str();
+    let mut cur_y = vp_y;
+    let mut link_x = vp_x;
+    let mut has_links_row = false;
+    let mut in_card = false;
+    let mut skip_depth = 0usize;
+    let mut cursor = 0usize;
+    let mut rendered_any = false;
+    let mut tag_kind: u8 = 0; // 0=text, 1=h1, 2=h2/h3, 3=p, 4=li, 5=a
+
+    while cursor < body.len() && cur_y + 9 <= vp_bottom {
+        let rest = &body[cursor..];
+        if let Some(lt) = rest.find('<') {
+            if lt > 0 && skip_depth == 0 {
+                let raw_seg = &rest[..lt];
+                let mut decoded = FixedBuf::<160>::new();
+                decode_html_text(raw_seg, &mut decoded);
+                let txt = decoded.as_str().trim();
+                if !txt.is_empty() {
+                    rendered_any = true;
+                    match tag_kind {
+                        1 => {
+                            if has_links_row {
+                                cur_y += 18;
+                                has_links_row = false;
+                                link_x = vp_x;
+                            }
+                            c.draw_text_semibold_clipped(vp_x, cur_y, vp_w, txt, pal.fg_primary);
+                            cur_y += 12;
+                            if cur_y < vp_bottom {
+                                c.blend_rect(vp_x, cur_y, vp_w, 1, pal.accent_blue, 96);
+                                cur_y += 4;
+                            }
+                        }
+                        2 => {
+                            if has_links_row {
+                                cur_y += 18;
+                                has_links_row = false;
+                                link_x = vp_x;
+                            }
+                            let tx = if in_card { vp_x + 8 } else { vp_x };
+                            let tw = if in_card { vp_w.saturating_sub(16) } else { vp_w };
+                            c.draw_text_semibold_clipped(tx, cur_y, tw, txt, pal.accent_cyan);
+                            cur_y += 12;
+                        }
+                        5 => {
+                            let chip_w = (text_width(txt) + 14).min(vp_w);
+                            if has_links_row && link_x + chip_w > vp_x + vp_w {
+                                cur_y += 18;
+                                link_x = vp_x;
+                            }
+                            if cur_y + 15 <= vp_bottom {
+                                c.fill_rounded_rect(link_x, cur_y, chip_w, 15, 7, 0x2563EB, 72);
+                                c.stroke_rounded_rect(link_x, cur_y, chip_w, 15, 7, pal.accent_blue, 120);
+                                c.draw_text_clipped(link_x + 7, cur_y + 4, chip_w.saturating_sub(10), txt, pal.accent_blue, 1);
+                                link_x += chip_w + 6;
+                                has_links_row = true;
+                            }
+                        }
+                        _ => {
+                            if has_links_row {
+                                cur_y += 18;
+                                has_links_row = false;
+                                link_x = vp_x;
+                            }
+                            let pad_l = if in_card { 8usize } else if tag_kind == 4 { 10usize } else { 0usize };
+                            let tx = vp_x + pad_l;
+                            let tw = vp_w.saturating_sub(pad_l * 2);
+                            if tag_kind == 4 {
+                                c.fill_circle_aa(((vp_x + 4) as i64) * 16, ((cur_y + 4) as i64) * 16, 24, pal.accent_cyan, 230);
+                            }
+                            // Word-aware single-pass wrap across up to 3 lines inside viewport
+                            let max_chars = (tw / 7).max(8);
+                            let mut pos = 0usize;
+                            let mut lines_drawn = 0usize;
+                            while pos < txt.len() && lines_drawn < 3 && cur_y + 9 <= vp_bottom {
+                                let rem = &txt[pos..];
+                                let mut take = rem.len().min(max_chars);
+                                while take > 0 && !rem.is_char_boundary(take) {
+                                    take -= 1;
+                                }
+                                if take < rem.len() {
+                                    if let Some(sp) = rem[..take].rfind(' ') {
+                                        if sp > 0 {
+                                            take = sp;
+                                        }
+                                    }
+                                }
+                                if take == 0 {
+                                    break;
+                                }
+                                let seg = rem[..take].trim();
+                                if !seg.is_empty() {
+                                    c.draw_text_clipped(tx, cur_y, tw, seg, pal.fg_secondary, 1);
+                                    cur_y += 11;
+                                    lines_drawn += 1;
+                                }
+                                pos += take;
+                                while pos < txt.len() && txt.as_bytes()[pos] == b' ' {
+                                    pos += 1;
+                                }
+                            }
+                            cur_y += 2;
+                        }
+                    }
+                }
+            }
+            cursor += lt;
+            let tag_rest = &body[cursor..];
+            if let Some(gt) = tag_rest.find('>') {
+                let tag_inner = tag_rest[1..gt].trim();
+                let is_close = tag_inner.starts_with('/');
+                let name_raw = if is_close {
+                    tag_inner[1..].trim()
+                } else {
+                    tag_inner
+                };
+                let tag_name = name_raw
+                    .split(|ch: char| ch.is_ascii_whitespace() || ch == '/')
+                    .next()
+                    .unwrap_or("");
+                if tag_name.eq_ignore_ascii_case("script")
+                    || tag_name.eq_ignore_ascii_case("style")
+                    || tag_name.eq_ignore_ascii_case("head")
+                {
+                    if is_close {
+                        skip_depth = skip_depth.saturating_sub(1);
+                    } else {
+                        skip_depth += 1;
+                    }
+                } else if !is_close {
+                    if tag_name.eq_ignore_ascii_case("h1") {
+                        tag_kind = 1;
+                    } else if tag_name.eq_ignore_ascii_case("h2")
+                        || tag_name.eq_ignore_ascii_case("h3")
+                    {
+                        tag_kind = 2;
+                    } else if tag_name.eq_ignore_ascii_case("p") {
+                        tag_kind = 3;
+                    } else if tag_name.eq_ignore_ascii_case("li") {
+                        tag_kind = 4;
+                    } else if tag_name.eq_ignore_ascii_case("a") {
+                        tag_kind = 5;
+                    } else if tag_name.eq_ignore_ascii_case("div")
+                        || tag_name.eq_ignore_ascii_case("section")
+                        || tag_name.eq_ignore_ascii_case("article")
+                    {
+                        if !in_card && cur_y + 34 <= vp_bottom {
+                            let card_h = (vp_bottom.saturating_sub(cur_y)).min(42);
+                            let card_bg = if pal.is_light { 0xFFFFFF } else { 0x0B152B };
+                            c.fill_rounded_rect(vp_x, cur_y, vp_w, card_h, 7, card_bg, 155);
+                            c.stroke_rounded_rect(vp_x, cur_y, vp_w, card_h, 7, pal.border_col, pal.border_alpha.min(44));
+                            cur_y += 5;
+                            in_card = true;
+                        }
+                        tag_kind = 3;
+                    }
+                } else {
+                    if tag_name.eq_ignore_ascii_case("div")
+                        || tag_name.eq_ignore_ascii_case("section")
+                        || tag_name.eq_ignore_ascii_case("article")
+                    {
+                        if in_card {
+                            cur_y += 6;
+                            in_card = false;
+                        }
+                    }
+                    tag_kind = 0;
+                }
+                cursor += gt + 1;
+            } else {
+                break;
+            }
+        } else {
+            let mut decoded = FixedBuf::<160>::new();
+            decode_html_text(rest, &mut decoded);
+            let txt = decoded.as_str().trim();
+            if !txt.is_empty() && cur_y + 9 <= vp_bottom {
+                c.draw_text_clipped(vp_x, cur_y, vp_w, txt, pal.fg_secondary, 1);
+                rendered_any = true;
+            }
+            break;
+        }
+    }
+
+    if !rendered_any && cur_y + 10 <= vp_bottom {
+        c.draw_text_semibold_clipped(vp_x, cur_y, vp_w, title_buf.as_str(), pal.fg_primary);
+    }
+
+    c.stroke_rounded_rect(ix, iy, iw, ih, CARD_R, pal.border_col, pal.border_alpha.min(48));
+}
+
+fn draw_media_player_pane(
+    c: &mut Canvas<'_>,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    view: &ArmShellView<'_>,
+) {
+    if w < 64 || h < 52 {
+        return;
+    }
+    let pal = active_glass_palette();
+    let pad = 8usize.min(w / 16).max(4);
+    let ix = x + pad;
+    let iy = y + pad;
+    let iw = w.saturating_sub(pad * 2);
+    let ih = h.saturating_sub(pad * 2);
+    if iw < 52 || ih < 44 {
+        return;
+    }
+
+    let pl = active_playlist();
+    let track_idx = MEDIA_TRACK_IDX.load(Ordering::Acquire) % pl.len();
+    let playing = MEDIA_PLAYING.load(Ordering::Acquire);
+    let track = pl[track_idx];
+    let tick = view.irq_ticks.wrapping_add(view.uptime_ms / 25);
+    let spec = crate::net_audio::sample_spectrum_bars(track_idx, tick);
+
+    const CARD_R: usize = 9;
+    c.fill_rounded_rect(ix, iy, iw, ih, CARD_R, pal.card_tint, pal.card_alpha.saturating_add(16));
+
+    // Rotating Apple Music vibrant gradient art palette per track
+    let (art_top, art_bot) = match track_idx % 4 {
+        0 => (0xFA233B, 0x7C3AED),
+        1 => (0x2563EB, 0x06B6D4),
+        2 => (0xF97316, 0xEC4899),
+        _ => (0x10B981, 0x0284C7),
+    };
+
+    let wide = iw >= 272;
+    let player_w = if wide { (iw * 56) / 100 } else { iw.saturating_sub(8) };
+    let px = ix + 8;
+    let py = iy + 8;
+    let inner_pw = player_w.saturating_sub(8);
+
+    // 1. Gradient Album Art Card + Track Metadata
+    let art_sz = if ih >= 180 { 52usize } else if ih >= 120 { 36usize } else { 26usize };
+    let art_sz = art_sz.min(inner_pw / 3).max(20);
+    c.draw_outer_shadow(px, py, art_sz, art_sz, 8, false, 4, 2, 72);
+    c.fill_rounded_rect_vgrad(px, py, art_sz, art_sz, 8, art_top, art_bot);
+    c.stroke_rounded_rect(px, py, art_sz, art_sz, 8, 0xFFFFFF, 78);
+
+    // Musical eighth-note emblem centered in album art card
+    let s_q4 = (art_sz as i64) * 16;
+    let ox_q4 = (px as i64) * 16;
+    let oy_q4 = (py as i64) * 16;
+    let hw_q4 = ((s_q4 * 48) / 1000).clamp(10, 22);
+    let nx1 = ox_q4 + (s_q4 * 38) / 100;
+    let nx2 = ox_q4 + (s_q4 * 68) / 100;
+    let nyt1 = oy_q4 + (s_q4 * 32) / 100;
+    let nyt2 = oy_q4 + (s_q4 * 25) / 100;
+    let nyb1 = oy_q4 + (s_q4 * 68) / 100;
+    let nyb2 = oy_q4 + (s_q4 * 62) / 100;
+    crate::icons::draw_capsule_seg_slice(c.fb, c.stride, c.h, nx1, nyt1, nx2, nyt2, hw_q4 + 3, 0xFFFFFF, 245);
+    crate::icons::draw_capsule_seg_slice(c.fb, c.stride, c.h, nx1, nyt1, nx1, nyb1, hw_q4, 0xFFFFFF, 245);
+    crate::icons::draw_capsule_seg_slice(c.fb, c.stride, c.h, nx2, nyt2, nx2, nyb2, hw_q4, 0xFFFFFF, 245);
+    let nr_q4 = ((s_q4 * 10) / 100).max(18);
+    c.fill_circle_aa(nx1 - nr_q4 / 2, nyb1, nr_q4, 0xFFFFFF, 255);
+    c.fill_circle_aa(nx2 - nr_q4 / 2, nyb2, nr_q4, 0xFFFFFF, 255);
+
+    let meta_x = px + art_sz + 10;
+    let meta_w = (px + inner_pw).saturating_sub(meta_x);
+    c.draw_text_semibold_clipped(meta_x, py + 2, meta_w, track.title, pal.fg_primary);
+    c.draw_text_clipped(meta_x, py + 15, meta_w, track.artist, pal.fg_secondary, 1);
+    if art_sz >= 32 {
+        let mut bpm_s = FixedBuf::<28>::new();
+        let _ = write!(
+            bpm_s,
+            "{} BPM \u{00B7} 48kHz {}",
+            track.bpm,
+            if playing {
+                crate::cjk_ime::tr("Playing", "播放中")
+            } else {
+                crate::cjk_ime::tr("Paused", "已暂停")
+            }
+        );
+        c.draw_text_clipped(meta_x, py + 27, meta_w, bpm_s.as_str(), pal.accent_red, 1);
+    }
+
+    // 2. Animated 16-Bar Spectrum Visualizer (`crate::net_audio::sample_spectrum_bars`)
+    let mut cy = py + art_sz + 8;
+    let controls_reserve = if ih >= 150 { 44usize } else { 32usize };
+    let spec_h = (iy + ih)
+        .saturating_sub(cy + controls_reserve + 6)
+        .clamp(16, 56);
+    if spec_h >= 16 && inner_pw >= 48 {
+        let spec_bg = if pal.is_light { 0xE2E8F0 } else { 0x060C1A };
+        c.fill_rounded_rect(px, cy, inner_pw, spec_h, 7, spec_bg, 165);
+        c.stroke_rounded_rect(px, cy, inner_pw, spec_h, 7, pal.border_col, pal.border_alpha.min(40));
+
+        let mut max_raw = 0u8;
+        for &b in &spec {
+            if b > max_raw {
+                max_raw = b;
+            }
+        }
+        let scale_den: usize = if max_raw <= 100 { 100 } else { 255 };
+        let bar_gap = if inner_pw >= 160 { 3usize } else { 2usize };
+        let plot_w = inner_pw.saturating_sub(12);
+        let bw = (plot_w.saturating_sub(bar_gap * 15) / 16).max(2);
+        let total_w = 16 * bw + 15 * bar_gap;
+        let bx0 = px + inner_pw.saturating_sub(total_w) / 2;
+        let plot_h = spec_h.saturating_sub(8).max(6);
+
+        for (bi, &val) in spec.iter().enumerate() {
+            let pct = ((val as usize) * 100 / scale_den).clamp(10, 100);
+            let bh = ((plot_h * pct) / 100).max(3);
+            let bx = bx0 + bi * (bw + bar_gap);
+            let by = cy + spec_h.saturating_sub(4 + bh);
+            let top_c = lerp_color(0xFA233B, 0x38BDF8, bi, 15);
+            let bot_c = lerp_color(0x7C3AED, 0x1D4ED8, bi, 15);
+            c.fill_rounded_rect_vgrad(bx, by, bw, bh, 1, top_c, bot_c);
+        }
+        cy += spec_h + 7;
+    }
+
+    // 3. Progress Bar + Pure-Integer MM:SS Elapsed/Duration
+    let dur = track.duration_sec.max(1);
+    let elapsed = ((view.uptime_ms / 1000) as u32) % dur;
+    let pct = ((elapsed as usize) * 100 / (dur as usize)).clamp(2, 100);
+    if cy + 16 <= iy + ih {
+        c.draw_meter_bar(px, cy, inner_pw, 6, pct, 0xFA233B, 0xFB7185);
+        let mut el_s = FixedBuf::<8>::new();
+        let _ = write!(el_s, "{:02}:{:02}", elapsed / 60, elapsed % 60);
+        let mut du_s = FixedBuf::<8>::new();
+        let _ = write!(du_s, "{:02}:{:02}", dur / 60, dur % 60);
+        c.draw_text_clipped(px, cy + 8, 42, el_s.as_str(), pal.fg_muted, 1);
+        let dw = text_width(du_s.as_str());
+        c.draw_text_clipped(
+            (px + inner_pw).saturating_sub(dw),
+            cy + 8,
+            dw + 4,
+            du_s.as_str(),
+            pal.fg_muted,
+            1,
+        );
+        cy += 19;
+    }
+
+    // 4. Apple Music Play/Pause/Prev/Next Controls Row
+    let ctrl_y = cy + 2;
+    if ctrl_y + 18 <= iy + ih.saturating_sub(3) {
+        let mid_x = px + inner_pw / 2;
+        let btn_cy_q4 = ((ctrl_y + 9) as i64) * 16;
+
+        // Center circular Play/Pause pill
+        c.fill_circle_aa((mid_x as i64) * 16, btn_cy_q4, 152, 0xFA233B, 240);
+        c.fill_circle_aa((mid_x as i64) * 16, btn_cy_q4, 136, 0xFA233B, 255);
+        if playing {
+            c.fill_rounded_rect(mid_x.saturating_sub(4), ctrl_y + 5, 3, 8, 1, 0xFFFFFF, 255);
+            c.fill_rounded_rect(mid_x + 1, ctrl_y + 5, 3, 8, 1, 0xFFFFFF, 255);
+        } else {
+            let cx_q4 = (mid_x as i64) * 16;
+            crate::icons::fill_triangle_aa_slice(
+                c.fb,
+                c.stride,
+                c.h,
+                cx_q4 - 44,
+                btn_cy_q4 - 64,
+                cx_q4 - 44,
+                btn_cy_q4 + 64,
+                cx_q4 + 68,
+                btn_cy_q4,
+                0xFFFFFF,
+                255,
+            );
+        }
+
+        // Prev (`<<`) & Next (`>>`) SDF triangles
+        let prev_x = mid_x.saturating_sub(26) as i64 * 16;
+        crate::icons::fill_triangle_aa_slice(
+            c.fb,
+            c.stride,
+            c.h,
+            prev_x + 48,
+            btn_cy_q4 - 52,
+            prev_x + 48,
+            btn_cy_q4 + 52,
+            prev_x - 44,
+            btn_cy_q4,
+            pal.fg_primary,
+            235,
+        );
+        let next_x = (mid_x + 26) as i64 * 16;
+        crate::icons::fill_triangle_aa_slice(
+            c.fb,
+            c.stride,
+            c.h,
+            next_x - 48,
+            btn_cy_q4 - 52,
+            next_x - 48,
+            btn_cy_q4 + 52,
+            next_x + 44,
+            btn_cy_q4,
+            pal.fg_primary,
+            235,
+        );
+    }
+
+    // 5. Right Track List Sidebar (Wide Desktop)
+    if wide {
+        let list_x = px + inner_pw + 8;
+        let list_w = (ix + iw).saturating_sub(list_x + 6);
+        let list_h = ih.saturating_sub(14);
+        if list_w >= 72 && list_h >= 48 {
+            c.fill_rounded_rect(list_x, iy + 7, list_w, list_h, 8, pal.sidebar_tint, pal.sidebar_alpha.saturating_add(28));
+            c.stroke_rounded_rect(list_x, iy + 7, list_w, list_h, 8, pal.border_col, pal.border_alpha.min(40));
+            c.draw_text_semibold_clipped(
+                list_x + 8,
+                iy + 13,
+                list_w.saturating_sub(14),
+                crate::cjk_ime::tr("Up Next", "播放列表"),
+                pal.accent_red,
+            );
+            c.blend_rect(list_x + 8, iy + 25, list_w.saturating_sub(16), 1, pal.divider_col, pal.divider_alpha);
+
+            let row_h = if list_h >= 140 { 26usize } else { 19usize };
+            let mut ty = iy + 29;
+            for (ti, trk) in pl.iter().enumerate() {
+                if ty + row_h > iy + 7 + list_h.saturating_sub(4) {
+                    break;
+                }
+                let is_cur = ti == track_idx;
+                if is_cur {
+                    c.fill_rounded_rect(list_x + 5, ty, list_w.saturating_sub(10), row_h.saturating_sub(3), 5, 0xFA233B, 56);
+                }
+                let mut d_s = FixedBuf::<8>::new();
+                let _ = write!(d_s, "{:02}:{:02}", trk.duration_sec / 60, trk.duration_sec % 60);
+                let dw = text_width(d_s.as_str());
+                let title_max = list_w.saturating_sub(dw + 22);
+                c.draw_text_clipped(
+                    list_x + 9,
+                    ty + 3,
+                    title_max,
+                    trk.title,
+                    if is_cur { pal.fg_primary } else { pal.fg_secondary },
+                    1,
+                );
+                c.draw_text_clipped(
+                    (list_x + list_w).saturating_sub(dw + 8),
+                    ty + 3,
+                    dw + 4,
+                    d_s.as_str(),
+                    pal.fg_muted,
+                    1,
+                );
+                if row_h >= 24 {
+                    c.draw_text_clipped(list_x + 9, ty + 13, list_w.saturating_sub(18), trk.artist, pal.fg_muted, 1);
+                }
+                ty += row_h;
+            }
+        }
+    }
+
+    c.stroke_rounded_rect(ix, iy, iw, ih, CARD_R, pal.border_col, pal.border_alpha.min(48));
+}
+
 fn draw_active_app_content(
     c: &mut Canvas<'_>,
     x: usize,
@@ -1913,6 +4913,12 @@ fn draw_active_app_content(
         ArmActiveApp::Files => draw_files_pane(c, x, y, w, h, view),
         ArmActiveApp::SystemMonitor => draw_sysmon_pane(c, x, y, w, h, view),
         ArmActiveApp::TextEditor => draw_editor_pane(c, x, y, w, h, view),
+        ArmActiveApp::Calculator => draw_calculator_pane(c, x, y, w, h, view),
+        ArmActiveApp::Calendar => draw_calendar_pane(c, x, y, w, h, view),
+        ArmActiveApp::Notes => draw_notes_pane(c, x, y, w, h, view),
+        ArmActiveApp::Settings => draw_settings_pane(c, x, y, w, h, view),
+        ArmActiveApp::Browser => draw_browser_pane(c, x, y, w, h, view),
+        ArmActiveApp::MediaPlayer => draw_media_player_pane(c, x, y, w, h, view),
     }
 }
 
@@ -2071,26 +5077,37 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
             );
             c.blend_rect(win_x + 1 + sb_w, body_y, 1, body_h, pal.divider_col, pal.divider_alpha);
 
-            let nav_items = [
-                (ArmActiveApp::Overview, "Overview"),
-                (ArmActiveApp::Terminal, "Terminal"),
-                (ArmActiveApp::Files, "Files"),
-                (ArmActiveApp::SystemMonitor, "SysMon"),
-                (ArmActiveApp::TextEditor, "Editor"),
-            ];
-            let show_hw_footer = body_h >= 140;
-            let (item_h, item_step, nav_start_pad) = if body_h >= 184 {
-                (22usize, 26usize, 8usize)
+            let show_hw_footer = body_h >= 290;
+            let (item_h, item_step, nav_start_pad) = if body_h >= 280 {
+                (20usize, 22usize, 6usize)
+            } else if body_h >= 190 {
+                (16usize, 18usize, 5usize)
             } else {
-                (18usize, 21usize, 6usize)
+                (16usize, 18usize, 4usize)
             };
             let nav_limit = if show_hw_footer {
                 body_y + body_h.saturating_sub(36)
             } else {
-                body_y + body_h
+                body_y + body_h.saturating_sub(4)
+            };
+            let vis_slots = nav_limit
+                .saturating_sub(body_y + nav_start_pad)
+                .checked_div(item_step)
+                .unwrap_or(1)
+                .max(1);
+            let active_pos = ALL_ARM_APPS
+                .iter()
+                .position(|&a| a == view.active_app)
+                .unwrap_or(0);
+            let scroll_start = if vis_slots >= ALL_ARM_APPS.len() {
+                0
+            } else if active_pos + 1 > vis_slots {
+                (active_pos + 1 - vis_slots).min(ALL_ARM_APPS.len() - vis_slots)
+            } else {
+                0
             };
             let mut ny = body_y + nav_start_pad;
-            for &(app, label) in &nav_items {
+            for &app in ALL_ARM_APPS.iter().skip(scroll_start).take(vis_slots) {
                 if ny + item_h > nav_limit {
                     break;
                 }
@@ -2108,7 +5125,7 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
                     mini_x + mini_sz + 5,
                     ny + item_h.saturating_sub(8) / 2,
                     sb_w.saturating_sub(mini_sz + 22),
-                    label,
+                    app_name(app),
                     if is_act { 0xFFFFFF } else { pal.fg_secondary },
                     1,
                 );
@@ -2139,35 +5156,61 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
         }
     }
 
-    // 4. Floating Bottom Liquid Glass Dock (5 `n=4` squircle icons + soft 4px circular active dot)
-    let apps = [
+    // 4. Floating Bottom Liquid Glass Dock (11 `n=4` squircle icons + soft 4px circular active dot)
+    let compact_dock_apps: [ArmActiveApp; 5] = [
         ArmActiveApp::Overview,
         ArmActiveApp::Terminal,
         ArmActiveApp::Files,
         ArmActiveApp::SystemMonitor,
-        ArmActiveApp::TextEditor,
+        if matches!(
+            view.active_app,
+            ArmActiveApp::Overview
+                | ArmActiveApp::Terminal
+                | ArmActiveApp::Files
+                | ArmActiveApp::SystemMonitor
+        ) {
+            ArmActiveApp::TextEditor
+        } else {
+            view.active_app
+        },
     ];
-    let icon_sz = (dock_h.saturating_sub(14)).clamp(16, 36);
-    let icon_gap = (icon_sz / 3).max(8);
-    let dock_w = (apps.len() * icon_sz + (apps.len() - 1) * icon_gap + 28).min(w.saturating_sub(12));
+    let apps: &[ArmActiveApp] = if w >= 220 {
+        &ALL_ARM_APPS
+    } else {
+        &compact_dock_apps
+    };
+    let max_dock_w = w.saturating_sub(12);
+    let per_slot = max_dock_w.saturating_sub(24) / apps.len().max(1);
+    let icon_sz = dock_h
+        .saturating_sub(14)
+        .min(per_slot.saturating_sub(3))
+        .clamp(14, 34);
+    let icon_gap = if max_dock_w > apps.len() * icon_sz + 24 && apps.len() > 1 {
+        ((max_dock_w - apps.len() * icon_sz - 24) / (apps.len() - 1)).clamp(3, 10)
+    } else {
+        3
+    };
+    let dock_w = (apps.len() * icon_sz + (apps.len().saturating_sub(1)) * icon_gap + 24).min(max_dock_w);
     let dock_x = w.saturating_sub(dock_w) / 2;
     let dock_r = (dock_h / 3).clamp(10, 18);
 
-    c.draw_outer_shadow(dock_x, dock_y, dock_w, dock_h, dock_r, false, 8, 4, 82);
-    c.draw_glass_panel(dock_x, dock_y, dock_w, dock_h, dock_r, pal.dock_tint, pal.dock_alpha, true, pal.border_alpha);
+    if dock_w >= 40 {
+        c.draw_outer_shadow(dock_x, dock_y, dock_w, dock_h, dock_r, false, 8, 4, 82);
+        c.draw_glass_panel(dock_x, dock_y, dock_w, dock_h, dock_r, pal.dock_tint, pal.dock_alpha, true, pal.border_alpha);
 
-    let total_icons_w = apps.len() * icon_sz + (apps.len() - 1) * icon_gap;
-    let ix0 = dock_x + dock_w.saturating_sub(total_icons_w) / 2;
-    let iy = dock_y + (dock_h.saturating_sub(icon_sz + 8)) / 2;
-    let dot_cy_q4 = ((dock_y + dock_h.saturating_sub(6)) as i64) * 16 + 8;
-    for (i, &app) in apps.iter().enumerate() {
-        let ix = ix0 + i * (icon_sz + icon_gap);
-        let is_act = view.active_app == app;
-        draw_app_icon(c, ix, iy, icon_sz, app, is_act);
-        if is_act {
-            let cx_q4 = ((ix + icon_sz / 2) as i64) * 16;
-            crate::icons::fill_circle_shaded_slice(c.fb, c.stride, c.h, cx_q4, dot_cy_q4, 42, pal.dot_col, pal.dot_col, pal.dot_col, 56);
-            crate::icons::fill_circle_shaded_slice(c.fb, c.stride, c.h, cx_q4, dot_cy_q4, 30, pal.dot_col, pal.dot_col, pal.fg_secondary, 238);
+        let total_icons_w = apps.len() * icon_sz + (apps.len().saturating_sub(1)) * icon_gap;
+        let ix0 = dock_x + dock_w.saturating_sub(total_icons_w) / 2;
+        let iy = dock_y + (dock_h.saturating_sub(icon_sz + 8)) / 2;
+        let dot_cy_q4 = ((dock_y + dock_h.saturating_sub(6)) as i64) * 16 + 8;
+        for (i, &app) in apps.iter().enumerate() {
+            let ix = ix0 + i * (icon_sz + icon_gap);
+            let is_act = view.active_app == app;
+            draw_app_icon(c, ix, iy, icon_sz, app, is_act);
+            if is_act {
+                let cx_q4 = ((ix + icon_sz / 2) as i64) * 16;
+                crate::icons::fill_circle_shaded_slice(c.fb, c.stride, c.h, cx_q4, dot_cy_q4, 42, pal.dot_col, pal.dot_col, pal.dot_col, 56);
+                crate::icons::fill_circle_shaded_slice(c.fb, c.stride, c.h, cx_q4, dot_cy_q4, 30, pal.dot_col, pal.dot_col, pal.fg_secondary, 238);
+            }
         }
     }
 }
@@ -2265,12 +5308,10 @@ fn render_tablet_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
         let div_y = split_y + split_h.saturating_sub(div_h) / 2;
         c.fill_rounded_rect(div_x, div_y, 4, div_h, 2, 0xE2E8F0, 195);
 
-        // Right Split Pane: matching concentric Liquid Glass Files / SysMon / Overview / Editor
+        // Right Split Pane: matching concentric Liquid Glass active app (all 10 apps supported)
         let right_app = match view.active_app {
-            ArmActiveApp::Files => ArmActiveApp::Files,
-            ArmActiveApp::Overview => ArmActiveApp::Overview,
-            ArmActiveApp::TextEditor => ArmActiveApp::TextEditor,
             ArmActiveApp::Terminal | ArmActiveApp::SystemMonitor => ArmActiveApp::SystemMonitor,
+            other => other,
         };
         c.draw_outer_shadow(right_x, split_y, right_w, split_h, pane_r, false, 8, 4, 86);
         c.draw_glass_panel(right_x, split_y, right_w, split_h, pane_r, pal.window_tint, pal.window_alpha, true, pal.border_alpha);
@@ -2288,34 +5329,60 @@ fn render_tablet_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
 
     // 3. Floating Frosted iPadOS Dock + active indicator + clear Home Indicator separation
     let dock_y = h.saturating_sub(dock_h + home_h + 4);
-    let apps = [
+    let compact_tablet_apps: [ArmActiveApp; 5] = [
         ArmActiveApp::Overview,
         ArmActiveApp::Terminal,
         ArmActiveApp::Files,
         ArmActiveApp::SystemMonitor,
-        ArmActiveApp::TextEditor,
+        if matches!(
+            view.active_app,
+            ArmActiveApp::Overview
+                | ArmActiveApp::Terminal
+                | ArmActiveApp::Files
+                | ArmActiveApp::SystemMonitor
+        ) {
+            ArmActiveApp::TextEditor
+        } else {
+            view.active_app
+        },
     ];
-    let icon_sz = (dock_h.saturating_sub(14)).clamp(16, 34);
-    let icon_gap = (icon_sz / 3).max(8);
-    let dock_w = (apps.len() * icon_sz + (apps.len() - 1) * icon_gap + 30).min(w.saturating_sub(16));
+    let apps: &[ArmActiveApp] = if w >= 220 {
+        &ALL_ARM_APPS
+    } else {
+        &compact_tablet_apps
+    };
+    let max_dock_w = w.saturating_sub(16);
+    let per_slot = max_dock_w.saturating_sub(24) / apps.len().max(1);
+    let icon_sz = dock_h
+        .saturating_sub(14)
+        .min(per_slot.saturating_sub(3))
+        .clamp(14, 32);
+    let icon_gap = if max_dock_w > apps.len() * icon_sz + 24 && apps.len() > 1 {
+        ((max_dock_w - apps.len() * icon_sz - 24) / (apps.len() - 1)).clamp(3, 10)
+    } else {
+        3
+    };
+    let dock_w = (apps.len() * icon_sz + (apps.len().saturating_sub(1)) * icon_gap + 24).min(max_dock_w);
     let dock_x = w.saturating_sub(dock_w) / 2;
     let dock_r = (dock_h / 3).clamp(10, 16);
 
-    c.draw_outer_shadow(dock_x, dock_y, dock_w, dock_h, dock_r, false, 8, 4, 80);
-    c.draw_glass_panel(dock_x, dock_y, dock_w, dock_h, dock_r, pal.dock_tint, pal.dock_alpha, true, pal.border_alpha);
+    if dock_w >= 40 {
+        c.draw_outer_shadow(dock_x, dock_y, dock_w, dock_h, dock_r, false, 8, 4, 80);
+        c.draw_glass_panel(dock_x, dock_y, dock_w, dock_h, dock_r, pal.dock_tint, pal.dock_alpha, true, pal.border_alpha);
 
-    let total_w = apps.len() * icon_sz + (apps.len() - 1) * icon_gap;
-    let ix0 = dock_x + dock_w.saturating_sub(total_w) / 2;
-    let iy = dock_y + (dock_h.saturating_sub(icon_sz + 8)) / 2;
-    let dot_cy_q4 = ((dock_y + dock_h.saturating_sub(6)) as i64) * 16 + 8;
-    for (i, &app) in apps.iter().enumerate() {
-        let ix = ix0 + i * (icon_sz + icon_gap);
-        let is_act = view.active_app == app;
-        draw_app_icon(c, ix, iy, icon_sz, app, is_act);
-        if is_act {
-            let cx_q4 = ((ix + icon_sz / 2) as i64) * 16;
-            crate::icons::fill_circle_shaded_slice(c.fb, c.stride, c.h, cx_q4, dot_cy_q4, 40, pal.dot_col, pal.dot_col, pal.dot_col, 56);
-            crate::icons::fill_circle_shaded_slice(c.fb, c.stride, c.h, cx_q4, dot_cy_q4, 28, pal.dot_col, pal.dot_col, pal.fg_secondary, 238);
+        let total_w = apps.len() * icon_sz + (apps.len().saturating_sub(1)) * icon_gap;
+        let ix0 = dock_x + dock_w.saturating_sub(total_w) / 2;
+        let iy = dock_y + (dock_h.saturating_sub(icon_sz + 8)) / 2;
+        let dot_cy_q4 = ((dock_y + dock_h.saturating_sub(6)) as i64) * 16 + 8;
+        for (i, &app) in apps.iter().enumerate() {
+            let ix = ix0 + i * (icon_sz + icon_gap);
+            let is_act = view.active_app == app;
+            draw_app_icon(c, ix, iy, icon_sz, app, is_act);
+            if is_act {
+                let cx_q4 = ((ix + icon_sz / 2) as i64) * 16;
+                crate::icons::fill_circle_shaded_slice(c.fb, c.stride, c.h, cx_q4, dot_cy_q4, 40, pal.dot_col, pal.dot_col, pal.dot_col, 56);
+                crate::icons::fill_circle_shaded_slice(c.fb, c.stride, c.h, cx_q4, dot_cy_q4, 28, pal.dot_col, pal.dot_col, pal.fg_secondary, 238);
+            }
         }
     }
 
@@ -2706,6 +5773,99 @@ fn render_phone_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
                             );
                         }
                     }
+                    ArmActiveApp::Calculator => {
+                        let mut expr_s = FixedBuf::<32>::new();
+                        let mut res_s = FixedBuf::<28>::new();
+                        {
+                            let _g = CalcGuard::acquire();
+                            let st = unsafe { &mut *CALC_STATE.as_ptr() };
+                            st.ensure_initialized();
+                            let _ = expr_s.write_str(st.active_expr_str());
+                            let _ = res_s.write_str(st.active_res_str());
+                        }
+                        let mut eq_l = FixedBuf::<44>::new();
+                        let _ = write!(eq_l, "{} = {}", expr_s.as_str(), res_s.as_str());
+                        c.draw_text_semibold_clipped(sx + pad + 10, line_y0, inner_w.saturating_sub(20), eq_l.as_str(), 0xFF9F0A);
+                        if line_y0 + 20 <= c3_y + c3_h {
+                            c.draw_text_clipped(sx + pad + 10, line_y0 + 13, inner_w.saturating_sub(20), "i128 fixed-pt · 8 tape", pal.fg_muted, 1);
+                        }
+                    }
+                    ArmActiveApp::Calendar => {
+                        let ev_cnt = {
+                            let _g = CalendarGuard::acquire();
+                            let st = unsafe { &mut *CALENDAR_STATE.as_ptr() };
+                            st.ensure_initialized();
+                            st.count
+                        };
+                        let mut cal_l = FixedBuf::<36>::new();
+                        let _ = write!(cal_l, "May 15 · {} events", ev_cnt);
+                        c.draw_text_semibold_clipped(sx + pad + 10, line_y0, inner_w.saturating_sub(20), cal_l.as_str(), pal.accent_red);
+                        if line_y0 + 20 <= c3_y + c3_h {
+                            c.draw_text_clipped(sx + pad + 10, line_y0 + 13, inner_w.saturating_sub(20), "CUP · BJS · TYO · LON", pal.fg_secondary, 1);
+                        }
+                    }
+                    ArmActiveApp::Notes => {
+                        let mut title_s = FixedBuf::<36>::new();
+                        let n_cnt;
+                        {
+                            let _g = NotesGuard::acquire();
+                            let st = unsafe { &mut *NOTES_STATE.as_ptr() };
+                            st.ensure_initialized();
+                            n_cnt = st.count;
+                            if n_cnt > 0 {
+                                let _ = title_s.write_str(st.items[st.active_idx.min(n_cnt - 1)].title_str());
+                            }
+                        }
+                        c.draw_text_semibold_clipped(sx + pad + 10, line_y0, inner_w.saturating_sub(20), title_s.as_str(), pal.accent_amber);
+                        if line_y0 + 20 <= c3_y + c3_h {
+                            let mut meta = FixedBuf::<28>::new();
+                            let _ = write!(meta, "{} notes · VFS synced", n_cnt);
+                            c.draw_text_clipped(sx + pad + 10, line_y0 + 13, inner_w.saturating_sub(20), meta.as_str(), pal.fg_secondary, 1);
+                        }
+                    }
+                    ArmActiveApp::Settings => {
+                        let sc = crate::gpu::active_hidpi_scale_x100();
+                        let mut s1 = FixedBuf::<36>::new();
+                        let _ = write!(
+                            s1,
+                            "{} · {} · {}x",
+                            crate::ui::current_wallpaper_name(),
+                            crate::ui::current_glass_theme_name(),
+                            (sc / 100).max(1)
+                        );
+                        c.draw_text_semibold_clipped(sx + pad + 10, line_y0, inner_w.saturating_sub(20), s1.as_str(), pal.accent_purple);
+                        if line_y0 + 20 <= c3_y + c3_h {
+                            c.draw_text_clipped(sx + pad + 10, line_y0 + 13, inner_w.saturating_sub(20), "ARM64 EL1 · MMU · EL0", pal.fg_secondary, 1);
+                        }
+                    }
+                    ArmActiveApp::Browser => {
+                        let mut url_s = FixedBuf::<44>::new();
+                        let code;
+                        {
+                            let _g = BrowserGuard::acquire();
+                            let st = unsafe { &mut *BROWSER_STATE.as_ptr() };
+                            st.ensure_initialized();
+                            let _ = url_s.write_str(st.url_str());
+                            code = st.status_code;
+                        }
+                        c.draw_text_semibold_clipped(sx + pad + 10, line_y0, inner_w.saturating_sub(20), url_s.as_str(), pal.accent_blue);
+                        if line_y0 + 20 <= c3_y + c3_h {
+                            let mut st_l = FixedBuf::<28>::new();
+                            let _ = write!(st_l, "HTTP {} · Safari HTML", code);
+                            c.draw_text_clipped(sx + pad + 10, line_y0 + 13, inner_w.saturating_sub(20), st_l.as_str(), pal.accent_green, 1);
+                        }
+                    }
+                    ArmActiveApp::MediaPlayer => {
+                        let pl = active_playlist();
+                        let tidx = MEDIA_TRACK_IDX.load(Ordering::Acquire) % pl.len();
+                        let trk = pl[tidx];
+                        c.draw_text_semibold_clipped(sx + pad + 10, line_y0, inner_w.saturating_sub(20), trk.title, pal.accent_red);
+                        if line_y0 + 20 <= c3_y + c3_h {
+                            let mut ms = FixedBuf::<32>::new();
+                            let _ = write!(ms, "{} · {} BPM", trk.artist, trk.bpm);
+                            c.draw_text_clipped(sx + pad + 10, line_y0 + 13, inner_w.saturating_sub(20), ms.as_str(), pal.fg_secondary, 1);
+                        }
+                    }
                 }
             }
         }
@@ -2713,7 +5873,12 @@ fn render_phone_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
 
     // 4. Sleek 4-Icon SpringBoard App Grid Row above the Frosted Dock with soft shadowed labels
     if show_springboard {
-        let sb_labels = ["Photos", "Clock", "Notes", "Prefs"];
+        let sb_labels = [
+            crate::cjk_ime::tr("Calc", "计算"),
+            crate::cjk_ime::tr("Cal", "日历"),
+            crate::cjk_ime::tr("Notes", "笔记"),
+            crate::cjk_ime::tr("Prefs", "设置"),
+        ];
         let sb_gap = if inner_w > 4 * sb_icon_sz + 8 {
             (inner_w - 4 * sb_icon_sz) / 3
         } else {
@@ -2726,7 +5891,7 @@ fn render_phone_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
             let ix = sbx0 + i * (sb_icon_sz + sb_gap);
             draw_springboard_icon(c, ix, sb_y, sb_icon_sz, i);
             if sh >= 340 {
-                let lw = lbl.len() * 8;
+                let lw = text_width(lbl);
                 let lx = ix + sb_icon_sz / 2;
                 let tx = lx.saturating_sub(lw / 2);
                 c.draw_text_shadow_clipped(tx, sb_y + sb_icon_sz + 4, lw + 4, lbl, 0xF8FAFC, false, 168);
@@ -2735,12 +5900,23 @@ fn render_phone_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
     }
 
     // 5. Frosted Liquid Glass iOS 5-Icon Dock honoring active glass theme
+    let dock_slot4 = if matches!(
+        view.active_app,
+        ArmActiveApp::Overview
+            | ArmActiveApp::Terminal
+            | ArmActiveApp::Files
+            | ArmActiveApp::SystemMonitor
+    ) {
+        ArmActiveApp::TextEditor
+    } else {
+        view.active_app
+    };
     let apps = [
         ArmActiveApp::Overview,
         ArmActiveApp::Terminal,
         ArmActiveApp::Files,
         ArmActiveApp::SystemMonitor,
-        ArmActiveApp::TextEditor,
+        dock_slot4,
     ];
     let dock_x = sx + pad;
     let dock_w = inner_w;
@@ -2843,13 +6019,13 @@ pub fn apps_ui_selftest() -> bool {
     EDITOR_SELFTEST_RENDER_OK.store(false, Ordering::Relaxed);
 
     let lines: [&str; 4] = [
-        "[wmos-arm64] boot ok (v74.0.0)",
+        "[wmos-arm64] boot ok (v75.0.0)",
         "[wmos-arm64] virtio-blk ok sectors=2048",
         "[wmos-arm64] virtio-net ok mac=52:54:00:12:34:56",
         "ready for unified multi-form UI",
     ];
     let mut view = ArmShellView {
-        version: "v74.0.0",
+        version: "v75.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Overview,
         el: 1,
@@ -3040,7 +6216,7 @@ pub fn verify_rounded_corner_clip_selftest() -> bool {
 
     let lines: [&str; 2] = ["[wmos-arm64] clip check", "ready"];
     let view = ArmShellView {
-        version: "v74.0.0",
+        version: "v75.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::TextEditor,
         el: 1,
@@ -3107,7 +6283,7 @@ pub fn verify_rounded_corner_clip_selftest() -> bool {
 pub fn verify_glass_themes_selftest() -> bool {
     let lines: [&str; 2] = ["[wmos-arm64] theme check", "Liquid Glass v73"];
     let view = ArmShellView {
-        version: "v74.0.0",
+        version: "v75.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Overview,
         el: 1,
@@ -3151,4 +6327,174 @@ pub fn verify_glass_themes_selftest() -> bool {
     let restored = crate::ui::set_glass_theme("dark") == Ok("dark")
         && crate::ui::current_glass_theme_name() == "dark";
     restored && hashes[0] != hashes[1] && hashes[1] != hashes[2] && hashes[0] != hashes[2]
+}
+
+/// Wave 2 (`v75.0.0`) Self-Test: verifies all 6 new interactive Apple Liquid Glass apps
+/// (`Calculator`, `Calendar`, `Notes`, `Settings`, `Browser`, `MediaPlayer`) across logic APIs
+/// and multi-form-factor rendering on static `.bss` `SELFTEST_FB` (`320x240`), asserting non-zero
+/// luminance variance, distinct rendered frames, rounded-corner clipping, and zero panics.
+pub fn apps_v75_selftest() -> bool {
+    // 1. Calculator pure-integer `i128` fixed-point math & 8-entry tape verification
+    if app_eval_calc("(12+8)*5") != "100" {
+        return false;
+    }
+    if app_eval_calc("10/4") != "2.5" {
+        return false;
+    }
+    if app_eval_calc("1/3") != "0.3333" {
+        return false;
+    }
+    if app_eval_calc("-(7+3)*2 + 17%5") != "-18" {
+        return false;
+    }
+    if !app_eval_calc("1/0").starts_with("Err:") {
+        return false;
+    }
+    // Leave `(12+8)*5 = 100` active for crisp Calculator LCD render
+    if app_eval_calc("(12+8)*5") != "100" {
+        return false;
+    }
+
+    // 2. Calendar pure-integer Sakamoto verification + event add API
+    if sakamoto_dow(2026, 5, 1) != 5 || days_in_month(2026, 2) != 28 || days_in_month(2024, 2) != 29 {
+        return false;
+    }
+    let cal_cnt = app_calendar_add_event("v75 ARM64 Launch");
+    if cal_cnt < 4 {
+        return false;
+    }
+
+    // 3. Notes Markdown store + live VFS persistence verification
+    let before_notes = app_notes_count();
+    if !app_notes_save(
+        "WMOS v75 Check",
+        "# Verification\n- [x] Pure Integer Math\n- [x] VFS Live Save\n- [ ] Ship v75",
+    ) {
+        return false;
+    }
+    if app_notes_count() < before_notes {
+        return false;
+    }
+
+    // 4. Browser wired to `crate::net_audio::http_fetch`
+    let browser_res = app_browser_open("http://wmos.local/");
+    if browser_res.is_empty() || !browser_res.contains("200") {
+        return false;
+    }
+
+    // 5. MediaPlayer wired to `crate::net_audio::playlist` + `sample_spectrum_bars`
+    let track_title = app_media_play(0);
+    if track_title.is_empty() {
+        return false;
+    }
+
+    // 6. Render ALL 6 new apps onto static `SELFTEST_FB` (`320x240`) & check pixel stats + uniqueness
+    let lines: [&str; 3] = [
+        "[wmos-arm64] boot ok (v75.0.0)",
+        "[wmos-arm64] 10-app Liquid Glass suite ready",
+        "wmos-arm64> apps_v75_selftest",
+    ];
+    let mut view = ArmShellView {
+        version: "v75.0.0",
+        form_factor: ArmFormFactor::Desktop,
+        active_app: ArmActiveApp::Calculator,
+        el: 1,
+        midr: 0x410F_D083,
+        timer_mhz: 62,
+        uptime_ms: 95_000,
+        irq_ticks: 2_048,
+        heap_used_kib: 256,
+        heap_total_kib: 1024,
+        vfs_files: 14,
+        virtio_blk_sectors: 2048,
+        virtio_net_mac: Some([0x52, 0x54, 0x00, 0x12, 0x34, 0x56]),
+        terminal_lines: &lines,
+    };
+
+    let new_apps = [
+        ArmActiveApp::Calculator,
+        ArmActiveApp::Calendar,
+        ArmActiveApp::Notes,
+        ArmActiveApp::Settings,
+        ArmActiveApp::Browser,
+        ArmActiveApp::MediaPlayer,
+    ];
+
+    let fb = unsafe { &mut *SELFTEST_FB.as_ptr() };
+    let mut hashes = [0u64; 6];
+
+    for (idx, &app) in new_apps.iter().enumerate() {
+        view.form_factor = ArmFormFactor::Desktop;
+        view.active_app = app;
+        for px in fb.iter_mut() {
+            *px = 0;
+        }
+        render_unified_ui(fb, 320, 240, &view);
+        let non_zero = fb.iter().any(|&p| (p & 0x00FF_FFFF) != 0);
+        let (h, distinct, span) = measure_frame_stats(fb, 320, 240);
+        if !non_zero || distinct < 24 || span < 100 {
+            return false;
+        }
+        hashes[idx] = h;
+    }
+
+    // Ensure every new app renders a visually distinct frame
+    for i in 0..hashes.len() {
+        for j in (i + 1)..hashes.len() {
+            if hashes[i] == hashes[j] {
+                return false;
+            }
+        }
+    }
+
+    // 7. Verify Tablet Split View & Phone Portrait render cleanly for new apps
+    for &app in &[ArmActiveApp::Browser, ArmActiveApp::MediaPlayer, ArmActiveApp::Settings] {
+        view.form_factor = ArmFormFactor::Tablet;
+        view.active_app = app;
+        for px in fb.iter_mut() {
+            *px = 0;
+        }
+        render_unified_ui(fb, 320, 240, &view);
+        let (_, distinct, span) = measure_frame_stats(fb, 320, 240);
+        if distinct < 24 || span < 100 {
+            return false;
+        }
+
+        view.form_factor = ArmFormFactor::Phone;
+        let portrait_n = 180 * 320;
+        for px in fb[..portrait_n].iter_mut() {
+            *px = 0;
+        }
+        render_unified_ui(&mut fb[..portrait_n], 180, 320, &view);
+        let (_, p_dist, p_span) = measure_frame_stats(&fb[..portrait_n], 180, 320);
+        if p_dist < 24 || p_span < 100 {
+            return false;
+        }
+    }
+
+    // 8. Verify rounded-corner clipping on Browser & Calculator panes (zero corner bleed)
+    const SENTINEL: u32 = 0xD02090;
+    for px in fb.iter_mut() {
+        *px = SENTINEL;
+    }
+    {
+        let mut c = Canvas::new(fb, 320, 240);
+        draw_browser_pane(&mut c, 20, 20, 280, 200, &view);
+    }
+    for &(cx, cy) in &[(28usize, 28usize), (28 + 263, 28), (28, 28 + 183), (28 + 263, 28 + 183)] {
+        if (fb[cy * 320 + cx] & 0x00FF_FFFF) != SENTINEL {
+            return false;
+        }
+    }
+
+    // 9. Degenerate/truncated slice safety checks across new apps
+    view.form_factor = ArmFormFactor::Desktop;
+    for &app in &new_apps {
+        view.active_app = app;
+        render_unified_ui(&mut [], 0, 0, &view);
+        render_unified_ui(&mut fb[..256], 16, 16, &view);
+        render_unified_ui(&mut fb[..100], 640, 480, &view);
+    }
+
+    true
 }

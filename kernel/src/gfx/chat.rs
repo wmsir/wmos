@@ -2299,7 +2299,7 @@ fn next_char_boundary(s: &str, mut idx: usize) -> usize {
     idx
 }
 
-/// Aggregated v74.0.0 Daily Apps Golden Master self-test covering Chat UTF-8 CJK safety,
+/// Aggregated v75.0.0 Daily Apps Golden Master self-test covering Chat UTF-8 CJK safety,
 /// Calendar scrolling & Light-mode input legibility, Paint themed rendering, and Browser hover/IBeam states.
 #[allow(dead_code)]
 pub fn daily_apps_v68_selftest() -> bool {

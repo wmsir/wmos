@@ -1,6 +1,6 @@
-# WMOS (`v74.0.0` — Apple Basic Feature Parity Wave 1: Sequoia Tiling/DND, Rich Clipboard, Mail/Contacts/Weather/Maps, Photos/PDF/Voice/Disk/Archive/Time Machine, 32-Emoji & IME Pro) — Dual-Arch Universal Commercial OS
+# WMOS (`v75.0.0` — Wave 2 Native ARM64 Full Feature & CJK Parity: 689-Glyph AA CJK + Pinyin IME/VKB, 10-App Suite, Multi-Touch Gestures/CC/Spotlight, ARM64 Net/Audio & Retina HiDPI) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时 + `.bss` 零分配多壁纸曲角液态玻璃桌面、256 级 AA 比例字库 `font_aa.rs`、矢量时钟、内置文本编辑器、1.5px SDF 图标引擎与原生 60+ 命令 Mac/Linux POSIX Shell**）多核微内核**全形态融合商用操作系统**（**Wave 1 全面补齐苹果日常基础功能**：Sequoia 7 区窗口磁吸平铺 + 绿灯平铺弹层 + 窗口标签合并 + 跨窗口拖放 + 20 槽图文剪贴板历史 + `Cmd+Shift+5` 截屏/录屏 + 4 角热角 + 动态顶栏与多用户锁屏；原生交互式 **邮件 / 通讯录 / 天气 / 地图 / 独立照片库 / PDF 1.4 预览标注 / WAV 语音备忘录 / 磁盘工具 GUI / 归档解压打包 / 时间机器图形恢复**；32 枚彩色 Emoji 选择器、240+ 词组自学习+小鹤双拼输入法 Pro、打印另存 PDF、局域网 AirDrop 雷达与分应用混音器；完整保留 `v73` Studio 壁纸与 4× 精修图标、`v72` 353 条 Mac/Linux 命令行、MicroVM 实时 NAT 与 `WMOS-Launcher.apk v74.0.0`）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**Wave 2 全面追平原生 ARM64 手机/平板/桌面体验**：689 枚 12×12 抗锯齿中文字库 + 拼音/小鹤双拼 IME + 5 布局液态玻璃软键盘、10 款完整原生液态玻璃应用（含计算器/日历/备忘录/设置/浏览器/音乐播放器）、9 类多点触控手势 + 控制中心/Spotlight 实时计算器/通知中心/应用切换器、零 `unsafe` IPv4/DNS/HTTP 1.1 网络与 48 kHz PCM 音频混音器、4 档动态 DTB/Retina HiDPI 缩放与 DVFS 电池遥测；完整保留 `v74` Wave 1 桌面 7 区平铺/跨窗拖放/富剪贴板与苹果 10 项原生套件、`v73` Studio 壁纸与 4× 精修图标、`v72` 353 条 Mac/Linux 命令行、MicroVM 实时 NAT 与 `WMOS-Launcher.apk v75.0.0`）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -24,9 +24,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v74.0.0`：Wave 1 苹果桌面交互、默认全家桶应用与系统级浮层全面补齐）
+## 核心特性（`v75.0.0`：Wave 2 原生 ARM64 手机/平板/桌面全功能与中文体验全面追平 `x86_64`）
 
-- **Wave 1 苹果日常桌面交互、10 项原生套件与系统浮层全面补齐（`v74.0.0` 新增，`kernel/src/gfx/{clipboard,ui,desktop,apple_suite,apple_utils,sys_overlays,richtext,ime,icons,apps,plugin}.rs`）**：
+- **Wave 2 原生 ARM64 全功能与中文体验追平（`v75.0.0` 新增，`kernel-aarch64/src/{cjk_ime,apps_ui,shell_ux,net_audio,gpu,soc,ui,main}.rs`）**：
+  - **689 字抗锯齿中文字库、拼音/小鹤双拼 IME 与触控软键盘（`cjk_ime.rs`、`ui.rs`）**：零分配 12×12 真实宋体抗锯齿中文字库（`.rodata` 18.8 KiB）、中英双语切换、接入 `wmos_core::pinyin_ime` 的 146 词组 + 249 音节 + 小鹤双拼 + 用户词频自学习与 5 布局液态玻璃触控软键盘。
+  - **10 款完整原生 ARM64 液态玻璃应用（`apps_ui.rs`）**：桌面/平板/手机三形态全面升级计算器（`i128` 定点+历史纸带）、日历与 4 城世界时钟、VFS Markdown 备忘录、6 栏系统设置、Safari 浏览器与 16 频段频谱音乐播放器。
+  - **多点触控手势、系统浮层、ARM64 网络/音频与 HiDPI/功耗遥测（`shell_ux.rs`、`net_audio.rs`、`gpu.rs`、`soc.rs`、`main.rs`）**：9 类触控手势、控制中心/Spotlight 实时计算器/通知中心/应用切换器、基于 `wmos_core::net_proto` 的 IPv4/DNS/TCP/HTTP 1.1 网络栈、48 kHz 纯整数 PCM 音频混音器、4 档 DTB/Retina HiDPI 缩放、DVFS 功耗档位与顶栏电池胶囊（新增 `[wmos-arm64] parity_v75` 聚合自检）。
+
+- **Wave 1 苹果日常桌面交互、10 项原生套件与系统浮层全面补齐（`v74.0.0`，`kernel/src/gfx/{clipboard,ui,desktop,apple_suite,apple_utils,sys_overlays,richtext,ime,icons,apps,plugin}.rs`）**：
   - **Sequoia 窗口平铺、跨窗口拖放与 20 槽富剪贴板（`clipboard.rs`、`ui.rs`、`desktop.rs`）**：支持文本/图片/文件路径 20 槽保固定剪贴板历史（`Ctrl+Shift+V`）、Sequoia 7 区磁吸平铺 + 绿灯平铺弹层 + 窗口标签合并、跨窗口文件拖放（访达/桌面直拖文本编辑器/画板/终端/邮件附件/废纸篓）、`Cmd+Shift+5` BMP24 截屏 & RLE 录屏闭环、4 角可配置热角、动态应用菜单栏与多用户锁屏头像切换。
   - **苹果 10 项原生日常套件与实用工具（`apple_suite.rs`、`apple_utils.rs`）**：新增交互式 **邮件（Mail）**（RFC 5322 + `.mbox`）、**通讯录（Contacts）**（vCard 3.0）、**天气（Weather）**（实时定位 + 7 日温差条）、**地图（Maps）**（纯整数矢量瓦片 + POI 与路线规划）、**照片库（Photos）**、**预览/原生 PDF 1.4 阅读标注器（Preview）**、**WAV 语音备忘录（Voice Memos）**、**磁盘工具 GUI（`fsck`）**、**归档工具（`.tar`/`.gz`/`.zip`）** 与 **时间机器 GUI（SHA-256 快照恢复）**，并与访达双击及设置中心深度打通。
   - **32 枚彩色 Emoji、拼音输入法 Pro 与系统浮层（`richtext.rs`、`ime.rs`、`sys_overlays.rs`、`icons.rs`）**：新增 32 枚纯整数彩色 Emoji 选择器、240+ 多音节词组+自学习用户词库+小鹤双拼+智能标点输入法 Pro、打印/另存 PDF 1.4 对话框、局域网 AirDrop 雷达互传、分应用混音器与纯整数 PCM 提示音合成及 12 枚新 SDF 套件图标（新增 `h24_v74` 聚合自检）。

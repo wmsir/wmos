@@ -18,6 +18,27 @@
 
 ---
 
+## [v75.0.0] - 2026-12-25 (Wave 2 Native ARM64 Full Feature & CJK Parity: 689-Glyph AA CJK Atlas + Pinyin/Xiaohe IME + Touch VKB, 10-App Apple Liquid Glass Suite, Multi-Touch Gestures/CC/Spotlight, ARM64 IPv4/DNS/HTTP + 48 kHz PCM Audio & Retina HiDPI/DVFS Power)
+
+- **变更类型**：`feat` / `arm64` / `gfx` / `ime` / `net` / `audio` / `ci` / `docs`
+- **改动文件**：
+  - `A1-ARM64-CJK-Font-IME-VKB`：新增 `kernel-aarch64/src/cjk_ime.rs`
+  - `A2-ARM64-Apps-10-Suite`：`kernel-aarch64/src/apps_ui.rs`
+  - `A3-ARM64-Gestures-CC-Spotlight`：新增 `kernel-aarch64/src/shell_ux.rs`
+  - `A4-ARM64-Net-Browser-Audio`：新增 `kernel-aarch64/src/net_audio.rs`
+  - `A5-ARM64-HiDPI-Power-Main`：`kernel-aarch64/src/{gpu,soc,ui,main}.rs`
+  - 集成、校验与文档：`scripts/{build-images,verify-qemu}.sh`、`tools/wmos_installer_gui.py`、`android/wmos-launcher/{AndroidManifest.xml,src/com/wmos/launcher/MainActivity.java}`、`docs/{DESIGN,CHANGELOG}.md`、`README.md` 及全栈版本常量同步至 `75.0.0` / `26M7500`
+- **变更摘要**：
+  - **ARM64 抗锯齿中文字库、双语切换、拼音/双拼 IME 与触控软键盘（`cjk_ime.rs`、`ui.rs`）**：内置 689 枚 12×12 真实宋体抗锯齿字形（`.rodata` 18.8 KiB）、无锁 `ArmLocale::{En, Zh}`、接入 `wmos_core::pinyin_ime` 的 146 词组 + 249 音节 + 小鹤双拼 + 用户词频学习引擎及 5 布局液态玻璃触控软键盘，并与 `ui.rs` 256 级 AA 比例字库混排无缝衔接。
+  - **ARM64 10 款完整苹果液态玻璃应用（`apps_ui.rs`）**：在桌面/平板/手机三形态全面落地计算器（`i128` 定点+历史纸带）、日历与 4 城世界时钟、VFS Markdown 备忘录、6 栏系统设置、Safari 浏览器与 16 频段频谱音乐播放器（新增 `apps_v75_selftest()`）。
+  - **多点触控手势与控制中心/Spotlight/通知中心/应用切换器（`shell_ux.rs`）**：纯整数实现 9 类触控手势识别、液态玻璃控制中心（Wi-Fi/蓝牙/夜览/专注/亮度音量/壁纸主题速切）、Spotlight 递归纯整数计算器与模糊搜索、通知中心及卡片式应用切换器。
+  - **ARM64 网络协议栈与 48 kHz 纯整数音频引擎（`net_audio.rs`）**：基于 `wmos_core::net_proto` + `virtio_net.rs` 零 `unsafe` 实现 ARP/IPv4/ICMP/UDP/DNS/TCP/HTTP 1.1、`ping_ipv4` 与 `http_fetch`，配套 4 声纯整数 48 kHz PCM 提示音、4 通道混音器与 16 频段频谱分析。
+  - **DTB 动态分辨率、Retina HiDPI 缩放、功耗/DVFS 遥测与集成校验（`gpu.rs`、`soc.rs`、`ui.rs`、`main.rs`、`verify-qemu.sh`）**：新增 4 档显示模式与 1×/1.5×/2× 纯整数 HiDPI 缩放、`lowpower`/`balanced`/`performance` DVFS 功耗档位、顶栏电池胶囊及 14 项 ARM64 交互命令，新增 `[wmos-arm64] parity_v75 selftest ok cjk_ime=ok apps10=ok gestures_ux=ok net_audio=ok hidpi_power=ok` 纳入双架构 CI。
+- **验证结果**：
+  - 本地编译、红队审计、8 阶段双架构 CI 与 5 屏视觉复审：待本轮编译、CI 与视觉终审完成后回填精确数据与运行链接。
+
+---
+
 ## [v74.0.0] - 2026-12-25 (Wave 1 Apple Basic Feature Parity: Sequoia 7-Zone Window Tiling & DND, 20-Slot Rich Clipboard, Mail/Contacts/Weather/Maps, Photos/PDF Preview/Voice Memos/Disk/Archive/Time Machine, 32-Color Emoji & Pinyin IME Pro, Print-to-PDF & AirDrop)
 
 - **变更类型**：`feat` / `gfx` / `ui` / `ux` / `apps` / `ime` / `ci` / `docs`
