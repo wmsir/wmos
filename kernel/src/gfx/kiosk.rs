@@ -26,9 +26,10 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
         return;
     }
 
-    // 1. Studio photographic wallpaper backdrop with deepened ambient scrim for uniform card contrast
+    // 1. Studio photographic wallpaper backdrop with uniform dark atmospheric veil + edge scrim
     if wallpaper::render_to(fb, 0, 0, w, h) {
-        fb.fill_rect_alpha(0, 0, w, h, Color::rgb(8, 12, 24), 138);
+        fb.fill_rect_alpha(0, 0, w, h, Color::rgb(8, 12, 24), 88);
+        wallpaper::draw_protective_scrim(fb, TOP_BAR_H + 40, 68, BOTTOM_AREA_H + 40, 80);
     } else {
         fb.fill_gradient_v(0, 0, w, h, Color::rgb(14, 22, 44), Color::rgb(26, 20, 52));
         // Subtle ambient studio depth blooms so Liquid Glass panels refract rich color
@@ -103,7 +104,7 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
     );
 
     // Subtle frosted version badge
-    let ver_str = "v72.0.0";
+    let ver_str = "v73.0.0";
     let ver_tw = ttf::text_width_px(ver_str, 11);
     let ver_w = ver_tw + 16;
     let ver_x = 38 + title_w + 12;
@@ -204,10 +205,10 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
             left_w,
             clock_h,
             18,
-            Color::rgb(16, 21, 34),
-            188,
+            Color::rgb(14, 19, 32),
+            218,
             Color::rgb(255, 255, 255),
-            62,
+            56,
             true,
         );
 
@@ -393,10 +394,10 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
                 right_w,
                 hero_h,
                 18,
-                Color::rgb(16, 21, 34),
-                188,
+                Color::rgb(14, 19, 32),
+                218,
                 Color::rgb(255, 255, 255),
-                64,
+                56,
                 true,
             );
 
@@ -404,26 +405,12 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
             let inner_x = right_x + pad_h;
             let inner_w = right_w.saturating_sub(pad_h * 2);
 
-            // Thin blue accent bar strictly inside header padding (never colliding with r=18 border)
-            let bar_w = inner_w.min(168);
-            if bar_w >= 24 {
-                fb.fill_rounded_rect_alpha(
-                    inner_x,
-                    hero_y + 14,
-                    bar_w,
-                    3,
-                    2,
-                    Color::rgb(64, 168, 255),
-                    196,
-                );
-            }
-
             // Eyebrow pill ("FLEET SIGNAGE") + right-aligned sync telemetry
-            let eye_y = hero_y + 28;
+            let eye_y = hero_y + 22;
             let eye_txt = "FLEET SIGNAGE";
             let eye_tw = ttf::text_width_px(eye_txt, 11);
             let eye_w = eye_tw + 20;
-            fb.fill_rounded_rect_alpha(inner_x, eye_y, eye_w, 22, 11, Color::rgb(10, 132, 255), 54);
+            fb.fill_rounded_rect_alpha(inner_x, eye_y, eye_w, 22, 11, Color::rgb(10, 132, 255), 48);
             fb.draw_rounded_rect_outline_alpha(
                 inner_x,
                 eye_y,
@@ -431,7 +418,7 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
                 22,
                 11,
                 Color::rgb(112, 188, 255),
-                124,
+                116,
             );
             ttf::draw_str(
                 fb,
@@ -439,11 +426,12 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
                 eye_y + if has_ttf { 5 } else { 7 },
                 eye_txt,
                 11,
-                Color::rgb(148, 208, 255),
+                Color::rgb(156, 212, 255),
                 eye_w,
             );
 
             let snap = fleet::snapshot();
+            let (sign_title, sign_body) = resolve_signage_copy(&snap, has_ttf);
             let sync_info = format!(
                 "Syncs: {} \u{00B7} Last: {}s",
                 snap.sync_count, snap.last_sync_secs
@@ -462,20 +450,20 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
             }
 
             // Large crisp TrueType headline (wrapped cleanly up to 2 lines)
-            let mut cy = eye_y + 36;
-            let strip_h = if hero_h >= 240 { 68usize } else { 0usize };
+            let mut cy = eye_y + 34;
+            let strip_h = if hero_h >= 240 { 66usize } else { 0usize };
             let sy = hero_y + hero_h.saturating_sub(strip_h + 18);
             let show_posture = hero_h >= 400 && inner_w >= 340;
             let spec_h = if show_posture { 34usize } else { 0usize };
             let spec_y = sy.saturating_sub(spec_h + 12);
             let body_max_y = if show_posture {
-                (hero_y + 236).min(spec_y.saturating_sub(180))
+                (hero_y + 210).min(spec_y.saturating_sub(180))
             } else {
                 hero_y + hero_h.saturating_sub(strip_h + 22)
             };
 
-            let head_px: u16 = if right_w >= 540 { 28 } else { 22 };
-            let head_lines = wrap_text_px(snap.title.as_str(), head_px, inner_w, 2);
+            let head_px: u16 = if right_w >= 540 { 26 } else { 21 };
+            let head_lines = wrap_text_px(sign_title.as_str(), head_px, inner_w, 2);
             for line in &head_lines {
                 if cy + head_px as usize > body_max_y {
                     break;
@@ -491,28 +479,28 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
                     inner_w,
                 );
                 cy += if has_ttf {
-                    head_px as usize + 8
+                    head_px as usize + 6
                 } else {
                     18
                 };
             }
 
-            // Delicate translucent hairline divider between headline and body
+            // Delicate translucent hairline divider between headline and subtitle
             cy += 4;
             if cy + 4 < body_max_y {
-                fb.fill_rect_alpha(inner_x, cy, inner_w, 1, color::WHITE, 28);
-                cy += 14;
+                fb.fill_rect_alpha(inner_x, cy, inner_w, 1, color::WHITE, 26);
+                cy += 12;
             }
 
-            // Clean word-wrapped message body (never leaving dangling '+' at line ends)
-            let body_px: u16 = if right_w >= 500 { 15 } else { 13 };
+            // Concise commercial signage subtitle (single calm line on desktop; zero awkward wrap)
+            let body_px: u16 = if right_w >= 500 { 14 } else { 13 };
             let line_step = if has_ttf {
-                body_px as usize + 9
+                body_px as usize + 8
             } else {
                 18
             };
-            let max_body_lines = if show_posture { 3 } else { 14 };
-            let body_lines = wrap_text_px(snap.body.as_str(), body_px, inner_w, max_body_lines);
+            let max_body_lines = if show_posture { 2 } else { 12 };
+            let body_lines = wrap_text_px(sign_body.as_str(), body_px, inner_w, max_body_lines);
             for line in &body_lines {
                 if cy + (body_px as usize).min(16) > body_max_y {
                     break;
@@ -523,15 +511,15 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
                     cy,
                     line.as_str(),
                     body_px,
-                    Color::rgb(218, 228, 242),
+                    Color::rgb(212, 224, 240),
                     inner_w,
                 );
                 cy += line_step;
             }
 
-            // Commercial Platform Posture & Capabilities Section (eliminates >320px empty void!)
+            // Commercial Platform Posture & Capabilities Section
             if show_posture {
-                let sec_top = (cy + 10).max(hero_y + 186);
+                let sec_top = (cy + 10).max(hero_y + 152);
                 let grid_limit_y = spec_y.saturating_sub(12);
                 if grid_limit_y > sec_top + 120 {
                     fb.fill_rect_alpha(inner_x, sec_top, inner_w, 1, color::WHITE, 24);
@@ -569,11 +557,11 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
                         b_w.saturating_sub(8),
                     );
 
-                    // 2x2 Live Capability Bento Strip (4 translucent inset pills)
-                    let grid_y0 = hdr_y + 28;
+                    // 2x2 Harmonious Apple Bento Capability Grid (tight vertical rhythm, zero voids)
+                    let grid_y0 = hdr_y + 26;
                     let avail_h = grid_limit_y.saturating_sub(grid_y0);
                     let cap_gap = 12usize;
-                    let cap_h = (avail_h.saturating_sub(cap_gap) / 2).clamp(60, 118);
+                    let cap_h = (avail_h.saturating_sub(cap_gap) / 2).clamp(62, 100);
                     let used_grid_h = cap_h * 2 + cap_gap;
                     let grid_y = grid_y0 + avail_h.saturating_sub(used_grid_h) / 2;
                     let cap_w = inner_w.saturating_sub(cap_gap) / 2;
@@ -614,7 +602,7 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
                 }
 
                 // Quiet Live Display & Provisioning Spec Row
-                fb.fill_rounded_rect_alpha(inner_x, spec_y, inner_w, spec_h, 10, color::WHITE, 14);
+                fb.fill_rounded_rect_alpha(inner_x, spec_y, inner_w, spec_h, 10, color::WHITE, 16);
                 fb.draw_rounded_rect_outline_alpha(
                     inner_x,
                     spec_y,
@@ -622,7 +610,7 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
                     spec_h,
                     10,
                     color::WHITE,
-                    30,
+                    32,
                 );
                 let mul_sym = if has_ttf { "\u{00D7}" } else { "x" };
                 let storage_state = if ro {
@@ -652,6 +640,7 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
             }
 
             // Live Device Status Summary Strip anchored at bottom inside the Hero Card
+            // (unified frosted glass grammar — no heavy vertical blue left bar!)
             if strip_h > 0 {
                 fb.fill_rounded_rect_alpha(inner_x, sy, inner_w, strip_h, 14, color::WHITE, 16);
                 fb.draw_rounded_rect_outline_alpha(
@@ -663,46 +652,40 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
                     color::WHITE,
                     36,
                 );
-                // Ambient vertical accent indicator bar on left side of strip
-                fb.fill_rounded_gradient_v(
-                    inner_x + 12,
-                    sy + 14,
-                    4,
-                    strip_h.saturating_sub(28),
-                    2,
-                    Color::rgb(56, 189, 248),
-                    Color::rgb(99, 102, 241),
-                );
+                if inner_w > 28 {
+                    fb.fill_rect_alpha(inner_x + 14, sy + 1, inner_w.saturating_sub(28), 1, color::WHITE, 30);
+                }
 
-                let metric_x0 = inner_x + 28;
-                let metric_w = inner_w.saturating_sub(40) / 3;
+                let metric_x0 = inner_x + 18;
+                let metric_w = inner_w.saturating_sub(36) / 3;
                 let req_str = format!("{} served", http_reqs);
                 let snap_lbl = if snap_cnt == 1 { "snap" } else { "snaps" };
                 let log_lbl = if aud_cnt == 1 { "log" } else { "logs" };
                 let sb_str = format!("{} {} \u{00B7} {} {}", snap_cnt, snap_lbl, aud_cnt, log_lbl);
-                let items: [(&str, &str); 3] = [
-                    ("APPLIANCE MODE", mode_desc),
-                    ("HTTP TELEMETRY", req_str.as_str()),
-                    ("SANDBOX AUDIT", sb_str.as_str()),
+                let items: [(&str, &str, Color); 3] = [
+                    ("APPLIANCE MODE", mode_desc, Color::rgb(64, 168, 255)),
+                    ("HTTP TELEMETRY", req_str.as_str(), Color::rgb(52, 199, 89)),
+                    ("SANDBOX AUDIT", sb_str.as_str(), Color::rgb(168, 132, 255)),
                 ];
-                for (i, &(k, v)) in items.iter().enumerate() {
+                for (i, &(k, v, dot_col)) in items.iter().enumerate() {
                     let mx = metric_x0 + i * metric_w;
                     if i > 0 {
                         fb.fill_rect_alpha(mx.saturating_sub(10), sy + 14, 1, strip_h - 28, color::WHITE, 26);
                     }
+                    fb.draw_circle_aa((mx + 3) as isize * 2, (sy + 18) as isize * 2, 4, dot_col);
                     ttf::draw_str(
                         fb,
-                        mx,
-                        sy + 14,
+                        mx + 12,
+                        sy + 13,
                         k,
                         10,
-                        Color::rgb(154, 170, 198),
-                        metric_w.saturating_sub(12),
+                        Color::rgb(156, 174, 204),
+                        metric_w.saturating_sub(22),
                     );
                     ttf::draw_str(
                         fb,
                         mx,
-                        sy + if has_ttf { 34 } else { 36 },
+                        sy + if has_ttf { 33 } else { 35 },
                         v,
                         14,
                         Color::rgb(242, 247, 255),
@@ -788,6 +771,26 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
     }
 }
 
+fn resolve_signage_copy(snap: &fleet::FleetSignage, has_ttf: bool) -> (String, String) {
+    let legacy_or_default = snap.body.contains("Commercial 2.0 + OS 1.0")
+        || snap.body.starts_with("No remote signage synced yet")
+        || snap.body == "Signage uninitialized"
+        || snap.body.trim().is_empty();
+    if legacy_or_default {
+        let title = if has_ttf {
+            String::from("WMOS 73 \u{2014} Commercial Spatial & Edge OS")
+        } else {
+            String::from("WMOS 73 - Commercial Spatial & Edge OS")
+        };
+        let body = String::from(
+            "Unified macOS Sequoia, iPadOS 18 & iOS 18 continuity with zero-trust edge telemetry.",
+        );
+        (title, body)
+    } else {
+        (snap.title.clone(), snap.body.clone())
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_capability_pill(
     fb: &mut Framebuffer,
@@ -804,38 +807,44 @@ fn draw_capability_pill(
     if w < 80 || h < 52 {
         return;
     }
-    fb.fill_rounded_rect_alpha(x, y, w, h, 12, color::WHITE, 14);
-    fb.draw_rounded_rect_outline_alpha(x, y, w, h, 12, color::WHITE, 34);
+    fb.fill_rounded_rect_alpha(x, y, w, h, 12, color::WHITE, 16);
+    fb.draw_rounded_rect_outline_alpha(x, y, w, h, 12, color::WHITE, 36);
     if w > 24 {
-        fb.fill_rect_alpha(x + 12, y + 1, w.saturating_sub(24), 1, color::WHITE, 32);
+        fb.fill_rect_alpha(x + 12, y + 1, w.saturating_sub(24), 1, color::WHITE, 34);
     }
 
-    let pad = 14usize;
+    let pad = 13usize;
     let inner_w = w.saturating_sub(pad * 2);
     let title_px: u16 = if w >= 240 { 15 } else { 13 };
     let detail_px: u16 = if w >= 240 { 12 } else { 11 };
 
-    let content_h = 16 + 6 + (title_px as usize) + 6 + (detail_px as usize);
+    let header_h = 18usize;
+    let gap1 = 5usize;
+    let gap2 = 4usize;
+    let content_h = header_h + gap1 + (title_px as usize) + gap2 + (detail_px as usize);
     let top_y = y + h.saturating_sub(content_h) / 2;
 
-    // Subtle colored status dot + category eyebrow
+    // Subtle frosted icon pill + crisp category eyebrow (unified Apple Bento grammar)
+    let badge_sz = 18usize;
+    fb.fill_rounded_rect_alpha(x + pad, top_y, badge_sz, badge_sz, 5, accent_col, 38);
+    fb.draw_rounded_rect_outline_alpha(x + pad, top_y, badge_sz, badge_sz, 5, accent_col, 108);
     fb.draw_circle_aa(
-        (x + pad + 3) as isize * 2,
-        (top_y + 6) as isize * 2,
+        (x + pad + badge_sz / 2) as isize * 2,
+        (top_y + badge_sz / 2) as isize * 2,
         5,
-        accent_col,
+        accent_col.lighten(32),
     );
     ttf::draw_str(
         fb,
-        x + pad + 13,
-        top_y + if has_ttf { 1 } else { 2 },
+        x + pad + badge_sz + 8,
+        top_y + if has_ttf { 3 } else { 5 },
         tag,
         10,
-        Color::rgb(156, 176, 208),
-        inner_w.saturating_sub(14),
+        Color::rgb(162, 182, 212),
+        inner_w.saturating_sub(badge_sz + 8),
     );
 
-    let title_y = top_y + 18;
+    let title_y = top_y + header_h + gap1;
     ttf::draw_str_shadowed(
         fb,
         x + pad,
@@ -847,7 +856,7 @@ fn draw_capability_pill(
         inner_w,
     );
 
-    let detail_y = title_y + (if has_ttf { title_px as usize + 6 } else { 16 });
+    let detail_y = title_y + (if has_ttf { title_px as usize + gap2 } else { 14 });
     if detail_y + 10 < y + h {
         ttf::draw_str(
             fb,
@@ -855,7 +864,7 @@ fn draw_capability_pill(
             detail_y,
             detail,
             detail_px,
-            Color::rgb(184, 198, 224),
+            Color::rgb(186, 200, 226),
             inner_w,
         );
     }
@@ -884,10 +893,10 @@ fn draw_bento_tile(
         w,
         h,
         16,
-        Color::rgb(16, 21, 34),
-        188,
+        Color::rgb(14, 19, 32),
+        218,
         Color::rgb(255, 255, 255),
-        58,
+        56,
         true,
     );
 
@@ -1023,4 +1032,108 @@ fn wrap_text_px(text: &str, px_size: u16, max_w: usize, max_lines: usize) -> Vec
         }
     }
     lines
+}
+
+/// Self-test verifying `v73.0.0` Kiosk renders cleanly on an offscreen `1280x800` framebuffer
+/// with rich visual variance and uniform frosted-glass luminance balance across all 4 left-column tiles.
+#[allow(dead_code)]
+pub fn kiosk_v73_selftest() -> bool {
+    use crate::boot_info::FramebufferInfo;
+
+    let w = 1280usize;
+    let h = 800usize;
+    let mut vram = alloc::vec![0u32; w * h];
+    let fb_info = FramebufferInfo {
+        addr: vram.as_mut_ptr() as *mut u8,
+        width: w,
+        height: h,
+        pitch: w * 4,
+        bpp: 32,
+        red_mask_size: 8,
+        red_mask_shift: 16,
+        green_mask_size: 8,
+        green_mask_shift: 8,
+        blue_mask_size: 8,
+        blue_mask_shift: 0,
+    };
+    let summary = BootSummary {
+        limine_revision: 0,
+        hhdm_offset: 0,
+        memmap_entries: 0,
+        total_ram_bytes: 512 * 1024 * 1024,
+        usable_ram_bytes: 512 * 1024 * 1024,
+        fb: fb_info,
+    };
+    let mut fb = Framebuffer::new(fb_info);
+    render(&mut fb, &summary);
+
+    // 1. Verify global render variance across the 1280x800 Kiosk frame
+    let luma = |c: Color| -> u32 {
+        (c.r as u32 * 77 + c.g as u32 * 150 + c.b as u32 * 29) >> 8
+    };
+    let mut min_l = 255u32;
+    let mut max_l = 0u32;
+    let mut distinct: Vec<u16> = Vec::new();
+    for py in (16..h).step_by(24) {
+        for px in (16..w).step_by(32) {
+            let c = fb.get_pixel(px, py);
+            let l = luma(c);
+            min_l = min_l.min(l);
+            max_l = max_l.max(l);
+            let q = ((c.r >> 4) as u16) << 8 | ((c.g >> 4) as u16) << 4 | (c.b >> 4) as u16;
+            if distinct.len() < 64 && !distinct.contains(&q) {
+                distinct.push(q);
+            }
+        }
+    }
+    if distinct.len() < 16 || max_l.saturating_sub(min_l) < 60 {
+        return false;
+    }
+
+    // 2. Verify uniform frosted-glass luminance balance across all 4 left-column bento cards
+    // (NETWORK, SOFTBUS, IOT FLEET, WATCHDOG), sampling clean glass backdrop areas away from text.
+    let pad_x = 24usize;
+    let content_y = TOP_BAR_H + 18;
+    let content_h = h.saturating_sub(content_y + BOTTOM_AREA_H);
+    let content_w = w.saturating_sub(pad_x * 2);
+    let col_gap = 18usize;
+    let left_w = (content_w.saturating_sub(col_gap) * 36) / 100;
+    let clock_h = (content_h * 38 / 100).clamp(152, 224);
+    let bento_gap = 12usize;
+    let bento_y = content_y + clock_h + 14;
+    let bento_h = (content_y + content_h).saturating_sub(bento_y);
+    let tile_w = left_w.saturating_sub(bento_gap) / 2;
+    let tile_h = bento_h.saturating_sub(bento_gap) / 2;
+
+    let mut tile_min = 255u32;
+    let mut tile_max = 0u32;
+    for idx in 0..4usize {
+        let col_i = idx % 2;
+        let row_i = idx / 2;
+        let tx = pad_x + col_i * (tile_w + bento_gap);
+        let ty = bento_y + row_i * (tile_h + bento_gap);
+        let sx0 = tx + (tile_w * 3) / 4;
+        let sx1 = (tx + tile_w).saturating_sub(14);
+        let sy0 = ty + tile_h.saturating_sub(24);
+        let sy1 = (ty + tile_h).saturating_sub(10);
+        let mut sum = 0u32;
+        let mut cnt = 0u32;
+        for py in (sy0..sy1).step_by(2) {
+            for px in (sx0..sx1).step_by(2) {
+                sum += luma(fb.get_pixel(px, py));
+                cnt += 1;
+            }
+        }
+        if cnt == 0 {
+            return false;
+        }
+        let avg = sum / cnt;
+        if !(8..=95).contains(&avg) {
+            return false;
+        }
+        tile_min = tile_min.min(avg);
+        tile_max = tile_max.max(avg);
+    }
+
+    tile_max.saturating_sub(tile_min) <= 28
 }

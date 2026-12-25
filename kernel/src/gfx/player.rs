@@ -1717,7 +1717,7 @@ impl MediaPlayerApp {
                 (LibraryFilter::Video, i18n::tr("Vid", "视")),
                 (LibraryFilter::Photo, i18n::tr("Pic", "图")),
                 (LibraryFilter::Audio, i18n::tr("Aud", "音")),
-                (LibraryFilter::Favorites, "Fav"),
+                (LibraryFilter::Favorites, i18n::tr("Fav", "藏")),
             ];
             let inner_x = seg_x + 2;
             let inner_w = seg_w.saturating_sub(4);
@@ -1770,14 +1770,9 @@ impl MediaPlayerApp {
                 } else {
                     Color::rgb(154, 162, 180)
                 };
-                if *flt == LibraryFilter::Favorites {
-                    let hcol = if active_f { color::WHITE } else { accent };
-                    draw_heart_glyph(fb, fx + item_w / 2, fy + 10, !self.favorites.is_empty() || active_f, hcol);
-                } else {
-                    let tw = ttf::text_width_px(lbl, 11);
-                    let tx = fx + item_w.saturating_sub(tw) / 2;
-                    ttf::draw_str(fb, tx, fy + if use_ttf { 4 } else { 6 }, lbl, 11, fg, item_w);
-                }
+                let tw = ttf::text_width_px(lbl, 11);
+                let tx = fx + item_w.saturating_sub(tw) / 2;
+                ttf::draw_str(fb, tx, fy + if use_ttf { 4 } else { 6 }, lbl, 11, fg, item_w);
                 self.clicks.push(ClickRegion {
                     x: fx,
                     y: fy,
@@ -2020,61 +2015,111 @@ impl MediaPlayerApp {
             ttf::draw_str(fb, tx, y + if use_ttf { 5 } else { 7 }, lbl, 11, fg, w);
         };
 
+        // Unified Apple Segmented Control: Lib / Photos / Up Next / Mini (one frosted track r=8)
         let lib_lbl = i18n::tr("Lib", "库");
-        let lib_w = (ttf::text_width_px(lib_lbl, 11) + 14).max(32);
-        let lib_hov = self.hovered == HoverTarget::ToolbarToggleSidebar;
-        draw_frosted_pill(fb, hx, tb_y, lib_w, tb_h, lib_lbl, false, lib_hov);
-        self.clicks.push(ClickRegion {
-            x: hx,
-            y: tb_y,
-            w: lib_w,
-            h: tb_h,
-            target: ClickTarget::ToggleSidebar,
-        });
-        hx += lib_w + 6;
-
         let gal_lbl = i18n::tr("Photos", "相册");
-        let gal_w = (ttf::text_width_px(gal_lbl, 11) + 14).max(44);
-        let gal_hov = self.hovered == HoverTarget::ToolbarToggleGallery;
-        draw_frosted_pill(fb, hx, tb_y, gal_w, tb_h, gal_lbl, self.gallery_mode, gal_hov);
-        self.clicks.push(ClickRegion {
-            x: hx,
-            y: tb_y,
-            w: gal_w,
-            h: tb_h,
-            target: ClickTarget::ToggleGallery,
-        });
-        hx += gal_w + 6;
-
         let q_lbl = if self.queue.is_empty() {
             String::from(i18n::tr("Up Next", "待播"))
         } else {
             format!("{} ({})", i18n::tr("Up Next", "待播"), self.queue.len())
         };
-        let q_w = (ttf::text_width_px(&q_lbl, 11) + 12).max(46);
-        let q_hov = self.hovered == HoverTarget::ToolbarToggleQueue;
-        draw_frosted_pill(fb, hx, tb_y, q_w, tb_h, &q_lbl, self.queue_open, q_hov);
-        self.clicks.push(ClickRegion {
-            x: hx,
-            y: tb_y,
-            w: q_w,
-            h: tb_h,
-            target: ClickTarget::ToggleQueue,
-        });
-        hx += q_w + 6;
-
         let mini_lbl = i18n::tr("Mini", "迷你");
-        let mini_w = (ttf::text_width_px(mini_lbl, 11) + 12).max(36);
-        let mini_hov = self.hovered == HoverTarget::ToolbarToggleMini;
-        draw_frosted_pill(fb, hx, tb_y, mini_w, tb_h, mini_lbl, self.mini_mode, mini_hov);
-        self.clicks.push(ClickRegion {
-            x: hx,
-            y: tb_y,
-            w: mini_w,
-            h: tb_h,
-            target: ClickTarget::ToggleMini,
-        });
-        hx += mini_w + 10;
+
+        let seg_items: [(&str, usize, HoverTarget, ClickTarget); 4] = [
+            (
+                lib_lbl,
+                (ttf::text_width_px(lib_lbl, 11) + 14).max(32),
+                HoverTarget::ToolbarToggleSidebar,
+                ClickTarget::ToggleSidebar,
+            ),
+            (
+                gal_lbl,
+                (ttf::text_width_px(gal_lbl, 11) + 14).max(42),
+                HoverTarget::ToolbarToggleGallery,
+                ClickTarget::ToggleGallery,
+            ),
+            (
+                q_lbl.as_str(),
+                (ttf::text_width_px(q_lbl.as_str(), 11) + 14).max(44),
+                HoverTarget::ToolbarToggleQueue,
+                ClickTarget::ToggleQueue,
+            ),
+            (
+                mini_lbl,
+                (ttf::text_width_px(mini_lbl, 11) + 14).max(36),
+                HoverTarget::ToolbarToggleMini,
+                ClickTarget::ToggleMini,
+            ),
+        ];
+
+        let active_seg: Option<usize> = if self.mini_mode {
+            Some(3)
+        } else if self.gallery_mode {
+            Some(1)
+        } else if self.queue_open {
+            Some(2)
+        } else if show_sidebar {
+            Some(0)
+        } else {
+            None
+        };
+
+        let seg_y = oy + 5;
+        let seg_h = 24usize;
+        let seg_inner_y = seg_y + 2;
+        let seg_inner_h = 20usize;
+        let seg_sum_w: usize = seg_items.iter().map(|it| it.1).sum();
+        let track_w = seg_sum_w + 4;
+        fb.fill_rounded_rect_alpha(hx, seg_y, track_w, seg_h, 8, Color::rgb(10, 12, 18), 168);
+        fb.draw_rounded_rect_outline_alpha(hx, seg_y, track_w, seg_h, 8, color::WHITE, 34);
+        if track_w > 16 {
+            fb.fill_rect_alpha(hx + 8, seg_y + 1, track_w.saturating_sub(16), 1, color::WHITE, 18);
+        }
+
+        let mut sx = hx + 2;
+        for (idx, (lbl, sw, hov_t, clk_t)) in seg_items.iter().enumerate() {
+            let is_sel = active_seg == Some(idx);
+            let is_hov = self.hovered == *hov_t;
+            if idx > 0 && !is_sel && active_seg != Some(idx - 1) {
+                fb.fill_rect_alpha(sx, seg_inner_y + 4, 1, 12, color::WHITE, 26);
+            }
+            if is_sel {
+                fb.fill_rounded_rect_alpha(sx, seg_inner_y + 1, *sw, seg_inner_h, 6, Color::rgb(0, 0, 0), 54);
+                fb.fill_rounded_rect_alpha(
+                    sx,
+                    seg_inner_y,
+                    *sw,
+                    seg_inner_h,
+                    6,
+                    if is_hov { Color::rgb(252, 253, 255) } else { Color::rgb(242, 246, 255) },
+                    232,
+                );
+                if *sw > 12 {
+                    fb.fill_rect_alpha(sx + 6, seg_inner_y + 1, sw.saturating_sub(12), 1, color::WHITE, 190);
+                }
+            } else if is_hov {
+                fb.fill_rounded_rect_alpha(sx, seg_inner_y, *sw, seg_inner_h, 6, color::WHITE, 30);
+            }
+            let fg = if is_sel {
+                Color::rgb(18, 22, 32)
+            } else if is_hov {
+                color::WHITE
+            } else {
+                Color::rgb(206, 214, 232)
+            };
+            let tw = ttf::text_width_px(lbl, 11);
+            let tx = sx + sw.saturating_sub(tw) / 2;
+            ttf::draw_str(fb, tx, seg_inner_y + if use_ttf { 4 } else { 6 }, lbl, 11, fg, *sw);
+            self.clicks.push(ClickRegion {
+                x: sx,
+                y: seg_y,
+                w: *sw,
+                h: seg_h,
+                target: clk_t.clone(),
+            });
+            sx += *sw;
+        }
+        hx += track_w + 10;
 
         let is_photo = matches!(self.active, Some(DecodedMedia::Photo { .. }));
         let is_video = matches!(self.active, Some(DecodedMedia::Video { .. }));
@@ -2525,7 +2570,9 @@ impl MediaPlayerApp {
                                 aud.meta.cover_w,
                                 aud.meta.cover_h,
                             );
-                        } else {
+                        } else if !crate::gfx::wallpaper::draw_album_art_thumb(
+                            fb, art_x, art_y, art_sz, art_sz, 14,
+                        ) {
                             fb.fill_rounded_gradient_v(
                                 art_x,
                                 art_y,
@@ -2561,30 +2608,15 @@ impl MediaPlayerApp {
                             fb.draw_str_clipped(info_x, title_y + 4, info_w, &shown_title, color::WHITE, None);
                         }
 
-                        // Artist · Album (Year) + Codec / Sample Rate Metadata
-                        let sr_disp = if (probe.sample_rate % 1000) / 100 > 0 {
-                            format!("{}.{} kHz", probe.sample_rate / 1000, (probe.sample_rate % 1000) / 100)
-                        } else {
-                            format!("{} kHz", probe.sample_rate / 1000)
-                        };
-                        let lead_meta = if !aud.meta.artist.is_empty() {
-                            aud.meta.artist.as_str()
-                        } else {
-                            disp_title
-                        };
-                        let album_part = match (!aud.meta.album.is_empty(), !aud.meta.year.is_empty()) {
-                            (true, true) => format!(" · {} ({})", aud.meta.album, aud.meta.year),
-                            (true, false) => format!(" · {}", aud.meta.album),
-                            (false, true) => format!(" · {}", aud.meta.year),
-                            (false, false) => String::new(),
-                        };
-                        let tech_part = if aud.meta.bitrate_kbps > 0 {
-                            format!("{} {}k · {}", probe.codec, aud.meta.bitrate_kbps, sr_disp)
-                        } else {
-                            format!("{} · {}", probe.codec, sr_disp)
-                        };
-                        let meta_line = format!("{}{} · {}", lead_meta, album_part, tech_part);
-                        let shown_meta = fit_label_ellipsis_ttf(&meta_line, info_w, 11);
+                        // Concise responsive audio metadata subtitle (zero mid-word clipping even in 50/50 Split View)
+                        let shown_meta = format_audio_subtitle(
+                            aud.meta.artist.as_str(),
+                            probe.codec.as_str(),
+                            probe.sample_rate,
+                            probe.channels,
+                            info_w,
+                            11,
+                        );
                         let meta_y = title_y + 25;
                         ttf::draw_str(
                             fb,
@@ -2867,7 +2899,7 @@ impl MediaPlayerApp {
             ts_pad,
         );
         let scrub_hov = self.hovered == HoverTarget::ScrubBar;
-        fb.draw_apple_slider(bar_x, scrub_y, bar_w, progress_pct as u8, accent, scrub_hov, true);
+        draw_player_scrubber(fb, bar_x, scrub_y, bar_w, progress_pct as u8, accent, scrub_hov);
         self.clicks.push(ClickRegion {
             x: bar_x,
             y: scrub_y.saturating_sub(2),
@@ -2897,14 +2929,14 @@ impl MediaPlayerApp {
             let vbar_y = row_cy.saturating_sub(7);
             let eff_vol = if muted { 0u8 } else { self.volume_pct };
             let vol_hov = self.hovered == HoverTarget::VolumeBar;
-            fb.draw_apple_slider(
+            draw_player_scrubber(
+                fb,
                 vbar_x,
                 vbar_y,
                 vbar_w,
                 eff_vol,
                 Color::rgb(228, 234, 246),
                 vol_hov,
-                true,
             );
             self.clicks.push(ClickRegion {
                 x: vbar_x,
@@ -3227,7 +3259,7 @@ impl MediaPlayerApp {
         if let Some(DecodedMedia::Audio { audio: aud, .. }) = &self.active {
             if !aud.meta.cover_pixels.is_empty() && aud.meta.cover_w > 0 && aud.meta.cover_h > 0 {
                 draw_scaled_rounded_canvas(fb, art_x, art_y, art_sz, art_sz, 10, &aud.meta.cover_pixels, aud.meta.cover_w, aud.meta.cover_h);
-            } else {
+            } else if !crate::gfx::wallpaper::draw_album_art_thumb(fb, art_x, art_y, art_sz, art_sz, 10) {
                 fb.fill_rounded_gradient_v(art_x, art_y, art_sz, art_sz, 10, Color::rgb(176, 36, 74), Color::rgb(46, 22, 58));
             }
         } else {
@@ -3255,15 +3287,15 @@ impl MediaPlayerApp {
         let title = if np.active { np.title.as_str() } else { i18n::tr("Apple Music Mini", "迷你播放器") };
         let sub = if np.active { np.subtitle.as_str() } else { i18n::tr("Select media to play", "选择媒体播放") };
         let text_w = full_x.saturating_sub(info_x + 8);
-        ttf::draw_str(fb, info_x, cy + 12, &fit_label_ellipsis(title, text_w), 14, color::WHITE, text_w);
-        ttf::draw_str(fb, info_x, cy + 30, &fit_label_ellipsis(sub, text_w), 11, Color::rgb(164, 174, 196), text_w);
+        ttf::draw_str(fb, info_x, cy + 12, &fit_label_ellipsis_ttf(title, text_w, 14), 14, color::WHITE, text_w);
+        ttf::draw_str(fb, info_x, cy + 30, &fit_label_ellipsis_ttf(sub, text_w, 11), 11, Color::rgb(164, 174, 196), text_w);
 
-        // Mini scrubber slider
+        // Sleek 3px Mini scrubber slider
         let bar_x = info_x;
         let bar_w = (cx + card_w).saturating_sub(info_x + 14).max(32);
         let bar_y = cy + 50;
         let scrub_hov = self.hovered == HoverTarget::ScrubBar;
-        fb.draw_apple_slider(bar_x, bar_y, bar_w, np.progress_pct.min(100) as u8, accent, scrub_hov, true);
+        draw_player_scrubber(fb, bar_x, bar_y, bar_w, np.progress_pct.min(100) as u8, accent, scrub_hov);
         self.clicks.push(ClickRegion {
             x: bar_x,
             y: bar_y.saturating_sub(2),
@@ -3548,11 +3580,117 @@ fn draw_scaled_canvas(
     }
 }
 
+/// Draws a refined Apple Music `3px` rounded playback/volume scrubber track with a sleek
+/// subtle circular thumb knob (`9px` resting, expanding to `11px` with soft accent halo on hover).
+fn draw_player_scrubber(
+    fb: &mut Framebuffer,
+    x: usize,
+    y: usize,
+    w: usize,
+    pct: u8,
+    accent: Color,
+    hovered: bool,
+) {
+    if w < 14 {
+        return;
+    }
+    let cy = y + 7;
+    let track_y = cy.saturating_sub(1);
+    let track_h = 3usize;
+
+    // 3px rounded background track
+    fb.fill_rounded_rect_alpha(
+        x,
+        track_y,
+        w,
+        track_h,
+        1,
+        color::WHITE,
+        if hovered { 54 } else { 36 },
+    );
+
+    let p = pct.min(100) as usize;
+    let pad = 5usize;
+    let travel = w.saturating_sub(pad * 2);
+    let knob_cx = x + pad + (travel.saturating_mul(p)) / 100;
+    let fill_w = knob_cx.saturating_sub(x).min(w);
+    if fill_w >= 2 {
+        let active_col = if hovered { accent.lighten(18) } else { accent };
+        if hovered {
+            fb.fill_rounded_rect_alpha(
+                x,
+                track_y.saturating_sub(1),
+                fill_w,
+                5,
+                2,
+                active_col,
+                46,
+            );
+        }
+        fb.fill_rounded_rect_alpha(x, track_y, fill_w, track_h, 1, active_col, 248);
+    }
+
+    // Subtle circular Apple thumb (9px resting -> 11px with soft highlight ring on hover/drag)
+    let cx2 = knob_cx as isize * 2;
+    let cy2 = cy as isize * 2;
+    let r2 = if hovered { 11isize } else { 9isize };
+    if hovered {
+        fb.draw_ring_aa(cx2, cy2, r2 + 4, r2 + 1, accent, 78);
+    }
+    fb.draw_circle_aa_alpha(
+        cx2,
+        cy2 + 2,
+        r2 + 1,
+        Color::rgb(0, 0, 0),
+        if hovered { 64 } else { 46 },
+    );
+    fb.draw_circle_radial_aa(
+        cx2,
+        cy2,
+        r2,
+        color::WHITE,
+        if hovered {
+            Color::rgb(248, 250, 255)
+        } else {
+            Color::rgb(234, 238, 246)
+        },
+        255,
+    );
+    fb.draw_ring_aa(cx2, cy2, r2 + 1, r2, Color::rgb(0, 0, 0), 42);
+}
+
+fn trim_ellipsis_tail(out: &mut String) {
+    while let Some(ch) = out.chars().last() {
+        if ch.is_ascii_whitespace() || matches!(ch, '.' | '\u{00B7}' | ',' | '-' | '/') {
+            out.pop();
+        } else {
+            break;
+        }
+    }
+}
+
+#[inline]
+fn ellipsis_token_ttf(px_size: u16) -> &'static str {
+    if ttf::info().is_some() || ttf::has_cjk_ttf() {
+        if ttf::get_glyph('\u{2026}', px_size).is_some() {
+            "\u{2026}"
+        } else {
+            "..."
+        }
+    } else {
+        "\u{2026}"
+    }
+}
+
 fn fit_label_ellipsis(s: &str, max_w: usize) -> String {
     if font::text_width(s) <= max_w {
         return String::from(s);
     }
-    let ell_w = font::text_width("..");
+    let ell = "\u{2026}";
+    let ell_w = font::text_width(ell);
+    if max_w < ell_w {
+        return String::new();
+    }
     let budget = max_w.saturating_sub(ell_w);
     let mut out = String::new();
     let mut used = 0usize;
@@ -3564,7 +3702,8 @@ fn fit_label_ellipsis(s: &str, max_w: usize) -> String {
         out.push(ch);
         used += cw;
     }
-    out.push_str("..");
+    trim_ellipsis_tail(&mut out);
+    out.push_str(ell);
     out
 }
 
@@ -3572,7 +3711,11 @@ fn fit_label_ellipsis_ttf(s: &str, max_w: usize, px_size: u16) -> String {
     if ttf::text_width_px(s, px_size) <= max_w {
         return String::from(s);
     }
-    let ell_w = ttf::text_width_px("..", px_size);
+    let ell = ellipsis_token_ttf(px_size);
+    let ell_w = ttf::text_width_px(ell, px_size);
+    if max_w < ell_w {
+        return String::new();
+    }
     let budget = max_w.saturating_sub(ell_w);
     let mut out = String::new();
     let mut used = 0usize;
@@ -3585,8 +3728,44 @@ fn fit_label_ellipsis_ttf(s: &str, max_w: usize, px_size: u16) -> String {
         out.push(ch);
         used += cw;
     }
-    out.push_str("..");
+    trim_ellipsis_tail(&mut out);
+    out.push_str(ell);
     out
+}
+
+fn format_audio_subtitle(
+    artist: &str,
+    codec: &str,
+    sample_rate: u32,
+    channels: u16,
+    max_w: usize,
+    px_size: u16,
+) -> String {
+    let sr_disp = if (sample_rate % 1000) / 100 > 0 {
+        format!("{}.{} kHz", sample_rate / 1000, (sample_rate % 1000) / 100)
+    } else {
+        format!("{} kHz", sample_rate / 1000)
+    };
+    let ch_lbl = match channels {
+        1 => String::from("Mono"),
+        2 => String::from("Stereo"),
+        n => format!("{}ch", n),
+    };
+    let core = format!("{} \u{00B7} {} \u{00B7} {}", codec, sr_disp, ch_lbl);
+    if !artist.is_empty() {
+        let with_artist = format!("{} \u{00B7} {}", artist, core);
+        if ttf::text_width_px(&with_artist, px_size) <= max_w {
+            return with_artist;
+        }
+    }
+    if ttf::text_width_px(&core, px_size) <= max_w {
+        return core;
+    }
+    let compact = format!("{} \u{00B7} {}", codec, sr_disp);
+    if ttf::text_width_px(&compact, px_size) <= max_w {
+        return compact;
+    }
+    fit_label_ellipsis_ttf(&compact, max_w, px_size)
 }
 
 /// Maximum positive/negative A/V sync tolerance (ms) for immediate frame presentation.
@@ -4105,4 +4284,153 @@ pub fn player_upgrade_selftest() -> bool {
 
     serial_println!("[wmos] player_v56 selftest ok speed=ok srt=ok modes=ok vol=ok");
     true
+}
+
+/// Self-test verifying `v73.0.0` Media Player UI polish: proper Unicode ellipsis truncation,
+/// concise Split-View audio subtitle formatting, unified 4-segment toolbar control hit-testing,
+/// and single interactive Favorite heart button.
+#[allow(dead_code)]
+pub fn player_v73_ui_selftest() -> bool {
+    use crate::boot_info::FramebufferInfo;
+    use crate::gfx::color::Theme;
+
+    // 1. Proper Unicode ellipsis truncation (zero ".." double-dot artifacts)
+    let short = fit_label_ellipsis_ttf("Sequoia", 200, 12);
+    if short != "Sequoia" {
+        return false;
+    }
+    let trunc = fit_label_ellipsis_ttf("Sequoia Nocturne 128kbps 44.1kHz Extended Mix", 96, 12);
+    let has_valid_ell = trunc.ends_with('\u{2026}') || trunc.ends_with("...");
+    if !has_valid_ell || (trunc.ends_with("..") && !trunc.ends_with("...")) {
+        return false;
+    }
+    if ttf::text_width_px(&trunc, 12) > 96 {
+        return false;
+    }
+    let bm_trunc = fit_label_ellipsis("Sequoia Nocturne Extended Mix", 88);
+    if !bm_trunc.ends_with('\u{2026}') || bm_trunc.contains("..") {
+        return false;
+    }
+
+    // 2. Concise Split-View audio subtitle formatting (zero "128k.. 4.." mid-word clipping)
+    let sub_split = format_audio_subtitle("WMOS Studio", "MP3", 44_100, 2, 196, 11);
+    if sub_split.contains("..") || !sub_split.contains("MP3") || !sub_split.contains("44.1 kHz") {
+        return false;
+    }
+
+    // 3. Unified Segmented Control hit-testing + single Favorite heart check on offscreen render
+    let (orig_vol, orig_muted, _) = audio::mixer_state();
+    let w = 720usize;
+    let h = 420usize;
+    let mut vram = alloc::vec![0u32; w * h];
+    let fb_info = FramebufferInfo {
+        addr: vram.as_mut_ptr() as *mut u8,
+        width: w,
+        height: h,
+        pitch: w * 4,
+        bpp: 32,
+        red_mask_size: 8,
+        red_mask_shift: 16,
+        green_mask_size: 8,
+        green_mask_shift: 8,
+        blue_mask_size: 8,
+        blue_mask_shift: 0,
+    };
+    let mut fb = Framebuffer::new(fb_info);
+    let win = Window {
+        x: 0,
+        y: 0,
+        w,
+        h,
+        title: "Media",
+        active: true,
+    };
+    let mut app = MediaPlayerApp::new();
+    app.library.push(MediaLibraryEntry {
+        path: String::from("/disk/Media/sequoia.mp3"),
+        name: String::from("Sequoia Nocturne"),
+        kind: MediaKind::Audio,
+        ext: String::from("mp3"),
+        size: 16_384,
+    });
+    app.selected_path = String::from("/disk/Media/sequoia.mp3");
+    app.render(&mut fb, &win, Theme::Dark.palette());
+
+    // Locate the 4 unified segmented control click regions and count toolbar Favorite hearts
+    let mut seg_rects = [(0usize, 0usize, 0usize, 0usize); 4];
+    let mut seg_found = [false; 4];
+    let mut fav_count = 0usize;
+    let mut fav_rect = (0usize, 0usize, 0usize, 0usize);
+    for r in &app.clicks {
+        match r.target {
+            ClickTarget::ToggleSidebar => {
+                seg_rects[0] = (r.x, r.y, r.w, r.h);
+                seg_found[0] = true;
+            }
+            ClickTarget::ToggleGallery => {
+                seg_rects[1] = (r.x, r.y, r.w, r.h);
+                seg_found[1] = true;
+            }
+            ClickTarget::ToggleQueue => {
+                seg_rects[2] = (r.x, r.y, r.w, r.h);
+                seg_found[2] = true;
+            }
+            ClickTarget::ToggleMini => {
+                seg_rects[3] = (r.x, r.y, r.w, r.h);
+                seg_found[3] = true;
+            }
+            ClickTarget::ToggleFavorite(_) => {
+                fav_count += 1;
+                fav_rect = (r.x, r.y, r.w, r.h);
+            }
+            _ => {}
+        }
+    }
+
+    let all_found = seg_found.iter().all(|&f| f);
+    let contiguous = all_found
+        && seg_rects[0].1 == seg_rects[1].1
+        && seg_rects[1].1 == seg_rects[2].1
+        && seg_rects[2].1 == seg_rects[3].1
+        && seg_rects[0].0 + seg_rects[0].2 == seg_rects[1].0
+        && seg_rects[1].0 + seg_rects[1].2 == seg_rects[2].0
+        && seg_rects[2].0 + seg_rects[2].2 == seg_rects[3].0;
+
+    let mut hit_ok = contiguous && fav_count == 1;
+    if hit_ok {
+        // Verify hover resolves Photos segment cleanly
+        let gal_cx = seg_rects[1].0 + seg_rects[1].2 / 2;
+        let gal_cy = seg_rects[1].1 + seg_rects[1].3 / 2;
+        let _ = app.update_hover(&win, gal_cx, gal_cy);
+        let gal_hov_ok = app.hovered == HoverTarget::ToolbarToggleGallery;
+
+        // Verify Up Next segment click toggles queue_open
+        let q_cx = seg_rects[2].0 + seg_rects[2].2 / 2;
+        let q_cy = seg_rects[2].1 + seg_rects[2].3 / 2;
+        let q_on = app.handle_click(q_cx, q_cy).0 && app.queue_open;
+        let q_off = app.handle_click(q_cx, q_cy).0 && !app.queue_open;
+
+        // Verify Lib segment click toggles sidebar_open
+        let lib_cx = seg_rects[0].0 + seg_rects[0].2 / 2;
+        let lib_cy = seg_rects[0].1 + seg_rects[0].3 / 2;
+        let lib_off = app.handle_click(lib_cx, lib_cy).0 && !app.sidebar_open;
+        let lib_on = app.handle_click(lib_cx, lib_cy).0 && app.sidebar_open;
+
+        // Verify single Favorite heart button toggles favorite state
+        let fav_cx = fav_rect.0 + fav_rect.2 / 2;
+        let fav_cy = fav_rect.1 + fav_rect.3 / 2;
+        let f_on = app.handle_click(fav_cx, fav_cy).0 && app.is_favorite("/disk/Media/sequoia.mp3");
+        let f_off = app.handle_click(fav_cx, fav_cy).0 && !app.is_favorite("/disk/Media/sequoia.mp3");
+
+        // Verify Mini segment click toggles mini_mode
+        let mini_cx = seg_rects[3].0 + seg_rects[3].2 / 2;
+        let mini_cy = seg_rects[3].1 + seg_rects[3].3 / 2;
+        let mini_on = app.handle_click(mini_cx, mini_cy).0 && app.mini_mode;
+
+        hit_ok = gal_hov_ok && q_on && q_off && lib_off && lib_on && f_on && f_off && mini_on;
+    }
+
+    audio::set_volume(orig_vol);
+    audio::set_muted(orig_muted);
+    hit_ok
 }

@@ -1,4 +1,4 @@
-//! WMOS v72.0.0 Native ARM64 (`aarch64-unknown-none`) Bare-Metal Microkernel Port.
+//! WMOS v73.0.0 Native ARM64 (`aarch64-unknown-none`) Bare-Metal Microkernel Port.
 //!
 //! Targets QEMU `virt` (`-M virt -cpu cortex-a72`), Android 13–15 AVF/pKVM virtual machines,
 //! and ARM64 SBCs/Apple Silicon guests with real PL011 UART I/O, ARM64 system register
@@ -35,6 +35,7 @@ static ALLOCATOR: alloc_heap::LockedArm64Heap = alloc_heap::LockedArm64Heap::new
 use alloc::format;
 use alloc::string::String;
 use core::arch::{asm, global_asm};
+use core::cell::UnsafeCell;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 use core::ptr::{read_volatile, write_volatile};
@@ -243,19 +244,149 @@ fn collect_desktop_telemetry(
     }
 }
 
+#[repr(transparent)]
+struct StaticStateCell<T>(UnsafeCell<T>);
+
+unsafe impl<T> Sync for StaticStateCell<T> {}
+
+impl<T> StaticStateCell<T> {
+    const fn new(v: T) -> Self {
+        Self(UnsafeCell::new(v))
+    }
+
+    #[inline]
+    fn as_ptr(&self) -> *mut T {
+        self.0.get()
+    }
+}
+
+const SHELL_LOG_CAP: usize = 6;
+const SHELL_LOG_LINE_CAP: usize = 96;
+
+struct ShellLogRing {
+    lines: [[u8; SHELL_LOG_LINE_CAP]; SHELL_LOG_CAP],
+    lens: [usize; SHELL_LOG_CAP],
+    count: usize,
+    head: usize,
+    seeded: bool,
+}
+
+impl ShellLogRing {
+    const fn new() -> Self {
+        Self {
+            lines: [[0u8; SHELL_LOG_LINE_CAP]; SHELL_LOG_CAP],
+            lens: [0usize; SHELL_LOG_CAP],
+            count: 0,
+            head: 0,
+            seeded: false,
+        }
+    }
+
+    fn ensure_seeded(&mut self) {
+        if self.seeded {
+            return;
+        }
+        self.seeded = true;
+        self.push_raw("[wmos-arm64] boot ok (v73.0.0)");
+        self.push_raw("GICv2 + MMU + VFS + VirtIO-GPU/Blk/Net");
+        self.push_raw("Try: ui desktop terminal | wallpaper silk | theme light");
+    }
+
+    fn push_raw(&mut self, s: &str) {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let slot = if self.count < SHELL_LOG_CAP {
+            let idx = (self.head + self.count) % SHELL_LOG_CAP;
+            self.count += 1;
+            idx
+        } else {
+            let idx = self.head;
+            self.head = (self.head + 1) % SHELL_LOG_CAP;
+            idx
+        };
+        let mut out_len = 0usize;
+        for b in trimmed.bytes() {
+            if out_len >= SHELL_LOG_LINE_CAP {
+                break;
+            }
+            if (0x20..=0x7E).contains(&b) {
+                self.lines[slot][out_len] = b;
+                out_len += 1;
+            }
+        }
+        self.lens[slot] = out_len;
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ActiveDisplayView {
+    HeroDesktop,
+    Unified(apps_ui::ArmFormFactor, apps_ui::ArmActiveApp),
+}
+
+static SHELL_LOG: StaticStateCell<ShellLogRing> = StaticStateCell::new(ShellLogRing::new());
+static ACTIVE_VIEW: StaticStateCell<ActiveDisplayView> =
+    StaticStateCell::new(ActiveDisplayView::HeroDesktop);
+
+fn shell_log_push(line: &str) {
+    let ring = unsafe { &mut *SHELL_LOG.as_ptr() };
+    ring.ensure_seeded();
+    ring.push_raw(line);
+}
+
+fn shell_log_snapshot() -> ([&'static str; SHELL_LOG_CAP], usize) {
+    let ring = unsafe { &mut *SHELL_LOG.as_ptr() };
+    ring.ensure_seeded();
+    let mut out = [""; SHELL_LOG_CAP];
+    let n = ring.count.min(SHELL_LOG_CAP);
+    for i in 0..n {
+        let idx = (ring.head + i) % SHELL_LOG_CAP;
+        let len = ring.lens[idx].min(SHELL_LOG_LINE_CAP);
+        let ptr = ring.lines[idx].as_ptr();
+        let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
+        out[i] = core::str::from_utf8(bytes).unwrap_or("");
+    }
+    (out, n)
+}
+
+fn set_active_view(v: ActiveDisplayView) {
+    unsafe {
+        *ACTIVE_VIEW.as_ptr() = v;
+    }
+}
+
+fn get_active_view() -> ActiveDisplayView {
+    unsafe { *ACTIVE_VIEW.as_ptr() }
+}
+
+fn render_hero_desktop() -> Option<(gpu::ArmGpuInfo, bool)> {
+    let g = gpu::info()?;
+    let (_, active) = scan_virtio_mmio(None);
+    let telemetry = collect_desktop_telemetry(
+        current_el(),
+        midr_el1(),
+        cntfrq_el0() / 1_000_000,
+        active,
+        &g,
+        sha256::self_test(),
+    );
+    ui::render_desktop(gpu::framebuffer_mut(), &telemetry);
+    set_active_view(ActiveDisplayView::HeroDesktop);
+    let flushed = gpu::flush();
+    Some((g, flushed))
+}
+
 fn render_arm_ui(
     form: apps_ui::ArmFormFactor,
     active_app: apps_ui::ArmActiveApp,
 ) -> Option<(u32, u32, bool)> {
     let g = gpu::info()?;
     let hst = alloc_heap::stats();
-    let term_lines: [&str; 3] = [
-        "WMOS v72.0.0 ARM64 Unified Shell",
-        "GICv2 + 4MiB Heap + VFS + VirtIO-Blk/Net",
-        "Multi-Form Desktop/Tablet/Phone Engine",
-    ];
+    let (live_lines, live_count) = shell_log_snapshot();
     let view = apps_ui::ArmShellView {
-        version: "v72.0.0",
+        version: "v73.0.0",
         form_factor: form,
         active_app,
         el: current_el(),
@@ -268,7 +399,7 @@ fn render_arm_ui(
         vfs_files: vfs::file_count(),
         virtio_blk_sectors: virtio_blk::info().map(|b| b.sectors).unwrap_or(0),
         virtio_net_mac: virtio_net::info().map(|n| n.mac),
-        terminal_lines: &term_lines,
+        terminal_lines: &live_lines[..live_count],
     };
     apps_ui::render_unified_ui(
         gpu::framebuffer_mut(),
@@ -276,8 +407,54 @@ fn render_arm_ui(
         g.height as usize,
         &view,
     );
+    set_active_view(ActiveDisplayView::Unified(form, active_app));
     let flushed = gpu::flush();
     Some((g.width, g.height, flushed))
+}
+
+fn rerender_active_display() -> Option<bool> {
+    match get_active_view() {
+        ActiveDisplayView::HeroDesktop => render_hero_desktop().map(|(_, fl)| fl),
+        ActiveDisplayView::Unified(form, app) => render_arm_ui(form, app).map(|(_, _, fl)| fl),
+    }
+}
+
+fn glass_v73_selftest() -> (bool, bool, bool, bool) {
+    // 1. Multi-wallpaper switching: sequoia -> silk -> gradient -> back to sequoia
+    let wp_ok = (|| -> bool {
+        let presets = ["sequoia", "silk", "gradient"];
+        let mut sigs = [0u64; 3];
+        for (i, &name) in presets.iter().enumerate() {
+            if ui::set_wallpaper_preset(name) != Ok(name) {
+                let _ = ui::set_wallpaper_preset("sequoia");
+                return false;
+            }
+            if ui::current_wallpaper_name() != name {
+                let _ = ui::set_wallpaper_preset("sequoia");
+                return false;
+            }
+            let sig = ui::wallpaper_cache_signature();
+            if sig == 0 {
+                let _ = ui::set_wallpaper_preset("sequoia");
+                return false;
+            }
+            sigs[i] = sig;
+        }
+        let restored = ui::set_wallpaper_preset("sequoia") == Ok("sequoia")
+            && ui::current_wallpaper_name() == "sequoia";
+        restored && sigs[0] != sigs[1] && sigs[1] != sigs[2] && sigs[0] != sigs[2]
+    })();
+
+    // 2. Liquid Glass themes: dark -> light -> vibrant -> back to dark
+    let themes_ok = apps_ui::verify_glass_themes_selftest();
+
+    // 3. Smooth SDF AA icons, 24% squircle, vector clock digits, and smooth AA typography
+    let icons_aa_ok = icons::icons_v73_aa_selftest();
+
+    // 4. Rounded-corner clipping on TextEditor (toolbar/status/gutter) & Files (header/zebra)
+    let clip_ok = apps_ui::verify_rounded_corner_clip_selftest();
+
+    (wp_ok, themes_ok, icons_aa_ok, clip_ok)
 }
 
 fn editor_vfs_roundtrip_selftest() -> bool {
@@ -329,8 +506,8 @@ fn exec_hw_cmd(cmd: &str, args: &[String]) -> Option<(String, i32)> {
     match cmd {
         "help" => Some((
             String::from(
-                "WMOS ARM64 Shell (v72.0.0 Mac+Linux POSIX + Hardware):\n\
-  Hardware : help | uname | cpuinfo | timer | irq | heap | edit [path] | edit write <path> <text> | blk | net | mmu | mmulive | el0 | el0live | dtb | soc | coretest | virtio | gui | ui <desktop|tablet|phone|editor> | sha256 <text> | poweroff\n\
+                "WMOS ARM64 Shell (v73.0.0 Mac+Linux POSIX + Hardware):\n\
+  Hardware : help | uname | cpuinfo | timer | irq | heap | edit [path] | edit write <path> <text> | edit append <path> <text> | blk | net | mmu | mmulive | el0 | el0live | dtb | soc | coretest | virtio | gui | ui <desktop|tablet|phone> [overview|terminal|files|sysmon|editor] | wallpaper [list|sequoia|silk|gradient] | theme [dark|light|vibrant] | sha256 <text> | poweroff\n\
   POSIX/Sh : cd | pwd | pushd | popd | dirs | export | unset | env | printenv | alias | unalias | history | which | type | true | false | test/[ | [[ | echo | printf | if/for/pipes/redirs/$((...))\n\
   FS/Text  : ls | cat | mkdir | rmdir | touch | cp | mv | rm | stat | du | df | find | basename | dirname | realpath | tee | head | tail | wc | grep | sort | uniq | tr | cut | sed | base64 | shasum | sha256sum | md5sum | md5 | seq | expr\n\
   Sys/Mac  : whoami | id | hostname | arch | nproc | uptime | date | free | ps | sw_vers | sysctl | vm_stat | diskutil | ifconfig | ip\n",
@@ -442,9 +619,64 @@ fn exec_hw_cmd(cmd: &str, args: &[String]) -> Option<(String, i32)> {
                 ))
             } else if rest == "write" {
                 Some((
-                    String::from("usage: edit [path] | edit write <path> <text>\n"),
+                    String::from("usage: edit [path] | edit write <path> <text> | edit append <path> <text>\n"),
                     1,
                 ))
+            } else if rest == "append" {
+                Some((
+                    String::from("usage: edit append <path> <text>\n"),
+                    1,
+                ))
+            } else if let Some(after_append) = rest.strip_prefix("append ") {
+                let mut aparts = after_append.trim_start().splitn(2, ' ');
+                let path = aparts.next().unwrap_or("").trim();
+                let text = aparts.next().unwrap_or("");
+                if path.is_empty() {
+                    Some((
+                        String::from("usage: edit append <path> <text>\n"),
+                        1,
+                    ))
+                } else {
+                    if let Some(bytes) = vfs::read(path) {
+                        apps_ui::editor_open_bytes(path, &bytes);
+                    } else {
+                        apps_ui::editor_set_text(path, "");
+                    }
+                    if !apps_ui::editor_append_line(text) {
+                        Some((
+                            format!(
+                                "[wmos-arm64] editor append err path={} reason=buffer_full\n",
+                                path
+                            ),
+                            1,
+                        ))
+                    } else {
+                        let (_, snap_text, _) = apps_ui::editor_snapshot();
+                        match vfs::write(path, snap_text.as_bytes()) {
+                            Ok(written) => {
+                                apps_ui::editor_mark_saved();
+                                let _ = render_arm_ui(
+                                    apps_ui::ArmFormFactor::Desktop,
+                                    apps_ui::ArmActiveApp::TextEditor,
+                                );
+                                Some((
+                                    format!(
+                                        "[wmos-arm64] editor appended path={} bytes={}\n",
+                                        path, written
+                                    ),
+                                    0,
+                                ))
+                            }
+                            Err(reason) => Some((
+                                format!(
+                                    "[wmos-arm64] editor append err path={} reason={}\n",
+                                    path, reason
+                                ),
+                                1,
+                            )),
+                        }
+                    }
+                }
             } else if let Some(after_write) = rest.strip_prefix("write ") {
                 let mut wparts = after_write.trim_start().splitn(2, ' ');
                 let path = wparts.next().unwrap_or("").trim();
@@ -533,7 +765,10 @@ fn exec_hw_cmd(cmd: &str, args: &[String]) -> Option<(String, i32)> {
             }
         }
         "ui" => {
-            let (form, active_app, form_name) = match rest {
+            let mut parts = rest.split_whitespace();
+            let first = parts.next().unwrap_or("desktop");
+            let second = parts.next();
+            let (form, default_app, form_name) = match first {
                 "tablet" => (
                     apps_ui::ArmFormFactor::Tablet,
                     apps_ui::ArmActiveApp::Overview,
@@ -555,6 +790,16 @@ fn exec_hw_cmd(cmd: &str, args: &[String]) -> Option<(String, i32)> {
                     "desktop",
                 ),
             };
+            let active_app = match second {
+                Some("overview") => apps_ui::ArmActiveApp::Overview,
+                Some("terminal") | Some("term") => apps_ui::ArmActiveApp::Terminal,
+                Some("files") => apps_ui::ArmActiveApp::Files,
+                Some("sysmon") | Some("monitor") | Some("activity") => {
+                    apps_ui::ArmActiveApp::SystemMonitor
+                }
+                Some("editor") => apps_ui::ArmActiveApp::TextEditor,
+                _ => default_app,
+            };
             if let Some((w, h, flushed)) = render_arm_ui(form, active_app) {
                 Some((
                     format!(
@@ -571,6 +816,61 @@ fn exec_hw_cmd(cmd: &str, args: &[String]) -> Option<(String, i32)> {
                     String::from("[wmos-arm64] ui unavailable (no virtio-gpu)\n"),
                     1,
                 ))
+            }
+        }
+        "wallpaper" => {
+            if rest.is_empty() || rest.eq_ignore_ascii_case("list") {
+                Some((
+                    format!(
+                        "[wmos-arm64] wallpaper current={} presets=sequoia,silk,gradient\n",
+                        ui::current_wallpaper_name()
+                    ),
+                    0,
+                ))
+            } else {
+                match ui::set_wallpaper_preset(rest) {
+                    Ok(preset) => {
+                        let flush_s = match rerender_active_display() {
+                            Some(true) => "ok",
+                            Some(false) => "err",
+                            None => "none",
+                        };
+                        Some((
+                            format!(
+                                "[wmos-arm64] wallpaper ok preset={} flush={}\n",
+                                preset, flush_s
+                            ),
+                            0,
+                        ))
+                    }
+                    Err(msg) => Some((format!("[wmos-arm64] wallpaper err: {}\n", msg), 1)),
+                }
+            }
+        }
+        "theme" => {
+            if rest.is_empty() || rest.eq_ignore_ascii_case("list") {
+                Some((
+                    format!(
+                        "[wmos-arm64] theme current={} modes=dark,light,vibrant\n",
+                        ui::current_glass_theme_name()
+                    ),
+                    0,
+                ))
+            } else {
+                match ui::set_glass_theme(rest) {
+                    Ok(mode) => {
+                        let flush_s = match rerender_active_display() {
+                            Some(true) => "ok",
+                            Some(false) => "err",
+                            None => "none",
+                        };
+                        Some((
+                            format!("[wmos-arm64] theme ok mode={} flush={}\n", mode, flush_s),
+                            0,
+                        ))
+                    }
+                    Err(msg) => Some((format!("[wmos-arm64] theme err: {}\n", msg), 1)),
+                }
             }
         }
         "cpuinfo" => {
@@ -611,18 +911,7 @@ fn exec_hw_cmd(cmd: &str, args: &[String]) -> Option<(String, i32)> {
             Some((out, 0))
         }
         "gui" => {
-            if let Some(g) = gpu::info() {
-                let (_, active) = scan_virtio_mmio(None);
-                let telemetry = collect_desktop_telemetry(
-                    current_el(),
-                    midr_el1(),
-                    cntfrq_el0() / 1_000_000,
-                    active,
-                    &g,
-                    sha256::self_test(),
-                );
-                ui::render_desktop(gpu::framebuffer_mut(), &telemetry);
-                let flushed = gpu::flush();
+            if let Some((g, flushed)) = render_hero_desktop() {
                 Some((
                     format!(
                         "[wmos-arm64] gui ok {}x{} scanout={}x{} ver={} res_id={} flush={}\n",
@@ -663,15 +952,23 @@ fn exec_cmd(state: &mut shell_compat::ArmShellState, line: &str) {
         return;
     }
     uprintln!("[wmos-arm64] cmd: {}", trimmed);
+    let mut cmd_entry = String::with_capacity(trimmed.len().min(SHELL_LOG_LINE_CAP) + 2);
+    cmd_entry.push_str("> ");
+    cmd_entry.push_str(trimmed);
+    shell_log_push(&cmd_entry);
+
     let res = shell_compat::exec_line(state, trimmed, exec_hw_cmd);
     if !res.stdout.is_empty() {
         uprint!("{}", res.stdout);
+        if let Some(first_line) = res.stdout.lines().find(|l| !l.trim().is_empty()) {
+            shell_log_push(first_line);
+        }
     }
 }
 
 #[no_mangle]
 pub extern "C" fn kmain_aarch64() -> ! {
-    uprintln!("[wmos-arm64] boot ok (v72.0.0)");
+    uprintln!("[wmos-arm64] boot ok (v73.0.0)");
     let el = current_el();
     let midr = midr_el1();
     let part = (midr >> 4) & 0xFFF;
@@ -788,6 +1085,17 @@ pub extern "C" fn kmain_aarch64() -> ! {
         if sc_ok { "ok" } else { "err" }
     );
 
+    let (wp_ok, th_ok, ia_ok, cl_ok) = glass_v73_selftest();
+    let v73_all_ok = wp_ok && th_ok && ia_ok && cl_ok;
+    uprintln!(
+        "[wmos-arm64] glass_v73 selftest {} wallpaper={} glass_themes={} icons_aa={} clip={}",
+        if v73_all_ok { "ok" } else { "err" },
+        if wp_ok { "ok" } else { "err" },
+        if th_ok { "ok" } else { "err" },
+        if ia_ok { "ok" } else { "err" },
+        if cl_ok { "ok" } else { "err" }
+    );
+
     if let Some(g) = gpu::init() {
         let telemetry = collect_desktop_telemetry(
             el,
@@ -798,6 +1106,7 @@ pub extern "C" fn kmain_aarch64() -> ! {
             sha_ok,
         );
         ui::render_desktop(gpu::framebuffer_mut(), &telemetry);
+        set_active_view(ActiveDisplayView::HeroDesktop);
         let flushed = gpu::flush();
         uprintln!(
             "[wmos-arm64] virtio-gpu ok {}x{} ver={} res_id={} flush={}",
@@ -815,23 +1124,104 @@ pub extern "C" fn kmain_aarch64() -> ! {
     uprintln!("[wmos-arm64] ready");
     uprint!("wmos-arm64> ");
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum EscState {
+        Normal,
+        Esc,
+        Csi,
+    }
+
     let mut shell_state = shell_compat::ArmShellState::new();
     let mut line_buf = [0u8; 512];
     let mut len = 0usize;
+    let mut esc_state = EscState::Normal;
+    let mut hist_idx: Option<usize> = None;
+
     loop {
         if let Some(b) = Pl011::getc() {
+            match esc_state {
+                EscState::Esc => {
+                    if b == b'[' {
+                        esc_state = EscState::Csi;
+                    } else {
+                        esc_state = EscState::Normal;
+                    }
+                    continue;
+                }
+                EscState::Csi => {
+                    esc_state = EscState::Normal;
+                    match b {
+                        b'A' => {
+                            // Up arrow: recall previous command from `shell_state.history`
+                            if !shell_state.history.is_empty() {
+                                let next = match hist_idx {
+                                    None => shell_state.history.len() - 1,
+                                    Some(i) => i.saturating_sub(1),
+                                };
+                                hist_idx = Some(next);
+                                let entry = shell_state.history[next].as_bytes();
+                                let n = entry.len().min(line_buf.len());
+                                line_buf[..n].copy_from_slice(&entry[..n]);
+                                len = n;
+                                uprint!("\r\x1b[2Kwmos-arm64> ");
+                                if let Ok(s) = core::str::from_utf8(&line_buf[..len]) {
+                                    uprint!("{}", s);
+                                }
+                            }
+                        }
+                        b'B' => {
+                            // Down arrow: step forward through history or clear back to blank line
+                            if let Some(i) = hist_idx {
+                                if i + 1 < shell_state.history.len() {
+                                    let next = i + 1;
+                                    hist_idx = Some(next);
+                                    let entry = shell_state.history[next].as_bytes();
+                                    let n = entry.len().min(line_buf.len());
+                                    line_buf[..n].copy_from_slice(&entry[..n]);
+                                    len = n;
+                                } else {
+                                    hist_idx = None;
+                                    len = 0;
+                                }
+                                uprint!("\r\x1b[2Kwmos-arm64> ");
+                                if let Ok(s) = core::str::from_utf8(&line_buf[..len]) {
+                                    uprint!("{}", s);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+                EscState::Normal => {}
+            }
+
             match b {
+                0x1B => {
+                    esc_state = EscState::Esc;
+                }
+                0x0C => {
+                    // Ctrl+L: ANSI screen clear + prompt and current line redraw
+                    uprint!("\x1b[2J\x1b[Hwmos-arm64> ");
+                    if let Ok(s) = core::str::from_utf8(&line_buf[..len]) {
+                        uprint!("{}", s);
+                    }
+                }
                 b'\r' | b'\n' => {
                     uprintln!("");
                     if let Ok(s) = core::str::from_utf8(&line_buf[..len]) {
                         exec_cmd(&mut shell_state, s);
                     }
                     len = 0;
+                    hist_idx = None;
                     uprint!("wmos-arm64> ");
                 }
                 0x08 | 0x7F => {
                     if len > 0 {
                         len -= 1;
+                        Pl011::putc(0x08);
+                        Pl011::putc(b' ');
+                        Pl011::putc(0x08);
                     }
                 }
                 0x20..=0x7E => {

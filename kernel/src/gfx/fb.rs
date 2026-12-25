@@ -12,6 +12,15 @@ const MAX_GLASS_CACHE_PANEL_PIXELS: usize = 128_000;
 // Cap combined cached pixel buffers at 960,000 u32s (~3.66 MiB < 4 MiB total).
 const MAX_GLASS_CACHE_TOTAL_PIXELS: usize = 960_000;
 
+// Sub-LSB 4x4 Bayer ordered rounding thresholds in Q16 (2048..=63488, mean 32768 = 0.5 LSB):
+// preserves solid colors bit-identically while eliminating 8-bit gradient banding.
+const BAYER4_Q16: [u32; 16] = [
+     2_048, 34_816, 10_240, 43_008,
+    51_200, 18_432, 59_392, 26_624,
+    14_336, 47_104,  6_144, 38_912,
+    63_488, 30_720, 55_296, 22_528,
+];
+
 static GLASS_CACHE_HITS: AtomicU64 = AtomicU64::new(0);
 static GLASS_CACHE_MISSES: AtomicU64 = AtomicU64::new(0);
 
@@ -529,53 +538,103 @@ impl Framebuffer {
             return;
         }
         let denom = grad_h.saturating_sub(1);
+        let info = self.info;
+        let solid = denom == 0 || top == bottom;
 
         if let Some(ref mut bb) = self.backbuffer {
-            let width = self.info.width;
+            let width = info.width;
+            if solid {
+                let raw = top.pack(&info);
+                for py in ry..y_end {
+                    bb[py * width + rx..py * width + x_end].fill(raw);
+                }
+                return;
+            }
+            let den_i = denom as i64;
+            let r0 = (top.r as i64) << 16;
+            let g0 = (top.g as i64) << 16;
+            let b0 = (top.b as i64) << 16;
+            let dr = bottom.r as i64 - top.r as i64;
+            let dg = bottom.g as i64 - top.g as i64;
+            let db = bottom.b as i64 - top.b as i64;
+
             for py in ry..y_end {
-                let num = py.saturating_sub(grad_y0).min(denom);
-                let c = if denom == 0 {
-                    top
+                let num = py.saturating_sub(grad_y0).min(denom) as i64;
+                let r_q16 = r0 + ((dr * num) << 16) / den_i;
+                let g_q16 = g0 + ((dg * num) << 16) / den_i;
+                let b_q16 = b0 + ((db * num) << 16) / den_i;
+                let bayer_row = (py & 3) * 4;
+                let mut row_raw = [0u32; 4];
+                for col_mod in 0..4usize {
+                    let dith = BAYER4_Q16[bayer_row + col_mod] as i64;
+                    let r = ((r_q16 + dith) >> 16).clamp(0, 255) as u8;
+                    let g = ((g_q16 + dith) >> 16).clamp(0, 255) as u8;
+                    let b = ((b_q16 + dith) >> 16).clamp(0, 255) as u8;
+                    row_raw[col_mod] = Color::rgb(r, g, b).pack(&info);
+                }
+                let row_off = py * width;
+                if row_raw[0] == row_raw[1]
+                    && row_raw[0] == row_raw[2]
+                    && row_raw[0] == row_raw[3]
+                {
+                    bb[row_off + rx..row_off + x_end].fill(row_raw[0]);
                 } else {
-                    Color::rgb(
-                        lerp_u8(top.r, bottom.r, num, denom),
-                        lerp_u8(top.g, bottom.g, num, denom),
-                        lerp_u8(top.b, bottom.b, num, denom),
-                    )
-                };
-                let raw = c.pack(&self.info);
-                bb[py * width + rx..py * width + x_end].fill(raw);
+                    for px in rx..x_end {
+                        bb[row_off + px] = row_raw[px & 3];
+                    }
+                }
             }
             return;
         }
 
-        if self.info.addr.is_null() {
+        if info.addr.is_null() {
             return;
         }
-        let bpp_bytes = match self.info.bpp {
+        let bpp_bytes = match info.bpp {
             32 => 4usize,
             24 => 3usize,
             _ => return,
         };
+        let den_i = denom.max(1) as i64;
+        let r0 = (top.r as i64) << 16;
+        let g0 = (top.g as i64) << 16;
+        let b0 = (top.b as i64) << 16;
+        let dr = bottom.r as i64 - top.r as i64;
+        let dg = bottom.g as i64 - top.g as i64;
+        let db = bottom.b as i64 - top.b as i64;
+        let solid_raw = top.pack(&info);
+
         for py in ry..y_end {
-            let num = py.saturating_sub(grad_y0).min(denom);
-            let c = if denom == 0 {
-                top
-            } else {
-                Color::rgb(
-                    lerp_u8(top.r, bottom.r, num, denom),
-                    lerp_u8(top.g, bottom.g, num, denom),
-                    lerp_u8(top.b, bottom.b, num, denom),
-                )
-            };
-            let raw = c.pack(&self.info);
-            let Some(row_base) = py.checked_mul(self.info.pitch) else {
+            let Some(row_base) = py.checked_mul(info.pitch) else {
                 break;
             };
+            if solid {
+                for px in rx..x_end {
+                    if let Some(offset) = px.checked_mul(bpp_bytes).and_then(|dx| row_base.checked_add(dx)) {
+                        unsafe {
+                            Self::write_vram_raw_at(info.addr, info.bpp, offset, solid_raw);
+                        }
+                    }
+                }
+                continue;
+            }
+            let num = py.saturating_sub(grad_y0).min(denom) as i64;
+            let r_q16 = r0 + ((dr * num) << 16) / den_i;
+            let g_q16 = g0 + ((dg * num) << 16) / den_i;
+            let b_q16 = b0 + ((db * num) << 16) / den_i;
+            let bayer_row = (py & 3) * 4;
+            let mut row_raw = [0u32; 4];
+            for col_mod in 0..4usize {
+                let dith = BAYER4_Q16[bayer_row + col_mod] as i64;
+                let r = ((r_q16 + dith) >> 16).clamp(0, 255) as u8;
+                let g = ((g_q16 + dith) >> 16).clamp(0, 255) as u8;
+                let b = ((b_q16 + dith) >> 16).clamp(0, 255) as u8;
+                row_raw[col_mod] = Color::rgb(r, g, b).pack(&info);
+            }
             for px in rx..x_end {
                 if let Some(offset) = px.checked_mul(bpp_bytes).and_then(|dx| row_base.checked_add(dx)) {
                     unsafe {
-                        Self::write_vram_raw_at(self.info.addr, self.info.bpp, offset, raw);
+                        Self::write_vram_raw_at(info.addr, info.bpp, offset, row_raw[px & 3]);
                     }
                 }
             }
@@ -651,15 +710,6 @@ impl Framebuffer {
 
         let (crop_x, crop_y, crop_w, crop_h) = compute_fit_crop(dw, dh, img_w, img_h, fit);
         let x_lut = build_bilinear_lut(dw, dw, crop_x, crop_w, img_w);
-
-        // Sub-LSB 4x4 Bayer ordered rounding thresholds in Q16 (2048..=63488, mean 32768 = 0.5 LSB):
-        // preserves solid colors bit-identically while eliminating 8-bit sky gradient banding.
-        const BAYER4_Q16: [u32; 16] = [
-             2_048, 34_816, 10_240, 43_008,
-            51_200, 18_432, 59_392, 26_624,
-            14_336, 47_104,  6_144, 38_912,
-            63_488, 30_720, 55_296, 22_528,
-        ];
 
         for py in 0..dh {
             let (y0, y1, fy) = sample_bilinear_axis(py, dh, crop_y, crop_h, img_h);
@@ -1211,6 +1261,7 @@ impl Framebuffer {
     }
 
     /// Fills a vertical gradient clipped strictly to the top cap of an `n=4` superellipse squircle.
+    #[allow(dead_code)]
     #[allow(clippy::too_many_arguments)]
     pub fn fill_top_squircle_gradient_v(
         &mut self,
@@ -3002,10 +3053,26 @@ impl Framebuffer {
         let gloss_h_sq = (gloss_h * gloss_h) as u32;
         let cx2 = size as i64 - 1;
         let cx2_sq = (cx2 * cx2).max(1);
-        let rim_top_end = (size * 68 / 100).max(1);
+        let rim_top_end = (size * 70 / 100).max(1);
         let bot_start = (size * 72 / 100).min(denom);
         let bot_span = denom.saturating_sub(bot_start).max(1);
+        let top_luma = (((top_col.r as u32) * 77 + (top_col.g as u32) * 150 + (top_col.b as u32) * 29) >> 8) as u16;
+        let bot_luma = (((bot_col.r as u32) * 77 + (bot_col.g as u32) * 150 + (bot_col.b as u32) * 29) >> 8) as u16;
+        let avg_luma = (top_luma + bot_luma) / 2;
+        let dark_tile = avg_luma < 72;
+        let light_tile = avg_luma >= 225;
+        let eff_rim_alpha = if rim_alpha > 0 && dark_tile {
+            rim_alpha.max(94)
+        } else {
+            rim_alpha
+        };
         let white = Color::rgb(255, 255, 255);
+        let spec_col = if dark_tile {
+            Color::rgb(242, 248, 255)
+        } else {
+            white
+        };
+        let pearl_edge = Color::rgb(168, 182, 204);
         let black = Color::rgb(0, 0, 0);
 
         for ry in 0..size {
@@ -3082,27 +3149,43 @@ impl Framebuffer {
                     }
                 }
 
-                // Layer 4: Directional curved 1px inner specular rim + dark bottom inner bevel
+                // Layer 4: Directional curved 1px inner specular rim + adaptive bottom bevel
                 if rim_weight > 0 {
-                    if rim_alpha > 0 && ry < rim_top_end {
-                        let spec_a = (((rim_alpha as u32) * ((rim_top_end - ry) as u32))
+                    if eff_rim_alpha > 0 && ry < rim_top_end {
+                        let spec_a = (((eff_rim_alpha as u32) * ((rim_top_end - ry) as u32))
                             / (rim_top_end as u32)) as u8;
                         let eff_rim = mul_alpha(spec_a, rim_weight);
                         if eff_rim > 0 {
-                            col = white.blend(col, eff_rim);
+                            col = spec_col.blend(col, eff_rim);
+                        }
+                    } else if dark_tile && eff_rim_alpha > 0 && ry < denom {
+                        let side_lift = mul_alpha(22, rim_weight);
+                        if side_lift > 0 {
+                            col = spec_col.blend(col, side_lift);
                         }
                     }
-                    if ry >= bot_start && size >= 6 {
-                        let bevel_a = ((36u32 * ((ry - bot_start) as u32)) / (bot_span as u32)) as u8;
+                    if light_tile && ry > 0 {
+                        let pearl_a = (18u32 + ((24u32 * (ry as u32)) / denom.max(1) as u32)) as u8;
+                        let eff_pearl = mul_alpha(pearl_a, rim_weight);
+                        if eff_pearl > 0 {
+                            col = pearl_edge.blend(col, eff_pearl);
+                        }
+                    } else if ry >= bot_start && size >= 6 {
+                        let max_bevel = if dark_tile { 42u32 } else { 36u32 };
+                        let bevel_a = ((max_bevel * ((ry - bot_start) as u32)) / (bot_span as u32)) as u8;
                         let eff_bevel = mul_alpha(bevel_a, rim_weight);
                         if eff_bevel > 0 {
                             col = black.blend(col, eff_bevel);
                         }
                     }
-                } else if rim_alpha > 0 && ry == 1 && !in_left && !in_right {
-                    let sub_lip = rim_alpha / 3;
+                } else if eff_rim_alpha > 0 && ry == 1 && !in_left && !in_right {
+                    let sub_lip = if dark_tile {
+                        (eff_rim_alpha * 2) / 5
+                    } else {
+                        eff_rim_alpha / 3
+                    };
                     if sub_lip > 0 {
-                        col = white.blend(col, sub_lip);
+                        col = spec_col.blend(col, sub_lip);
                     }
                 }
 
@@ -3328,6 +3411,137 @@ impl Framebuffer {
             },
             255,
         );
+    }
+
+    /// Draws a 1px anti-aliased rounded rectangle outline at signed coordinates `(ox, oy)`
+    /// clipped cleanly to framebuffer bounds without shifting inward at screen edges.
+    #[allow(clippy::too_many_arguments)]
+    fn stroke_rounded_rect_clipped_alpha(
+        &mut self,
+        ox: isize,
+        oy: isize,
+        ow: usize,
+        oh: usize,
+        radius: usize,
+        color: Color,
+        alpha: u8,
+    ) {
+        if ow < 2 || oh < 2 || alpha == 0 || self.info.width == 0 || self.info.height == 0 {
+            return;
+        }
+        let fb_w = self.info.width as isize;
+        let fb_h = self.info.height as isize;
+        let r = radius.min(ow / 2).min(oh / 2).min(48);
+
+        let mut plot = |px: isize, py: isize, eff: u8| {
+            if eff > 0 && px >= 0 && py >= 0 && px < fb_w && py < fb_h {
+                self.blend_pixel(px as usize, py as usize, color, eff);
+            }
+        };
+
+        if r <= 1 {
+            let x_end = ox + ow as isize;
+            let y_bot = oy + oh as isize - 1;
+            for px in ox..x_end {
+                plot(px, oy, alpha);
+                plot(px, y_bot, alpha);
+            }
+            if oh > 2 {
+                let x_right = ox + ow as isize - 1;
+                for py in (oy + 1)..y_bot {
+                    plot(ox, py, alpha);
+                    plot(x_right, py, alpha);
+                }
+            }
+            return;
+        }
+
+        let r_i = r as isize;
+        let mid_w = ow.saturating_sub(r * 2);
+        if mid_w > 0 {
+            let y_top = oy;
+            let y_bot = oy + oh as isize - 1;
+            for dx in 0..mid_w as isize {
+                let px = ox + r_i + dx;
+                plot(px, y_top, alpha);
+                plot(px, y_bot, alpha);
+            }
+        }
+        if oh > r * 2 {
+            let mid_h = oh - r * 2;
+            let x_left = ox;
+            let x_right = ox + ow as isize - 1;
+            for dy in 0..mid_h as isize {
+                let py = oy + r_i + dy;
+                plot(x_left, py, alpha);
+                plot(x_right, py, alpha);
+            }
+        }
+
+        let r_in = r.saturating_sub(1);
+        for ly in 0..r {
+            let top_y = oy + ly as isize;
+            let bot_y = oy + oh as isize - 1 - ly as isize;
+            for lx in 0..r {
+                let c_out = corner_cov_4x4(r, lx, ly);
+                if c_out == 0 {
+                    continue;
+                }
+                let c_in = if r_in > 0 && lx >= 1 && ly >= 1 {
+                    corner_cov_4x4(r_in, lx - 1, ly - 1)
+                } else {
+                    0
+                };
+                let ring = c_out.saturating_sub(c_in);
+                if ring == 0 {
+                    continue;
+                }
+                let eff = mul_alpha(ring, alpha);
+                if eff == 0 {
+                    continue;
+                }
+                let left_x = ox + lx as isize;
+                let right_x = ox + ow as isize - 1 - lx as isize;
+                plot(left_x, top_y, eff);
+                plot(right_x, top_y, eff);
+                plot(left_x, bot_y, eff);
+                plot(right_x, bot_y, eff);
+            }
+        }
+    }
+
+    /// Draws a silky 3-layer translucent Apple outer accent keyboard focus halo around `(x, y, w, h)`
+    /// (outer soft feather `alpha=44`, mid `alpha=108`, crisp inner 1px `alpha=188`), safely clipped
+    /// to framebuffer bounds without clobbering the inner control rectangle.
+    #[allow(dead_code)]
+    pub fn draw_focus_ring_aa(
+        &mut self,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        radius: usize,
+        accent: Color,
+    ) {
+        if w < 4 || h < 4 || self.info.width == 0 || self.info.height == 0 {
+            return;
+        }
+        let xi = x as isize;
+        let yi = y as isize;
+        // 3 concentric 1px outer rings: soft feather (3px), mid glow (2px), crisp inner halo (1px)
+        const LAYERS: [(usize, u8); 3] = [(3, 44), (2, 108), (1, 188)];
+        for &(outset, alpha) in &LAYERS {
+            let d = outset as isize;
+            self.stroke_rounded_rect_clipped_alpha(
+                xi - d,
+                yi - d,
+                w.saturating_add(outset * 2),
+                h.saturating_add(outset * 2),
+                radius.saturating_add(outset),
+                accent,
+                alpha,
+            );
+        }
     }
 
     /// Draws an Apple frosted pill tooltip (`r=7`, drop shadow, specular rim, downward caret at `(cx, bottom_y)`).

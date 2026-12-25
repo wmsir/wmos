@@ -20,7 +20,7 @@ use crate::gfx::clipboard;
 use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
 use crate::gfx::ime::PinyinIme;
-use crate::gfx::{font, i18n, icons, ttf};
+use crate::gfx::{i18n, icons, ttf};
 use crate::gfx::kiosk;
 use crate::gfx::media;
 use crate::gfx::player::{MediaPlayerApp, NowPlayingInfo, PlayerAction};
@@ -312,11 +312,30 @@ fn wallpaper_pref_value(source: &str) -> &str {
 #[derive(Clone)]
 struct IconDragState {
     id: String,
+    start_mx: usize,
+    start_my: usize,
+    cur_mx: usize,
+    cur_my: usize,
+    active: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SpotlightAction {
+    ToggleNightShift,
+    ToggleFocusDnd,
+    AboutWmos,
+    CleanUpDesktop,
+    LockScreen,
+    SwitchIpadOs,
+    SwitchIos,
+    EmptyTrash,
 }
 
 #[derive(Clone)]
 enum SpotlightTarget {
+    CalcResult(i64, String),
     App(usize),
+    Action(SpotlightAction),
     Pkg(String),
     Ui(UiPluginId),
     Theme(Theme),
@@ -326,7 +345,10 @@ enum SpotlightTarget {
 
 struct SpotlightMatch {
     label: String,
+    subtitle: String,
+    section: &'static str,
     kind: &'static str,
+    score: u32,
     target: SpotlightTarget,
 }
 
@@ -394,6 +416,15 @@ pub struct DesktopState {
     ime: PinyinIme,
     touch_swipe_start: Option<(usize, usize)>,
     brightness_pct: u8,
+    night_shift_on: bool,
+    focus_dnd_on: bool,
+    about_modal_open: bool,
+    about_modal_hover: Option<u8>,
+    dock_pressed: Option<usize>,
+    dock_bounce: Option<(usize, u8)>,
+    dock_bounce_last_tick: u64,
+    was_in_dock_band: bool,
+    cc_hover_zone: u8,
     continuity_on: bool,
     last_hovered_dock: Option<usize>,
     last_hovered_win: Option<usize>,
@@ -407,12 +438,16 @@ pub struct DesktopState {
     toast_app_idx: usize,
     calc_kbd_focused: bool,
     selected_icon: Option<String>,
+    selected_icons: Vec<String>,
+    hovered_desktop_icon: Option<String>,
+    marquee_drag: Option<(usize, usize, usize, usize)>,
     last_icon_click: Option<(String, u64)>,
     icon_drag: Option<IconDragState>,
     ctx_menu: ContextMenuState,
     desktop_revealed: bool,
     pre_reveal_vis: [WindowVis; WIN_COUNT],
     next_desk_note_id: usize,
+    next_desk_folder_id: usize,
     drag: Option<DragState>,
     resize: Option<ResizeState>,
     prev_buttons: u8,
@@ -541,6 +576,15 @@ impl DesktopState {
             ime: PinyinIme::new(),
             touch_swipe_start: None,
             brightness_pct: 100,
+            night_shift_on: false,
+            focus_dnd_on: false,
+            about_modal_open: false,
+            about_modal_hover: None,
+            dock_pressed: None,
+            dock_bounce: None,
+            dock_bounce_last_tick: 0,
+            was_in_dock_band: false,
+            cc_hover_zone: 0,
             continuity_on: true,
             last_hovered_dock: None,
             last_hovered_win: None,
@@ -554,12 +598,16 @@ impl DesktopState {
             toast_app_idx: 7,
             calc_kbd_focused: false,
             selected_icon: None,
+            selected_icons: Vec::new(),
+            hovered_desktop_icon: None,
+            marquee_drag: None,
             last_icon_click: None,
             icon_drag: None,
             ctx_menu: ContextMenuState::hidden(),
             desktop_revealed: false,
             pre_reveal_vis: init_vis,
             next_desk_note_id: 1,
+            next_desk_folder_id: 1,
             drag: None,
             resize: None,
             prev_buttons: 0,
@@ -574,9 +622,15 @@ impl DesktopState {
 
         desktop.sync_window_titles();
         desktop.apply_persisted_prefs();
+        plugin::set_tray_indicators(desktop.focus_dnd_on, desktop.night_shift_on);
+        plugin::set_dock_feedback(None, None, 0);
         desktop.monitor.sample_tick();
         if desktop.ui_plugin == UiPluginId::Ios {
             desktop.cursor.set_visible(false);
+            let wp = prefs::get().wallpaper;
+            if wp.is_empty() || wp == "sequoia" || wp == "sequoia_4k" || wp == "auto" {
+                let _ = wallpaper::set_from_path("silk");
+            }
         }
         crate::serial_println!("[wmos] ui plugin={}", desktop.ui_plugin.id());
 
@@ -693,6 +747,16 @@ impl DesktopState {
         self.spotlight_selected = 0;
         self.control_center_open = false;
         self.cc_drag_slider = None;
+        self.cc_hover_zone = 0;
+        self.about_modal_open = false;
+        self.about_modal_hover = None;
+        self.dock_pressed = None;
+        self.dock_bounce = None;
+        self.was_in_dock_band = false;
+        self.hovered_desktop_icon = None;
+        self.marquee_drag = None;
+        self.icon_drag = None;
+        plugin::set_dock_feedback(None, None, 0);
         self.notif_center_open = false;
         self.superdev_open = false;
         self.mission_control_open = false;
@@ -761,7 +825,7 @@ impl DesktopState {
             };
             let title = i18n::tr("Continuity Handoff", "苹果多端接力");
             let body = format!(
-                "{} -> {} · {}",
+                "{} → {} · {}",
                 short_dev(prev),
                 short_dev(id),
                 plugin::short_app_label(active_idx)
@@ -934,6 +998,8 @@ impl DesktopState {
                 self.menu_open = None;
                 self.spotlight_open = false;
                 self.control_center_open = false;
+                self.about_modal_open = false;
+                self.about_modal_hover = None;
                 self.ios_switcher_open = false;
             }
             crate::serial_println!(
@@ -1013,6 +1079,8 @@ impl DesktopState {
                 self.spotlight_selected = 0;
                 self.menu_open = None;
                 self.control_center_open = false;
+                self.about_modal_open = false;
+                self.about_modal_hover = None;
                 self.launchpad_open = false;
                 self.switcher_open = false;
                 self.ios_switcher_open = false;
@@ -1022,6 +1090,7 @@ impl DesktopState {
         }
         if ev == KeyEvent::Escape
             && (self.ctx_menu.visible
+                || self.about_modal_open
                 || self.launchpad_open
                 || self.switcher_open
                 || self.control_center_open
@@ -1034,10 +1103,13 @@ impl DesktopState {
                 || self.vkb.visible)
         {
             self.ctx_menu.dismiss();
+            self.about_modal_open = false;
+            self.about_modal_hover = None;
             self.launchpad_open = false;
             self.switcher_open = false;
             self.control_center_open = false;
             self.cc_drag_slider = None;
+            self.cc_hover_zone = 0;
             self.notif_center_open = false;
             self.superdev_open = false;
             self.mission_control_open = false;
@@ -1513,7 +1585,7 @@ impl DesktopState {
                                     );
                                     self.notify(
                                         i18n::tr("AirDrop Sent", "隔空投送已发送"),
-                                        &format!("{} -> {}", path, peer.name),
+                                        &format!("{} → {}", path, peer.name),
                                     );
                                 }
                                 Err(e) => {
@@ -2328,6 +2400,11 @@ impl DesktopState {
                 self.last_mouse_pos = (mx, my);
                 return;
             }
+            if self.about_modal_open && self.handle_about_modal_click(mx, my) {
+                self.redraw_full_with_cursor();
+                self.last_mouse_pos = (mx, my);
+                return;
+            }
             if self.superdev_open && self.handle_superdev_click(mx, my) {
                 self.redraw_full_with_cursor();
                 self.last_mouse_pos = (mx, my);
@@ -2589,10 +2666,19 @@ impl DesktopState {
                     }
                     ChromeHit::DockOrTab(idx) if idx < WIN_COUNT => {
                         self.menu_open = None;
+                        self.dock_pressed = Some(idx);
                         if self.vis[idx] == WindowVis::Open && self.wins[idx].active {
                             self.minimize_window(idx);
+                            plugin::set_dock_feedback(
+                                self.dock_pressed,
+                                self.dock_bounce.map(|(i, _)| i),
+                                self.dock_bounce.map_or(0, |(_, p)| p),
+                            );
                         } else {
                             self.launch_app_idx(idx);
+                            self.dock_bounce = Some((idx, 0));
+                            self.dock_bounce_last_tick = pit::ticks();
+                            plugin::set_dock_feedback(self.dock_pressed, Some(idx), 0);
                         }
                         need_full_redraw = true;
                     }
@@ -2854,7 +2940,7 @@ impl DesktopState {
                                                                 );
                                                                 self.notify(
                                                                     i18n::tr("AirDrop Sent", "隔空投送已发送"),
-                                                                    &format!("{} -> {}", path, peer.name),
+                                                                    &format!("{} → {}", path, peer.name),
                                                                 );
                                                             }
                                                             Err(e) => {
@@ -2897,24 +2983,40 @@ impl DesktopState {
                                         prev_id == &sc.id && now.wrapping_sub(*pt) <= 50
                                     });
                                     self.selected_icon = Some(sc.id.clone());
+                                    self.selected_icons.clear();
+                                    self.selected_icons.push(sc.id.clone());
+                                    self.marquee_drag = None;
                                     if is_dbl {
                                         self.last_icon_click = None;
                                         self.icon_drag = None;
                                         self.activate_shortcut_target(&sc.target);
                                     } else {
                                         self.last_icon_click = Some((sc.id.clone(), now));
-                                        self.icon_drag = Some(IconDragState { id: sc.id });
+                                        self.icon_drag = Some(IconDragState {
+                                            id: sc.id,
+                                            start_mx: mx,
+                                            start_my: my,
+                                            cur_mx: mx,
+                                            cur_my: my,
+                                            active: false,
+                                        });
                                     }
                                     need_full_redraw = true;
                                 } else {
-                                    if self.selected_icon.take().is_some() {
+                                    if self.selected_icon.take().is_some() || !self.selected_icons.is_empty() {
+                                        self.selected_icons.clear();
                                         need_full_redraw = true;
                                     }
                                     self.last_icon_click = None;
+                                    if matches!(self.ui_plugin, UiPluginId::MacOs | UiPluginId::Classic) {
+                                        self.marquee_drag = Some((mx, my, mx, my));
+                                    }
                                 }
                             }
                         } else if self.ui_plugin == UiPluginId::Terminal {
                             self.selected_icon = None;
+                            self.selected_icons.clear();
+                            self.marquee_drag = None;
                         }
                     }
                 }
@@ -2950,10 +3052,21 @@ impl DesktopState {
                 self.dragging_notepad_sel = false;
             }
             self.cc_drag_slider = None;
+            if self.dock_pressed.take().is_some() {
+                plugin::set_dock_feedback(
+                    None,
+                    self.dock_bounce.map(|(i, _)| i),
+                    self.dock_bounce.map_or(0, |(_, p)| p),
+                );
+                need_full_redraw = true;
+            }
+            if self.marquee_drag.take().is_some() {
+                need_full_redraw = true;
+            }
             self.settings.end_drag();
             crate::gfx::winsrv::handle_mouse_up();
             if let Some(idrag) = self.icon_drag.take() {
-                if self.ui_plugin != UiPluginId::Terminal {
+                if self.ui_plugin != UiPluginId::Terminal && idrag.active {
                     let work = plugin::get_plugin(self.ui_plugin).work_area(w, h);
                     let max_rows = (work.3.saturating_sub(16) / ICON_CELL_H).max(1);
                     let max_cols = (work.2.saturating_sub(20) / ICON_CELL_W).max(1);
@@ -2976,6 +3089,7 @@ impl DesktopState {
                             }
                             let _ = shortcuts::remove(&sc.id);
                             self.selected_icon = None;
+                            self.selected_icons.retain(|s| s != &sc.id);
                             self.finder.refresh();
                             crate::serial_println!("[wmos] desktop drop -> trash ({})", sc.id);
                         }
@@ -3102,6 +3216,10 @@ impl DesktopState {
                 self.menu_open = None;
                 let hit_icon = self.hit_test_desktop_icon(mx, my);
                 self.selected_icon = hit_icon.as_ref().map(|s| s.id.clone());
+                self.selected_icons.clear();
+                if let Some(ref sc) = hit_icon {
+                    self.selected_icons.push(sc.id.clone());
+                }
                 self.ctx_menu.open_at(
                     mx,
                     my,
@@ -3254,6 +3372,54 @@ impl DesktopState {
                         return;
                     }
                 }
+            } else if !left_just && self.marquee_drag.is_some() {
+                if let Some((sx, sy, cur_x, cur_y)) = self.marquee_drag {
+                    if mx != cur_x || my != cur_y {
+                        self.marquee_drag = Some((sx, sy, mx, my));
+                        let mrect = normalize_rect_pts(sx, sy, mx, my);
+                        if mrect.2 >= 3 || mrect.3 >= 3 {
+                            let icons_now = shortcuts::list();
+                            let mut boxes: Vec<(String, (usize, usize, usize, usize))> =
+                                Vec::with_capacity(icons_now.len());
+                            for sc in icons_now.iter() {
+                                boxes.push((sc.id.clone(), self.icon_rect(sc)));
+                            }
+                            let refs: Vec<(&str, (usize, usize, usize, usize))> =
+                                boxes.iter().map(|(id, r)| (id.as_str(), *r)).collect();
+                            self.selected_icons = select_icons_in_marquee(mrect, &refs);
+                            self.selected_icon = self.selected_icons.first().cloned();
+                        }
+                        self.cursor.restore(&mut self.fb);
+                        self.redraw_scene_to_backbuffer();
+                        self.cursor.save_and_draw(&mut self.fb, mx, my);
+                        self.last_mouse_pos = (mx, my);
+                        self.fb.present_all();
+                        return;
+                    }
+                }
+            } else if !left_just && self.icon_drag.is_some() {
+                let mut should_redraw = false;
+                if let Some(ref mut idrag) = self.icon_drag {
+                    if mx != idrag.cur_mx || my != idrag.cur_my {
+                        idrag.cur_mx = mx;
+                        idrag.cur_my = my;
+                        if !idrag.active
+                            && (mx.abs_diff(idrag.start_mx) >= 4 || my.abs_diff(idrag.start_my) >= 4)
+                        {
+                            idrag.active = true;
+                        }
+                        should_redraw = idrag.active;
+                    }
+                }
+                if should_redraw {
+                    self.cursor.restore(&mut self.fb);
+                    self.cursor.set_style(CursorStyle::Hand);
+                    self.redraw_scene_to_backbuffer();
+                    self.cursor.save_and_draw(&mut self.fb, mx, my);
+                    self.last_mouse_pos = (mx, my);
+                    self.fb.present_all();
+                    return;
+                }
             } else if !left_just && self.dragging_notepad_sel && self.vis[3] == WindowVis::Open {
                 if self.notepad.handle_mouse_drag(&self.wins[3], mx, my) {
                     dirty_win = Some(3);
@@ -3337,6 +3503,28 @@ impl DesktopState {
                     need_full_redraw = true;
                 }
             }
+        }
+
+        // Control Center Bento tile & swatch hover tracking
+        if self.control_center_open && !left_just && !right_just {
+            let hz = self.hit_test_cc_hover_zone(mx, my);
+            if hz != self.cc_hover_zone {
+                self.cc_hover_zone = hz;
+                need_full_redraw = true;
+            }
+        } else if self.cc_hover_zone != 0 {
+            self.cc_hover_zone = 0;
+        }
+
+        // About This WMOS modal hover tracking
+        if self.about_modal_open && !left_just && !right_just {
+            let ah = self.hit_test_about_modal_btn(mx, my);
+            if ah != self.about_modal_hover {
+                self.about_modal_hover = ah;
+                need_full_redraw = true;
+            }
+        } else if self.about_modal_hover.is_some() {
+            self.about_modal_hover = None;
         }
 
         // Traffic-light cluster hover glyphs (reveals x / - / +)
@@ -3446,6 +3634,36 @@ impl DesktopState {
             }
         }
 
+        // Desktop icon hover pill tracking
+        let cur_desk_hover = if !left
+            && !left_just
+            && !right_just
+            && !self.has_glass_overlay()
+            && self.drag.is_none()
+            && self.resize.is_none()
+            && self.marquee_drag.is_none()
+            && self.icon_drag.is_none()
+            && matches!(self.ui_plugin, UiPluginId::MacOs | UiPluginId::Classic)
+            && cur_hover_win.is_none()
+        {
+            let np = self.player.now_playing();
+            let ctx = make_chrome_ctx!(self, &np);
+            if matches!(
+                plugin::get_plugin(self.ui_plugin).hit_test_chrome(mx, my, &ctx),
+                ChromeHit::None
+            ) {
+                self.hit_test_desktop_icon(mx, my).map(|s| s.id)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if cur_desk_hover != self.hovered_desktop_icon {
+            self.hovered_desktop_icon = cur_desk_hover;
+            need_full_redraw = true;
+        }
+
         // Dynamic context-aware CursorStyle (Resize edges, Hand on Dock/menu/controls, Arrow default)
         let desired_cursor = self.compute_cursor_style(mx, my);
         self.cursor.set_style(desired_cursor);
@@ -3481,6 +3699,12 @@ impl DesktopState {
             && self.drag.is_none()
             && self.resize.is_none()
         {
+            let dock_band_h = if self.ui_plugin == UiPluginId::MacOs {
+                MACOS_DOCK_AREA_H + 16
+            } else {
+                plugin::IPADOS_DOCK_AREA_H + 16
+            };
+            let in_dock_band = my >= h.saturating_sub(dock_band_h);
             let cur_hover = {
                 let np = self.player.now_playing();
                 let ctx = make_chrome_ctx!(self, &np);
@@ -3490,7 +3714,10 @@ impl DesktopState {
                     _ => None,
                 }
             };
-            if cur_hover != self.last_hovered_dock {
+            let moved_in_dock = in_dock_band && (mx != old_mx || my != old_my);
+            let exited_dock = self.was_in_dock_band && !in_dock_band;
+            self.was_in_dock_band = in_dock_band;
+            if cur_hover != self.last_hovered_dock || moved_in_dock || exited_dock {
                 self.last_hovered_dock = cur_hover;
                 self.redraw_scene_to_backbuffer();
                 self.cursor.save_and_draw(&mut self.fb, mx, my);
@@ -3686,7 +3913,7 @@ impl DesktopState {
                     bytes,
                 } => {
                     self.finder.refresh();
-                    let body = format!("{} -> {} ({}B)", from, filename, bytes);
+                    let body = format!("{} → {} ({}B)", from, filename, bytes);
                     self.notify(i18n::tr("WMOS Drop Received", "隔空投送已接收"), &body);
                 }
                 SuperEvent::Handoff { from, kind, target } => {
@@ -3854,6 +4081,23 @@ impl DesktopState {
             }
         }
 
+        if let Some((b_idx, phase)) = self.dock_bounce {
+            if ticks.wrapping_sub(self.dock_bounce_last_tick) >= 3 {
+                self.dock_bounce_last_tick = ticks;
+                if phase + 1 >= 6 {
+                    self.dock_bounce = None;
+                    plugin::set_dock_feedback(self.dock_pressed, None, 0);
+                } else {
+                    let next_p = phase + 1;
+                    self.dock_bounce = Some((b_idx, next_p));
+                    plugin::set_dock_feedback(self.dock_pressed, Some(b_idx), next_p);
+                }
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.fb.present_all();
+                return;
+            }
+        }
         if self.switcher_open && ticks >= self.switcher_until {
             self.switcher_open = false;
             self.redraw_full_with_cursor();
@@ -3971,6 +4215,7 @@ impl DesktopState {
             || self.notif_center_open
             || self.superdev_open
             || self.launchpad_open
+            || self.about_modal_open
             || self.switcher_open
             || self.ios_switcher_open
             || self.vkb.visible
@@ -3987,6 +4232,7 @@ impl DesktopState {
     fn win_overlaps_glass_overlay(&self, idx: usize) -> bool {
         if self.spotlight_open
             || self.launchpad_open
+            || self.about_modal_open
             || self.menu_open.is_some()
             || self.ctx_menu.visible
         {
@@ -4419,6 +4665,9 @@ impl DesktopState {
         if self.spotlight_open {
             self.draw_spotlight_overlay();
         }
+        if self.about_modal_open {
+            self.draw_about_modal_overlay();
+        }
         if self.volume_hud_until != 0 {
             self.draw_volume_hud_overlay();
         }
@@ -4429,6 +4678,7 @@ impl DesktopState {
         }
         if self.toast.is_some()
             && !self.spotlight_open
+            && !self.about_modal_open
             && !self.control_center_open
             && !self.notif_center_open
             && !self.superdev_open
@@ -4443,14 +4693,26 @@ impl DesktopState {
         self.apply_brightness_dimmer();
     }
 
-    fn apply_brightness_dimmer(&mut self) {
-        let pct = self.brightness_pct.clamp(40, 100);
-        if pct < 100 {
-            let dim = (((100 - pct) as u16) * 190 / 100) as u8;
-            let w = self.fb.width();
-            let h = self.fb.height();
-            self.fb.fill_rect_alpha(0, 0, w, h, Color::rgb(0, 0, 0), dim);
+    fn set_night_shift(&mut self, on: bool) {
+        self.night_shift_on = on;
+        self.settings.sync_display_modes(self.night_shift_on, self.focus_dnd_on);
+        plugin::set_tray_indicators(self.focus_dnd_on, self.night_shift_on);
+        crate::serial_println!("[wmos] night_shift={}", on);
+    }
+
+    fn set_focus_dnd(&mut self, on: bool) {
+        self.focus_dnd_on = on;
+        if on {
+            self.toast = None;
+            self.toast_close_hovered = false;
         }
+        self.settings.sync_display_modes(self.night_shift_on, self.focus_dnd_on);
+        plugin::set_tray_indicators(self.focus_dnd_on, self.night_shift_on);
+        crate::serial_println!("[wmos] focus_dnd={}", on);
+    }
+
+    fn apply_brightness_dimmer(&mut self) {
+        apply_display_postfx(&mut self.fb, self.brightness_pct, self.night_shift_on);
     }
 
     fn ios_switcher_apps(&self) -> Vec<usize> {
@@ -4576,7 +4838,7 @@ impl DesktopState {
 
         // Top Sequoia / iOS 18 lock screen date & large TrueType RTC clock
         let mut date_buf = StackBuf::<40>::new();
-        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v72.0.0", dt.year, dt.month, dt.day);
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v73.0.0", dt.year, dt.month, dt.day);
         if ttf::info().is_some() {
             let dw = ttf::text_width_px(date_buf.as_str(), 15).min(w.saturating_sub(24));
             let dx = w.saturating_sub(dw) / 2;
@@ -5178,11 +5440,13 @@ impl DesktopState {
             self.notif_history.truncate(6);
         }
         self.toast_app_idx = app_idx.min(WIN_COUNT - 1);
-        self.toast = Some((
-            String::from(title),
-            String::from(body),
-            pit::ticks().wrapping_add(450),
-        ));
+        if !self.focus_dnd_on {
+            self.toast = Some((
+                String::from(title),
+                String::from(body),
+                pit::ticks().wrapping_add(450),
+            ));
+        }
     }
 
     fn notify(&mut self, title: &str, body: &str) {
@@ -5417,8 +5681,7 @@ impl DesktopState {
                     if is_light { 24 } else { 32 },
                 );
                 let x_col = pal.text_muted;
-                self.fb.draw_line_aa((dx + 4) as i64, (dy + 4) as i64, (dx + 8) as i64, (dy + 8) as i64, 10, x_col, 230);
-                self.fb.draw_line_aa((dx + 8) as i64, (dy + 4) as i64, (dx + 4) as i64, (dy + 8) as i64, 10, x_col, 230);
+                icons::draw_close_x_aa(&mut self.fb, dx + 6, dy + 6, 3, x_col);
 
                 ttf::draw_str(
                     &mut self.fb,
@@ -5512,51 +5775,168 @@ impl DesktopState {
     }
 
     fn cc_rect(&self) -> (usize, usize, usize, usize) {
-        let ch = 386usize;
+        let ch = 434usize.min(self.fb.height().saturating_sub(56));
         if self.ui_plugin == UiPluginId::Ios {
             let (vx, vy, vw, _) = plugin::ios_viewport(self.fb.width(), self.fb.height());
-            let cw = 304usize.min(vw.saturating_sub(20));
+            let cw = 308usize.min(vw.saturating_sub(20));
             let cx = vx + vw.saturating_sub(cw) / 2;
             let cy = vy + IOS_STATUS_H + 8;
             (cx, cy, cw, ch)
         } else {
-            let cw = 288usize.min(self.fb.width().saturating_sub(16));
+            let cw = 304usize.min(self.fb.width().saturating_sub(16));
             let cx = self.fb.width().saturating_sub(cw + 10);
             let cy = MACOS_MENU_BAR_H + 8;
             (cx, cy, cw, ch)
         }
     }
 
+    fn hit_test_cc_hover_zone(&self, mx: usize, my: usize) -> u8 {
+        let (cx, cy, cw, ch) = self.cc_rect();
+        if mx < cx || mx >= cx + cw || my < cy || my >= cy + ch {
+            return 0;
+        }
+        let pad = 10usize;
+        let gap = 7usize;
+        let full_w = cw.saturating_sub(pad * 2);
+        let half_w = (full_w.saturating_sub(gap)) / 2;
+        let rx_t = cx + pad + half_w + gap;
+
+        let y_row1 = cy + 10;
+        if my >= y_row1 && my < y_row1 + 46 {
+            if mx >= cx + pad && mx < cx + pad + half_w {
+                return 1;
+            }
+            if mx >= rx_t && mx < rx_t + half_w {
+                return 2;
+            }
+        }
+        let y_row2 = y_row1 + 46 + gap;
+        if my >= y_row2 && my < y_row2 + 46 {
+            if mx >= cx + pad && mx < cx + pad + half_w {
+                return 3;
+            }
+            if mx >= rx_t && mx < rx_t + half_w {
+                return 4;
+            }
+        }
+        let y_row3 = y_row2 + 46 + gap;
+        if my >= y_row3 && my < y_row3 + 44 {
+            if mx >= cx + pad && mx < cx + pad + half_w {
+                return 5;
+            }
+            if mx >= rx_t && mx < rx_t + half_w {
+                return 6;
+            }
+        }
+        let y_dev = y_row3 + 44 + gap;
+        if my >= y_dev && my < y_dev + 30 && mx >= cx + pad && mx < cx + pad + full_w {
+            let d_seg = (full_w.saturating_sub(16)) / 3;
+            for i in 0..3usize {
+                let bx = cx + pad + 4 + i * (d_seg + 4);
+                if mx >= bx && mx < bx + d_seg {
+                    return 10 + i as u8;
+                }
+            }
+        }
+        let y_vol = y_dev + 30 + gap;
+        if my >= y_vol && my < y_vol + 30 {
+            return 15;
+        }
+        let y_lum = y_vol + 30 + 6;
+        if my >= y_lum && my < y_lum + 30 {
+            return 16;
+        }
+        let y_wall = y_lum + 30 + gap;
+        if my >= y_wall + 24 && my < y_wall + 58 {
+            let sw_w = (full_w.saturating_sub(16 + 25)) / 6;
+            let strip_w = sw_w * 6 + 25;
+            let start_x = cx + pad + full_w.saturating_sub(strip_w) / 2;
+            for i in 0..6usize {
+                let sx = start_x + i * (sw_w + 5);
+                if mx >= sx && mx < sx + sw_w {
+                    return 20 + i as u8;
+                }
+            }
+        }
+        let y_tile = y_wall + 66 + gap;
+        if my >= y_tile && my < y_tile + 40 {
+            let seg_w = (full_w.saturating_sub(68)) / 3;
+            for i in 0..3usize {
+                let bx = cx + pad + i * (seg_w + 4);
+                if mx >= bx && mx < bx + seg_w {
+                    return 30 + i as u8;
+                }
+            }
+            let lp_x = cx + pad + full_w.saturating_sub(58);
+            if mx >= lp_x && mx < lp_x + 58 {
+                return 33;
+            }
+        }
+        let y_util = y_tile + 40 + 6;
+        if my >= y_util && my < y_util + 28 && mx >= cx + pad && mx < cx + pad + full_w {
+            let u_seg = (full_w.saturating_sub(12)) / 4;
+            let idx = ((mx - (cx + pad)) / (u_seg + 4)).min(3);
+            return 40 + idx as u8;
+        }
+        0
+    }
+
     fn draw_control_center_overlay(&mut self) {
+        const CC_WALL_SWATCHES: [&str; 6] = [
+            "sequoia",
+            "silk",
+            "sonoma",
+            "aurora",
+            "ocean",
+            "cupertino",
+        ];
+
         let (cx, cy, cw, ch) = self.cc_rect();
         let pal = self.theme.palette();
         let is_light = pal.dock_bg.r > 180;
-        let card_col = if is_light { color::WHITE } else { Color::rgb(255, 255, 255) };
-        let card_alpha = if is_light { 165 } else { 24 };
-        let card_rim = if is_light { 165 } else { 42 };
+        let card_col = color::WHITE;
+        let card_alpha = if is_light { 168u8 } else { 24u8 };
+        let card_rim = if is_light { 165u8 } else { 44u8 };
+        let hov_zone = self.cc_hover_zone;
+        let tile_bg_a = |z: u8| -> u8 {
+            if hov_zone == z {
+                card_alpha.saturating_add(if is_light { 34 } else { 22 })
+            } else {
+                card_alpha
+            }
+        };
+        let tile_rim_a = |z: u8| -> u8 {
+            if hov_zone == z {
+                card_rim.saturating_add(48)
+            } else {
+                card_rim
+            }
+        };
 
-        self.fb.draw_soft_shadow(cx, cy, cw, ch, 14, 12, 6, 120);
+        self.fb.draw_soft_shadow(cx, cy, cw, ch, 15, 14, 7, 132);
         self.fb.draw_glass_panel(
             cx,
             cy,
             cw,
             ch,
-            14,
+            15,
             pal.dock_bg,
-            if is_light { 188 } else { 172 },
+            if is_light { 196 } else { 184 },
             color::WHITE,
-            if is_light { 140 } else { 68 },
+            if is_light { 148 } else { 74 },
             true,
         );
 
         let pad = 10usize;
-        let gap = 8usize;
-        let half_w = (cw.saturating_sub(pad * 2 + gap)) / 2;
-        let tile_h = 50usize;
+        let gap = 7usize;
+        let full_w = cw.saturating_sub(pad * 2);
+        let half_w = (full_w.saturating_sub(gap)) / 2;
+        let rx_t = cx + pad + half_w + gap;
         let y_row1 = cy + 10;
-        let y_row2 = y_row1 + tile_h + gap;
+        let y_row2 = y_row1 + 46 + gap;
+        let y_row3 = y_row2 + 46 + gap;
 
-        // Tile 0 (Top-Left): Wi-Fi / Network Bento Card
+        // Row 1 Left (zone 1): Wi-Fi / Network Bento Card
         let net_up = net::is_up();
         let net_ip = if net_up {
             let cfg = net::config();
@@ -5564,166 +5944,294 @@ impl DesktopState {
         } else {
             String::from(i18n::tr("Offline", "未连接"))
         };
-        self.fb.fill_rounded_rect_alpha(cx + pad, y_row1, half_w, tile_h, 10, card_col, card_alpha);
-        self.fb.draw_rounded_rect_outline_alpha(cx + pad, y_row1, half_w, tile_h, 10, color::WHITE, card_rim);
+        self.fb
+            .fill_rounded_rect_alpha(cx + pad, y_row1, half_w, 46, 10, card_col, tile_bg_a(1));
+        self.fb
+            .draw_rounded_rect_outline_alpha(cx + pad, y_row1, half_w, 46, 10, color::WHITE, tile_rim_a(1));
         self.fb.draw_circle_aa(
-            (cx + pad + 20) as isize * 2,
-            (y_row1 + tile_h / 2) as isize * 2,
-            24,
+            (cx + pad + 19) as isize * 2,
+            (y_row1 + 23) as isize * 2,
+            23,
             if net_up { pal.accent } else { pal.surface_alt },
         );
         self.fb.draw_ring_aa(
-            (cx + pad + 20) as isize * 2,
-            (y_row1 + tile_h / 2) as isize * 2,
-            24,
-            22,
+            (cx + pad + 19) as isize * 2,
+            (y_row1 + 23) as isize * 2,
+            23,
+            21,
             color::WHITE,
             42,
         );
         icons::draw_wifi_icon(
             &mut self.fb,
-            cx + pad + 14,
-            y_row1 + tile_h / 2 - 5,
+            cx + pad + 13,
+            y_row1 + 18,
             true,
             color::WHITE,
         );
-        self.fb.draw_str_clipped(
-            cx + pad + 38,
-            y_row1 + 12,
-            half_w.saturating_sub(44),
+        ttf::draw_str(
+            &mut self.fb,
+            cx + pad + 37,
+            y_row1 + 9,
             i18n::tr("Wi-Fi", "网络"),
+            12,
             pal.text_primary,
-            None,
+            half_w.saturating_sub(42),
         );
-        self.fb.draw_str_clipped(
-            cx + pad + 38,
-            y_row1 + 29,
-            half_w.saturating_sub(44),
+        ttf::draw_str(
+            &mut self.fb,
+            cx + pad + 37,
+            y_row1 + 25,
             &net_ip,
+            10,
             pal.text_muted,
-            None,
+            half_w.saturating_sub(42),
         );
 
-        // Tile 1 (Top-Right): HTTP :8080 Sandbox API Toggle
+        // Row 1 Right (zone 2): HTTP :8080 Sandbox API Toggle
         let api_on = httpd::is_enabled();
-        let rx_t = cx + pad + half_w + gap;
-        self.fb.fill_rounded_rect_alpha(rx_t, y_row1, half_w, tile_h, 10, card_col, card_alpha);
-        self.fb.draw_rounded_rect_outline_alpha(rx_t, y_row1, half_w, tile_h, 10, color::WHITE, card_rim);
+        self.fb
+            .fill_rounded_rect_alpha(rx_t, y_row1, half_w, 46, 10, card_col, tile_bg_a(2));
+        self.fb
+            .draw_rounded_rect_outline_alpha(rx_t, y_row1, half_w, 46, 10, color::WHITE, tile_rim_a(2));
         self.fb.draw_circle_aa(
-            (rx_t + 20) as isize * 2,
-            (y_row1 + tile_h / 2) as isize * 2,
-            24,
+            (rx_t + 19) as isize * 2,
+            (y_row1 + 23) as isize * 2,
+            23,
             if api_on { color::DOT_GREEN } else { pal.surface_alt },
         );
         self.fb.draw_ring_aa(
-            (rx_t + 20) as isize * 2,
-            (y_row1 + tile_h / 2) as isize * 2,
-            24,
-            22,
+            (rx_t + 19) as isize * 2,
+            (y_row1 + 23) as isize * 2,
+            23,
+            21,
             color::WHITE,
             42,
         );
-        draw_cc_broadcast_glyph(&mut self.fb, rx_t + 20, y_row1 + tile_h / 2, color::WHITE);
-        self.fb.draw_str_clipped(
-            rx_t + 38,
-            y_row1 + 12,
-            half_w.saturating_sub(44),
+        draw_cc_broadcast_glyph(&mut self.fb, rx_t + 19, y_row1 + 23, color::WHITE);
+        ttf::draw_str(
+            &mut self.fb,
+            rx_t + 37,
+            y_row1 + 9,
             i18n::tr("HTTP API", "沙箱服务"),
+            12,
             pal.text_primary,
-            None,
+            half_w.saturating_sub(42),
         );
-        self.fb.draw_str_clipped(
-            rx_t + 38,
-            y_row1 + 29,
-            half_w.saturating_sub(44),
-            if api_on { i18n::tr("Active :8080", "运行 :8080") } else { i18n::tr("Standby", "待机中") },
+        ttf::draw_str(
+            &mut self.fb,
+            rx_t + 37,
+            y_row1 + 25,
+            if api_on {
+                i18n::tr("Active :8080", "运行 :8080")
+            } else {
+                i18n::tr("Standby", "待机中")
+            },
+            10,
             if api_on { color::TERM_GREEN } else { pal.text_muted },
-            None,
+            half_w.saturating_sub(42),
         );
 
-        // Tile 2 (Mid-Left): Language Toggle
-        self.fb.fill_rounded_rect_alpha(cx + pad, y_row2, half_w, tile_h, 10, card_col, card_alpha);
-        self.fb.draw_rounded_rect_outline_alpha(cx + pad, y_row2, half_w, tile_h, 10, color::WHITE, card_rim);
+        // Row 2 Left (zone 3): Night Shift Warm Display Toggle
+        let ns_amber = Color::rgb(255, 149, 0);
+        self.fb
+            .fill_rounded_rect_alpha(cx + pad, y_row2, half_w, 46, 10, card_col, tile_bg_a(3));
+        self.fb.draw_rounded_rect_outline_alpha(
+            cx + pad,
+            y_row2,
+            half_w,
+            46,
+            10,
+            if self.night_shift_on { ns_amber } else { color::WHITE },
+            if self.night_shift_on { 185 } else { tile_rim_a(3) },
+        );
         self.fb.draw_circle_aa(
-            (cx + pad + 20) as isize * 2,
-            (y_row2 + tile_h / 2) as isize * 2,
-            24,
+            (cx + pad + 19) as isize * 2,
+            (y_row2 + 23) as isize * 2,
+            23,
+            if self.night_shift_on { ns_amber } else { pal.surface_alt },
+        );
+        self.fb.draw_ring_aa(
+            (cx + pad + 19) as isize * 2,
+            (y_row2 + 23) as isize * 2,
+            23,
+            21,
+            color::WHITE,
+            46,
+        );
+        icons::draw_nightshift_icon_aa(
+            &mut self.fb,
+            cx + pad + 12,
+            y_row2 + 16,
+            14,
+            color::WHITE,
+        );
+        ttf::draw_str(
+            &mut self.fb,
+            cx + pad + 37,
+            y_row2 + 9,
+            i18n::tr("Night Shift", "夜览护眼"),
+            12,
+            pal.text_primary,
+            half_w.saturating_sub(42),
+        );
+        ttf::draw_str(
+            &mut self.fb,
+            cx + pad + 37,
+            y_row2 + 25,
+            if self.night_shift_on {
+                i18n::tr("Warm On", "暖色已开")
+            } else {
+                i18n::tr("Off", "已关闭")
+            },
+            10,
+            if self.night_shift_on { ns_amber } else { pal.text_muted },
+            half_w.saturating_sub(42),
+        );
+
+        // Row 2 Right (zone 4): Focus / Do Not Disturb Toggle
+        let dnd_indigo = Color::rgb(138, 92, 246);
+        self.fb
+            .fill_rounded_rect_alpha(rx_t, y_row2, half_w, 46, 10, card_col, tile_bg_a(4));
+        self.fb.draw_rounded_rect_outline_alpha(
+            rx_t,
+            y_row2,
+            half_w,
+            46,
+            10,
+            if self.focus_dnd_on { dnd_indigo } else { color::WHITE },
+            if self.focus_dnd_on { 190 } else { tile_rim_a(4) },
+        );
+        self.fb.draw_circle_aa(
+            (rx_t + 19) as isize * 2,
+            (y_row2 + 23) as isize * 2,
+            23,
+            if self.focus_dnd_on { dnd_indigo } else { pal.surface_alt },
+        );
+        self.fb.draw_ring_aa(
+            (rx_t + 19) as isize * 2,
+            (y_row2 + 23) as isize * 2,
+            23,
+            21,
+            color::WHITE,
+            46,
+        );
+        icons::draw_moon_icon_aa(&mut self.fb, rx_t + 12, y_row2 + 16, 14, color::WHITE);
+        ttf::draw_str(
+            &mut self.fb,
+            rx_t + 37,
+            y_row2 + 9,
+            i18n::tr("Focus", "专注勿扰"),
+            12,
+            pal.text_primary,
+            half_w.saturating_sub(42),
+        );
+        ttf::draw_str(
+            &mut self.fb,
+            rx_t + 37,
+            y_row2 + 25,
+            if self.focus_dnd_on {
+                i18n::tr("Do Not Disturb", "勿扰已开")
+            } else {
+                i18n::tr("Off", "已关闭")
+            },
+            10,
+            if self.focus_dnd_on { dnd_indigo } else { pal.text_muted },
+            half_w.saturating_sub(42),
+        );
+
+        // Row 3 Left (zone 5): Language Toggle
+        self.fb
+            .fill_rounded_rect_alpha(cx + pad, y_row3, half_w, 44, 10, card_col, tile_bg_a(5));
+        self.fb
+            .draw_rounded_rect_outline_alpha(cx + pad, y_row3, half_w, 44, 10, color::WHITE, tile_rim_a(5));
+        self.fb.draw_circle_aa(
+            (cx + pad + 19) as isize * 2,
+            (y_row3 + 22) as isize * 2,
+            22,
             Color::rgb(99, 102, 241),
         );
         self.fb.draw_ring_aa(
-            (cx + pad + 20) as isize * 2,
-            (y_row2 + tile_h / 2) as isize * 2,
-            24,
+            (cx + pad + 19) as isize * 2,
+            (y_row3 + 22) as isize * 2,
             22,
+            20,
             color::WHITE,
             42,
         );
-        draw_cc_globe_glyph(&mut self.fb, cx + pad + 20, y_row2 + tile_h / 2, color::WHITE);
-        self.fb.draw_str_clipped(
-            cx + pad + 38,
-            y_row2 + 12,
-            half_w.saturating_sub(44),
+        draw_cc_globe_glyph(&mut self.fb, cx + pad + 19, y_row3 + 22, color::WHITE);
+        ttf::draw_str(
+            &mut self.fb,
+            cx + pad + 37,
+            y_row3 + 8,
             i18n::tr("Language", "系统语言"),
+            12,
             pal.text_primary,
-            None,
+            half_w.saturating_sub(42),
         );
-        self.fb.draw_str_clipped(
-            cx + pad + 38,
-            y_row2 + 29,
-            half_w.saturating_sub(44),
+        ttf::draw_str(
+            &mut self.fb,
+            cx + pad + 37,
+            y_row3 + 24,
             i18n::tr("English", "简体中文"),
+            10,
             pal.accent_bright,
-            None,
+            half_w.saturating_sub(42),
         );
 
-        // Tile 3 (Mid-Right): Appearance Theme Switcher
-        self.fb.fill_rounded_rect_alpha(rx_t, y_row2, half_w, tile_h, 10, card_col, card_alpha);
-        self.fb.draw_rounded_rect_outline_alpha(rx_t, y_row2, half_w, tile_h, 10, color::WHITE, card_rim);
+        // Row 3 Right (zone 6): Appearance Theme Switcher
+        self.fb
+            .fill_rounded_rect_alpha(rx_t, y_row3, half_w, 44, 10, card_col, tile_bg_a(6));
+        self.fb
+            .draw_rounded_rect_outline_alpha(rx_t, y_row3, half_w, 44, 10, color::WHITE, tile_rim_a(6));
         self.fb.draw_circle_aa(
-            (rx_t + 20) as isize * 2,
-            (y_row2 + tile_h / 2) as isize * 2,
-            24,
+            (rx_t + 19) as isize * 2,
+            (y_row3 + 22) as isize * 2,
+            22,
             pal.accent,
         );
         self.fb.draw_ring_aa(
-            (rx_t + 20) as isize * 2,
-            (y_row2 + tile_h / 2) as isize * 2,
-            24,
+            (rx_t + 19) as isize * 2,
+            (y_row3 + 22) as isize * 2,
             22,
+            20,
             color::WHITE,
             42,
         );
         draw_cc_theme_glyph(
             &mut self.fb,
-            rx_t + 20,
-            y_row2 + tile_h / 2,
+            rx_t + 19,
+            y_row3 + 22,
             is_light,
             pal.accent,
             color::WHITE,
         );
-        self.fb.draw_str_clipped(
-            rx_t + 38,
-            y_row2 + 12,
-            half_w.saturating_sub(44),
+        ttf::draw_str(
+            &mut self.fb,
+            rx_t + 37,
+            y_row3 + 8,
             i18n::tr("Theme", "外观主题"),
+            12,
             pal.text_primary,
-            None,
+            half_w.saturating_sub(42),
         );
-        self.fb.draw_str_clipped(
-            rx_t + 38,
-            y_row2 + 29,
-            half_w.saturating_sub(44),
+        ttf::draw_str(
+            &mut self.fb,
+            rx_t + 37,
+            y_row3 + 24,
             self.theme.name(),
+            10,
             pal.text_muted,
-            None,
+            half_w.saturating_sub(42),
         );
 
-        // Row 3: Apple Device Form-Factor Segmented Switcher (Mac | iPad | iPhone)
-        let y_dev = y_row2 + tile_h + gap;
-        let dev_h = 32usize;
-        let full_w = cw.saturating_sub(pad * 2);
-        self.fb.fill_rounded_rect_alpha(cx + pad, y_dev, full_w, dev_h, 10, card_col, card_alpha);
-        self.fb.draw_rounded_rect_outline_alpha(cx + pad, y_dev, full_w, dev_h, 10, color::WHITE, card_rim);
+        // Row 4: Apple Device Form-Factor Segmented Switcher (Mac | iPad | iPhone)
+        let y_dev = y_row3 + 44 + gap;
+        let dev_h = 30usize;
+        self.fb
+            .fill_rounded_rect_alpha(cx + pad, y_dev, full_w, dev_h, 10, card_col, card_alpha);
+        self.fb
+            .draw_rounded_rect_outline_alpha(cx + pad, y_dev, full_w, dev_h, 10, color::WHITE, card_rim);
         let dev_items = [
             (UiPluginId::MacOs, "Mac"),
             (UiPluginId::IpadOs, "iPad"),
@@ -5733,48 +6241,63 @@ impl DesktopState {
         for (i, &(pid, lbl)) in dev_items.iter().enumerate() {
             let bx = cx + pad + 4 + i * (d_seg + 4);
             let sel = self.ui_plugin == pid;
+            let seg_hov = !sel && hov_zone == (10 + i as u8);
             if sel {
-                self.fb.fill_rounded_rect(bx, y_dev + 4, d_seg, dev_h - 8, 7, pal.accent);
+                self.fb.fill_rounded_rect(bx, y_dev + 3, d_seg, dev_h - 6, 7, pal.accent);
+            } else if seg_hov {
+                self.fb.fill_rounded_rect_alpha(
+                    bx,
+                    y_dev + 3,
+                    d_seg,
+                    dev_h - 6,
+                    7,
+                    color::WHITE,
+                    if is_light { 120 } else { 36 },
+                );
             }
-            self.fb.draw_str_centered(
+            draw_ttf_centered(
+                &mut self.fb,
                 bx,
-                y_dev + 12,
+                y_dev + 8,
                 d_seg,
                 lbl,
+                12,
                 if sel { color::WHITE } else { pal.text_primary },
-                None,
             );
         }
 
-        // Row 4: Live Intel HDA Master Volume Apple Slider
+        // Row 5: Live Intel HDA Master Volume Apple Slider
         let y_vol = y_dev + dev_h + gap;
-        let vol_h = 32usize;
+        let vol_h = 30usize;
         let (vol_pct, muted, _) = audio::mixer_state();
         let (lmx, lmy) = self.last_mouse_pos;
-        self.fb.fill_rounded_rect_alpha(cx + pad, y_vol, full_w, vol_h, 10, card_col, card_alpha);
-        self.fb.draw_rounded_rect_outline_alpha(cx + pad, y_vol, full_w, vol_h, 10, color::WHITE, card_rim);
+        self.fb
+            .fill_rounded_rect_alpha(cx + pad, y_vol, full_w, vol_h, 10, card_col, tile_bg_a(15));
+        self.fb
+            .draw_rounded_rect_outline_alpha(cx + pad, y_vol, full_w, vol_h, 10, color::WHITE, tile_rim_a(15));
         draw_cc_speaker_glyph(
             &mut self.fb,
-            cx + pad + 12,
+            cx + pad + 13,
             y_vol + vol_h / 2,
             muted,
             pal.text_primary,
         );
-        self.fb.draw_str_clipped(
-            cx + pad + 22,
-            y_vol + 11,
-            28,
+        ttf::draw_str(
+            &mut self.fb,
+            cx + pad + 25,
+            y_vol + 8,
             i18n::tr("Vol", "音量"),
+            11,
             pal.text_primary,
-            None,
+            34,
         );
-        let bar_x = cx + pad + 52;
-        let bar_w = full_w.saturating_sub(100);
+        let bar_x = cx + pad + 62;
+        let bar_w = full_w.saturating_sub(110).max(40);
         let vol_hov = self.cc_drag_slider == Some(0)
             || (lmx >= bar_x && lmx < bar_x + bar_w && lmy >= y_vol && lmy < y_vol + vol_h);
         self.fb.draw_apple_slider(
             bar_x,
-            y_vol + 9,
+            y_vol + 8,
             bar_w,
             if muted { 0 } else { vol_pct },
             pal.accent_bright,
@@ -5786,23 +6309,26 @@ impl DesktopState {
         } else {
             format!("{}%", vol_pct)
         };
-        self.fb.draw_str_clipped(
+        ttf::draw_str(
+            &mut self.fb,
             bar_x + bar_w + 8,
-            y_vol + 11,
-            36,
+            y_vol + 8,
             &vol_lbl,
+            11,
             pal.text_muted,
-            None,
+            38,
         );
 
-        // Row 5: Live Global Display Brightness Apple Slider
+        // Row 6: Live Global Display Brightness Apple Slider
         let y_lum = y_vol + vol_h + 6;
-        let lum_h = 32usize;
-        self.fb.fill_rounded_rect_alpha(cx + pad, y_lum, full_w, lum_h, 10, card_col, card_alpha);
-        self.fb.draw_rounded_rect_outline_alpha(cx + pad, y_lum, full_w, lum_h, 10, color::WHITE, card_rim);
+        let lum_h = 30usize;
+        self.fb
+            .fill_rounded_rect_alpha(cx + pad, y_lum, full_w, lum_h, 10, card_col, tile_bg_a(16));
+        self.fb
+            .draw_rounded_rect_outline_alpha(cx + pad, y_lum, full_w, lum_h, 10, color::WHITE, tile_rim_a(16));
         draw_cc_sun_glyph(
             &mut self.fb,
-            cx + pad + 12,
+            cx + pad + 13,
             y_lum + lum_h / 2,
             if is_light {
                 Color::rgb(217, 138, 12)
@@ -5810,20 +6336,21 @@ impl DesktopState {
                 Color::rgb(250, 198, 24)
             },
         );
-        self.fb.draw_str_clipped(
-            cx + pad + 22,
-            y_lum + 11,
-            28,
+        ttf::draw_str(
+            &mut self.fb,
+            cx + pad + 25,
+            y_lum + 8,
             i18n::tr("Lum", "亮度"),
+            11,
             pal.text_primary,
-            None,
+            34,
         );
         let lum_norm = (((self.brightness_pct.clamp(40, 100) - 40) as usize * 100) / 60).min(100) as u8;
         let lum_hov = self.cc_drag_slider == Some(1)
             || (lmx >= bar_x && lmx < bar_x + bar_w && lmy >= y_lum && lmy < y_lum + lum_h);
         self.fb.draw_apple_slider(
             bar_x,
-            y_lum + 9,
+            y_lum + 8,
             bar_w,
             lum_norm,
             Color::rgb(250, 198, 24),
@@ -5831,67 +6358,124 @@ impl DesktopState {
             !is_light,
         );
         let lum_lbl = format!("{}%", self.brightness_pct);
-        self.fb.draw_str_clipped(
+        ttf::draw_str(
+            &mut self.fb,
             bar_x + bar_w + 8,
-            y_lum + 11,
-            36,
+            y_lum + 8,
             &lum_lbl,
+            11,
             pal.text_muted,
-            None,
+            38,
         );
 
-        // Row 6: Live Bilinear Wallpaper Preview Card
+        // Row 7: Inline 6-Swatch Live Studio Wallpaper Quick-Picker
         let y_wall = y_lum + lum_h + gap;
-        let wall_h = 50usize;
-        self.fb.fill_rounded_rect_alpha(cx + pad, y_wall, full_w, wall_h, 10, card_col, card_alpha);
-        self.fb.draw_rounded_rect_outline_alpha(cx + pad, y_wall, full_w, wall_h, 10, color::WHITE, card_rim);
-        if !wallpaper::render_thumbnail(&mut self.fb, cx + pad + 8, y_wall + 8, 56, 36) {
+        let wall_h = 66usize;
+        self.fb
+            .fill_rounded_rect_alpha(cx + pad, y_wall, full_w, wall_h, 10, card_col, card_alpha);
+        self.fb
+            .draw_rounded_rect_outline_alpha(cx + pad, y_wall, full_w, wall_h, 10, color::WHITE, card_rim);
+        let wp = wallpaper::info();
+        if !wallpaper::render_thumbnail(&mut self.fb, cx + pad + 10, y_wall + 6, 22, 13) {
             self.fb.fill_rounded_gradient_v(
-                cx + pad + 8,
-                y_wall + 8,
-                56,
-                36,
-                5,
+                cx + pad + 10,
+                y_wall + 6,
+                22,
+                13,
+                3,
                 pal.desktop_top,
                 pal.desktop_bottom,
             );
         }
-        self.fb.draw_rounded_rect_outline_alpha(cx + pad + 8, y_wall + 8, 56, 36, 4, color::WHITE, 96);
-        let wp = wallpaper::info();
-        let is_4k = wp.is_image && wp.src_width >= 3840 && wp.src_height >= 2160;
-        let wp_title = if is_4k {
-            i18n::tr("Wallpaper 4K", "桌面壁纸 4K")
-        } else {
-            i18n::tr("Wallpaper", "桌面壁纸")
-        };
-        let wp_short = if wp.is_image {
-            format!("{} {}x{}", wp.format, wp.src_width, wp.src_height)
+        self.fb
+            .draw_rounded_rect_outline_alpha(cx + pad + 10, y_wall + 6, 22, 13, 3, color::WHITE, 110);
+        let wp_title = i18n::tr("Wallpaper", "桌面壁纸");
+        let wp_meta = if wp.is_image {
+            format!("{} {}×{}", wp.format, wp.src_width, wp.src_height)
         } else {
             String::from("Gradient")
         };
-        self.fb.draw_str_clipped(
-            cx + pad + 72,
-            y_wall + 12,
-            full_w.saturating_sub(142),
+        ttf::draw_str(
+            &mut self.fb,
+            cx + pad + 38,
+            y_wall + 6,
             wp_title,
+            11,
             pal.text_primary,
-            None,
+            96,
         );
-        self.fb.draw_str_clipped(
-            cx + pad + 72,
-            y_wall + 29,
-            full_w.saturating_sub(142),
-            &wp_short,
+        let meta_w = ttf::text_width_px(&wp_meta, 10).min(140);
+        ttf::draw_str(
+            &mut self.fb,
+            cx + pad + full_w.saturating_sub(meta_w + 10),
+            y_wall + 7,
+            &wp_meta,
+            10,
             pal.text_muted,
-            None,
+            meta_w + 4,
         );
-        let next_bx = cx + pad + full_w - 60;
-        self.fb.fill_rounded_rect(next_bx, y_wall + 15, 52, 22, 6, pal.accent);
-        self.fb.draw_str_centered(next_bx, y_wall + 22, 52, i18n::tr("Next", "切换"), color::WHITE, None);
 
-        // Row 4: Graphical Window Tiling + Launchpad Pill
-        let y_tile = y_wall + wall_h + gap + 2;
-        let tile_h2 = 42usize;
+        let sw_w = (full_w.saturating_sub(16 + 25)) / 6;
+        let strip_w = sw_w * 6 + 25;
+        let start_x = cx + pad + full_w.saturating_sub(strip_w) / 2;
+        let sw_y = y_wall + 24;
+        let sw_h = 34usize;
+        for (i, &preset) in CC_WALL_SWATCHES.iter().enumerate() {
+            let sx = start_x + i * (sw_w + 5);
+            let active = cc_swatch_is_active(&wp.source, preset);
+            let sw_hov = hov_zone == (20 + i as u8);
+            wallpaper::render_preset_swatch(&mut self.fb, preset, sx, sw_y, sw_w, sw_h);
+            if active {
+                self.fb.draw_rounded_rect_outline_alpha(
+                    sx.saturating_sub(1),
+                    sw_y.saturating_sub(1),
+                    sw_w + 2,
+                    sw_h + 2,
+                    6,
+                    pal.accent_bright,
+                    250,
+                );
+                self.fb
+                    .draw_rounded_rect_outline_alpha(sx, sw_y, sw_w, sw_h, 5, pal.accent, 235);
+                let chk_cx = sx + sw_w.saturating_sub(8);
+                let chk_cy = sw_y + sw_h.saturating_sub(8);
+                self.fb.draw_circle_aa(
+                    chk_cx as isize * 2,
+                    chk_cy as isize * 2,
+                    12,
+                    pal.accent,
+                );
+                self.fb.draw_ring_aa(
+                    chk_cx as isize * 2,
+                    chk_cy as isize * 2,
+                    12,
+                    10,
+                    color::WHITE,
+                    180,
+                );
+                icons::draw_check_icon_aa(
+                    &mut self.fb,
+                    chk_cx.saturating_sub(5),
+                    chk_cy.saturating_sub(5),
+                    10,
+                    color::WHITE,
+                );
+            } else {
+                self.fb.draw_rounded_rect_outline_alpha(
+                    sx,
+                    sw_y,
+                    sw_w,
+                    sw_h,
+                    5,
+                    color::WHITE,
+                    if sw_hov { 215 } else { 88 },
+                );
+            }
+        }
+
+        // Row 8: Graphical Window Tiling + Launchpad Pill
+        let y_tile = y_wall + wall_h + gap;
+        let tile_h2 = 40usize;
         let seg_w = (full_w.saturating_sub(68)) / 3;
         let t_lbls = [
             i18n::tr("Left", "左半"),
@@ -5900,19 +6484,29 @@ impl DesktopState {
         ];
         for (i, lbl) in t_lbls.iter().enumerate() {
             let bx = cx + pad + i * (seg_w + 4);
-            self.fb.fill_rounded_rect_alpha(bx, y_tile, seg_w, tile_h2, 9, card_col, card_alpha);
-            self.fb.draw_rounded_rect_outline_alpha(bx, y_tile, seg_w, tile_h2, 9, color::WHITE, card_rim);
-            icons::draw_tile_mini_icon(&mut self.fb, bx + seg_w.saturating_sub(14) / 2, y_tile + 7, i as u8, pal.accent_bright);
-            self.fb.draw_str_centered(bx, y_tile + 24, seg_w, lbl, pal.text_primary, None);
+            let tz = 30 + i as u8;
+            self.fb
+                .fill_rounded_rect_alpha(bx, y_tile, seg_w, tile_h2, 9, card_col, tile_bg_a(tz));
+            self.fb
+                .draw_rounded_rect_outline_alpha(bx, y_tile, seg_w, tile_h2, 9, color::WHITE, tile_rim_a(tz));
+            icons::draw_tile_mini_icon(
+                &mut self.fb,
+                bx + seg_w.saturating_sub(14) / 2,
+                y_tile + 6,
+                i as u8,
+                pal.accent_bright,
+            );
+            draw_ttf_centered(&mut self.fb, bx, y_tile + 22, seg_w, lbl, 11, pal.text_primary);
         }
-        let lp_x = cx + pad + full_w - 58;
-        self.fb.fill_rounded_rect(lp_x, y_tile, 58, tile_h2, 9, pal.accent);
-        self.fb.draw_str_centered(lp_x, y_tile + 11, 58, i18n::tr("Apps", "启动台"), color::WHITE, None);
-        self.fb.draw_str_centered(lp_x, y_tile + 26, 58, "F5", color::WHITE, None);
+        let lp_x = cx + pad + full_w.saturating_sub(58);
+        let lp_bg = if hov_zone == 33 { pal.accent_bright } else { pal.accent };
+        self.fb.fill_rounded_rect(lp_x, y_tile, 58, tile_h2, 9, lp_bg);
+        draw_ttf_centered(&mut self.fb, lp_x, y_tile + 7, 58, i18n::tr("Apps", "启动台"), 11, color::WHITE);
+        draw_ttf_centered(&mut self.fb, lp_x, y_tile + 23, 58, "F5", 10, Color::rgb(224, 240, 255));
 
-        // Row 8: Touch & Ecosystem Utilities (Touch KB | Super Device | Notifs | Lock)
+        // Row 9: Touch & Ecosystem Utilities (Touch KB | Super Device | Notifs | Lock)
         let y_util = y_tile + tile_h2 + 6;
-        let util_h = 26usize;
+        let util_h = 28usize;
         let u_seg = (full_w.saturating_sub(12)) / 4;
         let u_lbls = [
             (if self.vkb.visible { i18n::tr("KB", "键盘") } else { i18n::tr("KB", "软键盘") }, self.vkb.visible),
@@ -5922,20 +6516,22 @@ impl DesktopState {
         ];
         for (i, &(lbl, active)) in u_lbls.iter().enumerate() {
             let bx = cx + pad + i * (u_seg + 4);
+            let uz = 40 + i as u8;
             if active {
                 self.fb.fill_rounded_rect(bx, y_util, u_seg, util_h, 8, pal.accent);
             } else {
-                self.fb.fill_rounded_rect_alpha(bx, y_util, u_seg, util_h, 8, card_col, card_alpha);
-                self.fb.draw_rounded_rect_outline_alpha(bx, y_util, u_seg, util_h, 8, color::WHITE, card_rim);
+                self.fb
+                    .fill_rounded_rect_alpha(bx, y_util, u_seg, util_h, 8, card_col, tile_bg_a(uz));
+                self.fb
+                    .draw_rounded_rect_outline_alpha(bx, y_util, u_seg, util_h, 8, color::WHITE, tile_rim_a(uz));
             }
-            self.fb.draw_str_centered(
-                bx,
-                y_util + 9,
-                u_seg,
-                lbl,
-                if active { color::WHITE } else { pal.text_primary },
-                None,
-            );
+            let fg = if active { color::WHITE } else { pal.text_primary };
+            if i == 3 && u_seg >= 52 {
+                icons::draw_lock_icon_aa(&mut self.fb, bx + 7, y_util + 8, 12, fg);
+                ttf::draw_str(&mut self.fb, bx + 22, y_util + 8, lbl, 11, fg, u_seg.saturating_sub(26));
+            } else {
+                draw_ttf_centered(&mut self.fb, bx, y_util + 8, u_seg, lbl, 11, fg);
+            }
         }
     }
 
@@ -5946,8 +6542,8 @@ impl DesktopState {
         let (cx, _cy, cw, _ch) = self.cc_rect();
         let pad = 10usize;
         let full_w = cw.saturating_sub(pad * 2);
-        let bar_x = cx + pad + 52;
-        let bar_w = full_w.saturating_sub(100).max(1);
+        let bar_x = cx + pad + 62;
+        let bar_w = full_w.saturating_sub(110).max(40);
         let rel = mx.saturating_sub(bar_x).min(bar_w);
         match slider {
             0 => {
@@ -5974,22 +6570,33 @@ impl DesktopState {
     }
 
     fn handle_control_center_click(&mut self, mx: usize, my: usize) -> bool {
+        const CC_WALL_SWATCHES: [&str; 6] = [
+            "sequoia",
+            "silk",
+            "sonoma",
+            "aurora",
+            "ocean",
+            "cupertino",
+        ];
+
         let (cx, cy, cw, ch) = self.cc_rect();
         if mx < cx || mx >= cx + cw || my < cy || my >= cy + ch {
             self.control_center_open = false;
             self.cc_drag_slider = None;
+            self.cc_hover_zone = 0;
             return true;
         }
         let pad = 10usize;
-        let gap = 8usize;
-        let half_w = (cw.saturating_sub(pad * 2 + gap)) / 2;
-        let tile_h = 50usize;
-        let y_row1 = cy + 10;
-        let y_row2 = y_row1 + tile_h + gap;
+        let gap = 7usize;
+        let full_w = cw.saturating_sub(pad * 2);
+        let half_w = (full_w.saturating_sub(gap)) / 2;
         let rx_t = cx + pad + half_w + gap;
+        let y_row1 = cy + 10;
+        let y_row2 = y_row1 + 46 + gap;
+        let y_row3 = y_row2 + 46 + gap;
 
-        // Row 1 left: Wi-Fi / Network Bento Card (DHCP renew or status toast)
-        if my >= y_row1 && my < y_row1 + tile_h && mx >= cx + pad && mx < cx + pad + half_w {
+        // Row 1 left: Wi-Fi / Network Bento Card
+        if my >= y_row1 && my < y_row1 + 46 && mx >= cx + pad && mx < cx + pad + half_w {
             if net::is_up() {
                 let cfg = net::config();
                 let msg = format!(
@@ -6018,12 +6625,25 @@ impl DesktopState {
             return true;
         }
         // Row 1 right: HTTP :8080 toggle
-        if my >= y_row1 && my < y_row1 + tile_h && mx >= rx_t && mx < rx_t + half_w {
+        if my >= y_row1 && my < y_row1 + 46 && mx >= rx_t && mx < rx_t + half_w {
             httpd::set_enabled(!httpd::is_enabled());
             return true;
         }
-        // Row 2 left: Language toggle; right: Theme cycle
-        if my >= y_row2 && my < y_row2 + tile_h {
+        // Row 2 left: Night Shift; right: Focus / Do Not Disturb
+        if my >= y_row2 && my < y_row2 + 46 {
+            if mx >= cx + pad && mx < cx + pad + half_w {
+                let next = !self.night_shift_on;
+                self.set_night_shift(next);
+                return true;
+            }
+            if mx >= rx_t && mx < rx_t + half_w {
+                let next = !self.focus_dnd_on;
+                self.set_focus_dnd(next);
+                return true;
+            }
+        }
+        // Row 3 left: Language toggle; right: Theme cycle
+        if my >= y_row3 && my < y_row3 + 44 {
             if mx >= cx + pad && mx < cx + pad + half_w {
                 i18n::toggle();
                 Self::persist_pref("locale", if i18n::is_zh() { "zh-CN" } else { "en-US" });
@@ -6036,10 +6656,9 @@ impl DesktopState {
                 return true;
             }
         }
-        // Row 3: Device Form-Factor Switcher (Mac | iPad | iPhone)
-        let y_dev = y_row2 + tile_h + gap;
-        let dev_h = 32usize;
-        let full_w = cw.saturating_sub(pad * 2);
+        // Row 4: Device Form-Factor Switcher (Mac | iPad | iPhone)
+        let y_dev = y_row3 + 44 + gap;
+        let dev_h = 30usize;
         if my >= y_dev && my < y_dev + dev_h && mx >= cx + pad && mx < cx + pad + full_w {
             let d_seg = (full_w.saturating_sub(16)) / 3;
             let targets = [UiPluginId::MacOs, UiPluginId::IpadOs, UiPluginId::Ios];
@@ -6052,12 +6671,12 @@ impl DesktopState {
             }
             return true;
         }
-        // Row 4: Intel HDA Volume Slider (click + live drag)
+        // Row 5: Intel HDA Volume Slider (click + live drag)
         let y_vol = y_dev + dev_h + gap;
-        let vol_h = 32usize;
+        let vol_h = 30usize;
         if my >= y_vol && my < y_vol + vol_h && mx >= cx + pad && mx < cx + pad + full_w {
-            let bar_x = cx + pad + 52;
-            let bar_w = full_w.saturating_sub(100).max(1);
+            let bar_x = cx + pad + 62;
+            let bar_w = full_w.saturating_sub(110).max(40);
             if mx < bar_x {
                 let (_, muted, _) = audio::mixer_state();
                 audio::set_muted(!muted);
@@ -6072,12 +6691,12 @@ impl DesktopState {
             self.show_volume_hud();
             return true;
         }
-        // Row 5: Display Brightness Slider (click + live drag)
+        // Row 6: Display Brightness Slider (click + live drag)
         let y_lum = y_vol + vol_h + 6;
-        let lum_h = 32usize;
+        let lum_h = 30usize;
         if my >= y_lum && my < y_lum + lum_h && mx >= cx + pad && mx < cx + pad + full_w {
-            let bar_x = cx + pad + 52;
-            let bar_w = full_w.saturating_sub(100).max(1);
+            let bar_x = cx + pad + 62;
+            let bar_w = full_w.saturating_sub(110).max(40);
             if mx >= bar_x {
                 self.cc_drag_slider = Some(1);
                 let rel = mx.saturating_sub(bar_x).min(bar_w);
@@ -6087,16 +6706,26 @@ impl DesktopState {
             }
             return true;
         }
-        // Row 6: Wallpaper cycle
+        // Row 7: Inline 6-Swatch Wallpaper Quick-Picker
         let y_wall = y_lum + lum_h + gap;
-        let wall_h = 50usize;
+        let wall_h = 66usize;
         if my >= y_wall && my < y_wall + wall_h && mx >= cx + pad && mx < cx + pad + full_w {
+            let sw_w = (full_w.saturating_sub(16 + 25)) / 6;
+            let strip_w = sw_w * 6 + 25;
+            let start_x = cx + pad + full_w.saturating_sub(strip_w) / 2;
+            for (i, &preset) in CC_WALL_SWATCHES.iter().enumerate() {
+                let sx = start_x + i * (sw_w + 5);
+                if mx >= sx && mx < sx + sw_w && my >= y_wall + 20 && my < y_wall + 62 {
+                    let _ = self.set_wallpaper_and_persist(preset);
+                    return true;
+                }
+            }
             let _ = self.cycle_wallpaper_and_persist();
             return true;
         }
-        // Row 7: Tiling + Launchpad
-        let y_tile = y_wall + wall_h + gap + 2;
-        let tile_h2 = 42usize;
+        // Row 8: Tiling + Launchpad
+        let y_tile = y_wall + wall_h + gap;
+        let tile_h2 = 40usize;
         if my >= y_tile && my < y_tile + tile_h2 {
             let seg_w = (full_w.saturating_sub(68)) / 3;
             for i in 0..3usize {
@@ -6104,26 +6733,29 @@ impl DesktopState {
                 if mx >= bx && mx < bx + seg_w {
                     self.tile_active_window(i as u8);
                     self.control_center_open = false;
+                    self.cc_hover_zone = 0;
                     return true;
                 }
             }
-            let lp_x = cx + pad + full_w - 58;
+            let lp_x = cx + pad + full_w.saturating_sub(58);
             if mx >= lp_x && mx < lp_x + 58 {
                 self.control_center_open = false;
+                self.cc_hover_zone = 0;
                 self.launchpad_open = true;
                 crate::serial_println!("[wmos] launchpad open");
                 return true;
             }
         }
-        // Row 8: Touch KB | Super Device | Notification Center | Lock Screen
+        // Row 9: Touch KB | Super Device | Notification Center | Lock Screen
         let y_util = y_tile + tile_h2 + 6;
-        let util_h = 26usize;
+        let util_h = 28usize;
         if my >= y_util && my < y_util + util_h && mx >= cx + pad && mx < cx + pad + full_w {
             let u_seg = (full_w.saturating_sub(12)) / 4;
             let idx = ((mx - (cx + pad)) / (u_seg + 4)).min(3);
             match idx {
                 0 => {
                     self.control_center_open = false;
+                    self.cc_hover_zone = 0;
                     self.vkb.toggle();
                     if self.ui_plugin == UiPluginId::Ios && !self.ios_home_active {
                         let active_idx = self.z_order[WIN_COUNT - 1];
@@ -6133,18 +6765,21 @@ impl DesktopState {
                 }
                 1 => {
                     self.control_center_open = false;
+                    self.cc_hover_zone = 0;
                     self.superdev_open = true;
                     crate::serial_println!("[wmos] superdev hub open=true");
                     return true;
                 }
                 2 => {
                     self.control_center_open = false;
+                    self.cc_hover_zone = 0;
                     self.notif_center_open = true;
                     crate::serial_println!("[wmos] notif center open=true");
                     return true;
                 }
                 _ => {
                     self.control_center_open = false;
+                    self.cc_hover_zone = 0;
                     crate::auth::lock_screen();
                     self.lock_password.clear();
                     self.lock_error = None;
@@ -6228,7 +6863,7 @@ impl DesktopState {
                 let _ = prefs::set_field("microvm_ram_mib", &format!("{}", next));
                 self.notify(
                     i18n::tr("MicroVM Settings", "虚拟机设置"),
-                    &format!("MicroVM RAM -> {} MiB", next),
+                    &format!("MicroVM RAM → {} MiB", next),
                 );
                 SettingsDispatchOutcome::FullRedraw
             }
@@ -6328,6 +6963,16 @@ impl DesktopState {
             SettingsAction::PlayTestChime => {
                 let _ = audio::play_pcm(523, true);
                 SettingsDispatchOutcome::DirtySettings
+            }
+            SettingsAction::ToggleNightShift => {
+                let next = !self.night_shift_on;
+                self.set_night_shift(next);
+                SettingsDispatchOutcome::FullRedraw
+            }
+            SettingsAction::ToggleFocusDnd => {
+                let next = !self.focus_dnd_on;
+                self.set_focus_dnd(next);
+                SettingsDispatchOutcome::FullRedraw
             }
         }
     }
@@ -6454,7 +7099,7 @@ impl DesktopState {
             }
             _ => 7,
         };
-        let body = format!("{} -> {}", from, target);
+        let body = format!("{} → {}", from, target);
         self.notify_app(app_idx, i18n::tr("Continuity Handoff", "跨设备任务流转"), &body);
     }
 
@@ -6735,7 +7380,7 @@ impl DesktopState {
                 rx + pad,
                 list_y + 58,
                 cw,
-                i18n::tr("Run tools/wmos_superdevice.py on PC/Phone -> Click Scan", "在电脑/手机运行 wmos_superdevice.py 后点击下方扫描"),
+                i18n::tr("Run tools/wmos_superdevice.py on PC/Phone → Click Scan", "在电脑/手机运行 wmos_superdevice.py 后点击下方扫描"),
                 Color::rgb(138, 168, 212),
                 None,
             );
@@ -6919,13 +7564,14 @@ impl DesktopState {
             if is_light { 145 } else { 72 },
             true,
         );
-        self.fb.draw_str_centered(
+        draw_ttf_centered(
+            &mut self.fb,
             lx,
-            ly + 14,
+            ly + 12,
             lw,
             i18n::tr("Launchpad (F5 / Esc to Close)", "Launchpad 启动台 (按 F5 或 Esc 关闭)"),
+            13,
             pal.text_primary,
-            None,
         );
 
         let cols = if lw < 420 { 3usize } else if lw < 510 { 4usize } else { 5usize };
@@ -6943,23 +7589,25 @@ impl DesktopState {
             }
             if idx < WIN_COUNT {
                 icons::draw_dock_icon(&mut self.fb, tx, ty, 46, idx);
-                self.fb.draw_str_centered(
+                draw_ttf_centered(
+                    &mut self.fb,
                     lx + 16 + c * cell_w,
-                    ty + 52,
+                    ty + 50,
                     cell_w,
                     self.wins[idx].title,
+                    11,
                     pal.text_primary,
-                    None,
                 );
             } else if let Some((id, name)) = extras.get(idx - WIN_COUNT) {
                 Self::draw_launchpad_extra_icon(&mut self.fb, tx, ty, 46, id);
-                self.fb.draw_str_centered(
+                draw_ttf_centered(
+                    &mut self.fb,
                     lx + 16 + c * cell_w,
-                    ty + 52,
+                    ty + 50,
                     cell_w,
                     name,
+                    11,
                     pal.text_primary,
-                    None,
                 );
             }
         }
@@ -7284,8 +7932,18 @@ impl DesktopState {
             i18n::tr("Volume", "音量")
         };
         let pct_str = if muted { String::from("0%") } else { format!("{}%", vol) };
-        self.fb.draw_str_clipped(hx + 14, hy + 10, 64, lbl, pal.text_primary, None);
-        self.fb.draw_str_clipped(hx + hw.saturating_sub(44), hy + 10, 36, &pct_str, pal.accent_bright, None);
+        draw_cc_speaker_glyph(&mut self.fb, hx + 20, hy + 15, muted, pal.text_primary);
+        ttf::draw_str(&mut self.fb, hx + 34, hy + 8, lbl, 12, pal.text_primary, 96);
+        let pct_w = ttf::text_width_px(&pct_str, 12).min(48);
+        ttf::draw_str(
+            &mut self.fb,
+            hx + hw.saturating_sub(pct_w + 14),
+            hy + 8,
+            &pct_str,
+            12,
+            pal.accent_bright,
+            pct_w + 4,
+        );
 
         let segs = 16usize;
         let bar_x = hx + 14;
@@ -7346,7 +8004,7 @@ impl DesktopState {
         if th <= 34 {
             let rad = (th / 2).min(16);
             if with_shadow {
-                self.fb.draw_soft_shadow(tx, ty, tw, th, rad, 8, 3, 92);
+                self.fb.draw_soft_shadow(tx, ty, tw, th, rad, 8, 3, 108);
             }
             self.fb.draw_glass_panel(
                 tx,
@@ -7355,25 +8013,29 @@ impl DesktopState {
                 th,
                 rad,
                 pal.dock_bg,
-                if is_light { 206 } else { 184 },
+                if is_light { 222 } else { 206 },
                 color::WHITE,
-                if is_light { 92 } else { 42 },
+                if is_light { 126 } else { 64 },
                 true,
             );
-            icons::draw_dock_icon(&mut self.fb, tx + 6, ty + 5, 18, app_idx);
-            let max_text_w = tw.saturating_sub(58);
-            let title_w = ttf::text_width_px(title, 12);
+            let ic_sz = if th <= 26 { 16usize } else { 18usize };
+            let ic_y = ty + th.saturating_sub(ic_sz) / 2;
+            icons::draw_dock_icon(&mut self.fb, tx + 6, ic_y, ic_sz, app_idx);
+            let text_x = tx + 6 + ic_sz + 6;
+            let max_text_w = tw.saturating_sub(ic_sz + 36);
+            let title_y = ty + th.saturating_sub(13) / 2;
+            let title_w = ttf::text_width_px(title, 11);
             ttf::draw_str(
                 &mut self.fb,
-                tx + 30,
-                ty + 7,
+                text_x,
+                title_y,
                 title,
-                12,
+                11,
                 pal.text_primary,
                 max_text_w,
             );
-            let body_x = tx + 30 + title_w + 6;
-            let body_max = (tx + 30 + max_text_w).saturating_sub(body_x);
+            let body_x = text_x + title_w + 5;
+            let body_max = (text_x + max_text_w).saturating_sub(body_x);
             if body_max >= 24 && !body.is_empty() {
                 let mut sep_body = String::with_capacity(body.len() + 4);
                 sep_body.push_str("· ");
@@ -7381,22 +8043,22 @@ impl DesktopState {
                 ttf::draw_str(
                     &mut self.fb,
                     body_x,
-                    ty + 8,
+                    title_y,
                     &sep_body,
                     11,
                     pal.text_muted,
                     body_max,
                 );
             }
-            let cx = tx + tw.saturating_sub(14);
+            let cx = tx + tw.saturating_sub(12);
             let cy = ty + th / 2;
             self.fb.draw_circle_aa_alpha(
                 cx as isize * 2,
                 cy as isize * 2,
-                12,
+                11,
                 if is_light { Color::rgb(0, 0, 0) } else { color::WHITE },
                 if close_hov {
-                    if is_light { 44 } else { 62 }
+                    if is_light { 44 } else { 64 }
                 } else if is_light {
                     20
                 } else {
@@ -7404,12 +8066,11 @@ impl DesktopState {
                 },
             );
             let x_fg = if close_hov { pal.text_primary } else { pal.text_muted };
-            self.fb.draw_line_aa((cx as i64) - 3, (cy as i64) - 3, (cx as i64) + 3, (cy as i64) + 3, 10, x_fg, 236);
-            self.fb.draw_line_aa((cx as i64) + 3, (cy as i64) - 3, (cx as i64) - 3, (cy as i64) + 3, 10, x_fg, 236);
+            icons::draw_close_x_aa(&mut self.fb, cx, cy, 3, x_fg);
             return;
         }
         if with_shadow {
-            self.fb.draw_soft_shadow(tx, ty, tw, th, 14, 14, 6, 126);
+            self.fb.draw_soft_shadow(tx, ty, tw, th, 14, 16, 7, 148);
         }
         self.fb.draw_glass_panel(
             tx,
@@ -7418,10 +8079,19 @@ impl DesktopState {
             th,
             14,
             pal.dock_bg,
-            if is_light { 196 } else { 172 },
+            if is_light { 228 } else { 216 },
             color::WHITE,
-            if is_light { 86 } else { 34 },
+            if is_light { 145 } else { 78 },
             true,
+        );
+        self.fb.draw_rounded_rect_outline_alpha(
+            tx + 1,
+            ty + 1,
+            tw.saturating_sub(2),
+            th.saturating_sub(2),
+            13,
+            color::WHITE,
+            if is_light { 96 } else { 42 },
         );
         icons::draw_dock_icon(&mut self.fb, tx + 11, ty + 11, 36, app_idx);
         ttf::draw_str(
@@ -7460,8 +8130,7 @@ impl DesktopState {
             },
         );
         let x_fg = if close_hov { pal.text_primary } else { pal.text_muted };
-        self.fb.draw_line_aa((cx as i64) - 3, (cy as i64) - 3, (cx as i64) + 3, (cy as i64) + 3, 10, x_fg, 236);
-        self.fb.draw_line_aa((cx as i64) + 3, (cy as i64) - 3, (cx as i64) - 3, (cy as i64) + 3, 10, x_fg, 236);
+        icons::draw_close_x_aa(&mut self.fb, cx, cy, 3, x_fg);
     }
 
     fn handle_menu_click(&mut self, mx: usize, my: usize) -> bool {
@@ -7515,7 +8184,9 @@ impl DesktopState {
         let active_idx = self.z_order[WIN_COUNT - 1];
         match (mid, idx) {
             // 0: Apple
-            (0, 0) => self.open_and_focus(0),
+            (0, 0) => {
+                self.open_about_modal();
+            }
             (0, 1) => self.open_and_focus(7),
             (0, 2) => self.open_and_focus(6),
             (0, 3) => {
@@ -7651,24 +8322,167 @@ impl DesktopState {
     }
 
     fn spotlight_matches(&self) -> Vec<SpotlightMatch> {
-        let q = self.spotlight_query.to_ascii_lowercase();
+        let raw_q = self.spotlight_query.trim();
+        let q = raw_q.to_ascii_lowercase();
         let mut list = Vec::new();
+
+        // 1. Instant Pure-Integer Live Calculator Hero Match
+        let has_math_trigger = raw_q.starts_with('=')
+            || raw_q.contains("0x")
+            || raw_q.contains("0X")
+            || raw_q
+                .bytes()
+                .any(|b| matches!(b, b'+' | b'-' | b'*' | b'/' | b'%' | b'(' | b')'));
+        if has_math_trigger {
+            if let Some(val) = eval_spotlight_math(raw_q) {
+                let expr_clean = raw_q.strip_prefix('=').unwrap_or(raw_q).trim();
+                let hex_str = if val >= 0 {
+                    format!("0x{:X}", val)
+                } else {
+                    format!("-0x{:X}", val.unsigned_abs())
+                };
+                list.push(SpotlightMatch {
+                    label: format!("= {}", val),
+                    subtitle: format!("{} · {}", hex_str, expr_clean),
+                    section: "CALCULATOR",
+                    kind: "Calc",
+                    score: 5000,
+                    target: SpotlightTarget::CalcResult(val, String::from(expr_clean)),
+                });
+            }
+        }
+
+        // 2. Built-in Applications
         for (idx, &lbl) in TAB_LABELS.iter().enumerate() {
             let full = format!("{} - {}", lbl, self.wins[idx].title);
-            if q.is_empty() || full.to_ascii_lowercase().contains(&q) {
+            let sc = if q.is_empty() {
+                Some(900u32.saturating_sub((idx as u32) * 12))
+            } else {
+                fuzzy_score(self.wins[idx].title, &q)
+                    .max(fuzzy_score(lbl, &q))
+                    .max(fuzzy_score(&full, &q))
+                    .map(|s| s + 120)
+            };
+            if let Some(score) = sc {
+                let status = match self.vis[idx] {
+                    WindowVis::Open => i18n::tr("Running Application", "运行中的应用"),
+                    WindowVis::Minimized => i18n::tr("Minimized Window", "已最小化窗口"),
+                    WindowVis::Closed => i18n::tr("Application", "系统应用"),
+                };
                 list.push(SpotlightMatch {
-                    label: full,
+                    label: String::from(self.wins[idx].title),
+                    subtitle: format!("{} · {}", lbl, status),
+                    section: "APPLICATIONS",
                     kind: "App",
+                    score,
                     target: SpotlightTarget::App(idx),
                 });
             }
         }
+
+        // 3. System Actions (Night Shift, Do Not Disturb, About, Clean Up, Lock, Switch UI, Empty Trash)
+        let actions: [(SpotlightAction, &str, &str, &str); 8] = [
+            (
+                SpotlightAction::ToggleNightShift,
+                i18n::tr("Night Shift", "夜览暖色模式"),
+                if self.night_shift_on {
+                    i18n::tr("Currently On · Click to turn off", "当前已开启 · 点击关闭")
+                } else {
+                    i18n::tr("Warm display glaze for night comfort", "开启柔和暖色护眼显示")
+                },
+                "night shift warm display amber eye care yelan",
+            ),
+            (
+                SpotlightAction::ToggleFocusDnd,
+                i18n::tr("Do Not Disturb", "勿扰专注模式"),
+                if self.focus_dnd_on {
+                    i18n::tr("Focus Active · Toasts silenced", "专注勿扰已开 · 通知横幅静音")
+                } else {
+                    i18n::tr("Silence popup banners while logging history", "静音弹窗横幅，保留通知记录")
+                },
+                "do not disturb focus dnd silent notifications wurao",
+            ),
+            (
+                SpotlightAction::AboutWmos,
+                i18n::tr("About This WMOS", "关于本机 WMOS"),
+                i18n::tr("WMOS Sequoia v73.0.0 hardware & system specs", "查看 WMOS Sequoia v73.0.0 硬件规格"),
+                "about this wmos mac version specs hardware guanyu",
+            ),
+            (
+                SpotlightAction::CleanUpDesktop,
+                i18n::tr("Clean Up Desktop", "整理桌面图标"),
+                i18n::tr("Snap all desktop icons cleanly to grid", "将桌面所有图标对齐网格"),
+                "clean up desktop icons align grid arrange zhengli",
+            ),
+            (
+                SpotlightAction::LockScreen,
+                i18n::tr("Lock Screen", "锁定屏幕"),
+                i18n::tr("Lock active desktop session immediately", "立即锁定当前桌面会话"),
+                "lock screen sleep password security suoping",
+            ),
+            (
+                SpotlightAction::SwitchIpadOs,
+                i18n::tr("Switch to iPadOS", "切换到 iPadOS 模式"),
+                i18n::tr("Stage Manager + Split View tablet shell", "台前调度与分屏平板界面"),
+                "switch to ipados tablet stage manager split",
+            ),
+            (
+                SpotlightAction::SwitchIos,
+                i18n::tr("Switch to iOS", "切换到 iOS 模式"),
+                i18n::tr("iPhone SpringBoard + Dynamic Island shell", "iPhone 灵动岛与主屏幕界面"),
+                "switch to ios iphone springboard mobile",
+            ),
+            (
+                SpotlightAction::EmptyTrash,
+                i18n::tr("Empty Trash", "清空废纸篓"),
+                i18n::tr("Permanently remove items in Desktop Trash", "永久清空废纸篓中的所有项目"),
+                "empty trash bin delete clear feizhilou",
+            ),
+        ];
+        for &(act, label, sub, aliases) in actions.iter() {
+            let sc = if q.is_empty() {
+                if matches!(
+                    act,
+                    SpotlightAction::ToggleNightShift
+                        | SpotlightAction::ToggleFocusDnd
+                        | SpotlightAction::AboutWmos
+                ) {
+                    Some(760)
+                } else {
+                    None
+                }
+            } else {
+                fuzzy_score(label, &q)
+                    .max(fuzzy_score(aliases, &q))
+                    .map(|s| s + 110)
+            };
+            if let Some(score) = sc {
+                list.push(SpotlightMatch {
+                    label: String::from(label),
+                    subtitle: String::from(sub),
+                    section: "ACTIONS",
+                    kind: "Act",
+                    score,
+                    target: SpotlightTarget::Action(act),
+                });
+            }
+        }
+
+        // 4. Installed Packages & Signed .wapp Bundles
         for p in pkg::installed() {
             let full = format!("{} ({})", p.display_name, p.bundle_name);
-            if q.is_empty() || full.to_ascii_lowercase().contains(&q) || p.id.contains(&q) {
+            let sc = if q.is_empty() {
+                None
+            } else {
+                fuzzy_score(&full, &q).max(fuzzy_score(&p.id, &q)).map(|s| s + 60)
+            };
+            if let Some(score) = sc {
                 list.push(SpotlightMatch {
                     label: full,
+                    subtitle: format!("Package · {}", p.id),
+                    section: "PACKAGES",
                     kind: "Pkg",
+                    score,
                     target: SpotlightTarget::Pkg(p.id),
                 });
             }
@@ -7681,78 +8495,139 @@ impl DesktopState {
                 continue;
             }
             let full = format!("{} ({}.wapp)", rec.name, rec.id);
-            if q.is_empty()
-                || full.to_ascii_lowercase().contains(&q)
-                || rec.id.to_ascii_lowercase().contains(&q)
-            {
+            let sc = if q.is_empty() {
+                None
+            } else {
+                fuzzy_score(&full, &q).max(fuzzy_score(&rec.id, &q)).map(|s| s + 60)
+            };
+            if let Some(score) = sc {
                 list.push(SpotlightMatch {
                     label: full,
+                    subtitle: format!("Signed .wapp · {}", rec.id),
+                    section: "PACKAGES",
                     kind: "Pkg",
+                    score,
                     target: SpotlightTarget::Pkg(rec.id),
                 });
             }
         }
-        for &pid in &UiPluginId::ALL {
-            let full = format!("UI: {} ({})", pid.name(), pid.id());
-            if q.is_empty() || full.to_ascii_lowercase().contains(&q) {
-                list.push(SpotlightMatch {
-                    label: full,
-                    kind: "UI ",
-                    target: SpotlightTarget::Ui(pid),
-                });
+
+        // 5. UI Shells
+        if !q.is_empty() {
+            for &pid in &UiPluginId::ALL {
+                let full = format!("UI: {} ({})", pid.name(), pid.id());
+                if let Some(score) = fuzzy_score(&full, &q).max(fuzzy_score(pid.id(), &q)) {
+                    list.push(SpotlightMatch {
+                        label: full,
+                        subtitle: String::from(i18n::tr("Switch Desktop Shell", "切换系统外观壳层")),
+                        section: "SYSTEM",
+                        kind: "UI",
+                        score,
+                        target: SpotlightTarget::Ui(pid),
+                    });
+                }
             }
         }
-        for th in [Theme::Dark, Theme::Light, Theme::Ocean, Theme::Amber] {
-            let full = format!("Theme: {}", th.name());
-            if q.is_empty() || full.to_ascii_lowercase().contains(&q) {
-                list.push(SpotlightMatch {
-                    label: full,
-                    kind: "Thm",
-                    target: SpotlightTarget::Theme(th),
-                });
+
+        // 6. Themes
+        if !q.is_empty() {
+            for th in [Theme::Dark, Theme::Light, Theme::Ocean, Theme::Amber] {
+                let full = format!("Theme: {}", th.name());
+                if let Some(score) = fuzzy_score(&full, &q).max(fuzzy_score(th.name(), &q)) {
+                    list.push(SpotlightMatch {
+                        label: full,
+                        subtitle: String::from(i18n::tr("Appearance Color Theme", "切换系统外观主题")),
+                        section: "THEMES",
+                        kind: "Thm",
+                        score,
+                        target: SpotlightTarget::Theme(th),
+                    });
+                }
             }
         }
+
+        // 7. Wallpapers
         if !q.is_empty() {
             for &preset in &wallpaper::PRESETS {
                 let full = format!("Wallpaper: {}", preset);
-                if full.to_ascii_lowercase().contains(&q) || "wallpaper".contains(&q) {
+                let sc = fuzzy_score(&full, &q)
+                    .max(fuzzy_score(preset, &q))
+                    .max(if "wallpaper".contains(&q) { Some(420) } else { None });
+                if let Some(score) = sc {
                     list.push(SpotlightMatch {
                         label: full,
-                        kind: "BG ",
+                        subtitle: String::from(i18n::tr("Studio Desktop Wallpaper", "工作室级高清壁纸")),
+                        section: "WALLPAPERS",
+                        kind: "BG",
+                        score: score + 30,
                         target: SpotlightTarget::Wallpaper(String::from(preset)),
                     });
                 }
             }
         }
-        for f in fs::list() {
-            if !q.is_empty() && f.name.to_ascii_lowercase().contains(&q) {
-                list.push(SpotlightMatch {
-                    label: f.name.clone(),
-                    kind: "Doc",
-                    target: SpotlightTarget::File(f.name),
-                });
+
+        // 8. Files in RAMFS
+        if !q.is_empty() {
+            for f in fs::list() {
+                if let Some(score) = fuzzy_score(&f.name, &q) {
+                    let assoc = match classify_file_assoc(&f.name) {
+                        FileAssoc::Paint => i18n::tr("Image · Opens in Paint", "图片 · 使用画板打开"),
+                        FileAssoc::Media => i18n::tr("Media · Opens in Player", "媒体 · 使用播放器打开"),
+                        FileAssoc::Chrome => i18n::tr("Web · Opens in Chrome", "网页 · 使用浏览器打开"),
+                        FileAssoc::Notes => i18n::tr("Document · Opens in TextEdit", "文档 · 使用文本编辑打开"),
+                    };
+                    list.push(SpotlightMatch {
+                        label: f.name.clone(),
+                        subtitle: String::from(assoc),
+                        section: "FILES",
+                        kind: "Doc",
+                        score,
+                        target: SpotlightTarget::File(f.name),
+                    });
+                }
             }
         }
-        list.truncate(7);
+
+        list.sort_by(|a, b| b.score.cmp(&a.score));
+        list.truncate(8);
         list
     }
 
     fn spotlight_rect(&self) -> (usize, usize, usize, usize) {
         let w = self.fb.width();
         let h = self.fb.height();
-        let sw = 436usize.min(w.saturating_sub(32));
-        let sh = 218usize.min(h.saturating_sub(64));
+        let sw = 520usize.min(w.saturating_sub(32));
+        let sh = 286usize.min(h.saturating_sub(64));
         let sx = w.saturating_sub(sw) / 2;
         let sy = (h / 5).max(MACOS_MENU_BAR_H + 16);
         (sx, sy, sw, sh)
     }
 
-    fn hit_test_spotlight_row(&self, mx: usize, my: usize) -> Option<usize> {
+    fn spotlight_layout(&self) -> (usize, usize, usize, usize, usize, usize, usize, usize) {
         let (sx, sy, sw, sh) = self.spotlight_rect();
-        if mx < sx + 10 || mx >= sx + sw.saturating_sub(10) || my < sy + 48 || my >= sy + sh {
+        let left_x = sx + 10;
+        let inner_w = sw.saturating_sub(28);
+        let left_w = ((inner_w * 57) / 100).min(285).max(140);
+        let right_x = left_x + left_w + 10;
+        let right_w = (sx + sw).saturating_sub(right_x + 10);
+        (sx, sy, sw, sh, left_x, left_w, right_x, right_w)
+    }
+
+    fn spotlight_action_pill_rect(&self) -> (usize, usize, usize, usize) {
+        let (_sx, sy, _sw, sh, _lx, _lw, right_x, right_w) = self.spotlight_layout();
+        let pw = 112usize.min(right_w.saturating_sub(20));
+        let px = right_x + right_w.saturating_sub(pw) / 2;
+        let py = sy + sh.saturating_sub(42);
+        (px, py, pw, 24)
+    }
+
+    fn hit_test_spotlight_row(&self, mx: usize, my: usize) -> Option<usize> {
+        let (_sx, sy, _sw, sh, left_x, left_w, _rx, _rw) = self.spotlight_layout();
+        let rows_y = sy + 62;
+        if mx < left_x || mx >= left_x + left_w || my < rows_y || my >= sy + sh.saturating_sub(8) {
             return None;
         }
-        let row = (my - (sy + 48)) / 22;
+        let row = (my - rows_y) / 26;
         let count = self.spotlight_matches().len();
         if row < count { Some(row) } else { None }
     }
@@ -7766,7 +8641,12 @@ impl DesktopState {
             self.activate_spotlight_match(row);
             return true;
         }
-        // Click inside search input keeps Spotlight focused
+        let pill = self.spotlight_action_pill_rect();
+        if pt_in_rect(mx, my, pill) && !self.spotlight_matches().is_empty() {
+            self.activate_spotlight_match(self.spotlight_selected);
+            return true;
+        }
+        // Click inside search input or preview pane keeps Spotlight focused
         true
     }
 
@@ -7781,6 +8661,20 @@ impl DesktopState {
         };
         if let Some(chosen) = matches.into_iter().nth(idx) {
             match chosen.target {
+                SpotlightTarget::CalcResult(val, _expr) => {
+                    let ans = format!("{}", val);
+                    clipboard::set(&ans);
+                    let hex_str = if val >= 0 {
+                        format!("0x{:X}", val)
+                    } else {
+                        format!("-0x{:X}", val.unsigned_abs())
+                    };
+                    self.notify_app(
+                        4,
+                        i18n::tr("Spotlight Calculator", "聚焦计算器"),
+                        &format!("{} = {} ({})", i18n::tr("Copied", "已复制"), val, hex_str),
+                    );
+                }
                 SpotlightTarget::App(app_idx) => {
                     if self.ui_plugin == UiPluginId::Terminal && app_idx != 1 {
                         self.set_ui_plugin(UiPluginId::MacOs);
@@ -7789,6 +8683,63 @@ impl DesktopState {
                         self.finder.refresh();
                     }
                     self.open_and_focus(app_idx);
+                }
+                SpotlightTarget::Action(act) => {
+                    match act {
+                        SpotlightAction::ToggleNightShift => {
+                            let next = !self.night_shift_on;
+                            self.set_night_shift(next);
+                            self.notify_app(
+                                7,
+                                i18n::tr("Night Shift", "夜览护眼"),
+                                if next {
+                                    i18n::tr("Warm display glaze enabled", "已开启暖色护眼模式")
+                                } else {
+                                    i18n::tr("Night Shift turned off", "已关闭夜览模式")
+                                },
+                            );
+                        }
+                        SpotlightAction::ToggleFocusDnd => {
+                            let next = !self.focus_dnd_on;
+                            self.set_focus_dnd(next);
+                        }
+                        SpotlightAction::AboutWmos => {
+                            self.open_about_modal();
+                        }
+                        SpotlightAction::CleanUpDesktop => {
+                            let work = plugin::get_plugin(self.ui_plugin)
+                                .work_area(self.fb.width(), self.fb.height());
+                            let max_rows = (work.3.saturating_sub(16) / ICON_CELL_H).max(4);
+                            shortcuts::clean_up_grid(max_rows);
+                            self.notify_app(
+                                2,
+                                i18n::tr("Desktop", "桌面"),
+                                i18n::tr("Icons aligned cleanly to grid", "桌面图标已自动整理对齐"),
+                            );
+                        }
+                        SpotlightAction::LockScreen => {
+                            crate::auth::lock_screen();
+                            self.lock_password.clear();
+                            self.lock_error = None;
+                        }
+                        SpotlightAction::SwitchIpadOs => {
+                            self.set_ui_plugin(UiPluginId::IpadOs);
+                            return;
+                        }
+                        SpotlightAction::SwitchIos => {
+                            self.set_ui_plugin(UiPluginId::Ios);
+                            return;
+                        }
+                        SpotlightAction::EmptyTrash => {
+                            let _ = fs::empty_trash();
+                            self.finder.refresh();
+                            self.notify_app(
+                                2,
+                                i18n::tr("Trash", "废纸篓"),
+                                i18n::tr("Trash emptied", "废纸篓已清空"),
+                            );
+                        }
+                    }
                 }
                 SpotlightTarget::Pkg(id) => {
                     if self.ui_plugin == UiPluginId::Terminal {
@@ -7820,41 +8771,141 @@ impl DesktopState {
         self.redraw_full_with_cursor();
     }
 
-    fn draw_spotlight_overlay(&mut self) {
-        let (sx, sy, sw, sh) = self.spotlight_rect();
+    fn draw_spotlight_target_icon(&mut self, target: &SpotlightTarget, ix: usize, iy: usize, sz: usize) {
         let pal = self.theme.palette();
-        if sw < 180 || sh < 120 {
+        match target {
+            SpotlightTarget::CalcResult(_, _) => {
+                self.fb.fill_rounded_rect(ix, iy, sz, sz, (sz / 4).max(4), Color::rgb(255, 149, 0));
+                self.fb.draw_rounded_rect_outline_alpha(ix, iy, sz, sz, (sz / 4).max(4), color::WHITE, 84);
+                let pad = (sz / 6).max(2);
+                icons::draw_math_icon_aa(&mut self.fb, ix + pad, iy + pad, sz.saturating_sub(pad * 2), color::WHITE);
+            }
+            SpotlightTarget::App(app_idx) => {
+                icons::draw_dock_icon(&mut self.fb, ix, iy, sz, *app_idx);
+            }
+            SpotlightTarget::Pkg(id) => {
+                icons::draw_pkg_icon(&mut self.fb, ix, iy, sz, id);
+            }
+            SpotlightTarget::Action(act) => {
+                let rad = (sz / 4).max(4);
+                let pad = (sz / 6).max(2);
+                let inner = sz.saturating_sub(pad * 2);
+                match act {
+                    SpotlightAction::ToggleNightShift => {
+                        self.fb.fill_rounded_rect(ix, iy, sz, sz, rad, Color::rgb(255, 149, 0));
+                        icons::draw_nightshift_icon_aa(&mut self.fb, ix + pad, iy + pad, inner, color::WHITE);
+                    }
+                    SpotlightAction::ToggleFocusDnd => {
+                        self.fb.fill_rounded_rect(ix, iy, sz, sz, rad, Color::rgb(138, 92, 246));
+                        icons::draw_moon_icon_aa(&mut self.fb, ix + pad, iy + pad, inner, color::WHITE);
+                    }
+                    SpotlightAction::AboutWmos => {
+                        self.fb.fill_rounded_rect(ix, iy, sz, sz, rad, pal.accent);
+                        if sz >= 32 {
+                            icons::draw_wmos_emblem(
+                                &mut self.fb,
+                                ix + sz.saturating_sub(14) / 2,
+                                iy + sz.saturating_sub(16) / 2,
+                                color::WHITE,
+                            );
+                        } else {
+                            icons::draw_wmos_emblem(&mut self.fb, ix + 2, iy + 1, color::WHITE);
+                        }
+                    }
+                    SpotlightAction::CleanUpDesktop => {
+                        icons::draw_dock_icon(&mut self.fb, ix, iy, sz, 2);
+                    }
+                    SpotlightAction::LockScreen => {
+                        self.fb.fill_rounded_rect(ix, iy, sz, sz, rad, Color::rgb(71, 85, 105));
+                        icons::draw_lock_icon_aa(&mut self.fb, ix + pad, iy + pad, inner, color::WHITE);
+                    }
+                    SpotlightAction::SwitchIpadOs | SpotlightAction::SwitchIos => {
+                        icons::draw_dock_icon(&mut self.fb, ix, iy, sz, 7);
+                    }
+                    SpotlightAction::EmptyTrash => {
+                        icons::draw_icon_trash_state(&mut self.fb, ix, iy, sz, fs::trash_count() > 0);
+                    }
+                }
+            }
+            SpotlightTarget::Ui(_) => {
+                icons::draw_dock_icon(&mut self.fb, ix, iy, sz, 7);
+            }
+            SpotlightTarget::Theme(th) => {
+                let tp = th.palette();
+                let rad = (sz / 4).max(4);
+                self.fb.fill_rounded_gradient_v(ix, iy, sz, sz, rad, tp.desktop_top, tp.desktop_bottom);
+                let dot_r = (sz / 3).max(3) as isize;
+                self.fb.draw_circle_aa(
+                    ((ix + sz / 2) as isize) * 2,
+                    ((iy + sz / 2) as isize) * 2,
+                    dot_r,
+                    tp.accent,
+                );
+                self.fb.draw_rounded_rect_outline_alpha(ix, iy, sz, sz, rad, color::WHITE, 110);
+            }
+            SpotlightTarget::Wallpaper(preset) => {
+                let h = if sz <= 20 { 14usize } else { sz * 3 / 4 };
+                let wy = iy + sz.saturating_sub(h) / 2;
+                wallpaper::render_preset_swatch(&mut self.fb, preset, ix, wy, sz, h);
+                self.fb.draw_rounded_rect_outline_alpha(ix, wy, sz, h, 3, color::WHITE, 115);
+            }
+            SpotlightTarget::File(path) => {
+                let app_idx = match classify_file_assoc(path) {
+                    FileAssoc::Paint => 5,
+                    FileAssoc::Media => 11,
+                    FileAssoc::Chrome => 9,
+                    FileAssoc::Notes => 3,
+                };
+                icons::draw_dock_icon(&mut self.fb, ix, iy, sz, app_idx);
+            }
+        }
+    }
+
+    fn draw_spotlight_overlay(&mut self) {
+        let (sx, sy, sw, sh, left_x, left_w, right_x, right_w) = self.spotlight_layout();
+        let pal = self.theme.palette();
+        if sw < 220 || sh < 140 {
             return;
         }
         let is_light = pal.dock_bg.r > 180;
 
-        self.fb.draw_soft_shadow(sx, sy, sw, sh, 14, 16, 7, 134);
+        self.fb.draw_soft_shadow(sx, sy, sw, sh, 16, 20, 9, 148);
         self.fb.draw_glass_panel(
             sx,
             sy,
             sw,
             sh,
-            14,
+            16,
             pal.dock_bg,
-            if is_light { 214 } else { 196 },
+            if is_light { 226 } else { 210 },
             color::WHITE,
-            if is_light { 145 } else { 72 },
+            if is_light { 155 } else { 82 },
             true,
         );
 
+        // Search query bar (keeps exact y = sy+12..sy+40 geometry for `is_in_spotlight_query_bar`)
+        let qx = sx + 12;
+        let qy = sy + 12;
+        let qw = sw.saturating_sub(24);
+        let qh = 28usize;
         self.fb.fill_rounded_rect_alpha(
-            sx + 12,
-            sy + 12,
-            sw - 24,
-            28,
+            qx,
+            qy,
+            qw,
+            qh,
             8,
             if is_light { color::WHITE } else { Color::rgb(0, 0, 0) },
-            if is_light { 208 } else { 120 },
+            if is_light { 222 } else { 128 },
         );
-        self.fb.draw_rounded_rect_outline_alpha(sx + 12, sy + 12, sw - 24, 28, 8, color::WHITE, 46);
+        self.fb.draw_focus_ring_aa(qx, qy, qw, qh, 8, pal.accent);
+        self.fb
+            .draw_rounded_rect_outline_alpha(qx, qy, qw, qh, 8, color::WHITE, if is_light { 145 } else { 58 });
         icons::draw_search_icon(&mut self.fb, sx + 20, sy + 20, pal.text_muted);
         let prompt = if self.spotlight_query.is_empty() {
-            String::from(i18n::tr("Spotlight Search (app/pkg/ui/theme/file)...", "聚焦搜索 (应用 / 软件包 / 主题 / 文件)..."))
+            String::from(i18n::tr(
+                "Spotlight Search (apps, =math, actions, files)...",
+                "聚焦搜索 (应用 / =算式 / 系统动作 / 壁纸 / 文件)...",
+            ))
         } else {
             format!("{}_", self.spotlight_query)
         };
@@ -7863,7 +8914,37 @@ impl DesktopState {
         } else {
             pal.text_primary
         };
-        ttf::draw_str(&mut self.fb, sx + 38, sy + 19, &prompt, 13, prompt_col, sw.saturating_sub(56));
+        ttf::draw_str(
+            &mut self.fb,
+            sx + 38,
+            sy + 19,
+            &prompt,
+            13,
+            prompt_col,
+            qw.saturating_sub(68),
+        );
+        // Subtle `Esc` badge on right side of search bar
+        self.fb.fill_rounded_rect_alpha(
+            qx + qw.saturating_sub(32),
+            qy + 5,
+            26,
+            18,
+            5,
+            if is_light { Color::rgb(0, 0, 0) } else { color::WHITE },
+            if is_light { 18 } else { 26 },
+        );
+        draw_ttf_centered(&mut self.fb, qx + qw.saturating_sub(32), qy + 8, 26, "Esc", 10, pal.text_muted);
+
+        // Horizontal hairline below query bar
+        let sep_col = if is_light { Color::rgb(130, 138, 152) } else { color::WHITE };
+        self.fb.fill_rect_alpha(
+            sx + 10,
+            sy + 45,
+            sw.saturating_sub(20),
+            1,
+            sep_col,
+            if is_light { 48 } else { 32 },
+        );
 
         let matches = self.spotlight_matches();
         let sel = if matches.is_empty() {
@@ -7871,18 +8952,266 @@ impl DesktopState {
         } else {
             self.spotlight_selected.min(matches.len() - 1)
         };
+
+        // Left Pane Section Header
+        let sec_hdr = if let Some(first) = matches.first() {
+            if self.spotlight_query.is_empty() {
+                i18n::tr("TOP HITS", "推荐项目")
+            } else {
+                first.section
+            }
+        } else {
+            i18n::tr("NO RESULTS", "无匹配项")
+        };
+        ttf::draw_str(
+            &mut self.fb,
+            left_x + 6,
+            sy + 49,
+            sec_hdr,
+            10,
+            pal.text_muted,
+            left_w.saturating_sub(12),
+        );
+
+        // Left Pane Result List (with 18px miniature squircle / math / swatch / file icons)
+        let rows_y = sy + 62;
         for (i, m) in matches.iter().enumerate() {
-            let ry = sy + 48 + i * 22;
-            if ry + 18 > sy + sh {
+            let ry = rows_y + i * 26;
+            if ry + 24 > sy + sh.saturating_sub(6) {
                 break;
             }
-            if i == sel {
-                self.fb.fill_rounded_rect(sx + 10, ry, sw - 20, 20, 6, pal.accent);
+            let is_sel = i == sel;
+            if is_sel {
+                self.fb.fill_rounded_rect(left_x, ry, left_w, 24, 7, pal.accent);
             }
-            let fg = if i == sel { color::WHITE } else { pal.text_primary };
-            let line = format!("[{}] {}", m.kind, m.label);
-            ttf::draw_str(&mut self.fb, sx + 18, ry + 3, &line, 12, fg, sw.saturating_sub(36));
+            self.draw_spotlight_target_icon(&m.target, left_x + 6, ry + 3, 18);
+            let fg = if is_sel { color::WHITE } else { pal.text_primary };
+            let tag_col = if is_sel { Color::rgb(225, 240, 255) } else { pal.text_muted };
+            let tag_w = ttf::text_width_px(m.kind, 10).min(34);
+            ttf::draw_str(
+                &mut self.fb,
+                left_x + 30,
+                ry + 6,
+                &m.label,
+                12,
+                fg,
+                left_w.saturating_sub(42 + tag_w),
+            );
+            ttf::draw_str(
+                &mut self.fb,
+                left_x + left_w.saturating_sub(tag_w + 6),
+                ry + 7,
+                m.kind,
+                10,
+                tag_col,
+                tag_w + 4,
+            );
         }
+
+        // Vertical hairline divider between Left Results & Right Quick-Look Preview Pane
+        let div_x = left_x + left_w + 5;
+        self.fb.fill_rect_alpha(
+            div_x,
+            sy + 50,
+            1,
+            sh.saturating_sub(60),
+            sep_col,
+            if is_light { 50 } else { 36 },
+        );
+
+        // Right Pane: Quick-Look Preview Card
+        if right_w >= 110 {
+            let py = sy + 52;
+            let ph = sh.saturating_sub(62);
+            self.fb.fill_rounded_rect_alpha(
+                right_x,
+                py,
+                right_w,
+                ph,
+                11,
+                color::WHITE,
+                if is_light { 128 } else { 18 },
+            );
+            self.fb.draw_rounded_rect_outline_alpha(
+                right_x,
+                py,
+                right_w,
+                ph,
+                11,
+                color::WHITE,
+                if is_light { 140 } else { 36 },
+            );
+
+            if let Some(chosen) = matches.get(sel) {
+                let p_cx = right_x + right_w / 2;
+                let action_lbl = match chosen.target {
+                    SpotlightTarget::CalcResult(val, ref expr) => {
+                        let badge_x = p_cx.saturating_sub(18);
+                        self.draw_spotlight_target_icon(&chosen.target, badge_x, py + 12, 36);
+                        let ans_s = format!("= {}", val);
+                        draw_ttf_centered(&mut self.fb, right_x + 8, py + 58, right_w.saturating_sub(16), &ans_s, 22, pal.text_primary);
+                        let hex_s = if val >= 0 {
+                            format!("0x{:X}", val)
+                        } else {
+                            format!("-0x{:X}", val.unsigned_abs())
+                        };
+                        draw_ttf_centered(&mut self.fb, right_x + 8, py + 88, right_w.saturating_sub(16), &hex_s, 12, pal.accent_bright);
+                        draw_ttf_centered(&mut self.fb, right_x + 8, py + 108, right_w.saturating_sub(16), expr, 11, pal.text_muted);
+                        i18n::tr("↵ Copy", "↵ 复制结果")
+                    }
+                    SpotlightTarget::Wallpaper(ref preset) => {
+                        let tw = 136usize.min(right_w.saturating_sub(24));
+                        let th = 76usize;
+                        let tx = right_x + right_w.saturating_sub(tw) / 2;
+                        wallpaper::render_preset_swatch(&mut self.fb, preset, tx, py + 16, tw, th);
+                        self.fb.draw_rounded_rect_outline_alpha(tx, py + 16, tw, th, 7, color::WHITE, 145);
+                        draw_ttf_centered(&mut self.fb, right_x + 8, py + 102, right_w.saturating_sub(16), preset, 14, pal.text_primary);
+                        draw_ttf_centered(&mut self.fb, right_x + 8, py + 124, right_w.saturating_sub(16), &chosen.subtitle, 11, pal.text_muted);
+                        i18n::tr("↵ Apply", "↵ 设为壁纸")
+                    }
+                    _ => {
+                        let ic_x = p_cx.saturating_sub(24);
+                        self.fb.fill_ellipse_aa(
+                            (p_cx as i64) * 16,
+                            ((py + 66) as i64) * 16,
+                            24 * 16,
+                            48,
+                            Color::rgb(0, 0, 0),
+                            46,
+                        );
+                        self.draw_spotlight_target_icon(&chosen.target, ic_x, py + 18, 48);
+                        draw_ttf_centered(&mut self.fb, right_x + 8, py + 78, right_w.saturating_sub(16), &chosen.label, 14, pal.text_primary);
+                        draw_ttf_centered(&mut self.fb, right_x + 8, py + 100, right_w.saturating_sub(16), &chosen.subtitle, 11, pal.text_muted);
+                        draw_ttf_centered(&mut self.fb, right_x + 8, py + 120, right_w.saturating_sub(16), chosen.section, 10, pal.accent_bright);
+                        match chosen.target {
+                            SpotlightTarget::Action(_) => i18n::tr("↵ Run", "↵ 执行"),
+                            SpotlightTarget::Theme(_) | SpotlightTarget::Ui(_) => i18n::tr("↵ Apply", "↵ 应用"),
+                            _ => i18n::tr("↵ Open", "↵ 打开"),
+                        }
+                    }
+                };
+
+                // Bottom frosted action pill (`↵ Open` / `↵ Copy`)
+                let (ax, ay, aw, ah) = self.spotlight_action_pill_rect();
+                let (lmx, lmy) = self.last_mouse_pos;
+                let pill_hov = pt_in_rect(lmx, lmy, (ax, ay, aw, ah));
+                self.fb.fill_rounded_rect_alpha(
+                    ax,
+                    ay,
+                    aw,
+                    ah,
+                    8,
+                    pal.accent,
+                    if pill_hov { 248 } else { 216 },
+                );
+                self.fb.draw_rounded_rect_outline_alpha(ax, ay, aw, ah, 8, color::WHITE, 96);
+                draw_ttf_centered(&mut self.fb, ax, ay + 6, aw, action_lbl, 11, color::WHITE);
+            } else {
+                draw_ttf_centered(
+                    &mut self.fb,
+                    right_x + 8,
+                    py + ph / 2 - 8,
+                    right_w.saturating_sub(16),
+                    i18n::tr("Type to search or =math", "输入关键词或 =算式"),
+                    11,
+                    pal.text_muted,
+                );
+            }
+        }
+    }
+
+    fn open_about_modal(&mut self) {
+        self.about_modal_open = true;
+        self.about_modal_hover = None;
+        self.menu_open = None;
+        self.hovered_menu_item = None;
+        self.spotlight_open = false;
+        self.control_center_open = false;
+        self.notif_center_open = false;
+        self.launchpad_open = false;
+        self.ctx_menu.dismiss();
+        crate::serial_println!("[wmos] about modal open");
+    }
+
+    fn hit_test_about_modal_btn(&self, mx: usize, my: usize) -> Option<u8> {
+        if !self.about_modal_open {
+            return None;
+        }
+        let (ax, ay, aw, ah) = about_modal_rect(self.fb.width(), self.fb.height());
+        // 0: Close x pill (top-left macOS red traffic close)
+        if mx >= ax + 8 && mx < ax + 30 && my >= ay + 8 && my < ay + 30 {
+            return Some(0);
+        }
+        let btn_y = ay + ah.saturating_sub(40);
+        let btn_h = 26usize;
+        let btn_gap = 10usize;
+        let btn_w = (aw.saturating_sub(36 + btn_gap)) / 2;
+        let b1_x = ax + 18;
+        let b2_x = b1_x + btn_w + btn_gap;
+        if my >= btn_y && my < btn_y + btn_h {
+            if mx >= b1_x && mx < b1_x + btn_w {
+                return Some(1);
+            }
+            if mx >= b2_x && mx < b2_x + btn_w {
+                return Some(2);
+            }
+        }
+        None
+    }
+
+    fn handle_about_modal_click(&mut self, mx: usize, my: usize) -> bool {
+        if !self.about_modal_open {
+            return false;
+        }
+        let (ax, ay, aw, ah) = about_modal_rect(self.fb.width(), self.fb.height());
+        if mx < ax || mx >= ax + aw || my < ay || my >= ay + ah {
+            self.about_modal_open = false;
+            self.about_modal_hover = None;
+            return true;
+        }
+        match self.hit_test_about_modal_btn(mx, my) {
+            Some(0) => {
+                self.about_modal_open = false;
+                self.about_modal_hover = None;
+            }
+            Some(1) => {
+                self.about_modal_open = false;
+                self.about_modal_hover = None;
+                self.open_and_focus(7);
+            }
+            Some(2) => {
+                self.about_modal_open = false;
+                self.about_modal_hover = None;
+                self.open_and_focus(0);
+            }
+            _ => {}
+        }
+        true
+    }
+
+    fn draw_about_modal_overlay(&mut self) {
+        let pstats = pmm::stats();
+        let total_mib = if self.summary.total_ram_bytes > 0 {
+            self.summary.total_ram_bytes / MIB
+        } else {
+            (pstats.total_frames as u64 * PAGE_SIZE) / MIB
+        };
+        let usable_mib = if self.summary.usable_ram_bytes > 0 {
+            self.summary.usable_ram_bytes / MIB
+        } else {
+            (pstats.free_frames as u64 * PAGE_SIZE) / MIB
+        };
+        let w = self.fb.width();
+        let h = self.fb.height();
+        draw_about_modal_card(
+            &mut self.fb,
+            self.theme,
+            w,
+            h,
+            total_mib,
+            usable_mib,
+            self.about_modal_hover,
+        );
     }
 
     fn build_switcher_apps(&self) -> Vec<usize> {
@@ -8063,12 +9392,20 @@ impl DesktopState {
         if self.ui_plugin == UiPluginId::Ios || self.ui_plugin == UiPluginId::Kiosk {
             return CursorStyle::Arrow;
         }
+        if self.about_modal_open {
+            if self.hit_test_about_modal_btn(mx, my).is_some() {
+                return CursorStyle::Hand;
+            }
+            return CursorStyle::Arrow;
+        }
         if self.spotlight_open {
             let sr = self.spotlight_rect();
             if is_in_spotlight_query_bar(sr, mx, my) {
                 return CursorStyle::IBeam;
             }
-            if self.hit_test_spotlight_row(mx, my).is_some() {
+            if self.hit_test_spotlight_row(mx, my).is_some()
+                || pt_in_rect(mx, my, self.spotlight_action_pill_rect())
+            {
                 return CursorStyle::Hand;
             }
             return CursorStyle::Arrow;
@@ -8125,6 +9462,12 @@ impl DesktopState {
                 }
                 _ => {}
             }
+            return CursorStyle::Arrow;
+        }
+        if self.hovered_desktop_icon.is_some()
+            || self.icon_drag.as_ref().map_or(false, |d| d.active)
+        {
+            return CursorStyle::Hand;
         }
         CursorStyle::Arrow
     }
@@ -8252,12 +9595,24 @@ impl DesktopState {
         let pal = self.theme.palette();
         let icons_list = shortcuts::list();
         let trash_cnt = fs::trash_count();
+        let active_drag = self.icon_drag.as_ref().filter(|d| d.active).cloned();
+        let work = plugin::get_plugin(self.ui_plugin).work_area(self.fb.width(), self.fb.height());
+
         for sc in icons_list.iter() {
             let (cx, cy, cw, ch) = self.icon_rect(sc);
-            let sel = self.selected_icon.as_deref() == Some(sc.id.as_str());
+            let sel = self.selected_icon.as_deref() == Some(sc.id.as_str())
+                || self.selected_icons.iter().any(|s| s == &sc.id);
+            let hov = !sel
+                && active_drag.is_none()
+                && self.hovered_desktop_icon.as_deref() == Some(sc.id.as_str());
             if sel {
-                self.fb.fill_rounded_rect_alpha(cx, cy, cw, ch, 9, color::WHITE, 44);
-                self.fb.draw_rounded_rect_outline_alpha(cx, cy, cw, ch, 9, pal.accent_bright, 195);
+                self.fb.fill_rounded_rect_alpha(cx, cy, cw, ch, 9, color::WHITE, 46);
+                self.fb
+                    .draw_rounded_rect_outline_alpha(cx, cy, cw, ch, 9, pal.accent_bright, 198);
+            } else if hov {
+                self.fb.fill_rounded_rect_alpha(cx, cy, cw, ch, 8, color::WHITE, 36);
+                self.fb
+                    .draw_rounded_rect_outline_alpha(cx, cy, cw, ch, 8, color::WHITE, 82);
             }
 
             let icon_sz = 42usize;
@@ -8288,16 +9643,126 @@ impl DesktopState {
             }
 
             let disp_label = shortcuts::display_label(sc);
-            let lw = font::text_width(&disp_label).min(cw.saturating_sub(4));
-            let pill_w = lw + 10;
+            let lw = ttf::text_width_px(&disp_label, 12).min(cw.saturating_sub(8));
+            let pill_w = (lw + 12).min(cw);
             let px = cx + cw.saturating_sub(pill_w) / 2;
-            let py = iy + icon_sz + 5;
+            let py = iy + icon_sz + 4;
             if sel {
-                self.fb.fill_rounded_rect(px, py, pill_w, 16, 6, pal.accent);
-                self.fb.draw_str_clipped(px + 5, py + 4, lw, &disp_label, color::WHITE, None);
+                self.fb.fill_rounded_rect(px, py, pill_w, 17, 6, pal.accent);
+                ttf::draw_str(
+                    &mut self.fb,
+                    px + 6,
+                    py + 2,
+                    &disp_label,
+                    12,
+                    color::WHITE,
+                    pill_w.saturating_sub(12),
+                );
             } else {
-                // Clean floating macOS Sequoia desktop label with soft dual-tap ambient shadow
-                self.fb.draw_str_shadowed_soft(px + 5, py + 4, lw, &disp_label, color::WHITE);
+                // Crisp shadowed TrueType desktop label (soft 1px dark drop shadow)
+                ttf::draw_str_shadowed(
+                    &mut self.fb,
+                    px + 6,
+                    py + 2,
+                    &disp_label,
+                    12,
+                    color::WHITE,
+                    165,
+                    pill_w.saturating_sub(12),
+                );
+            }
+        }
+
+        // Rubber-band marquee selection rectangle
+        if let Some((sx, sy, ex, ey)) = self.marquee_drag {
+            let (rx, ry, rw, rh) = normalize_rect_pts(sx, sy, ex, ey);
+            if rw >= 3 && rh >= 3 {
+                let rad = if rw >= 12 && rh >= 12 { 4usize } else { 1usize };
+                self.fb.fill_rounded_rect_alpha(rx, ry, rw, rh, rad, pal.accent, 42);
+                self.fb
+                    .draw_rounded_rect_outline_alpha(rx, ry, rw, rh, rad, pal.accent_bright, 190);
+            }
+        }
+
+        // Target grid-cell highlight + live translucent floating drag ghost
+        if let Some(idrag) = active_drag {
+            let max_rows = (work.3.saturating_sub(16) / ICON_CELL_H).max(1);
+            let max_cols = (work.2.saturating_sub(20) / ICON_CELL_W).max(1);
+            let drop_col = (idrag.cur_mx.saturating_sub(work.0 + 10) / ICON_CELL_W)
+                .min(max_cols.saturating_sub(1));
+            let drop_row = (idrag.cur_my.saturating_sub(work.1 + 8) / ICON_CELL_H)
+                .min(max_rows.saturating_sub(1));
+            let tx = work.0 + 10 + drop_col * ICON_CELL_W;
+            let ty = work.1 + 8 + drop_row * ICON_CELL_H;
+            let tw = ICON_CELL_W - 4;
+            let th = ICON_CELL_H - 4;
+
+            let dragged_sc = icons_list.iter().find(|s| s.id == idrag.id);
+            let over_trash = icons_list
+                .iter()
+                .find(|s| s.id == "trash")
+                .map_or(false, |tr| tr.col == drop_col && tr.row == drop_row)
+                && dragged_sc.map_or(false, |s| !s.is_builtin);
+
+            if over_trash {
+                let coral = Color::rgb(255, 69, 58);
+                self.fb.fill_rounded_rect_alpha(tx, ty, tw, th, 9, coral, 58);
+                self.fb.draw_rounded_rect_outline_alpha(tx, ty, tw, th, 9, coral, 218);
+            } else {
+                self.fb.fill_rounded_rect_alpha(tx, ty, tw, th, 9, color::WHITE, 26);
+                // Crisp subtle dotted grid-cell highlight border
+                let mut dx = tx + 6;
+                while dx + 4 < tx + tw.saturating_sub(4) {
+                    self.fb.fill_rect_alpha(dx, ty, 4, 1, pal.accent_bright, 178);
+                    self.fb.fill_rect_alpha(dx, ty + th.saturating_sub(1), 4, 1, pal.accent_bright, 178);
+                    dx += 8;
+                }
+                let mut dy = ty + 6;
+                while dy + 4 < ty + th.saturating_sub(4) {
+                    self.fb.fill_rect_alpha(tx, dy, 1, 4, pal.accent_bright, 178);
+                    self.fb.fill_rect_alpha(tx + tw.saturating_sub(1), dy, 1, 4, pal.accent_bright, 178);
+                    dy += 8;
+                }
+            }
+
+            if let Some(sc) = dragged_sc {
+                let ghost_w = 56usize;
+                let ghost_h = 56usize;
+                let gx = idrag
+                    .cur_mx
+                    .saturating_sub(ghost_w / 2)
+                    .min(self.fb.width().saturating_sub(ghost_w));
+                let gy = idrag
+                    .cur_my
+                    .saturating_sub(ghost_h / 2)
+                    .min(self.fb.height().saturating_sub(ghost_h + 18));
+                let rim_col = if over_trash { Color::rgb(255, 86, 76) } else { color::WHITE };
+                self.fb.draw_soft_shadow(gx, gy, ghost_w, ghost_h, 13, 12, 5, 110);
+                self.fb.fill_rounded_rect_alpha(gx, gy, ghost_w, ghost_h, 13, pal.dock_bg, 148);
+                self.fb.draw_rounded_rect_outline_alpha(gx, gy, ghost_w, ghost_h, 13, rim_col, 155);
+                if sc.id == "trash" {
+                    icons::draw_icon_trash_state(&mut self.fb, gx + 7, gy + 7, 42, trash_cnt > 0);
+                } else {
+                    icons::draw_desktop_icon(&mut self.fb, gx + 7, gy + 7, 42, sc, trash_cnt);
+                }
+                // Soft translucent ghost sheen veil
+                self.fb.fill_rounded_rect_alpha(gx, gy, ghost_w, ghost_h, 13, color::WHITE, 28);
+                let disp_label = shortcuts::display_label(sc);
+                let lw = ttf::text_width_px(&disp_label, 11).min(82);
+                let pw = lw + 12;
+                let lpx = gx + ghost_w / 2;
+                let lpx = lpx.saturating_sub(pw / 2).min(self.fb.width().saturating_sub(pw));
+                let lpy = gy + ghost_h + 3;
+                self.fb.fill_rounded_rect_alpha(
+                    lpx,
+                    lpy,
+                    pw,
+                    16,
+                    6,
+                    if over_trash { Color::rgb(220, 48, 42) } else { pal.accent },
+                    216,
+                );
+                ttf::draw_str(&mut self.fb, lpx + 6, lpy + 2, &disp_label, 11, color::WHITE, lw);
             }
         }
     }
@@ -8335,10 +9800,13 @@ impl DesktopState {
                     }
                     items.push((i18n::tr("Refresh Desktop", "刷新桌面"), 5));
                 } else {
+                    items.push((i18n::tr("New Folder", "新建文件夹"), 6));
                     items.push((i18n::tr("New Note", "新建文本文档"), 1));
+                    items.push((i18n::tr("Clean Up Icons", "整理桌面图标"), 7));
                     items.push((i18n::tr("Next Wallpaper", "切换下一张壁纸"), 2));
                     items.push((i18n::tr("Open Terminal", "打开终端"), 3));
                     items.push((i18n::tr("System Settings", "系统设置"), 4));
+                    items.push((i18n::tr("About This WMOS", "关于本机 WMOS"), 8));
                     items.push((i18n::tr("Refresh Desktop", "刷新桌面"), 5));
                 }
             }
@@ -8456,6 +9924,42 @@ impl DesktopState {
             4 => self.open_and_focus(7),
             5 => {
                 self.finder.refresh();
+            }
+            6 => {
+                let _ = fs::mkdir("home/wmos/Desktop");
+                let mut dir_path = String::from("home/wmos/Desktop/NewFolder");
+                if fs::is_dir(&dir_path) {
+                    loop {
+                        let cand = format!("home/wmos/Desktop/NewFolder_{}", self.next_desk_folder_id);
+                        self.next_desk_folder_id += 1;
+                        if !fs::is_dir(&cand) {
+                            dir_path = cand;
+                            break;
+                        }
+                    }
+                }
+                let _ = fs::mkdir(&dir_path);
+                let _ = shortcuts::add_target(&dir_path, None);
+                self.finder.refresh();
+                self.notify_app(
+                    2,
+                    i18n::tr("New Folder", "新建文件夹"),
+                    &format!("/{}", dir_path),
+                );
+            }
+            7 => {
+                let work = plugin::get_plugin(self.ui_plugin)
+                    .work_area(self.fb.width(), self.fb.height());
+                let max_rows = (work.3.saturating_sub(16) / ICON_CELL_H).max(4);
+                shortcuts::clean_up_grid(max_rows);
+                self.notify_app(
+                    2,
+                    i18n::tr("Desktop", "桌面"),
+                    i18n::tr("Icons aligned cleanly to grid", "桌面图标已自动整理对齐"),
+                );
+            }
+            8 => {
+                self.open_about_modal();
             }
             10 => {
                 if let Some(ref iid) = menu.icon_id {
@@ -9837,7 +11341,7 @@ impl ActivityMonitorState {
         } else {
             let _ = write!(
                 kpi,
-                "WMOS v72.0.0 {} · {}c · {}sw · {:02}:{:02}",
+                "WMOS v73.0.0 {} · {}c · {}sw · {:02}:{:02}",
                 lic.tier.code(),
                 smp_s.online_cpus,
                 pstat.total_switches,
@@ -10886,7 +12390,7 @@ fn render_terminal_prompt_only(
     draw_prompt_line(fb, x, y, max_w, max_y, term, blink_on, pal);
 }
 
-/// Self-test for v72.0.0 Desktop features: Liquid Glass ContextMenu clamping & hit-testing,
+/// Self-test for v73.0.0 Desktop features: Liquid Glass ContextMenu clamping & hit-testing,
 /// Finder file extension associations, and SystemPrefs config round-trip.
 #[allow(dead_code)]
 pub fn desktop_v64_selftest() -> bool {
@@ -10895,23 +12399,25 @@ pub fn desktop_v64_selftest() -> bool {
 
     cm.open_at(1270, 790, ContextMenuKind::Desktop, None, None, 1280, 800);
     let desk_entries = DesktopState::ctx_menu_entries(&cm);
-    let (gx, gy, gw, gh) = cm.clamped_rect(1280, 800, desk_entries.len());
+    let desk_n = desk_entries.len();
+    let (gx, gy, gw, gh) = cm.clamped_rect(1280, 800, desk_n);
     let desk_clamped = cm.visible
-        && desk_entries.len() == 5
+        && desk_n == 8
         && gx >= 4
         && gy >= 4
         && gx + gw <= 1280
         && gy + gh <= 800;
-    let desk_hit_ok = cm.hit_test_item(gx + 20, gy + CTX_MENU_PAD_Y + 4, 1280, 800, 5) == Some(0)
+    let desk_hit_ok = cm.hit_test_item(gx + 20, gy + CTX_MENU_PAD_Y + 4, 1280, 800, desk_n)
+        == Some(0)
         && cm.hit_test_item(
             gx + 20,
-            gy + CTX_MENU_PAD_Y + 4 * CTX_MENU_ITEM_H + 4,
+            gy + CTX_MENU_PAD_Y + (desk_n - 1) * CTX_MENU_ITEM_H + 4,
             1280,
             800,
-            5,
-        ) == Some(4)
-        && cm.hit_test_item(gx.saturating_sub(2), gy + 10, 1280, 800, 5).is_none()
-        && cm.hit_test_item(gx + gw + 2, gy + 10, 1280, 800, 5).is_none();
+            desk_n,
+        ) == Some(desk_n - 1)
+        && cm.hit_test_item(gx.saturating_sub(2), gy + 10, 1280, 800, desk_n).is_none()
+        && cm.hit_test_item(gx + gw + 2, gy + 10, 1280, 800, desk_n).is_none();
 
     cm.open_at(240, 180, ContextMenuKind::WindowText, Some(3), None, 1280, 800);
     let text_entries = DesktopState::ctx_menu_entries(&cm);
@@ -10978,7 +12484,7 @@ pub fn desktop_v64_selftest() -> bool {
     }
 }
 
-/// Self-test for v72.0.0 Desktop UX upgrades: Finder `.wapp` classification,
+/// Self-test for v73.0.0 Desktop UX upgrades: Finder `.wapp` classification,
 /// Finder keyboard navigation & live `/` filter, and signed `.wapp` Desktop shortcut pinning.
 #[allow(dead_code)]
 pub fn desktop_v66_ux_selftest() -> bool {
@@ -11199,7 +12705,7 @@ fn cycle_switcher_index(cur: usize, delta: isize, len: usize) -> usize {
     }
 }
 
-/// Self-test for v72.0.0 Apple Sequoia window management, overlays, Spotlight, and 7-slot menu bar.
+/// Self-test for v73.0.0 Apple Sequoia window management, overlays, Spotlight, and 7-slot menu bar.
 #[allow(dead_code)]
 pub fn desktop_apple_v67_selftest() -> bool {
     let work = (0usize, 26usize, 1024usize, 674usize);
@@ -11327,13 +12833,13 @@ fn compute_toast_rect(ui_plugin: UiPluginId, w: usize, h: usize) -> (usize, usiz
     let th = 58usize;
     match ui_plugin {
         UiPluginId::IpadOs => {
-            // Compact single-row iPadOS Dynamic Pill centered symmetrically over Split View work area
-            // strictly inside the y=36..64 titlebar corridor (zero overlap with Split View toolbars at y>=69!)
+            // Slim single-row iPadOS Dynamic Pill centered symmetrically over Split View work area
+            // strictly inside the y=36..60 titlebar corridor (never touches either pane's `•••` handle)
             let (wx, _wy, ww, _wh) = plugin::get_plugin(UiPluginId::IpadOs).work_area(w, h);
-            let itw = 340usize.min(ww.saturating_sub(24)).min(w.saturating_sub(32));
+            let itw = 290usize.min(ww.saturating_sub(24)).min(w.saturating_sub(32));
             let tx = wx + ww.saturating_sub(itw) / 2;
             let ty = IPADOS_STATUS_H + 8;
-            (tx, ty, itw, 28)
+            (tx, ty, itw, 24)
         }
         UiPluginId::Ios => {
             let (vx, vy, vw, vh) = plugin::ios_viewport(w, h);
@@ -11418,7 +12924,7 @@ fn is_ibeam_in_text_pane(win: &Window, idx: usize, mx: usize, my: usize) -> bool
     }
 }
 
-/// Self-test for WMOS v72.0.0 Apple Golden Master polish:
+/// Self-test for WMOS v73.0.0 Apple Golden Master polish:
 /// iPadOS top-center toast placement, global macOS shortcut routing, `CursorStyle::IBeam`
 /// hit detection, and shell-aware Pinyin IME floating bar bounds.
 #[allow(dead_code)]
@@ -11483,7 +12989,7 @@ pub fn desktop_v68_gm_selftest() -> bool {
     }
 }
 
-/// Self-test for WMOS v72.0.0 Apple Activity Monitor Pro:
+/// Self-test for WMOS v73.0.0 Apple Activity Monitor Pro:
 /// 4-tab switching, rolling 48-sample sparkline ring buffers, merged Ring-3 + Ring-0 process/task
 /// table, and kernel-task Force Quit protection.
 #[allow(dead_code)]
@@ -11593,7 +13099,7 @@ pub fn monitor_v69_selftest() -> bool {
     }
 }
 
-/// Self-test for WMOS v72.0.0 System Default Text Editor Pro desktop, keyboard, shell,
+/// Self-test for WMOS v73.0.0 System Default Text Editor Pro desktop, keyboard, shell,
 /// and chrome integration.
 #[allow(dead_code)]
 pub fn editor_v70_desktop_selftest() -> bool {
@@ -11776,7 +13282,7 @@ fn draw_cc_sun_glyph(fb: &mut Framebuffer, cx: usize, cy: usize, col: Color) {
     }
 }
 
-/// Self-test for WMOS v72.0.0 Apple-Level UI Icon Craft chrome delegations,
+/// Self-test for WMOS v73.0.0 Apple-Level UI Icon Craft chrome delegations,
 /// Trash empty/full states, alias arrow badge, iOS switcher close cross, and Control Center glyphs.
 #[allow(dead_code)]
 pub fn chrome_icons_v71_selftest() -> bool {
@@ -11876,6 +13382,664 @@ pub fn chrome_icons_v71_selftest() -> bool {
     if micro_chrome_ok && trash_state_ok && switcher_x_ok {
         crate::serial_println!(
             "[wmos] chrome_icons_v71 selftest ok micro_chrome=ok trash_state=ok switcher_x=ok"
+        );
+        true
+    } else {
+        false
+    }
+}
+
+/// Draws TrueType text horizontally centered inside `[x, x + w)` with clipping.
+fn draw_ttf_centered(
+    fb: &mut Framebuffer,
+    x: usize,
+    y: usize,
+    w: usize,
+    text: &str,
+    px_size: u16,
+    col: Color,
+) {
+    if w == 0 || text.is_empty() {
+        return;
+    }
+    let tw = ttf::text_width_px(text, px_size).min(w);
+    let tx = x + w.saturating_sub(tw) / 2;
+    ttf::draw_str(fb, tx, y, text, px_size, col, w);
+}
+
+#[inline]
+fn cc_swatch_is_active(wp_source: &str, preset: &str) -> bool {
+    let pref = wallpaper_pref_value(wp_source);
+    match preset {
+        "sequoia" => pref == "sequoia" || pref == "sequoia_4k" || pref == "4k",
+        "sonoma" => pref == "sonoma" || pref == "alpine",
+        "silk" => pref == "silk" || pref == "ios18" || wp_source.ends_with("ios18_silk.jpg"),
+        _ => pref == preset,
+    }
+}
+
+/// Applies pure-integer Night Shift warm amber glaze and software display brightness dimming.
+fn apply_display_postfx(fb: &mut Framebuffer, brightness_pct: u8, night_shift_on: bool) {
+    let w = fb.width();
+    let h = fb.height();
+    if night_shift_on {
+        fb.fill_rect_alpha(0, 0, w, h, Color::rgb(255, 162, 58), 22);
+    }
+    let pct = brightness_pct.clamp(40, 100);
+    if pct < 100 {
+        let dim = (((100 - pct) as u16) * 190 / 100) as u8;
+        fb.fill_rect_alpha(0, 0, w, h, Color::rgb(0, 0, 0), dim);
+    }
+}
+
+#[inline]
+fn normalize_rect_pts(x0: usize, y0: usize, x1: usize, y1: usize) -> (usize, usize, usize, usize) {
+    let rx = x0.min(x1);
+    let ry = y0.min(y1);
+    let rw = x0.abs_diff(x1);
+    let rh = y0.abs_diff(y1);
+    (rx, ry, rw, rh)
+}
+
+#[inline]
+fn rects_intersect_box(a: (usize, usize, usize, usize), b: (usize, usize, usize, usize)) -> bool {
+    if a.2 == 0 || a.3 == 0 || b.2 == 0 || b.3 == 0 {
+        return false;
+    }
+    a.0 < b.0.saturating_add(b.2)
+        && a.0.saturating_add(a.2) > b.0
+        && a.1 < b.1.saturating_add(b.3)
+        && a.1.saturating_add(a.3) > b.1
+}
+
+/// Returns the IDs of all desktop icons whose bounding boxes intersect `marquee`.
+fn select_icons_in_marquee(
+    marquee: (usize, usize, usize, usize),
+    icon_rects: &[(&str, (usize, usize, usize, usize))],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for &(id, rect) in icon_rects {
+        if rects_intersect_box(marquee, rect) {
+            out.push(String::from(id));
+        }
+    }
+    out
+}
+
+/// Pure-integer recursive-descent arithmetic parser for Spotlight instant calculator.
+struct MathParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    depth: usize,
+}
+
+impl<'a> MathParser<'a> {
+    #[inline]
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+            self.pos += 1;
+        }
+    }
+
+    fn parse_expr(&mut self) -> Option<i64> {
+        let mut lhs = self.parse_term()?;
+        loop {
+            self.skip_ws();
+            let Some(&op) = self.bytes.get(self.pos) else {
+                break;
+            };
+            if op == b'+' || op == b'-' {
+                self.pos += 1;
+                let rhs = self.parse_term()?;
+                lhs = if op == b'+' {
+                    lhs.checked_add(rhs)?
+                } else {
+                    lhs.checked_sub(rhs)?
+                };
+            } else {
+                break;
+            }
+        }
+        Some(lhs)
+    }
+
+    fn parse_term(&mut self) -> Option<i64> {
+        let mut lhs = self.parse_unary()?;
+        loop {
+            self.skip_ws();
+            let Some(&op) = self.bytes.get(self.pos) else {
+                break;
+            };
+            if op == b'*' || op == b'/' || op == b'%' {
+                self.pos += 1;
+                let rhs = self.parse_unary()?;
+                lhs = match op {
+                    b'*' => lhs.checked_mul(rhs)?,
+                    b'/' => {
+                        if rhs == 0 {
+                            return None;
+                        }
+                        lhs.checked_div(rhs)?
+                    }
+                    b'%' => {
+                        if rhs == 0 {
+                            return None;
+                        }
+                        lhs.checked_rem(rhs)?
+                    }
+                    _ => return None,
+                };
+            } else {
+                break;
+            }
+        }
+        Some(lhs)
+    }
+
+    fn parse_unary(&mut self) -> Option<i64> {
+        self.skip_ws();
+        if self.depth >= 32 {
+            return None;
+        }
+        if let Some(&b) = self.bytes.get(self.pos) {
+            if b == b'-' {
+                self.pos += 1;
+                self.depth += 1;
+                let v = self.parse_unary()?;
+                self.depth -= 1;
+                return v.checked_neg();
+            }
+            if b == b'+' {
+                self.pos += 1;
+                self.depth += 1;
+                let v = self.parse_unary()?;
+                self.depth -= 1;
+                return Some(v);
+            }
+        }
+        self.parse_primary()
+    }
+
+    fn parse_primary(&mut self) -> Option<i64> {
+        self.skip_ws();
+        let &b = self.bytes.get(self.pos)?;
+        if b == b'(' {
+            if self.depth >= 32 {
+                return None;
+            }
+            self.pos += 1;
+            self.depth += 1;
+            let val = self.parse_expr()?;
+            self.depth -= 1;
+            self.skip_ws();
+            if self.bytes.get(self.pos) != Some(&b')') {
+                return None;
+            }
+            self.pos += 1;
+            return Some(val);
+        }
+        if b == b'0' && matches!(self.bytes.get(self.pos + 1), Some(b'x' | b'X')) {
+            self.pos += 2;
+            let start = self.pos;
+            let mut acc: i64 = 0;
+            while let Some(&ch) = self.bytes.get(self.pos) {
+                let d = match ch {
+                    b'0'..=b'9' => (ch - b'0') as i64,
+                    b'a'..=b'f' => (ch - b'a' + 10) as i64,
+                    b'A'..=b'F' => (ch - b'A' + 10) as i64,
+                    _ => break,
+                };
+                acc = acc.checked_mul(16)?.checked_add(d)?;
+                self.pos += 1;
+            }
+            if self.pos == start {
+                return None;
+            }
+            return Some(acc);
+        }
+        if b.is_ascii_digit() {
+            let mut acc: i64 = 0;
+            while let Some(&ch) = self.bytes.get(self.pos) {
+                if !ch.is_ascii_digit() {
+                    break;
+                }
+                acc = acc.checked_mul(10)?.checked_add((ch - b'0') as i64)?;
+                self.pos += 1;
+            }
+            return Some(acc);
+        }
+        None
+    }
+}
+
+/// Evaluates a pure-integer Spotlight arithmetic expression (`+ - * / % ( )`, unary `-`, optional leading `=`, `0x..` hex).
+fn eval_spotlight_math(expr: &str) -> Option<i64> {
+    let mut s = expr.trim();
+    if let Some(rest) = s.strip_prefix('=') {
+        s = rest.trim();
+    }
+    if s.is_empty() {
+        return None;
+    }
+    let mut parser = MathParser {
+        bytes: s.as_bytes(),
+        pos: 0,
+        depth: 0,
+    };
+    let val = parser.parse_expr()?;
+    parser.skip_ws();
+    if parser.pos != parser.bytes.len() {
+        return None;
+    }
+    Some(val)
+}
+
+/// Computes a Spotlight prefix + fuzzy subsequence match score (`None` when unmatched).
+fn fuzzy_score(candidate: &str, query_lower: &str) -> Option<u32> {
+    let q = query_lower.trim();
+    if q.is_empty() {
+        return Some(10);
+    }
+    let cand_low = candidate.to_ascii_lowercase();
+    if cand_low == q {
+        return Some(1000);
+    }
+    if cand_low.starts_with(q) {
+        return Some(850);
+    }
+    if let Some(pos) = cand_low.find(q) {
+        let boundary = pos == 0
+            || matches!(
+                cand_low.as_bytes().get(pos.saturating_sub(1)),
+                Some(b' ' | b'-' | b'/' | b':' | b'_' | b'(')
+            );
+        if boundary {
+            return Some(720u32.saturating_sub((pos as u32).min(150)));
+        }
+        return Some(540u32.saturating_sub((pos as u32).min(200)));
+    }
+    // Ordered fuzzy subsequence scoring
+    let mut q_iter = q.chars();
+    let mut cur_q = q_iter.next()?;
+    let mut prev_match: Option<usize> = None;
+    let mut prev_ch = ' ';
+    let mut consecutive = 0u32;
+    let mut boundary_hits = 0u32;
+    let mut gaps = 0u32;
+    for (idx, ch) in cand_low.chars().enumerate() {
+        if ch == cur_q {
+            if let Some(pm) = prev_match {
+                if idx == pm + 1 {
+                    consecutive = consecutive.saturating_add(1);
+                } else {
+                    gaps = gaps.saturating_add((idx - pm - 1) as u32);
+                }
+            }
+            if idx == 0 || matches!(prev_ch, ' ' | '-' | '/' | ':' | '_' | '(') {
+                boundary_hits = boundary_hits.saturating_add(1);
+            }
+            prev_match = Some(idx);
+            match q_iter.next() {
+                Some(next_c) => cur_q = next_c,
+                None => {
+                    let raw = 220u32
+                        .saturating_add(consecutive.saturating_mul(28))
+                        .saturating_add(boundary_hits.saturating_mul(18))
+                        .saturating_sub(gaps.min(180));
+                    return Some(raw.max(1));
+                }
+            }
+        }
+        prev_ch = ch;
+    }
+    None
+}
+
+#[inline]
+fn about_modal_rect(screen_w: usize, screen_h: usize) -> (usize, usize, usize, usize) {
+    let aw = 340usize.min(screen_w.saturating_sub(24));
+    let ah = 310usize.min(screen_h.saturating_sub(48));
+    let ax = screen_w.saturating_sub(aw) / 2;
+    let ay = screen_h.saturating_sub(ah) / 2;
+    (ax, ay, aw, ah)
+}
+
+/// Renders the centered `340x310` Liquid Glass `"About This WMOS"` hardware & version card.
+fn draw_about_modal_card(
+    fb: &mut Framebuffer,
+    theme: Theme,
+    screen_w: usize,
+    screen_h: usize,
+    total_mib: u64,
+    usable_mib: u64,
+    hovered_btn: Option<u8>,
+) {
+    let (ax, ay, aw, ah) = about_modal_rect(screen_w, screen_h);
+    if aw < 200 || ah < 200 {
+        return;
+    }
+    let pal = theme.palette();
+    let is_light = pal.dock_bg.r > 180;
+
+    fb.draw_soft_shadow(ax, ay, aw, ah, 18, 22, 10, 152);
+    fb.draw_glass_panel(
+        ax,
+        ay,
+        aw,
+        ah,
+        18,
+        pal.dock_bg,
+        if is_light { 232 } else { 218 },
+        color::WHITE,
+        if is_light { 165 } else { 88 },
+        true,
+    );
+    fb.draw_rounded_rect_outline_alpha(
+        ax + 1,
+        ay + 1,
+        aw.saturating_sub(2),
+        ah.saturating_sub(2),
+        17,
+        color::WHITE,
+        if is_light { 110 } else { 44 },
+    );
+
+    // Top-left macOS red close button with centered analytical SDF close cross
+    let close_cx = ax + 18;
+    let close_cy = ay + 18;
+    let close_hov = hovered_btn == Some(0);
+    fb.draw_circle_radial_aa(
+        (close_cx as isize) * 2,
+        (close_cy as isize) * 2,
+        14,
+        Color::rgb(255, 110, 102),
+        color::DOT_RED,
+        255,
+    );
+    icons::draw_close_x_aa(
+        fb,
+        close_cx,
+        close_cy,
+        3,
+        if close_hov { color::WHITE } else { Color::rgb(98, 14, 12) },
+    );
+
+    // Centered 56px WMOS Sequoia Liquid Glass Orb + Emblem
+    let orb_cx = ax + aw / 2;
+    let orb_cy = ay + 52;
+    fb.draw_circle_aa_alpha(
+        (orb_cx as isize) * 2,
+        ((orb_cy + 3) as isize) * 2,
+        58,
+        Color::rgb(0, 0, 0),
+        62,
+    );
+    fb.draw_circle_radial_aa(
+        (orb_cx as isize) * 2,
+        (orb_cy as isize) * 2,
+        56,
+        Color::rgb(52, 211, 153),
+        Color::rgb(14, 78, 158),
+        255,
+    );
+    fb.fill_ellipse_aa(
+        (orb_cx as i64) * 16,
+        ((orb_cy - 10) as i64) * 16,
+        18 * 16,
+        9 * 16,
+        color::WHITE,
+        58,
+    );
+    fb.draw_ring_aa(
+        (orb_cx as isize) * 2,
+        (orb_cy as isize) * 2,
+        56,
+        53,
+        color::WHITE,
+        136,
+    );
+    icons::draw_wmos_emblem(fb, orb_cx.saturating_sub(7), orb_cy.saturating_sub(8), color::WHITE);
+
+    // Bold "WMOS Sequoia" title + "Version 73.0.0 (26M7300)" subtitle
+    let title = "WMOS Sequoia";
+    let tw = ttf::text_width_px(title, 18).min(aw.saturating_sub(24));
+    let tx = ax + aw.saturating_sub(tw) / 2;
+    ttf::draw_str(fb, tx, ay + 87, title, 18, pal.text_primary, aw.saturating_sub(24));
+    ttf::draw_str(fb, tx + 1, ay + 87, title, 18, pal.text_primary, aw.saturating_sub(24));
+    draw_ttf_centered(
+        fb,
+        ax + 12,
+        ay + 110,
+        aw.saturating_sub(24),
+        "Version 73.0.0 (26M7300)",
+        11,
+        pal.text_muted,
+    );
+
+    // Live Hardware Specs Table Card
+    let card_x = ax + 18;
+    let card_y = ay + 132;
+    let card_w = aw.saturating_sub(36);
+    let card_h = 122usize;
+    fb.fill_rounded_rect_alpha(
+        card_x,
+        card_y,
+        card_w,
+        card_h,
+        11,
+        color::WHITE,
+        if is_light { 164 } else { 22 },
+    );
+    fb.draw_rounded_rect_outline_alpha(
+        card_x,
+        card_y,
+        card_w,
+        card_h,
+        11,
+        color::WHITE,
+        if is_light { 165 } else { 44 },
+    );
+
+    let cpu_str = format!("{} × x86_64 SMP", smp::summary().online_cpus);
+    let mem_str = format!("{} MiB ({} MiB usable)", total_mib, usable_mib);
+    let disp_str = format!("{} × {} (32-bit)", screen_w, screen_h);
+    let bus_str = String::from(block::active_bus_name());
+    let rows: [(&str, &str); 5] = [
+        (i18n::tr("Processor", "处理器"), &cpu_str),
+        (i18n::tr("Memory", "内存"), &mem_str),
+        (i18n::tr("Display", "显示器"), &disp_str),
+        (i18n::tr("Architecture", "系统架构"), "x86_64-unknown-none"),
+        (i18n::tr("Storage", "存储总线"), &bus_str),
+    ];
+    let sep_col = if is_light { Color::rgb(140, 148, 162) } else { color::WHITE };
+    let key_col_w = 92usize;
+    for (i, &(k, v)) in rows.iter().enumerate() {
+        let ry = card_y + 4 + i * 23;
+        if i > 0 {
+            fb.fill_rect_alpha(
+                card_x + 10,
+                ry.saturating_sub(2),
+                card_w.saturating_sub(20),
+                1,
+                sep_col,
+                if is_light { 36 } else { 24 },
+            );
+        }
+        let kw = ttf::text_width_px(k, 11).min(key_col_w);
+        ttf::draw_str(
+            fb,
+            card_x + 10 + key_col_w.saturating_sub(kw),
+            ry + 4,
+            k,
+            11,
+            pal.text_muted,
+            key_col_w,
+        );
+        ttf::draw_str(
+            fb,
+            card_x + 10 + key_col_w + 10,
+            ry + 4,
+            v,
+            11,
+            pal.text_primary,
+            card_w.saturating_sub(key_col_w + 28),
+        );
+    }
+
+    // Bottom Frosted Action Pills: [System Settings…] and [Activity Monitor…]
+    let btn_y = ay + ah.saturating_sub(40);
+    let btn_h = 26usize;
+    let btn_gap = 10usize;
+    let btn_w = (aw.saturating_sub(36 + btn_gap)) / 2;
+    let b1_x = ax + 18;
+    let b2_x = b1_x + btn_w + btn_gap;
+    let btns = [
+        (b1_x, 1u8, i18n::tr("System Settings…", "系统设置…")),
+        (b2_x, 2u8, i18n::tr("Activity Monitor…", "活动监视器…")),
+    ];
+    for &(bx, bid, lbl) in btns.iter() {
+        let hov = hovered_btn == Some(bid);
+        if hov {
+            fb.fill_rounded_rect(bx, btn_y, btn_w, btn_h, 8, pal.accent);
+        } else {
+            fb.fill_rounded_rect_alpha(
+                bx,
+                btn_y,
+                btn_w,
+                btn_h,
+                8,
+                color::WHITE,
+                if is_light { 176 } else { 32 },
+            );
+            fb.draw_rounded_rect_outline_alpha(
+                bx,
+                btn_y,
+                btn_w,
+                btn_h,
+                8,
+                color::WHITE,
+                if is_light { 165 } else { 54 },
+            );
+        }
+        draw_ttf_centered(
+            fb,
+            bx,
+            btn_y + 7,
+            btn_w,
+            lbl,
+            11,
+            if hov { color::WHITE } else { pal.text_primary },
+        );
+    }
+}
+
+/// Self-test for WMOS v73.0.0 Desktop UX Interactive Polish:
+/// pure-integer Spotlight calculator, Night Shift + Focus/DND toggle & warm tint,
+/// rubber-band marquee intersection selection, and offscreen `"About This WMOS"` Liquid Glass modal.
+#[allow(dead_code)]
+pub fn desktop_ux_v73_selftest() -> bool {
+    // 1. Spotlight pure-integer recursive-descent calculator
+    let spotlight_math_ok = eval_spotlight_math("= 128 * 64") == Some(8192)
+        && eval_spotlight_math("(10+20)*3-5") == Some(85)
+        && eval_spotlight_math("0xFF + 1") == Some(256)
+        && eval_spotlight_math("-12 + 20") == Some(8)
+        && eval_spotlight_math("42 / 0").is_none()
+        && eval_spotlight_math("10 % 0").is_none();
+
+    // 2. Night Shift warm glaze & Focus/DND state toggle + reset
+    let sw = 64usize;
+    let sh = 48usize;
+    let mut ns_vram = alloc::vec![0u32; sw * sh];
+    let ns_info = crate::boot_info::FramebufferInfo {
+        addr: ns_vram.as_mut_ptr() as *mut u8,
+        width: sw,
+        height: sh,
+        pitch: sw * 4,
+        bpp: 32,
+        red_mask_size: 8,
+        red_mask_shift: 16,
+        green_mask_size: 8,
+        green_mask_shift: 8,
+        blue_mask_size: 8,
+        blue_mask_shift: 0,
+    };
+    let mut ns_fb = Framebuffer::new(ns_info);
+    let base_col = Color::rgb(120, 120, 140);
+    ns_fb.clear(base_col);
+    let base_raw = base_col.pack(&ns_info);
+    let mut night_shift_on = false;
+    let mut focus_dnd_on = false;
+    night_shift_on = !night_shift_on;
+    focus_dnd_on = !focus_dnd_on;
+    plugin::set_tray_indicators(focus_dnd_on, night_shift_on);
+    apply_display_postfx(&mut ns_fb, 100, night_shift_on);
+    let tinted_raw = ns_fb.get_pixel_raw(32, 24);
+    let tr = ((tinted_raw >> 16) & 0xFF) as u8;
+    let tb = (tinted_raw & 0xFF) as u8;
+    night_shift_on = false;
+    focus_dnd_on = false;
+    plugin::set_tray_indicators(focus_dnd_on, night_shift_on);
+    let actions_distinct = SettingsAction::ToggleNightShift != SettingsAction::ToggleFocusDnd;
+    let night_dnd_ok = actions_distinct
+        && tinted_raw != base_raw
+        && tr > base_col.r
+        && tb < base_col.b
+        && !night_shift_on
+        && !focus_dnd_on;
+
+    // 3. Desktop rubber-band marquee intersection selection
+    let mock_icons: [(&str, (usize, usize, usize, usize)); 3] = [
+        ("disk", (10, 34, 84, 72)),
+        ("pics", (10, 110, 84, 72)),
+        ("trash", (186, 34, 84, 72)),
+    ];
+    let mbox = normalize_rect_pts(110, 190, 0, 30);
+    let hit_ids = select_icons_in_marquee(mbox, &mock_icons);
+    let marquee_ok = hit_ids.len() == 2
+        && hit_ids.iter().any(|s| s == "disk")
+        && hit_ids.iter().any(|s| s == "pics")
+        && !hit_ids.iter().any(|s| s == "trash");
+
+    // 4. Offscreen "About This WMOS" Liquid Glass modal render + open/close lifecycle
+    let aw = 400usize;
+    let ah = 360usize;
+    let mut ab_vram = alloc::vec![0u32; aw * ah];
+    let ab_info = crate::boot_info::FramebufferInfo {
+        addr: ab_vram.as_mut_ptr() as *mut u8,
+        width: aw,
+        height: ah,
+        pitch: aw * 4,
+        bpp: 32,
+        red_mask_size: 8,
+        red_mask_shift: 16,
+        green_mask_size: 8,
+        green_mask_shift: 8,
+        blue_mask_size: 8,
+        blue_mask_shift: 0,
+    };
+    let mut ab_fb = Framebuffer::new(ab_info);
+    let bg = Color::rgb(18, 24, 38);
+    ab_fb.clear(bg);
+    let bg_raw = bg.pack(&ab_info);
+    let mut modal_open = true;
+    let (mx0, my0, mw0, mh0) = about_modal_rect(aw, ah);
+    if modal_open {
+        draw_about_modal_card(&mut ab_fb, Theme::Dark, aw, ah, 1024, 960, Some(1));
+    }
+    let mut painted = 0usize;
+    for py in my0..my0 + mh0 {
+        for px in mx0..mx0 + mw0 {
+            if ab_fb.get_pixel_raw(px, py) != bg_raw {
+                painted += 1;
+            }
+        }
+    }
+    modal_open = false;
+    let about_modal_ok = !modal_open && mw0 == 340 && mh0 == 310 && painted > 2000;
+
+    if spotlight_math_ok && night_dnd_ok && marquee_ok && about_modal_ok {
+        crate::serial_println!(
+            "[wmos] desktop_ux_v73 selftest ok spotlight_math=ok night_dnd=ok marquee=ok about_modal=ok"
         );
         true
     } else {

@@ -6,6 +6,16 @@ use crate::gfx::fb::Framebuffer;
 pub const TITLE_BAR_H: usize = 28;
 pub const BORDER_W: usize = 1;
 
+const APPLE_DOT_RED: Color = Color::rgb(255, 95, 87);
+const APPLE_DOT_YELLOW: Color = Color::rgb(254, 188, 46);
+const APPLE_DOT_GREEN: Color = Color::rgb(40, 200, 64);
+
+#[inline]
+const fn desaturate_soft(c: Color, amount: u8) -> Color {
+    let luma = (((c.r as u16) * 77 + (c.g as u16) * 150 + (c.b as u16) * 29) >> 8) as u8;
+    Color::rgb(luma, luma, luma).blend(c, amount)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum WindowButton {
     Close,
@@ -125,19 +135,24 @@ impl Window {
         if borderless_ipad {
             // iPadOS 18 concentric borderless pane: larger r=14, subtle translucent bar, centered `•••` pill
             let r = 14usize;
-            fb.draw_soft_shadow(
-                self.x,
-                self.y,
-                self.w,
-                self.h,
-                r,
-                if self.active { 18 } else { 9 },
-                if self.active { 8 } else { 4 },
-                if self.active { 124 } else { 66 },
-            );
+            if self.active {
+                fb.draw_soft_shadow(self.x, self.y, self.w, self.h, r, 22, 10, 118);
+                fb.draw_soft_shadow(self.x, self.y, self.w, self.h, r, 10, 4, 72);
+            } else {
+                fb.draw_soft_shadow(self.x, self.y, self.w, self.h, r, 8, 3, 56);
+            }
             fb.fill_rounded_rect(self.x, self.y, self.w, self.h, r, pal.win_bg);
-            let bar_top = title_bg.lighten(if is_light { 10 } else { 12 });
-            let bar_bot = title_bg.darken(4);
+            let bar_base = if self.active {
+                title_bg
+            } else {
+                desaturate_soft(title_bg, 56)
+            };
+            let bar_top = bar_base.lighten(if self.active {
+                if is_light { 12 } else { 15 }
+            } else {
+                if is_light { 6 } else { 7 }
+            });
+            let bar_bot = bar_base.darken(if self.active { 4 } else { 2 });
             fb.fill_top_rounded_gradient_v(self.x, self.y, self.w, TITLE_BAR_H, r, bar_top, bar_bot);
             if self.w > 32 {
                 fb.fill_rect_alpha(
@@ -146,7 +161,11 @@ impl Window {
                     self.w - r * 2,
                     1,
                     color::WHITE,
-                    if self.active { 38 } else { 16 },
+                    if self.active {
+                        if is_light { 72 } else { 64 }
+                    } else {
+                        16
+                    },
                 );
             }
             fb.fill_rect_alpha(
@@ -157,20 +176,60 @@ impl Window {
                 if is_light { pal.win_border } else { Color::rgb(255, 255, 255) },
                 if is_light { 68 } else { 22 },
             );
-            // Quiet outer specular hairline (no harsh wireframe border)
+            // Quiet outer specular hairline (clear active vs inactive hierarchy)
             fb.draw_rounded_rect_outline_alpha(
                 self.x,
                 self.y,
                 self.w,
                 self.h,
                 r,
-                if is_light { Color::rgb(255, 255, 255) } else { color::WHITE },
-                if is_light { 96 } else if self.active { 30 } else { 14 },
+                color::WHITE,
+                if is_light {
+                    if self.active { 112 } else { 68 }
+                } else if self.active {
+                    44
+                } else {
+                    14
+                },
             );
 
-            // Centered iPadOS multitasking `•••` pill (compact 6px height for airy spacing above title)
-            let cx = self.x + self.w / 2;
+            // Centered iPadOS multitasking `•••` pill with guaranteed breathing room from the
+            // top-center Continuity pill across all display widths and Split View ratios.
             let pill_w = 26usize;
+            let mut span_l = self.x + 14;
+            let mut span_r = self.x + self.w.saturating_sub(14);
+            let mut cx = self.x + self.w / 2;
+            let fb_w = fb.width();
+            if fb_w >= 640 && self.w >= 160 && self.y <= 64 {
+                let wx = if fb_w >= 860 { 114usize } else { 4usize };
+                let ww = fb_w.saturating_sub(wx + 4);
+                let toast_w = 340usize.min(ww.saturating_sub(24)).min(fb_w.saturating_sub(32));
+                let toast_l = wx + ww.saturating_sub(toast_w) / 2;
+                let toast_r = toast_l + toast_w;
+                let margin = 12usize;
+                let excl_l = toast_l.saturating_sub(margin);
+                let excl_r = toast_r + margin;
+                let work_mid = wx + ww / 2;
+                if cx < work_mid {
+                    if self.x + self.w > excl_l && self.x + pill_w + 24 < excl_l {
+                        span_r = span_r.min(excl_l);
+                        if cx + pill_w / 2 > span_r {
+                            cx = (span_l + span_r) / 2;
+                        }
+                    }
+                } else if self.x < excl_r && excl_r + pill_w + 24 < self.x + self.w {
+                    span_l = span_l.max(excl_r);
+                    if cx < span_l + pill_w / 2 {
+                        cx = (span_l + span_r) / 2;
+                    }
+                }
+                let min_cx = self.x + pill_w / 2 + 12;
+                let max_cx = self.x + self.w.saturating_sub(pill_w / 2 + 12);
+                if min_cx <= max_cx {
+                    cx = cx.clamp(min_cx, max_cx);
+                }
+            }
+
             let pill_x = cx.saturating_sub(pill_w / 2);
             let pill_y = self.y + 2;
             fb.fill_rounded_rect_alpha(
@@ -180,10 +239,10 @@ impl Window {
                 6,
                 3,
                 if is_light { Color::rgb(0, 0, 0) } else { color::WHITE },
-                if self.active { 24 } else { 14 },
+                if self.active { 28 } else { 14 },
             );
             let dot_col = if self.active {
-                pal.text_muted.lighten(42)
+                pal.text_muted.lighten(48)
             } else {
                 pal.text_muted
             };
@@ -192,8 +251,9 @@ impl Window {
                 fb.draw_circle_aa((cx as isize + dx) * 2, dot_y2, 2, dot_col);
             }
 
-            // Clean centered pane title beneath multitasking dots
-            let max_title_w = self.w.saturating_sub(28);
+            // Clean centered pane title beneath multitasking dots (clamped to clear span)
+            let safe_span = span_r.saturating_sub(span_l).max(24);
+            let max_title_w = self.w.saturating_sub(28).min(safe_span);
             let title_fg = if self.active {
                 pal.text_primary
             } else {
@@ -201,20 +261,22 @@ impl Window {
             };
             let has_ttf = crate::gfx::ttf::info().is_some() || crate::gfx::ttf::has_cjk_ttf();
             let tw = crate::gfx::ttf::text_width_px(self.title, 11).min(max_title_w);
-            let title_x = self.x + self.w.saturating_sub(tw) / 2;
+            let max_tx = span_r.saturating_sub(tw).max(span_l);
+            let title_x = cx.saturating_sub(tw / 2).clamp(span_l, max_tx);
             let title_y = if has_ttf { self.y + 12 } else { self.y + 15 };
             crate::gfx::ttf::draw_str(fb, title_x, title_y, self.title, 11, title_fg, max_title_w);
             return;
         }
 
         if macos_style {
-            // Authentic macOS Sequoia layered ambient + contact Z-depth shadow
+            // Authentic macOS Sequoia 3-tier ambient + key + contact Z-depth shadow hierarchy
             if self.active {
-                fb.draw_soft_shadow(self.x, self.y, self.w, self.h, 12, 18, 8, 172);
+                fb.draw_soft_shadow(self.x, self.y, self.w, self.h, 12, 24, 12, 146);
+                fb.draw_soft_shadow(self.x, self.y, self.w, self.h, 12, 12, 5, 116);
             } else {
-                fb.draw_soft_shadow(self.x, self.y, self.w, self.h, 12, 10, 4, 76);
+                fb.draw_soft_shadow(self.x, self.y, self.w, self.h, 12, 8, 3, 62);
             }
-            // Crisp dark outer shadow ring separating stacked windows cleanly
+            // Crisp dark outer contact ring separating stacked windows cleanly
             if self.x > 0 && self.y > 0 {
                 fb.draw_rounded_rect_outline_alpha(
                     self.x - 1,
@@ -224,22 +286,27 @@ impl Window {
                     13,
                     Color::rgb(0, 0, 0),
                     if is_light {
-                        if self.active { 76 } else { 42 }
+                        if self.active { 88 } else { 34 }
                     } else if self.active {
-                        140
+                        158
                     } else {
-                        78
+                        62
                     },
                 );
             }
 
             fb.fill_rounded_rect(self.x, self.y, self.w, self.h, 12, pal.win_bg);
-            let title_top = if is_light {
-                title_bg.lighten(14)
+            let title_base = if self.active {
+                title_bg
             } else {
-                title_bg.lighten(16)
+                desaturate_soft(title_bg, 64)
             };
-            let title_bot = title_bg.darken(6);
+            let title_top = if self.active {
+                title_base.lighten(if is_light { 16 } else { 19 })
+            } else {
+                title_base.lighten(if is_light { 7 } else { 8 })
+            };
+            let title_bot = title_base.darken(if self.active { 5 } else { 3 });
             fb.fill_top_rounded_gradient_v(
                 self.x + BORDER_W,
                 self.y + BORDER_W,
@@ -249,7 +316,7 @@ impl Window {
                 title_top,
                 title_bot,
             );
-            // Crisp 1px top inner glass specular highlight
+            // Bright directional top-edge glass specular highlight on active window; quiet on inactive
             if self.w > 26 {
                 fb.fill_rect_alpha(
                     self.x + 12,
@@ -257,8 +324,24 @@ impl Window {
                     self.w - 24,
                     1,
                     color::WHITE,
-                    if self.active { 46 } else { 18 },
+                    if self.active {
+                        if is_light { 76 } else { 70 }
+                    } else if is_light {
+                        22
+                    } else {
+                        14
+                    },
                 );
+                if self.active {
+                    fb.fill_rect_alpha(
+                        self.x + 14,
+                        self.y + BORDER_W + 1,
+                        self.w - 28,
+                        1,
+                        color::WHITE,
+                        if is_light { 28 } else { 20 },
+                    );
+                }
             }
             fb.fill_rect_alpha(
                 self.x + BORDER_W,
@@ -266,15 +349,21 @@ impl Window {
                 inner_w,
                 1,
                 if is_light { pal.win_border } else { Color::rgb(0, 0, 0) },
-                if is_light { 160 } else { 96 },
+                if is_light {
+                    if self.active { 166 } else { 110 }
+                } else if self.active {
+                    104
+                } else {
+                    68
+                },
             );
-            // Soft translucent inner specular highlight ring (distinct active vs inactive contrast)
+            // Elevated translucent inner rim (unmistakable active focus vs softened inactive frame)
             let (frame_col, frame_alpha) = if is_light {
-                (border_col, if self.active { 184 } else { 122 })
+                (border_col, if self.active { 196 } else { 102 })
             } else if self.active {
-                (Color::rgb(255, 255, 255), 34)
+                (Color::rgb(255, 255, 255), 54)
             } else {
-                (Color::rgb(255, 255, 255), 16)
+                (Color::rgb(255, 255, 255), 14)
             };
             fb.draw_rounded_rect_outline_alpha(
                 self.x,
@@ -304,7 +393,7 @@ impl Window {
             fb.draw_rect_outline(self.x, self.y, self.w, self.h, BORDER_W, border_col);
         }
 
-        // Three smooth anti-aliased macOS traffic lights: Red (Close), Yellow (Minimize), Green (Zoom).
+        // Three smooth anti-aliased macOS traffic lights: Red (#FF5F57), Yellow (#FEBC2E), Green (#28C840).
         // Hovering the cluster illuminates all 3 dots and reveals crisp dark inner glyphs (`×`, `−`, `+`).
         let dot_cy2 = (self.y * 2 + TITLE_BAR_H) as isize;
         let muted_dot = if is_light {
@@ -321,9 +410,9 @@ impl Window {
             let g0 = if traffic_hover { Some(WindowButton::Close) } else { None };
             let g1 = if traffic_hover { Some(WindowButton::Minimize) } else { None };
             let g2 = if traffic_hover { Some(WindowButton::Zoom) } else { None };
-            draw_traffic_light(fb, (self.x + 16) as isize * 2, dot_cy2, color::DOT_RED, true, g0);
-            draw_traffic_light(fb, (self.x + 36) as isize * 2, dot_cy2, color::DOT_YELLOW, true, g1);
-            draw_traffic_light(fb, (self.x + 56) as isize * 2, dot_cy2, color::DOT_GREEN, true, g2);
+            draw_traffic_light(fb, (self.x + 16) as isize * 2, dot_cy2, APPLE_DOT_RED, true, g0);
+            draw_traffic_light(fb, (self.x + 36) as isize * 2, dot_cy2, APPLE_DOT_YELLOW, true, g1);
+            draw_traffic_light(fb, (self.x + 56) as isize * 2, dot_cy2, APPLE_DOT_GREEN, true, g2);
         }
 
         // Title text: centered TrueType 13px in macOS style, left-aligned in Classic style
@@ -468,15 +557,42 @@ fn draw_traffic_light(
     glossy: bool,
     glyph: Option<WindowButton>,
 ) {
-    // Subtle dark outer rim + smooth radial-shaded 4x4 AA disc + top-left specular catchlight
-    fb.draw_circle_aa(cx2, cy2, 12, col.darken(if glossy { 84 } else { 48 }));
-    fb.draw_circle_radial_aa(cx2, cy2, 10, col.lighten(if glossy { 36 } else { 14 }), col.darken(16), 255);
+    // Delicate sub-pixel dark outer containment ring (alpha=45) + crisp tinted rim + spherical AA disc
+    fb.draw_circle_aa_alpha(
+        cx2,
+        cy2,
+        13,
+        Color::rgb(0, 0, 0),
+        if glossy { 45 } else { 28 },
+    );
+    fb.draw_circle_aa_alpha(
+        cx2,
+        cy2,
+        12,
+        col.darken(if glossy { 74 } else { 44 }),
+        if glossy { 236 } else { 200 },
+    );
+    fb.draw_circle_shaded_aa(
+        cx2,
+        cy2,
+        11,
+        col.lighten(if glossy { 38 } else { 14 }),
+        col,
+        col.darken(if glossy { 26 } else { 18 }),
+        255,
+    );
     if glossy {
-        let hx = (cx2 / 2 - 2).max(0) as usize;
-        let hy = (cy2 / 2 - 2).max(0) as usize;
-        fb.blend_pixel(hx, hy, color::WHITE, 148);
-        fb.blend_pixel(hx + 1, hy, color::WHITE, 88);
-        fb.blend_pixel(hx, hy + 1, color::WHITE, 56);
+        // Subtle top-left crescent specular catchlight
+        let cx = (cx2 / 2) as usize;
+        let cy = (cy2 / 2) as usize;
+        if cx >= 3 && cy >= 3 {
+            fb.blend_pixel(cx - 2, cy - 3, color::WHITE, 88);
+            fb.blend_pixel(cx - 1, cy - 3, color::WHITE, 58);
+            fb.blend_pixel(cx - 3, cy - 2, color::WHITE, 76);
+            fb.blend_pixel(cx - 2, cy - 2, color::WHITE, 142);
+            fb.blend_pixel(cx - 1, cy - 2, color::WHITE, 72);
+            fb.blend_pixel(cx - 3, cy - 1, color::WHITE, 44);
+        }
     }
     if let Some(btn) = glyph {
         let cx = (cx2 / 2) as i64;

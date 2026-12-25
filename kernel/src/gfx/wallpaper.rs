@@ -1,9 +1,11 @@
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
+use crate::arch::sync::{TicketSpinLock, LOCK_LEVEL_SUBSYSTEM};
 use crate::fs;
 use crate::gfx::color::Color;
 use crate::gfx::fb::Framebuffer;
@@ -28,6 +30,19 @@ pub static STUDIO_OCEAN_JPG: &[u8] = include_bytes!("../../assets/ocean_pacific.
 pub static STUDIO_CUPERTINO_JPG: &[u8] = include_bytes!("../../assets/cupertino_alpine.jpg");
 pub static STUDIO_CUPERTINO_PNG: &[u8] = include_bytes!("../../assets/cupertino_photo.png");
 pub static STUDIO_OCEAN_WAVE_GIF: &[u8] = include_bytes!("../../assets/ocean_wave.gif");
+pub static STUDIO_ALBUM_ART_JPG: &[u8] = include_bytes!("../../assets/album_sequoia_nocturne.jpg");
+
+static ALBUM_THUMB_CACHE: TicketSpinLock<Option<Arc<WallpaperImage>>> =
+    TicketSpinLock::with_level(None, LOCK_LEVEL_SUBSYSTEM, "album_art_thumb");
+
+const BAYER4: [[i32; 4]; 4] = [
+    [0, 8, 2, 10],
+    [12, 4, 14, 6],
+    [3, 11, 1, 9],
+    [15, 7, 13, 5],
+];
+
+const PROTECTIVE_SCRIM_COLOR: Color = Color::rgb(8, 13, 28);
 
 pub const PRESET_W: usize = 320;
 pub const PRESET_H: usize = 180;
@@ -1119,26 +1134,242 @@ pub fn info() -> WallpaperInfo {
     }
 }
 
+#[inline]
+fn corner_cov_4x4(r: usize, lx: usize, ly: usize) -> u8 {
+    if r == 0 || lx >= r || ly >= r {
+        return 255;
+    }
+    let r8 = (r as i64) * 8;
+    let r8_sq = r8 * r8;
+    let mut inside = 0u32;
+    for sy in 0..4i64 {
+        let py = (ly as i64) * 8 + sy * 2 + 1;
+        let dy = r8 - py;
+        let dy2 = dy * dy;
+        for sx in 0..4i64 {
+            let px = (lx as i64) * 8 + sx * 2 + 1;
+            let dx = r8 - px;
+            if dx * dx + dy2 <= r8_sq {
+                inside += 1;
+            }
+        }
+    }
+    ((inside * 255 + 8) / 16) as u8
+}
+
+#[inline]
+fn sequoia_aurora_vertical_16(v: i32) -> (i32, i32, i32) {
+    // 4-stop Apple Sequoia twilight aurora ramp in <<4 fixed-point precision:
+    // midnight sapphire -> luminous cobalt -> violet-indigo -> serene twilight slate.
+    const STOPS: [(i32, i32, i32, i32); 4] = [
+        (0, 9, 18, 44),
+        (88, 18, 52, 108),
+        (176, 38, 46, 106),
+        (255, 15, 22, 42),
+    ];
+    let vc = v.clamp(0, 255);
+    let (s0, s1) = if vc <= STOPS[1].0 {
+        (STOPS[0], STOPS[1])
+    } else if vc <= STOPS[2].0 {
+        (STOPS[1], STOPS[2])
+    } else {
+        (STOPS[2], STOPS[3])
+    };
+    let span = (s1.0 - s0.0).max(1);
+    let dt = vc - s0.0;
+    let r16 = s0.1 * 16 + ((s1.1 - s0.1) * 16 * dt) / span;
+    let g16 = s0.2 * 16 + ((s1.2 - s0.2) * 16 * dt) / span;
+    let b16 = s0.3 * 16 + ((s1.3 - s0.3) * 16 * dt) / span;
+    (r16, g16, b16)
+}
+
+#[inline]
+fn mesh_bloom_weight(du: i32, dv: i32, rad_sq: i32) -> i32 {
+    let d2 = du * du + dv * dv;
+    if d2 >= rad_sq {
+        return 0;
+    }
+    let t = ((rad_sq - d2) * 255) / rad_sq;
+    (t * t) >> 8
+}
+
+#[inline]
+fn sequoia_aurora_pixel(px: usize, py: usize, u: i32, v: i32, base: (i32, i32, i32)) -> Color {
+    let w_cobalt = mesh_bloom_weight(u - 74, v - 94, 126 * 126);
+    let w_violet = mesh_bloom_weight(u - 188, v - 134, 124 * 124);
+    let w_teal = mesh_bloom_weight(u - 136, v - 66, 94 * 94);
+
+    let r16 = base.0 + ((w_cobalt * 18 + w_violet * 84 + w_teal * 12) >> 4);
+    let g16 = base.1 + ((w_cobalt * 68 + w_violet * 34 + w_teal * 62) >> 4);
+    let b16 = base.2 + ((w_cobalt * 132 + w_violet * 126 + w_teal * 82) >> 4);
+
+    let dither = BAYER4[py & 3][px & 3];
+    Color::rgb(
+        ((r16 + dither) >> 4).clamp(0, 255) as u8,
+        ((g16 + dither) >> 4).clamp(0, 255) as u8,
+        ((b16 + dither) >> 4).clamp(0, 255) as u8,
+    )
+}
+
+fn pack_sequoia_aurora_cache(fb: &Framebuffer, w: usize, h: usize) -> Vec<u32> {
+    let fi = fb.info();
+    let total = w.saturating_mul(h);
+    let mut pixels = Vec::with_capacity(total);
+    let w_den = w.saturating_sub(1).max(1);
+    let h_den = h.saturating_sub(1).max(1);
+    let mut u_lut = Vec::with_capacity(w);
+    for px in 0..w {
+        u_lut.push(((px * 255) / w_den) as i32);
+    }
+    for py in 0..h {
+        let v = ((py * 255) / h_den) as i32;
+        let base = sequoia_aurora_vertical_16(v);
+        for (px, &u) in u_lut.iter().enumerate() {
+            let col = sequoia_aurora_pixel(px, py, u, v, base);
+            pixels.push(col.pack(&fi));
+        }
+    }
+    pixels
+}
+
+fn draw_sequoia_aurora_rect(
+    fb: &mut Framebuffer,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    radius: usize,
+) {
+    if w == 0 || h == 0 {
+        return;
+    }
+    let r = radius.min(w / 2).min(h / 2).min(48);
+    let w_den = w.saturating_sub(1).max(1);
+    let h_den = h.saturating_sub(1).max(1);
+    for row in 0..h {
+        let v = ((row * 255) / h_den) as i32;
+        let base = sequoia_aurora_vertical_16(v);
+        let py = y + row;
+        let in_corner_y = r > 0 && (row < r || row + r >= h);
+        let ly = if row < r { row } else { h.saturating_sub(1 + row) };
+        for col_i in 0..w {
+            let u = ((col_i * 255) / w_den) as i32;
+            let px = x + col_i;
+            let color = sequoia_aurora_pixel(px, py, u, v, base);
+            if in_corner_y && (col_i < r || col_i + r >= w) {
+                let lx = if col_i < r { col_i } else { w.saturating_sub(1 + col_i) };
+                let cov = corner_cov_4x4(r, lx, ly);
+                if cov == 255 {
+                    fb.put_pixel(px, py, color);
+                } else if cov > 0 {
+                    fb.blend_pixel(px, py, color, cov);
+                }
+            } else {
+                fb.put_pixel(px, py, color);
+            }
+        }
+    }
+}
+
+/// Builds a distinct dramatic twilight-gold detail crop for the `"4k"` preset swatch
+/// so it never looks duplicated next to `"sequoia"` in the Settings Gallery.
+fn build_4k_detail_thumb(jpg_bytes: &[u8]) -> Option<WallpaperImage> {
+    let hi = jpeg::decode_jpeg_to_dims(jpg_bytes, 160, 90).ok()?;
+    if hi.width < 96 || hi.height < 54 {
+        return Some(hi);
+    }
+    let crop_w = 96usize;
+    let crop_h = 54usize;
+    let x0 = (hi.width.saturating_sub(crop_w) * 3) / 5;
+    let y0 = hi.height.saturating_sub(crop_h) / 4;
+    let mut pixels = Vec::with_capacity(crop_w * crop_h);
+    for dy in 0..crop_h {
+        let srow = (y0 + dy) * hi.width + x0;
+        for dx in 0..crop_w {
+            let c = hi.pixels[srow + dx];
+            // Subtle warm golden-hour UHD contrast lift so 4K swatch reads immediately distinct.
+            let r = ((((c.r as i32 - 128) * 112) / 100) + 138).clamp(0, 255) as u8;
+            let g = ((((c.g as i32 - 128) * 110) / 100) + 132).clamp(0, 255) as u8;
+            let b = ((((c.b as i32 - 128) * 108) / 100) + 122).clamp(0, 255) as u8;
+            pixels.push(Color::rgb(r, g, b));
+        }
+    }
+    Some(WallpaperImage {
+        width: crop_w,
+        height: crop_h,
+        src_width: hi.src_width,
+        src_height: hi.src_height,
+        format: hi.format,
+        pixels,
+    })
+}
+
+fn draw_4k_swatch_badge(fb: &mut Framebuffer, x: usize, y: usize, w: usize, h: usize) {
+    if w < 26 || h < 14 {
+        return;
+    }
+    let bw = 18usize;
+    let bh = 10usize;
+    let bx = x + w.saturating_sub(bw + 3);
+    let by = y + 2;
+    fb.fill_rounded_rect_alpha(bx, by, bw, bh, 3, Color::rgb(10, 14, 24), 192);
+    fb.draw_rounded_rect_outline_alpha(bx, by, bw, bh, 3, Color::rgb(255, 224, 138), 118);
+
+    // Crisp 3x5 '4' + 4x5 'K' micro-glyphs centered inside the badge pill
+    const GLYPH_4: [u8; 5] = [0b101, 0b101, 0b111, 0b001, 0b001];
+    const GLYPH_K: [u8; 5] = [0b1001, 0b1010, 0b1100, 0b1010, 0b1001];
+    let fg = Color::rgb(255, 238, 178);
+    let gx4 = bx + 4;
+    let gxk = bx + 9;
+    let gy0 = by + 2;
+    for row in 0..5usize {
+        for col in 0..3usize {
+            if (GLYPH_4[row] & (1 << (2 - col))) != 0 {
+                fb.put_pixel(gx4 + col, gy0 + row, fg);
+            }
+        }
+        for col in 0..4usize {
+            if (GLYPH_K[row] & (1 << (3 - col))) != 0 {
+                fb.put_pixel(gxk + col, gy0 + row, fg);
+            }
+        }
+    }
+}
+
 /// Draws a crisp lazily-cached real photographic miniature thumbnail for a built-in wallpaper card.
 pub fn render_preset_swatch(fb: &mut Framebuffer, preset: &str, x: usize, y: usize, w: usize, h: usize) {
     if let Some((slot, jpg_bytes)) = preset_thumb_slot(preset) {
-        let mut g = IrqGuard::acquire(&WALL);
-        let st = g.state_mut();
-        if st.preset_thumbs[slot].is_none() {
-            if let Ok(thumb) = jpeg::decode_jpeg_to_dims(jpg_bytes, 96, 54) {
-                st.preset_thumbs[slot] = Some(thumb);
+        let cached = {
+            let mut g = IrqGuard::acquire(&WALL);
+            g.state_mut().preset_thumbs[slot].clone()
+        };
+        let thumb_opt = if cached.is_some() {
+            cached
+        } else {
+            let decoded = if slot == 6 {
+                build_4k_detail_thumb(jpg_bytes)
+            } else {
+                jpeg::decode_jpeg_to_dims(jpg_bytes, 96, 54).ok()
+            };
+            if let Some(ref im) = decoded {
+                let mut g = IrqGuard::acquire(&WALL);
+                g.state_mut().preset_thumbs[slot] = Some(im.clone());
             }
-        }
-        if let Some(ref thumb) = st.preset_thumbs[slot] {
+            decoded
+        };
+        if let Some(ref thumb) = thumb_opt {
             fb.blit_rgb_thumbnail(x, y, w, h, thumb.width, thumb.height, &thumb.pixels);
+            if slot == 6 {
+                draw_4k_swatch_badge(fb, x, y, w, h);
+            }
             return;
         }
     }
-    // Gradient preset (or fallback)
-    fb.fill_rounded_gradient_v(x, y, w, h, 5, Color::rgb(22, 30, 60), Color::rgb(68, 44, 98));
+    // Lush Bayer-dithered Sequoia Mesh Aurora gradient swatch (for "gradient" preset or fallback)
+    draw_sequoia_aurora_rect(fb, x, y, w, h, 5);
 }
 
-/// Self-test verifying `v72.0.0` studio photographic preset thumbnail decode & caching.
+/// Self-test verifying `v73.0.0` studio photographic preset thumbnail decode & caching.
 pub fn gallery_thumb_selftest() -> bool {
     match jpeg::decode_jpeg_to_dims(STUDIO_OCEAN_JPG, 96, 54) {
         Ok(im) => im.width == 96 && im.height == 54 && im.pixels.len() == 96 * 54,
@@ -1146,7 +1377,7 @@ pub fn gallery_thumb_selftest() -> bool {
     }
 }
 
-/// Self-test verifying `v72.0.0` pure-integer area/box downsampling in PNG, GIF, and BMP decoders
+/// Self-test verifying `v73.0.0` pure-integer area/box downsampling in PNG, GIF, and BMP decoders
 /// (16x16 high-contrast 220/36 checkerboard -> 8x8 averages cleanly to mid-gray `96..=160`).
 #[allow(dead_code)]
 pub fn image_box_v66_selftest() -> bool {
@@ -1219,7 +1450,6 @@ fn ensure_screen_cache<'a>(
     w: usize,
     h: usize,
 ) -> Option<&'a ScreenCache> {
-    let img = st.image.as_ref()?;
     let fi = fb.info();
     let valid = st.cache.as_ref().map_or(false, |c| {
         c.w == w
@@ -1232,14 +1462,20 @@ fn ensure_screen_cache<'a>(
             && c.pixels.len() == w.saturating_mul(h)
     });
     if !valid {
-        let pixels = fb.pack_bilinear_rgb_image(
-            w,
-            h,
-            img.width,
-            img.height,
-            &img.pixels,
-            st.fit.as_u8(),
-        );
+        let pixels = if let Some(ref img) = st.image {
+            fb.pack_bilinear_rgb_image(
+                w,
+                h,
+                img.width,
+                img.height,
+                &img.pixels,
+                st.fit.as_u8(),
+            )
+        } else if st.source == "gradient" {
+            pack_sequoia_aurora_cache(fb, w, h)
+        } else {
+            return None;
+        };
         st.cache = Some(ScreenCache {
             w,
             h,
@@ -1288,9 +1524,293 @@ pub fn render_subrect(
 pub fn render_thumbnail(fb: &mut Framebuffer, dx: usize, dy: usize, dw: usize, dh: usize) -> bool {
     let mut g = IrqGuard::acquire(&WALL);
     let st = g.state_mut();
-    let Some(ref img) = st.image else {
+    if let Some(ref img) = st.image {
+        fb.blit_rgb_thumbnail(dx, dy, dw, dh, img.width, img.height, &img.pixels);
+        return true;
+    }
+    if st.source == "gradient" {
+        drop(g);
+        draw_sequoia_aurora_rect(fb, dx, dy, dw, dh, 4);
+        return true;
+    }
+    false
+}
+
+/// Draws a smooth pure-integer quadratic-falloff twilight-indigo protective scrim across
+/// the top (`0..top_h`) and bottom (`(fb_h - bot_h)..fb_h`) edges for menu bar, status bar,
+/// Dynamic Island, and Dock legibility over any photographic wallpaper.
+#[allow(dead_code)]
+pub fn draw_protective_scrim(
+    fb: &mut Framebuffer,
+    top_h: usize,
+    top_alpha: u8,
+    bot_h: usize,
+    bot_alpha: u8,
+) {
+    let fb_w = fb.width();
+    let fb_h = fb.height();
+    if fb_w == 0 || fb_h == 0 {
+        return;
+    }
+
+    if top_h > 0 && top_alpha > 0 {
+        let th = top_h.min(fb_h);
+        let den = (th as u64).saturating_mul(th as u64);
+        let half = den >> 1;
+        for y in 0..th {
+            let rem = (th - y) as u64;
+            let a = (((top_alpha as u64) * rem * rem + half) / den).min(255) as u8;
+            if a > 0 {
+                fb.fill_rect_alpha(0, y, fb_w, 1, PROTECTIVE_SCRIM_COLOR, a);
+            }
+        }
+    }
+
+    if bot_h > 0 && bot_alpha > 0 {
+        let bh = bot_h.min(fb_h);
+        let bot_start = fb_h - bh;
+        let den = (bh as u64).saturating_mul(bh as u64);
+        let half = den >> 1;
+        for row in 0..bh {
+            let t = (row + 1) as u64;
+            let a = (((bot_alpha as u64) * t * t + half) / den).min(255) as u8;
+            if a > 0 {
+                fb.fill_rect_alpha(0, bot_start + row, fb_w, 1, PROTECTIVE_SCRIM_COLOR, a);
+            }
+        }
+    }
+}
+
+fn cached_album_art_thumb() -> Option<Arc<WallpaperImage>> {
+    {
+        let guard = ALBUM_THUMB_CACHE.lock();
+        if let Some(ref img) = *guard {
+            return Some(Arc::clone(img));
+        }
+    }
+    // Decode outside all spinlocks, then publish into the subsystem cache.
+    let decoded = jpeg::decode_jpeg_to_dims(STUDIO_ALBUM_ART_JPG, 64, 64).ok()?;
+    let arc = Arc::new(decoded);
+    let mut guard = ALBUM_THUMB_CACHE.lock();
+    if let Some(ref existing) = *guard {
+        return Some(Arc::clone(existing));
+    }
+    *guard = Some(Arc::clone(&arc));
+    Some(arc)
+}
+
+#[inline]
+fn sample_bilinear_rgb(img: &WallpaperImage, sx_fp8: usize, sy_fp8: usize) -> Color {
+    let x0 = (sx_fp8 >> 8).min(img.width.saturating_sub(1));
+    let y0 = (sy_fp8 >> 8).min(img.height.saturating_sub(1));
+    let x1 = (x0 + 1).min(img.width.saturating_sub(1));
+    let y1 = (y0 + 1).min(img.height.saturating_sub(1));
+    let fx = (sx_fp8 & 0xFF) as u32;
+    let fy = (sy_fp8 & 0xFF) as u32;
+    let inv_x = 256 - fx;
+    let inv_y = 256 - fy;
+
+    let c00 = img.pixels[y0 * img.width + x0];
+    let c10 = img.pixels[y0 * img.width + x1];
+    let c01 = img.pixels[y1 * img.width + x0];
+    let c11 = img.pixels[y1 * img.width + x1];
+
+    let w00 = inv_x * inv_y;
+    let w10 = fx * inv_y;
+    let w01 = inv_x * fy;
+    let w11 = fx * fy;
+
+    let r = ((c00.r as u32 * w00 + c10.r as u32 * w10 + c01.r as u32 * w01 + c11.r as u32 * w11 + 32_768) >> 16) as u8;
+    let g = ((c00.g as u32 * w00 + c10.g as u32 * w10 + c01.g as u32 * w01 + c11.g as u32 * w11 + 32_768) >> 16) as u8;
+    let b = ((c00.b as u32 * w00 + c10.b as u32 * w10 + c01.b as u32 * w01 + c11.b as u32 * w11 + 32_768) >> 16) as u8;
+    Color::rgb(r, g, b)
+}
+
+/// Lazily decodes `album_sequoia_nocturne.jpg` once into a cached `64x64` RGB thumbnail and
+/// blits it bilinear-scaled with anti-aliased rounded clipping and a subtle `1px` specular rim.
+#[allow(dead_code)]
+pub fn draw_album_art_thumb(
+    fb: &mut Framebuffer,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    radius: usize,
+) -> bool {
+    if w == 0 || h == 0 {
+        return false;
+    }
+    let Some(thumb) = cached_album_art_thumb() else {
         return false;
     };
-    fb.blit_rgb_thumbnail(dx, dy, dw, dh, img.width, img.height, &img.pixels);
+    if thumb.width == 0 || thumb.height == 0 || thumb.pixels.len() < thumb.width * thumb.height {
+        return false;
+    }
+
+    // Cover-fit source rectangle inside thumb so non-square destinations never distort art.
+    let (crop_x, crop_y, crop_w, crop_h) = if thumb.width * h >= thumb.height * w {
+        let cw = ((thumb.height * w) / h).clamp(1, thumb.width);
+        ((thumb.width - cw) / 2, 0usize, cw, thumb.height)
+    } else {
+        let ch = ((thumb.width * h) / w).clamp(1, thumb.height);
+        (0usize, (thumb.height - ch) / 2, thumb.width, ch)
+    };
+
+    let r = radius.min(w / 2).min(h / 2).min(48);
+    let max_sx_span = crop_w.saturating_sub(1).saturating_mul(256);
+    let max_sy_span = crop_h.saturating_sub(1).saturating_mul(256);
+    let dw_den = w.saturating_sub(1).max(1);
+    let dh_den = h.saturating_sub(1).max(1);
+
+    for row in 0..h {
+        let sy_fp8 = (crop_y << 8) + (row * max_sy_span) / dh_den;
+        let py = y + row;
+        let in_corner_y = r > 0 && (row < r || row + r >= h);
+        let ly = if row < r { row } else { h.saturating_sub(1 + row) };
+        for col_i in 0..w {
+            let px = x + col_i;
+            let cov = if in_corner_y && (col_i < r || col_i + r >= w) {
+                let lx = if col_i < r { col_i } else { w.saturating_sub(1 + col_i) };
+                corner_cov_4x4(r, lx, ly)
+            } else {
+                255
+            };
+            if cov == 0 {
+                continue;
+            }
+            let sx_fp8 = (crop_x << 8) + (col_i * max_sx_span) / dw_den;
+            let c = sample_bilinear_rgb(&thumb, sx_fp8, sy_fp8);
+            if cov == 255 {
+                fb.put_pixel(px, py, c);
+            } else {
+                fb.blend_pixel(px, py, c, cov);
+            }
+        }
+    }
+
+    fb.draw_rounded_rect_outline_alpha(x, y, w, h, r, Color::rgb(255, 255, 255), 38);
+    if w > r * 2 + 4 && h > 4 {
+        fb.fill_rect_alpha(x + r, y + 1, w - r * 2, 1, Color::rgb(255, 255, 255), 28);
+    }
     true
+}
+
+/// Self-test verifying `v73.0.0` protective scrim, cached album-art thumbnail, Kiosk luxury
+/// layout & luminance uniformity, and Media Player segmented control / Unicode ellipsis polish.
+#[allow(dead_code)]
+pub fn wallpaper_kiosk_v73_selftest() -> bool {
+    use crate::boot_info::FramebufferInfo;
+
+    // 1. Protective scrim check: darkens top & bottom edges smoothly, leaves middle untouched
+    let scrim_ok = {
+        let w = 160usize;
+        let h = 120usize;
+        let mut vram = alloc::vec![0u32; w * h];
+        let info = FramebufferInfo {
+            addr: vram.as_mut_ptr() as *mut u8,
+            width: w,
+            height: h,
+            pitch: w * 4,
+            bpp: 32,
+            red_mask_size: 8,
+            red_mask_shift: 16,
+            green_mask_size: 8,
+            green_mask_shift: 8,
+            blue_mask_size: 8,
+            blue_mask_shift: 0,
+        };
+        let mut fb = Framebuffer::new(info);
+        let bg = Color::rgb(184, 196, 214);
+        fb.clear(bg);
+        draw_protective_scrim(&mut fb, 32, 150, 32, 150);
+
+        let luma = |c: Color| -> u32 {
+            (c.r as u32 * 77 + c.g as u32 * 150 + c.b as u32 * 29) >> 8
+        };
+        let top0 = luma(fb.get_pixel(80, 0));
+        let top16 = luma(fb.get_pixel(80, 16));
+        let mid_px = fb.get_pixel(80, 60);
+        let mid = luma(mid_px);
+        let bot16 = luma(fb.get_pixel(80, 103));
+        let bot0 = luma(fb.get_pixel(80, 119));
+
+        mid_px == bg
+            && top0 < top16
+            && top16 < mid
+            && bot0 < bot16
+            && bot16 < mid
+    };
+
+    // 2. Cached album art thumbnail check: decodes & renders colorful rounded artwork with transparent corners
+    let album_art_ok = {
+        let w = 64usize;
+        let h = 64usize;
+        let mut vram = alloc::vec![0u32; w * h];
+        let info = FramebufferInfo {
+            addr: vram.as_mut_ptr() as *mut u8,
+            width: w,
+            height: h,
+            pitch: w * 4,
+            bpp: 32,
+            red_mask_size: 8,
+            red_mask_shift: 16,
+            green_mask_size: 8,
+            green_mask_shift: 8,
+            blue_mask_size: 8,
+            blue_mask_shift: 0,
+        };
+        let mut fb = Framebuffer::new(info);
+        let bg = Color::rgb(18, 28, 46);
+        fb.clear(bg);
+
+        let drawn = draw_album_art_thumb(&mut fb, 12, 12, 40, 40, 8);
+        let corners_clear = fb.get_pixel(12, 12) == bg
+            && fb.get_pixel(51, 12) == bg
+            && fb.get_pixel(12, 51) == bg
+            && fb.get_pixel(51, 51) == bg;
+
+        let mut min_l = 255u32;
+        let mut max_l = 0u32;
+        let mut colorful = 0usize;
+        let mut distinct = Vec::new();
+        for py in 16..48usize {
+            for px in 16..48usize {
+                let c = fb.get_pixel(px, py);
+                let l = (c.r as u32 * 77 + c.g as u32 * 150 + c.b as u32 * 29) >> 8;
+                min_l = min_l.min(l);
+                max_l = max_l.max(l);
+                let chroma = c.r.abs_diff(c.g) as u32 + c.r.abs_diff(c.b) as u32 + c.g.abs_diff(c.b) as u32;
+                if chroma >= 24 {
+                    colorful += 1;
+                }
+                let q = ((c.r >> 4) as u16) << 8 | ((c.g >> 4) as u16) << 4 | (c.b >> 4) as u16;
+                if distinct.len() < 48 && !distinct.contains(&q) {
+                    distinct.push(q);
+                }
+            }
+        }
+        drawn && corners_clear && distinct.len() >= 12 && max_l.saturating_sub(min_l) >= 32 && colorful >= 64
+    };
+
+    // 3. Kiosk clean render & uniform left-column contrast check
+    let kiosk_clean_ok = crate::gfx::kiosk::kiosk_v73_selftest();
+
+    // 4. Media Player segmented control & Unicode ellipsis check
+    let player_ui_ok = crate::gfx::player::player_v73_ui_selftest();
+
+    if scrim_ok && album_art_ok && kiosk_clean_ok && player_ui_ok {
+        serial_println!(
+            "[wmos] wallpaper_kiosk_v73 selftest ok scrim=ok album_art=ok kiosk_clean=ok player_ui=ok"
+        );
+        true
+    } else {
+        serial_println!(
+            "[wmos] wallpaper_kiosk_v73 selftest fail scrim={} album_art={} kiosk_clean={} player_ui={}",
+            scrim_ok,
+            album_art_ok,
+            kiosk_clean_ok,
+            player_ui_ok
+        );
+        false
+    }
 }

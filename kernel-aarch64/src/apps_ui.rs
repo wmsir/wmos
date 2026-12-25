@@ -10,6 +10,11 @@ use core::cell::UnsafeCell;
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use crate::ui::{
+    active_glass_palette, blend_pixel, draw_text_aa, draw_text_aa_shadow, glyph_for, lerp_color,
+    rounded_rect_coverage, text_width,
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArmFormFactor {
     Desktop,
@@ -303,182 +308,6 @@ pub fn editor_v70_selftest_status() -> (bool, bool) {
     )
 }
 
-/// 8x8 bitmap font covering all 95 printable ASCII characters (`0x20..=0x7E`).
-const FONT_8X8: [[u8; 8]; 95] = [
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], // ' '
-    [0x18, 0x18, 0x18, 0x18, 0x18, 0x00, 0x18, 0x00], // '!'
-    [0x6C, 0x6C, 0x48, 0x00, 0x00, 0x00, 0x00, 0x00], // '"'
-    [0x36, 0x36, 0x7F, 0x36, 0x7F, 0x36, 0x36, 0x00], // '#'
-    [0x18, 0x3E, 0x60, 0x3C, 0x06, 0x7C, 0x18, 0x00], // '$'
-    [0x62, 0x64, 0x08, 0x10, 0x26, 0x46, 0x00, 0x00], // '%'
-    [0x38, 0x44, 0x38, 0x54, 0x4A, 0x44, 0x3A, 0x00], // '&'
-    [0x18, 0x18, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00], // '\''
-    [0x0C, 0x18, 0x30, 0x30, 0x30, 0x18, 0x0C, 0x00], // '('
-    [0x30, 0x18, 0x0C, 0x0C, 0x0C, 0x18, 0x30, 0x00], // ')'
-    [0x00, 0x66, 0x3C, 0xFF, 0x3C, 0x66, 0x00, 0x00], // '*'
-    [0x00, 0x18, 0x18, 0x7E, 0x18, 0x18, 0x00, 0x00], // '+'
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x30], // ','
-    [0x00, 0x00, 0x00, 0x7E, 0x00, 0x00, 0x00, 0x00], // '-'
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x00], // '.'
-    [0x06, 0x0C, 0x18, 0x30, 0x60, 0xC0, 0x80, 0x00], // '/'
-    [0x3C, 0x66, 0x6E, 0x76, 0x66, 0x66, 0x3C, 0x00], // '0'
-    [0x18, 0x38, 0x18, 0x18, 0x18, 0x18, 0x7E, 0x00], // '1'
-    [0x3C, 0x66, 0x06, 0x1C, 0x30, 0x60, 0x7E, 0x00], // '2'
-    [0x3C, 0x66, 0x06, 0x1C, 0x06, 0x66, 0x3C, 0x00], // '3'
-    [0x0C, 0x1C, 0x3C, 0x6C, 0x7E, 0x0C, 0x0C, 0x00], // '4'
-    [0x7E, 0x60, 0x7C, 0x06, 0x06, 0x66, 0x3C, 0x00], // '5'
-    [0x3C, 0x60, 0x7C, 0x66, 0x66, 0x66, 0x3C, 0x00], // '6'
-    [0x7E, 0x06, 0x0C, 0x18, 0x30, 0x30, 0x30, 0x00], // '7'
-    [0x3C, 0x66, 0x66, 0x3C, 0x66, 0x66, 0x3C, 0x00], // '8'
-    [0x3C, 0x66, 0x66, 0x3E, 0x06, 0x0C, 0x38, 0x00], // '9'
-    [0x00, 0x18, 0x18, 0x00, 0x18, 0x18, 0x00, 0x00], // ':'
-    [0x00, 0x18, 0x18, 0x00, 0x18, 0x18, 0x30, 0x00], // ';'
-    [0x0C, 0x18, 0x30, 0x60, 0x30, 0x18, 0x0C, 0x00], // '<'
-    [0x00, 0x00, 0x7E, 0x00, 0x7E, 0x00, 0x00, 0x00], // '='
-    [0x30, 0x18, 0x0C, 0x06, 0x0C, 0x18, 0x30, 0x00], // '>'
-    [0x3C, 0x66, 0x06, 0x0C, 0x18, 0x00, 0x18, 0x00], // '?'
-    [0x3C, 0x66, 0x6E, 0x6E, 0x6C, 0x60, 0x3E, 0x00], // '@'
-    [0x18, 0x3C, 0x66, 0x66, 0x7E, 0x66, 0x66, 0x00], // 'A'
-    [0x7C, 0x66, 0x66, 0x7C, 0x66, 0x66, 0x7C, 0x00], // 'B'
-    [0x3C, 0x66, 0x60, 0x60, 0x60, 0x66, 0x3C, 0x00], // 'C'
-    [0x78, 0x6C, 0x66, 0x66, 0x66, 0x6C, 0x78, 0x00], // 'D'
-    [0x7E, 0x60, 0x60, 0x78, 0x60, 0x60, 0x7E, 0x00], // 'E'
-    [0x7E, 0x60, 0x60, 0x78, 0x60, 0x60, 0x60, 0x00], // 'F'
-    [0x3C, 0x66, 0x60, 0x6E, 0x66, 0x66, 0x3E, 0x00], // 'G'
-    [0x66, 0x66, 0x66, 0x7E, 0x66, 0x66, 0x66, 0x00], // 'H'
-    [0x3C, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00], // 'I'
-    [0x1E, 0x0C, 0x0C, 0x0C, 0x6C, 0x6C, 0x38, 0x00], // 'J'
-    [0x66, 0x6C, 0x78, 0x70, 0x78, 0x6C, 0x66, 0x00], // 'K'
-    [0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x7E, 0x00], // 'L'
-    [0xC6, 0xEE, 0xFE, 0xD6, 0xC6, 0xC6, 0xC6, 0x00], // 'M'
-    [0x66, 0x76, 0x7E, 0x7E, 0x6E, 0x66, 0x66, 0x00], // 'N'
-    [0x3C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00], // 'O'
-    [0x7C, 0x66, 0x66, 0x7C, 0x60, 0x60, 0x60, 0x00], // 'P'
-    [0x3C, 0x66, 0x66, 0x66, 0x6A, 0x6C, 0x36, 0x00], // 'Q'
-    [0x7C, 0x66, 0x66, 0x7C, 0x6C, 0x66, 0x66, 0x00], // 'R'
-    [0x3C, 0x66, 0x60, 0x3C, 0x06, 0x66, 0x3C, 0x00], // 'S'
-    [0x7E, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00], // 'T'
-    [0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00], // 'U'
-    [0xC3, 0xC3, 0x66, 0x66, 0x3C, 0x3C, 0x18, 0x00], // 'V'
-    [0xC6, 0xC6, 0xC6, 0xD6, 0xFE, 0xEE, 0xC6, 0x00], // 'W'
-    [0x66, 0x66, 0x3C, 0x18, 0x3C, 0x66, 0x66, 0x00], // 'X'
-    [0x66, 0x66, 0x66, 0x3C, 0x18, 0x18, 0x18, 0x00], // 'Y'
-    [0x7E, 0x06, 0x0C, 0x18, 0x30, 0x60, 0x7E, 0x00], // 'Z'
-    [0x3C, 0x30, 0x30, 0x30, 0x30, 0x30, 0x3C, 0x00], // '['
-    [0xC0, 0x60, 0x30, 0x18, 0x0C, 0x06, 0x02, 0x00], // '\\'
-    [0x3C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x3C, 0x00], // ']'
-    [0x18, 0x3C, 0x66, 0x00, 0x00, 0x00, 0x00, 0x00], // '^'
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF], // '_'
-    [0x30, 0x18, 0x0C, 0x00, 0x00, 0x00, 0x00, 0x00], // '`'
-    [0x00, 0x00, 0x3C, 0x06, 0x3E, 0x66, 0x3E, 0x00], // 'a'
-    [0x60, 0x60, 0x7C, 0x66, 0x66, 0x66, 0x7C, 0x00], // 'b'
-    [0x00, 0x00, 0x3C, 0x60, 0x60, 0x60, 0x3C, 0x00], // 'c'
-    [0x06, 0x06, 0x3E, 0x66, 0x66, 0x66, 0x3E, 0x00], // 'd'
-    [0x00, 0x00, 0x3C, 0x66, 0x7E, 0x60, 0x3C, 0x00], // 'e'
-    [0x1C, 0x30, 0x7C, 0x30, 0x30, 0x30, 0x30, 0x00], // 'f'
-    [0x00, 0x00, 0x3E, 0x66, 0x66, 0x3E, 0x06, 0x3C], // 'g'
-    [0x60, 0x60, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x00], // 'h'
-    [0x18, 0x00, 0x38, 0x18, 0x18, 0x18, 0x3C, 0x00], // 'i'
-    [0x0C, 0x00, 0x1C, 0x0C, 0x0C, 0x6C, 0x6C, 0x38], // 'j'
-    [0x60, 0x60, 0x66, 0x6C, 0x78, 0x6C, 0x66, 0x00], // 'k'
-    [0x38, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00], // 'l'
-    [0x00, 0x00, 0xEC, 0xFE, 0xD6, 0xC6, 0xC6, 0x00], // 'm'
-    [0x00, 0x00, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x00], // 'n'
-    [0x00, 0x00, 0x3C, 0x66, 0x66, 0x66, 0x3C, 0x00], // 'o'
-    [0x00, 0x00, 0x7C, 0x66, 0x66, 0x7C, 0x60, 0x60], // 'p'
-    [0x00, 0x00, 0x3E, 0x66, 0x66, 0x3E, 0x06, 0x06], // 'q'
-    [0x00, 0x00, 0x5C, 0x66, 0x60, 0x60, 0x60, 0x00], // 'r'
-    [0x00, 0x00, 0x3E, 0x60, 0x3C, 0x06, 0x7C, 0x00], // 's'
-    [0x30, 0x30, 0x7C, 0x30, 0x30, 0x34, 0x18, 0x00], // 't'
-    [0x00, 0x00, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x00], // 'u'
-    [0x00, 0x00, 0xC3, 0x66, 0x66, 0x3C, 0x18, 0x00], // 'v'
-    [0x00, 0x00, 0xC6, 0xC6, 0xD6, 0xFE, 0x6C, 0x00], // 'w'
-    [0x00, 0x00, 0x66, 0x3C, 0x18, 0x3C, 0x66, 0x00], // 'x'
-    [0x00, 0x00, 0x66, 0x66, 0x66, 0x3E, 0x06, 0x3C], // 'y'
-    [0x00, 0x00, 0x7E, 0x0C, 0x18, 0x30, 0x7E, 0x00], // 'z'
-    [0x1C, 0x30, 0x30, 0x60, 0x30, 0x30, 0x1C, 0x00], // '{'
-    [0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00], // '|'
-    [0x38, 0x0C, 0x0C, 0x06, 0x0C, 0x0C, 0x38, 0x00], // '}'
-    [0x32, 0x4C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], // '~'
-];
-
-const EM_DASH_GLYPH: [u8; 8] = [0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0x00];
-const MIDDOT_GLYPH: [u8; 8] = [0x00, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00, 0x00];
-const FALLBACK_GLYPH: [u8; 8] = [0x7E, 0x42, 0x42, 0x42, 0x42, 0x42, 0x7E, 0x00];
-
-#[inline]
-fn text_width(s: &str) -> usize {
-    s.chars().count() * 8
-}
-
-#[inline]
-fn glyph_for(ch: char) -> &'static [u8; 8] {
-    match ch {
-        '\u{2014}' | '\u{2013}' => &EM_DASH_GLYPH,
-        '\u{00B7}' | '\u{2022}' => &MIDDOT_GLYPH,
-        _ => {
-            let code = ch as u32;
-            if (0x20..=0x7E).contains(&code) {
-                &FONT_8X8[(code - 0x20) as usize]
-            } else {
-                &FALLBACK_GLYPH
-            }
-        }
-    }
-}
-
-#[inline]
-fn rgb(r: u8, g: u8, b: u8) -> u32 {
-    ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
-}
-
-#[inline]
-fn lerp_u8(a: u8, b: u8, num: usize, den: usize) -> u8 {
-    if den == 0 {
-        return a;
-    }
-    let clamped = num.min(den);
-    let av = a as i32;
-    let bv = b as i32;
-    let res = av + ((bv - av) * (clamped as i32)) / (den as i32);
-    res.clamp(0, 255) as u8
-}
-
-#[inline]
-fn lerp_color(c0: u32, c1: u32, num: usize, den: usize) -> u32 {
-    let r = lerp_u8(((c0 >> 16) & 0xFF) as u8, ((c1 >> 16) & 0xFF) as u8, num, den);
-    let g = lerp_u8(((c0 >> 8) & 0xFF) as u8, ((c1 >> 8) & 0xFF) as u8, num, den);
-    let b = lerp_u8((c0 & 0xFF) as u8, (c1 & 0xFF) as u8, num, den);
-    rgb(r, g, b)
-}
-
-#[inline]
-fn blend_pixel(dst: u32, src: u32, alpha: u8) -> u32 {
-    if alpha == 0 {
-        return dst;
-    }
-    if alpha == 255 {
-        return src & 0x00FF_FFFF;
-    }
-    let a = alpha as u32;
-    let inv = 255 - a;
-    let sr = (src >> 16) & 0xFF;
-    let sg = (src >> 8) & 0xFF;
-    let sb = src & 0xFF;
-    let dr = (dst >> 16) & 0xFF;
-    let dg = (dst >> 8) & 0xFF;
-    let db = dst & 0xFF;
-    let r = (sr * a + dr * inv + 127) / 255;
-    let g = (sg * a + dg * inv + 127) / 255;
-    let b = (sb * a + db * inv + 127) / 255;
-    (r << 16) | (g << 8) | b
-}
-
-#[inline]
-fn rounded_rect_coverage(lx: usize, ly: usize, w: usize, h: usize, r: usize) -> u8 {
-    crate::ui::rounded_rect_coverage(lx, ly, w, h, r)
-}
-
 struct Canvas<'a> {
     fb: &'a mut [u32],
     stride: usize,
@@ -503,13 +332,6 @@ impl<'a> Canvas<'a> {
             stride: w,
             w,
             h: eff_h,
-        }
-    }
-
-    #[inline]
-    fn put_px(&mut self, x: usize, y: usize, color: u32) {
-        if x < self.w && y < self.h {
-            self.fb[y * self.stride + x] = color & 0x00FF_FFFF;
         }
     }
 
@@ -547,6 +369,51 @@ impl<'a> Canvas<'a> {
             for px in x..x1 {
                 let idx = row + px;
                 self.fb[idx] = blend_pixel(self.fb[idx], color, alpha);
+            }
+        }
+    }
+
+    /// Blends rectangle `(rx, ry, rw, rh)` clipped cleanly against rounded container `(cx, cy, cw, ch, cr)`
+    /// so zero square pixels ever bleed past rounded card corners.
+    #[allow(clippy::too_many_arguments)]
+    fn blend_rect_clipped_rounded(
+        &mut self,
+        cx: usize,
+        cy: usize,
+        cw: usize,
+        ch: usize,
+        cr: usize,
+        rx: usize,
+        ry: usize,
+        rw: usize,
+        rh: usize,
+        color: u32,
+        alpha: u8,
+    ) {
+        if rw == 0 || rh == 0 || cw == 0 || ch == 0 || alpha == 0 {
+            return;
+        }
+        let x0 = rx.max(cx);
+        let y0 = ry.max(cy);
+        let x1 = rx.saturating_add(rw).min(cx.saturating_add(cw)).min(self.w);
+        let y1 = ry.saturating_add(rh).min(cy.saturating_add(ch)).min(self.h);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        for py in y0..y1 {
+            let ly = py - cy;
+            let row = py * self.stride;
+            for px in x0..x1 {
+                let lx = px - cx;
+                let cov = rounded_rect_coverage(lx, ly, cw, ch, cr);
+                if cov == 0 {
+                    continue;
+                }
+                let eff_a = ((alpha as u32 * cov as u32 + 127) / 255) as u8;
+                if eff_a > 0 {
+                    let idx = row + px;
+                    self.fb[idx] = blend_pixel(self.fb[idx], color, eff_a);
+                }
             }
         }
     }
@@ -776,6 +643,10 @@ impl<'a> Canvas<'a> {
             return;
         }
         let sc = scale.max(1);
+        if sc == 1 {
+            draw_text_aa(self.fb, self.stride, self.h, x, y, max_w, text, color, false);
+            return;
+        }
         let step = 8 * sc;
         let max_x = x.saturating_add(max_w).min(self.w);
         let mut cx = x;
@@ -789,11 +660,7 @@ impl<'a> Canvas<'a> {
                     if (bits & (0x80 >> col_idx)) != 0 {
                         let px = cx + col_idx * sc;
                         let py = y + row_idx * sc;
-                        if sc == 1 {
-                            self.put_px(px, py, color);
-                        } else {
-                            self.fill_rect(px, py, sc, sc, color);
-                        }
+                        self.fill_rect(px, py, sc, sc, color);
                     }
                 }
             }
@@ -812,27 +679,35 @@ impl<'a> Canvas<'a> {
         if max_w == 0 || x >= self.w || y >= self.h {
             return;
         }
-        let max_x = x.saturating_add(max_w).min(self.w);
-        let mut cx = x;
-        for ch in text.chars() {
-            if cx.saturating_add(8) > max_x {
-                break;
-            }
-            let g = glyph_for(ch);
-            for (row_idx, &bits) in g.iter().enumerate() {
-                for col_idx in 0..8usize {
-                    if (bits & (0x80 >> col_idx)) != 0 {
-                        let px = cx + col_idx;
-                        let py = y + row_idx;
-                        self.put_px(px, py, color);
-                        if col_idx + 1 < 8 && (bits & (0x80 >> (col_idx + 1))) == 0 {
-                            self.blend_px(px + 1, py, color, 88);
-                        }
-                    }
-                }
-            }
-            cx = cx.saturating_add(8);
+        draw_text_aa(self.fb, self.stride, self.h, x, y, max_w, text, color, true);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_text_shadow_clipped(
+        &mut self,
+        x: usize,
+        y: usize,
+        max_w: usize,
+        text: &str,
+        color: u32,
+        semibold: bool,
+        shadow_alpha: u8,
+    ) {
+        if max_w == 0 || x >= self.w || y >= self.h {
+            return;
         }
+        draw_text_aa_shadow(
+            self.fb,
+            self.stride,
+            self.h,
+            x,
+            y,
+            max_w,
+            text,
+            color,
+            semibold,
+            shadow_alpha,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -849,10 +724,10 @@ impl<'a> Canvas<'a> {
         if w < 4 || h < 3 {
             return;
         }
+        let pal = active_glass_palette();
         let r = h / 2;
-        // Clearly visible full-width rounded dark translucent track over dark card surfaces
-        self.fill_rounded_rect(x, y, w, h, r, 0x334155, 196);
-        self.stroke_rounded_rect(x, y, w, h, r, 0xFFFFFF, 26);
+        self.fill_rounded_rect(x, y, w, h, r, pal.meter_track, pal.meter_track_alpha);
+        self.stroke_rounded_rect(x, y, w, h, r, pal.border_col, pal.border_alpha.min(36));
         if pct > 0 {
             let inner_x = x + 1;
             let inner_y = y + 1;
@@ -923,14 +798,17 @@ fn draw_wallpaper(c: &mut Canvas<'_>, form: ArmFormFactor) {
         return;
     }
 
-    // Genuine studio photography from shared `.bss` decoded JPEG cache with Cover-fit bilinear scaling.
+    // Genuine studio photography / gradient preset from shared `.bss` cache with Cover-fit scaling.
     if crate::ui::blit_studio_wallpaper(c.fb, w, h) {
-        let (tint, alpha) = match form {
-            ArmFormFactor::Desktop => (0x0A1024, 14u8),
-            ArmFormFactor::Tablet => (0x0C2244, 24u8),
-            ArmFormFactor::Phone => (0x0B0F26, 28u8),
-        };
-        c.blend_rect(0, 0, w, h, tint, alpha);
+        let pal = active_glass_palette();
+        if !pal.is_light {
+            let (tint, alpha) = match form {
+                ArmFormFactor::Desktop => (0x0A1024, 6u8),
+                ArmFormFactor::Tablet => (0x0C2244, 12u8),
+                ArmFormFactor::Phone => (0x0B0F26, 16u8),
+            };
+            c.blend_rect(0, 0, w, h, tint, alpha);
+        }
         return;
     }
 
@@ -1029,7 +907,7 @@ fn draw_app_icon(
         ArmActiveApp::TextEditor => crate::icons::draw_icon_editor(c.fb, c.stride, c.h, x, y, size),
     }
     if active {
-        crate::icons::stroke_squircle_apple_rim_slice(c.fb, c.stride, c.h, x, y, size, 165, 56);
+        crate::icons::stroke_squircle_apple_rim_slice(c.fb, c.stride, c.h, x, y, size, 108, 36);
     }
 }
 
@@ -1047,13 +925,14 @@ fn draw_overview_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize
     if w < 64 || h < 48 {
         return;
     }
+    let pal = active_glass_palette();
     let pad = 10usize.min(w / 14).max(6);
     let inner_w = w.saturating_sub(pad * 2);
 
     // Header
     let mut title = FixedBuf::<40>::new();
     let _ = write!(title, "WMOS ARM64 {}", view.version);
-    c.draw_text_semibold_clipped(x + pad, y + pad, inner_w, title.as_str(), 0xFFFFFF);
+    c.draw_text_semibold_clipped(x + pad, y + pad, inner_w, title.as_str(), pal.fg_primary);
 
     let mut el_s = FixedBuf::<20>::new();
     let _ = write!(el_s, "EL{} {}MHz", view.el, view.timer_mhz);
@@ -1085,24 +964,24 @@ fn draw_overview_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize
         let group_h = (row_h * 3).min((y + h).saturating_sub(cy0 + 6));
         if group_h >= 42 {
             let left_rows: [(&str, &str, u32); 3] = [
-                ("CPU", el_s.as_str(), 0x38BDF8),
-                ("HEAP", heap_s.as_str(), 0xFBBF24),
-                ("NET", mac_s.as_str(), 0x60A5FA),
+                ("CPU", el_s.as_str(), pal.accent_cyan),
+                ("HEAP", heap_s.as_str(), pal.accent_amber),
+                ("NET", mac_s.as_str(), pal.accent_blue),
             ];
             let right_rows: [(&str, &str, u32); 3] = [
-                ("MIDR", midr_s.as_str(), 0xC084FC),
-                ("BLK", blk_s.as_str(), 0x34D399),
-                ("IRQ", irq_s.as_str(), 0xFB7185),
+                ("MIDR", midr_s.as_str(), pal.accent_purple),
+                ("BLK", blk_s.as_str(), pal.accent_green),
+                ("IRQ", irq_s.as_str(), pal.accent_red),
             ];
             for (gi, rows) in [&left_rows, &right_rows].iter().enumerate() {
                 let gx = x + pad + gi * (group_w + gap);
-                c.fill_rounded_rect(gx, cy0, group_w, group_h, 9, 0x080F20, 150);
-                c.stroke_rounded_rect(gx, cy0, group_w, group_h, 9, 0xFFFFFF, 18);
+                c.fill_rounded_rect(gx, cy0, group_w, group_h, 9, pal.card_tint, pal.card_alpha);
+                c.stroke_rounded_rect(gx, cy0, group_w, group_h, 9, pal.border_col, pal.border_alpha.min(44));
                 let rh = group_h / 3;
                 for (ri, &(lbl, val, col)) in rows.iter().enumerate() {
                     let ry = cy0 + ri * rh;
                     let ty = ry + rh.saturating_sub(8) / 2;
-                    c.draw_text_clipped(gx + 9, ty, 38, lbl, 0x94A3B8, 1);
+                    c.draw_text_clipped(gx + 9, ty, 38, lbl, pal.fg_muted, 1);
                     let val_w = text_width(val);
                     let vx = if group_w > val_w + 52 {
                         gx + group_w - 9 - val_w
@@ -1111,7 +990,7 @@ fn draw_overview_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize
                     };
                     c.draw_text_clipped(vx, ty, (gx + group_w).saturating_sub(vx + 6), val, col, 1);
                     if ri < 2 {
-                        c.blend_rect(gx + 9, ry + rh, group_w.saturating_sub(18), 1, 0xFFFFFF, 20);
+                        c.blend_rect(gx + 9, ry + rh, group_w.saturating_sub(18), 1, pal.divider_col, pal.divider_alpha);
                     }
                 }
             }
@@ -1121,14 +1000,14 @@ fn draw_overview_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize
             let hp = heap_percent(view);
             let mut hlbl = FixedBuf::<32>::new();
             let _ = write!(hlbl, "Heap {}% \u{00B7} VFS {} files", hp, view.vfs_files);
-            c.draw_text_clipped(x + pad, cy, inner_w, hlbl.as_str(), 0xCBD5E1, 1);
+            c.draw_text_clipped(x + pad, cy, inner_w, hlbl.as_str(), pal.fg_secondary, 1);
             c.draw_meter_bar(x + pad, cy + 12, inner_w, 8, hp.max(1), 0x38BDF8, 0x818CF8);
         }
         if cy + 58 <= y + h {
             let net_pct = if view.virtio_net_mac.is_some() { 100 } else { 15 };
             let blk_pct = if view.virtio_blk_sectors > 0 { 100 } else { 15 };
             let io_pct = (net_pct + blk_pct) / 2;
-            c.draw_text_clipped(x + pad, cy + 28, inner_w, "VirtIO-MMIO Pipeline", 0xCBD5E1, 1);
+            c.draw_text_clipped(x + pad, cy + 28, inner_w, "VirtIO-MMIO Pipeline", pal.fg_secondary, 1);
             c.draw_meter_bar(x + pad, cy + 40, inner_w, 8, io_pct, 0x10B981, 0x34D399);
         }
         // Lower Apple Inset Grouped kernel capability summary when ample vertical room exists
@@ -1136,8 +1015,8 @@ fn draw_overview_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize
         let cap_h = (y + h).saturating_sub(cap_y + pad);
         if cap_h >= 66 {
             let box_h = cap_h.min(82);
-            c.fill_rounded_rect(x + pad, cap_y, inner_w, box_h, 9, 0x080F20, 146);
-            c.stroke_rounded_rect(x + pad, cap_y, inner_w, box_h, 9, 0xFFFFFF, 18);
+            c.fill_rounded_rect(x + pad, cap_y, inner_w, box_h, 9, pal.card_tint, pal.card_alpha);
+            c.stroke_rounded_rect(x + pad, cap_y, inner_w, box_h, 9, pal.border_col, pal.border_alpha.min(44));
             let rh = box_h / 3;
             let mut arch_v = FixedBuf::<28>::new();
             let _ = write!(
@@ -1156,40 +1035,40 @@ fn draw_overview_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize
             let mut vfs_v = FixedBuf::<24>::new();
             let _ = write!(vfs_v, "{} entries mounted", view.vfs_files);
             let cap_rows: [(&str, &str, u32); 3] = [
-                ("Architecture", arch_v.as_str(), 0x7DD3FC),
-                ("VirtIO Bus", bus_v.as_str(), 0x34D399),
-                ("Root VFS", vfs_v.as_str(), 0xFBBF24),
+                ("Architecture", arch_v.as_str(), pal.accent_cyan),
+                ("VirtIO Bus", bus_v.as_str(), pal.accent_green),
+                ("Root VFS", vfs_v.as_str(), pal.accent_amber),
             ];
             for (ri, &(lbl, val, col)) in cap_rows.iter().enumerate() {
                 let ry = cap_y + ri * rh;
                 let ty = ry + rh.saturating_sub(8) / 2;
-                c.draw_text_clipped(x + pad + 10, ty, 110, lbl, 0x94A3B8, 1);
+                c.draw_text_clipped(x + pad + 10, ty, 110, lbl, pal.fg_muted, 1);
                 let vw = text_width(val);
                 let vx = (x + pad + inner_w).saturating_sub(10 + vw);
                 c.draw_text_clipped(vx, ty, vw + 4, val, col, 1);
                 if ri < 2 {
-                    c.blend_rect(x + pad + 10, ry + rh, inner_w.saturating_sub(20), 1, 0xFFFFFF, 20);
+                    c.blend_rect(x + pad + 10, ry + rh, inner_w.saturating_sub(20), 1, pal.divider_col, pal.divider_alpha);
                 }
             }
         }
     } else {
         let cards: [(&str, &str, u32); 6] = [
-            ("CPU", el_s.as_str(), 0x38BDF8),
-            ("MIDR", midr_s.as_str(), 0xC084FC),
-            ("HEAP", heap_s.as_str(), 0xFBBF24),
-            ("BLK", blk_s.as_str(), 0x34D399),
-            ("NET", mac_s.as_str(), 0x60A5FA),
-            ("IRQ", irq_s.as_str(), 0xFB7185),
+            ("CPU", el_s.as_str(), pal.accent_cyan),
+            ("MIDR", midr_s.as_str(), pal.accent_purple),
+            ("HEAP", heap_s.as_str(), pal.accent_amber),
+            ("BLK", blk_s.as_str(), pal.accent_green),
+            ("NET", mac_s.as_str(), pal.accent_blue),
+            ("IRQ", irq_s.as_str(), pal.accent_red),
         ];
         let avail_h = (y + h).saturating_sub(cy0 + 6);
         let vis_rows = (avail_h / row_h).clamp(1, cards.len());
         let group_h = vis_rows * row_h;
-        c.fill_rounded_rect(x + pad, cy0, inner_w, group_h, 9, 0x080F20, 150);
-        c.stroke_rounded_rect(x + pad, cy0, inner_w, group_h, 9, 0xFFFFFF, 18);
+        c.fill_rounded_rect(x + pad, cy0, inner_w, group_h, 9, pal.card_tint, pal.card_alpha);
+        c.stroke_rounded_rect(x + pad, cy0, inner_w, group_h, 9, pal.border_col, pal.border_alpha.min(44));
         for (ri, &(lbl, val, col)) in cards[..vis_rows].iter().enumerate() {
             let ry = cy0 + ri * row_h;
             let ty = ry + row_h.saturating_sub(8) / 2;
-            c.draw_text_clipped(x + pad + 8, ty, 38, lbl, 0x94A3B8, 1);
+            c.draw_text_clipped(x + pad + 8, ty, 38, lbl, pal.fg_muted, 1);
             let val_w = text_width(val);
             let vx = if inner_w > val_w + 52 {
                 x + pad + inner_w - 8 - val_w
@@ -1198,7 +1077,7 @@ fn draw_overview_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize
             };
             c.draw_text_clipped(vx, ty, (x + pad + inner_w).saturating_sub(vx + 6), val, col, 1);
             if ri + 1 < vis_rows {
-                c.blend_rect(x + pad + 8, ry + row_h, inner_w.saturating_sub(16), 1, 0xFFFFFF, 20);
+                c.blend_rect(x + pad + 8, ry + row_h, inner_w.saturating_sub(16), 1, pal.divider_col, pal.divider_alpha);
             }
         }
     }
@@ -1216,19 +1095,16 @@ fn draw_terminal_pane(
     if w < 48 || h < 36 {
         return;
     }
+    let pal = active_glass_palette();
     if framed {
-        c.fill_rounded_rect(x, y, w, h, 9, 0x060B16, 212);
-        c.stroke_rounded_rect(x, y, w, h, 9, 0xFFFFFF, 22);
+        c.fill_rounded_rect(x, y, w, h, 9, pal.terminal_tint, pal.terminal_alpha);
+        c.stroke_rounded_rect(x, y, w, h, 9, pal.border_col, pal.border_alpha.min(44));
     }
 
-    // Subtle terminal sub-header (no harsh nested cyan frame!)
+    // Subtle terminal sub-header (no harsh nested cyan frame)
     let hdr_h = 18usize.min(h / 4).max(14);
     let hdr_y = if framed { y + 2 } else { y };
-    if framed {
-        c.blend_rect(x + 8, hdr_y + hdr_h, w.saturating_sub(16), 1, 0xFFFFFF, 20);
-    } else {
-        c.blend_rect(x + 8, hdr_y + hdr_h, w.saturating_sub(16), 1, 0xFFFFFF, 22);
-    }
+    c.blend_rect(x + 8, hdr_y + hdr_h, w.saturating_sub(16), 1, 0xFFFFFF, 22);
     c.draw_text_semibold_clipped(
         x + 10,
         hdr_y + (hdr_h.saturating_sub(8)) / 2,
@@ -1252,6 +1128,8 @@ fn draw_terminal_pane(
     for &line in &view.terminal_lines[start..] {
         let col = if line.starts_with("[wmos") {
             0x4ADE80
+        } else if line.starts_with('>') {
+            0x7DD3FC
         } else if line.starts_with("ERR") || line.starts_with("WARN") {
             0xFB7185
         } else {
@@ -1274,6 +1152,7 @@ fn draw_files_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize, v
     if w < 56 || h < 44 {
         return;
     }
+    let pal = active_glass_palette();
     let pad = 10usize.min(w / 14).max(6);
     let inner_w = w.saturating_sub(pad * 2);
 
@@ -1284,7 +1163,7 @@ fn draw_files_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize, v
 
     let mut hdr = FixedBuf::<40>::new();
     let _ = write!(hdr, "Storage & VFS ({} files)", display_count);
-    c.draw_text_semibold_clipped(x + pad, y + pad, inner_w, hdr.as_str(), 0xFFFFFF);
+    c.draw_text_semibold_clipped(x + pad, y + pad, inner_w, hdr.as_str(), pal.fg_primary);
 
     let mut blk_name = FixedBuf::<28>::new();
     let _ = write!(blk_name, "/dev/vda ({}s)", view.virtio_blk_sectors);
@@ -1292,6 +1171,7 @@ fn draw_files_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize, v
     let _ = write!(blk_sz, "{} KiB", view.virtio_blk_sectors / 2);
 
     let row_h = if h >= 170 { 22 } else { 17 };
+    let list_x = x + pad;
     let list_y = y + pad + 16;
     let avail_h = (y + h).saturating_sub(list_y + 6);
     let col_hdr_h = if avail_h >= row_h + 18 { 16usize } else { 0usize };
@@ -1301,25 +1181,49 @@ fn draw_files_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize, v
         return;
     }
 
-    // Single Apple Inset Grouped translucent file list with Sequoia column header & zebra shading
+    // Single Apple Inset Grouped translucent file list (`r=9`) with clipped column header & zebra rows
+    const LIST_R: usize = 9;
     let list_h = col_hdr_h + max_rows * row_h;
-    c.fill_rounded_rect(x + pad, list_y, inner_w, list_h, 9, 0x080F20, 152);
-    c.stroke_rounded_rect(x + pad, list_y, inner_w, list_h, 9, 0xFFFFFF, 18);
+    c.fill_rounded_rect(list_x, list_y, inner_w, list_h, LIST_R, pal.card_tint, pal.card_alpha);
 
-    // Clean column header bar (NAME / SIZE) matching x86_64 Sequoia Finder
+    // Clean column header bar (`KIND / NAME / SIZE`) clipped strictly inside `r=9` rounded corners
     if col_hdr_h > 0 {
-        c.blend_rect(x + pad + 2, list_y + 1, inner_w.saturating_sub(4), col_hdr_h - 1, 0x1E293B, 130);
-        c.blend_rect(x + pad + 2, list_y + col_hdr_h, inner_w.saturating_sub(4), 1, 0xFFFFFF, 26);
+        c.blend_rect_clipped_rounded(
+            list_x,
+            list_y,
+            inner_w,
+            list_h,
+            LIST_R,
+            list_x + 1,
+            list_y + 1,
+            inner_w.saturating_sub(2),
+            col_hdr_h.saturating_sub(1),
+            pal.editor_bar_tint,
+            pal.editor_bar_alpha,
+        );
+        c.blend_rect_clipped_rounded(
+            list_x,
+            list_y,
+            inner_w,
+            list_h,
+            LIST_R,
+            list_x + 1,
+            list_y + col_hdr_h,
+            inner_w.saturating_sub(2),
+            1,
+            pal.divider_col,
+            pal.divider_alpha.saturating_add(4),
+        );
         let hty = list_y + col_hdr_h.saturating_sub(8) / 2;
         if inner_w >= 140 {
-            c.draw_text_clipped(x + pad + 8, hty, 28, "KIND", 0x64748B, 1);
-            c.draw_text_clipped(x + pad + 40, hty, inner_w.saturating_sub(88), "NAME", 0x94A3B8, 1);
-            let sz_hdr_x = x + pad + inner_w.saturating_sub(40);
-            c.draw_text_clipped(sz_hdr_x, hty, 36, "SIZE", 0x94A3B8, 1);
+            c.draw_text_clipped(list_x + 8, hty, 28, "KIND", pal.fg_muted, 1);
+            c.draw_text_clipped(list_x + 40, hty, inner_w.saturating_sub(88), "NAME", pal.fg_secondary, 1);
+            let sz_hdr_x = list_x + inner_w.saturating_sub(40);
+            c.draw_text_clipped(sz_hdr_x, hty, 36, "SIZE", pal.fg_secondary, 1);
         } else {
-            c.draw_text_clipped(x + pad + 8, hty, inner_w.saturating_sub(52), "NAME", 0x94A3B8, 1);
-            let sz_hdr_x = x + pad + inner_w.saturating_sub(40);
-            c.draw_text_clipped(sz_hdr_x, hty, 36, "SIZE", 0x94A3B8, 1);
+            c.draw_text_clipped(list_x + 8, hty, inner_w.saturating_sub(52), "NAME", pal.fg_secondary, 1);
+            let sz_hdr_x = list_x + inner_w.saturating_sub(40);
+            c.draw_text_clipped(sz_hdr_x, hty, 36, "SIZE", pal.fg_secondary, 1);
         }
     }
 
@@ -1327,23 +1231,25 @@ fn draw_files_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize, v
 
     // Row 0: Live VirtIO-Blk volume summary
     let ty0 = rows_y0 + row_h.saturating_sub(8) / 2;
-    c.fill_rounded_rect(x + pad + 6, rows_y0 + 3, 28, row_h.saturating_sub(6), 4, 0x34D399, 52);
-    c.draw_text_clipped(x + pad + 8, ty0, 26, "VOL", 0x34D399, 1);
+    c.fill_rounded_rect(list_x + 6, rows_y0 + 3, 28, row_h.saturating_sub(6), 4, pal.accent_green, 48);
+    c.draw_text_clipped(list_x + 8, ty0, 26, "VOL", pal.accent_green, 1);
     let blk_sz_str = blk_sz.as_str();
     let blk_sz_w = blk_sz_str.len() * 8;
     if inner_w > 58 + blk_sz_w {
-        let sz_x = x + pad + inner_w - 8 - blk_sz_w;
-        let name_w = sz_x.saturating_sub(x + pad + 44);
-        c.draw_text_clipped(x + pad + 40, ty0, name_w, blk_name.as_str(), 0xE2E8F0, 1);
-        c.draw_text_clipped(sz_x, ty0, blk_sz_w + 4, blk_sz_str, 0x94A3B8, 1);
+        let sz_x = list_x + inner_w - 8 - blk_sz_w;
+        let name_w = sz_x.saturating_sub(list_x + 44);
+        c.draw_text_clipped(list_x + 40, ty0, name_w, blk_name.as_str(), pal.fg_primary, 1);
+        c.draw_text_clipped(sz_x, ty0, blk_sz_w + 4, blk_sz_str, pal.fg_muted, 1);
     } else {
-        c.draw_text_clipped(x + pad + 40, ty0, inner_w.saturating_sub(48), blk_name.as_str(), 0xE2E8F0, 1);
+        c.draw_text_clipped(list_x + 40, ty0, inner_w.saturating_sub(48), blk_name.as_str(), pal.fg_primary, 1);
     }
     if max_rows > 1 {
-        c.blend_rect(x + pad + 8, rows_y0 + row_h, inner_w.saturating_sub(16), 1, 0xFFFFFF, 18);
+        c.blend_rect(list_x + 8, rows_y0 + row_h, inner_w.saturating_sub(16), 1, pal.divider_col, pal.divider_alpha);
     }
 
-    // Live VFS rows populated directly from `crate::vfs` with alternating inset shading
+    // Live VFS rows populated directly from `crate::vfs` with corner-clipped zebra shading
+    let zebra_col = if pal.is_light { 0x0F172A } else { 0xFFFFFF };
+    let zebra_a = if pal.is_light { 12u8 } else { 11u8 };
     for (idx, entry) in vfs_entries[..vfs_count].iter().enumerate() {
         let row_idx = idx + 1;
         if row_idx >= max_rows {
@@ -1351,23 +1257,30 @@ fn draw_files_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize, v
         }
         let ry = rows_y0 + row_idx * row_h;
         if row_idx % 2 == 1 {
-            let shade_h = if row_idx + 1 == max_rows {
-                row_h.saturating_sub(2)
-            } else {
-                row_h
-            };
-            c.blend_rect(x + pad + 2, ry, inner_w.saturating_sub(4), shade_h, 0xFFFFFF, 11);
+            c.blend_rect_clipped_rounded(
+                list_x,
+                list_y,
+                inner_w,
+                list_h,
+                LIST_R,
+                list_x + 1,
+                ry,
+                inner_w.saturating_sub(2),
+                row_h,
+                zebra_col,
+                zebra_a,
+            );
         }
 
         let path = entry.path_str();
         let (tag, col) = if entry.is_proc {
-            ("PRC", 0xC084FC)
+            ("PRC", pal.accent_purple)
         } else if path.starts_with("/etc/") {
-            ("CFG", 0xFBBF24)
+            ("CFG", pal.accent_amber)
         } else if path.starts_with("/tmp/") {
-            ("TMP", 0x38BDF8)
+            ("TMP", pal.accent_cyan)
         } else {
-            ("TXT", 0x60A5FA)
+            ("TXT", pal.accent_blue)
         };
 
         let mut sz_buf = FixedBuf::<12>::new();
@@ -1380,28 +1293,31 @@ fn draw_files_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize, v
         let sz_w = sz_str.len() * 8;
 
         let ty = ry + row_h.saturating_sub(8) / 2;
-        c.fill_rounded_rect(x + pad + 6, ry + 3, 28, row_h.saturating_sub(6), 4, col, 50);
-        c.draw_text_clipped(x + pad + 8, ty, 26, tag, col, 1);
+        c.fill_rounded_rect(list_x + 6, ry + 3, 28, row_h.saturating_sub(6), 4, col, 46);
+        c.draw_text_clipped(list_x + 8, ty, 26, tag, col, 1);
 
         if inner_w > 58 + sz_w {
-            let sz_x = x + pad + inner_w - 8 - sz_w;
-            let path_w = sz_x.saturating_sub(x + pad + 44);
-            c.draw_text_clipped(x + pad + 40, ty, path_w, path, 0xE2E8F0, 1);
-            c.draw_text_clipped(sz_x, ty, sz_w + 4, sz_str, 0x94A3B8, 1);
+            let sz_x = list_x + inner_w - 8 - sz_w;
+            let path_w = sz_x.saturating_sub(list_x + 44);
+            c.draw_text_clipped(list_x + 40, ty, path_w, path, pal.fg_primary, 1);
+            c.draw_text_clipped(sz_x, ty, sz_w + 4, sz_str, pal.fg_muted, 1);
         } else {
-            c.draw_text_clipped(x + pad + 40, ty, inner_w.saturating_sub(48), path, 0xE2E8F0, 1);
+            c.draw_text_clipped(list_x + 40, ty, inner_w.saturating_sub(48), path, pal.fg_primary, 1);
         }
 
         if row_idx + 1 < max_rows {
-            c.blend_rect(x + pad + 8, ry + row_h, inner_w.saturating_sub(16), 1, 0xFFFFFF, 18);
+            c.blend_rect(list_x + 8, ry + row_h, inner_w.saturating_sub(16), 1, pal.divider_col, pal.divider_alpha);
         }
     }
+
+    c.stroke_rounded_rect(list_x, list_y, inner_w, list_h, LIST_R, pal.border_col, pal.border_alpha.min(44));
 }
 
 fn draw_sysmon_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize, view: &ArmShellView<'_>) {
     if w < 56 || h < 44 {
         return;
     }
+    let pal = active_glass_palette();
     let pad = 10usize.min(w / 14).max(6);
     let inner_w = w.saturating_sub(pad * 2);
     let y_limit = y + h.saturating_sub(pad);
@@ -1409,36 +1325,37 @@ fn draw_sysmon_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize, 
     // 1. Crisp Apple-style Segmented Mini-Header (`CPU · MEM · BUS`) with zero overlap
     let mut cy = y + pad;
     let inline_seg = inner_w >= 216;
+    let seg_bg = if pal.is_light { 0xE2E8F0 } else { 0x0B1426 };
     if inline_seg {
         let seg_w = 114usize;
         let seg_x = x + pad + inner_w.saturating_sub(seg_w);
         let title_max = seg_x.saturating_sub(x + pad + 8);
         let mut hdr = FixedBuf::<32>::new();
         let _ = write!(hdr, "Activity \u{00B7} EL{}", view.el);
-        c.draw_text_semibold_clipped(x + pad, cy + 4, title_max, hdr.as_str(), 0xFFFFFF);
+        c.draw_text_semibold_clipped(x + pad, cy + 4, title_max, hdr.as_str(), pal.fg_primary);
 
-        c.fill_rounded_rect(seg_x, cy, seg_w, 16, 6, 0x0B1426, 200);
-        c.stroke_rounded_rect(seg_x, cy, seg_w, 16, 6, 0xFFFFFF, 26);
+        c.fill_rounded_rect(seg_x, cy, seg_w, 16, 6, seg_bg, 196);
+        c.stroke_rounded_rect(seg_x, cy, seg_w, 16, 6, pal.border_col, pal.border_alpha.min(44));
         let sw = seg_w / 3;
         c.fill_rounded_rect(seg_x + 2, cy + 2, sw.saturating_sub(3), 12, 4, 0x2563EB, 210);
         c.draw_text_clipped(seg_x + 7, cy + 4, sw.saturating_sub(6), "CPU", 0xFFFFFF, 1);
-        c.draw_text_clipped(seg_x + sw + 7, cy + 4, sw.saturating_sub(6), "MEM", 0xCBD5E1, 1);
-        c.draw_text_clipped(seg_x + sw * 2 + 7, cy + 4, sw.saturating_sub(6), "BUS", 0xCBD5E1, 1);
+        c.draw_text_clipped(seg_x + sw + 7, cy + 4, sw.saturating_sub(6), "MEM", pal.fg_secondary, 1);
+        c.draw_text_clipped(seg_x + sw * 2 + 7, cy + 4, sw.saturating_sub(6), "BUS", pal.fg_secondary, 1);
         cy += 21;
     } else {
         let mut hdr = FixedBuf::<28>::new();
         let _ = write!(hdr, "SysMon \u{00B7} EL{}", view.el);
-        c.draw_text_semibold_clipped(x + pad, cy, inner_w, hdr.as_str(), 0xFFFFFF);
+        c.draw_text_semibold_clipped(x + pad, cy, inner_w, hdr.as_str(), pal.fg_primary);
         cy += 12;
         if cy + 15 <= y_limit {
             let seg_w = inner_w.min(120);
-            c.fill_rounded_rect(x + pad, cy, seg_w, 14, 5, 0x0B1426, 195);
-            c.stroke_rounded_rect(x + pad, cy, seg_w, 14, 5, 0xFFFFFF, 24);
+            c.fill_rounded_rect(x + pad, cy, seg_w, 14, 5, seg_bg, 192);
+            c.stroke_rounded_rect(x + pad, cy, seg_w, 14, 5, pal.border_col, pal.border_alpha.min(40));
             let sw = seg_w / 3;
             c.fill_rounded_rect(x + pad + 2, cy + 2, sw.saturating_sub(3), 10, 3, 0x2563EB, 205);
             c.draw_text_clipped(x + pad + 5, cy + 3, sw.saturating_sub(4), "CPU", 0xFFFFFF, 1);
-            c.draw_text_clipped(x + pad + sw + 5, cy + 3, sw.saturating_sub(4), "MEM", 0xCBD5E1, 1);
-            c.draw_text_clipped(x + pad + sw * 2 + 5, cy + 3, sw.saturating_sub(4), "BUS", 0xCBD5E1, 1);
+            c.draw_text_clipped(x + pad + sw + 5, cy + 3, sw.saturating_sub(4), "MEM", pal.fg_secondary, 1);
+            c.draw_text_clipped(x + pad + sw * 2 + 5, cy + 3, sw.saturating_sub(4), "BUS", pal.fg_secondary, 1);
             cy += 18;
         }
     }
@@ -1494,53 +1411,65 @@ fn draw_sysmon_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize, 
 
     if show_rows > 0 {
         let card_h = show_rows * row_h;
-        c.fill_rounded_rect(x + pad, cy, inner_w, card_h, 9, 0x080F20, 154);
-        c.stroke_rounded_rect(x + pad, cy, inner_w, card_h, 9, 0xFFFFFF, 18);
+        c.fill_rounded_rect(x + pad, cy, inner_w, card_h, 9, pal.card_tint, pal.card_alpha);
 
         let rows: [(&str, u32, &str, &str); 3] = [
-            ("CPU", 0x38BDF8, cpu_v.as_str(), irq_v.as_str()),
-            ("MEM", 0xA855F7, mem_v.as_str(), ""),
-            ("BUS", 0x34D399, bus_v.as_str(), vfs_v.as_str()),
+            ("CPU", pal.accent_cyan, cpu_v.as_str(), irq_v.as_str()),
+            ("MEM", pal.accent_purple, mem_v.as_str(), ""),
+            ("BUS", pal.accent_green, bus_v.as_str(), vfs_v.as_str()),
         ];
 
+        let zebra_col = if pal.is_light { 0x0F172A } else { 0xFFFFFF };
         for (ri, &(tag, col, val, right_val)) in rows[..show_rows].iter().enumerate() {
             let ry = cy + ri * row_h;
             if ri % 2 == 1 {
-                let sh = if ri + 1 == show_rows { row_h.saturating_sub(2) } else { row_h };
-                c.blend_rect(x + pad + 2, ry, inner_w.saturating_sub(4), sh, 0xFFFFFF, 9);
+                c.blend_rect_clipped_rounded(
+                    x + pad,
+                    cy,
+                    inner_w,
+                    card_h,
+                    9,
+                    x + pad + 1,
+                    ry,
+                    inner_w.saturating_sub(2),
+                    row_h,
+                    zebra_col,
+                    10,
+                );
             }
             let ty = ry + row_h.saturating_sub(8) / 2;
-            c.fill_rounded_rect(x + pad + 6, ry + 3, 28, row_h.saturating_sub(6), 4, col, 48);
+            c.fill_rounded_rect(x + pad + 6, ry + 3, 28, row_h.saturating_sub(6), 4, col, 46);
             c.draw_text_clipped(x + pad + 8, ty, 26, tag, col, 1);
 
             if ri == 1 && inner_w >= 196 {
                 let bar_w = (inner_w / 3).clamp(48, 96);
                 let bx = x + pad + inner_w.saturating_sub(bar_w + 8);
                 let val_w = bx.saturating_sub(x + pad + 44);
-                c.draw_text_clipped(x + pad + 40, ty, val_w, val, 0xE2E8F0, 1);
+                c.draw_text_clipped(x + pad + 40, ty, val_w, val, pal.fg_primary, 1);
                 c.draw_meter_bar(bx, ry + row_h.saturating_sub(6) / 2, bar_w, 6, hp.max(1), 0xA855F7, 0xF472B6);
             } else if !right_val.is_empty() && inner_w >= 176 {
                 let rw = text_width(right_val);
                 let rx = x + pad + inner_w.saturating_sub(rw + 8);
                 let val_w = rx.saturating_sub(x + pad + 44);
-                c.draw_text_clipped(x + pad + 40, ty, val_w, val, 0xE2E8F0, 1);
-                c.draw_text_clipped(rx, ty, rw + 4, right_val, 0x94A3B8, 1);
+                c.draw_text_clipped(x + pad + 40, ty, val_w, val, pal.fg_primary, 1);
+                c.draw_text_clipped(rx, ty, rw + 4, right_val, pal.fg_muted, 1);
             } else {
-                c.draw_text_clipped(x + pad + 40, ty, inner_w.saturating_sub(48), val, 0xE2E8F0, 1);
+                c.draw_text_clipped(x + pad + 40, ty, inner_w.saturating_sub(48), val, pal.fg_primary, 1);
             }
 
             if ri + 1 < show_rows {
-                c.blend_rect(x + pad + 8, ry + row_h, inner_w.saturating_sub(16), 1, 0xFFFFFF, 18);
+                c.blend_rect(x + pad + 8, ry + row_h, inner_w.saturating_sub(16), 1, pal.divider_col, pal.divider_alpha);
             }
         }
+        c.stroke_rounded_rect(x + pad, cy, inner_w, card_h, 9, pal.border_col, pal.border_alpha.min(44));
         cy += card_h + 7;
     }
 
     // 3. Live Rolling Activity Bars Chart (header + quartile gridlines + gradient bars + top caps)
     let chart_h = y_limit.saturating_sub(cy);
     if chart_h >= 22 && inner_w >= 48 {
-        c.fill_rounded_rect(x + pad, cy, inner_w, chart_h, 9, 0x080F20, 165);
-        c.stroke_rounded_rect(x + pad, cy, inner_w, chart_h, 9, 0xFFFFFF, 18);
+        c.fill_rounded_rect(x + pad, cy, inner_w, chart_h, 9, pal.card_tint, pal.card_alpha.saturating_add(10));
+        c.stroke_rounded_rect(x + pad, cy, inner_w, chart_h, 9, pal.border_col, pal.border_alpha.min(44));
 
         let top_pad = if chart_h >= 66 {
             c.draw_text_clipped(
@@ -1548,10 +1477,10 @@ fn draw_sysmon_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize, 
                 cy + 7,
                 inner_w.saturating_sub(20),
                 "LIVE ACTIVITY \u{00B7} CPU & IRQ",
-                0x94A3B8,
+                pal.fg_muted,
                 1,
             );
-            c.blend_rect(x + pad + 10, cy + 18, inner_w.saturating_sub(20), 1, 0xFFFFFF, 18);
+            c.blend_rect(x + pad + 10, cy + 18, inner_w.saturating_sub(20), 1, pal.divider_col, pal.divider_alpha);
             23usize
         } else {
             5usize
@@ -1562,7 +1491,7 @@ fn draw_sysmon_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize, 
         if plot_h >= 42 {
             for q in 1..=3usize {
                 let gy = plot_y + (plot_h * q) / 4;
-                c.blend_rect(x + pad + 8, gy, inner_w.saturating_sub(16), 1, 0xFFFFFF, 14);
+                c.blend_rect(x + pad + 8, gy, inner_w.saturating_sub(16), 1, pal.divider_col, 14);
             }
         }
 
@@ -1619,6 +1548,13 @@ fn draw_syntax_line(
     if max_w < 8 {
         return 0;
     }
+    let pal = active_glass_palette();
+    let comment_col = if pal.is_light { 0x059669 } else { 0x4ADE80 };
+    let heading_col = if pal.is_light { 0x2563EB } else { 0x60A5FA };
+    let key_col = pal.accent_cyan;
+    let str_col = if pal.is_light { 0xB45309 } else { 0xFDE68A };
+    let code_col = pal.fg_primary;
+
     let mut clean = FixedBuf::<96>::new();
     for ch in raw_line.chars() {
         if ch == '\r' {
@@ -1635,7 +1571,7 @@ fn draw_syntax_line(
     let rendered_w = text_width(s).min(max_w);
 
     if trimmed.starts_with("//") {
-        c.draw_text_clipped(x, y, max_w, s, 0x4ADE80, 1);
+        c.draw_text_clipped(x, y, max_w, s, comment_col, 1);
         return rendered_w;
     }
     let is_md_heading = trimmed.starts_with("# ")
@@ -1643,11 +1579,11 @@ fn draw_syntax_line(
         || trimmed.starts_with("### ")
         || trimmed.starts_with("#### ");
     if is_md_heading && !is_hash_comment_path(path) {
-        c.draw_text_semibold_clipped(x, y, max_w, s, 0x60A5FA);
+        c.draw_text_semibold_clipped(x, y, max_w, s, heading_col);
         return rendered_w;
     }
     if trimmed.starts_with('#') {
-        c.draw_text_clipped(x, y, max_w, s, 0x4ADE80, 1);
+        c.draw_text_clipped(x, y, max_w, s, comment_col, 1);
         return rendered_w;
     }
 
@@ -1661,17 +1597,17 @@ fn draw_syntax_line(
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.');
         if valid_key {
             let val_part = &s[eq_pos + 1..];
-            c.draw_text_clipped(x, y, max_w, key_part, 0x38BDF8, 1);
+            c.draw_text_clipped(x, y, max_w, key_part, key_col, 1);
             let kw = text_width(key_part);
             if kw < max_w {
-                c.draw_text_clipped(x + kw, y, max_w.saturating_sub(kw), "=", 0x94A3B8, 1);
+                c.draw_text_clipped(x + kw, y, max_w.saturating_sub(kw), "=", pal.fg_muted, 1);
             }
             let eq_end = kw + 8;
             if eq_end < max_w {
                 let val_col = if val_part.starts_with('"') || val_part.starts_with('\'') {
-                    0xFDE68A
+                    str_col
                 } else {
-                    0xF1F5F9
+                    code_col
                 };
                 c.draw_text_clipped(x + eq_end, y, max_w.saturating_sub(eq_end), val_part, val_col, 1);
             }
@@ -1679,7 +1615,7 @@ fn draw_syntax_line(
         }
     }
 
-    c.draw_text_clipped(x, y, max_w, s, 0xF1F5F9, 1);
+    c.draw_text_clipped(x, y, max_w, s, code_col, 1);
     rendered_w
 }
 
@@ -1694,6 +1630,7 @@ fn draw_editor_pane(
     if w < 56 || h < 44 {
         return;
     }
+    let pal = active_glass_palette();
     let pad = 8usize.min(w / 16).max(4);
     let ix = x + pad;
     let iy = y + pad;
@@ -1713,14 +1650,38 @@ fn draw_editor_pane(
     let active_line = st.cursor_line.clamp(1, total_lines);
     let byte_len = st.len;
 
-    // Translucent Apple Liquid Glass editor surface
-    c.fill_rounded_rect(ix, iy, iw, ih, 9, 0x070D1B, 188);
-    c.stroke_rounded_rect(ix, iy, iw, ih, 9, 0xFFFFFF, 22);
+    const ED_R: usize = 9;
+    // Translucent Apple Liquid Glass editor surface (`r=9`)
+    c.fill_rounded_rect(ix, iy, iw, ih, ED_R, pal.editor_tint, pal.editor_alpha);
 
-    // 1. Top Liquid Glass Toolbar: filename pill + dirty dot + [LN] / [Save] badges
+    // 1. Top Liquid Glass Toolbar clipped strictly inside `r=9` rounded corners (zero bleed!)
     let tb_h = if ih >= 160 { 24usize } else { 19usize };
-    c.blend_rect(ix + 1, iy + 1, iw.saturating_sub(2), tb_h.saturating_sub(1), 0x1E293B, 132);
-    c.blend_rect(ix + 1, iy + tb_h, iw.saturating_sub(2), 1, 0xFFFFFF, 24);
+    c.blend_rect_clipped_rounded(
+        ix,
+        iy,
+        iw,
+        ih,
+        ED_R,
+        ix + 1,
+        iy + 1,
+        iw.saturating_sub(2),
+        tb_h.saturating_sub(1),
+        pal.editor_bar_tint,
+        pal.editor_bar_alpha,
+    );
+    c.blend_rect_clipped_rounded(
+        ix,
+        iy,
+        iw,
+        ih,
+        ED_R,
+        ix + 1,
+        iy + tb_h,
+        iw.saturating_sub(2),
+        1,
+        pal.divider_col,
+        pal.divider_alpha.saturating_add(2),
+    );
 
     let badge_h = tb_h.saturating_sub(6).clamp(11, 16);
     let badge_y = iy + tb_h.saturating_sub(badge_h) / 2;
@@ -1734,25 +1695,37 @@ fn draw_editor_pane(
         // [Save] mini badge
         let (save_bg, save_bg_a, save_bd, save_fg) = if dirty {
             (0x2563EB, 195u8, 0x93C5FD, 0xFFFFFF)
+        } else if pal.is_light {
+            (0xFFFFFF, 180u8, 0x94A3B8, 0x334155)
         } else {
             (0x0F172A, 168u8, 0xFFFFFF, 0xCBD5E1)
         };
         c.fill_rounded_rect(save_x, badge_y, save_w, badge_h, 5, save_bg, save_bg_a);
-        c.stroke_rounded_rect(save_x, badge_y, save_w, badge_h, 5, save_bd, if dirty { 76 } else { 32 });
+        c.stroke_rounded_rect(save_x, badge_y, save_w, badge_h, 5, save_bd, if dirty { 76 } else { 42 });
         c.draw_text_clipped(save_x + 5, badge_ty, save_w.saturating_sub(8), "Save", save_fg, 1);
 
         // [LN] mini badge
-        c.fill_rounded_rect(ln_x, badge_y, ln_w, badge_h, 5, 0x1D4ED8, 118);
-        c.stroke_rounded_rect(ln_x, badge_y, ln_w, badge_h, 5, 0x93C5FD, 54);
-        c.draw_text_clipped(ln_x + 6, badge_ty, ln_w.saturating_sub(8), "LN", 0xBFDBFE, 1);
+        let (ln_bg, ln_fg) = if pal.is_light {
+            (0xDBEAFE, 0x1D4ED8)
+        } else {
+            (0x1D4ED8, 0xBFDBFE)
+        };
+        c.fill_rounded_rect(ln_x, badge_y, ln_w, badge_h, 5, ln_bg, if pal.is_light { 210 } else { 118 });
+        c.stroke_rounded_rect(ln_x, badge_y, ln_w, badge_h, 5, 0x60A5FA, 64);
+        c.draw_text_clipped(ln_x + 6, badge_ty, ln_w.saturating_sub(8), "LN", ln_fg, 1);
 
         ln_x.saturating_sub(ix + 11)
     } else if iw >= 112 {
         let ln_w = 26usize;
         let ln_x = ix + iw - 6 - ln_w;
-        c.fill_rounded_rect(ln_x, badge_y, ln_w, badge_h, 5, 0x1D4ED8, 118);
-        c.stroke_rounded_rect(ln_x, badge_y, ln_w, badge_h, 5, 0x93C5FD, 54);
-        c.draw_text_clipped(ln_x + 5, badge_ty, ln_w.saturating_sub(8), "LN", 0xBFDBFE, 1);
+        let (ln_bg, ln_fg) = if pal.is_light {
+            (0xDBEAFE, 0x1D4ED8)
+        } else {
+            (0x1D4ED8, 0xBFDBFE)
+        };
+        c.fill_rounded_rect(ln_x, badge_y, ln_w, badge_h, 5, ln_bg, if pal.is_light { 210 } else { 118 });
+        c.stroke_rounded_rect(ln_x, badge_y, ln_w, badge_h, 5, 0x60A5FA, 64);
+        c.draw_text_clipped(ln_x + 5, badge_ty, ln_w.saturating_sub(8), "LN", ln_fg, 1);
         ln_x.saturating_sub(ix + 10)
     } else {
         iw.saturating_sub(12)
@@ -1766,8 +1739,9 @@ fn draw_editor_pane(
             path_basename(path)
         };
         let pill_w = (text_width(display_name) + 14 + dot_w).min(pill_max_w).max(24);
-        c.fill_rounded_rect(ix + 6, badge_y, pill_w, badge_h, badge_h / 2, 0x0B1528, 200);
-        c.stroke_rounded_rect(ix + 6, badge_y, pill_w, badge_h, badge_h / 2, 0xFFFFFF, 32);
+        let fp_bg = if pal.is_light { 0xFFFFFF } else { 0x0B1528 };
+        c.fill_rounded_rect(ix + 6, badge_y, pill_w, badge_h, badge_h / 2, fp_bg, 196);
+        c.stroke_rounded_rect(ix + 6, badge_y, pill_w, badge_h, badge_h / 2, pal.border_col, pal.pill_border_alpha);
         let mut name_x = ix + 13;
         if dirty && pill_w >= 28 {
             let dot_cx = ((ix + 13) as i64) * 16 + 8;
@@ -1777,14 +1751,38 @@ fn draw_editor_pane(
             name_x = ix + 21;
         }
         let name_max = (ix + 6 + pill_w).saturating_sub(name_x + 5);
-        c.draw_text_semibold_clipped(name_x, badge_ty, name_max, display_name, 0xF8FAFC);
+        c.draw_text_semibold_clipped(name_x, badge_ty, name_max, display_name, pal.fg_primary);
     }
 
-    // 2. Bottom Status Bar: `Ln X · Y lines · Z bytes · UTF-8 · LF`
+    // 2. Bottom Status Bar clipped strictly inside `r=9` rounded corners (zero bleed!)
     let sb_h = if ih >= 112 { 18usize } else { 14usize };
     let sb_y = iy + ih.saturating_sub(sb_h);
-    c.blend_rect(ix + 1, sb_y, iw.saturating_sub(2), 1, 0xFFFFFF, 22);
-    c.blend_rect(ix + 1, sb_y + 1, iw.saturating_sub(2), sb_h.saturating_sub(2), 0x0B1325, 168);
+    c.blend_rect_clipped_rounded(
+        ix,
+        iy,
+        iw,
+        ih,
+        ED_R,
+        ix + 1,
+        sb_y,
+        iw.saturating_sub(2),
+        1,
+        pal.divider_col,
+        pal.divider_alpha,
+    );
+    c.blend_rect_clipped_rounded(
+        ix,
+        iy,
+        iw,
+        ih,
+        ED_R,
+        ix + 1,
+        sb_y + 1,
+        iw.saturating_sub(2),
+        sb_h.saturating_sub(2),
+        pal.editor_bar_tint,
+        pal.editor_bar_alpha.saturating_add(14),
+    );
 
     let mut status_full = FixedBuf::<64>::new();
     let _ = write!(
@@ -1810,37 +1808,65 @@ fn draw_editor_pane(
         status_min.as_str()
     };
     let sb_ty = sb_y + sb_h.saturating_sub(8) / 2;
-    c.draw_text_clipped(ix + 8, sb_ty, avail_status_w, status_str, 0x94A3B8, 1);
+    c.draw_text_clipped(ix + 8, sb_ty, avail_status_w, status_str, pal.fg_muted, 1);
 
-    // 3. Line-Number Gutter + Syntax-Colored Editor Body
+    // 3. Left Line-Number Gutter clipped strictly inside `r=9` rounded corners + Syntax Editor Body
     let body_y = iy + tb_h + 1;
     let body_h = sb_y.saturating_sub(body_y);
     if body_h < 14 {
+        c.stroke_rounded_rect(ix, iy, iw, ih, ED_R, pal.border_col, pal.border_alpha.min(44));
         return;
     }
 
     let gutter_w = if iw >= 148 { 30usize } else { 24usize };
-    c.blend_rect(ix + 1, body_y, gutter_w, body_h, 0x040812, 122);
-    c.blend_rect(ix + 1 + gutter_w, body_y, 1, body_h, 0xFFFFFF, 18);
+    c.blend_rect_clipped_rounded(
+        ix,
+        iy,
+        iw,
+        ih,
+        ED_R,
+        ix + 1,
+        body_y,
+        gutter_w,
+        body_h,
+        pal.editor_gutter_tint,
+        pal.editor_gutter_alpha,
+    );
+    c.blend_rect_clipped_rounded(
+        ix,
+        iy,
+        iw,
+        ih,
+        ED_R,
+        ix + 1 + gutter_w,
+        body_y,
+        1,
+        body_h,
+        pal.divider_col,
+        pal.divider_alpha,
+    );
 
     let line_h = if body_h >= 140 { 13usize } else { 11usize };
     let top_pad = 4usize;
     let max_vis = body_h.saturating_sub(top_pad + 2) / line_h;
     if max_vis == 0 {
+        c.stroke_rounded_rect(ix, iy, iw, ih, ED_R, pal.border_col, pal.border_alpha.min(44));
         return;
     }
     let scroll_top = active_line.saturating_sub(max_vis);
     let text_x = ix + 1 + gutter_w + 7;
     let text_w = (ix + iw).saturating_sub(text_x + 6);
+    let active_ln_col = if pal.is_light { 0x1D4ED8 } else { 0x93C5FD };
 
     if text.is_empty() {
         let ry = body_y + top_pad;
         let ty = ry + line_h.saturating_sub(8) / 2;
-        c.blend_rect(ix + 1, ry, iw.saturating_sub(2), line_h, 0x3B82F6, 36);
-        c.fill_rect(ix + 1, ry + 1, 2, line_h.saturating_sub(2), 0x60A5FA);
-        c.draw_text_clipped(ix + 6, ty, gutter_w.saturating_sub(6), "01", 0x93C5FD, 1);
-        c.fill_rounded_rect(text_x, ty, 2, 8, 1, 0x38BDF8, 240);
-        c.draw_text_clipped(text_x + 6, ty, text_w.saturating_sub(6), "// Empty buffer", 0x64748B, 1);
+        c.blend_rect_clipped_rounded(ix, iy, iw, ih, ED_R, ix + 1, ry, iw.saturating_sub(2), line_h, 0x3B82F6, 36);
+        c.blend_rect_clipped_rounded(ix, iy, iw, ih, ED_R, ix + 1, ry + 1, 2, line_h.saturating_sub(2), 0x60A5FA, 255);
+        c.draw_text_clipped(ix + 6, ty, gutter_w.saturating_sub(6), "01", active_ln_col, 1);
+        c.fill_rounded_rect(text_x, ty, 2, 8, 1, pal.accent_cyan, 240);
+        c.draw_text_clipped(text_x + 6, ty, text_w.saturating_sub(6), "// Empty buffer", pal.fg_muted, 1);
+        c.stroke_rounded_rect(ix, iy, iw, ih, ED_R, pal.border_col, pal.border_alpha.min(44));
         return;
     }
 
@@ -1851,23 +1877,25 @@ fn draw_editor_pane(
         let is_active = line_no == active_line;
 
         if is_active {
-            c.blend_rect(ix + 1, ry, iw.saturating_sub(2), line_h, 0x3B82F6, 36);
-            c.fill_rect(ix + 1, ry + 1, 2, line_h.saturating_sub(2), 0x60A5FA);
+            c.blend_rect_clipped_rounded(ix, iy, iw, ih, ED_R, ix + 1, ry, iw.saturating_sub(2), line_h, 0x3B82F6, 36);
+            c.blend_rect_clipped_rounded(ix, iy, iw, ih, ED_R, ix + 1, ry + 1, 2, line_h.saturating_sub(2), 0x60A5FA, 255);
         }
 
         let mut ln_buf = FixedBuf::<8>::new();
         let _ = write!(ln_buf, "{:02}", line_no);
-        let ln_col = if is_active { 0x93C5FD } else { 0x64748B };
+        let ln_col = if is_active { active_ln_col } else { pal.fg_muted };
         c.draw_text_clipped(ix + 6, ty, gutter_w.saturating_sub(6), ln_buf.as_str(), ln_col, 1);
 
         let drawn_w = draw_syntax_line(c, text_x, ty, text_w, line_text, path);
         if is_active {
             let caret_x = text_x + drawn_w + 1;
             if caret_x + 2 < ix + iw.saturating_sub(3) {
-                c.fill_rounded_rect(caret_x, ty, 2, 8, 1, 0x38BDF8, 240);
+                c.fill_rounded_rect(caret_x, ty, 2, 8, 1, pal.accent_cyan, 240);
             }
         }
     }
+
+    c.stroke_rounded_rect(ix, iy, iw, ih, ED_R, pal.border_col, pal.border_alpha.min(44));
 }
 
 fn draw_active_app_content(
@@ -1891,25 +1919,34 @@ fn draw_active_app_content(
 fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
     let w = c.w;
     let h = c.h;
+    let pal = active_glass_palette();
+    let bar_sh = if pal.is_light { 0 } else { 108 };
 
-    // 1. Frosted Liquid Glass macOS Top Menu Bar (deepened tint for crisp star-free contrast)
+    // 1. Frosted Liquid Glass macOS Top Menu Bar honoring active glass theme
     let bar_h = (h / 19).clamp(18, 24);
-    c.draw_glass_panel(0, 0, w, bar_h, 0, 0x080F1E, 180, false, 0);
-    c.blend_rect(0, bar_h.saturating_sub(1), w, 1, 0xFFFFFF, 28);
+    c.draw_glass_panel(0, 0, w, bar_h, 0, pal.menu_tint, pal.menu_alpha, false, 0);
+    c.blend_rect(0, bar_h.saturating_sub(1), w, 1, pal.divider_col, pal.divider_alpha.saturating_add(6));
 
     if bar_h >= 20 {
-        crate::icons::draw_apple_logo_slice(c.fb, c.stride, c.h, 9, bar_h.saturating_sub(14) / 2, 0xF8FAFC);
+        crate::icons::draw_apple_logo_slice(
+            c.fb,
+            c.stride,
+            c.h,
+            10,
+            bar_h.saturating_sub(14) / 2,
+            pal.fg_primary,
+        );
     } else {
-        c.fill_circle_aa(11 * 16 + 8, (bar_h as i64) * 8, 48, 0xF8FAFC, 240);
+        c.fill_circle_aa(11 * 16 + 8, (bar_h as i64) * 8, 48, pal.fg_primary, 240);
     }
 
     let mut left_txt = FixedBuf::<40>::new();
     let _ = write!(left_txt, "WMOS {}", view.version);
     let left_y = bar_h.saturating_sub(8) / 2;
-    c.draw_text_semibold_clipped(25, left_y, w / 2, left_txt.as_str(), 0xFFFFFF);
-    let app_x = 25 + text_width(left_txt.as_str()) + 14;
+    c.draw_text_shadow_clipped(27, left_y, w / 2, left_txt.as_str(), pal.fg_primary, true, bar_sh);
+    let app_x = 27 + text_width(left_txt.as_str()) + 14;
     if app_x + 48 < w / 2 + 40 {
-        c.draw_text_clipped(app_x, left_y, w / 2, app_name(view.active_app), 0xCBD5E1, 1);
+        c.draw_text_shadow_clipped(app_x, left_y, w / 2, app_name(view.active_app), pal.fg_secondary, false, bar_sh);
     }
 
     let mut up_s = FixedBuf::<16>::new();
@@ -1919,20 +1956,20 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
     let rw = text_width(right_txt.as_str());
     if w > rw + 62 {
         let rx = w - rw - 52;
-        c.draw_text_clipped(rx, left_y, rw + 4, right_txt.as_str(), 0xE2E8F0, 1);
+        c.draw_text_shadow_clipped(rx, left_y, rw + 4, right_txt.as_str(), pal.fg_primary, false, bar_sh);
         crate::icons::draw_wifi_icon_slice(
             c.fb,
             c.stride,
             c.h,
             w - 44,
             bar_h.saturating_sub(10) / 2,
-            0xF8FAFC,
+            pal.fg_primary,
             view.virtio_net_mac.is_some(),
         );
         crate::icons::draw_battery_icon_slice(c.fb, c.stride, c.h, w - 25, bar_h.saturating_sub(9) / 2, 86);
     } else if w > rw + 40 {
         let rx = w - rw - 32;
-        c.draw_text_clipped(rx, left_y, rw + 4, right_txt.as_str(), 0xE2E8F0, 1);
+        c.draw_text_shadow_clipped(rx, left_y, rw + 4, right_txt.as_str(), pal.fg_primary, false, bar_sh);
         crate::icons::draw_battery_icon_slice(c.fb, c.stride, c.h, w - 25, bar_h.saturating_sub(9) / 2, 86);
     }
 
@@ -1952,31 +1989,45 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
         let wr = 14usize.min(win_w / 10).min(win_h / 10).max(4);
         let shadow_sp = if win_w >= 400 { 12 } else { 6 };
         c.draw_outer_shadow(win_x, win_y, win_w, win_h, wr, false, shadow_sp, 5, 98);
-        c.draw_glass_panel(win_x, win_y, win_w, win_h, wr, 0x0C1324, 174, true, 22);
+        c.draw_glass_panel(
+            win_x,
+            win_y,
+            win_w,
+            win_h,
+            wr,
+            pal.window_tint,
+            pal.window_alpha,
+            true,
+            pal.border_alpha,
+        );
         if win_x > 0 && win_y > 0 {
-            c.stroke_rounded_rect(win_x - 1, win_y - 1, win_w + 2, win_h + 2, wr + 1, 0x02050C, 110);
+            c.stroke_rounded_rect(
+                win_x - 1,
+                win_y - 1,
+                win_w + 2,
+                win_h + 2,
+                wr + 1,
+                pal.outer_ring_col,
+                pal.outer_ring_alpha,
+            );
         }
 
-        // Clipped titlebar wash strictly inside WR rounded corners (FIXES corner-bleed bug!)
+        // Clipped titlebar wash strictly inside WR rounded corners (zero corner bleed)
         let tb_h = (win_h / 11).clamp(18, 28);
-        for ly in 1..tb_h {
-            let py = win_y + ly;
-            if py >= c.h {
-                break;
-            }
-            for lx in 1..win_w.saturating_sub(1) {
-                let cov = if ly < wr {
-                    rounded_rect_coverage(lx, ly, win_w, win_h, wr)
-                } else {
-                    255
-                };
-                if cov > 0 {
-                    let eff_a = ((16u32 * cov as u32 + 127) / 255) as u8;
-                    c.blend_px(win_x + lx, py, 0xFFFFFF, eff_a);
-                }
-            }
-        }
-        c.blend_rect(win_x + 1, win_y + tb_h, win_w.saturating_sub(2), 1, 0xFFFFFF, 24);
+        c.blend_rect_clipped_rounded(
+            win_x,
+            win_y,
+            win_w,
+            win_h,
+            wr,
+            win_x + 1,
+            win_y + 1,
+            win_w.saturating_sub(2),
+            tb_h.saturating_sub(1),
+            pal.title_wash_col,
+            pal.title_wash_alpha,
+        );
+        c.blend_rect(win_x + 1, win_y + tb_h, win_w.saturating_sub(2), 1, pal.divider_col, pal.divider_alpha);
 
         // Glossy rimmed traffic lights (r=4 on full Desktop, r=3 on compact selftest)
         let tl_r = if win_w >= 400 { 4 } else { 3 };
@@ -1996,34 +2047,29 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
             win_y + tb_h.saturating_sub(8) / 2,
             (win_x + win_w).saturating_sub(title_x + 10),
             title_str,
-            0xF8FAFC,
+            pal.fg_primary,
         );
 
         let body_y = win_y + tb_h + 1;
         let body_h = win_h.saturating_sub(tb_h + 2);
 
-        // Sidebar clipped strictly inside bottom-left WR rounded corner (zero corner bleed)
+        // Sidebar clipped strictly inside bottom-left WR rounded corner + 14px mini app icons
         if win_w >= 260 {
             let sb_w = (win_w * 25 / 100).clamp(84, 144);
-            for sy in 0..body_h {
-                let ly = tb_h + 1 + sy;
-                let py = win_y + ly;
-                if py >= c.h {
-                    break;
-                }
-                for sx in 1..=sb_w {
-                    let cov = if ly + wr >= win_h {
-                        rounded_rect_coverage(sx, ly, win_w, win_h, wr)
-                    } else {
-                        255
-                    };
-                    if cov > 0 {
-                        let eff_a = ((92u32 * cov as u32 + 127) / 255) as u8;
-                        c.blend_px(win_x + sx, py, 0x060B18, eff_a);
-                    }
-                }
-            }
-            c.blend_rect(win_x + 1 + sb_w, body_y, 1, body_h, 0xFFFFFF, 22);
+            c.blend_rect_clipped_rounded(
+                win_x,
+                win_y,
+                win_w,
+                win_h,
+                wr,
+                win_x + 1,
+                body_y,
+                sb_w,
+                body_h,
+                pal.sidebar_tint,
+                pal.sidebar_alpha,
+            );
+            c.blend_rect(win_x + 1 + sb_w, body_y, 1, body_h, pal.divider_col, pal.divider_alpha);
 
             let nav_items = [
                 (ArmActiveApp::Overview, "Overview"),
@@ -2034,9 +2080,9 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
             ];
             let show_hw_footer = body_h >= 140;
             let (item_h, item_step, nav_start_pad) = if body_h >= 184 {
-                (20usize, 24usize, 8usize)
+                (22usize, 26usize, 8usize)
             } else {
-                (17usize, 20usize, 6usize)
+                (18usize, 21usize, 6usize)
             };
             let nav_limit = if show_hw_footer {
                 body_y + body_h.saturating_sub(36)
@@ -2050,15 +2096,20 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
                 }
                 let is_act = view.active_app == app;
                 if is_act {
-                    c.fill_rounded_rect(win_x + 8, ny, sb_w.saturating_sub(14), item_h, 6, 0x2563EB, 185);
-                    c.stroke_rounded_rect(win_x + 8, ny, sb_w.saturating_sub(14), item_h, 6, 0x93C5FD, 56);
+                    c.fill_rounded_rect(win_x + 7, ny, sb_w.saturating_sub(12), item_h, 6, 0x2563EB, 190);
+                    c.stroke_rounded_rect(win_x + 7, ny, sb_w.saturating_sub(12), item_h, 6, 0x93C5FD, 58);
                 }
+                // Crisp 14px mini app icon beside each Desktop sidebar navigation item
+                let mini_sz = 14usize;
+                let mini_x = win_x + 11;
+                let mini_y = ny + item_h.saturating_sub(mini_sz) / 2;
+                draw_app_icon(c, mini_x, mini_y, mini_sz, app, false);
                 c.draw_text_clipped(
-                    win_x + 16,
+                    mini_x + mini_sz + 5,
                     ny + item_h.saturating_sub(8) / 2,
-                    sb_w.saturating_sub(24),
+                    sb_w.saturating_sub(mini_sz + 22),
                     label,
-                    if is_act { 0xFFFFFF } else { 0xCBD5E1 },
+                    if is_act { 0xFFFFFF } else { pal.fg_secondary },
                     1,
                 );
                 ny += item_step;
@@ -2069,15 +2120,15 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
                 let by = body_y + body_h - 32;
                 let mut blk_tag = FixedBuf::<20>::new();
                 let _ = write!(blk_tag, "BLK {}s", view.virtio_blk_sectors);
-                c.fill_circle_aa(((win_x + 13) as i64) * 16 + 8, ((by + 4) as i64) * 16, 32, 0x34D399, 255);
-                c.draw_text_clipped(win_x + 20, by, sb_w.saturating_sub(24), blk_tag.as_str(), 0xCBD5E1, 1);
+                c.fill_circle_aa(((win_x + 13) as i64) * 16 + 8, ((by + 4) as i64) * 16, 32, pal.accent_green, 255);
+                c.draw_text_clipped(win_x + 20, by, sb_w.saturating_sub(24), blk_tag.as_str(), pal.fg_secondary, 1);
                 let (net_col, net_tag) = if view.virtio_net_mac.is_some() {
-                    (0x38BDF8, "NET UP")
+                    (pal.accent_cyan, "NET UP")
                 } else {
-                    (0x94A3B8, "NET OFF")
+                    (pal.fg_muted, "NET OFF")
                 };
                 c.fill_circle_aa(((win_x + 13) as i64) * 16 + 8, ((by + 17) as i64) * 16, 32, net_col, 255);
-                c.draw_text_clipped(win_x + 20, by + 13, sb_w.saturating_sub(24), net_tag, 0xCBD5E1, 1);
+                c.draw_text_clipped(win_x + 20, by + 13, sb_w.saturating_sub(24), net_tag, pal.fg_secondary, 1);
             }
 
             let main_x = win_x + sb_w + 3;
@@ -2088,7 +2139,7 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
         }
     }
 
-    // 4. Floating Bottom Liquid Glass Dock (5 `n=4` squircle icons + glowing active dot)
+    // 4. Floating Bottom Liquid Glass Dock (5 `n=4` squircle icons + soft 4px circular active dot)
     let apps = [
         ArmActiveApp::Overview,
         ArmActiveApp::Terminal,
@@ -2103,7 +2154,7 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
     let dock_r = (dock_h / 3).clamp(10, 18);
 
     c.draw_outer_shadow(dock_x, dock_y, dock_w, dock_h, dock_r, false, 8, 4, 82);
-    c.draw_glass_panel(dock_x, dock_y, dock_w, dock_h, dock_r, 0x121A30, 134, true, 24);
+    c.draw_glass_panel(dock_x, dock_y, dock_w, dock_h, dock_r, pal.dock_tint, pal.dock_alpha, true, pal.border_alpha);
 
     let total_icons_w = apps.len() * icon_sz + (apps.len() - 1) * icon_gap;
     let ix0 = dock_x + dock_w.saturating_sub(total_icons_w) / 2;
@@ -2115,33 +2166,35 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
         draw_app_icon(c, ix, iy, icon_sz, app, is_act);
         if is_act {
             let cx_q4 = ((ix + icon_sz / 2) as i64) * 16;
-            c.fill_circle_aa(cx_q4, dot_cy_q4, 36, 0xFFFFFF, 72);
-            c.fill_circle_aa(cx_q4, dot_cy_q4, 22, 0xFFFFFF, 245);
+            crate::icons::fill_circle_shaded_slice(c.fb, c.stride, c.h, cx_q4, dot_cy_q4, 42, pal.dot_col, pal.dot_col, pal.dot_col, 56);
+            crate::icons::fill_circle_shaded_slice(c.fb, c.stride, c.h, cx_q4, dot_cy_q4, 30, pal.dot_col, pal.dot_col, pal.fg_secondary, 238);
         }
     }
 }
 
-fn draw_multitask_dots(c: &mut Canvas<'_>, cx: usize, cy: usize) {
+fn draw_multitask_dots(c: &mut Canvas<'_>, cx: usize, cy: usize, col: u32) {
     for &dx in &[-5isize, 0isize, 5isize] {
         let px = (cx as isize + dx).max(0) as i64;
-        c.fill_circle_aa(px * 16 + 8, (cy as i64) * 16 + 8, 22, 0xE2E8F0, 185);
+        c.fill_circle_aa(px * 16 + 8, (cy as i64) * 16 + 8, 22, col, 185);
     }
 }
 
 fn render_tablet_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
     let w = c.w;
     let h = c.h;
+    let pal = active_glass_palette();
+    let bar_sh = if pal.is_light { 0 } else { 108 };
 
-    // 1. iPadOS Frosted Top Status Bar (deepened tint for crisp star-free contrast) + subtle hairline
+    // 1. iPadOS Frosted Top Status Bar honoring active glass theme
     let bar_h = (h / 20).clamp(16, 22);
-    c.draw_glass_panel(0, 0, w, bar_h, 0, 0x070E1F, 180, false, 0);
-    c.blend_rect(0, bar_h.saturating_sub(1), w, 1, 0xFFFFFF, 28);
+    c.draw_glass_panel(0, 0, w, bar_h, 0, pal.menu_tint, pal.menu_alpha, false, 0);
+    c.blend_rect(0, bar_h.saturating_sub(1), w, 1, pal.divider_col, pal.divider_alpha.saturating_add(6));
 
     let mut up_s = FixedBuf::<16>::new();
     format_uptime(view.uptime_ms, &mut up_s);
     let mut left_s = FixedBuf::<32>::new();
     let _ = write!(left_s, "{} \u{00B7} iPadOS {}", up_s.as_str(), view.version);
-    c.draw_text_semibold_clipped(12, bar_h.saturating_sub(8) / 2, w / 2, left_s.as_str(), 0xF8FAFC);
+    c.draw_text_shadow_clipped(12, bar_h.saturating_sub(8) / 2, w / 2, left_s.as_str(), pal.fg_primary, true, bar_sh);
 
     if w > 140 {
         let net_up = view.virtio_net_mac.is_some();
@@ -2159,7 +2212,7 @@ fn render_tablet_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
             c.h,
             w - 43,
             bar_h.saturating_sub(10) / 2,
-            0xF8FAFC,
+            pal.fg_primary,
             net_up,
         );
         crate::icons::draw_battery_icon_slice(c.fb, c.stride, c.h, w - 26, bar_h.saturating_sub(9) / 2, 86);
@@ -2192,10 +2245,10 @@ fn render_tablet_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
         let right_x = pad + left_w + split_gap;
         let pane_r = if w >= 420 { 14 } else { 10 };
 
-        // Left Split Pane: borderless concentric Liquid Glass Terminal (zero nested cyan frame!)
+        // Left Split Pane: borderless concentric Liquid Glass Terminal
         c.draw_outer_shadow(left_x, split_y, left_w, split_h, pane_r, false, 8, 4, 86);
-        c.draw_glass_panel(left_x, split_y, left_w, split_h, pane_r, 0x080E1C, 198, true, 20);
-        draw_multitask_dots(c, left_x + left_w / 2, split_y + 7);
+        c.draw_glass_panel(left_x, split_y, left_w, split_h, pane_r, pal.terminal_tint, pal.terminal_alpha.min(182), true, pal.border_alpha);
+        draw_multitask_dots(c, left_x + left_w / 2, split_y + 7, 0xE2E8F0);
         draw_terminal_pane(
             c,
             left_x + 4,
@@ -2220,8 +2273,8 @@ fn render_tablet_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
             ArmActiveApp::Terminal | ArmActiveApp::SystemMonitor => ArmActiveApp::SystemMonitor,
         };
         c.draw_outer_shadow(right_x, split_y, right_w, split_h, pane_r, false, 8, 4, 86);
-        c.draw_glass_panel(right_x, split_y, right_w, split_h, pane_r, 0x0C152A, 180, true, 20);
-        draw_multitask_dots(c, right_x + right_w / 2, split_y + 7);
+        c.draw_glass_panel(right_x, split_y, right_w, split_h, pane_r, pal.window_tint, pal.window_alpha, true, pal.border_alpha);
+        draw_multitask_dots(c, right_x + right_w / 2, split_y + 7, pal.fg_secondary);
         draw_active_app_content(
             c,
             right_x + 4,
@@ -2249,7 +2302,7 @@ fn render_tablet_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
     let dock_r = (dock_h / 3).clamp(10, 16);
 
     c.draw_outer_shadow(dock_x, dock_y, dock_w, dock_h, dock_r, false, 8, 4, 80);
-    c.draw_glass_panel(dock_x, dock_y, dock_w, dock_h, dock_r, 0x121C34, 140, true, 24);
+    c.draw_glass_panel(dock_x, dock_y, dock_w, dock_h, dock_r, pal.dock_tint, pal.dock_alpha, true, pal.border_alpha);
 
     let total_w = apps.len() * icon_sz + (apps.len() - 1) * icon_gap;
     let ix0 = dock_x + dock_w.saturating_sub(total_w) / 2;
@@ -2261,8 +2314,8 @@ fn render_tablet_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
         draw_app_icon(c, ix, iy, icon_sz, app, is_act);
         if is_act {
             let cx_q4 = ((ix + icon_sz / 2) as i64) * 16;
-            c.fill_circle_aa(cx_q4, dot_cy_q4, 36, 0xFFFFFF, 72);
-            c.fill_circle_aa(cx_q4, dot_cy_q4, 22, 0xFFFFFF, 245);
+            crate::icons::fill_circle_shaded_slice(c.fb, c.stride, c.h, cx_q4, dot_cy_q4, 40, pal.dot_col, pal.dot_col, pal.dot_col, 56);
+            crate::icons::fill_circle_shaded_slice(c.fb, c.stride, c.h, cx_q4, dot_cy_q4, 28, pal.dot_col, pal.dot_col, pal.fg_secondary, 238);
         }
     }
 
@@ -2451,27 +2504,54 @@ fn render_phone_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
     let cards_bottom = if show_springboard { sb_y.saturating_sub(8) } else { dock_y.saturating_sub(8) };
     let content_h = cards_bottom.saturating_sub(content_y);
 
-    // 3. Consumer-Grade Clock/Status & Live Activity Liquid Glass Cards
+    // 3. Consumer-Grade Vector Clock/Status & Live Activity Liquid Glass Cards
+    let pal = active_glass_palette();
     if inner_w >= 80 && content_h >= 56 {
-        // Card 1: Frosted Glass Clock & Silicon Status Widget
+        // Card 1: Frosted Glass Clock & Silicon Status Widget (SF-Rounded SDF vector digits!)
         let c1_h = (content_h * 44 / 100).clamp(44, 86).min(content_h);
         c.draw_outer_shadow(sx + pad, content_y, inner_w, c1_h, 14, false, 6, 3, 70);
-        c.draw_glass_panel(sx + pad, content_y, inner_w, c1_h, 14, 0x101A34, 152, true, 24);
+        c.draw_glass_panel(sx + pad, content_y, inner_w, c1_h, 14, pal.window_tint, pal.window_alpha, true, pal.border_alpha);
 
         let mut h_line = FixedBuf::<28>::new();
         let _ = write!(h_line, "WMOS {}", view.version);
         if c1_h >= 68 && inner_w >= 140 {
-            c.draw_text_clipped(sx + pad + 10, content_y + 10, inner_w.saturating_sub(20), up_s.as_str(), 0xFFFFFF, 2);
+            let digit_h = 20usize;
+            let clk_x = sx + pad + 11;
+            let clk_y = content_y + 8;
+            if !pal.is_light {
+                crate::icons::draw_vector_digits_aa(
+                    c.fb,
+                    c.stride,
+                    c.h,
+                    clk_x,
+                    clk_y + 1,
+                    digit_h,
+                    up_s.as_str(),
+                    0x020610,
+                    92,
+                );
+            }
+            crate::icons::draw_vector_digits_aa(
+                c.fb,
+                c.stride,
+                c.h,
+                clk_x,
+                clk_y,
+                digit_h,
+                up_s.as_str(),
+                pal.fg_primary,
+                255,
+            );
             c.draw_text_semibold_clipped(
                 sx + pad + 10,
-                content_y + 32,
+                content_y + 33,
                 inner_w.saturating_sub(20),
                 h_line.as_str(),
-                0xE2E8F0,
+                pal.fg_secondary,
             );
             let mut sub_line = FixedBuf::<28>::new();
             let _ = write!(sub_line, "EL{} \u{00B7} {} MHz \u{00B7} {} irq", view.el, view.timer_mhz, view.irq_ticks);
-            c.draw_text_clipped(sx + pad + 10, content_y + 46, inner_w.saturating_sub(20), sub_line.as_str(), 0x7DD3FC, 1);
+            c.draw_text_clipped(sx + pad + 10, content_y + 47, inner_w.saturating_sub(20), sub_line.as_str(), pal.accent_cyan, 1);
             c.draw_meter_bar(
                 sx + pad + 10,
                 content_y + c1_h.saturating_sub(14),
@@ -2484,11 +2564,11 @@ fn render_phone_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
         } else {
             let mut compact_h = FixedBuf::<28>::new();
             let _ = write!(compact_h, "WMOS {} EL{}", view.version, view.el);
-            c.draw_text_semibold_clipped(sx + pad + 8, content_y + 8, inner_w.saturating_sub(16), compact_h.as_str(), 0xFFFFFF);
+            c.draw_text_semibold_clipped(sx + pad + 8, content_y + 8, inner_w.saturating_sub(16), compact_h.as_str(), pal.fg_primary);
             let mut sub_line = FixedBuf::<28>::new();
             let _ = write!(sub_line, "{}MHz \u{00B7} IRQ {}", view.timer_mhz, view.irq_ticks);
             if c1_h >= 34 {
-                c.draw_text_clipped(sx + pad + 8, content_y + 21, inner_w.saturating_sub(16), sub_line.as_str(), 0x7DD3FC, 1);
+                c.draw_text_clipped(sx + pad + 8, content_y + 21, inner_w.saturating_sub(16), sub_line.as_str(), pal.accent_cyan, 1);
             }
             if c1_h >= 46 {
                 c.draw_meter_bar(
@@ -2512,44 +2592,44 @@ fn render_phone_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
             let tile_w = inner_w.saturating_sub(tile_gap) / 2;
 
             // Left Live Activity tile: Storage
-            c.draw_glass_panel(sx + pad, c2_y, tile_w, c2_h, 12, 0x0E1F34, 154, true, 22);
-            c.fill_circle_aa(((sx + pad + 10) as i64) * 16 + 8, ((c2_y + 11) as i64) * 16, 30, 0x34D399, 255);
-            c.draw_text_clipped(sx + pad + 17, c2_y + 7, tile_w.saturating_sub(22), "Storage", 0x94A3B8, 1);
+            c.draw_glass_panel(sx + pad, c2_y, tile_w, c2_h, 12, pal.window_tint, pal.window_alpha, true, pal.border_alpha);
+            c.fill_circle_aa(((sx + pad + 10) as i64) * 16 + 8, ((c2_y + 11) as i64) * 16, 30, pal.accent_green, 255);
+            c.draw_text_clipped(sx + pad + 17, c2_y + 7, tile_w.saturating_sub(22), "Storage", pal.fg_muted, 1);
             let mut blk_v = FixedBuf::<16>::new();
             let _ = write!(blk_v, "{}s", view.virtio_blk_sectors);
-            c.draw_text_semibold_clipped(sx + pad + 8, c2_y + 21, tile_w.saturating_sub(14), blk_v.as_str(), 0xF8FAFC);
+            c.draw_text_semibold_clipped(sx + pad + 8, c2_y + 21, tile_w.saturating_sub(14), blk_v.as_str(), pal.fg_primary);
             if c2_h >= 46 {
                 let mut blk_sub = FixedBuf::<16>::new();
                 let _ = write!(blk_sub, "{}K \u{00B7} {}f", view.virtio_blk_sectors / 2, view.vfs_files);
-                c.draw_text_clipped(sx + pad + 8, c2_y + 35, tile_w.saturating_sub(14), blk_sub.as_str(), 0x94A3B8, 1);
+                c.draw_text_clipped(sx + pad + 8, c2_y + 35, tile_w.saturating_sub(14), blk_sub.as_str(), pal.fg_muted, 1);
             }
 
             // Right Live Activity tile: Network
             let tx2 = sx + pad + tile_w + tile_gap;
-            c.draw_glass_panel(tx2, c2_y, tile_w, c2_h, 12, 0x161838, 154, true, 22);
+            c.draw_glass_panel(tx2, c2_y, tile_w, c2_h, 12, pal.window_tint, pal.window_alpha, true, pal.border_alpha);
             let (nc, nv, nsub) = if view.virtio_net_mac.is_some() {
-                (0x38BDF8, "LINK UP", "VirtIO-Net")
+                (pal.accent_cyan, "LINK UP", "VirtIO-Net")
             } else {
-                (0x94A3B8, "OFFLINE", "No Link")
+                (pal.fg_muted, "OFFLINE", "No Link")
             };
             c.fill_circle_aa(((tx2 + 10) as i64) * 16 + 8, ((c2_y + 11) as i64) * 16, 30, nc, 255);
-            c.draw_text_clipped(tx2 + 17, c2_y + 7, tile_w.saturating_sub(22), "Net", 0x94A3B8, 1);
-            c.draw_text_semibold_clipped(tx2 + 8, c2_y + 21, tile_w.saturating_sub(14), nv, 0xF8FAFC);
+            c.draw_text_clipped(tx2 + 17, c2_y + 7, tile_w.saturating_sub(22), "Net", pal.fg_muted, 1);
+            c.draw_text_semibold_clipped(tx2 + 8, c2_y + 21, tile_w.saturating_sub(14), nv, pal.fg_primary);
             if c2_h >= 46 {
-                c.draw_text_clipped(tx2 + 8, c2_y + 35, tile_w.saturating_sub(14), nsub, 0x94A3B8, 1);
+                c.draw_text_clipped(tx2 + 8, c2_y + 35, tile_w.saturating_sub(14), nsub, pal.fg_muted, 1);
             }
 
             // Card 3: Active App Live Activity Card when vertical room allows
             let c3_y = c2_y + c2_h + 8;
             let c3_h = cards_bottom.saturating_sub(c3_y);
             if c3_h >= 34 {
-                c.draw_glass_panel(sx + pad, c3_y, inner_w, c3_h, 12, 0x0B1328, 162, true, 22);
+                c.draw_glass_panel(sx + pad, c3_y, inner_w, c3_h, 12, pal.window_tint, pal.window_alpha, true, pal.border_alpha);
                 let mut a_hdr = FixedBuf::<28>::new();
                 let _ = write!(a_hdr, "Live \u{00B7} {}", app_name(view.active_app));
-                c.fill_circle_aa(((sx + pad + 11) as i64) * 16 + 8, ((c3_y + 11) as i64) * 16, 30, 0x4ADE80, 255);
-                c.draw_text_semibold_clipped(sx + pad + 19, c3_y + 7, inner_w.saturating_sub(26), a_hdr.as_str(), 0xF1F5F9);
+                c.fill_circle_aa(((sx + pad + 11) as i64) * 16 + 8, ((c3_y + 11) as i64) * 16, 30, pal.accent_green, 255);
+                c.draw_text_semibold_clipped(sx + pad + 19, c3_y + 7, inner_w.saturating_sub(26), a_hdr.as_str(), pal.fg_primary);
                 if c3_h >= 48 {
-                    c.blend_rect(sx + pad + 10, c3_y + 19, inner_w.saturating_sub(20), 1, 0xFFFFFF, 20);
+                    c.blend_rect(sx + pad + 10, c3_y + 19, inner_w.saturating_sub(20), 1, pal.divider_col, pal.divider_alpha);
                 }
 
                 let line_y0 = if c3_h >= 48 { c3_y + 25 } else { c3_y + 19 };
@@ -2563,36 +2643,36 @@ fn render_phone_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
                             if ly + 9 > c3_y + c3_h {
                                 break;
                             }
-                            let col = if line.starts_with("[wmos") { 0x4ADE80 } else { 0xCBD5E1 };
+                            let col = if line.starts_with("[wmos") { pal.accent_green } else { pal.fg_secondary };
                             c.draw_text_clipped(sx + pad + 10, ly, inner_w.saturating_sub(20), line, col, 1);
                             ly += 12;
                         }
                         if ly + 10 <= c3_y + c3_h {
-                            c.draw_text_clipped(sx + pad + 10, ly, inner_w.saturating_sub(26), "wmos-arm64> ", 0x38BDF8, 1);
+                            c.draw_text_clipped(sx + pad + 10, ly, inner_w.saturating_sub(26), "wmos-arm64> ", pal.accent_cyan, 1);
                             let cx = sx + pad + 10 + 12 * 8;
                             if cx + 6 < sx + pad + inner_w - 6 {
-                                c.fill_rounded_rect(cx, ly, 5, 8, 1, 0x4ADE80, 235);
+                                c.fill_rounded_rect(cx, ly, 5, 8, 1, pal.accent_green, 235);
                             }
                         }
                     }
                     ArmActiveApp::Files => {
-                        c.draw_text_clipped(sx + pad + 10, line_y0, inner_w.saturating_sub(20), "/dev/vda + ramfs", 0x7DD3FC, 1);
+                        c.draw_text_clipped(sx + pad + 10, line_y0, inner_w.saturating_sub(20), "/dev/vda + ramfs", pal.accent_cyan, 1);
                         if line_y0 + 20 <= c3_y + c3_h {
-                            c.draw_text_clipped(sx + pad + 10, line_y0 + 13, inner_w.saturating_sub(20), "/proc telemetry live", 0x94A3B8, 1);
+                            c.draw_text_clipped(sx + pad + 10, line_y0 + 13, inner_w.saturating_sub(20), "/proc telemetry live", pal.fg_muted, 1);
                         }
                     }
                     ArmActiveApp::SystemMonitor => {
-                        c.draw_text_clipped(sx + pad + 10, line_y0, inner_w.saturating_sub(20), "ARM64 live telemetry", 0x34D399, 1);
+                        c.draw_text_clipped(sx + pad + 10, line_y0, inner_w.saturating_sub(20), "ARM64 live telemetry", pal.accent_green, 1);
                         if line_y0 + 20 <= c3_y + c3_h {
                             let mut t_s = FixedBuf::<28>::new();
                             let _ = write!(t_s, "Heap {}/{}K", view.heap_used_kib, view.heap_total_kib);
-                            c.draw_text_clipped(sx + pad + 10, line_y0 + 13, inner_w.saturating_sub(20), t_s.as_str(), 0xCBD5E1, 1);
+                            c.draw_text_clipped(sx + pad + 10, line_y0 + 13, inner_w.saturating_sub(20), t_s.as_str(), pal.fg_secondary, 1);
                         }
                     }
                     ArmActiveApp::Overview => {
-                        c.draw_text_clipped(sx + pad + 10, line_y0, inner_w.saturating_sub(20), "SpringBoard active", 0x7DD3FC, 1);
+                        c.draw_text_clipped(sx + pad + 10, line_y0, inner_w.saturating_sub(20), "SpringBoard active", pal.accent_cyan, 1);
                         if line_y0 + 20 <= c3_y + c3_h {
-                            c.draw_text_clipped(sx + pad + 10, line_y0 + 13, inner_w.saturating_sub(20), "AArch64 Liquid Glass", 0x94A3B8, 1);
+                            c.draw_text_clipped(sx + pad + 10, line_y0 + 13, inner_w.saturating_sub(20), "AArch64 Liquid Glass", pal.fg_muted, 1);
                         }
                     }
                     ArmActiveApp::TextEditor => {
@@ -2609,7 +2689,7 @@ fn render_phone_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
                             line_y0,
                             inner_w.saturating_sub(20),
                             p_hdr.as_str(),
-                            if ed_dirty { 0xFBBF24 } else { 0x7DD3FC },
+                            if ed_dirty { pal.accent_amber } else { pal.accent_cyan },
                             1,
                         );
                         if line_y0 + 20 <= c3_y + c3_h {
@@ -2621,7 +2701,7 @@ fn render_phone_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
                                 line_y0 + 13,
                                 inner_w.saturating_sub(20),
                                 meta.as_str(),
-                                0xCBD5E1,
+                                pal.fg_secondary,
                                 1,
                             );
                         }
@@ -2631,7 +2711,7 @@ fn render_phone_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
         }
     }
 
-    // 4. Sleek 4-Icon SpringBoard App Grid Row above the Frosted Dock
+    // 4. Sleek 4-Icon SpringBoard App Grid Row above the Frosted Dock with soft shadowed labels
     if show_springboard {
         let sb_labels = ["Photos", "Clock", "Notes", "Prefs"];
         let sb_gap = if inner_w > 4 * sb_icon_sz + 8 {
@@ -2649,12 +2729,12 @@ fn render_phone_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
                 let lw = lbl.len() * 8;
                 let lx = ix + sb_icon_sz / 2;
                 let tx = lx.saturating_sub(lw / 2);
-                c.draw_text_clipped(tx, sb_y + sb_icon_sz + 4, lw + 4, lbl, 0xE2E8F0, 1);
+                c.draw_text_shadow_clipped(tx, sb_y + sb_icon_sz + 4, lw + 4, lbl, 0xF8FAFC, false, 168);
             }
         }
     }
 
-    // 5. Frosted Liquid Glass iOS 5-Icon Dock
+    // 5. Frosted Liquid Glass iOS 5-Icon Dock honoring active glass theme
     let apps = [
         ArmActiveApp::Overview,
         ArmActiveApp::Terminal,
@@ -2666,7 +2746,7 @@ fn render_phone_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
     let dock_w = inner_w;
     let dock_r = (dock_h / 3).clamp(12, 18);
     c.draw_outer_shadow(dock_x, dock_y, dock_w, dock_h, dock_r, false, 6, 3, 72);
-    c.draw_glass_panel(dock_x, dock_y, dock_w, dock_h, dock_r, 0x162242, 138, true, 24);
+    c.draw_glass_panel(dock_x, dock_y, dock_w, dock_h, dock_r, pal.dock_tint, pal.dock_alpha, true, pal.border_alpha);
 
     let max_icon = dock_w.saturating_sub(20) / apps.len();
     let icon_sz = dock_h.saturating_sub(14).min(max_icon).clamp(14, 34);
@@ -2686,7 +2766,7 @@ fn render_phone_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
         draw_app_icon(c, ix, iy, icon_sz, app, is_act);
         if is_act {
             let cx_q4 = ((ix + icon_sz / 2) as i64) * 16;
-            c.fill_circle_aa(cx_q4, dot_cy_q4, 24, 0xFFFFFF, 235);
+            crate::icons::fill_circle_shaded_slice(c.fb, c.stride, c.h, cx_q4, dot_cy_q4, 28, pal.dot_col, pal.dot_col, pal.fg_secondary, 238);
         }
     }
 
@@ -2763,13 +2843,13 @@ pub fn apps_ui_selftest() -> bool {
     EDITOR_SELFTEST_RENDER_OK.store(false, Ordering::Relaxed);
 
     let lines: [&str; 4] = [
-        "[wmos-arm64] boot ok (v72.0.0)",
+        "[wmos-arm64] boot ok (v73.0.0)",
         "[wmos-arm64] virtio-blk ok sectors=2048",
         "[wmos-arm64] virtio-net ok mac=52:54:00:12:34:56",
         "ready for unified multi-form UI",
     ];
     let mut view = ArmShellView {
-        version: "v72.0.0",
+        version: "v73.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Overview,
         el: 1,
@@ -2949,4 +3029,126 @@ pub fn apps_ui_selftest() -> bool {
     editor_set_text(DEFAULT_EDITOR_PATH, DEFAULT_EDITOR_TEXT);
     EDITOR_SELFTEST_RENDER_OK.store(true, Ordering::Relaxed);
     true
+}
+
+/// Verifies rounded-corner (`r=9`) clipping on both TextEditor (toolbar, status bar, gutter)
+/// and Files (column header, zebra rows) using a sentinel backdrop in static `.bss` `SELFTEST_FB`.
+pub fn verify_rounded_corner_clip_selftest() -> bool {
+    const SENTINEL: u32 = 0xD02090;
+    const W: usize = 320;
+    const H: usize = 240;
+
+    let lines: [&str; 2] = ["[wmos-arm64] clip check", "ready"];
+    let view = ArmShellView {
+        version: "v73.0.0",
+        form_factor: ArmFormFactor::Desktop,
+        active_app: ArmActiveApp::TextEditor,
+        el: 1,
+        midr: 0x410F_D083,
+        timer_mhz: 62,
+        uptime_ms: 12_000,
+        irq_ticks: 100,
+        heap_used_kib: 128,
+        heap_total_kib: 1024,
+        vfs_files: 6,
+        virtio_blk_sectors: 2048,
+        virtio_net_mac: None,
+        terminal_lines: &lines,
+    };
+
+    let fb = unsafe { &mut *SELFTEST_FB.as_ptr() };
+
+    // 1. TextEditor rounded card `(ix=28, iy=28, iw=264, ih=184, r=9)` inside `(20, 20, 280, 200)`
+    for px in fb.iter_mut() {
+        *px = SENTINEL;
+    }
+    {
+        let mut c = Canvas::new(fb, W, H);
+        draw_editor_pane(&mut c, 20, 20, 280, 200, &view);
+    }
+    let ed_corners = [
+        (28usize, 28usize),
+        (28 + 263, 28),
+        (28, 28 + 183),
+        (28 + 263, 28 + 183),
+    ];
+    for &(cx, cy) in &ed_corners {
+        if (fb[cy * W + cx] & 0x00FF_FFFF) != SENTINEL {
+            return false;
+        }
+    }
+    if (fb[36 * W + 40] & 0x00FF_FFFF) == SENTINEL || (fb[202 * W + 60] & 0x00FF_FFFF) == SENTINEL {
+        return false;
+    }
+
+    // 2. Files rounded card (`list_x=30, list_y=46, inner_w=260, r=9`) inside `(20, 20, 280, 200)`
+    for px in fb.iter_mut() {
+        *px = SENTINEL;
+    }
+    {
+        let mut c = Canvas::new(fb, W, H);
+        draw_files_pane(&mut c, 20, 20, 280, 200, &view);
+    }
+    let file_top_corners = [(30usize, 46usize), (30 + 259, 46)];
+    for &(cx, cy) in &file_top_corners {
+        if (fb[cy * W + cx] & 0x00FF_FFFF) != SENTINEL {
+            return false;
+        }
+    }
+    if (fb[52 * W + 48] & 0x00FF_FFFF) == SENTINEL {
+        return false;
+    }
+
+    true
+}
+
+/// Verifies `Dark` -> `Light` -> `Vibrant` -> `Dark` Liquid Glass theme switching renders valid,
+/// pairwise distinct frames into static `.bss` `SELFTEST_FB`.
+pub fn verify_glass_themes_selftest() -> bool {
+    let lines: [&str; 2] = ["[wmos-arm64] theme check", "Liquid Glass v73"];
+    let view = ArmShellView {
+        version: "v73.0.0",
+        form_factor: ArmFormFactor::Desktop,
+        active_app: ArmActiveApp::Overview,
+        el: 1,
+        midr: 0x410F_D083,
+        timer_mhz: 62,
+        uptime_ms: 15_000,
+        irq_ticks: 240,
+        heap_used_kib: 160,
+        heap_total_kib: 1024,
+        vfs_files: 8,
+        virtio_blk_sectors: 2048,
+        virtio_net_mac: Some([0x52, 0x54, 0x00, 0x12, 0x34, 0x56]),
+        terminal_lines: &lines,
+    };
+
+    let fb = unsafe { &mut *SELFTEST_FB.as_ptr() };
+    let presets = ["dark", "light", "vibrant"];
+    let mut hashes = [0u64; 3];
+
+    for (idx, &name) in presets.iter().enumerate() {
+        if crate::ui::set_glass_theme(name) != Ok(name) {
+            let _ = crate::ui::set_glass_theme("dark");
+            return false;
+        }
+        if crate::ui::current_glass_theme_name() != name {
+            let _ = crate::ui::set_glass_theme("dark");
+            return false;
+        }
+        for px in fb.iter_mut() {
+            *px = 0;
+        }
+        render_unified_ui(fb, 320, 240, &view);
+        let (h, distinct, span) = measure_frame_stats(fb, 320, 240);
+        if distinct < 24 || span < 100 {
+            let _ = crate::ui::set_glass_theme("dark");
+            return false;
+        }
+        hashes[idx] = h;
+    }
+
+    let restored = crate::ui::set_glass_theme("dark") == Ok("dark")
+        && crate::ui::current_glass_theme_name() == "dark";
+    restored && hashes[0] != hashes[1] && hashes[1] != hashes[2] && hashes[0] != hashes[2]
 }

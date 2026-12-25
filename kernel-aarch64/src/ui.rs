@@ -9,10 +9,314 @@
 
 use core::cell::UnsafeCell;
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 pub const FB_W: usize = 640;
 pub const FB_H: usize = 480;
+
+/// Built-in ARM64 wallpaper presets selectable at runtime via `wallpaper <preset>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArmWallpaper {
+    Sequoia = 0,
+    Silk = 1,
+    Gradient = 2,
+}
+
+/// Built-in ARM64 Apple Liquid Glass material themes selectable at runtime via `theme <mode>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArmGlassTheme {
+    Dark = 0,
+    Light = 1,
+    Vibrant = 2,
+}
+
+/// Unified color & translucency tokens for `Dark` / `Light` / `Vibrant` Liquid Glass surfaces.
+#[derive(Clone, Copy)]
+pub(crate) struct GlassPalette {
+    pub is_light: bool,
+    pub menu_tint: u32,
+    pub menu_alpha: u8,
+    pub window_tint: u32,
+    pub window_alpha: u8,
+    pub dock_tint: u32,
+    pub dock_alpha: u8,
+    pub card_tint: u32,
+    pub card_alpha: u8,
+    pub sidebar_tint: u32,
+    pub sidebar_alpha: u8,
+    pub terminal_tint: u32,
+    pub terminal_alpha: u8,
+    pub editor_tint: u32,
+    pub editor_alpha: u8,
+    pub editor_bar_tint: u32,
+    pub editor_bar_alpha: u8,
+    pub editor_gutter_tint: u32,
+    pub editor_gutter_alpha: u8,
+    pub border_col: u32,
+    pub border_alpha: u8,
+    pub outer_ring_col: u32,
+    pub outer_ring_alpha: u8,
+    pub title_wash_col: u32,
+    pub title_wash_alpha: u8,
+    pub divider_col: u32,
+    pub divider_alpha: u8,
+    pub meter_track: u32,
+    pub meter_track_alpha: u8,
+    pub pill_bg: u32,
+    pub pill_bg_alpha: u8,
+    pub pill_border_alpha: u8,
+    pub fg_primary: u32,
+    pub fg_secondary: u32,
+    pub fg_muted: u32,
+    pub accent_blue: u32,
+    pub accent_cyan: u32,
+    pub accent_green: u32,
+    pub accent_amber: u32,
+    pub accent_purple: u32,
+    pub accent_red: u32,
+    pub dot_col: u32,
+    pub vibrancy_pct: i32,
+    pub top_spec_peak: u8,
+    pub bot_bounce_peak: u8,
+}
+
+impl ArmWallpaper {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Silk,
+            2 => Self::Gradient,
+            _ => Self::Sequoia,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sequoia => "sequoia",
+            Self::Silk => "silk",
+            Self::Gradient => "gradient",
+        }
+    }
+}
+
+impl ArmGlassTheme {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Light,
+            2 => Self::Vibrant,
+            _ => Self::Dark,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::Light => "light",
+            Self::Vibrant => "vibrant",
+        }
+    }
+
+    pub(crate) const fn palette(self) -> GlassPalette {
+        match self {
+            Self::Dark => GlassPalette {
+                is_light: false,
+                menu_tint: 0x080F1E,
+                menu_alpha: 142,
+                window_tint: 0x0C1324,
+                window_alpha: 138,
+                dock_tint: 0x121A30,
+                dock_alpha: 114,
+                card_tint: 0x080E1D,
+                card_alpha: 136,
+                sidebar_tint: 0x060B18,
+                sidebar_alpha: 82,
+                terminal_tint: 0x060B16,
+                terminal_alpha: 192,
+                editor_tint: 0x070D1B,
+                editor_alpha: 172,
+                editor_bar_tint: 0x1E293B,
+                editor_bar_alpha: 124,
+                editor_gutter_tint: 0x040812,
+                editor_gutter_alpha: 118,
+                border_col: 0xFFFFFF,
+                border_alpha: 28,
+                outer_ring_col: 0x02050C,
+                outer_ring_alpha: 112,
+                title_wash_col: 0xFFFFFF,
+                title_wash_alpha: 16,
+                divider_col: 0xFFFFFF,
+                divider_alpha: 22,
+                meter_track: 0x334155,
+                meter_track_alpha: 184,
+                pill_bg: 0xFFFFFF,
+                pill_bg_alpha: 28,
+                pill_border_alpha: 46,
+                fg_primary: 0xF8FAFC,
+                fg_secondary: 0xCBD5E1,
+                fg_muted: 0x94A3B8,
+                accent_blue: 0x60A5FA,
+                accent_cyan: 0x38BDF8,
+                accent_green: 0x34D399,
+                accent_amber: 0xFBBF24,
+                accent_purple: 0xC084FC,
+                accent_red: 0xFB7185,
+                dot_col: 0xF8FAFC,
+                vibrancy_pct: 118,
+                top_spec_peak: 60,
+                bot_bounce_peak: 22,
+            },
+            Self::Light => GlassPalette {
+                is_light: true,
+                menu_tint: 0xF1F5F9,
+                menu_alpha: 152,
+                window_tint: 0xF4F7FC,
+                window_alpha: 146,
+                dock_tint: 0xEDF2FA,
+                dock_alpha: 120,
+                card_tint: 0xFFFFFF,
+                card_alpha: 152,
+                sidebar_tint: 0xDCE6F5,
+                sidebar_alpha: 96,
+                terminal_tint: 0x0A101E,
+                terminal_alpha: 212,
+                editor_tint: 0xF8FAFC,
+                editor_alpha: 192,
+                editor_bar_tint: 0xE2E8F0,
+                editor_bar_alpha: 152,
+                editor_gutter_tint: 0xE2E8F0,
+                editor_gutter_alpha: 126,
+                border_col: 0xFFFFFF,
+                border_alpha: 86,
+                outer_ring_col: 0x0F172A,
+                outer_ring_alpha: 54,
+                title_wash_col: 0xFFFFFF,
+                title_wash_alpha: 44,
+                divider_col: 0x0F172A,
+                divider_alpha: 26,
+                meter_track: 0xCBD5E1,
+                meter_track_alpha: 196,
+                pill_bg: 0x0F172A,
+                pill_bg_alpha: 20,
+                pill_border_alpha: 42,
+                fg_primary: 0x0F172A,
+                fg_secondary: 0x334155,
+                fg_muted: 0x475569,
+                accent_blue: 0x2563EB,
+                accent_cyan: 0x0284C7,
+                accent_green: 0x059669,
+                accent_amber: 0xB45309,
+                accent_purple: 0x7C3AED,
+                accent_red: 0xE11D48,
+                dot_col: 0x1E293B,
+                vibrancy_pct: 122,
+                top_spec_peak: 68,
+                bot_bounce_peak: 24,
+            },
+            Self::Vibrant => GlassPalette {
+                is_light: false,
+                menu_tint: 0x101A3A,
+                menu_alpha: 134,
+                window_tint: 0x131F44,
+                window_alpha: 128,
+                dock_tint: 0x1A2854,
+                dock_alpha: 108,
+                card_tint: 0x0D1736,
+                card_alpha: 132,
+                sidebar_tint: 0x0B1330,
+                sidebar_alpha: 78,
+                terminal_tint: 0x081024,
+                terminal_alpha: 188,
+                editor_tint: 0x0B1430,
+                editor_alpha: 168,
+                editor_bar_tint: 0x1E3360,
+                editor_bar_alpha: 134,
+                editor_gutter_tint: 0x081028,
+                editor_gutter_alpha: 122,
+                border_col: 0xDCEEFF,
+                border_alpha: 38,
+                outer_ring_col: 0x020617,
+                outer_ring_alpha: 118,
+                title_wash_col: 0x93C5FD,
+                title_wash_alpha: 22,
+                divider_col: 0xBAE6FD,
+                divider_alpha: 28,
+                meter_track: 0x1E3A5F,
+                meter_track_alpha: 190,
+                pill_bg: 0xBAE6FD,
+                pill_bg_alpha: 30,
+                pill_border_alpha: 54,
+                fg_primary: 0xFFFFFF,
+                fg_secondary: 0xE0F2FE,
+                fg_muted: 0x93C5FD,
+                accent_blue: 0x60A5FA,
+                accent_cyan: 0x38BDF8,
+                accent_green: 0x34D399,
+                accent_amber: 0xFCD34D,
+                accent_purple: 0xD8B4FE,
+                accent_red: 0xFB7185,
+                dot_col: 0xF8FAFC,
+                vibrancy_pct: 126,
+                top_spec_peak: 66,
+                bot_bounce_peak: 24,
+            },
+        }
+    }
+}
+
+static ACTIVE_WALLPAPER: AtomicU8 = AtomicU8::new(ArmWallpaper::Sequoia as u8);
+static CACHED_WALL_ID: AtomicU8 = AtomicU8::new(0xFF);
+static ACTIVE_GLASS_THEME: AtomicU8 = AtomicU8::new(ArmGlassTheme::Dark as u8);
+
+pub(crate) fn current_wallpaper() -> ArmWallpaper {
+    ArmWallpaper::from_u8(ACTIVE_WALLPAPER.load(Ordering::Acquire))
+}
+
+pub fn current_wallpaper_name() -> &'static str {
+    current_wallpaper().as_str()
+}
+
+pub(crate) fn current_glass_theme() -> ArmGlassTheme {
+    ArmGlassTheme::from_u8(ACTIVE_GLASS_THEME.load(Ordering::Acquire))
+}
+
+pub fn current_glass_theme_name() -> &'static str {
+    current_glass_theme().as_str()
+}
+
+pub(crate) fn active_glass_palette() -> GlassPalette {
+    current_glass_theme().palette()
+}
+
+pub fn set_glass_theme(name: &str) -> Result<&'static str, &'static str> {
+    let theme = if name.eq_ignore_ascii_case("dark") {
+        ArmGlassTheme::Dark
+    } else if name.eq_ignore_ascii_case("light") {
+        ArmGlassTheme::Light
+    } else if name.eq_ignore_ascii_case("vibrant") {
+        ArmGlassTheme::Vibrant
+    } else {
+        return Err("invalid theme (use: dark, light, vibrant)");
+    };
+    ACTIVE_GLASS_THEME.store(theme as u8, Ordering::Release);
+    Ok(theme.as_str())
+}
+
+pub fn set_wallpaper_preset(name: &str) -> Result<&'static str, &'static str> {
+    let preset = if name.eq_ignore_ascii_case("sequoia") {
+        ArmWallpaper::Sequoia
+    } else if name.eq_ignore_ascii_case("silk") {
+        ArmWallpaper::Silk
+    } else if name.eq_ignore_ascii_case("gradient") {
+        ArmWallpaper::Gradient
+    } else {
+        return Err("invalid wallpaper preset (use: sequoia, silk, gradient)");
+    };
+    ACTIVE_WALLPAPER.store(preset as u8, Ordering::Release);
+    if ensure_wallpaper_cached().is_some() {
+        Ok(preset.as_str())
+    } else {
+        Err("failed to decode wallpaper preset")
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct DesktopTelemetry {
@@ -111,7 +415,7 @@ impl<const N: usize> Write for FixedBuf<N> {
 
 /// 8x8 bitmap font covering all 95 printable ASCII characters (`0x20..=0x7E`).
 /// Each glyph is 8 rows top-to-bottom, with bit 7 (`0x80`) as the leftmost pixel.
-const FONT_8X8: [[u8; 8]; 95] = [
+pub const FONT_8X8: [[u8; 8]; 95] = [
     // 0x20 ' '
     [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
     // 0x21 '!'
@@ -309,12 +613,12 @@ const MIDDOT_GLYPH: [u8; 8] = [0x00, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00, 0x00];
 const FALLBACK_GLYPH: [u8; 8] = [0x7E, 0x42, 0x42, 0x42, 0x42, 0x42, 0x7E, 0x00];
 
 #[inline]
-fn text_width(s: &str) -> usize {
+pub(crate) fn text_width(s: &str) -> usize {
     s.chars().count() * 8
 }
 
 #[inline]
-fn glyph_for(ch: char) -> &'static [u8; 8] {
+pub(crate) fn glyph_for(ch: char) -> &'static [u8; 8] {
     match ch {
         '\u{2014}' | '\u{2013}' => &EM_DASH_GLYPH,
         '\u{00B7}' | '\u{2022}' => &MIDDOT_GLYPH,
@@ -391,29 +695,10 @@ pub(crate) fn blend_pixel(dst: u32, src: u32, alpha: u8) -> u32 {
 }
 
 #[inline]
-fn put_px(fb: &mut [u32; FB_W * FB_H], x: usize, y: usize, color: u32) {
-    if x < FB_W && y < FB_H {
-        fb[y * FB_W + x] = color & 0x00FF_FFFF;
-    }
-}
-
-#[inline]
 fn blend_px(fb: &mut [u32; FB_W * FB_H], x: usize, y: usize, color: u32, alpha: u8) {
     if x < FB_W && y < FB_H {
         let idx = y * FB_W + x;
         fb[idx] = blend_pixel(fb[idx], color, alpha);
-    }
-}
-
-pub fn fill_rect(fb: &mut [u32; FB_W * FB_H], x: usize, y: usize, w: usize, h: usize, color: u32) {
-    let x1 = x.saturating_add(w).min(FB_W);
-    let y1 = y.saturating_add(h).min(FB_H);
-    let c = color & 0x00FF_FFFF;
-    for py in y..y1 {
-        let row = py * FB_W;
-        for px in x..x1 {
-            fb[row + px] = c;
-        }
     }
 }
 
@@ -679,13 +964,7 @@ pub(crate) fn draw_aa_line_slice(
                 (qx - cx, qy - cy)
             };
             let dist = isqrt_u64((dx * dx + dy * dy) as u64) as i64;
-            let cov = if dist + 8 <= half_w_q4 {
-                255u32
-            } else if dist < half_w_q4 + 8 {
-                (((half_w_q4 + 8 - dist) * 255) / 16).clamp(0, 255) as u32
-            } else {
-                0u32
-            };
+            let cov = crate::icons::sdf_cov_q4(dist - half_w_q4) as u32;
             if cov > 0 {
                 let eff = ((alpha as u32 * cov + 127) / 255) as u8;
                 let idx = row + px;
@@ -852,9 +1131,106 @@ fn separable_box_blur_pass(scratch: &mut [u32], line: &mut [u32], bw: usize, bh:
     }
 }
 
+/// Pure-integer 4x4 subpixel corner coverage (`0..=255`) for inner specular refraction arcs.
+#[inline]
+fn corner_cov_4x4(r: usize, lx: usize, ly: usize) -> u8 {
+    if r == 0 {
+        return 255;
+    }
+    let r8 = (r as i64) * 8;
+    let r8_sq = r8 * r8;
+    let bx = (lx as i64) * 8;
+    let by = (ly as i64) * 8;
+    let mut hits = 0u16;
+    for sy in 0..4i64 {
+        let dy = r8 - (by + sy * 2 + 1);
+        let dy2 = dy * dy;
+        for sx in 0..4i64 {
+            let dx = r8 - (bx + sx * 2 + 1);
+            if dx * dx + dy2 <= r8_sq {
+                hits += 1;
+            }
+        }
+    }
+    ((hits * 255 + 8) / 16) as u8
+}
+
+/// Pure-integer Apple Liquid Glass curved top-corner inner specular refraction arc (`alpha=52..68`
+/// wrapping rounded top corners) + subtle bottom refractive bounce rim (`alpha=18..24`).
+#[inline]
+fn glass_specular_alpha(
+    rx: usize,
+    ry: usize,
+    w: usize,
+    h: usize,
+    r: usize,
+    top_peak: u8,
+    bot_peak: u8,
+) -> u8 {
+    if w < 6 || h < 6 {
+        return 0;
+    }
+    let top_p = top_peak as usize;
+    let bot_p = bot_peak as usize;
+    if ry >= 1 && ry <= r.max(2) {
+        if rx >= r && rx + r < w {
+            return match ry {
+                1 => ((top_p * 86) / 100).min(255) as u8,
+                2 => (top_p / 3).min(255) as u8,
+                _ => 0,
+            };
+        }
+        if r > 1 && rx >= 1 && rx + 1 < w {
+            let lx = if rx < r { rx } else { w - 1 - rx };
+            let c_out = corner_cov_4x4(r - 1, lx - 1, ry - 1);
+            if c_out > 0 {
+                let c_in = if r > 2 && lx >= 2 && ry >= 2 {
+                    corner_cov_4x4(r - 2, lx - 2, ry - 2)
+                } else {
+                    0
+                };
+                let ring = c_out.saturating_sub(c_in);
+                if ring > 0 {
+                    let fade_drop = (top_p * 72) / 100;
+                    let vert_fade =
+                        top_p.saturating_sub((ry.saturating_sub(1) * fade_drop) / r.max(1));
+                    return ((ring as u16 * vert_fade as u16 + 127) / 255) as u8;
+                }
+            }
+        }
+        return 0;
+    }
+    if ry + 1 < h && ry + r.max(2) >= h {
+        let ly = h - 1 - ry;
+        if rx >= r && rx + r < w {
+            return if ly == 1 { ((bot_p * 85) / 100) as u8 } else { 0 };
+        }
+        if r > 1 && rx >= 1 && rx + 1 < w && ly >= 1 {
+            let lx = if rx < r { rx } else { w - 1 - rx };
+            let c_out = corner_cov_4x4(r - 1, lx - 1, ly - 1);
+            if c_out > 0 {
+                let c_in = if r > 2 && lx >= 2 && ly >= 2 {
+                    corner_cov_4x4(r - 2, lx - 2, ly - 2)
+                } else {
+                    0
+                };
+                let ring = c_out.saturating_sub(c_in);
+                if ring > 0 {
+                    let fade_drop = (bot_p * 68) / 100;
+                    let vert_fade =
+                        bot_p.saturating_sub((ly.saturating_sub(1) * fade_drop) / r.max(1));
+                    return ((ring as u16 * vert_fade as u16 + 127) / 255) as u8;
+                }
+            }
+        }
+    }
+    0
+}
+
 /// Zero-alloc frosted Apple Liquid Glass panel compositor operating on an arbitrary slice framebuffer.
-/// Blurs backdrop pixels inside `(x, y, w, h)` using `.bss` scratch buffers (`r=4` + `r=3` passes),
-/// applies pure-integer Apple vibrancy saturation lift, dark glass tint, and curved top/corner specular gleam.
+/// Blurs backdrop pixels inside `(x, y, w, h)` using `.bss` scratch buffers (`br=5` + `br=3` passes),
+/// applies pure-integer Apple vibrancy saturation lift (`+18%..+26%`), translucent glass tint,
+/// curved top-corner inner specular refraction arc, and subtle bottom refractive bounce rim.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_glass_panel_slice(
     fb: &mut [u32],
@@ -885,6 +1261,7 @@ pub(crate) fn draw_glass_panel_slice(
         return;
     }
 
+    let pal = active_glass_palette();
     let rad = r.min(w / 2).min(h / 2);
     let inner_r = rad.saturating_sub(1);
     let can_blur = bw <= FB_W && bh <= FB_H && bw.saturating_mul(bh) <= FB_W * FB_H;
@@ -901,9 +1278,9 @@ pub(crate) fn draw_glass_panel_slice(
         }
 
         if bw >= 4 && bh >= 4 {
-            let br1 = 4usize.min(bw / 2).min(bh / 2);
+            let br1 = 5usize.min(bw / 2).min(bh / 2);
             separable_box_blur_pass(scratch, line, bw, bh, br1);
-            if bh >= 12 && bw >= 12 {
+            if bh >= 10 && bw >= 10 {
                 let br2 = 3usize.min(bw / 2).min(bh / 2);
                 separable_box_blur_pass(scratch, line, bw, bh, br2);
             }
@@ -913,17 +1290,10 @@ pub(crate) fn draw_glass_panel_slice(
             let py = y + ry;
             let fb_row = py * stride + x;
             let sc_row = ry * bw;
-            let sheen_a = if specular_top && ry < 18 {
-                ((18 - ry) * 10 / 18) as u8
+            let sheen_a = if specular_top && ry < 20 {
+                ((20 - ry) * 11 / 20) as u8
             } else {
                 0
-            };
-            let rim_top_a = if specular_top && ry <= rad + 2 {
-                lerp_u8(44, border_alpha, ry, (rad + 2).max(1))
-            } else if ry + 2 >= h {
-                (border_alpha * 2) / 3
-            } else {
-                border_alpha
             };
 
             for rx in 0..bw {
@@ -935,18 +1305,34 @@ pub(crate) fn draw_glass_panel_slice(
                 let br_r = ((bp >> 16) & 0xFF) as i32;
                 let br_g = ((bp >> 8) & 0xFF) as i32;
                 let br_b = (bp & 0xFF) as i32;
-                // +14% Apple Vibrancy saturation boost (pure integer)
+                // Pure-integer Apple Vibrancy saturation boost (+18% Dark, +22% Light, +26% Vibrant)
                 let luma = (br_r * 77 + br_g * 150 + br_b * 29) >> 8;
-                let vr = (luma + ((br_r - luma) * 114) / 100).clamp(0, 255) as u32;
-                let vg = (luma + ((br_g - luma) * 114) / 100).clamp(0, 255) as u32;
-                let vb = (luma + ((br_b - luma) * 114) / 100).clamp(0, 255) as u32;
+                let vr = (luma + ((br_r - luma) * pal.vibrancy_pct) / 100).clamp(0, 255) as u32;
+                let vg = (luma + ((br_g - luma) * pal.vibrancy_pct) / 100).clamp(0, 255) as u32;
+                let vb = (luma + ((br_b - luma) * pal.vibrancy_pct) / 100).clamp(0, 255) as u32;
                 let mut col = blend_pixel((vr << 16) | (vg << 8) | vb, tint, tint_alpha);
 
                 if sheen_a > 0 {
                     col = blend_pixel(col, 0xFFFFFF, sheen_a);
                 }
 
-                if border_alpha > 0 || specular_top {
+                // Curved top-corner inner specular refraction arc + bottom refractive bounce rim
+                if specular_top {
+                    let spec_a = glass_specular_alpha(
+                        rx,
+                        ry,
+                        w,
+                        h,
+                        rad,
+                        pal.top_spec_peak,
+                        pal.bot_bounce_peak,
+                    );
+                    if spec_a > 0 {
+                        col = blend_pixel(col, 0xFFFFFF, spec_a);
+                    }
+                }
+
+                if border_alpha > 0 {
                     let in_cov = if rx >= 1 && ry >= 1 && rx + 1 < w && ry + 1 < h {
                         rounded_rect_coverage(rx - 1, ry - 1, w - 2, h - 2, inner_r)
                     } else {
@@ -954,10 +1340,8 @@ pub(crate) fn draw_glass_panel_slice(
                     };
                     let rim = out_cov.saturating_sub(in_cov);
                     if rim > 0 {
-                        let eff_rim = ((rim_top_a as u32 * rim as u32 + 127) / 255) as u8;
-                        col = blend_pixel(col, 0xFFFFFF, eff_rim);
-                    } else if specular_top && ry == 1 && rx > rad && rx + rad < w {
-                        col = blend_pixel(col, 0xFFFFFF, 14);
+                        let eff_rim = ((border_alpha as u32 * rim as u32 + 127) / 255) as u8;
+                        col = blend_pixel(col, pal.border_col, eff_rim);
                     }
                 }
 
@@ -969,11 +1353,6 @@ pub(crate) fn draw_glass_panel_slice(
         for ry in 0..bh {
             let py = y + ry;
             let fb_row = py * stride + x;
-            let rim_top_a = if specular_top && ry <= rad + 2 {
-                lerp_u8(42, border_alpha, ry, (rad + 2).max(1))
-            } else {
-                border_alpha
-            };
             for rx in 0..bw {
                 let out_cov = rounded_rect_coverage(rx, ry, w, h, rad);
                 if out_cov == 0 {
@@ -981,15 +1360,32 @@ pub(crate) fn draw_glass_panel_slice(
                 }
                 let eff_a = ((tint_alpha as u32 * out_cov as u32 + 127) / 255) as u8;
                 let mut px_c = blend_pixel(fb[fb_row + rx], tint, eff_a);
-                let in_cov = if rx >= 1 && ry >= 1 && rx + 1 < w && ry + 1 < h {
-                    rounded_rect_coverage(rx - 1, ry - 1, w - 2, h - 2, inner_r)
-                } else {
-                    0
-                };
-                let rim = out_cov.saturating_sub(in_cov);
-                if rim > 0 {
-                    let eff_rim = ((rim_top_a as u32 * rim as u32 + 127) / 255) as u8;
-                    px_c = blend_pixel(px_c, 0xFFFFFF, eff_rim);
+                if specular_top {
+                    let spec_a = glass_specular_alpha(
+                        rx,
+                        ry,
+                        w,
+                        h,
+                        rad,
+                        pal.top_spec_peak,
+                        pal.bot_bounce_peak,
+                    );
+                    if spec_a > 0 {
+                        let eff_s = ((spec_a as u32 * out_cov as u32 + 127) / 255) as u8;
+                        px_c = blend_pixel(px_c, 0xFFFFFF, eff_s);
+                    }
+                }
+                if border_alpha > 0 {
+                    let in_cov = if rx >= 1 && ry >= 1 && rx + 1 < w && ry + 1 < h {
+                        rounded_rect_coverage(rx - 1, ry - 1, w - 2, h - 2, inner_r)
+                    } else {
+                        0
+                    };
+                    let rim = out_cov.saturating_sub(in_cov);
+                    if rim > 0 {
+                        let eff_rim = ((border_alpha as u32 * rim as u32 + 127) / 255) as u8;
+                        px_c = blend_pixel(px_c, pal.border_col, eff_rim);
+                    }
                 }
                 fb[fb_row + rx] = px_c;
             }
@@ -1092,63 +1488,186 @@ pub(crate) fn draw_apple_glyph_slice(
     crate::icons::draw_apple_logo_slice(fb, stride, fb_h, x, y, color);
 }
 
-pub fn draw_text(
-    fb: &mut [u32; FB_W * FB_H],
-    x: usize,
-    y: usize,
-    text: &str,
-    color: u32,
-    scale: usize,
-) {
-    let sc = scale.max(1);
-    let mut cx = x;
-    for ch in text.chars() {
-        let g = glyph_for(ch);
-        for (row_idx, &bits) in g.iter().enumerate() {
-            for col_idx in 0..8usize {
-                if (bits & (0x80 >> col_idx)) != 0 {
-                    let px = cx + col_idx * sc;
-                    let py = y + row_idx * sc;
-                    if sc == 1 {
-                        put_px(fb, px, py, color);
-                    } else {
-                        fill_rect(fb, px, py, sc, sc, color);
-                    }
-                }
-            }
-        }
-        cx = cx.saturating_add(8 * sc);
-        if cx >= FB_W {
-            break;
-        }
+#[inline]
+fn glyph_bit(g: &[u8; 8], r: isize, c: isize) -> bool {
+    if !(0..8).contains(&r) || !(0..8).contains(&c) {
+        false
+    } else {
+        (g[r as usize] & (0x80 >> (c as usize))) != 0
     }
 }
 
-fn draw_text_semibold(fb: &mut [u32; FB_W * FB_H], x: usize, y: usize, text: &str, color: u32) {
+/// Computes smooth zero-alloc subpixel/curve anti-aliased alpha coverage (`0..=255`) for pixel
+/// `(r, c)` of an 8x8 glyph: bridges diagonal & curved stairsteps with ~48% AA pixels while
+/// preserving sharp axis-aligned stems (`E`, `F`, `H`, `L`, `T`), and gently rounds protruding
+/// curve corners.
+#[inline]
+fn glyph_aa_coverage(g: &[u8; 8], r: usize, c: usize, semibold: bool) -> u8 {
+    let ri = r as isize;
+    let ci = c as isize;
+    let on = glyph_bit(g, ri, ci);
+    let up = glyph_bit(g, ri - 1, ci);
+    let dn = glyph_bit(g, ri + 1, ci);
+    let lt = glyph_bit(g, ri, ci - 1);
+    let rt = glyph_bit(g, ri, ci + 1);
+
+    if on {
+        let diag_ul = glyph_bit(g, ri - 1, ci - 1);
+        let diag_ur = glyph_bit(g, ri - 1, ci + 1);
+        let diag_dl = glyph_bit(g, ri + 1, ci - 1);
+        let diag_dr = glyph_bit(g, ri + 1, ci + 1);
+        let curve_corner = (!up && !lt && dn && rt && !diag_dr)
+            || (!up && !rt && dn && lt && !diag_dl)
+            || (!dn && !lt && up && rt && !diag_ur)
+            || (!dn && !rt && up && lt && !diag_ul);
+        return if curve_corner && !semibold { 232 } else { 255 };
+    }
+
+    let mut cov: u8 = 0;
+
+    // Semibold gentle right-edge stem reinforcement
+    if semibold && lt {
+        cov = cov.max(92);
+    }
+
+    // Smooth diagonal & curve stairstep AA bridging (excludes 90-degree straight T/L junctions)
+    let ul = glyph_bit(g, ri - 1, ci - 1);
+    let ur = glyph_bit(g, ri - 1, ci + 1);
+    let dl = glyph_bit(g, ri + 1, ci - 1);
+    let dr = glyph_bit(g, ri + 1, ci + 1);
+    let bridge_a: u8 = if semibold { 132 } else { 118 };
+    let thin_diag_a: u8 = if semibold { 148 } else { 136 };
+
+    if dn && rt && !(dl && ur) {
+        cov = cov.max(if dr { bridge_a } else { thin_diag_a });
+    }
+    if dn && lt && !(dr && ul) {
+        cov = cov.max(if dl { bridge_a } else { thin_diag_a });
+    }
+    if up && rt && !(ul && dr) {
+        cov = cov.max(if ur { bridge_a } else { thin_diag_a });
+    }
+    if up && lt && !(ur && dl) {
+        cov = cov.max(if ul { bridge_a } else { thin_diag_a });
+    }
+
+    cov
+}
+
+/// Renders smooth anti-aliased text on an arbitrary `B8G8R8X8` slice framebuffer clipped to `max_w`.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_text_aa(
+    fb: &mut [u32],
+    stride: usize,
+    fb_h: usize,
+    x: usize,
+    y: usize,
+    max_w: usize,
+    text: &str,
+    color: u32,
+    semibold: bool,
+) {
+    if stride == 0 || fb_h == 0 || max_w == 0 || x >= stride || y >= fb_h {
+        return;
+    }
+    let eff_h = fb_h.min(fb.len() / stride);
+    if eff_h == 0 || y >= eff_h {
+        return;
+    }
+    let max_x = x.saturating_add(max_w).min(stride);
     let mut cx = x;
     for ch in text.chars() {
+        if cx.saturating_add(8) > max_x {
+            break;
+        }
         let g = glyph_for(ch);
-        for (row_idx, &bits) in g.iter().enumerate() {
+        for row_idx in 0..8usize {
+            let py = y + row_idx;
+            if py >= eff_h {
+                break;
+            }
+            let row = py * stride;
             for col_idx in 0..8usize {
-                if (bits & (0x80 >> col_idx)) != 0 {
-                    let px = cx + col_idx;
-                    let py = y + row_idx;
-                    put_px(fb, px, py, color);
-                    if col_idx + 1 < 8 && (bits & (0x80 >> (col_idx + 1))) == 0 {
-                        blend_px(fb, px + 1, py, color, 88);
+                let cov = glyph_aa_coverage(g, row_idx, col_idx, semibold);
+                if cov == 0 {
+                    continue;
+                }
+                let px = cx + col_idx;
+                if px < max_x {
+                    let idx = row + px;
+                    if idx < fb.len() {
+                        fb[idx] = blend_pixel(fb[idx], color, cov);
                     }
                 }
             }
         }
         cx = cx.saturating_add(8);
-        if cx >= FB_W {
-            break;
-        }
     }
 }
 
-/// Embedded 640x480 Baseline SOF0 studio photograph (CC0 36MP Milky Way Lake master).
-static ARM64_STUDIO_WALLPAPER_JPG: &[u8] = include_bytes!("../../kernel/assets/arm64_sequoia_640x480.jpg");
+/// Renders smooth anti-aliased text with a soft 1px downward drop shadow for effortless contrast
+/// over vibrant studio wallpapers and translucent Liquid Glass bars.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_text_aa_shadow(
+    fb: &mut [u32],
+    stride: usize,
+    fb_h: usize,
+    x: usize,
+    y: usize,
+    max_w: usize,
+    text: &str,
+    color: u32,
+    semibold: bool,
+    shadow_alpha: u8,
+) {
+    if shadow_alpha > 0 && stride > 0 && fb_h > 0 && max_w > 0 && x < stride {
+        let eff_h = fb_h.min(fb.len() / stride);
+        let max_x = x.saturating_add(max_w).min(stride);
+        let mut cx = x;
+        for ch in text.chars() {
+            if cx.saturating_add(8) > max_x {
+                break;
+            }
+            let g = glyph_for(ch);
+            for row_idx in 0..8usize {
+                let py = y + row_idx + 1;
+                if py >= eff_h {
+                    break;
+                }
+                let row = py * stride;
+                for col_idx in 0..8usize {
+                    let cov = glyph_aa_coverage(g, row_idx, col_idx, semibold);
+                    if cov == 0 {
+                        continue;
+                    }
+                    let sh_a = ((cov as u32 * shadow_alpha as u32 + 127) / 255) as u8;
+                    if sh_a == 0 {
+                        continue;
+                    }
+                    let px = cx + col_idx;
+                    if px < max_x {
+                        let idx = row + px;
+                        if idx < fb.len() {
+                            fb[idx] = blend_pixel(fb[idx], 0x020610, sh_a);
+                        }
+                    }
+                }
+            }
+            cx = cx.saturating_add(8);
+        }
+    }
+    draw_text_aa(fb, stride, fb_h, x, y, max_w, text, color, semibold);
+}
+
+fn draw_text_semibold(fb: &mut [u32; FB_W * FB_H], x: usize, y: usize, text: &str, color: u32) {
+    draw_text_aa(fb, FB_W, FB_H, x, y, FB_W.saturating_sub(x), text, color, true);
+}
+
+/// Embedded 640x480 Baseline SOF0 studio photographs: vibrant Sequoia alpine twilight + iOS Silk.
+static ARM64_STUDIO_WALLPAPER_JPG: &[u8] =
+    include_bytes!("../../kernel/assets/arm64_sequoia_640x480.jpg");
+static ARM64_SILK_WALLPAPER_JPG: &[u8] =
+    include_bytes!("../../kernel/assets/arm64_silk_640x480.jpg");
 
 const JPEG_ZIGZAG: [usize; 64] = [
     0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
@@ -1626,19 +2145,171 @@ fn decode_jpeg_wallpaper_640x480(bytes: &[u8], fb: &mut [u32; FB_W * FB_H]) -> b
     true
 }
 
+/// Applies subtle 4x4 Bayer sub-LSB debanding and gentle top/bottom protective twilight scrims
+/// so Menu Bar (`y=0..24`) and Dock (`y=414..470`) read effortlessly without dimming central peaks.
+fn apply_wallpaper_polish(fb: &mut [u32; FB_W * FB_H]) {
+    const BAYER4_SUB: [i16; 16] = [
+        -1, 1, -1, 1,
+        1, -1, 1, -1,
+        -1, 0, -1, 1,
+        1, -1, 0, -1,
+    ];
+    const TOP_SCRIM_H: usize = 30;
+    const BOT_SCRIM_START: usize = 414;
+    const BOT_SCRIM_H: usize = FB_H - BOT_SCRIM_START;
+
+    for y in 0..FB_H {
+        let row = y * FB_W;
+        let top_a = if y < TOP_SCRIM_H {
+            (((TOP_SCRIM_H - y) * 44) / TOP_SCRIM_H) as u8
+        } else {
+            0
+        };
+        let bot_a = if y >= BOT_SCRIM_START {
+            (((y - BOT_SCRIM_START) * 40) / BOT_SCRIM_H) as u8
+        } else {
+            0
+        };
+        let scrim_a = top_a.max(bot_a);
+        let b_row = (y & 3) * 4;
+
+        for x in 0..FB_W {
+            let px = fb[row + x];
+            let d = BAYER4_SUB[b_row + (x & 3)];
+            let r = (((px >> 16) & 0xFF) as i16 + d).clamp(0, 255) as u32;
+            let g = (((px >> 8) & 0xFF) as i16 + d).clamp(0, 255) as u32;
+            let b = ((px & 0xFF) as i16 + d).clamp(0, 255) as u32;
+            let mut c = (r << 16) | (g << 8) | b;
+            if scrim_a > 0 {
+                c = blend_pixel(c, 0x060A18, scrim_a);
+            }
+            fb[row + x] = c;
+        }
+    }
+}
+
+/// Lush 4x4 Bayer-dithered Sequoia twilight aurora procedural wallpaper (`640x480`).
+fn render_gradient_wallpaper_640x480(fb: &mut [u32; FB_W * FB_H]) {
+    const TOP_L: u32 = 0x102254;
+    const TOP_R: u32 = 0x243A78;
+    const MID_L: u32 = 0x4A2B8A;
+    const MID_R: u32 = 0x7E3CA4;
+    const HOR_L: u32 = 0xD86488;
+    const HOR_R: u32 = 0xF89E68;
+    const BOT_L: u32 = 0x2C1B4A;
+    const BOT_R: u32 = 0x4C2B5E;
+    const BAYER4: [i16; 16] = [
+        -4, 0, -3, 1,
+        2, -2, 3, -1,
+        -3, 1, -4, 0,
+        3, -1, 2, -2,
+    ];
+
+    for y in 0..FB_H {
+        let (left_c, right_c) = if y < 188 {
+            (lerp_color(TOP_L, MID_L, y, 188), lerp_color(TOP_R, MID_R, y, 188))
+        } else if y < 356 {
+            let t = y - 188;
+            (lerp_color(MID_L, HOR_L, t, 168), lerp_color(MID_R, HOR_R, t, 168))
+        } else {
+            let t = y - 356;
+            (
+                lerp_color(HOR_L, BOT_L, t, FB_H - 356),
+                lerp_color(HOR_R, BOT_R, t, FB_H - 356),
+            )
+        };
+        let row = y * FB_W;
+        let b_row = (y & 3) * 4;
+        for x in 0..FB_W {
+            let base = lerp_color(left_c, right_c, x, FB_W - 1);
+            let d = BAYER4[b_row + (x & 3)];
+            let r = (((base >> 16) & 0xFF) as i16 + d).clamp(0, 255) as u32;
+            let g = (((base >> 8) & 0xFF) as i16 + d).clamp(0, 255) as u32;
+            let b = ((base & 0xFF) as i16 + d).clamp(0, 255) as u32;
+            fb[row + x] = (r << 16) | (g << 8) | b;
+        }
+    }
+
+    draw_glow_orb(fb, 495, 278, 195, 0xFFB870, 112);
+    draw_glow_orb(fb, 130, 128, 185, 0x58C4FF, 92);
+    draw_glow_orb(fb, 330, 165, 165, 0x34D399, 64);
+
+    // Per-pixel high-precision Q10 alpine mountain silhouettes
+    for x in 0..FB_W {
+        let tx = (x as i64 * 1024) / FB_W as i64;
+        let d28 = (tx - 287).abs();
+        let d55 = (tx - 563).abs();
+        let d78 = (tx - 799).abs();
+        let ridge_far = (362i64
+            - ((d28 * d28) / 6710).min(24)
+            + (if tx < 563 {
+                (d55 * d55) / 10066
+            } else {
+                (d55 * d55) / 14680
+            })
+            - ((1024 - d78 * 2).max(0) * 18 / 1024))
+            .clamp(310, 425) as usize;
+        let d18 = (tx - 184).abs();
+        let d84 = (tx - 860).abs();
+        let d50 = (tx - 512).abs();
+        let ridge_near = (402i64
+            - ((461 - d18 * 2).max(0) * 28 / 461)
+            - ((492 - d84 * 2).max(0) * 32 / 492)
+            + (d50 * 6 / 512))
+            .clamp(350, 450) as usize;
+
+        for y in ridge_far.min(FB_H)..FB_H {
+            let idx = y * FB_W + x;
+            let depth = (y - ridge_far).min(24);
+            let haze = (74 + (depth * 74) / 24) as u8;
+            fb[idx] = blend_pixel(fb[idx], 0x261B4D, haze);
+        }
+        for y in ridge_near.min(FB_H)..FB_H {
+            let idx = y * FB_W + x;
+            fb[idx] = blend_pixel(fb[idx], 0x100E28, 178);
+        }
+    }
+}
+
 fn ensure_wallpaper_cached() -> Option<&'static [u32; FB_W * FB_H]> {
-    if CACHED_WALL_READY.load(Ordering::Acquire) {
-        // SAFETY: `CACHED_WALL_FB` is populated once before `CACHED_WALL_READY` transitions to true.
+    let want = ACTIVE_WALLPAPER.load(Ordering::Acquire);
+    if CACHED_WALL_READY.load(Ordering::Acquire) && CACHED_WALL_ID.load(Ordering::Acquire) == want {
+        // SAFETY: `CACHED_WALL_FB` is populated for `want` before `CACHED_WALL_READY`/`ID` publish.
         return Some(unsafe { &*CACHED_WALL_FB.as_ptr() });
     }
-    // SAFETY: Single-threaded EL1 rendering path initializes `CACHED_WALL_FB` once before publishing.
+    // SAFETY: Single-threaded EL1 rendering path initializes `CACHED_WALL_FB` before publishing.
     let cache = unsafe { &mut *CACHED_WALL_FB.as_ptr() };
-    if decode_jpeg_wallpaper_640x480(ARM64_STUDIO_WALLPAPER_JPG, cache) {
+    let ok = match ArmWallpaper::from_u8(want) {
+        ArmWallpaper::Sequoia => decode_jpeg_wallpaper_640x480(ARM64_STUDIO_WALLPAPER_JPG, cache),
+        ArmWallpaper::Silk => decode_jpeg_wallpaper_640x480(ARM64_SILK_WALLPAPER_JPG, cache),
+        ArmWallpaper::Gradient => {
+            render_gradient_wallpaper_640x480(cache);
+            true
+        }
+    };
+    if ok {
+        apply_wallpaper_polish(cache);
+        CACHED_WALL_ID.store(want, Ordering::Release);
         CACHED_WALL_READY.store(true, Ordering::Release);
         Some(unsafe { &*CACHED_WALL_FB.as_ptr() })
     } else {
         None
     }
+}
+
+/// Computes a fast FNV-1a signature over sampled pixels of the active decoded wallpaper cache.
+pub(crate) fn wallpaper_cache_signature() -> u64 {
+    let Some(buf) = ensure_wallpaper_cached() else {
+        return 0;
+    };
+    let mut h: u64 = 0xCBF2_9CE4_8422_2325;
+    let mut i = 0usize;
+    while i < buf.len() {
+        h ^= (buf[i] & 0x00FF_FFFF) as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01B3);
+        i += 257;
+    }
+    h
 }
 
 /// Returns whether the studio wallpaper JPEG has been decoded into `.bss` cache.
@@ -1750,67 +2421,8 @@ fn draw_wallpaper(fb: &mut [u32; FB_W * FB_H]) {
     if blit_studio_wallpaper(fb, FB_W, FB_H) {
         return;
     }
-
-    // Fallback smooth twilight sky gradient (zero horizontal staircase quantization)
-    const TOP_L: u32 = 0x0E1234;
-    const TOP_R: u32 = 0x1A2152;
-    const MID_L: u32 = 0x3D2074;
-    const MID_R: u32 = 0x6A308C;
-    const HOR_L: u32 = 0xC65476;
-    const HOR_R: u32 = 0xF28B60;
-    const BOT_L: u32 = 0x341942;
-    const BOT_R: u32 = 0x54264E;
-
-    for y in 0..FB_H {
-        let (left_c, right_c) = if y < 200 {
-            (lerp_color(TOP_L, MID_L, y, 200), lerp_color(TOP_R, MID_R, y, 200))
-        } else if y < 370 {
-            let t = y - 200;
-            (lerp_color(MID_L, HOR_L, t, 170), lerp_color(MID_R, HOR_R, t, 170))
-        } else {
-            let t = y - 370;
-            (lerp_color(HOR_L, BOT_L, t, FB_H - 370), lerp_color(HOR_R, BOT_R, t, FB_H - 370))
-        };
-        let row = y * FB_W;
-        for x in 0..FB_W {
-            fb[row + x] = lerp_color(left_c, right_c, x, FB_W - 1);
-        }
-    }
-
-    draw_glow_orb(fb, 495, 290, 185, 0xFFB070, 96);
-    draw_glow_orb(fb, 125, 125, 175, 0x58B4FF, 70);
-
-    // Per-pixel high-precision Q10 mountain ridges (zero horizontal staircase)
-    for x in 0..FB_W {
-        let tx = (x as i64 * 1024) / FB_W as i64;
-        let d28 = (tx - 287).abs();
-        let d55 = (tx - 563).abs();
-        let d78 = (tx - 799).abs();
-        let ridge_far = (368i64
-            - ((d28 * d28) / 6710).min(24)
-            + (if tx < 563 { (d55 * d55) / 10066 } else { (d55 * d55) / 14680 })
-            - ((1024 - d78 * 2).max(0) * 18 / 1024))
-            .clamp(315, 430) as usize;
-        let d18 = (tx - 184).abs();
-        let d84 = (tx - 860).abs();
-        let d50 = (tx - 512).abs();
-        let ridge_near = (408i64
-            - ((461 - d18 * 2).max(0) * 28 / 461)
-            - ((492 - d84 * 2).max(0) * 32 / 492)
-            + (d50 * 6 / 512))
-            .clamp(355, 455) as usize;
-
-        for y in ridge_far.min(FB_H)..FB_H {
-            let idx = y * FB_W + x;
-            let depth = (y - ridge_far).min(24);
-            let haze = (76 + (depth * 76) / 24) as u8;
-            fb[idx] = blend_pixel(fb[idx], 0x281B4A, haze);
-        }
-        for y in ridge_near.min(FB_H)..FB_H {
-            let idx = y * FB_W + x;
-            fb[idx] = blend_pixel(fb[idx], 0x100D24, 184);
-        }
-    }
+    render_gradient_wallpaper_640x480(fb);
+    apply_wallpaper_polish(fb);
 }
 
 fn draw_glow_orb(
@@ -1853,16 +2465,33 @@ fn draw_glow_orb(
 }
 
 fn draw_status_bar(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
-    // Authentic frosted translucent macOS menu bar (h=24, deepened tint for crisp star-free contrast)
-    draw_glass_panel_arm64(fb, 0, 0, FB_W, 24, 0, 0x080F1E, 180, false, 0, 0, 0, 0);
-    blend_rect(fb, 0, 23, FB_W, 1, 0xFFFFFF, 28);
+    let pal = active_glass_palette();
+    // Frosted translucent Apple Liquid Glass menu bar (`h=24`, balanced refraction opacity)
+    draw_glass_panel_arm64(
+        fb,
+        0,
+        0,
+        FB_W,
+        24,
+        0,
+        pal.menu_tint,
+        pal.menu_alpha,
+        false,
+        0,
+        0,
+        0,
+        0,
+    );
+    blend_rect(fb, 0, 23, FB_W, 1, pal.divider_col, pal.divider_alpha.saturating_add(8));
 
-    // Left: silky-smooth 12x14 Apple logo + bold WMOS ARM64 + quiet macOS menu items
-    crate::icons::draw_apple_logo_slice(fb, FB_W, FB_H, 11, 5, 0xF8FAFC);
-    draw_text_semibold(fb, 28, 8, "WMOS ARM64", 0xFFFFFF);
-    draw_text(fb, 124, 8, "File", 0xCBD5E1, 1);
-    draw_text(fb, 170, 8, "View", 0xCBD5E1, 1);
-    draw_text(fb, 216, 8, "Window", 0xCBD5E1, 1);
+    let txt_sh = if pal.is_light { 0 } else { 112 };
+
+    // Left: silky-smooth 14x16 Apple logo + bold WMOS ARM64 + quiet macOS menu items
+    crate::icons::draw_apple_logo_slice(fb, FB_W, FB_H, 11, 5, pal.fg_primary);
+    draw_text_aa_shadow(fb, FB_W, FB_H, 30, 8, 96, "WMOS ARM64", pal.fg_primary, true, txt_sh);
+    draw_text_aa_shadow(fb, FB_W, FB_H, 126, 8, 40, "File", pal.fg_secondary, false, txt_sh);
+    draw_text_aa_shadow(fb, FB_W, FB_H, 172, 8, 40, "View", pal.fg_secondary, false, txt_sh);
+    draw_text_aa_shadow(fb, FB_W, FB_H, 218, 8, 56, "Window", pal.fg_secondary, false, txt_sh);
 
     // Right: cleanly spaced translucent status items with icons/dots and breathing room
     let total_s = info.uptime_ms / 1000;
@@ -1873,41 +2502,63 @@ fn draw_status_bar(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     let clock_txt = clock_s.as_str();
     let clock_w = text_width(clock_txt);
     let clock_x = FB_W.saturating_sub(14 + clock_w);
-    draw_text_semibold(fb, clock_x, 8, clock_txt, 0xF8FAFC);
+    draw_text_aa_shadow(fb, FB_W, FB_H, clock_x, 8, clock_w + 4, clock_txt, pal.fg_primary, true, txt_sh);
 
     // Subtle separator dot between MMU and clock
     let sep2_x = clock_x.saturating_sub(10);
-    fill_circle_aa_slice(fb, FB_W, FB_H, (sep2_x as i64) * 16 + 8, 12 * 16, 18, 0x94A3B8, 150);
+    fill_circle_aa_slice(fb, FB_W, FB_H, (sep2_x as i64) * 16 + 8, 12 * 16, 18, pal.fg_muted, 150);
 
-    // MMU status item (green/purple indicator dot + label)
+    // MMU status item (green/purple indicator dot + smooth AA label)
     let mmu_txt = if info.mmu_enabled { "MMU ON" } else { "EL1" };
-    let mmu_dot_col = if info.mmu_enabled { 0x34D399 } else { 0xA78BFA };
+    let mmu_dot_col = if info.mmu_enabled {
+        pal.accent_green
+    } else {
+        pal.accent_purple
+    };
     let mmu_item_w = 12 + text_width(mmu_txt);
     let mmu_x = sep2_x.saturating_sub(10 + mmu_item_w);
-    fill_rounded_rect(fb, mmu_x.saturating_sub(5), 4, mmu_item_w + 10, 16, 8, 0xFFFFFF, 18);
+    fill_rounded_rect(
+        fb,
+        mmu_x.saturating_sub(5),
+        4,
+        mmu_item_w + 10,
+        16,
+        8,
+        pal.pill_bg,
+        pal.pill_bg_alpha,
+    );
     fill_circle_aa_slice(
         fb,
         FB_W,
         FB_H,
         ((mmu_x + 3) as i64) * 16 + 8,
         12 * 16,
-        36,
+        34,
         mmu_dot_col,
         255,
     );
-    draw_text(fb, mmu_x + 12, 8, mmu_txt, 0xE2E8F0, 1);
+    draw_text_aa_shadow(fb, FB_W, FB_H, mmu_x + 12, 8, mmu_item_w, mmu_txt, pal.fg_primary, false, txt_sh);
 
     // Subtle separator dot between CPU and MMU
     let sep1_x = mmu_x.saturating_sub(14);
-    fill_circle_aa_slice(fb, FB_W, FB_H, (sep1_x as i64) * 16 + 8, 12 * 16, 18, 0x94A3B8, 150);
+    fill_circle_aa_slice(fb, FB_W, FB_H, (sep1_x as i64) * 16 + 8, 12 * 16, 18, pal.fg_muted, 150);
 
     // CPU silicon status item (crisp AA chip glyph + full CPU name)
     let cpu_txt = cpu_full_name(info.midr);
     let cpu_item_w = 14 + text_width(cpu_txt);
     let cpu_x = sep1_x.saturating_sub(10 + cpu_item_w);
-    fill_rounded_rect(fb, cpu_x.saturating_sub(5), 4, cpu_item_w + 10, 16, 8, 0xFFFFFF, 18);
-    crate::icons::draw_chip_icon_slice(fb, FB_W, FB_H, cpu_x, 7, 0x7DD3FC);
-    draw_text(fb, cpu_x + 14, 8, cpu_txt, 0xE2E8F0, 1);
+    fill_rounded_rect(
+        fb,
+        cpu_x.saturating_sub(5),
+        4,
+        cpu_item_w + 10,
+        16,
+        8,
+        pal.pill_bg,
+        pal.pill_bg_alpha,
+    );
+    crate::icons::draw_chip_icon_slice(fb, FB_W, FB_H, cpu_x, 7, pal.accent_cyan);
+    draw_text_aa_shadow(fb, FB_W, FB_H, cpu_x + 14, 8, cpu_item_w, cpu_txt, pal.fg_primary, false, txt_sh);
 }
 
 fn draw_inset_grouped_card(
@@ -1918,9 +2569,10 @@ fn draw_inset_grouped_card(
     h: usize,
     rows: &[(&str, &str, u32)],
 ) {
-    // Soft translucent Apple Inset Grouped card surface (no heavy grey border box!)
-    fill_rounded_rect(fb, x, y, w, h, 11, 0x080E1D, 146);
-    stroke_rounded_rect(fb, x, y, w, h, 11, 0xFFFFFF, 18);
+    let pal = active_glass_palette();
+    // Soft translucent Apple Inset Grouped card surface (no heavy grey border box)
+    fill_rounded_rect(fb, x, y, w, h, 11, pal.card_tint, pal.card_alpha);
+    stroke_rounded_rect(fb, x, y, w, h, 11, pal.border_col, pal.border_alpha.min(44));
 
     if rows.is_empty() {
         return;
@@ -1929,13 +2581,21 @@ fn draw_inset_grouped_card(
     for (idx, &(label, value, val_color)) in rows.iter().enumerate() {
         let ry = y + idx * row_h;
         let ty = ry + row_h.saturating_sub(8) / 2;
-        draw_text(fb, x + 13, ty, label, 0x94A3B8, 1);
+        draw_text_aa(fb, FB_W, FB_H, x + 13, ty, w / 2, label, pal.fg_muted, false);
         let vx = x + w.saturating_sub(13 + text_width(value));
-        draw_text(fb, vx, ty, value, val_color, 1);
+        draw_text_aa(fb, FB_W, FB_H, vx, ty, text_width(value) + 4, value, val_color, false);
 
-        // Subtle 1px internal hairline row divider (rgba(255,255,255,0.08))
+        // Subtle 1px internal hairline row divider
         if idx + 1 < rows.len() {
-            blend_rect(fb, x + 13, ry + row_h, w.saturating_sub(26), 1, 0xFFFFFF, 21);
+            blend_rect(
+                fb,
+                x + 13,
+                ry + row_h,
+                w.saturating_sub(26),
+                1,
+                pal.divider_col,
+                pal.divider_alpha,
+            );
         }
     }
 }
@@ -1949,12 +2609,15 @@ fn draw_status_pill(
     h: usize,
     text: &str,
     bg: u32,
+    bg_alpha: u8,
     fg: u32,
+    border_col: u32,
+    border_alpha: u8,
     dot_col: u32,
 ) {
     let rad = h / 2;
-    fill_rounded_rect(fb, x, y, w, h, rad, bg, 148);
-    stroke_rounded_rect(fb, x, y, w, h, rad, fg, 38);
+    fill_rounded_rect(fb, x, y, w, h, rad, bg, bg_alpha);
+    stroke_rounded_rect(fb, x, y, w, h, rad, border_col, border_alpha);
 
     // Optically center `[status dot + gap + label]` inside the capsule width `w`.
     let vis_text_w = text_width(text).saturating_sub(1);
@@ -1962,11 +2625,11 @@ fn draw_status_pill(
     let left_pad = w.saturating_sub(content_w) / 2;
     let dcx_q4 = ((x + left_pad + 2) as i64) * 16;
     let dcy_q4 = ((y * 2 + h) as i64) * 8 - 4;
-    fill_circle_aa_slice(fb, FB_W, FB_H, dcx_q4, dcy_q4, 52, dot_col, 68);
-    fill_circle_aa_slice(fb, FB_W, FB_H, dcx_q4, dcy_q4, 34, dot_col, 255);
+    fill_circle_aa_slice(fb, FB_W, FB_H, dcx_q4, dcy_q4, 50, dot_col, 62);
+    fill_circle_aa_slice(fb, FB_W, FB_H, dcx_q4, dcy_q4, 32, dot_col, 255);
 
     let ty = y + h.saturating_sub(8) / 2;
-    draw_text(fb, x + left_pad + 9, ty, text, fg, 1);
+    draw_text_aa(fb, FB_W, FB_H, x + left_pad + 9, ty, w.saturating_sub(left_pad + 9), text, fg, false);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1981,20 +2644,20 @@ fn draw_meter_bar(
     c0: u32,
     c1: u32,
 ) {
-    draw_text(fb, x, y, label, 0xCBD5E1, 1);
+    let pal = active_glass_palette();
+    draw_text_aa(fb, FB_W, FB_H, x, y, w, label, pal.fg_secondary, false);
     let px = x + w.saturating_sub(text_width(pct_text));
-    draw_text(fb, px, y, pct_text, 0xF8FAFC, 1);
+    draw_text_aa(fb, FB_W, FB_H, px, y, text_width(pct_text) + 4, pct_text, pal.fg_primary, false);
 
     let bar_y = y + 13;
     const BAR_H: usize = 8;
     const BAR_R: usize = 4;
 
-    // Clearly visible full-width rounded dark translucent track over dark card surface
-    fill_rounded_rect(fb, x, bar_y, w, BAR_H, BAR_R, 0x334155, 196);
-    stroke_rounded_rect(fb, x, bar_y, w, BAR_H, BAR_R, 0xFFFFFF, 26);
+    // Clearly visible full-width rounded translucent track
+    fill_rounded_rect(fb, x, bar_y, w, BAR_H, BAR_R, pal.meter_track, pal.meter_track_alpha);
+    stroke_rounded_rect(fb, x, bar_y, w, BAR_H, BAR_R, pal.border_col, pal.border_alpha.min(36));
 
     if pct > 0 && w >= 4 {
-        // Inset 1px seamlessly inside the track rim with a rounded pill start cap even at 1%
         let inner_x = x + 1;
         let inner_y = bar_y + 1;
         let inner_w = w - 2;
@@ -2020,23 +2683,47 @@ fn draw_meter_bar(
 }
 
 fn draw_hero_window(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
+    let pal = active_glass_palette();
+    // Balanced 318px hero window centered cleanly between Menu Bar (`24`) and Dock (`414`)
+    // so the vibrant twilight alpine peaks frame the Liquid Glass window top and bottom.
     const WX: usize = 44;
-    const WY: usize = 46;
+    const WY: usize = 58;
     const WW: usize = 552;
-    const WH: usize = 338;
+    const WH: usize = 318;
     const WR: usize = 16;
     const INNER_X: usize = WX + 16;
-    const INNER_W: usize = WW - 32; // 520: shared inner span for Inset Grouped cards and status pills
+    const INNER_W: usize = WW - 32; // 520
 
-    // Frosted Liquid Glass window with soft outer drop shadow + crisp dark outer shadow ring
+    // Frosted Liquid Glass window with balanced lower tint opacity + curved top-corner refraction
     draw_glass_panel_arm64(
-        fb, WX, WY, WW, WH, WR, 0x0C1324, 174, true, 22, 14, 7, 108,
+        fb,
+        WX,
+        WY,
+        WW,
+        WH,
+        WR,
+        pal.window_tint,
+        pal.window_alpha,
+        true,
+        pal.border_alpha,
+        14,
+        7,
+        104,
     );
     // Crisp dark outer contrast ring around window perimeter
-    stroke_rounded_rect(fb, WX.saturating_sub(1), WY.saturating_sub(1), WW + 2, WH + 2, WR + 1, 0x02050C, 118);
+    stroke_rounded_rect(
+        fb,
+        WX.saturating_sub(1),
+        WY.saturating_sub(1),
+        WW + 2,
+        WH + 2,
+        WR + 1,
+        pal.outer_ring_col,
+        pal.outer_ring_alpha,
+    );
 
     // Clipped titlebar wash strictly inside WR rounded corners (zero sharp corner bleed)
-    const TB_H: usize = 34;
+    const TB_H: usize = 32;
     for ly in 1..TB_H {
         let py = WY + ly;
         let row = py * FB_W;
@@ -2047,44 +2734,57 @@ fn draw_hero_window(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
                 255
             };
             if cov > 0 {
-                let eff_a = ((14u32 * cov as u32 + 127) / 255) as u8;
+                let eff_a = ((pal.title_wash_alpha as u32 * cov as u32 + 127) / 255) as u8;
                 let idx = row + WX + lx;
-                fb[idx] = blend_pixel(fb[idx], 0xFFFFFF, eff_a);
+                fb[idx] = blend_pixel(fb[idx], pal.title_wash_col, eff_a);
             }
         }
     }
-    blend_rect(fb, WX + 1, WY + TB_H, WW - 2, 1, 0xFFFFFF, 24);
+    blend_rect(fb, WX + 1, WY + TB_H, WW - 2, 1, pal.divider_col, pal.divider_alpha);
 
     // Glossy rimmed macOS traffic lights (r=5) + Apple HIG horizontally centered window title
-    draw_traffic_lights_slice(fb, FB_W, FB_H, WX + 20, WY + 17, 18, 5);
+    draw_traffic_lights_slice(fb, FB_W, FB_H, WX + 20, WY + 16, 18, 5);
     const WIN_TITLE: &str = "ARM64 Silicon Shell";
     let title_x = WX + WW.saturating_sub(text_width(WIN_TITLE)) / 2;
-    draw_text_semibold(fb, title_x, WY + 13, WIN_TITLE, 0xFFFFFF);
+    draw_text_semibold(fb, title_x, WY + 12, WIN_TITLE, pal.fg_primary);
 
-    // Clean v72.0 resolution pill aligned flush with the right inner card margin
+    // Refined frosted translucent Apple pill (`640x480 · v73.0`, replacing loud electric-blue pill)
     let mut res_pill = FixedBuf::<24>::new();
-    let _ = write!(res_pill, "{}x{} \u{00B7} v72.0", info.gpu_res.0, info.gpu_res.1);
+    let _ = write!(res_pill, "{}x{} \u{00B7} v73.0", info.gpu_res.0, info.gpu_res.1);
     let rp_txt = res_pill.as_str();
     let rp_w = 24 + text_width(rp_txt);
     draw_status_pill(
         fb,
         INNER_X + INNER_W - rp_w,
-        WY + 8,
+        WY + 7,
         rp_w,
         18,
         rp_txt,
-        0x0C3A5E,
-        0xBAE6FD,
-        0x38BDF8,
+        pal.pill_bg,
+        pal.pill_bg_alpha.saturating_add(12),
+        pal.fg_secondary,
+        pal.border_col,
+        pal.pill_border_alpha,
+        pal.accent_green,
     );
 
     // Section caption (symmetrically inset 18px on both sides using char-accurate text width)
     let cpu_name = cpu_full_name(info.midr);
-    draw_text(fb, WX + 18, WY + 44, "SYSTEM TELEMETRY", 0x94A3B8, 1);
+    draw_text_aa(fb, FB_W, FB_H, WX + 18, WY + 41, 160, "SYSTEM TELEMETRY", pal.fg_muted, false);
     let mut sub_hdr = FixedBuf::<28>::new();
     let _ = write!(sub_hdr, "{} \u{00B7} AVF EL{}", cpu_name, info.el);
     let sh_txt = sub_hdr.as_str();
-    draw_text(fb, WX + WW - 18 - text_width(sh_txt), WY + 44, sh_txt, 0x94A3B8, 1);
+    draw_text_aa(
+        fb,
+        FB_W,
+        FB_H,
+        WX + WW - 18 - text_width(sh_txt),
+        WY + 41,
+        text_width(sh_txt) + 4,
+        sh_txt,
+        pal.fg_muted,
+        false,
+    );
 
     // Two clean Apple Inset Grouped telemetry surfaces (6 live rows, subtle hairline dividers)
     let mut el_val = FixedBuf::<16>::new();
@@ -2103,21 +2803,25 @@ fn draw_hero_window(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     let _ = write!(gpu_val, "{}x{} 2D v{}", info.gpu_res.0, info.gpu_res.1, info.gpu_ver);
 
     let sha_val = if info.sha256_ok { "FIPS PASS" } else { "FAILED" };
-    let sha_col = if info.sha256_ok { 0x4ADE80 } else { 0xFB7185 };
+    let sha_col = if info.sha256_ok {
+        pal.accent_green
+    } else {
+        pal.accent_red
+    };
 
     let left_rows: [(&str, &str, u32); 3] = [
-        ("Exec Level", el_val.as_str(), 0x38BDF8),
-        ("ARM Timer", timer_val.as_str(), 0xFBBF24),
-        ("GPU Scanout", gpu_val.as_str(), 0x60A5FA),
+        ("Exec Level", el_val.as_str(), pal.accent_cyan),
+        ("ARM Timer", timer_val.as_str(), pal.accent_amber),
+        ("GPU Scanout", gpu_val.as_str(), pal.accent_blue),
     ];
     let right_rows: [(&str, &str, u32); 3] = [
-        ("CPU MIDR", midr_val.as_str(), 0xC084FC),
-        ("VirtIO Bus", virtio_val.as_str(), 0x34D399),
+        ("CPU MIDR", midr_val.as_str(), pal.accent_purple),
+        ("VirtIO Bus", virtio_val.as_str(), pal.accent_green),
         ("SHA-256", sha_val, sha_col),
     ];
 
-    draw_inset_grouped_card(fb, INNER_X, WY + 58, 252, 96, &left_rows);
-    draw_inset_grouped_card(fb, INNER_X + 268, WY + 58, 252, 96, &right_rows);
+    draw_inset_grouped_card(fb, INNER_X, WY + 54, 252, 88, &left_rows);
+    draw_inset_grouped_card(fb, INNER_X + 268, WY + 54, 252, 88, &right_rows);
 
     // 4 Clean Status Pill Badges distributed across exact INNER_X..INNER_X+INNER_W span
     let mut mmu_badge = FixedBuf::<16>::new();
@@ -2132,25 +2836,45 @@ fn draw_hero_window(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
         "SHA-256 Failed"
     };
 
-    const PILL_Y: usize = WY + 168;
+    const PILL_Y: usize = WY + 152;
     const PILL_H: usize = 22;
     const PILL_GAP: usize = 8;
-    let pills: [(&str, u32, u32, u32); 4] = [
-        ("VirtIO-GPU 2D", 0x0C3C5E, 0xBAE6FD, 0x38BDF8),
-        (
-            mmu_badge.as_str(),
-            if info.mmu_enabled { 0x114E4A } else { 0x2E1D5B },
-            if info.mmu_enabled { 0x99F6E4 } else { 0xDDD6FE },
-            if info.mmu_enabled { 0x2DD4BF } else { 0xA78BFA },
-        ),
-        (
-            sha_badge,
-            if info.sha256_ok { 0x0B3D2E } else { 0x4C1124 },
-            if info.sha256_ok { 0xA7F3D0 } else { 0xFECDD3 },
-            if info.sha256_ok { 0x34D399 } else { 0xFB7185 },
-        ),
-        ("PSCI Power", 0x452A0B, 0xFDE68A, 0xFBBF24),
-    ];
+    let pill_a: u8 = if pal.is_light { 128 } else { 132 };
+    let pills: [(&str, u32, u32, u32); 4] = if pal.is_light {
+        [
+            ("VirtIO-GPU 2D", 0xE0F2FE, 0x0369A1, 0x0284C7),
+            (
+                mmu_badge.as_str(),
+                if info.mmu_enabled { 0xCCFBF1 } else { 0xEDE9FE },
+                if info.mmu_enabled { 0x0F766E } else { 0x6D28D9 },
+                if info.mmu_enabled { 0x0D9488 } else { 0x7C3AED },
+            ),
+            (
+                sha_badge,
+                if info.sha256_ok { 0xD1FAE5 } else { 0xFFE4E6 },
+                if info.sha256_ok { 0x047857 } else { 0xBE123C },
+                if info.sha256_ok { 0x059669 } else { 0xE11D48 },
+            ),
+            ("PSCI Power", 0xFEF3C7, 0xB45309, 0xD97706),
+        ]
+    } else {
+        [
+            ("VirtIO-GPU 2D", 0x0C3C5E, 0xBAE6FD, 0x38BDF8),
+            (
+                mmu_badge.as_str(),
+                if info.mmu_enabled { 0x114E4A } else { 0x2E1D5B },
+                if info.mmu_enabled { 0x99F6E4 } else { 0xDDD6FE },
+                if info.mmu_enabled { 0x2DD4BF } else { 0xA78BFA },
+            ),
+            (
+                sha_badge,
+                if info.sha256_ok { 0x0B3D2E } else { 0x4C1124 },
+                if info.sha256_ok { 0xA7F3D0 } else { 0xFECDD3 },
+                if info.sha256_ok { 0x34D399 } else { 0xFB7185 },
+            ),
+            ("PSCI Power", 0x452A0B, 0xFDE68A, 0xFBBF24),
+        ]
+    };
 
     let total_text_w: usize = pills.iter().map(|&(t, _, _, _)| text_width(t)).sum();
     let total_gaps = PILL_GAP * (pills.len() - 1);
@@ -2161,11 +2885,11 @@ fn draw_hero_window(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     for (idx, &(label, bg, fg, dot)) in pills.iter().enumerate() {
         let extra = if idx < pad_rem { 1 } else { 0 };
         let pw = text_width(label) + pad_each + extra;
-        draw_status_pill(fb, pill_x, PILL_Y, pw, PILL_H, label, bg, fg, dot);
+        draw_status_pill(fb, pill_x, PILL_Y, pw, PILL_H, label, bg, pill_a, fg, fg, 42, dot);
         pill_x += pw + PILL_GAP;
     }
 
-    // Bottom Live Telemetry Cards (tight header-to-content alignment, visible meter tracks)
+    // Bottom Live Telemetry Cards (`WY + 186 .. WY + 302`, crisp 16px bottom inner margin)
     let heap_pct = if info.heap_total_kib > 0 {
         let raw = (info.heap_used_kib.saturating_mul(100)) / info.heap_total_kib;
         if info.heap_used_kib > 0 && raw == 0 {
@@ -2192,15 +2916,15 @@ fn draw_hero_window(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     let mut vfs_pct_txt = FixedBuf::<16>::new();
     let _ = write!(vfs_pct_txt, "{} ({}%)", info.vfs_files, vfs_pct);
 
-    const BOT_Y: usize = WY + 204;
+    const BOT_Y: usize = WY + 186;
     const BOT_H: usize = 116;
     const BOT_W: usize = 252;
 
     // Left bottom card: SILICON & VIRTIO BUS
-    fill_rounded_rect(fb, WX + 16, BOT_Y, BOT_W, BOT_H, 11, 0x080E1D, 146);
-    stroke_rounded_rect(fb, WX + 16, BOT_Y, BOT_W, BOT_H, 11, 0xFFFFFF, 18);
-    draw_text(fb, WX + 30, BOT_Y + 12, "SILICON & VIRTIO BUS", 0x94A3B8, 1);
-    blend_rect(fb, WX + 30, BOT_Y + 26, BOT_W - 28, 1, 0xFFFFFF, 20);
+    fill_rounded_rect(fb, WX + 16, BOT_Y, BOT_W, BOT_H, 11, pal.card_tint, pal.card_alpha);
+    stroke_rounded_rect(fb, WX + 16, BOT_Y, BOT_W, BOT_H, 11, pal.border_col, pal.border_alpha.min(44));
+    draw_text_aa(fb, FB_W, FB_H, WX + 30, BOT_Y + 12, BOT_W - 28, "SILICON & VIRTIO BUS", pal.fg_muted, false);
+    blend_rect(fb, WX + 30, BOT_Y + 26, BOT_W - 28, 1, pal.divider_col, pal.divider_alpha);
     draw_meter_bar(
         fb,
         WX + 30,
@@ -2225,10 +2949,10 @@ fn draw_hero_window(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     );
 
     // Right bottom card: LIVE HEAP & VFS
-    fill_rounded_rect(fb, WX + 284, BOT_Y, BOT_W, BOT_H, 11, 0x080E1D, 146);
-    stroke_rounded_rect(fb, WX + 284, BOT_Y, BOT_W, BOT_H, 11, 0xFFFFFF, 18);
-    draw_text(fb, WX + 298, BOT_Y + 12, "LIVE HEAP & VFS", 0x94A3B8, 1);
-    blend_rect(fb, WX + 298, BOT_Y + 26, BOT_W - 28, 1, 0xFFFFFF, 20);
+    fill_rounded_rect(fb, WX + 284, BOT_Y, BOT_W, BOT_H, 11, pal.card_tint, pal.card_alpha);
+    stroke_rounded_rect(fb, WX + 284, BOT_Y, BOT_W, BOT_H, 11, pal.border_col, pal.border_alpha.min(44));
+    draw_text_aa(fb, FB_W, FB_H, WX + 298, BOT_Y + 12, BOT_W - 28, "LIVE HEAP & VFS", pal.fg_muted, false);
+    blend_rect(fb, WX + 298, BOT_Y + 26, BOT_W - 28, 1, pal.divider_col, pal.divider_alpha);
     draw_meter_bar(
         fb,
         WX + 298,
@@ -2256,14 +2980,27 @@ fn draw_hero_window(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
 const DOCK_ICON_SZ: usize = 36;
 
 fn draw_dock(fb: &mut [u32; FB_W * FB_H]) {
+    let pal = active_glass_palette();
     const DW: usize = 322;
     const DH: usize = 56;
     const DX: usize = (FB_W - DW) / 2; // 159
     const DY: usize = FB_H - DH - 10;  // 414..470
 
-    // Frosted Liquid Glass Dock capsule with curved top specular gleam & soft outer drop shadow
+    // Frosted Liquid Glass Dock capsule with lower translucent tint & curved top specular refraction
     draw_glass_panel_arm64(
-        fb, DX, DY, DW, DH, 18, 0x121A30, 134, true, 24, 10, 5, 88,
+        fb,
+        DX,
+        DY,
+        DW,
+        DH,
+        18,
+        pal.dock_tint,
+        pal.dock_alpha,
+        true,
+        pal.border_alpha,
+        10,
+        5,
+        88,
     );
 
     // 5 primary icons (36x36, 12px gap) + frosted 1px vertical divider + Settings
@@ -2279,18 +3016,40 @@ fn draw_dock(fb: &mut [u32; FB_W * FB_H]) {
 
     // Subtle 1px vertical frosted Dock divider
     let div_x = ix0 + step * 4 + DOCK_ICON_SZ + 10;
-    blend_rect(fb, div_x, iy + 4, 1, DOCK_ICON_SZ - 8, 0xFFFFFF, 56);
+    blend_rect(fb, div_x, iy + 4, 1, DOCK_ICON_SZ - 8, pal.divider_col, 56);
 
     // Settings icon after divider
     let settings_x = div_x + 11;
     crate::icons::draw_icon_settings(fb, FB_W, FB_H, settings_x, iy, DOCK_ICON_SZ);
 
-    // Active indicator dot (glowing white pill) strictly under foreground active Terminal
-    let dot_cy_q4 = ((DY + DH - 6) as i64) * 16 + 8; // center y=464.5 -> covers 463..465, 4px clear of 469
+    // Soft anti-aliased 4px frosted-white circular running dot cleanly centered beneath Terminal
+    let dot_cy_q4 = ((DY + DH - 6) as i64) * 16 + 8;
     let terminal_ix = ix0 + step;
     let dot_cx_q4 = ((terminal_ix + DOCK_ICON_SZ / 2) as i64) * 16;
-    fill_circle_aa_slice(fb, FB_W, FB_H, dot_cx_q4, dot_cy_q4, 42, 0xFFFFFF, 68);
-    fill_circle_aa_slice(fb, FB_W, FB_H, dot_cx_q4, dot_cy_q4, 24, 0xFFFFFF, 245);
+    crate::icons::fill_circle_shaded_slice(
+        fb,
+        FB_W,
+        FB_H,
+        dot_cx_q4,
+        dot_cy_q4,
+        46,
+        pal.dot_col,
+        pal.dot_col,
+        pal.dot_col,
+        54,
+    );
+    crate::icons::fill_circle_shaded_slice(
+        fb,
+        FB_W,
+        FB_H,
+        dot_cx_q4,
+        dot_cy_q4,
+        32,
+        pal.dot_col,
+        pal.dot_col,
+        pal.fg_secondary,
+        238,
+    );
 }
 
 /// Renders the complete Apple Liquid Glass ARM64 graphical desktop into `fb` (`640x480` `B8G8R8X8`).
