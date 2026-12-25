@@ -3835,7 +3835,7 @@ fn draw_histogram_card(
     }
 }
 
-/// Aggregated WMOS v77.0.0 Media & Comms Pro self-test covering Apple Photos Pro,
+/// Aggregated WMOS v78.0.0 Media & Comms Pro self-test covering Apple Photos Pro,
 /// Apple Safari Pro, Apple Messages Pro, and Apple Music/QuickTime Pro.
 #[allow(dead_code)]
 pub fn media_comms_v69_selftest() -> bool {

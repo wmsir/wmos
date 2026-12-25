@@ -260,6 +260,11 @@ pub struct MediaPlayerApp {
     active: Option<DecodedMedia>,
     prefetched_window: Option<(String, u32, usize, DecodedMedia)>,
     pending_plugin: Option<PendingPlugin>,
+    stream_ring: media::VideoStreamRing,
+    stream_ring_active: bool,
+    stream_ring_direct: bool,
+    stream_next_frame: usize,
+    stream_total_frames: usize,
     frame_idx: usize,
     window_start_ms: u32,
     window_end_ms: u32,
@@ -306,6 +311,11 @@ impl MediaPlayerApp {
             active: None,
             prefetched_window: None,
             pending_plugin: None,
+            stream_ring: media::VideoStreamRing::empty(),
+            stream_ring_active: false,
+            stream_ring_direct: false,
+            stream_next_frame: 0,
+            stream_total_frames: 0,
             frame_idx: 0,
             window_start_ms: 0,
             window_end_ms: 0,
@@ -525,7 +535,11 @@ impl MediaPlayerApp {
                         || e.name.eq_ignore_ascii_case("music.mp3")
                         || e.name.eq_ignore_ascii_case("aurora_chill.mp3"))
             })
-            .or_else(|| self.library.iter().find(|e| e.kind == MediaKind::Audio && e.ext == "mp3"))
+            .or_else(|| {
+                self.library
+                    .iter()
+                    .find(|e| e.kind == MediaKind::Audio && (e.ext == "mp3" || e.ext == "flac"))
+            })
             .or_else(|| self.library.iter().find(|e| e.kind == MediaKind::Audio))
             .map(|e| e.path.clone());
         match first_audio {
@@ -562,7 +576,7 @@ impl MediaPlayerApp {
             }
         };
         let summary = match &decoded {
-            DecodedMedia::Video { probe, frames, audio: aud, .. } => {
+            DecodedMedia::Video { probe, width, height, frames, audio: aud } => {
                 audio::stream_stop();
                 if let Some(a) = aud {
                     if pit::ticks() > 0 {
@@ -570,6 +584,7 @@ impl MediaPlayerApp {
                     }
                 }
                 self.load_subtitles_for_video(&probe.path);
+                self.init_stream_ring_for_video(&probe.path, probe, *width, *height, frames);
                 let span_ms: u32 = frames.iter().map(|f| f.delay_ms.max(30)).sum();
                 self.window_start_ms = 0;
                 self.window_end_ms = span_ms.min(probe.duration_ms.max(span_ms));
@@ -578,19 +593,26 @@ impl MediaPlayerApp {
                 self.frame_idx = 0;
                 self.rotation_q = 0;
                 self.last_frame_tick = pit::ticks();
+                let total_f = if self.stream_ring_direct && self.stream_total_frames > 0 {
+                    self.stream_total_frames
+                } else {
+                    frames.len()
+                };
                 let msg = format!(
                     "{} {} {}x{} @ {}fps ({}f)",
-                    probe.container, probe.codec, probe.width, probe.height, probe.fps, frames.len()
+                    probe.container, probe.codec, probe.width, probe.height, probe.fps, total_f
                 );
                 serial_println!(
-                    "[wmos] player open video path={} codec={} frames={} srt_cues={}",
-                    probe.path, probe.codec, frames.len(), self.subtitles.len()
+                    "[wmos] player open video path={} codec={} frames={} ring={} srt_cues={}",
+                    probe.path, probe.codec, total_f, self.stream_ring_active, self.subtitles.len()
                 );
                 msg
             }
             DecodedMedia::Photo { probe, .. } => {
                 audio::stream_stop();
                 self.clear_subtitles();
+                self.stream_ring_active = false;
+                self.stream_ring_direct = false;
                 self.playing = false;
                 self.frame_idx = 0;
                 self.rotation_q = 0;
@@ -605,6 +627,8 @@ impl MediaPlayerApp {
             }
             DecodedMedia::Audio { probe, audio: aud } => {
                 self.clear_subtitles();
+                self.stream_ring_active = false;
+                self.stream_ring_direct = false;
                 if pit::ticks() > 0 {
                     let _ = media::start_audio_stream(aud, self.playback_mode.is_stream_loop());
                 } else {
@@ -682,6 +706,7 @@ impl MediaPlayerApp {
                 if self.selected_path != probe.path || self.subtitle_path.is_empty() {
                     self.load_subtitles_for_video(&probe.path);
                 }
+                self.refill_ring_from_window_frames(&probe, width, height, &frames, start_ms);
                 self.window_start_ms = start_ms;
                 self.window_end_ms = end_ms;
                 self.stream_chunk = chunk_idx;
@@ -732,31 +757,108 @@ impl MediaPlayerApp {
     pub fn tick(&mut self, now_ticks: u64) -> bool {
         let mut advance_req: Option<(String, u32, usize)> = None;
         let mut prefetch_req: Option<(String, u32, usize)> = None;
+        let mut direct_refill_req: Option<String> = None;
+        let mut direct_rewind_req: Option<String> = None;
+        let mut window_ring_rewind: Option<(usize, usize)> = None;
         let mut video_step_shuffle: Option<bool> = None;
         let mut audio_finished = false;
         let has_prefetch = self.prefetched_window.is_some();
+        let ring_active = self.stream_ring_active;
+        let ring_direct = self.stream_ring_direct;
         let repainted = {
             let Some(ref media_item) = self.active else {
                 return false;
             };
             match media_item {
-                DecodedMedia::Video { probe, frames, audio: vid_audio, .. } => {
+                DecodedMedia::Video { probe, width, height, frames, audio: vid_audio } => {
                     if self.playing && vid_audio.is_some() && now_ticks > 0 {
                         let _ = audio::stream_poll(now_ticks);
                     }
-                    if !self.playing || frames.len() <= 1 {
+                    let eff_total_frames = if ring_direct && self.stream_total_frames > 0 {
+                        self.stream_total_frames
+                    } else {
+                        frames.len()
+                    };
+                    if !self.playing || eff_total_frames <= 1 {
                         false
                     } else {
-                        let base_delay_ms = frames
-                            .get(self.frame_idx)
-                            .map_or(83, |f| f.delay_ms)
-                            .clamp(30, 1500);
+                        let base_delay_ms = if ring_active {
+                            self.stream_ring
+                                .current_frame()
+                                .map_or(83, |s| s.delay_ms)
+                                .clamp(30, 1500)
+                        } else {
+                            frames
+                                .get(self.frame_idx)
+                                .map_or(83, |f| f.delay_ms)
+                                .clamp(30, 1500)
+                        };
                         let delay_ms = scaled_delay_ms(base_delay_ms, self.speed_q2);
                         let delay_ticks = ((delay_ms as u64 * pit::HZ) / 1000).max(1);
                         if now_ticks.wrapping_sub(self.last_frame_tick) >= delay_ticks {
                             self.last_frame_tick = now_ticks;
-                            if self.frame_idx + 1 < frames.len() {
+                            if ring_active && ring_direct {
+                                if self.stream_ring.buffered_count() > 0 {
+                                    let _ = self.stream_ring.pop_next_frame();
+                                    self.frame_idx = (self.frame_idx + 1).min(eff_total_frames - 1);
+                                    if self.stream_ring.buffered_count() <= media::STREAM_RING_SLOTS / 2
+                                        && self.stream_next_frame < self.stream_total_frames
+                                    {
+                                        direct_refill_req = Some(probe.path.clone());
+                                    }
+                                } else if self.stream_next_frame < self.stream_total_frames {
+                                    direct_refill_req = Some(probe.path.clone());
+                                } else {
+                                    match self.playback_mode {
+                                        PlaybackMode::RepeatOne => {
+                                            direct_rewind_req = Some(probe.path.clone());
+                                            if vid_audio.is_some() && now_ticks > 0 {
+                                                let _ = audio::stream_seek_ms(0, now_ticks);
+                                                audio::stream_resume(now_ticks);
+                                            }
+                                        }
+                                        PlaybackMode::RepeatAll => {
+                                            video_step_shuffle = Some(false);
+                                        }
+                                        PlaybackMode::Shuffle => {
+                                            video_step_shuffle = Some(true);
+                                        }
+                                        PlaybackMode::Off => {
+                                            self.playing = false;
+                                            if vid_audio.is_some() {
+                                                audio::stream_pause();
+                                            }
+                                        }
+                                    }
+                                }
+                            } else if self.frame_idx + 1 < frames.len() {
                                 self.frame_idx += 1;
+                                if ring_active {
+                                    if self.stream_ring.buffered_count() <= media::STREAM_RING_SLOTS / 2
+                                        && self.stream_next_frame < frames.len()
+                                    {
+                                        let push_lim = (media::STREAM_RING_SLOTS
+                                            - self.stream_ring.buffered_count())
+                                        .min(frames.len() - self.stream_next_frame);
+                                        let mut pts = self.window_start_ms;
+                                        for f in frames.iter().take(self.stream_next_frame) {
+                                            pts = pts.saturating_add(f.delay_ms.max(16));
+                                        }
+                                        for fi in self.stream_next_frame..(self.stream_next_frame + push_lim) {
+                                            let f = &frames[fi];
+                                            let _ = self.stream_ring.push_decoded_frame(
+                                                &f.pixels,
+                                                *width,
+                                                *height,
+                                                pts,
+                                                f.delay_ms,
+                                            );
+                                            pts = pts.saturating_add(f.delay_ms.max(16));
+                                        }
+                                        self.stream_next_frame += push_lim;
+                                    }
+                                    let _ = self.stream_ring.pop_next_frame();
+                                }
                                 if !has_prefetch
                                     && self.frame_idx == frames.len() / 2
                                     && codec::has_universal_video()
@@ -783,6 +885,9 @@ impl MediaPlayerApp {
                                             advance_req = Some((probe.path.clone(), 0, 0));
                                         } else {
                                             self.frame_idx = 0;
+                                            if ring_active {
+                                                window_ring_rewind = Some((*width, *height));
+                                            }
                                             if vid_audio.is_some() && now_ticks > 0 {
                                                 let _ = audio::stream_seek_ms(0, now_ticks);
                                                 audio::stream_resume(now_ticks);
@@ -854,6 +959,33 @@ impl MediaPlayerApp {
                 }
             }
         };
+        if let Some((dw, dh)) = window_ring_rewind {
+            if let Some(DecodedMedia::Video { frames, .. }) = &self.active {
+                let cloned = frames.clone();
+                self.sync_window_ring_to_idx(dw, dh, &cloned, 0);
+            }
+        }
+        if let Some(path) = direct_rewind_req {
+            self.seek_direct_stream_ring(&path, 0, 0);
+            return true;
+        }
+        if let Some(path) = direct_refill_req {
+            let room = media::STREAM_RING_SLOTS.saturating_sub(self.stream_ring.buffered_count());
+            if room > 0 && self.stream_next_frame < self.stream_total_frames {
+                let was_empty = self.stream_ring.buffered_count() == 0;
+                if let Ok(res) = media::refill_video_stream_ring(
+                    &path,
+                    &mut self.stream_ring,
+                    self.stream_next_frame,
+                    room,
+                ) {
+                    self.stream_next_frame = res.next_frame_idx;
+                    if was_empty && res.pushed > 0 {
+                        let _ = self.stream_ring.pop_next_frame();
+                    }
+                }
+            }
+        }
         if audio_finished {
             self.step_audio_playlist(1);
             return true;
@@ -949,7 +1081,136 @@ impl MediaPlayerApp {
         self.set_volume_pct(next)
     }
 
+    fn init_stream_ring_for_video(
+        &mut self,
+        path: &str,
+        probe: &media::MediaProbe,
+        dec_w: usize,
+        dec_h: usize,
+        frames: &[media::VideoFrame],
+    ) {
+        self.stream_ring_active = false;
+        self.stream_ring_direct = false;
+        self.stream_next_frame = 0;
+        self.stream_total_frames = frames.len();
+
+        if probe.container == "GIF" {
+            return;
+        }
+
+        if media::can_direct_stream_ring(path) {
+            self.stream_ring
+                .configure(probe.width.max(dec_w), probe.height.max(dec_h));
+            if let Ok(res) =
+                media::refill_video_stream_ring(path, &mut self.stream_ring, 0, media::STREAM_RING_SLOTS)
+            {
+                if res.pushed > 0 {
+                    let _ = self.stream_ring.pop_next_frame();
+                    self.stream_ring_active = true;
+                    self.stream_ring_direct = true;
+                    self.stream_next_frame = res.next_frame_idx;
+                    self.stream_total_frames = res.total_frames.max(res.pushed);
+                    return;
+                }
+            }
+        }
+
+        if !frames.is_empty() && dec_w > 0 && dec_h > 0 {
+            self.stream_ring.configure(dec_w, dec_h);
+            self.sync_window_ring_to_idx(dec_w, dec_h, frames, 0);
+            self.stream_ring_active = self.stream_ring.current_frame().is_some();
+            self.stream_ring_direct = false;
+        }
+    }
+
+    fn refill_ring_from_window_frames(
+        &mut self,
+        probe: &media::MediaProbe,
+        dec_w: usize,
+        dec_h: usize,
+        frames: &[media::VideoFrame],
+        start_ms: u32,
+    ) {
+        if probe.container == "GIF" || frames.is_empty() || dec_w == 0 || dec_h == 0 {
+            self.stream_ring_active = false;
+            self.stream_ring_direct = false;
+            return;
+        }
+        if self.stream_ring.target_resolution() != (dec_w, dec_h) {
+            self.stream_ring.configure(dec_w, dec_h);
+        } else {
+            self.stream_ring.seek_to_ms(start_ms);
+        }
+        let take = frames.len().min(media::STREAM_RING_SLOTS);
+        let mut pts = start_ms;
+        for f in frames.iter().take(take) {
+            let _ = self
+                .stream_ring
+                .push_decoded_frame(&f.pixels, dec_w, dec_h, pts, f.delay_ms);
+            pts = pts.saturating_add(f.delay_ms.max(16));
+        }
+        let _ = self.stream_ring.pop_next_frame();
+        self.stream_next_frame = take;
+        self.stream_total_frames = frames.len();
+        self.stream_ring_active = true;
+        self.stream_ring_direct = false;
+    }
+
+    fn sync_window_ring_to_idx(
+        &mut self,
+        dec_w: usize,
+        dec_h: usize,
+        frames: &[media::VideoFrame],
+        start_idx: usize,
+    ) {
+        if frames.is_empty() || dec_w == 0 || dec_h == 0 {
+            return;
+        }
+        let idx = start_idx.min(frames.len() - 1);
+        let mut pts = self.window_start_ms;
+        for f in frames.iter().take(idx) {
+            pts = pts.saturating_add(f.delay_ms.max(16));
+        }
+        self.stream_ring.seek_to_ms(pts);
+        let take = (frames.len() - idx).min(media::STREAM_RING_SLOTS);
+        for f in frames.iter().skip(idx).take(take) {
+            let _ = self
+                .stream_ring
+                .push_decoded_frame(&f.pixels, dec_w, dec_h, pts, f.delay_ms);
+            pts = pts.saturating_add(f.delay_ms.max(16));
+        }
+        let _ = self.stream_ring.pop_next_frame();
+        self.stream_next_frame = idx + take;
+        self.stream_total_frames = frames.len();
+    }
+
+    fn seek_direct_stream_ring(&mut self, path: &str, target_ms: u32, target_frame: usize) {
+        let clamped = target_frame.min(self.stream_total_frames.saturating_sub(1));
+        self.stream_ring.seek_to_ms(target_ms);
+        if let Ok(res) = media::refill_video_stream_ring(
+            path,
+            &mut self.stream_ring,
+            clamped,
+            media::STREAM_RING_SLOTS,
+        ) {
+            if res.pushed > 0 {
+                let _ = self.stream_ring.pop_next_frame();
+            }
+            self.stream_next_frame = res.next_frame_idx;
+            self.stream_total_frames = res.total_frames.max(self.stream_total_frames);
+            self.frame_idx = clamped;
+            self.last_frame_tick = pit::ticks();
+        }
+    }
+
     fn current_video_pos_ms(&self, probe_duration_ms: u32, frame_count: usize) -> (u32, u32) {
+        if self.stream_ring_active && self.stream_ring_direct && self.stream_total_frames > 0 {
+            let total_dur = probe_duration_ms.max(1);
+            let cur_ms = (((total_dur as u64) * ((self.frame_idx + 1) as u64))
+                / (self.stream_total_frames as u64))
+                .min(total_dur as u64) as u32;
+            return (cur_ms, total_dur);
+        }
         let total = frame_count.max(1);
         let win_span = self.window_end_ms.saturating_sub(self.window_start_ms).max(1);
         let total_dur = probe_duration_ms.max(win_span);
@@ -1208,6 +1469,8 @@ impl MediaPlayerApp {
 
     fn seek_relative_ms(&mut self, delta_ms: i32) -> bool {
         let mut video_seek_req: Option<(String, u32)> = None;
+        let mut direct_seek_req: Option<(String, u32, usize)> = None;
+        let mut win_ring_sync: Option<(usize, usize, usize)> = None;
         let handled = match &self.active {
             Some(DecodedMedia::Audio { probe, .. }) => {
                 let st = audio::stream_status();
@@ -1236,24 +1499,53 @@ impl MediaPlayerApp {
                 );
                 true
             }
-            Some(DecodedMedia::Video { probe, frames, audio: vid_audio, .. }) => {
-                if frames.is_empty() {
+            Some(DecodedMedia::Video { probe, width, height, frames, audio: vid_audio }) => {
+                let eff_len = if self.stream_ring_direct && self.stream_total_frames > 0 {
+                    self.stream_total_frames
+                } else {
+                    frames.len()
+                };
+                if eff_len == 0 {
                     false
                 } else if !self.playing {
-                    if delta_ms < 0 {
-                        self.frame_idx = if self.frame_idx == 0 {
-                            frames.len() - 1
+                    let next_idx = if delta_ms < 0 {
+                        if self.frame_idx == 0 {
+                            eff_len - 1
                         } else {
                             self.frame_idx - 1
-                        };
+                        }
                     } else {
-                        self.frame_idx = (self.frame_idx + 1) % frames.len();
+                        (self.frame_idx + 1) % eff_len
+                    };
+                    self.frame_idx = next_idx;
+                    if self.stream_ring_active {
+                        if self.stream_ring_direct {
+                            let target_ms = ((probe.duration_ms as u64 * next_idx as u64)
+                                / eff_len.max(1) as u64) as u32;
+                            direct_seek_req = Some((probe.path.clone(), target_ms, next_idx));
+                        } else {
+                            win_ring_sync = Some((*width, *height, next_idx));
+                        }
                     }
                     true
                 } else {
                     let (cur_ms, total_dur) = self.current_video_pos_ms(probe.duration_ms, frames.len());
                     let target_ms = seek_clamp_ms(cur_ms, total_dur, delta_ms);
-                    if codec::has_universal_video()
+                    if self.stream_ring_active && self.stream_ring_direct {
+                        let mut mapped = ((target_ms as u64 * eff_len as u64) / total_dur.max(1) as u64)
+                            .min((eff_len - 1) as u64) as usize;
+                        if mapped == self.frame_idx && eff_len > 1 {
+                            mapped = if delta_ms < 0 {
+                                self.frame_idx.saturating_sub(1)
+                            } else {
+                                (self.frame_idx + 1).min(eff_len - 1)
+                            };
+                        }
+                        direct_seek_req = Some((probe.path.clone(), target_ms, mapped));
+                        if vid_audio.is_some() && pit::ticks() > 0 {
+                            let _ = audio::stream_seek_ms(target_ms, pit::ticks());
+                        }
+                    } else if codec::has_universal_video()
                         && (target_ms < self.window_start_ms || target_ms >= self.window_end_ms)
                     {
                         video_seek_req = Some((probe.path.clone(), target_ms));
@@ -1262,7 +1554,6 @@ impl MediaPlayerApp {
                         let local_ms = target_ms.saturating_sub(self.window_start_ms).min(win_span);
                         let mapped = ((local_ms as usize * frames.len()) / win_span as usize)
                             .min(frames.len() - 1);
-                        // Ensure short clips (<5s) visibly step backward/forward on Arrow keys.
                         self.frame_idx = if mapped == self.frame_idx && frames.len() > 1 {
                             if delta_ms < 0 {
                                 self.frame_idx.saturating_sub(1)
@@ -1272,6 +1563,9 @@ impl MediaPlayerApp {
                         } else {
                             mapped
                         };
+                        if self.stream_ring_active {
+                            win_ring_sync = Some((*width, *height, self.frame_idx));
+                        }
                         self.last_frame_tick = pit::ticks();
                         if vid_audio.is_some() && self.last_frame_tick > 0 {
                             let _ = audio::stream_seek_ms(target_ms, self.last_frame_tick);
@@ -1289,6 +1583,14 @@ impl MediaPlayerApp {
             }
             _ => false,
         };
+        if let Some((path, target_ms, target_frame)) = direct_seek_req {
+            self.seek_direct_stream_ring(&path, target_ms, target_frame);
+        } else if let Some((dw, dh, idx)) = win_ring_sync {
+            if let Some(DecodedMedia::Video { frames, .. }) = &self.active {
+                let cloned = frames.clone();
+                self.sync_window_ring_to_idx(dw, dh, &cloned, idx);
+            }
+        }
         if let Some((path, target_ms)) = video_seek_req {
             let _ = self.load_video_window(&path, target_ms, self.stream_chunk.saturating_add(1));
         }
@@ -1625,15 +1927,30 @@ impl MediaPlayerApp {
         }
         let rel = mx.saturating_sub(bx).min(bw);
         let mut seek_req: Option<(String, u32)> = None;
-        if let Some(DecodedMedia::Video { probe, frames, audio: vid_audio, .. }) = &self.active {
-            if !frames.is_empty() {
+        let mut direct_scrub: Option<(String, u32, usize, bool)> = None;
+        let mut win_ring_scrub: Option<(usize, usize, usize, bool)> = None;
+        if let Some(DecodedMedia::Video { probe, width, height, frames, audio: vid_audio }) = &self.active {
+            let eff_len = if self.stream_ring_direct && self.stream_total_frames > 0 {
+                self.stream_total_frames
+            } else {
+                frames.len()
+            };
+            if eff_len > 0 {
                 let total_dur = probe.duration_ms.max(1);
                 let target_ms = ((rel as u64 * total_dur as u64) / bw as u64) as u32;
-                if codec::has_universal_video()
+                if self.stream_ring_active && self.stream_ring_direct {
+                    let next_idx = ((rel as u64 * eff_len as u64) / bw as u64)
+                        .min((eff_len - 1) as u64) as usize;
+                    let changed = next_idx != self.frame_idx;
+                    if vid_audio.is_some() && pit::ticks() > 0 {
+                        let _ = audio::stream_seek_ms(target_ms, pit::ticks());
+                    }
+                    direct_scrub = Some((probe.path.clone(), target_ms, next_idx, changed));
+                } else if codec::has_universal_video()
                     && (target_ms < self.window_start_ms || target_ms >= self.window_end_ms)
                 {
                     seek_req = Some((probe.path.clone(), target_ms));
-                } else {
+                } else if !frames.is_empty() {
                     let win_span = self.window_end_ms.saturating_sub(self.window_start_ms).max(1);
                     let local_ms = target_ms.saturating_sub(self.window_start_ms).min(win_span);
                     let next_idx = ((local_ms as usize * frames.len()) / win_span as usize)
@@ -1644,7 +1961,11 @@ impl MediaPlayerApp {
                     if vid_audio.is_some() && self.last_frame_tick > 0 {
                         let _ = audio::stream_seek_ms(target_ms, self.last_frame_tick);
                     }
-                    return if is_drag { changed } else { true };
+                    if self.stream_ring_active && changed {
+                        win_ring_scrub = Some((*width, *height, next_idx, changed));
+                    } else {
+                        return if is_drag { changed } else { true };
+                    }
                 }
             }
         } else if let Some(DecodedMedia::Audio { probe, .. }) = &self.active {
@@ -1659,6 +1980,19 @@ impl MediaPlayerApp {
             let changed = next_idx != self.frame_idx;
             self.frame_idx = next_idx;
             self.eq_phase = self.eq_phase.wrapping_add(1);
+            return if is_drag { changed } else { true };
+        }
+        if let Some((path, target_ms, next_idx, changed)) = direct_scrub {
+            if !is_drag || changed {
+                self.seek_direct_stream_ring(&path, target_ms, next_idx);
+            }
+            return if is_drag { changed } else { true };
+        }
+        if let Some((dw, dh, next_idx, changed)) = win_ring_scrub {
+            if let Some(DecodedMedia::Video { frames, .. }) = &self.active {
+                let cloned = frames.clone();
+                self.sync_window_ring_to_idx(dw, dh, &cloned, next_idx);
+            }
             return if is_drag { changed } else { true };
         }
         if let Some((path, target_ms)) = seek_req {
@@ -2504,8 +2838,81 @@ impl MediaPlayerApp {
             } else {
                 match &self.active {
                     Some(DecodedMedia::Video { probe, width, height, frames, .. }) => {
-                        if let Some(frame) = frames.get(self.frame_idx.min(frames.len().saturating_sub(1))) {
-                            draw_scaled_canvas(fb, vp_x, vp_y, vp_w, vp_h, &frame.pixels, *width, *height, 0);
+                        let mut rendered_via_ring = false;
+                        if self.stream_ring_active {
+                            if let Some(slot) = self.stream_ring.current_frame() {
+                                media::blit_stream_frame_letterboxed(
+                                    fb,
+                                    vp_x,
+                                    vp_y,
+                                    vp_w,
+                                    vp_h,
+                                    &slot.pixels_u32,
+                                    slot.width,
+                                    slot.height,
+                                );
+                                rendered_via_ring = true;
+                            }
+                        }
+                        if !rendered_via_ring {
+                            if let Some(frame) = frames.get(self.frame_idx.min(frames.len().saturating_sub(1))) {
+                                draw_scaled_canvas(fb, vp_x, vp_y, vp_w, vp_h, &frame.pixels, *width, *height, 0);
+                            }
+                        }
+                        // Live QuickTime HD Stream Ring HUD Badge (`1080p STREAM` + 8-slot fill pips)
+                        if rendered_via_ring && vp_w >= 164 && vp_h >= 54 {
+                            let (rw, rh) = self.stream_ring.target_resolution();
+                            let tier_lbl = if probe.width >= 1920
+                                || probe.height >= 1080
+                                || rw >= 1920
+                                || rh >= 1080
+                            {
+                                "1080p STREAM"
+                            } else if probe.width >= 1280
+                                || probe.height >= 720
+                                || rw >= 1280
+                                || rh >= 720
+                            {
+                                "720p STREAM"
+                            } else {
+                                "HD STREAM"
+                            };
+                            let filled = (self.stream_ring.buffered_count() + 1)
+                                .min(media::STREAM_RING_SLOTS);
+                            let badge_txt = format!("{} \u{00B7} {}/{}", tier_lbl, filled, media::STREAM_RING_SLOTS);
+                            let tw = ttf::text_width_px(&badge_txt, 10);
+                            let pips_w = media::STREAM_RING_SLOTS * 5;
+                            let bw = (tw + pips_w + 22).min(vp_w.saturating_sub(16));
+                            let bh = 20usize;
+                            let bx = vp_x + vp_w.saturating_sub(bw + 8);
+                            let by = vp_y + 8;
+                            fb.fill_rounded_rect_alpha(bx, by, bw, bh, 6, Color::rgb(10, 14, 22), 206);
+                            fb.draw_rounded_rect_outline_alpha(bx, by, bw, bh, 6, color::WHITE, 42);
+                            let pip_col = Color::rgb(48, 209, 88);
+                            fb.draw_circle_aa((bx + 8) as isize * 2, (by + 10) as isize * 2, 5, pip_col);
+                            ttf::draw_str(
+                                fb,
+                                bx + 15,
+                                by + if use_ttf { 4 } else { 6 },
+                                &badge_txt,
+                                10,
+                                Color::rgb(232, 240, 255),
+                                tw + 4,
+                            );
+                            let px0 = bx + bw.saturating_sub(pips_w + 6);
+                            for si in 0..media::STREAM_RING_SLOTS {
+                                let px = px0 + si * 5;
+                                if px + 3 < bx + bw {
+                                    fb.fill_rect_alpha(
+                                        px,
+                                        by + 7,
+                                        3,
+                                        6,
+                                        if si < filled { pip_col } else { color::WHITE },
+                                        if si < filled { 232 } else { 42 },
+                                    );
+                                }
+                            }
                         }
                         if self.cc_enabled && !self.subtitles.is_empty() && vp_w >= 120 && vp_h >= 60 {
                             let (cur_ms, _) = self.current_video_pos_ms(probe.duration_ms, frames.len());
@@ -4363,7 +4770,7 @@ pub fn player_upgrade_selftest() -> bool {
     true
 }
 
-/// Self-test verifying `v77.0.0` Media Player UI polish: proper Unicode ellipsis truncation,
+/// Self-test verifying `v78.0.0` Media Player UI polish: proper Unicode ellipsis truncation,
 /// concise Split-View audio subtitle formatting, unified 4-segment toolbar control hit-testing,
 /// and single interactive Favorite heart button.
 #[allow(dead_code)]
@@ -4512,7 +4919,7 @@ pub fn player_v73_ui_selftest() -> bool {
     hit_ok
 }
 
-/// Non-blocking pre-PIT self-test verifying `v77.0.0` out-of-the-box RAMFS/disk media library scanning
+/// Non-blocking pre-PIT self-test verifying `v78.0.0` out-of-the-box RAMFS/disk media library scanning
 /// (`/home/wmos/Music/`, `/home/wmos/Videos/`, `/disk/Media/`), MP4 PCM `sowt` & MPEG Layer III audio
 /// track handling, and `MediaPlayerApp` auto-open, filter switching, and play/pause toggling.
 #[allow(dead_code)]
@@ -4614,6 +5021,591 @@ pub fn media_builtin_v77_selftest() -> bool {
 
     serial_println!(
         "[wmos] media_builtin_v77 selftest ok ramfs_media=ok mp3_ready=ok mp4_audio_video=ok player_autoplay=ok"
+    );
+    true
+}
+
+fn ebml_test_push_size(out: &mut Vec<u8>, sz: usize) {
+    if sz < 127 {
+        out.push(0x80 | (sz as u8));
+    } else if sz < 16_383 {
+        out.push(0x40 | (((sz >> 8) & 0x3F) as u8));
+        out.push((sz & 0xFF) as u8);
+    } else {
+        out.push(0x10 | (((sz >> 24) & 0x0F) as u8));
+        out.push(((sz >> 16) & 0xFF) as u8);
+        out.push(((sz >> 8) & 0xFF) as u8);
+        out.push((sz & 0xFF) as u8);
+    }
+}
+
+fn ebml_test_elem(id: &[u8], body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(id.len() + 4 + body.len());
+    out.extend_from_slice(id);
+    ebml_test_push_size(&mut out, body.len());
+    out.extend_from_slice(body);
+    out
+}
+
+fn selftest_crc8_flac(bytes: &[u8]) -> u8 {
+    let mut crc: u8 = 0;
+    for &b in bytes {
+        crc ^= b;
+        for _ in 0..8 {
+            if (crc & 0x80) != 0 {
+                crc = (crc << 1) ^ 0x07;
+            } else {
+                crc <<= 1;
+            }
+        }
+    }
+    crc
+}
+
+fn selftest_crc16_flac(bytes: &[u8]) -> u16 {
+    let mut crc: u16 = 0;
+    for &b in bytes {
+        crc ^= (b as u16) << 8;
+        for _ in 0..8 {
+            if (crc & 0x8000) != 0 {
+                crc = (crc << 1) ^ 0x8005;
+            } else {
+                crc <<= 1;
+            }
+        }
+    }
+    crc
+}
+
+/// Builds a synthetic 2-frame RFC 9639 stereo `.flac` stream exercising:
+/// - Frame 0: Fixed-order-2 predictor + Partitioned Rice (`k = 4`) + Mid-Side (`chan_assign = 10`, 17-bit Side)
+/// - Frame 1: LPC-order-2 predictor (`qlp_prec = 8, qlp_shift = 4, coeffs = [24, -8]`) + Rice + Mid-Side
+/// - `VORBIS_COMMENT` metadata (`TITLE=Sequoia Lossless`, `ARTIST=WMOS Studio`)
+fn build_synthetic_fixed2_lpc_midside_flac(stereo_samples: &[i16]) -> Vec<u8> {
+    struct MiniBw {
+        out: Vec<u8>,
+        cur: u8,
+        used: u8,
+    }
+    impl MiniBw {
+        fn push_bits(&mut self, val: u64, mut n: u8) {
+            while n > 0 {
+                let avail = 8 - self.used;
+                let take = n.min(avail);
+                let shift = n - take;
+                let mask = ((1u64 << take) - 1) as u8;
+                self.cur = (((self.cur as u16) << take) as u8) | (((val >> shift) as u8) & mask);
+                self.used += take;
+                n -= take;
+                if self.used == 8 {
+                    self.out.push(self.cur);
+                    self.cur = 0;
+                    self.used = 0;
+                }
+            }
+        }
+        fn push_signed(&mut self, v: i64, n: u8) {
+            let mask = if n >= 64 { u64::MAX } else { (1u64 << n) - 1 };
+            self.push_bits((v as u64) & mask, n);
+        }
+        fn push_rice(&mut self, r: i64, k: u8) {
+            let u = ((r << 1) ^ (r >> 63)) as u64;
+            let mut q = u >> k;
+            while q >= 32 {
+                self.push_bits(0, 32);
+                q -= 32;
+            }
+            if q > 0 {
+                self.push_bits(0, q as u8);
+            }
+            self.push_bits(1, 1);
+            if k > 0 {
+                self.push_bits(u & ((1u64 << k) - 1), k);
+            }
+        }
+        fn pad_byte(&mut self) {
+            if self.used > 0 {
+                self.out.push(self.cur << (8 - self.used));
+                self.cur = 0;
+                self.used = 0;
+            }
+        }
+    }
+
+    let total_frames = stereo_samples.len() / 2;
+    let half = total_frames / 2;
+    let mut out = Vec::with_capacity(256 + stereo_samples.len() * 2);
+    out.extend_from_slice(b"fLaC");
+
+    // STREAMINFO (34 bytes, not last)
+    out.extend_from_slice(&[0x00, 0x00, 0x00, 34]);
+    out.extend_from_slice(&(half as u16).to_be_bytes());
+    out.extend_from_slice(&(half as u16).to_be_bytes());
+    out.extend_from_slice(&[0u8; 6]);
+    let packed: u64 = ((44_100u64) << 44) | (1u64 << 41) | (15u64 << 36) | (total_frames as u64);
+    out.extend_from_slice(&packed.to_be_bytes());
+    out.extend_from_slice(&[0u8; 16]);
+
+    // VORBIS_COMMENT (last metadata block)
+    let vendor = b"WMOS-RFC9639";
+    let c0 = b"TITLE=Sequoia Lossless";
+    let c1 = b"ARTIST=WMOS Studio";
+    let mut vc = Vec::new();
+    vc.extend_from_slice(&(vendor.len() as u32).to_le_bytes());
+    vc.extend_from_slice(vendor);
+    vc.extend_from_slice(&2u32.to_le_bytes());
+    vc.extend_from_slice(&(c0.len() as u32).to_le_bytes());
+    vc.extend_from_slice(c0);
+    vc.extend_from_slice(&(c1.len() as u32).to_le_bytes());
+    vc.extend_from_slice(c1);
+    out.extend_from_slice(&[0x84, 0x00, 0x00, vc.len() as u8]);
+    out.extend_from_slice(&vc);
+
+    for f_idx in 0..2usize {
+        let base_f = f_idx * half;
+        let blk_len = if f_idx == 0 { half } else { total_frames - half };
+        let mut mid = Vec::with_capacity(blk_len);
+        let mut side = Vec::with_capacity(blk_len);
+        for i in 0..blk_len {
+            let l = stereo_samples[(base_f + i) * 2] as i64;
+            let r = stereo_samples[(base_f + i) * 2 + 1] as i64;
+            mid.push((l + r) >> 1);
+            side.push(l - r);
+        }
+
+        let f_start = out.len();
+        // Frame header: 0xFFF8, bs_code=7 (16-bit explicit), sr_code=9 (44100 Hz), chan_assign=10 (Mid-Side), bps_code=4 (16-bit)
+        out.extend_from_slice(&[0xFF, 0xF8, (7u8 << 4) | 9u8, (10u8 << 4) | (4u8 << 1), f_idx as u8]);
+        out.extend_from_slice(&((blk_len - 1) as u16).to_be_bytes());
+        let crc8 = selftest_crc8_flac(&out[f_start..]);
+        out.push(crc8);
+
+        let mut bw = MiniBw {
+            out: Vec::new(),
+            cur: 0,
+            used: 0,
+        };
+
+        for (ch_i, ch_vec) in [(&mid, 16u8), (&side, 17u8)].into_iter().enumerate() {
+            let (s_arr, sbps) = ch_vec;
+            if f_idx == 0 {
+                // Explicit Fixed order-2 subframe (0 | 001010 | 0 = 0x14) + Rice (k=7)
+                bw.push_bits(0b0_001010_0, 8);
+                bw.push_signed(s_arr[0], sbps);
+                bw.push_signed(s_arr[1], sbps);
+                bw.push_bits(0, 2); // Rice method 00
+                bw.push_bits(0, 4); // partition order 0
+                let k = 7u8;
+                bw.push_bits(k as u64, 4);
+                for i in 2..blk_len {
+                    let pred = 2 * s_arr[i - 1] - s_arr[i - 2];
+                    bw.push_rice(s_arr[i] - pred, k);
+                }
+            } else {
+                // Explicit LPC order-2 subframe (0 | 100001 | 0 = 0x42), qlp_prec=8 (code 7), qlp_shift=4, coeffs=[24, -8]
+                bw.push_bits(0b0_100001_0, 8);
+                bw.push_signed(s_arr[0], sbps);
+                bw.push_signed(s_arr[1], sbps);
+                bw.push_bits(7, 4); // qlp_prec = 8 bits
+                bw.push_signed(4, 5); // qlp_shift = 4
+                bw.push_signed(24, 8); // coeff[0] = +24
+                bw.push_signed(-8, 8); // coeff[1] = -8
+                bw.push_bits(0, 2); // Rice method 00
+                bw.push_bits(0, 4); // partition order 0
+                let k = if ch_i == 0 { 8u8 } else { 7u8 };
+                bw.push_bits(k as u64, 4);
+                for i in 2..blk_len {
+                    let pred = (24 * s_arr[i - 1] - 8 * s_arr[i - 2]) >> 4;
+                    bw.push_rice(s_arr[i] - pred, k);
+                }
+            }
+        }
+
+        bw.pad_byte();
+        out.extend_from_slice(&bw.out);
+        let crc16 = selftest_crc16_flac(&out[f_start..]);
+        out.extend_from_slice(&crc16.to_be_bytes());
+    }
+    out
+}
+
+/// Deterministic non-blocking `v78.0.0` self-test verifying:
+/// 1. `VideoStreamRing` `1920x1080` 8-slot circular frame reuse, zero heap leak, seek reset, and letterboxed `Framebuffer` blit,
+/// 2. Pure-Rust `#![no_std]` lossless `.flac` encode & Fixed-order-2/LPC Rice + Mid-Side stereo bit-exact decode (`"Sequoia Lossless"`),
+/// 3. Zero-disk native EBML Matroska `.mkv` (`V_MJPEG` + `A_PCM/INT/LIT`) demuxing and in-kernel playback.
+#[allow(dead_code)]
+pub fn media_hd_flac_v78_selftest() -> bool {
+    use crate::boot_info::FramebufferInfo;
+
+    // ------------------------------------------------------------------------
+    // (a) 1080p Full-HD Bounded 8-Slot Streaming Ring Buffer + Letterbox Blit
+    // ------------------------------------------------------------------------
+    if media::VideoStreamRing::budget_resolution_for_free_bytes(1920, 1080, 108 * 1024 * 1024)
+        != (1920, 1080)
+        || media::VideoStreamRing::budget_resolution_for_free_bytes(1920, 1080, 60 * 1024 * 1024)
+            != (1280, 720)
+        || media::VideoStreamRing::budget_resolution_for_free_bytes(1920, 1080, 16 * 1024 * 1024)
+            != (480, 270)
+    {
+        return false;
+    }
+
+    let heap_before = crate::mem::heap::stats().used_bytes;
+    let mut ring_ok = true;
+    {
+        let mut ring = media::VideoStreamRing::new(1920, 1080);
+        let (tw, th) = ring.target_resolution();
+        if tw < 480 || th < 270 || tw > media::STREAM_RING_MAX_W || th > media::STREAM_RING_MAX_H {
+            ring_ok = false;
+        } else {
+            let px_len = tw * th;
+            let mut src_frame = alloc::vec![0x001E_90FFu32; px_len];
+
+            // Fill all 8 slots (frames 0..8)
+            for fi in 0..media::STREAM_RING_SLOTS {
+                if !ring.push_packed_frame(&src_frame, tw, th, (fi as u32) * 33, 33) {
+                    ring_ok = false;
+                }
+            }
+            let warm_mem = ring.memory_bytes();
+            let warm_heap = crate::mem::heap::stats().used_bytes;
+            let mut warm_ptrs = [core::ptr::null(); media::STREAM_RING_SLOTS];
+            for (si, ptr_slot) in warm_ptrs.iter_mut().enumerate() {
+                *ptr_slot = ring.slot_buffer_ptr(si);
+                if ptr_slot.is_null() {
+                    ring_ok = false;
+                }
+            }
+            if ring.buffered_count() != media::STREAM_RING_SLOTS || warm_mem < px_len * 4 * media::STREAM_RING_SLOTS {
+                ring_ok = false;
+            }
+
+            // Push 4 frames while full (circular wrap-around overwrite: frames 8..12)
+            src_frame.fill(0x00E0_5830);
+            for fi in 8..12usize {
+                if !ring.push_packed_frame(&src_frame, tw, th, (fi as u32) * 33, 33) {
+                    ring_ok = false;
+                }
+            }
+            // Pop 4 frames (expecting oldest surviving frames 4..8) and push 4 more (frames 12..16 -> 16 total!)
+            for expected_fi in 4..8usize {
+                match ring.pop_next_frame() {
+                    Some(slot) if slot.pts_ms == (expected_fi as u32) * 33 => {}
+                    _ => ring_ok = false,
+                }
+            }
+            for fi in 12..16usize {
+                if !ring.push_packed_frame(&src_frame, tw, th, (fi as u32) * 33, 33) {
+                    ring_ok = false;
+                }
+            }
+
+            // Verify zero heap reallocation across all 8 wrap-around pushes
+            if ring.buffered_count() != media::STREAM_RING_SLOTS
+                || ring.memory_bytes() != warm_mem
+                || crate::mem::heap::stats().used_bytes != warm_heap
+                || ring.reused_slot_count() != 8
+                || ring.peak_resolution() != (tw, th)
+            {
+                ring_ok = false;
+            }
+            for (si, &wptr) in warm_ptrs.iter().enumerate() {
+                if ring.slot_buffer_ptr(si) != wptr {
+                    ring_ok = false;
+                }
+            }
+
+            // Pop frame #8 (color 0x00E0_5830) and blit letterboxed (16:9 -> 160x120 4:3 offscreen Framebuffer)
+            let fb_w = 160usize;
+            let fb_h = 120usize;
+            let mut vram = alloc::vec![0u32; fb_w * fb_h];
+            let fb_info = FramebufferInfo {
+                addr: vram.as_mut_ptr() as *mut u8,
+                width: fb_w,
+                height: fb_h,
+                pitch: fb_w * 4,
+                bpp: 32,
+                red_mask_size: 8,
+                red_mask_shift: 16,
+                green_mask_size: 8,
+                green_mask_shift: 8,
+                blue_mask_size: 8,
+                blue_mask_shift: 0,
+            };
+            let mut fb = Framebuffer::new(fb_info);
+            if let Some(slot) = ring.pop_next_frame() {
+                if slot.pts_ms != 8 * 33 {
+                    ring_ok = false;
+                }
+                media::blit_stream_frame_letterboxed(
+                    &mut fb,
+                    0,
+                    0,
+                    fb_w,
+                    fb_h,
+                    &slot.pixels_u32,
+                    slot.width,
+                    slot.height,
+                );
+            } else {
+                ring_ok = false;
+            }
+            let top_matte = fb.get_pixel(80, 3);
+            let bot_matte = fb.get_pixel(80, 116);
+            let mid_px = fb.get_pixel(80, 60);
+            if top_matte != Color::rgb(8, 10, 14)
+                || bot_matte != Color::rgb(8, 10, 14)
+                || mid_px != Color::rgb(0xE0, 0x58, 0x30)
+            {
+                ring_ok = false;
+            }
+
+            // Verify seek_to_ms resets queue while retaining warm slot buffers (zero realloc on post-seek push)
+            ring.seek_to_ms(2_500);
+            if ring.buffered_count() != 0
+                || ring.seek_base_ms() != 2_500
+                || ring.memory_bytes() != warm_mem
+                || !ring.push_packed_frame(&src_frame, tw, th, 2_500, 33)
+                || ring.reused_slot_count() != 9
+                || ring.pop_next_frame().map(|s| s.pts_ms) != Some(2_500)
+            {
+                ring_ok = false;
+            }
+        }
+    }
+    let heap_after = crate::mem::heap::stats().used_bytes;
+    if !ring_ok || heap_after != heap_before {
+        return false;
+    }
+
+    // ------------------------------------------------------------------------
+    // (b) Pure-Rust Lossless FLAC Encode & Fixed-2 / LPC / Mid-Side Decode
+    // ------------------------------------------------------------------------
+    // Pure-integer musical stereo chord waveform (256 stereo frames = 512 i16 samples)
+    let frames_n = 256usize;
+    let mut musical_pcm = Vec::with_capacity(frames_n * 2);
+    for i in 0..frames_n {
+        let p1 = ((i * 17) & 255) as i32 - 128;
+        let tri1 = (128 - p1.abs() * 2) * 84; // smooth triangle fundamental
+        let p2 = ((i * 29 + 40) & 255) as i32 - 128;
+        let tri2 = (128 - p2.abs() * 2) * 36; // harmonic fifth
+        let chorus = (((i * 11) & 63) as i32 - 32) * 18;
+        let env = 64 + ((i.min(255 - i)) as i32);
+        let left = (((tri1 + tri2) * env) / 160).clamp(-30_000, 30_000) as i16;
+        let right = (((tri1 + tri2 + chorus) * env) / 160).clamp(-30_000, 30_000) as i16;
+        musical_pcm.push(left);
+        musical_pcm.push(right);
+    }
+
+    let encoded_flac = media::encode_flac_lossless_16bit(
+        &musical_pcm,
+        44_100,
+        2,
+        "Sequoia Lossless",
+        "WMOS Studio",
+    );
+    if encoded_flac.len() < 42
+        || &encoded_flac[0..4] != b"fLaC"
+        || encoded_flac.len() >= musical_pcm.len() * 2
+    {
+        return false;
+    }
+
+    let enc_roundtrip_ok = match media::decode_media_bytes(
+        &encoded_flac,
+        "/home/wmos/Music/sequoia_lossless.flac",
+    ) {
+        Ok(DecodedMedia::Audio { probe, audio }) => {
+            probe.container == "FLAC"
+                && probe.codec == "FLAC"
+                && audio.sample_rate == 44_100
+                && audio.channels == 2
+                && audio.meta.title == "Sequoia Lossless"
+                && audio.meta.artist == "WMOS Studio"
+                && audio.samples == musical_pcm
+        }
+        _ => false,
+    };
+    if !enc_roundtrip_ok {
+        return false;
+    }
+
+    // Explicit synthetic Fixed-order-2 Rice + LPC-order-2 Rice + Mid-Side stereo FLAC verification
+    let synth_flac = build_synthetic_fixed2_lpc_midside_flac(&musical_pcm);
+    let synth_flac_ok = match media::decode_media_bytes(
+        &synth_flac,
+        "/home/wmos/Music/synth_fixed2_midside.flac",
+    ) {
+        Ok(DecodedMedia::Audio { probe, audio }) => {
+            probe.container == "FLAC"
+                && audio.sample_rate == 44_100
+                && audio.channels == 2
+                && audio.meta.title == "Sequoia Lossless"
+                && audio.meta.artist == "WMOS Studio"
+                && audio.samples == musical_pcm
+        }
+        _ => false,
+    };
+    if !synth_flac_ok {
+        return false;
+    }
+
+    // ------------------------------------------------------------------------
+    // (c) Zero-Disk Synthetic EBML Matroska `.mkv` (`V_MJPEG` + `A_PCM/INT/LIT`)
+    // ------------------------------------------------------------------------
+    let vid_w = 64usize;
+    let vid_h = 36usize;
+    let px0 = alloc::vec![Color::rgb(28, 116, 232); vid_w * vid_h];
+    let px1 = alloc::vec![Color::rgb(24, 188, 132); vid_w * vid_h];
+    let jpg0 = crate::gfx::jpeg::encode_jpeg_baseline(vid_w, vid_h, &px0);
+    let jpg1 = crate::gfx::jpeg::encode_jpeg_baseline(vid_w, vid_h, &px1);
+
+    let mut mkv_pcm_samples = Vec::with_capacity(128);
+    let mut mkv_pcm_bytes = Vec::with_capacity(256);
+    for i in 0..128i16 {
+        let s = (i - 64) * 320;
+        mkv_pcm_samples.push(s);
+        mkv_pcm_bytes.extend_from_slice(&s.to_le_bytes());
+    }
+
+    // EBML Header (0x1A45DFA3) with DocType = "matroska" (0x4282)
+    let mut ebml_hdr_body = Vec::new();
+    ebml_hdr_body.extend_from_slice(&ebml_test_elem(&[0x42, 0x86], &[1]));
+    ebml_hdr_body.extend_from_slice(&ebml_test_elem(&[0x42, 0xF7], &[1]));
+    ebml_hdr_body.extend_from_slice(&ebml_test_elem(&[0x42, 0x82], b"matroska"));
+    ebml_hdr_body.extend_from_slice(&ebml_test_elem(&[0x42, 0x87], &[4]));
+    let ebml_hdr = ebml_test_elem(&[0x1A, 0x45, 0xDF, 0xA3], &ebml_hdr_body);
+
+    // Segment Info (0x1549A966): TimestampScale = 1_000_000 (0x0F4240), Duration = 200 (IEEE-754 BE64 0x4069_0000_0000_0000)
+    let mut seg_info_body = Vec::new();
+    seg_info_body.extend_from_slice(&ebml_test_elem(&[0x2A, 0xD7, 0xB1], &[0x0F, 0x42, 0x40]));
+    seg_info_body.extend_from_slice(&ebml_test_elem(
+        &[0x44, 0x89],
+        &0x4069_0000_0000_0000u64.to_be_bytes(),
+    ));
+    let seg_info = ebml_test_elem(&[0x15, 0x49, 0xA9, 0x66], &seg_info_body);
+
+    // Track 1: Video V_MJPEG 64x36 @ 10 fps (DefaultDuration = 100_000_000 ns = 0x05F5_E100)
+    let mut v_sub = Vec::new();
+    v_sub.extend_from_slice(&ebml_test_elem(&[0xB0], &[vid_w as u8]));
+    v_sub.extend_from_slice(&ebml_test_elem(&[0xBA], &[vid_h as u8]));
+    let mut trk1_body = Vec::new();
+    trk1_body.extend_from_slice(&ebml_test_elem(&[0xD7], &[1]));
+    trk1_body.extend_from_slice(&ebml_test_elem(&[0x83], &[1]));
+    trk1_body.extend_from_slice(&ebml_test_elem(
+        &[0x23, 0xE3, 0x83],
+        &100_000_000u32.to_be_bytes(),
+    ));
+    trk1_body.extend_from_slice(&ebml_test_elem(&[0x86], b"V_MJPEG"));
+    trk1_body.extend_from_slice(&ebml_test_elem(&[0xE0], &v_sub));
+    let trk1 = ebml_test_elem(&[0xAE], &trk1_body);
+
+    // Track 2: Audio A_PCM/INT/LIT 44100 Hz (IEEE-754 BE64 0x40E5_8880_0000_0000), 2 ch, 16-bit
+    let mut a_sub = Vec::new();
+    a_sub.extend_from_slice(&ebml_test_elem(
+        &[0xB5],
+        &0x40E5_8880_0000_0000u64.to_be_bytes(),
+    ));
+    a_sub.extend_from_slice(&ebml_test_elem(&[0x9F], &[2]));
+    a_sub.extend_from_slice(&ebml_test_elem(&[0x62, 0x64], &[16]));
+    let mut trk2_body = Vec::new();
+    trk2_body.extend_from_slice(&ebml_test_elem(&[0xD7], &[2]));
+    trk2_body.extend_from_slice(&ebml_test_elem(&[0x83], &[2]));
+    trk2_body.extend_from_slice(&ebml_test_elem(&[0x86], b"A_PCM/INT/LIT"));
+    trk2_body.extend_from_slice(&ebml_test_elem(&[0xE1], &a_sub));
+    let trk2 = ebml_test_elem(&[0xAE], &trk2_body);
+
+    let mut tracks_body = Vec::new();
+    tracks_body.extend_from_slice(&trk1);
+    tracks_body.extend_from_slice(&trk2);
+    let tracks_elem = ebml_test_elem(&[0x16, 0x54, 0xAE, 0x6B], &tracks_body);
+
+    // Cluster (0x1F43B675) at Timestamp 0 with SimpleBlocks (0xA3) for Track 1 (V_MJPEG) & Track 2 (A_PCM/INT/LIT)
+    let make_simple_block = |track_no: u8, rel_ms: i16, payload: &[u8]| -> Vec<u8> {
+        let mut sb = Vec::with_capacity(4 + payload.len());
+        sb.push(0x80 | track_no);
+        sb.extend_from_slice(&rel_ms.to_be_bytes());
+        sb.push(0x80); // keyframe, no lacing
+        sb.extend_from_slice(payload);
+        ebml_test_elem(&[0xA3], &sb)
+    };
+    let mut cluster_body = Vec::new();
+    cluster_body.extend_from_slice(&ebml_test_elem(&[0xE7], &[0]));
+    cluster_body.extend_from_slice(&make_simple_block(1, 0, &jpg0));
+    cluster_body.extend_from_slice(&make_simple_block(2, 0, &mkv_pcm_bytes));
+    cluster_body.extend_from_slice(&make_simple_block(1, 100, &jpg1));
+    let cluster_elem = ebml_test_elem(&[0x1F, 0x43, 0xB6, 0x75], &cluster_body);
+
+    let mut seg_body = Vec::new();
+    seg_body.extend_from_slice(&seg_info);
+    seg_body.extend_from_slice(&tracks_elem);
+    seg_body.extend_from_slice(&cluster_elem);
+    let seg_elem = ebml_test_elem(&[0x18, 0x53, 0x80, 0x67], &seg_body);
+
+    let mut mkv_bytes = Vec::with_capacity(ebml_hdr.len() + seg_elem.len());
+    mkv_bytes.extend_from_slice(&ebml_hdr);
+    mkv_bytes.extend_from_slice(&seg_elem);
+
+    let Ok(parsed_ebml) = media::parse_ebml_media_tracks(&mkv_bytes) else {
+        return false;
+    };
+    if parsed_ebml.doc_type != "matroska"
+        || parsed_ebml.timestamp_scale_ns != 1_000_000
+        || parsed_ebml.duration_ms != 200
+        || parsed_ebml.tracks.len() != 2
+        || parsed_ebml.tracks[0].codec_id != "V_MJPEG"
+        || parsed_ebml.tracks[0].width != vid_w
+        || parsed_ebml.tracks[0].height != vid_h
+        || parsed_ebml.tracks[1].codec_id != "A_PCM/INT/LIT"
+        || parsed_ebml.tracks[1].sample_rate != 44_100
+        || parsed_ebml.tracks[1].channels != 2
+        || parsed_ebml.blocks.len() != 3
+    {
+        return false;
+    }
+
+    let ebml_decode_ok = match media::decode_media_bytes(&mkv_bytes, "/home/wmos/Videos/zerodisk_v78.mkv") {
+        Ok(DecodedMedia::Video {
+            probe,
+            width,
+            height,
+            frames,
+            audio: Some(aud),
+        }) => {
+            probe.container == "MKV"
+                && probe.codec == "MJPEG"
+                && probe.audio_codec == "PCM"
+                && width == vid_w
+                && height == vid_h
+                && frames.len() == 2
+                && aud.sample_rate == 44_100
+                && aud.channels == 2
+                && aud.samples == mkv_pcm_samples
+        }
+        _ => false,
+    };
+    if !ebml_decode_ok {
+        return false;
+    }
+
+    // Verify direct HD VideoStreamRing refill over EBML Matroska V_MJPEG blocks
+    let mut mkv_ring = media::VideoStreamRing::new(vid_w, vid_h);
+    let Ok(refill) = media::refill_video_stream_ring_bytes(&mkv_bytes, "mkv", &mut mkv_ring, 0, 8) else {
+        return false;
+    };
+    if refill.pushed != 2
+        || refill.total_frames != 2
+        || refill.src_width != vid_w
+        || refill.src_height != vid_h
+        || refill.fps != 10
+        || !parsed_ebml.blocks[0].keyframe
+        || mkv_ring.buffered_count() != 2
+    {
+        return false;
+    }
+
+    serial_println!(
+        "[wmos] media_hd_flac_v78 selftest ok ring_1080p=ok flac_lossless=ok ebml_zerodisk=ok"
     );
     true
 }

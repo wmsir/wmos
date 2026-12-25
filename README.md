@@ -1,6 +1,6 @@
-# WMOS (`v77.0.0` — Chrome-Authentic 2D Web Renderer + PNG RGBA, Out-of-the-Box 0-Disk Studio MP3/MP4 & Clean 4K/FHD Photo System) — Dual-Arch Universal Commercial OS
+# WMOS (`v78.0.0` — Wave 1 Next-Gen Browser WebP/SVG/GBK/SPA/HTML5 Media + Offline Chromium Builder & 1080p Streaming/FLAC/Realtek HDA A2DP Matrix) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v77.0.0` 专项打磨浏览器真实谷歌 Chrome 网页渲染、开箱内置 MP3/MP4 播放与全系统粗糙图片彻底清零**：网页正文彻底去除 `TLS 1.3 TOFU` 调试框与内联 `设为桌面壁纸` 杂项、改为地址栏锁弹窗与右键菜单，默认 `#FFFFFF` 白底视口 + PNG 8 位 RGBA 实时 Alpha 混合消除头像黑底框 + `<style>`/外链 CSS/水平导航栏/并排搜索表单/多列网格/表格 2D 排版；全部清除 `testsrc2`/`smptebars` 彩条并生成带立体声配乐的高清摄影 Ken Burns MP4 与多和弦 MP3，经 Limine 引导模块直载入 RAMFS 实现 0 盘 Live ISO 开箱即播；永久删除颗粒感 `cupertino_photo.png`/失真 `ocean_wave.gif`/320×180 `*.bmp`/`paint.bmp` 仅保留 6 张 4K/1080p 真实摄影母片；完整延续 `v76` Wave 3 实体机硬件、`v75` Wave 2 原生 ARM64、`v74` Wave 1 桌面套件、`v73` Studio UI、`v72` 353 条 Mac/Linux 命令行与 `WMOS-Launcher.apk v77.0.0`）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v78.0.0` 落地全栈补齐计划第一波（现代浏览器深度兼容 + 1080p 流式音视频与真机声卡矩阵）**：浏览器原生支持纯整数 `VP8L`/`VP8` WebP、内联 `<svg>`/`data:image/svg+xml` 矢量光栅化、9,098 字 `GBK/GB18030 → UTF-8` 自动转码、CSS `var(--*)`/`position: sticky`/`z-index`/伪类伪元素/阴影渐变、SPA `MutationObserver`/`IntersectionObserver`/`IndexedDB`/RFC 6455 `WebSocket`、HTML5 `<video>`/`<audio>` 网页内联播放器及 `wmos_build_chromium_vm.py` 离线 Linux Chromium MicroVM 构建器；多媒体升级 8 槽复用 `1920×1080` `VideoStreamRing` 低内存流式播放、零插件纯 Rust `.flac` 无损编解码、零盘 EBML `.mkv`/`.webm` 解析，以及 12 款 Realtek `ALC256..1220`/HDMI HDA EAPD 解静音矩阵 + 3.5mm `Jack Sense` 自动切换 + USB Audio/蓝牙 A2DP SBC 编码；完整继承 `v77` 干净白底 Chrome 2D 排版与 0 盘内置 MP3/MP4、`v76`–`v72` 全量桌面/ARM64/POSIX 特性与 `WMOS-Launcher.apk v78.0.0`）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -24,9 +24,15 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v77.0.0`：真实 Chrome 网页 2D 渲染、0 盘开箱内置 MP3/MP4 播放与全系统 4K/FHD 干净图库）
+## 核心特性（`v78.0.0`：现代浏览器 WebP/SVG/GBK/SPA/HTML5 深度兼容、1080p 流式环形缓冲/FLAC 与实体机 HDA/A2DP 音频矩阵）
 
-- **真实谷歌 Chrome 网页 2D 渲染、PNG 透明混合与界面净化（`v77.0.0` 新增，`kernel/src/gfx/{png,web_engine,browser}.rs`）**：
+- **现代浏览器深度兼容与离线真 Chromium 构建器（`v78.0.0` 新增，`kernel/src/gfx/{webp_gbk,svg,web_engine,browser}.rs`、`tools/wmos_build_chromium_vm.py`）**：
+  - **WebP、内联 SVG 与 GBK/GB18030 转码**：纯整数 RFC 9649 `VP8L` 无损 + RFC 6386 `VP8` 关键帧 WebP 解码、内联 `<svg>` 与 `data:image/svg+xml` 8 位直通 Alpha 光栅化、9,098 字 `GB2312/GBK/GB18030 → UTF-8` 自动检测转码。
+  - **Blink 级 CSS、SPA Web APIs 与 HTML5 音视频**：支持 CSS 变量 `var(--*)`、`position: sticky/fixed/absolute`、`z_index` 层叠、`:hover`/`:nth-child`/`::before`/`::after`、`box-shadow` 与渐变，内置 `MutationObserver`、`IntersectionObserver`、`IndexedDB`、RFC 6455 `WebSocket` 与 HTML5 `<video>`/`<audio>` 网页内联交互播放器，配套离线 Linux Chromium MicroVM 一键构建器。
+- **1080p 低内存流式视频、无损 FLAC 与 12 款真机 HDA 声卡/蓝牙 A2DP 矩阵（`v78.0.0` 新增，`kernel/src/gfx/{media,player}.rs`、`kernel/src/drivers/{audio,coreaudio}.rs`）**：
+  - 8 槽复用 `1920×1080` `VideoStreamRing` 低内存滑动窗口播放、零插件纯 Rust RFC 9639 `.flac` 无损音频编解码与零盘 EBML `.mkv`/`.webm` 容器解析；内置 Realtek `ALC256..1220`/Cirrus/Conexant/HDMI HDA EAPD 解静音矩阵、3.5mm `Jack Sense` 自动热切、USB Audio 1ms 同步分包与蓝牙 A2DP `0x9C` SBC 帧编码（新增 `h27_v78` 聚合自检）。
+
+- **真实谷歌 Chrome 网页 2D 渲染、PNG 透明混合与界面净化（`v77.0.0`，`kernel/src/gfx/{png,web_engine,browser}.rs`）**：
   - **彻底清除网页杂项与黑底伪影**：移除网页顶部 `TLS 1.3 TOFU` 调试框（改为点击地址栏安全锁弹出证书浮层）与每张 `<img>` 下方内联 `设为桌面壁纸` 按钮/原始 URL（改为右键图片上下文菜单）；升级 `png.rs` 完整保留 ColorType `0/2/3+tRNS/4/6` 8 位 Alpha 通道与盒式抗锯齿下采样，透明头像/图标在 `#FFFFFF` 白底网页实时 Alpha 混合零黑框。
   - **Chrome 级 2D CSS 排版**：外网页面默认 `#FFFFFF` 白底画布（自动继承页面 `body` 配色），解析 `<style>` 与外链 `<link rel="stylesheet">`，裁剪 `display: none`/隐藏节点，支持水平导航栏 `NavRow`、并排搜索表单 `FormRow`、行内混排 `RichLine`、多列卡片网格 `CardGrid`、HTML 表格、24 图并发缓存与 GZIP 自动解压（CI 新增 `chrome-preview.png` 网页渲染实拍验证）。
 - **开箱内置 MP3 音乐与高清电影 MP4 视频及 0 盘 Live ISO 支持（`v77.0.0` 新增，`boot/limine.conf`、`scripts/build-images.sh`、`kernel/src/gfx/{media,player}.rs`、`kernel/src/{main,installer}.rs`）**：

@@ -78,6 +78,307 @@ pub struct AudioInfo {
     pub sample_rate: u32,
 }
 
+/// Unsolicited HDA jack-sense tag programmed onto the 3.5mm headphone Pin Complex.
+#[allow(dead_code)]
+pub const HDA_UNSOL_JACK_TAG: u8 = 0x01;
+
+/// Hardware widget NIDs and EAPD/COEF quirk profile for bare-metal HDA codecs.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HdaCodecProfile {
+    pub vendor_device_id: u32,
+    pub name: &'static str,
+    pub dac_speaker_nid: u8,
+    pub dac_hp_nid: u8,
+    pub pin_speaker_nid: u8,
+    pub pin_hp_nid: u8,
+    pub needs_eapd: bool,
+    pub coef_init: bool,
+}
+
+/// Curated quirk matrix covering common laptop, desktop, HDMI/DP, and virtual HDA codecs.
+#[allow(dead_code)]
+pub const HDA_CODEC_MATRIX: &[HdaCodecProfile] = &[
+    HdaCodecProfile {
+        vendor_device_id: 0x10EC_0256,
+        name: "Realtek ALC256",
+        dac_speaker_nid: 0x02,
+        dac_hp_nid: 0x03,
+        pin_speaker_nid: 0x14,
+        pin_hp_nid: 0x21,
+        needs_eapd: true,
+        coef_init: true,
+    },
+    HdaCodecProfile {
+        vendor_device_id: 0x10EC_0269,
+        name: "Realtek ALC269",
+        dac_speaker_nid: 0x02,
+        dac_hp_nid: 0x03,
+        pin_speaker_nid: 0x14,
+        pin_hp_nid: 0x15,
+        needs_eapd: true,
+        coef_init: true,
+    },
+    HdaCodecProfile {
+        vendor_device_id: 0x10EC_0295,
+        name: "Realtek ALC295",
+        dac_speaker_nid: 0x02,
+        dac_hp_nid: 0x03,
+        pin_speaker_nid: 0x17,
+        pin_hp_nid: 0x21,
+        needs_eapd: true,
+        coef_init: true,
+    },
+    HdaCodecProfile {
+        vendor_device_id: 0x10EC_0285,
+        name: "Realtek ALC285",
+        dac_speaker_nid: 0x02,
+        dac_hp_nid: 0x03,
+        pin_speaker_nid: 0x17,
+        pin_hp_nid: 0x21,
+        needs_eapd: true,
+        coef_init: true,
+    },
+    HdaCodecProfile {
+        vendor_device_id: 0x10EC_0897,
+        name: "Realtek ALC897",
+        dac_speaker_nid: 0x02,
+        dac_hp_nid: 0x02,
+        pin_speaker_nid: 0x14,
+        pin_hp_nid: 0x1B,
+        needs_eapd: true,
+        coef_init: false,
+    },
+    HdaCodecProfile {
+        vendor_device_id: 0x10EC_1220,
+        name: "Realtek ALC1220",
+        dac_speaker_nid: 0x02,
+        dac_hp_nid: 0x02,
+        pin_speaker_nid: 0x14,
+        pin_hp_nid: 0x1B,
+        needs_eapd: true,
+        coef_init: false,
+    },
+    HdaCodecProfile {
+        vendor_device_id: 0x1013_8409,
+        name: "Cirrus Logic CS8409",
+        dac_speaker_nid: 0x02,
+        dac_hp_nid: 0x03,
+        pin_speaker_nid: 0x24,
+        pin_hp_nid: 0x2C,
+        needs_eapd: true,
+        coef_init: false,
+    },
+    HdaCodecProfile {
+        vendor_device_id: 0x14F1_510F,
+        name: "Conexant CX20751",
+        dac_speaker_nid: 0x10,
+        dac_hp_nid: 0x11,
+        pin_speaker_nid: 0x17,
+        pin_hp_nid: 0x16,
+        needs_eapd: true,
+        coef_init: false,
+    },
+    HdaCodecProfile {
+        vendor_device_id: 0x1AF4_0022,
+        name: "QEMU HDA Duplex",
+        dac_speaker_nid: 0x02,
+        dac_hp_nid: 0x02,
+        pin_speaker_nid: 0x03,
+        pin_hp_nid: 0x03,
+        needs_eapd: false,
+        coef_init: false,
+    },
+    HdaCodecProfile {
+        vendor_device_id: 0x1AF4_0010,
+        name: "QEMU HDA Output",
+        dac_speaker_nid: 0x02,
+        dac_hp_nid: 0x02,
+        pin_speaker_nid: 0x03,
+        pin_hp_nid: 0x03,
+        needs_eapd: false,
+        coef_init: false,
+    },
+    HdaCodecProfile {
+        vendor_device_id: 0x8086_280B,
+        name: "Intel HDMI/DP DisplayAudio",
+        dac_speaker_nid: 0x02,
+        dac_hp_nid: 0x02,
+        pin_speaker_nid: 0x05,
+        pin_hp_nid: 0x05,
+        needs_eapd: false,
+        coef_init: false,
+    },
+    HdaCodecProfile {
+        vendor_device_id: 0x1002_AA01,
+        name: "AMD HDMI DisplayAudio",
+        dac_speaker_nid: 0x02,
+        dac_hp_nid: 0x02,
+        pin_speaker_nid: 0x03,
+        pin_hp_nid: 0x03,
+        needs_eapd: false,
+        coef_init: false,
+    },
+];
+
+/// Encodes a 32-bit HDA CORB command word (`(cad << 28) | (nid << 20) | verb_payload`).
+#[allow(dead_code)]
+#[inline]
+pub const fn encode_hda_corb_verb(codec_addr: u8, nid: u8, verb_payload: u32) -> u32 {
+    (((codec_addr & 0x0F) as u32) << 28) | ((nid as u32) << 20) | (verb_payload & 0x000F_FFFF)
+}
+
+/// Looks up a known HDA codec quirk profile by 32-bit `vendor_device_id`.
+#[allow(dead_code)]
+pub fn lookup_hda_codec_profile(codec_id: u32) -> Option<HdaCodecProfile> {
+    HDA_CODEC_MATRIX
+        .iter()
+        .copied()
+        .find(|p| p.vendor_device_id == codec_id)
+}
+
+/// Builds the complete 32-bit HDA CORB verb sequence to wake AFG/DAC/Pin widgets to `D0`,
+/// apply Realtek COEF amp wakeups, enable EAPD, route speaker (`0x40 OUT_EN`) or headphones
+/// (`0xC0 OUT_EN|HP_EN` while muting unused speaker pin `0x00`), unmute output amplifiers
+/// (`0x3B07F`), and arm Unsolicited Jack-Sense Tag `0x01` (`0x70881`) on `pin_hp_nid`.
+#[allow(dead_code)]
+pub fn build_hda_unmute_verb_sequence(
+    codec_addr: u8,
+    profile: &HdaCodecProfile,
+    route_headphones: bool,
+) -> Vec<u32> {
+    let mut verbs = Vec::with_capacity(20);
+    let target_dac = if route_headphones {
+        profile.dac_hp_nid
+    } else {
+        profile.dac_speaker_nid
+    };
+    let target_pin = if route_headphones {
+        profile.pin_hp_nid
+    } else {
+        profile.pin_speaker_nid
+    };
+
+    // 1. Bring Audio Function Group (NID 0x01) to D0 power state (SET_POWER_STATE 0x705 0x00).
+    verbs.push(encode_hda_corb_verb(codec_addr, 0x01, 0x70500));
+
+    // 2. Optional Realtek vendor processing widget (NID 0x20) COEF power/amplifier init.
+    if profile.coef_init {
+        verbs.push(encode_hda_corb_verb(codec_addr, 0x20, 0x50010));
+        verbs.push(encode_hda_corb_verb(codec_addr, 0x20, 0x40720));
+    }
+
+    // 3. When routing to headphones on dual-pin codecs, mute unused speaker pin first.
+    if route_headphones
+        && profile.pin_speaker_nid != 0
+        && profile.pin_speaker_nid != target_pin
+    {
+        verbs.push(encode_hda_corb_verb(
+            codec_addr,
+            profile.pin_speaker_nid,
+            0x70700,
+        ));
+        verbs.push(encode_hda_corb_verb(
+            codec_addr,
+            profile.pin_speaker_nid,
+            0x3B080,
+        ));
+    }
+
+    // 4. Bring target DAC to D0, bind Stream Tag 1 Channel 0, 48 kHz 16-bit Stereo, and unmute 0dB.
+    verbs.push(encode_hda_corb_verb(codec_addr, target_dac, 0x70500));
+    verbs.push(encode_hda_corb_verb(codec_addr, target_dac, 0x70610));
+    verbs.push(encode_hda_corb_verb(codec_addr, target_dac, 0x20011));
+    verbs.push(encode_hda_corb_verb(codec_addr, target_dac, 0x3B07F));
+
+    // On dual-DAC laptops routed to headphones, keep primary DAC streaming while speaker pin is muted
+    // so headphone pins strapped to either internal mux index receive Stream Tag 1 PCM cleanly.
+    if route_headphones
+        && profile.dac_speaker_nid != 0
+        && profile.dac_speaker_nid != target_dac
+    {
+        verbs.push(encode_hda_corb_verb(
+            codec_addr,
+            profile.dac_speaker_nid,
+            0x70500,
+        ));
+        verbs.push(encode_hda_corb_verb(
+            codec_addr,
+            profile.dac_speaker_nid,
+            0x70610,
+        ));
+        verbs.push(encode_hda_corb_verb(
+            codec_addr,
+            profile.dac_speaker_nid,
+            0x20011,
+        ));
+        verbs.push(encode_hda_corb_verb(
+            codec_addr,
+            profile.dac_speaker_nid,
+            0x3B07F,
+        ));
+    }
+
+    // 5. Bring target Pin Complex to D0, enable EAPD if needed, set OUT_EN / HP_EN, and unmute 0dB.
+    verbs.push(encode_hda_corb_verb(codec_addr, target_pin, 0x70500));
+    if profile.needs_eapd {
+        verbs.push(encode_hda_corb_verb(codec_addr, target_pin, 0x70C02));
+    }
+    let pin_ctrl = if route_headphones { 0x707C0 } else { 0x70740 };
+    verbs.push(encode_hda_corb_verb(codec_addr, target_pin, pin_ctrl));
+    verbs.push(encode_hda_corb_verb(codec_addr, target_pin, 0x3B07F));
+
+    // 6. Keep dedicated headphone pin in D0 for jack-sense and arm Unsolicited Tag 0x01 (0x70881).
+    if !route_headphones && profile.pin_hp_nid != 0 && profile.pin_hp_nid != target_pin {
+        verbs.push(encode_hda_corb_verb(
+            codec_addr,
+            profile.pin_hp_nid,
+            0x70500,
+        ));
+        verbs.push(encode_hda_corb_verb(
+            codec_addr,
+            profile.pin_hp_nid,
+            0x70700,
+        ));
+    }
+    if profile.pin_hp_nid != 0 {
+        verbs.push(encode_hda_corb_verb(
+            codec_addr,
+            profile.pin_hp_nid,
+            0x70800 | 0x80 | (HDA_UNSOL_JACK_TAG as u32),
+        ));
+    }
+
+    verbs
+}
+
+/// Parses Bit 31 (`Presence Detect`) of an HDA `GET_PIN_SENSE` (`0xF09`) 32-bit response.
+#[allow(dead_code)]
+#[inline]
+pub const fn parse_hda_pin_sense(resp: u32) -> bool {
+    (resp & 0x8000_0000) != 0
+}
+
+/// Validates and decodes an HDA RIRB 64-bit Unsolicited Jack-Sense event (`rirb_ex` bit 4 = `Unsol`,
+/// `rirb_resp` bits `31:26` = 6-bit tag, bit 0 / bit 25 = jack presence state).
+#[allow(dead_code)]
+#[inline]
+pub const fn parse_hda_unsol_jack_event(
+    rirb_resp: u32,
+    rirb_ex: u32,
+    expected_tag: u8,
+) -> Option<bool> {
+    if (rirb_ex & 0x10) == 0 {
+        return None;
+    }
+    let tag = ((rirb_resp >> 26) & 0x3F) as u8;
+    if tag != (expected_tag & 0x3F) {
+        return None;
+    }
+    let plugged = (rirb_resp & 0x01) != 0 || (rirb_resp & (1 << 25)) != 0;
+    Some(plugged)
+}
+
 #[repr(C, align(16))]
 #[derive(Clone, Copy)]
 struct HdaBdlEntry {
@@ -92,6 +393,9 @@ struct HdaState {
     bdl_phys: u64,
     pcm_frames: [u64; PCM_FRAMES_PAGES],
     info: AudioInfo,
+    codec_addr: u8,
+    profile: Option<HdaCodecProfile>,
+    bus: Option<CorbRirb>,
 }
 
 struct AudioLock {
@@ -109,6 +413,7 @@ static AUDIO: AudioLock = AudioLock {
 static VOLUME: AtomicU8 = AtomicU8::new(75);
 static MUTED: AtomicBool = AtomicBool::new(false);
 static PLAY_COUNT: AtomicU64 = AtomicU64::new(0);
+static HEADPHONE_PLUGGED: AtomicBool = AtomicBool::new(false);
 
 struct Guard<'a> {
     lock: &'a AudioLock,
@@ -191,9 +496,30 @@ struct CorbRirb {
 }
 
 impl CorbRirb {
-    fn send_verb(&mut self, codec: u8, nid: u8, verb: u32, max_spins: usize) -> Option<u32> {
+    fn drain_unsol_events(&mut self) -> Option<bool> {
         let hhdm = vmm::hhdm_offset();
-        let cmd = ((codec as u32) << 28) | ((nid as u32) << 20) | (verb & 0x000F_FFFF);
+        let rirb = (self.rirb_phys + hhdm) as *const u64;
+        let mut latest_jack = None;
+        loop {
+            let hw_wp = (unsafe { r16(self.mmio + 0x58) } & 0xFF) as usize;
+            if hw_wp == self.rirb_rp {
+                break;
+            }
+            self.rirb_rp = (self.rirb_rp + 1) % self.rirb_entries;
+            fence(Ordering::Acquire);
+            let entry = unsafe { read_volatile(rirb.add(self.rirb_rp)) };
+            let resp = (entry & 0xFFFF_FFFF) as u32;
+            let ex = (entry >> 32) as u32;
+            if let Some(plugged) = parse_hda_unsol_jack_event(resp, ex, HDA_UNSOL_JACK_TAG) {
+                HEADPHONE_PLUGGED.store(plugged, Ordering::Release);
+                latest_jack = Some(plugged);
+            }
+        }
+        latest_jack
+    }
+
+    fn send_raw_cmd(&mut self, cmd: u32, max_spins: usize) -> Option<u32> {
+        let hhdm = vmm::hhdm_offset();
         self.corb_wp = (self.corb_wp + 1) % self.corb_entries;
         let corb = (self.corb_phys + hhdm) as *mut u32;
         unsafe {
@@ -209,13 +535,26 @@ impl CorbRirb {
                 self.rirb_rp = (self.rirb_rp + 1) % self.rirb_entries;
                 fence(Ordering::Acquire);
                 let entry = unsafe { read_volatile(rirb.add(self.rirb_rp)) };
-                return Some((entry & 0xFFFF_FFFF) as u32);
+                let resp = (entry & 0xFFFF_FFFF) as u32;
+                let ex = (entry >> 32) as u32;
+                if (ex & 0x10) != 0 {
+                    if let Some(plugged) = parse_hda_unsol_jack_event(resp, ex, HDA_UNSOL_JACK_TAG)
+                    {
+                        HEADPHONE_PLUGGED.store(plugged, Ordering::Release);
+                    }
+                    continue;
+                }
+                return Some(resp);
             }
             core::hint::spin_loop();
         }
         // Keep RIRB read pointer synced if codec silently ignored an optional SET verb
         self.rirb_rp = (unsafe { r16(self.mmio + 0x58) } & 0xFF) as usize;
         None
+    }
+
+    fn send_verb(&mut self, codec: u8, nid: u8, verb: u32, max_spins: usize) -> Option<u32> {
+        self.send_raw_cmd(encode_hda_corb_verb(codec, nid, verb), max_spins)
     }
 }
 
@@ -268,6 +607,11 @@ fn init_intel_hda(dev: &pci::PciDevice) -> Option<HdaState> {
     }
     if !ready {
         return None;
+    }
+    // Enable GCTL.UNSOL (Bit 8) alongside CRST (Bit 0) for unsolicited jack-sense RIRB events.
+    unsafe {
+        let gctl = r32(mmio + 0x08);
+        w32(mmio + 0x08, gctl | (1 << 8));
     }
 
     // Brief settle window for codecs to report in STATESTS (0x0E)
@@ -364,46 +708,74 @@ fn init_intel_hda(dev: &pci::PciDevice) -> Option<HdaState> {
         rirb_rp: 0,
     };
 
-    // 3. Query Codec Vendor ID and discover AFG + DAC + Output Pin
+    // 3. Query Codec Vendor ID and apply matched HDA Codec Quirk Profile (or generic widget scan)
     let codec_id = bus.send_verb(codec_addr, 0, 0xF0000, 30_000).unwrap_or(0);
+    let matched_profile = lookup_hda_codec_profile(codec_id);
     let mut dac_nid: u8 = 2;
     let mut pin_nid: u8 = 3;
 
-    if let Some(root_nodes) = bus.send_verb(codec_addr, 0, 0xF0004, 30_000) {
-        let start_fg = ((root_nodes >> 16) & 0xFF) as u8;
-        let count_fg = (root_nodes & 0xFF) as u8;
-        let afg_nid = if count_fg > 0 { start_fg } else { 1 };
-        let _ = bus.send_verb(codec_addr, afg_nid, 0x70500, 1_500); // D0 power state
+    if let Some(profile) = matched_profile {
+        let has_dedicated_hp =
+            profile.pin_hp_nid != 0 && profile.pin_hp_nid != profile.pin_speaker_nid;
+        let hp_plugged = if has_dedicated_hp {
+            let _ = bus.send_verb(codec_addr, profile.pin_hp_nid, 0x70900, 1_500);
+            bus.send_verb(codec_addr, profile.pin_hp_nid, 0xF0900, 5_000)
+                .map_or(false, parse_hda_pin_sense)
+        } else {
+            false
+        };
+        HEADPHONE_PLUGGED.store(hp_plugged, Ordering::Release);
+        dac_nid = if hp_plugged {
+            profile.dac_hp_nid
+        } else {
+            profile.dac_speaker_nid
+        };
+        pin_nid = if hp_plugged {
+            profile.pin_hp_nid
+        } else {
+            profile.pin_speaker_nid
+        };
+        let verbs = build_hda_unmute_verb_sequence(codec_addr, &profile, hp_plugged);
+        for cmd in verbs {
+            let _ = bus.send_raw_cmd(cmd, 2_500);
+        }
+    } else {
+        if let Some(root_nodes) = bus.send_verb(codec_addr, 0, 0xF0004, 30_000) {
+            let start_fg = ((root_nodes >> 16) & 0xFF) as u8;
+            let count_fg = (root_nodes & 0xFF) as u8;
+            let afg_nid = if count_fg > 0 { start_fg } else { 1 };
+            let _ = bus.send_verb(codec_addr, afg_nid, 0x70500, 1_500); // D0 power state
 
-        if let Some(sub) = bus.send_verb(codec_addr, afg_nid, 0xF0004, 30_000) {
-            let w_start = ((sub >> 16) & 0xFF) as u8;
-            let w_cnt = ((sub & 0xFF) as u8).min(32);
-            let mut found_dac = false;
-            let mut found_pin = false;
-            for n in w_start..w_start.saturating_add(w_cnt) {
-                if let Some(caps) = bus.send_verb(codec_addr, n, 0xF0009, 10_000) {
-                    let wtype = (caps >> 20) & 0xF;
-                    if wtype == 0 && !found_dac {
-                        dac_nid = n;
-                        found_dac = true;
-                    } else if wtype == 4 && !found_pin {
-                        pin_nid = n;
-                        found_pin = true;
+            if let Some(sub) = bus.send_verb(codec_addr, afg_nid, 0xF0004, 30_000) {
+                let w_start = ((sub >> 16) & 0xFF) as u8;
+                let w_cnt = ((sub & 0xFF) as u8).min(32);
+                let mut found_dac = false;
+                let mut found_pin = false;
+                for n in w_start..w_start.saturating_add(w_cnt) {
+                    if let Some(caps) = bus.send_verb(codec_addr, n, 0xF0009, 10_000) {
+                        let wtype = (caps >> 20) & 0xF;
+                        if wtype == 0 && !found_dac {
+                            dac_nid = n;
+                            found_dac = true;
+                        } else if wtype == 4 && !found_pin {
+                            pin_nid = n;
+                            found_pin = true;
+                        }
                     }
                 }
             }
         }
-    }
 
-    // Configure DAC & Output Pin for Stream Tag 1, 48 kHz 16-bit Stereo (short timeout for optional SET verbs)
-    let _ = bus.send_verb(codec_addr, dac_nid, 0x70500, 1_500); // Power D0
-    let _ = bus.send_verb(codec_addr, dac_nid, 0x70610, 5_000); // Stream 1, Channel 0
-    let _ = bus.send_verb(codec_addr, dac_nid, 0x20011, 5_000); // 48 kHz 16-bit 2ch
-    let _ = bus.send_verb(codec_addr, dac_nid, 0x3B04A, 5_000); // Unmute DAC output amp
-    let _ = bus.send_verb(codec_addr, pin_nid, 0x70500, 1_500); // Power D0
-    let _ = bus.send_verb(codec_addr, pin_nid, 0x70740, 1_500); // Pin Widget Ctrl: OUT_EN
-    let _ = bus.send_verb(codec_addr, pin_nid, 0x70C02, 1_500); // EAPD Enable
-    let _ = bus.send_verb(codec_addr, pin_nid, 0x3B04A, 5_000); // Unmute Pin output amp
+        // Configure DAC & Output Pin for Stream Tag 1, 48 kHz 16-bit Stereo (short timeout for optional SET verbs)
+        let _ = bus.send_verb(codec_addr, dac_nid, 0x70500, 1_500); // Power D0
+        let _ = bus.send_verb(codec_addr, dac_nid, 0x70610, 5_000); // Stream 1, Channel 0
+        let _ = bus.send_verb(codec_addr, dac_nid, 0x20011, 5_000); // 48 kHz 16-bit 2ch
+        let _ = bus.send_verb(codec_addr, dac_nid, 0x3B04A, 5_000); // Unmute DAC output amp
+        let _ = bus.send_verb(codec_addr, pin_nid, 0x70500, 1_500); // Power D0
+        let _ = bus.send_verb(codec_addr, pin_nid, 0x70740, 1_500); // Pin Widget Ctrl: OUT_EN
+        let _ = bus.send_verb(codec_addr, pin_nid, 0x70C02, 1_500); // EAPD Enable
+        let _ = bus.send_verb(codec_addr, pin_nid, 0x3B04A, 5_000); // Unmute Pin output amp
+    }
 
     // 4. Allocate BDL and 4 contiguous-in-BDL 4 KiB PCM DMA pages
     let bdl_phys = alloc_zero_frame()?;
@@ -440,6 +812,9 @@ fn init_intel_hda(dev: &pci::PciDevice) -> Option<HdaState> {
             out_streams: num_oss as u8,
             sample_rate: 48_000,
         },
+        codec_addr,
+        profile: matched_profile,
+        bus: Some(bus),
     })
 }
 
@@ -478,10 +853,75 @@ pub fn init() -> Option<AudioInfo> {
             bdl_phys,
             pcm_frames,
             info,
+            codec_addr: 0,
+            profile: None,
+            bus: None,
         });
         return Some(info);
     }
     None
+}
+
+/// Returns whether a 3.5mm headphone jack is currently detected as plugged in.
+#[allow(dead_code)]
+#[inline]
+pub fn is_headphone_jack_plugged() -> bool {
+    HEADPHONE_PLUGGED.load(Ordering::Acquire)
+}
+
+/// Updates or polls the live 3.5mm headphone jack-sense state machine.
+///
+/// When `override_sense` is `Some(pin_sense_resp)`, decodes Bit 31 (`Presence Detect`)
+/// deterministically without MMIO spin waits. When `None`, drains unsolicited RIRB jack events
+/// and polls `GET_PIN_SENSE` (`0xF09`) on dual-pin HDA hardware, dynamically reprogramming the
+/// codec speaker/headphone EAPD & amplifier CORB verbs upon state transitions.
+#[allow(dead_code)]
+pub fn simulate_or_poll_jack_sense(override_sense: Option<u32>) -> bool {
+    if let Some(resp) = override_sense {
+        let plugged = parse_hda_pin_sense(resp);
+        HEADPHONE_PLUGGED.store(plugged, Ordering::Release);
+        return plugged;
+    }
+
+    let mut g = Guard::acquire(&AUDIO);
+    let Some(st) = g.inner_mut().as_mut() else {
+        return HEADPHONE_PLUGGED.load(Ordering::Acquire);
+    };
+    if st.info.backend != AudioBackend::IntelHda {
+        return HEADPHONE_PLUGGED.load(Ordering::Acquire);
+    }
+    let (Some(profile), Some(bus)) = (st.profile, st.bus.as_mut()) else {
+        return HEADPHONE_PLUGGED.load(Ordering::Acquire);
+    };
+    let has_dedicated_hp =
+        profile.pin_hp_nid != 0 && profile.pin_hp_nid != profile.pin_speaker_nid;
+    if !has_dedicated_hp {
+        return HEADPHONE_PLUGGED.load(Ordering::Acquire);
+    }
+
+    let prev = HEADPHONE_PLUGGED.load(Ordering::Acquire);
+    let mut plugged = bus.drain_unsol_events().unwrap_or(prev);
+    if let Some(resp) = bus.send_verb(st.codec_addr, profile.pin_hp_nid, 0xF0900, 2_000) {
+        plugged = parse_hda_pin_sense(resp);
+        HEADPHONE_PLUGGED.store(plugged, Ordering::Release);
+    }
+    if plugged != prev {
+        let verbs = build_hda_unmute_verb_sequence(st.codec_addr, &profile, plugged);
+        for cmd in verbs {
+            let _ = bus.send_raw_cmd(cmd, 2_000);
+        }
+        st.info.dac_nid = if plugged {
+            profile.dac_hp_nid
+        } else {
+            profile.dac_speaker_nid
+        };
+        st.info.pin_nid = if plugged {
+            profile.pin_hp_nid
+        } else {
+            profile.pin_speaker_nid
+        };
+    }
+    plugged
 }
 
 /// Returns active audio controller metadata, if detected.
@@ -1321,4 +1761,10 @@ pub fn stream_live_bars(out: &mut [u8; 48]) -> bool {
         *slot = ((peak * 100) / 32767).clamp(6, 100) as u8;
     }
     true
+}
+
+/// Runs the deterministic v78.0.0 HDA Codec Matrix, Jack-Sense, UAC, and Bluetooth A2DP SBC self-test.
+#[allow(dead_code)]
+pub fn hda_codec_a2dp_v78_selftest() -> bool {
+    crate::drivers::coreaudio::hda_codec_a2dp_v78_selftest()
 }

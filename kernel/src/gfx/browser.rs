@@ -10,10 +10,12 @@ use crate::fs;
 use crate::gfx::clipboard;
 use crate::gfx::color::{self, Color, ThemePalette};
 use crate::gfx::fb::Framebuffer;
-use crate::gfx::{i18n, png, ttf};
+use crate::gfx::{i18n, png, svg, ttf, webp_gbk};
 use crate::gfx::ui::{BORDER_W, Window};
 use crate::gfx::wallpaper;
-use crate::gfx::web_engine::{self, BrowserCssEngine, SpaComplexityReport, WebStorageStore};
+use crate::gfx::web_engine::{
+    self, BrowserCssEngine, BrowserCssProps, CssPositionMode, SpaComplexityReport, WebStorageStore,
+};
 use crate::net::{self, httpd, tcp, tls};
 
 const MAX_TABS: usize = 6;
@@ -27,6 +29,7 @@ const TAB_BAR_H: usize = 28;
 const NAV_BAR_H: usize = 32;
 const BOOKMARK_BAR_H: usize = 22;
 const FIND_BAR_H: usize = 26;
+const LINUX_FALLBACK_BAR_H: usize = 28;
 const SPA_BANNER_H: usize = 30;
 const CHROME_TOP_H: usize = TAB_BAR_H + NAV_BAR_H + BOOKMARK_BAR_H;
 const LINE_SCROLL_PX: usize = 18;
@@ -97,6 +100,8 @@ pub struct GridCard {
     pub bg: Option<Color>,
     pub fg: Option<Color>,
     pub border: Option<Color>,
+    pub shadow: bool,
+    pub gradient: Option<(Color, Color, bool)>,
 }
 
 #[derive(Clone)]
@@ -117,7 +122,15 @@ pub enum PageBlock {
         source: String,
     },
     InfoBanner { title: String, body: String, action_url: Option<String> },
-    StyledCard { title: String, body: String, bg: Color, fg: Color, accent: Color },
+    StyledCard {
+        title: String,
+        body: String,
+        bg: Color,
+        fg: Color,
+        accent: Color,
+        shadow: bool,
+        gradient: Option<(Color, Color, bool)>,
+    },
     FormInput {
         id: String,
         name: String,
@@ -137,6 +150,9 @@ pub enum PageBlock {
         bg: Option<Color>,
         fg: Option<Color>,
         border: Option<Color>,
+        sticky: bool,
+        shadow: bool,
+        gradient: Option<(Color, Color, bool)>,
     },
     FormRow {
         id: String,
@@ -160,6 +176,13 @@ pub enum PageBlock {
     Table {
         headers: Vec<String>,
         rows: Vec<Vec<String>>,
+    },
+    MediaEmbed {
+        is_video: bool,
+        src: String,
+        title: String,
+        playing: bool,
+        progress_pct: u8,
     },
 }
 
@@ -313,6 +336,7 @@ enum ClickTarget {
     ToggleLinuxChrome,
     OpenSpaInLinuxChrome,
     DismissSpaBanner,
+    DismissLinuxFallback,
     StartLinuxMicroVm,
     StopLinuxMicroVm,
     CycleMicroVmRam,
@@ -327,6 +351,8 @@ enum ClickTarget {
     OpenFile(String),
     FocusInput(usize),
     ClickButton(usize),
+    ToggleMediaEmbed(usize),
+    ScrubMediaEmbed(usize, u8),
     ToggleTlsPopover,
     ConsumeTlsPopover,
     ImageCtxSetWallpaper(usize),
@@ -477,6 +503,7 @@ pub struct BrowserApp {
     global_history: Vec<(String, String, u8, u8)>,
     closed_tabs: Vec<String>,
     linux_chrome_mode: bool,
+    linux_fallback_banner: Option<String>,
     last_linux_mouse: Option<(i32, i32)>,
     last_linux_frame_seq: u32,
     find_open: bool,
@@ -519,6 +546,7 @@ impl BrowserApp {
             global_history: Vec::new(),
             closed_tabs: Vec::new(),
             linux_chrome_mode: false,
+            linux_fallback_banner: None,
             last_linux_mouse: None,
             last_linux_frame_seq: 0,
             find_open: false,
@@ -728,25 +756,45 @@ impl BrowserApp {
     }
 
     pub fn open_linux_chrome_mode(&mut self, url: Option<&str>) {
+        let target = url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("https://qq.com/");
+        let snap = crate::arch::chrome_microvm::status_snapshot();
+        let has_hw_virt = snap.caps.backend != crate::arch::vmx_hw::HwVirtBackend::None;
+        let has_linux_disk = snap.assets.has_kernel();
+        if !has_hw_virt || !has_linux_disk {
+            self.linux_chrome_mode = false;
+            let msg = if !has_hw_virt && !has_linux_disk {
+                i18n::tr(
+                    "VT-x/AMD-V & wmos-chromium-vm.img missing — Native 2D Chrome active (run: python tools/wmos_build_chromium_vm.py --build)",
+                    "未检测到 VT-x/AMD-V 与 wmos-chromium-vm.img — 已保持原生 2D Chrome 运行 (构建: python tools/wmos_build_chromium_vm.py --build)",
+                )
+            } else if !has_hw_virt {
+                i18n::tr(
+                    "Hardware VT-x/AMD-V disabled — Native 2D Chrome active (enable VT-x/SVM & attach wmos-chromium-vm.img via python tools/wmos_build_chromium_vm.py)",
+                    "硬件 VT-x/AMD-V 未开启 — 已保持原生 2D Chrome 运行 (请开启 VT-x/SVM 并用 python tools/wmos_build_chromium_vm.py 构建镜像)",
+                )
+            } else {
+                i18n::tr(
+                    "wmos-chromium-vm.img not mounted (/disk/linux/) — Native 2D Chrome active (run: python tools/wmos_build_chromium_vm.py --build)",
+                    "未挂载 wmos-chromium-vm.img (/disk/linux/) — 已保持原生 2D Chrome 运行 (请运行 python tools/wmos_build_chromium_vm.py --build)",
+                )
+            };
+            self.linux_fallback_banner = Some(String::from(msg));
+            return;
+        }
+        self.linux_fallback_banner = None;
         self.linux_chrome_mode = true;
         self.omnibox_focused = false;
         self.omnibox_selected = false;
         self.find_focused = false;
         self.focused_input_block = None;
-        let target = url
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("https://qq.com/");
         self.omnibox = String::from(target);
         self.omnibox_cursor = self.omnibox.len();
-        let snap = crate::arch::chrome_microvm::status_snapshot();
         if snap.frame_seq == 0 {
-            if snap.assets.has_kernel() {
-                if !snap.session_running {
-                    let _ = crate::arch::chrome_microvm::start_session(None);
-                }
-            } else {
-                let _ = crate::arch::chrome_microvm::run_hw_microvm_chrome_demo(target);
+            if !snap.session_running {
+                let _ = crate::arch::chrome_microvm::start_session(None);
             }
         } else {
             let _ = crate::arch::chrome_microvm::navigate_url(target);
@@ -1014,6 +1062,8 @@ impl BrowserApp {
                 bg: Color::rgb(18, 52, 42),
                 fg: Color::rgb(220, 252, 231),
                 accent: Color::rgb(52, 211, 153),
+                shadow: false,
+                gradient: None,
             });
         }
         Ok(out)
@@ -1497,6 +1547,10 @@ impl BrowserApp {
                 }
                 if self.reader_popover_open {
                     self.reader_popover_open = false;
+                    return true;
+                }
+                if self.linux_fallback_banner.is_some() {
+                    self.linux_fallback_banner = None;
                     return true;
                 }
                 if self.find_open {
@@ -2142,16 +2196,19 @@ impl BrowserApp {
                 (true, BrowserAction::None)
             }
             ClickTarget::ToggleLinuxChrome => {
-                self.linux_chrome_mode = !self.linux_chrome_mode;
                 if self.linux_chrome_mode {
+                    self.linux_chrome_mode = false;
+                    self.linux_fallback_banner = None;
+                    self.sync_omnibox_from_active();
+                } else if self.linux_fallback_banner.is_some() {
+                    self.linux_fallback_banner = None;
+                } else {
                     let url = if self.omnibox.trim().is_empty() || self.omnibox.starts_with("chrome://") {
                         String::from("https://qq.com/")
                     } else {
                         self.omnibox.clone()
                     };
                     self.open_linux_chrome_mode(Some(&url));
-                } else {
-                    self.sync_omnibox_from_active();
                 }
                 (true, BrowserAction::None)
             }
@@ -2169,6 +2226,10 @@ impl BrowserApp {
                 if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                     tab.spa_banner_dismissed = true;
                 }
+                (true, BrowserAction::None)
+            }
+            ClickTarget::DismissLinuxFallback => {
+                self.linux_fallback_banner = None;
                 (true, BrowserAction::None)
             }
             ClickTarget::StartLinuxMicroVm => {
@@ -2267,6 +2328,48 @@ impl BrowserApp {
                 self.omnibox_selected = false;
                 self.find_focused = false;
                 let _ = self.trigger_button(Some(bidx));
+                (true, BrowserAction::None)
+            }
+            ClickTarget::ToggleMediaEmbed(bidx) => {
+                self.omnibox_focused = false;
+                self.omnibox_selected = false;
+                self.find_focused = false;
+                let mut started_video: Option<bool> = None;
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    if let Some(PageBlock::MediaEmbed {
+                        is_video,
+                        playing,
+                        progress_pct,
+                        ..
+                    }) = tab.blocks.get_mut(bidx)
+                    {
+                        *playing = !*playing;
+                        if *playing {
+                            if *progress_pct == 0 || *progress_pct >= 100 {
+                                *progress_pct = 25;
+                            }
+                            started_video = Some(*is_video);
+                        }
+                    }
+                }
+                if let Some(is_vid) = started_video {
+                    if pit::ticks() > 0 {
+                        trigger_inline_media_chime(is_vid);
+                    }
+                }
+                (true, BrowserAction::None)
+            }
+            ClickTarget::ScrubMediaEmbed(bidx, pct) => {
+                self.omnibox_focused = false;
+                self.omnibox_selected = false;
+                self.find_focused = false;
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    if let Some(PageBlock::MediaEmbed { progress_pct, .. }) =
+                        tab.blocks.get_mut(bidx)
+                    {
+                        *progress_pct = pct.min(100);
+                    }
+                }
                 (true, BrowserAction::None)
             }
             ClickTarget::ToggleTlsPopover => {
@@ -3331,12 +3434,15 @@ impl BrowserApp {
         let linux_bg = if self.linux_chrome_mode {
             let base = Color::rgb(16, 185, 129);
             if linux_hov { base.lighten(18) } else { base }
+        } else if self.linux_fallback_banner.is_some() {
+            let base = Color::rgb(217, 119, 6);
+            if linux_hov { base.lighten(18) } else { base }
         } else if linux_hov {
             nav_btn_hov
         } else {
             nav_btn_bg
         };
-        let linux_fg = if self.linux_chrome_mode {
+        let linux_fg = if self.linux_chrome_mode || self.linux_fallback_banner.is_some() {
             color::WHITE
         } else {
             chrome_text
@@ -3590,6 +3696,76 @@ impl BrowserApp {
             }
             fb.draw_hline(ox, fy + FIND_BAR_H - 1, cw, hairline);
             top_h += FIND_BAR_H;
+        }
+
+        // 3b-2. Graceful Hardware VT-x / wmos-chromium-vm.img Fallback Status Pill
+        // Keeps the upgraded native 2D Chrome engine active while guiding offline image setup.
+        if !self.linux_chrome_mode && ch >= top_h + LINUX_FALLBACK_BAR_H + 24 {
+            if let Some(fb_msg) = self.linux_fallback_banner.clone() {
+                let ly = oy + top_h;
+                let bar_bg = if is_light {
+                    Color::rgb(255, 251, 235)
+                } else {
+                    Color::rgb(32, 26, 18)
+                };
+                let pill_tint = if is_light {
+                    Color::rgb(254, 243, 199)
+                } else {
+                    Color::rgb(64, 44, 18)
+                };
+                let bdr_col = if is_light {
+                    Color::rgb(245, 158, 11)
+                } else {
+                    Color::rgb(217, 119, 6)
+                };
+                let txt_col = if is_light {
+                    Color::rgb(120, 53, 15)
+                } else {
+                    Color::rgb(254, 243, 199)
+                };
+                fb.fill_rect(ox, ly, cw, LINUX_FALLBACK_BAR_H, bar_bg);
+                let px = ox + 6;
+                let py = ly + 3;
+                let pw = cw.saturating_sub(12);
+                let ph = LINUX_FALLBACK_BAR_H.saturating_sub(6);
+                if pw >= 80 {
+                    fb.fill_rounded_rect_alpha(px, py, pw, ph, 8, pill_tint, 232);
+                    fb.draw_rounded_rect_outline_alpha(px, py, pw, ph, 8, bdr_col, 185);
+                    fb.draw_circle_aa_alpha(
+                        (px + 12) as isize * 2,
+                        (py + ph / 2) as isize * 2,
+                        7,
+                        bdr_col,
+                        245,
+                    );
+                    let close_w = 18usize;
+                    let close_x = px + pw.saturating_sub(close_w + 5);
+                    let close_y = py + 2;
+                    let close_h = ph.saturating_sub(4);
+                    let close_hov = self.hover_target == Some(ClickTarget::DismissLinuxFallback);
+                    if close_hov {
+                        fb.fill_rounded_rect_alpha(close_x, close_y, close_w, close_h, 5, bdr_col, 70);
+                    }
+                    let cx = (close_x + close_w / 2) as i64;
+                    let cy = (close_y + close_h / 2) as i64;
+                    fb.draw_line_aa(cx - 3, cy - 3, cx + 3, cy + 3, 10, txt_col, 220);
+                    fb.draw_line_aa(cx + 3, cy - 3, cx - 3, cy + 3, 10, txt_col, 220);
+                    self.click_regions.push(ClickRegion {
+                        x: close_x,
+                        y: close_y,
+                        w: close_w,
+                        h: close_h,
+                        target: ClickTarget::DismissLinuxFallback,
+                    });
+                    let msg_x = px + 22;
+                    let msg_w = close_x.saturating_sub(msg_x + 6);
+                    if msg_w >= 32 {
+                        draw_ttf_vcenter(fb, msg_x, py, ph, msg_w, &fb_msg, 11, txt_col);
+                    }
+                }
+                fb.draw_hline(ox, ly + LINUX_FALLBACK_BAR_H - 1, cw, hairline);
+                top_h += LINUX_FALLBACK_BAR_H;
+            }
         }
 
         // 3c. Optional Heavy-SPA Translucent Apple MicroVM Handoff Banner
@@ -4720,7 +4896,10 @@ impl BrowserApp {
                 fb,
                 card_x + 16,
                 card_y + 64,
-                i18n::tr("2. Build disk with tools/wmos_build_linux_chrome_disk.sh", "2. 运行 tools/wmos_build_linux_chrome_disk.sh 构建离线镜像"),
+                i18n::tr(
+                    "2. Build offline image: python tools/wmos_build_chromium_vm.py --build",
+                    "2. 运行 python tools/wmos_build_chromium_vm.py --build 构建 wmos-chromium-vm.img",
+                ),
                 12,
                 text_muted,
                 card_w.saturating_sub(32),
@@ -4729,7 +4908,10 @@ impl BrowserApp {
                 fb,
                 card_x + 16,
                 card_y + 86,
-                i18n::tr("3. Copy vmlinuz + initramfs.cpio.gz + chrome-rootfs.ext4 to /disk/linux/", "3. 将 vmlinuz + initramfs.cpio.gz + chrome-rootfs.ext4 放入 /disk/linux/"),
+                i18n::tr(
+                    "3. Attach dist/wmos-chromium-vm.img or copy assets to /disk/linux/",
+                    "3. 挂载 dist/wmos-chromium-vm.img 或将 vmlinuz + initramfs 放入 /disk/linux/",
+                ),
                 12,
                 text_muted,
                 card_w.saturating_sub(32),
@@ -4740,8 +4922,8 @@ impl BrowserApp {
             fb.fill_rect(vp_x, fy, vp_w, footer_h, strip_bg);
             fb.draw_hline(vp_x, fy, vp_w, hairline);
             let hint = i18n::tr(
-                "Offline Setup: Enable VT-x/SVM, run tools/wmos_build_linux_chrome_disk.sh, copy to /disk/linux/ (or /usb/linux/).",
-                "离线部署: 开启 VT-x/SVM，运行 tools/wmos_build_linux_chrome_disk.sh 并放入 /disk/linux/（或 /usb/linux/）。",
+                "Offline Setup: Enable VT-x/SVM, run python tools/wmos_build_chromium_vm.py --build -> dist/wmos-chromium-vm.img (/disk/linux/).",
+                "离线部署: 开启 VT-x/SVM，运行 python tools/wmos_build_chromium_vm.py --build 生成 wmos-chromium-vm.img 并放入 /disk/linux/。",
             );
             draw_ttf_vcenter(fb, vp_x + 10, fy, footer_h, vp_w.saturating_sub(20), hint, 11, text_muted);
         }
@@ -5086,6 +5268,18 @@ impl BrowserApp {
         let link_step = scale_px(if reader_mode { 22 } else { 20 }, zoom_pct);
         let code_step = scale_px(16, zoom_pct);
         let card_step = scale_px(18, zoom_pct);
+        let mut pinned_sticky_nav: Option<(
+            Vec<NavItem>,
+            Color,
+            Color,
+            Color,
+            Option<(Color, Color, bool)>,
+            Vec<Vec<(usize, usize, usize)>>,
+            u16,
+            usize,
+            usize,
+            usize,
+        )> = None;
 
         for idx in 0..blocks_len {
             let block = self.tabs[self.active_tab].blocks[idx].clone();
@@ -5661,6 +5855,8 @@ impl BrowserApp {
                     bg,
                     fg,
                     accent,
+                    shadow,
+                    gradient,
                 } => {
                     let inner_w = content_w.saturating_sub(24);
                     let mut body_lines = Vec::new();
@@ -5670,7 +5866,7 @@ impl BrowserApp {
                     let has_title = !title.is_empty();
                     let title_step = scale_px(20, zoom_pct);
                     let box_h = 12 + if has_title { title_step } else { 0 } + body_lines.len() * card_step + 8;
-                    draw_clipped_box(
+                    draw_clipped_styled_box(
                         fb,
                         content_x,
                         vp_y,
@@ -5680,6 +5876,9 @@ impl BrowserApp {
                         box_h,
                         bg,
                         accent,
+                        shadow,
+                        gradient,
+                        is_light,
                         clip_top,
                         clip_bot,
                     );
@@ -5843,6 +6042,9 @@ impl BrowserApp {
                     bg,
                     fg,
                     border,
+                    sticky,
+                    shadow,
+                    gradient,
                 } => {
                     let nav_px = scale_u16(13, zoom_pct);
                     let row_h = (nav_px as usize) + 10;
@@ -5864,80 +6066,112 @@ impl BrowserApp {
                     } else {
                         Color::rgb(236, 238, 244)
                     });
-                    draw_clipped_box(
-                        fb,
-                        content_x,
-                        vp_y,
-                        cy,
-                        tab_scroll,
-                        content_w,
-                        box_h,
-                        bar_bg,
-                        bar_bdr,
-                        clip_top,
-                        clip_bot,
-                    );
-                    let mut ry = cy + pad_y;
-                    for row in &rows {
-                        if let Some(sy) =
-                            content_to_screen(vp_y, ry, tab_scroll, row_h, clip_top, clip_bot)
-                        {
-                            for &(item_idx, x_off, item_w) in row {
-                                let item = &items[item_idx];
-                                let ix = content_x + pad_x + x_off;
-                                let target = ClickTarget::Navigate(item.href.clone());
-                                let hov = self.hover_target == Some(target.clone());
-                                if hov {
-                                    let hov_bg = if is_light {
-                                        Color::rgb(232, 240, 254)
-                                    } else {
-                                        Color::rgb(52, 60, 76)
-                                    };
-                                    fb.fill_rounded_rect(ix, sy, item_w, row_h, 6, hov_bg);
+                    let should_pin = sticky
+                        && !reader_mode
+                        && pinned_sticky_nav.is_none()
+                        && tab_scroll > cy
+                        && box_h + 12 <= vp_h;
+                    if should_pin {
+                        let saved_match_cursor = match_cursor;
+                        if !find_q.is_empty() {
+                            for row in &rows {
+                                for &(item_idx, _, _) in row {
+                                    match_cursor +=
+                                        count_occurrences_opt(&items[item_idx].label, &find_q, find_cs);
                                 }
-                                let col = if hov { link_col } else { item_fg_base };
-                                let ty = sy + (row_h.saturating_sub(nav_px as usize)) / 2;
-                                draw_line_with_find_highlights(
-                                    fb,
-                                    ix + 6,
-                                    ty,
-                                    item_w.saturating_sub(10),
-                                    &item.label,
-                                    nav_px,
-                                    col,
-                                    item.bold,
-                                    &find_q,
-                                    find_cs,
-                                    find_target_idx,
-                                    &mut match_cursor,
-                                );
-                                if hov {
-                                    let lw = ttf::text_width_px(&item.label, nav_px)
-                                        .min(item_w.saturating_sub(12));
-                                    fb.fill_rect_alpha(
-                                        ix + 6,
-                                        ty + nav_px as usize + 1,
-                                        lw,
-                                        1,
-                                        link_col,
-                                        230,
-                                    );
-                                }
-                                self.click_regions.push(ClickRegion {
-                                    x: ix,
-                                    y: sy,
-                                    w: item_w,
-                                    h: row_h,
-                                    target,
-                                });
-                            }
-                        } else if !find_q.is_empty() {
-                            for &(item_idx, _, _) in row {
-                                match_cursor +=
-                                    count_occurrences_opt(&items[item_idx].label, &find_q, find_cs);
                             }
                         }
-                        ry += row_h + 4;
+                        pinned_sticky_nav = Some((
+                            items,
+                            bar_bg,
+                            item_fg_base,
+                            bar_bdr,
+                            gradient,
+                            rows,
+                            nav_px,
+                            row_h,
+                            box_h,
+                            saved_match_cursor,
+                        ));
+                    } else {
+                        draw_clipped_styled_box(
+                            fb,
+                            content_x,
+                            vp_y,
+                            cy,
+                            tab_scroll,
+                            content_w,
+                            box_h,
+                            bar_bg,
+                            bar_bdr,
+                            shadow,
+                            gradient,
+                            is_light,
+                            clip_top,
+                            clip_bot,
+                        );
+                        let mut ry = cy + pad_y;
+                        for row in &rows {
+                            if let Some(sy) =
+                                content_to_screen(vp_y, ry, tab_scroll, row_h, clip_top, clip_bot)
+                            {
+                                for &(item_idx, x_off, item_w) in row {
+                                    let item = &items[item_idx];
+                                    let ix = content_x + pad_x + x_off;
+                                    let target = ClickTarget::Navigate(item.href.clone());
+                                    let hov = self.hover_target == Some(target.clone());
+                                    if hov {
+                                        let hov_bg = if is_light {
+                                            Color::rgb(232, 240, 254)
+                                        } else {
+                                            Color::rgb(52, 60, 76)
+                                        };
+                                        fb.fill_rounded_rect(ix, sy, item_w, row_h, 6, hov_bg);
+                                    }
+                                    let col = if hov { link_col } else { item_fg_base };
+                                    let ty = sy + (row_h.saturating_sub(nav_px as usize)) / 2;
+                                    draw_line_with_find_highlights(
+                                        fb,
+                                        ix + 6,
+                                        ty,
+                                        item_w.saturating_sub(10),
+                                        &item.label,
+                                        nav_px,
+                                        col,
+                                        item.bold,
+                                        &find_q,
+                                        find_cs,
+                                        find_target_idx,
+                                        &mut match_cursor,
+                                    );
+                                    if hov {
+                                        let lw = ttf::text_width_px(&item.label, nav_px)
+                                            .min(item_w.saturating_sub(12));
+                                        fb.fill_rect_alpha(
+                                            ix + 6,
+                                            ty + nav_px as usize + 1,
+                                            lw,
+                                            1,
+                                            link_col,
+                                            230,
+                                        );
+                                    }
+                                    self.click_regions.push(ClickRegion {
+                                        x: ix,
+                                        y: sy,
+                                        w: item_w,
+                                        h: row_h,
+                                        target,
+                                    });
+                                }
+                            } else if !find_q.is_empty() {
+                                for &(item_idx, _, _) in row {
+                                    match_cursor +=
+                                        count_occurrences_opt(&items[item_idx].label, &find_q, find_cs);
+                                }
+                            }
+                            ry += row_h + 4;
+                        }
                     }
                     cy += box_h + 10;
                 }
@@ -6225,7 +6459,7 @@ impl BrowserApp {
                                     text_muted
                                 };
 
-                                draw_clipped_box(
+                                draw_clipped_styled_box(
                                     fb,
                                     cx,
                                     vp_y,
@@ -6235,6 +6469,9 @@ impl BrowserApp {
                                     rect.h,
                                     card_bg,
                                     card_bdr,
+                                    card.shadow,
+                                    card.gradient,
+                                    is_light,
                                     clip_top,
                                     clip_bot,
                                 );
@@ -6508,6 +6745,485 @@ impl BrowserApp {
                     }
                     cy += 10;
                 }
+                PageBlock::MediaEmbed {
+                    is_video,
+                    src,
+                    title,
+                    playing,
+                    progress_pct,
+                } => {
+                    let (card_w, stage_h, box_h) = media_embed_dims(is_video, content_w, zoom_pct);
+                    if let Some(sy) =
+                        content_to_screen(vp_y, cy, tab_scroll, box_h, clip_top, clip_bot)
+                    {
+                        let open_lbl = "在影音播放器打开";
+                        let open_target = media_handoff_target(&src);
+                        let open_hov = self.hover_target == Some(open_target.clone());
+                        let play_target = ClickTarget::ToggleMediaEmbed(idx);
+                        let play_hov = self.hover_target == Some(play_target.clone());
+                        let badge_txt = if is_video { "HTML5 VIDEO" } else { "HTML5 AUDIO" };
+                        let pct_clamped = progress_pct.min(100) as usize;
+
+                        if is_video {
+                            fb.draw_soft_shadow(
+                                content_x,
+                                sy,
+                                card_w,
+                                box_h,
+                                10,
+                                10,
+                                3,
+                                if is_light { 62 } else { 128 },
+                            );
+                            fb.fill_rounded_gradient_v(
+                                content_x,
+                                sy,
+                                card_w,
+                                box_h,
+                                10,
+                                Color::rgb(15, 20, 32),
+                                Color::rgb(24, 32, 48),
+                            );
+                            fb.draw_rounded_rect_outline(
+                                content_x,
+                                sy,
+                                card_w,
+                                box_h,
+                                10,
+                                Color::rgb(56, 70, 96),
+                            );
+
+                            // Format badge pill (top-left)
+                            let bdg_w = ttf::text_width_px(badge_txt, 10) + 14;
+                            fb.fill_rounded_rect(
+                                content_x + 10,
+                                sy + 10,
+                                bdg_w,
+                                18,
+                                7,
+                                Color::rgb(37, 99, 235),
+                            );
+                            draw_ttf_centered(
+                                fb,
+                                content_x + 10,
+                                sy + 10,
+                                bdg_w,
+                                18,
+                                badge_txt,
+                                10,
+                                color::WHITE,
+                            );
+
+                            // Open in Media Player button (top-right)
+                            let open_w = (ttf::text_width_px(open_lbl, 11) + 16)
+                                .min(card_w.saturating_sub(bdg_w + 28));
+                            if open_w >= 48 {
+                                let ox_btn = content_x + card_w.saturating_sub(open_w + 10);
+                                let obg = if open_hov {
+                                    Color::rgb(59, 130, 246)
+                                } else {
+                                    Color::rgb(38, 52, 78)
+                                };
+                                fb.fill_rounded_rect(ox_btn, sy + 9, open_w, 20, 7, obg);
+                                fb.draw_rounded_rect_outline(
+                                    ox_btn,
+                                    sy + 9,
+                                    open_w,
+                                    20,
+                                    7,
+                                    Color::rgb(96, 165, 250),
+                                );
+                                draw_ttf_centered(
+                                    fb,
+                                    ox_btn,
+                                    sy + 9,
+                                    open_w,
+                                    20,
+                                    open_lbl,
+                                    11,
+                                    color::WHITE,
+                                );
+                                self.click_regions.push(ClickRegion {
+                                    x: ox_btn,
+                                    y: sy + 9,
+                                    w: open_w,
+                                    h: 20,
+                                    target: open_target,
+                                });
+                            }
+
+                            // Center 16:9 cinema Play/Pause medallion
+                            let mcx = content_x + card_w / 2;
+                            let mcy = sy + stage_h / 2 + 4;
+                            fb.draw_circle_aa_alpha(
+                                (mcx as isize) * 2,
+                                (mcy as isize) * 2,
+                                44,
+                                if play_hov {
+                                    Color::rgb(37, 99, 235)
+                                } else {
+                                    Color::rgb(15, 23, 42)
+                                },
+                                216,
+                            );
+                            fb.draw_ring_aa(
+                                (mcx as isize) * 2,
+                                (mcy as isize) * 2,
+                                44,
+                                40,
+                                Color::rgb(147, 197, 253),
+                                210,
+                            );
+                            draw_play_pause_glyph(fb, mcx, mcy, playing, color::WHITE);
+                            self.click_regions.push(ClickRegion {
+                                x: mcx.saturating_sub(24),
+                                y: mcy.saturating_sub(24),
+                                w: 48,
+                                h: 48,
+                                target: play_target.clone(),
+                            });
+
+                            // Bottom cinema control bar
+                            let ctrl_y = sy + stage_h;
+                            let ctrl_h = box_h.saturating_sub(stage_h);
+                            fb.draw_hline(
+                                content_x + 1,
+                                ctrl_y,
+                                card_w.saturating_sub(2),
+                                Color::rgb(45, 58, 82),
+                            );
+                            let pbx = content_x + 10;
+                            let pby = ctrl_y + ctrl_h.saturating_sub(22) / 2;
+                            fb.fill_rounded_rect(
+                                pbx,
+                                pby,
+                                24,
+                                22,
+                                6,
+                                if play_hov {
+                                    Color::rgb(59, 130, 246)
+                                } else {
+                                    Color::rgb(37, 99, 235)
+                                },
+                            );
+                            draw_play_pause_glyph(fb, pbx + 12, pby + 11, playing, color::WHITE);
+                            self.click_regions.push(ClickRegion {
+                                x: pbx,
+                                y: pby,
+                                w: 24,
+                                h: 22,
+                                target: play_target,
+                            });
+
+                            // Title + interactive progress scrubber
+                            let sc_x = pbx + 32;
+                            let sc_w = card_w.saturating_sub(52);
+                            if sc_w >= 48 {
+                                let title_y = ctrl_y + 3;
+                                draw_line_with_find_highlights(
+                                    fb,
+                                    sc_x,
+                                    title_y,
+                                    sc_w,
+                                    &title,
+                                    11,
+                                    Color::rgb(226, 232, 240),
+                                    false,
+                                    &find_q,
+                                    find_cs,
+                                    find_target_idx,
+                                    &mut match_cursor,
+                                );
+                                let bar_y = ctrl_y + ctrl_h.saturating_sub(11);
+                                fb.fill_rounded_rect(
+                                    sc_x,
+                                    bar_y,
+                                    sc_w,
+                                    6,
+                                    3,
+                                    Color::rgb(51, 65, 85),
+                                );
+                                let fill_w = ((sc_w * pct_clamped) / 100).clamp(4, sc_w);
+                                fb.fill_rounded_rect(
+                                    sc_x,
+                                    bar_y,
+                                    fill_w,
+                                    6,
+                                    3,
+                                    Color::rgb(56, 189, 248),
+                                );
+                                let knob_x = sc_x + fill_w.min(sc_w.saturating_sub(2));
+                                fb.draw_circle_aa(
+                                    (knob_x as isize) * 2,
+                                    ((bar_y + 3) as isize) * 2,
+                                    10,
+                                    color::WHITE,
+                                );
+                                let seg_w = (sc_w / 5).max(1);
+                                for seg in 0..5usize {
+                                    let sx_seg = sc_x + seg * seg_w;
+                                    let sw_seg = if seg == 4 {
+                                        (sc_x + sc_w).saturating_sub(sx_seg)
+                                    } else {
+                                        seg_w
+                                    };
+                                    let pct_val = (seg as u8) * 20 + 15;
+                                    self.click_regions.push(ClickRegion {
+                                        x: sx_seg,
+                                        y: bar_y.saturating_sub(4),
+                                        w: sw_seg,
+                                        h: 14,
+                                        target: ClickTarget::ScrubMediaEmbed(idx, pct_val),
+                                    });
+                                }
+                            }
+                        } else {
+                            // Compact Chrome HTML5 Audio Pill Bar
+                            fb.draw_soft_shadow(
+                                content_x,
+                                sy,
+                                card_w,
+                                box_h,
+                                14,
+                                8,
+                                2,
+                                if is_light { 48 } else { 110 },
+                            );
+                            fb.fill_rounded_gradient_v(
+                                content_x,
+                                sy,
+                                card_w,
+                                box_h,
+                                14,
+                                Color::rgb(24, 30, 44),
+                                Color::rgb(34, 42, 60),
+                            );
+                            fb.draw_rounded_rect_outline(
+                                content_x,
+                                sy,
+                                card_w,
+                                box_h,
+                                14,
+                                Color::rgb(64, 78, 106),
+                            );
+
+                            let pbx = content_x + 12;
+                            let pby = sy + box_h.saturating_sub(30) / 2;
+                            fb.fill_rounded_rect(
+                                pbx,
+                                pby,
+                                30,
+                                30,
+                                15,
+                                if play_hov {
+                                    Color::rgb(52, 211, 153)
+                                } else {
+                                    Color::rgb(16, 185, 129)
+                                },
+                            );
+                            draw_play_pause_glyph(fb, pbx + 15, pby + 15, playing, color::WHITE);
+                            self.click_regions.push(ClickRegion {
+                                x: pbx,
+                                y: pby,
+                                w: 30,
+                                h: 30,
+                                target: play_target,
+                            });
+
+                            let open_w = (ttf::text_width_px(open_lbl, 11) + 14)
+                                .min(card_w / 3 + 24);
+                            let ox_btn = content_x + card_w.saturating_sub(open_w + 10);
+                            let oy_btn = sy + box_h.saturating_sub(22) / 2;
+                            if open_w >= 48 {
+                                fb.fill_rounded_rect(
+                                    ox_btn,
+                                    oy_btn,
+                                    open_w,
+                                    22,
+                                    8,
+                                    if open_hov {
+                                        Color::rgb(59, 130, 246)
+                                    } else {
+                                        Color::rgb(42, 56, 82)
+                                    },
+                                );
+                                draw_ttf_centered(
+                                    fb,
+                                    ox_btn,
+                                    oy_btn,
+                                    open_w,
+                                    22,
+                                    open_lbl,
+                                    11,
+                                    color::WHITE,
+                                );
+                                self.click_regions.push(ClickRegion {
+                                    x: ox_btn,
+                                    y: oy_btn,
+                                    w: open_w,
+                                    h: 22,
+                                    target: open_target,
+                                });
+                            }
+
+                            let mid_x = pbx + 40;
+                            let mid_w = ox_btn.saturating_sub(mid_x + 10);
+                            if mid_w >= 48 {
+                                let bdg_w = ttf::text_width_px(badge_txt, 10) + 10;
+                                fb.fill_rounded_rect(
+                                    mid_x,
+                                    sy + 8,
+                                    bdg_w.min(mid_w),
+                                    16,
+                                    5,
+                                    Color::rgb(6, 95, 70),
+                                );
+                                draw_ttf_centered(
+                                    fb,
+                                    mid_x,
+                                    sy + 8,
+                                    bdg_w.min(mid_w),
+                                    16,
+                                    badge_txt,
+                                    10,
+                                    Color::rgb(167, 243, 208),
+                                );
+                                let tx_x = mid_x + bdg_w + 6;
+                                if mid_x + mid_w > tx_x + 12 {
+                                    draw_line_with_find_highlights(
+                                        fb,
+                                        tx_x,
+                                        sy + 9,
+                                        (mid_x + mid_w).saturating_sub(tx_x),
+                                        &title,
+                                        11,
+                                        Color::rgb(226, 232, 240),
+                                        false,
+                                        &find_q,
+                                        find_cs,
+                                        find_target_idx,
+                                        &mut match_cursor,
+                                    );
+                                }
+                                let bar_y = sy + box_h.saturating_sub(14);
+                                fb.fill_rounded_rect(
+                                    mid_x,
+                                    bar_y,
+                                    mid_w,
+                                    6,
+                                    3,
+                                    Color::rgb(51, 65, 85),
+                                );
+                                let fill_w = ((mid_w * pct_clamped) / 100).clamp(4, mid_w);
+                                fb.fill_rounded_rect(
+                                    mid_x,
+                                    bar_y,
+                                    fill_w,
+                                    6,
+                                    3,
+                                    Color::rgb(52, 211, 153),
+                                );
+                                let seg_w = (mid_w / 5).max(1);
+                                for seg in 0..5usize {
+                                    let sx_seg = mid_x + seg * seg_w;
+                                    let sw_seg = if seg == 4 {
+                                        (mid_x + mid_w).saturating_sub(sx_seg)
+                                    } else {
+                                        seg_w
+                                    };
+                                    let pct_val = (seg as u8) * 20 + 15;
+                                    self.click_regions.push(ClickRegion {
+                                        x: sx_seg,
+                                        y: bar_y.saturating_sub(4),
+                                        w: sw_seg,
+                                        h: 14,
+                                        target: ClickTarget::ScrubMediaEmbed(idx, pct_val),
+                                    });
+                                }
+                            }
+                        }
+                    } else if !find_q.is_empty() {
+                        match_cursor += count_occurrences_opt(&title, &find_q, find_cs);
+                    }
+                    cy += box_h + 10;
+                }
+            }
+        }
+
+        // Pinned Sticky / Fixed Top NavRow overlay (stays cleanly pinned at viewport top while scrolling)
+        if let Some((
+            items,
+            bar_bg,
+            item_fg_base,
+            bar_bdr,
+            gradient,
+            rows,
+            nav_px,
+            row_h,
+            box_h,
+            mut pin_match_cursor,
+        )) = pinned_sticky_nav
+        {
+            let pin_y = vp_y + 2;
+            fb.draw_soft_shadow(
+                content_x,
+                pin_y,
+                content_w,
+                box_h,
+                6,
+                9,
+                3,
+                if is_light { 62 } else { 132 },
+            );
+            if let Some((c0, c1, horiz)) = gradient {
+                fill_gradient_rounded(fb, content_x, pin_y, content_w, box_h, 6, c0, c1, horiz);
+            } else {
+                fb.fill_rounded_rect(content_x, pin_y, content_w, box_h, 6, bar_bg);
+            }
+            fb.draw_rounded_rect_outline(content_x, pin_y, content_w, box_h, 6, bar_bdr);
+            let pad_x = 10usize;
+            let mut ry = pin_y + 6;
+            for row in &rows {
+                if ry + row_h <= clip_bot {
+                    for &(item_idx, x_off, item_w) in row {
+                        let item = &items[item_idx];
+                        let ix = content_x + pad_x + x_off;
+                        let target = ClickTarget::Navigate(item.href.clone());
+                        let hov = self.hover_target == Some(target.clone());
+                        if hov {
+                            let hov_bg = if is_light {
+                                Color::rgb(232, 240, 254)
+                            } else {
+                                Color::rgb(52, 60, 76)
+                            };
+                            fb.fill_rounded_rect(ix, ry, item_w, row_h, 6, hov_bg);
+                        }
+                        let col = if hov { link_col } else { item_fg_base };
+                        let ty = ry + (row_h.saturating_sub(nav_px as usize)) / 2;
+                        draw_line_with_find_highlights(
+                            fb,
+                            ix + 6,
+                            ty,
+                            item_w.saturating_sub(10),
+                            &item.label,
+                            nav_px,
+                            col,
+                            item.bold,
+                            &find_q,
+                            find_cs,
+                            find_target_idx,
+                            &mut pin_match_cursor,
+                        );
+                        self.click_regions.push(ClickRegion {
+                            x: ix,
+                            y: ry,
+                            w: item_w,
+                            h: row_h,
+                            target,
+                        });
+                    }
+                }
+                ry += row_h + 4;
             }
         }
 
@@ -6555,6 +7271,163 @@ fn content_to_screen(
     } else {
         None
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fill_gradient_rounded(
+    fb: &mut Framebuffer,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    radius: usize,
+    c0: Color,
+    c1: Color,
+    horizontal: bool,
+) {
+    if w == 0 || h == 0 {
+        return;
+    }
+    if !horizontal {
+        fb.fill_rounded_gradient_v(x, y, w, h, radius, c0, c1);
+        return;
+    }
+    // Horizontal blend inside rounded box: base rounded fill + interior column ramp
+    fb.fill_rounded_rect(x, y, w, h, radius, c0);
+    let r = radius.min(w / 2).min(h / 2);
+    let denom = w.saturating_sub(1).max(1);
+    for col_off in 0..w {
+        let t = ((col_off * 255) / denom).min(255) as u8;
+        let col = c1.blend(c0, t);
+        let inset = if col_off < r {
+            r - col_off
+        } else if col_off + r >= w {
+            col_off + r + 1 - w
+        } else {
+            0
+        };
+        let y0 = y + inset;
+        let seg_h = h.saturating_sub(inset * 2);
+        if seg_h > 0 {
+            fb.fill_rect(x + col_off, y0, 1, seg_h, col);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_clipped_styled_box(
+    fb: &mut Framebuffer,
+    x: usize,
+    vp_y: usize,
+    content_y: usize,
+    scroll_y: usize,
+    w: usize,
+    h: usize,
+    fill: Color,
+    border: Color,
+    shadow: bool,
+    gradient: Option<(Color, Color, bool)>,
+    is_light: bool,
+    clip_top: usize,
+    clip_bot: usize,
+) {
+    let top = (vp_y as isize) + (content_y as isize) - (scroll_y as isize);
+    let bot = top + (h as isize);
+    if bot <= clip_top as isize || top >= clip_bot as isize {
+        return;
+    }
+    if top >= clip_top as isize && bot <= clip_bot as isize {
+        let ty = top as usize;
+        if shadow {
+            fb.draw_soft_shadow(x, ty, w, h, 6, 9, 3, if is_light { 58 } else { 124 });
+        }
+        if let Some((c0, c1, horiz)) = gradient {
+            fill_gradient_rounded(fb, x, ty, w, h, 6, c0, c1, horiz);
+        } else {
+            fb.fill_rounded_rect(x, ty, w, h, 6, fill);
+        }
+        fb.draw_rounded_rect_outline(x, ty, w, h, 6, border);
+    } else {
+        let fill_eff = gradient.map_or(fill, |(c0, c1, _)| c0.blend(c1, 128));
+        draw_clipped_box(
+            fb, x, vp_y, content_y, scroll_y, w, h, fill_eff, border, clip_top, clip_bot,
+        );
+    }
+}
+
+fn draw_play_pause_glyph(fb: &mut Framebuffer, cx: usize, cy: usize, playing: bool, col: Color) {
+    if playing {
+        // Twin crisp pause bars
+        fb.fill_rounded_rect(cx.saturating_sub(5), cy.saturating_sub(5), 3, 10, 1, col);
+        fb.fill_rounded_rect(cx + 2, cy.saturating_sub(5), 3, 10, 1, col);
+    } else {
+        // Crisp Play right-pointing triangle
+        let x0 = cx.saturating_sub(3);
+        for dy in -5isize..=5isize {
+            let span = (6 - dy.abs()).max(1) as usize;
+            let py = (cy as isize + dy).max(0) as usize;
+            fb.fill_rect(x0, py, span, 1, col);
+        }
+    }
+}
+
+fn media_embed_dims(is_video: bool, content_w: usize, zoom_pct: u16) -> (usize, usize, usize) {
+    let card_w = content_w.min(480).max(160);
+    if is_video {
+        let stage_h = ((card_w * 9) / 16).clamp(96, 236);
+        let ctrl_h = scale_px(38, zoom_pct);
+        (card_w, stage_h, stage_h + ctrl_h)
+    } else {
+        let pill_h = scale_px(54, zoom_pct);
+        (card_w, 0, pill_h)
+    }
+}
+
+fn media_handoff_target(src: &str) -> ClickTarget {
+    let s = src.trim();
+    if let Some(rest) = s.strip_prefix("file:///") {
+        ClickTarget::OpenFile(String::from(rest))
+    } else if let Some(rest) = s.strip_prefix("file://") {
+        ClickTarget::OpenFile(String::from(rest.trim_start_matches('/')))
+    } else if s.starts_with("http://") || s.starts_with("https://") {
+        ClickTarget::Navigate(String::from(s))
+    } else if !s.is_empty() {
+        ClickTarget::OpenFile(String::from(s.trim_start_matches('/')))
+    } else {
+        ClickTarget::OpenFile(String::from("home/wmos/Videos"))
+    }
+}
+
+fn trigger_inline_media_chime(is_video: bool) {
+    let frames = 1200usize; // 25 ms @ 48 kHz, pure-integer non-blocking mixer overlay
+    let (f1, f2) = if is_video { (523usize, 659usize) } else { (440usize, 554usize) };
+    let mut pcm = Vec::with_capacity(frames);
+    for i in 0..frames {
+        let env = if i < 120 {
+            (i * 100) / 120
+        } else {
+            ((frames - i) * 100) / (frames - 120)
+        } as i32;
+        let p1 = (i * f1 * 4) / 48_000;
+        let r1 = ((i * f1 * 4) % 48_000) as i32;
+        let w1 = match p1 % 4 {
+            0 => (r1 * 8_000) / 48_000,
+            1 => 8_000 - (r1 * 8_000) / 48_000,
+            2 => -(r1 * 8_000) / 48_000,
+            _ => -8_000 + (r1 * 8_000) / 48_000,
+        };
+        let p2 = (i * f2 * 4) / 48_000;
+        let r2 = ((i * f2 * 4) % 48_000) as i32;
+        let w2 = match p2 % 4 {
+            0 => (r2 * 6_000) / 48_000,
+            1 => 6_000 - (r2 * 6_000) / 48_000,
+            2 => -(r2 * 6_000) / 48_000,
+            _ => -6_000 + (r2 * 6_000) / 48_000,
+        };
+        let sample = (((w1 + w2) * env) / 100).clamp(-32_000, 32_000) as i16;
+        pcm.push(sample);
+    }
+    let _ = crate::drivers::audio::mix_channel_play(pcm, 48_000, 1, 55);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7147,6 +8020,10 @@ fn compute_total_content_height(
                     cy += row_h;
                 }
                 cy += 10;
+            }
+            PageBlock::MediaEmbed { is_video, .. } => {
+                let (_, _, box_h) = media_embed_dims(*is_video, content_w, zoom_pct);
+                cy += box_h + 10;
             }
         }
     }
@@ -7774,6 +8651,11 @@ fn count_find_matches_ex(
                     }
                 }
             }
+            PageBlock::MediaEmbed { title, .. } => {
+                if !title.is_empty() {
+                    total += count_occurrences_opt(title, query, case_sensitive);
+                }
+            }
         }
     }
     total
@@ -8135,6 +9017,17 @@ fn compute_find_match_scroll_y(
                     cy += row_h;
                 }
                 cy += 10;
+            }
+            PageBlock::MediaEmbed {
+                is_video, title, ..
+            } => {
+                let hits = count_occurrences_opt(title, find_query, case_sensitive);
+                if target_idx >= cursor && target_idx < cursor + hits {
+                    return Some(cy);
+                }
+                cursor += hits;
+                let (_, _, box_h) = media_embed_dims(*is_video, content_w, zoom_pct);
+                cy += box_h + 10;
             }
         }
     }
@@ -8683,6 +9576,71 @@ fn load_file_url(
     };
 
     if wallpaper::is_image_path(norm) || looks_like_image(&bytes) {
+        if webp_gbk::is_webp_bytes(&bytes) {
+            if let Ok(rgba) = webp_gbk::decode_webp_rgba_to_dims(&bytes, MAX_PREVIEW_W, MAX_PREVIEW_H)
+            {
+                let heading = format!("{} (WebP {}x{})", filename, rgba.src_width, rgba.src_height);
+                return (
+                    String::from(filename),
+                    alloc::vec![
+                        PageBlock::Heading(2, heading),
+                        PageBlock::Image {
+                            w: rgba.width,
+                            h: rgba.height,
+                            pixels: rgba.pixels,
+                            alpha: Some(rgba.alpha),
+                            disp_w_hint: None,
+                            disp_h_hint: None,
+                            standalone_photo: true,
+                            source: String::from(norm),
+                        },
+                        PageBlock::Paragraph(format!(
+                            "{}: {} bytes | {}: {}x{} | {}: {}x{}",
+                            i18n::tr("File Size", "文件大小"),
+                            bytes.len(),
+                            i18n::tr("Source", "原始分辨率"),
+                            rgba.src_width,
+                            rgba.src_height,
+                            i18n::tr("Preview", "预览尺寸"),
+                            rgba.width,
+                            rgba.height
+                        )),
+                    ],
+                    SpaComplexityReport::default(),
+                    None,
+                    None,
+                );
+            }
+        }
+        if norm.to_ascii_lowercase().ends_with(".svg") || looks_like_svg_document(&bytes).is_some()
+        {
+            let svg_text = looks_like_svg_document(&bytes)
+                .map(String::from)
+                .unwrap_or_else(|| String::from(String::from_utf8_lossy(&bytes)));
+            let (tw, th) = infer_svg_target_dims(&svg_text, None, None, 256, MAX_PREVIEW_W, MAX_PREVIEW_H);
+            if let Ok(rgba) = svg::rasterize_svg_rgba(&svg_text, tw, th, 0x001F_2328) {
+                let heading = format!("{} (SVG {}x{})", filename, rgba.width, rgba.height);
+                return (
+                    String::from(filename),
+                    alloc::vec![
+                        PageBlock::Heading(2, heading),
+                        PageBlock::Image {
+                            w: rgba.width,
+                            h: rgba.height,
+                            pixels: rgba.pixels,
+                            alpha: Some(rgba.alpha),
+                            disp_w_hint: None,
+                            disp_h_hint: None,
+                            standalone_photo: true,
+                            source: String::from(norm),
+                        },
+                    ],
+                    SpaComplexityReport::default(),
+                    None,
+                    None,
+                );
+            }
+        }
         if is_png_bytes(&bytes) {
             if let Ok(rgba) = png::decode_png_rgba_to_dims(&bytes, MAX_PREVIEW_W, MAX_PREVIEW_H) {
                 let heading = format!("{} (PNG {}x{})", filename, rgba.src_width, rgba.src_height);
@@ -8772,8 +9730,8 @@ fn load_file_url(
     }
 
     let low = norm.to_ascii_lowercase();
-    let text = String::from_utf8_lossy(&bytes);
     if low.ends_with(".html") || low.ends_with(".htm") {
+        let text = webp_gbk::detect_and_decode_html_charset(&bytes, None);
         let base = format!("file:///{}", norm);
         let spa = web_engine::analyze_spa_complexity(&text, &base);
         let (title_opt, blocks, _, page_bg, page_fg) = parse_html_full(&text, Some(&base));
@@ -8785,6 +9743,7 @@ fn load_file_url(
             page_fg,
         );
     }
+    let text = String::from_utf8_lossy(&bytes);
 
     // Plain UTF-8 text document
     let mut blocks = alloc::vec![
@@ -9122,7 +10081,72 @@ fn render_http_payload(
         .filter(|s| !s.is_empty())
         .unwrap_or("index.html");
 
-    if wallpaper::is_image_path(filename) || looks_like_image(bytes) {
+    let filename_low = filename.to_ascii_lowercase();
+    if wallpaper::is_image_path(filename)
+        || filename_low.ends_with(".webp")
+        || filename_low.ends_with(".svg")
+        || looks_like_image(bytes)
+    {
+        if webp_gbk::is_webp_bytes(bytes) {
+            if let Ok(rgba) = webp_gbk::decode_webp_rgba_to_dims(bytes, MAX_PREVIEW_W, MAX_PREVIEW_H)
+            {
+                let saved_path = String::from("home/wmos/Pictures/chrome_web.webp");
+                let _ = fs::write(&saved_path, bytes);
+                let heading = format!("{} (WebP {}x{})", filename, rgba.src_width, rgba.src_height);
+                return (
+                    String::from(filename),
+                    alloc::vec![
+                        PageBlock::Heading(2, heading),
+                        PageBlock::Image {
+                            w: rgba.width,
+                            h: rgba.height,
+                            pixels: rgba.pixels,
+                            alpha: Some(rgba.alpha),
+                            disp_w_hint: None,
+                            disp_h_hint: None,
+                            standalone_photo: true,
+                            source: saved_path,
+                        },
+                    ],
+                    Vec::new(),
+                    SpaComplexityReport::default(),
+                    None,
+                    None,
+                );
+            }
+        }
+        if filename_low.ends_with(".svg") || looks_like_svg_document(bytes).is_some() {
+            let dec_svg = web_engine::maybe_decompress_http_body(bytes);
+            if let Some(svg_xml) = looks_like_svg_document(&dec_svg) {
+                let (tw, th) =
+                    infer_svg_target_dims(svg_xml, None, None, 256, MAX_PREVIEW_W, MAX_PREVIEW_H);
+                if let Ok(rgba) = svg::rasterize_svg_rgba(svg_xml, tw, th, 0x001F_2328) {
+                    let saved_path = String::from("home/wmos/Pictures/chrome_web.svg");
+                    let _ = fs::write(&saved_path, &dec_svg);
+                    let heading = format!("{} (SVG {}x{})", filename, rgba.width, rgba.height);
+                    return (
+                        String::from(filename),
+                        alloc::vec![
+                            PageBlock::Heading(2, heading),
+                            PageBlock::Image {
+                                w: rgba.width,
+                                h: rgba.height,
+                                pixels: rgba.pixels,
+                                alpha: Some(rgba.alpha),
+                                disp_w_hint: None,
+                                disp_h_hint: None,
+                                standalone_photo: true,
+                                source: saved_path,
+                            },
+                        ],
+                        Vec::new(),
+                        SpaComplexityReport::default(),
+                        None,
+                        None,
+                    );
+                }
+            }
+        }
         if is_png_bytes(bytes) {
             if let Ok(rgba) = png::decode_png_rgba_to_dims(bytes, MAX_PREVIEW_W, MAX_PREVIEW_H) {
                 let saved_path = String::from("home/wmos/Pictures/chrome_web.png");
@@ -9188,7 +10212,7 @@ fn render_http_payload(
     }
 
     let decoded_body = web_engine::maybe_decompress_http_body(bytes);
-    let text = String::from_utf8_lossy(&decoded_body);
+    let text = webp_gbk::detect_and_decode_html_charset(&decoded_body, None);
     let spa = web_engine::analyze_spa_complexity(&text, raw_url);
     let (title_opt, blocks, forms, page_bg, page_fg) = parse_html_full(&text, Some(raw_url));
     (
@@ -9201,12 +10225,99 @@ fn render_http_payload(
     )
 }
 
+fn looks_like_svg_document(bytes: &[u8]) -> Option<&str> {
+    if bytes.is_empty() || bytes.len() > 256 * 1024 {
+        return None;
+    }
+    let stripped = if bytes.len() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF
+    {
+        &bytes[3..]
+    } else {
+        bytes
+    };
+    let s = core::str::from_utf8(stripped).ok()?;
+    let mut rest = s.trim_start();
+    loop {
+        if rest.starts_with("<?") {
+            let end = rest.find("?>")?;
+            rest = rest[end + 2..].trim_start();
+        } else if rest.starts_with("<!--") {
+            let end = rest.find("-->")?;
+            rest = rest[end + 3..].trim_start();
+        } else if rest.len() >= 9 && rest[..9].eq_ignore_ascii_case("<!doctype") {
+            let end = rest.find('>')?;
+            let dt = &rest[..end];
+            if !contains_ci(dt, "svg") {
+                return None;
+            }
+            rest = rest[end + 1..].trim_start();
+        } else {
+            break;
+        }
+    }
+    if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case("<svg") {
+        let next_b = rest.as_bytes().get(4).copied().unwrap_or(b'>');
+        if next_b.is_ascii_whitespace() || next_b == b'>' || next_b == b'/' {
+            return Some(s);
+        }
+    }
+    None
+}
+
+fn infer_svg_target_dims(
+    svg_xml: &str,
+    hint_w: Option<usize>,
+    hint_h: Option<usize>,
+    default_dim: usize,
+    cap_w: usize,
+    cap_h: usize,
+) -> (usize, usize) {
+    let open_end = svg_xml.find('>').unwrap_or(svg_xml.len().min(512));
+    let head = &svg_xml[..open_end];
+    let svg_w = hint_w.or_else(|| extract_attr(head, "width").and_then(|v| parse_html_dim_attr(&v)));
+    let svg_h =
+        hint_h.or_else(|| extract_attr(head, "height").and_then(|v| parse_html_dim_attr(&v)));
+    let vb_dims = extract_attr(head, "viewbox").and_then(|vb| {
+        let mut nums = vb
+            .split(|c: char| c.is_ascii_whitespace() || c == ',')
+            .filter(|t| !t.is_empty());
+        let _vx = nums.next()?;
+        let _vy = nums.next()?;
+        let vw = nums.next()?.split('.').next()?.parse::<usize>().ok()?;
+        let vh = nums.next()?.split('.').next()?.parse::<usize>().ok()?;
+        if vw > 0 && vh > 0 {
+            Some((vw, vh))
+        } else {
+            None
+        }
+    });
+    let (raw_w, raw_h) = match (svg_w, svg_h, vb_dims) {
+        (Some(w), Some(h), _) if w > 0 && h > 0 => (w, h),
+        (Some(w), None, Some((vw, vh))) if w > 0 => (w, ((w * vh) / vw.max(1)).max(1)),
+        (None, Some(h), Some((vw, vh))) if h > 0 => (((h * vw) / vh.max(1)).max(1), h),
+        (Some(w), None, None) if w > 0 => (w, w),
+        (None, Some(h), None) if h > 0 => (h, h),
+        (None, None, Some((vw, vh))) => {
+            if vw <= cap_w && vh <= cap_h && vw >= 8 && vh >= 8 && default_dim > 64 {
+                (vw, vh)
+            } else {
+                fit_aspect(vw, vh, default_dim, default_dim)
+            }
+        }
+        _ => (default_dim, default_dim),
+    };
+    let (fw, fh) = fit_aspect(raw_w.max(4), raw_h.max(4), cap_w.max(8), cap_h.max(8));
+    (fw.clamp(4, cap_w.max(4)), fh.clamp(4, cap_h.max(4)))
+}
+
 fn looks_like_image(bytes: &[u8]) -> bool {
     (bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF)
         || (bytes.len() >= 8 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n")
         || (bytes.len() >= 6 && (&bytes[0..6] == b"GIF87a" || &bytes[0..6] == b"GIF89a"))
         || (bytes.len() >= 2 && &bytes[0..2] == b"BM")
         || (bytes.len() >= 2 && &bytes[0..2] == b"P6")
+        || webp_gbk::is_webp_bytes(bytes)
+        || looks_like_svg_document(bytes).is_some()
 }
 
 fn parse_css_color(raw: &str) -> Option<Color> {
@@ -9285,7 +10396,7 @@ fn fetch_url_text(abs_url: &str) -> Option<String> {
     };
     let decoded = web_engine::maybe_decompress_http_body(&bytes);
     let cap = decoded.len().min(32 * 1024);
-    Some(String::from(String::from_utf8_lossy(&decoded[..cap])))
+    Some(webp_gbk::detect_and_decode_html_charset(&decoded[..cap], None))
 }
 
 /// Runs page `<script>` blocks via Ring-3 QuickJS with a live two-pass `fetch(url)` HTTP/HTTPS bridge and `<canvas>` 2D shim.
@@ -9483,25 +10594,138 @@ fn url_encode_form(fields: &[(String, String)]) -> String {
 
 type DecodedImgData = (usize, usize, Vec<Color>, Option<Vec<u8>>);
 
+fn is_supported_data_image_uri(url: &str) -> bool {
+    let low = url.trim().to_ascii_lowercase();
+    low.starts_with("data:image/svg+xml")
+        || low.starts_with("data:image/webp")
+        || low.starts_with("data:image/png")
+        || low.starts_with("data:image/jpeg")
+        || low.starts_with("data:image/jpg")
+        || low.starts_with("data:image/gif")
+        || low.starts_with("data:image/bmp")
+}
+
+fn decode_base64_bytes(b64: &str) -> Option<Vec<u8>> {
+    fn b64_val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' | b'-' => Some(62),
+            b'/' | b'_' => Some(63),
+            _ => None,
+        }
+    }
+    let mut out = Vec::with_capacity((b64.len() * 3) / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u8;
+    for &b in b64.as_bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if b == b'=' {
+            break;
+        }
+        let v = b64_val(b)? as u32;
+        buf = (buf << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn decode_data_image_uri(
+    uri: &str,
+    cap_w: usize,
+    cap_h: usize,
+    current_rgb: u32,
+) -> Option<(DecodedImgData, usize, usize)> {
+    let u = uri.trim();
+    let low = u.to_ascii_lowercase();
+    if low.starts_with("data:image/svg+xml") {
+        let rgba = svg::decode_svg_data_uri_rgba(
+            u,
+            cap_w.clamp(8, 320),
+            cap_h.clamp(8, 240),
+            current_rgb,
+        )
+        .ok()?;
+        return Some((
+            (rgba.width, rgba.height, rgba.pixels, Some(rgba.alpha)),
+            rgba.src_width,
+            rgba.src_height,
+        ));
+    }
+    let (hdr, payload) = u.split_once(',')?;
+    if !hdr.to_ascii_lowercase().contains(";base64") {
+        return None;
+    }
+    let raw = decode_base64_bytes(payload)?;
+    if raw.is_empty() || raw.len() > 512 * 1024 {
+        return None;
+    }
+    if webp_gbk::is_webp_bytes(&raw) {
+        let rgba = webp_gbk::decode_webp_rgba_to_dims(&raw, cap_w.max(8), cap_h.max(8)).ok()?;
+        return Some((
+            (rgba.width, rgba.height, rgba.pixels, Some(rgba.alpha)),
+            rgba.src_width,
+            rgba.src_height,
+        ));
+    }
+    if is_png_bytes(&raw) {
+        let rgba = png::decode_png_rgba_to_dims(&raw, cap_w.max(8), cap_h.max(8)).ok()?;
+        return Some((
+            (rgba.width, rgba.height, rgba.pixels, Some(rgba.alpha)),
+            rgba.src_width,
+            rgba.src_height,
+        ));
+    }
+    let img = wallpaper::decode_image(&raw).ok()?;
+    let (pw, ph, preview) =
+        downsample_image(img.width, img.height, &img.pixels, cap_w.max(8), cap_h.max(8));
+    Some(((pw, ph, preview, None), img.src_width, img.src_height))
+}
+
 fn should_skip_image_url(url: &str) -> bool {
     let u = url.trim();
     if u.is_empty() {
         return true;
     }
     let low = u.to_ascii_lowercase();
-    if low.starts_with("data:") || low.starts_with("javascript:") || low.starts_with("about:") {
+    if low.starts_with("javascript:") || low.starts_with("about:") {
         return true;
     }
-    let path_only = low.split('?').next().unwrap_or(low.as_str());
-    let path_only = path_only.split('#').next().unwrap_or(path_only);
-    path_only.ends_with(".svg") || path_only.ends_with(".svgz")
+    if low.starts_with("data:") {
+        return !is_supported_data_image_uri(u);
+    }
+    false
 }
 
 fn fetch_remote_image(abs_url: &str, cap_w: usize, cap_h: usize) -> Option<DecodedImgData> {
     if should_skip_image_url(abs_url) {
         return None;
     }
+    if abs_url.trim().to_ascii_lowercase().starts_with("data:") {
+        let (decoded, sw, sh) =
+            decode_data_image_uri(abs_url, cap_w, cap_h, 0x001F_2328)?;
+        let short_src = if abs_url.len() > 48 {
+            &abs_url[..48]
+        } else {
+            abs_url
+        };
+        crate::serial_println!(
+            "[wmos] chrome img ok src={} w={} h={} rgba=true",
+            short_src,
+            sw,
+            sh
+        );
+        return Some(decoded);
+    }
     let parsed = parse_url(abs_url);
+    let is_local_file = matches!(parsed, ParsedUrl::File(_));
     let bytes = match parsed {
         ParsedUrl::Http {
             host, port, path, ..
@@ -9518,9 +10742,10 @@ fn fetch_remote_image(abs_url: &str, cap_w: usize, cap_h: usize) -> Option<Decod
     if bytes.is_empty() || bytes.len() > 512 * 1024 {
         return None;
     }
-    if is_png_bytes(&bytes) {
-        let rgba = png::decode_png_rgba_to_dims(&bytes, cap_w.max(16), cap_h.max(16)).ok()?;
-        if rgba.src_width < 4 || rgba.src_height < 4 {
+    let min_dim = if is_local_file { 1usize } else { 4usize };
+    if webp_gbk::is_webp_bytes(&bytes) {
+        let rgba = webp_gbk::decode_webp_rgba_to_dims(&bytes, cap_w.max(16), cap_h.max(16)).ok()?;
+        if rgba.src_width < min_dim || rgba.src_height < min_dim {
             return None;
         }
         crate::serial_println!(
@@ -9531,8 +10756,53 @@ fn fetch_remote_image(abs_url: &str, cap_w: usize, cap_h: usize) -> Option<Decod
         );
         return Some((rgba.width, rgba.height, rgba.pixels, Some(rgba.alpha)));
     }
+    if is_png_bytes(&bytes) {
+        let rgba = png::decode_png_rgba_to_dims(&bytes, cap_w.max(16), cap_h.max(16)).ok()?;
+        if rgba.src_width < min_dim || rgba.src_height < min_dim {
+            return None;
+        }
+        crate::serial_println!(
+            "[wmos] chrome img ok src={} w={} h={} rgba=true",
+            abs_url,
+            rgba.src_width,
+            rgba.src_height
+        );
+        return Some((rgba.width, rgba.height, rgba.pixels, Some(rgba.alpha)));
+    }
+    let low_path = abs_url
+        .split('?')
+        .next()
+        .unwrap_or(abs_url)
+        .split('#')
+        .next()
+        .unwrap_or(abs_url)
+        .to_ascii_lowercase();
+    let maybe_dec = if low_path.ends_with(".svg") || low_path.ends_with(".svgz") {
+        Some(web_engine::maybe_decompress_http_body(&bytes))
+    } else {
+        None
+    };
+    let svg_probe = maybe_dec.as_deref().unwrap_or(&bytes);
+    if let Some(svg_xml) = looks_like_svg_document(svg_probe) {
+        let (tw, th) = infer_svg_target_dims(
+            svg_xml,
+            None,
+            None,
+            32,
+            cap_w.clamp(16, 320),
+            cap_h.clamp(16, 240),
+        );
+        let rgba = svg::rasterize_svg_rgba(svg_xml, tw, th, 0x001F_2328).ok()?;
+        crate::serial_println!(
+            "[wmos] chrome img ok src={} w={} h={} rgba=true",
+            abs_url,
+            rgba.width,
+            rgba.height
+        );
+        return Some((rgba.width, rgba.height, rgba.pixels, Some(rgba.alpha)));
+    }
     let img = wallpaper::decode_image(&bytes).ok()?;
-    if img.src_width < 4 || img.src_height < 4 {
+    if img.src_width < min_dim || img.src_height < min_dim {
         return None;
     }
     let (pw, ph, preview) =
@@ -9735,6 +11005,8 @@ fn extract_until_close_tag<'a>(html: &'a str, start: usize, close_name: &[u8]) -
     (&html[start..], len)
 }
 
+type CardVisualStyle = (Color, Color, Color, bool, Option<(Color, Color, bool)>);
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HtmlFrameKind {
     Normal,
@@ -9750,10 +11022,13 @@ struct HtmlElemFrame {
     hidden: bool,
     kind: HtmlFrameKind,
     pushed_bold: bool,
+    pushed_sticky: bool,
     prev_color: Option<Color>,
     prev_align_center: bool,
-    prev_card_style: Option<(Color, Color, Color)>,
+    prev_card_style: Option<CardVisualStyle>,
     prev_href: Option<String>,
+    after_content: Option<String>,
+    child_seq: usize,
 }
 
 struct NavCollector {
@@ -9761,6 +11036,9 @@ struct NavCollector {
     bg: Option<Color>,
     fg: Option<Color>,
     border: Option<Color>,
+    sticky: bool,
+    shadow: bool,
+    gradient: Option<(Color, Color, bool)>,
 }
 
 struct GridCollector {
@@ -9771,6 +11049,9 @@ struct GridCollector {
     bg: Option<Color>,
     fg: Option<Color>,
     border: Option<Color>,
+    sticky: bool,
+    shadow: bool,
+    gradient: Option<(Color, Color, bool)>,
 }
 
 struct CardBuilder {
@@ -9781,7 +11062,84 @@ struct CardBuilder {
     bg: Option<Color>,
     fg: Option<Color>,
     border: Option<Color>,
+    shadow: bool,
+    gradient: Option<(Color, Color, bool)>,
     in_standalone_article: bool,
+}
+
+fn extract_nested_media_source(inner_html: &str) -> Option<String> {
+    let bytes = inner_html.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let Some(lt) = bytes[i..].iter().position(|&b| b == b'<') else {
+            break;
+        };
+        i += lt;
+        let Some(gt) = bytes[i + 1..].iter().position(|&b| b == b'>') else {
+            break;
+        };
+        let raw_tag = inner_html[i + 1..i + 1 + gt].trim().trim_end_matches('/').trim();
+        i = i + 1 + gt + 1;
+        let nend = raw_tag
+            .find(|c: char| c.is_ascii_whitespace())
+            .unwrap_or(raw_tag.len());
+        if raw_tag[..nend].eq_ignore_ascii_case("source") {
+            if let Some(src) = extract_attr(&raw_tag[nend..], "src") {
+                let s = src.trim();
+                if !s.is_empty() {
+                    return Some(String::from(s));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn derive_media_title(
+    is_video: bool,
+    explicit_title: Option<String>,
+    src: &str,
+    poster: Option<&str>,
+) -> String {
+    if let Some(t) = explicit_title {
+        let clean = collapse_whitespace(&t);
+        if !clean.is_empty() {
+            return clean;
+        }
+    }
+    let candidate = if !src.trim().is_empty() {
+        src.trim()
+    } else {
+        poster.unwrap_or("")
+    };
+    let leaf = candidate
+        .split('?')
+        .next()
+        .unwrap_or(candidate)
+        .split('#')
+        .next()
+        .unwrap_or(candidate)
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .trim();
+    if !leaf.is_empty() {
+        return String::from(leaf);
+    }
+    String::from(if is_video { "HTML5 Video" } else { "HTML5 Audio" })
+}
+
+#[inline]
+fn props_has_shadow(props: &BrowserCssProps) -> bool {
+    props.box_shadow.map_or(false, |(_, _, _, _, a)| a > 0)
+}
+
+#[inline]
+fn props_is_top_sticky(props: &BrowserCssProps) -> bool {
+    matches!(
+        props.position,
+        CssPositionMode::Sticky | CssPositionMode::Fixed
+    ) && props.top_px.unwrap_or(0) <= 48
 }
 
 struct TableBuilder {
@@ -9837,7 +11195,9 @@ fn parse_html_full(
     let mut active_form: Option<usize> = None;
     let mut active_button: Option<(Option<String>, Option<usize>, Color)> = None;
     let mut button_buf = String::new();
-    let mut active_card_style: Option<(Color, Color, Color)> = None;
+    let mut active_card_style: Option<CardVisualStyle> = None;
+    let mut sticky_depth: usize = 0;
+    let mut root_child_seq: usize = 0;
 
     let mut inline_spans: Vec<InlineSpan> = Vec::new();
     let mut pre_buf = String::new();
@@ -9903,7 +11263,7 @@ fn parse_html_full(
                         code_mode: bool,
                         li_mode: bool,
                         centered: bool,
-                        card_style: Option<(Color, Color, Color)>| {
+                        card_style: Option<CardVisualStyle>| {
         if pre_mode {
             let raw = core::mem::take(pbuf);
             spans.clear();
@@ -9994,7 +11354,7 @@ fn parse_html_full(
             return;
         }
 
-        if let Some((bg, fg, accent)) = card_style {
+        if let Some((bg, fg, accent, shadow, gradient)) = card_style {
             let mut joined = String::new();
             for sp in &norm {
                 joined.push_str(&sp.text);
@@ -10007,6 +11367,8 @@ fn parse_html_full(
                     bg,
                     fg,
                     accent,
+                    shadow,
+                    gradient,
                 });
             }
             return;
@@ -10057,6 +11419,9 @@ fn parse_html_full(
                     bg: nav.bg,
                     fg: nav.fg,
                     border: nav.border,
+                    sticky: nav.sticky,
+                    shadow: nav.shadow,
+                    gradient: nav.gradient,
                 });
             }
         }
@@ -10076,6 +11441,8 @@ fn parse_html_full(
                     bg: cb.bg,
                     fg: cb.fg,
                     border: cb.border,
+                    shadow: cb.shadow,
+                    gradient: cb.gradient,
                 };
                 if let Some(ref mut g) = grid_opt {
                     g.cards.push(card);
@@ -10118,6 +11485,9 @@ fn parse_html_full(
                             bg: g.bg,
                             fg: g.fg,
                             border: g.border,
+                            sticky: g.sticky,
+                            shadow: g.shadow,
+                            gradient: g.gradient,
                         });
                     }
                 } else {
@@ -10133,6 +11503,9 @@ fn parse_html_full(
                     bg: g.bg,
                     fg: g.fg,
                     border: g.border,
+                    sticky: g.sticky,
+                    shadow: g.shadow,
+                    gradient: g.gradient,
                 });
             }
         }
@@ -10197,6 +11570,7 @@ fn parse_html_full(
                 continue;
             }
 
+            let tag_open_pos = pos;
             let Some(close_rel) = bytes[pos + 1..].iter().position(|&b| b == b'>') else {
                 break;
             };
@@ -10238,7 +11612,157 @@ fn parse_html_full(
                 pos = next_pos;
                 continue;
             }
-            if !is_closing && matches!(tag_name.as_str(), "noscript" | "template" | "svg" | "iframe")
+            if !is_closing && tag_name == "svg" {
+                let next_pos = if self_closing {
+                    pos
+                } else {
+                    let (_, np) = extract_until_close_tag(html, pos, b"svg");
+                    np
+                };
+                let svg_slice = &html[tag_open_pos..next_pos];
+                pos = next_pos;
+                if hidden_depth == 0 && !in_head && svg_slice.len() <= 16 * 1024 {
+                    let id_opt = extract_attr(attrs, "id");
+                    let classes = extract_attr(attrs, "class").unwrap_or_default();
+                    let inline_style = extract_attr(attrs, "style").unwrap_or_default();
+                    let props = css.resolve(&tag_name, id_opt.as_deref(), &classes, &inline_style);
+                    let aria_hidden = extract_attr(attrs, "aria-hidden")
+                        .map_or(false, |v| v.trim().eq_ignore_ascii_case("true"));
+                    if !props.display_none
+                        && !style_has_visibility_hidden(&inline_style)
+                        && !has_bool_attr(attrs, "hidden")
+                        && !aria_hidden
+                    {
+                        let attr_w = extract_attr(attrs, "width")
+                            .and_then(|s| parse_html_dim_attr(&s))
+                            .or(props.width_px);
+                        let attr_h = extract_attr(attrs, "height")
+                            .and_then(|s| parse_html_dim_attr(&s))
+                            .or(props.height_px);
+                        let (tw, th) =
+                            infer_svg_target_dims(svg_slice, attr_w, attr_h, 24, 320, 240);
+                        let cur_rgb = props
+                            .fg_color
+                            .or(inline_color)
+                            .map_or(0x001F_2328, |c| {
+                                ((c.r as u32) << 16) | ((c.g as u32) << 8) | (c.b as u32)
+                            });
+                        if let Ok(rgba) = svg::rasterize_svg_rgba(svg_slice, tw, th, cur_rgb) {
+                            if let Some(ref mut cb) = card_builder {
+                                if cb.thumb.is_none() {
+                                    cb.thumb = Some((
+                                        rgba.width,
+                                        rgba.height,
+                                        rgba.pixels,
+                                        Some(rgba.alpha),
+                                    ));
+                                }
+                            } else if !inline_spans.is_empty() && tw <= 32 && th <= 32 {
+                                inline_spans.push(InlineSpan {
+                                    text: String::new(),
+                                    href: active_href.clone(),
+                                    bold: false,
+                                    color: None,
+                                    icon: Some((
+                                        rgba.width,
+                                        rgba.height,
+                                        rgba.pixels,
+                                        Some(rgba.alpha),
+                                    )),
+                                });
+                            } else if table_builder.is_none() && nav_collector.is_none() {
+                                flush_inline(
+                                    &mut inline_spans,
+                                    &mut pre_buf,
+                                    &mut blocks,
+                                    &mut pending_articles,
+                                    heading_level,
+                                    in_pre,
+                                    in_code,
+                                    in_list_item,
+                                    align_center,
+                                    active_card_style,
+                                );
+                                flush_pending_articles(&mut pending_articles, &mut blocks);
+                                blocks.push(PageBlock::Image {
+                                    w: rgba.width,
+                                    h: rgba.height,
+                                    pixels: rgba.pixels,
+                                    alpha: Some(rgba.alpha),
+                                    disp_w_hint: Some(tw),
+                                    disp_h_hint: Some(th),
+                                    standalone_photo: false,
+                                    source: String::from("inline://svg"),
+                                });
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            if !is_closing && (tag_name == "video" || tag_name == "audio") {
+                let is_video = tag_name == "video";
+                let (media_inner, next_pos) = if self_closing {
+                    ("", pos)
+                } else {
+                    extract_until_close_tag(html, pos, tag_name.as_bytes())
+                };
+                pos = next_pos;
+                if hidden_depth == 0 && !in_head {
+                    let id_opt = extract_attr(attrs, "id");
+                    let classes = extract_attr(attrs, "class").unwrap_or_default();
+                    let inline_style = extract_attr(attrs, "style").unwrap_or_default();
+                    let props = css.resolve(&tag_name, id_opt.as_deref(), &classes, &inline_style);
+                    if !props.display_none
+                        && !style_has_visibility_hidden(&inline_style)
+                        && !has_bool_attr(attrs, "hidden")
+                    {
+                        let raw_src = extract_attr(attrs, "src")
+                            .filter(|s| !s.trim().is_empty())
+                            .or_else(|| extract_nested_media_source(media_inner))
+                            .unwrap_or_default();
+                        let poster_opt = extract_attr(attrs, "poster")
+                            .filter(|s| !s.trim().is_empty());
+                        let title_attr = extract_attr(attrs, "title")
+                            .or_else(|| extract_attr(attrs, "aria-label"));
+                        let autoplay = has_bool_attr(attrs, "autoplay");
+                        let resolved_src = if raw_src.trim().is_empty() {
+                            String::new()
+                        } else {
+                            resolve_href(&raw_src, base_url)
+                        };
+                        let title = derive_media_title(
+                            is_video,
+                            title_attr,
+                            &raw_src,
+                            poster_opt.as_deref(),
+                        );
+                        flush_nav(&mut nav_collector, &mut blocks, &mut pending_articles);
+                        flush_inline(
+                            &mut inline_spans,
+                            &mut pre_buf,
+                            &mut blocks,
+                            &mut pending_articles,
+                            heading_level,
+                            in_pre,
+                            in_code,
+                            in_list_item,
+                            align_center,
+                            active_card_style,
+                        );
+                        flush_pending_articles(&mut pending_articles, &mut blocks);
+                        blocks.push(PageBlock::MediaEmbed {
+                            is_video,
+                            src: resolved_src,
+                            title,
+                            playing: autoplay,
+                            progress_pct: if autoplay { 20 } else { 0 },
+                        });
+                    }
+                }
+                continue;
+            }
+            if !is_closing && matches!(tag_name.as_str(), "noscript" | "template" | "iframe")
             {
                 let close_b = tag_name.as_bytes();
                 let (_, next_pos) = extract_until_close_tag(html, pos, close_b);
@@ -10303,7 +11827,44 @@ fn parse_html_full(
                     continue;
                 }
 
+                let search_from = stack.len().saturating_sub(20);
+                let matched_stack_idx = stack[search_from..]
+                    .iter()
+                    .rposition(|f| f.tag == tag_name)
+                    .map(|rel| search_from + rel);
+
                 if hidden_depth == 0 {
+                    if let Some(midx) = matched_stack_idx {
+                        if let Some(after_s) = stack[midx].after_content.take() {
+                            if !after_s.is_empty() {
+                                if active_button.is_some() {
+                                    button_buf.push_str(&after_s);
+                                } else if nav_collector.is_some() && nav_link_href.is_some() {
+                                    nav_link_buf.push_str(&after_s);
+                                } else if let Some(ref mut tbl) = table_builder {
+                                    if tbl.in_cell {
+                                        tbl.cur_cell.push_str(&after_s);
+                                    }
+                                } else if let Some(ref mut cb) = card_builder {
+                                    if !cb.title.is_empty() && cb.snippet.is_empty() {
+                                        cb.title.push_str(&after_s);
+                                    } else {
+                                        cb.snippet.push_str(&after_s);
+                                    }
+                                } else if in_pre {
+                                    pre_buf.push_str(&after_s);
+                                } else {
+                                    inline_spans.push(InlineSpan {
+                                        text: after_s,
+                                        href: active_href.clone(),
+                                        bold: bold_depth > 0,
+                                        color: inline_color,
+                                        icon: None,
+                                    });
+                                }
+                            }
+                        }
+                    }
                     if tag_name == "a" {
                         if nav_collector.is_some() {
                             if let Some(href) = nav_link_href.take() {
@@ -10391,12 +11952,7 @@ fn parse_html_full(
                 }
 
                 // Unwind matching element frame from stack (bounded search)
-                let search_from = stack.len().saturating_sub(20);
-                if let Some(match_rel) = stack[search_from..]
-                    .iter()
-                    .rposition(|f| f.tag == tag_name)
-                {
-                    let match_idx = search_from + match_rel;
+                if let Some(match_idx) = matched_stack_idx {
                     while stack.len() > match_idx {
                         if let Some(frame) = stack.pop() {
                             if frame.hidden {
@@ -10404,6 +11960,9 @@ fn parse_html_full(
                             }
                             if frame.pushed_bold {
                                 bold_depth = bold_depth.saturating_sub(1);
+                            }
+                            if frame.pushed_sticky {
+                                sticky_depth = sticky_depth.saturating_sub(1);
                             }
                             inline_color = frame.prev_color;
                             align_center = frame.prev_align_center;
@@ -10452,11 +12011,28 @@ fn parse_html_full(
                 continue;
             }
 
-            // Opening tag: compute CSS props & hidden state
+            // Opening tag: compute CSS props & hidden state (with sibling child index for :first-child / :nth-child)
+            let child_idx = if let Some(parent_frame) = stack.last_mut() {
+                let ci = parent_frame.child_seq;
+                parent_frame.child_seq = parent_frame.child_seq.saturating_add(1);
+                ci
+            } else {
+                let ci = root_child_seq;
+                root_child_seq = root_child_seq.saturating_add(1);
+                ci
+            };
             let id_opt = extract_attr(attrs, "id");
             let classes = extract_attr(attrs, "class").unwrap_or_default();
             let inline_style = extract_attr(attrs, "style").unwrap_or_default();
-            let props = css.resolve(&tag_name, id_opt.as_deref(), &classes, &inline_style);
+            let props = css.resolve_with_state(
+                &tag_name,
+                id_opt.as_deref(),
+                &classes,
+                &inline_style,
+                child_idx,
+                child_idx.saturating_add(2),
+                false,
+            );
 
             let aria_hidden = extract_attr(attrs, "aria-hidden")
                 .map_or(false, |v| v.trim().eq_ignore_ascii_case("true"));
@@ -10477,10 +12053,13 @@ fn parse_html_full(
                         hidden: is_hidden_elem,
                         kind: HtmlFrameKind::Normal,
                         pushed_bold: false,
+                        pushed_sticky: false,
                         prev_color: inline_color,
                         prev_align_center: align_center,
                         prev_card_style: active_card_style,
                         prev_href: active_href.clone(),
+                        after_content: None,
+                        child_seq: 0,
                     });
                 }
                 continue;
@@ -10536,10 +12115,25 @@ fn parse_html_full(
                     continue;
                 }
                 "img" => {
+                    let lazy_alt = extract_attr(attrs, "data-src")
+                        .or_else(|| extract_attr(attrs, "data-original"))
+                        .filter(|s| !s.trim().is_empty());
                     let raw_src = extract_attr(attrs, "src")
-                        .filter(|s| !s.trim().is_empty() && !s.trim().to_ascii_lowercase().starts_with("data:"))
-                        .or_else(|| extract_attr(attrs, "data-src"))
-                        .or_else(|| extract_attr(attrs, "data-original"));
+                        .filter(|s| {
+                            let t = s.trim();
+                            if t.is_empty() {
+                                return false;
+                            }
+                            let low = t.to_ascii_lowercase();
+                            if low.starts_with("data:") {
+                                if lazy_alt.is_some() && low.starts_with("data:image/gif") {
+                                    return false;
+                                }
+                                return is_supported_data_image_uri(t);
+                            }
+                            true
+                        })
+                        .or(lazy_alt);
                     if let Some(src) = raw_src {
                         let attr_w = extract_attr(attrs, "width")
                             .and_then(|s| parse_html_dim_attr(&s))
@@ -10726,6 +12320,12 @@ fn parse_html_full(
             let prev_card_style = active_card_style;
             let prev_href = active_href.clone();
             let mut pushed_bold = false;
+            let pushed_sticky = props_is_top_sticky(&props);
+            if pushed_sticky {
+                sticky_depth += 1;
+            }
+            let elem_has_shadow = props_has_shadow(&props);
+            let elem_grad = props.linear_gradient;
 
             if matches!(tag_name.as_str(), "strong" | "b") || props.font_bold {
                 bold_depth += 1;
@@ -10777,11 +12377,21 @@ fn parse_html_full(
                     );
                     if nav_collector.is_none() && grid_collector.is_none() && table_builder.is_none()
                     {
+                        let inh_bg = props
+                            .bg_color
+                            .or_else(|| active_card_style.map(|(bg, _, _, _, _)| bg));
+                        let inh_shadow = elem_has_shadow
+                            || active_card_style.map_or(false, |(_, _, _, sh, _)| sh);
+                        let inh_grad = elem_grad
+                            .or_else(|| active_card_style.and_then(|(_, _, _, _, gr)| gr));
                         nav_collector = Some(NavCollector {
                             items: Vec::new(),
-                            bg: props.bg_color,
+                            bg: inh_bg,
                             fg: props.fg_color,
                             border: props.border_color,
+                            sticky: sticky_depth > 0,
+                            shadow: inh_shadow,
+                            gradient: inh_grad,
                         });
                         kind = HtmlFrameKind::Nav;
                     }
@@ -10864,6 +12474,8 @@ fn parse_html_full(
                                 bg: props.bg_color,
                                 fg: props.fg_color,
                                 border: props.border_color,
+                                shadow: elem_has_shadow,
+                                gradient: elem_grad,
                                 in_standalone_article: grid_collector.is_none(),
                             });
                             kind = HtmlFrameKind::Card;
@@ -10884,6 +12496,8 @@ fn parse_html_full(
                                 bg: props.bg_color,
                                 fg: props.fg_color,
                                 border: props.border_color,
+                                shadow: elem_has_shadow,
+                                gradient: elem_grad,
                                 in_standalone_article: false,
                             });
                             kind = HtmlFrameKind::Card;
@@ -10914,9 +12528,12 @@ fn parse_html_full(
                                     bg: props.bg_color,
                                     fg: props.fg_color,
                                     border: props.border_color,
+                                    sticky: sticky_depth > 0,
+                                    shadow: elem_has_shadow,
+                                    gradient: elem_grad,
                                 });
                                 kind = HtmlFrameKind::Grid;
-                            } else if (tag_name == "ul" || tag_name == "div")
+                            } else if (tag_name == "ul" || tag_name == "div" || tag_name == "header")
                                 && classes_hint_nav(&classes)
                             {
                                 nav_collector = Some(NavCollector {
@@ -10924,6 +12541,9 @@ fn parse_html_full(
                                     bg: props.bg_color,
                                     fg: props.fg_color,
                                     border: props.border_color,
+                                    sticky: sticky_depth > 0,
+                                    shadow: elem_has_shadow,
+                                    gradient: elem_grad,
                                 });
                                 kind = HtmlFrameKind::Nav;
                             } else if props.display_flex && !props.flex_column && tag_name != "header"
@@ -10936,15 +12556,29 @@ fn parse_html_full(
                                     bg: props.bg_color,
                                     fg: props.fg_color,
                                     border: props.border_color,
+                                    sticky: sticky_depth > 0,
+                                    shadow: elem_has_shadow,
+                                    gradient: elem_grad,
                                 });
                                 kind = HtmlFrameKind::Grid;
-                            } else if let Some(style) = extract_attr(attrs, "style") {
-                                let (bg_opt, fg_opt, border_opt) = parse_inline_style_box(&style);
+                            } else {
+                                let (inl_bg, inl_fg, inl_bdr) = extract_attr(attrs, "style")
+                                    .map(|st| parse_inline_style_box(&st))
+                                    .unwrap_or((None, None, None));
+                                let bg_opt = inl_bg.or(props.bg_color);
+                                let fg_opt = inl_fg.or(props.fg_color);
+                                let border_opt = inl_bdr.or(props.border_color);
                                 let bg_distinct = bg_opt.map_or(false, |c| {
                                     !(c.r >= 245 && c.g >= 245 && c.b >= 245)
                                 });
-                                if bg_distinct || border_opt.is_some() {
-                                    let bg = bg_opt.unwrap_or(Color::rgb(246, 248, 250));
+                                if bg_distinct
+                                    || border_opt.is_some()
+                                    || elem_has_shadow
+                                    || elem_grad.is_some()
+                                {
+                                    let bg = bg_opt
+                                        .or_else(|| elem_grad.map(|(c0, _, _)| c0))
+                                        .unwrap_or(Color::rgb(246, 248, 250));
                                     let is_dark_bg =
                                         (bg.r as u32 + bg.g as u32 + bg.b as u32) < 384;
                                     let fg = fg_opt.unwrap_or(if is_dark_bg {
@@ -10952,8 +12586,13 @@ fn parse_html_full(
                                     } else {
                                         Color::rgb(31, 35, 40)
                                     });
-                                    let accent = border_opt.unwrap_or(Color::rgb(56, 189, 248));
-                                    active_card_style = Some((bg, fg, accent));
+                                    let accent = border_opt.unwrap_or(if elem_has_shadow {
+                                        Color::rgb(203, 213, 225)
+                                    } else {
+                                        Color::rgb(56, 189, 248)
+                                    });
+                                    active_card_style =
+                                        Some((bg, fg, accent, elem_has_shadow, elem_grad));
                                 }
                             }
                         }
@@ -11010,6 +12649,8 @@ fn parse_html_full(
                                 bg: props.bg_color,
                                 fg: props.fg_color,
                                 border: props.border_color,
+                                shadow: elem_has_shadow,
+                                gradient: elem_grad,
                                 in_standalone_article: false,
                             });
                             kind = HtmlFrameKind::Card;
@@ -11078,17 +12719,52 @@ fn parse_html_full(
                 _ => {}
             }
 
+            if let Some(before_s) = props.before_content {
+                if !before_s.is_empty() && !in_head {
+                    if active_button.is_some() {
+                        button_buf.push_str(&before_s);
+                    } else if nav_collector.is_some() && nav_link_href.is_some() {
+                        nav_link_buf.push_str(&before_s);
+                    } else if let Some(ref mut tbl) = table_builder {
+                        if tbl.in_cell {
+                            tbl.cur_cell.push_str(&before_s);
+                        }
+                    } else if let Some(ref mut cb) = card_builder {
+                        if cb.title.is_empty() {
+                            cb.title.push_str(&before_s);
+                        } else {
+                            cb.snippet.push_str(&before_s);
+                        }
+                    } else if in_pre {
+                        pre_buf.push_str(&before_s);
+                    } else {
+                        inline_spans.push(InlineSpan {
+                            text: before_s,
+                            href: active_href.clone(),
+                            bold: true,
+                            color: props.fg_color.or(inline_color),
+                            icon: None,
+                        });
+                    }
+                }
+            }
+
             if !is_void {
                 stack.push(HtmlElemFrame {
                     tag: tag_name,
                     hidden: false,
                     kind,
                     pushed_bold,
+                    pushed_sticky,
                     prev_color,
                     prev_align_center,
                     prev_card_style,
                     prev_href,
+                    after_content: props.after_content,
+                    child_seq: 0,
                 });
+            } else if pushed_sticky {
+                sticky_depth = sticky_depth.saturating_sub(1);
             }
         } else {
             let next_lt = bytes[pos..]
@@ -11285,6 +12961,9 @@ fn coalesce_chrome_blocks(input: Vec<PageBlock>) -> Vec<PageBlock> {
                 bg: None,
                 fg: None,
                 border: None,
+                sticky: false,
+                shadow: false,
+                gradient: None,
             });
         } else {
             for item in buf.drain(..) {
@@ -11425,6 +13104,7 @@ fn resolve_href(href: &str, base: Option<&str>) -> String {
         || low.starts_with("https://")
         || low.starts_with("file://")
         || low.starts_with("chrome://")
+        || low.starts_with("data:")
     {
         return String::from(h);
     }
@@ -11483,7 +13163,7 @@ fn resolve_href(href: &str, base: Option<&str>) -> String {
 }
 
 // ============================================================================
-// WMOS v77.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
+// WMOS v78.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
 // ============================================================================
 
 /// Main-axis orientation for CSS3 Flexbox layout (`layout_flex`).
@@ -12334,7 +14014,7 @@ fn build_synthetic_rgba_png_4x4() -> Vec<u8> {
     out
 }
 
-/// Runs deterministic v77.0.0 Chrome-authentic renderer, RGBA PNG alpha, 2D HTML+CSS layout,
+/// Runs deterministic v78.0.0 Chrome-authentic renderer, RGBA PNG alpha, 2D HTML+CSS layout,
 /// inline form row, and address-bar TLS popover self-tests (zero network I/O, zero PIT sleeps).
 #[allow(dead_code)]
 pub fn browser_chrome_v77_selftest() -> bool {
@@ -12531,6 +14211,325 @@ pub fn browser_chrome_v77_selftest() -> bool {
             css_2d_layout_ok,
             form_inline_ok,
             tls_popover_ok
+        );
+    }
+    ok
+}
+
+#[allow(dead_code)]
+fn encode_base64_for_test(data: &[u8]) -> String {
+    const ALPHA: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((data.len() + 2) / 3) * 4);
+    let mut i = 0usize;
+    while i + 3 <= data.len() {
+        let b0 = data[i];
+        let b1 = data[i + 1];
+        let b2 = data[i + 2];
+        out.push(ALPHA[(b0 >> 2) as usize] as char);
+        out.push(ALPHA[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        out.push(ALPHA[(((b1 & 0x0F) << 2) | (b2 >> 6)) as usize] as char);
+        out.push(ALPHA[(b2 & 0x3F) as usize] as char);
+        i += 3;
+    }
+    match data.len() - i {
+        1 => {
+            let b0 = data[i];
+            out.push(ALPHA[(b0 >> 2) as usize] as char);
+            out.push(ALPHA[((b0 & 0x03) << 4) as usize] as char);
+            out.push('=');
+            out.push('=');
+        }
+        2 => {
+            let b0 = data[i];
+            let b1 = data[i + 1];
+            out.push(ALPHA[(b0 >> 2) as usize] as char);
+            out.push(ALPHA[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+            out.push(ALPHA[((b1 & 0x0F) << 2) as usize] as char);
+            out.push('=');
+        }
+        _ => {}
+    }
+    out
+}
+
+#[allow(dead_code)]
+fn build_synthetic_vp8l_webp_4x4() -> Vec<u8> {
+    struct LsbBits {
+        bytes: Vec<u8>,
+        cur: u8,
+        used: u8,
+    }
+    impl LsbBits {
+        fn push(&mut self, mut val: u32, count: u8) {
+            for _ in 0..count {
+                if (val & 1) != 0 {
+                    self.cur |= 1 << self.used;
+                }
+                val >>= 1;
+                self.used += 1;
+                if self.used == 8 {
+                    self.bytes.push(self.cur);
+                    self.cur = 0;
+                    self.used = 0;
+                }
+            }
+        }
+        fn finish(mut self) -> Vec<u8> {
+            if self.used > 0 {
+                self.bytes.push(self.cur);
+            }
+            self.bytes
+        }
+    }
+
+    // RFC 9649 VP8L lossless 4x4 RGBA stream using 1-symbol simple prefix codes:
+    // RGBA = (37, 99, 235, 255) across all 16 pixels (0 bits per pixel in entropy stream).
+    let mut bits = LsbBits {
+        bytes: Vec::with_capacity(16),
+        cur: 0,
+        used: 0,
+    };
+    bits.push(0x2F, 8); // VP8L signature
+    bits.push(3, 14); // width - 1 = 3 (4px)
+    bits.push(3, 14); // height - 1 = 3 (4px)
+    bits.push(1, 1); // alpha_is_used = 1
+    bits.push(0, 3); // version = 0
+    bits.push(0, 1); // no transforms
+    bits.push(0, 1); // no color cache
+    bits.push(0, 1); // no meta prefix codes
+    for &sym in &[99u32, 37u32, 235u32, 255u32] {
+        bits.push(1, 1); // simple code
+        bits.push(0, 1); // 1 symbol
+        bits.push(1, 1); // 8-bit first symbol
+        bits.push(sym, 8);
+    }
+    // Distance tree: simple code, 1 symbol, 1-bit symbol = 0
+    bits.push(1, 1);
+    bits.push(0, 1);
+    bits.push(0, 1);
+    bits.push(0, 1);
+    let vp8l = bits.finish();
+
+    let pad = vp8l.len() & 1;
+    let riff_size = (4 + 8 + vp8l.len() + pad) as u32;
+    let mut out = Vec::with_capacity(12 + 8 + vp8l.len() + pad);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_size.to_le_bytes());
+    out.extend_from_slice(b"WEBP");
+    out.extend_from_slice(b"VP8L");
+    out.extend_from_slice(&(vp8l.len() as u32).to_le_bytes());
+    out.extend_from_slice(&vp8l);
+    if pad == 1 {
+        out.push(0);
+    }
+    out
+}
+
+/// Runs deterministic v78.0.0 Chrome Browser self-tests (zero network I/O, zero PIT sleeps, pre-PIT safe):
+/// 1. Inline `<svg>` + `data:image/svg+xml` + embedded `VP8L` WebP image inside HTML,
+/// 2. GBK-encoded `<meta charset="gbk"><h1>中文门户</h1>` decoded via `render_http_payload`,
+/// 3. HTML5 `<video>` + `<audio>` `PageBlock::MediaEmbed` play/pause click toggle & offscreen render,
+/// 4. CSS `--accent`, `position: sticky; top: 0`, `box-shadow`, and `::before { content: "[NEW] " }` offscreen render.
+#[allow(dead_code)]
+pub fn browser_v78_selftest() -> bool {
+    // 1. Inline <svg> + data:image/svg+xml + embedded VP8L WebP image inside HTML
+    let webp_bytes = build_synthetic_vp8l_webp_4x4();
+    let webp_direct_ok = webp_gbk::is_webp_bytes(&webp_bytes)
+        && webp_gbk::decode_webp_rgba_to_dims(&webp_bytes, 64, 64)
+            .map_or(false, |img| img.width == 4 && img.height == 4 && img.alpha.len() == 16);
+    let webp_b64 = encode_base64_for_test(&webp_bytes);
+    let svg_html = format!(
+        "<div>\
+            <svg width=\"24\" height=\"24\"><circle cx=\"12\" cy=\"12\" r=\"10\" fill=\"#0969da\"/></svg>\
+            <img src=\"data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2216%22%20height%3D%2216%22%3E%3Crect%20x%3D%222%22%20y%3D%222%22%20width%3D%2212%22%20height%3D%2212%22%20fill%3D%22%2310b981%22%2F%3E%3C%2Fsvg%3E\" width=\"16\" height=\"16\"/>\
+            <img src=\"data:image/webp;base64,{}\" width=\"16\" height=\"16\"/>\
+        </div>",
+        webp_b64
+    );
+    let (_, svg_webp_blocks, _, _, _) = parse_html_full(&svg_html, None);
+    let rgba_img_count = svg_webp_blocks
+        .iter()
+        .filter(|b| {
+            matches!(
+                b,
+                PageBlock::Image {
+                    standalone_photo: false,
+                    alpha: Some(_),
+                    ..
+                }
+            )
+        })
+        .count();
+    let inline_svg_webp_ok = webp_direct_ok && rgba_img_count >= 3;
+
+    // 2. GBK-encoded <meta charset="gbk"><h1>中文门户</h1> parsed via render_http_payload -> "中文门户"
+    let gbk_html: &[u8] = b"<!DOCTYPE html><html><head><meta charset=\"gbk\"><title>\xD6\xD0\xCE\xC4\xC3\xC5\xBB\xA7</title></head><body><h1>\xD6\xD0\xCE\xC4\xC3\xC5\xBB\xA7</h1></body></html>";
+    let (gbk_title, gbk_blocks, _, _, _, _) =
+        render_http_payload("http://portal.cn/index.html", "/index.html", gbk_html);
+    let has_gbk_h1 = gbk_blocks.iter().any(|b| match b {
+        PageBlock::Heading(1, text) => text == "中文门户",
+        _ => false,
+    });
+    let gbk_charset_ok = gbk_title == "中文门户" && has_gbk_h1;
+
+    // 3. HTML5 <video> & <audio> -> PageBlock::MediaEmbed play/pause click toggle & offscreen render
+    // 4. CSS --accent, position: sticky; top: 0, box-shadow, ::before { content: "[NEW] " }
+    let combined_html = "<style>\
+        :root { --accent: #2563eb; }\
+        nav.sticky-top { position: sticky; top: 0; background: linear-gradient(180deg, #1e3a8a, #2563eb); box-shadow: 0 4px 12px rgba(0,0,0,0.2); }\
+        .hero-card { background: var(--accent); color: #ffffff; box-shadow: 0 4px 12px rgba(0,0,0,0.2); }\
+        .tag-new::before { content: \"[NEW] \"; }\
+    </style>\
+    <nav class=\"sticky-top\"><a href=\"/home\">首页</a><a href=\"/video\">影音</a></nav>\
+    <div class=\"hero-card\"><span class=\"tag-new\">Sequoia Portal</span></div>\
+    <video src=\"/home/wmos/Videos/sequoia_cinema.mp4\" controls></video>\
+    <audio src=\"/home/wmos/Music/sequoia_nocturne.mp3\" controls></audio>\
+    <p>Paragraph 1</p><p>Paragraph 2</p><p>Paragraph 3</p>";
+
+    let (_, page_blocks, page_forms, page_bg, page_fg) = parse_html_full(combined_html, None);
+    let video_idx = page_blocks.iter().position(|b| {
+        matches!(
+            b,
+            PageBlock::MediaEmbed {
+                is_video: true,
+                src,
+                playing: false,
+                ..
+            } if src.contains("sequoia_cinema.mp4")
+        )
+    });
+    let audio_idx = page_blocks.iter().position(|b| {
+        matches!(
+            b,
+            PageBlock::MediaEmbed {
+                is_video: false,
+                src,
+                playing: false,
+                ..
+            } if src.contains("sequoia_nocturne.mp3")
+        )
+    });
+    let has_sticky_nav = page_blocks.iter().any(|b| {
+        matches!(
+            b,
+            PageBlock::NavRow {
+                sticky: true,
+                shadow: true,
+                ..
+            }
+        )
+    });
+    let has_shadow_card = page_blocks.iter().any(|b| {
+        matches!(
+            b,
+            PageBlock::StyledCard {
+                shadow: true,
+                body,
+                ..
+            } if body.contains("[NEW]")
+        )
+    });
+    let has_before_badge = count_find_matches(&page_blocks, "[NEW]") >= 1;
+
+    let mut app = BrowserApp::new();
+    if let Some(tab) = app.tabs.get_mut(app.active_tab) {
+        tab.url = String::from("https://portal.wmos.local/");
+        tab.title = String::from("Sequoia Portal");
+        tab.badge = UrlBadge::Https;
+        tab.blocks = page_blocks;
+        tab.forms = page_forms;
+        tab.is_newtab = false;
+        tab.is_version = false;
+        tab.scroll_y = 0;
+        tab.page_bg = page_bg;
+        tab.page_fg = page_fg;
+    }
+    app.sync_omnibox_from_active();
+
+    let mut html5_media_ok = false;
+    if let (Some(vi), Some(ai)) = (video_idx, audio_idx) {
+        let (t1, _) = app.dispatch_click_target(ClickTarget::ToggleMediaEmbed(vi));
+        let vid_playing = matches!(
+            app.tabs[app.active_tab].blocks.get(vi),
+            Some(PageBlock::MediaEmbed {
+                is_video: true,
+                playing: true,
+                progress_pct,
+                ..
+            }) if *progress_pct > 0
+        );
+        let (t2, _) = app.dispatch_click_target(ClickTarget::ScrubMediaEmbed(ai, 60));
+        let aud_scrubbed = matches!(
+            app.tabs[app.active_tab].blocks.get(ai),
+            Some(PageBlock::MediaEmbed {
+                is_video: false,
+                progress_pct: 60,
+                ..
+            })
+        );
+        let (t3, _) = app.dispatch_click_target(ClickTarget::ToggleMediaEmbed(vi));
+        let vid_paused = matches!(
+            app.tabs[app.active_tab].blocks.get(vi),
+            Some(PageBlock::MediaEmbed {
+                is_video: true,
+                playing: false,
+                ..
+            })
+        );
+        html5_media_ok = t1 && vid_playing && t2 && aud_scrubbed && t3 && vid_paused;
+    }
+
+    // Render into offscreen Framebuffer at scroll_y = 0 AND scrolled past sticky nav (scroll_y = 80)
+    let fw = 640usize;
+    let fh = 420usize;
+    let mut vram = alloc::vec![0u32; fw * fh];
+    let fb_info = crate::boot_info::FramebufferInfo {
+        addr: vram.as_mut_ptr() as *mut u8,
+        width: fw,
+        height: fh,
+        pitch: fw * 4,
+        bpp: 32,
+        red_mask_size: 8,
+        red_mask_shift: 16,
+        green_mask_size: 8,
+        green_mask_shift: 8,
+        blue_mask_size: 8,
+        blue_mask_shift: 0,
+    };
+    let mut fb = Framebuffer::new(fb_info);
+    let win = Window {
+        x: 0,
+        y: 0,
+        w: fw,
+        h: fh,
+        title: "WMOS Chrome",
+        active: true,
+    };
+    let light_pal = color::Theme::Light.palette();
+    app.render(&mut fb, &win, light_pal);
+    if let Some(tab) = app.tabs.get_mut(app.active_tab) {
+        tab.scroll_y = 80;
+    }
+    app.render(&mut fb, &win, light_pal);
+    let pinned_nav_hit = app.click_regions.iter().any(|r| {
+        matches!(&r.target, ClickTarget::Navigate(u) if u.ends_with("/home"))
+            && r.y <= CHROME_TOP_H + 36
+    });
+
+    let sticky_shadow_ok = has_sticky_nav && has_shadow_card && has_before_badge && pinned_nav_hit;
+    let ok = inline_svg_webp_ok && gbk_charset_ok && html5_media_ok && sticky_shadow_ok;
+    if ok {
+        crate::serial_println!(
+            "[wmos] browser_v78 selftest ok inline_svg_webp=ok gbk_charset=ok html5_media=ok sticky_shadow=ok"
+        );
+    } else {
+        crate::serial_println!(
+            "[wmos] browser_v78 selftest fail inline_svg_webp={} gbk_charset={} html5_media={} sticky_shadow={}",
+            inline_svg_webp_ok,
+            gbk_charset_ok,
+            html5_media_ok,
+            sticky_shadow_ok
         );
     }
     ok

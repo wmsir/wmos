@@ -18,6 +18,25 @@
 
 ---
 
+## [v78.0.0] - 2026-12-26 (Wave 1 Next-Gen Browser Engine & 1080p Multimedia/HDA Audio Matrix: Pure-Rust WebP VP8L/VP8 + Inline SVG RGBA + 9,098-Char GBK/GB18030, Blink CSS Vars/Sticky/Z-Index/Pseudo + SPA Observers/IndexedDB/WebSocket + HTML5 Video/Audio + Offline Chromium VM Builder, 1080p VideoStreamRing + Lossless FLAC + Zero-Disk EBML, 12-Codec Realtek/HDMI HDA EAPD Unmute + Jack-Sense + UAC/BT A2DP SBC)
+
+- **变更类型**：`feat` / `gfx` / `drivers` / `media` / `tools` / `ci` / `docs`
+- **改动文件**：
+  - `W1-WebP-SVG-GBK`：`kernel/src/gfx/{webp_gbk,svg,mod}.rs`
+  - `W2-Blink-CSS-SPA-WebAPIs`：`kernel/src/gfx/web_engine.rs`
+  - `W3-Chrome-HTML5-ChromiumVM`：`kernel/src/gfx/browser.rs`、`tools/wmos_build_chromium_vm.py`
+  - `W4-1080p-Ring-FLAC-EBML`：`kernel/src/gfx/{media,player}.rs`
+  - `W5-HDA-Matrix-JackSense-A2DP`：`kernel/src/drivers/{audio,coreaudio}.rs`
+  - 集成、校验与文档：`kernel/src/main.rs`、`scripts/verify-qemu.sh`、`.github/workflows/build.yml`、`docs/{DESIGN,CHANGELOG}.md`、`README.md` 及全栈版本常量同步至 `78.0.0` / `26M7800`
+- **变更摘要**：
+  - **WebP、内联 SVG 与 GBK/GB18030 中文网页支持（`webp_gbk.rs`、`svg.rs`）**：实现纯整数 RFC 9649 `VP8L` 无损与 RFC 6386 `VP8` 关键帧 WebP 透明解码、SVG 椭圆弧/`data:image/svg+xml` 8 位直通 Alpha 光栅化，以及覆盖 9,098 字的 `GB2312/GBK/GB18030 → UTF-8` 自动检测转码。
+  - **Blink 级 CSS、SPA 运行时、HTML5 音视频与离线真 Chromium 构建器（`web_engine.rs`、`browser.rs`、`wmos_build_chromium_vm.py`）**：补齐 CSS `--*`/`var()`、`position: sticky/fixed/absolute`、`z_index`、伪类/伪元素、`box-shadow`、线性渐变、`MutationObserver`、`IntersectionObserver`、`IndexedDB`、RFC 6455 `WebSocket`、HTML5 `<video>`/`<audio>` 网页内联交互播放器及离线 Linux Chromium MicroVM 镜像构建器。
+  - **1080p 流式环形视频缓冲、纯 Rust 无损 FLAC 与实体机 HDA 声卡/蓝牙 A2DP 矩阵（`media.rs`、`player.rs`、`audio.rs`、`coreaudio.rs`）**：实现 8 槽复用 `1920×1080` `VideoStreamRing`、零插件 RFC 9639 `.flac` 无损音频编解码与零盘 EBML `.mkv`/`.webm` 解复用；新增 12 款 Realtek `ALC256/269/285/295/897/1220`/Cirrus/Conexant/HDMI HDA EAPD 自动解静音矩阵、3.5mm `Jack Sense` 耳机热切、USB Audio 1ms 同步分包与 80 阶 PQMF 蓝牙 A2DP SBC 编码器；新增 `h27_v78` 聚合自检纳入双架构 CI。
+- **验证结果**：
+  - 本地门禁、8 阶段双架构 CI 与 6 屏视觉终审：待本轮编译、CI 与视觉终审完成后回填精确数据与运行链接。
+
+---
+
 ## [v77.0.0] - 2026-12-25 (Chrome-Authentic 2D Web Renderer + PNG RGBA Transparency, Out-of-the-Box 0-Disk Built-in Studio MP3/MP4 Playback & Complete Removal of Coarse/Low-Res Pictures)
 
 - **变更类型**：`feat` / `gfx` / `media` / `assets` / `boot` / `ci` / `docs`

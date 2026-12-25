@@ -40,6 +40,7 @@ pub mod vkb;
 pub mod wallpaper;
 pub mod wayland;
 pub mod web_engine;
+pub mod webp_gbk;
 pub mod winsrv;
 
 pub use desktop::DesktopState;

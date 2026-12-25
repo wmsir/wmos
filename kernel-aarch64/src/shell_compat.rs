@@ -4338,11 +4338,11 @@ fn decode_cpu_brand(midr: u64, el: u64) -> String {
 
 fn cmd_uname(args: &[String]) -> (String, i32) {
     let el = crate::current_el();
-    // Bare `uname` preserves exact `WMOS aarch64 v77.0.0 ...` marker for scripts/verify-qemu.sh.
+    // Bare `uname` preserves exact `WMOS aarch64 v78.0.0 ...` marker for scripts/verify-qemu.sh.
     if args.is_empty() {
         return (
             format!(
-                "WMOS aarch64 v77.0.0 Native ARM64-EL{} (AVF/pKVM + QEMU virt)\n",
+                "WMOS aarch64 v78.0.0 Native ARM64-EL{} (AVF/pKVM + QEMU virt)\n",
                 el
             ),
             0,
@@ -4389,7 +4389,7 @@ fn cmd_uname(args: &[String]) -> (String, i32) {
         parts.push(host);
     }
     if r_f {
-        parts.push(String::from("77.0.0-aarch64"));
+        parts.push(String::from("78.0.0-aarch64"));
     }
     if v_f {
         parts.push(format!("WMOS-ARM64-EL{}", el));
@@ -4578,14 +4578,14 @@ fn cmd_sw_vers(args: &[String]) -> (String, i32) {
     if args.is_empty() {
         return (
             String::from(
-                "ProductName:\t\tWMOS\nProductVersion:\t\t77.0.0\nBuildVersion:\t\tWMOS72A64\n",
+                "ProductName:\t\tWMOS\nProductVersion:\t\t78.0.0\nBuildVersion:\t\tWMOS72A64\n",
             ),
             0,
         );
     }
     match args[0].as_str() {
         "-productName" => (String::from("WMOS\n"), 0),
-        "-productVersion" => (String::from("77.0.0\n"), 0),
+        "-productVersion" => (String::from("78.0.0\n"), 0),
         "-buildVersion" => (String::from("WMOS72A64\n"), 0),
         other => (format!("sw_vers: unrecognized option '{}'\n", other), 1),
     }
@@ -4608,10 +4608,10 @@ fn sysctl_entries() -> Vec<(&'static str, String)> {
         ("hw.heapsize", format!("{}", hst.total_bytes)),
         ("hw.cpufrequency", format!("{}", freq)),
         ("kern.ostype", String::from("WMOS")),
-        ("kern.osrelease", String::from("77.0.0-aarch64")),
+        ("kern.osrelease", String::from("78.0.0-aarch64")),
         (
             "kern.version",
-            format!("WMOS Kernel Version 77.0.0: ARM64 EL{}", el),
+            format!("WMOS Kernel Version 78.0.0: ARM64 EL{}", el),
         ),
         ("kern.hostname", host),
         ("kern.arch", String::from("aarch64")),
@@ -4955,7 +4955,7 @@ fn run_selftest_inner() -> bool {
 
     // 6. macOS commands: sw_vers, sysctl, vm_stat, diskutil, shasum, md5, ifconfig
     let r = run("sw_vers -productVersion");
-    if r.exit_code != 0 || r.stdout.trim() != "77.0.0" {
+    if r.exit_code != 0 || r.stdout.trim() != "78.0.0" {
         return false;
     }
     let r = run("sysctl -n hw.ncpu");
@@ -4989,7 +4989,7 @@ fn run_selftest_inner() -> bool {
 
     // 7. Zero-regression check for verify-qemu.sh ARM64 markers
     let r = run("uname");
-    if r.exit_code != 0 || !r.stdout.contains("WMOS aarch64 v77.0.0") {
+    if r.exit_code != 0 || !r.stdout.contains("WMOS aarch64 v78.0.0") {
         return false;
     }
     let r = run("ls /proc");

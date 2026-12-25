@@ -145,6 +145,14 @@ pub const CROSSFADE_RAMP_DIGITAL_SAMPLES: u16 = 128;
 
 #[allow(dead_code)]
 impl AudioEndpoint {
+    /// Ergonomic alias for `BuiltInSpeaker`.
+    #[allow(non_upper_case_globals)]
+    pub const BuiltinSpeaker: Self = Self::BuiltInSpeaker;
+
+    /// Ergonomic alias for `HeadphoneJack`.
+    #[allow(non_upper_case_globals)]
+    pub const Headphones: Self = Self::HeadphoneJack;
+
     pub const fn name(self) -> &'static str {
         match self {
             Self::BuiltInSpeaker => "Built-In Speaker",
@@ -404,6 +412,8 @@ pub struct CoreAudioGraph {
     crossfeed_mode: CrossfeedMode,
     crossfeed_amount_pct: u8,
     crossfeed: SpatialCrossfeedState,
+    jack_plugged: bool,
+    usb_bt_locked: bool,
 }
 
 #[allow(dead_code)]
@@ -428,6 +438,8 @@ impl CoreAudioGraph {
             crossfeed_mode: CrossfeedMode::Auto,
             crossfeed_amount_pct: 45,
             crossfeed: SpatialCrossfeedState::new(),
+            jack_plugged: false,
+            usb_bt_locked: false,
         }
     }
 
@@ -585,6 +597,42 @@ impl CoreAudioGraph {
         self.crossfade_total = ramp_len;
         self.crossfade_remaining = ramp_len;
         ramp_len
+    }
+
+    /// Locks or unlocks user USB/Bluetooth endpoint preference against 3.5mm jack transitions.
+    pub fn set_usb_bt_locked(&mut self, locked: bool) {
+        self.usb_bt_locked = locked;
+    }
+
+    /// Returns whether USB/Bluetooth endpoint routing is locked against automatic jack-sense reverts.
+    pub const fn is_usb_bt_locked(&self) -> bool {
+        self.usb_bt_locked
+    }
+
+    /// Returns the last 3.5mm jack presence state observed by [`Self::handle_jack_sense_transition`].
+    pub const fn is_jack_plugged(&self) -> bool {
+        self.jack_plugged
+    }
+
+    /// Handles a 3.5mm headphone jack presence transition (`Presence Detect = 1` when `plugged`):
+    /// automatically hot-switches with a smooth pure-integer crossfade to `AudioEndpoint::Headphones`
+    /// (`HeadphoneJack`) upon insertion, and reverts cleanly to `AudioEndpoint::BuiltinSpeaker`
+    /// (`BuiltInSpeaker`) upon removal unless the user routed or locked USB Audio / Bluetooth A2DP.
+    pub fn handle_jack_sense_transition(&mut self, plugged: bool) -> AudioEndpoint {
+        self.jack_plugged = plugged;
+        let on_usb_or_bt = matches!(
+            self.endpoint,
+            AudioEndpoint::UsbAudio | AudioEndpoint::BluetoothA2dp
+        );
+        if plugged {
+            if !(self.usb_bt_locked && on_usb_or_bt) {
+                let _ = self.hot_switch_endpoint(AudioEndpoint::Headphones);
+            }
+        } else if !self.usb_bt_locked && !on_usb_or_bt && self.endpoint == AudioEndpoint::Headphones
+        {
+            let _ = self.hot_switch_endpoint(AudioEndpoint::BuiltinSpeaker);
+        }
+        self.endpoint
     }
 
     /// Returns the static list of available output endpoints supported by the routing graph.
@@ -1358,7 +1406,7 @@ impl MicCaptureRing {
     }
 }
 
-/// WMOS v77.0.0 CoreAudio multi-sink dynamic routing, crossfade ramp, and MicCaptureRing self-test.
+/// WMOS v78.0.0 CoreAudio multi-sink dynamic routing, crossfade ramp, and MicCaptureRing self-test.
 #[allow(dead_code)]
 pub fn audio_route_v76_selftest() -> bool {
     // 1. Endpoint catalogue must include all 5 sinks including UsbAudio and BluetoothA2dp.
@@ -1499,5 +1547,685 @@ pub fn audio_route_v76_selftest() -> bool {
         return false;
     }
 
+    true
+}
+
+// ============================================================================
+// USB Audio Class (UAC 1.0 / 2.0) 1ms Isochronous Packetizer &
+// Pure-Integer Bluetooth A2DP SBC Encoder + AVDTP RTP Media Packetizer
+// ============================================================================
+
+/// Number of PCM frames per 1 ms USB Full-Speed / High-Speed isochronous audio packet at 48 kHz.
+#[allow(dead_code)]
+pub const UAC_48K_FRAMES_PER_MS: usize = 48;
+
+/// Maximum bounded ring capacity in 1 ms packets for [`UsbAudioIsocPacketizer`].
+#[allow(dead_code)]
+pub const UAC_MAX_RING_PACKETS: usize = 256;
+
+/// Bounded FIFO ring packetizer slicing 48 kHz 16-bit PCM into exact 1 ms USB Audio Class
+/// (UAC 1.0 / 2.0) little-endian S16LE isochronous microframe payloads (`48 * ch * 2` bytes/ms).
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct UsbAudioIsocPacketizer {
+    channels: usize,
+    ring: Vec<i16>,
+    head: usize,
+    tail: usize,
+    count: usize,
+}
+
+#[allow(dead_code)]
+impl UsbAudioIsocPacketizer {
+    /// Creates a bounded UAC 48 kHz S16LE isochronous packetizer for `channels` (`1..=8`).
+    pub fn new(channels: u8, max_packets: usize) -> Self {
+        let ch = (channels.clamp(1, 8)) as usize;
+        let cap_pkts = max_packets.clamp(1, UAC_MAX_RING_PACKETS);
+        let cap_samples = UAC_48K_FRAMES_PER_MS * ch * cap_pkts;
+        Self {
+            channels: ch,
+            ring: vec![0i16; cap_samples],
+            head: 0,
+            tail: 0,
+            count: 0,
+        }
+    }
+
+    /// Pushes interleaved 48 kHz 16-bit PCM samples into the bounded FIFO ring,
+    /// advancing the head by whole frames on overrun so channel alignment never shifts.
+    pub fn push_pcm(&mut self, samples: &[i16]) {
+        let cap = self.ring.len();
+        let aligned_len = (samples.len() / self.channels) * self.channels;
+        for &s in &samples[..aligned_len] {
+            self.ring[self.tail] = s;
+            self.tail += 1;
+            if self.tail >= cap {
+                self.tail = 0;
+            }
+            if self.count == cap {
+                self.head += 1;
+                if self.head >= cap {
+                    self.head = 0;
+                }
+            } else {
+                self.count += 1;
+            }
+        }
+    }
+
+    /// Drains all complete 1 ms (`48 * ch * 2` byte) little-endian S16LE packets currently buffered.
+    pub fn drain_ready_packets(&mut self, out: &mut Vec<Vec<u8>>) {
+        let samples_per_pkt = UAC_48K_FRAMES_PER_MS * self.channels;
+        let bytes_per_pkt = samples_per_pkt * 2;
+        let cap = self.ring.len();
+        while self.count >= samples_per_pkt {
+            let mut pkt = Vec::with_capacity(bytes_per_pkt);
+            for _ in 0..samples_per_pkt {
+                let s = self.ring[self.head];
+                self.head += 1;
+                if self.head >= cap {
+                    self.head = 0;
+                }
+                pkt.extend_from_slice(&s.to_le_bytes());
+            }
+            self.count -= samples_per_pkt;
+            out.push(pkt);
+        }
+    }
+
+    /// Flushes any remaining sub-millisecond tail zero-padded to an exact 1 ms packet.
+    pub fn flush_tail_padded(&mut self, out: &mut Vec<Vec<u8>>) {
+        if self.count == 0 {
+            return;
+        }
+        let samples_per_pkt = UAC_48K_FRAMES_PER_MS * self.channels;
+        let bytes_per_pkt = samples_per_pkt * 2;
+        let cap = self.ring.len();
+        let valid = self.count.min(samples_per_pkt);
+        let mut pkt = Vec::with_capacity(bytes_per_pkt);
+        for _ in 0..valid {
+            let s = self.ring[self.head];
+            self.head += 1;
+            if self.head >= cap {
+                self.head = 0;
+            }
+            pkt.extend_from_slice(&s.to_le_bytes());
+        }
+        for _ in valid..samples_per_pkt {
+            pkt.extend_from_slice(&0i16.to_le_bytes());
+        }
+        self.count = 0;
+        self.head = 0;
+        self.tail = 0;
+        out.push(pkt);
+    }
+}
+
+/// Slices 48 kHz 16-bit interleaved PCM into exact `1 ms` USB Audio Class (UAC 1.0 / 2.0)
+/// isochronous packets (`48 frames * ch * 2` bytes, `192 bytes/ms` for stereo S16LE) using
+/// bounded ring buffering.
+#[allow(dead_code)]
+pub fn pack_usb_audio_isoc_packets(
+    pcm_interleaved_48k: &[i16],
+    channels: u8,
+) -> Vec<Vec<u8>> {
+    if pcm_interleaved_48k.is_empty() || channels == 0 {
+        return Vec::new();
+    }
+    let ch = (channels.clamp(1, 8)) as usize;
+    let aligned_samples = (pcm_interleaved_48k.len() / ch) * ch;
+    if aligned_samples == 0 {
+        return Vec::new();
+    }
+    let samples_per_pkt = UAC_48K_FRAMES_PER_MS * ch;
+    let est_pkts = aligned_samples.div_ceil(samples_per_pkt);
+    let mut out = Vec::with_capacity(est_pkts);
+    let mut ring = UsbAudioIsocPacketizer::new(channels, 64);
+    let chunk_samples = samples_per_pkt * 32;
+    let mut offset = 0usize;
+    while offset < aligned_samples {
+        let end = (offset + chunk_samples).min(aligned_samples);
+        ring.push_pcm(&pcm_interleaved_48k[offset..end]);
+        ring.drain_ready_packets(&mut out);
+        offset = end;
+    }
+    ring.flush_tail_padded(&mut out);
+    out
+}
+
+/// Bluetooth A2DP SBC frame syncword (`0x9C`).
+#[allow(dead_code)]
+pub const SBC_SYNCWORD: u8 = 0x9C;
+
+/// Quarter-wave `cos(m * pi / 16)` lookup table in Q14 (`16384` = unity, zero floating-point).
+const SBC_COS_PI16_Q14: [i32; 9] = [
+    16_384, 16_069, 15_137, 13_623, 11_585, 9_102, 6_270, 3_196, 0,
+];
+
+/// Exact 80-tap symmetric 8-subband SBC analysis prototype low-pass filter in Q15.
+const SBC_PROTO_8_Q15: [i32; 80] = [
+    0, -5, -12, -21, -31, -39, -42, -36, -20, 8, 47, 95, 146, 193, 229, 245, 234, 189, 107, -10,
+    -158, -325, -497, -656, -781, -853, -853, -768, -590, -315, 52, 501, 1_013, 1_564, 2_125,
+    2_666, 3_157, 3_571, 3_884, 4_079, 4_145, 4_079, 3_884, 3_571, 3_157, 2_666, 2_125, 1_564,
+    1_013, 501, 52, -315, -590, -768, -853, -853, -781, -656, -497, -325, -158, -10, 107, 189,
+    234, 245, 229, 193, 146, 95, 47, 8, -20, -36, -42, -39, -31, -21, -12, -5,
+];
+
+/// Bluetooth A2DP SBC 48 kHz 8-subband Loudness allocation offset table (A2DP Spec Table 12.6).
+const SBC_LOUDNESS_OFFSET_48K: [i32; 8] = [-2, 0, 0, 0, 0, 0, 0, 1];
+
+#[inline]
+const fn sbc_cos_q14(sb: usize, k: usize) -> i32 {
+    let factor = ((2 * sb + 1) as isize) * ((k as isize) - 4);
+    let m = (factor.rem_euclid(32)) as usize;
+    if m <= 8 {
+        SBC_COS_PI16_Q14[m]
+    } else if m <= 16 {
+        -SBC_COS_PI16_Q14[16 - m]
+    } else if m <= 24 {
+        -SBC_COS_PI16_Q14[m - 16]
+    } else {
+        SBC_COS_PI16_Q14[32 - m]
+    }
+}
+
+/// Computes the exact Bluetooth A2DP SBC CRC-8 (`poly = 0x1D`, `init = 0x0F`, MSB-first)
+/// over protected header + scale-factor bytes (`[header[1], header[2], scale_factors[0..8]]`).
+#[allow(dead_code)]
+pub fn sbc_crc8(data: &[u8]) -> u8 {
+    let mut crc: u8 = 0x0F;
+    for &byte in data {
+        let mut x = crc ^ byte;
+        for _ in 0..8 {
+            if (x & 0x80) != 0 {
+                x = (x << 1) ^ 0x1D;
+            } else {
+                x <<= 1;
+            }
+        }
+        crc = x;
+    }
+    crc
+}
+
+/// Allocates exact `bitpool` (`2..=53`) bits across 8 subbands for one channel using
+/// SBC Loudness bit-need priorities so every active subband receives `2..=16` bits and
+/// `sum(bits) == bitpool`.
+fn allocate_sbc_loudness_bits(scale_factors: &[u8; 8], bitpool: u8) -> [u8; 8] {
+    let mut bitneed = [0i32; 8];
+    let mut max_bn = -32i32;
+    for sb in 0..8 {
+        let sf = scale_factors[sb];
+        let bn = if sf == 0 {
+            -5
+        } else {
+            let v = (sf as i32) - SBC_LOUDNESS_OFFSET_48K[sb];
+            if v > 0 { v / 2 } else { v }
+        };
+        bitneed[sb] = bn;
+        if bn > max_bn {
+            max_bn = bn;
+        }
+    }
+
+    // Order subbands by descending bitneed (tie-breaking by lower subband index).
+    let mut order = [0usize, 1, 2, 3, 4, 5, 6, 7];
+    for i in 0..8 {
+        for j in (i + 1)..8 {
+            if bitneed[order[j]] > bitneed[order[i]]
+                || (bitneed[order[j]] == bitneed[order[i]] && order[j] < order[i])
+            {
+                order.swap(i, j);
+            }
+        }
+    }
+
+    // Standard bitslice descent while total stays within bitpool and caps below 15
+    // so remaining single-bit adjustments never get stranded across 0-bit subbands.
+    let target = bitpool.clamp(2, 53) as i32;
+    let mut bits = [0u8; 8];
+    let mut best_slice = max_bn + 1;
+    let mut slice = max_bn - 1;
+    while slice >= -16 {
+        let mut sum = 0i32;
+        for sb in 0..8 {
+            let d = bitneed[sb] - slice;
+            if d >= 2 {
+                sum += d.min(15);
+            }
+        }
+        if sum <= target {
+            best_slice = slice;
+            slice -= 1;
+        } else {
+            break;
+        }
+    }
+
+    let mut used = 0i32;
+    for sb in 0..8 {
+        let d = bitneed[sb] - best_slice;
+        if d >= 2 {
+            let b = d.min(15) as u8;
+            bits[sb] = b;
+            used += b as i32;
+        }
+    }
+
+    let mut rem = target - used;
+    // Wake inactive subbands (0 -> 2 bits) in descending bitneed order while >= 2 bits remain.
+    for &sb in &order {
+        if rem >= 2 && bits[sb] == 0 {
+            bits[sb] = 2;
+            rem -= 2;
+        }
+    }
+    // Distribute any remaining bits round-robin across active subbands up to 16 bits.
+    while rem > 0 {
+        let mut progressed = false;
+        for &sb in &order {
+            if rem == 0 {
+                break;
+            }
+            if bits[sb] >= 2 && bits[sb] < 16 {
+                bits[sb] += 1;
+                rem -= 1;
+                progressed = true;
+            } else if rem >= 2 && bits[sb] == 0 {
+                bits[sb] = 2;
+                rem -= 2;
+                progressed = true;
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+    bits
+}
+
+/// Encodes 128 stereo 48 kHz 16-bit PCM frames (`256` interleaved `i16` samples) into a
+/// pure-integer Bluetooth A2DP SBC frame (`0x9C` syncword, 48 kHz, 16 blocks, Stereo,
+/// Loudness allocation, 8 subbands, `bitpool` clamped to `2..=53`, exact SBC CRC-8).
+#[allow(dead_code)]
+pub fn encode_a2dp_sbc_frame(pcm_stereo_128: &[i16], bitpool: u8) -> Vec<u8> {
+    let bp = bitpool.clamp(2, 53);
+    let audio_bytes = (16 * 2 * (bp as usize) + 7) / 8;
+    let total_len = 4 + 8 + audio_bytes;
+
+    // 1. Run pure-integer 80-tap PQMF 8-subband analysis filterbank across 16 blocks x 2 channels.
+    let mut x_hist = [[0i32; 80]; 2];
+    let mut sb_samples = [[[0i32; 8]; 2]; 16];
+
+    for blk in 0..16 {
+        for ch in 0..2 {
+            // Shift history right by 8 samples and insert 8 new PCM samples in reverse order.
+            for idx in (8..80).rev() {
+                x_hist[ch][idx] = x_hist[ch][idx - 8];
+            }
+            for s in 0..8 {
+                let frame_idx = blk * 8 + s;
+                let pcm_idx = frame_idx * 2 + ch;
+                let sample = if pcm_idx < pcm_stereo_128.len() {
+                    pcm_stereo_128[pcm_idx] as i32
+                } else {
+                    0
+                };
+                x_hist[ch][7 - s] = sample;
+            }
+
+            let mut y = [0i64; 16];
+            for k in 0..16 {
+                let mut acc = 0i64;
+                let mut tap = k;
+                while tap < 80 {
+                    acc += ((x_hist[ch][tap] as i64) * (SBC_PROTO_8_Q15[tap] as i64)) >> 15;
+                    tap += 16;
+                }
+                y[k] = acc;
+            }
+
+            for sb in 0..8 {
+                let mut sum_q14 = 0i64;
+                for (k, &yk) in y.iter().enumerate() {
+                    sum_q14 += yk * (sbc_cos_q14(sb, k) as i64);
+                }
+                sb_samples[blk][ch][sb] =
+                    ((sum_q14 + 4_096) >> 13).clamp(-32_767, 32_767) as i32;
+            }
+        }
+    }
+
+    // 2. Compute 4-bit scale factors per (channel, subband) and pack into 8 bytes.
+    let mut scale_factors = [[0u8; 8]; 2];
+    for ch in 0..2 {
+        for sb in 0..8 {
+            let mut max_abs = 0u32;
+            for blk_row in &sb_samples {
+                let mag = blk_row[ch][sb].unsigned_abs();
+                if mag > max_abs {
+                    max_abs = mag;
+                }
+            }
+            scale_factors[ch][sb] = if max_abs < 2 {
+                0
+            } else {
+                (31 - max_abs.leading_zeros()).min(15) as u8
+            };
+        }
+    }
+
+    let mut sf_bytes = [0u8; 8];
+    for ch in 0..2 {
+        for pair in 0..4 {
+            let hi = scale_factors[ch][pair * 2] & 0x0F;
+            let lo = scale_factors[ch][pair * 2 + 1] & 0x0F;
+            sf_bytes[ch * 4 + pair] = (hi << 4) | lo;
+        }
+    }
+
+    // 3. Header byte 1: sampling_freq=0b11 (48kHz), blocks=0b11 (16), mode=0b10 (Stereo),
+    //    allocation=0 (Loudness), subbands=1 (8) -> 0xF9.
+    let hdr1: u8 = (0b11 << 6) | (0b11 << 4) | (0b10 << 2) | 0x01;
+    let mut crc_input = [0u8; 10];
+    crc_input[0] = hdr1;
+    crc_input[1] = bp;
+    crc_input[2..10].copy_from_slice(&sf_bytes);
+    let crc = sbc_crc8(&crc_input);
+
+    let mut frame = Vec::with_capacity(total_len);
+    frame.push(SBC_SYNCWORD);
+    frame.push(hdr1);
+    frame.push(bp);
+    frame.push(crc);
+    frame.extend_from_slice(&sf_bytes);
+
+    // 4. Loudness bit allocation and MSB-first quantized subband sample packing.
+    let bits_ch0 = allocate_sbc_loudness_bits(&scale_factors[0], bp);
+    let bits_ch1 = allocate_sbc_loudness_bits(&scale_factors[1], bp);
+    let bits = [bits_ch0, bits_ch1];
+
+    let mut bit_acc: u32 = 0;
+    let mut bit_cnt: u8 = 0;
+    for blk_row in &sb_samples {
+        for ch in 0..2 {
+            for sb in 0..8 {
+                let nb = bits[ch][sb];
+                if nb == 0 {
+                    continue;
+                }
+                let sf = scale_factors[ch][sb] as u32;
+                let full_scale = 1i64 << (sf + 1);
+                let levels = ((1u32 << nb) - 1) as i64;
+                let s = (blk_row[ch][sb] as i64).clamp(-full_scale, full_scale - 1);
+                let q = (((s + full_scale) * levels) >> (sf + 2)).clamp(0, levels) as u32;
+
+                bit_acc = (bit_acc << nb) | (q & ((1u32 << nb) - 1));
+                bit_cnt += nb;
+                while bit_cnt >= 8 {
+                    bit_cnt -= 8;
+                    frame.push(((bit_acc >> bit_cnt) & 0xFF) as u8);
+                }
+            }
+        }
+    }
+    if bit_cnt > 0 {
+        frame.push(((bit_acc << (8 - bit_cnt)) & 0xFF) as u8);
+    }
+
+    frame
+}
+
+/// Wraps up to 15 SBC audio frames into a Bluetooth AVDTP Media Packet consisting of a
+/// 12-byte RFC 3550 RTP header (`V = 2`, `PT = 96`) + 1-byte A2DP SBC Media Payload Header
+/// (`num_frames`) followed by the concatenated SBC frames.
+#[allow(dead_code)]
+pub fn wrap_avdtp_rtp_sbc_packet(
+    seq: u16,
+    timestamp: u32,
+    sbc_frames: &[Vec<u8>],
+) -> Vec<u8> {
+    let count = sbc_frames.len().min(15);
+    let payload_bytes: usize = sbc_frames[..count].iter().map(Vec::len).sum();
+    let mut pkt = Vec::with_capacity(13 + payload_bytes);
+
+    // 12-byte RTP Header: V=2 (0x80), M=0 | PT=96 (0x60), seq (BE), timestamp (BE), SSRC (BE).
+    pkt.push(0x80);
+    pkt.push(96);
+    pkt.extend_from_slice(&seq.to_be_bytes());
+    pkt.extend_from_slice(&timestamp.to_be_bytes());
+    pkt.extend_from_slice(&0x574D_4F53u32.to_be_bytes());
+
+    // 1-byte A2DP SBC Media Payload Header (F=0, S=0, L=0, num_frames in bits 3:0).
+    pkt.push(count as u8);
+
+    for f in &sbc_frames[..count] {
+        pkt.extend_from_slice(f);
+    }
+    pkt
+}
+
+/// WMOS v78.0.0 deterministic self-test verifying the HDA Codec Quirk Matrix & EAPD CORB verbs,
+/// 3.5mm Headphone Jack-Sense crossfade routing, UAC 48 kHz 192 B/ms isochronous packetizer,
+/// and pure-integer Bluetooth A2DP SBC encoder + AVDTP RTP media packetizer.
+#[allow(dead_code)]
+pub fn hda_codec_a2dp_v78_selftest() -> bool {
+    use crate::drivers::audio::{
+        HDA_UNSOL_JACK_TAG, build_hda_unmute_verb_sequence, encode_hda_corb_verb,
+        is_headphone_jack_plugged, lookup_hda_codec_profile, parse_hda_pin_sense,
+        parse_hda_unsol_jack_event, simulate_or_poll_jack_sense,
+    };
+
+    // 1. Verify Realtek / Cirrus / Conexant / QEMU / Intel-AMD HDMI HDA Codec Quirk Matrix & EAPD verbs.
+    let Some(alc256) = lookup_hda_codec_profile(0x10EC_0256) else {
+        return false;
+    };
+    let Some(alc269) = lookup_hda_codec_profile(0x10EC_0269) else {
+        return false;
+    };
+    let Some(alc295) = lookup_hda_codec_profile(0x10EC_0295) else {
+        return false;
+    };
+    let Some(alc897) = lookup_hda_codec_profile(0x10EC_0897) else {
+        return false;
+    };
+    let Some(alc1220) = lookup_hda_codec_profile(0x10EC_1220) else {
+        return false;
+    };
+    if lookup_hda_codec_profile(0x1013_8409).is_none()
+        || lookup_hda_codec_profile(0x14F1_510F).is_none()
+        || lookup_hda_codec_profile(0x1AF4_0022).is_none()
+        || lookup_hda_codec_profile(0x1AF4_0010).is_none()
+        || lookup_hda_codec_profile(0x8086_280B).is_none()
+        || lookup_hda_codec_profile(0x1002_AA01).is_none()
+        || lookup_hda_codec_profile(0xFFFF_FFFF).is_some()
+    {
+        return false;
+    }
+
+    if alc256.pin_speaker_nid != 0x14
+        || alc256.pin_hp_nid != 0x21
+        || !alc256.needs_eapd
+        || alc269.pin_speaker_nid != 0x14
+        || alc269.pin_hp_nid != 0x15
+        || !alc269.needs_eapd
+        || alc295.pin_speaker_nid != 0x17
+        || alc295.pin_hp_nid != 0x21
+        || !alc295.needs_eapd
+        || alc897.pin_speaker_nid != 0x14
+        || alc897.pin_hp_nid != 0x1B
+        || !alc897.needs_eapd
+        || alc1220.pin_speaker_nid != 0x14
+        || alc1220.pin_hp_nid != 0x1B
+        || !alc1220.needs_eapd
+    {
+        return false;
+    }
+
+    let spk_verbs = build_hda_unmute_verb_sequence(0, &alc256, false);
+    if !spk_verbs.contains(&encode_hda_corb_verb(0, 0x01, 0x70500))
+        || !spk_verbs.contains(&encode_hda_corb_verb(0, 0x02, 0x70500))
+        || !spk_verbs.contains(&encode_hda_corb_verb(0, 0x14, 0x70500))
+        || !spk_verbs.contains(&encode_hda_corb_verb(0, 0x14, 0x70C02))
+        || !spk_verbs.contains(&encode_hda_corb_verb(0, 0x14, 0x70740))
+        || !spk_verbs.contains(&encode_hda_corb_verb(0, 0x14, 0x3B07F))
+        || !spk_verbs.contains(&encode_hda_corb_verb(0, 0x21, 0x70881))
+    {
+        return false;
+    }
+
+    let hp_verbs = build_hda_unmute_verb_sequence(2, &alc256, true);
+    if !hp_verbs.contains(&encode_hda_corb_verb(2, 0x01, 0x70500))
+        || !hp_verbs.contains(&encode_hda_corb_verb(2, 0x14, 0x70700))
+        || !hp_verbs.contains(&encode_hda_corb_verb(2, 0x03, 0x70500))
+        || !hp_verbs.contains(&encode_hda_corb_verb(2, 0x21, 0x70C02))
+        || !hp_verbs.contains(&encode_hda_corb_verb(2, 0x21, 0x707C0))
+        || !hp_verbs.contains(&encode_hda_corb_verb(2, 0x21, 0x3B07F))
+        || !hp_verbs.contains(&encode_hda_corb_verb(2, 0x21, 0x70881))
+    {
+        return false;
+    }
+
+    // 2. Verify Headphone Jack-Sense state machine & CoreAudio smooth crossfade routing.
+    if !parse_hda_pin_sense(0x8000_0000)
+        || parse_hda_pin_sense(0x7FFF_FFFF)
+        || parse_hda_pin_sense(0x0000_0000)
+    {
+        return false;
+    }
+    if parse_hda_unsol_jack_event((0x01 << 26) | 1, 0x10, HDA_UNSOL_JACK_TAG) != Some(true)
+        || parse_hda_unsol_jack_event(0x01 << 26, 0x10, HDA_UNSOL_JACK_TAG) != Some(false)
+        || parse_hda_unsol_jack_event((0x01 << 26) | 1, 0x00, HDA_UNSOL_JACK_TAG).is_some()
+    {
+        return false;
+    }
+
+    let saved_jack = is_headphone_jack_plugged();
+    let mut graph = CoreAudioGraph::new();
+    let Some(sid) = graph.create_session("Player", AudioRole::Media) else {
+        return false;
+    };
+
+    let plugged = simulate_or_poll_jack_sense(Some(0x8000_0000));
+    if !plugged || !is_headphone_jack_plugged() {
+        let _ = simulate_or_poll_jack_sense(Some(if saved_jack { 0x8000_0000 } else { 0 }));
+        return false;
+    }
+    let routed_hp = graph.handle_jack_sense_transition(plugged);
+    if routed_hp != AudioEndpoint::Headphones
+        || graph.active_endpoint() != AudioEndpoint::Headphones
+        || graph.crossfade_remaining_samples() != CROSSFADE_RAMP_WIRED_SAMPLES
+        || !graph.is_crossfeed_active()
+    {
+        let _ = simulate_or_poll_jack_sense(Some(if saved_jack { 0x8000_0000 } else { 0 }));
+        return false;
+    }
+
+    let tone = [9_000i16; 64];
+    let mut mixed_out = [0i16; 128];
+    let _ = graph.mix_frame_stereo(&[(sid, &tone)], &mut mixed_out);
+    if graph.crossfade_remaining_samples() != 0 || mixed_out[126].abs() <= mixed_out[0].abs() {
+        let _ = simulate_or_poll_jack_sense(Some(if saved_jack { 0x8000_0000 } else { 0 }));
+        return false;
+    }
+
+    let unplugged = simulate_or_poll_jack_sense(Some(0x0000_0000));
+    if unplugged || is_headphone_jack_plugged() {
+        let _ = simulate_or_poll_jack_sense(Some(if saved_jack { 0x8000_0000 } else { 0 }));
+        return false;
+    }
+    let routed_spk = graph.handle_jack_sense_transition(unplugged);
+    if routed_spk != AudioEndpoint::BuiltinSpeaker
+        || graph.active_endpoint() != AudioEndpoint::BuiltinSpeaker
+        || graph.crossfade_remaining_samples() != CROSSFADE_RAMP_WIRED_SAMPLES
+    {
+        let _ = simulate_or_poll_jack_sense(Some(if saved_jack { 0x8000_0000 } else { 0 }));
+        return false;
+    }
+
+    // Verify user-selected Bluetooth A2DP / USB Audio is preserved across 3.5mm unplug polls.
+    let _ = graph.hot_switch_endpoint(AudioEndpoint::BluetoothA2dp);
+    if graph.handle_jack_sense_transition(false) != AudioEndpoint::BluetoothA2dp {
+        let _ = simulate_or_poll_jack_sense(Some(if saved_jack { 0x8000_0000 } else { 0 }));
+        return false;
+    }
+    let _ = simulate_or_poll_jack_sense(Some(if saved_jack { 0x8000_0000 } else { 0 }));
+
+    // 3. Verify UAC 48 kHz 192 B/ms isochronous packetization.
+    let mut pcm_10ms = Vec::with_capacity(480 * 2);
+    for i in 0..480 {
+        let v = (((i as i32) * 137) % 16_000 - 8_000) as i16;
+        pcm_10ms.push(v);
+        pcm_10ms.push(-v);
+    }
+    let uac_pkts = pack_usb_audio_isoc_packets(&pcm_10ms, 2);
+    if uac_pkts.len() != 10 || uac_pkts.iter().any(|p| p.len() != 192) {
+        return false;
+    }
+    let s0_l = i16::from_le_bytes([uac_pkts[0][0], uac_pkts[0][1]]);
+    let s0_r = i16::from_le_bytes([uac_pkts[0][2], uac_pkts[0][3]]);
+    if s0_l != pcm_10ms[0] || s0_r != pcm_10ms[1] {
+        return false;
+    }
+
+    // 4. Verify pure-integer Bluetooth A2DP SBC frame encoder & AVDTP RTP packetizer.
+    let mut sbc_pcm = [0i16; 256];
+    for f in 0..128 {
+        let tri = if (f & 16) == 0 {
+            ((f & 15) as i16) * 1_500 - 11_000
+        } else {
+            11_000 - ((f & 15) as i16) * 1_500
+        };
+        sbc_pcm[f * 2] = tri;
+        sbc_pcm[f * 2 + 1] = -tri / 2;
+    }
+
+    let bp: u8 = 35;
+    let sbc_frame = encode_a2dp_sbc_frame(&sbc_pcm, bp);
+    let sbc_frame_dup = encode_a2dp_sbc_frame(&sbc_pcm, bp);
+    let expected_sbc_len = 4 + (4 * 8 * 2) / 8 + ((16 * 2 * (bp as usize) + 7) / 8);
+    if sbc_frame.len() != expected_sbc_len
+        || sbc_frame != sbc_frame_dup
+        || sbc_frame[0] != SBC_SYNCWORD
+        || sbc_frame[1] != 0xF9
+        || sbc_frame[2] != bp
+    {
+        return false;
+    }
+
+    let mut crc_check_buf = [0u8; 10];
+    crc_check_buf[0] = sbc_frame[1];
+    crc_check_buf[1] = sbc_frame[2];
+    crc_check_buf[2..10].copy_from_slice(&sbc_frame[4..12]);
+    if sbc_crc8(&crc_check_buf) != sbc_frame[3] {
+        return false;
+    }
+
+    let bp_max: u8 = 53;
+    let sbc_hi = encode_a2dp_sbc_frame(&sbc_pcm, bp_max);
+    let expected_hi_len = 4 + (4 * 8 * 2) / 8 + ((16 * 2 * (bp_max as usize) + 7) / 8);
+    if sbc_hi.len() != expected_hi_len || sbc_hi[0] != SBC_SYNCWORD || sbc_hi[2] != bp_max {
+        return false;
+    }
+
+    let avdtp = wrap_avdtp_rtp_sbc_packet(
+        0x2A4B,
+        0x0003_C000,
+        &[sbc_frame.clone(), sbc_hi.clone()],
+    );
+    if avdtp.len() != 13 + sbc_frame.len() + sbc_hi.len()
+        || avdtp[0] != 0x80
+        || (avdtp[1] & 0x7F) != 96
+        || u16::from_be_bytes([avdtp[2], avdtp[3]]) != 0x2A4B
+        || u32::from_be_bytes([avdtp[4], avdtp[5], avdtp[6], avdtp[7]]) != 0x0003_C000
+        || avdtp[12] != 2
+        || avdtp[13] != SBC_SYNCWORD
+    {
+        return false;
+    }
+
+    crate::serial_println!(
+        "[wmos] hda_codec_a2dp_v78 selftest ok alc_eapd_matrix=ok jack_sense=ok uac_a2dp_sbc=ok"
+    );
     true
 }

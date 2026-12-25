@@ -1526,6 +1526,19 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **全系统粗糙/低清图片清零与母片重制（`kernel/assets/`、[kernel/src/gfx/wallpaper.rs](../kernel/src/gfx/wallpaper.rs)、[kernel/src/gfx/apple_utils.rs](../kernel/src/gfx/apple_utils.rs)、[kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs)、[kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs)、[kernel/src/gfx/image_editor.rs](../kernel/src/gfx/image_editor.rs)）**：
   - 永久删除 8 位颗粒感 `cupertino_photo.png` 与失真 `ocean_wave.gif`（减少 288 KiB），Lanczos `-q:v 2` 重制 ARM64 双壁纸，停止生成 320×180 `*.bmp` 与 `paint.bmp`，`/home/wmos/Pictures/` 仅保留 6 张 4K/1080p 真实摄影母片并保持旧别名无损解析；新增 `clean_assets_v77_selftest()` 与聚合自检 **`[wmos] h26_v77 selftest ok css_rgba=ok chrome_2d=ok builtin_media=ok clean_assets=ok`**，全栈版本升至 **`77.0.0` / `26M7700`**。
 
+### 5.80 Wave 1 现代浏览器深度兼容（WebP/内联 SVG/GBK/Blink CSS/SPA/离线 Chromium 构建器）与 1080p 流式音视频/FLAC/真机 HDA 声卡矩阵（`v78.0.0`）
+
+- **纯整数 WebP (`VP8L`/`VP8`/`VP8X+ALPH`)、内联 SVG RGBA 光栅化与 9,098 字 GBK/GB18030 转码（[kernel/src/gfx/webp_gbk.rs](../kernel/src/gfx/webp_gbk.rs)、[kernel/src/gfx/svg.rs](../kernel/src/gfx/svg.rs)）**：
+  - `webp_gbk.rs` 原生实现 RFC 9649 `VP8L` 无损 WebP（4 类逆变换 + LZ77 2D 平面距离码 + 颜色缓存）与 RFC 6386 `VP8 ` 帧内关键帧有损 WebP（布尔算术解码 + 16×16/4×4 亮度与 8×8 色度预测 + 4×4 IDCT/WHT + `ALPH` 透明平面），以及 `detect_and_decode_html_charset` 自动识别 HTTP 头/BOM/`<meta charset>` 将 GB2312（一级 3,755 + 二级 3,008 字）、GBK 扩展 2,335 字与 GB18030 四字节序列无损转码为 UTF-8（新增 `webp_gbk_v78_selftest()`）。
+  - `svg.rs` 扩展 `<ellipse>`、`<polyline>`、椭圆弧 `A/a`、`currentColor`、`rasterize_svg_rgba` 与 `decode_svg_data_uri_rgba`（支持 `%XX` 与 `;base64,` 直出 8 位直通 Alpha `RgbaImage`）。
+- **Blink/Servo 级 CSS 引擎、SPA 动态运行时与浏览器 HTML5 媒体/离线 Chromium 镜像构建（[kernel/src/gfx/web_engine.rs](../kernel/src/gfx/web_engine.rs)、[kernel/src/gfx/browser.rs](../kernel/src/gfx/browser.rs)、[tools/wmos_build_chromium_vm.py](../tools/wmos_build_chromium_vm.py)）**：
+  - `web_engine.rs` 新增 3 层 CSS 自定义属性 `--*` / `var(--token, fallback)`、`CssPositionMode`（`Static/Relative/Absolute/Fixed/Sticky`）、`z_index` 层叠排序、`:hover`/`:first-child`/`:last-child`/`:nth-child(An+B)`/`::before`/`::after`、`box-shadow`、`linear-gradient`，以及 `MutationObserverHub`、`compute_viewport_intersections`（`IntersectionObserver`）、`IndexedDbStore`、`SessionStorageStore` 与 RFC 6455 `WebSocket` 握手/掩码帧编解码（新增 `web_spa_css_v78_selftest()`）。
+  - `browser.rs` 全面打通远程/内联 `<svg>`、`data:image/svg+xml`、`.webp`、GBK 网页、HTML5 `<video>`/`<audio>` 网页内联交互播放器（`PageBlock::MediaEmbed`）、`position: sticky` 吸顶导航栏与无 VT-x 环境引导回退；配套 `tools/wmos_build_chromium_vm.py` 一键生成离线 Linux Chromium MicroVM 镜像（新增 `browser_v78_selftest()`）。
+- **1080p 低内存流式环形缓冲、纯 Rust 无损 FLAC 与零盘 MKV/WebM 容器解码（[kernel/src/gfx/media.rs](../kernel/src/gfx/media.rs)、[kernel/src/gfx/player.rs](../kernel/src/gfx/player.rs)）**：
+  - 实现 8 槽位循环复用 `1920×1080` `VideoStreamRing`（按可用堆空间自适应预算、零每帧重分配与黑边等比 `blit_stream_frame_letterboxed`），原生实现 RFC 9639 `.flac` 无损音频编解码（`STREAMINFO`/`VORBIS_COMMENT`/`PICTURE`、`Constant`/`Verbatim`/`Fixed 0..4`/`LPC 1..32`、Rice/Rice2 残差与 Mid-Side 立体声解相关）及零盘 EBML `.mkv`/`.webm` VINT 解复用（新增 `media_hd_flac_v78_selftest()`）。
+- **12 款实体机 HDA 声卡 EAPD 解静音矩阵、耳机插拔自动切换与 UAC/蓝牙 A2DP SBC 编码（[kernel/src/drivers/audio.rs](../kernel/src/drivers/audio.rs)、[kernel/src/drivers/coreaudio.rs](../kernel/src/drivers/coreaudio.rs)）**：
+  - `audio.rs` 内置 Realtek `ALC256/269/285/295/897/1220`、Cirrus `CS8409`、Conexant `CX20751` 及 Intel/AMD HDMI 的 `HDA_CODEC_MATRIX`（自动下发 `D0`、COEF、`EAPD 0x70C02`、Pin 控制、0dB 解静音与 Unsolicited Jack-Sense `0x70881`）；`coreaudio.rs` 实现 3.5mm `Jack Sense` 自动平滑热切、USB Audio Class `192 B/ms` 同步分包与 80 阶 PQMF 8 子带蓝牙 A2DP `0x9C` SBC 帧编码 + AVDTP RTP 封包（新增 `hda_codec_a2dp_v78_selftest()` 与 `h27_v78` 聚合自检）。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系

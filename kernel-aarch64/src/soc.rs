@@ -1293,7 +1293,7 @@ pub fn set_power_profile(mode: &str) -> Result<ArmPowerTelemetry, &'static str> 
     Ok(compute_power_telemetry_for(id))
 }
 
-/// Deterministic Wave 2 (`v77.0.0`) self-test verifying all 4 ARM64 display modes,
+/// Deterministic Wave 2 (`v78.0.0`) self-test verifying all 4 ARM64 display modes,
 /// pure-integer 1x/1.5x/2x HiDPI scaling, DTB mode detection, and DVFS power profiles.
 pub fn hidpi_power_v75_selftest() -> bool {
     let saved_scale = crate::gpu::active_hidpi_scale_x100();
