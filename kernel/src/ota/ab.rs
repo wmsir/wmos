@@ -70,7 +70,7 @@ impl AbState {
             pending: None,
             boot_tries: 0,
             confirmed: true,
-            slot_a_ver: String::from("71.0.0"),
+            slot_a_ver: String::from("72.0.0"),
             slot_b_ver: String::from("none"),
             staged_sha256: String::new(),
             staged_bytes: 0,
@@ -434,8 +434,8 @@ pub fn stage(url: &str) -> Result<AbState, &'static str> {
         st.staged_sha256 = actual_sha.clone();
         st.staged_bytes = payload.len();
         match target_slot {
-            BootSlot::A => st.slot_a_ver = String::from("71.0.0-ota"),
-            BootSlot::B => st.slot_b_ver = String::from("71.0.0-ota"),
+            BootSlot::A => st.slot_a_ver = String::from("72.0.0-ota"),
+            BootSlot::B => st.slot_b_ver = String::from("72.0.0-ota"),
         }
         (st.clone(), serialize(st))
     };

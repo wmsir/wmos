@@ -2061,9 +2061,9 @@ fn draw_hero_window(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     let title_x = WX + WW.saturating_sub(text_width(WIN_TITLE)) / 2;
     draw_text_semibold(fb, title_x, WY + 13, WIN_TITLE, 0xFFFFFF);
 
-    // Clean v71.0 resolution pill aligned flush with the right inner card margin
+    // Clean v72.0 resolution pill aligned flush with the right inner card margin
     let mut res_pill = FixedBuf::<24>::new();
-    let _ = write!(res_pill, "{}x{} \u{00B7} v71.0", info.gpu_res.0, info.gpu_res.1);
+    let _ = write!(res_pill, "{}x{} \u{00B7} v72.0", info.gpu_res.0, info.gpu_res.1);
     let rp_txt = res_pill.as_str();
     let rp_w = 24 + text_width(rp_txt);
     draw_status_pill(

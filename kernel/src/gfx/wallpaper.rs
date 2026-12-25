@@ -1138,7 +1138,7 @@ pub fn render_preset_swatch(fb: &mut Framebuffer, preset: &str, x: usize, y: usi
     fb.fill_rounded_gradient_v(x, y, w, h, 5, Color::rgb(22, 30, 60), Color::rgb(68, 44, 98));
 }
 
-/// Self-test verifying `v71.0.0` studio photographic preset thumbnail decode & caching.
+/// Self-test verifying `v72.0.0` studio photographic preset thumbnail decode & caching.
 pub fn gallery_thumb_selftest() -> bool {
     match jpeg::decode_jpeg_to_dims(STUDIO_OCEAN_JPG, 96, 54) {
         Ok(im) => im.width == 96 && im.height == 54 && im.pixels.len() == 96 * 54,
@@ -1146,7 +1146,7 @@ pub fn gallery_thumb_selftest() -> bool {
     }
 }
 
-/// Self-test verifying `v71.0.0` pure-integer area/box downsampling in PNG, GIF, and BMP decoders
+/// Self-test verifying `v72.0.0` pure-integer area/box downsampling in PNG, GIF, and BMP decoders
 /// (16x16 high-contrast 220/36 checkerboard -> 8x8 averages cleanly to mid-gray `96..=160`).
 #[allow(dead_code)]
 pub fn image_box_v66_selftest() -> bool {

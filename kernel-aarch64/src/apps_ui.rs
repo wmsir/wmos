@@ -2763,13 +2763,13 @@ pub fn apps_ui_selftest() -> bool {
     EDITOR_SELFTEST_RENDER_OK.store(false, Ordering::Relaxed);
 
     let lines: [&str; 4] = [
-        "[wmos-arm64] boot ok (v71.0.0)",
+        "[wmos-arm64] boot ok (v72.0.0)",
         "[wmos-arm64] virtio-blk ok sectors=2048",
         "[wmos-arm64] virtio-net ok mac=52:54:00:12:34:56",
         "ready for unified multi-form UI",
     ];
     let mut view = ArmShellView {
-        version: "v71.0.0",
+        version: "v72.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Overview,
         el: 1,

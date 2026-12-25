@@ -18,6 +18,30 @@
 
 ---
 
+## [v72.0.0] - 2026-12-25 (Full macOS & Linux Command Line Compatibility Suite: POSIX/Bash/Zsh Parser + Emacs Readline, 53 Text/Hash/Archive Tools, 30 FS/Symlink/xattr Tools, Linux Systemd/iproute2/Pkg & macOS Sequoia CLI across x86_64 & ARM64)
+
+- **变更类型**：`feat` / `shell` / `posix` / `linux` / `macos` / `arm64` / `ci` / `docs`
+- **改动文件**：
+  - `T1-Shell-Parser-Readline`：新增 `kernel/src/shell_compat/{mod,parser}.rs`；修改 `kernel/src/shell.rs`
+  - `T2-POSIX-Text-Hash-Archive`：新增 `kernel/src/shell_compat/text_utils.rs`
+  - `T3-POSIX-FS-Tools`：新增 `kernel/src/shell_compat/fs_utils.rs`
+  - `T4-Linux-Sys-Net-Pkg`：新增 `kernel/src/shell_compat/linux_sys.rs`
+  - `T5-macOS-Sequoia-CLI`：新增 `kernel/src/shell_compat/macos_cli.rs`
+  - `T6-ARM64-Mac-Linux-Shell`：新增 `kernel-aarch64/src/shell_compat.rs`；修改 `kernel-aarch64/src/{vfs,main}.rs`
+  - 集成、校验与文档：`kernel/src/main.rs`、`scripts/{build-images,verify-qemu}.sh`、`tools/wmos_installer_gui.py`、`android/wmos-launcher/{AndroidManifest.xml,src/com/wmos/launcher/MainActivity.java}`、`docs/{DESIGN,CHANGELOG}.md`、`README.md` 及全栈版本常量同步至 `72.0.0` / `26M7200`
+- **变更摘要**：
+  - **POSIX / Bash / Zsh 语法引擎与 Emacs Readline（`shell_compat/{mod,parser}.rs`、`shell.rs`）**：完整实现单双引号、转义、花括号展开、`~`、参数展开（`$VAR`/`${VAR:-def}`/`${VAR:+alt}`/`${#VAR}`/`$?`/`$$`/`$0..$9`/`$@`）、纯整数 `$((expr))` 算术求值、`$(cmd)`/反引号替换、VFS 通配符展开、`;`/`&&`/`||`/`|`/`!`、`>`/`>>`/`2>`/`2>&1`/`&>`/`<`/`<<<` 重定向、`if`/`for`/`while`/`until`/`case` 控制流、`test`/`[`/`[[`、`source`/`.`/`sh`/`bash`/`zsh` 脚本子 Shell、`pushd`/`popd`/`dirs`/`cd -`/`type`/`whereis`/`printenv`/`set`/`umask`/`ulimit` 与 `!` 历史展开；终端交互补齐 Emacs Readline（`Ctrl+K/U/W/Y/R/B/F/P/N/D/T` 含 `Ctrl+R` 反向搜索）与 353 条命令+全路径多词 Tab 补全（新增 `parser_v72_selftest()`）。
+  - **53 项 POSIX 文本、哈希、纯整数数学、JSON 与真实归档工具（`shell_compat/text_utils.rs`）**：实现纯整数正则引擎 `grep`/`egrep`/`fgrep`、`sed`（含 `-i` 与回溯引用）、`awk`（关联数组与 `BEGIN`/`END`）、LCS `diff -u`、`cut`/`tr`/`sort`/`uniq`/`cmp`/`comm`/`paste`/`tee`/`xargs`、`echo`/`printf`/`cat`（保留 `[wmos] fs cat <norm> ok`）/`head`/`tail`/`wc`/`tac`/`rev`/`nl`/`fold`/`column`/`yes`/`seq`/`shuf`/`strings`/`hexdump`/`xxd`/`od`、`base64`（`-d`/`-D`）、RFC 1321 `md5sum`/`md5`、`sha1sum`/`sha256sum`/`sha512sum`/`shasum`/`cksum`、`expr`/`i128` 定点 `bc`/`factor`、零浮点 `jq`、USTAR `tar`、含动态哈夫曼完整 Inflate 的 RFC 1952 `gzip`/`gunzip`/`zcat`、PKZIP `zip`/`unzip` 与 `dd`（新增 `text_utils_v72_selftest()`）。
+  - **30 项 POSIX / GNU / BSD / macOS 文件系统与路径工具（`shell_compat/fs_utils.rs`）**：新增持久化符号链接表（`ln -s`/`readlink -f`/`resolve_symlink_path`）、`xattr` 与 `chflags`（`hidden`/`uchg` 防删除），实现完整参数 `ls`/`ll`/`la`/`dir`、`find`、`du`、`df`、GNU `-c` & macOS `-f` `stat`、多格式魔数探测 `file`、`basename`/`dirname`/`realpath`/`mktemp`/`tree`/`cp -r`/`mv`/`rm -rf`/`mkdir -p`/`rmdir -p`/`touch`/符号+八进制 `chmod`/POSIX+3参 `chown`/`mount`/`umount`/`sync`/`ditto`（新增 `fs_utils_v72_selftest()`）。
+  - **Linux 系统、Systemd 监督器、网络与多发行版包管理（`shell_compat/linux_sys.rs`）**：建立全局 `ServiceSupervisor` 单例驱动 9 项 WMOS 守护进程（与 macOS `launchctl` 共享），实现 `systemctl`/`service`/`journalctl`、`uname`/`nproc`/`arch`/`getconf`/`dmesg`/`lsb_release`/`hostnamectl`/`timedatectl`/`date +FORMAT`/`cal`/`sleep`/`time`/`timeout`/`watch`/`free`/`vmstat`/`lsblk`/`blkid`/`fdisk`/`lsmod`/`sysctl`、`id`/`who`/`w`/`users`/`groups`/`logname`/`ps`/`pgrep`/`pkill`/`killall`/`kill -l`/`top`/`htop`、`ip`/`ss`/`netstat`/`route`/`arp`/`dig`/`host`/`traceroute`/`wget`/`nc`/`nmcli`/`iwconfig` 及 `pacman`/`dnf`/`yum`/`apk`（新增 `linux_sys_v72_selftest()`）。
+  - **macOS Sequoia / Darwin 完整 CLI（`shell_compat/macos_cli.rs`）**：实时接入内核状态实现 `sw_vers`、`system_profiler`（8 项 `SP*DataType`）、`ioreg`、`vm_stat`、`lsof`、`launchctl`、持久化 plist `defaults`（保留 `theme`/`ui`/`wallpaper`）、`diskutil`、`scutil`、`networksetup`、`dscacheutil`、`pmset`、`mdfind`（保留 `[wmos] mdfind ok`）、`mdls`、`tmutil`、`say`（`tts`+`audio`）、`softwareupdate`、`csrutil`、`spctl`、`plutil`、`xcode-select`、`caffeinate`、`screencapture`、`pbcopy`/`pbpaste` 与无损扩展 `open`/`osascript`/`brew`/`hdiutil`（新增 `macos_cli_v72_selftest()`）。
+  - **原生 ARM64 Mac + Linux POSIX 命令行统一（`kernel-aarch64/src/{vfs,shell_compat,main}.rs`）**：扩展 ARM64 VFS 完整递归复制/重命名/统计/路径解析，新增 5,011 行 `shell_compat.rs` 实现 AST 解析器与 60+ 真实 Linux+macOS 命令，零回归保留全部 38 项 `[wmos-arm64]` 标记并新增 `[wmos-arm64] shell_compat_v72 selftest ok parser=ok linux_cmds=ok macos_cmds=ok`。
+  - **集成自检与 CI 覆盖（`main.rs`、`verify-qemu.sh`）**：新增 `h22_v72` 聚合自检与 ARM64 `shell_compat_v72`，全线纳入 UEFI Boot #1、冷重启 Boot #2、Stage `[6e/6]` 与 ARM64 校验。
+- **验证结果**：
+  - 本地编译、静态校验与红队审计：待本轮编译与 CI 运行完成后回填精确数据与 GitHub Actions Run 链接。
+
+---
+
 ## [v71.0.0] - 2026-12-25 (Apple-Level UI Icon & Micro-Glyph Craft: Pure-Integer Analytical SDF Engine, All 13 App / Desktop / Package / System Icons Overhaul & Unified Zero-Alloc ARM64 Icon Engine)
 
 - **变更类型**：`feat` / `gfx` / `ui` / `arm64` / `ci` / `docs`

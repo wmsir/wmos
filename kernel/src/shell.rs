@@ -38,7 +38,7 @@ const MAX_INPUT_LEN: usize = 256;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-const COMMANDS: [&str; 206] = [
+pub(crate) const COMMANDS: [&str; 206] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "calendar", "remind", "timer", "acpi",
     "power", "usb", "ext4", "gpu", "space", "backup", "sleep", "true", "false", "seq", "expr",
@@ -63,7 +63,7 @@ const COMMANDS: [&str; 206] = [
     "airdrop", "drop", "ime", "microvm", "prefs",
 ];
 
-const EXTRA_BUILTINS: [&str; 6] = ["spotlight", "ffprobe", "echo", "clear", "reboot", "poweroff"];
+pub(crate) const EXTRA_BUILTINS: [&str; 6] = ["spotlight", "ffprobe", "echo", "clear", "reboot", "poweroff"];
 const APP_NAMES: [&str; 13] = [
     "monitor", "term", "finder", "notes", "calc", "paint", "store", "settings", "iot", "chrome",
     "qq", "media", "calendar",
@@ -125,18 +125,26 @@ struct TermLine {
 
 pub struct TerminalState {
     lines: Vec<TermLine>,
-    history: Vec<String>,
+    pub(crate) history: Vec<String>,
     history_idx: Option<usize>,
     draft: String,
     input: String,
     cursor_pos: usize,
-    cwd: String,
-    env: BTreeMap<String, String>,
-    aliases: BTreeMap<String, String>,
+    pub(crate) cwd: String,
+    pub(crate) prev_cwd: String,
+    pub(crate) dir_stack: Vec<String>,
+    pub(crate) env: BTreeMap<String, String>,
+    pub(crate) aliases: BTreeMap<String, String>,
     scroll_back: usize,
-    active_ui: UiPluginId,
-    active_theme: Theme,
-    last_exit_ok: bool,
+    pub(crate) active_ui: UiPluginId,
+    pub(crate) active_theme: Theme,
+    pub(crate) last_exit_ok: bool,
+    pub(crate) last_exit_code: i32,
+    kill_ring: String,
+    rsearch_active: bool,
+    rsearch_query: String,
+    rsearch_match_idx: Option<usize>,
+    pub(crate) umask_val: u16,
     telnet: Option<tcp::TelnetSession>,
 }
 
@@ -150,6 +158,7 @@ impl TerminalState {
         env.insert(String::from("TERM"), String::from("xterm-256color"));
         env.insert(String::from("PATH"), String::from("/bin:/usr/bin"));
         env.insert(String::from("PWD"), String::from("/"));
+        env.insert(String::from("OLDPWD"), String::from("/"));
 
         let mut aliases = BTreeMap::new();
         aliases.insert(String::from("ll"), String::from("ls -la"));
@@ -166,16 +175,24 @@ impl TerminalState {
             input: String::new(),
             cursor_pos: 0,
             cwd: String::from("/"),
+            prev_cwd: String::from("/"),
+            dir_stack: Vec::new(),
             env,
             aliases,
             scroll_back: 0,
             active_ui: UiPluginId::MacOs,
             active_theme: Theme::Dark,
             last_exit_ok: true,
+            last_exit_code: 0,
+            kill_ring: String::new(),
+            rsearch_active: false,
+            rsearch_query: String::new(),
+            rsearch_match_idx: None,
+            umask_val: 0o022,
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v71.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v72.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -225,7 +242,20 @@ impl TerminalState {
         self.active_theme = theme;
     }
 
+    pub(crate) fn set_exit_code(&mut self, code: i32) {
+        self.last_exit_code = code;
+        self.last_exit_ok = code == 0;
+    }
+
     pub fn prompt_str(&self) -> String {
+        if self.rsearch_active {
+            let label = if self.rsearch_match_idx.is_none() && !self.rsearch_query.is_empty() {
+                "(failed reverse-i-search)"
+            } else {
+                "(reverse-i-search)"
+            };
+            return format!("{}`{}': ", label, self.rsearch_query);
+        }
         if self.telnet.is_some() {
             return String::from("telnet> ");
         }
@@ -238,6 +268,43 @@ impl TerminalState {
         } else {
             format!("{}@mac:{}{} ", u.username, self.cwd, sym)
         }
+    }
+
+    fn update_rsearch(&mut self, start_from: Option<usize>) {
+        if self.history.is_empty() {
+            self.rsearch_match_idx = None;
+            self.input.clear();
+            self.cursor_pos = 0;
+            return;
+        }
+        let limit = start_from
+            .unwrap_or(self.history.len() - 1)
+            .min(self.history.len() - 1);
+        let q = self.rsearch_query.as_str();
+        for idx in (0..=limit).rev() {
+            if q.is_empty() || self.history[idx].contains(q) {
+                self.rsearch_match_idx = Some(idx);
+                self.input = self.history[idx].clone();
+                self.cursor_pos = self.input.len();
+                return;
+            }
+        }
+        self.rsearch_match_idx = None;
+    }
+
+    fn exit_rsearch_accept(&mut self) {
+        self.rsearch_active = false;
+        self.rsearch_query.clear();
+        self.rsearch_match_idx = None;
+        self.draft.clear();
+    }
+
+    fn exit_rsearch_cancel(&mut self) {
+        self.rsearch_active = false;
+        self.rsearch_query.clear();
+        self.rsearch_match_idx = None;
+        self.input = core::mem::take(&mut self.draft);
+        self.cursor_pos = self.input.len();
     }
 
     /// Polls any active interactive Telnet TCP stream for incoming server lines.
@@ -333,6 +400,63 @@ impl TerminalState {
         ) {
             self.scroll_back = 0;
         }
+
+        // Incremental reverse history search (`Ctrl+R`) mode
+        if self.rsearch_active {
+            match ev {
+                KeyEvent::Char(b) => {
+                    if (0x20..=0x7E).contains(&b) && self.rsearch_query.len() < 64 {
+                        self.rsearch_query.push(b as char);
+                        self.update_rsearch(None);
+                    }
+                    return ShellAction::None;
+                }
+                KeyEvent::Backspace => {
+                    self.rsearch_query.pop();
+                    self.update_rsearch(None);
+                    return ShellAction::None;
+                }
+                KeyEvent::Ctrl(b'r') => {
+                    let next_start = self
+                        .rsearch_match_idx
+                        .and_then(|idx| idx.checked_sub(1));
+                    self.update_rsearch(next_start);
+                    return ShellAction::None;
+                }
+                KeyEvent::Escape | KeyEvent::Ctrl(b'g') => {
+                    self.exit_rsearch_cancel();
+                    return ShellAction::None;
+                }
+                KeyEvent::Ctrl(b'c') => {
+                    let prompt = self.prompt_str();
+                    self.push_line(&format!("{}{}^C", prompt, self.input), color::TERM_AMBER);
+                    self.exit_rsearch_accept();
+                    self.input.clear();
+                    self.cursor_pos = 0;
+                    self.history_idx = None;
+                    self.set_exit_code(130);
+                    return ShellAction::None;
+                }
+                KeyEvent::Enter => {
+                    self.exit_rsearch_accept();
+                    // Fall through to execute the matched command below
+                }
+                KeyEvent::Left
+                | KeyEvent::Right
+                | KeyEvent::Home
+                | KeyEvent::End
+                | KeyEvent::Tab
+                | KeyEvent::Ctrl(b'a')
+                | KeyEvent::Ctrl(b'e')
+                | KeyEvent::Ctrl(b'b')
+                | KeyEvent::Ctrl(b'f') => {
+                    self.exit_rsearch_accept();
+                    // Fall through to edit the accepted line
+                }
+                _ => return ShellAction::None,
+            }
+        }
+
         match ev {
             KeyEvent::Char(b) => {
                 if (0x20..=0x7E).contains(&b) && self.input.len() < MAX_INPUT_LEN {
@@ -344,13 +468,18 @@ impl TerminalState {
             }
             KeyEvent::Backspace => {
                 if self.cursor_pos > 0 {
-                    self.cursor_pos -= 1;
-                    self.input.remove(self.cursor_pos);
+                    let prev = self.input[..self.cursor_pos]
+                        .char_indices()
+                        .next_back()
+                        .map(|(i, _)| i)
+                        .unwrap_or(0);
+                    self.input.remove(prev);
+                    self.cursor_pos = prev;
                     self.history_idx = None;
                 }
                 ShellAction::None
             }
-            KeyEvent::Delete => {
+            KeyEvent::Delete | KeyEvent::Ctrl(b'd') => {
                 if self.cursor_pos < self.input.len() {
                     self.input.remove(self.cursor_pos);
                     self.history_idx = None;
@@ -365,20 +494,106 @@ impl TerminalState {
                 self.cursor_pos = self.input.len();
                 ShellAction::None
             }
-            KeyEvent::Left | KeyEvent::ShiftLeft => {
+            KeyEvent::Left | KeyEvent::ShiftLeft | KeyEvent::Ctrl(b'b') => {
                 if self.cursor_pos > 0 {
-                    self.cursor_pos -= 1;
+                    self.cursor_pos = self.input[..self.cursor_pos]
+                        .char_indices()
+                        .next_back()
+                        .map(|(i, _)| i)
+                        .unwrap_or(0);
                 }
                 ShellAction::None
             }
-            KeyEvent::Right | KeyEvent::ShiftRight => {
+            KeyEvent::Right | KeyEvent::ShiftRight | KeyEvent::Ctrl(b'f') => {
                 if self.cursor_pos < self.input.len() {
-                    self.cursor_pos += 1;
+                    if let Some(ch) = self.input[self.cursor_pos..].chars().next() {
+                        self.cursor_pos += ch.len_utf8();
+                    }
                 }
                 ShellAction::None
             }
-            KeyEvent::Escape | KeyEvent::Ctrl(b'u') => {
-                if ev == KeyEvent::Escape && self.telnet.is_some() {
+            KeyEvent::Ctrl(b'k') => {
+                if self.cursor_pos < self.input.len() {
+                    self.kill_ring = self.input.split_off(self.cursor_pos);
+                    self.history_idx = None;
+                }
+                ShellAction::None
+            }
+            KeyEvent::Ctrl(b'u') => {
+                if self.cursor_pos > 0 {
+                    let killed: String = self.input.drain(..self.cursor_pos).collect();
+                    self.kill_ring = killed;
+                    self.cursor_pos = 0;
+                    self.history_idx = None;
+                }
+                ShellAction::None
+            }
+            KeyEvent::Ctrl(b'w') => {
+                if self.cursor_pos > 0 {
+                    let bytes = self.input.as_bytes();
+                    let mut start = self.cursor_pos.min(bytes.len());
+                    while start > 0 && bytes[start - 1].is_ascii_whitespace() {
+                        start -= 1;
+                    }
+                    while start > 0 && !bytes[start - 1].is_ascii_whitespace() {
+                        start -= 1;
+                    }
+                    let killed: String = self.input.drain(start..self.cursor_pos).collect();
+                    self.kill_ring = killed;
+                    self.cursor_pos = start;
+                    self.history_idx = None;
+                }
+                ShellAction::None
+            }
+            KeyEvent::Ctrl(b'y') => {
+                if !self.kill_ring.is_empty() && self.input.len() < MAX_INPUT_LEN {
+                    let avail = MAX_INPUT_LEN - self.input.len();
+                    let mut to_insert = String::new();
+                    for ch in self.kill_ring.chars() {
+                        if to_insert.len() + ch.len_utf8() > avail {
+                            break;
+                        }
+                        to_insert.push(ch);
+                    }
+                    self.input.insert_str(self.cursor_pos, &to_insert);
+                    self.cursor_pos += to_insert.len();
+                    self.history_idx = None;
+                }
+                ShellAction::None
+            }
+            KeyEvent::Ctrl(b't') => {
+                let mut chars: Vec<char> = self.input.chars().collect();
+                let char_idx = self.input[..self.cursor_pos.min(self.input.len())]
+                    .chars()
+                    .count();
+                if chars.len() >= 2 && char_idx > 0 {
+                    let (a, b, next_char_idx) = if char_idx >= chars.len() {
+                        (chars.len() - 2, chars.len() - 1, chars.len())
+                    } else {
+                        (char_idx - 1, char_idx, char_idx + 1)
+                    };
+                    chars.swap(a, b);
+                    self.input = chars.iter().collect();
+                    self.cursor_pos = self
+                        .input
+                        .char_indices()
+                        .nth(next_char_idx)
+                        .map(|(i, _)| i)
+                        .unwrap_or(self.input.len());
+                    self.history_idx = None;
+                }
+                ShellAction::None
+            }
+            KeyEvent::Ctrl(b'r') => {
+                self.draft = self.input.clone();
+                self.rsearch_active = true;
+                self.rsearch_query.clear();
+                self.rsearch_match_idx = None;
+                self.update_rsearch(None);
+                ShellAction::None
+            }
+            KeyEvent::Escape => {
+                if self.telnet.is_some() {
                     if let Some(mut s) = self.telnet.take() {
                         let rem = s.remote_str();
                         s.close();
@@ -401,7 +616,7 @@ impl TerminalState {
                 self.input.clear();
                 self.cursor_pos = 0;
                 self.history_idx = None;
-                self.last_exit_ok = false;
+                self.set_exit_code(130);
                 ShellAction::None
             }
             KeyEvent::Ctrl(b']') if self.telnet.is_some() => {
@@ -426,20 +641,7 @@ impl TerminalState {
                 self.scroll_by(-8);
                 ShellAction::None
             }
-            KeyEvent::Ctrl(_)
-            | KeyEvent::ShiftUp
-            | KeyEvent::ShiftDown
-            | KeyEvent::F1
-            | KeyEvent::F2
-            | KeyEvent::F3
-            | KeyEvent::F4
-            | KeyEvent::F5
-            | KeyEvent::AltTab
-            | KeyEvent::CtrlTab
-            | KeyEvent::CtrlSpace => {
-                ShellAction::None
-            }
-            KeyEvent::Up => {
+            KeyEvent::Up | KeyEvent::Ctrl(b'p') => {
                 if !self.history.is_empty() {
                     let next_idx = match self.history_idx {
                         None => {
@@ -454,7 +656,7 @@ impl TerminalState {
                 }
                 ShellAction::None
             }
-            KeyEvent::Down => {
+            KeyEvent::Down | KeyEvent::Ctrl(b'n') => {
                 if let Some(idx) = self.history_idx {
                     if idx + 1 < self.history.len() {
                         let next_idx = idx + 1;
@@ -466,6 +668,19 @@ impl TerminalState {
                     }
                     self.cursor_pos = self.input.len();
                 }
+                ShellAction::None
+            }
+            KeyEvent::Ctrl(_)
+            | KeyEvent::ShiftUp
+            | KeyEvent::ShiftDown
+            | KeyEvent::F1
+            | KeyEvent::F2
+            | KeyEvent::F3
+            | KeyEvent::F4
+            | KeyEvent::F5
+            | KeyEvent::AltTab
+            | KeyEvent::CtrlTab
+            | KeyEvent::CtrlSpace => {
                 ShellAction::None
             }
             KeyEvent::Tab => {
@@ -528,136 +743,268 @@ impl TerminalState {
                     return ShellAction::None;
                 }
 
-                if self.history.last().map(|s| s.as_str()) != Some(cmd) {
+                crate::serial_println!("[wmos] cmd: {}", cmd);
+
+                let exec_cmd = match crate::shell_compat::parser::expand_history_bang(cmd, &self.history) {
+                    Ok(Some(expanded)) => {
+                        self.push_line(&expanded, color::TERM_CYAN);
+                        expanded
+                    }
+                    Ok(None) => String::from(cmd),
+                    Err(e) => {
+                        self.push_line(&e, color::DOT_RED);
+                        self.set_exit_code(1);
+                        return ShellAction::None;
+                    }
+                };
+
+                if self.history.last().map(|s| s.as_str()) != Some(exec_cmd.as_str()) {
                     if self.history.len() >= MAX_HISTORY {
                         self.history.remove(0);
                     }
-                    self.history.push(String::from(cmd));
+                    self.history.push(exec_cmd.clone());
                 }
 
-                crate::serial_println!("[wmos] cmd: {}", cmd);
-                self.execute_line(cmd, summary)
+                self.execute_line(&exec_cmd, summary)
             }
             KeyEvent::F6 => ShellAction::ToggleMissionControl,
         }
     }
 
     fn autocomplete(&mut self) {
-        let trimmed = self.input.trim_start();
-        if let Some((first, rest)) = trimmed.split_once(' ') {
-            if !rest.contains(' ') {
-                let prefix = rest;
-                let has_leading_slash = prefix.starts_with('/');
-                let clean_prefix = prefix.trim_start_matches('/');
-                let mut candidates: Vec<String> = Vec::new();
-                if first == "open" {
-                    for &app in APP_NAMES.iter().chain(["edit", "editor", "textedit"].iter()) {
-                        if app.starts_with(prefix) {
-                            candidates.push(String::from(app));
-                        }
-                    }
-                    for dir in fs::list_dirs() {
-                        if dir.starts_with(clean_prefix) {
-                            candidates.push(if has_leading_slash {
-                                format!("/{}", dir)
-                            } else {
-                                dir
-                            });
-                        }
-                    }
-                    for entry in fs::list() {
-                        if entry.name.starts_with(clean_prefix) {
-                            candidates.push(if has_leading_slash {
-                                format!("/{}", entry.name)
-                            } else {
-                                entry.name
-                            });
-                        }
-                    }
-                    for entry in fs::list_disk() {
-                        if entry.name.starts_with(clean_prefix) {
-                            candidates.push(if has_leading_slash {
-                                format!("/{}", entry.name)
-                            } else {
-                                entry.name
-                            });
-                        }
-                    }
-                } else if first == "theme" {
-                    for &th in &THEME_NAMES {
-                        if th.starts_with(prefix) {
-                            candidates.push(String::from(th));
-                        }
-                    }
-                } else if first == "ui" {
-                    for &u in &UI_NAMES {
-                        if u.starts_with(prefix) {
-                            candidates.push(String::from(u));
-                        }
-                    }
-                } else {
-                    for dir in fs::list_dirs() {
-                        if dir.starts_with(clean_prefix) {
-                            candidates.push(if has_leading_slash {
-                                format!("/{}", dir)
-                            } else {
-                                dir
-                            });
-                        }
-                    }
-                    for entry in fs::list() {
-                        if entry.name.starts_with(clean_prefix) {
-                            candidates.push(if has_leading_slash {
-                                format!("/{}", entry.name)
-                            } else {
-                                entry.name
-                            });
-                        }
-                    }
-                    for entry in fs::list_disk() {
-                        if entry.name.starts_with(clean_prefix) {
-                            candidates.push(if has_leading_slash {
-                                format!("/{}", entry.name)
-                            } else {
-                                entry.name
-                            });
-                        }
-                    }
-                }
-                if let Some(comp) = common_prefix(&candidates) {
-                    if comp.len() > prefix.len() {
-                        self.input = format!("{} {}", first, comp);
-                        if candidates.len() == 1 {
-                            self.input.push(' ');
-                        }
-                        self.cursor_pos = self.input.len();
-                    }
-                }
+        let cur = self.cursor_pos.min(self.input.len());
+        let before = &self.input[..cur];
+        let after = &self.input[cur..];
+
+        // Find start of current word at cursor_pos
+        let before_bytes = before.as_bytes();
+        let mut word_start = cur;
+        while word_start > 0 {
+            let b = before_bytes[word_start - 1];
+            if b.is_ascii_whitespace()
+                || matches!(b, b';' | b'|' | b'&' | b'>' | b'<' | b'(' | b'`')
+            {
+                break;
             }
-        } else {
-            let mut candidates: Vec<String> = Vec::new();
-            for &cmd in COMMANDS.iter().chain(EXTRA_BUILTINS.iter()) {
-                if cmd.starts_with(trimmed) {
+            word_start -= 1;
+        }
+        let word = &before[word_start..];
+        let prefix_ctx = before[..word_start].trim_end();
+        let prev_tok = prefix_ctx
+            .split(|c: char| c.is_ascii_whitespace() || matches!(c, ';' | '|' | '&' | '(' | '`'))
+            .next_back()
+            .unwrap_or("");
+
+        let is_cmd_pos = prefix_ctx.is_empty()
+            || prefix_ctx.ends_with(';')
+            || prefix_ctx.ends_with('|')
+            || prefix_ctx.ends_with('&')
+            || prefix_ctx.ends_with('(')
+            || prefix_ctx.ends_with('`')
+            || matches!(
+                prev_tok,
+                "sudo" | "command" | "builtin" | "which" | "type" | "whereis" | "man" | "time" | "watch" | "xargs"
+            );
+
+        let mut candidates: Vec<String> = Vec::new();
+
+        if is_cmd_pos && !word.contains('/') && !word.starts_with('~') {
+            for &cmd in crate::shell_compat::ALL_COMPAT_COMMANDS
+                .iter()
+                .chain(COMMANDS.iter())
+                .chain(EXTRA_BUILTINS.iter())
+            {
+                if cmd.starts_with(word) {
                     candidates.push(String::from(cmd));
                 }
             }
-            if let Some(comp) = common_prefix(&candidates) {
-                if comp.len() >= trimmed.len() {
-                    self.input = comp;
-                    if candidates.len() == 1 {
-                        self.input.push(' ');
+            for alias_name in self.aliases.keys() {
+                if alias_name.starts_with(word) {
+                    candidates.push(alias_name.clone());
+                }
+            }
+            for entry in fs::list_disk() {
+                if let Some(stem) = entry
+                    .name
+                    .strip_prefix("disk/bin/")
+                    .and_then(|s| s.strip_suffix(".elf"))
+                {
+                    if !stem.contains('/') && stem.starts_with(word) {
+                        candidates.push(String::from(stem));
                     }
-                    self.cursor_pos = self.input.len();
+                }
+            }
+            for entry in fs::list() {
+                if let Some(stem) = entry
+                    .name
+                    .strip_prefix("bin/")
+                    .and_then(|s| s.strip_suffix(".elf"))
+                {
+                    if !stem.contains('/') && stem.starts_with(word) {
+                        candidates.push(String::from(stem));
+                    }
+                }
+            }
+        } else if prev_tok == "theme" && !word.contains('/') {
+            for &th in &THEME_NAMES {
+                if th.starts_with(word) {
+                    candidates.push(String::from(th));
+                }
+            }
+        } else if prev_tok == "ui" && !word.contains('/') {
+            for &u in &UI_NAMES {
+                if u.starts_with(word) {
+                    candidates.push(String::from(u));
+                }
+            }
+        } else {
+            if prev_tok == "open" && !word.contains('/') {
+                for &app in APP_NAMES.iter().chain(["edit", "editor", "textedit"].iter()) {
+                    if app.starts_with(word) {
+                        candidates.push(String::from(app));
+                    }
+                }
+            }
+            self.collect_path_completions(word, &mut candidates);
+        }
+
+        candidates.sort();
+        candidates.dedup();
+
+        if let Some(comp) = common_prefix(&candidates) {
+            if comp.len() >= word.len() {
+                let mut replacement = comp;
+                if candidates.len() == 1
+                    && !replacement.ends_with('/')
+                    && !after.starts_with(' ')
+                {
+                    replacement.push(' ');
+                }
+                let mut next_input = String::with_capacity(
+                    word_start + replacement.len() + after.len(),
+                );
+                next_input.push_str(&before[..word_start]);
+                next_input.push_str(&replacement);
+                next_input.push_str(after);
+                if next_input.len() <= MAX_INPUT_LEN {
+                    self.input = next_input;
+                    self.cursor_pos = word_start + replacement.len();
+                    self.history_idx = None;
                 }
             }
         }
     }
 
+    fn collect_path_completions(&self, word: &str, out: &mut Vec<String>) {
+        if word == "~" {
+            out.push(String::from("~/"));
+            return;
+        }
+        let (typed_dir, leaf_prefix) = match word.rsplit_once('/') {
+            Some((d, leaf)) => (format!("{}/", d), leaf),
+            None => (String::new(), word),
+        };
+        let search_dir_abs = if typed_dir.is_empty() {
+            self.cwd.clone()
+        } else if typed_dir == "/" {
+            String::from("/")
+        } else if typed_dir == "~/" {
+            self.env
+                .get("HOME")
+                .cloned()
+                .unwrap_or_else(|| String::from("/home/wmos"))
+        } else {
+            self.resolve_path(typed_dir.trim_end_matches('/'))
+        };
+
+        let mut children: Vec<String> = Vec::new();
+        let dir_prefix = if search_dir_abs == "/" {
+            String::from("/")
+        } else {
+            format!("{}/", search_dir_abs.trim_end_matches('/'))
+        };
+
+        // Top-level virtual/mount directories at `/`
+        if search_dir_abs == "/" {
+            for &m in &["disk/", "proc/", "sys/", "dev/"] {
+                children.push(String::from(m));
+            }
+            if fs::is_usb_mounted() {
+                children.push(String::from("usb/"));
+            }
+            if fs::is_ext4_mounted() {
+                children.push(String::from("ext4/"));
+            }
+        }
+
+        // Virtual `/proc`, `/sys`, `/dev` entries
+        if let Some(ventries) = fs::procfs::list_dir(&search_dir_abs) {
+            for ve in ventries {
+                children.push(ve);
+            }
+        }
+
+        // Helper to push immediate child segment from any absolute path
+        let mut push_child_from_abs = |abs_path: &str, is_dir_entry: bool| {
+            if let Some(rest) = abs_path.strip_prefix(&dir_prefix) {
+                if rest.is_empty() {
+                    return;
+                }
+                if let Some((first_seg, _)) = rest.split_once('/') {
+                    children.push(format!("{}/", first_seg));
+                } else if is_dir_entry {
+                    children.push(format!("{}/", rest));
+                } else {
+                    children.push(String::from(rest));
+                }
+            }
+        };
+
+        for d in fs::list_dirs() {
+            let abs = if d.starts_with('/') { d } else { format!("/{}", d) };
+            push_child_from_abs(&abs, true);
+        }
+        for e in fs::list() {
+            let abs = format!("/{}", e.name.trim_start_matches('/'));
+            push_child_from_abs(&abs, false);
+        }
+        if fs::is_disk_mounted() {
+            for e in fs::list_disk() {
+                let abs = format!("/{}", e.name.trim_start_matches('/'));
+                push_child_from_abs(&abs, false);
+            }
+        }
+        if fs::is_usb_mounted() {
+            for e in fs::list_usb() {
+                let abs = format!("/{}", e.name.trim_start_matches('/'));
+                push_child_from_abs(&abs, false);
+            }
+        }
+        if fs::is_ext4_mounted() {
+            for e in fs::list_ext4() {
+                let abs = format!("/{}", e.name.trim_start_matches('/'));
+                push_child_from_abs(&abs, false);
+            }
+        }
+
+        for child in children {
+            if child.starts_with(leaf_prefix) {
+                out.push(format!("{}{}", typed_dir, child));
+            }
+        }
+    }
+
     fn resolve_path(&self, raw: &str) -> String {
+        let home = self
+            .env
+            .get("HOME")
+            .map(|s| s.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("/home/wmos");
         let expanded = if raw == "~" {
-            String::from("/home/wmos")
+            String::from(home)
         } else if let Some(rest) = raw.strip_prefix("~/") {
-            format!("/home/wmos/{}", rest)
+            format!("{}/{}", home.trim_end_matches('/'), rest)
         } else if raw.starts_with('/') {
             String::from(raw)
         } else if self.cwd == "/" {
@@ -689,64 +1036,6 @@ impl TerminalState {
         abs.trim_start_matches('/')
     }
 
-    fn expand_vars(&self, s: &str) -> String {
-        let mut out = String::new();
-        let bytes = s.as_bytes();
-        let mut i = 0usize;
-        let mut in_single = false;
-        while i < bytes.len() {
-            let b = bytes[i];
-            if b == b'\'' {
-                in_single = !in_single;
-                out.push('\'');
-                i += 1;
-                continue;
-            }
-            if !in_single && b == b'$' && i + 1 < bytes.len() {
-                if bytes[i + 1] == b'?' {
-                    out.push(if self.last_exit_ok { '0' } else { '1' });
-                    i += 2;
-                    continue;
-                }
-                let start = i + 1;
-                let mut end = start;
-                while end < bytes.len()
-                    && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
-                {
-                    end += 1;
-                }
-                if end > start {
-                    if let Ok(key) = core::str::from_utf8(&bytes[start..end]) {
-                        if let Some(val) = self.env.get(key) {
-                            out.push_str(val);
-                        }
-                    }
-                    i = end;
-                    continue;
-                }
-            }
-            out.push(b as char);
-            i += 1;
-        }
-        out
-    }
-
-    fn expand_alias(&self, cmd_line: &str) -> String {
-        let trimmed = cmd_line.trim();
-        let (first, rest) = match trimmed.split_once(char::is_whitespace) {
-            Some((a, b)) => (a, Some(b)),
-            None => (trimmed, None),
-        };
-        if let Some(rep) = self.aliases.get(first) {
-            match rest {
-                Some(r) => format!("{} {}", rep, r.trim_start()),
-                None => rep.clone(),
-            }
-        } else {
-            String::from(trimmed)
-        }
-    }
-
     /// Executes a shell command line programmatically and returns its [`ShellAction`].
     #[allow(dead_code)]
     pub fn execute_command_line(&mut self, raw_line: &str, summary: &BootSummary) -> ShellAction {
@@ -754,93 +1043,77 @@ impl TerminalState {
     }
 
     fn execute_line(&mut self, raw_line: &str, summary: &BootSummary) -> ShellAction {
-        let segments = split_chain_segments(raw_line);
-        let mut action = ShellAction::None;
+        crate::shell_compat::parser::execute_line_full(self, raw_line, summary)
+    }
 
-        for (seg_str, require_prev_ok) in segments {
-            if require_prev_ok && !self.last_exit_ok {
-                continue;
+    pub(crate) fn execute_legacy_command(
+        &mut self,
+        prog: &str,
+        args: &[String],
+        stdin: Option<&str>,
+        summary: &BootSummary,
+    ) -> (Vec<(String, Color)>, i32, ShellAction) {
+        if prog == "sudo" {
+            let cur = auth::current_user();
+            if !cur.is_admin {
+                auth::record_audit("SUDO_DENY", &args.join(" "));
+                return (
+                    alloc::vec![(
+                        format!("sudo: user '{}' is not in admin group", cur.username),
+                        color::DOT_RED
+                    )],
+                    1,
+                    ShellAction::None,
+                );
             }
-            let aliased = self.expand_alias(seg_str.trim());
-            let expanded = self.expand_vars(&aliased);
-            let (cmd_body, redir) = extract_redirection(&expanded);
-            let stages = split_outside_quotes(&cmd_body, '|');
-            if stages.is_empty() {
-                continue;
+            if args.is_empty() {
+                return (
+                    alloc::vec![(
+                        String::from("Usage: sudo <command> [args...]"),
+                        color::TERM_AMBER
+                    )],
+                    1,
+                    ShellAction::None,
+                );
             }
-
-            let mut pipe_in: Option<String> = None;
-            let mut final_lines: Vec<(String, Color)> = Vec::new();
-            let mut stage_ok = true;
-
-            for (idx, stage) in stages.iter().enumerate() {
-                let stage_trimmed = stage.trim();
-                if stage_trimmed.is_empty() {
-                    continue;
-                }
-                let (out_lines, ok, st_action) =
-                    self.execute_single_command(stage_trimmed, pipe_in.as_deref(), summary);
-                if st_action != ShellAction::None {
-                    action = st_action;
-                }
-                stage_ok = ok;
-                if idx + 1 < stages.len() {
-                    let joined: Vec<&str> = out_lines.iter().map(|(l, _)| l.as_str()).collect();
-                    let mut buf = joined.join("\n");
-                    if !buf.is_empty() && !buf.ends_with('\n') {
-                        buf.push('\n');
-                    }
-                    pipe_in = Some(buf);
-                } else {
-                    final_lines = out_lines;
-                }
-            }
-
-            self.last_exit_ok = stage_ok;
-
-            if let Some((append_mode, target_raw)) = redir {
-                let abs = self.resolve_path(target_raw.trim());
-                let fs_name = self.to_fs_path(&abs);
-                let mut payload = final_lines
-                    .iter()
-                    .map(|(l, _)| l.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if !payload.is_empty() && !payload.ends_with('\n') {
-                    payload.push('\n');
-                }
-                let res = if append_mode {
-                    fs::append(fs_name, payload.as_bytes())
-                } else {
-                    fs::write(fs_name, payload.as_bytes())
-                };
-                if let Err(e) = res {
-                    self.push_line(e, color::DOT_RED);
-                    self.last_exit_ok = false;
-                }
-            } else {
-                for (text, col) in final_lines {
-                    self.push_line(&text, col);
-                }
-            }
+            let joined = args.join(" ");
+            auth::record_audit("SUDO", &joined);
+            crate::serial_println!("[wmos] auth sudo user={} cmd={}", cur.username, joined);
+            return crate::shell_compat::parser::dispatch_command(
+                self,
+                &args[0],
+                &args[1..],
+                stdin,
+                summary,
+            );
         }
 
-        action
+        let (lines, ok, action) = self.execute_single_command(prog, args, stdin, summary);
+        let code = if ok {
+            0
+        } else if lines
+            .last()
+            .map(|(s, _)| s.ends_with(": command not found. Type 'help'."))
+            .unwrap_or(false)
+        {
+            127
+        } else {
+            1
+        };
+        (lines, code, action)
     }
 
     fn execute_single_command(
         &mut self,
-        cmd: &str,
+        prog: &str,
+        args: &[String],
         stdin: Option<&str>,
         summary: &BootSummary,
     ) -> (Vec<(String, Color)>, bool, ShellAction) {
         let mut out: Vec<(String, Color)> = Vec::new();
-        let tokens = tokenize_args(cmd);
-        if tokens.is_empty() {
+        if prog.is_empty() {
             return (out, true, ShellAction::None);
         }
-        let prog = tokens[0].as_str();
-        let args = &tokens[1..];
 
         match prog {
             "help" => {
@@ -1148,45 +1421,41 @@ impl TerminalState {
                 }
             }
             "write" => {
-                if let Some(after) = cmd.trim().strip_prefix("write ") {
-                    if let Some((raw_name, text)) = after.trim_start().split_once(' ') {
-                        let abs = self.resolve_path(raw_name.trim());
-                        let mut payload = String::from(text);
-                        if !payload.ends_with('\n') {
-                            payload.push('\n');
-                        }
-                        match fs::write(self.to_fs_path(&abs), payload.as_bytes()) {
-                            Ok(n) => out.push((format!("Wrote {} B to {}", n, abs), color::TERM_GREEN)),
-                            Err(e) => {
-                                out.push((String::from(e), color::DOT_RED));
-                                return (out, false, ShellAction::None);
-                            }
-                        }
-                    } else {
-                        out.push((String::from("Usage: write <file> <text>"), color::TERM_AMBER));
-                        return (out, false, ShellAction::None);
+                if args.len() >= 2 {
+                    let abs = self.resolve_path(args[0].trim());
+                    let mut payload = args[1..].join(" ");
+                    if !payload.ends_with('\n') {
+                        payload.push('\n');
                     }
+                    match fs::write(self.to_fs_path(&abs), payload.as_bytes()) {
+                        Ok(n) => out.push((format!("Wrote {} B to {}", n, abs), color::TERM_GREEN)),
+                        Err(e) => {
+                            out.push((String::from(e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                } else {
+                    out.push((String::from("Usage: write <file> <text>"), color::TERM_AMBER));
+                    return (out, false, ShellAction::None);
                 }
             }
             "append" => {
-                if let Some(after) = cmd.trim().strip_prefix("append ") {
-                    if let Some((raw_name, text)) = after.trim_start().split_once(' ') {
-                        let abs = self.resolve_path(raw_name.trim());
-                        let mut payload = String::from(text);
-                        if !payload.ends_with('\n') {
-                            payload.push('\n');
-                        }
-                        match fs::append(self.to_fs_path(&abs), payload.as_bytes()) {
-                            Ok(n) => out.push((format!("Appended {} B to {}", n, abs), color::TERM_GREEN)),
-                            Err(e) => {
-                                out.push((String::from(e), color::DOT_RED));
-                                return (out, false, ShellAction::None);
-                            }
-                        }
-                    } else {
-                        out.push((String::from("Usage: append <file> <text>"), color::TERM_AMBER));
-                        return (out, false, ShellAction::None);
+                if args.len() >= 2 {
+                    let abs = self.resolve_path(args[0].trim());
+                    let mut payload = args[1..].join(" ");
+                    if !payload.ends_with('\n') {
+                        payload.push('\n');
                     }
+                    match fs::append(self.to_fs_path(&abs), payload.as_bytes()) {
+                        Ok(n) => out.push((format!("Appended {} B to {}", n, abs), color::TERM_GREEN)),
+                        Err(e) => {
+                            out.push((String::from(e), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        }
+                    }
+                } else {
+                    out.push((String::from("Usage: append <file> <text>"), color::TERM_AMBER));
+                    return (out, false, ShellAction::None);
                 }
             }
             "touch" => {
@@ -1612,13 +1881,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        format!("WMOS {} 71.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat", host),
+                        format!("WMOS {} 72.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat", host),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("71.0.0"), color::TERM_GREEN));
+                    out.push((String::from("72.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1629,8 +1898,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 71.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M7100"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 72.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M7200"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -1904,7 +2173,7 @@ impl TerminalState {
                 let host = crate::prefs::get().hostname;
                 out.push((format!("  __      ____  __  ___  ___   | wmos@{}", host), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v71.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v72.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -2152,11 +2421,7 @@ impl TerminalState {
                 }
             }
             "superdev" | "airdrop" | "drop" => {
-                let sub = if cmd == "drop" {
-                    args.first().map(|s| s.as_str()).unwrap_or("status")
-                } else {
-                    args.first().map(|s| s.as_str()).unwrap_or("status")
-                };
+                let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
                 match sub {
                     "status" | "info" | "peers" => {
                         let snap = superdev::snapshot();
@@ -2395,7 +2660,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v71.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v72.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2537,7 +2802,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v71.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v72.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2601,7 +2866,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v71.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v72.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -3294,7 +3559,7 @@ impl TerminalState {
                         let ok = crate::gfx::apps::text_editor_v70_selftest();
                         out.push((
                             format!(
-                                "TextEdit Pro v71.0.0 selftest: {}",
+                                "TextEdit Pro v72.0.0 selftest: {}",
                                 if ok { "PASS" } else { "FAIL" }
                             ),
                             if ok { color::TERM_GREEN } else { color::DOT_RED },
@@ -5988,7 +6253,7 @@ impl TerminalState {
                             .unwrap_or_else(|| String::from(default_dst));
                         let host = crate::prefs::get().hostname;
                         let mut body = format!(
-                            "# WMOS v71.0.0 System Backup\nVERSION=71.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
+                            "# WMOS v72.0.0 System Backup\nVERSION=72.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
                             host,
                             i18n::current().code(),
                             self.active_theme.name()
@@ -10018,7 +10283,14 @@ impl TerminalState {
                 let joined = args.join(" ");
                 auth::record_audit("SUDO", &joined);
                 crate::serial_println!("[wmos] auth sudo user={} cmd={}", cur.username, joined);
-                return self.execute_single_command(&joined, stdin, summary);
+                let (s_out, s_code, s_act) = crate::shell_compat::parser::dispatch_command(
+                    self,
+                    &args[0],
+                    &args[1..],
+                    stdin,
+                    summary,
+                );
+                return (s_out, s_code == 0, s_act);
             }
             "lock" => {
                 out.push((String::from("Engaging Sequoia screen lock..."), color::TERM_CYAN));
@@ -10042,7 +10314,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v71.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
+                out.push((String::from("wmos v72.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
                 out.push((String::from("Continuous Video Streaming | Multi-File C99 Make | RSA/P-256 TLS 1.3 | Mission Control | Android Super Device APK"), color::TEXT_MUTED));
             }
             "reboot" => {
@@ -10113,124 +10385,6 @@ impl TerminalState {
             stdin.map(String::from)
         }
     }
-}
-
-fn split_outside_quotes(input: &str, delim: char) -> Vec<String> {
-    let mut parts = Vec::new();
-    let mut cur = String::new();
-    let mut in_single = false;
-    let mut in_double = false;
-    for ch in input.chars() {
-        match ch {
-            '\'' if !in_double => {
-                in_single = !in_single;
-                cur.push(ch);
-            }
-            '"' if !in_single => {
-                in_double = !in_double;
-                cur.push(ch);
-            }
-            c if c == delim && !in_single && !in_double => {
-                parts.push(core::mem::take(&mut cur));
-            }
-            _ => cur.push(ch),
-        }
-    }
-    if !cur.trim().is_empty() || parts.is_empty() {
-        parts.push(cur);
-    }
-    parts
-}
-
-fn split_chain_segments(input: &str) -> Vec<(String, bool)> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut require_prev_ok = false;
-    let bytes = input.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let ch = bytes[i] as char;
-        if ch == '\'' && !in_double {
-            in_single = !in_single;
-            cur.push(ch);
-            i += 1;
-        } else if ch == '"' && !in_single {
-            in_double = !in_double;
-            cur.push(ch);
-            i += 1;
-        } else if !in_single && !in_double && ch == ';' {
-            out.push((core::mem::take(&mut cur), require_prev_ok));
-            require_prev_ok = false;
-            i += 1;
-        } else if !in_single && !in_double && i + 1 < bytes.len() && bytes[i] == b'&' && bytes[i + 1] == b'&' {
-            out.push((core::mem::take(&mut cur), require_prev_ok));
-            require_prev_ok = true;
-            i += 2;
-        } else {
-            cur.push(ch);
-            i += 1;
-        }
-    }
-    if !cur.trim().is_empty() {
-        out.push((cur, require_prev_ok));
-    }
-    out
-}
-
-fn extract_redirection(input: &str) -> (String, Option<(bool, String)>) {
-    let mut in_single = false;
-    let mut in_double = false;
-    let bytes = input.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let ch = bytes[i];
-        if ch == b'\'' && !in_double {
-            in_single = !in_single;
-        } else if ch == b'"' && !in_single {
-            in_double = !in_double;
-        } else if !in_single && !in_double && ch == b'>' {
-            let append = i + 1 < bytes.len() && bytes[i + 1] == b'>';
-            let target_start = if append { i + 2 } else { i + 1 };
-            let target = input[target_start..].trim();
-            let left = input[..i].trim();
-            if !target.is_empty() {
-                return (String::from(left), Some((append, String::from(target))));
-            }
-        }
-        i += 1;
-    }
-    (String::from(input), None)
-}
-
-fn tokenize_args(input: &str) -> Vec<String> {
-    let mut args = Vec::new();
-    let mut cur = String::new();
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut has_tok = false;
-    for ch in input.chars() {
-        if ch == '\'' && !in_double {
-            in_single = !in_single;
-            has_tok = true;
-        } else if ch == '"' && !in_single {
-            in_double = !in_double;
-            has_tok = true;
-        } else if ch.is_whitespace() && !in_single && !in_double {
-            if has_tok {
-                args.push(core::mem::take(&mut cur));
-                has_tok = false;
-            }
-        } else {
-            cur.push(ch);
-            has_tok = true;
-        }
-    }
-    if has_tok {
-        args.push(cur);
-    }
-    args
 }
 
 fn common_prefix(items: &[String]) -> Option<String> {
