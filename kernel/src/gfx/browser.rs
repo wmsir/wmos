@@ -14385,7 +14385,8 @@ pub fn browser_v78_selftest() -> bool {
     <div class=\"hero-card\"><span class=\"tag-new\">Sequoia Portal</span></div>\
     <video src=\"/home/wmos/Videos/sequoia_cinema.mp4\" controls></video>\
     <audio src=\"/home/wmos/Music/sequoia_nocturne.mp3\" controls></audio>\
-    <p>Paragraph 1</p><p>Paragraph 2</p><p>Paragraph 3</p>";
+    <p>Paragraph 1</p><p>Paragraph 2</p><p>Paragraph 3</p>\
+    <p>Paragraph 4</p><p>Paragraph 5</p><p>Paragraph 6</p>";
 
     let (_, page_blocks, page_forms, page_bg, page_fg) = parse_html_full(combined_html, None);
     let video_idx = page_blocks.iter().position(|b| {
@@ -14482,7 +14483,7 @@ pub fn browser_v78_selftest() -> bool {
 
     // Render into offscreen Framebuffer at scroll_y = 0 AND scrolled past sticky nav (scroll_y = 80)
     let fw = 640usize;
-    let fh = 420usize;
+    let fh = 340usize;
     let mut vram = alloc::vec![0u32; fw * fh];
     let fb_info = crate::boot_info::FramebufferInfo {
         addr: vram.as_mut_ptr() as *mut u8,
@@ -14506,6 +14507,7 @@ pub fn browser_v78_selftest() -> bool {
         title: "WMOS Chrome",
         active: true,
     };
+    let (_, win_oy) = win.client_origin();
     let light_pal = color::Theme::Light.palette();
     app.render(&mut fb, &win, light_pal);
     if let Some(tab) = app.tabs.get_mut(app.active_tab) {
@@ -14514,7 +14516,8 @@ pub fn browser_v78_selftest() -> bool {
     app.render(&mut fb, &win, light_pal);
     let pinned_nav_hit = app.click_regions.iter().any(|r| {
         matches!(&r.target, ClickTarget::Navigate(u) if u.ends_with("/home"))
-            && r.y <= CHROME_TOP_H + 36
+            && r.y >= win_oy + CHROME_TOP_H
+            && r.y <= win_oy + CHROME_TOP_H + LINUX_FALLBACK_BAR_H + 36
     });
 
     let sticky_shadow_ok = has_sticky_nav && has_shadow_card && has_before_badge && pinned_nav_hit;
@@ -14525,11 +14528,15 @@ pub fn browser_v78_selftest() -> bool {
         );
     } else {
         crate::serial_println!(
-            "[wmos] browser_v78 selftest fail inline_svg_webp={} gbk_charset={} html5_media={} sticky_shadow={}",
+            "[wmos] browser_v78 selftest fail inline_svg_webp={} gbk_charset={} html5_media={} sticky_shadow={} (nav={} card={} before={} pin={})",
             inline_svg_webp_ok,
             gbk_charset_ok,
             html5_media_ok,
-            sticky_shadow_ok
+            sticky_shadow_ok,
+            has_sticky_nav,
+            has_shadow_card,
+            has_before_badge,
+            pinned_nav_hit
         );
     }
     ok
