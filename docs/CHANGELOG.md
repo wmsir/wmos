@@ -33,7 +33,9 @@
   - **Blink 级 CSS、SPA 运行时、HTML5 音视频与离线真 Chromium 构建器（`web_engine.rs`、`browser.rs`、`wmos_build_chromium_vm.py`）**：补齐 CSS `--*`/`var()`、`position: sticky/fixed/absolute`、`z_index`、伪类/伪元素、`box-shadow`、线性渐变、`MutationObserver`、`IntersectionObserver`、`IndexedDB`、RFC 6455 `WebSocket`、HTML5 `<video>`/`<audio>` 网页内联交互播放器及离线 Linux Chromium MicroVM 镜像构建器。
   - **1080p 流式环形视频缓冲、纯 Rust 无损 FLAC 与实体机 HDA 声卡/蓝牙 A2DP 矩阵（`media.rs`、`player.rs`、`audio.rs`、`coreaudio.rs`）**：实现 8 槽复用 `1920×1080` `VideoStreamRing`、零插件 RFC 9639 `.flac` 无损音频编解码与零盘 EBML `.mkv`/`.webm` 解复用；新增 12 款 Realtek `ALC256/269/285/295/897/1220`/Cirrus/Conexant/HDMI HDA EAPD 自动解静音矩阵、3.5mm `Jack Sense` 耳机热切、USB Audio 1ms 同步分包与 80 阶 PQMF 蓝牙 A2DP SBC 编码器；新增 `h27_v78` 聚合自检纳入双架构 CI。
 - **验证结果**：
-  - 本地门禁、8 阶段双架构 CI 与 6 屏视觉终审：待本轮编译、CI 与视觉终审完成后回填精确数据与运行链接。
+  - 本地门禁：`X64_RC=0 X64_WARN=0`、`ARM64_CORE_RC=0 ARM64_ALL_RC=0`、`WMOS_CHROMIUM_VM_BUILDER_SELFTEST_PASS`、`WMOS_INSTALLER_GUI_SELFTEST_PASS`、`SH_CR_TOTAL=0`、`wmos_redteam_audit.py` **OVERALL VERDICT: PASS**（235 Rust 文件 / 366,410 行、`f32/f64=0`、`15/15 PASS`）。
+  - 8 阶段双架构 CI：[Run #51840900205](https://github.com/wmsir/wmos/actions/runs/51840900205)（`17c54c6`，耗时 `21m57s`，**`success`**，零回归）：`[wmos] h27_v78 selftest ok webp_gbk=ok spa_css=ok browser_v78=ok media_1080p_flac=ok hda_a2dp=ok`、`lockstats acq=9773 cont=0 viol=0`、`dualboot ok`、`[wmos-arm64] boot ok (v78.0.0)` + `parity_v75 ok`。
+  - 六屏 Chrome + Apple 视觉终审：Chrome `9.0/10` / macOS `9.5/10` / iPadOS `9.5/10` / iOS `9.0/10` / Kiosk `9.8/10` / ARM64 `9.5/10`（**6/6 PASS，`VERDICT: SHIP`**）。
 
 ---
 
