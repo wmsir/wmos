@@ -15,7 +15,7 @@ rm -f dist/chrome-preview.ppm dist/chrome-preview.png dist/qemu-bios.log dist/qe
 
 echo "=== [1/5] Verifying dist/wmos.iso in QEMU Legacy BIOS mode ==="
 set +e
-timeout 75s qemu-system-x86_64 \
+timeout 45s qemu-system-x86_64 \
     -M q35 \
     -m 256M \
     -cdrom dist/wmos.iso \
@@ -1050,7 +1050,7 @@ qemu-system-x86_64 \
 QEMU_PID=$!
 
 ready_found=0
-for _ in $(seq 1 400); do
+for _ in $(seq 1 520); do
     if [[ -f dist/qemu-uefi.log ]] && grep -qF "[wmos] ready" dist/qemu-uefi.log; then
         ready_found=1
         break

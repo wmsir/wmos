@@ -907,6 +907,9 @@ impl FontTables {
     }
 }
 
+static HAS_PRIMARY_TTF: AtomicBool = AtomicBool::new(false);
+static HAS_CJK_TTF: AtomicBool = AtomicBool::new(false);
+
 const PRIMARY_FONT_PATHS: [&str; 2] = ["disk/fonts/system.ttf", "fonts/system.ttf"];
 const CJK_FONT_PATHS: [&str; 2] = ["disk/fonts/cjk.ttf", "fonts/cjk.ttf"];
 
@@ -915,7 +918,10 @@ fn install_primary(tables: FontTables, cjk_loaded: Option<FontTables>) -> TtfInf
     {
         let mut g = Guard::acquire(&TTF);
         let prev_cjk = g.inner_mut().take().and_then(|e| e.cjk);
-        *g.inner_mut() = Some(TtfEngine::new(Some(tables), cjk_loaded.or(prev_cjk)));
+        let cjk = cjk_loaded.or(prev_cjk);
+        HAS_CJK_TTF.store(cjk.is_some(), Ordering::Release);
+        *g.inner_mut() = Some(TtfEngine::new(Some(tables), cjk));
+        HAS_PRIMARY_TTF.store(true, Ordering::Release);
     }
     let (w, _h, cov, aa_edges) = render_metrics("WMOS v38", 24).unwrap_or((0, 0, 0, 0));
     let log_path = info.path.trim_start_matches('/');
@@ -990,6 +996,7 @@ pub fn init_from_disk() -> Option<TtfInfo> {
             .inner_mut()
             .get_or_insert_with(|| TtfEngine::new(None, None));
         eng.cjk = Some(cjk_tables);
+        HAS_CJK_TTF.store(true, Ordering::Release);
         eng.cache
             .retain(|((c, _), cg)| !is_cjk_codepoint(*c) && !cg.from_cjk);
         if let Some(ci) = cjk_meta {
@@ -1010,6 +1017,7 @@ pub fn load_cjk_from_bytes(path: &str, data: Vec<u8>) -> Result<TtfInfo, &'stati
             .inner_mut()
             .get_or_insert_with(|| TtfEngine::new(None, None));
         eng.cjk = Some(tables);
+        HAS_CJK_TTF.store(true, Ordering::Release);
         eng.cache
             .retain(|((c, _), cg)| !is_cjk_codepoint(*c) && !cg.from_cjk);
     }
@@ -1035,10 +1043,12 @@ pub fn cjk_info() -> Option<TtfInfo> {
 
 #[allow(dead_code)]
 pub fn has_cjk_ttf() -> bool {
-    let mut g = Guard::acquire(&TTF);
-    g.inner_mut()
-        .as_ref()
-        .map_or(false, |eng| eng.cjk.is_some())
+    HAS_CJK_TTF.load(Ordering::Acquire)
+}
+
+#[inline]
+fn has_any_ttf_fast() -> bool {
+    HAS_PRIMARY_TTF.load(Ordering::Relaxed) || HAS_CJK_TTF.load(Ordering::Relaxed)
 }
 
 pub fn get_glyph(ch: char, px_size: u16) -> Option<RasterGlyph> {
@@ -1065,8 +1075,8 @@ pub fn render_cjk_metrics(text: &str, px: u16) -> Option<(usize, usize, usize, u
 #[inline]
 fn cjk_scaled_size(px_size: u16) -> usize {
     let px = px_size as usize;
-    if px >= 15 {
-        px.saturating_sub(1).clamp(14, 64)
+    if px >= 16 {
+        px.saturating_sub(1).clamp(15, 64)
     } else {
         12
     }
@@ -1074,7 +1084,7 @@ fn cjk_scaled_size(px_size: u16) -> usize {
 
 #[inline]
 fn cjk_scaled_advance(px_size: u16) -> i32 {
-    if px_size >= 15 {
+    if px_size >= 16 {
         (cjk_scaled_size(px_size) + 1) as i32
     } else {
         13
@@ -1101,6 +1111,7 @@ fn draw_cjk_12x12_aa(
     let fb_h = fb.height() as i32;
     let gy0 = y.saturating_add((px_size as usize).saturating_sub(target) / 2) as i32;
     let shadow = Color::rgb(0, 0, 0);
+    let fg_raw = color.pack(&fb.info());
 
     if target == 12 {
         for (row, &row_bits) in bits.iter().enumerate() {
@@ -1119,7 +1130,7 @@ fn draw_cjk_12x12_aa(
                     }
                 }
                 if dx >= 0 && dx < fb_w && dx < limit_x {
-                    fb.put_pixel(dx as usize, dy as usize, color);
+                    fb.put_pixel_raw(dx as usize, dy as usize, fg_raw);
                 }
             }
         }
@@ -1169,7 +1180,11 @@ fn draw_cjk_12x12_aa(
                                 fb.blend_pixel(dx as usize, (dy + 1) as usize, shadow, s1);
                             }
                         }
-                        fb.blend_pixel(dx as usize, dy as usize, color, a);
+                        if a == 255 {
+                            fb.put_pixel_raw(dx as usize, dy as usize, fg_raw);
+                        } else {
+                            fb.blend_pixel(dx as usize, dy as usize, color, a);
+                        }
                     }
                 }
                 u_q16 += step_q16;
@@ -1189,10 +1204,11 @@ pub fn draw_str(
     color: Color,
     max_w: usize,
 ) -> usize {
-    if info().is_none() && !has_cjk_ttf() {
+    if !has_any_ttf_fast() {
         fb.draw_str_clipped(x, y, max_w, text, color, None);
         return crate::gfx::font::text_width(text).min(max_w);
     }
+    let cjk_ttf = HAS_CJK_TTF.load(Ordering::Relaxed);
     let mut pen_x = x as i32;
     let limit_x = (x + max_w) as i32;
     let fb_w = fb.width() as i32;
@@ -1201,6 +1217,17 @@ pub fn draw_str(
     for ch in text.chars() {
         if pen_x >= limit_x {
             break;
+        }
+        // Lock-free CJK fast path when no CJK TrueType font is installed (avoids spinlock + cmap miss per char)
+        if !cjk_ttf && (ch as u32) >= 0x2E80 {
+            if let Some(cjk_bits) = crate::gfx::font_cjk::glyph_12x12(ch) {
+                let adv = draw_cjk_12x12_aa(fb, pen_x, y, cjk_bits, px_size, color, None, limit_x);
+                if adv == 0 {
+                    break;
+                }
+                pen_x += adv;
+                continue;
+            }
         }
         if let Some(g) = get_glyph(ch, px_size) {
             if pen_x + g.advance > limit_x {
@@ -1254,14 +1281,17 @@ pub fn draw_str(
 
 /// Measures the rendered pixel width of `text` at `px_size` using TrueType metrics (with bitmap fallback).
 pub fn text_width_px(text: &str, px_size: u16) -> usize {
-    if info().is_none() && !has_cjk_ttf() {
+    if !has_any_ttf_fast() {
         return crate::gfx::font::text_width(text);
     }
+    let cjk_ttf = HAS_CJK_TTF.load(Ordering::Relaxed);
     let mut w = 0i32;
     for ch in text.chars() {
-        if let Some(g) = get_glyph(ch, px_size) {
+        if !cjk_ttf && (ch as u32) >= 0x2E80 {
+            w += cjk_scaled_advance(px_size);
+        } else if let Some(g) = get_glyph(ch, px_size) {
             w += g.advance;
-        } else if crate::gfx::font_cjk::glyph_12x12(ch).is_some() {
+        } else if (ch as u32) > 0x7E {
             w += cjk_scaled_advance(px_size);
         } else {
             w += crate::gfx::font::char_width(ch) as i32;
@@ -1282,10 +1312,11 @@ pub fn draw_str_shadowed(
     shadow_alpha: u8,
     max_w: usize,
 ) -> usize {
-    if info().is_none() && !has_cjk_ttf() {
+    if !has_any_ttf_fast() {
         fb.draw_str_shadowed_soft(x, y, max_w, text, color);
         return crate::gfx::font::text_width(text).min(max_w);
     }
+    let cjk_ttf = HAS_CJK_TTF.load(Ordering::Relaxed);
     let shadow = Color::rgb(0, 0, 0);
     let sa = shadow_alpha.min(200);
     let sa_soft = ((sa as u16) * 45 / 100) as u8;
@@ -1297,6 +1328,16 @@ pub fn draw_str_shadowed(
     for ch in text.chars() {
         if pen_x >= limit_x {
             break;
+        }
+        if !cjk_ttf && (ch as u32) >= 0x2E80 {
+            if let Some(cjk_bits) = crate::gfx::font_cjk::glyph_12x12(ch) {
+                let adv = draw_cjk_12x12_aa(fb, pen_x, y, cjk_bits, px_size, color, Some(sa), limit_x);
+                if adv == 0 {
+                    break;
+                }
+                pen_x += adv;
+                continue;
+            }
         }
         if let Some(g) = get_glyph(ch, px_size) {
             if pen_x + g.advance > limit_x {
