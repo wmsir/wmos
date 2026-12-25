@@ -125,6 +125,11 @@ unsafe impl GlobalAlloc for KernelAllocator {
 
         let mut prev: *mut FreeNode = null_mut();
         let mut curr = inner.head;
+        let mut best_prev: *mut FreeNode = null_mut();
+        let mut best_curr: *mut FreeNode = null_mut();
+        let mut best_size: usize = usize::MAX;
+        let mut best_user_addr: usize = 0;
+        let mut best_needed_end: usize = 0;
 
         while !curr.is_null() {
             let block_start = curr as usize;
@@ -136,46 +141,61 @@ unsafe impl GlobalAlloc for KernelAllocator {
             let needed_end = align_up(user_addr.saturating_add(user_size), MIN_ALIGN)
                 .max(block_start.saturating_add(MIN_BLOCK_SIZE));
 
-            if needed_end <= block_end {
-                let remaining = block_end - needed_end;
-                let alloc_size = if remaining >= size_of::<FreeNode>() {
-                    let rem_node = needed_end as *mut FreeNode;
-                    unsafe {
-                        (*rem_node).size = remaining;
-                        (*rem_node).next = next_node;
-                    }
-                    if prev.is_null() {
-                        inner.head = rem_node;
-                    } else {
-                        unsafe {
-                            (*prev).next = rem_node;
-                        }
-                    }
-                    needed_end - block_start
-                } else {
-                    if prev.is_null() {
-                        inner.head = next_node;
-                    } else {
-                        unsafe {
-                            (*prev).next = next_node;
-                        }
-                    }
-                    block_size
-                };
-
-                let header_ptr = (user_addr - header_size) as *mut AllocHeader;
-                unsafe {
-                    (*header_ptr).start = block_start;
-                    (*header_ptr).size = alloc_size;
+            if needed_end <= block_end && block_size < best_size {
+                best_prev = prev;
+                best_curr = curr;
+                best_size = block_size;
+                best_user_addr = user_addr;
+                best_needed_end = needed_end;
+                if block_end - needed_end < size_of::<FreeNode>() {
+                    break;
                 }
-
-                inner.used_bytes += alloc_size;
-                inner.alloc_count += 1;
-                return user_addr as *mut u8;
             }
 
             prev = curr;
             curr = next_node;
+        }
+
+        if !best_curr.is_null() {
+            let block_start = best_curr as usize;
+            let block_size = best_size;
+            let block_end = block_start.saturating_add(block_size);
+            let next_node = unsafe { (*best_curr).next };
+            let remaining = block_end - best_needed_end;
+            let alloc_size = if remaining >= size_of::<FreeNode>() {
+                let rem_node = best_needed_end as *mut FreeNode;
+                unsafe {
+                    (*rem_node).size = remaining;
+                    (*rem_node).next = next_node;
+                }
+                if best_prev.is_null() {
+                    inner.head = rem_node;
+                } else {
+                    unsafe {
+                        (*best_prev).next = rem_node;
+                    }
+                }
+                best_needed_end - block_start
+            } else {
+                if best_prev.is_null() {
+                    inner.head = next_node;
+                } else {
+                    unsafe {
+                        (*best_prev).next = next_node;
+                    }
+                }
+                block_size
+            };
+
+            let header_ptr = (best_user_addr - header_size) as *mut AllocHeader;
+            unsafe {
+                (*header_ptr).start = block_start;
+                (*header_ptr).size = alloc_size;
+            }
+
+            inner.used_bytes += alloc_size;
+            inner.alloc_count += 1;
+            return best_user_addr as *mut u8;
         }
 
         null_mut()
@@ -249,7 +269,7 @@ unsafe impl GlobalAlloc for KernelAllocator {
 /// Maps physical frames at [`HEAP_START`] and initializes the kernel heap allocator.
 pub fn init() -> usize {
     let free_frames = pmm::stats().free_frames;
-    let cap_pages = (free_frames / 3).max(MIN_PAGES).min(MAX_PAGES);
+    let cap_pages = ((free_frames * 45) / 100).max(MIN_PAGES).min(MAX_PAGES);
     let target_pages = cap_pages.min(free_frames);
 
     let mut mapped_pages = 0usize;

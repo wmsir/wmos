@@ -1040,8 +1040,8 @@ fn wrap_text_px(text: &str, px_size: u16, max_w: usize, max_lines: usize) -> Vec
 pub fn kiosk_v73_selftest() -> bool {
     use crate::boot_info::FramebufferInfo;
 
-    let w = 1280usize;
-    let h = 800usize;
+    let w = 960usize;
+    let h = 600usize;
     let mut vram = alloc::vec![0u32; w * h];
     let fb_info = FramebufferInfo {
         addr: vram.as_mut_ptr() as *mut u8,

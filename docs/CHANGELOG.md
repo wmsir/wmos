@@ -36,7 +36,7 @@
   - **连续抛物线 Dock 放大/按压/弹跳与多形态壳层精修（`plugin.rs`、`ui.rs`）**：macOS Dock 升级为像素级连续抛物线放大波、动态胶囊宽扩张、按压微缩、6 帧启动弹跳、统一 4px 磨砂白运行圆点与对称分隔线；顶栏升级半粗体活跃应用名、柔化底边线与可点击 Wi-Fi/专注/夜览托盘；iOS 18 灵动岛加精细外高光环且音乐小组件显示真实专辑封面；活跃/非活跃窗口强化 3 层投影与交通灯球面高光并保护 iPadOS 分屏手柄零碰撞（新增 `plugin_dock_v73_selftest()`）。
   - **交互体验全维度升级（`desktop.rs`、`apps.rs`）**：桌面新增橡皮筋多选框、图标悬停胶囊、拖拽虚影/废纸篓高亮、TrueType 阴影标签与桌面右键 `New Folder`/`Clean Up Icons`/`About This WMOS`；Spotlight 升级 `520×286` 双栏液态玻璃布局（含纯整数实时计算器、模糊排序、微图标与右侧 Quick-Look 预览）；控制中心新增真屏幕暖光 Night Shift、真实静音弹窗的 Focus/DND、6 色块内联壁纸切换条并全面升级 TrueType；苹果菜单新增居中 `340×310` 液态玻璃「关于本机」弹窗；Continuity 全改 Unicode `→` 与居中 AA `×`；设置显示页升级 Hero 预览 + `48px` 高清壁纸画廊及焦点光环微交互（新增 `desktop_ux_v73_selftest()`、`apps_v73_selftest()`）。
   - **原生 ARM64 视觉与交互全面对标（`kernel-aarch64/src/{icons,ui,apps_ui,main}.rs`）**：落地三预设多壁纸、三套曲角高光液态玻璃主题、零分配抗锯齿平滑字体 `draw_text_aa`、纯整数矢量时钟数字、1.5px SDF AA 全套图标精修、修复文本编辑器/访达圆角溢色，以及实时命令日志、`ui`/`wallpaper`/`theme`/`edit append` 命令与串口退格/方向键历史回溯（新增 `[wmos-arm64] glass_v73 selftest ok`）。
-  - **集成自检与 CI 覆盖（`main.rs`、`verify-qemu.sh`）**：新增 `h23_v73` 聚合自检与 ARM64 `glass_v73`，全线纳入 UEFI Boot #1、冷重启 Boot #2、Stage `[6e/6]` 与 ARM64 校验。
+  - **集成自检、Best-Fit 堆抗碎片升级与 CI 覆盖（`main.rs`、`mem/heap.rs`、`verify-qemu.sh`）**：内核堆升级为 best-fit 地址有序合并分配器并将堆配额提至可用 PMM 45%（上限 `128 MiB`），彻底杜绝图标/玻璃缓存与 `wmos_ffdec.elf` 并发大块分配碎片 OOM；新增 `h23_v73` 聚合自检与 ARM64 `glass_v73`，全线纳入 UEFI Boot #1、冷重启 Boot #2、Stage `[6e/6]` 与 ARM64 校验。
 - **验证结果**：
   - 本地编译、静态审计与 8 阶段双架构 CI：待本轮编译、CI 与 4× 五屏视觉复审完成后回填精确数据与运行链接。
 
