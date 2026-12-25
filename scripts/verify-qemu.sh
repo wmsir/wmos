@@ -1105,26 +1105,31 @@ def send_command(sock: socket.socket, text: str) -> None:
     time.sleep(0.07)
 
 def focus_terminal(sock: socket.socket, log_path: str) -> None:
-    def count_switches(text: str) -> tuple[int, int]:
+    def switch_state(text: str) -> tuple[int, int, str]:
         lines = [ln for ln in text.splitlines() if "[wmos] window switch -> " in ln]
-        return len(lines), sum(1 for ln in lines if "Terminal" in ln)
+        last = lines[-1] if lines else ""
+        return len(lines), sum(1 for ln in lines if "Terminal" in ln), last
 
-    for _ in range(14):
+    for _ in range(16):
         before_all = 0
         before_term = 0
         if os.path.exists(log_path):
             with open(log_path, "r", encoding="utf-8", errors="replace") as lf:
-                before_all, before_term = count_switches(lf.read())
+                before_all, before_term, _ = switch_state(lf.read())
         send_mon(sock, b"sendkey alt-tab")
-        deadline = time.monotonic() + 2.0
+        deadline = time.monotonic() + 6.0
         while time.monotonic() < deadline:
-            time.sleep(0.06)
+            time.sleep(0.08)
             if os.path.exists(log_path):
                 with open(log_path, "r", encoding="utf-8", errors="replace") as lf:
-                    cur_all, cur_term = count_switches(lf.read())
-                    if cur_term > before_term:
-                        time.sleep(0.15)
-                        return
+                    cur_all, cur_term, last = switch_state(lf.read())
+                    if cur_term > before_term and "Terminal" in last:
+                        time.sleep(0.35)
+                        with open(log_path, "r", encoding="utf-8", errors="replace") as lf2:
+                            _, _, settled_last = switch_state(lf2.read())
+                        if "Terminal" in settled_last:
+                            return
+                        break
                     if cur_all > before_all:
                         break
     raise RuntimeError("focus_terminal: failed to focus Terminal via Alt+Tab")
@@ -1885,6 +1890,7 @@ if os.path.exists(sock_path):
         # v72.0.0: Image Open & Edit Studio (selftest + live open in Paint + refocus Terminal):
         send_and_wait(s, "imgedit selftest", "[wmos] imgedit ok open=ok tools=ok filters=ok transform=ok crop=ok undo=ok save_png=ok selftest=true", timeout=15.0)
         send_and_wait(s, "imgedit /home/wmos/Pictures/sequoia_4k.jpg", "[wmos] imgedit open path=/home/wmos/Pictures/sequoia_4k.jpg", timeout=15.0)
+        time.sleep(0.4)
         focus_terminal(s, uefi_log_path)
 
         # v72.0.0: Commercial OS Foundation (Persistent Prefs, Live Ed25519 App Store & MicroVM):
